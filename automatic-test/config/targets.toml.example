@@ -1,0 +1,42 @@
+# automatic-test/config/targets.toml.example
+#
+# Copy this file to targets.toml and fill in your values.
+# targets.toml is gitignored — never commit real credentials.
+#
+# Key-based SSH authentication is required for all targets.
+# Password authentication is not supported (BatchMode=yes is always set).
+# Generate a dedicated test key with:
+#   ssh-keygen -t ed25519 -f ~/.ssh/red_cell_test -N ""
+
+[linux]
+host     = "192.168.x.x"
+port     = 22
+user     = "testuser"
+# Path to SSH private key (required)
+key      = "~/.ssh/red_cell_test"
+# Directory on the target where payloads will be uploaded and executed
+work_dir = "/tmp/rc-test"
+# X11 DISPLAY value for screenshot scenarios (scenario 08).
+# Required if the target is headless — start Xvfb first (see docs/ubuntu-test-setup.md §10).
+# display  = ":99"
+
+[windows]
+host     = "192.168.x.x"
+port     = 22
+user     = "testuser"
+# Path to SSH private key (required — see docs/win11-ssh-setup.md)
+key      = "~/.ssh/red_cell_test"
+# Directory on the target where payloads will be uploaded and executed
+work_dir = "C:\\Temp\\rc-test"
+# Platform — must be "windows" for Windows targets (enables PowerShell paths, Defender exclusions, etc.)
+platform = "windows"
+
+# Optional second Windows target — required only for scenario 10 (SMB pivot chain).
+# Both [windows] and [windows2] hosts must be able to reach each other over SMB (TCP 445).
+# [windows2]
+# host     = "192.168.x.x"
+# port     = 22
+# user     = "testuser"
+# key      = "~/.ssh/red_cell_test"
+# work_dir = "C:\\Temp\\rc-test"
+# platform = "windows"
