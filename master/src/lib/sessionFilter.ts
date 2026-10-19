@@ -1,0 +1,127 @@
+// 会话列表的筛选与排序纯函数：从 pic/index.html 原型 JS 逐条等价移植。
+// 抽成独立模块是为了可单测（AGENTS.md 测试规范第 1 条：先跑基线再改实现）。
+//
+// 原型来源：proto_script.js（本仓库 pic/index.html 内联脚本）第 50-89 行 applyFilters /
+// sortValue / applySort 三个函数；此处保持判定条件完全一致，只把 DOM 读写换成入参/出参。
+import type { SessionRecord } from "../data/mockSessions";
+
+/** 系统筛选页签：all=全部、windows=Windows、linux=Linux（原型 segmented 三个 tab）。 */
+export type OsTab = "all" | "windows" | "linux";
+
+/** 可排序字段：原型表头 th-sort 上 data-sort 出现的 5 个键。 */
+export type SortKey = "id" | "host" | "ip" | "sleep" | "heartbeat";
+
+/** 排序方向：1=升序，-1=降序。 */
+export type SortDir = 1 | -1;
+
+/** 筛选条件集合：一个对象的全部可见性输入。 */
+export interface FilterState {
+  /** 系统页签 */
+  tab: OsTab;
+  /** 监听器筛选值，"all" 表示不限 */
+  listener: string;
+  /** 权限筛选值，"all" 表示不限 */
+  perm: string;
+  /** 搜索关键词（已 trim + toLowerCase） */
+  q: string;
+  /** 排序字段 */
+  sortKey: SortKey;
+  /** 排序方向 */
+  sortDir: SortDir;
+}
+
+/** 初始筛选态：与原型载入时一致——全部页签 + 心跳升序。 */
+export const INITIAL_FILTER: FilterState = {
+  tab: "all",
+  listener: "all",
+  perm: "all",
+  q: "",
+  sortKey: "heartbeat",
+  sortDir: 1,
+};
+
+/**
+ * 按系统页签判定：原型为正则匹配 data-os。
+ * Windows 用 /^Windows/i，Linux 用 /Linux|Ubuntu/i；macOS 不属于任何一个页签。
+ */
+function matchTab(os: string, tab: OsTab): boolean {
+  if (tab === "all") return true;
+  if (tab === "windows") return /^Windows/i.test(os);
+  return /Linux|Ubuntu/i.test(os);
+}
+
+/**
+ * 单条会话是否命中筛选条件。
+ * 判定顺序与原型一致：页签 → 监听器 → 权限 → 搜索关键词。
+ */
+export function matchesFilter(row: SessionRecord, state: FilterState): boolean {
+  if (!matchTab(row.os, state.tab)) return false;
+  if (state.listener !== "all" && row.listener !== state.listener) return false;
+  if (state.perm !== "all" && row.perm !== state.perm) return false;
+  if (state.q) {
+    // 原型搜索 8 个字段拼接后做子串匹配（不含 os/perm/sleep 等可排序列）
+    const haystack = [row.id, row.host, row.domain, row.user, row.ip, row.process, row.agent, row.listener]
+      .join(" ")
+      .toLowerCase();
+    if (!haystack.includes(state.q)) return false;
+  }
+  return true;
+}
+
+/**
+ * 取排序比较值：heartbeat/sleep 走数值，ip 走「点分十进制转 256 进制累加」，
+ * 其余字段走小写字符串（原型对文本用 zh-Hans-CN 区域比较）。
+ */
+export function sortValue(row: SessionRecord, key: SortKey): number | string {
+  if (key === "heartbeat" || key === "sleep") return row[key];
+  if (key === "ip") {
+    return row.ip.split(".").reduce((acc, part) => acc * 256 + Number(part), 0);
+  }
+  return String(row[key] || "").toLowerCase();
+}
+
+/**
+ * 完整筛选 + 排序：返回新的数组，不改入参。
+ * 先筛后排，与原型 applyFilters → applySort 的执行顺序一致。
+ */
+export function selectSessions(rows: SessionRecord[], state: FilterState): SessionRecord[] {
+  const filtered = rows.filter((row) => matchesFilter(row, state));
+  const dir = state.sortDir;
+  return filtered.sort((a, b) => {
+    const av = sortValue(a, state.sortKey);
+    const bv = sortValue(b, state.sortKey);
+    let cmp: number;
+    if (typeof av === "number" && typeof bv === "number") {
+      cmp = av - bv;
+    } else {
+      cmp = String(av).localeCompare(String(bv), "zh-Hans-CN");
+    }
+    return cmp * dir;
+  });
+}
+
+/** 页签计数：原型载入时统计 Windows / Linux 条数并写入 seg-count。 */
+export function tabCounts(rows: SessionRecord[]): Record<OsTab, number> {
+  return {
+    all: rows.length,
+    windows: rows.filter((r) => /^Windows/i.test(r.os)).length,
+    linux: rows.filter((r) => /Linux|Ubuntu/i.test(r.os)).length,
+  };
+}
+
+/**
+ * 心跳新鲜度分级：供列表行与图例着色。
+ * 阈值与原型 CSS 分级一致：fresh≤30s、warm≤120s、stale>120s。
+ */
+export function heartbeatGrade(seconds: number): "fresh" | "warm" | "stale" {
+  if (seconds <= 30) return "fresh";
+  if (seconds <= 120) return "warm";
+  return "stale";
+}
+
+/** 权限徽章样式类：SYSTEM=红、管理员=黄、标准用户=灰（原型 perm-pill 三态）。 */
+export function permPillClass(perm: string): string {
+  if (perm === "SYSTEM") return "perm-pill is-system";
+  if (perm === "管理员") return "perm-pill is-admin";
+  return "perm-pill is-user";
+}

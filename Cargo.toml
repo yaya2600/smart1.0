@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "master/src-tauri",
     "common",
     "teamserver",
     "client",
@@ -8,6 +9,18 @@ members = [
     "agent/phantom",
 ]
 resolver = "3"
+
+# phantom is a pure-Linux agent (ptrace/X11/getuid/UnixStream syscalls) that
+# cannot compile on a Windows host; it is built by the Linux CI job with an
+# explicit -p phantom / target check. Bare cargo check on Windows skips it.
+default-members = [
+    "master/src-tauri",
+    "common",
+    "teamserver",
+    "client",
+    "client-cli",
+    "agent/specter",
+]
 
 [workspace.package]
 edition = "2024"

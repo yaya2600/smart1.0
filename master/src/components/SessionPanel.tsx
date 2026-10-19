@@ -1,0 +1,149 @@
+// 会话总览页的通用子组件：筛选下拉菜单（FilterMenu）+ 单行会话（SessionRow）。
+// 从 Overview.tsx 拆出，避免单文件超过 300 行（AGENTS.md 大型任务策略）。
+//
+// 命名对应原型 pic/index.html：
+//   FilterMenu ↔ .menu-wrap / .filter-btn / .menu（原型 body 120-160 行）
+//   SessionRow ↔ tbody 里的 .session-row 行（原型 body 168-300 行）
+import { useEffect, useRef, useState } from "react";
+import type { SessionRecord } from "../data/mockSessions";
+import { heartbeatGrade, permPillClass } from "../lib/sessionFilter";
+import { IconCheck, IconChevronDown } from "./icons";
+
+/**
+ * 筛选下拉菜单：点击组件外部即收起的通用下拉。
+ * @param title 菜单上方小标题（原型 menu-label）
+ * @param options 可选项值列表
+ * @param labels 值 → 界面文案映射
+ * @param value 当前选中值
+ * @param onChange 选中回调
+ */
+export function FilterMenu({
+  title,
+  options,
+  labels,
+  value,
+  onChange,
+}: {
+  title: string;
+  options: string[];
+  labels: Record<string, string>;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  // 菜单展开态
+  const [open, setOpen] = useState(false);
+  // 外层容器引用：判断点击是否落在组件内
+  const wrap = useRef<HTMLDivElement>(null);
+
+  // 展开时监听 document 点击，点在组件外则收起
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, [open]);
+
+  return (
+    <div className={open ? "menu-wrap is-open" : "menu-wrap"} ref={wrap}>
+      <button
+        className={value === "all" ? "filter-btn" : "filter-btn is-active"}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="filter-key">{title}</span>
+        <span className="filter-value">{labels[value]}</span>
+        <IconChevronDown className="i-12 chev" />
+      </button>
+      <div className="menu" role="menu" aria-label={`按${title}筛选`}>
+        <div className="menu-label">{title}</div>
+        {options.map((opt) => {
+          const checked = opt === value;
+          return (
+            <button
+              key={opt}
+              className={checked ? "menu-item is-checked" : "menu-item"}
+              role="menuitemradio"
+              aria-checked={checked}
+              onClick={() => {
+                onChange(opt);
+                setOpen(false);
+              }}
+            >
+              <IconCheck className="i-14 check" />
+              {labels[opt]}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 单条会话行：9 列单元格 + data-* 属性（供 CSS 按 agent/os/status 着色）。
+ * @param row 会话记录
+ * @param selected 是否当前选中（高亮行）
+ * @param onOpen 点击/回车回调，打开详情抽屉
+ */
+export function SessionRow({ row, selected, onOpen }: { row: SessionRecord; selected: boolean; onOpen: (row: SessionRecord) => void }) {
+  return (
+    <tr
+      className={selected ? "session-row is-selected" : "session-row"}
+      tabIndex={0}
+      aria-label={`会话 ${row.id}，主机 ${row.host}，${row.status === "active" ? "活跃" : "休眠"}`}
+      data-agent={row.agent}
+      data-os={row.os}
+      data-status={row.status}
+      onClick={() => onOpen(row)}
+      onKeyDown={(event) => {
+        // 原型行支持 Enter / Space 打开详情
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen(row);
+        }
+      }}
+    >
+      <td className="col-id" data-label="会话">
+        <div className="cell-primary session-id">
+          <span className={row.status === "active" ? "status-dot" : "status-dot is-sleep"} aria-hidden="true" />
+          <span className="mono">{row.id}</span>
+        </div>
+        <div className="cell-secondary">{row.agent} agent</div>
+      </td>
+      <td className="col-host" data-label="主机">
+        <div className="cell-primary">{row.host}</div>
+        <div className="cell-secondary mono">{row.domain}</div>
+      </td>
+      <td className="col-user" data-label="用户">
+        <div className="cell-primary">{row.user}</div>
+        <div className="cell-secondary">{row.domain === row.domain.toUpperCase() ? "域账户" : "本地账户"}</div>
+      </td>
+      <td className="col-ip" data-label="IP 地址">
+        <div className="cell-primary mono">{row.ip}</div>
+        <div className="cell-secondary mono">{row.listener}</div>
+      </td>
+      <td className="col-process" data-label="进程 / PID">
+        <div className="cell-primary">{row.process}</div>
+        <div className="cell-secondary">PID {row.pid}</div>
+      </td>
+      <td className="col-os" data-label="操作系统">
+        <div className="cell-primary">{row.os}</div>
+        <div className="cell-secondary">{row.arch}</div>
+      </td>
+      <td className="col-perm" data-label="权限">
+        <span className={permPillClass(row.perm)}>{row.perm}</span>
+      </td>
+      <td className="col-sleep" data-label="睡眠 / 抖动">
+        <div className="cell-primary mono">{row.sleep}s</div>
+        <div className="cell-secondary">抖动 {row.jitter}%</div>
+      </td>
+      <td className="col-heartbeat" data-label="最后心跳">
+        <div className={`cell-primary heartbeat-ago is-${heartbeatGrade(row.heartbeat)}`}>{row.heartbeatLabel}</div>
+        <div className="cell-secondary mono">{row.exact}</div>
+      </td>
+    </tr>
+  );
+}
