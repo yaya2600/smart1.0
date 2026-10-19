@@ -14,8 +14,17 @@ const CRYPTO_SUITE = "AES-256-CTR";
  * 会话详情抽屉。
  * @param row 当前展示的会话；为 null 时组件不渲染
  * @param onClose 关闭回调
+ * @param onOpenTerminal「打开控制台」回调，跳转交互终端页并带上目标 agent
  */
-export function SessionDrawer({ row, onClose }: { row: SessionRecord | null; onClose: () => void }) {
+export function SessionDrawer({
+  row,
+  onClose,
+  onOpenTerminal,
+}: {
+  row: SessionRecord | null;
+  onClose: () => void;
+  onOpenTerminal: (row: SessionRecord) => void;
+}) {
   const closeBtn = useRef<HTMLButtonElement>(null);
   const show = useToast();
 
@@ -92,7 +101,13 @@ export function SessionDrawer({ row, onClose }: { row: SessionRecord | null; onC
           {/* 会话操作 */}
           <section className="drawer-section">
             <h3>会话操作</h3>
-            <button className="action-primary" onClick={() => runAction("控制台")}>
+            <button
+              className="action-primary"
+              onClick={() => {
+                onOpenTerminal(row);
+                onClose();
+              }}
+            >
               <IconTerminal className="i-14" />
               打开控制台
               <span className="shortcut">↵</span>

@@ -1,0 +1,264 @@
+//! 交互终端页：向选中 agent 下发命令并展示输出流。
+//!
+//! 结构对齐首页 panel 语言：panel-head（标题 + agent 选择 + 操作） +
+//! term-body（输出滚动区）+ term-foot（输入行 + 状态）。
+//! 数据流：useTerminal() 负责下发与游标轮询，本组件只做渲染与交互。
+//! agent 列表来自 useSessions()，与首页同源，避免两处各拉一次。
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import type { SessionRecord } from "../data/mockSessions";
+import { useSessions } from "../lib/useSessions";
+import { useTerminal } from "../lib/useTerminal";
+import type { AgentOutputEntry } from "../lib/agentTypes";
+import { IconTerminal } from "../components/icons";
+import { useToast } from "../components/ui/toast";
+
+/** 输入历史最大条数：按上下键回看最近命令。 */
+const HISTORY_LIMIT = 50;
+
+/** 常用命令快捷按钮：减少手敲，命令名与 teamserver 回调分支对应。 */
+const QUICK_COMMANDS: { label: string; command: string; commandName?: string }[] = [
+  { label: "whoami", command: "shell whoami" },
+  { label: "ipconfig", command: "shell ipconfig /all" },
+  { label: "ps", command: "shell tasklist /v" },
+  { label: "pwd", command: "shell cd" },
+];
+
+/** 输出类型到 CSS 类名的映射：determines line coloring。 */
+function entryClass(entry: AgentOutputEntry): string {
+  const type = entry.response_type.toUpperCase();
+  if (type.includes("ERROR")) return "term-line is-error";
+  if (type.includes("EXIT")) return "term-line is-exit";
+  return "term-line";
+}
+
+/**
+ * 把一条输出条目渲染为一行文本。
+ *
+ * 规范：命令回显（有 command_line 且 output 为空）以 `›` 前缀标出，
+ * 否则原样输出 agent 返回内容；带退出码时追加状态标记。
+ */
+function renderEntry(entry: AgentOutputEntry): string {
+  const body = entry.output.trimEnd();
+  if (!body) {
+    return entry.command_line ? `› ${entry.command_line}` : "";
+  }
+  if (entry.exit_code !== null && entry.exit_code !== 0) {
+    return `[exit ${entry.exit_code}] ${body}`;
+  }
+  return body;
+}
+
+/**
+ * 交互终端页组件。
+ *
+ * @param initialAgentId 从会话抽屉带入的目标 agent id；为空时自动选第一个会话
+ */
+export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const { sessions, usingFallback } = useSessions();
+  // 目标 agent：优先用外部带入值；用户手动改过之后以本地选择为准
+  const [agentId, setAgentId] = useState<string>(initialAgentId ?? "");
+  // 演示数据态禁止下发：演示 id（如 a41f2c）不是合法 teamserver agent 编号，
+  // 打过去会落到一个不相干的真实 agent 上。
+  const canTask = Boolean(agentId) && !usingFallback;
+  const [agentTouched, setAgentTouched] = useState(false);
+  const [input, setInput] = useState("");
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<number | null>(null);
+
+  const { entries, error, pending, clear, run } = useTerminal(agentId);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // agent 候选项：直接从会话列表取 id + 主机名，未选时默认第一个。
+  const options = useMemo(
+    () => sessions.map((row: SessionRecord) => ({ id: row.id, label: row.host })),
+    [sessions],
+  );
+
+  useEffect(() => {
+    // 用户手动选过就不再自动改，避免覆盖选择
+    if (agentTouched) return;
+    if (initialAgentId) {
+      if (agentId !== initialAgentId) setAgentId(initialAgentId);
+      return;
+    }
+    if (agentId || options.length === 0) return;
+    setAgentId(options[0].id);
+  }, [agentId, agentTouched, initialAgentId, options]);
+
+  // 新输出到达时保持贴底（仅当用户本来就停在底部，不打断向上翻看）。
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 40;
+    if (atBottom) {
+      node.scrollTop = node.scrollHeight;
+    }
+  }, [entries]);
+
+  // Ctrl+L 清屏（常见终端习惯）
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        clear();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [clear]);
+
+  const submit = useCallback(async () => {
+    const line = input.trim();
+    if (!line) return;
+    setInput("");
+    setHistory((prev) => [line, ...prev].slice(0, HISTORY_LIMIT));
+    setHistoryCursor(null);
+    await run(line);
+  }, [input, run]);
+
+  // 回车下发；上/下键翻历史。
+  const onInputKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void submit();
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        if (history.length === 0) return;
+        const next = historyCursor === null ? 0 : Math.min(historyCursor + 1, history.length - 1);
+        setHistoryCursor(next);
+        setInput(history[next]);
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        if (historyCursor === null) return;
+        const next = historyCursor - 1;
+        setHistoryCursor(next);
+        setInput(next < 0 ? "" : history[next]);
+      }
+    },
+    [history, historyCursor, submit],
+  );
+
+  const onCopy = useCallback(async () => {
+    const text = entries.map(renderEntry).filter(Boolean).join("\n");
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("输出已复制", "success");
+    } catch {
+      toast("复制失败：浏览器拒绝访问剪贴板", "error");
+    }
+  }, [entries, toast]);
+
+  return (
+    <section className="panel term-panel" aria-label="交互终端">
+      <div className="panel-head">
+        <div className="panel-title-group">
+          <span className="panel-title">
+            <IconTerminal className="i-14" /> 交互终端
+          </span>
+          <label className="term-agent-picker">
+            <span className="term-agent-label">目标</span>
+            <select
+              className="term-select"
+              value={agentId}
+              onChange={(event) => {
+                setAgentTouched(true);
+                setAgentId(event.target.value);
+              }}
+              disabled={options.length === 0}
+            >
+              {options.length === 0 ? <option value="">无可用会话</option> : null}
+              {options.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label} ({option.id})
+                </option>
+              ))}
+            </select>
+          </label>
+          {usingFallback ? <span className="term-badge is-warn">演示数据</span> : null}
+        </div>
+        <div className="panel-actions">
+          <button type="button" className="btn btn-ghost" onClick={() => navigate("/")}>
+            ← 返回会话
+          </button>
+          {QUICK_COMMANDS.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className="btn btn-ghost"
+              disabled={!canTask || pending}
+              onClick={() => void run(item.command, item.commandName)}
+            >
+              {item.label}
+            </button>
+          ))}
+          <button type="button" className="btn btn-ghost" onClick={() => void onCopy()}>
+            复制
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={clear}>
+            清屏
+          </button>
+        </div>
+      </div>
+
+      <div className="term-body" ref={scrollRef}>
+        {entries.length === 0 ? (
+          <div className="empty">
+            <h3>暂无输出</h3>
+            <p>选择会话并输入命令，或点击上方快捷按钮</p>
+          </div>
+        ) : (
+          entries.map((entry) => {
+            const text = renderEntry(entry);
+            if (!text) return null;
+            return (
+              <div className={entryClass(entry)} key={entry.id}>
+                <span className="term-time mono">{entry.received_at}</span>
+                <span className="term-text">{text}</span>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="term-foot">
+        <span className="term-prompt mono">›</span>
+        <input
+          ref={inputRef}
+          className="term-input"
+          value={input}
+          placeholder={
+            !agentId
+              ? "请先选择会话"
+              : usingFallback
+                ? "演示数据模式：请连接 teamserver 后下发命令"
+                : "输入命令后回车，例如 shell whoami"
+          }
+          disabled={!canTask}
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={onInputKeyDown}
+          spellCheck={false}
+          autoComplete="off"
+        />
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!agentId || pending || !input.trim()}
+          onClick={() => void submit()}
+        >
+          {pending ? "执行中…" : "执行"}
+        </button>
+        {error ? <span className="term-error">{error}</span> : null}
+      </div>
+    </section>
+  );
+}

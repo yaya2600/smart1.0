@@ -9,6 +9,7 @@ import { Titlebar } from "./components/Titlebar";
 import { IconShield, SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
 import { Overview } from "./pages/Overview";
+import { Terminal } from "./pages/Terminal";
 import { Placeholder } from "./pages/Placeholder";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./data/mockSessions";
@@ -116,6 +117,8 @@ function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false);
   // 详情抽屉中的会话；null 表示抽屉关闭
   const [drawerRow, setDrawerRow] = useState<SessionRecord | null>(null);
+  // 交互终端的目标 agent id：从抽屉「打开控制台」带入；空串表示未指定
+  const [terminalAgentId, setTerminalAgentId] = useState<string>("");
 
   // 收起态持久化（与原型 setItem 时机一致：切换时立即写）
   useEffect(() => {
@@ -128,6 +131,15 @@ function AppShell() {
 
   // 关闭详情抽屉
   const closeDrawer = useCallback(() => setDrawerRow(null), []);
+
+  // 从会话抽屉进入交互终端：带上 agent id 并跳转
+  const openTerminal = useCallback(
+    (row: SessionRecord) => {
+      setTerminalAgentId(row.id);
+      navigate("/terminal");
+    },
+    [navigate],
+  );
 
   // 侧栏导航点击：跳转对应路由
   const handleNavigate = useCallback(
@@ -159,6 +171,11 @@ function AppShell() {
           <div className="content">
             <Routes>
               <Route path="/" element={<Overview onOpenDrawer={setDrawerRow} />} />
+              {/* 交互终端：从会话抽屉进入，侧栏无对应项（原型导航固定 8 项） */}
+              <Route
+                path="/terminal"
+                element={<Terminal initialAgentId={terminalAgentId} />}
+              />
               {/* v0.3 未实现模块统一占位，路由与侧边导航一一对应 */}
               <Route path="/listeners" element={<Placeholder />} />
               <Route path="/payloads" element={<Placeholder />} />
@@ -175,7 +192,7 @@ function AppShell() {
       </div>
       <StatusBar />
       {/* 详情抽屉挂在 .app 内、状态栏之后 */}
-      <SessionDrawer row={drawerRow} onClose={closeDrawer} />
+      <SessionDrawer row={drawerRow} onClose={closeDrawer} onOpenTerminal={openTerminal} />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}
       {mobileOpen ? (
         <div className="nav-scrim" style={{ display: "block" }} onClick={() => setMobileOpen(false)} />

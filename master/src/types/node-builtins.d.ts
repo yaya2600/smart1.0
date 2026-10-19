@@ -28,4 +28,11 @@ declare module "node:assert/strict" {
   export function notMatch(value: string, regExp: RegExp, message?: string): void;
   export function ok(value: unknown, message?: string): void;
   export function throws(fn: () => unknown, message?: string): void;
+  // rejects：断言异步函数（或 Promise）最终以预期原因拒绝。
+  // 用法：await assert.rejects(() => taskAgentWith(...), /404/)。
+  export function rejects(
+    fn: (() => Promise<unknown>) | Promise<unknown>,
+    expected?: RegExp | ((err: unknown) => boolean) | { message?: string } | string,
+    message?: string,
+  ): Promise<void>;
 }

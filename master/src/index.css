@@ -734,3 +734,63 @@ svg { display: block; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
+
+/* ==== 交互终端（M3）====
+/* 与首页 panel 同一套 token；终端区用深色底以区分「系统输出」与「界面 chrome」，
+     配色取自 --navy 系，未新增颜色 token（遵守 Toast 三色/主题 token 集中定义规约）。 */
+
+/* 终端面板：头部 + 滚动体 + 输入行，纵向撑满 content 高度 */
+.term-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+/* 目标 agent 选择器 */
+.term-agent-picker { display: inline-flex; align-items: center; gap: 7px; }
+.term-agent-label { font-size: 11px; color: var(--text-3); }
+.term-select {
+  height: 28px; padding: 0 8px; font-size: 11.5px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px;
+}
+.term-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 头部右侧操作区：与 panel-head 右侧对齐，换行不溢出 */
+.panel-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+
+/* 演示数据角标：黄色（warn 语义），不新增颜色 */
+.term-badge {
+  padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; letter-spacing: .02em;
+}
+.term-badge.is-warn { background: #fdf6e3; color: #8a6d1a; border: 1px solid #f0e2b6; }
+
+/* 输出滚动区：等宽字体、深底、贴左，行高 1.55 保证长行可读 */
+.term-body {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px;
+  background: var(--navy); color: #dbe6f5;
+  font-family: var(--mono); font-size: 12px; line-height: 1.55;
+}
+
+/* 单行输出：时间戳灰色窄列 + 文本自适应 */
+.term-line { display: flex; gap: 10px; padding: 1px 0; white-space: pre-wrap; word-break: break-all; }
+.term-time { flex: none; color: #6b7f9c; font-variant-numeric: tabular-nums; }
+.term-text { flex: 1; min-width: 0; }
+
+/* 错误行：红色（error 语义 token）；退出行：绿色（info/成功语义） */
+.term-line.is-error .term-text { color: #ff9b9b; }
+.term-line.is-exit .term-text { color: #7fe0b0; }
+
+/* 输入行：提示符 + 输入框 + 执行按钮 */
+.term-foot {
+  flex: none; display: flex; align-items: center; gap: 9px; padding: 10px 16px;
+  border-top: 1px solid var(--line); background: var(--surface);
+}
+.term-prompt { color: var(--accent); font-weight: 700; }
+.term-input {
+  flex: 1; min-width: 0; height: 30px; padding: 0 10px;
+  font-family: var(--mono); font-size: 12px; color: var(--text);
+  background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: 6px;
+}
+.term-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.term-input:disabled { color: var(--text-3); background: var(--surface-3); }
+
+/* 行内错误提示：红色文字，置于输入行右侧 */
+.term-error { flex: none; max-width: 40%; font-size: 11px; color: var(--red); }
+
+/* ==== 交互终端（M3）结束 ====*/
