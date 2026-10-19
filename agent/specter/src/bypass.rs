@@ -374,9 +374,10 @@ mod tests {
         engine.apply().expect("apply must succeed");
 
         // SAFETY: LoadLibraryA and GetProcAddress are documented Win32 APIs.
+        #[allow(unsafe_code)]
         let patched = unsafe {
             let hmod = LoadLibraryA(b"amsi.dll\0".as_ptr());
-            assert_ne!(hmod, 0, "amsi.dll must be loadable");
+            assert!(!hmod.is_null(), "amsi.dll must be loadable");
             let proc = GetProcAddress(hmod, b"AmsiScanBuffer\0".as_ptr())
                 .expect("AmsiScanBuffer must exist");
             let ptr = proc as *const u8;
@@ -399,9 +400,10 @@ mod tests {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 
         // Read original bytes before patching.
+        #[allow(unsafe_code)]        
         let original = unsafe {
             let hmod = LoadLibraryA(b"amsi.dll\0".as_ptr());
-            assert_ne!(hmod, 0);
+            assert!(!hmod.is_null());
             let proc = GetProcAddress(hmod, b"AmsiScanBuffer\0".as_ptr())
                 .expect("AmsiScanBuffer must exist");
             let ptr = proc as *const u8;
@@ -412,6 +414,7 @@ mod tests {
         engine.apply().expect("apply must succeed");
         engine.restore().expect("restore must succeed");
 
+        #[allow(unsafe_code)]
         let after_restore = unsafe {
             let hmod = LoadLibraryA(b"amsi.dll\0".as_ptr());
             let proc = GetProcAddress(hmod, b"AmsiScanBuffer\0".as_ptr())

@@ -445,6 +445,7 @@ fn resolve_or_persist_generates_and_writes_pem_files_on_first_boot() {
 }
 
 #[test]
+#[cfg(unix)]
 fn resolve_or_persist_sets_private_key_permissions_to_owner_only() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -470,6 +471,7 @@ fn resolve_or_persist_sets_private_key_permissions_to_owner_only() {
 }
 
 #[test]
+#[cfg(unix)]
 fn resolve_or_persist_hardens_pre_existing_0644_key_on_reload() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -702,6 +704,7 @@ fn resolve_or_persist_regenerates_both_files_when_only_cert_exists() {
 }
 
 #[test]
+#[cfg(unix)]
 fn resolve_or_persist_regenerates_both_files_when_only_key_exists() {
     let temp_dir = tempfile::TempDir::new().expect("temporary directory should be created");
     let cert_path = temp_dir.path().join("teamserver.tls.crt");
@@ -770,6 +773,7 @@ fn resolve_or_persist_regenerates_both_files_when_only_key_exists() {
 }
 
 #[test]
+#[cfg(unix)]
 fn resolve_or_persist_fails_when_write_directory_is_read_only() {
     let temp_dir = tempfile::TempDir::new().expect("temporary directory should be created");
 

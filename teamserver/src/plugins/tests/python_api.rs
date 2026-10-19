@@ -53,7 +53,7 @@ async fn py_agent_new_parses_hex_formats() -> Result<(), Box<dyn std::error::Err
     let handle = std::thread::spawn({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<Vec<String>> {
+            Python::attach(|py| -> PyResult<Vec<String>> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let mut ids = Vec::new();
@@ -93,7 +93,7 @@ async fn py_agent_new_rejects_invalid_hex() -> Result<(), Box<dyn std::error::Er
     let handle = std::thread::spawn({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<Vec<String>> {
+            Python::attach(|py| -> PyResult<Vec<String>> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let mut errors = Vec::new();
@@ -129,7 +129,7 @@ async fn python_api_module_exposes_pascal_case_aliases() -> Result<(), Box<dyn s
     let handle = std::thread::spawn({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<Vec<String>> {
+            Python::attach(|py| -> PyResult<Vec<String>> {
                 runtime.install_api_module(py)?;
                 let mut found = Vec::new();
                 for module_name in ["red_cell", "havoc"] {
@@ -204,7 +204,7 @@ async fn py_agent_task_accepts_none_and_string_and_bytes() -> Result<(), Box<dyn
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let agent = module.getattr("Agent")?.call1(("00ABCDEF",))?;
@@ -244,7 +244,7 @@ async fn py_agent_task_rejects_invalid_arg_type() -> Result<(), Box<dyn std::err
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<String> {
+            Python::attach(|py| -> PyResult<String> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let agent = module.getattr("Agent")?.call1(("00ABCDEF",))?;

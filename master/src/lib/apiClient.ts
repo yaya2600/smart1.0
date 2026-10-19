@@ -1,0 +1,122 @@
+//! teamserver REST 客户端（前端侧）。
+//!
+//! 为什么统一走 Tauri command 而不是浏览器 fetch：
+//! teamserver 没有任何 CORS 响应头，浏览器 fetch 会在预检阶段被拦截；
+//! teamserver 使用自签 TLS 证书，浏览器也无法通过证书校验。
+//! 由 Rust 侧 `api_get` 命令发出请求可同时绕开这两个限制，
+//! 详见 master/src-tauri/src/api.rs 的模块注释。
+import { invoke } from "@tauri-apps/api/core";
+
+/** teamserver 基础地址的默认值：本地 teamserver 默认监听 https://127.0.0.1:40056。 */
+export const DEFAULT_BASE_URL = "https://127.0.0.1:40056";
+
+/** localStorage 键名：持久化连接配置，避免每次开窗口都要重填。 */
+export const CONNECTION_STORAGE_KEY = "smartlink.connection";
+
+/** 连接配置：base_url + api_key 与 Rust 侧 ServerConfig 一一对应。 */
+export interface ServerConnection {
+  baseUrl: string;
+  apiKey: string;
+}
+
+/** 默认连接配置：取 profile profiles/havoc.yaotl 中 Api 块的测试 key。 */
+export const DEFAULT_CONNECTION: ServerConnection = {
+  baseUrl: DEFAULT_BASE_URL,
+  apiKey: "changeme-api-key",
+};
+
+/** 从 localStorage 读取连接配置；不存在或解析失败时回落到默认值。 */
+export function loadConnection(): ServerConnection {
+  try {
+    const raw = window.localStorage.getItem(CONNECTION_STORAGE_KEY);
+    if (!raw) {
+      return DEFAULT_CONNECTION;
+    }
+    const parsed = JSON.parse(raw) as Partial<ServerConnection>;
+    return {
+      baseUrl: parsed.baseUrl?.trim() || DEFAULT_BASE_URL,
+      apiKey: parsed.apiKey?.trim() || DEFAULT_CONNECTION.apiKey,
+    };
+  } catch {
+    return DEFAULT_CONNECTION;
+  }
+}
+
+/** 把连接配置写入 localStorage，失败时静默（隐私模式下可能不可写）。 */
+export function saveConnection(connection: ServerConnection): void {
+  try {
+    window.localStorage.setItem(CONNECTION_STORAGE_KEY, JSON.stringify(connection));
+  } catch {
+    // 忽略写入失败：配置仍可用于本次会话
+  }
+}
+
+/** 把连接配置同步到 Rust 侧托管状态，供 api_get 使用。 */
+export async function applyConnection(connection: ServerConnection): Promise<void> {
+  await invoke("save_connection", {
+    config: { base_url: connection.baseUrl, api_key: connection.apiKey },
+  });
+}
+
+/** 经 Rust 代理请求 teamserver 的 GET 接口，返回原始 JSON 文本。 */
+export async function apiGet(path: string): Promise<string> {
+  return invoke<string>("api_get", { path });
+}
+
+/** 请求 teamserver 的 GET 接口并解析为 JSON。 */
+export async function apiGetJson<T>(path: string): Promise<T> {
+  const text = await apiGet(path);
+  return JSON.parse(text) as T;
+}
+
+/**
+ * 经 Rust 代理向 teamserver 发送写入类请求（POST / PUT / DELETE）。
+ *
+ * @param method HTTP 方法，仅接受 POST、PUT、DELETE；Rust 侧另有白名单校验。
+ * @param path 接口路径，形如 `/api/v1/agents`。
+ * @param body 可选 JSON 对象，缺失时不带请求体（如 DELETE）。
+ * @returns 原始响应文本（2xx）；非 2xx 时 Rust 侧返回 Err，这里原样抛出。
+ */
+export async function apiSend(
+  method: "POST" | "PUT" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<string> {
+  return invoke<string>("api_request", {
+    method,
+    path,
+    body: body === undefined ? null : JSON.stringify(body),
+  });
+}
+
+/** 发送写入类请求并解析响应 JSON。 */
+export async function apiSendJson<T>(
+  method: "POST" | "PUT" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const text = await apiSend(method, path, body);
+  // 空响应体（例如部分 DELETE 返回 204）时按 Null 处理，避免 JSON.parse 抛错。
+  if (!text.trim()) {
+    return null as T;
+  }
+  return JSON.parse(text) as T;
+}
+
+/**
+ * 用 operator 账号密码登录 teamserver，换取 session token。
+ *
+ * 走 `POST /auth/login`（该路由不在 API key 中间件后面），成功后返回 token。
+ * 供后续需要按操作员身份审计的场景使用；普通界面操作仍走 API key。
+ */
+export async function login(credentials: {
+  user: string;
+  password: string;
+}): Promise<{ token: string; user: string }> {
+  const { hashPasswordSha3 } = await import("./crypto");
+  return apiSendJson<{ token: string; user: string }>("POST", "/api/v1/auth/login", {
+    user: credentials.user,
+    // teamserver 只接受 SHA3-256 十六进制摘要，明文密码不进网络。
+    password_sha3: await hashPasswordSha3(credentials.password),
+  });
+}

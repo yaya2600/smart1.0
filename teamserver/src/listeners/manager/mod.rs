@@ -471,15 +471,29 @@ impl ListenerManager {
             }
         }
 
-        let was_running = existing.state.status == ListenerStatus::Running;
-        if was_running {
-            self.stop_locked(config.name()).await?;
+        // 数据库中遗留的 Running 状态可能是上一个进程留下的陈旧标记，本进程从未启动过该
+        // listener（active_handles 为空）。此时停止会得到 ListenerNotRunning；该状态在配置
+        // 替换语义下等价于「已经不在运行」，按幂等 no-op 处理，避免启动同步直接失败退出。
+        let stale_running = existing.state.status == ListenerStatus::Running;
+        if stale_running {
+            if let Err(error) = self.stop_locked(config.name()).await {
+                if !matches!(error, ListenerManagerError::ListenerNotRunning { .. }) {
+                    return Err(error);
+                }
+                tracing::info!(
+                    listener = config.name(),
+                    "listener marked running in database has no live runtime; treating as stopped"
+                );
+            }
         }
 
         repository.update(&config).await?;
         repository.set_state(config.name(), ListenerStatus::Stopped, None).await?;
 
-        if was_running {
+        // 之前在运行的 listener 用新配置重新拉起：否则一次「数据库残留 Running」的冷启动会把
+        // listener 停成 Stopped 后无人启动（restore_running 只看 Running，start_new_profile_listeners
+        // 只看 Created），listener 实际不会监听端口。启动失败照旧向上冒泡，交给调用方处理。
+        if stale_running {
             match self.start_locked(config.name()).await {
                 Ok(summary) => return Ok(summary),
                 Err(error) => return Err(error),
@@ -628,7 +642,11 @@ impl ListenerManager {
             if listener.state.status == ListenerStatus::Running
                 && let Err(error) = self.start(&listener.name).await
             {
-                first_error.get_or_insert(error);
+                // 已经在运行属于幂等达成，不是失败：启动同步阶段可能已被前面的步骤拉起
+                // （例如 sync_profile 的重复-更新路径重启了该 listener），这里不能再当错误冒泡。
+                if !matches!(error, ListenerManagerError::ListenerAlreadyRunning { .. }) {
+                    first_error.get_or_insert(error);
+                }
             }
         }
 

@@ -14,7 +14,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use red_cell_common::config::{LogFormat, LogRotation, Profile};
+    use red_cell_common::config::{LogFormat, LogRotation, Profile, escape_hcl_string};
     use tempfile::TempDir;
 
     use super::config::resolve_logging_config_with_override;
@@ -73,7 +73,7 @@ mod tests {
                         Level = "info"
                         Format = "Json"
                         File {{
-                          Directory = "{log_dir}"
+                          Directory = "{}"
                           Prefix = "teamserver.log"
                           Rotation = "Never"
                         }}
@@ -87,7 +87,8 @@ mod tests {
                     }}
 
                     Demon {{}}
-                    "#
+                    "#,
+                    escape_hcl_string(&log_dir),
                 ));
 
                 if let Err(error) = init_tracing(Some(&profile), false) {
@@ -108,7 +109,7 @@ mod tests {
                         Level = "info"
                         Format = "Json"
                         File {{
-                          Directory = "{log_dir}"
+                          Directory = "{}"
                           Prefix = "teamserver.log"
                           Rotation = "Never"
                         }}
@@ -122,7 +123,8 @@ mod tests {
                     }}
 
                     Demon {{}}
-                    "#
+                    "#,
+                    escape_hcl_string(&log_dir),
                 ));
 
                 let guard = match init_tracing(Some(&profile), false) {
@@ -146,7 +148,7 @@ mod tests {
                         Level = "info"
                         Format = "Pretty"
                         File {{
-                          Directory = "{log_dir}"
+                          Directory = "{}"
                           Prefix = "teamserver.log"
                           Rotation = "Never"
                         }}
@@ -160,7 +162,8 @@ mod tests {
                     }}
 
                     Demon {{}}
-                    "#
+                    "#,
+                    escape_hcl_string(&log_dir),
                 ));
 
                 let guard = match init_tracing(Some(&profile), false) {
@@ -217,7 +220,7 @@ mod tests {
                         Level = "info"
                         Format = "Json"
                         File {{
-                          Directory = "{log_dir}"
+                          Directory = "{}"
                           Prefix = "teamserver.log"
                           Rotation = "Never"
                         }}
@@ -231,7 +234,8 @@ mod tests {
                     }}
 
                     Demon {{}}
-                    "#
+                    "#,
+                    escape_hcl_string(&log_dir),
                 ));
 
                 match init_tracing(Some(&profile), false) {

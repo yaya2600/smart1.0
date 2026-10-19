@@ -14,7 +14,7 @@ fn make_tracker_and_callback(
 }
 
 fn tracker_len(tracker: Py<PyList>) -> usize {
-    Python::with_gil(|py| tracker.bind(py).len())
+    Python::attach(|py| tracker.bind(py).len())
 }
 
 #[allow(clippy::await_holding_lock)]
@@ -28,7 +28,7 @@ async fn emit_agent_checkin_invokes_registered_callbacks() -> Result<(), Box<dyn
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -45,7 +45,7 @@ async fn emit_agent_checkin_invokes_registered_callbacks() -> Result<(), Box<dyn
     runtime.emit_agent_checkin(0x00AB_CDEF).await?;
 
     let (count, event_type) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;
@@ -68,7 +68,7 @@ async fn emit_command_output_invokes_registered_callbacks() -> Result<(), Box<dy
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -85,7 +85,7 @@ async fn emit_command_output_invokes_registered_callbacks() -> Result<(), Box<dy
     runtime.emit_command_output(0x00AB_CDEF, 42, 1, "hello world").await?;
 
     let (count, output) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;
@@ -108,7 +108,7 @@ async fn emit_agent_checkin_skips_unknown_agent() -> Result<(), Box<dyn std::err
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -138,7 +138,7 @@ async fn emit_callback_exception_does_not_propagate() -> Result<(), Box<dyn std:
     let (tracker, bad_cb, good_cb) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<(Py<PyList>, Py<PyAny>, Py<PyAny>)> {
+            Python::attach(|py| -> PyResult<(Py<PyList>, Py<PyAny>, Py<PyAny>)> {
                 runtime.install_api_module(py)?;
                 let helper = PyModule::from_code(
                     py,
@@ -186,7 +186,7 @@ async fn emit_agent_registered_invokes_registered_callbacks()
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -203,7 +203,7 @@ async fn emit_agent_registered_invokes_registered_callbacks()
     runtime.emit_agent_registered(0x00AB_CDEF).await?;
 
     let (count, event_type) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;
@@ -226,7 +226,7 @@ async fn emit_agent_dead_invokes_registered_callbacks() -> Result<(), Box<dyn st
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -243,7 +243,7 @@ async fn emit_agent_dead_invokes_registered_callbacks() -> Result<(), Box<dyn st
     runtime.emit_agent_dead(0x00AB_CDEF).await?;
 
     let (count, event_type) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;
@@ -266,7 +266,7 @@ async fn emit_loot_captured_invokes_registered_callbacks() -> Result<(), Box<dyn
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -294,7 +294,7 @@ async fn emit_loot_captured_invokes_registered_callbacks() -> Result<(), Box<dyn
     runtime.emit_loot_captured(&loot).await?;
 
     let (count, kind) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;
@@ -317,7 +317,7 @@ async fn emit_task_created_invokes_registered_callbacks() -> Result<(), Box<dyn 
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -343,7 +343,7 @@ async fn emit_task_created_invokes_registered_callbacks() -> Result<(), Box<dyn 
     runtime.emit_task_created(0x00AB_CDEF, &job).await?;
 
     let (count, cmd_line) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;
@@ -366,7 +366,7 @@ async fn emit_agent_registered_skips_unknown_agent() -> Result<(), Box<dyn std::
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -395,7 +395,7 @@ async fn emit_agent_dead_skips_unknown_agent() -> Result<(), Box<dyn std::error:
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 make_tracker_and_callback(
                     &runtime,
                     py,
@@ -470,7 +470,7 @@ async fn emit_agent_checkin_passes_full_agent_data() -> Result<(), Box<dyn std::
     let (tracker, callback) = tokio::task::spawn_blocking({
             let runtime = runtime.clone();
             move || {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     make_tracker_and_callback(
                         &runtime,
                         py,
@@ -487,7 +487,7 @@ async fn emit_agent_checkin_passes_full_agent_data() -> Result<(), Box<dyn std::
     runtime.emit_agent_checkin(0x00AB_CDEF).await?;
 
     let result = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(String, String, String, String, String, String, bool)> {
+        Python::attach(|py| -> PyResult<(String, String, String, String, String, String, bool)> {
             let list = tracker.bind(py);
             let tuple = list.get_item(0)?;
             Ok((
@@ -522,7 +522,7 @@ async fn emit_command_output_passes_all_fields() -> Result<(), Box<dyn std::erro
     let (tracker, callback) = tokio::task::spawn_blocking({
             let runtime = runtime.clone();
             move || {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     make_tracker_and_callback(
                         &runtime,
                         py,
@@ -539,7 +539,7 @@ async fn emit_command_output_passes_all_fields() -> Result<(), Box<dyn std::erro
     runtime.emit_command_output(0x00AB_CDEF, 42, 7, "test output").await?;
 
     let result = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(String, u32, u32, u32, String)> {
+        Python::attach(|py| -> PyResult<(String, u32, u32, u32, String)> {
             let list = tracker.bind(py);
             let tuple = list.get_item(0)?;
             Ok((
@@ -571,7 +571,7 @@ async fn emit_agent_dead_passes_full_agent_data() -> Result<(), Box<dyn std::err
     let (tracker, callback) = tokio::task::spawn_blocking({
             let runtime = runtime.clone();
             move || {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     make_tracker_and_callback(
                         &runtime,
                         py,
@@ -588,7 +588,7 @@ async fn emit_agent_dead_passes_full_agent_data() -> Result<(), Box<dyn std::err
     runtime.emit_agent_dead(0x00AB_CDEF).await?;
 
     let result = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(String, String, String, String)> {
+        Python::attach(|py| -> PyResult<(String, String, String, String)> {
             let list = tracker.bind(py);
             let tuple = list.get_item(0)?;
             Ok((
@@ -617,7 +617,7 @@ async fn emit_loot_captured_passes_all_fields() -> Result<(), Box<dyn std::error
     let (tracker, callback) = tokio::task::spawn_blocking({
             let runtime = runtime.clone();
             move || {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     make_tracker_and_callback(
                         &runtime,
                         py,
@@ -645,22 +645,20 @@ async fn emit_loot_captured_passes_all_fields() -> Result<(), Box<dyn std::error
     runtime.emit_loot_captured(&loot).await?;
 
     let result = tokio::task::spawn_blocking(move || {
-        Python::with_gil(
-            |py| -> PyResult<(String, u32, u64, String, String, u64, String, String)> {
-                let list = tracker.bind(py);
-                let tuple = list.get_item(0)?;
-                Ok((
-                    tuple.get_item(0)?.extract()?,
-                    tuple.get_item(1)?.extract()?,
-                    tuple.get_item(2)?.extract()?,
-                    tuple.get_item(3)?.extract()?,
-                    tuple.get_item(4)?.extract()?,
-                    tuple.get_item(5)?.extract()?,
-                    tuple.get_item(6)?.extract()?,
-                    tuple.get_item(7)?.extract()?,
-                ))
-            },
-        )
+        Python::attach(|py| -> PyResult<(String, u32, u64, String, String, u64, String, String)> {
+            let list = tracker.bind(py);
+            let tuple = list.get_item(0)?;
+            Ok((
+                tuple.get_item(0)?.extract()?,
+                tuple.get_item(1)?.extract()?,
+                tuple.get_item(2)?.extract()?,
+                tuple.get_item(3)?.extract()?,
+                tuple.get_item(4)?.extract()?,
+                tuple.get_item(5)?.extract()?,
+                tuple.get_item(6)?.extract()?,
+                tuple.get_item(7)?.extract()?,
+            ))
+        })
     })
     .await??;
     assert_eq!(result.0, "loot_captured");
@@ -684,7 +682,7 @@ async fn emit_task_created_passes_all_fields() -> Result<(), Box<dyn std::error:
     let (tracker, callback) = tokio::task::spawn_blocking({
             let runtime = runtime.clone();
             move || {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     make_tracker_and_callback(
                         &runtime,
                         py,
@@ -710,22 +708,20 @@ async fn emit_task_created_passes_all_fields() -> Result<(), Box<dyn std::error:
     runtime.emit_task_created(0x00AB_CDEF, &job).await?;
 
     let result = tokio::task::spawn_blocking(move || {
-        Python::with_gil(
-            |py| -> PyResult<(String, u32, u32, u32, String, String, String, String)> {
-                let list = tracker.bind(py);
-                let tuple = list.get_item(0)?;
-                Ok((
-                    tuple.get_item(0)?.extract()?,
-                    tuple.get_item(1)?.extract()?,
-                    tuple.get_item(2)?.extract()?,
-                    tuple.get_item(3)?.extract()?,
-                    tuple.get_item(4)?.extract()?,
-                    tuple.get_item(5)?.extract()?,
-                    tuple.get_item(6)?.extract()?,
-                    tuple.get_item(7)?.extract()?,
-                ))
-            },
-        )
+        Python::attach(|py| -> PyResult<(String, u32, u32, u32, String, String, String, String)> {
+            let list = tracker.bind(py);
+            let tuple = list.get_item(0)?;
+            Ok((
+                tuple.get_item(0)?.extract()?,
+                tuple.get_item(1)?.extract()?,
+                tuple.get_item(2)?.extract()?,
+                tuple.get_item(3)?.extract()?,
+                tuple.get_item(4)?.extract()?,
+                tuple.get_item(5)?.extract()?,
+                tuple.get_item(6)?.extract()?,
+                tuple.get_item(7)?.extract()?,
+            ))
+        })
     })
     .await??;
     assert_eq!(result.0, "task_created");
@@ -750,7 +746,7 @@ async fn emit_loot_captured_exception_does_not_block_subsequent_callbacks()
     let (tracker, bad_cb, good_cb) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<(Py<PyList>, Py<PyAny>, Py<PyAny>)> {
+            Python::attach(|py| -> PyResult<(Py<PyList>, Py<PyAny>, Py<PyAny>)> {
                 runtime.install_api_module(py)?;
                 let helper = PyModule::from_code(
                     py,
@@ -793,7 +789,7 @@ async fn emit_loot_captured_exception_does_not_block_subsequent_callbacks()
     runtime.emit_loot_captured(&loot).await?;
 
     let (count, kind) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;
@@ -893,7 +889,7 @@ async fn register_callback_rejects_invalid_event_type() -> Result<(), Box<dyn st
     let handle = std::thread::spawn({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<String> {
+            Python::attach(|py| -> PyResult<String> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let noop = py.eval(pyo3::ffi::c_str!("lambda event: None"), None, None)?;
@@ -922,7 +918,7 @@ async fn register_callback_rejects_non_callable() -> Result<(), Box<dyn std::err
     let handle = std::thread::spawn({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<String> {
+            Python::attach(|py| -> PyResult<String> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let not_callable = py.eval(pyo3::ffi::c_str!("42"), None, None)?;
@@ -953,7 +949,7 @@ async fn multiple_callbacks_same_event_all_fire() -> Result<(), Box<dyn std::err
     let (tracker, cb1, cb2, cb3) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<(Py<PyList>, Py<PyAny>, Py<PyAny>, Py<PyAny>)> {
+            Python::attach(|py| -> PyResult<(Py<PyList>, Py<PyAny>, Py<PyAny>, Py<PyAny>)> {
                 runtime.install_api_module(py)?;
                 let tracker = PyList::empty(py);
                 let locals = pyo3::types::PyDict::new(py);
@@ -986,7 +982,7 @@ async fn multiple_callbacks_same_event_all_fire() -> Result<(), Box<dyn std::err
     runtime.emit_agent_checkin(0x00AB_CDEF).await?;
 
     let items = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<Vec<String>> {
+        Python::attach(|py| -> PyResult<Vec<String>> {
             let list = tracker.bind(py);
             (0..list.len())
                 .map(|i| list.get_item(i).and_then(|item| item.extract::<String>()))

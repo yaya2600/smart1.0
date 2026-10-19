@@ -4,8 +4,8 @@ use super::*;
 async fn build_payload_compiler_exits_nonzero_returns_command_failed()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_fail = "#!/bin/sh\necho 'stub compiler error' >&2\nexit 1\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_fail = StubBehaviour::failing("stub compiler error");
     let (service, listener, request) = setup_build_fixture(&temp, nasm_ok, gcc_fail)?;
 
     let error = service
@@ -24,8 +24,8 @@ async fn build_payload_compiler_exits_nonzero_returns_command_failed()
 async fn build_payload_assembler_exits_nonzero_returns_command_failed()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_fail = "#!/bin/sh\necho 'stub assembler error' >&2\nexit 1\n";
-    let gcc_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'payload' > \"$1\"; break; fi; shift; done\n";
+    let nasm_fail = StubBehaviour::failing("stub assembler error");
+    let gcc_ok = StubBehaviour::gcc_ok();
     let (service, listener, request) = setup_build_fixture(&temp, nasm_fail, gcc_ok)?;
 
     let error = service
@@ -44,8 +44,8 @@ async fn build_payload_assembler_exits_nonzero_returns_command_failed()
 async fn build_payload_compiler_failure_populates_diagnostics()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_fail = "#!/bin/sh\necho \"src/Demon.c:42:8: error: 'foo' undeclared\" >&2\nexit 1\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_fail = StubBehaviour::failing("src/Demon.c:42:8: error: 'foo' undeclared");
     let (service, listener, request) = setup_build_fixture(&temp, nasm_ok, gcc_fail)?;
 
     let error = service
@@ -82,8 +82,10 @@ async fn build_payload_compiler_failure_surfaces_unstructured_stderr()
     // leaving operators staring at `exit 1` with no context. The stderr_tail
     // field must capture these lines verbatim.
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_fail = "#!/bin/sh\necho 'cc1: fatal error: include/windows.h: No such file or directory' >&2\necho 'compilation terminated.' >&2\nexit 1\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_fail = StubBehaviour::failing(
+        "cc1: fatal error: include/windows.h: No such file or directory\ncompilation terminated.",
+    );
     let (service, listener, request) = setup_build_fixture(&temp, nasm_ok, gcc_fail)?;
 
     let error = service
@@ -121,10 +123,10 @@ async fn build_payload_stderr_tail_caps_line_count() -> Result<(), Box<dyn std::
     // can spew thousands of lines; we keep only the first MAX_STDERR_TAIL_LINES
     // because the first fatal error is what the operator needs to see.
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
     // Emit 200 stderr lines, then exit 1. The tail must cap at 50.
-    let gcc_fail =
-        "#!/bin/sh\nfor i in $(seq 1 200); do echo \"noise line $i\" >&2; done\nexit 1\n";
+    let noise = (1..=200).map(|i| format!("noise line {i}")).collect::<Vec<_>>().join("\n");
+    let gcc_fail = StubBehaviour::failing(noise);
     let (service, listener, request) = setup_build_fixture(&temp, nasm_ok, gcc_fail)?;
 
     let error = service

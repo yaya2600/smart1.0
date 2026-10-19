@@ -20,7 +20,9 @@ use super::state::TeamserverState;
 
 /// Build the main teamserver router used by the binary and integration tests.
 pub fn build_router(state: TeamserverState) -> Router {
-    let api = state.api.clone();
+    // 把操作员会话注册表注入 REST 运行时，使 /api/v1 支持
+    // `POST /auth/login` 签发的 session token（master UI 登录后的唯一凭证形式）。
+    let api = state.api.clone().with_auth_service(state.auth.clone());
 
     let mut router = Router::new()
         .route("/havoc", get(crate::websocket_handler::<TeamserverState>))

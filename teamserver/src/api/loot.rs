@@ -18,7 +18,10 @@ use crate::database::LootFilter;
 use crate::{AuthorizationError, LootRecord, TeamserverError};
 
 use super::agents::{authorize_agent_access, operator_may_access_agent};
-use super::{ApiErrorBody, ReadApiAccess, TaskAgentApiAccess, json_error_response, now_rfc3339, record_audit_entry};
+use super::{
+    ApiErrorBody, ReadApiAccess, TaskAgentApiAccess, json_error_response, now_rfc3339,
+    record_audit_entry,
+};
 use crate::{AuditResultStatus, parameter_object};
 
 /// Upper bound on rows fetched from the loot table when ACL filtering is
@@ -176,7 +179,6 @@ impl JobQuery {
     }
 }
 
-
 // ── Credential ingest DTOs ────────────────────────────────────────────────────
 
 /// Request body for `POST /credentials` (external tool ingest).
@@ -258,11 +260,7 @@ async fn ensure_import_agent(state: &TeamserverState) -> Result<(), CredentialAp
         last_call_in: String::new(),
         archon_magic: None,
     };
-    state
-        .database
-        .agents()
-        .create_full(&record, IMPORT_AGENT_LISTENER, 0, false, false)
-        .await?;
+    state.database.agents().create_full(&record, IMPORT_AGENT_LISTENER, 0, false, false).await?;
     Ok(())
 }
 
@@ -331,7 +329,9 @@ impl IntoResponse for CredentialApiError {
                     }
                     Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
                     Self::NotFound { .. } => (StatusCode::NOT_FOUND, "credential_not_found"),
-                    Self::InvalidIngest { .. } => (StatusCode::BAD_REQUEST, "invalid_credential_ingest"),
+                    Self::InvalidIngest { .. } => {
+                        (StatusCode::BAD_REQUEST, "invalid_credential_ingest")
+                    }
                     Self::Teamserver(_) | Self::Authorization(_) => {
                         (StatusCode::INTERNAL_SERVER_ERROR, "credential_api_error")
                     }
@@ -470,7 +470,6 @@ pub(super) async fn get_credential(
 
     credential_summary(record).map(Json).ok_or(CredentialApiError::NotFound { id: credential_id })
 }
-
 
 #[utoipa::path(
     post,
@@ -948,8 +947,52 @@ fn optional_contains_filter(value: Option<&str>, filter: Option<&str>) -> bool {
     filter.is_none_or(|filter| value.is_some_and(|value| value.contains(filter)))
 }
 
-fn sanitize_filename(filename: &str) -> String {
-    let sanitized = filename.replace(['"', '\n', '\r'], "_");
+/// `sanitize_filename` 允许保留的非字母数字 ASCII 字符。
+///
+/// 逐项说明保留理由：
+/// - `.`：扩展名分隔符，是文件名的必要组成部分
+/// - `_` `-`：常见文件名分隔符
+/// - ` `：空格在引号内是安全的，且真实文件名常含空格
+/// - `(` `)` `[` `]`：版本号与序号常见写法，如 `payload (1).exe`
+/// - `,` `=` `&` `'` `+` `#` `%` `~` `!` `$` `@` `^`：散装符号，
+///   均不参与 HTTP 头结构，也无须转义
+/// 注意：此处刻意不包含 `"` `\\` `;` 以及任何控制字符。
+const SAFE_FILENAME_CHARS: [char; 20] = [
+    '.', '_', '-', ' ', '(', ')', '[', ']', ',', '=', '&', '\'', '+', '#', '%', '~', '!', '$', '@',
+    '^',
+];
+
+/// 把任意来源的文件名清洗成可安全嵌入 `Content-Disposition` 头的值。
+///
+/// 该头是「行式」的：值里出现 CR/LF 会截断头部从而注入任意响应头；出现 `"` 会
+/// 提前闭合 `filename="..."` 并追加额外参数；出现 `\` 在部分解析器里会被当成
+/// 转义符吞掉后续字符。因此这里按白名单思路处理：
+/// 1. 去掉首尾空白（含 CR/LF/Tab）；
+/// 2. 只保留安全字符，其余一律替换为 `_`；
+/// 3. 截断过长名字，避免超长头导致上游代理丢弃整个响应；
+/// 4. 去掉仅由点组成的名字，避免目录穿越式文件名。
+/// 清洗后为空（或原值本就不可用）时回退到固定名 `loot.bin`。
+/// 提升为 `pub(super)`：`api::payload` 的下载响应拼装同一个
+/// `Content-Disposition` 头，必须复用同一套清洗规则，避免两处策略漂移
+/// （历史上正是 payload 侧漏了清洗）。
+pub(super) fn sanitize_filename(filename: &str) -> String {
+    // 白名单与长度上限：下载文件名不影响业务语义，取保守值即可。
+    const MAX_FILENAME_LEN: usize = 128;
+
+    let mut sanitized: String = filename
+        .trim()
+        .chars()
+        .take(MAX_FILENAME_LEN)
+        .map(
+            |c| if c.is_ascii_alphanumeric() || SAFE_FILENAME_CHARS.contains(&c) { c } else { '_' },
+        )
+        .collect();
+
+    // 仅由点组成（"."、".."）在文件系统里有特殊含义，直接丢弃主体。
+    if !sanitized.is_empty() && sanitized.chars().all(|c| c == '.') {
+        sanitized.clear();
+    }
+
     if sanitized.is_empty() { "loot.bin".to_owned() } else { sanitized }
 }
 

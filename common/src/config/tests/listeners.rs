@@ -797,6 +797,86 @@ fn validates_rest_api_configuration() {
 }
 
 #[test]
+fn rejects_rest_api_configuration_with_duplicate_key_values() {
+    // 复现 havoc.yaotl 的配置笔误：Analyst 与 Operator 配了同一个 Value。
+    // lookup_key_ct 命中后取「最后一个匹配」，两条同值 key 会让角色被静默覆盖，
+    // 因此 validate 必须在启动前拒绝这种配置。
+    let profile = Profile::parse(
+        r#"
+            Teamserver {
+              Host = "127.0.0.1"
+              Port = 40056
+            }
+
+            Operators {
+              user "neo" {
+                Password = "password1234"
+              }
+            }
+
+            Api {
+              RateLimitPerMinute = 120
+              key "test-operator" {
+                Value = "changeme-api-key"
+              }
+              key "test-analyst" {
+                Value = "changeme-api-key"
+                Role = "Analyst"
+              }
+            }
+
+            Demon {}
+            "#,
+    )
+    .expect("profile should parse");
+
+    let error = profile.validate().expect_err("profile should be invalid");
+    assert!(
+        error.errors.iter().any(|message| {
+            message.contains("same Value")
+                && message.contains("test-operator")
+                && message.contains("test-analyst")
+        }),
+        "expected a duplicate-Value error naming both keys, got {:?}",
+        error.errors
+    );
+}
+
+#[test]
+fn accepts_rest_api_configuration_with_distinct_key_values() {
+    let profile = Profile::parse(
+        r#"
+            Teamserver {
+              Host = "127.0.0.1"
+              Port = 40056
+            }
+
+            Operators {
+              user "neo" {
+                Password = "password1234"
+              }
+            }
+
+            Api {
+              RateLimitPerMinute = 120
+              key "test-operator" {
+                Value = "changeme-api-key"
+              }
+              key "test-analyst" {
+                Value = "changeme-analyst-key"
+                Role = "Analyst"
+              }
+            }
+
+            Demon {}
+            "#,
+    )
+    .expect("profile should parse");
+
+    assert!(profile.validate().is_ok(), "distinct key values must validate");
+}
+
+#[test]
 fn rejects_rest_api_configuration_without_keys() {
     let profile = Profile::parse(
         r#"

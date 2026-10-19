@@ -1,3 +1,5 @@
+use super::escape::escape_hcl_string;
+
 mod listeners;
 mod operators;
 mod profile;
@@ -120,3 +122,40 @@ const HAVOC_DATA_PROFILE: &str = r#"
           Sleep = 2
         }
     "#;
+
+#[test]
+fn escape_hcl_string_doubles_backslashes() {
+    // HCL treats `\` as an escape introducer; hcl-edit silently drops the
+    // backslash and the following byte for unknown escape sequences, so a raw
+    // Windows path embedded in a string literal would be mangled.
+    assert_eq!(
+        escape_hcl_string(r"C:\Users\admin\AppData\Local\Temp"),
+        r"C:\\Users\\admin\\AppData\\Local\\Temp"
+    );
+}
+
+#[test]
+fn escape_hcl_string_round_trips_windows_paths_through_hcl() {
+    let path = r"C:\Users\admin\server.crt";
+    let hcl = format!(r#"a = "{}""#, escape_hcl_string(path));
+
+    #[derive(serde::Deserialize)]
+    struct Holder {
+        a: String,
+    }
+
+    let parsed: Holder = hcl::from_str(&hcl).expect("escaped HCL should parse");
+    assert_eq!(parsed.a, path, "escaped value must survive the HCL round trip");
+}
+
+#[test]
+fn escape_hcl_string_escapes_double_quotes() {
+    assert_eq!(escape_hcl_string(r#"say "hi""#), r#"say \"hi\""#);
+}
+
+#[test]
+fn escape_hcl_string_leaves_plain_values_untouched() {
+    assert_eq!(escape_hcl_string("plain-value"), "plain-value");
+    assert_eq!(escape_hcl_string(""), "");
+    assert_eq!(escape_hcl_string("/usr/local/bin"), "/usr/local/bin");
+}

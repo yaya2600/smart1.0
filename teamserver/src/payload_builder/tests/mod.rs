@@ -14,6 +14,7 @@ mod cache;
 mod config;
 mod constructor;
 mod pe;
+mod support;
 mod util;
 
 // ── Shared test helpers ──────────────────────────────────────────────────

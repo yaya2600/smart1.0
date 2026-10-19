@@ -24,6 +24,9 @@ use tokio::sync::Mutex;
 use tracing::{debug, instrument};
 use utoipa::ToSchema;
 
+use crate::auth::AuthService;
+use crate::rbac::session_token;
+
 use super::errors::json_error_response;
 
 use auth_failure::AuthFailureTracker;
@@ -49,6 +52,11 @@ pub(crate) const MAX_FAILED_API_AUTH_ATTEMPTS: u32 = auth_failure::MAX_FAILED_AP
 pub enum AuthMethod {
     /// Authenticated via a static API key in the `X-API-Key` header.
     ApiKey,
+    /// Authenticated via an operator session token issued by `POST /auth/login`.
+    ///
+    /// Let the React/Tauri master UI reuse the same RBAC machinery as the CLI
+    /// client without shipping a long-lived API key inside the desktop bundle.
+    SessionToken,
 }
 
 /// Authenticated REST API identity.
@@ -72,6 +80,13 @@ pub struct ApiRuntime {
     rate_limit: ApiRateLimit,
     windows: Arc<Mutex<BTreeMap<RateLimitSubject, RateLimitWindow>>>,
     auth_failure_tracker: AuthFailureTracker,
+    /// 操作员会话注册表（可选）。
+    ///
+    /// REST 中间件只能拿到 `ApiRuntime` 作为状态（见 [`crate::api::api_routes`]
+    /// 的 `route_layer`），因此把 `AuthService` 收进这里，让 `/api/v1` 既能用
+    /// 静态 API key，也能用 `POST /auth/login` 签发的 session token。
+    /// 未注入时 session token 路径直接视为无凭证，行为与历史版本一致。
+    auth_service: Option<AuthService>,
 }
 
 impl ApiRuntime {
@@ -112,7 +127,24 @@ impl ApiRuntime {
             rate_limit: ApiRateLimit { requests_per_minute },
             windows: Arc::new(Mutex::new(BTreeMap::new())),
             auth_failure_tracker: AuthFailureTracker::new(),
+            auth_service: None,
         })
+    }
+
+    /// 注入操作员会话注册表，启用 REST 侧的 session token 认证。
+    ///
+    /// 生产路径由 [`crate::app::router::build_router`] 调用；测试里可按需注入
+    /// 以验证过期 token、角色继承等场景。
+    #[must_use]
+    pub fn with_auth_service(mut self, auth: AuthService) -> Self {
+        self.auth_service = Some(auth);
+        self
+    }
+
+    /// 返回已注入的操作员会话注册表（若有）。
+    #[must_use]
+    pub fn auth_service(&self) -> Option<&AuthService> {
+        self.auth_service.as_ref()
     }
 
     /// Return whether protected API routes are enabled.
@@ -127,15 +159,19 @@ impl ApiRuntime {
         self.rate_limit
     }
 
+    /// Authenticate a request against static API keys, then against operator
+    /// session tokens.
+    ///
+    /// `auth` is the operator session registry; it is only consulted when the
+    /// request did not present a valid static API key, so the API-key path keeps
+    /// its existing timing profile. A session token is honoured only after an
+    /// explicit expiry check (see [`ApiRuntime::identity_for_session`]) because
+    /// [`AuthService::session_for_token`] does not validate expiry itself.
     async fn authenticate(
         &self,
         headers: &HeaderMap,
         client_ip: Option<IpAddr>,
     ) -> Result<ApiIdentity, ApiAuthError> {
-        if !self.enabled() {
-            return Err(ApiAuthError::Disabled);
-        }
-
         // Block IPs that have exceeded the failed-auth threshold before performing
         // any HMAC work. This prevents brute-forcing the key store at HMAC throughput.
         if let Some(ip) = client_ip {
@@ -144,6 +180,56 @@ impl ApiRuntime {
                     retry_after_seconds: RATE_LIMIT_WINDOW.as_secs(),
                 });
             }
+        }
+
+        // 静态 API key 优先：命中即返回，行为与历史版本完全一致。
+        match self.authenticate_api_key(headers, client_ip).await {
+            Ok(identity) => Ok(identity),
+            Err(error) => {
+                // 只有请求没显式携带 x-api-key 时才回落 session token：
+                // 带 x-api-key 的请求明硬件是静态 key 意图，不允许被 session token 顶替，
+                // 否则一个无效 key 就能把限流桶和失败计数都跳过。
+                if headers.get(API_KEY_HEADER).is_none() {
+                    if let Some(identity) = self.identity_for_session(headers).await {
+                        return Ok(identity);
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Resolve a REST identity from an operator session token, honouring expiry.
+    ///
+    /// Returns `None` when no token is present, the header is malformed, the
+    /// token is unknown, or the session has exceeded the TTL / idle timeout.
+    async fn identity_for_session(&self, headers: &HeaderMap) -> Option<ApiIdentity> {
+        let auth = self.auth_service.as_ref()?;
+        let token = session_token(headers).ok()?;
+        let session = auth.session_for_token(&token).await?;
+
+        // session_for_token 只做恒定时间查找，不校验过期；这里必须显式补齐，
+        // 否则已过期的 token 会被当成永久有效凭证。
+        if session.expiry_at(Instant::now(), &auth.session_policy()).is_some() {
+            debug!(username = %session.username, "rejected expired session token on rest api");
+            return None;
+        }
+
+        Some(ApiIdentity {
+            key_id: session.username,
+            role: session.role,
+            auth_method: AuthMethod::SessionToken,
+        })
+    }
+
+    /// Authenticate against the static API-key store (the historical behaviour).
+    async fn authenticate_api_key(
+        &self,
+        headers: &HeaderMap,
+        client_ip: Option<IpAddr>,
+    ) -> Result<ApiIdentity, ApiAuthError> {
+        if !self.enabled() {
+            return Err(ApiAuthError::Disabled);
         }
 
         let presented_key = match key::extract_api_key(headers) {
@@ -350,6 +436,7 @@ mod tests {
             rate_limit: ApiRateLimit { requests_per_minute },
             windows: Arc::new(Mutex::new(BTreeMap::new())),
             auth_failure_tracker: AuthFailureTracker::new(),
+            auth_service: None,
         }
     }
 
@@ -413,6 +500,7 @@ mod tests {
                 ),
             ]))),
             auth_failure_tracker: AuthFailureTracker::new(),
+            auth_service: None,
         };
 
         api.check_rate_limit(&RateLimitSubject::PresentedCredential(hash_api_key(

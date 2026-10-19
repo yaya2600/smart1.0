@@ -481,6 +481,61 @@ async fn sync_profile_updates_existing_listener_via_duplicate_path()
     Ok(())
 }
 
+/// 数据库里遗留 Running 状态（上一个进程留下的陈旧标记）时，sync_profile 的重复-更新路径
+/// 不得因 `listener not running` 而失败：本进程从未启动过该 listener。
+#[tokio::test]
+async fn sync_profile_tolerates_stale_running_state() -> Result<(), ListenerManagerError> {
+    use red_cell_common::config::Profile;
+    let manager = manager().await?;
+
+    // 预创建 listener（Created 状态），再手工把数据库状态改写成陈旧 Running。
+    let port = available_port()
+        .map_err(|error| ListenerManagerError::InvalidConfig { message: error.to_string() })?;
+    manager.create(http_listener("stale", port)).await?;
+    manager.repository().set_state("stale", ListenerStatus::Running, None).await?;
+
+    let profile = Profile::parse(&format!(
+        r#"
+        Teamserver {{
+          Host = "127.0.0.1"
+          Port = 40056
+        }}
+
+        Operators {{
+          user "operator" {{
+            Password = "password1234"
+          }}
+        }}
+
+        Listeners {{
+          Http = [{{
+            Name = "stale"
+            Hosts = ["127.0.0.1"]
+            HostBind = "127.0.0.1"
+            HostRotation = "round-robin"
+            PortBind = {port}
+            Secure = false
+          }}]
+        }}
+
+        Demon {{}}
+        "#,
+    ))
+    .expect("profile should parse");
+
+    // 启动同步必须成功，并把 listener 落到 Stopped（交由 restore_running 决定是否拉起）。
+    manager.sync_profile(&profile).await?;
+    manager.restore_running().await?;
+
+    let summary = manager.summary("stale").await?;
+    assert_eq!(summary.state.status, ListenerStatus::Running);
+
+    // 收尾：停掉，避免端口泄漏影响后续测试。
+    manager.stop("stale").await?;
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn sync_profile_mixed_remove_update_and_add() -> Result<(), ListenerManagerError> {
     use red_cell_common::config::Profile;
@@ -1134,7 +1189,7 @@ async fn process_demon_transport_fires_plugin_agent_registered_event()
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 runtime.install_api_module_for_test(py)?;
                 let tracker = PyList::empty(py);
                 let locals = PyDict::new(py);
@@ -1176,7 +1231,7 @@ async fn process_demon_transport_fires_plugin_agent_registered_event()
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let (count, event_type) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;

@@ -15,7 +15,7 @@ egui_extras = { version = "0.32.1", features = ["image"] }
 eframe = "0.32.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 futures-util = "0.3"
-pyo3 = { version = "0.23", features = ["abi3-py310"] }
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
 red-cell-common = { path = "../common" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rfd = "0.15"

@@ -1,5 +1,6 @@
 //! Havoc-compatible teamserver profile parsing.
 
+mod escape;
 mod serde_helpers;
 
 mod api;
@@ -16,6 +17,7 @@ pub use demon::{
     BinaryConfig, DemonConfig, HeaderConfig, JobExecutionMode, ProcessInjectionConfig,
     VersionedInitSecret,
 };
+pub use escape::escape_hcl_string;
 pub use listeners::{
     DnsListenerConfig, ExternalListenerConfig, HclHttpListenerProxyConfig,
     HclHttpListenerResponseConfig, HttpListenerCertConfig, ListenersConfig,

@@ -218,3 +218,4 @@ fn command_persist_unknown_method_returns_error_callback() {
     let text = decode_error_text(&resp.payload);
     assert!(text.contains("unknown Specter persist method 99"), "unexpected text: {text}");
 }
+

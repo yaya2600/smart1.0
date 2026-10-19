@@ -29,22 +29,11 @@ async fn build_payload_uses_toolchain_and_returns_compiled_bytes()
     std::fs::create_dir_all(&templates_dir)?;
     std::fs::write(templates_dir.join("MainStager.c"), "int main(void){return 0;}")?;
 
-    let nasm = bin_dir.join("nasm");
-    let gcc = bin_dir.join("x86_64-w64-mingw32-gcc");
-    std::fs::write(
-        &nasm,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\necho nasm-ok\n",
-    )?;
-    std::fs::write(
-        &gcc,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'payload' > \"$1\"; break; fi; shift; done\necho gcc-ok\n",
-    )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&nasm, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::set_permissions(&gcc, std::fs::Permissions::from_mode(0o755))?;
-    }
+    let nasm = install_stub(&bin_dir.join("nasm"), StubBehaviour::nasm_ok());
+    let gcc = install_stub(
+        &bin_dir.join("x86_64-w64-mingw32-gcc"),
+        StubBehaviour::args_capture(std::path::Path::new(""), "payload").with_stdout("gcc-ok"),
+    );
 
     let unknown_version =
         ToolchainVersion { major: 0, minor: 0, patch: 0, raw: "0.0.0".to_owned() };
@@ -163,38 +152,18 @@ async fn build_payload_x86_uses_x86_compiler_and_win32_nasm_format()
     std::fs::create_dir_all(&templates_dir)?;
     std::fs::write(templates_dir.join("MainStager.c"), "int main(void){return 0;}")?;
 
-    let nasm = bin_dir.join("nasm");
-    let gcc_x64 = bin_dir.join("x86_64-w64-mingw32-gcc");
-    let gcc_x86 = bin_dir.join("i686-w64-mingw32-gcc");
-    std::fs::write(
-        &nasm,
-        format!(
-            "#!/bin/sh\nprintf '%s\n' \"$@\" > '{}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\necho nasm-x86-ok\n",
-            nasm_args.display()
-        ),
-    )?;
-    std::fs::write(
-        &gcc_x64,
-        format!(
-            "#!/bin/sh\nprintf '%s\n' \"$@\" > '{}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'payload-x64' > \"$1\"; break; fi; shift; done\necho gcc-x64-ok\n",
-            gcc_x64_args.display()
-        ),
-    )?;
-    std::fs::write(
-        &gcc_x86,
-        format!(
-            "#!/bin/sh\nprintf '%s\n' \"$@\" > '{}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'payload-x86' > \"$1\"; break; fi; shift; done\necho gcc-x86-ok\n",
-            gcc_x86_args.display()
-        ),
-    )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&nasm, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::set_permissions(&gcc_x64, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::set_permissions(&gcc_x86, std::fs::Permissions::from_mode(0o755))?;
-    }
-
+    let nasm = install_stub(
+        &bin_dir.join("nasm"),
+        StubBehaviour::args_capture(&nasm_args, "asm").with_stdout("nasm-x86-ok"),
+    );
+    let gcc_x64 = install_stub(
+        &bin_dir.join("x86_64-w64-mingw32-gcc"),
+        StubBehaviour::args_capture(&gcc_x64_args, "payload-x64").with_stdout("gcc-x64-ok"),
+    );
+    let gcc_x86 = install_stub(
+        &bin_dir.join("i686-w64-mingw32-gcc"),
+        StubBehaviour::args_capture(&gcc_x86_args, "payload-x86").with_stdout("gcc-x86-ok"),
+    );
     let unknown_version =
         ToolchainVersion { major: 0, minor: 0, patch: 0, raw: "0.0.0".to_owned() };
     let service = PayloadBuilderService::with_paths_for_tests(

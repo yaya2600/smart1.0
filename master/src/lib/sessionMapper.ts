@@ -1,0 +1,137 @@
+//! teamserver agent 记录 → 首页会话记录的映射层。
+//!
+//! 数据来源（证据）：`GET /api/v1/agents` 响应，字段定义见
+//! teamserver/src/api/agents/read.rs 的 `ApiAgentInfo`（serde 已 rename）。
+//! 目标结构：src/data/mockSessions.ts 的 `SessionRecord`，字段与原型
+//! pic/index.html 的 data-* 属性同名，因此映射后可直接复用原有渲染与筛选逻辑。
+import type { AgentKind, SessionRecord, SessionStatus } from "../data/mockSessions";
+
+/** teamserver `GET /api/v1/agents` 的单条记录。 */
+export interface ApiAgentInfo {
+  AgentID: number;
+  Active: boolean;
+  Reason: string;
+  Note: string;
+  Hostname: string;
+  Username: string;
+  DomainName: string;
+  ExternalIP: string;
+  InternalIP: string;
+  ProcessName: string;
+  BaseAddress: number;
+  ProcessPID: number;
+  ProcessTID: number;
+  ProcessPPID: number;
+  ProcessArch: string;
+  Elevated: boolean;
+  OSVersion: string;
+  OSBuild: number;
+  OSArch: string;
+  SleepDelay: number;
+  SleepJitter: number;
+  KillDate: number | null;
+  WorkingHours: number | null;
+  FirstCallIn: string;
+  LastCallIn: string;
+  Listener: string;
+}
+
+/** teamserver `GET /api/v1/health` 的响应。 */
+export interface ApiHealth {
+  status: string;
+  uptime_secs: number;
+  active_operators: number;
+  agents: { active: number; total: number };
+  listeners: { running: number; stopped: number };
+  database: string;
+  plugins: { loaded: number; failed: number; disabled: number };
+}
+
+/** 十六进制基数：agent ID 以十六进制短串展示。 */
+const ID_RADIX = 16;
+/** 短 ID 位数：agent ID 为 32 位无符号整数，8 位十六进制可完整表示。 */
+const SHORT_ID_LENGTH = 8;
+
+/** 把 32 位 agent 编号转成 6 位小写十六进制短 ID，与演示数据同风格。 */
+export function toShortId(agentId: number): string {
+  return (agentId >>> 0).toString(ID_RADIX).padStart(SHORT_ID_LENGTH, "0");
+}
+
+/** 从进程名推断 agent 家族：用于给「会话」列上色。 */
+export function toAgentKind(processName: string): AgentKind {
+  const lower = processName.toLowerCase();
+  if (lower.includes("phantom")) return "Phantom";
+  if (lower.includes("archon")) return "Archon";
+  return "Demon";
+}
+
+/** 取当前时间与给定心跳时刻的差，单位秒；解析失败返回 0。 */
+export function secondsSince(isoTimestamp: string, now: number = Date.now()): number {
+  const parsed = Date.parse(isoTimestamp);
+  if (Number.isNaN(parsed)) return 0;
+  return Math.max(0, Math.floor((now - parsed) / 1000));
+}
+
+/** 把秒数格式化成原型风格的相对时间文案，如 `12s ago` / `4m ago`。 */
+export function formatRelative(seconds: number): string {
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
+
+/** 把心跳时刻格式化成 HH:MM:SS（本地时区），用于抽屉与排序展示。 */
+export function toExactTime(isoTimestamp: string): string {
+  const parsed = Date.parse(isoTimestamp);
+  if (Number.isNaN(parsed)) return "--:--:--";
+  const date = new Date(parsed);
+  const pad = (value: number) => value.toString().padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** 权限级别文案：Elevated=true → SYSTEM，否则「标准用户」。 */
+export function toPermissionLabel(elevated: boolean): string {
+  return elevated ? "SYSTEM" : "标准用户";
+}
+
+/**
+ * agent 记录 → 会话记录。
+ *
+ * 说明：teamserver 没有「域名」独立字段时的回退、以及 OS 版本串的拼装，
+ * 都保持与演示数据相同的展示形态，保证 UI 观感不回退。
+ */
+export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): SessionRecord {
+  // 优先内网 IP（同网段时更能反映真实拓扑），缺失时回退外网 IP。
+  const ip = agent.InternalIP?.trim() || agent.ExternalIP?.trim() || "--";
+  // 操作系统版本串：有版本号就带上 build，便于区分 22H2 / 23H2 等。
+  const os = agent.OSBuild > 0 ? `${agent.OSVersion} ${agent.OSBuild}` : agent.OSVersion;
+  const heartbeat = secondsSince(agent.LastCallIn, now);
+  const status: SessionStatus = agent.Active ? "active" : "sleep";
+
+  return {
+    id: toShortId(agent.AgentID),
+    host: agent.Hostname || "--",
+    domain: agent.DomainName?.trim() || "--",
+    user: agent.Username || "--",
+    ip,
+    process: agent.ProcessName || "--",
+    pid: agent.ProcessPID,
+    os,
+    arch: agent.OSArch || agent.ProcessArch || "--",
+    perm: toPermissionLabel(agent.Elevated),
+    sleep: agent.SleepDelay,
+    jitter: agent.SleepJitter,
+    heartbeat,
+    heartbeatLabel: formatRelative(heartbeat),
+    exact: toExactTime(agent.LastCallIn),
+    status,
+    agent: toAgentKind(agent.ProcessName),
+    listener: agent.Listener || "--",
+    firstSeen: agent.FirstCallIn,
+  };
+}
+
+/** 批量转换，保持 teamserver 返回的原始顺序。 */
+export function toSessionRecords(agents: ApiAgentInfo[], now: number = Date.now()): SessionRecord[] {
+  return agents.map((agent) => toSessionRecord(agent, now));
+}

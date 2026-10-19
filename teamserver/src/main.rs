@@ -13,8 +13,8 @@ use red_cell::{
     DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_WRITE_QUEUE_CAPACITY, Database,
     DatabaseBackupScheduler, DatabaseHealthMonitor, DbMasterKey, EventBus, ListenerManager,
     ListenerManagerError, LoginRateLimiter, NormalizedMakeService, OperatorConnectionManager,
-    PayloadBuilderService, PluginRuntime, SocketRelayManager, TeamserverState, WriteQueue,
-    build_router, spawn_agent_liveness_monitor,
+    PayloadBuildError, PayloadBuilderService, PluginRuntime, SocketRelayManager, TeamserverState,
+    WriteQueue, build_router, spawn_agent_liveness_monitor,
 };
 use red_cell_common::config::{Profile, ProfileValidationError};
 use red_cell_common::tls::{
@@ -239,8 +239,22 @@ async fn main() -> Result<()> {
     }
 
     plugins.attach_listener_manager(listeners.clone()).await;
-    let payload_builder = PayloadBuilderService::from_profile(&profile)
-        .context("failed to validate Demon build toolchain")?;
+    // The Demon payload toolchain (MinGW + NASM) is optional at startup: a host
+    // without it can still operate listeners and sessions; only payload
+    // generation returns `ToolchainUnavailable` until the toolchain is installed.
+    let payload_builder = match PayloadBuilderService::from_profile(&profile) {
+        Ok(builder) => builder,
+        Err(err @ PayloadBuildError::ToolchainUnavailable { .. }) => {
+            warn!(
+                error = %err,
+                "Demon payload build toolchain unavailable — payload generation disabled; listeners and session operation are unaffected"
+            );
+            PayloadBuilderService::disabled_for_tests()
+        }
+        Err(err) => {
+            return Err(err).context("failed to validate Demon build toolchain");
+        }
+    };
     let shutdown = listeners.shutdown_controller();
     let shutdown_timeout = Duration::from_secs(profile.teamserver.drain_timeout_secs.unwrap_or(30));
 

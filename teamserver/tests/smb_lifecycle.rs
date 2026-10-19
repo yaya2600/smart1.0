@@ -10,6 +10,7 @@ mod listener_helpers;
 
 use std::time::Duration;
 
+#[cfg(unix)]
 use listener_helpers::{smb_config, test_manager, unique_pipe_name, wait_for_smb_listener};
 use red_cell::{
     AgentRegistry, Database, EventBus, ListenerManager, ListenerStatus, SocketRelayManager,

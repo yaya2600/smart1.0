@@ -14,8 +14,10 @@ use serde_json::Value;
 use tracing::instrument;
 
 use crate::MAX_AGENT_MESSAGE_LEN;
+use crate::api::session::SessionCredential;
 use crate::api::{api_routes, extract_api_key, session_api_dispatch_line};
 use crate::app::TeamserverState;
+use crate::rbac::{SESSION_TOKEN_HEADER, session_token as extract_session_token};
 
 /// Maximum session WebSocket message size accepted by the teamserver.
 ///
@@ -37,11 +39,22 @@ pub(crate) async fn session_ws_handler(
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     // Re-read the presented credential for per-command REST dispatches (middleware
-    // already validated the key before this handler runs).
-    let api_key = match extract_api_key(&headers) {
-        Ok(k) => k,
+    // already validated the key before this handler runs). A CLI client presents a
+    // static `x-api-key`; the master UI presents an operator session token issued by
+    // `POST /auth/login`, which the REST middleware accepts as well.
+    let credential = match extract_api_key(&headers) {
+        Ok(key) => SessionCredential::ApiKey(key),
         Err(_) => {
-            return axum::http::StatusCode::UNAUTHORIZED.into_response();
+            // gitleaks:allow - 这里只做头部到字符串的转换，不记录任何密钥。
+            let presented = match extract_session_token(&headers) {
+                Ok(token) => SessionCredential::Session(token),
+                Err(error) => {
+                    tracing::debug!(%error, "session websocket rejected: no valid credential");
+                    return axum::http::StatusCode::UNAUTHORIZED.into_response();
+                }
+            };
+            let _ = SESSION_TOKEN_HEADER;
+            presented
         }
     };
 
@@ -50,7 +63,7 @@ pub(crate) async fn session_ws_handler(
 
     let max_msg = state.session_ws_max_message_size.unwrap_or(SESSION_MAX_MESSAGE_SIZE);
     ws.max_message_size(max_msg).on_upgrade(move |socket| async move {
-        run_session_socket(socket, state_for_socket, client_ip, api_key).await;
+        run_session_socket(socket, state_for_socket, client_ip, credential).await;
     })
 }
 
@@ -58,7 +71,7 @@ async fn run_session_socket(
     mut socket: WebSocket,
     state: TeamserverState,
     client_ip: SocketAddr,
-    api_key: String,
+    credential: SessionCredential,
 ) {
     let app = api_routes(state.api.clone()).with_state(state);
 
@@ -102,7 +115,8 @@ async fn run_session_socket(
 
         let cmd = value.get("cmd").and_then(|c| c.as_str()).unwrap_or("").to_owned();
 
-        let out = session_api_dispatch_line(&app, &cmd, &value, client_ip, &api_key).await;
+        let out =
+            session_api_dispatch_line(&app, &cmd, &value, client_ip, credential.clone()).await;
 
         if socket.send(Message::Text(out.into())).await.is_err() {
             break;

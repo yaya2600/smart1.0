@@ -15,7 +15,7 @@ async fn registered_command_callbacks_can_queue_agent_jobs()
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let callback = py.eval(
@@ -72,7 +72,7 @@ async fn register_command_accepts_havoc_keyword_signature() -> Result<(), Box<dy
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let helper = PyModule::from_code(
                     py,
@@ -143,7 +143,7 @@ async fn invoke_registered_command_broadcast_task_id_matches_queued_job()
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let callback = py.eval(
@@ -202,7 +202,7 @@ async fn listener_start_fails_before_manager_attached() -> Result<(), Box<dyn st
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<String> {
+            Python::attach(|py| -> PyResult<String> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let listener = module.getattr("Listener")?.call1(("nonexistent",))?;
@@ -232,7 +232,7 @@ async fn listener_stop_fails_before_manager_attached() -> Result<(), Box<dyn std
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<String> {
+            Python::attach(|py| -> PyResult<String> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let listener = module.getattr("Listener")?.call1(("nonexistent",))?;
@@ -265,7 +265,7 @@ async fn invoke_command_against_unknown_agent_returns_error_and_no_broadcast()
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let callback = py.eval(
@@ -546,7 +546,7 @@ async fn invoke_registered_command_enforces_caller_role_in_python()
     let command_runtime = runtime.clone();
     let handle = std::thread::spawn(move || {
         let _cb_guard = CallbackRuntimeGuard::enter(&command_runtime);
-        Python::with_gil(|py| -> PyResult<()> {
+        Python::attach(|py| -> PyResult<()> {
             command_runtime.install_api_module(py)?;
             let module = PyModule::from_code(
                 py,
@@ -615,7 +615,7 @@ async fn invoke_registered_command_denies_analyst_task_agents()
     let command_runtime = runtime.clone();
     let handle = std::thread::spawn(move || {
         let _cb_guard = CallbackRuntimeGuard::enter(&command_runtime);
-        Python::with_gil(|py| -> PyResult<()> {
+        Python::attach(|py| -> PyResult<()> {
             command_runtime.install_api_module(py)?;
             let module = PyModule::from_code(
                 py,
@@ -680,7 +680,7 @@ async fn match_registered_command_resolves_ambiguous_prefix_to_longest()
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let noop = py.eval(pyo3::ffi::c_str!("lambda agent, args: None"), None, None)?;
@@ -761,7 +761,7 @@ async fn match_registered_command_returns_none_for_empty_command_line()
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let noop = py.eval(pyo3::ffi::c_str!("lambda agent, args: None"), None, None)?;
@@ -802,7 +802,7 @@ async fn match_registered_command_returns_none_for_unrecognized_command()
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let noop = py.eval(pyo3::ffi::c_str!("lambda agent, args: None"), None, None)?;
@@ -835,7 +835,7 @@ async fn match_registered_command_prefers_explicit_command_field()
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let noop = py.eval(pyo3::ffi::c_str!("lambda agent, args: None"), None, None)?;
@@ -898,7 +898,7 @@ async fn register_command_rejects_non_callable() -> Result<(), Box<dyn std::erro
     let handle = std::thread::spawn({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<String> {
+            Python::attach(|py| -> PyResult<String> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let not_callable = py.eval(pyo3::ffi::c_str!("42"), None, None)?;
@@ -927,7 +927,7 @@ async fn register_command_rejects_missing_arguments() -> Result<(), Box<dyn std:
     let handle = std::thread::spawn({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| -> PyResult<Vec<String>> {
+            Python::attach(|py| -> PyResult<Vec<String>> {
                 runtime.install_api_module(py)?;
                 let module = py.import("red_cell")?;
                 let mut errors = Vec::new();
@@ -969,7 +969,7 @@ async fn register_command_havoc_positional_format() -> Result<(), Box<dyn std::e
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 // Havoc positional: RegisterCommand(function, module, command, description)
                 let helper = PyModule::from_code(
@@ -1011,7 +1011,7 @@ async fn register_command_havoc_empty_module_uses_command_only()
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let helper = PyModule::from_code(
                     py,
@@ -1051,7 +1051,7 @@ async fn on_shorthand_functions_register_callbacks() -> Result<(), Box<dyn std::
         let runtime = runtime.clone();
         move || {
             let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
                 let module = py.import("havoc")?;
                 let noop = py.eval(pyo3::ffi::c_str!("lambda event: None"), None, None)?;

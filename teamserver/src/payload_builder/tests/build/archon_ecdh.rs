@@ -5,10 +5,10 @@ async fn build_payload_archon_with_ecdh_key_injects_ecdh_defines()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
     let args_file = temp.path().join("gcc_args.txt");
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
     let gcc_script = gcc_args_capture_script(&args_file);
 
-    let (service, listener_template, _) = setup_build_fixture(&temp, nasm_ok, &gcc_script)?;
+    let (service, listener_template, _) = setup_build_fixture(&temp, nasm_ok, gcc_script)?;
 
     let archon_root = temp.path().join("agent/archon");
     create_archon_source_tree(&archon_root)?;
@@ -53,10 +53,10 @@ async fn build_payload_archon_without_ecdh_key_omits_ecdh_defines()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
     let args_file = temp.path().join("gcc_args.txt");
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
     let gcc_script = gcc_args_capture_script(&args_file);
 
-    let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, &gcc_script)?;
+    let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, gcc_script)?;
 
     let archon_root = temp.path().join("agent/archon");
     create_archon_source_tree(&archon_root)?;
@@ -92,10 +92,10 @@ async fn build_payload_archon_with_ecdh_key_links_bcrypt() -> Result<(), Box<dyn
     // ECDH key is injected, the compiler invocation must also carry -lbcrypt.
     let temp = TempDir::new()?;
     let args_file = temp.path().join("gcc_args.txt");
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
     let gcc_script = gcc_args_capture_script(&args_file);
 
-    let (service, listener_template, _) = setup_build_fixture(&temp, nasm_ok, &gcc_script)?;
+    let (service, listener_template, _) = setup_build_fixture(&temp, nasm_ok, gcc_script)?;
 
     let archon_root = temp.path().join("agent/archon");
     create_archon_source_tree(&archon_root)?;
@@ -135,10 +135,10 @@ async fn build_payload_archon_without_ecdh_key_omits_bcrypt()
     // import would enlarge the opsec footprint of the binary.
     let temp = TempDir::new()?;
     let args_file = temp.path().join("gcc_args.txt");
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
     let gcc_script = gcc_args_capture_script(&args_file);
 
-    let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, &gcc_script)?;
+    let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, gcc_script)?;
 
     let archon_root = temp.path().join("agent/archon");
     create_archon_source_tree(&archon_root)?;

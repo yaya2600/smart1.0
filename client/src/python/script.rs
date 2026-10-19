@@ -70,7 +70,7 @@ pub(super) fn spawn_script_watchdog(
             if python_thread_id != 0 {
                 // Acquire the GIL — CPython releases it periodically so this
                 // will unblock within a few milliseconds even for tight loops.
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     if let Err(error) = inject_keyboard_interrupt(py, python_thread_id) {
                         tracing::warn!(%error, "failed to inject KeyboardInterrupt into python thread");
                     }
@@ -87,7 +87,7 @@ pub(super) fn python_thread_main(
     command_rx: Receiver<PythonThreadCommand>,
     ready_tx: SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
-    pyo3::prepare_freethreaded_python();
+    Python::initialize();
     if let Err(error) = std::fs::create_dir_all(&scripts_dir) {
         let message =
             format!("failed to create scripts directory {}: {error}", scripts_dir.display());
@@ -97,7 +97,7 @@ pub(super) fn python_thread_main(
 
     // Record this thread's Python identity so watchdog threads can target it
     // with `ctypes.pythonapi.PyThreadState_SetAsyncExc` when a callback times out.
-    let thread_id_result = Python::with_gil(|py| -> PyResult<u64> {
+    let thread_id_result = Python::attach(|py| -> PyResult<u64> {
         py.import("threading")?.call_method0("get_ident")?.extract()
     });
     match thread_id_result {
@@ -107,7 +107,7 @@ pub(super) fn python_thread_main(
         }
     }
 
-    let init_result = Python::with_gil(|py| -> PyResult<()> {
+    let init_result = Python::attach(|py| -> PyResult<()> {
         install_api_module(py)?;
         install_output_capture(py)?;
         load_scripts(py, api_state.as_ref(), &scripts_dir);
@@ -127,25 +127,25 @@ pub(super) fn python_thread_main(
     while let Ok(command) = command_rx.recv() {
         match command {
             PythonThreadCommand::EmitAgentCheckin(agent_id) => {
-                Python::with_gil(|py| api_state.invoke_agent_checkin_callbacks(py, &agent_id));
+                Python::attach(|py| api_state.invoke_agent_checkin_callbacks(py, &agent_id));
             }
             PythonThreadCommand::EmitCommandResponse { agent_id, task_id, output } => {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     api_state.invoke_command_response_callbacks(py, &agent_id, &task_id, &output);
                 });
             }
             PythonThreadCommand::EmitLootCaptured(loot_item) => {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     api_state.invoke_loot_captured_callbacks(py, &loot_item);
                 });
             }
             PythonThreadCommand::EmitListenerChanged { name, action } => {
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     api_state.invoke_listener_changed_callbacks(py, &name, &action);
                 });
             }
             PythonThreadCommand::ActivateTab { title, response_tx } => {
-                let result = Python::with_gil(|py| api_state.activate_tab(py, &title));
+                let result = Python::attach(|py| api_state.activate_tab(py, &title));
                 let _ = response_tx.send(result);
             }
             PythonThreadCommand::ExecuteRegisteredCommand {
@@ -155,7 +155,7 @@ pub(super) fn python_thread_main(
                 arguments,
                 response_tx,
             } => {
-                let result = Python::with_gil(|py| {
+                let result = Python::attach(|py| {
                     api_state.execute_registered_command(
                         py,
                         &command_name,
@@ -168,17 +168,17 @@ pub(super) fn python_thread_main(
             }
             PythonThreadCommand::LoadScript(path, response_tx) => {
                 let result =
-                    Python::with_gil(|py| load_script_at_path(py, api_state.as_ref(), &path));
+                    Python::attach(|py| load_script_at_path(py, api_state.as_ref(), &path));
                 let _ = response_tx.send(result);
             }
             PythonThreadCommand::ReloadScript(script_name, response_tx) => {
-                let result = Python::with_gil(|py| {
+                let result = Python::attach(|py| {
                     reload_script_by_name(py, api_state.as_ref(), &script_name)
                 });
                 let _ = response_tx.send(result);
             }
             PythonThreadCommand::UnloadScript(script_name, response_tx) => {
-                let result = Python::with_gil(|py| {
+                let result = Python::attach(|py| {
                     unload_script_by_name(py, api_state.as_ref(), &script_name)
                 });
                 let _ = response_tx.send(result);

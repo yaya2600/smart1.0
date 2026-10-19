@@ -3,9 +3,9 @@ Teamserver {
     Port = 40056
 
     Build {
-        Compiler64 = "data/x86_64-w64-mingw32-cross/bin/x86_64-w64-mingw32-gcc"
-        Compiler86 = "data/i686-w64-mingw32-cross/bin/i686-w64-mingw32-gcc"
-        Nasm = "/usr/bin/nasm"
+        Compiler64 = "D:/tools/winlibs/mingw64/bin/x86_64-w64-mingw32-gcc.exe"
+        Compiler86 = "D:/tools/winlibs/mingw32/bin/i686-w64-mingw32-gcc.exe"
+        Nasm = "D:/tools/winlibs/mingw64/bin/nasm.exe"
     }
 }
 
@@ -47,6 +47,7 @@ Listeners {
         PortBind     = 19081
         PortConn     = 19081
         Secure       = false
+        LegacyMode   = true
     }
 }
 
@@ -55,6 +56,11 @@ Demon {
     Jitter = 15
 
     TrustXForwardedFor = false
+
+    # 固定 InitSecret：不设置时监听器每次启动随机生成，导致之前构建的
+    # 载荷握手解密失败（decrypted agent id does not match header）。
+    # 固定后载荷与监听器跨重启保持一致。仅开发环境使用固定值。
+    InitSecret = "smartlink-dev-0a4f8c2e9b7d4136a5e8c0f2d1b39a47"
 
     # Set AllowLegacyCtr = true ONLY when using unmodified Havoc Demon or Archon
     # builds that do not negotiate INIT_EXT_MONOTONIC_CTR.  Legacy CTR mode resets
@@ -67,4 +73,3 @@ Demon {
         Spawn32 = "C:\\Windows\\SysWOW64\\notepad.exe"
     }
 }
-

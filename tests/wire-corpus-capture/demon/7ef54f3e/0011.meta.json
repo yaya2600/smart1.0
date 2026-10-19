@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "seq": 11,
+  "direction": "tx",
+  "agent_type": "demon",
+  "scenario": "7ef54f3e",
+  "captured_at_unix": 1792398273,
+  "bytes_sha256": "b9aa6cf3e16acf0efab3f2ec1554557d1d94c12f87153518247190961a86fe9a",
+  "byte_len": 4,
+  "expected_handler": null
+}

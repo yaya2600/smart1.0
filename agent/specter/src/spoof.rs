@@ -511,7 +511,7 @@ mod tests {
 
         // SAFETY: null wide string → returns handle to kernel32.dll.
         let base = unsafe { GetModuleHandleW(windows_sys::w!("kernel32.dll")) };
-        assert_ne!(base, 0, "kernel32.dll must be loaded");
+        assert!(!base.is_null(), "kernel32.dll must be loaded");
 
         // SAFETY: kernel32.dll is always mapped for the lifetime of the process;
         // 1 MiB covers the entire image on all known Windows versions.

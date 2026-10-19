@@ -624,13 +624,21 @@ pub(super) async fn download_payload(
                     "artifact unexpectedly missing".to_string(),
                 );
             };
-            let file_name =
-                if record.name.is_empty() { format!("payload-{id}.bin") } else { record.name };
+            // 文件名来源是 payload 构建记录，可能由外部输入经多跳写入，因此必须
+            // 过一遍与 loot 下载同一套白名单清洗（含 CR/LF、引号、反斜杠、
+            // 长度与目录穿越字符），再拼进 Content-Disposition 头。
+            let file_name = if record.name.is_empty() {
+                format!("payload-{id}.bin")
+            } else {
+                record.name.clone()
+            };
+            let file_name = super::loot::sanitize_filename(&file_name);
+            let content_disposition = format!("attachment; filename=\"{file_name}\"");
             (
                 StatusCode::OK,
                 [
                     (CONTENT_TYPE, "application/octet-stream"),
-                    (CONTENT_DISPOSITION, &format!("attachment; filename=\"{file_name}\"")),
+                    (CONTENT_DISPOSITION, &content_disposition),
                 ],
                 artifact,
             )

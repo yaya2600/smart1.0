@@ -227,10 +227,13 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
         panic!("expected agent response event");
     };
     assert_eq!(err_message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
+    // `Message` 是头部；BOF 的原文走 `output` 字段——与上方
+    // BOF_CALLBACK_OUTPUT 用例的契约一致。
     assert_eq!(
         err_message.info.extra.get("Message"),
-        Some(&Value::String("access denied to target process".to_owned()))
+        Some(&Value::String("Received BOF Error Output [31 bytes]:".to_owned()))
     );
+    assert_eq!(err_message.info.output, "access denied to target process");
 
     Ok(())
 }

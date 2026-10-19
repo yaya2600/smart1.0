@@ -13,7 +13,7 @@ use super::SESSION_MAX_RESPONSE_BODY;
 use super::builders::{
     SessionBuildError, build_session_rest_request, session_build_error_envelope,
 };
-use super::dispatch::dispatch_one;
+use super::dispatch::{SessionCredential, dispatch_one};
 use super::session_ws_envelope_response;
 
 /// Default timeout (in seconds) for `agent.exec` with `wait=true`.
@@ -31,7 +31,7 @@ pub(super) async fn session_exec_wait(
     app: &Router,
     value: &Value,
     client_ip: SocketAddr,
-    api_key: &str,
+    credential: SessionCredential,
 ) -> String {
     let cmd = "agent.exec";
 
@@ -41,7 +41,8 @@ pub(super) async fn session_exec_wait(
         Err(e) => return session_build_error_envelope(cmd, &e),
     };
 
-    let submit_resp = match dispatch_one(app, submit_req, cmd, api_key, client_ip).await {
+    let submit_resp = match dispatch_one(app, submit_req, cmd, credential.clone(), client_ip).await
+    {
         Ok(r) => r,
         Err(envelope) => return envelope,
     };
@@ -125,7 +126,8 @@ pub(super) async fn session_exec_wait(
             Err(_) => continue,
         };
 
-        let poll_resp = match dispatch_one(app, poll_req, cmd, api_key, client_ip).await {
+        let poll_resp = match dispatch_one(app, poll_req, cmd, credential.clone(), client_ip).await
+        {
             Ok(r) => r,
             Err(_) => continue,
         };

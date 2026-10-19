@@ -646,8 +646,12 @@ pub(crate) fn workspace_root() -> Result<PathBuf, PayloadBuildError> {
                 manifest_dir.display()
             ),
         })?;
-    workspace_root.canonicalize().map_err(|source| PayloadBuildError::ToolchainUnavailable {
-        message: format!("failed to resolve repository root: {source}"),
+    // 同 toolchain::canonicalize_no_verbatim：剥掉 `\\?\` 前缀，
+    // 避免以 verbatim 路径启动 gcc 时找不到内部 cc1。
+    toolchain::canonicalize_no_verbatim(&workspace_root).map_err(|source| {
+        PayloadBuildError::ToolchainUnavailable {
+            message: format!("failed to resolve repository root: {source}"),
+        }
     })
 }
 

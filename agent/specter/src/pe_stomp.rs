@@ -184,6 +184,7 @@ mod tests {
         assert!(result.is_ok(), "stomp_pe_headers() failed: {result:?}");
 
         // After the stomp, the first two bytes must be zero (no longer MZ).
+        #[allow(unsafe_code)]
         let magic_after = unsafe {
             let base = GetModuleHandleW(std::ptr::null()) as *const u16;
             base.read_unaligned()

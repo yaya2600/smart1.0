@@ -4,8 +4,8 @@ use super::*;
 async fn build_payload_returns_cached_artifact_on_second_request()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'payload' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_ok = StubBehaviour::gcc_ok();
     let (service, listener, request) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
 
     let first = service.build_payload(&listener, &request, None, |_| {}).await?;
@@ -30,8 +30,8 @@ async fn build_payload_returns_cached_artifact_on_second_request()
 async fn build_payload_cache_miss_on_different_architecture()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'payload' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_ok = StubBehaviour::gcc_ok();
     let (service, listener, request_x64) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
     let request_x86 = BuildPayloadRequestInfo { arch: "x86".to_owned(), ..request_x64.clone() };
 
@@ -54,8 +54,8 @@ async fn build_payload_cache_miss_on_different_architecture()
 async fn build_payload_demon_and_archon_do_not_share_cache()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_demon = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'demon-bytes' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_demon = StubBehaviour::args_capture(std::path::Path::new(""), "demon-bytes");
 
     let (service, listener, demon_request) = setup_build_fixture(&temp, nasm_ok, gcc_demon)?;
 

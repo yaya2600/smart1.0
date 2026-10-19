@@ -83,8 +83,9 @@ async fn build_payload_staged_shellcode_rejects_non_http() -> Result<(), Box<dyn
 async fn build_payload_staged_shellcode_uses_stager_template()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'stager' > \"$1\"; break; fi; shift; done\necho gcc-stager-ok\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_ok = StubBehaviour::args_capture(std::path::Path::new(""), "stager")
+        .with_stdout("gcc-stager-ok");
     let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
 
     let request = BuildPayloadRequestInfo {
@@ -114,8 +115,9 @@ async fn build_payload_staged_shellcode_uses_stager_template()
 async fn build_payload_raw_shellcode_prepends_dllldr_template()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'dll' > \"$1\"; break; fi; shift; done\necho gcc-raw-ok\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_ok =
+        StubBehaviour::args_capture(std::path::Path::new(""), "dll").with_stdout("gcc-raw-ok");
     let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
 
     let request = BuildPayloadRequestInfo {
@@ -139,8 +141,8 @@ async fn build_payload_raw_shellcode_prepends_dllldr_template()
 async fn build_payload_staged_shellcode_cache_hit_skips_compilation()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'stager' > \"$1\"; break; fi; shift; done\n";
+    let nasm_ok = StubBehaviour::nasm_ok();
+    let gcc_ok = StubBehaviour::args_capture(std::path::Path::new(""), "stager");
     let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
 
     let request = BuildPayloadRequestInfo {

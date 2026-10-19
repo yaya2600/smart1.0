@@ -165,7 +165,7 @@ fn agent_proxy_returns_live_agent_info() {
     let _runtime = PythonRuntime::initialize(app_state, temp_dir.path().to_path_buf())
         .unwrap_or_else(|error| panic!("python runtime should initialize: {error}"));
 
-    let result = Python::with_gil(|py| -> PyResult<String> {
+    let result = Python::attach(|py| -> PyResult<String> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         let agent = module.call_method1("agent", ("00ABCDEF",))?;
@@ -189,7 +189,7 @@ fn havoc_alias_exposes_agent_and_listener_accessors() {
     let _runtime = PythonRuntime::initialize(app_state, temp_dir.path().to_path_buf())
         .unwrap_or_else(|error| panic!("python runtime should initialize: {error}"));
 
-    let result = Python::with_gil(|py| -> PyResult<(String, usize, String, usize)> {
+    let result = Python::attach(|py| -> PyResult<(String, usize, String, usize)> {
         install_api_module(py)?;
         let module = py.import("havoc")?;
         let agent_name = module
@@ -236,7 +236,7 @@ fn get_loot_returns_all_items_when_no_filter() {
         .unwrap_or_else(|error| panic!("python runtime should initialize: {error}"));
 
     let (count, first_agent_id, first_type, first_id, first_timestamp) =
-        Python::with_gil(|py| -> PyResult<(usize, String, String, Option<i64>, String)> {
+        Python::attach(|py| -> PyResult<(usize, String, String, Option<i64>, String)> {
             install_api_module(py)?;
             let module = py.import("red_cell")?;
             let items = module.call_method0("get_loot")?;
@@ -287,7 +287,7 @@ fn get_loot_filters_by_agent_id_and_type() {
         .unwrap_or_else(|error| panic!("python runtime should initialize: {error}"));
 
     // Filter by agent_id only.
-    let agent_filtered_count = Python::with_gil(|py| -> PyResult<usize> {
+    let agent_filtered_count = Python::attach(|py| -> PyResult<usize> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         module
@@ -298,7 +298,7 @@ fn get_loot_filters_by_agent_id_and_type() {
     assert_eq!(agent_filtered_count, 2);
 
     // Filter by loot_type only.
-    let type_filtered_count = Python::with_gil(|py| -> PyResult<usize> {
+    let type_filtered_count = Python::attach(|py| -> PyResult<usize> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         module
@@ -309,7 +309,7 @@ fn get_loot_filters_by_agent_id_and_type() {
     assert_eq!(type_filtered_count, 2);
 
     // Filter by both agent_id and loot_type.
-    let both_filtered = Python::with_gil(|py| -> PyResult<(usize, Option<String>)> {
+    let both_filtered = Python::attach(|py| -> PyResult<(usize, Option<String>)> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         let items = module.call_method(
@@ -342,7 +342,7 @@ fn task_agent_returns_task_id_and_queues_message() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<OperatorMessage>();
     runtime.set_outgoing_sender(tx);
 
-    let task_id = Python::with_gil(|py| -> PyResult<String> {
+    let task_id = Python::attach(|py| -> PyResult<String> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         module.call_method("task_agent", ("AABBCCDD", "ps"), None)?.extract::<String>()
@@ -360,7 +360,7 @@ fn get_task_result_fails_without_prior_task_agent() {
     let _runtime = PythonRuntime::initialize(app_state, temp_dir.path().to_path_buf())
         .unwrap_or_else(|error| panic!("python runtime should initialize: {error}"));
 
-    let result = Python::with_gil(|py| -> PyResult<()> {
+    let result = Python::attach(|py| -> PyResult<()> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         module.call_method("get_task_result", ("DEADBEEF",), None)?;
@@ -387,7 +387,7 @@ fn notify_task_result_unblocks_get_task_result() {
     runtime.set_outgoing_sender(tx);
 
     // Allocate a task and get the task_id.
-    let task_id = Python::with_gil(|py| -> PyResult<String> {
+    let task_id = Python::attach(|py| -> PyResult<String> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         module.call_method("task_agent", ("11223344", "screenshot"), None)?.extract::<String>()
@@ -406,7 +406,7 @@ fn notify_task_result_unblocks_get_task_result() {
         );
     });
 
-    let result = Python::with_gil(|py| -> PyResult<(String, String)> {
+    let result = Python::attach(|py| -> PyResult<(String, String)> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         let res = module.call_method("get_task_result", (&task_id,), None)?;
@@ -434,7 +434,7 @@ fn get_task_result_times_out_and_returns_none() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<OperatorMessage>();
     runtime.set_outgoing_sender(tx);
 
-    let task_id = Python::with_gil(|py| -> PyResult<String> {
+    let task_id = Python::attach(|py| -> PyResult<String> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         module.call_method("task_agent", ("DEADBEEF", "screenshot"), None)?.extract::<String>()
@@ -442,7 +442,7 @@ fn get_task_result_times_out_and_returns_none() {
     .unwrap_or_else(|error| panic!("task_agent should succeed: {error}"));
 
     // get_task_result with a tiny timeout; nobody will deliver the result.
-    let is_none = Python::with_gil(|py| -> PyResult<bool> {
+    let is_none = Python::attach(|py| -> PyResult<bool> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         let res = module.call_method(
@@ -457,7 +457,7 @@ fn get_task_result_times_out_and_returns_none() {
     assert!(is_none, "get_task_result should return None on timeout");
 
     // After timeout the sender must be removed from the map so it does not leak.
-    let api_state = Python::with_gil(|py| -> PyResult<Arc<PythonApiState>> {
+    let api_state = Python::attach(|py| -> PyResult<Arc<PythonApiState>> {
         install_api_module(py)?;
         active_api_state()
     })
@@ -675,7 +675,7 @@ fn task_agent_cleans_up_waiter_when_no_sender_configured() {
         .unwrap_or_else(|error| panic!("python runtime should initialize: {error}"));
 
     // Do NOT attach an outgoing sender — queue_task_message should fail.
-    let result = Python::with_gil(|py| -> PyResult<String> {
+    let result = Python::attach(|py| -> PyResult<String> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         module.call_method("task_agent", ("AABB0001", "ps"), None)?.extract::<String>()
@@ -689,7 +689,7 @@ fn task_agent_cleans_up_waiter_when_no_sender_configured() {
     );
 
     // Verify no stale waiter state was left behind.
-    let api_state = Python::with_gil(|py| -> PyResult<Arc<PythonApiState>> {
+    let api_state = Python::attach(|py| -> PyResult<Arc<PythonApiState>> {
         install_api_module(py)?;
         active_api_state()
     })
@@ -721,7 +721,7 @@ fn task_agent_cleans_up_waiter_when_sender_is_closed() {
     runtime.set_outgoing_sender(tx);
     drop(rx);
 
-    let result = Python::with_gil(|py| -> PyResult<String> {
+    let result = Python::attach(|py| -> PyResult<String> {
         install_api_module(py)?;
         let module = py.import("red_cell")?;
         module.call_method("task_agent", ("AABB0002", "ps"), None)?.extract::<String>()
@@ -735,7 +735,7 @@ fn task_agent_cleans_up_waiter_when_sender_is_closed() {
     );
 
     // Verify no stale waiter state was left behind.
-    let api_state = Python::with_gil(|py| -> PyResult<Arc<PythonApiState>> {
+    let api_state = Python::attach(|py| -> PyResult<Arc<PythonApiState>> {
         install_api_module(py)?;
         active_api_state()
     })

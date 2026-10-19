@@ -488,7 +488,7 @@ mod tests {
         let (tracker, callback) = tokio::task::spawn_blocking({
             let runtime = runtime.clone();
             move || {
-                Python::with_gil(|py| -> PyResult<(Py<PyList>, Py<PyAny>)> {
+                Python::attach(|py| -> PyResult<(Py<PyList>, Py<PyAny>)> {
                     runtime.install_api_module_for_test(py)?;
                     let tracker = PyList::empty(py);
                     let locals = PyDict::new(py);
@@ -541,7 +541,7 @@ mod tests {
 
         // Verify the plugin callback was invoked exactly once with kind="screenshot".
         let (count, kind) = tokio::task::spawn_blocking(move || {
-            Python::with_gil(|py| -> PyResult<(usize, String)> {
+            Python::attach(|py| -> PyResult<(usize, String)> {
                 let list = tracker.bind(py);
                 let count = list.len();
                 let first = list.get_item(0)?.extract::<String>()?;
@@ -618,7 +618,7 @@ mod tests {
         let (tracker, callback) = tokio::task::spawn_blocking({
             let runtime = runtime.clone();
             move || {
-                Python::with_gil(|py| -> PyResult<(Py<PyList>, Py<PyAny>)> {
+                Python::attach(|py| -> PyResult<(Py<PyList>, Py<PyAny>)> {
                     runtime.install_api_module_for_test(py)?;
                     let tracker = PyList::empty(py);
                     let locals = PyDict::new(py);
@@ -662,7 +662,7 @@ mod tests {
 
         // Verify the plugin callback was NOT invoked.
         let count =
-            tokio::task::spawn_blocking(move || Python::with_gil(|py| tracker.bind(py).len()))
+            tokio::task::spawn_blocking(move || Python::attach(|py| tracker.bind(py).len()))
                 .await
                 .expect("spawn_blocking");
         assert_eq!(count, 0, "plugin must not be invoked on failure path");

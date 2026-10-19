@@ -438,6 +438,16 @@ impl ClientApp {
                                     "Archon".to_owned(),
                                     "Archon",
                                 );
+                                ui.selectable_value(
+                                    &mut dialog.agent_type,
+                                    "Specter".to_owned(),
+                                    "Specter (Rust, Windows)",
+                                );
+                                ui.selectable_value(
+                                    &mut dialog.agent_type,
+                                    "Phantom".to_owned(),
+                                    "Phantom (Rust, Linux)",
+                                );
                             });
                         ui.end_row();
                     },
@@ -459,6 +469,11 @@ impl ClientApp {
                         } else {
                             dialog.listener.clone()
                         };
+                        // 界面显示的默认选中项必须真正写入 dialog.listener，
+                        // 否则操作员不点下拉框时请求会带空 listener 名。
+                        if dialog.listener.is_empty() {
+                            dialog.listener = selected.clone();
+                        }
                         egui::ComboBox::from_id_salt("payload_listener")
                             .selected_text(&selected)
                             .width(360.0)

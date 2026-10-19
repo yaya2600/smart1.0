@@ -193,8 +193,8 @@ impl PluginRuntime {
         let runtime_for_python = runtime.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = CallbackRuntimeGuard::enter(&runtime_for_python);
-            pyo3::prepare_freethreaded_python();
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::initialize();
+            Python::attach(|py| -> PyResult<()> {
                 runtime_for_python.install_api_module(py)?;
                 Ok(())
             })
@@ -472,7 +472,7 @@ impl PluginRuntime {
             .map_err(|_| PluginError::InvalidPluginDirectory { path: directory.to_path_buf() })?;
         entries.sort_by_key(|entry| entry.path());
 
-        Python::with_gil(|py| -> Result<(Vec<String>, u32), PluginError> {
+        Python::attach(|py| -> Result<(Vec<String>, u32), PluginError> {
             self.install_api_module(py)?;
 
             let sys = py.import("sys")?;
@@ -596,7 +596,7 @@ impl PluginRuntime {
             // API bypass the global RUNTIME mutex.
             let _guard = CallbackRuntimeGuard::enter(&runtime);
 
-            Python::with_gil(|py| -> PyResult<()> {
+            Python::attach(|py| -> PyResult<()> {
                 runtime.install_api_module(py)?;
 
                 let agent_id = match event {

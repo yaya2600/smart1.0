@@ -92,7 +92,7 @@ async fn initialize_exposes_agent_and_listener_accessors() -> Result<(), Box<dyn
 
     let handle = std::thread::spawn(move || {
         let _cb_guard = CallbackRuntimeGuard::enter(&runtime);
-        Python::with_gil(|py| -> PyResult<()> {
+        Python::attach(|py| -> PyResult<()> {
             runtime.install_api_module(py)?;
 
             let module = py.import("havoc")?;
@@ -484,7 +484,7 @@ async fn callback_reentrant_rust_api_does_not_deadlock() -> Result<(), Box<dyn s
     let (tracker, callback) = tokio::task::spawn_blocking({
             let runtime = runtime.clone();
             move || {
-                Python::with_gil(|py| -> PyResult<_> {
+                Python::attach(|py| -> PyResult<_> {
                     runtime.install_api_module(py)?;
                     let havoc = py.import("havoc")?;
                     let locals = pyo3::types::PyDict::new(py);
@@ -521,7 +521,7 @@ async fn callback_reentrant_rust_api_does_not_deadlock() -> Result<(), Box<dyn s
 
     // Verify the callback actually ran and read the agent info successfully.
     let (count, hostname) = tokio::task::spawn_blocking(move || {
-        Python::with_gil(|py| -> PyResult<(usize, String)> {
+        Python::attach(|py| -> PyResult<(usize, String)> {
             let list = tracker.bind(py);
             let count = list.len();
             let first = list.get_item(0)?.extract::<String>()?;
@@ -669,7 +669,7 @@ async fn health_summary_lists_plugins_with_callbacks_and_commands()
         let mut callbacks = runtime.inner.callbacks.write().await;
         callbacks.entry("agent_checkin").or_default().push(NamedCallback {
             plugin_name: "plugin_alpha".to_owned(),
-            callback: Arc::new(pyo3::Python::with_gil(|py| py.None().into())),
+            callback: Arc::new(pyo3::Python::attach(|py| py.None().into())),
         });
     }
     {
@@ -678,7 +678,7 @@ async fn health_summary_lists_plugins_with_callbacks_and_commands()
             "my_cmd".to_owned(),
             RegisteredCommand {
                 description: "test command".to_owned(),
-                callback: Arc::new(pyo3::Python::with_gil(|py| py.None().into())),
+                callback: Arc::new(pyo3::Python::attach(|py| py.None().into())),
                 plugin_name: "plugin_beta".to_owned(),
             },
         );

@@ -309,7 +309,7 @@ fn token_clear_empties_vault() {
 // ── Token::FindTokens ───────────────────────────────────────────────────
 
 #[test]
-fn token_find_returns_success_with_empty_list_on_non_windows() {
+fn token_find_returns_success_with_token_list() {
     let mut config = SpecterConfig::default();
     let mut vault = TokenVault::new();
     let mut downloads = DownloadTracker::new();
@@ -329,11 +329,23 @@ fn token_find_returns_success_with_empty_list_on_non_windows() {
     let mut off = 0;
     let subcmd = parse_u32_le(&resp.payload, &mut off).expect("subcmd");
     assert_eq!(subcmd, u32::from(DemonTokenCommand::FindTokens));
-    // On non-Windows the stub returns success=TRUE with count=0.
+    // The handler always reports success=TRUE, even when the scan is empty.
     let success = parse_u32_le(&resp.payload, &mut off).expect("success");
     assert_eq!(success, 1);
     let count = parse_u32_le(&resp.payload, &mut off).expect("count");
-    assert_eq!(count, 0);
+    // Every entry is [username: wbytes][pid][handle][integrity][imp][type] = 6 fields.
+    for _ in 0..count {
+        let _user = parse_bytes_le(&resp.payload, &mut off).expect("user");
+        let _pid = parse_u32_le(&resp.payload, &mut off).expect("pid");
+        let _handle = parse_u32_le(&resp.payload, &mut off).expect("handle");
+        let _integrity = parse_u32_le(&resp.payload, &mut off).expect("integrity");
+        let _imp = parse_u32_le(&resp.payload, &mut off).expect("imp");
+        let _type = parse_u32_le(&resp.payload, &mut off).expect("type");
+    }
+    assert_eq!(off, resp.payload.len(), "payload has trailing bytes");
+    // A live Windows host exposes impersonatable tokens from other processes.
+    #[cfg(windows)]
+    assert!(count > 0, "expected at least one impersonatable token on Windows");
 }
 
 // ── Token::PrivsGetOrList ───────────────────────────────────────────────
@@ -394,7 +406,7 @@ fn token_steal_invalid_pid_returns_ignore() {
 // ── Token::Make ─────────────────────────────────────────────────────────
 
 #[test]
-fn token_make_returns_respond_on_non_windows() {
+fn token_make_routes_logon_result_to_response() {
     let mut config = SpecterConfig::default();
     let mut vault = TokenVault::new();
     let mut downloads = DownloadTracker::new();
@@ -426,12 +438,21 @@ fn token_make_returns_respond_on_non_windows() {
     ) else {
         panic!("expected Respond");
     };
-    // On non-Windows: make_token fails, so response has subcmd but no domain_user.
     let mut off = 0;
     let subcmd = parse_u32_le(&resp.payload, &mut off).expect("subcmd");
     assert_eq!(subcmd, u32::from(DemonTokenCommand::Make));
-    // Vault should remain empty on failure.
-    assert!(vault.is_empty());
+    // On success the handler appends a domain_user wstring; on failure it
+    // appends nothing.  Either way the response must stay fully parseable.
+    let user_bytes = parse_bytes_le(&resp.payload, &mut off).ok();
+    assert_eq!(off, resp.payload.len(), "payload has trailing bytes");
+    match user_bytes {
+        Some(bytes) => {
+            let user = decode_utf16le_null(&bytes);
+            assert!(!user.is_empty(), "domain_user must not be empty on success");
+            assert_eq!(vault.len(), 1, "a successful make_token must enter the vault");
+        }
+        None => assert!(vault.is_empty(), "no domain_user means the vault must stay empty"),
+    }
 }
 
 // ── Token dispatch: unknown subcommand ──────────────────────────────────
@@ -500,7 +521,7 @@ fn dispatch_routes_command_token_getuid() {
 // ── handle_token edge cases ──────────────────────────────────────────────
 
 #[test]
-fn token_impersonate_valid_id_on_non_windows_returns_failure() {
+fn token_impersonate_valid_id_routes_to_response() {
     let mut config = SpecterConfig::default();
     let mut vault = TokenVault::new();
     // Add a token entry manually (on non-Windows it's a stub).

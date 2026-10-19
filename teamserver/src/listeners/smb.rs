@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use interprocess::local_socket::tokio::Stream as LocalSocketStream;
 use interprocess::local_socket::traits::tokio::Listener as _;
-use interprocess::local_socket::{ListenerOptions, ToFsName as _, ToNsName as _};
+use interprocess::local_socket::{ListenerOptions, ToFsName as _};
 #[cfg(unix)]
 use interprocess::os::unix::local_socket::{AbstractNsUdSocket, FilesystemUdSocket};
 #[cfg(windows)]

@@ -9,7 +9,8 @@ use crate::AuditResultStatus;
 use crate::Database;
 use crate::api::auth::API_KEY_HEADER;
 use crate::api::session::{
-    SESSION_MAX_RESPONSE_BODY, session_api_dispatch_line, session_ws_envelope_response,
+    SESSION_MAX_RESPONSE_BODY, SessionCredential, session_api_dispatch_line,
+    session_ws_envelope_response,
 };
 use crate::database::AgentResponseRecord;
 use crate::{audit_details, parameter_object};
@@ -91,7 +92,7 @@ async fn session_dispatch_status_returns_health_payload() {
         "status",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        "secret-admin",
+        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
     let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -120,7 +121,7 @@ async fn session_dispatch_unknown_command_returns_envelope() {
         "nosuch",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        "secret-admin",
+        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
     let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -439,7 +440,7 @@ async fn session_agent_exec_without_wait_returns_task_submission() {
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        "secret-admin",
+        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
     let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -505,7 +506,7 @@ async fn session_agent_exec_wait_returns_output_when_available() {
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        "secret-admin",
+        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
 
@@ -538,7 +539,7 @@ async fn session_agent_exec_wait_times_out_when_no_output() {
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        "secret-admin",
+        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
 
@@ -566,7 +567,7 @@ async fn session_agent_exec_wait_false_behaves_like_no_wait() {
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        "secret-admin",
+        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
     let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -647,7 +648,7 @@ async fn session_agent_exec_wait_ignores_stale_output_with_colliding_request_id(
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        "secret-admin",
+        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
 
@@ -676,7 +677,7 @@ async fn session_dispatch_error_envelope_preserves_cmd_for_non_exec_commands() {
             cmd,
             &value,
             std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-            bad_api_key,
+            SessionCredential::ApiKey(bad_api_key.to_owned()),
         )
         .await;
         let parsed: Value = serde_json::from_str(&line).expect("session line json");

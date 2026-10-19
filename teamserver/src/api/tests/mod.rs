@@ -12,3 +12,4 @@ mod payload;
 mod profile;
 mod rbac_scope;
 mod session;
+mod session_token;

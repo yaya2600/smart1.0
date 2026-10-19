@@ -17,7 +17,7 @@ use crate::json_error_response;
 
 use super::permissions::Permission;
 
-const SESSION_TOKEN_HEADER: &str = "x-session-token";
+pub(crate) const SESSION_TOKEN_HEADER: &str = "x-session-token";
 
 /// Errors returned by RBAC checks.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -223,7 +223,7 @@ pub async fn authorize_listener_access(
     }
 }
 
-pub(super) fn session_token(headers: &HeaderMap) -> Result<String, AuthorizationError> {
+pub(crate) fn session_token(headers: &HeaderMap) -> Result<String, AuthorizationError> {
     if let Some(value) = headers.get(AUTHORIZATION) {
         let raw = value.to_str().map_err(|_| AuthorizationError::InvalidAuthorizationHeader)?;
         let Some(token) = raw.strip_prefix("Bearer ") else {

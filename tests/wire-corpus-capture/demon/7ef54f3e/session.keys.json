@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "aes_key_hex": "c06fb1b25c65a6212beff1494e01f812acd8c30f11dfd8a7ef4c9255e42d490f",
+  "aes_iv_hex": "88d34fc2b0679f60069c35e386f56e39",
+  "monotonic_ctr": false,
+  "initial_ctr_block_offset": 0,
+  "agent_id_hex": "0x7ef54f3e",
+  "encryption_scheme": "aes-256-ctr",
+  "listener_secret_key_hex": null
+}

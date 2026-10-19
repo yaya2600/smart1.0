@@ -17,3 +17,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# REST 代理：直连 teamserver。关闭默认特性、显式 rustls-tls，
+# 与 client-cli / teamserver / client 的 reqwest 声明保持一致。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

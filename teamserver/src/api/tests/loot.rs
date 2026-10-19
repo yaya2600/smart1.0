@@ -716,13 +716,9 @@ async fn credentials_endpoint_excludes_non_credential_loot() {
 
 #[tokio::test]
 async fn post_credentials_ingests_from_external_tooling() {
-    let (router, _, _) = test_router_with_registry(Some((
-        60,
-        "rest-admin",
-        "secret-admin",
-        OperatorRole::Admin,
-    )))
-    .await;
+    let (router, _, _) =
+        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+            .await;
 
     let payload = serde_json::json!({
         "name": "RED-CELL-WINDOW\\smbprobe",
@@ -785,8 +781,7 @@ async fn post_credentials_ingests_from_external_tooling() {
                 .header(API_KEY_HEADER, "secret-admin")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    serde_json::json!({"name": "CORP\\jdoe", "content": "Passw0rd!"})
-                        .to_string(),
+                    serde_json::json!({"name": "CORP\\jdoe", "content": "Passw0rd!"}).to_string(),
                 ))
                 .expect("request"),
         )
@@ -805,9 +800,7 @@ async fn post_credentials_ingests_from_external_tooling() {
                 .uri("/credentials")
                 .header(API_KEY_HEADER, "secret-admin")
                 .header(CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::json!({"name": "  ", "content": "x"}).to_string(),
-                ))
+                .body(Body::from(serde_json::json!({"name": "  ", "content": "x"}).to_string()))
                 .expect("request"),
         )
         .await
@@ -834,12 +827,86 @@ async fn post_credentials_denies_read_only_keys() {
                 .header(API_KEY_HEADER, "secret-analyst")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    serde_json::json!({"name": "CORP\\jdoe", "content": "Passw0rd!"})
-                        .to_string(),
+                    serde_json::json!({"name": "CORP\\jdoe", "content": "Passw0rd!"}).to_string(),
                 ))
                 .expect("request"),
         )
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::FORBIDDEN, "analyst keys are read-only");
+}
+
+// ── sanitize_filename：Content-Disposition 头注入面 ─────────────────────────
+//
+// 该函数是 loot / payload 两条下载路径共用的头安全边界，逐项覆盖攻击payload：
+// CR/LF 截断头部、引号提前闭合 filename、反斜杠吞字符、超长头、点组成名。
+
+#[test]
+fn sanitize_filename_strips_crlf_that_would_split_response_headers() {
+    // CRLF 是头注入的核心payload：若原样进入头部值，攻击者可借此追加
+    // Set-Cookie 等任意响应头。
+    let dirty = "evil.txt\r\nSet-Cookie: admin=true";
+    let clean = crate::api::loot::sanitize_filename(dirty);
+
+    assert!(!clean.contains('\r'), "CR must be removed, got {clean:?}");
+    assert!(!clean.contains('\n'), "LF must be removed, got {clean:?}");
+    assert!(!clean.contains(':'), "colon is not whitelisted, got {clean:?}");
+}
+
+#[test]
+fn sanitize_filename_strips_quotes_that_would_close_the_filename_parameter() {
+    // 引号提前闭合 filename="..." 后，攻击者可追加额外参数。
+    let dirty = "bad\".txt";
+    let clean = crate::api::loot::sanitize_filename(dirty);
+    assert!(!clean.contains('"'), "quote must be removed, got {clean:?}");
+}
+
+#[test]
+fn sanitize_filename_strips_backslashes_and_semicolons() {
+    let clean = crate::api::loot::sanitize_filename("a\\b;c.txt");
+    assert!(!clean.contains('\\'), "backslash must be removed, got {clean:?}");
+    assert!(!clean.contains(';'), "semicolon must be removed, got {clean:?}");
+}
+
+#[test]
+fn sanitize_filename_caps_length_to_bound_header_size() {
+    let dirty = "a".repeat(5000);
+    let clean = crate::api::loot::sanitize_filename(&dirty);
+    assert!(clean.len() <= 128, "length must be capped, got {}", clean.len());
+}
+
+#[test]
+fn sanitize_filename_drops_dot_only_names_to_block_directory_traversal() {
+    for dirty in [".", "..", "...", " .. "] {
+        let clean = crate::api::loot::sanitize_filename(dirty);
+        assert!(!clean.chars().all(|c| c == '.'), "dot-only name must be dropped: {dirty:?}");
+    }
+}
+
+#[test]
+fn sanitize_filename_preserves_ordinary_download_names() {
+    // 不能为了安全把正常文件名也打烂：扩展名与常见分隔符必须原样保留。
+    for safe in ["loot.bin", "screenshot_2026-01-01.png", "payload (1).exe", "a=b&c.txt"] {
+        let clean = crate::api::loot::sanitize_filename(safe);
+        assert_eq!(clean, safe, "ordinary filename must round-trip untouched");
+    }
+}
+
+#[test]
+fn sanitize_filename_falls_back_when_stripping_leaves_nothing_usable() {
+    // 两类回退：
+    // 1. 空串 / 纯空白输入 —— trim 后为空，走 fallback
+    // 2. 非法字符被替换成 `_` —— 结果是一个「可用但无语义」的名字。
+    //    这里刻意不断言它等于 loot.bin：把 `\r\n` 换成 `_` 之后字符串非空，
+    //    而 `_` 作为文件名既安全也不会破坏 Content-Disposition，
+    //    因此没有必要强制改写。下面只断言它不含任何头结构字符。
+    assert_eq!(crate::api::loot::sanitize_filename(""), "loot.bin");
+    assert_eq!(crate::api::loot::sanitize_filename("   "), "loot.bin");
+
+    let clean = crate::api::loot::sanitize_filename("\r\n\t\u{7}");
+    assert!(!clean.is_empty(), "must never produce an empty filename");
+    assert!(
+        !clean.chars().any(|c| c == '"' || c == '\r' || c == '\n' || c == ';'),
+        "got {clean:?}"
+    );
 }

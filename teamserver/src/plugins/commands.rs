@@ -74,7 +74,7 @@ impl PluginRuntime {
             let _role_guard = CallerRoleGuard::enter(role);
 
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Python::with_gil(|py| -> PyResult<()> {
+                Python::attach(|py| -> PyResult<()> {
                     runtime.install_api_module(py)?;
                     let agent = Py::new(
                         py,

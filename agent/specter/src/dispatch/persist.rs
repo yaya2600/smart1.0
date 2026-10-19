@@ -300,6 +300,14 @@ fn persist_paths() -> Result<PersistPaths, String> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn persist_registry_run_key_impl(op: PhantomPersistOp, command: &str) -> Result<String, String> {
+    // Tests redirect persistence into a temporary directory (see `TestPersistGuard`).
+    // Honour that override so the suite never touches the real `HKCU\...\Run` key,
+    // which requires write access and would leak state across runs.
+    #[cfg(test)]
+    if let Some(paths) = test_persist_paths_override() {
+        return persist_registry_run_key_stub(&paths.registry_run_value, op, command);
+    }
+
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WOW64_64KEY, KEY_WRITE,
@@ -429,36 +437,36 @@ fn persist_registry_run_key_impl(op: PhantomPersistOp, command: &str) -> Result<
     result
 }
 
-#[cfg(not(windows))]
-fn persist_registry_run_key_impl(op: PhantomPersistOp, command: &str) -> Result<String, String> {
-    let paths = persist_paths()?;
-    let value_path = paths.registry_run_value;
-
+fn persist_registry_run_key_stub(
+    value_path: &std::path::Path,
+    op: PhantomPersistOp,
+    command: &str,
+) -> Result<String, String> {
     match op {
         PhantomPersistOp::Install => {
-            if let Some(existing) = read_existing_text(&value_path)? {
+            if let Some(existing) = read_existing_text(value_path)? {
                 if existing == command {
-                    return Ok(format!(
-                        "registry run key persistence already present at {}",
-                        value_path.display()
-                    ));
+                    return Ok(format!("registry run key persistence already present at {}", value_path.display()));
                 }
             }
-            write_text_file(&value_path, command)?;
+            write_text_file(value_path, command)?;
             Ok(format!("registry run key persistence installed at {}", value_path.display()))
         }
         PhantomPersistOp::Remove => {
             if !value_path.exists() {
-                return Ok(format!(
-                    "registry run key persistence not found at {}",
-                    value_path.display()
-                ));
+                return Ok(format!("registry run key persistence not found at {}", value_path.display()));
             }
-            std::fs::remove_file(&value_path)
+            std::fs::remove_file(value_path)
                 .map_err(|e| format!("remove {}: {e}", value_path.display()))?;
             Ok(format!("registry run key persistence removed from {}", value_path.display()))
         }
     }
+}
+
+#[cfg(not(windows))]
+fn persist_registry_run_key_impl(op: PhantomPersistOp, command: &str) -> Result<String, String> {
+    let paths = persist_paths()?;
+    persist_registry_run_key_stub(&paths.registry_run_value, op, command)
 }
 
 #[cfg(test)]

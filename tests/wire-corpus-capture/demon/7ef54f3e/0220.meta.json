@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "seq": 220,
+  "direction": "rx",
+  "agent_type": "demon",
+  "scenario": "7ef54f3e",
+  "captured_at_unix": 1792398489,
+  "bytes_sha256": "666209095aa50713ea00daf3dce57232306522a21e468ce649c8f2263fb40305",
+  "byte_len": 259,
+  "expected_handler": null
+}

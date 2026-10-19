@@ -37,7 +37,10 @@ pub(super) fn generate_key_hash_secret() -> Result<[u8; API_KEY_HASH_SECRET_SIZE
 pub(crate) fn extract_api_key(headers: &HeaderMap) -> Result<String, ApiAuthError> {
     if let Some(value) = headers.get(API_KEY_HEADER) {
         let key = value.to_str().map_err(|_| ApiAuthError::InvalidAuthorizationHeader)?;
-        if key.trim().is_empty() {
+        // 去掉首尾空白后再判空与返回。否则 " key" 与 "key " 会因为 digest
+        // 不同而被当成两个不同凭证，调用方只看到莫名的 401，难以定位。
+        let key = key.trim();
+        if key.is_empty() {
             return Err(ApiAuthError::MissingApiKey);
         }
 
@@ -52,7 +55,8 @@ pub(crate) fn extract_api_key(headers: &HeaderMap) -> Result<String, ApiAuthErro
         return Err(ApiAuthError::InvalidAuthorizationHeader);
     };
 
-    if token.trim().is_empty() {
+    let token = token.trim();
+    if token.is_empty() {
         return Err(ApiAuthError::MissingApiKey);
     }
 

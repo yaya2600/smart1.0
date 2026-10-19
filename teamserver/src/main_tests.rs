@@ -17,7 +17,7 @@ use red_cell::{
     TeamserverState,
 };
 use red_cell_common::ListenerProtocol;
-use red_cell_common::config::{OperatorRole, Profile};
+use red_cell_common::config::{OperatorRole, Profile, escape_hcl_string};
 use red_cell_common::tls::{TlsKeyAlgorithm, generate_self_signed_tls_identity};
 use tempfile::NamedTempFile;
 
@@ -970,8 +970,8 @@ async fn build_tls_config_uses_configured_cert_paths_from_profile() {
 
         Demon {{}}
         "#,
-        cert = configured_cert.display(),
-        key = configured_key.display(),
+        cert = escape_hcl_string(&configured_cert.display().to_string()),
+        key = escape_hcl_string(&configured_key.display().to_string()),
     ))
     .expect("profile with cert block should parse");
 

@@ -1,5 +1,5 @@
 /*
- * bof_printf.c — C variadic shim for BeaconPrintf.
+ * bof_printf.c - C variadic shim for BeaconPrintf.
  *
  * Rust stable does not support defining C-variadic functions.
  * This thin wrapper receives the variadic arguments, formats them
@@ -11,13 +11,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Implemented in Rust (coffeeldr.rs) — appends to the TLS output buffer. */
+/* Implemented in Rust (coffeeldr.rs) - appends to the TLS output buffer. */
 extern void bof_printf_callback(const char *data, int len);
 
-void bof_beacon_printf(int type __attribute__((unused)), const char *fmt, ...)
+void bof_beacon_printf(int type, const char *fmt, ...)
 {
     if (!fmt)
         return;
+
+    (void)type;
 
     va_list ap;
 

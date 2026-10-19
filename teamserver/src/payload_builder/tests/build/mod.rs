@@ -1,3 +1,4 @@
+use super::support::{StubBehaviour, install_stub};
 use super::*;
 use red_cell_common::config::{DemonConfig, JobExecutionMode};
 
@@ -12,12 +13,13 @@ mod validation;
 
 /// Build a minimal source tree and return (service, listener, request).
 ///
-/// `nasm_script` and `gcc_script` are the shell script bodies written to the
-/// respective stub executables. Both must be `#!/bin/sh` scripts.
+/// `nasm` and `gcc` are installed as cross-platform stub executables (see
+/// `super::super::support`) so the real compile pipeline can be exercised on
+/// Windows as well as POSIX hosts.
 fn setup_build_fixture(
     temp: &TempDir,
-    nasm_script: &str,
-    gcc_script: &str,
+    nasm: StubBehaviour,
+    gcc: StubBehaviour,
 ) -> Result<
     (PayloadBuilderService, ListenerConfig, BuildPayloadRequestInfo),
     Box<dyn std::error::Error>,
@@ -47,16 +49,8 @@ fn setup_build_fixture(
     std::fs::create_dir_all(&templates_dir)?;
     std::fs::write(templates_dir.join("MainStager.c"), "int main(void){return 0;}")?;
 
-    let nasm = bin_dir.join("nasm");
-    let gcc = bin_dir.join("x86_64-w64-mingw32-gcc");
-    std::fs::write(&nasm, nasm_script)?;
-    std::fs::write(&gcc, gcc_script)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&nasm, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::set_permissions(&gcc, std::fs::Permissions::from_mode(0o755))?;
-    }
+    let nasm = install_stub(&bin_dir.join("nasm"), nasm);
+    let gcc = install_stub(&bin_dir.join("x86_64-w64-mingw32-gcc"), gcc);
 
     let unknown_version =
         ToolchainVersion { major: 0, minor: 0, patch: 0, raw: "0.0.0".to_owned() };
@@ -151,11 +145,8 @@ fn create_archon_source_tree(root: &std::path::Path) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-/// GCC stub that records every argument on a separate line in `args_file` and
-/// then writes "archon-ecdh-payload" to the `-o` output path.
-fn gcc_args_capture_script(args_file: &std::path::Path) -> String {
-    format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'archon-ecdh-payload' > \"$1\"; break; fi; shift; done\n",
-        args_file.display()
-    )
+/// GCC stub that records every argument on a separate line in `args_file`
+/// and then writes "archon-ecdh-payload" to the `-o` output path.
+fn gcc_args_capture_script(args_file: &std::path::Path) -> StubBehaviour {
+    StubBehaviour::args_capture(args_file, "archon-ecdh-payload")
 }

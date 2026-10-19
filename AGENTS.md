@@ -15,6 +15,12 @@ compatibility is maintained.
    wire-compatible), Phantom (Rust, Linux), and Specter (Rust, Windows) are all
    feature-complete and in production. See *Agent Variants* below.
 
+**Phase 3 — Active (SmartLink v0.3).** This repo is now the SmartLink code base, per `docs/PLAN-RUST-REWRITE.md` and `docs/ROADMAP-v0.2.md`:
+1. **master UI** — Tauri 2 + React/TS UI client replaces the egui client; it connects to the standalone teamserver (`red-cell` binary, untouched) over REST + WebSocket. No embedding.
+2. **Four views** — sessions / interactive terminal / file browser / screenshots wired to live teamserver data.
+
+**Deferred to v0.4 (user decision 2026-10-19):** UDP media channel (UdpChannelMux + FEC unreliable lane + keepalive, ROADMAP 5.3/5.4), reliable lane (NACK + file CRC32), smartsr UDP relay (ROADMAP S10). Current scope is the HTTP(S) control plane only.
+
 **New VM setup?** See [docs/setup.md](docs/setup.md) for install steps.
 
 ## CI Policy
@@ -38,11 +44,47 @@ Do not use GitHub Actions for this repository.
 | **Config format** | HCL/YAOTL (same as Havoc `.yaotl` profiles) |
 | **Operator protocol** | JSON over WebSocket (same structure as Havoc) |
 | **Agent protocol** | Demon binary protocol — unchanged (0xDEADBEEF magic, AES-256-CTR, per-agent keys) |
-| **Client UI** | egui (pure Rust, immediate-mode) |
+| **Client UI** | master: Tauri 2 + React/TS (egui client deprecated once master reaches parity); CLI: red-cell-cli |
 | **Plugin system** | Python via PyO3 (client + teamserver) |
 | **New features** | RBAC, REST API, DNS listener, structured audit logging |
+| **UDP media channel** | SmartLink increment: UdpChannelMux, FEC(K=8,M=1..4), unreliable + reliable(NACK) lanes, 10s keepalive — no upstream equivalent |
+| **Master deployment** | teamserver stays a standalone process (`red-cell` binary, untouched); master is a Tauri UI client connecting over REST + WebSocket |
 | **Agent builds** | Demon and Archon: cross-compiled C/ASM via `mingw-w64` + `nasm` (same toolchain as Demon). Phantom and Specter: `cargo build --target x86_64-unknown-linux-musl` / `x86_64-pc-windows-gnu`. |
 | **Testing** | Unit + integration (mock Demon agent) + E2E automated harness (`automatic-test/test.py`) + manual test plan (see `docs/test-plan.md`). |
+
+## Build & Tests
+```bash
+cargo build
+cargo test -p <crate> --lib -- --test-threads=1
+```
+- Windows 测试必须 `--test-threads=1`（并行会耗尽测试线程，报 os error 193 假失败）。
+- PyO3 依赖 Python 3.15：`.cargo/config.toml` 已配置 `PYO3_PYTHON`，无需手工设置。
+- 禁止 `cargo check --workspace`（显式 workspace 绕过 default-members，强制编译 Linux-only 的 phantom 必失败）；用裸 `cargo check` 或按包 `-p`。
+- 全新目录首次构建约 5-10 分钟（400+ 依赖从零编译）；`target/` 会涨到数 GB，磁盘紧张时 `cargo clean`。
+
+## 代码规范（Rust 语境，沿用 SmartLink 规范）
+1. 所有注释一律中文；注释量目标 ≥30%，禁止废话注释（删掉后读者更难理解才保留）。
+2. 禁止魔数：除 0、1、-1 等边界值外，字面量必须定义为 `const` 并注释含义、单位、出处。
+3. enum 每个枚举值逐条中文注释，注明取值场景。
+4. pub 结构体字段必须有中文注释：用途、单位、生命周期。
+5. 命名通俗自解释，禁止自创缩写/代号；协议名、第三方库名保留并在定义点加中文注释。
+6. 日志规范：关键路径必须打日志（网络收发每条消息、回调入口、生命周期跃迁、错误分支、配置加载/启停）；统一 `tracing` facade；INFO 为部署默认；判定标准：开 INFO 能复盘完整请求路径；落盘 exe 同级 `logs/`，文件名 `<进程名>-YYYYMMDDHHMMSS-PPPPP.NN.log`，单文件 50MB 滚动，保留 `01..20` FIFO 覆盖。
+7. 提交前 `cargo fmt` + `cargo clippy`；遵循仓库 `rustfmt.toml` / `clippy.toml`。
+8. unsafe：workspace 层 `forbid`；agent 侧例外遵循基座现有 allow 清单，新增 unsafe 必须写 SAFETY 注释。
+
+## UI 规范（master：Tauri 2 + React + TS）
+1. Toast 三色规约：info=绿（成功/进展）、warn=黄（注意不阻断）、error=红（失败）；禁止第 4 色；tone 与组件状态色是两个独立 token，不混用。
+2. 统一组件库 shadcn/ui：禁止裸 HTML 控件直出样式；主题 token（含 Toast 三色）在 Tailwind 配置集中定义。
+3. 界面文案中文优先。
+
+## 测试规范
+1. 不确定的功能先跑测试 / probe 验证现状，跑通基线后再改实现。
+2. 每个新功能必须配测试用例；用例设计先与用户确认，再写实现。
+3. 上线前验证日志覆盖：跑一次主路径、读一次 INFO 日志，确认能讲清完整调用链。
+4. 证据规则：推测性表述以"据推测"开头并给出验证步骤；结论性表述附证据（commit hash、文件路径:行号、命令输出、文档链接任选其一）。
+
+## 交互规范
+用通俗语句，不自创缩写/代号；非通用术语首次出现时用一句话解释；优先用用户能懂的说法（如"直连 / P2P 打洞 / 中转"）。
 
 ## client-cli Design Spec (`red-cell-cli`)
 

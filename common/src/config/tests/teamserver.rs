@@ -736,8 +736,8 @@ fn accepts_teamserver_cert_paths_that_exist() {
 
             Demon {{}}
             "#,
-        cert_path.display(),
-        key_path.display()
+        escape_hcl_string(&cert_path.display().to_string()),
+        escape_hcl_string(&key_path.display().to_string()),
     );
 
     let profile = Profile::parse(&hcl).expect("profile should parse");
@@ -774,8 +774,8 @@ fn parses_teamserver_tls_certificate_paths() {
 
             Demon {{}}
             "#,
-        cert_path.display(),
-        key_path.display()
+        escape_hcl_string(&cert_path.display().to_string()),
+        escape_hcl_string(&key_path.display().to_string()),
     );
 
     let profile = Profile::parse(&hcl).expect("profile with teamserver cert block should parse");

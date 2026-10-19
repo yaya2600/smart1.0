@@ -26,12 +26,12 @@ fn payload_dialog_config_json_contains_all_fields() {
 
     assert_eq!(parsed["Sleep"], "2");
     assert_eq!(parsed["Jitter"], "20");
-    assert_eq!(parsed["IndirectSyscall"], true);
-    assert_eq!(parsed["SleepTechnique"], "WaitForSingleObjectEx");
-    assert_eq!(parsed["Alloc"], "Native/Syscall");
-    assert_eq!(parsed["Execute"], "Native/Syscall");
-    assert_eq!(parsed["Spawn64"], r"C:\Windows\System32\notepad.exe");
-    assert_eq!(parsed["Spawn32"], r"C:\Windows\SysWOW64\notepad.exe");
+    assert_eq!(parsed["Indirect Syscall"], true);
+    assert_eq!(parsed["Sleep Technique"], "WaitForSingleObjectEx");
+    assert_eq!(parsed["Injection"]["Alloc"], "Native/Syscall");
+    assert_eq!(parsed["Injection"]["Execute"], "Native/Syscall");
+    assert_eq!(parsed["Injection"]["Spawn64"], r"C:\Windows\System32\notepad.exe");
+    assert_eq!(parsed["Injection"]["Spawn32"], r"C:\Windows\SysWOW64\notepad.exe");
 }
 
 #[test]
@@ -49,10 +49,10 @@ fn payload_dialog_config_json_reflects_changes() {
 
     assert_eq!(parsed["Sleep"], "10");
     assert_eq!(parsed["Jitter"], "50");
-    assert_eq!(parsed["IndirectSyscall"], false);
-    assert_eq!(parsed["SleepTechnique"], "Ekko");
-    assert_eq!(parsed["Alloc"], "Win32");
-    assert_eq!(parsed["Execute"], "Win32");
+    assert_eq!(parsed["Indirect Syscall"], false);
+    assert_eq!(parsed["Sleep Technique"], "Ekko");
+    assert_eq!(parsed["Injection"]["Alloc"], "Win32");
+    assert_eq!(parsed["Injection"]["Execute"], "Win32");
 }
 
 #[test]

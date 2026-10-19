@@ -88,6 +88,16 @@ export function FilterMenu({
  * @param selected 是否当前选中（高亮行）
  * @param onOpen 点击/回车回调，打开详情抽屉
  */
+/**
+ * 账户类型文案：域名非空且为全大写（形如 CORP.LAB）判为域账户，
+ * 否则为本地账户。teamserver 未提供域名时字段为空串或占位 "--"，
+ * 统一起码按本地账户展示，避免空值被误判成域账户。
+ */
+function accountKind(domain: string): string {
+  const trimmed = domain?.trim() ?? "";
+  if (trimmed === "" || trimmed === "--") return "本地账户";
+  return trimmed === trimmed.toUpperCase() ? "域账户" : "本地账户";
+}
 export function SessionRow({ row, selected, onOpen }: { row: SessionRecord; selected: boolean; onOpen: (row: SessionRecord) => void }) {
   return (
     <tr
@@ -119,7 +129,7 @@ export function SessionRow({ row, selected, onOpen }: { row: SessionRecord; sele
       </td>
       <td className="col-user" data-label="用户">
         <div className="cell-primary">{row.user}</div>
-        <div className="cell-secondary">{row.domain === row.domain.toUpperCase() ? "域账户" : "本地账户"}</div>
+        <div className="cell-secondary">{accountKind(row.domain)}</div>
       </td>
       <td className="col-ip" data-label="IP 地址">
         <div className="cell-primary mono">{row.ip}</div>

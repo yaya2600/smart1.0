@@ -6,12 +6,11 @@ async fn build_stager_passes_correct_defines_to_compiler() -> Result<(), Box<dyn
 {
     let temp = TempDir::new()?;
     let args_file = temp.path().join("gcc.args");
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_ok = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'stager-exe' > \"$1\"; break; fi; shift; done\n",
-        args_file.display()
-    );
-    let (service, _, _) = setup_build_fixture(&temp, nasm_ok, &gcc_ok)?;
+    let (service, _, _) = setup_build_fixture(
+        &temp,
+        StubBehaviour::nasm_ok(),
+        StubBehaviour::args_capture(&args_file, "stager-exe"),
+    )?;
 
     let listener = ListenerConfig::Http(Box::new(HttpListenerConfig {
         name: "http-staging".to_owned(),
@@ -113,31 +112,15 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
     std::fs::create_dir_all(&templates_dir)?;
     std::fs::write(templates_dir.join("MainStager.c"), "int main(void){return 0;}")?;
 
-    let nasm = bin_dir.join("nasm");
-    let gcc_x64 = bin_dir.join("x86_64-w64-mingw32-gcc");
-    let gcc_x86 = bin_dir.join("i686-w64-mingw32-gcc");
-    std::fs::write(
-        &nasm,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n",
-    )?;
-    std::fs::write(
-        &gcc_x64,
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'stager-x64' > \"$1\"; break; fi; shift; done\n",
-    )?;
-    std::fs::write(
-        &gcc_x86,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'stager-x86' > \"$1\"; break; fi; shift; done\n",
-            gcc_x86_args.display()
-        ),
-    )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&nasm, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::set_permissions(&gcc_x64, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::set_permissions(&gcc_x86, std::fs::Permissions::from_mode(0o755))?;
-    }
+    let nasm = install_stub(&bin_dir.join("nasm"), StubBehaviour::nasm_ok());
+    let gcc_x64 = install_stub(
+        &bin_dir.join("x86_64-w64-mingw32-gcc"),
+        StubBehaviour::args_capture(std::path::Path::new(""), "stager-x64"),
+    );
+    let gcc_x86 = install_stub(
+        &bin_dir.join("i686-w64-mingw32-gcc"),
+        StubBehaviour::args_capture(&gcc_x86_args, "stager-x86"),
+    );
 
     let unknown_version =
         ToolchainVersion { major: 0, minor: 0, patch: 0, raw: "0.0.0".to_owned() };
@@ -239,12 +222,11 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
 async fn build_stager_copies_template_to_compile_dir() -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
     let template_check = temp.path().join("template_found");
-    let nasm_ok = "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'asm' > \"$1\"; break; fi; shift; done\n";
-    let gcc_ok = format!(
-        "#!/bin/sh\nif [ -f MainStager.c ]; then cp MainStager.c '{}'; fi\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then shift; printf 'stager-bin' > \"$1\"; break; fi; shift; done\n",
-        template_check.display()
-    );
-    let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, &gcc_ok)?;
+    let (service, listener, _) = setup_build_fixture(
+        &temp,
+        StubBehaviour::nasm_ok(),
+        StubBehaviour::template_capture(&template_check, "stager-bin"),
+    )?;
 
     let request = BuildPayloadRequestInfo {
         agent_type: "Demon".to_owned(),

@@ -132,7 +132,7 @@ pub(super) fn get_task_result(
         PyValueError::new_err(format!("no pending task with id `{task_id}`; call task_agent first"))
     })?;
     let timeout_dur = Duration::from_secs_f64(timeout.max(0.0));
-    let result = py.allow_threads(move || rx.recv_timeout(timeout_dur).ok());
+    let result = py.detach(move || rx.recv_timeout(timeout_dur).ok());
     match result {
         Some(task_result) => {
             let dict = pyo3::types::PyDict::new(py);

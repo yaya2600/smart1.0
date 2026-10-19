@@ -127,7 +127,7 @@ fn extract_string_argument(
     if let Some(value) = optional_kwarg(kwargs, key)? {
         return value.extract::<String>().map(Some);
     }
-    positional.map(Bound::extract::<String>).transpose()
+    positional.map(|value| value.extract::<String>()).transpose()
 }
 
 /// Parse a Python value (list of dicts) into a `Vec<CommandOption>`.
@@ -143,7 +143,7 @@ fn parse_options(value: &Bound<'_, PyAny>) -> PyResult<Vec<CommandOption>> {
     let mut options = Vec::new();
     for item in list {
         let item = item?;
-        let dict = item.downcast::<PyDict>().map_err(|_| {
+        let dict = item.cast::<PyDict>().map_err(|_| {
             PyValueError::new_err(
                 "each option must be a dict with 'name', 'type', 'required', 'default'",
             )

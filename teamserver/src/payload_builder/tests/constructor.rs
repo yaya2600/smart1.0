@@ -81,9 +81,18 @@ fn from_profile_resolves_workspace_root_and_toolchain() -> Result<(), Box<dyn st
         read_fake_script_output,
     )?;
 
-    assert_eq!(service.inner.toolchain.compiler_x64, compiler_x64.canonicalize()?);
-    assert_eq!(service.inner.toolchain.compiler_x86, compiler_x86.canonicalize()?);
-    assert_eq!(service.inner.toolchain.nasm, nasm.canonicalize()?);
+    assert_eq!(
+        service.inner.toolchain.compiler_x64,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&compiler_x64)?
+    );
+    assert_eq!(
+        service.inner.toolchain.compiler_x86,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&compiler_x86)?
+    );
+    assert_eq!(
+        service.inner.toolchain.nasm,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&nasm)?
+    );
     assert_eq!(service.inner.toolchain.compiler_x64_version.major, 12);
     assert_eq!(service.inner.toolchain.nasm_version.major, 2);
     assert_eq!(service.inner.source_root, repo_root.join("agent/demon"));
@@ -115,9 +124,18 @@ fn from_profile_with_repo_root_resolves_toolchain_and_havoc_assets()
         read_fake_script_output,
     )?;
 
-    assert_eq!(service.inner.toolchain.compiler_x64, compiler_x64.canonicalize()?);
-    assert_eq!(service.inner.toolchain.compiler_x86, compiler_x86.canonicalize()?);
-    assert_eq!(service.inner.toolchain.nasm, nasm.canonicalize()?);
+    assert_eq!(
+        service.inner.toolchain.compiler_x64,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&compiler_x64)?
+    );
+    assert_eq!(
+        service.inner.toolchain.compiler_x86,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&compiler_x86)?
+    );
+    assert_eq!(
+        service.inner.toolchain.nasm,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&nasm)?
+    );
     assert_eq!(
         service.inner.toolchain.compiler_x64_version,
         ToolchainVersion { major: 12, minor: 2, patch: 0, raw: "12.2.0".to_owned() }
@@ -192,9 +210,18 @@ fn from_profile_with_repo_root_resolves_relative_toolchain_paths_against_repo_ro
         read_fake_script_output,
     )?;
 
-    assert_eq!(service.inner.toolchain.compiler_x64, compiler_x64.canonicalize()?);
-    assert_eq!(service.inner.toolchain.compiler_x86, compiler_x86.canonicalize()?);
-    assert_eq!(service.inner.toolchain.nasm, nasm.canonicalize()?);
+    assert_eq!(
+        service.inner.toolchain.compiler_x64,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&compiler_x64)?
+    );
+    assert_eq!(
+        service.inner.toolchain.compiler_x86,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&compiler_x86)?
+    );
+    assert_eq!(
+        service.inner.toolchain.nasm,
+        crate::payload_builder::toolchain::canonicalize_no_verbatim(&nasm)?
+    );
     Ok(())
 }
 

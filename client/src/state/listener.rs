@@ -52,6 +52,8 @@ pub(crate) struct ListenerDialogState {
     pub(crate) headers: String,
     pub(crate) uris: String,
     pub(crate) host_header: String,
+    // HTTP/HTTPS 监听器的主机轮换策略；服务端必填，默认与 profile/Havoc 一致
+    pub(crate) host_rotation: String,
     pub(crate) proxy_enabled: bool,
     pub(crate) proxy_type: String,
     pub(crate) proxy_host: String,
@@ -81,6 +83,7 @@ impl ListenerDialogState {
             headers: String::new(),
             uris: String::new(),
             host_header: String::new(),
+            host_rotation: "round-robin".to_owned(),
             proxy_enabled: false,
             proxy_type: "http".to_owned(),
             proxy_host: String::new(),
@@ -118,6 +121,10 @@ impl ListenerDialogState {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_owned(),
+            host_rotation: info
+                .host_rotation
+                .clone()
+                .unwrap_or_else(|| "round-robin".to_owned()),
             proxy_enabled: info.proxy_enabled.as_deref() == Some("true"),
             proxy_type: info.proxy_type.clone().unwrap_or_else(|| "http".to_owned()),
             proxy_host: info.proxy_host.clone().unwrap_or_default(),
@@ -156,6 +163,12 @@ impl ListenerDialogState {
     pub(crate) fn to_listener_info(&self) -> ListenerInfo {
         let protocol_str = self.protocol.label().to_owned();
         let secure = matches!(self.protocol, ListenerProtocol::Https);
+        // 回连主机列表：agent 从这里连回 teamserver。`host` 字段是绑定地址，
+        // `0.0.0.0`/留空不能作为回连目标，回退 127.0.0.1（本机测试场景）。
+        let callback_host = {
+            let h = self.host.trim();
+            if h.is_empty() || h == "0.0.0.0" { "127.0.0.1" } else { h }
+        };
         let mut extra = BTreeMap::new();
 
         match self.protocol {
@@ -210,6 +223,8 @@ impl ListenerDialogState {
                     } else {
                         None
                     },
+                    host_rotation: Some(self.host_rotation.clone()),
+                    hosts: Some(callback_host.to_owned()),
                     extra,
                     ..ListenerInfo::default()
                 }
@@ -418,15 +433,21 @@ impl PayloadDialogState {
     /// Serialize the config fields into the JSON document expected by the
     /// teamserver's `BuildPayloadRequest.Config` field.
     pub(crate) fn config_json(&self) -> String {
+        // 形状必须与服务端 `pack_config` 解析器一致：注入选项嵌套在
+        // `Injection` 对象内，睡眠/AMSI 键名使用带空格的原名
+        // （`Sleep Technique`、`Indirect Syscall`）。Specter/Phantom 构建路径
+        // 忽略 `Injection`，但携带它无害。
         let config = serde_json::json!({
             "Sleep": self.sleep,
             "Jitter": self.jitter,
-            "IndirectSyscall": self.indirect_syscall,
-            "SleepTechnique": self.sleep_technique.label(),
-            "Alloc": self.alloc.label(),
-            "Execute": self.execute.label(),
-            "Spawn64": self.spawn64,
-            "Spawn32": self.spawn32,
+            "Indirect Syscall": self.indirect_syscall,
+            "Sleep Technique": self.sleep_technique.label(),
+            "Injection": {
+                "Alloc": self.alloc.label(),
+                "Execute": self.execute.label(),
+                "Spawn64": self.spawn64,
+                "Spawn32": self.spawn32,
+            },
         });
         config.to_string()
     }

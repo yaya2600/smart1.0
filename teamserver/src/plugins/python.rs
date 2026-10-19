@@ -56,7 +56,7 @@ fn extract_string_argument(
         return value.extract::<String>().map(Some);
     }
 
-    positional.map(Bound::extract::<String>).transpose()
+    positional.map(|value| value.extract::<String>()).transpose()
 }
 
 pub(super) fn parse_register_command_request(
@@ -136,7 +136,7 @@ impl PyAgent {
     fn info(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         check_plugin_permission(crate::rbac::Permission::Read)?;
         let runtime = PluginRuntime::active()?;
-        let agent = py.allow_threads(|| runtime.block_on(runtime.get_agent(self.agent_id)));
+        let agent = py.detach(|| runtime.block_on(runtime.get_agent(self.agent_id)));
         match agent {
             Ok(Some(agent)) => json_value_to_object(
                 py,
@@ -172,7 +172,7 @@ impl PyAgent {
 
         let agent_id = self.agent_id;
         let task_id = py
-            .allow_threads(move || {
+            .detach(move || {
                 runtime.block_on(runtime.queue_raw_agent_task(agent_id, command, payload))
             })
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
@@ -205,7 +205,7 @@ impl PyListener {
     fn info(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         check_plugin_permission(crate::rbac::Permission::Read)?;
         let runtime = PluginRuntime::active()?;
-        let listener = py.allow_threads(|| runtime.block_on(runtime.get_listener(&self.name)));
+        let listener = py.detach(|| runtime.block_on(runtime.get_listener(&self.name)));
         match listener {
             Ok(Some(listener)) => json_value_to_object(
                 py,
@@ -220,7 +220,7 @@ impl PyListener {
     fn start(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         check_plugin_permission(crate::rbac::Permission::ManageListeners)?;
         let runtime = PluginRuntime::active()?;
-        let listener = py.allow_threads(|| runtime.block_on(runtime.start_listener(&self.name)));
+        let listener = py.detach(|| runtime.block_on(runtime.start_listener(&self.name)));
         match listener {
             Ok(listener) => json_value_to_object(
                 py,
@@ -234,7 +234,7 @@ impl PyListener {
     fn stop(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         check_plugin_permission(crate::rbac::Permission::ManageListeners)?;
         let runtime = PluginRuntime::active()?;
-        let listener = py.allow_threads(|| runtime.block_on(runtime.stop_listener(&self.name)));
+        let listener = py.detach(|| runtime.block_on(runtime.stop_listener(&self.name)));
         match listener {
             Ok(listener) => json_value_to_object(
                 py,
@@ -281,7 +281,7 @@ impl PyEvent {
 fn get_agent(py: Python<'_>, agent_id: u32) -> PyResult<Py<PyAny>> {
     check_plugin_permission(crate::rbac::Permission::Read)?;
     let runtime = PluginRuntime::active()?;
-    let agent = py.allow_threads(|| runtime.block_on(runtime.get_agent(agent_id)));
+    let agent = py.detach(|| runtime.block_on(runtime.get_agent(agent_id)));
 
     match agent {
         Ok(Some(agent)) => json_value_to_object(
@@ -298,7 +298,7 @@ fn get_agent(py: Python<'_>, agent_id: u32) -> PyResult<Py<PyAny>> {
 fn list_agents(py: Python<'_>) -> PyResult<Py<PyAny>> {
     check_plugin_permission(crate::rbac::Permission::Read)?;
     let runtime = PluginRuntime::active()?;
-    let agents = py.allow_threads(|| runtime.block_on(runtime.list_agents()));
+    let agents = py.detach(|| runtime.block_on(runtime.list_agents()));
     json_value_to_object(
         py,
         &serde_json::to_value(agents)
@@ -315,7 +315,7 @@ fn get_agents(py: Python<'_>) -> PyResult<Py<PyAny>> {
 fn get_listener(py: Python<'_>, name: String) -> PyResult<Py<PyAny>> {
     check_plugin_permission(crate::rbac::Permission::Read)?;
     let runtime = PluginRuntime::active()?;
-    let listener = py.allow_threads(|| runtime.block_on(runtime.get_listener(&name)));
+    let listener = py.detach(|| runtime.block_on(runtime.get_listener(&name)));
 
     match listener {
         Ok(Some(listener)) => json_value_to_object(
@@ -332,7 +332,7 @@ fn get_listener(py: Python<'_>, name: String) -> PyResult<Py<PyAny>> {
 fn list_listeners(py: Python<'_>) -> PyResult<Py<PyAny>> {
     check_plugin_permission(crate::rbac::Permission::Read)?;
     let runtime = PluginRuntime::active()?;
-    let listeners = py.allow_threads(|| runtime.block_on(runtime.list_listeners()));
+    let listeners = py.detach(|| runtime.block_on(runtime.list_listeners()));
     let listeners = listeners.map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
     json_value_to_object(
         py,
@@ -351,7 +351,7 @@ fn on_agent_checkin(py: Python<'_>, callback: Bound<'_, PyAny>) -> PyResult<()> 
     ensure_callable(&callback)?;
     let runtime = PluginRuntime::active()?;
     let callback = callback.unbind();
-    py.allow_threads(move || {
+    py.detach(move || {
         runtime.block_on(runtime.register_callback(PluginEvent::AgentCheckin, callback))
     })
     .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
@@ -363,7 +363,7 @@ fn on_command_output(py: Python<'_>, callback: Bound<'_, PyAny>) -> PyResult<()>
     ensure_callable(&callback)?;
     let runtime = PluginRuntime::active()?;
     let callback = callback.unbind();
-    py.allow_threads(move || {
+    py.detach(move || {
         runtime.block_on(runtime.register_callback(PluginEvent::CommandOutput, callback))
     })
     .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
@@ -375,7 +375,7 @@ fn on_agent_registered(py: Python<'_>, callback: Bound<'_, PyAny>) -> PyResult<(
     ensure_callable(&callback)?;
     let runtime = PluginRuntime::active()?;
     let callback = callback.unbind();
-    py.allow_threads(move || {
+    py.detach(move || {
         runtime.block_on(runtime.register_callback(PluginEvent::AgentRegistered, callback))
     })
     .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
@@ -387,7 +387,7 @@ fn on_agent_dead(py: Python<'_>, callback: Bound<'_, PyAny>) -> PyResult<()> {
     ensure_callable(&callback)?;
     let runtime = PluginRuntime::active()?;
     let callback = callback.unbind();
-    py.allow_threads(move || {
+    py.detach(move || {
         runtime.block_on(runtime.register_callback(PluginEvent::AgentDead, callback))
     })
     .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
@@ -399,7 +399,7 @@ fn on_loot_captured(py: Python<'_>, callback: Bound<'_, PyAny>) -> PyResult<()> 
     ensure_callable(&callback)?;
     let runtime = PluginRuntime::active()?;
     let callback = callback.unbind();
-    py.allow_threads(move || {
+    py.detach(move || {
         runtime.block_on(runtime.register_callback(PluginEvent::LootCaptured, callback))
     })
     .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
@@ -411,7 +411,7 @@ fn on_task_created(py: Python<'_>, callback: Bound<'_, PyAny>) -> PyResult<()> {
     ensure_callable(&callback)?;
     let runtime = PluginRuntime::active()?;
     let callback = callback.unbind();
-    py.allow_threads(move || {
+    py.detach(move || {
         runtime.block_on(runtime.register_callback(PluginEvent::TaskCreated, callback))
     })
     .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
@@ -429,7 +429,7 @@ fn register_callback(
         .ok_or_else(|| PyValueError::new_err(format!("unsupported event type `{event_type}`")))?;
     let runtime = PluginRuntime::active()?;
     let callback = callback.unbind();
-    py.allow_threads(move || runtime.block_on(runtime.register_callback(event, callback)))
+    py.detach(move || runtime.block_on(runtime.register_callback(event, callback)))
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
     Ok(())
 }
@@ -443,7 +443,7 @@ fn register_command(
 ) -> PyResult<()> {
     let request = parse_register_command_request(args, kwargs)?;
     let runtime = PluginRuntime::active()?;
-    py.allow_threads(move || {
+    py.detach(move || {
         runtime.block_on(runtime.register_command(
             request.name,
             request.description,

@@ -163,6 +163,7 @@ fn found_token_fields_accessible() {
     assert_eq!(ft.token_type, 1);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn list_found_tokens_stub_returns_empty_on_non_windows() {
     let tokens = native::list_found_tokens();

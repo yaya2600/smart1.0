@@ -85,8 +85,10 @@ pub(super) fn resolve_executable(
         })?;
 
     if candidate.is_file() {
-        candidate.canonicalize().map_err(|source| PayloadBuildError::ToolchainUnavailable {
-            message: format!("failed to resolve {}: {source}", candidate.display()),
+        canonicalize_no_verbatim(candidate.as_path()).map_err(|source| {
+            PayloadBuildError::ToolchainUnavailable {
+                message: format!("failed to resolve {}: {source}", candidate.display()),
+            }
         })
     } else {
         Err(PayloadBuildError::ToolchainUnavailable {
@@ -95,9 +97,35 @@ pub(super) fn resolve_executable(
     }
 }
 
+/// `std::fs::canonicalize` returns verbatim (`\\?\`) paths on Windows. GCC
+/// derives its install prefix from `argv[0]` and cannot resolve its internal
+/// `cc1` executable when launched through a verbatim path, so strip the
+/// prefix and keep the plain Win32 form.
+pub(super) fn canonicalize_no_verbatim(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(|resolved| {
+        let text = resolved.as_os_str().to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{rest}"))
+        } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+            PathBuf::from(rest.to_owned())
+        } else {
+            resolved
+        }
+    })
+}
+
 fn find_in_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(program)).find(|candidate| candidate.is_file())
+    let mut names = vec![program.to_owned()];
+    #[cfg(windows)]
+    if !program.to_ascii_lowercase().ends_with(".exe") {
+        // Windows 的 PATH 查找按 PATHEXT 补全扩展名；裸名永远匹配不到
+        // `cmd.exe` / `gcc.exe` 这类可执行文件。
+        names.push(format!("{program}.exe"));
+    }
+    std::env::split_paths(&path)
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Search PATH then well-known toolchain install locations for `program`.
@@ -264,11 +292,14 @@ mod tests {
     }
 
     #[test]
-    fn find_in_path_or_common_locations_finds_sh_from_path() {
-        // /bin/sh is present on every POSIX system and in PATH; confirms that
-        // PATH search works without mutating the global environment.
+    fn find_in_path_or_common_locations_finds_path_program() {
+        // 确认 PATH 搜索在不改动全局环境的情况下工作。POSIX 用 /bin/sh，
+        // Windows 用系统自带的 cmd.exe——两者都保证存在于 PATH。
+        #[cfg(windows)]
+        let found = find_in_path_or_common_locations("cmd");
+        #[cfg(not(windows))]
         let found = find_in_path_or_common_locations("sh");
-        assert!(found.is_some(), "sh should be discoverable via PATH");
+        assert!(found.is_some(), "PATH lookup should find the platform shell");
     }
 
     #[test]

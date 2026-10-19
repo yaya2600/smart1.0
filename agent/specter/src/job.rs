@@ -262,8 +262,8 @@ mod tests {
     #[test]
     fn add_returns_incrementing_ids() {
         let mut store = JobStore::new();
-        let id1 = store.add(JOB_TYPE_THREAD, 0, 0);
-        let id2 = store.add(JOB_TYPE_PROCESS, 0, 0);
+        let id1 = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+        let id2 = store.add(JOB_TYPE_PROCESS, std::ptr::null_mut(), 0);
         assert_eq!(id1, 1);
         assert_eq!(id2, 2);
     }
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn add_preserves_request_id() {
         let mut store = JobStore::new();
-        let id = store.add(JOB_TYPE_TRACK_PROCESS, 0, 42);
+        let id = store.add(JOB_TYPE_TRACK_PROCESS, std::ptr::null_mut(), 42);
         let job = store.jobs.get(&id).unwrap();
         assert_eq!(job.request_id, 42);
     }
@@ -279,8 +279,8 @@ mod tests {
     #[test]
     fn list_returns_all_jobs() {
         let mut store = JobStore::new();
-        store.add(JOB_TYPE_THREAD, 0, 0);
-        store.add(JOB_TYPE_PROCESS, 0, 0);
+        store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+        store.add(JOB_TYPE_PROCESS, std::ptr::null_mut(), 0);
         assert_eq!(store.list().count(), 2);
     }
 
@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn kill_removes_job() {
         let mut store = JobStore::new();
-        let id = store.add(JOB_TYPE_THREAD, 0, 0);
+        let id = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
         assert!(store.kill(id));
         assert_eq!(store.list().count(), 0);
     }
@@ -313,8 +313,8 @@ mod tests {
     #[test]
     fn reap_dead_removes_dead_jobs_only() {
         let mut store = JobStore::new();
-        store.add(JOB_TYPE_THREAD, 0, 0);
-        let id2 = store.add(JOB_TYPE_PROCESS, 0, 0);
+        store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+        let id2 = store.add(JOB_TYPE_PROCESS, std::ptr::null_mut(), 0);
         // Manually mark one as dead
         store.jobs.get_mut(&id2).map(|j| j.state = JOB_STATE_DEAD);
         store.reap_dead();
@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn suspend_and_resume_toggle_state() {
         let mut store = JobStore::new();
-        let id = store.add(JOB_TYPE_THREAD, 0, 0);
+        let id = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
         assert!(store.suspend(id));
         assert_eq!(store.jobs[&id].state, JOB_STATE_SUSPENDED);
         assert!(store.resume(id));
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn suspend_already_suspended_returns_false() {
         let mut store = JobStore::new();
-        let id = store.add(JOB_TYPE_THREAD, 0, 0);
+        let id = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
         assert!(store.suspend(id));
         assert!(!store.suspend(id));
     }
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn resume_running_returns_false() {
         let mut store = JobStore::new();
-        let id = store.add(JOB_TYPE_THREAD, 0, 0);
+        let id = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
         assert!(!store.resume(id));
     }
 
@@ -354,8 +354,8 @@ mod tests {
     #[test]
     fn poll_on_non_windows_returns_empty() {
         let mut store = JobStore::new();
-        store.add(JOB_TYPE_THREAD, 0, 0);
-        store.add(JOB_TYPE_TRACK_PROCESS, 0, 10);
+        store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+        store.add(JOB_TYPE_TRACK_PROCESS, std::ptr::null_mut(), 10);
         let dead = store.poll();
         assert!(dead.is_empty(), "non-Windows poll should not mark anything dead");
         // All jobs should still be running.
@@ -365,8 +365,8 @@ mod tests {
     #[test]
     fn poll_skips_already_dead_and_suspended_jobs() {
         let mut store = JobStore::new();
-        let id1 = store.add(JOB_TYPE_THREAD, 0, 0);
-        let id2 = store.add(JOB_TYPE_PROCESS, 0, 0);
+        let id1 = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+        let id2 = store.add(JOB_TYPE_PROCESS, std::ptr::null_mut(), 0);
         // Manually mark as dead and suspended.
         store.jobs.get_mut(&id1).map(|j| j.state = JOB_STATE_DEAD);
         store.jobs.get_mut(&id2).map(|j| j.state = JOB_STATE_SUSPENDED);
@@ -377,8 +377,8 @@ mod tests {
     #[test]
     fn poll_then_reap_clears_dead_jobs() {
         let mut store = JobStore::new();
-        store.add(JOB_TYPE_THREAD, 0, 0);
-        let id2 = store.add(JOB_TYPE_PROCESS, 0, 0);
+        store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+        let id2 = store.add(JOB_TYPE_PROCESS, std::ptr::null_mut(), 0);
         // Simulate a job that died (manually set state as poll would on Windows).
         store.jobs.get_mut(&id2).map(|j| j.state = JOB_STATE_DEAD);
         store.reap_dead();
@@ -391,9 +391,9 @@ mod tests {
     fn poll_only_reports_track_process_as_died() {
         let mut store = JobStore::new();
         // Add one of each type, all with distinct request IDs.
-        let t_id = store.add(JOB_TYPE_THREAD, 0, 100);
-        let p_id = store.add(JOB_TYPE_PROCESS, 0, 200);
-        let tp_id = store.add(JOB_TYPE_TRACK_PROCESS, 0, 300);
+        let t_id = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 100);
+        let p_id = store.add(JOB_TYPE_PROCESS, std::ptr::null_mut(), 200);
+        let tp_id = store.add(JOB_TYPE_TRACK_PROCESS, std::ptr::null_mut(), 300);
         // Simulate all three dying.
         for id in [t_id, p_id, tp_id] {
             store.jobs.get_mut(&id).map(|j| j.state = JOB_STATE_DEAD);

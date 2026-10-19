@@ -314,7 +314,7 @@ impl PythonRuntime {
 
     #[cfg(test)]
     pub(super) fn new_zombie_for_test() -> Self {
-        pyo3::prepare_freethreaded_python();
+        Python::initialize();
         let api_state = Arc::new(PythonApiState {
             app_state: Arc::new(Mutex::new(AppState::new(
                 "wss://127.0.0.1:40056/havoc/".to_owned(),
@@ -338,7 +338,7 @@ impl PythonRuntime {
         let (command_tx, command_rx) = mpsc::channel();
         drop(command_rx);
 
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             lock_mutex(&api_state.commands).insert(
                 "zombie".to_owned(),
                 plugin::RegisteredCommand {

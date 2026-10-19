@@ -4,7 +4,8 @@
 //   sessions = panel-head(页签+筛选+搜索) + table-wrap(表格/空态) + panel-foot(汇总+图例)
 // M1 用本地演示数据；M2 换成 teamserver REST 拉取 + WebSocket 推送。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MOCK_SESSIONS, type SessionRecord } from "../data/mockSessions";
+import type { SessionRecord } from "../data/mockSessions";
+import { useSessions } from "../lib/useSessions";
 import {
   INITIAL_FILTER,
   selectSessions,
@@ -33,7 +34,8 @@ const SORTABLE_COLUMNS: { key: SortKey; label: string; cssClass: string }[] = [
 ];
 
 /** 监听器筛选项：从演示数据里去重得出（原型写死 4 项）。 */
-const LISTENER_OPTIONS = ["all", ...Array.from(new Set(MOCK_SESSIONS.map((r) => r.listener)))];
+/** 监听器筛选项占位：真实候选项在组件内由当前数据去重得出。 */
+const LISTENER_OPTIONS_FALLBACK = ["all"];
 
 /** 监听器筛选项的界面文案：all 显示「全部」，其余显示监听器名。 */
 const LISTENER_LABELS: Record<string, string> = {
@@ -48,11 +50,6 @@ const PERM_LABELS: Record<string, string> = {
   标准用户: "标准用户",
 };
 
-/**
- * 面板脚「最后同步」初始文案：原型静态 HTML 写死 12s ago
- * （等于列表中最新一条心跳的新鲜度），仅点击同步按钮后才改写为 just now。
- */
-const LAST_SYNC_TEXT = "12s ago";
 /** 面板脚汇总文案：原型格式「显示 N 个会话 · 共 M 个」。 */
 function footText(visible: number, total: number): string {
   return "显示 " + visible + " 个会话 · 共 " + total + " 个";
@@ -76,14 +73,16 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   const [filter, setFilter] = useState<FilterState>(INITIAL_FILTER);
   // 当前选中会话 ID（行高亮）
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // 真实会话数据：来自 teamserver REST，失败时回落到演示数据
+  const { sessions, error, usingFallback, refresh } = useSessions();
   // 搜索框 DOM 引用：Ctrl+K 聚焦用
   const searchRef = useRef<HTMLInputElement>(null);
 
   // 页签计数：随数据源变化重算
-  const counts = useMemo(() => tabCounts(MOCK_SESSIONS), []);
+  const counts = useMemo(() => tabCounts(sessions), [sessions]);
 
   // 可见会话：筛选 + 排序后的结果
-  const visible = useMemo(() => selectSessions(MOCK_SESSIONS, filter), [filter]);
+  const visible = useMemo(() => selectSessions(sessions, filter), [filter, sessions]);
 
   // Ctrl+K 聚焦搜索框（原型快捷键）
   useEffect(() => {
@@ -110,6 +109,12 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
       sortDir: prev.sortKey === key && prev.sortDir === 1 ? -1 : 1,
     }));
   };
+
+  // 监听器筛选项：从当前数据里去重，避免演示数据里的监听器名污染真实视图
+  const listenerOptions = useMemo(
+    () => (sessions.length > 0 ? LISTENER_OPTIONS_FALLBACK.concat(Array.from(new Set(sessions.map((r) => r.listener)))) : LISTENER_OPTIONS_FALLBACK),
+    [sessions],
+  );
 
   // 空态判定
   const isEmpty = visible.length === 0;
@@ -144,7 +149,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         <div className="tools">
           <FilterMenu
             title="监听器"
-            options={LISTENER_OPTIONS}
+            options={listenerOptions}
             labels={LISTENER_LABELS}
             value={filter.listener}
             onChange={(next) => setFilter((prev) => ({ ...prev, listener: next }))}
@@ -216,13 +221,16 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
 
       {/* 面板脚：汇总数 + 状态图例 + 最后同步 */}
       <footer className="panel-foot">
-        <span>{isEmpty ? "没有匹配的会话" : footText(visible.length, MOCK_SESSIONS.length)}</span>
+        <span>{isEmpty ? "没有匹配的会话" : footText(visible.length, sessions.length)}</span>
         <span className="foot-meta">
           <span className="legend-item is-active"><i className="legend-dot" aria-hidden="true" />活跃</span>
           <span className="legend-item is-sleep"><i className="legend-dot is-sleep" aria-hidden="true" />休眠</span>
           <span className="foot-sep" aria-hidden="true" />
           <span>
-            最后同步 <span className="foot-sync">{LAST_SYNC_TEXT}</span>
+            最后同步{" "}
+      <button className="foot-sync" type="button" onClick={() => void refresh()}>
+        {error ? "重试" : usingFallback ? "演示数据" : "已连接"}
+      </button>
           </span>
         </span>
       </footer>

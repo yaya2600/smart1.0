@@ -156,8 +156,8 @@ fn job_list_empty_store_returns_header_only() {
 #[test]
 fn job_list_with_jobs_includes_all_entries() {
     let mut store = JobStore::new();
-    store.add(crate::job::JOB_TYPE_THREAD, 0, 0);
-    store.add(crate::job::JOB_TYPE_PROCESS, 0, 0);
+    store.add(crate::job::JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+    store.add(crate::job::JOB_TYPE_PROCESS, std::ptr::null_mut(), 0);
 
     let payload = 1u32.to_le_bytes().to_vec();
     let result = handle_job(&payload, &mut store);
@@ -187,7 +187,7 @@ fn job_suspend_nonexistent_returns_failure() {
 #[test]
 fn job_kill_existing_returns_success() {
     let mut store = JobStore::new();
-    let id = store.add(crate::job::JOB_TYPE_THREAD, 0, 0);
+    let id = store.add(crate::job::JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
     let mut payload = Vec::new();
     payload.extend_from_slice(&4u32.to_le_bytes()); // KillRemove = 4
     payload.extend_from_slice(&id.to_le_bytes());

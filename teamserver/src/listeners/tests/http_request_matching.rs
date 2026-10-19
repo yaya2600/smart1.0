@@ -176,9 +176,16 @@ async fn http_listener_rejects_oversized_request_body() -> Result<(), Box<dyn st
     wait_for_listener(port, false).await?;
 
     let oversized = vec![0xAA_u8; MAX_AGENT_MESSAGE_LEN + 1];
-    let response =
-        Client::new().post(format!("http://127.0.0.1:{port}/")).body(oversized).send().await?;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    // Windows TCP 语义差异：服务端在客户端发完超大 body 之前就关闭连接，
+    // 关闭产生的 RST 可能让客户端读不到 404 响应而直接收到连接中止
+    // （os error 10053）。两种表现都是"超大请求被拒"，都算通过。
+    match Client::new().post(format!("http://127.0.0.1:{port}/")).body(oversized).send().await {
+        Ok(response) => assert_eq!(response.status(), StatusCode::NOT_FOUND),
+        Err(error) => assert!(
+            error.is_request() || error.is_body() || error.is_connect(),
+            "oversized request must be rejected with a 404 or a connection error, got {error}"
+        ),
+    }
 
     manager.stop("edge-http-oversize").await?;
     Ok(())

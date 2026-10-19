@@ -14,7 +14,7 @@ use crate::api::auth::{API_KEY_HEADER, ApiRuntime};
 use crate::app::TeamserverState;
 use crate::{
     AgentRegistry, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager,
-    SocketRelayManager,
+    SessionPolicy, SocketRelayManager,
 };
 
 pub(super) async fn test_router(api_key: Option<(u32, &str, &str, OperatorRole)>) -> Router {
@@ -42,7 +42,67 @@ pub(super) async fn test_router_with_database(
     let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
 
     (
-        api_routes(api.clone()).with_state(TeamserverState {
+        api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
+            profile: profile.clone(),
+            profile_path: "test.yaotl".to_owned(),
+            database,
+            auth: auth.clone(),
+            api,
+            events,
+            connections: OperatorConnectionManager::new(),
+            agent_registry: agent_registry.clone(),
+            listeners,
+            payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
+            sockets,
+            webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
+            login_rate_limiter: crate::LoginRateLimiter::new(),
+            shutdown: crate::ShutdownController::new(),
+            service_bridge: None,
+            started_at: std::time::Instant::now(),
+            plugins_loaded: 0,
+            plugins_failed: 0,
+            metrics: crate::metrics::standalone_metrics_handle(),
+            corpus_dir: None,
+            session_ws_max_message_size: None,
+        }),
+        agent_registry,
+        auth,
+    )
+}
+
+/// Like [`test_router_with_registry`] but installs an explicit session expiry policy.
+///
+/// `with_session_policy` is a consuming builder, so a router built by the other
+/// helpers can never have its policy changed afterwards. Tests that must observe
+/// an expired token (short TTL) or a session that never expires (no idle timeout)
+/// need this variant, otherwise every issued token would inherit the 24h/30min
+/// default policy of [`test_profile`].
+pub(super) async fn test_router_with_session_policy(
+    api_key: Option<(u32, &str, &str, OperatorRole)>,
+    policy: SessionPolicy,
+) -> (Router, AgentRegistry, AuthService) {
+    let database = Database::connect_in_memory().await.expect("database");
+    let profile = test_profile(api_key);
+    let agent_registry = AgentRegistry::new(database.clone());
+    let events = EventBus::default();
+    let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
+    let listeners = ListenerManager::new(
+        database.clone(),
+        agent_registry.clone(),
+        events.clone(),
+        sockets.clone(),
+        None,
+    )
+    .with_demon_allow_legacy_ctr(true);
+
+    let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
+    let auth = AuthService::from_profile_with_database(&profile, &database)
+        .await
+        .expect("auth")
+        .with_session_policy(policy);
+
+    (
+        api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
             profile: profile.clone(),
             profile_path: "test.yaotl".to_owned(),
             database,
@@ -86,7 +146,7 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
     let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
     let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
 
-    api_routes(api.clone()).with_state(TeamserverState {
+    api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
         profile: profile.clone(),
         profile_path: "test.yaotl".to_owned(),
         database,
@@ -141,29 +201,30 @@ pub(super) async fn test_router_with_connections(
     let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
     let connections = OperatorConnectionManager::new();
 
-    let router = api_routes(api.clone()).with_state(TeamserverState {
-        profile: profile.clone(),
-        profile_path: "test.yaotl".to_owned(),
-        database,
-        auth: auth.clone(),
-        api,
-        events,
-        connections: connections.clone(),
-        agent_registry: agent_registry.clone(),
-        listeners,
-        payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
-        sockets,
-        webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-        login_rate_limiter: crate::LoginRateLimiter::new(),
-        shutdown: crate::ShutdownController::new(),
-        service_bridge: None,
-        started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
-        metrics: crate::metrics::standalone_metrics_handle(),
-        corpus_dir: None,
-        session_ws_max_message_size: None,
-    });
+    let router =
+        api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
+            profile: profile.clone(),
+            profile_path: "test.yaotl".to_owned(),
+            database,
+            auth: auth.clone(),
+            api,
+            events,
+            connections: connections.clone(),
+            agent_registry: agent_registry.clone(),
+            listeners,
+            payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
+            sockets,
+            webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
+            login_rate_limiter: crate::LoginRateLimiter::new(),
+            shutdown: crate::ShutdownController::new(),
+            service_bridge: None,
+            started_at: std::time::Instant::now(),
+            plugins_loaded: 0,
+            plugins_failed: 0,
+            metrics: crate::metrics::standalone_metrics_handle(),
+            corpus_dir: None,
+            session_ws_max_message_size: None,
+        });
 
     (router, agent_registry, auth, connections)
 }

@@ -338,11 +338,11 @@ svg { display: block; }
   font-size: 10px; font-weight: 700; letter-spacing: .07em; color: #5e6f86; text-transform: uppercase;
   white-space: nowrap;
 }
-.session-table th.col-id { width: 10.5%; }
-.session-table th.col-host { width: 15%; }
+.session-table th.col-id { width: 12.5%; }
+.session-table th.col-host { width: 14%; }
 .session-table th.col-user { width: 11%; }
 .session-table th.col-ip { width: 11.5%; }
-.session-table th.col-process { width: 15%; }
+.session-table th.col-process { width: 14%; }
 .session-table th.col-os { width: 13.5%; }
 .session-table th.col-perm { width: 8%; }
 .session-table th.col-sleep { width: 8%; }

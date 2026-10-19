@@ -219,6 +219,7 @@ mod tests {
     async fn heap_enc_sleep_restores_pe_headers() {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
+        #[allow(unsafe_code)]
         let magic_before = unsafe {
             let base = GetModuleHandleW(std::ptr::null()) as *const u8;
             [*base, *base.add(1)]
@@ -226,6 +227,7 @@ mod tests {
 
         obfuscated_sleep(50, SLEEP_TECHNIQUE_HEAP_ENC).await;
 
+        #[allow(unsafe_code)]
         let magic_after = unsafe {
             let base = GetModuleHandleW(std::ptr::null()) as *const u8;
             [*base, *base.add(1)]
@@ -264,6 +266,7 @@ mod tests {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
         // Snapshot the first two bytes (MZ magic) before the obfuscated sleep.
+        #[allow(unsafe_code)]
         let magic_before = unsafe {
             let base = GetModuleHandleW(std::ptr::null()) as *const u8;
             [*base, *base.add(1)]
@@ -272,6 +275,7 @@ mod tests {
         obfuscated_sleep(50, SLEEP_TECHNIQUE_CRONOS).await;
 
         // After the sleep, the MZ magic must be restored.
+        #[allow(unsafe_code)]        
         let magic_after = unsafe {
             let base = GetModuleHandleW(std::ptr::null()) as *const u8;
             [*base, *base.add(1)]

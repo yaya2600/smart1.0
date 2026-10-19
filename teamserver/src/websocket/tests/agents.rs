@@ -372,7 +372,7 @@ async fn execute_agent_task_fires_plugin_task_created_event()
     let (tracker, callback) = tokio::task::spawn_blocking({
         let runtime = runtime.clone();
         move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 runtime.install_api_module_for_test(py)?;
                 let tracker = PyList::empty(py);
                 let locals = PyDict::new(py);
@@ -437,7 +437,7 @@ async fn execute_agent_task_fires_plugin_task_created_event()
         loop {
             let tracker_ref = tracker.clone();
             let result = tokio::task::spawn_blocking(move || {
-                Python::with_gil(|py| -> PyResult<Option<(usize, String)>> {
+                Python::attach(|py| -> PyResult<Option<(usize, String)>> {
                     let list = tracker_ref.bind(py);
                     if list.is_empty() {
                         return Ok(None);
