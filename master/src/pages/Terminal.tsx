@@ -16,12 +16,19 @@ import { useToast } from "../components/ui/toast";
 /** 输入历史最大条数：按上下键回看最近命令。 */
 const HISTORY_LIMIT = 50;
 
-/** 常用命令快捷按钮：减少手敲，命令名与 teamserver 回调分支对应。 */
-const QUICK_COMMANDS: { label: string; command: string; commandName?: string }[] = [
-  { label: "whoami", command: "shell whoami" },
-  { label: "ipconfig", command: "shell ipconfig /all" },
-  { label: "ps", command: "shell tasklist /v" },
-  { label: "pwd", command: "shell cd" },
+/**
+ * 常用命令快捷按钮：减少手敲。
+ *
+ * 注意 command 里**不要**带 `shell ` 前缀：团队服务器会把 CommandLine
+ * 原样交给 cmd.exe 执行（经 `/c` 包装），带上前缀会让命令行变成
+ * `cmd /c "shell whoami"`，直接报「不是内部或外部命令」。
+ * 与 client-cli 的 `agent exec --cmd whoami` 行为保持一致。
+ */
+const QUICK_COMMANDS: { label: string; command: string }[] = [
+  { label: "whoami", command: "whoami" },
+  { label: "ipconfig", command: "ipconfig /all" },
+  { label: "ps", command: "tasklist /v" },
+  { label: "pwd", command: "cd" },
 ];
 
 /** 输出类型到 CSS 类名的映射：determines line coloring。 */
@@ -196,7 +203,7 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
               type="button"
               className="btn btn-ghost"
               disabled={!canTask || pending}
-              onClick={() => void run(item.command, item.commandName)}
+              onClick={() => void run(item.command)}
             >
               {item.label}
             </button>

@@ -5,7 +5,48 @@
 //! teamserver 使用自签 TLS 证书，浏览器也无法通过证书校验。
 //! 由 Rust 侧 `api_get` 命令发出请求可同时绕开这两个限制，
 //! 详见 master/src-tauri/src/api.rs 的模块注释。
-import { invoke } from "@tauri-apps/api/core";
+// Tauri command 桥接函数。
+//
+// 刻意不做顶层静态解构：`@tauri-apps/api/core` 在没有 Tauri runtime 的环境
+// （例如浏览器里直接打开 vite dev 页面预览）下导出的对象不含 invoke，
+// 顶层解构会得到 undefined，之后任意调用都以
+// "Cannot read properties of undefined (reading 'invoke')" 崩掉。
+// 改为在真正调用时惰性解析，就能把「环境缺失」这个真实原因暴露成明确错误。
+type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+
+let cachedInvoke: TauriInvoke | undefined;
+
+/** 惰性取得 Tauri invoke；运行环境缺失时抛出可读错误而非 TypeError。 */
+/**
+ * 判定当前是否运行在 Tauri 窗口内。
+ *
+ * 注意不能只判断 `mod.inoke` 是不是函数：`@tauri-apps/api` 的 invoke 实现
+ * 就是 `window.__TAURI_INTERNALS__.invoke(cmd, args, options)`，函数本身在普通
+ * 浏览器里同样存在且可调用，只有到执行阶段才会因为内部对象缺失而抛
+ * "Cannot read properties of undefined (reading 'invoke')"。
+ * 因此必须在调用前探测运行时内部对象。
+ */
+function hasTauriRuntime(): boolean {
+  const internals = (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  return Boolean(internals);
+}
+
+/** 惰性取得 Tauri invoke；运行环境缺失时抛出可读错误而非 TypeError。 */
+async function tauriInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  // 环境探测放在最前面：拿不到运行时就直接说明原因，不让底层库替我们抛 TypeError。
+  if (!hasTauriRuntime()) {
+    throw new Error("Tauri runtime 不可用：请在 Tauri 窗口内运行，而非普通浏览器标签页");
+  }
+  if (cachedInvoke === undefined) {
+    const mod = (await import("@tauri-apps/api/core")) as { invoke?: TauriInvoke };
+    // 双保险：导入成功但导出缺失时也给出可读原因。
+    if (typeof mod.invoke !== "function") {
+      throw new Error("Tauri runtime 不可用：@tauri-apps/api/core 未导出 invoke");
+    }
+    cachedInvoke = mod.invoke;
+  }
+  return cachedInvoke<T>(command, args);
+}
 
 /** teamserver 基础地址的默认值：本地 teamserver 默认监听 https://127.0.0.1:40056。 */
 export const DEFAULT_BASE_URL = "https://127.0.0.1:40056";
@@ -53,14 +94,14 @@ export function saveConnection(connection: ServerConnection): void {
 
 /** 把连接配置同步到 Rust 侧托管状态，供 api_get 使用。 */
 export async function applyConnection(connection: ServerConnection): Promise<void> {
-  await invoke("save_connection", {
+  await tauriInvoke("save_connection", {
     config: { base_url: connection.baseUrl, api_key: connection.apiKey },
   });
 }
 
 /** 经 Rust 代理请求 teamserver 的 GET 接口，返回原始 JSON 文本。 */
 export async function apiGet(path: string): Promise<string> {
-  return invoke<string>("api_get", { path });
+  return tauriInvoke<string>("api_get", { path });
 }
 
 /** 请求 teamserver 的 GET 接口并解析为 JSON。 */
@@ -82,7 +123,7 @@ export async function apiSend(
   path: string,
   body?: unknown,
 ): Promise<string> {
-  return invoke<string>("api_request", {
+  return tauriInvoke<string>("api_request", {
     method,
     path,
     body: body === undefined ? null : JSON.stringify(body),

@@ -49,24 +49,51 @@ export interface AgentOutputPage {
   entries: AgentOutputEntry[];
 }
 
-/** `POST /agents/{id}/task` 的请求体：与 Rust `AgentTaskInfo` 一一对应。 */
+/**
+ * `POST /agents/{id}/task` 的请求体：与 Rust `AgentTaskInfo` 一一对应。
+ *
+ * 字段是否必填由 Rust 侧 serde 属性决定（common/src/operator/agents.rs:104）。
+ * `TaskID` / `CommandLine` / `DemonID` / `CommandID` 四个字段没有
+ * `#[serde(default)]`，缺 key 会让服务端返回 422 并点名缺失字段，
+ * 因此这四个 key 必须始终出现在 JSON 里；但取值能否为空取决于字段：
+ *
+ * - `TaskID`：可为空串，服务端自动 `next_task_id()` 分配（8 位大写十六进制）。
+ * - `CommandLine`：不可为空，就是给 agent 执行的命令行。
+ * - `DemonID`：不可为空，服务端会校验与路径参数一致，不一致返回 400。
+ * - `CommandID`：**不可为空**，必须是非空十进制数字串，否则 400
+ *   `invalid numeric command id`（teamserver/src/websocket/command_enc/mod.rs）。
+ *
+ * 取值约定与 Rust 参考实现 client-cli/src/commands/agent/exec.rs 完全一致：
+ * - 通用 shell 命令用 `4112`（`DemonCommand::CommandProc` = 0x1010 的十进制），
+ *   并配 `SubCommand: "create"` + `Args` 五段式载荷；
+ * - 截图用 `2510`（`CommandScreenshot`），不配 SubCommand / Args。
+ */
 export interface AgentTaskRequest {
-  /** 任务 id；留空由服务端分配（推荐，避免前端时钟/随机源差异）。 */
-  TaskID?: string;
-  /** 要执行的命令行，如 `shell whoami`。 */
+  /**
+   * 任务 id；空串则由服务端自动分配。
+   * 解析在 teamserver/src/websocket/command_enc/mod.rs：
+   * `u32::from_str_radix(task_id, 16)`，即十六进制口径。
+   */
+  TaskID: string;
+  /** 要执行的命令行，如 `whoami`。 */
   CommandLine: string;
   /** agent id，8 位大写十六进制；服务端会校验与路径参数一致。 */
   DemonID: string;
-  /** 命令 id（回调里用于区分命令类别），未知可留空。 */
-  CommandID?: string;
+  /** 命令 id，非空十进制数字串：通用命令 `4112`，截图 `2510`。 */
+  CommandID: string;
+  /** 通用 shell 命令固定为 `create`；截图等命令省略。 */
+  SubCommand?: string;
+  /**
+   * `CommandProc` create 的五段式载荷：
+   * `{state};{verbose};{piped};{program};{base64(cmd_tail)}`，
+   * 详见 common/src/demon/commands.rs 的 format_proc_create_args。
+   * 注意 JSON 字段名是 `Args`（对应 Rust 字段 arguments）。
+   */
+  Args?: string;
   /** agent 类型，如 `demon` / `specter` / `phantom`。 */
   AgentType?: string;
   /** 任务附带的文本消息。 */
   TaskMessage?: string;
-  /** 命令名（`shell` / `ls` / `download` 等）。 */
+  /** 命令名（`shell` / `ls` / `download` 等）；参考实现不下发，留作扩展。 */
   Command?: string;
-  /** 子命令。 */
-  SubCommand?: string;
-  /** 命令参数。 */
-  Arguments?: string;
 }

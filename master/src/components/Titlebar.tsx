@@ -2,7 +2,7 @@
 // 逐段对照 pic/index.html 原型 header.titlebar（原型 body 第 21-46 行）复刻：
 //   顺序 nav-toggle → brand → titlebar-actions(crypto + win-controls)。
 // 窗口控制走 Tauri window API；整条标题栏加 data-tauri-drag-region 可拖拽移动窗口。
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { Window as TauriWindow } from "@tauri-apps/api/window";
 import { IconBrandMark, IconLockSmall, IconMenu, IconWinClose, IconWinMax, IconWinMin } from "./icons";
 
 /**
@@ -11,9 +11,20 @@ import { IconBrandMark, IconLockSmall, IconMenu, IconWinClose, IconWinMax, IconW
  * （pnpm dev / Playwright 截图）时直接调用 getCurrentWindow() 会抛
  * "Cannot read properties of undefined (reading 'metadata')"，因此先探测再取。
  */
-function currentWindow() {
+/**
+ * 当前窗口句柄；非 Tauri 环境下返回 null，让按钮退化为空操作。
+ *
+ * 惰性 import 的原因：`@tauri-apps/api/window` 的模块求值会读取 Tauri 内部桥，
+ * 普通浏览器里 window.__TAURI_INTERNALS__ 不存在，顶层静态导入会让整页在加载阶段
+ * 就抛 "Cannot read properties of undefined (reading 'invoke')" 而白屏。
+ */
+async function currentWindow(): Promise<TauriWindow | null> {
   const internals = (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-  return internals ? getCurrentWindow() : null;
+  if (!internals) {
+    return null;
+  }
+  const mod = await import("@tauri-apps/api/window");
+  return mod.getCurrentWindow();
 }
 
 /** teamserver 连接信息：M1 为演示写死值，M2 由 REST/WebSocket 实际状态替换。 */
@@ -33,16 +44,16 @@ const CRYPTO_SUITE = "AES-256-CTR";
  */
 export function Titlebar({ onToggleNav }: { onToggleNav: () => void }) {
   // 最小化：交给系统处理
-  const minimize = () => {
-    void currentWindow()?.minimize();
+  const minimize = async () => {
+    void (await currentWindow())?.minimize();
   };
   // 最大化/还原：二态切换
-  const toggleMaximize = () => {
-    void currentWindow()?.toggleMaximize();
+  const toggleMaximize = async () => {
+    void (await currentWindow())?.toggleMaximize();
   };
   // 关闭：默认销毁窗口并退出应用
-  const close = () => {
-    void currentWindow()?.close();
+  const close = async () => {
+    void (await currentWindow())?.close();
   };
 
   return (

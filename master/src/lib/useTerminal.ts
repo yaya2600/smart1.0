@@ -5,7 +5,7 @@
 //! - 前端没有长连接也能拿到完整历史（游标归零全量重放），刷新页面不丢上下文；
 //! - Rust 侧 `api_request` 只代理 REST，不代理 WS；WS 代理留待后续里程碑。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchAgentOutput, taskAgent } from "./agentApi";
+import { fetchAgentOutput, taskAgent, type AgentTaskKind } from "./agentApi";
 import type { AgentOutputEntry } from "./agentTypes";
 
 /** 输出轮询间隔，单位毫秒。取 1500：命令通常几秒内回，1.5 秒足够跟手。 */
@@ -29,10 +29,10 @@ export interface UseTerminalResult {
   /**
    * 执行一条命令。
    *
-   * @param commandLine 命令行，如 `shell whoami`
-   * @param command 可选命令名
+   * @param commandLine 命令行，如 `whoami`
+   * @param kind 命令类别：`shell`（默认）或 `screenshot`
    */
-  run: (commandLine: string, command?: string) => Promise<void>;
+  run: (commandLine: string, kind?: AgentTaskKind) => Promise<void>;
 }
 
 /** 带超时的 Promise 竞赛，与 useSessions 保持一致的处理方式。 */
@@ -103,13 +103,13 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
   }, [agentId, appendEntries]);
 
   const run = useCallback(
-    async (commandLine: string, command?: string) => {
+    async (commandLine: string, kind: AgentTaskKind = "shell") => {
       const trimmed = commandLine.trim();
       if (!trimmed || !agentId) return;
       setPending(true);
       setError(null);
       try {
-        await withTimeout(taskAgent(agentId, trimmed, command), REQUEST_TIMEOUT_MS);
+        await withTimeout(taskAgent(agentId, trimmed, kind), REQUEST_TIMEOUT_MS);
         // 立即拉一次，让回显尽快出现（不等待下一个轮询周期）。
         await pollOnce();
       } catch (err) {

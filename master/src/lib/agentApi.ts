@@ -46,6 +46,62 @@ export const defaultAgentGateway: AgentGateway = {
 /** teamserver agent 任务接口的路径前缀。 */
 const AGENTS_PATH = "/api/v1/agents";
 
+/**
+ * 通用命令的 `CommandID`：`DemonCommand::CommandProc` = 0x1010 的十进制 4112。
+ * 取值与 common/src/demon/commands.rs 的 COMMAND_PROC_CREATE_ID 一致。
+ */
+const COMMAND_PROC_CREATE_ID = "4112";
+
+/**
+ * 截图的 `CommandID`：`DemonCommand::CommandScreenshot` = 2510。
+ * 取值与 common/src/demon/commands.rs 的 COMMAND_SCREENSHOT_ID 一致。
+ */
+const COMMAND_SCREENSHOT_ID = "2510";
+
+/**
+ * Windows `cmd.exe` 全路径：作为 `CommandProc` create 载荷的 program 段。
+ * 与 common/src/demon/commands.rs 的 WINDOWS_CMD_EXE_PATH 一致。
+ */
+const WINDOWS_CMD_EXE_PATH = "C:\\Windows\\System32\\cmd.exe";
+
+/**
+ * 把用户命令行包装成 `CommandProc` create 的五段式 `Args`。
+ *
+ * 格式：`{state};{verbose};{piped};{program};{base64(cmd_tail)}`
+ * - state/verbose/piped 固定 `0` / `TRUE` / `TRUE`（与 Rust 参考实现相同）；
+ * - program 固定为 cmd.exe 全路径，让 agent 在空 `%PATH%` 下也能起进程；
+ * - cmd_tail 为 `/c <命令行>`，经 UTF-8 base64 编码。
+ *
+ * 之所以不用浏览器内置 `btoa`：它对非 ASCII 会抛错，
+ * 而命令行里可能出现中文路径或参数，因此手动走 UTF-8 → base64。
+ *
+ * @param commandLine 原始命令行，允许带 `cmd.exe /c` 前缀（会被剥掉避免嵌套）
+ * @returns 五段式 Args 字符串
+ */
+function buildProcCreateArgs(commandLine: string): string {
+  const CMD_EXE_C = "cmd.exe /c";
+  let inner = commandLine.trimStart();
+  // 大小写不敏感地剥掉已有的 `cmd.exe /c` 前缀，否则会嵌套多一层 CMD
+  if (inner.slice(0, CMD_EXE_C.length).toLowerCase() === CMD_EXE_C) {
+    inner = inner.slice(CMD_EXE_C.length).trimStart();
+  }
+  inner = inner.trimEnd();
+  // 末尾必须留一个空格，兼容 agent 侧对 `/c ` 前缀的匹配
+  const cmdTail = `/c ${inner}`;
+  const base64 = base64FromUtf8(cmdTail);
+  return `0;TRUE;TRUE;${WINDOWS_CMD_EXE_PATH};${base64}`;
+}
+
+/** 把字符串按 UTF-8 编码后转 base64（浏览器与 node 均可用）。 */
+function base64FromUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
 /** 把 agent id 规范化后拼进路径：小写 hex 原样传递，服务端大小写都能解析。 */
 function agentPath(agentId: string, suffix: string): string {
   return `${AGENTS_PATH}/${encodeURIComponent(agentId)}${suffix}`;
@@ -56,26 +112,36 @@ function agentPath(agentId: string, suffix: string): string {
  *
  * @param gateway 网络实现
  * @param agentId agent id，8 位十六进制（可带 0x 前缀，服务端会规范化）
- * @param commandLine 命令行，如 `shell whoami`
- * @param command 可选命令名，服务端据此选择回调处理分支
+ * @param commandLine 要执行的命令行，如 `whoami`
+ * @param kind 命令类别：`shell`（默认，走 CommandProc create）或 `screenshot`
  * @returns 202 响应体：任务 id 与实际入队条数
  */
 export async function taskAgentWith(
   gateway: AgentGateway,
   agentId: string,
   commandLine: string,
-  command?: string,
+  kind: AgentTaskKind = "shell",
 ): Promise<AgentTaskQueued> {
-  const body: AgentTaskRequest = {
-    CommandLine: commandLine,
-    DemonID: agentId.toUpperCase(),
-    ...(command ? { Command: command } : {}),
-  };
+  // TaskID 发空串，由服务端 next_task_id() 自动分配；
+  // CommandID 必须是非空十进制数字串，否则服务端 400 invalid numeric command id。
+  const body: AgentTaskRequest =
+    kind === "screenshot"
+      ? { TaskID: "", CommandID: COMMAND_SCREENSHOT_ID, CommandLine: commandLine, DemonID: agentId.toUpperCase() }
+      : {
+          TaskID: "",
+          CommandID: COMMAND_PROC_CREATE_ID,
+          CommandLine: commandLine,
+          DemonID: agentId.toUpperCase(),
+          SubCommand: "create",
+          Args: buildProcCreateArgs(commandLine),
+        };
   // 注意：服务端返回 202，Rust 侧代理把它当 2xx 正常返回 JSON。
   const text = await gateway.send("POST", agentPath(agentId, "/task"), JSON.stringify(body));
   return JSON.parse(text) as AgentTaskQueued;
 }
 
+/** 任务类别：通用 shell 命令走 CommandProc create，截图走 CommandScreenshot。 */
+export type AgentTaskKind = "shell" | "screenshot";
 /**
  * 拉取 agent 输出（可注入 gateway，便于测试）。
  *
@@ -95,11 +161,18 @@ export async function fetchAgentOutputWith(
 }
 
 /** 生产环境封装：用默认 gateway 下发任务。 */
-export function taskAgent(agentId: string, commandLine: string, command?: string): Promise<AgentTaskQueued> {
-  return taskAgentWith(defaultAgentGateway, agentId, commandLine, command);
+export function taskAgent(
+  agentId: string,
+  commandLine: string,
+  kind: AgentTaskKind = "shell",
+): Promise<AgentTaskQueued> {
+  return taskAgentWith(defaultAgentGateway, agentId, commandLine, kind);
 }
 
-/** 生产环境封装：用默认 gateway 拉取输出。 */
-export function fetchAgentOutput(agentId: string, since?: number): Promise<AgentOutputPage> {
+/** 生产环境封装：用默认 gateway 拉取 agent 输出。 */
+export function fetchAgentOutput(
+  agentId: string,
+  since?: number,
+): Promise<AgentOutputPage> {
   return fetchAgentOutputWith(defaultAgentGateway, agentId, since);
 }

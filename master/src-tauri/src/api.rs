@@ -27,6 +27,20 @@ pub struct ServerConfig {
     pub api_key: String,
 }
 
+impl ServerConfig {
+    /// 开箱即用的默认连接。
+    ///
+    /// 取值必须与前端 `apiClient.ts` 的 `DEFAULT_CONNECTION` 完全一致：
+    /// 本地 teamserver 默认监听 `https://127.0.0.1:40056`，
+    /// profile `profiles/havoc.yaotl` 的 `Api` 块示例 key 为 `changeme-api-key`。
+    pub fn default_connection() -> Self {
+        Self {
+            base_url: "https://127.0.0.1:40056".to_string(),
+            api_key: "changeme-api-key".to_string(),
+        }
+    }
+}
+
 /// Tauri 托管状态：当前生效的连接配置。None 表示尚未配置。
 ///
 /// 用标准库 `RwLock` 而非 tokio 版本：所有临界区只做一次 Option 克隆，
@@ -37,11 +51,11 @@ pub struct ConnectionState {
 }
 
 impl ConnectionState {
-    /// 读取当前配置的副本；未配置时返回 None。
+    /// 读取当前配置的副本；未配置时回落到默认连接。    ///    /// 为什么默认就有值：前端首屏就会请求 `/api/v1/agents`，若这里返回 None，    /// 所有请求都会以 "connection is not configured" 失败，界面只能永远展示    /// 演示数据。预置一份与前端 DEFAULT_CONNECTION 一致的初始值做到开箱即用；    /// 用户在设置页保存后由 `replace` 覆盖为用户配置。
     fn snapshot(&self) -> Option<ServerConfig> {
         // 锁 poisoned 只会发生在临界区内 panic；这里临界区仅一次 clone，
         // 故以 unwrap_or_else 恢复出可用值而不是传播 panic。
-        self.config.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+        let guard = self.config.read().unwrap_or_else(|poisoned| poisoned.into_inner());        Some(guard.clone().unwrap_or_else(ServerConfig::default_connection))
     }
 
     /// 覆盖当前配置，返回写入后的副本。
