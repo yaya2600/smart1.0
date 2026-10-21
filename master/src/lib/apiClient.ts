@@ -48,6 +48,24 @@ async function tauriInvoke<T>(command: string, args?: Record<string, unknown>): 
   return cachedInvoke<T>(command, args);
 }
 
+/**
+ * 带超时的 Promise 竞赛：超时即拒绝，避免界面永久转圈。
+ * 放在 REST 客户端模块里，会话列表与服务端状态两处数据源共用同一实现。
+ */
+export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`request timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** teamserver 基础地址的默认值：本地 teamserver 默认监听 https://127.0.0.1:40056。 */
 export const DEFAULT_BASE_URL = "https://127.0.0.1:40056";
 

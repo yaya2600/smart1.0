@@ -1,7 +1,7 @@
 // 侧边导航：teamserver 信息卡 + 8 个主导航 + 底部设置/关于/收起 + 操作员卡片。
 // 逐段对照 pic/index.html 原型 aside.sidebar（原型 body 第 49-106 行）复刻。
-// M1 阶段主导航点击只做高亮占位（Placeholder 页），不发起网络请求。
-import { useEffect, useState } from "react";
+// 数据来源：信息卡取当前连接配置，徽章与运行时长取 useServerStatus 的真实探测结果，
+// 不再沿用原型里的演示计数。
 import {
   IconChevrons,
   IconCode,
@@ -16,18 +16,11 @@ import {
   IconSliders,
   IconUsers,
 } from "./icons";
+import type { ServerConnection } from "../lib/apiClient";
+import { formatUptime, parseEndpoint } from "../lib/connectionInfo";
+import type { ServerStatus } from "../lib/useServerStatus";
 
-/** teamserver 信息卡：M1 演示写死值，M2 由启动参数/REST 状态替换。 */
-const SERVER = {
-  /** 团队服务器地址 */
-  host: "192.168.50.48",
-  /** 服务端口 */
-  port: "40056",
-  /** 连接方式徽标 */
-  tag: "HTTPS",
-} as const;
-
-/** 路由项：icon 为 React 组件，label 为界面文案，badge 为可选计数徽章。 */
+/** 路由项：icon 为 React 组件，label 为界面文案。 */
 interface NavEntry {
   /** 唯一路由键，用于高亮与占位页标题 */
   key: string;
@@ -35,18 +28,16 @@ interface NavEntry {
   label: string;
   /** 图标组件 */
   icon: typeof IconGrid;
-  /** 计数徽章；不传则该项无徽章 */
-  badge?: string;
 }
 
-/** 8 个主导航项：顺序即原型 nav.nav 中的按钮顺序。 */
+/** 8 个主导航项：顺序即原型 nav.nav 中的按钮顺序；徽章值在组件内按实时状态计算。 */
 const PRIMARY_NAV: NavEntry[] = [
-  { key: "overview", label: "会话总览", icon: IconGrid, badge: "6" },
-  { key: "listener", label: "监听管理", icon: IconRadar, badge: "3" },
+  { key: "overview", label: "会话总览", icon: IconGrid },
+  { key: "listener", label: "监听管理", icon: IconRadar },
   { key: "payload", label: "载荷生成", icon: IconDownload },
-  { key: "credential", label: "凭据管理", icon: IconKey, badge: "12" },
+  { key: "credential", label: "凭据管理", icon: IconKey },
   { key: "graph", label: "会话图谱", icon: IconGraph },
-  { key: "operator", label: "操作人员", icon: IconUsers, badge: "4" },
+  { key: "operator", label: "操作人员", icon: IconUsers },
   { key: "audit", label: "审计日志", icon: IconFile },
   { key: "scripts", label: "脚本仓库", icon: IconCode },
 ];
@@ -57,41 +48,38 @@ const BOTTOM_NAV: NavEntry[] = [
   { key: "about", label: "关于系统", icon: IconInfo },
 ];
 
-/** 操作员卡片：头像取用户首字母，附带会话时长倒计时。 */
-const OPERATOR = {
-  /** 操作员登录名 */
-  name: "operator",
-  /** 角色说明，原型为 meta 行 */
-  role: "管理员",
-} as const;
-
 /**
- * 会话时长倒计时：从页面加载起按 HH:MM:SS 累加，每秒刷新一次。
- * 原型 JS 每 1s 重算一次文本，此处用 state 触发重渲染。
+ * 导航键 → 徽章数字。
+ * 未连接时返回 undefined（不渲染徽章），避免把 0 或过期计数当成真实在线数。
  */
-function useSessionTimer(): string {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setSeconds((prev) => prev + 1);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-  // 零填充到两位
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  return pad(hours) + ":" + pad(minutes) + ":" + pad(seconds % 60);
+function navBadge(key: string, status: ServerStatus): string | undefined {
+  if (status.connected !== true) return undefined;
+  switch (key) {
+    case "overview":
+      // 会话总览徽章 = teamserver 记录的 agent 总数（活跃 + 超时）
+      return String(status.agentsTotal);
+    case "listener":
+      // 监听管理徽章 = 监听器总数（运行 + 停止）
+      return String(status.listenersTotal);
+    case "operator":
+      // 操作人员徽章 = 配置的操作员总数
+      return String(status.operatorsTotal);
+    default:
+      // 载荷/凭据/图谱/审计/脚本暂无对应 REST 接口，保持无徽章
+      return undefined;
+  }
 }
 
 /**
  * 侧边导航组件。
  * @param activeKey 当前高亮路由键
- * @param onNavigate 点击导航项回调（切换占位页）
+ * @param onNavigate 点击导航项回调（切换页面）
  * @param collapsed 侧栏是否收起（由 App 持有，便于持久化）
  * @param onToggleCollapse 切换收起/展开
  * @param mobileOpen 窄屏浮层是否打开（820px 以下断点）
  * @param onCloseMobile 关闭窄屏浮层
+ * @param status teamserver 实时状态（徽章、运行状态、运行时长）
+ * @param connection 当前连接配置（信息卡地址与协议）
  */
 export function Sidebar({
   activeKey,
@@ -100,6 +88,8 @@ export function Sidebar({
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
+  status,
+  connection,
 }: {
   activeKey: string;
   onNavigate: (key: string) => void;
@@ -107,13 +97,20 @@ export function Sidebar({
   onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  status: ServerStatus;
+  connection: ServerConnection;
 }) {
-  const timer = useSessionTimer();
+  // 连接地址解析：主机、端口、协议徽标
+  const endpoint = parseEndpoint(connection.baseUrl);
+  // 健康检查是否成功；null 表示首轮探测尚未返回
+  const online = status.connected === true;
+  const pending = status.connected === null;
 
   // 渲染单个导航按钮
   const renderItem = (entry: NavEntry) => {
     const Icon = entry.icon;
     const active = entry.key === activeKey;
+    const badge = navBadge(entry.key, status);
     return (
       <button
         key={entry.key}
@@ -127,7 +124,7 @@ export function Sidebar({
       >
         <Icon className="i-18 nav-icon" />
         <span className="nav-text">{entry.label}</span>
-        {entry.badge ? <span className="nav-badge">{entry.badge}</span> : null}
+        {badge ? <span className="nav-badge">{badge}</span> : null}
       </button>
     );
   };
@@ -138,19 +135,25 @@ export function Sidebar({
       id="sidebar"
       aria-label="主导航"
     >
-      {/* teamserver 信息卡 */}
+      {/* teamserver 信息卡：地址与协议来自连接配置，运行状态来自健康检查 */}
       <div className="server-card">
         <div className="server-top">
           <span>团队服务器</span>
-          <span className="server-tag">{SERVER.tag}</span>
+          <span
+            className={
+              online ? "server-tag" : pending ? "server-tag is-pending" : "server-tag is-offline"
+            }
+          >
+            {endpoint.tag}
+          </span>
         </div>
         <div className="server-host">
-          {SERVER.host}
-          <span className="port">:{SERVER.port}</span>
+          {endpoint.host}
+          {endpoint.port ? <span className="port">:{endpoint.port}</span> : null}
         </div>
-        <div className="server-meta">
+        <div className={online ? "server-meta" : pending ? "server-meta is-pending" : "server-meta is-offline"}>
           <IconShield className="i-12" />
-          <span>运行中</span>
+          <span>{pending ? "连接中…" : online ? "运行中" : "未连接"}</span>
         </div>
       </div>
 
@@ -174,16 +177,18 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* 操作员卡片 */}
+      {/* 身份卡片：master 用 API 密钥认证，右侧显示 teamserver 真实运行时长 */}
       <div className="operator">
         <span className="avatar" aria-hidden="true">
-          {OPERATOR.name.slice(0, 1).toUpperCase()}
+          A
         </span>
         <div className="operator-text">
-          <span className="operator-name">{OPERATOR.name}</span>
-          <span className="operator-meta">{OPERATOR.role}</span>
+          <span className="operator-name">API 密钥</span>
+          <span className="operator-meta">接口认证</span>
         </div>
-        <span className="session-timer mono">{timer}</span>
+        <span className="session-timer mono" title="teamserver 运行时长">
+          {online ? formatUptime(status.uptimeSecs) : "--:--:--"}
+        </span>
       </div>
     </aside>
   );

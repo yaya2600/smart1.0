@@ -61,7 +61,9 @@ export function toShortId(agentId: number): string {
 export function toAgentKind(processName: string): AgentKind {
   const lower = processName.toLowerCase();
   if (lower.includes("phantom")) return "Phantom";
+  if (lower.includes("specter")) return "Specter";
   if (lower.includes("archon")) return "Archon";
+  // 其余（含 demon.exe）回落 Demon：Demon 是默认家族，也是历史数据最可能的来源
   return "Demon";
 }
 

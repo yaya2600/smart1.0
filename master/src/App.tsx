@@ -13,27 +13,17 @@ import { Terminal } from "./pages/Terminal";
 import { Placeholder } from "./pages/Placeholder";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./data/mockSessions";
+import { loadConnection } from "./lib/apiClient";
+import type { ServerConnection } from "./lib/apiClient";
+import { formatUptime, parseEndpoint } from "./lib/connectionInfo";
+import { useServerStatus } from "./lib/useServerStatus";
+import type { ServerStatus } from "./lib/useServerStatus";
 
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 状态栏左侧连接信息：M1 演示写死值。 */
-const STATUS_CONN = {
-  /** 操作员@服务器:端口 */
-  who: "operator@192.168.50.48:40056",
-} as const;
-
-/** 状态栏右侧指标：M1 演示写死值。 */
-const STATUS_METRICS = {
-  /** 往返延迟 */
-  latency: "18 ms",
-  /** teamserver 进程 CPU 占用 */
-  cpu: "4%",
-  /** teamserver 进程内存占用 */
-  mem: "128 MB",
-  /** 版本号 */
-  version: "Smart C2 V1.0.0",
-} as const;
+/** 界面展示的版本号：与 tauri.conf.json 的版本保持同步维护。 */
+const APP_VERSION = "Smart C2 V1.0.0";
 
 /** 侧边导航路由键 → HashRouter 路径 的映射（原型 8 个主导航 + 2 个底部项）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
@@ -69,18 +59,46 @@ function loadCollapsed(): boolean {
 
 /**
  * 全局状态栏：左侧连接身份，右侧实时指标。
+ * 连接地址来自当前连接配置，延迟/计数/运行时长来自 useServerStatus 的真实探测。
  * 位于 .app 最外层底部，高度 30px（原型 CSS .statusbar）。
  */
-function StatusBar() {
+function StatusBar({
+  status,
+  connection,
+}: {
+  status: ServerStatus;
+  connection: ServerConnection;
+}) {
+  // 连接地址解析：与侧栏信息卡共用同一份结果，避免两处显示不一致
+  const endpoint = parseEndpoint(connection.baseUrl);
+  // 健康检查是否成功；null 表示首轮探测尚未返回
+  const online = status.connected === true;
+  const pending = status.connected === null;
+  // 连接状态文案：探测中不谎报「已连接」
+  const connectionText = pending ? "连接中…" : online ? "已连接" : "未连接";
+  // 延迟只在健康检查成功时才有意义，失败时显示占位符
+  const latencyText = status.latencyMs === null ? "--" : `${status.latencyMs} ms`;
+  // 运行时长同样只在在线时展示，避免残留过期值
+  const uptimeText = online ? formatUptime(status.uptimeSecs) : "--:--:--";
+  // 状态灯样式：探测中为黄色，成功为绿色，失败为红色
+  const onlineClass = pending
+    ? "status-online is-pending"
+    : online
+      ? "status-online"
+      : "status-online is-offline";
+
   return (
     <footer className="statusbar">
       <div className="status-left">
-        <span className="status-online">
+        <span className={onlineClass}>
           <span className="dot" aria-hidden="true" />
-          <span className="status-conn">已连接</span>
+          <span className="status-conn">{connectionText}</span>
         </span>
         <span className="status-sep" aria-hidden="true" />
-        <span className="mono">{STATUS_CONN.who}</span>
+        <span className="mono">
+          {endpoint.host}
+          {endpoint.port ? `:${endpoint.port}` : ""}
+        </span>
         <span className="status-sep" aria-hidden="true" />
         <span>
           <IconShield className="i-12" />
@@ -88,13 +106,36 @@ function StatusBar() {
         </span>
       </div>
       <div className="status-right">
-        <span>延迟 <span className="mono status-good">{STATUS_METRICS.latency}</span></span>
+        <span>
+          延迟 <span className="mono status-good">{latencyText}</span>
+        </span>
         <span className="status-sep" aria-hidden="true" />
-        <span>CPU <span className="mono status-good">{STATUS_METRICS.cpu}</span></span>
+        <span>
+          Agent{" "}
+          <span className="mono status-good">
+            {status.agentsActive}/{status.agentsTotal}
+          </span>
+        </span>
         <span className="status-sep" aria-hidden="true" />
-        <span>MEM <span className="mono status-info">{STATUS_METRICS.mem}</span></span>
+        <span>
+          监听{" "}
+          <span className="mono status-info">
+            {status.listenersRunning}/{status.listenersTotal}
+          </span>
+        </span>
         <span className="status-sep" aria-hidden="true" />
-        <span className="mono">{STATUS_METRICS.version}</span>
+        <span>
+          操作员{" "}
+          <span className="mono status-info">
+            {status.operatorsOnline}/{status.operatorsTotal}
+          </span>
+        </span>
+        <span className="status-sep" aria-hidden="true" />
+        <span>
+          运行 <span className="mono">{uptimeText}</span>
+        </span>
+        <span className="status-sep" aria-hidden="true" />
+        <span className="mono">{APP_VERSION}</span>
       </div>
     </footer>
   );
@@ -119,6 +160,10 @@ function AppShell() {
   const [drawerRow, setDrawerRow] = useState<SessionRecord | null>(null);
   // 交互终端的目标 agent id：从抽屉「打开控制台」带入；空串表示未指定
   const [terminalAgentId, setTerminalAgentId] = useState<string>("");
+  // 当前连接配置：只读快照，用于侧栏信息卡与状态栏展示
+  const [connection] = useState<ServerConnection>(loadConnection);
+  // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
+  const status = useServerStatus();
 
   // 收起态持久化（与原型 setItem 时机一致：切换时立即写）
   useEffect(() => {
@@ -166,6 +211,8 @@ function AppShell() {
           onToggleCollapse={() => setCollapsed((prev) => !prev)}
           mobileOpen={mobileOpen}
           onCloseMobile={() => setMobileOpen(false)}
+          status={status}
+          connection={connection}
         />
         <main className="main">
           <div className="content">
@@ -190,7 +237,7 @@ function AppShell() {
           </div>
         </main>
       </div>
-      <StatusBar />
+      <StatusBar status={status} connection={connection} />
       {/* 详情抽屉挂在 .app 内、状态栏之后 */}
       <SessionDrawer row={drawerRow} onClose={closeDrawer} onOpenTerminal={openTerminal} />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}

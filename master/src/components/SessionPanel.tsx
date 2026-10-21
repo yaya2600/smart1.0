@@ -88,14 +88,22 @@ export function FilterMenu({
  * @param selected 是否当前选中（高亮行）
  * @param onOpen 点击/回车回调，打开详情抽屉
  */
+/** Windows 未加域机器的默认工作组名：全大写但不是域名，不能判成域账户。 */
+const WORKGROUP_NAME = "WORKGROUP";
+
 /**
- * 账户类型文案：域名非空且为全大写（形如 CORP.LAB）判为域账户，
- * 否则为本地账户。teamserver 未提供域名时字段为空串或占位 "--"，
- * 统一起码按本地账户展示，避免空值被误判成域账户。
+ * 账户类型文案。
+ * 判定顺序：
+ * 1. 空值 / 占位 "--" → 本地账户；
+ * 2. 等于 WORKGROUP（大小写不敏感）→ 本地账户（工作组不是域）；
+ * 3. 含点号（形如 corp.lab）或全大写 NetBIOS 域名（形如 CORP）→ 域账户；
+ * 4. 其余（大小写混合的机器名/工作组名）→ 本地账户。
  */
 function accountKind(domain: string): string {
   const trimmed = domain?.trim() ?? "";
   if (trimmed === "" || trimmed === "--") return "本地账户";
+  if (trimmed.toUpperCase() === WORKGROUP_NAME) return "本地账户";
+  if (trimmed.includes(".")) return "域账户";
   return trimmed === trimmed.toUpperCase() ? "域账户" : "本地账户";
 }
 export function SessionRow({ row, selected, onOpen }: { row: SessionRecord; selected: boolean; onOpen: (row: SessionRecord) => void }) {

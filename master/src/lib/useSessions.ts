@@ -8,7 +8,7 @@
 //! - 从未成功过且当前失败时，回落到演示数据，保证界面不是白屏。
 //! - 页面隐藏时暂停轮询，回到前台再恢复，避免无谓请求。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGetJson } from "./apiClient";
+import { apiGetJson, withTimeout } from "./apiClient";
 import { MOCK_SESSIONS, type SessionRecord } from "../data/mockSessions";
 import { toSessionRecords, type ApiAgentInfo } from "./sessionMapper";
 
@@ -30,21 +30,6 @@ export interface UseSessionsResult {
   usingFallback: boolean;
   /** 手动触发一次刷新（页脚「同步」按钮用） */
   refresh: () => Promise<void>;
-}
-
-/** 带超时的 Promise 竞赛：超时即拒绝，避免界面永久转圈。 */
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`request timed out after ${timeoutMs}ms`)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
 }
 
 /** 会话数据源 hook。 */

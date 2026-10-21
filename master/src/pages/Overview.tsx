@@ -24,13 +24,25 @@ const OS_TABS: { key: OsTab; label: string }[] = [
   { key: "linux", label: "Linux" },
 ];
 
-/** 可排序列定义：原型表头带 th-sort 的 5 列。 */
-const SORTABLE_COLUMNS: { key: SortKey; label: string; cssClass: string }[] = [
-  { key: "id", label: "会话", cssClass: "col-id" },
-  { key: "host", label: "主机", cssClass: "col-host" },
-  { key: "ip", label: "IP 地址", cssClass: "col-ip" },
-  { key: "sleep", label: "睡眠 / 抖动", cssClass: "col-sleep" },
-  { key: "heartbeat", label: "最后心跳", cssClass: "col-heartbeat" },
+/**
+ * 表头列定义：顺序必须与 SessionRow 的 <td> 顺序严格一致，
+ * 也与 pic/index.html 原型第 977-987 行一致（可排序列与静态列交错排列）。
+ * kind=sort 的列渲染 th-sort 按钮，kind=static 的列只渲染标题。
+ */
+type HeaderColumn =
+  | { kind: "sort"; key: SortKey; label: string; cssClass: string }
+  | { kind: "static"; label: string; cssClass: string };
+
+const HEADER_COLUMNS: HeaderColumn[] = [
+  { kind: "sort", key: "id", label: "会话", cssClass: "col-id" },
+  { kind: "sort", key: "host", label: "主机", cssClass: "col-host" },
+  { kind: "static", label: "用户", cssClass: "col-user" },
+  { kind: "sort", key: "ip", label: "IP 地址", cssClass: "col-ip" },
+  { kind: "static", label: "进程 / PID", cssClass: "col-process" },
+  { kind: "static", label: "操作系统", cssClass: "col-os" },
+  { kind: "static", label: "权限", cssClass: "col-perm" },
+  { kind: "sort", key: "sleep", label: "睡眠 / 抖动", cssClass: "col-sleep" },
+  { kind: "sort", key: "heartbeat", label: "最后心跳", cssClass: "col-heartbeat" },
 ];
 
 /** 监听器筛选项：从演示数据里去重得出（原型写死 4 项）。 */
@@ -182,21 +194,23 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         <table className="session-table" id="sessionTable">
           <thead>
             <tr>
-              {SORTABLE_COLUMNS.map((col) => (
-                <th key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
-                  <button
-                    className={filter.sortKey === col.key ? "th-sort is-sorted" : "th-sort"}
-                    onClick={() => toggleSort(col.key)}
-                  >
+              {HEADER_COLUMNS.map((col) =>
+                col.kind === "sort" ? (
+                  <th key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
+                    <button
+                      className={filter.sortKey === col.key ? "th-sort is-sorted" : "th-sort"}
+                      onClick={() => toggleSort(col.key)}
+                    >
+                      {col.label}
+                      <IconSortArrow className="i-12 sort-ico" />
+                    </button>
+                  </th>
+                ) : (
+                  <th key={col.cssClass} className={col.cssClass}>
                     {col.label}
-                    <IconSortArrow className="i-12 sort-ico" />
-                  </button>
-                </th>
-              ))}
-              <th className="col-user">用户</th>
-              <th className="col-process">进程 / PID</th>
-              <th className="col-os">操作系统</th>
-              <th className="col-perm">权限</th>
+                  </th>
+                ),
+              )}
             </tr>
           </thead>
           <tbody>
