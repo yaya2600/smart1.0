@@ -1141,3 +1141,148 @@ svg { display: block; }
   .pager-buttons { flex: 1; }
   .pager-btn { flex: 1; }
 }
+
+/* ── 审计日志 / 会话活动 ─────────────────────────────────────── */
+/* 双页签 + 筛选控件；表格继续复用首页 .session-row 的 44px 行高与固定表头。 */
+.audit-panel .panel-head { gap: 10px; }
+.audit-panel .panel-title-group { gap: 10px; }
+.audit-sync { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.audit-filter-select {
+  height: 32px; padding: 0 26px 0 9px; border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  background: var(--surface); font-size: 11.5px; color: var(--text-2);
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.audit-filter-select:focus { outline: 0; border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px rgba(31, 111, 217, .10); }
+/* 审计日志六列：时间 / 操作员 / 动作 / 对象 / 结果 / 命令 */
+.audit-log-table th.col-time { width: 18%; }
+.audit-log-table th.col-actor { width: 14%; }
+.audit-log-table th.col-action { width: 20%; }
+.audit-log-table th.col-target { width: 20%; }
+.audit-log-table th.col-result { width: 10%; }
+.audit-log-table th.col-command { width: 18%; }
+/* 会话活动五列：时间 / 操作员 / 活动 / 结果 / 参数 */
+.activity-table th.col-time { width: 20%; }
+.activity-table th.col-operator { width: 16%; }
+.activity-table th.col-activity { width: 20%; }
+.activity-table th.col-result { width: 10%; }
+.activity-table th.col-params { width: 34%; }
+.audit-row, .activity-row { cursor: pointer; }
+/* 参数摘要保持单行省略，完整 JSON 在详情抽屉查看 */
+.audit-params { font-size: 11.5px; font-weight: 500; color: var(--text-2); }
+/* 结果胶囊：成功绿、失败红；与角色/状态胶囊同一视觉层级 */
+.audit-status {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 5px;
+  font-size: 10px; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+  background: #f1f5fa; color: #53647c; border: 1px solid #e2e9f2;
+}
+.audit-status.is-success { background: #eaf6f1; color: #0f7a55; border-color: #cfe9df; }
+.audit-status.is-failure { background: #fff0f0; color: #b12f2f; border-color: #f6d7d7; }
+/* 刷新失败但仍展示旧数据时的顶部黄条（warn 语义，不阻断浏览） */
+.audit-alert {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 8px 18px; background: #fff8e8; border-bottom: 1px solid #f2e0bb;
+  font-size: 11px; color: #8a5c07;
+}
+.audit-alert .od-icon { flex: none; color: #b07a10; }
+
+/* 审计详情抽屉：比会话抽屉略宽，参数 JSON 需要横向空间 */
+.audit-detail-drawer { width: 468px; }
+.audit-info-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.audit-wrap { overflow-wrap: anywhere; word-break: break-word; }
+.audit-param-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.audit-param-head h3 { margin: 0; }
+.audit-param-summary {
+  max-width: 60%; font-size: 10.5px; color: var(--text-3); text-align: right;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.audit-json {
+  margin: 0; padding: 12px; max-height: 280px; overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2);
+  font-family: var(--mono); font-size: 11px; line-height: 1.55; color: var(--text-2);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.audit-readonly-note { margin: 0; font-size: 10.5px; line-height: 1.55; color: var(--text-3); }
+.audit-empty-line { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--text-3); }
+
+/* 清理确认弹窗：保留天数输入 + 预计截止时间 */
+.audit-purge-dialog { width: 440px; }
+.audit-purge-body { padding: 16px 20px 0; }
+.audit-retention-row { display: flex; align-items: center; gap: 8px; }
+.audit-retention-row input { max-width: 160px; }
+.audit-retention-unit { font-size: 11.5px; color: var(--text-3); }
+.audit-purge-cutoff {
+  margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 9px; background: var(--surface-2);
+}
+.audit-purge-cutoff > span { display: block; font-size: 9.5px; color: var(--text-3); }
+.audit-purge-cutoff strong { display: block; margin-top: 2px; font-size: 12px; color: var(--text); }
+.audit-purge-cutoff p { margin: 6px 0 0; font-size: 10px; line-height: 1.5; color: var(--text-3); }
+.audit-purge-dialog .dialog-foot { padding-top: 16px; }
+
+/* 审计表格响应式：先收窄列宽，再逐列隐藏，760px 以下走 .session-row 卡片规则 */
+@media (max-width: 1280px) {
+  .audit-log-table th.col-time { width: 17%; }
+  .audit-log-table th.col-actor { width: 13%; }
+  .audit-log-table th.col-action { width: 20%; }
+  .audit-log-table th.col-target { width: 20%; }
+  .audit-log-table th.col-result { width: 10%; }
+  .audit-log-table th.col-command { width: 20%; }
+  .activity-table th.col-time { width: 18%; }
+  .activity-table th.col-operator { width: 15%; }
+  .activity-table th.col-activity { width: 19%; }
+  .activity-table th.col-result { width: 10%; }
+  .activity-table th.col-params { width: 38%; }
+}
+@media (max-width: 1120px) {
+  .audit-log-table .col-command { display: none; }
+  .audit-log-table th.col-time { width: 20%; }
+  .audit-log-table th.col-actor { width: 16%; }
+  .audit-log-table th.col-action { width: 24%; }
+  .audit-log-table th.col-target { width: 26%; }
+  .audit-log-table th.col-result { width: 14%; }
+  .audit-panel .panel-title-group { gap: 8px; }
+}
+@media (max-width: 980px) {
+  .audit-log-table .col-actor { display: none; }
+  .audit-log-table th.col-time { width: 24%; }
+  .audit-log-table th.col-action { width: 28%; }
+  .audit-log-table th.col-target { width: 30%; }
+  .audit-log-table th.col-result { width: 18%; }
+  .activity-table .col-operator { display: none; }
+  .activity-table th.col-time { width: 24%; }
+  .activity-table th.col-activity { width: 26%; }
+  .activity-table th.col-result { width: 12%; }
+  .activity-table th.col-params { width: 38%; }
+}
+@media (max-width: 760px) {
+  .audit-panel .panel-title-group { width: 100%; }
+  .audit-panel .panel-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .audit-panel .search-box.is-compact { width: 100%; flex: 1 1 100%; }
+  .audit-filter-select { width: 100%; }
+  /* 审计卡片：时间整行，操作员/结果并排，动作/对象/命令整行 */
+  .audit-row .col-time { order: 1; grid-column: 1 / -1; }
+  .audit-row .col-actor { order: 2; }
+  .audit-row .col-result { order: 3; }
+  .audit-row .col-action { order: 4; grid-column: 1 / -1; }
+  .audit-row .col-target { order: 5; grid-column: 1 / -1; }
+  .audit-row .col-command { order: 6; grid-column: 1 / -1; }
+  /* 活动卡片：时间整行，操作员/结果并排，活动/参数整行 */
+  .activity-row .col-time { order: 1; grid-column: 1 / -1; }
+  .activity-row .col-operator { order: 2; }
+  .activity-row .col-result { order: 3; }
+  .activity-row .col-activity { order: 4; grid-column: 1 / -1; }
+  .activity-row .col-params { order: 5; grid-column: 1 / -1; }
+  .audit-log-table .col-command, .audit-log-table .col-actor,
+  .activity-table .col-operator { display: block; }
+  .audit-alert { padding: 8px 13px; }
+  .audit-detail-drawer { width: calc(100% - 24px); }
+  .audit-param-summary { max-width: 50%; }
+}
+@media (max-width: 640px) {
+  .audit-row, .activity-row { grid-template-columns: 1fr; }
+  .audit-row .col-actor, .audit-row .col-result,
+  .activity-row .col-operator, .activity-row .col-result { grid-column: 1 / -1; }
+  .audit-info-grid { grid-template-columns: 1fr; }
+  .audit-purge-dialog { width: 100%; }
+  .audit-purge-body { padding-left: 16px; padding-right: 16px; }
+}

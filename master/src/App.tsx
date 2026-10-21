@@ -14,6 +14,7 @@ import { Placeholder } from "./pages/Placeholder";
 import { Listeners } from "./pages/Listeners";
 import { Operators } from "./pages/Operators";
 import { Credentials } from "./pages/Credentials";
+import { Audit } from "./pages/Audit";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./data/mockSessions";
 import { loadConnection } from "./lib/apiClient";
@@ -233,7 +234,7 @@ function AppShell() {
               <Route path="/credentials" element={<Credentials />} />
               <Route path="/graph" element={<Placeholder />} />
               <Route path="/operators" element={<Operators />} />
-              <Route path="/audit" element={<Placeholder />} />
+              <Route path="/audit" element={<Audit />} />
               <Route path="/scripts" element={<Placeholder />} />
               <Route path="/settings" element={<Placeholder />} />
               <Route path="/about" element={<Placeholder />} />
