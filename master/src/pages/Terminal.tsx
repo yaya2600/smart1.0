@@ -10,7 +10,7 @@ import type { SessionRecord } from "../data/mockSessions";
 import { useSessions } from "../lib/useSessions";
 import { useTerminal } from "../lib/useTerminal";
 import type { AgentOutputEntry } from "../lib/agentTypes";
-import { IconTerminal } from "../components/icons";
+import { IconClose, IconTerminal, IconWarning } from "../components/icons";
 import { useToast } from "../components/ui/toast";
 
 /** 输入历史最大条数：按上下键回看最近命令。 */
@@ -31,11 +31,50 @@ const QUICK_COMMANDS: { label: string; command: string }[] = [
   { label: "pwd", command: "cd" },
 ];
 
+/** 终端错误的结构化展示：把 HTTP 状态码与业务错误码从原始文本里拆出来。 */
+interface TerminalErrorView {
+  /** HTTP 状态码文案，如 `HTTP 404`；非 HTTP 错误时为 null。 */
+  status: string | null;
+  /** teamserver 返回的业务错误码，如 `agent_not_found`；无法解析时为 null。 */
+  code: string | null;
+  /** 给用户看的主错误文案。 */
+  message: string;
+}
+
+/**
+ * 解析终端请求错误，避免把整段 URL + JSON 原样塞进提示卡。
+ *
+ * teamserver 的典型错误形如：
+ * `https://.../output returned HTTP 404. {"error":{"code":"agent_not_found","message":"..."}}`
+ * 解析失败时原样返回，保证任何错误都不会被吞掉。
+ */
+function describeTerminalError(raw: string): TerminalErrorView {
+  // teamserver 目前用冒号（`HTTP 404:`），历史上也有句点写法，两种都兼容。
+  const httpMatch = raw.match(/returned HTTP (\d{3})[:.]\s*([\s\S]*)$/);
+  if (!httpMatch) {
+    return { status: null, code: null, message: raw };
+  }
+  const status = `HTTP ${httpMatch[1]}`;
+  const tail = httpMatch[2].trim();
+  try {
+    const parsed = JSON.parse(tail) as {
+      error?: { code?: unknown; message?: unknown };
+    };
+    const code = typeof parsed.error?.code === "string" ? parsed.error.code : null;
+    const message = typeof parsed.error?.message === "string" ? parsed.error.message : tail;
+    return { status, code, message: message || raw };
+  } catch {
+    return { status, code: null, message: tail || raw };
+  }
+}
+
 /** 输出类型到 CSS 类名的映射：determines line coloring。 */
 function entryClass(entry: AgentOutputEntry): string {
   const type = entry.response_type.toUpperCase();
   if (type.includes("ERROR")) return "term-line is-error";
   if (type.includes("EXIT")) return "term-line is-exit";
+  // 命令回显单独着色：让「谁发起了这条命令」一眼可辨。
+  if (entry.command_line && !entry.output.trim()) return "term-line is-command";
   return "term-line";
 }
 
@@ -78,6 +117,14 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
   const { entries, error, pending, clear, run } = useTerminal(agentId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // 错误浮层是否被手动关闭；error 每次变化都重新展开，避免新错误被旧状态吞掉。
+  const [errorDismissed, setErrorDismissed] = useState(false);
+  // 错误卡片只展示解析后的关键信息，原始 URL 与 JSON 不再直接铺在界面上。
+  const errorView = useMemo(() => (error ? describeTerminalError(error) : null), [error]);
+
+  useEffect(() => {
+    setErrorDismissed(false);
+  }, [error]);
 
   // agent 候选项：直接从会话列表取 id + 主机名，未选时默认第一个。
   const options = useMemo(
@@ -217,24 +264,56 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
         </div>
       </div>
 
-      <div className="term-body" ref={scrollRef}>
-        {entries.length === 0 ? (
-          <div className="empty">
-            <h3>暂无输出</h3>
-            <p>选择会话并输入命令，或点击上方快捷按钮</p>
+      <div className="term-stage">
+        <div className="term-body" ref={scrollRef}>
+          {entries.length === 0 ? (
+            <div className="empty">
+              <h3>暂无输出</h3>
+              <p>选择会话并输入命令，或点击上方快捷按钮</p>
+            </div>
+          ) : (
+            entries.map((entry) => {
+              const text = renderEntry(entry);
+              if (!text) return null;
+              return (
+                <div className={entryClass(entry)} key={entry.id}>
+                  <span className="term-time mono">{entry.received_at}</span>
+                  <span className="term-text">{text}</span>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {errorView && !errorDismissed ? (
+          <div className="term-error-pop" role="alert" aria-live="assertive">
+            <span className="term-error-icon">
+              <IconWarning className="i-16" />
+            </span>
+            <div className="term-error-copy">
+              <strong>终端请求失败</strong>
+              {errorView.status || errorView.code ? (
+                <div className="term-error-meta">
+                  {errorView.status ? (
+                    <span className="term-error-status">{errorView.status}</span>
+                  ) : null}
+                  {errorView.code ? (
+                    <span className="term-error-code">{errorView.code}</span>
+                  ) : null}
+                </div>
+              ) : null}
+              <p>{errorView.message}</p>
+            </div>
+            <button
+              type="button"
+              className="term-error-close"
+              aria-label="关闭错误提示"
+              onClick={() => setErrorDismissed(true)}
+            >
+              <IconClose className="i-12" />
+            </button>
           </div>
-        ) : (
-          entries.map((entry) => {
-            const text = renderEntry(entry);
-            if (!text) return null;
-            return (
-              <div className={entryClass(entry)} key={entry.id}>
-                <span className="term-time mono">{entry.received_at}</span>
-                <span className="term-text">{text}</span>
-              </div>
-            );
-          })
-        )}
+        ) : null}
       </div>
 
       <div className="term-foot">
@@ -264,7 +343,6 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
         >
           {pending ? "执行中…" : "执行"}
         </button>
-        {error ? <span className="term-error">{error}</span> : null}
       </div>
     </section>
   );
