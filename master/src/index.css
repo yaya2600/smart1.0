@@ -840,3 +840,81 @@ svg { display: block; }
 }
 
 /* ==== 交互终端（M3）结束 ====*/
+
+/* ── 监听管理：真实监听器列表 ─────────────────────────────── */
+/* 六列宽度合计 100%，与 ListenerRow 的 td 顺序一一对应 */
+.listener-table th.col-name { width: 17%; }
+.listener-table th.col-proto { width: 10%; }
+.listener-table th.col-bind { width: 19%; }
+.listener-table th.col-target { width: 17%; }
+.listener-table th.col-status { width: 12%; }
+.listener-table th.col-params { width: 25%; }
+/* 行本身不可点击，去掉会话行的手型光标，避免误导 */
+.listener-row { cursor: default; }
+.listener-panel .panel-actions { display: flex; align-items: center; gap: 10px; }
+.listener-sync { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 刷新失败但仍展示旧数据时的顶部黄条（warn 语义，不阻断浏览） */
+.listener-alert {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 8px 18px; background: #fff8e8; border-bottom: 1px solid #f2e0bb;
+  font-size: 11px; color: #8a5c07;
+}
+.listener-alert .od-icon { flex: none; color: #b07a10; }
+/* 协议胶囊：HTTP 蓝、SMB 紫、DNS 绿、External 灰 */
+.listener-proto {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px;
+  font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: .04em;
+  background: #eef5ff; color: #235f9f; border: 1px solid #d8e6f8; white-space: nowrap;
+}
+.listener-proto.is-smb { background: #f6efff; color: #7a3fa8; border-color: #e6d9f7; }
+.listener-proto.is-dns { background: #eaf6f1; color: #0f7a55; border-color: #cfe9df; }
+.listener-proto.is-external { background: #f1f5fa; color: #53647c; border-color: #e2e9f2; }
+/* 状态胶囊：运行中绿、未启动灰、已停止黄、异常红；四色即 Toast 三色 + 中性灰 */
+.listener-status {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 5px;
+  font-size: 10px; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+  background: #f1f5fa; color: #53647c; border: 1px solid #e2e9f2;
+}
+.listener-status.is-running { background: #eaf6f1; color: #0f7a55; border-color: #cfe9df; }
+.listener-status.is-stopped { background: #fff6e6; color: #93600a; border-color: #f4e4c4; }
+.listener-status.is-error { background: #fff0f0; color: #b12f2f; border-color: #f6d7d7; }
+/* 真实启动错误用红字，正常状态保持普通辅助文本 */
+.listener-error { color: #b12f2f; }
+
+/* 监听表格响应式：先收窄列宽，再逐列隐藏，760px 以下走 .session-row 卡片规则 */
+@media (max-width: 1280px) {
+  .listener-table th.col-name { width: 18%; }
+  .listener-table th.col-proto { width: 10%; }
+  .listener-table th.col-bind { width: 20%; }
+  .listener-table th.col-target { width: 18%; }
+  .listener-table th.col-status { width: 12%; }
+  .listener-table th.col-params { width: 22%; }
+}
+@media (max-width: 1120px) {
+  .listener-table .col-params { display: none; }
+  .listener-table th.col-name { width: 22%; }
+  .listener-table th.col-proto { width: 11%; }
+  .listener-table th.col-bind { width: 26%; }
+  .listener-table th.col-target { width: 23%; }
+  .listener-table th.col-status { width: 18%; }
+}
+@media (max-width: 980px) {
+  .listener-table .col-proto { display: none; }
+  .listener-table th.col-name { width: 26%; }
+  .listener-table th.col-bind { width: 30%; }
+  .listener-table th.col-target { width: 26%; }
+  .listener-table th.col-status { width: 18%; }
+}
+@media (max-width: 760px) {
+  /* 窄屏卡片：名称与运行参数整行，协议/状态、绑定/回连目标两两并排；
+     DOM 顺序是 名称→协议→绑定→回连→状态→参数，用 order 把状态提到协议旁边 */
+  .listener-row .col-name { order: 1; grid-column: 1 / -1; }
+  .listener-row .col-proto { order: 2; }
+  .listener-row .col-status { order: 3; }
+  .listener-row .col-bind { order: 4; }
+  .listener-row .col-target { order: 5; }
+  .listener-row .col-params { order: 6; grid-column: 1 / -1; }
+  .listener-table .col-proto, .listener-table .col-params { display: block; }
+  .listener-panel .panel-actions { width: 100%; justify-content: space-between; }
+  .listener-alert { padding: 8px 13px; }
+}

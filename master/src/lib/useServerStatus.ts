@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGetJson, withTimeout } from "./apiClient";
 import type { ApiHealth } from "./sessionMapper";
+import type { ApiListenerSummary } from "./listenerTypes";
 
 /** 轮询间隔，单位毫秒。取 8000：三个接口合计约 22 次/分钟，远低于 profile 的 120 次/分钟限流。 */
 const REFRESH_INTERVAL_MS = 8_000;
@@ -25,15 +26,8 @@ const LISTENERS_PATH = "/api/v1/listeners";
 /** 操作员列表路径：用于操作人员徽章与在线人数。 */
 const OPERATORS_PATH = "/api/v1/operators";
 
-/** `GET /api/v1/listeners` 的单条记录（只取前端用到的字段）。 */
-export interface ApiListenerInfo {
-  /** 监听器名，例如 default */
-  name: string;
-  /** 协议类型：http / smb / dns / external */
-  protocol: string;
-  /** 运行状态；status 常见取值为 Running / Stopped */
-  state: { status: string; last_error: string | null };
-}
+/** `GET /api/v1/listeners` 的单条记录；完整字段定义见 listenerTypes.ts。 */
+export type ApiListenerInfo = ApiListenerSummary;
 
 /** `GET /api/v1/operators` 的单条记录。 */
 export interface ApiOperatorInfo {

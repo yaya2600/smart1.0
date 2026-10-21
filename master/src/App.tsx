@@ -11,6 +11,7 @@ import { Sidebar } from "./components/Sidebar";
 import { Overview } from "./pages/Overview";
 import { Terminal } from "./pages/Terminal";
 import { Placeholder } from "./pages/Placeholder";
+import { Listeners } from "./pages/Listeners";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./data/mockSessions";
 import { loadConnection } from "./lib/apiClient";
@@ -223,8 +224,9 @@ function AppShell() {
                 path="/terminal"
                 element={<Terminal initialAgentId={terminalAgentId} />}
               />
+              {/* 监听管理：真实列表 */}
+              <Route path="/listeners" element={<Listeners />} />
               {/* v0.3 未实现模块统一占位，路由与侧边导航一一对应 */}
-              <Route path="/listeners" element={<Placeholder />} />
               <Route path="/payloads" element={<Placeholder />} />
               <Route path="/credentials" element={<Placeholder />} />
               <Route path="/graph" element={<Placeholder />} />
