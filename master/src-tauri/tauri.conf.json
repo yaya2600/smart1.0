@@ -10,17 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Smart C2 · 会话总览",
-        "width": 1440,
-        "height": 900,
-        "minWidth": 1080,
-        "minHeight": 700,
-        "center": true,
-        "decorations": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

@@ -55,7 +55,8 @@ impl ConnectionState {
     fn snapshot(&self) -> Option<ServerConfig> {
         // 锁 poisoned 只会发生在临界区内 panic；这里临界区仅一次 clone，
         // 故以 unwrap_or_else 恢复出可用值而不是传播 panic。
-        let guard = self.config.read().unwrap_or_else(|poisoned| poisoned.into_inner());        Some(guard.clone().unwrap_or_else(ServerConfig::default_connection))
+        let guard = self.config.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Some(guard.clone().unwrap_or_else(ServerConfig::default_connection))
     }
 
     /// 覆盖当前配置，返回写入后的副本。
@@ -99,7 +100,9 @@ pub async fn save_connection(
 
 /// 读取当前连接配置。
 #[tauri::command]
-pub async fn get_connection(state: State<'_, ConnectionState>) -> Result<Option<ServerConfig>, String> {
+pub async fn get_connection(
+    state: State<'_, ConnectionState>,
+) -> Result<Option<ServerConfig>, String> {
     Ok(state.snapshot())
 }
 
@@ -162,19 +165,14 @@ pub async fn api_request(
         }
     };
 
-    let mut request = build_client()?
-        .request(request_method, &url)
-        .header("x-api-key", &config.api_key);
+    let mut request =
+        build_client()?.request(request_method, &url).header("x-api-key", &config.api_key);
     if let Some(payload) = body {
-        request = request
-            .header("content-type", "application/json")
-            .body(payload);
+        request = request.header("content-type", "application/json").body(payload);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("request {url} failed: {error}"))?;
+    let response =
+        request.send().await.map_err(|error| format!("request {url} failed: {error}"))?;
     let status = response.status();
     let body = response
         .text()
