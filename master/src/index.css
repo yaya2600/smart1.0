@@ -243,6 +243,8 @@ svg { display: block; }
 .btn-ghost:hover { background: var(--surface-2); color: var(--text); }
 .btn-danger { background: var(--red); border-color: var(--red); color: #fff; }
 .btn-danger:hover { background: var(--red-strong); border-color: var(--red-strong); }
+.btn-danger-soft { background: var(--surface); border-color: rgba(220, 38, 38, .38); color: var(--red-strong); }
+.btn-danger-soft:hover { background: rgba(220, 38, 38, .07); border-color: var(--red-strong); }
 .btn:disabled { cursor: default; opacity: .72; }
 .btn.is-loading .od-icon { animation: spin .85s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -1290,4 +1292,123 @@ svg { display: block; }
   .audit-info-grid { grid-template-columns: 1fr; }
   .audit-purge-dialog { width: 100%; }
   .audit-purge-body { padding-left: 16px; padding-right: 16px; }
+}
+
+/* ── 会话详情子弹窗：进程列表 / 文件浏览 ─────────────────────── */
+.task-dialog { width: 720px; }
+.file-dialog { width: 760px; }
+.task-body { padding: 16px 20px 0; min-height: 240px; display: flex; flex-direction: column; gap: 12px; }
+.task-state {
+  min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; padding: 18px; text-align: center; color: var(--text-3);
+}
+.task-state h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
+.task-state p { margin: 0; max-width: 520px; font-size: 11.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.task-state.is-error h3 { color: var(--red-strong); }
+.task-state .btn { margin-top: 4px; }
+.task-state-icon {
+  width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--surface-2); color: var(--text-3);
+}
+.task-state.is-error .task-state-icon { background: var(--red-soft); color: var(--red-strong); }
+.task-spinner {
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid var(--line-strong); border-top-color: var(--accent);
+  animation: spin .85s linear infinite;
+}
+.task-table-wrap {
+  flex: 1; min-height: 0; max-height: 52vh; overflow: auto;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+}
+.task-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+.task-table th {
+  position: sticky; top: 0; z-index: 2; height: 36px; padding: 0 10px; text-align: left;
+  background: var(--surface-2); border-bottom: 1px solid var(--line);
+  font-size: 10px; font-weight: 700; letter-spacing: .05em; color: #5e6f86; white-space: nowrap;
+}
+.task-table td {
+  height: 34px; padding: 0 10px; border-bottom: 1px solid #eef2f8;
+  color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.task-table tbody tr:hover { background: #f7faff; }
+.task-table tbody tr:last-child td { border-bottom: 0; }
+.task-table tbody tr.is-dir { cursor: default; }
+.process-table .col-name { width: 32%; }
+.process-table .col-pid { width: 10%; }
+.process-table .col-ppid { width: 10%; }
+.process-table .col-session { width: 9%; }
+.process-table .col-arch { width: 9%; }
+.process-table .col-threads { width: 9%; }
+.process-table .col-user { width: 21%; }
+.file-table .col-file-name { width: 46%; }
+.file-table .col-file-type { width: 10%; }
+.file-table .col-file-size { width: 16%; }
+.file-table .col-file-modified { width: 28%; }
+.file-toolbar { display: flex; gap: 7px; align-items: center; min-width: 0; }
+.file-path-form { flex: 1; min-width: 0; display: flex; gap: 7px; }
+.file-path-input {
+  flex: 1; min-width: 0; height: 34px; padding: 0 10px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  background: var(--surface-2); font-size: 11.5px; color: var(--text); outline: 0;
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.file-path-input:focus { background: var(--surface); border-color: var(--accent); box-shadow: 0 0 0 3px rgba(31, 111, 217, .10); }
+.file-path-input:disabled { opacity: .72; }
+.file-toolbar-btn { height: 34px; flex: none; }
+.file-name-btn {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  border: 0; background: transparent; padding: 0;
+  color: var(--accent-strong); font-size: 12px; font-weight: 550;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file-name-btn:hover { text-decoration: underline; }
+.file-name {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  color: var(--text-2); overflow: hidden; text-overflow: ellipsis;
+}
+.file-name .od-icon, .file-name-btn .od-icon { color: var(--text-3); flex: none; }
+.task-foot { justify-content: space-between; align-items: center; gap: 12px; }
+.task-foot-meta { min-width: 0; font-size: 10.5px; color: var(--text-3); overflow-wrap: anywhere; }
+.task-foot-actions { display: flex; gap: 8px; flex: none; }
+
+/* ── 抽屉最近活动：真实审计三态 ─────────────────────────────── */
+.activity-state {
+  padding: 10px 0; display: flex; flex-direction: column; gap: 7px;
+  font-size: 11px; line-height: 1.5; color: var(--text-3); overflow-wrap: anywhere;
+}
+.activity-state.is-error { color: var(--red-strong); }
+.activity-state .btn { align-self: flex-start; height: 26px; padding: 0 9px; font-size: 10.5px; }
+.act-dot.is-success { background: var(--green); }
+.act-dot.is-failure { background: var(--red); }
+.act-text .act-meta { display: block; margin-top: 2px; font-size: 10px; color: var(--text-3); overflow-wrap: anywhere; }
+.activity-more {
+  display: inline-block; margin-top: 10px; font-size: 10.5px; font-weight: 600;
+  color: var(--accent-strong); text-decoration: none;
+}
+.activity-more:hover { text-decoration: underline; }
+.action-btn:disabled { cursor: default; opacity: .55; }
+.action-note { margin: 8px 0 0; font-size: 9.5px; line-height: 1.5; color: var(--text-3); }
+
+/* ── 结束会话：两种模式的差异说明 ───────────────────────────── */
+.kill-modes { display: grid; gap: 8px; margin: 12px 20px 0; }
+.kill-mode {
+  padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--surface-2); display: flex; flex-direction: column; gap: 3px;
+}
+.kill-mode strong { font-size: 11px; font-weight: 650; color: var(--text); }
+.kill-mode span { font-size: 10px; line-height: 1.55; color: var(--text-3); }
+
+@media (max-width: 760px) {
+  .task-dialog, .file-dialog { width: 100%; }
+  .task-body { padding-left: 16px; padding-right: 16px; }
+  .task-table-wrap { max-height: 46vh; }
+}
+
+/* 窄窗口下文件工具栏折成两行：第一行地址栏 + 前往，第二行上级靠左、刷新靠右。
+   实测 master 窗口 CSS 宽度约 538px，若按 560px 直接换行会散成三排。 */
+@media (max-width: 620px) {
+  .file-toolbar { flex-wrap: wrap; }
+  .file-path-form { flex: 1 1 100%; order: 1; }
+  .file-toolbar > .btn:first-child { order: 2; }
+  .file-toolbar > .btn:last-child { order: 3; margin-left: auto; }
 }

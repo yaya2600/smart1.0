@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "node --experimental-strip-types --test src/lib/crypto.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/crypto.test.ts src/lib/agentApi.test.ts src/lib/sessionActions.test.ts",
     "preview": "vite preview",
     "tauri": "tauri"
   },

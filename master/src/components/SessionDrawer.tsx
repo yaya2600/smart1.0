@@ -1,14 +1,40 @@
 // 会话详情抽屉：点击列表行后从右侧滑出。
 // 逐段对照 pic/index.html 原型 overlay.drawer-overlay（原型 body 第 335-408 行）复刻。
-// 四段内容：连接信息 12 项 / 会话操作 3 个入口 / 最近活动 3 条 / 危险操作 1 个。
-// M1 操作按钮只发 Toast 提示；M2 分别跳转控制台、文件浏览、进程列表三个子页面。
-import { useEffect, useRef } from "react";
+// 四段内容：连接信息 / 会话操作 / 最近活动 / 危险操作。
+//
+// 所有数据都来自 teamserver：
+// - 最近活动：GET /api/v1/audit?agent_id=...
+// - 文件浏览、进程列表：下发真实 agent 任务并轮询输出
+// - 结束会话：DELETE /api/v1/agents/{id}
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import type { AuditRecord } from "../lib/auditTypes";
+import {
+  auditActionLabel,
+  auditActorRole,
+  auditOccurredAgo,
+  auditOccurredAt,
+  auditParameterSummary,
+} from "../lib/auditFormat";
+import {
+  AUDIT_PAGE_SIZE,
+  describeAgentTaskError,
+  fetchAgentAudit,
+  killAgent,
+} from "../lib/sessionActions";
 import type { SessionRecord } from "../lib/sessionTypes";
+import { FileBrowserDialog } from "./FileBrowserDialog";
+import { KillSessionDialog } from "./KillSessionDialog";
+import { ProcessListDialog } from "./ProcessListDialog";
 import { IconClose, IconFolder, IconList, IconTerminal, IconWarning } from "./icons";
 import { useToast } from "./ui/toast";
 
-/** 抽屉挂载层 z-index 与关闭动画由 CSS .overlay.is-open 控制。 */
-const CRYPTO_SUITE = "AES-256-CTR";
+/** 抽屉内可打开的子弹窗；null 表示没有弹窗。 */
+type DrawerDialog =
+  | { kind: "process" }
+  | { kind: "files" }
+  | { kind: "kill" }
+  | null;
 
 /**
  * 会话详情抽屉。
@@ -28,29 +54,92 @@ export function SessionDrawer({
   const closeBtn = useRef<HTMLButtonElement>(null);
   const show = useToast();
 
+  // 当前打开的子弹窗：进程列表 / 文件浏览 / 结束会话
+  const [dialog, setDialog] = useState<DrawerDialog>(null);
+  // 结束会话请求是否进行中
+  const [killing, setKilling] = useState(false);
+
+  // 最近活动：null=尚未返回，[]=确实没有记录
+  const [activity, setActivity] = useState<AuditRecord[] | null>(null);
+  // 最近活动读取失败文案
+  const [activityError, setActivityError] = useState<string | null>(null);
+  // 最近活动是否正在读取
+  const [activityLoading, setActivityLoading] = useState(false);
+  // 最近活动重试计数：递增一次就重新请求
+  const [activityReload, setActivityReload] = useState(0);
+
+  // 当前 agent 的短 id；row 为 null 时为空串
+  const agentId = row?.id ?? "";
+
   // 打开时自动聚焦关闭按钮（原型 JS 对 #drawerClose 调用 focus）
   useEffect(() => {
     if (row) closeBtn.current?.focus();
   }, [row]);
 
-  // Esc 关闭抽屉（原型全局键委托，只关最上层）
+  // 切换 agent 时清空子弹窗与请求状态，避免把上一个会话的结果带过来
   useEffect(() => {
-    if (!row) return;
+    setDialog(null);
+    setKilling(false);
+  }, [agentId]);
+
+  // 读取该 agent 的真实审计记录；卸载或切换 agent 后丢弃迟到响应
+  useEffect(() => {
+    if (!agentId) return;
+    let cancelled = false;
+    setActivityLoading(true);
+    setActivityError(null);
+    setActivity(null);
+
+    void fetchAgentAudit(agentId, AUDIT_PAGE_SIZE)
+      .then((page) => {
+        if (!cancelled) setActivity(page.items);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setActivityError(describeAgentTaskError(reason));
+      })
+      .finally(() => {
+        if (!cancelled) setActivityLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, activityReload]);
+
+  // Esc 关闭抽屉；有子弹窗时让子弹窗自己处理，避免一次 Esc 关掉两层
+  useEffect(() => {
+    if (!row || dialog) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [row, onClose]);
+  }, [row, dialog, onClose]);
 
   // 未选中会话时不渲染，避免残留 DOM 影响 aria 状态
   if (!row) return null;
 
   const isActive = row.status === "active";
 
-  // 会话操作：M1 只做 Toast 反馈
-  const runAction = (label: string) => {
-    show(label + " 功能将在 M2 接入 teamserver 后开放", "info");
+  /**
+   * 结束会话：优雅模式只下发退出命令，强制模式立即移除注册表。
+   * 成功后关闭抽屉；失败时保留确认弹窗并显示具体原因。
+   */
+  const handleKill = async (force: boolean) => {
+    setKilling(true);
+    try {
+      await killAgent(row.id, force);
+      show(
+        force ? "已强制结束会话" : "已下发结束命令，等待 Agent 退出",
+        "success",
+      );
+      setDialog(null);
+      onClose();
+    } catch (error) {
+      show(`结束会话失败：${describeAgentTaskError(error)}`, "error");
+    } finally {
+      setKilling(false);
+    }
   };
 
   return (
@@ -79,7 +168,7 @@ export function SessionDrawer({
         </header>
 
         <div className="drawer-body">
-          {/* 连接信息：12 项两列网格 */}
+          {/* 连接信息：11 项两列网格（加密套件由协议固定，不再展示） */}
           <section className="drawer-section">
             <h3>连接信息</h3>
             <dl className="info-grid">
@@ -94,7 +183,6 @@ export function SessionDrawer({
               <div><dt>监听器</dt><dd className="mono">{row.listener}</dd></div>
               <div><dt>首次接入</dt><dd className="mono">{row.firstSeen}</dd></div>
               <div><dt>最后心跳</dt><dd className="mono">{row.heartbeatLabel} · {row.exact}</dd></div>
-              <div><dt>加密</dt><dd>{CRYPTO_SUITE}</dd></div>
             </dl>
           </section>
 
@@ -113,52 +201,115 @@ export function SessionDrawer({
               <span className="shortcut">↵</span>
             </button>
             <div className="action-grid">
-              <button className="action-btn" onClick={() => runAction("文件浏览")}>
+              <button
+                className="action-btn"
+                onClick={() => setDialog({ kind: "files" })}
+                disabled={!isActive}
+                title={isActive ? "浏览目标文件系统" : "会话休眠中，等待下次回连后再操作"}
+              >
                 <IconFolder className="i-14" />
                 文件浏览
               </button>
-              <button className="action-btn" onClick={() => runAction("进程列表")}>
+              <button
+                className="action-btn"
+                onClick={() => setDialog({ kind: "process" })}
+                disabled={!isActive}
+                title={isActive ? "读取目标进程表" : "会话休眠中，等待下次回连后再操作"}
+              >
                 <IconList className="i-14" />
                 进程列表
               </button>
             </div>
+            {!isActive ? (
+              <p className="action-note">会话休眠中，文件与进程操作需等待 Agent 下次回连。</p>
+            ) : null}
           </section>
 
-          {/* 最近活动：第一条按当前状态动态生成，后两条固定文案 */}
+          {/* 最近活动：真实审计记录，按发生时间从新到旧 */}
           <section className="drawer-section">
             <h3>最近活动</h3>
-            <ul className="activity-list">
-              <li>
-                <span className="act-dot is-accent" aria-hidden="true" />
-                <span className="act-time">{row.exact}</span>
-                <span className="act-text">
-                  {isActive ? "心跳正常" : "等待回连"} · 睡眠 {row.sleep}s / 抖动 {row.jitter}%
-                </span>
-              </li>
-              <li>
-                <span className="act-dot" aria-hidden="true" />
-                <span className="act-time">{row.exact}</span>
-                <span className="act-text">监听器 {row.listener} 转发正常</span>
-              </li>
-              <li>
-                <span className="act-dot" aria-hidden="true" />
-                <span className="act-time">--:--:--</span>
-                <span className="act-text">Agent 注册完成 · {row.agent} · {row.arch}</span>
-              </li>
-            </ul>
+            {activityLoading ? (
+              <div className="activity-state" role="status">正在读取最近活动…</div>
+            ) : activityError ? (
+              <div className="activity-state is-error" role="alert">
+                <span>{activityError}</span>
+                <button
+                  type="button"
+                  className="btn btn-soft"
+                  onClick={() => setActivityReload((value) => value + 1)}
+                >
+                  重试
+                </button>
+              </div>
+            ) : activity && activity.length === 0 ? (
+              <div className="activity-state">暂无活动记录</div>
+            ) : (
+              <ul className="activity-list">
+                {(activity ?? []).map((record) => (
+                  <li key={record.id}>
+                    <span
+                      className={
+                        record.result_status === "success"
+                          ? "act-dot is-success"
+                          : "act-dot is-failure"
+                      }
+                      aria-hidden="true"
+                    />
+                    <span className="act-time" title={auditOccurredAt(record)}>
+                      {auditOccurredAgo(record)}
+                    </span>
+                    <span className="act-text">
+                      {auditActionLabel(record.action)}
+                      <span className="act-meta">
+                        {auditActorRole(record.actor)} · {auditParameterSummary(record.parameters)}
+                        {record.result_status === "failure" ? " · 失败" : ""}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <Link className="activity-more" to="/audit" onClick={onClose}>
+              查看全部活动 →
+            </Link>
           </section>
 
           {/* 危险操作 */}
           <section className="drawer-section danger-section">
             <h3>危险操作</h3>
-            <button className="danger-btn" onClick={() => runAction("结束会话")}>
+            <button className="danger-btn" onClick={() => setDialog({ kind: "kill" })}>
               <IconWarning className="i-14" />
               结束会话
             </button>
-            <p className="danger-note">将终止 Agent 进程并释放当前会话，无法撤销。</p>
+            <p className="danger-note">将终止 Agent 进程或移除会话，无法撤销。</p>
           </section>
         </div>
       </aside>
+
+      {/* 子弹窗挂在抽屉同级：z-index 由 .modal-overlay 控制，始终盖在抽屉之上 */}
+      {dialog?.kind === "process" ? (
+        <ProcessListDialog
+          agentId={row.id}
+          host={row.host}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.kind === "files" ? (
+        <FileBrowserDialog
+          agentId={row.id}
+          host={row.host}
+          os={row.os}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.kind === "kill" ? (
+        <KillSessionDialog
+          row={row}
+          killing={killing}
+          onClose={() => setDialog(null)}
+          onConfirm={handleKill}
+        />
+      ) : null}
     </div>
   );
 }

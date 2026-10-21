@@ -90,6 +90,14 @@ export interface AgentTaskRequest {
    * 注意 JSON 字段名是 `Args`（对应 Rust 字段 arguments）。
    */
   Args?: string;
+  /**
+   * 文件系统命令的八段式载荷（仅 `CommandFs` 使用）。
+   *
+   * 服务端 `encode_fs_payload` 只认 `Arguments` 这个 key（走 `info.arguments`），
+   * 与 `CommandProc` 使用的 `Args`（走 `extra`）不是同一个字段，不能混用。
+   * 格式见 `buildFileListTask`：`path;explorer;subdirs;files_only;dirs_only;;;`。
+   */
+  Arguments?: string;
   /** agent 类型，如 `demon` / `specter` / `phantom`。 */
   AgentType?: string;
   /** 任务附带的文本消息。 */

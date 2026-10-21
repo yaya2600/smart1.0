@@ -135,9 +135,37 @@ export async function taskAgentWith(
           SubCommand: "create",
           Args: buildProcCreateArgs(commandLine),
         };
+  return sendAgentTaskWith(gateway, agentId, body);
+}
+
+/**
+ * 下发任意 agent 任务（可注入 gateway）。
+ *
+ * 与 `taskAgentWith` 的区别：这里不包装命令行，直接把调用方构造好的
+ * `AgentTaskRequest` 原样发给 teamserver。文件浏览、进程列表这类需要
+ * 指定 `CommandID` / `SubCommand` / `Arguments` 的命令走这个入口。
+ *
+ * @param gateway 网络实现
+ * @param agentId agent id，8 位十六进制
+ * @param body 完整的任务请求体（字段名必须与 Rust `AgentTaskInfo` 一致）
+ * @returns 202 响应体：任务 id 与实际入队条数
+ */
+export async function sendAgentTaskWith(
+  gateway: AgentGateway,
+  agentId: string,
+  body: AgentTaskRequest,
+): Promise<AgentTaskQueued> {
   // 注意：服务端返回 202，Rust 侧代理把它当 2xx 正常返回 JSON。
   const text = await gateway.send("POST", agentPath(agentId, "/task"), JSON.stringify(body));
   return JSON.parse(text) as AgentTaskQueued;
+}
+
+/** 生产环境封装：下发任意 agent 任务。 */
+export function sendAgentTask(
+  agentId: string,
+  body: AgentTaskRequest,
+): Promise<AgentTaskQueued> {
+  return sendAgentTaskWith(defaultAgentGateway, agentId, body);
 }
 
 /** 任务类别：通用 shell 命令走 CommandProc create，截图走 CommandScreenshot。 */
