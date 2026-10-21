@@ -772,6 +772,13 @@ svg { display: block; }
 .term-time { flex: none; color: #6b7f9c; font-variant-numeric: tabular-nums; }
 .term-text { flex: 1; min-width: 0; }
 
+/* 空态补丁（2026-10-21 实测发现）：.empty 默认 display:none，原先只有
+   .table-wrap.is-empty .empty 会把它翻成 flex。终端页的 .term-body 从来
+   没有被加上 is-empty 类，导致清屏后「暂无输出」提示只渲染了 DOM 却
+   不可见（getBoundingClientRect 为 0x0）。这里补一条同等覆盖。 */
+.term-body:has(.empty) { display: flex; }
+.term-body:has(.empty) .empty { display: flex; flex: 1; }
+
 /* 错误行：红色（error 语义 token）；退出行：绿色（info/成功语义） */
 .term-line.is-error .term-text { color: #ff9b9b; }
 .term-line.is-exit .term-text { color: #7fe0b0; }

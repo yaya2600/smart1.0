@@ -121,6 +121,17 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
     [agentId, pollOnce],
   );
 
+/**
+ * 清空本地输出视野。
+ *
+ * 刻意**不重置游标**：游标代表「已经展示过的最新一条」，清屏只是把视野倒回
+ * 空态。若在这里把 cursorRef 归零，下一轮轮询会把该 agent 的全部历史一次性
+ * 重放（实测单个 agent 可累积 20+ 条，长时间挂着会到几百条），表现为清屏后
+ * 瞬间刷屏，与「清屏」的直觉相反。
+ *
+ * 因此清屏后的恢复路径是「发一条新命令」，而不是自动重放。
+ * 该行为由 cdp-terminal-extra.mjs 的「清屏」用例固化。
+ */
   const clear = useCallback(() => {
     setEntries([]);
     setError(null);
