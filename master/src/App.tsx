@@ -12,6 +12,7 @@ import { Overview } from "./pages/Overview";
 import { Terminal } from "./pages/Terminal";
 import { Placeholder } from "./pages/Placeholder";
 import { Listeners } from "./pages/Listeners";
+import { Operators } from "./pages/Operators";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./data/mockSessions";
 import { loadConnection } from "./lib/apiClient";
@@ -230,7 +231,7 @@ function AppShell() {
               <Route path="/payloads" element={<Placeholder />} />
               <Route path="/credentials" element={<Placeholder />} />
               <Route path="/graph" element={<Placeholder />} />
-              <Route path="/operators" element={<Placeholder />} />
+              <Route path="/operators" element={<Operators />} />
               <Route path="/audit" element={<Placeholder />} />
               <Route path="/scripts" element={<Placeholder />} />
               <Route path="/settings" element={<Placeholder />} />

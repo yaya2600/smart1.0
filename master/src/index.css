@@ -940,3 +940,73 @@ svg { display: block; }
   .listener-panel .panel-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; }
   .listener-alert { padding: 8px 13px; }
 }
+/* ── 操作员管理 ───────────────────────────────────────────── */
+/* 五列表格：默认列宽合计 100%，与首页共用 44px 表头/行高与固定表头。 */
+.operator-table th.col-operator { width: 22%; }
+.operator-table th.col-role { width: 14%; }
+.operator-table th.col-presence { width: 14%; }
+.operator-table th.col-lastseen { width: 22%; }
+.operator-table th.col-actions { width: 28%; }
+/* 操作员行不承担点击打开详情，光标保持默认，避免误以为可点 */
+.operator-row { cursor: default; }
+/* 同步时间与监听页保持同一字号和数字对齐方式 */
+.operator-sync { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 刷新失败但仍展示旧数据时的顶部黄条（warn 语义，不阻断浏览） */
+.operator-alert {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 8px 18px; background: #fff8e8; border-bottom: 1px solid #f2e0bb;
+  font-size: 11px; color: #8a5c07;
+}
+.operator-alert .od-icon { flex: none; color: #b07a10; }
+/* 角色胶囊：管理员蓝、操作员绿、分析员紫、未知灰 */
+.role-pill {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 5px;
+  font-size: 10px; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+  background: #f1f5fa; color: #53647c; border: 1px solid #e2e9f2;
+}
+.role-pill.is-admin { background: #eef5ff; color: #235f9f; border-color: #d8e6f8; }
+.role-pill.is-operator { background: #eaf6f1; color: #0f7a55; border-color: #cfe9df; }
+.role-pill.is-analyst { background: #f6efff; color: #7a3fa8; border-color: #e6d9f7; }
+.role-pill.is-unknown { background: #f1f5fa; color: #53647c; border-color: #e2e9f2; }
+/* 在线状态胶囊：在线绿、离线灰 */
+.presence-pill {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 5px;
+  font-size: 10px; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+  background: #f1f5fa; color: #53647c; border: 1px solid #e2e9f2;
+}
+.presence-pill.is-online { background: #eaf6f1; color: #0f7a55; border-color: #cfe9df; }
+.presence-pill.is-offline { background: #f1f5fa; color: #53647c; border-color: #e2e9f2; }
+/* 面板脚离线图例：与状态胶囊同色，避免把离线误读成“暂停”黄色 */
+.legend-item.is-offline { color: #6b7a90; font-weight: 600; }
+.legend-dot.is-offline { background: #94a3b8; }
+/* 三角色按钮组：管理员 / 操作员 / 分析员 */
+.operator-role-group { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.operator-role-hint { margin-top: 7px; }
+
+/* 操作员表格响应式：先收窄列宽，再隐藏最后在线，760px 以下走 .session-row 卡片规则 */
+@media (max-width: 1280px) {
+  .operator-table th.col-operator { width: 24%; }
+  .operator-table th.col-role { width: 15%; }
+  .operator-table th.col-presence { width: 15%; }
+  .operator-table th.col-lastseen { width: 18%; }
+  .operator-table th.col-actions { width: 28%; }
+}
+@media (max-width: 1120px) {
+  .operator-table .col-lastseen { display: none; }
+  .operator-table th.col-operator { width: 30%; }
+  .operator-table th.col-role { width: 18%; }
+  .operator-table th.col-presence { width: 18%; }
+  .operator-table th.col-actions { width: 34%; }
+}
+@media (max-width: 760px) {
+  /* 窄屏卡片：操作员与最后在线整行，角色/状态并排，操作整行 */
+  .operator-row .col-operator { order: 1; grid-column: 1 / -1; }
+  .operator-row .col-role { order: 2; }
+  .operator-row .col-presence { order: 3; }
+  .operator-row .col-lastseen { order: 4; grid-column: 1 / -1; }
+  .operator-row .col-actions { order: 5; grid-column: 1 / -1; }
+  .operator-table .col-lastseen { display: block; }
+  .operator-panel .panel-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .operator-alert { padding: 8px 13px; }
+  .operator-table .row-actions { justify-content: flex-start; flex-wrap: wrap; }
+}
