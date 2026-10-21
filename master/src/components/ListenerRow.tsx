@@ -1,9 +1,10 @@
-// 监听器表格单行：6 列字段全部来自 teamserver `/api/v1/listeners`。
+// 监听器表格单行：7 列字段全部来自 teamserver `/api/v1/listeners`。
 // 与首页会话行共用 .session-row 的行高、悬停、窄屏卡片规则，保证两页视觉一致。
 import {
   bindAddress,
   bindTransport,
   exposureLabel,
+  isListenerRunning,
   listenerStatus,
   protocolClass,
   protocolDetail,
@@ -14,14 +15,33 @@ import {
   targetAddress,
   targetMeta,
 } from "../lib/listenerFormat";
+import type { ListenerActionKind } from "../lib/listenerActions";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 
-export function ListenerRow({ listener }: { listener: ApiListenerSummary }) {
+/** 单行入参：监听器真实数据 + 行内写操作回调。 */
+export interface ListenerRowProps {
+  /** teamserver 返回的监听器摘要 */
+  listener: ApiListenerSummary;
+  /** 当前行正在执行的写操作；undefined 表示空闲 */
+  pending?: ListenerActionKind;
+  /** 启动监听器 */
+  onStart: (name: string) => void;
+  /** 停止监听器 */
+  onStop: (name: string) => void;
+  /** 打开删除确认弹窗 */
+  onDelete: (name: string) => void;
+}
+
+export function ListenerRow({ listener, pending, onStart, onStop, onDelete }: ListenerRowProps) {
   const status = listenerStatus(listener);
   // 真实错误单独着色；无错误时保持普通辅助文本
   const hasError = Boolean(listener.state?.last_error?.trim());
   const target = targetAddress(listener);
   const bind = bindAddress(listener);
+  // 运行中显示「停止」，其余状态（未启动/已停止/异常）显示「启动」
+  const running = isListenerRunning(listener);
+  // 同一行任一操作进行中时，三个按钮都禁用，避免并发写同一监听器
+  const busy = pending !== undefined;
 
   return (
     <tr
@@ -59,6 +79,32 @@ export function ListenerRow({ listener }: { listener: ApiListenerSummary }) {
       <td className="col-params" data-label="运行参数">
         <div className="cell-primary">{runtimeMode(listener)}</div>
         <div className="cell-secondary">{runtimeMeta(listener)}</div>
+      </td>
+      <td className="col-actions" data-label="操作">
+        <div className="row-actions" aria-busy={busy}>
+          <button
+            type="button"
+            className={running ? "row-action" : "row-action is-primary"}
+            disabled={busy}
+            onClick={() => (running ? onStop(listener.name) : onStart(listener.name))}
+          >
+            {running
+              ? pending === "stop"
+                ? "停止中…"
+                : "停止"
+              : pending === "start"
+                ? "启动中…"
+                : "启动"}
+          </button>
+          <button
+            type="button"
+            className="row-action is-danger"
+            disabled={busy}
+            onClick={() => onDelete(listener.name)}
+          >
+            {pending === "delete" ? "删除中…" : "删除"}
+          </button>
+        </div>
       </td>
     </tr>
   );

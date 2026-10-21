@@ -1,9 +1,23 @@
-// 监听管理页：真实监听器列表，数据来自 teamserver `GET /api/v1/listeners`。
+// 监听管理页：真实监听器列表 + 创建 / 启动 / 停止 / 删除。
+// 数据来自 teamserver `GET /api/v1/listeners`，写操作走同一套 REST API。
 // 视觉沿用首页会话面板：同一张白色卡片、44px 表头/行高、同一套筛选与空态样式。
 import { useMemo, useState } from "react";
 import { IconInbox, IconRadar, IconWarning } from "../components/icons";
+import { DeleteListenerDialog } from "../components/DeleteListenerDialog";
+import { ListenerDialog } from "../components/ListenerDialog";
 import { ListenerRow } from "../components/ListenerRow";
+import { useToast } from "../components/ui/toast";
+import {
+  createListener,
+  deleteListener,
+  listenerErrorMessage,
+  startListener,
+  stopListener,
+  type ListenerActionKind,
+  type ListenerCreateInput,
+} from "../lib/listenerActions";
 import { formatClock, isListenerRunning } from "../lib/listenerFormat";
+import type { ApiListenerSummary } from "../lib/listenerTypes";
 import { useListeners } from "../lib/useListeners";
 
 /** 状态筛选：all=全部、running=运行中、inactive=未运行（含 Created/Stopped/Error）。 */
@@ -24,12 +38,26 @@ const HEADER_COLUMNS: { className: string; label: string }[] = [
   { className: "col-target", label: "回连目标" },
   { className: "col-status", label: "状态" },
   { className: "col-params", label: "运行参数" },
+  { className: "col-actions", label: "操作" },
 ];
 
 export function Listeners() {
-  const { listeners, loading, refreshing, error, lastUpdated, refresh } = useListeners();
+  const { listeners, loading, refreshing, error, lastUpdated, refresh, upsertListener, removeListener } =
+    useListeners();
+  // 全局 Toast：成功/进展/失败三色提示
+  const toast = useToast();
   // 当前状态筛选
   const [filter, setFilter] = useState<StatusFilter>("all");
+  // 新建弹窗开关
+  const [createOpen, setCreateOpen] = useState(false);
+  // 创建请求进行中：禁用弹窗提交与关闭
+  const [creating, setCreating] = useState(false);
+  // 按监听器名记录行内写操作，防止同一行并发点击
+  const [pendingActions, setPendingActions] = useState<
+    Record<string, ListenerActionKind | undefined>
+  >({});
+  // 待删除监听器；null 表示确认弹窗关闭
+  const [deleteTarget, setDeleteTarget] = useState<ApiListenerSummary | null>(null);
 
   // 页签计数：运行中与未运行互斥，全部为两者之和
   const counts = useMemo(() => {
@@ -55,9 +83,98 @@ export function Listeners() {
   // 从未成功过且当前失败：空态直接展示错误原因
   const errorOnly = error !== null && listeners.length === 0;
 
+  /** 标记或清除某监听器的行内操作状态。 */
+  const markPending = (name: string, action: ListenerActionKind | undefined) => {
+    setPendingActions((previous) => {
+      const next = { ...previous };
+      if (action === undefined) {
+        delete next[name];
+      } else {
+        next[name] = action;
+      }
+      return next;
+    });
+  };
+
+  /** 创建监听器：成功后才关闭弹窗，失败时保留用户输入。 */
+  const handleCreate = async (input: ListenerCreateInput) => {
+    setCreating(true);
+    try {
+      const created = await createListener(input);
+      upsertListener(created);
+      setCreateOpen(false);
+      toast(`监听器 ${created.name} 已创建，处于未启动状态`, "info");
+      void refresh();
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  /** 启动监听器：先用响应摘要就地更新，再异步刷新整表。 */
+  const handleStart = async (name: string) => {
+    if (pendingActions[name] !== undefined) return;
+    markPending(name, "start");
+    try {
+      const updated = await startListener(name);
+      upsertListener(updated);
+      toast(`监听器 ${name} 已启动`, "success");
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      markPending(name, undefined);
+      void refresh();
+    }
+  };
+
+  /** 停止监听器：运行中的监听器停止后端口会被释放。 */
+  const handleStop = async (name: string) => {
+    if (pendingActions[name] !== undefined) return;
+    markPending(name, "stop");
+    try {
+      const updated = await stopListener(name);
+      upsertListener(updated);
+      toast(`监听器 ${name} 已停止`, "success");
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      markPending(name, undefined);
+      void refresh();
+    }
+  };
+
+  /** 打开删除确认；数据以当前列表为准，避免误删同名旧对象。 */
+  const handleDeleteRequest = (name: string) => {
+    const target = listeners.find((listener) => listener.name === name);
+    if (!target) {
+      toast("监听器已不存在，请刷新列表", "warn");
+      return;
+    }
+    setDeleteTarget(target);
+  };
+
+  /** 确认删除：teamserver 会先停止运行中的监听器，再移除配置。 */
+  const handleDeleteConfirm = async () => {
+    if (deleteTarget === null || pendingActions[deleteTarget.name] !== undefined) return;
+    const target = deleteTarget;
+    markPending(target.name, "delete");
+    try {
+      await deleteListener(target.name);
+      removeListener(target.name);
+      setDeleteTarget(null);
+      toast(`监听器 ${target.name} 已删除`, "success");
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      markPending(target.name, undefined);
+      void refresh();
+    }
+  };
+
   return (
     <section className="panel listener-panel" aria-label="监听管理">
-      {/* 面板头：标题 + 状态页签 + 同步信息与刷新按钮 */}
+      {/* 面板头：标题 + 状态页签 + 新建/刷新按钮 */}
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
@@ -79,6 +196,9 @@ export function Listeners() {
         </div>
         <div className="panel-actions">
           <span className="listener-sync">最后同步 {formatClock(lastUpdated)}</span>
+          <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+            新建监听器
+          </button>
           <button
             type="button"
             className="btn btn-soft"
@@ -112,7 +232,14 @@ export function Listeners() {
           </thead>
           <tbody>
             {visible.map((listener) => (
-              <ListenerRow key={listener.name} listener={listener} />
+              <ListenerRow
+                key={listener.name}
+                listener={listener}
+                pending={pendingActions[listener.name]}
+                onStart={(name) => void handleStart(name)}
+                onStop={(name) => void handleStop(name)}
+                onDelete={handleDeleteRequest}
+              />
             ))}
           </tbody>
         </table>
@@ -171,6 +298,23 @@ export function Listeners() {
           <span>最后同步 {formatClock(lastUpdated)}</span>
         </span>
       </footer>
+
+      {/* 写操作弹窗：新建与删除确认互斥由各自状态控制 */}
+      {createOpen ? (
+        <ListenerDialog
+          submitting={creating}
+          onClose={() => setCreateOpen(false)}
+          onSubmit={(input) => void handleCreate(input)}
+        />
+      ) : null}
+      {deleteTarget !== null ? (
+        <DeleteListenerDialog
+          listener={deleteTarget}
+          deleting={pendingActions[deleteTarget.name] === "delete"}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={() => void handleDeleteConfirm()}
+        />
+      ) : null}
     </section>
   );
 }

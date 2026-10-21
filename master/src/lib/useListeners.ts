@@ -31,6 +31,10 @@ export interface UseListenersResult {
   lastUpdated: number | null;
   /** 手动触发一次刷新 */
   refresh: () => Promise<void>;
+  /** 用写操作返回的真实摘要替换同名项；不存在时追加到末尾 */
+  upsertListener: (listener: ApiListenerSummary) => void;
+  /** 删除成功后立即从列表移除，避免等待下一轮轮询 */
+  removeListener: (name: string) => void;
 }
 
 /** 监听器数据源 hook。 */
@@ -74,6 +78,24 @@ export function useListeners(): UseListenersResult {
     }
   }, []);
 
+  // 写操作返回的是 teamserver 的权威摘要，先就地更新，再触发整表刷新。
+  const upsertListener = useCallback((listener: ApiListenerSummary) => {
+    setListeners((previous) => {
+      const index = previous.findIndex((item) => item.name === listener.name);
+      if (index === -1) return [...previous, listener];
+      const next = [...previous];
+      next[index] = listener;
+      return next;
+    });
+    setLastUpdated(Date.now());
+  }, []);
+
+  // 删除接口返回 204，没有响应体；按名称移除即可反映真实结果。
+  const removeListener = useCallback((name: string) => {
+    setListeners((previous) => previous.filter((item) => item.name !== name));
+    setLastUpdated(Date.now());
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -111,5 +133,14 @@ export function useListeners(): UseListenersResult {
     };
   }, [fetchOnce]);
 
-  return { listeners, loading, refreshing, error, lastUpdated, refresh: fetchOnce };
+  return {
+    listeners,
+    loading,
+    refreshing,
+    error,
+    lastUpdated,
+    refresh: fetchOnce,
+    upsertListener,
+    removeListener,
+  };
 }
