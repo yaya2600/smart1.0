@@ -139,9 +139,13 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
       if (agentId !== initialAgentId) setAgentId(initialAgentId);
       return;
     }
-    if (agentId || options.length === 0) return;
+    // 演示数据里的 id（如 a41f2c）不是合法 teamserver 编号，选中后会立刻打出 404，
+    // 因此必须等真实会话列表到位再自动选人。
+    if (usingFallback || options.length === 0) return;
+    // 当前选择不在真实列表里（还没选，或仍停留在演示 id）时，落到第一个真实会话。
+    if (agentId && options.some((option) => option.id === agentId)) return;
     setAgentId(options[0].id);
-  }, [agentId, agentTouched, initialAgentId, options]);
+  }, [agentId, agentTouched, initialAgentId, options, usingFallback]);
 
   // 新输出到达时保持贴底（仅当用户本来就停在底部，不打断向上翻看）。
   useEffect(() => {

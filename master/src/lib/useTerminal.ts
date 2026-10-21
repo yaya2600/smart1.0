@@ -65,6 +65,10 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
   const cursorRef = useRef<number | undefined>(undefined);
   const pollingRef = useRef(false);
   const disposedRef = useRef(false);
+  // 当前生效的 agent：切换目标后，上一目标迟到的响应必须丢弃。
+  // 只用一个布尔量不够——新目标的 effect 会把它重置为 false，
+  // 旧请求的 catch 随后就能穿透守卫，把上一个 agent 的 404 显示给用户。
+  const activeAgentRef = useRef(agentId);
 
   const appendEntries = useCallback((incoming: AgentOutputEntry[]) => {
     if (incoming.length === 0) return;
@@ -84,7 +88,8 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
         fetchAgentOutput(agentId, cursorRef.current),
         REQUEST_TIMEOUT_MS,
       );
-      if (disposedRef.current) return;
+      // 组件已卸载，或目标已切走：这批数据属于旧 agent，直接丢弃。
+      if (disposedRef.current || activeAgentRef.current !== agentId) return;
       // 游标推进到本批最大行号；服务端保证严格大于才返回，因此不会重复。
       for (const entry of page.entries) {
         if (entry.id > (cursorRef.current ?? -1)) {
@@ -94,7 +99,7 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
       appendEntries(page.entries.slice(0, MAX_ENTRIES_PER_POLL));
       setError(null);
     } catch (err) {
-      if (disposedRef.current) return;
+      if (disposedRef.current || activeAgentRef.current !== agentId) return;
       // 轮询失败不中断定时器：agent 可能正掉线，下次轮询继续尝试。
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -139,6 +144,7 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
 
   // 切换 agent 时重置游标与本地输出：游标是「agent 维度」的，换人必须归零。
   useEffect(() => {
+    activeAgentRef.current = agentId;
     disposedRef.current = false;
     cursorRef.current = undefined;
     setEntries([]);
