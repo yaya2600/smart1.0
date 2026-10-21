@@ -2,9 +2,10 @@
 // 结构要点（原型 body 第 108-307 行）：
 //   main.main → div.content → section.sessions（单一面板铺满，无统计带、无页头）
 //   sessions = panel-head(页签+筛选+搜索) + table-wrap(表格/空态) + panel-foot(汇总+图例)
-// M1 用本地演示数据；M2 换成 teamserver REST 拉取 + WebSocket 推送。
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { SessionRecord } from "../data/mockSessions";
+// 数据全部来自 teamserver REST；加载失败时显示错误空态，不使用演示数据。
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import type { SessionRecord } from "../lib/sessionTypes";
+import { formatRelative } from "../lib/sessionMapper";
 import { useSessions } from "../lib/useSessions";
 import {
   INITIAL_FILTER,
@@ -14,7 +15,7 @@ import {
   type OsTab,
   type SortKey,
 } from "../lib/sessionFilter";
-import { IconInbox, IconSearch, IconSortArrow } from "../components/icons";
+import { IconInbox, IconSearch, IconSortArrow, IconWarning } from "../components/icons";
 import { FilterMenu, SessionRow } from "../components/SessionPanel";
 
 /** 系统页签定义：顺序即原型 segmented 中按钮顺序。 */
@@ -45,9 +46,8 @@ const HEADER_COLUMNS: HeaderColumn[] = [
   { kind: "sort", key: "heartbeat", label: "最后心跳", cssClass: "col-heartbeat" },
 ];
 
-/** 监听器筛选项：从演示数据里去重得出（原型写死 4 项）。 */
-/** 监听器筛选项占位：真实候选项在组件内由当前数据去重得出。 */
-const LISTENER_OPTIONS_FALLBACK = ["all"];
+/** 监听器筛选项的固定首项：all 表示不限。 */
+const LISTENER_OPTIONS_BASE = ["all"];
 
 /** 监听器筛选项的界面文案：all 显示「全部」，其余显示监听器名。 */
 const LISTENER_LABELS: Record<string, string> = {
@@ -62,18 +62,51 @@ const PERM_LABELS: Record<string, string> = {
   标准用户: "标准用户",
 };
 
+/** 权限筛选项：原型固定 4 项。 */
+const PERM_OPTIONS = ["all", "SYSTEM", "管理员", "标准用户"];
+
 /** 面板脚汇总文案：原型格式「显示 N 个会话 · 共 M 个」。 */
 function footText(visible: number, total: number): string {
   return "显示 " + visible + " 个会话 · 共 " + total + " 个";
 }
 
-/** 权限筛选项：原型固定 4 项。 */
-const PERM_OPTIONS = ["all", "SYSTEM", "管理员", "标准用户"];
+/** 把同步时间戳转成相对时间文案；时钟回拨时按 0 秒处理。 */
+function relativeSyncText(lastSyncedAt: number): string {
+  const seconds = Math.max(0, Math.floor((Date.now() - lastSyncedAt) / 1000));
+  return formatRelative(seconds);
+}
 
 /** 表头 aria-sort 取值：原型按当前排序状态回填。 */
 function ariaSort(key: SortKey, state: FilterState): "ascending" | "descending" | "none" {
   if (state.sortKey !== key) return "none";
   return state.sortDir === 1 ? "ascending" : "descending";
+}
+
+/** 错误摘要最大字符数：空态说明保持一行可读，完整错误通过 title 提示查看。 */
+const ERROR_SUMMARY_MAX_CHARS = 96;
+
+/** 压缩空白并截断错误信息，避免长 URL 或 JSON 撑破空态布局。 */
+function summarizeError(message: string): string {
+  const normalized = message.replace(/\s+/g, " ").trim();
+  return normalized.length > ERROR_SUMMARY_MAX_CHARS
+    ? normalized.slice(0, ERROR_SUMMARY_MAX_CHARS) + "…"
+    : normalized;
+}
+
+/** 空态内容：按加载中 / 连接失败 / 无会话 / 筛选无结果四种情况分别展示。 */
+interface EmptyStateView {
+  /** 空态图标 */
+  icon: ReactElement;
+  /** 主标题 */
+  title: string;
+  /** 说明文案 */
+  detail: string;
+  /** 可选操作按钮 */
+  action: ReactElement | null;
+  /** 面板脚左侧摘要 */
+  foot: string;
+  /** 是否使用错误语义配色 */
+  isError: boolean;
 }
 
 /**
@@ -85,8 +118,8 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   const [filter, setFilter] = useState<FilterState>(INITIAL_FILTER);
   // 当前选中会话 ID（行高亮）
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // 真实会话数据：来自 teamserver REST，失败时回落到演示数据
-  const { sessions, error, usingFallback, refresh } = useSessions();
+  // 真实会话数据：来自 teamserver REST，失败时只显示错误空态
+  const { sessions, error, loading, lastSyncedAt, refresh } = useSessions();
   // 搜索框 DOM 引用：Ctrl+K 聚焦用
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -122,20 +155,86 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
     }));
   };
 
-  // 监听器筛选项：从当前数据里去重，避免演示数据里的监听器名污染真实视图
+  // 监听器筛选项：从真实数据里去重，避免出现当前环境不存在的监听器名
   const listenerOptions = useMemo(
-    () => (sessions.length > 0 ? LISTENER_OPTIONS_FALLBACK.concat(Array.from(new Set(sessions.map((r) => r.listener)))) : LISTENER_OPTIONS_FALLBACK),
+    () =>
+      sessions.length > 0
+        ? LISTENER_OPTIONS_BASE.concat(Array.from(new Set(sessions.map((r) => r.listener))))
+        : LISTENER_OPTIONS_BASE,
     [sessions],
   );
 
-  // 空态判定
-  const isEmpty = visible.length === 0;
+  // 表格区是否显示空态：加载中、没有任何会话、筛选后为空都算空态
+  const isEmpty = loading || sessions.length === 0 || visible.length === 0;
+
+  // 空态文案与操作：按优先级从「加载中」到「筛选无结果」逐层判断
+  const emptyState: EmptyStateView = (() => {
+    if (loading) {
+      return {
+        icon: <IconInbox className="i-20" />,
+        title: "正在连接 teamserver",
+        detail: "正在读取真实会话数据，请稍候。",
+        action: null,
+        foot: "正在同步…",
+        isError: false,
+      };
+    }
+    if (error && sessions.length === 0) {
+      return {
+        icon: <IconWarning className="i-20" />,
+        title: "无法加载会话",
+        detail: "请检查连接配置后重试：" + summarizeError(error),
+        action: (
+          <button className="btn btn-soft" onClick={() => void refresh()}>
+            重试
+          </button>
+        ),
+        foot: "同步失败",
+        isError: true,
+      };
+    }
+    if (sessions.length === 0) {
+      return {
+        icon: <IconInbox className="i-20" />,
+        title: "暂无会话",
+        detail: "等待 agent 回连；列表每 3 秒自动刷新。",
+        action: (
+          <button className="btn btn-soft" onClick={() => void refresh()}>
+            立即刷新
+          </button>
+        ),
+        foot: "暂无会话",
+        isError: false,
+      };
+    }
+    return {
+      icon: <IconInbox className="i-20" />,
+      title: "没有匹配的会话",
+      detail: "调整筛选条件或搜索关键词后重试。",
+      action: (
+        <button className="btn btn-soft" onClick={() => setFilter(INITIAL_FILTER)}>
+          清除筛选
+        </button>
+      ),
+      foot: "没有匹配的会话",
+      isError: false,
+    };
+  })();
 
   // 打开某行详情
   const openRow = (row: SessionRecord) => {
     setSelectedId(row.id);
     onOpenDrawer(row);
   };
+
+  // 面板脚同步文案：加载中 / 失败 / 相对时间三态
+  const syncText = loading
+    ? "正在同步…"
+    : error
+      ? "同步失败"
+      : lastSyncedAt
+        ? "最后同步 " + relativeSyncText(lastSyncedAt)
+        : "尚未同步";
 
   return (
     <section className="sessions" id="sessionsPanel" aria-label="会话列表">
@@ -220,31 +319,27 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
           </tbody>
         </table>
 
-        {/* 空态 */}
-        <div className="empty">
-          <div className="empty-icon">
-            <IconInbox className="i-20" />
-          </div>
-          <h3>没有匹配的会话</h3>
-          <p>调整筛选条件或搜索关键词后重试。</p>
-          <button className="btn btn-soft" onClick={() => setFilter(INITIAL_FILTER)}>
-            清除筛选
-          </button>
+        {/* 空态：加载中 / 连接失败 / 暂无会话 / 筛选无结果 */}
+        <div className={emptyState.isError ? "empty is-error" : "empty"} role="status">
+          <div className="empty-icon">{emptyState.icon}</div>
+          <h3>{emptyState.title}</h3>
+          <p title={error ?? undefined}>{emptyState.detail}</p>
+          {emptyState.action}
         </div>
       </div>
 
       {/* 面板脚：汇总数 + 状态图例 + 最后同步 */}
       <footer className="panel-foot">
-        <span>{isEmpty ? "没有匹配的会话" : footText(visible.length, sessions.length)}</span>
+        <span>{isEmpty ? emptyState.foot : footText(visible.length, sessions.length)}</span>
         <span className="foot-meta">
           <span className="legend-item is-active"><i className="legend-dot" aria-hidden="true" />活跃</span>
           <span className="legend-item is-sleep"><i className="legend-dot is-sleep" aria-hidden="true" />休眠</span>
           <span className="foot-sep" aria-hidden="true" />
           <span>
-            最后同步{" "}
-      <button className="foot-sync" type="button" onClick={() => void refresh()}>
-        {error ? "重试" : usingFallback ? "演示数据" : "已连接"}
-      </button>
+            {syncText}{" "}
+            <button className="foot-sync" type="button" onClick={() => void refresh()} disabled={loading}>
+              {loading ? "同步中…" : error ? "重试" : "刷新"}
+            </button>
           </span>
         </span>
       </footer>

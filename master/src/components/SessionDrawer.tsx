@@ -3,7 +3,7 @@
 // 四段内容：连接信息 12 项 / 会话操作 3 个入口 / 最近活动 3 条 / 危险操作 1 个。
 // M1 操作按钮只发 Toast 提示；M2 分别跳转控制台、文件浏览、进程列表三个子页面。
 import { useEffect, useRef } from "react";
-import type { SessionRecord } from "../data/mockSessions";
+import type { SessionRecord } from "../lib/sessionTypes";
 import { IconClose, IconFolder, IconList, IconTerminal, IconWarning } from "./icons";
 import { useToast } from "./ui/toast";
 

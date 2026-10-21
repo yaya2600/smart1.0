@@ -6,7 +6,7 @@
 //! agent 列表来自 useSessions()，与首页同源，避免两处各拉一次。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import type { SessionRecord } from "../data/mockSessions";
+import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
 import { useTerminal } from "../lib/useTerminal";
 import type { AgentOutputEntry } from "../lib/agentTypes";
@@ -103,12 +103,11 @@ function renderEntry(entry: AgentOutputEntry): string {
 export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
   const navigate = useNavigate();
   const toast = useToast();
-  const { sessions, usingFallback } = useSessions();
+  const { sessions, error: sessionsError } = useSessions();
   // 目标 agent：优先用外部带入值；用户手动改过之后以本地选择为准
   const [agentId, setAgentId] = useState<string>(initialAgentId ?? "");
-  // 演示数据态禁止下发：演示 id（如 a41f2c）不是合法 teamserver agent 编号，
-  // 打过去会落到一个不相干的真实 agent 上。
-  const canTask = Boolean(agentId) && !usingFallback;
+  // 只有选中真实 agent 后才允许下发；会话列表为空时按钮保持禁用。
+  const canTask = Boolean(agentId);
   const [agentTouched, setAgentTouched] = useState(false);
   const [input, setInput] = useState("");
   const [history, setHistory] = useState<string[]>([]);
@@ -139,13 +138,12 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
       if (agentId !== initialAgentId) setAgentId(initialAgentId);
       return;
     }
-    // 演示数据里的 id（如 a41f2c）不是合法 teamserver 编号，选中后会立刻打出 404，
-    // 因此必须等真实会话列表到位再自动选人。
-    if (usingFallback || options.length === 0) return;
-    // 当前选择不在真实列表里（还没选，或仍停留在演示 id）时，落到第一个真实会话。
+    // 必须等真实会话列表到位再自动选人。
+    if (options.length === 0) return;
+    // 当前选择不在真实列表里时，落到第一个真实会话。
     if (agentId && options.some((option) => option.id === agentId)) return;
     setAgentId(options[0].id);
-  }, [agentId, agentTouched, initialAgentId, options, usingFallback]);
+  }, [agentId, agentTouched, initialAgentId, options]);
 
   // 新输出到达时保持贴底（仅当用户本来就停在底部，不打断向上翻看）。
   useEffect(() => {
@@ -242,7 +240,7 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
               ))}
             </select>
           </label>
-          {usingFallback ? <span className="term-badge is-warn">演示数据</span> : null}
+          {sessionsError ? <span className="term-badge is-warn" title={sessionsError}>会话同步失败</span> : null}
         </div>
         <div className="panel-actions">
           <button type="button" className="btn btn-ghost" onClick={() => navigate("/")}>
@@ -327,11 +325,7 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
           className="term-input"
           value={input}
           placeholder={
-            !agentId
-              ? "请先选择会话"
-              : usingFallback
-                ? "演示数据模式：请连接 teamserver 后下发命令"
-                : "输入命令后回车，例如 shell whoami"
+            !agentId ? "请先选择会话" : "输入命令后回车，例如 whoami"
           }
           disabled={!canTask}
           onChange={(event) => setInput(event.target.value)}
@@ -342,7 +336,7 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!agentId || pending || !input.trim()}
+          disabled={!canTask || pending || !input.trim()}
           onClick={() => void submit()}
         >
           {pending ? "执行中…" : "执行"}

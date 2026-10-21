@@ -3,7 +3,7 @@
 //
 // 原型来源：proto_script.js（本仓库 pic/index.html 内联脚本）第 50-89 行 applyFilters /
 // sortValue / applySort 三个函数；此处保持判定条件完全一致，只把 DOM 读写换成入参/出参。
-import type { SessionRecord } from "../data/mockSessions";
+import type { SessionRecord } from "./sessionTypes";
 
 /** 系统筛选页签：all=全部、windows=Windows、linux=Linux（原型 segmented 三个 tab）。 */
 export type OsTab = "all" | "windows" | "linux";

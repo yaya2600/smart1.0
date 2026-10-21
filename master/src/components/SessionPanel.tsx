@@ -5,7 +5,7 @@
 //   FilterMenu ↔ .menu-wrap / .filter-btn / .menu（原型 body 120-160 行）
 //   SessionRow ↔ tbody 里的 .session-row 行（原型 body 168-300 行）
 import { useEffect, useRef, useState } from "react";
-import type { SessionRecord } from "../data/mockSessions";
+import type { SessionRecord } from "../lib/sessionTypes";
 import { heartbeatGrade, permPillClass } from "../lib/sessionFilter";
 import { IconCheck, IconChevronDown } from "./icons";
 

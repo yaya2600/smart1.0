@@ -17,7 +17,7 @@ import { Credentials } from "./pages/Credentials";
 import { Audit } from "./pages/Audit";
 import { ScriptsPlaceholder } from "./pages/ScriptsPlaceholder";
 import { SessionDrawer } from "./components/SessionDrawer";
-import type { SessionRecord } from "./data/mockSessions";
+import type { SessionRecord } from "./lib/sessionTypes";
 import { loadConnection } from "./lib/apiClient";
 import type { ServerConnection } from "./lib/apiClient";
 import { formatUptime, parseEndpoint } from "./lib/connectionInfo";

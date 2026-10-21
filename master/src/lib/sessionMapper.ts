@@ -2,9 +2,9 @@
 //!
 //! 数据来源（证据）：`GET /api/v1/agents` 响应，字段定义见
 //! teamserver/src/api/agents/read.rs 的 `ApiAgentInfo`（serde 已 rename）。
-//! 目标结构：src/data/mockSessions.ts 的 `SessionRecord`，字段与原型
+//! 目标结构：src/lib/sessionTypes.ts 的 `SessionRecord`，字段与原型
 //! pic/index.html 的 data-* 属性同名，因此映射后可直接复用原有渲染与筛选逻辑。
-import type { AgentKind, SessionRecord, SessionStatus } from "../data/mockSessions";
+import type { AgentKind, SessionRecord, SessionStatus } from "./sessionTypes";
 
 /** teamserver `GET /api/v1/agents` 的单条记录。 */
 export interface ApiAgentInfo {
@@ -52,7 +52,7 @@ const ID_RADIX = 16;
 /** 短 ID 位数：agent ID 为 32 位无符号整数，8 位十六进制可完整表示。 */
 const SHORT_ID_LENGTH = 8;
 
-/** 把 32 位 agent 编号转成 6 位小写十六进制短 ID，与演示数据同风格。 */
+/** 把 32 位 agent 编号转成 8 位小写十六进制短 ID，与 teamserver 的编号宽度一致。 */
 export function toShortId(agentId: number): string {
   return (agentId >>> 0).toString(ID_RADIX).padStart(SHORT_ID_LENGTH, "0");
 }
@@ -100,7 +100,7 @@ export function toPermissionLabel(elevated: boolean): string {
  * agent 记录 → 会话记录。
  *
  * 说明：teamserver 没有「域名」独立字段时的回退、以及 OS 版本串的拼装，
- * 都保持与演示数据相同的展示形态，保证 UI 观感不回退。
+ * 都保持与首页原型相同的展示形态，保证 UI 观感不回退。
  */
 export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): SessionRecord {
   // 优先内网 IP（同网段时更能反映真实拓扑），缺失时回退外网 IP。

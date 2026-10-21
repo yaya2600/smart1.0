@@ -403,6 +403,11 @@ svg { display: block; }
 .empty h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); }
 .empty p { margin: 0; font-size: 11.5px; color: var(--text-3); }
 .empty .btn { margin-top: 11px; }
+/* 连接失败空态：图标与标题使用错误色，布局沿用原型空态 */
+.empty.is-error .empty-icon { background: #fdf0f0; color: var(--red-strong); }
+.empty.is-error h3 { color: var(--red-strong); }
+/* 错误说明可能包含接口原始信息：限宽并允许任意断行，避免撑破面板 */
+.empty.is-error p { max-width: 560px; overflow-wrap: anywhere; }
 
 .panel-foot {
   flex: none; min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -758,7 +763,7 @@ svg { display: block; }
 .term-select { max-width: 240px; height: 24px; padding: 0 4px; font-size: 11.5px; color: var(--text); background: transparent; border: 0; border-radius: 6px; }
 .term-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* 演示数据角标：黄色（warn 语义），不新增颜色 */
+/* 会话同步失败角标：黄色（warn 语义），不新增颜色 */
 .term-badge { padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; letter-spacing: .02em; }
 .term-badge.is-warn { background: #fdf6e3; color: #8a6d1a; border: 1px solid #f0e2b6; }
 
