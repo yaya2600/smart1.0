@@ -55,6 +55,9 @@ def tail_text_file(path: Path, max_lines: int) -> str:
     except OSError as exc:
         return f"(could not read log file {path}: {exc})"
     text = b"".join(last).decode("utf-8", errors="replace")
+    # 统一换行符为 \n：Windows 文本文件用 CRLF，按原样返回会把 \r\n
+    # 泄进日志片段与断言，跨平台比对时对不上。
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     if text and not text.endswith("\n"):
         text += "\n"
     return text
@@ -540,6 +543,20 @@ def write_scenario_diag_bundle(
     return diag_dir.resolve()
 
 
+def _refresh_latest_symlink(latest: Path, run_dir: Path) -> None:
+    """把 ``latest`` 符号链接重新指向 *run_dir*，覆盖上一次运行的指向。
+
+    Windows 上 ``os.replace`` 无法覆盖一个已存在的符号链接（会抛
+    ``OSError``），必须先把旧链接删掉。旧实现直接 ``pass`` 吞掉异常，
+    于是 ``latest`` 永远停留在第一次创建的 run 目录上，后续运行的结果
+    全都查不到 —— 这个 bug 在 Linux 上不显现，因为 rename 能覆盖链接。
+    """
+    tmp = latest.with_name(latest.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    # 先删旧链接再建新的：直接 replace 在 Windows 上覆盖 symlink 必失败。
+    latest.unlink(missing_ok=True)
+    os.symlink(run_dir.resolve(), latest)
+
 def create_run_dir(automatic_test_root: Path) -> Path:
     """Create and return a per-run subfolder under ``test-results/<date>/``.
 
@@ -554,13 +571,7 @@ def create_run_dir(automatic_test_root: Path) -> Path:
     run_dir.mkdir(parents=True, exist_ok=True)
 
     latest = automatic_test_root / "test-results" / "latest"
-    try:
-        tmp = latest.with_suffix(".tmp")
-        tmp.unlink(missing_ok=True)
-        os.symlink(run_dir.resolve(), tmp)
-        os.replace(tmp, latest)
-    except OSError:
-        pass
+    _refresh_latest_symlink(latest, run_dir)
 
     return run_dir
 
@@ -574,4 +585,7 @@ def write_scenario_failure_file(
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / f"scenario_{scenario_id}_failure.txt"
     path.write_text(text, encoding="utf-8")
-    return path.resolve()
+    # 直接返回 path 而非 path.resolve()：Windows 上 resolve() 会把
+    # ADMINI~1 这类 8.3 短名展开，导致返回值的父目录与调用方传入的
+    # run_dir 不一致，路径拼接和断言都会错位。
+    return path

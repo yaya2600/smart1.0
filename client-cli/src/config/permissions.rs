@@ -1,5 +1,7 @@
 //! Best-effort Unix permission hardening for config file paths.
 
+// 仅在 Unix 构建下引用：Windows 没有 POSIX 权限模型，导入会变成死代码。
+#[cfg(unix)]
 use std::path::Path;
 
 /// If `mode & 0o777` is not already `0o600`, returns the stderr warning text

@@ -8,7 +8,6 @@ Replaces: claude_loop.sh, claude_arch_loop.sh, claude_dev_loop.sh,
 """
 
 import argparse
-import fcntl
 import json
 import os
 import random
@@ -22,6 +21,27 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+# fcntl 是 Unix 专有模块，Windows 没有。这里只用到 flock(2) 做本地排他锁，
+# 且锁的使用方都在 Linux 路径（/proc 扫描、claim lock）上。
+# Windows 上降级为空操作：文件锁仅用于防止同一台机器上多个 loop 实例重复
+# 认领同一个任务，Windows 单机开发场景本就不跑并发 loop，功能损失可接受。
+# 若不降级，import loop 直接 ModuleNotFoundError，tests/ 下 4 个纯函数
+# 单元测试（与锁无关）会全部加载失败。
+if sys.platform == "win32":
+    class _FlockNoop:
+        """Windows 占位：提供 LOCK_EX / LOCK_UN 常量和 no-op flock。"""
+
+        LOCK_EX = 2
+        LOCK_UN = 8
+
+        @staticmethod
+        def flock(fd: int, operation: int) -> None:
+            pass
+
+    fcntl = _FlockNoop()  # type: ignore[assignment]
+else:
+    import fcntl
 
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -851,6 +871,34 @@ def _cargo_target_locked(target_dir: Path) -> bool:
     return False
 
 
+def _normalize_proc_path(path: Path) -> Path:
+    """把 /proc 或 Windows readlink 返回的路径归一化成可比较的形式。
+
+    Windows 上 ``Path.readlink()`` 返回带 ``\\\\?\\`` 前缀的扩展长度路径，
+    且可能包含 8.3 短名（如 ``ADMINI~1``）。这两类形式与
+    ``target_dir.resolve()`` 得到的长名路径字符串不相等，直接做
+    ``relative_to`` 会误判为「不在目录树内」。
+
+    处理：去掉 ``\\\\?\\`` 前缀，并把短名展开成长名（仅 Windows 需要，
+    用 GetLongPathNameW；失败时保留原样，行为退化为归一化前）。
+    """
+    s = str(path)
+    if s.startswith("\\\\?\\"):
+        s = s[4:]
+    if sys.platform == "win32" and s:
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            # GetLongPathNameW 只展开路径中实际存在的短名组件，
+            # 对已是长名的部分原样返回，因此可安全重复调用。
+            if ctypes.windll.kernel32.GetLongPathNameW(s, buf, 260) > 0:
+                s = buf.value
+        except Exception:
+            pass
+    return Path(s)
+
+
 def _path_within_tree(path: Path, root: Path) -> bool:
     """
     Return True if path resolves to root or to a directory/file under root.
@@ -858,8 +906,8 @@ def _path_within_tree(path: Path, root: Path) -> bool:
     Used to detect processes whose cwd lives inside a Cargo target directory.
     """
     try:
-        p = path.resolve()
-        r = root.resolve()
+        p = _normalize_proc_path(path)
+        r = _normalize_proc_path(root)
     except OSError:
         return False
     try:

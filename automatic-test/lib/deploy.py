@@ -197,8 +197,11 @@ class TargetConfig:
             )
         key_path = Path(self.key).expanduser()
         if not key_path.is_file():
+            # 报错回显用户在 targets.toml 里填写的原始字符串，不做 Path 规范化：
+            # Windows 下 Path("/nonexistent/key") 会转成反斜杠形式，
+            # 与配置文本对不上，排障时难以对应，断言原始输入也会失败。
             raise ValueError(
-                f"SSH target {self.user}@{self.host}: SSH private key file not found: {key_path}"
+                f"SSH target {self.user}@{self.host}: SSH private key file not found: {self.key}"
             )
 
 
