@@ -217,11 +217,7 @@ fn sanitize_download_name(raw: &str) -> String {
     }
     // 按字符截断，避免把 UTF-8 多字节序列切断
     let truncated: String = cleaned.chars().take(MAX_FILE_NAME_CHARS).collect();
-    if truncated.is_empty() {
-        "payload.bin".to_string()
-    } else {
-        truncated
-    }
+    if truncated.is_empty() { "payload.bin".to_string() } else { truncated }
 }
 
 /// 在目录内为文件名找一个不冲突的落盘路径：`name.ext` → `name (1).ext`。
@@ -246,10 +242,7 @@ fn dedupe_path(dir: &std::path::Path, file_name: &str) -> Result<std::path::Path
             return Ok(next);
         }
     }
-    Err(format!(
-        "too many files with the same name in {}",
-        dir.display()
-    ))
+    Err(format!("too many files with the same name in {}", dir.display()))
 }
 
 /// 下载代理：GET 二进制接口，把响应体保存到系统下载目录，返回落盘绝对路径。
