@@ -419,8 +419,8 @@ pub fn coffee_execute(
         symbol_values.push(address);
 
         // Skip aux symbols
-        symbol_values.extend(std::iter::repeat_n(0u64, aux_count as usize));
-        sym_idx = sym_idx.saturating_add(aux_count as usize);
+        symbol_values.extend(std::iter::repeat_n(0u64, aux_count));
+        sym_idx = sym_idx.saturating_add(aux_count);
         sym_idx += 1;
     }
 

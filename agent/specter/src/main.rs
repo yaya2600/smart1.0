@@ -3,7 +3,7 @@
 //! Implements the Demon binary protocol (0xDEADBEEF magic, AES-256-CTR,
 //! per-agent key exchange) for full compatibility with the Red Cell teamserver.
 
-use tracing::{info, warn};
+use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use specter::{SpecterAgent, SpecterConfig};

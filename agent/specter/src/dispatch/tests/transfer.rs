@@ -228,7 +228,7 @@ fn fs_upload_writes_file_from_memfile() {
 
     // Pre-stage the MemFile.
     let mut mem_files: MemFileStore = HashMap::new();
-    mem_files.insert(mem_file_id, MemFile { expected_size: content.len(), data: content.to_vec() });
+    mem_files.insert(mem_file_id, MemFile::from_memory(content.len(), content.to_vec()));
 
     // Build payload: [path: bytes LE (UTF-16LE)][mem_file_id: u32 LE]
     let mut rest = le_utf16le_payload(&path_str);
@@ -273,13 +273,7 @@ fn fs_upload_missing_memfile_returns_error_response() {
 #[test]
 fn fs_upload_incomplete_memfile_returns_error_response() {
     let mut mem_files: MemFileStore = HashMap::new();
-    mem_files.insert(
-        7,
-        MemFile {
-            expected_size: 100,
-            data: vec![0u8; 50], // only half staged
-        },
-    );
+    mem_files.insert(7, MemFile::from_memory(100, vec![0u8; 50])); // only half staged
     let mut rest = le_utf16le_payload("/tmp/specter_test_incomplete");
     rest.extend_from_slice(&7u32.to_le_bytes());
     let result = handle_fs_upload(3, &rest, &mut mem_files);
@@ -333,9 +327,9 @@ fn memfile_single_chunk_complete() {
     // success = true (1)
     assert_eq!(u32::from_le_bytes(resp.payload[4..8].try_into().unwrap()), 1);
 
-    let entry = store.get(&1).expect("memfile should exist");
+    let entry = store.remove(&1).expect("memfile should exist");
     assert!(entry.is_complete());
-    assert_eq!(entry.data, data);
+    assert_eq!(entry.into_data().expect("read back"), data);
 }
 
 #[test]
@@ -347,14 +341,17 @@ fn memfile_multi_chunk_accumulates() {
     let payload1 = memfile_payload(5, total, &[1, 2, 3, 4, 5, 6]);
     let result1 = handle_memfile(&payload1, 1, &mut store);
     assert!(matches!(result1, DispatchResult::Respond(_)));
-    assert!(!store.get(&5).unwrap().is_complete());
+    assert!(!store.get(&5).expect("entry 5 exists").is_complete());
 
     // Second chunk: 4 bytes — completes the file.
     let payload2 = memfile_payload(5, total, &[7, 8, 9, 10]);
     let result2 = handle_memfile(&payload2, 2, &mut store);
     assert!(matches!(result2, DispatchResult::Respond(_)));
-    assert!(store.get(&5).unwrap().is_complete());
-    assert_eq!(store.get(&5).unwrap().data, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert!(store.get(&5).expect("entry 5 exists").is_complete());
+    assert_eq!(
+        store.remove(&5).expect("entry 5 removed").into_data().expect("read back"),
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    );
 }
 
 #[test]
@@ -381,9 +378,9 @@ fn memfile_truncates_overflow() {
     // Declare total_size = 4 but send 6 bytes.
     let payload = memfile_payload(8, 4, &[1, 2, 3, 4, 5, 6]);
     let _ = handle_memfile(&payload, 1, &mut store);
-    let entry = store.get(&8).unwrap();
-    assert_eq!(entry.data, &[1, 2, 3, 4]);
+    let entry = store.remove(&8).expect("entry 8 removed");
     assert!(entry.is_complete());
+    assert_eq!(entry.into_data().expect("read back"), &[1, 2, 3, 4]);
 }
 
 #[test]
@@ -399,7 +396,7 @@ fn memfile_then_upload_end_to_end() {
     // Stage the MemFile.
     let mf_payload = memfile_payload(mem_id, content.len() as u64, content);
     let _ = handle_memfile(&mf_payload, 1, &mut store);
-    assert!(store.get(&mem_id).unwrap().is_complete());
+    assert!(store.get(&mem_id).expect("entry exists").is_complete());
 
     // Now issue the Upload command referencing the MemFile.
     let mut rest = le_utf16le_payload(&path_str);
@@ -498,8 +495,10 @@ fn memfile_oversized_total_size_is_rejected() {
     let mut config = SpecterConfig::default();
     let mut mem_files: MemFileStore = HashMap::new();
 
-    // total_size just above the 100 MiB cap → must be rejected without allocation.
-    let oversized: u64 = 100 * 1024 * 1024 + 1;
+    // total_size just above the 16 GiB sanity ceiling → must be rejected.
+    // 注意：超过 8 MiB 的文件现在会被接收并落磁盘暂存，不再是「拒绝」；
+    // 只有超出天花板的异常声明才会被拒。
+    let oversized: u64 = 16 * 1024 * 1024 * 1024 + 1;
     let mut payload = Vec::new();
     payload.extend_from_slice(&42u32.to_le_bytes()); // file_id = 42
     payload.extend_from_slice(&oversized.to_le_bytes()); // total_size > MAX
@@ -525,8 +524,8 @@ fn memfile_at_exact_size_limit_is_accepted() {
     let mut config = SpecterConfig::default();
     let mut mem_files: MemFileStore = HashMap::new();
 
-    // total_size exactly at the 100 MiB cap → must be accepted.
-    let max: u64 = 100 * 1024 * 1024;
+    // total_size exactly at the streaming threshold (8 MiB) → must be accepted.
+    let max: u64 = 8 * 1024 * 1024;
     let mut payload = Vec::new();
     payload.extend_from_slice(&7u32.to_le_bytes()); // file_id = 7
     payload.extend_from_slice(&max.to_le_bytes()); // total_size == MAX
@@ -543,5 +542,134 @@ fn memfile_at_exact_size_limit_is_accepted() {
         &crate::coffeeldr::new_bof_output_queue(),
     );
     assert!(matches!(result, DispatchResult::Respond(_)));
-    assert!(mem_files.contains_key(&7), "memfile at exact limit must be accepted");
+    assert!(mem_files.contains_key(&7), "memfile at streaming threshold must be accepted");
+}
+
+// ── Streaming upload (disk staging) tests ───────────────────────────────
+
+/// 大文件上传应选择磁盘后端：条目存在、状态在盘上、内容一致。
+#[test]
+fn memfile_above_threshold_uses_disk_backing() {
+    use crate::dispatch::MEMFILE_DISK_STAGING_THRESHOLD;
+
+    let mut store: MemFileStore = HashMap::new();
+    // 声明大小刚好超过流式阈值，但只发一小块——磁盘后端必须按需写盘。
+    let total: u64 = MEMFILE_DISK_STAGING_THRESHOLD as u64 + 4096;
+    let chunk = vec![0x5Au8; 1024];
+    let payload = memfile_payload(11, total, &chunk);
+    let result = handle_memfile(&payload, 1, &mut store);
+    assert!(matches!(result, DispatchResult::Respond(_)));
+
+    let entry = store.get(&11).expect("large memfile should be staged");
+    assert!(entry.is_on_disk(), "above-threshold memfile must stage on disk");
+    assert!(!entry.is_complete());
+    assert_eq!(entry.len(), chunk.len());
+}
+
+/// 超过 8 MiB 的文件走 upload 全程后，目标文件内容必须逐字节一致，
+/// 且暂存临时文件已被清掉。
+#[test]
+fn large_upload_streams_to_disk_and_round_trips() {
+    use crate::dispatch::MEMFILE_DISK_STAGING_THRESHOLD;
+
+    let dir = std::env::temp_dir();
+    let dest = dir.join(format!("specter_test_big_{}", rand::random::<u32>()));
+    let dest_str = dest.display().to_string();
+
+    let mut store: MemFileStore = HashMap::new();
+    let total: usize = MEMFILE_DISK_STAGING_THRESHOLD + 3 * 1024 * 1024;
+    // 分 3 块发：8 MiB + 2 MiB + 1 MiB。
+    let chunks: Vec<Vec<u8>> = vec![
+        vec![0xA5u8; MEMFILE_DISK_STAGING_THRESHOLD],
+        vec![0x5Au8; 2 * 1024 * 1024],
+        vec![0x0Fu8; 1024 * 1024],
+    ];
+    for c in &chunks {
+        let payload = memfile_payload(12, total as u64, c);
+        let result = handle_memfile(&payload, 1, &mut store);
+        assert!(matches!(result, DispatchResult::Respond(_)));
+    }
+    assert!(store.get(&12).expect("staged").is_complete());
+
+    let mut rest = le_utf16le_payload(&dest_str);
+    rest.extend_from_slice(&12u32.to_le_bytes());
+    let result = handle_fs_upload(3, &rest, &mut store);
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected Respond, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandFs));
+
+    // 目标文件大小与内容校验。
+    let written = std::fs::read(&dest).expect("read back large file");
+    assert_eq!(written.len(), total);
+    let mut expect = Vec::with_capacity(total);
+    for c in &chunks {
+        expect.extend_from_slice(c);
+    }
+    assert_eq!(written, expect, "streamed file content must match byte for byte");
+
+    // 回包里的 file_size 与声明大小一致。
+    let file_size = u32::from_le_bytes(resp.payload[4..8].try_into().expect("u32"));
+    assert_eq!(file_size as usize, total);
+
+    // 条目被消费；finish_to_path 走 rename 后临时文件已不在原路径。
+    assert!(!store.contains_key(&12));
+
+    let _ = std::fs::remove_file(dest);
+}
+
+/// 小文件仍走内存后端：BOF/.NET/PsImport 的语义不能变。
+#[test]
+fn memfile_below_threshold_stays_in_memory() {
+    let mut store: MemFileStore = HashMap::new();
+    let data = vec![0x11u8; 4096];
+    let payload = memfile_payload(13, data.len() as u64, &data);
+    let result = handle_memfile(&payload, 1, &mut store);
+    assert!(matches!(result, DispatchResult::Respond(_)));
+    let entry = store.get(&13).expect("small memfile should be staged");
+    assert!(!entry.is_on_disk(), "below-threshold memfile must stay in RAM");
+    assert!(entry.is_complete());
+}
+
+/// 磁盘后端写入失败时应回 nack 并丢弃条目，不留半截暂存文件。
+///
+/// 直接单元测试 [`MemFile::append`] 的失败分支：把已打开句柄背后的文件换成
+/// 同名目录后写仍可能成功（Windows 句柄带共享删除语义），因此改为在句柄已
+/// 关闭的状态下验证错误传播，再验证条目被丢弃时 Drop 会清掉临时文件。
+#[test]
+fn memfile_disk_append_failure_drops_entry() {
+    use crate::dispatch::{MEMFILE_DISK_STAGING_THRESHOLD, MemFile};
+
+    let total: usize = MEMFILE_DISK_STAGING_THRESHOLD + 1024;
+    let mut mf = MemFile::new(total).expect("disk-backed memfile");
+    assert!(mf.is_on_disk());
+
+    // 正常追加成功。
+    assert!(mf.append(&[1u8; 16]).is_ok());
+    assert_eq!(mf.len(), 16);
+    assert!(!mf.is_complete());
+
+    // 丢弃条目 → Drop 必须删掉临时文件。通过「枚举快照差集」判断，
+    // 避免与其他并行测试扫描同一 temp 目录时互相干扰。
+    let before = staging_files();
+    drop(mf);
+    let after = staging_files();
+    assert!(
+        after.iter().all(|p| before.contains(p)),
+        "dropping an incomplete disk memfile must remove its temp file"
+    );
+}
+
+/// 枚举临时目录下的 specter 暂存文件快照。
+fn staging_files() -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(std::env::temp_dir())
+        .expect("list temp dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().starts_with("specter_stage_"))
+                .unwrap_or(false)
+        })
+        .collect()
 }

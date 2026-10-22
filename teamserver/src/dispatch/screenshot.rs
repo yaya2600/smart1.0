@@ -105,8 +105,7 @@ pub(super) async fn handle_screenshot_callback(
                 [
                     ("request_id".to_owned(), Value::String(format!("{request_id:X}"))),
                     ("captured_at".to_owned(), Value::String(captured_at.clone())),
-                ]
-                .into_iter(),
+                ],
                 &context,
                 request_id,
             )),

@@ -975,7 +975,7 @@ fn optional_contains_filter(value: Option<&str>, filter: Option<&str>) -> bool {
 /// - `(` `)` `[` `]`：版本号与序号常见写法，如 `payload (1).exe`
 /// - `,` `=` `&` `'` `+` `#` `%` `~` `!` `$` `@` `^`：散装符号，
 ///   均不参与 HTTP 头结构，也无须转义
-/// 注意：此处刻意不包含 `"` `\\` `;` 以及任何控制字符。
+///   注意：此处刻意不包含 `"` `\\` `;` 以及任何控制字符。
 const SAFE_FILENAME_CHARS: [char; 20] = [
     '.', '_', '-', ' ', '(', ')', '[', ']', ',', '=', '&', '\'', '+', '#', '%', '~', '!', '$', '@',
     '^',
@@ -990,10 +990,11 @@ const SAFE_FILENAME_CHARS: [char; 20] = [
 /// 2. 只保留安全字符，其余一律替换为 `_`；
 /// 3. 截断过长名字，避免超长头导致上游代理丢弃整个响应；
 /// 4. 去掉仅由点组成的名字，避免目录穿越式文件名。
-/// 清洗后为空（或原值本就不可用）时回退到固定名 `loot.bin`。
-/// 提升为 `pub(super)`：`api::payload` 的下载响应拼装同一个
-/// `Content-Disposition` 头，必须复用同一套清洗规则，避免两处策略漂移
-/// （历史上正是 payload 侧漏了清洗）。
+///
+///   清洗后为空（或原值本就不可用）时回退到固定名 `loot.bin`。
+///   提升为 `pub(super)`：`api::payload` 的下载响应拼装同一个
+///   `Content-Disposition` 头，必须复用同一套清洗规则，避免两处策略漂移
+///   （历史上正是 payload 侧漏了清洗）。
 pub(super) fn sanitize_filename(filename: &str) -> String {
     // 白名单与长度上限：下载文件名不影响业务语义，取保守值即可。
     const MAX_FILENAME_LEN: usize = 128;

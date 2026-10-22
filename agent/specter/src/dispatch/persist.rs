@@ -441,6 +441,9 @@ fn persist_registry_run_key_impl(op: PhantomPersistOp, command: &str) -> Result<
     result
 }
 
+// 只有 #[cfg(not(windows))] 的 persist_registry_run_key_impl 会调到它，
+// Windows 宿主编译时该分支不存在，clippy 误判为死代码。
+#[allow(dead_code)]
 fn persist_registry_run_key_stub(
     value_path: &std::path::Path,
     op: PhantomPersistOp,

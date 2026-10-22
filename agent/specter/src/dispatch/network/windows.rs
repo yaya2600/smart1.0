@@ -271,6 +271,9 @@ pub(super) fn platform_groups() -> Vec<NetGroup> {
 
 /// Resolve the localized name of the built-in Users group (S-1-5-32-545) as a
 /// NUL-terminated UTF-16 string.
+// 唯一调用点在 network/mod.rs 的 #[cfg(test)] 测试里，
+// 不编 --tests 时 clippy 会误判为死代码。
+#[allow(dead_code)]
 pub(super) fn builtin_users_name_w() -> Option<Vec<u16>> {
     use windows_sys::Win32::Foundation::FALSE;
     use windows_sys::Win32::Security::{

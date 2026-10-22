@@ -242,7 +242,7 @@ fn parse_http_response(raw: &[u8]) -> Result<Vec<u8>, String> {
     if !status_line.contains(" 200 ") && !status_line.contains(" 200\r") {
         if status_line.contains(" 404") {
             // 404 is common on C2 listeners during initial checkin
-            return Err(format!("teamserver returned HTTP 404"));
+            return Err("teamserver returned HTTP 404".to_string());
         }
         return Err(format!("teamserver returned non-200: {status_line}"));
     }
@@ -388,6 +388,9 @@ impl FallbackTransport {
 }
 
 impl AgentTransport for FallbackTransport {
+    // RPITIT（trait 方法返回 impl Future）是 common 侧 AgentTransport 的既有签名，
+    // 改为 async fn 会牵动全部实现者与调用点，收益不成比例，故保留手写形式。
+    #[allow(clippy::manual_async_fn)]
     fn send(
         &self,
         packet: &[u8],

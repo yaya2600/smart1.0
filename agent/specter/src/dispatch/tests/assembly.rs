@@ -72,7 +72,7 @@ fn inline_execute_missing_memfile_returns_could_not_run() {
 fn inline_execute_incomplete_memfile_returns_could_not_run() {
     let mut mem_files = MemFileStore::new();
     // Insert an incomplete memfile
-    mem_files.insert(1, MemFile { expected_size: 100, data: vec![0u8; 50] });
+    mem_files.insert(1, MemFile::from_memory(100, vec![0u8; 50]));
 
     let mut payload = Vec::new();
     let func = b"go\0";
@@ -103,8 +103,8 @@ fn inline_execute_incomplete_memfile_returns_could_not_run() {
 fn inline_execute_with_valid_memfiles_attempts_execution() {
     let mut mem_files = MemFileStore::new();
     // Insert complete memfiles (garbage COFF data — execution will fail)
-    mem_files.insert(1, MemFile { expected_size: 4, data: vec![0xDE, 0xAD, 0xBE, 0xEF] });
-    mem_files.insert(2, MemFile { expected_size: 0, data: Vec::new() });
+    mem_files.insert(1, MemFile::from_memory(4, vec![0xDE, 0xAD, 0xBE, 0xEF]));
+    mem_files.insert(2, MemFile::from_memory(0, Vec::new()));
 
     let mut payload = Vec::new();
     let func = b"go\0";
@@ -225,7 +225,7 @@ fn ps_import_stores_script_and_responds_success() {
 
     // Stage script in memfile
     let script = b"Write-Host 'Hello'";
-    mem_files.insert(42, MemFile { expected_size: script.len(), data: script.to_vec() });
+    mem_files.insert(42, MemFile::from_memory(script.len(), script.to_vec()));
 
     let payload = 42u32.to_le_bytes().to_vec(); // memfile ID
     let result = handle_ps_import(&payload, &mut ps_scripts, &mut mem_files);
@@ -261,7 +261,7 @@ fn ps_import_missing_memfile_uses_raw_payload() {
 fn ps_import_empty_script_returns_error() {
     let mut ps_scripts = PsScriptStore::new();
     let mut mem_files = MemFileStore::new();
-    mem_files.insert(1, MemFile { expected_size: 0, data: Vec::new() });
+    mem_files.insert(1, MemFile::from_memory(0, Vec::new()));
 
     let payload = 1u32.to_le_bytes().to_vec();
     let result = handle_ps_import(&payload, &mut ps_scripts, &mut mem_files);
@@ -431,7 +431,7 @@ fn package_dropped_marks_matching_downloads_for_removal() {
 fn package_dropped_removes_matching_memfile() {
     let mut config = SpecterConfig::default();
     let mut mem_files: MemFileStore = HashMap::new();
-    mem_files.insert(55, MemFile { expected_size: 1024, data: vec![0u8; 512] });
+    mem_files.insert(55, MemFile::from_memory(1024, vec![0u8; 512]));
 
     let payload = le_u32_pair(0x20000, 0x10000);
     let package = DemonPackage::new(DemonCommand::CommandPackageDropped, 55, payload);

@@ -71,8 +71,7 @@ pub(super) async fn handle_harvest_callback(
                         ("request_id".to_owned(), Value::String(format!("{request_id:X}"))),
                         ("source_path".to_owned(), Value::String(path.clone())),
                         ("captured_at".to_owned(), Value::String(captured_at.clone())),
-                    ]
-                    .into_iter(),
+                    ],
                     &context,
                     request_id,
                 )),

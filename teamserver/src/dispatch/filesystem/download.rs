@@ -469,8 +469,7 @@ pub(in crate::dispatch) async fn persist_download(
                     ("request_id".to_owned(), Value::String(format!("{:X}", state.request_id))),
                     ("expected_size".to_owned(), Value::String(state.expected_size.to_string())),
                     ("started_at".to_owned(), Value::String(state.started_at.clone())),
-                ]
-                .into_iter(),
+                ],
                 context,
                 state.request_id,
             )),

@@ -98,13 +98,6 @@ impl DownloadTracker {
         }
     }
 
-    /// 覆盖暂存目录；测试用独立目录，避免并发测试互相干扰。
-    #[must_use]
-    pub(crate) fn with_spool_dir(mut self, dir: PathBuf) -> Self {
-        self.spool_dir = dir;
-        self
-    }
-
     /// 为一次下载生成唯一暂存路径。
     fn spool_path(&self, agent_id: u32, file_id: u32) -> PathBuf {
         let sequence = SPOOL_SEQUENCE.fetch_add(1, Ordering::Relaxed);

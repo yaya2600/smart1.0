@@ -3,10 +3,13 @@
 use std::io::Read as _;
 use std::time::UNIX_EPOCH;
 
-/// Maximum allowed `total_size` for a `CommandMemFile` pre-allocation (100 MiB).
-const MAX_MEM_FILE_SIZE: u64 = 100 * 1024 * 1024;
+/// 声明 total_size 的兜底天花板（16 GiB），见 dispatch::MAX_MEM_FILE_SIZE。
+///
+/// 真正的内存保护线是 dispatch 侧的流式阈值；本常量只用于拒绝异常声明，
+/// 防止把磁盘写爆。单位：字节。
+pub(crate) const MAX_MEM_FILE_SIZE: u64 = super::MAX_MEM_FILE_SIZE;
 
-/// Maximum bytes read by `Cat` before truncating (32 MiB).
+/// Cat 读取上限（32 MiB），超过即截断。
 const CAT_SIZE_LIMIT: u64 = 32 * 1024 * 1024;
 
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
@@ -391,7 +394,9 @@ pub(super) fn handle_fs_upload(
         }
     };
 
-    let Some(mem_file) = mem_files.get(&mem_file_id) else {
+    // 先取出条目再判断完整性：磁盘后端只持有临时文件路径，取出动作不会
+    // 把整份内容搬进内存，因此大文件也不会放大内存占用。
+    let Some(mem_file) = mem_files.remove(&mem_file_id) else {
         warn!(path = %path_str, mem_file_id, "FsUpload: memfile not found");
         return error_output_response(&format!(
             "Upload failed for {path_str}: memfile {mem_file_id} not found"
@@ -402,29 +407,34 @@ pub(super) fn handle_fs_upload(
         warn!(
             path = %path_str,
             mem_file_id,
-            expected = mem_file.expected_size,
-            actual = mem_file.data.len(),
+            expected = mem_file.expected_size(),
+            actual = mem_file.len(),
             "FsUpload: memfile incomplete"
         );
         return error_output_response(&format!(
             "Upload failed for {path_str}: memfile {mem_file_id} incomplete ({} of {} bytes)",
-            mem_file.data.len(),
-            mem_file.expected_size
+            mem_file.len(),
+            mem_file.expected_size()
         ));
     }
 
-    info!(path = %path_str, size = mem_file.data.len(), "FsUpload: writing file");
+    let staged_on_disk = mem_file.is_on_disk();
+    let staged_size = mem_file.expected_size();
+    info!(
+        path = %path_str,
+        size = staged_size,
+        on_disk = staged_on_disk,
+        "FsUpload: writing file"
+    );
 
-    if let Err(e) = std::fs::write(&path_str, &mem_file.data) {
+    // 磁盘后端走 rename 原子落位；内存后端保持整体写盘的老行为。
+    if let Err(e) = mem_file.finish_to_path(std::path::Path::new(&path_str)) {
         warn!(path = %path_str, error = %e, "FsUpload: write failed");
         return error_output_response(&format!("Upload failed for {path_str}: {e}"));
     }
 
     #[allow(clippy::cast_possible_truncation)]
-    let file_size = mem_file.data.len() as u32;
-
-    // Remove the consumed MemFile.
-    mem_files.remove(&mem_file_id);
+    let file_size = staged_size as u32;
 
     let mut out = Vec::new();
     write_u32_le(&mut out, subcmd_raw);
@@ -684,7 +694,18 @@ pub(super) fn handle_memfile(
         return memfile_ack(mem_file_id, request_id, false);
     }
 
-    let total_size = total_size_raw as usize;
+    let total_size = match usize::try_from(total_size_raw) {
+        Ok(v) => v,
+        Err(_) => {
+            warn!(
+                mem_file_id,
+                total_size = total_size_raw,
+                max = MAX_MEM_FILE_SIZE,
+                "MemFile: total_size 超出本平台 usize 范围 — 拒绝"
+            );
+            return memfile_ack(mem_file_id, request_id, false);
+        }
+    };
 
     let chunk = match parse_bytes_le(payload, &mut offset) {
         Ok(b) => b,
@@ -694,29 +715,38 @@ pub(super) fn handle_memfile(
         }
     };
 
-    let entry = mem_files.entry(mem_file_id).or_insert_with(|| MemFile {
-        expected_size: total_size,
-        data: Vec::with_capacity(total_size),
+    // 后端在首个分块到达时按声明大小选定：小文件进内存，大文件落临时文件。
+    // 建不出临时文件时 MemFile::new 返回 None，这里退化成 0 长度内存条目，
+    // 紧随其后的 append 会因为长度不匹配而回 nack，不会写坏任何数据。
+    let entry = mem_files.entry(mem_file_id).or_insert_with(|| {
+        MemFile::new(total_size).unwrap_or_else(|| MemFile::from_memory(total_size, Vec::new()))
     });
 
-    // Reject if total_size changed or we already overflowed.
-    if entry.expected_size != total_size || entry.data.len() > total_size {
+    // 声明大小与首包不一致，或已超出声明值：判为异常，回 nack。
+    if entry.expected_size() != total_size || entry.len() > total_size {
         warn!(
             mem_file_id,
-            expected = entry.expected_size,
+            expected = entry.expected_size(),
             declared = total_size,
-            accumulated = entry.data.len(),
+            accumulated = entry.len(),
             "MemFile: size mismatch or overflow"
         );
         return memfile_ack(mem_file_id, request_id, false);
     }
 
-    entry.append(&chunk);
+    if let Err(e) = entry.append(&chunk) {
+        // 写盘失败（磁盘满等）：丢掉条目并回 nack，避免留下半截临时文件。
+        warn!(mem_file_id, error = %e, "MemFile: 写暂存文件失败，丢弃条目");
+        mem_files.remove(&mem_file_id);
+        return memfile_ack(mem_file_id, request_id, false);
+    }
+
     info!(
         mem_file_id,
         chunk_len = chunk.len(),
-        accumulated = entry.data.len(),
+        accumulated = entry.len(),
         total = total_size,
+        on_disk = entry.is_on_disk(),
         "MemFile: chunk received"
     );
 
