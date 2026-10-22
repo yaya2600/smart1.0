@@ -174,6 +174,72 @@ export async function apiSendJson<T>(
 export async function apiDownload(path: string, filename: string): Promise<string> {
   return tauriInvoke<string>("api_download", { path, filename });
 }
+/** 本地目录项，字段与 Rust 侧 `LocalEntry` 一一对应（serde camelCase）。 */
+export interface LocalEntry {
+  /** 文件或目录名（不含路径）。 */
+  name: string;
+  /** 完整绝对路径，供前端直接回传。 */
+  path: string;
+  /** true=目录，false=文件。 */
+  isDir: boolean;
+  /** 文件字节数；目录固定为 0。 */
+  size: number;
+  /** 最后修改时间（Unix 毫秒）；取不到时为 null。 */
+  modifiedMs: number | null;
+}
+
+/** 一次本地目录读取结果。 */
+export interface LocalListing {
+  /** 实际读取的绝对路径（已规范化）。 */
+  path: string;
+  /** 上一级目录；已是根目录时为 null。 */
+  parent: string | null;
+  /** 目录项，目录在前、文件在后。 */
+  entries: LocalEntry[];
+}
+
+/** 本地文件读取结果：内容为 base64，供上传接口直接使用。 */
+export interface LocalFilePayload {
+  /** 文件名（不含路径）。 */
+  name: string;
+  /** 文件字节数。 */
+  size: number;
+  /** 文件内容的 base64 编码。 */
+  content: string;
+}
+
+/**
+ * 经 Rust 代理把二进制接口保存到指定本地目录，返回实际落盘路径。
+ *
+ * 与 `apiDownload` 的区别：落盘位置由调用方决定，而不是系统下载目录。
+ * 文件传输页的左栏可能停在任意目录，下载必须落在用户当前浏览的位置。
+ */
+export async function apiDownloadTo(
+  path: string,
+  dir: string,
+  filename: string,
+): Promise<string> {
+  return tauriInvoke<string>("api_download_to", { path, dir, filename });
+}
+
+/** 列出本地目录；path 为空时由 Rust 侧回落到用户主目录。 */
+export async function localList(path?: string): Promise<LocalListing> {
+  return tauriInvoke<LocalListing>("local_list", { path: path ?? null });
+}
+
+/** 读取本地文件并编码为 base64。 */
+export async function localReadBase64(path: string): Promise<LocalFilePayload> {
+  return tauriInvoke<LocalFilePayload>("local_read_base64", { path });
+}
+
+/** 把 base64 内容写入本地目录，返回实际落盘路径。 */
+export async function localWriteBase64(
+  dir: string,
+  filename: string,
+  content: string,
+): Promise<string> {
+  return tauriInvoke<string>("local_write_base64", { dir, filename, content });
+}
 /**
  * 用 operator 账号密码登录 teamserver，换取 session token。
  *

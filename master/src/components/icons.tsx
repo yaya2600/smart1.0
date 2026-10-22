@@ -143,6 +143,15 @@ export function IconDownload(props: IconProps) {
   );
 }
 
+/** 文件上传（托盘 + 向上箭头），文件传输页使用。 */
+export function IconUpload(props: IconProps) {
+  return (
+    <LineIcon strokeWidth={1.8} {...props}>
+      <path d="M12 16V4.5M8 8l4-3.5L16 8" />
+      <path d="M4.5 14.5v3A1.5 1.5 0 0 0 6 19h12a1.5 1.5 0 0 0 1.5-1.5v-3" />
+    </LineIcon>
+  );
+}
 /** 凭据管理（钥匙）。 */
 export function IconKey(props: IconProps) {
   return (

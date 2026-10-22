@@ -5,6 +5,7 @@
 //! 直接 fetch 会被预检请求拦截；此外 teamserver 使用自签 TLS 证书，浏览器
 //! 无法校验证书链。由 Rust 侧 reqwest 发出请求可以同时绕开这两个限制，
 //! 且不需要改动 teamserver 一行代码。
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -200,7 +201,7 @@ const MAX_DEDUPE_ATTEMPTS: u32 = 100;
 /// 规则：路径分隔符与 Windows 非法字符替换成下划线，控制字符替换成下划线，
 /// 去掉首尾的点与空格，按字符截断到上限；清洗后为空时回落到 `payload.bin`。
 /// 服务端返回的 name 来自构建记录，不能直接拼路径（可能是 `../x`）。
-fn sanitize_download_name(raw: &str) -> String {
+pub(crate) fn sanitize_download_name(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for ch in raw.chars() {
         let mapped = match ch {
@@ -223,7 +224,10 @@ fn sanitize_download_name(raw: &str) -> String {
 /// 在目录内为文件名找一个不冲突的落盘路径：`name.ext` → `name (1).ext`。
 ///
 /// 返回第一个不存在的候选路径；同名文件超过上限时报错而不是覆盖用户文件。
-fn dedupe_path(dir: &std::path::Path, file_name: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn dedupe_path(
+    dir: &std::path::Path,
+    file_name: &str,
+) -> Result<std::path::PathBuf, String> {
     let candidate = dir.join(file_name);
     if !candidate.exists() {
         return Ok(candidate);
@@ -288,8 +292,59 @@ pub async fn api_download(
         std::fs::create_dir_all(&dir)
             .map_err(|error| format!("failed to create {}: {error}", dir.display()))?;
     }
-    let target = dedupe_path(&dir, &sanitize_download_name(&filename))?;
-    std::fs::write(&target, &bytes)
+    let target = save_bytes_to_dir(&dir, &filename, &bytes)?;
+    Ok(target.display().to_string())
+}
+
+/// 把一段二进制写入指定目录，返回最终落盘路径。
+///
+/// 统一在这里做三件事：确认目录存在、清洗文件名、同名文件追加序号。
+/// `api_download`（系统下载目录）与 `api_download_to`（用户选定目录）共用，
+/// 避免两处落盘规则出现分歧。
+pub(crate) fn save_bytes_to_dir(
+    dir: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    if !dir.is_dir() {
+        return Err(format!("目标目录不存在或不是目录：{}", dir.display()));
+    }
+    let target = dedupe_path(dir, &sanitize_download_name(filename))?;
+    std::fs::write(&target, bytes)
         .map_err(|error| format!("failed to write {}: {error}", target.display()))?;
+    Ok(target)
+}
+
+/// 下载代理（指定目录）：把二进制接口的响应体保存到用户选定的本地目录。
+///
+/// 与 `api_download` 的唯一区别是落盘位置：文件传输页的左栏可能停在任意目录，
+/// 下载必须落在用户当前浏览的位置，而不是系统下载目录。
+#[tauri::command]
+pub async fn api_download_to(
+    state: State<'_, ConnectionState>,
+    path: String,
+    dir: String,
+    filename: String,
+) -> Result<String, String> {
+    let Some(config) = state.snapshot() else {
+        return Err("teamserver connection is not configured".to_string());
+    };
+    let url = format!("{}{}", config.base_url, path);
+    let response = build_client()?
+        .get(&url)
+        .header("x-api-key", &config.api_key)
+        .send()
+        .await
+        .map_err(|error| format!("request {url} failed: {error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("failed to read body from {url}: {error}"))?;
+    let target = save_bytes_to_dir(Path::new(dir.trim()), &filename, &bytes)?;
     Ok(target.display().to_string())
 }

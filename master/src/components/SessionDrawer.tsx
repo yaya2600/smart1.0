@@ -23,7 +23,6 @@ import {
   killAgent,
 } from "../lib/sessionActions";
 import type { SessionRecord } from "../lib/sessionTypes";
-import { FileBrowserDialog } from "./FileBrowserDialog";
 import { KillSessionDialog } from "./KillSessionDialog";
 import { ProcessListDialog } from "./ProcessListDialog";
 import { IconClose, IconFolder, IconList, IconTerminal, IconWarning } from "./icons";
@@ -32,7 +31,6 @@ import { useToast } from "./ui/toast";
 /** 抽屉内可打开的子弹窗；null 表示没有弹窗。 */
 type DrawerDialog =
   | { kind: "process" }
-  | { kind: "files" }
   | { kind: "kill" }
   | null;
 
@@ -40,15 +38,18 @@ type DrawerDialog =
  * 会话详情抽屉。
  * @param row 当前展示的会话；为 null 时组件不渲染
  * @param onClose 关闭回调
+ * @param onOpenFiles「文件传输」回调，跳转文件传输页并带上目标 agent
  * @param onOpenTerminal「打开控制台」回调，跳转交互终端页并带上目标 agent
  */
 export function SessionDrawer({
   row,
   onClose,
+  onOpenFiles,
   onOpenTerminal,
 }: {
   row: SessionRecord | null;
   onClose: () => void;
+  onOpenFiles: (row: SessionRecord) => void;
   onOpenTerminal: (row: SessionRecord) => void;
 }) {
   const closeBtn = useRef<HTMLButtonElement>(null);
@@ -203,12 +204,15 @@ export function SessionDrawer({
             <div className="action-grid">
               <button
                 className="action-btn"
-                onClick={() => setDialog({ kind: "files" })}
+                onClick={() => {
+                  onOpenFiles(row);
+                  onClose();
+                }}
                 disabled={!isActive}
                 title={isActive ? "浏览目标文件系统" : "会话休眠中，等待下次回连后再操作"}
               >
                 <IconFolder className="i-14" />
-                文件浏览
+                文件传输
               </button>
               <button
                 className="action-btn"
@@ -291,14 +295,6 @@ export function SessionDrawer({
         <ProcessListDialog
           agentId={row.id}
           host={row.host}
-          onClose={() => setDialog(null)}
-        />
-      ) : null}
-      {dialog?.kind === "files" ? (
-        <FileBrowserDialog
-          agentId={row.id}
-          host={row.host}
-          os={row.os}
           onClose={() => setDialog(null)}
         />
       ) : null}

@@ -10,6 +10,7 @@ import { IconShield, SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
 import { Overview } from "./pages/Overview";
 import { Terminal } from "./pages/Terminal";
+import { Files } from "./pages/Files";
 import { Placeholder } from "./pages/Placeholder";
 import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
@@ -166,6 +167,8 @@ function AppShell() {
   const [drawerRow, setDrawerRow] = useState<SessionRecord | null>(null);
   // 交互终端的目标 agent id：从抽屉「打开控制台」带入；空串表示未指定
   const [terminalAgentId, setTerminalAgentId] = useState<string>("");
+  // 文件传输页的目标 agent id：从抽屉「文件传输」带入；空串表示未指定
+  const [filesAgentId, setFilesAgentId] = useState<string>("");
   // 当前连接配置：只读快照，用于侧栏信息卡与状态栏展示
   const [connection] = useState<ServerConnection>(loadConnection);
   // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
@@ -188,6 +191,15 @@ function AppShell() {
     (row: SessionRecord) => {
       setTerminalAgentId(row.id);
       navigate("/terminal");
+    },
+    [navigate],
+  );
+
+  // 从会话抽屉进入文件传输：带上 agent id 并跳转
+  const openFiles = useCallback(
+    (row: SessionRecord) => {
+      setFilesAgentId(row.id);
+      navigate("/files");
     },
     [navigate],
   );
@@ -229,6 +241,8 @@ function AppShell() {
                 path="/terminal"
                 element={<Terminal initialAgentId={terminalAgentId} />}
               />
+              {/* 文件传输：本地 / 远端双栏 + 传输历史，从会话抽屉进入 */}
+              <Route path="/files" element={<Files initialAgentId={filesAgentId} />} />
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               {/* v0.3 未实现模块统一占位，路由与侧边导航一一对应 */}
@@ -246,7 +260,12 @@ function AppShell() {
       </div>
       <StatusBar status={status} connection={connection} />
       {/* 详情抽屉挂在 .app 内、状态栏之后 */}
-      <SessionDrawer row={drawerRow} onClose={closeDrawer} onOpenTerminal={openTerminal} />
+      <SessionDrawer
+        row={drawerRow}
+        onClose={closeDrawer}
+        onOpenTerminal={openTerminal}
+        onOpenFiles={openFiles}
+      />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}
       {mobileOpen ? (
         <div className="nav-scrim" style={{ display: "block" }} onClick={() => setMobileOpen(false)} />

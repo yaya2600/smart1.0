@@ -8,6 +8,7 @@
 //! 而该参数只能经 `WebviewWindowBuilder::additional_browser_args` 传入
 //! （`tauri.conf.json` 没有对应字段），由 config 自动创建的窗口拿不到它。
 mod api;
+mod local_fs;
 
 /// 环境变量名：自定义 WebView2 附加浏览器参数。
 ///
@@ -83,6 +84,10 @@ pub fn run() {
             api::api_get,
             api::api_request,
             api::api_download,
+            api::api_download_to,
+            local_fs::local_list,
+            local_fs::local_read_base64,
+            local_fs::local_write_base64,
         ])
         .setup(|app| {
             // 窗口在此创建：走到这里时 Runtime 已就绪，可以安全建窗口。

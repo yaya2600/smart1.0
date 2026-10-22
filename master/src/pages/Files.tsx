@@ -1,0 +1,777 @@
+//! 文件传输页：本地 / 远端双栏浏览 + 真实上传下载 + 传输历史。
+//!
+//! 数据流全部走真实通道：
+//! - 本地目录：Rust `local_list` 命令（Tauri IPC）；
+//! - 远端目录：`POST /agents/{id}/task` 下发目录命令并轮询输出；
+//! - 上传：读取本地文件为 base64 → `POST /agents/{id}/upload` → 等待回执；
+//! - 下载：`POST /agents/{id}/download` → 等待完成 → 从 loot 取原始字节落盘。
+//!
+//! 设计约束：本页不注入任何演示数据；任何失败都必须显示具体原因与重试入口，
+//! 不能把「agent 没响应」显示成空目录。
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
+import type { SessionRecord } from "../lib/sessionTypes";
+import { useSessions } from "../lib/useSessions";
+import { defaultAgentGateway } from "../lib/agentApi";
+import type { AgentTaskQueued } from "../lib/agentTypes";
+import {
+  describeAgentTaskError,
+  joinRemotePath,
+  latestOutputCursorWith,
+  parentRemotePath,
+  runFileListWith,
+  type DirectoryEntry,
+  type DirectoryListing,
+} from "../lib/sessionActions";
+import {
+  apiDownloadTo,
+  apiGetJson,
+  apiSendJson,
+  localList,
+  localReadBase64,
+  type LocalEntry,
+  type LocalListing,
+} from "../lib/apiClient";
+import {
+  appendTransferRecord,
+  awaitTransferWith,
+  clearTransferHistory,
+  defaultRemotePath,
+  describeTransferError,
+  loadTransferHistory,
+  remoteBasename,
+  saveTransferHistory,
+  selectLootForRemote,
+  type LootPage,
+  type TransferRecord,
+} from "../lib/fileTransfer";
+import { formatBytes } from "../lib/payloadFormat";
+import { IconDownload, IconFile, IconFolder, IconUpload, IconWarning } from "../components/icons";
+import { useToast } from "../components/ui/toast";
+
+/** 下载完成后 loot 落库的重试次数：完成事件先于数据库提交，需要短暂重试。 */
+const LOOT_RETRY_ATTEMPTS = 5;
+
+/** loot 重试间隔，单位毫秒。 */
+const LOOT_RETRY_INTERVAL_MS = 500;
+
+/** 单次 loot 查询上限：与服务端 limit 上限 200 对齐。 */
+const LOOT_QUERY_LIMIT = 200;
+
+/** 传输历史表格列数，用于空表占位。 */
+const TRANSFER_COLUMN_COUNT = 7;
+
+/** 模块内自增序号：与时间戳、随机串共同组成历史记录 id。 */
+let transferSequence = 0;
+
+/** 生成一条历史记录 id；不依赖 crypto，保证 WebView 与测试环境一致。 */
+function nextTransferId(): string {
+  transferSequence += 1;
+  const random = Math.random().toString(36).slice(2, 8);
+  return `${Date.now().toString(36)}-${transferSequence}-${random}`;
+}
+
+/** 本地文件系统错误转成可读文案：Tauri 命令直接抛字符串。 */
+function describeLocalError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string" && error.trim()) return error;
+  return "本地文件系统操作失败";
+}
+
+/** 本地修改时间格式化为 `MM-DD HH:mm`；取不到时显示占位符。 */
+function formatLocalTime(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return "—";
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 历史时间格式化为 `MM-DD HH:mm:ss`，与表格其它时间列保持同一口径。 */
+function formatHistoryTime(at: number): string {
+  const date = new Date(at);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** 等待指定毫秒；仅用于 loot 落库重试。 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 上传 / 下载共用的当前目标信息。 */
+interface TransferTarget {
+  /** agent 短 id。 */
+  agentId: string;
+  /** 本地目录绝对路径。 */
+  localDir: string;
+  /** 远端目录绝对路径。 */
+  remoteDir: string;
+}
+
+/**
+ * 文件传输页。
+ *
+ * @param initialAgentId 从会话抽屉带入的目标 agent；为空时自动选第一个会话
+ */
+export function Files({ initialAgentId }: { initialAgentId?: string }) {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const { sessions, error: sessionsError } = useSessions();
+
+  // ── 目标 agent 选择：与交互终端同一套自动补齐规则 ──────────────
+  const [agentId, setAgentId] = useState(initialAgentId ?? "");
+  const [agentTouched, setAgentTouched] = useState(false);
+  const options = useMemo(
+    () => sessions.map((row: SessionRecord) => ({ id: row.id, label: row.host, os: row.os })),
+    [sessions],
+  );
+  const remoteOs = useMemo(
+    () => sessions.find((row) => row.id === agentId)?.os ?? "",
+    [agentId, sessions],
+  );
+
+  useEffect(() => {
+    if (agentTouched) return;
+    if (initialAgentId) {
+      if (agentId !== initialAgentId) setAgentId(initialAgentId);
+      return;
+    }
+    if (options.length === 0) return;
+    if (agentId && options.some((option) => option.id === agentId)) return;
+    setAgentId(options[0].id);
+  }, [agentId, agentTouched, initialAgentId, options]);
+
+  // ── 本地栏：Rust 本地文件系统 ────────────────────────────────
+  const [localListing, setLocalListing] = useState<LocalListing | null>(null);
+  const [localPathInput, setLocalPathInput] = useState("");
+  const [localRequestedPath, setLocalRequestedPath] = useState<string | null>(null);
+  const [localSeq, setLocalSeq] = useState(0);
+  const [localLoading, setLocalLoading] = useState(true);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [selectedLocal, setSelectedLocal] = useState<LocalEntry | null>(null);
+
+  /** 请求本地目录；path 省略时由 Rust 回落到用户主目录。 */
+  const loadLocal = useCallback((path?: string) => {
+    setLocalRequestedPath(path ?? null);
+    setLocalSeq((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLocalLoading(true);
+    setLocalError(null);
+    void localList(localRequestedPath ?? undefined)
+      .then((listing) => {
+        if (cancelled) return;
+        setLocalListing(listing);
+        setLocalPathInput(listing.path);
+        setSelectedLocal(null);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setLocalError(describeLocalError(reason));
+      })
+      .finally(() => {
+        if (!cancelled) setLocalLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localRequestedPath, localSeq]);
+
+  // ── 远端栏：agent 目录命令 ──────────────────────────────────
+  const [remoteListing, setRemoteListing] = useState<DirectoryListing | null>(null);
+  const [remotePathInput, setRemotePathInput] = useState("");
+  const [remoteRequestedPath, setRemoteRequestedPath] = useState("");
+  const [remoteSeq, setRemoteSeq] = useState(0);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [selectedRemote, setSelectedRemote] = useState<DirectoryEntry | null>(null);
+
+  // agent 变化（或首次拿到会话信息）时，把远端路径重置为该系统的根目录。
+  useEffect(() => {
+    if (!agentId) {
+      setRemoteListing(null);
+      setRemoteError(null);
+      setRemoteLoading(false);
+      setRemotePathInput("");
+      setRemoteRequestedPath("");
+      setSelectedRemote(null);
+      return;
+    }
+    const initial = defaultRemotePath(remoteOs);
+    // 切换会话时必须先清空上一台主机的列表，否则加载窗口内会展示
+    // 别的会话的目录内容，用户可能据此对错误的路径发起传输。
+    setRemoteListing(null);
+    setRemotePathInput(initial);
+    setRemoteRequestedPath(initial);
+    setSelectedRemote(null);
+    setRemoteSeq((value) => value + 1);
+  }, [agentId, remoteOs]);
+
+  /** 请求远端目录；空路径回落到当前系统根目录。 */
+  const loadRemote = useCallback(
+    (path?: string) => {
+      const next = (path ?? "").trim() || defaultRemotePath(remoteOs);
+      setRemotePathInput(next);
+      setRemoteRequestedPath(next);
+      setRemoteSeq((value) => value + 1);
+    },
+    [remoteOs],
+  );
+
+  useEffect(() => {
+    if (!agentId || !remoteRequestedPath) return;
+    let cancelled = false;
+    setRemoteLoading(true);
+    setRemoteError(null);
+    void runFileListWith(defaultAgentGateway, agentId, remoteRequestedPath)
+      .then((listing) => {
+        if (cancelled) return;
+        setRemoteListing(listing);
+        // 服务端回报的绝对路径优先；解析不到时保留用户输入。
+        const resolved = listing.path?.trim();
+        if (resolved) setRemotePathInput(resolved);
+        setSelectedRemote(null);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setRemoteError(describeAgentTaskError(reason));
+      })
+      .finally(() => {
+        if (!cancelled) setRemoteLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, remoteRequestedPath, remoteSeq]);
+
+  // ── 传输历史：localStorage 持久化 ───────────────────────────
+  const [history, setHistory] = useState<TransferRecord[]>(() => loadTransferHistory());
+
+  /** 追加一条历史并立即落盘；状态更新函数保持纯函数语义。 */
+  const pushHistory = useCallback((record: TransferRecord) => {
+    setHistory((previous) => {
+      const next = appendTransferRecord(previous, record);
+      saveTransferHistory(next);
+      return next;
+    });
+  }, []);
+
+  // ── 传输动作 ────────────────────────────────────────────────
+  const [busy, setBusy] = useState<"upload" | "download" | null>(null);
+
+  /** 当前可用的传输目标；任一目录未就绪时返回 null。 */
+  const target = useMemo<TransferTarget | null>(() => {
+    if (!agentId) return null;
+    const localDir = localListing?.path?.trim();
+    const remoteDir = remoteListing?.path?.trim() || remoteRequestedPath.trim();
+    if (!localDir || !remoteDir) return null;
+    return { agentId, localDir, remoteDir };
+  }, [agentId, localListing, remoteListing, remoteRequestedPath]);
+
+  const canUpload = Boolean(
+    target && selectedLocal && !selectedLocal.isDir && busy === null && !remoteLoading,
+  );
+  const canDownload = Boolean(
+    target && selectedRemote && !selectedRemote.isDir && busy === null && !remoteLoading,
+  );
+
+  /** 上传：本地文件 → 远端当前目录。 */
+  const handleUpload = useCallback(async () => {
+    if (!target || !selectedLocal || selectedLocal.isDir) return;
+    const startedAt = Date.now();
+    setBusy("upload");
+    let remotePath = "";
+    try {
+      const payload = await localReadBase64(selectedLocal.path);
+      remotePath = joinRemotePath(target.remoteDir, payload.name);
+      const since = await latestOutputCursorWith(defaultAgentGateway, target.agentId);
+      const queued = await apiSendJson<AgentTaskQueued>(
+        "POST",
+        `/api/v1/agents/${encodeURIComponent(target.agentId)}/upload`,
+        { remote_path: remotePath, content: payload.content },
+      );
+      await awaitTransferWith(defaultAgentGateway, target.agentId, queued.task_id, "upload", {
+        since,
+      });
+      pushHistory({
+        id: nextTransferId(),
+        at: startedAt,
+        direction: "upload",
+        localPath: selectedLocal.path,
+        remotePath,
+        sizeBytes: payload.size,
+        status: "success",
+        error: null,
+        agentId: target.agentId,
+      });
+      toast(`已上传 ${payload.name}`, "success");
+      // 上传完成后刷新远端目录，让新文件立即出现。
+      loadRemote(target.remoteDir);
+    } catch (error) {
+      const message = describeTransferError(error);
+      pushHistory({
+        id: nextTransferId(),
+        at: startedAt,
+        direction: "upload",
+        localPath: selectedLocal.path,
+        remotePath,
+        sizeBytes: selectedLocal.size,
+        status: "failed",
+        error: message,
+        agentId: target.agentId,
+      });
+      toast(`上传失败：${message}`, "error");
+    } finally {
+      setBusy(null);
+    }
+  }, [loadRemote, pushHistory, selectedLocal, target, toast]);
+
+  /** 下载：远端文件 → 本地当前目录；先等完成事件，再从 loot 取原始字节。 */
+  const handleDownload = useCallback(async () => {
+    if (!target || !selectedRemote || selectedRemote.isDir) return;
+    const startedAt = Date.now();
+    const remotePath = joinRemotePath(target.remoteDir, selectedRemote.name);
+    setBusy("download");
+    try {
+      const since = await latestOutputCursorWith(defaultAgentGateway, target.agentId);
+      const queued = await apiSendJson<AgentTaskQueued>(
+        "POST",
+        `/api/v1/agents/${encodeURIComponent(target.agentId)}/download`,
+        { remote_path: remotePath },
+      );
+      await awaitTransferWith(defaultAgentGateway, target.agentId, queued.task_id, "download", {
+        since,
+      });
+
+      // 完成事件广播时 loot 可能尚未提交，短暂重试后仍找不到就明确失败。
+      let loot = null;
+      for (let attempt = 0; attempt < LOOT_RETRY_ATTEMPTS; attempt += 1) {
+        const page = await apiGetJson<LootPage>(
+          `/api/v1/loot?kind=download&agent_id=${encodeURIComponent(target.agentId)}&limit=${LOOT_QUERY_LIMIT}`,
+        );
+        loot = selectLootForRemote(page.items, remotePath);
+        if (loot) break;
+        if (attempt < LOOT_RETRY_ATTEMPTS - 1) await sleep(LOOT_RETRY_INTERVAL_MS);
+      }
+      if (!loot) {
+        throw new Error("下载已完成，但未在 loot 记录中找到该文件，未落盘。请稍后重试。");
+      }
+
+      const filename = loot.name || remoteBasename(remotePath);
+      const savedPath = await apiDownloadTo(
+        `/api/v1/loot/${loot.id}`,
+        target.localDir,
+        filename,
+      );
+      pushHistory({
+        id: nextTransferId(),
+        at: startedAt,
+        direction: "download",
+        localPath: savedPath,
+        remotePath,
+        sizeBytes: loot.size_bytes,
+        status: "success",
+        error: null,
+        agentId: target.agentId,
+      });
+      toast(`已下载到 ${savedPath}`, "success");
+      // 下载完成后刷新本地目录，让新文件立即出现。
+      loadLocal(target.localDir);
+    } catch (error) {
+      const message = describeTransferError(error);
+      pushHistory({
+        id: nextTransferId(),
+        at: startedAt,
+        direction: "download",
+        localPath: target.localDir,
+        remotePath,
+        sizeBytes: null,
+        status: "failed",
+        error: message,
+        agentId: target.agentId,
+      });
+      toast(`下载失败：${message}`, "error");
+    } finally {
+      setBusy(null);
+    }
+  }, [loadLocal, pushHistory, selectedRemote, target, toast]);
+
+  /** 清空历史：内存与 localStorage 同时清理。 */
+  const handleClearHistory = useCallback(() => {
+    clearTransferHistory();
+    setHistory([]);
+    toast("传输历史已清空", "success");
+  }, [toast]);
+
+  // ── 渲染 ────────────────────────────────────────────────────
+  const localEntries = localListing?.entries ?? [];
+  const remoteEntries = remoteListing?.entries ?? [];
+
+  return (
+    <section className="panel files-panel" aria-label="文件传输">
+      <div className="panel-head">
+        <div className="panel-title-group">
+          <span className="panel-title">
+            <IconFolder className="i-14" /> 文件传输
+          </span>
+          <label className="term-agent-picker">
+            <span className="term-agent-label">目标</span>
+            <select
+              className="term-select"
+              value={agentId}
+              onChange={(event) => {
+                setAgentTouched(true);
+                setAgentId(event.target.value);
+              }}
+              disabled={options.length === 0 || busy !== null}
+            >
+              {options.length === 0 ? <option value="">无可用会话</option> : null}
+              {options.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label} ({option.id})
+                </option>
+              ))}
+            </select>
+          </label>
+          {sessionsError ? (
+            <span className="term-badge is-warn" title={sessionsError}>
+              会话同步失败
+            </span>
+          ) : null}
+        </div>
+        <div className="panel-actions">
+          <button type="button" className="btn btn-soft" onClick={() => navigate("/")}>
+            ← 返回会话
+          </button>
+        </div>
+      </div>
+
+      <div className="files-split">
+        {/* 左栏：本地 */}
+        <section className="files-card" aria-label="本地文件">
+          <header className="files-card-head">
+            <span className="files-card-title">
+              <IconFile className="i-13" /> 本地
+            </span>
+            <span className="files-card-path mono" title={localListing?.path ?? ""}>
+              {localListing?.path ?? "读取中…"}
+            </span>
+          </header>
+          <div className="files-toolbar">
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => {
+                if (localListing?.parent) loadLocal(localListing.parent);
+              }}
+              disabled={!localListing?.parent || localLoading}
+            >
+              上级
+            </button>
+            <form
+              className="files-path-form"
+              onSubmit={(event: FormEvent<HTMLFormElement>) => {
+                event.preventDefault();
+                loadLocal(localPathInput.trim() || undefined);
+              }}
+            >
+              <input
+                className="files-path-input mono"
+                value={localPathInput}
+                onChange={(event) => setLocalPathInput(event.target.value)}
+                aria-label="本地目录路径"
+                spellCheck={false}
+              />
+              <button type="submit" className="btn btn-soft" disabled={localLoading}>
+                前往
+              </button>
+            </form>
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => loadLocal(localListing?.path)}
+              disabled={localLoading}
+            >
+              刷新
+            </button>
+          </div>
+
+          {localError ? (
+            <div className="files-alert" role="alert">
+              <IconWarning className="i-13" />
+              <span>{localError}</span>
+              <button
+                type="button"
+                className="btn btn-soft"
+                onClick={() => loadLocal(localListing?.path ?? (localPathInput.trim() || undefined))}
+              >
+                重试
+              </button>
+            </div>
+          ) : null}
+
+          <div className="files-list">
+            {localLoading && !localListing ? (
+              <div className="files-state" role="status">
+                <span className="task-spinner" aria-hidden="true" />
+                <span>正在读取本地目录…</span>
+              </div>
+            ) : localEntries.length === 0 ? (
+              <div className="files-state">{localError ? "目录读取失败" : "此目录为空"}</div>
+            ) : (
+              <table className="files-table">
+                <thead>
+                  <tr>
+                    <th className="col-name">名称</th>
+                    <th className="col-size">大小</th>
+                    <th className="col-time">修改时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {localEntries.map((entry) => (
+                    <tr
+                      key={entry.path}
+                      className={[
+                        "files-row",
+                        entry.isDir ? "is-dir" : "",
+                        selectedLocal?.path === entry.path ? "is-selected" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={() => setSelectedLocal(entry)}
+                      onDoubleClick={() => {
+                        if (entry.isDir) loadLocal(entry.path);
+                      }}
+                      title={entry.path}
+                    >
+                      <td className="col-name">
+                        <span className="files-name">
+                          {entry.isDir ? (
+                            <IconFolder className="i-13" />
+                          ) : (
+                            <IconFile className="i-13" />
+                          )}
+                          <span className="files-name-text">{entry.name}</span>
+                        </span>
+                      </td>
+                      <td className="col-size mono">
+                        {entry.isDir ? "—" : formatBytes(entry.size)}
+                      </td>
+                      <td className="col-time mono">{formatLocalTime(entry.modifiedMs)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </section>
+
+        {/* 右栏：远端 */}
+        <section className="files-card" aria-label="远端文件">
+          <header className="files-card-head">
+            <span className="files-card-title">
+              <IconFolder className="i-13" /> 远端
+            </span>
+            <span className="files-card-path mono" title={remoteListing?.path ?? remotePathInput}>
+              {remoteListing?.path ?? (remotePathInput || "未选择会话")}
+            </span>
+          </header>
+          <div className="files-toolbar">
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => loadRemote(parentRemotePath(remoteListing?.path ?? remoteRequestedPath))}
+              disabled={!agentId || remoteLoading}
+            >
+              上级
+            </button>
+            <form
+              className="files-path-form"
+              onSubmit={(event: FormEvent<HTMLFormElement>) => {
+                event.preventDefault();
+                loadRemote(remotePathInput);
+              }}
+            >
+              <input
+                className="files-path-input mono"
+                value={remotePathInput}
+                onChange={(event) => setRemotePathInput(event.target.value)}
+                aria-label="远端目录路径"
+                spellCheck={false}
+                disabled={!agentId}
+              />
+              <button type="submit" className="btn btn-soft" disabled={!agentId || remoteLoading}>
+                前往
+              </button>
+            </form>
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => setRemoteSeq((value) => value + 1)}
+              disabled={!agentId || remoteLoading}
+            >
+              刷新
+            </button>
+          </div>
+
+          {remoteError ? (
+            <div className="files-alert" role="alert">
+              <IconWarning className="i-13" />
+              <span>{remoteError}</span>
+              <button
+                type="button"
+                className="btn btn-soft"
+                onClick={() => setRemoteSeq((value) => value + 1)}
+              >
+                重试
+              </button>
+            </div>
+          ) : null}
+
+          <div className="files-list">
+            {!agentId ? (
+              <div className="files-state">请选择目标会话</div>
+            ) : remoteLoading && !remoteListing ? (
+              <div className="files-state" role="status">
+                <span className="task-spinner" aria-hidden="true" />
+                <span>正在读取远端目录…</span>
+              </div>
+            ) : remoteEntries.length === 0 ? (
+              <div className="files-state">{remoteError ? "目录读取失败" : "此目录为空"}</div>
+            ) : (
+              <table className="files-table">
+                <thead>
+                  <tr>
+                    <th className="col-name">名称</th>
+                    <th className="col-size">大小</th>
+                    <th className="col-time">修改时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {remoteEntries.map((entry) => (
+                    <tr
+                      key={entry.name}
+                      className={[
+                        "files-row",
+                        entry.isDir ? "is-dir" : "",
+                        selectedRemote?.name === entry.name ? "is-selected" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={() => setSelectedRemote(entry)}
+                      onDoubleClick={() => {
+                        if (entry.isDir) {
+                          loadRemote(joinRemotePath(remoteListing?.path ?? remoteRequestedPath, entry.name));
+                        }
+                      }}
+                      title={entry.name}
+                    >
+                      <td className="col-name">
+                        <span className="files-name">
+                          {entry.isDir ? (
+                            <IconFolder className="i-13" />
+                          ) : (
+                            <IconFile className="i-13" />
+                          )}
+                          <span className="files-name-text">{entry.name}</span>
+                        </span>
+                      </td>
+                      <td className="col-size mono">{entry.isDir ? "—" : entry.size || "—"}</td>
+                      <td className="col-time mono">{entry.modified || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* 传输动作条：位于双栏与历史之间 */}
+      <div className="files-actions">
+        <button type="button" className="btn btn-primary" onClick={() => void handleUpload()} disabled={!canUpload}>
+          <IconUpload className="i-14" />
+          {busy === "upload" ? "上传中…" : "上传 →"}
+        </button>
+        <button type="button" className="btn btn-soft" onClick={() => void handleDownload()} disabled={!canDownload}>
+          <IconDownload className="i-14" />
+          {busy === "download" ? "下载中…" : "← 下载"}
+        </button>
+        <span className="files-action-note">
+          单击选中文件，双击进入目录；上传落到右侧当前目录，下载落到左侧当前目录。
+        </span>
+      </div>
+
+      {/* 历史传输数据：独立区块，新记录在最前 */}
+      <section className="transfer-history" aria-label="传输历史">
+        <header className="transfer-history-head">
+          <h3>传输历史</h3>
+          <span className="transfer-history-count">共 {history.length} 条</span>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={handleClearHistory}
+            disabled={history.length === 0}
+          >
+            清空
+          </button>
+        </header>
+        <div className="transfer-table-wrap">
+          <table className="transfer-table">
+            <thead>
+              <tr>
+                <th className="col-at">时间</th>
+                <th className="col-direction">方向</th>
+                <th className="col-local">本地路径</th>
+                <th className="col-remote">远端路径</th>
+                <th className="col-size">大小</th>
+                <th className="col-status">状态</th>
+                <th className="col-note">说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.length === 0 ? (
+                <tr className="transfer-empty-row">
+                  <td colSpan={TRANSFER_COLUMN_COUNT}>暂无传输记录</td>
+                </tr>
+              ) : (
+                history.map((record) => (
+                  <tr key={record.id} className={record.status === "failed" ? "is-failed" : ""}>
+                    <td className="col-at mono">{formatHistoryTime(record.at)}</td>
+                    <td className="col-direction">
+                      <span className={`transfer-direction is-${record.direction}`}>
+                        {record.direction === "upload" ? "上传" : "下载"}
+                      </span>
+                    </td>
+                    <td className="col-local mono" title={record.localPath}>
+                      {record.localPath || "—"}
+                    </td>
+                    <td className="col-remote mono" title={record.remotePath}>
+                      {record.remotePath || "—"}
+                    </td>
+                    <td className="col-size mono">{formatBytes(record.sizeBytes)}</td>
+                    <td className="col-status">
+                      <span
+                        className={
+                          record.status === "success"
+                            ? "transfer-status is-success"
+                            : "transfer-status is-failed"
+                        }
+                      >
+                        {record.status === "success" ? "成功" : "失败"}
+                      </span>
+                    </td>
+                    <td className="col-note" title={record.error ?? ""}>
+                      {record.error ?? "—"}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  );
+}
+
