@@ -50,6 +50,7 @@ from lib.config import (
 from lib.deploy import TargetConfig, WFP_RESTART_THRESHOLD, cleanup_windows_harness_work_dir, configure_deploy_timeouts, disable_wer, disable_windows_firewall, drain_werfault, reboot_windows_vm, wfp_preflight_cleanup
 from lib.teamserver_monitor import configure_teamserver_ssh_connect_timeout
 from lib.wait import configure_wait_defaults
+from lib.openssl_probe import find_openssl, run_openssl
 from lib.failure_diagnostics import (
     build_failure_diagnostic_report,
     create_run_dir,
@@ -94,6 +95,9 @@ def _windows_harness_cleanup_targets(
 _TOOLCHAIN_TOOLS = [
     ("x86_64-w64-mingw32-gcc", ["x86_64-w64-mingw32-gcc", "--version"]),
     ("nasm",                   ["nasm", "--version"]),
+    # 注意：openssl 不放在这里。它只服务 scenario 13 的 AES-256-CTR 与证书
+    # 指纹推导，缺了应让该场景跳过，而不是阻断 payload 构建场景。
+    # 相关探测见 check_openssl_preflight()，由 check_toolchain 一并调用。
 ]
 
 
@@ -152,7 +156,31 @@ def check_toolchain(selected_ids: set[str], scenarios_dir: Path | None = None) -
             )
             all_ok = False
 
+    # openssl 单独探测：只服务 scenario 13，缺失时警告而不阻断。
+    check_openssl_preflight()
+
     return all_ok
+
+
+def check_openssl_preflight() -> bool:
+    """探测 openssl 并在缺失时打印可操作的安装提示。
+
+    openssl 提供 scenario 13 的 AES-256-CTR 加解密与证书指纹推导，缺了应让
+    该场景明确跳过，而不是抛 FileNotFoundError 记成 ERROR，也不该阻断其他
+    场景 —— 因此返回 False 不代表 run 必须中止，仅作信息提示。
+    """
+    exe = find_openssl()
+    if exe is None:
+        print(
+            "  ! openssl: not found (probed PATH and common Windows install dirs)\n"
+            "    Linux: apt install openssl\n"
+            "    Windows: openssl ships with Git for Windows at\n"
+            "      C:\\Program Files\\Git\\usr\\bin\\openssl.exe\n"
+            "    Scenario 13 (protocol compliance) will be skipped."
+        )
+        return False
+    print(f"  ✓ openssl: present ({exe})")
+    return True
 
 
 # ── SSH target pre-flight ────────────────────────────────────────────────────
@@ -689,7 +717,8 @@ def _auto_derive_cert_fingerprint(cli_cfg: CliConfig) -> CliConfig:
     When cert_fingerprint is not in env.toml, derive it via openssl so
     self-signed teamserver certs work without hardcoding machine-specific
     values.  Silently returns the original config if derivation fails (e.g.
-    server not running yet, no openssl in PATH).
+    server not running yet, no openssl reachable — lib.openssl_probe probes
+    PATH first and then the usual Windows install dirs).
     """
     from dataclasses import replace
     from urllib.parse import urlparse
@@ -700,14 +729,14 @@ def _auto_derive_cert_fingerprint(cli_cfg: CliConfig) -> CliConfig:
     port = parsed.port or (443 if parsed.scheme in ("https", "wss") else 80)
 
     try:
-        result = subprocess.run(
-            ["openssl", "s_client", "-connect", f"{host}:{port}"],
+        result = run_openssl(
+            ["s_client", "-connect", f"{host}:{port}"],
             input=b"",
             capture_output=True,
             timeout=5,
         )
-        fp_result = subprocess.run(
-            ["openssl", "x509", "-noout", "-fingerprint", "-sha256"],
+        fp_result = run_openssl(
+            ["x509", "-noout", "-fingerprint", "-sha256"],
             input=result.stdout,
             capture_output=True,
             timeout=5,

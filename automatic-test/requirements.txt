@@ -7,8 +7,18 @@
 #   python >= 3.11   tomllib became stdlib in 3.11; older versions will break
 #   red-cell-cli     Rust CLI binary; build with: cargo build -p red-cell-cli
 #   ssh + scp        OpenSSH client; on Ubuntu: apt-get install openssh-client
+#   openssl          scenario 13 AES-256-CTR + cert fingerprint derivation.
+#                    Probed via lib/openssl_probe.py (PATH, then common
+#                    Windows dirs such as Git for Windows usr/bin).
+#                    On Windows it is usually NOT on PATH even though
+#                    Git for Windows ships it — the probe handles that.
+#                    Missing openssl skips scenario 13 only; other
+#                    scenarios still run.
 #
 # To verify:
 #   python3 --version                # must be 3.11+
 #   red-cell-cli --version           # must resolve from PATH
 #   ssh -V                           # any recent OpenSSH client
+#   python3 -c "import sys; sys.path.insert(0, '.');
+#                 from lib.openssl_probe import find_openssl;
+#                 print(find_openssl())"   # prints a path, or None

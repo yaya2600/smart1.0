@@ -12,7 +12,11 @@ from unittest.mock import patch
 # Ensure the automatic-test root is on the path so test.py is importable.
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from test import _payload_scenario_ids, check_toolchain
+from test import (
+    _payload_scenario_ids,
+    check_openssl_preflight,
+    check_toolchain,
+)
 
 
 class TestPayloadScenarioIds(unittest.TestCase):
@@ -139,6 +143,77 @@ class TestCheckToolchain(unittest.TestCase):
              patch("subprocess.run"):
             result = check_toolchain({"03"})
         self.assertTrue(result)
+
+
+class TestCheckOpensslPreflight(unittest.TestCase):
+    """check_openssl_preflight 探测 openssl，缺失时只提示不阻断。"""
+
+    def setUp(self):
+        import tempfile
+        self._tmpdir = tempfile.mkdtemp()
+        self.scenarios_dir = Path(self._tmpdir)
+
+    def tearDown(self):
+        shutil.rmtree(self._tmpdir)
+
+    def _write_payload_scenario(self, sid: str) -> None:
+        self.scenarios_dir.joinpath(f"{sid}_payload.py").write_text(
+            "from lib.cli import payload_build_and_fetch\n", encoding="utf-8"
+        )
+
+    def test_returns_true_when_openssl_probe_finds_it(self) -> None:
+        with patch("test.find_openssl", return_value="C:/Git/usr/bin/openssl.exe"):
+            result = check_openssl_preflight()
+        self.assertTrue(result)
+
+    def test_returns_false_when_openssl_absent(self) -> None:
+        # 缺失返回 False，但调用方（check_toolchain）不据此置 all_ok=False，
+        # 因此 payload 场景不会被 openssl 缺失阻断。
+        with patch("test.find_openssl", return_value=None):
+            result = check_openssl_preflight()
+        self.assertFalse(result)
+
+    def test_check_toolchain_still_passes_without_openssl(self) -> None:
+        """openssl 缺失不影响 check_toolchain 的返回值。"""
+        self._write_payload_scenario("03")
+        with patch("shutil.which", return_value="/usr/bin/tool"), \
+             patch("subprocess.run"), \
+             patch("test.find_openssl", return_value=None):
+            result = check_toolchain({"03"}, scenarios_dir=self.scenarios_dir)
+        self.assertTrue(result)
+
+    def test_check_toolchain_still_fails_without_mingw(self) -> None:
+        """编译器缺失仍然让 check_toolchain 返回 False（回归防护）。"""
+        self._write_payload_scenario("03")
+
+        def fake_which(name):
+            # 只有 openssl 探测不到，编译器在 —— 必须仍然失败。
+            return None if name == "x86_64-w64-mingw32-gcc" else "/usr/bin/x"
+
+        with patch("shutil.which", side_effect=fake_which), \
+             patch("subprocess.run"), \
+             patch("test.find_openssl", return_value="C:/Git/usr/bin/openssl.exe"):
+            result = check_toolchain({"03"}, scenarios_dir=self.scenarios_dir)
+        self.assertFalse(result)
+
+    def test_preflight_prints_hint_when_missing(self) -> None:
+        """缺失时提示信息里必须包含可操作的安装指引。"""
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with patch("test.find_openssl", return_value=None), redirect_stdout(buf):
+            check_openssl_preflight()
+        out = buf.getvalue()
+        self.assertIn("openssl", out.lower())
+        self.assertIn("Git", out)
+
+    def test_openssl_not_in_toolchain_tools_list(self) -> None:
+        """openssl 不能进 _TOOLCHAIN_TOOLS，否则缺失会阻断 payload 场景。"""
+        from test import _TOOLCHAIN_TOOLS
+
+        names = {name for name, _ in _TOOLCHAIN_TOOLS}
+        self.assertNotIn("openssl", names)
 
 
 if __name__ == "__main__":

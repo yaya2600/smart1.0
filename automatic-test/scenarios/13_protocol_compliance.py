@@ -94,6 +94,8 @@ import urllib.request
 import uuid
 from urllib.parse import urlparse
 
+from lib import ScenarioSkipped
+from lib.openssl_probe import OpenSslMissing, run_openssl
 from lib.wait import wait_for_port
 
 
@@ -125,9 +127,12 @@ def _aes_256_ctr(key: bytes, iv: bytes, data: bytes) -> bytes:
     """
     if not data:
         return b""
-    result = subprocess.run(
+    # openssl 可执行路径由 lib.openssl_probe 统一探测（PATH 优先，再试 Windows
+    # 常见安装目录）。缺失时抛 OpenSslMissing，由 run() 前置检查转成
+    # ScenarioSkipped，不会冒出莫名的 FileNotFoundError。
+    result = run_openssl(
         [
-            "openssl", "enc", "-aes-256-ctr", "-nosalt",
+            "enc", "-aes-256-ctr", "-nosalt",
             "-K", key.hex(),
             "-iv", iv.hex(),
         ],
@@ -580,6 +585,13 @@ def run(ctx):
     Raises AssertionError with a descriptive message on any compliance failure.
     """
     from lib.cli import CliError, agent_kill, listener_create, listener_delete, listener_start, listener_stop
+
+    # 前置检查：本场景每条报文都要 AES-256-CTR 加解密，缺 openssl 时明确跳过
+    # 并说明原因，而不是让子进程抛 FileNotFoundError 记成 ERROR。
+    try:
+        run_openssl(["version"])
+    except OpenSslMissing as exc:
+        raise ScenarioSkipped(str(exc)) from exc
 
     cli = ctx.cli
     uid = uuid.uuid4().hex[:8]
