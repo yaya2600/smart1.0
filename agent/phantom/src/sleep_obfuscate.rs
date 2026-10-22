@@ -101,7 +101,12 @@ impl SleepMode {
 /// For [`SleepMode::Mprotect`] anonymous heap pages are protected before
 /// sleeping and restored afterwards.
 pub fn blocking_sleep(duration: Duration, mode: SleepMode) {
-    let secs = duration.as_secs() as libc::time_t;
+    // 用 libc::c_long 而不是 libc::time_t：
+    // libc 0.2.80 起 time_t 被标记 deprecated（musl 1.2.0 将改为 64 位，
+    // 见 libc issue #1848）。phantom 只面向 x86_64-unknown-linux-musl，
+    // 该平台上 c_long 与 time_t 同为 64 位有符号整数，取值完全等价；
+    // libc::timespec.tv_sec 的声明类型也是 time_t，赋 c_long 类型匹配。
+    let secs = duration.as_secs() as libc::c_long;
     let nsecs = duration.subsec_nanos() as libc::c_long;
     match mode {
         SleepMode::Plain => nanosleep(secs, nsecs),
@@ -117,7 +122,7 @@ pub fn blocking_sleep(duration: Duration, mode: SleepMode) {
 ///
 /// The caller supplies pre-converted `secs` / `nsecs` to avoid any heap
 /// allocation inside the protected window.
-fn mprotect_sleep(secs: libc::time_t, nsecs: libc::c_long) {
+fn mprotect_sleep(secs: libc::c_long, nsecs: libc::c_long) {
     // Collect target regions using only stack storage BEFORE calling mprotect.
     let mut regions = [(0usize, 0usize); MAX_REGIONS];
     let count = collect_heap_regions(&mut regions);
@@ -307,7 +312,7 @@ fn parse_hex(s: &[u8]) -> usize {
 // ---------------------------------------------------------------------------
 
 /// Sleep via `nanosleep(2)` — pure syscall, no heap access.
-fn nanosleep(secs: libc::time_t, nsecs: libc::c_long) {
+fn nanosleep(secs: libc::c_long, nsecs: libc::c_long) {
     let req = libc::timespec { tv_sec: secs, tv_nsec: nsecs };
     let mut rem = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: both timespec values are valid stack-allocated structs.
