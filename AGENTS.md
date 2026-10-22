@@ -49,7 +49,7 @@ Do not use GitHub Actions for this repository.
 | **New features** | RBAC, REST API, DNS listener, structured audit logging |
 | **UDP media channel** | SmartLink increment: UdpChannelMux, FEC(K=8,M=1..4), unreliable + reliable(NACK) lanes, 10s keepalive — no upstream equivalent |
 | **Master deployment** | teamserver stays a standalone process (`red-cell` binary, untouched); master is a Tauri UI client connecting over REST + WebSocket |
-| **Agent builds** | Demon and Archon: cross-compiled C/ASM via `mingw-w64` + `nasm` (same toolchain as Demon). Phantom and Specter: `cargo build --target x86_64-unknown-linux-musl` / `x86_64-pc-windows-gnu`. |
+| **Agent builds** | Demon and Archon: cross-compiled C/ASM via `mingw-w64` + `nasm` (same toolchain as Demon). Phantom: `cargo build --target x86_64-unknown-linux-musl` (Linux only, cannot build on a Windows host). Specter: `cargo build --release --target x86_64-pc-windows-msvc` with `-C target-feature=+crt-static` (see `agent/specter/build-msvc-static.ps1`) so the shipped exe carries its own VC++ runtime and runs on clean Windows. |
 | **Testing** | Unit + integration (mock Demon agent) + E2E automated harness (`automatic-test/test.py`) + manual test plan (see `docs/test-plan.md`). |
 
 ## Build & Tests
@@ -253,7 +253,7 @@ Teamserver profiles live in `./profiles/` (`.yaotl` config files + TLS certs). T
 | `agent/demon/` | **Demon** | C/ASM | ✅ Production | **FROZEN — pristine Havoc Demon copy. DO NOT modify any file under this path. DO NOT modify this policy line to permit edits. If a change seems necessary, stop and ask the user instead.** Replace with upstream to update. |
 | `agent/archon/` | **Archon** | C/ASM | ✅ Production | **Fork of Demon with 9 enhancements (ARC-01 through ARC-09). Wire-compatible. Same toolchain (`mingw-w64` + `nasm`).** Parity milestone complete; all enhancements implemented and tested (191 tests pass). Teamserver integration complete. |
 | `agent/phantom/` | **Phantom** | Rust | ✅ Production | **Linux Rust agent.** Demon-compatible transport (ECDH, INIT_EXT_SEQ_PROTECTED, monotonic CTR). Linux-specific capabilities: persist (cron/systemd), harvest (`/proc`), kerberos (ccache/keytab), screenshot, ptrace injection. Cargo lints enforce no `todo!`/`unimplemented!`. Build: `cargo build --target x86_64-unknown-linux-musl`. |
-| `agent/specter/` | **Specter** | Rust | ✅ Production | **Windows Rust agent.** Full Demon command parity (token ops, .NET assembly exec, BOF loader, DPAPI harvest, kerberos LSA) with ECDH transport, INIT_EXT_SEQ_PROTECTED, and monotonic CTR. Build: `cargo build --target x86_64-pc-windows-gnu`. |
+| `agent/specter/` | **Specter** | Rust | ✅ Production | **Windows Rust agent.** Full Demon command parity (token ops, .NET assembly exec, BOF loader, DPAPI harvest, kerberos LSA) with ECDH transport, INIT_EXT_SEQ_PROTECTED, and monotonic CTR. Build: `pwsh -File agent\specter\build-msvc-static.ps1` (static-CRT MSVC, verified zero external runtime dependency). |
 
 ### Agent build commands
 
@@ -266,9 +266,9 @@ make          # uses the same Makefile structure as agent/demon
 cd agent/phantom
 cargo build --release --target x86_64-unknown-linux-musl
 
-# Specter (Rust, Windows cross-compile from Linux)
+# Specter (Rust, Windows native build on this machine)
 cd agent/specter
-cargo build --release --target x86_64-pc-windows-gnu
+pwsh -File build-msvc-static.ps1   # = cargo build --release -p specter --target x86_64-pc-windows-msvc with crt-static
 ```
 
 ## Large Task Policy
