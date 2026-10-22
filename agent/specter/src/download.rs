@@ -156,13 +156,13 @@ impl DownloadTracker {
                 entry.remaining = entry.remaining.saturating_sub(bytes_read as u64);
                 entry.read_size += bytes_read as u64;
 
-                // Build WRITE packet: [subcmd=Download(2)][mode=WRITE][file_id][chunk_data]
+                // 构造 WRITE 包：字段一律小端，供 teamserver 的 `CallbackParser` 解析。
                 let mut payload = Vec::with_capacity(16 + bytes_read);
-                payload.extend_from_slice(&2u32.to_be_bytes()); // FS subcmd: Download
-                payload.extend_from_slice(&DOWNLOAD_MODE_WRITE.to_be_bytes());
-                payload.extend_from_slice(&entry.file_id.to_be_bytes());
-                // PackageAddBytes: [u32 BE length][data]
-                payload.extend_from_slice(&(bytes_read as u32).to_be_bytes());
+                payload.extend_from_slice(&2u32.to_le_bytes()); // FS subcmd: Download
+                payload.extend_from_slice(&DOWNLOAD_MODE_WRITE.to_le_bytes());
+                payload.extend_from_slice(&entry.file_id.to_le_bytes());
+                // 长度前缀同为小端：[u32 LE length][data]
+                payload.extend_from_slice(&(bytes_read as u32).to_le_bytes());
                 payload.extend_from_slice(&self.chunk_buf[..bytes_read]);
 
                 packets.push(DownloadPacket {
@@ -175,10 +175,10 @@ impl DownloadTracker {
             // If file exhausted, send CLOSE and mark for removal.
             if bytes_read == 0 || entry.remaining == 0 {
                 let mut close_payload = Vec::with_capacity(20);
-                close_payload.extend_from_slice(&2u32.to_be_bytes()); // FS subcmd: Download
-                close_payload.extend_from_slice(&DOWNLOAD_MODE_CLOSE.to_be_bytes());
-                close_payload.extend_from_slice(&entry.file_id.to_be_bytes());
-                close_payload.extend_from_slice(&DOWNLOAD_REASON_FINISHED.to_be_bytes());
+                close_payload.extend_from_slice(&2u32.to_le_bytes()); // FS subcmd: Download
+                close_payload.extend_from_slice(&DOWNLOAD_MODE_CLOSE.to_le_bytes());
+                close_payload.extend_from_slice(&entry.file_id.to_le_bytes());
+                close_payload.extend_from_slice(&DOWNLOAD_REASON_FINISHED.to_le_bytes());
 
                 packets.push(DownloadPacket {
                     command_id: fs_command_id,
@@ -276,16 +276,16 @@ mod tests {
 
         // Verify WRITE packet contains file_id and chunk data.
         let write_payload = &packets[0].payload;
-        let mode = u32::from_be_bytes(write_payload[4..8].try_into().expect("mode"));
+        let mode = u32::from_le_bytes(write_payload[4..8].try_into().expect("mode"));
         assert_eq!(mode, DOWNLOAD_MODE_WRITE);
-        let fid = u32::from_be_bytes(write_payload[8..12].try_into().expect("fid"));
+        let fid = u32::from_le_bytes(write_payload[8..12].try_into().expect("fid"));
         assert_eq!(fid, file_id);
 
         // Verify CLOSE packet.
         let close_payload = &packets[1].payload;
-        let close_mode = u32::from_be_bytes(close_payload[4..8].try_into().expect("mode"));
+        let close_mode = u32::from_le_bytes(close_payload[4..8].try_into().expect("mode"));
         assert_eq!(close_mode, DOWNLOAD_MODE_CLOSE);
-        let close_reason = u32::from_be_bytes(close_payload[12..16].try_into().expect("reason"));
+        let close_reason = u32::from_le_bytes(close_payload[12..16].try_into().expect("reason"));
         assert_eq!(close_reason, DOWNLOAD_REASON_FINISHED);
 
         // Entry should have been purged.

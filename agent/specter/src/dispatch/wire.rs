@@ -43,31 +43,9 @@ pub(crate) fn decode_utf16le_null(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&words).trim_end_matches('\0').to_string()
 }
 
-// ─── Payload serialisation helpers (agent → server, big-endian, always) ──────
-//
-// Used by the FS download OPEN header and download chunk packets, which must
-// use big-endian encoding to match the original Demon `PackageAdd*` functions.
-
-/// Append a `u32` in big-endian byte order (non-test, always compiled).
-pub(crate) fn write_u32_be_always(buf: &mut Vec<u8>, v: u32) {
-    buf.extend_from_slice(&v.to_be_bytes());
-}
-
-/// Encode `s` as UTF-16LE with a NUL terminator and append `[u32 BE length][bytes…]`.
-///
-/// Matches the Demon's `PackageAddWString`: big-endian length prefix, UTF-16LE payload.
-pub(crate) fn write_wstring_be(buf: &mut Vec<u8>, s: &str) {
-    let utf16: Vec<u8> =
-        s.encode_utf16().chain(std::iter::once(0u16)).flat_map(|c| c.to_le_bytes()).collect();
-    #[allow(clippy::cast_possible_truncation)]
-    let len = utf16.len() as u32;
-    buf.extend_from_slice(&len.to_be_bytes());
-    buf.extend_from_slice(&utf16);
-}
-
 // ─── Payload serialisation helpers (agent → server, big-endian, test-only) ───
 //
-// Used by the existing Sleep, Fs, and Exec callbacks which pre-date the LE fix.
+// 仅测试断言沿用大端编码；生产回调的内层字段一律小端。
 
 /// Append a `u32` in big-endian byte order.
 #[cfg(test)]

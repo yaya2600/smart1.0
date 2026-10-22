@@ -187,13 +187,13 @@ fn fs_download_opens_file_and_returns_open_header() {
 
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandFs));
 
-    // Parse the BE header: [subcmd(4)][mode(4)][file_id(4)][file_size(8)][path…]
+    // Parse the LE header: [subcmd(4)][mode(4)][file_id(4)][file_size(8)][path…]
     let payload = &resp.payload;
-    let subcmd = u32::from_be_bytes(payload[0..4].try_into().expect("u32"));
+    let subcmd = u32::from_le_bytes(payload[0..4].try_into().expect("u32"));
     assert_eq!(subcmd, 2); // Download
-    let mode = u32::from_be_bytes(payload[4..8].try_into().expect("u32"));
+    let mode = u32::from_le_bytes(payload[4..8].try_into().expect("u32"));
     assert_eq!(mode, DOWNLOAD_MODE_OPEN);
-    let file_size = u64::from_be_bytes(payload[12..20].try_into().expect("u64"));
+    let file_size = u64::from_le_bytes(payload[12..20].try_into().expect("u64"));
     assert_eq!(file_size, 11); // "hello world".len()
 
     // Download should be registered.
@@ -245,8 +245,8 @@ fn fs_upload_writes_file_from_memfile() {
     let written = std::fs::read(&path).expect("read back");
     assert_eq!(written, content);
 
-    // Parse BE response: [subcmd(4)][file_size(4)][path…]
-    let file_size = u32::from_be_bytes(resp.payload[4..8].try_into().expect("u32"));
+    // Parse LE response: [subcmd(4)][file_size(4)][path…]
+    let file_size = u32::from_le_bytes(resp.payload[4..8].try_into().expect("u32"));
     assert_eq!(file_size, content.len() as u32);
 
     // MemFile should be consumed.
@@ -331,7 +331,7 @@ fn memfile_single_chunk_complete() {
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandMemFile));
     assert_eq!(resp.request_id, 10);
     // success = true (1)
-    assert_eq!(u32::from_be_bytes(resp.payload[4..8].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(resp.payload[4..8].try_into().unwrap()), 1);
 
     let entry = store.get(&1).expect("memfile should exist");
     assert!(entry.is_complete());
@@ -372,7 +372,7 @@ fn memfile_size_mismatch_returns_failure() {
         panic!("expected Respond, got {result:?}");
     };
     // success = false (0)
-    assert_eq!(u32::from_be_bytes(resp.payload[4..8].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(resp.payload[4..8].try_into().unwrap()), 0);
 }
 
 #[test]

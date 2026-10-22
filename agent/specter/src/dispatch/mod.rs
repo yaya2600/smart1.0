@@ -11,16 +11,19 @@
 //!   `command_id`, `request_id`, and the encrypted `payload_len` prefix are
 //!   **big-endian** per the Demon wire protocol (consumed by `parse_callback_packages`).
 //! * **Agent → server** (outgoing response payload — inner content)**:
-//!   All callback payload *fields* (process entries, sleep values, FS paths, …)
-//!   are **little-endian** so they are compatible with the Rust teamserver's
-//!   `CallbackParser::read_u32` / `read_utf16` methods.  Only the FS download
-//!   OPEN/chunk headers retain big-endian encoding to match the legacy Demon
-//!   `PackageAdd*` wire format used by the download subsystem.
+//!   All callback payload *fields* (process entries, sleep values, FS paths,
+//!   upload/download headers and chunks, MemFile acks, …) are **little-endian**
+//!   so they are compatible with the Rust teamserver's
+//!   `CallbackParser::read_u32` / `read_u64` / `read_bytes` / `read_utf16`
+//!   methods used on the ECDH callback path.
+//!
+//! 注意：外层信封（`command_id`、`request_id`、加密后的 `payload_len`）仍是
+//! 大端，改动内层字段时不要波及信封编码。
 
 mod wire;
 pub(crate) use wire::{
     decode_utf16le_null, parse_bytes_le, parse_u32_le, parse_u64_le, write_bytes_le, write_ptr_le,
-    write_u32_be_always, write_u32_le, write_utf16le, write_wstring_be,
+    write_u32_le, write_utf16le,
 };
 #[cfg(test)]
 pub(crate) use wire::{write_ptr_be, write_utf16le_be};
