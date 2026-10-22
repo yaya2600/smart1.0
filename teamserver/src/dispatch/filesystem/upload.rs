@@ -3,13 +3,14 @@
 //! Invoked by `handle_filesystem_callback` in `mod.rs` with an already-
 //! positioned `CallbackParser` (subcommand byte consumed).
 
-use red_cell_common::demon::DemonCommand;
+use crate::{AgentRegistry, Database, EventBus};
 
-use crate::EventBus;
+use super::super::{CallbackParser, CommandDispatchError};
+use super::emit_fs_response;
 
-use super::super::{CallbackParser, CommandDispatchError, agent_response_event};
-
-pub(super) fn handle_upload(
+pub(super) async fn handle_upload(
+    registry: &AgentRegistry,
+    database: &Database,
     events: &EventBus,
     parser: &mut CallbackParser<'_>,
     agent_id: u32,
@@ -17,13 +18,17 @@ pub(super) fn handle_upload(
 ) -> Result<(), CommandDispatchError> {
     let size = parser.read_u32("filesystem upload size")?;
     let path = parser.read_utf16("filesystem upload path")?;
-    events.broadcast(agent_response_event(
+    emit_fs_response(
+        registry,
+        database,
+        events,
         agent_id,
-        u32::from(DemonCommand::CommandFs),
         request_id,
         "Info",
         &format!("Uploaded file: {path} ({size} bytes)"),
+        std::collections::BTreeMap::new(),
         None,
-    )?);
+    )
+    .await?;
     Ok(())
 }

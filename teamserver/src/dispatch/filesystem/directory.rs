@@ -11,14 +11,15 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use serde_json::Value;
 
-use crate::EventBus;
+use crate::{AgentRegistry, Database, EventBus};
 
 use super::super::transfer::byte_count;
-use super::super::{
-    CallbackParser, CommandDispatchError, agent_response_event, agent_response_event_with_extra,
-};
+use super::super::{CallbackParser, CommandDispatchError};
+use super::emit_fs_response;
 
-pub(super) fn handle_dir(
+pub(super) async fn handle_dir(
+    registry: &AgentRegistry,
+    database: &Database,
     events: &EventBus,
     parser: &mut CallbackParser<'_>,
     agent_id: u32,
@@ -136,41 +137,53 @@ pub(super) fn handle_dir(
             ),
         );
     }
-    events.broadcast(agent_response_event_with_extra(
+    let message = if output == "No file or folder was found" {
+        "No file or folder was found"
+    } else {
+        "Directory listing completed"
+    };
+    emit_fs_response(
+        registry,
+        database,
+        events,
         agent_id,
-        u32::from(DemonCommand::CommandFs),
         request_id,
         "Info",
-        if output == "No file or folder was found" {
-            "No file or folder was found"
-        } else {
-            "Directory listing completed"
-        },
+        message,
         extra,
-        output,
-    )?);
+        Some(output),
+    )
+    .await?;
     Ok(())
 }
 
-pub(super) fn handle_cd(
+pub(super) async fn handle_cd(
+    registry: &AgentRegistry,
+    database: &Database,
     events: &EventBus,
     parser: &mut CallbackParser<'_>,
     agent_id: u32,
     request_id: u32,
 ) -> Result<(), CommandDispatchError> {
     let path = parser.read_utf16("filesystem cd path")?;
-    events.broadcast(agent_response_event(
+    emit_fs_response(
+        registry,
+        database,
+        events,
         agent_id,
-        u32::from(DemonCommand::CommandFs),
         request_id,
         "Info",
         &format!("Changed directory: {path}"),
+        std::collections::BTreeMap::new(),
         None,
-    )?);
+    )
+    .await?;
     Ok(())
 }
 
-pub(super) fn handle_remove(
+pub(super) async fn handle_remove(
+    registry: &AgentRegistry,
+    database: &Database,
     events: &EventBus,
     parser: &mut CallbackParser<'_>,
     agent_id: u32,
@@ -179,36 +192,48 @@ pub(super) fn handle_remove(
     let is_dir = parser.read_bool("filesystem remove is dir")?;
     let path = parser.read_utf16("filesystem remove path")?;
     let noun = if is_dir { "directory" } else { "file" };
-    events.broadcast(agent_response_event(
+    emit_fs_response(
+        registry,
+        database,
+        events,
         agent_id,
-        u32::from(DemonCommand::CommandFs),
         request_id,
         "Info",
         &format!("Removed {noun}: {path}"),
+        std::collections::BTreeMap::new(),
         None,
-    )?);
+    )
+    .await?;
     Ok(())
 }
 
-pub(super) fn handle_mkdir(
+pub(super) async fn handle_mkdir(
+    registry: &AgentRegistry,
+    database: &Database,
     events: &EventBus,
     parser: &mut CallbackParser<'_>,
     agent_id: u32,
     request_id: u32,
 ) -> Result<(), CommandDispatchError> {
     let path = parser.read_utf16("filesystem mkdir path")?;
-    events.broadcast(agent_response_event(
+    emit_fs_response(
+        registry,
+        database,
+        events,
         agent_id,
-        u32::from(DemonCommand::CommandFs),
         request_id,
         "Info",
         &format!("Created directory: {path}"),
+        std::collections::BTreeMap::new(),
         None,
-    )?);
+    )
+    .await?;
     Ok(())
 }
 
-pub(super) fn handle_copy_move(
+pub(super) async fn handle_copy_move(
+    registry: &AgentRegistry,
+    database: &Database,
     events: &EventBus,
     parser: &mut CallbackParser<'_>,
     subcommand: DemonFilesystemCommand,
@@ -227,31 +252,41 @@ pub(super) fn handle_copy_move(
         let verb = if is_copy { "copy" } else { "move" };
         format!("Failed to {verb} file {from} to {to}")
     };
-    events.broadcast(agent_response_event(
+    emit_fs_response(
+        registry,
+        database,
+        events,
         agent_id,
-        u32::from(DemonCommand::CommandFs),
         request_id,
         kind,
         &message,
+        std::collections::BTreeMap::new(),
         None,
-    )?);
+    )
+    .await?;
     Ok(())
 }
 
-pub(super) fn handle_getpwd(
+pub(super) async fn handle_getpwd(
+    registry: &AgentRegistry,
+    database: &Database,
     events: &EventBus,
     parser: &mut CallbackParser<'_>,
     agent_id: u32,
     request_id: u32,
 ) -> Result<(), CommandDispatchError> {
     let path = parser.read_utf16("filesystem pwd path")?;
-    events.broadcast(agent_response_event(
+    emit_fs_response(
+        registry,
+        database,
+        events,
         agent_id,
-        u32::from(DemonCommand::CommandFs),
         request_id,
         "Info",
         &format!("Current directory: {path}"),
+        std::collections::BTreeMap::new(),
         None,
-    )?);
+    )
+    .await?;
     Ok(())
 }

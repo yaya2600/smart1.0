@@ -5,7 +5,10 @@
 //! directory operations (Dir, Mkdir, Cd, GetPwd, Remove, Copy, Move) in
 //! `directory.rs`, Upload in `upload.rs`, and Cat in `cat.rs`.
 
+use std::collections::BTreeMap;
+
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
+use serde_json::Value;
 
 use crate::{AgentRegistry, Database, EventBus, PluginRuntime};
 
@@ -22,6 +25,41 @@ pub(in crate::dispatch) use download::{
     download_complete_event, download_progress_event, parse_file_chunk, parse_file_close,
     parse_file_open_header, persist_download,
 };
+
+/// 把一条文件系统操作结果写入 SQLite 并广播给 WebSocket 订阅者。
+///
+/// master 交互终端用 `GET /agents/{id}/output` 轮询数据库，不订阅 WebSocket；
+/// 只广播不落库的响应在终端里永远看不到。因此所有 `CommandFs` 的用户可见
+/// 结果都必须经过这里，而不是直接调用 `events.broadcast`。
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn emit_fs_response(
+    registry: &AgentRegistry,
+    database: &Database,
+    events: &EventBus,
+    agent_id: u32,
+    request_id: u32,
+    kind: &str,
+    message: &str,
+    extra: BTreeMap<String, Value>,
+    output: Option<String>,
+) -> Result<(), CommandDispatchError> {
+    let context = super::loot_context(registry, agent_id, request_id).await;
+    super::broadcast_and_persist_agent_response(
+        database,
+        events,
+        super::AgentResponseEntry {
+            agent_id,
+            command_id: u32::from(DemonCommand::CommandFs),
+            request_id,
+            kind: kind.to_owned(),
+            message: message.to_owned(),
+            extra,
+            output: output.unwrap_or_default(),
+        },
+        &context,
+    )
+    .await
+}
 
 pub(super) async fn handle_filesystem_callback(
     registry: &AgentRegistry,
@@ -43,7 +81,8 @@ pub(super) async fn handle_filesystem_callback(
     })?;
     match subcommand {
         DemonFilesystemCommand::Dir => {
-            directory::handle_dir(events, &mut parser, agent_id, request_id)?;
+            directory::handle_dir(registry, database, events, &mut parser, agent_id, request_id)
+                .await?;
         }
         DemonFilesystemCommand::Download => {
             download::handle_download(
@@ -59,25 +98,39 @@ pub(super) async fn handle_filesystem_callback(
             .await?;
         }
         DemonFilesystemCommand::Upload => {
-            upload::handle_upload(events, &mut parser, agent_id, request_id)?;
+            upload::handle_upload(registry, database, events, &mut parser, agent_id, request_id)
+                .await?;
         }
         DemonFilesystemCommand::Cd => {
-            directory::handle_cd(events, &mut parser, agent_id, request_id)?;
+            directory::handle_cd(registry, database, events, &mut parser, agent_id, request_id)
+                .await?;
         }
         DemonFilesystemCommand::Remove => {
-            directory::handle_remove(events, &mut parser, agent_id, request_id)?;
+            directory::handle_remove(registry, database, events, &mut parser, agent_id, request_id)
+                .await?;
         }
         DemonFilesystemCommand::Mkdir => {
-            directory::handle_mkdir(events, &mut parser, agent_id, request_id)?;
+            directory::handle_mkdir(registry, database, events, &mut parser, agent_id, request_id)
+                .await?;
         }
         DemonFilesystemCommand::Copy | DemonFilesystemCommand::Move => {
-            directory::handle_copy_move(events, &mut parser, subcommand, agent_id, request_id)?;
+            directory::handle_copy_move(
+                registry,
+                database,
+                events,
+                &mut parser,
+                subcommand,
+                agent_id,
+                request_id,
+            )
+            .await?;
         }
         DemonFilesystemCommand::GetPwd => {
-            directory::handle_getpwd(events, &mut parser, agent_id, request_id)?;
+            directory::handle_getpwd(registry, database, events, &mut parser, agent_id, request_id)
+                .await?;
         }
         DemonFilesystemCommand::Cat => {
-            cat::handle_cat(events, &mut parser, agent_id, request_id)?;
+            cat::handle_cat(registry, database, events, &mut parser, agent_id, request_id).await?;
         }
     }
 
@@ -95,7 +148,7 @@ mod tests {
     mod download;
     mod upload;
 
-    use common::{add_u32_le, call_and_expect_error};
+    use common::{add_u32_le, call_and_expect_error, stub_agent};
     use download::{build_download_open_payload, build_download_write_payload};
 
     // ---------------------------------------------------------------
@@ -120,12 +173,16 @@ mod tests {
     // DownloadTracker memory limit enforcement via filesystem dispatch
     // ---------------------------------------------------------------
 
-    /// Helper that creates test dependencies with a small download tracker limit.
+    /// 建立小容量下载跟踪器的测试依赖，并注册指定 agent。
+    ///
+    /// 下载超限分支会写 `agent_responses`，缺少 agent 记录会触发外键错误。
     async fn small_limit_test_deps(
         max_bytes: usize,
+        agent_id: u32,
     ) -> (AgentRegistry, Database, EventBus, DownloadTracker) {
         let db = Database::connect_in_memory().await.expect("in-memory db");
         let registry = AgentRegistry::new(db.clone());
+        registry.insert(stub_agent(agent_id)).await.expect("insert stub agent");
         let events = EventBus::default();
         let downloads = DownloadTracker::new(max_bytes);
         (registry, db, events, downloads)
@@ -133,7 +190,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_exceeding_memory_limit_surfaces_error_event() {
-        let (registry, db, events, downloads) = small_limit_test_deps(64).await;
+        let (registry, db, events, downloads) = small_limit_test_deps(64, 0xFA10).await;
         let mut receiver = events.subscribe();
         let agent_id = 0xFA10;
         let file_id = 0xA1;
@@ -211,7 +268,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_exactly_at_memory_limit_succeeds() {
-        let (registry, db, events, downloads) = small_limit_test_deps(64).await;
+        let (registry, db, events, downloads) = small_limit_test_deps(64, 0xFA11).await;
         let agent_id = 0xFA11;
         let file_id = 0xA2;
         let request_id = 0xC2;
@@ -268,7 +325,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_one_byte_over_limit_surfaces_error_event() {
-        let (registry, db, events, downloads) = small_limit_test_deps(64).await;
+        let (registry, db, events, downloads) = small_limit_test_deps(64, 0xFA12).await;
         let mut receiver = events.subscribe();
         let agent_id = 0xFA12;
         let file_id = 0xA3;
@@ -332,7 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_single_chunk_exceeding_limit_surfaces_error_event() {
-        let (registry, db, events, downloads) = small_limit_test_deps(16).await;
+        let (registry, db, events, downloads) = small_limit_test_deps(16, 0xFA13).await;
         let mut receiver = events.subscribe();
         let agent_id = 0xFA13;
         let file_id = 0xA4;
@@ -384,7 +441,7 @@ mod tests {
 
     #[tokio::test]
     async fn buffered_bytes_freed_after_limit_exceeded() {
-        let (registry, db, events, downloads) = small_limit_test_deps(32).await;
+        let (registry, db, events, downloads) = small_limit_test_deps(32, 0xFA14).await;
         let agent_id = 0xFA14;
         let file_id = 0xA5;
         let request_id = 0xC5;

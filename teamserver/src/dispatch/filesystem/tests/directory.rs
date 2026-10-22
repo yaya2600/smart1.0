@@ -5,7 +5,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use red_cell_common::demon::DemonFilesystemCommand;
+use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use red_cell_common::operator::OperatorMessage;
 use serde_json::Value;
 use tokio::time::{Duration, timeout};
@@ -15,7 +15,7 @@ use super::super::handle_filesystem_callback;
 
 use super::common::{
     add_bool_le, add_u32_le, add_u64_le, add_utf16_le, call_and_expect_error, call_and_recv,
-    dir_test_deps,
+    dir_test_deps_for,
 };
 
 // --- Payload builders for directory subcommands ---
@@ -125,7 +125,7 @@ fn build_getpwd_payload(path: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn dir_explorer_mode_broadcasts_file_explorer_misc_data() {
-    let (registry, db, events, downloads) = dir_test_deps().await;
+    let (registry, db, events, downloads) = dir_test_deps_for(0xAA).await;
     let mut rx = events.subscribe();
 
     let payload = build_dir_payload(
@@ -219,7 +219,7 @@ async fn dir_explorer_mode_broadcasts_file_explorer_misc_data() {
 
 #[tokio::test]
 async fn dir_list_only_mode_outputs_concatenated_paths() {
-    let (registry, db, events, downloads) = dir_test_deps().await;
+    let (registry, db, events, downloads) = dir_test_deps_for(0xBB).await;
     let mut rx = events.subscribe();
 
     let payload = build_dir_payload(
@@ -287,7 +287,7 @@ async fn dir_list_only_mode_outputs_concatenated_paths() {
 
 #[tokio::test]
 async fn dir_success_zero_rows_outputs_no_file_found_message() {
-    let (registry, db, events, downloads) = dir_test_deps().await;
+    let (registry, db, events, downloads) = dir_test_deps_for(0xCC).await;
     let mut rx = events.subscribe();
 
     // success=true but no directory entries → empty lines → "No file or folder was found"
@@ -313,7 +313,7 @@ async fn dir_success_zero_rows_outputs_no_file_found_message() {
 
 #[tokio::test]
 async fn dir_failure_outputs_no_file_found_message() {
-    let (registry, db, events, downloads) = dir_test_deps().await;
+    let (registry, db, events, downloads) = dir_test_deps_for(0xDD).await;
     let mut rx = events.subscribe();
 
     // success=false → loop body skipped → lines empty → "No file or folder was found"
@@ -337,7 +337,7 @@ async fn dir_failure_outputs_no_file_found_message() {
 
 #[tokio::test]
 async fn dir_normal_mode_formats_directory_listing() {
-    let (registry, db, events, downloads) = dir_test_deps().await;
+    let (registry, db, events, downloads) = dir_test_deps_for(0xB0).await;
     let mut rx = events.subscribe();
 
     let payload = build_dir_payload(
@@ -409,7 +409,7 @@ async fn dir_normal_mode_formats_directory_listing() {
 
 #[tokio::test]
 async fn dir_item_count_overflow_returns_error() {
-    let (registry, db, events, downloads) = dir_test_deps().await;
+    let (registry, db, events, downloads) = dir_test_deps_for(0xBB).await;
 
     // Build a payload with file_count + dir_count that would overflow u32.
     let mut buf = Vec::new();
@@ -721,4 +721,122 @@ async fn move_empty_paths_failure_broadcasts_error() {
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
     assert!(message.contains("Failed to move"), "message: {message}");
     assert_eq!(msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"));
+}
+
+// ---------------------------------------------------------------
+// 落库回归测试：master 交互终端通过 GET /agents/{id}/output 轮询 SQLite，
+// 不订阅 WebSocket。只广播不落库时终端永远看不到回包（bead red-cell-c2-9g3t0）。
+// ---------------------------------------------------------------
+
+/// `pwd` 的结果必须写入 `agent_responses`，否则 REST 轮询拿不到。
+#[tokio::test]
+async fn getpwd_response_is_persisted_for_rest_polling() {
+    let (registry, db, events, downloads) = dir_test_deps_for(0xF1).await;
+    let request_id = 0x71;
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        None,
+        0xF1,
+        request_id,
+        &build_getpwd_payload("C:\\Users\\admin"),
+    )
+    .await
+    .expect("handler should succeed");
+
+    let rows = db.agent_responses().list_for_agent(0xF1).await.expect("list responses");
+    let row = rows
+        .iter()
+        .find(|r| r.request_id == request_id)
+        .expect("pwd 回包必须落库，否则 master 终端轮询不到");
+    assert_eq!(row.command_id, u32::from(DemonCommand::CommandFs));
+    assert_eq!(row.response_type, "Info");
+    assert!(row.message.contains("C:\\Users\\admin"), "message: {}", row.message);
+}
+
+/// `mkdir` 的结果必须落库，且保留创建路径。
+#[tokio::test]
+async fn mkdir_response_is_persisted_for_rest_polling() {
+    let (registry, db, events, downloads) = dir_test_deps_for(0xF2).await;
+    let request_id = 0x72;
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        None,
+        0xF2,
+        request_id,
+        &build_mkdir_payload("C:\\Users\\admin\\new_dir"),
+    )
+    .await
+    .expect("handler should succeed");
+
+    let rows = db.agent_responses().list_for_agent(0xF2).await.expect("list responses");
+    let row = rows
+        .iter()
+        .find(|r| r.request_id == request_id)
+        .expect("mkdir 回包必须落库，否则 master 终端轮询不到");
+    assert_eq!(row.command_id, u32::from(DemonCommand::CommandFs));
+    // mkdir 的成功回包沿用既有实现，类型固定为 Info。
+    assert_eq!(row.response_type, "Info");
+    assert!(row.message.contains("C:\\Users\\admin\\new_dir"), "message: {}", row.message);
+}
+
+/// `dir` 的列表内容必须落库到 `output`，而不只是广播。
+#[tokio::test]
+async fn dir_response_is_persisted_for_rest_polling() {
+    let (registry, db, events, downloads) = dir_test_deps_for(0xF3).await;
+    let request_id = 0x73;
+    let payload = build_dir_payload(
+        false, // explorer
+        false, // list_only
+        "C:\\work",
+        true,
+        &[DirEntry {
+            path: "C:\\work\\*".to_owned(),
+            file_count: 1,
+            dir_count: 1,
+            total_size: Some(8192),
+            items: vec![
+                DirItem {
+                    name: "src".to_owned(),
+                    is_dir: true,
+                    size: 0,
+                    day: 1,
+                    month: 6,
+                    year: 2025,
+                    minute: 0,
+                    hour: 12,
+                },
+                DirItem {
+                    name: "Cargo.toml".to_owned(),
+                    is_dir: false,
+                    size: 512,
+                    day: 2,
+                    month: 6,
+                    year: 2025,
+                    minute: 5,
+                    hour: 9,
+                },
+            ],
+        }],
+    );
+    handle_filesystem_callback(
+        &registry, &db, &events, &downloads, None, 0xF3, request_id, &payload,
+    )
+    .await
+    .expect("handler should succeed");
+
+    let rows = db.agent_responses().list_for_agent(0xF3).await.expect("list responses");
+    let row = rows
+        .iter()
+        .find(|r| r.request_id == request_id)
+        .expect("dir 回包必须落库，否则 master 终端轮询不到");
+    assert_eq!(row.command_id, u32::from(DemonCommand::CommandFs));
+    assert_eq!(row.response_type, "Info");
+    assert!(row.output.contains("Directory of C:\\work\\*"), "output: {}", row.output);
+    assert!(row.output.contains("Cargo.toml"), "output: {}", row.output);
 }

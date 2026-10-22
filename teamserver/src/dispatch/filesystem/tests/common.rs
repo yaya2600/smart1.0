@@ -83,13 +83,26 @@ pub(in crate::dispatch::filesystem) async fn dir_test_deps()
     (registry, db, events, downloads)
 }
 
+/// 建立测试依赖，并预先注册指定 agent。
+///
+/// 文件系统回调现在会把结果写入 `agent_responses` 表，该表对 `agents.agent_id`
+/// 有外键约束；没有注册 agent 时落库会返回 `FOREIGN KEY constraint failed`。
+/// 所有会走到落库路径的测试都必须用这个版本。
+pub(in crate::dispatch::filesystem) async fn dir_test_deps_for(
+    agent_id: u32,
+) -> (AgentRegistry, Database, EventBus, DownloadTracker) {
+    let (registry, db, events, downloads) = dir_test_deps().await;
+    registry.insert(stub_agent(agent_id)).await.expect("insert stub agent");
+    (registry, db, events, downloads)
+}
+
 /// Invoke `handle_filesystem_callback` and return the first broadcast event.
 pub(in crate::dispatch::filesystem) async fn call_and_recv(
     payload: &[u8],
     agent_id: u32,
     request_id: u32,
 ) -> OperatorMessage {
-    let (registry, db, events, downloads) = dir_test_deps().await;
+    let (registry, db, events, downloads) = dir_test_deps_for(agent_id).await;
     let mut rx = events.subscribe();
     handle_filesystem_callback(
         &registry, &db, &events, &downloads, None, agent_id, request_id, payload,
@@ -108,7 +121,7 @@ pub(in crate::dispatch::filesystem) async fn call_and_expect_error(
     agent_id: u32,
     request_id: u32,
 ) -> CommandDispatchError {
-    let (registry, db, events, downloads) = dir_test_deps().await;
+    let (registry, db, events, downloads) = dir_test_deps_for(agent_id).await;
     handle_filesystem_callback(
         &registry, &db, &events, &downloads, None, agent_id, request_id, payload,
     )

@@ -22,9 +22,10 @@ use crate::{
 use super::super::transfer::byte_count;
 use super::super::{
     CallbackParser, CommandDispatchError, DownloadState, DownloadTracker, LootContext,
-    agent_response_event, agent_response_event_with_extra, insert_loot_record, loot_context,
-    loot_new_event, metadata_with_context,
+    agent_response_event_with_extra, insert_loot_record, loot_context, loot_new_event,
+    metadata_with_context,
 };
+use super::emit_fs_response;
 
 pub(super) async fn handle_download(
     registry: &AgentRegistry,
@@ -114,14 +115,18 @@ pub(super) async fn handle_download(
                             "failed to persist download.rejected audit entry"
                         );
                     }
-                    events.broadcast(agent_response_event(
+                    emit_fs_response(
+                        registry,
+                        database,
+                        events,
                         agent_id,
-                        u32::from(DemonCommand::CommandFs),
                         request_id,
                         "Error",
                         &msg,
+                        std::collections::BTreeMap::new(),
                         None,
-                    )?);
+                    )
+                    .await?;
                 }
                 Err(error) => return Err(error),
             }
@@ -194,14 +199,18 @@ pub(super) async fn handle_download(
                             "failed to persist download.rejected audit entry"
                         );
                     }
-                    events.broadcast(agent_response_event(
+                    emit_fs_response(
+                        registry,
+                        database,
+                        events,
                         agent_id,
-                        u32::from(DemonCommand::CommandFs),
                         request_id,
                         "Error",
                         &msg,
+                        std::collections::BTreeMap::new(),
                         None,
-                    )?);
+                    )
+                    .await?;
                 }
                 Err(error) => return Err(error),
             }
