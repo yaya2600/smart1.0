@@ -21,9 +21,10 @@ use crate::{
 
 use super::super::transfer::byte_count;
 use super::super::{
-    CallbackParser, CommandDispatchError, DownloadState, DownloadTracker, LootContext,
-    agent_response_event_with_extra, insert_loot_record, loot_context, loot_new_event,
-    metadata_with_context,
+    AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
+    LootContext, agent_response_event_with_extra, enrich_loot_context_with_request_id,
+    insert_loot_record, loot_context, loot_new_event, metadata_with_context,
+    persist_agent_response_record,
 };
 use super::emit_fs_response;
 
@@ -221,6 +222,19 @@ pub(super) async fn handle_download(
                 if reason == 0 {
                     let record =
                         persist_download(database, agent_id, file_id, &state, &context).await?;
+                    // 完成回执必须落库：master 文件页轮询的是 REST
+                    // GET /agents/{id}/output，只广播 WebSocket 会让界面一直等到超时。
+                    persist_download_outcome(
+                        database,
+                        &context,
+                        agent_id,
+                        state.request_id,
+                        file_id,
+                        &state.remote_path,
+                        "Good",
+                        &format!("Finished download of file: {}", state.remote_path),
+                    )
+                    .await?;
                     events.broadcast(loot_new_event(
                         &record,
                         u32::from(DemonCommand::CommandFs),
@@ -240,6 +254,18 @@ pub(super) async fn handle_download(
                         warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to emit python loot_captured event");
                     }
                 } else {
+                    // 取消同样要落终态，否则前端会把它当成进度事件一直等下去。
+                    persist_download_outcome(
+                        database,
+                        &context,
+                        agent_id,
+                        state.request_id,
+                        file_id,
+                        &state.remote_path,
+                        "Error",
+                        &format!("Download cancelled by agent: {}", state.remote_path),
+                    )
+                    .await?;
                     events.broadcast(download_progress_event(
                         agent_id,
                         u32::from(DemonCommand::CommandFs),
@@ -261,6 +287,41 @@ pub(super) async fn handle_download(
         }
     }
     Ok(())
+}
+
+/// 把下载终态写进 agent_responses，供 REST /agents/{id}/output 轮询。
+///
+/// 只落定位字段，不落 MiscData（整份文件的 base64），避免数据库随下载体积膨胀。
+/// context 可能因任务队列淘汰而缺少 task_id，这里用 request_id 补齐，
+/// 保证与 REST 下发时返回的 task_id 一致。
+async fn persist_download_outcome(
+    database: &Database,
+    context: &LootContext,
+    agent_id: u32,
+    request_id: u32,
+    file_id: u32,
+    remote_path: &str,
+    kind: &str,
+    message: &str,
+) -> Result<(), CommandDispatchError> {
+    persist_agent_response_record(
+        database,
+        &AgentResponseEntry {
+            agent_id,
+            command_id: u32::from(DemonCommand::CommandFs),
+            request_id,
+            kind: kind.to_owned(),
+            message: message.to_owned(),
+            extra: BTreeMap::from([
+                ("MiscType".to_owned(), Value::String("download".to_owned())),
+                ("FileID".to_owned(), Value::String(format!("{file_id:08X}"))),
+                ("FileName".to_owned(), Value::String(remote_path.to_owned())),
+            ]),
+            output: String::new(),
+        },
+        &enrich_loot_context_with_request_id(context, request_id),
+    )
+    .await
 }
 
 pub(in crate::dispatch) fn parse_file_open_header(

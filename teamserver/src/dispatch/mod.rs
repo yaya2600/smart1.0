@@ -62,6 +62,7 @@ use download::{DOWNLOAD_TRACKER_AGGREGATE_CAP_MULTIPLIER, DownloadState};
 #[allow(unused_imports)]
 use response::{
     AgentResponseEntry, CredentialCapture, LootContext, agent_response_event,
+    enrich_loot_context_with_request_id,
     agent_response_event_with_extra, agent_response_event_with_extra_and_context,
     agent_response_extra, bool_string, broadcast_and_persist_agent_response,
     broadcast_credential_event, extract_credentials, insert_loot_record, job_state_name,

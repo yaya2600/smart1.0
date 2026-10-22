@@ -305,6 +305,8 @@ fn build_download_invalid_mode_payload(file_id: u32, mode: u32) -> Vec<u8> {
 #[tokio::test]
 async fn download_close_nonzero_reason_emits_removed_and_discards_loot() {
     let (registry, db, events, downloads) = dir_test_deps().await;
+    // 终态要写入 agent_responses，该表对 agents 有外键，先把 agent 建档。
+    registry.insert(stub_agent(0xFA01)).await.expect("insert agent");
     let mut rx = events.subscribe();
     let agent_id = 0xFA01;
     let file_id = 0x77;
@@ -659,6 +661,72 @@ fn download_progress_event_removed_state() {
         panic!("expected AgentResponse");
     };
     assert_eq!(msg.info.extra.get("State").and_then(|v| v.as_str()), Some("Removed"),);
+}
+
+// --- 落库回归：master 文件页轮询 REST，不订阅 WebSocket ---
+
+/// 下载完成回执必须写入 `agent_responses`。
+///
+/// 只广播 `download_complete_event` 时，`GET /agents/{id}/output` 永远看不到
+/// 终态，界面会一直等到超时（本轮 UI 下载失败的根因）。
+#[tokio::test]
+async fn download_completion_is_persisted_for_rest_polling() {
+    let (registry, db, events, downloads) = dir_test_deps().await;
+    registry.insert(stub_agent(0xFA04)).await.expect("insert agent");
+    let agent_id = 0xFA04;
+    let file_id = 0x43;
+    let request_id = 0xDE;
+    let remote_path = "C:\\Users\\admin\\report.txt";
+    let chunk_data = b"persisted-download";
+    let expected_size = chunk_data.len() as u64;
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        None,
+        agent_id,
+        request_id,
+        &build_download_open_payload(file_id, expected_size, remote_path),
+    )
+    .await
+    .expect("open should succeed");
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        None,
+        agent_id,
+        request_id,
+        &build_download_write_payload(file_id, chunk_data),
+    )
+    .await
+    .expect("write should succeed");
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        None,
+        agent_id,
+        request_id,
+        &build_download_close_payload(file_id, 0),
+    )
+    .await
+    .expect("close should succeed");
+
+    let rows = db.agent_responses().list_for_agent(agent_id).await.expect("list responses");
+    let expected_message = format!("Finished download of file: {remote_path}");
+    let row = rows
+        .iter()
+        .find(|r| r.message == expected_message)
+        .expect("完成回执必须落库，否则 master 传输历史轮询不到");
+    assert_eq!(row.response_type, "Good");
+    assert_eq!(row.request_id, request_id);
+    // 任务队列里没有对应 job 时，用 request_id 补齐 task_id，与 REST 下发的编号一致。
+    assert_eq!(row.task_id.as_deref(), Some("000000DE"));
 }
 
 // --- Direct unit tests for download_complete_event ---
