@@ -1,0 +1,25 @@
+# 统一行尾策略：仓库内一律以 LF 存储与检出，避免 Windows 上 rustfmt / 编辑器
+# 写入 LF 后与索引产生 stat 缓存过期造成的“伪修改”噪声。
+* text=auto eol=lf
+
+# Windows 批处理与 PowerShell 脚本按 CRLF 检出，避免解释器解析异常。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制资产禁止行尾转换，否则会破坏文件内容。
+*.bin binary
+*.exe binary
+*.dll binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.zip binary
+*.gz binary
+
+# 以下两个第三方头文件历史上以 CRLF 入库，且 demon 目录为冻结副本，
+# 保持原样不做行尾规范化，避免产生 4.5 万行级伪差异。
+agent/demon/include/common/Native.h -text
+agent/archon/include/common/Native.h -text
+
