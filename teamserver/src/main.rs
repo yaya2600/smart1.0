@@ -14,7 +14,7 @@ use red_cell::{
     DatabaseBackupScheduler, DatabaseHealthMonitor, DbMasterKey, EventBus, ListenerManager,
     ListenerManagerError, LoginRateLimiter, NormalizedMakeService, OperatorConnectionManager,
     PayloadBuildError, PayloadBuilderService, PluginRuntime, SocketRelayManager, TeamserverState,
-    WriteQueue, build_router, spawn_agent_liveness_monitor,
+    UploadSessionStore, WriteQueue, build_router, spawn_agent_liveness_monitor,
 };
 use red_cell_common::config::{Profile, ProfileValidationError};
 use red_cell_common::tls::{
@@ -310,6 +310,7 @@ async fn main() -> Result<()> {
         plugins_failed,
         metrics: metrics_handle,
         corpus_dir,
+        upload_sessions: UploadSessionStore::new(),
         session_ws_max_message_size: None,
     };
     let router = build_router(state.clone());

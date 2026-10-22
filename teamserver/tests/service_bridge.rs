@@ -65,6 +65,7 @@ async fn spawn_service_server(
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         session_ws_max_message_size: None,
+        upload_sessions: red_cell::UploadSessionStore::new(),
     };
 
     let tcp = TcpListener::bind("127.0.0.1:0").await?;

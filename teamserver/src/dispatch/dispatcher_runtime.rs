@@ -99,7 +99,9 @@ pub(in crate::dispatch) async fn handle_get_job(
         }
     }
 
-    let jobs = registry.dequeue_jobs(agent_id).await?;
+    // 限量派发：大文件上传队列可能积压上千个 4 MiB 分块，全量取出会在
+    // 构造响应时把明文与密文同时驻留内存。每次最多 MAX_JOBS_PER_DISPATCH 个。
+    let jobs = registry.dequeue_jobs_limited(agent_id, crate::MAX_JOBS_PER_DISPATCH).await?;
     if jobs.is_empty() {
         // Send DEMON_COMMAND_NO_JOB so the Demon agent's CommandDispatcher loop
         // keeps running and calls JobCheckList() to drain piped-process output.

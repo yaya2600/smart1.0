@@ -22,6 +22,7 @@ pub mod payload;
 mod profile;
 mod server_logs;
 pub(crate) mod session;
+pub mod transfers;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -69,6 +70,14 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/agents/{id}/debug/packet-ring", get(agents::get_agent_packet_ring))
         .route("/agents/{id}/upload", post(agents::transfer::agent_upload))
         .route("/agents/{id}/download", post(agents::transfer::agent_download))
+        .route("/agents/{id}/upload/init", post(agents::upload_session::upload_init))
+        .route("/agents/{id}/upload/{upload_id}/chunk", post(agents::upload_session::upload_chunk))
+        .route(
+            "/agents/{id}/upload/{upload_id}/commit",
+            post(agents::upload_session::upload_commit),
+        )
+        .route("/agents/{id}/upload/{upload_id}/status", get(agents::upload_session::upload_status))
+        .route("/agents/{id}/upload/{upload_id}", delete(agents::upload_session::upload_cancel))
         .route("/audit", get(audit::list_audit).post(audit::create_audit))
         .route("/audit/purge", delete(audit::purge_audit))
         .route("/session-activity", get(audit::list_session_activity))
@@ -78,6 +87,8 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/jobs/{agent_id}/{request_id}", get(loot::get_job))
         .route("/loot", get(loot::list_loot))
         .route("/loot/{id}", get(loot::get_loot))
+        .route("/transfers", get(transfers::list_transfers).delete(transfers::clear_transfers))
+        .route("/transfers/{id}", delete(transfers::delete_transfer))
         .route(
             "/agents/{id}/groups",
             get(agents::groups::get_agent_groups).put(agents::groups::set_agent_groups),

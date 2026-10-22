@@ -3,8 +3,6 @@
 //! Covers payload parsers (`parse_file_*`), the `DownloadTracker` state machine
 //! via the Download subcommand, operator event shape, and loot persistence.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use red_cell_common::operator::OperatorMessage;
 use tokio::time::{Duration, timeout};
@@ -16,13 +14,28 @@ use crate::dispatch::{DownloadState, DownloadTracker, LootContext};
 use super::super::CommandDispatchError;
 use super::super::download::{
     download_complete_event, download_progress_event, parse_file_chunk, parse_file_close,
-    parse_file_open_header, persist_download,
+    parse_file_open_header, persist_download, take_over_spool_file,
 };
 use super::super::handle_filesystem_callback;
 
 use super::common::{add_u32_le, add_u64_le, add_utf16_le, dir_test_deps, stub_agent};
 
 const CMD_ID: u32 = 0x1234;
+
+/// 生成一个只含 `content` 的临时 spool 文件，模拟落盘后的下载产物。
+async fn write_spool(content: &[u8]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "red-cell-test-spool-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("epoch")
+            .as_nanos()
+    ));
+    tokio::fs::create_dir_all(&dir).await.expect("create dir");
+    let path = dir.join("spool.part");
+    tokio::fs::write(&path, content).await.expect("write spool");
+    path
+}
 
 #[test]
 fn parse_file_open_header_happy_path() {
@@ -151,7 +164,8 @@ fn sample_download_state() -> DownloadState {
         request_id: 1,
         remote_path: "C:\\loot\\flag.txt".to_owned(),
         expected_size: 1024,
-        data: Vec::new(),
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
         started_at: "2026-03-17T00:00:00Z".to_owned(),
     }
 }
@@ -180,7 +194,7 @@ async fn finish_without_start_returns_none() {
 }
 
 #[tokio::test]
-async fn finish_after_start_returns_state() {
+async fn finish_after_start_returns_state() -> Result<(), Box<dyn std::error::Error>> {
     let tracker = DownloadTracker::new(1024 * 1024);
     let agent_id = 0x1234_5678;
     let file_id = 7;
@@ -188,7 +202,15 @@ async fn finish_after_start_returns_state() {
 
     tracker.start(agent_id, file_id, state.clone()).await.expect("start should succeed");
     let finished = tracker.finish(agent_id, file_id).await;
-    assert_eq!(finished, Some(state));
+    // tracker.start 会用真实暂存文件替换传入的 spool_path，故逐字段断言。
+    let finished = finished.expect("finish should return state");
+    assert_eq!(finished.request_id, state.request_id);
+    assert_eq!(finished.remote_path, state.remote_path);
+    assert_eq!(finished.expected_size, state.expected_size);
+    assert_eq!(finished.received_bytes, state.received_bytes);
+    assert_eq!(finished.started_at, state.started_at);
+    assert_eq!(tokio::fs::read(&finished.spool_path).await?, Vec::<u8>::new());
+    Ok(())
 }
 
 #[tokio::test]
@@ -534,25 +556,12 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
         panic!("expected AgentResponse for completion, got {complete_event:?}");
     };
     assert_eq!(complete_msg.info.extra.get("MiscType").and_then(|v| v.as_str()), Some("download"),);
-    // MiscData should be base64 of the file content
-    let misc_data_b64 =
-        complete_msg.info.extra.get("MiscData").and_then(|v| v.as_str()).expect("MiscData present");
-    let decoded = BASE64_STANDARD.decode(misc_data_b64).expect("valid base64");
-    assert_eq!(decoded, chunk_data, "MiscData should contain the downloaded file bytes");
-
-    // MiscData2 = base64(remote_path) + ";" + byte_count(size)
-    let misc_data2 = complete_msg
-        .info
-        .extra
-        .get("MiscData2")
-        .and_then(|v| v.as_str())
-        .expect("MiscData2 present");
-    let expected_b64_path = BASE64_STANDARD.encode(remote_path.as_bytes());
-    assert!(
-        misc_data2.starts_with(&expected_b64_path),
-        "MiscData2 should start with base64-encoded path"
+    // 完成事件只回放字节数，文件本体由 loot 落盘承载
+    assert_eq!(
+        complete_msg.info.extra.get("SizeBytes").and_then(|v| v.as_str()),
+        Some(chunk_data.len().to_string().as_str()),
+        "SizeBytes 应等于已传输字节数"
     );
-    assert!(misc_data2.contains(';'), "MiscData2 should contain separator");
 
     // Verify loot persisted in database
     let loot = db.loot().list_for_agent(agent_id).await.expect("loot query");
@@ -562,7 +571,13 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
     assert_eq!(record.name, "secret.docx");
     assert_eq!(record.file_path.as_deref(), Some(remote_path));
     assert_eq!(record.size_bytes, Some(chunk_data.len() as i64));
-    assert_eq!(record.data.as_deref(), Some(chunk_data.as_slice()));
+    assert!(record.data.is_none(), "大文件不写 BLOB，改为落盘");
+    let stored_path = record.storage_path.as_deref().expect("storage_path 应存在");
+    assert_eq!(
+        tokio::fs::read(stored_path).await.expect("读取落盘产物"),
+        chunk_data,
+        "落盘产物内容应与下载内容一致"
+    );
     assert!(record.id.is_some(), "record should have a database ID");
 
     // Verify metadata fields
@@ -737,7 +752,8 @@ fn download_complete_event_encodes_data_and_path() {
         request_id: 0x10,
         remote_path: "C:\\loot\\secrets.zip".to_owned(),
         expected_size: 4,
-        data: vec![0xDE, 0xAD, 0xBE, 0xEF],
+        received_bytes: 4,
+        spool_path: std::path::PathBuf::new(),
         started_at: "2026-03-17T12:00:00Z".to_owned(),
     };
 
@@ -756,18 +772,14 @@ fn download_complete_event_encodes_data_and_path() {
         Some("C:\\loot\\secrets.zip"),
     );
 
-    // MiscData = base64(data)
-    let misc_data = msg.info.extra.get("MiscData").and_then(|v| v.as_str()).expect("MiscData");
-    let decoded = BASE64_STANDARD.decode(misc_data).expect("valid base64");
-    assert_eq!(decoded, &[0xDE, 0xAD, 0xBE, 0xEF]);
-
-    // MiscData2 = base64(path) + ";" + byte_count(size)
-    let misc_data2 = msg.info.extra.get("MiscData2").and_then(|v| v.as_str()).expect("MiscData2");
-    let parts: Vec<&str> = misc_data2.splitn(2, ';').collect();
-    assert_eq!(parts.len(), 2, "MiscData2 should have two semicolon-separated parts");
-    let decoded_path = BASE64_STANDARD.decode(parts[0]).expect("base64 path");
-    assert_eq!(String::from_utf8_lossy(&decoded_path), "C:\\loot\\secrets.zip");
-    assert_eq!(parts[1], "4 B", "byte_count(4) should be '4 B'");
+    // 文件本体已落盘，事件只回放字节数，不再携带 base64 内容
+    assert!(msg.info.extra.get("MiscData").is_none(), "MiscData 已移除");
+    assert!(msg.info.extra.get("MiscData2").is_none(), "MiscData2 已移除");
+    assert_eq!(
+        msg.info.extra.get("SizeBytes").and_then(|v| v.as_str()),
+        Some("4"),
+        "SizeBytes 应为已接收字节数"
+    );
 
     // Kind should be "Good"
     let kind = msg.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");
@@ -780,7 +792,8 @@ fn download_complete_event_empty_data() {
         request_id: 0x01,
         remote_path: "C:\\empty.bin".to_owned(),
         expected_size: 0,
-        data: Vec::new(),
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
         started_at: "2026-03-17T00:00:00Z".to_owned(),
     };
 
@@ -792,9 +805,11 @@ fn download_complete_event_empty_data() {
         panic!("expected AgentResponse");
     };
 
-    let misc_data = msg.info.extra.get("MiscData").and_then(|v| v.as_str()).expect("MiscData");
-    let decoded = BASE64_STANDARD.decode(misc_data).expect("valid base64");
-    assert!(decoded.is_empty(), "empty download data should decode to empty");
+    assert_eq!(
+        msg.info.extra.get("SizeBytes").and_then(|v| v.as_str()),
+        Some("0"),
+        "零字节下载的 SizeBytes 应为 0"
+    );
 }
 
 // --- Direct unit tests for persist_download ---
@@ -808,7 +823,8 @@ async fn persist_download_extracts_filename_from_windows_path() {
         request_id: 0x10,
         remote_path: "C:\\Users\\admin\\Desktop\\flag.txt".to_owned(),
         expected_size: 5,
-        data: b"hello".to_vec(),
+        received_bytes: 5,
+        spool_path: write_spool(b"hello").await,
         started_at: "2026-03-17T12:00:00Z".to_owned(),
     };
     let context = LootContext::default();
@@ -820,7 +836,8 @@ async fn persist_download_extracts_filename_from_windows_path() {
     assert_eq!(record.kind, "download");
     assert_eq!(record.file_path.as_deref(), Some("C:\\Users\\admin\\Desktop\\flag.txt"),);
     assert_eq!(record.size_bytes, Some(5));
-    assert_eq!(record.data.as_deref(), Some(b"hello".as_slice()));
+    let stored_path = record.storage_path.as_deref().expect("storage_path 应存在");
+    assert_eq!(tokio::fs::read(stored_path).await.expect("读取产物"), b"hello");
     assert!(record.id.is_some(), "should have a database-assigned ID");
 }
 
@@ -833,7 +850,8 @@ async fn persist_download_extracts_filename_from_unix_path() {
         request_id: 0x20,
         remote_path: "/home/user/docs/report.pdf".to_owned(),
         expected_size: 3,
-        data: b"pdf".to_vec(),
+        received_bytes: 3,
+        spool_path: write_spool(b"pdf").await,
         started_at: "2026-03-17T12:00:00Z".to_owned(),
     };
     let context = LootContext::default();
@@ -853,7 +871,8 @@ async fn persist_download_bare_filename_no_separators() {
         request_id: 0x30,
         remote_path: "standalone.exe".to_owned(),
         expected_size: 2,
-        data: b"MZ".to_vec(),
+        received_bytes: 2,
+        spool_path: write_spool(b"MZ").await,
         started_at: "2026-03-17T12:00:00Z".to_owned(),
     };
     let context = LootContext::default();
@@ -873,7 +892,8 @@ async fn persist_download_metadata_includes_file_id_and_timestamps() {
         request_id: 0xFF,
         remote_path: "C:\\meta.bin".to_owned(),
         expected_size: 999,
-        data: vec![0; 10],
+        received_bytes: 10,
+        spool_path: write_spool(&[0u8; 10]).await,
         started_at: "2026-03-17T08:30:00Z".to_owned(),
     };
     let context = LootContext::default();
@@ -886,4 +906,64 @@ async fn persist_download_metadata_includes_file_id_and_timestamps() {
     assert_eq!(meta.get("request_id").and_then(|v| v.as_str()), Some("FF"),);
     assert_eq!(meta.get("expected_size").and_then(|v| v.as_str()), Some("999"),);
     assert_eq!(meta.get("started_at").and_then(|v| v.as_str()), Some("2026-03-17T08:30:00Z"),);
+}
+
+// --- Direct unit tests for take_over_spool_file ---
+
+/// 暂存文件被移入 loot 目录后：源文件消失、落点内容一致、BLOB 为空。
+#[tokio::test]
+async fn take_over_spool_file_moves_content_into_loot_dir() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let registry = AgentRegistry::new(db.clone());
+    registry.insert(stub_agent(0xE1)).await.expect("insert agent");
+
+    let spool = write_spool(b"loot-bytes").await;
+    let state = DownloadState {
+        request_id: 0x11,
+        remote_path: "C:\\Users\\neo\\secret.txt".to_owned(),
+        expected_size: 10,
+        received_bytes: 10,
+        spool_path: spool.clone(),
+        started_at: "2026-03-17T09:00:00Z".to_owned(),
+    };
+
+    let target = take_over_spool_file(&db, 0xE1, 0x21, &state, "secret.txt")
+        .await
+        .expect("take over should succeed");
+
+    // 落点应位于 loot 目录下，且源暂存文件已被移走。
+    assert!(target.starts_with(db.loot_dir()), "落点应位于 loot 目录: {}", target.display());
+    assert!(!spool.exists(), "接管后源暂存文件应被移除");
+    assert_eq!(tokio::fs::read(&target).await.expect("read loot"), b"loot-bytes");
+}
+
+/// 同名文件二次落盘时不得互相覆盖，而是追加序号。
+#[tokio::test]
+async fn take_over_spool_file_appends_sequence_on_name_collision() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let registry = AgentRegistry::new(db.clone());
+    registry.insert(stub_agent(0xE2)).await.expect("insert agent");
+
+    // spool 是异步创建的临时文件，闭包里不能 await，先逐一建好再组装状态。
+    let spool_first = write_spool(b"abc").await;
+    let spool_second = write_spool(b"abc").await;
+    let make_state = |request_id: u32, spool_path: std::path::PathBuf| DownloadState {
+        request_id,
+        remote_path: "C:\\dup.bin".to_owned(),
+        expected_size: 3,
+        received_bytes: 3,
+        spool_path,
+        started_at: "2026-03-17T09:30:00Z".to_owned(),
+    };
+
+    let first = take_over_spool_file(&db, 0xE2, 0x31, &make_state(0x01, spool_first), "dup.bin")
+        .await
+        .expect("first take over should succeed");
+    let second = take_over_spool_file(&db, 0xE2, 0x32, &make_state(0x02, spool_second), "dup.bin")
+        .await
+        .expect("second take over should succeed");
+
+    assert_ne!(first, second, "同名落盘不得覆盖前一个文件");
+    assert_eq!(tokio::fs::read(&first).await.expect("read first"), b"abc");
+    assert_eq!(tokio::fs::read(&second).await.expect("read second"), b"abc");
 }

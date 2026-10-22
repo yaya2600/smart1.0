@@ -319,8 +319,10 @@ mod tests {
         // Verify data is intact.
         let finished = downloads.finish(agent_id, file_id).await;
         let state = finished.expect("download at exact limit should still be tracked");
-        assert_eq!(state.data.len(), 64);
-        assert!(state.data.iter().all(|&b| b == 0xCC));
+        assert_eq!(state.received_bytes, 64);
+        let on_disk = tokio::fs::read(&state.spool_path).await.expect("spool readable");
+        assert_eq!(on_disk.len(), 64);
+        assert!(on_disk.iter().all(|&b| b == 0xCC));
     }
 
     #[tokio::test]

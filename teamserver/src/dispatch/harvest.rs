@@ -76,6 +76,7 @@ pub(super) async fn handle_harvest_callback(
                     &context,
                     request_id,
                 )),
+                storage_path: None,
             },
         )
         .await?;

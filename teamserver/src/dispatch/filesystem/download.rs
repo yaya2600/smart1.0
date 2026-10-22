@@ -6,8 +6,6 @@
 
 use std::collections::BTreeMap;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use red_cell_common::demon::DemonCommand;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -38,7 +36,10 @@ pub(super) async fn handle_download(
     request_id: u32,
     parser: &mut CallbackParser<'_>,
 ) -> Result<(), CommandDispatchError> {
-    let context = loot_context(registry, agent_id, request_id).await;
+    let context = enrich_loot_context_with_request_id(
+        &loot_context(registry, agent_id, request_id).await,
+        request_id,
+    );
     let mode = parser.read_u32("filesystem download mode")?;
     let file_id = parser.read_u32("filesystem download file id")?;
     match mode {
@@ -54,7 +55,9 @@ pub(super) async fn handle_download(
                         request_id,
                         remote_path: remote_path.clone(),
                         expected_size,
-                        data: Vec::new(),
+                        received_bytes: 0,
+                        // 真实路径由 DownloadTracker::start 生成，这里只放占位值。
+                        spool_path: std::path::PathBuf::new(),
                         started_at,
                     },
                 )
@@ -142,7 +145,7 @@ pub(super) async fn handle_download(
                         state.request_id,
                         file_id,
                         &state.remote_path,
-                        state.data.len() as u64,
+                        state.received_bytes,
                         state.expected_size,
                         "InProgress",
                     )?);
@@ -241,6 +244,14 @@ pub(super) async fn handle_download(
                         state.request_id,
                         &context,
                     )?);
+                    update_transfer_terminal(
+                        database,
+                        &context.task_id,
+                        crate::database::TransferStatus::Success,
+                        None,
+                        state.received_bytes,
+                    )
+                    .await;
                     events.broadcast(download_complete_event(
                         agent_id,
                         u32::from(DemonCommand::CommandFs),
@@ -266,13 +277,21 @@ pub(super) async fn handle_download(
                         &format!("Download cancelled by agent: {}", state.remote_path),
                     )
                     .await?;
+                    update_transfer_terminal(
+                        database,
+                        &context.task_id,
+                        crate::database::TransferStatus::Cancelled,
+                        Some("agent 端取消下载"),
+                        state.received_bytes,
+                    )
+                    .await;
                     events.broadcast(download_progress_event(
                         agent_id,
                         u32::from(DemonCommand::CommandFs),
                         state.request_id,
                         file_id,
                         &state.remote_path,
-                        state.data.len() as u64,
+                        state.received_bytes,
                         state.expected_size,
                         "Removed",
                     )?);
@@ -287,6 +306,30 @@ pub(super) async fn handle_download(
         }
     }
     Ok(())
+}
+
+/// 按 task id 更新传输历史的终态。
+///
+/// 失败只记录警告：历史是辅助数据，不能因为写历史失败而丢掉已经落盘的下载产物。
+async fn update_transfer_terminal(
+    database: &Database,
+    task_id: &str,
+    status: crate::database::TransferStatus,
+    error: Option<&str>,
+    transferred_bytes: u64,
+) {
+    if task_id.is_empty() {
+        return;
+    }
+    let bytes = i64::try_from(transferred_bytes).unwrap_or(i64::MAX);
+    let finished_at = OffsetDateTime::now_utc().format(&Rfc3339).ok();
+    if let Err(update_error) = database
+        .transfers()
+        .update_status_by_task(task_id, status, error, Some(bytes), finished_at.as_deref())
+        .await
+    {
+        warn!(task_id, %update_error, "failed to update transfer history");
+    }
 }
 
 /// 把下载终态写进 agent_responses，供 REST /agents/{id}/output 轮询。
@@ -388,6 +431,10 @@ pub(in crate::dispatch) fn parse_file_close(
     Ok(file_id)
 }
 
+/// 把下载暂存文件接管为 loot 产物，并在 `ts_loot` 中登记。
+///
+/// 只移动文件、不复制内容：同一卷内用 `rename`，跨卷时退化为
+/// 复制 + 删除。这样 GB 级下载不会在落库阶段再吃一份内存/磁盘。
 pub(in crate::dispatch) async fn persist_download(
     database: &Database,
     agent_id: u32,
@@ -403,6 +450,7 @@ pub(in crate::dispatch) async fn persist_download(
         .unwrap_or(state.remote_path.as_str())
         .trim_end_matches('\0')
         .to_owned();
+    let storage_path = take_over_spool_file(database, agent_id, file_id, state, &name).await?;
     insert_loot_record(
         database,
         LootRecord {
@@ -411,9 +459,10 @@ pub(in crate::dispatch) async fn persist_download(
             kind: "download".to_owned(),
             name,
             file_path: Some(state.remote_path.clone()),
-            size_bytes: Some(i64::try_from(state.data.len()).unwrap_or(i64::MAX)),
+            size_bytes: Some(i64::try_from(state.received_bytes).unwrap_or(i64::MAX)),
             captured_at: OffsetDateTime::now_utc().format(&Rfc3339)?,
-            data: Some(state.data.clone()),
+            data: None,
+            storage_path: Some(storage_path.to_string_lossy().into_owned()),
             metadata: Some(metadata_with_context(
                 [
                     ("file_id".to_owned(), Value::String(format!("{file_id:08X}"))),
@@ -428,6 +477,80 @@ pub(in crate::dispatch) async fn persist_download(
         },
     )
     .await
+}
+
+/// 把暂存文件移动到 loot 目录，返回最终绝对路径。
+///
+/// 文件名冲突时追加序号，避免同名下载互相覆盖。
+pub(in crate::dispatch) async fn take_over_spool_file(
+    database: &Database,
+    agent_id: u32,
+    file_id: u32,
+    state: &DownloadState,
+    name: &str,
+) -> Result<std::path::PathBuf, CommandDispatchError> {
+    let loot_dir = database.loot_dir();
+    tokio::fs::create_dir_all(&loot_dir).await.map_err(|error| {
+        CommandDispatchError::DownloadSpool {
+            agent_id,
+            file_id,
+            message: format!("create loot dir {}: {error}", loot_dir.display()),
+        }
+    })?;
+
+    let safe_name = sanitize_storage_name(name);
+    let mut target = loot_dir.join(format!("{agent_id:08X}-{file_id:08X}-{safe_name}"));
+    let mut sequence = 1u32;
+    while tokio::fs::try_exists(&target).await.unwrap_or(false) {
+        target = loot_dir.join(format!("{agent_id:08X}-{file_id:08X}-{sequence}-{safe_name}"));
+        sequence = sequence.saturating_add(1);
+        if sequence > u32::MAX / 2 {
+            break;
+        }
+    }
+
+    match tokio::fs::rename(&state.spool_path, &target).await {
+        Ok(()) => {}
+        Err(_) => {
+            // 跨卷（或目标文件系统不支持 rename）时复制后再删除暂存文件。
+            tokio::fs::copy(&state.spool_path, &target).await.map_err(|error| {
+                CommandDispatchError::DownloadSpool {
+                    agent_id,
+                    file_id,
+                    message: format!(
+                        "copy spool {} -> {}: {error}",
+                        state.spool_path.display(),
+                        target.display()
+                    ),
+                }
+            })?;
+            if let Err(error) = tokio::fs::remove_file(&state.spool_path).await {
+                tracing::warn!(
+                    agent_id,
+                    file_id,
+                    path = %state.spool_path.display(),
+                    %error,
+                    "删除下载暂存文件失败"
+                );
+            }
+        }
+    }
+
+    Ok(target)
+}
+
+/// 清洗落盘文件名：去掉路径分隔符与控制字符，避免逃出 loot 目录。
+fn sanitize_storage_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            ch if ch.is_control() => '_',
+            ch => ch,
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(['.', ' ']).to_owned();
+    if trimmed.is_empty() { "download.bin".to_owned() } else { trimmed }
 }
 
 pub(in crate::dispatch) fn download_progress_event(
@@ -470,6 +593,8 @@ pub(in crate::dispatch) fn download_complete_event(
     file_id: u32,
     state: &DownloadState,
 ) -> Result<red_cell_common::operator::OperatorMessage, CommandDispatchError> {
+    // 只广播定位信息，文件本体已落盘；把整份文件 base64 塞进事件会让
+    // WebSocket 帧随文件线性膨胀，大文件必然打爆前端与网络。
     agent_response_event_with_extra(
         agent_id,
         command_id,
@@ -480,15 +605,7 @@ pub(in crate::dispatch) fn download_complete_event(
             ("MiscType".to_owned(), Value::String("download".to_owned())),
             ("FileID".to_owned(), Value::String(format!("{file_id:08X}"))),
             ("FileName".to_owned(), Value::String(state.remote_path.clone())),
-            ("MiscData".to_owned(), Value::String(BASE64_STANDARD.encode(&state.data))),
-            (
-                "MiscData2".to_owned(),
-                Value::String(format!(
-                    "{};{}",
-                    BASE64_STANDARD.encode(state.remote_path.as_bytes()),
-                    byte_count(state.data.len() as u64)
-                )),
-            ),
+            ("SizeBytes".to_owned(), Value::String(state.received_bytes.to_string())),
         ]),
         String::new(),
     )

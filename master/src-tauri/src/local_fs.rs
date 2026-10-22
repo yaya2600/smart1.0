@@ -8,6 +8,7 @@
 //! 安全边界：所有路径都来自用户在界面里显式输入或点击的目录项；
 //! 文件名统一经过 `sanitize_download_name` 清洗，同名文件自动追加序号，
 //! 绝不覆盖已有文件。
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -22,6 +23,12 @@ use crate::api::{dedupe_path, sanitize_download_name};
 /// 上传内容要经 base64 塞进 JSON 再走 IPC，过大的文件会让 WebView2 与
 /// teamserver 的请求体同时膨胀；超过上限时明确报错，提示用户改用其它通道。
 const MAX_UPLOAD_BYTES: u64 = 32 * 1024 * 1024;
+
+/// 流式上传单块大小：4 MiB。
+///
+/// 分块上传不再受 MAX_UPLOAD_BYTES 限制，但单块仍要控制体积：
+/// 4 MiB 原文经 base64 后约 5.3 MiB，WebView2 IPC 与 teamserver 请求体都能从容处理。
+pub const UPLOAD_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
 /// 字节到 MiB 的换算基数，仅用于错误文案。
 const BYTES_PER_MIB: u64 = 1024 * 1024;
@@ -208,4 +215,94 @@ pub async fn local_write_base64(
     std::fs::write(&target, &bytes)
         .map_err(|error| format!("写入文件失败 {}：{error}", display_path(&target)))?;
     Ok(display_path(&target))
+}
+
+
+/// 本地文件元信息，供流式上传开始前确认大小与文件名。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFileStat {
+    /// 文件名（不含路径）。
+    pub name: String,
+    /// 完整绝对路径。
+    pub path: String,
+    /// 文件字节数。
+    pub size: u64,
+}
+
+/// 一次分块读取的结果。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFileChunk {
+    /// 本块在文件中的起始偏移（字节）。
+    pub offset: u64,
+    /// 本块内容的 base64 文本。
+    pub data: String,
+    /// true=已读到文件末尾，后续不应再请求下一块。
+    pub eof: bool,
+}
+
+/// 读取本地文件元信息（大小 / 名称 / 路径）。
+///
+/// 流式上传需要先知道总字节数，才能计算分块数量并展示总进度；
+/// 这里只读 metadata，不把文件内容载入内存。
+#[tauri::command]
+pub async fn local_file_stat(path: String) -> Result<LocalFileStat, String> {
+    let candidate = PathBuf::from(path.trim());
+    let metadata = std::fs::metadata(&candidate)
+        .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
+    if !metadata.is_file() {
+        return Err(format!("{} 不是普通文件", display_path(&candidate)));
+    }
+    let name = candidate
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| "upload.bin".to_string());
+    Ok(LocalFileStat { name, path: display_path(&candidate), size: metadata.len() })
+}
+
+/// 按偏移读取本地文件的一块内容，供流式上传使用。
+///
+/// 约束：
+/// - `offset` 不得超过文件长度；
+/// - `length` 必须在 1..=`UPLOAD_CHUNK_BYTES` 之间，避免单次 IPC 体积失控；
+/// - 返回的 `eof` 表示本块是否已覆盖到文件末尾。
+#[tauri::command]
+pub async fn local_read_chunk(
+    path: String,
+    offset: u64,
+    length: u64,
+) -> Result<LocalFileChunk, String> {
+    if length == 0 || length > UPLOAD_CHUNK_BYTES {
+        return Err(format!(
+            "分块长度必须在 1..={} 字节之间，实际 {length}",
+            UPLOAD_CHUNK_BYTES
+        ));
+    }
+    let candidate = PathBuf::from(path.trim());
+    let metadata = std::fs::metadata(&candidate)
+        .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
+    if !metadata.is_file() {
+        return Err(format!("{} 不是普通文件", display_path(&candidate)));
+    }
+    let total = metadata.len();
+    if offset > total {
+        return Err(format!("分块偏移 {offset} 超过文件长度 {total}"));
+    }
+    let mut file = std::fs::File::open(&candidate)
+        .map_err(|error| format!("打开文件失败 {}：{error}", display_path(&candidate)))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| format!("定位文件偏移失败 {}：{error}", display_path(&candidate)))?;
+    let remaining = total.saturating_sub(offset);
+    let want = remaining.min(length);
+    let mut buffer = Vec::with_capacity(usize::try_from(want).unwrap_or(0));
+    file.take(want)
+        .read_to_end(&mut buffer)
+        .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))?;
+    let read = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
+    Ok(LocalFileChunk {
+        offset,
+        data: BASE64.encode(buffer),
+        eof: offset.saturating_add(read) >= total,
+    })
 }

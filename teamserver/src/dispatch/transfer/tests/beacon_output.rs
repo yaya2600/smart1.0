@@ -527,9 +527,11 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
     assert!(download_loot.is_some(), "expected a 'download' loot record; got: {loot_records:?}");
     let loot = download_loot.expect("unwrap");
     assert_eq!(loot.name, "data.txt", "loot name should be the filename");
+    assert_eq!(loot.data, None, "loot data should be spooled to disk, not kept in memory");
+    let stored = loot.storage_path.as_deref().expect("storage_path 应存在");
     assert_eq!(
-        loot.data.as_deref(),
-        Some(b"Hello, World!".as_slice()),
+        tokio::fs::read(stored).await?,
+        b"Hello, World!".as_slice(),
         "loot data should be the concatenated chunks"
     );
     Ok(())

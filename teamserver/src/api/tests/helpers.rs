@@ -63,6 +63,7 @@ pub(super) async fn test_router_with_database(
             plugins_failed: 0,
             metrics: crate::metrics::standalone_metrics_handle(),
             corpus_dir: None,
+            upload_sessions: crate::UploadSessionStore::new(),
             session_ws_max_message_size: None,
         }),
         agent_registry,
@@ -123,6 +124,7 @@ pub(super) async fn test_router_with_session_policy(
             plugins_failed: 0,
             metrics: crate::metrics::standalone_metrics_handle(),
             corpus_dir: None,
+            upload_sessions: crate::UploadSessionStore::new(),
             session_ws_max_message_size: None,
         }),
         agent_registry,
@@ -167,6 +169,7 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
         plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
+        upload_sessions: crate::UploadSessionStore::new(),
         session_ws_max_message_size: None,
     })
 }
@@ -223,6 +226,7 @@ pub(super) async fn test_router_with_connections(
             plugins_failed: 0,
             metrics: crate::metrics::standalone_metrics_handle(),
             corpus_dir: None,
+            upload_sessions: crate::UploadSessionStore::new(),
             session_ws_max_message_size: None,
         });
 

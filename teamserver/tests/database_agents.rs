@@ -369,6 +369,7 @@ async fn agent_delete_cascades_to_loot_rows() -> Result<(), TeamserverError> {
         captured_at: "2026-03-14T10:00:00Z".to_owned(),
         data: Some(vec![0xDE, 0xAD, 0xBE, 0xEF]),
         metadata: None,
+        storage_path: None,
     };
 
     let loot_id = loot.create(&record).await?;

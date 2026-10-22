@@ -110,6 +110,7 @@ pub(super) async fn handle_screenshot_callback(
                 &context,
                 request_id,
             )),
+            storage_path: None,
         },
     )
     .await?;
@@ -145,7 +146,6 @@ pub(super) async fn handle_screenshot_callback(
 
 #[cfg(test)]
 mod tests {
-    use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use red_cell_common::operator::OperatorMessage;
     use serde_json::Value;

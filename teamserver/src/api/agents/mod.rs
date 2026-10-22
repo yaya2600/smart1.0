@@ -8,6 +8,7 @@ pub(crate) mod tasking;
 pub(crate) mod groups;
 pub(crate) mod task_status;
 pub(crate) mod transfer;
+pub(crate) mod upload_session;
 
 pub(super) use access::{authorize_agent_access, operator_may_access_agent};
 pub(super) use debug::get_agent_packet_ring;
@@ -86,6 +87,8 @@ pub(crate) enum AgentApiError {
     Task(#[from] AgentCommandError),
     #[error("{0}")]
     Authorization(#[from] AuthorizationError),
+    #[error("{0}")]
+    Upload(#[from] crate::websocket::UploadSessionError),
 }
 
 impl IntoResponse for AgentApiError {
@@ -119,6 +122,21 @@ impl IntoResponse for AgentApiError {
             Self::Task(AgentCommandError::Teamserver(crate::TeamserverError::AgentNotFound {
                 ..
             })) => (StatusCode::NOT_FOUND, "agent_not_found"),
+            Self::Upload(crate::websocket::UploadSessionError::NotFound) => {
+                (StatusCode::NOT_FOUND, "upload_session_not_found")
+            }
+            Self::Upload(crate::websocket::UploadSessionError::Forbidden) => {
+                (StatusCode::FORBIDDEN, "upload_session_forbidden")
+            }
+            Self::Upload(
+                crate::websocket::UploadSessionError::NotReceiving
+                | crate::websocket::UploadSessionError::OffsetMismatch { .. }
+                | crate::websocket::UploadSessionError::ChunkOverflow
+                | crate::websocket::UploadSessionError::Incomplete { .. },
+            ) => (StatusCode::BAD_REQUEST, "invalid_upload_session"),
+            Self::Upload(crate::websocket::UploadSessionError::Io(_)) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "upload_session_io_error")
+            }
             Self::Teamserver(crate::TeamserverError::QueueFull { .. })
             | Self::Task(AgentCommandError::Teamserver(crate::TeamserverError::QueueFull {
                 ..

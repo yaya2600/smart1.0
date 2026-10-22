@@ -101,6 +101,7 @@ async fn two_operator_router() -> (Router, Database, AgentRegistry) {
         plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
+        upload_sessions: crate::UploadSessionStore::new(),
         session_ws_max_message_size: None,
     };
 
@@ -502,6 +503,7 @@ async fn seed_loot(database: &Database, agent_id: u32, kind: &str, name: &str) -
         captured_at: "2026-04-17T12:00:00Z".to_owned(),
         data: Some(b"abc".to_vec()),
         metadata: None,
+        storage_path: None,
     };
     database.loot().create(&record).await.expect("seed loot")
 }

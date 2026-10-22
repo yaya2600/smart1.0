@@ -76,6 +76,20 @@ pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 /// so operators never saw matching loot rows.
 pub const MAX_AGENT_MESSAGE_LEN: usize = 100 * 1024 * 1024; // 100 MiB
 
+/// 单个 MemFile 上传分块大小：4 MiB。
+///
+/// 大文件上传不再一次性把整份内容塞进一个 job（会同时撑爆 HTTP 请求体、
+/// teamserver 堆内存和 agent 内存），而是按这个粒度切块入队。
+/// 取 4 MiB 的权衡：足够摊薄每块的协议开销，又让队列水位控制保持灵敏。
+pub const UPLOAD_MEMFILE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+/// 单次 GET_JOB 最多派发的 job 数。
+///
+/// 大文件上传会在队列里留下成百上千个 MemFile 分块。若沿用「一次 drain 全部」
+/// 的行为，teamserver 会先构造一个与文件同样大的响应，直接 OOM。
+/// 限制为 8 个（约 32 MiB 明文）既保证吞吐，又把单次响应控制在安全范围。
+pub const MAX_JOBS_PER_DISPATCH: usize = 8;
+
 pub use corpus_capture::CorpusCapture;
 pub use dispatch::{CommandDispatchError, CommandDispatcher};
 pub use events::{EventBus, EventReceiver};
@@ -103,6 +117,7 @@ pub use sockets::{SocketRelayError, SocketRelayManager};
 pub use webhook::AuditWebhookNotifier;
 #[cfg(feature = "test-helpers")]
 pub use webhook::StuckDeliveryGuard;
+pub use websocket::UploadSessionStore;
 pub use websocket::{
     ActiveOperatorInfo, LoginRateLimiter, OperatorConnectionManager, routes as websocket_routes,
     websocket_handler,

@@ -77,15 +77,17 @@ async fn builtin_filesystem_download_handler_persists_loot_and_progress()
         Some(&Value::String("download".to_owned()))
     );
     assert_eq!(
-        done_message.info.extra.get("MiscData"),
-        Some(&Value::String(BASE64_STANDARD.encode(content)))
+        done_message.info.extra.get("SizeBytes"),
+        Some(&Value::String(content.len().to_string()))
     );
 
     let loot = database.loot().list_for_agent(0xABCD_EF11).await?;
     assert_eq!(loot.len(), 1);
     assert_eq!(loot[0].kind, "download");
     assert_eq!(loot[0].file_path.as_deref(), Some(remote_path));
-    assert_eq!(loot[0].data.as_deref(), Some(content.as_slice()));
+    assert_eq!(loot[0].data, None, "文件本体已落盘，BLOB 列应为空");
+    let stored = loot[0].storage_path.as_deref().expect("storage_path 应存在");
+    assert_eq!(tokio::fs::read(stored).await?, content);
     Ok(())
 }
 
@@ -152,7 +154,7 @@ async fn builtin_filesystem_download_handler_accumulates_multi_chunk_downloads_u
     assert_eq!(active[0].1.request_id, 0x9A);
     assert_eq!(active[0].1.remote_path, remote_path);
     assert_eq!(active[0].1.expected_size, 64);
-    assert_eq!(active[0].1.data, b"secret-bytes");
+    assert_eq!(active[0].1.received_bytes, 12);
     assert!(
         !active[0].1.started_at.is_empty(),
         "active filesystem download should preserve its start timestamp"
@@ -176,14 +178,12 @@ async fn builtin_filesystem_download_handler_accumulates_multi_chunk_downloads_u
     let OperatorMessage::AgentResponse(completion) = completion else {
         panic!("expected filesystem completion response");
     };
-    assert_eq!(
-        completion.info.extra.get("MiscData"),
-        Some(&Value::String(BASE64_STANDARD.encode(b"secret-bytes")))
-    );
-
+    assert_eq!(completion.info.extra.get("SizeBytes"), Some(&Value::String("12".to_owned())));
     let loot = database.loot().list_for_agent(0xABCD_EF12).await?;
     assert_eq!(loot.len(), 1);
-    assert_eq!(loot[0].data.as_deref(), Some(b"secret-bytes".as_slice()));
+    assert_eq!(loot[0].data, None, "文件本体已落盘，BLOB 列应为空");
+    let stored = loot[0].storage_path.as_deref().expect("storage_path 应存在");
+    assert_eq!(tokio::fs::read(stored).await?, b"secret-bytes".as_slice());
     assert_eq!(loot[0].file_path.as_deref(), Some(remote_path));
     Ok(())
 }
@@ -227,7 +227,8 @@ async fn builtin_filesystem_download_handler_rejects_writes_without_open()
 }
 
 #[tokio::test]
-async fn download_tracker_accumulates_multi_chunk_data_until_finish() {
+async fn download_tracker_accumulates_multi_chunk_data_until_finish()
+-> Result<(), Box<dyn std::error::Error>> {
     let tracker = DownloadTracker::new(64);
     tracker
         .start(
@@ -237,7 +238,8 @@ async fn download_tracker_accumulates_multi_chunk_data_until_finish() {
                 request_id: 0x71,
                 remote_path: "C:\\Temp\\multi.bin".to_owned(),
                 expected_size: 32,
-                data: Vec::new(),
+                received_bytes: 0,
+                spool_path: std::path::PathBuf::new(),
                 started_at: "2026-03-11T09:00:00Z".to_owned(),
             },
         )
@@ -245,26 +247,25 @@ async fn download_tracker_accumulates_multi_chunk_data_until_finish() {
         .expect("start should succeed");
 
     let first = tracker.append(0xABCD_EF51, 0x41, b"abc").await.expect("first chunk should append");
-    assert_eq!(first.data, b"abc");
+    assert_eq!(first.received_bytes, 3);
     assert_eq!(first.expected_size, 32);
 
     let second =
         tracker.append(0xABCD_EF51, 0x41, b"def").await.expect("second chunk should append");
-    assert_eq!(second.data, b"abcdef");
+    assert_eq!(second.received_bytes, 6);
     assert_eq!(second.expected_size, 32);
 
     let finished = tracker.finish(0xABCD_EF51, 0x41).await;
-    assert_eq!(
-        finished,
-        Some(DownloadState {
-            request_id: 0x71,
-            remote_path: "C:\\Temp\\multi.bin".to_owned(),
-            expected_size: 32,
-            data: b"abcdef".to_vec(),
-            started_at: "2026-03-11T09:00:00Z".to_owned(),
-        })
-    );
+    assert_eq!(finished.as_ref().map(|s| s.request_id), Some(0x71));
+    assert_eq!(finished.as_ref().map(|s| s.remote_path.as_str()), Some("C:\\Temp\\multi.bin"));
+    assert_eq!(finished.as_ref().map(|s| s.expected_size), Some(32));
+    assert_eq!(finished.as_ref().map(|s| s.received_bytes), Some(6));
+    assert_eq!(finished.as_ref().map(|s| s.started_at.as_str()), Some("2026-03-11T09:00:00Z"));
+    // 分块内容应写入暂存文件，finish 后读回校验。
+    let spool = finished.as_ref().map(|s| s.spool_path.clone()).expect("spool_path 应存在");
+    assert_eq!(tokio::fs::read(&spool).await?, b"abcdef".as_slice());
     assert_eq!(tracker.finish(0xABCD_EF51, 0x41).await, None);
+    Ok(())
 }
 
 #[tokio::test]
@@ -278,7 +279,8 @@ async fn download_tracker_keeps_partial_downloads_active_until_finish() {
                 request_id: 0x73,
                 remote_path: "C:\\Temp\\pending.bin".to_owned(),
                 expected_size: 32,
-                data: Vec::new(),
+                received_bytes: 0,
+                spool_path: std::path::PathBuf::new(),
                 started_at: "2026-03-11T09:10:00Z".to_owned(),
             },
         )
@@ -287,7 +289,7 @@ async fn download_tracker_keeps_partial_downloads_active_until_finish() {
 
     let partial =
         tracker.append(0xABCD_EF54, 0x44, b"partial").await.expect("partial chunk should append");
-    assert_eq!(partial.data, b"partial");
+    assert_eq!(partial.received_bytes, 7);
     assert_eq!(partial.expected_size, 32);
 
     let active = tracker.active_for_agent(0xABCD_EF54).await;
@@ -316,14 +318,15 @@ async fn download_tracker_drain_agent_discards_all_partial_downloads_for_agent()
                     request_id: file_id,
                     remote_path: format!("C:\\Temp\\{file_id:08x}.bin"),
                     expected_size: 32,
-                    data: Vec::new(),
+                    received_bytes: 0,
+                    spool_path: std::path::PathBuf::new(),
                     started_at: "2026-03-11T09:25:00Z".to_owned(),
                 },
             )
             .await
             .expect("start should succeed");
         let state = tracker.append(agent_id, file_id, data).await.expect("chunk should append");
-        assert_eq!(state.data, data);
+        assert_eq!(state.received_bytes, u64::try_from(data.len()).expect("len"));
     }
 
     assert_eq!(tracker.buffered_bytes().await, 16);
@@ -364,7 +367,8 @@ async fn download_tracker_drops_downloads_that_exceed_the_size_cap() {
                 request_id: 0x72,
                 remote_path: "C:\\Temp\\oversized.bin".to_owned(),
                 expected_size: 16,
-                data: Vec::new(),
+                received_bytes: 0,
+                spool_path: std::path::PathBuf::new(),
                 started_at: "2026-03-11T09:05:00Z".to_owned(),
             },
         )
@@ -373,7 +377,7 @@ async fn download_tracker_drops_downloads_that_exceed_the_size_cap() {
 
     let partial =
         tracker.append(0xABCD_EF53, 0x43, b"12").await.expect("first partial chunk should append");
-    assert_eq!(partial.data, b"12");
+    assert_eq!(partial.received_bytes, 2);
 
     let error = tracker
         .append(0xABCD_EF53, 0x43, b"345")
@@ -403,7 +407,8 @@ async fn download_tracker_limits_total_buffered_bytes_across_partial_downloads()
                     request_id: 0x80 + file_id,
                     remote_path: format!("C:\\Temp\\{file_id:08x}.bin"),
                     expected_size: 16,
-                    data: Vec::new(),
+                    received_bytes: 0,
+                    spool_path: std::path::PathBuf::new(),
                     started_at: "2026-03-11T09:15:00Z".to_owned(),
                 },
             )
@@ -412,12 +417,12 @@ async fn download_tracker_limits_total_buffered_bytes_across_partial_downloads()
     }
 
     assert_eq!(
-        tracker.append(0xABCD_EF55, 0x50, b"abcd").await.expect("first chunk").data,
-        b"abcd"
+        tracker.append(0xABCD_EF55, 0x50, b"abcd").await.expect("first chunk").received_bytes,
+        4
     );
     assert_eq!(
-        tracker.append(0xABCD_EF55, 0x51, b"efgh").await.expect("second chunk").data,
-        b"efgh"
+        tracker.append(0xABCD_EF55, 0x51, b"efgh").await.expect("second chunk").received_bytes,
+        4
     );
     assert_eq!(tracker.buffered_bytes().await, 8);
 
@@ -438,14 +443,15 @@ async fn download_tracker_limits_total_buffered_bytes_across_partial_downloads()
     let active = tracker.active_for_agent(0xABCD_EF55).await;
     assert_eq!(active.len(), 2);
     assert_eq!(active[0].0, 0x50);
-    assert_eq!(active[0].1.data, b"abcd");
+    assert_eq!(active[0].1.received_bytes, 4);
     assert_eq!(active[1].0, 0x51);
-    assert_eq!(active[1].1.data, b"efgh");
+    assert_eq!(active[1].1.received_bytes, 4);
     assert_eq!(tracker.finish(0xABCD_EF55, 0x52).await, None);
 }
 
 #[tokio::test]
-async fn download_tracker_keeps_idle_partial_downloads_until_finish() {
+async fn download_tracker_keeps_idle_partial_downloads_until_finish()
+-> Result<(), Box<dyn std::error::Error>> {
     let tracker = DownloadTracker::with_limits(16, 12);
 
     for file_id in [0x60_u32, 0x61] {
@@ -457,7 +463,8 @@ async fn download_tracker_keeps_idle_partial_downloads_until_finish() {
                     request_id: 0x90 + file_id,
                     remote_path: format!("C:\\Temp\\idle-{file_id:08x}.bin"),
                     expected_size: 32,
-                    data: Vec::new(),
+                    received_bytes: 0,
+                    spool_path: std::path::PathBuf::new(),
                     started_at: "2026-03-11T09:20:00Z".to_owned(),
                 },
             )
@@ -475,37 +482,33 @@ async fn download_tracker_keeps_idle_partial_downloads_until_finish() {
         .append(0xABCD_EF56, 0x60, b"56")
         .await
         .expect("idle transfer should still accept more data");
-    assert_eq!(continued.data, b"1256");
+    assert_eq!(continued.received_bytes, 4);
     assert_eq!(tracker.buffered_bytes().await, 6);
 
     let active = tracker.active_for_agent(0xABCD_EF56).await;
     assert_eq!(active.len(), 2);
     assert_eq!(active[0].0, 0x60);
-    assert_eq!(active[0].1.data, b"1256");
+    assert_eq!(active[0].1.received_bytes, 4);
     assert_eq!(active[1].0, 0x61);
-    assert_eq!(active[1].1.data, b"34");
+    assert_eq!(active[1].1.received_bytes, 2);
 
-    assert_eq!(
-        tracker.finish(0xABCD_EF56, 0x60).await,
-        Some(DownloadState {
-            request_id: 0xF0,
-            remote_path: "C:\\Temp\\idle-00000060.bin".to_owned(),
-            expected_size: 32,
-            data: b"1256".to_vec(),
-            started_at: "2026-03-11T09:20:00Z".to_owned(),
-        })
-    );
+    // 内容已写入暂存文件，finish 后读回文件验证落盘结果与计数一致。
+    let finished = tracker.finish(0xABCD_EF56, 0x60).await.expect("finish should return state");
+    assert_eq!(finished.request_id, 0xF0);
+    assert_eq!(finished.remote_path, "C:\\Temp\\idle-00000060.bin");
+    assert_eq!(finished.expected_size, 32);
+    assert_eq!(finished.received_bytes, 4);
+    assert_eq!(finished.started_at, "2026-03-11T09:20:00Z");
+    assert_eq!(tokio::fs::read(&finished.spool_path).await?, b"1256".as_slice());
     assert_eq!(tracker.buffered_bytes().await, 2);
-    assert_eq!(
-        tracker.finish(0xABCD_EF56, 0x61).await,
-        Some(DownloadState {
-            request_id: 0xF1,
-            remote_path: "C:\\Temp\\idle-00000061.bin".to_owned(),
-            expected_size: 32,
-            data: b"34".to_vec(),
-            started_at: "2026-03-11T09:20:00Z".to_owned(),
-        })
-    );
+    let finished = tracker.finish(0xABCD_EF56, 0x61).await.expect("finish should return state");
+    assert_eq!(finished.request_id, 0xF1);
+    assert_eq!(finished.remote_path, "C:\\Temp\\idle-00000061.bin");
+    assert_eq!(finished.expected_size, 32);
+    assert_eq!(finished.received_bytes, 2);
+    assert_eq!(tokio::fs::read(&finished.spool_path).await?, b"34".as_slice());
+    assert_eq!(tracker.buffered_bytes().await, 0);
+    Ok(())
 }
 
 #[tokio::test]
@@ -519,7 +522,8 @@ async fn download_tracker_rejects_start_when_per_agent_cap_is_reached() {
         request_id: file_id,
         remote_path: format!("C:\\Temp\\file_{file_id:08x}.bin"),
         expected_size: 64,
-        data: Vec::new(),
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
         started_at: "2026-03-28T00:00:00Z".to_owned(),
     };
 
@@ -557,7 +561,8 @@ async fn download_tracker_per_agent_cap_does_not_affect_other_agents() {
         request_id: file_id,
         remote_path: format!("C:\\Temp\\file_{file_id:08x}.bin"),
         expected_size: 64,
-        data: Vec::new(),
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
         started_at: "2026-03-28T00:00:00Z".to_owned(),
     };
 
@@ -591,7 +596,8 @@ async fn download_tracker_restart_same_file_id_does_not_count_as_new_slot() {
         request_id: file_id,
         remote_path: format!("C:\\Temp\\file_{file_id:08x}.bin"),
         expected_size: 64,
-        data: Vec::new(),
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
         started_at: "2026-03-28T00:00:00Z".to_owned(),
     };
 
@@ -656,11 +662,11 @@ async fn builtin_beacon_file_callbacks_reassemble_downloads()
     let OperatorMessage::AgentResponse(message) = final_event else {
         panic!("expected beacon file completion response");
     };
-    assert_eq!(message.info.extra.get("MiscType"), Some(&Value::String("download".to_owned())));
-
     let loot = database.loot().list_for_agent(0xABCD_EF21).await?;
     assert_eq!(loot.len(), 1);
-    assert_eq!(loot[0].data.as_deref(), Some(content.as_slice()));
+    assert_eq!(loot[0].data, None, "文件本体已落盘，BLOB 列应为空");
+    let stored = loot[0].storage_path.as_deref().expect("storage_path 应存在");
+    assert_eq!(tokio::fs::read(stored).await?, content.as_slice());
     assert_eq!(loot[0].file_path.as_deref(), Some(remote_path));
     Ok(())
 }
@@ -728,7 +734,7 @@ async fn builtin_beacon_file_callbacks_accumulate_partial_downloads_until_close(
     assert_eq!(active[0].1.request_id, 0x78);
     assert_eq!(active[0].1.remote_path, remote_path);
     assert_eq!(active[0].1.expected_size, 32);
-    assert_eq!(active[0].1.data, b"beacon-chunk");
+    assert_eq!(active[0].1.received_bytes, 12);
     assert!(
         !active[0].1.started_at.is_empty(),
         "active beacon download should preserve its start timestamp"
@@ -752,14 +758,13 @@ async fn builtin_beacon_file_callbacks_accumulate_partial_downloads_until_close(
     let OperatorMessage::AgentResponse(completion) = completion else {
         panic!("expected beacon completion response");
     };
-    assert_eq!(
-        completion.info.extra.get("MiscData"),
-        Some(&Value::String(BASE64_STANDARD.encode(b"beacon-chunk")))
-    );
+    assert_eq!(completion.info.extra.get("SizeBytes"), Some(&Value::String("12".to_owned())));
 
     let loot = database.loot().list_for_agent(0xABCD_EF22).await?;
     assert_eq!(loot.len(), 1);
-    assert_eq!(loot[0].data.as_deref(), Some(b"beacon-chunk".as_slice()));
+    assert_eq!(loot[0].data, None, "文件本体已落盘，BLOB 列应为空");
+    let stored = loot[0].storage_path.as_deref().expect("storage_path 应存在");
+    assert_eq!(tokio::fs::read(stored).await?, b"beacon-chunk".as_slice());
     assert_eq!(loot[0].file_path.as_deref(), Some(remote_path));
     Ok(())
 }

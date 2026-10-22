@@ -62,13 +62,13 @@ use download::{DOWNLOAD_TRACKER_AGGREGATE_CAP_MULTIPLIER, DownloadState};
 #[allow(unused_imports)]
 use response::{
     AgentResponseEntry, CredentialCapture, LootContext, agent_response_event,
-    enrich_loot_context_with_request_id,
     agent_response_event_with_extra, agent_response_event_with_extra_and_context,
     agent_response_extra, bool_string, broadcast_and_persist_agent_response,
-    broadcast_credential_event, extract_credentials, insert_loot_record, job_state_name,
-    job_type_name, looks_like_credential_line, looks_like_inline_secret, looks_like_pwdump_hash,
-    loot_context, loot_new_event, metadata_with_context, non_empty_option,
-    parse_optional_kill_date, persist_agent_response_record, persist_credentials_from_output,
+    broadcast_credential_event, enrich_loot_context_with_request_id, extract_credentials,
+    insert_loot_record, job_state_name, job_type_name, looks_like_credential_line,
+    looks_like_inline_secret, looks_like_pwdump_hash, loot_context, loot_new_event,
+    metadata_with_context, non_empty_option, parse_optional_kill_date,
+    persist_agent_response_record, persist_credentials_from_output,
 };
 #[allow(unused_imports)]
 use util::{CallbackParser, win32_error_code_name};

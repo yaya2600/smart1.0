@@ -14,7 +14,7 @@ use red_cell::{
     AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
     ListenerManager, ListenerManagerError, ListenerStatus, LoginRateLimiter,
     OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager,
-    TeamserverState,
+    TeamserverState, UploadSessionStore,
 };
 use red_cell_common::ListenerProtocol;
 use red_cell_common::config::{OperatorRole, Profile, escape_hcl_string};
@@ -271,6 +271,7 @@ async fn app_state_exposes_shared_services_via_from_ref() {
         plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
+        upload_sessions: UploadSessionStore::new(),
         session_ws_max_message_size: None,
     };
 
@@ -1043,6 +1044,7 @@ async fn build_shutdown_test_state() -> (TeamserverState, ShutdownController) {
         plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
+        upload_sessions: UploadSessionStore::new(),
         session_ws_max_message_size: None,
     };
 
@@ -1230,6 +1232,7 @@ async fn shutdown_sequence_drains_active_listener_before_closing_database() {
         plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
+        upload_sessions: UploadSessionStore::new(),
         session_ws_max_message_size: None,
     };
 

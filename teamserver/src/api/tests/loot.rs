@@ -36,6 +36,7 @@ async fn loot_endpoint_lists_filtered_records() {
                 ("operator", Value::String("neo".to_owned())),
                 ("command_line", Value::String("sekurlsa::logonpasswords".to_owned())),
             ])),
+            storage_path: None,
         })
         .await
         .expect("loot should insert");
@@ -84,6 +85,7 @@ async fn credentials_endpoint_lists_filtered_records() {
                 ("command_line", Value::String("sekurlsa::logonpasswords".to_owned())),
                 ("pattern", Value::String("password".to_owned())),
             ])),
+            storage_path: None,
         })
         .await
         .expect("loot should insert");
@@ -134,6 +136,7 @@ async fn get_credential_returns_specific_record_and_not_found_error() {
                 ("command_line", Value::String("sekurlsa::logonpasswords".to_owned())),
                 ("pattern", Value::String("password".to_owned())),
             ])),
+            storage_path: None,
         })
         .await
         .expect("loot should insert");
@@ -197,6 +200,7 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
             captured_at: "2026-03-10T10:00:00Z".to_owned(),
             data: Some(vec![1, 2, 3, 4]),
             metadata: None,
+            storage_path: None,
         })
         .await
         .expect("loot should insert");
@@ -233,6 +237,7 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
+        upload_sessions: crate::UploadSessionStore::new(),
         session_ws_max_message_size: None,
     });
 
@@ -295,6 +300,7 @@ async fn credentials_pagination_returns_correct_slices() {
                 captured_at: format!("2026-03-10T10:0{i}:00Z"),
                 data: Some(format!("secret-{i}").into_bytes()),
                 metadata: Some(parameter_object([("operator", Value::String("neo".to_owned()))])),
+                storage_path: None,
             })
             .await
             .expect("loot should insert");
@@ -402,6 +408,7 @@ async fn get_credential_returns_not_found_for_non_credential_loot() {
             captured_at: "2026-03-10T10:00:00Z".to_owned(),
             data: Some(vec![0xDE, 0xAD]),
             metadata: None,
+            storage_path: None,
         })
         .await
         .expect("loot should insert");
@@ -444,6 +451,7 @@ async fn credentials_default_pagination_applies_when_no_params() {
             captured_at: "2026-03-10T10:00:00Z".to_owned(),
             data: Some(b"pass".to_vec()),
             metadata: None,
+            storage_path: None,
         })
         .await
         .expect("loot should insert");
@@ -492,6 +500,7 @@ async fn loot_pagination_returns_correct_slices() {
                 captured_at: format!("2026-03-10T10:0{i}:00Z"),
                 data: Some(vec![i as u8; 4]),
                 metadata: None,
+                storage_path: None,
             })
             .await
             .expect("loot should insert");
@@ -581,6 +590,7 @@ async fn get_loot_returns_conflict_when_data_is_missing() {
             captured_at: "2026-03-10T10:00:00Z".to_owned(),
             data: None,
             metadata: None,
+            storage_path: None,
         })
         .await
         .expect("loot should insert");
@@ -623,6 +633,7 @@ async fn loot_default_pagination_applies_when_no_params() {
             captured_at: "2026-03-10T10:00:00Z".to_owned(),
             data: Some(vec![0x42]),
             metadata: None,
+            storage_path: None,
         })
         .await
         .expect("loot should insert");
@@ -670,6 +681,7 @@ async fn credentials_endpoint_excludes_non_credential_loot() {
             captured_at: "2026-03-10T10:00:00Z".to_owned(),
             data: Some(b"pass".to_vec()),
             metadata: None,
+            storage_path: None,
         })
         .await
         .expect("credential should insert");
@@ -686,6 +698,7 @@ async fn credentials_endpoint_excludes_non_credential_loot() {
             captured_at: "2026-03-10T10:01:00Z".to_owned(),
             data: Some(vec![0xDE, 0xAD]),
             metadata: None,
+            storage_path: None,
         })
         .await
         .expect("download should insert");

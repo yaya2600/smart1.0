@@ -24,6 +24,8 @@ pub struct LootRecord {
     pub captured_at: String,
     /// Raw binary data, when stored inline.
     pub data: Option<Vec<u8>>,
+    /// 落盘存储的绝对路径；大文件下载写入此列，`data` 留空。
+    pub storage_path: Option<String>,
     /// Optional structured metadata payload.
     pub metadata: Option<Value>,
 }
@@ -76,8 +78,9 @@ impl LootRepository {
         let result = sqlx::query(
             r#"
             INSERT INTO ts_loot (
-                agent_id, kind, name, file_path, size_bytes, captured_at, data, metadata
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                agent_id, kind, name, file_path, size_bytes, captured_at, data, storage_path,
+                metadata
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(i64::from(loot.agent_id))
@@ -87,6 +90,7 @@ impl LootRepository {
         .bind(loot.size_bytes)
         .bind(&loot.captured_at)
         .bind(&loot.data)
+        .bind(&loot.storage_path)
         .bind(metadata)
         .execute(&self.pool)
         .await?;
@@ -132,8 +136,8 @@ impl LootRepository {
         offset: i64,
     ) -> Result<Vec<LootRecord>, TeamserverError> {
         let mut builder = QueryBuilder::new(
-            "SELECT id, agent_id, kind, name, file_path, size_bytes, captured_at, data, metadata \
-             FROM ts_loot WHERE 1=1",
+            "SELECT id, agent_id, kind, name, file_path, size_bytes, captured_at, data, \
+             storage_path, metadata FROM ts_loot WHERE 1=1",
         );
         append_loot_filters(&mut builder, filter);
         builder.push(" ORDER BY id DESC LIMIT ").push_bind(limit);
@@ -213,6 +217,7 @@ struct LootRow {
     size_bytes: Option<i64>,
     captured_at: String,
     data: Option<Vec<u8>>,
+    storage_path: Option<String>,
     metadata: Option<String>,
 }
 
@@ -229,6 +234,7 @@ impl TryFrom<LootRow> for LootRecord {
             size_bytes: row.size_bytes,
             captured_at: row.captured_at,
             data: row.data,
+            storage_path: row.storage_path,
             metadata: row.metadata.map(|value| serde_json::from_str(&value)).transpose()?,
         })
     }
@@ -298,6 +304,7 @@ mod tests {
             captured_at: "2026-03-19T12:00:00Z".to_string(),
             data: Some(vec![0xDE, 0xAD, 0xBE, 0xEF]),
             metadata: Some(json!({"operator": "admin", "command_line": "hashdump"})),
+            storage_path: None,
         }
     }
 
@@ -376,6 +383,7 @@ mod tests {
             captured_at: String::new(),
             data: None,
             metadata: None,
+            storage_path: None,
         };
         let id = repo.create(&record).await.expect("create");
         let fetched = repo.get(id).await.expect("get").expect("exist");

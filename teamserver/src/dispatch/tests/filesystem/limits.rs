@@ -306,7 +306,9 @@ async fn with_builtin_handlers_and_max_download_bytes_happy_path()
     assert_eq!(loot.len(), 1);
     assert_eq!(loot[0].kind, "download");
     assert_eq!(loot[0].file_path.as_deref(), Some("C:\\Temp\\small.bin"));
-    assert_eq!(loot[0].data.as_deref(), Some(content.as_slice()));
+    assert_eq!(loot[0].data, None, "文件本体已落盘，BLOB 列应为空");
+    let stored = loot[0].storage_path.as_deref().expect("storage_path 应存在");
+    assert_eq!(tokio::fs::read(stored).await?, content.as_slice());
     Ok(())
 }
 

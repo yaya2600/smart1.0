@@ -1,6 +1,7 @@
 //! Loot, credential, and queued-job REST handlers.
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
@@ -10,6 +11,7 @@ use serde_json::Value;
 use thiserror::Error;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio_util::io::ReaderStream;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::agents::QueuedJob;
@@ -280,6 +282,9 @@ pub(super) enum LootApiError {
     NotFound { id: i64 },
     #[error("loot item `{id}` does not contain downloadable data")]
     MissingData { id: i64 },
+    /// 落盘产物读取失败（文件被删除、权限不足等）。
+    #[error("loot item `{id}` storage error: {message}")]
+    StorageIo { id: i64, message: String },
 }
 
 impl IntoResponse for LootApiError {
@@ -292,6 +297,9 @@ impl IntoResponse for LootApiError {
                     Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
                     Self::NotFound { .. } => (StatusCode::NOT_FOUND, "loot_not_found"),
                     Self::MissingData { .. } => (StatusCode::CONFLICT, "loot_missing_data"),
+                    Self::StorageIo { .. } => {
+                        (StatusCode::INTERNAL_SERVER_ERROR, "loot_storage_io")
+                    }
                     Self::Teamserver(_) | Self::Authorization(_) => {
                         (StatusCode::INTERNAL_SERVER_ERROR, "loot_api_error")
                     }
@@ -531,6 +539,7 @@ pub(super) async fn create_credential(
         captured_at: captured_at.clone(),
         data: Some(body.content.into_bytes()),
         metadata: Some(metadata),
+        storage_path: None,
     };
     let id = state.database.loot().create(&record).await?;
 
@@ -756,11 +765,21 @@ pub(super) async fn get_loot(
     let record =
         state.database.loot().get(loot_id).await?.ok_or(LootApiError::NotFound { id: loot_id })?;
     authorize_agent_access(&state, &identity.key_id, record.agent_id).await?;
-    let data = record.data.ok_or(LootApiError::MissingData { id: loot_id })?;
+    // 大文件走磁盘流式回放；只有历史遗留的小记录才回退到 BLOB。
+    let body = if let Some(path) = record.storage_path.as_deref() {
+        let file = tokio::fs::File::open(path).await.map_err(|error| LootApiError::StorageIo {
+            id: loot_id,
+            message: format!("open {path}: {error}"),
+        })?;
+        Body::from_stream(ReaderStream::new(file))
+    } else {
+        let data = record.data.ok_or(LootApiError::MissingData { id: loot_id })?;
+        Body::from(data)
+    };
     let filename = sanitize_filename(record.name.as_str());
     let content_type = loot_content_type(record.kind.as_str(), filename.as_str());
 
-    let mut response = Response::new(axum::body::Body::from(data));
+    let mut response = Response::new(body);
     let headers = response.headers_mut();
     headers.insert(
         CONTENT_TYPE,
@@ -798,7 +817,7 @@ fn loot_summary(record: LootRecord) -> LootSummary {
         file_path: record.file_path,
         size_bytes: record.size_bytes,
         captured_at: record.captured_at,
-        has_data: record.data.is_some(),
+        has_data: record.data.is_some() || record.storage_path.is_some(),
         operator,
         command_line,
         task_id,

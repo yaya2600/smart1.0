@@ -3,6 +3,7 @@
 //! the `File`/`FileWrite`/`FileClose` transfer state machine.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use red_cell_common::demon::{DemonCallback, DemonCommand};
 use serde_json::Value;
@@ -150,7 +151,8 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                         request_id,
                         remote_path: remote_path.clone(),
                         expected_size,
-                        data: Vec::new(),
+                        received_bytes: 0,
+                        spool_path: PathBuf::new(),
                         started_at,
                     },
                 )
@@ -235,7 +237,7 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                         state.request_id,
                         file_id,
                         &state.remote_path,
-                        state.data.len() as u64,
+                        state.received_bytes,
                         state.expected_size,
                         "InProgress",
                     )?);
@@ -317,6 +319,22 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                     state.request_id,
                     &context,
                 )?);
+                // 历史终态：BeaconOutput 路径同样要落库，否则该路径发起的
+                // 下载在前端历史里会永远停在 running。
+                let finished_at = OffsetDateTime::now_utc().format(&Rfc3339)?;
+                if let Err(error) = database
+                    .transfers()
+                    .update_status_by_task(
+                        &context.task_id,
+                        crate::database::TransferStatus::Success,
+                        None,
+                        Some(i64::try_from(state.received_bytes).unwrap_or(i64::MAX)),
+                        Some(finished_at.as_str()),
+                    )
+                    .await
+                {
+                    warn!(agent_id = format_args!("{agent_id:08X}"), %error, "更新下载传输历史失败");
+                }
                 events.broadcast(download_complete_event(
                     agent_id,
                     u32::from(DemonCommand::BeaconOutput),

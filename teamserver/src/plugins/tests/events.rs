@@ -290,6 +290,7 @@ async fn emit_loot_captured_invokes_registered_callbacks() -> Result<(), Box<dyn
         captured_at: "2026-03-15T00:00:00Z".to_owned(),
         data: None,
         metadata: None,
+        storage_path: None,
     };
     runtime.emit_loot_captured(&loot).await?;
 
@@ -439,6 +440,7 @@ async fn emit_events_succeed_silently_with_no_callbacks() -> Result<(), Box<dyn 
             captured_at: "2026-03-15T00:00:00Z".to_owned(),
             data: None,
             metadata: None,
+            storage_path: None,
         })
         .await?;
     runtime
@@ -641,6 +643,7 @@ async fn emit_loot_captured_passes_all_fields() -> Result<(), Box<dyn std::error
         captured_at: "2026-03-15T12:00:00Z".to_owned(),
         data: None,
         metadata: None,
+        storage_path: None,
     };
     runtime.emit_loot_captured(&loot).await?;
 
@@ -785,6 +788,7 @@ async fn emit_loot_captured_exception_does_not_block_subsequent_callbacks()
         captured_at: "2026-03-15T00:00:00Z".to_owned(),
         data: None,
         metadata: None,
+        storage_path: None,
     };
     runtime.emit_loot_captured(&loot).await?;
 

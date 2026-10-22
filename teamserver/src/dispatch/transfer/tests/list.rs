@@ -30,7 +30,8 @@ async fn transfer_callback_list_shows_active_download() -> Result<(), Box<dyn st
                 request_id,
                 remote_path: r"C:\loot\secrets.txt".to_owned(),
                 expected_size: 1000,
-                data: Vec::new(),
+                received_bytes: 0,
+                spool_path: std::path::PathBuf::new(),
                 started_at: "2026-03-17T00:00:00Z".to_owned(),
             },
         )

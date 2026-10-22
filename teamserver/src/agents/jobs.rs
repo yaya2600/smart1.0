@@ -126,6 +126,33 @@ impl AgentRegistry {
         Ok(jobs.drain(..).collect())
     }
 
+    /// 最多取出 `limit` 个排队任务（FIFO）。
+    ///
+    /// 与 `dequeue_jobs` 的区别：大文件上传会把队列堆到上千个分块，
+    /// 全量 drain 后一次性加密/序列化会让 teamserver 内存翻倍。
+    /// 限量取出让单次响应有上界，剩余任务留到下一次轮询继续派发。
+    #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id), limit))]
+    pub async fn dequeue_jobs_limited(
+        &self,
+        agent_id: u32,
+        limit: usize,
+    ) -> Result<Vec<Job>, TeamserverError> {
+        let entry =
+            self.entry(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?;
+        let mut jobs = entry.jobs.lock().await;
+        // `usize::min` 避免 limit 大于队列长度时越界；0 表示本次不派发。
+        let take = limit.min(jobs.len());
+        Ok(jobs.drain(..take).collect())
+    }
+
+    /// 返回当前排队任务数量（不做克隆，供大文件上传的水位控制使用）。
+    #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
+    pub async fn queued_job_count(&self, agent_id: u32) -> usize {
+        let Some(entry) = self.entry(agent_id).await else { return 0 };
+        let jobs = entry.jobs.lock().await;
+        jobs.len()
+    }
+
     /// Return a snapshot of the current queued jobs for an agent.
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
     pub async fn queued_jobs(&self, agent_id: u32) -> Result<Vec<Job>, TeamserverError> {

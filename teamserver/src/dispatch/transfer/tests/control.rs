@@ -47,7 +47,8 @@ async fn seed_download(downloads: &DownloadTracker, agent_id: u32, file_id: u32)
                 request_id: 1,
                 remote_path: r"C:\test\file.bin".to_owned(),
                 expected_size: 4096,
-                data: Vec::new(),
+                received_bytes: 0,
+                spool_path: std::path::PathBuf::new(),
                 started_at: "2026-03-17T00:00:00Z".to_owned(),
             },
         )

@@ -419,6 +419,7 @@ pub(in crate::dispatch) async fn persist_credentials_from_output(
                     context,
                     request_id,
                 )),
+                storage_path: None,
             },
         )
         .await?;

@@ -9,6 +9,7 @@ use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use red_cell_common::operator::{AgentTaskInfo, EventCode, Message, MessageHead};
 
 use crate::app::TeamserverState;
+use crate::database::{TransferDirection, TransferRecord, TransferStatus};
 use crate::events::broadcast_teamserver_warning;
 use crate::websocket::{AgentCommandError, execute_agent_task};
 use crate::{
@@ -16,7 +17,9 @@ use crate::{
     parameter_object,
 };
 
-use super::super::{TaskAgentApiAccess, next_task_id, parse_api_agent_id, record_audit_entry};
+use super::super::{
+    TaskAgentApiAccess, next_task_id, now_rfc3339, parse_api_agent_id, record_audit_entry,
+};
 use super::{AgentApiError, AgentDownloadRequest, AgentTaskQueuedResponse, AgentUploadRequest};
 
 #[utoipa::path(
@@ -52,6 +55,28 @@ pub(crate) async fn agent_upload(
     }
     let canonical_id = format!("{agent_id:08X}");
     let task_id = next_task_id();
+
+    // 上传任务先落一条 pending 历史：即使 agent 之后失联，
+    // 操作员也能在传输历史里看到这次尝试与失败原因。
+    let transfer_id = state
+        .database
+        .transfers()
+        .create(&TransferRecord {
+            id: None,
+            agent_id,
+            direction: TransferDirection::Upload.as_str().to_owned(),
+            local_path: String::new(),
+            remote_path: body.remote_path.clone(),
+            size_bytes: None,
+            transferred_bytes: 0,
+            status: TransferStatus::Pending.as_str().to_owned(),
+            error: None,
+            task_id: Some(task_id.clone()),
+            operator: Some(identity.key_id.clone()),
+            created_at: now_rfc3339(),
+            finished_at: None,
+        })
+        .await?;
 
     // Validate the base64 content before queuing.
     let _ = BASE64
@@ -114,9 +139,38 @@ pub(crate) async fn agent_upload(
                 ),
             )
             .await;
+            if let Err(error) = state
+                .database
+                .transfers()
+                .attach_task(transfer_id, &task_id, TransferStatus::Running)
+                .await
+            {
+                broadcast_teamserver_warning(
+                    &state.events,
+                    format!("[rest agent.upload] failed to mark transfer running: {error}"),
+                );
+            }
             queued_jobs
         }
         Err(error) => {
+            let message = error.to_string();
+            if let Err(update_error) = state
+                .database
+                .transfers()
+                .update_status(
+                    transfer_id,
+                    TransferStatus::Failed,
+                    Some(message.as_str()),
+                    None,
+                    Some(now_rfc3339().as_str()),
+                )
+                .await
+            {
+                broadcast_teamserver_warning(
+                    &state.events,
+                    format!("[rest agent.upload] failed to mark transfer failed: {update_error}"),
+                );
+            }
             record_audit_entry(
                 &state.database,
                 &state.webhooks,
@@ -185,6 +239,28 @@ pub(crate) async fn agent_download(
     let canonical_id = format!("{agent_id:08X}");
     let task_id = next_task_id();
 
+    // 下载同样先落 pending 历史：产物落进 ts_loot 之后，操作员仍需要
+    // 一条“谁在什么时候下载了什么”的过程记录。
+    let transfer_id = state
+        .database
+        .transfers()
+        .create(&TransferRecord {
+            id: None,
+            agent_id,
+            direction: TransferDirection::Download.as_str().to_owned(),
+            local_path: String::new(),
+            remote_path: body.remote_path.clone(),
+            size_bytes: None,
+            transferred_bytes: 0,
+            status: TransferStatus::Pending.as_str().to_owned(),
+            error: None,
+            task_id: Some(task_id.clone()),
+            operator: Some(identity.key_id.clone()),
+            created_at: now_rfc3339(),
+            finished_at: None,
+        })
+        .await?;
+
     // The filesystem download handler expects Arguments to be base64-encoded.
     let arguments_b64 = BASE64.encode(body.remote_path.as_bytes());
 
@@ -221,6 +297,17 @@ pub(crate) async fn agent_download(
     .await
     {
         Ok(queued_jobs) => {
+            if let Err(error) = state
+                .database
+                .transfers()
+                .attach_task(transfer_id, &task_id, TransferStatus::Running)
+                .await
+            {
+                broadcast_teamserver_warning(
+                    &state.events,
+                    format!("[rest agent.download] failed to mark transfer running: {error}"),
+                );
+            }
             record_audit_entry(
                 &state.database,
                 &state.webhooks,
@@ -242,6 +329,24 @@ pub(crate) async fn agent_download(
             queued_jobs
         }
         Err(error) => {
+            let message = error.to_string();
+            if let Err(update_error) = state
+                .database
+                .transfers()
+                .update_status(
+                    transfer_id,
+                    TransferStatus::Failed,
+                    Some(message.as_str()),
+                    None,
+                    Some(now_rfc3339().as_str()),
+                )
+                .await
+            {
+                broadcast_teamserver_warning(
+                    &state.events,
+                    format!("[rest agent.download] failed to mark transfer failed: {update_error}"),
+                );
+            }
             record_audit_entry(
                 &state.database,
                 &state.webhooks,

@@ -7,7 +7,7 @@ use red_cell_common::config::Profile;
 use crate::{
     AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
     ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
-    ShutdownController, SocketRelayManager,
+    ShutdownController, SocketRelayManager, UploadSessionStore,
 };
 
 use super::state::TeamserverState;
@@ -57,6 +57,7 @@ pub(crate) async fn build_test_state() -> TeamserverState {
         plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
+        upload_sessions: UploadSessionStore::new(),
         session_ws_max_message_size: None,
     }
 }

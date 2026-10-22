@@ -1,6 +1,6 @@
 //! SQLite-backed persistence for the Red Cell teamserver.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
@@ -22,6 +22,7 @@ pub mod listener_access;
 pub mod listeners;
 pub mod loot;
 pub mod operators;
+pub mod transfers;
 pub mod write_queue;
 
 pub use agent_groups::AgentGroupRepository;
@@ -49,6 +50,9 @@ pub use listeners::{
 };
 pub use loot::{LootFilter, LootRecord, LootRepository};
 pub use operators::{OperatorRepository, PersistedOperator};
+pub use transfers::{
+    TransferDirection, TransferFilter, TransferRecord, TransferRepository, TransferStatus,
+};
 pub use write_queue::{DEFAULT_WRITE_QUEUE_CAPACITY, DeferredWrite, WriteQueue};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -59,6 +63,8 @@ pub struct Database {
     pool: SqlitePool,
     /// Master key used to encrypt/decrypt sensitive columns (agent session keys).
     master_key: Arc<DbMasterKey>,
+    /// 数据库所在目录；下载产物等大文件统一落在该目录下，便于整体备份/迁移。
+    data_dir: PathBuf,
 }
 
 impl Database {
@@ -75,7 +81,9 @@ impl Database {
         let path = path.as_ref();
         let options =
             SqliteConnectOptions::new().filename(path).create_if_missing(true).foreign_keys(true);
-        Self::connect_with_options_and_key(options, master_key).await
+        // 产物目录取数据库父目录：profiles/havoc.sqlite -> profiles/loot/。
+        let data_dir = path.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+        Self::connect_with_options_and_key_in(options, master_key, data_dir).await
     }
 
     /// Open a SQLite database at `path` with a **random** ephemeral master key.
@@ -95,7 +103,7 @@ impl Database {
     pub async fn connect_in_memory() -> Result<Self, TeamserverError> {
         let key = DbMasterKey::random()?;
         let options = SqliteConnectOptions::new().filename(":memory:").foreign_keys(true);
-        Self::connect_with_options_and_key(options, key).await
+        Self::connect_with_options_and_key_in(options, key, std::env::temp_dir()).await
     }
 
     /// Build a database pool from fully-specified SQLite connection options and master key.
@@ -104,13 +112,32 @@ impl Database {
         options: SqliteConnectOptions,
         master_key: DbMasterKey,
     ) -> Result<Self, TeamserverError> {
+        Self::connect_with_options_and_key_in(options, master_key, std::env::temp_dir()).await
+    }
+
+    /// 与 [`Self::connect_with_options_and_key`] 相同，但显式指定产物目录。
+    #[instrument(skip(options, master_key))]
+    pub async fn connect_with_options_and_key_in(
+        options: SqliteConnectOptions,
+        master_key: DbMasterKey,
+        data_dir: PathBuf,
+    ) -> Result<Self, TeamserverError> {
         // WAL mode enables concurrent readers, is required by `VACUUM INTO` hot
         // backups, and provides better crash-recovery guarantees than the default
         // delete-journal mode.
         let options = options.journal_mode(SqliteJournalMode::Wal);
         let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
         MIGRATOR.run(&pool).await?;
-        Ok(Self { pool, master_key: Arc::new(master_key) })
+        Ok(Self { pool, master_key: Arc::new(master_key), data_dir })
+    }
+
+    /// 下载产物目录：`<数据库目录>/loot`。
+    ///
+    /// 该目录与数据库同卷，`persist_download` 可以先用 `rename` 接管暂存文件；
+    /// 跨卷时再退化为复制 + 删除。
+    #[must_use]
+    pub fn loot_dir(&self) -> PathBuf {
+        self.data_dir.join("loot")
     }
 
     /// Build a database pool from fully-specified SQLite connection options.
@@ -151,6 +178,10 @@ impl Database {
 
     /// Access captured-loot persistence methods.
     #[must_use]
+    pub fn transfers(&self) -> TransferRepository {
+        TransferRepository::new(self.pool.clone())
+    }
+
     pub fn loot(&self) -> LootRepository {
         LootRepository::new(self.pool.clone())
     }

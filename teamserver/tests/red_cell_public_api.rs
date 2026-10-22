@@ -110,6 +110,7 @@ async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         session_ws_max_message_size: None,
+        upload_sessions: red_cell::UploadSessionStore::new(),
     };
 
     let response = build_router(state)
@@ -182,6 +183,7 @@ async fn build_state(profile: Profile) -> TeamserverState {
         plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
+        upload_sessions: red_cell::UploadSessionStore::new(),
         session_ws_max_message_size: None,
     }
 }

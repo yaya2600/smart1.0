@@ -7,12 +7,13 @@ use super::AgentCommandError;
 use super::command_enc::{
     encode_utf16, random_u32, required_string, write_len_prefixed_bytes, write_u32, write_u64,
 };
-use crate::{Job, MAX_AGENT_MESSAGE_LEN};
+use crate::{Job, UPLOAD_MEMFILE_CHUNK_BYTES};
 
 /// Build the sequence of jobs needed to upload a file to an agent.
 ///
-/// Large uploads are split into `MAX_AGENT_MESSAGE_LEN`-sized MemFile chunks,
-/// followed by a final filesystem-upload job that references the same `memfile_id`.
+/// Large uploads are split into `UPLOAD_MEMFILE_CHUNK_BYTES`-sized MemFile
+/// chunks, followed by a final filesystem-upload job that references the same
+/// `memfile_id`.
 pub(super) fn build_upload_jobs(
     info: &red_cell_common::operator::AgentTaskInfo,
     request_id: u32,
@@ -24,37 +25,88 @@ pub(super) fn build_upload_jobs(
     let memfile_id = random_u32();
     let mut jobs = Vec::new();
 
-    for chunk in content.chunks(MAX_AGENT_MESSAGE_LEN) {
-        let mut payload = Vec::new();
-        write_u32(&mut payload, memfile_id);
-        write_u64(&mut payload, content.len() as u64);
-        write_len_prefixed_bytes(&mut payload, chunk)?;
-        jobs.push(Job {
-            command: u32::from(DemonCommand::CommandMemFile),
-            request_id: random_u32(),
-            payload,
-            command_line: info.command_line.clone(),
-            task_id: info.task_id.clone(),
-            created_at: created_at.to_owned(),
-            operator: operator.to_owned(),
-        });
+    for chunk in content.chunks(UPLOAD_MEMFILE_CHUNK_BYTES) {
+        jobs.push(build_memfile_chunk_job(
+            memfile_id,
+            content.len() as u64,
+            chunk,
+            &info.task_id,
+            created_at,
+            operator,
+            &info.command_line,
+        )?);
     }
 
+    jobs.push(build_upload_final_job(
+        memfile_id,
+        &remote_path,
+        request_id,
+        &info.task_id,
+        created_at,
+        operator,
+        &info.command_line,
+    )?);
+
+    Ok(jobs)
+}
+
+/// 构造一个 MemFile 分块任务。
+///
+/// 流式上传（`POST /upload/init` 系列端点）按块调用本函数，因此这里不持有
+/// 整份文件内容，只借用当前 4 MiB 切片。`total_size` 必须始终是文件总长，
+/// agent 依赖它校验分块是否收齐。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_memfile_chunk_job(
+    memfile_id: u32,
+    total_size: u64,
+    chunk: &[u8],
+    task_id: &str,
+    created_at: &str,
+    operator: &str,
+    command_line: &str,
+) -> Result<Job, AgentCommandError> {
+    let mut payload = Vec::with_capacity(chunk.len() + 16);
+    write_u32(&mut payload, memfile_id);
+    write_u64(&mut payload, total_size);
+    write_len_prefixed_bytes(&mut payload, chunk)?;
+    Ok(Job {
+        command: u32::from(DemonCommand::CommandMemFile),
+        request_id: random_u32(),
+        payload,
+        command_line: command_line.to_owned(),
+        task_id: task_id.to_owned(),
+        created_at: created_at.to_owned(),
+        operator: operator.to_owned(),
+    })
+}
+
+/// 构造收尾的 `CommandFs / Upload` 任务。
+///
+/// 该任务必须排在所有 MemFile 分块之后，agent 收到后才会把内存中的
+/// MemFile 落盘到 `remote_path`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_upload_final_job(
+    memfile_id: u32,
+    remote_path: &str,
+    request_id: u32,
+    task_id: &str,
+    created_at: &str,
+    operator: &str,
+    command_line: &str,
+) -> Result<Job, AgentCommandError> {
     let mut payload = Vec::new();
     write_u32(&mut payload, u32::from(DemonFilesystemCommand::Upload));
-    write_len_prefixed_bytes(&mut payload, &encode_utf16(&remote_path))?;
+    write_len_prefixed_bytes(&mut payload, &encode_utf16(remote_path))?;
     write_u32(&mut payload, memfile_id);
-    jobs.push(Job {
+    Ok(Job {
         command: u32::from(DemonCommand::CommandFs),
         request_id,
         payload,
-        command_line: info.command_line.clone(),
-        task_id: info.task_id.clone(),
+        command_line: command_line.to_owned(),
+        task_id: task_id.to_owned(),
         created_at: created_at.to_owned(),
         operator: operator.to_owned(),
-    });
-
-    Ok(jobs)
+    })
 }
 
 /// Extract the remote file path from a filesystem-upload task's arguments.
@@ -104,11 +156,11 @@ mod tests {
     use red_cell_common::operator::AgentTaskInfo;
 
     use super::super::command_enc::build_jobs;
-    use crate::MAX_AGENT_MESSAGE_LEN;
+    use crate::UPLOAD_MEMFILE_CHUNK_BYTES;
 
     #[test]
     fn build_jobs_splits_upload_into_memfile_chunks_and_final_fs_job() {
-        let content = vec![0x41; MAX_AGENT_MESSAGE_LEN + 16];
+        let content = vec![0x41; UPLOAD_MEMFILE_CHUNK_BYTES + 16];
         let jobs = build_jobs(
             &AgentTaskInfo {
                 task_id: "2F".to_owned(),

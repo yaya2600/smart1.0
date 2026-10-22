@@ -24,7 +24,17 @@ pub enum CommandDispatchError {
         /// Human-readable parser error.
         message: String,
     },
-    /// A download exceeded the configured in-memory accumulation cap and was dropped.
+    /// 下载暂存文件创建或写入失败。
+    #[error("download 0x{file_id:08X} for agent 0x{agent_id:08X} spool failure: {message}")]
+    DownloadSpool {
+        /// 所属 agent。
+        agent_id: u32,
+        /// 文件标识。
+        file_id: u32,
+        /// 具体 I/O 错误说明。
+        message: String,
+    },
+    /// A download exceeded the configured size cap and was dropped.
     #[error(
         "download 0x{file_id:08X} for agent 0x{agent_id:08X} exceeded max_download_bytes ({max_download_bytes} bytes)"
     )]
@@ -33,10 +43,10 @@ pub enum CommandDispatchError {
         agent_id: u32,
         /// File identifier associated with the dropped download.
         file_id: u32,
-        /// Configured maximum number of bytes allowed in memory for a single download.
+        /// Configured maximum number of bytes allowed on disk for a single download.
         max_download_bytes: usize,
     },
-    /// Active partial downloads exceeded the configured aggregate in-memory cap and one was dropped.
+    /// Active partial downloads exceeded the configured aggregate disk cap and one was dropped.
     #[error(
         "active downloads for agent 0x{agent_id:08X} exceeded aggregate max_download_bytes ({max_total_download_bytes} bytes) while tracking file 0x{file_id:08X}"
     )]

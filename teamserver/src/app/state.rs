@@ -10,6 +10,7 @@ use crate::{
     AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
     ListenerManager, LoginRateLimiter, MetricsHandle, OperatorConnectionManager,
     PayloadBuilderService, ServiceBridge, ShutdownController, SocketRelayManager,
+    UploadSessionStore,
 };
 
 /// Shared state injected into Axum routes and middleware.
@@ -58,6 +59,8 @@ pub struct TeamserverState {
     /// `None` in normal operation.  When `Some`, the `/debug/corpus-keys`
     /// endpoint is active and every HTTP listener writes packet corpus files.
     pub corpus_dir: Option<PathBuf>,
+    /// 流式上传会话表：接收 HTTP 分块并按队列水位入队。
+    pub upload_sessions: UploadSessionStore,
     /// Override for the session WebSocket max message size (bytes).
     ///
     /// `None` uses the production default (`MAX_AGENT_MESSAGE_LEN`).

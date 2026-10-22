@@ -184,7 +184,10 @@ pub(super) async fn handle_agent_task(
             Ok(())
         }
         "Get" => {
-            let jobs = agent_registry.dequeue_jobs(agent_id).await?;
+            // 与 HTTP 派发路径保持一致：限量取出，避免大文件上传时一次性
+            // 拼接出与整个文件等大的 base64 响应。
+            let jobs =
+                agent_registry.dequeue_jobs_limited(agent_id, crate::MAX_JOBS_PER_DISPATCH).await?;
 
             let mut combined_payload = Vec::new();
             for job in &jobs {

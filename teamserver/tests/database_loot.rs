@@ -25,6 +25,7 @@ async fn loot_repository_supports_insert_query_and_delete() -> Result<(), Teamse
         captured_at: "2026-03-09T19:10:00Z".to_owned(),
         data: Some(vec![1, 2, 3, 4]),
         metadata: Some(json!({ "sha256": "deadbeef" })),
+        storage_path: None,
     };
 
     let id = loot.create(&record).await?;
@@ -59,6 +60,7 @@ async fn loot_get_returns_inserted_record() -> Result<(), TeamserverError> {
         captured_at: "2026-03-15T12:00:00Z".to_owned(),
         data: Some(vec![0xDE, 0xAD]),
         metadata: Some(json!({ "source": "dcsync" })),
+        storage_path: None,
     };
 
     let id = loot.create(&record).await?;
@@ -107,6 +109,7 @@ async fn loot_list_returns_all_agents_while_list_for_agent_filters() -> Result<(
         captured_at: "2026-03-15T13:00:00Z".to_owned(),
         data: Some(vec![0xAA]),
         metadata: None,
+        storage_path: None,
     };
 
     let record_b = LootRecord {
@@ -119,6 +122,7 @@ async fn loot_list_returns_all_agents_while_list_for_agent_filters() -> Result<(
         captured_at: "2026-03-15T14:00:00Z".to_owned(),
         data: Some(vec![0xBB]),
         metadata: None,
+        storage_path: None,
     };
 
     let id_a = loot.create(&record_a).await?;
@@ -174,6 +178,7 @@ async fn loot_repository_count_filtered_matches_query_filtered_length()
                 "command_line": "sekurlsa::logonpasswords",
                 "pattern": pattern,
             })),
+            storage_path: None,
         })
         .await?;
     }
@@ -225,6 +230,7 @@ async fn loot_repository_query_filtered_pushes_pagination_to_sql() -> Result<(),
                 "operator": "neo",
                 "command_line": "download C:\\Temp\\artifact.bin",
             })),
+            storage_path: None,
         })
         .await?;
     }
@@ -262,6 +268,7 @@ async fn loot_repository_agent_id_and_kind_combined_filter_isolates_correct_row(
         captured_at: "2026-03-15T10:00:00Z".to_owned(),
         data: None,
         metadata: None,
+        storage_path: None,
     })
     .await?;
     loot.create(&LootRecord {
@@ -274,6 +281,7 @@ async fn loot_repository_agent_id_and_kind_combined_filter_isolates_correct_row(
         captured_at: "2026-03-15T10:01:00Z".to_owned(),
         data: None,
         metadata: None,
+        storage_path: None,
     })
     .await?;
 
@@ -288,6 +296,7 @@ async fn loot_repository_agent_id_and_kind_combined_filter_isolates_correct_row(
         captured_at: "2026-03-15T10:02:00Z".to_owned(),
         data: None,
         metadata: None,
+        storage_path: None,
     })
     .await?;
 
@@ -327,6 +336,7 @@ async fn loot_repository_operator_contains_matches_json_metadata_field()
         metadata: Some(
             json!({ "operator": "morpheus", "command_line": "sekurlsa::logonpasswords" }),
         ),
+        storage_path: None,
     })
     .await?;
     loot.create(&LootRecord {
@@ -341,6 +351,7 @@ async fn loot_repository_operator_contains_matches_json_metadata_field()
         metadata: Some(
             json!({ "operator": "trinity", "command_line": "sekurlsa::logonpasswords" }),
         ),
+        storage_path: None,
     })
     .await?;
     // Row with no metadata — operator_contains must not match this
@@ -354,6 +365,7 @@ async fn loot_repository_operator_contains_matches_json_metadata_field()
         captured_at: "2026-03-15T09:02:00Z".to_owned(),
         data: None,
         metadata: None,
+        storage_path: None,
     })
     .await?;
 
@@ -393,6 +405,7 @@ async fn loot_repository_count_filtered_equals_query_filtered_len_with_multi_fie
             captured_at: "2026-03-15T12:00:00Z".to_owned(),
             data: None,
             metadata: Some(json!({ "operator": operator, "pattern": pattern })),
+            storage_path: None,
         })
         .await?;
     }
@@ -441,6 +454,7 @@ async fn loot_repository_since_until_range_outside_all_rows_returns_empty()
             captured_at: captured_at.to_owned(),
             data: None,
             metadata: None,
+            storage_path: None,
         })
         .await?;
     }
@@ -477,6 +491,7 @@ async fn loot_repository_rejects_insert_for_unknown_agent_id() -> Result<(), Tea
         captured_at: "2026-03-19T10:00:00Z".to_owned(),
         data: Some(vec![0xDE, 0xAD]),
         metadata: None,
+        storage_path: None,
     };
 
     let error =
@@ -510,6 +525,7 @@ async fn loot_operations_after_pool_close_return_connection_error() -> Result<()
         captured_at: "2026-03-20T12:00:00Z".to_owned(),
         data: Some(vec![0xAB]),
         metadata: None,
+        storage_path: None,
     };
 
     loot.create(&record).await?;
@@ -545,6 +561,7 @@ async fn concurrent_loot_writes_with_fk_serialize_correctly() -> Result<(), Team
                 captured_at: "2026-03-20T12:00:00Z".to_owned(),
                 data: Some(vec![i as u8]),
                 metadata: None,
+                storage_path: None,
             };
             db.loot().create(&record).await
         }));
