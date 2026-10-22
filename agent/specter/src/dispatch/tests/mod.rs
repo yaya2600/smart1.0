@@ -97,6 +97,22 @@ pub(super) fn decode_error_text(payload: &[u8]) -> String {
     String::from_utf8(payload[8..8 + len].to_vec()).expect("utf8 payload")
 }
 
+/// 断言结果是面向操作员的错误回包，并校验错误文案包含指定片段。
+///
+/// 失败分支若返回 `DispatchResult::Ignore`，操作员只能等到任务超时；
+/// 因此所有可解析失败的分支都应回 `BeaconOutput` + `ErrorMessage`。
+pub(super) fn assert_error_response(result: DispatchResult, needle: &str) {
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(
+        resp.command_id,
+        u32::from(DemonCommand::BeaconOutput),
+        "error response must use BeaconOutput command id"
+    );
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains(needle), "unexpected error text: {text}");
+}
 pub(super) fn harvest_expected_payload(entries: &[(&str, &str, &[u8])]) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(&(entries.len() as u32).to_le_bytes());

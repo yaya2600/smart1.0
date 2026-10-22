@@ -4,8 +4,8 @@ use red_cell_common::demon::{DemonCommand, DemonKerberosCommand};
 use tracing::{info, warn};
 
 use super::{
-    DispatchResult, Response, parse_bytes_le, parse_u32_le, write_bytes_le, write_u32_le,
-    write_utf16le,
+    DispatchResult, Response, error_output_response, parse_bytes_le, parse_u32_le, write_bytes_le,
+    write_u32_le, write_utf16le,
 };
 
 // ─── COMMAND_KERBEROS (2550) ────────────────────────────────────────────────
@@ -19,7 +19,9 @@ pub(super) fn handle_kerberos(payload: &[u8]) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandKerberos: failed to parse subcommand: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandKerberos: failed to parse subcommand: {e}"
+            ));
         }
     };
 
@@ -27,7 +29,9 @@ pub(super) fn handle_kerberos(payload: &[u8]) -> DispatchResult {
         Ok(c) => c,
         Err(_) => {
             warn!(subcmd_raw, "CommandKerberos: unknown subcommand");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandKerberos: unknown subcommand {subcmd_raw}"
+            ));
         }
     };
 
@@ -80,7 +84,7 @@ pub(super) fn handle_kerberos_klist(subcmd_raw: u32, rest: &[u8]) -> DispatchRes
         Ok(v) => v,
         Err(e) => {
             warn!("Kerberos::Klist: failed to parse type: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Kerberos::Klist: failed to parse type: {e}"));
         }
     };
 
@@ -89,7 +93,9 @@ pub(super) fn handle_kerberos_klist(subcmd_raw: u32, rest: &[u8]) -> DispatchRes
             Ok(v) => Some(v),
             Err(e) => {
                 warn!("Kerberos::Klist: failed to parse target LUID: {e}");
-                return DispatchResult::Ignore;
+                return error_output_response(&format!(
+                    "Kerberos::Klist: failed to parse target LUID: {e}"
+                ));
             }
         }
     } else {
@@ -161,7 +167,7 @@ pub(super) fn handle_kerberos_purge(subcmd_raw: u32, rest: &[u8]) -> DispatchRes
         Ok(v) => v,
         Err(e) => {
             warn!("Kerberos::Purge: failed to parse LUID: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Kerberos::Purge: failed to parse LUID: {e}"));
         }
     };
 
@@ -193,14 +199,14 @@ pub(super) fn handle_kerberos_ptt(subcmd_raw: u32, rest: &[u8]) -> DispatchResul
         Ok(v) => v,
         Err(e) => {
             warn!("Kerberos::Ptt: failed to parse ticket: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Kerberos::Ptt: failed to parse ticket: {e}"));
         }
     };
     let target_luid = match parse_u32_le(rest, &mut offset) {
         Ok(v) => v,
         Err(e) => {
             warn!("Kerberos::Ptt: failed to parse LUID: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Kerberos::Ptt: failed to parse LUID: {e}"));
         }
     };
 

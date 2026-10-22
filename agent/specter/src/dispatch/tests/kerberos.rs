@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonPackage};
 
 use super::super::kerberos::{
@@ -101,11 +103,11 @@ fn kerberos_klist_by_luid_response_format() {
 }
 
 #[test]
-fn kerberos_klist_missing_luid_ignored() {
+fn kerberos_klist_missing_luid_returns_error() {
     // type=1 but no LUID value → parse error → Ignore
     let rest = 1u32.to_le_bytes().to_vec(); // type = 1 (/luid), no LUID
     let result = handle_kerberos_klist(1, &rest);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse target LUID");
 }
 
 #[test]
@@ -122,9 +124,9 @@ fn kerberos_purge_response_format() {
 }
 
 #[test]
-fn kerberos_purge_missing_luid_ignored() {
+fn kerberos_purge_missing_luid_returns_error() {
     let result = handle_kerberos_purge(2, &[]);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse LUID");
 }
 
 #[test]
@@ -147,33 +149,33 @@ fn kerberos_ptt_response_format() {
 }
 
 #[test]
-fn kerberos_ptt_missing_ticket_ignored() {
+fn kerberos_ptt_missing_ticket_returns_error() {
     let result = handle_kerberos_ptt(3, &[]);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse ticket");
 }
 
 #[test]
-fn kerberos_ptt_missing_luid_after_ticket_ignored() {
+fn kerberos_ptt_missing_luid_after_ticket_returns_error() {
     // Valid ticket but no LUID after it.
     let mut rest = Vec::new();
     rest.extend_from_slice(&2u32.to_le_bytes()); // ticket length = 2
     rest.extend_from_slice(&[0xAA, 0xBB]); // ticket data
     // No LUID following → parse error.
     let result = handle_kerberos_ptt(3, &rest);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse LUID");
 }
 
 #[test]
-fn kerberos_unknown_subcommand_ignored() {
+fn kerberos_unknown_subcommand_returns_error() {
     let payload = kerberos_payload(99, &[]); // invalid subcmd
     let result = handle_kerberos(&payload);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "unknown subcommand 99");
 }
 
 #[test]
-fn kerberos_empty_payload_ignored() {
+fn kerberos_empty_payload_returns_error() {
     let result = handle_kerberos(&[]);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse subcommand");
 }
 
 #[test]

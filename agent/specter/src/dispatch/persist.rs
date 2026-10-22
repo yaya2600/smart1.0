@@ -59,7 +59,7 @@ pub(super) fn handle_persist(payload: &[u8]) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandPersist: failed to parse method: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandPersist: failed to parse method: {e}"));
         }
     };
 
@@ -67,7 +67,9 @@ pub(super) fn handle_persist(payload: &[u8]) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandPersist: failed to parse operation: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandPersist: failed to parse operation: {e}"
+            ));
         }
     };
 
@@ -98,7 +100,9 @@ pub(super) fn handle_persist(payload: &[u8]) -> DispatchResult {
             }
             Err(e) => {
                 warn!("CommandPersist: failed to parse install command: {e}");
-                return DispatchResult::Ignore;
+                return error_output_response(&format!(
+                    "CommandPersist: failed to parse install command: {e}"
+                ));
             }
         },
         PhantomPersistOp::Remove => String::new(),

@@ -165,7 +165,10 @@ pub fn dispatch(
         Ok(c) => c,
         Err(_) => {
             warn!(command_id = package.command_id, "received unknown command ID — ignoring");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "specter: unknown command id {}",
+                package.command_id
+            ));
         }
     };
 
@@ -245,14 +248,14 @@ fn handle_sleep(payload: &[u8], config: &mut SpecterConfig) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandSleep: failed to parse delay: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandSleep: failed to parse delay: {e}"));
         }
     };
     let jitter = match parse_u32_le(payload, &mut offset) {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandSleep: failed to parse jitter: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandSleep: failed to parse jitter: {e}"));
         }
     };
 

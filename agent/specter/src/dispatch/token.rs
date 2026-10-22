@@ -6,8 +6,8 @@ use tracing::{info, warn};
 use crate::token::TokenVault;
 
 use super::{
-    DispatchResult, Response, decode_utf16le_null, parse_bytes_le, parse_u32_le, write_bytes_le,
-    write_u32_le, write_utf16le,
+    DispatchResult, Response, decode_utf16le_null, error_output_response, parse_bytes_le,
+    parse_u32_le, write_bytes_le, write_u32_le, write_utf16le,
 };
 
 // ─── COMMAND_TOKEN (40) ─────────────────────────────────────────────────────
@@ -21,7 +21,9 @@ pub(super) fn handle_token(payload: &[u8], vault: &mut TokenVault) -> DispatchRe
         Ok(v) => v,
         Err(e) => {
             warn!("CommandToken: failed to parse subcommand: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandToken: failed to parse subcommand: {e}"
+            ));
         }
     };
 
@@ -29,7 +31,9 @@ pub(super) fn handle_token(payload: &[u8], vault: &mut TokenVault) -> DispatchRe
         Ok(c) => c,
         Err(_) => {
             warn!(subcmd_raw, "CommandToken: unknown subcommand");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandToken: unknown subcommand {subcmd_raw}"
+            ));
         }
     };
 
@@ -66,7 +70,9 @@ fn handle_token_impersonate(
         Ok(v) => v,
         Err(e) => {
             warn!("Token::Impersonate: failed to parse token_id: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "Token::Impersonate: failed to parse token_id: {e}"
+            ));
         }
     };
 
@@ -115,14 +121,14 @@ fn handle_token_steal(subcmd_raw: u32, rest: &[u8], vault: &mut TokenVault) -> D
         Ok(v) => v,
         Err(e) => {
             warn!("Token::Steal: failed to parse pid: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Token::Steal: failed to parse pid: {e}"));
         }
     };
     let target_handle = match parse_u32_le(rest, &mut offset) {
         Ok(v) => v,
         Err(e) => {
             warn!("Token::Steal: failed to parse handle: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Token::Steal: failed to parse handle: {e}"));
         }
     };
 
@@ -130,7 +136,9 @@ fn handle_token_steal(subcmd_raw: u32, rest: &[u8], vault: &mut TokenVault) -> D
         Ok(e) => e,
         Err(err) => {
             warn!(target_pid, error_code = err, "Token::Steal: failed");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "Token::Steal failed for pid {target_pid}: error code {err}"
+            ));
         }
     };
 
@@ -192,7 +200,9 @@ fn handle_token_privs(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("Token::PrivsGetOrList: failed to parse list_privs: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "Token::PrivsGetOrList: failed to parse list_privs: {e}"
+            ));
         }
     };
 
@@ -220,7 +230,9 @@ fn handle_token_privs(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
             Ok(b) => b,
             Err(e) => {
                 warn!("Token::PrivsGet: failed to parse priv name: {e}");
-                return DispatchResult::Ignore;
+                return error_output_response(&format!(
+                    "Token::PrivsGet: failed to parse priv name: {e}"
+                ));
             }
         };
         let priv_name = String::from_utf8_lossy(&priv_bytes).trim_end_matches('\0').to_string();
@@ -255,28 +267,28 @@ fn handle_token_make(subcmd_raw: u32, rest: &[u8], vault: &mut TokenVault) -> Di
         Ok(b) => b,
         Err(e) => {
             warn!("Token::Make: failed to parse domain: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Token::Make: failed to parse domain: {e}"));
         }
     };
     let user_bytes = match parse_bytes_le(rest, &mut offset) {
         Ok(b) => b,
         Err(e) => {
             warn!("Token::Make: failed to parse user: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Token::Make: failed to parse user: {e}"));
         }
     };
     let password_bytes = match parse_bytes_le(rest, &mut offset) {
         Ok(b) => b,
         Err(e) => {
             warn!("Token::Make: failed to parse password: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Token::Make: failed to parse password: {e}"));
         }
     };
     let logon_type = match parse_u32_le(rest, &mut offset) {
         Ok(v) => v,
         Err(e) => {
             warn!("Token::Make: failed to parse logon_type: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Token::Make: failed to parse logon_type: {e}"));
         }
     };
 
@@ -373,7 +385,7 @@ fn handle_token_remove(subcmd_raw: u32, rest: &[u8], vault: &mut TokenVault) -> 
         Ok(v) => v,
         Err(e) => {
             warn!("Token::Remove: failed to parse token_id: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Token::Remove: failed to parse token_id: {e}"));
         }
     };
 

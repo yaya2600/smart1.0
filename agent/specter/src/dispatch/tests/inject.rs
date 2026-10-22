@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonInjectError, DemonInjectWay, DemonPackage};
 
 use super::super::inject::{
@@ -111,10 +113,10 @@ fn handle_proc_ppid_spoof_updates_config() {
 }
 
 #[test]
-fn handle_proc_ppid_spoof_empty_payload_ignores() {
+fn handle_proc_ppid_spoof_empty_payload_returns_error() {
     let mut config = SpecterConfig::default();
     let result = handle_proc_ppid_spoof(&[], &mut config);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse PPID");
     assert!(config.ppid_spoof.is_none());
 }
 

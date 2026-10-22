@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonPackage, DemonTokenCommand};
 
 use super::super::{DispatchResult, dispatch};
@@ -380,7 +382,7 @@ fn token_privs_list_returns_respond() {
 // ── Token::Steal ────────────────────────────────────────────────────────
 
 #[test]
-fn token_steal_invalid_pid_returns_ignore() {
+fn token_steal_invalid_pid_returns_error() {
     // On non-Windows, steal always fails; on Windows, PID 0 is invalid.
     let mut config = SpecterConfig::default();
     let mut vault = TokenVault::new();
@@ -389,7 +391,7 @@ fn token_steal_invalid_pid_returns_ignore() {
     args.extend_from_slice(&0u32.to_le_bytes()); // pid = 0
     args.extend_from_slice(&0u32.to_le_bytes()); // handle = 0
     let package = token_package(DemonTokenCommand::Steal, &args);
-    // On non-Windows stubs, steal returns Err → DispatchResult::Ignore.
+    // On non-Windows stubs, steal returns Err → 错误回包（不再静默丢弃）。
     let result = dispatch(
         &package,
         &mut config,
@@ -400,7 +402,7 @@ fn token_steal_invalid_pid_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "Token::Steal failed for pid 0");
 }
 
 // ── Token::Make ─────────────────────────────────────────────────────────
@@ -458,47 +460,43 @@ fn token_make_routes_logon_result_to_response() {
 // ── Token dispatch: unknown subcommand ──────────────────────────────────
 
 #[test]
-fn token_unknown_subcommand_returns_ignore() {
+fn token_unknown_subcommand_returns_error() {
     let mut config = SpecterConfig::default();
     let mut vault = TokenVault::new();
     let mut downloads = DownloadTracker::new();
     // Subcommand 255 is not defined.
     let payload = 255u32.to_le_bytes().to_vec();
     let package = DemonPackage::new(DemonCommand::CommandToken, 1, payload);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut vault,
-            &mut downloads,
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut vault,
+        &mut downloads,
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "unknown subcommand 255");
 }
 
 #[test]
-fn token_empty_payload_returns_ignore() {
+fn token_empty_payload_returns_error() {
     let mut config = SpecterConfig::default();
     let mut vault = TokenVault::new();
     let mut downloads = DownloadTracker::new();
     let package = DemonPackage::new(DemonCommand::CommandToken, 1, vec![]);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut vault,
-            &mut downloads,
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut vault,
+        &mut downloads,
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "failed to parse subcommand");
 }
 
 #[test]

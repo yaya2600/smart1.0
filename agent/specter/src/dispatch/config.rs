@@ -5,8 +5,8 @@ use red_cell_common::demon::DemonConfigKey;
 use tracing::{info, warn};
 
 use super::{
-    DispatchResult, Response, decode_utf16le_null, parse_bytes_le, parse_u32_le, parse_u64_le,
-    write_bytes_le, write_ptr_le, write_u32_le, write_utf16le,
+    DispatchResult, Response, decode_utf16le_null, error_output_response, parse_bytes_le,
+    parse_u32_le, parse_u64_le, write_bytes_le, write_ptr_le, write_u32_le, write_utf16le,
 };
 use crate::config::SpecterConfig;
 
@@ -24,7 +24,9 @@ pub(super) fn handle_config(payload: &[u8], config: &mut SpecterConfig) -> Dispa
         Ok(v) => v,
         Err(e) => {
             warn!("CommandConfig: failed to parse config key: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandConfig: failed to parse config key: {e}"
+            ));
         }
     };
 
@@ -32,7 +34,7 @@ pub(super) fn handle_config(payload: &[u8], config: &mut SpecterConfig) -> Dispa
         Ok(k) => k,
         Err(_) => {
             warn!(key = key_raw, "CommandConfig: unknown config key — ignoring");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandConfig: unknown config key {key_raw}"));
         }
     };
 
@@ -94,7 +96,9 @@ fn handle_config_u32(
         Ok(v) => v,
         Err(e) => {
             warn!("CommandConfig: failed to parse u32 value: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandConfig: failed to parse u32 value: {e}"
+            ));
         }
     };
     setter(config, value);
@@ -129,21 +133,27 @@ fn handle_config_addr(
         Ok(v) => v,
         Err(e) => {
             warn!("CommandConfig: failed to parse addr library: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandConfig: failed to parse addr library: {e}"
+            ));
         }
     };
     let func_bytes = match parse_bytes_le(rest, &mut offset) {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandConfig: failed to parse addr function: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandConfig: failed to parse addr function: {e}"
+            ));
         }
     };
     let off = match parse_u32_le(rest, &mut offset) {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandConfig: failed to parse addr offset: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandConfig: failed to parse addr offset: {e}"
+            ));
         }
     };
 
@@ -175,7 +185,9 @@ fn handle_config_spawn(
         Ok(v) => v,
         Err(e) => {
             warn!("CommandConfig: failed to parse spawn path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandConfig: failed to parse spawn path: {e}"
+            ));
         }
     };
 
@@ -199,7 +211,9 @@ fn handle_config_killdate(key_raw: u32, rest: &[u8], config: &mut SpecterConfig)
         Ok(v) => v,
         Err(e) => {
             warn!("CommandConfig: failed to parse kill date: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandConfig: failed to parse kill date: {e}"
+            ));
         }
     };
 

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonNetCommand, DemonPackage, DemonProcessCommand};
 
 use super::super::process::arch_from_wow64;
@@ -221,7 +223,7 @@ fn handle_proc_grep_empty_result_when_no_match() {
 }
 
 #[test]
-fn handle_proc_grep_missing_name_returns_ignore() {
+fn handle_proc_grep_missing_name_returns_error() {
     let mut config = SpecterConfig::default();
     // Only the subcmd, no name bytes
     let payload = 3u32.to_le_bytes().to_vec();
@@ -236,7 +238,7 @@ fn handle_proc_grep_missing_name_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "ProcGrep: failed to parse process name");
 }
 
 #[test]
@@ -326,23 +328,21 @@ fn handle_proc_memory_self_returns_regions() {
 }
 
 #[test]
-fn handle_proc_memory_missing_pid_returns_ignore() {
+fn handle_proc_memory_missing_pid_returns_error() {
     let mut config = SpecterConfig::default();
     let payload = 6u32.to_le_bytes().to_vec(); // subcmd only, no pid
     let package = DemonPackage::new(DemonCommand::CommandProc, 33, payload);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "ProcMemory: failed to parse pid");
 }
 
 // ── handle_proc_kill ─────────────────────────────────────────────────────
@@ -374,23 +374,21 @@ fn handle_proc_kill_nonexistent_pid_returns_failure() {
 }
 
 #[test]
-fn handle_proc_kill_missing_pid_returns_ignore() {
+fn handle_proc_kill_missing_pid_returns_error() {
     let mut config = SpecterConfig::default();
     let payload = 7u32.to_le_bytes().to_vec(); // subcmd only, no pid
     let package = DemonPackage::new(DemonCommand::CommandProc, 41, payload);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "ProcKill: failed to parse pid");
 }
 
 #[test]
@@ -440,42 +438,38 @@ fn resp_subcmd_le(payload: &[u8]) -> u32 {
 }
 
 #[test]
-fn handle_net_unknown_subcommand_returns_ignore() {
+fn handle_net_unknown_subcommand_returns_error() {
     let mut config = SpecterConfig::default();
     let payload = 0xFFu32.to_le_bytes().to_vec();
     let package = DemonPackage::new(DemonCommand::CommandNet, 1, payload);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "unknown subcommand");
 }
 
 #[test]
-fn handle_net_empty_payload_returns_ignore() {
+fn handle_net_empty_payload_returns_error() {
     let mut config = SpecterConfig::default();
     let package = DemonPackage::new(DemonCommand::CommandNet, 1, vec![]);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "failed to parse subcommand");
 }
 
 #[test]
@@ -548,23 +542,21 @@ fn handle_net_logons_echoes_server_and_subcmd() {
 }
 
 #[test]
-fn handle_net_logons_missing_server_returns_ignore() {
+fn handle_net_logons_missing_server_returns_error() {
     let mut config = SpecterConfig::default();
     // Subcommand only, no server name.
     let package = net_package(DemonNetCommand::Logons, &[]);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "NetLogons: failed to parse server name");
 }
 
 #[test]
@@ -589,22 +581,20 @@ fn handle_net_sessions_echoes_server_and_subcmd() {
 }
 
 #[test]
-fn handle_net_sessions_missing_server_returns_ignore() {
+fn handle_net_sessions_missing_server_returns_error() {
     let mut config = SpecterConfig::default();
     let package = net_package(DemonNetCommand::Sessions, &[]);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "NetSessions: failed to parse server name");
 }
 
 #[test]
@@ -636,22 +626,20 @@ fn handle_net_computer_echoes_domain_and_correct_subcmd() {
 }
 
 #[test]
-fn handle_net_computer_missing_domain_returns_ignore() {
+fn handle_net_computer_missing_domain_returns_error() {
     let mut config = SpecterConfig::default();
     let package = net_package(DemonNetCommand::Computer, &[]);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "NetComputer: failed to parse domain");
 }
 
 #[test]
@@ -683,22 +671,20 @@ fn handle_net_dclist_echoes_domain_and_correct_subcmd() {
 }
 
 #[test]
-fn handle_net_dclist_missing_domain_returns_ignore() {
+fn handle_net_dclist_missing_domain_returns_error() {
     let mut config = SpecterConfig::default();
     let package = net_package(DemonNetCommand::DcList, &[]);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "NetDcList: failed to parse domain");
 }
 
 #[test]
@@ -723,22 +709,20 @@ fn handle_net_share_echoes_server_and_subcmd() {
 }
 
 #[test]
-fn handle_net_share_missing_server_returns_ignore() {
+fn handle_net_share_missing_server_returns_error() {
     let mut config = SpecterConfig::default();
     let package = net_package(DemonNetCommand::Share, &[]);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "NetShare: failed to parse server name");
 }
 
 #[test]
@@ -881,22 +865,20 @@ fn handle_net_users_includes_root_as_admin() {
 }
 
 #[test]
-fn handle_net_users_missing_server_returns_ignore() {
+fn handle_net_users_missing_server_returns_error() {
     let mut config = SpecterConfig::default();
     let package = net_package(DemonNetCommand::Users, &[]);
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "NetUsers: failed to parse server name");
 }
 
 #[test]
@@ -1021,7 +1003,7 @@ fn handle_proc_create_nonzero_exit_code_still_succeeds() {
 }
 
 #[test]
-fn handle_proc_empty_payload_returns_ignore() {
+fn handle_proc_empty_payload_returns_error() {
     let mut config = SpecterConfig::default();
     let package = DemonPackage::new(DemonCommand::CommandProc, 1, vec![]);
     let result = dispatch(
@@ -1034,11 +1016,11 @@ fn handle_proc_empty_payload_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse subcommand");
 }
 
 #[test]
-fn handle_proc_unknown_subcommand_returns_ignore() {
+fn handle_proc_unknown_subcommand_returns_error() {
     let mut config = SpecterConfig::default();
     let payload = le_subcmd(0xFFFF); // bogus subcommand
     let package = DemonPackage::new(DemonCommand::CommandProc, 1, payload);
@@ -1052,7 +1034,7 @@ fn handle_proc_unknown_subcommand_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "unknown subcommand");
 }
 
 #[test]
@@ -1104,7 +1086,7 @@ fn handle_proc_list_empty_payload_uses_default_flag() {
 // ── handle_net edge cases ────────────────────────────────────────────────
 
 #[test]
-fn dispatch_routes_command_net_empty_returns_ignore() {
+fn dispatch_routes_command_net_empty_returns_error() {
     let mut config = SpecterConfig::default();
     let package = DemonPackage::new(DemonCommand::CommandNet, 1, vec![]);
     let result = dispatch(
@@ -1117,5 +1099,5 @@ fn dispatch_routes_command_net_empty_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse subcommand");
 }

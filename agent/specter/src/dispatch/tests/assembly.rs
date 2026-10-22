@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonPackage};
 
 use super::super::assembly::{
@@ -200,18 +202,18 @@ fn job_kill_existing_returns_success() {
 }
 
 #[test]
-fn job_unknown_subcommand_returns_ignore() {
+fn job_unknown_subcommand_returns_error() {
     let mut store = JobStore::new();
     let payload = 99u32.to_le_bytes().to_vec();
     let result = handle_job(&payload, &mut store);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "unknown subcommand 99");
 }
 
 #[test]
-fn job_short_payload_returns_ignore() {
+fn job_short_payload_returns_error() {
     let mut store = JobStore::new();
     let result = handle_job(&[0x01], &mut store);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse subcommand");
 }
 
 // ── CommandPsImport (0x1011) ────────────────────────────────────────────

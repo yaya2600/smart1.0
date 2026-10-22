@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand, DemonPackage};
 
 use super::super::filesystem::unix_secs_to_ymd_hm;
@@ -389,22 +391,20 @@ fn translate_to_shell_cmd_empty_args_returns_path() {
 // ── unknown/unhandled commands ────────────────────────────────────────────
 
 #[test]
-fn dispatch_unknown_command_id_returns_ignore() {
+fn dispatch_unknown_command_id_returns_error() {
     let mut config = SpecterConfig::default();
     let package = DemonPackage { command_id: 0xDEAD_0000, request_id: 0, payload: vec![] };
-    assert!(matches!(
-        dispatch(
-            &package,
-            &mut config,
-            &mut TokenVault::new(),
-            &mut DownloadTracker::new(),
-            &mut HashMap::new(),
-            &mut JobStore::new(),
-            &mut Vec::new(),
-            &crate::coffeeldr::new_bof_output_queue(),
-        ),
-        DispatchResult::Ignore
-    ));
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+    assert_error_response(result, "unknown command id");
 }
 
 #[test]

@@ -6,8 +6,8 @@ use red_cell_common::demon::{DemonCommand, DemonProcessCommand};
 use tracing::{info, warn};
 
 use super::{
-    DispatchResult, Response, decode_utf16le_null, parse_bytes_le, parse_u32_le, write_bytes_le,
-    write_ptr_le, write_u32_le, write_utf16le,
+    DispatchResult, Response, decode_utf16le_null, error_output_response, parse_bytes_le,
+    parse_u32_le, write_bytes_le, write_ptr_le, write_u32_le, write_utf16le,
 };
 
 // ─── COMMAND_PROC (0x1010) ────────────────────────────────────────────────────
@@ -21,7 +21,7 @@ pub(super) fn handle_proc(payload: &[u8]) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandProc: failed to parse subcommand: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandProc: failed to parse subcommand: {e}"));
         }
     };
 
@@ -29,7 +29,7 @@ pub(super) fn handle_proc(payload: &[u8]) -> DispatchResult {
         Ok(c) => c,
         Err(_) => {
             warn!(subcmd_raw, "CommandProc: unknown subcommand");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandProc: unknown subcommand {subcmd_raw}"));
         }
     };
 
@@ -64,7 +64,9 @@ fn handle_proc_create(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("ProcCreate: failed to parse process path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "ProcCreate: failed to parse process path: {e}"
+            ));
         }
     };
     let process_path = decode_utf16le_null(&process_path_bytes);
@@ -73,7 +75,9 @@ fn handle_proc_create(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("ProcCreate: failed to parse process args: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "ProcCreate: failed to parse process args: {e}"
+            ));
         }
     };
     let process_args_raw = decode_utf16le_null(&process_args_bytes);
@@ -702,7 +706,7 @@ fn handle_proc_grep(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("ProcGrep: failed to parse process name: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("ProcGrep: failed to parse process name: {e}"));
         }
     };
     let name = decode_utf16le_null(&name_bytes);
@@ -735,7 +739,7 @@ fn handle_proc_memory(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("ProcMemory: failed to parse pid: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("ProcMemory: failed to parse pid: {e}"));
         }
     };
     let protect_filter = parse_u32_le(rest, &mut offset).unwrap_or(0);
@@ -767,7 +771,7 @@ fn handle_proc_kill(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("ProcKill: failed to parse pid: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("ProcKill: failed to parse pid: {e}"));
         }
     };
     let success = kill_process(pid);

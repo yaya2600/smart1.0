@@ -5,8 +5,8 @@ use tracing::{info, warn};
 
 use super::platform;
 use crate::dispatch::{
-    DispatchResult, Response, decode_utf16le_null, parse_bytes_le, write_bytes_le, write_u32_le,
-    write_utf16le,
+    DispatchResult, Response, decode_utf16le_null, error_output_response, parse_bytes_le,
+    write_bytes_le, write_u32_le, write_utf16le,
 };
 
 /// `DEMON_NET_COMMAND_DOMAIN` (1): return the DNS domain name of the machine.
@@ -34,7 +34,7 @@ pub(super) fn handle_net_logons(rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("NetLogons: failed to parse server name: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("NetLogons: failed to parse server name: {e}"));
         }
     };
     let server = decode_utf16le_null(&server_bytes);
@@ -62,7 +62,9 @@ pub(super) fn handle_net_sessions(rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("NetSessions: failed to parse server name: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "NetSessions: failed to parse server name: {e}"
+            ));
         }
     };
     let server = decode_utf16le_null(&server_bytes);
@@ -93,7 +95,7 @@ pub(super) fn handle_net_computer(rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("NetComputer: failed to parse domain: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("NetComputer: failed to parse domain: {e}"));
         }
     };
     let domain = decode_utf16le_null(&domain_bytes);
@@ -121,7 +123,7 @@ pub(super) fn handle_net_dclist(rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("NetDcList: failed to parse domain: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("NetDcList: failed to parse domain: {e}"));
         }
     };
     let domain = decode_utf16le_null(&domain_bytes);
@@ -149,7 +151,7 @@ pub(super) fn handle_net_share(rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("NetShare: failed to parse server name: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("NetShare: failed to parse server name: {e}"));
         }
     };
     let server = decode_utf16le_null(&server_bytes);
@@ -180,7 +182,7 @@ pub(super) fn handle_net_groups(subcmd_raw: u32, rest: &[u8]) -> DispatchResult 
         Ok(b) => b,
         Err(e) => {
             warn!(subcmd_raw, "NetGroups: failed to parse server name: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("NetGroups: failed to parse server name: {e}"));
         }
     };
     let server = decode_utf16le_null(&server_bytes);
@@ -209,7 +211,7 @@ pub(super) fn handle_net_users(rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("NetUsers: failed to parse server name: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("NetUsers: failed to parse server name: {e}"));
         }
     };
     let server = decode_utf16le_null(&server_bytes);

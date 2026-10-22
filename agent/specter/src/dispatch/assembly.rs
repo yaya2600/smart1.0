@@ -4,8 +4,9 @@ use red_cell_common::demon::{DemonCommand, DemonJobCommand};
 use tracing::{info, warn};
 
 use super::{
-    DispatchResult, MemFileStore, PsScriptStore, Response, decode_utf16le_null, parse_bytes_le,
-    parse_u32_le, write_bytes_le, write_u32_le, write_utf16le,
+    DispatchResult, MemFileStore, PsScriptStore, Response, decode_utf16le_null,
+    error_output_response, parse_bytes_le, parse_u32_le, write_bytes_le, write_u32_le,
+    write_utf16le,
 };
 use crate::coffeeldr::BofOutputQueue;
 use crate::config::SpecterConfig;
@@ -230,7 +231,7 @@ pub(super) fn handle_job(payload: &[u8], job_store: &mut JobStore) -> DispatchRe
         Ok(v) => v,
         Err(e) => {
             warn!("CommandJob: failed to parse subcommand: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandJob: failed to parse subcommand: {e}"));
         }
     };
 
@@ -238,7 +239,7 @@ pub(super) fn handle_job(payload: &[u8], job_store: &mut JobStore) -> DispatchRe
         Ok(c) => c,
         Err(_) => {
             warn!(subcmd_raw, "CommandJob: unknown subcommand");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandJob: unknown subcommand {subcmd_raw}"));
         }
     };
 
@@ -260,7 +261,9 @@ pub(super) fn handle_job(payload: &[u8], job_store: &mut JobStore) -> DispatchRe
                 Ok(v) => v,
                 Err(e) => {
                     warn!("CommandJob/Suspend: failed to parse job_id: {e}");
-                    return DispatchResult::Ignore;
+                    return error_output_response(&format!(
+                        "CommandJob/Suspend: failed to parse job_id: {e}"
+                    ));
                 }
             };
             let success = job_store.suspend(job_id);
@@ -272,7 +275,9 @@ pub(super) fn handle_job(payload: &[u8], job_store: &mut JobStore) -> DispatchRe
                 Ok(v) => v,
                 Err(e) => {
                     warn!("CommandJob/Resume: failed to parse job_id: {e}");
-                    return DispatchResult::Ignore;
+                    return error_output_response(&format!(
+                        "CommandJob/Resume: failed to parse job_id: {e}"
+                    ));
                 }
             };
             let success = job_store.resume(job_id);
@@ -284,7 +289,9 @@ pub(super) fn handle_job(payload: &[u8], job_store: &mut JobStore) -> DispatchRe
                 Ok(v) => v,
                 Err(e) => {
                     warn!("CommandJob/Kill: failed to parse job_id: {e}");
-                    return DispatchResult::Ignore;
+                    return error_output_response(&format!(
+                        "CommandJob/Kill: failed to parse job_id: {e}"
+                    ));
                 }
             };
             let success = job_store.kill(job_id);

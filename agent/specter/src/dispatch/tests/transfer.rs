@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonPackage};
 
 use super::super::filesystem::{handle_fs_download, handle_fs_upload, handle_memfile};
@@ -152,18 +154,18 @@ fn transfer_remove_not_found_returns_single() {
 }
 
 #[test]
-fn transfer_unknown_subcommand_returns_ignore() {
+fn transfer_unknown_subcommand_returns_error() {
     let mut downloads = DownloadTracker::new();
     let payload = transfer_payload(255, &[]);
     let result = handle_transfer(&payload, &mut downloads);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "unknown subcommand 255");
 }
 
 #[test]
-fn transfer_empty_payload_returns_ignore() {
+fn transfer_empty_payload_returns_error() {
     let mut downloads = DownloadTracker::new();
     let result = handle_transfer(&[], &mut downloads);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse subcommand");
 }
 
 // ── FS Download tests ───────────────────────────────────────────────────

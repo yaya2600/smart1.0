@@ -5,7 +5,7 @@ use tracing::{info, warn};
 
 use crate::download::{DOWNLOAD_REASON_REMOVED, DownloadState, DownloadTracker};
 
-use super::{DispatchResult, Response, parse_u32_le, write_u32_le};
+use super::{DispatchResult, Response, error_output_response, parse_u32_le, write_u32_le};
 
 // ─── COMMAND_TRANSFER (2530) ────────────────────────────────────────────────
 
@@ -18,7 +18,9 @@ pub(super) fn handle_transfer(payload: &[u8], downloads: &mut DownloadTracker) -
         Ok(v) => v,
         Err(e) => {
             warn!("CommandTransfer: failed to parse subcommand: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandTransfer: failed to parse subcommand: {e}"
+            ));
         }
     };
 
@@ -26,7 +28,9 @@ pub(super) fn handle_transfer(payload: &[u8], downloads: &mut DownloadTracker) -
         Ok(c) => c,
         Err(_) => {
             warn!(subcmd_raw, "CommandTransfer: unknown subcommand");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "CommandTransfer: unknown subcommand {subcmd_raw}"
+            ));
         }
     };
 
@@ -96,7 +100,9 @@ fn handle_transfer_set_state(
         Ok(v) => v,
         Err(e) => {
             warn!(action = label, "Transfer: failed to parse file_id: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "Transfer {label}: failed to parse file_id: {e}"
+            ));
         }
     };
 
@@ -134,7 +140,9 @@ fn handle_transfer_remove(
         Ok(v) => v,
         Err(e) => {
             warn!("Transfer::Remove: failed to parse file_id: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "Transfer::Remove: failed to parse file_id: {e}"
+            ));
         }
     };
 

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonPackage};
 
 use super::super::config::handle_config;
@@ -30,18 +32,18 @@ fn resp_u64(payload: &[u8], byte_offset: usize) -> u64 {
 }
 
 #[test]
-fn config_empty_payload_ignored() {
+fn config_empty_payload_returns_error() {
     let mut config = SpecterConfig::default();
     let result = handle_config(&[], &mut config);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse config key");
 }
 
 #[test]
-fn config_unknown_key_ignored() {
+fn config_unknown_key_returns_error() {
     let mut config = SpecterConfig::default();
     let payload = config_payload(9999, &[]);
     let result = handle_config(&payload, &mut config);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "unknown config key 9999");
 }
 
 #[test]
@@ -155,11 +157,11 @@ fn config_killdate_zero_clears() {
 }
 
 #[test]
-fn config_killdate_missing_value_ignored() {
+fn config_killdate_missing_value_returns_error() {
     let mut config = SpecterConfig::default();
     let payload = config_payload(u32::from(DemonConfigKey::KillDate), &[]);
     let result = handle_config(&payload, &mut config);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse kill date");
 }
 
 #[test]
@@ -215,7 +217,7 @@ fn config_inject_spoof_addr_updates() {
 }
 
 #[test]
-fn config_addr_missing_function_ignored() {
+fn config_addr_missing_function_returns_error() {
     let mut config = SpecterConfig::default();
     let lib = b"ntdll.dll\0";
     let mut extra = Vec::new();
@@ -224,7 +226,7 @@ fn config_addr_missing_function_ignored() {
     // No function or offset follows.
     let payload = config_payload(u32::from(DemonConfigKey::ImplantSpfThreadStart), &extra);
     let result = handle_config(&payload, &mut config);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse addr function");
 }
 
 #[test]
@@ -267,20 +269,20 @@ fn config_spawn32_updates() {
 }
 
 #[test]
-fn config_spawn_missing_bytes_ignored() {
+fn config_spawn_missing_bytes_returns_error() {
     let mut config = SpecterConfig::default();
     let payload = config_payload(u32::from(DemonConfigKey::InjectSpawn64), &[]);
     let result = handle_config(&payload, &mut config);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse spawn path");
 }
 
 #[test]
-fn config_u32_missing_value_ignored() {
+fn config_u32_missing_value_returns_error() {
     let mut config = SpecterConfig::default();
     // Key with no value bytes.
     let payload = config_payload(u32::from(DemonConfigKey::MemoryAlloc), &[]);
     let result = handle_config(&payload, &mut config);
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse u32 value");
 }
 
 #[test]

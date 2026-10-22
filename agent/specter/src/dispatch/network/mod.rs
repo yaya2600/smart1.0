@@ -12,7 +12,7 @@ mod types;
 use red_cell_common::demon::DemonNetCommand;
 use tracing::{info, warn};
 
-use super::{DispatchResult, parse_u32_le};
+use super::{DispatchResult, error_output_response, parse_u32_le};
 
 /// Handle a `CommandNet` task: dispatch to the appropriate network-discovery
 /// subcommand handler.
@@ -24,7 +24,7 @@ pub(super) fn handle_net(payload: &[u8]) -> DispatchResult {
         Ok(v) => v,
         Err(e) => {
             warn!("CommandNet: failed to parse subcommand: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandNet: failed to parse subcommand: {e}"));
         }
     };
 
@@ -32,7 +32,7 @@ pub(super) fn handle_net(payload: &[u8]) -> DispatchResult {
         Ok(c) => c,
         Err(_) => {
             warn!(subcmd_raw, "CommandNet: unknown subcommand");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandNet: unknown subcommand {subcmd_raw}"));
         }
     };
 

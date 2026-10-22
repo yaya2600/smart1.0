@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use super::assert_error_response;
+
 use red_cell_common::demon::{DemonCommand, DemonPackage};
 
 use super::super::{DispatchResult, dispatch};
@@ -59,7 +61,7 @@ fn handle_sleep_clamps_jitter_to_100() {
 }
 
 #[test]
-fn handle_sleep_short_payload_returns_ignore() {
+fn handle_sleep_short_payload_returns_error() {
     let mut config = SpecterConfig::default();
     let package = DemonPackage::new(DemonCommand::CommandSleep, 1, vec![0x01]); // too short
     let result = dispatch(
@@ -72,7 +74,7 @@ fn handle_sleep_short_payload_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    assert_error_response(result, "failed to parse delay");
 }
 
 // ── dispatch routing ──────────────────────────────────────────────────────

@@ -5,7 +5,9 @@ use tracing::{info, warn};
 
 use crate::config::SpecterConfig;
 
-use super::{DispatchResult, Response, parse_bytes_le, parse_u32_le, write_u32_le};
+use super::{
+    DispatchResult, Response, error_output_response, parse_bytes_le, parse_u32_le, write_u32_le,
+};
 
 // ─── Process injection handlers ──────────────────────────────────────────────
 
@@ -24,7 +26,7 @@ pub(super) fn handle_proc_ppid_spoof(payload: &[u8], config: &mut SpecterConfig)
         Ok(v) => v,
         Err(e) => {
             warn!("ProcPpidSpoof: failed to parse PPID: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("ProcPpidSpoof: failed to parse PPID: {e}"));
         }
     };
 
