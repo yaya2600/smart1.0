@@ -18,8 +18,8 @@ use super::sysinfo::{
     enumerate_groups, enumerate_users, linux_domain_name, logged_on_sessions, logged_on_users,
 };
 use super::types::{
-    DownloadTransferState, ManagedSocket, MemFile, PendingCallback, ReversePortForward,
-    ReversePortForwardMode, SOCKS_COMMAND_CONNECT, SOCKS_METHOD_NO_AUTH,
+    DownloadTransferState, ManagedSocket, MemFile, PendingCallback,
+    ReversePortForward, ReversePortForwardMode, SOCKS_COMMAND_CONNECT, SOCKS_METHOD_NO_AUTH,
     SOCKS_METHOD_NOT_ACCEPTABLE, SOCKS_VERSION, SocksConnectRequest, SocksProxy, SocksRequestError,
 };
 
@@ -363,12 +363,11 @@ pub(super) fn execute_memfile(
         .map_err(|_| PhantomError::TaskParse("negative memfile size"))?;
     let chunk = parser.bytes()?;
 
-    let entry = state.mem_files.entry(mem_file_id).or_insert_with(|| MemFile {
-        expected_size: total_size,
-        data: Vec::with_capacity(total_size),
-    });
+    // 首包建条目：内部按 expected_size 选择内存或磁盘后端，超过阈值的大文件
+    // 直接流式写临时文件，不再常驻内存。
+    let entry = state.mem_files.entry(mem_file_id).or_insert_with(|| MemFile::new(total_size));
 
-    if entry.expected_size != total_size || entry.data.len() > total_size {
+    if entry.expected_size != total_size || entry.len() > total_size {
         state.queue_callback(PendingCallback::MemFileAck {
             request_id,
             mem_file_id,
@@ -377,7 +376,23 @@ pub(super) fn execute_memfile(
         return Ok(());
     }
 
-    entry.append(chunk);
+    // 磁盘后端写盘失败（磁盘满、句柄失效）时回 nack 并丢弃条目，避免继续往
+    // 已损坏的句柄上写。
+    if let Err(error) = entry.append(chunk) {
+        tracing::error!(
+            error = %error,
+            mem_file_id,
+            "CommandMemFile: 追加分块写盘失败，丢弃暂存条目"
+        );
+        state.mem_files.remove(&mem_file_id);
+        state.queue_callback(PendingCallback::MemFileAck {
+            request_id,
+            mem_file_id,
+            success: false,
+        });
+        return Ok(());
+    }
+
     state.queue_callback(PendingCallback::MemFileAck { request_id, mem_file_id, success: true });
 
     Ok(())

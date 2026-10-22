@@ -54,10 +54,49 @@ pub(crate) struct PivotConnection {
     pub(crate) stream: UnixStream,
 }
 
+/// 暂存载荷超过该大小就走磁盘后端，不再留在内存里。
+///
+/// 单位：字节。8 MiB 与 Specter 保持一致：BOF、.NET inline execute、PsImport
+/// 这些消费方本来就要把整块字节读进内存，8 MiB 以内留内存零开销；超过的
+/// 一律是普通文件上传，走磁盘。
+pub(crate) const MEMFILE_DISK_STAGING_THRESHOLD: usize = 8 * 1024 * 1024;
+
+/// 上传暂存条目：接收方（`CommandMemFile`）把分块累积到这里，
+/// 消费方（`CommandFs/Upload`、BOF、inline execute）再从这边取走。
+///
+/// 分块小于等于 [`MEMFILE_DISK_STAGING_THRESHOLD`] 时整份留在内存，行为与
+/// 改造前完全一致；超过阈值则直接流式写临时文件，内存占用恒定，避免大文件
+/// 上传把进程撑爆。
 #[derive(Debug)]
 pub(crate) struct MemFile {
+    /// 首个分块声明的总大小。
+    ///
+    /// 单位：字节。用于判断分块是否收齐；后续分块若声明不同值即判为异常。
     pub(crate) expected_size: usize,
-    pub(crate) data: Vec<u8>,
+    /// 已收字节的实际存放位置。
+    ///
+    /// 用 `Option` 包一层是为让 `finish_to_path` 能把后端
+    /// 整体取出来消耗掉；取出后本条目即视为空壳，其余方法返回零值。
+    pub(crate) backing: Option<MemFileBacking>,
+}
+
+/// [`MemFile`] 的物理存储后端。
+#[derive(Debug)]
+pub(crate) enum MemFileBacking {
+    /// 小载荷，整份留在内存里。
+    Memory(Vec<u8>),
+    /// 大载荷，直接流式落到临时文件。
+    Disk {
+        /// 临时文件的追加写句柄。
+        file: std::fs::File,
+        /// 已写入字节数。
+        ///
+        /// 单位：字节。与句柄当前写位置保持一致，省掉每次 seek。
+        received: usize,
+        /// 临时文件路径；一旦所有权已转移（rename 到目标路径）即置 `None`，
+        /// 这样 `Drop` 不会误删已经落位的文件。
+        temp_path: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Debug)]

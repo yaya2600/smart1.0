@@ -116,7 +116,12 @@ pub(super) fn canonicalize_no_verbatim(path: &Path) -> std::io::Result<PathBuf> 
 
 fn find_in_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
+    // Windows 上 PATHEXT 补全需要 push 候选名，因此只在该平台
+    // 声明 mut；其余平台名单固定，不需 mut（避免 unused_mut）。
+    #[cfg(windows)]
     let mut names = vec![program.to_owned()];
+    #[cfg(not(windows))]
+    let names = vec![program.to_owned()];
     #[cfg(windows)]
     if !program.to_ascii_lowercase().ends_with(".exe") {
         // Windows 的 PATH 查找按 PATHEXT 补全扩展名；裸名永远匹配不到

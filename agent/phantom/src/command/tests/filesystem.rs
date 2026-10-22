@@ -473,3 +473,191 @@ async fn cat_truncates_large_file_and_appends_note() {
     let found = encoded.windows(note_bytes.len()).any(|w| w == note_bytes);
     assert!(found, "truncation note not found in encoded cat response");
 }
+
+// ─── MemFile 混合后端（大文件上传不常驻内存） ────────────────────────────────
+
+/// 按 Demon 协议构造一个 `CommandMemFile` 分片包。
+///
+/// 布局：`[mem_file_id: i32][total_size: i64][chunk_len: i32][chunk bytes]`
+fn memfile_chunk(mem_file_id: u32, total_size: u64, chunk: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&(mem_file_id as i32).to_le_bytes());
+    payload.extend_from_slice(&(total_size as i64).to_le_bytes());
+    payload.extend_from_slice(&(chunk.len() as i32).to_le_bytes());
+    payload.extend_from_slice(chunk);
+    payload
+}
+
+/// 按 Demon 协议构造一个 `CommandFs / Upload` 包。
+fn upload_payload(path: &std::path::Path, mem_file_id: u32) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&(DemonFilesystemCommand::Upload as i32).to_le_bytes());
+    payload.extend_from_slice(&utf16_payload(path.to_string_lossy().as_ref()));
+    payload.extend_from_slice(&(mem_file_id as i32).to_le_bytes());
+    payload
+}
+
+/// 把一段数据切成分片逐个投递，模拟 teamserver 侧的分块上传。
+async fn feed_chunks(state: &mut PhantomState, mem_file_id: u32, data: &[u8], chunk_size: usize) {
+    let mut offset = 0;
+    while offset < data.len() {
+        let end = (offset + chunk_size).min(data.len());
+        let chunk = &data[offset..end];
+        let payload = memfile_chunk(mem_file_id, data.len() as u64, chunk);
+        execute(
+            &DemonPackage::new(DemonCommand::CommandMemFile, 3, payload),
+            &mut PhantomConfig::default(),
+            state,
+        )
+        .await
+        .expect("memfile chunk");
+        offset = end;
+    }
+}
+
+#[tokio::test]
+async fn memfile_small_stays_in_memory() {
+    let mut state = PhantomState::default();
+    let data = vec![0xABu8; 1024 * 1024]; // 1 MiB，低于阈值
+    feed_chunks(&mut state, 1001, &data, 64 * 1024).await;
+
+    let entry = state.mem_files.get(&1001).expect("entry");
+    assert!(!entry.is_on_disk(), "1 MiB 应走内存后端");
+    assert!(entry.is_complete());
+}
+
+#[tokio::test]
+async fn memfile_large_goes_to_disk() {
+    let mut state = PhantomState::default();
+    let data = vec![0xCDu8; 10 * 1024 * 1024]; // 10 MiB，高于阈值
+    feed_chunks(&mut state, 1002, &data, 512 * 1024).await;
+
+    let entry = state.mem_files.get(&1002).expect("entry");
+    assert!(entry.is_on_disk(), "10 MiB 应走磁盘后端");
+    assert!(entry.is_complete());
+}
+
+#[tokio::test]
+async fn memfile_threshold_boundary() {
+    let threshold = super::super::types::MEMFILE_DISK_STAGING_THRESHOLD;
+    let mut state = PhantomState::default();
+
+    // 正好等于阈值：走内存
+    let at_threshold = vec![0x11u8; threshold];
+    feed_chunks(&mut state, 2001, &at_threshold, 1024 * 1024).await;
+    assert!(!state.mem_files.get(&2001).expect("entry").is_on_disk(), "正好等于阈值应走内存后端");
+
+    // 阈值 + 1 字节：走磁盘
+    let over_threshold = vec![0x22u8; threshold + 1];
+    feed_chunks(&mut state, 2002, &over_threshold, 1024 * 1024).await;
+    assert!(state.mem_files.get(&2002).expect("entry").is_on_disk(), "超过阈值一字节应走磁盘后端");
+}
+
+#[tokio::test]
+async fn upload_small_matches_legacy() {
+    let content = b"phantom-small-upload-payload".to_vec();
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let path = tempdir.path().join("small.bin");
+
+    let mut state = PhantomState::default();
+    feed_chunks(&mut state, 3001, &content, content.len()).await;
+    execute(
+        &DemonPackage::new(DemonCommand::CommandFs, 4, upload_payload(&path, 3001)),
+        &mut PhantomConfig::default(),
+        &mut state,
+    )
+    .await
+    .expect("upload");
+
+    let on_disk = std::fs::read(&path).expect("read back");
+    assert_eq!(on_disk, content, "小文件上传内容应逐字节相等");
+}
+
+#[tokio::test]
+async fn upload_large_roundtrip() {
+    // 20 MiB，跨过阈值走磁盘后端，分 512 KiB 投递
+    let size = 20 * 1024 * 1024;
+    let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let path = tempdir.path().join("large.bin");
+
+    let mut state = PhantomState::default();
+    feed_chunks(&mut state, 3002, &data, 512 * 1024).await;
+    assert!(state.mem_files.get(&3002).expect("entry").is_on_disk(), "20 MiB 必须走磁盘后端");
+
+    execute(
+        &DemonPackage::new(DemonCommand::CommandFs, 5, upload_payload(&path, 3002)),
+        &mut PhantomConfig::default(),
+        &mut state,
+    )
+    .await
+    .expect("upload");
+
+    let metadata = std::fs::metadata(&path).expect("metadata");
+    assert_eq!(metadata.len(), size as u64, "落盘大小应与声明一致");
+    let on_disk = std::fs::read(&path).expect("read back");
+    assert_eq!(on_disk, data, "大文件上传内容应逐字节相等");
+
+    // 上传成功后暂存条目应被移除
+    assert!(state.mem_files.get(&3002).is_none(), "条目应被消费掉");
+}
+
+#[tokio::test]
+async fn upload_large_atomic_on_failure() {
+    // 目标是已存在的目录时 rename 必然失败；目标原内容必须保持不变
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let dest_dir = tempdir.path().join("dest_is_dir");
+    std::fs::create_dir(&dest_dir).expect("mkdir");
+    let original = b"original-content".to_vec();
+    let victim = tempdir.path().join("victim.bin");
+    std::fs::write(&victim, &original).expect("seed victim");
+
+    let data = vec![0x77u8; 10 * 1024 * 1024];
+    let mut state = PhantomState::default();
+    feed_chunks(&mut state, 3003, &data, 512 * 1024).await;
+
+    // 直接把目标指到目录上：rename 会失败，退回复制路径同样失败
+    let result = state.mem_files.remove(&3003).expect("entry").finish_to_path(&dest_dir);
+    assert!(result.is_err(), "目标是目录时落盘必须失败");
+
+    // 另一个完好目标不能被这次失败波及
+    let untouched = std::fs::read(&victim).expect("read victim");
+    assert_eq!(untouched, original, "无关文件内容不得被破坏");
+}
+
+#[tokio::test]
+async fn memfile_drop_cleans_temp() {
+    let data = vec![0x99u8; 10 * 1024 * 1024];
+    let mut state = PhantomState::default();
+    feed_chunks(&mut state, 3004, &data, 512 * 1024).await;
+
+    // 取出临时文件路径，然后丢弃条目，Drop 应删掉它
+    let temp_path = {
+        let entry = state.mem_files.get(&3004).expect("entry");
+        assert!(entry.is_on_disk());
+        entry.temp_path_for_test().expect("temp path")
+    };
+    assert!(temp_path.exists(), "暂存文件应存在");
+
+    state.mem_files.remove(&3004);
+    assert!(!temp_path.exists(), "丢弃条目后临时文件必须被清理");
+}
+
+#[tokio::test]
+async fn memfile_oversized_chunk_truncates() {
+    let mut state = PhantomState::default();
+    let total = 4096usize;
+    // 单包塞进超过声明大小的数据，应按原有语义截断到声明值
+    let payload = memfile_chunk(3005, total as u64, &vec![0xEEu8; total + 100]);
+    execute(
+        &DemonPackage::new(DemonCommand::CommandMemFile, 6, payload),
+        &mut PhantomConfig::default(),
+        &mut state,
+    )
+    .await
+    .expect("memfile");
+
+    let entry = state.mem_files.get(&3005).expect("entry");
+    assert_eq!(entry.len(), total, "超出声明大小的部分应被截断");
+    assert!(entry.is_complete());
+}

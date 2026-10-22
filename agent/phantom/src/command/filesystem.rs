@@ -95,7 +95,7 @@ pub(super) async fn execute_filesystem(
         DemonFilesystemCommand::Upload => {
             let path = normalize_path(&parser.wstring()?);
             let mem_file_id = parser.uint32()?;
-            let Some(mem_file) = state.mem_files.get(&mem_file_id) else {
+            let Some(mem_file) = state.mem_files.remove(&mem_file_id) else {
                 state.queue_callback(PendingCallback::Error {
                     request_id,
                     text: format!("memfile {mem_file_id:#x} was not found"),
@@ -107,18 +107,20 @@ pub(super) async fn execute_filesystem(
                     request_id,
                     text: format!("memfile {mem_file_id:#x} is incomplete"),
                 });
+                // 丢弃不完整条目，Drop 会清掉磁盘后端的临时文件。
                 return Ok(());
             }
 
-            fs::write(&path, &mem_file.data).map_err(|error| io_error(&path, error))?;
-            let file_size = u32::try_from(mem_file.data.len())
+            // 落盘：内存后端整体写，磁盘后端 flush 后 rename 原子替换目标。
+            // 中途失败不会在目标位置留下半截文件。
+            let written = mem_file.finish_to_path(&path).map_err(|error| io_error(&path, error))?;
+            let file_size = u32::try_from(written)
                 .map_err(|_| PhantomError::InvalidResponse("uploaded file too large"))?;
             state.queue_callback(PendingCallback::FsUpload {
                 request_id,
                 file_size,
                 path: path.display().to_string(),
             });
-            state.mem_files.remove(&mem_file_id);
         }
         DemonFilesystemCommand::Cd => {
             let path = normalize_path(&parser.wstring()?);
