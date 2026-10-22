@@ -82,6 +82,7 @@ pub fn run() {
             api::get_connection,
             api::api_get,
             api::api_request,
+            api::api_download,
         ])
         .setup(|app| {
             // 窗口在此创建：走到这里时 Runtime 已就绪，可以安全建窗口。

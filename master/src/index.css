@@ -1412,3 +1412,109 @@ svg { display: block; }
   .file-toolbar > .btn:first-child { order: 2; }
   .file-toolbar > .btn:last-child { order: 3; margin-left: auto; }
 }
+/* ── 载荷管理：真实构建列表 + 构建任务 ─────────────────────── */
+/* 六列宽度合计 100%，与 PayloadRow 的 td 顺序一一对应 */
+.payload-table th.col-payload { width: 30%; }
+.payload-table th.col-agent { width: 13%; }
+.payload-table th.col-arch { width: 10%; }
+.payload-table th.col-size { width: 10%; }
+.payload-table th.col-built { width: 22%; }
+.payload-table th.col-actions { width: 15%; }
+/* 行本身不可点击，去掉会话行的手型光标 */
+.payload-row { cursor: default; }
+.payload-panel .panel-actions { display: flex; align-items: center; gap: 10px; }
+.payload-sync { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 刷新失败但仍展示旧数据时的顶部黄条，与监听页同款 */
+.payload-alert {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 8px 18px; background: #fff8e8; border-bottom: 1px solid #f2e0bb;
+  font-size: 11px; color: #8a5c07;
+}
+.payload-alert .od-icon { flex: none; color: #b07a10; }
+/* Agent 胶囊：沿用首页会话行的四种 agent 配色 */
+.payload-agent {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px;
+  font-size: 10px; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+  background: #f1f5fa; color: #53647c; border: 1px solid #e2e9f2;
+}
+.payload-agent.is-demon { background: #eef5ff; color: #235f9f; border-color: #d8e6f8; }
+.payload-agent.is-archon { background: #fff6e6; color: #93600a; border-color: #f4e4c4; }
+.payload-agent.is-phantom { background: #eaf6f1; color: #0f7a55; border-color: #cfe9df; }
+.payload-agent.is-specter { background: #f6efff; color: #7a3fa8; border-color: #e6d9f7; }
+/* 行内下载按钮带图标，需要 flex 才能让图标与文字垂直居中 */
+.payload-row .row-action { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+
+/* 构建任务卡片：三态配色（进行中蓝 / 完成绿 / 失败红），与 Toast 语义一致 */
+.payload-job {
+  flex: none; display: grid; grid-template-columns: 1fr auto; gap: 4px 14px;
+  margin: 12px 18px 0; padding: 11px 13px; border-radius: 9px;
+  background: var(--accent-soft); border: 1px solid var(--accent-line);
+}
+.payload-job.is-ok { background: #eaf6f1; border-color: #cfe9df; }
+.payload-job.is-bad { background: var(--red-soft); border-color: #f6d7d7; }
+.payload-job-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.payload-job-title { display: flex; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 650; color: var(--navy); }
+.payload-job-status {
+  display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 5px;
+  font-size: 10px; font-weight: 700; background: rgba(255, 255, 255, .7);
+  color: var(--accent-strong); border: 1px solid rgba(31, 111, 217, .18);
+}
+.payload-job-status.is-ok { color: #0f7a55; border-color: #cfe9df; }
+.payload-job-status.is-bad { color: #b12f2f; border-color: #f6d7d7; }
+.payload-job-meta { font-size: 10.5px; line-height: 1.5; color: var(--text-3); word-break: break-word; }
+.payload-job-actions { display: flex; align-items: center; gap: 6px; grid-row: 1 / span 2; grid-column: 2; }
+/* 进度条：进行中显示流动条，完成/失败显示整条实色 */
+.payload-job-bar { grid-column: 1 / -1; height: 3px; margin-top: 5px; border-radius: 2px; overflow: hidden; background: rgba(31, 111, 217, .14); }
+.payload-job-bar i { display: block; width: 38%; height: 100%; border-radius: 2px; background: var(--accent); animation: payload-progress 1.4s ease-in-out infinite; }
+.payload-job-bar[data-tone="ok"] { background: #cfe9df; }
+.payload-job-bar[data-tone="ok"] i { width: 100%; background: #0f7a55; animation: none; }
+.payload-job-bar[data-tone="bad"] { background: #f6d7d7; }
+.payload-job-bar[data-tone="bad"] i { width: 100%; background: #b12f2f; animation: none; }
+@keyframes payload-progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(280%); }
+}
+
+/* 弹窗内的下拉框与两档/三档分段按钮 */
+.field select {
+  width: 100%; height: 36px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  background: var(--surface-2); font-size: 12px; color: var(--text); outline: 0;
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.field select:focus { background: var(--surface); border-color: var(--accent); box-shadow: 0 0 0 3px rgba(31, 111, 217, .10); }
+.field select.is-invalid { border-color: var(--red); background: #fffafa; }
+.field select:disabled { color: var(--text-3); background: var(--surface-3); }
+.proto-group.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.proto-group.is-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.proto-btn:disabled { cursor: default; opacity: .5; }
+.field-row.payload-choice-row { grid-template-columns: 1fr 1fr; }
+
+/* 载荷表格响应式：先隐藏次要列，760px 以下走 .session-row 卡片规则 */
+@media (max-width: 1120px) {
+  .payload-table .col-arch { display: none; }
+  .payload-table th.col-payload { width: 34%; }
+  .payload-table th.col-agent { width: 15%; }
+  .payload-table th.col-size { width: 12%; }
+  .payload-table th.col-built { width: 24%; }
+  .payload-table th.col-actions { width: 15%; }
+}
+@media (max-width: 980px) {
+  .payload-table .col-size { display: none; }
+  .payload-table th.col-payload { width: 38%; }
+  .payload-table th.col-agent { width: 17%; }
+  .payload-table th.col-built { width: 28%; }
+  .payload-table th.col-actions { width: 17%; }
+}
+@media (max-width: 760px) {
+  .payload-row .col-payload { order: 1; grid-column: 1 / -1; }
+  .payload-row .col-agent { order: 2; }
+  .payload-row .col-arch { order: 3; }
+  .payload-row .col-size { order: 4; }
+  .payload-row .col-built { order: 5; }
+  .payload-row .col-actions { order: 6; grid-column: 1 / -1; }
+  .payload-table .col-arch, .payload-table .col-size { display: block; }
+  .payload-panel .panel-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .payload-alert { padding: 8px 13px; }
+  .payload-job { margin: 10px 13px 0; grid-template-columns: 1fr; }
+  .payload-job-actions { grid-row: auto; grid-column: 1; justify-content: flex-end; }
+}

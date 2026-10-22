@@ -9,7 +9,7 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// HTTP 请求超时，单位毫秒。取 10 秒：足以覆盖同机 REST 查询，
 /// 又能在 teamserver 未启动时快速失败，不让界面长时间转圈。
@@ -182,4 +182,121 @@ pub async fn api_request(
         return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
     }
     Ok(body)
+}
+
+// ── 二进制下载 ────────────────────────────────────────────────────────────────
+
+/// 系统下载目录不可用时的兜底子目录名，创建在进程当前目录下。
+const DOWNLOAD_FALLBACK_DIR: &str = "downloads";
+
+/// 文件名最大保留长度（字符数）。过长会让 Windows 路径超限，截断即可。
+const MAX_FILE_NAME_CHARS: usize = 120;
+
+/// 同名文件最多尝试的重命名次数；超过后直接报错，避免死循环。
+const MAX_DEDUPE_ATTEMPTS: u32 = 100;
+
+/// 清洗服务端给的文件名，得到可安全落盘的名字。
+///
+/// 规则：路径分隔符与 Windows 非法字符替换成下划线，控制字符替换成下划线，
+/// 去掉首尾的点与空格，按字符截断到上限；清洗后为空时回落到 `payload.bin`。
+/// 服务端返回的 name 来自构建记录，不能直接拼路径（可能是 `../x`）。
+fn sanitize_download_name(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let mapped = match ch {
+            // Windows 文件名非法字符统一替换，避免落盘失败或目录穿越
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        };
+        cleaned.push(mapped);
+    }
+    let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
+    if cleaned.is_empty() {
+        return "payload.bin".to_string();
+    }
+    // 按字符截断，避免把 UTF-8 多字节序列切断
+    let truncated: String = cleaned.chars().take(MAX_FILE_NAME_CHARS).collect();
+    if truncated.is_empty() {
+        "payload.bin".to_string()
+    } else {
+        truncated
+    }
+}
+
+/// 在目录内为文件名找一个不冲突的落盘路径：`name.ext` → `name (1).ext`。
+///
+/// 返回第一个不存在的候选路径；同名文件超过上限时报错而不是覆盖用户文件。
+fn dedupe_path(dir: &std::path::Path, file_name: &str) -> Result<std::path::PathBuf, String> {
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+        return Ok(candidate);
+    }
+    let path = std::path::Path::new(file_name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("payload");
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    for index in 1..=MAX_DEDUPE_ATTEMPTS {
+        let next_name = if ext.is_empty() {
+            format!("{stem} ({index})")
+        } else {
+            format!("{stem} ({index}).{ext}")
+        };
+        let next = dir.join(next_name);
+        if !next.exists() {
+            return Ok(next);
+        }
+    }
+    Err(format!(
+        "too many files with the same name in {}",
+        dir.display()
+    ))
+}
+
+/// 下载代理：GET 二进制接口，把响应体保存到系统下载目录，返回落盘绝对路径。
+///
+/// 为什么不复用 `api_get`：`api_get` 按 UTF-8 文本读取响应体，载荷是可执行文件，
+/// 文本转换会破坏字节。这里直接取 `bytes()` 原样写盘。
+#[tauri::command]
+pub async fn api_download(
+    app: AppHandle,
+    state: State<'_, ConnectionState>,
+    path: String,
+    filename: String,
+) -> Result<String, String> {
+    let Some(config) = state.snapshot() else {
+        return Err("teamserver connection is not configured".to_string());
+    };
+    let url = format!("{}{}", config.base_url, path);
+    let response = build_client()?
+        .get(&url)
+        .header("x-api-key", &config.api_key)
+        .send()
+        .await
+        .map_err(|error| format!("request {url} failed: {error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        // 失败响应体是 JSON 错误说明，转成文本拼进错误信息，供前端解析。
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("failed to read body from {url}: {error}"))?;
+
+    // 优先系统下载目录；取不到时退回当前目录下的 downloads/。
+    let dir = match app.path().download_dir() {
+        Ok(dir) => dir,
+        Err(_) => std::env::current_dir()
+            .map_err(|error| format!("failed to resolve current dir: {error}"))?
+            .join(DOWNLOAD_FALLBACK_DIR),
+    };
+    if !dir.exists() {
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("failed to create {}: {error}", dir.display()))?;
+    }
+    let target = dedupe_path(&dir, &sanitize_download_name(&filename))?;
+    std::fs::write(&target, &bytes)
+        .map_err(|error| format!("failed to write {}: {error}", target.display()))?;
+    Ok(target.display().to_string())
 }

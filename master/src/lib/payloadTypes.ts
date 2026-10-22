@@ -1,0 +1,61 @@
+// 载荷接口类型：与 teamserver `GET /api/v1/payloads` 及构建接口的 JSON 形状一一对应。
+// 字段命名保持 snake_case，与 Rust 侧 serde 序列化结果一致，避免多一层转换。
+
+/** 目标 CPU 架构；teamserver 只接受这两个值。 */
+export type PayloadArch = "x64" | "x86";
+
+/** 输出文件格式；Phantom / Specter 是固定产物，只支持 exe。 */
+export type PayloadFormat = "exe" | "dll" | "bin";
+
+/** 可构建的 agent 类型；小写形式即 `POST /payloads/build` 的 agent 字段。 */
+export type PayloadAgent = "demon" | "archon" | "phantom" | "specter";
+
+/** `GET /api/v1/payloads` 的单条记录，只包含构建成功的载荷。 */
+export interface ApiPayloadSummary {
+  /** 构建记录 ID，下载接口按它取产物 */
+  id: string;
+  /** 产物文件名，例如 `demon.x64.exe` */
+  name: string;
+  /** 目标架构：x64 / x86 */
+  arch: string;
+  /** 文件格式：exe / dll / bin */
+  format: string;
+  /** RFC 3339 构建时间 */
+  built_at: string;
+  /** 产物字节数；历史记录可能为空 */
+  size_bytes: number | null;
+}
+
+/** `GET /api/v1/payloads/jobs/{job_id}` 的响应。 */
+export interface ApiPayloadJobStatus {
+  /** 构建任务 ID */
+  job_id: string;
+  /** 任务状态：pending / running / done / error */
+  status: string;
+  /** 构建时请求的 agent 类型，例如 `Specter` */
+  agent_type: string;
+  /** 构建成功后的载荷 ID；其余状态为 null */
+  payload_id: string | null;
+  /** 产物字节数；构建成功才有值 */
+  size_bytes: number | null;
+  /** 失败原因；成功时为 null */
+  error: string | null;
+  /** Archon DLL 的随机导出名；其他类型不返回该字段 */
+  export_name?: string | null;
+}
+
+/** 提交构建时的请求体；可选字段缺省表示沿用 profile 默认值。 */
+export interface PayloadBuildInput {
+  /** 嵌入载荷的监听器名 */
+  listener: string;
+  /** 目标架构 */
+  arch: PayloadArch;
+  /** 输出格式 */
+  format: PayloadFormat;
+  /** agent 类型 */
+  agent: PayloadAgent;
+  /** 可选的休眠秒数 */
+  sleep?: number;
+  /** 可选的 AMSI/ETW 绕过模式 */
+  amsi_etw?: "hwbp" | "patch" | "none";
+}

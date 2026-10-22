@@ -1,0 +1,128 @@
+// 载荷写操作：列表、提交构建、轮询任务、下载产物。
+//
+// 与 listenerActions 同一分层：只负责把界面输入翻译成 REST 请求，
+// 并把 Rust 代理层抛出的 HTTP 错误翻译成可读中文，不持有 React 状态。
+import { apiDownload, apiGetJson, apiSendJson, withTimeout } from "./apiClient.ts";
+import { httpStatusMessage, parseHttpError } from "./apiError.ts";
+import type { ApiPayloadJobStatus, ApiPayloadSummary, PayloadBuildInput } from "./payloadTypes.ts";
+
+/** 载荷集合接口路径。 */
+const PAYLOADS_PATH = "/api/v1/payloads";
+
+/** 列表 / 任务轮询超时，单位毫秒。 */
+const QUERY_TIMEOUT_MS = 8_000;
+
+/** 提交构建超时，单位毫秒；略大于 Rust 侧 10 秒，让 Rust 的错误先返回。 */
+const ACTION_TIMEOUT_MS = 12_000;
+
+/** 下载超时，单位毫秒。产物可能有几十 MB，给足时间。 */
+const DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/** 拉取已构建载荷列表；响应必须是数组。 */
+export async function listPayloads(): Promise<ApiPayloadSummary[]> {
+  const data = await withTimeout(
+    apiGetJson<ApiPayloadSummary[]>(PAYLOADS_PATH),
+    QUERY_TIMEOUT_MS,
+  );
+  if (!Array.isArray(data)) {
+    throw new Error("载荷接口返回格式异常：期望数组");
+  }
+  return data;
+}
+
+/**
+ * 组装构建请求体。
+ *
+ * 可选字段为空时不发送，交给 teamserver 用 profile 默认值；
+ * 显式发送 `undefined` 会被 JSON.stringify 丢掉，但保留分支更易读。
+ */
+export function buildPayloadBody(input: PayloadBuildInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    listener: input.listener,
+    arch: input.arch,
+    format: input.format,
+    agent: input.agent,
+  };
+  if (input.sleep !== undefined) body.sleep = input.sleep;
+  if (input.amsi_etw !== undefined) body.amsi_etw = input.amsi_etw;
+  return body;
+}
+
+/**
+ * 提交构建任务。
+ *
+ * teamserver 返回 202 + `{ job_id }`，真正编译在后台任务里进行，
+ * 因此这里只拿到任务 ID，进度由 `getPayloadJob` 轮询。
+ */
+export async function submitPayloadBuild(input: PayloadBuildInput): Promise<string> {
+  const response = await withTimeout(
+    apiSendJson<{ job_id?: unknown }>("POST", `${PAYLOADS_PATH}/build`, buildPayloadBody(input)),
+    ACTION_TIMEOUT_MS,
+  );
+  if (!response || typeof response.job_id !== "string" || response.job_id.length === 0) {
+    throw new Error("构建接口未返回 job_id");
+  }
+  return response.job_id;
+}
+
+/** 查询单个构建任务状态。 */
+export async function getPayloadJob(jobId: string): Promise<ApiPayloadJobStatus> {
+  return withTimeout(
+    apiGetJson<ApiPayloadJobStatus>(`${PAYLOADS_PATH}/jobs/${encodeURIComponent(jobId)}`),
+    QUERY_TIMEOUT_MS,
+  );
+}
+
+/** 下载产物到系统下载目录，返回落盘绝对路径。 */
+export async function downloadPayload(payload: { id: string; name: string }): Promise<string> {
+  return withTimeout(
+    apiDownload(
+      `${PAYLOADS_PATH}/${encodeURIComponent(payload.id)}/download`,
+      payload.name,
+    ),
+    DOWNLOAD_TIMEOUT_MS,
+  );
+}
+
+/** 错误码 → 中文说明；没有匹配时使用服务端原文。 */
+const ERROR_LABELS: Record<string, string> = {
+  listener_not_found: "监听器不存在，可能已被删除",
+  invalid_format: "输出格式无效",
+  invalid_agent_type: "Agent 类型无效",
+  unsupported_agent_format: "该 Agent 不支持所选输出格式",
+  invalid_arch: "目标架构无效",
+  invalid_amsi_etw: "AMSI/ETW 模式无效",
+  payload_not_found: "载荷不存在，可能已被清理",
+  payload_not_ready: "载荷尚未构建完成",
+  payload_stale: "监听器配置已变更，旧载荷已失效，请重新构建",
+  job_not_found: "构建任务不存在",
+  payload_list_failed: "读取载荷列表失败",
+  payload_build_create_failed: "创建构建任务失败",
+  payload_download_failed: "下载载荷失败",
+};
+
+/** 需要附带服务端原文的错误码：具体原因对排查有价值。 */
+const DETAILED_CODES = new Set([
+  "invalid_format",
+  "invalid_agent_type",
+  "unsupported_agent_format",
+  "invalid_arch",
+  "invalid_amsi_etw",
+  "payload_stale",
+]);
+
+/** 把任意写操作错误转成适合 Toast 展示的一行中文。 */
+export function payloadErrorMessage(error: unknown): string {
+  const detail = parseHttpError(error);
+  // 401/403/429 统一走 apiError 里的通用文案，避免每个页面各写一份
+  const statusLabel = httpStatusMessage(detail.status);
+  if (statusLabel !== null) return statusLabel;
+  const label = detail.code ? ERROR_LABELS[detail.code] : undefined;
+  if (!label) {
+    return detail.message || "操作失败";
+  }
+  if (detail.code !== null && DETAILED_CODES.has(detail.code)) {
+    return `${label}：${detail.message}`;
+  }
+  return label;
+}

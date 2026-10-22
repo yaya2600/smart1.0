@@ -39,6 +39,8 @@ logs/
 
 # br/beads history snapshots — ephemeral, not needed in version control
 .beads/.br_history/
+# beads 运行时锁文件，进程退出后即失效，不应入库
+.beads/*.lock
 
 # Runtime-generated TLS certificates and SQLite databases (teamserver creates these)
 profiles/*.sqlite

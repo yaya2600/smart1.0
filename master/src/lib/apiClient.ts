@@ -163,6 +163,18 @@ export async function apiSendJson<T>(
 }
 
 /**
+ * 经 Rust 代理下载二进制接口，落盘到系统下载目录。
+ *
+ * 与 `api_get` 的区别：响应体按原始字节读取并写文件，不做 UTF-8 文本转换，
+ * 否则可执行文件会被破坏。返回 Rust 侧报告的落盘绝对路径。
+ *
+ * @param path 接口路径，形如 `/api/v1/payloads/{id}/download`
+ * @param filename 建议文件名；Rust 侧会清洗非法字符并处理同名冲突
+ */
+export async function apiDownload(path: string, filename: string): Promise<string> {
+  return tauriInvoke<string>("api_download", { path, filename });
+}
+/**
  * 用 operator 账号密码登录 teamserver，换取 session token。
  *
  * 走 `POST /auth/login`（该路由不在 API key 中间件后面），成功后返回 token。
