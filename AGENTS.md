@@ -262,9 +262,11 @@ Teamserver profiles live in `./profiles/` (`.yaotl` config files + TLS certs). T
 cd agent/archon
 make          # uses the same Makefile structure as agent/demon
 
-# Phantom (Rust, Linux)
 cd agent/phantom
-cargo build --release --target x86_64-unknown-linux-musl
+# Phantom (Rust, Linux) — Linux-only, cannot build on Windows/macOS
+# (dlopen / ptrace_scope / x11-dl need Linux kernel + glibc)
+cd agent/phantom
+cargo build --release -p phantom --target x86_64-unknown-linux-musl
 
 # Specter (Rust, Windows native build on this machine)
 cd agent/specter
