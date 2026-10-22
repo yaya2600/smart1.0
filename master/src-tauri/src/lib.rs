@@ -85,6 +85,7 @@ pub fn run() {
             api::api_request,
             api::api_download,
             api::api_download_to,
+            api::api_download_stream,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,
@@ -99,4 +100,3 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("Tauri 运行时启动失败");
 }
-

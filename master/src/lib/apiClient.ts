@@ -227,6 +227,51 @@ export async function localList(path?: string): Promise<LocalListing> {
   return tauriInvoke<LocalListing>("local_list", { path: path ?? null });
 }
 
+/** 本地文件元信息：Rust 侧 `LocalFileStat`（serde camelCase）。 */
+export interface LocalFileStat {
+  /** 文件名（不含路径）。 */
+  name: string;
+  /** 完整绝对路径。 */
+  path: string;
+  /** 文件字节数。 */
+  size: number;
+}
+
+/** 本地文件的一个分块：Rust 侧 `LocalFileChunk`（serde camelCase）。 */
+export interface LocalFileChunk {
+  /** 本块在文件中的起始偏移（字节）。 */
+  offset: number;
+  /** 本块内容的 base64 文本。 */
+  data: string;
+  /** true = 已读到文件末尾，后续不应再请求下一块。 */
+  eof: boolean;
+}
+
+/**
+ * 读取本地文件元信息（只读 metadata，不载入内容）。
+ *
+ * 流式上传的第一步：必须知道总字节数才能算进度、算分块数。
+ * 旧实现用 `localReadBase64` 顺带拿 size，代价是把整个文件读进内存。
+ */
+export async function localFileStat(path: string): Promise<LocalFileStat> {
+  return tauriInvoke<LocalFileStat>("local_file_stat", { path });
+}
+
+/**
+ * 按偏移读取本地文件的一块内容（base64）。
+ *
+ * @param path 本地文件绝对路径
+ * @param offset 起始偏移，单位字节
+ * @param length 本块长度，单位字节；不得超过 Rust 侧 `UPLOAD_CHUNK_BYTES`
+ */
+export async function localReadChunk(
+  path: string,
+  offset: number,
+  length: number,
+): Promise<LocalFileChunk> {
+  return tauriInvoke<LocalFileChunk>("local_read_chunk", { path, offset, length });
+}
+
 /** 读取本地文件并编码为 base64。 */
 export async function localReadBase64(path: string): Promise<LocalFilePayload> {
   return tauriInvoke<LocalFilePayload>("local_read_base64", { path });
@@ -256,4 +301,242 @@ export async function login(credentials: {
     // teamserver 只接受 SHA3-256 十六进制摘要，明文密码不进网络。
     password_sha3: await hashPasswordSha3(credentials.password),
   });
+}
+
+// ── 流式传输（大文件） ────────────────────────────────────────────────────────
+//
+// 为什么要有这一组：早先的上传走「整份文件 base64 进一个 JSON」，
+// 下载走「整个响应体读进内存再写盘」，两者都受 32 MiB 上限与 10 秒超时约束。
+// 现在服务端已提供分块上传会话（upload/init → chunk* → commit → status），
+// Rust 侧已提供逐块写盘的流式下载，前端只差把这套窄接口封成顺手函数。
+
+/** Rust 侧 `DownloadProgress` 事件的载荷（serde camelCase）。 */
+export interface DownloadProgress {
+  /** 前端生成的下载任务标识，用于把事件路由到对应传输行。 */
+  taskId: string;
+  /** 已写入本地磁盘的字节数。 */
+  receivedBytes: number;
+  /** 文件总字节数；服务端未给 Content-Length 时为 0。 */
+  totalBytes: number;
+  /** 完成百分比（0..=100）；总大小未知时恒为 0。 */
+  percent: number;
+  /** 最终落盘绝对路径；仅在 `done` 为 true 时出现。 */
+  savedPath: string | null;
+  /** 失败原因；仅在 `failed` 为 true 时出现。 */
+  error: string | null;
+  /** true = 传输成功结束。 */
+  done: boolean;
+  /** true = 传输失败结束。 */
+  failed: boolean;
+}
+
+/**
+ * 流式下载：Rust 侧逐块读响应体、逐块写盘，并按百分比广播进度。
+ *
+ * 返回值是命令的 Promise，但**真正的完成信号来自 `download-progress` 事件**
+ * （`done: true` 时带 `savedPath`）。之所以这样设计：下载可能持续数分钟，
+ * 不能靠一次 invoke 的返回驱动界面进度；调用方应改用
+ * {@link downloadWithProgress} 一并拿到落盘路径。
+ *
+ * @param taskId 前端生成的唯一任务 id
+ * @param path 接口路径，形如 `/api/v1/loot/{id}`
+ * @param dir 目标本地目录
+ * @param filename 建议文件名
+ */
+export async function apiDownloadStream(
+  taskId: string,
+  path: string,
+  dir: string,
+  filename: string,
+): Promise<string> {
+  return tauriInvoke<string>("api_download_stream", { taskId, path, dir, filename });
+}
+
+/** 下载进度回调的取消订阅函数。 */
+export type Unsubscribe = () => void;
+
+/**
+ * 订阅 `download-progress` 事件，返回取消订阅函数。
+ *
+ * 放在 apiClient 里而不是页面里：Files 页与后续其它页面都要用，
+ * 且事件名必须与 Rust 侧 `EVENT_DOWNLOAD_PROGRESS` 常量保持一致。
+ */
+export async function onDownloadProgress(
+  handler: (progress: DownloadProgress) => void,
+): Promise<Unsubscribe> {
+  if (!hasTauriRuntime()) {
+    throw new Error("Tauri runtime 不可用：请在 Tauri 窗口内运行，而非普通浏览器标签页");
+  }
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<DownloadProgress>("download-progress", (event) => {
+    handler(event.payload);
+  });
+}
+
+/** `POST /agents/{id}/upload/init` 响应。 */
+export interface UploadInitResult {
+  /** 会话 id，后续 chunk/commit/status/cancel 都要带上。 */
+  uploadId: string;
+  /** 单块最大字节数。 */
+  chunkSize: number;
+  /** 分块总数（含收尾任务）。 */
+  totalChunks: number;
+  /** 已接收字节数（初始为 0）。 */
+  received: number;
+}
+
+/** `POST .../chunk` 响应。 */
+export interface UploadChunkResult {
+  uploadId: string;
+  /** 已接收字节数。 */
+  received: number;
+  /** 文件总字节数。 */
+  totalSize: number;
+  /** true = 文件已收齐，可以 commit。 */
+  done: boolean;
+}
+
+/** `POST .../commit` 响应（HTTP 202）。 */
+export interface UploadCommitResult {
+  uploadId: string;
+  /** 目标 agent（十六进制）。 */
+  agentId: string;
+  /** 关联 task id，可用 `/agents/{id}/output` 轮询回执。 */
+  taskId: string;
+  /** 已入队任务数（后台泵异步补齐，通常为 0）。 */
+  queuedJobs: number;
+}
+
+/** `GET .../status` 响应。 */
+export interface UploadStatusResult {
+  uploadId: string;
+  /** receiving / running / completed / failed / cancelled。 */
+  state: string;
+  /** 已接收（或已入队）字节数。 */
+  received: number;
+  /** 文件总字节数。 */
+  totalSize: number;
+  /** 已入队分块数。 */
+  enqueuedChunks: number;
+  /** 分块总数（含收尾任务）。 */
+  totalChunks: number;
+  /** 关联 task id。 */
+  taskId: string | null;
+  /** 失败原因。 */
+  error: string | null;
+  /** 远端路径。 */
+  remotePath: string;
+}
+
+/** 创建分块上传会话。 */
+export async function uploadInit(
+  agentId: string,
+  body: { remotePath: string; sizeBytes: number; localPath: string },
+): Promise<UploadInitResult> {
+  return apiSendJson<UploadInitResult>(
+    "POST",
+    `/api/v1/agents/${encodeURIComponent(agentId)}/upload/init`,
+    {
+      remote_path: body.remotePath,
+      size_bytes: body.sizeBytes,
+      local_path: body.localPath,
+    },
+  );
+}
+
+/** 上传一个分块。`data` 必须是 base64 文本。 */
+export async function uploadChunk(
+  agentId: string,
+  uploadId: string,
+  offset: number,
+  data: string,
+): Promise<UploadChunkResult> {
+  return apiSendJson<UploadChunkResult>(
+    "POST",
+    `/api/v1/agents/${encodeURIComponent(agentId)}/upload/${encodeURIComponent(uploadId)}/chunk`,
+    { offset, data },
+  );
+}
+
+/** 提交上传：teamserver 立即返回 202，实际入队由后台泵异步完成。 */
+export async function uploadCommit(
+  agentId: string,
+  uploadId: string,
+): Promise<UploadCommitResult> {
+  return apiSendJson<UploadCommitResult>(
+    "POST",
+    `/api/v1/agents/${encodeURIComponent(agentId)}/upload/${encodeURIComponent(uploadId)}/commit`,
+  );
+}
+
+/** 查询上传会话状态。 */
+export async function uploadStatus(
+  agentId: string,
+  uploadId: string,
+): Promise<UploadStatusResult> {
+  return apiGetJson<UploadStatusResult>(
+    `/api/v1/agents/${encodeURIComponent(agentId)}/upload/${encodeURIComponent(uploadId)}/status`,
+  );
+}
+
+/** 取消上传会话；teamserver 会删除临时文件并把历史标记为已取消。 */
+export async function uploadCancel(agentId: string, uploadId: string): Promise<void> {
+  await apiSend(
+    "DELETE",
+    `/api/v1/agents/${encodeURIComponent(agentId)}/upload/${encodeURIComponent(uploadId)}`,
+  );
+}
+
+/** 单条传输历史记录，字段与 teamserver `TransferRecord` 对齐。 */
+export interface TransferHistoryItem {
+  /** 服务端自增 id；用于去重与删除。 */
+  id: number;
+  /** agent 数字 id。 */
+  agentId: number;
+  /** upload / download。 */
+  direction: string;
+  /** 本机路径。 */
+  localPath: string;
+  /** 目标机路径。 */
+  remotePath: string;
+  /** 文件总字节数。 */
+  sizeBytes: number | null;
+  /** 已传输字节数。 */
+  transferredBytes: number | null;
+  /** pending / running / success / failed / cancelled。 */
+  status: string;
+  /** 失败或取消原因。 */
+  error: string | null;
+  /** 关联 task id。 */
+  taskId: string | null;
+  /** 操作员标识。 */
+  operator: string | null;
+  /** 创建时间（RFC3339）。 */
+  createdAt: string;
+  /** 结束时间（RFC3339）；未结束为 null。 */
+  finishedAt: string | null;
+}
+
+/** 服务端传输历史分页响应。 */
+export interface TransferHistoryPage {
+  items: TransferHistoryItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/**
+ * 读取服务端传输历史。
+ *
+ * 这是「真实数据」来源：本地 localStorage 只作为服务端不可用时的兜底，
+ * 两者按 `id` 去重后合并，保证同一任务不会在界面上出现两行。
+ */
+export async function transferHistory(limit = 200): Promise<TransferHistoryPage> {
+  return apiGetJson<TransferHistoryPage>(`/api/v1/transfers?limit=${limit}`);
+}
+
+/** 清空服务端传输历史，返回删除行数。 */
+export async function clearTransferHistory(): Promise<number> {
+  const result = await apiSendJson<{ deleted: number }>("DELETE", "/api/v1/transfers");
+  return result.deleted;
 }

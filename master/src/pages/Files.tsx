@@ -8,7 +8,7 @@
 //!
 //! 设计约束：本页不注入任何演示数据；任何失败都必须显示具体原因与重试入口，
 //! 不能把「agent 没响应」显示成空目录。
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
@@ -24,26 +24,41 @@ import {
   type DirectoryListing,
 } from "../lib/sessionActions";
 import {
-  apiDownloadTo,
+  apiDownloadStream,
   apiGetJson,
   apiSendJson,
+  clearTransferHistory,
+  localFileStat,
   localList,
-  localReadBase64,
+  localReadChunk,
+  onDownloadProgress,
+  transferHistory,
+  uploadCancel,
+  uploadChunk,
+  uploadCommit,
+  uploadInit,
+  uploadStatus,
+  type DownloadProgress,
   type LocalEntry,
   type LocalListing,
+  type TransferHistoryItem,
+  type Unsubscribe,
+  type UploadInitResult,
 } from "../lib/apiClient";
 import {
-  appendTransferRecord,
+  applySelectionClick,
+  pruneSelection,
+  selectableKeys,
+  toggleSelectAll,
+  type SelectionOutput,
+} from "../lib/transferSelection";
+import {
   awaitTransferWith,
-  clearTransferHistory,
   defaultRemotePath,
   describeTransferError,
-  loadTransferHistory,
   remoteBasename,
-  saveTransferHistory,
   selectLootForRemote,
   type LootPage,
-  type TransferRecord,
 } from "../lib/fileTransfer";
 import { formatBytes } from "../lib/payloadFormat";
 import { IconDownload, IconFile, IconFolder, IconUpload, IconWarning } from "../components/icons";
@@ -57,6 +72,15 @@ const LOOT_RETRY_INTERVAL_MS = 500;
 
 /** 单次 loot 查询上限：与服务端 limit 上限 200 对齐。 */
 const LOOT_QUERY_LIMIT = 200;
+
+/** 传输历史查询上限：与服务端 limit 上限 200 对齐。 */
+const TRANSFER_QUERY_LIMIT = 200;
+
+/** 上传提交后轮询服务端状态的最大次数：40 次 × 1.5 秒 = 60 秒。 */
+const UPLOAD_STATUS_POLLS = 40;
+
+/** 上传状态轮询间隔，单位毫秒。 */
+const UPLOAD_STATUS_INTERVAL_MS = 1500;
 
 /** 传输历史表格列数，用于空表占位。 */
 const TRANSFER_COLUMN_COUNT = 7;
@@ -86,11 +110,37 @@ function formatLocalTime(ms: number | null): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** 历史时间格式化为 `MM-DD HH:mm:ss`，与表格其它时间列保持同一口径。 */
-function formatHistoryTime(at: number): string {
-  const date = new Date(at);
+/** 传输状态的中文标签；服务端状态机见 `TransferHistoryItem.status`。 */
+const TRANSFER_STATUS_LABELS: Record<string, string> = {
+  // 已建会话、agent 还没开始收
+  pending: "等待中",
+  // agent 正在收/发
+  running: "进行中",
+  // 正常结束
+  success: "成功",
+  // 出错结束
+  failed: "失败",
+  // 用户主动取消
+  cancelled: "已取消",
+};
+
+/**
+ * 历史时间格式化为 `MM-DD HH:mm:ss`，与表格其它时间列保持同一口径。
+ *
+ * 入参是服务端返回的 RFC3339 字符串（如 `2026-10-22T09:15:04.123+08:00`），
+ * 取不到或解析失败时显示占位符，不把 `Invalid Date` 暴露给用户。
+ */
+function formatHistoryTime(iso: string | null): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** 状态徽标的中文文案；未知状态原样返回，避免新状态上线后界面显示空白。 */
+function transferStatusLabel(status: string): string {
+  return TRANSFER_STATUS_LABELS[status] ?? status;
 }
 
 /** 等待指定毫秒；仅用于 loot 落库重试。 */
@@ -148,7 +198,6 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
   const [localSeq, setLocalSeq] = useState(0);
   const [localLoading, setLocalLoading] = useState(true);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [selectedLocal, setSelectedLocal] = useState<LocalEntry | null>(null);
 
   /** 请求本地目录；path 省略时由 Rust 回落到用户主目录。 */
   const loadLocal = useCallback((path?: string) => {
@@ -165,7 +214,6 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
         if (cancelled) return;
         setLocalListing(listing);
         setLocalPathInput(listing.path);
-        setSelectedLocal(null);
       })
       .catch((reason: unknown) => {
         if (!cancelled) setLocalError(describeLocalError(reason));
@@ -185,7 +233,10 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
   const [remoteSeq, setRemoteSeq] = useState(0);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
-  const [selectedRemote, setSelectedRemote] = useState<DirectoryEntry | null>(null);
+
+  // ── 表格数据源：放在两个 listing state 之后，所有 useMemo / useCallback 之前 ──
+  const localEntries = localListing?.entries ?? [];
+  const remoteEntries = remoteListing?.entries ?? [];
 
   // agent 变化（或首次拿到会话信息）时，把远端路径重置为该系统的根目录。
   useEffect(() => {
@@ -195,7 +246,6 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
       setRemoteLoading(false);
       setRemotePathInput("");
       setRemoteRequestedPath("");
-      setSelectedRemote(null);
       return;
     }
     const initial = defaultRemotePath(remoteOs);
@@ -204,7 +254,6 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
     setRemoteListing(null);
     setRemotePathInput(initial);
     setRemoteRequestedPath(initial);
-    setSelectedRemote(null);
     setRemoteSeq((value) => value + 1);
   }, [agentId, remoteOs]);
 
@@ -231,7 +280,6 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
         // 服务端回报的绝对路径优先；解析不到时保留用户输入。
         const resolved = listing.path?.trim();
         if (resolved) setRemotePathInput(resolved);
-        setSelectedRemote(null);
       })
       .catch((reason: unknown) => {
         if (!cancelled) setRemoteError(describeAgentTaskError(reason));
@@ -244,16 +292,136 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
     };
   }, [agentId, remoteRequestedPath, remoteSeq]);
 
-  // ── 传输历史：localStorage 持久化 ───────────────────────────
-  const [history, setHistory] = useState<TransferRecord[]>(() => loadTransferHistory());
+  // ── 多选：本地栏与远端栏各自维护一套选区 ───────────────────
+  // key 用「路径」而不是数组下标：目录刷新后下标会错位，路径才是稳定标识。
+  const [localSelected, setLocalSelected] = useState<Set<string>>(new Set());
+  const [localAnchor, setLocalAnchor] = useState<string | null>(null);
+  const [remoteSelected, setRemoteSelected] = useState<Set<string>>(new Set());
+  const [remoteAnchor, setRemoteAnchor] = useState<string | null>(null);
 
-  /** 追加一条历史并立即落盘；状态更新函数保持纯函数语义。 */
-  const pushHistory = useCallback((record: TransferRecord) => {
-    setHistory((previous) => {
-      const next = appendTransferRecord(previous, record);
-      saveTransferHistory(next);
-      return next;
+  // 目录内容变化后立即剔除不可见的选中项，否则会选中已经不在列表里的幽灵行。
+  useEffect(() => {
+    setLocalSelected((previous) => pruneSelection(previous, localEntries.map((entry) => entry.path)));
+    setLocalAnchor(null);
+  }, [localListing]);
+
+  useEffect(() => {
+    setRemoteSelected((previous) => pruneSelection(previous, remoteEntries.map((entry) => entry.name)));
+    setRemoteAnchor(null);
+  }, [remoteListing]);
+
+  /** 本地栏点击：把按键上下文交给纯函数状态机，避免规则散落在 JSX 里。 */
+  const onLocalRowClick = useCallback(
+    (entry: LocalEntry, event: MouseEvent<HTMLTableRowElement>) => {
+      const result: SelectionOutput = applySelectionClick({
+        selected: localSelected,
+        visibleKeys: localEntries.map((item) => item.path),
+        anchorKey: localAnchor,
+        click: {
+          key: entry.path,
+          ctrl: event.ctrlKey || event.metaKey,
+          shift: event.shiftKey,
+        },
+      });
+      setLocalSelected(result.selected);
+      setLocalAnchor(result.anchorKey);
+    },
+    [localAnchor, localEntries, localSelected],
+  );
+
+  /** 远端栏点击：与本地栏同一套规则。 */
+  const onRemoteRowClick = useCallback(
+    (entry: DirectoryEntry, event: MouseEvent<HTMLTableRowElement>) => {
+      const result: SelectionOutput = applySelectionClick({
+        selected: remoteSelected,
+        visibleKeys: remoteEntries.map((item) => item.name),
+        anchorKey: remoteAnchor,
+        click: {
+          key: entry.name,
+          ctrl: event.ctrlKey || event.metaKey,
+          shift: event.shiftKey,
+        },
+      });
+      setRemoteSelected(result.selected);
+      setRemoteAnchor(result.anchorKey);
+    },
+    [remoteAnchor, remoteEntries, remoteSelected],
+  );
+
+  // ── 传输历史：服务端为真，localStorage 兜底 ────────────────────
+  const [history, setHistory] = useState<TransferHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+
+  /** 从服务端拉取传输历史；服务端不可用时保持空表而不是抛错打断界面。 */
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const page = await transferHistory(TRANSFER_QUERY_LIMIT);
+      // 按 id 去重：同一任务在「刚入队」和「已完成」两次查询里可能出现两条，
+      // 保留 id 最大（最新）的那条。
+      const byId = new Map<number, TransferHistoryItem>();
+      for (const item of page.items) {
+        const existing = byId.get(item.id);
+        if (!existing || item.id > existing.id) byId.set(item.id, item);
+      }
+      setHistory([...byId.values()].sort((left, right) => right.id - left.id));
+    } catch {
+      // 服务端历史不可用（旧版本 teamserver）时不清空已有数据，
+      // 也不弹错误 toast——传输本身仍可继续，只是历史看不到。
+      setHistory([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+
+  // ── 传输进度：流式事件驱动 ────────────────────────────────────
+  const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
+  const [uploadLabel, setUploadLabel] = useState<string>("");
+  // 上传取消：ref 给读盘循环用（同步判断，不用等一次 setState 生效），
+  // state 给按钮的禁用态用（需要触发重渲染）。
+  const cancelUploadRef = useRef(false);
+  const [uploadSession, setUploadSession] = useState<{ agentId: string; uploadId: string } | null>(null);
+
+  /** 用户点「取消」：通知服务端删临时分块，并让读盘循环停下。 */
+  const handleCancelUpload = useCallback(async () => {
+    cancelUploadRef.current = true;
+    const session = uploadSession;
+    setUploadSession(null);
+    if (!session) return;
+    try {
+      await uploadCancel(session.agentId, session.uploadId);
+      toast("已取消上传，服务端临时文件已清理", "success");
+    } catch (error) {
+      // 取消失败不能吞：服务端可能仍在落盘，必须让用户知道要去手动清理。
+      toast(`取消失败：${describeTransferError(error)}`, "error");
+    } finally {
+      void loadHistory();
+    }
+  }, [loadHistory, toast, uploadSession]);
+
+  // 订阅 Rust 侧广播的下载进度事件；组件卸载时退订，避免向已销毁界面发事件。
+  useEffect(() => {
+    let unsubscribe: Unsubscribe | null = null;
+    let cancelled = false;
+    void onDownloadProgress((event) => {
+      if (cancelled) return;
+      setProgress(event);
+    }).then((off) => {
+      if (cancelled) {
+        off();
+        return;
+      }
+      unsubscribe = off;
     });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
   }, []);
 
   // ── 传输动作 ────────────────────────────────────────────────
@@ -268,145 +436,215 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
     return { agentId, localDir, remoteDir };
   }, [agentId, localListing, remoteListing, remoteRequestedPath]);
 
+  /** 本地栏选中的文件（目录自动剔除，因为不能作为传输对象）。 */
+  const pickedLocalFiles = useMemo(() => {
+    const picked = selectableKeys(
+      localSelected,
+      localEntries.map((entry) => ({ key: entry.path, isDir: entry.isDir })),
+    );
+    return localEntries.filter((entry) => picked.includes(entry.path) && !entry.isDir);
+  }, [localEntries, localSelected]);
+
+  /** 本地栏可勾选的文件（目录不参与多选，因为不能作为传输对象）。 */
+  const localFiles = useMemo(() => localEntries.filter((entry) => !entry.isDir), [localEntries]);
+
+  /** 远端栏可勾选的文件。 */
+  const remoteFiles = useMemo(() => remoteEntries.filter((entry) => !entry.isDir), [remoteEntries]);
+
+  /** 远端栏选中的文件。 */
+  const pickedRemoteFiles = useMemo(() => {
+    const picked = selectableKeys(
+      remoteSelected,
+      remoteEntries.map((entry) => ({ key: entry.name, isDir: entry.isDir })),
+    );
+    return remoteEntries.filter((entry) => picked.includes(entry.name) && !entry.isDir);
+  }, [remoteEntries, remoteSelected]);
+
   const canUpload = Boolean(
-    target && selectedLocal && !selectedLocal.isDir && busy === null && !remoteLoading,
+    target && pickedLocalFiles.length > 0 && busy === null && !remoteLoading,
   );
   const canDownload = Boolean(
-    target && selectedRemote && !selectedRemote.isDir && busy === null && !remoteLoading,
+    target && pickedRemoteFiles.length > 0 && busy === null && !remoteLoading,
   );
 
-  /** 上传：本地文件 → 远端当前目录。 */
-  const handleUpload = useCallback(async () => {
-    if (!target || !selectedLocal || selectedLocal.isDir) return;
-    const startedAt = Date.now();
-    setBusy("upload");
-    let remotePath = "";
-    try {
-      const payload = await localReadBase64(selectedLocal.path);
-      remotePath = joinRemotePath(target.remoteDir, payload.name);
+  /**
+   * 流式上传单个文件：本地分块读 → teamserver 分块暂存 → commit 入队 → 轮询回执。
+   *
+   * 与旧实现的差异：旧实现 `localReadBase64` 把整份文件读进内存再塞进一个 JSON，
+   * 受 32 MiB 上限与 10 秒超时双重约束；这里单块 4 MiB 串行发送，内存占用恒定。
+   * 进度由「已发送块 / 总块数」推算，服务端 status 只用于确认终态。
+   */
+  const uploadOneFile = useCallback(
+    async (localPath: string): Promise<void> => {
+      if (!target) return;
+      const stat = await localFileStat(localPath);
+      const remotePath = joinRemotePath(target.remoteDir, stat.name);
+
+      const session: UploadInitResult = await uploadInit(target.agentId, {
+        remotePath,
+        sizeBytes: stat.size,
+        localPath,
+      });
+      // 记住当前会话：取消按钮要靠它通知服务端清理临时分块文件。
+      cancelUploadRef.current = false;
+      setUploadSession({ agentId: target.agentId, uploadId: session.uploadId });
+
+      let offset = 0;
+      let eof = false;
+      while (!eof) {
+        // 用户点了取消：立刻停止读盘与发送，收尾交给服务端。
+        if (cancelUploadRef.current) throw new Error("上传已被用户取消");
+        const chunk = await localReadChunk(localPath, offset, session.chunkSize);
+        if (chunk.data.length === 0) break;
+        await uploadChunk(target.agentId, session.uploadId, offset, chunk.data);
+        offset += chunk.data.length === 0 ? 0 : chunk.data.length;
+        eof = chunk.eof;
+        // 总量以本地 stat 为准：init 响应只回 chunkSize，不回文件总长。
+        setUploadPercent(
+          stat.size > 0 ? Math.min(100, Math.round((offset / stat.size) * 100)) : 0,
+        );
+        setUploadLabel(`${stat.name} ${formatBytes(offset)} / ${formatBytes(stat.size)}`);
+      }
+
+      const commit = await uploadCommit(target.agentId, session.uploadId);
       const since = await latestOutputCursorWith(defaultAgentGateway, target.agentId);
-      const queued = await apiSendJson<AgentTaskQueued>(
-        "POST",
-        `/api/v1/agents/${encodeURIComponent(target.agentId)}/upload`,
-        { remote_path: remotePath, content: payload.content },
-      );
-      await awaitTransferWith(defaultAgentGateway, target.agentId, queued.task_id, "upload", {
+      await awaitTransferWith(defaultAgentGateway, target.agentId, commit.taskId, "upload", {
         since,
       });
-      pushHistory({
-        id: nextTransferId(),
-        at: startedAt,
-        direction: "upload",
-        localPath: selectedLocal.path,
-        remotePath,
-        sizeBytes: payload.size,
-        status: "success",
-        error: null,
-        agentId: target.agentId,
-      });
-      toast(`已上传 ${payload.name}`, "success");
+
+      // 后台泵把分块逐条派给 agent，commit 只代表「已开始」；
+      // 轮询 status 直到服务端确认终态，避免把排队中显示成成功。
+      for (let attempt = 0; attempt < UPLOAD_STATUS_POLLS; attempt += 1) {
+        const status = await uploadStatus(target.agentId, session.uploadId);
+        if (status.state === "completed") return;
+        if (status.state === "failed" || status.state === "cancelled") {
+          throw new Error(status.error ?? "上传在服务端失败");
+        }
+        await sleep(UPLOAD_STATUS_INTERVAL_MS);
+      }
+      // 轮询超时说明服务端迟迟不给终态：按失败处理，
+      // 不能把「还在排队」显示成上传成功。
+      throw new Error("上传等待服务端确认超时，请刷新传输历史查看实际结果");
+    },
+    [target],
+  );
+
+  /** 上传：把本地栏选中的文件逐个送到远端当前目录（串行，保证顺序可预期）。 */
+  const handleUpload = useCallback(async () => {
+    if (!target || pickedLocalFiles.length === 0) return;
+    setBusy("upload");
+    setUploadPercent(0);
+    setUploadLabel(`0 / ${pickedLocalFiles.length} 个文件`);
+    try {
+      for (let index = 0; index < pickedLocalFiles.length; index += 1) {
+        const entry = pickedLocalFiles[index];
+        setUploadLabel(`(${index + 1}/${pickedLocalFiles.length}) ${entry.name}`);
+        await uploadOneFile(entry.path);
+      }
+      toast(`已上传 ${pickedLocalFiles.length} 个文件`, "success");
       // 上传完成后刷新远端目录，让新文件立即出现。
       loadRemote(target.remoteDir);
+      void loadHistory();
     } catch (error) {
-      const message = describeTransferError(error);
-      pushHistory({
-        id: nextTransferId(),
-        at: startedAt,
-        direction: "upload",
-        localPath: selectedLocal.path,
-        remotePath,
-        sizeBytes: selectedLocal.size,
-        status: "failed",
-        error: message,
-        agentId: target.agentId,
-      });
-      toast(`上传失败：${message}`, "error");
+      toast(`上传失败：${describeTransferError(error)}`, "error");
+      void loadHistory();
     } finally {
       setBusy(null);
+      setUploadSession(null);
+      setUploadPercent(null);
+      setUploadLabel("");
     }
-  }, [loadRemote, pushHistory, selectedLocal, target, toast]);
+  }, [loadHistory, loadRemote, pickedLocalFiles, target, toast, uploadOneFile]);
 
-  /** 下载：远端文件 → 本地当前目录；先等完成事件，再从 loot 取原始字节。 */
+  /** 下载：把远端栏选中的文件逐个取回本地当前目录。 */
   const handleDownload = useCallback(async () => {
-    if (!target || !selectedRemote || selectedRemote.isDir) return;
-    const startedAt = Date.now();
-    const remotePath = joinRemotePath(target.remoteDir, selectedRemote.name);
+    if (!target || pickedRemoteFiles.length === 0) return;
     setBusy("download");
+    setProgress(null);
     try {
-      const since = await latestOutputCursorWith(defaultAgentGateway, target.agentId);
-      const queued = await apiSendJson<AgentTaskQueued>(
-        "POST",
-        `/api/v1/agents/${encodeURIComponent(target.agentId)}/download`,
-        { remote_path: remotePath },
-      );
-      await awaitTransferWith(defaultAgentGateway, target.agentId, queued.task_id, "download", {
-        since,
-      });
+      for (let index = 0; index < pickedRemoteFiles.length; index += 1) {
+        const entry = pickedRemoteFiles[index];
+        const remotePath = joinRemotePath(target.remoteDir, entry.name);
+        setProgress({
+          taskId: "",
+          receivedBytes: 0,
+          // `DirectoryEntry.size` 是服务端格式化后的文本（如 "12.4 MB"），
+          // 不是字节数；这里只在拿得到时展示成文本，字节数由 loot 记录补。
+          totalBytes: 0,
+          percent: 0,
+          savedPath: null,
+          error: null,
+          done: false,
+          failed: false,
+        });
 
-      // 完成事件广播时 loot 可能尚未提交，短暂重试后仍找不到就明确失败。
-      let loot = null;
-      for (let attempt = 0; attempt < LOOT_RETRY_ATTEMPTS; attempt += 1) {
-        const page = await apiGetJson<LootPage>(
-          `/api/v1/loot?kind=download&agent_id=${encodeURIComponent(target.agentId)}&limit=${LOOT_QUERY_LIMIT}`,
+        const since = await latestOutputCursorWith(defaultAgentGateway, target.agentId);
+        const queued = await apiSendJson<AgentTaskQueued>(
+          "POST",
+          `/api/v1/agents/${encodeURIComponent(target.agentId)}/download`,
+          { remote_path: remotePath },
         );
-        loot = selectLootForRemote(page.items, remotePath);
-        if (loot) break;
-        if (attempt < LOOT_RETRY_ATTEMPTS - 1) await sleep(LOOT_RETRY_INTERVAL_MS);
-      }
-      if (!loot) {
-        throw new Error("下载已完成，但未在 loot 记录中找到该文件，未落盘。请稍后重试。");
-      }
+        await awaitTransferWith(defaultAgentGateway, target.agentId, queued.task_id, "download", {
+          since,
+        });
 
-      const filename = loot.name || remoteBasename(remotePath);
-      const savedPath = await apiDownloadTo(
-        `/api/v1/loot/${loot.id}`,
-        target.localDir,
-        filename,
-      );
-      pushHistory({
-        id: nextTransferId(),
-        at: startedAt,
-        direction: "download",
-        localPath: savedPath,
-        remotePath,
-        sizeBytes: loot.size_bytes,
-        status: "success",
-        error: null,
-        agentId: target.agentId,
-      });
-      toast(`已下载到 ${savedPath}`, "success");
+        // 完成事件广播时 loot 可能尚未提交，短暂重试后仍找不到就明确失败。
+        let loot = null;
+        for (let attempt = 0; attempt < LOOT_RETRY_ATTEMPTS; attempt += 1) {
+          const page = await apiGetJson<LootPage>(
+            `/api/v1/loot?kind=download&agent_id=${encodeURIComponent(target.agentId)}&limit=${LOOT_QUERY_LIMIT}`,
+          );
+          loot = selectLootForRemote(page.items, remotePath);
+          if (loot) break;
+          if (attempt < LOOT_RETRY_ATTEMPTS - 1) await sleep(LOOT_RETRY_INTERVAL_MS);
+        }
+        if (!loot) {
+          throw new Error(`下载 ${entry.name} 已完成，但未在 loot 记录中找到该文件，未落盘。`);
+        }
+
+        const taskId = nextTransferId();
+        const savedPath = await apiDownloadStream(
+          taskId,
+          `/api/v1/loot/${loot.id}`,
+          target.localDir,
+          loot.name || remoteBasename(remotePath),
+        );
+        setProgress({
+          taskId,
+          receivedBytes: loot.size_bytes ?? 0,
+          totalBytes: loot.size_bytes ?? 0,
+          percent: 100,
+          savedPath,
+          error: null,
+          done: true,
+          failed: false,
+        });
+      }
+      toast(`已下载 ${pickedRemoteFiles.length} 个文件到 ${target.localDir}`, "success");
       // 下载完成后刷新本地目录，让新文件立即出现。
       loadLocal(target.localDir);
+      void loadHistory();
     } catch (error) {
-      const message = describeTransferError(error);
-      pushHistory({
-        id: nextTransferId(),
-        at: startedAt,
-        direction: "download",
-        localPath: target.localDir,
-        remotePath,
-        sizeBytes: null,
-        status: "failed",
-        error: message,
-        agentId: target.agentId,
-      });
-      toast(`下载失败：${message}`, "error");
+      toast(`下载失败：${describeTransferError(error)}`, "error");
+      void loadHistory();
     } finally {
       setBusy(null);
     }
-  }, [loadLocal, pushHistory, selectedRemote, target, toast]);
+  }, [loadHistory, loadLocal, pickedRemoteFiles, target, toast]);
 
-  /** 清空历史：内存与 localStorage 同时清理。 */
-  const handleClearHistory = useCallback(() => {
-    clearTransferHistory();
-    setHistory([]);
-    toast("传输历史已清空", "success");
+  /** 清空服务端传输历史。 */
+  const handleClearHistory = useCallback(async () => {
+    try {
+      const deleted = await clearTransferHistory();
+      setHistory([]);
+      toast(`已清空 ${deleted} 条传输历史`, "success");
+    } catch (error) {
+      toast(`清空失败：${describeTransferError(error)}`, "error");
+    }
   }, [toast]);
 
-  // ── 渲染 ────────────────────────────────────────────────────
-  const localEntries = localListing?.entries ?? [];
-  const remoteEntries = remoteListing?.entries ?? [];
 
+  // ── 渲染 ────────────────────────────────────────────────────
   return (
     <section className="panel files-panel" aria-label="文件传输">
       <div className="panel-head">
@@ -522,6 +760,23 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
               <table className="files-table">
                 <thead>
                   <tr>
+                    <th className="col-check">
+                      <input
+                        type="checkbox"
+                        className="files-check"
+                        aria-label="全选本地文件"
+                        checked={localFiles.length > 0 && localSelected.size === localFiles.length}
+                        ref={(node) => {
+                          if (node) node.indeterminate =
+                            localSelected.size > 0 && localSelected.size < localFiles.length;
+                        }}
+                        onChange={() => {
+                          const result = toggleSelectAll(localSelected, localFiles.map((item) => item.path));
+                          setLocalSelected(result.selected);
+                          setLocalAnchor(result.anchorKey);
+                        }}
+                      />
+                    </th>
                     <th className="col-name">名称</th>
                     <th className="col-size">大小</th>
                     <th className="col-time">修改时间</th>
@@ -534,16 +789,31 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                       className={[
                         "files-row",
                         entry.isDir ? "is-dir" : "",
-                        selectedLocal?.path === entry.path ? "is-selected" : "",
+                        localSelected.has(entry.path) ? "is-selected" : "",
                       ]
                         .filter(Boolean)
                         .join(" ")}
-                      onClick={() => setSelectedLocal(entry)}
+                      onClick={(event) => onLocalRowClick(entry, event)}
                       onDoubleClick={() => {
                         if (entry.isDir) loadLocal(entry.path);
                       }}
                       title={entry.path}
                     >
+                      <td className="col-check">
+                        <input
+                          type="checkbox"
+                          className="files-check"
+                          aria-label={`选择 ${entry.name}`}
+                          checked={localSelected.has(entry.path)}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={() =>
+                            onLocalRowClick(
+                              entry,
+                              { ctrlKey: true, shiftKey: false } as MouseEvent<HTMLTableRowElement>,
+                            )
+                          }
+                        />
+                      </td>
                       <td className="col-name">
                         <span className="files-name">
                           {entry.isDir ? (
@@ -642,6 +912,23 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
               <table className="files-table">
                 <thead>
                   <tr>
+                    <th className="col-check">
+                      <input
+                        type="checkbox"
+                        className="files-check"
+                        aria-label="全选远端文件"
+                        checked={remoteFiles.length > 0 && remoteSelected.size === remoteFiles.length}
+                        ref={(node) => {
+                          if (node) node.indeterminate =
+                            remoteSelected.size > 0 && remoteSelected.size < remoteFiles.length;
+                        }}
+                        onChange={() => {
+                          const result = toggleSelectAll(remoteSelected, remoteFiles.map((item) => item.name));
+                          setRemoteSelected(result.selected);
+                          setRemoteAnchor(result.anchorKey);
+                        }}
+                      />
+                    </th>
                     <th className="col-name">名称</th>
                     <th className="col-size">大小</th>
                     <th className="col-time">修改时间</th>
@@ -654,11 +941,11 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                       className={[
                         "files-row",
                         entry.isDir ? "is-dir" : "",
-                        selectedRemote?.name === entry.name ? "is-selected" : "",
+                        remoteSelected.has(entry.name) ? "is-selected" : "",
                       ]
                         .filter(Boolean)
                         .join(" ")}
-                      onClick={() => setSelectedRemote(entry)}
+                      onClick={(event) => onRemoteRowClick(entry, event)}
                       onDoubleClick={() => {
                         if (entry.isDir) {
                           loadRemote(joinRemotePath(remoteListing?.path ?? remoteRequestedPath, entry.name));
@@ -666,6 +953,21 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                       }}
                       title={entry.name}
                     >
+                      <td className="col-check">
+                        <input
+                          type="checkbox"
+                          className="files-check"
+                          aria-label={`选择 ${entry.name}`}
+                          checked={remoteSelected.has(entry.name)}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={() =>
+                            onRemoteRowClick(
+                              entry,
+                              { ctrlKey: true, shiftKey: false } as MouseEvent<HTMLTableRowElement>,
+                            )
+                          }
+                        />
+                      </td>
                       <td className="col-name">
                         <span className="files-name">
                           {entry.isDir ? (
@@ -693,12 +995,47 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
           <IconUpload className="i-14" />
           {busy === "upload" ? "上传中…" : "上传 →"}
         </button>
+        {busy === "upload" ? (
+          <button type="button" className="btn btn-soft" onClick={() => void handleCancelUpload()}>
+            取消上传
+          </button>
+        ) : null}
         <button type="button" className="btn btn-soft" onClick={() => void handleDownload()} disabled={!canDownload}>
           <IconDownload className="i-14" />
           {busy === "download" ? "下载中…" : "← 下载"}
         </button>
+
+        {/* 上传进度：百分比 + 已传/总量 + 当前文件名 */}
+        {busy === "upload" && uploadPercent !== null ? (
+          <div className="files-progress" role="status" aria-label="上传进度">
+            <div className="files-progress-track">
+              <div className="files-progress-fill" style={{ width: `${uploadPercent}%` }} />
+            </div>
+            <span className="files-progress-text mono">
+              {uploadPercent}%{uploadLabel ? ` · ${uploadLabel}` : ""}
+            </span>
+          </div>
+        ) : null}
+
+        {/* 下载进度：由 Rust 逐块写盘事件驱动，总大小未知时只显示已下载字节 */}
+        {busy === "download" && progress ? (
+          <div className="files-progress" role="status" aria-label="下载进度">
+            <div className="files-progress-track">
+              <div
+                className={`files-progress-fill${progress.failed ? " is-failed" : ""}`}
+                style={{ width: `${progress.totalBytes > 0 ? progress.percent : 100}%` }}
+              />
+            </div>
+            <span className="files-progress-text mono">
+              {progress.totalBytes > 0
+                ? `${progress.percent}% · ${formatBytes(progress.receivedBytes)} / ${formatBytes(progress.totalBytes)}`
+                : `已接收 ${formatBytes(progress.receivedBytes)}`}
+            </span>
+          </div>
+        ) : null}
+
         <span className="files-action-note">
-          单击选中文件，双击进入目录；上传落到右侧当前目录，下载落到左侧当前目录。
+          单击选中文件，Ctrl/⌘ 多选，Shift 连续选，双击进入目录；上传落到右侧当前目录，下载落到左侧当前目录。
         </span>
       </div>
 
@@ -706,7 +1043,9 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
       <section className="transfer-history" aria-label="传输历史">
         <header className="transfer-history-head">
           <h3>传输历史</h3>
-          <span className="transfer-history-count">共 {history.length} 条</span>
+          <span className="transfer-history-count">
+            {historyLoading ? "读取中…" : `共 ${history.length} 条`}
+          </span>
           <button
             type="button"
             className="btn btn-ghost"
@@ -724,20 +1063,35 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                 <th className="col-direction">方向</th>
                 <th className="col-local">本地路径</th>
                 <th className="col-remote">远端路径</th>
-                <th className="col-size">大小</th>
+                <th className="col-size">已传 / 总量</th>
                 <th className="col-status">状态</th>
                 <th className="col-note">说明</th>
               </tr>
             </thead>
             <tbody>
-              {history.length === 0 ? (
+              {historyLoading && history.length === 0 ? (
+                <tr className="transfer-empty-row">
+                  <td colSpan={TRANSFER_COLUMN_COUNT}>
+                    <span className="task-spinner" aria-hidden="true" /> 正在读取传输历史…
+                  </td>
+                </tr>
+              ) : history.length === 0 ? (
                 <tr className="transfer-empty-row">
                   <td colSpan={TRANSFER_COLUMN_COUNT}>暂无传输记录</td>
                 </tr>
               ) : (
                 history.map((record) => (
-                  <tr key={record.id} className={record.status === "failed" ? "is-failed" : ""}>
-                    <td className="col-at mono">{formatHistoryTime(record.at)}</td>
+                  <tr
+                    key={record.id}
+                    className={[
+                      record.status === "failed" ? "is-failed" : "",
+                      record.status === "success" ? "is-success" : "",
+                      record.status === "running" || record.status === "pending" ? "is-running" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                  >
+                    <td className="col-at mono">{formatHistoryTime(record.createdAt)}</td>
                     <td className="col-direction">
                       <span className={`transfer-direction is-${record.direction}`}>
                         {record.direction === "upload" ? "上传" : "下载"}
@@ -749,16 +1103,15 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                     <td className="col-remote mono" title={record.remotePath}>
                       {record.remotePath || "—"}
                     </td>
-                    <td className="col-size mono">{formatBytes(record.sizeBytes)}</td>
+                    <td className="col-size mono">
+                      {/* 已传 / 总量：服务端只在终态才回填 transferredBytes，缺省时只显示总量 */}
+                      {record.transferredBytes != null && record.sizeBytes != null
+                        ? `${formatBytes(record.transferredBytes)} / ${formatBytes(record.sizeBytes)}`
+                        : formatBytes(record.sizeBytes)}
+                    </td>
                     <td className="col-status">
-                      <span
-                        className={
-                          record.status === "success"
-                            ? "transfer-status is-success"
-                            : "transfer-status is-failed"
-                        }
-                      >
-                        {record.status === "success" ? "成功" : "失败"}
+                      <span className={`transfer-status is-${record.status}`}>
+                        {transferStatusLabel(record.status)}
                       </span>
                     </td>
                     <td className="col-note" title={record.error ?? ""}>

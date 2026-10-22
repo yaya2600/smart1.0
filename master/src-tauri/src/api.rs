@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -18,6 +20,9 @@ const HTTP_TIMEOUT_MS: u64 = 10_000;
 
 /// 前端事件名：连接配置变化时广播，供状态栏与首页即时刷新。
 const EVENT_CONNECTION_CHANGED: &str = "connection-changed";
+
+/// 前端事件名：流式下载进度广播，载荷为 [`DownloadProgress`]。
+const EVENT_DOWNLOAD_PROGRESS: &str = "download-progress";
 
 /// master 连接到 teamserver 所需的配置，由设置页写入并跨会话保留。
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,6 +85,44 @@ fn build_client() -> Result<reqwest::Client, String> {
         .timeout(Duration::from_millis(HTTP_TIMEOUT_MS))
         .build()
         .map_err(|error| format!("failed to build http client: {error}"))
+}
+
+/// 构造「大文件传输」专用 HTTP 客户端：不带总超时。
+///
+/// 为什么必须单独一个 client：`Client::timeout` 覆盖的是整个请求生命周期
+/// （含读完响应体），不只是建立连接。一个 2 GB 文件在局域网上要传 3 分钟，
+/// 挂在 10 秒总超时下面必然被截断。文件传输只受磁盘与网络制约，
+/// 不该被一个为「快速失败」设计的超时掐死。
+///
+/// 与 `build_client` 同样关闭证书校验：teamserver 开发环境用自签证书。
+fn build_stream_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_hostnames(true)
+        .build()
+        .map_err(|error| format!("failed to build stream http client: {error}"))
+}
+
+/// 流式下载进度事件载荷，字段名转 camelCase 以匹配 TypeScript 习惯。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    /// 本次下载的前端任务标识，用于把事件路由到对应界面行。
+    pub task_id: String,
+    /// 已写入本地磁盘的字节数。
+    pub received_bytes: u64,
+    /// 文件总字节数；服务端未给 Content-Length 时为 0。
+    pub total_bytes: u64,
+    /// 完成百分比（0..=100）；总大小未知时固定为 0。
+    pub percent: u8,
+    /// 最终落盘的绝对路径；仅在 `done` 为 true 时出现。
+    pub saved_path: Option<String>,
+    /// 失败原因；仅在 `failed` 为 true 时出现。
+    pub error: Option<String>,
+    /// true=传输成功结束。
+    pub done: bool,
+    /// true=传输失败结束。
+    pub failed: bool,
 }
 
 /// 保存连接配置（去掉首尾空白与结尾斜杠），并广播连接变化事件。
@@ -347,4 +390,230 @@ pub async fn api_download_to(
         .map_err(|error| format!("failed to read body from {url}: {error}"))?;
     let target = save_bytes_to_dir(Path::new(dir.trim()), &filename, &bytes)?;
     Ok(target.display().to_string())
+}
+
+/// 流式下载：逐块读响应体、逐块写盘，并按块广播进度事件。
+///
+/// 与 `api_download_to` 的关键差异：
+/// - 不把响应体攒成一个 `Vec`，收到一块就写一块，内存占用恒定在
+///   `DOWNLOAD_CHUNK_BYTES` 量级，与文件大小无关；
+/// - 不带总超时（见 `build_stream_client`），大文件不会被 10 秒墙截断；
+/// - 每写一块就 `emit` 一次 [`EVENT_DOWNLOAD_PROGRESS`]，前端可画进度条；
+/// - `task_id` 由前端生成并回传，用于把事件路由到对应的传输行。
+///
+/// 落盘规则与 `save_bytes_to_dir` 保持一致：目录必须存在、文件名清洗、
+/// 同名追加序号，绝不覆盖已有文件。
+#[tauri::command]
+pub async fn api_download_stream(
+    app: AppHandle,
+    state: State<'_, ConnectionState>,
+    task_id: String,
+    path: String,
+    dir: String,
+    filename: String,
+) -> Result<String, String> {
+    let Some(config) = state.snapshot() else {
+        return Err("teamserver connection is not configured".to_string());
+    };
+    let url = format!("{}{}", config.base_url, path);
+    let target_dir = Path::new(dir.trim());
+
+    // 先确定落盘路径再发请求：路径不可写时应立刻失败，
+    // 而不是等整个文件传完才发现写不进去。
+    let target = dedupe_path(target_dir, &sanitize_download_name(&filename))?;
+    if !target_dir.is_dir() {
+        return Err(format!("目标目录不存在或不是目录：{}", target_dir.display()));
+    }
+
+    let response =
+        match build_stream_client()?.get(&url).header("x-api-key", &config.api_key).send().await {
+            Ok(response) => response,
+            Err(error) => {
+                let message = format!("request {url} failed: {error}");
+                emit_progress(
+                    &app,
+                    DownloadProgress {
+                        task_id: task_id.clone(),
+                        received_bytes: 0,
+                        total_bytes: 0,
+                        percent: 0,
+                        saved_path: None,
+                        error: Some(message.clone()),
+                        done: false,
+                        failed: true,
+                    },
+                );
+                return Err(message);
+            }
+        };
+
+    let status = response.status();
+    if !status.is_success() {
+        // 失败响应体是 JSON 错误说明，转成文本拼进错误信息，供前端解析。
+        let body = response.text().await.unwrap_or_default();
+        let message = format!("{url} returned HTTP {}: {body}", status.as_u16());
+        emit_progress(
+            &app,
+            DownloadProgress {
+                task_id: task_id.clone(),
+                received_bytes: 0,
+                total_bytes: 0,
+                percent: 0,
+                saved_path: None,
+                error: Some(message.clone()),
+                done: false,
+                failed: true,
+            },
+        );
+        return Err(message);
+    }
+
+    // 服务端流式回放时不总知道长度，拿不到就按 0 处理（前端显示「未知大小」）。
+    let total_bytes = response.content_length().unwrap_or(0);
+
+    let mut file = match tokio::fs::File::create(&target).await {
+        Ok(file) => file,
+        Err(error) => {
+            let message = format!("failed to create {}: {error}", target.display());
+            emit_progress(
+                &app,
+                DownloadProgress {
+                    task_id: task_id.clone(),
+                    received_bytes: 0,
+                    total_bytes,
+                    percent: 0,
+                    saved_path: None,
+                    error: Some(message.clone()),
+                    done: false,
+                    failed: true,
+                },
+            );
+            return Err(message);
+        }
+    };
+
+    let mut response = response;
+    let mut received_bytes: u64 = 0;
+    let mut last_percent: u8 = 0;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if let Err(error) = file.write_all(&chunk).await {
+                    let message = format!("failed to write {}: {error}", target.display());
+                    // 落盘失败时清掉半成品，避免留下一个看似完整的损坏文件。
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&target).await;
+                    emit_progress(
+                        &app,
+                        DownloadProgress {
+                            task_id: task_id.clone(),
+                            received_bytes,
+                            total_bytes,
+                            percent: last_percent,
+                            saved_path: None,
+                            error: Some(message.clone()),
+                            done: false,
+                            failed: true,
+                        },
+                    );
+                    return Err(message);
+                }
+                received_bytes = received_bytes.saturating_add(chunk.len() as u64);
+                // 只在百分比变化时广播：64 KiB 一块对一个 4 GB 文件会发 6 万次事件，
+                // 前端不需要那么高的刷新频率，按百分比节流即可。
+                // 总大小未知（无 Content-Length）时百分比恒为 0，由前端显示「未知大小」。
+                let percent = total_bytes
+                    .checked_div(1)
+                    .and_then(|_| {
+                        received_bytes
+                            .saturating_mul(100)
+                            .checked_div(total_bytes)
+                            .and_then(|value| u8::try_from(value).ok())
+                    })
+                    .unwrap_or(0);
+                if percent != last_percent || chunk.is_empty() {
+                    last_percent = percent;
+                    emit_progress(
+                        &app,
+                        DownloadProgress {
+                            task_id: task_id.clone(),
+                            received_bytes,
+                            total_bytes,
+                            percent,
+                            saved_path: None,
+                            error: None,
+                            done: false,
+                            failed: false,
+                        },
+                    );
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                let message = format!("failed to read body from {url}: {error}");
+                drop(file);
+                let _ = tokio::fs::remove_file(&target).await;
+                emit_progress(
+                    &app,
+                    DownloadProgress {
+                        task_id: task_id.clone(),
+                        received_bytes,
+                        total_bytes,
+                        percent: last_percent,
+                        saved_path: None,
+                        error: Some(message.clone()),
+                        done: false,
+                        failed: true,
+                    },
+                );
+                return Err(message);
+            }
+        }
+    }
+
+    // 确保数据真正落到磁盘，而不是留在写缓存里等进程退出。
+    if let Err(error) = file.flush().await {
+        let message = format!("failed to flush {}: {error}", target.display());
+        drop(file);
+        let _ = tokio::fs::remove_file(&target).await;
+        emit_progress(
+            &app,
+            DownloadProgress {
+                task_id: task_id.clone(),
+                received_bytes,
+                total_bytes,
+                percent: last_percent,
+                saved_path: None,
+                error: Some(message.clone()),
+                done: false,
+                failed: true,
+            },
+        );
+        return Err(message);
+    }
+    drop(file);
+
+    let saved = target.display().to_string();
+    emit_progress(
+        &app,
+        DownloadProgress {
+            task_id: task_id.clone(),
+            received_bytes,
+            total_bytes,
+            // 总大小未知时（无 Content-Length）也按 100 收尾：字节已经全部落盘。
+            percent: 100,
+            saved_path: Some(saved.clone()),
+            error: None,
+            done: true,
+            failed: false,
+        },
+    );
+    Ok(saved)
+}
+
+/// 广播一次下载进度；监听端不存在时静默忽略（窗口已关闭属正常场景）。
+///
+/// `task_id` 已内嵌在 `progress` 里，不需要额外参数。
+fn emit_progress(app: &AppHandle, progress: DownloadProgress) {
+    let _ = app.emit(EVENT_DOWNLOAD_PROGRESS, progress);
 }

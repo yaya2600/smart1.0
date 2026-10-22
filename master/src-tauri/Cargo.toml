@@ -21,7 +21,11 @@ serde_json = "1"
 base64 = "0.22"
 # REST 代理：直连 teamserver。关闭默认特性、显式 rustls-tls，
 # 与 client-cli / teamserver / client 的 reqwest 声明保持一致。
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# 流式下载要异步写盘（tokio::fs）与刷新缓冲区（AsyncWriteExt）。
+# tauri 内部虽已带 tokio，但本 crate 直接使用其 API 时必须显式声明。
+tokio = { version = "1", features = ["fs", "io-util"] }
+
 
 [dev-dependencies]
 # 仅 example/e2e_probe 使用：example 需要自己的 async runtime 入口。

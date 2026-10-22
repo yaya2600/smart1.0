@@ -217,7 +217,6 @@ pub async fn local_write_base64(
     Ok(display_path(&target))
 }
 
-
 /// 本地文件元信息，供流式上传开始前确认大小与文件名。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,10 +273,7 @@ pub async fn local_read_chunk(
     length: u64,
 ) -> Result<LocalFileChunk, String> {
     if length == 0 || length > UPLOAD_CHUNK_BYTES {
-        return Err(format!(
-            "分块长度必须在 1..={} 字节之间，实际 {length}",
-            UPLOAD_CHUNK_BYTES
-        ));
+        return Err(format!("分块长度必须在 1..={} 字节之间，实际 {length}", UPLOAD_CHUNK_BYTES));
     }
     let candidate = PathBuf::from(path.trim());
     let metadata = std::fs::metadata(&candidate)
