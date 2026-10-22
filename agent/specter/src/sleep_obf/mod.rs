@@ -275,7 +275,7 @@ mod tests {
         obfuscated_sleep(50, SLEEP_TECHNIQUE_CRONOS).await;
 
         // After the sleep, the MZ magic must be restored.
-        #[allow(unsafe_code)]        
+        #[allow(unsafe_code)]
         let magic_after = unsafe {
             let base = GetModuleHandleW(std::ptr::null()) as *const u8;
             [*base, *base.add(1)]

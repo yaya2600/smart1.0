@@ -15,9 +15,9 @@ use tracing::{info, warn};
 use crate::download::{DOWNLOAD_MODE_OPEN, DownloadTracker};
 
 use super::{
-    DispatchResult, MemFile, MemFileStore, Response, decode_utf16le_null, parse_bytes_le,
-    parse_u32_le, parse_u64_le, write_bytes_le, write_u32_be_always, write_u32_le, write_utf16le,
-    write_wstring_be,
+    DispatchResult, MemFile, MemFileStore, Response, decode_utf16le_null, error_output_response,
+    parse_bytes_le, parse_u32_le, parse_u64_le, write_bytes_le, write_u32_be_always, write_u32_le,
+    write_utf16le, write_wstring_be,
 };
 
 // ─── COMMAND_FS (15) ─────────────────────────────────────────────────────────
@@ -36,7 +36,7 @@ pub(super) fn handle_fs(
         Ok(v) => v,
         Err(e) => {
             warn!("CommandFs: failed to parse subcommand: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandFs: failed to parse subcommand: {e}"));
         }
     };
 
@@ -44,7 +44,7 @@ pub(super) fn handle_fs(
         Ok(c) => c,
         Err(_) => {
             warn!(subcmd_raw, "CommandFs: unknown subcommand");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("CommandFs: unknown subcommand {subcmd_raw}"));
         }
     };
 
@@ -76,7 +76,7 @@ fn handle_fs_pwd(subcmd_raw: u32) -> DispatchResult {
         Ok(p) => p.display().to_string(),
         Err(e) => {
             warn!("GetPwd: current_dir failed: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("GetPwd failed: {e}"));
         }
     };
 
@@ -98,7 +98,7 @@ fn handle_fs_cd(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("Cd: failed to parse path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Cd: failed to parse path: {e}"));
         }
     };
 
@@ -107,7 +107,7 @@ fn handle_fs_cd(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 
     if let Err(e) = std::env::set_current_dir(&path_str) {
         warn!("Cd: set_current_dir({path_str:?}) failed: {e}");
-        return DispatchResult::Ignore;
+        return error_output_response(&format!("Cd failed for {path_str}: {e}"));
     }
 
     let mut out = Vec::new();
@@ -145,7 +145,7 @@ fn handle_fs_dir(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("Dir: failed to parse path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Dir: failed to parse path: {e}"));
         }
     };
 
@@ -170,7 +170,9 @@ fn handle_fs_dir(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
             Ok(p) => p.display().to_string(),
             Err(e) => {
                 warn!("Dir: current_dir failed: {e}");
-                return DispatchResult::Ignore;
+                return error_output_response(&format!(
+                    "Dir failed: cannot resolve current directory: {e}"
+                ));
             }
         }
     } else {
@@ -181,7 +183,7 @@ fn handle_fs_dir(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(e) => e,
         Err(e) => {
             warn!(path = %dir_path, "Dir: read_dir failed: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Dir failed for {dir_path}: {e}"));
         }
     };
 
@@ -309,7 +311,7 @@ pub(super) fn handle_fs_download(
         Ok(b) => b,
         Err(e) => {
             warn!("FsDownload: failed to parse path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Download: failed to parse path: {e}"));
         }
     };
     let path_str = decode_utf16le_null(&path_bytes);
@@ -325,7 +327,7 @@ pub(super) fn handle_fs_download(
         Ok(f) => f,
         Err(e) => {
             warn!(path = %path_str, error = %e, "FsDownload: open failed");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Download failed for {path_str}: {e}"));
         }
     };
 
@@ -333,7 +335,9 @@ pub(super) fn handle_fs_download(
         Ok(m) => m.len(),
         Err(e) => {
             warn!(path = %path_str, error = %e, "FsDownload: metadata failed");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "Download failed for {path_str}: cannot read file metadata: {e}"
+            ));
         }
     };
 
@@ -370,7 +374,7 @@ pub(super) fn handle_fs_upload(
         Ok(b) => b,
         Err(e) => {
             warn!("FsUpload: failed to parse path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Upload: failed to parse path: {e}"));
         }
     };
     let path_str = decode_utf16le_null(&path_bytes);
@@ -379,13 +383,17 @@ pub(super) fn handle_fs_upload(
         Ok(v) => v,
         Err(e) => {
             warn!(path = %path_str, "FsUpload: failed to parse memfile id: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!(
+                "Upload failed for {path_str}: invalid memfile id: {e}"
+            ));
         }
     };
 
     let Some(mem_file) = mem_files.get(&mem_file_id) else {
         warn!(path = %path_str, mem_file_id, "FsUpload: memfile not found");
-        return DispatchResult::Ignore;
+        return error_output_response(&format!(
+            "Upload failed for {path_str}: memfile {mem_file_id} not found"
+        ));
     };
 
     if !mem_file.is_complete() {
@@ -396,14 +404,18 @@ pub(super) fn handle_fs_upload(
             actual = mem_file.data.len(),
             "FsUpload: memfile incomplete"
         );
-        return DispatchResult::Ignore;
+        return error_output_response(&format!(
+            "Upload failed for {path_str}: memfile {mem_file_id} incomplete ({} of {} bytes)",
+            mem_file.data.len(),
+            mem_file.expected_size
+        ));
     }
 
     info!(path = %path_str, size = mem_file.data.len(), "FsUpload: writing file");
 
     if let Err(e) = std::fs::write(&path_str, &mem_file.data) {
         warn!(path = %path_str, error = %e, "FsUpload: write failed");
-        return DispatchResult::Ignore;
+        return error_output_response(&format!("Upload failed for {path_str}: {e}"));
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -436,7 +448,7 @@ fn handle_fs_cat(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("Cat: failed to parse path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Cat: failed to parse path: {e}"));
         }
     };
     let path_str = decode_utf16le_null(&path_bytes);
@@ -445,7 +457,7 @@ fn handle_fs_cat(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(f) => f,
         Err(e) => {
             warn!(path = %path_str, "Cat: open failed: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Cat failed for {path_str}: {e}"));
         }
     };
 
@@ -453,7 +465,7 @@ fn handle_fs_cat(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut contents = Vec::new();
     if let Err(e) = file.by_ref().take(CAT_SIZE_LIMIT).read_to_end(&mut contents) {
         warn!(path = %path_str, "Cat: read failed: {e}");
-        return DispatchResult::Ignore;
+        return error_output_response(&format!("Cat failed for {path_str}: read error: {e}"));
     }
 
     if file_len > CAT_SIZE_LIMIT {
@@ -487,7 +499,7 @@ fn handle_fs_remove(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("Remove: failed to parse path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Remove: failed to parse path: {e}"));
         }
     };
     let path_str = decode_utf16le_null(&path_bytes);
@@ -498,7 +510,7 @@ fn handle_fs_remove(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 
     if let Err(e) = result {
         warn!(path = %path_str, "Remove: failed: {e}");
-        return DispatchResult::Ignore;
+        return error_output_response(&format!("Remove failed for {path_str}: {e}"));
     }
 
     info!(path = %path_str, is_dir, "Remove");
@@ -523,14 +535,14 @@ fn handle_fs_mkdir(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("Mkdir: failed to parse path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Mkdir: failed to parse path: {e}"));
         }
     };
     let path_str = decode_utf16le_null(&path_bytes);
 
     if let Err(e) = std::fs::create_dir_all(&path_str) {
         warn!(path = %path_str, "Mkdir: create_dir_all failed: {e}");
-        return DispatchResult::Ignore;
+        return error_output_response(&format!("Mkdir failed for {path_str}: {e}"));
     }
 
     info!(path = %path_str, "Mkdir");
@@ -554,14 +566,14 @@ fn handle_fs_copy(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("Copy: failed to parse from-path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Copy: failed to parse from-path: {e}"));
         }
     };
     let to_bytes = match parse_bytes_le(rest, &mut offset) {
         Ok(b) => b,
         Err(e) => {
             warn!("Copy: failed to parse to-path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Copy: failed to parse to-path: {e}"));
         }
     };
     let from_str = decode_utf16le_null(&from_bytes);
@@ -569,7 +581,7 @@ fn handle_fs_copy(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 
     if let Err(e) = std::fs::copy(&from_str, &to_str) {
         warn!(from = %from_str, to = %to_str, "Copy: failed: {e}");
-        return DispatchResult::Ignore;
+        return error_output_response(&format!("Copy failed from {from_str} to {to_str}: {e}"));
     }
 
     info!(from = %from_str, to = %to_str, "Copy");
@@ -595,14 +607,14 @@ fn handle_fs_move(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
         Ok(b) => b,
         Err(e) => {
             warn!("Move: failed to parse from-path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Move: failed to parse from-path: {e}"));
         }
     };
     let to_bytes = match parse_bytes_le(rest, &mut offset) {
         Ok(b) => b,
         Err(e) => {
             warn!("Move: failed to parse to-path: {e}");
-            return DispatchResult::Ignore;
+            return error_output_response(&format!("Move: failed to parse to-path: {e}"));
         }
     };
     let from_str = decode_utf16le_null(&from_bytes);
@@ -610,7 +622,7 @@ fn handle_fs_move(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 
     if let Err(e) = std::fs::rename(&from_str, &to_str) {
         warn!(from = %from_str, to = %to_str, "Move: failed: {e}");
-        return DispatchResult::Ignore;
+        return error_output_response(&format!("Move failed from {from_str} to {to_str}: {e}"));
     }
 
     info!(from = %from_str, to = %to_str, "Move");

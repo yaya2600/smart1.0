@@ -5,7 +5,9 @@ use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand, DemonPackage}
 use super::super::filesystem::unix_secs_to_ymd_hm;
 use super::super::process::translate_to_shell_cmd;
 use super::super::{DispatchResult, dispatch};
-use super::{decode_utf16le_null, dir_request_payload, le_subcmd, le_utf16le_payload};
+use super::{
+    decode_error_text, decode_utf16le_null, dir_request_payload, le_subcmd, le_utf16le_payload,
+};
 use super::{write_ptr_be, write_ptr_le};
 use crate::config::SpecterConfig;
 use crate::download::DownloadTracker;
@@ -80,7 +82,7 @@ fn handle_fs_cd_changes_directory_and_echoes_path() {
 }
 
 #[test]
-fn handle_fs_cd_missing_path_returns_ignore() {
+fn handle_fs_cd_missing_path_returns_error_response() {
     let mut config = SpecterConfig::default();
     let payload = le_subcmd(4); // Cd = 4, but no path bytes follow
     let package = DemonPackage::new(DemonCommand::CommandFs, 1, payload);
@@ -94,7 +96,12 @@ fn handle_fs_cd_missing_path_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("Cd: failed to parse path"), "unexpected text: {text}");
 }
 
 // ── handle_fs dir ────────────────────────────────────────────────────────
@@ -476,7 +483,7 @@ fn dispatch_routes_command_fs_pwd() {
 // ── handle_fs_cd edge cases ──────────────────────────────────────────────
 
 #[test]
-fn handle_fs_cd_nonexistent_directory_returns_ignore() {
+fn handle_fs_cd_nonexistent_directory_returns_error_response() {
     let mut config = SpecterConfig::default();
     let mut payload = le_subcmd(4); // Cd = 4
     payload.extend_from_slice(&le_utf16le_payload("/nonexistent_dir_xyz_99999"));
@@ -491,16 +498,18 @@ fn handle_fs_cd_nonexistent_directory_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(
-        matches!(result, DispatchResult::Ignore),
-        "cd to nonexistent directory must return Ignore"
-    );
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("Cd failed for"), "unexpected text: {text}");
 }
 
 // ── handle_fs_dir edge cases ─────────────────────────────────────────────
 
 #[test]
-fn handle_fs_dir_nonexistent_path_returns_ignore() {
+fn handle_fs_dir_nonexistent_path_returns_error_response() {
     let payload =
         dir_request_payload("/nonexistent_dir_xyz_99999", false, false, false, false, "", "", "");
     let mut config = SpecterConfig::default();
@@ -515,7 +524,12 @@ fn handle_fs_dir_nonexistent_path_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore), "dir on nonexistent path must return Ignore");
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("Dir failed for"), "unexpected text: {text}");
 }
 
 #[test]
@@ -660,7 +674,7 @@ fn handle_fs_dir_name_filter_starts_with() {
 }
 
 #[test]
-fn handle_fs_unknown_subcommand_returns_ignore() {
+fn handle_fs_unknown_subcommand_returns_error_response() {
     let mut config = SpecterConfig::default();
     let payload = le_subcmd(0xFF_FF); // bogus subcommand
     let package = DemonPackage::new(DemonCommand::CommandFs, 1, payload);
@@ -674,11 +688,16 @@ fn handle_fs_unknown_subcommand_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("unknown subcommand"), "unexpected text: {text}");
 }
 
 #[test]
-fn handle_fs_empty_payload_returns_ignore() {
+fn handle_fs_empty_payload_returns_error_response() {
     let mut config = SpecterConfig::default();
     let package = DemonPackage::new(DemonCommand::CommandFs, 1, vec![]);
     let result = dispatch(
@@ -691,7 +710,12 @@ fn handle_fs_empty_payload_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore));
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("failed to parse subcommand"), "unexpected text: {text}");
 }
 
 // ── handle_fs cat ─────────────────────────────────────────────────────────
@@ -731,7 +755,7 @@ fn handle_fs_cat_reads_file_contents() {
 }
 
 #[test]
-fn handle_fs_cat_missing_file_returns_ignore() {
+fn handle_fs_cat_missing_file_returns_error_response() {
     let mut config = SpecterConfig::default();
     let mut payload = le_subcmd(u32::from(DemonFilesystemCommand::Cat));
     payload.extend_from_slice(&le_utf16le_payload("/nonexistent_specter_cat_xyz.txt"));
@@ -746,7 +770,12 @@ fn handle_fs_cat_missing_file_returns_ignore() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Ignore), "Cat of nonexistent file must return Ignore");
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("Cat failed for"), "unexpected text: {text}");
 }
 
 // ── handle_fs remove ──────────────────────────────────────────────────────

@@ -446,7 +446,10 @@ fn persist_registry_run_key_stub(
         PhantomPersistOp::Install => {
             if let Some(existing) = read_existing_text(value_path)? {
                 if existing == command {
-                    return Ok(format!("registry run key persistence already present at {}", value_path.display()));
+                    return Ok(format!(
+                        "registry run key persistence already present at {}",
+                        value_path.display()
+                    ));
                 }
             }
             write_text_file(value_path, command)?;
@@ -454,7 +457,10 @@ fn persist_registry_run_key_stub(
         }
         PhantomPersistOp::Remove => {
             if !value_path.exists() {
-                return Ok(format!("registry run key persistence not found at {}", value_path.display()));
+                return Ok(format!(
+                    "registry run key persistence not found at {}",
+                    value_path.display()
+                ));
             }
             std::fs::remove_file(value_path)
                 .map_err(|e| format!("remove {}: {e}", value_path.display()))?;

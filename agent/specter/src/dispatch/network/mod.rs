@@ -66,7 +66,6 @@ mod tests {
     fn wstr_to_string_null_pointer_returns_empty() {
         // SAFETY: testing the explicit null-pointer guard.
         #[allow(unsafe_code)]
-
         let result = unsafe { wstr_to_string(std::ptr::null()) };
         assert!(result.is_empty());
     }
@@ -78,7 +77,6 @@ mod tests {
         let wide: Vec<u16> = "hello\0".encode_utf16().collect();
         // SAFETY: `wide` is a stack-allocated null-terminated UTF-16 slice.
         #[allow(unsafe_code)]
-
         let result = unsafe { wstr_to_string(wide.as_ptr()) };
         assert_eq!(result, "hello");
     }
@@ -90,7 +88,6 @@ mod tests {
         let wide: Vec<u16> = [0u16].to_vec();
         // SAFETY: single-NUL slice is valid.
         #[allow(unsafe_code)]
-
         let result = unsafe { wstr_to_string(wide.as_ptr()) };
         assert!(result.is_empty());
     }

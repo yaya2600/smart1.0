@@ -124,12 +124,9 @@ fn http_post_plain(
     let addr = format!("{host}:{port}");
     debug!(%addr, %path, body_len = body.len(), "connecting via plain TCP");
 
-    let mut stream = TcpStream::connect_timeout(
-        &addr
-            .to_socket_addrs_or_err()?,
-        Duration::from_secs(10),
-    )
-    .map_err(|e| format!("tcp connect error to {addr}: {e}"))?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr.to_socket_addrs_or_err()?, Duration::from_secs(10))
+            .map_err(|e| format!("tcp connect error to {addr}: {e}"))?;
 
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -149,18 +146,12 @@ fn http_post_plain(
         len = body.len()
     );
 
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|e| format!("write request: {e}"))?;
-    stream
-        .write_all(body)
-        .map_err(|e| format!("write body: {e}"))?;
+    stream.write_all(request.as_bytes()).map_err(|e| format!("write request: {e}"))?;
+    stream.write_all(body).map_err(|e| format!("write body: {e}"))?;
 
     // Read full response
     let mut response = Vec::with_capacity(4096);
-    stream
-        .read_to_end(&mut response)
-        .map_err(|e| format!("read response: {e}"))?;
+    stream.read_to_end(&mut response).map_err(|e| format!("read response: {e}"))?;
 
     parse_http_response(&response)
 }
@@ -179,12 +170,9 @@ fn http_post_tls(
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let addr = format!("{host}:{port}");
-    let mut tcp = TcpStream::connect_timeout(
-        &addr
-            .to_socket_addrs_or_err()?,
-        Duration::from_secs(10),
-    )
-    .map_err(|e| format!("tcp connect error to {addr}: {e}"))?;
+    let mut tcp =
+        TcpStream::connect_timeout(&addr.to_socket_addrs_or_err()?, Duration::from_secs(10))
+            .map_err(|e| format!("tcp connect error to {addr}: {e}"))?;
 
     tcp.set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|e| format!("set_read_timeout: {e}"))?;
@@ -205,9 +193,8 @@ fn http_post_tls(
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     }
 
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let config =
+        rustls::ClientConfig::builder().with_root_certificates(root_store).with_no_client_auth();
 
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|e| format!("invalid server name: {e}"))?;
@@ -228,14 +215,11 @@ fn http_post_tls(
         len = body.len()
     );
 
-    tls.write_all(request.as_bytes())
-        .map_err(|e| format!("TLS write request: {e}"))?;
-    tls.write_all(body)
-        .map_err(|e| format!("TLS write body: {e}"))?;
+    tls.write_all(request.as_bytes()).map_err(|e| format!("TLS write request: {e}"))?;
+    tls.write_all(body).map_err(|e| format!("TLS write body: {e}"))?;
 
     let mut response = Vec::with_capacity(4096);
-    tls.read_to_end(&mut response)
-        .map_err(|e| format!("TLS read response: {e}"))?;
+    tls.read_to_end(&mut response).map_err(|e| format!("TLS read response: {e}"))?;
 
     parse_http_response(&response)
 }

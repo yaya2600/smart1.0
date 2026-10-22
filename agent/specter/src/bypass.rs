@@ -400,7 +400,7 @@ mod tests {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 
         // Read original bytes before patching.
-        #[allow(unsafe_code)]        
+        #[allow(unsafe_code)]
         let original = unsafe {
             let hmod = LoadLibraryA(b"amsi.dll\0".as_ptr());
             assert!(!hmod.is_null());

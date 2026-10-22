@@ -5,7 +5,7 @@ use red_cell_common::demon::{DemonCommand, DemonPackage};
 use super::super::filesystem::{handle_fs_download, handle_fs_upload, handle_memfile};
 use super::super::transfer::handle_transfer;
 use super::super::{DispatchResult, MemFile, MemFileStore, dispatch};
-use super::{le_utf16le_payload, parse_u64_le};
+use super::{decode_error_text, le_utf16le_payload, parse_u64_le};
 use crate::config::SpecterConfig;
 use crate::download::{
     DOWNLOAD_MODE_OPEN, DOWNLOAD_REASON_REMOVED, DownloadState, DownloadTracker,
@@ -201,11 +201,16 @@ fn fs_download_opens_file_and_returns_open_header() {
 }
 
 #[test]
-fn fs_download_nonexistent_file_returns_ignore() {
+fn fs_download_nonexistent_file_returns_error_response() {
     let rest = le_utf16le_payload("/tmp/specter_nonexistent_file_test_12345");
     let mut downloads = DownloadTracker::new();
     let result = handle_fs_download(2, &rest, 1, &mut downloads);
-    assert!(matches!(result, DispatchResult::Ignore));
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("Download failed for"), "unexpected text: {text}");
     assert!(downloads.is_empty());
 }
 
@@ -249,17 +254,22 @@ fn fs_upload_writes_file_from_memfile() {
 }
 
 #[test]
-fn fs_upload_missing_memfile_returns_ignore() {
+fn fs_upload_missing_memfile_returns_error_response() {
     let mut mem_files: MemFileStore = HashMap::new();
     // Build payload: [path: bytes LE][mem_file_id: u32 LE]
     let mut rest = le_utf16le_payload("/tmp/specter_test_no_memfile");
     rest.extend_from_slice(&99u32.to_le_bytes()); // non-existent memfile ID
     let result = handle_fs_upload(3, &rest, &mut mem_files);
-    assert!(matches!(result, DispatchResult::Ignore));
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("not found"), "unexpected text: {text}");
 }
 
 #[test]
-fn fs_upload_incomplete_memfile_returns_ignore() {
+fn fs_upload_incomplete_memfile_returns_error_response() {
     let mut mem_files: MemFileStore = HashMap::new();
     mem_files.insert(
         7,
@@ -271,7 +281,12 @@ fn fs_upload_incomplete_memfile_returns_ignore() {
     let mut rest = le_utf16le_payload("/tmp/specter_test_incomplete");
     rest.extend_from_slice(&7u32.to_le_bytes());
     let result = handle_fs_upload(3, &rest, &mut mem_files);
-    assert!(matches!(result, DispatchResult::Ignore));
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected error response, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("incomplete"), "unexpected text: {text}");
 }
 
 // ── MemFile tests ────────────────────────────────────────────────────────
