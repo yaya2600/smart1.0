@@ -349,6 +349,11 @@ pub struct MfH264Encoder {
     frames_submitted: u64,
     /// 已产出的码流段数，统计与排障用。
     packets_emitted: u64,
+    /// 编码器给出 `HaveOutput` 事件、但样本里没有可用码流的次数。
+    ///
+    /// 驱动内部丢帧（例如重复画面被 VCE 跳过）会走这条路径；
+    /// 单独计数才能区分「码流还没出来」和「编码器主动不输出」。
+    empty_outputs: u64,
     /// 驱动友好名称。
     encoder_name: String,
     /// 实际 Profile。
@@ -417,6 +422,7 @@ impl MfH264Encoder {
                         keyframe_requested: true,
                         frames_submitted: 0,
                         packets_emitted: 0,
+                        empty_outputs: 0,
                         encoder_name: configured.encoder_name,
                         profile: configured.profile,
                         session,
@@ -467,6 +473,11 @@ impl MfH264Encoder {
     /// 已产出码流段数。
     pub fn packets_emitted(&self) -> u64 {
         self.packets_emitted
+    }
+
+    /// 编码器主动不输出的次数（有输出事件但样本为空）。
+    pub fn empty_outputs(&self) -> u64 {
+        self.empty_outputs
     }
 
     /// 输出类型携带的 SPS/PPS 字节数；为 0 表示驱动没有给出。
@@ -657,6 +668,9 @@ impl MfH264Encoder {
         let packet = packet_from_sample(sample, &self.sequence_header, self.frame_duration_100ns)?;
         if packet.is_some() {
             self.packets_emitted += 1;
+        } else {
+            // 编码器对重复画面可能返回空样本；单独计数，避免和「码流还没出来」混淆。
+            self.empty_outputs += 1;
         }
         Ok(packet)
     }

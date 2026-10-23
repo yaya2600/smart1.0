@@ -186,6 +186,16 @@ impl ScreenEncoder {
         }
     }
 
+    /// 编码器主动不输出的次数（有输出事件但样本为空）。
+    ///
+    /// 软件编码器是同步 MFT，每次 `HaveOutput` 都必然带回码流，因此恒为 0。
+    pub fn empty_outputs(&self) -> u64 {
+        match self {
+            Self::Hardware(encoder) => encoder.empty_outputs(),
+            Self::Software(_) => 0,
+        }
+    }
+
     /// 累计 GPU→CPU 回读耗时；硬件路径恒为 0。
     pub fn copy_back_elapsed(&self) -> Duration {
         match self {

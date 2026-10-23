@@ -90,6 +90,8 @@ pub struct ScreenStreamer {
     submitted_frames: u64,
     /// 累计从编码器取出的码流段数。
     emitted_packets: u64,
+    /// 上一次打统计时的 `emitted_packets`，用来算窗口内的真实帧率。
+    last_emitted_packets: u64,
     /// 累计调用 pump 的次数；用于判断主循环是否真的在按 33 ms 推进。
     pump_calls: u64,
     /// 其中编码器已就绪、允许送帧的次数。
@@ -154,6 +156,7 @@ impl ScreenStreamer {
             last_stats: now,
             submitted_frames: 0,
             emitted_packets: 0,
+            last_emitted_packets: 0,
             pump_calls: 0,
             input_ready_calls: 0,
             captured_frames: 0,
@@ -497,6 +500,15 @@ impl ScreenStreamer {
         }
         let stats = self.queue.stats();
         let window = self.last_stats.elapsed().as_secs_f64().max(f64::EPSILON);
+        // 窗口内新增的码流段数：累计值直接除窗口会得到随运行时长单调上升的假帧率。
+        let window_packets = self.emitted_packets.saturating_sub(self.last_emitted_packets);
+        // 编码器跳过重复画面时会回一个空样本（AMD VCE 实测）。
+        // 被跳过的输入已经处理完毕，不属于「在途」，必须从积压里扣掉；
+        // 否则静态桌面下这个数会以约 2 帧/秒线性上涨，看起来像内存泄漏。
+        let skipped = self.encoder.empty_outputs();
+        // 真正的在途量：已提交 - 已出码流 - 已确认跳过。
+        let in_flight =
+            self.submitted_frames.saturating_sub(self.emitted_packets).saturating_sub(skipped);
         info!(
             hardware = self.encoder.is_hardware(),
             encoder = self.encoder.encoder_name(),
@@ -512,9 +524,12 @@ impl ScreenStreamer {
             no_change_calls = self.no_change_calls,
             submit_rejected = self.submit_rejected,
             idle_reused = self.idle_reused,
-            encode_fps = self.emitted_packets as f64 / window,
+            in_flight = in_flight,
+            skipped_frames = skipped,
+            encode_fps = window_packets as f64 / window,
             "屏幕流编码统计"
         );
+        self.last_emitted_packets = self.emitted_packets;
         self.last_stats = Instant::now();
     }
 
