@@ -173,12 +173,33 @@ mod tests {
 
     /// On Windows, [`stomp_pe_headers`] must successfully erase the MZ magic.
     ///
-    /// NOTE: This test modifies the live module image.  It is intentionally
-    /// placed last and only runs in `#[cfg(windows)]` test builds.
+    /// NOTE: This test modifies the live module image. It must run in a child
+    /// process: after the MZ magic is zeroed, any later thread creation or DLL
+    /// load in the same process fails with `os error 193`, which used to kill
+    /// the whole test harness (`failed to spawn thread to run test`).
     #[cfg(windows)]
     #[test]
     fn stomp_erases_mz_magic_on_windows() {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+        // 子进程标记：只有带这个环境变量的进程才真正执行抹除。
+        const CHILD_ENV: &str = "SPECTER_PE_STOMP_CHILD";
+
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // 父进程只负责拉起子进程并检查退出码，自身镜像保持完整。
+            let exe = std::env::current_exe().expect("无法定位测试二进制");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "pe_stomp::tests::stomp_erases_mz_magic_on_windows",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .status()
+                .expect("无法启动子进程");
+            assert!(status.success(), "子进程中的 PE 头抹除测试失败：{status}");
+            return;
+        }
 
         let result = stomp_pe_headers();
         assert!(result.is_ok(), "stomp_pe_headers() failed: {result:?}");
