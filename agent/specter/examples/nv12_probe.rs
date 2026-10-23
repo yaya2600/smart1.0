@@ -25,22 +25,42 @@ const LUMA_STEP: usize = 4;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture = DxgiCapture::new()?;
-    let mut converter =
-        Nv12Converter::new(capture.device(), capture.context(), capture.width(), capture.height())?;
-    println!("转换器就绪: {}x{}  BGRA -> NV12", converter.width(), converter.height());
+    let mut converter = Nv12Converter::new(
+        capture.device(),
+        capture.context(),
+        capture.width(),
+        capture.height(),
+        capture.rotation(),
+    )?;
+    println!(
+        "转换器就绪: 输入 {}x{} -> 输出 {}x{}，旋转 {:?}，槽位 {}，色彩空间 {}",
+        converter.input_width(),
+        converter.input_height(),
+        converter.width(),
+        converter.height(),
+        converter.rotation(),
+        converter.slot_count(),
+        if converter.uses_modern_color_space() {
+            "DXGI（BT.709 limited）"
+        } else {
+            "旧版位域（BT.709 limited）"
+        }
+    );
 
     let start = Instant::now();
     let mut frames: u64 = 0;
     let mut submit_nanos: u128 = 0;
     let mut last_frame = false;
+    let mut last_slot: Option<usize> = None;
 
     while start.elapsed() < Duration::from_secs(SAMPLE_SECONDS) {
         match capture.acquire()? {
             CaptureOutcome::Frame(frame) => {
                 let convert_start = Instant::now();
-                converter.convert(frame.texture())?;
+                let slot = converter.convert(frame.texture())?;
                 submit_nanos += convert_start.elapsed().as_nanos();
                 frames += 1;
+                last_slot = Some(slot);
                 last_frame = true;
                 capture.release()?;
             }
@@ -52,7 +72,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture.context(),
                     capture.width(),
                     capture.height(),
+                    capture.rotation(),
                 )?;
+                last_slot = None;
             }
         }
     }
@@ -70,7 +92,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 等 GPU 把队列里的转换全部跑完，否则回读可能读到旧内容。
     wait_for_gpu(capture.device(), capture.context())?;
-    let stats = readback_luma(capture.device(), capture.context(), converter.output_texture())?;
+    let slot = last_slot.ok_or("没有成功转换的帧")?;
+    let texture = converter.texture(slot).ok_or("转换器没有返回对应槽位的纹理")?;
+    let stats = readback_luma(capture.device(), capture.context(), texture)?;
     println!(
         "回读 NV12：Y min={} max={} mean={:.1}，U mean={:.1}，V mean={:.1}",
         stats.0, stats.1, stats.2, stats.3, stats.4

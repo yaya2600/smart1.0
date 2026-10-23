@@ -1,37 +1,56 @@
-//! GPU 内 BGRA → NV12 转换（S5）。
+//! GPU 内 BGRA → NV12 转换（S5，含 S6 前置的色彩空间、旋转与 GPU 同步）。
 //!
-//! 采集到的是 BGRA 桌面纹理，H.264 编码器要的是 NV12。
-//! 转换走 `ID3D11VideoProcessor::VideoProcessorBlt`：输入输出都是显存里的纹理，
+//! 采集到的是 BGRA 桌面纹理，H.264 编码器要的是 NV12。转换走
+//! `ID3D11VideoProcessor::VideoProcessorBlt`：输入输出都是显存里的纹理，
 //! 全程不经过 CPU 可读内存，避免「显存 → 内存 → 显存」的来回拷贝。
 //!
-//! 调用约定：
-//! - 必须使用 [`crate::screen::DxgiCapture::device`] 返回的同一个 D3D11 设备创建本转换器，
-//!   否则跨设备的纹理无法作为输入；
-//! - `Blt` 只是把命令提交进 GPU 队列，返回时像素未必算完；同一设备上下文上的后续
-//!   GPU 操作（如编码器取纹理）由 D3D11 保证先后顺序，不需要额外同步。
+//! 色彩空间：桌面复制得到的是 sRGB / 全范围（0–255）的 BGRA；
+//! H.264 的 NV12 统一按 BT.709 矩阵、有限范围（16–235）输出。
+//! 这样 master 侧 WebCodecs 解码时可以直接声明 `bt709 + limited`，
+//! 不会出现画面发灰或高光被裁掉的问题。
+//!
+//! 旋转：`DXGI_OUTDUPL_DESC.Rotation` 只告诉你「画面需要转多少度」，
+//! 复制出来的纹理本身仍是未旋转的。转换器用视频处理器的
+//! `VideoProcessorSetStreamRotation` 在 GPU 内旋转，90°/270° 时输出宽高互换。
+//!
+//! GPU 同步：Blt 是异步提交，返回时像素未必算完；同时编码器可能还握着上一张
+//! NV12 纹理。转换器维护 3 个输出槽位，每个槽位带一个 D3D11 事件查询：
+//! 复用槽位前先等它上一次的 Blt 真正完成，避免编码器读到写了一半的画面。
 #![allow(unsafe_code)]
 
 use std::mem::ManuallyDrop;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::TRUE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-    D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT, D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT,
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
+    D3D11_BIND_RENDER_TARGET, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_TEX2D_VPIV,
+    D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CAPS,
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+    D3D11_VIDEO_PROCESSOR_DEVICE_CAPS_RGB_RANGE_CONVERSION,
+    D3D11_VIDEO_PROCESSOR_DEVICE_CAPS_YCbCr_MATRIX_CONVERSION,
+    D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION, D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT,
+    D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_ROTATION,
+    D3D11_VIDEO_PROCESSOR_ROTATION_90, D3D11_VIDEO_PROCESSOR_ROTATION_180,
+    D3D11_VIDEO_PROCESSOR_ROTATION_270, D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY,
     D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
     D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice,
-    ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
-    ID3D11VideoProcessorOutputView,
+    ID3D11DeviceContext, ID3D11Query, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoContext1,
+    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY,
+    DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270,
+    DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::core::{Error as WinError, Interface};
 
 /// 传给视频处理器的名义帧率分子。
+///
 /// 输入输出同尺寸同帧率，取 30 只是给驱动一个合理的去隔行参考，不参与实际节流。
 const NOMINAL_FPS: u32 = 30;
 
@@ -46,6 +65,29 @@ const STREAM_INDEX: u32 = 0;
 
 /// 视频处理器创建时的码率转换索引，0 表示默认处理器。
 const DEFAULT_RATE_CONVERSION_INDEX: u32 = 0;
+
+/// NV12 输出槽位数量。
+///
+/// 3 个槽位可以让编码器握着上一帧时，CPU 继续转换后面两帧；
+/// 按 4K NV12 每张约 12.4 MB 计算，额外显存约 25 MB，可以接受。
+const OUTPUT_SLOT_COUNT: usize = 3;
+
+/// 复用槽位前等待 GPU 完成的上限，单位毫秒。
+///
+/// 正常情况 3 帧之后早已完成，这里只是防止驱动异常时无限挂起。
+const FENCE_TIMEOUT_MS: u64 = 50;
+
+/// 旧版 `D3D11_VIDEO_PROCESSOR_COLOR_SPACE` 的 YCbCr 矩阵位：1 表示 BT.709。
+const LEGACY_COLOR_MATRIX_BT709: u32 = 1 << 2;
+
+/// 旧版色彩空间的有限范围编码：2 表示 16–235（studio range）。
+const LEGACY_NOMINAL_RANGE_16_235: u32 = 2 << 4;
+
+/// 旧版色彩空间里 RGB 全范围编码：0 表示 0–255。
+const LEGACY_RGB_RANGE_FULL: u32 = 0;
+
+/// 旧版色彩空间里「播放用途」编码。
+const LEGACY_USAGE_PLAYBACK: u32 = 0;
 
 /// 转换错误。
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +122,20 @@ pub enum Nv12ConverterError {
         height: u32,
     },
 
+    /// 显示器旋转角度无法映射到 D3D11 的旋转枚举。
+    #[error("不支持的显示器旋转值：{rotation}")]
+    RotationUnsupported {
+        /// `DXGI_MODE_ROTATION` 的原始数值。
+        rotation: i32,
+    },
+
+    /// 显卡驱动不支持视频处理器旋转，但显示器确实处于旋转状态。
+    #[error("显卡不支持视频处理器旋转（需要 {rotation}°）")]
+    RotationNotSupported {
+        /// 需要的旋转角度，单位度。
+        rotation: u32,
+    },
+
     /// 系统返回成功但没给出对象，属于驱动行为异常。
     #[error("系统未返回 {0}，视频处理器调用结果不完整")]
     Incomplete(&'static str),
@@ -96,9 +152,13 @@ pub enum Nv12ConverterError {
     #[error("创建视频处理器输入视图失败：{0}")]
     InputView(#[source] WinError),
 
+    /// 创建 GPU 同步查询失败。
+    #[error("创建 GPU 事件查询失败：{0}")]
+    QueryCreation(#[source] WinError),
+
     /// 源纹理尺寸与转换器初始化时的尺寸不一致（例如切换了分辨率）。
     #[error(
-        "源纹理尺寸 {source_width}x{source_height} 与转换器 {width}x{height} 不一致，需要重建转换器"
+        "源纹理尺寸 {source_width}x{source_height} 与转换器输入 {width}x{height} 不一致，需要重建转换器"
     )]
     DimensionMismatch {
         /// 源纹理宽度，单位像素。
@@ -114,46 +174,83 @@ pub enum Nv12ConverterError {
     /// GPU 转换命令提交失败。
     #[error("GPU 转换（VideoProcessorBlt）失败：{0}")]
     Blt(#[source] WinError),
+
+    /// 等待 GPU 完成超时，通常是驱动挂起或显存异常。
+    #[error("等待输出槽位 {slot} 的 GPU 完成超时（>{timeout_ms}ms）")]
+    GpuStalled {
+        /// 槽位下标。
+        slot: usize,
+        /// 等待上限，单位毫秒。
+        timeout_ms: u64,
+    },
+}
+
+/// 单个 NV12 输出槽位。
+struct OutputSlot {
+    /// NV12 纹理，编码器的输入。
+    texture: ID3D11Texture2D,
+    /// 纹理对应的视频处理器输出视图。
+    view: ID3D11VideoProcessorOutputView,
+    /// 标记「上一次写入这张纹理的 GPU 工作是否完成」的事件查询。
+    fence: ID3D11Query,
+    /// 是否已经提交过 GPU 工作、还没等到完成。
+    fence_pending: bool,
 }
 
 /// BGRA → NV12 的 GPU 转换器。
 ///
-/// 内部持有一张可复用的 NV12 输出纹理。每帧转换后，编码器直接读取这张纹理；
-/// 因此同一帧必须等编码器取完再转换下一帧，不能多帧共用同一张输出纹理。
+/// 内部维护 3 个 NV12 输出槽位，每个槽位独立同步；编码器拿到槽位下标后
+/// 可以直接把对应纹理包成 `IMFSample`，下一帧再回来要新的槽位。
 pub struct Nv12Converter {
-    /// 视频设备接口，负责创建输入视图。
+    /// 视频设备接口，负责创建输入/输出视图。
     video_device: ID3D11VideoDevice,
     /// 视频上下文接口，负责提交转换命令。
     video_context: ID3D11VideoContext,
+    /// 新版视频上下文（Win10+），有它就用 DXGI 色彩空间枚举。
+    video_context1: Option<ID3D11VideoContext1>,
+    /// D3D11 设备上下文，用于提交事件查询和 Flush。
+    context: ID3D11DeviceContext,
     /// 视频处理器枚举器，创建视图时需要一并传入。
     enumerator: ID3D11VideoProcessorEnumerator,
     /// 实际的色彩转换处理器。
     processor: ID3D11VideoProcessor,
-    /// NV12 输出纹理，编码器的输入。
-    output: ID3D11Texture2D,
-    /// 输出纹理对应的视频处理器视图。
-    output_view: ID3D11VideoProcessorOutputView,
-    /// 输出宽度，单位像素。
-    width: u32,
-    /// 输出高度，单位像素。
-    height: u32,
+    /// NV12 输出槽位。
+    slots: Vec<OutputSlot>,
+    /// 输入（桌面纹理）宽度，单位像素。
+    input_width: u32,
+    /// 输入（桌面纹理）高度，单位像素。
+    input_height: u32,
+    /// 输出（编码器输入）宽度，单位像素；旋转 90°/270° 时与输入互换。
+    output_width: u32,
+    /// 输出（编码器输入）高度，单位像素；旋转 90°/270° 时与输入互换。
+    output_height: u32,
+    /// 显示器旋转方向。
+    rotation: DXGI_MODE_ROTATION,
+    /// 最近一次写入的槽位下标；还没有转换过时为 `None`。
+    last_slot: Option<usize>,
 }
 
 impl Nv12Converter {
     /// 用采集器的设备创建转换器。
     ///
-    /// `width` / `height` 取自 [`crate::screen::DxgiCapture::width`] 等方法；
-    /// 显示器分辨率变化后必须重建。
+    /// `width` / `height` 是桌面纹理的尺寸；`rotation` 取自
+    /// `DXGI_OUTDUPL_DESC.Rotation`（见 [`crate::screen::DxgiCapture::rotation`]）。
+    /// 显示器分辨率或旋转方向变化后必须重建。
     pub fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         width: u32,
         height: u32,
+        rotation: DXGI_MODE_ROTATION,
     ) -> Result<Self, Nv12ConverterError> {
         if width == 0 || height == 0 || width % NV12_ALIGNMENT != 0 || height % NV12_ALIGNMENT != 0
         {
             return Err(Nv12ConverterError::InvalidDimensions { width, height });
         }
+
+        let (processor_rotation, swaps_dimensions) = rotation_plan(rotation)?;
+        let (output_width, output_height) =
+            if swaps_dimensions { (height, width) } else { (width, height) };
 
         // SAFETY: 设备与上下文由调用方保证有效；接口转换只做 QueryInterface。
         unsafe {
@@ -161,8 +258,10 @@ impl Nv12Converter {
                 device.cast().map_err(Nv12ConverterError::VideoInterface)?;
             let video_context: ID3D11VideoContext =
                 context.cast().map_err(Nv12ConverterError::VideoInterface)?;
+            // ID3D11VideoContext1 是 Win10 才有的接口；没有它时退回旧版色彩空间结构。
+            let video_context1: Option<ID3D11VideoContext1> = context.cast().ok();
 
-            // 输入输出同尺寸、同帧率、逐行扫描：桌面画面不存在隔行与缩放。
+            // 输入输出帧率相同、逐行扫描；输出尺寸按旋转后的方向填写。
             let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 InputFrameRate: DXGI_RATIONAL {
@@ -175,12 +274,17 @@ impl Nv12Converter {
                     Numerator: NOMINAL_FPS,
                     Denominator: NOMINAL_FPS_DENOMINATOR,
                 },
-                OutputWidth: width,
-                OutputHeight: height,
+                OutputWidth: output_width,
+                OutputHeight: output_height,
                 Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
             };
             let enumerator = video_device
                 .CreateVideoProcessorEnumerator(&content)
+                .map_err(Nv12ConverterError::EnumeratorCreation)?;
+
+            let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
+            enumerator
+                .GetVideoProcessorCaps(&mut caps)
                 .map_err(Nv12ConverterError::EnumeratorCreation)?;
 
             // 驱动明确回报不支持时必须提前失败，否则 Blt 只会返回一个含糊的 HRESULT。
@@ -202,46 +306,30 @@ impl Nv12Converter {
                 });
             }
 
+            if swaps_dimensions
+                && caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32 == 0
+            {
+                return Err(Nv12ConverterError::RotationNotSupported {
+                    rotation: rotation_degrees(rotation),
+                });
+            }
+
+            // 色彩空间转换要靠驱动的矩阵/范围转换能力，缺失时只告警不失败：
+            // 驱动通常仍会做正确转换，只是没有在 caps 里声明。
+            if caps.DeviceCaps & D3D11_VIDEO_PROCESSOR_DEVICE_CAPS_YCbCr_MATRIX_CONVERSION.0 as u32
+                == 0
+            {
+                tracing::warn!("视频处理器未声明 BT.601/BT.709 矩阵转换能力，颜色可能有偏差");
+            }
+            if caps.DeviceCaps & D3D11_VIDEO_PROCESSOR_DEVICE_CAPS_RGB_RANGE_CONVERSION.0 as u32
+                == 0
+            {
+                tracing::warn!("视频处理器未声明 RGB 范围转换能力，暗部/高光可能被裁切");
+            }
+
             let processor = video_device
                 .CreateVideoProcessor(&enumerator, DEFAULT_RATE_CONVERSION_INDEX)
                 .map_err(Nv12ConverterError::ProcessorCreation)?;
-
-            // NV12 纹理只作为 Blt 的输出和编码器输入，不需要 CPU 访问。
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: width,
-                Height: height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_NV12,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-                CPUAccessFlags: 0,
-                MiscFlags: 0,
-            };
-            let mut output: Option<ID3D11Texture2D> = None;
-            device
-                .CreateTexture2D(&desc, None, Some(&mut output))
-                .map_err(Nv12ConverterError::OutputTexture)?;
-            let output = output.ok_or(Nv12ConverterError::Incomplete("ID3D11Texture2D"))?;
-
-            let output_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                },
-            };
-            let mut output_view: Option<ID3D11VideoProcessorOutputView> = None;
-            video_device
-                .CreateVideoProcessorOutputView(
-                    &output,
-                    &enumerator,
-                    &output_desc,
-                    Some(&mut output_view),
-                )
-                .map_err(Nv12ConverterError::OutputView)?;
-            let output_view = output_view
-                .ok_or(Nv12ConverterError::Incomplete("ID3D11VideoProcessorOutputView"))?;
 
             // 桌面帧是整帧逐行扫描，明确告诉处理器，避免驱动按默认隔行处理。
             video_context.VideoProcessorSetStreamFrameFormat(
@@ -250,36 +338,100 @@ impl Nv12Converter {
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             );
 
-            tracing::info!(width, height, "NV12 转换器已就绪（GPU 内完成 BGRA→NV12）");
+            if swaps_dimensions {
+                video_context.VideoProcessorSetStreamRotation(
+                    &processor,
+                    STREAM_INDEX,
+                    true,
+                    processor_rotation,
+                );
+            }
+
+            // 输入：sRGB 全范围；输出：BT.709 有限范围。
+            // 新版接口用 DXGI 色彩空间枚举，语义比旧版位域清晰。
+            if let Some(context1) = &video_context1 {
+                context1.VideoProcessorSetStreamColorSpace1(
+                    &processor,
+                    STREAM_INDEX,
+                    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                );
+                context1.VideoProcessorSetOutputColorSpace1(
+                    &processor,
+                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+                );
+            } else {
+                let input_space =
+                    D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: legacy_input_color_space() };
+                let output_space =
+                    D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: legacy_output_color_space() };
+                video_context.VideoProcessorSetStreamColorSpace(
+                    &processor,
+                    STREAM_INDEX,
+                    &input_space,
+                );
+                video_context.VideoProcessorSetOutputColorSpace(&processor, &output_space);
+            }
+
+            let mut slots = Vec::with_capacity(OUTPUT_SLOT_COUNT);
+            for slot_index in 0..OUTPUT_SLOT_COUNT {
+                slots.push(create_output_slot(
+                    device,
+                    &video_device,
+                    &enumerator,
+                    output_width,
+                    output_height,
+                    slot_index,
+                )?);
+            }
+
+            tracing::info!(
+                input_width = width,
+                input_height = height,
+                output_width,
+                output_height,
+                rotation = rotation.0,
+                slots = OUTPUT_SLOT_COUNT,
+                color_space = "BT.709 limited",
+                "NV12 转换器已就绪（GPU 内 BGRA→NV12，带旋转与 GPU 同步）"
+            );
 
             Ok(Self {
                 video_device,
                 video_context,
+                video_context1,
+                context: context.clone(),
                 enumerator,
                 processor,
-                output,
-                output_view,
-                width,
-                height,
+                slots,
+                input_width: width,
+                input_height: height,
+                output_width,
+                output_height,
+                rotation,
+                last_slot: None,
             })
         }
     }
 
-    /// 把一帧 BGRA 桌面纹理转换成 NV12，写进内部输出纹理。
+    /// 把一帧 BGRA 桌面纹理转换成 NV12，返回本次写入的槽位下标。
     ///
-    /// 返回时 GPU 命令已提交；随后在同一设备上发起的编码操作天然排在它后面。
-    pub fn convert(&mut self, source: &ID3D11Texture2D) -> Result<(), Nv12ConverterError> {
+    /// 返回时命令已提交到 GPU；调用方应尽快把 [`Self::texture`] 包成样本送给
+    /// 编码器。槽位会在 3 帧后复用，复用前会等待上一次 Blt 真正完成。
+    pub fn convert(&mut self, source: &ID3D11Texture2D) -> Result<usize, Nv12ConverterError> {
         let mut source_desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: source 是调用方传入的有效纹理，指针指向栈上结构体。
         unsafe { source.GetDesc(&mut source_desc) };
-        if source_desc.Width != self.width || source_desc.Height != self.height {
+        if source_desc.Width != self.input_width || source_desc.Height != self.input_height {
             return Err(Nv12ConverterError::DimensionMismatch {
                 source_width: source_desc.Width,
                 source_height: source_desc.Height,
-                width: self.width,
-                height: self.height,
+                width: self.input_width,
+                height: self.input_height,
             });
         }
+
+        let slot_index = self.next_slot_index();
+        self.wait_slot_idle(slot_index)?;
 
         let input_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
@@ -316,25 +468,273 @@ impl Nv12Converter {
 
         // SAFETY: 处理器、输出视图与流描述均有效；Blt 只读取本次调用期间的指针。
         let blt_result = unsafe {
-            self.video_context.VideoProcessorBlt(&self.processor, &self.output_view, 0, &streams)
+            self.video_context.VideoProcessorBlt(
+                &self.processor,
+                &self.slots[slot_index].view,
+                0,
+                &streams,
+            )
         };
         // SAFETY: Blt 已返回，不会再访问 pInputSurface。
         unsafe { ManuallyDrop::drop(&mut streams[0].pInputSurface) };
-        blt_result.map_err(Nv12ConverterError::Blt)
+        blt_result.map_err(Nv12ConverterError::Blt)?;
+
+        // 在同一个设备上下文上打一个事件查询，标记这张纹理的写入工作到此为止。
+        // Flush 把命令推给驱动，编码器在自己的线程里读纹理时不会看到空队列。
+        // SAFETY: 查询对象与上下文均有效。
+        unsafe {
+            self.context.End(&self.slots[slot_index].fence);
+            self.context.Flush();
+        }
+        self.slots[slot_index].fence_pending = true;
+        self.last_slot = Some(slot_index);
+        Ok(slot_index)
     }
 
-    /// 转换得到的 NV12 纹理，交给编码器使用。
-    pub fn output_texture(&self) -> &ID3D11Texture2D {
-        &self.output
+    /// 最近一次转换得到的 NV12 纹理。
+    ///
+    /// 还没有成功转换过时返回 `None`；编码器应优先使用 `convert` 返回的槽位，
+    /// 这个接口主要给探针和调试代码用。
+    pub fn output_texture(&self) -> Option<&ID3D11Texture2D> {
+        self.last_slot.map(|slot| &self.slots[slot].texture)
     }
 
-    /// 输出宽度，单位像素。
+    /// 指定槽位的 NV12 纹理。
+    pub fn texture(&self, slot_index: usize) -> Option<&ID3D11Texture2D> {
+        self.slots.get(slot_index).map(|slot| &slot.texture)
+    }
+
+    /// 输入宽度（桌面纹理），单位像素。
+    pub fn input_width(&self) -> u32 {
+        self.input_width
+    }
+
+    /// 输入高度（桌面纹理），单位像素。
+    pub fn input_height(&self) -> u32 {
+        self.input_height
+    }
+
+    /// 输出宽度（编码器输入），单位像素。
     pub fn width(&self) -> u32 {
-        self.width
+        self.output_width
     }
 
-    /// 输出高度，单位像素。
+    /// 输出高度（编码器输入），单位像素。
     pub fn height(&self) -> u32 {
-        self.height
+        self.output_height
+    }
+
+    /// 当前显示器旋转方向。
+    pub fn rotation(&self) -> DXGI_MODE_ROTATION {
+        self.rotation
+    }
+
+    /// 输出槽位数量。
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// 是否使用 Win10+ 的 DXGI 色彩空间接口。
+    pub fn uses_modern_color_space(&self) -> bool {
+        self.video_context1.is_some()
+    }
+
+    /// 计算下一个要写入的槽位，按 0、1、2 循环。
+    fn next_slot_index(&self) -> usize {
+        match self.last_slot {
+            Some(last) => (last + 1) % self.slots.len(),
+            None => 0,
+        }
+    }
+
+    /// 复用槽位前等待它上一次的 GPU 写入完成。
+    fn wait_slot_idle(&mut self, slot_index: usize) -> Result<(), Nv12ConverterError> {
+        if !self.slots[slot_index].fence_pending {
+            return Ok(());
+        }
+        let deadline = Instant::now() + Duration::from_millis(FENCE_TIMEOUT_MS);
+        loop {
+            // SAFETY: 查询对象与上下文有效；`GetData` 在查询未完成时返回失败（S_FALSE）。
+            let ready =
+                unsafe { self.context.GetData(&self.slots[slot_index].fence, None, 0, 0).is_ok() };
+            if ready {
+                self.slots[slot_index].fence_pending = false;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Nv12ConverterError::GpuStalled {
+                    slot: slot_index,
+                    timeout_ms: FENCE_TIMEOUT_MS,
+                });
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// 把 DXGI 的旋转方向映射成 D3D11 视频处理器的旋转枚举。
+///
+/// 返回 `(处理器枚举, 是否交换宽高)`。`UNSPECIFIED` 按不旋转处理。
+fn rotation_plan(
+    rotation: DXGI_MODE_ROTATION,
+) -> Result<(D3D11_VIDEO_PROCESSOR_ROTATION, bool), Nv12ConverterError> {
+    if rotation == DXGI_MODE_ROTATION_IDENTITY || rotation == DXGI_MODE_ROTATION_UNSPECIFIED {
+        return Ok((D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, false));
+    }
+    if rotation == DXGI_MODE_ROTATION_ROTATE90 {
+        return Ok((D3D11_VIDEO_PROCESSOR_ROTATION_90, true));
+    }
+    if rotation == DXGI_MODE_ROTATION_ROTATE180 {
+        return Ok((D3D11_VIDEO_PROCESSOR_ROTATION_180, false));
+    }
+    if rotation == DXGI_MODE_ROTATION_ROTATE270 {
+        return Ok((D3D11_VIDEO_PROCESSOR_ROTATION_270, true));
+    }
+    Err(Nv12ConverterError::RotationUnsupported { rotation: rotation.0 })
+}
+
+/// 旋转方向的度数，仅用于日志与错误信息。
+fn rotation_degrees(rotation: DXGI_MODE_ROTATION) -> u32 {
+    if rotation == DXGI_MODE_ROTATION_ROTATE90 {
+        90
+    } else if rotation == DXGI_MODE_ROTATION_ROTATE180 {
+        180
+    } else if rotation == DXGI_MODE_ROTATION_ROTATE270 {
+        270
+    } else {
+        0
+    }
+}
+
+/// 旧版色彩空间位域：输入是 sRGB 全范围（0–255）。
+fn legacy_input_color_space() -> u32 {
+    LEGACY_USAGE_PLAYBACK | LEGACY_RGB_RANGE_FULL
+}
+
+/// 旧版色彩空间位域：输出是 BT.709 有限范围（16–235）。
+fn legacy_output_color_space() -> u32 {
+    LEGACY_USAGE_PLAYBACK | LEGACY_COLOR_MATRIX_BT709 | LEGACY_NOMINAL_RANGE_16_235
+}
+
+/// 创建一张 NV12 输出纹理、对应的视频处理器输出视图和事件查询。
+fn create_output_slot(
+    device: &ID3D11Device,
+    video_device: &ID3D11VideoDevice,
+    enumerator: &ID3D11VideoProcessorEnumerator,
+    width: u32,
+    height: u32,
+    slot_index: usize,
+) -> Result<OutputSlot, Nv12ConverterError> {
+    // NV12 纹理只作为 Blt 的输出和编码器输入，不需要 CPU 访问。
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut texture: Option<ID3D11Texture2D> = None;
+    // SAFETY: device 有效，描述指向栈上数据。
+    unsafe {
+        device
+            .CreateTexture2D(&desc, None, Some(&mut texture))
+            .map_err(Nv12ConverterError::OutputTexture)?;
+    }
+    let texture = texture.ok_or(Nv12ConverterError::Incomplete("ID3D11Texture2D"))?;
+
+    let output_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+        ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+            Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+        },
+    };
+    let mut output_view: Option<ID3D11VideoProcessorOutputView> = None;
+    // SAFETY: 纹理与枚举器有效，描述指向栈上数据。
+    unsafe {
+        video_device
+            .CreateVideoProcessorOutputView(
+                &texture,
+                enumerator,
+                &output_desc,
+                Some(&mut output_view),
+            )
+            .map_err(Nv12ConverterError::OutputView)?;
+    }
+    let view =
+        output_view.ok_or(Nv12ConverterError::Incomplete("ID3D11VideoProcessorOutputView"))?;
+
+    let query_desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
+    let mut fence: Option<ID3D11Query> = None;
+    // SAFETY: device 有效，描述指向栈上数据。
+    unsafe {
+        device
+            .CreateQuery(&query_desc, Some(&mut fence))
+            .map_err(Nv12ConverterError::QueryCreation)?;
+    }
+    let fence = fence.ok_or(Nv12ConverterError::Incomplete("ID3D11Query"))?;
+
+    tracing::debug!(slot_index, width, height, "NV12 输出槽位已创建");
+
+    Ok(OutputSlot { texture, view, fence, fence_pending: false })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// 0° 与 180° 不交换宽高；90°/270° 交换。
+    #[test]
+    fn rotation_plan_swaps_dimensions_for_quarter_turns() {
+        assert_eq!(
+            rotation_plan(DXGI_MODE_ROTATION_IDENTITY).expect("0°"),
+            (D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, false)
+        );
+        assert_eq!(
+            rotation_plan(DXGI_MODE_ROTATION_ROTATE90).expect("90°"),
+            (D3D11_VIDEO_PROCESSOR_ROTATION_90, true)
+        );
+        assert_eq!(
+            rotation_plan(DXGI_MODE_ROTATION_ROTATE180).expect("180°"),
+            (D3D11_VIDEO_PROCESSOR_ROTATION_180, false)
+        );
+        assert_eq!(
+            rotation_plan(DXGI_MODE_ROTATION_ROTATE270).expect("270°"),
+            (D3D11_VIDEO_PROCESSOR_ROTATION_270, true)
+        );
+    }
+
+    /// `UNSPECIFIED` 按 0° 处理，不能把画面拒之门外。
+    #[test]
+    fn rotation_plan_treats_unspecified_as_identity() {
+        let plan = rotation_plan(DXGI_MODE_ROTATION_UNSPECIFIED);
+        assert_eq!(plan.expect("UNSPECIFIED"), (D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, false));
+    }
+
+    /// 未知数值必须报错，避免静默输出方向错误的画面。
+    #[test]
+    fn rotation_plan_rejects_unknown_values() {
+        let error = rotation_plan(DXGI_MODE_ROTATION(99)).expect_err("99 应当报错");
+        assert!(matches!(error, Nv12ConverterError::RotationUnsupported { rotation: 99 }));
+    }
+
+    /// 旧版色彩空间位域：输入全范围，输出 BT.709 有限范围。
+    #[test]
+    fn legacy_color_space_bits_are_explicit() {
+        assert_eq!(legacy_input_color_space(), 0);
+        assert_eq!(legacy_output_color_space(), 0x24);
+    }
+
+    /// 旋转角度只用于日志/报错文本。
+    #[test]
+    fn rotation_degrees_matches_enum() {
+        assert_eq!(rotation_degrees(DXGI_MODE_ROTATION_IDENTITY), 0);
+        assert_eq!(rotation_degrees(DXGI_MODE_ROTATION_ROTATE90), 90);
+        assert_eq!(rotation_degrees(DXGI_MODE_ROTATION_ROTATE180), 180);
+        assert_eq!(rotation_degrees(DXGI_MODE_ROTATION_ROTATE270), 270);
     }
 }
