@@ -21,6 +21,8 @@
 //! 1. Locates the agent module image via `GetModuleHandleW(NULL)`.
 //! 2. Backs up the first page of PE headers (DOS + NT + section table).
 //! 3. Finds the `.rdata` section (read-only data: strings, vtables, config).
+//!    `.rdata` and heap encryption are only performed when the process is
+//!    genuinely single-threaded; see *Limitations* below.
 //! 4. Generates a fresh 32-byte random XOR key.
 //! 5. Creates a timer queue and schedules two one-shot callbacks:
 //!    - **Encrypt callback** (T = 0 ms): change header page to RW, zero headers;
@@ -37,6 +39,14 @@
 //! so would require a position-independent decrypt stub residing outside the
 //! module image — this is the approach used by Demon's Ekko/Zilean ROP chains
 //! and is tracked for Specter in a follow-up issue.
+//!
+//! `.rdata` and heap contents are live memory shared with every other thread in
+//! the process. XOR-encrypting them while another thread is running makes that
+//! thread read scrambled strings, constants, or allocator metadata and crashes
+//! the agent. `cronos_sleep` therefore counts the process threads first: only a
+//! genuinely single-threaded process gets full `.rdata`/heap encryption; a
+//! multi-threaded process degrades to PE-header stomping only. This is a
+//! deliberate safety trade-off, not an oversight.
 //!
 //! On non-Windows targets (Linux CI cross-compile), both techniques fall back
 //! to a plain Tokio sleep.
@@ -63,7 +73,8 @@ pub const SLEEP_TECHNIQUE_CRONOS: u32 = 1;
 /// additionally XOR-encrypts the contents of every allocated block in the
 /// default process heap for the duration of the sleep window.  The heap key
 /// is generated fresh each sleep cycle and is independent of the `.rdata`
-/// key.
+/// key.  Heap encryption is only performed when the process is genuinely
+/// single-threaded; otherwise it is skipped along with `.rdata` encryption.
 ///
 /// # Safety note
 ///
