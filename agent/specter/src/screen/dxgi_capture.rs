@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11CreateDevice,
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_SESSION_DISCONNECTED,
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput,
@@ -166,6 +167,8 @@ pub struct DxgiCapture {
     height: u32,
     /// 当前是否持有一帧未释放。
     frame_held: bool,
+    /// 显示器方向。非 0° 时画面方向需要上层处理，当前版本只记录不旋转。
+    rotation: DXGI_MODE_ROTATION,
 }
 
 impl DxgiCapture {
@@ -214,6 +217,13 @@ impl DxgiCapture {
             if width == 0 || height == 0 {
                 return Err(DxgiCaptureError::InvalidDimensions { width, height });
             }
+            if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY {
+                // 旋转屏的画面方向由上层决定，这里只提示，不静默给出歪的画面。
+                tracing::warn!(
+                    rotation = desc.Rotation.0,
+                    "显示器处于旋转状态，当前版本未做旋转处理"
+                );
+            }
 
             tracing::info!(
                 width,
@@ -222,7 +232,15 @@ impl DxgiCapture {
                 "DXGI 主屏采集已就绪"
             );
 
-            Ok(Self { device, context, duplication, width, height, frame_held: false })
+            Ok(Self {
+                device,
+                context,
+                duplication,
+                width,
+                height,
+                frame_held: false,
+                rotation: desc.Rotation,
+            })
         }
     }
 
@@ -328,6 +346,11 @@ impl DxgiCapture {
     /// 当前是否还有未释放的帧。
     pub fn frame_held(&self) -> bool {
         self.frame_held
+    }
+
+    /// 显示器旋转方向。不等于 `DXGI_MODE_ROTATION_IDENTITY` 时画面方向需要上层处理。
+    pub fn rotation(&self) -> DXGI_MODE_ROTATION {
+        self.rotation
     }
 }
 

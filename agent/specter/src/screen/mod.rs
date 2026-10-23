@@ -1,9 +1,8 @@
 //! 屏幕流：采集 → GPU 转换 → 编码（S4 起逐步接入）。
 //!
-//! 当前阶段（S4）只实现 Windows 主屏的 DXGI Desktop Duplication 采集。
+//! 当前阶段（S4/S5）：DXGI 主屏采集 + GPU 内 BGRA → NV12 转换。
 //! 后续：
-//! - S5：GPU 内 BGRA → NV12（`ID3D11VideoProcessor::VideoProcessorBlt`）；
-//! - S6：Media Foundation 硬件 H.264 编码；
+//! - S6：Media Foundation 硬件 H.264 编码（直接吃 NV12 纹理）；
 //! - S8：teamserver 2590 回调通道。
 //!
 //! 设计约束（用户已确认）：
@@ -15,6 +14,11 @@
 pub mod dxgi_capture;
 
 #[cfg(windows)]
+pub mod nv12_converter;
+
+#[cfg(windows)]
 pub use dxgi_capture::{
     CaptureOutcome, CapturedFrame, DXGI_ACQUIRE_TIMEOUT_MS, DxgiCapture, DxgiCaptureError,
 };
+#[cfg(windows)]
+pub use nv12_converter::{Nv12Converter, Nv12ConverterError};
