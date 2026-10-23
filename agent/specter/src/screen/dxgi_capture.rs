@@ -121,6 +121,10 @@ pub enum DxgiCaptureError {
     #[error("系统未返回 {0}，D3D11/DXGI 调用结果不完整")]
     Incomplete(&'static str),
 
+    /// 当前没有可用的桌面复制会话（初始化失败或重绑尚未成功）。
+    #[error("桌面复制会话不可用，需要重新绑定")]
+    SessionUnavailable,
+
     /// 建立桌面复制会话失败。
     /// 常见 HRESULT：`DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` 表示复制会话已满（系统上限 4 个），
     /// `E_UNEXPECTED` 表示当前不是可交互的桌面会话（例如服务运行在会话 0）。
@@ -163,7 +167,11 @@ pub struct DxgiCapture {
     /// 设备上下文。GPU 侧命令（如 VideoProcessorBlt）通过它提交。
     context: ID3D11DeviceContext,
     /// 桌面复制接口，负责取帧与释放帧。
-    duplication: IDXGIOutputDuplication,
+    ///
+    /// 用 Option 是为了重绑时能先彻底释放旧会话：AMD 驱动对同一输出
+    /// 只允许存在一个复制会话，旧对象不释放就建新的会返回 E_INVALIDARG
+    /// （实测 0x80070057），表现为重绑永远失败。
+    duplication: Option<IDXGIOutputDuplication>,
     /// 采集宽度，构造时从复制描述里读出，单位像素。
     width: u32,
     /// 采集高度，构造时从复制描述里读出，单位像素。
@@ -246,7 +254,7 @@ impl DxgiCapture {
             Ok(Self {
                 device,
                 context,
-                duplication,
+                duplication: Some(duplication),
                 width,
                 height,
                 frame_held: false,
@@ -268,14 +276,21 @@ impl DxgiCapture {
         // 失败不能阻塞重绑，否则锁屏后会永远卡在旧会话上。
         if self.frame_held {
             self.frame_held = false;
-            // SAFETY: duplication 在替换前仍然有效；返回值只用于排障。
-            if let Err(error) = unsafe { self.duplication.ReleaseFrame() } {
-                tracing::debug!(
-                    hr = format_args!("0x{:08X}", error.code().0 as u32),
-                    "失效会话释放旧帧失败，继续重绑"
-                );
+            // SAFETY: 只在会话仍存在时调用；返回值只用于排障。
+            if let Some(duplication) = self.duplication.as_ref() {
+                if let Err(error) = unsafe { duplication.ReleaseFrame() } {
+                    tracing::debug!(
+                        hr = format_args!("0x{:08X}", error.code().0 as u32),
+                        "失效会话释放旧帧失败，继续重绑"
+                    );
+                }
             }
         }
+
+        // 先彻底释放旧会话再建新的：AMD 驱动对同一输出只允许一个复制
+        // 会话，旧对象即使已经失效也占着那个位置，不先释放会返回
+        // E_INVALIDARG（0x80070057），表现为重绑永远失败。
+        self.duplication = None;
 
         // SAFETY: 工厂只用于枚举输出，返回的接口在函数结束前保持有效。
         let factory: IDXGIFactory1 =
@@ -293,7 +308,7 @@ impl DxgiCapture {
         let geometry_changed =
             width != self.width || height != self.height || desc.Rotation != self.rotation;
 
-        self.duplication = duplication;
+        self.duplication = Some(duplication);
         self.width = width;
         self.height = height;
         self.rotation = desc.Rotation;
@@ -328,13 +343,15 @@ impl DxgiCapture {
         if self.frame_held {
             return Err(DxgiCaptureError::FrameStillHeld);
         }
+        // 重绑失败期间会话为空，按可重建状态上报，由调用方退避后重试。
+        let duplication = self.duplication.as_ref().ok_or(DxgiCaptureError::SessionUnavailable)?;
 
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: info / resource 都是栈上变量，指针在调用期间有效；
         // duplication 来自 new()，未被释放。
         let acquired =
-            unsafe { self.duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource) };
+            unsafe { duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource) };
 
         if let Err(error) = acquired {
             let code = error.code();
@@ -356,7 +373,7 @@ impl DxgiCapture {
             Some(resource) => resource,
             None => {
                 // 已经拿到了帧却没给资源，必须补一次 ReleaseFrame，否则会话卡死。
-                let _ = unsafe { self.duplication.ReleaseFrame() };
+                let _ = unsafe { duplication.ReleaseFrame() };
                 return Err(DxgiCaptureError::Incomplete("IDXGIResource"));
             }
         };
@@ -366,7 +383,7 @@ impl DxgiCapture {
             Ok(texture) => texture,
             Err(error) => {
                 // 转换失败同样要先释放，避免桌面被永久锁住。
-                let _ = unsafe { self.duplication.ReleaseFrame() };
+                let _ = unsafe { duplication.ReleaseFrame() };
                 return Err(DxgiCaptureError::ResourceCast(error));
             }
         };
@@ -395,8 +412,9 @@ impl DxgiCapture {
         // 先清标记再释放：即使 ReleaseFrame 失败（例如会话已经断开），
         // 也不要把对象永久卡在「持有帧」状态。
         self.frame_held = false;
+        let duplication = self.duplication.as_ref().ok_or(DxgiCaptureError::SessionUnavailable)?;
         // SAFETY: duplication 有效，且当前确实持有一帧。
-        unsafe { self.duplication.ReleaseFrame() }.map_err(DxgiCaptureError::Release)
+        unsafe { duplication.ReleaseFrame() }.map_err(DxgiCaptureError::Release)
     }
 
     /// D3D11 设备。S5 创建视频处理器时必须复用这个设备。
@@ -435,12 +453,13 @@ impl Drop for DxgiCapture {
         // 退出时若还持有帧，尽量归还，避免桌面复制会话残留锁定。
         if self.frame_held {
             // SAFETY: duplication 在 Drop 时仍然有效。
-            let released = unsafe { self.duplication.ReleaseFrame() };
-            if let Err(error) = released {
-                tracing::warn!(
-                    hr = format_args!("0x{:08X}", error.code().0 as u32),
-                    "退出时释放桌面帧失败"
-                );
+            if let Some(duplication) = self.duplication.as_ref() {
+                if let Err(error) = unsafe { duplication.ReleaseFrame() } {
+                    tracing::warn!(
+                        hr = format_args!("0x{:08X}", error.code().0 as u32),
+                        "退出时释放桌面帧失败"
+                    );
+                }
             }
             self.frame_held = false;
         }
