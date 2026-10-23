@@ -1,0 +1,244 @@
+# 实时屏幕流协议设计（阶段 1a）
+
+> 状态：**设计评审中，未开始实现**
+> 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
+> 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
+
+---
+
+## 0. 先纠正一条：GPU 零拷贝管线
+
+用户此前质疑「DXGI 纹理读回内存再传回显存，多转了几次」是**对的**，之前的表述有误。
+正确管线（与 `SCREEN-ENCODER-RESEARCH.md` §1.1 一致，已实测 104.7 fps）：
+
+```text
+DXGI Desktop Duplication
+  -> ID3D11Texture2D（BGRA，留在显存）
+  -> ID3D11VideoProcessor::VideoProcessorBlt（GPU 内 BGRA -> NV12，约 2.8 ms/帧）
+  -> NV12 ID3D11Texture2D（仍在显存）
+  -> MFCreateDXGISurfaceBuffer + IMFSample（只包一层描述，不搬像素）
+  -> MF 硬件 H.264 编码器（直接读显存）
+  -> H.264 Annex-B 码流（**唯一一次回读 CPU，且是压缩后的几十 KB**）
+```
+
+整条链路 CPU 只处理压缩后的码流。只有**软件 MFT 兜底路径**（机器没有硬件编码器时）
+才不得不把 NV12 读回内存，因为软件 MFT 不认 DXGI surface；那是性能兜底路径，不是主路径。
+
+---
+
+## 1. 传输路径
+
+```text
+specter (Windows agent)
+   H.264 码流 -> 现有 Demon HTTP 回调（每帧一个 POST）
+        |
+        v
+teamserver（red-cell，独立进程，不改协议）
+   2590 handler -> 独立帧通道（ring buffer，容量 2）
+        |
+        v
+master（Tauri WebView2）
+   独立 WebSocket 端点 /ws/screen/{agent_id}，二进制帧直推
+```
+
+**明确不做的两件事：**
+
+1. **不新开 agent 侧 WebSocket。** 继续复用 Demon HTTP 回调，原因：现成加密、
+   现成重连、现成 DoH 兜底、agent 侧无需新增出站端口（用户已确认）。
+2. **屏幕帧不走 EventBus。** 原因见 §1.1。
+
+### 1.1 为什么屏幕帧必须绕开 EventBus
+
+| 问题 | 现状 | 后果 |
+|---|---|---|
+| 容量 | `teamserver/src/events.rs:13` `DEFAULT_EVENT_BUS_CAPACITY = 256`，底层 `tokio::sync::broadcast` | 视频帧塞满后**静默丢弃**，且丢的是任意事件，不是最旧帧 |
+| 编码开销 | `AgentResponse` 事件把二进制 base64 进 JSON（`dispatch/response.rs:440/460/481`） | 体积 +33%，每帧 80 KiB 变成约 107 KiB，还要 JSON 解析 |
+| 语义 | EventBus 是「事件广播」 | 视频需要「只保留最新、满了丢最旧」的背压语义，EventBus 不提供 |
+
+结论：屏幕帧走**独立通道**——teamserver 内一个容量 2 的有界队列 + 一个专用 WS 端点。
+
+---
+
+## 2. 命令号
+
+新增 `DemonCommand::CommandScreenStream = 2590`（定义在 `common/src/demon/commands.rs`）。
+
+- 现有 25xx 段占用：2510 截图、2520 pivot、2530 transfer、2540 socket、2550 kerberos、
+  2560 memfile、2570 package dropped、2580 harvest。2590 空闲。
+- **不能复用 2510 截图命令**：现有 `teamserver/src/dispatch/screenshot.rs` 会把整张图
+  写进 SQLite loot 表并广播 `LootNew`，流式场景每帧写库会拖垮 teamserver。
+- 2590 必须有自己的 handler，与 2510 完全隔离。
+
+---
+
+## 3. 单帧负载格式
+
+一个 HTTP POST 承载一帧（一个 `DemonCallbackPackage`，command_id = 2590）。
+
+注意层级：**Demon 回调外层是大端**（`command_id u32 BE` + `request_id u32 BE` +
+`length u32 BE` + payload），**payload 内部字段用小端**（与现有 screenshot payload
+`[success u32 LE][image_len u32 LE]` 保持一致的风格）。
+
+帧头 26 字节，小端：
+
+| 偏移 | 长度 | 字段 | 说明 |
+|---|---|---|---|
+| 0 | 4 | `magic` | 固定 `0x53434D31`，即 ASCII `SCM1`（Screen Capture Message v1）。防止把别的回调误当帧解析 |
+| 4 | 4 | `frame_seq` | 帧序号，从 0 单调递增。接收端据此判断丢帧 |
+| 8 | 8 | `capture_ts_us` | 采集时刻，微秒。QPC 相对基准（进程启动时取一次），**不是墙钟**，只用于算端到端延迟 |
+| 16 | 1 | `flags` | bit0 = 关键帧（IDR，首段带 SPS/PPS）。其余位保留，必须为 0 |
+| 17 | 1 | `reserved` | 必须为 0。预留给后续（如 ROI 标记） |
+| 18 | 2 | `fragment_index` | 分片下标，0 起 |
+| 20 | 2 | `fragment_total` | 本帧总分片数，>= 1 |
+| 22 | 4 | `payload_len` | 本片负载字节数 |
+| 26 | N | `payload` | H.264 Annex-B 码流片段 |
+
+头部固定 26 字节，相对 1080p 关键帧（实测 < 400 KB）占比 < 0.01%。
+
+### 3.1 为什么现在就带分片字段
+
+阶段 1a 恒为 `fragment_index = 0, fragment_total = 1`：axum 默认请求体上限 2 MB，
+1080p 关键帧远低于此，不需要分片。
+
+字段仍保留，是为了阶段 2 的 UDP 通道直接复用同一帧头，不必升级到 `SCM2`。
+代价只有 4 字节/帧。
+
+### 3.2 版本升级规则
+
+`magic` 末位字符即版本号。不兼容变更 -> `SCM2`。接收端遇到未知 magic 必须
+**整包丢弃并计数**，不得猜测解析。
+
+---
+
+## 4. 背压模型
+
+两端都采用「容量 2 + drop-oldest + 计数」：
+
+```text
+agent:    编码线程 -> [队列 2] -> 发送线程      满则丢最旧帧
+teamserver: 2590 handler -> [队列 2] -> WS 推送  满则丢最旧帧
+```
+
+- 容量选 2 而不是 1：允许「正在发的一帧 + 排队一帧」，避免轻微抖动就丢帧。
+- 选 2 而不是更大：实时屏幕宁可丢帧也不攒延迟。攒 10 帧 = 333 ms 延迟。
+- `dropped_frames` 计数两端都要有，INFO 日志每 5 秒汇总一次
+  （`screen stream agent=<id> sent=<n> dropped=<n> fps=<f>`）。
+- 关键帧丢失后接收端必须等下一个关键帧（`flags & 1`），不能拿 P 帧硬解。
+
+---
+
+## 5. teamserver 端点
+
+```text
+GET /ws/screen/{agent_id}
+  Header: Authorization: Bearer <operator token>
+```
+
+消息格式：
+
+| 方向 | 类型 | 内容 |
+|---|---|---|
+| server -> client | 文本（首条） | `{"type":"meta","width":1920,"height":1080,"codec":"h264","fps":30}` 尺寸在收到第一个关键帧后补发，或先发 `null` |
+| server -> client | 二进制 | 一帧 H.264 访问单元（Annex-B，去掉 26 字节帧头） |
+| client -> server | 文本 | `{"type":"request_keyframe"}`（可选，阶段 1a 可不实现） |
+
+- 二进制消息**不做 base64**，直接 WS binary frame。
+- 客户端断开后 teamserver 立即停止投递并从订阅表移除。
+- 同一 agent 允许多个订阅者（多开窗口），但每帧只编码/解析一次，广播给所有订阅者。
+
+---
+
+## 6. master 侧解码
+
+WebView2 自带 H.264 硬解码。优先级：
+
+1. **WebCodecs `VideoDecoder`**：直接喂 Annex-B 访问单元，延迟最低，无需封装容器。
+2. **MSE + fMP4**：WebCodecs 不可用时兜底，需要把 Annex-B 包成 fMP4 分片。
+3. 两者都不可用 -> 页面提示「当前环境不支持 H.264 解码」，并回落到截图模式（阶段 2 再议）。
+
+阶段 1a 只实现第 1 条，第 2 条留接口。
+
+---
+
+## 7. 测试用例设计（**待用户确认后实现**）
+
+### T1 命令号与常量
+
+| 编号 | 用例 | 断言 |
+|---|---|---|
+| T1.1 | `CommandScreenStream` 数值 | `u32::from(...) == 2590` |
+| T1.2 | 与现有命令无冲突 | 遍历 `DemonCommand` 全部值，2590 只出现一次 |
+| T1.3 | 字符串常量 | `COMMAND_SCREEN_STREAM_ID == "2590"` |
+
+### T2 帧头编解码
+
+| 编号 | 用例 | 断言 |
+|---|---|---|
+| T2.1 | 典型帧往返 | 编码后再解码，8 个字段逐一相等，payload 字节完全一致 |
+| T2.2 | 空负载 | `payload_len = 0` 往返成功 |
+| T2.3 | 末片下标 | `fragment_index = fragment_total - 1` 往返成功 |
+| T2.4 | 缓冲区不足 26 字节 | 返回 `Err`，不 panic、不越界 |
+| T2.5 | 声明的 `payload_len` 大于实际剩余 | 返回 `Err`（不得截断后当成功） |
+| T2.6 | header 之后有多余字节 | 返回 `Err`（严格模式，防解析错位） |
+| T2.7 | `fragment_total = 0` | 返回 `Err` |
+| T2.8 | `fragment_index >= fragment_total` | 返回 `Err` |
+| T2.9 | magic 错误 | 返回 `Err`，错误信息含期望值 |
+| T2.10 | `reserved != 0` | 返回 `Err`（避免以后版本字段被误用） |
+| T2.11 | `flags` 保留位非 0 | 解码成功但保留位被清零（前向兼容）；记录 debug 日志 |
+
+### T3 组帧器（仅当 `fragment_total > 1` 时启用）
+
+| 编号 | 用例 | 断言 |
+|---|---|---|
+| T3.1 | 单分片帧 | 立即产出完整帧，不进入缓冲 |
+| T3.2 | 两片按序到达 | 重组结果与原始数据逐字节相等 |
+| T3.3 | 两片乱序到达（1 后 0） | 重组结果正确 |
+| T3.4 | 重复分片 | 不重复追加，结果仍正确，`duplicate_fragments` 计数 +1 |
+| T3.5 | 缺片超时（默认 500 ms） | 丢弃整帧，`dropped_frames` 计数 +1 |
+| T3.6 | 新 `frame_seq` 到来而旧帧未完成 | 丢弃旧帧，`dropped_frames` 计数 +1，开始新帧 |
+| T3.7 | 同一 `frame_seq` 但 `fragment_total` 变化 | 丢弃并报错，不得混组 |
+
+### T4 独立帧通道与端点
+
+| 编号 | 用例 | 断言 |
+|---|---|---|
+| T4.1 | 2590 回调路由 | 进入帧通道，**不写 SQLite loot 表**，不广播 `LootNew`/`AgentResponse` |
+| T4.2 | 队列满 | 丢最旧帧，`dropped_frames` 递增，最新帧仍可取出 |
+| T4.3 | 无订阅者时 | 帧被丢弃且计数（避免无人观看时空转占用内存） |
+| T4.4 | WS 鉴权 | 无 token / 错 token -> 401，不建立订阅 |
+| T4.5 | 断开清理 | 客户端断开后订阅表条目消失，不再投递 |
+
+### T5 回归
+
+| 编号 | 用例 | 断言 |
+|---|---|---|
+| T5.1 | 2510 截图 | 行为完全不变（仍写 loot 表 + 广播 `LootNew`） |
+| T5.2 | 其他 25xx 命令 | 分发结果不受影响 |
+
+---
+
+## 8. 实施拆分（每项 ≤ 300 行，一次会话只做一项）
+
+| 序号 | 内容 | 预计改动 | 依赖 |
+|---|---|---|---|
+| S1 | `CommandScreenStream = 2590` + 帧头编解码（`common/src/demon/screen_stream.rs`）+ T1、T2 | 约 220 行（含注释与测试） | 无 |
+| S2 | 组帧器 + T3 | 约 180 行 | S1 |
+| S3 | agent 侧发送队列（容量 2 + drop-oldest）+ 计数 | 约 150 行 | S1 |
+| S4 | DXGI 采集（Desktop Duplication，主屏） | 约 280 行 | 无（可与 S1 并行） |
+| S5 | GPU 内 BGRA -> NV12（VideoProcessorBlt） | 约 250 行 | S4 |
+| S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟） | 约 300 行 | S5 |
+| S7 | 软件 MFT 兜底 | 约 200 行 | S6 |
+| S8 | teamserver 2590 handler + 帧通道 + T4 | 约 250 行 | S1 |
+| S9 | `/ws/screen/{agent_id}` 端点 | 约 200 行 | S8 |
+| S10 | master 侧 WebCodecs 解码 + 渲染 | 约 250 行 | S9 |
+| S11 | 端到端联调 + 延迟/丢帧实测报告 | — | S1-S10 |
+
+---
+
+## 9. 尚未验证（实现前必须承认的空白）
+
+1. 真实 DXGI Desktop Duplication 采集（Spike G/H 用的是 CPU 填纹理模拟，不是真抓屏）。
+2. `ICodecAPI` 的码率与 `AVLowLatencyMode` 在真抓屏 + 真实运动画面下的效果。
+3. 无硬件编码器机器的软件 MFT 兜底实测。
+4. 公网高 RTT 下的吞吐与首帧时间。
+5. axum 默认 2 MB body limit 在 4K 关键帧下是否够（阶段 1a 只做 1080p，暂不阻塞）。
