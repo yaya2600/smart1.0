@@ -247,7 +247,20 @@ impl DxgiCapture {
     /// 抓一帧。
     ///
     /// 返回值区分三种情况：新帧 / 无变化 / 会话失效。只有真正的错误才走 `Err`。
+    /// 默认等待 [`DXGI_ACQUIRE_TIMEOUT_MS`] 毫秒，桌面静止时最多阻塞这么久。
     pub fn acquire(&mut self) -> Result<CaptureOutcome, DxgiCaptureError> {
+        self.acquire_with_timeout(DXGI_ACQUIRE_TIMEOUT_MS)
+    }
+
+    /// 带自定义等待时长的抓帧。
+    ///
+    /// 实时编码循环已经有上一帧 NV12 纹理时，应传 0 做非阻塞检查：
+    /// 有新画面就转换，没有就复用上一帧，避免静止桌面把编码节奏拖到
+    /// 10 fps（100ms 超时）。首次抓帧仍建议用默认的 100ms，避免忙等。
+    pub fn acquire_with_timeout(
+        &mut self,
+        timeout_ms: u32,
+    ) -> Result<CaptureOutcome, DxgiCaptureError> {
         if self.frame_held {
             return Err(DxgiCaptureError::FrameStillHeld);
         }
@@ -256,9 +269,8 @@ impl DxgiCapture {
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: info / resource 都是栈上变量，指针在调用期间有效；
         // duplication 来自 new()，未被释放。
-        let acquired = unsafe {
-            self.duplication.AcquireNextFrame(DXGI_ACQUIRE_TIMEOUT_MS, &mut info, &mut resource)
-        };
+        let acquired =
+            unsafe { self.duplication.AcquireNextFrame(timeout_ms, &mut info, &mut resource) };
 
         if let Err(error) = acquired {
             let code = error.code();

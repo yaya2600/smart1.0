@@ -1,0 +1,1163 @@
+//! Media Foundation 硬件 H.264 编码器（S6）。
+//!
+//! 输入是 `Nv12Converter` 产出的 D3D11 NV12 纹理，输出是 Annex-B 码流。
+//! 数据链路：DXGI 复制 → GPU 转 NV12 → `MFCreateDXGISurfaceBuffer` 包成
+//! `IMFSample` → 硬件编码器直接读取显存。像素数据全程不经过 CPU 可读内存；
+//! 只有编码后的码流会回读，而压缩后的数据量远小于原始画面。
+//!
+//! 与 `DxgiCapture` / `Nv12Converter` 的配合约束：
+//! - 只支持主屏，分辨率由采集器决定；
+//! - 编码器是异步 MFT，靠事件驱动：先收到 `METransformNeedInput` 才能送帧，
+//!   收到 `METransformHaveOutput` 才去取码流；
+//! - 不允许发 `MFT_MESSAGE_COMMAND_FLUSH`。Spike G 实测在预热阶段发 FLUSH
+//!   会让部分驱动连续返回 `0x8000FFFF`（灾难性故障），整条流水线作废。
+//!
+//! 关于「零拷贝」：`MFCreateDXGISurfaceBuffer` 只是把纹理包成 MF 缓冲区，
+//! 没有复制像素；真正的复制发生在编码器内部（GPU 直接读显存），
+//! 这不是我们代码能消除的，属于硬件编码的固有路径。
+#![allow(unsafe_code)]
+
+use std::mem::ManuallyDrop;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::VARIANT_BOOL;
+use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11Texture2D};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_NV12};
+use windows::Win32::Media::MediaFoundation::{
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncH264CABACEnable,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo,
+    ICodecAPI, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator,
+    IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput, METransformNeedInput,
+    MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
+    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
+    MF_VERSION, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_FULL,
+    MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_FRIENDLY_NAME_Attribute,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    MFVideoTransferMatrix_BT709,
+};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::{
+    VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4,
+};
+use windows::core::Interface;
+
+/// Media Foundation 的时间单位是 100 纳秒，一秒等于 1000 万个单位。
+const TIME_UNITS_PER_SECOND: i64 = 10_000_000;
+
+/// 默认编码帧率。桌面流按 30 帧足够，兼顾带宽与观感。
+pub const DEFAULT_FPS: u32 = 30;
+
+/// 默认平均码率，单位 bit/s（8 Mbps）。
+///
+/// 3440x1440 桌面文字场景下，8 Mbps 的 H.264 已经能保持文字清晰；
+/// 后续可以由服务端按网络状况下发覆盖值。
+pub const DEFAULT_BITRATE_BPS: u32 = 8_000_000;
+
+/// 允许的最大帧率。超过 240 没有实际意义，也容易触发驱动拒绝。
+const MAX_FPS: u32 = 240;
+
+/// GOP 兜底长度（帧）。这里设得很大，让关键帧只由显式请求触发：
+/// 丢帧后由上层调用 `request_keyframe()`，避免固定周期插入大帧浪费带宽。
+const DEFAULT_GOP_SIZE: u32 = 600;
+
+/// H.264 High Profile 的 `MF_MT_MPEG2_PROFILE` 取值。
+const H264_PROFILE_HIGH: u32 = 100;
+
+/// H.264 Main Profile 的取值，High 不被支持时回退。
+const H264_PROFILE_MAIN: u32 = 77;
+
+/// `CODECAPI_AVScenarioInfo` 的「显示远程」场景值，提示驱动走低延迟模式。
+const SCENARIO_DISPLAY_REMOTING: u32 = 1;
+
+/// H.264 NAL 类型：IDR 切片（随机访问帧）。
+const NAL_TYPE_IDR: u8 = 5;
+
+/// H.264 NAL 类型：序列参数集 SPS。
+const NAL_TYPE_SPS: u8 = 7;
+
+/// H.264 NAL 类型：图像参数集 PPS。
+const NAL_TYPE_PPS: u8 = 8;
+
+/// NAL 头里类型字段的掩码，低 5 位。
+const NAL_TYPE_MASK: u8 = 0x1F;
+
+/// Annex-B 三字节起始码的长度。
+const START_CODE_LEN_3: usize = 3;
+
+/// Annex-B 四字节起始码的长度。
+const START_CODE_LEN_4: usize = 4;
+
+/// 枚举可用媒体类型的上限，防止驱动返回异常时死循环。
+const MAX_MEDIA_TYPE_CANDIDATES: u32 = 32;
+
+/// 等待编码器事件时的轮询间隔。
+///
+/// GetEvent 本身是阻塞调用，必须传 MF_EVENT_FLAG_NO_WAIT 才符合轮询语义；
+/// 1 毫秒轮询在 30 帧场景下开销可以忽略，又能及时响应。
+const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+/// 读取编码器友好名称的缓冲区长度（UTF-16 码元）。
+const ENCODER_NAME_BUFFER_LEN: usize = 256;
+
+/// 编码器启动参数。
+#[derive(Debug, Clone, Copy)]
+pub struct MfEncoderConfig {
+    /// 编码宽度（像素），必须与输入 NV12 纹理一致，且为偶数。
+    pub width: u32,
+    /// 编码高度（像素），必须与输入 NV12 纹理一致，且为偶数。
+    pub height: u32,
+    /// 目标帧率（帧/秒），用于写媒体类型和每帧时长。
+    pub fps: u32,
+    /// 目标平均码率（bit/s）。
+    pub bitrate_bps: u32,
+}
+
+impl MfEncoderConfig {
+    /// 构造配置；是否合法由 `new` 统一校验。
+    pub fn new(width: u32, height: u32, fps: u32, bitrate_bps: u32) -> Self {
+        Self { width, height, fps, bitrate_bps }
+    }
+
+    /// 校验参数。
+    ///
+    /// NV12 的色度平面是亮度平面的一半，宽高必须是偶数；
+    /// 帧率为 0 会导致除零，码率为 0 会让部分驱动拒绝配置。
+    fn validate(&self) -> Result<(), MfEncoderError> {
+        if self.width == 0 || self.height == 0 {
+            return Err(MfEncoderError::InvalidConfig("宽高不能为 0"));
+        }
+        if self.width % 2 != 0 || self.height % 2 != 0 {
+            return Err(MfEncoderError::InvalidConfig("NV12 要求宽高都是偶数"));
+        }
+        if self.fps == 0 || self.fps > MAX_FPS {
+            return Err(MfEncoderError::InvalidConfig("帧率必须在 1..=240 之间"));
+        }
+        if self.bitrate_bps == 0 {
+            return Err(MfEncoderError::InvalidConfig("码率不能为 0"));
+        }
+        Ok(())
+    }
+
+    /// 每帧时长，单位 100 纳秒。
+    fn frame_duration_100ns(&self) -> i64 {
+        TIME_UNITS_PER_SECOND / self.fps as i64
+    }
+}
+
+/// 编码器输出的一段 Annex-B 码流。
+#[derive(Debug, Clone)]
+pub struct EncodedPacket {
+    /// 码流字节；关键帧可能已由编码器拼上 SPS/PPS。
+    pub data: Vec<u8>,
+    /// 该帧的显示时间戳，单位 100 纳秒。
+    pub timestamp_100ns: i64,
+    /// 该帧的时长，单位 100 纳秒。
+    pub duration_100ns: i64,
+    /// 是否为关键帧（IDR），上层可据此决定是否可独立解码。
+    pub keyframe: bool,
+}
+
+/// 编码器错误。
+#[derive(Debug, thiserror::Error)]
+pub enum MfEncoderError {
+    /// 直接透传 Windows / Media Foundation 的 HRESULT。
+    #[error("Media Foundation 调用失败: {0}")]
+    Windows(#[from] windows::core::Error),
+
+    /// 配置参数不合法。
+    #[error("编码器配置非法: {0}")]
+    InvalidConfig(&'static str),
+
+    /// 机器上没有可用的硬件 H.264 编码器，或全部配置失败。
+    #[error("没有可用的硬件 H.264 编码器（最后一次失败：{last_error}）")]
+    NoUsableEncoder {
+        /// 最后一个候选编码器的失败原因，便于现场定位。
+        last_error: String,
+    },
+
+    /// 输入纹理尺寸与配置不一致。
+    #[error(
+        "输入纹理尺寸不符：期望 {expected_width}x{expected_height}，实际 {actual_width}x{actual_height}"
+    )]
+    TextureSizeMismatch {
+        /// 配置里的宽度。
+        expected_width: u32,
+        /// 配置里的高度。
+        expected_height: u32,
+        /// 纹理实际宽度。
+        actual_width: u32,
+        /// 纹理实际高度。
+        actual_height: u32,
+    },
+
+    /// 输入纹理格式不是 NV12。
+    #[error("输入纹理格式不是 NV12，实际格式值 {actual:?}")]
+    UnexpectedTextureFormat {
+        /// 实际 DXGI 格式，调试时打印用。
+        actual: DXGI_FORMAT,
+    },
+
+    /// 把 NV12 样本送进编码器（ProcessInput）失败。
+    #[error("送帧失败（ProcessInput）: {0}")]
+    SubmitInput(#[source] windows::core::Error),
+
+    /// 从编码器取码流（ProcessOutput）失败。
+    #[error(
+        "取码流失败（ProcessOutput，已送 {frames_submitted} 帧、已出 {packets_emitted} 段，\
+         自带样本={provides_samples}，缓冲区 {buffer_size} 字节）: {source}"
+    )]
+    ProcessOutput {
+        /// 失败前已成功送进编码器的帧数。
+        frames_submitted: u64,
+        /// 失败前已产出的码流段数。
+        packets_emitted: u64,
+        /// 编码器是否声明自己分配输出样本。
+        provides_samples: bool,
+        /// 编码器声明的输出缓冲区大小，单位字节。
+        buffer_size: u32,
+        /// 底层 Media Foundation HRESULT。
+        #[source]
+        source: windows::core::Error,
+    },
+
+    /// 读取异步编码器事件失败。
+    #[error("读取编码器事件失败: {0}")]
+    GetEvent(#[source] windows::core::Error),
+
+    /// 编码器事件本身报告了错误。
+    #[error("编码器事件报告错误: HRESULT 0x{0:08X}")]
+    EncoderEvent(i32),
+
+    /// 编码器没有提供 NV12 输入类型。
+    #[error("编码器不支持 NV12 输入")]
+    Nv12InputUnsupported,
+
+    /// 编码器没有提供 H.264 输出类型。
+    #[error("编码器不支持 H.264 输出")]
+    H264OutputUnsupported,
+}
+
+/// Media Foundation 运行时的 RAII 守卫。
+///
+/// `MFStartup` / `MFShutdown` 是引用计数式的；本结构保证异常路径也会配对关闭。
+/// 字段顺序要求：它必须放在 `MfH264Encoder` 的最后一个字段，
+/// 这样 COM 对象先释放，最后才关闭 MF 运行时。
+struct MfSession;
+
+impl MfSession {
+    /// 启动 Media Foundation。
+    fn start() -> Result<Self, MfEncoderError> {
+        // SAFETY: MFStartup 只初始化进程级运行时，不访问我们的内存。
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };
+        Ok(Self)
+    }
+}
+
+impl Drop for MfSession {
+    fn drop(&mut self) {
+        // SAFETY: 与 start() 成对调用；即使返回错误也不会破坏内存。
+        if let Err(error) = unsafe { MFShutdown() } {
+            tracing::warn!(%error, "MFShutdown 失败，Media Foundation 运行时可能未完全释放");
+        }
+    }
+}
+
+/// 单个候选编码器配置成功后的产物。
+struct ConfiguredEncoder {
+    /// 已激活并配置好的 MFT。
+    mft: IMFTransform,
+    /// 可选的高级编码参数接口；部分驱动不实现。
+    codec_api: Option<ICodecAPI>,
+    /// 异步事件源，用于等待「需要输入 / 有输出」。
+    events: IMFMediaEventGenerator,
+    /// 编码器是否自己分配输出样本。
+    output_provides_samples: bool,
+    /// 编码器要求的输出缓冲区大小（字节），仅在不自带样本时使用。
+    output_buffer_size: u32,
+    /// 输出类型里携带的 SPS/PPS，用于补齐关键帧。
+    sequence_header: Vec<u8>,
+    /// 驱动上报的友好名称，日志与排障用。
+    encoder_name: String,
+    /// 实际落地的 Profile（High 或 Main）。
+    profile: u32,
+}
+
+/// 硬件 H.264 编码器。
+///
+/// 使用顺序（上层必须遵守，否则会丢帧或永久等待）：
+/// 1. `needs_input()` 为真时调用 `try_submit()` 送一帧；
+/// 2. 每轮循环调用 `poll()` 取走已编码的码流；
+/// 3. 丢帧或新客户端接入时调用 `request_keyframe()`。
+pub struct MfH264Encoder {
+    /// Media Foundation 变换对象。
+    mft: IMFTransform,
+    /// 高级编码参数接口。
+    codec_api: Option<ICodecAPI>,
+    /// 异步事件源。
+    events: IMFMediaEventGenerator,
+    /// 设备管理器；MFT 通过它直接访问 D3D11 设备，必须保活。
+    /// 本字段只用于生命周期保活，代码里不会主动读取。
+    #[allow(dead_code)]
+    device_manager: IMFDXGIDeviceManager,
+    /// 启动参数。
+    config: MfEncoderConfig,
+    /// 每帧时长，单位 100 纳秒。
+    frame_duration_100ns: i64,
+    /// 编码器是否自带输出样本。
+    output_provides_samples: bool,
+    /// 输出缓冲区大小（字节）。
+    output_buffer_size: u32,
+    /// 输出类型携带的 SPS/PPS。
+    sequence_header: Vec<u8>,
+    /// 编码器当前是否接受新输入。
+    needs_input: bool,
+    /// 下一次送帧时是否强制关键帧。
+    keyframe_requested: bool,
+    /// 已成功提交的帧数，统计与排障用。
+    frames_submitted: u64,
+    /// 已产出的码流段数，统计与排障用。
+    packets_emitted: u64,
+    /// 驱动友好名称。
+    encoder_name: String,
+    /// 实际 Profile。
+    profile: u32,
+    /// MF 运行时守卫；必须保持在最后一个字段，保证先释放 COM 对象再 MFShutdown。
+    /// 本字段只用于 Drop 时配对关闭运行时，代码里不会主动读取。
+    #[allow(dead_code)]
+    session: MfSession,
+}
+
+impl MfH264Encoder {
+    /// 创建硬件 H.264 编码器。
+    ///
+    /// 会枚举系统里所有硬件 H.264 编码器，逐个尝试配置；
+    /// 第一个成功的即被采用，全部失败则返回最后一次错误原因。
+    pub fn new(device: &ID3D11Device, config: MfEncoderConfig) -> Result<Self, MfEncoderError> {
+        config.validate()?;
+        let session = MfSession::start()?;
+
+        // 设备管理器让 MFT 直接拿到 D3D11 设备，从而能读 NV12 纹理。
+        let mut reset_token = 0u32;
+        let mut manager_slot: Option<IMFDXGIDeviceManager> = None;
+        // SAFETY: 两个输出参数都是本栈上的有效指针。
+        unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut manager_slot)? };
+        let device_manager = manager_slot.ok_or_else(|| MfEncoderError::NoUsableEncoder {
+            last_error: "MFCreateDXGIDeviceManager 没有返回设备管理器".to_string(),
+        })?;
+        // SAFETY: device 由调用方保证在编码器生命周期内有效；
+        // 设备管理器内部会持有它的引用。
+        unsafe { device_manager.ResetDevice(device, reset_token)? };
+
+        let candidates = enumerate_hardware_encoders()?;
+        if candidates.is_empty() {
+            return Err(MfEncoderError::NoUsableEncoder {
+                last_error: "MFTEnumEx 没有枚举到硬件 H.264 编码器".to_string(),
+            });
+        }
+
+        let mut last_error = String::from("没有尝试任何候选编码器");
+        // 逐个候选尝试：不同厂商驱动对媒体类型和 ICodecAPI 的接受程度不同。
+        for activate in &candidates {
+            let candidate_name = activate_name(activate);
+            match configure_candidate(activate, &device_manager, config) {
+                Ok(configured) => {
+                    tracing::info!(
+                        encoder = %configured.encoder_name,
+                        width = config.width,
+                        height = config.height,
+                        fps = config.fps,
+                        bitrate_bps = config.bitrate_bps,
+                        profile = configured.profile,
+                        sequence_header_bytes = configured.sequence_header.len(),
+                        "硬件 H.264 编码器就绪（NV12 显存直读，异步 MFT）"
+                    );
+                    return Ok(Self {
+                        mft: configured.mft,
+                        codec_api: configured.codec_api,
+                        events: configured.events,
+                        device_manager,
+                        config,
+                        frame_duration_100ns: config.frame_duration_100ns(),
+                        output_provides_samples: configured.output_provides_samples,
+                        output_buffer_size: configured.output_buffer_size,
+                        sequence_header: configured.sequence_header,
+                        needs_input: false,
+                        keyframe_requested: true,
+                        frames_submitted: 0,
+                        packets_emitted: 0,
+                        encoder_name: configured.encoder_name,
+                        profile: configured.profile,
+                        session,
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        encoder = %candidate_name,
+                        %error,
+                        "候选编码器配置失败，继续尝试下一个"
+                    );
+                    last_error = format!("{candidate_name}: {error}");
+                }
+            }
+        }
+
+        Err(MfEncoderError::NoUsableEncoder { last_error })
+    }
+
+    /// 编码器是否准备好接收下一帧。
+    pub fn needs_input(&self) -> bool {
+        self.needs_input
+    }
+
+    /// 请求下一个提交的帧编码成关键帧。
+    ///
+    /// 只有在确实丢过帧、或新客户端需要立即出图时才调用；
+    /// 每请求一次只影响一帧，之后自动恢复正常帧。
+    pub fn request_keyframe(&mut self) {
+        self.keyframe_requested = true;
+    }
+
+    /// 编码器上报的名称。
+    pub fn encoder_name(&self) -> &str {
+        &self.encoder_name
+    }
+
+    /// 实际使用的 H.264 Profile 数值。
+    pub fn profile(&self) -> u32 {
+        self.profile
+    }
+
+    /// 已提交帧数。
+    pub fn frames_submitted(&self) -> u64 {
+        self.frames_submitted
+    }
+
+    /// 已产出码流段数。
+    pub fn packets_emitted(&self) -> u64 {
+        self.packets_emitted
+    }
+
+    /// 输出类型携带的 SPS/PPS 字节数；为 0 表示驱动没有给出。
+    pub fn sequence_header_len(&self) -> usize {
+        self.sequence_header.len()
+    }
+
+    /// 把一张 NV12 纹理送进编码器。
+    ///
+    /// 返回 `Ok(true)` 表示已接收；`Ok(false)` 表示编码器暂时不收
+    /// （还没收到 `METransformNeedInput`，或刚返回 `MF_E_NOTACCEPTING`），
+    /// 调用方应保留这一帧稍后重试，而不是丢弃。
+    pub fn try_submit(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        timestamp_100ns: i64,
+    ) -> Result<bool, MfEncoderError> {
+        if !self.needs_input {
+            return Ok(false);
+        }
+
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: desc 是本栈上的可写结构，texture 由调用方保证存活。
+        unsafe { texture.GetDesc(&mut desc) };
+        if desc.Width != self.config.width || desc.Height != self.config.height {
+            return Err(MfEncoderError::TextureSizeMismatch {
+                expected_width: self.config.width,
+                expected_height: self.config.height,
+                actual_width: desc.Width,
+                actual_height: desc.Height,
+            });
+        }
+        if desc.Format != DXGI_FORMAT_NV12 {
+            return Err(MfEncoderError::UnexpectedTextureFormat { actual: desc.Format });
+        }
+
+        // SAFETY: 以下调用都使用编码器自己返回/要求的对象和流编号；
+        // DXGI 表面缓冲区只是包装纹理，不复制像素。
+        unsafe {
+            let sample = MFCreateSample()?;
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)?;
+            buffer.SetCurrentLength(buffer.GetMaxLength()?)?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(timestamp_100ns)?;
+            sample.SetSampleDuration(self.frame_duration_100ns)?;
+
+            if self.keyframe_requested {
+                if let Some(api) = &self.codec_api {
+                    let value = variant_u32(1);
+                    // 个别驱动不支持强制关键帧；失败不阻断正常编码。
+                    if let Err(error) = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value) {
+                        tracing::debug!(%error, "强制关键帧请求被驱动忽略");
+                    }
+                }
+                self.keyframe_requested = false;
+            }
+
+            match self.mft.ProcessInput(0, &sample, 0) {
+                Ok(()) => {
+                    self.needs_input = false;
+                    self.frames_submitted += 1;
+                    Ok(true)
+                }
+                Err(error) if error.code() == MF_E_NOTACCEPTING => Ok(false),
+                Err(error) => Err(MfEncoderError::SubmitInput(error)),
+            }
+        }
+    }
+
+    /// 取走已经编码完成的码流。
+    ///
+    /// `wait` 为 `Duration::ZERO` 时只做一次非阻塞检查；
+    /// 否则在时限内以 1 毫秒间隔轮询，适合 30 帧的实时循环。
+    pub fn poll(&mut self, wait: Duration) -> Result<Vec<EncodedPacket>, MfEncoderError> {
+        let deadline = Instant::now() + wait;
+        let mut packets = Vec::new();
+
+        loop {
+            self.drain_events(&mut packets)?;
+
+            // 非阻塞模式只跑一轮；有等待时限时继续轮询到 deadline。
+            if wait.is_zero() || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(EVENT_POLL_INTERVAL);
+        }
+
+        Ok(packets)
+    }
+
+    /// 排空当前所有待处理事件，把输出码流收集到 `packets`。
+    fn drain_events(&mut self, packets: &mut Vec<EncodedPacket>) -> Result<(), MfEncoderError> {
+        loop {
+            // SAFETY: 事件生成器由编码器实现，调用约定由 MF 保证。
+            let event = match unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                Ok(event) => event,
+                Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(()),
+                Err(error) => return Err(MfEncoderError::GetEvent(error)),
+            };
+
+            // 事件本身可能携带失败状态；先检查再处理类型。
+            if let Err(error) = unsafe { event.GetStatus() } {
+                return Err(MfEncoderError::EncoderEvent(error.code().0));
+            }
+
+            let event_type = unsafe { event.GetType() }.map_err(MfEncoderError::GetEvent)?;
+            if event_type == METransformNeedInput.0 as u32 {
+                self.needs_input = true;
+            } else if event_type == METransformHaveOutput.0 as u32 {
+                self.drain_output(packets)?;
+            }
+            // 其余事件（流开始、排空完成等）当前阶段不需要处理。
+        }
+    }
+
+    /// 处理一个 `METransformHaveOutput` 事件。
+    ///
+    /// 关键约束（AMD 驱动实测）：每个 `METransformHaveOutput` 事件只能调用一次
+    /// `ProcessOutput`。AMDh264Encoder 在第二次调用时直接返回 `0x8000FFFF`
+    /// （灾难性故障）；FFmpeg 的 `mf_receive_sample` 与 Spike H 也都是
+    /// 「一个事件取一个样本」。因此这里不做循环排空，后续输出继续靠事件驱动。
+    fn drain_output(&mut self, packets: &mut Vec<EncodedPacket>) -> Result<(), MfEncoderError> {
+        // 编码器自带样本时传空；否则调用方必须准备样本和缓冲区。
+        let sample_slot: ManuallyDrop<Option<IMFSample>> = if self.output_provides_samples {
+            ManuallyDrop::new(None)
+        } else {
+            // SAFETY: 缓冲区大小取自编码器的 GetOutputStreamInfo。
+            let sample = unsafe {
+                let sample = MFCreateSample()?;
+                let buffer = MFCreateMemoryBuffer(self.output_buffer_size)?;
+                sample.AddBuffer(&buffer)?;
+                sample
+            };
+            ManuallyDrop::new(Some(sample))
+        };
+
+        let mut output = [MFT_OUTPUT_DATA_BUFFER {
+            dwStreamID: 0,
+            pSample: sample_slot,
+            dwStatus: 0,
+            pEvents: ManuallyDrop::new(None),
+        }];
+        let mut status = 0u32;
+
+        // SAFETY: output 是长度 1、字段完整的有效数组。
+        let result = unsafe { self.mft.ProcessOutput(0, &mut output, &mut status) };
+
+        // 无论成功还是失败，都要把 ManuallyDrop 里的引用取出来手动释放，
+        // 否则 MFT 返回的样本会泄漏。
+        let produced = unsafe { ManuallyDrop::take(&mut output[0].pSample) };
+        unsafe { ManuallyDrop::drop(&mut output[0].pEvents) };
+
+        match result {
+            Ok(()) => {
+                if let Some(sample) = produced {
+                    if let Some(packet) = self.packet_from_sample(&sample)? {
+                        packets.push(packet);
+                    }
+                }
+            }
+            // 这是正常的「暂时没有输出」，不是错误。
+            Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {}
+            Err(error) => {
+                return Err(MfEncoderError::ProcessOutput {
+                    frames_submitted: self.frames_submitted,
+                    packets_emitted: self.packets_emitted,
+                    provides_samples: self.output_provides_samples,
+                    buffer_size: self.output_buffer_size,
+                    source: error,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// 把编码器输出的 `IMFSample` 转成一段可发送的 Annex-B 码流。
+    fn packet_from_sample(
+        &mut self,
+        sample: &IMFSample,
+    ) -> Result<Option<EncodedPacket>, MfEncoderError> {
+        // SAFETY: sample 来自编码器输出；缓冲区在 Unlock 前保持有效。
+        let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
+        let mut data_ptr: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        let mut current_len = 0u32;
+        // SAFETY: 三个输出指针都指向本栈变量，buffer 在 Unlock 前保持有效。
+        unsafe {
+            buffer.Lock(&mut data_ptr, Some(&mut max_len), Some(&mut current_len))?;
+        }
+        if data_ptr.is_null() || current_len == 0 {
+            // 空样本没有内容，但仍需解锁。
+            unsafe { buffer.Unlock()? };
+            return Ok(None);
+        }
+        // SAFETY: MF 保证 [data_ptr, data_ptr + current_len) 在 Unlock 前可读。
+        let data = unsafe { std::slice::from_raw_parts(data_ptr, current_len as usize) }.to_vec();
+        unsafe { buffer.Unlock()? };
+
+        // SAFETY: 这三个属性读取都只接受 MF 样本自身的值；缺失时用默认值兜底。
+        let timestamp_100ns = unsafe { sample.GetSampleTime() }.unwrap_or(0);
+        let duration_100ns =
+            unsafe { sample.GetSampleDuration() }.unwrap_or(self.frame_duration_100ns);
+        let clean_point = unsafe { sample.GetUINT32(&MFSampleExtension_CleanPoint) }
+            .map(|value| value != 0)
+            .unwrap_or(false);
+        let has_idr = contains_nal(&data, NAL_TYPE_IDR);
+        let keyframe = clean_point || has_idr;
+
+        // 关键帧必须能独立解码：有些驱动把 SPS/PPS 放在输出类型的
+        // MF_MT_MPEG_SEQUENCE_HEADER 里，不随每个 IDR 重复发送。
+        // 这里只补缺失的那一类参数集，避免重复发送已有内容。
+        let mut data = data;
+        if keyframe && !self.sequence_header.is_empty() {
+            let (header_sps, header_pps) = extract_parameter_sets(&self.sequence_header);
+            let missing_sps = !contains_nal(&data, NAL_TYPE_SPS);
+            let missing_pps = !contains_nal(&data, NAL_TYPE_PPS);
+            let mut prefix = Vec::new();
+            if missing_sps {
+                if let Some(sps) = header_sps {
+                    prefix.extend_from_slice(&sps);
+                }
+            }
+            if missing_pps {
+                if let Some(pps) = header_pps {
+                    prefix.extend_from_slice(&pps);
+                }
+            }
+            if !prefix.is_empty() {
+                prefix.extend_from_slice(&data);
+                data = prefix;
+            }
+        }
+
+        self.packets_emitted += 1;
+        Ok(Some(EncodedPacket { data, timestamp_100ns, duration_100ns, keyframe }))
+    }
+}
+
+/// 枚举系统中的硬件 H.264 编码器。
+fn enumerate_hardware_encoders() -> Result<Vec<IMFActivate>, MfEncoderError> {
+    let register_info = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_H264,
+    };
+    let mut raw_list: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+
+    // SAFETY: 输出指针都指向本栈变量；返回的数组由 CoTaskMemAlloc 分配。
+    unsafe {
+        MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+            None,
+            Some(&register_info),
+            &mut raw_list,
+            &mut count,
+        )?;
+    }
+
+    let mut encoders = Vec::with_capacity(count as usize);
+    if !raw_list.is_null() && count > 0 {
+        // SAFETY: 按文档，MFTEnumEx 成功时返回 count 个连续元素。
+        let slice = unsafe { std::slice::from_raw_parts(raw_list, count as usize) };
+        for item in slice {
+            // 克隆 COM 引用，数组本身马上释放。
+            if let Some(activate) = item.as_ref() {
+                encoders.push(activate.clone());
+            }
+        }
+        // SAFETY: 数组由 MF 用 CoTaskMemAlloc 分配，必须用 CoTaskMemFree 释放。
+        unsafe { CoTaskMemFree(Some(raw_list as *const core::ffi::c_void)) };
+    }
+
+    Ok(encoders)
+}
+
+/// 读取激活对象的友好名称。
+fn activate_name(activate: &IMFActivate) -> String {
+    let mut buffer = [0u16; ENCODER_NAME_BUFFER_LEN];
+    // SAFETY: 传入的是定长可写切片，长度由 windows crate 转成容量。
+    match unsafe { activate.GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buffer, None) } {
+        Ok(()) => String::from_utf16_lossy(&buffer).trim_end_matches('\0').to_string(),
+        Err(_) => "未知硬件编码器".to_string(),
+    }
+}
+
+/// 配置单个候选编码器。
+///
+/// 顺序是硬约束（Spike G/H 实测）：
+/// 1. 异步 MFT 先解锁，再设低延迟；
+/// 2. 先选输出类型；
+/// 3. ICodecAPI 选项必须在 SetOutputType 之前；
+/// 4. SetOutputType 之后才能注入 D3D 设备管理器；
+/// 5. 最后设输入类型并启动流。
+fn configure_candidate(
+    activate: &IMFActivate,
+    device_manager: &IMFDXGIDeviceManager,
+    config: MfEncoderConfig,
+) -> Result<ConfiguredEncoder, MfEncoderError> {
+    let encoder_name = activate_name(activate);
+
+    // SAFETY: activate 由 MFTEnumEx 返回且在本函数内保持存活。
+    let mft: IMFTransform = unsafe { activate.ActivateObject()? };
+    let attributes: IMFAttributes = unsafe { mft.GetAttributes()? };
+
+    // SAFETY: 属性键是 MF 静态 GUID，GetUINT32 按 UINT32 返回值解释。
+    let is_async = unsafe { attributes.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0);
+    if is_async == 1 {
+        // 未解锁的异步 MFT 会拒绝 SetOutputType / SetInputType。
+        // SAFETY: attributes 属于当前候选编码器，调用期间保持存活。
+        unsafe { attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)? };
+    }
+    if let Err(error) = unsafe { attributes.SetUINT32(&MF_LOW_LATENCY, 1) } {
+        // 低延迟只是优化项，驱动不支持时照常工作。
+        tracing::debug!(encoder = %encoder_name, %error, "编码器不支持 MF_LOW_LATENCY");
+    }
+
+    // ICodecAPI 是可选接口；没有它就只能用媒体类型里的默认参数。
+    let codec_api: Option<ICodecAPI> = mft.cast().ok();
+    if codec_api.is_none() {
+        tracing::warn!(encoder = %encoder_name, "编码器未实现 ICodecAPI，码率与低延迟参数可能不生效");
+    }
+
+    // 先构造输出媒体类型，但暂不 SetOutputType。
+    let output_type = select_output_type(&mft, &config)?;
+
+    // 这些选项必须在 SetOutputType 之前写入。
+    apply_codec_options(codec_api.as_ref(), &config, &encoder_name);
+
+    // 先试 High（压缩效率更好），失败回退 Main（兼容性最好）。
+    // SAFETY: output_type 与 mft 都由本次配置持有，属性键为 MF 静态 GUID。
+    let high_result = unsafe {
+        output_type
+            .SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_HIGH)
+            .and_then(|()| mft.SetOutputType(0, &output_type, 0))
+    };
+    let profile = match high_result {
+        Ok(()) => H264_PROFILE_HIGH,
+        Err(high_error) => {
+            tracing::debug!(
+                encoder = %encoder_name,
+                %high_error,
+                "High Profile 不被接受，回退 Main Profile"
+            );
+            unsafe {
+                output_type.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN)?;
+                mft.SetOutputType(0, &output_type, 0)?;
+            }
+            H264_PROFILE_MAIN
+        }
+    };
+
+    // 设备管理器必须在输入类型之前注入；MFT 会持有它的引用。
+    // SAFETY: device_manager 由调用方在编码器生命周期内保活。
+    unsafe {
+        mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, device_manager.as_raw() as usize)?;
+    }
+
+    let input_type = select_input_type(&mft, &config)?;
+    // SAFETY: 流编号与媒体类型都来自编码器自身。
+    unsafe { mft.SetInputType(0, &input_type, 0)? };
+
+    // 输出流信息决定我们要不要自己准备样本缓冲区。
+    let stream_info = unsafe { mft.GetOutputStreamInfo(0)? };
+    let output_provides_samples =
+        stream_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
+    let output_buffer_size = stream_info.cbSize;
+
+    // 有些驱动把 SPS/PPS 放在输出类型的属性里，提前取出来备用。
+    let sequence_header = read_sequence_header(&output_type);
+
+    // 注意：这里绝不能发 MFT_MESSAGE_COMMAND_FLUSH；Spike G 实测会导致
+    // 预热阶段连续 0x8000FFFF。
+    // SAFETY: 两条消息的 wParam 必须为 0，编码器此时已完成类型协商。
+    unsafe {
+        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+    }
+
+    // 硬件编码器按规范是异步 MFT，必须能拿到事件生成器。
+    let events: IMFMediaEventGenerator = mft.cast()?;
+
+    Ok(ConfiguredEncoder {
+        mft,
+        codec_api,
+        events,
+        output_provides_samples,
+        output_buffer_size,
+        sequence_header,
+        encoder_name,
+        profile,
+    })
+}
+
+/// 从编码器的输出类型里选一个 H.264 类型，并写入目标参数。
+fn select_output_type(
+    mft: &IMFTransform,
+    config: &MfEncoderConfig,
+) -> Result<IMFMediaType, MfEncoderError> {
+    for index in 0..MAX_MEDIA_TYPE_CANDIDATES {
+        // 越界会返回错误，当作「枚举结束」处理。
+        // SAFETY: 索引从 0 递增，失败的索引不会被继续使用。
+        let Ok(media_type) = (unsafe { mft.GetOutputAvailableType(0, index) }) else {
+            break;
+        };
+        let subtype = unsafe { media_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap_or_default();
+        if subtype != MFVideoFormat_H264 {
+            continue;
+        }
+
+        // SAFETY: 属性键都是 MF 定义的静态 GUID，类型来自编码器自身。
+        unsafe {
+            media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            media_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            media_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_pair(config.width, config.height))?;
+            media_type.SetUINT64(&MF_MT_FRAME_RATE, pack_pair(config.fps, 1))?;
+            media_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_pair(1, 1))?;
+            media_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            media_type.SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate_bps)?;
+        }
+        return Ok(media_type);
+    }
+
+    Err(MfEncoderError::H264OutputUnsupported)
+}
+
+/// 从编码器的输入类型里选 NV12，并声明 BT.709 有限范围。
+fn select_input_type(
+    mft: &IMFTransform,
+    config: &MfEncoderConfig,
+) -> Result<IMFMediaType, MfEncoderError> {
+    for index in 0..MAX_MEDIA_TYPE_CANDIDATES {
+        // SAFETY: 同 select_output_type，越界即结束。
+        let Ok(media_type) = (unsafe { mft.GetInputAvailableType(0, index) }) else {
+            break;
+        };
+        let subtype = unsafe { media_type.GetGUID(&MF_MT_SUBTYPE) }.unwrap_or_default();
+        if subtype != MFVideoFormat_NV12 {
+            continue;
+        }
+
+        // 色彩声明必须与 Nv12Converter 的输出一致，否则 master 侧会偏色。
+        // SAFETY: 属性键静态有效，媒体类型对象归本函数所有。
+        unsafe {
+            media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            media_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            media_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_pair(config.width, config.height))?;
+            media_type.SetUINT64(&MF_MT_FRAME_RATE, pack_pair(config.fps, 1))?;
+            media_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            media_type.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            media_type.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            media_type.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+            media_type.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        }
+        return Ok(media_type);
+    }
+
+    Err(MfEncoderError::Nv12InputUnsupported)
+}
+
+/// 写入 ICodecAPI 高级参数。
+///
+/// 调用时机必须在 `SetOutputType` 之前：部分驱动在设置输出类型时
+/// 就固化了码率控制模式，之后再改会返回 `E_NOTIMPL`。
+fn apply_codec_options(
+    codec_api: Option<&ICodecAPI>,
+    config: &MfEncoderConfig,
+    encoder_name: &str,
+) {
+    let Some(api) = codec_api else {
+        return;
+    };
+
+    set_codec_u32(
+        api,
+        &CODECAPI_AVEncCommonMeanBitRate,
+        config.bitrate_bps,
+        encoder_name,
+        "平均码率",
+    );
+    set_codec_u32(api, &CODECAPI_AVLowLatencyMode, 1, encoder_name, "低延迟模式");
+    set_codec_u32(api, &CODECAPI_AVEncMPVGOPSize, DEFAULT_GOP_SIZE, encoder_name, "GOP 上限");
+    set_codec_u32(
+        api,
+        &CODECAPI_AVScenarioInfo,
+        SCENARIO_DISPLAY_REMOTING,
+        encoder_name,
+        "显示远程场景",
+    );
+    set_codec_u32(api, &CODECAPI_AVEncMPVDefaultBPictureCount, 0, encoder_name, "B 帧数量");
+
+    // CABAC 在部分驱动里只接受 VT_BOOL，用 UI4 会被拒绝。
+    let value = variant_bool(true);
+    // SAFETY: GUID 静态有效，VARIANT 在调用期间存活。
+    if let Err(error) = unsafe { api.SetValue(&CODECAPI_AVEncH264CABACEnable, &value) } {
+        tracing::debug!(
+            encoder = %encoder_name,
+            %error,
+            "编码器不支持 CABAC 开关，继续"
+        );
+    }
+}
+
+/// 设置一个 UI4 类型的 ICodecAPI 参数；失败只记 debug 日志。
+fn set_codec_u32(
+    api: &ICodecAPI,
+    key: &windows::core::GUID,
+    value: u32,
+    encoder_name: &str,
+    label: &str,
+) {
+    let variant = variant_u32(value);
+    // SAFETY: key 是 MF 静态 GUID，variant 在调用期间有效。
+    if let Err(error) = unsafe { api.SetValue(key, &variant) } {
+        tracing::debug!(
+            encoder = %encoder_name,
+            option = label,
+            %error,
+            "编码器不支持该参数，继续"
+        );
+    }
+}
+
+/// 从输出媒体类型里读取 MPEG 序列头（通常就是 SPS/PPS）。
+fn read_sequence_header(media_type: &IMFMediaType) -> Vec<u8> {
+    // SAFETY: 只查询属性长度，不涉及外部内存。
+    let Ok(size) = (unsafe { media_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) }) else {
+        return Vec::new();
+    };
+    if size == 0 {
+        return Vec::new();
+    }
+
+    let mut buffer = vec![0u8; size as usize];
+    // SAFETY: 缓冲区长度与 GetBlobSize 返回值一致。
+    match unsafe { media_type.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buffer, None) } {
+        Ok(()) => buffer,
+        Err(error) => {
+            tracing::warn!(%error, "读取 MPEG 序列头失败，关键帧可能缺少 SPS/PPS");
+            Vec::new()
+        }
+    }
+}
+
+/// 把两个 32 位值打包成 MF 常用的 64 位属性（高 32 位在前）。
+fn pack_pair(high: u32, low: u32) -> u64 {
+    ((high as u64) << 32) | low as u64
+}
+
+/// 构造 VT_UI4 类型的 VARIANT。
+fn variant_u32(value: u32) -> VARIANT {
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_UI4,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: VARIANT_0_0_0 { ulVal: value },
+            }),
+        },
+    }
+}
+
+/// 构造 VT_BOOL 类型的 VARIANT。
+fn variant_bool(value: bool) -> VARIANT {
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_BOOL,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                // VARIANT_BOOL 用 -1 表示真、0 表示假（不是 1）。
+                Anonymous: VARIANT_0_0_0 { boolVal: VARIANT_BOOL(if value { -1 } else { 0 }) },
+            }),
+        },
+    }
+}
+
+/// 扫描 Annex-B 码流里的所有 NAL 单元。
+///
+/// 返回 `(起始码偏移, NAL 头偏移, NAL 类型)`。
+/// 同时识别三字节与四字节起始码，四字节优先，避免把 `00 00 00 01`
+/// 误判成从第二个字节开始的三字节起始码。
+fn nal_positions(data: &[u8]) -> Vec<(usize, usize, u8)> {
+    let mut positions = Vec::new();
+    let mut index = 0usize;
+
+    while index + START_CODE_LEN_3 <= data.len() {
+        let has_four = index + START_CODE_LEN_4 <= data.len()
+            && data[index] == 0
+            && data[index + 1] == 0
+            && data[index + 2] == 0
+            && data[index + 3] == 1;
+        let has_three = data[index] == 0 && data[index + 1] == 0 && data[index + 2] == 1;
+
+        if has_four {
+            let header = index + START_CODE_LEN_4;
+            if header < data.len() {
+                positions.push((index, header, data[header] & NAL_TYPE_MASK));
+            }
+            index = header;
+        } else if has_three {
+            let header = index + START_CODE_LEN_3;
+            if header < data.len() {
+                positions.push((index, header, data[header] & NAL_TYPE_MASK));
+            }
+            index = header;
+        } else {
+            index += 1;
+        }
+    }
+
+    positions
+}
+
+/// 判断码流里是否含指定类型的 NAL。
+fn contains_nal(data: &[u8], nal_type: u8) -> bool {
+    nal_positions(data).iter().any(|(_, _, found)| *found == nal_type)
+}
+
+/// 从一段 Annex-B 数据里分别提取第一个 SPS 和第一个 PPS。
+///
+/// 返回的字节包含起始码，可以直接拼到 IDR 前面。
+fn extract_parameter_sets(data: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let positions = nal_positions(data);
+    let mut sps = None;
+    let mut pps = None;
+
+    for (order, (start, _, nal_type)) in positions.iter().enumerate() {
+        // 每个 NAL 的终点是下一个起始码；最后一个 NAL 一直到数据末尾。
+        let end =
+            positions.get(order + 1).map(|(next_start, _, _)| *next_start).unwrap_or(data.len());
+        if *nal_type == NAL_TYPE_SPS && sps.is_none() {
+            sps = Some(data[*start..end].to_vec());
+        } else if *nal_type == NAL_TYPE_PPS && pps.is_none() {
+            pps = Some(data[*start..end].to_vec());
+        }
+    }
+
+    (sps, pps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_duration_for_30fps_is_333333() {
+        let config = MfEncoderConfig::new(1920, 1080, 30, DEFAULT_BITRATE_BPS);
+        assert_eq!(config.frame_duration_100ns(), 333_333);
+    }
+
+    #[test]
+    fn rejects_odd_frame_size() {
+        let config = MfEncoderConfig::new(1921, 1080, 30, DEFAULT_BITRATE_BPS);
+        assert!(matches!(config.validate(), Err(MfEncoderError::InvalidConfig(_))));
+    }
+
+    #[test]
+    fn rejects_zero_fps() {
+        let config = MfEncoderConfig::new(1920, 1080, 0, DEFAULT_BITRATE_BPS);
+        assert!(matches!(config.validate(), Err(MfEncoderError::InvalidConfig(_))));
+    }
+
+    #[test]
+    fn variant_u32_carries_value() {
+        let variant = variant_u32(7);
+        // SAFETY: 我们刚构造的就是 VT_UI4 分支，读取该分支合法。
+        unsafe {
+            assert_eq!(variant.Anonymous.Anonymous.vt, VT_UI4);
+            assert_eq!(variant.Anonymous.Anonymous.Anonymous.ulVal, 7);
+        }
+    }
+
+    #[test]
+    fn variant_bool_uses_minus_one() {
+        let variant = variant_bool(true);
+        // SAFETY: 我们刚构造的就是 VT_BOOL 分支，读取该分支合法。
+        unsafe {
+            assert_eq!(variant.Anonymous.Anonymous.vt, VT_BOOL);
+            assert_eq!(variant.Anonymous.Anonymous.Anonymous.boolVal.0, -1);
+        }
+    }
+
+    #[test]
+    fn detects_sps_pps_and_idr() {
+        // 四字节起始码 + SPS，三字节起始码 + PPS，四字节起始码 + IDR。
+        let stream = [0u8, 0, 0, 1, 0x67, 0x01, 0x02, 0, 0, 1, 0x68, 0x03, 0, 0, 0, 1, 0x65, 0x04];
+        assert!(contains_nal(&stream, NAL_TYPE_SPS));
+        assert!(contains_nal(&stream, NAL_TYPE_PPS));
+        assert!(contains_nal(&stream, NAL_TYPE_IDR));
+        assert!(!contains_nal(&stream, 1));
+    }
+
+    #[test]
+    fn four_byte_start_code_is_not_double_counted() {
+        let stream = [0u8, 0, 0, 1, 0x65, 0xAA];
+        let positions = nal_positions(&stream);
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions.first().map(|(start, _, _)| *start), Some(0));
+    }
+
+    #[test]
+    fn extracts_parameter_sets_with_start_codes() {
+        let stream = [0u8, 0, 0, 1, 0x67, 0x11, 0, 0, 1, 0x68, 0x22];
+        let (sps, pps) = extract_parameter_sets(&stream);
+        assert_eq!(sps.as_deref(), Some(&[0u8, 0, 0, 1, 0x67, 0x11][..]));
+        assert_eq!(pps.as_deref(), Some(&[0u8, 0, 1, 0x68, 0x22][..]));
+    }
+
+    #[test]
+    fn pack_pair_puts_high_word_first() {
+        assert_eq!(pack_pair(1920, 1080), (1920u64 << 32) | 1080);
+    }
+}

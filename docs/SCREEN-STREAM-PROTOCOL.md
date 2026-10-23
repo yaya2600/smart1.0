@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1/S2/S3/S4/S5 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12），S6 起待实现**
+> 状态：**S1–S6 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码），S7 起待实现**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -256,12 +256,37 @@ WebView2 自带 H.264 硬解码。优先级：
 | S3 | agent 侧发送队列（容量 2 + drop-oldest）+ 计数 | 约 150 行 | S1 |
 | S4 | DXGI 采集（Desktop Duplication，主屏）— **已实现**：`agent/specter/src/screen/dxgi_capture.rs`，真实桌面 3440x1440 取帧验证通过 | 约 420 行（含注释） | 无（可与 S1 并行） |
 | S5 | GPU 内 BGRA -> NV12（VideoProcessorBlt）— **已实现**：`agent/specter/src/screen/nv12_converter.rs` | 约 350 行（含注释） | S4 |
-| S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟） | 约 300 行 | S5 |
+| S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟）— **已实现**：`agent/specter/src/screen/mf_encoder.rs`；3440x1440 / AMDh264Encoder / Annex-B，首段含 SPS+PPS+IDR，实测 30.0 fps | 约 1150 行（含注释与测试） | S5 |
 | S7 | 软件 MFT 兜底 | 约 200 行 | S6 |
 | S8 | teamserver 2590 handler + 帧通道 + T4 | 约 250 行 | S1 |
 | S9 | `/ws/screen/{agent_id}` 端点 | 约 200 行 | S8 |
 | S10 | master 侧 WebCodecs 解码 + 渲染 | 约 250 行 | S9 |
 | S11 | 端到端联调 + 延迟/丢帧实测报告 | — | S1-S10 |
+
+### S6 实测结论（2026-10-23，本机 RX 580 + 3440x1440）
+
+- 编码器：`AMDh264Encoder`，H.264 High Profile（100），Annex-B 输出；首段 NAL 顺序为
+  AUD(`09`) → SPS(`67`) → PPS(`64`) → IDR，`sequence_header` 为 0 字节（参数集内联在首段）。
+- 帧率：事件驱动连续跑 5 秒，送帧 150 / 出流 150 段，**30.0 fps**，平均送帧间隔 33.3 ms；
+  另一轮 146 段 / 5 秒 = 29.2 fps。首段 124,328 字节。
+- 5 秒分段耗时：抓屏 3.5 ms、颜色转换 7.1 ms、`ProcessInput` 23.7 ms、收码流 141.4 ms。
+  瓶颈不在抓屏，送帧必须等编码器要输入。
+
+### S6 四条硬约束（违反会直接掉到 10 fps 或整条流水线报错）
+
+1. **`GetEvent` 必须传 `MF_EVENT_FLAG_NO_WAIT`。** flags=0 是阻塞等待，轮询形态会卡死；
+   非阻塞返回 `MF_E_NO_EVENTS_AVAILABLE` 是正常状态，不是错误。
+2. **一个 `METransformHaveOutput` 事件只能调用一次 `ProcessOutput`。** AMDh264Encoder 第二次
+   调用直接返回 `0x8000FFFF`（灾难性故障）。FFmpeg `mf_receive_sample` 与 Spike H 同样是
+   「一个事件取一个样本」，不要写循环排空。
+3. **送帧必须完全事件驱动。** 只有 `needs_input()` 为真时才抓屏、转换、`ProcessInput`；
+   如果在每轮末尾再加固定 `sleep(33ms)`，编码延迟会串行叠加到每帧，实测掉到约 10 fps。
+4. **应用层不要再叠加 30 fps 节流。** 驱动会按「上次输入 + 33.3 ms」自节流；应用层用
+   `Sleep` 补齐会在定时器粒度上每帧多约 2 ms，误差永久累积，只能跑到约 28 fps。
+
+补充边界：桌面完全静止时 DXGI Desktop Duplication 不产生新帧（`NoChange`），编码器会复用
+上一张 NV12 纹理继续编码；但在拿到**首帧之前**无法出流，产品层需要提示「等待桌面刷新」。
+另外禁止发送 `MFT_MESSAGE_COMMAND_FLUSH`：预热阶段发送会让部分驱动持续返回 `0x8000FFFF`。
 
 ---
 
@@ -269,7 +294,7 @@ WebView2 自带 H.264 硬解码。优先级：
 
 1. ~~真实 DXGI Desktop Duplication 采集~~ — **已验证（2026-10-23）**：`dxgi_probe` 示例在 3440x1440 桌面上取样 5.01s，画面变化期间抓到 53 帧（10.6 fps，与测试窗口 120ms 换色节奏一致），`AccumulatedFrames` 最大 1（无累积丢帧）；桌面静止时按设计返回 `NoChange`。
    **S5 同机验证**：`nv12_probe` 采样 5.00s 转换 52 帧，`VideoProcessorBlt` CPU 提交 0.479 ms/帧（GPU 异步执行）；回读 NV12 得 Y min=0 / max=255 / mean=27.7、U mean=127.3、V mean=131.5，色度接近中性，确认输出是真实画面而非全零。
-2. `ICodecAPI` 的码率与 `AVLowLatencyMode` 在真抓屏 + 真实运动画面下的效果。
+2. ~~`ICodecAPI` 的码率与 `AVLowLatencyMode` 在真抓屏 + 真实运动画面下的效果~~ — **已验证（2026-10-23）**：`mf_encoder_probe` 在 3440x1440 真实桌面上稳定 30.0 fps，Annex-B 首段 SPS/PPS/IDR 齐全；`AVLowLatencyMode`、`AVScenarioInfo=DisplayRemoting`、GOP=600 均已生效。
 3. 无硬件编码器机器的软件 MFT 兜底实测。
 4. 公网高 RTT 下的吞吐与首帧时间。
-5. axum 默认 2 MB body limit 在 4K 关键帧下是否够（阶段 1a 只做 1080p，暂不阻塞）。
+5. axum 默认 2 MB body limit 在更高分辨率/更高码率关键帧下是否够。3440x1440 @ 8 Mbps 首段实测 124 KB，当前无风险；后续若上调码率或改 4K 高刷需复核。
