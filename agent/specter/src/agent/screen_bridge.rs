@@ -137,7 +137,13 @@ impl SpecterAgent {
     /// 没有新画面时 `pump()` 返回空列表，这是正常情况，不计失败。
     pub(super) async fn pump_and_send_screen(&mut self, transport: ScreenTransport) {
         let pump_result = match self.screen_stream.as_mut() {
-            Some(streamer) => streamer.pump(),
+            Some(streamer) => {
+                // 统计整拍耗时：采集 + 转换 + 提交 + 取码流都算在内。
+                let pump_start = Instant::now();
+                let result = streamer.pump();
+                streamer.record_pump_elapsed(pump_start.elapsed());
+                result
+            }
             None => return,
         };
 
@@ -158,7 +164,13 @@ impl SpecterAgent {
                     continue;
                 }
             };
-            if !self.send_screen_payload(transport, &payload).await {
+            // 发送耗时单独统计：长连接失效、TLS 重建、网络抖动都会在这里体现。
+            let send_start = Instant::now();
+            let sent = self.send_screen_payload(transport, &payload).await;
+            if let Some(streamer) = self.screen_stream.as_mut() {
+                streamer.record_send_elapsed(send_start.elapsed());
+            }
+            if !sent {
                 self.record_screen_failure("屏幕帧发送失败");
                 return;
             }
@@ -209,13 +221,17 @@ impl SpecterAgent {
         }
 
         let deadline = Instant::now() + Duration::from_millis(delay_ms);
+        let frame_budget = Duration::from_millis(STREAM_SLICE_MS);
+        // 绝对节拍基准：每拍不是「固定再睡 33 ms」，而是补睡到下一个
+        // 33 ms 边界。Windows 默认定时器粒度约 15.6 ms，相对睡眠 33 ms
+        // 实际会睡到 ~46.8 ms（实测只有 22 fps）；按绝对时刻补睡能让
+        // 超时的一拍在下一拍扣回，平均节拍稳定在 30 fps。
+        let mut next_slice = Instant::now();
         loop {
-            let now = Instant::now();
-            if now >= deadline {
+            if Instant::now() >= deadline {
                 break;
             }
-            let remaining = deadline.saturating_duration_since(now);
-            tokio::time::sleep(remaining.min(Duration::from_millis(STREAM_SLICE_MS))).await;
+
             self.pump_and_send_screen(transport).await;
 
             if self.screen_stream.is_none() {
@@ -225,6 +241,22 @@ impl SpecterAgent {
                     tokio::time::sleep(deadline - now).await;
                 }
                 break;
+            }
+
+            next_slice += frame_budget;
+            let now = Instant::now();
+            if next_slice <= now {
+                // 落后超过一拍（编码抖动/系统卡顿）：放弃补帧风暴，
+                // 以当前时刻为新基准继续，避免堆积延迟。
+                next_slice = now;
+            }
+            let deadline_left = deadline.saturating_duration_since(now);
+            let sleep_for = next_slice.saturating_duration_since(now).min(deadline_left);
+            if sleep_for.is_zero() {
+                // 本拍已经超预算，让出执行权后立刻进入下一拍。
+                tokio::task::yield_now().await;
+            } else {
+                tokio::time::sleep(sleep_for).await;
             }
         }
     }

@@ -5,9 +5,15 @@
 //! `DXGI_ERROR_UNSUPPORTED (0x887A0004)`，整条 DXGI 链路不可用。
 //!
 //! 与 DXGI 路径的差别：
-//! - 走 GDI：`GetDC(NULL)` → `BitBlt(SRCCOPY | CAPTUREBLT)` → `GetDIBits`；
-//! - 像素在 CPU 内存里，格式固定为 **32bpp BGRA、top-down**（负高度）；
-//! - 每帧只有一次 BitBlt + 一次 GetDIBits，不做 PNG 编码（那是截图命令的事）。
+//! - 走 GDI：`GetDC(NULL)` → `BitBlt(SRCCOPY)` 直接写进位图节；
+//! - 位图是 `CreateDIBSection` 创建的 **32bpp BGRA、top-down**（负高度）位图节，
+//!   像素内存本来就属于调用方，因此**不需要** `GetDIBits` 再回读一遍；
+//! - 每帧只有一次 BitBlt，不做任何格式转换或 PNG 编码（那是截图命令的事）。
+//!
+//! 为什么不用 `CreateCompatibleBitmap`：那样拿到的是设备相关位图（DDB），
+//! 抓完还得调 `GetDIBits` 转成 DIB 才能读像素。位图节省掉了这次回读，
+//! 但虚拟机实测 **BitBlt 本身仍要约 160 ms**（DWM 软件合成是主要成本），
+//! 所以 GDI 只作为最后兜底；实时桌面优先走 WGC（见 `wgc_capture.rs`）。
 //!
 //! 只采主屏：主屏原点恒为 (0,0)，尺寸取 `GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN)`。
 //! NV12 要求宽高为偶数，这里向下取整到偶数；最多各丢 1 个像素。
@@ -17,9 +23,9 @@ use std::ffi::c_void;
 
 use windows::Win32::Foundation::GetLastError;
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
-    HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY,
+    SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
@@ -58,17 +64,6 @@ pub enum GdiCaptureError {
         /// 失败时返回的 HRESULT / Win32 错误码。
         code: u32,
     },
-
-    /// `GetDIBits` 没有取满所有行。
-    #[error("GDI GetDIBits 取像素失败：返回 {lines} 行，期望 {expected} 行（Win32 错误 {code}）")]
-    GetDIBits {
-        /// 实际返回的行数。
-        lines: i32,
-        /// 期望的行数（采集高度）。
-        expected: i32,
-        /// `GetLastError()` 返回的 Win32 错误码。
-        code: u32,
-    },
 }
 
 /// 一帧 GDI 画面：CPU 内存里的 BGRA 像素 + 尺寸。
@@ -103,22 +98,26 @@ impl GdiFrame<'_> {
 
 /// GDI 主屏采集器。
 ///
-/// 兼容 DC 与位图在构造时创建并复用，避免每帧反复分配 GDI 对象。
-/// 分辨率变化时在下一帧自动重建位图。
+/// 兼容 DC 与位图节在构造时创建并复用，避免每帧反复分配 GDI 对象。
+/// 分辨率变化时在下一帧自动重建位图节。
 pub struct GdiCapture {
     /// 采集宽度，单位像素，已向下取整到偶数。
     width: u32,
     /// 采集高度，单位像素，已向下取整到偶数。
     height: u32,
-    /// 当前帧的 BGRA 像素，长度 = width × height × 4。
-    pixels: Vec<u8>,
+    /// 位图节（DIB section）的像素内存，长度 = width × height × 4。
+    ///
+    /// 这块内存由 `bitmap` 拥有：`BitBlt` 直接把屏幕内容写进来，
+    /// 不需要再调一次 `GetDIBits` 把兼容位图转成 DIB。
+    /// 指针在 `bitmap` 被删除后立刻失效，因此 Drop 里必须先删位图再置空。
+    bits: *mut c_void,
     /// 与屏幕兼容的内存 DC。
     mem_dc: HDC,
-    /// 选入内存 DC 的 DIB 位图。
+    /// 选入内存 DC 的 DIB 位图（位图节）。
     bitmap: HBITMAP,
     /// 内存 DC 创建时的原始位图；销毁前用它恢复，避免删除 GDI 库存对象。
     original_bitmap: HGDIOBJ,
-    /// `GetDIBits` 的格式描述：32bpp、BI_RGB、负高度（top-down）。
+    /// 创建位图节时使用的格式描述：32bpp、BI_RGB、负高度（top-down）。
     bitmap_info: BITMAPINFO,
 }
 
@@ -145,12 +144,27 @@ impl GdiCapture {
                 });
             }
 
-            let bitmap = CreateCompatibleBitmap(screen_dc, width as i32, height as i32);
-            if bitmap.0.is_null() {
+            let bitmap_info = make_bitmap_info(width, height);
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bitmap =
+                CreateDIBSection(Some(screen_dc), &bitmap_info, DIB_RGB_COLORS, &mut bits, None, 0);
+            let bitmap = match bitmap {
+                Ok(bitmap) => bitmap,
+                Err(error) => {
+                    let _ = DeleteDC(mem_dc);
+                    ReleaseDC(None, screen_dc);
+                    return Err(GdiCaptureError::ObjectCreation {
+                        stage: "CreateDIBSection",
+                        code: error.code().0 as u32,
+                    });
+                }
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
                 let _ = DeleteDC(mem_dc);
                 ReleaseDC(None, screen_dc);
                 return Err(GdiCaptureError::ObjectCreation {
-                    stage: "CreateCompatibleBitmap",
+                    stage: "CreateDIBSection(ppvBits)",
                     code: GetLastError().0,
                 });
             }
@@ -167,25 +181,18 @@ impl GdiCapture {
                 });
             }
 
-            Ok(Self {
-                width,
-                height,
-                pixels: vec![0; pixel_buffer_len(width, height)],
-                mem_dc,
-                bitmap,
-                original_bitmap,
-                bitmap_info: make_bitmap_info(width, height),
-            })
+            Ok(Self { width, height, bits, mem_dc, bitmap, original_bitmap, bitmap_info })
         }
     }
 
     /// 抓一帧主屏，返回 BGRA、top-down、紧密排列的像素。
     ///
-    /// 返回的数据指向上一次抓到的画面，下一次调用 `capture()` 会被覆盖。
+    /// 像素直接落在位图节的内存里：`BitBlt` 之后无需任何回读或格式转换。
     pub fn capture(&mut self) -> Result<GdiFrame<'_>, GdiCaptureError> {
         self.ensure_geometry()?;
 
-        // SAFETY: mem_dc / bitmap 在本对象生命周期内有效；pixels 长度与位图尺寸一致。
+        // SAFETY: mem_dc / bitmap 在本对象生命周期内有效；bits 指向位图节内存，
+        // 长度由创建时的宽高决定，BitBlt 不会越界写。
         unsafe {
             let screen_dc = GetDC(None);
             if screen_dc.0.is_null() {
@@ -195,7 +202,10 @@ impl GdiCapture {
                 });
             }
 
-            // CAPTUREBLT 把分层窗口、透明窗口也一起抓进来，避免漏掉部分界面。
+            // 只用 SRCCOPY，不带 CAPTUREBLT：CAPTUREBLT 会把分层窗口一起合成，
+            // 在虚拟机上额外增加 DWM 合成开销。实测两者都受 BitBlt 主成本限制，
+            // 这里选择更轻的 SRCCOPY；极少数纯分层悬浮层可能抓不到，
+            // 实时桌面优先保帧率。
             let blt = BitBlt(
                 self.mem_dc,
                 0,
@@ -205,32 +215,19 @@ impl GdiCapture {
                 Some(screen_dc),
                 0,
                 0,
-                SRCCOPY | CAPTUREBLT,
+                SRCCOPY,
             );
             ReleaseDC(None, screen_dc);
             if let Err(error) = blt {
                 return Err(GdiCaptureError::BitBlt { code: error.code().0 as u32 });
             }
 
-            let lines = GetDIBits(
-                self.mem_dc,
-                self.bitmap,
-                0,
-                self.height,
-                Some(self.pixels.as_mut_ptr() as *mut c_void),
-                &mut self.bitmap_info,
-                DIB_RGB_COLORS,
-            );
-            if lines != self.height as i32 {
-                return Err(GdiCaptureError::GetDIBits {
-                    lines,
-                    expected: self.height as i32,
-                    code: GetLastError().0,
-                });
-            }
+            let length = pixel_buffer_len(self.width, self.height);
+            // SAFETY: bits 非空且由位图节保证至少 length 字节；切片只在上层
+            // 这一轮内使用，下一次 capture() 会覆盖同一块内存。
+            let pixels = std::slice::from_raw_parts(self.bits as *const u8, length);
+            Ok(GdiFrame { pixels, width: self.width, height: self.height })
         }
-
-        Ok(GdiFrame { pixels: &self.pixels, width: self.width, height: self.height })
     }
 
     /// 采集宽度，单位像素。
@@ -269,11 +266,25 @@ impl GdiCapture {
                     code: GetLastError().0,
                 });
             }
-            let bitmap = CreateCompatibleBitmap(screen_dc, width as i32, height as i32);
-            if bitmap.0.is_null() {
+            let bitmap_info = make_bitmap_info(width, height);
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bitmap =
+                CreateDIBSection(Some(screen_dc), &bitmap_info, DIB_RGB_COLORS, &mut bits, None, 0);
+            let bitmap = match bitmap {
+                Ok(bitmap) => bitmap,
+                Err(error) => {
+                    ReleaseDC(None, screen_dc);
+                    return Err(GdiCaptureError::ObjectCreation {
+                        stage: "CreateDIBSection",
+                        code: error.code().0 as u32,
+                    });
+                }
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
                 ReleaseDC(None, screen_dc);
                 return Err(GdiCaptureError::ObjectCreation {
-                    stage: "CreateCompatibleBitmap",
+                    stage: "CreateDIBSection(ppvBits)",
                     code: GetLastError().0,
                 });
             }
@@ -292,13 +303,13 @@ impl GdiCapture {
                 let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
             }
             self.bitmap = bitmap;
+            self.bits = bits;
+            self.bitmap_info = bitmap_info;
         }
 
         self.width = width;
         self.height = height;
-        self.pixels.resize(pixel_buffer_len(width, height), 0);
-        self.bitmap_info = make_bitmap_info(width, height);
-        tracing::info!(width, height, "GDI 采集分辨率变化，已重建兼容位图");
+        tracing::info!(width, height, "GDI 采集分辨率变化，已重建 DIB 位图节");
         Ok(())
     }
 }

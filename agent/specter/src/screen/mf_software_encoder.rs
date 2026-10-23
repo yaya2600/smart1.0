@@ -33,15 +33,15 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonRealTime,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
-    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
-    IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_NOTACCEPTING,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
-    MF_MT_YUV_MATRIX, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-    MFNominalRange_16_235, MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_FLAG_TRANSCODE_ONLY, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    CODECAPI_AVEncNumWorkerThreads, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
+    ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform,
+    MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
+    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFNominalRange_16_235, MFT_ENUM_FLAG_LOCALMFT,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_FLAG_TRANSCODE_ONLY,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264,
     MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
     MFVideoTransferMatrix_BT709,
@@ -95,6 +95,16 @@ const MILLIS_PER_SECOND: u32 = 1000;
 /// 兜底路径跑在弱 CPU 上（例如 Celeron J4125），默认画质档位只有约 4 fps；
 /// 这里保持分辨率、帧率、码率不变，只把编码复杂度调到最快档。
 const QUALITY_VS_SPEED_FASTEST: u32 = 100;
+
+/// 软件编码器的工作线程数。
+///
+/// Windows 自带的 H.264 软编默认只跑 1 个工作线程；1080p30 在弱 CPU 上
+/// 单线程根本追不上。这里把编码切片分给 2 个线程，J4125（4 核）实测
+/// 单帧耗时明显下降。
+///
+/// 为什么不是 4：推流线程本身要占一个核，采集/转换也在这个核上同步跑；
+/// 线程数超过 2 以后，切片同步的开销会吃掉并行收益。
+const SOFTWARE_ENCODER_WORKER_THREADS: u32 = 2;
 
 /// 单个软件候选编码器配置成功后的产物。
 struct ConfiguredSoftwareEncoder {
@@ -779,6 +789,16 @@ fn apply_codec_options(api: Option<&ICodecAPI>, config: &MfEncoderConfig, encode
         QUALITY_VS_SPEED_FASTEST,
         encoder_name,
         "编码速度档位",
+    );
+
+    // 编码线程数：必须在 SetOutputType 之前写入，否则编码器已经按
+    // 单线程建好内部结构，再改也不会生效。
+    set_codec_u32(
+        api,
+        &CODECAPI_AVEncNumWorkerThreads,
+        SOFTWARE_ENCODER_WORKER_THREADS,
+        encoder_name,
+        "编码工作线程数",
     );
 
     // 低延迟模式：要求编码器不要建立多帧前瞻队列。

@@ -38,9 +38,10 @@ use super::mf_encoder::{
     DEFAULT_BITRATE_BPS, DEFAULT_FPS, EncodedPacket, MfEncoderConfig, MfEncoderError,
 };
 use super::nv12_converter::{Nv12Converter, Nv12ConverterError};
-use super::nv12_cpu_converter::{Nv12CpuConverter, Nv12CpuError};
+use super::nv12_cpu_converter::{Nv12CpuConverter, Nv12CpuError, nv12_buffer_len};
 use super::stream_idle::IdleResubmitPacer;
 use super::stream_rebuild::RebuildBackoff;
+use super::wgc_capture::{WgcCapture, WgcCaptureError, WgcOutcome};
 
 /// 统计日志间隔，单位秒。
 ///
@@ -59,6 +60,14 @@ const NON_BLOCKING_ACQUIRE_MS: u32 = 0;
 /// 实测会停在「送 1 帧后不再发 NeedInput」的状态；超过这个时限还没有输出，
 /// 说明当前驱动与这套调用方式不兼容，必须整条管道重建并强制软件编码。
 const HARDWARE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 把累计耗时换算成「每帧平均毫秒数」；计数为 0 时返回 0，避免除零。
+fn average_ms(total: Duration, count: u64) -> f64 {
+    if count == 0 {
+        return 0.0;
+    }
+    total.as_secs_f64() * 1000.0 / count as f64
+}
 
 /// 把一帧已编码码流包装成线上帧。
 ///
@@ -87,14 +96,51 @@ fn packet_to_screen_frame(
 const WARP_FEATURE_LEVELS: [windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL; 2] =
     [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
 
-/// 采集后端：DXGI 优先，GDI 兜底。
+/// 采集后端：DXGI 优先，WGC 次选，GDI 最后兜底。
 ///
-/// 用枚举而不是两个可空字段，保证「当前到底在走哪条路」只有一种合法状态。
+/// 用枚举而不是多个可空字段，保证「当前到底在走哪条路」只有一种合法状态。
 enum CaptureBackend {
     /// DXGI Desktop Duplication，正常硬件机器走这条。
     Dxgi(DxgiCapture),
-    /// GDI BitBlt 兜底，虚拟机 / Basic Display Adapter 走这条。
+    /// Windows Graphics Capture，DXGI 不支持的虚拟机 / Basic Display 走这条。
+    Wgc(WgcBackend),
+    /// GDI BitBlt，WGC 也不可用时的最后兜底。
     Gdi(GdiBackend),
+}
+
+/// WGC 后端的完整状态。
+///
+/// WGC 输出 GPU 纹理，回读后是 CPU 上的 BGRA；转换与编码都在 CPU / 软件
+/// 编码器上完成，和 GDI 兜底共用同一套已验证的下游链路。
+struct WgcBackend {
+    /// WGC 主屏采集器。
+    capture: WgcCapture,
+    /// CPU 版 BGRA → NV12 转换器。
+    cpu_converter: Nv12CpuConverter,
+    /// 最近一帧 NV12。桌面静止时 WGC 不再产生新帧，重复提交它避免黑屏。
+    last_nv12: Vec<u8>,
+}
+
+impl WgcBackend {
+    /// 采集宽度，单位像素。
+    fn width(&self) -> u32 {
+        self.capture.width()
+    }
+
+    /// 采集高度，单位像素。
+    fn height(&self) -> u32 {
+        self.capture.height()
+    }
+
+    /// WGC 使用的 D3D11 设备。
+    fn device(&self) -> &ID3D11Device {
+        self.capture.device()
+    }
+
+    /// WGC 使用的 D3D11 设备上下文。
+    fn context(&self) -> &ID3D11DeviceContext {
+        self.capture.context()
+    }
 }
 
 /// GDI 兜底后端的完整状态。
@@ -139,6 +185,7 @@ impl CaptureBackend {
     fn device(&self) -> &ID3D11Device {
         match self {
             Self::Dxgi(capture) => capture.device(),
+            Self::Wgc(backend) => backend.device(),
             Self::Gdi(backend) => backend.device(),
         }
     }
@@ -147,6 +194,7 @@ impl CaptureBackend {
     fn context(&self) -> &ID3D11DeviceContext {
         match self {
             Self::Dxgi(capture) => capture.context(),
+            Self::Wgc(backend) => backend.context(),
             Self::Gdi(backend) => backend.context(),
         }
     }
@@ -155,6 +203,7 @@ impl CaptureBackend {
     fn width(&self) -> u32 {
         match self {
             Self::Dxgi(capture) => capture.width(),
+            Self::Wgc(backend) => backend.width(),
             Self::Gdi(backend) => backend.width(),
         }
     }
@@ -163,6 +212,7 @@ impl CaptureBackend {
     fn height(&self) -> u32 {
         match self {
             Self::Dxgi(capture) => capture.height(),
+            Self::Wgc(backend) => backend.height(),
             Self::Gdi(backend) => backend.height(),
         }
     }
@@ -171,6 +221,8 @@ impl CaptureBackend {
     fn rotation(&self) -> DXGI_MODE_ROTATION {
         match self {
             Self::Dxgi(capture) => capture.rotation(),
+            // WGC 交给我们的已经是合成后的画面，不需要再单独处理旋转。
+            Self::Wgc(_) => DXGI_MODE_ROTATION_IDENTITY,
             Self::Gdi(_) => DXGI_MODE_ROTATION_IDENTITY,
         }
     }
@@ -179,6 +231,7 @@ impl CaptureBackend {
     fn kind(&self) -> &'static str {
         match self {
             Self::Dxgi(_) => "dxgi",
+            Self::Wgc(_) => "wgc",
             Self::Gdi(_) => "gdi",
         }
     }
@@ -241,11 +294,11 @@ impl FrameConverter {
 /// 按采集后端创建转换器与编码器。
 ///
 /// - DXGI：GPU 转换器 + 硬件优先编码器；
-/// - GDI：CPU 转换器 + 强制软件编码器。原因是 WARP 设备不支持
-///   `ID3D11VideoDevice`（实测 `E_NOINTERFACE 0x80004002`），
-///   GPU 视频处理器在虚拟机里根本建不出来。
+/// - WGC / GDI：CPU 转换器 + 强制软件编码器。原因是这两条降级路径
+///   面向的虚拟机 / Basic Display 环境不支持 `ID3D11VideoDevice`
+///   （实测 `E_NOINTERFACE 0x80004002`），GPU 视频处理器建不出来。
 ///
-/// `force_software` 只影响 DXGI 路径；GDI 路径本来就只能软件编码。
+/// `force_software` 只影响 DXGI 路径；WGC / GDI 路径本来就只能软件编码。
 fn build_components(
     capture: &CaptureBackend,
     force_software: bool,
@@ -271,26 +324,34 @@ fn build_components(
             };
             Ok((FrameConverter::Gpu(converter), encoder))
         }
-        CaptureBackend::Gdi(_) => {
+        // WGC 和 GDI 的像素最终都在 CPU 内存里，走同一条转换与软件编码链路。
+        CaptureBackend::Wgc(_) | CaptureBackend::Gdi(_) => {
             let converter = Nv12CpuConverter::new(width, height)?;
-            // GDI 兜底没有可用的 GPU 视频处理器，直接软件编码。
             let encoder = ScreenEncoder::new_software(capture.device(), capture.context(), config)?;
             Ok((FrameConverter::Cpu(converter), encoder))
         }
     }
 }
 
-/// 创建采集后端：先试 DXGI，失败后退回 GDI。
+/// 创建采集后端：先试 DXGI，再试 WGC，最后退回 GDI。
 ///
-/// 失败原因必须完整记日志：现场就是靠这条 `0x887A0004` 才定位到
-/// Basic Display Adapter 不支持 Desktop Duplication。
+/// 参考 `D:\claude\ryl\plugins\remote-screen\shared\capture\ScreenCapturer.cpp`
+/// 的降级顺序。失败原因必须完整记日志：现场就是靠 `0x887A0004` 才定位到
+/// Basic Display Adapter 不支持 Desktop Duplication；WGC 在虚拟机上实测
+/// 单帧回读约 6 ms，比 GDI 的 160 ms 快约 25 倍。
 fn create_capture_backend() -> Result<CaptureBackend, ScreenStreamError> {
-    // 排障开关：真机 DXGI 正常时也要能单独验证 GDI 链路，
+    // 排障开关：真机 DXGI 正常时也要能单独验证降级链路，
     // 否则兜底代码只有到虚拟机上才会第一次执行。
-    if std::env::var("SPECTER_SCREEN_CAPTURE").is_ok_and(|value| value.eq_ignore_ascii_case("gdi"))
-    {
-        warn!("SPECTER_SCREEN_CAPTURE=gdi：按配置强制使用 GDI 兜底采集");
-        return create_gdi_backend();
+    match std::env::var("SPECTER_SCREEN_CAPTURE") {
+        Ok(value) if value.eq_ignore_ascii_case("gdi") => {
+            warn!("SPECTER_SCREEN_CAPTURE=gdi：按配置强制使用 GDI 兜底采集");
+            return create_gdi_backend();
+        }
+        Ok(value) if value.eq_ignore_ascii_case("wgc") => {
+            warn!("SPECTER_SCREEN_CAPTURE=wgc：按配置强制使用 WGC 采集");
+            return create_wgc_backend().map(CaptureBackend::Wgc);
+        }
+        _ => {}
     }
 
     match DxgiCapture::new() {
@@ -298,11 +359,31 @@ fn create_capture_backend() -> Result<CaptureBackend, ScreenStreamError> {
         Err(error) => {
             warn!(
                 error = %error,
-                "DXGI 桌面采集初始化失败，改用 GDI BitBlt 兜底（分辨率与帧率不变）"
+                "DXGI 桌面采集初始化失败，改用 WGC 采集（分辨率与帧率不变）"
             );
-            create_gdi_backend()
+            match create_wgc_backend() {
+                Ok(backend) => Ok(CaptureBackend::Wgc(backend)),
+                Err(wgc_error) => {
+                    warn!(
+                        error = %wgc_error,
+                        "WGC 采集初始化失败，改用 GDI BitBlt 最后兜底"
+                    );
+                    create_gdi_backend()
+                }
+            }
         }
     }
+}
+
+/// 创建 WGC 后端：GPU 纹理采集 + CPU NV12 转换 + 软件编码。
+fn create_wgc_backend() -> Result<WgcBackend, ScreenStreamError> {
+    let capture = WgcCapture::new()?;
+    let width = capture.width();
+    let height = capture.height();
+    let cpu_converter = Nv12CpuConverter::new(width, height)?;
+    let last_nv12 = vec![0; nv12_buffer_len(width, height)];
+    info!(width, height, "WGC 采集已就绪（GPU 纹理 → staging 回读 → CPU NV12 → 软件 H.264）");
+    Ok(WgcBackend { capture, cpu_converter, last_nv12 })
 }
 
 /// 创建 GDI 兜底后端：BitBlt 采集 + CPU NV12 转换 + WARP 软件编码。
@@ -421,6 +502,24 @@ pub struct ScreenStreamer {
     idle_reused: u64,
     /// 桌面复制失效后的重试节拍；避免每拍重建整条管道。
     rebuild_backoff: RebuildBackoff,
+    /// 采集阶段累计耗时（DXGI 抓帧 / WGC 回读 / GDI BitBlt），用于定位瓶颈。
+    capture_elapsed: Duration,
+    /// 累计 BGRA → NV12 转换耗时（CPU 降级路径）。
+    convert_elapsed: Duration,
+    /// 累计提交编码器耗时（含软件编码本身的时间）。
+    submit_elapsed: Duration,
+    /// 累计取编码输出的耗时。
+    poll_elapsed: Duration,
+    /// 累计 `pump()` 整体耗时（抓帧 + 转换 + 提交 + 取码流）。
+    pump_elapsed: Duration,
+    /// 累计把编码后的帧写进网络传输的耗时。
+    send_elapsed: Duration,
+    /// 已完成发送尝试的帧数。
+    send_frames: u64,
+    /// 上一次打统计时的 pump 次数，用来算真实调度帧率。
+    last_pump_calls: u64,
+    /// 上一次打统计时的发送帧数，用来算真实发送帧率。
+    last_send_frames: u64,
 }
 
 impl ScreenStreamer {
@@ -466,6 +565,15 @@ impl ScreenStreamer {
             last_output_at: now,
             idle_reused: 0,
             rebuild_backoff: RebuildBackoff::with_defaults(),
+            capture_elapsed: Duration::ZERO,
+            convert_elapsed: Duration::ZERO,
+            submit_elapsed: Duration::ZERO,
+            poll_elapsed: Duration::ZERO,
+            pump_elapsed: Duration::ZERO,
+            send_elapsed: Duration::ZERO,
+            send_frames: 0,
+            last_pump_calls: 0,
+            last_send_frames: 0,
         })
     }
 
@@ -508,7 +616,9 @@ impl ScreenStreamer {
             self.submit_one_frame()?;
         }
 
+        let poll_start = Instant::now();
         let packets = self.encoder.poll(Duration::ZERO)?;
+        self.poll_elapsed += poll_start.elapsed();
         // 有输出就刷新看门狗基准；硬件真正工作时不会误判。
         if !packets.is_empty() {
             self.last_output_at = Instant::now();
@@ -582,6 +692,74 @@ impl ScreenStreamer {
                 self.last_slot = Some(slot);
                 self.submit_slot(slot, timestamp_100ns)
             }
+            CaptureBackend::Wgc(backend) => {
+                // 分辨率变化后 WGC 会重建帧池与会话；CPU 转换器和编码器都绑定
+                // 固定尺寸，必须跟着重建，否则会把错误长度的帧送进编码器。
+                let changed = backend.capture.sync_geometry()?;
+                if changed {
+                    let width = backend.capture.width();
+                    let height = backend.capture.height();
+                    Self::rebuild_wgc_components(backend, &mut self.encoder, width, height)?;
+                    info!(width, height, "WGC 采集几何变化，CPU 转换器与软件编码器已重建");
+                }
+
+                let capture_start = Instant::now();
+                let outcome = backend.capture.capture(NON_BLOCKING_ACQUIRE_MS)?;
+                self.capture_elapsed += capture_start.elapsed();
+
+                match outcome {
+                    WgcOutcome::Frame(frame) => {
+                        let convert_start = Instant::now();
+                        // 直接写进后端自己的 last_nv12，省掉每帧一次 1.5 MB 拷贝。
+                        backend
+                            .cpu_converter
+                            .convert_into(frame.pixels(), &mut backend.last_nv12)
+                            .map_err(ScreenStreamError::CpuConvert)?;
+                        self.convert_elapsed += convert_start.elapsed();
+
+                        let submit_start = Instant::now();
+                        let accepted = self
+                            .encoder
+                            .try_submit_nv12(&backend.last_nv12, timestamp_100ns)
+                            .map_err(ScreenStreamError::Submit)?;
+                        self.submit_elapsed += submit_start.elapsed();
+
+                        self.captured_frames = self.captured_frames.saturating_add(1);
+                        self.rebuild_backoff.record_success();
+                        self.idle_pacer.reset();
+                        if accepted {
+                            self.submitted_frames = self.submitted_frames.saturating_add(1);
+                            Ok(())
+                        } else {
+                            self.submit_rejected = self.submit_rejected.saturating_add(1);
+                            debug!("WGC 路径编码器背压，丢弃当前帧");
+                            Ok(())
+                        }
+                    }
+                    WgcOutcome::NoChange => {
+                        // 桌面静止时 WGC 不产生新帧，这不是错误。按 2 fps
+                        // 重复提交上一帧，避免编码器和接收端一起「冻住」。
+                        self.no_change_calls = self.no_change_calls.saturating_add(1);
+                        self.rebuild_backoff.record_success();
+                        if !self.idle_pacer.should_submit(Instant::now()) {
+                            return Ok(());
+                        }
+                        let submit_start = Instant::now();
+                        let accepted = self
+                            .encoder
+                            .try_submit_nv12(&backend.last_nv12, timestamp_100ns)
+                            .map_err(ScreenStreamError::Submit)?;
+                        self.submit_elapsed += submit_start.elapsed();
+                        self.idle_reused = self.idle_reused.saturating_add(1);
+                        if accepted {
+                            self.submitted_frames = self.submitted_frames.saturating_add(1);
+                        } else {
+                            self.submit_rejected = self.submit_rejected.saturating_add(1);
+                        }
+                        Ok(())
+                    }
+                }
+            }
             CaptureBackend::Gdi(backend) => {
                 // 分辨率变化后采集器会自己重建位图；CPU 转换器和编码器都绑定
                 // 固定尺寸，必须跟着重建，否则会把错误长度的帧送进编码器。
@@ -593,15 +771,23 @@ impl ScreenStreamer {
                     info!(width, height, "GDI 采集几何变化，CPU 转换器与软件编码器已重建");
                 }
 
+                let capture_start = Instant::now();
                 let frame = backend.capture.capture()?;
+                self.capture_elapsed += capture_start.elapsed();
+
+                let convert_start = Instant::now();
                 let nv12 = backend
                     .cpu_converter
                     .convert(frame.pixels())
                     .map_err(ScreenStreamError::CpuConvert)?;
+                self.convert_elapsed += convert_start.elapsed();
+
+                let submit_start = Instant::now();
                 let accepted = self
                     .encoder
                     .try_submit_nv12(nv12, timestamp_100ns)
                     .map_err(ScreenStreamError::Submit)?;
+                self.submit_elapsed += submit_start.elapsed();
 
                 self.captured_frames = self.captured_frames.saturating_add(1);
                 self.rebuild_backoff.record_success();
@@ -681,8 +867,9 @@ impl ScreenStreamer {
         let failures = self.rebuild_backoff.consecutive_failures();
         // GDI 后端没有「复制会话」，失效重绑只属于 DXGI。
         let rebind_result = match &mut self.capture {
-            CaptureBackend::Dxgi(capture) => capture.rebind(),
-            CaptureBackend::Gdi(_) => return Ok(()),
+            CaptureBackend::Dxgi(capture) => capture.rebind().map_err(ScreenStreamError::Capture),
+            // WGC / GDI 没有 Desktop Duplication 会话，失效重绑只属于 DXGI。
+            CaptureBackend::Wgc(_) | CaptureBackend::Gdi(_) => return Ok(()),
         };
         match rebind_result {
             Err(error) => {
@@ -802,6 +989,27 @@ impl ScreenStreamer {
         Ok(())
     }
 
+    /// WGC 采集分辨率变化后重建 CPU 转换器与软件编码器。
+    ///
+    /// 编码器尺寸在配置阶段固定，分辨率一变就必须重建；这里只替换
+    /// 后端里的转换器、复用缓冲区和传入的编码器，不动 WGC 采集器本身。
+    fn rebuild_wgc_components(
+        backend: &mut WgcBackend,
+        encoder: &mut ScreenEncoder,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ScreenStreamError> {
+        let converter = Nv12CpuConverter::new(width, height)?;
+        backend.last_nv12.resize(nv12_buffer_len(width, height), 0);
+        let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, DEFAULT_BITRATE_BPS);
+        let mut new_encoder =
+            ScreenEncoder::new_software(backend.device(), backend.context(), config)?;
+        new_encoder.request_keyframe();
+        backend.cpu_converter = converter;
+        *encoder = new_encoder;
+        Ok(())
+    }
+
     /// GDI 采集分辨率变化后重建 CPU 转换器与软件编码器。
     ///
     /// 编码器尺寸在配置阶段固定，分辨率一变就必须重建；这里只替换
@@ -840,6 +1048,9 @@ impl ScreenStreamer {
         // 被跳过的输入已经处理完毕，不属于「在途」，必须从积压里扣掉；
         // 否则静态桌面下这个数会以约 2 帧/秒线性上涨，看起来像内存泄漏。
         let skipped = self.encoder.empty_outputs();
+        // 窗口内真实推进了多少拍、发出多少帧；累计值只能看趋势，不能看速率。
+        let window_pumps = self.pump_calls.saturating_sub(self.last_pump_calls);
+        let window_sends = self.send_frames.saturating_sub(self.last_send_frames);
         // 真正的在途量：已提交 - 已出码流 - 已确认跳过。
         let in_flight =
             self.submitted_frames.saturating_sub(self.emitted_packets).saturating_sub(skipped);
@@ -863,10 +1074,36 @@ impl ScreenStreamer {
             in_flight = in_flight,
             skipped_frames = skipped,
             encode_fps = window_packets as f64 / window,
+            pump_fps = window_pumps as f64 / window,
+            send_fps = window_sends as f64 / window,
+            // 各阶段单帧平均耗时（毫秒）。帧率上不去时先看这四个数：
+            // 哪一段最大，优化就落在哪一段，不要靠猜。
+            capture_ms = average_ms(self.capture_elapsed, self.captured_frames),
+            convert_ms = average_ms(self.convert_elapsed, self.captured_frames),
+            submit_ms = average_ms(self.submit_elapsed, self.captured_frames),
+            poll_ms = average_ms(self.poll_elapsed, self.pump_calls),
+            pump_ms = average_ms(self.pump_elapsed, self.pump_calls),
+            send_ms = average_ms(self.send_elapsed, self.send_frames),
             "屏幕流编码统计"
         );
         self.last_emitted_packets = self.emitted_packets;
+        self.last_pump_calls = self.pump_calls;
+        self.last_send_frames = self.send_frames;
         self.last_stats = Instant::now();
+    }
+
+    /// 记录一次 `pump()` 的总耗时。
+    ///
+    /// 这个值覆盖采集、转换、提交和取码流的全部开销，用于判断「一拍」到底
+    /// 花多久；单看某一段的耗时容易漏掉调度与锁竞争。
+    pub fn record_pump_elapsed(&mut self, elapsed: Duration) {
+        self.pump_elapsed += elapsed;
+    }
+
+    /// 记录一次屏幕帧发送耗时（含 TCP/TLS 写出与等待响应）。
+    pub fn record_send_elapsed(&mut self, elapsed: Duration) {
+        self.send_elapsed += elapsed;
+        self.send_frames = self.send_frames.saturating_add(1);
     }
 
     /// 当前是否走硬件编码。
@@ -911,6 +1148,10 @@ pub enum ScreenStreamError {
     /// 采集器初始化或抓帧失败（DXGI 路径）。
     #[error("桌面采集失败：{0}")]
     Capture(#[from] DxgiCaptureError),
+
+    /// WGC 采集失败（WinRT / D3D11 / 尺寸）。
+    #[error("WGC 采集失败：{0}")]
+    WgcCapture(#[from] WgcCaptureError),
 
     /// GDI 兜底采集失败（BitBlt / GetDIBits）。
     #[error("GDI 兜底采集失败：{0}")]
@@ -997,6 +1238,38 @@ mod tests {
     fn packet_to_screen_frame_maps_non_keyframe_flag() {
         let frame = packet_to_screen_frame(8, 43, &sample_packet(false));
         assert!(!frame.flags.is_keyframe());
+    }
+
+    /// WGC 链路的端到端冒烟测试：WGC 抓屏 → CPU NV12 → H.264。
+    ///
+    /// 默认忽略：需要真实桌面与 WGC 支持，由人工在目标机上执行：
+    /// `cargo test -p specter --lib wgc_capture_path_smoke -- --ignored --test-threads=1`
+    #[test]
+    #[ignore = "需要真实桌面与 WGC 支持，手动在目标机运行"]
+    fn wgc_capture_path_smoke() {
+        // SAFETY: 测试进程单线程运行，设置的环境变量只影响本进程后续调用。
+        unsafe {
+            std::env::set_var("SPECTER_SCREEN_CAPTURE", "wgc");
+            std::env::set_var("SPECTER_SCREEN_SOFTWARE", "1");
+        }
+
+        let mut streamer = ScreenStreamer::new().expect("WGC 管道应创建成功");
+        assert_eq!(streamer.width() % 2, 0, "宽度必须是偶数");
+        assert_eq!(streamer.height() % 2, 0, "高度必须是偶数");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut frames = 0usize;
+        while Instant::now() < deadline && frames == 0 {
+            frames += streamer.pump().expect("pump 不应失败").len();
+            std::thread::sleep(Duration::from_millis(33));
+        }
+
+        // SAFETY: 同 set_var；清掉变量，避免影响同进程里的其他测试。
+        unsafe {
+            std::env::remove_var("SPECTER_SCREEN_CAPTURE");
+            std::env::remove_var("SPECTER_SCREEN_SOFTWARE");
+        }
+        assert!(frames > 0, "5 秒内没有产出任何 H.264 帧");
     }
 
     /// GDI 兜底链路的端到端冒烟测试：抓屏 → CPU NV12 → H.264。
