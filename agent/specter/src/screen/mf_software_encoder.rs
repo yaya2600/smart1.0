@@ -30,8 +30,9 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonMaxBitRate,
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
-    CODECAPI_AVEncCommonRealTime, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonRealTime,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
     IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_NOTACCEPTING,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
@@ -50,7 +51,7 @@ use windows::core::Interface;
 use super::mf_encoder::{
     DEFAULT_GOP_SIZE, EncodedPacket, H264_PROFILE_HIGH, H264_PROFILE_MAIN, MfEncoderConfig,
     MfEncoderError, MfSession, activate_name, enumerate_encoders, pack_pair, packet_from_sample,
-    read_sequence_header, set_codec_u32, variant_bool,
+    read_sequence_header, set_codec_u32, variant_bool, variant_u32,
 };
 
 /// NV12 平均每像素 1.5 字节：Y 平面全采样，UV 平面各半采样。
@@ -81,8 +82,19 @@ const RATE_CONTROL_CBR: u32 = 0;
 /// 1 秒足以平滑帧间码率波动，是码控缓冲的时长口径；真正缩小帧池靠的是设置时机。
 const RATE_CONTROL_BUFFER_MS: u32 = 1000;
 
-/// 毫秒到秒的换算除数；BufferSize 的单位是比特，需要按秒折算。
+/// `CODECAPI_AVEncVideoForceKeyFrame` 打开关键帧的取值。
+///
+/// 该属性是「对下一帧生效」的开关；1 表示强制 IDR，0 表示解除。
+/// Windows 自带编码器要求 VT_UI4，因此用 u32 常量而不是 bool。
+const FORCE_KEYFRAME_ON: u32 = 1;
+
 const MILLIS_PER_SECOND: u32 = 1000;
+
+/// `CODECAPI_AVEncCommonQualityVsSpeed` 的取值：100 = 最偏向速度、画质最低。
+///
+/// 兜底路径跑在弱 CPU 上（例如 Celeron J4125），默认画质档位只有约 4 fps；
+/// 这里保持分辨率、帧率、码率不变，只把编码复杂度调到最快档。
+const QUALITY_VS_SPEED_FASTEST: u32 = 100;
 
 /// 单个软件候选编码器配置成功后的产物。
 struct ConfiguredSoftwareEncoder {
@@ -303,24 +315,90 @@ impl MfSoftwareH264Encoder {
         let buffer = self.copy_texture_to_memory_buffer(texture)?;
         self.copy_back_elapsed += readback_start.elapsed();
 
-        // 强制关键帧必须在 ProcessInput 之前设置；软件编码器要求 VT_BOOL。
+        self.submit_buffer(&buffer, timestamp_100ns)
+    }
+
+    /// 直接把 CPU 内存里的 NV12 帧送进软件编码器。
+    ///
+    /// GDI 兜底路径已经在 CPU 上完成 BGRA → NV12，这里不再上传纹理、
+    /// 再回读一遍，而是把数据直接装进 Media Foundation 内存缓冲区。
+    /// 强制关键帧、时间戳、背压语义与纹理路径完全一致。
+    pub fn try_submit_nv12(
+        &mut self,
+        nv12: &[u8],
+        timestamp_100ns: i64,
+    ) -> Result<bool, MfEncoderError> {
+        if nv12.len() != self.input_buffer_size as usize {
+            return Err(MfEncoderError::Nv12SizeMismatch {
+                expected: self.input_buffer_size as usize,
+                actual: nv12.len(),
+            });
+        }
+
+        // SAFETY: buffer 由本函数创建并持有；Lock / Unlock 严格配对。
+        let buffer = unsafe { MFCreateMemoryBuffer(self.input_buffer_size)? };
+        let mut destination: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        // SAFETY: destination / max_len 是本栈输出变量，buffer 在 Unlock 前保持有效。
+        if let Err(error) = unsafe { buffer.Lock(&mut destination, Some(&mut max_len), None) } {
+            return Err(MfEncoderError::SubmitInput(error));
+        }
+        if destination.is_null() || max_len < self.input_buffer_size {
+            // SAFETY: Lock 成功后必须配对 Unlock。
+            unsafe { buffer.Unlock()? };
+            return Err(MfEncoderError::InputBufferTooSmall {
+                needed: self.input_buffer_size,
+                actual: max_len,
+            });
+        }
+
+        // SAFETY: 目标缓冲区已确认至少 input_buffer_size 字节，源切片长度已校验。
+        unsafe {
+            std::ptr::copy_nonoverlapping(nv12.as_ptr(), destination, nv12.len());
+            buffer.SetCurrentLength(self.input_buffer_size)?;
+            buffer.Unlock()?;
+        }
+
+        self.submit_buffer(&buffer, timestamp_100ns)
+    }
+
+    /// 把组装好的 MF 缓冲区送进编码器；纹理路径与 CPU 路径共用。
+    fn submit_buffer(
+        &mut self,
+        buffer: &IMFMediaBuffer,
+        timestamp_100ns: i64,
+    ) -> Result<bool, MfEncoderError> {
+        // 强制关键帧必须在 ProcessInput 之前设置。参数类型在不同 MFT 之间
+        // 并不统一：Windows 自带的 H264 Encoder MFT 只接受 VT_UI4，
+        // 传 VT_BOOL 会返回 E_INVALIDARG（VM 实测）；部分第三方同步 MFT 则相反。
+        // 因此先按 VT_UI4 设置，失败后再退回 VT_BOOL。
         let force_keyframe = self.keyframe_requested;
         if force_keyframe {
             if let Some(api) = &self.codec_api {
-                let value = variant_bool(true);
                 // SAFETY: GUID 是 MF 静态常量，VARIANT 在调用期间存活。
-                if let Err(error) =
-                    unsafe { api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value) }
-                {
-                    tracing::debug!(%error, "软件编码器忽略强制关键帧请求");
+                let ui4_result = unsafe {
+                    api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(FORCE_KEYFRAME_ON))
+                };
+                if let Err(ui4_error) = ui4_result {
+                    // SAFETY: 同上，两个 VARIANT 都在调用期间存活。
+                    let bool_result = unsafe {
+                        api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_bool(true))
+                    };
+                    if let Err(bool_error) = bool_result {
+                        tracing::debug!(
+                            %ui4_error,
+                            %bool_error,
+                            "软件编码器拒绝 VT_UI4 与 VT_BOOL 两种强制关键帧参数"
+                        );
+                    }
                 }
             }
         }
 
-        // SAFETY: buffer 由本函数创建并持有；sample 组装完成后才交给 ProcessInput。
+        // SAFETY: buffer 由调用方持有；sample 组装完成后才交给 ProcessInput。
         let result = unsafe {
             let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer)?;
+            sample.AddBuffer(buffer)?;
             sample.SetSampleTime(timestamp_100ns)?;
             sample.SetSampleDuration(self.frame_duration_100ns)?;
             self.mft.ProcessInput(0, &sample, 0)
@@ -380,6 +458,14 @@ impl MfSoftwareH264Encoder {
                         self.frame_duration_100ns,
                     )? {
                         self.packets_emitted += 1;
+                        if packet.keyframe {
+                            // 关键帧每 5 秒最多一条，debug 级足以复盘 IDR 节奏。
+                            tracing::debug!(
+                                bytes = packet.data.len(),
+                                timestamp_100ns = packet.timestamp_100ns,
+                                "软件编码器产出关键帧"
+                            );
+                        }
                         packets.push(packet);
                     }
                 }
@@ -685,6 +771,15 @@ fn apply_codec_options(api: Option<&ICodecAPI>, config: &MfEncoderConfig, encode
         );
         return;
     };
+
+    // 编码复杂度拉到最快档：弱 CPU 上这是 30 fps 目标能否成立的关键。
+    set_codec_u32(
+        api,
+        &CODECAPI_AVEncCommonQualityVsSpeed,
+        QUALITY_VS_SPEED_FASTEST,
+        encoder_name,
+        "编码速度档位",
+    );
 
     // 低延迟模式：要求编码器不要建立多帧前瞻队列。
     let low_latency = variant_bool(true);

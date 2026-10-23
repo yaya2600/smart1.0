@@ -12,6 +12,7 @@
 //! - **宁可丢帧不攒延迟**：复用 common 的容量 2 队列，满了丢最旧；
 //! - **丢帧补关键帧**：丢帧后由 `ScreenKeyframeThrottle` 节流到 250 ms 一次，
 //!   另外每 5 秒兜底一个 IDR，避免接收端长期花屏。
+#![allow(unsafe_code)]
 
 use std::time::{Duration, Instant};
 
@@ -20,12 +21,24 @@ use red_cell_common::demon::{
 };
 use tracing::{debug, info, warn};
 
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY};
+
 use super::dxgi_capture::{CaptureOutcome, DxgiCapture, DxgiCaptureError};
 use super::encoder::ScreenEncoder;
+use super::gdi_capture::{GdiCapture, GdiCaptureError};
 use super::mf_encoder::{
     DEFAULT_BITRATE_BPS, DEFAULT_FPS, EncodedPacket, MfEncoderConfig, MfEncoderError,
 };
 use super::nv12_converter::{Nv12Converter, Nv12ConverterError};
+use super::nv12_cpu_converter::{Nv12CpuConverter, Nv12CpuError};
 use super::stream_idle::IdleResubmitPacer;
 use super::stream_rebuild::RebuildBackoff;
 
@@ -68,12 +81,308 @@ fn packet_to_screen_frame(
     }
 }
 
+/// 创建 D3D11 WARP 设备时请求的特性等级。
+///
+/// WARP 支持 11_0；保留 10_1 是为了兼容极老的 Windows 运行时。
+const WARP_FEATURE_LEVELS: [windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL; 2] =
+    [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
+
+/// 采集后端：DXGI 优先，GDI 兜底。
+///
+/// 用枚举而不是两个可空字段，保证「当前到底在走哪条路」只有一种合法状态。
+enum CaptureBackend {
+    /// DXGI Desktop Duplication，正常硬件机器走这条。
+    Dxgi(DxgiCapture),
+    /// GDI BitBlt 兜底，虚拟机 / Basic Display Adapter 走这条。
+    Gdi(GdiBackend),
+}
+
+/// GDI 兜底后端的完整状态。
+///
+/// 像素从 BitBlt 出来就在 CPU 内存里，因此转换也在 CPU 上做；
+/// WARP 设备只留给软件编码器创建暂存纹理，不参与画面转换。
+struct GdiBackend {
+    /// BitBlt + GetDIBits 采集器。
+    capture: GdiCapture,
+    /// CPU 版 BGRA → NV12 转换器。
+    cpu_converter: Nv12CpuConverter,
+    /// WARP 设备；软件编码器构造时需要它创建暂存纹理。
+    device: ID3D11Device,
+    /// WARP 设备上下文。
+    context: ID3D11DeviceContext,
+}
+
+impl GdiBackend {
+    /// 当前采集宽度，单位像素。
+    fn width(&self) -> u32 {
+        self.capture.width()
+    }
+
+    /// 当前采集高度，单位像素。
+    fn height(&self) -> u32 {
+        self.capture.height()
+    }
+
+    /// WARP 设备的只读引用。
+    fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// WARP 设备上下文的只读引用。
+    fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+}
+
+impl CaptureBackend {
+    /// 当前后端的 D3D11 设备。
+    fn device(&self) -> &ID3D11Device {
+        match self {
+            Self::Dxgi(capture) => capture.device(),
+            Self::Gdi(backend) => backend.device(),
+        }
+    }
+
+    /// 当前后端的 D3D11 设备上下文。
+    fn context(&self) -> &ID3D11DeviceContext {
+        match self {
+            Self::Dxgi(capture) => capture.context(),
+            Self::Gdi(backend) => backend.context(),
+        }
+    }
+
+    /// 采集宽度，单位像素。
+    fn width(&self) -> u32 {
+        match self {
+            Self::Dxgi(capture) => capture.width(),
+            Self::Gdi(backend) => backend.width(),
+        }
+    }
+
+    /// 采集高度，单位像素。
+    fn height(&self) -> u32 {
+        match self {
+            Self::Dxgi(capture) => capture.height(),
+            Self::Gdi(backend) => backend.height(),
+        }
+    }
+
+    /// 显示器旋转方向；GDI 路径不读旋转信息，按 0° 处理。
+    fn rotation(&self) -> DXGI_MODE_ROTATION {
+        match self {
+            Self::Dxgi(capture) => capture.rotation(),
+            Self::Gdi(_) => DXGI_MODE_ROTATION_IDENTITY,
+        }
+    }
+
+    /// 后端名称，只用于日志。
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Dxgi(_) => "dxgi",
+            Self::Gdi(_) => "gdi",
+        }
+    }
+}
+
+/// 帧转换器：DXGI 路径走 GPU，GDI 路径走 CPU。
+///
+/// 两条路的输入和输出布局不同：DXGI 给的是 GPU 纹理，GDI 给的是 CPU 内存。
+/// 用枚举把「转换器类型」显式绑定到采集后端，避免把 CPU 帧误送进 GPU 路径。
+enum FrameConverter {
+    /// GPU 版：BGRA 纹理 → NV12 纹理，像素不过 CPU。
+    Gpu(Nv12Converter),
+    /// CPU 版：BGRA 内存 → NV12 内存，供 GDI 兜底使用。
+    Cpu(Nv12CpuConverter),
+}
+
+impl FrameConverter {
+    /// 转换后宽度，单位像素。
+    fn width(&self) -> u32 {
+        match self {
+            Self::Gpu(converter) => converter.width(),
+            Self::Cpu(converter) => converter.width(),
+        }
+    }
+
+    /// 转换后高度，单位像素。
+    fn height(&self) -> u32 {
+        match self {
+            Self::Gpu(converter) => converter.height(),
+            Self::Cpu(converter) => converter.height(),
+        }
+    }
+
+    /// 转换器类型，只用于日志。
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Gpu(_) => "gpu",
+            Self::Cpu(_) => "cpu",
+        }
+    }
+
+    /// 取 GPU 路径的输出纹理；CPU 路径恒为 `None`。
+    fn gpu_texture(&self, slot: usize) -> Option<&ID3D11Texture2D> {
+        match self {
+            Self::Gpu(converter) => converter.texture(slot),
+            Self::Cpu(_) => None,
+        }
+    }
+    /// 把 DXGI 抓到的 BGRA 纹理转成 NV12；仅 GPU 路径可用。
+    fn convert_texture(&mut self, texture: &ID3D11Texture2D) -> Result<usize, ScreenStreamError> {
+        match self {
+            Self::Gpu(converter) => converter.convert(texture).map_err(ScreenStreamError::Convert),
+            Self::Cpu(_) => {
+                Err(ScreenStreamError::ConverterMode { expected: "gpu", actual: "cpu" })
+            }
+        }
+    }
+}
+
+/// 按采集后端创建转换器与编码器。
+///
+/// - DXGI：GPU 转换器 + 硬件优先编码器；
+/// - GDI：CPU 转换器 + 强制软件编码器。原因是 WARP 设备不支持
+///   `ID3D11VideoDevice`（实测 `E_NOINTERFACE 0x80004002`），
+///   GPU 视频处理器在虚拟机里根本建不出来。
+///
+/// `force_software` 只影响 DXGI 路径；GDI 路径本来就只能软件编码。
+fn build_components(
+    capture: &CaptureBackend,
+    force_software: bool,
+) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
+    let width = capture.width();
+    let height = capture.height();
+    let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, DEFAULT_BITRATE_BPS);
+
+    match capture {
+        CaptureBackend::Dxgi(_) => {
+            let converter = Nv12Converter::new(
+                capture.device(),
+                capture.context(),
+                width,
+                height,
+                capture.rotation(),
+            )?;
+            // force_software=true 用于硬件卡死看门狗：跳过硬件枚举。
+            let encoder = if force_software {
+                ScreenEncoder::new_software(capture.device(), capture.context(), config)?
+            } else {
+                ScreenEncoder::new(capture.device(), capture.context(), config)?
+            };
+            Ok((FrameConverter::Gpu(converter), encoder))
+        }
+        CaptureBackend::Gdi(_) => {
+            let converter = Nv12CpuConverter::new(width, height)?;
+            // GDI 兜底没有可用的 GPU 视频处理器，直接软件编码。
+            let encoder = ScreenEncoder::new_software(capture.device(), capture.context(), config)?;
+            Ok((FrameConverter::Cpu(converter), encoder))
+        }
+    }
+}
+
+/// 创建采集后端：先试 DXGI，失败后退回 GDI。
+///
+/// 失败原因必须完整记日志：现场就是靠这条 `0x887A0004` 才定位到
+/// Basic Display Adapter 不支持 Desktop Duplication。
+fn create_capture_backend() -> Result<CaptureBackend, ScreenStreamError> {
+    // 排障开关：真机 DXGI 正常时也要能单独验证 GDI 链路，
+    // 否则兜底代码只有到虚拟机上才会第一次执行。
+    if std::env::var("SPECTER_SCREEN_CAPTURE").is_ok_and(|value| value.eq_ignore_ascii_case("gdi"))
+    {
+        warn!("SPECTER_SCREEN_CAPTURE=gdi：按配置强制使用 GDI 兜底采集");
+        return create_gdi_backend();
+    }
+
+    match DxgiCapture::new() {
+        Ok(capture) => Ok(CaptureBackend::Dxgi(capture)),
+        Err(error) => {
+            warn!(
+                error = %error,
+                "DXGI 桌面采集初始化失败，改用 GDI BitBlt 兜底（分辨率与帧率不变）"
+            );
+            create_gdi_backend()
+        }
+    }
+}
+
+/// 创建 GDI 兜底后端：BitBlt 采集 + CPU NV12 转换 + WARP 软件编码。
+fn create_gdi_backend() -> Result<CaptureBackend, ScreenStreamError> {
+    let capture = GdiCapture::new()?;
+    let (device, context) = create_warp_device()?;
+    let cpu_converter = Nv12CpuConverter::new(capture.width(), capture.height())?;
+    info!(
+        width = capture.width(),
+        height = capture.height(),
+        "GDI 兜底采集已就绪（BitBlt → CPU NV12 → 软件 H.264）"
+    );
+    Ok(CaptureBackend::Gdi(GdiBackend { capture, cpu_converter, device, context }))
+}
+
+/// 创建 D3D11 WARP 软件设备，供 GDI 兜底路径的软件编码器使用。
+///
+/// 为什么不用原来的适配器：Basic Display Adapter 连 `D3D11CreateDevice`
+/// 都返回 `DXGI_ERROR_UNSUPPORTED`，只能走 WARP（CPU 光栅化）。
+/// 先带 `VIDEO_SUPPORT` 尝试（部分机器能借此暴露视频能力），
+/// 不支持时退回纯 BGRA；软件编码器只要求能创建 NV12 暂存纹理。
+fn create_warp_device() -> Result<(ID3D11Device, ID3D11DeviceContext), ScreenStreamError> {
+    /// 两次尝试的 (创建标志, 日志名称)。
+    const ATTEMPTS: [(D3D11_CREATE_DEVICE_FLAG, &str); 2] = [
+        (
+            D3D11_CREATE_DEVICE_FLAG(
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT.0 | D3D11_CREATE_DEVICE_VIDEO_SUPPORT.0,
+            ),
+            "BGRA+VIDEO",
+        ),
+        (D3D11_CREATE_DEVICE_FLAG(D3D11_CREATE_DEVICE_BGRA_SUPPORT.0), "BGRA"),
+    ];
+
+    let mut last_message = String::from("未执行任何创建尝试");
+    for (flags, label) in ATTEMPTS {
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+        let mut feature_level = D3D_FEATURE_LEVEL_11_0;
+        // SAFETY: 不传适配器表示由驱动类型决定设备；输出槽都是栈上变量，
+        // 成功后 COM 对象由本函数持有并交给调用方。
+        let result = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE(std::ptr::null_mut()),
+                flags,
+                Some(&WARP_FEATURE_LEVELS),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                Some(&mut feature_level),
+                Some(&mut context),
+            )
+        };
+        match result {
+            Ok(()) => match (device, context) {
+                (Some(device), Some(context)) => {
+                    info!(
+                        flags = label,
+                        feature_level = feature_level.0,
+                        "已创建 D3D11 WARP 设备（GDI 兜底）"
+                    );
+                    return Ok((device, context));
+                }
+                _ => last_message = String::from("D3D11CreateDevice 成功但没有返回设备或上下文"),
+            },
+            Err(error) => {
+                warn!(error = %error, flags = label, "创建 D3D11 WARP 设备失败");
+                last_message = format!("{error}");
+            }
+        }
+    }
+    Err(ScreenStreamError::WarpDevice { message: last_message })
+}
+
 /// 屏幕流编码管道。
 pub struct ScreenStreamer {
-    /// DXGI 桌面采集器（只采主屏）。
-    capture: DxgiCapture,
-    /// GPU 内 BGRA → NV12 转换器。
-    converter: Nv12Converter,
+    /// 桌面采集后端：DXGI 优先，GDI 兜底。
+    capture: CaptureBackend,
+    /// BGRA → NV12 转换器：DXGI 走 GPU，GDI 走 CPU。
+    converter: FrameConverter,
     /// H.264 编码器（硬件优先，软件兜底）。
     encoder: ScreenEncoder,
     /// 待发送帧队列，容量 2，满时丢最旧。
@@ -119,26 +428,16 @@ impl ScreenStreamer {
     ///
     /// 首帧立即请求 IDR，避免打开页面后先收到一串无法解码的 P 帧。
     pub fn new() -> Result<Self, ScreenStreamError> {
-        let capture = DxgiCapture::new()?;
-        let converter = Nv12Converter::new(
-            capture.device(),
-            capture.context(),
-            capture.width(),
-            capture.height(),
-            capture.rotation(),
-        )?;
-        let config = MfEncoderConfig::new(
-            converter.width(),
-            converter.height(),
-            DEFAULT_FPS,
-            DEFAULT_BITRATE_BPS,
-        );
-        let mut encoder = ScreenEncoder::new(capture.device(), capture.context(), config)?;
+        // 先试 DXGI；虚拟机 / Basic Display Adapter 会自动落到 GDI 兜底。
+        let capture = create_capture_backend()?;
+        let (converter, mut encoder) = build_components(&capture, false)?;
         encoder.request_keyframe();
 
         info!(
             width = converter.width(),
             height = converter.height(),
+            capture = capture.kind(),
+            converter = converter.kind(),
             hardware = encoder.is_hardware(),
             encoder = encoder.encoder_name(),
             "屏幕流管道已创建"
@@ -238,44 +537,87 @@ impl ScreenStreamer {
         Ok(ready)
     }
 
-    /// 抓一帧并提交给编码器；无论成功失败都保证释放 DXGI 帧。
+    /// 抓一帧并提交给编码器。
+    ///
+    /// DXGI 分支无论成功失败都保证释放帧；GDI 分支没有「持有帧」的概念，
+    /// 每拍抓一张新位图、上传后走同一条转换与编码链路。
     fn submit_one_frame(&mut self) -> Result<(), ScreenStreamError> {
-        let outcome = self.capture.acquire_with_timeout(NON_BLOCKING_ACQUIRE_MS)?;
-        let captured = match outcome {
-            CaptureOutcome::Frame(frame) => {
-                self.captured_frames = self.captured_frames.saturating_add(1);
-                // 真正抓到画面才算恢复，重绑成功本身不能清零退避。
-                self.rebuild_backoff.record_success();
-                frame
-            }
-            CaptureOutcome::NoChange => {
-                self.no_change_calls = self.no_change_calls.saturating_add(1);
-                // 能正常返回「无变化」说明复制会话是活的，同样算恢复。
-                self.rebuild_backoff.record_success();
-                // 桌面没变化：复用上一张画面，避免编码器和接收端一起「冻住」。
-                return self.submit_idle_frame();
-            }
-            CaptureOutcome::AccessLost => {
-                // 锁屏、改分辨率、UAC 切换都会走到这里。绝不能每拍重建：
-                // 短时间反复创建设备会让驱动累积显存，最终整机内存耗尽。
-                return self.handle_access_lost();
-            }
-        };
-
+        // 时间戳必须在借用采集后端之前取，避免同一作用域里同时可变借 self。
         let timestamp_100ns = self.elapsed_100ns();
-        let converted =
-            self.converter.convert(captured.texture()).map_err(ScreenStreamError::Convert);
 
-        // DXGI 规定拿到帧后必须 ReleaseFrame，否则下一次抓帧会一直失败。
-        if let Err(error) = self.capture.release() {
-            return Err(ScreenStreamError::Capture(error));
+        match &mut self.capture {
+            CaptureBackend::Dxgi(capture) => {
+                let outcome = capture.acquire_with_timeout(NON_BLOCKING_ACQUIRE_MS)?;
+                let captured = match outcome {
+                    CaptureOutcome::Frame(frame) => {
+                        self.captured_frames = self.captured_frames.saturating_add(1);
+                        // 真正抓到画面才算恢复，重绑成功本身不能清零退避。
+                        self.rebuild_backoff.record_success();
+                        frame
+                    }
+                    CaptureOutcome::NoChange => {
+                        self.no_change_calls = self.no_change_calls.saturating_add(1);
+                        // 能正常返回「无变化」说明复制会话是活的，同样算恢复。
+                        self.rebuild_backoff.record_success();
+                        // 桌面没变化：复用上一张画面，避免编码器和接收端一起「冻住」。
+                        return self.submit_idle_frame();
+                    }
+                    CaptureOutcome::AccessLost => {
+                        // 锁屏、改分辨率、UAC 切换都会走到这里。绝不能每拍重建：
+                        // 短时间反复创建设备会让驱动累积显存，最终整机内存耗尽。
+                        return self.handle_access_lost();
+                    }
+                };
+
+                let converted = self.converter.convert_texture(captured.texture());
+
+                // DXGI 规定拿到帧后必须 ReleaseFrame，否则下一次抓帧会一直失败。
+                if let Err(error) = capture.release() {
+                    return Err(ScreenStreamError::Capture(error));
+                }
+
+                let slot = converted?;
+                // 有新画面就重置节拍：下一次静止可以立刻复送这张纹理。
+                self.idle_pacer.reset();
+                self.last_slot = Some(slot);
+                self.submit_slot(slot, timestamp_100ns)
+            }
+            CaptureBackend::Gdi(backend) => {
+                // 分辨率变化后采集器会自己重建位图；CPU 转换器和编码器都绑定
+                // 固定尺寸，必须跟着重建，否则会把错误长度的帧送进编码器。
+                let changed = backend.capture.sync_geometry()?;
+                if changed {
+                    let width = backend.capture.width();
+                    let height = backend.capture.height();
+                    Self::rebuild_gdi_components(backend, &mut self.encoder, width, height)?;
+                    info!(width, height, "GDI 采集几何变化，CPU 转换器与软件编码器已重建");
+                }
+
+                let frame = backend.capture.capture()?;
+                let nv12 = backend
+                    .cpu_converter
+                    .convert(frame.pixels())
+                    .map_err(ScreenStreamError::CpuConvert)?;
+                let accepted = self
+                    .encoder
+                    .try_submit_nv12(nv12, timestamp_100ns)
+                    .map_err(ScreenStreamError::Submit)?;
+
+                self.captured_frames = self.captured_frames.saturating_add(1);
+                self.rebuild_backoff.record_success();
+                self.idle_pacer.reset();
+                if accepted {
+                    self.submitted_frames = self.submitted_frames.saturating_add(1);
+                    Ok(())
+                } else {
+                    // 软件编码器同步路径偶尔会拒收（上一段输出还没取走）；
+                    // 这一帧直接丢弃，下一拍抓最新画面，符合实时桌面目标。
+                    self.submit_rejected = self.submit_rejected.saturating_add(1);
+                    debug!("GDI 路径编码器背压，丢弃当前帧");
+                    Ok(())
+                }
+            }
         }
-
-        let slot = converted?;
-        // 有新画面就重置节拍：下一次静止可以立刻复送这张纹理。
-        self.idle_pacer.reset();
-        self.last_slot = Some(slot);
-        self.submit_slot(slot, timestamp_100ns)
     }
 
     /// 桌面静止时按低频率复送上一张 NV12 纹理（约 2 fps）。
@@ -297,7 +639,7 @@ impl ScreenStreamer {
     fn submit_slot(&mut self, slot: usize, timestamp_100ns: i64) -> Result<(), ScreenStreamError> {
         let texture = self
             .converter
-            .texture(slot)
+            .gpu_texture(slot)
             .ok_or(ScreenStreamError::MissingConvertedTexture { slot })?;
         let accepted =
             self.encoder.try_submit(texture, timestamp_100ns).map_err(ScreenStreamError::Submit)?;
@@ -337,7 +679,12 @@ impl ScreenStreamer {
         // 仍可能立刻失效，只有抓到帧才能清零退避。
         let retry_delay = self.rebuild_backoff.record_retry(now);
         let failures = self.rebuild_backoff.consecutive_failures();
-        match self.capture.rebind() {
+        // GDI 后端没有「复制会话」，失效重绑只属于 DXGI。
+        let rebind_result = match &mut self.capture {
+            CaptureBackend::Dxgi(capture) => capture.rebind(),
+            CaptureBackend::Gdi(_) => return Ok(()),
+        };
+        match rebind_result {
             Err(error) => {
                 warn!(
                     error = %error,
@@ -409,25 +756,7 @@ impl ScreenStreamer {
         &mut self,
         force_software: bool,
     ) -> Result<(), ScreenStreamError> {
-        let converter = Nv12Converter::new(
-            self.capture.device(),
-            self.capture.context(),
-            self.capture.width(),
-            self.capture.height(),
-            self.capture.rotation(),
-        )?;
-        let config = MfEncoderConfig::new(
-            converter.width(),
-            converter.height(),
-            DEFAULT_FPS,
-            DEFAULT_BITRATE_BPS,
-        );
-        // force_software=true 用于硬件卡死看门狗：跳过硬件枚举，直接建软件编码器。
-        let mut encoder = if force_software {
-            ScreenEncoder::new_software(self.capture.device(), self.capture.context(), config)?
-        } else {
-            ScreenEncoder::new(self.capture.device(), self.capture.context(), config)?
-        };
+        let (converter, mut encoder) = build_components(&self.capture, force_software)?;
         encoder.request_keyframe();
 
         self.converter = converter;
@@ -437,6 +766,7 @@ impl ScreenStreamer {
         info!(
             width = self.converter.width(),
             height = self.converter.height(),
+            converter = self.converter.kind(),
             hardware = self.encoder.is_hardware(),
             "屏幕流管道已重建"
         );
@@ -450,27 +780,10 @@ impl ScreenStreamer {
     /// 本函数只用于硬件看门狗和重绑失败后的兜底。
     fn rebuild_pipeline(&mut self, force_software: bool) -> Result<(), ScreenStreamError> {
         // 先全部建好再替换：中途失败时旧管道仍然完整，不会留下
-        // 「采集器新、转换器旧」的半成品状态。
-        let capture = DxgiCapture::new()?;
-        let converter = Nv12Converter::new(
-            capture.device(),
-            capture.context(),
-            capture.width(),
-            capture.height(),
-            capture.rotation(),
-        )?;
-        let config = MfEncoderConfig::new(
-            converter.width(),
-            converter.height(),
-            DEFAULT_FPS,
-            DEFAULT_BITRATE_BPS,
-        );
-        // force_software=true 用于硬件卡死看门狗：跳过硬件枚举，直接建软件编码器。
-        let mut encoder = if force_software {
-            ScreenEncoder::new_software(capture.device(), capture.context(), config)?
-        } else {
-            ScreenEncoder::new(capture.device(), capture.context(), config)?
-        };
+        // 「采集器新、转换器旧」的半成品状态。重建同样走「DXGI 优先、
+        // GDI 兜底」，避免现场偶发的设备创建失败把整条流打死。
+        let capture = create_capture_backend()?;
+        let (converter, mut encoder) = build_components(&capture, force_software)?;
         encoder.request_keyframe();
 
         self.capture = capture;
@@ -482,9 +795,30 @@ impl ScreenStreamer {
         info!(
             width = self.converter.width(),
             height = self.converter.height(),
+            converter = self.converter.kind(),
             hardware = self.encoder.is_hardware(),
             "屏幕流管道已重建"
         );
+        Ok(())
+    }
+
+    /// GDI 采集分辨率变化后重建 CPU 转换器与软件编码器。
+    ///
+    /// 编码器尺寸在配置阶段固定，分辨率一变就必须重建；这里只替换
+    /// `backend` 里的转换器和传入的编码器，不动采集器与 WARP 设备。
+    fn rebuild_gdi_components(
+        backend: &mut GdiBackend,
+        encoder: &mut ScreenEncoder,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ScreenStreamError> {
+        let converter = Nv12CpuConverter::new(width, height)?;
+        let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, DEFAULT_BITRATE_BPS);
+        let mut new_encoder =
+            ScreenEncoder::new_software(backend.device(), backend.context(), config)?;
+        new_encoder.request_keyframe();
+        backend.cpu_converter = converter;
+        *encoder = new_encoder;
         Ok(())
     }
     /// 相对推流起点的微秒数，单位 100 纳秒，供 MF 编码器做时间戳。
@@ -510,6 +844,8 @@ impl ScreenStreamer {
         let in_flight =
             self.submitted_frames.saturating_sub(self.emitted_packets).saturating_sub(skipped);
         info!(
+            capture = self.capture.kind(),
+            converter = self.converter.kind(),
             hardware = self.encoder.is_hardware(),
             encoder = self.encoder.encoder_name(),
             submitted = self.submitted_frames,
@@ -572,21 +908,40 @@ impl std::fmt::Debug for ScreenStreamer {
 /// 屏幕流管道错误。
 #[derive(Debug, thiserror::Error)]
 pub enum ScreenStreamError {
-    /// 采集器初始化或抓帧失败。
+    /// 采集器初始化或抓帧失败（DXGI 路径）。
     #[error("桌面采集失败：{0}")]
     Capture(#[from] DxgiCaptureError),
+
+    /// GDI 兜底采集失败（BitBlt / GetDIBits）。
+    #[error("GDI 兜底采集失败：{0}")]
+    GdiCapture(#[from] GdiCaptureError),
+
+    /// 兜底用的 D3D11 WARP 设备创建失败。
+    #[error("创建 D3D11 WARP 设备失败：{message}")]
+    WarpDevice {
+        /// 最后一次创建尝试的错误文本，含 HRESULT。
+        message: String,
+    },
 
     /// 转换器初始化失败。
     #[error("创建 NV12 转换器失败：{0}")]
     ConverterCreate(#[from] Nv12ConverterError),
 
+    /// CPU 版转换器初始化失败。
+    #[error("创建 CPU NV12 转换器失败：{0}")]
+    CpuConverterCreate(#[from] Nv12CpuError),
+
     /// 编码器初始化失败。
     #[error("创建 H.264 编码器失败：{0}")]
     EncoderCreate(#[from] MfEncoderError),
 
-    /// 单帧颜色转换失败。
+    /// 单帧颜色转换失败（GPU 路径）。
     #[error("BGRA 转 NV12 失败：{0}")]
     Convert(#[source] Nv12ConverterError),
+
+    /// 单帧颜色转换失败（CPU 兜底路径）。
+    #[error("CPU BGRA 转 NV12 失败：{0}")]
+    CpuConvert(#[source] Nv12CpuError),
 
     /// 编码器拒绝接收输入（非背压类错误）。
     #[error("提交编码帧失败：{0}")]
@@ -595,6 +950,15 @@ pub enum ScreenStreamError {
     /// 编码器取码流失败。
     #[error("读取编码输出失败：{0}")]
     Poll(#[source] MfEncoderError),
+
+    /// 转换器类型与采集后端不匹配（内部状态不一致）。
+    #[error("转换器模式不匹配：期望 {expected}，实际 {actual}")]
+    ConverterMode {
+        /// 调用方期望的转换器类型。
+        expected: &'static str,
+        /// 当前实际持有的类型。
+        actual: &'static str,
+    },
 
     /// 转换器返回了槽位下标，但对应纹理不存在（内部状态不一致）。
     #[error("转换器没有返回槽位 {slot} 的输出纹理")]
@@ -633,5 +997,38 @@ mod tests {
     fn packet_to_screen_frame_maps_non_keyframe_flag() {
         let frame = packet_to_screen_frame(8, 43, &sample_packet(false));
         assert!(!frame.flags.is_keyframe());
+    }
+
+    /// GDI 兜底链路的端到端冒烟测试：抓屏 → CPU NV12 → H.264。
+    ///
+    /// 默认忽略：需要真实桌面、D3D11 运行库和可用的软件编码器，
+    /// 由人工在目标机上执行：
+    /// `cargo test -p specter --lib gdi_capture_path_smoke -- --ignored --test-threads=1`
+    #[test]
+    #[ignore = "需要真实桌面与 D3D11 设备，手动在目标机运行"]
+    fn gdi_capture_path_smoke() {
+        // SAFETY: 测试进程单线程运行，设置的环境变量只影响本进程后续调用。
+        unsafe {
+            std::env::set_var("SPECTER_SCREEN_CAPTURE", "gdi");
+            std::env::set_var("SPECTER_SCREEN_SOFTWARE", "1");
+        }
+
+        let mut streamer = ScreenStreamer::new().expect("GDI 兜底管道应创建成功");
+        assert_eq!(streamer.width() % 2, 0, "宽度必须是偶数");
+        assert_eq!(streamer.height() % 2, 0, "高度必须是偶数");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut frames = 0usize;
+        while Instant::now() < deadline && frames == 0 {
+            frames += streamer.pump().expect("pump 不应失败").len();
+            std::thread::sleep(Duration::from_millis(33));
+        }
+
+        // SAFETY: 同 set_var；清掉变量，避免影响同进程里的其他测试。
+        unsafe {
+            std::env::remove_var("SPECTER_SCREEN_CAPTURE");
+            std::env::remove_var("SPECTER_SCREEN_SOFTWARE");
+        }
+        assert!(frames > 0, "5 秒内没有产出任何 H.264 帧");
     }
 }

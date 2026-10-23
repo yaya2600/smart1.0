@@ -207,6 +207,15 @@ pub enum MfEncoderError {
         actual: u32,
     },
 
+    /// 直接提交 CPU NV12 时，帧长度与编码器输入缓冲区不一致。
+    #[error("CPU NV12 帧长度不符：期望 {expected} 字节，实际 {actual} 字节")]
+    Nv12SizeMismatch {
+        /// 编码器输入缓冲区应有的字节数。
+        expected: usize,
+        /// 调用方实际传入的字节数。
+        actual: usize,
+    },
+
     /// 输入纹理尺寸与配置不一致。
     #[error(
         "输入纹理尺寸不符：期望 {expected_width}x{expected_height}，实际 {actual_width}x{actual_height}"

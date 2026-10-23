@@ -218,6 +218,23 @@ impl ScreenEncoder {
         }
     }
 
+    /// 直接送一帧 CPU 内存里的 NV12（GDI 兜底路径专用）。
+    ///
+    /// 硬件编码器只接受 GPU 纹理，因此这里明确报错；调用方在 GDI 路径
+    /// 一律使用软件编码器。`Ok(false)` 语义与 [`Self::try_submit`] 相同。
+    pub fn try_submit_nv12(
+        &mut self,
+        nv12: &[u8],
+        timestamp_100ns: i64,
+    ) -> Result<bool, MfEncoderError> {
+        match self {
+            Self::Software(encoder) => encoder.try_submit_nv12(nv12, timestamp_100ns),
+            Self::Hardware(_) => Err(MfEncoderError::InvalidConfig(
+                "硬件编码器不接受 CPU NV12，GDI 路径必须使用软件编码器",
+            )),
+        }
+    }
+
     /// 取走已编码码流。
     pub fn poll(&mut self, wait: Duration) -> Result<Vec<EncodedPacket>, MfEncoderError> {
         match self {
