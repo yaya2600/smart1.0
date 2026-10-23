@@ -7,12 +7,18 @@ use std::time::{Duration, Instant};
 
 use specter::screen::{CaptureOutcome, DxgiCapture};
 
-/// 采样时长，单位秒。5 秒足够覆盖一次静止桌面与若干次刷新。
-const SAMPLE_SECONDS: u64 = 5;
+/// 默认采样时长，单位秒。5 秒足够覆盖一次静止桌面与若干次刷新。
+const DEFAULT_SAMPLE_SECONDS: u64 = 5;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 允许用第一个命令行参数覆盖采样时长，方便一边操作桌面一边长时间观察。
+    let sample_seconds = std::env::args()
+        .nth(1)
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(DEFAULT_SAMPLE_SECONDS);
     let mut capture = DxgiCapture::new()?;
-    println!("采集就绪: {}x{}", capture.width(), capture.height());
+    println!("采集就绪: {}x{}，采样 {} 秒", capture.width(), capture.height(), sample_seconds);
 
     let start = Instant::now();
     let mut frames: u64 = 0;
@@ -22,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut accumulated_max: u32 = 0;
     let mut protected_frames: u64 = 0;
 
-    while start.elapsed() < Duration::from_secs(SAMPLE_SECONDS) {
+    while start.elapsed() < Duration::from_secs(sample_seconds) {
         match capture.acquire()? {
             CaptureOutcome::Frame(frame) => {
                 frames += 1;

@@ -573,6 +573,8 @@ impl MfH264Encoder {
             }
 
             let event_type = unsafe { event.GetType() }.map_err(MfEncoderError::GetEvent)?;
+
+            tracing::trace!(event_type = format_args!("0x{:08X}", event_type), "收到编码器事件");
             if event_type == METransformNeedInput.0 as u32 {
                 self.needs_input = true;
             } else if event_type == METransformHaveOutput.0 as u32 {
@@ -628,7 +630,12 @@ impl MfH264Encoder {
                 }
             }
             // 这是正常的「暂时没有输出」，不是错误。
-            Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {}
+            Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                tracing::debug!(
+                    frames_submitted = self.frames_submitted,
+                    "HaveOutput 事件但 ProcessOutput 仍缺输入"
+                );
+            }
             Err(error) => {
                 return Err(MfEncoderError::ProcessOutput {
                     frames_submitted: self.frames_submitted,
@@ -715,6 +722,14 @@ pub(crate) fn packet_from_sample(
             prefix.extend_from_slice(&data);
             data = prefix;
         }
+    }
+
+    // 编码器预热阶段偶尔会吐出未初始化的垃圾样本（历史实测：整段除首字节
+    // 外全是 0xFF）。没有 Annex-B 起始码的数据任何解码器都无法使用，
+    // 直接丢弃，避免污染接收端的参考帧链。
+    if !has_annex_b_start_code(&data) {
+        tracing::debug!(bytes = data.len(), keyframe, "编码输出缺少 Annex-B 起始码，丢弃该段");
+        return Ok(None);
     }
 
     Ok(Some(EncodedPacket { data, timestamp_100ns, duration_100ns, keyframe }))
@@ -850,6 +865,14 @@ fn configure_candidate(
         stream_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
     let output_buffer_size = stream_info.cbSize;
 
+    tracing::debug!(
+        encoder = %encoder_name,
+        is_async,
+        provides_samples = output_provides_samples,
+        buffer_size = output_buffer_size,
+        input_streams = stream_info.dwFlags,
+        "编码器类型协商完成"
+    );
     // 有些驱动把 SPS/PPS 放在输出类型的属性里，提前取出来备用。
     let sequence_header = read_sequence_header(&output_type);
 
@@ -1099,6 +1122,19 @@ pub(crate) fn nal_positions(data: &[u8]) -> Vec<(usize, usize, u8)> {
     positions
 }
 
+/// 判断数据里是否至少有一个 Annex-B 起始码（三字节或四字节）。
+///
+/// 四字节起始码 0x00 00 00 01 自身包含三字节模式 0x00 00 01，
+/// 因此只需要扫描三字节模式即可，不必单独判断。
+pub(crate) fn has_annex_b_start_code(data: &[u8]) -> bool {
+    if data.len() < START_CODE_LEN_3 {
+        return false;
+    }
+    // 窗口长度固定为 3，最后一个可比较位置是 len - 3。
+    (0..=data.len() - START_CODE_LEN_3)
+        .any(|index| data[index] == 0 && data[index + 1] == 0 && data[index + 2] == 1)
+}
+
 /// 判断码流里是否含指定类型的 NAL。
 pub(crate) fn contains_nal(data: &[u8], nal_type: u8) -> bool {
     nal_positions(data).iter().any(|(_, _, found)| *found == nal_type)
@@ -1184,6 +1220,16 @@ mod tests {
         let positions = nal_positions(&stream);
         assert_eq!(positions.len(), 1);
         assert_eq!(positions.first().map(|(start, _, _)| *start), Some(0));
+    }
+
+    #[test]
+    fn rejects_payload_without_start_code() {
+        let garbage = [0x00u8, 0xFF, 0xFF, 0xFF, 0xFF];
+        assert!(!has_annex_b_start_code(&garbage));
+        assert!(has_annex_b_start_code(&[0, 0, 1, 0x65]));
+        assert!(has_annex_b_start_code(&[0, 0, 0, 1, 0x67]));
+        // 起始码出现在中间也算合法：编码器可能把 AUD 放在最前面。
+        assert!(has_annex_b_start_code(&[0x09, 0x10, 0, 0, 1, 0x65]));
     }
 
     #[test]

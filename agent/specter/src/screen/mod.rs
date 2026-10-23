@@ -40,3 +40,15 @@ pub use mf_encoder::{
 pub use mf_software_encoder::MfSoftwareH264Encoder;
 #[cfg(windows)]
 pub use nv12_converter::{Nv12Converter, Nv12ConverterError};
+
+#[cfg(windows)]
+pub mod stream;
+
+#[cfg(windows)]
+pub mod stream_idle;
+
+#[cfg(windows)]
+pub mod stream_rebuild;
+
+#[cfg(windows)]
+pub use stream::{ScreenStreamError, ScreenStreamer};

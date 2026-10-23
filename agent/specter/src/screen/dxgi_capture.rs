@@ -10,15 +10,18 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
 };
+use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11CreateDevice,
-    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY,
+};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_SESSION_DISCONNECTED,
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput,
-    IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+    IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::core::{Error as WinError, Interface};
 
@@ -193,7 +196,7 @@ impl DxgiCapture {
                 &adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE(std::ptr::null_mut()),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 Some(&FEATURE_LEVELS),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -205,11 +208,19 @@ impl DxgiCapture {
             let device = device.ok_or(DxgiCaptureError::Incomplete("ID3D11Device"))?;
             let context = context.ok_or(DxgiCaptureError::Incomplete("ID3D11DeviceContext"))?;
 
-            let output1: IDXGIOutput1 =
-                output.cast().map_err(DxgiCaptureError::DuplicationCreation)?;
-            let duplication =
-                output1.DuplicateOutput(&device).map_err(DxgiCaptureError::DuplicationCreation)?;
-
+            // 硬件 H.264 编码器通过 DXGI 设备管理器直接读显存，要求设备在创建时
+            // 带 VIDEO_SUPPORT；同时编码工作会发生在 MF 的线程里，必须打开
+            // 多线程保护，否则驱动侧访问同一设备可能未定义。
+            match device.cast::<ID3D10Multithread>() {
+                Ok(multithread) => {
+                    // 本函数整体已在 unsafe 块内；返回值只表示此前的保护状态，
+                    // 我们只关心「设置成功」，无需读取。
+                    let _ = multithread.SetMultithreadProtected(true);
+                }
+                Err(error) => tracing::debug!(%error, "设备不支持 ID3D10Multithread，跳过线程保护"),
+            }
+            // 复制会话的创建逻辑与重绑共用，避免两条路径行为漂移。
+            let duplication = create_duplication(&device, &output)?;
             // 复制描述里的模式尺寸就是桌面像素尺寸，S5 按它预分配 NV12 纹理。
             let desc = duplication.GetDesc();
             let width = desc.ModeDesc.Width;
@@ -242,6 +253,59 @@ impl DxgiCapture {
                 rotation: desc.Rotation,
             })
         }
+    }
+
+    /// 在现有 D3D11 设备上重新绑定桌面复制会话。
+    ///
+    /// 锁屏、UAC、改分辨率会让旧 `IDXGIOutputDuplication` 失效，但 D3D11
+    /// 设备本身通常仍然有效。这里只替换复制接口，不创建新设备、不重建
+    /// 视频处理器和编码器；只有分辨率或旋转真的变化时，返回 `true`
+    /// 让上层重建依赖尺寸的 NV12 转换器和编码器。
+    ///
+    /// 返回 `Ok(false)` 表示设备与尺寸都可继续复用。
+    pub fn rebind(&mut self) -> Result<bool, DxgiCaptureError> {
+        // 旧会话已经失效，ReleaseFrame 大概率也失败；这里只尽力归还，
+        // 失败不能阻塞重绑，否则锁屏后会永远卡在旧会话上。
+        if self.frame_held {
+            self.frame_held = false;
+            // SAFETY: duplication 在替换前仍然有效；返回值只用于排障。
+            if let Err(error) = unsafe { self.duplication.ReleaseFrame() } {
+                tracing::debug!(
+                    hr = format_args!("0x{:08X}", error.code().0 as u32),
+                    "失效会话释放旧帧失败，继续重绑"
+                );
+            }
+        }
+
+        // SAFETY: 工厂只用于枚举输出，返回的接口在函数结束前保持有效。
+        let factory: IDXGIFactory1 =
+            unsafe { CreateDXGIFactory1().map_err(DxgiCaptureError::FactoryCreation)? };
+        let (_adapter, output) = select_primary_output(&factory)?;
+        let duplication = create_duplication(&self.device, &output)?;
+
+        // SAFETY: duplication 刚创建且有效，GetDesc 只写入栈上结构体。
+        let desc = unsafe { duplication.GetDesc() };
+        let width = desc.ModeDesc.Width;
+        let height = desc.ModeDesc.Height;
+        if width == 0 || height == 0 {
+            return Err(DxgiCaptureError::InvalidDimensions { width, height });
+        }
+        let geometry_changed =
+            width != self.width || height != self.height || desc.Rotation != self.rotation;
+
+        self.duplication = duplication;
+        self.width = width;
+        self.height = height;
+        self.rotation = desc.Rotation;
+
+        tracing::info!(
+            width,
+            height,
+            rotation = desc.Rotation.0,
+            geometry_changed,
+            "桌面复制会话已重新绑定（复用 D3D11 设备）"
+        );
+        Ok(geometry_changed)
     }
 
     /// 抓一帧。
@@ -383,6 +447,35 @@ impl Drop for DxgiCapture {
     }
 }
 
+/// 在当前 D3D11 设备上为指定输出建立桌面复制会话。
+///
+/// 初始化与「会话失效后重绑」共用本函数，确保两条路径对 `DuplicateOutput1`
+/// 的降级规则完全一致。设备由调用方持有，函数本身不创建设备。
+fn create_duplication(
+    device: &ID3D11Device,
+    output: &IDXGIOutput,
+) -> Result<IDXGIOutputDuplication, DxgiCaptureError> {
+    // SAFETY: device/output 由调用方保证在调用期间有效；返回的复制接口
+    // 由调用方持有，直到下一次重绑或对象销毁。
+    unsafe {
+        // 优先使用 IDXGIOutput5：明确声明只要 BGRA8，避免部分驱动在
+        // HDR/广色域桌面上返回无法直接编码的 FP16 纹理。
+        if let Ok(output5) = output.cast::<IDXGIOutput5>() {
+            match output5.DuplicateOutput1(device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]) {
+                Ok(duplication) => {
+                    tracing::info!("桌面复制使用 DuplicateOutput1（BGRA8）");
+                    return Ok(duplication);
+                }
+                Err(error) => tracing::warn!(
+                    hr = format_args!("0x{:08X}", error.code().0 as u32),
+                    "DuplicateOutput1 失败，退回老接口"
+                ),
+            }
+        }
+        let output1: IDXGIOutput1 = output.cast().map_err(DxgiCaptureError::DuplicationCreation)?;
+        output1.DuplicateOutput(device).map_err(DxgiCaptureError::DuplicationCreation)
+    }
+}
 /// 遍历适配器与输出，返回主屏所在的适配器和输出。
 ///
 /// 选中适配器很重要：D3D11 设备必须建在该适配器上，否则 `DuplicateOutput` 会失败。

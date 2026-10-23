@@ -10,6 +10,8 @@ import { useNavigate } from "react-router-dom";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
 import { useScreenStream } from "../lib/useScreenStream";
+import { startScreenStream, stopScreenStream } from "../lib/screenStreamCommand";
+import { useToast } from "../components/ui/toast";
 import type { ScreenStreamStatus } from "../lib/useScreenStream";
 import { formatBytes } from "../lib/payloadFormat";
 import { IconClose, IconMonitor, IconWarning } from "../components/icons";
@@ -65,6 +67,25 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
 
   const { status, error, codec, stats, restart } = useScreenStream(agentId, onFrame);
 
+  // 页面打开即让 agent 开始推流：agent 只在收到 2590 后才创建采集管道。
+  // 这里不等待 WebSocket 握手完成——两者独立，谁先成功都不影响最终出帧；
+  // 订阅端错过前几帧也没关系，编码器每 5 秒会补一个关键帧。
+  const toast = useToast();
+  useEffect(() => {
+    if (!agentId) return;
+    let cancelled = false;
+    startScreenStream(agentId).catch((reason: unknown) => {
+      if (cancelled) return;
+      const message = reason instanceof Error ? reason.message : String(reason);
+      toast(`屏幕流启动失败：${message}`, "error");
+    });
+    return () => {
+      cancelled = true;
+      // 离开页面必须停流：否则 agent 会一直采集/编码，白烧 GPU 和带宽。
+      // 停止失败不提示：页面已卸载，用户看不到，留待下次进入时重新下发。
+      stopScreenStream(agentId).catch(() => undefined);
+    };
+  }, [agentId, toast]);
   // agent 候选项：与首页、交互终端同源
   const options = useMemo(
     () => sessions.map((row: SessionRecord) => ({ id: row.id, label: row.host })),

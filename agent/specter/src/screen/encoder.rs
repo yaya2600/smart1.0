@@ -18,6 +18,47 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID
 use super::mf_encoder::{EncodedPacket, MfEncoderConfig, MfEncoderError, MfH264Encoder};
 use super::mf_software_encoder::MfSoftwareH264Encoder;
 
+/// 强制走软件编码的环境变量名。
+///
+/// 取值为 `1` / `true` / `yes`（不区分大小写）时直接跳过硬件编码器。
+/// 用于在已知硬件驱动不稳定的机器上做端到端验证，也可作为线上应急开关。
+const SOFTWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_SOFTWARE";
+
+/// 强制走硬件编码的环境变量名。
+///
+/// 只供排障使用：即使编码器命中下面的崩溃名单，也仍然尝试硬件路径。
+const HARDWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_HARDWARE";
+
+/// 已知会让宿主进程直接崩溃的硬件编码器名称片段。
+///
+/// 2026-10-23 本机实测：`AMDh264Encoder` 在首次提交 DXGI surface 时
+/// 触发 `atiumd6a.dll` 内的 0xC0000005，进程没有任何 Rust 侧兜底机会。
+/// 名称来自 MFT 枚举结果；命中后不进入提交路径，直接改用软件编码。
+const KNOWN_CRASHING_ENCODER_MARKERS: &[&str] = &["AMDh264Encoder"];
+
+/// 判断环境变量文本是否表示「开启」：`1` / `true` / `yes`（忽略大小写）。
+///
+/// 单独抽成纯函数，方便单元测试覆盖各种写法，不需要真的改进程环境。
+fn parse_flag_value(value: &str) -> bool {
+    let value = value.trim();
+    value.eq_ignore_ascii_case("1")
+        || value.eq_ignore_ascii_case("true")
+        || value.eq_ignore_ascii_case("yes")
+}
+
+/// 读取布尔型环境变量；变量不存在或取值不认识时一律按关闭处理。
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).map(|value| parse_flag_value(&value)).unwrap_or(false)
+}
+
+/// 判断编码器名称是否命中已知崩溃名单。
+///
+/// 用「包含」而不是「等于」：不同驱动的友好名可能带厂商后缀，
+/// 例如 `AMDh264Encoder (MFT)`。
+fn is_known_crashing_encoder(name: &str) -> bool {
+    KNOWN_CRASHING_ENCODER_MARKERS.iter().any(|marker| name.contains(marker))
+}
+
 /// 屏幕编码器：硬件优先，软件兜底。
 pub enum ScreenEncoder {
     /// 硬件编码器（S6）：NV12 纹理直接进 MFT，像素不过 CPU。
@@ -28,24 +69,47 @@ pub enum ScreenEncoder {
 
 impl ScreenEncoder {
     /// 创建编码器：硬件可用就用硬件，否则自动降级到软件。
+    ///
+    /// 选择顺序：
+    /// 1. `SPECTER_SCREEN_SOFTWARE` 为真 → 直接软件；
+    /// 2. 硬件编码器名称命中崩溃名单 → 软件（`SPECTER_SCREEN_HARDWARE` 可强制覆盖）；
+    /// 3. 硬件枚举/协商失败 → 软件；
+    /// 4. 两条路都失败才返回错误。
     pub fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         config: MfEncoderConfig,
     ) -> Result<Self, MfEncoderError> {
+        if env_flag(SOFTWARE_ENCODER_ENV) {
+            tracing::info!(
+                variable = SOFTWARE_ENCODER_ENV,
+                "环境变量要求强制软件编码，跳过硬件编码器"
+            );
+            return Self::new_software(device, context, config);
+        }
+
         match MfH264Encoder::new(device, config) {
-            Ok(encoder) => Ok(Self::Hardware(encoder)),
+            Ok(encoder) => {
+                let name = encoder.encoder_name();
+                let known_crashing = is_known_crashing_encoder(name);
+                if known_crashing && !env_flag(HARDWARE_ENCODER_ENV) {
+                    tracing::warn!(encoder = name, "硬件编码器命中已知崩溃名单，改用软件编码器");
+                    // 显式释放：不把已知不稳定的 MFT 留在进程里。
+                    drop(encoder);
+                    return Self::new_software(device, context, config);
+                }
+                Ok(Self::Hardware(encoder))
+            }
             Err(hardware_error) => {
                 tracing::warn!(
                     %hardware_error,
                     "硬件 H.264 编码器不可用，改用软件编码器兜底"
                 );
-                match MfSoftwareH264Encoder::new(device, context, config) {
-                    Ok(encoder) => Ok(Self::Software(encoder)),
-                    Err(software_error) => Err(MfEncoderError::NoUsableEncoder {
+                Self::new_software(device, context, config).map_err(|software_error| {
+                    MfEncoderError::NoUsableEncoder {
                         last_error: format!("硬件: {hardware_error}；软件: {software_error}"),
-                    }),
-                }
+                    }
+                })
             }
         }
     }
@@ -150,5 +214,35 @@ impl ScreenEncoder {
             Self::Hardware(encoder) => encoder.poll(wait),
             Self::Software(encoder) => encoder.poll(wait),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `1` / `true` / `yes`（含大小写与空白）都应视为开启。
+    #[test]
+    fn parse_flag_value_accepts_common_truthy_spellings() {
+        for value in ["1", "true", "TRUE", " yes ", "Yes"] {
+            assert!(parse_flag_value(value), "{value} 应被判定为开启");
+        }
+    }
+
+    /// 空串、0、其他文本必须按关闭处理，避免误伤硬件路径。
+    #[test]
+    fn parse_flag_value_rejects_other_values() {
+        for value in ["", "0", "false", "on", "yesplease"] {
+            assert!(!parse_flag_value(value), "{value} 不应被判定为开启");
+        }
+    }
+
+    /// 本机 AMD 编码器必须命中名单，其他编码器不能被误伤。
+    #[test]
+    fn known_crashing_encoder_matches_amd_only() {
+        assert!(is_known_crashing_encoder("AMDh264Encoder"));
+        assert!(is_known_crashing_encoder("AMDh264Encoder (MFT)"));
+        assert!(!is_known_crashing_encoder("NVIDIA H.264 Encoder MFT"));
+        assert!(!is_known_crashing_encoder("Microsoft H264 Video Encoder MFT"));
     }
 }

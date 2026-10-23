@@ -1,70 +1,83 @@
-# 待办：S11 屏幕流端到端联调（延迟 / 丢帧实测）
+# S11 屏幕流端到端联调：进度与验收清单
 
-> 状态：**未开工，已登记为待办（2026-10-23）**
+> 状态：**代码已完成，编译 / 单测 / release 构建全绿；运行时验收卡在本机 AMD 桌面复制异常，待整机重启后继续（2026-10-23）**
 > 关联：`docs/SCREEN-STREAM-PROTOCOL.md` §S11、`docs/ROADMAP-v0.2.md`
 
 ---
 
-## 1. 目标
+## 1. 已完成
 
-起 teamserver + Windows agent（specter）+ master，用肉眼确认屏幕画面能从 agent 实时上屏，
-并给出可复现的**端到端延迟**与**丢帧率**数字。
+| 模块 | 文件 | 说明 |
+|---|---|---|
+| 采集 → 转换 → 编码单步管道 | `agent/specter/src/screen/stream.rs` | `pump()` 每次最多推进一帧，返回可发送的 `ScreenFrame` 列表 |
+| 2590 命令与推流节拍 | `agent/specter/src/agent/screen_bridge.rs` | `start` / `stop` 解析、33 ms 切片、连续 30 次失败自动停流 |
+| 两条主循环接入 | `agent/specter/src/agent/legacy_loop.rs`、`ecdh_loop.rs` | Legacy 与 ECDH 共用同一份 `screen_bridge` |
+| 静帧复用 | `agent/specter/src/screen/stream_idle.rs` | 桌面静止时按 2 fps 复送上一张 NV12 纹理，避免新订阅者黑屏 |
+| 失效退避 | `agent/specter/src/screen/stream_rebuild.rs` | 2 / 4 / 8 / 16 / 30 秒指数退避，5 个单测 |
 
-## 2. 先决条件：agent 侧推流还没写
+## 2. 本轮修复：`ACCESS_LOST` 导致的内存爆炸
 
-S1–S10 只完成了「协议 + teamserver + master」。**agent 侧没有任何代码会把编码帧发出去**，
-所以现在直接起服务是看不到画面的。证据：
+**现象**：agent 运行数分钟后进程私有内存涨到 30.8 GB，编码器报 `E_OUTOFMEMORY`，画面断流。
 
-| 事实 | 证据位置 |
-|---|---|
-| 2590 命令号已定义 | `common/src/demon/commands.rs:153`（`CommandScreenStream = 2590`） |
-| teamserver 2590 入口已实现 | `teamserver/src/dispatch/screen_stream.rs`、`teamserver/src/screen_stream.rs` |
-| master 订阅端点已实现 | `teamserver/src/websocket/screen.rs`、`master/src-tauri/src/screen_ws.rs` |
-| **specter 的 `dispatch()` 没有 2590 分支**，落到 `_ =>` 返回 unhandled | `agent/specter/src/dispatch/mod.rs:472` |
-| 全仓 `CommandScreenStream` 在 agent 侧零引用 | `Select-String` 扫描 `agent/specter` 无命中 |
-| 采集/转换/编码（S4–S7）只有探针示例，没接主循环 | `agent/specter/src/screen/` 下无 stream/queue 文件 |
+**证据**：agent INFO 日志连续出现「桌面复制会话失效」，间隔约 40 ms（即主循环每一拍），与内存曲线同步上涨。
 
-结论：S11 的「联调」本身依赖先补一块 agent 侧实现，不是单纯起进程。
+**根因**：旧实现每拍重建整条管道（D3D11 设备 + NV12 转换器 + MF 编码器）。`ACCESS_LOST`
+在锁屏 / 切分辨率 / UAC 安全桌面下会持续很久，于是每 40 ms 泄漏一整套显存对象。
 
-## 3. 开工顺序（每项一个模块，单项 ≤300 行）
+**修复**（`agent/specter/src/screen/stream.rs:321`）：
 
-### 3.1 `agent/specter/src/screen/stream.rs`（新建，约 250 行）
+1. 失效后进入指数退避，退避期内只打 `debug` 日志，不创建任何 GPU 对象；
+2. 恢复时优先在原地 `DxgiCapture::rebind()`（`agent/specter/src/screen/dxgi_capture.rs:266`），
+   只换 `IDXGIOutputDuplication`，复用现有 D3D11 设备；
+3. 只有宽 / 高 / 旋转变化时才重建转换器与编码器（`rebuild_pipeline_components`，`stream.rs:405`）；
+4. 重绑失败不再向上返回 `Err`（旧逻辑累计 30 次失败会直接停流），改为等下一个退避窗口；
+5. 真正抓到帧或明确返回 `NoChange` 才清零退避（`stream.rs:244`、`stream.rs:251`）。
 
-- 采集 → 转换 → 编码 的**非阻塞单步**接口：
-  `DxgiCapture::acquire()` → `Nv12Converter` → `ScreenEncoder::try_submit()` → `poll()`，
-  每调用一次最多推进一帧，返回 `Option<EncodedPacket>`。
-- 组帧复用 `common/src/demon/screen_stream.rs` 的 `ScreenFrame`（26 字节帧头 + 分片）。
-- 复用 common 现成的 `ScreenFrameQueue`（容量 2，drop-oldest）与 `ScreenKeyframeThrottle`
-  （丢帧后 250 ms 补关键帧、周期 5 s 兜底）。
-- 首帧立即 `request_keyframe()`，避免打开页面要等一个 GOP。
+## 3. 已验证（本机，2026-10-23）
 
-### 3.2 命令入口（约 80 行）
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 编译 | `cargo check -p specter --target x86_64-pc-windows-msvc` | 通过 |
+| 单测 | `cargo test -p specter --lib --target x86_64-pc-windows-msvc -- --test-threads=1` | **591 passed / 0 failed**（50.91s） |
+| 库 clippy | `cargo clippy -p specter --lib --target x86_64-pc-windows-msvc` | 0 warning |
+| release 构建 | `cargo build --release -p specter --target x86_64-pc-windows-msvc` | 通过 |
+| 联调（部分） | 下发 `2590 start` 后读 agent 日志 | agent `0x27D1A6F7` 上线，管道 `3440x1440`、软件编码 `H264 Encoder MFT` 启动成功 |
 
-- `CommandScreenStream` 载荷定义最小子命令：`[start u32 LE]` / `[stop u32 LE]`。
-- **两条主循环都要接**：`agent/specter/src/agent/legacy_loop.rs` 与
-  `agent/specter/src/agent/ecdh_loop.rs`；默认走 ECDH，只接 legacy 等于没接。
-- specter 是 `#[tokio::main(flavor = "current_thread")]`（`agent/specter/src/main.rs:16`），
-  **不能 `spawn` 阻塞任务**；推流必须做成主循环每轮 `poll_once()` 的有限步进。
-- 帧出口复用现有 `send_callback_raw(command_id, request_id, payload)`
-  （`agent/specter/src/agent/legacy_loop.rs:461`），command_id 固定 2590。
+## 4. 当前阻塞：本机 DXGI 抓不到帧
 
-### 3.3 关键帧反向通道（阶段 1a 可先留空，但要在文档里标清楚）
+`cargo run -p specter --example dxgi_diag --target x86_64-pc-windows-msvc` 的稳定输出：
 
-- teamserver `request_keyframe` 目前是空操作（`teamserver/src/websocket/screen.rs:331`）。
-- 若不补，弱网丢关键帧后最长要等 20 秒（GOP=600 @30fps）才恢复。
+```text
+输出 0: \\.\DISPLAY17 attached=true rect=(0,0 3440x1440) rotation=1
+DuplicateOutput1(BGRA8) 失败 hr=0x887A0004   （DXGI_ERROR_UNSUPPORTED）
+DuplicateOutput1(FP16)  失败 hr=0x887A0004
+DuplicateOutput(老接口)  成功
+抓帧 0/1/2 失败 hr=0x887A0027               （DXGI_ERROR_WAIT_TIMEOUT）
+```
 
-## 4. 联调步骤（实现完成后）
+同时 GDI 截图正常（3440x1440，能拍到桌面与窗口），动画测试窗口在动，说明**桌面本身在刷新，
+是桌面复制会话不出帧**。
 
-1. 起 teamserver：`target\debug\red-cell.exe --profile profiles\test.yaotl`
-   （Host `127.0.0.1:40056`，listener `0.0.0.0:19100`，API key `changeme-api-key`）。
-2. 构建并起 agent：`pwsh -File agent\specter\build-msvc-static.ps1`，
-   用 profile 的 listener 上线；确认 sessions 列表出现 agent。
-3. 起 master：`cd master; pnpm tauri dev`（`npm` 不在 PATH，必须 `pnpm`），
-   连接 `http://127.0.0.1:40056`，API key 用 profile 里的值。
-4. 发 2590 start，打开 Screen 页面，确认画面出现；再发 stop，确认码流停止。
-5. 全程不注入记事本等宿主进程；测试结束关掉所有测试进程。
+已尝试且无效：重启 DWM、`pnputil /restart-device` 重启显卡、`SC_MONITORPOWER` 唤醒显示器、
+切换分辨率、关闭显示器超时、程序化移动鼠标。重启显卡后 `DuplicateOutput` 从 `E_ACCESSDENIED`
+恢复为成功，但仍不出帧。
 
-## 5. 验收指标（S11 要交的数字）
+结论（据推测）：AMD 驱动在上一次硬编崩溃后进入降级状态，需要**整机重启**才能恢复桌面复制；
+该现象与本轮代码改动无关（修复前同样抓不到帧）。
+
+## 5. 重启后的验收步骤（按顺序执行）
+
+1. `dxgi_diag`：期望输出 `抓帧 0/1/2 成功`。
+2. `dxgi_rebind_probe`（`agent/specter/examples/dxgi_rebind_probe.rs`）：连续重绑 200 次；
+   验收标准是私有内存增量 < 几十 MB，且不随重绑次数线性增长。
+3. 起 teamserver（`target\debug\red-cell.exe --profile profiles\test.yaotl`）+ specter，
+   下发 `2590 start`，用 master 看画面。
+4. 每 10 秒采样一次 `PrivateMemorySize64`，连续观察 5~10 分钟：内存平稳、
+   `captured_frames` 持续增长、日志不再出现 40 ms 间隔的重建。
+5. 锁屏（Win+L）→ 解锁：日志应只出现 2/4/8/16/30 秒间隔的「仍在退避期」与「已重新绑定」，
+   解锁后恢复出帧。
+
+## 6. 验收指标
 
 | 指标 | 采集方式 |
 |---|---|
@@ -73,9 +86,10 @@ S1–S10 只完成了「协议 + teamserver + master」。**agent 侧没有任�
 | 帧率 / 码率 | master 页面底栏 `stats.fps` / `stats.bitrateKbps` |
 | 场景 | 静止桌面、拖动窗口、播放视频各 60 s，共 3 组 |
 
-## 6. 顺带确认的环境事实
+## 7. 环境事实
 
-- `target\debug\red-cell.exe` 已存在；`target\release\red-cell.exe` 不存在。
-- `agent\specter\target\...\specter.exe` 不存在，需先构建。
-- `master\src-tauri\target\...\master.exe` 不存在，需 `pnpm tauri build` 或 `pnpm tauri dev`。
 - 起服务前确认没有残留的 `red-cell` / `specter` / `master` 进程。
+- `master` 启动：`cd master; pnpm tauri dev`（`npm` 不在 PATH）。
+- 本机 `AMDh264Encoder` 首次提交 DXGI surface 会 `0xC0000005` 崩溃，
+  `encoder.rs` 的 `KNOWN_CRASHING_ENCODER_MARKERS` 会强制走软件编码；
+  验证时保持 `SPECTER_SCREEN_SOFTWARE=1`。

@@ -81,6 +81,13 @@ export interface AgentTaskRequest {
   DemonID: string;
   /** 命令 id，非空十进制数字串：通用命令 `4112`，截图 `2510`。 */
   CommandID: string;
+  /**
+   * 原样透传给 agent 的二进制载荷（base64）。
+   *
+   * 只给「命令体不是命令行」的协议用，例如屏幕流 2590 的单字节动作位。
+   * teamserver 的 raw_task_payload 会优先取这个字段；不传时保持原有编码路径。
+   */
+  PayloadBase64?: string;
   /** 通用 shell 命令固定为 `create`；截图等命令省略。 */
   SubCommand?: string;
   /**

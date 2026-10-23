@@ -37,6 +37,10 @@ const NAL_TYPE_MASK: u8 = 0x1F;
 
 /// 主函数。
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 诊断期间打开 tracing：编码器事件与降级原因只写日志，不干扰控制台统计。
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
     let mut capture = DxgiCapture::new()?;
     let mut converter = Nv12Converter::new(
         capture.device(),

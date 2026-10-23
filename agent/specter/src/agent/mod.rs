@@ -29,6 +29,7 @@ use crate::transport::FallbackTransport;
 mod ecdh_loop;
 mod legacy_loop;
 mod pivot_bridge;
+mod screen_bridge;
 mod working_hours;
 
 /// Running state of a Specter agent session.
@@ -65,6 +66,19 @@ pub struct SpecterAgent {
     pub(super) bof_output_queue: BofOutputQueue,
     /// In-memory PowerShell script store for `CommandPsImport`.
     pub(super) ps_scripts: PsScriptStore,
+    /// 当前屏幕推流管道；None 表示未推流。
+    ///
+    /// 只在 Windows 构建存在：DXGI / Media Foundation 都是 Win32 COM 接口。
+    #[cfg(windows)]
+    pub(super) screen_stream: Option<crate::screen::ScreenStreamer>,
+    /// 启动推流时收到的请求 ID，回填到每个 2590 回调头。
+    ///
+    /// 服务端不依赖该值，仅用于让同一次推流的帧在抓包里可以归组。
+    #[cfg(windows)]
+    pub(super) screen_request_id: u32,
+    /// 连续推流失败次数；达到阈值自动停流，避免日志与 CPU 空转。
+    #[cfg(windows)]
+    pub(super) screen_error_streak: u32,
     /// Active ECDH session when `listener_pub_key` is set in config.
     ///
     /// When `Some`, all post-registration traffic uses AES-256-GCM session
@@ -118,6 +132,12 @@ impl SpecterAgent {
             job_store: JobStore::new(),
             bof_output_queue: coffeeldr::new_bof_output_queue(),
             ps_scripts: PsScriptStore::new(),
+            #[cfg(windows)]
+            screen_stream: None,
+            #[cfg(windows)]
+            screen_request_id: 0,
+            #[cfg(windows)]
+            screen_error_streak: 0,
             ecdh_session: None,
         })
     }
