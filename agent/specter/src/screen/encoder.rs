@@ -204,6 +204,14 @@ impl ScreenEncoder {
         }
     }
 
+    /// 已完成回读的帧数；硬件路径恒为 0。
+    pub fn copy_back_frames(&self) -> u64 {
+        match self {
+            Self::Hardware(_) => 0,
+            Self::Software(encoder) => encoder.copy_back_frames(),
+        }
+    }
+
     /// 送一帧 NV12 纹理。
     ///
     /// `Ok(false)` 表示编码器暂时不收，调用方应保留该帧稍后重试。

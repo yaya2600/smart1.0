@@ -508,6 +508,8 @@ pub struct ScreenStreamer {
     convert_elapsed: Duration,
     /// 累计提交编码器耗时（含软件编码本身的时间）。
     submit_elapsed: Duration,
+    /// 参与提交计时的次数，用于把累计耗时换算成单帧平均值。
+    submit_count: u64,
     /// 累计取编码输出的耗时。
     poll_elapsed: Duration,
     /// 累计 `pump()` 整体耗时（抓帧 + 转换 + 提交 + 取码流）。
@@ -568,6 +570,7 @@ impl ScreenStreamer {
             capture_elapsed: Duration::ZERO,
             convert_elapsed: Duration::ZERO,
             submit_elapsed: Duration::ZERO,
+            submit_count: 0,
             poll_elapsed: Duration::ZERO,
             pump_elapsed: Duration::ZERO,
             send_elapsed: Duration::ZERO,
@@ -723,6 +726,7 @@ impl ScreenStreamer {
                             .try_submit_nv12(&backend.last_nv12, timestamp_100ns)
                             .map_err(ScreenStreamError::Submit)?;
                         self.submit_elapsed += submit_start.elapsed();
+                        self.submit_count = self.submit_count.saturating_add(1);
 
                         self.captured_frames = self.captured_frames.saturating_add(1);
                         self.rebuild_backoff.record_success();
@@ -750,6 +754,7 @@ impl ScreenStreamer {
                             .try_submit_nv12(&backend.last_nv12, timestamp_100ns)
                             .map_err(ScreenStreamError::Submit)?;
                         self.submit_elapsed += submit_start.elapsed();
+                        self.submit_count = self.submit_count.saturating_add(1);
                         self.idle_reused = self.idle_reused.saturating_add(1);
                         if accepted {
                             self.submitted_frames = self.submitted_frames.saturating_add(1);
@@ -788,6 +793,7 @@ impl ScreenStreamer {
                     .try_submit_nv12(nv12, timestamp_100ns)
                     .map_err(ScreenStreamError::Submit)?;
                 self.submit_elapsed += submit_start.elapsed();
+                self.submit_count = self.submit_count.saturating_add(1);
 
                 self.captured_frames = self.captured_frames.saturating_add(1);
                 self.rebuild_backoff.record_success();
@@ -827,8 +833,11 @@ impl ScreenStreamer {
             .converter
             .gpu_texture(slot)
             .ok_or(ScreenStreamError::MissingConvertedTexture { slot })?;
+        let submit_start = Instant::now();
         let accepted =
             self.encoder.try_submit(texture, timestamp_100ns).map_err(ScreenStreamError::Submit)?;
+        self.submit_elapsed += submit_start.elapsed();
+        self.submit_count = self.submit_count.saturating_add(1);
         if accepted {
             self.submitted_frames = self.submitted_frames.saturating_add(1);
             Ok(())
@@ -1080,7 +1089,10 @@ impl ScreenStreamer {
             // 哪一段最大，优化就落在哪一段，不要靠猜。
             capture_ms = average_ms(self.capture_elapsed, self.captured_frames),
             convert_ms = average_ms(self.convert_elapsed, self.captured_frames),
-            submit_ms = average_ms(self.submit_elapsed, self.captured_frames),
+            submit_ms = average_ms(self.submit_elapsed, self.submit_count),
+            // 软件编码独有的 GPU→CPU 回读成本；硬件路径恒为 0。
+            copy_back_ms =
+                average_ms(self.encoder.copy_back_elapsed(), self.encoder.copy_back_frames()),
             poll_ms = average_ms(self.poll_elapsed, self.pump_calls),
             pump_ms = average_ms(self.pump_elapsed, self.pump_calls),
             send_ms = average_ms(self.send_elapsed, self.send_frames),

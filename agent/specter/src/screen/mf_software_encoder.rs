@@ -166,6 +166,8 @@ pub struct MfSoftwareH264Encoder {
     profile: u32,
     /// 累计 GPU→CPU 回读耗时（CopyResource + Map + 行拷贝 + Unmap）。
     copy_back_elapsed: Duration,
+    /// 已完成回读的帧数，用于把累计耗时换算成单帧平均值。
+    copy_back_frames: u64,
     /// MF 运行时守卫；必须保持在最后一个字段，保证先释放 COM 对象再 MFShutdown。
     #[allow(dead_code)]
     session: MfSession,
@@ -239,6 +241,7 @@ impl MfSoftwareH264Encoder {
                         encoder_name: configured.encoder_name,
                         profile: configured.profile,
                         copy_back_elapsed: Duration::ZERO,
+                        copy_back_frames: 0,
                         session,
                     });
                 }
@@ -296,6 +299,11 @@ impl MfSoftwareH264Encoder {
         self.copy_back_elapsed
     }
 
+    /// 已完成回读的帧数，与累计耗时配对换算单帧平均值。
+    pub fn copy_back_frames(&self) -> u64 {
+        self.copy_back_frames
+    }
+
     /// 把一张 NV12 纹理送进软件编码器。
     ///
     /// 返回 `Ok(true)` 表示已接收；`Ok(false)` 表示编码器暂时不收
@@ -324,6 +332,7 @@ impl MfSoftwareH264Encoder {
         let readback_start = Instant::now();
         let buffer = self.copy_texture_to_memory_buffer(texture)?;
         self.copy_back_elapsed += readback_start.elapsed();
+        self.copy_back_frames = self.copy_back_frames.saturating_add(1);
 
         self.submit_buffer(&buffer, timestamp_100ns)
     }
