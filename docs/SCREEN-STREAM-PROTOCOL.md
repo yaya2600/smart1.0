@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1/S2 已实现（帧头编解码 + 分片重组），S3 起待实现**
+> 状态：**S1/S2/S3 已实现（帧头编解码 + 分片重组 + 发送队列），S4 起待实现**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -123,6 +123,9 @@ teamserver: 2590 handler -> [队列 2] -> WS 推送  满则丢最旧帧
 - 选 2 而不是更大：实时屏幕宁可丢帧也不攒延迟。攒 10 帧 = 333 ms 延迟。
 - `dropped_frames` 计数两端都要有，INFO 日志每 5 秒汇总一次
   （`screen stream agent=<id> sent=<n> dropped=<n> fps=<f>`）。
+- 队列实现已落在 `common/src/demon/screen_queue.rs`（`ScreenFrameQueue`），
+  agent 与 teamserver 共用：`push` 返回被丢帧信息，`stats()` 提供累计计数，
+  `take_keyframe_request()` 在丢帧后置位，提示编码器立刻补一个 IDR。
 - 关键帧丢失后接收端必须等下一个关键帧（`flags & 1`），不能拿 P 帧硬解。
 
 ---
