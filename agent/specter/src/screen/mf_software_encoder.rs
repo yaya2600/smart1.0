@@ -72,13 +72,13 @@ const MAX_OUTPUTS_PER_POLL: usize = 8;
 ///
 /// 取值来自 Windows SDK `codecapi.h` 的 `eAVEncCommonRateControlMode` 枚举：
 /// CBR = 0、PeakConstrainedVBR = 1、UnconstrainedVBR = 2、Quality = 3。
-/// 系统软件编码器默认走不受约束的 VBR，会按分辨率预分配巨大的码控缓冲；
-/// 显式声明 CBR 是让缓冲池按目标码率而不是按像素数分配的关键。
+/// 系统软件编码器默认走不受约束的 VBR；CBR 本身不会改变已建好的帧池大小，
+/// 它的作用是与下面的缓冲参数一起，在类型协商之前把码控参数固定下来。
 const RATE_CONTROL_CBR: u32 = 0;
 
 /// CBR 码控缓冲区的时长，单位毫秒。
 ///
-/// 1 秒足以平滑帧间码率波动，又不会像默认值那样按分辨率预留上百 MB。
+/// 1 秒足以平滑帧间码率波动，是码控缓冲的时长口径；真正缩小帧池靠的是设置时机。
 const RATE_CONTROL_BUFFER_MS: u32 = 1000;
 
 /// 毫秒到秒的换算除数；BufferSize 的单位是比特，需要按秒折算。
