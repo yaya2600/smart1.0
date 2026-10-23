@@ -43,6 +43,25 @@
 | release 构建 | `cargo build --release -p specter --target x86_64-pc-windows-msvc` | 通过 |
 | 联调（部分） | 下发 `2590 start` 后读 agent 日志 | agent `0x27D1A6F7` 上线，管道 `3440x1440`、软件编码 `H264 Encoder MFT` 启动成功 |
 
+### 3.1 软件编码器内存修复（2026-10-23 实测）
+
+**根因**：系统 `mfH264Enc.dll` 在 `SetOutputType` 时按当时生效的码控参数预建内部帧池；
+旧代码先协商类型、后写 `ICodecAPI`，导致按默认 UnconstrainedVBR 建池，
+3440×1440 预占约 1.2 GB。
+
+**修复**：`agent/specter/src/screen/mf_software_encoder.rs` 的 `configure_candidate`
+改为先 `apply_codec_options()`，再 `SetOutputType` / `SetInputType`。
+
+| 分辨率 | 修复前私有提交内存 | 修复后 |
+|---|---:|---:|
+| 1280×720 | 308.5 MB | **89.6 MB** |
+| 1920×1080 | — | 151.3 MB |
+| 2560×1440 | — | 220.9 MB |
+| 3440×1440 | **1244.7 MB** | **284.1–284.7 MB** |
+
+首帧验证：`packets=1`、`bytes=15213`、`keyframe=true`，
+Annex-B 头 `00 00 00 01 09 10`（SPS/PPS 正常）。720p 同探针 `bytes=3249`。
+
 ## 4. 当前阻塞：本机 DXGI 抓不到帧
 
 `cargo run -p specter --example dxgi_diag --target x86_64-pc-windows-msvc` 的稳定输出：

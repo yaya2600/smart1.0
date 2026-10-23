@@ -26,6 +26,11 @@
 > **修订记录 v3.1（2026-10-24 凌晨，Spike A 实测后）**：补齐「编码输出 → HTTP 回调」
 > 的延迟与背压模型。结论：局域网沿用现有每帧新建 TCP 的路径即可（80 KiB/帧仅 0.17 ms）；
 > 公网 HTTPS 不能每帧握手；编码与发送之间必须有容量 2 的 drop-oldest 队列。详见 §2.5.6。
+>
+> **修订记录 v3.2（2026-10-23，软件编码器内存实测后）**：定位并修复系统软件编码器
+> `mfH264Enc.dll` 在 3440×1440 下预占约 1.2 GB 的问题。根因不是泄漏，而是
+> **`ICodecAPI` 参数设置时机晚于 `SetOutputType`**；把参数提前到类型协商前设置后，
+> 同分辨率私有内存从 1244 MB 降到 284 MB。详见 §5.4。
 
 ---
 
@@ -573,8 +578,57 @@ Rust 侧注意：
 ### 5.3 无硬件编码器时的兜底顺序
 
 1. 硬件 MFT 枚举为 0 → 直接用软件 MFT（同一条 `ScreenEncoder` 接口）。
-2. 软件 MFT 也失败 → 降分辨率 / 降帧率，并把错误上报 master，不静默黑屏。
-3. 不允许因为编码器不可用就阻塞整个 agent 主循环；屏幕流是可选能力。
+2. 软件 MFT 初始化时**先写 `ICodecAPI` 码控参数，再做类型协商**；顺序反了会让系统编码器
+   按默认参数预建巨大帧池（见 §5.4）。
+3. 软件 MFT 也失败 → 降分辨率 / 降帧率，并把错误上报 master，不静默黑屏。
+4. 不允许因为编码器不可用就阻塞整个 agent 主循环；屏幕流是可选能力。
+
+### 5.4 软件编码器内存根因（2026-10-23 实测定案）
+
+**现象**：`SPECTER_SCREEN_SOFTWARE=1`、3440×1440、30 fps 时，specter 私有提交内存
+持续上涨到 1.2 GB 以上；首帧能编码，但机器内存被大量占用。
+
+**根因**：系统自带 `mfH264Enc.dll`（`C:\Windows\System32\mfh264enc.dll`，
+10.0.26100.9549）在**第一次 `ProcessInput`** 时按当时的码控参数一次性建好内部帧池，
+规模约为 **1.5 × 像素数**。旧代码的顺序是：
+
+```text
+SetOutputType → SetInputType → apply_codec_options()
+```
+
+编码器在 `SetOutputType` 阶段就按默认 UnconstrainedVBR 建池，之后再写 CBR、缓冲大小
+都不会缩小已分配的池。参数回读虽然显示生效，但内存不动——这是之前误判为「参数无效」的原因。
+
+**修复**：把 `apply_codec_options()` 移到 `SetOutputType` **之前**：
+
+```text
+apply_codec_options() → SetOutputType → SetInputType
+```
+
+**实测**（同一探针、同一台机器、8 Mbps / 30 fps，单位为进程私有提交内存）：
+
+| 分辨率 | 旧顺序 | 新顺序 |
+|---|---:|---:|
+| 1280×720 | 308.5 MB | 89.6 MB |
+| 1920×1080 | — | 151.3 MB |
+| 2560×1440 | — | 220.9 MB |
+| 3440×1440 | **1244.7 MB** | **284.1–284.7 MB** |
+
+首帧输出验证：
+
+```text
+PROBE submitted accepted=true
+PROBE polled packets=1
+PROBE packet bytes=15213 keyframe=true ts=0 head=[00,00,00,01,09,10,00,00]
+```
+
+**ETW 证据**（旧版本，xperf `BASE+VIRT_ALLOC -stackwalk VirtualAlloc`）：
+第一次 `ProcessInput` 后 80 ms 内发生 2020 次 COMMIT，共 1229.8 MB；其中
+`mfh264enc.dll` 占 1915 次 / 1217.2 MB，本项目代码仅 7.2 MB。全部集中在编码器工作线程
+（tid 3152），排除「泄漏」和「多线程铺开」两种猜测。
+
+> 注：首次验证时曾用 `CODECAPI_AVEncNumWorkerThreads`、`CODECAPI_AVEncVideoMaxNumRefFrame`
+> 等参数做对照，均不能缩小帧池。真正起作用的是设置时机，不是某个单独参数。
 
 ---
 

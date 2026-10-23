@@ -29,16 +29,18 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncMPVDefaultBPictureCount,
-    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
-    ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform,
-    MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
-    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFNominalRange_16_235, MFT_ENUM_FLAG_LOCALMFT,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_FLAG_TRANSCODE_ONLY,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonMaxBitRate,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
+    CODECAPI_AVEncCommonRealTime, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
+    IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_NOTACCEPTING,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
+    MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
+    MF_MT_YUV_MATRIX, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
+    MFNominalRange_16_235, MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_FLAG_TRANSCODE_ONLY, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264,
     MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
     MFVideoTransferMatrix_BT709,
@@ -65,6 +67,22 @@ const DEFAULT_OUTPUT_BUFFER_BYTES: u32 = 4 * 1024 * 1024;
 /// 单次 `poll` 最多取走的输出段数。
 /// 同步编码器正常每帧只出一段；设上限是为了驱动异常时不死循环。
 const MAX_OUTPUTS_PER_POLL: usize = 8;
+
+/// `eAVEncCommonRateControlMode_CBR`：固定码率模式。
+///
+/// 取值来自 Windows SDK `codecapi.h` 的 `eAVEncCommonRateControlMode` 枚举：
+/// CBR = 0、PeakConstrainedVBR = 1、UnconstrainedVBR = 2、Quality = 3。
+/// 系统软件编码器默认走不受约束的 VBR，会按分辨率预分配巨大的码控缓冲；
+/// 显式声明 CBR 是让缓冲池按目标码率而不是按像素数分配的关键。
+const RATE_CONTROL_CBR: u32 = 0;
+
+/// CBR 码控缓冲区的时长，单位毫秒。
+///
+/// 1 秒足以平滑帧间码率波动，又不会像默认值那样按分辨率预留上百 MB。
+const RATE_CONTROL_BUFFER_MS: u32 = 1000;
+
+/// 毫秒到秒的换算除数；BufferSize 的单位是比特，需要按秒折算。
+const MILLIS_PER_SECOND: u32 = 1000;
 
 /// 单个软件候选编码器配置成功后的产物。
 struct ConfiguredSoftwareEncoder {
@@ -512,8 +530,10 @@ fn create_staging_texture(
 
 /// 配置单个软件候选编码器。
 ///
-/// 顺序：先输出类型、再输入类型；ICodecAPI 参数在类型协商之后设置
-/// （Windows 自带编码器接受这种顺序，激进地提前设置反而可能被拒绝）。
+/// 顺序（实测硬约束）：ICodecAPI 参数必须在 `SetOutputType` **之前**设置。
+/// 系统自带 `mfH264Enc.dll` 在类型协商时就按当时生效的码控参数预建内部帧池；
+/// 先协商后设参数会让帧池按默认 UnconstrainedVBR 建立，3440x1440 预占 1244 MB。
+/// 改成先设参数后，同分辨率降到 284 MB（4.4 倍）。
 fn configure_candidate(
     activate: &IMFActivate,
     config: MfEncoderConfig,
@@ -522,11 +542,12 @@ fn configure_candidate(
     // SAFETY: activate 由 MFTEnumEx 返回且在本函数内保持存活。
     let mft: IMFTransform = unsafe { activate.ActivateObject()? };
 
-    let (output_type, profile) = set_output_type(&mft, &config, &encoder_name)?;
-    set_input_type(&mft, &config, &encoder_name)?;
-
+    // 关键：ICodecAPI 必须在类型协商前设置，否则编码器按默认值预分配内部缓冲池。
     let codec_api: Option<ICodecAPI> = mft.cast().ok();
     apply_codec_options(codec_api.as_ref(), &config, &encoder_name);
+
+    let (output_type, profile) = set_output_type(&mft, &config, &encoder_name)?;
+    set_input_type(&mft, &config, &encoder_name)?;
 
     // 输出流信息决定我们要不要自己准备样本缓冲区。
     let stream_info = unsafe { mft.GetOutputStreamInfo(0)? };
@@ -665,6 +686,43 @@ fn apply_codec_options(api: Option<&ICodecAPI>, config: &MfEncoderConfig, encode
         return;
     };
 
+    // 低延迟模式：要求编码器不要建立多帧前瞻队列。
+    let low_latency = variant_bool(true);
+    // SAFETY: GUID 是 MF 静态常量，VARIANT 在调用期间存活。
+    if let Err(error) = unsafe { api.SetValue(&CODECAPI_AVEncCommonLowLatency, &low_latency) } {
+        tracing::debug!(encoder = %encoder_name, %error, "编码器不支持低延迟开关，继续");
+    }
+    // 码率控制模式必须显式指定：Windows 自带软件编码器的默认值是
+    // 「不受约束的 VBR」。真正决定帧池大小的是设置时机（见 configure_candidate）：
+    // CBR 等参数必须赶在 SetOutputType 之前写入，否则按默认值建池后改参数也不再生效。
+    // 这些参数单独在类型协商后设置时回读有效，但不会缩小已经建好的帧池。
+    set_codec_u32(
+        api,
+        &CODECAPI_AVEncCommonRateControlMode,
+        RATE_CONTROL_CBR,
+        encoder_name,
+        "码控模式(CBR)",
+    );
+    // 实时模式只接受 VT_BOOL；用 VT_UI4 会被系统编码器拒绝。
+    let real_time = variant_bool(true);
+    // SAFETY: GUID 是 MF 静态常量，VARIANT 在调用期间存活。
+    if let Err(error) = unsafe { api.SetValue(&CODECAPI_AVEncCommonRealTime, &real_time) } {
+        tracing::debug!(
+            encoder = %encoder_name,
+            %error,
+            "编码器不支持实时模式，继续"
+        );
+    }
+    set_codec_u32(
+        api,
+        &CODECAPI_AVEncCommonMaxBitRate,
+        config.bitrate_bps,
+        encoder_name,
+        "最大码率",
+    );
+    // BufferSize 的单位是比特：码率 × 缓冲时长（秒）。
+    let buffer_bits = config.bitrate_bps.saturating_mul(RATE_CONTROL_BUFFER_MS) / MILLIS_PER_SECOND;
+    set_codec_u32(api, &CODECAPI_AVEncCommonBufferSize, buffer_bits, encoder_name, "码控缓冲");
     set_codec_u32(
         api,
         &CODECAPI_AVEncCommonMeanBitRate,
