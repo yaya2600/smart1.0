@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1/S2/S3 已实现（帧头编解码 + 分片重组 + 发送队列），S4 起待实现**
+> 状态：**S1/S2/S3 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流），S4 起待实现**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -123,9 +123,18 @@ teamserver: 2590 handler -> [队列 2] -> WS 推送  满则丢最旧帧
 - 选 2 而不是更大：实时屏幕宁可丢帧也不攒延迟。攒 10 帧 = 333 ms 延迟。
 - `dropped_frames` 计数两端都要有，INFO 日志每 5 秒汇总一次
   （`screen stream agent=<id> sent=<n> dropped=<n> fps=<f>`）。
-- 队列实现已落在 `common/src/demon/screen_queue.rs`（`ScreenFrameQueue`），
-  agent 与 teamserver 共用：`push` 返回被丢帧信息，`stats()` 提供累计计数，
-  `take_keyframe_request()` 在丢帧后置位，提示编码器立刻补一个 IDR。
+- 队列实现在 `common/src/demon/screen_queue.rs`（`ScreenFrameQueue`），
+  节流器在 `common/src/demon/screen_keyframe.rs`（`ScreenKeyframeThrottle`），
+  agent 与 teamserver 共用。队列**只负责丢帧与计数，不自动请求 IDR**：
+  `push` 返回被丢帧信息，`stats()` 提供累计计数。
+- **不要每丢一帧就补关键帧。** 1080p 低延迟 H.264 的 IDR 通常是 P 帧的
+  4~20 倍（150~400 KB vs 8~35 KB；默认 20 Mbps 下实测平均 83 KB/帧，见
+  `SCREEN-ENCODER-RESEARCH.md` §2.5.2）。按 6 Mbps 链路算，一个 300 KB 的 IDR
+  要吃掉约 400 ms 的带宽预算；连续丢帧时逐帧补 IDR 会形成
+  「丢帧 -> 补 IDR -> 更拥塞 -> 再丢帧」的正反馈。
+- 关键帧请求统一走 `ScreenKeyframeThrottle`：同一时刻最多一个在途请求，
+  默认 1 秒内最多一次；新订阅者加入、暂停后恢复用 `force()` 立即出图。
+  接收端发现 `frame_seq` 跳号时，也可通过 WS 发 `request_keyframe`。
 - 关键帧丢失后接收端必须等下一个关键帧（`flags & 1`），不能拿 P 帧硬解。
 
 ---

@@ -8,9 +8,9 @@
 //! - agent 侧由编码线程 `push`、发送线程 `pop`；
 //! - teamserver 侧由 2590 回调 `push`、WS 推送任务 `pop`（S8 复用同一实现）。
 //!
-//! 队列满时丢弃的是整帧（阶段 1a 每帧一个回调），因此接收端的参考帧链会断。
-//! 这里用 `take_keyframe_request` 把「需要下一个 IDR」这件事显式交给编码器，
-//! 否则接收端只能等编码器自己的关键帧周期，画面会花屏几百毫秒。
+//! **丢帧不等于立刻补关键帧。** 是否请求 IDR 由
+//! [`ScreenKeyframeThrottle`](super::screen_keyframe::ScreenKeyframeThrottle)
+//! 统一节流，本模块只负责丢帧与计数。
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -82,11 +82,6 @@ pub struct ScreenFrameQueue {
     dropped_frames: u64,
     /// 累计丢弃的关键帧数。
     dropped_keyframes: u64,
-    /// 是否需要编码器立刻产出一个关键帧。
-    ///
-    /// 任何一帧被丢都会置位：P 帧丢失同样会打断参考链，接收端需要新的 IDR
-    /// 才能恢复。取走后清零，避免每帧都重复请求。
-    keyframe_request_pending: bool,
 }
 
 impl ScreenFrameQueue {
@@ -105,13 +100,13 @@ impl ScreenFrameQueue {
             delivered_frames: 0,
             dropped_frames: 0,
             dropped_keyframes: 0,
-            keyframe_request_pending: false,
         }
     }
 
     /// 把一帧放入队尾；队列已满时先丢队首（最旧）再入队。
     ///
-    /// 返回被丢弃帧的信息，调用方据此打日志与统计。
+    /// 返回被丢弃帧的信息，调用方据此打日志与统计。**不会**自动请求关键帧；
+    /// 需要恢复参考链时由调用方在节流后调用 `ScreenKeyframeThrottle::request`。
     pub fn push(&mut self, frame: ScreenFrame) -> ScreenEnqueueOutcome {
         self.pushed_frames = self.pushed_frames.saturating_add(1);
 
@@ -143,17 +138,9 @@ impl ScreenFrameQueue {
     /// 丢弃一帧，但不入队。
     ///
     /// 用于「当前没有订阅者 / 屏幕流未开启」的场景：帧已经编码出来了，
-    /// 直接扔掉并计数，避免无人观看时白白占内存。丢弃同样会置位关键帧请求，
-    /// 因为开启流之后接收端仍需要一个 IDR 才能起播。
+    /// 直接扔掉并计数，避免无人观看时白白占内存。
     pub fn discard(&mut self, frame: &ScreenFrame) {
         self.note_dropped_frame(frame);
-    }
-
-    /// 取走「需要关键帧」标志：返回 true 表示编码器应立即产出 IDR。
-    ///
-    /// 取走后清零，同一请求不会被重复消费。
-    pub fn take_keyframe_request(&mut self) -> bool {
-        std::mem::replace(&mut self.keyframe_request_pending, false)
     }
 
     /// 当前排队帧数，单位帧。
@@ -188,13 +175,12 @@ impl ScreenFrameQueue {
         }
     }
 
-    /// 记录一次丢弃：计数 + 关键帧子计数 + 置位关键帧请求。
+    /// 记录一次丢弃：只做计数，不产生任何请求。
     fn note_dropped_frame(&mut self, frame: &ScreenFrame) {
         self.dropped_frames = self.dropped_frames.saturating_add(1);
         if frame.flags.is_keyframe() {
             self.dropped_keyframes = self.dropped_keyframes.saturating_add(1);
         }
-        self.keyframe_request_pending = true;
     }
 }
 
@@ -215,7 +201,6 @@ impl fmt::Debug for ScreenFrameQueue {
             .field("delivered_frames", &self.delivered_frames)
             .field("dropped_frames", &self.dropped_frames)
             .field("dropped_keyframes", &self.dropped_keyframes)
-            .field("keyframe_request_pending", &self.keyframe_request_pending)
             .finish()
     }
 }
@@ -330,20 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn any_drop_requests_keyframe_once() {
-        let mut queue = ScreenFrameQueue::new();
-        assert!(!queue.take_keyframe_request());
-
-        queue.push(frame(0, false));
-        queue.push(frame(1, false));
-        queue.push(frame(2, false));
-
-        assert!(queue.take_keyframe_request(), "丢帧后必须请求关键帧");
-        assert!(!queue.take_keyframe_request(), "请求只能被消费一次");
-    }
-
-    #[test]
-    fn discard_without_consumer_counts_and_requests_keyframe() {
+    fn discard_without_consumer_counts_frame() {
         let mut queue = ScreenFrameQueue::new();
         queue.discard(&frame(7, true));
 
@@ -352,7 +324,6 @@ mod tests {
         assert_eq!(stats.dropped_keyframes, 1);
         assert_eq!(stats.pushed_frames, 0);
         assert_eq!(stats.len, 0);
-        assert!(queue.take_keyframe_request());
     }
 
     #[test]
