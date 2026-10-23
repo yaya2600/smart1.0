@@ -4,11 +4,13 @@ mod commands;
 mod envelope;
 mod error;
 mod package;
+mod screen_stream;
 
 pub use commands::*;
 pub use envelope::*;
 pub use error::*;
 pub use package::*;
+pub use screen_stream::*;
 
 /// Transport magic value used by Havoc Demon packets.
 pub const DEMON_MAGIC_VALUE: u32 = 0xDEAD_BEEF;

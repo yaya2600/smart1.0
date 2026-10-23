@@ -20,6 +20,11 @@ pub const WINDOWS_CMD_EXE_PATH: &str = r"C:\Windows\System32\cmd.exe";
 /// Decimal string representation of `DemonCommand::CommandScreenshot` (2510).
 pub const COMMAND_SCREENSHOT_ID: &str = "2510";
 
+/// `DemonCommand::CommandScreenStream`（2590）的十进制字符串形式。
+///
+/// 用于屏幕流回调的 `command_id` 字段；与截图 2510 完全隔离。
+pub const COMMAND_SCREEN_STREAM_ID: &str = "2590";
+
 /// Decimal string representation of `DemonCommand::CommandSleep` (11).
 pub const COMMAND_SLEEP_ID: &str = "11";
 
@@ -142,6 +147,10 @@ protocol_enum! {
         CommandMemFile = 2560,
         CommandPackageDropped = 2570,
         CommandHarvest = 2580,
+        /// 实时屏幕流：agent 主动上报 H.264 帧。
+        ///
+        /// 与截图 2510 不同，2590 不写 SQLite loot，也不广播 LootNew。
+        CommandScreenStream = 2590,
         CommandPersist = 3000,
     }
 }
@@ -423,6 +432,64 @@ mod tests {
     fn command_screenshot_id_matches_enum() {
         let expected = u32::from(DemonCommand::CommandScreenshot).to_string();
         assert_eq!(COMMAND_SCREENSHOT_ID, expected);
+    }
+
+    #[test]
+    fn command_screen_stream_id_is_2590() {
+        assert_eq!(u32::from(DemonCommand::CommandScreenStream), 2590);
+    }
+
+    #[test]
+    fn command_screen_stream_id_does_not_collide_with_existing_commands() {
+        // 列出 2590 之前已占用的全部命令号，逐一确认没有重复。
+        let existing = [
+            DemonCommand::CommandGetJob,
+            DemonCommand::CommandNoJob,
+            DemonCommand::CommandSleep,
+            DemonCommand::CommandProcList,
+            DemonCommand::CommandFs,
+            DemonCommand::CommandInlineExecute,
+            DemonCommand::CommandJob,
+            DemonCommand::CommandInjectDll,
+            DemonCommand::CommandInjectShellcode,
+            DemonCommand::CommandSpawnDll,
+            DemonCommand::CommandProcPpidSpoof,
+            DemonCommand::CommandToken,
+            DemonCommand::DemonInfo,
+            DemonCommand::CommandOutput,
+            DemonCommand::CommandError,
+            DemonCommand::CommandExit,
+            DemonCommand::CommandKillDate,
+            DemonCommand::BeaconOutput,
+            DemonCommand::DemonInit,
+            DemonCommand::CommandCheckin,
+            DemonCommand::CommandProc,
+            DemonCommand::CommandPsImport,
+            DemonCommand::CommandAssemblyInlineExecute,
+            DemonCommand::CommandAssemblyListVersions,
+            DemonCommand::CommandNet,
+            DemonCommand::CommandConfig,
+            DemonCommand::CommandScreenshot,
+            DemonCommand::CommandPivot,
+            DemonCommand::CommandTransfer,
+            DemonCommand::CommandSocket,
+            DemonCommand::CommandKerberos,
+            DemonCommand::CommandMemFile,
+            DemonCommand::CommandPackageDropped,
+            DemonCommand::CommandHarvest,
+            DemonCommand::CommandPersist,
+        ];
+        let screen_stream = u32::from(DemonCommand::CommandScreenStream);
+        let collisions =
+            existing.iter().filter(|command| u32::from(**command) == screen_stream).count();
+        assert_eq!(collisions, 0, "2590 与现有命令冲突");
+    }
+
+    #[test]
+    fn command_screen_stream_string_constant_matches_enum() {
+        let expected = u32::from(DemonCommand::CommandScreenStream).to_string();
+        assert_eq!(COMMAND_SCREEN_STREAM_ID, expected);
+        assert_eq!(COMMAND_SCREEN_STREAM_ID, "2590");
     }
 
     #[test]
