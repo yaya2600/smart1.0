@@ -24,6 +24,7 @@ pub mod pe_stomp;
 pub mod pivot;
 pub mod platform;
 pub mod protocol;
+pub mod screen;
 pub mod sleep_obf;
 pub mod socket;
 pub mod spoof;

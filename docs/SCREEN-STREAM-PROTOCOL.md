@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1/S2/S3 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流），S4 起待实现**
+> 状态：**S1/S2/S3/S4 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集），S5 起待实现**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -254,7 +254,7 @@ WebView2 自带 H.264 硬解码。优先级：
 | S1 | `CommandScreenStream = 2590` + 帧头编解码（`common/src/demon/screen_stream.rs`）+ T1、T2 | 约 220 行（含注释与测试） | 无 |
 | S2 | 组帧器 + T3 | 约 180 行 | S1 |
 | S3 | agent 侧发送队列（容量 2 + drop-oldest）+ 计数 | 约 150 行 | S1 |
-| S4 | DXGI 采集（Desktop Duplication，主屏） | 约 280 行 | 无（可与 S1 并行） |
+| S4 | DXGI 采集（Desktop Duplication，主屏）— **已实现**：`agent/specter/src/screen/dxgi_capture.rs`，真实桌面 3440x1440 取帧验证通过 | 约 420 行（含注释） | 无（可与 S1 并行） |
 | S5 | GPU 内 BGRA -> NV12（VideoProcessorBlt） | 约 250 行 | S4 |
 | S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟） | 约 300 行 | S5 |
 | S7 | 软件 MFT 兜底 | 约 200 行 | S6 |
@@ -267,7 +267,7 @@ WebView2 自带 H.264 硬解码。优先级：
 
 ## 9. 尚未验证（实现前必须承认的空白）
 
-1. 真实 DXGI Desktop Duplication 采集（Spike G/H 用的是 CPU 填纹理模拟，不是真抓屏）。
+1. ~~真实 DXGI Desktop Duplication 采集~~ — **已验证（2026-10-23）**：`dxgi_probe` 示例在 3440x1440 桌面上取样 5.01s，画面变化期间抓到 53 帧（10.6 fps，与测试窗口 120ms 换色节奏一致），`AccumulatedFrames` 最大 1（无累积丢帧）；桌面静止时按设计返回 `NoChange`。
 2. `ICodecAPI` 的码率与 `AVLowLatencyMode` 在真抓屏 + 真实运动画面下的效果。
 3. 无硬件编码器机器的软件 MFT 兜底实测。
 4. 公网高 RTT 下的吞吐与首帧时间。

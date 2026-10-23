@@ -39,6 +39,17 @@ zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(windows)'.dependencies]
 # Win32 API bindings for Windows-native metadata collection, token ops, etc.
+# 屏幕采集（S4 起）改用 `windows` crate：DXGI / D3D11 / Media Foundation 是
+# COM 接口，`windows-sys` 只有裸函数指针，手写 vtable 易错且难维护。
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

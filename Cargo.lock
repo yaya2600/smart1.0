@@ -6869,6 +6869,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webpki-roots 0.26.11",
+ "windows 0.61.3",
  "windows-sys 0.59.0",
  "zeroize",
 ]

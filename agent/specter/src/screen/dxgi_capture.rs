@@ -1,0 +1,406 @@
+//! Windows 主屏采集：DXGI Desktop Duplication。
+//!
+//! 设计要点：
+//! - 只采「主屏」：挑桌面坐标覆盖 (0,0) 的那个输出；
+//! - 全程 GPU 侧：`AcquireNextFrame` 拿到的就是显存里的纹理，不落 CPU；
+//! - 一帧一释放：DXGI 规定拿到帧后必须 `ReleaseFrame`，否则下一次抓帧必失败。
+#![allow(unsafe_code)]
+
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11CreateDevice,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_SESSION_DISCONNECTED,
+    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput,
+    IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+};
+use windows::core::{Error as WinError, Interface};
+
+/// `AcquireNextFrame` 的等待时长，单位毫秒。
+///
+/// 取 100ms 的理由：30fps 的帧间隔约 33ms，等 100ms 还没新帧说明桌面静止。
+/// 用较短超时把「没有新画面」变成可返回的 `NoChange`，而不是让调用线程无限阻塞，
+/// 上层才能在同一线程里处理暂停、断连、背压等状态。
+pub const DXGI_ACQUIRE_TIMEOUT_MS: u32 = 100;
+
+/// 枚举适配器时的上限。正常机器 1~3 个，取 8 是防御异常驱动无限返回。
+const MAX_ADAPTERS: u32 = 8;
+
+/// 单个适配器下枚举输出的上限。正常机器每个显卡 1~2 个输出，取 8 同理。
+const MAX_OUTPUTS_PER_ADAPTER: u32 = 8;
+
+/// 主屏判定用的桌面原点坐标。
+const PRIMARY_ORIGIN: i32 = 0;
+
+/// 初始化 D3D11 时请求的特性等级，从高到低尝试。
+/// 11.0 是 Desktop Duplication 与视频处理器的稳妥基线，10.1 作为老显卡兜底。
+const FEATURE_LEVELS: [windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL; 2] =
+    [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
+
+/// 一次抓帧的结果。
+pub enum CaptureOutcome {
+    /// 抓到新画面。调用方用完必须调用 [`DxgiCapture::release`]。
+    Frame(CapturedFrame),
+    /// 超时：这段时间内桌面没有变化（包括只有鼠标移动的情况）。
+    /// 不是错误，调用方可以稍后重试。
+    NoChange,
+    /// 复制会话失效：锁屏、切换分辨率、UAC 安全桌面、远程会话切换都会触发。
+    /// 调用方需要丢弃本对象并重新 [`DxgiCapture::new`]。
+    AccessLost,
+}
+
+/// 抓到的一帧桌面画面。
+///
+/// 内部持有 DXGI 桌面纹理的引用。**生命周期绑定在 [`DxgiCapture::release`] 之前**：
+/// 释放后纹理对象还在，但内容不再保证有效。
+pub struct CapturedFrame {
+    /// 桌面纹理，格式为 BGRA8（DXGI Desktop Duplication 的固定输出格式）。
+    texture: ID3D11Texture2D,
+    /// 纹理宽度，单位像素。
+    width: u32,
+    /// 纹理高度，单位像素。
+    height: u32,
+    /// 自上次抓帧以来系统累积的刷新次数；大于 1 说明中间的画面被丢掉了。
+    accumulated_frames: u32,
+    /// 是否检测到受保护内容（如 DRM 播放器），此时对应区域可能是黑块。
+    protected_content_masked_out: bool,
+}
+
+impl CapturedFrame {
+    /// 返回桌面纹理。S5 的视频处理器直接以它为输入，不做显存到内存的拷贝。
+    pub fn texture(&self) -> &ID3D11Texture2D {
+        &self.texture
+    }
+
+    /// 纹理宽度，单位像素。
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// 纹理高度，单位像素。
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// 系统累积的刷新次数。大于 1 表示抓帧跟不上刷新率，中间帧已丢。
+    pub fn accumulated_frames(&self) -> u32 {
+        self.accumulated_frames
+    }
+
+    /// 这一帧是否包含受保护内容（抓到的画面可能是黑块）。
+    pub fn protected_content_masked_out(&self) -> bool {
+        self.protected_content_masked_out
+    }
+}
+
+/// DXGI 采集的错误类型。
+#[derive(Debug, thiserror::Error)]
+pub enum DxgiCaptureError {
+    /// 创建 DXGI 工厂失败，通常是系统组件异常。
+    #[error("创建 DXGI 工厂失败：{0}")]
+    FactoryCreation(#[source] WinError),
+
+    /// 枚举不到任何显示输出，常见于无头服务器、会话 0 或显卡驱动异常。
+    #[error("没有可用的显示输出（找不到主屏）")]
+    NoOutput,
+
+    /// 创建 D3D11 设备失败，常见于显卡驱动缺失或远程桌面会话。
+    #[error("创建 D3D11 设备失败：{0}")]
+    DeviceCreation(#[source] WinError),
+
+    /// 系统返回成功但没给出对象，属于驱动行为异常。
+    #[error("系统未返回 {0}，D3D11/DXGI 调用结果不完整")]
+    Incomplete(&'static str),
+
+    /// 建立桌面复制会话失败。
+    /// 常见 HRESULT：`DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` 表示复制会话已满（系统上限 4 个），
+    /// `E_UNEXPECTED` 表示当前不是可交互的桌面会话（例如服务运行在会话 0）。
+    #[error("建立桌面复制会话失败：{0}")]
+    DuplicationCreation(#[source] WinError),
+
+    /// 抓帧失败，且不是超时或会话失效（这两类走正常返回值）。
+    #[error("抓帧失败：{0}")]
+    Acquire(#[source] WinError),
+
+    /// 桌面资源无法转换成 2D 纹理。
+    #[error("桌面资源转换为 ID3D11Texture2D 失败：{0}")]
+    ResourceCast(#[source] WinError),
+
+    /// 释放帧失败。
+    #[error("释放桌面帧失败：{0}")]
+    Release(#[source] WinError),
+
+    /// 上一帧还没释放就再次抓帧，DXGI 不允许这种调用顺序。
+    #[error("上一帧尚未释放，必须先调用 release()")]
+    FrameStillHeld,
+
+    /// 输出尺寸为 0，后续按此尺寸分配纹理会失败。
+    #[error("显示输出尺寸非法：{width}x{height}")]
+    InvalidDimensions {
+        /// 检测到的宽度，单位像素。
+        width: u32,
+        /// 检测到的高度，单位像素。
+        height: u32,
+    },
+}
+
+/// Windows 主屏采集器。
+///
+/// 单个实例对应一个桌面复制会话。DXGI 全系统最多允许 4 个并发会话，
+/// 因此全进程只应创建一个实例并复用。
+pub struct DxgiCapture {
+    /// D3D11 设备。S5 的视频处理器必须与本采集器使用同一个设备，否则纹理无法共享。
+    device: ID3D11Device,
+    /// 设备上下文。GPU 侧命令（如 VideoProcessorBlt）通过它提交。
+    context: ID3D11DeviceContext,
+    /// 桌面复制接口，负责取帧与释放帧。
+    duplication: IDXGIOutputDuplication,
+    /// 采集宽度，构造时从复制描述里读出，单位像素。
+    width: u32,
+    /// 采集高度，构造时从复制描述里读出，单位像素。
+    height: u32,
+    /// 当前是否持有一帧未释放。
+    frame_held: bool,
+}
+
+impl DxgiCapture {
+    /// 创建主屏采集器。
+    ///
+    /// 选屏规则：遍历所有适配器的所有输出，取桌面坐标覆盖 (0,0) 的那个（Windows 的主显示器）；
+    /// 若都不覆盖原点，退化为第一个可用输出。
+    pub fn new() -> Result<Self, DxgiCaptureError> {
+        // SAFETY: 以下调用只使用本函数内创建的 COM 对象，参数均为栈上有效指针；
+        // 返回的接口在 self 生命周期内保持存活。
+        unsafe {
+            let factory: IDXGIFactory1 =
+                CreateDXGIFactory1().map_err(DxgiCaptureError::FactoryCreation)?;
+            let (adapter, output) = select_primary_output(&factory)?;
+
+            let mut device: Option<ID3D11Device> = None;
+            let mut context: Option<ID3D11DeviceContext> = None;
+            let mut level = D3D_FEATURE_LEVEL_11_0;
+            // 传了显式适配器时驱动类型必须是 UNKNOWN（DXGI 的硬性约定）。
+            // BGRA_SUPPORT 必须带：否则后续视频处理器不接受桌面纹理的 BGRA 输入。
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE(std::ptr::null_mut()),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&FEATURE_LEVELS),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                Some(&mut level),
+                Some(&mut context),
+            )
+            .map_err(DxgiCaptureError::DeviceCreation)?;
+
+            let device = device.ok_or(DxgiCaptureError::Incomplete("ID3D11Device"))?;
+            let context = context.ok_or(DxgiCaptureError::Incomplete("ID3D11DeviceContext"))?;
+
+            let output1: IDXGIOutput1 =
+                output.cast().map_err(DxgiCaptureError::DuplicationCreation)?;
+            let duplication =
+                output1.DuplicateOutput(&device).map_err(DxgiCaptureError::DuplicationCreation)?;
+
+            // 复制描述里的模式尺寸就是桌面像素尺寸，S5 按它预分配 NV12 纹理。
+            let desc = duplication.GetDesc();
+            let width = desc.ModeDesc.Width;
+            let height = desc.ModeDesc.Height;
+            if width == 0 || height == 0 {
+                return Err(DxgiCaptureError::InvalidDimensions { width, height });
+            }
+
+            tracing::info!(
+                width,
+                height,
+                feature_level = format_args!("0x{:X}", level.0),
+                "DXGI 主屏采集已就绪"
+            );
+
+            Ok(Self { device, context, duplication, width, height, frame_held: false })
+        }
+    }
+
+    /// 抓一帧。
+    ///
+    /// 返回值区分三种情况：新帧 / 无变化 / 会话失效。只有真正的错误才走 `Err`。
+    pub fn acquire(&mut self) -> Result<CaptureOutcome, DxgiCaptureError> {
+        if self.frame_held {
+            return Err(DxgiCaptureError::FrameStillHeld);
+        }
+
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource: Option<IDXGIResource> = None;
+        // SAFETY: info / resource 都是栈上变量，指针在调用期间有效；
+        // duplication 来自 new()，未被释放。
+        let acquired = unsafe {
+            self.duplication.AcquireNextFrame(DXGI_ACQUIRE_TIMEOUT_MS, &mut info, &mut resource)
+        };
+
+        if let Err(error) = acquired {
+            let code = error.code();
+            if code == DXGI_ERROR_WAIT_TIMEOUT {
+                return Ok(CaptureOutcome::NoChange);
+            }
+            if code == DXGI_ERROR_ACCESS_LOST || code == DXGI_ERROR_SESSION_DISCONNECTED {
+                // 锁屏、改分辨率、UAC、远程会话切换都会走到这里，属于可恢复状态。
+                tracing::info!(
+                    hr = format_args!("0x{:08X}", code.0 as u32),
+                    "桌面复制会话失效，需要重建"
+                );
+                return Ok(CaptureOutcome::AccessLost);
+            }
+            return Err(DxgiCaptureError::Acquire(error));
+        }
+
+        let resource = match resource {
+            Some(resource) => resource,
+            None => {
+                // 已经拿到了帧却没给资源，必须补一次 ReleaseFrame，否则会话卡死。
+                let _ = unsafe { self.duplication.ReleaseFrame() };
+                return Err(DxgiCaptureError::Incomplete("IDXGIResource"));
+            }
+        };
+
+        // SAFETY: resource 是刚拿到的桌面资源，cast 只做 QueryInterface。
+        let texture: ID3D11Texture2D = match resource.cast() {
+            Ok(texture) => texture,
+            Err(error) => {
+                // 转换失败同样要先释放，避免桌面被永久锁住。
+                let _ = unsafe { self.duplication.ReleaseFrame() };
+                return Err(DxgiCaptureError::ResourceCast(error));
+            }
+        };
+
+        let mut texture_desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: 纹理刚创建且有效，指针指向栈上结构体。
+        unsafe { texture.GetDesc(&mut texture_desc) };
+
+        self.frame_held = true;
+        Ok(CaptureOutcome::Frame(CapturedFrame {
+            texture,
+            width: texture_desc.Width,
+            height: texture_desc.Height,
+            accumulated_frames: info.AccumulatedFrames,
+            protected_content_masked_out: info.ProtectedContentMaskedOut.as_bool(),
+        }))
+    }
+
+    /// 释放当前帧。抓下一帧前必须调用。
+    ///
+    /// 重复调用是安全的：没有待释放帧时直接返回 `Ok`。
+    pub fn release(&mut self) -> Result<(), DxgiCaptureError> {
+        if !self.frame_held {
+            return Ok(());
+        }
+        // 先清标记再释放：即使 ReleaseFrame 失败（例如会话已经断开），
+        // 也不要把对象永久卡在「持有帧」状态。
+        self.frame_held = false;
+        // SAFETY: duplication 有效，且当前确实持有一帧。
+        unsafe { self.duplication.ReleaseFrame() }.map_err(DxgiCaptureError::Release)
+    }
+
+    /// D3D11 设备。S5 创建视频处理器时必须复用这个设备。
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// D3D11 设备上下文，用于提交 GPU 侧命令。
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+
+    /// 采集宽度，单位像素。
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// 采集高度，单位像素。
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// 当前是否还有未释放的帧。
+    pub fn frame_held(&self) -> bool {
+        self.frame_held
+    }
+}
+
+impl Drop for DxgiCapture {
+    fn drop(&mut self) {
+        // 退出时若还持有帧，尽量归还，避免桌面复制会话残留锁定。
+        if self.frame_held {
+            // SAFETY: duplication 在 Drop 时仍然有效。
+            let released = unsafe { self.duplication.ReleaseFrame() };
+            if let Err(error) = released {
+                tracing::warn!(
+                    hr = format_args!("0x{:08X}", error.code().0 as u32),
+                    "退出时释放桌面帧失败"
+                );
+            }
+            self.frame_held = false;
+        }
+    }
+}
+
+/// 遍历适配器与输出，返回主屏所在的适配器和输出。
+///
+/// 选中适配器很重要：D3D11 设备必须建在该适配器上，否则 `DuplicateOutput` 会失败。
+fn select_primary_output(
+    factory: &IDXGIFactory1,
+) -> Result<(IDXGIAdapter1, IDXGIOutput), DxgiCaptureError> {
+    let mut fallback: Option<(IDXGIAdapter1, IDXGIOutput)> = None;
+
+    for adapter_index in 0..MAX_ADAPTERS {
+        // SAFETY: factory 有效；索引越界时 DXGI 返回 DXGI_ERROR_NOT_FOUND。
+        let adapter = match unsafe { factory.EnumAdapters1(adapter_index) } {
+            Ok(adapter) => adapter,
+            // 索引用尽，后面的编号必然也没有。
+            Err(_) => break,
+        };
+
+        for output_index in 0..MAX_OUTPUTS_PER_ADAPTER {
+            // SAFETY: adapter 有效；索引越界时返回 DXGI_ERROR_NOT_FOUND。
+            let output = match unsafe { adapter.EnumOutputs(output_index) } {
+                Ok(output) => output,
+                Err(_) => break,
+            };
+
+            if is_primary_output(&output) {
+                tracing::info!(adapter_index, output_index, "已选中主显示器输出");
+                return Ok((adapter, output));
+            }
+            if fallback.is_none() {
+                fallback = Some((adapter.clone(), output));
+            }
+        }
+    }
+
+    match fallback {
+        Some(pair) => {
+            tracing::warn!("没有找到覆盖桌面原点的输出，退化为第一个可用输出");
+            Ok(pair)
+        }
+        None => Err(DxgiCaptureError::NoOutput),
+    }
+}
+
+/// 判断输出是否为主显示器：桌面坐标覆盖 (0,0)。
+fn is_primary_output(output: &IDXGIOutput) -> bool {
+    // SAFETY: output 有效，GetDesc 只写栈上结构体。
+    let desc = unsafe { output.GetDesc() };
+    let desc = match desc {
+        Ok(desc) => desc,
+        Err(_) => return false,
+    };
+    let rect = desc.DesktopCoordinates;
+    rect.left <= PRIMARY_ORIGIN
+        && rect.top <= PRIMARY_ORIGIN
+        && rect.right > PRIMARY_ORIGIN
+        && rect.bottom > PRIMARY_ORIGIN
+}
