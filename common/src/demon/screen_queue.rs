@@ -8,9 +8,10 @@
 //! - agent 侧由编码线程 `push`、发送线程 `pop`；
 //! - teamserver 侧由 2590 回调 `push`、WS 推送任务 `pop`（S8 复用同一实现）。
 //!
-//! **丢帧不等于立刻补关键帧。** 是否请求 IDR 由
+//! **丢帧必须补关键帧，但不是每丢一帧补一个。** 队列只负责丢帧与计数，
+//! 并在返回值里报告「这一帧是溢出丢弃的」；真正的请求由调用方交给
 //! [`ScreenKeyframeThrottle`](super::screen_keyframe::ScreenKeyframeThrottle)
-//! 统一节流，本模块只负责丢帧与计数。
+//! 节流（丢帧路径默认 250 ms 合并一次），本模块不读时钟、不产生请求。
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -44,6 +45,17 @@ pub enum ScreenEnqueueOutcome {
         /// 日志里要能区分这种情况。
         was_keyframe: bool,
     },
+}
+
+impl ScreenEnqueueOutcome {
+    /// 本次入队是否丢弃了旧帧。
+    ///
+    /// 返回 `true` 表示接收端的参考链已断，调用方必须走
+    /// [`ScreenKeyframeCause::FrameLoss`](super::screen_keyframe::ScreenKeyframeCause::FrameLoss)
+    /// 这条补帧路径；`false` 表示正常入队，不需要额外请求 IDR。
+    pub fn dropped_frame(self) -> bool {
+        matches!(self, Self::DroppedOldest { .. })
+    }
 }
 
 /// 队列计数快照，供 INFO 日志每 5 秒汇总一次。
@@ -105,8 +117,11 @@ impl ScreenFrameQueue {
 
     /// 把一帧放入队尾；队列已满时先丢队首（最旧）再入队。
     ///
-    /// 返回被丢弃帧的信息，调用方据此打日志与统计。**不会**自动请求关键帧；
-    /// 需要恢复参考链时由调用方在节流后调用 `ScreenKeyframeThrottle::request`。
+    /// 返回被丢弃帧的信息，调用方据此打日志与统计。**不会**自动请求关键帧：
+    /// 返回 `DroppedOldest` 时，调用方必须立刻用当前单调时间调用
+    /// `ScreenKeyframeThrottle::request(now_us, ScreenKeyframeCause::FrameLoss)`。
+    /// 参考链已经断了，不补 IDR 就会一直花屏到下一次兜底（默认 5 秒）；
+    /// 连续丢帧由节流器按 250 ms 合并，不需要调用方自己去重。
     pub fn push(&mut self, frame: ScreenFrame) -> ScreenEnqueueOutcome {
         self.pushed_frames = self.pushed_frames.saturating_add(1);
 
@@ -138,7 +153,8 @@ impl ScreenFrameQueue {
     /// 丢弃一帧，但不入队。
     ///
     /// 用于「当前没有订阅者 / 屏幕流未开启」的场景：帧已经编码出来了，
-    /// 直接扔掉并计数，避免无人观看时白白占内存。
+    /// 直接扔掉并计数，避免无人观看时白白占内存。这类丢弃**不需要补 IDR**：
+    /// 没有接收端，也就没有参考链要恢复。
     pub fn discard(&mut self, frame: &ScreenFrame) {
         self.note_dropped_frame(frame);
     }
@@ -215,7 +231,11 @@ mod tests {
         ScreenFrame {
             frame_seq: seq,
             capture_ts_us: u64::from(seq) * 1_000,
-            flags: if keyframe { ScreenFrameFlags::keyframe() } else { ScreenFrameFlags::default() },
+            flags: if keyframe {
+                ScreenFrameFlags::keyframe()
+            } else {
+                ScreenFrameFlags::default()
+            },
             fragment_index: 0,
             fragment_total: 1,
             payload: vec![seq as u8; 4],
@@ -255,7 +275,10 @@ mod tests {
         queue.push(frame(1, false));
 
         let outcome = queue.push(frame(2, false));
-        assert_eq!(outcome, ScreenEnqueueOutcome::DroppedOldest { frame_seq: 0, was_keyframe: false });
+        assert_eq!(
+            outcome,
+            ScreenEnqueueOutcome::DroppedOldest { frame_seq: 0, was_keyframe: false }
+        );
 
         assert_eq!(queue.pop().expect("newest-2").frame_seq, 1);
         assert_eq!(queue.pop().expect("newest-1").frame_seq, 2);
@@ -277,7 +300,10 @@ mod tests {
 
         queue.push(frame(0, false));
         let outcome = queue.push(frame(1, false));
-        assert_eq!(outcome, ScreenEnqueueOutcome::DroppedOldest { frame_seq: 0, was_keyframe: false });
+        assert_eq!(
+            outcome,
+            ScreenEnqueueOutcome::DroppedOldest { frame_seq: 0, was_keyframe: false }
+        );
         assert_eq!(queue.pop().expect("remaining").frame_seq, 1);
     }
 
@@ -297,7 +323,10 @@ mod tests {
         assert_eq!(stats.delivered_frames, 2);
         assert_eq!(stats.dropped_frames, 8);
         // 入队 = 出队 + 丢弃 + 仍在队列，计数不能漏也不能重复。
-        assert_eq!(stats.pushed_frames, stats.delivered_frames + stats.dropped_frames + stats.len as u64);
+        assert_eq!(
+            stats.pushed_frames,
+            stats.delivered_frames + stats.dropped_frames + stats.len as u64
+        );
     }
 
     #[test]
@@ -307,7 +336,10 @@ mod tests {
         queue.push(frame(1, false));
 
         let outcome = queue.push(frame(2, false));
-        assert_eq!(outcome, ScreenEnqueueOutcome::DroppedOldest { frame_seq: 0, was_keyframe: true });
+        assert_eq!(
+            outcome,
+            ScreenEnqueueOutcome::DroppedOldest { frame_seq: 0, was_keyframe: true }
+        );
 
         let stats = queue.stats();
         assert_eq!(stats.dropped_frames, 1);
@@ -324,6 +356,21 @@ mod tests {
         assert_eq!(stats.dropped_keyframes, 1);
         assert_eq!(stats.pushed_frames, 0);
         assert_eq!(stats.len, 0);
+    }
+
+    #[test]
+    fn dropped_frame_helper_reports_reference_break() {
+        let mut queue = ScreenFrameQueue::new();
+        assert!(!ScreenEnqueueOutcome::Enqueued.dropped_frame(), "正常入队不需要补 IDR");
+
+        queue.push(frame(0, false));
+        queue.push(frame(1, false));
+        let outcome = queue.push(frame(2, false));
+        assert!(outcome.dropped_frame(), "溢出丢弃必须让调用方去补 IDR");
+        assert_eq!(
+            outcome,
+            ScreenEnqueueOutcome::DroppedOldest { frame_seq: 0, was_keyframe: false }
+        );
     }
 
     #[test]

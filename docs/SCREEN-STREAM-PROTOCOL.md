@@ -125,16 +125,34 @@ teamserver: 2590 handler -> [队列 2] -> WS 推送  满则丢最旧帧
   （`screen stream agent=<id> sent=<n> dropped=<n> fps=<f>`）。
 - 队列实现在 `common/src/demon/screen_queue.rs`（`ScreenFrameQueue`），
   节流器在 `common/src/demon/screen_keyframe.rs`（`ScreenKeyframeThrottle`），
-  agent 与 teamserver 共用。队列**只负责丢帧与计数，不自动请求 IDR**：
-  `push` 返回被丢帧信息，`stats()` 提供累计计数。
-- **不要每丢一帧就补关键帧。** 1080p 低延迟 H.264 的 IDR 通常是 P 帧的
-  4~20 倍（150~400 KB vs 8~35 KB；默认 20 Mbps 下实测平均 83 KB/帧，见
-  `SCREEN-ENCODER-RESEARCH.md` §2.5.2）。按 6 Mbps 链路算，一个 300 KB 的 IDR
-  要吃掉约 400 ms 的带宽预算；连续丢帧时逐帧补 IDR 会形成
-  「丢帧 -> 补 IDR -> 更拥塞 -> 再丢帧」的正反馈。
-- 关键帧请求统一走 `ScreenKeyframeThrottle`：同一时刻最多一个在途请求，
-  默认 1 秒内最多一次；新订阅者加入、暂停后恢复用 `force()` 立即出图。
-  接收端发现 `frame_seq` 跳号时，也可通过 WS 发 `request_keyframe`。
+  agent 与 teamserver 共用。队列**只负责丢帧与计数，不读时钟、不产生请求**：
+  `push` 返回 `DroppedOldest`（`dropped_frame() == true`）时，调用方必须
+  立即用当前单调时间走 `FrameLoss` 请求；`discard`（无订阅者）不补帧。
+  `stats()` 提供累计计数。
+- **丢帧必须补，但不是每丢一帧补一个。** H.264 的 P 帧只记录与参考帧的差，
+  中间断一帧，后面的 P 帧全部参考错误：不补 IDR 就会一直花屏到下一次兜底。
+  代价是 IDR 通常是 P 帧的 5~15 倍（150~400 KB vs 8~35 KB；默认 20 Mbps 下
+  实测平均 83 KB/帧，见 `SCREEN-ENCODER-RESEARCH.md` §2.5.2）。
+- 因此策略是「丢帧尽快补 + 周期兜底」两条独立路径，统一走
+  `ScreenKeyframeThrottle`，同一时刻最多一个在途请求：
+  - `FrameLoss`：`push` 返回 `DroppedOldest` 时立即请求，间隔 250 ms，
+    把一次网络抖动里的连续丢帧合并成一次 IDR；
+  - `PeriodicFallback`：兜底 5 秒。覆盖「没丢帧但解不出来」（首帧丢失、
+    解码器被重置、参考链在编码器侧重置）；
+  - `force()`：新订阅者加入、暂停恢复，无视间隔立即出图；
+  - 接收端发现 `frame_seq` 跳号时，也可通过 WS 发 `request_keyframe`。
+- 兜底间隔的带宽账（1080p30 / 5 Mbps，IDR 约 300 KB）：
+
+  | 兜底间隔 | IDR 平均占用 | 占码率 | 参考 |
+  |---|---|---|---|
+  | 1 秒 | 约 2.4 Mbps | 约 48% | 太贵 |
+  | 2 秒 | 约 1.2 Mbps | 约 24% | ryl 的取值 |
+  | **5 秒（本实现默认）** | **约 0.48 Mbps** | **约 10%** | 推荐 |
+
+  rustdesk 不设周期 GOP，完全靠「队列挤掉帧就发 `RefreshVideo`」按需请求
+  （`ref-rustdesk/src/client/io_loop.rs:1556`）；ryl 用 2 秒周期
+  （`ryl/plugins/remote-screen/master/BroadcastSourceHub.cpp:25`）。
+  本实现取两者之长：按需补帧保证恢复速度，5 秒兜底防止无声花屏。
 - 关键帧丢失后接收端必须等下一个关键帧（`flags & 1`），不能拿 P 帧硬解。
 
 ---
