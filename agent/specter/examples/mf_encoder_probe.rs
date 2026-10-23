@@ -1,7 +1,10 @@
-//! 手工验证 S6：DXGI 采集 → GPU 转 NV12 → MF 硬件 H.264 编码。
+//! 手工验证 S6/S7：DXGI 采集 → GPU 转 NV12 → MF H.264 编码。
 //!
-//! 运行：
+//! 运行（默认硬件优先、失败自动降级）：
 //! `cargo run -p specter --example mf_encoder_probe --target x86_64-pc-windows-msvc`
+//!
+//! 强制软件兜底（验证 S7）：
+//! `cargo run -p specter --example mf_encoder_probe --target x86_64-pc-windows-msvc -- --software`
 //!
 //! 判定标准：
 //! - 能枚举并配置成功一个硬件编码器；
@@ -13,15 +16,18 @@
 use std::time::{Duration, Instant};
 
 use specter::screen::{
-    CaptureOutcome, DEFAULT_BITRATE_BPS, DEFAULT_FPS, DxgiCapture, MfEncoderConfig, MfH264Encoder,
-    Nv12Converter,
+    CaptureOutcome, DEFAULT_BITRATE_BPS, DEFAULT_FPS, DxgiCapture, MfEncoderConfig, Nv12Converter,
+    ScreenEncoder,
 };
 
 /// 采样时长，单位秒。
 const SAMPLE_SECONDS: u64 = 5;
 
-/// 码流落盘路径，便于用播放器复核。
-const OUTPUT_PATH: &str = r"D:\claude\_mf_encoder_probe.h264";
+/// 硬件路径的码流落盘路径，便于用播放器复核。
+const HARDWARE_OUTPUT_PATH: &str = r"D:\claude\_mf_encoder_probe.h264";
+
+/// 软件兜底路径的码流落盘路径，与硬件分开，方便对比画质与体积。
+const SOFTWARE_OUTPUT_PATH: &str = r"D:\claude\_mf_software_probe.h264";
 
 /// Media Foundation 时间单位：1 秒 = 10,000,000 个 100 纳秒。
 const TIME_UNITS_PER_SECOND: i64 = 10_000_000;
@@ -55,9 +61,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         DEFAULT_FPS,
         DEFAULT_BITRATE_BPS,
     );
-    let mut encoder = MfH264Encoder::new(capture.device(), config)?;
+    // `--software` 强制软件路径，用于单独验证 S7；默认先试硬件、失败自动降级。
+    let force_software = std::env::args().any(|argument| argument == "--software");
+    let mut encoder = if force_software {
+        ScreenEncoder::new_software(capture.device(), capture.context(), config)?
+    } else {
+        ScreenEncoder::new(capture.device(), capture.context(), config)?
+    };
     println!(
-        "编码器就绪：{}，Profile {}，序列头 {} 字节",
+        "编码路径：{}（{}），Profile {}，序列头 {} 字节",
+        if encoder.is_hardware() { "硬件" } else { "软件兜底" },
         encoder.encoder_name(),
         encoder.profile(),
         encoder.sequence_header_len()
@@ -152,7 +165,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture.height(),
                     capture.rotation(),
                 )?;
-                encoder = MfH264Encoder::new(capture.device(), config)?;
+                encoder = if force_software {
+                    ScreenEncoder::new_software(capture.device(), capture.context(), config)?
+                } else {
+                    ScreenEncoder::new(capture.device(), capture.context(), config)?
+                };
                 last_slot = None;
             }
         }
@@ -214,6 +231,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         submit_gap_sum.as_secs_f64() * 1000.0 / gap_count as f64,
         submit_gap_max.as_secs_f64() * 1000.0
     );
+    let readback = encoder.copy_back_elapsed();
+    println!(
+        "GPU 回读耗时（软件路径；硬件恒为 0）：累计 {:.1} ms，平均 {:.2} ms/帧",
+        readback.as_secs_f64() * 1000.0,
+        readback.as_secs_f64() * 1000.0 / submitted_frames.max(1) as f64
+    );
     println!(
         "分段耗时：抓屏 {:.1} ms，转换 {:.1} ms，送帧 {:.1} ms，收码流 {:.1} ms",
         capture_time.as_secs_f64() * 1000.0,
@@ -242,8 +265,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => println!("警告：没有产出任何码流"),
     }
 
-    std::fs::write(OUTPUT_PATH, &stream)?;
-    println!("码流已写入 {}（{} 字节）", OUTPUT_PATH, stream.len());
+    let output_path =
+        if encoder.is_hardware() { HARDWARE_OUTPUT_PATH } else { SOFTWARE_OUTPUT_PATH };
+    std::fs::write(output_path, &stream)?;
+    println!("码流已写入 {}（{} 字节）", output_path, stream.len());
     Ok(())
 }
 

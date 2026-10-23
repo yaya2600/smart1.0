@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1–S6 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码），S7 起待实现**
+> 状态：**S1–S7 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底），S8 起待实现**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -257,7 +257,7 @@ WebView2 自带 H.264 硬解码。优先级：
 | S4 | DXGI 采集（Desktop Duplication，主屏）— **已实现**：`agent/specter/src/screen/dxgi_capture.rs`，真实桌面 3440x1440 取帧验证通过 | 约 420 行（含注释） | 无（可与 S1 并行） |
 | S5 | GPU 内 BGRA -> NV12（VideoProcessorBlt）— **已实现**：`agent/specter/src/screen/nv12_converter.rs` | 约 350 行（含注释） | S4 |
 | S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟）— **已实现**：`agent/specter/src/screen/mf_encoder.rs`；3440x1440 / AMDh264Encoder / Annex-B，首段含 SPS+PPS+IDR，实测 30.0 fps | 约 1150 行（含注释与测试） | S5 |
-| S7 | 软件 MFT 兜底 | 约 200 行 | S6 |
+| S7 | 软件 MFT 兜底 — **已实现**：`agent/specter/src/screen/mf_software_encoder.rs`（同步 MFT + NV12 CPU 回读）+ `encoder.rs`（`ScreenEncoder` 自动降级）；本机 3440x1440 实测回读 5.48 ms/帧，首段 SPS+PPS+IDR 齐全，ffmpeg 解码画质正常 | 约 900 行（含注释与测试） | S6 |
 | S8 | teamserver 2590 handler + 帧通道 + T4 | 约 250 行 | S1 |
 | S9 | `/ws/screen/{agent_id}` 端点 | 约 200 行 | S8 |
 | S10 | master 侧 WebCodecs 解码 + 渲染 | 约 250 行 | S9 |
@@ -288,6 +288,31 @@ WebView2 自带 H.264 硬解码。优先级：
 上一张 NV12 纹理继续编码；但在拿到**首帧之前**无法出流，产品层需要提示「等待桌面刷新」。
 另外禁止发送 `MFT_MESSAGE_COMMAND_FLUSH`：预热阶段发送会让部分驱动持续返回 `0x8000FFFF`。
 
+### S7 实测结论（2026-10-23，本机 RX 580 + 3440x1440，`--software` 强制软件路径）
+
+- 编码器：`H264 Encoder MFT`（Windows 自带同步软件编码器），H.264 Main Profile（77）；
+  输出类型自带 39 字节 `sequence_header`（SPS+PPS），首段仍按 Annex-B 内联参数集。
+- 5 秒运动画面（橙色窗口移动 + 时间戳）：抓屏 296 帧、接收送帧 624 次、出流 611 段
+  （关键帧 21 段）、共 3,270,026 字节、访问丢失 0 次。接收速率约 125 帧/秒，
+  是「重复送同一张纹理」时的吞吐上限，说明 30 fps 有充足余量；生产路径只送 DXGI 新帧。
+- GPU→CPU 回读：累计 3,418.5 ms / 624 次 = **5.48 ms/帧**（3440x1440 NV12 约 7.4 MiB）；
+  含回读与编码的 `ProcessInput` 合计 4,611.3 ms，平均 7.39 ms/帧。
+- 首段 83,255 字节，Annex-B 起始码为真，SPS(`7`)/PPS(`8`)/IDR(`5`) 齐全；
+  码流用 ffmpeg 7.1 解出单帧 PNG，颜色、几何、行对齐均正常（证明按 `RowPitch` 逐行
+  拷 Y/UV 平面是对的，没有出现花屏或偏色）。
+- 自动选择：本机 `ScreenEncoder::new()` 选中的是硬件 `AMDh264Encoder`；
+  软件路径只在硬件不可用或类型协商失败时启用。两条路径共用同一套
+  `MfEncoderConfig`、`EncodedPacket` 与 SPS/PPS 补齐逻辑。
+
+软件路径的三条实现约束：
+
+1. **同步 MFT 没有 `IMFMediaEventGenerator`。** 不能等事件、不能 `cast`；送完帧直接循环
+   `ProcessOutput`，直到 `MF_E_TRANSFORM_NEED_MORE_INPUT`。
+2. **软件 MFT 不认 D3D11 纹理。** 必须先 `CopyResource` 到 STAGING 纹理再 `Map` 回读；
+   回读是 CPU 成本的主要来源（本机 5.48 ms/帧），也是软件兜底与硬件零拷贝的本质差别。
+3. **`MF_E_NOTACCEPTING` 是正常的背压。** 输出没取走时编码器拒收，`try_submit` 返回
+   `Ok(false)`，调用方保留该帧重试；此时不能丢弃关键帧请求。
+
 ---
 
 ## 9. 尚未验证（实现前必须承认的空白）
@@ -295,6 +320,6 @@ WebView2 自带 H.264 硬解码。优先级：
 1. ~~真实 DXGI Desktop Duplication 采集~~ — **已验证（2026-10-23）**：`dxgi_probe` 示例在 3440x1440 桌面上取样 5.01s，画面变化期间抓到 53 帧（10.6 fps，与测试窗口 120ms 换色节奏一致），`AccumulatedFrames` 最大 1（无累积丢帧）；桌面静止时按设计返回 `NoChange`。
    **S5 同机验证**：`nv12_probe` 采样 5.00s 转换 52 帧，`VideoProcessorBlt` CPU 提交 0.479 ms/帧（GPU 异步执行）；回读 NV12 得 Y min=0 / max=255 / mean=27.7、U mean=127.3、V mean=131.5，色度接近中性，确认输出是真实画面而非全零。
 2. ~~`ICodecAPI` 的码率与 `AVLowLatencyMode` 在真抓屏 + 真实运动画面下的效果~~ — **已验证（2026-10-23）**：`mf_encoder_probe` 在 3440x1440 真实桌面上稳定 30.0 fps，Annex-B 首段 SPS/PPS/IDR 齐全；`AVLowLatencyMode`、`AVScenarioInfo=DisplayRemoting`、GOP=600 均已生效。
-3. 无硬件编码器机器的软件 MFT 兜底实测。
+3. ~~无硬件编码器机器的软件 MFT 兜底实测~~ — **已验证（2026-10-23）**：`mf_encoder_probe --software` 在本机强制走软件路径，3440x1440 回读 5.48 ms/帧、出流含完整 SPS/PPS/IDR、ffmpeg 解码画面正常。注意本机本身有硬件编码器，验证的是「软件 MFT 代码路径」，不是「物理上没有硬件编码器的机器」；后者只剩驱动枚举差异，已加不带 `TRANSCODE_ONLY` 的二次枚举兜底。
 4. 公网高 RTT 下的吞吐与首帧时间。
 5. axum 默认 2 MB body limit 在更高分辨率/更高码率关键帧下是否够。3440x1440 @ 8 Mbps 首段实测 124 KB，当前无风险；后续若上调码率或改 4K 高刷需复核。
