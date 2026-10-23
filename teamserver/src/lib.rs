@@ -19,6 +19,7 @@ pub mod payload_builder;
 pub mod plugins;
 pub(crate) mod rate_limiter;
 pub mod rbac;
+pub mod screen_stream;
 pub mod service;
 mod session_ws;
 pub mod shutdown;
@@ -111,6 +112,9 @@ pub use rbac::{
     authorize_permission, authorize_websocket_command,
 };
 pub use red_cell_common::crypto::hash_password_sha3;
+pub use screen_stream::{
+    SCREEN_FRAME_CHANNEL_CAPACITY, ScreenFrameHub, ScreenFrameSubscription, ScreenStreamStats,
+};
 pub use service::{ServiceBridge, ServiceBridgeError, service_routes};
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};
 pub use sockets::{SocketRelayError, SocketRelayManager};

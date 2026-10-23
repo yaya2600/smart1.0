@@ -3,7 +3,7 @@ use red_cell_common::demon::DemonCommand;
 use super::{
     AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DemonInitSecretConfig,
     DownloadTracker, EventBus, PluginRuntime, SocketRelayManager, filesystem, harvest, kerberos,
-    pivot, screenshot, socket, transfer,
+    pivot, screen_stream, screenshot, socket, transfer,
 };
 use crate::Database;
 
@@ -73,6 +73,21 @@ impl CommandDispatcher {
                         agent_id,
                         request_id,
                         &payload,
+                    )
+                    .await
+                })
+            },
+        );
+
+        // 2590 屏幕流：只进独立帧通道，不写库、不发 EventBus。
+        let screen_frames = crate::screen_stream::ScreenFrameHub::global().clone();
+        self.register_handler(
+            u32::from(DemonCommand::CommandScreenStream),
+            move |agent_id, request_id, payload| {
+                let hub = screen_frames.clone();
+                Box::pin(async move {
+                    screen_stream::handle_screen_stream_callback(
+                        &hub, agent_id, request_id, &payload,
                     )
                     .await
                 })

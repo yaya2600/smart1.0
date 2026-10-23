@@ -11,6 +11,7 @@ mod network_token_kerberos;
 mod output;
 mod pivot;
 mod process;
+mod screen_stream;
 mod socket;
 mod token;
 mod util;

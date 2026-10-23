@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1–S7 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底），S8 起待实现**
+> 状态：**S1–S8 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道），S9 起待实现**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -228,7 +228,7 @@ WebView2 自带 H.264 硬解码。优先级：
 | T3.6 | 新 `frame_seq` 到来而旧帧未完成 | 丢弃旧帧，`dropped_frames` 计数 +1，开始新帧 |
 | T3.7 | 同一 `frame_seq` 但 `fragment_total` 变化 | 丢弃并报错，不得混组 |
 
-### T4 独立帧通道与端点
+### T4 独立帧通道与端点（T4.1–T4.3 已实现；T4.4/T4.5 随 S9）
 
 | 编号 | 用例 | 断言 |
 |---|---|---|
@@ -258,7 +258,7 @@ WebView2 自带 H.264 硬解码。优先级：
 | S5 | GPU 内 BGRA -> NV12（VideoProcessorBlt）— **已实现**：`agent/specter/src/screen/nv12_converter.rs` | 约 350 行（含注释） | S4 |
 | S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟）— **已实现**：`agent/specter/src/screen/mf_encoder.rs`；3440x1440 / AMDh264Encoder / Annex-B，首段含 SPS+PPS+IDR，实测 30.0 fps | 约 1150 行（含注释与测试） | S5 |
 | S7 | 软件 MFT 兜底 — **已实现**：`agent/specter/src/screen/mf_software_encoder.rs`（同步 MFT + NV12 CPU 回读）+ `encoder.rs`（`ScreenEncoder` 自动降级）；本机 3440x1440 实测回读 5.48 ms/帧，首段 SPS+PPS+IDR 齐全，ffmpeg 解码画质正常 | 约 900 行（含注释与测试） | S6 |
-| S8 | teamserver 2590 handler + 帧通道 + T4 | 约 250 行 | S1 |
+| S8 | teamserver 2590 handler + 帧通道 + T4 — **已实现**：`teamserver/src/screen_stream.rs`（容量 2 广播环 + 无订阅者丢弃计数）+ `teamserver/src/dispatch/screen_stream.rs`（只进通道，不写库不发事件） | 约 380 行（含注释与测试） | S1 |
 | S9 | `/ws/screen/{agent_id}` 端点 | 约 200 行 | S8 |
 | S10 | master 侧 WebCodecs 解码 + 渲染 | 约 250 行 | S9 |
 | S11 | 端到端联调 + 延迟/丢帧实测报告 | — | S1-S10 |
