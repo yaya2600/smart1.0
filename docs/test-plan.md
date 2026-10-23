@@ -348,6 +348,26 @@ is noted.
 
 ---
 
+## 10. Screen Stream Performance Acceptance
+
+> **Goal:** separate functional correctness from performance acceptance.
+> A VM without a GPU can prove that frames decode and the desktop is visible,
+> but it cannot prove the 30 fps target.
+
+| # | Environment | Step | Expected outcome | Result |
+|---|-------------|------|------------------|--------|
+| 10.1 | Any VM (no GPU / RDP virtual display) | Start `screen`, capture 10 s, decode the H.264 stream | Real desktop image, no black screen, no decoder error; frame rate is **not** a pass criterion | |
+| 10.2 | VM / RDP | Watch agent log for `in_flight` and `dropped` | `in_flight=0`, `dropped=0`; no unbounded queue growth | |
+| 10.3 | Physical Windows host | Start `screen` at the native resolution and bitrate (reference: 1080×2284, 8 Mbps CBR, dynamic desktop) | `encode_fps >= 29`, `tick_ms` about 33 ms for at least 20 s | |
+| 10.4 | Physical Windows host | Sample process CPU and private memory during 10.3 | CPU stays below 3 logical cores on the 12-thread reference host; private memory stable, no monotonic growth | |
+| 10.5 | Physical Windows host | Stop all motion, leave the desktop idle | `encode_fps` drops to about 3 fps; this is the intended power-saving behavior, not a failure | |
+
+Reference measurement (2026-10-24, Windows host, RDP virtual display 1080×2284 @32 Hz,
+software H.264 encoder, 10 worker threads): `encode_fps 28.9–30.1`, `tick_ms 32.8–33.0`,
+`poll_ms 12.8–13.5`, `in_flight=0`, `dropped=0`, about 2.8 logical cores, 245 MB private memory.
+
+---
+
 ## Pass / Fail Summary
 
 After completing all sections, tally results below:

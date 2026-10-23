@@ -518,10 +518,49 @@ pub struct ScreenStreamer {
     send_elapsed: Duration,
     /// 已完成发送尝试的帧数。
     send_frames: u64,
+    /// 上一次 `pump()` 的起始时刻，用于统计真实节拍间隔。
+    last_pump_started: Instant,
+    /// 相邻 `pump()` 起始时刻的累计间隔。
+    tick_elapsed: Duration,
+    /// 已统计的节拍间隔数量。
+    tick_count: u64,
+    /// 推流切片内累计睡眠耗时。
+    sleep_elapsed: Duration,
+    /// 已统计的睡眠次数。
+    sleep_calls: u64,
     /// 上一次打统计时的 pump 次数，用来算真实调度帧率。
     last_pump_calls: u64,
     /// 上一次打统计时的发送帧数，用来算真实发送帧率。
     last_send_frames: u64,
+    /// 上一次打统计时的采集累计耗时；各阶段统一用「当前累计 - 基准」算窗口值。
+    /// 累计平均值会被历史高负载段永久稀释，只有窗口值才能反映当前瓶颈。
+    last_capture_elapsed: Duration,
+    /// 上一次打统计时的转换累计耗时。
+    last_convert_elapsed: Duration,
+    /// 上一次打统计时的提交累计耗时。
+    last_submit_elapsed: Duration,
+    /// 上一次打统计时的提交次数。
+    last_submit_count: u64,
+    /// 上一次打统计时的取码流累计耗时。
+    last_poll_elapsed: Duration,
+    /// 上一次打统计时的整拍累计耗时。
+    last_pump_elapsed: Duration,
+    /// 上一次打统计时的发送累计耗时。
+    last_send_elapsed: Duration,
+    /// 上一次打统计时的节拍累计间隔。
+    last_tick_elapsed: Duration,
+    /// 上一次打统计时的节拍计数。
+    last_tick_count: u64,
+    /// 上一次打统计时的睡眠累计耗时。
+    last_sleep_elapsed: Duration,
+    /// 上一次打统计时的睡眠次数。
+    last_sleep_calls: u64,
+    /// 上一次打统计时的 GPU→CPU 回读累计耗时。
+    last_copy_back_elapsed: Duration,
+    /// 上一次打统计时的回读帧数。
+    last_copy_back_frames: u64,
+    /// 上一次打统计时的抓帧成功计数。
+    last_captured_frames: u64,
 }
 
 impl ScreenStreamer {
@@ -575,8 +614,27 @@ impl ScreenStreamer {
             pump_elapsed: Duration::ZERO,
             send_elapsed: Duration::ZERO,
             send_frames: 0,
+            last_pump_started: now,
+            tick_elapsed: Duration::ZERO,
+            tick_count: 0,
+            sleep_elapsed: Duration::ZERO,
+            sleep_calls: 0,
             last_pump_calls: 0,
             last_send_frames: 0,
+            last_capture_elapsed: Duration::ZERO,
+            last_convert_elapsed: Duration::ZERO,
+            last_submit_elapsed: Duration::ZERO,
+            last_submit_count: 0,
+            last_poll_elapsed: Duration::ZERO,
+            last_pump_elapsed: Duration::ZERO,
+            last_send_elapsed: Duration::ZERO,
+            last_tick_elapsed: Duration::ZERO,
+            last_tick_count: 0,
+            last_sleep_elapsed: Duration::ZERO,
+            last_sleep_calls: 0,
+            last_copy_back_elapsed: Duration::ZERO,
+            last_copy_back_frames: 0,
+            last_captured_frames: 0,
         })
     }
 
@@ -585,6 +643,12 @@ impl ScreenStreamer {
     /// 调用方拿到空列表是正常情况：桌面静止、编码器还没吐出码流、
     /// 或正处在背压状态。
     pub fn pump(&mut self) -> Result<Vec<ScreenFrame>, ScreenStreamError> {
+        let pump_started = Instant::now();
+        if self.pump_calls > 0 {
+            self.tick_elapsed += pump_started.saturating_duration_since(self.last_pump_started);
+            self.tick_count = self.tick_count.saturating_add(1);
+        }
+        self.last_pump_started = pump_started;
         let now_us = self.started.elapsed().as_micros() as u64;
 
         // 周期兜底：接收端可能因为丢包长期缺少参考帧，每 5 秒补一个 IDR。
@@ -1060,6 +1124,15 @@ impl ScreenStreamer {
         // 窗口内真实推进了多少拍、发出多少帧；累计值只能看趋势，不能看速率。
         let window_pumps = self.pump_calls.saturating_sub(self.last_pump_calls);
         let window_sends = self.send_frames.saturating_sub(self.last_send_frames);
+        // 以下各阶段耗时同样只统计本窗口。旧实现直接拿累计耗时除以累计次数，
+        // 得到的是「从推流开始到现在的总平均」，被早期静止段稀释后会严重低估
+        // 动态画面的真实单帧成本，优化时会看错方向。
+        let window_captured = self.captured_frames.saturating_sub(self.last_captured_frames);
+        let window_ticks = self.tick_count.saturating_sub(self.last_tick_count);
+        let window_sleeps = self.sleep_calls.saturating_sub(self.last_sleep_calls);
+        let window_submit_count = self.submit_count.saturating_sub(self.last_submit_count);
+        let window_copy_back_frames =
+            self.encoder.copy_back_frames().saturating_sub(self.last_copy_back_frames);
         // 真正的在途量：已提交 - 已出码流 - 已确认跳过。
         let in_flight =
             self.submitted_frames.saturating_sub(self.emitted_packets).saturating_sub(skipped);
@@ -1087,20 +1160,57 @@ impl ScreenStreamer {
             send_fps = window_sends as f64 / window,
             // 各阶段单帧平均耗时（毫秒）。帧率上不去时先看这四个数：
             // 哪一段最大，优化就落在哪一段，不要靠猜。
-            capture_ms = average_ms(self.capture_elapsed, self.captured_frames),
-            convert_ms = average_ms(self.convert_elapsed, self.captured_frames),
-            submit_ms = average_ms(self.submit_elapsed, self.submit_count),
+            capture_ms = average_ms(
+                self.capture_elapsed.saturating_sub(self.last_capture_elapsed),
+                window_captured
+            ),
+            convert_ms = average_ms(
+                self.convert_elapsed.saturating_sub(self.last_convert_elapsed),
+                window_captured
+            ),
+            submit_ms = average_ms(
+                self.submit_elapsed.saturating_sub(self.last_submit_elapsed),
+                window_submit_count
+            ),
             // 软件编码独有的 GPU→CPU 回读成本；硬件路径恒为 0。
-            copy_back_ms =
-                average_ms(self.encoder.copy_back_elapsed(), self.encoder.copy_back_frames()),
-            poll_ms = average_ms(self.poll_elapsed, self.pump_calls),
-            pump_ms = average_ms(self.pump_elapsed, self.pump_calls),
-            send_ms = average_ms(self.send_elapsed, self.send_frames),
+            copy_back_ms = average_ms(
+                self.encoder.copy_back_elapsed().saturating_sub(self.last_copy_back_elapsed),
+                window_copy_back_frames
+            ),
+            poll_ms =
+                average_ms(self.poll_elapsed.saturating_sub(self.last_poll_elapsed), window_pumps),
+            pump_ms =
+                average_ms(self.pump_elapsed.saturating_sub(self.last_pump_elapsed), window_pumps),
+            send_ms =
+                average_ms(self.send_elapsed.saturating_sub(self.last_send_elapsed), window_sends),
+            // 相邻 pump 起始时刻的真实间隔与请求睡眠时长。若 tick_ms 远大于
+            // 各阶段耗时之和，说明时间丢在定时器/调度，而不是编码器本身。
+            tick_ms =
+                average_ms(self.tick_elapsed.saturating_sub(self.last_tick_elapsed), window_ticks),
+            sleep_ms = average_ms(
+                self.sleep_elapsed.saturating_sub(self.last_sleep_elapsed),
+                window_sleeps
+            ),
             "屏幕流编码统计"
         );
         self.last_emitted_packets = self.emitted_packets;
         self.last_pump_calls = self.pump_calls;
         self.last_send_frames = self.send_frames;
+        // 打点后整体前移窗口基准；漏掉任何一个都会让该指标退回累计口径。
+        self.last_capture_elapsed = self.capture_elapsed;
+        self.last_convert_elapsed = self.convert_elapsed;
+        self.last_submit_elapsed = self.submit_elapsed;
+        self.last_submit_count = self.submit_count;
+        self.last_poll_elapsed = self.poll_elapsed;
+        self.last_pump_elapsed = self.pump_elapsed;
+        self.last_send_elapsed = self.send_elapsed;
+        self.last_tick_elapsed = self.tick_elapsed;
+        self.last_tick_count = self.tick_count;
+        self.last_sleep_elapsed = self.sleep_elapsed;
+        self.last_sleep_calls = self.sleep_calls;
+        self.last_copy_back_elapsed = self.encoder.copy_back_elapsed();
+        self.last_copy_back_frames = self.encoder.copy_back_frames();
+        self.last_captured_frames = self.captured_frames;
         self.last_stats = Instant::now();
     }
 
@@ -1110,6 +1220,12 @@ impl ScreenStreamer {
     /// 花多久；单看某一段的耗时容易漏掉调度与锁竞争。
     pub fn record_pump_elapsed(&mut self, elapsed: Duration) {
         self.pump_elapsed += elapsed;
+    }
+
+    /// 记录一次推流切片内的实际睡眠时长。
+    pub fn record_sleep_elapsed(&mut self, elapsed: Duration) {
+        self.sleep_elapsed += elapsed;
+        self.sleep_calls = self.sleep_calls.saturating_add(1);
     }
 
     /// 记录一次屏幕帧发送耗时（含 TCP/TLS 写出与等待响应）。

@@ -27,21 +27,21 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncH264CABACEnable,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo,
-    ICodecAPI, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator,
-    IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput, METransformNeedInput,
-    MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
-    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
-    MF_VERSION, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_FULL,
-    MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_FRIENDLY_NAME_Attribute,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    ICodecAPI, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer,
+    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput,
+    METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager,
+    MFCreateDXGISurfaceBuffer, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
+    MFNominalRange_16_235, MFSTARTUP_FULL, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264,
+    MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
     MFVideoTransferMatrix_BT709,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -530,6 +530,52 @@ impl MfH264Encoder {
             let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)?;
             buffer.SetCurrentLength(buffer.GetMaxLength()?)?;
             sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(timestamp_100ns)?;
+            sample.SetSampleDuration(self.frame_duration_100ns)?;
+
+            if self.keyframe_requested {
+                if let Some(api) = &self.codec_api {
+                    let value = variant_u32(1);
+                    // 个别驱动不支持强制关键帧；失败不阻断正常编码。
+                    if let Err(error) = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value) {
+                        tracing::debug!(%error, "强制关键帧请求被驱动忽略");
+                    }
+                }
+                self.keyframe_requested = false;
+            }
+
+            match self.mft.ProcessInput(0, &sample, 0) {
+                Ok(()) => {
+                    self.needs_input = false;
+                    self.frames_submitted += 1;
+                    Ok(true)
+                }
+                Err(error) if error.code() == MF_E_NOTACCEPTING => Ok(false),
+                Err(error) => Err(MfEncoderError::SubmitInput(error)),
+            }
+        }
+    }
+
+    /// 用调用方准备好的 CPU 内存缓冲区送一帧（硬件编码兼容路径）。
+    ///
+    /// 本机实测（AMD Radeon RX 580 + AMDh264Encoder）：把 D3D11 纹理直接包成
+    /// `MFCreateDXGISurfaceBuffer` 送进去时，编码器只吐出第一帧码流，之后每个
+    /// `METransformHaveOutput` 事件取回的样本长度都是 0。改成先回读到 CPU、
+    /// 再用普通 `IMFMediaBuffer` 送帧后恢复正常。因此硬件路径保留这条兜底入口，
+    /// 由上层根据驱动兼容性选择，而不是写死在编码器里。
+    pub fn try_submit_buffer(
+        &mut self,
+        buffer: &IMFMediaBuffer,
+        timestamp_100ns: i64,
+    ) -> Result<bool, MfEncoderError> {
+        if !self.needs_input {
+            return Ok(false);
+        }
+
+        // SAFETY: buffer 由调用方持有并在本次调用期间有效；样本只增加引用计数。
+        unsafe {
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(buffer)?;
             sample.SetSampleTime(timestamp_100ns)?;
             sample.SetSampleDuration(self.frame_duration_100ns)?;
 

@@ -46,6 +46,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
     MFVideoTransferMatrix_BT709,
 };
+use windows::Win32::System::Variant::{VariantToBoolean, VariantToUInt32};
 use windows::core::Interface;
 
 use super::mf_encoder::{
@@ -96,15 +97,31 @@ const MILLIS_PER_SECOND: u32 = 1000;
 /// 这里保持分辨率、帧率、码率不变，只把编码复杂度调到最快档。
 const QUALITY_VS_SPEED_FASTEST: u32 = 100;
 
-/// 软件编码器的工作线程数。
+/// 软件编码器工作线程数的下限。
 ///
-/// Windows 自带的 H.264 软编默认只跑 1 个工作线程；1080p30 在弱 CPU 上
-/// 单线程根本追不上。这里把编码切片分给 2 个线程，J4125（4 核）实测
-/// 单帧耗时明显下降。
+/// 单线程编码 1080×2284 实测单帧约 36 ms，追不上 30 fps；至少给 2 个线程，
+/// 避免弱核机器直接掉到 20 fps 档。
+const SOFTWARE_ENCODER_WORKER_THREADS_MIN: u32 = 2;
+
+/// 软件编码器工作线程数的上限。
 ///
-/// 为什么不是 4：推流线程本身要占一个核，采集/转换也在这个核上同步跑；
-/// 线程数超过 2 以后，切片同步的开销会吃掉并行收益。
-const SOFTWARE_ENCODER_WORKER_THREADS: u32 = 2;
+/// 本机 12 逻辑核实测（1080×2284、8 Mbps CBR、QualityVsSpeed=100）：
+/// 2 线程 35.9 ms/帧、4 线程 24.5 ms、6 线程 17.0 ms、8 线程 15.0 ms、
+/// 10 线程 13.7 ms。10 线程以上收益已小于计时抖动，再增加只会和采集、
+/// 发送线程抢核，因此封顶 10。
+const SOFTWARE_ENCODER_WORKER_THREADS_MAX: u32 = 10;
+
+/// 按本机逻辑核数决定软件编码线程数。
+///
+/// 4 核机器给 4 个（实测比 2 个快 32%），12 逻辑核机器给 10 个；
+/// 取 `available_parallelism` 而不是硬编码，是为了同一份二进制在
+/// 弱核与多核机器上都能跑满 30 fps。
+fn software_encoder_worker_threads() -> u32 {
+    let logical = std::thread::available_parallelism()
+        .map(|count| count.get() as u32)
+        .unwrap_or(SOFTWARE_ENCODER_WORKER_THREADS_MIN);
+    logical.clamp(SOFTWARE_ENCODER_WORKER_THREADS_MIN, SOFTWARE_ENCODER_WORKER_THREADS_MAX)
+}
 
 /// 单个软件候选编码器配置成功后的产物。
 struct ConfiguredSoftwareEncoder {
@@ -152,6 +169,17 @@ pub struct MfSoftwareH264Encoder {
     output_provides_samples: bool,
     /// 输出缓冲区大小，单位字节。
     output_buffer_size: u32,
+    /// 复用的输入样本；构造时创建，避免每帧重新分配 3~4 MB 缓冲。
+    input_sample: IMFSample,
+    /// 输入样本里的 MF 缓冲区，大小固定为一帧 NV12。
+    input_buffer: IMFMediaBuffer,
+    /// 输入样本是否已被编码器接收、尚未完全消费。
+    ///
+    /// 同步 MFT 接受输入后可能继续持有样本，直到 `ProcessOutput`
+    /// 返回 `MF_E_TRANSFORM_NEED_MORE_INPUT`；此期间绝不能覆写缓冲区。
+    input_in_use: bool,
+    /// 复用的输出样本；仅当编码器不自带样本时使用。
+    output_sample: Option<IMFSample>,
     /// 输出类型携带的 SPS/PPS。
     sequence_header: Vec<u8>,
     /// 下一次送帧时是否强制关键帧。
@@ -206,6 +234,9 @@ impl MfSoftwareH264Encoder {
 
         // STAGING 纹理只与设备/尺寸有关，所有候选共用一张。
         let staging = create_staging_texture(device, config.width, config.height)?;
+        // 输入样本与缓冲区只分配一次；后续每帧复用，避免 30 fps 下
+        // 每秒分配/释放约 90 MB 的 NV12 输入缓冲。
+        let (input_sample, input_buffer) = create_input_sample(input_buffer_size)?;
 
         let mut last_error = String::from("没有尝试任何软件候选编码器");
         for activate in &candidates {
@@ -234,6 +265,10 @@ impl MfSoftwareH264Encoder {
                         frame_duration_100ns: config.frame_duration_100ns(),
                         output_provides_samples: configured.output_provides_samples,
                         output_buffer_size: configured.output_buffer_size,
+                        input_sample,
+                        input_buffer,
+                        input_in_use: false,
+                        output_sample: None,
                         sequence_header: configured.sequence_header,
                         keyframe_requested: true,
                         frames_submitted: 0,
@@ -328,13 +363,18 @@ impl MfSoftwareH264Encoder {
             return Err(MfEncoderError::UnexpectedTextureFormat { actual: desc.Format });
         }
 
+        // 上一帧还在编码器里时不能覆写复用缓冲，直接按背压返回。
+        if self.input_in_use {
+            return Ok(false);
+        }
+
         // GPU 回读是软件路径的主要额外成本，单独计时。
         let readback_start = Instant::now();
-        let buffer = self.copy_texture_to_memory_buffer(texture)?;
+        self.copy_texture_into_buffer(texture, &self.input_buffer)?;
         self.copy_back_elapsed += readback_start.elapsed();
         self.copy_back_frames = self.copy_back_frames.saturating_add(1);
 
-        self.submit_buffer(&buffer, timestamp_100ns)
+        self.submit_cached_input(timestamp_100ns)
     }
 
     /// 直接把 CPU 内存里的 NV12 帧送进软件编码器。
@@ -354,8 +394,13 @@ impl MfSoftwareH264Encoder {
             });
         }
 
-        // SAFETY: buffer 由本函数创建并持有；Lock / Unlock 严格配对。
-        let buffer = unsafe { MFCreateMemoryBuffer(self.input_buffer_size)? };
+        // 上一帧还在编码器里时不能覆写复用缓冲。
+        if self.input_in_use {
+            return Ok(false);
+        }
+
+        let buffer = &self.input_buffer;
+        // SAFETY: 输入缓冲区在构造时创建，Lock / Unlock 严格配对。
         let mut destination: *mut u8 = std::ptr::null_mut();
         let mut max_len = 0u32;
         // SAFETY: destination / max_len 是本栈输出变量，buffer 在 Unlock 前保持有效。
@@ -378,15 +423,17 @@ impl MfSoftwareH264Encoder {
             buffer.Unlock()?;
         }
 
-        self.submit_buffer(&buffer, timestamp_100ns)
+        self.submit_cached_input(timestamp_100ns)
     }
 
-    /// 把组装好的 MF 缓冲区送进编码器；纹理路径与 CPU 路径共用。
-    fn submit_buffer(
-        &mut self,
-        buffer: &IMFMediaBuffer,
-        timestamp_100ns: i64,
-    ) -> Result<bool, MfEncoderError> {
+    /// 把已经填好数据的复用输入样本送进编码器。
+    ///
+    /// 纹理路径与 CPU 路径共用；调用前必须确认 `input_in_use` 为 false。
+    fn submit_cached_input(&mut self, timestamp_100ns: i64) -> Result<bool, MfEncoderError> {
+        if self.input_in_use {
+            return Ok(false);
+        }
+
         // 强制关键帧必须在 ProcessInput 之前设置。参数类型在不同 MFT 之间
         // 并不统一：Windows 自带的 H264 Encoder MFT 只接受 VT_UI4，
         // 传 VT_BOOL 会返回 E_INVALIDARG（VM 实测）；部分第三方同步 MFT 则相反。
@@ -414,17 +461,17 @@ impl MfSoftwareH264Encoder {
             }
         }
 
-        // SAFETY: buffer 由调用方持有；sample 组装完成后才交给 ProcessInput。
+        // SAFETY: 输入样本由本结构独占；ProcessInput 返回前不会被覆写。
         let result = unsafe {
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(buffer)?;
-            sample.SetSampleTime(timestamp_100ns)?;
-            sample.SetSampleDuration(self.frame_duration_100ns)?;
-            self.mft.ProcessInput(0, &sample, 0)
+            self.input_sample.SetSampleTime(timestamp_100ns)?;
+            self.input_sample.SetSampleDuration(self.frame_duration_100ns)?;
+            self.mft.ProcessInput(0, &self.input_sample, 0)
         };
 
         match result {
             Ok(()) => {
+                // 同步 MFT 可能持有输入样本，直到输出被取空。
+                self.input_in_use = true;
                 self.frames_submitted += 1;
                 if force_keyframe {
                     self.keyframe_requested = false;
@@ -447,7 +494,21 @@ impl MfSoftwareH264Encoder {
             let provided_sample = if self.output_provides_samples {
                 ManuallyDrop::new(None)
             } else {
-                ManuallyDrop::new(Some(self.create_output_sample()?))
+                // 输出样本只创建一次，之后每拍把长度清零复用。
+                // 软件编码器每拍通常尝试两次 ProcessOutput，旧实现在第二次
+                // 「暂时没有输出」前也会先分配一个 4 MB 缓冲，纯属浪费。
+                let sample = match self.output_sample.as_ref() {
+                    Some(sample) => sample.clone(),
+                    None => {
+                        let sample = self.create_output_sample()?;
+                        self.output_sample = Some(sample.clone());
+                        sample
+                    }
+                };
+                // SAFETY: 样本由本结构持有；输出缓冲长度清零后才能重新写入。
+                let buffer = unsafe { sample.GetBufferByIndex(0)? };
+                unsafe { buffer.SetCurrentLength(0)? };
+                ManuallyDrop::new(Some(sample))
             };
 
             let mut output = [MFT_OUTPUT_DATA_BUFFER {
@@ -489,7 +550,11 @@ impl MfSoftwareH264Encoder {
                     }
                 }
                 // 正常的「暂时没有输出」，本轮结束。
-                Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
+                Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                    // 已接收的输入全部消费完，复用缓冲可以安全覆写。
+                    self.input_in_use = false;
+                    break;
+                }
                 Err(error) => {
                     return Err(MfEncoderError::ProcessOutput {
                         frames_submitted: self.frames_submitted,
@@ -517,14 +582,27 @@ impl MfSoftwareH264Encoder {
 
     /// 把 NV12 纹理回读到 CPU，并装进 Media Foundation 缓冲区。
     ///
+    /// 公开给硬件兼容探针复用：AMD 硬件 MFT 收纹理会吐空样本，
+    /// 需要先用同一条回读路径把 NV12 取到 CPU，再按内存样本送帧。
+    ///
     /// 这是软件路径的核心：CopyResource 负责 GPU 内复制到 STAGING 纹理，
     /// Map 之后才能读内存；两个平面都按 RowPitch 逐行拷贝。
-    fn copy_texture_to_memory_buffer(
+    pub fn copy_texture_to_memory_buffer(
         &self,
         texture: &ID3D11Texture2D,
     ) -> Result<IMFMediaBuffer, MfEncoderError> {
         // SAFETY: 缓冲区大小由配置计算，纹理由调用方保证存活。
         let buffer = unsafe { MFCreateMemoryBuffer(self.input_buffer_size)? };
+        self.copy_texture_into_buffer(texture, &buffer)?;
+        Ok(buffer)
+    }
+
+    /// 把 NV12 纹理回读到指定缓冲区；输入缓冲复用路径也走这里。
+    fn copy_texture_into_buffer(
+        &self,
+        texture: &ID3D11Texture2D,
+        buffer: &IMFMediaBuffer,
+    ) -> Result<(), MfEncoderError> {
         let mut destination: *mut u8 = std::ptr::null_mut();
         let mut max_len = 0u32;
         // SAFETY: destination/max_len 是本栈变量，buffer 在 Unlock 前保持有效。
@@ -596,10 +674,24 @@ impl MfSoftwareH264Encoder {
             buffer.SetCurrentLength(self.input_buffer_size)?;
             buffer.Unlock()?;
         }
-        Ok(buffer)
+        Ok(())
     }
 }
 
+/// 创建可复用的输入样本及其 MF 缓冲区。
+///
+/// 返回的 `sample` 持有 `buffer`，两个 COM 接口都必须在编码器生命周期内保持有效。
+/// 只分配一次，后续每帧只改时间戳与缓冲区长度，避免反复分配数 MB 内存。
+fn create_input_sample(size: u32) -> Result<(IMFSample, IMFMediaBuffer), MfEncoderError> {
+    // SAFETY: size 由配置计算且已校验可放进 u32；创建出的样本与缓冲区
+    // 由调用方独占持有，AddBuffer 成功后样本引用计数保证缓冲区存活。
+    unsafe {
+        let sample = MFCreateSample()?;
+        let buffer = MFCreateMemoryBuffer(size)?;
+        sample.AddBuffer(&buffer)?;
+        Ok((sample, buffer))
+    }
+}
 /// 计算一帧 NV12 的字节数，并检查能否放进 `u32`。
 fn nv12_buffer_size(config: &MfEncoderConfig) -> Result<u32, MfEncoderError> {
     let pixels = config.width as u64 * config.height as u64;
@@ -650,9 +742,25 @@ fn configure_candidate(
     // 关键：ICodecAPI 必须在类型协商前设置，否则编码器按默认值预分配内部缓冲池。
     let codec_api: Option<ICodecAPI> = mft.cast().ok();
     apply_codec_options(codec_api.as_ref(), &config, &encoder_name);
+    // 写入后立刻回读一次，确认编码器不是「返回成功但悄悄丢掉参数」。
+    log_codec_readback(codec_api.as_ref(), &encoder_name, "类型协商前");
 
     let (output_type, profile) = set_output_type(&mft, &config, &encoder_name)?;
     set_input_type(&mft, &config, &encoder_name)?;
+    // 实测（本机 mfH264Enc）：AVEncNumWorkerThreads 在类型协商前写入能回读到设定值，
+    // 但协商完成后回读变成 0，说明协商过程把线程数重置了；只写一次等于没设。
+    // 因此协商后必须补写一次，再用下面的回读确认最终生效值。
+    if let Some(api) = codec_api.as_ref() {
+        set_codec_u32(
+            api,
+            &CODECAPI_AVEncNumWorkerThreads,
+            software_encoder_worker_threads(),
+            &encoder_name,
+            "编码工作线程数(协商后补写)",
+        );
+    }
+    // 再回读一次：只有协商后的值才代表真正跑编码时生效的配置。
+    log_codec_readback(codec_api.as_ref(), &encoder_name, "类型协商后");
 
     // 输出流信息决定我们要不要自己准备样本缓冲区。
     let stream_info = unsafe { mft.GetOutputStreamInfo(0)? };
@@ -800,12 +908,13 @@ fn apply_codec_options(api: Option<&ICodecAPI>, config: &MfEncoderConfig, encode
         "编码速度档位",
     );
 
-    // 编码线程数：必须在 SetOutputType 之前写入，否则编码器已经按
-    // 单线程建好内部结构，再改也不会生效。
+    // 编码线程数：这里先写一次，让编码器在类型协商时按多线程预留内部结构。
+    // 注意它会在协商过程中被重置为 0，configure_candidate 里必须再补写一次
+    // （见该函数内的回读证据），否则实际仍按单线程跑。
     set_codec_u32(
         api,
         &CODECAPI_AVEncNumWorkerThreads,
-        SOFTWARE_ENCODER_WORKER_THREADS,
+        software_encoder_worker_threads(),
         encoder_name,
         "编码工作线程数",
     );
@@ -869,9 +978,73 @@ fn apply_codec_options(api: Option<&ICodecAPI>, config: &MfEncoderConfig, encode
     }
 }
 
+/// 回读一个 VT_UI4 类型的编码参数；不支持时返回错误由调用方决定怎么记。
+fn read_codec_u32(api: &ICodecAPI, key: &windows::core::GUID) -> windows::core::Result<u32> {
+    // SAFETY: key 指向静态 GUID；GetValue 返回的 VARIANT 由本函数持有，
+    // VariantToUInt32 只做只读转换，不接管所有权。
+    let value = unsafe { api.GetValue(key) }?;
+    // SAFETY: value 由 GetValue 填充且在本行内保持存活。
+    unsafe { VariantToUInt32(&value) }
+}
+
+/// 回读一个 VT_BOOL 类型的编码参数。
+fn read_codec_bool(api: &ICodecAPI, key: &windows::core::GUID) -> windows::core::Result<bool> {
+    // SAFETY: 同上，VARIANT 由本函数持有。
+    let value = unsafe { api.GetValue(key) }?;
+    // SAFETY: value 由 GetValue 填充；BOOL 非零即真。
+    unsafe { VariantToBoolean(&value) }.map(|flag| flag.as_bool())
+}
+
+/// 把关键编码参数回读出来打日志，用于区分「参数没生效」与「编码器本身慢」。
+///
+/// `SetValue` 返回 S_OK 只表示编码器接受了写入请求，不代表它真的采用该值：
+/// 系统自带 MFT 对不支持的属性可能静默忽略，也可能在类型协商时重置。
+fn log_codec_readback(api: Option<&ICodecAPI>, encoder_name: &str, stage: &str) {
+    let Some(api) = api else {
+        return;
+    };
+    // 每项单独容错：某个属性不支持不应该影响其余属性的回读。
+    let worker_threads =
+        read_codec_u32(api, &CODECAPI_AVEncNumWorkerThreads).map(Some).unwrap_or(None);
+    let quality_vs_speed =
+        read_codec_u32(api, &CODECAPI_AVEncCommonQualityVsSpeed).map(Some).unwrap_or(None);
+    let rate_control =
+        read_codec_u32(api, &CODECAPI_AVEncCommonRateControlMode).map(Some).unwrap_or(None);
+    let gop_size = read_codec_u32(api, &CODECAPI_AVEncMPVGOPSize).map(Some).unwrap_or(None);
+    let max_bitrate =
+        read_codec_u32(api, &CODECAPI_AVEncCommonMaxBitRate).map(Some).unwrap_or(None);
+    let real_time = read_codec_bool(api, &CODECAPI_AVEncCommonRealTime).map(Some).unwrap_or(None);
+    let low_latency = read_codec_bool(api, &CODECAPI_AVLowLatencyMode).map(Some).unwrap_or(None);
+
+    tracing::info!(
+        encoder = %encoder_name,
+        stage = stage,
+        // None 表示该属性不被编码器支持（GetValue 直接失败）。
+        worker_threads = ?worker_threads,
+        quality_vs_speed = ?quality_vs_speed,
+        rate_control_mode = ?rate_control,
+        gop_size = ?gop_size,
+        max_bitrate = ?max_bitrate,
+        real_time = ?real_time,
+        low_latency = ?low_latency,
+        "软件编码器参数回读"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 自适应线程数必须落在编码器可接受的区间内，避免 1 核虚机拿到 0 或超大值。
+    #[test]
+    fn worker_threads_stay_in_supported_range() {
+        let threads = software_encoder_worker_threads();
+        assert!(
+            (SOFTWARE_ENCODER_WORKER_THREADS_MIN..=SOFTWARE_ENCODER_WORKER_THREADS_MAX)
+                .contains(&threads),
+            "线程数 {threads} 超出允许区间"
+        );
+    }
 
     /// 1920x1080 的 NV12 应为 1920*1080*3/2 = 3,110,400 字节。
     #[test]

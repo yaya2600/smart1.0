@@ -47,6 +47,17 @@ const STREAM_SLICE_MS: u64 = 33;
 /// 按 33 ms 一拍计算，约 1 秒仍无恢复就停：继续重试只会刷日志、烧 CPU。
 const MAX_CONSECUTIVE_SCREEN_FAILURES: u32 = 30;
 
+/// 推流期间请求的高精度定时器周期，单位毫秒。
+///
+/// Windows 默认定时器粒度约 15.6 ms，会让「补睡到下一拍」多睡 6~7 ms，
+/// 30 fps 实际只能跑到 24 fps。推流时把粒度压到 1 ms，停流后立即恢复。
+#[cfg(windows)]
+const STREAM_TIMER_PERIOD_MS: u32 = 1;
+
+/// `timeBeginPeriod` 的成功返回码（WinMM 的 TIMERR_NOERROR）。
+#[cfg(windows)]
+const TIMERR_NOERROR: u32 = 0;
+
 /// 2590 载荷解析后的动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScreenAction {
@@ -64,6 +75,34 @@ fn parse_screen_action(payload: &[u8]) -> ScreenAction {
         Some(SCREEN_ACTION_START) => ScreenAction::Start,
         Some(SCREEN_ACTION_STOP) => ScreenAction::Stop,
         _ => ScreenAction::Ignore,
+    }
+}
+
+/// 推流开始时请求 1 ms 系统定时器粒度。
+///
+/// 只调整当前进程的计时精度；系统不支持时返回非 0，推流仍可继续，
+/// 只是帧率会回落到约 24 fps，不能因此中断画面。
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn enable_high_resolution_timer() {
+    // SAFETY: `timeBeginPeriod` 只接收一个整数周期，不持有指针，
+    // 也不要求调用方维护任何资源；返回值按 WinMM 约定检查即可。
+    let result = unsafe { windows::Win32::Media::timeBeginPeriod(STREAM_TIMER_PERIOD_MS) };
+    if result == TIMERR_NOERROR {
+        info!(period_ms = STREAM_TIMER_PERIOD_MS, "屏幕流已启用高精度定时器");
+    } else {
+        warn!(code = result, "屏幕流启用高精度定时器失败，帧率可能偏低");
+    }
+}
+
+/// 推流结束时恢复系统默认定时器粒度。
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn disable_high_resolution_timer() {
+    // SAFETY: 与 `enable_high_resolution_timer` 成对调用，参数为同一整数周期。
+    let result = unsafe { windows::Win32::Media::timeEndPeriod(STREAM_TIMER_PERIOD_MS) };
+    if result != TIMERR_NOERROR {
+        warn!(code = result, "屏幕流恢复默认定时器粒度失败");
     }
 }
 
@@ -116,6 +155,8 @@ impl SpecterAgent {
                 self.screen_stream = Some(streamer);
                 self.screen_request_id = request_id;
                 self.screen_error_streak = 0;
+                // 只在真正开始推流后提升定时器精度，空闲轮询保持系统默认。
+                enable_high_resolution_timer();
             }
             Err(error) => {
                 warn!(request_id, %error, "屏幕流启动失败（采集器/编码器不可用）");
@@ -126,6 +167,8 @@ impl SpecterAgent {
     /// 丢弃推流管道。DXGI/MF 对象随 `drop` 释放，不需要额外清理步骤。
     fn stop_screen_stream(&mut self) {
         if self.screen_stream.take().is_some() {
+            // 推流结束立刻恢复系统定时器精度，不影响 agent 的其他工作。
+            disable_high_resolution_timer();
             info!(request_id = self.screen_request_id, "屏幕流已停止");
         }
         self.screen_request_id = 0;
@@ -256,7 +299,14 @@ impl SpecterAgent {
                 // 本拍已经超预算，让出执行权后立刻进入下一拍。
                 tokio::task::yield_now().await;
             } else {
-                tokio::time::sleep(sleep_for).await;
+                // Tokio 定时器在 9 ms 级别会固定多睡 1.3~1.6 ms（本机实测）。
+                // 推流跑在多线程运行时上，
+                // 这里阻塞一个 worker 可以接受，换来更准的 33 ms 节拍。
+                let sleep_start = Instant::now();
+                std::thread::sleep(sleep_for);
+                if let Some(streamer) = self.screen_stream.as_mut() {
+                    streamer.record_sleep_elapsed(sleep_start.elapsed());
+                }
             }
         }
     }
