@@ -31,6 +31,7 @@ mod auth;
 mod lifecycle;
 mod listeners;
 mod payload;
+mod screen;
 mod snapshot;
 
 #[derive(Clone)]

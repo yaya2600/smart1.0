@@ -8,6 +8,7 @@ mod dispatch;
 mod events;
 mod handler;
 mod lifecycle;
+mod screen;
 mod snapshot;
 mod upload;
 pub(crate) mod upload_session;
@@ -29,6 +30,7 @@ pub(crate) use dispatch::{AgentCommandError, execute_agent_task};
 #[cfg(test)]
 use events::teamserver_log_event;
 pub use handler::{routes, websocket_handler};
+pub use screen::screen_ws_handler;
 pub use upload_session::{UploadSessionError, UploadSessionStore, UploadSessionView};
 
 #[cfg(test)]

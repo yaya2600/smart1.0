@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1–S8 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道），S9 起待实现**
+> 状态：**S1–S9 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点），S10 起待实现**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -160,21 +160,37 @@ teamserver: 2590 handler -> [队列 2] -> WS 推送  满则丢最旧帧
 ## 5. teamserver 端点
 
 ```text
-GET /ws/screen/{agent_id}
-  Header: Authorization: Bearer <operator token>
+GET /ws/screen/{agent_id}        （agent_id 为十六进制，可带 0x 前缀）
 ```
+
+**认证放在连接后的首帧，不放 Header、不放 URL。** WebView2 的
+`new WebSocket(url)` 无法附加自定义请求头；把 token 拼进 URL 又会进入
+代理/服务端访问日志。因此协议约定：
+
+```text
+client -> server（连接后 5 秒内）: {"type":"auth","token":"<operator token>"}
+server -> client:                {"type":"meta", ...}
+```
+
+超过 5 秒未认证或 token 无效，服务端发一条 `{"type":"error",...}` 文本帧后
+以关闭码 `4401` 断开；首帧不是 `auth` 则以 `4402`（协议错误）断开。
 
 消息格式：
 
 | 方向 | 类型 | 内容 |
 |---|---|---|
-| server -> client | 文本（首条） | `{"type":"meta","width":1920,"height":1080,"codec":"h264","fps":30}` 尺寸在收到第一个关键帧后补发，或先发 `null` |
-| server -> client | 二进制 | 一帧 H.264 访问单元（Annex-B，去掉 26 字节帧头） |
-| client -> server | 文本 | `{"type":"request_keyframe"}`（可选，阶段 1a 可不实现） |
+| client -> server | 文本（首帧） | `{"type":"auth","token":"<operator token>"}`，5 秒超时 |
+| server -> client | 文本（认证后首条） | `{"type":"meta","protocol":1,"codec":"h264","format":"annexb","frame_prefix_bytes":1,"keyframe_flag":true}` |
+| server -> client | 二进制 | `[1 字节标志][Annex-B 访问单元]`，bit0=1 表示关键帧，其余位保留为 0 |
+| client -> server | 文本 | `{"type":"request_keyframe"}`（阶段 1a 空操作，反向控制通道阶段 2 才接通） |
+| client -> server | 文本 | `{"type":"close"}`，主动释放订阅 |
 
-- 二进制消息**不做 base64**，直接 WS binary frame。
+- meta 里的 `width`/`height` 暂不提供：当前帧通道只承载码流，不改动 2590
+  上行帧头；分辨率由解码器从 SPS 里读。`protocol` 用于后续协议升级识别。
+- 二进制消息**不做 base64**，直接 WS binary frame；每帧只多 1 字节。
 - 客户端断开后 teamserver 立即停止投递并从订阅表移除。
 - 同一 agent 允许多个订阅者（多开窗口），但每帧只编码/解析一次，广播给所有订阅者。
+- 端点挂在根路由，不经过 `/api/v1` 的 `x-api-key` 中间件（浏览器 WS 发不出该头）。
 
 ---
 
@@ -228,14 +244,14 @@ WebView2 自带 H.264 硬解码。优先级：
 | T3.6 | 新 `frame_seq` 到来而旧帧未完成 | 丢弃旧帧，`dropped_frames` 计数 +1，开始新帧 |
 | T3.7 | 同一 `frame_seq` 但 `fragment_total` 变化 | 丢弃并报错，不得混组 |
 
-### T4 独立帧通道与端点（T4.1–T4.3 已实现；T4.4/T4.5 随 S9）
+### T4 独立帧通道与端点（T4.1–T4.5 已实现）
 
 | 编号 | 用例 | 断言 |
 |---|---|---|
 | T4.1 | 2590 回调路由 | 进入帧通道，**不写 SQLite loot 表**，不广播 `LootNew`/`AgentResponse` |
 | T4.2 | 队列满 | 丢最旧帧，`dropped_frames` 递增，最新帧仍可取出 |
 | T4.3 | 无订阅者时 | 帧被丢弃且计数（避免无人观看时空转占用内存） |
-| T4.4 | WS 鉴权 | 无 token / 错 token -> 401，不建立订阅 |
+| T4.4 | WS 鉴权 | 无 token / 错 token / 首帧非 auth -> 关闭码 4401（或 4402），不建立订阅 |
 | T4.5 | 断开清理 | 客户端断开后订阅表条目消失，不再投递 |
 
 ### T5 回归
@@ -259,7 +275,7 @@ WebView2 自带 H.264 硬解码。优先级：
 | S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟）— **已实现**：`agent/specter/src/screen/mf_encoder.rs`；3440x1440 / AMDh264Encoder / Annex-B，首段含 SPS+PPS+IDR，实测 30.0 fps | 约 1150 行（含注释与测试） | S5 |
 | S7 | 软件 MFT 兜底 — **已实现**：`agent/specter/src/screen/mf_software_encoder.rs`（同步 MFT + NV12 CPU 回读）+ `encoder.rs`（`ScreenEncoder` 自动降级）；本机 3440x1440 实测回读 5.48 ms/帧，首段 SPS+PPS+IDR 齐全，ffmpeg 解码画质正常 | 约 900 行（含注释与测试） | S6 |
 | S8 | teamserver 2590 handler + 帧通道 + T4 — **已实现**：`teamserver/src/screen_stream.rs`（容量 2 广播环 + 无订阅者丢弃计数）+ `teamserver/src/dispatch/screen_stream.rs`（只进通道，不写库不发事件） | 约 380 行（含注释与测试） | S1 |
-| S9 | `/ws/screen/{agent_id}` 端点 | 约 200 行 | S8 |
+| S9 | `/ws/screen/{agent_id}` 端点 — **已实现**：`teamserver/src/websocket/screen.rs`（首帧 JSON 认证 + meta + 1 字节标志前缀的二进制帧 + 断开清理） | 约 330 行（含注释与测试） | S8 |
 | S10 | master 侧 WebCodecs 解码 + 渲染 | 约 250 行 | S9 |
 | S11 | 端到端联调 + 延迟/丢帧实测报告 | — | S1-S10 |
 
@@ -323,3 +339,19 @@ WebView2 自带 H.264 硬解码。优先级：
 3. ~~无硬件编码器机器的软件 MFT 兜底实测~~ — **已验证（2026-10-23）**：`mf_encoder_probe --software` 在本机强制走软件路径，3440x1440 回读 5.48 ms/帧、出流含完整 SPS/PPS/IDR、ffmpeg 解码画面正常。注意本机本身有硬件编码器，验证的是「软件 MFT 代码路径」，不是「物理上没有硬件编码器的机器」；后者只剩驱动枚举差异，已加不带 `TRANSCODE_ONLY` 的二次枚举兜底。
 4. 公网高 RTT 下的吞吐与首帧时间。
 5. axum 默认 2 MB body limit 在更高分辨率/更高码率关键帧下是否够。3440x1440 @ 8 Mbps 首段实测 124 KB，当前无风险；后续若上调码率或改 4K 高刷需复核。
+
+### S9 实现结论（2026-10-23）
+
+- 代码：`teamserver/src/websocket/screen.rs`；接线：`teamserver/src/websocket/mod.rs`、
+  `teamserver/src/app/router.rs`；测试：`teamserver/src/websocket/tests/screen.rs`。
+- 首帧 JSON 认证：WebView2 的 `new WebSocket()` 不能带自定义头，token 放 Header 这条
+  路走不通；放 URL 会进访问日志。首帧认证复用 `AuthService` 会话，和 REST 登录同一套
+  token，登录一次全站通用。
+- 帧格式 `[1 字节标志][Annex-B]`：前端可直接用 `flags & 1` 构造 WebCodecs 的
+  `EncodedVideoChunk.type`（`key` / `delta`），不需要解析 NAL。
+- 关闭码：`4401` 未认证/会话过期，`4402` 首帧协议错误；先发 `{"type":"error",...}`
+  文本帧再关闭，方便前端显示原因。
+- `request_keyframe` 在阶段 1a 是空操作：反向控制通道（master -> teamserver -> agent）
+  要到阶段 2 才建立，现在收到只记 debug 日志。
+- 测试覆盖 T4.4（缺失/未知 token、首帧非 auth、非法 agent id）与 T4.5（断开/主动 close
+  后订阅数归零），并验证路由未被 `/api/v1` 的 `x-api-key` 中间件拦截。
