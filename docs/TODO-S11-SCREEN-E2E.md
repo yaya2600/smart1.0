@@ -109,6 +109,31 @@ DuplicateOutput(老接口)  成功
 
 - 起服务前确认没有残留的 `red-cell` / `specter` / `master` 进程。
 - `master` 启动：`cd master; pnpm tauri dev`（`npm` 不在 PATH）。
-- 本机 `AMDh264Encoder` 首次提交 DXGI surface 会 `0xC0000005` 崩溃，
-  `encoder.rs` 的 `KNOWN_CRASHING_ENCODER_MARKERS` 会强制走软件编码；
-  验证时保持 `SPECTER_SCREEN_SOFTWARE=1`。
+- 2026-10-23 复测：`AMDh264Encoder` 在 3440×1440 下可正常初始化并出帧，私有内存稳定
+  171 MB（同期软件路径 284 MB），未复现 `0xC0000005`。`encoder.rs` 的
+  `KNOWN_CRASHING_ENCODER_MARKERS` 仍默认跳过它，`SPECTER_SCREEN_HARDWARE=1` 可强制启用；
+  解除前必须先解决第 8 节的异步 MFT 积压问题。
+
+## 8. 待办：解除 AMD 硬件编码黑名单
+
+**现状（2026-10-23 复测）**：设置 `SPECTER_SCREEN_HARDWARE=1` 强制走硬件路径，
+3440×1440 / 30 fps 连续运行约 2 分钟：
+
+- 日志 `hardware=true encoder="AMDh264Encoder"`，`dropped=0`、`submit_rejected=0`；
+- 私有内存 171.0 MB → 170.9 MB（同期软件路径 284.1 MB）；
+- 未复现 `atiumd6a.dll` 里的 `0xC0000005`，说明该崩溃已被 `a9029de` / `fe7cc34`
+  的 DXGI 重绑修复消除，或只发生在旧的重绑场景。
+
+**新增问题**：`submitted` 与 `encoded` 持续背离。运行 110 s 时为 803 vs 543，
+差值每 5 s 增加约 12 帧（≈2.3 帧/秒），说明异步 MFT 内部在积压未取走的输出。
+积压不解决，端到端延迟会随时间线性增长，因此不能直接解除黑名单。
+
+**待办项（按顺序）**：
+
+1. 定位异步 MFT 的输入/输出配对：检查 `mf_encoder.rs` 在 `MF_E_NOTACCEPTING`
+   分支上是否漏掉了 `ProcessOutput` 的 drain 机会。
+2. 修复后连续跑 10 分钟，验收标准：`submitted - encoded` 有界（个位数），
+   且 `queued` 不增长。
+3. 按分辨率放开而不是整卡放开：先放 1080p / 1440p，3440×1440 作为观察项。
+4. 修正 `encode_fps` 统计口径：当前数值随运行时长单调上升（6.5 → 108），
+   不是瞬时帧率，没有参考价值。
