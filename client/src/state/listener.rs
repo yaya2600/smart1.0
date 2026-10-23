@@ -121,10 +121,7 @@ impl ListenerDialogState {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_owned(),
-            host_rotation: info
-                .host_rotation
-                .clone()
-                .unwrap_or_else(|| "round-robin".to_owned()),
+            host_rotation: info.host_rotation.clone().unwrap_or_else(|| "round-robin".to_owned()),
             proxy_enabled: info.proxy_enabled.as_deref() == Some("true"),
             proxy_type: info.proxy_type.clone().unwrap_or_else(|| "http".to_owned()),
             proxy_host: info.proxy_host.clone().unwrap_or_default(),

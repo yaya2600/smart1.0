@@ -9,6 +9,8 @@
 //! （`tauri.conf.json` 没有对应字段），由 config 自动创建的窗口拿不到它。
 mod api;
 mod local_fs;
+mod logging;
+mod screen_ws;
 
 /// 环境变量名：自定义 WebView2 附加浏览器参数。
 ///
@@ -76,6 +78,9 @@ fn build_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Res
 /// 启动 Tauri 运行时并进入事件循环，由 main.rs 调用。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 日志先于 Tauri 初始化：窗口创建失败也要能在 logs/ 里留下原因。
+    logging::init();
+
     tauri::Builder::default()
         .manage(api::ConnectionState::default())
         .invoke_handler(tauri::generate_handler![
@@ -86,6 +91,7 @@ pub fn run() {
             api::api_download,
             api::api_download_to,
             api::api_download_stream,
+            screen_ws::screen_ws_open,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,

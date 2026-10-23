@@ -28,18 +28,13 @@ const NORMALISED_FINGERPRINT_LEN: usize = 64;
 /// （形如 `0D:23:91:...`），而 [`certificate_fingerprint`] 产出的是无冒号小写 hex。
 /// 两者直接比较必然失配，因此所有入口都先经过本函数统一口径。
 fn normalize_fingerprint(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !c.is_whitespace() && *c != ':')
-        .collect::<String>()
-        .to_ascii_lowercase()
+    raw.chars().filter(|c| !c.is_whitespace() && *c != ':').collect::<String>().to_ascii_lowercase()
 }
 
 /// 校验归一化后的指纹是否为 64 位十六进制字符，未满足时返回可读报错。
 fn validate_normalised_fingerprint(raw: &str) -> Result<String, CliError> {
     let normalised = normalize_fingerprint(raw);
-    let is_hex = normalised
-        .chars()
-        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+    let is_hex = normalised.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
     if normalised.len() != NORMALISED_FINGERPRINT_LEN || !is_hex {
         return Err(CliError::General(format!(
             "invalid certificate fingerprint '{raw}': expected 64 hex characters, colons and surrounding whitespace are accepted and stripped"
@@ -58,12 +53,8 @@ pub(crate) fn build_fingerprint_client_config(
     // 在握手前先校验指纹格式，避免把配置笔误暴露成难以定位的 TLS 错误
     let expected_fingerprint = validate_normalised_fingerprint(expected_fingerprint)?;
     let verifier =
-        Arc::new(FingerprintCertVerifier::new(
-            &expected_fingerprint,
-            pin_mode,
-            provider.clone(),
-        ));
-    
+        Arc::new(FingerprintCertVerifier::new(&expected_fingerprint, pin_mode, provider.clone()));
+
     let config = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .map_err(|e| CliError::General(format!("TLS protocol configuration failed: {e}")))?

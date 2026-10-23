@@ -1,0 +1,191 @@
+//! 屏幕监控页：订阅 agent 的 H.264 实时桌面并上屏。
+//!
+//! 结构与交互终端页共用同一套 panel 语言（panel-head + 舞台 + 底栏），
+//! 只有中间舞台从「滚动文本」换成「canvas 画面」。
+//!
+//! 数据链路：useScreenStream()（本机回环 WebSocket 代理）→ WebCodecs 解码
+//! → 本组件把每一帧 drawImage 到 canvas 后立刻 close() 释放显存。
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import type { SessionRecord } from "../lib/sessionTypes";
+import { useSessions } from "../lib/useSessions";
+import { useScreenStream } from "../lib/useScreenStream";
+import type { ScreenStreamStatus } from "../lib/useScreenStream";
+import { formatBytes } from "../lib/payloadFormat";
+import { IconClose, IconMonitor, IconWarning } from "../components/icons";
+
+/** 状态 → 角标文案与语义色。 */
+const STATUS_LABEL: Record<ScreenStreamStatus, { text: string; tone: string }> = {
+  idle: { text: "未选择会话", tone: "is-idle" },
+  connecting: { text: "连接中…", tone: "is-pending" },
+  streaming: { text: "实时", tone: "is-live" },
+  error: { text: "异常", tone: "is-warn" },
+  closed: { text: "已断开", tone: "is-idle" },
+};
+
+/**
+ * 屏幕监控页。
+ *
+ * @param initialAgentId 从会话抽屉带入的目标 agent id；为空时自动选第一个会话
+ */
+export function Screen({ initialAgentId }: { initialAgentId?: string }) {
+  const navigate = useNavigate();
+  const { sessions, error: sessionsError } = useSessions();
+  // 目标 agent：优先用外部带入值；用户手动改过之后以本地选择为准
+  const [agentId, setAgentId] = useState<string>(initialAgentId ?? "");
+  const [agentTouched, setAgentTouched] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  // 复用同一个 2D 上下文：每帧重新 getContext 会多一次查找
+  const contextRef = useRef<CanvasRenderingContext2D | null>(null);
+
+  /**
+   * 解码出的一帧画到 canvas。
+   *
+   * 尺寸只在分辨率变化时改 canvas 属性；直接每帧写 width/height 会清空画布
+   * 并触发重排，表现为闪烁。
+   */
+  const onFrame = useCallback((frame: VideoFrame) => {
+    try {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+        canvas.width = frame.displayWidth;
+        canvas.height = frame.displayHeight;
+      }
+      if (!contextRef.current) {
+        contextRef.current = canvas.getContext("2d");
+      }
+      // VideoFrame 不在 lib.dom 的 CanvasImageSource 联合里（见 types/webcodecs.d.ts）
+      contextRef.current?.drawImage(frame as unknown as CanvasImageSource, 0, 0);
+    } finally {
+      // 不 close 会持续占用解码器显存，几秒内就能把解码队列撑爆
+      frame.close();
+    }
+  }, []);
+
+  const { status, error, codec, stats, restart } = useScreenStream(agentId, onFrame);
+
+  // agent 候选项：与首页、交互终端同源
+  const options = useMemo(
+    () => sessions.map((row: SessionRecord) => ({ id: row.id, label: row.host })),
+    [sessions],
+  );
+
+  useEffect(() => {
+    // 用户手动选过就不再自动改，避免覆盖选择
+    if (agentTouched) return;
+    if (initialAgentId) {
+      if (agentId !== initialAgentId) setAgentId(initialAgentId);
+      return;
+    }
+    if (options.length === 0) return;
+    if (agentId && options.some((option) => option.id === agentId)) return;
+    setAgentId(options[0].id);
+  }, [agentId, agentTouched, initialAgentId, options]);
+
+  const tone = STATUS_LABEL[status];
+  const firstFrameText = stats.firstFrameMs === null ? "--" : `${stats.firstFrameMs} ms`;
+  const empty = status === "idle" || status === "connecting";
+
+  return (
+    <section className="panel screen-panel" aria-label="屏幕监控">
+      <div className="panel-head">
+        <div className="panel-title-group">
+          <span className="panel-title">
+            <IconMonitor className="i-14" /> 屏幕监控
+          </span>
+          <label className="term-agent-picker">
+            <span className="term-agent-label">目标</span>
+            <select
+              className="term-select"
+              value={agentId}
+              onChange={(event) => {
+                setAgentTouched(true);
+                setAgentId(event.target.value);
+              }}
+              disabled={options.length === 0}
+            >
+              {options.length === 0 ? <option value="">无可用会话</option> : null}
+              {options.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label} ({option.id})
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className={`screen-status ${tone.tone}`}>{tone.text}</span>
+          {sessionsError ? (
+            <span className="term-badge is-warn" title={sessionsError}>
+              会话同步失败
+            </span>
+          ) : null}
+        </div>
+        <div className="panel-actions">
+          <button type="button" className="btn btn-ghost" onClick={() => navigate("/")}>
+            ← 返回会话
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={!agentId}
+            onClick={restart}
+          >
+            重连
+          </button>
+        </div>
+      </div>
+
+      <div className="screen-stage">
+        <canvas ref={canvasRef} className="screen-canvas" width={1280} height={720} />
+        {empty ? (
+          <div className="screen-hint" role="status">
+            {status === "connecting" ? "正在连接屏幕流…" : "请选择目标会话"}
+          </div>
+        ) : null}
+        {error ? (
+          <div className="term-error-pop" role="alert" aria-live="assertive">
+            <span className="term-error-icon">
+              <IconWarning className="i-16" />
+            </span>
+            <div className="term-error-copy">
+              <strong>屏幕流中断</strong>
+              <p>{error}</p>
+            </div>
+            <button
+              type="button"
+              className="term-error-close"
+              aria-label="关闭错误提示"
+              onClick={restart}
+              title="重新连接"
+            >
+              <IconClose className="i-12" />
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="screen-foot">
+        <span>
+          编码 <span className="mono">{codec ?? "--"}</span>
+        </span>
+        <span className="status-sep" aria-hidden="true" />
+        <span>
+          帧率 <span className="mono">{stats.fps} fps</span>
+        </span>
+        <span className="status-sep" aria-hidden="true" />
+        <span>
+          码率 <span className="mono">{stats.bitrateKbps} kbit/s</span>
+        </span>
+        <span className="status-sep" aria-hidden="true" />
+        <span>
+          累计 <span className="mono">{formatBytes(stats.bytes)}</span>
+          <span className="screen-foot-weak"> / {stats.frames} 帧</span>
+        </span>
+        <span className="status-sep" aria-hidden="true" />
+        <span>
+          首帧 <span className="mono">{firstFrameText}</span>
+        </span>
+      </div>
+    </section>
+  );
+}

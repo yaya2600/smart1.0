@@ -18,8 +18,8 @@ use super::sysinfo::{
     enumerate_groups, enumerate_users, linux_domain_name, logged_on_sessions, logged_on_users,
 };
 use super::types::{
-    DownloadTransferState, ManagedSocket, MemFile, PendingCallback,
-    ReversePortForward, ReversePortForwardMode, SOCKS_COMMAND_CONNECT, SOCKS_METHOD_NO_AUTH,
+    DownloadTransferState, ManagedSocket, MemFile, PendingCallback, ReversePortForward,
+    ReversePortForwardMode, SOCKS_COMMAND_CONNECT, SOCKS_METHOD_NO_AUTH,
     SOCKS_METHOD_NOT_ACCEPTABLE, SOCKS_VERSION, SocksConnectRequest, SocksProxy, SocksRequestError,
 };
 

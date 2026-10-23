@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1–S9 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点），S10 起待实现**
+> 状态：**S1–S10 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点 + master 本机回环代理与 WebCodecs 解码上屏），S11 起待做（端到端联调与延迟/丢帧实测）**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -169,9 +169,14 @@ GET /ws/screen/{agent_id}        （agent_id 为十六进制，可带 0x 前缀�
 
 ```text
 client -> server（连接后 5 秒内）: {"type":"auth","token":"<operator token>"}
+                               或 {"type":"auth","api_key":"<profile 里的 API key>"}
 server -> client:                {"type":"meta", ...}
 ```
 
+两种凭证二选一：`token` 走操作员登录会话（与 REST 同一套），`api_key`
+走 profile `Api` 块的静态 key。master 用后者——它本来就是通过 Tauri
+Rust 侧拿 API key 访问 teamserver 的 REST，不必再让用户输一次操作员密码；
+而且首帧由 Rust 回环代理发出，浏览器侧完全不接触凭证。
 超过 5 秒未认证或 token 无效，服务端发一条 `{"type":"error",...}` 文本帧后
 以关闭码 `4401` 断开；首帧不是 `auth` 则以 `4402`（协议错误）断开。
 
@@ -179,7 +184,7 @@ server -> client:                {"type":"meta", ...}
 
 | 方向 | 类型 | 内容 |
 |---|---|---|
-| client -> server | 文本（首帧） | `{"type":"auth","token":"<operator token>"}`，5 秒超时 |
+| client -> server | 文本（首帧） | `{"type":"auth","token":"<operator token>"}` 或 `{"type":"auth","api_key":"<API key>"}`，5 秒超时 |
 | server -> client | 文本（认证后首条） | `{"type":"meta","protocol":1,"codec":"h264","format":"annexb","frame_prefix_bytes":1,"keyframe_flag":true}` |
 | server -> client | 二进制 | `[1 字节标志][Annex-B 访问单元]`，bit0=1 表示关键帧，其余位保留为 0 |
 | client -> server | 文本 | `{"type":"request_keyframe"}`（阶段 1a 空操作，反向控制通道阶段 2 才接通） |
@@ -276,7 +281,7 @@ WebView2 自带 H.264 硬解码。优先级：
 | S7 | 软件 MFT 兜底 — **已实现**：`agent/specter/src/screen/mf_software_encoder.rs`（同步 MFT + NV12 CPU 回读）+ `encoder.rs`（`ScreenEncoder` 自动降级）；本机 3440x1440 实测回读 5.48 ms/帧，首段 SPS+PPS+IDR 齐全，ffmpeg 解码画质正常 | 约 900 行（含注释与测试） | S6 |
 | S8 | teamserver 2590 handler + 帧通道 + T4 — **已实现**：`teamserver/src/screen_stream.rs`（容量 2 广播环 + 无订阅者丢弃计数）+ `teamserver/src/dispatch/screen_stream.rs`（只进通道，不写库不发事件） | 约 380 行（含注释与测试） | S1 |
 | S9 | `/ws/screen/{agent_id}` 端点 — **已实现**：`teamserver/src/websocket/screen.rs`（首帧 JSON 认证 + meta + 1 字节标志前缀的二进制帧 + 断开清理） | 约 330 行（含注释与测试） | S8 |
-| S10 | master 侧 WebCodecs 解码 + 渲染 | 约 250 行 | S9 |
+| S10 | master 侧 WebCodecs 解码 + 渲染 — **已实现**：`master/src-tauri/src/screen_ws.rs`（本机回环 WS 代理，注入 api_key 认证）+ `master/src/lib/screenDecoder.ts`（SPS 解析 codec 字符串 + VideoDecoder）+ `master/src/lib/useScreenStream.ts` + `master/src/pages/Screen.tsx`（canvas 上屏与指标） | 约 700 行（含注释与测试） | S9 |
 | S11 | 端到端联调 + 延迟/丢帧实测报告 | — | S1-S10 |
 
 ### S6 实测结论（2026-10-23，本机 RX 580 + 3440x1440）
@@ -355,3 +360,29 @@ WebView2 自带 H.264 硬解码。优先级：
   要到阶段 2 才建立，现在收到只记 debug 日志。
 - 测试覆盖 T4.4（缺失/未知 token、首帧非 auth、非法 agent id）与 T4.5（断开/主动 close
   后订阅数归零），并验证路由未被 `/api/v1` 的 `x-api-key` 中间件拦截。
+
+### S10 实现结论（2026-10-23）
+
+**为什么要多一层本机回环代理。** WebView2 的 `new WebSocket()` 既不能加自定义
+请求头（API key 传不进去），也不能关闭证书校验（teamserver 是自签证书），
+浏览器直连 `wss://` 必然握手失败。master 因此在 `127.0.0.1:0` 上开一个
+**一次性** WebSocket 端口：浏览器连明文 `ws://127.0.0.1:{port}/`，Rust 侧负责
+TLS、首帧 `api_key` 认证和双向搬运。端口在第一次 accept 后立刻 `drop(listener)`，
+10 秒无人连接即放弃，不常驻、不占固定端口。码流仍是二进制帧，不 base64、
+也不走「每帧一个 Tauri 事件」（事件要 JSON 序列化，1080p 30fps 会把主线程压垮）。
+
+**codec 字符串必须从 SPS 解析，不能写死。** S7 实测两条路径的 profile 不同：
+AMD 硬件编码器是 High（`avc1.64xxxx`），MF 软件 MFT 是 Main（`avc1.4dxxxx`）。
+写死任何一个都会让另一条路径的 `VideoDecoder.configure` 抛 `NotSupportedError`。
+`buildAvcCodecString()` 找第一个 SPS NAL，用 `avc1.PPCCLL` 规则拼串；找不到就
+继续等下一个关键帧。
+
+**解码器出错后的恢复路径**：`VideoDecoder` 一旦进入出错状态就只能丢弃重建。
+`ScreenDecoder` 在 error 回调里清空自身引用，下一个关键帧到达时重新
+`configure`，不需要用户手动点重连。
+
+**渲染**：每帧 `drawImage` 到 canvas 后必须 `frame.close()`，否则几秒内就会把
+解码队列和显存撑爆。canvas 只在分辨率变化时改 `width/height`，避免每帧重排闪烁。
+
+**已知限制（留给 S11）**：`request_keyframe` 在阶段 1a 仍是空操作，弱网丢关键帧
+后只能等编码器下一个 GOP（当前 600 帧 ≈ 20 秒）；端到端延迟与丢帧率没有实测数据。

@@ -7,9 +7,9 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::body::Body;
 use axum::http::StatusCode;
 use futures_util::{SinkExt, StreamExt};
+use red_cell_common::config::Profile;
 use red_cell_common::crypto::hash_password_sha3;
 use red_cell_common::demon::{ScreenFrame, ScreenFrameFlags};
 use red_cell_common::operator::LoginInfo;
@@ -18,11 +18,10 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message as ClientMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
-use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::app::build_test_state;
-use crate::{AuthenticationResult, ScreenFrameHub, TeamserverState, build_router};
+use crate::{ApiRuntime, AuthenticationResult, ScreenFrameHub, TeamserverState, build_router};
 
 /// 测试用 WebSocket 流类型。
 type ScreenSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -264,6 +263,88 @@ async fn screen_ws_client_close_message_releases_subscription() {
     .expect("关闭消息处理后订阅数应归零");
 
     hub.forget_agent(agent_id);
+}
+
+/// 构造一个启用了静态 API key 的测试状态。
+///
+/// `build_test_state` 的 profile 没有 `Api` 块（`ApiRuntime` 处于 Disabled），
+/// 这里只替换 `state.api`，不必复制整套状态初始化逻辑。
+async fn state_with_api_key() -> TeamserverState {
+    let mut state = build_test_state().await;
+    let profile = Profile::parse(
+        r#"
+        Teamserver {
+          Host = "127.0.0.1"
+          Port = 40056
+        }
+
+        Operators {
+          user "operator" {
+            Password = "password1234"
+            Role = "Operator"
+          }
+        }
+
+        Api {
+          RateLimitPerMinute = 120
+
+          key "test-operator" {
+            Value = "changeme-api-key"
+          }
+        }
+
+        Demon {}
+        "#,
+    )
+    .expect("带 Api 块的测试 profile 应能解析");
+    state.api = ApiRuntime::from_profile(&profile).expect("api runtime 应能初始化");
+    state
+}
+
+/// 首帧用 API key 认证：应正常收到 meta，而不是被要求操作员密码。
+#[tokio::test]
+async fn screen_ws_accepts_static_api_key() {
+    let agent_id = 0xE0_3001;
+    let hub = ScreenFrameHub::global();
+    hub.forget_agent(agent_id);
+
+    let addr = spawn_server(state_with_api_key().await).await;
+    let mut socket = connect_screen(addr, agent_id).await;
+    socket
+        .send(ClientMessage::Text(r#"{"type":"auth","api_key":"changeme-api-key"}"#.into()))
+        .await
+        .expect("认证帧应能发送");
+
+    let frame = next_message(&mut socket).await;
+    let ClientMessage::Text(text) = frame else {
+        panic!("期望 meta 文本帧，实际收到 {frame:?}");
+    };
+    let meta: Value = serde_json::from_str(text.as_str()).expect("meta 应是 JSON");
+    assert_eq!(meta["type"], "meta", "API key 认证成功后应直接进入流");
+
+    socket.close(None).await.expect("客户端应能正常关闭");
+    hub.forget_agent(agent_id);
+}
+
+/// 首帧 API key 错误：先回错误文本帧，再用 4401 关闭。
+#[tokio::test]
+async fn screen_ws_rejects_invalid_api_key() {
+    let addr = spawn_server(state_with_api_key().await).await;
+    let mut socket = connect_screen(addr, 0xE0_3002).await;
+    socket
+        .send(ClientMessage::Text(r#"{"type":"auth","api_key":"definitely-wrong"}"#.into()))
+        .await
+        .expect("认证帧应能发送");
+
+    let frame = next_message(&mut socket).await;
+    let ClientMessage::Text(text) = frame else {
+        panic!("期望错误文本帧，实际收到 {frame:?}");
+    };
+    let error: Value = serde_json::from_str(text.as_str()).expect("错误帧应是 JSON");
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["error"], "UNAUTHORIZED");
+
+    expect_close_code(&mut socket, 4401).await;
 }
 
 /// 根路由不应把屏幕端点错误地套上 REST 认证中间件：不带 x-api-key 也能升级。

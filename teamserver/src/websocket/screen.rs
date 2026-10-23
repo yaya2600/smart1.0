@@ -60,9 +60,15 @@ struct ScreenAuthFrame {
     /// 消息类型，必须是 `auth`。
     #[serde(rename = "type")]
     kind: String,
-    /// `POST /api/v1/auth/login` 返回的会话令牌。
+    /// `POST /api/v1/auth/login` 返回的会话令牌（与 `api_key` 二选一）。
     #[serde(default)]
     token: Option<String>,
+    /// profile `Api` 块里的静态 API key（与 `token` 二选一）。
+    ///
+    /// master 的 Tauri 客户端只持有 API key，不保存操作员密码；允许用它
+    /// 建立屏幕订阅，屏幕页才能做到「打开即看」。
+    #[serde(default)]
+    api_key: Option<String>,
 }
 
 /// 处理 `/ws/screen/{agent_id}` 的升级请求。
@@ -179,7 +185,7 @@ async fn run_screen_socket(mut socket: WebSocket, state: TeamserverState, agent_
     // `subscription` 在此处随函数返回 drop，广播接收端释放，订阅者计数归零（T4.5）。
 }
 
-/// 校验首帧认证消息；成功返回操作员用户名。
+/// 校验首帧认证消息；成功返回操作员用户名（API key 分支返回 key 名称）。
 async fn authenticate_screen_socket(
     socket: &mut WebSocket,
     state: &TeamserverState,
@@ -241,27 +247,57 @@ async fn authenticate_screen_socket(
         return None;
     }
 
-    let Some(token) = parsed.token.filter(|token| !token.is_empty()) else {
-        reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "缺少会话令牌").await;
-        return None;
-    };
+    // 优先用操作员会话令牌；没有令牌时再看静态 API key。
+    // master 走 API key 分支：它不需要保存操作员密码，连接配置里的
+    // API key 本来就已经用于 REST 代理。
+    if let Some(token) = parsed.token.filter(|token| !token.is_empty()) {
+        let Some(session) = state.auth.session_for_token(&token).await else {
+            warn!("screen websocket rejected an unknown session token");
+            reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "会话令牌无效")
+                .await;
+            return None;
+        };
 
-    let Some(session) = state.auth.session_for_token(&token).await else {
-        warn!("screen websocket rejected an unknown session token");
-        reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "会话令牌无效").await;
-        return None;
-    };
+        // `session_for_token` 只做恒定时间查找，不校验过期；必须显式补齐，
+        // 否则过期令牌会被当成永久有效凭证。
+        if session.expiry_at(Instant::now(), &state.auth.session_policy()).is_some() {
+            warn!(username = %session.username, "screen websocket rejected an expired session token");
+            reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "会话令牌已过期")
+                .await;
+            return None;
+        }
 
-    // `session_for_token` 只做恒定时间查找，不校验过期；必须显式补齐，
-    // 否则过期令牌会被当成永久有效凭证。
-    if session.expiry_at(Instant::now(), &state.auth.session_policy()).is_some() {
-        warn!(username = %session.username, "screen websocket rejected an expired session token");
-        reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "会话令牌已过期")
-            .await;
-        return None;
+        return Some(session.username);
     }
 
-    Some(session.username)
+    if let Some(api_key) = parsed.api_key.filter(|key| !key.is_empty()) {
+        match state.api.authenticate_api_key_value(&api_key).await {
+            Ok(identity) => {
+                info!(
+                    key_id = %identity.key_id,
+                    role = ?identity.role,
+                    "screen websocket authenticated with api key"
+                );
+                return Some(identity.key_id);
+            }
+            Err(error) => {
+                // `ApiAuthError` 的 Display 只描述错误类型，不会带出 key 本身。
+                warn!(%error, "screen websocket rejected api key");
+                reject_screen_socket(
+                    socket,
+                    CLOSE_CODE_UNAUTHORIZED,
+                    "UNAUTHORIZED",
+                    "API key 无效或已触发限流",
+                )
+                .await;
+                return None;
+            }
+        }
+    }
+
+    reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "缺少会话令牌或 API key")
+        .await;
+    None
 }
 
 /// 先回一条错误文本帧，再用指定关闭码关闭连接。

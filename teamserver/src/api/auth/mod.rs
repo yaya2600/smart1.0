@@ -265,6 +265,44 @@ impl ApiRuntime {
         }
     }
 
+    /// 用「直接传入的 key 字符串」完成认证，供非 HTTP 入口复用。
+    ///
+    /// 屏幕 WebSocket 的首帧认证就是这样一个入口：WebView2 的
+    /// `new WebSocket()` 不能设置 `X-API-Key` 请求头，只能把 key 放在首帧
+    /// JSON 里。这里复用与 REST 完全相同的哈希、恒定时间比较和限流逻辑，
+    /// 避免再写一套容易走样的校验。
+    ///
+    /// 与 [`Self::authenticate_api_key`] 的差异只有两点：
+    /// - 不解析请求头，调用方已把 key 取出来；
+    /// - 没有客户端 IP，因此不参与按 IP 的失败计数。
+    ///
+    /// # Errors
+    ///
+    /// 未配置 API key、传入空字符串、命中限流或 key 不匹配时返回
+    /// [`ApiAuthError`]。
+    pub async fn authenticate_api_key_value(
+        &self,
+        presented_key: &str,
+    ) -> Result<ApiIdentity, ApiAuthError> {
+        if !self.enabled() {
+            return Err(ApiAuthError::Disabled);
+        }
+
+        let presented_key = presented_key.trim();
+        if presented_key.is_empty() {
+            return Err(ApiAuthError::MissingApiKey);
+        }
+
+        let presented_key_digest = hash_api_key(&self.key_hash_secret, presented_key);
+        let rate_limit_subject = RateLimitSubject::PresentedCredential(presented_key_digest);
+
+        // 限流放在查表之前：与 REST 路径保持同一顺序，避免限流前后耗时差异
+        // 变成可观测的 key 存在性侧信道。
+        self.check_rate_limit(&rate_limit_subject).await?;
+
+        Self::lookup_key_ct(&self.keys, &presented_key_digest).ok_or(ApiAuthError::InvalidApiKey)
+    }
+
     /// Look up an [`ApiIdentity`] by digest using a constant-time comparison.
     ///
     /// Every entry in `keys` is always visited regardless of whether a match is

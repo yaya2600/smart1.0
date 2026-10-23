@@ -25,7 +25,7 @@ import {
 import type { SessionRecord } from "../lib/sessionTypes";
 import { KillSessionDialog } from "./KillSessionDialog";
 import { ProcessListDialog } from "./ProcessListDialog";
-import { IconClose, IconFolder, IconList, IconTerminal, IconWarning } from "./icons";
+import { IconClose, IconFolder, IconList, IconMonitor, IconTerminal, IconWarning } from "./icons";
 import { useToast } from "./ui/toast";
 
 /** 抽屉内可打开的子弹窗；null 表示没有弹窗。 */
@@ -40,17 +40,20 @@ type DrawerDialog =
  * @param onClose 关闭回调
  * @param onOpenFiles「文件传输」回调，跳转文件传输页并带上目标 agent
  * @param onOpenTerminal「打开控制台」回调，跳转交互终端页并带上目标 agent
+ * @param onOpenScreen「屏幕监控」回调，跳转屏幕监控页并带上目标 agent
  */
 export function SessionDrawer({
   row,
   onClose,
   onOpenFiles,
   onOpenTerminal,
+  onOpenScreen,
 }: {
   row: SessionRecord | null;
   onClose: () => void;
   onOpenFiles: (row: SessionRecord) => void;
   onOpenTerminal: (row: SessionRecord) => void;
+  onOpenScreen: (row: SessionRecord) => void;
 }) {
   const closeBtn = useRef<HTMLButtonElement>(null);
   const show = useToast();
@@ -222,6 +225,18 @@ export function SessionDrawer({
               >
                 <IconList className="i-14" />
                 进程列表
+              </button>
+              <button
+                className="action-btn"
+                onClick={() => {
+                  onOpenScreen(row);
+                  onClose();
+                }}
+                disabled={!isActive}
+                title={isActive ? "查看目标实时桌面" : "会话休眠中，等待下次回连后再操作"}
+              >
+                <IconMonitor className="i-14" />
+                屏幕监控
               </button>
             </div>
             {!isActive ? (

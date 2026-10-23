@@ -58,7 +58,7 @@ pub struct ConnectionState {
 
 impl ConnectionState {
     /// 读取当前配置的副本；未配置时回落到默认连接。    ///    /// 为什么默认就有值：前端首屏就会请求 `/api/v1/agents`，若这里返回 None，    /// 所有请求都会以 "connection is not configured" 失败，界面只能永远展示    /// 演示数据。预置一份与前端 DEFAULT_CONNECTION 一致的初始值做到开箱即用；    /// 用户在设置页保存后由 `replace` 覆盖为用户配置。
-    fn snapshot(&self) -> Option<ServerConfig> {
+    pub(crate) fn snapshot(&self) -> Option<ServerConfig> {
         // 锁 poisoned 只会发生在临界区内 panic；这里临界区仅一次 clone，
         // 故以 unwrap_or_else 恢复出可用值而不是传播 panic。
         let guard = self.config.read().unwrap_or_else(|poisoned| poisoned.into_inner());

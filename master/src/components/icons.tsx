@@ -325,6 +325,16 @@ export function IconFolder(props: IconProps) {
   );
 }
 
+/** 屏幕监控（显示器 + 底座 + 电源点）。 */
+export function IconMonitor(props: IconProps) {
+  return (
+    <LineIcon strokeWidth={1.7} {...props}>
+      <rect x="3" y="4.5" width="18" height="12" rx="2" />
+      <path d="M8.5 20h7M12 16.5V20" />
+      <path d="M9.5 10.5l2 2 4-4" />
+    </LineIcon>
+  );
+}
 /** 进程列表（列表 + 圆点）。 */
 export function IconList(props: IconProps) {
   return (

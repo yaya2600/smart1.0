@@ -32,7 +32,7 @@ function hasTauriRuntime(): boolean {
 }
 
 /** 惰性取得 Tauri invoke；运行环境缺失时抛出可读错误而非 TypeError。 */
-async function tauriInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+export async function tauriInvoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   // 环境探测放在最前面：拿不到运行时就直接说明原因，不让底层库替我们抛 TypeError。
   if (!hasTauriRuntime()) {
     throw new Error("Tauri runtime 不可用：请在 Tauri 窗口内运行，而非普通浏览器标签页");

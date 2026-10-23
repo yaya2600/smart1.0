@@ -11,6 +11,7 @@ import { Sidebar } from "./components/Sidebar";
 import { Overview } from "./pages/Overview";
 import { Terminal } from "./pages/Terminal";
 import { Files } from "./pages/Files";
+import { Screen } from "./pages/Screen";
 import { Placeholder } from "./pages/Placeholder";
 import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
@@ -169,6 +170,8 @@ function AppShell() {
   const [terminalAgentId, setTerminalAgentId] = useState<string>("");
   // 文件传输页的目标 agent id：从抽屉「文件传输」带入；空串表示未指定
   const [filesAgentId, setFilesAgentId] = useState<string>("");
+  // 屏幕监控页的目标 agent id：从抽屉「屏幕监控」带入；空串表示未指定
+  const [screenAgentId, setScreenAgentId] = useState<string>("");
   // 当前连接配置：只读快照，用于侧栏信息卡与状态栏展示
   const [connection] = useState<ServerConnection>(loadConnection);
   // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
@@ -200,6 +203,15 @@ function AppShell() {
     (row: SessionRecord) => {
       setFilesAgentId(row.id);
       navigate("/files");
+    },
+    [navigate],
+  );
+
+  // 从会话抽屉进入屏幕监控：带上 agent id 并跳转
+  const openScreen = useCallback(
+    (row: SessionRecord) => {
+      setScreenAgentId(row.id);
+      navigate("/screen");
     },
     [navigate],
   );
@@ -243,6 +255,8 @@ function AppShell() {
               />
               {/* 文件传输：本地 / 远端双栏 + 传输历史，从会话抽屉进入 */}
               <Route path="/files" element={<Files initialAgentId={filesAgentId} />} />
+              {/* 屏幕监控：订阅 agent 的 H.264 实时桌面，从会话抽屉进入 */}
+              <Route path="/screen" element={<Screen initialAgentId={screenAgentId} />} />
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               {/* v0.3 未实现模块统一占位，路由与侧边导航一一对应 */}
@@ -265,6 +279,7 @@ function AppShell() {
         onClose={closeDrawer}
         onOpenTerminal={openTerminal}
         onOpenFiles={openFiles}
+        onOpenScreen={openScreen}
       />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}
       {mobileOpen ? (
