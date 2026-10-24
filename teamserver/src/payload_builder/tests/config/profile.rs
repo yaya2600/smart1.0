@@ -426,3 +426,34 @@ fn merged_request_config_rejects_non_object_input() {
     assert!(matches!(err, PayloadBuildError::InvalidRequest { message }
         if message.contains("JSON object")));
 }
+
+// ── 降级构建器错误可诊断性回归 ─────────────────────────────────────
+
+#[tokio::test]
+async fn unavailable_builder_reports_preserved_toolchain_reason() {
+    let service =
+        PayloadBuilderService::unavailable("executable does not exist: D:/tools/missing-gcc.exe");
+    let listener = http_listener_with_method(None);
+    let request = BuildPayloadRequestInfo {
+        agent_type: "Demon".to_owned(),
+        listener: "http".to_owned(),
+        arch: "x64".to_owned(),
+        format: "Windows Exe".to_owned(),
+        config: "{}".to_owned(),
+    };
+
+    let error = service
+        .build_payload(&listener, &request, None, |_| {})
+        .await
+        .expect_err("a degraded builder must reject every build");
+    let rendered = error.to_string();
+    assert!(
+        matches!(error, PayloadBuildError::ToolchainUnavailable { message }
+            if message.contains("D:/tools/missing-gcc.exe")),
+        "降级构建器必须返回启动时保存的真实工具链错误"
+    );
+    assert!(
+        !rendered.contains("Sleep is undefined"),
+        "降级错误不能被占位配置掩盖成 Sleep 缺失: {rendered}"
+    );
+}

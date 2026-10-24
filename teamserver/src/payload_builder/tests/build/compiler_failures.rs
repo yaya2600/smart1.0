@@ -150,3 +150,28 @@ async fn build_payload_stderr_tail_caps_line_count() -> Result<(), Box<dyn std::
     }
     Ok(())
 }
+
+/// Cargo 的根因通常出现在依赖编译日志中间，最后一行只剩
+/// “could not compile xxx”。预览必须优先展示 error / note 行，
+/// 否则运维会被无关的收尾信息误导。
+#[test]
+fn stderr_preview_prefers_root_cause_error_lines() {
+    let tail = vec![
+        "   Compiling cfg-if v1.0.4".to_owned(),
+        "error[E0463]: can't find crate for `core`".to_owned(),
+        "  = note: the `x86_64-unknown-linux-gnu` target may not be installed".to_owned(),
+        "warning: build failed, waiting for other jobs to finish...".to_owned(),
+        "error: could not compile `cfg-if` (lib) due to 1 previous error".to_owned(),
+    ];
+
+    let preview = crate::payload_builder::format_stderr_preview(&tail);
+
+    assert!(
+        preview.contains("can't find crate for `core`"),
+        "preview must surface the root-cause error line, got: {preview}",
+    );
+    assert!(
+        preview.contains("target may not be installed"),
+        "preview must include the actionable note, got: {preview}",
+    );
+}

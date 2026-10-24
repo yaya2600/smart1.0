@@ -59,6 +59,15 @@ impl PayloadBuilderService {
             });
         }
 
+        // Phantom 依赖 Linux 内核接口（ptrace / procfs / X11）与 glibc，
+        // Windows 主机没有对应的交叉链接器。这里提前给出可操作的提示，
+        // 而不是让 cargo 抛出一串与真实原因无关的依赖编译错误。
+        if agent_name == "phantom" && cfg!(windows) {
+            return Err(PayloadBuildError::ToolchainUnavailable {
+                message: "Phantom 是 Linux agent，无法在 Windows 主机上构建；请把 teamserver 部署到 Linux，或在 Linux 构建机（如 10.10.10.7）上生成后导入载荷".to_owned(),
+            });
+        }
+
         // Derive the environment variable prefix from the agent name
         // (e.g. "phantom" → "PHANTOM", "specter" → "SPECTER").
         let env_prefix = agent_name.to_ascii_uppercase();
@@ -128,6 +137,32 @@ impl PayloadBuilderService {
             cmd.env(key, value);
         }
 
+        // Windows GNU 目标需要 MinGW 的 gcc/ar/dlltool 参与 C 依赖编译与链接。
+        // 团队服务由计划任务或服务宿主启动时，PATH 往往不含 profile 中配置的
+        // 工具链目录；这里显式把 Compiler64 所在目录前置到子进程 PATH，
+        // 否则会出现 “failed to find tool gcc.exe” 这类与 agent 代码无关的失败。
+        if target_triple.contains("windows-gnu") {
+            if let Some(bin_dir) = self.inner.toolchain.compiler_x64.parent() {
+                let mut search_paths = vec![bin_dir.to_path_buf()];
+                if let Some(existing) = std::env::var_os("PATH") {
+                    search_paths.extend(std::env::split_paths(&existing));
+                }
+                match std::env::join_paths(search_paths) {
+                    Ok(joined) => {
+                        cmd.env("PATH", joined);
+                    }
+                    Err(err) => {
+                        progress(BuildProgress {
+                            level: "Warning".to_owned(),
+                            message: format!(
+                                "failed to prepend MinGW toolchain directory to PATH: {err}"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
         let child = cmd.spawn().map_err(|err| PayloadBuildError::ToolchainUnavailable {
             message: format!("failed to spawn cargo build for {agent_name}: {err}"),
         })?;
@@ -165,12 +200,16 @@ impl PayloadBuilderService {
                 });
             }
 
-            let stderr_tail: Vec<String> = stderr
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .take(MAX_STDERR_TAIL_LINES)
-                .map(str::to_owned)
-                .collect();
+            // Cargo 的致命错误固定在输出末尾；只保留开头会把真正的
+            // “failed to find tool gcc.exe” 等关键行截掉（历史上因此误报成
+            // 无关的 file-lock 提示）。这里改为保留最后 MAX_STDERR_TAIL_LINES 行。
+            let all_stderr: Vec<String> =
+                stderr.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned).collect();
+            let stderr_tail = if all_stderr.len() > MAX_STDERR_TAIL_LINES {
+                all_stderr[all_stderr.len() - MAX_STDERR_TAIL_LINES..].to_vec()
+            } else {
+                all_stderr
+            };
 
             return Err(PayloadBuildError::CommandFailed {
                 command: format!("cargo build --release --target {target_triple}"),

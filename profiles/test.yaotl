@@ -3,9 +3,11 @@ Teamserver {
     Port = 40056
 
     Build {
-        Compiler64 = "data/x86_64-w64-mingw32-cross/bin/x86_64-w64-mingw32-gcc"
-        Compiler86 = "data/i686-w64-mingw32-cross/bin/i686-w64-mingw32-gcc"
-        Nasm = "/usr/bin/nasm"
+        # 本机 Windows 开发环境使用 winlibs 提供的 MinGW-w64 + NASM。
+        # 换到其他机器时按实际安装路径修改；路径不存在会导致载荷构建被禁用。
+        Compiler64 = "D:/tools/winlibs/mingw64/bin/x86_64-w64-mingw32-gcc.exe"
+        Compiler86 = "D:/tools/winlibs/mingw32/bin/i686-w64-mingw32-gcc.exe"
+        Nasm = "D:/tools/winlibs/mingw64/bin/nasm.exe"
     }
 }
 

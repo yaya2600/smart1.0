@@ -96,17 +96,34 @@ pub(crate) const MAX_STDERR_TAIL_LINES: usize = 50;
 /// Format a short preview of captured stderr lines for error display.
 ///
 /// Returns an empty string when `stderr_tail` is empty so the base error
-/// message renders unchanged. Otherwise appends ` — stderr: <line 1> | <line 2> | ...`
-/// capped at the first 5 non-empty lines so a one-line `.to_string()` still
-/// fits in a log entry.
+/// message renders unchanged. Otherwise appends ` — stderr: <line 1> | ...` using
+/// the first five error / fatal / note lines (falling back to the last five
+/// non-empty lines) so a one-line `.to_string()` still names the root cause.
 fn format_stderr_preview(stderr_tail: &[String]) -> String {
-    let preview: Vec<&str> = stderr_tail
+    // 构建器的致命错误可能出现在输出中段（cargo 会先编译数百个依赖，
+    // 最后只剩一句 “could not compile xxx”，看不出根因）。优先摘取
+    // 前 5 条 error / fatal / note 行，用它们定位真正原因；若输出里没有
+    // 显式错误关键字，再回退到末尾 5 行。
+    let non_empty: Vec<&str> =
+        stderr_tail.iter().filter(|line| !line.trim().is_empty()).map(String::as_str).collect();
+    let mut selected: Vec<&str> = non_empty
         .iter()
-        .filter(|line| !line.trim().is_empty())
+        .copied()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("error") || lower.contains("fatal") || lower.contains("note:")
+        })
         .take(5)
-        .map(String::as_str)
         .collect();
-    if preview.is_empty() { String::new() } else { format!(" — stderr: {}", preview.join(" | ")) }
+    if selected.is_empty() {
+        let start = non_empty.len().saturating_sub(5);
+        selected = non_empty[start..].to_vec();
+    }
+    if selected.is_empty() {
+        String::new()
+    } else {
+        format!(" — stderr: {}", selected.join(" | "))
+    }
 }
 
 /// Teamserver service responsible for compiling Havoc-compatible Demon payloads.
@@ -141,6 +158,8 @@ pub(crate) struct PayloadBuilderInner {
     /// C source template compiled standalone for the Staged Shellcode format.
     stager_template: PathBuf,
     default_demon: DemonConfig,
+    /// 启动期工具链不可用时的真实原因；Some 表示服务处于降级状态。
+    unavailable_reason: Option<String>,
     binary_patch: Option<BinaryConfig>,
     pub(crate) cache: PayloadCache,
 }
@@ -264,6 +283,7 @@ impl PayloadBuilderService {
                 dllldr_x64_template,
                 stager_template,
                 default_demon: profile.demon.clone(),
+                unavailable_reason: None,
                 binary_patch: profile.demon.binary.clone(),
                 cache,
             }),
@@ -291,6 +311,12 @@ impl PayloadBuilderService {
     where
         F: FnMut(BuildProgress),
     {
+        // 启动时工具链校验失败就直接返回保存的真实原因。否则降级构建器会继续
+        // 走到配置合并，报出 “Sleep is undefined” 这类次生错误，掩盖真正的工具链问题。
+        if let Some(reason) = &self.inner.unavailable_reason {
+            return Err(PayloadBuildError::ToolchainUnavailable { message: reason.clone() });
+        }
+
         // Resolve the agent name and source root for this build request.
         let agent_type = request.agent_type.trim();
 
@@ -458,6 +484,19 @@ impl PayloadBuilderService {
 
     #[doc(hidden)]
     pub fn disabled_for_tests() -> Self {
+        Self::disabled_with_reason(None)
+    }
+
+    /// 构造函数链式启动失败时使用：保存真实原因，并让所有构建请求立即失败。
+    ///
+    /// 二进制入口与库是同一个 crate 的两个 target，因此该构造函数必须是
+    /// `pub` 才能从 `main.rs` 调用；它不是给外部调用者的常规构建入口。
+    #[doc(hidden)]
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self::disabled_with_reason(Some(reason.into()))
+    }
+
+    fn disabled_with_reason(unavailable_reason: Option<String>) -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let unknown_version =
             ToolchainVersion { major: 0, minor: 0, patch: 0, raw: "0.0.0".to_owned() };
@@ -499,6 +538,7 @@ impl PayloadBuilderService {
                     job_execution: JobExecutionMode::Thread,
                     stomp_dll: None,
                 },
+                unavailable_reason,
                 binary_patch: None,
                 cache: PayloadCache::new(PathBuf::from("/nonexistent/payload-cache")),
             }),
@@ -531,6 +571,7 @@ impl PayloadBuilderService {
                 dllldr_x64_template,
                 stager_template,
                 default_demon,
+                unavailable_reason: None,
                 binary_patch,
                 cache: PayloadCache::new(cache_dir),
             }),

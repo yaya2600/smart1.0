@@ -244,12 +244,14 @@ async fn main() -> Result<()> {
     // generation returns `ToolchainUnavailable` until the toolchain is installed.
     let payload_builder = match PayloadBuilderService::from_profile(&profile) {
         Ok(builder) => builder,
-        Err(err @ PayloadBuildError::ToolchainUnavailable { .. }) => {
+        Err(PayloadBuildError::ToolchainUnavailable { message }) => {
             warn!(
-                error = %err,
+                error = %message,
                 "Demon payload build toolchain unavailable — payload generation disabled; listeners and session operation are unaffected"
             );
-            PayloadBuilderService::disabled_for_tests()
+            // 保留真实失败原因；不能再复用测试占位器，否则错误会被它的空配置
+            // 掩盖成 “Sleep is undefined”，让运维误判为 profile 配置缺失。
+            PayloadBuilderService::unavailable(message)
         }
         Err(err) => {
             return Err(err).context("failed to validate Demon build toolchain");
