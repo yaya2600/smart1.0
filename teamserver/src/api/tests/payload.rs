@@ -1,5 +1,6 @@
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use base64::Engine as _;
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -1534,4 +1535,288 @@ async fn payload_capabilities_reports_host_build_support() {
         Some(cfg!(target_os = "linux")),
         "Phantom 只能在 Linux teamserver 上构建"
     );
+}
+
+// ── POST /payloads/import：外部 Linux 构建机产物导入 ──────────────────
+
+/// 生成最小合法 ELF64 头，足够通过导入接口的格式与架构校验。
+fn fake_elf(machine: u16) -> Vec<u8> {
+    let mut bytes = vec![0u8; 64];
+    bytes[..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
+    // e_ident：ELFCLASS64、ELFDATA2LSB、EV_CURRENT。
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[6] = 1;
+    // e_machine 位于偏移 18，按小端写入。
+    bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+    bytes
+}
+
+/// 构造导入请求体；name 传 None 时由服务端使用默认文件名。
+fn import_request_body(listener: &str, name: Option<&str>, artifact: &[u8]) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(artifact);
+    match name {
+        Some(name) => serde_json::json!({
+            "listener": listener,
+            "name": name,
+            "artifact_base64": encoded,
+        }),
+        None => serde_json::json!({
+            "listener": listener,
+            "artifact_base64": encoded,
+        }),
+    }
+    .to_string()
+}
+
+/// 通过 REST 创建监听器，让导入记录有可绑定的真实监听器。
+async fn create_import_listener(app: &axum::Router, name: &str) {
+    let response = app
+        .clone()
+        .oneshot(create_listener_request(
+            &http_listener_json(name, free_tcp_port()),
+            "secret-admin",
+        ))
+        .await
+        .expect("create listener response");
+    assert_eq!(response.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let listener = "import-http";
+    create_import_listener(&app, listener).await;
+
+    let artifact = fake_elf(0x3E);
+    let body = import_request_body(listener, Some("phantom.x64.elf"), &artifact);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/payloads/import")
+                .header(API_KEY_HEADER, "secret-admin")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = read_json(response).await;
+    let payload_id = body["payload_id"].as_str().expect("payload_id").to_owned();
+    assert!(!payload_id.is_empty());
+    assert_eq!(body["name"], "phantom.x64.elf");
+    assert_eq!(body["size_bytes"], artifact.len() as u64);
+
+    // 列表里应出现导入记录，并带有可识别的 Phantom / ELF 元数据。
+    let list_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/payloads")
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(list_response.status(), StatusCode::OK);
+    let list = read_json(list_response).await;
+    let summary = list
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|item| item["id"] == payload_id.as_str())
+        .expect("imported payload in list");
+    assert_eq!(summary["name"], "phantom.x64.elf");
+    assert_eq!(summary["arch"], "x64");
+    assert_eq!(summary["format"], "elf");
+    assert_eq!(summary["size_bytes"], artifact.len() as u64);
+
+    // 下载必须逐字节还原原始 ELF，不能经过任何文本转换。
+    let download_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/payloads/{payload_id}/download"))
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(download_response.status(), StatusCode::OK);
+    let downloaded =
+        to_bytes(download_response.into_body(), usize::MAX).await.expect("download body");
+    assert_eq!(downloaded.as_ref(), artifact.as_slice());
+
+    let delete_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/payloads/{payload_id}"))
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(delete_response.status(), StatusCode::NO_CONTENT);
+
+    let list_response = app
+        .oneshot(
+            Request::builder()
+                .uri("/payloads")
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let list = read_json(list_response).await;
+    assert!(
+        list.as_array().expect("array").iter().all(|item| item["id"] != payload_id.as_str()),
+        "删除后导入记录不应再出现在列表中"
+    );
+}
+
+#[tokio::test]
+async fn import_payload_uses_default_name_and_accepts_windows_path() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let listener = "import-name-http";
+    create_import_listener(&app, listener).await;
+    let artifact = fake_elf(0x3E);
+
+    // 默认名：请求不带 name。
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/payloads/import")
+                .header(API_KEY_HEADER, "secret-admin")
+                .header("content-type", "application/json")
+                .body(Body::from(import_request_body(listener, None, &artifact)))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(read_json(response).await["name"], "phantom.x64.elf");
+
+    // 完整 Windows 路径：服务端只取最后一段，避免把路径分隔符清洗成下划线。
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/payloads/import")
+                .header(API_KEY_HEADER, "secret-admin")
+                .header("content-type", "application/json")
+                .body(Body::from(import_request_body(
+                    listener,
+                    Some(r"C:\build\out\phantom.x64.elf"),
+                    &artifact,
+                )))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(read_json(response).await["name"], "phantom.x64.elf");
+}
+
+#[tokio::test]
+async fn import_payload_rejects_invalid_artifacts_and_names() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let listener = "import-invalid-http";
+    create_import_listener(&app, listener).await;
+
+    let cases: Vec<(&str, String, StatusCode, &str)> = vec![
+        (
+            "非法 base64",
+            serde_json::json!({
+                "listener": listener,
+                "name": "phantom.x64.elf",
+                "artifact_base64": "not base64!!",
+            })
+            .to_string(),
+            StatusCode::BAD_REQUEST,
+            "invalid_artifact_encoding",
+        ),
+        (
+            "空产物",
+            import_request_body(listener, Some("phantom.x64.elf"), b""),
+            StatusCode::BAD_REQUEST,
+            "empty_artifact",
+        ),
+        (
+            "非 ELF 魔数",
+            import_request_body(listener, Some("phantom.x64.elf"), b"MZ-not-elf"),
+            StatusCode::BAD_REQUEST,
+            "invalid_artifact_format",
+        ),
+        (
+            "x86 ELF",
+            import_request_body(listener, Some("phantom.x64.elf"), &fake_elf(0x03)),
+            StatusCode::BAD_REQUEST,
+            "invalid_artifact_arch",
+        ),
+        (
+            "文件名不是 phantom 前缀",
+            import_request_body(listener, Some("demon.x64.exe"), &fake_elf(0x3E)),
+            StatusCode::BAD_REQUEST,
+            "invalid_payload_name",
+        ),
+        (
+            "监听器不存在",
+            import_request_body("missing-listener", Some("phantom.x64.elf"), &fake_elf(0x3E)),
+            StatusCode::NOT_FOUND,
+            "listener_not_found",
+        ),
+    ];
+
+    for (label, body, expected_status, expected_code) in cases {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/payloads/import")
+                    .header(API_KEY_HEADER, "secret-admin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), expected_status, "{label}");
+        let body = read_json(response).await;
+        assert_eq!(body["error"]["code"], expected_code, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn analyst_cannot_import_payload() {
+    let app =
+        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
+
+    let body = import_request_body("any-listener", Some("phantom.x64.elf"), &fake_elf(0x3E));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/payloads/import")
+                .header(API_KEY_HEADER, "secret-analyst")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }

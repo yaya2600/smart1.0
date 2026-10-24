@@ -74,7 +74,7 @@ export function DeletePayloadDialog({
           </button>
         </div>
 
-        <div className="kill-target">
+        <div className="kill-target kill-target-payload">
           <span className="cell-secondary">载荷</span>
           <span className="mono" title={payload.name}>
             {payload.name || "未命名载荷"}

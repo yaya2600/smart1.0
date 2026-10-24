@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { IconDownload, IconInbox, IconRadar, IconWarning } from "../components/icons";
 import { DeletePayloadDialog } from "../components/DeletePayloadDialog";
+import { ImportPayloadDialog } from "../components/ImportPayloadDialog";
 import { PayloadBuildDialog } from "../components/PayloadBuildDialog";
 import { PayloadRow } from "../components/PayloadRow";
 import { useToast } from "../components/ui/toast";
@@ -12,6 +13,7 @@ import {
   deletePayload,
   downloadPayload,
   getPayloadJob,
+  importPayload,
   payloadErrorMessage,
   submitPayloadBuild,
 } from "../lib/payloadActions";
@@ -42,6 +44,7 @@ const FORMAT_TABS: { key: FormatFilter; label: string }[] = [
   { key: "exe", label: "EXE" },
   { key: "dll", label: "DLL" },
   { key: "bin", label: "BIN" },
+  { key: "elf", label: "ELF" },
 ];
 
 /** 表头列定义：顺序必须与 PayloadRow 的 <td> 顺序严格一致。 */
@@ -87,6 +90,10 @@ export function Payloads() {
   const [filter, setFilter] = useState<FormatFilter>("all");
   // 新建弹窗开关
   const [buildOpen, setBuildOpen] = useState(false);
+  // 导入弹窗开关（在外部 Linux 构建机编译的 Phantom 产物）
+  const [importOpen, setImportOpen] = useState(false);
+  // 导入请求进行中：禁用弹窗提交与关闭
+  const [importing, setImporting] = useState(false);
   // 提交请求进行中：禁用弹窗提交与关闭
   const [submitting, setSubmitting] = useState(false);
   // 当前跟踪的构建任务；null 表示没有进行中/待查看的任务
@@ -105,7 +112,8 @@ export function Payloads() {
     const exe = payloads.filter((item) => item.format === "exe").length;
     const dll = payloads.filter((item) => item.format === "dll").length;
     const bin = payloads.filter((item) => item.format === "bin").length;
-    return { all: payloads.length, exe, dll, bin };
+    const elf = payloads.filter((item) => item.format === "elf").length;
+    return { all: payloads.length, exe, dll, bin, elf };
   }, [payloads]);
 
   // 可见载荷：按格式筛选后的结果
@@ -204,6 +212,34 @@ export function Payloads() {
     }
   };
 
+  /** 导入外部构建的 Phantom ELF：成功后刷新列表，失败保留弹窗。 */
+  const handleImport = async (input: {
+    listener: string;
+    name: string;
+    artifactBase64: string;
+  }) => {
+    if (importing) return;
+    setImporting(true);
+    try {
+      const result = await importPayload({
+        listener: input.listener,
+        name: input.name,
+        artifact_base64: input.artifactBase64,
+      });
+      setImportOpen(false);
+      toast(
+        `已导入 ${result.name}（${formatBytes(result.size_bytes)}）`,
+        "success",
+      );
+      await refresh();
+    } catch (err) {
+      // 弹窗保持打开：用户可以直接改文件名或路径后重试
+      toast(payloadErrorMessage(err), "error");
+    } finally {
+      setImporting(false);
+    }
+  };
+
   /** 下载产物：Rust 侧落盘到系统下载目录并返回绝对路径。 */
   const handleDownload = async (payload: { id: string; name: string }) => {
     if (downloadingId !== null) return;
@@ -275,6 +311,15 @@ export function Payloads() {
         </div>
         <div className="panel-actions">
           <span className="payload-sync">最后同步 {formatClock(lastUpdated)}</span>
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => setImportOpen(true)}
+            disabled={listeners.length === 0}
+            title={listeners.length === 0 ? "请先创建监听器" : undefined}
+          >
+            导入载荷
+          </button>
           <button type="button" className="btn btn-primary" onClick={() => setBuildOpen(true)}>
             新建载荷
           </button>
@@ -417,6 +462,17 @@ export function Payloads() {
             if (deletingId === null) setDeleteTarget(null);
           }}
           onConfirm={() => void handleDeleteConfirm()}
+        />
+      ) : null}
+
+      {importOpen ? (
+        <ImportPayloadDialog
+          listeners={listeners}
+          importing={importing}
+          onClose={() => {
+            if (!importing) setImportOpen(false);
+          }}
+          onSubmit={(input) => void handleImport(input)}
         />
       ) : null}
 

@@ -564,6 +564,9 @@ svg { display: block; }
 .dialog-foot.on-border { border-top: 1px solid var(--line); margin-top: 16px; }
 .kill-target { margin: 16px 20px 0; padding: 10px 12px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); font-size: 11.5px; color: var(--text-2); }
 .kill-target .mono { font-size: 12px; font-weight: 600; color: var(--text); }
+/* 载荷删除弹窗：408px 窄卡片内放四列，名称列弹性省略，其余列保持整行 */.kill-target-payload { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.kill-target-payload > span { white-space: nowrap; }
+.kill-target-payload .mono { overflow: hidden; text-overflow: ellipsis; }
 .kill-warning { margin: 11px 20px 0; font-size: 10.5px; line-height: 1.55; color: var(--text-3); }
 .dialog-sm .dialog-head p { max-width: 42ch; }
 
@@ -2078,3 +2081,28 @@ svg { display: block; }
   /* 卡片模式下复选框与「会话」标签同排，不再单独占一行 */
   .session-row .col-id::before { display: none; }
 }
+
+/* ── 导入载荷弹窗 ────────────────────────────────────────────── */
+/* 路径输入与「检查文件」同排：输入框吃掉剩余宽度，按钮保持内容宽度。 */
+.import-path-row { display: flex; align-items: center; gap: 8px; }
+.import-path-row input { flex: 1; width: auto; min-width: 0; }
+.import-path-row .btn { flex: none; height: 36px; white-space: nowrap; }
+
+/* 构建说明区：与表单字段同一张卡片语言，用等宽字体显示命令。 */
+.import-plan {
+  margin-top: 13px; padding: 10px 11px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--surface-2);
+}
+.import-plan-title {
+  display: flex; align-items: center; gap: 5px; margin: 0 0 7px;
+  font-size: 10.5px; font-weight: 650; color: var(--text-2);
+}
+.import-plan code {
+  display: block; padding: 7px 8px; border-radius: 6px;
+  background: var(--surface); border: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px; line-height: 1.5; color: var(--text);
+  white-space: pre-wrap; word-break: break-all;
+}
+.import-plan-path { margin: 6px 0 0; font-size: 10px; line-height: 1.5; color: var(--text-3); word-break: break-all; }
+.import-plan-warn { margin: 7px 0 0; font-size: 10px; line-height: 1.55; color: var(--text-3); }

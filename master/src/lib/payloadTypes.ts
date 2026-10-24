@@ -4,8 +4,8 @@
 /** 目标 CPU 架构；teamserver 只接受这两个值。 */
 export type PayloadArch = "x64" | "x86";
 
-/** 输出文件格式；Phantom / Specter 是固定产物，只支持 exe。 */
-export type PayloadFormat = "exe" | "dll" | "bin";
+/** 输出文件格式。Phantom 在 Linux 构建机产出 ELF；其余 agent 只产出 exe / dll / bin。 */
+export type PayloadFormat = "exe" | "dll" | "bin" | "elf";
 
 /** 可构建的 agent 类型；小写形式即 `POST /payloads/build` 的 agent 字段。 */
 export type PayloadAgent = "demon" | "archon" | "phantom" | "specter";
@@ -18,7 +18,7 @@ export interface ApiPayloadSummary {
   name: string;
   /** 目标架构：x64 / x86 */
   arch: string;
-  /** 文件格式：exe / dll / bin */
+  /** 文件格式：exe / dll / bin / elf */
   format: string;
   /** RFC 3339 构建时间 */
   built_at: string;
@@ -66,4 +66,24 @@ export interface PayloadBuildInput {
   sleep?: number;
   /** 可选的 AMSI/ETW 绕过模式 */
   amsi_etw?: "hwbp" | "patch" | "none";
+}
+
+/** 导入 Phantom 产物时的请求体；导入只接受 ELF。 */
+export interface PayloadImportInput {
+  /** 生成该产物所用的监听器名；决定界面权限与展示归属 */
+  listener: string;
+  /** 产物文件名，必须以 phantom 开头，服务端据此识别 agent 类型 */
+  name: string;
+  /** 原始 ELF 文件的 base64 文本 */
+  artifact_base64: string;
+}
+
+/** `POST /api/v1/payloads/import` 的响应。 */
+export interface PayloadImportResult {
+  /** 导入后的载荷 ID，可直接用于下载与删除 */
+  payload_id: string;
+  /** 服务端清洗后的最终文件名 */
+  name: string;
+  /** 产物字节数 */
+  size_bytes: number;
 }

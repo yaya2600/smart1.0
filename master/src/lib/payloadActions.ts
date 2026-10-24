@@ -9,6 +9,8 @@ import type {
   ApiPayloadJobStatus,
   ApiPayloadSummary,
   PayloadBuildInput,
+  PayloadImportInput,
+  PayloadImportResult,
 } from "./payloadTypes.ts";
 
 /** 载荷集合接口路径。 */
@@ -22,6 +24,15 @@ const ACTION_TIMEOUT_MS = 12_000;
 
 /** 下载超时，单位毫秒。产物可能有几十 MB，给足时间。 */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/**
+ * 前端允许导入的最大产物字节数（32 MiB）。
+ *
+ * 服务端上限是 64 MiB，但请求要经 Tauri 代理且 base64 会膨胀约 1.34 倍，
+ * 代理侧总超时只有 10 秒；32 MiB 给常见 Phantom 产物留足余量，
+ * 也避免用户在网络上传到一半才失败。
+ */
+export const IMPORT_MAX_BYTES = 32 * 1024 * 1024;
 
 /** 拉取已构建载荷列表；响应必须是数组。 */
 export async function listPayloads(): Promise<ApiPayloadSummary[]> {
@@ -90,6 +101,26 @@ export async function getPayloadCapabilities(): Promise<ApiPayloadCapabilities> 
   return data;
 }
 
+/**
+ * 导入在外部构建机（例如 10.10.10.7）编译好的 Phantom ELF。
+ *
+ * 只登记元数据与产物，不在本机编译；监听器名用于归属和权限校验。
+ */
+export async function importPayload(input: PayloadImportInput): Promise<PayloadImportResult> {
+  const response = await withTimeout(
+    apiSendJson<PayloadImportResult>("POST", `${PAYLOADS_PATH}/import`, {
+      listener: input.listener,
+      name: input.name,
+      artifact_base64: input.artifact_base64,
+    }),
+    ACTION_TIMEOUT_MS,
+  );
+  if (!response || typeof response.payload_id !== "string" || response.payload_id.length === 0) {
+    throw new Error("导入接口未返回 payload_id");
+  }
+  return response;
+}
+
 /** 删除 teamserver 上的一条载荷构建记录及其产物；成功返回空响应。 */
 export async function deletePayload(id: string): Promise<void> {
   await withTimeout(
@@ -125,6 +156,14 @@ const ERROR_LABELS: Record<string, string> = {
   payload_build_create_failed: "创建构建任务失败",
   payload_download_failed: "下载载荷失败",
   payload_delete_failed: "删除载荷失败",
+  invalid_artifact_encoding: "产物内容不是合法的 base64",
+  empty_artifact: "产物文件为空",
+  artifact_too_large: "产物超过导入大小上限",
+  invalid_artifact_format: "产物不是 ELF 文件，Phantom 只能导入 Linux ELF",
+  invalid_artifact_arch: "产物不是 x86-64 ELF，Phantom 只支持 x64",
+  invalid_payload_name: "文件名必须以 phantom 开头",
+  payload_import_failed: "导入载荷失败",
+  payload_import_listener_lookup_failed: "读取监听器失败，无法确认产物归属",
 };
 
 /** 需要附带服务端原文的错误码：具体原因对排查有价值。 */
@@ -135,6 +174,11 @@ const DETAILED_CODES = new Set([
   "invalid_arch",
   "invalid_amsi_etw",
   "payload_stale",
+  "invalid_artifact_encoding",
+  "artifact_too_large",
+  "invalid_artifact_format",
+  "invalid_artifact_arch",
+  "invalid_payload_name",
 ]);
 
 /** 把任意写操作错误转成适合 Toast 展示的一行中文。 */

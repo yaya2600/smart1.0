@@ -5,6 +5,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -22,6 +24,37 @@ use super::{
     AdminApiAccess, ApiErrorBody, ReadApiAccess, TaskAgentApiAccess, json_error_response,
     now_rfc3339, record_audit_entry,
 };
+
+// ── 载荷导入常量 ──────────────────────────────────────────────────────────────
+
+/// 导入 Phantom 产物时允许的最大字节数（64 MiB）。
+/// 导入请求体是 base64（约 1.34 倍膨胀），64 MiB 对应约 86 MiB JSON，
+/// 仍在 API 全局 100 MiB 请求体上限内，不会先被 Axum 截断。
+const PAYLOAD_IMPORT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// ELF 文件头魔数：0x7F、'E'、'L'、'F'。
+const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
+
+/// ELF64 头里 e_machine 字段的起始偏移（字节）。
+const ELF_E_MACHINE_OFFSET: usize = 18;
+
+/// 读取 e_machine 所需的最小文件长度：偏移 18 起 2 字节（小端 u16）。
+const ELF_HEADER_MIN_LEN: usize = ELF_E_MACHINE_OFFSET + 2;
+
+/// ELF e_machine 取值 EM_X86_64：Phantom 只支持 64 位 x86。
+const ELF_MACHINE_X86_64: u16 = 0x3E;
+
+/// 导入载荷固定格式：Phantom 产物是 Linux ELF。
+const PHANTOM_IMPORT_FORMAT: &str = "elf";
+
+/// 导入载荷固定架构：Phantom 只支持 x64。
+const PHANTOM_IMPORT_ARCH: &str = "x64";
+
+/// 导入 Agent 的规范名，与构建记录里的 agent_type 保持一致。
+const PHANTOM_IMPORT_AGENT: &str = "Phantom";
+
+/// 未指定文件名时使用的默认名；前缀让界面能识别出 Phantom。
+const PHANTOM_IMPORT_DEFAULT_NAME: &str = "phantom.x64.elf";
 
 // ── Webhook stats ─────────────────────────────────────────────────────────────
 
@@ -105,6 +138,31 @@ pub(super) struct PayloadBuildRequest {
 
 fn default_agent_type() -> String {
     "demon".to_owned()
+}
+
+/// `POST /payloads/import` 的请求体。
+///
+/// 只接受在 Linux 构建机上编译好的 Phantom ELF；teamserver 不重新编译，
+/// 只负责落库、授权、列表展示与下载。
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub(super) struct PayloadImportRequest {
+    /// 该产物编译时使用的监听器名。
+    listener: String,
+    /// 可选的显示/下载文件名；服务端会清洗并校验前缀。
+    name: Option<String>,
+    /// 原始 ELF 文件的 base64 文本。
+    artifact_base64: String,
+}
+
+/// `POST /payloads/import` 的成功响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub(super) struct PayloadImportResponse {
+    /// teamserver 分配的载荷标识，可直接用于下载与删除。
+    payload_id: String,
+    /// 落库后的最终文件名。
+    name: String,
+    /// 产物字节数。
+    size_bytes: u64,
 }
 
 /// Response returned by `POST /payloads/build`.
@@ -615,6 +673,206 @@ pub(super) async fn get_payload_job(
             )
         }
     }
+}
+
+// ── 导入 Linux 构建机产物 ────────────────────────────────────────────────────
+
+#[utoipa::path(
+    post,
+    path = "/payloads/import",
+    context_path = "/api/v1",
+    tag = "payloads",
+    security(("api_key" = [])),
+    request_body = PayloadImportRequest,
+    responses(
+        (status = 201, description = "Phantom payload imported", body = PayloadImportResponse),
+        (status = 400, description = "Invalid artifact encoding, format or name", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
+        (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
+        (status = 404, description = "Listener not found", body = ApiErrorBody),
+        (status = 413, description = "Artifact exceeds the import size limit", body = ApiErrorBody),
+        (status = 429, description = "Rate limit exceeded", body = ApiErrorBody),
+        (status = 500, description = "Internal server error while storing the artifact", body = ApiErrorBody),
+    )
+)]
+pub(super) async fn import_payload(
+    State(state): State<TeamserverState>,
+    identity: TaskAgentApiAccess,
+    Json(request): Json<PayloadImportRequest>,
+) -> Response {
+    // 先校验监听器访问权：无权操作该监听器的操作员不应通过错误差异探测其是否存在。
+    if let Err(err) =
+        authorize_listener_access(&state.database, &identity.key_id, &request.listener).await
+    {
+        return authorization_error_to_response(err);
+    }
+
+    // 导入记录必须绑定真实监听器：列表按监听器权限过滤，下载时还会再次授权；
+    // 绑定一个不存在的名字会导致记录创建后永远看不到、也无法下载。
+    if let Err(err) = state.listeners.summary(&request.listener).await {
+        return match err {
+            ListenerManagerError::ListenerNotFound { .. } => json_error_response(
+                StatusCode::NOT_FOUND,
+                "listener_not_found",
+                format!("listener '{}' not found", request.listener),
+            ),
+            other => {
+                tracing::error!(
+                    listener = %request.listener,
+                    error = %other,
+                    "listener lookup failed during payload import"
+                );
+                json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "payload_import_listener_lookup_failed",
+                    format!("failed to look up listener '{}': {other}", request.listener),
+                )
+            }
+        };
+    }
+
+    let encoded = request.artifact_base64.trim();
+    if encoded.is_empty() {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "empty_artifact",
+            "artifact_base64 must not be empty".to_owned(),
+        );
+    }
+
+    let artifact = match BASE64.decode(encoded) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_artifact_encoding",
+                format!("artifact_base64 is not valid base64: {err}"),
+            );
+        }
+    };
+
+    if artifact.is_empty() {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "empty_artifact",
+            "decoded artifact is empty".to_owned(),
+        );
+    }
+    if artifact.len() > PAYLOAD_IMPORT_MAX_BYTES {
+        return json_error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "artifact_too_large",
+            format!(
+                "artifact is {} bytes; the import limit is {} bytes",
+                artifact.len(),
+                PAYLOAD_IMPORT_MAX_BYTES
+            ),
+        );
+    }
+    if !artifact.starts_with(&ELF_MAGIC) {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_artifact_format",
+            "artifact is not an ELF file (missing 0x7F ELF magic)".to_owned(),
+        );
+    }
+    if artifact.len() < ELF_HEADER_MIN_LEN {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_artifact_format",
+            "artifact is too short to contain an ELF64 header".to_owned(),
+        );
+    }
+    let machine =
+        u16::from_le_bytes([artifact[ELF_E_MACHINE_OFFSET], artifact[ELF_E_MACHINE_OFFSET + 1]]);
+    if machine != ELF_MACHINE_X86_64 {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_artifact_arch",
+            format!(
+                "artifact ELF machine is 0x{machine:04X}; Phantom requires x86-64 (0x{ELF_MACHINE_X86_64:04X})"
+            ),
+        );
+    }
+
+    // 文件名参与界面 Agent 识别与下载头，必须服务端自行规范化，不能直接信任输入。
+    // 同时只取路径最后一段，允许调用方直接传本机构建产物的完整路径。
+    let name = match request.name.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => super::loot::sanitize_filename(raw.rsplit(['/', '\\']).next().unwrap_or(raw)),
+        None => PHANTOM_IMPORT_DEFAULT_NAME.to_owned(),
+    };
+    if !name.to_ascii_lowercase().starts_with("phantom") {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_payload_name",
+            "payload name must start with 'phantom' so the UI can identify the agent".to_owned(),
+        );
+    }
+
+    let payload_id = Uuid::new_v4().to_string();
+    let now = now_rfc3339();
+    let size_bytes = u64::try_from(artifact.len()).unwrap_or(u64::MAX);
+    let size_i64 = i64::try_from(size_bytes).unwrap_or(i64::MAX);
+
+    let record = PayloadBuildRecord {
+        id: payload_id.clone(),
+        status: "done".to_owned(),
+        name: name.clone(),
+        arch: PHANTOM_IMPORT_ARCH.to_owned(),
+        format: PHANTOM_IMPORT_FORMAT.to_owned(),
+        listener: request.listener.clone(),
+        agent_type: PHANTOM_IMPORT_AGENT.to_owned(),
+        sleep_secs: None,
+        artifact: Some(artifact),
+        size_bytes: Some(size_i64),
+        error: None,
+        export_name: None,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+
+    if let Err(err) = state.database.payload_builds().create(&record).await {
+        tracing::error!(payload_id = %payload_id, error = %err, "failed to store imported payload");
+        return json_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "payload_import_failed",
+            err.to_string(),
+        );
+    }
+
+    // 审计只记元数据，绝不记录产物内容：ELF 内含回调地址与初始化密钥。
+    record_audit_entry(
+        &state.database,
+        &state.webhooks,
+        &identity.key_id,
+        "payload.import",
+        "payload",
+        Some(payload_id.clone()),
+        audit_details(
+            AuditResultStatus::Success,
+            None,
+            Some("import"),
+            Some(parameter_object([
+                ("listener", Value::String(request.listener.clone())),
+                ("name", Value::String(name.clone())),
+                ("arch", Value::String(PHANTOM_IMPORT_ARCH.to_owned())),
+                ("format", Value::String(PHANTOM_IMPORT_FORMAT.to_owned())),
+                ("agent", Value::String(PHANTOM_IMPORT_AGENT.to_owned())),
+                ("size_bytes", Value::from(size_bytes)),
+            ])),
+        ),
+    )
+    .await;
+
+    tracing::info!(
+        payload_id = %payload_id,
+        listener = %request.listener,
+        size_bytes,
+        "imported Phantom payload from external build host"
+    );
+
+    (StatusCode::CREATED, Json(PayloadImportResponse { payload_id, name, size_bytes }))
+        .into_response()
 }
 
 #[utoipa::path(

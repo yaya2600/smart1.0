@@ -163,10 +163,7 @@ fn summarize_health(body: &str) -> String {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return "已连通（响应不是 JSON）".to_string();
     };
-    let status = value
-        .get("status")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unknown");
+    let status = value.get("status").and_then(|value| value.as_str()).unwrap_or("unknown");
     let agents = value
         .get("agents")
         .and_then(|value| value.get("active"))
@@ -208,11 +205,8 @@ pub async fn probe_connection(config: ServerConfig) -> Result<ProbeResult, Strin
 
     let url = format!("{base_url}/api/v1/health");
     let started = std::time::Instant::now();
-    let response = build_client()?
-        .get(&url)
-        .header("x-api-key", config.api_key.trim())
-        .send()
-        .await;
+    let response =
+        build_client()?.get(&url).header("x-api-key", config.api_key.trim()).send().await;
     // Instant 的毫秒数远小于 u64 上限，转换只做防御性收敛。
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
