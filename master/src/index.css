@@ -856,8 +856,8 @@ svg { display: block; }
 .listener-table th.col-bind { width: 17%; }
 .listener-table th.col-target { width: 15%; }
 .listener-table th.col-status { width: 11%; }
-.listener-table th.col-params { width: 19%; }
-.listener-table th.col-actions { width: 14%; }
+.listener-table th.col-params { width: 16%; }
+.listener-table th.col-actions { width: 17%; }
 /* 行本身不可点击，去掉会话行的手型光标，避免误导 */
 .listener-row { cursor: default; }
 .listener-panel .panel-actions { display: flex; align-items: center; gap: 10px; }
@@ -907,30 +907,30 @@ svg { display: block; }
 
 /* 监听表格响应式：先收窄列宽，再逐列隐藏，760px 以下走 .session-row 卡片规则 */
 @media (max-width: 1280px) {
-  .listener-table th.col-name { width: 15%; }
+  .listener-table th.col-name { width: 14%; }
   .listener-table th.col-proto { width: 9%; }
-  .listener-table th.col-bind { width: 18%; }
-  .listener-table th.col-target { width: 15%; }
+  .listener-table th.col-bind { width: 17%; }
+  .listener-table th.col-target { width: 14%; }
   .listener-table th.col-status { width: 11%; }
-  .listener-table th.col-params { width: 18%; }
-  .listener-table th.col-actions { width: 14%; }
+  .listener-table th.col-params { width: 16%; }
+  .listener-table th.col-actions { width: 19%; }
 }
 @media (max-width: 1120px) {
   .listener-table .col-params { display: none; }
-  .listener-table th.col-name { width: 19%; }
+  .listener-table th.col-name { width: 17%; }
   .listener-table th.col-proto { width: 10%; }
   .listener-table th.col-bind { width: 23%; }
   .listener-table th.col-target { width: 19%; }
   .listener-table th.col-status { width: 12%; }
-  .listener-table th.col-actions { width: 17%; }
+  .listener-table th.col-actions { width: 19%; }
 }
 @media (max-width: 980px) {
   .listener-table .col-proto { display: none; }
   .listener-table th.col-name { width: 22%; }
-  .listener-table th.col-bind { width: 27%; }
+  .listener-table th.col-bind { width: 26%; }
   .listener-table th.col-target { width: 22%; }
-  .listener-table th.col-status { width: 12%; }
-  .listener-table th.col-actions { width: 17%; }
+  .listener-table th.col-status { width: 11%; }
+  .listener-table th.col-actions { width: 19%; }
 }
 @media (max-width: 760px) {
   /* 窄屏卡片：名称与运行参数整行，协议/状态、绑定/回连目标两两并排；
@@ -1828,3 +1828,147 @@ svg { display: block; }
   .settings-actions { flex-wrap: wrap; }
 }
 /* ==== 系统设置页结束 ==== */
+/* ── 关于页：运行告警与跨列卡片 ───────────────────────────── */
+/* 告警卡横跨两列，避免把较长的子系统信息挤在右栏半宽里 */
+.about-wide { grid-column: 1 / -1; }
+/* 告警清单：每条一行，图标 + 子系统名 + 说明；语义/颜色与 warn Toast 一致 */
+.about-alert-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.about-alert-list li {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
+  background: var(--amber-soft); border: 1px solid #f2e0bb; border-radius: var(--r-sm);
+  font-size: 10.5px; line-height: 1.55; color: #8a5c07; overflow-wrap: anywhere;
+}
+.about-alert-list .i-14 { flex: none; margin-top: 1px; color: #b07a10; }
+/* 子系统/插件名固定宽度，让右侧说明从同一列开始 */
+.about-alert-key { flex: none; font-size: 10px; font-weight: 650; color: #7a5006; }
+
+/* ── 会话图谱：监听器 → Teamserver → Agent 三列拓扑 ────────── */
+.graph-body {
+  flex: 1 1 auto; min-height: 0; overflow: auto;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 18px 18px; background: var(--surface-2);
+}
+/* 画布：浅色网格底，低于节点的视觉权重；窄屏允许横向滚动 */
+.graph-canvas {
+  flex: 1 1 auto; min-width: 720px; min-height: 320px; width: 100%;
+  border: 1px solid var(--line); border-radius: var(--r-md);
+  background-color: var(--surface);
+  background-image: radial-gradient(#dfe7f1 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+/* 三列标题：小号大写间距，只做方位提示 */
+.graph-column-label {
+  font-family: var(--display); font-size: 10.5px; font-weight: 650;
+  letter-spacing: .08em; fill: var(--text-3);
+}
+/* 节点矩形：默认白底细边；server 用淡蓝区分中枢；offline 用虚线灰 */
+.graph-node rect { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1; }
+.graph-node.is-server rect { fill: #f5f9ff; stroke: #cfe0f7; }
+.graph-node.is-offline rect { fill: #f7f9fc; stroke: #c3cad6; stroke-dasharray: 4 3; }
+.graph-node.is-online rect { transition: stroke .15s, fill .15s; }
+.graph-node-label { font-family: var(--display); font-size: 11.5px; font-weight: 600; fill: var(--text); }
+.graph-node-sub { font-family: var(--mono); font-size: 10px; fill: var(--text-3); }
+/* 连线：在线实线、离线虚线；只做连接关系，不表达流量方向 */
+.graph-edge { stroke: #c3d2e5; stroke-width: 1.5; }
+.graph-edge.is-offline { stroke: #c3cad6; stroke-dasharray: 4 4; }
+/* 双列都为空时的整页空态 */
+.graph-empty {
+  flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 5px; min-height: 260px; text-align: center; color: var(--text-3);
+}
+.graph-empty h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.graph-empty p { margin: 0; font-size: 11px; }
+/* 单侧为空时的提示条：不阻断另一侧的真实数据展示 */
+.graph-note {
+  flex: none; padding: 8px 11px; border: 1px solid #f2e0bb; border-radius: var(--r-sm);
+  background: var(--amber-soft); font-size: 10.5px; line-height: 1.5; color: #8a5c07;
+}
+
+/* ── 脚本仓库：左列表 + 右编辑器/执行区 ───────────────────── */
+.scripts-body {
+  flex: 1 1 auto; min-height: 0; overflow: hidden;
+  display: grid; grid-template-columns: 280px minmax(0, 1fr);
+  background: var(--surface-2);
+}
+/* 左栏：本机脚本列表，独立滚动，不跟随右侧编辑器 */
+.scripts-list {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  background: var(--surface); border-right: 1px solid var(--line);
+}
+.scripts-list-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 5px; }
+.scripts-item {
+  width: 100%; display: flex; flex-direction: column; gap: 3px; padding: 9px 10px;
+  border: 1px solid transparent; border-radius: 8px; background: transparent;
+  text-align: left; color: var(--text-2); cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.scripts-item:hover { background: var(--surface-2); border-color: var(--line); }
+/* 选中项复用导航/按钮的 accent 语义，不引入第四种颜色 */
+.scripts-item.is-active { background: var(--accent-soft); border-color: var(--accent-line); }
+.scripts-item-name { font-size: 12px; font-weight: 650; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scripts-item.is-active .scripts-item-name { color: var(--accent-strong); }
+.scripts-item-meta { font-family: var(--mono); font-size: 9.5px; color: var(--text-3); }
+.scripts-item-desc { font-size: 10.5px; line-height: 1.45; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 左栏空态：列表区自己撑满，不受 .empty 默认 display:none 影响 */
+.scripts-list-empty {
+  flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; padding: 28px 16px; text-align: center; color: var(--text-3);
+}
+.scripts-list-empty strong { font-size: 12px; font-weight: 650; color: var(--text); }
+.scripts-list-empty p { margin: 0; font-size: 10.5px; line-height: 1.55; }
+/* 右栏：编辑器与执行区整体滚动；输出区自身保留最小高度 */
+.scripts-editor { min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; }
+.scripts-placeholder { flex: 1 1 auto; display: flex; min-height: 320px; }
+.scripts-placeholder .empty { display: flex; flex: 1 1 auto; min-height: 0; }
+.scripts-fields { flex: none; display: flex; flex-direction: column; gap: 12px; }
+.scripts-field-row { display: grid; grid-template-columns: minmax(0, 1fr) 180px; gap: 12px; }
+/* 语言下拉与输入框同高，避免一行里高低不齐 */
+.scripts-select { height: 36px; }
+/* 正文编辑器：等宽字体 + 可纵向拉伸；换行按 UNIX 处理 */
+.scripts-content {
+  min-height: 190px; resize: vertical; font-family: var(--mono);
+  font-size: 11.5px; line-height: 1.6; tab-size: 2;
+}
+.scripts-note { margin: 6px 0 0; font-size: 10.5px; line-height: 1.5; color: var(--text-3); }
+/* 执行区：工具条 + 输出终端 + 居中错误浮层 */
+.scripts-exec { flex: 1 1 auto; min-height: 230px; display: flex; flex-direction: column; gap: 8px; }
+.scripts-exec-bar { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.scripts-exec-hint { font-size: 10.5px; color: var(--text-3); }
+.scripts-output { flex: 1 1 auto; min-height: 180px; border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
+/* 输出空态：覆盖 .empty 的默认隐藏，并让内容在终端区域内居中 */
+.scripts-output .empty { display: flex; flex: 1 1 auto; height: 100%; min-height: 0; }
+/* 底部状态条：状态文本靠左，操作按钮靠右 */
+.scripts-editor-foot { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
+.scripts-saved, .scripts-dirty, .scripts-error { margin-right: auto; font-size: 10.5px; }
+.scripts-saved { display: inline-flex; align-items: center; gap: 4px; color: var(--green); }
+.scripts-dirty { color: var(--amber); }
+.scripts-error { color: var(--red-strong); }
+
+/* ── 监听器证书弹窗与行内四按钮 ───────────────────────────── */
+/* 证书表单字段较多，弹窗比通用 dialog-sm 更宽；窄屏自动收边 */
+.tls-dialog { width: min(560px, calc(100vw - 32px)); }
+.tls-form { margin-top: 4px; }
+.tls-error { margin-top: 10px; }
+/* 启动/停止/编辑/删除四按钮：压缩内边距以塞进 44px 行高 */
+.listener-row-actions { gap: 4px; flex-wrap: nowrap; }
+.listener-row-actions .row-action { min-width: 34px; padding: 0 5px; font-size: 10px; }
+
+/* 响应式：脚本页先收窄左栏，再改上下堆叠；图谱画布允许横向滚动 */
+@media (max-width: 1180px) {
+  .scripts-body { grid-template-columns: 240px minmax(0, 1fr); }
+}
+@media (max-width: 980px) {
+  .scripts-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 180px) minmax(0, 1fr); }
+  .scripts-list { border-right: 0; border-bottom: 1px solid var(--line); }
+  .scripts-list-scroll { flex-direction: row; align-items: stretch; overflow-x: auto; overflow-y: hidden; }
+  .scripts-item { flex: 0 0 220px; }
+  .scripts-list-empty { flex-direction: row; gap: 10px; padding: 18px; }
+}
+@media (max-width: 760px) {
+  .scripts-editor { padding: 12px 13px; }
+  .scripts-field-row { grid-template-columns: minmax(0, 1fr); }
+  .scripts-body { grid-template-rows: minmax(0, 150px) minmax(0, 1fr); }
+  .graph-body { padding: 10px 12px 12px; }
+  .graph-canvas { min-width: 640px; }
+  .listener-row-actions { flex-wrap: wrap; }
+}

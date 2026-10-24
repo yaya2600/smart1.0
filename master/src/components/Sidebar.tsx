@@ -18,6 +18,7 @@ import {
 } from "./icons";
 import type { ServerConnection } from "../lib/apiClient";
 import { formatUptime, parseEndpoint } from "../lib/connectionInfo";
+import type { NavCounts } from "../lib/navCounts";
 import type { ServerStatus } from "../lib/useServerStatus";
 
 /** 路由项：icon 为 React 组件，label 为界面文案。 */
@@ -50,24 +51,54 @@ const BOTTOM_NAV: NavEntry[] = [
 
 /**
  * 导航键 → 徽章数字。
+ *
  * 未连接时返回 undefined（不渲染徽章），避免把 0 或过期计数当成真实在线数。
+ * 计数为 null 表示对应接口尚未成功返回，同样不显示，绝不把「没拿到」显示成 0。
+ *
+ * @param key 导航键
+ * @param status teamserver 健康快照
+ * @param counts 载荷/凭据/审计/图谱/脚本的合并计数
  */
-function navBadge(key: string, status: ServerStatus): string | undefined {
+function navBadge(key: string, status: ServerStatus, counts: NavCounts): string | undefined {
   if (status.connected !== true) return undefined;
+  let value: number | null;
   switch (key) {
     case "overview":
       // 会话总览徽章 = teamserver 记录的 agent 总数（活跃 + 超时）
-      return String(status.agentsTotal);
+      value = status.agentsTotal;
+      break;
     case "listener":
       // 监听管理徽章 = 监听器总数（运行 + 停止）
-      return String(status.listenersTotal);
+      value = status.listenersTotal;
+      break;
+    case "payload":
+      // 载荷生成徽章 = 已构建产物数（GET /api/v1/payloads 数组长度）
+      value = counts.payload;
+      break;
+    case "credential":
+      // 凭据管理徽章 = 凭据总数（分页接口的 total）
+      value = counts.credential;
+      break;
+    case "graph":
+      // 会话图谱徽章 = agent 总数，与健康检查同源，不额外请求
+      value = counts.graph;
+      break;
     case "operator":
       // 操作人员徽章 = 配置的操作员总数
-      return String(status.operatorsTotal);
+      value = status.operatorsTotal;
+      break;
+    case "audit":
+      // 审计日志徽章 = 审计记录总数（分页接口的 total）
+      value = counts.audit;
+      break;
+    case "scripts":
+      // 脚本仓库徽章 = 本机 localStorage 中的脚本条数
+      value = counts.scripts;
+      break;
     default:
-      // 载荷/凭据/图谱/审计/脚本暂无对应 REST 接口，保持无徽章
-      return undefined;
+      value = null;
   }
+  return value === null ? undefined : String(value);
 }
 
 /**
@@ -80,6 +111,7 @@ function navBadge(key: string, status: ServerStatus): string | undefined {
  * @param onCloseMobile 关闭窄屏浮层
  * @param status teamserver 实时状态（徽章、运行状态、运行时长）
  * @param connection 当前连接配置（信息卡地址与协议）
+ * @param navCounts 载荷/凭据/审计/图谱/脚本的合并计数（来自 true REST 与本机脚本库）
  */
 export function Sidebar({
   activeKey,
@@ -90,6 +122,7 @@ export function Sidebar({
   onCloseMobile,
   status,
   connection,
+  navCounts,
 }: {
   activeKey: string;
   onNavigate: (key: string) => void;
@@ -99,6 +132,7 @@ export function Sidebar({
   onCloseMobile: () => void;
   status: ServerStatus;
   connection: ServerConnection;
+  navCounts: NavCounts;
 }) {
   // 连接地址解析：主机、端口、协议徽标
   const endpoint = parseEndpoint(connection.baseUrl);
@@ -110,7 +144,7 @@ export function Sidebar({
   const renderItem = (entry: NavEntry) => {
     const Icon = entry.icon;
     const active = entry.key === activeKey;
-    const badge = navBadge(entry.key, status);
+    const badge = navBadge(entry.key, status, navCounts);
     return (
       <button
         key={entry.key}

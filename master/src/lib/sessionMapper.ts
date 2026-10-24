@@ -36,6 +36,24 @@ export interface ApiAgentInfo {
   Listener: string;
 }
 
+/** 单个 Python 插件的运行健康度；字段见 teamserver/src/api/health.rs 的 HealthPluginEntry。 */
+export interface ApiPluginHealth {
+  /** 插件模块名（不含 .py） */
+  name: string;
+  /** 自上次成功以来连续失败次数 */
+  consecutive_failures: number;
+  /** 是否已因连续失败被自动禁用 */
+  disabled: boolean;
+}
+
+/** 健康检查里收集失败的子系统；空数组时服务端不下发该字段。 */
+export interface ApiSubsystemError {
+  /** 失败的子系统：listeners / plugins */
+  subsystem: string;
+  /** 失败原因原文 */
+  message: string;
+}
+
 /** teamserver `GET /api/v1/health` 的响应。 */
 export interface ApiHealth {
   status: string;
@@ -45,6 +63,10 @@ export interface ApiHealth {
   listeners: { running: number; stopped: number };
   database: string;
   plugins: { loaded: number; failed: number; disabled: number };
+  /** 已加载插件的逐项运行健康度；没有插件时为空数组 */
+  plugin_health?: ApiPluginHealth[];
+  /** 子系统采集失败列表；全部正常时服务端省略该字段 */
+  subsystem_errors?: ApiSubsystemError[];
 }
 
 /** 十六进制基数：agent ID 以十六进制短串展示。 */

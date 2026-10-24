@@ -1,11 +1,16 @@
-// 新建监听器弹窗：字段与校验对齐 teamserver 的 ListenerConfig。
+// 监听器弹窗：新建与编辑共用同一套字段与校验。
 //
 // 视觉沿用 pic/index.html 的 #listenerModal（476px 卡片、五段式表单、底部操作条）。
 // 与原型的差异：原型只有 HTTPS/TCP/DNS/SMB 四个演示按钮，这里按真实协议提供
 // HTTPS / HTTP / DNS / SMB / External 五个档位，HTTPS 与 HTTP 都提交 http 协议。
+//
+// 编辑模式的两条硬约束：
+// - 名称不可改：teamserver 的 PUT 要求路径名与配置名一致，改名等同于新建；
+// - 协议不可改：改协议会换掉整段 config，编辑表单没有覆盖全部字段。
 import { useEffect, useState, type FormEvent } from "react";
 import { IconClose, IconRadar } from "./icons";
 import type { ListenerCreateInput, ListenerProtocolChoice } from "../lib/listenerActions";
+import type { ApiListenerSummary } from "../lib/listenerTypes";
 
 /** 表单字段键；用于错误定位与输入时清除错误。 */
 type FieldKey = "name" | "host" | "port" | "pipe" | "domain" | "endpoint";
@@ -48,6 +53,7 @@ function TextField({
   inputMode,
   hint,
   autoFocus = false,
+  readOnly = false,
 }: {
   id: string;
   label: string;
@@ -60,6 +66,7 @@ function TextField({
   inputMode?: "numeric";
   hint?: string;
   autoFocus?: boolean;
+  readOnly?: boolean;
 }) {
   const errorId = `${id}Error`;
   return (
@@ -77,6 +84,8 @@ function TextField({
         spellCheck={false}
         autoFocus={autoFocus}
         inputMode={inputMode}
+        readOnly={readOnly}
+        aria-readonly={readOnly ? "true" : undefined}
         aria-describedby={error ? errorId : undefined}
         aria-invalid={error ? "true" : undefined}
         onChange={(event) => onChange(event.target.value)}
@@ -91,7 +100,11 @@ function TextField({
 
 /** 组件入参。 */
 export interface ListenerDialogProps {
-  /** 父级创建请求是否进行中；true 时禁用提交与关闭 */
+  /** 弹窗模式：create=新建，edit=编辑现有监听器；默认新建 */
+  mode?: "create" | "edit";
+  /** 编辑模式下的当前监听器摘要；create 模式忽略 */
+  initial?: ApiListenerSummary;
+  /** 父级写请求是否进行中；true 时禁用提交与关闭 */
   submitting: boolean;
   /** 关闭弹窗 */
   onClose: () => void;
@@ -99,28 +112,70 @@ export interface ListenerDialogProps {
   onSubmit: (input: ListenerCreateInput) => void;
 }
 
-/** 新建监听器弹窗。父级只在打开时挂载，关闭即销毁并重置表单。 */
-export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialogProps) {
+/**
+ * 从监听器摘要推导界面协议档位。
+ * teamserver 把 HTTP 与 HTTPS 都存成 protocol=http，靠 config.secure 区分。
+ */
+function resolveProtocol(initial?: ApiListenerSummary): ListenerProtocolChoice {
+  if (!initial) return "https";
+  if (initial.protocol === "dns") return "dns";
+  if (initial.protocol === "smb") return "smb";
+  if (initial.protocol === "external") return "external";
+  return initial.config?.config?.secure ? "https" : "http";
+}
+
+/** 表单初值：新建用固定默认值，编辑用现有配置回填。 */
+function seedForm(initial?: ApiListenerSummary) {
+  const protocol = resolveProtocol(initial);
+  const config = initial?.config?.config;
+  return {
+    name: initial?.name ?? "",
+    protocol,
+    hostBind: config?.host_bind ?? "0.0.0.0",
+    portBind:
+      config?.port_bind === undefined ? DEFAULT_PORTS[protocol] : String(config.port_bind),
+    // 回连主机为空表示沿用服务端现有值（编辑模式下提交时不会覆盖）
+    callbackHost: config?.hosts?.join(", ") ?? (initial ? "" : "127.0.0.1"),
+    pipeName: config?.pipe_name ?? "smartlink_pipe",
+    domain: config?.domain ?? "",
+    endpoint: config?.endpoint ?? "/bridge",
+  };
+}
+
+/** 监听器弹窗。父级只在打开时挂载，关闭即销毁并重置表单。 */
+export function ListenerDialog({
+  mode = "create",
+  initial,
+  submitting,
+  onClose,
+  onSubmit,
+}: ListenerDialogProps) {
+  // 每次渲染重算一次初值；useState 只在首次挂载采用它，后续输入不受影响
+  const seed = seedForm(initial);
+  const editing = mode === "edit" && initial !== undefined;
+
   // 名称
-  const [name, setName] = useState("");
+  const [name, setName] = useState(seed.name);
   // 当前协议档位
-  const [protocol, setProtocol] = useState<ListenerProtocolChoice>("https");
+  const [protocol, setProtocol] = useState<ListenerProtocolChoice>(seed.protocol);
   // HTTP/DNS 绑定地址
-  const [hostBind, setHostBind] = useState("0.0.0.0");
+  const [hostBind, setHostBind] = useState(seed.hostBind);
   // HTTP/DNS 绑定端口
-  const [portBind, setPortBind] = useState(DEFAULT_PORTS.https);
+  const [portBind, setPortBind] = useState(seed.portBind);
   // HTTP 回连主机
-  const [callbackHost, setCallbackHost] = useState("127.0.0.1");
+  const [callbackHost, setCallbackHost] = useState(seed.callbackHost);
   // SMB 管道名
-  const [pipeName, setPipeName] = useState("smartlink_pipe");
+  const [pipeName, setPipeName] = useState(seed.pipeName);
   // DNS 域名
-  const [domain, setDomain] = useState("");
+  const [domain, setDomain] = useState(seed.domain);
   // External 端点
-  const [endpoint, setEndpoint] = useState("/bridge");
+  const [endpoint, setEndpoint] = useState(seed.endpoint);
   // 字段错误
   const [errors, setErrors] = useState<FieldErrors>({});
 
   const isHttp = protocol === "https" || protocol === "http";
+  // 编辑模式下该监听器是否正在运行：决定提示文案与保存时的重启行为
+  const running = initial?.state?.status === "Running";
 
   // Esc 关闭；提交中不允许关闭，避免请求结果丢失
   useEffect(() => {
@@ -197,8 +252,11 @@ export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialog
   };
 
   /** 按当前协议生成底部说明。 */
-  const note =
-    protocol === "external"
+  const note = editing
+    ? running
+      ? "保存后会先停止监听器、写入新配置，再按新配置重启，期间可能有短暂断连；该监听器已构建的载荷会被标记为过期。"
+      : "保存后写入新配置；监听器保持未启动状态，需要手动启动。"
+    : protocol === "external"
       ? "External 监听器会在 teamserver 主 HTTP 端口注册一个路径，启动后接收外部 C2 中转流量。"
       : protocol === "smb"
         ? "SMB 监听器通过命名管道接收中转流量，不占用新的 TCP 端口。"
@@ -221,14 +279,18 @@ export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialog
               <IconRadar className="i-16" />
             </span>
             <div>
-              <h2 id="listenerDialogTitle">新建监听器</h2>
-              <p>创建后处于未启动状态，需在列表中手动启动。</p>
+              <h2 id="listenerDialogTitle">{editing ? "编辑监听器" : "新建监听器"}</h2>
+              <p>
+                {editing
+                  ? "名称与协议不可修改；回连主机留空表示保持现有值。"
+                  : "创建后处于未启动状态，需在列表中手动启动。"}
+              </p>
             </div>
           </div>
           <button
             type="button"
             className="icon-btn"
-            aria-label="关闭新建监听器"
+            aria-label={editing ? "关闭编辑监听器" : "关闭新建监听器"}
             onClick={onClose}
             disabled={submitting}
           >
@@ -241,9 +303,11 @@ export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialog
             id="listenerName"
             label="名称"
             required
-            autoFocus
+            autoFocus={!editing}
+            readOnly={editing}
             value={name}
             placeholder="例如：https-lab-03"
+            hint={editing ? "名称是监听器的唯一标识，如需改名请新建后删除旧项。" : undefined}
             error={errors.name}
             onChange={(next) => {
               setName(next);
@@ -262,6 +326,8 @@ export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialog
                     type="button"
                     className={active ? "proto-btn is-active" : "proto-btn"}
                     aria-pressed={active}
+                    disabled={editing}
+                    title={editing ? "编辑模式不允许切换协议" : undefined}
                     onClick={() => selectProtocol(option.value)}
                   >
                     {option.label}
@@ -368,7 +434,13 @@ export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialog
               取消
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting ? "创建中…" : "创建监听器"}
+              {submitting
+                ? editing
+                  ? "保存中…"
+                  : "创建中…"
+                : editing
+                  ? "保存修改"
+                  : "创建监听器"}
             </button>
           </div>
         </form>

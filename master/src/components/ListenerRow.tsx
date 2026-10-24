@@ -28,11 +28,26 @@ export interface ListenerRowProps {
   onStart: (name: string) => void;
   /** 停止监听器 */
   onStop: (name: string) => void;
+  /** 打开编辑弹窗 */
+  onEdit: (name: string) => void;
+  /** 打开证书热加载弹窗 */
+  onTls: (name: string) => void;
   /** 打开删除确认弹窗 */
   onDelete: (name: string) => void;
 }
 
-export function ListenerRow({ listener, pending, onStart, onStop, onDelete }: ListenerRowProps) {
+/** 行内按钮的禁用提示：只有运行中的 HTTPS 监听器能热加载证书。 */
+const TLS_DISABLED_HINT = "仅运行中的 HTTPS 监听器支持热加载";
+
+export function ListenerRow({
+  listener,
+  pending,
+  onStart,
+  onStop,
+  onEdit,
+  onTls,
+  onDelete,
+}: ListenerRowProps) {
   const status = listenerStatus(listener);
   // 真实错误单独着色；无错误时保持普通辅助文本
   const hasError = Boolean(listener.state?.last_error?.trim());
@@ -40,8 +55,11 @@ export function ListenerRow({ listener, pending, onStart, onStop, onDelete }: Li
   const bind = bindAddress(listener);
   // 运行中显示「停止」，其余状态（未启动/已停止/异常）显示「启动」
   const running = isListenerRunning(listener);
-  // 同一行任一操作进行中时，三个按钮都禁用，避免并发写同一监听器
+  // 同一行任一操作进行中时，所有按钮都禁用，避免并发写同一监听器
   const busy = pending !== undefined;
+  // 证书热加载的前置条件：HTTP 协议 + secure=true + 正在运行
+  const canReloadTls =
+    listener.protocol === "http" && listener.config?.config?.secure === true && running;
 
   return (
     <tr
@@ -81,7 +99,7 @@ export function ListenerRow({ listener, pending, onStart, onStop, onDelete }: Li
         <div className="cell-secondary">{runtimeMeta(listener)}</div>
       </td>
       <td className="col-actions" data-label="操作">
-        <div className="row-actions" aria-busy={busy}>
+        <div className="row-actions listener-row-actions" aria-busy={busy}>
           <button
             type="button"
             className={running ? "row-action" : "row-action is-primary"}
@@ -95,6 +113,23 @@ export function ListenerRow({ listener, pending, onStart, onStop, onDelete }: Li
               : pending === "start"
                 ? "启动中…"
                 : "启动"}
+          </button>
+          <button
+            type="button"
+            className="row-action"
+            disabled={busy}
+            onClick={() => onEdit(listener.name)}
+          >
+            {pending === "edit" ? "保存中…" : "编辑"}
+          </button>
+          <button
+            type="button"
+            className="row-action"
+            disabled={busy || !canReloadTls}
+            title={canReloadTls ? "热加载服务器证书" : TLS_DISABLED_HINT}
+            onClick={() => onTls(listener.name)}
+          >
+            {pending === "tls" ? "应用中…" : "证书"}
           </button>
           <button
             type="button"

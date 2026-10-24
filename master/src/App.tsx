@@ -12,27 +12,27 @@ import { Overview } from "./pages/Overview";
 import { Terminal } from "./pages/Terminal";
 import { Files } from "./pages/Files";
 import { Screen } from "./pages/Screen";
-import { Placeholder } from "./pages/Placeholder";
 import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
 import { Operators } from "./pages/Operators";
 import { Credentials } from "./pages/Credentials";
 import { Audit } from "./pages/Audit";
-import { ScriptsPlaceholder } from "./pages/ScriptsPlaceholder";
 import { Settings } from "./pages/Settings";
+import { About } from "./pages/About";
+import { Graph } from "./pages/Graph";
+import { Scripts } from "./pages/Scripts";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
 import { applyConnection, loadConnection } from "./lib/apiClient";
 import type { ServerConnection } from "./lib/apiClient";
 import { formatUptime, parseEndpoint } from "./lib/connectionInfo";
 import { useServerStatus } from "./lib/useServerStatus";
+import { useNavCounts } from "./lib/useNavCounts";
+import { APP_DISPLAY_VERSION } from "./lib/version";
 import type { ServerStatus } from "./lib/useServerStatus";
 
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
-
-/** 界面展示的版本号：与 tauri.conf.json 的版本保持同步维护。 */
-const APP_VERSION = "Smart C2 V1.0.0";
 
 /** 侧边导航路由键 → HashRouter 路径 的映射（原型 8 个主导航 + 2 个底部项）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
@@ -144,7 +144,7 @@ function StatusBar({
           运行 <span className="mono">{uptimeText}</span>
         </span>
         <span className="status-sep" aria-hidden="true" />
-        <span className="mono">{APP_VERSION}</span>
+        <span className="mono">{APP_DISPLAY_VERSION}</span>
       </div>
     </footer>
   );
@@ -177,6 +177,8 @@ function AppShell() {
   const [connection, setConnection] = useState<ServerConnection>(loadConnection);
   // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
   const status = useServerStatus();
+  // 侧栏徽章：载荷/凭据/审计来自真实接口，图谱来自健康检查，脚本来自本机
+  const navCounts = useNavCounts(status);
 
   // 启动时把 localStorage 里的配置同步给 Rust 侧。
   // Rust 进程每次启动内存状态都是默认值，不主动写入的话，上次会话保存的
@@ -284,6 +286,7 @@ function AppShell() {
           onCloseMobile={() => setMobileOpen(false)}
           status={status}
           connection={connection}
+          navCounts={navCounts}
         />
         <main className="main">
           <div className="content">
@@ -300,13 +303,12 @@ function AppShell() {
               <Route path="/screen" element={<Screen initialAgentId={screenAgentId} />} />
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
-              {/* v0.3 未实现模块统一占位，路由与侧边导航一一对应 */}
               <Route path="/payloads" element={<Payloads />} />
               <Route path="/credentials" element={<Credentials />} />
-              <Route path="/graph" element={<Placeholder />} />
+              <Route path="/graph" element={<Graph />} />
               <Route path="/operators" element={<Operators />} />
               <Route path="/audit" element={<Audit />} />
-              <Route path="/scripts" element={<ScriptsPlaceholder />} />
+              <Route path="/scripts" element={<Scripts />} />
               <Route
                 path="/settings"
                 element={
@@ -318,7 +320,7 @@ function AppShell() {
                   />
                 }
               />
-              <Route path="/about" element={<Placeholder />} />
+              <Route path="/about" element={<About status={status} connection={connection} />} />
             </Routes>
           </div>
         </main>

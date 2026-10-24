@@ -1,12 +1,12 @@
-// 监听器写操作：创建、启动、停止、删除。
+// 监听器写操作：创建、编辑、启动、停止、删除、TLS 证书热加载。
 //
 // 这里只负责「把界面输入翻译成 teamserver 的 REST 请求」以及「把 Rust 代理层
 // 抛出的 HTTP 错误翻译成可读中文」，不持有 React 状态，便于在页面和测试中复用。
 import { apiSendJson, withTimeout } from "./apiClient";
 import type { ApiListenerSummary } from "./listenerTypes";
 
-/** 行内写操作种类：启动、停止、删除；用于按钮防连点与文案切换。 */
-export type ListenerActionKind = "start" | "stop" | "delete";
+/** 行内写操作种类：启动、停止、编辑、删除、证书热加载；用于按钮防连点与文案切换。 */
+export type ListenerActionKind = "start" | "stop" | "edit" | "delete" | "tls";
 
 /** 新建监听器时可选的协议档位；HTTP 与 HTTPS 最终都映射到 teamserver 的 http。 */
 export type ListenerProtocolChoice = "https" | "http" | "dns" | "smb" | "external";
@@ -123,10 +123,119 @@ export function buildListenerPayload(input: ListenerCreateInput): Record<string,
   };
 }
 
+/**
+ * 构造编辑监听器的 PUT 请求体。
+ *
+ * 关键点：必须从当前配置深拷贝后再改字段。
+ * teamserver 的 PUT 接收完整 ListenerConfig，而我们表单只覆盖少数几个字段；
+ * 如果按创建逻辑重新拼一个对象，headers / uris / behind_redirector /
+ * suppress_opsec_warnings / record_types 等未展示字段会被静默清空。
+ *
+ * @param current 列表接口返回的当前监听器摘要
+ * @param input 表单输入（协议在编辑模式下锁定，以 current.protocol 为准）
+ * @returns 可直接 PUT 的完整配置对象
+ */
+export function buildListenerUpdatePayload(
+  current: ApiListenerSummary,
+  input: ListenerCreateInput,
+): Record<string, unknown> {
+  // structuredClone 能保留数组与嵌套对象；该 API 在 Tauri 使用的 WebView2 中可用
+  const envelope = structuredClone(
+    current.config ?? { protocol: current.protocol, config: { name: current.name } },
+  ) as Record<string, unknown>;
+  const config = (
+    typeof envelope.config === "object" && envelope.config !== null
+      ? envelope.config
+      : { name: current.name }
+  ) as Record<string, unknown>;
+  envelope.protocol = current.config?.protocol ?? current.protocol;
+  envelope.config = config;
+  config.name = input.name.trim();
+
+  const protocol = current.protocol;
+
+  if (protocol === "smb") {
+    config.pipe_name = input.pipeName.trim();
+    return envelope;
+  }
+
+  if (protocol === "dns") {
+    config.host_bind = input.hostBind.trim();
+    config.port_bind = Number(input.portBind);
+    config.domain = input.domain.trim();
+    // record_types 保持不变：编辑表单没有暴露该字段
+    return envelope;
+  }
+
+  if (protocol === "external") {
+    config.endpoint = input.endpoint.trim();
+    return envelope;
+  }
+
+  // HTTP / HTTPS
+  config.host_bind = input.hostBind.trim();
+  const oldBind = Number(config.port_bind);
+  const oldConn = typeof config.port_conn === "number" ? config.port_conn : oldBind;
+  const newBind = Number(input.portBind);
+  config.port_bind = newBind;
+  // 只有原本 port_conn 与 port_bind 相同（直连部署）时才跟随新端口；
+  // 若两者不同，说明配置了重定向器，保留原回连端口不动。
+  if (oldConn === oldBind) {
+    config.port_conn = newBind;
+  }
+  // 回连主机留空表示「保持现有值」：避免把服务端的空 hosts（走 profile 默认）
+  // 误改成 127.0.0.1。
+  const callback = input.callbackHost.trim();
+  if (callback) {
+    config.hosts = parseCallbackHosts(callback);
+  }
+  return envelope;
+}
+
 /** 创建监听器；成功返回 teamserver 生成的摘要。 */
 export async function createListener(input: ListenerCreateInput): Promise<ApiListenerSummary> {
   return withTimeout(
     apiSendJson<ApiListenerSummary>("POST", LISTENERS_PATH, buildListenerPayload(input)),
+    ACTION_TIMEOUT_MS,
+  );
+}
+
+/**
+ * 编辑监听器；成功返回 teamserver 的权威摘要。
+ *
+ * 运行中的监听器会先停止、写入新配置、再按新配置重启；
+ * 重启失败时配置已落库但状态停在 Stopped，调用方需要 refresh 以服务端为准。
+ */
+export async function updateListener(
+  name: string,
+  payload: Record<string, unknown>,
+): Promise<ApiListenerSummary> {
+  return withTimeout(
+    apiSendJson<ApiListenerSummary>(
+      "PUT",
+      `${LISTENERS_PATH}/${encodeURIComponent(name)}`,
+      payload,
+    ),
+    ACTION_TIMEOUT_MS,
+  );
+}
+
+/**
+ * 热加载 HTTPS 监听器证书。
+ *
+ * 服务端只替换后续握手的证书，已建立的连接不受影响；成功返回 204 空响应体。
+ */
+export async function reloadListenerTls(
+  name: string,
+  certPem: string,
+  keyPem: string,
+): Promise<void> {
+  await withTimeout(
+    apiSendJson<null>(
+      "POST",
+      `${LISTENERS_PATH}/${encodeURIComponent(name)}/tls-cert`,
+      { cert_pem: certPem, key_pem: keyPem },
+    ),
     ACTION_TIMEOUT_MS,
   );
 }
@@ -196,6 +305,8 @@ const ERROR_LABELS: Record<string, string> = {
   listener_invalid_config: "监听器配置无效",
   listener_start_failed: "监听器启动失败",
   listener_duplicate_endpoint: "该端点已被其他监听器占用",
+  listener_tls_cert_error: "证书无效、已过期或与私钥不匹配",
+  listener_not_tls: "只有运行中的 HTTPS 监听器支持热加载证书",
   unauthorized: "没有权限执行该操作，请检查 API Key",
   forbidden: "当前 API Key 角色无权管理监听器",
 };
@@ -214,7 +325,8 @@ export function listenerErrorMessage(error: unknown): string {
   if (
     detail.code === "listener_invalid_config" ||
     detail.code === "listener_start_failed" ||
-    detail.code === "listener_duplicate_endpoint"
+    detail.code === "listener_duplicate_endpoint" ||
+    detail.code === "listener_tls_cert_error"
   ) {
     return `${label}：${detail.message}`;
   }

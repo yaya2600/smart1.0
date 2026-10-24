@@ -6,13 +6,17 @@ import { IconInbox, IconRadar, IconWarning } from "../components/icons";
 import { DeleteListenerDialog } from "../components/DeleteListenerDialog";
 import { ListenerDialog } from "../components/ListenerDialog";
 import { ListenerRow } from "../components/ListenerRow";
+import { TlsCertDialog } from "../components/TlsCertDialog";
 import { useToast } from "../components/ui/toast";
 import {
+  buildListenerUpdatePayload,
   createListener,
   deleteListener,
   listenerErrorMessage,
+  reloadListenerTls,
   startListener,
   stopListener,
+  updateListener,
   type ListenerActionKind,
   type ListenerCreateInput,
 } from "../lib/listenerActions";
@@ -58,6 +62,14 @@ export function Listeners() {
   >({});
   // 待删除监听器；null 表示确认弹窗关闭
   const [deleteTarget, setDeleteTarget] = useState<ApiListenerSummary | null>(null);
+  // 编辑弹窗目标；null 表示弹窗关闭
+  const [editTarget, setEditTarget] = useState<ApiListenerSummary | null>(null);
+  // 证书热加载弹窗目标；null 表示弹窗关闭
+  const [tlsTarget, setTlsTarget] = useState<ApiListenerSummary | null>(null);
+  // 编辑请求进行中
+  const [savingEdit, setSavingEdit] = useState(false);
+  // 证书请求进行中
+  const [savingTls, setSavingTls] = useState(false);
 
   // 页签计数：运行中与未运行互斥，全部为两者之和
   const counts = useMemo(() => {
@@ -140,6 +152,79 @@ export function Listeners() {
       toast(listenerErrorMessage(err), "error");
     } finally {
       markPending(name, undefined);
+      void refresh();
+    }
+  };
+
+  /** 打开编辑弹窗；数据以当前列表为准，避免编辑过期对象。 */
+  const handleEditRequest = (name: string) => {
+    const target = listeners.find((listener) => listener.name === name);
+    if (!target) {
+      toast("监听器已不存在，请刷新列表", "warn");
+      return;
+    }
+    setEditTarget(target);
+  };
+
+  /**
+   * 保存编辑。
+   *
+   * 提交的是「当前配置深拷贝 + 表单字段覆盖」，headers / uris 等未展示字段
+   * 不会被清空；运行中的监听器由 teamserver 负责先停后启。
+   */
+  const handleEditSubmit = async (input: ListenerCreateInput) => {
+    if (editTarget === null || pendingActions[editTarget.name] !== undefined) return;
+    const current = editTarget;
+    setSavingEdit(true);
+    markPending(current.name, "edit");
+    try {
+      const payload = buildListenerUpdatePayload(current, input);
+      const updated = await updateListener(current.name, payload);
+      upsertListener(updated);
+      setEditTarget(null);
+      toast(`监听器 ${current.name} 配置已保存`, "success");
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      setSavingEdit(false);
+      markPending(current.name, undefined);
+      void refresh();
+    }
+  };
+
+  /** 打开证书弹窗；只有运行中的 HTTPS 监听器能热加载。 */
+  const handleTlsRequest = (name: string) => {
+    const target = listeners.find((listener) => listener.name === name);
+    if (!target) {
+      toast("监听器已不存在，请刷新列表", "warn");
+      return;
+    }
+    const eligible =
+      target.protocol === "http" &&
+      target.config?.config?.secure === true &&
+      isListenerRunning(target);
+    if (!eligible) {
+      toast("仅运行中的 HTTPS 监听器支持热加载证书", "warn");
+      return;
+    }
+    setTlsTarget(target);
+  };
+
+  /** 提交证书热加载：成功只影响后续握手，不重启监听器。 */
+  const handleTlsSubmit = async (certPem: string, keyPem: string) => {
+    if (tlsTarget === null || pendingActions[tlsTarget.name] !== undefined) return;
+    const current = tlsTarget;
+    setSavingTls(true);
+    markPending(current.name, "tls");
+    try {
+      await reloadListenerTls(current.name, certPem, keyPem);
+      setTlsTarget(null);
+      toast("证书已热加载，新握手生效，旧连接不受影响", "success");
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      setSavingTls(false);
+      markPending(current.name, undefined);
       void refresh();
     }
   };
@@ -238,6 +323,8 @@ export function Listeners() {
                 pending={pendingActions[listener.name]}
                 onStart={(name) => void handleStart(name)}
                 onStop={(name) => void handleStop(name)}
+                onEdit={handleEditRequest}
+                onTls={handleTlsRequest}
                 onDelete={handleDeleteRequest}
               />
             ))}
@@ -305,6 +392,23 @@ export function Listeners() {
           submitting={creating}
           onClose={() => setCreateOpen(false)}
           onSubmit={(input) => void handleCreate(input)}
+        />
+      ) : null}
+      {editTarget !== null ? (
+        <ListenerDialog
+          mode="edit"
+          initial={editTarget}
+          submitting={savingEdit}
+          onClose={() => setEditTarget(null)}
+          onSubmit={(input) => void handleEditSubmit(input)}
+        />
+      ) : null}
+      {tlsTarget !== null ? (
+        <TlsCertDialog
+          listener={tlsTarget}
+          submitting={savingTls}
+          onClose={() => setTlsTarget(null)}
+          onSubmit={(certPem, keyPem) => void handleTlsSubmit(certPem, keyPem)}
         />
       ) : null}
       {deleteTarget !== null ? (

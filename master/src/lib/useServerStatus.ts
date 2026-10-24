@@ -8,7 +8,7 @@
 //! - 页面隐藏时暂停轮询，回到前台立即补一次，避免后台无谓请求。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGetJson, withTimeout } from "./apiClient";
-import type { ApiHealth } from "./sessionMapper";
+import type { ApiHealth, ApiPluginHealth, ApiSubsystemError } from "./sessionMapper";
 import type { ApiListenerSummary } from "./listenerTypes";
 
 /** 轮询间隔，单位毫秒。取 8000：三个接口合计约 22 次/分钟，远低于 profile 的 120 次/分钟限流。 */
@@ -63,6 +63,18 @@ export interface ServerStatus {
   uptimeSecs: number;
   /** 数据库健康状态文案，正常为 ok */
   database: string;
+  /** 健康检查汇总状态：ok / degraded；未探测成功时为空串 */
+  healthStatus: string;
+  /** 已成功加载的插件数 */
+  pluginsLoaded: number;
+  /** 启动时加载失败的插件数 */
+  pluginsFailed: number;
+  /** 因连续失败被自动禁用的插件数 */
+  pluginsDisabled: number;
+  /** 逐插件运行健康度；没有插件时为空数组 */
+  pluginHealth: ApiPluginHealth[];
+  /** 健康快照里采集失败的子系统；全部正常时为空数组 */
+  subsystemErrors: ApiSubsystemError[];
   /** 最近一次探测失败原因；null 表示正常 */
   error: string | null;
 }
@@ -90,6 +102,12 @@ const INITIAL_STATUS: ServerStatus = {
   operatorsOnline: 0,
   uptimeSecs: 0,
   database: "",
+  healthStatus: "",
+  pluginsLoaded: 0,
+  pluginsFailed: 0,
+  pluginsDisabled: 0,
+  pluginHealth: [],
+  subsystemErrors: [],
   error: null,
 };
 
@@ -119,6 +137,13 @@ export function useServerStatus(): ServerStatusHandle {
         listenersTotal: health.listeners.running + health.listeners.stopped,
         uptimeSecs: health.uptime_secs,
         database: health.database,
+        healthStatus: health.status,
+        pluginsLoaded: health.plugins?.loaded ?? 0,
+        pluginsFailed: health.plugins?.failed ?? 0,
+        pluginsDisabled: health.plugins?.disabled ?? 0,
+        // 老版本服务端可能没有这两个字段：统一回落空数组，避免页面读 undefined
+        pluginHealth: health.plugin_health ?? [],
+        subsystemErrors: health.subsystem_errors ?? [],
         error: null,
       }));
 
