@@ -15,7 +15,10 @@ mod toolchain;
 pub use cache::PayloadCache;
 use cache::compute_cache_key;
 pub use compiler::parse_compiler_diagnostic;
-use demon_config::{demon_config_for_rust_agent_build, merged_request_config, pack_config};
+use demon_config::{
+    demon_config_for_rust_agent_build, merged_request_config, pack_config,
+    validate_rust_agent_amsi_etw,
+};
 use formats::{Architecture, OutputFormat};
 pub use toolchain::ToolchainVersion;
 use toolchain::{
@@ -355,6 +358,9 @@ impl PayloadBuilderService {
                 let merged =
                     merged_request_config(&request.config, "specter", &self.inner.default_demon)?;
                 let demon = demon_config_for_rust_agent_build(&merged, &self.inner.default_demon)?;
+                // Specter 只有内存补丁这条路径；hwbp 在构建入口就拒绝，
+                // 而不是编出一个“看起来配了绕过”的载荷。
+                validate_rust_agent_amsi_etw("specter", &demon)?;
                 return self
                     .build_rust_agent(
                         listener,

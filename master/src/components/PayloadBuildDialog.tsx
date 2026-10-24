@@ -82,6 +82,13 @@ export function PayloadBuildDialog({
   // Rust agent 的构建管线只产出 exe，且目标是 64 位；切换时同步纠正另外两个字段
   const isRustAgent = RUST_AGENTS.includes(agent);
 
+  // Specter 只有 patch / none 两条 AMSI/ETW 路径；hwbp 由 teamserver 明确拒绝。
+  // 这里直接隐藏该项，避免操作员选完才在构建接口收到 400。
+  const amsiOptions =
+    agent === "specter"
+      ? AMSI_OPTIONS.filter((option) => option.value !== "hwbp")
+      : AMSI_OPTIONS;
+
   // 能力查询晚于弹窗打开时，可能先选中 Phantom；确认不可构建后回退到 Demon，
   // 避免提交按钮仍可点击、最终由服务端报错。
   useEffect(() => {
@@ -93,6 +100,12 @@ export function PayloadBuildDialog({
     setArch("x64");
     setFormat("exe");
   }, [isRustAgent]);
+
+  // 从 Archon 切到 Specter 时，之前选中的 hwbp 已不在下拉项里；
+  // 退回“跟随 profile 默认”，由构建接口按 profile 的实际取值校验。
+  useEffect(() => {
+    if (agent === "specter" && amsi === "hwbp") setAmsi("");
+  }, [agent, amsi]);
 
   // Esc 关闭；提交中不响应，避免请求悬空
   useEffect(() => {
@@ -299,12 +312,17 @@ export function PayloadBuildDialog({
                 value={amsi}
                 onChange={(event) => setAmsi(event.target.value as typeof amsi)}
               >
-                {AMSI_OPTIONS.map((option) => (
+                {amsiOptions.map((option) => (
                   <option key={option.value || "default"} value={option.value}>
                     {option.label}
                   </option>
                 ))}
               </select>
+              {agent === "specter" ? (
+                <p className="form-hint">
+                  Specter 只支持 patch / none；硬件断点请改用 Archon。
+                </p>
+              ) : null}
             </div>
           </div>
 

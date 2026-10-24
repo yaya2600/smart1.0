@@ -115,7 +115,35 @@ pub(crate) fn demon_config_for_rust_agent_build(
     let mut demon = defaults.clone();
     demon.sleep = Some(sleep);
     demon.jitter = Some(jitter as u8);
+
+    // AMSI/ETW 绕过模式：Specter（Windows Rust agent）也遵循操作员选择。
+    // `merged` 已由 `merged_request_config` 填入 profile 默认值。
+    if let Some(mode) = optional_string(merged, "Amsi/Etw Patch") {
+        demon.amsi_etw_patching = Some(mode.to_owned());
+    }
+
     Ok(demon)
+}
+
+/// 校验 Rust agent 能不能实现所选的 AMSI/ETW 绕过模式。
+///
+/// Specter 目前只有内存补丁（`patch`）和关闭（`none`）；Archon 的硬件断点
+/// （`hwbp`，Dr0 + VEH）引擎还没移植到 Rust 侧。这里显式报错，避免操作员以为
+/// 拿到了硬件断点绕过、实际什么都没发生。Phantom 是 Linux agent，直接放行。
+pub(crate) fn validate_rust_agent_amsi_etw(
+    agent_name: &str,
+    demon: &DemonConfig,
+) -> Result<(), PayloadBuildError> {
+    if agent_name != "specter" {
+        return Ok(());
+    }
+    match demon.amsi_etw_patching.as_deref() {
+        Some("hwbp") | Some("Hardware breakpoints") => Err(PayloadBuildError::InvalidRequest {
+            message: "Specter 未实现 AMSI/ETW 硬件断点（hwbp）绕过，请改选 patch 或 none"
+                .to_owned(),
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn insert_default_string(config: &mut Map<String, Value>, key: &str, value: Option<String>) {
@@ -327,4 +355,90 @@ fn pack_smb_listener(
     add_u64(out, parse_kill_date(config.kill_date.as_deref())?);
     add_u32(out, parse_working_hours(config.working_hours.as_deref())? as u32);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use red_cell_common::config::JobExecutionMode;
+
+    /// 构造一份最小可用 profile 默认值，只覆盖本组测试关心的字段。
+    fn default_demon_config() -> DemonConfig {
+        DemonConfig {
+            sleep: Some(1),
+            jitter: Some(0),
+            indirect_syscall: false,
+            stack_duplication: false,
+            sleep_technique: None,
+            proxy_loading: None,
+            amsi_etw_patching: None,
+            injection: None,
+            dotnet_name_pipe: None,
+            binary: None,
+            init_secret: None,
+            init_secrets: Vec::new(),
+            trust_x_forwarded_for: false,
+            trusted_proxy_peers: Vec::new(),
+            heap_enc: true,
+            allow_legacy_ctr: false,
+            job_execution: JobExecutionMode::Thread,
+            stomp_dll: None,
+        }
+    }
+
+    #[test]
+    fn rust_agent_build_carries_amsi_etw_from_request() -> Result<(), Box<dyn std::error::Error>> {
+        let defaults = default_demon_config();
+        let merged = merged_request_config(
+            r#"{"Sleep":10,"Jitter":5,"Amsi/Etw Patch":"patch"}"#,
+            "specter",
+            &defaults,
+        )?;
+
+        let demon = demon_config_for_rust_agent_build(&merged, &defaults)?;
+
+        assert_eq!(demon.amsi_etw_patching.as_deref(), Some("patch"));
+        Ok(())
+    }
+
+    #[test]
+    fn rust_agent_build_falls_back_to_profile_amsi_etw() -> Result<(), Box<dyn std::error::Error>> {
+        let mut defaults = default_demon_config();
+        defaults.amsi_etw_patching = Some("none".to_owned());
+        let merged = merged_request_config(r#"{"Sleep":10}"#, "specter", &defaults)?;
+
+        let demon = demon_config_for_rust_agent_build(&merged, &defaults)?;
+
+        assert_eq!(demon.amsi_etw_patching.as_deref(), Some("none"));
+        Ok(())
+    }
+
+    #[test]
+    fn specter_rejects_hwbp_amsi_etw() {
+        let mut demon = default_demon_config();
+        demon.amsi_etw_patching = Some("hwbp".to_owned());
+
+        let error = validate_rust_agent_amsi_etw("specter", &demon).expect_err("hwbp must fail");
+
+        assert!(matches!(error, PayloadBuildError::InvalidRequest { .. }));
+    }
+
+    #[test]
+    fn specter_accepts_patch_and_none() {
+        let mut demon = default_demon_config();
+        demon.amsi_etw_patching = Some("patch".to_owned());
+        assert!(validate_rust_agent_amsi_etw("specter", &demon).is_ok());
+
+        demon.amsi_etw_patching = Some("none".to_owned());
+        assert!(validate_rust_agent_amsi_etw("specter", &demon).is_ok());
+    }
+
+    #[test]
+    fn archon_hwbp_is_not_rejected_by_rust_validation() {
+        // 这个校验只针对 Rust agent，不能让 Archon 的 hwbp 被误伤。
+        let mut demon = default_demon_config();
+        demon.amsi_etw_patching = Some("hwbp".to_owned());
+
+        assert!(validate_rust_agent_amsi_etw("archon", &demon).is_ok());
+    }
 }

@@ -17,6 +17,7 @@ use super::url::rust_agent_callback_url;
 /// `parse_compile_env` in `agent/phantom` and `agent/specter` `config.rs`
 /// (keep in sync with those crates when adding new bake-time env vars).
 pub(super) const RUST_AGENT_BAKE_ENV_SUFFIXES: &[&str] = &[
+    "AMSI_ETW",
     "CALLBACK_URL",
     "DOH_DOMAIN",
     "DOH_PROVIDER",
@@ -128,6 +129,14 @@ pub(super) fn rust_agent_env_vars(
         env_vars.push((format!("{env_prefix}_SLEEP_JITTER"), jitter.to_string()));
     }
 
+    // AMSI/ETW 绕过只对 Windows agent（Specter）有意义。Phantom 跑在 Linux 上，
+    // 没有 AMSI/ETW 可绕过，因此不注入，避免生成一条永远不会被读取的配置。
+    if env_prefix == "SPECTER" {
+        if let Some(mode) = demon.amsi_etw_patching.as_deref() {
+            env_vars.push((format!("{env_prefix}_AMSI_ETW"), amsi_etw_mode_value(mode).to_owned()));
+        }
+    }
+
     let (kill_date_str, working_hours_str) = match listener {
         ListenerConfig::Http(http) => (http.kill_date.as_deref(), http.working_hours.as_deref()),
         ListenerConfig::Dns(dns) => (dns.kill_date.as_deref(), dns.working_hours.as_deref()),
@@ -144,6 +153,19 @@ pub(super) fn rust_agent_env_vars(
     }
 
     Ok(env_vars)
+}
+
+/// 把配置层的 AMSI/ETW 取值归一化成 agent 认识的 `patch` / `hwbp` / `none`。
+///
+/// 兼容 Havoc 旧值：`Memory` 是旧 GUI 的“内存补丁”，`Hardware breakpoints`
+/// 是旧 GUI 的“硬件断点”，与 ARC-01 的规范取值等价。未知值按 `none`
+/// 处理，和 `config_values::amsi_patch_value` 的默认行为保持一致。
+fn amsi_etw_mode_value(value: &str) -> &'static str {
+    match value {
+        "patch" | "Memory" => "patch",
+        "hwbp" | "Hardware breakpoints" => "hwbp",
+        _ => "none",
+    }
 }
 
 #[cfg(test)]
@@ -215,6 +237,12 @@ mod tests {
         assert!(joined.contains("SLEEP_DELAY_MS"));
         assert!(joined.contains("KILL_DATE"));
         assert!(joined.contains("WORKING_HOURS"));
+    }
+
+    #[test]
+    fn rust_agent_bake_env_suffixes_includes_amsi_etw() {
+        // 新增烘焙变量必须同步进清理列表，否则旧 shell 里的值会泄漏进 rustc。
+        assert!(RUST_AGENT_BAKE_ENV_SUFFIXES.contains(&"AMSI_ETW"));
     }
 
     // ── rust_agent_env_vars ────────────────────────────────────
@@ -612,5 +640,56 @@ mod tests {
         let got =
             pinned_cert_pem_for_rust_listener(&listener).await.expect("non-http has no pinning");
         assert!(got.is_none());
+    }
+
+    // ── AMSI / ETW 绕过模式 ─────────────────────────────────────────────
+
+    #[test]
+    fn rust_agent_env_vars_bakes_amsi_etw_for_specter() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = http_listener(None);
+        let mut demon = default_demon_config();
+        demon.amsi_etw_patching = Some("patch".to_owned());
+
+        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
+
+        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("patch".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn rust_agent_env_vars_omits_amsi_etw_for_phantom() -> Result<(), Box<dyn std::error::Error>> {
+        // Phantom 是 Linux agent，没有 AMSI/ETW，不生成无意义变量。
+        let listener = http_listener(None);
+        let mut demon = default_demon_config();
+        demon.amsi_etw_patching = Some("patch".to_owned());
+
+        let env = rust_agent_env_vars(&listener, "PHANTOM", &demon, None, None)?;
+
+        assert_eq!(find(&env, "PHANTOM_AMSI_ETW"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn rust_agent_env_vars_normalizes_legacy_amsi_etw_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = http_listener(None);
+        let mut demon = default_demon_config();
+        demon.amsi_etw_patching = Some("Memory".to_owned());
+
+        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
+
+        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("patch".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn rust_agent_env_vars_omits_amsi_etw_when_unset() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = http_listener(None);
+        let demon = default_demon_config();
+
+        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
+
+        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), None);
+        Ok(())
     }
 }
