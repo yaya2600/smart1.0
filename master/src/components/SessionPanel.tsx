@@ -106,16 +106,47 @@ function accountKind(domain: string): string {
   if (trimmed.includes(".")) return "域账户";
   return trimmed === trimmed.toUpperCase() ? "域账户" : "本地账户";
 }
-export function SessionRow({ row, selected, onOpen }: { row: SessionRecord; selected: boolean; onOpen: (row: SessionRecord) => void }) {
+export function SessionRow({
+  row,
+  selected,
+  checked,
+  onOpen,
+  onSelect,
+}: {
+  row: SessionRecord;
+  /** 是否为详情抽屉当前打开的会话（行高亮） */
+  selected: boolean;
+  /** 是否被批量勾选 */
+  checked: boolean;
+  /** 普通单击 / 回车：打开详情 */
+  onOpen: (row: SessionRecord) => void;
+  /** Ctrl / Shift 单击或勾选复选框：改变批量选区 */
+  onSelect: (key: string, ctrl: boolean, shift: boolean) => void;
+}) {
+  // selected=抽屉当前行，checked=批量选中行；两种高亮可以叠加
+  const classes = ["session-row"];
+  if (selected) classes.push("is-selected");
+  if (checked) classes.push("is-picked");
+
   return (
     <tr
-      className={selected ? "session-row is-selected" : "session-row"}
+      className={classes.join(" ")}
       tabIndex={0}
       aria-label={`会话 ${row.id}，主机 ${row.host}，${row.status === "active" ? "活跃" : "休眠"}`}
+      aria-selected={checked}
       data-agent={row.agent}
       data-os={row.os}
       data-status={row.status}
-      onClick={() => onOpen(row)}
+      onClick={(event) => {
+        const ctrl = event.ctrlKey || event.metaKey;
+        // Ctrl / Shift 单击用于批量选择，不打开详情；普通单击保持原型行为
+        if (ctrl || event.shiftKey) {
+          event.preventDefault();
+          onSelect(row.id, ctrl, event.shiftKey);
+          return;
+        }
+        onOpen(row);
+      }}
       onKeyDown={(event) => {
         // 原型行支持 Enter / Space 打开详情
         if (event.key === "Enter" || event.key === " ") {
@@ -125,11 +156,26 @@ export function SessionRow({ row, selected, onOpen }: { row: SessionRecord; sele
       }}
     >
       <td className="col-id" data-label="会话">
-        <div className="cell-primary session-id">
-          <span className={row.status === "active" ? "status-dot" : "status-dot is-sleep"} aria-hidden="true" />
-          <span className="mono">{row.id}</span>
+        <div className="col-id-wrap">
+          <input
+            type="checkbox"
+            className="row-check"
+            checked={checked}
+            aria-label={`选择会话 ${row.id}`}
+            onClick={(event) => event.stopPropagation()}
+            onChange={(event) => {
+              // 复选框天然是「切换」语义，按 Ctrl 单击处理；Shift 仍可扩展区间
+              onSelect(row.id, true, (event.nativeEvent as MouseEvent).shiftKey);
+            }}
+          />
+          <div className="col-id-body">
+            <div className="cell-primary session-id">
+              <span className={row.status === "active" ? "status-dot" : "status-dot is-sleep"} aria-hidden="true" />
+              <span className="mono">{row.id}</span>
+            </div>
+            <div className="cell-secondary">{row.agent} agent</div>
+          </div>
         </div>
-        <div className="cell-secondary">{row.agent} agent</div>
       </td>
       <td className="col-host" data-label="主机">
         <div className="cell-primary">{row.host}</div>

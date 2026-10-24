@@ -18,6 +18,16 @@ import {
 } from "../lib/sessionFilter";
 import { IconInbox, IconSearch, IconSortArrow, IconWarning } from "../components/icons";
 import { FilterMenu, SessionRow } from "../components/SessionPanel";
+import { BatchSessionBar } from "../components/BatchSessionBar";
+import { BatchSessionDialog } from "../components/BatchSessionDialog";
+import { useBatchSelection } from "../lib/useBatchSelection";
+import {
+  batchDeleteAgents,
+  batchResultMessage,
+  summarizeBatchResults,
+  type BatchDeleteMode,
+} from "../lib/batchAgentActions";
+import { useToast } from "../components/ui/toast";
 
 /** 系统页签定义：顺序即原型 segmented 中按钮顺序。 */
 const OS_TABS: { key: OsTab; label: string }[] = [
@@ -138,6 +148,44 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
 
   // 可见会话：筛选 + 排序后的结果
   const visible = useMemo(() => selectSessions(sessions, filter), [filter, sessions]);
+
+  // 批量选择：与文件传输页共用 Ctrl 单击 / Shift 区间选规则
+  const visibleKeys = useMemo(() => visible.map((row) => row.id), [visible]);
+  const selection = useBatchSelection(visibleKeys);
+
+  // 表头全选框引用：部分选中时显示 indeterminate（原生 checkbox 只能这样设置）
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  // 批量确认弹窗是否打开
+  const [batchOpen, setBatchOpen] = useState(false);
+  // 批量请求是否进行中
+  const [batchRunning, setBatchRunning] = useState(false);
+  // 批量进度；null 表示尚未开始
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  // 全局 Toast：批量结果按成功 / 部分失败 / 全失败三色提示
+  const showToast = useToast();
+
+  // 表头全选态：全部可见行都勾选才算全选，部分勾选显示为 indeterminate
+  const allVisibleSelected =
+    visible.length > 0 && visible.every((row) => selection.selected.has(row.id));
+  const someVisibleSelected =
+    !allVisibleSelected && visible.some((row) => selection.selected.has(row.id));
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  // 选中的真实会话；筛选变化后 hook 会自动剔除不可见项
+  const pickedRows = useMemo(
+    () => sessions.filter((row) => selection.selected.has(row.id)),
+    [selection.selected, sessions],
+  );
+  const pickedActive = pickedRows.filter((row) => row.status === "active").length;
+  const pickedSleep = pickedRows.length - pickedActive;
+  // 全是离线记录时默认「仅删除记录」：对收不到命令的 agent 做优雅结束只会白等
+  const defaultBatchMode: BatchDeleteMode =
+    pickedRows.length > 0 && pickedActive === 0 ? "deregister" : "graceful";
 
   // Ctrl+K 聚焦搜索框（原型快捷键）
   useEffect(() => {
@@ -263,6 +311,33 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         ? "最后同步 " + relativeSyncText(lastSyncedAt)
         : "尚未同步";
 
+  // 确认批量处理：逐条调用 teamserver 单会话接口，最多 4 路并发
+  const runBatch = async (mode: BatchDeleteMode) => {
+    if (batchRunning) return;
+    const ids = Array.from(selection.selected);
+    if (ids.length === 0) return;
+
+    setBatchRunning(true);
+    setBatchProgress({ done: 0, total: ids.length });
+    try {
+      const results = await batchDeleteAgents(ids, mode, (done, total) => {
+        setBatchProgress({ done, total });
+      });
+      const summary = summarizeBatchResults(results);
+      showToast(batchResultMessage(mode, summary), summary.tone);
+      // 只保留失败项：用户可以换个模式直接重试，不用重新勾选
+      selection.retainOnly(new Set(summary.failedIds));
+      setBatchOpen(false);
+      await refresh();
+    } catch (error) {
+      // 逐条请求已在 batchDeleteAgentsWith 内捕获；这里兜底整体异常（如 Tauri 通道不可用）
+      showToast("批量处理失败：" + summarizeError(String(error)), "error");
+    } finally {
+      setBatchRunning(false);
+      setBatchProgress(null);
+    }
+  };
+
   return (
     <section className="sessions" id="sessionsPanel" aria-label="会话列表">
       {/* 面板头：页签 + 两个筛选菜单 + 搜索框 */}
@@ -330,33 +405,75 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         </div>
       </div>
 
+      {/* 批量工具条：有勾选时才出现，避免常态占用表格高度 */}
+      {pickedRows.length > 0 ? (
+        <BatchSessionBar
+          count={pickedRows.length}
+          running={batchRunning}
+          onClear={selection.clear}
+          onOpen={() => setBatchOpen(true)}
+        />
+      ) : null}
+
       {/* 表格区：空态与表格互斥显示（原型 .table-wrap.is-empty 切换） */}
       <div className={isEmpty ? "table-wrap is-empty" : "table-wrap"} id="tableWrap">
         <table className="session-table" id="sessionTable">
           <thead>
             <tr>
-              {HEADER_COLUMNS.map((col) =>
-                col.kind === "sort" ? (
-                  <th key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
-                    <button
-                      className={filter.sortKey === col.key ? "th-sort is-sorted" : "th-sort"}
-                      onClick={() => toggleSort(col.key)}
-                    >
+              {HEADER_COLUMNS.map((col) => {
+                // 静态列只渲染标题
+                if (col.kind === "static") {
+                  return (
+                    <th key={col.cssClass} className={col.cssClass}>
                       {col.label}
-                      <IconSortArrow className="i-12 sort-ico" />
-                    </button>
-                  </th>
-                ) : (
-                  <th key={col.cssClass} className={col.cssClass}>
+                    </th>
+                  );
+                }
+                const sortButton = (
+                  <button
+                    className={filter.sortKey === col.key ? "th-sort is-sorted" : "th-sort"}
+                    onClick={() => toggleSort(col.key)}
+                  >
                     {col.label}
+                    <IconSortArrow className="i-12 sort-ico" />
+                  </button>
+                );
+                // 第一列内嵌全选框：不新增表格列，避免固定列宽整体重算
+                if (col.key === "id") {
+                  return (
+                    <th key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
+                      <div className="th-id-wrap">
+                        <input
+                          ref={selectAllRef}
+                          type="checkbox"
+                          className="row-check"
+                          checked={allVisibleSelected}
+                          aria-label="全选当前列表"
+                          onChange={selection.toggleAll}
+                        />
+                        {sortButton}
+                      </div>
+                    </th>
+                  );
+                }
+                return (
+                  <th key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
+                    {sortButton}
                   </th>
-                ),
-              )}
+                );
+              })}
             </tr>
           </thead>
           <tbody>
             {visible.map((row) => (
-              <SessionRow key={row.id} row={row} selected={row.id === selectedId} onOpen={openRow} />
+              <SessionRow
+                key={row.id}
+                row={row}
+                selected={row.id === selectedId}
+                checked={selection.selected.has(row.id)}
+                onOpen={openRow}
+                onSelect={selection.toggleRow}
+              />
             ))}
           </tbody>
         </table>
@@ -385,6 +502,20 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
           </span>
         </span>
       </footer>
+
+      {/* 批量确认弹窗：只在打开时挂载，模式默认值随选区在线情况变化 */}
+      {batchOpen ? (
+        <BatchSessionDialog
+          selectedCount={pickedRows.length}
+          activeCount={pickedActive}
+          sleepCount={pickedSleep}
+          defaultMode={defaultBatchMode}
+          running={batchRunning}
+          progress={batchProgress}
+          onClose={() => setBatchOpen(false)}
+          onConfirm={(mode) => void runBatch(mode)}
+        />
+      ) : null}
     </section>
   );
 }
