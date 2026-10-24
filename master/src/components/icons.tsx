@@ -366,6 +366,16 @@ export function IconWarning(props: IconProps) {
   );
 }
 
+/** 开机自启（电源符号）。 */
+export function IconPower(props: IconProps) {
+  return (
+    <LineIcon strokeWidth={1.8} {...props}>
+      <path d="M12 3v8" />
+      <path d="M6.2 6.2a8 8 0 1 0 11.6 0" />
+    </LineIcon>
+  );
+}
+
 /** 退出（门 + 箭头）。 */
 export function IconExit(props: IconProps) {
   return (

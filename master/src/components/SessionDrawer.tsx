@@ -30,10 +30,23 @@ import {
   UNINSTALL_MODE_FLAGS,
   type UninstallMode,
 } from "../lib/uninstallAgent";
+import {
+  bootPersistenceUnavailableReason,
+  canManageBootPersistence,
+  setBootPersistence,
+} from "../lib/persistenceAgent";
 import { KillSessionDialog } from "./KillSessionDialog";
 import { UninstallSessionDialog } from "./UninstallSessionDialog";
 import { ProcessListDialog } from "./ProcessListDialog";
-import { IconClose, IconFolder, IconList, IconMonitor, IconTerminal, IconWarning } from "./icons";
+import {
+  IconClose,
+  IconFolder,
+  IconList,
+  IconMonitor,
+  IconPower,
+  IconTerminal,
+  IconWarning,
+} from "./icons";
 import { useToast } from "./ui/toast";
 
 /** 抽屉内可打开的子弹窗；null 表示没有弹窗。 */
@@ -73,6 +86,8 @@ export function SessionDrawer({
   const [killing, setKilling] = useState(false);
   // 卸载命令下发是否进行中
   const [uninstalling, setUninstalling] = useState(false);
+  // 开机自启命令下发是否进行中
+  const [persisting, setPersisting] = useState(false);
 
   // 最近活动：null=尚未返回，[]=确实没有记录
   const [activity, setActivity] = useState<AuditRecord[] | null>(null);
@@ -96,6 +111,7 @@ export function SessionDrawer({
     setDialog(null);
     setKilling(false);
     setUninstalling(false);
+    setPersisting(false);
   }, [agentId]);
 
   // 读取该 agent 的真实审计记录；卸载或切换 agent 后丢弃迟到响应
@@ -180,6 +196,30 @@ export function SessionDrawer({
       show(`卸载命令下发失败：${describeAgentTaskError(error)}`, "error");
     } finally {
       setUninstalling(false);
+    }
+  };
+
+  /**
+   * 下发 Phantom 开机自启 / 取消自启（3000）。
+   *
+   * 命令只负责把 `@reboot /usr/local/bin/phantom ...` 写入或移出当前用户
+   * 的 crontab；成功入队不代表执行完成，Agent 的真实回包会出现在交互终端。
+   * 这里不重建会话，也不修改 teamserver 注册表。
+   */
+  const handleBootPersistence = async (install: boolean) => {
+    setPersisting(true);
+    try {
+      await setBootPersistence(row.id, install);
+      show(
+        install
+          ? "已下发开机自启命令，重启后 Phantom 会自动回连"
+          : "已下发取消开机自启命令",
+        "success",
+      );
+    } catch (error) {
+      show(`开机自启命令下发失败：${describeAgentTaskError(error)}`, "error");
+    } finally {
+      setPersisting(false);
     }
   };
 
@@ -275,6 +315,18 @@ export function SessionDrawer({
                 <IconMonitor className="i-14" />
                 屏幕监控
               </button>
+              <button
+                className="action-btn"
+                onClick={() => void handleBootPersistence(true)}
+                disabled={!canManageBootPersistence(row) || persisting}
+                title={
+                  bootPersistenceUnavailableReason(row) ??
+                  "写入 crontab 的 @reboot 行，重启后自动回连"
+                }
+              >
+                <IconPower className="i-14" />
+                开机自启
+              </button>
             </div>
             {!isActive ? (
               <p className="action-note">会话休眠中，文件与进程操作需等待 Agent 下次回连。</p>
@@ -349,8 +401,21 @@ export function SessionDrawer({
               <IconWarning className="i-14" />
               卸载 Agent（Specter）
             </button>
+            <button
+              className="danger-btn"
+              onClick={() => void handleBootPersistence(false)}
+              disabled={!canManageBootPersistence(row) || persisting}
+              title={
+                bootPersistenceUnavailableReason(row) ??
+                "从当前用户 crontab 移除 Phantom 的 @reboot 行"
+              }
+            >
+              <IconPower className="i-14" />
+              取消开机自启（Phantom）
+            </button>
             <p className="danger-note">
-              卸载会清理注册表 Run 键、启动目录脚本与 PowerShell profile，
+              Phantom 的自启写入当前用户 crontab 的 @reboot 行，取消后重启不会自动回连。
+              卸载 Specter 会清理注册表 Run 键、启动目录脚本与 PowerShell profile，
               完整模式还会删除 exe；仅 Specter 在线会话可用。
             </p>
           </section>
