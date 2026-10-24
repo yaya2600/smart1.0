@@ -19,9 +19,10 @@ import { Operators } from "./pages/Operators";
 import { Credentials } from "./pages/Credentials";
 import { Audit } from "./pages/Audit";
 import { ScriptsPlaceholder } from "./pages/ScriptsPlaceholder";
+import { Settings } from "./pages/Settings";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
-import { loadConnection } from "./lib/apiClient";
+import { applyConnection, loadConnection } from "./lib/apiClient";
 import type { ServerConnection } from "./lib/apiClient";
 import { formatUptime, parseEndpoint } from "./lib/connectionInfo";
 import { useServerStatus } from "./lib/useServerStatus";
@@ -110,7 +111,7 @@ function StatusBar({
         <span className="status-sep" aria-hidden="true" />
         <span>
           <IconShield className="i-12" />
-          TLS 指纹已固定
+          {endpoint.scheme === "https" ? "TLS 未校验证书" : "明文 HTTP"}
         </span>
       </div>
       <div className="status-right">
@@ -172,10 +173,50 @@ function AppShell() {
   const [filesAgentId, setFilesAgentId] = useState<string>("");
   // 屏幕监控页的目标 agent id：从抽屉「屏幕监控」带入；空串表示未指定
   const [screenAgentId, setScreenAgentId] = useState<string>("");
-  // 当前连接配置：只读快照，用于侧栏信息卡与状态栏展示
-  const [connection] = useState<ServerConnection>(loadConnection);
+  // 当前连接配置：设置页保存后由 setConnection 更新，侧栏与状态栏订阅同一份值
+  const [connection, setConnection] = useState<ServerConnection>(loadConnection);
   // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
   const status = useServerStatus();
+
+  // 启动时把 localStorage 里的配置同步给 Rust 侧。
+  // Rust 进程每次启动内存状态都是默认值，不主动写入的话，上次会话保存的
+  // 地址与 API Key 不会生效，界面会显示新地址但请求仍打到默认地址。
+  useEffect(() => {
+    void applyConnection(connection).catch(() => {
+      // 浏览器预览没有 Tauri 运行时：忽略，状态栏会给出未连接提示
+    });
+    // 只在首次挂载执行：后续变更由设置页显式调用 applyConnection
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 订阅 Rust 侧连接变化：任何调用 save_connection 的地方都会广播，
+  // 这里统一回填 state，避免侧栏信息卡与状态栏继续显示旧地址。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        const stop = await listen<{ base_url: string; api_key: string }>(
+          "connection-changed",
+          (event) => {
+            setConnection({ baseUrl: event.payload.base_url, apiKey: event.payload.api_key });
+          },
+        );
+        if (cancelled) {
+          stop();
+        } else {
+          unlisten = stop;
+        }
+      } catch {
+        // 非 Tauri 环境没有事件系统：设置页仍通过 onSaved 直接更新 state
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   // 收起态持久化（与原型 setItem 时机一致：切换时立即写）
   useEffect(() => {
@@ -266,7 +307,17 @@ function AppShell() {
               <Route path="/operators" element={<Operators />} />
               <Route path="/audit" element={<Audit />} />
               <Route path="/scripts" element={<ScriptsPlaceholder />} />
-              <Route path="/settings" element={<Placeholder />} />
+              <Route
+                path="/settings"
+                element={
+                  <Settings
+                    connection={connection}
+                    status={status}
+                    onSaved={setConnection}
+                    onRefreshStatus={status.refresh}
+                  />
+                }
+              />
               <Route path="/about" element={<Placeholder />} />
             </Routes>
           </div>

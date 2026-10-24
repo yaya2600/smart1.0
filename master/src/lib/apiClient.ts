@@ -117,6 +117,42 @@ export async function applyConnection(connection: ServerConnection): Promise<voi
   });
 }
 
+/** 连接探测结果，与 Rust 侧 `ProbeResult` 一一对应（字段已转成前端驼峰命名）。 */
+export interface ProbeResult {
+  /** 是否连通：健康检查返回 2xx 即为 true */
+  ok: boolean;
+  /** HTTP 状态码；网络层失败（拒绝连接、超时）为 0 */
+  status: number;
+  /** 请求往返耗时，单位毫秒 */
+  latencyMs: number;
+  /** 成功时的健康摘要，失败时的中文原因 */
+  message: string;
+}
+
+/** Rust 侧原始返回形状：serde 默认输出 snake_case。 */
+interface RawProbeResult {
+  ok: boolean;
+  status: number;
+  latency_ms: number;
+  message: string;
+}
+
+/**
+ * 用一组临时配置探测 teamserver，不改动当前生效连接。
+ *
+ * 设置页「测试连接」用它：探测失败时用户仍可保留原来的可用配置。
+ */
+export async function probeConnection(connection: ServerConnection): Promise<ProbeResult> {
+  const raw = await tauriInvoke<RawProbeResult>("probe_connection", {
+    config: { base_url: connection.baseUrl, api_key: connection.apiKey },
+  });
+  return {
+    ok: raw.ok,
+    status: raw.status,
+    latencyMs: raw.latency_ms,
+    message: raw.message,
+  };
+}
 /** 经 Rust 代理请求 teamserver 的 GET 接口，返回原始 JSON 文本。 */
 export async function apiGet(path: string): Promise<string> {
   return tauriInvoke<string>("api_get", { path });

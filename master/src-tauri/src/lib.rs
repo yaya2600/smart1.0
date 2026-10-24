@@ -86,6 +86,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             api::save_connection,
             api::get_connection,
+            api::probe_connection,
             api::api_get,
             api::api_request,
             api::api_download,

@@ -67,6 +67,17 @@ export interface ServerStatus {
   error: string | null;
 }
 
+/** 对外返回的状态句柄：在快照之上补一个手动刷新入口。 */
+export interface ServerStatusHandle extends ServerStatus {
+  /**
+   * 立即重新探测一次。
+   *
+   * 用途：设置页保存新连接后立刻刷新，不必等下一个 8 秒轮询周期，
+   * 否则界面会在这几秒里继续显示旧地址的成功/失败结果。
+   */
+  refresh: () => void;
+}
+
 /** 首屏默认值：全部为 0 / null，界面在首次探测返回前显示「连接中」。 */
 const INITIAL_STATUS: ServerStatus = {
   connected: null,
@@ -83,7 +94,7 @@ const INITIAL_STATUS: ServerStatus = {
 };
 
 /** 服务端状态 hook。 */
-export function useServerStatus(): ServerStatus {
+export function useServerStatus(): ServerStatusHandle {
   const [status, setStatus] = useState<ServerStatus>(INITIAL_STATUS);
   // 组件卸载后禁止再写 state，避免 React 警告与无意义重渲染
   const mountedRef = useRef(true);
@@ -176,5 +187,10 @@ export function useServerStatus(): ServerStatus {
     };
   }, [fetchOnce]);
 
-  return status;
+  // 手动刷新复用同一份 fetchOnce，保证与轮询完全相同的判定逻辑
+  const refresh = useCallback(() => {
+    void fetchOnce();
+  }, [fetchOnce]);
+
+  return { ...status, refresh };
 }

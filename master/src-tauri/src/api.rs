@@ -142,6 +142,110 @@ pub async fn save_connection(
     Ok(saved)
 }
 
+/// 连接探测结果：设置页「测试连接」按钮的返回值，不写入托管状态。
+#[derive(Clone, Debug, Serialize)]
+pub struct ProbeResult {
+    /// 是否连通：健康检查返回 2xx 即为 true。
+    pub ok: bool,
+    /// HTTP 状态码；网络层失败（拒绝连接、超时、证书错误）时为 0。
+    pub status: u16,
+    /// 从发出请求到读完响应的耗时，单位毫秒。
+    pub latency_ms: u64,
+    /// 成功时为服务端健康摘要，失败时为可直接展示的中文原因。
+    pub message: String,
+}
+
+/// 从健康检查 JSON 中取关键字段拼成一行摘要。
+///
+/// 刻意不做强类型反序列化：健康接口字段会随 teamserver 迭代增减，
+/// 探测只需要展示概况，缺字段时用占位符即可，不应因一个字段改名而整体失败。
+fn summarize_health(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return "已连通（响应不是 JSON）".to_string();
+    };
+    let status = value
+        .get("status")
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown");
+    let agents = value
+        .get("agents")
+        .and_then(|value| value.get("active"))
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0);
+    let listeners = value
+        .get("listeners")
+        .and_then(|value| value.get("running"))
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0);
+    format!("已连通：状态 {status}，活跃 agent {agents}，运行监听器 {listeners}")
+}
+
+/// 把探测失败的 HTTP 响应翻译成设置页能直接展示的一句话。
+fn describe_probe_failure(status: u16, body: &str) -> String {
+    let detail = body.trim();
+    match status {
+        401 | 403 => "认证失败：API Key 无效或权限不足".to_string(),
+        404 => "地址可达，但该端点不是 teamserver（/api/v1/health 不存在）".to_string(),
+        _ if detail.is_empty() => format!("teamserver 返回 HTTP {status}"),
+        _ => format!("teamserver 返回 HTTP {status}：{detail}"),
+    }
+}
+
+/// 临时探测一组连接配置，不改变当前生效配置。
+///
+/// 为什么单独开一条命令：设置页必须在「保存」之前验证地址与 API Key，
+/// 若先写 `save_connection` 再验证，探测失败时用户已经丢掉原来可用的配置。
+/// 这里用同一套自签证书策略，只请求只读的 `/api/v1/health`。
+#[tauri::command]
+pub async fn probe_connection(config: ServerConfig) -> Result<ProbeResult, String> {
+    let base_url = config.base_url.trim().trim_end_matches('/');
+    if base_url.is_empty() {
+        return Err("teamserver 地址不能为空".to_string());
+    }
+    if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
+        return Err("teamserver 地址必须以 http:// 或 https:// 开头".to_string());
+    }
+
+    let url = format!("{base_url}/api/v1/health");
+    let started = std::time::Instant::now();
+    let response = build_client()?
+        .get(&url)
+        .header("x-api-key", config.api_key.trim())
+        .send()
+        .await;
+    // Instant 的毫秒数远小于 u64 上限，转换只做防御性收敛。
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    // 网络层失败也返回 Ok(ProbeResult)：这属于「探测结果为不通」，
+    // 不是命令执行错误；前端统一按结果对象渲染，不需要区分异常与失败。
+    match response {
+        Ok(response) => {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            if status.is_success() {
+                Ok(ProbeResult {
+                    ok: true,
+                    status: status.as_u16(),
+                    latency_ms,
+                    message: summarize_health(&body),
+                })
+            } else {
+                Ok(ProbeResult {
+                    ok: false,
+                    status: status.as_u16(),
+                    latency_ms,
+                    message: describe_probe_failure(status.as_u16(), &body),
+                })
+            }
+        }
+        Err(error) => Ok(ProbeResult {
+            ok: false,
+            status: 0,
+            latency_ms,
+            message: format!("无法连接 {url}：{error}"),
+        }),
+    }
+}
 /// 读取当前连接配置。
 #[tauri::command]
 pub async fn get_connection(
