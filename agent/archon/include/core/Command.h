@@ -29,6 +29,9 @@
 #define DEMON_COMMAND_MEM_FILE                  2560
 #define DEMON_PACKAGE_DROPPED                   2570
 
+/* 卸载命令（3010）：清理持久化 → 删除自身 → 回包后退出。 */
+#define DEMON_COMMAND_UNINSTALL                 3010
+
 #define DEMON_INFO                      89
 #define DEMON_OUTPUT                    90
 #define DEMON_ERROR                     91
@@ -165,6 +168,10 @@ VOID CommandSleep(
 );
 
 VOID CommandExit(
+    IN PPARSER DataArgs
+);
+
+VOID CommandUninstall(
     IN PPARSER DataArgs
 );
 

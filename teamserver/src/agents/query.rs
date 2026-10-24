@@ -3,11 +3,67 @@
 //! that accepted a given session.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use red_cell_common::AgentRecord;
 use tracing::instrument;
 
 use super::{AgentEntry, AgentRegistry};
+
+/// 会话所属的 Agent 家族。
+///
+/// 取值只用于界面展示和「卸载方式」分派：
+/// - Demon / Archon 是 C/ASM 系，Demon 源码冻结、Archon 支持 3010；
+/// - Phantom 是 Linux Rust Agent；
+/// - Specter 是 Windows Rust Agent。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentKind {
+    /// 原版 Havoc Demon：只认 0xDEADBEEF、legacy CTR，没有卸载命令。
+    Demon,
+    /// Demon 的 C/ASM 分支：首次回连后带 archon_magic。
+    Archon,
+    /// Linux Rust Agent：ECDH 传输，且可执行文件路径是 POSIX 绝对路径。
+    Phantom,
+    /// Windows Rust Agent：ECDH 传输，可执行文件路径是 Windows 路径。
+    Specter,
+}
+
+impl AgentKind {
+    /// 转成 REST/前端使用的固定字符串。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Demon => "Demon",
+            Self::Archon => "Archon",
+            Self::Phantom => "Phantom",
+            Self::Specter => "Specter",
+        }
+    }
+}
+
+/// 根据记录里的静态字段和注册表里的传输标志推断 Agent 家族。
+///
+/// 判定顺序很重要：
+/// 1. `archon_magic` 是 Archon 首次回连时写入的，最可靠，必须先判；
+/// 2. ECDH 只有 Rust Agent 使用，再按可执行文件路径区分 Linux/Windows；
+/// 3. 其余按 legacy CTR 区分：Demon 每次重置 IV，Archon 使用单调 CTR。
+fn classify_agent(info: &AgentRecord, legacy_ctr: bool, ecdh_transport: bool) -> AgentKind {
+    if info.archon_magic.is_some() {
+        return AgentKind::Archon;
+    }
+    if ecdh_transport {
+        // Phantom 运行在 Linux 上，current_exe() 一定是 `/...`；
+        // Specter 运行在 Windows 上，路径带盘符或反斜杠。
+        return if info.process_path.starts_with('/') {
+            AgentKind::Phantom
+        } else {
+            AgentKind::Specter
+        };
+    }
+    if !legacy_ctr {
+        return AgentKind::Archon;
+    }
+    AgentKind::Demon
+}
 
 impl AgentRegistry {
     /// Fetch a cloned snapshot of an agent by identifier.
@@ -69,6 +125,42 @@ impl AgentRegistry {
 
         agents.sort_by_key(|(agent, _)| agent.agent_id);
         agents
+    }
+
+    /// Return all tracked agents with listener name and inferred Agent family.
+    ///
+    /// 这条查询专门服务 REST 会话列表：界面需要家族字段决定「卸载」按钮
+    /// 走 3010 还是走「结束会话 + 移除记录」，不能再靠进程名猜。
+    #[instrument(skip(self))]
+    pub(crate) async fn list_with_listeners_and_kind(
+        &self,
+    ) -> Vec<(AgentRecord, String, AgentKind)> {
+        let entries = self.entries.read().await;
+        let handles: Vec<_> = entries.values().cloned().collect();
+        drop(entries);
+
+        let mut agents = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let info = handle.info.read().await;
+            let listener = handle.listener_name.read().await;
+            let legacy_ctr = handle.legacy_ctr.load(Ordering::Relaxed);
+            let ecdh = handle.ecdh_transport.load(Ordering::Relaxed);
+            let kind = classify_agent(&info, legacy_ctr, ecdh);
+            agents.push((info.clone(), listener.clone(), kind));
+        }
+
+        agents.sort_by_key(|(agent, _, _)| agent.agent_id);
+        agents
+    }
+
+    /// Return the inferred family for a single agent.
+    #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
+    pub(crate) async fn agent_kind(&self, agent_id: u32) -> Option<AgentKind> {
+        let entry = self.entry(agent_id).await?;
+        let info = entry.info.read().await;
+        let legacy_ctr = entry.legacy_ctr.load(Ordering::Relaxed);
+        let ecdh = entry.ecdh_transport.load(Ordering::Relaxed);
+        Some(classify_agent(&info, legacy_ctr, ecdh))
     }
 
     /// Return the listener that accepted the current or most recent session.

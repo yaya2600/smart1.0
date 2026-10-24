@@ -29,6 +29,8 @@ export interface SessionRecord {
   ip: string;
   /** 宿主进程名 */
   process: string;
+  /** 宿主进程完整路径；仅用于展示与审计，卸载流程不依赖它 */
+  processPath: string;
   /** 宿主进程 PID */
   pid: number;
   /** 操作系统版本串 */

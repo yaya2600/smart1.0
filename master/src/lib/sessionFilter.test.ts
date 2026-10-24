@@ -36,6 +36,8 @@ function row(overrides: Partial<SessionRecord> = {}): SessionRecord {
     listener: "default",
     firstSeen: "2026-10-24T00:00:00Z",
     ...overrides,
+    // overrides 可省略 processPath，这里兜底保证类型完整。
+    processPath: overrides.processPath ?? "C:\\Windows\\specter.exe",
   };
 }
 

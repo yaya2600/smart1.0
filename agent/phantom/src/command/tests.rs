@@ -27,14 +27,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::types::SocksClientState;
 
 use super::{
-    ActiveDownload, DownloadTransferState, GroupEntry, HarvestEntry, INJECT_ERROR_FAILED,
-    INJECT_WAY_EXECUTE, INJECT_WAY_INJECT, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE,
-    PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, PAGE_WRITECOPY, PendingCallback,
-    PhantomState, PivotConnection, SessionEntry, UserEntry, capture_x11_native,
-    check_ptrace_permission, collect_browser_passwords, collect_git_credential_cache_from,
-    collect_netrc, encode_bytes, encode_harvest_entries, encode_u32, execute, find_libc_base,
-    is_private_key_bytes, parse_group_entries, parse_logged_on_sessions, parse_logged_on_users,
-    parse_memory_region, parse_user_entries, read_from_proc_mem, remove_shell_rc_block,
+    ActiveDownload, DEFAULT_DELETE_DELAY_SECONDS, DEFAULT_UNINSTALL_FLAGS, DownloadTransferState,
+    GroupEntry, HarvestEntry, INJECT_ERROR_FAILED, INJECT_WAY_EXECUTE, INJECT_WAY_INJECT,
+    MAX_DELETE_DELAY_SECONDS, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_READWRITE, PAGE_WRITECOPY, PendingCallback, PhantomState,
+    PivotConnection, SessionEntry, UserEntry, capture_x11_native, check_ptrace_permission,
+    collect_browser_passwords, collect_git_credential_cache_from, collect_netrc, encode_bytes,
+    encode_harvest_entries, encode_u32, execute, find_libc_base, is_private_key_bytes,
+    parse_group_entries, parse_logged_on_sessions, parse_logged_on_users, parse_memory_region,
+    parse_uninstall_options, parse_user_entries, read_from_proc_mem, remove_shell_rc_block,
     resolve_dlopen_in_target, wait_for_sigtrap, write_to_proc_mem,
 };
 use crate::config::PhantomConfig;
@@ -114,3 +115,4 @@ mod misc;
 mod network;
 mod persist;
 mod process;
+mod uninstall;

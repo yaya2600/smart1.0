@@ -30,12 +30,12 @@ import {
 } from "../lib/batchAgentActions";
 import {
   DEFAULT_UNINSTALL_DELAY_SECONDS,
-  UNINSTALL_MODE_FLAGS,
   batchUninstallAgents,
   batchUninstallMessage,
   canUninstallSession,
   summarizeBatchUninstallResults,
   type UninstallMode,
+  type UninstallTarget,
 } from "../lib/uninstallAgent";
 import { useToast } from "../components/ui/toast";
 
@@ -202,7 +202,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   );
   const pickedActive = pickedRows.filter((row) => row.status === "active").length;
   const pickedSleep = pickedRows.length - pickedActive;
-  // 批量卸载只认「Specter + 在线」；其余会话在弹窗里明确标为跳过
+  // 批量卸载对四类家族都开放；休眠会话在弹窗里明确标为跳过
   const pickedUninstallable = pickedRows.filter(canUninstallSession);
   const pickedUninstallSkipped = pickedRows.length - pickedUninstallable.length;
   // 全是离线记录时默认「仅删除记录」：对收不到命令的 agent 做优雅结束只会白等
@@ -361,22 +361,27 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   };
 
   /**
-   * 确认批量卸载：只对 Specter 在线会话下发 3010。
+   * 确认批量卸载：对每条在线会话按家族分派。
    *
-   * 非 Specter / 离线会话一律跳过，并在 Toast 里报告跳过数量，
-   * 避免操作员以为所有选中项都被执行了。
+   * Specter / Phantom / Archon 下发 3010；Demon 先结束后移除记录。
+   * 休眠会话一律跳过，并在 Toast 里报告跳过数量，避免操作员以为
+   * 所有选中项都被执行了。
    */
   const runBatchUninstall = async (mode: UninstallMode) => {
     if (batchUninstallRunning) return;
-    const ids = pickedUninstallable.map((row) => row.id);
-    if (ids.length === 0) return;
+    const targets: UninstallTarget[] = pickedUninstallable.map((row) => ({
+      id: row.id,
+      agent: row.agent,
+      status: row.status,
+    }));
+    if (targets.length === 0) return;
 
     setBatchUninstallRunning(true);
-    setBatchUninstallProgress({ done: 0, total: ids.length });
+    setBatchUninstallProgress({ done: 0, total: targets.length });
     try {
       const results = await batchUninstallAgents(
-        ids,
-        UNINSTALL_MODE_FLAGS[mode],
+        targets,
+        mode,
         DEFAULT_UNINSTALL_DELAY_SECONDS,
         (done, total) => setBatchUninstallProgress({ done, total }),
       );
@@ -575,12 +580,13 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         />
       ) : null}
 
-      {/* 批量卸载弹窗：只处理 Specter 在线会话，其余项在弹窗内标为跳过 */}
+      {/* 批量卸载弹窗：按家族分派，休眠项在弹窗内标为跳过 */}
       {batchUninstallOpen ? (
         <BatchUninstallDialog
           selectedCount={pickedRows.length}
           readyCount={pickedUninstallable.length}
           skippedCount={pickedUninstallSkipped}
+          families={Array.from(new Set(pickedUninstallable.map((row) => row.agent)))}
           running={batchUninstallRunning}
           progress={batchUninstallProgress}
           onClose={() => setBatchUninstallOpen(false)}

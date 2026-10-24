@@ -78,7 +78,7 @@ const WINDOWS_CMD_EXE_PATH = "C:\\Windows\\System32\\cmd.exe";
  * @param commandLine 原始命令行，允许带 `cmd.exe /c` 前缀（会被剥掉避免嵌套）
  * @returns 五段式 Args 字符串
  */
-function buildProcCreateArgs(commandLine: string): string {
+function buildProcCreateArgs(commandLine: string, piped: boolean): string {
   const CMD_EXE_C = "cmd.exe /c";
   let inner = commandLine.trimStart();
   // 大小写不敏感地剥掉已有的 `cmd.exe /c` 前缀，否则会嵌套多一层 CMD
@@ -89,7 +89,7 @@ function buildProcCreateArgs(commandLine: string): string {
   // 末尾必须留一个空格，兼容 agent 侧对 `/c ` 前缀的匹配
   const cmdTail = `/c ${inner}`;
   const base64 = base64FromUtf8(cmdTail);
-  return `0;TRUE;TRUE;${WINDOWS_CMD_EXE_PATH};${base64}`;
+  return `0;TRUE;${piped ? "TRUE" : "FALSE"};${WINDOWS_CMD_EXE_PATH};${base64}`;
 }
 
 /** 把字符串按 UTF-8 编码后转 base64（浏览器与 node 均可用）。 */
@@ -121,6 +121,7 @@ export async function taskAgentWith(
   agentId: string,
   commandLine: string,
   kind: AgentTaskKind = "shell",
+  options: TaskAgentOptions = {},
 ): Promise<AgentTaskQueued> {
   // TaskID 发空串，由服务端 next_task_id() 自动分配；
   // CommandID 必须是非空十进制数字串，否则服务端 400 invalid numeric command id。
@@ -133,7 +134,7 @@ export async function taskAgentWith(
           CommandLine: commandLine,
           DemonID: agentId.toUpperCase(),
           SubCommand: "create",
-          Args: buildProcCreateArgs(commandLine),
+          Args: buildProcCreateArgs(commandLine, options.piped ?? true),
         };
   return sendAgentTaskWith(gateway, agentId, body);
 }
@@ -170,6 +171,18 @@ export function sendAgentTask(
 
 /** 任务类别：通用 shell 命令走 CommandProc create，截图走 CommandScreenshot。 */
 export type AgentTaskKind = "shell" | "screenshot";
+
+/** `taskAgentWith` 的可选开关。 */
+export interface TaskAgentOptions {
+  /**
+   * 是否把子进程 stdout/stderr 接回 agent，默认 true。
+   *
+   * 需要子进程在 Agent 退出后继续运行时必须设为 false：piped=true 时
+   * agent 会把子进程登记成 TRACK_PROCESS 任务，退出清理阶段调用 JobKill
+   * 把它 TerminateProcess。Demon 卸载走 CommandExit，不使用该参数。
+   */
+  piped?: boolean;
+}
 /**
  * 拉取 agent 输出（可注入 gateway，便于测试）。
  *

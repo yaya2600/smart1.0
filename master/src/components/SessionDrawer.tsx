@@ -25,9 +25,8 @@ import {
 import type { SessionRecord } from "../lib/sessionTypes";
 import {
   canUninstallSession,
-  uninstallAgent,
+  uninstallSession,
   uninstallUnavailableReason,
-  UNINSTALL_MODE_FLAGS,
   type UninstallMode,
 } from "../lib/uninstallAgent";
 import {
@@ -175,25 +174,26 @@ export function SessionDrawer({
   };
 
   /**
-   * 下发 Specter 卸载命令（3010）。
+   * 按家族执行卸载。
    *
-   * 成功只代表任务已入队，不代表 Agent 已经清理完成；真正的结果会在
-   * 交互终端的输出里出现。完整卸载会关闭弹窗但保留抽屉，方便操作员
-   * 继续观察会话状态。
+   * Specter / Phantom / Archon 下发 3010；Demon 下发 CommandExit，
+   * 确认停止回调后移除服务端记录。成功文案必须区分两者，避免让操作员
+   * 以为 Demon 也删掉了磁盘文件。
    */
   const handleUninstall = async (mode: UninstallMode) => {
     setUninstalling(true);
     try {
-      await uninstallAgent(row.id, UNINSTALL_MODE_FLAGS[mode]);
-      show(
-        mode === "full"
-          ? "已下发完整卸载命令，Agent 将在回包后退出"
-          : "已下发持久化清理命令，Agent 保持运行",
-        "success",
-      );
+      await uninstallSession(row, mode);
+      const message =
+        row.agent === "Demon"
+          ? "已结束 Demon 会话并移除服务端记录；宿主 exe 保留"
+          : mode === "full"
+            ? `已下发 ${row.agent} 完整卸载命令，Agent 将在回包后退出`
+            : "已下发持久化清理命令，Agent 保持运行";
+      show(message, "success");
       setDialog(null);
     } catch (error) {
-      show(`卸载命令下发失败：${describeAgentTaskError(error)}`, "error");
+      show(`卸载失败：${describeAgentTaskError(error)}`, "error");
     } finally {
       setUninstalling(false);
     }
@@ -395,11 +395,13 @@ export function SessionDrawer({
               disabled={!canUninstallSession(row)}
               title={
                 uninstallUnavailableReason(row) ??
-                "清理持久化并删除 Agent 自身文件（仅 Specter）"
+                (row.agent === "Demon"
+                  ? "结束 Demon 会话并移除服务端记录（不删除宿主文件）"
+                  : `清理 ${row.agent} 的持久化并删除自身文件`)
               }
             >
               <IconWarning className="i-14" />
-              卸载 Agent（Specter）
+              卸载 Agent
             </button>
             <button
               className="danger-btn"
@@ -415,8 +417,9 @@ export function SessionDrawer({
             </button>
             <p className="danger-note">
               Phantom 的自启写入当前用户 crontab 的 @reboot 行，取消后重启不会自动回连。
-              卸载 Specter 会清理注册表 Run 键、启动目录脚本与 PowerShell profile，
-              完整模式还会删除 exe；仅 Specter 在线会话可用。
+              卸载 Specter 会清理注册表 Run 键、启动目录脚本与 PowerShell profile；
+              Phantom 清理 crontab / systemd / shell rc；Archon 无持久化；
+              Demon 只结束会话并移除记录，不删除宿主 exe。仅在线会话可用。
             </p>
           </section>
         </div>

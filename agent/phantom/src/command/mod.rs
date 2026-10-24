@@ -13,6 +13,7 @@ mod screenshot;
 mod state;
 mod sysinfo;
 mod types;
+mod uninstall;
 
 // Public API: items used by `agent.rs` and other crate modules.
 pub(crate) use types::{DownloadTransferState, PendingCallback, PhantomState};
@@ -52,6 +53,11 @@ use sysinfo::{
 };
 #[cfg(test)]
 use types::{GroupEntry, SessionEntry, UserEntry};
+#[cfg(test)]
+use uninstall::{
+    DEFAULT_DELETE_DELAY_SECONDS, DEFAULT_UNINSTALL_FLAGS, MAX_DELETE_DELAY_SECONDS,
+    parse_uninstall_options,
+};
 
 use crate::config::PhantomConfig;
 use crate::error::PhantomError;
@@ -151,6 +157,9 @@ pub(crate) async fn execute(
         }
         DemonCommand::CommandPersist => {
             persist::execute_persist(package.request_id, &package.payload, state).await?;
+        }
+        DemonCommand::CommandUninstall => {
+            uninstall::execute_uninstall(package.request_id, &package.payload, state)?;
         }
         DemonCommand::CommandHarvest => {
             harvest::execute_harvest(package.request_id, state).await?;

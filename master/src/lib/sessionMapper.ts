@@ -18,6 +18,7 @@ export interface ApiAgentInfo {
   ExternalIP: string;
   InternalIP: string;
   ProcessName: string;
+  ProcessPath: string;
   BaseAddress: number;
   ProcessPID: number;
   ProcessTID: number;
@@ -34,6 +35,14 @@ export interface ApiAgentInfo {
   FirstCallIn: string;
   LastCallIn: string;
   Listener: string;
+  /**
+   * 会话所属 Agent 家族：Demon / Archon / Phantom / Specter。
+   *
+   * 由 teamserver 依据 Archon magic、ECDH 传输标志与可执行文件路径推断，
+   * 比进程名可靠（Archon 注入 notepad 时进程名是 notepad.exe）。
+   * 旧版 teamserver 不返回该字段，映射层会回退到按进程名推断。
+   */
+  AgentType?: string;
 }
 
 /** 单个 Python 插件的运行健康度；字段见 teamserver/src/api/health.rs 的 HealthPluginEntry。 */
@@ -79,8 +88,22 @@ export function toShortId(agentId: number): string {
   return (agentId >>> 0).toString(ID_RADIX).padStart(SHORT_ID_LENGTH, "0");
 }
 
-/** 从进程名推断 agent 家族：用于给「会话」列上色。 */
-export function toAgentKind(processName: string): AgentKind {
+/**
+ * 把服务端家族字段转成界面类型。
+ *
+ * 优先使用 teamserver 的精确判定；字段缺失或值不认识时（旧版服务端、
+ * 手工构造的测试数据）再按进程名回退，保证历史数据仍能上色。
+ */
+export function toAgentKind(agentType: string | undefined, processName = ""): AgentKind {
+  switch (agentType) {
+    case "Demon":
+    case "Archon":
+    case "Phantom":
+    case "Specter":
+      return agentType;
+    default:
+      break;
+  }
   const lower = processName.toLowerCase();
   if (lower.includes("phantom")) return "Phantom";
   if (lower.includes("specter")) return "Specter";
@@ -139,6 +162,7 @@ export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): 
     user: agent.Username || "--",
     ip,
     process: agent.ProcessName || "--",
+    processPath: agent.ProcessPath || "",
     pid: agent.ProcessPID,
     os,
     arch: agent.OSArch || agent.ProcessArch || "--",
@@ -149,7 +173,7 @@ export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): 
     heartbeatLabel: formatRelative(heartbeat),
     exact: toExactTime(agent.LastCallIn),
     status,
-    agent: toAgentKind(agent.ProcessName),
+    agent: toAgentKind(agent.AgentType, agent.ProcessName),
     listener: agent.Listener || "--",
     firstSeen: agent.FirstCallIn,
   };

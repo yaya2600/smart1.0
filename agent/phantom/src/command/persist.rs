@@ -258,6 +258,34 @@ fn persist_shell_rc(op: PhantomPersistOp, command: &str) -> Result<String, Strin
     Ok(format!("shell rc persistence: {summary}"))
 }
 
+/// 依次移除 Phantom 安装过的全部持久化项。
+///
+/// 返回 `(成功描述, 失败描述)` 两个列表：调用方按顺序汇总回包。
+/// 单项失败不中断后续清理——漏清一项就会在下次登录时复活，
+/// 因此宁可把三项都试一遍，最后一次性报告。
+pub(super) fn remove_all_persistence() -> (Vec<String>, Vec<String>) {
+    // 固定顺序：crontab → systemd 用户服务 → shell rc，便于不同运行之间比对日志。
+    let mechanisms: [(&str, fn(PhantomPersistOp, &str) -> Result<String, String>); 3] = [
+        ("crontab", persist_cron),
+        ("systemd 用户服务", persist_systemd_user),
+        ("shell rc", persist_shell_rc),
+    ];
+
+    let mut removed = Vec::new();
+    let mut failures = Vec::new();
+
+    for (label, remove) in mechanisms {
+        match remove(PhantomPersistOp::Remove, "") {
+            Ok(message) => removed.push(format!("{label}：{message}")),
+            Err(message) => {
+                removed.push(format!("{label}：失败"));
+                failures.push(format!("{label}：{message}"));
+            }
+        }
+    }
+
+    (removed, failures)
+}
 /// Remove the `BEGIN … END` block from `text`, returning the modified string.
 pub(super) fn remove_shell_rc_block(text: &str, begin: &str, end: &str) -> String {
     let mut result = String::with_capacity(text.len());

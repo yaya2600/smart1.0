@@ -12,7 +12,7 @@ export interface BatchSessionBarProps {
   onClear: () => void;
   /** 打开批量处理确认弹窗 */
   onOpen: () => void;
-  /** 打开批量卸载确认弹窗（只对选中的 Specter 在线会话生效） */
+  /** 打开批量卸载确认弹窗（对选中的在线会话生效，休眠项会跳过） */
   onOpenUninstall: () => void;
 }
 
@@ -44,10 +44,10 @@ export function BatchSessionBar({
           className="btn btn-danger-soft"
           onClick={onOpenUninstall}
           disabled={running}
-          title="只对选中的 Specter 在线会话下发 3010 卸载命令"
+          title="对选中的在线会话按 Agent 家族执行卸载"
         >
           <IconWarning className="i-12" />
-          卸载 Specter…
+          卸载 Agent…
         </button>
       </div>
     </div>

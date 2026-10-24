@@ -47,6 +47,10 @@ pub(crate) struct ApiAgentInfo {
     /// Process executable name.
     #[serde(rename = "ProcessName")]
     process_name: String,
+    /// Full path of the executable the agent runs inside. 仅用于界面展示与
+    /// 审计；卸载流程不依赖它（Demon 不删宿主文件）。
+    #[serde(rename = "ProcessPath")]
+    process_path: String,
     /// Remote process base address.
     #[serde(rename = "BaseAddress")]
     base_address: u64,
@@ -95,10 +99,18 @@ pub(crate) struct ApiAgentInfo {
     /// Name of the listener that accepted this agent's registration.
     #[serde(rename = "Listener")]
     listener: String,
+    /// 会话所属 Agent 家族：Demon / Archon / Phantom / Specter。
+    /// 界面据此决定卸载走 3010 命令还是「结束会话 + 移除记录」。
+    #[serde(rename = "AgentType")]
+    agent_type: String,
 }
 
 impl ApiAgentInfo {
-    pub(crate) fn from_record_with_listener(agent: &AgentRecord, listener: String) -> Self {
+    pub(crate) fn from_record_with_listener(
+        agent: &AgentRecord,
+        listener: String,
+        agent_type: String,
+    ) -> Self {
         Self {
             agent_id: agent.agent_id,
             active: agent.active,
@@ -110,6 +122,7 @@ impl ApiAgentInfo {
             external_ip: agent.external_ip.clone(),
             internal_ip: agent.internal_ip.clone(),
             process_name: agent.process_name.clone(),
+            process_path: agent.process_path.clone(),
             base_address: agent.base_address,
             process_pid: agent.process_pid,
             process_tid: agent.process_tid,
@@ -126,6 +139,7 @@ impl ApiAgentInfo {
             first_call_in: agent.first_call_in.clone(),
             last_call_in: agent.last_call_in.clone(),
             listener,
+            agent_type,
         }
     }
 }
@@ -194,11 +208,15 @@ pub(crate) async fn list_agents(
     State(state): State<TeamserverState>,
     identity: ReadApiAccess,
 ) -> Json<Vec<ApiAgentInfo>> {
-    let agents = state.agent_registry.list_with_listeners().await;
+    let agents = state.agent_registry.list_with_listeners_and_kind().await;
     let mut visible = Vec::with_capacity(agents.len());
-    for (agent, listener) in agents {
+    for (agent, listener, kind) in agents {
         if operator_may_access_agent(&state, &identity.key_id, agent.agent_id).await {
-            visible.push(ApiAgentInfo::from_record_with_listener(&agent, listener));
+            visible.push(ApiAgentInfo::from_record_with_listener(
+                &agent,
+                listener,
+                kind.as_str().to_owned(),
+            ));
         }
     }
     Json(visible)
@@ -232,7 +250,13 @@ pub(crate) async fn get_agent(
         .ok_or(crate::TeamserverError::AgentNotFound { agent_id })?;
     authorize_agent_access(&state, &identity.key_id, agent_id).await?;
     let listener = state.agent_registry.listener_name(agent_id).await.unwrap_or_default();
-    Ok(Json(ApiAgentInfo::from_record_with_listener(&agent, listener)))
+    // 家族推断失败时按 Demon 处理：这是最保守的分支，绝不会误发 3010。
+    let agent_type = state
+        .agent_registry
+        .agent_kind(agent_id)
+        .await
+        .map_or_else(|| "Demon".to_string(), |kind| kind.as_str().to_string());
+    Ok(Json(ApiAgentInfo::from_record_with_listener(&agent, listener, agent_type)))
 }
 
 #[utoipa::path(
