@@ -1,9 +1,13 @@
 //! Media Foundation 硬件 H.264 编码器（S6）。
 //!
 //! 输入是 `Nv12Converter` 产出的 D3D11 NV12 纹理，输出是 Annex-B 码流。
-//! 数据链路：DXGI 复制 → GPU 转 NV12 → `MFCreateDXGISurfaceBuffer` 包成
-//! `IMFSample` → 硬件编码器直接读取显存。像素数据全程不经过 CPU 可读内存；
-//! 只有编码后的码流会回读，而压缩后的数据量远小于原始画面。
+//! 生产链路：DXGI 复制 → GPU 转 NV12 → STAGING 回读 NV12 → 内存样本 →
+//! 硬件编码器编码。H.264 编码仍由 GPU 完成，CPU 只承担一次 NV12 拷贝。
+//!
+//! 为什么必须回读：本机 AMD Radeon RX 580 + AMDh264Encoder 实测，
+//! 用 `MFCreateDXGISurfaceBuffer` 直读显存时编码器只输出无效样本（全 0xFF）；
+//! 改成 CPU 内存样本后输出率恢复到 96%。因此默认构造入口是
+//! [`MfH264Encoder::new_cpu_input`]，直读变体只保留给探针对照。
 //!
 //! 与 `DxgiCapture` / `Nv12Converter` 的配合约束：
 //! - 只支持主屏，分辨率由采集器决定；
@@ -12,16 +16,18 @@
 //! - 不允许发 `MFT_MESSAGE_COMMAND_FLUSH`。Spike G 实测在预热阶段发 FLUSH
 //!   会让部分驱动连续返回 `0x8000FFFF`（灾难性故障），整条流水线作废。
 //!
-//! 关于「零拷贝」：`MFCreateDXGISurfaceBuffer` 只是把纹理包成 MF 缓冲区，
-//! 没有复制像素；真正的复制发生在编码器内部（GPU 直接读显存），
-//! 这不是我们代码能消除的，属于硬件编码的固有路径。
+//! 关于「零拷贝」：显存直读理论上可以省掉回读，但当前 AMD 驱动的
+//! 硬件 MFT 在这条路径上产不出有效码流。回读成本实测约 2.2~2.7 ms/帧，
+//! 换来的是稳定可用的硬件编码，因此作为默认路径。
 #![allow(unsafe_code)]
 
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::VARIANT_BOOL;
-use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_NV12};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncH264CABACEnable,
@@ -49,6 +55,8 @@ use windows::Win32::System::Variant::{
     VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4,
 };
 use windows::core::Interface;
+
+use super::mf_software_encoder::Nv12Readback;
 
 /// Media Foundation 的时间单位是 100 纳秒，一秒等于 1000 万个单位。
 const TIME_UNITS_PER_SECOND: i64 = 10_000_000;
@@ -367,6 +375,17 @@ pub struct MfH264Encoder {
     encoder_name: String,
     /// 实际 Profile。
     profile: u32,
+    /// GPU→CPU 回读器；为 `None` 时走显存直读（未经验证的旧路径）。
+    ///
+    /// 本机 AMD 实测：硬件 MFT 直读 D3D11 纹理会吐全 0xFF 的无效样本，
+    /// 生产路径统一走「回读 + 内存样本」，同时保留无回读变体给探针对照。
+    readback: Option<Nv12Readback>,
+    /// 硬件路径复用的 CPU 输入缓冲；与 `readback` 同时存在或同时缺失。
+    input_buffer: Option<IMFMediaBuffer>,
+    /// 累计 GPU→CPU 回读耗时（CopyResource + Map + 行拷贝 + Unmap）。
+    copy_back_elapsed: Duration,
+    /// 已完成回读的帧数，用于把累计耗时换算成单帧平均值。
+    copy_back_frames: u64,
     /// MF 运行时守卫；必须保持在最后一个字段，保证先释放 COM 对象再 MFShutdown。
     /// 本字段只用于 Drop 时配对关闭运行时，代码里不会主动读取。
     #[allow(dead_code)]
@@ -379,8 +398,38 @@ impl MfH264Encoder {
     /// 会枚举系统里所有硬件 H.264 编码器，逐个尝试配置；
     /// 第一个成功的即被采用，全部失败则返回最后一次错误原因。
     pub fn new(device: &ID3D11Device, config: MfEncoderConfig) -> Result<Self, MfEncoderError> {
+        Self::build(device, config, None)
+    }
+
+    /// 创建「硬件编码 + CPU 内存输入」的编码器。
+    ///
+    /// 硬件 MFT 依然负责 H.264 编码（GPU 加速），但输入先用一条
+    /// STAGING 纹理回读到 CPU。本机 AMD 实测这是唯一稳定的组合：
+    /// 直读显存的输出样本全是 0xFF，回读后输出率恢复到 96%。
+    pub fn new_cpu_input(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        config: MfEncoderConfig,
+    ) -> Result<Self, MfEncoderError> {
+        let readback = Nv12Readback::new(device, context, config.width, config.height)?;
+        // 输入缓冲只分配一次，每帧回读后覆写；异步 MFT 只有在
+        // `needs_input` 为真时才会接收新样本，因此复用是安全的。
+        let input_buffer = unsafe { MFCreateMemoryBuffer(readback.buffer_size())? };
+        Self::build(device, config, Some((readback, input_buffer)))
+    }
+
+    /// 两种构造入口共用的初始化流程。
+    fn build(
+        device: &ID3D11Device,
+        config: MfEncoderConfig,
+        cpu_input: Option<(Nv12Readback, IMFMediaBuffer)>,
+    ) -> Result<Self, MfEncoderError> {
         config.validate()?;
         let session = MfSession::start()?;
+        let (readback, input_buffer) = match cpu_input {
+            Some((readback, buffer)) => (Some(readback), Some(buffer)),
+            None => (None, None),
+        };
 
         // 设备管理器让 MFT 直接拿到 D3D11 设备，从而能读 NV12 纹理。
         let mut reset_token = 0u32;
@@ -415,7 +464,7 @@ impl MfH264Encoder {
                         bitrate_bps = config.bitrate_bps,
                         profile = configured.profile,
                         sequence_header_bytes = configured.sequence_header.len(),
-                        "硬件 H.264 编码器就绪（NV12 显存直读，异步 MFT）"
+                        "硬件 H.264 编码器就绪（NV12 回读输入，异步 MFT）"
                     );
                     return Ok(Self {
                         mft: configured.mft,
@@ -434,6 +483,10 @@ impl MfH264Encoder {
                         empty_outputs: 0,
                         encoder_name: configured.encoder_name,
                         profile: configured.profile,
+                        readback,
+                        input_buffer,
+                        copy_back_elapsed: Duration::ZERO,
+                        copy_back_frames: 0,
                         session,
                     });
                 }
@@ -472,6 +525,16 @@ impl MfH264Encoder {
     /// 实际使用的 H.264 Profile 数值。
     pub fn profile(&self) -> u32 {
         self.profile
+    }
+
+    /// 累计 GPU→CPU 回读耗时。
+    pub fn copy_back_elapsed(&self) -> Duration {
+        self.copy_back_elapsed
+    }
+
+    /// 已完成回读的帧数。
+    pub fn copy_back_frames(&self) -> u64 {
+        self.copy_back_frames
     }
 
     /// 已提交帧数。
@@ -521,6 +584,24 @@ impl MfH264Encoder {
         }
         if desc.Format != DXGI_FORMAT_NV12 {
             return Err(MfEncoderError::UnexpectedTextureFormat { actual: desc.Format });
+        }
+
+        // 生产路径：先把 NV12 纹理回读到 CPU，再用普通内存样本送帧。
+        // 直接包显存纹理在本机 AMD 驱动上会产出全 0xFF 的无效码流。
+        if self.readback.is_some() {
+            let buffer = self.input_buffer.as_ref().ok_or_else(|| {
+                MfEncoderError::InvalidConfig("硬件 CPU 输入缓冲缺失，编码器状态不一致")
+            })?.clone();
+            let readback_start = Instant::now();
+            {
+                let readback = self.readback.as_ref().ok_or_else(|| {
+                    MfEncoderError::InvalidConfig("硬件回读器缺失，编码器状态不一致")
+                })?;
+                readback.copy_into(texture, &buffer)?;
+            }
+            self.copy_back_elapsed += readback_start.elapsed();
+            self.copy_back_frames = self.copy_back_frames.saturating_add(1);
+            return self.try_submit_buffer(&buffer, timestamp_100ns);
         }
 
         // SAFETY: 以下调用都使用编码器自己返回/要求的对象和流编号；
@@ -797,7 +878,12 @@ pub(crate) fn packet_from_sample(
     // 外全是 0xFF）。没有 Annex-B 起始码的数据任何解码器都无法使用，
     // 直接丢弃，避免污染接收端的参考帧链。
     if !has_annex_b_start_code(&data) {
-        tracing::debug!(bytes = data.len(), keyframe, "编码输出缺少 Annex-B 起始码，丢弃该段");
+        tracing::debug!(
+            bytes = data.len(),
+            keyframe,
+            head = format_args!("{:02X?}", &data[..data.len().min(24)]),
+            "编码输出缺少 Annex-B 起始码，丢弃该段"
+        );
         return Ok(None);
     }
 

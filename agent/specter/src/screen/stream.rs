@@ -1317,7 +1317,7 @@ impl ScreenStreamer {
                 self.submit_elapsed.saturating_sub(self.last_submit_elapsed),
                 window_submit_count
             ),
-            // 软件编码独有的 GPU→CPU 回读成本；硬件路径恒为 0。
+            // GPU→CPU 回读成本：软件路径一直存在；硬件路径为了绕开 AMD 驱动的无效样本也会回读。
             copy_back_ms = average_ms(
                 self.encoder.copy_back_elapsed().saturating_sub(self.last_copy_back_elapsed),
                 window_copy_back_frames

@@ -114,7 +114,7 @@ DuplicateOutput(老接口)  成功
   `KNOWN_CRASHING_ENCODER_MARKERS` 仍默认跳过它，`SPECTER_SCREEN_HARDWARE=1` 可强制启用；
   解除前按第 8 节在干净环境复测。
 
-## 8. AMD 硬件编码：黑名单待解除
+## 8. AMD 硬件编码：黑名单已解除，硬件为默认路径
 
 **结论（2026-10-23 复测）**：`AMDh264Encoder` 在 RX 580 / 3440×1440 上可正常工作，
 之前记录的 `0xC0000005` 未复现。连续运行 4.7 分钟：
@@ -173,13 +173,34 @@ DuplicateOutput(老接口)  成功
 会误杀第二条流的订阅。已用 `master/src/lib/screenStreamStopGuard.ts` 做 500 ms
 延迟停止，并配单测。
 
+### 2026-10-24：硬件编码默认化（回读输入）
+
+**根因**：`MFCreateDXGISurfaceBuffer` 把 NV12 纹理直接包给 `AMDh264Encoder`
+时，绝大多数输出样本是全 `0xFF` 的无效数据（日志报「缺少 Annex-B 起始码」），
+不是初始化挂死。改成「STAGING 纹理回读 CPU → `IMFMediaBuffer` 送帧」后，
+同一个硬件 MFT 恢复正常。
+
+**实现**：
+
+1. `Nv12Readback` 抽到 `mf_software_encoder.rs`，软硬件路径共用；硬件入口
+   `MfH264Encoder::new_cpu_input()` 默认启用，`ScreenEncoder::new()` 走它。
+2. `KNOWN_CRASHING_ENCODER_MARKERS` 保持为空（`encoder.rs` 单测断言）。
+3. `SPECTER_SCREEN_SOFTWARE=1` 仍可强制软件编码。
+
+**实测证据（本机 RX 580，3440×1440）**：
+
+| 测试 | 结果 |
+|---|---|
+| `mf_encoder_probe`（硬件） | 送 128 帧 / 出 124 段，24.8 fps，回读 2.41 ms/帧，首段 Annex-B+SPS+PPS+IDR |
+| 实时流 INFO 日志 | `hardware=true encoder="AMDh264Encoder"`，`copy_back_ms=2.19`，`submit_ms=3.83`，`in_flight=0~1`，`dropped=0` |
+| `/ws/screen/BCBCFED3` 直连 | 6 秒收到 17 帧 / 540657 字节，其中 2 个关键帧；首字节标志=1，紧随 `00 00 00 01` |
+
 **仍待办（不阻塞 S11 验收）**：
 
-1. 解除 `KNOWN_CRASHING_ENCODER_MARKERS` 对 `AMDh264Encoder` 的整卡封禁。
-   建议先在一台干净的 Windows 虚机、换一个驱动版本复测，再改默认策略；
-   当前保持「默认软件、`SPECTER_SCREEN_HARDWARE=1` 手动强制」。
-2. 动态画面长稳测试：播放视频 10 分钟，验收标准为 `in_flight` 保持个位数、
+1. 动态画面长稳测试：播放视频 10 分钟，验收标准为 `in_flight` 保持个位数、
    内存不涨、`encode_fps` 接近 30。
+2. Windows 靶机 10.10.10.52 实测：该机 ping 通，但 3389/22/445 均不通，
+   需先开远程通道或手动运行 `specter.exe` 回连。
 
 ## 9. 本轮修复：前端选中离线会话导致画面像「死帧」（2026-10-24）
 

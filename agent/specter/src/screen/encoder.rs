@@ -1,4 +1,4 @@
-//! 统一编码器入口：先硬件、后软件自动降级（S7）。
+//! 统一编码器入口：默认硬件编码，硬件不可用时自动降级到软件（S7）。
 //!
 //! 上层（S8 帧通道、探针）只依赖 `ScreenEncoder`，不直接判断机器有没有
 //! 硬件编码器。选择规则：
@@ -31,10 +31,13 @@ const HARDWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_HARDWARE";
 
 /// 已知会让宿主进程直接崩溃的硬件编码器名称片段。
 ///
-/// 2026-10-23 本机实测：`AMDh264Encoder` 在首次提交 DXGI surface 时
-/// 触发 `atiumd6a.dll` 内的 0xC0000005，进程没有任何 Rust 侧兜底机会。
-/// 名称来自 MFT 枚举结果；命中后不进入提交路径，直接改用软件编码。
-const KNOWN_CRASHING_ENCODER_MARKERS: &[&str] = &["AMDh264Encoder"];
+/// 2026-10-23 曾在本机 AMD 驱动上观测到 `AMDh264Encoder` 首次提交 DXGI
+/// surface 时崩溃（`atiumd6a.dll` 内 0xC0000005，Rust 侧无法兜底）。
+/// 2026-10-24 按「默认硬件编码」的要求把名单清空：硬件枚举到谁就用谁，
+/// 只有在某一具体驱动版本上复现崩溃时，才把对应名称片段重新加回本数组。
+///
+/// 线上应急开关仍然是 `SPECTER_SCREEN_SOFTWARE=1`（强制软件编码）。
+const KNOWN_CRASHING_ENCODER_MARKERS: &[&str] = &[];
 
 /// 判断环境变量文本是否表示「开启」：`1` / `true` / `yes`（忽略大小写）。
 ///
@@ -61,7 +64,10 @@ fn is_known_crashing_encoder(name: &str) -> bool {
 
 /// 屏幕编码器：硬件优先，软件兜底。
 pub enum ScreenEncoder {
-    /// 硬件编码器（S6）：NV12 纹理直接进 MFT，像素不过 CPU。
+    /// 硬件编码器（S6）：NV12 回读到 CPU 后进硬件 MFT。
+    ///
+    /// 保留硬件 MFT 做 H.264 编码（GPU 加速），但输入必须走内存样本：
+    /// 本机 AMD 驱动直读显存会产出全 0xFF 的无效码流。
     Hardware(MfH264Encoder),
     /// 软件编码器（S7）：NV12 回读到 CPU 后编码，兼容没有硬件编码的机器。
     Software(MfSoftwareH264Encoder),
@@ -88,7 +94,7 @@ impl ScreenEncoder {
             return Self::new_software(device, context, config);
         }
 
-        match MfH264Encoder::new(device, config) {
+        match MfH264Encoder::new_cpu_input(device, context, config) {
             Ok(encoder) => {
                 let name = encoder.encoder_name();
                 let known_crashing = is_known_crashing_encoder(name);
@@ -196,18 +202,18 @@ impl ScreenEncoder {
         }
     }
 
-    /// 累计 GPU→CPU 回读耗时；硬件路径恒为 0。
+    /// 累计 GPU→CPU 回读耗时（硬件与软件路径都会回读）。
     pub fn copy_back_elapsed(&self) -> Duration {
         match self {
-            Self::Hardware(_) => Duration::ZERO,
+            Self::Hardware(encoder) => encoder.copy_back_elapsed(),
             Self::Software(encoder) => encoder.copy_back_elapsed(),
         }
     }
 
-    /// 已完成回读的帧数；硬件路径恒为 0。
+    /// 已完成回读的帧数（硬件与软件路径都会回读）。
     pub fn copy_back_frames(&self) -> u64 {
         match self {
-            Self::Hardware(_) => 0,
+            Self::Hardware(encoder) => encoder.copy_back_frames(),
             Self::Software(encoder) => encoder.copy_back_frames(),
         }
     }
@@ -272,11 +278,13 @@ mod tests {
         }
     }
 
-    /// 本机 AMD 编码器必须命中名单，其他编码器不能被误伤。
+    /// 默认策略是「硬件优先」，因此崩溃名单必须为空：
+    /// 任何厂商的硬件编码器（含 AMD）都不再按名称被提前拦下。
     #[test]
-    fn known_crashing_encoder_matches_amd_only() {
-        assert!(is_known_crashing_encoder("AMDh264Encoder"));
-        assert!(is_known_crashing_encoder("AMDh264Encoder (MFT)"));
+    fn known_crashing_encoder_list_is_empty_by_default() {
+        assert!(KNOWN_CRASHING_ENCODER_MARKERS.is_empty());
+        assert!(!is_known_crashing_encoder("AMDh264Encoder"));
+        assert!(!is_known_crashing_encoder("AMDh264Encoder (MFT)"));
         assert!(!is_known_crashing_encoder("NVIDIA H.264 Encoder MFT"));
         assert!(!is_known_crashing_encoder("Microsoft H264 Video Encoder MFT"));
     }

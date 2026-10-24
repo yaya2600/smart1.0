@@ -30,6 +30,16 @@ interface VideoDecoderConfig {
   codec: string;
   /** 提示底层优先低延迟而非吞吐。 */
   optimizeForLatency?: boolean;
+  /**
+   * 硬件加速偏好（W3C WebCodecs）。
+   *
+   * - `prefer-hardware`：要求使用硬件解码器；
+   * - `no-preference`：由浏览器自选（有硬解通常仍会走硬解）；
+   * - `prefer-software`：强制软件解码。
+   *
+   * 只是提示，不保证一定满足；配置不受支持时 configure() 会抛异常。
+   */
+  hardwareAcceleration?: "no-preference" | "prefer-hardware" | "prefer-software";
 }
 
 /** 待解码数据块的类型：关键帧（IDR）或普通帧。 */

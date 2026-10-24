@@ -237,7 +237,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let readback = encoder.copy_back_elapsed();
     println!(
-        "GPU 回读耗时（软件路径；硬件恒为 0）：累计 {:.1} ms，平均 {:.2} ms/帧",
+        "GPU 回读耗时（硬件与软件路径均需回读）：累计 {:.1} ms，平均 {:.2} ms/帧",
         readback.as_secs_f64() * 1000.0,
         readback.as_secs_f64() * 1000.0 / submitted_frames.max(1) as f64
     );

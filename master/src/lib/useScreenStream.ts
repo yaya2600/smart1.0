@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tauriInvoke } from "./apiClient";
 import { ScreenDecoder } from "./screenDecoder";
+import type { DecodeAcceleration } from "./screenDecoder";
 
 /** 屏幕流连接状态。 */
 export type ScreenStreamStatus =
@@ -66,6 +67,8 @@ const EMPTY_STATS: ScreenStats = { frames: 0, bytes: 0, fps: 0, bitrateKbps: 0, 
 export interface UseScreenStreamResult {
   /** 当前连接状态。 */
   status: ScreenStreamStatus;
+  /** 当前解码路径：hardware = 已请求硬解，auto = 硬解不可用的自动降级。 */
+  decodeAcceleration: DecodeAcceleration | null;
   /** 失败原因；无错误时为 null。 */
   error: string | null;
   /** 解码器实际使用的 codec 字符串（如 `avc1.640028`）；未配置时 null。 */
@@ -95,6 +98,7 @@ export function useScreenStream(
   const [status, setStatus] = useState<ScreenStreamStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [codec, setCodec] = useState<string | null>(null);
+  const [decodeAcceleration, setDecodeAcceleration] = useState<DecodeAcceleration | null>(null);
   const [stats, setStats] = useState<ScreenStats>(EMPTY_STATS);
   // 自增一次就重跑连接 effect，实现「重连」而不需要额外的状态机
   const [restartToken, setRestartToken] = useState(0);
@@ -110,6 +114,7 @@ export function useScreenStream(
       setStatus("idle");
       setError(null);
       setCodec(null);
+      setDecodeAcceleration(null);
       setStats(EMPTY_STATS);
       return;
     }
@@ -134,6 +139,7 @@ export function useScreenStream(
     setStatus("connecting");
     setError(null);
     setCodec(null);
+    setDecodeAcceleration(null);
     setStats(EMPTY_STATS);
 
     /** 把累计值算成每秒指标并推给界面。 */
@@ -163,7 +169,16 @@ export function useScreenStream(
 
       if (!decoder) return;
       // 关键帧里带 SPS：解码器出错重建后，靠下一个关键帧自动恢复
-      if (keyframe && !decoder.configureFromKeyframe(payload)) return;
+      if (keyframe) {
+        if (!decoder.configureFromKeyframe(payload)) return;
+        // configure 成功后才把实际 codec / 解码路径上报给界面，避免显示假值
+        const nextCodec = decoder.codecString;
+        setCodec((previous) => (previous === nextCodec ? previous : nextCodec));
+        const nextAcceleration = decoder.decodeAcceleration;
+        setDecodeAcceleration((previous) =>
+          previous === nextAcceleration ? previous : nextAcceleration,
+        );
+      }
       decoder.decode(payload, keyframe);
 
       totalFrames += 1;
@@ -356,5 +371,5 @@ export function useScreenStream(
 
   const restart = useCallback(() => setRestartToken((value) => value + 1), []);
 
-  return { status, error, codec, stats, restart };
+  return { status, error, codec, decodeAcceleration, stats, restart };
 }

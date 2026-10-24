@@ -74,3 +74,88 @@ test("未配置时 decode 静默丢弃", () => {
   assert.equal(decoder.queueSize, 0);
   decoder.close();
 });
+/**
+ * 假解码器：Node 没有 WebCodecs，用它记录 configure 参数。
+ *
+ * `failHardware = true` 时，带 `prefer-hardware` 的配置直接抛异常，
+ * 用来验证「硬解不可用 → 一次性降级到 auto」的分支。
+ */
+class FakeVideoDecoder {
+  /** 最近一次构造出来的实例，供断言读取。 */
+  static last: FakeVideoDecoder | null = null;
+  /** 是否模拟「硬件解码配置被拒绝」。 */
+  static failHardware = false;
+
+  /** 构造时传入的回调，本测试不触发。 */
+  init: VideoDecoderInit;
+  /** 依次收到的 configure 参数。 */
+  configs: VideoDecoderConfig[] = [];
+  /** 接口要求的最小状态字段。 */
+  state: "unconfigured" | "configured" | "closed" = "unconfigured";
+  /** 接口要求的最小队列字段。 */
+  decodeQueueSize = 0;
+
+  constructor(init: VideoDecoderInit) {
+    this.init = init;
+    FakeVideoDecoder.last = this;
+  }
+
+  configure(config: VideoDecoderConfig): void {
+    if (FakeVideoDecoder.failHardware && config.hardwareAcceleration === "prefer-hardware") {
+      throw new Error("hardware decode unsupported");
+    }
+    this.configs.push(config);
+    this.state = "configured";
+  }
+
+  decode(): void {
+    // 本测试只验证 configure，不提交帧。
+  }
+
+  close(): void {
+    this.state = "closed";
+  }
+}
+
+/** 构造一个带 SPS 的关键帧（High Profile 4.0）。 */
+function keyframeWithSps(): Uint8Array {
+  return bytes(0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28);
+}
+
+// 默认策略必须是硬件解码：第一次 configure 就带 prefer-hardware。
+test("默认向浏览器请求硬件解码", () => {
+  FakeVideoDecoder.failHardware = false;
+  const decoder = new ScreenDecoder(
+    () => {},
+    () => {},
+    (init) => new FakeVideoDecoder(init) as unknown as VideoDecoder,
+  );
+  assert.equal(decoder.decodeAcceleration, "hardware");
+  assert.equal(decoder.configureFromKeyframe(keyframeWithSps()), true);
+  const fake = FakeVideoDecoder.last;
+  if (fake === null) throw new Error("解码器没有被构造");
+  assert.equal(fake.configs[0]?.hardwareAcceleration, "prefer-hardware");
+  assert.equal(decoder.decodeAcceleration, "hardware");
+  decoder.close();
+});
+
+// 硬解配置被拒绝时必须自动降级一次，且之后不再反复要求硬解。
+test("硬解配置被拒绝时降级到自动选择", () => {
+  FakeVideoDecoder.failHardware = true;
+  try {
+    const decoder = new ScreenDecoder(
+      () => {},
+      () => {},
+      (init) => new FakeVideoDecoder(init) as unknown as VideoDecoder,
+    );
+    assert.equal(decoder.configureFromKeyframe(keyframeWithSps()), true);
+    const fake = FakeVideoDecoder.last;
+    if (fake === null) throw new Error("解码器没有被构造");
+    assert.equal(fake.configs.length, 1);
+    assert.equal(fake.configs[0]?.hardwareAcceleration, "no-preference");
+    assert.equal(decoder.decodeAcceleration, "auto");
+    decoder.close();
+  } finally {
+    FakeVideoDecoder.failHardware = false;
+  }
+});

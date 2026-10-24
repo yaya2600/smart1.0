@@ -141,6 +141,134 @@ struct ConfiguredSoftwareEncoder {
     profile: u32,
 }
 
+/// NV12 纹理回读器：GPU 纹理 → STAGING 纹理 → CPU 内存。
+///
+/// 软件编码和「硬件编码 + CPU 输入」兜底共用同一份回读实现。
+/// 本机 AMD 实测：AMDh264Encoder 直接读 D3D11 纹理时输出样本全为 0xFF，
+/// 改为 CPU 内存样本后恢复正常，因此硬件路径也需要这条回读链路。
+pub(crate) struct Nv12Readback {
+    /// 设备上下文，用于 CopyResource / Map / Unmap。
+    context: ID3D11DeviceContext,
+    /// CPU 可读的 NV12 暂存纹理；尺寸固定，构造时创建一次。
+    staging: ID3D11Texture2D,
+    /// 帧宽度，单位像素。
+    width: u32,
+    /// 帧高度，单位像素。
+    height: u32,
+    /// 一帧 NV12 的字节数。
+    buffer_size: u32,
+}
+
+impl Nv12Readback {
+    /// 按设备与帧尺寸创建回读器。
+    pub(crate) fn new(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, MfEncoderError> {
+        let buffer_size = nv12_buffer_size_for(width, height)?;
+        let staging = create_staging_texture(device, width, height)?;
+        Ok(Self { context: context.clone(), staging, width, height, buffer_size })
+    }
+
+    /// 一帧 NV12 的字节数。
+    pub(crate) fn buffer_size(&self) -> u32 {
+        self.buffer_size
+    }
+
+    /// 把 NV12 纹理回读到新建的内存缓冲区。
+    pub(crate) fn copy_to_buffer(
+        &self,
+        texture: &ID3D11Texture2D,
+    ) -> Result<IMFMediaBuffer, MfEncoderError> {
+        // SAFETY: 缓冲区大小由构造时校验过的帧尺寸决定。
+        let buffer = unsafe { MFCreateMemoryBuffer(self.buffer_size)? };
+        self.copy_into(texture, &buffer)?;
+        Ok(buffer)
+    }
+
+    /// 把 NV12 纹理回读到调用方提供的缓冲区。
+    pub(crate) fn copy_into(
+        &self,
+        texture: &ID3D11Texture2D,
+        buffer: &IMFMediaBuffer,
+    ) -> Result<(), MfEncoderError> {
+        let mut destination: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        // SAFETY: destination/max_len 是本栈变量，buffer 在 Unlock 前保持有效。
+        if let Err(error) = unsafe { buffer.Lock(&mut destination, Some(&mut max_len), None) } {
+            return Err(MfEncoderError::SubmitInput(error));
+        }
+        if destination.is_null() || max_len < self.buffer_size {
+            // SAFETY: buffer 已成功 Lock，必须配对 Unlock。
+            unsafe { buffer.Unlock()? };
+            return Err(MfEncoderError::InputBufferTooSmall {
+                needed: self.buffer_size,
+                actual: max_len,
+            });
+        }
+
+        // SAFETY: staging 与 texture 都是本设备上的 NV12 纹理，尺寸在构造时已绑定。
+        unsafe { self.context.CopyResource(&self.staging, texture) };
+
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: staging 是 STAGING 用途、CPU 可读纹理；mapped 是栈上输出结构。
+        if let Err(error) =
+            unsafe { self.context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
+        {
+            // SAFETY: 与上面的 Lock 配对。
+            unsafe { buffer.Unlock()? };
+            return Err(MfEncoderError::SubmitInput(error));
+        }
+        if mapped.pData.is_null() {
+            // SAFETY: Map 成功就必须 Unmap；Lock 成功就必须 Unlock。
+            unsafe {
+                self.context.Unmap(&self.staging, 0);
+                buffer.Unlock()?;
+            }
+            return Err(MfEncoderError::ReadbackNull { stage: "Map" });
+        }
+
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let row_pitch = mapped.RowPitch as usize;
+        let source = mapped.pData as *const u8;
+
+        // SAFETY: 拷贝范围由纹理尺寸与 RowPitch 决定，均来自驱动返回的真实布局；
+        // 目标缓冲区已确认至少 buffer_size 字节。
+        unsafe {
+            // 亮度平面：height 行，每行有效宽度 width 字节。
+            for row in 0..height {
+                std::ptr::copy_nonoverlapping(
+                    source.add(row * row_pitch),
+                    destination.add(row * width),
+                    width,
+                );
+            }
+            // 色度平面：紧跟在亮度平面之后，偏移 RowPitch * height，
+            // 行数减半、每行仍是 width 字节（UV 交错）。
+            let chroma_source = source.add(row_pitch * height);
+            let chroma_destination = destination.add(width * height);
+            for row in 0..height / 2 {
+                std::ptr::copy_nonoverlapping(
+                    chroma_source.add(row * row_pitch),
+                    chroma_destination.add(row * width),
+                    width,
+                );
+            }
+        }
+
+        // SAFETY: 同一缓冲区的 Unmap / Unlock 必须与上面的 Map / Lock 配对。
+        unsafe {
+            self.context.Unmap(&self.staging, 0);
+            buffer.SetCurrentLength(self.buffer_size)?;
+            buffer.Unlock()?;
+        }
+        Ok(())
+    }
+}
+
 /// 软件 H.264 编码器（同步 MFT，NV12 走 CPU 内存）。
 ///
 /// 使用顺序与硬件版保持一致，方便上层统一调用：
@@ -155,12 +283,8 @@ pub struct MfSoftwareH264Encoder {
     mft: IMFTransform,
     /// 高级编码参数接口。
     codec_api: Option<ICodecAPI>,
-    /// 设备上下文，用于把 NV12 纹理复制到 STAGING 纹理并映射回读。
-    context: ID3D11DeviceContext,
-    /// CPU 可读的 NV12 暂存纹理；尺寸固定，构造时创建一次。
-    staging: ID3D11Texture2D,
-    /// 一帧 NV12 的字节数（宽 × 高 × 3 / 2）。
-    input_buffer_size: u32,
+    /// GPU→CPU 回读器（STAGING 纹理 + Map 逐行拷贝）。
+    readback: Nv12Readback,
     /// 启动参数。
     config: MfEncoderConfig,
     /// 每帧时长，单位 100 纳秒。
@@ -212,7 +336,6 @@ impl MfSoftwareH264Encoder {
         config: MfEncoderConfig,
     ) -> Result<Self, MfEncoderError> {
         config.validate()?;
-        let input_buffer_size = nv12_buffer_size(&config)?;
         let session = MfSession::start()?;
 
         // 同步编码器 + 本地 MFT + 允许转码专用 MFT：Windows 自带的
@@ -232,8 +355,9 @@ impl MfSoftwareH264Encoder {
             });
         }
 
-        // STAGING 纹理只与设备/尺寸有关，所有候选共用一张。
-        let staging = create_staging_texture(device, config.width, config.height)?;
+        // 回读器（STAGING 纹理）只与设备/尺寸有关，所有候选共用一份。
+        let readback = Nv12Readback::new(device, context, config.width, config.height)?;
+        let input_buffer_size = readback.buffer_size();
         // 输入样本与缓冲区只分配一次；后续每帧复用，避免 30 fps 下
         // 每秒分配/释放约 90 MB 的 NV12 输入缓冲。
         let (input_sample, input_buffer) = create_input_sample(input_buffer_size)?;
@@ -258,9 +382,7 @@ impl MfSoftwareH264Encoder {
                     return Ok(Self {
                         mft: configured.mft,
                         codec_api: configured.codec_api,
-                        context: context.clone(),
-                        staging,
-                        input_buffer_size,
+                        readback,
                         config,
                         frame_duration_100ns: config.frame_duration_100ns(),
                         output_provides_samples: configured.output_provides_samples,
@@ -370,7 +492,7 @@ impl MfSoftwareH264Encoder {
 
         // GPU 回读是软件路径的主要额外成本，单独计时。
         let readback_start = Instant::now();
-        self.copy_texture_into_buffer(texture, &self.input_buffer)?;
+        self.readback.copy_into(texture, &self.input_buffer)?;
         self.copy_back_elapsed += readback_start.elapsed();
         self.copy_back_frames = self.copy_back_frames.saturating_add(1);
 
@@ -387,9 +509,9 @@ impl MfSoftwareH264Encoder {
         nv12: &[u8],
         timestamp_100ns: i64,
     ) -> Result<bool, MfEncoderError> {
-        if nv12.len() != self.input_buffer_size as usize {
+        if nv12.len() != self.readback.buffer_size() as usize {
             return Err(MfEncoderError::Nv12SizeMismatch {
-                expected: self.input_buffer_size as usize,
+                expected: self.readback.buffer_size() as usize,
                 actual: nv12.len(),
             });
         }
@@ -407,19 +529,19 @@ impl MfSoftwareH264Encoder {
         if let Err(error) = unsafe { buffer.Lock(&mut destination, Some(&mut max_len), None) } {
             return Err(MfEncoderError::SubmitInput(error));
         }
-        if destination.is_null() || max_len < self.input_buffer_size {
+        if destination.is_null() || max_len < self.readback.buffer_size() {
             // SAFETY: Lock 成功后必须配对 Unlock。
             unsafe { buffer.Unlock()? };
             return Err(MfEncoderError::InputBufferTooSmall {
-                needed: self.input_buffer_size,
+                needed: self.readback.buffer_size(),
                 actual: max_len,
             });
         }
 
-        // SAFETY: 目标缓冲区已确认至少 input_buffer_size 字节，源切片长度已校验。
+        // SAFETY: 目标缓冲区已确认至少一帧 NV12 字节数，源切片长度已校验。
         unsafe {
             std::ptr::copy_nonoverlapping(nv12.as_ptr(), destination, nv12.len());
-            buffer.SetCurrentLength(self.input_buffer_size)?;
+            buffer.SetCurrentLength(self.readback.buffer_size())?;
             buffer.Unlock()?;
         }
 
@@ -580,102 +702,17 @@ impl MfSoftwareH264Encoder {
         }
     }
 
-    /// 把 NV12 纹理回读到 CPU，并装进 Media Foundation 缓冲区。
+    /// 把 NV12 纹理回读到 CPU，并装进新建的 Media Foundation 缓冲区。
     ///
-    /// 公开给硬件兼容探针复用：AMD 硬件 MFT 收纹理会吐空样本，
+    /// 公开给硬件兼容探针复用：AMD 硬件 MFT 收纹理会吐无效样本，
     /// 需要先用同一条回读路径把 NV12 取到 CPU，再按内存样本送帧。
-    ///
-    /// 这是软件路径的核心：CopyResource 负责 GPU 内复制到 STAGING 纹理，
-    /// Map 之后才能读内存；两个平面都按 RowPitch 逐行拷贝。
     pub fn copy_texture_to_memory_buffer(
         &self,
         texture: &ID3D11Texture2D,
     ) -> Result<IMFMediaBuffer, MfEncoderError> {
-        // SAFETY: 缓冲区大小由配置计算，纹理由调用方保证存活。
-        let buffer = unsafe { MFCreateMemoryBuffer(self.input_buffer_size)? };
-        self.copy_texture_into_buffer(texture, &buffer)?;
-        Ok(buffer)
+        self.readback.copy_to_buffer(texture)
     }
 
-    /// 把 NV12 纹理回读到指定缓冲区；输入缓冲复用路径也走这里。
-    fn copy_texture_into_buffer(
-        &self,
-        texture: &ID3D11Texture2D,
-        buffer: &IMFMediaBuffer,
-    ) -> Result<(), MfEncoderError> {
-        let mut destination: *mut u8 = std::ptr::null_mut();
-        let mut max_len = 0u32;
-        // SAFETY: destination/max_len 是本栈变量，buffer 在 Unlock 前保持有效。
-        if let Err(error) = unsafe { buffer.Lock(&mut destination, Some(&mut max_len), None) } {
-            return Err(MfEncoderError::SubmitInput(error));
-        }
-        if destination.is_null() || max_len < self.input_buffer_size {
-            // SAFETY: buffer 已成功 Lock，必须配对 Unlock。
-            unsafe { buffer.Unlock()? };
-            return Err(MfEncoderError::InputBufferTooSmall {
-                needed: self.input_buffer_size,
-                actual: max_len,
-            });
-        }
-
-        // SAFETY: staging 与 texture 都是本设备上的 NV12 纹理，尺寸已校验。
-        unsafe { self.context.CopyResource(&self.staging, texture) };
-
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: staging 是 STAGING 用途、CPU 可读纹理；mapped 是栈上输出结构。
-        if let Err(error) =
-            unsafe { self.context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
-        {
-            // SAFETY: 与上面的 Lock 配对。
-            unsafe { buffer.Unlock()? };
-            return Err(MfEncoderError::SubmitInput(error));
-        }
-        if mapped.pData.is_null() {
-            // SAFETY: Map 成功就必须 Unmap；Lock 成功就必须 Unlock。
-            unsafe {
-                self.context.Unmap(&self.staging, 0);
-                buffer.Unlock()?;
-            }
-            return Err(MfEncoderError::ReadbackNull { stage: "Map" });
-        }
-
-        let width = self.config.width as usize;
-        let height = self.config.height as usize;
-        let row_pitch = mapped.RowPitch as usize;
-        let source = mapped.pData as *const u8;
-
-        // SAFETY: 拷贝范围由纹理尺寸与 RowPitch 决定，均来自驱动返回的真实布局；
-        // 目标缓冲区已确认至少 input_buffer_size 字节。
-        unsafe {
-            // 亮度平面：height 行，每行有效宽度 width 字节。
-            for row in 0..height {
-                std::ptr::copy_nonoverlapping(
-                    source.add(row * row_pitch),
-                    destination.add(row * width),
-                    width,
-                );
-            }
-            // 色度平面：紧跟在亮度平面之后，偏移 RowPitch * height，
-            // 行数减半、每行仍是 width 字节（UV 交错）。
-            let chroma_source = source.add(row_pitch * height);
-            let chroma_destination = destination.add(width * height);
-            for row in 0..height / 2 {
-                std::ptr::copy_nonoverlapping(
-                    chroma_source.add(row * row_pitch),
-                    chroma_destination.add(row * width),
-                    width,
-                );
-            }
-            self.context.Unmap(&self.staging, 0);
-        }
-
-        // SAFETY: 数据已拷入缓冲区，长度设置为一帧 NV12 的完整大小。
-        unsafe {
-            buffer.SetCurrentLength(self.input_buffer_size)?;
-            buffer.Unlock()?;
-        }
-        Ok(())
-    }
 }
 
 /// 创建可复用的输入样本及其 MF 缓冲区。
@@ -692,12 +729,19 @@ fn create_input_sample(size: u32) -> Result<(IMFSample, IMFMediaBuffer), MfEncod
         Ok((sample, buffer))
     }
 }
-/// 计算一帧 NV12 的字节数，并检查能否放进 `u32`。
-fn nv12_buffer_size(config: &MfEncoderConfig) -> Result<u32, MfEncoderError> {
-    let pixels = config.width as u64 * config.height as u64;
+/// 按宽高计算一帧 NV12 的字节数，并检查能否放进 `u32`。
+fn nv12_buffer_size_for(width: u32, height: u32) -> Result<u32, MfEncoderError> {
+    let pixels = width as u64 * height as u64;
     let bytes = pixels * NV12_SIZE_NUMERATOR / NV12_SIZE_DENOMINATOR;
     u32::try_from(bytes)
         .map_err(|_| MfEncoderError::InvalidConfig("NV12 帧尺寸超出 32 位缓冲区上限"))
+}
+
+/// 计算一帧 NV12 的字节数，并检查能否放进 `u32`。
+/// 仅测试使用：生产代码直接调用 `nv12_buffer_size_for`。
+#[cfg(test)]
+fn nv12_buffer_size(config: &MfEncoderConfig) -> Result<u32, MfEncoderError> {
+    nv12_buffer_size_for(config.width, config.height)
 }
 
 /// 创建 CPU 可读的 NV12 暂存纹理。

@@ -96,10 +96,45 @@ export type DecoderErrorHandler = (message: string) => void;
 export type DecodedFrameHandler = (frame: VideoFrame) => void;
 
 /**
+ * 解码加速路径。
+ *
+ * - `hardware`：已明确要求浏览器使用硬件解码器；
+ * - `auto`：硬解不可用（配置被拒或运行时报错），降级为「由浏览器自选」。
+ */
+export type DecodeAcceleration = "hardware" | "auto";
+
+/**
+ * 构造 WebCodecs 解码器的工厂。
+ *
+ * 生产环境直接用全局 `VideoDecoder`；前端单测在 Node 里跑，没有 WebCodecs，
+ * 因此允许注入假实现来验证「先硬解、失败再降级」的配置顺序。
+ */
+export type VideoDecoderFactory = (init: VideoDecoderInit) => VideoDecoder;
+
+/** WebCodecs 的硬件加速偏好：明确要求硬件解码。 */
+const ACCELERATION_PREFER_HARDWARE = "prefer-hardware" as const;
+
+/** WebCodecs 的硬件加速偏好：不指定，由浏览器自选（有硬解通常仍走硬解）。 */
+const ACCELERATION_NO_PREFERENCE = "no-preference" as const;
+
+/** 默认解码器工厂：Tauri 的 WebView2（Chromium 内核）里就是全局构造函数。 */
+function defaultDecoderFactory(init: VideoDecoderInit): VideoDecoder {
+  return new VideoDecoder(init);
+}
+
+/** 把未知异常转成可读文案；DOMException 也走 `instanceof Error`。 */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
  * 单个屏幕流的 H.264 解码器。
  *
  * 生命周期：首个关键帧调用 {@link configureFromKeyframe} → 每帧 {@link decode}
  * → 页面离开时 {@link close}。配置失败时保留未配置状态，等下一个关键帧重试。
+ *
+ * 默认要求硬件解码；若浏览器拒绝该配置（机器没有硬解、驱动不支持当前
+ * profile），只降级一次到 `no-preference`，不会每个关键帧都重试硬解。
  */
 export class ScreenDecoder {
   /** 底层 WebCodecs 解码器；未配置时为 null。 */
@@ -108,22 +143,40 @@ export class ScreenDecoder {
   private codec: string | null = null;
   /** 下一帧使用的解码时间戳，单位微秒。 */
   private nextTimestampUs = 0;
+  /** 是否仍优先请求硬件解码；首次失败后永久降级为 auto。 */
+  private preferHardware = true;
+  /** 当前解码路径，供界面显示。 */
+  private acceleration: DecodeAcceleration = "hardware";
+  /** 解码器代数：上一代解码器的迟到回调不能污染新一代状态。 */
+  private generation = 0;
   /** 解码出帧后的回调；由构造参数注入。 */
   private readonly onFrame: DecodedFrameHandler;
   /** 解码错误回调；由构造参数注入。 */
   private readonly onError: DecoderErrorHandler;
+  /** 解码器工厂；单测可注入假实现。 */
+  private readonly createVideoDecoder: VideoDecoderFactory;
 
   // 刻意不用 TypeScript 的参数属性（constructor(private x: T)）：
   // 前端单测用 `node --experimental-strip-types` 直接跑 TS，该模式只做类型
   // 擦除、不做语法改写，参数属性会在加载阶段直接报错。
-  constructor(onFrame: DecodedFrameHandler, onError: DecoderErrorHandler) {
+  constructor(
+    onFrame: DecodedFrameHandler,
+    onError: DecoderErrorHandler,
+    createVideoDecoder: VideoDecoderFactory = defaultDecoderFactory,
+  ) {
     this.onFrame = onFrame;
     this.onError = onError;
+    this.createVideoDecoder = createVideoDecoder;
   }
 
   /** 当前 codec 字符串；尚未配置时为 null。 */
   get codecString(): string | null {
     return this.codec;
+  }
+
+  /** 当前解码路径；配置成功前保持 `hardware`（即将请求硬解）。 */
+  get decodeAcceleration(): DecodeAcceleration {
+    return this.acceleration;
   }
 
   /** 待解码队列长度，用于界面展示积压。 */
@@ -145,27 +198,52 @@ export class ScreenDecoder {
       return false;
     }
 
-    let decoder: VideoDecoder;
-    try {
-      decoder = new VideoDecoder({
-        output: (frame) => this.onFrame(frame),
-        error: (error) => {
-          // 解码器进入 closed 状态后不能复用；清空引用，等下一个关键帧重建。
-          this.decoder = null;
-          this.codec = null;
-          this.onError(`H.264 解码失败：${error.message}`);
+    // 每次尝试都新建解码器：WebCodecs 配置失败后实例不可复用。
+    const attempt = (preferHardware: boolean) => {
+      const generation = ++this.generation;
+      const decoder = this.createVideoDecoder({
+        output: (frame) => {
+          if (generation !== this.generation) {
+            // 这一代已被新解码器取代：迟到的帧直接释放，避免显存泄漏。
+            frame.close();
+            return;
+          }
+          this.onFrame(frame);
         },
+        error: (error) => this.handleDecoderError(error, generation),
       });
-      decoder.configure({ codec, optimizeForLatency: true });
+      decoder.configure({
+        codec,
+        optimizeForLatency: true,
+        hardwareAcceleration: preferHardware
+          ? ACCELERATION_PREFER_HARDWARE
+          : ACCELERATION_NO_PREFERENCE,
+      });
+      return { decoder, generation };
+    };
+
+    let created: { decoder: VideoDecoder; generation: number };
+    try {
+      created = attempt(this.preferHardware);
     } catch (error) {
-      this.onError(
-        `无法初始化 H.264 解码器（${codec}）：${error instanceof Error ? error.message : String(error)}`,
-      );
-      return false;
+      if (!this.preferHardware) {
+        this.onError(`无法初始化 H.264 解码器（${codec}）：${describeError(error)}`);
+        return false;
+      }
+      // 显式硬解可能整体不被支持：只降级一次到 auto，之后不再反复试。
+      this.preferHardware = false;
+      this.acceleration = "auto";
+      try {
+        created = attempt(false);
+      } catch (fallbackError) {
+        this.onError(`无法初始化 H.264 解码器（${codec}）：${describeError(fallbackError)}`);
+        return false;
+      }
     }
 
-    this.decoder = decoder;
+    this.decoder = created.decoder;
     this.codec = codec;
+    this.acceleration = this.preferHardware ? "hardware" : "auto";
     this.nextTimestampUs = 0;
     return true;
   }
@@ -193,9 +271,7 @@ export class ScreenDecoder {
         }),
       );
     } catch (error) {
-      this.onError(
-        `提交解码帧失败：${error instanceof Error ? error.message : String(error)}`,
-      );
+      this.onError(`提交解码帧失败：${describeError(error)}`);
     }
   }
 
@@ -204,11 +280,29 @@ export class ScreenDecoder {
     const decoder = this.decoder;
     this.decoder = null;
     this.codec = null;
+    // 代数 +1：关闭后仍在排队的帧一律按过期帧释放。
+    this.generation += 1;
     if (!decoder) return;
     try {
       decoder.close();
     } catch {
       // 已经 closed 的解码器再 close 会抛异常，直接忽略。
     }
+  }
+
+  /**
+   * 解码器异步报错：清空引用，等下一个关键帧重建。
+   *
+   * 如果当时请求的是硬解，说明这条硬解路径不可用，下一次直接按 auto 配置。
+   */
+  private handleDecoderError(error: DOMException, generation: number): void {
+    if (generation !== this.generation) return;
+    this.decoder = null;
+    this.codec = null;
+    if (this.preferHardware) {
+      this.preferHardware = false;
+      this.acceleration = "auto";
+    }
+    this.onError(`H.264 解码失败：${error.message}`);
   }
 }

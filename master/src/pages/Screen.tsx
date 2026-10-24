@@ -85,7 +85,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
   const targetOffline = Boolean(selectedOption && !selectedOption.active);
   const streamAgentId = targetOffline ? "" : agentId;
 
-  const { status, error, codec, stats, restart } = useScreenStream(streamAgentId, onFrame);
+  const { status, error, codec, decodeAcceleration, stats, restart } = useScreenStream(streamAgentId, onFrame);
 
   // 页面打开即让 agent 开始推流：agent 只在收到 2590 后才创建采集管道。
   // 这里不等待 WebSocket 握手完成——两者独立，谁先成功都不影响最终出帧；
@@ -133,6 +133,9 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
 
   const tone = targetOffline ? { text: "目标离线", tone: "is-idle" } : STATUS_LABEL[status];
   const firstFrameText = stats.firstFrameMs === null ? "--" : `${stats.firstFrameMs} ms`;
+  // 解码路径只显示解码器自己的选择：hardware=已要求硬解，auto=硬解不可用后自动降级
+  const decodeText =
+    decodeAcceleration === "hardware" ? "硬件" : decodeAcceleration === "auto" ? "自动" : "--";
   const empty = targetOffline || status === "idle" || status === "connecting";
 
   return (
@@ -219,6 +222,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
       <div className="screen-foot">
         <span>
           编码 <span className="mono">{codec ?? "--"}</span>
+          <span className="screen-foot-weak"> / 解码 {decodeText}</span>
         </span>
         <span className="status-sep" aria-hidden="true" />
         <span>
