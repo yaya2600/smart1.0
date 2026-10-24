@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "node --experimental-strip-types --test src/lib/crypto.test.ts src/lib/agentApi.test.ts src/lib/sessionActions.test.ts src/lib/payloadFormat.test.ts src/lib/fileTransfer.test.ts src/lib/transferSelection.test.ts src/lib/screenDecoder.test.ts src/lib/screenStreamCommand.test.ts src/lib/screenStreamStopGuard.test.ts src/lib/screenTarget.test.ts src/lib/connectionForm.test.ts src/lib/graphLayout.test.ts src/lib/scriptLibrary.test.ts src/lib/tlsCert.test.ts src/lib/navCounts.test.ts src/lib/outputCursor.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/crypto.test.ts src/lib/agentApi.test.ts src/lib/sessionActions.test.ts src/lib/payloadFormat.test.ts src/lib/fileTransfer.test.ts src/lib/transferSelection.test.ts src/lib/screenDecoder.test.ts src/lib/screenStreamCommand.test.ts src/lib/screenStreamStopGuard.test.ts src/lib/screenTarget.test.ts src/lib/connectionForm.test.ts src/lib/graphLayout.test.ts src/lib/scriptLibrary.test.ts src/lib/tlsCert.test.ts src/lib/navCounts.test.ts src/lib/outputCursor.test.ts src/lib/sessionFilter.test.ts",
     "preview": "vite preview",
     "tauri": "tauri"
   },

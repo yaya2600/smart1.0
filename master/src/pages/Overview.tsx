@@ -9,6 +9,7 @@ import { formatRelative } from "../lib/sessionMapper";
 import { useSessions } from "../lib/useSessions";
 import {
   INITIAL_FILTER,
+  onlineScope,
   selectSessions,
   tabCounts,
   type FilterState,
@@ -123,8 +124,17 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   // 搜索框 DOM 引用：Ctrl+K 聚焦用
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // 页签计数：随数据源变化重算
-  const counts = useMemo(() => tabCounts(sessions), [sessions]);
+  // 页签计数：跟随「仅在线」开关裁剪，保证计数与表格行数口径一致
+  const counts = useMemo(
+    () => tabCounts(onlineScope(sessions, filter.onlineOnly)),
+    [filter.onlineOnly, sessions],
+  );
+
+  // 在线会话数量：开关右侧的实时数字
+  const onlineCount = useMemo(
+    () => sessions.filter((row) => row.status === "active").length,
+    [sessions],
+  );
 
   // 可见会话：筛选 + 排序后的结果
   const visible = useMemo(() => selectSessions(sessions, filter), [filter, sessions]);
@@ -207,6 +217,23 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         isError: false,
       };
     }
+    if (filter.onlineOnly && onlineCount === 0) {
+      return {
+        icon: <IconInbox className="i-20" />,
+        title: "暂无在线会话",
+        detail: "当前没有 agent 在线，历史会话 " + sessions.length + " 条已隐藏。",
+        action: (
+          <button
+            className="btn btn-soft"
+            onClick={() => setFilter((prev) => ({ ...prev, onlineOnly: false }))}
+          >
+            显示历史会话
+          </button>
+        ),
+        foot: "暂无在线会话",
+        isError: false,
+      };
+    }
     return {
       icon: <IconInbox className="i-20" />,
       title: "没有匹配的会话",
@@ -258,6 +285,21 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         </div>
 
         <div className="tools">
+          {/* 仅在线开关：默认打开；关闭后把历史会话一并列出 */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={filter.onlineOnly}
+            className={filter.onlineOnly ? "online-switch is-on" : "online-switch"}
+            onClick={() => setFilter((prev) => ({ ...prev, onlineOnly: !prev.onlineOnly }))}
+            title="默认只显示在线会话；关闭后显示历史记录"
+          >
+            <span className="online-track" aria-hidden="true">
+              <span className="online-knob" />
+            </span>
+            <span>仅在线</span>
+            <span className="online-count">{onlineCount}</span>
+          </button>
           <FilterMenu
             title="监听器"
             options={listenerOptions}

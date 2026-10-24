@@ -1974,3 +1974,26 @@ svg { display: block; }
   .graph-canvas { min-width: 640px; }
   .listener-row-actions { flex-wrap: wrap; }
 }
+
+/* ── 会话总览「仅在线」开关 ─────────────────────────────────── */
+/* 外形与 filter-btn 对齐（32px 高、同圆角），开启时用主色描边强调 */
+.online-switch {
+  display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  font-size: 11px; color: var(--text-2); cursor: pointer;
+  transition: border-color .15s, background .15s, color .15s;
+}
+.online-switch:hover { border-color: #c3d0e1; background: var(--surface-2); }
+.online-switch.is-on { border-color: var(--accent-line); background: #f5f9ff; color: var(--accent-strong); }
+.online-switch .online-track {
+  position: relative; flex: none; width: 26px; height: 15px; border-radius: 999px;
+  background: #cfd9e6; transition: background .16s;
+}
+.online-switch .online-knob {
+  position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(20, 40, 75, .25); transition: transform .16s;
+}
+.online-switch.is-on .online-track { background: var(--accent); }
+.online-switch.is-on .online-knob { transform: translateX(11px); }
+.online-switch .online-count { font-family: var(--mono); font-size: 9.5px; color: var(--text-3); }
+.online-switch.is-on .online-count { color: var(--accent); }

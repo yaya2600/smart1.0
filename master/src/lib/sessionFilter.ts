@@ -22,6 +22,8 @@ export interface FilterState {
   listener: string;
   /** 权限筛选值，"all" 表示不限 */
   perm: string;
+  /** 在线筛选开关：true 时只保留心跳正常（Active）的会话 */
+  onlineOnly: boolean;
   /** 搜索关键词（已 trim + toLowerCase） */
   q: string;
   /** 排序字段 */
@@ -30,11 +32,12 @@ export interface FilterState {
   sortDir: SortDir;
 }
 
-/** 初始筛选态：与原型载入时一致——全部页签 + 心跳升序。 */
+/** 初始筛选态：全部页签 + 心跳升序；「仅在线」默认打开，避免历史会话堆满首页。 */
 export const INITIAL_FILTER: FilterState = {
   tab: "all",
   listener: "all",
   perm: "all",
+  onlineOnly: true,
   q: "",
   sortKey: "heartbeat",
   sortDir: 1,
@@ -51,10 +54,19 @@ function matchTab(os: string, tab: OsTab): boolean {
 }
 
 /**
+ * 按「仅在线」开关裁剪数据。
+ * 页签计数与列表筛选共用这一个函数，保证两处口径不会漂移。
+ */
+export function onlineScope(rows: SessionRecord[], onlineOnly: boolean): SessionRecord[] {
+  return onlineOnly ? rows.filter((row) => row.status === "active") : rows;
+}
+
+/**
  * 单条会话是否命中筛选条件。
- * 判定顺序与原型一致：页签 → 监听器 → 权限 → 搜索关键词。
+ * 判定顺序：在线开关 → 页签 → 监听器 → 权限 → 搜索关键词。
  */
 export function matchesFilter(row: SessionRecord, state: FilterState): boolean {
+  if (state.onlineOnly && row.status !== "active") return false;
   if (!matchTab(row.os, state.tab)) return false;
   if (state.listener !== "all" && row.listener !== state.listener) return false;
   if (state.perm !== "all" && row.perm !== state.perm) return false;
