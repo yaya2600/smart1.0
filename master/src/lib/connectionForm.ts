@@ -13,7 +13,7 @@ export type ConnectionValidation =
   | { ok: false; field: ConnectionField; error: string };
 
 /** 地址示例：错误提示直接给出可对照的格式，避免用户反复试。 */
-const URL_EXAMPLE = "https://127.0.0.1:40056";
+const URL_EXAMPLE = "https://127.0.0.1:50000";
 
 /**
  * 校验并规范化连接配置。

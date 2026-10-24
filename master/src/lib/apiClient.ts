@@ -66,8 +66,8 @@ export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Pr
   }
 }
 
-/** teamserver 基础地址的默认值：本地 teamserver 默认监听 https://127.0.0.1:40056。 */
-export const DEFAULT_BASE_URL = "https://127.0.0.1:40056";
+/** teamserver 基础地址的默认值：本地 teamserver 默认监听 https://127.0.0.1:50000。 */
+export const DEFAULT_BASE_URL = "https://127.0.0.1:50000";
 
 /** localStorage 键名：持久化连接配置，避免每次开窗口都要重填。 */
 export const CONNECTION_STORAGE_KEY = "smartlink.connection";

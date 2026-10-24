@@ -177,7 +177,7 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
                   id="settingsBaseUrl"
                   className={["mono", urlError ? "is-invalid" : ""].filter(Boolean).join(" ")}
                   value={baseUrl}
-                  placeholder="https://127.0.0.1:40056"
+                  placeholder="https://127.0.0.1:50000"
                   autoComplete="off"
                   spellCheck={false}
                   aria-invalid={urlError ? "true" : undefined}

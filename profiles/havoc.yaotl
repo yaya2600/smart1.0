@@ -1,6 +1,6 @@
 Teamserver {
     Host = "0.0.0.0"
-    Port = 40056
+    Port = 50000
 
     Build {
         Compiler64 = "D:/tools/winlibs/mingw64/bin/x86_64-w64-mingw32-gcc.exe"
@@ -44,8 +44,8 @@ Listeners {
         Hosts        = ["127.0.0.1"]
         HostBind     = "0.0.0.0"
         HostRotation = "round-robin"
-        PortBind     = 19081
-        PortConn     = 19081
+        PortBind     = 443
+        PortConn     = 443
         Secure       = false
         LegacyMode   = true
     }

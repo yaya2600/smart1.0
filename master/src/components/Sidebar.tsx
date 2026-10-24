@@ -1,7 +1,7 @@
-// 侧边导航：teamserver 信息卡 + 8 个主导航 + 底部设置/关于/收起 + 操作员卡片。
+// 侧边导航：8 个主导航 + 底部设置/关于/收起 + 操作员卡片。
 // 逐段对照 pic/index.html 原型 aside.sidebar（原型 body 第 49-106 行）复刻。
-// 数据来源：信息卡取当前连接配置，徽章与运行时长取 useServerStatus 的真实探测结果，
-// 不再沿用原型里的演示计数。
+// 数据来源：原「团队服务器 HTTPS / 主机 / 运行中」信息卡已按要求整块移除；
+// 徽章与运行时长取 useServerStatus 的真实探测结果，不再沿用原型里的演示计数。
 import {
   IconChevrons,
   IconCode,
@@ -12,12 +12,10 @@ import {
   IconInfo,
   IconKey,
   IconRadar,
-  IconShield,
   IconSliders,
   IconUsers,
 } from "./icons";
-import type { ServerConnection } from "../lib/apiClient";
-import { formatUptime, parseEndpoint } from "../lib/connectionInfo";
+import { formatUptime } from "../lib/connectionInfo";
 import type { NavCounts } from "../lib/navCounts";
 import type { ServerStatus } from "../lib/useServerStatus";
 
@@ -121,7 +119,6 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
   status,
-  connection,
   navCounts,
 }: {
   activeKey: string;
@@ -131,14 +128,10 @@ export function Sidebar({
   mobileOpen: boolean;
   onCloseMobile: () => void;
   status: ServerStatus;
-  connection: ServerConnection;
   navCounts: NavCounts;
 }) {
-  // 连接地址解析：主机、端口、协议徽标
-  const endpoint = parseEndpoint(connection.baseUrl);
   // 健康检查是否成功；null 表示首轮探测尚未返回
   const online = status.connected === true;
-  const pending = status.connected === null;
 
   // 渲染单个导航按钮
   const renderItem = (entry: NavEntry) => {
@@ -169,28 +162,6 @@ export function Sidebar({
       id="sidebar"
       aria-label="主导航"
     >
-      {/* teamserver 信息卡：地址与协议来自连接配置，运行状态来自健康检查 */}
-      <div className="server-card">
-        <div className="server-top">
-          <span>团队服务器</span>
-          <span
-            className={
-              online ? "server-tag" : pending ? "server-tag is-pending" : "server-tag is-offline"
-            }
-          >
-            {endpoint.tag}
-          </span>
-        </div>
-        <div className="server-host">
-          {endpoint.host}
-          {endpoint.port ? <span className="port">:{endpoint.port}</span> : null}
-        </div>
-        <div className={online ? "server-meta" : pending ? "server-meta is-pending" : "server-meta is-offline"}>
-          <IconShield className="i-12" />
-          <span>{pending ? "连接中…" : online ? "运行中" : "未连接"}</span>
-        </div>
-      </div>
-
       {/* 主导航 */}
       <nav className="nav">{PRIMARY_NAV.map(renderItem)}</nav>
 

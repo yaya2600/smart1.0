@@ -8,12 +8,12 @@ import { describeProbeResult, validateConnection } from "./connectionForm.ts";
 
 test("默认连接通过校验并去掉结尾斜杠", () => {
   const result = validateConnection({
-    baseUrl: "  https://127.0.0.1:40056/  ",
+    baseUrl: "  https://127.0.0.1:50000/  ",
     apiKey: "  changeme-api-key  ",
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.equal(result.value.baseUrl, "https://127.0.0.1:40056");
+  assert.equal(result.value.baseUrl, "https://127.0.0.1:50000");
   assert.equal(result.value.apiKey, "changeme-api-key");
 });
 
@@ -28,7 +28,7 @@ test("允许反向代理子路径，且只削结尾斜杠", () => {
 });
 
 test("缺少协议头时定位到地址字段", () => {
-  const result = validateConnection({ baseUrl: "127.0.0.1:40056", apiKey: "key" });
+  const result = validateConnection({ baseUrl: "127.0.0.1:50000", apiKey: "key" });
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.field, "baseUrl");
@@ -71,8 +71,8 @@ test("网络层失败不追加状态码，避免显示 HTTP 0", () => {
       ok: false,
       status: 0,
       latencyMs: 2001,
-      message: "无法连接 https://127.0.0.1:40056/api/v1/health：连接被拒绝",
+      message: "无法连接 https://127.0.0.1:50000/api/v1/health：连接被拒绝",
     }),
-    "无法连接 https://127.0.0.1:40056/api/v1/health：连接被拒绝",
+    "无法连接 https://127.0.0.1:50000/api/v1/health：连接被拒绝",
   );
 });

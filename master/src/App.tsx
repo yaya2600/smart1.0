@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { HashRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Titlebar } from "./components/Titlebar";
-import { IconShield, SvgBrandDefs } from "./components/icons";
+import { SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
 import { Overview } from "./pages/Overview";
 import { Terminal } from "./pages/Terminal";
@@ -25,7 +25,7 @@ import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
 import { applyConnection, loadConnection } from "./lib/apiClient";
 import type { ServerConnection } from "./lib/apiClient";
-import { formatUptime, parseEndpoint } from "./lib/connectionInfo";
+import { parseEndpoint } from "./lib/connectionInfo";
 import { useServerStatus } from "./lib/useServerStatus";
 import { useNavCounts } from "./lib/useNavCounts";
 import { APP_DISPLAY_VERSION } from "./lib/version";
@@ -67,8 +67,8 @@ function loadCollapsed(): boolean {
 }
 
 /**
- * 全局状态栏：左侧连接身份，右侧实时指标。
- * 连接地址来自当前连接配置，延迟/计数/运行时长来自 useServerStatus 的真实探测。
+ * 全局状态栏：左侧「已连接 + teamserver 地址 + 实测延迟」，右侧版本号。
+ * Agent / 监听 / 操作员 / 运行时长已按要求移除。
  * 位于 .app 最外层底部，高度 30px（原型 CSS .statusbar）。
  */
 function StatusBar({
@@ -78,7 +78,7 @@ function StatusBar({
   status: ServerStatus;
   connection: ServerConnection;
 }) {
-  // 连接地址解析：与侧栏信息卡共用同一份结果，避免两处显示不一致
+  // 连接地址解析：主机、端口、协议
   const endpoint = parseEndpoint(connection.baseUrl);
   // 健康检查是否成功；null 表示首轮探测尚未返回
   const online = status.connected === true;
@@ -87,8 +87,6 @@ function StatusBar({
   const connectionText = pending ? "连接中…" : online ? "已连接" : "未连接";
   // 延迟只在健康检查成功时才有意义，失败时显示占位符
   const latencyText = status.latencyMs === null ? "--" : `${status.latencyMs} ms`;
-  // 运行时长同样只在在线时展示，避免残留过期值
-  const uptimeText = online ? formatUptime(status.uptimeSecs) : "--:--:--";
   // 状态灯样式：探测中为黄色，成功为绿色，失败为红色
   const onlineClass = pending
     ? "status-online is-pending"
@@ -110,40 +108,10 @@ function StatusBar({
         </span>
         <span className="status-sep" aria-hidden="true" />
         <span>
-          <IconShield className="i-12" />
-          {endpoint.scheme === "https" ? "TLS 未校验证书" : "明文 HTTP"}
+          延迟 <span className="mono status-good">{latencyText}</span>
         </span>
       </div>
       <div className="status-right">
-        <span>
-          延迟 <span className="mono status-good">{latencyText}</span>
-        </span>
-        <span className="status-sep" aria-hidden="true" />
-        <span>
-          Agent{" "}
-          <span className="mono status-good">
-            {status.agentsActive}/{status.agentsTotal}
-          </span>
-        </span>
-        <span className="status-sep" aria-hidden="true" />
-        <span>
-          监听{" "}
-          <span className="mono status-info">
-            {status.listenersRunning}/{status.listenersTotal}
-          </span>
-        </span>
-        <span className="status-sep" aria-hidden="true" />
-        <span>
-          操作员{" "}
-          <span className="mono status-info">
-            {status.operatorsOnline}/{status.operatorsTotal}
-          </span>
-        </span>
-        <span className="status-sep" aria-hidden="true" />
-        <span>
-          运行 <span className="mono">{uptimeText}</span>
-        </span>
-        <span className="status-sep" aria-hidden="true" />
         <span className="mono">{APP_DISPLAY_VERSION}</span>
       </div>
     </footer>
@@ -285,7 +253,6 @@ function AppShell() {
           mobileOpen={mobileOpen}
           onCloseMobile={() => setMobileOpen(false)}
           status={status}
-          connection={connection}
           navCounts={navCounts}
         />
         <main className="main">
