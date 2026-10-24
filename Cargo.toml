@@ -38,3 +38,12 @@ unsafe_code = "forbid"
 dbg_macro = "deny"
 todo = "deny"
 unwrap_used = "deny"
+
+# 发布构建统一走体积优先：载荷（specter / phantom）对体积敏感，
+# teamserver 是 I/O 密集型进程，opt-level="s" 的性能损失可以忽略。
+# 注：这里不设 panic = "abort"，因为 teamserver 插件隔离和 specter 的 BOF
+# 加载器都依赖 catch_unwind，abort 会让它们失效。
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true

@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# ── agent 与 teamserver 共用：协议 / 密码学 / 报文 ──────────────────────────
 aes = "0.8"
 aes-gcm = "0.10"
 base64 = "0.22"
@@ -23,19 +24,42 @@ hmac = "0.12"
 hkdf = "0.12"
 sha2 = "0.10"
 sha3 = "0.10"
-hcl = { package = "hcl-rs", version = "0.19.4" }
-rcgen = { version = "0.14.7", default-features = false, features = ["pem", "crypto", "aws_lc_rs"] }
-rustls-pemfile = "2.2"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
 thiserror = "2.0"
-time = { version = "0.3", features = ["formatting", "parsing"] }
-tokio-rustls = "0.26.4"
 tracing = "0.1"
-utoipa = "5.4"
-x509-parser = "0.18"
+
+# ── 仅服务端需要（agent 用 default-features = false 关闭）──────────────────
+# 读取 .yaotl / HCL profile。
+hcl = { package = "hcl-rs", version = "0.19.4", optional = true }
+# 签发/解析监听器证书。aws_lc_rs 会把 aws-lc 整套密码学库链进来
+# （约 0.9 MB 代码 + 0.6 MB 常量表），agent 完全用不到。
+rcgen = { version = "0.14.7", default-features = false, features = ["pem", "crypto", "aws_lc_rs"], optional = true }
+rustls-pemfile = { version = "2.2", optional = true }
+serde_json = { version = "1.0", optional = true }
+time = { version = "0.3", features = ["formatting", "parsing"], optional = true }
+tokio-rustls = { version = "0.26.4", optional = true }
+utoipa = { version = "5.4", optional = true }
+x509-parser = { version = "0.18", optional = true }
 
 [features]
+# 默认开全部服务端能力；agent 用 default-features = false 只取协议层。
+default = ["server"]
+# teamserver / master 需要的完整能力集合。
+server = ["config", "tls", "domain", "operator", "corpus", "payload-manifest"]
+# 解析 .yaotl / HCL 配置。
+config = ["dep:hcl", "schema"]
+# 证书生成与 TLS 配置；tls 模块引用 config::HttpListenerCertConfig，故依赖 config。
+tls = ["dep:rcgen", "dep:rustls-pemfile", "dep:tokio-rustls", "dep:x509-parser", "dep:time", "config"]
+# 领域模型（listener / agent 记录）。
+domain = ["dep:serde_json", "schema"]
+# operator WebSocket 协议消息。
+operator = ["domain"]
+# 测试语料。
+corpus = ["dep:serde_json", "schema"]
+# 载荷清单解析。
+payload-manifest = ["dep:serde_json"]
+# utoipa OpenAPI schema 派生。
+schema = ["dep:utoipa"]
 ## Expose test-only helpers such as `build_registration_packet_from_parts`.
 ## Enable this only in dev-dependencies or test builds — never in production.
 test-utils = []

@@ -4,7 +4,6 @@
 //! per-agent key exchange) for full compatibility with the Red Cell teamserver.
 
 use tracing::info;
-use tracing_subscriber::EnvFilter;
 
 use specter::{SpecterAgent, SpecterConfig};
 
@@ -15,11 +14,7 @@ use specter::{SpecterAgent, SpecterConfig};
 // non-paged-pool TCP send-buffer quota (WSAENOBUFS / os error 10055).
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    tracing_subscriber::fmt().with_max_level(log_level_from_env()).init();
 
     info!("specter agent starting");
 
@@ -42,4 +37,21 @@ async fn main() -> anyhow::Result<()> {
     agent.run().await?;
 
     Ok(())
+}
+
+/// 把 `RUST_LOG` 的等级词映射为最大日志等级。
+///
+/// 载荷体积敏感，这里不引入 `env-filter`（会连带编译 regex）；只识别
+/// error/warn/info/debug/trace 五个等级词，未设置或无法识别时按 info 处理。
+fn log_level_from_env() -> tracing::Level {
+    let Ok(raw) = std::env::var("RUST_LOG") else {
+        return tracing::Level::INFO;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "error" => tracing::Level::ERROR,
+        "warn" => tracing::Level::WARN,
+        "debug" => tracing::Level::DEBUG,
+        "trace" => tracing::Level::TRACE,
+        _ => tracing::Level::INFO,
+    }
 }

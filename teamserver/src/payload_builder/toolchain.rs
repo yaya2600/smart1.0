@@ -153,32 +153,53 @@ pub(super) fn find_in_path_or_common_locations(program: &str) -> Option<PathBuf>
 }
 
 /// Parse `major.minor.patch` triples from a version token.
+///
+/// 除标准的 `12.2.0` / `10` / `2.16` 外，还接受 Debian/Ubuntu 打包 GCC 的
+/// `<major>-<abi>` 形式（如 `14-win32`、`14-posix`）：主版本号后可跟任意
+/// 非数字尾巴，只取开头连续的数字作为 major，其余按缺失补 0。
+/// 尾巴不得改变已解析出的版本语义，`9-win32` 仍是 9。
 fn parse_version_triple(token: &str) -> Option<(u32, u32, u32)> {
+    // 按 '.' 拆出主版本片段，再从该片段开头截取连续数字，
+    // 这样 "14-win32" 取到 "14"，"12.2.0" 仍按原路径拆成 12/2/0。
     let mut parts = token.splitn(3, '.');
-    let major = parts.next()?.parse::<u32>().ok()?;
+    let major_token = parts.next()?;
+    let major_digits: String = major_token.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let major = major_digits.parse::<u32>().ok()?;
     let minor = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     let patch = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     Some((major, minor, patch))
+}
+
+/// 判断一个空白分隔的 token 是否是"以数字开头"的候选版本号。
+///
+/// 只要求首字符是 ASCII 数字，不再要求含点号：Debian 的 MinGW 输出
+/// `... (GCC) 14-win32`，版本 token 没有点，但确实是版本号。
+fn looks_like_version_token(token: &str) -> bool {
+    token.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 
 /// Extract a version from GCC `--version` output.
 ///
 /// GCC emits a first line like:
 /// `x86_64-w64-mingw32-gcc (GCC) 12.2.0 20220819 (Release)`
+///
+/// Debian/Ubuntu 打包的 mingw-w64 输出形如：
+/// `x86_64-w64-mingw32-gcc-14-win32 (GCC) 14-win32`
+/// （版本号带 ABI 后缀、无点号），同样按候选版本 token 处理。
 pub(super) fn parse_gcc_version(
     output: &str,
     path: &Path,
 ) -> Result<ToolchainVersion, PayloadBuildError> {
     let first_line = output.lines().next().unwrap_or("").trim();
-    let token = first_line
-        .split_whitespace()
-        .find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()) && t.contains('.'))
-        .ok_or_else(|| PayloadBuildError::ToolchainUnavailable {
-            message: format!(
-                "could not parse version from `{} --version` output: {:?}",
-                path.display(),
-                first_line
-            ),
+    let token =
+        first_line.split_whitespace().find(|t| looks_like_version_token(t)).ok_or_else(|| {
+            PayloadBuildError::ToolchainUnavailable {
+                message: format!(
+                    "could not parse version from `{} --version` output: {:?}",
+                    path.display(),
+                    first_line
+                ),
+            }
         })?;
     let (major, minor, patch) =
         parse_version_triple(token).ok_or_else(|| PayloadBuildError::ToolchainUnavailable {
@@ -198,15 +219,15 @@ pub(super) fn parse_nasm_version(
     path: &Path,
 ) -> Result<ToolchainVersion, PayloadBuildError> {
     let first_line = output.lines().next().unwrap_or("").trim();
-    let token = first_line
-        .split_whitespace()
-        .find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()) && t.contains('.'))
-        .ok_or_else(|| PayloadBuildError::ToolchainUnavailable {
-            message: format!(
-                "could not parse version from `{} --version` output: {:?}",
-                path.display(),
-                first_line
-            ),
+    let token =
+        first_line.split_whitespace().find(|t| looks_like_version_token(t)).ok_or_else(|| {
+            PayloadBuildError::ToolchainUnavailable {
+                message: format!(
+                    "could not parse version from `{} --version` output: {:?}",
+                    path.display(),
+                    first_line
+                ),
+            }
         })?;
     let (major, minor, patch) =
         parse_version_triple(token).ok_or_else(|| PayloadBuildError::ToolchainUnavailable {
@@ -269,6 +290,38 @@ mod tests {
         Ok(())
     }
 
+    /// Debian/Ubuntu 打包的 MinGW-w64 把版本号与 ABI 后缀写在一起，
+    /// 形如 `x86_64-w64-mingw32-gcc (GCC) 14-win32`，没有点号。
+    /// 部署机（Debian 13）实测两种 alternative（posix/win32）都是这个格式，
+    /// 老代码只认含点号的 token，导致整个 payload 构建被判定为工具链不可用。
+    #[test]
+    fn parse_gcc_version_accepts_debian_abi_suffix() -> Result<(), Box<dyn std::error::Error>> {
+        let output = "x86_64-w64-mingw32-gcc-14-win32 (GCC) 14-win32\n\
+                      Copyright (C) 2024 Free Software Foundation, Inc.\n";
+        let path = Path::new("/usr/bin/x86_64-w64-mingw32-gcc-14-win32");
+        let ver = parse_gcc_version(output, path)?;
+        assert_eq!(
+            ver,
+            ToolchainVersion { major: 14, minor: 0, patch: 0, raw: "14-win32".to_owned() }
+        );
+        // 14.0 满足最低 10.0 要求
+        assert!(GCC_MIN_VERSION.is_satisfied_by(&ver));
+        Ok(())
+    }
+
+    /// 同样带 `-posix` 后缀的 alternative 也必须能解析。
+    #[test]
+    fn parse_gcc_version_accepts_debian_posix_suffix() -> Result<(), Box<dyn std::error::Error>> {
+        let output = "i686-w64-mingw32-gcc-14-posix (GCC) 14-posix\n";
+        let path = Path::new("/usr/bin/i686-w64-mingw32-gcc-14-posix");
+        let ver = parse_gcc_version(output, path)?;
+        assert_eq!(
+            ver,
+            ToolchainVersion { major: 14, minor: 0, patch: 0, raw: "14-posix".to_owned() }
+        );
+        Ok(())
+    }
+
     #[test]
     fn parse_nasm_version_extracts_version_triple() -> Result<(), Box<dyn std::error::Error>> {
         let output = "NASM version 2.16.01 compiled on Jan  1 2023\n";
@@ -286,6 +339,15 @@ mod tests {
         let path = Path::new("/usr/bin/gcc");
         let err = parse_gcc_version("not a version string", path)
             .expect_err("unparseable output should be rejected");
+        assert!(matches!(err, PayloadBuildError::ToolchainUnavailable { .. }));
+    }
+
+    /// 纯字母/符号 token 仍须拒绝，不能因为放宽规则就误收。
+    #[test]
+    fn parse_gcc_version_rejects_alpha_only_token() {
+        let path = Path::new("/usr/bin/gcc");
+        let err = parse_gcc_version("gcc (GCC) unknown-release\n", path)
+            .expect_err("non-numeric version token should be rejected");
         assert!(matches!(err, PayloadBuildError::ToolchainUnavailable { .. }));
     }
 
@@ -322,6 +384,13 @@ mod tests {
         assert_eq!(parse_version_triple("2.16"), Some((2, 16, 0)));
     }
 
+    /// Debian 的 `14-win32`：主版本号后可跟任意非数字尾巴，只取数字部分。
+    #[test]
+    fn parse_version_triple_accepts_debian_abi_suffix() {
+        assert_eq!(parse_version_triple("14-win32"), Some((14, 0, 0)));
+        assert_eq!(parse_version_triple("14-posix"), Some((14, 0, 0)));
+    }
+
     #[test]
     fn parse_version_triple_rejects_empty() {
         assert_eq!(parse_version_triple(""), None);
@@ -330,6 +399,12 @@ mod tests {
     #[test]
     fn parse_version_triple_rejects_non_numeric() {
         assert_eq!(parse_version_triple("abc"), None);
+    }
+
+    /// 尾缀不得覆盖主版本号语义：`9-win32` 仍是 9，不能因尾缀判成新版。
+    #[test]
+    fn parse_version_triple_suffix_keeps_major() {
+        assert_eq!(parse_version_triple("9-win32"), Some((9, 0, 0)));
     }
 
     #[test]
@@ -351,5 +426,13 @@ mod tests {
         let req = VersionRequirement { major: 10, minor: 0 };
         let ver = ToolchainVersion { major: 9, minor: 99, patch: 0, raw: "9.99.0".to_owned() };
         assert!(!req.is_satisfied_by(&ver));
+    }
+
+    /// 回归：Debian 格式的 14-win32 必须被识别为满足最低 10.0，
+    /// 这正是部署机上 payload 构建被误禁用的原因。
+    #[test]
+    fn version_requirement_accepts_debian_style_version() {
+        let ver = ToolchainVersion { major: 14, minor: 0, patch: 0, raw: "14-win32".to_owned() };
+        assert!(GCC_MIN_VERSION.is_satisfied_by(&ver));
     }
 }

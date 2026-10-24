@@ -2,16 +2,25 @@
 
 pub mod agent_protocol;
 pub mod callback_seq;
+#[cfg(feature = "config")]
 pub mod config;
+#[cfg(feature = "corpus")]
 pub mod corpus;
 pub mod crypto;
 pub mod demon;
+#[cfg(feature = "domain")]
 pub mod domain;
 pub mod error;
+#[cfg(feature = "operator")]
 pub mod operator;
+#[cfg(feature = "payload-manifest")]
 pub mod payload_manifest;
+#[cfg(feature = "tls")]
 pub mod tls;
 
+// 领域模型只在服务端编译；agent 侧用 default-features = false 关掉这些模块，
+// 避免把 HCL 配置解析、证书签发（aws-lc）等只在 teamserver 用到的代码链进载荷。
+#[cfg(feature = "domain")]
 pub use domain::{
     AgentEncryptionInfo, AgentRecord, DnsListenerConfig, ExternalListenerConfig,
     HttpListenerConfig, HttpListenerProxyConfig, HttpListenerResponseConfig, ListenerConfig,
@@ -20,7 +29,7 @@ pub use domain::{
 };
 pub use error::CommonError;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "domain"))]
 mod tests {
     use super::*;
 

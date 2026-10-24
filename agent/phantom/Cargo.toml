@@ -26,13 +26,14 @@ base64 = "0.22"
 libc = "0.2"
 png = "0.18"
 rand = "0.9"
-red-cell-common = { path = "../../common" }
+red-cell-common = { path = "../../common", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 thiserror = "2.0"
 tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "time"] }
 time = { version = "0.3", features = ["local-offset"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# 只用 fmt 输出；env-filter 会连带编译 regex（约 0.7 MB），载荷里不需要。
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
 x11-dl = "2"
 zeroize = { version = "1", features = ["derive"] }
 

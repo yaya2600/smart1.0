@@ -23,11 +23,12 @@ unwrap_used = "deny"
 
 [dependencies]
 base64 = "0.22"
-red-cell-common = { path = "../../common" }
+red-cell-common = { path = "../../common", default-features = false }
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+# 只用 fmt 输出；env-filter 会连带编译 regex（约 0.7 MB），载荷里不需要。
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pemfile = "2"
