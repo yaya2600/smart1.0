@@ -265,6 +265,11 @@ export function useScreenStream(
         // 解码器只在首个关键帧到达时配置；这里先准备好实例
         decoder = new ScreenDecoder(
           (frame) => {
+            // 首帧超时或解码报错后，只要又解出一帧就说明链路已经恢复。
+            // 必须同时清掉错误文案：否则画面已经动了，「屏幕流中断」还在
+            // 画面上挂着，操作员会误判成流仍然是死的。
+            setError(null);
+            setStatus("streaming");
             // 页面负责 close()；这里只负责转交
             onFrameRef.current(frame);
           },

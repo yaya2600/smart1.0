@@ -1,6 +1,6 @@
 # S11 屏幕流端到端联调：进度与验收清单
 
-> 状态：**代码已完成，编译 / 单测 / release 构建全绿；运行时验收卡在本机 AMD 桌面复制异常，待整机重启后继续（2026-10-23）**
+> 状态：**S11 端到端验收完成（2026-10-24）：采集 → 编码 → teamserver → WebSocket → canvas 全链路实测通过；断开会话自愈与 2590 启停序号复位已补齐。**
 > 关联：`docs/SCREEN-STREAM-PROTOCOL.md` §S11、`docs/ROADMAP-v0.2.md`
 
 ---
@@ -139,7 +139,41 @@ DuplicateOutput(老接口)  成功
    `submitted - encoded - skipped`。三者关系可直接在日志里对账。
 3. `mf_encoder.rs` 新增 `empty_outputs` 计数，软件编码器恒为 0。
 
-**仍待办**：
+## 4. 本轮修复：桌面会话断开后画面冻结（2026-10-24）
+
+**现象**：UI 收到的是最后一帧，画面完全不更新；`captured_frames` 冻结在 732，
+`no_change_calls` 持续上涨，`encode_fps` 约 1.8（每秒重发约 2 帧旧画面）。
+
+**根因**：`query session` 显示会话 1 为 `Disc`。断开状态下 DXGI 建立桌面复制
+（`0x80070005`）、WGC `CreateForMonitor`（`0x80070057`）、GDI `BitBlt` 全部失效，
+`WgcCapture::TryGetNextFrame` 不报错、只永久返回无新帧，`GraphicsCaptureItem::Closed`
+也不触发。旧实现没有会话状态感知，采集管线永久停留在一个已经死掉的会话上。
+
+**修复**：
+
+1. 新增 `agent/specter/src/screen/stream_session.rs`：用
+   `WTSQuerySessionInformationW(WTS_CURRENT_SESSION, WTSConnectState)` 每秒轮询会话状态，
+   识别 `Inactive → Active` / `Active → Inactive` 跃迁，4 个单测覆盖。
+2. `stream.rs` 在会话非活动时直接返回空：不空转、不重发旧帧、不要求前端重连。
+3. 会话恢复时调用 `rebuild_pipeline(false)` 主动重建采集管线；失败每 2 秒重试一次。
+   实测 `Inactive → Active` 后同一条 2590 流立即恢复出帧，无需重启 agent。
+4. 2590 启停会让 `frame_seq` 从 0 重新计数：`ScreenFrameReassembler::reset()` +
+   `ScreenFrameHub::reset(agent_id)` 在命令入队时复位，避免新流被判为陈旧帧丢弃。
+
+**实测证据**（2026-10-24，本机会话 1）：
+
+| 步骤 | 观测 |
+|---|---|
+| 会话 `Disc`，起流 | 看门狗 `state=Inactive`，无统计行、无帧产出 |
+| `tscon 1 /dest:console` | 日志 `from=Inactive to=Active` → `采集管线已重建 capture="wgc"` |
+| 重建后 | `captured_frames 0 → 10 → 16 → 147 → 159`，`dropped=0`，`in_flight=0` |
+| 弹红色窗口 | canvas 平均色 `RGB(57,38,39) → RGB(174,14,15)`，窗口关闭后回落 |
+
+**另一处教训**：React StrictMode 下屏幕页会挂载两次，第一次卸载的 stop 请求
+会误杀第二条流的订阅。已用 `master/src/lib/screenStreamStopGuard.ts` 做 500 ms
+延迟停止，并配单测。
+
+**仍待办（不阻塞 S11 验收）**：
 
 1. 解除 `KNOWN_CRASHING_ENCODER_MARKERS` 对 `AMDh264Encoder` 的整卡封禁。
    建议先在一台干净的 Windows 虚机、换一个驱动版本复测，再改默认策略；

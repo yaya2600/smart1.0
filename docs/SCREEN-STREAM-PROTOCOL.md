@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1–S11 已实现（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点 + master 本机回环代理与 WebCodecs 解码上屏 + agent 侧 2590 推流与失效退避）。S11 运行时验收待整机重启后完成，详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md)**
+> 状态：**S1–S11 已实现并完成端到端验收（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点 + master 本机回环代理与 WebCodecs 解码上屏 + agent 侧 2590 推流与失效退避 + WTS 会话状态看门狗）。2026-10-24 实测 1080×2284 / 29.87–30.75 fps / dropped=0，会话断开恢复后自动重建采集管线；详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md)**
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -282,7 +282,7 @@ WebView2 自带 H.264 硬解码。优先级：
 | S8 | teamserver 2590 handler + 帧通道 + T4 — **已实现**：`teamserver/src/screen_stream.rs`（容量 2 广播环 + 无订阅者丢弃计数）+ `teamserver/src/dispatch/screen_stream.rs`（只进通道，不写库不发事件） | 约 380 行（含注释与测试） | S1 |
 | S9 | `/ws/screen/{agent_id}` 端点 — **已实现**：`teamserver/src/websocket/screen.rs`（首帧 JSON 认证 + meta + 1 字节标志前缀的二进制帧 + 断开清理） | 约 330 行（含注释与测试） | S8 |
 | S10 | master 侧 WebCodecs 解码 + 渲染 — **已实现**：`master/src-tauri/src/screen_ws.rs`（本机回环 WS 代理，注入 api_key 认证）+ `master/src/lib/screenDecoder.ts`（SPS 解析 codec 字符串 + VideoDecoder）+ `master/src/lib/useScreenStream.ts` + `master/src/pages/Screen.tsx`（canvas 上屏与指标） | 约 700 行（含注释与测试） | S9 |
-| S11 | 端到端联调 + 延迟/丢帧实测报告 — **代码已完成**：`agent/specter/src/agent/screen_bridge.rs`（2590 start/stop 与推流节拍）+ `agent/specter/src/screen/stream.rs`（采集→编码单步管道、`ACCESS_LOST` 退避修复）+ `stream_idle.rs`（静帧复用）+ `stream_rebuild.rs`（2/4/8/16/30 秒退避）。591 单测通过；运行时验收卡在本机 AMD 桌面复制不出帧，待重启后继续，详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md) | 约 330 行（新增）+ 实测 | S1-S10 |
+| S11 | 端到端联调 + 延迟/丢帧实测报告 — **已完成（2026-10-24）**：`agent/specter/src/agent/screen_bridge.rs`（2590 start/stop 与推流节拍）+ `agent/specter/src/screen/stream.rs`（采集→编码单步管道、`ACCESS_LOST` 退避、会话恢复自动重建）+ `stream_session.rs`（WTS 会话看门狗）+ `stream_idle.rs`（静帧复用）+ `stream_rebuild.rs`（2/4/8/16/30 秒退避）。609 单测通过；实测 1080×2284 / 29.87–30.75 fps / `dropped=0` / `in_flight=0`，会话 `Disc → Active` 后自动恢复出帧，详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md) | 约 400 行（新增）+ 实测 | S1-S10 |
 
 ### S6 实测结论（2026-10-23，本机 RX 580 + 3440x1440）
 

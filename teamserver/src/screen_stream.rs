@@ -222,6 +222,20 @@ impl ScreenFrameHub {
         })
     }
 
+    /// 复位指定 agent 的帧序号与未完成分片状态。
+    ///
+    /// 2590 的 stop/start 会重建 agent 侧推流器，新流 `frame_seq` 从 0 开始；
+    /// 若保留上一轮的 `highest_seq_seen`，新帧会全部被判为陈旧而丢弃。
+    /// 这里只复位流会话状态：`sender` 与订阅者保持不动，前端无需重连；
+    /// 累计统计保留，便于观察整个 teamserver 生命周期的总吞吐。
+    pub fn reset(&self, agent_id: u32) {
+        let mut channels = self.lock_channels();
+        if let Some(channel) = channels.get_mut(&agent_id) {
+            channel.reassembler.reset();
+            debug!(%agent_id, "screen stream reassembler reset for new stream session");
+        }
+    }
+
     /// 丢弃一个 agent 的全部通道状态。
     ///
     /// agent 下线时调用，避免长期运行后 `channels` 里堆积已经不会再来的 ID。
@@ -372,6 +386,26 @@ mod tests {
         let frame = subscription.recv().await.expect("重组完成后应有帧");
         assert_eq!(frame.payload, b"abcdef");
         assert_eq!(hub.stats(agent_id).published_frames, 1);
+    }
+
+    /// 2590 stop/start 后 agent 从 0 重新编号，复位后订阅者仍能收到新流。
+    #[tokio::test]
+    async fn reset_accepts_sequence_restart_without_resubscribe() {
+        let hub = ScreenFrameHub::new();
+        let agent_id = 0xABCD_1234;
+        let mut subscription = hub.subscribe(agent_id);
+
+        hub.ingest(agent_id, single_fragment_frame(3000, b"old"));
+        let old = subscription.recv().await.expect("旧流应收到帧");
+        assert_eq!(old.frame_seq, 3000);
+
+        // 未复位时 0 号帧会被陈旧检查丢掉；复位后应立即可见。
+        hub.reset(agent_id);
+        hub.ingest(agent_id, single_fragment_frame(0, b"new"));
+        let new = subscription.recv().await.expect("新流应收到帧");
+        assert_eq!(new.frame_seq, 0);
+        assert_eq!(new.payload, b"new");
+        assert_eq!(hub.subscriber_count(agent_id), 1);
     }
 
     /// 坏帧头只增加失败计数，不影响后续正常帧。

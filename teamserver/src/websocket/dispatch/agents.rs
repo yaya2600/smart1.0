@@ -177,6 +177,12 @@ pub(crate) async fn execute_agent_task(
             0
         } else {
             let jobs = build_jobs(&message.info, actor)?;
+            // 2590 的 stop/start 会让 agent 重建推流器、帧序号从 0 重新开始。
+            // 在命令入队时复位重组器，保证新流第一帧不会被陈旧序号检查丢掉；
+            // 启停都复位是幂等的，也能覆盖 agent 已自行停流后 UI 再点启动的情况。
+            if jobs.iter().any(|job| job.command == u32::from(DemonCommand::CommandScreenStream)) {
+                crate::screen_stream::ScreenFrameHub::global().reset(agent_id);
+            }
             let queued_jobs = jobs.len();
             for job in jobs {
                 if let Ok(Some(plugins)) = crate::PluginRuntime::current() {

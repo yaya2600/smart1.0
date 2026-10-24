@@ -72,4 +72,7 @@ pub mod stream_idle;
 pub mod stream_rebuild;
 
 #[cfg(windows)]
+pub mod stream_session;
+
+#[cfg(windows)]
 pub use stream::{ScreenStreamError, ScreenStreamer};

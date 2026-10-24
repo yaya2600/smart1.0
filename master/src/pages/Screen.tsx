@@ -10,7 +10,8 @@ import { useNavigate } from "react-router-dom";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
 import { useScreenStream } from "../lib/useScreenStream";
-import { startScreenStream, stopScreenStream } from "../lib/screenStreamCommand";
+import { startScreenStream } from "../lib/screenStreamCommand";
+import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
 import { useToast } from "../components/ui/toast";
 import type { ScreenStreamStatus } from "../lib/useScreenStream";
 import { formatBytes } from "../lib/payloadFormat";
@@ -74,6 +75,9 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
   useEffect(() => {
     if (!agentId) return;
     let cancelled = false;
+    // StrictMode 会先 setup → cleanup → setup。第二轮 setup 先撤销上一轮
+    // 清理排队的 stop，否则 agent 会收到「start、start、stop」而刚出画面就断流。
+    screenStreamStopGuard.cancel(agentId);
     startScreenStream(agentId).catch((reason: unknown) => {
       if (cancelled) return;
       const message = reason instanceof Error ? reason.message : String(reason);
@@ -82,13 +86,20 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
     return () => {
       cancelled = true;
       // 离开页面必须停流：否则 agent 会一直采集/编码，白烧 GPU 和带宽。
-      // 停止失败不提示：页面已卸载，用户看不到，留待下次进入时重新下发。
-      stopScreenStream(agentId).catch(() => undefined);
+      // 延迟 500 ms 再发 stop，给 StrictMode 的重新挂载留出取消窗口；
+      // 真正卸载时定时器仍会触发，不会漏停。
+      screenStreamStopGuard.schedule(agentId);
     };
   }, [agentId, toast]);
   // agent 候选项：与首页、交互终端同源
   const options = useMemo(
-    () => sessions.map((row: SessionRecord) => ({ id: row.id, label: row.host })),
+    () =>
+      sessions.map((row: SessionRecord) => ({
+        id: row.id,
+        label: row.host,
+        // 心跳正常的会话才可能真的出画面；历史会话排在最前面但不能直接选中
+        active: row.status === "active",
+      })),
     [sessions],
   );
 
@@ -101,7 +112,10 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
     }
     if (options.length === 0) return;
     if (agentId && options.some((option) => option.id === agentId)) return;
-    setAgentId(options[0].id);
+    // 优先选有心跳的会话：列表按接入时间倒序，第一条往往是早已离线的
+    // 历史会话，选中它只会得到「连接中…」和 0 帧，看起来就像屏幕是死的。
+    const preferred = options.find((option) => option.active) ?? options[0];
+    setAgentId(preferred.id);
   }, [agentId, agentTouched, initialAgentId, options]);
 
   const tone = STATUS_LABEL[status];
@@ -129,7 +143,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
               {options.length === 0 ? <option value="">无可用会话</option> : null}
               {options.map((option) => (
                 <option key={option.id} value={option.id}>
-                  {option.label} ({option.id})
+                  {option.label} ({option.id}){option.active ? "" : " · 离线"}
                 </option>
               ))}
             </select>

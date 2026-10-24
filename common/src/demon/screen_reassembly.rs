@@ -183,6 +183,21 @@ impl ScreenFrameReassembler {
         }
     }
 
+    /// 清空当前重组状态，为新一条屏幕流会话重新计数。
+    ///
+    /// 2590 的 stop/start 会让 agent 重建推流器，`frame_seq` 从 0 重新开始。
+    /// 如果保留 `highest_seq_seen`，新流的每一帧都会被 `is_stale()` 判成陈旧
+    /// 数据而丢弃，表现为「停止后再启动，前端帧数不再增长」。
+    ///
+    /// 只清会话状态与诊断计数；超时参数和调用方持有的订阅句柄不受影响。
+    pub fn reset(&mut self) {
+        self.active = None;
+        self.highest_seq_seen = None;
+        self.dropped_frames = 0;
+        self.duplicate_fragments = 0;
+        self.stale_fragments = 0;
+    }
+
     /// 喂入一个分片。
     ///
     /// `now_us` 是调用方的单调时钟读数，单位微秒；只用于缺片超时。
@@ -381,6 +396,30 @@ mod tests {
             other => panic!("期望 Completed，实际 {other:?}"),
         }
         assert_eq!(reassembler.dropped_frames(), 0);
+    }
+
+    // ── T3.8 stop/start 后序号从 0 重新开始 ──────────────────────────────
+
+    #[test]
+    fn t3_8_reset_accepts_new_stream_starting_at_zero() {
+        let mut reassembler = ScreenFrameReassembler::new();
+        let old = reassembler.feed(fragment(3000, 0, 1, b"old-stream"), 0).expect("feed old");
+        assert!(matches!(old, ScreenReassemblyOutcome::Completed(_)));
+
+        // 未复位时，新流的 0 号帧会被当成上一轮的陈旧帧。
+        let stale = reassembler.feed(fragment(0, 0, 1, b"new-stream"), 10).expect("feed new");
+        assert_eq!(stale, ScreenReassemblyOutcome::Ignored);
+
+        reassembler.reset();
+        let fresh = reassembler.feed(fragment(0, 0, 1, b"new-stream"), 20).expect("feed new");
+        match fresh {
+            ScreenReassemblyOutcome::Completed(frame) => {
+                assert_eq!(frame.frame_seq, 0);
+                assert_eq!(frame.payload, b"new-stream");
+            }
+            other => panic!("期望 Completed，实际 {other:?}"),
+        }
+        assert_eq!(reassembler.stale_fragments(), 0);
     }
 
     // ── T3.2 两片按序到达 ──────────────────────────────────────────────────

@@ -41,6 +41,7 @@ use super::nv12_converter::{Nv12Converter, Nv12ConverterError};
 use super::nv12_cpu_converter::{Nv12CpuConverter, Nv12CpuError, nv12_buffer_len};
 use super::stream_idle::IdleResubmitPacer;
 use super::stream_rebuild::RebuildBackoff;
+use super::stream_session::{SessionTransition, SessionWatch};
 use super::wgc_capture::{WgcCapture, WgcCaptureError, WgcOutcome};
 
 /// 统计日志间隔，单位秒。
@@ -60,6 +61,25 @@ const NON_BLOCKING_ACQUIRE_MS: u32 = 0;
 /// 实测会停在「送 1 帧后不再发 NeedInput」的状态；超过这个时限还没有输出，
 /// 说明当前驱动与这套调用方式不兼容，必须整条管道重建并强制软件编码。
 const HARDWARE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// DXGI 重绑连续失败多少次后，尝试切换到 WGC 采集后端。
+///
+/// 连续 3 次对应 2+4+8 秒退避：足够排除一次短暂的 UAC / 分辨率抖动，
+/// 又能让「远程会话断开后切回物理控制台」这类 DXGI 永久不可用的场景
+/// 在十几秒内自动恢复画面，而不是永远停在最后一帧。
+const DXGI_FALLBACK_AFTER_FAILURES: u32 = 3;
+
+/// DXGI 降级尝试的最小间隔，单位秒。
+///
+/// WGC 也可能初始化失败；限制重试间隔，避免每次退避都创建一套
+/// D3D11 设备与编码器，把显存和句柄耗光。
+const DXGI_FALLBACK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+
+/// 会话恢复后重建采集管线的失败重试间隔，单位秒。
+///
+/// 三个采集后端同时初始化失败属于致命状态；限制重试频率，避免每拍都
+/// 创建 D3D11 设备和编码器，把显存与句柄耗光。
+const RESUME_REBUILD_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
 /// 把累计耗时换算成「每帧平均毫秒数」；计数为 0 时返回 0，避免除零。
 fn average_ms(total: Duration, count: u64) -> f64 {
@@ -502,6 +522,14 @@ pub struct ScreenStreamer {
     idle_reused: u64,
     /// 桌面复制失效后的重试节拍；避免每拍重建整条管道。
     rebuild_backoff: RebuildBackoff,
+    /// 上一次尝试从 DXGI 降级到 WGC/GDI 的时刻；`None` 表示尚未尝试。
+    last_dxgi_fallback_at: Option<Instant>,
+    /// 桌面会话状态看门狗；RDP 断开/恢复时触发采集管线重建。
+    session_watch: SessionWatch,
+    /// 会话恢复后是否还需要重建采集管线（重建失败时保持为 true 重试）。
+    pending_resume_rebuild: bool,
+    /// 上一次会话恢复重建尝试时刻，用于失败重试限流。
+    last_resume_rebuild_at: Option<Instant>,
     /// 采集阶段累计耗时（DXGI 抓帧 / WGC 回读 / GDI BitBlt），用于定位瓶颈。
     capture_elapsed: Duration,
     /// 累计 BGRA → NV12 转换耗时（CPU 降级路径）。
@@ -606,6 +634,10 @@ impl ScreenStreamer {
             last_output_at: now,
             idle_reused: 0,
             rebuild_backoff: RebuildBackoff::with_defaults(),
+            last_dxgi_fallback_at: None,
+            session_watch: SessionWatch::new(),
+            pending_resume_rebuild: false,
+            last_resume_rebuild_at: None,
             capture_elapsed: Duration::ZERO,
             convert_elapsed: Duration::ZERO,
             submit_elapsed: Duration::ZERO,
@@ -650,6 +682,47 @@ impl ScreenStreamer {
         }
         self.last_pump_started = pump_started;
         let now_us = self.started.elapsed().as_micros() as u64;
+
+        // 会话恢复看门狗：WGC 在 RDP 断开/切回后不会自愈。
+        // 2026-10-24 实测：会话从 `Disc` 切回 console 后 `captured_frames`
+        // 永久停在 485，编码器只能反复重发最后一帧。这里按 WTS 状态跃迁
+        // 触发整条管道重建；重建失败则按固定间隔重试。
+        match self.session_watch.poll() {
+            SessionTransition::Resumed => {
+                info!("桌面会话已恢复，准备重建采集管线");
+                self.pending_resume_rebuild = true;
+            }
+            SessionTransition::Suspended => {
+                warn!("桌面会话已断开，暂停抓帧并清空待发队列");
+                self.queue = ScreenFrameQueue::new();
+            }
+            SessionTransition::None => {}
+        }
+
+        if self.pending_resume_rebuild && self.session_watch.is_active() {
+            let retry_due = self
+                .last_resume_rebuild_at
+                .map(|at| at.elapsed() >= RESUME_REBUILD_RETRY_INTERVAL)
+                .unwrap_or(true);
+            if retry_due {
+                self.last_resume_rebuild_at = Some(Instant::now());
+                match self.rebuild_pipeline(false) {
+                    Ok(()) => {
+                        self.pending_resume_rebuild = false;
+                        self.last_resume_rebuild_at = None;
+                        info!(capture = self.capture.kind(), "桌面会话恢复，采集管线已重建");
+                    }
+                    Err(error) => {
+                        warn!(error = %error, "桌面会话恢复后重建采集管线失败，稍后重试");
+                    }
+                }
+            }
+        }
+
+        // 非活动会话没有桌面可采：直接返回，既不空转，也不持续重发旧帧。
+        if !self.session_watch.is_active() {
+            return Ok(Vec::new());
+        }
 
         // 周期兜底：接收端可能因为丢包长期缺少参考帧，每 5 秒补一个 IDR。
         if self.throttle.request(now_us, ScreenKeyframeCause::PeriodicFallback) {
@@ -724,7 +797,17 @@ impl ScreenStreamer {
 
         match &mut self.capture {
             CaptureBackend::Dxgi(capture) => {
-                let outcome = capture.acquire_with_timeout(NON_BLOCKING_ACQUIRE_MS)?;
+                // 重绑失败后 `duplication` 为空，后续每拍都会返回
+                // `SessionUnavailable`。这属于可恢复的桌面会话状态，必须继续走
+                // 2/4/8/16/30 秒退避；若直接上抛，上层会在约 1 秒内累计 30 次
+                // 失败并永久停流，锁屏或 RDP 断开后就再也收不到画面。
+                let outcome = match capture.acquire_with_timeout(NON_BLOCKING_ACQUIRE_MS) {
+                    Ok(outcome) => outcome,
+                    Err(DxgiCaptureError::SessionUnavailable) => {
+                        return self.handle_access_lost();
+                    }
+                    Err(error) => return Err(ScreenStreamError::Capture(error)),
+                };
                 let captured = match outcome {
                     CaptureOutcome::Frame(frame) => {
                         self.captured_frames = self.captured_frames.saturating_add(1);
@@ -952,6 +1035,35 @@ impl ScreenStreamer {
                     consecutive_failures = failures,
                     "桌面复制会话重绑失败，等待下一次重试"
                 );
+                // 连续失败说明 DXGI 在这个会话里可能已经永久不可用。
+                // 实测：远程会话从 Disc 切回物理控制台后，DuplicateOutput
+                // 持续返回 E_ACCESSDENIED（0x80070005），只重试 DXGI 会让
+                // 画面永远停在最后一帧。达到阈值后改试 WGC/GDI。
+                if failures >= DXGI_FALLBACK_AFTER_FAILURES {
+                    let fallback_due = self
+                        .last_dxgi_fallback_at
+                        .map(|at| now.saturating_duration_since(at) >= DXGI_FALLBACK_RETRY_INTERVAL)
+                        .unwrap_or(true);
+                    if fallback_due {
+                        self.last_dxgi_fallback_at = Some(now);
+                        match self.rebuild_pipeline_avoiding_dxgi() {
+                            Ok(()) => {
+                                info!(
+                                    consecutive_failures = failures,
+                                    capture = self.capture.kind(),
+                                    "DXGI 重绑连续失败，已降级到备用采集后端"
+                                );
+                            }
+                            Err(fallback_error) => {
+                                warn!(
+                                    error = %fallback_error,
+                                    retry_in_ms = retry_delay.as_millis() as u64,
+                                    "备用采集后端也初始化失败，继续退避重试 DXGI"
+                                );
+                            }
+                        }
+                    }
+                }
                 Ok(())
             }
             Ok(false) => {
@@ -1058,6 +1170,39 @@ impl ScreenStreamer {
             converter = self.converter.kind(),
             hardware = self.encoder.is_hardware(),
             "屏幕流管道已重建"
+        );
+        Ok(())
+    }
+
+    /// 跳过 DXGI，直接用 WGC（失败再 GDI）重建整条管道。
+    ///
+    /// 不能复用 [`Self::rebuild_pipeline`]：它总是先试 DXGI，在
+    /// `E_ACCESSDENIED` 持续存在时永远轮不到 WGC。本方法只用于
+    /// 「DXGI 已确认不可用」的降级路径。
+    fn rebuild_pipeline_avoiding_dxgi(&mut self) -> Result<(), ScreenStreamError> {
+        let capture = match create_wgc_backend() {
+            Ok(backend) => CaptureBackend::Wgc(backend),
+            Err(wgc_error) => {
+                warn!(error = %wgc_error, "WGC 降级失败，改用 GDI BitBlt 最后兜底");
+                create_gdi_backend()?
+            }
+        };
+        let (converter, mut encoder) = build_components(&capture, false)?;
+        encoder.request_keyframe();
+
+        self.capture = capture;
+        self.converter = converter;
+        self.encoder = encoder;
+        // 旧队列属于旧尺寸/旧参考链，继续发会让接收端花屏。
+        self.reset_after_session_resume();
+
+        info!(
+            width = self.converter.width(),
+            height = self.converter.height(),
+            capture = self.capture.kind(),
+            converter = self.converter.kind(),
+            hardware = self.encoder.is_hardware(),
+            "屏幕流管道已降级重建（跳过 DXGI）"
         );
         Ok(())
     }
@@ -1337,6 +1482,18 @@ pub enum ScreenStreamError {
     },
 }
 
+impl ScreenStreamError {
+    /// 是否为「桌面复制会话暂时不可用」这一类可恢复错误。
+    ///
+    /// 锁屏、RDP 断连、UAC 安全桌面切走时，DXGI 会先报 `ACCESS_LOST`，
+    /// 重绑失败后的下一拍则报 `SessionUnavailable`。这两类都必须交给
+    /// [`ScreenStreamer::handle_access_lost`] 做指数退避，不能计入
+    /// `screen_bridge` 的连续失败阈值。
+    pub fn is_recoverable_capture_session(&self) -> bool {
+        matches!(self, Self::Capture(DxgiCaptureError::SessionUnavailable))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1349,6 +1506,16 @@ mod tests {
             duration_100ns: 333_333,
             keyframe,
         }
+    }
+
+    /// 会话不可用必须被识别为可恢复，避免误触发 agent 的停流阈值。
+    #[test]
+    fn session_unavailable_is_recoverable() {
+        let session = ScreenStreamError::Capture(DxgiCaptureError::SessionUnavailable);
+        assert!(session.is_recoverable_capture_session());
+
+        let unrelated = ScreenStreamError::Capture(DxgiCaptureError::Incomplete("test"));
+        assert!(!unrelated.is_recoverable_capture_session());
     }
 
     #[test]
