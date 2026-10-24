@@ -12,6 +12,7 @@ import { useSessions } from "../lib/useSessions";
 import { useScreenStream } from "../lib/useScreenStream";
 import { startScreenStream } from "../lib/screenStreamCommand";
 import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
+import { pickScreenTarget } from "../lib/screenTarget";
 import { useToast } from "../components/ui/toast";
 import type { ScreenStreamStatus } from "../lib/useScreenStream";
 import { formatBytes } from "../lib/payloadFormat";
@@ -66,32 +67,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
     }
   }, []);
 
-  const { status, error, codec, stats, restart } = useScreenStream(agentId, onFrame);
-
-  // 页面打开即让 agent 开始推流：agent 只在收到 2590 后才创建采集管道。
-  // 这里不等待 WebSocket 握手完成——两者独立，谁先成功都不影响最终出帧；
-  // 订阅端错过前几帧也没关系，编码器每 5 秒会补一个关键帧。
-  const toast = useToast();
-  useEffect(() => {
-    if (!agentId) return;
-    let cancelled = false;
-    // StrictMode 会先 setup → cleanup → setup。第二轮 setup 先撤销上一轮
-    // 清理排队的 stop，否则 agent 会收到「start、start、stop」而刚出画面就断流。
-    screenStreamStopGuard.cancel(agentId);
-    startScreenStream(agentId).catch((reason: unknown) => {
-      if (cancelled) return;
-      const message = reason instanceof Error ? reason.message : String(reason);
-      toast(`屏幕流启动失败：${message}`, "error");
-    });
-    return () => {
-      cancelled = true;
-      // 离开页面必须停流：否则 agent 会一直采集/编码，白烧 GPU 和带宽。
-      // 延迟 500 ms 再发 stop，给 StrictMode 的重新挂载留出取消窗口；
-      // 真正卸载时定时器仍会触发，不会漏停。
-      screenStreamStopGuard.schedule(agentId);
-    };
-  }, [agentId, toast]);
-  // agent 候选项：与首页、交互终端同源
+  // 目标候选项：与首页、交互终端同源。
   const options = useMemo(
     () =>
       sessions.map((row: SessionRecord) => ({
@@ -103,24 +79,61 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
     [sessions],
   );
 
+  // 当前选中项的心跳状态。离线目标不建流：否则会白开本机代理和 WebSocket，
+  // 20 秒后再弹一条「没有收到任何屏幕帧」，而 canvas 上仍留着旧画面。
+  const selectedOption = options.find((option) => option.id === agentId);
+  const targetOffline = Boolean(selectedOption && !selectedOption.active);
+  const streamAgentId = targetOffline ? "" : agentId;
+
+  const { status, error, codec, stats, restart } = useScreenStream(streamAgentId, onFrame);
+
+  // 页面打开即让 agent 开始推流：agent 只在收到 2590 后才创建采集管道。
+  // 这里不等待 WebSocket 握手完成——两者独立，谁先成功都不影响最终出帧；
+  // 订阅端错过前几帧也没关系，编码器每 5 秒会补一个关键帧。
+  const toast = useToast();
   useEffect(() => {
-    // 用户手动选过就不再自动改，避免覆盖选择
-    if (agentTouched) return;
-    if (initialAgentId) {
-      if (agentId !== initialAgentId) setAgentId(initialAgentId);
-      return;
+    if (!agentId) return;
+    let cancelled = false;
+    // StrictMode 会先 setup → cleanup → setup。第二轮 setup 先撤销上一轮
+    // 清理排队的 stop，否则 agent 会收到「start、start、stop」而刚出画面就断流。
+    screenStreamStopGuard.cancel(agentId);
+    // 目标离线时不发 start：2590 只对在线会话有意义，发了也只能等到超时。
+    if (!targetOffline) {
+      startScreenStream(agentId).catch((reason: unknown) => {
+        if (cancelled) return;
+        const message = reason instanceof Error ? reason.message : String(reason);
+        toast(`屏幕流启动失败：${message}`, "error");
+      });
     }
-    if (options.length === 0) return;
-    if (agentId && options.some((option) => option.id === agentId)) return;
-    // 优先选有心跳的会话：列表按接入时间倒序，第一条往往是早已离线的
-    // 历史会话，选中它只会得到「连接中…」和 0 帧，看起来就像屏幕是死的。
-    const preferred = options.find((option) => option.active) ?? options[0];
-    setAgentId(preferred.id);
+    return () => {
+      cancelled = true;
+      // 离开页面必须停流：否则 agent 会一直采集/编码，白烧 GPU 和带宽。
+      // 延迟 500 ms 再发 stop，给 StrictMode 的重新挂载留出取消窗口；
+      // 真正卸载时定时器仍会触发，不会漏停。
+      screenStreamStopGuard.schedule(agentId);
+    };
+  }, [agentId, targetOffline, toast]);
+
+  useEffect(() => {
+    // 规则细节见 screenTarget.ts；抽成纯函数便于单测覆盖轮询时序。
+    const next = pickScreenTarget(options, {
+      currentId: agentId,
+      initialAgentId,
+      touched: agentTouched,
+    });
+    if (next !== null) setAgentId(next);
   }, [agentId, agentTouched, initialAgentId, options]);
 
-  const tone = STATUS_LABEL[status];
+  // 切换目标或目标转离线时清空画布：旧帧不能留着冒充实时画面。
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    contextRef.current?.clearRect(0, 0, canvas.width, canvas.height);
+  }, [agentId, targetOffline]);
+
+  const tone = targetOffline ? { text: "目标离线", tone: "is-idle" } : STATUS_LABEL[status];
   const firstFrameText = stats.firstFrameMs === null ? "--" : `${stats.firstFrameMs} ms`;
-  const empty = status === "idle" || status === "connecting";
+  const empty = targetOffline || status === "idle" || status === "connecting";
 
   return (
     <section className="panel screen-panel" aria-label="屏幕监控">
@@ -162,7 +175,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
           <button
             type="button"
             className="btn btn-ghost"
-            disabled={!agentId}
+            disabled={!agentId || targetOffline}
             onClick={restart}
           >
             重连
@@ -174,10 +187,14 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
         <canvas ref={canvasRef} className="screen-canvas" width={1280} height={720} />
         {empty ? (
           <div className="screen-hint" role="status">
-            {status === "connecting" ? "正在连接屏幕流…" : "请选择目标会话"}
+            {targetOffline
+              ? "目标已离线，暂无实时画面"
+              : status === "connecting"
+                ? "正在连接屏幕流…"
+                : "请选择目标会话"}
           </div>
         ) : null}
-        {error ? (
+        {error && !targetOffline ? (
           <div className="term-error-pop" role="alert" aria-live="assertive">
             <span className="term-error-icon">
               <IconWarning className="i-16" />
