@@ -32,6 +32,11 @@ const MODE_LABELS: Record<UninstallMode, string> = {
   full: "完整卸载",
 };
 
+/** Demon 没有模式可选，单独说明它实际执行的三步动作。 */
+const DEMON_DETAIL =
+  "执行动作：下发 CommandExit(92) → 每 0.5 秒确认 Active 变为 false → 移除服务端记录；" +
+  "宿主进程（例如 notepad.exe）继续运行。";
+
 /** 各家族的底部警示文案。 */
 const AGENT_WARNINGS: Record<string, string> = {
   Specter:
@@ -78,7 +83,6 @@ export function UninstallSessionDialog({
   }, [onClose, uninstalling]);
 
   const warning = AGENT_WARNINGS[row.agent] ?? AGENT_WARNINGS.Demon!;
-  const detail = MODE_DETAILS[`${row.agent}:${mode}`] ?? "";
 
   return (
     <div
@@ -102,8 +106,14 @@ export function UninstallSessionDialog({
               <IconWarning className="i-16" />
             </span>
             <div>
-              <h2 id="uninstallSessionTitle">卸载 {row.agent} Agent？</h2>
-              <p>清理目标上的持久化与 Agent 文件，操作不可撤销。</p>
+              <h2 id="uninstallSessionTitle">
+                {row.agent === "Demon" ? "结束 Demon 会话？" : `卸载 ${row.agent} Agent？`}
+              </h2>
+              <p>
+                {row.agent === "Demon"
+                  ? "下发退出命令并移除服务端记录，宿主 exe 原样保留。"
+                  : "清理目标上的持久化与 Agent 文件，操作不可撤销。"}
+              </p>
             </div>
           </div>
           <button
@@ -149,7 +159,7 @@ export function UninstallSessionDialog({
             })}
           </div>
         ) : (
-          <p className="kill-warning">{detail}</p>
+          <p className="kill-warning">{DEMON_DETAIL}</p>
         )}
 
         <p className="kill-warning" id="uninstallSessionWarning">
@@ -168,7 +178,11 @@ export function UninstallSessionDialog({
           </button>
           <button
             type="button"
-            className={mode === "full" ? "btn btn-danger" : "btn btn-danger-soft"}
+            className={
+              row.agent === "Demon" || mode === "full"
+                ? "btn btn-danger"
+                : "btn btn-danger-soft"
+            }
             onClick={() => onConfirm(mode)}
             disabled={uninstalling}
           >
