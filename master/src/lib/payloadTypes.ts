@@ -44,6 +44,14 @@ export interface ApiPayloadJobStatus {
   export_name?: string | null;
 }
 
+/** `GET /api/v1/payloads/capabilities` 的响应：当前 teamserver 主机能构建什么。 */
+export interface ApiPayloadCapabilities {
+  /** Phantom 是否能在当前 teamserver 主机上构建；Windows 主机为 false */
+  phantom_buildable: boolean;
+  /** teamserver 所在操作系统标识，例如 windows / linux / macos */
+  platform: string;
+}
+
 /** 提交构建时的请求体；可选字段缺省表示沿用 profile 默认值。 */
 export interface PayloadBuildInput {
   /** 嵌入载荷的监听器名 */

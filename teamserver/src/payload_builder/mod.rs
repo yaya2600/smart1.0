@@ -33,6 +33,16 @@ use red_cell_common::payload_manifest::{PayloadManifest, encode_manifest, hash_i
 use tempfile::TempDir;
 use thiserror::Error;
 
+/// 当前 teamserver 主机是否具备 Phantom 的构建条件。
+///
+/// Phantom 依赖 Linux 内核接口（ptrace / procfs / X11）和 glibc 链接环境，
+/// 只有 Linux 主机具备原生构建条件；Windows / macOS 没有对应工具链。
+/// 能力查询接口与真正的构建入口必须共用这一判断，否则界面会显示可用、
+/// 提交后才报错。
+pub(crate) fn phantom_build_supported_on_current_host() -> bool {
+    cfg!(target_os = "linux")
+}
+
 /// Incremental console output emitted while building a Demon payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildProgress {

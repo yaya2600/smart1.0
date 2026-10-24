@@ -4,10 +4,12 @@
 // 视觉沿用首页会话面板：同一张白色卡片、44px 表头/行高、同一套筛选与空态样式。
 import { useEffect, useMemo, useState } from "react";
 import { IconDownload, IconInbox, IconRadar, IconWarning } from "../components/icons";
+import { DeletePayloadDialog } from "../components/DeletePayloadDialog";
 import { PayloadBuildDialog } from "../components/PayloadBuildDialog";
 import { PayloadRow } from "../components/PayloadRow";
 import { useToast } from "../components/ui/toast";
 import {
+  deletePayload,
   downloadPayload,
   getPayloadJob,
   payloadErrorMessage,
@@ -28,6 +30,7 @@ import type {
 } from "../lib/payloadTypes";
 import { formatClock } from "../lib/listenerFormat";
 import { useListeners } from "../lib/useListeners";
+import { usePayloadCapabilities } from "../lib/usePayloadCapabilities";
 import { usePayloads } from "../lib/usePayloads";
 
 /** 格式筛选：all=全部，其余按产物格式过滤。 */
@@ -74,6 +77,8 @@ interface ActiveJob {
 
 export function Payloads() {
   const { payloads, loading, refreshing, error, lastUpdated, refresh } = usePayloads();
+  // 当前 teamserver 的构建能力：Windows 主机上 Phantom 不可构建
+  const capabilities = usePayloadCapabilities();
   // 构建弹窗需要监听器列表：只读，不在这里做写操作
   const { listeners } = useListeners();
   const toast = useToast();
@@ -88,6 +93,10 @@ export function Payloads() {
   const [job, setJob] = useState<ActiveJob | null>(null);
   // 正在下载的载荷 ID；null 表示空闲
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  // 正在删除的载荷 ID；null 表示空闲
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  // 待确认删除的载荷；null 表示删除弹窗关闭
+  const [deleteTarget, setDeleteTarget] = useState<ApiPayloadSummary | null>(null);
   // 每秒刷新一次的时钟，仅用于任务卡片的等待时长
   const [clock, setClock] = useState(() => Date.now());
 
@@ -206,6 +215,23 @@ export function Payloads() {
       toast(payloadErrorMessage(err), "error");
     } finally {
       setDownloadingId(null);
+    }
+  };
+
+  /** 确认删除：成功后关闭弹窗并刷新列表，失败时保留弹窗显示原因。 */
+  const handleDeleteConfirm = async () => {
+    const target = deleteTarget;
+    if (target === null || deletingId !== null) return;
+    setDeletingId(target.id);
+    try {
+      await deletePayload(target.id);
+      setDeleteTarget(null);
+      toast(`已删除载荷 ${target.name || target.id.slice(0, 8)}`, "success");
+      await refresh();
+    } catch (err) {
+      toast(payloadErrorMessage(err), "error");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -328,7 +354,9 @@ export function Payloads() {
                 key={payload.id}
                 payload={payload}
                 downloading={downloadingId === payload.id}
+                deleting={deletingId === payload.id}
                 onDownload={(item: ApiPayloadSummary) => void handleDownload(item)}
+                onDelete={(item: ApiPayloadSummary) => setDeleteTarget(item)}
               />
             ))}
           </tbody>
@@ -381,10 +409,22 @@ export function Payloads() {
         </span>
       </footer>
 
+      {deleteTarget !== null ? (
+        <DeletePayloadDialog
+          payload={deleteTarget}
+          deleting={deletingId !== null}
+          onClose={() => {
+            if (deletingId === null) setDeleteTarget(null);
+          }}
+          onConfirm={() => void handleDeleteConfirm()}
+        />
+      ) : null}
+
       {buildOpen ? (
         <PayloadBuildDialog
           listeners={listeners}
           submitting={submitting}
+          phantomBuildable={capabilities?.phantom_buildable ?? true}
           onClose={() => setBuildOpen(false)}
           onSubmit={(input) => void handleBuild(input)}
         />

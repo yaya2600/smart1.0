@@ -43,6 +43,8 @@ export interface PayloadBuildDialogProps {
   listeners: ApiListenerSummary[];
   /** 父级提交请求是否进行中；true 时禁用提交与关闭 */
   submitting: boolean;
+  /** 当前 teamserver 主机能否构建 Phantom；false 时禁用 Phantom 选项 */
+  phantomBuildable: boolean;
   /** 关闭弹窗 */
   onClose: () => void;
   /** 提交合法表单 */
@@ -53,6 +55,7 @@ export interface PayloadBuildDialogProps {
 export function PayloadBuildDialog({
   listeners,
   submitting,
+  phantomBuildable,
   onClose,
   onSubmit,
 }: PayloadBuildDialogProps) {
@@ -78,6 +81,12 @@ export function PayloadBuildDialog({
 
   // Rust agent 的构建管线只产出 exe，且目标是 64 位；切换时同步纠正另外两个字段
   const isRustAgent = RUST_AGENTS.includes(agent);
+
+  // 能力查询晚于弹窗打开时，可能先选中 Phantom；确认不可构建后回退到 Demon，
+  // 避免提交按钮仍可点击、最终由服务端报错。
+  useEffect(() => {
+    if (agent === "phantom" && !phantomBuildable) setAgent("demon");
+  }, [agent, phantomBuildable]);
 
   useEffect(() => {
     if (!isRustAgent) return;
@@ -197,12 +206,18 @@ export function PayloadBuildDialog({
             <div className="proto-group" role="group" aria-label="Agent 类型">
               {AGENT_ORDER.map((value) => {
                 const active = value === agent;
+                // Phantom 依赖 Linux 工具链；在 Windows teamserver 上提前禁用
+                const disabled = value === "phantom" && !phantomBuildable;
                 return (
                   <button
                     key={value}
                     type="button"
                     className={active ? "proto-btn is-active" : "proto-btn"}
                     aria-pressed={active}
+                    disabled={disabled}
+                    title={
+                      disabled ? "Phantom 需要在 Linux teamserver 上构建" : undefined
+                    }
                     onClick={() => setAgent(value)}
                   >
                     {AGENT_LABELS[value]}
@@ -294,9 +309,11 @@ export function PayloadBuildDialog({
           </div>
 
           <p className="form-note">
-            {isRustAgent
-              ? "Phantom / Specter 是 Rust agent，只产出 64 位 exe，架构与格式已锁定。"
-              : "Demon / Archon 由 C/ASM 交叉编译，支持 x64 / x86 与 exe / dll / bin。"}
+            {phantomBuildable
+              ? isRustAgent
+                ? "Phantom / Specter 是 Rust agent，只产出 64 位 exe，架构与格式已锁定。"
+                : "Demon / Archon 由 C/ASM 交叉编译，支持 x64 / x86 与 exe / dll / bin。"
+              : "当前 teamserver 不是 Linux 主机，Phantom 需要在 Linux 构建机（如 10.10.10.7）生成后导入。"}
           </p>
 
           <div className="dialog-foot">

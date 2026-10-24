@@ -295,4 +295,14 @@ impl PayloadBuildRepository {
         .await?;
         Ok(result.rows_affected() > 0)
     }
+    /// 删除一条载荷构建记录（含同行保存的 artifact 产物）。
+    ///
+    /// 幂等：记录已不存在时返回 `false`，由 API 层转换成 404。
+    pub async fn delete(&self, id: &str) -> Result<bool, TeamserverError> {
+        let result = sqlx::query("DELETE FROM ts_payload_builds WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
 }

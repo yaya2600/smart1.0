@@ -1,6 +1,6 @@
 // 载荷表格单行：6 列字段全部来自 teamserver `/api/v1/payloads`。
 // 与首页会话行、监听器行共用 .session-row 的 44px 行高、悬停与窄屏卡片规则。
-import { IconDownload } from "./icons";
+import { IconDownload, IconTrash } from "./icons";
 import {
   AGENT_LABELS,
   archLabel,
@@ -18,12 +18,22 @@ export interface PayloadRowProps {
   payload: ApiPayloadSummary;
   /** 当前是否正在下载这一行；true 时按钮显示进度文案 */
   downloading: boolean;
+  /** 当前是否正在删除这一行；true 时按钮显示进度文案 */
+  deleting: boolean;
   /** 下载产物到本地 */
   onDownload: (payload: ApiPayloadSummary) => void;
+  /** 打开删除确认弹窗 */
+  onDelete: (payload: ApiPayloadSummary) => void;
 }
 
 /** 载荷表格单行。 */
-export function PayloadRow({ payload, downloading, onDownload }: PayloadRowProps) {
+export function PayloadRow({
+  payload,
+  downloading,
+  deleting,
+  onDownload,
+  onDelete,
+}: PayloadRowProps) {
   const agent = payloadAgentFromName(payload.name);
   const agentLabel = agent === null ? "未知" : AGENT_LABELS[agent];
   // ID 只展示前 8 位：完整 UUID 会把列撑爆，悬停时可看全量
@@ -66,11 +76,20 @@ export function PayloadRow({ payload, downloading, onDownload }: PayloadRowProps
           <button
             type="button"
             className="row-action is-primary"
-            disabled={downloading}
+            disabled={downloading || deleting}
             onClick={() => onDownload(payload)}
           >
             <IconDownload className="i-12" />
             {downloading ? "下载中…" : "下载"}
+          </button>
+          <button
+            type="button"
+            className="row-action is-danger"
+            disabled={downloading || deleting}
+            onClick={() => onDelete(payload)}
+          >
+            <IconTrash className="i-12" />
+            {deleting ? "删除中…" : "删除"}
           </button>
         </div>
       </td>

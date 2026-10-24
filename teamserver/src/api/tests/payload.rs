@@ -1404,3 +1404,134 @@ fn payload_build_sleep_secs_handles_u64_max() {
     let clamped: i64 = i64::try_from(max_val).unwrap_or(i64::MAX);
     assert_eq!(clamped, i64::MAX);
 }
+// ── DELETE /payloads/{id} 与构建能力 ────────────────────────────────
+
+/// 构造一条可下载的已完成载荷记录，供删除接口测试使用。
+fn done_payload_record(id: &str) -> crate::PayloadBuildRecord {
+    crate::PayloadBuildRecord {
+        id: id.to_owned(),
+        status: "done".to_owned(),
+        name: "specter.x64.exe".to_owned(),
+        arch: "x64".to_owned(),
+        format: "exe".to_owned(),
+        listener: "http1".to_owned(),
+        agent_type: "Specter".to_owned(),
+        sleep_secs: Some(5),
+        artifact: Some(vec![0x4D, 0x5A]),
+        size_bytes: Some(2),
+        error: None,
+        export_name: None,
+        created_at: "2026-03-23T10:00:00Z".to_owned(),
+        updated_at: "2026-03-23T10:00:00Z".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn delete_payload_removes_record_and_disappears_from_list() {
+    let database = Database::connect_in_memory().await.expect("database");
+    database.payload_builds().create(&done_payload_record("delete-me")).await.expect("create");
+    let (app, _, _) = test_router_with_database(
+        database.clone(),
+        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
+    )
+    .await;
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/payloads/delete-me")
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    assert!(
+        database.payload_builds().get("delete-me").await.expect("get").is_none(),
+        "删除后数据库记录不应存在"
+    );
+
+    let list_response = app
+        .oneshot(
+            Request::builder()
+                .uri("/payloads")
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(list_response.status(), StatusCode::OK);
+    let body = read_json(list_response).await;
+    assert!(body.as_array().expect("array").is_empty(), "删除后列表应为空");
+}
+
+#[tokio::test]
+async fn delete_payload_returns_not_found_for_missing_id() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/payloads/missing-id")
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = read_json(response).await;
+    assert_eq!(body["error"]["code"], "payload_not_found");
+}
+
+#[tokio::test]
+async fn analyst_cannot_delete_payload() {
+    let app =
+        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/payloads/any-id")
+                .header(API_KEY_HEADER, "secret-analyst")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn payload_capabilities_reports_host_build_support() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/payloads/capabilities")
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["platform"].as_str(), Some(std::env::consts::OS));
+    assert_eq!(
+        body["phantom_buildable"].as_bool(),
+        Some(cfg!(target_os = "linux")),
+        "Phantom 只能在 Linux teamserver 上构建"
+    );
+}

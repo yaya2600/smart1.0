@@ -143,6 +143,15 @@ export function IconDownload(props: IconProps) {
   );
 }
 
+/** 删除载荷（垃圾桶）。 */
+export function IconTrash(props: IconProps) {
+  return (
+    <LineIcon {...props}>
+      <path d="M4.5 7h15M9.5 7V4.5h5V7M7 7l.8 12h8.4L17 7M10 10.5v5M14 10.5v5" />
+    </LineIcon>
+  );
+}
+
 /** 文件上传（托盘 + 向上箭头），文件传输页使用。 */
 export function IconUpload(props: IconProps) {
   return (

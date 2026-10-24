@@ -17,7 +17,8 @@ use red_cell_common::operator::CompilerDiagnostic;
 use super::cache::CacheKey;
 use super::{
     BuildProgress, MAX_STDERR_TAIL_LINES, PayloadArtifact, PayloadBuildError,
-    PayloadBuilderService, append_manifest, build_manifest, workspace_root,
+    PayloadBuilderService, append_manifest, build_manifest,
+    phantom_build_supported_on_current_host, workspace_root,
 };
 
 mod env;
@@ -60,11 +61,11 @@ impl PayloadBuilderService {
         }
 
         // Phantom 依赖 Linux 内核接口（ptrace / procfs / X11）与 glibc，
-        // Windows 主机没有对应的交叉链接器。这里提前给出可操作的提示，
+        // 非 Linux 主机没有对应的原生工具链。这里提前给出可操作的提示，
         // 而不是让 cargo 抛出一串与真实原因无关的依赖编译错误。
-        if agent_name == "phantom" && cfg!(windows) {
+        if agent_name == "phantom" && !phantom_build_supported_on_current_host() {
             return Err(PayloadBuildError::ToolchainUnavailable {
-                message: "Phantom 是 Linux agent，无法在 Windows 主机上构建；请把 teamserver 部署到 Linux，或在 Linux 构建机（如 10.10.10.7）上生成后导入载荷".to_owned(),
+                message: "Phantom 是 Linux agent，只能由 Linux teamserver 直接构建；请把 teamserver 部署到 Linux，或在 Linux 构建机（如 10.10.10.7）上生成后导入载荷".to_owned(),
             });
         }
 

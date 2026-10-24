@@ -4,7 +4,12 @@
 // 并把 Rust 代理层抛出的 HTTP 错误翻译成可读中文，不持有 React 状态。
 import { apiDownload, apiGetJson, apiSendJson, withTimeout } from "./apiClient.ts";
 import { httpStatusMessage, parseHttpError } from "./apiError.ts";
-import type { ApiPayloadJobStatus, ApiPayloadSummary, PayloadBuildInput } from "./payloadTypes.ts";
+import type {
+  ApiPayloadCapabilities,
+  ApiPayloadJobStatus,
+  ApiPayloadSummary,
+  PayloadBuildInput,
+} from "./payloadTypes.ts";
 
 /** 载荷集合接口路径。 */
 const PAYLOADS_PATH = "/api/v1/payloads";
@@ -73,6 +78,26 @@ export async function getPayloadJob(jobId: string): Promise<ApiPayloadJobStatus>
   );
 }
 
+/** 查询当前 teamserver 主机支持的构建能力。 */
+export async function getPayloadCapabilities(): Promise<ApiPayloadCapabilities> {
+  const data = await withTimeout(
+    apiGetJson<ApiPayloadCapabilities>(`${PAYLOADS_PATH}/capabilities`),
+    QUERY_TIMEOUT_MS,
+  );
+  if (typeof data?.phantom_buildable !== "boolean") {
+    throw new Error("构建能力接口返回格式异常：缺少 phantom_buildable");
+  }
+  return data;
+}
+
+/** 删除 teamserver 上的一条载荷构建记录及其产物；成功返回空响应。 */
+export async function deletePayload(id: string): Promise<void> {
+  await withTimeout(
+    apiSendJson<null>("DELETE", `${PAYLOADS_PATH}/${encodeURIComponent(id)}`),
+    ACTION_TIMEOUT_MS,
+  );
+}
+
 /** 下载产物到系统下载目录，返回落盘绝对路径。 */
 export async function downloadPayload(payload: { id: string; name: string }): Promise<string> {
   return withTimeout(
@@ -99,6 +124,7 @@ const ERROR_LABELS: Record<string, string> = {
   payload_list_failed: "读取载荷列表失败",
   payload_build_create_failed: "创建构建任务失败",
   payload_download_failed: "下载载荷失败",
+  payload_delete_failed: "删除载荷失败",
 };
 
 /** 需要附带服务端原文的错误码：具体原因对排查有价值。 */

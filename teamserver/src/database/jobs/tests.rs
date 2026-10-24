@@ -460,3 +460,38 @@ async fn list_correlated_for_task_excludes_other_task_same_request_id() {
     assert_eq!(results_no_rid.len(), 1);
     assert_eq!(results_no_rid[0].output, "from-task-a");
 }
+// ── 载荷构建记录删除 ────────────────────────────────────────────────
+
+#[tokio::test]
+async fn payload_build_delete_removes_existing_record() {
+    let db = Database::connect_in_memory().await.expect("db");
+    let repo = db.payload_builds();
+    let record = stub_payload_build("delete-me");
+    repo.create(&record).await.expect("create");
+
+    assert!(repo.delete("delete-me").await.expect("delete"), "首次删除应命中记录");
+    assert!(repo.get("delete-me").await.expect("get").is_none(), "删除后记录不应再存在");
+}
+
+#[tokio::test]
+async fn payload_build_delete_is_idempotent_for_missing_record() {
+    let db = Database::connect_in_memory().await.expect("db");
+    let repo = db.payload_builds();
+    let record = stub_payload_build("delete-twice");
+    repo.create(&record).await.expect("create");
+
+    assert!(repo.delete("delete-twice").await.expect("first delete"), "首次删除应命中记录");
+    assert!(!repo.delete("delete-twice").await.expect("second delete"), "重复删除应返回未命中");
+}
+
+#[tokio::test]
+async fn payload_build_delete_does_not_remove_other_records() {
+    let db = Database::connect_in_memory().await.expect("db");
+    let repo = db.payload_builds();
+    repo.create(&stub_payload_build("keep-me")).await.expect("create keep");
+    repo.create(&stub_payload_build("remove-me")).await.expect("create remove");
+
+    assert!(repo.delete("remove-me").await.expect("delete"), "目标记录应被删除");
+    assert!(repo.get("remove-me").await.expect("get removed").is_none());
+    assert!(repo.get("keep-me").await.expect("get kept").is_some(), "其他记录必须保留");
+}

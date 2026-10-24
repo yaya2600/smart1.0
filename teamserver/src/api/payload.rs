@@ -142,6 +142,15 @@ pub(super) struct FlushPayloadCacheResponse {
     flushed: u64,
 }
 
+/// 当前 teamserver 主机可用的载荷构建能力。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub(super) struct PayloadCapabilities {
+    /// Phantom 能否在当前主机上构建；非 Linux 主机固定为 false。
+    phantom_buildable: bool,
+    /// teamserver 所在操作系统标识（windows / linux / macos）。
+    platform: String,
+}
+
 // ── Private helpers ───────────────────────────────────────────────────────────
 
 /// Convert an [`AuthorizationError`] into a JSON [`Response`] so payload handlers
@@ -204,6 +213,28 @@ pub(super) fn validate_agent_format_combination(
 }
 
 // ── Payload handlers ──────────────────────────────────────────────────────────
+
+#[utoipa::path(
+    get,
+    path = "/payloads/capabilities",
+    context_path = "/api/v1",
+    tag = "payloads",
+    security(("api_key" = [])),
+    responses(
+        (status = 200, description = "Payload build capabilities for the current teamserver host", body = PayloadCapabilities),
+        (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
+        (status = 429, description = "Rate limit exceeded", body = ApiErrorBody),
+    )
+)]
+pub(super) async fn get_payload_capabilities(
+    _identity: ReadApiAccess,
+) -> Json<PayloadCapabilities> {
+    Json(PayloadCapabilities {
+        // 与真正的构建入口共用同一判断，避免界面放行后提交才失败。
+        phantom_buildable: crate::payload_builder::phantom_build_supported_on_current_host(),
+        platform: std::env::consts::OS.to_owned(),
+    })
+}
 
 #[utoipa::path(
     get,
@@ -667,6 +698,113 @@ pub(super) async fn download_payload(
             json_error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "payload_download_failed",
+                err.to_string(),
+            )
+        }
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/payloads/{id}",
+    context_path = "/api/v1",
+    tag = "payloads",
+    security(("api_key" = [])),
+    params(("id" = String, Path, description = "Payload build identifier")),
+    responses(
+        (status = 204, description = "Payload build record and artifact deleted"),
+        (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
+        (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
+        (status = 404, description = "Payload not found", body = ApiErrorBody),
+        (status = 429, description = "Rate limit exceeded", body = ApiErrorBody),
+        (status = 500, description = "Internal server error during deletion", body = ApiErrorBody),
+    )
+)]
+pub(super) async fn delete_payload(
+    State(state): State<TeamserverState>,
+    Path(id): Path<String>,
+    identity: TaskAgentApiAccess,
+) -> Response {
+    // 先取摘要拿到监听器归属，确认当前操作员有权操作该监听器；
+    // 产物可能包含回调地址和密钥，不能仅凭载荷 ID 就允许删除。
+    let summary = match state.database.payload_builds().get_summary(&id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return json_error_response(
+                StatusCode::NOT_FOUND,
+                "payload_not_found",
+                format!("payload '{id}' not found"),
+            );
+        }
+        Err(err) => {
+            tracing::error!(%id, error = %err, "failed to fetch payload before deletion");
+            return json_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "payload_delete_failed",
+                err.to_string(),
+            );
+        }
+    };
+
+    if let Err(err) =
+        authorize_listener_access(&state.database, &identity.key_id, &summary.listener).await
+    {
+        return authorization_error_to_response(err);
+    }
+
+    match state.database.payload_builds().delete(&id).await {
+        Ok(true) => {
+            record_audit_entry(
+                &state.database,
+                &state.webhooks,
+                &identity.key_id,
+                "payload.delete",
+                "payload",
+                Some(id.clone()),
+                audit_details(
+                    AuditResultStatus::Success,
+                    None,
+                    Some("delete"),
+                    Some(parameter_object([
+                        ("listener", Value::String(summary.listener)),
+                        ("payload", Value::String(summary.name)),
+                    ])),
+                ),
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => {
+            // get_summary 与 delete 之间存在并发删除窗口；按幂等语义返回 404。
+            json_error_response(
+                StatusCode::NOT_FOUND,
+                "payload_not_found",
+                format!("payload '{id}' not found"),
+            )
+        }
+        Err(err) => {
+            record_audit_entry(
+                &state.database,
+                &state.webhooks,
+                &identity.key_id,
+                "payload.delete",
+                "payload",
+                Some(id.clone()),
+                audit_details(
+                    AuditResultStatus::Failure,
+                    None,
+                    Some("delete"),
+                    Some(parameter_object([
+                        ("listener", Value::String(summary.listener)),
+                        ("error", Value::String(err.to_string())),
+                    ])),
+                ),
+            )
+            .await;
+            tracing::error!(%id, error = %err, "failed to delete payload build record");
+            json_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "payload_delete_failed",
                 err.to_string(),
             )
         }
