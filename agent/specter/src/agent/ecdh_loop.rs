@@ -213,6 +213,23 @@ impl SpecterAgent {
                 }
                 false
             }
+            DispatchResult::RespondThenExit(resp) => {
+                let rid = if resp.request_id != 0 { resp.request_id } else { request_id };
+                if let Err(e) =
+                    self.ecdh_send_raw_callback(resp.command_id, rid, &resp.payload).await
+                {
+                    warn!(
+                        command_id = resp.command_id,
+                        error = %e,
+                        "ecdh: failed to send final response before exit"
+                    );
+                }
+                info!(
+                    agent_id = format_args!("0x{:08X}", self.agent_id),
+                    "ecdh: final response sent — terminating"
+                );
+                true
+            }
             DispatchResult::MultiRespond(resps) => {
                 for resp in resps {
                     let rid = if resp.request_id != 0 { resp.request_id } else { request_id };

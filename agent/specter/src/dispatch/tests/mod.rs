@@ -15,6 +15,7 @@ mod screenshot;
 mod sleep;
 mod token;
 mod transfer;
+mod uninstall;
 
 // Re-export dispatch-internal items for submodules.
 pub(super) use super::decode_utf16le_null;

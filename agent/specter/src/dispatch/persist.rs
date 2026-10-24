@@ -120,14 +120,20 @@ pub(super) fn handle_persist(payload: &[u8]) -> DispatchResult {
     }
 }
 
-fn persist_registry_run_key(op: PhantomPersistOp, command: &str) -> Result<String, String> {
+pub(super) fn persist_registry_run_key(
+    op: PhantomPersistOp,
+    command: &str,
+) -> Result<String, String> {
     match persist_registry_run_key_impl(op, command) {
         Ok(message) => Ok(message),
         Err(message) => Err(format!("registry run key persistence failed: {message}")),
     }
 }
 
-fn persist_startup_folder(op: PhantomPersistOp, command: &str) -> Result<String, String> {
+pub(super) fn persist_startup_folder(
+    op: PhantomPersistOp,
+    command: &str,
+) -> Result<String, String> {
     let paths = persist_paths()?;
     let script_path = paths.startup_script;
 
@@ -159,7 +165,10 @@ fn persist_startup_folder(op: PhantomPersistOp, command: &str) -> Result<String,
     }
 }
 
-fn persist_powershell_profile(op: PhantomPersistOp, command: &str) -> Result<String, String> {
+pub(super) fn persist_powershell_profile(
+    op: PhantomPersistOp,
+    command: &str,
+) -> Result<String, String> {
     let paths = persist_paths()?;
     let profile_path = paths.powershell_profile;
     let begin_marker = format!("# BEGIN {SPECTER_PERSIST_MARKER}");
@@ -314,7 +323,7 @@ fn persist_registry_run_key_impl(op: PhantomPersistOp, command: &str) -> Result<
 
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WOW64_64KEY, KEY_WRITE,
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY, KEY_WRITE,
         REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
         RegDeleteValueW, RegGetValueW, RegSetValueExW,
     };
@@ -331,7 +340,9 @@ fn persist_registry_run_key_impl(op: PhantomPersistOp, command: &str) -> Result<
             0,
             core::ptr::null_mut(),
             REG_OPTION_NON_VOLATILE,
-            KEY_WRITE | KEY_SET_VALUE | KEY_WOW64_64KEY,
+            // RegGetValueW 需要 KEY_QUERY_VALUE，RegSetValueExW 需要 KEY_SET_VALUE；
+            // 缺少查询权限时，真实 Windows 上任何「先查后写」都会返回 ERROR_ACCESS_DENIED。
+            KEY_WRITE | KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY,
             core::ptr::null(),
             &mut key,
             core::ptr::null_mut(),

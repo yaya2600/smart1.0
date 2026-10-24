@@ -40,6 +40,7 @@ mod process;
 mod screenshot;
 mod token;
 mod transfer;
+mod uninstall;
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -333,6 +334,11 @@ pub enum DispatchResult {
     Respond(Response),
     /// Send multiple response packets (e.g., proc-info + captured output).
     MultiRespond(Vec<Response>),
+    /// 先把这条回包发出去，再干净地结束 Agent 进程。
+    ///
+    /// 卸载命令必须让操作员看到「哪些清掉了、哪些失败」，因此不能直接用
+    /// [`DispatchResult::Exit`]（它不携带回包）。
+    RespondThenExit(Response),
     /// Cleanly terminate the agent process.
     Exit,
     /// Nothing to send back (no-job, unrecognised command, parse error, …).
@@ -462,6 +468,7 @@ pub fn dispatch(
             mem_files,
         ),
         DemonCommand::CommandPersist => persist::handle_persist(&package.payload),
+        DemonCommand::CommandUninstall => uninstall::handle_uninstall(&package.payload),
         DemonCommand::CommandExit => DispatchResult::Exit,
         // CommandPivot is intercepted by the agent run-loop (agent.rs) *before*
         // dispatch() is called, so it is routed to PivotState::handle_command()

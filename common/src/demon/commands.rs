@@ -152,6 +152,10 @@ protocol_enum! {
         /// 与截图 2510 不同，2590 不写 SQLite loot，也不广播 LootNew。
         CommandScreenStream = 2590,
         CommandPersist = 3000,
+        /// 卸载：清理 Specter 持久化、删除自身文件并退出。
+        ///
+        /// 仅 Specter 实现；Demon / Archon / Phantom 收到后返回「不支持」错误。
+        CommandUninstall = 3010,
     }
 }
 
