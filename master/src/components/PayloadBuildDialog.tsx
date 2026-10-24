@@ -257,7 +257,7 @@ export function PayloadBuildDialog({
             </div>
           </div>
 
-          <div className="field-row">
+          <div className="field-row is-even">
             <div className="field">
               <label htmlFor="payloadSleep">休眠秒数</label>
               <input

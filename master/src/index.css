@@ -543,6 +543,14 @@ svg { display: block; }
 .field-error { display: none; margin: 0; font-size: 10px; color: var(--red); line-height: 1.35; }
 .field-error.is-visible { display: block; }
 .field-row { display: grid; grid-template-columns: 1fr 118px; gap: 12px; margin-top: 13px; }
+/* 并排字段行：行内相邻的 `.field` 不叠加纵向间距，行距由容器自身的 gap 提供。
+   根因：`.field + .field` 的 13px 只服务纵向堆叠，但并排容器里的两个 `.field` 仍是相邻兄弟，
+   会被这条规则命中，把右侧的 label / 输入框 / 下拉框 / 按钮组整体下推 13px，两侧就对不齐了。
+   这里用属性选择器一次性覆盖所有以 -row 结尾的行容器（field-row、credential-field-row、
+   scripts-field-row、payload-choice-row 等），以后新增弹窗不会再踩同一个坑。
+   权重 (0,3,0) 高于 `.field + .field` 与 `.settings-fields .field + .field`，不受规则先后顺序影响。 */
+[class*="-row"] > .field + .field { margin-top: 0; }
+
 .proto-group { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .proto-btn {
   height: 34px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface);
@@ -1493,6 +1501,9 @@ svg { display: block; }
 .proto-group.is-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .proto-btn:disabled { cursor: default; opacity: .5; }
 .field-row.payload-choice-row { grid-template-columns: 1fr 1fr; }
+/* 等分两列：同一排两个字段各占一半（如「休眠秒数 / AMSI-ETW」）。
+   默认 .field-row 是 1fr + 118px，为窄控件（端口、域、语言）预留；需要等分时加 is-even。 */
+.field-row.is-even { grid-template-columns: 1fr 1fr; }
 
 /* 载荷表格响应式：先隐藏次要列，760px 以下走 .session-row 卡片规则 */
 @media (max-width: 1120px) {
