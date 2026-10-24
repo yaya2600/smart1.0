@@ -3,6 +3,7 @@ members = [
     "master/src-tauri",
     "common",
     "teamserver",
+    # DEPRECATED：egui 旧客户端，仅只读参考；master 真机验收后物理删除（见 client/README.md）。
     "client",
     "client-cli",
     "agent/specter",
@@ -17,6 +18,7 @@ default-members = [
     "master/src-tauri",
     "common",
     "teamserver",
+    # DEPRECATED：egui 旧客户端，仅只读参考；master 真机验收后物理删除（见 client/README.md）。
     "client",
     "client-cli",
     "agent/specter",
