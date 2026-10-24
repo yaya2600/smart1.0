@@ -44,7 +44,7 @@ SmartLink 要做的不是“再写一个通用 Claude Code”，而是：
 | 领域技能 | 把操作手册、排查步骤做成可加载技能 | 是（M4） |
 | 记忆 | 记住 engagement/agent 级别的非敏感事实 | 是（M4） |
 | 外部工具 | 通过 MCP 客户端接入第三方工具 | 是（M4） |
-| 多智能体 | 规划者/执行者/审阅者分工 | 否（M5，后置） |
+| 多智能体 | 规划者/执行者/审阅者分工 | 否（M6，后置） |
 
 ### 1.2 非目标
 
@@ -960,6 +960,20 @@ max_context_tokens: 2000
 - 不要把运行时 skill 写进仓库根目录冒充开发规则；
 - 如果某条规则同时适用，分别维护、分别版本化。
 
+### 10.7 知识层（M5）：索引、记忆、知识库与长上下文
+
+M4 只解决“能存能取”，要让 AI 真正懂仓库还需要一层索引与检索。详细设计见 `docs/AI-KNOWLEDGE-PLAN.md`，要点：
+
+- **三个 namespace 一套存储**：仓库代码、知识库文档、长期记忆共用 SQLite（FTS5 + 向量 BLOB），避免三套权限、三套分页、三套评测。
+- **仓库级索引**：tree-sitter 按符号切片 + repo map。本仓库约 27.2 万行 Rust，按 3.5 字符/token 估算约 300–400 万 token，**1M 窗口装不下**，所以索引是主力、长上下文是例外。
+- **长期记忆**：只收已验证观察或人工记录；冲突保留历史，按半衰期衰减，敏感信息拒绝入库。
+- **知识库**：md/pdf/docx/html 导入，切片带 `path#ordinal` 引用，支持 `local_only` 不出境。
+- **统一检索**：BM25 + 向量 + 符号三路召回，RRF 融合；`knowledge_search` 只读工具，结果强制带引用。
+- **1M 上下文**：三档预算（128k / 400k / 1M）；deep 档需显式确认 + 费用预检，且只允许只读任务。
+- **嵌入本地跑**：默认 bge-small-zh 级别模型（约 100MB），只把命中片段发给远端模型。
+
+不做的事：跨语言类型推断、精确调用图、LSP 级语义索引。这些成本高、对当前任务收益低。
+
 ---
 
 ## 11. 模型适配层与能力边界
@@ -1325,12 +1339,24 @@ M4：
 | 回滚 | `ai.vision=false`、`ai.skills=false`、`ai.memory=false`、`ai.mcp_client=false` 分别关闭 |
 | 粗估 | 8–12 人日 |
 
-### 15.6 M5：多智能体（后置，不启动）
+### 15.6 M5：知识层与长上下文
+
+| 项 | 内容 |
+|---|---|
+| 目标 | 让 AI 能按需查仓库、查文档、查记忆，并在必要时开 1M 深读 |
+| 新增 | 长上下文三档预算、SQLite 知识库、tree-sitter 仓库索引、混合检索、`knowledge_search`、记忆增强 |
+| 关键文件 | `ai-core/src/{context_budget,knowledge,indexer,retrieve,memory}.rs`、`red-cell-copilot/src/{indexer,embed}.rs`、`automatic-test/ai/knowledge/` |
+| 详细设计 | `docs/AI-KNOWLEDGE-PLAN.md` |
+| 验收 | 本仓库索引就绪；代码/文档/记忆三类查询命中并带引用；deep 档费用闸门生效 |
+| 回滚 | `ai.knowledge=false`、`ai.deep_context=false`、`ai.memory_write=false` 分别关闭 |
+| 粗估 | 10–15 人日 |
+
+### 15.7 M6：多智能体（后置，不启动）
 
 | 项 | 内容 |
 |---|---|
 | 目标 | 规划者/执行者/审阅者分工，共享黑板，冲突控制 |
-| 前置 | M4 全部完成，且单 Agent 在 golden cases 稳定 ≥95% |
+| 前置 | M5 全部完成，且单 Agent 在 golden cases 稳定 ≥95% |
 | 状态 | 只登记 issue，不排期；`deferred`，优先级 P4 |
 | 风险 | 成本翻倍、责任不清、审批链复杂、调试困难 |
 | 决定 | 暂不实现；等单 Agent 的审批、恢复、评测稳定后再评估 |
@@ -1393,7 +1419,16 @@ M4：
 | M4 | feat(ai): 记忆存储与检索 | zone:common | P2 | M3 |
 | M4 | feat(ai): MCP 客户端（接入外部工具） | zone:client-cli | P2 | M3 |
 | M4 | docs(ai): 第三方许可证与安全说明 | zone:common | P2 | M4 |
-| M5 | feat(ai): 多智能体编排（后置） | zone:common | P4 | M4 |
+| M5 | feat(ai): 长上下文预算与 1M 深读模式 | zone:common | P1 | M4 |
+| M5 | feat(ai): 知识存储与增量索引框架 | zone:common | P1 | M4 |
+| M5 | feat(ai): 仓库级代码索引与 repo map | zone:common | P1 | 存储 |
+| M5 | feat(ai): 知识库导入、切片与引用 | zone:common | P2 | 存储 |
+| M5 | feat(ai): 长期记忆增强（冲突/衰减/去重/审计） | zone:common | P2 | M4 记忆 |
+| M5 | feat(ai): 混合检索与 knowledge_search 工具 | zone:common | P1 | 索引/知识库/记忆 |
+| M5 | feat(ai): 目标主机文件索引（可选，默认关闭） | zone:client-cli | P3 | 索引 |
+| M5 | test(ai): 知识层评测与 deep 成本对比 | zone:common | P1 | 检索 |
+| M5 | feat(ai): M5 知识层与长上下文（里程碑） | zone:common | P1 | M5 子任务 |
+| M6 | feat(ai): 多智能体编排（M6，后置） | zone:common | P4 | M5 |
 
 ### 16.4 实际登记
 
@@ -1433,9 +1468,18 @@ M4：
 | M4 | `red-cell-c2-wtn5s.27` | feat(ai): MCP 客户端（接入外部工具） | `zone:client-cli` | open |
 | M4 | `red-cell-c2-wtn5s.28` | docs(ai): 第三方许可证与安全说明 | `zone:common` | open |
 | M4 | `red-cell-c2-wtn5s.29` | feat(ai): M4 视觉、Skills、记忆与 MCP 客户端（里程碑） | `zone:client-cli` | open |
-| M5 | `red-cell-c2-wtn5s.30` | feat(ai): 多智能体编排（后置） | `zone:common` | deferred |
+| M5 | `red-cell-c2-wtn5s.31` | feat(ai): 长上下文预算与 1M 深读模式 | `zone:common` | open |
+| M5 | `red-cell-c2-wtn5s.32` | feat(ai): 知识存储与增量索引框架 | `zone:common` | open |
+| M5 | `red-cell-c2-wtn5s.33` | feat(ai): 仓库级代码索引与 repo map | `zone:common` | open |
+| M5 | `red-cell-c2-wtn5s.34` | feat(ai): 知识库导入、切片与引用 | `zone:common` | open |
+| M5 | `red-cell-c2-wtn5s.35` | feat(ai): 长期记忆增强（冲突/衰减/去重/审计） | `zone:common` | open |
+| M5 | `red-cell-c2-wtn5s.36` | feat(ai): 混合检索与 knowledge_search 工具 | `zone:common` | open |
+| M5 | `red-cell-c2-wtn5s.37` | feat(ai): 目标主机文件索引（可选，默认关闭） | `zone:client-cli` | open |
+| M5 | `red-cell-c2-wtn5s.38` | test(ai): 知识层评测与 deep 成本对比 | `zone:common` | open |
+| M5 | `red-cell-c2-wtn5s.39` | feat(ai): M5 知识层与长上下文（里程碑） | `zone:common` | open |
+| M6 | `red-cell-c2-wtn5s.30` | feat(ai): 多智能体编排（M6，后置） | `zone:common` | deferred |
 
-依赖关系已用 `br dep add` 建立，里程碑与子任务的从属关系用 `--parent` 挂到 epic。当前唯一可开工入口是 `red-cell-c2-wtn5s.1`（其余均被前置依赖阻塞）；M5 保持 `deferred`，不排期。
+依赖关系已用 `br dep add` 建立，里程碑与子任务的从属关系用 `--parent` 挂到 epic。当前唯一可开工入口是 `red-cell-c2-wtn5s.1`（其余均被前置依赖阻塞）；M6 保持 `deferred`，不排期。
 
 验收口径：每个 issue 的 `acceptance_criteria` 字段随 issue 一起存放，`br show <id>` 可查。
 
@@ -1455,7 +1499,7 @@ M4：
 | 重复执行 | 写操作重复 | 幂等键、token 单次、unknown 人工确认 |
 | MCP 客户端不兼容 | 工具不可用 | 文本 JSON + structuredContent 双输出；协议测试；版本协商 |
 | 侧车崩溃 | 运行中断 | 持久化状态；重启对账；不自动重放写操作 |
-| 范围蔓延 | 做成通用 Agent | 非目标清单；工具表收窄；M5 后置 |
+| 范围蔓延 | 做成通用 Agent | 非目标清单；工具表收窄；M6 后置 |
 | 许可证 | 分发风险 | 不直接复制 ToShell/Virga 代码；如复制补 notices；GPL 兼容审查 |
 | 性能 | UI 卡顿 | 侧车异步；流式事件；结果分页；大结果不塞 WebView |
 
@@ -1521,7 +1565,7 @@ Linux:   ~/.local/share/red-cell/ai/
 | 结果存本地还是 teamserver？ | 首版本地 | 服务端结果库 | 本地简单；跨机器共享需服务端 |
 | 视觉用截图还是实时流？ | 截图 | H.264 解码 | 截图成本低、证据清晰；实时流复杂 |
 | 是否支持本地模型？ | 支持但默认只读 | 只支持云端 | 本地模型工具调用稳定性需评测 |
-| 多智能体何时做？ | M5 后置 | 提前 | 单 Agent 未稳前做多 Agent 会放大问题 |
+| 多智能体何时做？ | M6 后置 | 提前 | 单 Agent 未稳前做多 Agent 会放大问题 |
 | 是否复制 ToShell/Virga 代码？ | 不复制，只参考设计 | vendor 代码 | 许可证/维护/供应链成本 |
 
 这些决策不阻塞 M0；M0 可以按“外部 MCP + 本地审批 + 本地结果”推进。
@@ -1763,6 +1807,6 @@ SmartLink 的 AI 能力不应该从“接哪个模型”开始，而应该从“
 3. **M2 上下文 + 评测**：让多轮调查稳定；
 4. **M3 长任务 + copilot**：让一次调查能跑几十分钟；
 5. **M4 视觉 + Skills + 记忆 + MCP 客户端**：补齐 ToShell 的缺口；
-6. **M5 多智能体**：只登记，不启动。
+6. **M6 多智能体**：只登记，不启动。
 
 这条路径的每一步都能独立验收、独立回滚，并且**不改变 agent 体积、不改变 Demon 协议、不重启 v0.4 UDP 工作**。
