@@ -589,9 +589,13 @@ impl MfH264Encoder {
         // 生产路径：先把 NV12 纹理回读到 CPU，再用普通内存样本送帧。
         // 直接包显存纹理在本机 AMD 驱动上会产出全 0xFF 的无效码流。
         if self.readback.is_some() {
-            let buffer = self.input_buffer.as_ref().ok_or_else(|| {
-                MfEncoderError::InvalidConfig("硬件 CPU 输入缓冲缺失，编码器状态不一致")
-            })?.clone();
+            let buffer = self
+                .input_buffer
+                .as_ref()
+                .ok_or_else(|| {
+                    MfEncoderError::InvalidConfig("硬件 CPU 输入缓冲缺失，编码器状态不一致")
+                })?
+                .clone();
             let readback_start = Instant::now();
             {
                 let readback = self.readback.as_ref().ok_or_else(|| {

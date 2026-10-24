@@ -712,7 +712,6 @@ impl MfSoftwareH264Encoder {
     ) -> Result<IMFMediaBuffer, MfEncoderError> {
         self.readback.copy_to_buffer(texture)
     }
-
 }
 
 /// 创建可复用的输入样本及其 MF 缓冲区。
