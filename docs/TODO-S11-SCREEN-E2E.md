@@ -199,8 +199,7 @@ DuplicateOutput(老接口)  成功
 
 1. 动态画面长稳测试：播放视频 10 分钟，验收标准为 `in_flight` 保持个位数、
    内存不涨、`encode_fps` 接近 30。
-2. Windows 靶机 10.10.10.52 实测：该机 ping 通，但 3389/22/445 均不通，
-   需先开远程通道或手动运行 `specter.exe` 回连。
+2. ~~Windows 靶机 10.10.10.52~~ → 更正为 **10.10.10.57**，已于 2026-10-24 完成 RDP/WinRM 实测（见第 10 节）。
 
 ## 9. 本轮修复：前端选中离线会话导致画面像「死帧」（2026-10-24）
 
@@ -237,3 +236,94 @@ WebSocket 连不上，canvas 不清理，旧帧就一直挂在舞台上。
 | 刷新页面（无路由参数） | 自动选中 `2f74040d`，无「屏幕流中断」弹窗 |
 
 **门禁**：`pnpm exec tsc --noEmit` 0 错误；`pnpm test` 89 passed / 0 failed。
+
+## 10. 2026-10-24 靶机 10.10.10.57 复测（S11 收口）
+
+> 靶机更正：此前记录的 10.10.10.52 作废，实际可用靶机是 **10.10.10.57**
+> （WIN2025，只开 3389 RDP / 5985 WinRM）。该机显卡是
+> `Red Hat QXL controller`（AdapterRAM=0），**没有硬件 H.264 编码单元**，
+> 所以硬编只能在带 GPU 的本机验收；靶机负责验收兜底链路和会话恢复。
+
+### 10.1 链路实测
+
+| 项 | 证据 |
+|---|---|
+| agent 在线 | `AF539987`，Hostname `WIN2025`，ExternalIP `10.10.10.57`，PID 2856，Session 1 |
+| 编码链路 | `capture="wgc" converter="cpu" hardware=false encoder="H264 Encoder MFT"` |
+| WS 直连 | 8 秒 29 帧 / 55,459 字节 / 1 关键帧，3.62 fps；meta `avc1.4d401f` |
+| 画面真实性 | PyAV 解码 23/23 帧成功，1024×768，内容是 WIN2025 桌面 + cmd 窗口 |
+| 前端 | 编码 `avc1.4d401f` / 解码 `硬件`；4 fps；累计 3.5 MB / 1588 帧；首帧 1313 ms |
+
+### 10.2 硬件解码坐实（本机 RX 580）
+
+`mediaCapabilities.decodingInfo()` 在 WebView2 里对 H.264 一律返回
+`supported=false`，不能当判据。改用 Windows GPU 引擎计数器：
+
+```
+\GPU Engine(*)\Utilization Percentage
+pid_11464_..._eng_11_engtype_videodecode
+```
+
+pid 11464 是 master（pid 10652）的 WebView2 GPU 进程。三段配对采样：
+
+| 阶段 | videodecode 利用率 |
+|---|---|
+| 停在 `#/screen` | 1.16% / 1.07% / 1.01% |
+| 切到 `#/sessions` | 0.00% / 0.00% / 0.00% |
+| 切回 `#/screen` | 1.17% / 1.17% / 1.44% |
+
+离开屏幕页归零、回来恢复，说明解码确实由 D3D11 VideoDecode 引擎执行，
+不是「只请求了 prefer-hardware」。
+
+### 10.3 RDP 断开 → 恢复自动重建
+
+用 `tsdiscon 1` 强制断开，再重新 RDP 登录。agent 日志（UTC）：
+
+```
+04:48:16.033427 INFO  stream_session: 桌面会话状态发生变化 from=Active to=Inactive
+04:48:16.033513 WARN  stream: 桌面会话已断开，暂停抓帧并清空待发队列
+04:49:11.437651 INFO  stream_session: 桌面会话状态发生变化 from=Inactive to=Active
+04:49:11.437852 INFO  stream: 桌面会话已恢复，准备重建采集管线
+04:49:11.685287 INFO  stream: 桌面会话恢复，采集管线已重建 capture="wgc"
+```
+
+重建耗时 **248 ms**。重建后 WS 恢复 3.62 fps，前端画面显示 RDP 桌面
+（WIN2025 + cmd 窗口），不是冻结的旧帧。
+
+### 10.4 3 分钟长稳采样
+
+| 时刻 | agent 内存 | master 内存 |
+|---|---:|---:|
+| 12:50:22 | 82.8 MB | 1300 MB |
+| 12:50:53 | 80.0 MB | 1300 MB |
+| 12:51:24 | 76.9 MB | 1298 MB |
+| 12:51:55 | 63.1 MB | 1299 MB |
+| 12:52:26 | 56.7 MB | 1300 MB |
+| 12:52:57 | 50.9 MB | 1299 MB |
+
+最终编码统计（04:53:17）：
+
+```
+submitted=1460 encoded=1460 delivered=1007 queued=0 dropped=0
+dropped_keyframes=0 captured_frames=570 in_flight=0 skipped_frames=0
+encode_fps=3.79 capture_ms=6.67 convert_ms=4.70 send_ms=7.58
+```
+
+agent 内存持续回落，`in_flight=0`、`dropped=0`，无泄漏、无积压。
+静态桌面下 3.8 fps 是「有变化才发帧」的正常表现，不是掉帧。
+
+### 10.5 顺带修复
+
+靶机计划任务 `SmartLinkSpecterS11` 的 XML 原本是 `<Triggers />`，
+重启后不会自启。已补 `<LogonTrigger><UserId>WIN2025\Administrator</UserId></LogonTrigger>`。
+该任务只用于测试，验收后已删除。
+
+### 10.6 结论
+
+- **S11 靶机侧收口**：WGC 采集 → CPU NV12 → 软件 H.264 → WS → 前端
+  硬件解码，端到端通过；RDP 断开/恢复 248 ms 自愈。
+- **硬件编码未在靶机验收**：QXL 虚拟显卡没有硬编单元，属环境限制。
+  硬编已在本机 RX 580 上用 `mf_encoder_probe` 和实时流日志验收过
+  （`hardware=true encoder="AMDh264Encoder"`，`in_flight=0~1`，`dropped=0`）。
+- **仍需补的动态长稳**：播放视频 10 分钟、`encode_fps` 接近 30 的测试
+  还没有做；靶机是虚拟显卡，做这个测试意义有限，建议放到有 GPU 的机器。
