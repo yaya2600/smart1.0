@@ -1885,6 +1885,8 @@ svg { display: block; }
 }
 
 /* ── 脚本仓库：左列表 + 右编辑器/执行区 ───────────────────── */
+/* 页头右侧操作区：搜索框与「新建脚本」保持同一行，窄屏再换行。 */
+.scripts-panel .panel-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .scripts-body {
   flex: 1 1 auto; min-height: 0; overflow: hidden;
   display: grid; grid-template-columns: 280px minmax(0, 1fr);
