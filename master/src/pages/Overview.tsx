@@ -20,6 +20,7 @@ import { IconInbox, IconSearch, IconSortArrow, IconWarning } from "../components
 import { FilterMenu, SessionRow } from "../components/SessionPanel";
 import { BatchSessionBar } from "../components/BatchSessionBar";
 import { BatchSessionDialog } from "../components/BatchSessionDialog";
+import { BatchUninstallDialog } from "../components/BatchUninstallDialog";
 import { useBatchSelection } from "../lib/useBatchSelection";
 import {
   batchDeleteAgents,
@@ -27,6 +28,15 @@ import {
   summarizeBatchResults,
   type BatchDeleteMode,
 } from "../lib/batchAgentActions";
+import {
+  DEFAULT_UNINSTALL_DELAY_SECONDS,
+  UNINSTALL_MODE_FLAGS,
+  batchUninstallAgents,
+  batchUninstallMessage,
+  canUninstallSession,
+  summarizeBatchUninstallResults,
+  type UninstallMode,
+} from "../lib/uninstallAgent";
 import { useToast } from "../components/ui/toast";
 
 /** 系统页签定义：顺序即原型 segmented 中按钮顺序。 */
@@ -161,6 +171,15 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   const [batchRunning, setBatchRunning] = useState(false);
   // 批量进度；null 表示尚未开始
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  // 批量卸载确认弹窗是否打开
+  const [batchUninstallOpen, setBatchUninstallOpen] = useState(false);
+  // 批量卸载请求是否进行中
+  const [batchUninstallRunning, setBatchUninstallRunning] = useState(false);
+  // 批量卸载进度；null 表示尚未开始
+  const [batchUninstallProgress, setBatchUninstallProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   // 全局 Toast：批量结果按成功 / 部分失败 / 全失败三色提示
   const showToast = useToast();
 
@@ -183,6 +202,9 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   );
   const pickedActive = pickedRows.filter((row) => row.status === "active").length;
   const pickedSleep = pickedRows.length - pickedActive;
+  // 批量卸载只认「Specter + 在线」；其余会话在弹窗里明确标为跳过
+  const pickedUninstallable = pickedRows.filter(canUninstallSession);
+  const pickedUninstallSkipped = pickedRows.length - pickedUninstallable.length;
   // 全是离线记录时默认「仅删除记录」：对收不到命令的 agent 做优雅结束只会白等
   const defaultBatchMode: BatchDeleteMode =
     pickedRows.length > 0 && pickedActive === 0 ? "deregister" : "graceful";
@@ -338,6 +360,41 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
     }
   };
 
+  /**
+   * 确认批量卸载：只对 Specter 在线会话下发 3010。
+   *
+   * 非 Specter / 离线会话一律跳过，并在 Toast 里报告跳过数量，
+   * 避免操作员以为所有选中项都被执行了。
+   */
+  const runBatchUninstall = async (mode: UninstallMode) => {
+    if (batchUninstallRunning) return;
+    const ids = pickedUninstallable.map((row) => row.id);
+    if (ids.length === 0) return;
+
+    setBatchUninstallRunning(true);
+    setBatchUninstallProgress({ done: 0, total: ids.length });
+    try {
+      const results = await batchUninstallAgents(
+        ids,
+        UNINSTALL_MODE_FLAGS[mode],
+        DEFAULT_UNINSTALL_DELAY_SECONDS,
+        (done, total) => setBatchUninstallProgress({ done, total }),
+      );
+      const summary = summarizeBatchUninstallResults(results);
+      showToast(batchUninstallMessage(summary, pickedUninstallSkipped), summary.tone);
+      // 只保留失败项；成功的会话会随 Agent 退出在下一轮刷新里变为离线
+      selection.retainOnly(new Set(summary.failedIds));
+      setBatchUninstallOpen(false);
+      await refresh();
+    } catch (error) {
+      // 逐条请求已在 batchUninstallAgentsWith 内捕获；这里兜底整体异常
+      showToast("批量卸载失败：" + summarizeError(String(error)), "error");
+    } finally {
+      setBatchUninstallRunning(false);
+      setBatchUninstallProgress(null);
+    }
+  };
+
   return (
     <section className="sessions" id="sessionsPanel" aria-label="会话列表">
       {/* 面板头：页签 + 两个筛选菜单 + 搜索框 */}
@@ -409,9 +466,10 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
       {pickedRows.length > 0 ? (
         <BatchSessionBar
           count={pickedRows.length}
-          running={batchRunning}
+          running={batchRunning || batchUninstallRunning}
           onClear={selection.clear}
           onOpen={() => setBatchOpen(true)}
+          onOpenUninstall={() => setBatchUninstallOpen(true)}
         />
       ) : null}
 
@@ -514,6 +572,19 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
           progress={batchProgress}
           onClose={() => setBatchOpen(false)}
           onConfirm={(mode) => void runBatch(mode)}
+        />
+      ) : null}
+
+      {/* 批量卸载弹窗：只处理 Specter 在线会话，其余项在弹窗内标为跳过 */}
+      {batchUninstallOpen ? (
+        <BatchUninstallDialog
+          selectedCount={pickedRows.length}
+          readyCount={pickedUninstallable.length}
+          skippedCount={pickedUninstallSkipped}
+          running={batchUninstallRunning}
+          progress={batchUninstallProgress}
+          onClose={() => setBatchUninstallOpen(false)}
+          onConfirm={(mode) => void runBatchUninstall(mode)}
         />
       ) : null}
     </section>

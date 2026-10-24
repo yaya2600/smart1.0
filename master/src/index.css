@@ -501,6 +501,11 @@ svg { display: block; }
   font-size: 11.5px; font-weight: 600; transition: background .15s, border-color .15s;
 }
 .danger-btn:hover { background: var(--red-soft); border-color: #e9bcbc; }
+/* 两个危险按钮上下排列时留出间距，避免误点相邻按钮 */
+.danger-btn + .danger-btn { margin-top: 8px; }
+/* 不支持卸载的会话：按钮保留但明确置灰，title 里写原因 */
+.danger-btn:disabled { cursor: default; opacity: .5; }
+.danger-btn:disabled:hover { background: #fff; border-color: #f0cfcf; }
 .danger-note { margin: 7px 0 0; font-size: 9.5px; line-height: 1.5; color: var(--text-3); }
 
 /* ============================================================
@@ -2031,7 +2036,7 @@ svg { display: block; }
 .batch-info { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex-wrap: wrap; }
 .batch-count { font-size: 11.5px; font-weight: 700; color: var(--accent-strong); white-space: nowrap; }
 .batch-hint { font-size: 10px; color: var(--text-3); }
-.batch-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.batch-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; flex-wrap: wrap; }
 
 /* 批量弹窗：比单行确认更宽，容纳三种模式的说明文字 */
 .batch-dialog { width: 460px; }

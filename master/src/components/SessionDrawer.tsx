@@ -23,7 +23,15 @@ import {
   killAgent,
 } from "../lib/sessionActions";
 import type { SessionRecord } from "../lib/sessionTypes";
+import {
+  canUninstallSession,
+  uninstallAgent,
+  uninstallUnavailableReason,
+  UNINSTALL_MODE_FLAGS,
+  type UninstallMode,
+} from "../lib/uninstallAgent";
 import { KillSessionDialog } from "./KillSessionDialog";
+import { UninstallSessionDialog } from "./UninstallSessionDialog";
 import { ProcessListDialog } from "./ProcessListDialog";
 import { IconClose, IconFolder, IconList, IconMonitor, IconTerminal, IconWarning } from "./icons";
 import { useToast } from "./ui/toast";
@@ -32,6 +40,7 @@ import { useToast } from "./ui/toast";
 type DrawerDialog =
   | { kind: "process" }
   | { kind: "kill" }
+  | { kind: "uninstall" }
   | null;
 
 /**
@@ -62,6 +71,8 @@ export function SessionDrawer({
   const [dialog, setDialog] = useState<DrawerDialog>(null);
   // 结束会话请求是否进行中
   const [killing, setKilling] = useState(false);
+  // 卸载命令下发是否进行中
+  const [uninstalling, setUninstalling] = useState(false);
 
   // 最近活动：null=尚未返回，[]=确实没有记录
   const [activity, setActivity] = useState<AuditRecord[] | null>(null);
@@ -84,6 +95,7 @@ export function SessionDrawer({
   useEffect(() => {
     setDialog(null);
     setKilling(false);
+    setUninstalling(false);
   }, [agentId]);
 
   // 读取该 agent 的真实审计记录；卸载或切换 agent 后丢弃迟到响应
@@ -143,6 +155,31 @@ export function SessionDrawer({
       show(`结束会话失败：${describeAgentTaskError(error)}`, "error");
     } finally {
       setKilling(false);
+    }
+  };
+
+  /**
+   * 下发 Specter 卸载命令（3010）。
+   *
+   * 成功只代表任务已入队，不代表 Agent 已经清理完成；真正的结果会在
+   * 交互终端的输出里出现。完整卸载会关闭弹窗但保留抽屉，方便操作员
+   * 继续观察会话状态。
+   */
+  const handleUninstall = async (mode: UninstallMode) => {
+    setUninstalling(true);
+    try {
+      await uninstallAgent(row.id, UNINSTALL_MODE_FLAGS[mode]);
+      show(
+        mode === "full"
+          ? "已下发完整卸载命令，Agent 将在回包后退出"
+          : "已下发持久化清理命令，Agent 保持运行",
+        "success",
+      );
+      setDialog(null);
+    } catch (error) {
+      show(`卸载命令下发失败：${describeAgentTaskError(error)}`, "error");
+    } finally {
+      setUninstalling(false);
     }
   };
 
@@ -300,7 +337,22 @@ export function SessionDrawer({
               <IconWarning className="i-14" />
               结束会话
             </button>
-            <p className="danger-note">将终止 Agent 进程或移除会话，无法撤销。</p>
+            <button
+              className="danger-btn"
+              onClick={() => setDialog({ kind: "uninstall" })}
+              disabled={!canUninstallSession(row)}
+              title={
+                uninstallUnavailableReason(row) ??
+                "清理持久化并删除 Agent 自身文件（仅 Specter）"
+              }
+            >
+              <IconWarning className="i-14" />
+              卸载 Agent（Specter）
+            </button>
+            <p className="danger-note">
+              卸载会清理注册表 Run 键、启动目录脚本与 PowerShell profile，
+              完整模式还会删除 exe；仅 Specter 在线会话可用。
+            </p>
           </section>
         </div>
       </aside>
@@ -319,6 +371,14 @@ export function SessionDrawer({
           killing={killing}
           onClose={() => setDialog(null)}
           onConfirm={handleKill}
+        />
+      ) : null}
+      {dialog?.kind === "uninstall" ? (
+        <UninstallSessionDialog
+          row={row}
+          uninstalling={uninstalling}
+          onClose={() => setDialog(null)}
+          onConfirm={handleUninstall}
         />
       ) : null}
     </div>

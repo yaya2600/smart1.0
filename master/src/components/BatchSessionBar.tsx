@@ -12,10 +12,18 @@ export interface BatchSessionBarProps {
   onClear: () => void;
   /** 打开批量处理确认弹窗 */
   onOpen: () => void;
+  /** 打开批量卸载确认弹窗（只对选中的 Specter 在线会话生效） */
+  onOpenUninstall: () => void;
 }
 
 /** 会话批量操作工具条。 */
-export function BatchSessionBar({ count, running, onClear, onOpen }: BatchSessionBarProps) {
+export function BatchSessionBar({
+  count,
+  running,
+  onClear,
+  onOpen,
+  onOpenUninstall,
+}: BatchSessionBarProps) {
   return (
     <div className="batch-bar" role="region" aria-label="批量操作">
       <div className="batch-info">
@@ -30,6 +38,16 @@ export function BatchSessionBar({ count, running, onClear, onOpen }: BatchSessio
         <button type="button" className="btn btn-danger-soft" onClick={onOpen} disabled={running}>
           <IconWarning className="i-12" />
           结束会话…
+        </button>
+        <button
+          type="button"
+          className="btn btn-danger-soft"
+          onClick={onOpenUninstall}
+          disabled={running}
+          title="只对选中的 Specter 在线会话下发 3010 卸载命令"
+        >
+          <IconWarning className="i-12" />
+          卸载 Specter…
         </button>
       </div>
     </div>
