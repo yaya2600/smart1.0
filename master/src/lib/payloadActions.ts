@@ -2,7 +2,7 @@
 //
 // 与 listenerActions 同一分层：只负责把界面输入翻译成 REST 请求，
 // 并把 Rust 代理层抛出的 HTTP 错误翻译成可读中文，不持有 React 状态。
-import { apiDownload, apiGetJson, apiSendJson, withTimeout } from "./apiClient.ts";
+import { apiDownload, apiGet, apiGetJson, apiSendJson, withTimeout } from "./apiClient.ts";
 import { httpStatusMessage, parseHttpError } from "./apiError.ts";
 import type {
   ApiPayloadCapabilities,
@@ -121,6 +121,20 @@ export async function importPayload(input: PayloadImportInput): Promise<PayloadI
   return response;
 }
 
+/**
+ * 导出 Phantom 的 Linux 构建脚本（纯文本）。
+ *
+ * 方案 B：正式 teamserver 仍在本机，Linux 机器只负责编译。脚本由服务端按
+ * 监听器配置生成，内含回连地址、ECDH 公钥与初始化密钥，因此只应落到本机
+ * 下载目录，拷到构建机后 chmod 600 并在构建完成后删除。
+ */
+export async function getPhantomBuildScript(listener: string): Promise<string> {
+  return withTimeout(
+    apiGet(`${PAYLOADS_PATH}/build-script?listener=${encodeURIComponent(listener)}`),
+    QUERY_TIMEOUT_MS,
+  );
+}
+
 /** 删除 teamserver 上的一条载荷构建记录及其产物；成功返回空响应。 */
 export async function deletePayload(id: string): Promise<void> {
   await withTimeout(
@@ -164,6 +178,10 @@ const ERROR_LABELS: Record<string, string> = {
   invalid_payload_name: "文件名必须以 phantom 开头",
   payload_import_failed: "导入载荷失败",
   payload_import_listener_lookup_failed: "读取监听器失败，无法确认产物归属",
+  unsupported_listener: "该监听器不支持 Phantom 构建",
+  build_script_failed: "生成构建脚本失败",
+  build_script_listener_lookup_failed: "读取监听器失败，无法生成构建脚本",
+  ecdh_keypair_load_failed: "读取监听器 ECDH 密钥失败",
 };
 
 /** 需要附带服务端原文的错误码：具体原因对排查有价值。 */

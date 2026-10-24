@@ -1,7 +1,7 @@
 //! Payload build, download, cache management, and webhook-stats REST handlers.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
@@ -1067,6 +1067,165 @@ pub(super) async fn delete_payload(
             )
         }
     }
+}
+
+// ── Phantom 外部构建脚本 ─────────────────────────────────────────────────────
+
+/// `GET /payloads/build-script` 的查询参数。
+#[derive(Debug, Deserialize)]
+pub(super) struct PayloadBuildScriptQuery {
+    /// 目标监听器名；脚本会把该监听器的回连参数固化到 Phantom 产物里。
+    listener: String,
+}
+
+/// 导出 Phantom 的 Linux 构建脚本。
+///
+/// 方案 B：teamserver 只部署在本机，Linux 机器只负责编译。脚本把当前
+/// 监听器的回连地址、ECDH 公钥和初始化密钥写成 `export`，构建机执行后
+/// cargo 会在编译期把它们固化进二进制。脚本体含密钥，因此：
+/// - 仅对可执行任务的操作员开放，并再次校验监听器授权；
+/// - 审计只记录环境变量键名，绝不记录值；
+/// - 响应强制作为附件下载，避免浏览器直接内联展示。
+#[utoipa::path(
+    get,
+    path = "/payloads/build-script",
+    context_path = "/api/v1",
+    tag = "payloads",
+    security(("api_key" = [])),
+    params(
+        ("listener" = String, Query, description = "Listener name whose callback settings will be baked into Phantom")
+    ),
+    responses(
+        (status = 200, description = "Shell script that builds Phantom with the listener settings", content_type = "text/x-shellscript"),
+        (status = 400, description = "Listener protocol cannot be used by Phantom", body = ApiErrorBody),
+        (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
+        (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
+        (status = 404, description = "Listener not found", body = ApiErrorBody),
+        (status = 429, description = "Rate limit exceeded", body = ApiErrorBody),
+        (status = 500, description = "Internal server error while preparing the script", body = ApiErrorBody),
+    )
+)]
+pub(super) async fn get_phantom_build_script(
+    State(state): State<TeamserverState>,
+    identity: TaskAgentApiAccess,
+    Query(params): Query<PayloadBuildScriptQuery>,
+) -> Response {
+    // 与构建、导入接口保持同一授权顺序：先确认监听器可被当前操作员使用，
+    // 避免通过 404/403 差异探测其他分组的监听器是否存在。
+    if let Err(err) =
+        authorize_listener_access(&state.database, &identity.key_id, &params.listener).await
+    {
+        return authorization_error_to_response(err);
+    }
+
+    let summary = match state.listeners.summary(&params.listener).await {
+        Ok(summary) => summary,
+        Err(ListenerManagerError::ListenerNotFound { .. }) => {
+            return json_error_response(
+                StatusCode::NOT_FOUND,
+                "listener_not_found",
+                format!("listener '{}' not found", params.listener),
+            );
+        }
+        Err(err) => {
+            tracing::error!(listener = %params.listener, error = %err, "listener lookup failed while exporting build script");
+            return json_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "build_script_listener_lookup_failed",
+                format!("failed to look up listener '{}': {err}", params.listener),
+            );
+        }
+    };
+
+    // 与正常构建共用同一 ECDH 取键逻辑：非 legacy HTTP 监听器才注入公钥，
+    // 数据库错误必须显式失败，不能悄悄产出没有 ECDH 的脚本。
+    let ecdh_pub_key = match ecdh_pub_key_for_archon_build(
+        "Phantom",
+        &summary.config,
+        &params.listener,
+        &state.database,
+    )
+    .await
+    {
+        Ok(key) => key,
+        Err(message) => {
+            return json_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ecdh_keypair_load_failed",
+                message,
+            );
+        }
+    };
+
+    let env_vars = match crate::payload_builder::rust_agent::rust_agent_build_env(
+        &summary.config,
+        "PHANTOM",
+        &state.profile.demon,
+        ecdh_pub_key,
+    )
+    .await
+    {
+        Ok(vars) => vars,
+        Err(crate::payload_builder::PayloadBuildError::InvalidRequest { message }) => {
+            // SMB / DNS / 外部监听器不提供 Phantom 所需的 HTTP 回调地址，
+            // 这是请求本身不适用，不是服务端故障。
+            return json_error_response(StatusCode::BAD_REQUEST, "unsupported_listener", message);
+        }
+        Err(err) => {
+            tracing::error!(listener = %params.listener, error = %err, "failed to prepare Phantom build environment");
+            return json_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "build_script_failed",
+                err.to_string(),
+            );
+        }
+    };
+
+    let script = crate::payload_builder::rust_agent::render_phantom_build_script(
+        &params.listener,
+        &env_vars,
+        ecdh_pub_key.is_some(),
+    );
+    let filename = crate::payload_builder::rust_agent::build_script_filename(&params.listener);
+
+    // 审计只收集键名：值里可能含初始化密钥和证书 PEM，不能落库。
+    let env_keys = env_vars.iter().map(|(key, _)| Value::String(key.clone())).collect::<Vec<_>>();
+    record_audit_entry(
+        &state.database,
+        &state.webhooks,
+        &identity.key_id,
+        "payload.build_script",
+        "payload",
+        None,
+        audit_details(
+            AuditResultStatus::Success,
+            None,
+            Some("export"),
+            Some(parameter_object([
+                ("listener", Value::String(params.listener.clone())),
+                ("env_keys", Value::Array(env_keys)),
+            ])),
+        ),
+    )
+    .await;
+
+    tracing::info!(
+        listener = %params.listener,
+        ecdh = ecdh_pub_key.is_some(),
+        env_count = env_vars.len(),
+        "exported Phantom build script"
+    );
+
+    let content_disposition = format!("attachment; filename=\"{filename}\"");
+    (
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, "text/x-shellscript; charset=utf-8"),
+            (CONTENT_DISPOSITION, content_disposition.as_str()),
+        ],
+        script,
+    )
+        .into_response()
 }
 
 #[utoipa::path(

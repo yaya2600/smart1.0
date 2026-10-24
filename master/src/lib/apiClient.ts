@@ -153,6 +153,16 @@ export async function probeConnection(connection: ServerConnection): Promise<Pro
     message: raw.message,
   };
 }
+/**
+ * 把导出的构建脚本文本写到系统下载目录，返回最终绝对路径。
+ *
+ * 脚本含初始化密钥，落盘位置由 Rust 侧固定为下载目录，
+ * 前端不允许指定路径，避免误写到系统目录。
+ */
+export async function saveBuildScript(filename: string, content: string): Promise<string> {
+  return tauriInvoke<string>("save_build_script", { filename, content });
+}
+
 /** 经 Rust 代理请求 teamserver 的 GET 接口，返回原始 JSON 文本。 */
 export async function apiGet(path: string): Promise<string> {
   return tauriInvoke<string>("api_get", { path });

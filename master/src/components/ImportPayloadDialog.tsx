@@ -252,10 +252,10 @@ export function ImportPayloadDialog({
             <code>{BUILD_COMMAND}</code>
             <p className="import-plan-path">产物：{BUILD_ARTIFACT}</p>
             <p className="import-plan-warn">
-              直接这样编译不会带上回连参数，产物只能存档。要能上线，请在 10.10.10.7 部署同版本
-              teamserver 后用「新建载荷」构建（自动注入监听器参数），或手工注入
-              PHANTOM_CALLBACK_URL / PHANTOM_LISTENER_PUB_KEY / PHANTOM_INIT_SECRET 后再编译。
-              把产物拷回本机（如 scp）后在此导入。
+              直接这样编译不会带上回连参数，产物只能存档。请在「载荷管理」点「导出构建脚本」，
+              把生成的构建脚本（phantom-build-*.sh）拷到 10.10.10.7 执行（自动注入监听器参数），再把产物
+              拷回本机（如 scp）后在此导入。确实要手工编译时，至少注入 PHANTOM_CALLBACK_URL /
+              PHANTOM_LISTENER_PUB_KEY / PHANTOM_INIT_SECRET 三个变量。
             </p>
           </div>
 

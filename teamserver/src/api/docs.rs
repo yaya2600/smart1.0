@@ -70,6 +70,7 @@ pub(super) struct ApiInfoResponse {
         super::payload::list_payloads,
         super::payload::submit_payload_build,
         super::payload::import_payload,
+        super::payload::get_phantom_build_script,
         super::payload::get_payload_job,
         super::payload::download_payload,
         super::payload::flush_payload_cache,

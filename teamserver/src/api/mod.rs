@@ -123,6 +123,7 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/payloads/capabilities", get(payload::get_payload_capabilities))
         .route("/payloads/build", post(payload::submit_payload_build))
         .route("/payloads/import", post(payload::import_payload))
+        .route("/payloads/build-script", get(payload::get_phantom_build_script))
         .route("/payloads/jobs/{job_id}", get(payload::get_payload_job))
         .route("/payloads/{id}", delete(payload::delete_payload))
         .route("/payloads/{id}/download", get(payload::download_payload))

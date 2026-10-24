@@ -9,7 +9,7 @@ mod demon_config;
 pub(crate) mod ecdh;
 mod formats;
 mod pe_patch;
-mod rust_agent;
+pub(crate) mod rust_agent;
 mod toolchain;
 
 pub use cache::PayloadCache;

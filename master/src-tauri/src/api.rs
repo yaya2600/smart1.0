@@ -437,6 +437,30 @@ pub async fn api_download(
     Ok(target.display().to_string())
 }
 
+/// 落盘导出的构建脚本文本，返回最终绝对路径。
+///
+/// 脚本含初始化密钥，只写系统下载目录（不可用时退到 downloads/），
+/// 不接受前端传入任意目录，避免被参数诱导覆盖系统文件。
+#[tauri::command]
+pub async fn save_build_script(
+    app: AppHandle,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    let dir = match app.path().download_dir() {
+        Ok(dir) => dir,
+        Err(_) => std::env::current_dir()
+            .map_err(|error| format!("failed to resolve current dir: {error}"))?
+            .join(DOWNLOAD_FALLBACK_DIR),
+    };
+    if !dir.exists() {
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("failed to create {}: {error}", dir.display()))?;
+    }
+    let target = save_bytes_to_dir(&dir, &filename, content.as_bytes())?;
+    Ok(target.display().to_string())
+}
+
 /// 把一段二进制写入指定目录，返回最终落盘路径。
 ///
 /// 统一在这里做三件事：确认目录存在、清洗文件名、同名文件追加序号。

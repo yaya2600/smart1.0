@@ -90,6 +90,7 @@ pub fn run() {
             api::api_get,
             api::api_request,
             api::api_download,
+            api::save_build_script,
             api::api_download_to,
             api::api_download_stream,
             screen_ws::screen_ws_open,

@@ -1820,3 +1820,224 @@ async fn analyst_cannot_import_payload() {
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+
+// ── GET /payloads/build-script：Phantom 外部构建脚本 ─────────────────
+
+/// 读取纯文本响应体；脚本接口返回 shell 文本而不是 JSON。
+async fn read_script_text(response: axum::response::Response) -> String {
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("script body");
+    String::from_utf8(bytes.to_vec()).expect("script must be valid utf-8")
+}
+
+#[tokio::test]
+async fn build_script_contains_required_exports() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let listener = "script-http";
+    create_import_listener(&app, listener).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/payloads/build-script?listener={listener}"))
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(content_type.contains("text/x-shellscript"), "unexpected content-type: {content_type}");
+
+    let script = read_script_text(response).await;
+    assert!(script.starts_with("#!/usr/bin/env bash\n"));
+    assert!(script.contains("export PHANTOM_CALLBACK_URL="));
+    // 非 legacy HTTP 监听器必须注入 ECDH 公钥，否则产物握手没有会话保护。
+    assert!(script.contains("export PHANTOM_LISTENER_PUB_KEY="));
+    assert!(script.contains("cargo build --release -p phantom --target x86_64-unknown-linux-musl"));
+    assert!(script.contains("chmod 600"));
+}
+
+#[tokio::test]
+async fn build_script_escapes_single_quote_in_listener_values() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let listener = "script-quote";
+    // 监听器配置里的 User-Agent 直接进入 export 语句，含单引号时必须转义，
+    // 否则构建机执行脚本会提前结束字面量并执行后续内容。
+    let body = format!(
+        r#"{{"protocol":"http","config":{{"name":"{listener}","hosts":["127.0.0.1"],"host_bind":"127.0.0.1","host_rotation":"round-robin","port_bind":{},"uris":["/"],"secure":false,"user_agent":"a'b"}}}}"#,
+        free_tcp_port()
+    );
+    let response = app
+        .clone()
+        .oneshot(create_listener_request(&body, "secret-admin"))
+        .await
+        .expect("create listener response");
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/payloads/build-script?listener={listener}"))
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let script = read_script_text(response).await;
+    assert!(script.contains("export PHANTOM_USER_AGENT='a'\\''b'"));
+}
+
+#[tokio::test]
+async fn legacy_listener_script_omits_ecdh_public_key() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let listener = "script-legacy";
+    let body = format!(
+        r#"{{"protocol":"http","config":{{"name":"{listener}","hosts":["127.0.0.1"],"host_bind":"127.0.0.1","host_rotation":"round-robin","port_bind":{},"uris":["/"],"secure":false,"legacy_mode":true}}}}"#,
+        free_tcp_port()
+    );
+    let response = app
+        .clone()
+        .oneshot(create_listener_request(&body, "secret-admin"))
+        .await
+        .expect("create listener response");
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/payloads/build-script?listener={listener}"))
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let script = read_script_text(response).await;
+    assert!(!script.contains("PHANTOM_LISTENER_PUB_KEY"));
+    assert!(script.contains("未注入 ECDH 公钥"));
+}
+
+#[tokio::test]
+async fn build_script_returns_404_for_unknown_listener() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/payloads/build-script?listener=missing-listener")
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(read_json(response).await["error"]["code"], "listener_not_found");
+}
+
+#[tokio::test]
+async fn build_script_rejects_non_http_listener() {
+    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let listener = "script-smb";
+    let response = app
+        .clone()
+        .oneshot(create_listener_request(
+            &smb_listener_json(listener, "smartlink-pipe"),
+            "secret-admin",
+        ))
+        .await
+        .expect("create listener response");
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/payloads/build-script?listener={listener}"))
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read_json(response).await["error"]["code"], "unsupported_listener");
+}
+
+#[tokio::test]
+async fn analyst_cannot_export_build_script() {
+    let app =
+        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/payloads/build-script?listener=any")
+                .header(API_KEY_HEADER, "secret-analyst")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn build_script_audit_records_keys_but_not_secret_values() {
+    // 默认 test_profile 没有初始化密钥；这里显式注入一个可识别值，
+    // 用来证明审计只落键名，不落密钥本体和回连地址。
+    let secret = "audit-leak-canary-0123456789";
+    let mut profile = test_profile(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)));
+    profile.demon.init_secret = Some(zeroize::Zeroizing::new(secret.to_owned()));
+    let database = Database::connect_in_memory().await.expect("database");
+    let app = build_router_from_profile(profile, database).await;
+
+    let listener = "script-audit";
+    create_import_listener(&app, listener).await;
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/payloads/build-script?listener={listener}"))
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let script = read_script_text(response).await;
+    assert!(script.contains("export PHANTOM_INIT_SECRET="));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/audit?action=payload.build_script&limit=1")
+                .header(API_KEY_HEADER, "secret-admin")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("audit response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    let parameters = &body["items"][0]["parameters"];
+    let keys = parameters["env_keys"].as_array().expect("env_keys array");
+    assert!(keys.iter().any(|value| value == "PHANTOM_INIT_SECRET"));
+    assert!(keys.iter().any(|value| value == "PHANTOM_CALLBACK_URL"));
+
+    let serialized = body.to_string();
+    assert!(!serialized.contains(secret), "audit log must not contain the init secret");
+    assert!(
+        !serialized.contains("http://127.0.0.1"),
+        "audit log must not contain environment values"
+    );
+}

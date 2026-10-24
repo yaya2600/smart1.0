@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { IconDownload, IconInbox, IconRadar, IconWarning } from "../components/icons";
 import { DeletePayloadDialog } from "../components/DeletePayloadDialog";
+import { ExportBuildScriptDialog, buildScriptFilename } from "../components/ExportBuildScriptDialog";
 import { ImportPayloadDialog } from "../components/ImportPayloadDialog";
 import { PayloadBuildDialog } from "../components/PayloadBuildDialog";
 import { PayloadRow } from "../components/PayloadRow";
@@ -13,6 +14,7 @@ import {
   deletePayload,
   downloadPayload,
   getPayloadJob,
+  getPhantomBuildScript,
   importPayload,
   payloadErrorMessage,
   submitPayloadBuild,
@@ -34,6 +36,7 @@ import { formatClock } from "../lib/listenerFormat";
 import { useListeners } from "../lib/useListeners";
 import { usePayloadCapabilities } from "../lib/usePayloadCapabilities";
 import { usePayloads } from "../lib/usePayloads";
+import { saveBuildScript } from "../lib/apiClient";
 
 /** 格式筛选：all=全部，其余按产物格式过滤。 */
 type FormatFilter = "all" | PayloadFormat;
@@ -94,6 +97,10 @@ export function Payloads() {
   const [importOpen, setImportOpen] = useState(false);
   // 导入请求进行中：禁用弹窗提交与关闭
   const [importing, setImporting] = useState(false);
+  // 导出构建脚本弹窗开关
+  const [exportOpen, setExportOpen] = useState(false);
+  // 导出构建脚本进行中：禁用弹窗提交与关闭
+  const [exporting, setExporting] = useState(false);
   // 提交请求进行中：禁用弹窗提交与关闭
   const [submitting, setSubmitting] = useState(false);
   // 当前跟踪的构建任务；null 表示没有进行中/待查看的任务
@@ -240,6 +247,30 @@ export function Payloads() {
     }
   };
 
+  /**
+   * 导出 Phantom 构建脚本：服务端按监听器生成文本，Rust 侧落盘到下载目录。
+   *
+   * 脚本含初始化密钥，所以不在前端拼接或展示全文，只提示最终绝对路径；
+   * 落盘失败或服务端拒绝时保留弹窗，用户可换监听器后重试。
+   */
+  const handleExportScript = async (listener: string) => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const script = await getPhantomBuildScript(listener);
+      if (!script.includes("cargo build --release -p phantom")) {
+        throw new Error("服务端返回的内容不是 Phantom 构建脚本");
+      }
+      const saved = await saveBuildScript(buildScriptFilename(listener), script);
+      setExportOpen(false);
+      toast(`构建脚本已保存到 ${saved}`, "success");
+    } catch (err) {
+      toast(payloadErrorMessage(err), "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   /** 下载产物：Rust 侧落盘到系统下载目录并返回绝对路径。 */
   const handleDownload = async (payload: { id: string; name: string }) => {
     if (downloadingId !== null) return;
@@ -311,6 +342,15 @@ export function Payloads() {
         </div>
         <div className="panel-actions">
           <span className="payload-sync">最后同步 {formatClock(lastUpdated)}</span>
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => setExportOpen(true)}
+            disabled={listeners.length === 0}
+            title={listeners.length === 0 ? "请先创建监听器" : undefined}
+          >
+            导出构建脚本
+          </button>
           <button
             type="button"
             className="btn btn-soft"
@@ -462,6 +502,17 @@ export function Payloads() {
             if (deletingId === null) setDeleteTarget(null);
           }}
           onConfirm={() => void handleDeleteConfirm()}
+        />
+      ) : null}
+
+      {exportOpen ? (
+        <ExportBuildScriptDialog
+          listeners={listeners}
+          exporting={exporting}
+          onClose={() => {
+            if (!exporting) setExportOpen(false);
+          }}
+          onSubmit={(listener) => void handleExportScript(listener)}
         />
       ) : null}
 
