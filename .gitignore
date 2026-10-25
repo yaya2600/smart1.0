@@ -89,3 +89,6 @@ teamserver-40056-restore.log
 
 # Phantom 交叉编译产物（本机生成，不入库）
 agent/phantom/dist/
+
+# profile 手工备份（可能含 InitSecret / API key，不入库）
+profiles/*.bak
