@@ -147,8 +147,9 @@ def run(ctx):
     dns_name = f"test-dns-{uid}"
     smb_name = f"test-smb-{uid}"
 
-    # High-numbered ports that don't require elevated privileges.
-    http_port = 18080
+    # 使用 env.toml 中已放行的端口；原来的 18080 不在阿里云安全组
+    # 50000-50019 范围内，外部 TCP 探测会误判监听器没有启动。
+    http_port = int(ctx.env.get("listeners", {}).get("protocol_probe_port", 50013))
     dns_port = 15353
 
     # Track created-but-not-yet-deleted listeners for cleanup on failure.

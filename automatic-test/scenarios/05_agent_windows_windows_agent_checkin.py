@@ -165,9 +165,13 @@ def _run_for_agent(ctx, agent_type: str, fmt: str,
         print(f"  [{agent_type}][cmd] sc query passed")
 
         # Loaded modules
-        print(f"  [{agent_type}][cmd] tasklist /m ntdll.dll")
+        print(f'  [{agent_type}][cmd] tasklist /m ntdll.dll /FI "IMAGENAME eq svchost.exe" /FO CSV /NH')
         result = agent_exec(
-            cli, agent_id, "tasklist /m ntdll.dll", wait=True, timeout=45
+            cli,
+            agent_id,
+            'tasklist /m ntdll.dll /FI "IMAGENAME eq svchost.exe" /FO CSV /NH',
+            wait=True,
+            timeout=45,
         )
         tlm_out = result.get("output", "").strip()
         assert tlm_out and "ntdll" in tlm_out.lower(), (

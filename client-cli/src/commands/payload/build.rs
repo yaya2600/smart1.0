@@ -4,9 +4,22 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use tokio::time::sleep;
-use tracing::instrument;
+use tracing::{instrument, warn};
 
 use crate::backoff::Backoff;
+
+/// 轮询构建任务时允许的连续传输层失败次数上限。
+///
+/// 超过该上限才判定服务端确实不可达并放弃，避免单次 TCP 抖动中断整次构建等待。
+const MAX_CONSECUTIVE_TRANSPORT_FAILURES: u32 = 12;
+
+/// 判断错误是否属于可重试的传输层故障。
+///
+/// 连接被重置、DNS 抖动、单次请求超时都可能在长时间轮询中出现一次，
+/// 这类错误不应立即终止等待；鉴权、参数、业务错误仍然立即返回。
+fn is_transient_transport_error(err: &CliError) -> bool {
+    matches!(err, CliError::ServerUnreachable(_) | CliError::Timeout(_))
+}
 use crate::client::ApiClient;
 use crate::defaults::RATE_LIMIT_DEFAULT_WAIT_SECS;
 use crate::error::CliError;
@@ -103,6 +116,8 @@ pub(super) async fn build(
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let job_path = format!("/payloads/jobs/{}", submitted.job_id);
     let mut backoff = Backoff::new();
+    // 连续传输层失败计数，遇到成功响应即清零。
+    let mut consecutive_failures: u32 = 0;
 
     loop {
         if Instant::now() > deadline {
@@ -118,8 +133,24 @@ pub(super) async fn build(
                     Duration::from_secs(retry_after_secs.unwrap_or(RATE_LIMIT_DEFAULT_WAIT_SECS));
                 sleep(wait).await;
             }
+            Err(e) if is_transient_transport_error(&e) => {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                warn!(
+                    job_id = %submitted.job_id,
+                    attempt = consecutive_failures,
+                    max = MAX_CONSECUTIVE_TRANSPORT_FAILURES,
+                    error = %e,
+                    "payload build: transient transport failure while polling; retrying after backoff"
+                );
+                if consecutive_failures >= MAX_CONSECUTIVE_TRANSPORT_FAILURES {
+                    return Err(e);
+                }
+                backoff.record_empty();
+                sleep(backoff.delay()).await;
+            }
             Err(e) => return Err(e),
             Ok(status) => {
+                consecutive_failures = 0;
                 match status.status.as_str() {
                     "done" => {
                         let payload_id = status.payload_id.ok_or_else(|| {
@@ -193,6 +224,8 @@ pub(super) async fn build_wait(
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let job_path = format!("/payloads/jobs/{job_id}");
     let mut backoff = Backoff::new();
+    // 连续传输层失败计数，遇到成功响应即清零。
+    let mut consecutive_failures: u32 = 0;
 
     let (payload_id, size_bytes) = loop {
         if Instant::now() > deadline {
@@ -206,6 +239,21 @@ pub(super) async fn build_wait(
                 let wait =
                     Duration::from_secs(retry_after_secs.unwrap_or(RATE_LIMIT_DEFAULT_WAIT_SECS));
                 sleep(wait).await;
+            }
+            Err(e) if is_transient_transport_error(&e) => {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                warn!(
+                    job_id = %job_id,
+                    attempt = consecutive_failures,
+                    max = MAX_CONSECUTIVE_TRANSPORT_FAILURES,
+                    error = %e,
+                    "payload build-wait: transient transport failure while polling; retrying after backoff"
+                );
+                if consecutive_failures >= MAX_CONSECUTIVE_TRANSPORT_FAILURES {
+                    return Err(e);
+                }
+                backoff.record_empty();
+                sleep(backoff.delay()).await;
             }
             Err(e) => return Err(e),
             Ok(status) => match status.status.as_str() {

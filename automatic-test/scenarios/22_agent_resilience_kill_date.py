@@ -8,7 +8,7 @@ passes (agent record disappears from ``agent list``).
 Skip if ctx.linux is None.
 
 Steps:
-  1. Compute unix kill timestamp ~45–60s ahead (room for first checkin)
+  1. Compute unix kill timestamp with room for payload build (~60-70s) + deploy + first checkin
   2. Create HTTP listener with ``kill_date`` embedded (and explicit ``hosts``)
   3. Build + deploy Demon with short sleep (5s)
   4. Wait for first checkin
@@ -60,8 +60,10 @@ def run(ctx):
     listener_port = ctx.env.get("listeners", {}).get("linux_port", 19081)
     sleep_interval = 5
 
-    # Enough time for build + deploy + first checkin before kill-date fires.
-    kill_ts = int(time.time()) + 55
+    # Phantom 的全新构建实测约 60-70s（每次构建前会清空服务端缓存），
+    # 若只留 55s，构建完成时 kill_date 已过期，payload 启动即退出。
+    # 留 150s：构建 + 上传 + 首次 checkin 之后仍有约 60s 观察窗口。
+    kill_ts = int(time.time()) + 150
     kill_date_str = str(kill_ts)
 
     print(

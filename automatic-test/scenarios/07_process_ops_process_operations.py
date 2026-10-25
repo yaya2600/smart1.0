@@ -248,9 +248,13 @@ def _run_for_agent_windows(ctx, agent_type: str, fmt: str,
         )
         print(f"  [{agent_type}][ps] process list received ({len(ps_output)} chars), 'svchost.exe' confirmed present")
 
-        print(f"  [{agent_type}][mod] tasklist /m ntdll.dll (sample)")
+        print(f'  [{agent_type}][mod] tasklist /m ntdll.dll /FI "IMAGENAME eq svchost.exe" /FO CSV /NH (sample)')
         tlm = agent_exec(
-            cli, agent_id, "tasklist /m ntdll.dll", wait=True, timeout=45
+            cli,
+            agent_id,
+            'tasklist /m ntdll.dll /FI "IMAGENAME eq svchost.exe" /FO CSV /NH',
+            wait=True,
+            timeout=45,
         ).get("output", "").strip()
         assert tlm and "ntdll" in tlm.lower(), (
             f"tasklist /m output missing ntdll: {tlm[:400]!r}"
