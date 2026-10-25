@@ -275,6 +275,39 @@ pub async fn api_get(state: State<'_, ConnectionState>, path: String) -> Result<
     Ok(body)
 }
 
+/// 二进制 GET 代理：读取截图等二进制资源并返回 base64 文本。
+///
+/// 与 [`api_get`] 的区别：这里取 `bytes()` 而不是 `text()`，避免 UTF-8
+/// 解码破坏 PNG/BMP 字节。base64 是 Tauri IPC 能可靠承载二进制的方式。
+#[tauri::command]
+pub async fn api_get_base64(
+    state: State<'_, ConnectionState>,
+    path: String,
+) -> Result<String, String> {
+    use base64::Engine as _;
+
+    let Some(config) = state.snapshot() else {
+        return Err("teamserver connection is not configured".to_string());
+    };
+    let url = format!("{}{}", config.base_url, path);
+    let response = build_client()?
+        .get(&url)
+        .header("x-api-key", &config.api_key)
+        .send()
+        .await
+        .map_err(|error| format!("request {url} failed: {error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("failed to read body from {url}: {error}"))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 /// 通用 JSON 请求代理：`method` 为 HTTP 方法，`path` 形如 `/api/v1/agents`。
 ///
 /// `body` 为可选 JSON 文本；`None` 时发送不带请求体的请求（例如 DELETE）。

@@ -70,8 +70,10 @@ export function pickScreenTarget(
     return preferred.id === context.currentId ? null : preferred.id;
   }
 
-  // 没有能推流的在线会话：保留已有选择；从未选择过就保持空态，
-  // 避免把一条注定收不到帧的会话设成当前目标。
+  // 没有能推流的在线会话：保留已有选择；从未选择过时优先落到任意在线会话，
+  // 因为 Archon / Demon / Phantom 仍可做 2510 单张截图，不能让屏幕页空着。
   if (current) return null;
-  return options.find(isStreamable)?.id ?? null;
+  return options.find((option) => option.active)?.id
+    ?? options.find(isStreamable)?.id
+    ?? null;
 }

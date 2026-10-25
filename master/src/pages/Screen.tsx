@@ -14,10 +14,25 @@ import { startScreenStream } from "../lib/screenStreamCommand";
 import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
 import { pickScreenTarget } from "../lib/screenTarget";
 import { screenStreamUnavailableReason, supportsScreenStream } from "../lib/screenCapability";
+import { taskAgent } from "../lib/agentApi";
+import { apiDownload, apiGetBase64, apiGetJson } from "../lib/apiClient";
+import {
+  SNAPSHOT_POLL_INTERVAL_MS,
+  SNAPSHOT_TIMEOUT_MS,
+  imageMimeFromBase64,
+  pickNewestNewLoot,
+  type LootListItem,
+  type SnapshotState,
+} from "../lib/screenSnapshot";
 import { useToast } from "../components/ui/toast";
 import type { ScreenStreamStatus } from "../lib/useScreenStream";
 import { formatBytes } from "../lib/payloadFormat";
 import { IconClose, IconMonitor, IconWarning } from "../components/icons";
+
+/** 轮询等待；单独抽出来便于以后替换成可取消的定时器。 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /** 状态 → 角标文案与语义色。 */
 const STATUS_LABEL: Record<ScreenStreamStatus, { text: string; tone: string }> = {
@@ -39,6 +54,12 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
   // 目标 agent：优先用外部带入值；用户手动改过之后以本地选择为准
   const [agentId, setAgentId] = useState<string>(initialAgentId ?? "");
   const [agentTouched, setAgentTouched] = useState(false);
+  // 2510 单张截图：预览地址、抓取中状态、失败原因。
+  const [snapshot, setSnapshot] = useState<SnapshotState | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  // state 更新是异步的，连点两次会并发下发两条 2510；用 ref 做同步互斥。
+  const captureBusyRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // 复用同一个 2D 上下文：每帧重新 getContext 会多一次查找
   const contextRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -141,6 +162,20 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
     contextRef.current?.clearRect(0, 0, canvas.width, canvas.height);
   }, [agentId, targetOffline, targetUnsupported]);
 
+  // 切换目标时清掉上一台机器的截图，避免把旧画面当成新目标的画面。
+  useEffect(() => {
+    setSnapshot(null);
+    setCaptureError(null);
+  }, [agentId]);
+
+  // blob URL 必须显式释放，否则每次抓图都会把整张位图留在内存里。
+  useEffect(() => {
+    const current = snapshot;
+    return () => {
+      if (current) URL.revokeObjectURL(current.url);
+    };
+  }, [snapshot]);
+
   // 能力提示优先于连接状态：Archon 从来不会出帧，显示「连接中」会误导。
   const tone =
     !targetKnown && agentId
@@ -148,7 +183,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
       : targetOffline
         ? { text: "目标离线", tone: "is-idle" }
         : targetUnsupported
-          ? { text: "不支持实时流", tone: "is-warn" }
+          ? { text: "单张截图", tone: "is-idle" }
           : STATUS_LABEL[status];
   const firstFrameText = stats.firstFrameMs === null ? "--" : `${stats.firstFrameMs} ms`;
   // 解码路径只显示解码器自己的选择：hardware=已要求硬解，auto=硬解不可用后自动降级
@@ -156,15 +191,72 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
     decodeAcceleration === "hardware" ? "硬件" : decodeAcceleration === "auto" ? "自动" : "--";
   const empty = targetBlocked || status === "idle" || status === "connecting";
   const unsupportedHint = selectedOption
-    ? `${screenStreamUnavailableReason(selectedOption.agent) ?? "该会话不支持实时屏幕流"}；请改用 2510 单张截图`
+    ? `${screenStreamUnavailableReason(selectedOption.agent) ?? "该会话不支持实时屏幕流"}；点击「抓取截图」获取 2510 单张画面`
     : "请选择目标会话";
+
+  /**
+   * 下发 2510 并等待 teamserver 写库。
+   *
+   * 基线 id 在任务下发前读取，只接受比基线更新的记录，避免把上一次截图
+   * 当成这次的结果。服务端按 id 倒序返回，这里仍取最大值，不依赖排序。
+   */
+  const captureSnapshot = useCallback(async () => {
+    if (!agentId || !targetKnown || targetOffline || captureBusyRef.current) return;
+    captureBusyRef.current = true;
+    setCapturing(true);
+    setCaptureError(null);
+    const listPath = `/api/v1/loot?kind=screenshot&agent_id=${encodeURIComponent(agentId)}&limit=1`;
+    try {
+      const baselinePage = await apiGetJson<{ items?: LootListItem[] }>(listPath);
+      const baselineId = baselinePage.items?.[0]?.id ?? 0;
+      await taskAgent(agentId, "screenshot", "screenshot");
+
+      const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        await sleep(SNAPSHOT_POLL_INTERVAL_MS);
+        const page = await apiGetJson<{ items?: LootListItem[] }>(listPath);
+        const fresh = pickNewestNewLoot(page.items ?? [], baselineId);
+        if (!fresh) continue;
+        const base64 = await apiGetBase64(`/api/v1/loot/${fresh.id}`);
+        const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+        const url = URL.createObjectURL(
+          new Blob([bytes], { type: imageMimeFromBase64(base64) }),
+        );
+        setSnapshot({ id: fresh.id, name: fresh.name, url });
+        toast(`已获取截图 ${fresh.name}`, "success");
+        return;
+      }
+      throw new Error("等待截图超时（60 秒）；目标可能没有图形桌面");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setCaptureError(message);
+      toast(`截图失败：${message}`, "error");
+    } finally {
+      captureBusyRef.current = false;
+      setCapturing(false);
+    }
+  }, [agentId, targetKnown, targetOffline, toast]);
+
+  /** 把当前截图原图保存到系统下载目录。 */
+  const saveSnapshot = useCallback(
+    async (shot: SnapshotState) => {
+      try {
+        const path = await apiDownload(`/api/v1/loot/${shot.id}`, shot.name);
+        toast(`截图已保存：${path}`, "success");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        toast(`保存失败：${message}`, "error");
+      }
+    },
+    [toast],
+  );
 
   return (
     <section className="panel screen-panel" aria-label="屏幕监控">
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
-            <IconMonitor className="i-14" /> 屏幕监控
+            <IconMonitor className="i-14" /> 屏幕监控 / 截图
           </span>
           <label className="term-agent-picker">
             <span className="term-agent-label">目标</span>
@@ -178,12 +270,12 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
               disabled={options.length === 0}
             >
               {agentId === "" ? (
-                <option value="">{options.length === 0 ? "无可用会话" : "无支持实时流的会话"}</option>
+                <option value="">{options.length === 0 ? "无可用会话" : "请选择目标"}</option>
               ) : null}
               {options.map((option) => (
-                <option key={option.id} value={option.id} disabled={!option.streamable}>
+                <option key={option.id} value={option.id}>
                   {option.label} ({option.id}){option.active ? "" : " · 离线"}
-                  {option.streamable ? "" : " · 不支持实时流"}
+                  {option.streamable ? "" : " · 仅单张截图"}
                 </option>
               ))}
             </select>
@@ -202,6 +294,25 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
           <button
             type="button"
             className="btn btn-ghost"
+            disabled={!agentId || !targetKnown || targetOffline || capturing}
+            onClick={() => void captureSnapshot()}
+            title="下发 2510 单张截图；需要目标有图形桌面（X11 / Wayland / Xvfb）"
+          >
+            {capturing ? "抓取中…" : "抓取截图"}
+          </button>
+          {snapshot ? (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => void saveSnapshot(snapshot)}
+              title="保存原图到系统下载目录"
+            >
+              保存图片
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-ghost"
             disabled={!agentId || targetBlocked}
             onClick={restart}
           >
@@ -211,8 +322,24 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
       </div>
 
       <div className="screen-stage">
-        <canvas ref={canvasRef} className="screen-canvas" width={1280} height={720} />
-        {empty ? (
+        {snapshot ? (
+          <img
+            className="screen-snapshot"
+            src={snapshot.url}
+            alt={`${snapshot.name} 目标桌面截图`}
+          />
+        ) : (
+          <canvas ref={canvasRef} className="screen-canvas" width={1280} height={720} />
+        )}
+        {snapshot ? (
+          <div className="screen-snapshot-meta">2510 · {snapshot.name}</div>
+        ) : null}
+        {captureError && !snapshot ? (
+          <div className="screen-capture-error" role="alert">
+            {captureError}
+          </div>
+        ) : null}
+        {empty && !snapshot ? (
           <div className="screen-hint" role="status">
             {targetOffline
               ? "目标已离线，暂无实时画面"

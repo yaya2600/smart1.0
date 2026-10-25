@@ -11,12 +11,14 @@ use serde_json::Value;
 use thiserror::Error;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::agents::QueuedJob;
 use crate::app::TeamserverState;
 use crate::database::LootFilter;
+use crate::image_format::ImageFormat;
 use crate::{AuthorizationError, LootRecord, TeamserverError};
 
 use super::agents::{authorize_agent_access, operator_may_access_agent};
@@ -765,6 +767,26 @@ pub(super) async fn get_loot(
     let record =
         state.database.loot().get(loot_id).await?.ok_or(LootApiError::NotFound { id: loot_id })?;
     authorize_agent_access(&state, &identity.key_id, record.agent_id).await?;
+    // 先读前 8 字节做图片魔数判定。storage_path 分支单独打开一次，
+    // 不能为了嗅探把整个大文件读进内存；后续仍按流式回放。
+    let prefix = if let Some(path) = record.storage_path.as_deref() {
+        let mut head = [0_u8; ImageFormat::SNIFF_LEN];
+        let mut file = tokio::fs::File::open(path).await.map_err(|error| {
+            LootApiError::StorageIo { id: loot_id, message: format!("open {path}: {error}") }
+        })?;
+        let read = file.read(&mut head).await.map_err(|error| LootApiError::StorageIo {
+            id: loot_id,
+            message: format!("read {path}: {error}"),
+        })?;
+        head[..read].to_vec()
+    } else {
+        record
+            .data
+            .as_deref()
+            .map(|data| data[..data.len().min(ImageFormat::SNIFF_LEN)].to_vec())
+            .unwrap_or_default()
+    };
+
     // 大文件走磁盘流式回放；只有历史遗留的小记录才回退到 BLOB。
     let body = if let Some(path) = record.storage_path.as_deref() {
         let file = tokio::fs::File::open(path).await.map_err(|error| LootApiError::StorageIo {
@@ -777,7 +799,7 @@ pub(super) async fn get_loot(
         Body::from(data)
     };
     let filename = sanitize_filename(record.name.as_str());
-    let content_type = loot_content_type(record.kind.as_str(), filename.as_str());
+    let content_type = loot_content_type(record.kind.as_str(), filename.as_str(), &prefix);
 
     let mut response = Response::new(body);
     let headers = response.headers_mut();
@@ -1016,12 +1038,48 @@ pub(super) fn sanitize_filename(filename: &str) -> String {
     if sanitized.is_empty() { "loot.bin".to_owned() } else { sanitized }
 }
 
-fn loot_content_type(kind: &str, filename: &str) -> &'static str {
+fn loot_content_type(kind: &str, filename: &str, prefix: &[u8]) -> &'static str {
+    // 只对截图/图片后缀嗅探，避免普通文本恰好以 "BM" 开头被误判成图片。
+    let image_candidate = kind.eq_ignore_ascii_case("screenshot")
+        || filename.ends_with(".png")
+        || filename.ends_with(".bmp");
+    if image_candidate {
+        let format = ImageFormat::sniff(prefix);
+        if format != ImageFormat::Unknown {
+            return format.content_type();
+        }
+    }
+
+    // 老记录可能没有可识别的前缀（空文件、被截断），保留历史 PNG 兜底。
     if kind.eq_ignore_ascii_case("screenshot") || filename.ends_with(".png") {
         "image/png"
     } else if kind.eq_ignore_ascii_case("credential") || filename.ends_with(".txt") {
         "text/plain; charset=utf-8"
     } else {
         "application/octet-stream"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loot_content_type;
+
+    /// 截图 Content-Type 必须跟随真实字节，而不是写死 PNG。
+    #[test]
+    fn screenshot_content_type_follows_magic_bytes() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let bmp = *b"BM\x36\x00";
+
+        assert_eq!(loot_content_type("screenshot", "Desktop_1.png", &png), "image/png");
+        assert_eq!(loot_content_type("screenshot", "Desktop_1.bmp", &bmp), "image/bmp");
+    }
+
+    /// 非图片 loot 不做魔数嗅探：文本内容以 "BM" 开头仍是纯文本。
+    #[test]
+    fn credential_text_is_not_sniffed_as_bmp() {
+        assert_eq!(
+            loot_content_type("credential", "creds.txt", b"BM-not-an-image"),
+            "text/plain; charset=utf-8"
+        );
     }
 }

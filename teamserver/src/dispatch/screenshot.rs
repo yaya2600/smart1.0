@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
+use crate::image_format::ImageFormat;
 use crate::{AgentRegistry, Database, EventBus, LootRecord, PluginRuntime};
 
 use super::{
@@ -78,10 +79,13 @@ pub(super) async fn handle_screenshot_callback(
 
     let timestamp = OffsetDateTime::now_utc();
     let captured_at = timestamp.format(&Rfc3339)?;
-    let name = timestamp
+    // 容器格式按字节判定：Archon / Specter 返回 BMP，Phantom 返回 PNG。
+    // 只改扩展名不够，HTTP Content-Type 也要按同一结果返回（见 api/loot.rs）。
+    let extension = ImageFormat::sniff(&bytes).extension();
+    let stem = timestamp
         .format(
             &time::format_description::parse(
-                "Desktop_[day].[month].[year]-[hour].[minute].[second].png",
+                "Desktop_[day].[month].[year]-[hour].[minute].[second]",
             )
             .map_err(|error| CommandDispatchError::InvalidCallbackPayload {
                 command_id: u32::from(DemonCommand::CommandScreenshot),
@@ -89,6 +93,7 @@ pub(super) async fn handle_screenshot_callback(
             })?,
         )
         .map_err(CommandDispatchError::Timestamp)?;
+    let name = format!("{stem}.{extension}");
 
     let record = insert_loot_record(
         database,
@@ -289,6 +294,30 @@ mod tests {
         assert_eq!(loot_records[0].agent_id, AGENT_ID);
         assert_eq!(loot_records[0].data.as_deref(), Some(png.as_slice()));
         assert_eq!(loot_records[0].name, misc_data2);
+    }
+
+    /// Archon / Specter 返回 24 位 BMP：落盘名必须保留 .bmp，
+    /// 不能沿用历史硬编码的 .png。
+    #[tokio::test]
+    async fn bmp_screenshot_uses_bmp_extension() {
+        let (registry, db, events) = setup().await;
+        // 最小 BMP 头：文件类型 "BM" + 文件长度字段，足够触发魔数判定。
+        let bmp = vec![b'B', b'M', 0x36, 0x00, 0x0C, 0x00, 0x00, 0x00];
+        let payload = success_payload(&bmp);
+
+        let result = handle_screenshot_callback(
+            &registry, &db, &events, None, AGENT_ID, REQUEST_ID, &payload,
+        )
+        .await;
+        assert!(result.is_ok());
+
+        let loot_records = db.loot().list_for_agent(AGENT_ID).await.expect("loot query");
+        assert_eq!(loot_records.len(), 1);
+        assert!(
+            loot_records[0].name.starts_with("Desktop_") && loot_records[0].name.ends_with(".bmp"),
+            "expected Desktop_*.bmp filename, got {}",
+            loot_records[0].name
+        );
     }
 
     /// Failure path (success=0): broadcasts error with reason and code, stores no loot.

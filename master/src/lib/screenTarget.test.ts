@@ -104,17 +104,28 @@ test("自动选择跳过不支持推流的在线会话", () => {
   assert.equal(pickScreenTarget(mixed, { currentId: "", touched: false }), "bbbbbbbb");
 });
 
-test("只有不支持推流的会话：不自动选中，保持空态", () => {
-  const archon: ScreenTargetOption[] = [
-    { id: "aaaaaaaa", active: true, streamable: false },
-  ];
-  assert.equal(pickScreenTarget(archon, { currentId: "", touched: false }), null);
-});
-
 test("当前目标是不支持推流的会话：保留选择，交给页面提示原因", () => {
   const mixed: ScreenTargetOption[] = [
     { id: "aaaaaaaa", active: true, streamable: false },
     { id: "bbbbbbbb", active: true, streamable: true },
   ];
   assert.equal(pickScreenTarget(mixed, { currentId: "aaaaaaaa", touched: false }), null);
+});
+
+test("只有不支持实时流的在线会话：仍选中该会话，供 2510 单张截图", () => {
+  const snapshotOnly: ScreenTargetOption[] = [
+    { id: "aaaaaaaa", active: true, streamable: false },
+  ];
+  assert.equal(
+    pickScreenTarget(snapshotOnly, { currentId: "", touched: false }),
+    "aaaaaaaa",
+  );
+});
+
+test("同时存在可推流与仅截图会话：优先可推流", () => {
+  const mixed: ScreenTargetOption[] = [
+    { id: "aaaaaaaa", active: true, streamable: false },
+    { id: "bbbbbbbb", active: true, streamable: true },
+  ];
+  assert.equal(pickScreenTarget(mixed, { currentId: "", touched: false }), "bbbbbbbb");
 });

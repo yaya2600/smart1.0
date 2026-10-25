@@ -88,6 +88,7 @@ pub fn run() {
             api::get_connection,
             api::probe_connection,
             api::api_get,
+            api::api_get_base64,
             api::api_request,
             api::api_download,
             api::save_build_script,

@@ -1753,6 +1753,24 @@ svg { display: block; }
    auto 宽高会保持帧的宽高比，不需要 JS 计算缩放系数。 */
 .screen-canvas { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; background: var(--navy); }
 
+/* 单张截图（2510）：与 canvas 一样按容器等比缩放。
+   Archon / Specter 返回 BMP，Chromium 可直接解码；Phantom 返回 PNG。 */
+.screen-snapshot {
+  display: block; max-width: 100%; max-height: 100%; width: auto; height: auto;
+  object-fit: contain; background: var(--navy);
+}
+/* 截图来源角标：标明这是 2510 单帧，不是实时流 */
+.screen-snapshot-meta {
+  position: absolute; left: 10px; bottom: 10px; padding: 3px 8px;
+  border-radius: 4px; background: rgba(15, 28, 48, .75); color: #fff;
+  font-size: 10px; letter-spacing: .02em;
+}
+/* 抓取失败提示：放在空态文案下方，不遮挡 canvas */
+.screen-capture-error {
+  position: absolute; left: 50%; top: calc(50% + 22px); transform: translateX(-50%);
+  max-width: 80%; font-size: 11px; line-height: 1.5; color: #ffb4b4; text-align: center;
+}
+
 /* 空态/连接中提示：画面中央一行白字 */
 .screen-hint {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);

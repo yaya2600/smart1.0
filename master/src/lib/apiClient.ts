@@ -175,6 +175,16 @@ export async function apiGetJson<T>(path: string): Promise<T> {
 }
 
 /**
+ * 请求 teamserver 的二进制 GET 接口，返回 base64 文本。
+ *
+ * 截图预览需要在渲染进程里构造 Blob；`api_get` 会把响应当 UTF-8 文本解析，
+ * 直接用于 BMP/PNG 会破坏字节。base64 是 Tauri IPC 能可靠承载二进制的方式。
+ */
+export async function apiGetBase64(path: string): Promise<string> {
+  return tauriInvoke<string>("api_get_base64", { path });
+}
+
+/**
  * 经 Rust 代理向 teamserver 发送写入类请求（POST / PUT / DELETE）。
  *
  * @param method HTTP 方法，仅接受 POST、PUT、DELETE；Rust 侧另有白名单校验。

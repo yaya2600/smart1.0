@@ -12,6 +12,7 @@ pub mod database;
 pub mod demon;
 pub mod dispatch;
 pub mod events;
+mod image_format;
 pub mod listeners;
 pub mod metrics;
 pub mod normalize;
