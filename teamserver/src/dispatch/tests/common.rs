@@ -161,6 +161,52 @@ pub(super) fn sample_checkin_metadata_payload_with_kill_date_and_working_hours(
     kill_date: u64,
     working_hours: u32,
 ) -> Vec<u8> {
+    sample_checkin_metadata_payload_with_process_path_and_kernel(
+        agent_id,
+        key,
+        iv,
+        "C:\\Windows\\System32\\cmd.exe",
+        10,
+        0,
+        22_621,
+        kill_date,
+        working_hours,
+    )
+}
+
+/// 构造一条 Phantom 风格的 CHECKIN 元数据：POSIX 可执行文件路径 +
+/// Linux 内核三元组。故意选 6.1.0，因为 Windows 映射表会把 6.1 误判成
+/// Windows 7，用来锁定「按路径判断」这条规则。
+pub(super) fn sample_linux_checkin_metadata_payload(
+    agent_id: u32,
+    key: [u8; AGENT_KEY_LENGTH],
+    iv: [u8; AGENT_IV_LENGTH],
+) -> Vec<u8> {
+    sample_checkin_metadata_payload_with_process_path_and_kernel(
+        agent_id,
+        key,
+        iv,
+        "/usr/local/bin/phantom",
+        6,
+        1,
+        0,
+        1_725_000_000,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_checkin_metadata_payload_with_process_path_and_kernel(
+    agent_id: u32,
+    key: [u8; AGENT_KEY_LENGTH],
+    iv: [u8; AGENT_IV_LENGTH],
+    process_path: &str,
+    os_major: u32,
+    os_minor: u32,
+    os_build: u32,
+    kill_date: u64,
+    working_hours: u32,
+) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&key);
     payload.extend_from_slice(&iv);
@@ -169,18 +215,18 @@ pub(super) fn sample_checkin_metadata_payload_with_kill_date_and_working_hours(
     add_checkin_string(&mut payload, "svc-op");
     add_checkin_string(&mut payload, "research");
     add_checkin_string(&mut payload, "10.10.10.50");
-    add_checkin_utf16(&mut payload, "C:\\Windows\\System32\\cmd.exe");
+    add_checkin_utf16(&mut payload, process_path);
     add_u32(&mut payload, 4040);
     add_u32(&mut payload, 5050);
     add_u32(&mut payload, 3030);
     add_u32(&mut payload, 1);
     add_u32(&mut payload, 0);
     add_u64(&mut payload, 0x401000);
-    add_u32(&mut payload, 10);
-    add_u32(&mut payload, 0);
+    add_u32(&mut payload, os_major);
+    add_u32(&mut payload, os_minor);
     add_u32(&mut payload, 1);
     add_u32(&mut payload, 0);
-    add_u32(&mut payload, 22_621);
+    add_u32(&mut payload, os_build);
     add_u32(&mut payload, 9);
     add_u32(&mut payload, 45);
     add_u32(&mut payload, 5);

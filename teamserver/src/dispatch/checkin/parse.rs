@@ -3,8 +3,8 @@ use zeroize::Zeroizing;
 
 use super::validate::validate_checkin_transport_material;
 use super::{
-    CallbackParser, CommandDispatchError, basename, parse_optional_kill_date, process_arch_label,
-    windows_arch_label, windows_version_label,
+    CallbackParser, CommandDispatchError, basename, linux_version_label, parse_optional_kill_date,
+    process_arch_label, windows_arch_label, windows_version_label,
 };
 
 /// Decode the 32-bit working-hours bitmask from the Demon CHECKIN payload.
@@ -81,6 +81,19 @@ pub(super) fn parse_checkin_metadata(
     let kill_date = parser.read_u64("checkin kill date")?;
     let working_hours = parser.read_u32("checkin working hours")?;
 
+    // Phantom 复用 Demon 的 Windows 字段上报 Linux 内核三元组，且可执行文件是
+    // POSIX 绝对路径。这里用路径而不是版本号判断：内核 6.1/6.3 会被 Windows
+    // 映射表误判成 Windows 7/8.1，单看版本号不可靠。
+    let is_posix_process_path = process_path.starts_with('/');
+    let (os_version, os_build_label) = if is_posix_process_path {
+        (linux_version_label(os_major, os_minor, os_build), 0)
+    } else {
+        (
+            windows_version_label(os_major, os_minor, os_product_type, os_service_pack, os_build),
+            os_build,
+        )
+    };
+
     let mut updated = existing;
     updated.active = true;
     updated.reason.clear();
@@ -98,9 +111,8 @@ pub(super) fn parse_checkin_metadata(
     updated.process_ppid = process_ppid;
     updated.process_arch = process_arch_label(process_arch).to_owned();
     updated.elevated = elevated;
-    updated.os_version =
-        windows_version_label(os_major, os_minor, os_product_type, os_service_pack, os_build);
-    updated.os_build = os_build;
+    updated.os_version = os_version;
+    updated.os_build = os_build_label;
     updated.os_arch = windows_arch_label(os_arch).to_owned();
     updated.sleep_delay = sleep_delay;
     updated.sleep_jitter = sleep_jitter;

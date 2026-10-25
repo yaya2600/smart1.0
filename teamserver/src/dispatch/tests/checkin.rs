@@ -663,6 +663,36 @@ fn windows_arch_label_unknown_falls_back() {
 }
 
 // -----------------------------------------------------------------
+#[tokio::test]
+async fn builtin_checkin_handler_labels_posix_process_path_as_linux()
+-> Result<(), Box<dyn std::error::Error>> {
+    let database = Database::connect_in_memory().await?;
+    let registry = AgentRegistry::new(database.clone());
+    let events = EventBus::default();
+    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+    let key = test_key(0x71);
+    let iv = test_iv(0x42);
+    let agent_id = 0x1020_3050;
+
+    registry.insert(sample_agent_info(agent_id, key, iv)).await?;
+    let payload = sample_linux_checkin_metadata_payload(agent_id, key, iv);
+    dispatcher.dispatch(agent_id, u32::from(DemonCommand::CommandCheckin), 6, &payload).await?;
+
+    let updated = registry
+        .get(agent_id)
+        .await
+        .ok_or_else(|| "agent should exist after Linux-style checkin".to_owned())?;
+    assert_eq!(updated.process_name, "phantom");
+    assert_eq!(updated.process_path, "/usr/local/bin/phantom");
+    // 6.1 在 Windows 映射表里是 Windows 7；POSIX 路径必须优先判定为 Linux。
+    assert_eq!(updated.os_version, "Linux 6.1.0");
+    // Linux patch 号已经写进 os_version，不再重复塞进 Windows build 字段。
+    assert_eq!(updated.os_build, 0);
+    Ok(())
+}
+
 // checkin_windows_version_label
 // -----------------------------------------------------------------
 

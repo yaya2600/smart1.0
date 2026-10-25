@@ -61,6 +61,18 @@ pub(crate) fn windows_version_label(
     version
 }
 
+/// 生成 Linux agent 的版本标签。
+///
+/// Phantom 复用 Demon 的 Windows OS 字段来上报 Linux 内核三元组
+/// （major.minor.patch）。这里把三元组还原成人类可读字符串；patch 为 0
+/// 时也保留，避免 `6.8.0` 被显示成 `6.8`。
+pub(crate) fn linux_version_label(major: u32, minor: u32, patch: u32) -> String {
+    if major == 0 && minor == 0 && patch == 0 {
+        return "Linux".to_owned();
+    }
+    format!("Linux {major}.{minor}.{patch}")
+}
+
 /// Strip the directory prefix from a Windows (or POSIX) path, returning only
 /// the file name component.
 pub(crate) fn basename(path: &str) -> String {
