@@ -8,6 +8,7 @@ so individual scenarios can focus on their unique post-checkin assertions.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import tempfile
 import time
@@ -27,6 +28,15 @@ from lib.deploy import (
     windows_sync_payload_probe,
 )
 from lib.wait import TimeoutError as WaitTimeoutError, wait_for_agent
+
+# Windows 探针经 PowerShell 捕获子进程输出时会夹带 ANSI 颜色码（\x1b[...m），
+# 会把 "agent_id=0x..." 打断成多段，匹配前必须先剥离。
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _strip_ansi(text: str) -> str:
+    """移除 ANSI 转义序列，只保留纯文本。"""
+    return _ANSI_ESCAPE_RE.sub("", text)
 
 
 class ProbeAbortError(DeployError):
@@ -196,6 +206,10 @@ def deploy_and_checkin(
             except Exception as exc:
                 print(f"  [{tag}][deploy] Defender process exclusion failed (non-fatal): {exc}")
 
+        # 探针进程跑的是同一份真实载荷，会以另一个随机 agent ID 注册到 teamserver；
+        # 后台正式启动的才是本次部署的 agent。记录探针 ID 并排除，避免把探针
+        # 留下的死 agent 当成部署结果（场景 20 曾因此向死 agent 下发 whoami 超时）。
+        probe_agent_ids: set[str] = set()
         if is_windows and windows_prelaunch_probe:
             try:
                 print(f"  [{tag}][deploy] synchronous prelaunch probe")
@@ -204,6 +218,14 @@ def deploy_and_checkin(
                     line = raw.strip()
                     if line:
                         print(f"  [{tag}][probe] {line}")
+                        # Specter / Demon 均会打印 "agent_id=0xXXXXXXXX"，据此提取探针 ID；
+                        # 先剥离 ANSI 颜色码，否则 \x1b 序列会把 "agent_id=0x" 拆散。
+                        probe_agent_ids.update(
+                            hex_id.upper()
+                            for hex_id in re.findall(
+                                r"agent_id=0x([0-9A-Fa-f]{8})", _strip_ansi(line)
+                            )
+                        )
                 if probe_abort_patterns:
                     for pat in probe_abort_patterns:
                         if pat in probe_out:
@@ -215,6 +237,18 @@ def deploy_and_checkin(
                 raise
             except Exception as exc:
                 print(f"  [{tag}][probe] probe failed (non-fatal): {exc}")
+            # 双保险：探针输出可能被截断或格式变化导致解析不到 ID。此时后台载荷
+            # 尚未启动，再抓一次 agent 列表快照，把探针窗口内出现的 agent 全部排除。
+            try:
+                pre_existing_ids = set(pre_existing_ids) | {a["id"] for a in agent_list(cli)}
+            except Exception as exc:
+                print(f"  [{tag}][probe] post-probe agent snapshot failed (non-fatal): {exc}")
+            if probe_agent_ids:
+                pre_existing_ids = set(pre_existing_ids) | probe_agent_ids
+                print(
+                    f"  [{tag}][probe] excluding probe agent id(s): "
+                    f"{', '.join(sorted(probe_agent_ids))}"
+                )
 
         # Step 4 — execute payload in background.
         print(f"  [{tag}][exec] launching payload in background on target")
