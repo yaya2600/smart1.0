@@ -8,9 +8,9 @@ use tracing::instrument;
 use super::types::KillResult;
 use super::wire::RawAgent;
 use crate::AgentId;
-use crate::backoff::Backoff;
+use crate::backoff::{Backoff, clamp_rate_limit_wait};
 use crate::client::ApiClient;
-use crate::defaults::{AGENT_EXEC_WAIT_TIMEOUT_SECS, RATE_LIMIT_DEFAULT_WAIT_SECS};
+use crate::defaults::AGENT_EXEC_WAIT_TIMEOUT_SECS;
 use crate::error::CliError;
 
 /// Controls how `agent kill` interacts with the teamserver.
@@ -69,9 +69,10 @@ pub(crate) async fn kill(
 
         match client.get::<RawAgent>(&format!("/agents/{id}")).await {
             Err(CliError::RateLimited { retry_after_secs }) => {
-                let wait =
-                    Duration::from_secs(retry_after_secs.unwrap_or(RATE_LIMIT_DEFAULT_WAIT_SECS));
-                sleep(wait).await;
+                // 服务端 `Retry-After` 是整个限流窗口，必须裁剪到本次调用的剩余预算，
+                // 否则会睡过自身超时，把「优雅超时」变成外层子进程强杀。
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                sleep(clamp_rate_limit_wait(retry_after_secs, remaining)).await;
             }
             Err(e) => return Err(e),
             Ok(raw) => {

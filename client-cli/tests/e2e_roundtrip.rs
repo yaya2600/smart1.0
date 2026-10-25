@@ -349,6 +349,8 @@ async fn spawn_server() -> TestHarness {
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: ShutdownController::new(),
         service_bridge: None,
+        // 分块上传会话表：契约测试不发起上传，只保证路由构造成功。
+        upload_sessions: red_cell::UploadSessionStore::new(),
         corpus_dir: None,
         started_at: std::time::Instant::now(),
         plugins_loaded: 0,

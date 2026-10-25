@@ -44,18 +44,26 @@ async fn job_callback_died_broadcasts_info_event() {
 }
 
 #[tokio::test]
-async fn job_callback_died_truncated_payload_returns_error() {
+async fn job_callback_died_without_job_id_broadcasts_generic_info() {
     let (_registry, events) = setup().await;
-    // Died subcommand with no job_id field
-    let payload = job_payload_subcommand(5);
+    let mut rx = events.subscribe();
 
-    let err = handle_job_callback(&events, AGENT_ID, REQUEST_ID, &payload)
-        .await
-        .expect_err("truncated Died payload must fail");
+    // Demon/Archon 真实行为：Died 只带子命令，不带 job_id。
+    let payload = job_payload_subcommand(5);
+    let result = handle_job_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    assert_eq!(result.expect("Died without job_id must succeed"), None);
+
+    let msg = rx.recv().await.expect("Died must broadcast an event");
+    let OperatorMessage::AgentResponse(resp) = &msg else {
+        panic!("expected AgentResponse, got {msg:?}");
+    };
+    let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
     assert!(
-        matches!(err, CommandDispatchError::InvalidCallbackPayload { .. }),
-        "expected InvalidCallbackPayload, got {err:?}"
+        message.contains("exited naturally"),
+        "generic Died message must not invent a job id, got {message:?}"
     );
+    let kind = resp.info.extra.get("Type").and_then(Value::as_str);
+    assert_eq!(kind, Some("Info"));
 }
 
 #[tokio::test]

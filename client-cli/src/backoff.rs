@@ -19,6 +19,8 @@
 
 use std::time::Duration;
 
+use crate::defaults::RATE_LIMIT_DEFAULT_WAIT_SECS;
+
 /// Initial polling interval, in seconds.
 const INITIAL_SECS: u64 = 1;
 /// Maximum polling interval, in seconds.
@@ -71,6 +73,20 @@ impl Default for Backoff {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 计算一次限流重试应睡眠的时长，并压到调用方剩余预算以内。
+///
+/// 服务端 `Retry-After` 给出的是一个完整限流窗口（默认 60 秒），可能远超
+/// `--wait-timeout` 之类的调用方期限。若不裁剪，调用方会在自身期限已过后
+/// 继续睡眠，最终只能被外层子进程超时杀掉，而不是按契约返回超时错误。
+///
+/// # 参数
+/// * `retry_after_secs` — 服务端 `Retry-After`，缺失时使用默认等待值。
+/// * `remaining` — 调用方距离自身期限还剩的时间。
+pub fn clamp_rate_limit_wait(retry_after_secs: Option<u64>, remaining: Duration) -> Duration {
+    let server_wait = Duration::from_secs(retry_after_secs.unwrap_or(RATE_LIMIT_DEFAULT_WAIT_SECS));
+    server_wait.min(remaining)
 }
 
 #[cfg(test)]
@@ -136,6 +152,32 @@ mod tests {
     #[test]
     fn with_initial_delay_uses_requested_delay_within_cap() {
         assert_eq!(Backoff::with_initial_delay(5).delay(), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn clamp_rate_limit_wait_uses_server_value_when_budget_is_larger() {
+        assert_eq!(
+            clamp_rate_limit_wait(Some(60), Duration::from_secs(120)),
+            Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn clamp_rate_limit_wait_never_exceeds_remaining_budget() {
+        assert_eq!(clamp_rate_limit_wait(Some(60), Duration::from_secs(7)), Duration::from_secs(7));
+    }
+
+    #[test]
+    fn clamp_rate_limit_wait_falls_back_to_default_when_header_missing() {
+        assert_eq!(
+            clamp_rate_limit_wait(None, Duration::from_secs(120)),
+            Duration::from_secs(RATE_LIMIT_DEFAULT_WAIT_SECS)
+        );
+    }
+
+    #[test]
+    fn clamp_rate_limit_wait_returns_zero_for_exhausted_budget() {
+        assert_eq!(clamp_rate_limit_wait(Some(60), Duration::ZERO), Duration::ZERO);
     }
 
     #[test]

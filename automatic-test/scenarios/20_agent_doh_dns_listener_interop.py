@@ -185,16 +185,27 @@ def _send_dns_query(host: str, port: int, qname: str, timeout: float = DEFAULT_D
 
 
 def _wait_for_dns_listener(host: str, port: int, domain: str, timeout: int = 15) -> None:
-    """Poll the listener until it responds to any DNS TXT query."""
+    """轮询监听器，直到它对任意 DNS TXT 查询回包。
+
+    本机回环能回包、外部却超时，通常是云安全组/NAT 未放行入站 UDP；
+    失败信息里直接给出这条排查路径，避免只看到笼统的 timeout。
+    """
     deadline = time.monotonic() + timeout
     probe_name = f"probe.{_short_id()}.{domain}"
+    last_error: OSError | None = None
     while time.monotonic() < deadline:
         try:
             _send_dns_query(host, port, probe_name, timeout=1.0)
             return
-        except OSError:
+        except OSError as exc:
+            last_error = exc
             time.sleep(0.25)
-    raise TimeoutError(f"DNS listener {host}:{port} did not respond within {timeout}s")
+    raise TimeoutError(
+        f"DNS listener {host}:{port} did not respond within {timeout}s "
+        f"(last error: {type(last_error).__name__}: {last_error}). "
+        f"若在 VPS 本机执行 `dig @127.0.0.1 -p {port} probe.{domain} TXT` 有响应，"
+        f"说明监听器本身正常，应检查云安全组/NAT 是否放行入站 UDP {port}。"
+    )
 
 
 def _upload_packet_via_doh_grammar(host: str, port: int, domain: str, packet: bytes, session: str) -> None:
@@ -400,7 +411,6 @@ def run(ctx):
 
     cli = ctx.cli
     listeners_cfg = ctx.env.get("listeners", {})
-    server_host = "127.0.0.1"
     dns_port = listeners_cfg.get("dns_port", 15353)
     dns_domain = listeners_cfg.get("dns_domain", "c2.test.local")
 
@@ -409,13 +419,17 @@ def run(ctx):
         or ctx.env.get("server", {}).get("url", "")
     )
     teamserver_ip = urlparse(server_url).hostname or "127.0.0.1"
+    # 本机测试进程要访问 VPS 上的 DNS 监听器，不能用 127.0.0.1（那是它自己）。
+    server_host = teamserver_ip
 
     if ctx.linux is not None:
         try:
             inject_hosts_entry(ctx.linux, dns_domain, teamserver_ip)
-        except DeployError as exc:
-            raise ScenarioSkipped(f"cannot inject /etc/hosts entry: {exc}") from exc
-        preflight_dns(ctx.linux, dns_domain, teamserver_ip)
+            preflight_dns(ctx.linux, dns_domain, teamserver_ip)
+        except (DeployError, ScenarioSkipped) as exc:
+            # 本场景的 DoH 报文由本机测试进程直接发往 VPS，Linux 靶机只参与
+            # 可选的宿主解析预热；kali 默认没有免密 sudo 时不应阻断主体用例。
+            print(f"  [preflight] Linux hosts/DNS warmup SKIPPED (non-fatal): {exc}")
 
     if ctx.windows is not None and not ctx.windows_degraded:
         try:

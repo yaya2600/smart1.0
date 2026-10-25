@@ -375,13 +375,22 @@ pub(super) async fn handle_job_callback(
             )?);
         }
         DemonJobCommand::Died => {
-            let job_id = parser.read_u32("died job id")?;
+            // Demon/Archon 在进程自然退出时只发送子命令（见
+            // `agent/demon/src/core/Jobs.c` 的 `DEMON_COMMAND_JOB_DIED` 打包），
+            // 不带 job id；管道残余输出已在先前的 DEMON_OUTPUT 回调里发过。
+            // 这里兼容两种格式：能读到 job id 就报告具体编号，读不到就发通用退出事件。
+            let message = if parser.is_empty() {
+                String::from("Job exited naturally")
+            } else {
+                let job_id = parser.read_u32("died job id")?;
+                format!("Job {job_id} exited naturally")
+            };
             events.broadcast(agent_response_event(
                 agent_id,
                 u32::from(DemonCommand::CommandJob),
                 request_id,
                 "Info",
-                &format!("Job {job_id} exited naturally"),
+                &message,
                 None,
             )?);
         }
