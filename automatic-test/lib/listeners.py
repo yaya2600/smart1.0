@@ -74,6 +74,47 @@ def http_listener_kwargs(
     return kw
 
 
+# ── 跨场景共用 listener ────────────────────────────────────────────────────
+# teamserver 的载荷磁盘缓存按「agent 名 + 目标三元组 + 构建环境变量」寻址，
+# 环境变量里包含回调地址与 listener 的 X25519 公钥。公钥在 ts_listener_keypairs
+# 表中按 listener 名持久化（删除 listener 不会删密钥），所以固定名字 + 固定端口
+# 就能让 05/06/07/08/17 复用同一份编译产物，省掉重复的 cargo build
+# （Specter 单次约 100 秒）。
+#
+# 约束：使用这些名字的场景必须串行执行，并行会争抢同一端口。
+AUTOTEST_WINDOWS_DEMON_LISTENER = "autotest-win-demon"
+AUTOTEST_WINDOWS_ARCHON_LISTENER = "autotest-win-archon"
+AUTOTEST_LINUX_PHANTOM_LISTENER = "autotest-linux-phantom"
+
+
+def ensure_http_listener(
+    cli,
+    name: str,
+    port: int,
+    env: dict,
+    *,
+    agent_type: str | None = None,
+    log_prefix: str = "  [listener]",
+) -> None:
+    """创建并启动 HTTP listener；先清掉同名残留，保证可重复执行。
+
+    固定 listener 名会跨场景复用，前一次异常退出可能留下同名条目；这里先
+    stop/delete 兜底，再创建，失败时让调用方拿到真实的 API 错误。
+    """
+    from lib.cli import listener_create, listener_delete, listener_start, listener_stop
+
+    for cleanup in (listener_stop, listener_delete):
+        try:
+            cleanup(cli, name)
+        except Exception:
+            pass
+    print(f"{log_prefix} creating HTTP listener {name!r} on port {port}")
+    listener_create(
+        cli, name, "http", **http_listener_kwargs(port, env, agent_type=agent_type)
+    )
+    listener_start(cli, name)
+
+
 def resolve_listener_row_status(lsnr: dict) -> str:
     """Return lowercased lifecycle status for a row from :func:`lib.cli.listener_list`.
 

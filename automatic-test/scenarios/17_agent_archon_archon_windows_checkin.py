@@ -131,13 +131,16 @@ def run(ctx) -> None:
         defender_add_exclusion,
         run_remote,
     )
-    from lib.listeners import http_listener_kwargs
+    from lib.listeners import (
+        AUTOTEST_WINDOWS_ARCHON_LISTENER,
+        ensure_http_listener,
+    )
 
     cli = ctx.cli
     co = int(ctx.timeouts.command_output)
     target = ctx.windows
     uid = _short_id()
-    listener_name = f"test-archon-{uid}"
+    listener_name = AUTOTEST_WINDOWS_ARCHON_LISTENER
     listener_port = ctx.env.get("listeners", {}).get("windows_port", 19082)
 
     # Archon-specific extension commands from env.toml.
@@ -163,8 +166,8 @@ def run(ctx) -> None:
 
     # ── Step 1: Create + start HTTP listener ────────────────────────────────
     print(f"  [archon][listener] creating HTTP listener {listener_name!r} on port {listener_port}")
-    listener_create(cli, listener_name, "http", **http_listener_kwargs(listener_port, ctx.env))
-    listener_start(cli, listener_name)
+    ensure_http_listener(cli, listener_name, listener_port, ctx.env,
+                         log_prefix="  [archon]")
     print("  [archon][listener] started")
     log_archon_ecdh_prelude(ctx, listener_name, listener_port)
 

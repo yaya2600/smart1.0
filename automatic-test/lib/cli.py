@@ -270,19 +270,45 @@ def payload_cache_flush(cfg: CliConfig) -> dict:
     return _run(cfg, "payload", "cache-flush")
 
 
-def maybe_flush_payload_cache_for_rust_agent(cfg: CliConfig, agent_type: str) -> None:
-    """Flush the teamserver artifact cache before Phantom/Specter builds when possible.
+# 一轮 harness 是同一个 Python 进程，agent 源码在轮内不会变化。缓存按
+# listener 名 + 回调地址 + ECDH 公钥寻址，跨场景复用是安全且必要的；
+# 每次构建前都 flush 会把刚写好的缓存清掉，导致每个场景重新 cargo build
+# （Specter 单次约 100 秒）。
+_payload_cache_flushed = False
 
-    Reuses cached ELF/EXE blobs when build parameters match; after agent source
-    changes the cache can still satisfy the key and serve an obsolete binary.
-    Autotest scenarios then observe phantom regressions until the cache is
-    cleared (red-cell-c2-1f7q1).
+
+def maybe_flush_payload_cache_for_rust_agent(cfg: CliConfig, agent_type: str) -> None:
+    """Flush the teamserver artifact cache once per harness run.
+
+    Historically this ran before *every* Phantom/Specter build to work around
+    red-cell-c2-1f7q1 (stale artifact served after an agent source change).
+    That made the on-disk cache useless and cost one full cargo build per
+    scenario.  One flush at the start of a run is sufficient because agent
+    source cannot change mid-run, and it keeps the cache reusable across
+    scenarios that share a listener name.
+
+    Override with ``RC_PAYLOAD_CACHE_FLUSH``:
+
+    * ``once`` (default) — flush the first time this run builds a Rust agent
+    * ``always`` — flush before every build (use after editing agent source
+      and re-syncing to the teamserver mid-run)
+    * ``never`` — trust the existing cache
 
     Non-fatal if the API token lacks admin (cache flush returns 403): callers
     continue with a best-effort build.
     """
+    global _payload_cache_flushed
+
     if agent_type not in ("phantom", "specter"):
         return
+
+    mode = os.environ.get("RC_PAYLOAD_CACHE_FLUSH", "once").strip().lower()
+    if mode == "never":
+        return
+    if mode != "always" and _payload_cache_flushed:
+        print(f"  [payload] build cache already flushed this run — reusing {agent_type} artifact")
+        return
+
     try:
         payload_cache_flush(cfg)
     except CliError as exc:
@@ -291,7 +317,8 @@ def maybe_flush_payload_cache_for_rust_agent(cfg: CliConfig, agent_type: str) ->
             f"(continuing; possible stale artifact): {exc}"
         )
         return
-    print(f"  [payload] flushed server build cache before {agent_type} build")
+    _payload_cache_flushed = True
+    print(f"  [payload] flushed server build cache (once per run) before {agent_type} build")
 
 
 def payload_download(cfg: CliConfig, payload_id: str | int, dst: str) -> dict:

@@ -242,7 +242,11 @@ def run(ctx):
         raise ScenarioSkipped(str(exc)) from exc
 
     from lib.cli import listener_create, listener_delete, listener_start, listener_stop
-    from lib.listeners import http_listener_kwargs
+    from lib.listeners import (
+        AUTOTEST_WINDOWS_ARCHON_LISTENER,
+        AUTOTEST_WINDOWS_DEMON_LISTENER,
+        ensure_http_listener,
+    )
     from lib.payload import MatrixCell, build_parallel
 
     cli = ctx.cli
@@ -256,23 +260,19 @@ def run(ctx):
     listeners_to_cleanup: list[str] = []
 
     # ── Demon listener (legacy_mode — DemonEnvelope header) ──────────────────
-    demon_listener_name = f"test-windows-demon-{uid}"
+    demon_listener_name = AUTOTEST_WINDOWS_DEMON_LISTENER
     demon_port = listeners_cfg.get("windows_demon_port", 19083)
-    print(f"\n  [demon] creating HTTP listener {demon_listener_name!r} on port {demon_port}")
-    listener_create(cli, demon_listener_name, "http",
-                    **http_listener_kwargs(demon_port, ctx.env, agent_type="demon"))
-    listener_start(cli, demon_listener_name)
+    ensure_http_listener(cli, demon_listener_name, demon_port, ctx.env,
+                         agent_type="demon", log_prefix="  [demon]")
     listeners_to_cleanup.append(demon_listener_name)
 
     # ── Archon/Specter listener (non-legacy — ArchonEnvelope + ECDH) ─────────
     archon_listener_name: str | None = None
     if has_archon or has_specter:
-        archon_listener_name = f"test-windows-archon-{uid}"
+        archon_listener_name = AUTOTEST_WINDOWS_ARCHON_LISTENER
         archon_port = listeners_cfg.get("windows_port", 19082)
-        print(f"  [archon] creating HTTP listener {archon_listener_name!r} on port {archon_port}")
-        listener_create(cli, archon_listener_name, "http",
-                        **http_listener_kwargs(archon_port, ctx.env))
-        listener_start(cli, archon_listener_name)
+        ensure_http_listener(cli, archon_listener_name, archon_port, ctx.env,
+                             log_prefix="  [archon]")
         listeners_to_cleanup.append(archon_listener_name)
 
     try:

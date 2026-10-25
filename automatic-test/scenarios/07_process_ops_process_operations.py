@@ -372,7 +372,12 @@ def run(ctx):
         wfp_preflight_cleanup,
     )
     from lib.cli import listener_create, listener_delete, listener_start, listener_stop
-    from lib.listeners import http_listener_kwargs
+    from lib.listeners import (
+        AUTOTEST_LINUX_PHANTOM_LISTENER,
+        AUTOTEST_WINDOWS_ARCHON_LISTENER,
+        AUTOTEST_WINDOWS_DEMON_LISTENER,
+        ensure_http_listener,
+    )
     from lib.payload import MatrixCell, build_parallel
 
     cli = ctx.cli
@@ -421,11 +426,10 @@ def run(ctx):
     cell_keys: list[str] = []
 
     if linux_has_phantom:
-        linux_listener_name = f"test-procops-lin-{uid}"
+        linux_listener_name = AUTOTEST_LINUX_PHANTOM_LISTENER
         linux_port = listeners_cfg.get("linux_port", 19081)
-        print(f"\n  [shared] creating Linux HTTP listener {linux_listener_name!r} on port {linux_port}")
-        listener_create(cli, linux_listener_name, "http", **http_listener_kwargs(linux_port, ctx.env))
-        listener_start(cli, linux_listener_name)
+        ensure_http_listener(cli, linux_listener_name, linux_port, ctx.env,
+                             log_prefix="  [shared]")
         listeners_to_cleanup.append(linux_listener_name)
         cells.append(MatrixCell(arch="x64", fmt="exe", agent="phantom",
                                 listener=linux_listener_name))
@@ -433,12 +437,10 @@ def run(ctx):
 
     if windows_ok:
         # Demon listener (legacy_mode — DemonEnvelope header)
-        demon_listener_name = f"test-procops-demon-{uid}"
+        demon_listener_name = AUTOTEST_WINDOWS_DEMON_LISTENER
         demon_port = listeners_cfg.get("windows_demon_port", 19083)
-        print(f"\n  [demon] creating HTTP listener {demon_listener_name!r} on port {demon_port}")
-        listener_create(cli, demon_listener_name, "http",
-                        **http_listener_kwargs(demon_port, ctx.env, agent_type="demon"))
-        listener_start(cli, demon_listener_name)
+        ensure_http_listener(cli, demon_listener_name, demon_port, ctx.env,
+                             agent_type="demon", log_prefix="  [demon]")
         listeners_to_cleanup.append(demon_listener_name)
         cells.append(MatrixCell(arch="x64", fmt="exe", agent="demon",
                                 listener=demon_listener_name))
@@ -446,12 +448,10 @@ def run(ctx):
 
         # Archon/Specter listener (non-legacy — ArchonEnvelope + ECDH)
         if has_archon or has_specter:
-            archon_listener_name = f"test-procops-archon-{uid}"
+            archon_listener_name = AUTOTEST_WINDOWS_ARCHON_LISTENER
             archon_port = listeners_cfg.get("windows_port", 19082)
-            print(f"  [archon] creating HTTP listener {archon_listener_name!r} on port {archon_port}")
-            listener_create(cli, archon_listener_name, "http",
-                            **http_listener_kwargs(archon_port, ctx.env))
-            listener_start(cli, archon_listener_name)
+            ensure_http_listener(cli, archon_listener_name, archon_port, ctx.env,
+                                 log_prefix="  [archon]")
             listeners_to_cleanup.append(archon_listener_name)
             if has_archon:
                 cells.append(MatrixCell(arch="x64", fmt="exe", agent="archon",

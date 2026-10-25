@@ -4,6 +4,7 @@ Unit tests for payload_build / payload_build_and_fetch via the CLI wrapper.
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -11,11 +12,13 @@ from unittest.mock import mock_open, patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import lib.cli
 from lib.cli import (
     PAYLOAD_BUILD_WAIT_TIMEOUT_SECS,
     CliConfig,
     CliError,
     agent_output,
+    maybe_flush_payload_cache_for_rust_agent,
     operator_set_role,
     payload_build,
     payload_build_and_fetch,
@@ -178,3 +181,46 @@ class TestPayloadBuildAndFetch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPayloadCacheFlushPolicy(unittest.TestCase):
+    """一轮 harness 只 flush 一次，否则跨场景缓存永远 miss。"""
+
+    def setUp(self) -> None:
+        self._saved_flag = lib.cli._payload_cache_flushed
+        lib.cli._payload_cache_flushed = False
+
+    def tearDown(self) -> None:
+        lib.cli._payload_cache_flushed = self._saved_flag
+        os.environ.pop("RC_PAYLOAD_CACHE_FLUSH", None)
+
+    def test_default_flushes_once_per_run(self) -> None:
+        with patch("lib.cli.payload_cache_flush") as flush:
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "specter")
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "specter")
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "phantom")
+        self.assertEqual(flush.call_count, 1)
+
+    def test_always_mode_flushes_every_build(self) -> None:
+        os.environ["RC_PAYLOAD_CACHE_FLUSH"] = "always"
+        with patch("lib.cli.payload_cache_flush") as flush:
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "specter")
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "specter")
+        self.assertEqual(flush.call_count, 2)
+
+    def test_never_mode_never_flushes(self) -> None:
+        os.environ["RC_PAYLOAD_CACHE_FLUSH"] = "never"
+        with patch("lib.cli.payload_cache_flush") as flush:
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "specter")
+        flush.assert_not_called()
+
+    def test_non_rust_agents_never_flush(self) -> None:
+        with patch("lib.cli.payload_cache_flush") as flush:
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "demon")
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "archon")
+        flush.assert_not_called()
+
+    def test_failed_flush_does_not_mark_run_as_flushed(self) -> None:
+        with patch("lib.cli.payload_cache_flush", side_effect=CliError("FORBIDDEN", "no admin", 3)):
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "specter")
+        self.assertFalse(lib.cli._payload_cache_flushed)
