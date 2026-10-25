@@ -195,7 +195,16 @@ impl EcdhRepository {
         let seq_i64 = i64::try_from(candidate_seq)
             .map_err(|_| TeamserverError::SeqNumOverflow { seq_num: candidate_seq })?;
 
-        let mut tx = self.pool.begin().await.map_err(TeamserverError::Sqlx)?;
+        // 用 BEGIN IMMEDIATE 在事务开始时就拿到写锁。
+        //
+        // 原来的 `pool.begin()` 是延迟事务：先 SELECT 拿读快照，UPDATE 时才升级写锁。
+        // WAL 模式下若这期间别的写者提交过，SQLite 会直接返回
+        // SQLITE_BUSY_SNAPSHOT(517)，而 busy 处理器对该错误不生效 —— busy_timeout
+        // 完全救不了，只能整笔事务重来。场景 14（15 个 agent 持续回调）里出现的
+        // 7 次「ECDH seq_num rejected: database is locked」正是这个原因。
+        // 提前拿写锁后，争用退化为普通 SQLITE_BUSY，由 busy_timeout 排队重试。
+        let mut tx =
+            self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(TeamserverError::Sqlx)?;
 
         let row: Option<(i64,)> =
             sqlx::query_as("SELECT last_seq_num FROM ts_ecdh_sessions WHERE connection_id = ?")
@@ -734,5 +743,54 @@ mod tests {
         let result =
             repo.get_session_key_by_agent_id(agent_id).await.expect("query").expect("Some");
         assert_eq!(result, newer_key, "must return key from most-recent session");
+    }
+    /// 并发写压力下，序号推进不得因 SQLite 写锁竞争而失败。
+    ///
+    /// 背景：场景 14（10 个 Demon + 5 个 Phantom 持续回调）的 teamserver 日志里
+    /// 出现过 7 次「ECDH seq_num rejected: database is locked」。根因是 WAL 模式
+    /// 只允许单写者，同一瞬间的多个写入若没有等待窗口，就会直接拿到 SQLITE_BUSY。
+    /// 修复手段是让 advance_seq_num 用 BEGIN IMMEDIATE 起事务，起手就拿写锁。
+    ///
+    /// 本用例必须用**文件库**：内存库在 `connect_in_memory` 中被强制成单连接，
+    /// 写入天然串行，测不出锁竞争。这里制造超过连接池上限的并发写者，
+    /// 断言每次推进都返回 Ok，而不是 SQLITE_BUSY。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn advance_seq_num_concurrent_writers_do_not_hit_busy() {
+        /// 并发会话数：取连接池上限（8）的两倍，确保真的出现写者排队。
+        const SESSIONS: usize = 16;
+        /// 每个会话推进的次数；序号连续递增，不会触发 MAX_SEQ_GAP 限制。
+        const ADVANCES_PER_SESSION: u64 = 8;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::connect(dir.path().join("seq-concurrency.sqlite")).await.expect("db");
+        let master_key = Arc::new(DbMasterKey::random().expect("master key"));
+        let repo = EcdhRepository::new(db.pool().clone(), master_key);
+
+        let mut connection_ids = Vec::with_capacity(SESSIONS);
+        for agent_id in 0..SESSIONS {
+            let conn_id = ConnectionId::generate().expect("conn_id");
+            repo.store_session(&conn_id, agent_id as u32, &[0u8; 32]).await.expect("store");
+            connection_ids.push(conn_id);
+        }
+
+        let mut handles = Vec::with_capacity(SESSIONS);
+        for conn_id in connection_ids {
+            let repo = repo.clone();
+            handles.push(tokio::spawn(async move {
+                for seq in 1..=ADVANCES_PER_SESSION {
+                    // 一旦这里返回 Sqlx(database is locked)，说明 busy_timeout
+                    // 没有覆盖住并发写窗口，正是本用例要防的回归。
+                    let accepted = repo
+                        .advance_seq_num(&conn_id.0, 0, seq)
+                        .await
+                        .unwrap_or_else(|err| panic!("seq {seq} 被拒：{err:?}"));
+                    assert!(accepted, "seq {seq} 必须被接受");
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.await.expect("join");
+        }
     }
 }
