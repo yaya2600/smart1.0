@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import unittest
+from urllib.parse import urlparse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,7 +115,70 @@ def _payload_scenario_ids(scenarios_dir: Path) -> frozenset[str]:
     return frozenset(ids)
 
 
-def check_toolchain(selected_ids: set[str], scenarios_dir: Path | None = None) -> bool:
+#: 判断 teamserver 是否运行在本机的主机名白名单（用于选择工具链探测位置）。
+_LOCAL_TEAMSERVER_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _remote_toolchain_probe(env) -> dict[str, tuple[bool, str]] | None:
+    """在远端 teamserver 上探测 payload 构建工具链。
+
+    payload build 由 teamserver 执行，编译器必须装在 teamserver 机器上；
+    当 teamserver 不在本机时，本地 ``shutil.which`` 的结论与构建能力无关。
+    返回 ``{工具名: (是否存在, 版本/错误)}``；未配置远端 SSH 时返回 ``None``，
+    由调用方回退到本地探测。
+    """
+    ts = getattr(env, "teamserver", None) if env is not None else None
+    if ts is None or not (ts.host and ts.ssh_user and ts.ssh_key):
+        return None
+    server_host = ""
+    try:
+        server_host = urlparse(env.server.url).hostname or ""
+    except ValueError:
+        server_host = ""
+    # URL 主机与 SSH 主机一致且是本机时，本地探测才是准确的。
+    if ts.host in _LOCAL_TEAMSERVER_HOSTS or server_host in _LOCAL_TEAMSERVER_HOSTS:
+        return None
+
+    remote_cmd = (
+        "for t in x86_64-w64-mingw32-gcc nasm; do "
+        'if command -v "$t" >/dev/null 2>&1; then '
+        'echo "OK $t $($t --version 2>&1 | head -n1)"; '
+        'else echo "MISSING $t"; fi; done'
+    )
+    cmd = [
+        "ssh",
+        "-p", str(ts.ssh_port or 22),
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=10",
+        "-i", ts.ssh_key,
+        f"{ts.ssh_user}@{ts.host}",
+        remote_cmd,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(
+            f"  ! 远端工具链探测失败（{ts.host}）：{exc}\n"
+            "    跳过本地探测：payload 构建在 teamserver 上执行。"
+        )
+        return None
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        print(f"  ! 远端工具链探测失败（{ts.host}，退出码 {result.returncode}）：{detail}")
+        return None
+    status: dict[str, tuple[bool, str]] = {}
+    for line in result.stdout.decode(errors="replace").splitlines():
+        if line.startswith("OK "):
+            _, name, *rest = line.split(" ", 2)
+            status[name] = (True, rest[0] if rest else "present")
+        elif line.startswith("MISSING "):
+            status[line.split(" ", 1)[1]] = (False, "")
+    return status or None
+
+
+def check_toolchain(selected_ids: set[str], scenarios_dir: Path | None = None,
+                    env=None) -> bool:
     """Return True if all required toolchain tools are present.
 
     Only checks when at least one payload-building scenario is selected.
@@ -123,6 +187,9 @@ def check_toolchain(selected_ids: set[str], scenarios_dir: Path | None = None) -
 
     *scenarios_dir* defaults to the ``scenarios/`` directory next to this
     file; pass an explicit path in tests to point at a temporary directory.
+
+    *env* 为 ``EnvConfig`` 时可识别远端 teamserver：payload 由 teamserver
+    构建，此时工具链必须在 teamserver 主机上，而不是运行 test.py 的机器。
     """
     if scenarios_dir is None:
         scenarios_dir = Path(__file__).parent / "scenarios"
@@ -134,6 +201,26 @@ def check_toolchain(selected_ids: set[str], scenarios_dir: Path | None = None) -
     print(f"\n{'─' * 60}")
     print("  Toolchain pre-flight")
     print(f"{'─' * 60}")
+
+    remote = _remote_toolchain_probe(env)
+    if remote is not None:
+        ts = env.teamserver
+        print(f"  在远端 teamserver 上探测：{ts.ssh_user}@{ts.host}")
+        all_ok = True
+        for name, _cmd in _TOOLCHAIN_TOOLS:
+            present, detail = remote.get(name, (False, ""))
+            if present:
+                print(f"  ✓ {name}: present ({detail})")
+            else:
+                install = {"x86_64-w64-mingw32-gcc": "mingw-w64", "nasm": "nasm"}.get(name, name)
+                print(
+                    f"  ✗ {name}: not found\n"
+                    f"    在 teamserver 上安装：apt install {install}\n"
+                    f"    Payload builds will fail without this tool."
+                )
+                all_ok = False
+        check_openssl_preflight()
+        return all_ok
 
     all_ok = True
     for name, cmd in _TOOLCHAIN_TOOLS:
@@ -756,6 +843,40 @@ def _auto_derive_cert_fingerprint(cli_cfg: CliConfig) -> CliConfig:
 _RUN_LOCK_PATH = Path(__file__).parent / ".autotest.lock"
 
 
+def _pid_is_alive(pid: int) -> bool:
+    """Return True if *pid* is a live process.
+
+    Windows 的 ``os.kill(pid, 0)`` 会抛 ``OSError: [WinError 87] 参数错误``，
+    既不是 ``ProcessLookupError`` 也不是 ``PermissionError``，导致崩溃退出前
+    残留的锁文件无法按“陈旧锁”自动清理。这里在 Windows 上改用
+    ``OpenProcess`` + ``GetExitCodeProcess``，POSIX 仍用 ``os.kill(pid, 0)``。
+    """
+    if os.name == "nt":
+        import ctypes
+
+        process_query_limited_information = 0x1000  # 只查询退出码所需的最小权限
+        still_active = 259  # GetExitCodeProcess 表示进程仍在运行的值
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            # 5 = ERROR_ACCESS_DENIED：进程存在但当前用户无权查询，按存活处理
+            return kernel32.GetLastError() == 5
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == still_active
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def _acquire_run_lock() -> None:
     """Write a PID lock file and abort if another test.py run is already live.
 
@@ -779,14 +900,7 @@ def _acquire_run_lock() -> None:
             running_pid = None
 
         if running_pid is not None:
-            alive = False
-            try:
-                os.kill(running_pid, 0)
-                alive = True
-            except ProcessLookupError:
-                pass  # stale lock — PID no longer exists
-            except PermissionError:
-                alive = True  # process exists, different user
+            alive = _pid_is_alive(running_pid)
 
             if alive:
                 print(
@@ -853,6 +967,12 @@ def main():
         help="Record wire-corpus packets to DIR/<agent_type>/<scenario_id>/ "
              "(see lib/capture.py).  Requires red-cell-c2-00hf1 for full key export.",
     )
+    parser.add_argument(
+        "--allow-vm-reboot",
+        action="store_true",
+        help="Allow the harness to reboot the Windows target when the WFP pool "
+             "is exhausted (default: report and skip Windows scenarios instead)",
+    )
     args = parser.parse_args()
 
     # --unit: run only unit tests then exit (no scenarios, no config required)
@@ -897,6 +1017,10 @@ def main():
     if not shutil.which(cli_cfg.binary):
         repo_root = Path(__file__).resolve().parent.parent
         candidate = repo_root / "target" / "release" / cli_cfg.binary
+        # Windows 的 cargo 产物带 .exe，Path.is_file() 不会自动补扩展名，
+        # 否则会误报 BINARY_NOT_FOUND 并把场景判为失败。
+        if not candidate.is_file() and os.name == "nt":
+            candidate = candidate.with_name(candidate.name + ".exe")
         if candidate.is_file():
             cli_cfg.binary = str(candidate)
 
@@ -972,7 +1096,7 @@ def main():
     # the operator a clear, actionable message before anything runs.
     if not ctx.dry_run:
         selected_ids = {sid for sid, _ in selected}
-        if not check_toolchain(selected_ids):
+        if not check_toolchain(selected_ids, env=env_cfg):
             print(
                 "\n[ERROR] Toolchain pre-flight failed — install the missing "
                 "tools listed above and retry."
@@ -1041,8 +1165,18 @@ def main():
                     print(
                         f"\n  *** WFP pool exhausted on {_wlabel!r} ({_wtgt.host}) —"
                         " mpssvc restart did not recover it."
-                        " Attempting VM reboot to drain WFP objects.\n"
+                        " VM reboot required to drain WFP objects.\n"
                     )
+                    if not args.allow_vm_reboot:
+                        # 默认禁止自动重启：Windows 靶机常常就是开发者本机，
+                        # 静默重启会打断用户工作，必须有显式开关才允许。
+                        _wfp_preflight_critical = True
+                        print(
+                            "  [wfp-reboot] auto-reboot disabled (pass"
+                            " --allow-vm-reboot to permit rebooting the Windows"
+                            " target) — skipping all Windows scenarios."
+                        )
+                        continue
                     _rebooted = reboot_windows_vm(
                         _wtgt,
                         log_prefix="  [wfp-reboot]",
@@ -1291,8 +1425,18 @@ def main():
                     # clear accumulated WFP/kernel objects before continuing.
                     print(
                         "  [between-scenarios][wfp] WFP pool critically exhausted"
-                        f" on {wtgt.host} — attempting VM reboot to recover."
+                        f" on {wtgt.host} — VM reboot required to recover."
                     )
+                    if not args.allow_vm_reboot:
+                        # 同上：场景之间也不允许擅自重启靶机。
+                        _win_wfp_exhausted = True
+                        print(
+                            "  [between-scenarios][reboot] auto-reboot disabled"
+                            " (pass --allow-vm-reboot to permit rebooting the"
+                            " Windows target) — remaining Windows scenarios will"
+                            " be skipped."
+                        )
+                        continue
                     _bs_rebooted = reboot_windows_vm(
                         wtgt,
                         log_prefix="  [between-scenarios][reboot]",
@@ -1354,3 +1498,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

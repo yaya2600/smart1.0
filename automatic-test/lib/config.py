@@ -246,6 +246,8 @@ _ALLOWED_LISTENERS_KEYS = frozenset({
     "dns_domain",
     "linux_port",
     "windows_port",
+    # Demon 分支专用监听端口；缺省时场景回退到 19083。
+    "windows_demon_port",
     "payload_build_port",
     "protocol_probe_port",
     "interop_win_port",
@@ -479,6 +481,8 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
         dns_domain = _non_empty_str(li_t.get("dns_domain"), "[listeners].dns_domain", errors)
         linux_port = _require_int(li_t.get("linux_port"), "[listeners].linux_port", errors)
         windows_port = _require_int(li_t.get("windows_port"), "[listeners].windows_port", errors)
+        if "windows_demon_port" in li_t:
+            _require_int(li_t.get("windows_demon_port"), "[listeners].windows_demon_port", errors)
         payload_build_port = _require_int(
             li_t.get("payload_build_port"), "[listeners].payload_build_port", errors
         )

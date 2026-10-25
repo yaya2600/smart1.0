@@ -2,6 +2,9 @@
 
 use std::process::{Command as SysCommand, Stdio};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use red_cell_common::demon::{DemonCommand, DemonProcessCommand};
 use tracing::{info, warn};
 
@@ -137,9 +140,14 @@ fn spawn_shell_command(process_path: &str, process_args: &str) -> (bool, u32, Ve
     // Extract the bare shell command from the `/c <cmd>` style the Havoc client sends.
     let shell_cmd = translate_to_shell_cmd(process_path, process_args);
     info!(shell_cmd = %shell_cmd, "running via cmd.exe /c");
+    // 必须用 raw_arg：`Command::arg` 会按 CreateProcess 规则把命令里的引号
+    // 转义成 `\"`；cmd.exe 不认反斜杠转义，会把 `reg query "HKLM\..."` 里的引号
+    // 当成普通字符，最终传给 reg.exe 的项名多出一个前导反斜杠，实测报
+    // “系统找不到指定的注册表项或值”。raw_arg 把整段命令行原样交给 cmd.exe，
+    // 行为与手工在 cmd 里执行一致（与 uninstall.rs 的自删除实现同一处理）。
     match SysCommand::new("cmd.exe")
-        .arg("/c")
-        .arg(&shell_cmd)
+        .raw_arg("/c")
+        .raw_arg(&shell_cmd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

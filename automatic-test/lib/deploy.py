@@ -144,6 +144,8 @@ def _run_ssh_cli_with_retry(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         last_result = result

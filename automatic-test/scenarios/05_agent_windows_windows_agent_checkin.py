@@ -31,6 +31,7 @@ Steps:
 DESCRIPTION = "Windows agent checkin (Demon + Archon + Specter)"
 WINDOWS_REQUIRED = True
 
+import re
 import uuid
 
 from lib import ScenarioSkipped
@@ -116,8 +117,10 @@ def _run_for_agent(ctx, agent_type: str, fmt: str,
         result = agent_exec(cli, agent_id, "ipconfig", wait=True, timeout=co)
         ipconfig_out = result.get("output", "").strip()
         assert ipconfig_out, "ipconfig returned empty output"
-        assert "IPv4 Address" in ipconfig_out, (
-            f"ipconfig output does not contain 'IPv4 Address':\n{ipconfig_out[:500]}"
+        # 中文 Windows 的 ipconfig 输出是 GBK，标签（"IPv4 地址"）经 UTF-8 解码会变乱码，
+        # 因此只校验编码无关的点分十进制地址本身。
+        assert re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", ipconfig_out), (
+            f"ipconfig output does not contain an IPv4 address:\n{ipconfig_out[:500]}"
         )
         print(f"  [{agent_type}][cmd] ipconfig passed")
 
@@ -155,8 +158,9 @@ def _run_for_agent(ctx, agent_type: str, fmt: str,
         print(f"  [{agent_type}][cmd] sc query eventlog")
         result = agent_exec(cli, agent_id, "sc query eventlog", wait=True, timeout=co)
         sc_out = result.get("output", "").strip()
-        assert sc_out and "STATE" in sc_out.upper(), (
-            f"sc query output missing STATE: {sc_out[:500]!r}"
+        # 中文 Windows 的 sc 输出是 GBK，状态标签会被解码成乱码，故只校验服务名。
+        assert sc_out and "eventlog" in sc_out.lower(), (
+            f"sc query output missing eventlog: {sc_out[:500]!r}"
         )
         print(f"  [{agent_type}][cmd] sc query passed")
 
@@ -187,9 +191,10 @@ def _run_for_agent(ctx, agent_type: str, fmt: str,
         print(f"  [{agent_type}][cmd] arp -a")
         result = agent_exec(cli, agent_id, "arp -a", wait=True, timeout=co)
         arp_out = result.get("output", "").strip()
-        assert arp_out and (
-            "Interface" in arp_out or "dynamic" in arp_out.lower() or "static" in arp_out.lower()
-        ), f"arp output missing expected markers: {arp_out[:500]!r}"
+        # 同上，ARP 表的中文标签同样会乱码，改为校验编码无关的 IPv4 地址。
+        assert arp_out and re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", arp_out), (
+            f"arp output missing an IPv4 address: {arp_out[:500]!r}"
+        )
         print(f"  [{agent_type}][cmd] arp -a passed")
 
         print(f"  [{agent_type}][suite] all commands passed")

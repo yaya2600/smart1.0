@@ -31,6 +31,7 @@ Steps:
 DESCRIPTION = "Archon agent Windows checkin (Makefile build + Archon extensions)"
 WINDOWS_REQUIRED = True
 
+import re
 import uuid
 
 from lib import ScenarioSkipped
@@ -216,8 +217,10 @@ def run(ctx) -> None:
         result = agent_exec(cli, agent_id, "ipconfig", wait=True, timeout=co)
         ipconfig_out = result.get("output", "").strip()
         assert ipconfig_out, "ipconfig returned empty output"
-        assert "IPv4 Address" in ipconfig_out, (
-            f"ipconfig output does not contain 'IPv4 Address':\n{ipconfig_out[:500]}"
+        # 中文 Windows 的 ipconfig 输出是 GBK，标签（"IPv4 地址"）经 UTF-8 解码会变乱码，
+        # 因此只校验编码无关的点分十进制地址本身。
+        assert re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", ipconfig_out), (
+            f"ipconfig output does not contain an IPv4 address:\n{ipconfig_out[:500]}"
         )
         print("  [archon][cmd] ipconfig passed")
 

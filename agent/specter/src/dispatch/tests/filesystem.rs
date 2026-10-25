@@ -311,6 +311,50 @@ fn handle_proc_create_shell_returns_two_responses() {
     assert_eq!(out_str, "hello");
 }
 
+/// 回归测试：带引号的命令必须原样交给 cmd.exe。
+///
+/// 历史故障（自动测试场景 05）：`reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion"
+/// /v ProgramFilesDir` 经 Specter 执行返回“系统找不到指定的注册表项或值”，
+/// 同一条命令走 Demon / Archon 正常。根因是 `cmd.exe /c` 的子命令用 `arg()`
+/// 传入，Rust 按 CreateProcess 规则把内层引号转义成 `\\"`，cmd.exe 不认这种
+/// 转义，reg.exe 收到的项名因此多出前导反斜杠。修复后改用 `raw_arg`。
+#[cfg(windows)]
+#[test]
+fn handle_proc_create_preserves_quotes_in_shell_command() {
+    let cmd = r#"reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion" /v ProgramFilesDir"#;
+    let mut config = SpecterConfig::default();
+
+    let mut payload = 4u32.to_le_bytes().to_vec(); // subcmd = Create
+    payload.extend_from_slice(&0u32.to_le_bytes()); // state
+    payload.extend_from_slice(&le_utf16le_payload("c:\\windows\\system32\\cmd.exe"));
+    payload.extend_from_slice(&le_utf16le_payload(&format!("/c {cmd}")));
+    payload.extend_from_slice(&1u32.to_le_bytes()); // piped
+    payload.extend_from_slice(&0u32.to_le_bytes()); // verbose
+
+    let package = DemonPackage::new(DemonCommand::CommandProc, 7, payload);
+    let result = dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    );
+
+    let DispatchResult::MultiRespond(resps) = result else {
+        panic!("expected MultiRespond, got {result:?}");
+    };
+    let out_payload = &resps[1].payload;
+    let out_len = u32::from_le_bytes(out_payload[0..4].try_into().expect("len")) as usize;
+    let out_str = String::from_utf8_lossy(&out_payload[4..4 + out_len]).to_string();
+    assert!(
+        out_str.contains("ProgramFilesDir"),
+        "reg query 未读到 ProgramFilesDir，说明引号被破坏；实际输出：{out_str}"
+    );
+}
+
 #[test]
 fn handle_proc_create_reports_child_pid_not_agent_pid() {
     // The proc-create callback must carry the spawned child's PID, not std::process::id().

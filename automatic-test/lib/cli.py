@@ -82,6 +82,8 @@ def _run(cfg: CliConfig, *args: str) -> dict[str, Any]:
             [cfg.binary, "--output", "json", "--timeout", str(cfg.timeout), *fp_args, *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             timeout=subprocess_timeout,
         )
