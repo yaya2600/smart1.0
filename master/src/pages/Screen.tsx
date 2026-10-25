@@ -13,6 +13,7 @@ import { useScreenStream } from "../lib/useScreenStream";
 import { startScreenStream } from "../lib/screenStreamCommand";
 import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
 import { pickScreenTarget } from "../lib/screenTarget";
+import { screenStreamUnavailableReason, supportsScreenStream } from "../lib/screenCapability";
 import { useToast } from "../components/ui/toast";
 import type { ScreenStreamStatus } from "../lib/useScreenStream";
 import { formatBytes } from "../lib/payloadFormat";
@@ -75,15 +76,25 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
         label: row.host,
         // 心跳正常的会话才可能真的出画面；历史会话排在最前面但不能直接选中
         active: row.status === "active",
+        // 2590 只有 Specter 认识；Archon/Demon/Phantom 走了也会被丢弃
+        streamable: supportsScreenStream(row.agent),
+        // 保留家族用于提示文案（例如「Archon 仅支持 2510 截图」）
+        agent: row.agent,
       })),
     [sessions],
   );
 
-  // 当前选中项的心跳状态。离线目标不建流：否则会白开本机代理和 WebSocket，
-  // 20 秒后再弹一条「没有收到任何屏幕帧」，而 canvas 上仍留着旧画面。
+  // 当前选中项的在线状态与推流能力。离线/不支持的目标都不建流：否则会白开
+  // 本机代理和 WebSocket，20 秒后再弹一条「没有收到任何屏幕帧」，
+  // 而 canvas 上仍留着旧画面。
   const selectedOption = options.find((option) => option.id === agentId);
+  // 会话列表尚未拉到时不能假设目标支持推流，否则打开 Archon 会话的瞬间
+  // 就会先发一条 2590，等列表到位才发现发错了。
+  const targetKnown = Boolean(selectedOption);
   const targetOffline = Boolean(selectedOption && !selectedOption.active);
-  const streamAgentId = targetOffline ? "" : agentId;
+  const targetUnsupported = Boolean(selectedOption && !selectedOption.streamable);
+  const targetBlocked = !targetKnown || targetOffline || targetUnsupported;
+  const streamAgentId = targetBlocked ? "" : agentId;
 
   const { status, error, codec, decodeAcceleration, stats, restart } = useScreenStream(streamAgentId, onFrame);
 
@@ -93,18 +104,17 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
   const toast = useToast();
   useEffect(() => {
     if (!agentId) return;
+    // 目标未同步、离线或不支持推流：不发 2590，也不注册 stop 清理。
+    if (!targetKnown || targetOffline || targetUnsupported) return;
     let cancelled = false;
     // StrictMode 会先 setup → cleanup → setup。第二轮 setup 先撤销上一轮
     // 清理排队的 stop，否则 agent 会收到「start、start、stop」而刚出画面就断流。
     screenStreamStopGuard.cancel(agentId);
-    // 目标离线时不发 start：2590 只对在线会话有意义，发了也只能等到超时。
-    if (!targetOffline) {
-      startScreenStream(agentId).catch((reason: unknown) => {
-        if (cancelled) return;
-        const message = reason instanceof Error ? reason.message : String(reason);
-        toast(`屏幕流启动失败：${message}`, "error");
-      });
-    }
+    startScreenStream(agentId).catch((reason: unknown) => {
+      if (cancelled) return;
+      const message = reason instanceof Error ? reason.message : String(reason);
+      toast(`屏幕流启动失败：${message}`, "error");
+    });
     return () => {
       cancelled = true;
       // 离开页面必须停流：否则 agent 会一直采集/编码，白烧 GPU 和带宽。
@@ -112,7 +122,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
       // 真正卸载时定时器仍会触发，不会漏停。
       screenStreamStopGuard.schedule(agentId);
     };
-  }, [agentId, targetOffline, toast]);
+  }, [agentId, targetKnown, targetOffline, targetUnsupported, toast]);
 
   useEffect(() => {
     // 规则细节见 screenTarget.ts；抽成纯函数便于单测覆盖轮询时序。
@@ -129,14 +139,25 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     contextRef.current?.clearRect(0, 0, canvas.width, canvas.height);
-  }, [agentId, targetOffline]);
+  }, [agentId, targetOffline, targetUnsupported]);
 
-  const tone = targetOffline ? { text: "目标离线", tone: "is-idle" } : STATUS_LABEL[status];
+  // 能力提示优先于连接状态：Archon 从来不会出帧，显示「连接中」会误导。
+  const tone =
+    !targetKnown && agentId
+      ? { text: "同步中", tone: "is-pending" }
+      : targetOffline
+        ? { text: "目标离线", tone: "is-idle" }
+        : targetUnsupported
+          ? { text: "不支持实时流", tone: "is-warn" }
+          : STATUS_LABEL[status];
   const firstFrameText = stats.firstFrameMs === null ? "--" : `${stats.firstFrameMs} ms`;
   // 解码路径只显示解码器自己的选择：hardware=已要求硬解，auto=硬解不可用后自动降级
   const decodeText =
     decodeAcceleration === "hardware" ? "硬件" : decodeAcceleration === "auto" ? "自动" : "--";
-  const empty = targetOffline || status === "idle" || status === "connecting";
+  const empty = targetBlocked || status === "idle" || status === "connecting";
+  const unsupportedHint = selectedOption
+    ? `${screenStreamUnavailableReason(selectedOption.agent) ?? "该会话不支持实时屏幕流"}；请改用 2510 单张截图`
+    : "请选择目标会话";
 
   return (
     <section className="panel screen-panel" aria-label="屏幕监控">
@@ -156,10 +177,13 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
               }}
               disabled={options.length === 0}
             >
-              {options.length === 0 ? <option value="">无可用会话</option> : null}
+              {agentId === "" ? (
+                <option value="">{options.length === 0 ? "无可用会话" : "无支持实时流的会话"}</option>
+              ) : null}
               {options.map((option) => (
-                <option key={option.id} value={option.id}>
+                <option key={option.id} value={option.id} disabled={!option.streamable}>
                   {option.label} ({option.id}){option.active ? "" : " · 离线"}
+                  {option.streamable ? "" : " · 不支持实时流"}
                 </option>
               ))}
             </select>
@@ -178,7 +202,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
           <button
             type="button"
             className="btn btn-ghost"
-            disabled={!agentId || targetOffline}
+            disabled={!agentId || targetBlocked}
             onClick={restart}
           >
             重连
@@ -192,12 +216,16 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
           <div className="screen-hint" role="status">
             {targetOffline
               ? "目标已离线，暂无实时画面"
-              : status === "connecting"
-                ? "正在连接屏幕流…"
-                : "请选择目标会话"}
+              : targetUnsupported
+                ? unsupportedHint
+                : !targetKnown && agentId
+                  ? "正在同步会话信息…"
+                  : status === "connecting"
+                    ? "正在连接屏幕流…"
+                    : "请选择目标会话"}
           </div>
         ) : null}
-        {error && !targetOffline ? (
+        {error && !targetBlocked ? (
           <div className="term-error-pop" role="alert" aria-live="assertive">
             <span className="term-error-icon">
               <IconWarning className="i-16" />

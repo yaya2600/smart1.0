@@ -72,6 +72,21 @@ test("页签计数跟随仅在线开关", () => {
   assert.deepEqual(tabCounts(onlineScope(ROWS, false)), { all: 3, windows: 2, linux: 1 });
 });
 
+test("OS 为 Unknown 的 Phantom 仍归入 Linux 页签", () => {
+  const phantom = row({
+    id: "0000000d",
+    host: "LINUX-UNKNOWN",
+    os: "Unknown",
+    agent: "Phantom",
+    process: "phantom",
+    processPath: "/tmp/phantom",
+    status: "active",
+  });
+  assert.equal(matchesFilter(phantom, { ...INITIAL_FILTER, tab: "linux" }), true);
+  assert.equal(matchesFilter(phantom, { ...INITIAL_FILTER, tab: "windows" }), false);
+  assert.deepEqual(tabCounts([phantom]), { all: 1, windows: 0, linux: 1 });
+});
+
 test("在线开关与搜索条件叠加生效", () => {
   const state: FilterState = { ...INITIAL_FILTER, q: "old-win" };
   assert.equal(selectSessions(ROWS, state).length, 0);

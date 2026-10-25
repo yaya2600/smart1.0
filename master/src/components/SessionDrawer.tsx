@@ -23,6 +23,7 @@ import {
   killAgent,
 } from "../lib/sessionActions";
 import type { SessionRecord } from "../lib/sessionTypes";
+import { screenStreamUnavailableReason, supportsScreenStream } from "../lib/screenCapability";
 import {
   canUninstallSession,
   uninstallSession,
@@ -151,6 +152,9 @@ export function SessionDrawer({
   if (!row) return null;
 
   const isActive = row.status === "active";
+  // 2590 只有 Specter 认识；Archon/Demon/Phantom 只保留 2510 截图能力。
+  const screenSupported = supportsScreenStream(row.agent);
+  const screenUnavailableReason = screenStreamUnavailableReason(row.agent);
 
   /**
    * 结束会话：优雅模式只下发退出命令，强制模式立即移除注册表。
@@ -309,8 +313,12 @@ export function SessionDrawer({
                   onOpenScreen(row);
                   onClose();
                 }}
-                disabled={!isActive}
-                title={isActive ? "查看目标实时桌面" : "会话休眠中，等待下次回连后再操作"}
+                disabled={!isActive || !screenSupported}
+                title={
+                  !isActive
+                    ? "会话休眠中，等待下次回连后再操作"
+                    : (screenUnavailableReason ?? "查看目标实时桌面")
+                }
               >
                 <IconMonitor className="i-14" />
                 屏幕监控

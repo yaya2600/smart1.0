@@ -112,6 +112,24 @@ export function toAgentKind(agentType: string | undefined, processName = ""): Ag
   return "Demon";
 }
 
+/**
+ * 生成界面展示用的系统版本串。
+ *
+ * 旧版 teamserver 对 Phantom 固定上报 `Unknown`（Windows 版本映射表不认识
+ * Linux 内核号），这里按 Agent 家族/POSIX 路径兜底成 `Linux`。Linux 的
+ * OSBuild 是内核 patch 号，已经包含在版本串里，不能再按 Windows build 追加。
+ */
+export function toOsLabel(agent: ApiAgentInfo, kind: AgentKind): string {
+  const version = agent.OSVersion?.trim() ?? "";
+  const isLinux =
+    kind === "Phantom" ||
+    agent.ProcessPath?.startsWith("/") ||
+    /^Linux|Ubuntu/i.test(version);
+  if ((version === "" || /^Unknown$/i.test(version)) && isLinux) return "Linux";
+  const label = version || "Unknown";
+  return !isLinux && agent.OSBuild > 0 ? `${label} ${agent.OSBuild}` : label;
+}
+
 /** 取当前时间与给定心跳时刻的差，单位秒；解析失败返回 0。 */
 export function secondsSince(isoTimestamp: string, now: number = Date.now()): number {
   const parsed = Date.parse(isoTimestamp);
@@ -150,8 +168,9 @@ export function toPermissionLabel(elevated: boolean): string {
 export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): SessionRecord {
   // 优先内网 IP（同网段时更能反映真实拓扑），缺失时回退外网 IP。
   const ip = agent.InternalIP?.trim() || agent.ExternalIP?.trim() || "--";
-  // 操作系统版本串：有版本号就带上 build，便于区分 22H2 / 23H2 等。
-  const os = agent.OSBuild > 0 ? `${agent.OSVersion} ${agent.OSBuild}` : agent.OSVersion;
+  const agentKind = toAgentKind(agent.AgentType, agent.ProcessName);
+  // Windows 版本串带 build，便于区分 22H2 / 23H2；Linux 走单独兜底。
+  const os = toOsLabel(agent, agentKind);
   const heartbeat = secondsSince(agent.LastCallIn, now);
   const status: SessionStatus = agent.Active ? "active" : "sleep";
 
@@ -173,7 +192,7 @@ export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): 
     heartbeatLabel: formatRelative(heartbeat),
     exact: toExactTime(agent.LastCallIn),
     status,
-    agent: toAgentKind(agent.AgentType, agent.ProcessName),
+    agent: agentKind,
     listener: agent.Listener || "--",
     firstSeen: agent.FirstCallIn,
   };

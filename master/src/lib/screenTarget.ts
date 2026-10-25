@@ -3,6 +3,9 @@
 //! 背景：会话列表按接入时间倒序，历史离线会话排在前面。若首次自动选中
 //! 了离线会话，WebSocket 永远收不到帧，canvas 上只留下上一台机器的旧画面，
 //! 表现就是「屏幕是死的」。这里把选择规则抽成纯函数，便于单测覆盖轮询时序。
+//!
+//! 2590 只有 Specter 认识，因此候选项还带 `streamable`：自动选择只会落到
+//! 「在线且支持推流」的会话，绝不把别的家族推上前台再发一条无效命令。
 
 /** 目标选择所需的会话最小字段。 */
 export interface ScreenTargetOption {
@@ -10,6 +13,12 @@ export interface ScreenTargetOption {
   id: string;
   /** 心跳是否正常；只有在线会话才可能出画面 */
   active: boolean;
+  /**
+   * 是否支持 2590 实时屏幕流。
+   *
+   * 省略视为 true，兼容既有测试与调用方；屏幕页会显式传入能力判定结果。
+   */
+  streamable?: boolean;
 }
 
 /** 当前选择状态。 */
@@ -23,15 +32,25 @@ export interface ScreenTargetContext {
 }
 
 /**
+ * 判断候选项是否可能出画面。
+ *
+ * `streamable` 缺省为 true：老调用方和只关心在线状态的测试不受影响。
+ */
+function isStreamable(option: ScreenTargetOption): boolean {
+  return option.streamable !== false;
+}
+
+/**
  * 计算下一次应当选中的目标。
  *
  * 规则优先级：
  * 1. 用户手动选过 → 不改（尊重操作员意图）；
  * 2. 会话列表为空 → 不改；
- * 3. 尚未选择且有外部带入值 → 用外部值；
- * 4. 当前目标仍在线 → 不改（避免每 3 秒轮询把画面切走）；
- * 5. 存在在线会话 → 切到第一条在线会话；
- * 6. 一个在线会话都没有 → 当前目标不在列表时落到第一条，否则保留。
+ * 3. 尚未选择且有外部带入值 → 用外部值（即使是 Archon，也要停在该页展示能力提示）；
+ * 4. 当前目标明确不支持推流 → 保留，让页面提示原因，不悄悄切到别的机器；
+ * 5. 当前目标仍在线 → 不改（避免每 3 秒轮询把画面切走）；
+ * 6. 存在「在线且支持推流」的会话 → 切到第一条；
+ * 7. 没有可推流的在线会话 → 当前目标在列表时保留；否则不自动选中。
  *
  * @returns 需要切换时返回新 id；不需要切换时返回 null
  */
@@ -43,13 +62,16 @@ export function pickScreenTarget(
   if (context.initialAgentId && !context.currentId) return context.initialAgentId;
 
   const current = options.find((option) => option.id === context.currentId);
+  if (current && !isStreamable(current)) return null;
   if (current?.active) return null;
 
-  const preferred = options.find((option) => option.active);
+  const preferred = options.find((option) => option.active && isStreamable(option));
   if (preferred) {
     return preferred.id === context.currentId ? null : preferred.id;
   }
 
-  // 全部离线：保留已有选择；没有选择时落到第一条，至少能看到列表里有什么。
-  return current ? null : (options[0]?.id ?? null);
+  // 没有能推流的在线会话：保留已有选择；从未选择过就保持空态，
+  // 避免把一条注定收不到帧的会话设成当前目标。
+  if (current) return null;
+  return options.find(isStreamable)?.id ?? null;
 }

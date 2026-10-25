@@ -19,6 +19,7 @@ Status legend: ✅ implemented · 🔨 in progress · ☐ planned · — not app
 | **Process list**           | ✅            | ✅             | ✅                   | ✅                 |
 | **Process kill**           | ✅            | ✅             | ✅                   | ✅                 |
 | **Screenshot**             | ✅            | ✅             | ✅                   | ✅                 |
+| **Live screen stream (2590)** | —          | ☐ ⁴           | ☐ ⁴                  | ✅                 |
 | **Kerberos (ask TGT)**     | ✅            | ✅             | — ¹                  | ✅                 |
 | **Kerberos (ask ST)**      | ✅            | ✅             | — ¹                  | ✅                 |
 | **Kerberos klist**         | —             | —              | ✅                   | —                  |
@@ -91,4 +92,8 @@ See `teamserver/src/protocol/` for the full specification and
 
 ---
 
-*Last updated: 2026-04-19. Update this file as agent work progresses.*
+⁴ Demon / Archon / Phantom 只有 2510 单张截图，尚未实现 2590 实时屏幕流。
+Specter 的 2590 基于 DXGI Desktop Duplication + Media Foundation H.264；Archon 若要支持，优先评估 GDI BitBlt + JPEG 低帧率方案（见 red-cell-c2-elpus），暂不移植 D3D11/MF。
+master 端已按家族门控，不会对不支持的 agent 下发 2590。
+
+*Last updated: 2026-10-25. Update this file as agent work progresses.*

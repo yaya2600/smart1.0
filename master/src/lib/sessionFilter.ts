@@ -44,13 +44,26 @@ export const INITIAL_FILTER: FilterState = {
 };
 
 /**
- * 按系统页签判定：原型为正则匹配 data-os。
- * Windows 用 /^Windows/i，Linux 用 /Linux|Ubuntu/i；macOS 不属于任何一个页签。
+ * 判断一条会话属于哪个系统页签。
+ *
+ * 优先看 OS 文本（与原型一致）；旧版 teamserver 会把 Phantom 上报成
+ * `Unknown`，此时按 Agent 家族和可执行文件路径兜底：Phantom 是 Linux，
+ * Demon/Archon/Specter 是 Windows。macOS 等未知系统返回 other。
  */
-function matchTab(os: string, tab: OsTab): boolean {
+function osFamily(row: SessionRecord): "windows" | "linux" | "other" {
+  if (/^Windows/i.test(row.os)) return "windows";
+  if (/Linux|Ubuntu/i.test(row.os)) return "linux";
+  if (row.agent === "Phantom" || row.processPath?.startsWith("/")) return "linux";
+  if (row.agent === "Specter" || row.agent === "Demon" || row.agent === "Archon") {
+    return "windows";
+  }
+  return "other";
+}
+
+/** 按系统页签判定；计数与列表筛选共用，避免两处口径漂移。 */
+function matchTab(row: SessionRecord, tab: OsTab): boolean {
   if (tab === "all") return true;
-  if (tab === "windows") return /^Windows/i.test(os);
-  return /Linux|Ubuntu/i.test(os);
+  return osFamily(row) === tab;
 }
 
 /**
@@ -67,7 +80,7 @@ export function onlineScope(rows: SessionRecord[], onlineOnly: boolean): Session
  */
 export function matchesFilter(row: SessionRecord, state: FilterState): boolean {
   if (state.onlineOnly && row.status !== "active") return false;
-  if (!matchTab(row.os, state.tab)) return false;
+  if (!matchTab(row, state.tab)) return false;
   if (state.listener !== "all" && row.listener !== state.listener) return false;
   if (state.perm !== "all" && row.perm !== state.perm) return false;
   if (state.q) {
@@ -116,8 +129,8 @@ export function selectSessions(rows: SessionRecord[], state: FilterState): Sessi
 export function tabCounts(rows: SessionRecord[]): Record<OsTab, number> {
   return {
     all: rows.length,
-    windows: rows.filter((r) => /^Windows/i.test(r.os)).length,
-    linux: rows.filter((r) => /Linux|Ubuntu/i.test(r.os)).length,
+    windows: rows.filter((r) => osFamily(r) === "windows").length,
+    linux: rows.filter((r) => osFamily(r) === "linux").length,
   };
 }
 
