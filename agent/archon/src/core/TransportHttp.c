@@ -604,8 +604,10 @@ BOOL HttpSend(
     if ( Instance->Win32.WinHttpSendRequest( Request, NULL, 0, Send->Buffer, Send->Length, Send->Length, 0 ) ) {
         HTTP_LOG( "WinHttpSendRequest OK" );
         if ( Instance->Win32.WinHttpReceiveResponse( Request, NULL ) ) {
+            HTTP_LOG( "WinHttpReceiveResponse OK" );
             /* Is the server recognizing us ? are we good ?  */
             if ( HttpQueryStatus( Request ) != HTTP_STATUS_OK ) {
+                HTTP_LOG( "HttpQueryStatus not 200" );
                 PUTS_DONT_SEND( "HttpQueryStatus Failed: Is not HTTP_STATUS_OK (200)" )
                 Successful = FALSE;
                 goto LEAVE;
@@ -620,6 +622,7 @@ BOOL HttpSend(
                 do {
                     Successful = Instance->Win32.WinHttpReadData( Request, Buffer, sizeof( Buffer ), &BufRead );
                     if ( ! Successful || BufRead == 0 ) {
+                        HTTP_LOG( "WinHttpReadData stopped" );
                         break;
                     }
 
@@ -652,6 +655,8 @@ BOOL HttpSend(
 
                 Successful = TRUE;
             }
+        } else {
+            HTTP_LOG( "WinHttpReceiveResponse FAILED" );
         }
     } else {
         if ( NtGetLastError() == ERROR_INTERNET_CANNOT_CONNECT ) {

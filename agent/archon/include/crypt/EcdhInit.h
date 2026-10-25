@@ -10,6 +10,7 @@
  *
  * Registration response (teamserver → agent):
  *   connection_id(16) | nonce(12) | AES-GCM(agent_id_le4) | tag(16)
+ *   其中 connection_id(16) 作为 AES-GCM 的 AAD 参与 tag 计算。
  *
  * Session packet (agent → teamserver):
  *   connection_id(16) | nonce(12) | AES-GCM(payload) | tag(16)

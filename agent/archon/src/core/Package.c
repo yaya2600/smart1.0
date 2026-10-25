@@ -499,6 +499,14 @@ BOOL PackageTransmitAll(
                     } else {
                         ecdh_ok = TRUE; /* empty response = no pending tasks */
                     }
+
+                    /* 释放本次响应缓冲：内容已解密到 plain_buf，或已判定为空。
+                     * 漏掉这里会按每次轮询的响应长度持续泄漏内存。 */
+                    if ( raw_resp != NULL ) {
+                        Instance->Win32.LocalFree( raw_resp );
+                        raw_resp = NULL;
+                        raw_rsize = 0;
+                    }
                 }
             }
             if ( pkt_buf ) Instance->Win32.LocalFree( pkt_buf );
@@ -527,6 +535,14 @@ BOOL PackageTransmitAll(
                 }
             }
         } else {
+            /* 会话包发送或解密失败：放弃当前 ECDH 会话，交给 TransportInit 重新注册。
+             * 否则会一直复用已失效的 connection_id（例如 teamserver 重启后返回 404），
+             * 永远无法自愈。 */
+            Instance->ECDH.Active       = FALSE;
+            Instance->Session.Connected = FALSE;
+            Instance->ECDH.SeqNum       = 0;
+            MemSet( Instance->ECDH.ConnectionId, 0, sizeof( Instance->ECDH.ConnectionId ) );
+
             while ( Entry ) { Entry->Included = FALSE; Entry = Entry->Next; }
         }
 

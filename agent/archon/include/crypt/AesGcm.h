@@ -108,4 +108,45 @@ gcm_size_t aes256gcm_open(
     gcm_u8       *out
 );
 
+/*
+ * 带附加认证数据(AAD)的 AES-256-GCM。
+ *
+ * AAD 不加密但参与 tag 计算，任何对 AAD 的篡改都会导致解密失败。
+ * 团队服务器的注册响应把 16 字节 connection_id 绑定为 AAD，
+ * 因此 Archon 解密注册响应时必须传入同一段 AAD。
+ * 其余参数含义与 aes256gcm_encrypt / aes256gcm_decrypt 一致。
+ */
+gcm_bool aes256gcm_encrypt_aad(
+    const gcm_u8 *key,
+    const gcm_u8  nonce[AESGCM_NONCE_LEN],
+    const gcm_u8 *aad,
+    gcm_size_t    aad_len,
+    const gcm_u8 *plaintext,
+    gcm_size_t    pt_len,
+    gcm_u8       *out
+);
+
+gcm_bool aes256gcm_decrypt_aad(
+    const gcm_u8 *key,
+    const gcm_u8  nonce[AESGCM_NONCE_LEN],
+    const gcm_u8 *aad,
+    gcm_size_t    aad_len,
+    const gcm_u8 *ctext,
+    gcm_size_t    ct_len,
+    gcm_u8       *out
+);
+
+/*
+ * 打开 nonce(12) | ciphertext | tag(16) 格式的密文，并用 aad 验证 tag。
+ * 返回明文长度；失败返回 0。
+ */
+gcm_size_t aes256gcm_open_aad(
+    const gcm_u8 *key,
+    const gcm_u8 *aad,
+    gcm_size_t    aad_len,
+    const gcm_u8 *in,
+    gcm_size_t    in_len,
+    gcm_u8       *out
+);
+
 #endif /* ARCHON_AESGCM_H */

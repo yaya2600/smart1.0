@@ -129,9 +129,13 @@ ei_bool ecdh_parse_registration_response(
 
     for (i = 0; i < 16; i++) out_connection_id[i] = response[i];
 
-    /* Decrypt the sealed portion: nonce(12) | ciphertext | tag(16) */
-    pt_len = aes256gcm_open(
+    /* Decrypt the sealed portion: nonce(12) | ciphertext | tag(16).
+     * 服务端在 common/src/crypto/ecdh/handshake.rs::build_registration_response
+     * 中把 connection_id(16) 绑进 AES-GCM 的 AAD，这里必须传同一段 AAD，
+     * 否则 tag 校验永远失败（表现为注册成功入库但 agent 永远不 checkin）。 */
+    pt_len = aes256gcm_open_aad(
         (const gcm_u8 *)session_key,
+        (const gcm_u8 *)response, 16,     /* AAD = connection_id */
         (const gcm_u8 *)(response + 16),  /* nonce starts at byte 16 */
         (gcm_size_t)(response_len - 16),
         (gcm_u8 *)plaintext

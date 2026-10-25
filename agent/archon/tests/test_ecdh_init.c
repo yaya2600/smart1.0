@@ -349,9 +349,21 @@ static void test_ecdh_full_protocol(void) {
         (uint8_t)(assigned_agent_id >> 16),
         (uint8_t)(assigned_agent_id >> 24),
     };
-    uint8_t resp_sealed[4 + 12 + 16];
-    gcm_size_t resp_sealed_len = aes256gcm_seal(
-        server_session_key, agent_id_le4, 4, resp_sealed, test_rng);
+    /* 服务端把 connection_id 绑定为 AES-GCM 的 AAD，
+     * 与 common/src/crypto/ecdh/handshake.rs::build_registration_response 一致。 */
+    static const uint8_t resp_nonce[12] = {
+        0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,
+        0x99,0xaa,0xbb,0xcc,
+    };
+    uint8_t resp_sealed[12 + 4 + 16];
+    memcpy(resp_sealed, resp_nonce, 12);
+    gcm_bool ok_resp_seal = aes256gcm_encrypt_aad(
+        server_session_key, resp_nonce,
+        connection_id, 16,
+        agent_id_le4, 4,
+        resp_sealed + 12);
+    CHECK(ok_resp_seal, "server: seal registration response with connection_id as AAD");
+    gcm_size_t resp_sealed_len = 12 + 4 + 16;
 
     uint8_t reg_response[16 + 12 + 4 + 16];
     memcpy(reg_response,      connection_id, 16);
@@ -370,6 +382,19 @@ static void test_ecdh_full_protocol(void) {
           "ecdh: agent recovers correct connection_id");
     CHECK(out_agent_id == assigned_agent_id,
           "ecdh: agent recovers correct agent_id from response");
+
+    /* 反例：篡改 connection_id 后 tag 必须校验失败（AAD 已绑定） */
+    {
+        uint8_t  tampered[sizeof(reg_response)];
+        uint8_t  bad_conn_id[16];
+        uint32_t bad_agent_id = 0;
+        memcpy(tampered, reg_response, reg_response_len);
+        tampered[0] ^= 0xff;
+        CHECK(! ecdh_parse_registration_response(
+                   agent_session_key, tampered, reg_response_len,
+                   bad_conn_id, &bad_agent_id),
+              "ecdh_parse_registration_response: rejects tampered connection_id");
+    }
 
     /* Agent side: build a session packet */
     static const uint8_t payload[] = "task-result-bytes";

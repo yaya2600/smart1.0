@@ -180,38 +180,46 @@ static void gcm_ctr_xcrypt(
     }
 }
 
-/* Compute GHASH(H, ciphertext) and return as u128 */
-static u128 gcm_ghash_ciphertext(u128 H, const gcm_u8 *ct, gcm_size_t ct_len) {
-    u128 Y = {0,0};
+/* 把一段任意长度的字节串吸收进 GHASH 状态。
+ * 整块直接吸收；尾块右侧补零到 16 字节后吸收。
+ * AAD 和密文都走这一个函数，顺序必须是先 AAD、后密文。 */
+static u128 gcm_ghash_update(u128 Y, u128 H, const gcm_u8 *data, gcm_size_t len) {
     gcm_u8 block[16];
     gcm_size_t i;
 
-    while (ct_len >= 16) {
-        Y = ghash_block(Y, H, ct);
-        ct += 16; ct_len -= 16;
+    while (len >= 16) {
+        Y = ghash_block(Y, H, data);
+        data += 16; len -= 16;
     }
-    if (ct_len) {
-        for (i = 0; i < 16; i++) block[i] = (i < ct_len) ? ct[i] : 0;
+    if (len) {
+        for (i = 0; i < 16; i++) block[i] = (i < len) ? data[i] : 0;
         Y = ghash_block(Y, H, block);
     }
     return Y;
 }
 
-/* Build GHASH length block and produce final tag */
+/* 生成最终 tag。
+ * 长度块固定为 [len(AAD) 的 64 位大端 || len(密文) 的 64 位大端]。 */
 static void gcm_finish_tag(
     const gcm_u8 rk[AES256_EXPANDED_LEN],
     const gcm_u8 J0[16],
     u128 Y_after_ciphertext,
     u128 H,
+    gcm_size_t aad_len,
     gcm_size_t ct_len,
     gcm_u8 tag[AESGCM_TAG_LEN]
 ) {
     gcm_u8 len_block[16] = {0};
     gcm_u8 e_j0[16];
-    gcm_u64 lc_bits = (gcm_u64)ct_len * 8;
+    gcm_u64 la_bits = (gcm_u64)aad_len * 8;
+    gcm_u64 lc_bits = (gcm_u64)ct_len  * 8;
     gcm_size_t i;
 
-    /* Length block: [0 x 64 bits || len(C) x 64 bits], big-endian */
+    /* Length block: [len(A) x 64 bits || len(C) x 64 bits], big-endian */
+    len_block[ 0]=(gcm_u8)(la_bits>>56); len_block[ 1]=(gcm_u8)(la_bits>>48);
+    len_block[ 2]=(gcm_u8)(la_bits>>40); len_block[ 3]=(gcm_u8)(la_bits>>32);
+    len_block[ 4]=(gcm_u8)(la_bits>>24); len_block[ 5]=(gcm_u8)(la_bits>>16);
+    len_block[ 6]=(gcm_u8)(la_bits>> 8); len_block[ 7]=(gcm_u8)(la_bits    );
     len_block[ 8]=(gcm_u8)(lc_bits>>56); len_block[ 9]=(gcm_u8)(lc_bits>>48);
     len_block[10]=(gcm_u8)(lc_bits>>40); len_block[11]=(gcm_u8)(lc_bits>>32);
     len_block[12]=(gcm_u8)(lc_bits>>24); len_block[13]=(gcm_u8)(lc_bits>>16);
@@ -253,9 +261,9 @@ gcm_bool aes256gcm_encrypt(
     /* CTR-encrypt plaintext → ciphertext */
     gcm_ctr_xcrypt(rk, J0, plaintext, pt_len, out);
 
-    /* GHASH(H, ciphertext) then produce tag */
-    u128 Y = gcm_ghash_ciphertext(H, out, pt_len);
-    gcm_finish_tag(rk, J0, Y, H, pt_len, out + pt_len);
+    /* GHASH(H, ciphertext) then produce tag（无 AAD，长度块 AAD 段为 0） */
+    u128 Y = gcm_ghash_update((u128){0,0}, H, out, pt_len);
+    gcm_finish_tag(rk, J0, Y, H, 0, pt_len, out + pt_len);
 
     return GCM_TRUE;
 }
@@ -285,9 +293,9 @@ gcm_bool aes256gcm_decrypt(
     for (i = 0; i < 12; i++) J0[i] = nonce[i];
     J0[12]=0; J0[13]=0; J0[14]=0; J0[15]=1;
 
-    /* GHASH over the ciphertext (NOT the plaintext) */
-    u128 Y = gcm_ghash_ciphertext(H, ctext, pt_len);
-    gcm_finish_tag(rk, J0, Y, H, pt_len, computed_tag);
+    /* GHASH over the ciphertext (NOT the plaintext)，无 AAD */
+    u128 Y = gcm_ghash_update((u128){0,0}, H, ctext, pt_len);
+    gcm_finish_tag(rk, J0, Y, H, 0, pt_len, computed_tag);
 
     /* CTR-decrypt ciphertext → plaintext */
     gcm_ctr_xcrypt(rk, J0, ctext, pt_len, out);
@@ -325,5 +333,97 @@ gcm_size_t aes256gcm_open(
     if (in_len < AESGCM_NONCE_LEN + AESGCM_TAG_LEN) return 0;
     ct_len = in_len - AESGCM_NONCE_LEN;
     if (!aes256gcm_decrypt(key, in, in + AESGCM_NONCE_LEN, ct_len, out)) return 0;
+    return ct_len - AESGCM_TAG_LEN;
+}
+
+/* ── 带 AAD 的封装 ──────────────────────────────────────────────────────── */
+
+gcm_bool aes256gcm_encrypt_aad(
+    const gcm_u8 *key,
+    const gcm_u8  nonce[AESGCM_NONCE_LEN],
+    const gcm_u8 *aad,
+    gcm_size_t    aad_len,
+    const gcm_u8 *plaintext,
+    gcm_size_t    pt_len,
+    gcm_u8       *out       /* ciphertext(pt_len) | tag(16) */
+) {
+    gcm_u8 rk[AES256_EXPANDED_LEN];
+    gcm_u8 H_block[16] = {0};
+    gcm_u8 J0[16];
+    u128 H;
+    u128 Y = {0,0};
+    gcm_size_t i;
+
+    aes256_key_expand(key, rk);
+    aes256_encrypt_block(rk, H_block, H_block);
+    H = bytes_to_u128(H_block);
+
+    for (i = 0; i < 12; i++) J0[i] = nonce[i];
+    J0[12]=0; J0[13]=0; J0[14]=0; J0[15]=1;
+
+    /* CTR 加密明文 → 密文 */
+    gcm_ctr_xcrypt(rk, J0, plaintext, pt_len, out);
+
+    /* GHASH 顺序：先 AAD，再密文 */
+    Y = gcm_ghash_update(Y, H, aad, aad_len);
+    Y = gcm_ghash_update(Y, H, out, pt_len);
+    gcm_finish_tag(rk, J0, Y, H, aad_len, pt_len, out + pt_len);
+
+    return GCM_TRUE;
+}
+
+gcm_bool aes256gcm_decrypt_aad(
+    const gcm_u8 *key,
+    const gcm_u8  nonce[AESGCM_NONCE_LEN],
+    const gcm_u8 *aad,
+    gcm_size_t    aad_len,
+    const gcm_u8 *ctext,    /* ciphertext | tag(16) */
+    gcm_size_t    ct_len,   /* total = ciphertext + 16 */
+    gcm_u8       *out       /* plaintext(ct_len - 16) */
+) {
+    gcm_u8 rk[AES256_EXPANDED_LEN];
+    gcm_u8 H_block[16] = {0};
+    gcm_u8 J0[16];
+    gcm_u8 computed_tag[AESGCM_TAG_LEN];
+    u128 H;
+    u128 Y = {0,0};
+    gcm_size_t pt_len, i;
+    gcm_u8 bad = 0;
+
+    if (ct_len < AESGCM_TAG_LEN) return GCM_FALSE;
+    pt_len = ct_len - AESGCM_TAG_LEN;
+
+    aes256_key_expand(key, rk);
+    aes256_encrypt_block(rk, H_block, H_block);
+    H = bytes_to_u128(H_block);
+
+    for (i = 0; i < 12; i++) J0[i] = nonce[i];
+    J0[12]=0; J0[13]=0; J0[14]=0; J0[15]=1;
+
+    /* 先做 GHASH（AAD → 密文），校验通过后才输出明文 */
+    Y = gcm_ghash_update(Y, H, aad, aad_len);
+    Y = gcm_ghash_update(Y, H, ctext, pt_len);
+    gcm_finish_tag(rk, J0, Y, H, aad_len, pt_len, computed_tag);
+
+    gcm_ctr_xcrypt(rk, J0, ctext, pt_len, out);
+
+    for (i = 0; i < AESGCM_TAG_LEN; i++) bad |= computed_tag[i] ^ ctext[pt_len+i];
+    if (bad) { for (i = 0; i < pt_len; i++) out[i] = 0; return GCM_FALSE; }
+    return GCM_TRUE;
+}
+
+gcm_size_t aes256gcm_open_aad(
+    const gcm_u8 *key,
+    const gcm_u8 *aad,
+    gcm_size_t    aad_len,
+    const gcm_u8 *in,
+    gcm_size_t    in_len,
+    gcm_u8       *out
+) {
+    gcm_size_t ct_len;
+    if (in_len < AESGCM_NONCE_LEN + AESGCM_TAG_LEN) return 0;
+    ct_len = in_len - AESGCM_NONCE_LEN;
+    if (!aes256gcm_decrypt_aad(key, in, aad, aad_len,
+                               in + AESGCM_NONCE_LEN, ct_len, out)) return 0;
     return ct_len - AESGCM_TAG_LEN;
 }

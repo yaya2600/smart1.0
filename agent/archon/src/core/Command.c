@@ -166,6 +166,21 @@ VOID CommandDispatcher( VOID )
             ParserDestroy( &Parser );
             ParserDestroy( &TaskParser );
         }
+#ifdef ARCHON_ECDH_MODE
+        else if ( Instance->ECDH.Active )
+        {
+            /* ECDH 会话模式下，“队列里没有待执行任务”是正常状态：
+             * 服务端返回 28 字节空响应（nonce+tag），解密后明文长度为 0。
+             * 这里必须继续循环等待下一次轮询；若按发送失败处理会 break，
+             * 进而置 Connected=FALSE 并重发旧注册包，被 replay guard 永久拒绝。 */
+            if ( DataBuffer != NULL )
+            {
+                Instance->Win32.LocalFree( DataBuffer );
+                DataBuffer = NULL;
+            }
+            DataBufferSize = 0;
+        }
+#endif
         else
         {
 #ifdef TRANSPORT_HTTP

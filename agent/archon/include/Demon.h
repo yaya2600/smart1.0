@@ -32,6 +32,8 @@
 #include <crypt/EcdhInit.h>
 /* CSPRNG adapter for ECDH operations (defined in Demon.c, uses BCryptGenRandom). */
 ei_bool ArchonEcdhRng(ei_u8 *buf, ei_size_t len);
+/* 依据 Instance->MetaData 重新生成 ECDH 注册包（每次都会换新的临时密钥和 nonce）。 */
+BOOL ArchonBuildRegistrationPacket( VOID );
 /* 32-byte X25519 listener public key compiled into the binary. */
 extern const ei_u8 ArchonListenerKey[32];
 #endif
