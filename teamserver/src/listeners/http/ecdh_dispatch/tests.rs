@@ -9,7 +9,7 @@ use crate::AgentRegistry;
 use crate::database::{Database, DbMasterKey, EcdhRepository};
 use crate::dispatch::CommandDispatcher;
 use crate::events::EventBus;
-use crate::listeners::MAX_ECDH_REGISTRATIONS_PER_IP;
+use crate::listeners::{MAX_DEMON_INIT_ATTEMPTS_PER_IP, MAX_ECDH_REGISTRATIONS_PER_IP};
 
 use super::classify::{allow_ecdh_registration_for_ip, process_ecdh_packet};
 use super::parse::parse_seq_num_prefix;
@@ -1193,4 +1193,18 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
         .unwrap_or_else(|| panic!("空轮询必须取走排队任务，实际响应: {:?}", message.packages));
     assert_eq!(delivered.payload, payload, "ECDH 传输下任务负载必须原样返回");
     assert!(registry.queued_jobs(agent_id).await.expect("queued").is_empty(), "任务应已出队");
+}
+
+/// ECDH 注册预算不得低于 Demon INIT 预算。
+///
+/// 两个限流器串在同一条注册链路上：先过 Demon INIT 限流，才走到 ECDH 注册。
+/// 若后者更小，NAT 出口后的正常 agent 会在前一步放行、后一步被拒；实测
+/// 5 次/分钟时两个 Phantom 的重试就能打满预算，场景 11 因此失败。
+#[test]
+fn ecdh_registration_budget_covers_demon_init_budget() {
+    assert!(
+        MAX_ECDH_REGISTRATIONS_PER_IP >= MAX_DEMON_INIT_ATTEMPTS_PER_IP,
+        "ECDH 注册预算 {MAX_ECDH_REGISTRATIONS_PER_IP} 小于 Demon INIT 预算 \
+         {MAX_DEMON_INIT_ATTEMPTS_PER_IP}，NAT 出口下会误伤正常 agent"
+    );
 }

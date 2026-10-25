@@ -30,7 +30,14 @@ pub(crate) const DEMON_INIT_WINDOW_DURATION: Duration = Duration::from_secs(60);
 pub(crate) const MAX_DEMON_INIT_ATTEMPT_WINDOWS: usize = 10_000;
 /// Per-IP budget of ECDH registration attempts allowed within
 /// [`ECDH_REGISTRATION_WINDOW_DURATION`] before the limiter starts rejecting.
-pub(crate) const MAX_ECDH_REGISTRATIONS_PER_IP: u32 = 5;
+///
+/// 取值与 [`MAX_DEMON_INIT_ATTEMPTS_PER_IP`] 对齐（32 次/分钟/IP），原因：
+/// 每次 ECDH 尝试只做一次 X25519 + AES-GCM（微秒级），真正的滥用上限由
+/// 连接建立成本约束；而 5 次/分钟在 NAT 出口下过于苛刻——两个 Phantom 各
+/// 重试几轮就能把预算打满，新 agent 在整个等待窗口内都注册不上（实机
+/// 场景 11 复现：182.240.100.16 连续 90 秒被拒）。31 次冗余仍足以挡住
+/// 盲目注册刷量。
+pub(crate) const MAX_ECDH_REGISTRATIONS_PER_IP: u32 = 32;
 /// Sliding window applied to the ECDH registration limiter.
 pub(crate) const ECDH_REGISTRATION_WINDOW_DURATION: Duration = Duration::from_secs(60);
 /// Maximum number of per-IP windows held simultaneously by the ECDH limiter

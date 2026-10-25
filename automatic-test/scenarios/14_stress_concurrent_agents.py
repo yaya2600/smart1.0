@@ -84,15 +84,31 @@ def _unique_marker() -> str:
 
 
 def _wait_for_n_agents(
-    cli, listener_name: str, n: int, timeout: int, poll_interval: float
+    cli,
+    listener_name: str,
+    n: int,
+    timeout: int,
+    poll_interval: float,
+    exclude_ids: set[str] | None = None,
 ) -> list[str]:
-    """Block until at least n agents appear on *listener_name*.  Returns list of IDs."""
+    """Block until at least n agents appear on *listener_name*.  Returns list of IDs.
+
+    *exclude_ids* 用于排除压测开始前就已存在的 agent：现在 listener 名是跨场景
+    复用的固定名，上一场景若清理失败，旧 agent 也会挂在同名 listener 上，
+    不排除就会把旧 agent 误算成本次压测的检查数。
+    """
     from lib.wait import poll
+
+    excluded = set(exclude_ids or ())
 
     def _agents_on_listener():
         from lib.cli import agent_list
         agents = agent_list(cli)
-        return [a["id"] for a in agents if a.get("listener") == listener_name]
+        return [
+            a["id"]
+            for a in agents
+            if a.get("listener") == listener_name and a["id"] not in excluded
+        ]
 
     new_ids = poll(
         fn=_agents_on_listener,
@@ -249,6 +265,13 @@ def _run_stress_for_agent(
             except Exception as exc:
                 print(f"  [{agent_type}][deploy] Defender exclusion failed (non-fatal): {exc}")
 
+        # 固定 listener 名会跨场景复用，先快照已有 agent，等待阶段把它们排除，
+        # 避免上一场景的残留 agent 被误计为本轮压测的检查数。
+        try:
+            pre_existing_ids = {a["id"] for a in agent_list(cli)}
+        except Exception:
+            pre_existing_ids = set()
+
         _sep = "\\" if _win else "/"
         schtask_pids: list[int] = []
         for i in range(agent_count):
@@ -278,6 +301,7 @@ def _run_stress_for_agent(
                 agent_count,
                 timeout=checkin_deadline,
                 poll_interval=poll_iv,
+                exclude_ids=pre_existing_ids,
             )
         except WaitTimeoutError:
             if schtask_pids:
@@ -476,9 +500,13 @@ def run(ctx):
     Skips silently when no agent passes can run.
     """
     available_agents = set(ctx.env.get("agents", {}).get("available", ["demon"]))
-    from lib.cli import listener_create, listener_delete, listener_start, listener_stop
+    from lib.cli import listener_delete, listener_stop
     from lib.deploy import DeployError, preflight_ssh
-    from lib.listeners import http_listener_kwargs
+    from lib.listeners import (
+        AUTOTEST_LINUX_PHANTOM_LISTENER,
+        AUTOTEST_WINDOWS_DEMON_LISTENER,
+        ensure_http_listener,
+    )
     from lib.payload import MatrixCell, build_parallel
 
     cli = ctx.cli
@@ -537,24 +565,24 @@ def run(ctx):
     listeners_cfg = ctx.env.get("listeners", {})
 
     if run_demon:
-        demon_port = listeners_cfg.get("stress_demon_port", 19093)
-        demon_listener_name = f"test-stress-demon-{uid}"
+        # 复用 05/06/07 的 Demon listener：多个压测实例共用同一份已编译载荷，
+        # 缓存键里的 listener 名、回调地址与公钥都与既有场景一致。
+        demon_port = listeners_cfg.get("windows_demon_port", 19083)
+        demon_listener_name = AUTOTEST_WINDOWS_DEMON_LISTENER
         print(f"\n  [shared] creating Demon HTTP listener {demon_listener_name!r} on port {demon_port}")
-        kw = http_listener_kwargs(demon_port, ctx.env, agent_type="demon")
-        listener_create(cli, demon_listener_name, "http", **kw)
-        listener_start(cli, demon_listener_name)
+        ensure_http_listener(cli, demon_listener_name, demon_port, ctx.env,
+                             agent_type="demon", log_prefix="  [shared]")
         listeners_to_cleanup.append(demon_listener_name)
         cells.append(MatrixCell(arch="x64", fmt="exe", agent="demon",
                                 listener=demon_listener_name))
         cell_keys.append("demon")
 
     if run_phantom:
-        phantom_port = listeners_cfg.get("stress_phantom_port", 19094)
-        phantom_listener_name = f"test-stress-phantom-{uid}"
+        phantom_port = listeners_cfg.get("linux_port", 19081)
+        phantom_listener_name = AUTOTEST_LINUX_PHANTOM_LISTENER
         print(f"  [shared] creating Phantom HTTP listener {phantom_listener_name!r} on port {phantom_port}")
-        listener_create(cli, phantom_listener_name, "http",
-                        **http_listener_kwargs(phantom_port, ctx.env))
-        listener_start(cli, phantom_listener_name)
+        ensure_http_listener(cli, phantom_listener_name, phantom_port, ctx.env,
+                             log_prefix="  [shared]")
         listeners_to_cleanup.append(phantom_listener_name)
         cells.append(MatrixCell(arch="x64", fmt="exe", agent="phantom",
                                 listener=phantom_listener_name))

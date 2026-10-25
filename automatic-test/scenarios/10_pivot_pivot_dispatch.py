@@ -133,24 +133,24 @@ def _run_smb_pivot(ctx, parent_target, child_target):
         agent_exec,
         agent_kill,
         agent_show,
-        listener_create,
         listener_delete,
         listener_list,
-        listener_start,
         listener_stop,
     )
     from lib.deploy import cleanup_windows_harness_work_dir
-    from lib.listeners import http_listener_kwargs
+    from lib.listeners import AUTOTEST_WINDOWS_DEMON_LISTENER, ensure_http_listener
     from lib.wait import TimeoutError as WaitTimeout
     from lib.wait import poll
 
     cli = ctx.cli
     co = int(ctx.timeouts.command_output)
     uid = _short_id()
-    listener_name = f"test-pivot-http-{uid}"
+    # 父 agent 走与 05/06/07 相同的 Demon listener，直接命中已编译产物；
+    # SMB 管道名仍按 uid 唯一（pivot 会在 teamserver 侧动态注册 listener）。
+    listener_name = AUTOTEST_WINDOWS_DEMON_LISTENER
     pipe_name = f"red_cell_pivot_{uid}"
     pipe_path = f"\\\\.\\pipe\\{pipe_name}"
-    listener_port = ctx.env.get("listeners", {}).get("windows_port", 19082)
+    listener_port = ctx.env.get("listeners", {}).get("windows_demon_port", 19083)
 
     parent_agent_id = None
     child_agent_id = None
@@ -159,8 +159,8 @@ def _run_smb_pivot(ctx, parent_target, child_target):
     try:
         # ── Step 1: Create + start HTTP listener ────────────────────────────
         print(f"  [step 1] creating HTTP listener {listener_name!r} on port {listener_port}")
-        listener_create(cli, listener_name, "http", **http_listener_kwargs(listener_port, ctx.env, agent_type="demon"))
-        listener_start(cli, listener_name)
+        ensure_http_listener(cli, listener_name, listener_port, ctx.env,
+                             agent_type="demon", log_prefix="  [step 1]")
         print("  [step 1] HTTP listener started")
 
         # ── Steps 2-3: Build + deploy parent agent; wait for checkin ─────────

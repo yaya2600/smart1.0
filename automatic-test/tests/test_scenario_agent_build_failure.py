@@ -68,6 +68,9 @@ def _windows_ctx():
 # listener calls succeed, payload build raises CliError.
 _BUILD_FAIL = CliError("BUILD_FAILED", "toolchain error", 1)
 _LISTENER_PATCHES = [
+    # ensure_http_listener 会先清理同名残留，再创建并启动。
+    patch("lib.cli.listener_stop", return_value={}),
+    patch("lib.cli.listener_delete", return_value={}),
     patch("lib.cli.listener_create", return_value={}),
     patch("lib.cli.listener_start", return_value={}),
     # patch both the module-level binding (used by lib.deploy_agent) and the

@@ -42,7 +42,7 @@ def _run_for_agent(ctx, agent_type: str, fmt: str, name_prefix: str) -> None:
         agent_type:  Agent name passed to ``payload_build`` (e.g. ``"demon"``
                      or ``"phantom"``).
         fmt:         Payload format (``"exe"`` is required for Rust agents like Phantom).
-        name_prefix: Short prefix used to name the listener and remote files.
+        name_prefix: 仅保留参数兼容既有调用方；listener 名已固定，见下方说明。
 
     Raises:
         AssertionError on test failure.
@@ -51,38 +51,27 @@ def _run_for_agent(ctx, agent_type: str, fmt: str, name_prefix: str) -> None:
     from lib.cli import (
         agent_exec,
         agent_kill,
-        listener_create,
         listener_delete,
-        listener_start,
         listener_stop,
     )
     from lib.deploy import run_remote
     from lib.deploy_agent import deploy_and_checkin
+    from lib.listeners import AUTOTEST_LINUX_PHANTOM_LISTENER, ensure_http_listener
 
     cli = ctx.cli
     co = int(ctx.timeouts.command_output)
     target = ctx.linux
-    uid = _short_id()
-    listener_name = f"{name_prefix}-{uid}"
+    # 固定 listener 名 + linux_port：Phantom 的载荷缓存键 = agent 名 + 目标三元组
+    # + 构建环境变量（回调地址、listener 的 X25519 公钥）。用同名同端口后，本场景
+    # 与 05/06/07/08/11/14 直接复用同一份已编译 ELF，省掉一次约 60-100 秒的冷编译。
+    listener_name = AUTOTEST_LINUX_PHANTOM_LISTENER
     listener_port = ctx.env.get("listeners", {}).get("linux_port", 19081)
 
     # ── Step 1: Create + start HTTP listener ────────────────────────────────
-    print(f"  [{agent_type}][listener] creating HTTP listener {listener_name!r} on port {listener_port}")
-    callback_host = ctx.env.get("server", {}).get("callback_host")
-    if callback_host:
-        import json as _json
-        listener_create(cli, listener_name, "http", config_json=_json.dumps({
-            "name": listener_name,
-            "host_bind": "0.0.0.0",
-            "host_rotation": "round-robin",
-            "port_bind": listener_port,
-            "hosts": [callback_host],
-            "secure": False,
-            "legacy_mode": False,
-        }))
-    else:
-        listener_create(cli, listener_name, "http", port=listener_port)
-    listener_start(cli, listener_name)
+    ensure_http_listener(
+        cli, listener_name, listener_port, ctx.env,
+        log_prefix=f"  [{agent_type}][listener]",
+    )
     print(f"  [{agent_type}][listener] started")
 
     agent_id = None

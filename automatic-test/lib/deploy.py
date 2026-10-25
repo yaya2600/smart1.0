@@ -1225,10 +1225,116 @@ def kill_linux_process_by_pid(
     if target.host in _globally_unreachable_hosts:
         return
     try:
-        run_remote(target, f"kill {pid} 2>/dev/null || true", timeout=15)
+        # 必须用 SIGKILL：Phantom 安装了 SIGTERM 处理器，普通 kill 会被忽略
+        # （实测遗留进程在 `kill <pid>` 后仍存活，继续每 2 秒重试并消耗
+        # teamserver 的 ECDH 注册限流预算）。本函数只用于清理僵尸 payload，
+        # 不需要优雅退出。
+        run_remote(target, f"kill -9 {pid} 2>/dev/null || true", timeout=15)
         print(f"{log_prefix} killed PID {pid} on {target.host}")
     except Exception as exc:
         print(f"{log_prefix} kill PID {pid} failed (non-fatal): {exc}")
+
+
+def sweep_leftover_agent_processes(
+    target: TargetConfig,
+    *,
+    log_prefix: str = "  [sweep]",
+) -> int:
+    """终止靶机上遗留的 harness payload 进程，返回终止的进程数。
+
+    为什么需要：Phantom/Specter 注册失败后会每 2 秒无限重试。靶机上遗留的旧
+    agent 进程会拿着过期连接 ID 反复请求 teamserver，每个请求都消耗该出口 IP
+    的 ECDH 注册预算（默认 5 次/分钟）。实测两个遗留进程即可把预算打满，导致
+    新部署的 agent 在整个等待窗口内都注册不上（场景 11 实测失败）。
+
+    Linux：扫描 ``/proc/<pid>/exe`` 符号链接，凡指向 ``work_dir`` 下的一律
+    SIGKILL。用 ``exe`` 而不是 ``cmdline``，因为 payload 文件被删除后
+    ``cmdline`` 仍保留旧路径、``exe`` 链接带 ``" (deleted)"`` 后缀，两者都能用
+    前缀匹配覆盖。
+
+    Windows：按进程名 ``agent-*`` / ``stress-agent-*`` 终止；文件删除后
+    ``Process.Path`` 为空，不能用路径匹配。
+
+    永不抛异常：清理失败只打印，不阻断后续场景。
+
+    Args:
+        target:     靶机 SSH 配置。
+        log_prefix: 日志前缀。
+
+    Returns:
+        实际终止的进程数（0 表示没有遗留进程）。
+    """
+    if target.host in _globally_unreachable_hosts:
+        return 0
+
+    if target.platform == "linux":
+        prefix = shlex.quote(target.work_dir.rstrip("/") + "/")
+        script = (
+            "n=0\n"
+            "for p in /proc/[0-9]*; do\n"
+            "  pid=${p#/proc/}\n"
+            '  exe=$(readlink "$p/exe" 2>/dev/null) || continue\n'
+            f'  case "$exe" in {prefix}*)\n'
+            '    kill -9 "$pid" 2>/dev/null && n=$((n+1))\n'
+            "    ;;\n"
+            "  esac\n"
+            "done\n"
+            'echo "SWEPT:$n"\n'
+        )
+        try:
+            out = run_remote(target, script, timeout=20)
+        except Exception as exc:
+            print(f"{log_prefix} sweep skipped ({target.host}): {exc}")
+            return 0
+        count = 0
+        for line in out.splitlines():
+            if line.startswith("SWEPT:"):
+                try:
+                    count = int(line.split(":", 1)[1])
+                except ValueError:
+                    count = 0
+        if count:
+            print(
+                f"{log_prefix} killed {count} leftover payload process(es) "
+                f"on {target.host}"
+            )
+        return count
+
+    script = (
+        "$killed = 0\n"
+        "Get-Process -ErrorAction SilentlyContinue | ForEach-Object {\n"
+        "  if ($_.ProcessName -like 'agent-*' -or "
+        "$_.ProcessName -like 'stress-agent-*') {\n"
+        "    try {\n"
+        "      Stop-Process -Id $_.Id -Force -ErrorAction Stop\n"
+        "      $killed++\n"
+        "    } catch { }\n"
+        "  }\n"
+        "}\n"
+        "Write-Output ('SWEPT:' + $killed)\n"
+    )
+    enc = _powershell_encoded_command(script)
+    remote = f"powershell -NoProfile -EncodedCommand {enc}"
+    try:
+        result = _run_ssh_cli_with_retry(
+            _ssh_args(target) + [remote],
+            target.host,
+            timeout=20,
+            tool="ssh",
+        )
+    except Exception as exc:
+        print(f"{log_prefix} sweep skipped ({target.host}): {exc}")
+        return 0
+    count = 0
+    for line in (result.stdout or "").splitlines():
+        if line.strip().startswith("SWEPT:"):
+            try:
+                count = int(line.strip().split(":", 1)[1])
+            except ValueError:
+                count = 0
+    if count:
+        print(f"{log_prefix} killed {count} leftover payload process(es) on {target.host}")
+    return count
 
 
 def reboot_windows_vm(

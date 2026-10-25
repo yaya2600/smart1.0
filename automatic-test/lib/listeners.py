@@ -86,6 +86,12 @@ AUTOTEST_WINDOWS_DEMON_LISTENER = "autotest-win-demon"
 AUTOTEST_WINDOWS_ARCHON_LISTENER = "autotest-win-archon"
 AUTOTEST_LINUX_PHANTOM_LISTENER = "autotest-linux-phantom"
 
+# 下列场景直接复用 05/06/07 的同名 listener（端口分别是
+# windows_demon_port=50012 与 linux_port=50010），因此它们的载荷缓存键与
+# 05/06/07 完全一致：04（Linux Phantom）、09（Kerberos Demon）、
+# 10（Pivot 父 Demon）、11（loot/audit，按平台二选一）、14（压测）、
+# 19（跨 agent 互操作）。前提同样是串行执行、端口唯一。
+
 
 def ensure_http_listener(
     cli,

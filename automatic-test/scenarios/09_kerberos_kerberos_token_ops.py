@@ -130,25 +130,24 @@ def run(ctx):
         CliError,
         agent_exec,
         agent_kill,
-        listener_create,
         listener_delete,
-        listener_start,
         listener_stop,
     )
     from lib.deploy import cleanup_windows_harness_work_dir, run_remote
-    from lib.listeners import http_listener_kwargs
+    from lib.listeners import AUTOTEST_WINDOWS_DEMON_LISTENER, ensure_http_listener
 
     cli = ctx.cli
     co = int(ctx.timeouts.command_output)
     target = ctx.windows
-    uid = _short_id()
-    listener_name = f"test-kerberos-{uid}"
-    listener_port = ctx.env.get("listeners", {}).get("windows_port", 19082)
+    # 固定 listener 名 + windows_demon_port：与 05/06/07/10/11/14/19 共享同一份
+    # Demon 载荷缓存（键含 listener 名、回调地址与 ECDH 公钥）。
+    listener_name = AUTOTEST_WINDOWS_DEMON_LISTENER
+    listener_port = ctx.env.get("listeners", {}).get("windows_demon_port", 19083)
 
     # ── Step 1: Create + start HTTP listener ────────────────────────────────
-    print(f"  [listener] creating HTTP listener {listener_name!r} on port {listener_port}")
-    listener_create(cli, listener_name, "http", **http_listener_kwargs(listener_port, ctx.env, agent_type="demon"))
-    listener_start(cli, listener_name)
+    ensure_http_listener(
+        cli, listener_name, listener_port, ctx.env, agent_type="demon",
+    )
     print("  [listener] started")
 
     agent_id = None

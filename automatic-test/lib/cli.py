@@ -321,6 +321,27 @@ def maybe_flush_payload_cache_for_rust_agent(cfg: CliConfig, agent_type: str) ->
     print(f"  [payload] flushed server build cache (once per run) before {agent_type} build")
 
 
+def flush_payload_cache_once(cfg: CliConfig) -> None:
+    """在整轮 harness 构建任何载荷之前 flush 一次服务端缓存。
+
+    为什么必须前移到轮次起点：场景内的
+    :func:`maybe_flush_payload_cache_for_rust_agent` 只在 Rust agent 构建前触发。
+    如果同一场景先构建 Phantom、再构建 Specter，flush 会落在 Phantom 编译完成
+    之后，把刚写好的产物删掉；下一个场景的 Phantom 因此永远命中不了缓存
+    （实测 05 冷编译 159 秒、06 又冷编译 96 秒）。
+
+    轮次起点 flush 后，本轮所有场景共享同一份缓存目录。agent 源码在轮内不会
+    变化，因此缓存是可复用的。``RC_PAYLOAD_CACHE_FLUSH`` 语义保持不变：
+    ``never`` 完全不 flush，``always`` 每次构建前 flush（由各构建点自行处理）。
+    """
+    mode = os.environ.get("RC_PAYLOAD_CACHE_FLUSH", "once").strip().lower()
+    if mode == "never":
+        return
+    # 复用同一入口同时置位 ``_payload_cache_flushed``，场景内的构建点随即变成
+    # 无操作，避免它们在 Phantom 编译之后再 flush 一次。
+    maybe_flush_payload_cache_for_rust_agent(cfg, "phantom")
+
+
 def payload_download(cfg: CliConfig, payload_id: str | int, dst: str) -> dict:
     """Download a built payload to a local file."""
     return _run(cfg, "payload", "download", str(payload_id), "--dst", dst)

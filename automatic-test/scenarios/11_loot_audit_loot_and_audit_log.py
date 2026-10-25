@@ -121,9 +121,7 @@ def run(ctx):
         agent_exec,
         agent_kill,
         agent_list,
-        listener_create,
         listener_delete,
-        listener_start,
         listener_stop,
         log_list,
         loot_list,
@@ -131,18 +129,25 @@ def run(ctx):
         payload_build_and_fetch,
     )
     from lib.deploy import defender_add_exclusion, ensure_work_dir, execute_background, kill_linux_process_by_pid, kill_windows_process_by_pid, run_remote, upload
-    from lib.listeners import http_listener_kwargs
+    from lib.listeners import (
+        AUTOTEST_LINUX_PHANTOM_LISTENER,
+        AUTOTEST_WINDOWS_DEMON_LISTENER,
+        ensure_http_listener,
+    )
     from lib.wait import TimeoutError as WaitTimeout
     from lib.wait import poll, wait_for_agent
 
     cli = ctx.cli
     uid = _short_id()
     target_label = "Windows" if is_windows else "Linux"
-    listener_name = f"test-loot-audit-{uid}"
-    listener_port = ctx.env.get("listeners", {}).get(
-        "windows_port" if is_windows else "linux_port",
-        19082 if is_windows else 19081,
-    )
+    # 按平台复用 05/06/07 的固定 listener：Demon 走 windows_demon_port=50012，
+    # Phantom 走 linux_port=50010，载荷缓存键因此与既有场景一致。
+    if is_windows:
+        listener_name = AUTOTEST_WINDOWS_DEMON_LISTENER
+        listener_port = ctx.env.get("listeners", {}).get("windows_demon_port", 19083)
+    else:
+        listener_name = AUTOTEST_LINUX_PHANTOM_LISTENER
+        listener_port = ctx.env.get("listeners", {}).get("linux_port", 19081)
 
     # Demon is Windows-only; use Phantom (ELF) for Linux targets.
     agent_name = "demon" if is_windows else "phantom"
@@ -177,8 +182,8 @@ def run(ctx):
 
     # ── Step 2: Create + start HTTP listener ─────────────────────────────────
     print(f"  [listener] creating HTTP listener {listener_name!r} on port {listener_port}")
-    listener_create(cli, listener_name, "http", **http_listener_kwargs(listener_port, ctx.env, agent_type=agent_name))
-    listener_start(cli, listener_name)
+    ensure_http_listener(cli, listener_name, listener_port, ctx.env,
+                         agent_type=agent_name)
     print("  [listener] started")
 
     agent_id = None

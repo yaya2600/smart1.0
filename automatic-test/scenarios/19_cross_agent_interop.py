@@ -286,22 +286,26 @@ def run(ctx):
     from lib.cli import (
         agent_kill,
         agent_list,
-        listener_create,
         listener_delete,
-        listener_start,
         listener_stop,
     )
-    from lib.listeners import http_listener_kwargs
+    from lib.listeners import (
+        AUTOTEST_LINUX_PHANTOM_LISTENER,
+        AUTOTEST_WINDOWS_DEMON_LISTENER,
+        ensure_http_listener,
+    )
     from lib.payload import MatrixCell, build_parallel
 
     cli = ctx.cli
     co = int(ctx.timeouts.command_output)
     uid = _short_id()
 
-    listener_win_name = f"test-interop-win-{uid}"
-    listener_lin_name = f"test-interop-lin-{uid}"
-    listener_win_port = ctx.env.get("listeners", {}).get("interop_win_port", 19091)
-    listener_lin_port = ctx.env.get("listeners", {}).get("interop_lin_port", 19092)
+    # 复用 05/06/07 的固定 listener，双方载荷都直接命中已编译产物；
+    # uid 仍用于区分远端载荷文件名，互操作语义（跨 agent 通信）不受影响。
+    listener_win_name = AUTOTEST_WINDOWS_DEMON_LISTENER
+    listener_lin_name = AUTOTEST_LINUX_PHANTOM_LISTENER
+    listener_win_port = ctx.env.get("listeners", {}).get("windows_demon_port", 19083)
+    listener_lin_port = ctx.env.get("listeners", {}).get("linux_port", 19081)
 
     # Unique markers for cross-contamination detection
     win_marker = _unique_marker()
@@ -320,13 +324,11 @@ def run(ctx):
 
     # ── Step 1: Create + start both listeners ────────────────────────────────
     print(f"  [listener] creating HTTP listener {listener_win_name!r} on port {listener_win_port}")
-    listener_create(cli, listener_win_name, "http",
-                    **http_listener_kwargs(listener_win_port, ctx.env, agent_type="demon"))
-    listener_start(cli, listener_win_name)
+    ensure_http_listener(cli, listener_win_name, listener_win_port, ctx.env,
+                         agent_type="demon")
 
     print(f"  [listener] creating HTTP listener {listener_lin_name!r} on port {listener_lin_port}")
-    listener_create(cli, listener_lin_name, "http", **http_listener_kwargs(listener_lin_port, ctx.env))
-    listener_start(cli, listener_lin_name)
+    ensure_http_listener(cli, listener_lin_name, listener_lin_port, ctx.env)
     print("  [listener] both listeners started")
 
     try:

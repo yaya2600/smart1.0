@@ -48,7 +48,7 @@ from lib.config import (
     TimeoutsConfig,
     timeouts_to_env_dict,
 )
-from lib.deploy import TargetConfig, WFP_RESTART_THRESHOLD, cleanup_windows_harness_work_dir, configure_deploy_timeouts, disable_wer, disable_windows_firewall, drain_werfault, reboot_windows_vm, wfp_preflight_cleanup
+from lib.deploy import TargetConfig, WFP_RESTART_THRESHOLD, cleanup_windows_harness_work_dir, configure_deploy_timeouts, disable_wer, disable_windows_firewall, drain_werfault, reboot_windows_vm, sweep_leftover_agent_processes, wfp_preflight_cleanup
 from lib.teamserver_monitor import configure_teamserver_ssh_connect_timeout
 from lib.wait import configure_wait_defaults
 from lib.openssl_probe import find_openssl, run_openssl
@@ -1356,9 +1356,31 @@ def main():
                     timeout=win_cleanup_timeout,
                 )
 
+    if not ctx.dry_run:
+        # 遗留 agent 进程会持续重试过期会话，把出口 IP 的 ECDH 注册预算打满，
+        # 导致本轮新 agent 无法注册。必须在任何场景启动前清空。
+        print(f"\n{'─' * 60}")
+        print("  Leftover payload process sweep (stale agents exhaust ECDH budget)")
+        print(f"{'─' * 60}")
+        sweep_targets: list[tuple[str, TargetConfig | None]] = [("linux", linux_target)]
+        sweep_targets.extend(_windows_harness_cleanup_targets(windows_target, windows2_target))
+        for slabel, stgt in sweep_targets:
+            if stgt is None:
+                continue
+            print(f"  Target {slabel!r} ({stgt.host})")
+            sweep_leftover_agent_processes(stgt, log_prefix="  [sweep]")
+
     automatic_test_root = Path(__file__).resolve().parent
     run_dir = create_run_dir(automatic_test_root)
     print(f"Run dir:  {run_dir}")
+
+    # 载荷缓存必须在本轮第一次构建之前 flush：场景内的 flush 点位于 Rust agent
+    # 构建前，若同场景先 Phantom 后 Specter，就会把 Phantom 刚编译好的产物删掉，
+    # 下一场景只能重新冷编译（实测每轮多花约 100 秒）。
+    if not ctx.dry_run:
+        from lib.cli import flush_payload_cache_once
+
+        flush_payload_cache_once(cli_cfg)
 
     _windows_required = {path: _scenario_windows_required(path) for _, path in selected}
 

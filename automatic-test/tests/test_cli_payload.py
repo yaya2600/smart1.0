@@ -220,6 +220,29 @@ class TestPayloadCacheFlushPolicy(unittest.TestCase):
             maybe_flush_payload_cache_for_rust_agent(_CFG, "archon")
         flush.assert_not_called()
 
+    def test_run_start_flush_satisfies_later_build_calls(self) -> None:
+        """harness 起点 flush 后，场景内的构建点不得再 flush（否则删掉刚编译产物）。"""
+        with patch("lib.cli.payload_cache_flush") as flush:
+            lib.cli.flush_payload_cache_once(_CFG)
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "phantom")
+            maybe_flush_payload_cache_for_rust_agent(_CFG, "specter")
+        self.assertEqual(flush.call_count, 1)
+
+    def test_run_start_flush_respects_never_mode(self) -> None:
+        os.environ["RC_PAYLOAD_CACHE_FLUSH"] = "never"
+        with patch("lib.cli.payload_cache_flush") as flush:
+            lib.cli.flush_payload_cache_once(_CFG)
+        flush.assert_not_called()
+
+    def test_run_start_flush_tolerates_forbidden(self) -> None:
+        """非管理员 token 403 不应中断整轮测试。"""
+        with patch(
+            "lib.cli.payload_cache_flush",
+            side_effect=CliError("FORBIDDEN", "no admin", 3),
+        ):
+            lib.cli.flush_payload_cache_once(_CFG)
+        self.assertFalse(lib.cli._payload_cache_flushed)
+
     def test_failed_flush_does_not_mark_run_as_flushed(self) -> None:
         with patch("lib.cli.payload_cache_flush", side_effect=CliError("FORBIDDEN", "no admin", 3)):
             maybe_flush_payload_cache_for_rust_agent(_CFG, "specter")
