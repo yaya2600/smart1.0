@@ -291,8 +291,11 @@ def run(ctx):
         # Upper bound captured immediately before querying so every row in this
         # window should be <= audit_window_end (server clock).
         audit_window_end = _utc_now_iso()
+        # 基线查询必须带同一个 until 上界：否则在 window_end 之后、查询之前
+        # 落地的心跳 agent.checkin 会进入期望集合，却被下方带 until 的过滤查询
+        # 正确排除，造成 0.4s 级竞态假失败（2026-10-26 实测）。
         print(f"  [audit] querying audit log since {test_start} (window ends {audit_window_end})")
-        audit_entries = log_list(cli, since=test_start, limit=AUDIT_LIST_LIMIT)
+        audit_entries = log_list(cli, since=test_start, until=audit_window_end, limit=AUDIT_LIST_LIMIT)
         print(f"  [audit] {len(audit_entries)} entries in baseline (since={test_start!r})")
 
         actions_seen = {e["action"] for e in audit_entries}
