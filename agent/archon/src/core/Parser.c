@@ -9,9 +9,19 @@ VOID ParserNew( PPARSER parser, PBYTE Buffer, UINT32 size )
     if ( parser == NULL )
         return;
 
-    parser->Original = Instance->Win32.LocalAlloc( LPTR, size );
-    
-    MemCopy( parser->Original, Buffer, size );
+    /* LocalAlloc(0) 的返回值由实现决定；空载荷统一分配 1 字节，保证
+     * Original 非空，ParserDestroy 的释放路径始终有效。 */
+    parser->Original = Instance->Win32.LocalAlloc( LPTR, size ? size : 1 );
+    if ( parser->Original == NULL )
+    {
+        parser->Buffer = NULL;
+        parser->Length = 0;
+        parser->Size   = 0;
+        return;
+    }
+
+    if ( Buffer != NULL && size != 0 )
+        MemCopy( parser->Original, Buffer, size );
 
     parser->Buffer   = parser->Original;
     parser->Length   = size;
@@ -141,6 +151,17 @@ PBYTE ParserGetBytes( PPARSER parser, PUINT32 size )
     if ( parser->Endian )
         Length = __builtin_bswap32( Length );
 
+    /* 长度字段声明超过剩余字节时直接判失败并耗尽解析器：旧代码会让
+     * UINT32 的 Length 在 -= 时下溢，后面所有读取都按天文数字偏移。 */
+    if ( Length > ( parser->Length - 4 ) )
+    {
+        parser->Buffer += parser->Length;
+        parser->Length  = 0;
+        if ( size != NULL )
+            *size = 0;
+        return NULL;
+    }
+
     outdata = ( PBYTE ) parser->Buffer;
     if ( outdata == NULL )
         return NULL;
@@ -167,11 +188,21 @@ PWCHAR  ParserGetWString( PPARSER parser, PUINT32 size )
 
 VOID ParserDestroy( PPARSER Parser )
 {
+    if ( Parser == NULL )
+        return;
+
     if ( Parser->Original )
     {
         MemSet( Parser->Original, 0, Parser->Size );
         Instance->Win32.LocalFree( Parser->Original );
-        Parser->Original = NULL;
-        Parser->Buffer   = NULL;
     }
+
+    /* 长度必须一并清零：否则零长度任务会拿着旧的 Length 从 NULL Buffer
+     * 读取（ParserGetX 只检查 Length 不检查 Buffer）。 */
+    Parser->Original = NULL;
+    Parser->Buffer   = NULL;
+    Parser->Length   = 0;
+    Parser->Size     = 0;
+    Parser->TaskID   = 0;
+    Parser->Endian   = FALSE;
 }

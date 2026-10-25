@@ -517,6 +517,33 @@ async fn sweep_toctou_guard_skips_agents_that_check_in_during_mark_phase()
     Ok(())
 }
 
+/// 入站大包传输租约必须抑制活性超时判定：上传 14 MB 截图期间代理没有其它
+/// 回调，若此时判定超时并清理 ECDH 会话，在途数据包就会解密失败。
+#[tokio::test]
+async fn in_flight_transfer_lease_suppresses_liveness_timeout() -> Result<(), TeamserverError> {
+    let profile = sample_profile(None, 5);
+    let config = AgentLivenessConfig::from_profile(&profile);
+    let database = Database::connect_in_memory().await?;
+    let registry = AgentRegistry::new(database.clone());
+    let agent = sample_agent(0x0BAD_F00D);
+    registry.insert(agent.clone()).await?;
+
+    let lease = registry.begin_transfer(agent.agent_id);
+    assert!(registry.has_active_transfer(agent.agent_id));
+    let stale_agents =
+        collect_stale_agents(&registry, config, time::macros::datetime!(2026-03-10 10:00:15 UTC))
+            .await;
+    assert!(stale_agents.is_empty(), "in-flight upload must not be declared dead");
+
+    drop(lease);
+    assert!(!registry.has_active_transfer(agent.agent_id));
+    let stale_agents =
+        collect_stale_agents(&registry, config, time::macros::datetime!(2026-03-10 10:00:15 UTC))
+            .await;
+    assert_eq!(stale_agents.len(), 1, "lease drop restores normal timeout detection");
+    Ok(())
+}
+
 #[tokio::test]
 async fn sweep_toctou_guard_skips_agent_already_marked_dead_before_mark_phase()
 -> Result<(), TeamserverError> {

@@ -290,14 +290,13 @@ impl EcdhRepository {
         agent_id: u32,
         keep: &ConnectionId,
     ) -> Result<u64, TeamserverError> {
-        let result = sqlx::query(
-            "DELETE FROM ts_ecdh_sessions WHERE agent_id = ? AND connection_id <> ?",
-        )
-        .bind(i64::from(agent_id))
-        .bind(keep.0.as_slice())
-        .execute(&self.pool)
-        .await
-        .map_err(TeamserverError::Sqlx)?;
+        let result =
+            sqlx::query("DELETE FROM ts_ecdh_sessions WHERE agent_id = ? AND connection_id <> ?")
+                .bind(i64::from(agent_id))
+                .bind(keep.0.as_slice())
+                .execute(&self.pool)
+                .await
+                .map_err(TeamserverError::Sqlx)?;
         Ok(result.rows_affected())
     }
 

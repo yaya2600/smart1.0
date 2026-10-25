@@ -18,7 +18,8 @@ use super::callback::{
     read_u64_be,
 };
 use super::{
-    DemonInitSecretConfig, DemonParserError, INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED,
+    DemonInitSecretConfig, DemonParserError, INIT_EXT_ARCHON_BODY_BE, INIT_EXT_MONOTONIC_CTR,
+    INIT_EXT_SEQ_PROTECTED,
 };
 use crate::dispatch::util::{
     basename, process_arch_label, windows_arch_label, windows_version_label,
@@ -298,10 +299,12 @@ pub(crate) fn parse_ecdh_agent_metadata(
     let working_hours =
         i32::from_be_bytes(read_fixed::<4>(metadata, &mut offset, "working hours")?);
 
+    let mut archon_body_be = false;
     let (legacy_ctr, seq_protected) = if metadata.len() - offset >= 4 {
         let ext_flags = read_u32_be(metadata, &mut offset, "init extension flags")?;
         let monotonic = ext_flags & INIT_EXT_MONOTONIC_CTR != 0;
         let seq_prot = ext_flags & INIT_EXT_SEQ_PROTECTED != 0;
+        archon_body_be = ext_flags & INIT_EXT_ARCHON_BODY_BE != 0;
         (!monotonic, seq_prot)
     } else {
         (true, false)
@@ -356,7 +359,11 @@ pub(crate) fn parse_ecdh_agent_metadata(
             working_hours: (working_hours != 0).then_some(working_hours),
             first_call_in: timestamp.clone(),
             last_call_in: timestamp,
-            archon_magic: None,
+            // ECDH 注册包不携带每构建随机的 Archon magic，用 Some(0) 作为
+            // 「Archon 家族」标记：调度层据此选择大端解析内层载荷，会话列表
+            // 据此归类为 Archon。真正的 magic 只出现在传统信封头里，走传统
+            // 路径重新注册时会被覆盖成实际值。
+            archon_magic: archon_body_be.then_some(0),
         },
         legacy_ctr,
         seq_protected,

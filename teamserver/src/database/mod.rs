@@ -155,7 +155,8 @@ impl Database {
         let options = options
             .journal_mode(SqliteJournalMode::Wal)
             .busy_timeout(Duration::from_secs(DB_BUSY_TIMEOUT_SECS));
-        let pool = SqlitePoolOptions::new().max_connections(max_connections).connect_with(options).await?;
+        let pool =
+            SqlitePoolOptions::new().max_connections(max_connections).connect_with(options).await?;
         MIGRATOR.run(&pool).await?;
         Ok(Self { pool, master_key: Arc::new(master_key), data_dir })
     }

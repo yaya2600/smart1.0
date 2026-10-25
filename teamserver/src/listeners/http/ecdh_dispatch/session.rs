@@ -168,10 +168,15 @@ pub(crate) async fn process_ecdh_session(
         }
     }
 
-    let response_bytes = match dispatcher
-        .dispatch_packages(agent_id, &packages, crate::dispatch::PayloadEndian::Le)
-        .await
-    {
+    // Archon（C/ASM 分支）内层载荷按大端编码；Phantom/Specter（Rust）按小端。
+    // 早期实现固定用小端，Archon 的 FS_UPLOAD 等命令因此解析失败
+    //（实测报 unknown DemonFilesystemCommand value: 50331648 = 0x03000000）。
+    let endian = if registry.payload_is_big_endian(agent_id).await {
+        crate::dispatch::PayloadEndian::Be
+    } else {
+        crate::dispatch::PayloadEndian::Le
+    };
+    let response_bytes = match dispatcher.dispatch_packages(agent_id, &packages, endian).await {
         Ok(bytes) => bytes,
         Err(error) => {
             let text = format!(

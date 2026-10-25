@@ -10,8 +10,8 @@ use super::{
     test_registry, u32_be,
 };
 use crate::demon::{
-    DemonPacketParser, DemonParserError, INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED,
-    ParsedDemonPacket,
+    DemonPacketParser, DemonParserError, INIT_EXT_ARCHON_BODY_BE, INIT_EXT_MONOTONIC_CTR,
+    INIT_EXT_SEQ_PROTECTED, ParsedDemonPacket,
 };
 use crate::{AgentRegistry, Database};
 
@@ -1155,6 +1155,26 @@ fn ecdh_metadata_accepts_valid_ext_flags_seq_protected() {
     assert_eq!(record.agent_id, 0x1234_5678);
     assert!(!legacy_ctr);
     assert!(seq_protected, "INIT_EXT_SEQ_PROTECTED must set seq_protected = true");
+}
+
+#[test]
+fn ecdh_metadata_archon_body_be_sets_family_marker() {
+    // Archon 的 ECDH 注册包同时置位 MONOTONIC_CTR 与 ARCHON_BODY_BE：
+    // 前者决定 CTR 模式，后者决定内层载荷字节序并作为家族标记。
+    let metadata = build_init_metadata_with_ext_flags(
+        0x1234_5678,
+        INIT_EXT_MONOTONIC_CTR | INIT_EXT_ARCHON_BODY_BE,
+    );
+    let result =
+        parse_ecdh_agent_metadata(&metadata, "10.0.0.1", datetime!(2026-01-01 00:00:00 UTC));
+    let (record, legacy_ctr, seq_protected) = result.expect("valid ECDH metadata must parse");
+    assert!(!legacy_ctr, "MONOTONIC_CTR 仍应让 legacy_ctr = false");
+    assert!(!seq_protected, "Archon 不启用序号保护");
+    assert_eq!(
+        record.archon_magic,
+        Some(0),
+        "ARCHON_BODY_BE 必须写入 Archon 家族标记，供调度层选择大端解析"
+    );
 }
 
 #[test]

@@ -76,8 +76,9 @@ pub(crate) async fn process_ecdh_registration(
     {
         Ok(()) => {}
         Err(TeamserverError::DuplicateAgent { .. }) => {
-            if let Err(e) =
-                registry.reregister_full(agent.clone(), listener_name, legacy_ctr, seq_protected).await
+            if let Err(e) = registry
+                .reregister_full(agent.clone(), listener_name, legacy_ctr, seq_protected)
+                .await
             {
                 if let Err(cleanup_err) = database.ecdh().delete_session(&connection_id).await {
                     warn!(

@@ -738,8 +738,11 @@ async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
     let handle = recorder.handle();
     let _recorder_guard = metrics::set_default_local_recorder(&recorder);
 
-    // Close the pool — any subsequent DB call will return an error.
-    db.close().await;
+    // Drop the replay table so the fingerprint insert fails while session lookups still succeed.
+    sqlx::query("DROP TABLE ts_ecdh_reg_nonces")
+        .execute(db.pool())
+        .await
+        .expect("drop replay table");
 
     let result = process_ecdh_packet(
         "test-listener",
@@ -1189,8 +1192,5 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
         .find(|p| p.command_id == job.command && p.request_id == job.request_id)
         .unwrap_or_else(|| panic!("空轮询必须取走排队任务，实际响应: {:?}", message.packages));
     assert_eq!(delivered.payload, payload, "ECDH 传输下任务负载必须原样返回");
-    assert!(
-        registry.queued_jobs(agent_id).await.expect("queued").is_empty(),
-        "任务应已出队"
-    );
+    assert!(registry.queued_jobs(agent_id).await.expect("queued").is_empty(), "任务应已出队");
 }

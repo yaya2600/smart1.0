@@ -32,6 +32,17 @@ pub const INIT_EXT_MONOTONIC_CTR: u32 = 1 << 0;
 /// Specter agents set this flag during `DEMON_INIT`.
 pub const INIT_EXT_SEQ_PROTECTED: u32 = 1 << 1;
 
+/// 位 2：内层命令载荷使用大端编码（Archon 家族标记）。
+///
+/// Demon 与 Archon 是 C/ASM 实现：外层信封和内层命令载荷都是大端；
+/// Phantom/Specter 是 Rust 实现，内外层都是小端。这里不能用 `legacy_ctr`
+/// 间接推断——Archon 注册时同时置位 [`INIT_EXT_MONOTONIC_CTR`]，因此
+/// `legacy_ctr = false`，若沿用旧逻辑就会按小端解析 Archon 的内层字段。
+///
+/// ECDH 注册包不携带每构建随机的 Archon magic，这一位也是 ECDH 场景下
+/// 识别 Archon 家族的唯一可靠依据。
+pub const INIT_EXT_ARCHON_BODY_BE: u32 = 1 << 2;
+
 /// Server-secret configuration for HKDF session key derivation in `DEMON_INIT`.
 ///
 /// This enum captures the three possible modes:

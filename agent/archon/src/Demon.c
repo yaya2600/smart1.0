@@ -377,8 +377,15 @@ VOID DemonMetaData( PPACKAGE* MetaData, BOOL Header )
     /* Archon extension flags (u32, big-endian).  Setting MONOTONIC_CTR
      * tells the teamserver that Archon uses a persistent CTR offset across
      * packets instead of resetting to block 0 on every transmission.
-     * The teamserver will register this agent with legacy_ctr = false. */
-    PackageAddInt32( *MetaData, DEMON_INITIALIZE_EXT_MONOTONIC_CTR );
+     * The teamserver will register this agent with legacy_ctr = false.
+     *
+     * ARCHON_BODY_BE declares that the inner command payload (the bytes after
+     * the top-level command/request id) is big-endian, matching Demon's C
+     * PackageAddInt32()/PackageAddInt64().  Without it the teamserver cannot
+     * tell an ECDH Archon agent from Phantom/Specter, which are little-endian.
+     * It also serves as the Archon family marker for session listing. */
+    PackageAddInt32( *MetaData, DEMON_INITIALIZE_EXT_MONOTONIC_CTR |
+                                 DEMON_INITIALIZE_EXT_ARCHON_BODY_BE );
 
     INIT_LOG( "DemonMetaData: metadata collected" );
 

@@ -49,6 +49,10 @@ pub(super) async fn mark_stale_agent_if_unchanged(
     if !current.active || current.last_call_in != stale_agent.last_call_in {
         return Ok(false);
     }
+    // 大包上传期间没有额外回调，不能在传输中判定超时并清理会话。
+    if registry.has_active_transfer(stale_agent.agent_id) {
+        return Ok(false);
+    }
 
     let reason =
         format!("agent timed out after {} seconds without callback", stale_agent.timeout_secs);
@@ -101,6 +105,10 @@ pub(super) async fn collect_stale_agents(
     let mut stale_agents = Vec::new();
 
     for agent in registry.list_active().await {
+        // 大包上传期间没有额外回调，不能在传输中判定超时并清理会话。
+        if registry.has_active_transfer(agent.agent_id) {
+            continue;
+        }
         let timeout_secs = config.timeout_for(&agent);
         let Some(last_call_in) = parse_timestamp(&agent.last_call_in) else {
             warn!(

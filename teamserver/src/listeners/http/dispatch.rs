@@ -47,7 +47,10 @@ async fn build_callback_response(
     agent_id: u32,
     packages: &[DemonCallbackPackage],
 ) -> Result<Vec<u8>, ListenerManagerError> {
-    let endian = if registry.legacy_ctr(agent_id).await.unwrap_or(true) {
+    // Demon/Archon（C/ASM）内层载荷为大端，Phantom/Specter（Rust）为小端。
+    // 早期实现复用 legacy_ctr 推断字节序，但 Archon 已启用单调 CTR
+    //（legacy_ctr = false），会把大端字段按小端误解析。
+    let endian = if registry.payload_is_big_endian(agent_id).await {
         PayloadEndian::Be
     } else {
         PayloadEndian::Le

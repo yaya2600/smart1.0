@@ -163,6 +163,26 @@ impl AgentRegistry {
         Some(classify_agent(&info, legacy_ctr, ecdh))
     }
 
+    /// 判断该 agent 的内层命令载荷是否按大端编码。
+    ///
+    /// 解析回调时必须用正确的字节序，否则 `PackageAddInt32` 写出的字段会被
+    /// 读成倒序数值（实测 Archon 的 FS_UPLOAD 子命令 3 被读成 0x03000000）。
+    /// 判定顺序：
+    /// 1. `legacy_ctr = true` ⇒ 传统 Demon，大端；
+    /// 2. `archon_magic` 非空 ⇒ Archon（ECDH 注册时写入 `Some(0)` 作家族
+    ///    标记），大端；
+    /// 3. 其余 ⇒ Phantom/Specter 等 Rust agent，小端。
+    pub(crate) async fn payload_is_big_endian(&self, agent_id: u32) -> bool {
+        let Some(entry) = self.entry(agent_id).await else {
+            // 未知 agent 由后续解析报错处理，这里沿用历史默认（大端）。
+            return true;
+        };
+        if entry.legacy_ctr.load(Ordering::Relaxed) {
+            return true;
+        }
+        entry.info.read().await.archon_magic.is_some()
+    }
+
     /// Return the listener that accepted the current or most recent session.
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
     pub async fn listener_name(&self, agent_id: u32) -> Option<String> {

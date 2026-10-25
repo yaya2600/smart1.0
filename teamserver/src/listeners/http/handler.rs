@@ -17,7 +17,7 @@ use crate::listeners::ListenerManagerError;
 
 use super::HttpListenerState;
 use super::body::{
-    allow_demon_init_for_ip, collect_body_with_magic_precheck, is_valid_callback_request,
+    allow_demon_init_for_ip, collect_body_with_magic_precheck_and_lease, is_valid_callback_request,
 };
 use super::dispatch::{DemonHttpDisposition, process_demon_transport};
 use super::ecdh_dispatch::{EcdhOutcome, process_ecdh_packet};
@@ -52,16 +52,21 @@ pub(super) async fn http_listener_handler(
     );
     let (_, body) = request.into_parts();
     let ecdh_db = if state.config.legacy_mode { None } else { Some(state.database.ecdh()) };
-    let Some(body) = collect_body_with_magic_precheck(
+    let Some(collected) = collect_body_with_magic_precheck_and_lease(
         body,
         MAX_AGENT_MESSAGE_LEN,
         state.config.legacy_mode,
         ecdh_db.as_ref(),
+        &state.registry,
     )
     .await
     else {
         return state.fake_404_response();
     };
+    let body = collected.bytes;
+    // 已知 ECDH 会话的大包传输期间必须持有租约，否则活性巡检会在读包过程中
+    // 把代理判超时并删除会话行，导致本包到分类阶段无法解密。
+    let _transfer_lease = collected.transfer_lease;
 
     if !is_valid_callback_request(&body, state.config.legacy_mode) {
         return state.fake_404_response();

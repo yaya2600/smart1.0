@@ -20,6 +20,11 @@ use super::registration::process_ecdh_registration;
 use super::session::{EcdhSessionContext, process_ecdh_session};
 use super::types::{ECDH_REPLAY_WINDOW_SECS, EcdhOutcome};
 
+/// 把 16 字节连接 ID 渲染成日志用的十六进制字符串。
+fn hex_prefix(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+
 /// Returns `true` when the client IP is allowed to attempt an ECDH
 /// registration; `false` if the per-IP budget for the current window has
 /// been exhausted.  Logs a warning on rejection so operators can see the
@@ -80,17 +85,39 @@ pub(crate) async fn process_ecdh_packet(
 
     // Try session first: look up the first 16 bytes as a connection_id.
     if let Some(candidate_id) = extract_connection_id_candidate(body) {
-        if let Ok(Some((agent_id, session_key))) = ecdh_db.lookup_session(&candidate_id).await {
-            return Ok(EcdhOutcome::Handled(
-                process_ecdh_session(
-                    body,
-                    &session_key,
-                    agent_id,
-                    &candidate_id,
-                    EcdhSessionContext { ecdh_db, registry, dispatcher, events, listener_name },
-                )
-                .await?,
-            ));
+        match ecdh_db.lookup_session(&candidate_id).await {
+            Ok(Some((agent_id, session_key))) => {
+                return Ok(EcdhOutcome::Handled(
+                    process_ecdh_session(
+                        body,
+                        &session_key,
+                        agent_id,
+                        &candidate_id,
+                        EcdhSessionContext { ecdh_db, registry, dispatcher, events, listener_name },
+                    )
+                    .await?,
+                ));
+            }
+            Ok(None) => {
+                // 连接 ID 候选未命中会话：可能是注册包（前 16 字节是随机
+                // 密钥材料），也可能是会话刚被清理。保留 debug 以便事后区分。
+                debug!(
+                    candidate_id = %hex_prefix(&candidate_id),
+                    body_len = body.len(),
+                    "ECDH session candidate not found"
+                );
+            }
+            Err(error) => {
+                // 数据库故障时不能把包落到 Archon 解析：14 MB 级截图包会被
+                // 误报成 invalid Demon packet size，掩盖真实的会话查询失败。
+                warn!(
+                    candidate_id = %hex_prefix(&candidate_id),
+                    body_len = body.len(),
+                    %error,
+                    "ECDH session lookup failed — rejecting instead of misrouting to Archon"
+                );
+                return Ok(EcdhOutcome::HandledReject);
+            }
         }
     }
 

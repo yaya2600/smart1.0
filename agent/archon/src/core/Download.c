@@ -255,26 +255,51 @@ PMEM_FILE NewMemFile( ULONG32 ID, SIZE_T Size, PVOID Data, ULONG32 ReadSize )
 {
     PMEM_FILE MemFile = NULL;
 
-    MemFile           = MmHeapAlloc( sizeof( MEM_FILE ) );
-    MemFile->ID       = ID;
-    MemFile->Size     = Size;
-    MemFile->Data     = MmHeapAlloc( MemFile->Size );
-    MemFile->ReadSize = 0;
-    MemFile->Next     = Instance->MemFiles;
-
-    if ( ! MemFile->Data )
+    MemFile = MmHeapAlloc( sizeof( MEM_FILE ) );
+    if ( ! MemFile )
     {
-        PRINTF( "Failed to allocate %lx bytes\n", MemFile->Size );
+        PRINTF( "Failed to allocate MEM_FILE structure\n" );
         return NULL;
     }
 
-    MemCopy( MemFile->Data, Data, ReadSize );
+    /* 先清零：失败分支只释放已分配的字段，避免把未初始化的 Next/Data
+     * 指针留在链表或释放路径上。 */
+    MemSet( MemFile, 0, sizeof( MEM_FILE ) );
 
-    MemFile->ReadSize += ReadSize;
+    MemFile->ID   = ID;
+    MemFile->Size = Size;
 
-    MemFile->IsCompleted = MemFile->Size == MemFile->ReadSize;
+    /* 分块声明的总长度必须能容纳本块数据。缺了这项校验时，被破坏的
+     * MemFile 头（例如载荷被重复解密）会让 ReadSize 变成接近 4 GiB 的
+     * 随机值，紧接着的 MemCopy 直接访问越界地址（0xC0000005）。 */
+    if ( ReadSize > Size || ( ReadSize != 0 && Data == NULL ) )
+    {
+        PRINTF( "Invalid MemFile chunk: id=%x size=%llx read=%u data=%p\n",
+                ID, ( UINT64 )Size, ReadSize, Data );
+        MmHeapFree( MemFile );
+        return NULL;
+    }
 
-    PRINTF( "Copying %x bytes, bytes missing: 0x%x\n", ReadSize, MemFile->Size - MemFile->ReadSize )
+    /* Size 为 0 的 MemFile 合法（上传空文件），此时不分配数据缓冲。 */
+    if ( Size != 0 )
+    {
+        MemFile->Data = MmHeapAlloc( Size );
+        if ( ! MemFile->Data )
+        {
+            PRINTF( "Failed to allocate %llx bytes\n", ( UINT64 )Size );
+            MmHeapFree( MemFile );
+            return NULL;
+        }
+    }
+
+    if ( ReadSize != 0 )
+        MemCopy( MemFile->Data, Data, ReadSize );
+
+    MemFile->ReadSize    = ReadSize;
+    MemFile->IsCompleted = ( MemFile->Size == MemFile->ReadSize );
+    MemFile->Next        = Instance->MemFiles;
+
+    PRINTF( "Copying %x bytes, bytes missing: 0x%llx\n", ReadSize, ( UINT64 )( MemFile->Size - MemFile->ReadSize ) )
 
     /* Push to linked list */
     Instance->MemFiles = MemFile;
@@ -326,8 +351,19 @@ PMEM_FILE MemFileReadChunk( ULONG32 ID, SIZE_T Size, PVOID Data, ULONG32 ReadSiz
         return NULL;
     }
 
-    PRINTF( "Copying %x bytes, bytes missing: 0x%x\n", ReadSize, MemFile->Size - MemFile->ReadSize )
-    MemCopy( C_PTR( U_PTR( MemFile->Data ) + MemFile->ReadSize ), Data, ReadSize );
+    /* 同一个 MemFile 的每个分块都必须声明相同的总长度；累计写入量也不能
+     * 超过总长度，否则 MemCopy 会写穿堆缓冲。 */
+    if ( Size != MemFile->Size || ReadSize > MemFile->Size - MemFile->ReadSize ||
+         ( ReadSize != 0 && Data == NULL ) )
+    {
+        PRINTF( "Invalid MemFile chunk: id=%x expected=%llx actual=%llx read=%u\n",
+                ID, ( UINT64 )MemFile->Size, ( UINT64 )Size, ReadSize );
+        return NULL;
+    }
+
+    PRINTF( "Copying %x bytes, bytes missing: 0x%llx\n", ReadSize, ( UINT64 )( MemFile->Size - MemFile->ReadSize ) )
+    if ( ReadSize != 0 )
+        MemCopy( C_PTR( U_PTR( MemFile->Data ) + MemFile->ReadSize ), Data, ReadSize );
 
     MemFile->ReadSize += ReadSize;
 

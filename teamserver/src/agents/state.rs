@@ -2,8 +2,10 @@
 //! marking agents dead, setting operator notes, refreshing call-in timestamps,
 //! and registering cleanup hooks.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 
 use red_cell_common::AgentRecord;
 use tracing::{instrument, warn};
@@ -11,7 +13,56 @@ use tracing::{instrument, warn};
 use super::AgentRegistry;
 use crate::database::{DatabaseHealthState, DeferredWrite, TeamserverError, WriteQueue};
 
+/// 入站大包传输租约。
+///
+/// HTTP 监听器识别出已知 ECDH 会话后获取，持有到本轮请求处理结束。租约存续
+/// 期间活性巡检不会把该代理判定为超时，避免正在上传的 14 MB 级截图或文件包
+/// 因会话行被清理而在分类阶段解密失败。
+pub struct TransferLease {
+    /// 租约所属代理 ID。
+    agent_id: u32,
+    /// 共享的进行中传输计数表；drop 时减一。
+    leases: Arc<StdMutex<HashMap<u32, usize>>>,
+}
+
+impl Drop for TransferLease {
+    fn drop(&mut self) {
+        let mut leases = match self.leases.lock() {
+            Ok(guard) => guard,
+            // 锁中毒只可能来自其它线程 panic；计数表结构仍然有效，继续使用。
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(count) = leases.get_mut(&self.agent_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                leases.remove(&self.agent_id);
+            }
+        }
+    }
+}
+
 impl AgentRegistry {
+    /// 标记一次入站大包传输开始，返回的租约在 drop 时自动结束。
+    #[must_use]
+    pub fn begin_transfer(&self, agent_id: u32) -> TransferLease {
+        let mut leases = match self.transfer_leases.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *leases.entry(agent_id).or_insert(0) += 1;
+        TransferLease { agent_id, leases: Arc::clone(&self.transfer_leases) }
+    }
+
+    /// 该代理是否有正在进行的入站大包传输。
+    #[must_use]
+    pub fn has_active_transfer(&self, agent_id: u32) -> bool {
+        let leases = match self.transfer_leases.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        leases.get(&agent_id).is_some_and(|count| *count > 0)
+    }
+
     /// Attach database health state and write queue for degraded-mode support.
     ///
     /// When the health state indicates degradation, write operations update

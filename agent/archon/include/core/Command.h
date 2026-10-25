@@ -46,6 +46,13 @@
  * Must match INIT_EXT_MONOTONIC_CTR in teamserver/src/demon.rs. */
 #define DEMON_INITIALIZE_EXT_MONOTONIC_CTR  0x00000001u
 
+/* 位 2：内层命令载荷使用大端编码，即本 agent 属于 C/ASM 的 Archon 家族。
+ * Demon 的 PackageAddInt32()/PackageAddInt64() 按大端写字段，而 Rust 编写的
+ * Phantom/Specter 按小端写；团队端靠这一位选择内层载荷的解析字节序，
+ * 并据此把会话标记为 Archon。必须与 teamserver/src/demon/types.rs 中的
+ * INIT_EXT_ARCHON_BODY_BE 保持一致。 */
+#define DEMON_INITIALIZE_EXT_ARCHON_BODY_BE 0x00000004u
+
 #define DEMON_COMMAND_INLINE_EXECUTE_EXCEPTION        1
 #define DEMON_COMMAND_INLINE_EXECUTE_SYMBOL_NOT_FOUND 2
 #define DEMON_COMMAND_INLINE_EXECUTE_RAN_OK           3

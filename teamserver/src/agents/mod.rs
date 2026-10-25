@@ -13,6 +13,7 @@ mod state;
 pub use jobs::{Job, JobContext, QueuedJob};
 pub use pivot::PivotInfo;
 use pivot::encode_pivot_job_payload;
+pub use state::TransferLease;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
@@ -145,6 +146,12 @@ pub struct AgentRegistry {
     child_links: Arc<RwLock<HashMap<u32, BTreeSet<u32>>>>,
     request_contexts: Arc<RwLock<HashMap<(u32, u32), JobContext>>>,
     cleanup_hooks: Arc<StdMutex<Vec<AgentCleanupHook>>>,
+    /// 正在进行的入站大包传输计数（agent_id → 进行中请求数）。
+    ///
+    /// 截图、文件上传在单个 HTTP 请求里传输，期间代理没有其它回调。活性巡检
+    /// 若在此时判定超时，会触发清理钩子删除 ECDH 会话，导致在途数据包到分类
+    /// 阶段找不到会话密钥。持有租约期间跳过超时判定。
+    transfer_leases: Arc<StdMutex<HashMap<u32, usize>>>,
     max_registered_agents: usize,
     /// Consecutive replay rejections required to trigger lockout.
     replay_lockout_threshold: u32,
@@ -190,6 +197,7 @@ impl AgentRegistry {
             child_links: Arc::new(RwLock::new(HashMap::new())),
             request_contexts: Arc::new(RwLock::new(HashMap::new())),
             cleanup_hooks: Arc::new(StdMutex::new(Vec::new())),
+            transfer_leases: Arc::new(StdMutex::new(HashMap::new())),
             max_registered_agents,
             replay_lockout_threshold: REPLAY_LOCKOUT_THRESHOLD,
             replay_lockout_duration_secs: REPLAY_LOCKOUT_DURATION_SECS,

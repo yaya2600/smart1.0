@@ -7,7 +7,7 @@ use red_cell_common::crypto::ecdh::CONNECTION_ID_LEN;
 use red_cell_common::demon::{
     ArchonEnvelope, ArchonHeader, DEMON_MAGIC_VALUE, DemonCommand, DemonEnvelope, DemonHeader,
 };
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::database::EcdhRepository;
 use crate::listeners::{
@@ -72,12 +72,44 @@ pub(crate) const MAX_NONLEGACY_PREAUTH_BODY_LEN: usize = 4 * 1024 * 1024; // 4 M
 ///
 /// Returns `None` if the body exceeds `max_len`, contains a read error, or
 /// fails the appropriate magic check.
+/// 读取完成的请求体与可选的大包传输租约。
+pub(crate) struct CollectedBody {
+    /// 完整请求体。
+    pub(crate) bytes: Bytes,
+    /// 已知 ECDH 会话的大包传输租约；调用方必须持有到请求处理结束。
+    pub(crate) transfer_lease: Option<crate::agents::TransferLease>,
+}
+
 pub(crate) async fn collect_body_with_magic_precheck(
     body: Body,
     max_len: usize,
     legacy_mode: bool,
     ecdh_db: Option<&EcdhRepository>,
 ) -> Option<Bytes> {
+    collect_body_inner(body, max_len, legacy_mode, ecdh_db, None)
+        .await
+        .map(|collected| collected.bytes)
+}
+
+/// 与 [`collect_body_with_magic_precheck`] 相同，但为已知 ECDH 会话的大包
+/// 申请活性租约，由调用方持有到本轮请求处理结束。
+pub(crate) async fn collect_body_with_magic_precheck_and_lease(
+    body: Body,
+    max_len: usize,
+    legacy_mode: bool,
+    ecdh_db: Option<&EcdhRepository>,
+    registry: &crate::AgentRegistry,
+) -> Option<CollectedBody> {
+    collect_body_inner(body, max_len, legacy_mode, ecdh_db, Some(registry)).await
+}
+
+async fn collect_body_inner(
+    body: Body,
+    max_len: usize,
+    legacy_mode: bool,
+    ecdh_db: Option<&EcdhRepository>,
+    registry: Option<&crate::AgentRegistry>,
+) -> Option<CollectedBody> {
     use http_body_util::BodyExt as _;
 
     // Precheck fires after this many bytes: 8 for legacy (bytes 4–7),
@@ -88,6 +120,8 @@ pub(crate) async fn collect_body_with_magic_precheck(
     let mut buf: Vec<u8> = Vec::new();
     let mut magic_checked = false;
     let mut effective_max = max_len;
+    // 已知 ECDH 会话的大包传输租约；函数返回后由调用方继续持有。
+    let mut transfer_lease: Option<crate::agents::TransferLease> = None;
 
     while let Some(frame) = body.frame().await {
         let frame = frame.ok()?;
@@ -132,27 +166,47 @@ pub(crate) async fn collect_body_with_magic_precheck(
             } else {
                 let declared = u32::from_be_bytes(hdr[0..4].try_into().ok()?);
                 let archon_claim = 4usize.checked_add(declared as usize)?;
-                effective_max =
-                    if archon_claim < NONLEGACY_PRECHECK_HEADER_LEN || archon_claim > max_len {
-                        // ECDH-shaped traffic: first 4 bytes are random key/id
-                        // material, not an Archon declared-length.  For known
-                        // sessions (connection_id in DB) allow up to max_len so
-                        // large screenshots/file-transfers pass through.  For
-                        // unauthenticated traffic, cap at the pre-auth DoS limit.
-                        if let Some(db) = ecdh_db {
-                            // Extract 16-byte connection_id candidate from the
-                            // buffered header (12 bytes) plus the start of `data`.
-                            let mut cid = [0u8; CONNECTION_ID_LEN];
-                            cid[..NONLEGACY_PRECHECK_HEADER_LEN]
-                                .copy_from_slice(&hdr[..NONLEGACY_PRECHECK_HEADER_LEN]);
-                            let extra = CONNECTION_ID_LEN - NONLEGACY_PRECHECK_HEADER_LEN;
-                            if let Some(tail) = data.get(from_data..from_data + extra) {
-                                cid[NONLEGACY_PRECHECK_HEADER_LEN..].copy_from_slice(tail);
-                                if db.session_exists(&cid).await {
-                                    max_len
-                                } else {
-                                    MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
+                effective_max = if archon_claim < NONLEGACY_PRECHECK_HEADER_LEN
+                    || archon_claim > max_len
+                {
+                    // ECDH-shaped traffic: first 4 bytes are random key/id
+                    // material, not an Archon declared-length.  For known
+                    // sessions (connection_id in DB) allow up to max_len so
+                    // large screenshots/file-transfers pass through.  For
+                    // unauthenticated traffic, cap at the pre-auth DoS limit.
+                    if let Some(db) = ecdh_db {
+                        // Extract 16-byte connection_id candidate from the
+                        // buffered header (12 bytes) plus the start of `data`.
+                        let mut cid = [0u8; CONNECTION_ID_LEN];
+                        cid[..NONLEGACY_PRECHECK_HEADER_LEN]
+                            .copy_from_slice(&hdr[..NONLEGACY_PRECHECK_HEADER_LEN]);
+                        let extra = CONNECTION_ID_LEN - NONLEGACY_PRECHECK_HEADER_LEN;
+                        if let Some(tail) = data.get(from_data..from_data + extra) {
+                            cid[NONLEGACY_PRECHECK_HEADER_LEN..].copy_from_slice(tail);
+                            let mut known_agent_id = None;
+                            let mut authenticated = false;
+                            if registry.is_some() {
+                                // 一次查询同时拿到 agent_id 和会话密钥，既完成
+                                // 认证判定，也为在途大包申请活性租约。
+                                match db.lookup_session(&cid).await {
+                                    Ok(Some((agent_id, _session_key))) => {
+                                        known_agent_id = Some(agent_id);
+                                        authenticated = true;
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        debug!(%error, "ECDH session lookup failed during body precheck");
+                                    }
                                 }
+                            } else if db.session_exists(&cid).await {
+                                authenticated = true;
+                            }
+                            if authenticated {
+                                if let (Some(registry), Some(agent_id)) = (registry, known_agent_id)
+                                {
+                                    transfer_lease = Some(registry.begin_transfer(agent_id));
+                                }
+                                max_len
                             } else {
                                 MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
                             }
@@ -160,8 +214,11 @@ pub(crate) async fn collect_body_with_magic_precheck(
                             MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
                         }
                     } else {
-                        archon_claim
-                    };
+                        MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
+                    }
+                } else {
+                    archon_claim
+                };
             }
 
             if next_len > effective_max || next_len > max_len {
@@ -182,7 +239,7 @@ pub(crate) async fn collect_body_with_magic_precheck(
         return None;
     }
 
-    Some(Bytes::from(buf))
+    Some(CollectedBody { bytes: Bytes::from(buf), transfer_lease })
 }
 
 /// Validate a legacy Demon callback body (header layout: size | magic=0xDEADBEEF | agent_id).
@@ -705,6 +762,41 @@ mod tests {
             Some(raw.as_slice()),
             "body >4 MiB with known session connection_id must be accepted"
         );
+    }
+
+    /// 已知 ECDH 会话的大包在预检阶段必须申请活性租约，覆盖整个上传窗口。
+    #[tokio::test]
+    async fn large_ecdh_session_body_acquires_transfer_lease() {
+        use crate::{AgentRegistry, Database};
+        use red_cell_common::crypto::ecdh::ConnectionId;
+
+        let db = Database::connect_in_memory().await.expect("in-memory db");
+        let ecdh_repo = db.ecdh();
+        let registry = AgentRegistry::new(db.clone());
+
+        let mut cid_bytes = [0xBBu8; CONNECTION_ID_LEN];
+        cid_bytes[0..4].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+        let conn_id = ConnectionId(cid_bytes);
+        ecdh_repo.store_session(&conn_id, 0xAAAA_0002, &[0x43u8; 32]).await.expect("store session");
+
+        let body_len = MAX_NONLEGACY_PREAUTH_BODY_LEN + 1024;
+        let mut raw = vec![0xDDu8; body_len];
+        raw[..CONNECTION_ID_LEN].copy_from_slice(&conn_id.0);
+
+        let collected = collect_body_with_magic_precheck_and_lease(
+            make_body(raw),
+            MAX_AGENT_MESSAGE_LEN,
+            false,
+            Some(&ecdh_repo),
+            &registry,
+        )
+        .await
+        .expect("body of a known ECDH session must pass precheck");
+        assert!(registry.has_active_transfer(0xAAAA_0002));
+        assert!(collected.transfer_lease.is_some());
+
+        drop(collected);
+        assert!(!registry.has_active_transfer(0xAAAA_0002));
     }
 
     /// A >4 MiB ECDH-shaped body with an UNKNOWN connection_id must still be
