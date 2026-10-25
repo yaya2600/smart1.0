@@ -107,6 +107,11 @@ fn build_client() -> Result<reqwest::Client, String> {
         return Ok(client.clone());
     }
     let client = reqwest::Client::builder()
+        // 本机可能运行 v2rayN/xray 并开启“系统代理”（注册表 ProxyEnable=1）。
+        // reqwest 默认会读取系统代理，导致 master 去 teamserver 的请求被绕到
+        // 127.0.0.1:7890 再走代理节点，延迟和稳定性都不可控。
+        // teamserver 是直连目标，必须显式绕过代理。
+        .no_proxy()
         .danger_accept_invalid_certs(true)
         .danger_accept_invalid_hostnames(true)
         .timeout(Duration::from_millis(HTTP_TIMEOUT_MS))
@@ -137,6 +142,9 @@ fn build_stream_client() -> Result<reqwest::Client, String> {
         return Ok(client.clone());
     }
     let client = reqwest::Client::builder()
+        // 与 build_client 同理：大文件传输也必须直连 teamserver，
+        // 不能落到系统代理上，否则会被代理节点限速或中断。
+        .no_proxy()
         .danger_accept_invalid_certs(true)
         .danger_accept_invalid_hostnames(true)
         .pool_idle_timeout(Duration::from_secs(90))
@@ -412,9 +420,8 @@ pub async fn api_request(
     // body 按引用读取并在重试时 clone，避免第一次尝试后内容被移走。
     let client = build_client()?;
     let response = send_with_connect_retry(|| {
-        let mut request = client
-            .request(request_method.clone(), &url)
-            .header("x-api-key", &config.api_key);
+        let mut request =
+            client.request(request_method.clone(), &url).header("x-api-key", &config.api_key);
         if let Some(payload) = &body {
             request = request.header("content-type", "application/json").body(payload.clone());
         }
