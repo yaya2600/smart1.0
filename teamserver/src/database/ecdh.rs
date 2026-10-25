@@ -278,6 +278,29 @@ impl EcdhRepository {
         Ok(())
     }
 
+    /// 删除某代理除指定连接外的全部 ECDH 会话。
+    ///
+    /// 用于同一 agent_id 的重新注册：新握手会生成新的 `connection_id` 和会话
+    /// 密钥，旧连接已不可能再被合法使用。保留旧行会让已泄露的 `connection_id`
+    /// 继续可解密（扩大重放面），也会随重连次数无限增长。
+    ///
+    /// 返回被删除的行数。
+    pub async fn delete_other_sessions_for_agent(
+        &self,
+        agent_id: u32,
+        keep: &ConnectionId,
+    ) -> Result<u64, TeamserverError> {
+        let result = sqlx::query(
+            "DELETE FROM ts_ecdh_sessions WHERE agent_id = ? AND connection_id <> ?",
+        )
+        .bind(i64::from(agent_id))
+        .bind(keep.0.as_slice())
+        .execute(&self.pool)
+        .await
+        .map_err(TeamserverError::Sqlx)?;
+        Ok(result.rows_affected())
+    }
+
     /// Return the distinct set of `agent_id`s that currently have at least one
     /// persisted ECDH session.  Used on teamserver startup to restore the
     /// `ecdh_transport` flag for Phantom/Specter agents: an agent with any

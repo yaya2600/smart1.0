@@ -1,7 +1,7 @@
 //! ECDH session packet flow (existing connection_id).
 
 use red_cell_common::crypto::ecdh::{open_session_packet, seal_session_response};
-use red_cell_common::demon::DemonPackage;
+use red_cell_common::demon::{DemonCommand, DemonPackage};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
@@ -42,7 +42,7 @@ pub(crate) async fn process_ecdh_session(
         ListenerManagerError::InvalidConfig { message: msg }
     })?;
 
-    let packages: Vec<DemonCallbackPackage> = if decrypted.is_empty() {
+    let mut packages: Vec<DemonCallbackPackage> = if decrypted.is_empty() {
         Vec::new()
     } else {
         let (seq_num, payload) =
@@ -98,6 +98,21 @@ pub(crate) async fn process_ecdh_session(
             })
             .collect()
     };
+
+    // ECDH 会话包没有 legacy 协议的外层 GET_JOB 命令头：agent 没有待回传的
+    // 执行结果时，明文里只有一个 8 字节 seq_num 前缀，解析出的 packages 为
+    // 空。这里必须补一个合成的取任务包，否则 dispatch_packages 没有任何可
+    // 派发项，handle_get_job 永远不会执行，上传分块、截图等任务会一直滞留
+    // 在队列里直到超时。legacy 路径在 `parse_batched_callback_packages`
+    // 中做了同样的补偿。
+    packages.insert(
+        0,
+        DemonCallbackPackage {
+            command_id: u32::from(DemonCommand::CommandGetJob),
+            request_id: 0,
+            payload: Vec::new(),
+        },
+    );
 
     // Packet is authenticated and seq-validated — now it is safe to refresh liveness.
     // Log and broadcast on failure so operators can distinguish callback success

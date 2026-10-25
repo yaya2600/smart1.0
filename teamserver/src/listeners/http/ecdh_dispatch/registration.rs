@@ -7,6 +7,7 @@ use tracing::warn;
 
 use red_cell_common::crypto::ecdh::{ConnectionId, build_registration_response};
 
+use crate::database::TeamserverError;
 use crate::listeners::ListenerManagerError;
 use crate::{
     AgentRegistry, AuditResultStatus, Database, PluginRuntime, agent_events::agent_new_event,
@@ -62,19 +63,66 @@ pub(crate) async fn process_ecdh_registration(
 
     // Register in registry + DB.  The ECDH agent has no AES key — use zeros
     // (the session key is stored separately in ts_ecdh_sessions).
-    if let Err(e) =
-        registry.insert_full(agent.clone(), listener_name, 0, legacy_ctr, true, seq_protected).await
+    //
+    // 同一 agent_id 可能再次注册：teamserver 重启后监听器被重建、旧 ECDH 会话
+    // 被清理，或代理进程重启，都会触发全新的握手。此时注册表已从 SQLite 载入
+    // 该 agent，直接 insert 会返回 DuplicateAgent，代理就会永久卡在
+    // “注册失败 → 重建注册包 → 再试” 的循环里（实测每 2 秒一次，且被限流器
+    // 进一步拖慢）。沿用 legacy DEMON_INIT 的语义：更新已有记录并重置传输状态
+    //（CTR/序号），而不是拒绝。
+    match registry
+        .insert_full(agent.clone(), listener_name, 0, legacy_ctr, true, seq_protected)
+        .await
     {
-        if let Err(cleanup_err) = database.ecdh().delete_session(&connection_id).await {
-            warn!(
-                agent_id = format_args!("{agent_id:08X}"),
-                %cleanup_err,
-                "failed to roll back ECDH session after agent insert failure"
-            );
+        Ok(()) => {}
+        Err(TeamserverError::DuplicateAgent { .. }) => {
+            if let Err(e) =
+                registry.reregister_full(agent.clone(), listener_name, legacy_ctr, seq_protected).await
+            {
+                if let Err(cleanup_err) = database.ecdh().delete_session(&connection_id).await {
+                    warn!(
+                        agent_id = format_args!("{agent_id:08X}"),
+                        %cleanup_err,
+                        "failed to roll back ECDH session after re-registration failure"
+                    );
+                }
+                return Err(ListenerManagerError::InvalidConfig {
+                    message: format!("ECDH agent re-registration failed: {e}"),
+                });
+            }
+
+            // 只保留本次握手新建的会话，删除该代理的历史连接：旧 connection_id
+            // 已不可能再被合法使用，留着会扩大重放面并让会话表无限增长。
+            match database.ecdh().delete_other_sessions_for_agent(agent_id, &connection_id).await {
+                Ok(removed) if removed > 0 => {
+                    tracing::debug!(
+                        agent_id = format_args!("{agent_id:08X}"),
+                        removed,
+                        "pruned stale ECDH sessions on re-registration"
+                    );
+                }
+                Ok(_) => {}
+                Err(cleanup_err) => {
+                    warn!(
+                        agent_id = format_args!("{agent_id:08X}"),
+                        %cleanup_err,
+                        "failed to prune stale ECDH sessions on re-registration"
+                    );
+                }
+            }
         }
-        return Err(ListenerManagerError::InvalidConfig {
-            message: format!("ECDH agent registry insert failed: {e}"),
-        });
+        Err(e) => {
+            if let Err(cleanup_err) = database.ecdh().delete_session(&connection_id).await {
+                warn!(
+                    agent_id = format_args!("{agent_id:08X}"),
+                    %cleanup_err,
+                    "failed to roll back ECDH session after agent insert failure"
+                );
+            }
+            return Err(ListenerManagerError::InvalidConfig {
+                message: format!("ECDH agent registry insert failed: {e}"),
+            });
+        }
     }
 
     // Emit events and audit.

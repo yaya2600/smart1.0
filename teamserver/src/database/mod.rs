@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -57,6 +58,20 @@ pub use write_queue::{DEFAULT_WRITE_QUEUE_CAPACITY, DeferredWrite, WriteQueue};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
+/// SQLite 连接池上限（连接数）。
+///
+/// 为什么不是 1：WAL 模式支持「多读 + 单写」，单连接会把所有并发只读查询
+/// 压进同一条队列。实测 master 多个轮询 hook 并发请求时，日志里出现 3.4 秒
+/// 「等待连接」记录，健康检查因此被拖到 8 秒超时、界面误判为断线。
+/// 放宽到 8 后读请求真正并行；写请求由 busy_timeout 排队，不会直接失败。
+const DB_MAX_CONNECTIONS: u32 = 8;
+
+/// SQLite 写锁等待上限，单位秒。
+///
+/// WAL 下写者互斥：第二个写者在 busy_timeout 内自动重试，而不是立刻返回
+/// `SQLITE_BUSY`。取 5 秒，覆盖一次普通事务的持锁时长，又不至于让请求卡死。
+const DB_BUSY_TIMEOUT_SECS: u64 = 5;
+
 /// Connection pool and repository factory for the teamserver database.
 #[derive(Clone, Debug)]
 pub struct Database {
@@ -103,7 +118,9 @@ impl Database {
     pub async fn connect_in_memory() -> Result<Self, TeamserverError> {
         let key = DbMasterKey::random()?;
         let options = SqliteConnectOptions::new().filename(":memory:").foreign_keys(true);
-        Self::connect_with_options_and_key_in(options, key, std::env::temp_dir()).await
+        // `:memory:` 的每个连接都是一个独立数据库，多连接会看到不同的库，
+        // 因此内存库强制单连接；文件库才使用共享池上限。
+        Self::connect_with_pool_limit(options, key, std::env::temp_dir(), 1).await
     }
 
     /// Build a database pool from fully-specified SQLite connection options and master key.
@@ -122,11 +139,23 @@ impl Database {
         master_key: DbMasterKey,
         data_dir: PathBuf,
     ) -> Result<Self, TeamserverError> {
+        Self::connect_with_pool_limit(options, master_key, data_dir, DB_MAX_CONNECTIONS).await
+    }
+
+    /// 按指定连接上限建立池；内存库传入 1，文件库传入 [`DB_MAX_CONNECTIONS`]。
+    async fn connect_with_pool_limit(
+        options: SqliteConnectOptions,
+        master_key: DbMasterKey,
+        data_dir: PathBuf,
+        max_connections: u32,
+    ) -> Result<Self, TeamserverError> {
         // WAL mode enables concurrent readers, is required by `VACUUM INTO` hot
         // backups, and provides better crash-recovery guarantees than the default
-        // delete-journal mode.
-        let options = options.journal_mode(SqliteJournalMode::Wal);
-        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+        // delete-journal mode. busy_timeout 让并发写在锁上排队而不是立即报错。
+        let options = options
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(DB_BUSY_TIMEOUT_SECS));
+        let pool = SqlitePoolOptions::new().max_connections(max_connections).connect_with(options).await?;
         MIGRATOR.run(&pool).await?;
         Ok(Self { pool, master_key: Arc::new(master_key), data_dir })
     }

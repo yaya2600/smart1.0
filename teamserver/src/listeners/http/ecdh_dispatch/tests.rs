@@ -564,13 +564,20 @@ async fn count_ecdh_sessions_for_agent(db: &Database, agent_id: u32) -> i64 {
         .get(0)
 }
 
-/// A duplicate registration (same agent_id) must not leave an orphaned
-/// ECDH session row.  Before the fix, `insert_full` was called first —
-/// if it succeeded the first time and a later step failed, a ghost agent
-/// row was left behind.  After the reorder, `insert_full` is last, and
-/// its failure triggers cleanup of the session row it cannot own.
+/// 同一 agent_id 的再次注册必须被当作“重新注册”处理，而不是返回错误。
+///
+/// 触发场景：teamserver 重启后监听器被重建、旧 ECDH 会话被清理，或者代理进程
+/// 重启，都会让代理重新握手。注册表此时已从 SQLite 载入该 agent，如果直接
+/// `insert_full` 就会返回 `DuplicateAgent`，代理将永久卡在注册重试循环里
+/// （线上实测每 2 秒重试一次且被限流器拖慢，agent 再也回不来）。
+///
+/// 修复后要求：
+/// 1. 第二次注册返回成功；
+/// 2. 旧的 ECDH 会话被删除，只保留本次握手的会话（防止旧 connection_id 继续
+///    可解密，也防止会话表随重连无限增长）；
+/// 3. 注册表中仍然只有这一条 agent 记录。
 #[tokio::test]
-async fn duplicate_registration_does_not_leak_session_row() {
+async fn duplicate_registration_updates_agent_and_prunes_old_session() {
     use crate::demon::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
@@ -579,7 +586,7 @@ async fn duplicate_registration_does_not_leak_session_row() {
     let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 200));
 
-    // First registration must succeed.
+    // 第一次注册必须成功。
     let result = process_ecdh_registration(
         "test-listener",
         session_key,
@@ -593,13 +600,12 @@ async fn duplicate_registration_does_not_leak_session_row() {
     .await;
     assert!(result.is_ok(), "first registration must succeed; got: {result:?}");
     assert_eq!(count_ecdh_sessions_for_agent(&db, agent_id).await, 1);
-    assert!(registry.get(agent_id).await.is_some(), "agent must be in registry");
 
-    // Second registration with the same agent_id must fail (DuplicateAgent)
-    // and must NOT leave an extra session row behind.
-    let dup_result = process_ecdh_registration(
+    // 第二次注册（同一 agent_id，新握手）必须是重新注册而不是失败。
+    let second_key = [0x43u8; 32];
+    let second = process_ecdh_registration(
         "test-listener",
-        session_key,
+        second_key,
         &metadata,
         &registry,
         &db,
@@ -608,12 +614,26 @@ async fn duplicate_registration_does_not_leak_session_row() {
         None,
     )
     .await;
-    assert!(dup_result.is_err(), "duplicate registration must fail");
+    assert!(second.is_ok(), "re-registration must succeed; got: {second:?}");
+    assert_eq!(second.expect("re-registration response").agent_id, agent_id);
+
+    // 旧会话必须被清理，只留下本次握手的会话。
     assert_eq!(
         count_ecdh_sessions_for_agent(&db, agent_id).await,
         1,
-        "failed duplicate must not leave an extra session row"
+        "re-registration must prune the previous ECDH session"
     );
+    let persisted_key = db
+        .ecdh()
+        .get_session_key_by_agent_id(agent_id)
+        .await
+        .expect("session key lookup")
+        .expect("session must exist after re-registration");
+    assert_eq!(persisted_key, second_key, "the surviving session must be the new one");
+
+    // 注册表中仍然只有这一条记录。
+    let agent = registry.get(agent_id).await.expect("agent must remain registered");
+    assert_eq!(agent.agent_id, agent_id);
 }
 
 /// Replaying an identical registration packet within the replay window must be
@@ -1045,5 +1065,132 @@ async fn set_last_call_in_failure_broadcasts_liveness_drift_warning() {
     assert!(
         got_drift_warning,
         "a 'ECDH liveness drift: set_last_call_in' warning must be broadcast"
+    );
+}
+
+// ── ECDH 空轮询取任务（上传任务滞留回归） ─────────────────────────────
+
+/// 构造一个测试用 AgentRecord。
+///
+/// 只填 registry 持久化必需的字段；密钥用固定字节，测试不会走 AES-CTR 分支。
+fn sample_ecdh_agent(agent_id: u32) -> red_cell_common::AgentRecord {
+    use red_cell_common::AgentEncryptionInfo;
+    use zeroize::Zeroizing;
+
+    red_cell_common::AgentRecord {
+        agent_id,
+        active: true,
+        reason: "ecdh".to_owned(),
+        note: String::new(),
+        encryption: AgentEncryptionInfo {
+            aes_key: Zeroizing::new(vec![0x42; 32]),
+            aes_iv: Zeroizing::new(vec![0x24; 16]),
+            monotonic_ctr: false,
+        },
+        hostname: "workstation".to_owned(),
+        username: "neo".to_owned(),
+        domain_name: "LAB".to_owned(),
+        external_ip: "203.0.113.10".to_owned(),
+        internal_ip: "10.0.0.10".to_owned(),
+        process_name: "archon.exe".to_owned(),
+        process_path: "C:\\Windows\\System32\\archon.exe".to_owned(),
+        base_address: 0x1400_0000,
+        process_pid: 4444,
+        process_tid: 4445,
+        process_ppid: 1000,
+        process_arch: "x64".to_owned(),
+        elevated: true,
+        os_version: "Windows 11".to_owned(),
+        os_build: 0,
+        os_arch: "x64".to_owned(),
+        sleep_delay: 5,
+        sleep_jitter: 10,
+        kill_date: None,
+        working_hours: None,
+        first_call_in: "2026-10-25T00:00:00Z".to_owned(),
+        last_call_in: "2026-10-25T00:00:00Z".to_owned(),
+        archon_magic: None,
+    }
+}
+
+/// ECDH 空轮询（明文只有 seq_num 前缀）必须触发一次取任务。
+///
+/// 回归场景：agent 在线、`last_call_in` 正常刷新，但上传分块任务一直停留在
+/// 队列里（`queue_position` 恒为 0）。根因是 ECDH 会话包解析出的 packages
+/// 为空时 dispatcher 没有任何可派发项，`handle_get_job` 从未执行。
+#[tokio::test]
+async fn empty_ecdh_session_packet_dequeues_pending_job() {
+    use red_cell_common::crypto::ecdh::{open_session_response, seal_session_packet};
+    use red_cell_common::demon::DemonMessage;
+
+    use crate::Job;
+    use crate::SocketRelayManager;
+
+    let (db, repo) = test_ecdh_db().await;
+    let conn_id = red_cell_common::crypto::ecdh::ConnectionId::generate().expect("conn_id");
+    let session_key = [0x5Au8; 32];
+    let agent_id: u32 = 0x358D_A148;
+
+    repo.store_session(&conn_id, agent_id, &session_key).await.expect("store");
+
+    // 标记为 ECDH 传输，让 handle_get_job 直接返回明文负载（外层 GCM 已加密）。
+    let registry = AgentRegistry::new(db.clone());
+    registry
+        .insert_full(sample_ecdh_agent(agent_id), "null", 0, false, true, true)
+        .await
+        .expect("insert agent");
+
+    let payload = vec![0xAAu8; 16];
+    let job = Job {
+        command: u32::from(DemonCommand::CommandMemFile),
+        request_id: 0x1122_3344,
+        payload: payload.clone(),
+        command_line: "upload chunk".to_owned(),
+        task_id: "TEST-TASK".to_owned(),
+        created_at: "2026-10-25T00:00:00Z".to_owned(),
+        operator: "tester".to_owned(),
+    };
+    registry.enqueue_job(agent_id, job.clone()).await.expect("enqueue");
+
+    let events = EventBus::default();
+    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
+    let dispatcher = CommandDispatcher::with_builtin_handlers(
+        registry.clone(),
+        events.clone(),
+        db,
+        sockets,
+        None,
+    );
+
+    // 明文只有 8 字节 seq_num 前缀 —— 正是 agent 无待回传结果时的真实轮询包。
+    let body = seal_session_packet(&conn_id, &session_key, &1u64.to_le_bytes()).expect("seal");
+
+    let response = process_ecdh_session(
+        &body,
+        &session_key,
+        agent_id,
+        &conn_id.0,
+        EcdhSessionContext {
+            ecdh_db: repo,
+            registry: &registry,
+            dispatcher: &dispatcher,
+            events: &events,
+            listener_name: "test-listener",
+        },
+    )
+    .await
+    .expect("session");
+
+    let plain = open_session_response(&session_key, &response.payload).expect("decrypt response");
+    let message = DemonMessage::from_bytes(&plain).expect("parse response");
+    let delivered = message
+        .packages
+        .iter()
+        .find(|p| p.command_id == job.command && p.request_id == job.request_id)
+        .unwrap_or_else(|| panic!("空轮询必须取走排队任务，实际响应: {:?}", message.packages));
+    assert_eq!(delivered.payload, payload, "ECDH 传输下任务负载必须原样返回");
+    assert!(
+        registry.queued_jobs(agent_id).await.expect("queued").is_empty(),
+        "任务应已出队"
     );
 }
