@@ -9,7 +9,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGetJson, withTimeout } from "./apiClient";
 import type { ApiHealth, ApiPluginHealth, ApiSubsystemError } from "./sessionMapper";
-import type { ApiListenerSummary } from "./listenerTypes";
 
 /** 轮询间隔，单位毫秒。取 8000：三个接口合计约 22 次/分钟，远低于 profile 的 120 次/分钟限流。 */
 const REFRESH_INTERVAL_MS = 8_000;
@@ -17,17 +16,21 @@ const REFRESH_INTERVAL_MS = 8_000;
 /** 单次请求超时，单位毫秒。与 Rust 侧 10 秒上限留出余量。 */
 const REQUEST_TIMEOUT_MS = 8_000;
 
+/**
+ * 连续失败达到该次数才判定「未连接」。
+ *
+ * 为什么不是 1：VPS 只有 2 核，编译、SQLite 热备份、审计清理都会让单次
+ * 健康检查短暂超过 8 秒。旧逻辑一次超时就翻红，用户感知成「频繁掉线」，
+ * 而实测 ping 始终 20ms、零丢包。连续两次失败约等于 16 秒静默，
+ * 真断网时仍能及时反映，同时吸收掉服务端瞬时抖动。
+ */
+const OFFLINE_AFTER_FAILURES = 2;
+
 /** 健康检查路径：连接判定与 agent/监听器计数的主来源。 */
 const HEALTH_PATH = "/api/v1/health";
 
-/** 监听器列表路径：用于徽章里的监听器总数与运行数。 */
-const LISTENERS_PATH = "/api/v1/listeners";
-
 /** 操作员列表路径：用于操作人员徽章与在线人数。 */
 const OPERATORS_PATH = "/api/v1/operators";
-
-/** `GET /api/v1/listeners` 的单条记录；完整字段定义见 listenerTypes.ts。 */
-export type ApiListenerInfo = ApiListenerSummary;
 
 /** `GET /api/v1/operators` 的单条记录。 */
 export interface ApiOperatorInfo {
@@ -116,8 +119,14 @@ export function useServerStatus(): ServerStatusHandle {
   const [status, setStatus] = useState<ServerStatus>(INITIAL_STATUS);
   // 组件卸载后禁止再写 state，避免 React 警告与无意义重渲染
   const mountedRef = useRef(true);
+  // 连续失败次数：达到 OFFLINE_AFTER_FAILURES 才把界面翻成「未连接」
+  const failureStreakRef = useRef(0);
+  // 防重入：手动 refresh 与 8 秒定时轮询可能重叠，叠加请求会放大服务端压力
+  const inFlightRef = useRef(false);
 
   const fetchOnce = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     // 计时只覆盖健康检查，得到的是「界面到 teamserver」的真实往返延迟
     const startedAt = performance.now();
     try {
@@ -127,6 +136,8 @@ export function useServerStatus(): ServerStatusHandle {
       );
       const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
       if (!mountedRef.current) return;
+      // 一次成功即可清零：抖动过后不该继续累计历史失败
+      failureStreakRef.current = 0;
       setStatus((prev) => ({
         ...prev,
         connected: true,
@@ -147,31 +158,36 @@ export function useServerStatus(): ServerStatusHandle {
         error: null,
       }));
 
-      // 明细接口并行拉取：任一失败都不影响「已连接」判定，只保留旧值
-      const [listenerResult, operatorResult] = await Promise.allSettled([
-        withTimeout(apiGetJson<ApiListenerInfo[]>(LISTENERS_PATH), REQUEST_TIMEOUT_MS),
+      // 监听器总数/运行数已由 /health 的 listeners.running + stopped 给出，
+      // 这里不再重复请求 /listeners：每轮少一次往返，轮询压力降三分之一。
+      // 操作员列表仍要单独拉，因为 /health 只暴露在线连接数、没有账号总数。
+      const operatorResult = await Promise.allSettled([
         withTimeout(apiGetJson<ApiOperatorInfo[]>(OPERATORS_PATH), REQUEST_TIMEOUT_MS),
       ]);
       if (!mountedRef.current) return;
       setStatus((prev) => {
         const next = { ...prev };
-        if (listenerResult.status === "fulfilled") {
-          next.listenersTotal = listenerResult.value.length;
-          next.listenersRunning = listenerResult.value.filter(
-            (item) => item.state?.status === "Running",
-          ).length;
-        }
-        if (operatorResult.status === "fulfilled") {
-          next.operatorsTotal = operatorResult.value.length;
-          next.operatorsOnline = operatorResult.value.filter((item) => item.online).length;
+        const result = operatorResult[0];
+        if (result.status === "fulfilled") {
+          next.operatorsTotal = result.value.length;
+          next.operatorsOnline = result.value.filter((item) => item.online).length;
         }
         return next;
       });
     } catch (err) {
       if (!mountedRef.current) return;
+      failureStreakRef.current += 1;
+      if (failureStreakRef.current < OFFLINE_AFTER_FAILURES) {
+        // 首次失败按瞬时抖动处理：保留上一轮的「已连接」与延迟数字，
+        // 也不写 error，避免界面闪一下红色告警后下一轮又恢复。
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
-      // 连接失败时保留上一轮计数，但把延迟清空，避免状态栏显示过期的毫秒数
+      // 连续失败才翻红；同时清空延迟，避免显示上一轮的过期毫秒数
       setStatus((prev) => ({ ...prev, connected: false, latencyMs: null, error: message }));
+    } finally {
+      // 无论成功、失败还是提前 return，都要释放重入锁
+      inFlightRef.current = false;
     }
   }, []);
 

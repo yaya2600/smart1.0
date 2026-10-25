@@ -6,7 +6,7 @@
 //! 无法校验证书链。由 Rust 侧 reqwest 发出请求可以同时绕开这两个限制，
 //! 且不需要改动 teamserver 一行代码。
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
@@ -17,6 +17,20 @@ use tauri::{AppHandle, Emitter, Manager, State};
 /// HTTP 请求超时，单位毫秒。取 10 秒：足以覆盖同机 REST 查询，
 /// 又能在 teamserver 未启动时快速失败，不让界面长时间转圈。
 const HTTP_TIMEOUT_MS: u64 = 10_000;
+
+/// 连接级失败时的总尝试次数（含第一次）。
+///
+/// 实测依据：本机到 aly.113344.xyz:50000 的新建 TCP 连接约 40% 概率首个
+/// SYN 被拖慢 1-3 秒、约 10% 直接失败；同一时刻 ICMP 20ms 零丢包，且到
+/// 局域网网关 20/20 次握手都在 26ms 内完成，说明本机协议栈正常，问题在
+/// 运营商/路由器的新建连接路径上。连接池把「每次请求赌一次握手」降到
+/// 「池连接失效时才握手」，再补一次重试即可吸收绝大多数抖动。
+const CONNECT_RETRY_ATTEMPTS: u32 = 2;
+
+/// 两次尝试之间的等待，单位毫秒。
+///
+/// 250ms 用于让上一个 SYN 的重传窗口错开，又不至于明显拖长用户等待。
+const CONNECT_RETRY_BACKOFF_MS: u64 = 250;
 
 /// 前端事件名：连接配置变化时广播，供状态栏与首页即时刷新。
 const EVENT_CONNECTION_CHANGED: &str = "connection-changed";
@@ -73,18 +87,39 @@ impl ConnectionState {
     }
 }
 
+/// 进程级共享的普通请求客户端（带 10 秒总超时）。
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// 进程级共享的流式传输客户端（不带总超时）。
+static SHARED_STREAM_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
 /// 构造 HTTP 客户端。
 ///
 /// 开发环境 teamserver 用 `resolve_or_persist_tls_identity` 现场生成自签证书，
 /// 因此这里必须关闭证书链与主机名校验，否则所有请求都会在 TLS 握手阶段失败。
 /// 生产部署应替换为固定证书指纹校验。
 fn build_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    // 进程级复用同一个 Client：reqwest 的连接池挂在 Client 内部，
+    // 每次请求都新建 Client 就等于每次重做 TCP + TLS 握手。
+    // 实测同机 20ms RTT 下，复用连接 26ms，新建连接 97ms；master 每 3 秒
+    // 轮询一次会话列表，握手开销会直接叠进用户看到的延迟里。
+    if let Some(client) = SHARED_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .danger_accept_invalid_hostnames(true)
         .timeout(Duration::from_millis(HTTP_TIMEOUT_MS))
+        // 轮询间隔最短 3 秒，空闲连接保留 90 秒即可覆盖整轮轮询；
+        // TCP keepalive 30 秒用于尽早发现被 NAT/防火墙静默丢弃的连接。
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .pool_max_idle_per_host(8)
         .build()
-        .map_err(|error| format!("failed to build http client: {error}"))
+        .map_err(|error| format!("failed to build http client: {error}"))?;
+    // get_or_init 处理并发首调：两个线程同时构造时只有一个结果生效，
+    // 另一个 Client 被丢弃，不会影响正确性。
+    Ok(SHARED_HTTP_CLIENT.get_or_init(|| client).clone())
 }
 
 /// 构造「大文件传输」专用 HTTP 客户端：不带总超时。
@@ -96,11 +131,46 @@ fn build_client() -> Result<reqwest::Client, String> {
 ///
 /// 与 `build_client` 同样关闭证书校验：teamserver 开发环境用自签证书。
 fn build_stream_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    // 与 build_client 同理复用连接池；流式客户端只去掉总超时，
+    // 连接复用策略保持一致，避免大文件下载每次都重新握手。
+    if let Some(client) = SHARED_STREAM_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
         .danger_accept_invalid_hostnames(true)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .pool_max_idle_per_host(8)
         .build()
-        .map_err(|error| format!("failed to build stream http client: {error}"))
+        .map_err(|error| format!("failed to build stream http client: {error}"))?;
+    Ok(SHARED_STREAM_CLIENT.get_or_init(|| client).clone())
+}
+
+/// 在「连接级失败」时重试一次，其它错误原样返回。
+///
+/// 只重试 [`reqwest::Error::is_connect`] 为真的错误：这类错误发生在
+/// TCP/TLS 握手阶段，请求体尚未发出，因此对 POST/PUT/DELETE 也安全，
+/// 不会造成重复执行。读响应体失败、超时等错误不重试，避免放大副作用。
+async fn send_with_connect_retry<F>(mut build: F) -> Result<reqwest::Response, reqwest::Error>
+where
+    F: FnMut() -> reqwest::RequestBuilder,
+{
+    let mut attempt: u32 = 0;
+    loop {
+        attempt += 1;
+        match build().send().await {
+            Ok(response) => return Ok(response),
+            Err(error) => {
+                // 还有重试机会，且该错误发生在握手阶段（请求体未发出）时才重试。
+                if attempt < CONNECT_RETRY_ATTEMPTS && error.is_connect() {
+                    tokio::time::sleep(Duration::from_millis(CONNECT_RETRY_BACKOFF_MS)).await;
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
 }
 
 /// 流式下载进度事件载荷，字段名转 camelCase 以匹配 TypeScript 习惯。
@@ -258,12 +328,11 @@ pub async fn api_get(state: State<'_, ConnectionState>, path: String) -> Result<
         return Err("teamserver connection is not configured".to_string());
     };
     let url = format!("{}{}", config.base_url, path);
-    let response = build_client()?
-        .get(&url)
-        .header("x-api-key", &config.api_key)
-        .send()
-        .await
-        .map_err(|error| format!("request {url} failed: {error}"))?;
+    let client = build_client()?;
+    let response =
+        send_with_connect_retry(|| client.get(&url).header("x-api-key", &config.api_key))
+            .await
+            .map_err(|error| format!("request {url} failed: {error}"))?;
     let status = response.status();
     let body = response
         .text()
@@ -290,12 +359,11 @@ pub async fn api_get_base64(
         return Err("teamserver connection is not configured".to_string());
     };
     let url = format!("{}{}", config.base_url, path);
-    let response = build_client()?
-        .get(&url)
-        .header("x-api-key", &config.api_key)
-        .send()
-        .await
-        .map_err(|error| format!("request {url} failed: {error}"))?;
+    let client = build_client()?;
+    let response =
+        send_with_connect_retry(|| client.get(&url).header("x-api-key", &config.api_key))
+            .await
+            .map_err(|error| format!("request {url} failed: {error}"))?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
@@ -340,14 +408,20 @@ pub async fn api_request(
         }
     };
 
-    let mut request =
-        build_client()?.request(request_method, &url).header("x-api-key", &config.api_key);
-    if let Some(payload) = body {
-        request = request.header("content-type", "application/json").body(payload);
-    }
-
-    let response =
-        request.send().await.map_err(|error| format!("request {url} failed: {error}"))?;
+    // 每次重试都要重新构造请求：RequestBuilder 在 send 时被消费。
+    // body 按引用读取并在重试时 clone，避免第一次尝试后内容被移走。
+    let client = build_client()?;
+    let response = send_with_connect_retry(|| {
+        let mut request = client
+            .request(request_method.clone(), &url)
+            .header("x-api-key", &config.api_key);
+        if let Some(payload) = &body {
+            request = request.header("content-type", "application/json").body(payload.clone());
+        }
+        request
+    })
+    .await
+    .map_err(|error| format!("request {url} failed: {error}"))?;
     let status = response.status();
     let body = response
         .text()
