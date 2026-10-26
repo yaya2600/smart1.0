@@ -45,6 +45,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ai-core = { path = "../../ai-core" }
 
 
+[features]
+# 生产构建必须显式启用：tauri 的 custom-protocol 是“把 dist 嵌入二进制并以自定义协议加载”的开关。
+# 缺了它，tauri 的 build script 会把 dev 置为 true，窗口启动后去连 devUrl
+# （http://localhost:1420），本地没有 vite 进程时就是 ERR_CONNECTION_REFUSED 白屏。
+custom-protocol = ["tauri/custom-protocol"]
+
 [dev-dependencies]
 # 仅 example/e2e_probe 使用：example 需要自己的 async runtime 入口。
 tokio = { version = "1", features = ["full"] }
