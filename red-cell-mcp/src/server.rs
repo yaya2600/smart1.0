@@ -875,6 +875,73 @@ mod tests {
         assert!(envelope["data"]["note"].as_str().is_some_and(|note| note.contains("01ABCDEF")));
     }
 
+    #[tokio::test]
+    async fn approved_agent_exec_returns_matching_output_and_marks_approval_used() {
+        // 正向：批准后投递任务，轮询到同一 task_id 的输出，审批必须转 Used。
+        use ai_core::approval::ApprovalStatus;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/task"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({
+                "agent_id": "0000002A",
+                "task_id": "01ABCDEF",
+                "queued_jobs": 1
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/agents/0000002A/output"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "entries": [{
+                    "id": 1,
+                    "task_id": "01ABCDEF",
+                    "output": "hello from agent",
+                    "exit_code": 0
+                }],
+                "total": 1
+            })))
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({
+            "agent_id": "0000002A",
+            "command": "whoami",
+            "wait": true,
+            "timeout_secs": 5
+        });
+        let (approval_id, token) = approve_call(&fixture, "agent_exec", &arguments).await;
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 23,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], false);
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["task_id"], "01ABCDEF");
+        assert_eq!(envelope["data"]["output"], "hello from agent");
+        assert_eq!(envelope["data"]["exit_code"], 0);
+        assert_eq!(envelope["data"]["timed_out"], false);
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Used,
+            "输出已拿到时审批必须标记为 Used"
+        );
+    }
+
     /// 从第一次写调用里取审批主键。
     fn approval_id_of(response: &Value) -> String {
         response["result"]["structuredContent"]["error"]["approval_id"]
