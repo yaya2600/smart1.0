@@ -358,8 +358,8 @@ impl PayloadBuilderService {
                 let merged =
                     merged_request_config(&request.config, "specter", &self.inner.default_demon)?;
                 let demon = demon_config_for_rust_agent_build(&merged, &self.inner.default_demon)?;
-                // Specter 只有内存补丁这条路径；hwbp 在构建入口就拒绝，
-                // 而不是编出一个“看起来配了绕过”的载荷。
+                // Specter 支持 patch / hwbp / none 三种模式；守卫函数保证不会
+                // 编出一个“看起来配了绕过、实际没生效”的载荷。
                 validate_rust_agent_amsi_etw("specter", &demon)?;
                 return self
                     .build_rust_agent(

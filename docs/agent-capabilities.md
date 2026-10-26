@@ -28,6 +28,7 @@ Status legend: ✅ implemented · 🔨 in progress · ☐ planned · — not app
 | **Pivot dispatch**         | ✅            | ✅             | ✅                   | ✅                 |
 | **Token impersonation**    | ✅            | ✅             | —                    | ✅                 |
 | **Memory injection**       | ✅            | ✅             | ✅                   | ✅                 |
+| **AMSI / ETW bypass** ⁵    | ✅            | ✅             | —                    | ✅                 |
 | **Sleep / jitter control** | ✅            | ✅             | ✅                   | ✅                 |
 | **Self-destruct / exit**   | ✅            | ✅             | ✅                   | ✅                 |
 | **Net enumeration**        | ✅            | ✅             | ✅                   | ✅                 |
@@ -59,6 +60,9 @@ Notes:
 - ³ Phantom **Harvest** collects SSH private keys, browser cookies/passwords (Chrome, Firefox),
   `/etc/shadow` (when readable), `.netrc`, and git credential cache — without spawning
   subprocesses.
+- ⁵ Demon / Archon / Specter 都支持 `patch`（改写函数入口机器码）与 `hwbp`
+  （Dr0 + VEH 硬件断点）两种模式。Specter 的 `hwbp` 是线程级方案：只在
+  `execute-assembly` 的工作线程上安装 Dr0 / Dr1，执行结束立即恢复，不修改任何代码页。
 
 ---
 

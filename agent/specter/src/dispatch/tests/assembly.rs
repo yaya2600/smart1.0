@@ -277,7 +277,8 @@ fn ps_import_empty_script_returns_error() {
 
 #[test]
 fn assembly_inline_execute_short_payload_returns_failed() {
-    let result = handle_assembly_inline_execute(&[], &mut HashMap::new());
+    let result =
+        handle_assembly_inline_execute(&[], &SpecterConfig::default(), &mut HashMap::new());
     let DispatchResult::Respond(resp) = result else {
         panic!("expected Respond");
     };
@@ -310,7 +311,8 @@ fn assembly_inline_execute_missing_memfile_returns_failed() {
     // memfile_id (nonexistent)
     payload.extend_from_slice(&999u32.to_le_bytes());
 
-    let result = handle_assembly_inline_execute(&payload, &mut mem_files);
+    let result =
+        handle_assembly_inline_execute(&payload, &SpecterConfig::default(), &mut mem_files);
     let DispatchResult::Respond(resp) = result else {
         panic!("expected Respond");
     };

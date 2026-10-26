@@ -20,6 +20,8 @@
 #[cfg(not(windows))]
 use tracing::warn;
 
+use crate::config::AmsiEtwMode;
+
 #[cfg(windows)]
 mod appdomain;
 #[cfg(windows)]
@@ -75,6 +77,7 @@ pub struct DotnetResult {
 /// * `net_version` — Target CLR version string (e.g. `"v4.0.30319"`).
 /// * `assembly_data` — Raw .NET PE bytes.
 /// * `assembly_args` — Command-line arguments for the assembly.
+/// * `amsi_etw` — AMSI/ETW 绕过模式；`Hwbp` 会在执行线程上安装硬件断点。
 #[cfg(windows)]
 pub fn dotnet_execute(
     pipe_name: &str,
@@ -82,8 +85,9 @@ pub fn dotnet_execute(
     net_version: &str,
     assembly_data: &[u8],
     assembly_args: &str,
+    amsi_etw: AmsiEtwMode,
 ) -> DotnetResult {
-    assembly::execute(pipe_name, app_domain, net_version, assembly_data, assembly_args)
+    assembly::execute(pipe_name, app_domain, net_version, assembly_data, assembly_args, amsi_etw)
 }
 
 /// On non-Windows targets, .NET assembly execution is unsupported.
@@ -94,6 +98,7 @@ pub fn dotnet_execute(
     _net_version: &str,
     _assembly_data: &[u8],
     _assembly_args: &str,
+    _amsi_etw: AmsiEtwMode,
 ) -> DotnetResult {
     warn!(".NET assembly execution is only supported on Windows");
     DotnetResult {
@@ -129,7 +134,14 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn non_windows_dotnet_returns_failed() {
-        let result = dotnet_execute("pipe", "domain", "v4.0.30319", b"MZ\x90\x00", "args");
+        let result = dotnet_execute(
+            "pipe",
+            "domain",
+            "v4.0.30319",
+            b"MZ\x90\x00",
+            "args",
+            AmsiEtwMode::None,
+        );
         assert_eq!(result.callbacks.len(), 1);
         assert_eq!(result.callbacks[0].info_id, DOTNET_INFO_FAILED);
     }
@@ -154,7 +166,7 @@ mod tests {
     fn parse_assembly_args_empty() {
         // Can't call assembly::parse_assembly_args on non-Windows since it's
         // inside cfg(windows), but we test the public API path.
-        let result = dotnet_execute("pipe", "domain", "v4.0.30319", b"MZ", "");
+        let result = dotnet_execute("pipe", "domain", "v4.0.30319", b"MZ", "", AmsiEtwMode::None);
         assert_eq!(result.callbacks.len(), 1);
         assert_eq!(result.callbacks[0].info_id, DOTNET_INFO_FAILED);
     }
@@ -172,6 +184,7 @@ mod tests {
             "v4.0.30319",
             b"",
             "",
+            AmsiEtwMode::None,
         );
         // Should have at least one callback.
         assert!(!result.callbacks.is_empty());

@@ -456,7 +456,7 @@ pub fn dispatch(
             assembly::handle_ps_import(&package.payload, ps_scripts, mem_files)
         }
         DemonCommand::CommandAssemblyInlineExecute => {
-            assembly::handle_assembly_inline_execute(&package.payload, mem_files)
+            assembly::handle_assembly_inline_execute(&package.payload, config, mem_files)
         }
         DemonCommand::CommandAssemblyListVersions => assembly::handle_assembly_list_versions(),
         DemonCommand::CommandHarvest => harvest::handle_harvest(),

@@ -89,4 +89,14 @@ test("buildPayloadBody 只在显式提供时发送可选字段", () => {
     sleep: 5,
     amsi_etw: "patch",
   });
+
+  // Specter 的 hwbp 已落地，前端不能再过滤掉该选项。
+  const hwbp = buildPayloadBody({
+    listener: "default",
+    arch: "x64",
+    format: "exe",
+    agent: "specter",
+    amsi_etw: "hwbp",
+  });
+  assert.equal(hwbp.amsi_etw, "hwbp");
 });

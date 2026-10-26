@@ -657,6 +657,19 @@ mod tests {
     }
 
     #[test]
+    fn rust_agent_env_vars_bakes_hwbp_for_specter() -> Result<(), Box<dyn std::error::Error>> {
+        // Specter 已移植硬件断点引擎，hwbp 必须原样烘焙进载荷环境变量。
+        let listener = http_listener(None);
+        let mut demon = default_demon_config();
+        demon.amsi_etw_patching = Some("hwbp".to_owned());
+
+        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
+
+        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("hwbp".to_owned()));
+        Ok(())
+    }
+
+    #[test]
     fn rust_agent_env_vars_omits_amsi_etw_for_phantom() -> Result<(), Box<dyn std::error::Error>> {
         // Phantom 是 Linux agent，没有 AMSI/ETW，不生成无意义变量。
         let listener = http_listener(None);

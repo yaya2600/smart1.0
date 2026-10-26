@@ -237,6 +237,14 @@ is noted.
 | 5.33 | `agent exec <win-id> --cmd "inject --pid <notepad-pid> --shellcode <base64>"` | Injection returns `0` exit; shellcode runs in target PID | |
 | 5.34 | Injection into a non-existent PID | Error message; no crash on teamserver | |
 
+### 5k. AMSI / ETW 绕过（Specter hwbp）
+
+| # | Step | Expected outcome | Result |
+|---|------|-----------------|--------|
+| 5.35 | 用 `amsi_etw=hwbp` 构建 Specter，在该 agent 上执行 `execute-assembly` 加载一个会被 AMSI 拦截的测试程序集（如 `AmsiTest.dll` 或 EICAR 样本） | 回调日志出现 `[HwBpEngine] Amsi/Etw has been hooked & patched`；程序集正常输出结果，未被 AMSI 阻断 | |
+| 5.36 | 同一 agent 切换到 `amsi_etw=patch` 重新构建并复跑 5.35 的样本 | 行为与 5.35 一致（程序集正常输出），说明两种模式等价可用 | |
+| 5.37 | 构建 `amsi_etw=none` 的 Specter，执行任意 `execute-assembly`，用 Process Hacker 查看该线程的 Dr0/Dr7 | Dr0/Dr7 未被安装（值为 0 或保持系统默认），确认非 hwbp 模式不触碰硬件断点寄存器 | |
+
 ---
 
 ## 6. Events & Chat
@@ -378,13 +386,13 @@ After completing all sections, tally results below:
 | 2. Listeners | 20 | | | |
 | 3. Payload Generation | 13 | | | |
 | 4. Agent Connection | 12 | | | |
-| 5. Command Dispatch | 30 | | | |
+| 5. Command Dispatch | 33 | | | |
 | 6. Events & Chat | 8 | | | |
 | 7. Loot & Audit | 20 | | | |
 | 8. Plugins & REST API | 24 | | | |
 | 9. Stability & Edge Cases | 8 | | | |
-| **Total** | **152** | | | |
+| **Total** | **155** | | | |
 
 ---
 
-*Last updated: 2026-03-29 — covers Red Cell C2 Phase 2 feature set.*
+*Last updated: 2026-10-26 — adds 5k Specter hwbp AMSI/ETW bypass cases; baseline covers Red Cell C2 Phase 2 feature set.*

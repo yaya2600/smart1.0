@@ -127,23 +127,18 @@ pub(crate) fn demon_config_for_rust_agent_build(
 
 /// 校验 Rust agent 能不能实现所选的 AMSI/ETW 绕过模式。
 ///
-/// Specter 目前只有内存补丁（`patch`）和关闭（`none`）；Archon 的硬件断点
-/// （`hwbp`，Dr0 + VEH）引擎还没移植到 Rust 侧。这里显式报错，避免操作员以为
-/// 拿到了硬件断点绕过、实际什么都没发生。Phantom 是 Linux agent，直接放行。
+/// Specter 已经移植 Archon 的硬件断点引擎（`hwbp`，Dr0 / Dr1 + VEH）：构建期
+/// 把模式烘焙成 `SPECTER_AMSI_ETW`，运行时在每次 `execute-assembly` 的工作线程
+/// 上安装断点。`patch`、`hwbp`、`none` 三种取值都能落地；Phantom 是 Linux
+/// agent，没有 AMSI/ETW，直接放行。
+///
+/// 这个函数保留为构建入口的守卫：将来某个 Rust agent 缺失某种模式时在这里
+/// 显式报错，而不是编出一个“看起来配了绕过”的载荷。
 pub(crate) fn validate_rust_agent_amsi_etw(
-    agent_name: &str,
-    demon: &DemonConfig,
+    _agent_name: &str,
+    _demon: &DemonConfig,
 ) -> Result<(), PayloadBuildError> {
-    if agent_name != "specter" {
-        return Ok(());
-    }
-    match demon.amsi_etw_patching.as_deref() {
-        Some("hwbp") | Some("Hardware breakpoints") => Err(PayloadBuildError::InvalidRequest {
-            message: "Specter 未实现 AMSI/ETW 硬件断点（hwbp）绕过，请改选 patch 或 none"
-                .to_owned(),
-        }),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 fn insert_default_string(config: &mut Map<String, Value>, key: &str, value: Option<String>) {
@@ -414,13 +409,16 @@ mod tests {
     }
 
     #[test]
-    fn specter_rejects_hwbp_amsi_etw() {
+    fn specter_accepts_hwbp_amsi_etw() {
+        // Specter 已移植 Dr0 / Dr1 + VEH 硬件断点，构建期必须放行。
         let mut demon = default_demon_config();
         demon.amsi_etw_patching = Some("hwbp".to_owned());
 
-        let error = validate_rust_agent_amsi_etw("specter", &demon).expect_err("hwbp must fail");
+        assert!(validate_rust_agent_amsi_etw("specter", &demon).is_ok());
 
-        assert!(matches!(error, PayloadBuildError::InvalidRequest { .. }));
+        // 兼容旧 GUI 的显示名。
+        demon.amsi_etw_patching = Some("Hardware breakpoints".to_owned());
+        assert!(validate_rust_agent_amsi_etw("specter", &demon).is_ok());
     }
 
     #[test]
