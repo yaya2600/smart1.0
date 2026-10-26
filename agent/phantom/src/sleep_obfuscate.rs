@@ -31,6 +31,14 @@
 //!
 //! All storage used between the `mprotect(PROT_NONE)` and `mprotect` restore
 //! calls is stack-allocated — no heap access occurs in that window.
+//!
+//! `current_thread` alone is not sufficient: Tokio's blocking pool (created by
+//! `spawn_blocking`, `tokio::net::lookup_host`, or a default reqwest DNS
+//! resolver) keeps an OS thread alive for a while. Before protecting the heap
+//! we therefore read `Threads:` from `/proc/self/status`; if the process has
+//! more than one thread the cycle degrades to a plain `nanosleep`, which is
+//! slow-but-safe. Phantom's transport also uses a synchronous DNS resolver so
+//! the normal single-threaded path keeps mprotect enabled.
 
 use std::time::Duration;
 
@@ -43,6 +51,11 @@ const MAX_REGIONS: usize = 128;
 /// 64 KiB is sufficient for a simple agent process; larger maps are truncated
 /// (extra regions are silently skipped).
 const MAPS_BUF_SIZE: usize = 65_536;
+
+/// `/proc/self/status` 的栈缓冲大小。
+/// 该文件只有几 KiB，4 KiB 足够覆盖 `Threads:` 行；读不全时按“线程数未知”处理，
+/// 走安全的 plain sleep。
+const STATUS_BUF_SIZE: usize = 4_096;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -123,9 +136,27 @@ pub fn blocking_sleep(duration: Duration, mode: SleepMode) {
 /// The caller supplies pre-converted `secs` / `nsecs` to avoid any heap
 /// allocation inside the protected window.
 fn mprotect_sleep(secs: libc::c_long, nsecs: libc::c_long) {
+    // 多线程进程绝对不能把 [heap] 设为 PROT_NONE：其他线程随时可能访问堆。
+    // current_thread runtime 本身只有一个执行线程，但 Tokio 阻塞池、默认 DNS
+    // 解析器、spawn_blocking 命令都可能留下额外线程；这里统一兜底。
+    let thread_count = process_thread_count();
+    if thread_count != Some(1) {
+        debug!(
+            threads = ?thread_count,
+            "mprotect sleep skipped because process is not single-threaded"
+        );
+        nanosleep(secs, nsecs);
+        return;
+    }
+
     // Collect target regions using only stack storage BEFORE calling mprotect.
     let mut regions = [(0usize, 0usize); MAX_REGIONS];
     let count = collect_heap_regions(&mut regions);
+    if count == 0 {
+        // 没有 [heap] 映射时不值得阻塞信号，直接普通睡眠。
+        nanosleep(secs, nsecs);
+        return;
+    }
 
     // Block all deliverable signals for this thread while heap pages are
     // inaccessible.  Signal handlers (including those injected by test
@@ -203,17 +234,67 @@ fn collect_heap_regions(out: &mut [(usize, usize); MAX_REGIONS]) -> usize {
 ///
 /// Returns the number of bytes read, or `0` on error.
 fn read_proc_maps(buf: &mut [u8]) -> usize {
-    const PATH: &[u8] = b"/proc/self/maps\0";
-    // SAFETY: PATH is NUL-terminated; O_RDONLY does not modify any state.
-    let fd = unsafe { libc::open(PATH.as_ptr() as *const libc::c_char, libc::O_RDONLY) };
+    read_proc_file(b"/proc/self/maps\0", buf)
+}
+
+/// 用原始系统调用把整个 proc 文件读到 `buf`，返回实际字节数。
+///
+/// 循环读取以处理短读；缓冲区满后停止。调用期间只使用栈内存。
+fn read_proc_file(path: &[u8], buf: &mut [u8]) -> usize {
+    // SAFETY: path 来自静态 NUL 结尾字节串；O_RDONLY 不修改调用方状态。
+    let fd = unsafe { libc::open(path.as_ptr() as *const libc::c_char, libc::O_RDONLY) };
     if fd < 0 {
         return 0;
     }
-    // SAFETY: buf is valid writable memory of the stated length.
-    let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-    // SAFETY: fd is a valid open file descriptor.
+    let mut total = 0usize;
+    while total < buf.len() {
+        // SAFETY: buf[total..] 是有效可写内存，长度如实传入。
+        let n = unsafe {
+            libc::read(fd, buf[total..].as_mut_ptr() as *mut libc::c_void, buf.len() - total)
+        };
+        if n <= 0 {
+            break;
+        }
+        total += n as usize;
+    }
+    // SAFETY: fd 是本次成功打开的文件描述符。
     unsafe { libc::close(fd) };
-    if n <= 0 { 0 } else { n as usize }
+    total
+}
+
+/// 读取当前进程的线程数。
+///
+/// 返回 `None` 表示 `/proc/self/status` 不可读或格式异常；调用方必须按
+/// “不确定即不安全”处理，退化成 plain sleep。
+fn process_thread_count() -> Option<usize> {
+    let mut buf = [0u8; STATUS_BUF_SIZE];
+    let n = read_proc_file(b"/proc/self/status\0", &mut buf);
+    if n == 0 {
+        return None;
+    }
+    parse_threads_field(&buf[..n])
+}
+
+/// 从 `/proc/self/status` 内容中解析 `Threads:` 字段。
+fn parse_threads_field(data: &[u8]) -> Option<usize> {
+    for line in data.split(|&b| b == b'\n') {
+        let Some(rest) = line.strip_prefix(b"Threads:") else {
+            continue;
+        };
+        let digits = rest.trim_ascii();
+        if digits.is_empty() {
+            return None;
+        }
+        let mut value = 0usize;
+        for &byte in digits {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            value = value.checked_mul(10)?.checked_add(usize::from(byte - b'0'))?;
+        }
+        return Some(value);
+    }
+    None
 }
 
 /// Parse a `/proc/self/maps` byte slice into `(start, end)` pairs.
@@ -427,6 +508,37 @@ mod tests {
         let mut out = [(0usize, 0usize); MAX_REGIONS];
         let n = parse_maps(&input, &mut out);
         assert_eq!(n, MAX_REGIONS);
+    }
+
+    // --- /proc/self/status 线程数解析 ---
+
+    #[test]
+    fn parse_threads_field_single_thread() {
+        let sample = b"Name:\tphantom\nThreads:\t1\nSigQ:\t0/1234\n";
+        assert_eq!(parse_threads_field(sample), Some(1));
+    }
+
+    #[test]
+    fn parse_threads_field_multi_thread() {
+        let sample = b"Name:\tphantom\nThreads:\t3\n";
+        assert_eq!(parse_threads_field(sample), Some(3));
+    }
+
+    #[test]
+    fn parse_threads_field_missing_returns_none() {
+        assert_eq!(parse_threads_field(b"Name:\tphantom\n"), None);
+    }
+
+    #[test]
+    fn parse_threads_field_malformed_returns_none() {
+        assert_eq!(parse_threads_field(b"Threads:\tabc\n"), None);
+        assert_eq!(parse_threads_field(b"Threads:\t\n"), None);
+    }
+
+    #[test]
+    fn process_thread_count_is_positive() {
+        let count = process_thread_count();
+        assert!(count.is_some_and(|n| n >= 1), "expected readable thread count, got {count:?}");
     }
 
     // --- SleepMode ---

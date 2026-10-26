@@ -68,7 +68,9 @@ const DEFAULT_HTTPS_PORT: u16 = 443;
 struct CallbackEndpoint {
     /// 是否使用 TLS。
     tls: bool,
-    /// 目标主机名（用于 SNI 与 Host 头）。
+    /// 目标主机名（仅用于 Host 头）。
+    ///
+    /// 建连前会解析成 IP，TLS 用解析结果作 ServerName，因此不发 SNI。
     host: String,
     /// 目标端口。
     port: u16,
@@ -281,10 +283,9 @@ impl HttpTransport {
             let config = self.tls_config.as_ref().ok_or_else(|| {
                 HttpFailure::Retryable("TLS config missing for https callback".to_owned())
             })?;
-            let server_name = rustls::pki_types::ServerName::try_from(self.endpoint.host.clone())
-                .map_err(|error| {
-                HttpFailure::Retryable(format!("invalid server name: {error}"))
-            })?;
+            // 用解析出的 IP 当 ServerName：rustls 对 IpAddress 不发 SNI 扩展，
+            // 链路上看不到域名；域名换成新 IP 也无需重编译载荷。
+            let server_name = rustls::pki_types::ServerName::IpAddress(socket_addr.ip().into());
             let connection =
                 rustls::ClientConnection::new(config.clone(), server_name).map_err(|error| {
                     HttpFailure::Retryable(format!("rustls client connection: {error}"))
@@ -499,26 +500,114 @@ impl PersistentConnection {
     }
 }
 
-/// 构建 rustls 客户端配置；证书固定时只信任给定证书。
+/// 证书固定场景下使用的校验器：链照常校验，只放过“主机名不匹配”。
+///
+/// 载荷里写域名、真正连的是解析后的 IP，TLS 的 ServerName 只能是 IP。
+/// 团队服务器的自签证书 SAN 通常只有域名，IP 必然对不上；如果直接拒绝，
+/// 域名解析 + 无 SNI 这套方案就无法工作。这里只把
+/// `CertificateError::NotValidForName` 这一类错误降级为通过，
+/// 证书链、有效期、签名算法等校验仍然由内层 webpki 校验器完成。
+#[derive(Debug)]
+struct PinnedCertVerifier {
+    /// 真正做链校验的校验器（根证书就是载荷里固定的那张证书）。
+    inner: Arc<dyn rustls::client::danger::ServerCertVerifier>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
+    /// 先走标准链校验；只有主机名不匹配时才放行。
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(verified) => Ok(verified),
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidForName,
+            ))
+            | Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidForNameContext { .. },
+            )) => Ok(rustls::client::danger::ServerCertVerified::assertion()),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// 握手签名校验交给内层实现，行为与标准校验器一致。
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    /// TLS 1.3 握手签名校验同样交给内层实现。
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    /// 支持的签名算法沿用内层校验器的集合。
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// 构建 rustls 客户端配置。
+///
+/// - 没固定证书：用系统/内置根证书，主机名严格校验（保持原行为）。
+/// - 固定了证书：根证书就是那张证书，主机名不匹配放行 —— 这是
+///   “域名只用于解析、连接一律用 IP、ClientHello 不带 SNI”的前提。
 fn build_tls_config(
     pinned_cert_pem: Option<&str>,
 ) -> Result<Arc<rustls::ClientConfig>, SpecterError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let mut root_store = rustls::RootCertStore::empty();
-    if let Some(pem) = pinned_cert_pem {
-        let certs = rustls_pemfile::certs(&mut pem.as_bytes())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| SpecterError::Transport(format!("parse pinned cert PEM: {error}")))?;
-        for cert in certs {
-            let _ = root_store.add(cert);
-        }
-    } else {
+    let Some(pem) = pinned_cert_pem else {
+        let mut root_store = rustls::RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        return Ok(Arc::new(config));
+    };
+
+    let mut root_store = rustls::RootCertStore::empty();
+    let certs = rustls_pemfile::certs(&mut pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| SpecterError::Transport(format!("parse pinned cert PEM: {error}")))?;
+    for cert in certs {
+        let _ = root_store.add(cert);
     }
 
-    let config =
-        rustls::ClientConfig::builder().with_root_certificates(root_store).with_no_client_auth();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(root_store),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|error| SpecterError::Transport(format!("build cert verifier: {error}")))?;
+
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| SpecterError::Transport(format!("TLS versions: {error}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PinnedCertVerifier { inner }))
+        .with_no_client_auth();
     Ok(Arc::new(config))
 }
 
