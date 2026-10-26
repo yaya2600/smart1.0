@@ -1,7 +1,7 @@
 # SmartLink AI 操作员（智能体外壳）完整方案
 
-> 状态：方案稿，待实施。本文只定义设计、交付物与验收标准，不改代码。
-> 日期：2026-10-23
+> 状态：主线方案；M0 已完成，M1 工具面与审批已实现，M2+ 待实施。最新状态见 `docs/AI-STATUS-2026-10-26.md`。本文保留设计与验收标准。
+> 日期：2026-10-23（状态回填 2026-10-26）
 > 适用代码：`main` @ `01da5af`
 > 关联文档：`docs/PLAN-RUST-REWRITE.md`、`docs/ROADMAP-v0.2.md`、`docs/SCREEN-STREAM-PROTOCOL.md`、`docs/operator-security.md`
 > 参照项目：ToShell（MIT，https://github.com/iQingshan/Toshell）、Virga（MIT）
@@ -102,7 +102,9 @@ ToShell 的审批分级、结果外置、预算与评测位置可参考其源码
 
 ### 2.2 当前缺口
 
-全仓搜索 `\bmcp\b` 为 0 命中（2026-10-23，排除 `target/`、`.git/`、`.beads/`），说明当前没有 MCP 服务端/客户端；也没有 AI 运行、审批、结果外置、技能、记忆相关模块。`client-cli` 只有命令式 CLI 和 NDJSON session，不是 Agent 外壳。
+> 历史基线（2026-10-23）：以下描述保留作记录，已不代表当前代码。截至 2026-10-26，`ai-core`、`red-cell-mcp`、CLI `ai approvals` 与 master AI 面板均已落地，当前状态见 `docs/AI-STATUS-2026-10-26.md`。
+
+2026-10-23 时全仓搜索 `\bmcp\b` 为 0 命中（排除 `target/`、`.git/`、`.beads/`），当时没有 MCP 服务端/客户端；也没有 AI 运行、审批、结果外置、技能、记忆相关模块。`client-cli` 当时只有命令式 CLI 和 NDJSON session，不是 Agent 外壳。
 
 ### 2.3 硬约束
 
