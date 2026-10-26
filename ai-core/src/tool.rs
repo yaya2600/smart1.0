@@ -22,7 +22,7 @@ use tokio::time::sleep;
 
 use crate::approval::{
     APPROVAL_ID_FIELD, ApprovalStore, CONSENT_TOKEN_FIELD, NewApproval, TokenBinding, args_sha256,
-    canonical_args, download_dir_from_env, format_rfc3339,
+    canonical_args, format_rfc3339,
 };
 use crate::call_log::CallLogStore;
 use crate::client::TeamserverClient;
@@ -199,6 +199,8 @@ pub struct ToolContext<'a> {
     pub session_id: &'a str,
     /// 本机工具调用记录库；MCP 层在每次调用后追加一行元数据。
     pub calls: &'a CallLogStore,
+    /// 下载目录；进程启动时按环境变量解析一次，测试可注入临时目录。
+    pub download_dir: &'a Path,
     /// 写工具总开关；关闭时 MCP 层直接拒绝写工具并隐藏其定义。
     pub write_tools: bool,
 }
@@ -1232,7 +1234,7 @@ async fn file_download(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<Too
         Some(name) => validate_download_name(&name)?,
         None => validate_download_name(&default_download_name(&remote_path))?,
     };
-    let dir = download_dir_from_env();
+    let dir = ctx.download_dir.to_path_buf();
 
     let plan = WritePlan {
         tool: TOOL_FILE_DOWNLOAD,

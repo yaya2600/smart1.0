@@ -83,6 +83,9 @@ pub async fn serve(
     let mut stdout = tokio::io::stdout();
     // 进程级会话 ID：同一次 MCP 连接里的审批都绑定到它，进程重启即失效。
     let session_id = approval::new_session_id();
+    // 下载目录只解析一次：环境变量在进程生命周期内视为不变，
+    // 也让测试夹具可以注入临时目录而不修改进程环境。
+    let download_dir = approval::download_dir_from_env();
     let ctx = ToolContext {
         client: &client,
         approvals: &approvals,
@@ -90,6 +93,7 @@ pub async fn serve(
         operator: &operator,
         session_id: &session_id,
         calls: &calls,
+        download_dir: &download_dir,
         write_tools,
     };
 
@@ -422,6 +426,7 @@ mod tests {
     use super::*;
     use ai_core::config::Config;
     use serde_json::json;
+    use std::path::PathBuf;
 
     /// 测试夹具：拥有客户端、临时审批库与会话信息，避免依赖环境变量。
     struct Fixture {
@@ -433,6 +438,8 @@ mod tests {
         results: ResultStore,
         /// 隔离的调用记录库。
         calls: CallLogStore,
+        /// 隔离的下载目录，避免测试写到真实用户目录。
+        download_dir: PathBuf,
         /// 固定操作员名。
         operator: String,
         /// 固定 MCP 会话 ID。
@@ -445,11 +452,13 @@ mod tests {
         /// 组装一个指向指定地址的夹具。
         fn new(server: &str) -> Self {
             let dir = tempfile::TempDir::new().unwrap();
+            let download_dir = dir.path().join("downloads");
             Self {
                 client: client_for(server),
                 approvals: ApprovalStore::new(dir.path().join("approvals.jsonl")),
                 results: ResultStore::new(dir.path().join("results")),
                 calls: CallLogStore::new(dir.path().join("calls.jsonl")),
+                download_dir,
                 operator: "tester".to_owned(),
                 session_id: "mcp_test".to_owned(),
                 _dir: dir,
@@ -470,6 +479,7 @@ mod tests {
                 operator: &self.operator,
                 session_id: &self.session_id,
                 calls: &self.calls,
+                download_dir: &self.download_dir,
                 write_tools,
             }
         }
@@ -1552,5 +1562,229 @@ mod tests {
         )
         .await;
         assert_eq!(error_code_of(&response), "APPROVAL_EXPIRED");
+    }
+
+    #[tokio::test]
+    async fn approved_file_upload_posts_the_local_bytes() {
+        // 验收：批准后上传真正发出，请求体里的 base64 必须与本地文件逐字节一致。
+        use ai_core::approval::ApprovalStatus;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let bytes = b"upload-probe-bytes";
+        let source_dir = tempfile::TempDir::new().unwrap();
+        let source_path = source_dir.path().join("probe.bin");
+        std::fs::write(&source_path, bytes).unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/upload"))
+            .and(body_json(json!({
+                "remote_path": "C:\\Windows\\Temp\\probe.bin",
+                "content": BASE64.encode(bytes),
+            })))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "task_id": "UP01" })))
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({
+            "agent_id": "0000002A",
+            "source_path": source_path.to_string_lossy(),
+            "remote_path": "C:\\Windows\\Temp\\probe.bin",
+        });
+        let (approval_id, token) = approve_call(&fixture, "file_upload", &arguments).await;
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 70,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], false, "批准后上传必须成功");
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["task_id"], "UP01");
+        assert_eq!(envelope["data"]["remote_path"], "C:\\Windows\\Temp\\probe.bin");
+        assert_eq!(envelope["data"]["size_bytes"], bytes.len());
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Used,
+            "上传成功审批必须标记为已使用"
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_file_download_polls_loot_and_writes_the_file() {
+        // 验收：批准后投递下载任务，轮询 loot 取字节，并原子落盘到注入的下载目录。
+        use ai_core::approval::ApprovalStatus;
+        use wiremock::matchers::{body_json, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let payload = b"download-probe-bytes";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/download"))
+            .and(body_json(json!({ "remote_path": "C:\\Temp\\report.bin" })))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "task_id": "DL01" })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot"))
+            .and(query_param("kind", "download"))
+            .and(query_param("agent_id", "0000002A"))
+            .and(query_param("limit", "50"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "items": [{ "id": 42, "task_id": "DL01", "kind": "download" }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot/42"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/octet-stream")
+                    .set_body_bytes(payload.to_vec()),
+            )
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({ "agent_id": "0000002A", "remote_path": "C:\\Temp\\report.bin" });
+        let (approval_id, token) = approve_call(&fixture, "file_download", &arguments).await;
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 71,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_download",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], false, "批准后下载必须成功");
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["task_id"], "DL01");
+        assert_eq!(envelope["data"]["loot_id"], 42);
+        assert_eq!(envelope["data"]["size_bytes"], payload.len());
+
+        let written = fixture.download_dir.join("report.bin");
+        assert_eq!(
+            std::fs::read(&written).unwrap(),
+            payload.to_vec(),
+            "落盘内容必须与 loot 字节一致"
+        );
+        assert!(
+            !fixture.download_dir.join("report.bin.part").exists(),
+            "落盘完成后不能残留 .part 临时文件"
+        );
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Used,
+            "下载成功审批必须标记为已使用"
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_screenshot_returns_image_content() {
+        // 验收：批准后投递 2510 截图任务，按 request_id 匹配 loot，返回 MCP image content。
+        use ai_core::approval::ApprovalStatus;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use wiremock::matchers::{body_json, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let png = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/task"))
+            .and(body_json(json!({
+                "CommandLine": "screenshot",
+                "CommandID": "2510",
+                "DemonID": "0000002A",
+                "TaskID": "",
+            })))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "task_id": "SC01" })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/agents/0000002A/task-status"))
+            .and(query_param("task_id", "SC01"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": 4352 })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot"))
+            .and(query_param("kind", "screenshot"))
+            .and(query_param("agent_id", "0000002A"))
+            .and(query_param("limit", "50"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "items": [{
+                    "id": 77,
+                    "kind": "screenshot",
+                    "metadata": { "request_id": "0x1100" }
+                }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot/77"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "image/png")
+                    .set_body_bytes(png.to_vec()),
+            )
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({ "agent_id": "0000002A" });
+        let (approval_id, token) = approve_call(&fixture, "screenshot", &arguments).await;
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 72,
+                "method": "tools/call",
+                "params": {
+                    "name": "screenshot",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], false, "批准后截图必须成功");
+        let content = response["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2, "截图必须同时返回文本信封与图片两部分");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/png");
+        assert_eq!(content[1]["data"], BASE64.encode(png));
+
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["task_id"], "SC01");
+        assert_eq!(envelope["data"]["request_id"], "1100");
+        assert_eq!(envelope["data"]["loot_id"], 77);
+        assert_eq!(envelope["data"]["mime_type"], "image/png");
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Used,
+            "截图成功审批必须标记为已使用"
+        );
     }
 }
