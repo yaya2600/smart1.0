@@ -135,6 +135,8 @@ export interface ProbeResult {
   latencyMs: number;
   /** 成功时的健康摘要，失败时的中文原因 */
   message: string;
+  /** 探测失败时读到的服务器证书指纹；读取不到时为 null */
+  suggestedFingerprint: string | null;
 }
 
 /** Rust 侧原始返回形状：serde 默认输出 snake_case。 */
@@ -143,6 +145,8 @@ interface RawProbeResult {
   status: number;
   latency_ms: number;
   message: string;
+  /** Rust 侧读取服务器证书成功时回传的指纹（冒号分隔） */
+  suggested_fingerprint?: string | null;
 }
 
 /**
@@ -163,7 +167,60 @@ export async function probeConnection(connection: ServerConnection): Promise<Pro
     status: raw.status,
     latencyMs: raw.latency_ms,
     message: raw.message,
+    suggestedFingerprint: raw.suggested_fingerprint ?? null,
   };
+}
+
+/**
+ * 读取服务器叶子证书的 SHA-256 指纹（openssl 风格，冒号分隔）。
+ *
+ * 只做 TLS 握手取证书，不校验证书链、不发送业务请求；用于首次连接
+ * 自签 teamserver 时把指纹填进配置。
+ */
+export async function fetchServerFingerprint(baseUrl: string): Promise<string> {
+  return tauriInvoke<string>("fetch_server_fingerprint", { baseUrl });
+}
+
+/** sessionStorage 键名：启动时自动固定的指纹，供界面首帧提示一次。 */
+export const AUTO_PINNED_FINGERPRINT_KEY = "smartlink.autoPinnedFingerprint";
+
+/** 启动期连接自检结果：connection 是最终应生效的配置。 */
+export interface ConnectionBootstrapResult {
+  /** 应用启动时实际采用的连接配置 */
+  connection: ServerConnection;
+  /** 本次自动固定的证书指纹；null 表示无需自动固定 */
+  autoPinnedFingerprint: string | null;
+}
+
+/**
+ * 启动期连接自检：老版本保存的配置只有地址和密钥、没有证书指纹时，
+ * 自签 teamserver 会因系统 CA 校验失败而连不上，而 reqwest 对外只暴露
+ * "error sending request"，用户无法判断真正原因。
+ *
+ * 这里补一次 TOFU（首次使用即信任）：
+ * - 已有指纹、或地址为空：原样返回，不产生任何副作用；
+ * - 探测成功：说明证书可被系统 CA 校验，不需要固定指纹；
+ * - 探测失败但读到了服务器叶子证书：把指纹写回 localStorage 并返回新配置。
+ *
+ * 指纹直接取自本次 TLS 握手，不存在放宽校验的写入；
+ * 用户之后可在设置页清空指纹，退回系统 CA 校验。
+ */
+export async function ensureConnectionFingerprint(
+  connection: ServerConnection,
+): Promise<ConnectionBootstrapResult> {
+  if (connection.certFingerprint || !connection.baseUrl) {
+    return { connection, autoPinnedFingerprint: null };
+  }
+  const probe = await probeConnection(connection);
+  if (probe.ok || !probe.suggestedFingerprint) {
+    return { connection, autoPinnedFingerprint: null };
+  }
+  const pinned: ServerConnection = {
+    ...connection,
+    certFingerprint: probe.suggestedFingerprint,
+  };
+  saveConnection(pinned);
+  return { connection: pinned, autoPinnedFingerprint: probe.suggestedFingerprint };
 }
 /**
  * 把导出的构建脚本文本写到系统下载目录，返回最终绝对路径。

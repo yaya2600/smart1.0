@@ -91,6 +91,7 @@ pub fn run() {
             api::save_connection,
             api::get_connection,
             api::probe_connection,
+        api::fetch_server_fingerprint,
             api::api_get,
             api::api_get_base64,
             api::api_request,

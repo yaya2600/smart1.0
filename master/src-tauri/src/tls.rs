@@ -127,9 +127,224 @@ impl ServerCertVerifier for FingerprintCertVerifier {
     }
 }
 
+/// 证书探测的读/写超时，单位秒。
+///
+/// 链路被中间设备重置时 `read` 可能一直等到系统默认超时（数十秒），
+/// 设置页不能为此卡住，因此探测单独限制在 5 秒。
+const CERT_PROBE_TIMEOUT_SECS: u64 = 5;
+
+/// 把 64 位小写十六进制指纹转成 openssl 展示格式（大写、冒号分隔）。
+///
+/// 设置页要求用户肉眼比对指纹，冒号分隔更易读；Rust 侧比较前仍会归一化，
+/// 因此两种格式都能用。
+pub(crate) fn format_fingerprint_colon(hex: &str) -> String {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| String::from_utf8_lossy(pair).to_ascii_uppercase())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// 从 `http(s)://host[:port]` 中取出主机与端口，供证书探测使用。
+///
+/// 只接受带显式端口的地址：teamserver 默认不用 443，缺端口时探测会连错地方。
+fn split_host_port(base_url: &str) -> Result<(String, u16), String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| format!("地址必须以 http:// 或 https:// 开头：{base_url}"))?;
+    // 去掉可能存在的路径部分（例如 https://host:50000/api/v1）。
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    if authority.is_empty() {
+        return Err(format!("地址缺少主机名：{base_url}"));
+    }
+    // 必须用 rsplit_once：IPv6 字面量里含有多个冒号。
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return Err(format!(
+            "地址缺少端口：{base_url}（teamserver 需要显式端口，例如 https://127.0.0.1:50000）"
+        ));
+    };
+    // IPv6 字面量在 URL 中带方括号，rustls 的 ServerName 不接受方括号。
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() {
+        return Err(format!("地址缺少主机名：{base_url}"));
+    }
+    let port = port
+        .parse::<u16>()
+        .map_err(|error| format!("端口不是合法数字：{port}（{error}）"))?;
+    Ok((host.to_string(), port))
+}
+
+/// 探测目标 teamserver 的证书，返回叶子证书的 SHA-256 指纹（冒号分隔）。
+///
+/// 这里刻意不校验证书链：目的就是「首次连接自签 teamserver 时取得可以
+/// 固定下来的指纹」。返回值只供用户确认后写入配置，不参与任何自动信任
+/// 决策；抓取到证书后立即终止握手，不会把未校验的连接用于业务请求。
+pub async fn fetch_server_fingerprint(base_url: &str) -> Result<String, String> {
+    let target = base_url.to_string();
+    tokio::task::spawn_blocking(move || fetch_server_fingerprint_blocking(&target))
+        .await
+        .map_err(|error| format!("证书探测任务异常结束：{error}"))?
+}
+
+/// 同步实现：在独立线程里完成一次「连 TCP + 收 Certificate」的 TLS 握手。
+fn fetch_server_fingerprint_blocking(base_url: &str) -> Result<String, String> {
+    use std::sync::Mutex;
+    use std::time::Duration as StdDuration;
+
+    let (host, port) = split_host_port(base_url)?;
+    // 抓取到的叶子证书 DER；校验器在握手回调里写入。
+    let captured: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let provider = rustls::crypto::ring::default_provider();
+    let verifier = Arc::new(CaptureCertVerifier {
+        captured: Arc::clone(&captured),
+        provider: provider.clone(),
+    });
+    let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| format!("初始化 TLS 协议版本失败：{error}"))?;
+    let mut config =
+        builder.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+    let server_name = ServerName::try_from(host.clone())
+        .map_err(|error| format!("主机名不能用于 TLS：{host}（{error}）"))?;
+    let connection = rustls::ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|error| format!("创建 TLS 连接失败：{error}"))?;
+    let socket = std::net::TcpStream::connect((host.as_str(), port)).map_err(|error| {
+        format!("连接 {host}:{port} 失败：{error}")
+    })?;
+    socket
+        .set_read_timeout(Some(StdDuration::from_secs(CERT_PROBE_TIMEOUT_SECS)))
+        .map_err(|error| format!("设置读超时失败：{error}"))?;
+    socket
+        .set_write_timeout(Some(StdDuration::from_secs(CERT_PROBE_TIMEOUT_SECS)))
+        .map_err(|error| format!("设置写超时失败：{error}"))?;
+
+    let mut stream = rustls::StreamOwned::new(connection, socket);
+    // 抓取型校验器收到 Certificate 后即返回错误终止握手，这里必然得到 Err；
+    // 只要 captured 有值就说明探测成功，握手错误本身不需要上抛。
+    let _ = stream.conn.complete_io(&mut stream.sock);
+    drop(stream);
+
+    let cert = captured
+        .lock()
+        .map_err(|error| format!("读取探测结果失败：{error}"))?
+        .clone()
+        .ok_or_else(|| {
+            format!("未能从 {host}:{port} 取得证书：请确认地址与端口；若域名握手被重置，请改用 IP 地址")
+        })?;
+    Ok(format_fingerprint_colon(&certificate_fingerprint(&cert)))
+}
+
+/// 只负责抓取叶子证书、不做信任判定的校验器。
+#[derive(Debug)]
+struct CaptureCertVerifier {
+    /// 抓到的叶子证书 DER，握手回调写入。
+    captured: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// 握手签名校验使用的密码学后端。
+    provider: rustls::crypto::CryptoProvider,
+}
+
+impl ServerCertVerifier for CaptureCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if let Ok(mut slot) = self.captured.lock() {
+            *slot = Some(end_entity.as_ref().to_vec());
+        }
+        // 抓到即终止：探测只需要证书本体，不继续建立未校验的可用连接。
+        Err(rustls::Error::General("certificate captured".to_string()))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真机验证：读取自签 teamserver 的叶子证书指纹。
+    ///
+    /// 默认忽略，避免离线环境访问外网；手动运行：
+    /// `MASTER_TLS_PROBE_URL=https://host:50000 cargo test -p master --lib probes_real -- --ignored`
+    #[tokio::test]
+    #[ignore = "需要真实 teamserver，设置 MASTER_TLS_PROBE_URL 后运行"]
+    async fn probes_real_teamserver_fingerprint() {
+        let url = std::env::var("MASTER_TLS_PROBE_URL").expect("必须设置 MASTER_TLS_PROBE_URL");
+        let fingerprint = fetch_server_fingerprint(&url).await.expect("应能读到叶子证书");
+        assert_eq!(fingerprint.len(), 95, "冒号分隔的 SHA-256 指纹应有 95 个字符");
+        assert!(normalize_fingerprint(&fingerprint).is_ok(), "返回值必须能被归一化");
+    }
+
+    #[test]
+    fn formats_fingerprint_as_openssl_style() {
+        let plain = "c7f78cd422714bca87701c3397746f8cc48af74e0e46dcefb0d5aad38c8ab181";
+        let formatted = format_fingerprint_colon(plain);
+        assert!(formatted.starts_with("C7:F7:8C:D4"));
+        assert!(formatted.ends_with("8A:B1:81"));
+        // 展示格式必须能被归一化函数还原，否则用户复制回去会校验失败。
+        assert_eq!(normalize_fingerprint(&formatted).expect("展示格式应可解析"), plain);
+    }
+
+    #[test]
+    fn splits_host_and_port_from_base_url() {
+        assert_eq!(
+            split_host_port("https://47.109.103.59:50000").expect("IP 直连地址"),
+            ("47.109.103.59".to_string(), 50000)
+        );
+        assert_eq!(
+            split_host_port(" http://127.0.0.1:50000/api/v1/ ").expect("带路径与空白的地址"),
+            ("127.0.0.1".to_string(), 50000)
+        );
+        assert_eq!(
+            split_host_port("https://[::1]:50000").expect("IPv6 字面量"),
+            ("::1".to_string(), 50000)
+        );
+    }
+
+    #[test]
+    fn rejects_base_url_without_port_or_scheme() {
+        assert!(split_host_port("https://teamserver.example").is_err());
+        assert!(split_host_port("teamserver.example:50000").is_err());
+        assert!(split_host_port("https://:50000").is_err());
+    }
 
     /// 固定测试证书字节：证书链解析不在本模块责任内，这里只验证哈希比较。
     fn dummy_cert() -> Vec<u8> {

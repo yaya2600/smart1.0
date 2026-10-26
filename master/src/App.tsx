@@ -25,7 +25,12 @@ import { Graph } from "./pages/Graph";
 import { Scripts } from "./pages/Scripts";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
-import { applyConnection, loadConnection } from "./lib/apiClient";
+import { useToast } from "./components/ui/toast";
+import {
+  AUTO_PINNED_FINGERPRINT_KEY,
+  applyConnection,
+  loadConnection,
+} from "./lib/apiClient";
 import type { ServerConnection } from "./lib/apiClient";
 import { parseEndpoint } from "./lib/connectionInfo";
 import { useServerStatus } from "./lib/useServerStatus";
@@ -147,6 +152,8 @@ function AppShell() {
   const [screenAgentId, setScreenAgentId] = useState<string>("");
   // 当前连接配置：设置页保存后由 setConnection 更新，侧栏与状态栏订阅同一份值
   const [connection, setConnection] = useState<ServerConnection>(loadConnection);
+  // 全局提示：启动自检固定证书指纹后给用户一次可见反馈
+  const toast = useToast();
   // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
   const status = useServerStatus();
   // 侧栏徽章：载荷/凭据/审计来自真实接口，图谱来自健康检查，脚本来自本机
@@ -160,6 +167,26 @@ function AppShell() {
       // 浏览器预览没有 Tauri 运行时：忽略，状态栏会给出未连接提示
     });
     // 只在首次挂载执行：后续变更由设置页显式调用 applyConnection
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 启动自检若自动固定过自签证书指纹，提示一次并清除标记。
+  // 这是首次连接自签 teamserver 的安全决策：指纹取自本次 TLS 握手，
+  // 用户之后可在设置页清空指纹退回系统 CA 校验。
+  useEffect(() => {
+    let pinned: string | null = null;
+    try {
+      pinned = window.sessionStorage.getItem(AUTO_PINNED_FINGERPRINT_KEY);
+      if (pinned) {
+        window.sessionStorage.removeItem(AUTO_PINNED_FINGERPRINT_KEY);
+      }
+    } catch {
+      // sessionStorage 不可用时静默：不显示提示，但连接本身不受影响
+    }
+    if (pinned) {
+      toast(`已自动读取并固定服务器证书指纹：${pinned}`, "info");
+    }
+    // 只在挂载时执行一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

@@ -5,6 +5,7 @@
 //! 直接 fetch 会被预检请求拦截；此外 teamserver 使用自签 TLS 证书，浏览器
 //! 无法校验证书链。由 Rust 侧 reqwest 发出请求可以同时绕开这两个限制，
 //! 且不需要改动 teamserver 一行代码。
+use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::Duration;
@@ -289,6 +290,12 @@ pub struct ProbeResult {
     pub latency_ms: u64,
     /// 成功时为服务端健康摘要，失败时为可直接展示的中文原因。
     pub message: String,
+    /// 探测失败但能读到服务器证书时，返回其 SHA-256 指纹（冒号分隔）。
+    ///
+    /// 用途：自签 teamserver 首次连接必然因证书链不受信任而失败，
+    /// 这里顺手把服务器指纹带回设置页，用户点一下即可填入并重试。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_fingerprint: Option<String>,
 }
 
 /// 从健康检查 JSON 中取关键字段拼成一行摘要。
@@ -311,6 +318,22 @@ fn summarize_health(body: &str) -> String {
         .and_then(|value| value.as_u64())
         .unwrap_or(0);
     format!("已连通：状态 {status}，活跃 agent {agents}，运行监听器 {listeners}")
+}
+
+/// 把 reqwest 错误链拼成一行。
+///
+/// 顶层 Display 只有 `error sending request`，真正原因（证书链不受信任、
+/// 连接被重置、DNS 失败）都藏在 `source()` 链里；不复述链就会让用户
+/// 只看到一句无信息量的报错。
+fn describe_error_chain(error: &dyn Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
 }
 
 /// 把探测失败的 HTTP 响应翻译成设置页能直接展示的一句话。
@@ -358,6 +381,7 @@ pub async fn probe_connection(config: ServerConfig) -> Result<ProbeResult, Strin
                     status: status.as_u16(),
                     latency_ms,
                     message: summarize_health(&body),
+                    suggested_fingerprint: None,
                 })
             } else {
                 Ok(ProbeResult {
@@ -365,17 +389,50 @@ pub async fn probe_connection(config: ServerConfig) -> Result<ProbeResult, Strin
                     status: status.as_u16(),
                     latency_ms,
                     message: describe_probe_failure(status.as_u16(), &body),
+                    suggested_fingerprint: None,
                 })
             }
         }
-        Err(error) => Ok(ProbeResult {
-            ok: false,
-            status: 0,
-            latency_ms,
-            message: format!("无法连接 {url}：{error}"),
-        }),
+        Err(error) => {
+            let detail = describe_error_chain(&error);
+            // 自签 teamserver 的典型失败就是「证书链不受信任」。此时顺手
+            // 读取服务器指纹，让用户不必登录 VPS 手工 openssl 也能完成配置。
+            let needs_fingerprint =
+                detail.contains("certificate") || detail.contains("证书") || detail.contains("tls");
+            let suggested_fingerprint = if needs_fingerprint {
+                tls::fetch_server_fingerprint(base_url).await.ok()
+            } else {
+                None
+            };
+            let hint = match suggested_fingerprint.as_deref() {
+                Some(fingerprint) => format!(
+                    "；检测到自签证书，服务器指纹 {fingerprint}，填入「证书指纹」后重试"
+                ),
+                None => String::new(),
+            };
+            Ok(ProbeResult {
+                ok: false,
+                status: 0,
+                latency_ms,
+                message: format!("无法连接 {url}：{detail}{hint}"),
+                suggested_fingerprint,
+            })
+        }
     }
 }
+/// 读取目标 teamserver 的叶子证书指纹，供首次配置自签证书使用。
+///
+/// 只做一次 TLS 握手取证书，不发送任何业务请求，也不改变当前连接配置；
+/// 返回值为 openssl 风格的冒号分隔格式，可直接粘进设置页。
+#[tauri::command]
+pub async fn fetch_server_fingerprint(base_url: String) -> Result<String, String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return Err("teamserver 地址不能为空".to_string());
+    }
+    tls::fetch_server_fingerprint(trimmed).await
+}
+
 /// 读取当前连接配置。
 #[tauri::command]
 pub async fn get_connection(
@@ -398,7 +455,7 @@ pub async fn api_get(state: State<'_, ConnectionState>, path: String) -> Result<
     let response =
         send_with_connect_retry(|| client.get(&url).header("x-api-key", &config.api_key))
             .await
-            .map_err(|error| format!("request {url} failed: {error}"))?;
+            .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
     let status = response.status();
     let body = response
         .text()
@@ -429,7 +486,7 @@ pub async fn api_get_base64(
     let response =
         send_with_connect_retry(|| client.get(&url).header("x-api-key", &config.api_key))
             .await
-            .map_err(|error| format!("request {url} failed: {error}"))?;
+            .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
@@ -486,7 +543,7 @@ pub async fn api_request(
         request
     })
     .await
-    .map_err(|error| format!("request {url} failed: {error}"))?;
+    .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
     let status = response.status();
     let body = response
         .text()
@@ -582,7 +639,7 @@ pub async fn api_download(
         .header("x-api-key", &config.api_key)
         .send()
         .await
-        .map_err(|error| format!("request {url} failed: {error}"))?;
+        .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
     let status = response.status();
     if !status.is_success() {
         // 失败响应体是 JSON 错误说明，转成文本拼进错误信息，供前端解析。
@@ -672,7 +729,7 @@ pub async fn api_download_to(
         .header("x-api-key", &config.api_key)
         .send()
         .await
-        .map_err(|error| format!("request {url} failed: {error}"))?;
+        .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
@@ -727,7 +784,7 @@ pub async fn api_download_stream(
     {
         Ok(response) => response,
         Err(error) => {
-            let message = format!("request {url} failed: {error}");
+            let message = format!("request {url} failed: {}", describe_error_chain(&error));
             emit_progress(
                 &app,
                 DownloadProgress {

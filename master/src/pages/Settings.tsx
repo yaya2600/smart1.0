@@ -9,6 +9,7 @@ import { IconCheck, IconShield, IconSliders, IconWarning } from "../components/i
 import { useToast } from "../components/ui/toast";
 import {
   applyConnection,
+  fetchServerFingerprint,
   probeConnection,
   saveConnection,
   type ProbeResult,
@@ -55,6 +56,8 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
   const [showKey, setShowKey] = useState(false);
   // 探测进行中
   const [testing, setTesting] = useState(false);
+  // 读取服务器证书指纹进行中
+  const [fetchingFingerprint, setFetchingFingerprint] = useState(false);
   // 保存进行中
   const [saving, setSaving] = useState(false);
   // 字段错误
@@ -95,9 +98,36 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
         status: 0,
         latencyMs: 0,
         message: error instanceof Error ? error.message : String(error),
+        suggestedFingerprint: null,
       });
     } finally {
       setTesting(false);
+    }
+  };
+
+  /**
+   * 读取服务器证书指纹：只建立一次 TLS 握手取叶子证书，不发送业务请求。
+   *
+   * 自签 teamserver 首次配置时系统 CA 必然校验失败；让用户登录 VPS 手工
+   * openssl 既慢又容易贴错，这里直接读回服务器指纹供其确认。
+   */
+  const handleFetchFingerprint = async () => {
+    const url = baseUrl.trim();
+    if (!url) {
+      setFieldError({ field: "baseUrl", message: "请先填写 teamserver 地址" });
+      return;
+    }
+    setFetchingFingerprint(true);
+    try {
+      const fingerprint = await fetchServerFingerprint(url);
+      setCertFingerprint(fingerprint);
+      if (fieldError?.field === "fingerprint") setFieldError(null);
+      toast("已读取服务器证书指纹，请确认后点击「保存并重连」", "success");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast(`读取证书指纹失败：${message}`, "error");
+    } finally {
+      setFetchingFingerprint(false);
     }
   };
 
@@ -253,11 +283,20 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
                 </p>
                 {!fingerprintError ? (
                   <p className="form-hint">
-                    自签证书必须填写叶子证书指纹；可从
-                    {" "}<code>openssl x509 -fingerprint -sha256 -noout -in cert.pem</code>{" "}
+                    自签证书必须填写叶子证书指纹；可直接点下方「读取服务器指纹」，
+                    或从 {" "}
+                    <code>openssl x509 -fingerprint -sha256 -noout -in cert.pem</code>{" "}
                     获取，允许带冒号。
                   </p>
                 ) : null}
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={fetchingFingerprint || testing || saving}
+                  onClick={handleFetchFingerprint}
+                >
+                  {fetchingFingerprint ? "读取中…" : "读取服务器指纹"}
+                </button>
               </div>
             </div>
 
@@ -269,6 +308,20 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
               >
                 {probe.ok ? <IconCheck className="i-14" /> : <IconWarning className="i-14" />}
                 <span>{describeProbeResult(probe)}</span>
+                {/* 自签证书探测失败时 Rust 已读回服务器指纹，这里给一键采纳入口 */}
+                {!probe.ok && probe.suggestedFingerprint ? (
+                  <button
+                    type="button"
+                    className="btn btn-soft"
+                    onClick={() => {
+                      setCertFingerprint(probe.suggestedFingerprint ?? "");
+                      setProbe(null);
+                      toast("已填入服务器证书指纹，请点击「保存并重连」", "success");
+                    }}
+                  >
+                    使用服务器指纹
+                  </button>
+                ) : null}
               </div>
             ) : null}
 
