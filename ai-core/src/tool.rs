@@ -1044,27 +1044,36 @@ async fn agent_exec(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolDa
             };
         }
         match wait_for_output(ctx.client, &target_agent, &task_id, timeout_secs).await {
-            Ok(entries) => {
-                let output = entries
+            Ok(wait) => {
+                let output = wait
+                    .entries
                     .iter()
                     .filter_map(|entry| entry.get("output").and_then(Value::as_str))
                     .collect::<Vec<&str>>()
                     .join("\n");
-                let exit_code = entries
+                let exit_code = wait
+                    .entries
                     .iter()
                     .rev()
                     .find_map(|entry| entry.get("exit_code").and_then(Value::as_i64));
-                WriteOutcome {
-                    result: Ok(ToolData::plain(json!({
-                        "task_id": task_id,
-                        "queued": queued,
-                        "waited": true,
-                        "output": output,
-                        "exit_code": exit_code,
-                        "entries": entries,
-                    }))),
-                    dispatched: true,
+                // 提示里要带真实 task_id，先留一份再交给 JSON。
+                let task_id_for_note = task_id.clone();
+                let mut payload = json!({
+                    "task_id": task_id,
+                    "queued": queued,
+                    "waited": true,
+                    "timed_out": wait.timed_out,
+                    "output": output,
+                    "exit_code": exit_code,
+                    "entries": wait.entries,
+                });
+                // 超时不是失败：命令可能仍在目标机上执行，模型据此继续轮询而不是重发。
+                if wait.timed_out {
+                    payload["note"] = json!(format!(
+                        "等待 {timeout_secs} 秒仍无输出，任务已入队且可能仍在执行；用 agent_output 按 task_id={task_id_for_note} 继续查询，不要重复投递"
+                    ));
                 }
+                WriteOutcome { result: Ok(ToolData::plain(payload)), dispatched: true }
             }
             Err(error) => WriteOutcome { result: Err(error), dispatched: true },
         }
@@ -1072,13 +1081,21 @@ async fn agent_exec(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolDa
     .await
 }
 
-/// 轮询输出，直到出现属于该任务的条目或超时。
+/// 一次输出轮询的结果：命中的条目与是否因超时结束。
+struct OutputWait {
+    /// 属于该任务的输出条目；超时时可能为空。
+    entries: Vec<Value>,
+    /// `true` 表示达到等待上限，任务可能仍在执行。
+    timed_out: bool,
+}
+
+/// 轮询输出，直到出现属于该任务的条目；超时返回 `timed_out = true` 而不是错误。
 async fn wait_for_output(
     client: &TeamserverClient,
     agent_id: &str,
     task_id: &str,
     timeout_secs: u64,
-) -> Result<Vec<Value>, ToolError> {
+) -> Result<OutputWait, ToolError> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let path = format!("/api/v1/agents/{agent_id}/output");
     let mut cursor: Option<i64> = None;
@@ -1101,15 +1118,10 @@ async fn wait_for_output(
             }
         }
         if !collected.is_empty() {
-            return Ok(collected);
+            return Ok(OutputWait { entries: collected, timed_out: false });
         }
         if Instant::now() >= deadline {
-            return Err(ToolError::new(
-                ErrorCode::Timeout,
-                format!(
-                    "等待任务 {task_id} 的输出超时（{timeout_secs} 秒）；命令可能仍在目标机上执行"
-                ),
-            ));
+            return Ok(OutputWait { entries: collected, timed_out: true });
         }
         sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
     }
@@ -1840,6 +1852,90 @@ mod tests {
                 TOOL_AGENT_KILL,
                 TOOL_LISTENER_CONTROL,
             ]
+        );
+    }
+
+    /// 去掉所有 `description`，只保留结构与约束，便于做稳定的 schema 快照。
+    fn schema_shape(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .filter(|(key, _)| key.as_str() != "description")
+                    .map(|(key, nested)| (key.clone(), schema_shape(nested)))
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(schema_shape).collect()),
+            other => other.clone(),
+        }
+    }
+
+    /// 取指定工具的 schema 结构快照。
+    fn schema_snapshot(name: &str) -> Value {
+        let definition = definitions()
+            .into_iter()
+            .find(|definition| definition.name == name)
+            .unwrap_or_else(|| panic!("工具 {name} 必须有定义"));
+        schema_shape(&definition.input_schema)
+    }
+
+    #[test]
+    fn write_tool_schema_snapshots_match_appendix_a() {
+        // 三个写工具的入参是公开契约（附录 A.2）：结构、必填项、边界值一起钉住，
+        // 改 schema 时测试会失败，避免代码与文档悄悄分叉。
+        assert_eq!(
+            schema_snapshot(TOOL_AGENT_EXEC),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent_id": { "type": ["string", "integer"] },
+                    "command": { "type": "string", "maxLength": MAX_COMMAND_CHARS },
+                    "wait": { "type": "boolean" },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TASK_TIMEOUT_SECS
+                    },
+                    "consent_token": { "type": "string" },
+                    "approval_id": { "type": "string" }
+                },
+                "required": ["agent_id", "command"]
+            })
+        );
+        assert_eq!(
+            schema_snapshot(TOOL_FILE_UPLOAD),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent_id": { "type": ["string", "integer"] },
+                    "source_path": { "type": "string" },
+                    "remote_path": { "type": "string" },
+                    "consent_token": { "type": "string" },
+                    "approval_id": { "type": "string" }
+                },
+                "required": ["agent_id", "source_path", "remote_path"]
+            })
+        );
+        assert_eq!(
+            schema_snapshot(TOOL_FILE_DOWNLOAD),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent_id": { "type": ["string", "integer"] },
+                    "remote_path": { "type": "string" },
+                    "target_path": { "type": "string" },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TASK_TIMEOUT_SECS
+                    },
+                    "consent_token": { "type": "string" },
+                    "approval_id": { "type": "string" }
+                },
+                "required": ["agent_id", "remote_path"]
+            })
         );
     }
 

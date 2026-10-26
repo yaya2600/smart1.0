@@ -232,12 +232,14 @@ red-cell teamserver
 
 | 工具 | 风险级别 | 入参 | 返回 | 后端 |
 |---|---|---|---|---|
-| `agent_exec` | confirm / danger | `agent_id`、`command`、`wait?`、`timeout_secs?` | `task_id`、`request_id`、状态、输出 | `POST /api/v1/agents/{id}/task` + 轮询 output |
+| `agent_exec` | confirm / danger | `agent_id`、`command`、`wait?`、`timeout_secs?` | `task_id`、`waited`、`timed_out`、输出、`exit_code` | `POST /api/v1/agents/{id}/task` + 轮询 output |
 | `file_upload` | confirm | `agent_id`、`source_path`（本机绝对路径）、`remote_path` | 传输结果、字节数 | `POST /api/v1/agents/{id}/upload`（单文件 ≤ 32 MiB） |
 | `file_download` | confirm | `agent_id`、`remote_path`、`target_path?` | 本地文件路径、字节数 | `POST /api/v1/agents/{id}/download`，落盘到本机下载目录 |
 | `agent_kill` | danger | `agent_id`、`confirm_agent_id` | 结果 | `DELETE /api/v1/agents/{id}` |
 | `listener_control` | start=confirm / stop=danger | `name`、`action=start 或 stop` | listener 状态 | `PUT /api/v1/listeners/{name}/start` 或 `.../stop` |
 | `screenshot` | confirm | `agent_id`、`timeout_secs?` | 图片 content（PNG/BMP）+ 元数据 | `POST task 2510`，轮询 output/loot，取 `/api/v1/loot/{id}` |
+
+`agent_exec` 的 `wait` 默认 `false`（只入队并立刻返回 `task_id`）；`wait=true` 时最多等 `timeout_secs`（默认 60，上限 600）。等到上限仍无输出不算失败：返回 `ok=true`、`task_id`、`timed_out=true` 与提示，命令可能仍在目标机上执行——模型应改用 `agent_output` 按 `task_id` 继续查询，而不是重复投递。
 
 风险级别由“工具 + 参数”决定：`agent_exec` 命中破坏性子串升 `danger`，`listener_control` 的 `stop` 固定 `danger`。`agent_kill` 在**创建审批之前**就校验 `confirm_agent_id == agent_id`，不一致直接返回 `INVALID_ARGS`，不产生审批记录。
 
@@ -1362,7 +1364,9 @@ M4：
 | 回滚 | 回退到只读提交即恢复旧工具面；审批记录是本地 JSONL，可保留也可删除；teamserver 零改动 |
 | 粗估 | 8–12 人日 |
 
-- 2026-10-26 结果外置与 `result_read` 完成：工具总数 13（7 只读 + 6 写）；超过 8 KiB 的工具输出改写为句柄信封（`summary`/`result_handle`/`bytes`/`sha256`/`truncated`），≥1 MB 输出不再进入模型上下文；分页支持 `bytes` 与 `lines`，篡改结果返回 `RESULT_CORRUPT`；审计不记录正文。单元测试 `ai-core` 120 项、`red-cell-mcp` 16 项全绿。
+- 2026-10-26 结果外置与 `result_read` 完成：工具总数 13（7 只读 + 6 写）；超过 8 KiB 的工具输出改写为句柄信封（`summary`/`result_handle`/`bytes`/`sha256`/`truncated`），≥1 MB 输出不再进入模型上下文；分页支持 `bytes` 与 `lines`，篡改结果返回 `RESULT_CORRUPT`；审计不记录正文。单元测试 `ai-core` 122 项、`red-cell-mcp` 17 项全绿。
+
+- 2026-10-26 `agent_exec` 超时语义修正：`wait=true` 到达上限仍无输出时返回 `ok=true`、`task_id`、`timed_out=true` 与带 `task_id` 的提示，不再返回 `TIMEOUT` 错误；三个写工具的 schema 快照测试钉住附录 A.2；真实 agent 上的 exec / 上下行文件验收与 kill/listener 实机验证一起放到后续联测（用户决定以后再测）。
 
 ### 15.3 M2：上下文、预算与评测
 
@@ -1659,11 +1663,12 @@ Linux:   ~/.local/share/red-cell/ai/
   "inputSchema": {
     "type": "object",
     "properties": {
-      "agent_id": { "type": "string" },
-      "command": { "type": "string", "minLength": 1, "maxLength": 8192 },
-      "wait": { "type": "boolean", "default": true },
-      "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600 },
-      "consent_token": { "type": "string" }
+      "agent_id": { "type": ["string", "integer"] },
+      "command": { "type": "string", "maxLength": 8192 },
+      "wait": { "type": "boolean", "default": false },
+      "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600, "default": 60 },
+      "consent_token": { "type": "string" },
+      "approval_id": { "type": "string" }
     },
     "required": ["agent_id", "command"],
     "additionalProperties": false
@@ -1671,6 +1676,7 @@ Linux:   ~/.local/share/red-cell/ai/
 }
 ```
 
+`wait=false`（默认）立即返回 `task_id`；`wait=true` 超时返回 `ok=true`、`task_id`、`timed_out=true`，不抛 `TIMEOUT` 错误。`ai-core` 有 schema 快照测试钉住这三个写工具的结构。
 ### A.3 `result_read`
 
 ```json

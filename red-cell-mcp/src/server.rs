@@ -580,4 +580,87 @@ mod tests {
         assert_eq!(envelope["data"]["total"], 1);
         assert_eq!(envelope["data"]["items"][0]["Hostname"], "lab");
     }
+    #[tokio::test]
+    async fn agent_exec_timeout_returns_task_id_instead_of_failing() {
+        // 验收：wait=true 超时不是错误——任务已入队，模型应拿到 task_id 继续轮询。
+        use ai_core::approval::Decision;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/task"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({
+                "agent_id": "0000002A",
+                "task_id": "01ABCDEF",
+                "queued_jobs": 1
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/agents/0000002A/output"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "entries": [], "total": 0 })),
+            )
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({
+            "agent_id": "0000002A",
+            "command": "ping -n 30 127.0.0.1",
+            "wait": true,
+            "timeout_secs": 1
+        });
+        let pending = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": { "name": "agent_exec", "arguments": arguments }
+            }),
+        )
+        .await;
+        let approval_id = pending["result"]["structuredContent"]["error"]["approval_id"]
+            .as_str()
+            .expect("首次调用必须返回审批主键")
+            .to_owned();
+
+        let outcome = fixture
+            .approvals
+            .decide(
+                &approval_id,
+                Decision::Approve,
+                "tester",
+                None,
+                None,
+                Some("同意"),
+                Some("mcp"),
+            )
+            .expect("人工批准应成功");
+        let token = outcome.consent_token.expect("批准后必须给一次性 token");
+
+        let mut approved = arguments.as_object().cloned().expect("参数是对象");
+        approved.insert("consent_token".to_owned(), json!(token));
+        approved.insert("approval_id".to_owned(), json!(approval_id));
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": { "name": "agent_exec", "arguments": approved }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], false, "超时不应被当成失败");
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["task_id"], "01ABCDEF");
+        assert_eq!(envelope["data"]["waited"], true);
+        assert_eq!(envelope["data"]["timed_out"], true);
+        assert!(envelope["data"]["note"].as_str().is_some_and(|note| note.contains("01ABCDEF")));
+    }
 }
