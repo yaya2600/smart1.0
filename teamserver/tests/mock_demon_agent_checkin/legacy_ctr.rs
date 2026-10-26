@@ -243,11 +243,12 @@ async fn legacy_ctr_proc_create_task_and_output_round_trip()
     assert_eq!(message.packages[0].request_id, 0x4D);
 
     let job_plaintext = decrypt_agent_data_at_offset(&key, &iv, CTR, &message.packages[0].payload)?;
-    assert!(
-        job_plaintext.len() >= 4
-            && u32::from_le_bytes(job_plaintext[0..4].try_into().unwrap())
-                == u32::from(DemonProcessCommand::Create)
-    );
+    // 用 get(0..4) 同时覆盖“长度不足”和“取值”两种失败路径，避免 unwrap 触发 clippy 拒绝。
+    let create_command = job_plaintext
+        .get(0..4)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(u32::from_le_bytes);
+    assert_eq!(create_command, Some(u32::from(DemonProcessCommand::Create)));
 
     let output_text = "workgroup\\developer";
     let cb = harness

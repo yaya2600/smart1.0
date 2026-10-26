@@ -416,13 +416,17 @@ impl PayloadBuilderService {
         // to the listener or demon configuration produces a distinct cache entry.
         let config_bytes = pack_config(listener, &config, agent_name)?;
 
-        // Archon builds must never be served from cache: each build embeds a unique
-        // per-build magic constant (-DARCHON_MAGIC_VALUE=0x…), so returning a cached
-        // binary would reuse an old magic and violate the "no two builds share the
-        // same magic" requirement.
-        let is_archon = agent_name == "archon";
+        // Archon 的 magic 已改为由构建输入确定性派生（见 build_defs::archon），
+        // 同一份配置总是编出同样的字节，因此 EXE / Service EXE / Shellcode /
+        // Raw Shellcode 都可以安全复用缓存。
+        //
+        // 唯一例外是 DLL / 反射 DLL：每次构建都会随机化导出名，调用方（rundll32、
+        // 外部 loader）必须拿到本次构建的 export_name，而缓存条目只保存字节，
+        // 无法还原这个名字，所以这两种格式继续不缓存。
+        let uncacheable_archon_dll = agent_name == "archon"
+            && matches!(format, OutputFormat::Dll | OutputFormat::ReflectiveDll);
 
-        let cache_key = if is_archon {
+        let cache_key = if uncacheable_archon_dll {
             None
         } else {
             Some(compute_cache_key(
@@ -446,8 +450,8 @@ impl PayloadBuilderService {
                     bytes: cached,
                     file_name,
                     format: request.format.clone(),
-                    // Archon builds bypass the cache (is_archon guard above), so cached
-                    // artifacts are always non-Archon; export_name is never needed here.
+                    // 能进缓存的只有非 Archon 产物和 Archon 的 EXE/Shellcode 类
+                    // 格式（DLL/反射 DLL 已在上方排除），它们都不需要导出名。
                     export_name: None,
                 });
             }

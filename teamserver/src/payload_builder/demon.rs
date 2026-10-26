@@ -13,8 +13,8 @@ use tempfile::TempDir;
 use red_cell_common::ListenerConfig;
 
 use super::build_defs::{
-    archon_ecdh_defines, archon_http_log_define, build_defines, build_stager_defines,
-    default_compiler_flags, generate_archon_export_name, generate_archon_magic, main_args,
+    archon_ecdh_defines, archon_http_log_define, archon_magic_from_seed, build_defines,
+    build_stager_defines, default_compiler_flags, generate_archon_export_name, main_args,
     stager_cache_bytes,
 };
 use super::cache::compute_cache_key;
@@ -25,6 +25,28 @@ use super::pe_patch::patch_payload;
 use super::{
     AgentBuildContext, BuildProgress, PayloadArtifact, PayloadBuildError, PayloadBuilderService,
 };
+
+/// 组装 Archon magic 的派生种子。
+///
+/// 种子包含 agent 名、目标架构、输出格式与打包后的配置字节（配置里含 listener
+/// 回调地址、端口与 X25519 公钥）。任何一项变化都会得到不同的 magic，而完全
+/// 相同的构建请求则得到完全相同的字节，从而让载荷缓存命中。
+fn archon_magic_seed(
+    config_bytes: &[u8],
+    architecture: Architecture,
+    format: OutputFormat,
+    agent_name: &str,
+) -> Vec<u8> {
+    let mut seed = Vec::with_capacity(config_bytes.len() + 48);
+    seed.extend_from_slice(agent_name.as_bytes());
+    seed.push(0);
+    seed.extend_from_slice(architecture.suffix().as_bytes());
+    seed.push(0);
+    seed.extend_from_slice(format.cache_tag().as_bytes());
+    seed.push(0);
+    seed.extend_from_slice(config_bytes);
+    seed
+}
 
 impl PayloadBuilderService {
     #[allow(clippy::too_many_arguments)]
@@ -184,7 +206,11 @@ impl PayloadBuilderService {
         let mut extra_link_flags: Vec<&'static str> = Vec::new();
         let mut export_name: Option<String> = None;
         if agent.name == "archon" {
-            let (magic_define, _magic_value) = generate_archon_magic()?;
+            // Archon 的 magic 由构建输入确定性派生：相同配置（listener、agent 配置、
+            // 架构、输出格式）得到相同字节，载荷缓存才能跨轮次复用；配置变化则 magic
+            // 随之变化。详见 build_defs::archon::archon_magic_from_seed 的说明。
+            let magic_seed = archon_magic_seed(&config_bytes, architecture, format, agent.name);
+            let (magic_define, _magic_value) = archon_magic_from_seed(&magic_seed)?;
             defines.push(magic_define);
             // ARCHON_HTTP_LOG activates WinHTTP step logging to archon-http.txt on the target
             // (TransportHttp.c::HttpWriteDebugLog). Off by default; set ARCHON_HTTP_LOG=1 in

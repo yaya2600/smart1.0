@@ -259,10 +259,12 @@ mod tests {
     }
 
     #[test]
-    fn default_threshold_fits_in_u32() {
+    fn default_threshold_is_u32() {
         let _ = Duration::from_secs(DEFAULT_PROBE_SECS);
         let _ = Duration::from_secs(DEFAULT_QUERY_TIMEOUT_SECS);
-        assert!(DEFAULT_DEGRADED_THRESHOLD <= u32::MAX);
+        // 显式标注类型，确保阈值常量始终是无符号 32 位，避免被误改成浮点或更宽类型。
+        let threshold: u32 = DEFAULT_DEGRADED_THRESHOLD;
+        assert_eq!(threshold, 3);
     }
 
     // ── Unit tests: DatabaseHealthState atomics ─────────────────────────

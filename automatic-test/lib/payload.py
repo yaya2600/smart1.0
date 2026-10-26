@@ -24,6 +24,23 @@ from lib.cli import (
 )
 
 
+# 冷启动的 Rust 交叉编译在 2 核 VPS 上单次要 5-8 分钟：Specter 走
+# x86_64-pc-windows-gnu（还要链 mingw 运行库），Phantom 走 musl。原先所有载荷
+# 统一按 300 秒等待，多载荷并行构建时会把“编译慢”误判成“构建卡死”并抛 TIMEOUT
+# 失败（场景 05 实测踩到）。这里给 Rust 载荷单独放宽等待上限，C/ASM 载荷保持原值。
+RUST_AGENT_BUILD_WAIT_SECS = 900
+
+# 需要放宽等待上限的载荷类型（Rust 交叉编译）。
+RUST_PAYLOAD_AGENTS = frozenset({"specter", "phantom"})
+
+
+def build_wait_timeout_secs(agent: str) -> int:
+    """返回构建 *agent* 载荷时应使用的等待秒数。"""
+    if agent in RUST_PAYLOAD_AGENTS:
+        return max(PAYLOAD_BUILD_WAIT_TIMEOUT_SECS, RUST_AGENT_BUILD_WAIT_SECS)
+    return PAYLOAD_BUILD_WAIT_TIMEOUT_SECS
+
+
 @dataclass(frozen=True)
 class MatrixCell:
     """One cell in a payload build matrix (e.g. arch × format)."""
@@ -76,7 +93,7 @@ def _one_cell_bytes(
     done = payload_build_wait(
         cfg,
         job_id,
-        wait_timeout_secs=PAYLOAD_BUILD_WAIT_TIMEOUT_SECS,
+        wait_timeout_secs=build_wait_timeout_secs(cell.agent),
     )
     payload_id = str(done["payload_id"])
     fd, tmp_path = tempfile.mkstemp(suffix=f".{cell.fmt}")

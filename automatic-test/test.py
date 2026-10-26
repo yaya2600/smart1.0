@@ -30,8 +30,9 @@ import sys
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 # Ensure lib/ is importable
@@ -448,6 +449,82 @@ def _scenario_windows_required(path: Path) -> bool:
 
 # ── Runner ───────────────────────────────────────────────────────────────────
 
+# ── 场景并行调度 ─────────────────────────────────────────────────────────────
+
+# 每个场景占用的共享资源。两条轨道只有“资源集合完全不相交”才允许同时运行；
+# 未登记的场景一律当作独占（宁可不并行，也不能让两个场景抢同一个靶机或端口）。
+SCENARIO_RESOURCES: dict[str, frozenset[str]] = {
+    # 01 只创建/删除临时 operator，不建 listener、不碰靶机。
+    "01": frozenset({"rbac:operators"}),
+    # 02/13 抢占 protocol_probe_port，双跑会报 Address already in use。
+    "02": frozenset({"listener:protocol_probe", "listener:dns"}),
+    "13": frozenset({"listener:protocol_probe"}),
+    # 03/12 都要走载荷构建器，12 另有独立 listener 与 operator。
+    "03": frozenset({"listener:payload_build", "build:payload"}),
+    "12": frozenset({"listener:rbac", "build:payload", "rbac:operators"}),
+    # 04/06/07/08/11/14/15/19/21/22/23/24 都会碰 Linux 靶机。
+    "04": frozenset({"target:linux", "listener:linux", "build:payload"}),
+    "06": frozenset({"target:linux", "target:windows", "build:payload"}),
+    "07": frozenset({"target:linux", "target:windows", "build:payload"}),
+    "08": frozenset({"target:linux", "target:windows", "listener:linux", "build:payload"}),
+    "11": frozenset(
+        {"target:linux", "target:windows", "listener:linux", "listener:windows", "build:payload"}
+    ),
+    "14": frozenset({"target:linux", "listener:stress", "build:payload"}),
+    "15": frozenset({"target:linux", "listener:dns", "build:payload"}),
+    "19": frozenset(
+        {"target:linux", "target:windows", "listener:linux", "listener:windows", "build:payload"}
+    ),
+    "21": frozenset({"target:linux", "listener:linux", "build:payload"}),
+    "22": frozenset({"target:linux", "listener:linux", "build:payload"}),
+    "23": frozenset({"target:linux", "listener:linux", "build:payload"}),
+    "24": frozenset({"target:linux", "listener:linux", "build:payload"}),
+    # 05/09/10/17/20 会碰 Windows 靶机。
+    "05": frozenset({"target:windows", "listener:windows", "build:payload"}),
+    "09": frozenset({"target:windows", "listener:windows", "build:payload"}),
+    "10": frozenset({"target:windows", "listener:windows", "build:payload"}),
+    "17": frozenset({"target:windows", "listener:windows", "build:payload"}),
+    "20": frozenset({"target:windows", "listener:dns", "build:payload"}),
+    # 18 只复用已有 agent 走 session 管道，但会被 14/19/21-24 的 pkill 打断。
+    "18": frozenset({"target:linux"}),
+}
+
+# 允许放到后台轨道的候选场景：只读 teamserver 状态、不部署 agent、不碰载荷缓存。
+# 即便登记在这里，也必须先通过“与其它所有场景资源不相交”的检查。
+PARALLEL_BACKGROUND_CANDIDATES: frozenset[str] = frozenset({"01", "13"})
+
+
+def plan_background_track(
+    selected: list[tuple[str, Path]], jobs: int,
+) -> list[tuple[str, Path]]:
+    """选出可以放到后台轨道的场景（最多 ``jobs - 1`` 个）。
+
+    判定标准：场景在 :data:`PARALLEL_BACKGROUND_CANDIDATES` 中，且它的资源集合
+    与本次运行中其它所有场景的资源集合都不相交。任何信息缺失都退回串行。
+    """
+    if jobs < 2 or len(selected) < 2:
+        return []
+    if any(sid not in SCENARIO_RESOURCES for sid, _ in selected):
+        return []
+
+    resources = {sid: SCENARIO_RESOURCES[sid] for sid, _ in selected}
+    background: list[tuple[str, Path]] = []
+    for sid, path in selected:
+        if sid not in PARALLEL_BACKGROUND_CANDIDATES:
+            continue
+        mine = resources[sid]
+        others: set[str] = set()
+        for other_sid, other_res in resources.items():
+            if other_sid != sid:
+                others |= other_res
+        if mine & others:
+            continue
+        background.append((sid, path))
+        if len(background) >= jobs - 1:
+            break
+    return background
+
+
 @dataclass
 class RunContext:
     cli: CliConfig
@@ -506,17 +583,26 @@ def _wait_out_rate_limit(cli_cfg: CliConfig) -> None:
 
 
 class _TeeTextIO:
-    """Forward writes to the real stream and append to a bounded in-memory tail."""
+    """把写入转发给真实流，并按当前线程把文本记进对应的场景捕获器。
 
-    __slots__ = ("_on_write", "_real")
+    全局只安装一次（多个并行轨道共享同一个 ``sys.stdout``/``sys.stderr``），
+    所以这里不再持有回调，而是让捕获器按 ``threading.get_ident()`` 自行认领。
+    """
 
-    def __init__(self, real, on_write) -> None:
+    __slots__ = ("_channel", "_real")
+
+    def __init__(self, real, channel: str) -> None:
         self._real = real
-        self._on_write = on_write
+        self._channel = channel
 
     def write(self, s: str) -> int:
         if s:
-            self._on_write(str(s))
+            capture = _capture_for_current_thread()
+            if capture is not None:
+                capture.record(self._channel, str(s), self._real)
+                # 启用行前缀的轨道已经自己写回真实流，这里不再重复输出。
+                if capture.prefixed:
+                    return len(s)
         return self._real.write(s)
 
     def flush(self) -> None:
@@ -526,40 +612,144 @@ class _TeeTextIO:
         return getattr(self._real, name)
 
 
+# 并行轨道共享同一对 sys.stdout/sys.stderr，靠下面这些全局结构区分归属。
+_CAPTURE_LOCK = threading.RLock()
+#: 当前激活的捕获器，按进入顺序排列（第 0 个通常是主轨道）。
+_CAPTURE_ACTIVE: list["_ScenarioStreamCapture"] = []
+#: 线程 id → 该线程自己的捕获器栈（支持同一线程内嵌套）。
+_CAPTURE_OWNER: dict[int, list["_ScenarioStreamCapture"]] = {}
+#: 安装 tee 之前的原始流，最后一个捕获器退出时还原。
+_CAPTURE_ORIGINAL: dict[str, object] = {}
+#: 多个轨道可能同时写真实流，整行输出需要串行化，避免半行交错。
+_CAPTURE_EMIT_LOCK = threading.Lock()
+
+
+def _capture_for_current_thread() -> "_ScenarioStreamCapture | None":
+    """返回当前线程应该记入的捕获器；没有归属时回落到主轨道。"""
+    tid = threading.get_ident()
+    with _CAPTURE_LOCK:
+        stack = _CAPTURE_OWNER.get(tid)
+        if stack:
+            return stack[-1]
+        if not _CAPTURE_ACTIVE:
+            return None
+        if len(_CAPTURE_ACTIVE) == 1:
+            return _CAPTURE_ACTIVE[0]
+        # 并行时，场景内部派生的子线程（例如 CLI 读取线程）没有自己的捕获器，
+        # 归到主轨道，避免把主轨道的输出错记到后台轨道。
+        main_id = threading.main_thread().ident
+        for capture in _CAPTURE_ACTIVE:
+            if capture.owner_thread_id == main_id:
+                return capture
+        return _CAPTURE_ACTIVE[0]
+
+
 class _ScenarioStreamCapture:
-    """Capture the last *max_chars* characters of stdout/stderr while active."""
+    """捕获 stdout/stderr 尾部；支持多轨道并行和按行前缀。
 
-    __slots__ = ("_err", "_lock", "_max_chars", "_old_err", "_old_out", "_out")
+    ``prefix`` 为 None 时行为与单轨道版本完全一致（原样透传真实流）；
+    设置前缀后，只有完整行会带前缀写出，未换行的残留部分在退出时补写。
+    """
 
-    def __init__(self, max_chars: int = 24_576) -> None:
+    __slots__ = (
+        "_err",
+        "_lock",
+        "_max_chars",
+        "_out",
+        "_owner_thread_id",
+        "_pending",
+        "_prefix",
+        "_real_err",
+        "_real_out",
+    )
+
+    def __init__(self, max_chars: int = 24_576, prefix: str | None = None) -> None:
         self._max_chars = max_chars
         self._out = ""
         self._err = ""
-        self._old_out = None
-        self._old_err = None
+        self._pending = {"out": "", "err": ""}
+        self._prefix = prefix
+        self._owner_thread_id = 0
+        self._real_out = None
+        self._real_err = None
         self._lock = threading.Lock()
 
+    @property
+    def prefixed(self) -> bool:
+        """是否启用行前缀（并行轨道使用）。"""
+        return self._prefix is not None
+
+    @property
+    def owner_thread_id(self) -> int:
+        """创建该捕获器的线程 id（用于子线程归属回落）。"""
+        return self._owner_thread_id
+
     def __enter__(self) -> "_ScenarioStreamCapture":
-        self._out = ""
-        self._err = ""
-        self._old_out = sys.stdout
-        self._old_err = sys.stderr
-        sys.stdout = _TeeTextIO(self._old_out, self._record_out)
-        sys.stderr = _TeeTextIO(self._old_err, self._record_err)
+        with _CAPTURE_LOCK:
+            # 真实流要取 tee 内部的那一层：并行时 sys.stdout 已经是 tee。
+            self._real_out = getattr(sys.stdout, "_real", sys.stdout)
+            self._real_err = getattr(sys.stderr, "_real", sys.stderr)
+            if not _CAPTURE_ACTIVE:
+                _CAPTURE_ORIGINAL["out"] = sys.stdout
+                _CAPTURE_ORIGINAL["err"] = sys.stderr
+                sys.stdout = _TeeTextIO(sys.stdout, "out")
+                sys.stderr = _TeeTextIO(sys.stderr, "err")
+            self._out = ""
+            self._err = ""
+            self._pending = {"out": "", "err": ""}
+            self._owner_thread_id = threading.get_ident()
+            _CAPTURE_ACTIVE.append(self)
+            _CAPTURE_OWNER.setdefault(self._owner_thread_id, []).append(self)
         return self
 
-    def _record_out(self, chunk: str) -> None:
+    def record(self, channel: str, chunk: str, real) -> None:
+        """记录一段输出；启用前缀时同步把完整行写回真实流。"""
+        rendered = ""
         with self._lock:
-            self._out = (self._out + chunk)[-self._max_chars :]
-
-    def _record_err(self, chunk: str) -> None:
-        with self._lock:
-            self._err = (self._err + chunk)[-self._max_chars :]
+            if channel == "out":
+                self._out = (self._out + chunk)[-self._max_chars :]
+            else:
+                self._err = (self._err + chunk)[-self._max_chars :]
+            if self._prefix is None:
+                return
+            buffer = self._pending[channel] + chunk
+            lines = buffer.split("\n")
+            self._pending[channel] = lines.pop()
+            rendered = "".join(f"{self._prefix}{line}\n" for line in lines)
+        if rendered:
+            with _CAPTURE_EMIT_LOCK:
+                real.write(rendered)
+                real.flush()
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        assert self._old_out is not None and self._old_err is not None
-        sys.stdout = self._old_out
-        sys.stderr = self._old_err
+        with _CAPTURE_LOCK:
+            tid = threading.get_ident()
+            stack = _CAPTURE_OWNER.get(tid) or []
+            if self in stack:
+                stack.remove(self)
+            if not stack:
+                _CAPTURE_OWNER.pop(tid, None)
+            if self in _CAPTURE_ACTIVE:
+                _CAPTURE_ACTIVE.remove(self)
+            if not _CAPTURE_ACTIVE:
+                original_out = _CAPTURE_ORIGINAL.get("out")
+                original_err = _CAPTURE_ORIGINAL.get("err")
+                if original_out is not None:
+                    sys.stdout = original_out
+                if original_err is not None:
+                    sys.stderr = original_err
+                _CAPTURE_ORIGINAL.clear()
+        if self._prefix is not None:
+            with self._lock:
+                tail_out = self._pending["out"]
+                tail_err = self._pending["err"]
+                self._pending["out"] = ""
+                self._pending["err"] = ""
+            with _CAPTURE_EMIT_LOCK:
+                if tail_out and self._real_out is not None:
+                    self._real_out.write(f"{self._prefix}{tail_out}\n")
+                if tail_err and self._real_err is not None:
+                    self._real_err.write(f"{self._prefix}{tail_err}\n")
         return False
 
     def tails(self) -> tuple[str, str]:
@@ -655,6 +845,7 @@ def _flush_corpus_capture(ctx: RunContext) -> None:
 
 def run_scenario(
     scenario_id: str, path: Path, ctx: RunContext, run_dir: Path,
+    tag: str = "",
 ) -> tuple[str, Path | None]:
     """Load and run a scenario module.
 
@@ -666,17 +857,19 @@ def run_scenario(
 
     *report_path* is set when a failed run wrote a failure file inside *run_dir*.
     """
+    # 轨道标签：后台轨道给自己的每一行加前缀，避免与主轨道输出交错难读。
+    label = f"[{tag}] " if tag else ""
     module_name = f"scenarios.{path.stem}"
     spec = importlib.util.spec_from_file_location(module_name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    print(f"\n{'─' * 60}")
-    print(f"  Scenario {scenario_id}: {getattr(mod, 'DESCRIPTION', path.stem)}")
-    print(f"{'─' * 60}")
+    print(f"\n{label}{'─' * 60}")
+    print(f"{label}  Scenario {scenario_id}: {getattr(mod, 'DESCRIPTION', path.stem)}")
+    print(f"{label}{'─' * 60}")
 
     if ctx.dry_run:
-        print("  [DRY RUN] skipping execution")
+        print(f"{label}  [DRY RUN] skipping execution")
         return "passed", None
 
     ctx.scenario_active_pass = None
@@ -692,7 +885,7 @@ def run_scenario(
     )
 
     start = time.monotonic()
-    capture = _ScenarioStreamCapture()
+    capture = _ScenarioStreamCapture(prefix=label or None)
     try:
         try:
             with capture:
@@ -704,16 +897,16 @@ def run_scenario(
         finally:
             _flush_corpus_capture(ctx)
         elapsed = time.monotonic() - start
-        print(f"  ✓ PASSED ({elapsed:.1f}s)")
+        print(f"{label}  ✓ PASSED ({elapsed:.1f}s)")
         return "passed", None
     except ScenarioSkipped as exc:
         elapsed = time.monotonic() - start
-        print(f"  ~ SKIPPED ({elapsed:.1f}s): {exc}")
+        print(f"{label}  ~ SKIPPED ({elapsed:.1f}s): {exc}")
         return "skipped", None
     except CliError as exc:
         if exc.exit_code != _RATE_LIMIT_EXIT_CODE:
             elapsed = time.monotonic() - start
-            print(f"  ✗ FAILED ({elapsed:.1f}s): {exc}")
+            print(f"{label}  ✗ FAILED ({elapsed:.1f}s): {exc}")
             title = getattr(mod, "DESCRIPTION", path.stem)
             text = build_failure_diagnostic_report(
                 ctx,
@@ -735,26 +928,26 @@ def run_scenario(
         wait = _parse_retry_after(exc)
         elapsed = time.monotonic() - start
         print(
-            f"  [RATE LIMIT] hit during scenario ({elapsed:.1f}s), "
+            f"{label}  [RATE LIMIT] hit during scenario ({elapsed:.1f}s), "
             f"waiting {wait}s and retrying once..."
         )
         time.sleep(wait)
         _wait_out_rate_limit(ctx.cli)
         start = time.monotonic()
-        capture_retry = _ScenarioStreamCapture()
+        capture_retry = _ScenarioStreamCapture(prefix=label or None)
         try:
             with capture_retry:
                 mod.run(ctx)
             elapsed = time.monotonic() - start
-            print(f"  ✓ PASSED on retry ({elapsed:.1f}s)")
+            print(f"{label}  ✓ PASSED on retry ({elapsed:.1f}s)")
             return "passed", None
         except ScenarioSkipped as exc2:
             elapsed = time.monotonic() - start
-            print(f"  ~ SKIPPED on retry ({elapsed:.1f}s): {exc2}")
+            print(f"{label}  ~ SKIPPED on retry ({elapsed:.1f}s): {exc2}")
             return "skipped", None
         except Exception as exc2:
             elapsed = time.monotonic() - start
-            print(f"  ✗ FAILED on retry ({elapsed:.1f}s): {exc2}")
+            print(f"{label}  ✗ FAILED on retry ({elapsed:.1f}s): {exc2}")
             title = getattr(mod, "DESCRIPTION", path.stem)
             text = build_failure_diagnostic_report(
                 ctx,
@@ -775,7 +968,7 @@ def run_scenario(
             return "failed", report_path
     except Exception as exc:
         elapsed = time.monotonic() - start
-        print(f"  ✗ FAILED ({elapsed:.1f}s): {exc}")
+        print(f"{label}  ✗ FAILED ({elapsed:.1f}s): {exc}")
         title = getattr(mod, "DESCRIPTION", path.stem)
         text = build_failure_diagnostic_report(
             ctx,
@@ -957,6 +1150,13 @@ def main():
         action="store_true",
         help="Build payload matrix serially (payload build --wait) instead of "
         "detach+build-wait in parallel (for debugging hot spots)",
+    )
+    parser.add_argument(
+        "--scenario-jobs",
+        type=int,
+        default=2,
+        metavar="N",
+        help="并行场景轨道数（1=完全串行）。只有资源集合不冲突的场景才会并行运行。",
     )
     parser.add_argument(
         "--config-dir", type=Path, default=Path(__file__).parent / "config",
@@ -1384,12 +1584,68 @@ def main():
 
     _windows_required = {path: _scenario_windows_required(path) for _, path in selected}
 
+    # 场景并行：只把“资源集合与本次其它所有场景都不相交”的候选挪到后台轨道，
+    # 其余场景保持原有顺序串行执行（WFP 清扫、靶机重启、场景间 drain 只在主轨道做）。
+    _background_selected = plan_background_track(selected, args.scenario_jobs)
+    _background_ids = {sid for sid, _ in _background_selected}
+    _serial_selected = [(sid, p) for sid, p in selected if sid not in _background_ids]
+    if _background_selected:
+        print(
+            f"\nParallel: {', '.join(sid for sid, _ in _background_selected)}"
+            f" → 后台轨道（与主轨道并行，日志行带 [bg] 前缀）"
+        )
+    elif args.scenario_jobs > 1:
+        print("\nParallel: 本次选择没有资源不冲突的场景，全部串行执行")
+
     passed = failed = skipped = 0
     failure_reports: list[Path] = []
+
+    # 后台轨道只有一列：场景之间仍按顺序执行，只与主轨道并行。
+    _bg_pool = (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="scenario-bg")
+        if _background_selected
+        else None
+    )
+    _bg_futures: dict[object, str] = {}
+
+    def _harvest_background(block: bool = False) -> None:
+        """把后台场景结果计入总分；只在主线程调用，计数器无需加锁。"""
+        nonlocal passed, failed, skipped
+        for future in list(_bg_futures):
+            if not block and not future.done():
+                continue
+            sid_bg = _bg_futures.pop(future)
+            try:
+                outcome_bg, report_bg = future.result()
+            except BaseException as exc:  # noqa: BLE001
+                print(f"  [parallel] 后台场景 {sid_bg} 异常退出: {exc}")
+                outcome_bg, report_bg = "failed", None
+            if outcome_bg == "passed":
+                passed += 1
+            elif outcome_bg == "skipped":
+                skipped += 1
+            else:
+                failed += 1
+                if report_bg is not None:
+                    failure_reports.append(report_bg)
+
+    if _bg_pool is not None:
+        for _bg_sid, _bg_path in _background_selected:
+            # 每轨一份 ctx 副本：corpus_capture / scenario_active_pass 都是可变字段，
+            # 共用一份会让两轨互相覆盖失败诊断信息。
+            _bg_ctx = replace(
+                ctx,
+                scenario_active_pass=None,
+                corpus_capture=None,
+                windows_degraded=_wfp_preflight_critical,
+            )
+            _bg_futures[
+                _bg_pool.submit(run_scenario, _bg_sid, _bg_path, _bg_ctx, run_dir, "bg")
+            ] = _bg_sid
     # Set to True when WFP pool exhaustion survives mpssvc restart — requires VM reboot.
     # Seeded from pre-run preflight so exhaustion detected before the first scenario fires.
     _win_wfp_exhausted = _wfp_preflight_critical
-    for sid, path in selected:
+    for sid, path in _serial_selected:
         if _win_wfp_exhausted and _windows_required[path]:
             print(f"\n{'─' * 60}")
             print(f"  Scenario {sid}: [SKIPPED — WFP pool exhausted, Windows VM reboot required]")
@@ -1411,7 +1667,9 @@ def main():
             if report_path is not None:
                 failure_reports.append(report_path)
 
-        if not ctx.dry_run and sid != selected[-1][0]:
+        _harvest_background()
+
+        if not ctx.dry_run and sid != _serial_selected[-1][0]:
             # Brief inter-scenario drain to let the Linux VM recover from stress workloads
             # (e.g. sc14 concurrent agents) before the next scenario launches its payload.
             # Configurable via [timeouts] inter_scenario_drain_secs in env.toml (default 5).
@@ -1505,6 +1763,10 @@ def main():
                             " scenarios will be skipped."
                         )
                         _win_wfp_exhausted = True
+
+    if _bg_pool is not None:
+        _harvest_background(block=True)
+        _bg_pool.shutdown(wait=True)
 
     total = passed + failed + skipped
     print(f"\n{'═' * 60}")

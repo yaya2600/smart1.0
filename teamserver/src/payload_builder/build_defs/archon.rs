@@ -1,3 +1,5 @@
+use sha2::{Digest, Sha256};
+
 use super::super::PayloadBuildError;
 use super::define_utils::{format_config_bytes, validate_define};
 
@@ -31,29 +33,57 @@ pub(in super::super) fn archon_http_log_define() -> Option<String> {
         .map(|_| "ARCHON_HTTP_LOG".to_owned())
 }
 
-/// Generate a random 4-byte Archon magic value and return the corresponding
-/// `-D` define string together with the raw `u32` value.
+/// Archon magic 派生使用的域分隔前缀。
 ///
-/// The define is injected as `-DARCHON_MAGIC_VALUE=0x<hex>` so the C compiler
-/// overrides the fallback constant in `Defines.h`.  The returned `u32` is
-/// stored in the agent record on first check-in and used to validate every
-/// subsequent Archon packet before AES decryption.
+/// 改变这个值会让所有已缓存的 Archon 产物失效（magic 变化 → 编译输入变化），
+/// 因此只在确实需要轮换派生算法时才修改。
+const ARCHON_MAGIC_SEED_DOMAIN: &[u8] = b"red-cell/archon-magic/v1";
+
+/// Demon 包头使用的固定魔数（`0xDEADBEEF`，见 Demon 协议文档）。
 ///
-/// The function guarantees that the generated value is never `0xDEADBEEF` so
-/// that Archon traffic cannot be confused with legacy Demon traffic.
-pub(in super::super) fn generate_archon_magic() -> Result<(String, u32), PayloadBuildError> {
-    let mut bytes = [0u8; 4];
-    loop {
-        getrandom::fill(&mut bytes).map_err(|e| PayloadBuildError::ToolchainUnavailable {
-            message: format!("failed to generate random Archon magic: {e}"),
-        })?;
-        let magic = u32::from_be_bytes(bytes);
-        if magic != 0xDEAD_BEEF {
+/// Archon 的 magic 必须避开该值，否则包头会被 teamserver 当成 Demon 流量解析。
+const DEMON_PACKET_MAGIC: u32 = 0xDEAD_BEEF;
+
+/// 由构建输入确定性派生 Archon 包头 magic，返回 `-D` define 与原始 `u32`。
+///
+/// 历史背景：早期实现每次构建都用 `getrandom` 取随机值，导致同一份配置永远
+/// 无法命中载荷缓存（Archon 单次编译 60–220 s）。但 teamserver 只在 agent
+/// 记录里写家族标记 `archon_magic = Some(0)`，注册与后续解析都不校验真实值，
+/// 所以把 magic 改成「由构建输入派生」不影响协议兼容性。
+///
+/// 派生规则：`SHA-256(域前缀 ‖ seed ‖ 计数器)` 取前 4 字节大端序；若结果等于
+/// [`DEMON_PACKET_MAGIC`] 则计数器加一重算（概率约 2^-32）。因此：
+/// - 同一份配置（listener、agent 配置、架构、格式）→ 同一 magic → 字节级可复用缓存；
+/// - 配置变化 → magic 随之变化，不同样本不会共享魔数。
+///
+/// 代价：同一配置的多次构建共享 magic，不再满足「每次构建唯一」。若需要每次
+/// 构建都用全新 magic，必须放弃该格式的缓存（例如 DLL / 反射 DLL 仍走随机导出名）。
+pub(in super::super) fn archon_magic_from_seed(
+    seed: &[u8],
+) -> Result<(String, u32), PayloadBuildError> {
+    if seed.is_empty() {
+        return Err(PayloadBuildError::InvalidRequest {
+            message: "Archon magic seed must not be empty".to_owned(),
+        });
+    }
+    for counter in 0u32..=u32::MAX {
+        let mut hasher = Sha256::new();
+        hasher.update(ARCHON_MAGIC_SEED_DOMAIN);
+        hasher.update(b"\x00");
+        hasher.update(seed);
+        hasher.update(counter.to_be_bytes());
+        let digest = hasher.finalize();
+        let magic = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+        if magic != DEMON_PACKET_MAGIC {
             let define = format!("ARCHON_MAGIC_VALUE=0x{magic:08X}");
             validate_define(&define)?;
             return Ok((define, magic));
         }
     }
+    // 理论上不可达：需要 SHA-256 对每个计数器都映射到 0xDEADBEEF。
+    Err(PayloadBuildError::ToolchainUnavailable {
+        message: "failed to derive an Archon magic distinct from 0xDEADBEEF".to_owned(),
+    })
 }
 
 /// Generate a random Archon DLL export name and return the corresponding `-D`
@@ -138,6 +168,44 @@ mod tests {
             "expected 32 byte values in define, got {count}; define: {key_define}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn archon_magic_from_seed_is_deterministic() -> Result<(), Box<dyn std::error::Error>> {
+        let seed = b"archon-seed-demo";
+        let (define_a, magic_a) = archon_magic_from_seed(seed)?;
+        let (define_b, magic_b) = archon_magic_from_seed(seed)?;
+        assert_eq!(magic_a, magic_b, "同一 seed 必须得到同一个 magic");
+        assert_eq!(define_a, define_b, "同一 seed 必须得到同一个 define");
+        assert_eq!(define_a, format!("ARCHON_MAGIC_VALUE=0x{magic_a:08X}"));
+        Ok(())
+    }
+
+    #[test]
+    fn archon_magic_from_seed_differs_for_different_seeds() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..64u8 {
+            let (_define, magic) = archon_magic_from_seed(&[i, 0x5A, 0xC3])?;
+            assert!(seen.insert(magic), "不同 seed 产生了相同 magic: 0x{magic:08X} (i={i})");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn archon_magic_from_seed_never_returns_demon_magic() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for i in 0..1024u32 {
+            let (_define, magic) = archon_magic_from_seed(&i.to_be_bytes())?;
+            assert_ne!(magic, DEMON_PACKET_MAGIC, "派生结果不得等于 Demon 包头魔数");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn archon_magic_from_seed_rejects_empty_seed() {
+        let err = archon_magic_from_seed(b"").expect_err("空 seed 必须被拒绝");
+        assert!(matches!(err, PayloadBuildError::InvalidRequest { .. }));
     }
 
     #[test]

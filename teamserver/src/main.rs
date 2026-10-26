@@ -1,3 +1,6 @@
+// 二进制入口的单元测试允许 unwrap 断言；生产代码仍由 workspace lint 禁止。
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

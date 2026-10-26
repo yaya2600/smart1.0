@@ -5,7 +5,8 @@ mod demon;
 mod stager;
 
 pub(super) use archon::{
-    archon_ecdh_defines, archon_http_log_define, generate_archon_export_name, generate_archon_magic,
+    archon_ecdh_defines, archon_http_log_define, archon_magic_from_seed,
+    generate_archon_export_name,
 };
 pub(super) use compiler_flags::{default_compiler_flags, main_args};
 pub(super) use demon::build_defines;

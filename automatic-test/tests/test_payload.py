@@ -12,7 +12,14 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib.cli import CliConfig
-from lib.payload import MatrixCell, _normalize_cell, build_parallel
+from lib.payload import (
+    RUST_AGENT_BUILD_WAIT_SECS,
+    MatrixCell,
+    _normalize_cell,
+    build_parallel,
+    build_wait_timeout_secs,
+)
+from lib.cli import PAYLOAD_BUILD_WAIT_TIMEOUT_SECS
 
 _CFG = CliConfig(server="https://127.0.0.1:40056", token="test-token", timeout=3)
 
@@ -62,6 +69,30 @@ class TestBuildParallel(unittest.TestCase):
             )
         self.assertEqual(out, [b"x64-exe", b"x86-bin"])
         self.assertEqual(m_one.call_count, 2)
+
+
+
+class TestBuildWaitTimeout(unittest.TestCase):
+    """Rust 交叉编译载荷要放宽等待上限，C/ASM 载荷保持默认值。"""
+
+    def test_rust_agents_get_longer_timeout(self) -> None:
+        for agent in ("specter", "phantom"):
+            with self.subTest(agent=agent):
+                self.assertGreaterEqual(
+                    build_wait_timeout_secs(agent), RUST_AGENT_BUILD_WAIT_SECS
+                )
+
+    def test_c_asm_agents_keep_default_timeout(self) -> None:
+        for agent in ("demon", "archon"):
+            with self.subTest(agent=agent):
+                self.assertEqual(
+                    build_wait_timeout_secs(agent), PAYLOAD_BUILD_WAIT_TIMEOUT_SECS
+                )
+
+    def test_unknown_agent_falls_back_to_default(self) -> None:
+        self.assertEqual(
+            build_wait_timeout_secs("nope"), PAYLOAD_BUILD_WAIT_TIMEOUT_SECS
+        )
 
 
 if __name__ == "__main__":

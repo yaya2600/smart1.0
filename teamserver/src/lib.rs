@@ -1,5 +1,8 @@
 //! Red Cell teamserver library components.
 
+// 测试用例大量使用 unwrap 做断言；只在 cfg(test) 编译中放开，生产代码仍禁止。
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 mod agent_events;
 mod agent_liveness;
 pub mod agents;

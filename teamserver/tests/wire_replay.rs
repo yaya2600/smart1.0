@@ -14,6 +14,9 @@
 //! defined below.  The `.meta.json` sidecar IS tracked in git and will be used
 //! to verify the regenerated binary's SHA-256 digest.
 
+// 集成测试允许 unwrap 断言；该文件不进入生产二进制。
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use std::path::{Path, PathBuf};
