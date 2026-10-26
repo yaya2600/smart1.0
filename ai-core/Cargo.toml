@@ -1,0 +1,28 @@
+[package]
+name = "ai-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink AI 操作员公共核心：只读工具定义、策略、稳定错误码与 teamserver REST 客户端"
+
+[lints]
+workspace = true
+
+[dependencies]
+# 只读 REST 客户端。rustls 避免依赖系统 OpenSSL / schannel 差异。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+# 读取 .red-cell-cli.toml，与 client-cli 共用同一份配置格式。
+toml = "0.8"
+tracing = "0.1"
+# 定位 ~/.config/red-cell-cli/config.toml。
+dirs = "5"
+
+[dev-dependencies]
+tokio = { version = "1.45", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6"
+tempfile = "3"
