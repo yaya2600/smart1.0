@@ -11,7 +11,9 @@ import {
   IconGrid,
   IconInfo,
   IconKey,
+  IconList,
   IconRadar,
+  IconShield,
   IconSliders,
   IconUsers,
 } from "./icons";
@@ -38,6 +40,8 @@ const PRIMARY_NAV: NavEntry[] = [
   { key: "graph", label: "会话图谱", icon: IconGraph },
   { key: "operator", label: "操作人员", icon: IconUsers },
   { key: "audit", label: "审计日志", icon: IconFile },
+  { key: "approval", label: "AI 审批", icon: IconShield },
+  { key: "ai", label: "AI 运行", icon: IconList },
   { key: "scripts", label: "脚本仓库", icon: IconCode },
 ];
 

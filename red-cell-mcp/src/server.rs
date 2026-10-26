@@ -10,7 +10,10 @@
 use std::time::Instant;
 
 use ai_core::approval::{self, ApprovalStore};
+use ai_core::call_log::{CallLogStore, CallStatus, NewCall};
 use ai_core::client::TeamserverClient;
+use ai_core::error::{ErrorCode, ToolError};
+use ai_core::policy;
 use ai_core::result::ResultStore;
 use ai_core::tool::{self, ToolContext};
 use serde_json::{Map, Value, json};
@@ -72,6 +75,8 @@ pub async fn serve(
     approvals: ApprovalStore,
     results: ResultStore,
     operator: String,
+    calls: CallLogStore,
+    write_tools: bool,
 ) -> Result<(), ServerError> {
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
@@ -84,6 +89,8 @@ pub async fn serve(
         results: &results,
         operator: &operator,
         session_id: &session_id,
+        calls: &calls,
+        write_tools,
     };
 
     loop {
@@ -176,7 +183,7 @@ async fn handle_request(ctx: &ToolContext<'_>, request: Value) -> Option<Value> 
                 tracing::warn!("tools/list 没有 id，按通知丢弃");
                 return None;
             }
-            let result = tools::list_result();
+            let result = tools::list_result(ctx.write_tools);
             let tool_count = result["tools"].as_array().map(Vec::len).unwrap_or(0);
             tracing::info!(tool_count, "处理 tools/list");
             Some(ok_response(id, result))
@@ -214,6 +221,29 @@ async fn handle_tool_call(ctx: &ToolContext<'_>, id: Value, params: Option<&Valu
 
     let started = Instant::now();
     tracing::info!(tool = name, "MCP 工具调用开始");
+
+    // 总开关关闭时写工具已从 tools/list 隐藏；这里再兜一层，
+    // 防止模型凭记忆用旧工具名直接调用。拒绝发生在创建审批之前。
+    if !ctx.write_tools && policy::policy_for(name).is_some_and(|item| !item.read_only) {
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::warn!(tool = name, "写工具总开关已关闭，拒绝调用");
+        let error = ToolError::new(ErrorCode::PolicyDenied, "写工具已被 RC_AI_WRITE_TOOLS 关闭");
+        record_call(
+            ctx,
+            name,
+            arguments,
+            CallSummary {
+                status: CallStatus::Error,
+                error_code: Some(error.code.as_str()),
+                duration_ms,
+                result_handle: None,
+                truncated: false,
+            },
+        );
+        let envelope = tool::error_envelope(name, &error);
+        return ok_response(id, tools::error_result(envelope));
+    }
+
     let result = tool::call_tool(ctx, name, arguments).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -224,6 +254,18 @@ async fn handle_tool_call(ctx: &ToolContext<'_>, id: Value, params: Option<&Valu
                 duration_ms,
                 truncated = success.meta.truncated,
                 "MCP 工具调用成功"
+            );
+            record_call(
+                ctx,
+                name,
+                arguments,
+                CallSummary {
+                    status: CallStatus::Ok,
+                    error_code: None,
+                    duration_ms,
+                    result_handle: success.data.get("result_handle").and_then(Value::as_str),
+                    truncated: success.meta.truncated,
+                },
             );
             let envelope = tool::success_envelope(name, &success);
             ok_response(id, tools::success_result(envelope, success.image.as_ref()))
@@ -236,9 +278,91 @@ async fn handle_tool_call(ctx: &ToolContext<'_>, id: Value, params: Option<&Valu
                 message = %error.message,
                 "MCP 工具调用失败"
             );
+            record_call(
+                ctx,
+                name,
+                arguments,
+                CallSummary {
+                    status: CallStatus::Error,
+                    error_code: Some(error.code.as_str()),
+                    duration_ms,
+                    result_handle: None,
+                    truncated: false,
+                },
+            );
             let envelope = tool::error_envelope(name, &error);
             ok_response(id, tools::error_result(envelope))
         }
+    }
+}
+
+/// 一次调用的结果摘要，避免 `record_call` 参数表过长。
+struct CallSummary<'a> {
+    /// 结果状态。
+    status: CallStatus,
+    /// 失败错误码；成功时为 `None`。
+    error_code: Option<&'a str>,
+    /// 耗时，单位毫秒。
+    duration_ms: u64,
+    /// 外置结果句柄。
+    result_handle: Option<&'a str>,
+    /// 结果是否被截断。
+    truncated: bool,
+}
+
+/// 从工具参数里挑出面板展示用的关联 agent 与主目标。
+///
+/// 优先 `agent_id`；不是 agent 级工具时依次退到监听器名、审批单、结果句柄。
+/// 只读取字符串字段，不做类型转换，避免把嵌套参数写进日志。
+fn call_target(arguments: Option<&Map<String, Value>>) -> (Option<String>, String) {
+    let Some(arguments) = arguments else {
+        return (None, String::new());
+    };
+    let read = |key: &str| arguments.get(key).and_then(Value::as_str).map(str::to_owned);
+    let agent_id = read("agent_id");
+    let target = agent_id
+        .clone()
+        .or_else(|| read("name"))
+        .or_else(|| read("approval_id"))
+        .or_else(|| read("handle"))
+        .unwrap_or_default();
+    (agent_id, target)
+}
+
+/// 追加一条调用记录。
+///
+/// 面板只是旁路观察：记录失败只打告警，不能改变工具本身的结果。
+fn record_call(
+    ctx: &ToolContext<'_>,
+    name: &str,
+    arguments: Option<&Map<String, Value>>,
+    summary: CallSummary<'_>,
+) {
+    let policy = policy::policy_for(name);
+    let risk = policy.map_or("unknown", |item| item.risk.as_str());
+    let write = policy.is_some_and(|item| !item.read_only);
+    let (agent_id, target) = call_target(arguments);
+    let entry = NewCall {
+        tool: name,
+        agent_id: agent_id.as_deref(),
+        target: &target,
+        risk,
+        write,
+        status: summary.status,
+        error_code: summary.error_code,
+        duration_ms: summary.duration_ms,
+        result_handle: summary.result_handle,
+        truncated: summary.truncated,
+        operator: ctx.operator,
+        session_id: ctx.session_id,
+    };
+    if let Err(error) = ctx.calls.record(entry) {
+        tracing::warn!(
+            tool = name,
+            code = error.code.as_str(),
+            message = %error.message,
+            "写调用记录失败（不影响工具结果）"
+        );
     }
 }
 
@@ -307,6 +431,8 @@ mod tests {
         approvals: ApprovalStore,
         /// 隔离的结果库（大工具输出落盘）。
         results: ResultStore,
+        /// 隔离的调用记录库。
+        calls: CallLogStore,
         /// 固定操作员名。
         operator: String,
         /// 固定 MCP 会话 ID。
@@ -323,20 +449,28 @@ mod tests {
                 client: client_for(server),
                 approvals: ApprovalStore::new(dir.path().join("approvals.jsonl")),
                 results: ResultStore::new(dir.path().join("results")),
+                calls: CallLogStore::new(dir.path().join("calls.jsonl")),
                 operator: "tester".to_owned(),
                 session_id: "mcp_test".to_owned(),
                 _dir: dir,
             }
         }
 
-        /// 借出工具上下文。
+        /// 借出工具上下文（写工具默认开启）。
         fn ctx(&self) -> ToolContext<'_> {
+            self.ctx_with_write_tools(true)
+        }
+
+        /// 借出指定写工具开关的工具上下文，用于验证关闭后的行为。
+        fn ctx_with_write_tools(&self, write_tools: bool) -> ToolContext<'_> {
             ToolContext {
                 client: &self.client,
                 approvals: &self.approvals,
                 results: &self.results,
                 operator: &self.operator,
                 session_id: &self.session_id,
+                calls: &self.calls,
+                write_tools,
             }
         }
     }
@@ -579,7 +713,74 @@ mod tests {
         assert_eq!(envelope["ok"], true);
         assert_eq!(envelope["data"]["total"], 1);
         assert_eq!(envelope["data"]["items"][0]["Hostname"], "lab");
+
+        // 只读调用也要留痕：面板才能显示模型刚查了什么。
+        let calls = fixture.calls.list(10).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].tool, "agent_list");
+        assert_eq!(calls[0].status, CallStatus::Ok);
+        assert_eq!(calls[0].risk, "read");
+        assert!(!calls[0].write);
+        assert_eq!(calls[0].operator, "tester");
+        assert_eq!(calls[0].session_id, "mcp_test");
     }
+
+    #[tokio::test]
+    async fn write_tools_switch_off_denies_before_approval_and_is_recorded() {
+        // 验收 4：关闭写工具后，写调用必须在创建审批之前被拒绝，并留下失败记录。
+        let fixture = unused_client();
+        let response = handle_message(
+            &fixture.ctx_with_write_tools(false),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": { "agent_id": "agent-1", "command": "whoami" }
+                }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(response["result"]["structuredContent"]["error"]["code"], "POLICY_DENIED");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "总开关关闭时不得创建审批单");
+
+        let calls = fixture.calls.list(10).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].tool, "agent_exec");
+        assert_eq!(calls[0].status, CallStatus::Error);
+        assert_eq!(calls[0].error_code.as_deref(), Some("POLICY_DENIED"));
+        assert_eq!(calls[0].risk, "confirm");
+        assert!(calls[0].write);
+        assert_eq!(calls[0].agent_id.as_deref(), Some("agent-1"));
+        assert_eq!(calls[0].target, "agent-1");
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_is_recorded_with_unknown_risk() {
+        let fixture = unused_client();
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": "not_a_tool", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(response["result"]["structuredContent"]["error"]["code"], "NOT_FOUND");
+        let calls = fixture.calls.list(10).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].risk, "unknown");
+        assert!(!calls[0].write);
+        assert_eq!(calls[0].target, "");
+    }
+
     #[tokio::test]
     async fn agent_exec_timeout_returns_task_id_instead_of_failing() {
         // 验收：wait=true 超时不是错误——任务已入队，模型应拿到 task_id 继续轮询。

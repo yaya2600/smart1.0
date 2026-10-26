@@ -3,6 +3,7 @@
 //! 这一层只做字段改名（`input_schema` → `inputSchema`）与包装，
 //! 不添加任何业务判断：参数校验、策略、审批与网络都在 `ai-core` 里。
 
+use ai_core::policy::policy_for;
 use ai_core::tool::{self, ToolDefinition, ToolImage};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -18,9 +19,18 @@ fn map_definition(definition: &ToolDefinition) -> Value {
 }
 
 /// 构造 `tools/list` 的 `result`。
+///
+/// `write_tools=false` 时只列出只读工具：关闭开关后模型不该再看到写工具，
+/// 否则它会反复尝试调用一个注定返回 `POLICY_DENIED` 的工具。
 #[must_use]
-pub fn list_result() -> Value {
-    let tools: Vec<Value> = tool::definitions().iter().map(map_definition).collect();
+pub fn list_result(write_tools: bool) -> Value {
+    let tools: Vec<Value> = tool::definitions()
+        .iter()
+        .filter(|definition| {
+            write_tools || policy_for(definition.name).is_some_and(|policy| policy.read_only)
+        })
+        .map(map_definition)
+        .collect();
     json!({ "tools": tools })
 }
 
@@ -64,7 +74,7 @@ mod tests {
 
     #[test]
     fn list_result_exposes_seven_read_tools_and_six_write_tools() {
-        let result = list_result();
+        let result = list_result(true);
         let tools = result["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 13);
         for (index, tool) in tools.iter().enumerate() {
@@ -82,6 +92,18 @@ mod tests {
                 tool["inputSchema"]["additionalProperties"], false,
                 "工具入参不允许透传未知字段"
             );
+        }
+    }
+
+    #[test]
+    fn list_result_hides_write_tools_when_switched_off() {
+        let result = list_result(false);
+        let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 7);
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let policy = policy_for(name).expect("列出的工具必须有策略");
+            assert!(policy.read_only, "write_tools=false 仍列出了写工具 {name}");
         }
     }
 

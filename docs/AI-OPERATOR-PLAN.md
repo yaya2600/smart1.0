@@ -1175,6 +1175,37 @@ Toast 遵守仓库三色规约：info=绿、warn=黄、error=红；禁止第四�
 - 结果查看器的复制/导出对敏感结果二次确认；
 - `danger` 审批弹窗不允许回车默认批准。
 
+### 12.5 最小版实现记录（`wtn5s.11`）
+
+产品口径是「只读概览 + 结果可查」，不做流式对话；流式版本留给 M3
+（`wtn5s.22`）。本轮落地内容与验收对应关系如下：
+
+| 验收点 | 实现 | 证据 |
+|---|---|---|
+| 当前待审批 | 左栏列出全部 `pending`，含工具、风险、摘要、目标、操作员 | `master/src/pages/AiOperator.tsx` |
+| 最近 20 条工具调用 | 右栏表格：时间 / 工具 / 目标 / 状态 / 耗时 / 结果 | 同上 |
+| 结果句柄可查看 | 弹窗按句柄分页读取，显示字节区间与全文 SHA-256 前 12 位 | `master/src/components/AiResultDialog.tsx` |
+| 只记元数据 | `calls.jsonl` 只有工具名、目标、状态、耗时、句柄，没有参数与输出正文 | `ai-core/src/call_log.rs` |
+| 每次调用都留痕 | 成功、失败、写工具开关拒绝三条路径都追加记录；记录失败只告警 | `red-cell-mcp/src/server.rs` |
+| 写工具总开关 | `RC_AI_WRITE_TOOLS` 关闭后 `tools/list` 隐藏写工具，直接调用在创建审批前被拒 | `ai-core/src/policy.rs`、`red-cell-mcp/src/tools.rs` |
+| 面板只读 | 面板没有任何批准/拒绝入口，审批仍走「AI 审批」页 | `master/src-tauri/src/ai_calls.rs` |
+| 侧栏可达 | 补上 `approval`（`wtn5s.9` 遗漏）与 `ai` 两个入口 | `master/src/components/Sidebar.tsx` |
+
+数据流：`red-cell-mcp` 追加 `<用户数据目录>/red-cell/ai/calls.jsonl`
+（可用 `RC_AI_CALL_LOG` 覆盖），master 通过 `ai_calls_list` / `ai_result_read`
+只读同一份文件；文件超过 4 MiB 时保留最近 1000 条重写，避免长期运行撑满磁盘。
+
+测试数（本轮提交时）：
+
+- `cargo test -p ai-core --lib` → 133 passed（新增 7 个 `call_log` 用例、4 个开关用例）
+- `cargo test -p red-cell-mcp` → 31 passed（新增 3 个留痕/开关用例）
+- `cargo test -p master --lib` → 16 passed, 1 ignored（新增 5 个 `ai_calls` 用例）
+- `master` 前端 `node --test` → 192 passed（新增 5 个 `aiCalls` 用例）
+- `tsc` + `vite build` 通过
+
+已知边界：写工具开关是进程级环境变量，MCP 进程启动后不会热更新；
+界面只能在重新启动 MCP 后反映新值（面板会在轮询时提示变化，但不会修改策略）。
+
 ---
 
 ## 13. 安全、审计与治理

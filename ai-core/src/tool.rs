@@ -24,6 +24,7 @@ use crate::approval::{
     APPROVAL_ID_FIELD, ApprovalStore, CONSENT_TOKEN_FIELD, NewApproval, TokenBinding, args_sha256,
     canonical_args, download_dir_from_env, format_rfc3339,
 };
+use crate::call_log::CallLogStore;
 use crate::client::TeamserverClient;
 use crate::error::{ErrorCode, ToolError};
 use crate::policy::{self, RiskLevel};
@@ -196,6 +197,10 @@ pub struct ToolContext<'a> {
     pub operator: &'a str,
     /// MCP 进程会话 ID。
     pub session_id: &'a str,
+    /// 本机工具调用记录库；MCP 层在每次调用后追加一行元数据。
+    pub calls: &'a CallLogStore,
+    /// 写工具总开关；关闭时 MCP 层直接拒绝写工具并隐藏其定义。
+    pub write_tools: bool,
 }
 
 /// 返回全部工具定义。顺序就是 `tools/list` 的输出顺序：先只读，后写。

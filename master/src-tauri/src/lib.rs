@@ -8,6 +8,7 @@
 //! 而该参数只能经 `WebviewWindowBuilder::additional_browser_args` 传入
 //! （`tauri.conf.json` 没有对应字段），由 config 自动创建的窗口拿不到它。
 mod ai_approvals;
+mod ai_calls;
 mod api;
 mod local_fs;
 mod logging;
@@ -107,6 +108,9 @@ pub fn run() {
             ai_approvals::ai_approvals_show,
             ai_approvals::ai_approvals_approve,
             ai_approvals::ai_approvals_deny,
+            ai_calls::ai_calls_list,
+            ai_calls::ai_result_read,
+            ai_calls::ai_config,
         ])
         .setup(|app| {
             // 窗口在此创建：走到这里时 Runtime 已就绪，可以安全建窗口。

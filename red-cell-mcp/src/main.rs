@@ -14,8 +14,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ai_core::approval::{self, ApprovalStore};
+use ai_core::call_log::CallLogStore;
 use ai_core::client::TeamserverClient;
 use ai_core::config::{self, ConfigOverrides};
+use ai_core::policy;
 use ai_core::result::ResultStore;
 use clap::Parser;
 
@@ -113,7 +115,14 @@ async fn run(cli: Cli) -> Result<(), StartupError> {
         "结果库就绪（大工具输出落盘，按句柄分页回读）"
     );
     spawn_result_maintenance(results.clone());
-    server::serve(client, approvals, results, operator).await?;
+    let calls = CallLogStore::from_env();
+    tracing::info!(
+        calls = %calls.path().display(),
+        "调用记录库就绪（只记元数据，不记参数与输出正文）"
+    );
+    let write_tools = policy::write_tools_enabled();
+    tracing::info!(write_tools, "写工具总开关（{}，缺省开启）", policy::ENV_WRITE_TOOLS);
+    server::serve(client, approvals, results, operator, calls, write_tools).await?;
     tracing::info!("stdin 已关闭，MCP server 正常退出");
     Ok(())
 }

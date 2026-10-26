@@ -517,7 +517,7 @@ impl ApprovalStore {
 }
 
 /// 用户数据目录；解析失败时退回当前目录，保证服务仍能启动。
-fn default_data_dir() -> PathBuf {
+pub(crate) fn default_data_dir() -> PathBuf {
     dirs::data_dir().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."))
 }
 

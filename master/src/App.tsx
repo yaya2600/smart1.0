@@ -18,6 +18,7 @@ import { Operators } from "./pages/Operators";
 import { Credentials } from "./pages/Credentials";
 import { Audit } from "./pages/Audit";
 import { Approvals } from "./pages/Approvals";
+import { AiOperator } from "./pages/AiOperator";
 import { Settings } from "./pages/Settings";
 import { About } from "./pages/About";
 import { Graph } from "./pages/Graph";
@@ -45,6 +46,7 @@ const ROUTE_BY_KEY: Record<string, string> = {
   operator: "/operators",
   audit: "/audit",
   approval: "/approvals",
+  ai: "/ai",
   scripts: "/scripts",
   settings: "/settings",
   about: "/about",
@@ -284,6 +286,8 @@ function AppShell() {
               <Route path="/audit" element={<Audit />} />
               {/* AI 审批：本机 ai-core 审批库，与 teamserver 无关 */}
               <Route path="/approvals" element={<Approvals />} />
+              {/* AI 运行：本机调用记录 + 待审批只读概览 */}
+              <Route path="/ai" element={<AiOperator />} />
               <Route path="/scripts" element={<Scripts />} />
               <Route
                 path="/settings"

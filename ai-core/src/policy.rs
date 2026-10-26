@@ -98,6 +98,28 @@ pub fn authorize_read_only(name: &str) -> Result<&'static ToolPolicy, ToolError>
     }
 }
 
+/// 写工具总开关环境变量。
+///
+/// 缺省开启（与 M1 现状一致）；只有显式写成 `0/false/no/off/disabled` 才关闭。
+/// 关闭后 `tools/list` 不再列出写工具，`tools/call` 也直接返回 `POLICY_DENIED`，
+/// 而不是只在前端隐藏——开关必须能真正拦住调用。
+pub const ENV_WRITE_TOOLS: &str = "RC_AI_WRITE_TOOLS";
+
+/// 解析写工具开关的文本值；纯函数，便于测试。
+#[must_use]
+pub fn write_tools_enabled_from_value(raw: Option<&str>) -> bool {
+    match raw.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(value) if matches!(value.as_str(), "0" | "false" | "no" | "off" | "disabled") => false,
+        _ => true,
+    }
+}
+
+/// 读取 `RC_AI_WRITE_TOOLS`；环境变量缺失或为空时按开启处理。
+#[must_use]
+pub fn write_tools_enabled() -> bool {
+    write_tools_enabled_from_value(std::env::var(ENV_WRITE_TOOLS).ok().as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +187,16 @@ mod tests {
         let status = policy_for(TOOL_APPROVAL_STATUS).expect("approval_status 必须有策略");
         assert_eq!(status.risk, RiskLevel::Read);
         assert!(status.read_only);
+    }
+
+    #[test]
+    fn write_tools_switch_defaults_on_and_accepts_explicit_off() {
+        assert!(write_tools_enabled_from_value(None));
+        assert!(write_tools_enabled_from_value(Some("1")));
+        assert!(write_tools_enabled_from_value(Some("true")));
+        for disabled in ["0", "false", "FALSE", " no ", "off", "disabled"] {
+            assert!(!write_tools_enabled_from_value(Some(disabled)), "{disabled}");
+        }
     }
 
     #[test]

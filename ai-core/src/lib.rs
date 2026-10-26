@@ -7,7 +7,9 @@
 //! - [`config`]：服务地址、API token、超时与证书指纹的解析；
 //! - [`tls`]：自签 teamserver 的证书指纹校验（certificate pinning）；
 //! - [`client`]：teamserver REST 客户端（只读 GET + 审批后的写请求）；
-//! - [`approval`]：写工具的一次性人工审批、过期与审计；`result`：大输出的本机结果库与分页回读。
+//! - [`approval`]：写工具的一次性人工审批、过期与审计；
+//! - [`result`]：大输出的本机结果库与分页回读；
+//! - [`call_log`]：工具调用元数据记录（供 master 运行面板复盘，不存正文）。
 //!
 //! 设计约束见 `docs/AI-OPERATOR-PLAN.md`：
 //! - 模型拿不到“自己拼 HTTP 请求”的能力，只能调用注册过的工具；
@@ -20,6 +22,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod approval;
+pub mod call_log;
 pub mod client;
 pub mod config;
 pub mod error;
