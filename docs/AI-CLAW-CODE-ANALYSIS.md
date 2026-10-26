@@ -29,8 +29,10 @@
 | `ai-core/src/command_risk.rs` | `runtime/src/bash_validation.rs`（`classify_command`、`check_destructive`、`extract_first_command`） | exec 命令语义分类（只读/写/破坏性/网络/进程/包管理/系统管理/未知）、风险信号分级、删根精确判定、带值选项跳过 | 24 |
 | `ai-core/src/permission_rules.rs` | `runtime/src/permissions.rs`（`authorize_with_context`、`PermissionRule`、`find_matching_rule`） | 规则语法 `tool` / `tool(*)` / `tool(exact)` / `tool(prefix:*)`、转义、固定判定顺序（allow 不绕过 ask） | 26 |
 | `ai-core/src/glob.rs` | `claw-analog/src/lib.rs`（`glob_workspace_collect` L1697、`assert_safe_glob_pattern`） | 段级 glob（`*` `?` `[...]` `**`）+ 工作区文件收集（深度/数量上限、跳过构建目录、不跟随符号链接） | 21 |
+| `ai-core/src/line_range.rs` | `runtime/src/line_range_selector.rs`（`parse_selector`、`parse_single_range`、`merge_ranges`） | 行选择器（单行 / `a-b` / `a+n` / 多段合并 / `raw` / 冲突块）、按上限截断并标记 | 27 |
+| `ai-core/src/recovery.rs` | `runtime/src/recovery_recipes.rs`（`recipe_for`、`attempt_recovery`、`RecoveryLedgerEntry`） | 8 类失败场景 → 恢复配方、只自动试一次、步骤失败即停、状态与结构化记录 | 18 |
 
-合计新增 139 个单元测试（第一轮 68 + 第二轮 71）。
+合计新增 184 个单元测试（第一轮 68 + 第二轮 71 + 第三轮 45）。
 
 ### 2.1 与上游的刻意差异
 
@@ -47,6 +49,10 @@
 | `command_risk.rs` | `first_command("sudo -u root systemctl …")` 返回 `root`；`git -C /repo log` 把 `/repo` 当子命令 | 统一跳过 `sudo` / `git` 的带值选项，取真正的可执行名与子命令 | 上游按“第一个非选项词”取名，遇到带值选项就会错位 |
 | `command_risk.rs` | `rm -rf /var/tmp/x` 也可能按删根处理 | `deletes_root()` 只在规范化后目标恰为 `/` 时升级为删根 | 误判会无谓拉满审批档位，降低审批信噪比 |
 | `glob.rs` | 依赖 `globset` + `ignore`（含 `.gitignore` 语义） | 自己实现四种语法的段级匹配，只跳过固定构建目录，不解析 `.gitignore` | 少两个重型依赖；半套 gitignore 语义比不实现更危险 |
+| `line_range.rs` | 只负责解析，取文本由调用方写 | 同一模块提供 `apply()`，一次返回选中文本、命中行数与截断标记 | 调用方少写一遍切片逻辑，截断标记也不会漏传 |
+| `line_range.rs` | `:conflicts` 依赖 git | 只按 `<<<<<<<` / `>>>>>>>` 标记截取，不调用 git | 远程 agent 上的任意文本文件都能用，不必是 git 仓库 |
+| `recovery.rs` | 场景是 git lane / trust prompt / worker 启动 | 换成本项目 8 类失败（teamserver / 鉴权 / agent / 超时 / 审批 / 上下文 / MCP / 模型） | git 分支场景在本项目不存在，抄过来只是死代码 |
+| `recovery.rs` | 库内用 `fail_at_step` 模拟执行 | 调用方传执行闭包，库不执行任何命令或请求 | 便于 CLI / MCP 各自接线，也让单测不依赖网络 |
 
 ## 3. 尚未落地（按价值排序）
 
@@ -55,9 +61,11 @@
    接入要改既有审批路径，需单独立项 + 回归全量审批测试（issue `red-cell-c2-rmpuo`）。
 2. **`command_risk` 的接线**：分类与信号已具备，尚未在 exec 审批单上展示“意图 + 最高严重度”，也未要求 Critical 操作复述精确目标。
 3. **`glob` 的接线**：`glob.rs` 已能收集工作区文件，尚未被 `file_upload` / 工具参数校验调用。
-4. **`run_turn` 的断流分类**：区分“用户中断”和“真实失败”，避免把人为停止记成错误。
+4. **`line_range` 的接线**：尚未挂到只读文件工具；接线时要同时展示 `total_lines` 与 `truncated`。
+5. **`recovery` 的接线**：配方与账本已具备，尚未接进 CLI / MCP 的失败分支；接线的第一步是给每个失败点标注 `FailureScenario`。
+6. **`run_turn` 的断流分类**：区分“用户中断”和“真实失败”，避免把人为停止记成错误。
    当前 `loop_guard.rs` 已提供 `LoopViolation::Interrupted`，还差调用侧接线。
-5. **`prompt_or_deny` 的 fail-closed 兜底**：无审批交互方时直接拒绝，而不是默认放行。
+7. **`prompt_or_deny` 的 fail-closed 兜底**：无审批交互方时直接拒绝，而不是默认放行。
    `ai-core` 现有实现已是 fail-closed，此条主要影响未来的 master 内嵌执行路径。
 
 ## 4. 明确不抄
@@ -81,7 +89,8 @@ cargo clippy -p ai-core --all-targets --no-deps -- -D warnings
 
 基线（改动前）：`ai-core` 133 passed。
 第一轮后：133 + 68 = 201 passed。
-第二轮后：201 + 71 = 272 passed；`clippy` 在新增文件上零告警（其余文件的既有告警不在本次范围）。
+第二轮后：201 + 71 = 272 passed。
+第三轮后：272 + 45 = 317 passed；`clippy` 在新增文件上零告警（其余文件的既有告警不在本次范围）。
 
 ## 6. 许可证与归属
 
