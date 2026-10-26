@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "SmartLink 只读 MCP server：stdio JSON-RPC，把 tools/call 转发到 teamserver REST"
+description = "SmartLink MCP server：stdio JSON-RPC，读写工具转发到 teamserver REST，写操作走人工审批"
 
 [[bin]]
 name = "red-cell-mcp"
@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 ai-core = { path = "../ai-core" }
+base64 = "0.22"
 clap = { version = "4.5", features = ["derive", "env"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -27,4 +28,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 tokio = { version = "1.45", features = ["macros", "rt-multi-thread", "test-util"] }
+tempfile = "3"
 wiremock = "0.6"

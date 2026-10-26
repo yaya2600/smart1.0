@@ -18,8 +18,8 @@ SmartLink 要做的不是“再写一个通用 Claude Code”，而是：
 
 因此优先级不是“先接一个大模型”，而是：
 
-1. 先把 SmartLink 的能力做成 **只读 MCP 工具**，让 Claude Code、Codex 等现成客户端马上能用；
-2. 再加 **三档审批**，让写操作可控；
+1. 先把 SmartLink 的**只读能力**做成 MCP 工具，让 Claude Code、Codex 等现成客户端马上能用；
+2. 再在**同一套工具面**里补受控写工具，每一次写操作都由人在本机批准（模型不能自我批准）；
 3. 再做 **结果外置、上下文预算、长任务挂起/恢复**，让一次调查能跑几十分钟而不是几轮就爆上下文；
 4. 最后才做 **视觉、Skills、记忆、内置 copilot 面板**；
 5. 多智能体只登记、不启动，等单 Agent 稳定后再评估。
@@ -36,10 +36,10 @@ SmartLink 要做的不是“再写一个通用 Claude Code”，而是：
 
 | 能力 | 说明 | 是否首版 |
 |---|---|---|
-| 只读取证 | 列出 agent、查看详情、读取输出、查审计 | 是（M0） |
-| 受控执行 | 下发命令、等待结果、关联 task_id/request_id | 是（M1） |
-| 文件操作 | 上传、下载、校验大小与路径 | 是（M1） |
-| 屏幕理解 | 截一张图，作为多模态图片交给视觉模型 | 是（M4） |
+| 只读取证 | 列出 agent、查看详情、读取输出、查审计、查审批状态 | 是（M0，已实现） |
+| 受控执行 | 下发命令、等待结果、关联 task_id/request_id | 是（M1，已实现） |
+| 文件操作 | 上传、下载、校验大小与路径 | 是（M1，已实现） |
+| 屏幕理解 | 截一张图，作为多模态图片交给视觉模型 | 是（M1 截图已实现；视觉理解仍在 M4） |
 | 长任务 | 挂起、恢复、断线重连、事件续传 | 是（M3） |
 | 领域技能 | 把操作手册、排查步骤做成可加载技能 | 是（M4） |
 | 记忆 | 记住 engagement/agent 级别的非敏感事实 | 是（M4） |
@@ -53,7 +53,7 @@ SmartLink 要做的不是“再写一个通用 Claude Code”，而是：
 1. **不做通用编程 Agent。** 不做代码补全、通用网页浏览、通用办公自动化；这些交给 Claude Code/Codex 等外部客户端。
 2. **不把模型或推理运行时塞进 agent。** 目标端只保留现有采集、编码、命令执行能力。
 3. **不默认自主执行。** 默认只读；写操作必须人工审批；危险操作必须显式确认。
-4. **不一次性暴露 38 个工具。** 先 5 个只读工具，再按里程碑增加；工具越多，模型选错和攻击面越大。
+4. **不一次性暴露 38 个工具。** 当前 12 个（6 只读 + 6 写），再按里程碑增加；工具越多，模型选错和攻击面越大。
 5. **不碰 v0.4 的 UDP/FEC/NACK/smartsr。** 用户已在 2026-10-19 拍板暂缓，AI 方案不借机重启这些工作。
 6. **不修改 `agent/demon/`。** 该目录是冻结的原始 Demon 副本。
 7. **不做“模型自我批准”。** 审批只能由人通过 UI/CLI 完成，模型不能调用审批工具给自己放行。
@@ -199,14 +199,14 @@ red-cell teamserver
 
 ### 4.1 设计原则
 
-1. **先只读，后写。** M0 只有 5 个只读工具；M1 才加写工具。
+1. **先只读，后写。** 已实现 6 个只读工具（含 `approval_status`）和 6 个写工具；只读工具直接放行，写工具第一次调用只创建人工审批，批准后带 token 重试才执行。
 2. **工具少而稳。** 每个工具一个明确动作，不做“万能 exec 加一堆子命令”的模糊接口。
 3. **参数可审计。** 所有参数进入审批哈希与审计记录；文件路径、命令、agent id 不得只存在模型上下文里。
 4. **返回可续读。** 大结果返回句柄；小结果内联；错误返回稳定错误码。
 5. **不暴露“审批”给模型。** 审批是人的动作，不是工具。
 6. **不暴露 payload/operator/audit purge 等高风险面。** 首版工具表刻意收窄。
 
-### 4.2 M0：只读工具（5 个）
+### 4.2 只读工具（6 个，已实现）
 
 | 工具 | 风险级别 | 入参 | 返回 | 后端 |
 |---|---|---|---|---|
@@ -215,21 +215,30 @@ red-cell teamserver
 | `agent_show` | read | `agent_id` | 单个 agent 全量详情（脱敏后） | `GET /api/v1/agents/{id}` |
 | `agent_output` | read | `agent_id`、`since?`、`limit?` | 输出条目 + `next_since` | `GET /api/v1/agents/{id}/output?since=` |
 | `audit_list` | read | `limit?`、`offset?`、`action?` | 审计条目 + 总数 | `GET /api/v1/audit` |
+| `approval_status` | read | `approval_id` | 审批状态（pending/approved/denied/expired/used/unknown） | 本机审批库 `ai-core/src/approval.rs` |
 
-M0 不提供：命令执行、文件上传/下载、kill、listener 控制、payload 构建、凭据/loot 原始读取。
+工具名以 `ai-core/src/tool.rs` 的 `definitions()` 为准，顺序就是 `tools/list` 的输出顺序。
 
-### 4.3 M1：受控写工具
+`approval_status` 读的是**本机**审批 JSONL，不经过 teamserver；它是只读的，模型只能看到状态，不能改变状态。
+
+当前不提供：payload 构建/下载、operator 管理、credentials/loot 原始内容读取、审计清理。
+
+### 4.3 受控写工具（6 个，已实现）
+
+所有写工具都带两个可选参数：`consent_token`、`approval_id`。**首次调用必须不填**，只创建审批并返回 `APPROVAL_REQUIRED`；批准后模型把这两个值原样带回、其余参数一字不改地重试，才真正执行。
 
 | 工具 | 风险级别 | 入参 | 返回 | 后端 |
 |---|---|---|---|---|
-| `agent_exec` | confirm | `agent_id`、`command`、`wait?`、`timeout_secs?` | `task_id`、`request_id`、状态、输出游标 | `POST /api/v1/agents/{id}/task` + 轮询 output |
-| `file_upload` | confirm | `agent_id`、`source_path`、`remote_path`、`timeout_secs?` | 传输结果、字节数 | `POST /api/v1/agents/{id}/upload` 或分片上传 |
-| `file_download` | confirm | `agent_id`、`remote_path`、`target_path`、`timeout_secs?` | 本地文件路径、字节数、hash | `POST /api/v1/agents/{id}/download` |
+| `agent_exec` | confirm / danger | `agent_id`、`command`、`wait?`、`timeout_secs?` | `task_id`、`request_id`、状态、输出 | `POST /api/v1/agents/{id}/task` + 轮询 output |
+| `file_upload` | confirm | `agent_id`、`source_path`（本机绝对路径）、`remote_path` | 传输结果、字节数 | `POST /api/v1/agents/{id}/upload`（单文件 ≤ 32 MiB） |
+| `file_download` | confirm | `agent_id`、`remote_path`、`target_path?` | 本地文件路径、字节数 | `POST /api/v1/agents/{id}/download`，落盘到本机下载目录 |
 | `agent_kill` | danger | `agent_id`、`confirm_agent_id` | 结果 | `DELETE /api/v1/agents/{id}` |
-| `listener_control` | confirm/danger | `name`、`action=start 或 stop` | listener 状态 | `PUT /api/v1/listeners/{name}/start` 或 `.../stop` |
-| `screenshot` | confirm | `agent_id`、`max_width?`、`max_height?` | 图片 content + 元数据 | `POST task 2510`，轮询 output/loot，取 `/api/v1/loot/{id}` |
-| `result_read` | read | `handle`、`offset?`、`limit?` | 文本分页 | 本地结果库 |
-| `approval_status` | read | `approval_id` | pending/approved/denied/expired | 本地审批库 |
+| `listener_control` | start=confirm / stop=danger | `name`、`action=start 或 stop` | listener 状态 | `PUT /api/v1/listeners/{name}/start` 或 `.../stop` |
+| `screenshot` | confirm | `agent_id`、`timeout_secs?` | 图片 content（PNG/BMP）+ 元数据 | `POST task 2510`，轮询 output/loot，取 `/api/v1/loot/{id}` |
+
+风险级别由“工具 + 参数”决定：`agent_exec` 命中破坏性子串升 `danger`，`listener_control` 的 `stop` 固定 `danger`。`agent_kill` 在**创建审批之前**就校验 `confirm_agent_id == agent_id`，不一致直接返回 `INVALID_ARGS`，不产生审批记录。
+
+`file_download` 的 `target_path` 只接受单段相对文件名（不能带目录分隔符，也不能是绝对路径），最终位置固定在 `RC_AI_DOWNLOAD_DIR`（默认用户数据目录下的 `red-cell/ai/downloads`）。
 
 ### 4.4 明确暂不提供的工具
 
@@ -279,7 +288,7 @@ MCP 映射：
 
 - `content[0]` 为 `{"type":"text","text":"<上面的 JSON>"}`；
 - 失败时 `isError: true`；
-- 图片工具额外返回 `{"type":"image","data":"<base64>","mimeType":"image/png"}`；
+- 图片工具额外返回 `{"type":"image","data":"<base64>","mimeType":"image/png"}`；`mimeType` **先按魔数判定**（PNG `89 50 4E 47`、BMP `42 4D`），魔数不认识才退回 loot 的 `Content-Type`，仍然不是 `image/*` 就返回 `UNSUPPORTED`，不做猜测；
 - 支持 `structuredContent` 的客户端同时收到结构化对象，但文本 JSON 必须保留，保证兼容性。
 
 ### 4.6 错误码
@@ -395,11 +404,15 @@ master 弹窗 / red-cell-cli ai approvals
 **CLI：**
 
 ```bash
-red-cell-cli ai approvals list
+red-cell-cli ai approvals list [--limit 20]
 red-cell-cli ai approvals show <approval_id>
-red-cell-cli ai approvals approve <approval_id>
+red-cell-cli ai approvals approve <approval_id> [--ttl 120] [--confirm <target>] [--reason "备注"]
 red-cell-cli ai approvals deny <approval_id> --reason "命令范围不对"
 ```
+
+`approve` 的行为：`confirm` 级只签发 token；`danger` 级必须用 `--confirm` 精确写出目标（agent id 或 listener 名），不一致直接拒绝；`deny` 必须写 `--reason`。批准响应里的 `consent_token` **只返回一次**，之后 `list`/`show` 都不会再出现。`--ttl` 取值 1–600 秒，默认 120。
+
+审批库位置可用 `--store <path>` 或 `RC_AI_APPROVAL_STORE` 指定；操作员名用 `--operator` 或 `RC_AI_OPERATOR`。只有审批记录里的那个操作员能决策。
 
 CLI 输出仍遵守现有 JSON 信封与退出码；审批属于本机侧车，不需要 teamserver 新端点（首版）。
 
@@ -410,9 +423,8 @@ CLI 输出仍遵守现有 JSON 信封与退出码；审批属于本机侧车，�
 ```json
 {
   "ts": "2026-10-23T12:00:00Z",
-  "event": "approval_decided",
+  "event": "approved",
   "approval_id": "apr_01J...",
-  "run_id": "run_01J...",
   "tool": "agent_exec",
   "risk": "confirm",
   "agent_id": "1234",
@@ -420,11 +432,13 @@ CLI 输出仍遵守现有 JSON 信封与退出码；审批属于本机侧车，�
   "operator": "alice",
   "decision": "approved",
   "reason": null,
-  "client": "master"
+  "client": "cli"
 }
 ```
 
-日志中不记录完整命令正文？**要记录，但只在受控审计文件里记录**；普通 `tracing` 日志只记录 `tool`、`agent_id`、`args_sha256`、结果码，避免日志被随手导出时泄露命令/路径。审计文件权限设为仅当前用户可读。
+**命令正文不进审计文件。** 审计行字段固定为 `ts`、`event`、`approval_id`、`tool`、`risk`、`agent_id`、`args_sha256`、`operator`、`decision`、`reason`、`client`（事件名如 `created` / `approved` / `denied` / `executing` / `used` / `released` / `unknown`）；面向人的摘要 `summary`（例如“在 agent 1234 上执行命令（37 个字符，危险片段：未命中）”）只存在审批记录 `approvals.jsonl`，完整参数 `args` 也只存在那里，供人核对。普通 `tracing` 日志只记录 `tool`、`agent_id`、`args_sha256`、结果码。审计文件权限设为仅当前用户可读。
+
+`ai-core/src/approval.rs` 里有专门的回归测试 `audit_file_never_contains_the_command_body` 守住这条。
 
 ### 5.6 失败与边界
 
@@ -1245,13 +1259,12 @@ Windows 测试必须 `--test-threads=1`；禁止 GitHub Actions。
 
 ### 14.4 发布门槛
 
-M0：
+M0（已完成）：
 - MCP 协议测试全绿；
-- 5 个只读工具对真实 teamserver 跑通；
-- 空 key/错 key 正确失败；
-- 无写工具注册。
+- 6 个只读工具对真实 teamserver 跑通；
+- 空 key/错 key 正确失败。
 
-M1：
+M1（工具面与审批已实现，端到端按场景验收）：
 - 审批正/负向用例全绿；
 - 参数哈希绑定、token 单次、过期测试全绿；
 - 真实命令执行 + 文件上传/下载跑通；
@@ -1286,24 +1299,24 @@ M4：
 |---|---|
 | 目标 | 让 Claude Code/Codex 等 MCP Host 通过 stdio 读取 SmartLink 状态 |
 | 新增 crate | `ai-core/`、`red-cell-mcp/` |
-| 关键文件 | `ai-core/src/{lib,tool,policy,error,config}.rs`、`red-cell-mcp/src/{main,server,tools}.rs` |
-| 工具 | 5 个只读工具（§4.2） |
-| 配置 | `RED_CELL_SERVER`、`RED_CELL_TOKEN`、可选 TOML；不新增 teamserver 端点 |
-| 验收 | MCP 协议测试全绿；真实 teamserver 跑通；无写工具；错误码稳定；日志可复盘 |
-| 回滚 | 不加入 workspace/default-members，或删除两个 crate；teamserver 零改动 |
+| 关键文件 | `ai-core/src/{lib,tool,policy,error,config,client,approval}.rs`、`red-cell-mcp/src/{main,server,tools}.rs` |
+| 工具 | 6 个只读工具 + 6 个写工具（§4.2、§4.3） |
+| 配置 | `RED_CELL_SERVER`、`RED_CELL_TOKEN`、可选 TOML；审批侧 `RC_AI_APPROVAL_STORE`、`RC_AI_OPERATOR`、`RC_AI_DOWNLOAD_DIR`；不新增 teamserver 端点 |
+| 验收 | MCP 协议测试全绿；真实 teamserver 跑通；写操作未经审批不得执行；错误码稳定；日志可复盘 |
+| 回滚 | 回退到只读提交即恢复旧工具面；审批库是本地 JSONL，删除即清空；teamserver 零改动 |
 | 粗估 | 3–5 人日 |
 
-**M0 的完成定义：** 在一个干净的 MCP Host 里配置 `red-cell-mcp`，能列出 agent、查看详情、读取输出、查审计；任何写操作都返回“工具不存在”，而不是“执行失败”。
+**当前完成定义：** 在一个干净的 MCP Host 里配置 `red-cell-mcp`，能列出 agent、查看详情、读取输出、查审计；任何写工具第一次调用都返回 `APPROVAL_REQUIRED` 而不是执行，操作员在本机执行 `red-cell-cli ai approvals approve <id>` 批准后，模型带 `consent_token` 原样重试才真正下发。
 
 ### 15.2 M1：写操作、审批与结果外置
 
 | 项 | 内容 |
 |---|---|
 | 目标 | 受控执行命令、文件传输、kill/listener 控制；大结果可回读 |
-| 新增 | `agent_exec`、`file_upload`、`file_download`、`agent_kill`、`listener_control`、`screenshot`、`result_read`、`approval_status` |
-| 关键文件 | `ai-core/src/{approval,result_store,audit}.rs`、`red-cell-mcp/src/tools/*.rs`、`client-cli/src/commands/ai/`、`master/src/pages/AiOperator.tsx`、`master/src/lib/ai*.ts` |
+| 新增 | `agent_exec`、`file_upload`、`file_download`、`agent_kill`、`listener_control`、`screenshot`（`result_read` 与 master 审批面板仍是后续项） |
+| 关键文件 | `ai-core/src/{approval,tool,policy}.rs`、`red-cell-mcp/src/{server,tools}.rs`、`client-cli/src/{cli/ai.rs,commands/ai.rs}` |
 | 验收 | 审批正/负向全绿；参数绑定；token 单次/过期；真实命令与文件传输跑通；审计完整；大输出分页 |
-| 回滚 | 配置 `ai.write_tools=false` 即回到只读；审批/结果库表可保留；master 面板可隐藏 |
+| 回滚 | 回退到只读提交即恢复旧工具面；审批记录是本地 JSONL，可保留也可删除；teamserver 零改动 |
 | 粗估 | 8–12 人日 |
 
 ### 15.3 M2：上下文、预算与评测
@@ -1519,7 +1532,7 @@ memory = false           # M4 记忆
 mcp_client = false       # M4 外部 MCP 工具
 ```
 
-默认全部关闭。M0 可以只启用 `enabled=true` + 只读工具；写工具需要显式打开。
+默认全部关闭。当前 `red-cell-mcp` 还不读 `[ai]` 段（用环境变量/命令行参数），也没有 `write_tools` 开关：12 个工具始终注册，但每次写操作都必须人工审批。
 
 ### 18.2 启动顺序
 
@@ -1754,21 +1767,32 @@ CREATE TABLE ai_event (
 
 ## 附录 E：最小可用验收脚本（建议）
 
-M0 完成后，用真实 teamserver 跑：
+当前工具面用真实 teamserver 跑：
 
 ```bash
-# 1. 只读工具列表
-red-cell-mcp --list-tools
+# 1. 工具清单：由 MCP Host 发 tools/list（stdio JSON-RPC），应返回 12 个工具
+#    （顺序与 ai-core/src/tool.rs 的 definitions() 一致）
 
-# 2. 通过 MCP Host 调用（示例为伪命令，实际由 Host 发起）
+# 2. 只读工具
 # tools/call smartlink_status {}
 # tools/call agent_list {"limit": 20}
 # tools/call agent_show {"agent_id": "<id>"}
 # tools/call agent_output {"agent_id": "<id>", "since": 0, "limit": 50}
 # tools/call audit_list {"limit": 20}
+# tools/call approval_status {"approval_id": "<id>"}
 
-# 3. 负向：写工具不存在
-# tools/call agent_exec {...}  -> 未知工具，不是执行失败
+# 3. 写工具第一次调用：只创建审批，不执行
+# tools/call agent_exec {"agent_id": "<id>", "command": "whoami"}
+#   -> isError: true, code: APPROVAL_REQUIRED，带 approval_id / expires_at / args_sha256
+
+# 4. 本机人工批准（另一个终端；模型不能自己批准）
+red-cell-cli ai approvals list
+red-cell-cli ai approvals show <approval_id>
+red-cell-cli ai approvals approve <approval_id> --ttl 120
+
+# 5. 带 token 原样重试同一工具与参数，才真正下发
+# tools/call agent_exec {"agent_id": "<id>", "command": "whoami",
+#                        "approval_id": "<id>", "consent_token": "<token>"}
 ```
 
 验收记录必须包含：
@@ -1802,8 +1826,8 @@ SmartLink 的 AI 能力不应该从“接哪个模型”开始，而应该从“
 
 推荐路径：
 
-1. **M0 只读 MCP**：一周内让现成 Agent 能用；
-2. **M1 审批 + 结果外置**：让写操作可控；
+1. **M0 只读 MCP**：一周内让现成 Agent 能用（已完成）；
+2. **M1 审批 + 结果外置**：写工具与审批已落地，结果外置待做；
 3. **M2 上下文 + 评测**：让多轮调查稳定；
 4. **M3 长任务 + copilot**：让一次调查能跑几十分钟；
 5. **M4 视觉 + Skills + 记忆 + MCP 客户端**：补齐 ToShell 的缺口；

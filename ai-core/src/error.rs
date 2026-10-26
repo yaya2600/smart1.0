@@ -110,6 +110,12 @@ pub struct ToolError {
     pub retryable: bool,
     /// 限流时服务端要求的等待秒数（来自 `Retry-After`），没有则为 `None`。
     pub retry_after_secs: Option<u64>,
+    /// 需要人工审批时返回的审批记录主键；模型带 `consent_token` 重试时使用。
+    pub approval_id: Option<String>,
+    /// 审批记录的过期时间（RFC3339）。只在 `APPROVAL_REQUIRED` 场景出现。
+    pub expires_at: Option<String>,
+    /// 本次调用的规范化参数哈希。人类审批时需要核对，模型原样重试时用于绑定。
+    pub args_sha256: Option<String>,
 }
 
 impl ToolError {
@@ -121,6 +127,9 @@ impl ToolError {
             message: message.into(),
             retryable: code.is_retryable(),
             retry_after_secs: None,
+            approval_id: None,
+            expires_at: None,
+            args_sha256: None,
         }
     }
 
@@ -144,6 +153,21 @@ impl ToolError {
         self
     }
 
+    /// 追加审批信息。审批类错误永远不可自动重试。
+    #[must_use]
+    pub fn with_approval(
+        mut self,
+        approval_id: impl Into<String>,
+        expires_at: impl Into<String>,
+        args_sha256: impl Into<String>,
+    ) -> Self {
+        self.approval_id = Some(approval_id.into());
+        self.expires_at = Some(expires_at.into());
+        self.args_sha256 = Some(args_sha256.into());
+        self.retryable = false;
+        self
+    }
+
     /// 渲染成信封里的 `error` 对象。
     ///
     /// `retry_after_secs` 只在有值时出现，避免客户端把 `null` 当成 0。
@@ -154,8 +178,19 @@ impl ToolError {
             "message": self.message,
             "retryable": self.retryable,
         });
-        if let (Some(seconds), Some(map)) = (self.retry_after_secs, object.as_object_mut()) {
-            map.insert("retry_after_secs".to_owned(), Value::from(seconds));
+        if let Some(map) = object.as_object_mut() {
+            if let Some(seconds) = self.retry_after_secs {
+                map.insert("retry_after_secs".to_owned(), Value::from(seconds));
+            }
+            if let Some(approval_id) = &self.approval_id {
+                map.insert("approval_id".to_owned(), Value::String(approval_id.clone()));
+            }
+            if let Some(expires_at) = &self.expires_at {
+                map.insert("expires_at".to_owned(), Value::String(expires_at.clone()));
+            }
+            if let Some(hash) = &self.args_sha256 {
+                map.insert("args_sha256".to_owned(), Value::String(hash.clone()));
+            }
         }
         object
     }

@@ -1,23 +1,40 @@
 //! 工具风险级别与默认拒绝策略。
 //!
 //! 这里的表是**白名单**：不在表里的工具名一律拒绝，不存在的工具更不能被
-//! “猜”出来执行。M0 只有只读工具，写工具在 M1 落地时再往表里加，并且必须
-//! 走审批流程，不能只靠改这张表就放行。
+//! “猜”出来执行。只读工具可自动执行；写工具必须先创建人工审批，
+//! 批准后带一次性 token 才能执行，绝不能只靠改这张表就放行。
+
+use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorCode, ToolError};
 use crate::tool::{
-    TOOL_AGENT_LIST, TOOL_AGENT_OUTPUT, TOOL_AGENT_SHOW, TOOL_AUDIT_LIST, TOOL_SMARTLINK_STATUS,
+    TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_AGENT_LIST, TOOL_AGENT_OUTPUT, TOOL_AGENT_SHOW,
+    TOOL_APPROVAL_STATUS, TOOL_AUDIT_LIST, TOOL_FILE_DOWNLOAD, TOOL_FILE_UPLOAD,
+    TOOL_LISTENER_CONTROL, TOOL_SCREENSHOT, TOOL_SMARTLINK_STATUS,
 };
 
 /// 工具风险级别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RiskLevel {
     /// 只读：不改变 teamserver 状态，可自动执行。
     Read,
-    /// 需人工确认：写操作，M0 不提供。
+    /// 需人工确认：写操作，批准后执行一次。
     Confirm,
-    /// 高危：写操作且需要操作员二次输入目标标识，M0 不提供。
+    /// 高危：写操作且批准时必须精确输入目标标识。
     Danger,
+}
+
+impl RiskLevel {
+    /// 协议字符串，也是审批库与审计文件里的落盘值。
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Confirm => "confirm",
+            Self::Danger => "danger",
+        }
+    }
 }
 
 /// 单个工具的策略条目。
@@ -31,32 +48,49 @@ pub struct ToolPolicy {
     pub read_only: bool,
 }
 
-/// M0 允许自动执行的全部工具。
+/// 允许自动执行的只读工具。
 pub const READ_ONLY_TOOLS: &[ToolPolicy] = &[
     ToolPolicy { name: TOOL_SMARTLINK_STATUS, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_AGENT_LIST, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_AGENT_SHOW, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_AGENT_OUTPUT, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_AUDIT_LIST, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_APPROVAL_STATUS, risk: RiskLevel::Read, read_only: true },
+];
+
+/// 全部注册工具。写工具在此表里，但仍必须经过人工审批。
+pub const ALL_TOOLS: &[ToolPolicy] = &[
+    ToolPolicy { name: TOOL_SMARTLINK_STATUS, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_AGENT_LIST, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_AGENT_SHOW, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_AGENT_OUTPUT, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_AUDIT_LIST, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_APPROVAL_STATUS, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_AGENT_EXEC, risk: RiskLevel::Confirm, read_only: false },
+    ToolPolicy { name: TOOL_FILE_UPLOAD, risk: RiskLevel::Confirm, read_only: false },
+    ToolPolicy { name: TOOL_FILE_DOWNLOAD, risk: RiskLevel::Confirm, read_only: false },
+    ToolPolicy { name: TOOL_SCREENSHOT, risk: RiskLevel::Confirm, read_only: false },
+    ToolPolicy { name: TOOL_AGENT_KILL, risk: RiskLevel::Danger, read_only: false },
+    ToolPolicy { name: TOOL_LISTENER_CONTROL, risk: RiskLevel::Confirm, read_only: false },
 ];
 
 /// 按名字查策略。
 #[must_use]
 pub fn policy_for(name: &str) -> Option<&'static ToolPolicy> {
-    READ_ONLY_TOOLS.iter().find(|policy| policy.name == name)
+    ALL_TOOLS.iter().find(|policy| policy.name == name)
 }
 
-/// 放行一个只读工具；其他情况一律返回错误。
+/// 放行一个只读工具；写工具与其他情况一律返回错误。
 ///
 /// 错误码刻意区分两种情形：
 /// - 表里没有这个名字 → `NOT_FOUND`（调用方写错了工具名）；
-/// - 表里有但不是只读 → `POLICY_DENIED`（策略不允许，重试无用）。
+/// - 表里有但不是只读 → `POLICY_DENIED`（不能走只读入口）。
 pub fn authorize_read_only(name: &str) -> Result<&'static ToolPolicy, ToolError> {
     match policy_for(name) {
         Some(policy) if policy.read_only && policy.risk == RiskLevel::Read => Ok(policy),
         Some(policy) => Err(ToolError::new(
             ErrorCode::PolicyDenied,
-            format!("工具 {} 不是只读工具，M0 只放行只读能力", policy.name),
+            format!("工具 {} 是写工具，必须经过人工审批", policy.name),
         )),
         None => Err(ToolError::new(ErrorCode::NotFound, format!("未知工具 {name}"))),
     }
@@ -68,29 +102,39 @@ mod tests {
     use crate::tool;
 
     #[test]
-    fn every_registered_tool_has_a_read_only_policy() {
+    fn every_registered_tool_has_a_policy() {
         // 定义表和策略表必须一一对应，否则 tools/list 会列出无法调用的工具。
         let definitions = tool::definitions();
-        assert_eq!(definitions.len(), READ_ONLY_TOOLS.len());
+        assert_eq!(definitions.len(), ALL_TOOLS.len());
         for definition in &definitions {
             let policy = policy_for(definition.name)
                 .unwrap_or_else(|| panic!("工具 {} 缺少策略条目", definition.name));
-            assert!(policy.read_only, "工具 {} 必须只读", definition.name);
-            assert_eq!(policy.risk, RiskLevel::Read);
+            assert_eq!(policy.read_only, policy.risk == RiskLevel::Read);
         }
     }
 
     #[test]
-    fn authorize_allows_each_registered_tool() {
+    fn authorize_allows_each_read_only_tool() {
         for definition in tool::definitions() {
-            let policy = authorize_read_only(definition.name).unwrap();
-            assert_eq!(policy.name, definition.name);
+            if let Some(policy) = policy_for(definition.name) {
+                if policy.read_only {
+                    let authorized = authorize_read_only(definition.name).unwrap();
+                    assert_eq!(authorized.name, definition.name);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn write_tool_is_policy_denied_on_read_only_entry() {
+        let error = authorize_read_only(TOOL_AGENT_EXEC).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PolicyDenied);
+        assert!(!error.retryable);
     }
 
     #[test]
     fn unknown_tool_is_not_found() {
-        let error = authorize_read_only("agent_exec").unwrap_err();
+        let error = authorize_read_only("no_such_tool").unwrap_err();
         assert_eq!(error.code, ErrorCode::NotFound);
         assert!(!error.retryable);
     }
@@ -99,5 +143,13 @@ mod tests {
     fn empty_name_is_rejected() {
         let error = authorize_read_only("").unwrap_err();
         assert_eq!(error.code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn risk_level_strings_are_stable() {
+        assert_eq!(RiskLevel::Read.as_str(), "read");
+        assert_eq!(RiskLevel::Confirm.as_str(), "confirm");
+        assert_eq!(RiskLevel::Danger.as_str(), "danger");
+        assert_eq!(serde_json::to_string(&RiskLevel::Danger).unwrap(), "\"danger\"");
     }
 }

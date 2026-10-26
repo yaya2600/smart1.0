@@ -4,6 +4,7 @@
 //! downstream issues are implemented.
 
 pub mod agent;
+pub mod ai;
 pub mod audit;
 pub mod listener;
 pub mod login;

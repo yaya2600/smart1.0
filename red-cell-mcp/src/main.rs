@@ -1,7 +1,8 @@
 //! `red-cell-mcp` 可执行入口：初始化日志、解析配置、启动 stdio 消息循环。
 //!
 //! 这里刻意保持“无模型、无主循环”：本进程只是 MCP Host 与 teamserver REST
-//! 之间的只读翻译层，不保存会话、不执行推理。
+//! 之间的翻译层，不保存业务状态、不执行推理。写工具必须经过本机人工审批，
+//! 模型无法自我批准。
 //!
 //! stdout 是 JSON-RPC 通道，任何日志、错误都必须写 stderr，
 //! 否则 MCP Host 会把日志当成协议消息而解析失败。
@@ -11,6 +12,7 @@
 
 use std::process::ExitCode;
 
+use ai_core::approval::{self, ApprovalStore};
 use ai_core::client::TeamserverClient;
 use ai_core::config::{self, ConfigOverrides};
 use clap::Parser;
@@ -33,8 +35,8 @@ const EXIT_STARTUP_FAILURE: u8 = 1;
 #[command(
     name = "red-cell-mcp",
     version,
-    about = "SmartLink 只读 MCP server（stdio JSON-RPC）",
-    long_about = "把 MCP tools/call 转发到 SmartLink teamserver 的 REST 只读接口。\n\n配置优先级：命令行参数 > 环境变量 > 配置文件。\nstdout 只输出 JSON-RPC，日志全部写 stderr。"
+    about = "SmartLink MCP server（stdio JSON-RPC，读写 + 人工审批）",
+    long_about = "把 MCP tools/call 转发到 SmartLink teamserver 的 REST 接口。\n只读工具可直接调用；写工具第一次只返回 APPROVAL_REQUIRED，\n必须由操作员在本机执行 red-cell-cli ai approvals 批准后重试。\n\n配置优先级：命令行参数 > 环境变量 > 配置文件。\nstdout 只输出 JSON-RPC，日志全部写 stderr。"
 )]
 struct Cli {
     /// teamserver 基地址，例如 https://127.0.0.1:50000
@@ -59,9 +61,9 @@ enum StartupError {
     /// 配置缺失或配置文件不可读。
     #[error("配置解析失败：{0}")]
     Config(#[from] config::ConfigError),
-    /// token 含非法字符或 HTTP 客户端构造失败。
-    #[error("创建 teamserver 客户端失败：{0}")]
-    Client(#[from] ai_core::error::ToolError),
+    /// token 含非法字符、HTTP 客户端构造失败或审批库初始化失败。
+    #[error("初始化失败：{0}")]
+    Core(#[from] ai_core::error::ToolError),
     /// stdio 读写失败。
     #[error("MCP server 运行失败：{0}")]
     Server(#[from] server::ServerError),
@@ -91,7 +93,14 @@ async fn run(cli: Cli) -> Result<(), StartupError> {
         "配置解析完成（token 不写日志）"
     );
     let client = TeamserverClient::new(&config)?;
-    server::serve(client).await?;
+    let approvals = ApprovalStore::from_env()?;
+    let operator = approval::operator_from_env();
+    tracing::info!(
+        operator = %operator,
+        approvals = %approvals.path().display(),
+        "审批库就绪（写工具必须由操作员在本机批准）"
+    );
+    server::serve(client, approvals, operator).await?;
     tracing::info!("stdin 已关闭，MCP server 正常退出");
     Ok(())
 }

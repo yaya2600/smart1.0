@@ -1,7 +1,8 @@
-//! teamserver REST 只读客户端。
+//! teamserver REST 客户端。
 //!
-//! 只实现 GET：M0 的工具面全是只读的，这里刻意不提供 POST/PUT/DELETE 方法，
-//! 免得将来某个工具顺手越界。写能力要在 M1 走审批后单独实现。
+//! 同时提供只读与写两类方法：写方法本身**不做任何审批判断**，审批由
+//! `tool.rs` 在调用这些方法之前完成。把审批和传输分开，是为了让每个写工具
+//! 都必须显式拿到一次性 token，而不能在客户端层“顺手”放行。
 
 use std::time::Duration;
 
@@ -78,6 +79,117 @@ impl TeamserverClient {
             ToolError::new(ErrorCode::ServerError, format!("响应不是合法 JSON：{error}"))
         })
     }
+
+    /// POST 一个 JSON 请求体，并把响应解析成 JSON。
+    pub async fn post_json(&self, path: &str, body: &Value) -> Result<Value, ToolError> {
+        let url = format!("{}{}", self.base_url, path);
+        let response = self
+            .http
+            .post(&url)
+            .header(API_KEY_HEADER, self.api_key.clone())
+            .json(body)
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        decode_json(response).await
+    }
+
+    /// PUT 一个无请求体的接口（监听器启停）。
+    pub async fn put_json(&self, path: &str) -> Result<Value, ToolError> {
+        let url = format!("{}{}", self.base_url, path);
+        let response = self
+            .http
+            .put(&url)
+            .header(API_KEY_HEADER, self.api_key.clone())
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        decode_json(response).await
+    }
+
+    /// DELETE 一个接口，可带查询参数。
+    pub async fn delete_json(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Value, ToolError> {
+        let url = format!("{}{}", self.base_url, path);
+        let response = self
+            .http
+            .delete(&url)
+            .header(API_KEY_HEADER, self.api_key.clone())
+            .query(query)
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+        decode_json(response).await
+    }
+
+    /// GET 原始字节（例如截图 loot），返回 `(字节, MIME 类型)`。
+    ///
+    /// MIME 先信服务端声明的 `Content-Type`；缺失或不合法时按 PNG / BMP
+    /// 魔数兜底，最后退到 `application/octet-stream`，避免把二进制当文本解析。
+    pub async fn get_bytes(&self, path: &str) -> Result<(Vec<u8>, String), ToolError> {
+        let url = format!("{}{}", self.base_url, path);
+        let response = self
+            .http
+            .get(&url)
+            .header(API_KEY_HEADER, self.api_key.clone())
+            .send()
+            .await
+            .map_err(map_transport_error)?;
+
+        if !response.status().is_success() {
+            return Err(map_status_error(response).await);
+        }
+
+        let declared = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let bytes = response.bytes().await.map_err(|error| {
+            ToolError::new(ErrorCode::ServerError, format!("读取响应字节失败：{error}"))
+        })?;
+        let mime_type = match declared {
+            Some(value) => value,
+            None => sniff_binary_mime(&bytes),
+        };
+        Ok((bytes.to_vec(), mime_type))
+    }
+}
+
+/// 解析 JSON 响应：204 视为空结果，非 2xx 交给统一错误映射。
+async fn decode_json(response: reqwest::Response) -> Result<Value, ToolError> {
+    if !response.status().is_success() {
+        return Err(map_status_error(response).await);
+    }
+    if response.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Value::Null);
+    }
+    let text = response.text().await.map_err(|error| {
+        ToolError::new(ErrorCode::ServerError, format!("读取响应体失败：{error}"))
+    })?;
+    serde_json::from_str(&text).map_err(|error| {
+        ToolError::new(ErrorCode::ServerError, format!("响应不是合法 JSON：{error}"))
+    })
+}
+
+/// 按文件头猜 MIME；只认截图实际会产生的两种格式。
+fn sniff_binary_mime(bytes: &[u8]) -> String {
+    /// PNG 文件头。
+    const PNG_MAGIC: [u8; 4] = [0x89, 0x50, 0x4E, 0x47];
+    /// BMP 文件头。
+    const BMP_MAGIC: [u8; 2] = [0x42, 0x4D];
+    if bytes.starts_with(&PNG_MAGIC) {
+        return "image/png".to_owned();
+    }
+    if bytes.starts_with(&BMP_MAGIC) {
+        return "image/bmp".to_owned();
+    }
+    "application/octet-stream".to_owned()
 }
 
 /// 把传输层错误映射成“超时 / 不可达”。
@@ -158,7 +270,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::matchers::{body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// 造一个指向 mock server 的客户端配置。
@@ -347,5 +459,121 @@ mod tests {
     #[test]
     fn empty_error_body_produces_empty_summary() {
         assert!(summarize_error_body("   ").is_empty());
+    }
+
+    #[tokio::test]
+    async fn post_json_sends_body_and_parses_response() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/1f/task"))
+            .and(header("x-api-key", "test-token"))
+            .and(body_json(json!({"CommandLine": "whoami"})))
+            .respond_with(
+                ResponseTemplate::new(202)
+                    .set_body_json(json!({"agent_id": "1f", "task_id": "t1"})),
+            )
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server).await;
+        let value = client
+            .post_json("/api/v1/agents/1f/task", &json!({"CommandLine": "whoami"}))
+            .await
+            .unwrap();
+        assert_eq!(value["task_id"], "t1");
+    }
+
+    #[tokio::test]
+    async fn put_json_uses_put_without_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v1/listeners/http-1/start"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"name": "http-1"})))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server).await;
+        let value = client.put_json("/api/v1/listeners/http-1/start").await.unwrap();
+        assert_eq!(value["name"], "http-1");
+    }
+
+    #[tokio::test]
+    async fn delete_json_forwards_query_parameters() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/v1/agents/1f"))
+            .and(query_param("force", "true"))
+            .and(query_param("deregister_only", "false"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({"queued_jobs": 1})))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server).await;
+        let value = client
+            .delete_json(
+                "/api/v1/agents/1f",
+                &[("force", "true".to_owned()), ("deregister_only", "false".to_owned())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(value["queued_jobs"], 1);
+    }
+
+    #[tokio::test]
+    async fn no_content_is_parsed_as_null() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/1f/upload"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server).await;
+        let value = client.post_json("/api/v1/agents/1f/upload", &json!({})).await.unwrap();
+        assert!(value.is_null());
+    }
+
+    #[tokio::test]
+    async fn get_bytes_keeps_declared_content_type() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot/abc"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "image/png")
+                    .set_body_bytes(vec![0x89, 0x50, 0x4E, 0x47]),
+            )
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server).await;
+        let (bytes, mime) = client.get_bytes("/api/v1/loot/abc").await.unwrap();
+        assert_eq!(bytes, vec![0x89, 0x50, 0x4E, 0x47]);
+        assert_eq!(mime, "image/png");
+    }
+
+    #[tokio::test]
+    async fn get_bytes_maps_status_errors() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot/missing"))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_string(r#"{"message":"no such loot"}"#),
+            )
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server).await;
+        let error = client.get_bytes("/api/v1/loot/missing").await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert!(error.message.contains("no such loot"));
+    }
+
+    #[test]
+    fn sniff_binary_mime_only_recognizes_screenshots() {
+        assert_eq!(sniff_binary_mime(&[0x89, 0x50, 0x4E, 0x47]), "image/png");
+        assert_eq!(sniff_binary_mime(&[0x42, 0x4D, 0x00]), "image/bmp");
+        assert_eq!(sniff_binary_mime(b"hello"), "application/octet-stream");
+        assert_eq!(sniff_binary_mime(&[]), "application/octet-stream");
     }
 }

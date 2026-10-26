@@ -5,13 +5,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "SmartLink AI 操作员公共核心：只读工具定义、策略、稳定错误码与 teamserver REST 客户端"
+description = "SmartLink AI 操作员公共核心：工具定义、三档审批、稳定错误码与 teamserver REST 客户端"
 
 [lints]
 workspace = true
 
 [dependencies]
-# 只读 REST 客户端。rustls 避免依赖系统 OpenSSL / schannel 差异。
+red-cell-common = { path = "../common" }
+# 轮询任务状态与读写本地文件（下载落盘、上传读取）。
+tokio = { version = "1.45", features = ["time", "fs"] }
+# REST 客户端（只读 + 审批后的写操作）。rustls 避免依赖系统 OpenSSL / schannel 差异。
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -19,8 +22,16 @@ thiserror = "2.0"
 # 读取 .red-cell-cli.toml，与 client-cli 共用同一份配置格式。
 toml = "0.8"
 tracing = "0.1"
-# 定位 ~/.config/red-cell-cli/config.toml。
+# 定位本地数据目录（审批库、审计、下载目录）。
 dirs = "5"
+# consent token 的 base64url 编码，以及上传内容 / 截图内联编码。
+base64 = "0.22"
+# 审批参数哈希与 consent token 摘要。
+sha2 = "0.10"
+# 生成 approval_id 与 consent token 的随机字节。
+getrandom = "0.3"
+# RFC3339 时间戳（审批过期时间与审计时间）。
+time = { version = "0.3", features = ["formatting", "parsing"] }
 
 [dev-dependencies]
 tokio = { version = "1.45", features = ["macros", "rt-multi-thread"] }
