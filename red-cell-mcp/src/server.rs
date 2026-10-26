@@ -1037,4 +1037,319 @@ mod tests {
         );
         assert_eq!(listener["inputSchema"]["required"], json!(["name", "action"]));
     }
+
+    /// 走一次完整审批：首次调用拿 approval_id，人工批准拿 token。
+    async fn approve_call(fixture: &Fixture, name: &str, arguments: &Value) -> (String, String) {
+        use ai_core::approval::Decision;
+
+        let pending = request(
+            fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 90,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&pending), "APPROVAL_REQUIRED", "首次调用必须要求审批");
+        let approval_id = approval_id_of(&pending);
+        let outcome = fixture
+            .approvals
+            .decide(&approval_id, Decision::Approve, "tester", None, None, None, Some("test"))
+            .expect("人工批准应成功");
+        let token = outcome.consent_token.expect("批准必须返回 token");
+        (approval_id, token)
+    }
+
+    #[tokio::test]
+    async fn write_tool_rejects_forged_approval_fields() {
+        // 伪造 approval_id（不存在）与伪造 token（摘要不匹配）都必须拒绝。
+        let fixture = unused_client();
+        let forged_id = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 51,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "command": "whoami",
+                        "approval_id": "not-a-real-approval",
+                        "consent_token": "not-a-real-token"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(forged_id["result"]["isError"], true);
+        assert_eq!(error_code_of(&forged_id), "NOT_FOUND");
+
+        // 真实审批 + 伪造 token：摘要不匹配，报 APPROVAL_DENIED。
+        let arguments = json!({ "agent_id": "0000002A", "command": "whoami" });
+        let (approval_id, _token) = approve_call(&fixture, "agent_exec", &arguments).await;
+        let forged_token = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 52,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": with_consent(arguments, &approval_id, "forged-token")
+                }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&forged_token), "APPROVAL_DENIED");
+
+        // 只带一个审批字段也不行：两个字段必须同时出现。
+        let half = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 53,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "command": "whoami",
+                        "consent_token": "only-token"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&half), "INVALID_ARGS");
+
+        // 顺带确认 decide 的批准确实落盘，避免上面的 NOT_FOUND 是因为库没写进去。
+        assert!(fixture.approvals.get(&approval_id).is_ok());
+    }
+
+    #[tokio::test]
+    async fn approved_token_cannot_be_replayed_or_reused_by_another_tool() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/task"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({
+                "agent_id": "0000002A",
+                "task_id": "01ABCDEF",
+                "queued_jobs": 1
+            })))
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({ "agent_id": "0000002A", "command": "whoami", "wait": false });
+        let (approval_id, token) = approve_call(&fixture, "agent_exec", &arguments).await;
+        let approved = with_consent(arguments.clone(), &approval_id, &token);
+
+        let first = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 54,
+                "method": "tools/call",
+                "params": { "name": "agent_exec", "arguments": approved.clone() }
+            }),
+        )
+        .await;
+        assert_eq!(first["result"]["isError"], false, "第一次使用 token 应当成功");
+
+        // 复用同一 token：审批已 Used，必须拒绝，并且不能再打到 teamserver。
+        let replay = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 55,
+                "method": "tools/call",
+                "params": { "name": "agent_exec", "arguments": approved }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&replay), "APPROVAL_DENIED");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1, "重放不得触达 teamserver");
+
+        // 跨工具复用：同一 token 拿去跑 file_upload，工具名不匹配。
+        let (other_id, other_token) = approve_call(
+            &fixture,
+            "agent_exec",
+            &json!({ "agent_id": "0000002A", "command": "whoami", "wait": false }),
+        )
+        .await;
+        // file_upload 会先校验本地文件，所以这里必须给一个真实存在的源文件，
+        // 否则失败点是 INVALID_ARGS 而不是 token 绑定校验。
+        let source = fixture._dir.path().join("payload.bin");
+        std::fs::write(&source, b"cross-tool-probe").expect("写入临时源文件");
+        let cross = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 56,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "source_path": source.to_string_lossy(),
+                        "remote_path": "C:\\Windows\\Temp\\payload.bin",
+                        "approval_id": other_id,
+                        "consent_token": other_token
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&cross), "APPROVAL_DENIED");
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "跨工具复用不得触达 teamserver"
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_token_is_bound_to_the_exact_arguments_and_agent() {
+        let fixture = unused_client();
+
+        // 参数被替换：审批时是 whoami，重试改成 id。
+        let arguments = json!({ "agent_id": "0000002A", "command": "whoami" });
+        let (approval_id, token) = approve_call(&fixture, "agent_exec", &arguments).await;
+        let swapped = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 57,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": with_consent(
+                        json!({ "agent_id": "0000002A", "command": "id" }),
+                        &approval_id,
+                        &token
+                    )
+                }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&swapped), "APPROVAL_DENIED", "参数哈希不匹配必须拒绝");
+
+        // 目标 agent 被换：审批时是 2A，重试改成 2B。
+        let (approval_id, token) = approve_call(
+            &fixture,
+            "agent_exec",
+            &json!({ "agent_id": "0000002A", "command": "whoami" }),
+        )
+        .await;
+        let retargeted = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 58,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": with_consent(
+                        json!({ "agent_id": "0000002B", "command": "whoami" }),
+                        &approval_id,
+                        &token
+                    )
+                }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&retargeted), "APPROVAL_DENIED", "agent 绑定不匹配必须拒绝");
+    }
+
+    #[tokio::test]
+    async fn read_only_operator_write_is_rejected_with_auth_failure_and_keeps_token() {
+        // 只读（analyst）角色：teamserver 对写端点回 403，工具必须原样报 AUTH_FAILURE，
+        // 且因为请求确定没执行，审批要退回 Approved，token 不作废。
+        use ai_core::approval::ApprovalStatus;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/task"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "error": "forbidden",
+                "message": "insufficient role"
+            })))
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({ "agent_id": "0000002A", "command": "whoami", "wait": false });
+        let (approval_id, token) = approve_call(&fixture, "agent_exec", &arguments).await;
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 59,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(error_code_of(&response), "AUTH_FAILURE");
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Approved,
+            "服务端明确拒绝（403）时审批应退回可重试状态"
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_approval_token_is_rejected_with_approval_expired() {
+        use ai_core::approval::Decision;
+
+        let fixture = unused_client();
+        let arguments = json!({ "agent_id": "0000002A", "command": "whoami" });
+        let pending = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 60,
+                "method": "tools/call",
+                "params": { "name": "agent_exec", "arguments": arguments }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&pending), "APPROVAL_REQUIRED");
+        let approval_id = approval_id_of(&pending);
+
+        // ttl=0：批准即过期。
+        let outcome = fixture
+            .approvals
+            .decide(&approval_id, Decision::Approve, "tester", None, Some(0), None, Some("test"))
+            .expect("批准应成功");
+        let token = outcome.consent_token.expect("批准必须返回 token");
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 61,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&response), "APPROVAL_EXPIRED");
+    }
 }

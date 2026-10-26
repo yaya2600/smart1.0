@@ -1372,6 +1372,8 @@ M4：
 
 - 2026-10-26 `agent_kill` / `listener_control` 验收补齐：`confirm_agent_id` 改为与 `agent_id` 共用解析（字符串或整数，schema 写什么就收什么），缺字段或与 `agent_id` 不一致直接 `INVALID_ARGS` 且不落审批；`listener_control` 的 `action` 白名单、监听器名非法字符（含路径分隔符）同样在创建审批前拒绝。新增 7 项测试：`ai-core` 1 项（确认字段类型解析）、MCP 层 kill 缺确认/确认不一致/批准时不带 `--confirm`/`--confirm` 写错、listener `restart` 被拒、`stop` 为 danger 且绑定名字、`start` 为 confirm、schema 白名单快照。`ai-core` 123 项、`red-cell-mcp` 23 项全绿，clippy 干净。kill / stop 的真实 VPS 验收按用户要求留待联测。
 
+- 2026-10-26 审批绕过与参数绑定负向测试补齐：审批库的 `decide` / `authorize_token` / `mark_used` / `release` / `mark_unknown` 全部改走 `<审批库>.jsonl.lock` 上的跨进程独占文件锁，保证 MCP 进程与 `red-cell-cli` 同时使用同一 token 时只有一个赢家（8 线程并发测试断言恰好 1 个成功、其余 `APPROVAL_DENIED`、终态 `Executing`）。新增 MCP 层 5 项负向测试（伪造 approval_id → `NOT_FOUND`、伪造 token → `APPROVAL_DENIED`、只带一个审批字段 → `INVALID_ARGS`、token 重放与跨工具复用 → `APPROVAL_DENIED` 且不再触达 teamserver、参数/agent 被替换 → `APPROVAL_DENIED`、只读角色 403 → `AUTH_FAILURE` 且 token 退回 `Approved`、ttl=0 → `APPROVAL_EXPIRED`）。`File::lock` 自 Rust 1.89 起稳定，工作区 `rust-version` 相应从 1.85 升到 1.89。`ai-core` 125 项、`red-cell-mcp` 28 项全绿。
+
 ### 15.3 M2：上下文、预算与评测
 
 | 项 | 内容 |

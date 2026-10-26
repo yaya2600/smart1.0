@@ -341,6 +341,60 @@ impl ApprovalStore {
         &self.path
     }
 
+    /// 在审批库独占锁内执行一次“读-改-写”。
+    ///
+    /// 用操作系统级文件锁而不是进程内 `Mutex`：MCP 进程与 `red-cell-cli` 是两个
+    /// 独立进程。同一个 consent token 被并发使用时，必须只有一个执行者能从
+    /// `Approved` 迁移到 `Executing`，否则一次性令牌会被用两次。
+    fn with_write_lock<T>(
+        &self,
+        action: impl FnOnce() -> Result<T, ToolError>,
+    ) -> Result<T, ToolError> {
+        let lock_path = self.lock_path();
+        if let Some(parent) = lock_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|error| {
+                ToolError::new(
+                    ErrorCode::ServerError,
+                    format!("创建审批库锁目录 {} 失败：{error}", parent.display()),
+                )
+            })?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| {
+                ToolError::new(
+                    ErrorCode::ServerError,
+                    format!("打开审批库锁 {} 失败：{error}", lock_path.display()),
+                )
+            })?;
+        // 阻塞式独占锁：持锁时间只有一次文件读 + 一次追加，不会拖慢交互。
+        file.lock().map_err(|error| {
+            ToolError::new(
+                ErrorCode::ServerError,
+                format!("获取审批库锁 {} 失败：{error}", lock_path.display()),
+            )
+        })?;
+        let result = action();
+        if let Err(error) = file.unlock() {
+            // 释放失败只会让锁延迟到句柄关闭，不影响本次结果。
+            tracing::warn!(%error, path = %lock_path.display(), "释放审批库锁失败");
+        }
+        result
+    }
+
+    /// 锁文件路径：审批库文件名后追加 `.lock`。
+    fn lock_path(&self) -> PathBuf {
+        let mut name = self.path.file_name().map(|value| value.to_os_string()).unwrap_or_default();
+        name.push(LOCK_FILE_SUFFIX);
+        self.path.with_file_name(name)
+    }
+
     /// 读取全部审批记录，按创建时间倒序分页。过期状态在读取时推导。
     pub fn list(&self, limit: usize) -> Result<Vec<Approval>, ToolError> {
         let mut records: Vec<Approval> = self.load_map()?.into_values().collect();
@@ -504,6 +558,9 @@ pub fn new_session_id() -> String {
     format!("mcp_{}", random_hex(SESSION_ID_RANDOM_BYTES))
 }
 
+/// 审批库写锁文件后缀：与审批库同目录，用来跨进程串行化“读状态 → 追加事件”。
+const LOCK_FILE_SUFFIX: &str = ".lock";
+
 impl ApprovalStore {
     /// 创建一条待审批记录。此函数**不会**执行任何写操作。
     pub fn create(&self, request: NewApproval<'_>) -> Result<Approval, ToolError> {
@@ -559,6 +616,23 @@ impl ApprovalStore {
     /// 高危操作必须让 `confirm` 与记录里的 `target` 完全一致；否则直接
     /// 返回 `POLICY_DENIED`，不改变状态，也不签发 token。
     pub fn decide(
+        &self,
+        approval_id: &str,
+        decision: Decision,
+        operator: &str,
+        confirm: Option<&str>,
+        ttl_secs: Option<u64>,
+        reason: Option<&str>,
+        client: Option<&str>,
+    ) -> Result<DecisionOutcome, ToolError> {
+        // 两个操作员同时点“批准”时只能有一个拿到 token。
+        self.with_write_lock(|| {
+            self.decide_inner(approval_id, decision, operator, confirm, ttl_secs, reason, client)
+        })
+    }
+
+    /// `decide` 的实际实现；调用者必须已持有审批库写锁。
+    fn decide_inner(
         &self,
         approval_id: &str,
         decision: Decision,
@@ -656,6 +730,17 @@ impl ApprovalStore {
         token: &str,
         binding: &TokenBinding<'_>,
     ) -> Result<Approval, ToolError> {
+        // 并发两次使用同一 token：锁内只有第一个请求能看到 `Approved`。
+        self.with_write_lock(|| self.authorize_token_inner(approval_id, token, binding))
+    }
+
+    /// `authorize_token` 的实际实现；调用者必须已持有审批库写锁。
+    fn authorize_token_inner(
+        &self,
+        approval_id: &str,
+        token: &str,
+        binding: &TokenBinding<'_>,
+    ) -> Result<Approval, ToolError> {
         let now = now_unix();
         let record = self.raw_get(approval_id)?.effective(now);
         if record.status == ApprovalStatus::Expired {
@@ -714,6 +799,11 @@ impl ApprovalStore {
 
     /// 标记执行成功。token 从此不可重放。
     pub fn mark_used(&self, approval_id: &str) -> Result<Approval, ToolError> {
+        self.with_write_lock(|| self.mark_used_inner(approval_id))
+    }
+
+    /// `mark_used` 的实际实现；调用者必须已持有审批库写锁。
+    fn mark_used_inner(&self, approval_id: &str) -> Result<Approval, ToolError> {
         let mut record = self.raw_get(approval_id)?;
         if record.status != ApprovalStatus::Executing {
             return Err(ToolError::new(
@@ -730,6 +820,11 @@ impl ApprovalStore {
 
     /// 执行前失败时释放：`Executing -> Approved`，token 仍然有效。
     pub fn release(&self, approval_id: &str) -> Result<Approval, ToolError> {
+        self.with_write_lock(|| self.release_inner(approval_id))
+    }
+
+    /// `release` 的实际实现；调用者必须已持有审批库写锁。
+    fn release_inner(&self, approval_id: &str) -> Result<Approval, ToolError> {
         let mut record = self.raw_get(approval_id)?;
         if record.status != ApprovalStatus::Executing {
             return Err(ToolError::new(
@@ -745,6 +840,11 @@ impl ApprovalStore {
 
     /// 请求可能已经发出但结果未知：标记 `Unknown`，禁止自动重放。
     pub fn mark_unknown(&self, approval_id: &str) -> Result<Approval, ToolError> {
+        self.with_write_lock(|| self.mark_unknown_inner(approval_id))
+    }
+
+    /// `mark_unknown` 的实际实现；调用者必须已持有审批库写锁。
+    fn mark_unknown_inner(&self, approval_id: &str) -> Result<Approval, ToolError> {
         let mut record = self.raw_get(approval_id)?;
         if record.status != ApprovalStatus::Executing {
             return Err(ToolError::new(
@@ -1084,6 +1184,68 @@ mod tests {
 
         let error = store.authorize_token(&record.approval_id, &token, &binding).unwrap_err();
         assert_eq!(error.code, ErrorCode::ApprovalDenied);
+    }
+
+    #[test]
+    fn concurrent_use_of_one_token_has_exactly_one_winner() {
+        let (dir, store) = store();
+        let (record, token) = approved(&store);
+        let path = dir.path().join("approvals.jsonl");
+
+        // 每个线程用自己的 store 句柄，模拟 MCP 与 `red-cell-cli` 各自持有同一份文件。
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let path = path.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            let approval_id = record.approval_id.clone();
+            let token = token.clone();
+            let args_sha256 = record.args_sha256.clone();
+            handles.push(std::thread::spawn(move || {
+                let store = ApprovalStore::new(path);
+                barrier.wait();
+                let binding = TokenBinding {
+                    tool: TOOL,
+                    args_sha256: &args_sha256,
+                    operator: OPERATOR,
+                    session_id: SESSION,
+                    target: None,
+                    agent_id: Some(AGENT),
+                };
+                store
+                    .authorize_token(&approval_id, &token, &binding)
+                    .map(|_| ())
+                    .map_err(|error| error.code)
+            }));
+        }
+
+        let outcomes: Vec<Result<(), ErrorCode>> =
+            handles.into_iter().map(|handle| handle.join().expect("线程不应 panic")).collect();
+        let winners = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+        assert_eq!(winners, 1, "同一 token 并发使用只能有一个赢家：{outcomes:?}");
+        for outcome in &outcomes {
+            if let Err(code) = outcome {
+                assert_eq!(*code, ErrorCode::ApprovalDenied, "输家必须是 APPROVAL_DENIED");
+            }
+        }
+        assert_eq!(store.get(&record.approval_id).unwrap().status, ApprovalStatus::Executing);
+    }
+
+    #[test]
+    fn unknown_approval_id_is_not_found() {
+        // 模型伪造 approval_id：既不是策略拒绝，也不是过期，必须报“不存在”。
+        let (_dir, store) = store();
+        let binding = TokenBinding {
+            tool: TOOL,
+            args_sha256: "deadbeef",
+            operator: OPERATOR,
+            session_id: SESSION,
+            target: None,
+            agent_id: Some(AGENT),
+        };
+        let error =
+            store.authorize_token("not-a-real-approval", "not-a-real-token", &binding).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
     }
 
     #[test]
