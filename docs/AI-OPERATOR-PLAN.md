@@ -218,13 +218,13 @@ red-cell teamserver
 | `agent_output` | read | `agent_id`、`since?`、`limit?` | 输出条目 + `next_since` | `GET /api/v1/agents/{id}/output?since=` |
 | `audit_list` | read | `limit?`、`offset?`、`action?` | 审计条目 + 总数 | `GET /api/v1/audit` |
 | `approval_status` | read | `approval_id` | 审批状态（pending/approved/denied/expired/used/unknown） | 本机审批库 `ai-core/src/approval.rs` |
-| `result_read` | read | `handle`、`offset?`、`limit?`、`mode?` | 一页结果正文 + `next_offset`/`eof`/`sha256` | 本机结果库 `ai-core/src/result.rs` |
+| `result_read` | read | `handle`、`offset?`、`limit?`、`mode?`、`lines?` | 一页结果正文 + `next_offset`/`eof`/`sha256`；按行读取时返回 `total_lines`/`truncated`/`next_line` | 本机结果库 `ai-core/src/result.rs` |
 
 工具名以 `ai-core/src/tool.rs` 的 `definitions()` 为准，顺序就是 `tools/list` 的输出顺序。
 
 `approval_status` 读的是**本机**审批 JSONL，不经过 teamserver；它是只读的，模型只能看到状态，不能改变状态。
 
-`result_read` 读的是**本机**结果库，同样不经过 teamserver；它只接受 `rc://result/` 句柄，拒绝任意本地路径，每次读取都会重算全文 SHA-256 并写读取审计。
+`result_read` 读的是**本机**结果库，同样不经过 teamserver；它只接受 `rc://result/` 句柄，拒绝任意本地路径，每次读取都会重算全文 SHA-256 并写读取审计。按行读取用 `lines`（绝对行号选择器：`10-20` / `100+20` / `1,5-8` / `raw` / `conflicts`），与 `offset` / `limit` / `mode` 二选一。
 
 当前不提供：payload 构建/下载、operator 管理、credentials/loot 原始内容读取、审计清理。
 
@@ -1769,7 +1769,8 @@ Linux:   ~/.local/share/red-cell/ai/
       "handle": { "type": "string", "pattern": "^rc://result/" },
       "offset": { "type": "integer", "minimum": 0, "default": 0 },
       "limit": { "type": "integer", "minimum": 1, "maximum": 16384, "default": 16384 },
-      "mode": { "type": "string", "enum": ["bytes", "lines"], "default": "bytes" }
+      "mode": { "type": "string", "enum": ["bytes", "lines"], "default": "bytes" },
+      "lines": { "type": "string", "maxLength": 512 }
     },
     "required": ["handle"],
     "additionalProperties": false

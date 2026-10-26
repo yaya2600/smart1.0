@@ -24,6 +24,7 @@ use time::OffsetDateTime;
 
 use crate::approval::{format_rfc3339, now_unix, random_hex, sha256_hex};
 use crate::error::{ErrorCode, ToolError};
+use crate::line_range::{self, LineRange};
 
 /// 结果目录覆盖环境变量；测试与隔离环境用它指向临时目录。
 pub const ENV_RESULT_DIR: &str = "RC_AI_RESULT_DIR";
@@ -41,6 +42,11 @@ pub const MAX_RESULT_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_RESULT_TTL_SECS: u64 = 24 * 60 * 60;
 /// 结果库默认总配额：1 GiB；超出后按创建时间从最旧开始删除。
 pub const RESULT_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
+/// 按行选区读取时，审计行与响应里使用的模式标识。
+///
+/// 不复用 `ReadMode::Lines`：那个模式是“按字节偏移、对齐到换行”，
+/// 与这里的“绝对行号选区”是两套坐标，混用会让审计记录失真。
+pub const LINE_SELECTOR_MODE: &str = "line_range";
 
 /// 结果库默认相对路径（位于用户数据目录下）。
 const DEFAULT_RESULTS_RELATIVE: &str = "red-cell/ai/results";
@@ -177,6 +183,68 @@ impl ResultPage {
             "sha256": self.sha256,
             "mode": self.mode,
         })
+    }
+}
+
+/// 一次按行选区读取的结果。
+///
+/// 与 [`ResultPage`] 的区别：这里是**绝对行号**视角，`ranges` 说明实际取到了
+/// 哪些行，`total_lines` 与 `truncated` 一起告诉模型“文件还有多长、这只是一页”。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSelection {
+    /// 选中的正文；正常情况下只含整行。
+    pub content: String,
+    /// 实际返回的连续区间（1 起算，已合并相邻区间）。
+    pub ranges: Vec<LineRange>,
+    /// 选择器命中的行数（截断前）。
+    pub matched_lines: usize,
+    /// 实际返回的行数。
+    pub returned_lines: usize,
+    /// 文件总行数。
+    pub total_lines: usize,
+    /// 是否被行数或字节上限截断。
+    pub truncated: bool,
+    /// 下一页的起始行号；只有单区间且被截断时才有值。
+    pub next_line: Option<usize>,
+    /// 需要额外解释时的一句话，例如“首行超过单页上限”。
+    pub note: Option<String>,
+    /// 文件总字节数。
+    pub total_bytes: u64,
+    /// 全文 SHA-256，便于调用方确认读到的是同一份证据。
+    pub sha256: String,
+}
+
+impl LineSelection {
+    /// 渲染成工具信封里的 `data`。
+    ///
+    /// 可选字段只在有值时出现：客户端不必区分“没有下一页”和“下一页是 0”。
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let ranges: Vec<Value> = self
+            .ranges
+            .iter()
+            .map(|range| json!({ "start_line": range.start_line, "end_line": range.end_line }))
+            .collect();
+        let mut object = json!({
+            "content": self.content,
+            "ranges": ranges,
+            "matched_lines": self.matched_lines,
+            "returned_lines": self.returned_lines,
+            "total_lines": self.total_lines,
+            "truncated": self.truncated,
+            "total_bytes": self.total_bytes,
+            "sha256": self.sha256,
+            "mode": LINE_SELECTOR_MODE,
+        });
+        if let Some(map) = object.as_object_mut() {
+            if let Some(next_line) = self.next_line {
+                map.insert("next_line".to_owned(), json!(next_line));
+            }
+            if let Some(note) = &self.note {
+                map.insert("note".to_owned(), Value::String(note.clone()));
+            }
+        }
+        object
     }
 }
 
@@ -339,33 +407,24 @@ impl ResultStore {
         }
         let result_id = result_id_from_handle(handle)?;
         let meta = self.load_meta(&result_id)?;
-        let bin_path = self.bin_path(&result_id);
-        let data = fs::read(&bin_path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => {
-                ToolError::new(ErrorCode::NotFound, format!("结果 {result_id} 已不在结果库中"))
+        let data = match self.load_verified(&result_id, &meta) {
+            Ok(data) => data,
+            Err(error) => {
+                // 只有“内容对不上”才算一次被拒绝的读取；文件不存在不必记两条。
+                if error.code == ErrorCode::ResultCorrupt {
+                    self.write_audit(
+                        "result_read_rejected",
+                        &meta,
+                        operator,
+                        offset,
+                        0,
+                        mode.as_str(),
+                        "sha256_mismatch",
+                    );
+                }
+                return Err(error);
             }
-            _ => ToolError::new(
-                ErrorCode::ServerError,
-                format!("读取结果文件 {} 失败：{error}", bin_path.display()),
-            ),
-        })?;
-
-        let actual = sha256_hex(&data);
-        if actual != meta.sha256 || u64::try_from(data.len()).ok() != Some(meta.bytes) {
-            self.write_audit(
-                "result_read_rejected",
-                &meta,
-                operator,
-                offset,
-                0,
-                mode,
-                "sha256_mismatch",
-            );
-            return Err(ToolError::new(
-                ErrorCode::ResultCorrupt,
-                format!("结果 {result_id} 的 SHA-256 校验失败：文件可能被篡改或损坏"),
-            ));
-        }
+        };
 
         let total = u64::try_from(data.len()).unwrap_or(u64::MAX);
         if offset > total {
@@ -401,7 +460,110 @@ impl ResultStore {
             content,
         };
         let returned = u64::try_from(page.content.len()).unwrap_or(u64::MAX);
-        self.write_audit("result_read", &meta, operator, offset, returned, mode, "ok");
+        self.write_audit("result_read", &meta, operator, offset, returned, mode.as_str(), "ok");
+        Ok(page)
+    }
+
+    /// 按行选择器读取结果片段。
+    ///
+    /// 与 [`ResultStore::read`] 的分工：`read` 用字节游标从头翻到尾；
+    /// 本函数用**绝对行号**取片段（`10-20`、`100+20`、多段、`raw`、`conflicts`），
+    /// 适合模型已经知道要看哪几行，不必自己测算字节偏移。
+    ///
+    /// 返回的正文只含整行；连同 `total_lines` 与 `truncated` 一起交给模型，
+    /// 避免它把“只返回了一页”误当成“文件就这么长”。
+    pub fn read_lines(
+        &self,
+        handle: &str,
+        selector: &str,
+        operator: &str,
+    ) -> Result<LineSelection, ToolError> {
+        let result_id = result_id_from_handle(handle)?;
+        let meta = self.load_meta(&result_id)?;
+        let data = match self.load_verified(&result_id, &meta) {
+            Ok(data) => data,
+            Err(error) => {
+                if error.code == ErrorCode::ResultCorrupt {
+                    self.write_audit(
+                        "result_read_rejected",
+                        &meta,
+                        operator,
+                        0,
+                        0,
+                        LINE_SELECTOR_MODE,
+                        "sha256_mismatch",
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let text = std::str::from_utf8(&data).map_err(|error| {
+            ToolError::new(
+                ErrorCode::ResultCorrupt,
+                format!("结果 {result_id} 不是合法 UTF-8，无法按行选择：{error}"),
+            )
+        })?;
+        // 选择器写错是请求的问题，不是结果内容的问题，统一 INVALID_ARGS。
+        let parsed = line_range::parse_selector(selector).map_err(|error| {
+            ToolError::invalid_args(format!("lines 选择器 {selector:?} 无效：{error}"))
+        })?;
+        let selected = line_range::apply(text, &parsed, line_range::DEFAULT_MAX_LINES);
+        let total_bytes = u64::try_from(data.len()).unwrap_or(u64::MAX);
+        let page_limit = usize::try_from(MAX_PAGE_BYTES).unwrap_or(usize::MAX);
+
+        // 16 KiB 是模型上下文里“一页”的既有约定；行数上限挡不住长行，字节上限兜底。
+        let mut content = selected.text;
+        let mut truncated = selected.truncated;
+        let mut note = None;
+        if content.len() > page_limit {
+            let cut = floor_char_boundary(&content, page_limit);
+            match content[..cut].rfind('\n') {
+                // 至少有一整行放得下：截到最后一个换行，绝不交出半行。
+                Some(position) => {
+                    content.truncate(position + 1);
+                    truncated = true;
+                }
+                // 首行本身就超过一页：只能按字符边界切，并明确告诉调用方
+                // “这一行没读完”，否则它会把半行当成完整行。
+                None => {
+                    content.truncate(cut);
+                    truncated = true;
+                    note = Some(format!(
+                        "首行超过单页上限 {MAX_PAGE_BYTES} 字节，已在字符边界截断；这一行请改用 offset/limit 字节分页读完"
+                    ));
+                }
+            }
+        }
+
+        let returned_lines = count_selected_lines(&content);
+        // 字节截断发生在行数截断之后：`selected.ranges` 描述的是“打算返回的行”，
+        // 这里按实际完整返回的行重算，避免模型以为被切掉的部分也已经拿到。
+        let ranges = if truncated {
+            trim_ranges_to_lines(&selected.ranges, returned_lines)
+        } else {
+            selected.ranges
+        };
+        // 多区间被截断时，无法用一个行号表达“接着读哪里”，交给调用方收窄选择器。
+        let next_line = if truncated && note.is_none() && ranges.len() == 1 {
+            ranges.first().map(|range| range.start_line.saturating_add(returned_lines))
+        } else {
+            None
+        };
+
+        let page = LineSelection {
+            content,
+            ranges,
+            matched_lines: selected.matched_lines,
+            returned_lines,
+            total_lines: selected.total_lines,
+            truncated,
+            next_line,
+            note,
+            total_bytes,
+            sha256: meta.sha256.clone(),
+        };
+        let returned = u64::try_from(page.content.len()).unwrap_or(u64::MAX);
+        self.write_audit("result_read", &meta, operator, 0, returned, LINE_SELECTOR_MODE, "ok");
         Ok(page)
     }
 
@@ -535,7 +697,7 @@ impl ResultStore {
         operator: &str,
         offset: u64,
         bytes_returned: u64,
-        mode: ReadMode,
+        mode: &str,
         decision: &str,
     ) {
         let dir = self.root.join(AUDIT_DIR);
@@ -552,7 +714,7 @@ impl ResultStore {
             "operator": operator,
             "offset": offset,
             "bytes_returned": bytes_returned,
-            "mode": mode.as_str(),
+            "mode": mode,
             "decision": decision,
         });
         let encoded = match serde_json::to_string(&row) {
@@ -570,6 +732,29 @@ impl ResultStore {
         if let Err(error) = result {
             tracing::warn!(path = %path.display(), %error, "写入结果读取审计失败");
         }
+    }
+
+    /// 读取结果字节并校验长度与全文 SHA-256。
+    ///
+    /// 两个读取入口共用同一份校验，避免“按字节读校验、按行读漏校验”这种分叉。
+    fn load_verified(&self, result_id: &str, meta: &ResultMeta) -> Result<Vec<u8>, ToolError> {
+        let bin_path = self.bin_path(result_id);
+        let data = fs::read(&bin_path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => {
+                ToolError::new(ErrorCode::NotFound, format!("结果 {result_id} 已不在结果库中"))
+            }
+            _ => ToolError::new(
+                ErrorCode::ServerError,
+                format!("读取结果文件 {} 失败：{error}", bin_path.display()),
+            ),
+        })?;
+        if sha256_hex(&data) != meta.sha256 || u64::try_from(data.len()).ok() != Some(meta.bytes) {
+            return Err(ToolError::new(
+                ErrorCode::ResultCorrupt,
+                format!("结果 {result_id} 的 SHA-256 校验失败：文件可能被篡改或损坏"),
+            ));
+        }
+        Ok(data)
     }
 }
 
@@ -620,6 +805,48 @@ fn page_end(data: &[u8], start: usize, limit: u64, mode: ReadMode) -> usize {
         }
     }
     end
+}
+
+/// 把字节下标回退到最近的 UTF-8 字符边界（最多退 3 字节）。
+fn floor_char_boundary(text: &str, limit: usize) -> usize {
+    let mut index = limit.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// 统计选中正文实际包含的行数。
+///
+/// `line_range::apply` 用 `\n` 连接且结尾不带换行；字节截断后可能留下结尾换行，
+/// 因此结尾有换行时不能多加一行。
+fn count_selected_lines(content: &str) -> usize {
+    if content.is_empty() {
+        return 0;
+    }
+    let newlines = content.matches('\n').count();
+    if content.ends_with('\n') { newlines } else { newlines + 1 }
+}
+
+/// 按“实际返回的行数”裁剪区间列表。
+///
+/// 字节上限可能把多区间结果截断在某个区间中间；只保留完整返回的前缀，
+/// 尾部半截区间直接丢掉，保证 `ranges` 与 `content` 始终一致。
+fn trim_ranges_to_lines(ranges: &[LineRange], line_budget: usize) -> Vec<LineRange> {
+    let mut remaining = line_budget;
+    let mut kept = Vec::new();
+    for range in ranges {
+        if remaining == 0 {
+            break;
+        }
+        let take = range.len().min(remaining);
+        if take == 0 {
+            continue;
+        }
+        kept.push(LineRange::new(range.start_line, range.start_line + take - 1));
+        remaining -= take;
+    }
+    kept
 }
 
 /// UTF-8 续字节判定：0b10xxxxxx 说明这个下标落在多字节字符中间。
@@ -961,5 +1188,134 @@ mod tests {
         assert_eq!(envelope["truncated"], false);
         assert!(envelope.get("content").is_none());
         assert!(!envelope.to_string().contains("body-that-must-not-leak"));
+    }
+
+    #[test]
+    fn read_lines_returns_requested_range() {
+        let (_dir, store) = store();
+        let stored = store.put(TOOL, b"l1\nl2\nl3\nl4\nl5\n").unwrap();
+
+        let page = store.read_lines(&stored.handle, "2-4", OPERATOR).unwrap();
+
+        assert_eq!(page.content, "l2\nl3\nl4");
+        assert_eq!(page.ranges, vec![LineRange::new(2, 4)]);
+        assert_eq!(page.matched_lines, 3);
+        assert_eq!(page.returned_lines, 3);
+        assert_eq!(page.total_lines, 5);
+        assert!(!page.truncated);
+        assert_eq!(page.next_line, None);
+    }
+
+    #[test]
+    fn read_lines_merges_and_dedups_overlapping_ranges() {
+        let (_dir, store) = store();
+        let stored = store.put(TOOL, b"l1\nl2\nl3\nl4\nl5\n").unwrap();
+
+        let page = store.read_lines(&stored.handle, "1-3,2-5", OPERATOR).unwrap();
+
+        // 重叠区间合并后是连续的 1..=5，正文不能出现重复行。
+        assert_eq!(page.ranges, vec![LineRange::new(1, 5)]);
+        assert_eq!(page.content, "l1\nl2\nl3\nl4\nl5");
+        assert_eq!(page.returned_lines, 5);
+    }
+
+    #[test]
+    fn read_lines_rejects_invalid_selector() {
+        let (_dir, store) = store();
+        let stored = store.put(TOOL, b"a\nb\n").unwrap();
+
+        let syntax = store.read_lines(&stored.handle, "abc", OPERATOR).unwrap_err();
+        assert_eq!(syntax.code, ErrorCode::InvalidArgs);
+        assert!(syntax.message.contains("abc"));
+
+        // 选择器过长同样按参数错误处理，避免一条请求拖垮解析。
+        let long = "1-2,".repeat(200);
+        let too_long = store.read_lines(&stored.handle, &long, OPERATOR).unwrap_err();
+        assert_eq!(too_long.code, ErrorCode::InvalidArgs);
+    }
+
+    #[test]
+    fn read_lines_reports_line_truncation_with_next_line() {
+        let (_dir, store) = store();
+        // 2500 行、每行 1 字节：只会触发 2000 行上限，不会先撞上 16 KiB 字节上限。
+        let stored = store.put(TOOL, "x\n".repeat(2_500).as_bytes()).unwrap();
+
+        let page = store.read_lines(&stored.handle, "raw", OPERATOR).unwrap();
+
+        assert!(page.truncated);
+        assert_eq!(page.total_lines, 2_500);
+        assert_eq!(page.matched_lines, 2_500);
+        assert_eq!(page.returned_lines, line_range::DEFAULT_MAX_LINES);
+        assert_eq!(page.ranges, vec![LineRange::new(1, line_range::DEFAULT_MAX_LINES)]);
+        assert_eq!(page.next_line, Some(line_range::DEFAULT_MAX_LINES + 1));
+        assert!(page.note.is_none());
+    }
+
+    #[test]
+    fn read_lines_notes_when_first_line_exceeds_page_limit() {
+        let (_dir, store) = store();
+        let long_line = "a".repeat(usize::try_from(MAX_PAGE_BYTES).unwrap() + 100);
+        let stored = store.put(TOOL, long_line.as_bytes()).unwrap();
+
+        let page = store.read_lines(&stored.handle, "1", OPERATOR).unwrap();
+
+        assert!(page.truncated);
+        assert_eq!(page.content.len(), usize::try_from(MAX_PAGE_BYTES).unwrap());
+        assert_eq!(page.returned_lines, 1);
+        assert_eq!(page.ranges, vec![LineRange::new(1, 1)]);
+        assert!(page.note.is_some(), "首行放不下时必须解释为什么只给了半行");
+        assert_eq!(page.next_line, None);
+    }
+
+    #[test]
+    fn read_lines_trims_ranges_after_byte_truncation() {
+        let (_dir, store) = store();
+        // 两行各 10000 字节：20001 字节的选中正文会被 16 KiB 截断在第 1 行之后。
+        let line_one = "a".repeat(10_000);
+        let line_two = "b".repeat(10_000);
+        let body = format!("{line_one}\nmiddle\n{line_two}");
+        let stored = store.put(TOOL, body.as_bytes()).unwrap();
+
+        let page = store.read_lines(&stored.handle, "1,3", OPERATOR).unwrap();
+
+        assert!(page.truncated);
+        assert_eq!(page.returned_lines, 1);
+        assert_eq!(page.ranges, vec![LineRange::new(1, 1)], "被切掉的第 3 行不能留在 ranges 里");
+        assert_eq!(page.content, format!("{line_one}\n"));
+        assert_eq!(page.next_line, Some(2));
+    }
+
+    #[test]
+    fn read_lines_rejects_tampered_result() {
+        let (_dir, store) = store();
+        let stored = store.put(TOOL, b"original\n").unwrap();
+        // 同长度改写：长度校验仍通过，只有 SHA-256 能发现篡改。
+        fs::write(store.bin_path(&stored.meta.result_id), b"tampered\n").unwrap();
+
+        let error = store.read_lines(&stored.handle, "1", OPERATOR).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ResultCorrupt);
+
+        let mut rows = String::new();
+        for entry in fs::read_dir(store.root().join(AUDIT_DIR)).unwrap() {
+            rows.push_str(&fs::read_to_string(entry.unwrap().path()).unwrap());
+        }
+        assert!(rows.contains("\"event\":\"result_read_rejected\""));
+    }
+
+    #[test]
+    fn read_lines_audit_has_no_content() {
+        let (_dir, store) = store();
+        let stored = store.put(TOOL, b"secret-line\nother\n").unwrap();
+
+        let page = store.read_lines(&stored.handle, "1", OPERATOR).unwrap();
+        assert_eq!(page.content, "secret-line");
+
+        let mut rows = String::new();
+        for entry in fs::read_dir(store.root().join(AUDIT_DIR)).unwrap() {
+            rows.push_str(&fs::read_to_string(entry.unwrap().path()).unwrap());
+        }
+        assert!(rows.contains("\"event\":\"result_read\""));
+        assert!(rows.contains("\"mode\":\"line_range\""));
+        assert!(!rows.contains("secret-line"), "审计不能复制结果正文");
     }
 }

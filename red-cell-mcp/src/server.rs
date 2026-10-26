@@ -2447,4 +2447,86 @@ mod tests {
             "截图任务已投递但结果不可用时审批必须标记为 Unknown"
         );
     }
+
+    #[tokio::test]
+    async fn result_read_lines_returns_selected_rows() {
+        let fixture = unused_client();
+        let stored = fixture.results.put("agent_output", b"alpha\nbeta\ngamma\ndelta\n").unwrap();
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "tools/call",
+                "params": {
+                    "name": "result_read",
+                    "arguments": { "handle": stored.handle, "lines": "2-3" }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], false);
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["content"], "beta\ngamma");
+        assert_eq!(envelope["data"]["mode"], "line_range");
+        assert_eq!(envelope["data"]["total_lines"], 4);
+        assert_eq!(envelope["data"]["returned_lines"], 2);
+        assert_eq!(envelope["data"]["ranges"], json!([{ "start_line": 2, "end_line": 3 }]));
+    }
+
+    #[tokio::test]
+    async fn result_read_rejects_lines_with_offset_or_limit() {
+        let fixture = unused_client();
+        let stored = fixture.results.put("agent_output", b"one\ntwo\n").unwrap();
+
+        // 两套坐标同时出现时不做优先级猜测，必须让调用方明确二选一。
+        for conflicting in
+            [json!({ "offset": 0 }), json!({ "limit": 8 }), json!({ "mode": "lines" })]
+        {
+            let mut arguments = conflicting;
+            let map = arguments.as_object_mut().unwrap();
+            map.insert("handle".to_owned(), json!(stored.handle));
+            map.insert("lines".to_owned(), json!("1"));
+
+            let response = request(
+                &fixture,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 92,
+                    "method": "tools/call",
+                    "params": { "name": "result_read", "arguments": arguments }
+                }),
+            )
+            .await;
+
+            assert_eq!(response["result"]["isError"], true);
+            assert_eq!(error_code_of(&response), "INVALID_ARGS");
+        }
+    }
+
+    #[tokio::test]
+    async fn result_read_lines_rejects_bad_selector() {
+        let fixture = unused_client();
+        let stored = fixture.results.put("agent_output", b"one\ntwo\n").unwrap();
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 93,
+                "method": "tools/call",
+                "params": {
+                    "name": "result_read",
+                    "arguments": { "handle": stored.handle, "lines": "abc" }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(error_code_of(&response), "INVALID_ARGS");
+    }
 }

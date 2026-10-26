@@ -29,6 +29,7 @@ use crate::client::TeamserverClient;
 use crate::command_risk::{self, CommandAssessment, RiskSeverity};
 use crate::error::{ErrorCode, ToolError};
 use crate::glob::{self, GlobError};
+use crate::line_range::MAX_SELECTOR_CHARS as MAX_LINE_SELECTOR_CHARS;
 use crate::permission_rules::{RuleSet, Verdict};
 use crate::policy::{self, RiskLevel};
 use crate::result::{INLINE_MAX_BYTES, MAX_PAGE_BYTES, ReadMode, ResultStore};
@@ -349,7 +350,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_RESULT_READ,
-            description: "只读：按句柄分页读取被外置的大结果（工具输出超过 8 KiB 时返回 result_handle）。支持字节与行两种分页模式，每次读取都会校验全文 SHA-256。",
+            description: "只读：按句柄读取被外置的大结果（工具输出超过 8 KiB 时返回 result_handle）。支持按字节分页，或用 lines 按绝对行号选区读取；每次读取都会校验全文 SHA-256。",
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -374,6 +375,11 @@ pub fn definitions() -> Vec<ToolDefinition> {
                         "type": "string",
                         "enum": ["bytes", "lines"],
                         "description": "bytes 按字节切（自动对齐 UTF-8 边界），lines 回退到窗口内最后一个换行之后；默认 bytes"
+                    },
+                    "lines": {
+                        "type": "string",
+                        "maxLength": MAX_LINE_SELECTOR_CHARS,
+                        "description": "按绝对行号选取，例如 10-20 / 100+20 / 1,5-8 / raw / conflicts；与 offset/limit/mode 二选一"
                     }
                 },
                 "required": ["handle"],
@@ -666,18 +672,35 @@ pub async fn call_tool(
             }
             TOOL_RESULT_READ => {
                 let handle = args.required_str("handle")?;
-                let offset = args.optional_u64("offset", 0, u64::MAX)?.unwrap_or(0);
-                let limit =
-                    args.optional_u64("limit", 1, MAX_PAGE_BYTES)?.unwrap_or(MAX_PAGE_BYTES);
-                let mode = args
-                    .optional_str("mode")?
-                    .map(|raw| ReadMode::parse(&raw))
-                    .transpose()?
-                    .unwrap_or(ReadMode::Bytes);
-                args.finish()?;
-                ToolData::plain(
-                    ctx.results.read(&handle, offset, limit, mode, ctx.operator)?.to_json(),
-                )
+                let lines = args.optional_str("lines")?;
+                if let Some(selector) = lines {
+                    // 行号与字节偏移是两套坐标，同时给会让“从哪开始读”产生歧义；
+                    // 不做优先级猜测，直接让调用方二选一。
+                    for field in ["offset", "limit", "mode"] {
+                        if args.take(field).is_some() {
+                            return Err(ToolError::invalid_args(format!(
+                                "工具 {TOOL_RESULT_READ}：lines 不能与 {field} 同时使用"
+                            )));
+                        }
+                    }
+                    args.finish()?;
+                    ToolData::plain(
+                        ctx.results.read_lines(&handle, &selector, ctx.operator)?.to_json(),
+                    )
+                } else {
+                    let offset = args.optional_u64("offset", 0, u64::MAX)?.unwrap_or(0);
+                    let limit =
+                        args.optional_u64("limit", 1, MAX_PAGE_BYTES)?.unwrap_or(MAX_PAGE_BYTES);
+                    let mode = args
+                        .optional_str("mode")?
+                        .map(|raw| ReadMode::parse(&raw))
+                        .transpose()?
+                        .unwrap_or(ReadMode::Bytes);
+                    args.finish()?;
+                    ToolData::plain(
+                        ctx.results.read(&handle, offset, limit, mode, ctx.operator)?.to_json(),
+                    )
+                }
             }
             // 策略表里 read_only 与名字一一对应，走到这里说明两张表漂移了。
             other => {

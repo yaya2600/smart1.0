@@ -29,10 +29,10 @@
 | `ai-core/src/command_risk.rs` | `runtime/src/bash_validation.rs`（`classify_command`、`check_destructive`、`extract_first_command`） | exec 命令语义分类（只读/写/破坏性/网络/进程/包管理/系统管理/未知）、风险信号分级、删根精确判定、带值选项跳过；exec 审批单展示意图/最高风险，Critical 强制 `--confirm` 复述 agent ID | 24 |
 | `ai-core/src/permission_rules.rs` | `runtime/src/permissions.rs`（`authorize_with_context`、`PermissionRule`、`find_matching_rule`） | 规则语法 `tool` / `tool(*)` / `tool(exact)` / `tool(prefix:*)`、转义、固定判定顺序（allow 不绕过 ask）；TOML 规则文件加载（未知字段报错）与 `run_write_tool` 拒绝接线 | 30 |
 | `ai-core/src/glob.rs` | `claw-analog/src/lib.rs`（`glob_workspace_collect` L1697、`assert_safe_glob_pattern`） | 段级 glob（`*` `?` `[...]` `**`）+ 工作区文件收集（深度/数量上限、跳过构建目录、不跟随符号链接）；已接入 `file_upload` 的 `source_glob` 参数（唯一命中才放行） | 21 |
-| `ai-core/src/line_range.rs` | `runtime/src/line_range_selector.rs`（`parse_selector`、`parse_single_range`、`merge_ranges`） | 行选择器（单行 / `a-b` / `a+n` / 多段合并 / `raw` / 冲突块）、按上限截断并标记 | 27 |
+| `ai-core/src/line_range.rs` | `runtime/src/line_range_selector.rs`（`parse_selector`、`parse_single_range`、`merge_ranges`） | 行选择器（单行 / `a-b` / `a+n` / 多段合并 / `raw` / 冲突块）、按上限截断并标记；已接入 `result_read` 的 `lines` 参数 | 27 |
 | `ai-core/src/recovery.rs` | `runtime/src/recovery_recipes.rs`（`recipe_for`、`attempt_recovery`、`RecoveryLedgerEntry`） | 8 类失败场景 → 恢复配方、只自动试一次、步骤失败即停、状态与结构化记录 | 18 |
 
-合计新增 193 个单元测试（第一轮 68 + 第二轮 71 + 第三轮 45 + 接线补测 9）。
+合计新增 201 个单元测试（第一轮 68 + 第二轮 71 + 第三轮 45 + 接线补测 17）。
 
 ### 2.1 与上游的刻意差异
 
@@ -78,7 +78,11 @@
    glob 必须在工作区内、恰好命中 1 个文件才放行；零命中、多命中、命中数达到 500 被截断都拒绝，并在错误消息里列出最多 5 个候选，由调用方收窄模式而不是让工具猜目标。
    展开结果还会再走一遍 `workspace::assert_within_workspace`（纵深防御）。`GlobError` 映射：模式类错误 → `INVALID_ARGS`，根目录不可用 → `POLICY_DENIED`，全部发生在创建审批单之前。
    同时 `workspace.rs` 继续负责 `source_path` 的限制：根目录由 `RC_AI_WORKSPACE` 指定，未设置时取当前目录，设置但无效（空串 / 不存在 / 不是目录）时 fail-closed；越界与父目录穿越均在创建审批单前拒绝。
-4. **`line_range` 的接线**：尚未挂到只读文件工具；接线时要同时展示 `total_lines` 与 `truncated`。
+4. **`line_range` 的接线（已完成）**
+   `result_read` 新增可选参数 `lines`（绝对行号选择器：`10-20`、`100+20`、`1,5-8`、`raw`、`conflicts`），与 `offset` / `limit` / `mode` 二选一；同时给直接 `INVALID_ARGS`，不做优先级猜测。
+   响应带回 `total_lines` / `matched_lines` / `returned_lines` / `truncated` / `next_line`，模型不会把“只返回一页”误当成文件只有这么长；单区间被行数上限截断时 `next_line` 指向下一页起始行，多区间被截断则置空并让调用方收窄选择器。
+   16 KiB 单页字节上限仍然兜底：窗口内能容纳整行就截到最后一个换行，并把 `ranges` 重算为实际返回区间；首行本身就超页时按字符边界切分，在 `note` 里提示改用 `offset` / `limit`。
+   每次读取仍校验全文 SHA-256，审计只记元数据与字节数，不复制正文。
 5. **`recovery` 的接线**：配方与账本已具备，尚未接进 CLI / MCP 的失败分支；接线的第一步是给每个失败点标注 `FailureScenario`。
 6. **`run_turn` 的断流分类**：区分“用户中断”和“真实失败”，避免把人为停止记成错误。
    当前 `loop_guard.rs` 已提供 `LoopViolation::Interrupted`，还差调用侧接线。
@@ -114,6 +118,7 @@ cargo clippy -p ai-core --all-targets --no-deps
 规则接线后：320 + 4 = 324 passed；`red-cell-mcp` 42 + 2 = 44 passed（拒绝规则在审批前生效、`allow` 不绕过审批 2 条用例）。
 命令风险接线后：324 + 2 = 326 passed；`red-cell-mcp` 44 + 2 = 46 passed（critical 升 danger 并精确确认、只读保持 confirm 2 条用例）。
 glob 接线后：326 + 4 = 330 passed；`red-cell-mcp` 46 + 5 = 51 passed（多命中 / 零命中 / 非法模式 / 唯一命中建审批 / 两种源参数冲突 5 条用例）。
+line_range 接线后：330 + 8 = 338 passed；`red-cell-mcp` 51 + 3 = 54 passed（按行选区、重叠区间合并、非法选择器、行数截断 next_line、首行超页、字节截断后 ranges、篡改拒绝、审计无正文 8 条；MCP 端按行读取、参数冲突、非法选择器 3 条）。
 `red-cell-mcp` 的 clippy 为零告警；`ai-core` 全包仍有历史告警（`approval.rs` / `policy.rs` / `result.rs` / `tool.rs` 的预存位置），本次新增文件与新增代码零告警。
 
 ## 6. 许可证与归属
