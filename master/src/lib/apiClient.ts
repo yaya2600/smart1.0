@@ -72,16 +72,19 @@ export const DEFAULT_BASE_URL = "https://127.0.0.1:50000";
 /** localStorage 键名：持久化连接配置，避免每次开窗口都要重填。 */
 export const CONNECTION_STORAGE_KEY = "smartlink.connection";
 
-/** 连接配置：base_url + api_key 与 Rust 侧 ServerConfig 一一对应。 */
+/** 连接配置：base_url + api_key + 证书指纹与 Rust 侧 ServerConfig 一一对应。 */
 export interface ServerConnection {
   baseUrl: string;
   apiKey: string;
+  /** 叶子证书 SHA-256 指纹；空串表示按系统 CA 校验证书链。 */
+  certFingerprint: string;
 }
 
 /** 默认连接配置：取 profile profiles/havoc.yaotl 中 Api 块的测试 key。 */
 export const DEFAULT_CONNECTION: ServerConnection = {
   baseUrl: DEFAULT_BASE_URL,
   apiKey: "changeme-api-key",
+  certFingerprint: "",
 };
 
 /** 从 localStorage 读取连接配置；不存在或解析失败时回落到默认值。 */
@@ -95,6 +98,7 @@ export function loadConnection(): ServerConnection {
     return {
       baseUrl: parsed.baseUrl?.trim() || DEFAULT_BASE_URL,
       apiKey: parsed.apiKey?.trim() || DEFAULT_CONNECTION.apiKey,
+      certFingerprint: parsed.certFingerprint?.trim() || "",
     };
   } catch {
     return DEFAULT_CONNECTION;
@@ -113,7 +117,11 @@ export function saveConnection(connection: ServerConnection): void {
 /** 把连接配置同步到 Rust 侧托管状态，供 api_get 使用。 */
 export async function applyConnection(connection: ServerConnection): Promise<void> {
   await tauriInvoke("save_connection", {
-    config: { base_url: connection.baseUrl, api_key: connection.apiKey },
+    config: {
+      base_url: connection.baseUrl,
+      api_key: connection.apiKey,
+      cert_fingerprint: connection.certFingerprint || null,
+    },
   });
 }
 
@@ -144,7 +152,11 @@ interface RawProbeResult {
  */
 export async function probeConnection(connection: ServerConnection): Promise<ProbeResult> {
   const raw = await tauriInvoke<RawProbeResult>("probe_connection", {
-    config: { base_url: connection.baseUrl, api_key: connection.apiKey },
+    config: {
+      base_url: connection.baseUrl,
+      api_key: connection.apiKey,
+      cert_fingerprint: connection.certFingerprint || null,
+    },
   });
   return {
     ok: raw.ok,

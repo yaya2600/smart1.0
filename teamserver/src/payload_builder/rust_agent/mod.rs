@@ -14,7 +14,7 @@ use red_cell_common::ListenerConfig;
 use red_cell_common::config::DemonConfig;
 use red_cell_common::operator::CompilerDiagnostic;
 
-use super::cache::CacheKey;
+use super::cache::{CacheKey, source_fingerprint};
 use super::{
     BuildProgress, MAX_STDERR_TAIL_LINES, PayloadArtifact, PayloadBuildError,
     PayloadBuilderService, append_manifest, build_manifest,
@@ -99,19 +99,20 @@ impl PayloadBuilderService {
         let env_vars =
             rust_agent_env_vars(listener, &env_prefix, demon, listener_pub_key, pinned_cert_pem)?;
 
-        // Compute a cache key covering the agent type, target, and listener config.
+        // Compute a cache key covering the agent type, target, listener config,
+        // agent source tree, and teamserver version.  The source fingerprint is
+        // what makes "edit agent code, rebuild" produce a new artifact instead
+        // of silently returning the previous binary.
         let cache_input =
             env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
+        let source_fp = source_fingerprint(source_root)?;
+        tracing::debug!(
+            agent = agent_name,
+            fingerprint = %source_fp,
+            "computed rust agent cache source fingerprint"
+        );
         let cache_key = CacheKey {
-            hex: {
-                let mut hasher = Sha256::new();
-                hasher.update(agent_name.as_bytes());
-                hasher.update(b"\0");
-                hasher.update(target_triple.as_bytes());
-                hasher.update(b"\0");
-                hasher.update(cache_input.as_bytes());
-                format!("{:x}", hasher.finalize())
-            },
+            hex: rust_agent_cache_key(agent_name, target_triple, &cache_input, &source_fp),
             ext: file_extension,
         };
 
@@ -300,7 +301,7 @@ fn to_pascal(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::to_pascal;
+    use super::{rust_agent_cache_key, to_pascal};
 
     #[test]
     fn pascal_case_known_agents() {
@@ -323,4 +324,52 @@ mod tests {
     fn pascal_case_multibyte_first_char() {
         assert_eq!(to_pascal("\u{00e9}agent"), "\u{00e9}agent");
     }
+
+    #[test]
+    fn cache_key_changes_when_source_fingerprint_changes() {
+        let a = rust_agent_cache_key("specter", "x86_64-pc-windows-gnu", "K=V", "fp-a");
+        let b = rust_agent_cache_key("specter", "x86_64-pc-windows-gnu", "K=V", "fp-b");
+        assert_ne!(a, b, "源码指纹变化后缓存键必须变化");
+    }
+
+    #[test]
+    fn cache_key_stable_for_identical_inputs() {
+        let a = rust_agent_cache_key("specter", "x86_64-pc-windows-gnu", "K=V", "fp");
+        let b = rust_agent_cache_key("specter", "x86_64-pc-windows-gnu", "K=V", "fp");
+        assert_eq!(a, b, "相同输入必须得到稳定的缓存键");
+    }
+
+    #[test]
+    fn cache_key_differs_by_target_and_env() {
+        let base = rust_agent_cache_key("phantom", "x86_64-unknown-linux-gnu", "K=V", "fp");
+        let other_target =
+            rust_agent_cache_key("phantom", "aarch64-unknown-linux-gnu", "K=V", "fp");
+        let other_env = rust_agent_cache_key("phantom", "x86_64-unknown-linux-gnu", "K=W", "fp");
+        assert_ne!(base, other_target);
+        assert_ne!(base, other_env);
+    }
+}
+
+/// 计算 Rust agent 的载荷缓存键（十六进制 SHA-256）。
+///
+/// 输入包含 teamserver 版本、agent 名、目标三元组、编译期环境变量与 agent
+/// 源码树指纹。任何一项变化都必须得到不同的键：尤其是源码改动而不改版本号
+/// 的情况，否则会命中旧产物。
+fn rust_agent_cache_key(
+    agent_name: &str,
+    target_triple: &str,
+    cache_input: &str,
+    source_fingerprint: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(agent_name.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(target_triple.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(source_fingerprint.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(cache_input.as_bytes());
+    format!("{:x}", hasher.finalize())
 }

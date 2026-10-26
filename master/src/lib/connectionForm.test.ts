@@ -10,6 +10,7 @@ test("默认连接通过校验并去掉结尾斜杠", () => {
   const result = validateConnection({
     baseUrl: "  https://127.0.0.1:50000/  ",
     apiKey: "  changeme-api-key  ",
+    certFingerprint: "",
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
@@ -21,6 +22,7 @@ test("允许反向代理子路径，且只削结尾斜杠", () => {
   const result = validateConnection({
     baseUrl: "https://example.com/c2///",
     apiKey: "key",
+    certFingerprint: "",
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
@@ -28,7 +30,7 @@ test("允许反向代理子路径，且只削结尾斜杠", () => {
 });
 
 test("缺少协议头时定位到地址字段", () => {
-  const result = validateConnection({ baseUrl: "127.0.0.1:50000", apiKey: "key" });
+  const result = validateConnection({ baseUrl: "127.0.0.1:50000", apiKey: "key", certFingerprint: "" });
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.field, "baseUrl");
@@ -36,7 +38,7 @@ test("缺少协议头时定位到地址字段", () => {
 });
 
 test("只有协议头没有主机名时报错", () => {
-  const result = validateConnection({ baseUrl: "https://", apiKey: "key" });
+  const result = validateConnection({ baseUrl: "https://", apiKey: "key", certFingerprint: "" });
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.field, "baseUrl");
@@ -44,18 +46,45 @@ test("只有协议头没有主机名时报错", () => {
 });
 
 test("查询串与锚点被拒绝", () => {
-  const withQuery = validateConnection({ baseUrl: "https://host:1/?a=1", apiKey: "key" });
+  const withQuery = validateConnection({ baseUrl: "https://host:1/?a=1", apiKey: "key", certFingerprint: "" });
   assert.equal(withQuery.ok, false);
-  const withHash = validateConnection({ baseUrl: "https://host:1/#x", apiKey: "key" });
+  const withHash = validateConnection({ baseUrl: "https://host:1/#x", apiKey: "key", certFingerprint: "" });
   assert.equal(withHash.ok, false);
 });
 
 test("空 API Key 定位到密钥字段", () => {
-  const result = validateConnection({ baseUrl: "https://host:1", apiKey: "   " });
+  const result = validateConnection({ baseUrl: "https://host:1", apiKey: "   ", certFingerprint: "" });
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.field, "apiKey");
   assert.equal(result.error, "API Key 不能为空");
+});
+
+test("证书指纹去掉冒号与空白并转小写", () => {
+  const fingerprint = "C7:F7:8C:D4:22:71:4B:CA:87:70:1C:33:97:74:6F:8C:C4:8A:F7:4E:0E:46:DC:EF:B0:D5:AA:D3:8C:8A:B1:81";
+  const result = validateConnection({
+    baseUrl: "https://host:1",
+    apiKey: "key",
+    certFingerprint: `  ${fingerprint}  `,
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(
+    result.value.certFingerprint,
+    "c7f78cd422714bca87701c3397746f8cc48af74e0e46dcefb0d5aad38c8ab181",
+  );
+});
+
+test("非法证书指纹定位到指纹字段", () => {
+  const result = validateConnection({
+    baseUrl: "https://host:1",
+    apiKey: "key",
+    certFingerprint: "zz:not-a-hash",
+  });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.field, "fingerprint");
+  assert.match(result.error, /64 位十六进制/);
 });
 
 test("探测成功文案包含状态码与耗时", () => {

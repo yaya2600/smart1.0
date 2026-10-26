@@ -4,7 +4,11 @@
 //! 组装方式，向真实 teamserver 下发任务并取回输出，从而证明
 //! 「UI 请求体 -> Rust 代理 -> teamserver -> agent -> output」这条链路是通的。
 //!
-//! 运行：cargo run -p master --example e2e_probe
+//! 运行：
+//!   $env:MASTER_TLS_TEST_FINGERPRINT="<64位十六进制>"
+//!   cargo run -p master --example e2e_probe
+//!
+//! 不设置指纹时按系统 CA 校验，自签证书会被拒绝（这是预期行为）。
 use std::time::Duration;
 
 const BASE_URL: &str = "https://127.0.0.1:40056";
@@ -13,11 +17,19 @@ const AGENT_ID: &str = "FF3D341F";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .danger_accept_invalid_hostnames(true)
-        .timeout(Duration::from_millis(10_000))
-        .build()?;
+    // 与交付代码走同一条 TLS 策略：配置了指纹就只信该叶子证书，
+    // 未配置时按系统 CA 校验。这里刻意不提供“无条件信任”的开关。
+    let fingerprint = std::env::var("MASTER_TLS_TEST_FINGERPRINT").unwrap_or_default();
+    let fingerprint = fingerprint.trim();
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_millis(10_000));
+    if !fingerprint.is_empty() {
+        let tls_config = master_lib::tls::build_pinned_client_config(fingerprint)?;
+        builder = builder.use_preconfigured_tls(tls_config);
+        println!("[0] TLS 策略: 固定指纹 {fingerprint}");
+    } else {
+        println!("[0] TLS 策略: 系统 CA（未设置 MASTER_TLS_TEST_FINGERPRINT）");
+    }
+    let client = builder.build()?;
 
     let agents =
         client.get(format!("{BASE_URL}/api/v1/agents")).header("x-api-key", API_KEY).send().await?;

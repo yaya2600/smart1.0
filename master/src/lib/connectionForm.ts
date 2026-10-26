@@ -5,7 +5,10 @@
 import type { ServerConnection } from "./apiClient.ts";
 
 /** 校验失败的字段名，用于把错误提示定位到对应输入框。 */
-export type ConnectionField = "baseUrl" | "apiKey";
+export type ConnectionField = "baseUrl" | "apiKey" | "fingerprint";
+
+/** 证书 SHA-256 指纹：归一化后固定 64 位小写十六进制。 */
+const CERT_FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
 
 /** 校验结果：成功时携带规范化后的配置，失败时给出中文提示与字段。 */
 export type ConnectionValidation =
@@ -58,7 +61,17 @@ export function validateConnection(input: ServerConnection): ConnectionValidatio
     return { ok: false, field: "apiKey", error: "API Key 不能为空" };
   }
 
-  return { ok: true, value: { baseUrl, apiKey } };
+  const rawFingerprint = input.certFingerprint?.trim() ?? "";
+  const certFingerprint = rawFingerprint.replace(/[\s:]/g, "").toLowerCase();
+  if (certFingerprint && !CERT_FINGERPRINT_PATTERN.test(certFingerprint)) {
+    return {
+      ok: false,
+      field: "fingerprint",
+      error: "证书指纹必须是 64 位十六进制（可包含冒号），留空则按系统 CA 校验",
+    };
+  }
+
+  return { ok: true, value: { baseUrl, apiKey, certFingerprint } };
 }
 
 /**

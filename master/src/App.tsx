@@ -167,12 +167,17 @@ function AppShell() {
     void (async () => {
       try {
         const { listen } = await import("@tauri-apps/api/event");
-        const stop = await listen<{ base_url: string; api_key: string }>(
-          "connection-changed",
-          (event) => {
-            setConnection({ baseUrl: event.payload.base_url, apiKey: event.payload.api_key });
-          },
-        );
+        const stop = await listen<{
+          base_url: string;
+          api_key: string;
+          cert_fingerprint?: string | null;
+        }>("connection-changed", (event) => {
+          setConnection({
+            baseUrl: event.payload.base_url,
+            apiKey: event.payload.api_key,
+            certFingerprint: event.payload.cert_fingerprint ?? "",
+          });
+        });
         if (cancelled) {
           stop();
         } else {

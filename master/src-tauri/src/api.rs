@@ -6,13 +6,15 @@
 //! 无法校验证书链。由 Rust 侧 reqwest 发出请求可以同时绕开这两个限制，
 //! 且不需要改动 teamserver 一行代码。
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::RwLock;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::tls;
 
 /// HTTP 请求超时，单位毫秒。取 10 秒：足以覆盖同机 REST 查询，
 /// 又能在 teamserver 未启动时快速失败，不让界面长时间转圈。
@@ -45,6 +47,11 @@ pub struct ServerConfig {
     pub base_url: String,
     /// profile `Api` 块中的 API key，请求时放入 `x-api-key` 头。
     pub api_key: String,
+    /// 叶子证书的 SHA-256 指纹（64 位十六进制，可带冒号）。
+    ///
+    /// `None` 或空串表示按系统 CA 校验；配置后只信任该指纹对应的证书。
+    #[serde(default)]
+    pub cert_fingerprint: Option<String>,
 }
 
 impl ServerConfig {
@@ -57,6 +64,7 @@ impl ServerConfig {
         Self {
             base_url: "https://127.0.0.1:40056".to_string(),
             api_key: "changeme-api-key".to_string(),
+            cert_fingerprint: None,
         }
     }
 }
@@ -88,43 +96,89 @@ impl ConnectionState {
 }
 
 /// 进程级共享的普通请求客户端（带 10 秒总超时）。
-static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+///
+/// 缓存键是 TLS 策略（系统 CA 或固定指纹），设置页改指纹后会重建客户端，
+/// 不会继续复用旧 TLS 配置的连接池。
+static SHARED_HTTP_CLIENT: RwLock<Option<(String, reqwest::Client)>> = RwLock::new(None);
 
 /// 进程级共享的流式传输客户端（不带总超时）。
-static SHARED_STREAM_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static SHARED_STREAM_CLIENT: RwLock<Option<(String, reqwest::Client)>> = RwLock::new(None);
+
+/// 把可选的证书指纹换算成客户端缓存键。
+///
+/// 空指纹代表系统 CA 校验；非空先归一化（去冒号/空白、转小写），
+/// 保证同一指纹的不同书写形式命中同一份连接池。
+fn tls_cache_key(fingerprint: Option<&str>) -> Result<String, String> {
+    let trimmed = fingerprint.unwrap_or_default().trim();
+    if trimmed.is_empty() {
+        return Ok("system-roots".to_string());
+    }
+    Ok(format!("pin:{}", tls::normalize_fingerprint(trimmed)?))
+}
+
+/// 从共享槽位取出与当前策略匹配的客户端。
+fn cached_client(
+    slot: &RwLock<Option<(String, reqwest::Client)>>,
+    cache_key: &str,
+) -> Option<reqwest::Client> {
+    let guard = slot.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.as_ref().filter(|(key, _)| key == cache_key).map(|(_, client)| client.clone())
+}
+
+/// 把客户端写入共享槽位，返回本次使用的句柄。
+fn store_client(
+    slot: &RwLock<Option<(String, reqwest::Client)>>,
+    cache_key: String,
+    client: reqwest::Client,
+) -> reqwest::Client {
+    let mut guard = slot.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some((cache_key, client.clone()));
+    client
+}
+
+/// 给 reqwest 构建器套用 TLS 策略。
+///
+/// 注意这里没有任何 `danger_accept_invalid_*`：要么走系统 CA，要么走
+/// 固定指纹。自签证书必须在设置页填写指纹，否则握手会正常失败。
+fn apply_tls_policy(
+    builder: reqwest::ClientBuilder,
+    fingerprint: Option<&str>,
+) -> Result<reqwest::ClientBuilder, String> {
+    let trimmed = fingerprint.unwrap_or_default().trim();
+    if trimmed.is_empty() {
+        return Ok(builder);
+    }
+    let config = tls::build_pinned_client_config(trimmed)?;
+    Ok(builder.use_preconfigured_tls(config))
+}
 
 /// 构造 HTTP 客户端。
 ///
-/// 开发环境 teamserver 用 `resolve_or_persist_tls_identity` 现场生成自签证书，
-/// 因此这里必须关闭证书链与主机名校验，否则所有请求都会在 TLS 握手阶段失败。
-/// 生产部署应替换为固定证书指纹校验。
-fn build_client() -> Result<reqwest::Client, String> {
-    // 进程级复用同一个 Client：reqwest 的连接池挂在 Client 内部，
-    // 每次请求都新建 Client 就等于每次重做 TCP + TLS 握手。
-    // 实测同机 20ms RTT 下，复用连接 26ms，新建连接 97ms；master 每 3 秒
-    // 轮询一次会话列表，握手开销会直接叠进用户看到的延迟里。
-    if let Some(client) = SHARED_HTTP_CLIENT.get() {
-        return Ok(client.clone());
+/// 未配置指纹时按系统 CA 校验证书链；配置指纹后只接受指定叶子证书。
+/// 客户端按 TLS 策略缓存：reqwest 的连接池挂在 Client 内部，复用客户端
+/// 才能避免每次轮询都重做 TCP + TLS 握手。
+fn build_client(config: &ServerConfig) -> Result<reqwest::Client, String> {
+    let cache_key = tls_cache_key(config.cert_fingerprint.as_deref())?;
+    if let Some(client) = cached_client(&SHARED_HTTP_CLIENT, &cache_key) {
+        return Ok(client);
     }
-    let client = reqwest::Client::builder()
+
+    let builder = reqwest::Client::builder()
         // 本机可能运行 v2rayN/xray 并开启“系统代理”（注册表 ProxyEnable=1）。
         // reqwest 默认会读取系统代理，导致 master 去 teamserver 的请求被绕到
         // 127.0.0.1:7890 再走代理节点，延迟和稳定性都不可控。
         // teamserver 是直连目标，必须显式绕过代理。
         .no_proxy()
-        .danger_accept_invalid_certs(true)
-        .danger_accept_invalid_hostnames(true)
         .timeout(Duration::from_millis(HTTP_TIMEOUT_MS))
         // 轮询间隔最短 3 秒，空闲连接保留 90 秒即可覆盖整轮轮询；
         // TCP keepalive 30 秒用于尽早发现被 NAT/防火墙静默丢弃的连接。
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
-        .pool_max_idle_per_host(8)
+        .pool_max_idle_per_host(8);
+    let client = apply_tls_policy(builder, config.cert_fingerprint.as_deref())?
         .build()
         .map_err(|error| format!("failed to build http client: {error}"))?;
-    // get_or_init 处理并发首调：两个线程同时构造时只有一个结果生效，
-    // 另一个 Client 被丢弃，不会影响正确性。
-    Ok(SHARED_HTTP_CLIENT.get_or_init(|| client).clone())
+    Ok(store_client(&SHARED_HTTP_CLIENT, cache_key, client))
 }
 
 /// 构造「大文件传输」专用 HTTP 客户端：不带总超时。
@@ -133,26 +187,23 @@ fn build_client() -> Result<reqwest::Client, String> {
 /// （含读完响应体），不只是建立连接。一个 2 GB 文件在局域网上要传 3 分钟，
 /// 挂在 10 秒总超时下面必然被截断。文件传输只受磁盘与网络制约，
 /// 不该被一个为「快速失败」设计的超时掐死。
-///
-/// 与 `build_client` 同样关闭证书校验：teamserver 开发环境用自签证书。
-fn build_stream_client() -> Result<reqwest::Client, String> {
-    // 与 build_client 同理复用连接池；流式客户端只去掉总超时，
-    // 连接复用策略保持一致，避免大文件下载每次都重新握手。
-    if let Some(client) = SHARED_STREAM_CLIENT.get() {
-        return Ok(client.clone());
+fn build_stream_client(config: &ServerConfig) -> Result<reqwest::Client, String> {
+    let cache_key = tls_cache_key(config.cert_fingerprint.as_deref())?;
+    if let Some(client) = cached_client(&SHARED_STREAM_CLIENT, &cache_key) {
+        return Ok(client);
     }
-    let client = reqwest::Client::builder()
+
+    let builder = reqwest::Client::builder()
         // 与 build_client 同理：大文件传输也必须直连 teamserver，
         // 不能落到系统代理上，否则会被代理节点限速或中断。
         .no_proxy()
-        .danger_accept_invalid_certs(true)
-        .danger_accept_invalid_hostnames(true)
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
-        .pool_max_idle_per_host(8)
+        .pool_max_idle_per_host(8);
+    let client = apply_tls_policy(builder, config.cert_fingerprint.as_deref())?
         .build()
         .map_err(|error| format!("failed to build stream http client: {error}"))?;
-    Ok(SHARED_STREAM_CLIENT.get_or_init(|| client).clone())
+    Ok(store_client(&SHARED_STREAM_CLIENT, cache_key, client))
 }
 
 /// 在「连接级失败」时重试一次，其它错误原样返回。
@@ -210,9 +261,16 @@ pub async fn save_connection(
     state: State<'_, ConnectionState>,
     config: ServerConfig,
 ) -> Result<ServerConfig, String> {
+    let raw_fingerprint = config.cert_fingerprint.as_deref().unwrap_or_default().trim();
+    let cert_fingerprint = if raw_fingerprint.is_empty() {
+        None
+    } else {
+        Some(tls::normalize_fingerprint(raw_fingerprint)?)
+    };
     let normalized = ServerConfig {
         base_url: config.base_url.trim().trim_end_matches('/').to_string(),
         api_key: config.api_key.trim().to_string(),
+        cert_fingerprint,
     };
     let saved = state.replace(normalized);
     app.emit(EVENT_CONNECTION_CHANGED, &saved)
@@ -284,7 +342,7 @@ pub async fn probe_connection(config: ServerConfig) -> Result<ProbeResult, Strin
     let url = format!("{base_url}/api/v1/health");
     let started = std::time::Instant::now();
     let response =
-        build_client()?.get(&url).header("x-api-key", config.api_key.trim()).send().await;
+        build_client(&config)?.get(&url).header("x-api-key", config.api_key.trim()).send().await;
     // Instant 的毫秒数远小于 u64 上限，转换只做防御性收敛。
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -336,7 +394,7 @@ pub async fn api_get(state: State<'_, ConnectionState>, path: String) -> Result<
         return Err("teamserver connection is not configured".to_string());
     };
     let url = format!("{}{}", config.base_url, path);
-    let client = build_client()?;
+    let client = build_client(&config)?;
     let response =
         send_with_connect_retry(|| client.get(&url).header("x-api-key", &config.api_key))
             .await
@@ -367,7 +425,7 @@ pub async fn api_get_base64(
         return Err("teamserver connection is not configured".to_string());
     };
     let url = format!("{}{}", config.base_url, path);
-    let client = build_client()?;
+    let client = build_client(&config)?;
     let response =
         send_with_connect_retry(|| client.get(&url).header("x-api-key", &config.api_key))
             .await
@@ -418,7 +476,7 @@ pub async fn api_request(
 
     // 每次重试都要重新构造请求：RequestBuilder 在 send 时被消费。
     // body 按引用读取并在重试时 clone，避免第一次尝试后内容被移走。
-    let client = build_client()?;
+    let client = build_client(&config)?;
     let response = send_with_connect_retry(|| {
         let mut request =
             client.request(request_method.clone(), &url).header("x-api-key", &config.api_key);
@@ -519,7 +577,7 @@ pub async fn api_download(
         return Err("teamserver connection is not configured".to_string());
     };
     let url = format!("{}{}", config.base_url, path);
-    let response = build_client()?
+    let response = build_client(&config)?
         .get(&url)
         .header("x-api-key", &config.api_key)
         .send()
@@ -609,7 +667,7 @@ pub async fn api_download_to(
         return Err("teamserver connection is not configured".to_string());
     };
     let url = format!("{}{}", config.base_url, path);
-    let response = build_client()?
+    let response = build_client(&config)?
         .get(&url)
         .header("x-api-key", &config.api_key)
         .send()
@@ -661,27 +719,31 @@ pub async fn api_download_stream(
         return Err(format!("目标目录不存在或不是目录：{}", target_dir.display()));
     }
 
-    let response =
-        match build_stream_client()?.get(&url).header("x-api-key", &config.api_key).send().await {
-            Ok(response) => response,
-            Err(error) => {
-                let message = format!("request {url} failed: {error}");
-                emit_progress(
-                    &app,
-                    DownloadProgress {
-                        task_id: task_id.clone(),
-                        received_bytes: 0,
-                        total_bytes: 0,
-                        percent: 0,
-                        saved_path: None,
-                        error: Some(message.clone()),
-                        done: false,
-                        failed: true,
-                    },
-                );
-                return Err(message);
-            }
-        };
+    let response = match build_stream_client(&config)?
+        .get(&url)
+        .header("x-api-key", &config.api_key)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            let message = format!("request {url} failed: {error}");
+            emit_progress(
+                &app,
+                DownloadProgress {
+                    task_id: task_id.clone(),
+                    received_bytes: 0,
+                    total_bytes: 0,
+                    percent: 0,
+                    saved_path: None,
+                    error: Some(message.clone()),
+                    done: false,
+                    failed: true,
+                },
+            );
+            return Err(message);
+        }
+    };
 
     let status = response.status();
     if !status.is_success() {

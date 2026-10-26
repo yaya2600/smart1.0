@@ -4,6 +4,10 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
+mod fingerprint;
+
+pub(crate) use fingerprint::{file_fingerprint, source_fingerprint};
+
 use red_cell_common::config::BinaryConfig;
 
 use super::formats::{Architecture, OutputFormat};
@@ -142,12 +146,16 @@ pub(super) struct CacheKey {
 /// - Output format
 /// - Packed binary config bytes embedded in the PE
 /// - Binary-patch configuration applied after compilation
+/// - Source fingerprint of the agent tree (`source_fingerprint`) — editing
+///   agent sources without bumping the teamserver version must invalidate the
+///   entry, otherwise a build silently returns the previous binary
 pub(super) fn compute_cache_key(
     agent_name: &str,
     arch: Architecture,
     format: OutputFormat,
     config_bytes: &[u8],
     binary_patch: Option<&BinaryConfig>,
+    source_fingerprint: &str,
 ) -> Result<CacheKey, serde_json::Error> {
     let mut hasher = Sha256::new();
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
@@ -159,6 +167,9 @@ pub(super) fn compute_cache_key(
     hasher.update(format.cache_tag().as_bytes());
     hasher.update(b"\x00");
     hasher.update(config_bytes);
+    hasher.update(b"\x00");
+    // 源码指纹放在配置之后、binary patch 之前；顺序固定即可，无需语义。
+    hasher.update(source_fingerprint.as_bytes());
     hasher.update(b"\x00");
     if let Some(patch) = binary_patch {
         // serde_json serialization is deterministic for the same data.

@@ -11,6 +11,8 @@ mod api;
 mod local_fs;
 mod logging;
 mod screen_ws;
+// 公开给 examples/ 里的联调探针复用，避免探针另写一份（可能退化的）TLS 配置。
+pub mod tls;
 
 /// 环境变量名：自定义 WebView2 附加浏览器参数。
 ///

@@ -3,6 +3,23 @@ use red_cell_common::config::HeaderConfig;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
+/// 缓存键单测统一使用的固定源码指纹。
+///
+/// 这些用例只验证「其他维度变化 → 键变化」；源码指纹本身的正确性由文件末尾的
+/// `source_fingerprint_*` 用例覆盖，不必在每个用例里重复传参。
+const TEST_SOURCE_FINGERPRINT: &str = "test-source-fingerprint";
+
+/// 以固定源码指纹调用 `compute_cache_key` 的测试包装。
+fn compute_test_cache_key(
+    agent_name: &str,
+    arch: Architecture,
+    format: OutputFormat,
+    config_bytes: &[u8],
+    binary_patch: Option<&BinaryConfig>,
+) -> Result<CacheKey, serde_json::Error> {
+    compute_cache_key(agent_name, arch, format, config_bytes, binary_patch, TEST_SOURCE_FINGERPRINT)
+}
+
 fn test_cache_key(hex: &str, ext: &'static str) -> CacheKey {
     CacheKey { hex: hex.to_owned(), ext }
 }
@@ -13,10 +30,10 @@ fn test_cache_key(hex: &str, ext: &'static str) -> CacheKey {
 fn compute_cache_key_differs_by_architecture() {
     let config_bytes = b"config";
     let key_x64 =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
     let key_x86 =
-        compute_cache_key("demon", Architecture::X86, OutputFormat::Exe, config_bytes, None)
+        compute_test_cache_key("demon", Architecture::X86, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
     assert_ne!(key_x64.hex, key_x86.hex, "x64 and x86 must produce different cache keys");
 }
@@ -25,29 +42,31 @@ fn compute_cache_key_differs_by_architecture() {
 fn compute_cache_key_differs_by_format() {
     let config_bytes = b"config";
     let key_exe =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
     let key_dll =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Dll, config_bytes, None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Dll, config_bytes, None)
             .expect("unwrap");
     assert_ne!(key_exe.hex, key_dll.hex, "Exe and Dll must produce different cache keys");
 }
 
 #[test]
 fn compute_cache_key_differs_by_config_bytes() {
-    let key_a = compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"config-a", None)
-        .expect("unwrap");
-    let key_b = compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"config-b", None)
-        .expect("unwrap");
+    let key_a =
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"config-a", None)
+            .expect("unwrap");
+    let key_b =
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"config-b", None)
+            .expect("unwrap");
     assert_ne!(key_a.hex, key_b.hex, "different config bytes must produce different cache keys");
 }
 
 #[test]
 fn compute_cache_key_ext_matches_format() {
-    let key_exe = compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"c", None)
+    let key_exe = compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"c", None)
         .expect("unwrap");
     let key_bin =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Shellcode, b"c", None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Shellcode, b"c", None)
             .expect("unwrap");
     assert_eq!(key_exe.ext, ".exe");
     assert_eq!(key_bin.ext, ".bin");
@@ -55,9 +74,9 @@ fn compute_cache_key_ext_matches_format() {
 
 #[test]
 fn compute_cache_key_deterministic() {
-    let a = compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"same", None)
+    let a = compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"same", None)
         .expect("unwrap");
-    let b = compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"same", None)
+    let b = compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"same", None)
         .expect("unwrap");
     assert_eq!(a.hex, b.hex, "identical inputs must produce the same cache key");
 }
@@ -69,10 +88,11 @@ fn compute_cache_key_differs_by_binary_patch_presence() {
         replace_strings_x64: std::collections::BTreeMap::new(),
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
-    let key_none = compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", None)
-        .expect("unwrap");
+    let key_none =
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", None)
+            .expect("unwrap");
     let key_some =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
             .expect("unwrap");
     assert_ne!(
         key_none.hex, key_some.hex,
@@ -92,12 +112,22 @@ fn compute_cache_key_differs_by_binary_patch_content() {
         replace_strings_x64: [("old".into(), "new-b".into())].into_iter().collect(),
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
-    let key_a =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_a))
-            .expect("unwrap");
-    let key_b =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_b))
-            .expect("unwrap");
+    let key_a = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_a),
+    )
+    .expect("unwrap");
+    let key_b = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_b),
+    )
+    .expect("unwrap");
     assert_ne!(
         key_a.hex, key_b.hex,
         "different binary_patch content must produce different cache keys"
@@ -128,12 +158,22 @@ fn compute_cache_key_differs_by_header_fields() {
         replace_strings_x64: std::collections::BTreeMap::new(),
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
-    let key_a =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_a))
-            .expect("unwrap");
-    let key_b =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_b))
-            .expect("unwrap");
+    let key_a = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_a),
+    )
+    .expect("unwrap");
+    let key_b = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_b),
+    )
+    .expect("unwrap");
     assert_ne!(
         key_a.hex, key_b.hex,
         "different header magic_mz_x64 must produce different cache keys"
@@ -164,12 +204,22 @@ fn compute_cache_key_differs_by_header_compile_time() {
         replace_strings_x64: std::collections::BTreeMap::new(),
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
-    let key_a =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_a))
-            .expect("unwrap");
-    let key_b =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_b))
-            .expect("unwrap");
+    let key_a = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_a),
+    )
+    .expect("unwrap");
+    let key_b = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_b),
+    )
+    .expect("unwrap");
     assert_ne!(
         key_a.hex, key_b.hex,
         "different header compile_time must produce different cache keys"
@@ -200,12 +250,22 @@ fn compute_cache_key_differs_by_header_image_size() {
         replace_strings_x64: std::collections::BTreeMap::new(),
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
-    let key_a =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_a))
-            .expect("unwrap");
-    let key_b =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_b))
-            .expect("unwrap");
+    let key_a = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_a),
+    )
+    .expect("unwrap");
+    let key_b = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_b),
+    )
+    .expect("unwrap");
     assert_ne!(
         key_a.hex, key_b.hex,
         "different header image_size_x64 must produce different cache keys"
@@ -224,12 +284,22 @@ fn compute_cache_key_differs_by_replace_strings_x86() {
         replace_strings_x64: std::collections::BTreeMap::new(),
         replace_strings_x86: [("old".into(), "new-b".into())].into_iter().collect(),
     };
-    let key_a =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_a))
-            .expect("unwrap");
-    let key_b =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch_b))
-            .expect("unwrap");
+    let key_a = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_a),
+    )
+    .expect("unwrap");
+    let key_b = compute_test_cache_key(
+        "demon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch_b),
+    )
+    .expect("unwrap");
     assert_ne!(
         key_a.hex, key_b.hex,
         "different replace_strings_x86 must produce different cache keys"
@@ -252,10 +322,10 @@ fn compute_cache_key_stable_for_identical_binary_patch() {
         replace_strings_x86: [("e".into(), "f".into())].into_iter().collect(),
     };
     let key_1 =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
             .expect("unwrap");
     let key_2 =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
             .expect("unwrap");
     assert_eq!(
         key_1.hex, key_2.hex,
@@ -277,38 +347,56 @@ fn compute_cache_key_all_dimensions_distinct() {
     // Generate keys varying exactly one dimension at a time from a baseline.
     let keys: Vec<String> = vec![
         // baseline
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, config, None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config, None)
             .expect("unwrap")
             .hex,
         // vary arch
-        compute_cache_key("demon", Architecture::X86, OutputFormat::Exe, config, None)
+        compute_test_cache_key("demon", Architecture::X86, OutputFormat::Exe, config, None)
             .expect("unwrap")
             .hex,
         // vary format
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Dll, config, None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Dll, config, None)
             .expect("unwrap")
             .hex,
-        compute_cache_key("demon", Architecture::X64, OutputFormat::ServiceExe, config, None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::ServiceExe, config, None)
             .expect("unwrap")
             .hex,
-        compute_cache_key("demon", Architecture::X64, OutputFormat::ReflectiveDll, config, None)
+        compute_test_cache_key(
+            "demon",
+            Architecture::X64,
+            OutputFormat::ReflectiveDll,
+            config,
+            None,
+        )
+        .expect("unwrap")
+        .hex,
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Shellcode, config, None)
             .expect("unwrap")
             .hex,
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Shellcode, config, None)
-            .expect("unwrap")
-            .hex,
-        compute_cache_key("demon", Architecture::X64, OutputFormat::StagedShellcode, config, None)
-            .expect("unwrap")
-            .hex,
-        compute_cache_key("demon", Architecture::X64, OutputFormat::RawShellcode, config, None)
-            .expect("unwrap")
-            .hex,
+        compute_test_cache_key(
+            "demon",
+            Architecture::X64,
+            OutputFormat::StagedShellcode,
+            config,
+            None,
+        )
+        .expect("unwrap")
+        .hex,
+        compute_test_cache_key(
+            "demon",
+            Architecture::X64,
+            OutputFormat::RawShellcode,
+            config,
+            None,
+        )
+        .expect("unwrap")
+        .hex,
         // vary config bytes
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"other", None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"other", None)
             .expect("unwrap")
             .hex,
         // vary binary_patch
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, config, Some(&patch))
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config, Some(&patch))
             .expect("unwrap")
             .hex,
     ];
@@ -327,10 +415,10 @@ fn compute_cache_key_all_dimensions_distinct() {
 fn compute_cache_key_differs_by_agent_name() {
     let config_bytes = b"config";
     let key_demon =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
+        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
     let key_archon =
-        compute_cache_key("archon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
     assert_ne!(
         key_demon.hex, key_archon.hex,
@@ -610,4 +698,84 @@ async fn payload_cache_flush_returns_zero_for_nonexistent_dir()
     let removed = cache.flush().await?;
     assert_eq!(removed, 0);
     Ok(())
+}
+
+// ── source_fingerprint tests ─────────────────────────────────────────
+
+/// 在临时目录里写一个源码文件并返回临时目录句柄。
+fn write_source_tree(contents: &[(&str, &[u8])]) -> TempDir {
+    let dir = TempDir::new().expect("temp dir");
+    for (relative, bytes) in contents {
+        let path = dir.path().join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(&path, bytes).expect("write source file");
+    }
+    dir
+}
+
+#[test]
+fn source_fingerprint_changes_when_source_changes() {
+    let dir = write_source_tree(&[("src/core/Agent.c", b"int main(void) { return 0; }")]);
+    let before = source_fingerprint(dir.path()).expect("compute");
+    std::fs::write(dir.path().join("src/core/Agent.c"), b"int main(void) { return 1; }")
+        .expect("rewrite");
+    let after = source_fingerprint(dir.path()).expect("compute");
+    assert_ne!(before, after, "源码内容变化后指纹必须变化");
+}
+
+#[test]
+fn source_fingerprint_stable_for_identical_content() {
+    let a = write_source_tree(&[("src/core/Agent.c", b"same"), ("include/Agent.h", b"header")]);
+    let b = write_source_tree(&[("src/core/Agent.c", b"same"), ("include/Agent.h", b"header")]);
+    assert_eq!(
+        source_fingerprint(a.path()).expect("compute a"),
+        source_fingerprint(b.path()).expect("compute b"),
+        "相同内容（即使目录不同）必须得到相同指纹"
+    );
+}
+
+#[test]
+fn source_fingerprint_detects_added_and_removed_files() {
+    let dir = write_source_tree(&[("src/core/Agent.c", b"body")]);
+    let before = source_fingerprint(dir.path()).expect("compute");
+    std::fs::write(dir.path().join("src/core/Extra.c"), b"extra").expect("add file");
+    let added = source_fingerprint(dir.path()).expect("compute");
+    assert_ne!(before, added, "新增文件后指纹必须变化");
+    std::fs::remove_file(dir.path().join("src/core/Extra.c")).expect("remove file");
+    let removed = source_fingerprint(dir.path()).expect("compute");
+    assert_eq!(before, removed, "删除新增文件后指纹必须回到原值");
+}
+
+#[test]
+fn source_fingerprint_ignores_build_output_directories() {
+    let dir = write_source_tree(&[("src/core/Agent.c", b"body")]);
+    let before = source_fingerprint(dir.path()).expect("compute");
+    std::fs::create_dir_all(dir.path().join("target/release")).expect("create target");
+    std::fs::write(dir.path().join("target/release/agent.exe"), b"artifact").expect("write");
+    let after = source_fingerprint(dir.path()).expect("compute");
+    assert_eq!(before, after, "构建产物目录不应影响源码指纹");
+}
+
+#[test]
+fn file_fingerprint_changes_with_content() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("MainStager.c");
+    std::fs::write(&path, b"template-a").expect("write");
+    let before = file_fingerprint(&path).expect("compute");
+    std::fs::write(&path, b"template-b").expect("rewrite");
+    let after = file_fingerprint(&path).expect("compute");
+    assert_ne!(before, after, "模板内容变化后指纹必须变化");
+}
+
+#[test]
+fn compute_cache_key_differs_by_source_fingerprint() {
+    let key_a =
+        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", None, "fp-a")
+            .expect("unwrap");
+    let key_b =
+        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", None, "fp-b")
+            .expect("unwrap");
+    assert_ne!(key_a.hex, key_b.hex, "源码指纹变化后缓存键必须变化");
 }

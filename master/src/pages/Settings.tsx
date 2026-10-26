@@ -49,6 +49,8 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
   const [baseUrl, setBaseUrl] = useState(connection.baseUrl);
   // API Key 输入值
   const [apiKey, setApiKey] = useState(connection.apiKey);
+  // 叶子证书 SHA-256 指纹；空串表示按系统 CA 校验
+  const [certFingerprint, setCertFingerprint] = useState(connection.certFingerprint);
   // 是否明文显示 API Key
   const [showKey, setShowKey] = useState(false);
   // 探测进行中
@@ -69,7 +71,7 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
 
   /** 校验当前表单；失败时写入字段错误并返回 null。 */
   const checkedInput = () => {
-    const result = validateConnection({ baseUrl, apiKey });
+    const result = validateConnection({ baseUrl, apiKey, certFingerprint });
     if (!result.ok) {
       setFieldError({ field: result.field, message: result.error });
       return null;
@@ -127,12 +129,15 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
   const handleReset = () => {
     setBaseUrl(connection.baseUrl);
     setApiKey(connection.apiKey);
+    setCertFingerprint(connection.certFingerprint);
     setFieldError(null);
     setProbe(null);
   };
 
   const urlError = fieldError?.field === "baseUrl" ? fieldError.message : undefined;
   const keyError = fieldError?.field === "apiKey" ? fieldError.message : undefined;
+  const fingerprintError =
+    fieldError?.field === "fingerprint" ? fieldError.message : undefined;
 
   return (
     <section className="panel settings-panel" aria-label="系统设置">
@@ -225,6 +230,35 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
                   <p className="form-hint">来自 profile 的 Api 块，请求时放入 x-api-key 头。</p>
                 ) : null}
               </div>
+
+              <div className="field">
+                <label htmlFor="settingsCertFingerprint">证书 SHA-256 指纹（可选）</label>
+                <input
+                  id="settingsCertFingerprint"
+                  className={["mono", fingerprintError ? "is-invalid" : ""]
+                    .filter(Boolean)
+                    .join(" ")}
+                  value={certFingerprint}
+                  placeholder="C7:F7:8C:D4:...（留空则按系统 CA 校验）"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={fingerprintError ? "true" : undefined}
+                  onChange={(event) => {
+                    setCertFingerprint(event.target.value);
+                    if (fieldError?.field === "fingerprint") setFieldError(null);
+                  }}
+                />
+                <p className={fingerprintError ? "field-error is-visible" : "field-error"}>
+                  {fingerprintError ?? ""}
+                </p>
+                {!fingerprintError ? (
+                  <p className="form-hint">
+                    自签证书必须填写叶子证书指纹；可从
+                    {" "}<code>openssl x509 -fingerprint -sha256 -noout -in cert.pem</code>{" "}
+                    获取，允许带冒号。
+                  </p>
+                ) : null}
+              </div>
             </div>
 
             {/* 探测结果：成功绿色、失败红色，不用 Toast，避免结果一闪而过 */}
@@ -245,7 +279,9 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
               <span className="settings-dirty">
                 {saving
                   ? "正在写入连接配置…"
-                  : baseUrl.trim() !== connection.baseUrl || apiKey.trim() !== connection.apiKey
+                  : baseUrl.trim() !== connection.baseUrl ||
+                      apiKey.trim() !== connection.apiKey ||
+                      certFingerprint.trim() !== connection.certFingerprint
                     ? "有未保存的修改"
                     : "与当前生效配置一致"}
               </span>
@@ -267,6 +303,10 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
               <div>
                 <dt>认证方式</dt>
                 <dd>API Key（x-api-key 头）</dd>
+              </div>
+              <div>
+                <dt>TLS 校验</dt>
+                <dd>{connection.certFingerprint ? "固定证书指纹" : "系统 CA"}</dd>
               </div>
               <div>
                 <dt>连接状态</dt>
@@ -313,7 +353,9 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
       <footer className="panel-foot">
         <span>保存后立即生效，无需重启 master。</span>
         <span className="foot-meta">
-          <span>自签证书：TLS 校验已关闭</span>
+          <span>
+            {connection.certFingerprint ? "TLS：固定证书指纹" : "TLS：系统 CA 校验"}
+          </span>
           <span className="foot-sep" aria-hidden="true" />
           <span>轮询周期 8 秒</span>
         </span>

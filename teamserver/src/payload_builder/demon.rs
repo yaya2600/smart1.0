@@ -17,7 +17,7 @@ use super::build_defs::{
     build_stager_defines, default_compiler_flags, generate_archon_export_name, main_args,
     stager_cache_bytes,
 };
-use super::cache::compute_cache_key;
+use super::cache::{compute_cache_key, file_fingerprint, source_fingerprint};
 use super::compiler::{asm_sources, c_sources, run_command};
 use super::demon_config::pack_config;
 use super::formats::{Architecture, OutputFormat};
@@ -350,13 +350,19 @@ impl PayloadBuilderService {
         F: FnMut(BuildProgress),
     {
         let stager_key_bytes = stager_cache_bytes(listener)?;
-        // Staged shellcode stagers are always built from the Demon source tree.
+        // Staged shellcode stagers are always built from the Demon source tree,
+        // and the stager C template lives outside that tree — both must be in
+        // the key, otherwise editing either one keeps returning the old stager.
+        let source_fp = source_fingerprint(&self.inner.source_root)?;
+        let template_fp = file_fingerprint(&self.inner.stager_template)?;
+        let combined_fp = format!("{source_fp}:{template_fp}");
         let cache_key = compute_cache_key(
             "demon",
             architecture,
             OutputFormat::StagedShellcode,
             &stager_key_bytes,
             None,
+            &combined_fp,
         )?;
 
         if let Some(cached) = self.inner.cache.get(&cache_key).await {

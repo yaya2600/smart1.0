@@ -13,7 +13,7 @@ pub(crate) mod rust_agent;
 mod toolchain;
 
 pub use cache::PayloadCache;
-use cache::compute_cache_key;
+use cache::{compute_cache_key, source_fingerprint};
 pub use compiler::parse_compiler_diagnostic;
 use demon_config::{
     demon_config_for_rust_agent_build, merged_request_config, pack_config,
@@ -426,6 +426,16 @@ impl PayloadBuilderService {
         let uncacheable_archon_dll = agent_name == "archon"
             && matches!(format, OutputFormat::Dll | OutputFormat::ReflectiveDll);
 
+        // 源码指纹参与缓存键：只改 agent 源码、不动版本号时键也必须变化，
+        // 否则会命中上一次的产物，让回归测试测到旧包。源码树只有几 MB，
+        // 每次请求遍历一次的代价远小于一次误判。
+        let source_fp = source_fingerprint(source_root)?;
+        tracing::debug!(
+            agent = agent_name,
+            fingerprint = %source_fp,
+            "computed payload cache source fingerprint"
+        );
+
         let cache_key = if uncacheable_archon_dll {
             None
         } else {
@@ -435,6 +445,7 @@ impl PayloadBuilderService {
                 format,
                 &config_bytes,
                 self.inner.binary_patch.as_ref(),
+                &source_fp,
             )?)
         };
 

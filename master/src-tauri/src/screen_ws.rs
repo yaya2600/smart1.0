@@ -67,8 +67,10 @@ pub async fn screen_ws_open(
         listener.local_addr().map_err(|error| format!("无法读取屏幕回环端口：{error}"))?.port();
 
     let api_key = config.api_key;
+    let cert_fingerprint = config.cert_fingerprint;
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = run_proxy_once(listener, upstream_url, api_key).await {
+        if let Err(error) = run_proxy_once(listener, upstream_url, api_key, cert_fingerprint).await
+        {
             warn!(%error, "屏幕回环代理结束");
         }
     });
@@ -107,6 +109,7 @@ async fn run_proxy_once(
     listener: TcpListener,
     upstream_url: String,
     api_key: String,
+    cert_fingerprint: Option<String>,
 ) -> Result<(), String> {
     let (browser_stream, browser_peer) = timeout(BROWSER_ACCEPT_TIMEOUT, listener.accept())
         .await
@@ -121,7 +124,8 @@ async fn run_proxy_once(
         .await
         .map_err(|error| format!("浏览器 WebSocket 握手失败：{error}"))?;
 
-    let mut upstream = connect_upstream(&upstream_url, &api_key).await?;
+    let mut upstream =
+        connect_upstream(&upstream_url, &api_key, cert_fingerprint.as_deref()).await?;
 
     // 上游认证必须在任何帧之前发出；teamserver 要求首帧就是 auth JSON。
     let auth = serde_json::json!({ "type": "auth", "api_key": api_key }).to_string();
@@ -202,10 +206,14 @@ async fn run_proxy_once(
     Ok(())
 }
 
-/// 连接 teamserver 屏幕端点；`wss://` 使用关闭证书校验的 rustls 配置。
+/// 连接 teamserver 屏幕端点。
+///
+/// `wss://` 且配置了指纹时只信任指定叶子证书；未配置指纹时按系统 CA 校验。
+/// 不存在“跳过所有校验”的分支。
 async fn connect_upstream(
     url: &str,
     _api_key: &str,
+    cert_fingerprint: Option<&str>,
 ) -> Result<
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     String,
@@ -216,9 +224,15 @@ async fn connect_upstream(
         .map_err(|error| format!("构造屏幕 WebSocket 请求失败：{error}"))?;
 
     // 只有 wss 才需要 TLS 连接器；ws 走明文，传 None 让底层用默认实现。
+    // None 连接器在 wss 下表示 tokio-tungstenite 使用系统 CA 校验。
     let connector = if url.starts_with("wss://") {
-        let config = no_verify_client_config()?;
-        Some(Connector::Rustls(Arc::new(config)))
+        match cert_fingerprint.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(fingerprint) => {
+                let config = crate::tls::build_pinned_client_config(fingerprint)?;
+                Some(Connector::Rustls(Arc::new(config)))
+            }
+            None => None,
+        }
     } else {
         None
     };
@@ -231,75 +245,6 @@ async fn connect_upstream(
 
     debug!(status = response.status().as_u16(), %url, "屏幕上游握手完成");
     Ok(socket)
-}
-
-/// 构造「不校验证书链与主机名」的 rustls 配置。
-///
-/// teamserver 使用现场生成的自签证书，master 的 REST 代理同样关闭了校验
-/// （见 `api.rs` 的 `build_client`）。生产环境应换成固定证书指纹校验。
-fn no_verify_client_config() -> Result<rustls::ClientConfig, String> {
-    let provider = rustls::crypto::ring::default_provider();
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
-        .map_err(|error| format!("初始化 TLS 协议版本失败：{error}"))?;
-
-    Ok(builder
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoCertificateVerification::new()))
-        .with_no_client_auth())
-}
-
-/// 无条件接受任意服务端证书的校验器。
-///
-/// 仅用于自签部署；签名验证仍交给 rustls 的默认算法，避免连 TLS 完整性
-/// 都一起关掉。
-#[derive(Debug)]
-struct NoCertificateVerification {
-    /// rustls 支持的签名算法集合，用于校验握手签名。
-    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
-}
-
-impl NoCertificateVerification {
-    fn new() -> Self {
-        Self {
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        }
-    }
-}
-
-impl rustls::client::danger::ServerCertVerifier for NoCertificateVerification {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
-        _server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.algorithms.supported_schemes()
-    }
 }
 
 /// 把一帧转发给另一端；失败只记日志并返回 false，由调用方结束循环。
