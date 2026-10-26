@@ -16,6 +16,7 @@ use ai_core::error::{ErrorCode, ToolError};
 use ai_core::policy;
 use ai_core::result::ResultStore;
 use ai_core::tool::{self, ToolContext};
+use ai_core::workspace;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -86,6 +87,21 @@ pub async fn serve(
     // 下载目录只解析一次：环境变量在进程生命周期内视为不变，
     // 也让测试夹具可以注入临时目录而不修改进程环境。
     let download_dir = approval::download_dir_from_env();
+    // 工作区根目录同样只解析一次；显式配置坏掉时保持 None，
+    // 让 file_upload 在创建审批之前 fail-closed，而不是退回当前目录。
+    let workspace_root = match workspace::resolve_root_from_env() {
+        Ok(root) => {
+            tracing::info!(
+                workspace = %root.display(),
+                "工作区根目录就绪（file_upload 只能读取其内部文件）"
+            );
+            Some(root)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "工作区根目录不可用，file_upload 将被拒绝");
+            None
+        }
+    };
     let ctx = ToolContext {
         client: &client,
         approvals: &approvals,
@@ -94,6 +110,7 @@ pub async fn serve(
         session_id: &session_id,
         calls: &calls,
         download_dir: &download_dir,
+        workspace_root: workspace_root.as_deref(),
         write_tools,
     };
 
@@ -480,6 +497,8 @@ mod tests {
                 session_id: &self.session_id,
                 calls: &self.calls,
                 download_dir: &self.download_dir,
+                // 夹具把临时目录同时当作工作区，上传测试可在其中创建源文件。
+                workspace_root: Some(self._dir.path()),
                 write_tools,
             }
         }
@@ -1641,10 +1660,6 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let bytes = b"upload-probe-bytes";
-        let source_dir = tempfile::TempDir::new().unwrap();
-        let source_path = source_dir.path().join("probe.bin");
-        std::fs::write(&source_path, bytes).unwrap();
-
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/api/v1/agents/0000002A/upload"))
@@ -1657,6 +1672,9 @@ mod tests {
             .await;
 
         let fixture = Fixture::new(&server.uri());
+        // 夹具的临时目录就是工作区：源文件必须放在里面才能通过边界校验。
+        let source_path = fixture._dir.path().join("probe.bin");
+        std::fs::write(&source_path, bytes).unwrap();
         let arguments = json!({
             "agent_id": "0000002A",
             "source_path": source_path.to_string_lossy(),
@@ -1859,8 +1877,7 @@ mod tests {
     async fn file_upload_rejects_missing_source_without_creating_approval() {
         // 负向：源文件不存在时必须在创建审批之前失败，避免产生注定失败的待办。
         let fixture = unused_client();
-        let dir = tempfile::TempDir::new().unwrap();
-        let missing = dir.path().join("missing.bin");
+        let missing = fixture._dir.path().join("missing.bin");
         let response = request(
             &fixture,
             json!({
@@ -1882,6 +1899,90 @@ mod tests {
         assert_eq!(response["result"]["isError"], true);
         assert_eq!(error_code_of(&response), "INVALID_ARGS");
         assert!(fixture.approvals.list(10).unwrap().is_empty(), "参数失败不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn file_upload_rejects_source_outside_workspace_without_creating_approval() {
+        // 负向：工作区外的绝对路径必须在创建审批之前拒绝，避免模型借审批单探测本机文件。
+        let fixture = unused_client();
+        let outside = tempfile::TempDir::new().unwrap();
+        let source = outside.path().join("outside.bin");
+        std::fs::write(&source, b"outside-workspace").unwrap();
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 76,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "source_path": source.to_string_lossy(),
+                        "remote_path": "C:\\Temp\\outside.bin"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(error_code_of(&response), "POLICY_DENIED");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "越界路径不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn file_upload_rejects_parent_traversal_without_creating_approval() {
+        // 负向：相对路径里的 .. 属于语法错误，直接拒绝，不做“先越界再算回来”的尝试。
+        let fixture = unused_client();
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 77,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "source_path": "../outside.bin",
+                        "remote_path": "C:\\Temp\\outside.bin"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(error_code_of(&response), "INVALID_ARGS");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "路径语法错误不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn file_upload_rejects_when_workspace_root_is_unavailable() {
+        // 负向：根目录不可用时必须 fail-closed，不能退回当前目录或直接读文件。
+        let fixture = unused_client();
+        let source = fixture._dir.path().join("probe.bin");
+        std::fs::write(&source, b"probe").unwrap();
+        let mut ctx = fixture.ctx();
+        ctx.workspace_root = None;
+
+        let request_value = json!({
+            "jsonrpc": "2.0",
+            "id": 78,
+            "method": "tools/call",
+            "params": {
+                "name": "file_upload",
+                "arguments": {
+                    "agent_id": "0000002A",
+                    "source_path": source.to_string_lossy(),
+                    "remote_path": "C:\\Temp\\probe.bin"
+                }
+            }
+        });
+        let response = handle_message(&ctx, &request_value.to_string()).await.unwrap();
+
+        assert_eq!(error_code_of(&response), "POLICY_DENIED");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "根目录不可用不得创建审批");
     }
 
     #[tokio::test]

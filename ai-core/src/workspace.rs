@@ -29,6 +29,8 @@ const CODE_INVALID: &str = "PATH_INVALID";
 const CODE_ESCAPE: &str = "PATH_ESCAPE";
 /// 无法解析工作区根目录时的错误码。
 const CODE_WORKSPACE_UNAVAILABLE: &str = "WORKSPACE_UNAVAILABLE";
+/// 工作区根目录环境变量；未设置时回退到 MCP 进程当前目录。
+pub const ENV_WORKSPACE_ROOT: &str = "RC_AI_WORKSPACE";
 
 /// 路径校验失败原因。
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -145,6 +147,40 @@ pub fn assert_within_workspace(root: &Path, relative: &str) -> Result<PathBuf, P
         });
     }
     Ok(resolved)
+}
+
+/// 从环境变量解析工作区根目录。
+///
+/// **fail-closed**：显式设置但为空、路径不存在、不是目录或无法 canonicalize 时
+/// 一律返回 [`PathViolation::WorkspaceUnavailable`]，不会悄悄退回当前目录。
+/// 只有完全未设置时才使用进程当前目录，保持 MCP 在默认配置下可用。
+pub fn resolve_root_from_env() -> Result<PathBuf, PathViolation> {
+    let configured = std::env::var_os(ENV_WORKSPACE_ROOT).map(PathBuf::from);
+    let fallback = std::env::current_dir().ok();
+    resolve_root(configured.as_deref(), fallback.as_deref())
+}
+
+/// 解析根目录候选值的纯函数，便于测试“空值不得回退”的约定。
+fn resolve_root(
+    configured: Option<&Path>,
+    fallback: Option<&Path>,
+) -> Result<PathBuf, PathViolation> {
+    let candidate = match configured {
+        Some(path) if !path.as_os_str().is_empty() => path,
+        // 显式空值属于配置错误，即使当前目录可用也不能放行。
+        Some(_) => return Err(PathViolation::WorkspaceUnavailable),
+        None => fallback.ok_or(PathViolation::WorkspaceUnavailable)?,
+    };
+    canonical_workspace_root(candidate)
+}
+
+/// 把候选路径解析成真实目录；文件、缺失路径或权限不足都按不可用处理。
+fn canonical_workspace_root(candidate: &Path) -> Result<PathBuf, PathViolation> {
+    let canonical = candidate.canonicalize().map_err(|_| PathViolation::WorkspaceUnavailable)?;
+    if !canonical.is_dir() {
+        return Err(PathViolation::WorkspaceUnavailable);
+    }
+    Ok(canonical)
 }
 
 /// 找到最近的存在祖先并 canonicalize，再把不存在的尾段拼回去。
@@ -315,6 +351,37 @@ mod tests {
             let _ = (target, link);
             false
         }
+    }
+
+    #[test]
+    fn workspace_root_must_be_an_existing_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let expected = dir.path().canonicalize().expect("canonical root");
+        assert_eq!(canonical_workspace_root(dir.path()), Ok(expected));
+
+        let file = dir.path().join("not-a-directory.txt");
+        std::fs::write(&file, b"x").expect("write");
+        assert_eq!(canonical_workspace_root(&file), Err(PathViolation::WorkspaceUnavailable));
+        assert_eq!(
+            canonical_workspace_root(&dir.path().join("missing")),
+            Err(PathViolation::WorkspaceUnavailable)
+        );
+    }
+
+    #[test]
+    fn empty_configured_root_never_falls_back_to_current_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            resolve_root(Some(Path::new("")), Some(dir.path())),
+            Err(PathViolation::WorkspaceUnavailable)
+        );
+    }
+
+    #[test]
+    fn unset_root_uses_fallback_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let expected = dir.path().canonicalize().expect("canonical root");
+        assert_eq!(resolve_root(None, Some(dir.path())), Ok(expected));
     }
 
     #[test]

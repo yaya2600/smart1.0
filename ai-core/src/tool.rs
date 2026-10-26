@@ -9,7 +9,7 @@
 //! 写工具的 token 绑定工具名、规范化参数哈希、操作员、MCP 会话与 agent，
 //! 任何一项不一致都拒绝执行；执行成功即作废，不能重放。
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -29,6 +29,7 @@ use crate::client::TeamserverClient;
 use crate::error::{ErrorCode, ToolError};
 use crate::policy::{self, RiskLevel};
 use crate::result::{INLINE_MAX_BYTES, MAX_PAGE_BYTES, ReadMode, ResultStore};
+use crate::workspace::{self, PathViolation};
 
 /// 工具名：teamserver 健康状态 + 当前操作员。
 pub const TOOL_SMARTLINK_STATUS: &str = "smartlink_status";
@@ -201,6 +202,10 @@ pub struct ToolContext<'a> {
     pub calls: &'a CallLogStore,
     /// 下载目录；进程启动时按环境变量解析一次，测试可注入临时目录。
     pub download_dir: &'a Path,
+    /// 工作区根目录；`None` 表示根目录不可用，`file_upload` 必须拒绝读取本地文件。
+    ///
+    /// 传入前必须已 canonicalize，否则符号链接边界判断可能失真。
+    pub workspace_root: Option<&'a Path>,
     /// 写工具总开关；关闭时 MCP 层直接拒绝写工具并隐藏其定义。
     pub write_tools: bool,
 }
@@ -413,7 +418,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     },
                     "source_path": {
                         "type": "string",
-                        "description": "本机文件绝对路径"
+                        "description": "本机工作区内的文件路径；绝对路径，或相对 RC_AI_WORKSPACE 的路径"
                     },
                     "remote_path": {
                         "type": "string",
@@ -1145,6 +1150,57 @@ fn output_matches_task(entry: &Value, task_id: &str) -> bool {
     };
     entry.get("request_id").and_then(Value::as_u64) == Some(u64::from(expected))
 }
+/// 解析上传源路径，并把它钉死在配置的工作区内。
+///
+/// 绝对路径先 canonicalize（源文件必须存在）再比较真实前缀；相对路径交给
+/// [`workspace::assert_within_workspace`]，同时拒绝 `..`、反斜杠和符号链接逃逸。
+/// 任何失败都发生在创建审批之前，模型无法借审批单探测工作区外的文件。
+fn resolve_upload_source(ctx: &ToolContext<'_>, source_path: &str) -> Result<PathBuf, ToolError> {
+    let Some(root) = ctx.workspace_root else {
+        return Err(ToolError::new(
+            ErrorCode::PolicyDenied,
+            "工作区根目录不可用，拒绝读取本地文件；请检查 RC_AI_WORKSPACE",
+        ));
+    };
+
+    let raw = Path::new(source_path);
+    if raw.is_absolute() {
+        let canonical_root = root.canonicalize().map_err(|_| {
+            ToolError::new(
+                ErrorCode::PolicyDenied,
+                "工作区根目录不可用，拒绝读取本地文件；请检查 RC_AI_WORKSPACE",
+            )
+        })?;
+        let canonical_source = raw.canonicalize().map_err(|error| {
+            ToolError::invalid_args(format!("读取本地文件 {source_path} 失败：{error}"))
+        })?;
+        if !canonical_source.starts_with(&canonical_root) {
+            return Err(ToolError::new(
+                ErrorCode::PolicyDenied,
+                format!("上传源文件不在工作区内：{source_path}"),
+            ));
+        }
+        Ok(canonical_source)
+    } else {
+        workspace::assert_within_workspace(root, source_path)
+            .map_err(workspace_violation_to_tool_error)
+    }
+}
+
+/// 把工作区校验失败映射成稳定错误码。
+///
+/// 语法错误属于调用方参数问题，返回 `INVALID_ARGS`；真实越界或根目录不可用
+/// 属于策略拒绝，返回 `POLICY_DENIED`，两者都不能创建审批。
+fn workspace_violation_to_tool_error(violation: PathViolation) -> ToolError {
+    let message = format!("上传源路径校验失败：{violation}");
+    match violation {
+        PathViolation::EscapesWorkspace { .. } | PathViolation::WorkspaceUnavailable => {
+            ToolError::new(ErrorCode::PolicyDenied, message)
+        }
+        _ => ToolError::invalid_args(message),
+    }
+}
+
 /// `file_upload`：读本机文件 → base64 → 投递上传任务。
 async fn file_upload(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolData, ToolError> {
     let agent_id = args.required_agent_id()?;
@@ -1154,17 +1210,20 @@ async fn file_upload(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolD
     let raw = args.original().clone();
     args.finish()?;
 
-    // 先在本地确认文件可读、大小合法，避免创建一条注定失败的审批。
-    let metadata = tokio::fs::metadata(&source_path).await.map_err(|error| {
-        ToolError::invalid_args(format!("读取本地文件 {source_path} 失败：{error}"))
+    // 先在本地确认路径落在工作区内、文件可读、大小合法，
+    // 避免创建一条注定失败或越权的审批。
+    let local = resolve_upload_source(ctx, &source_path)?;
+    let local_text = local.to_string_lossy().into_owned();
+    let metadata = tokio::fs::metadata(&local).await.map_err(|error| {
+        ToolError::invalid_args(format!("读取本地文件 {local_text} 失败：{error}"))
     })?;
     if !metadata.is_file() {
-        return Err(ToolError::invalid_args(format!("本地路径 {source_path} 不是普通文件")));
+        return Err(ToolError::invalid_args(format!("本地路径 {local_text} 不是普通文件")));
     }
     let size = metadata.len();
     if size > MAX_UPLOAD_BYTES {
         return Err(ToolError::invalid_args(format!(
-            "文件 {source_path} 有 {size} 字节，超过上传上限 {MAX_UPLOAD_BYTES} 字节"
+            "文件 {local_text} 有 {size} 字节，超过上传上限 {MAX_UPLOAD_BYTES} 字节"
         )));
     }
 
@@ -1172,20 +1231,24 @@ async fn file_upload(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolD
         tool: TOOL_FILE_UPLOAD,
         risk: RiskLevel::Confirm,
         args: raw,
-        summary: format!("上传本机文件到 agent {agent_id} 的 {remote_path}（{size} 字节）"),
+        summary: format!(
+            "上传本机文件 {local_text} 到 agent {agent_id} 的 {remote_path}（{size} 字节）"
+        ),
         agent_id: Some(agent_id.clone()),
         target: None,
     };
 
-    let local = source_path.clone();
+    let read_path = local;
+    let response_source = local_text;
     let remote = remote_path.clone();
     run_write_tool(ctx, plan, consent, move || async move {
-        let bytes = match tokio::fs::read(&local).await {
+        let bytes = match tokio::fs::read(&read_path).await {
             Ok(bytes) => bytes,
             Err(error) => {
                 return WriteOutcome {
                     result: Err(ToolError::invalid_args(format!(
-                        "读取本地文件 {local} 失败：{error}"
+                        "读取本地文件 {} 失败：{error}",
+                        read_path.display()
                     ))),
                     dispatched: false,
                 };
@@ -1206,7 +1269,7 @@ async fn file_upload(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolD
                 result: Ok(ToolData::plain(json!({
                     "task_id": queued.get("task_id").cloned().unwrap_or(Value::Null),
                     "queued": queued,
-                    "source_path": local,
+                    "source_path": response_source,
                     "remote_path": remote,
                     "size_bytes": bytes.len(),
                 }))),

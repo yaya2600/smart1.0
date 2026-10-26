@@ -24,7 +24,7 @@
 | `ai-core/src/compress.rs` | `runtime/src/summary_compression.rs` | 摘要折叠空白、大小写不敏感去重、按优先级（结论 > 小节 > 细节）选行、超预算省略提示 | 9 |
 | `ai-core/src/context.rs` | `runtime/src/compact.rs`、`runtime/src/conversation.rs` | 四层上下文（系统提示 / 摘要 / 近期原文 / 工具句柄）、抽取式折叠、工具调用与结果不拆散、句柄渲染 | 12 |
 | `ai-core/src/loop_guard.rs` | `runtime/src/conversation.rs` | 迭代上限、连续相同调用检测、粘性中断、插话（steering）队列与统一收尾判定 | 13 |
-| `ai-core/src/workspace.rs` | `claw-analog/src/lib.rs`（`validate_rel_path` L1616、`assert_workspace_path` L1640） | 相对路径语法白名单、`..`/绝对路径/反斜杠拒绝、符号链接逃逸检测 | 14 |
+| `ai-core/src/workspace.rs` | `claw-analog/src/lib.rs`（`validate_rel_path` L1616、`assert_workspace_path` L1640） | 相对路径语法白名单、`..`/绝对路径/反斜杠拒绝、符号链接逃逸检测；`file_upload` 源路径限制（`RC_AI_WORKSPACE`，fail-closed） | 17 |
 | `ai-core/src/scope.rs` | `runtime/src/approval_tokens.rs` | 审批凭证作用域精确匹配、`max_uses`、执行者绑定、委托只能收窄、固定校验顺序 | 14 |
 | `ai-core/src/command_risk.rs` | `runtime/src/bash_validation.rs`（`classify_command`、`check_destructive`、`extract_first_command`） | exec 命令语义分类（只读/写/破坏性/网络/进程/包管理/系统管理/未知）、风险信号分级、删根精确判定、带值选项跳过 | 24 |
 | `ai-core/src/permission_rules.rs` | `runtime/src/permissions.rs`（`authorize_with_context`、`PermissionRule`、`find_matching_rule`） | 规则语法 `tool` / `tool(*)` / `tool(exact)` / `tool(prefix:*)`、转义、固定判定顺序（allow 不绕过 ask） | 26 |
@@ -32,7 +32,7 @@
 | `ai-core/src/line_range.rs` | `runtime/src/line_range_selector.rs`（`parse_selector`、`parse_single_range`、`merge_ranges`） | 行选择器（单行 / `a-b` / `a+n` / 多段合并 / `raw` / 冲突块）、按上限截断并标记 | 27 |
 | `ai-core/src/recovery.rs` | `runtime/src/recovery_recipes.rs`（`recipe_for`、`attempt_recovery`、`RecoveryLedgerEntry`） | 8 类失败场景 → 恢复配方、只自动试一次、步骤失败即停、状态与结构化记录 | 18 |
 
-合计新增 184 个单元测试（第一轮 68 + 第二轮 71 + 第三轮 45）。
+合计新增 187 个单元测试（第一轮 68 + 第二轮 71 + 第三轮 45 + 接线补测 3）。
 
 ### 2.1 与上游的刻意差异
 
@@ -61,6 +61,7 @@
    接入要改既有审批路径，需单独立项 + 回归全量审批测试（issue `red-cell-c2-rmpuo`）。
 2. **`command_risk` 的接线**：分类与信号已具备，尚未在 exec 审批单上展示“意图 + 最高严重度”，也未要求 Critical 操作复述精确目标。
 3. **`glob` 的接线**：`glob.rs` 已能收集工作区文件，尚未被 `file_upload` / 工具参数校验调用。
+   `workspace.rs` 已于 2026-10-26 接入 `file_upload` 源路径限制：根目录由 `RC_AI_WORKSPACE` 指定，未设置时取当前目录，设置但无效（空串 / 不存在 / 不是目录）时 fail-closed；越界与父目录穿越均在创建审批单前拒绝。
 4. **`line_range` 的接线**：尚未挂到只读文件工具；接线时要同时展示 `total_lines` 与 `truncated`。
 5. **`recovery` 的接线**：配方与账本已具备，尚未接进 CLI / MCP 的失败分支；接线的第一步是给每个失败点标注 `FailureScenario`。
 6. **`run_turn` 的断流分类**：区分“用户中断”和“真实失败”，避免把人为停止记成错误。
@@ -84,13 +85,17 @@
 ```bash
 cargo fmt --check
 cargo test -p ai-core --lib -- --test-threads=1
-cargo clippy -p ai-core --all-targets --no-deps -- -D warnings
+cargo test -p red-cell-mcp -- --test-threads=1
+cargo clippy -p red-cell-mcp --all-targets --no-deps -- -D warnings
+cargo clippy -p ai-core --all-targets --no-deps
 ```
 
 基线（改动前）：`ai-core` 133 passed。
 第一轮后：133 + 68 = 201 passed。
 第二轮后：201 + 71 = 272 passed。
 第三轮后：272 + 45 = 317 passed；`clippy` 在新增文件上零告警（其余文件的既有告警不在本次范围）。
+接线后：317 + 3 = 320 passed；`red-cell-mcp` 39 + 3 = 42 passed（含越界 / 父目录穿越 / 工作区不可用 3 条负向用例）。
+`red-cell-mcp` 的 clippy 为零告警；`ai-core` 全包仍有历史告警（`approval.rs` / `policy.rs` / `result.rs` / `tool.rs` 的预存位置），本次新增文件与新增代码零告警。
 
 ## 6. 许可证与归属
 
