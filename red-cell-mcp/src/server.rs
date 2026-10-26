@@ -13,6 +13,7 @@ use ai_core::approval::{self, ApprovalStore};
 use ai_core::call_log::{CallLogStore, CallStatus, NewCall};
 use ai_core::client::TeamserverClient;
 use ai_core::error::{ErrorCode, ToolError};
+use ai_core::permission_rules;
 use ai_core::policy;
 use ai_core::result::ResultStore;
 use ai_core::tool::{self, ToolContext};
@@ -102,6 +103,22 @@ pub async fn serve(
             None
         }
     };
+    // 权限规则只在启动时加载一次：配置坏掉时停用规则并告警，
+    // 写工具仍然走人工审批，绝不因为规则文件缺失而放行。
+    let permission_rules = match permission_rules::load_rules_from_env() {
+        Ok(Some(rules)) => {
+            tracing::info!("权限规则已加载（当前只执行拒绝语义，allow 不绕过人工审批）");
+            Some(rules)
+        }
+        Ok(None) => {
+            tracing::info!("未配置权限规则文件，写工具仅走人工审批");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "权限规则加载失败，已停用；写工具仍需人工审批");
+            None
+        }
+    };
     let ctx = ToolContext {
         client: &client,
         approvals: &approvals,
@@ -111,6 +128,7 @@ pub async fn serve(
         calls: &calls,
         download_dir: &download_dir,
         workspace_root: workspace_root.as_deref(),
+        permission_rules: permission_rules.as_ref(),
         write_tools,
     };
 
@@ -499,6 +517,7 @@ mod tests {
                 download_dir: &self.download_dir,
                 // 夹具把临时目录同时当作工作区，上传测试可在其中创建源文件。
                 workspace_root: Some(self._dir.path()),
+                permission_rules: None,
                 write_tools,
             }
         }
@@ -1985,6 +2004,66 @@ mod tests {
         assert!(fixture.approvals.list(10).unwrap().is_empty(), "根目录不可用不得创建审批");
     }
 
+    #[tokio::test]
+    async fn deny_rule_blocks_write_tool_before_creating_approval() {
+        // 拒绝规则必须早于审批：命中后既不建审批单，也不给模型“再试一次”的入口。
+        let fixture = unused_client();
+        let source = fixture._dir.path().join("probe.bin");
+        std::fs::write(&source, b"probe").unwrap();
+        let rules =
+            ai_core::permission_rules::RuleSet::new(&["file_upload".to_string()], &[], &[], &[])
+                .expect("规则集");
+        let mut ctx = fixture.ctx();
+        ctx.permission_rules = Some(&rules);
+
+        let request_value = json!({
+            "jsonrpc": "2.0",
+            "id": 79,
+            "method": "tools/call",
+            "params": {
+                "name": "file_upload",
+                "arguments": {
+                    "agent_id": "0000002A",
+                    "source_path": source.to_string_lossy(),
+                    "remote_path": "C:\\Temp\\probe.bin"
+                }
+            }
+        });
+        let response = handle_message(&ctx, &request_value.to_string()).await.unwrap();
+
+        assert_eq!(error_code_of(&response), "POLICY_DENIED");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "规则拒绝不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn allow_rule_does_not_bypass_human_approval() {
+        // 回归护栏：allow 只是“不额外拦截”，不能替代人工审批。
+        let fixture = unused_client();
+        let source = fixture._dir.path().join("probe.bin");
+        std::fs::write(&source, b"probe").unwrap();
+        let rules = ai_core::permission_rules::RuleSet::new(&[], &[], &[], &["file_upload"])
+            .expect("规则集");
+        let mut ctx = fixture.ctx();
+        ctx.permission_rules = Some(&rules);
+
+        let request_value = json!({
+            "jsonrpc": "2.0",
+            "id": 80,
+            "method": "tools/call",
+            "params": {
+                "name": "file_upload",
+                "arguments": {
+                    "agent_id": "0000002A",
+                    "source_path": source.to_string_lossy(),
+                    "remote_path": "C:\\Temp\\probe.bin"
+                }
+            }
+        });
+        let response = handle_message(&ctx, &request_value.to_string()).await.unwrap();
+
+        assert_eq!(error_code_of(&response), "APPROVAL_REQUIRED");
+        assert_eq!(fixture.approvals.list(10).unwrap().len(), 1, "allow 不能跳过审批");
+    }
     #[tokio::test]
     async fn file_download_rejects_unsafe_target_path_without_creating_approval() {
         // 负向：target_path 只能是单段文件名，绝对路径、.. 与子目录都必须在审批前拒绝。

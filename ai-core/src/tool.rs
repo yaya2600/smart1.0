@@ -27,6 +27,7 @@ use crate::approval::{
 use crate::call_log::CallLogStore;
 use crate::client::TeamserverClient;
 use crate::error::{ErrorCode, ToolError};
+use crate::permission_rules::{RuleSet, Verdict};
 use crate::policy::{self, RiskLevel};
 use crate::result::{INLINE_MAX_BYTES, MAX_PAGE_BYTES, ReadMode, ResultStore};
 use crate::workspace::{self, PathViolation};
@@ -206,6 +207,11 @@ pub struct ToolContext<'a> {
     ///
     /// 传入前必须已 canonicalize，否则符号链接边界判断可能失真。
     pub workspace_root: Option<&'a Path>,
+    /// 权限规则表；`None` 表示没有配置规则。
+    ///
+    /// 当前只执行拒绝语义：命中 `deny` / `denied_tools` 时在创建审批单之前拒绝。
+    /// `allow` 不会绕过人工审批；`ask` 与默认流程等价（写工具本来就必须人工批准）。
+    pub permission_rules: Option<&'a RuleSet>,
     /// 写工具总开关；关闭时 MCP 层直接拒绝写工具并隐藏其定义。
     pub write_tools: bool,
 }
@@ -914,6 +920,17 @@ async fn run_write_tool<Fut>(
 where
     Fut: std::future::Future<Output = WriteOutcome>,
 {
+    // 拒绝规则先于审批：命中即返回策略拒绝，不创建审批单，也不消耗 consent token。
+    // 只执行拒绝语义；`allow` 不绕过人工审批（见 `ToolContext::permission_rules`）。
+    if let Some(rules) = ctx.permission_rules {
+        // 匹配对象用规范化前的原始参数，与规则表的 `subject_of` 约定一致。
+        let input = serde_json::to_string(&plan.args).unwrap_or_default();
+        if let Verdict::Deny { reason } = rules.evaluate(plan.tool, &input, None) {
+            tracing::warn!(tool = plan.tool, reason = %reason, "工具调用被权限规则拒绝");
+            return Err(ToolError::new(ErrorCode::PolicyDenied, format!("权限规则拒绝：{reason}")));
+        }
+    }
+
     let canonical = canonical_args(&plan.args);
     let hash = args_sha256(&canonical);
 

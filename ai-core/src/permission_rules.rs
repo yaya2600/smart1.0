@@ -19,9 +19,13 @@
 //! 上游曾因把“allow 覆盖”实现成提前返回，让危险命令跳过了审批。
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
+
+use crate::config::GLOBAL_CONFIG_DIR_NAME;
 
 /// 规则在规则表里的效果分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,6 +421,96 @@ fn find_match<'a>(
 ) -> Option<&'a PermissionRule> {
     rules.iter().find(|rule| rule.matches(tool_name, input))
 }
+/// 规则文件环境变量；值为 TOML 文件路径。
+pub const ENV_RULES_FILE: &str = "RC_AI_PERMISSION_RULES";
+
+/// 默认规则文件名（放在用户配置目录的 `red-cell-cli` 子目录下）。
+const RULES_FILE_NAME: &str = "ai-rules.toml";
+
+/// 规则文件的默认位置：`<config_dir>/red-cell-cli/ai-rules.toml`。
+///
+/// 这个位置刻意放在 AI 写工具够不到的用户配置目录：工具层只能读工作区，
+/// 不能改写自己的权限规则。
+#[must_use]
+pub fn default_rules_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join(GLOBAL_CONFIG_DIR_NAME).join(RULES_FILE_NAME))
+}
+
+/// 规则文件的 TOML 结构，与 [`RuleSet::new`] 的四个参数一一对应。
+///
+/// `deny_unknown_fields` 是刻意的：字段名写错必须报错，
+/// 不能让一条拼错的 `deny` 悄悄变成“没有规则”。
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulesFile {
+    /// 无条件拒绝的工具名。
+    #[serde(default)]
+    denied_tools: Vec<String>,
+    /// 拒绝规则。
+    #[serde(default)]
+    deny: Vec<String>,
+    /// 询问规则。
+    #[serde(default)]
+    ask: Vec<String>,
+    /// 允许规则。
+    #[serde(default)]
+    allow: Vec<String>,
+}
+
+/// 规则文件加载失败的原因。
+#[derive(Debug, Error)]
+pub enum RulesFileError {
+    /// 显式设置了环境变量，但值是空字符串。
+    #[error("规则文件路径为空：请把 {ENV_RULES_FILE} 设成有效的 TOML 文件路径，或删除该变量")]
+    EmptyPath,
+    /// 读文件失败。
+    #[error("读取规则文件失败：{0}")]
+    Io(#[from] std::io::Error),
+    /// TOML 语法或字段名错误。
+    #[error("规则文件 TOML 解析失败：{0}")]
+    Toml(#[from] toml::de::Error),
+    /// 某条规则本身写错。
+    #[error("规则语法错误：{0}")]
+    Rule(#[from] RuleError),
+}
+
+/// 从 TOML 文本加载规则表。
+pub fn parse_rules(text: &str) -> Result<RuleSet, RulesFileError> {
+    let file: RulesFile = toml::from_str(text)?;
+    let deny: Vec<&str> = file.deny.iter().map(String::as_str).collect();
+    let ask: Vec<&str> = file.ask.iter().map(String::as_str).collect();
+    let allow: Vec<&str> = file.allow.iter().map(String::as_str).collect();
+    Ok(RuleSet::new(&file.denied_tools, &deny, &ask, &allow)?)
+}
+
+/// 从文件加载规则表。
+pub fn load_rules_from_file(path: &Path) -> Result<RuleSet, RulesFileError> {
+    let text = std::fs::read_to_string(path)?;
+    parse_rules(&text)
+}
+
+/// 启动时解析规则来源。
+///
+/// 返回 `Ok(None)` 表示没有配置规则文件；`Err` 表示**配置了但读不了或解析失败**。
+/// 调用方必须把 `Err` 当成“规则停用”并记告警，写工具仍然走人工审批；
+/// 不能用空规则表掩盖配置错误，更不能因此放行。
+pub fn load_rules_from_env() -> Result<Option<RuleSet>, RulesFileError> {
+    if let Some(configured) = std::env::var_os(ENV_RULES_FILE) {
+        let path = PathBuf::from(configured);
+        if path.as_os_str().is_empty() {
+            return Err(RulesFileError::EmptyPath);
+        }
+        return load_rules_from_file(&path).map(Some);
+    }
+    let Some(path) = default_rules_path() else {
+        return Ok(None);
+    };
+    if !path.exists() {
+        return Ok(None);
+    }
+    load_rules_from_file(&path).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,5 +723,41 @@ mod tests {
         assert!(Verdict::Allow.is_allow());
         assert!(!Verdict::Undecided.is_allow());
         assert!(!Verdict::Ask { reason: "x".to_string() }.is_allow());
+    }
+
+    #[test]
+    fn rules_toml_round_trip() {
+        let set = parse_rules(
+            "denied_tools = [\"agent_kill\"]\ndeny = [\"agent_exec(rm -rf:*)\"]\nask = []\nallow = [\"agent_list\"]\n",
+        )
+        .expect("规则文件应当解析成功");
+
+        assert!(matches!(set.evaluate("agent_kill", "", None), Verdict::Deny { .. }));
+        assert!(matches!(
+            set.evaluate("agent_exec", "{\"command\":\"rm -rf /\"}", None),
+            Verdict::Deny { .. }
+        ));
+        assert!(set.evaluate("agent_list", "", None).is_allow());
+    }
+
+    #[test]
+    fn rules_toml_rejects_unknown_keys() {
+        // 字段名拼错必须报错：否则 `denys` 会静默变成“没有拒绝规则”。
+        let error = parse_rules("denys = [\"agent_exec\"]\n").expect_err("未知字段应当报错");
+        assert!(matches!(error, RulesFileError::Toml(_)));
+    }
+
+    #[test]
+    fn rules_toml_rejects_invalid_rule_syntax() {
+        let error = parse_rules("deny = [\"agent_exec(\"]\n").expect_err("坏规则应当报错");
+        assert!(matches!(error, RulesFileError::Rule(_)));
+    }
+
+    #[test]
+    fn missing_rules_file_is_an_error_not_an_empty_rule_set() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = load_rules_from_file(&dir.path().join("absent.toml"))
+            .expect_err("缺失文件必须报错，不能当成空规则表");
+        assert!(matches!(error, RulesFileError::Io(_)));
     }
 }
