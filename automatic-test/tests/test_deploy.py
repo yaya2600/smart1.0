@@ -1943,7 +1943,7 @@ class TestWfpPreflightCleanup(unittest.TestCase):
     def test_restart_nonzero_exit_reports_failure_not_success(
         self, mock_ssh: object, mock_print: object,
     ) -> None:
-        """Non-zero mpssvc restart exit must warn and return original parsed_after, not claim success.
+        """Non-zero mpssvc restart exit must warn and never claim success.
 
         Regression: the original code used ``; exit 0`` in the restart script which masked
         PowerShell errors, and discarded the return value so a non-zero exit was never
@@ -1959,26 +1959,39 @@ class TestWfpPreflightCleanup(unittest.TestCase):
             ),
             stderr="",
         )
-        restart_result = subprocess.CompletedProcess(
+        restart_fail = subprocess.CompletedProcess(
             args=[], returncode=1, stdout="", stderr="Access is denied."
         )
-        mock_ssh.side_effect = [sweep_result, restart_result]
+        still_high = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                "WFP_BEFORE:rc=0,agent=0,wfp=5600,twait=8\n"
+                "WFP_AFTER:rc=0,agent=0,wfp=5600,twait=8\n"
+            ),
+            stderr="",
+        )
+        mock_ssh.side_effect = [
+            sweep_result, restart_fail, restart_fail, still_high, still_high
+        ]
         t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
         result = wfp_preflight_cleanup(
-            t, log_prefix="  [tag]", timeout=100, restart_threshold=WFP_RESTART_THRESHOLD
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+sweep_attempts=1, retry_delay_secs=0, restart_attempts=2, verify_delay_secs=0,
         )
-        # Must return the original sweep's parsed_after — restart failed but sweep data is valid.
-        self.assertIsNotNone(result, "should return original parsed_after, not None")
+        self.assertIsNotNone(result, "should return dict, not None")
         self.assertEqual(result["wfp_after"], 5600)
+        self.assertTrue(result.get("wfp_critical"))
         printed = [str(c.args[0]) for c in mock_print.call_args_list if c.args]
-        # Must NOT print the spurious success message.
         self.assertFalse(
-            any("restarted" in p for p in printed),
+            any("mpssvc restarted" in p for p in printed),
             f"should not claim restart succeeded; got: {printed}",
         )
-        # Must print a failure/warning message.
         self.assertTrue(
-            any("restart failed" in p or "WARNING" in p for p in printed),
+            any("restart failed" in p for p in printed),
             f"should warn about restart failure; got: {printed}",
         )
 
@@ -1987,13 +2000,14 @@ class TestWfpPreflightCleanup(unittest.TestCase):
     def test_restart_exception_reports_failure_not_success(
         self, mock_ssh: object, mock_print: object,
     ) -> None:
-        """Exception raised during mpssvc restart must print failure and return original parsed_after.
+        """Exception raised during mpssvc restart must print failure and keep measuring.
 
-        Exercises the ``except Exception`` branch (~line 1098 of deploy.py) that fires when
+        Exercises the ``except Exception`` branch that fires when
         ``_run_ssh_cli_with_retry`` raises (e.g. DeployError after exhausted retries or
         subprocess.TimeoutExpired) rather than returning a CompletedProcess.  The sweep
         call succeeds with wfp_after above ``restart_threshold``, triggering the restart
-        path; the restart call then raises.
+        path; both restart attempts then raise, so the verdict must come from the two
+        follow-up measurements instead of from the exception.
         """
         sweep_result = subprocess.CompletedProcess(
             args=[],
@@ -2004,21 +2018,38 @@ class TestWfpPreflightCleanup(unittest.TestCase):
             ),
             stderr="",
         )
-        mock_ssh.side_effect = [sweep_result, Exception("connection timed out")]
+        still_high = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                "WFP_BEFORE:rc=0,agent=0,wfp=5600,twait=8\n"
+                "WFP_AFTER:rc=0,agent=0,wfp=5600,twait=8\n"
+            ),
+            stderr="",
+        )
+        mock_ssh.side_effect = [
+            sweep_result,
+            Exception("connection timed out"),
+            Exception("connection timed out"),
+            still_high,
+            still_high,
+        ]
         t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
         result = wfp_preflight_cleanup(
-            t, log_prefix="  [tag]", timeout=100, restart_threshold=WFP_RESTART_THRESHOLD
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+sweep_attempts=1, retry_delay_secs=0, restart_attempts=2, verify_delay_secs=0,
         )
-        # Must return the original sweep's parsed_after — restart raised but sweep data is valid.
-        self.assertIsNotNone(result, "should return original parsed_after, not None")
+        self.assertIsNotNone(result, "should return dict, not None")
         self.assertEqual(result["wfp_after"], 5600)
+        self.assertTrue(result.get("wfp_critical"))
         printed = [str(c.args[0]) for c in mock_print.call_args_list if c.args]
-        # Must NOT print the spurious success message.
         self.assertFalse(
-            any("restarted" in p for p in printed),
+            any("mpssvc restarted" in p for p in printed),
             f"should not claim restart succeeded; got: {printed}",
         )
-        # Must print a failure message mentioning 'restart failed'.
         self.assertTrue(
             any("restart failed" in p for p in printed),
             f"should report restart failure; got: {printed}",
@@ -2029,35 +2060,49 @@ class TestWfpPreflightCleanup(unittest.TestCase):
     def test_wfp_critical_set_when_mpssvc_restart_refused_by_os(
         self, mock_ssh: object, mock_print: object,
     ) -> None:
-        """wfp_critical must be True when mpssvc restart itself exits non-zero.
+        """Restart refused by the OS plus two confirming measurements must set wfp_critical.
 
-        CouldNotStopService / non-zero exit means the OS refused the restart.
-        The WFP count is still >= threshold — callers must skip Windows scenarios.
-        Previously this path returned parsed_after without wfp_critical, causing
-        Windows scenarios to run and time out with WSAENOBUFS / os error 10055.
+        ``CouldNotStopService`` alone is no longer treated as exhaustion — the verdict
+        must be backed by measurements taken *after* the failed restart.
         """
-        first_sweep = subprocess.CompletedProcess(
+        _sweep = subprocess.CompletedProcess(
             args=[],
             returncode=0,
             stdout=(
-                "WFP_BEFORE:rc=0,agent=0,wfp=6398,twait=10\n"
-                "WFP_AFTER:rc=0,agent=0,wfp=6398,twait=10\n"
+                "WFP_BEFORE:rc=0,agent=0,wfp=6398,twait=4,npb=-1\n"
+                "WFP_AFTER:rc=0,agent=0,wfp=6398,twait=4,npb=-1\n"
             ),
             stderr="",
         )
-        restart_fail = subprocess.CompletedProcess(
+        _restart_fail = subprocess.CompletedProcess(
             args=[], returncode=1, stdout="", stderr="CouldNotStopService"
         )
-        mock_ssh.side_effect = [first_sweep, restart_fail]
+        _first_sweep = _sweep
+        _still_high = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                "WFP_BEFORE:rc=0,agent=0,wfp=6398,twait=10,npb=-1\n"
+                "WFP_AFTER:rc=0,agent=0,wfp=6398,twait=10,npb=-1\n"
+            ),
+            stderr="",
+        )
+        mock_ssh.side_effect = [
+            _first_sweep, _restart_fail, _restart_fail, _still_high, _still_high
+        ]
         t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
         result = wfp_preflight_cleanup(
-            t, log_prefix="  [tag]", timeout=100, restart_threshold=WFP_RESTART_THRESHOLD
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+sweep_attempts=1, retry_delay_secs=0, restart_attempts=2, verify_delay_secs=0,
         )
         self.assertIsNotNone(result, "should return dict, not None")
         self.assertEqual(result.get("wfp_after"), 6398)
         self.assertTrue(
             result.get("wfp_critical"),
-            f"wfp_critical must be True when mpssvc restart is refused; got: {result}",
+            f"wfp_critical must be True when both post-restart probes stay above; got: {result}",
         )
         printed = [str(c.args[0]) for c in mock_print.call_args_list if c.args]
         self.assertTrue(
@@ -2070,37 +2115,41 @@ class TestWfpPreflightCleanup(unittest.TestCase):
     def test_wfp_critical_set_when_post_restart_still_above_threshold(
         self, mock_ssh: object, mock_print: object,
     ) -> None:
-        """wfp_critical must be True when post-mpssvc-restart wfp_after is still >= threshold.
+        """wfp_critical must be True when two post-restart measurements both stay above.
 
-        Exercises the case where the WFP objects surviving mpssvc restart are OS-level
-        platform/driver filters (not Defender callout objects) — only a full VM reboot
-        can drain them.  The returned dict must have ``wfp_critical: True`` so callers can
-        skip remaining Windows scenarios rather than deploying agents that will fail with
-        WSAENOBUFS / os error 10055.
+        Rule sweeps cannot remove Defender callout objects; when the mpssvc restart
+        does not reduce the count either, only a full VM reboot can drain them.
         """
-        first_sweep = subprocess.CompletedProcess(
+        _sweep = subprocess.CompletedProcess(
             args=[],
             returncode=0,
             stdout=(
-                "WFP_BEFORE:rc=0,agent=0,wfp=6393,twait=4\n"
-                "WFP_AFTER:rc=0,agent=0,wfp=6393,twait=4\n"
+                "WFP_BEFORE:rc=0,agent=0,wfp=6393,twait=4,npb=-1\n"
+                "WFP_AFTER:rc=0,agent=0,wfp=6393,twait=4,npb=-1\n"
             ),
             stderr="",
         )
-        restart_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-        retry_sweep = subprocess.CompletedProcess(
+        _restart_ok = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="", stderr=""
+        )
+        _first_sweep = _sweep
+        _still_high = subprocess.CompletedProcess(
             args=[],
             returncode=0,
             stdout=(
-                "WFP_BEFORE:rc=0,agent=0,wfp=6393,twait=4\n"
-                "WFP_AFTER:rc=0,agent=0,wfp=6393,twait=4\n"
+                "WFP_BEFORE:rc=0,agent=0,wfp=6393,twait=4,npb=-1\n"
+                "WFP_AFTER:rc=0,agent=0,wfp=6393,twait=4,npb=-1\n"
             ),
             stderr="",
         )
-        mock_ssh.side_effect = [first_sweep, restart_ok, retry_sweep]
+        mock_ssh.side_effect = [_first_sweep, _restart_ok, _still_high, _still_high]
         t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
         result = wfp_preflight_cleanup(
-            t, log_prefix="  [tag]", timeout=100, restart_threshold=WFP_RESTART_THRESHOLD
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+sweep_attempts=1, retry_delay_secs=0, restart_attempts=2, verify_delay_secs=0,
         )
         self.assertIsNotNone(result, "should return dict, not None")
         self.assertEqual(result.get("wfp_after"), 6393)
@@ -2121,32 +2170,39 @@ class TestWfpPreflightCleanup(unittest.TestCase):
     ) -> None:
         """wfp_critical must NOT be set when mpssvc restart successfully reduces wfp_after.
 
-        Verifies the happy path: restart clears the callout objects and the retry sweep
-        shows wfp_after < threshold — no critical flag, no spurious warning.
+        Verifies the happy path: restart clears the callout objects and the next
+        measurement shows wfp_after < threshold — no critical flag, no spurious warning.
         """
-        first_sweep = subprocess.CompletedProcess(
+        _sweep = subprocess.CompletedProcess(
             args=[],
             returncode=0,
             stdout=(
-                "WFP_BEFORE:rc=0,agent=0,wfp=5600,twait=4\n"
-                "WFP_AFTER:rc=0,agent=0,wfp=5600,twait=4\n"
+                "WFP_BEFORE:rc=0,agent=0,wfp=5600,twait=4,npb=-1\n"
+                "WFP_AFTER:rc=0,agent=0,wfp=5600,twait=4,npb=-1\n"
             ),
             stderr="",
         )
-        restart_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-        retry_sweep = subprocess.CompletedProcess(
+        _restart_ok = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="", stderr=""
+        )
+        _first_sweep = _sweep
+        _recovered = subprocess.CompletedProcess(
             args=[],
             returncode=0,
             stdout=(
-                "WFP_BEFORE:rc=0,agent=0,wfp=350,twait=2\n"
-                "WFP_AFTER:rc=0,agent=0,wfp=350,twait=2\n"
+                "WFP_BEFORE:rc=0,agent=0,wfp=350,twait=2,npb=-1\n"
+                "WFP_AFTER:rc=0,agent=0,wfp=350,twait=2,npb=-1\n"
             ),
             stderr="",
         )
-        mock_ssh.side_effect = [first_sweep, restart_ok, retry_sweep]
+        mock_ssh.side_effect = [_first_sweep, _restart_ok, _recovered]
         t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
         result = wfp_preflight_cleanup(
-            t, log_prefix="  [tag]", timeout=100, restart_threshold=WFP_RESTART_THRESHOLD
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+sweep_attempts=1, retry_delay_secs=0, restart_attempts=2, verify_delay_secs=0,
         )
         self.assertIsNotNone(result, "should return dict, not None")
         self.assertEqual(result.get("wfp_after"), 350)
@@ -2283,7 +2339,7 @@ class TestWfpPreflightCleanup(unittest.TestCase):
     def test_wfp_critical_when_post_restart_npb_still_above_threshold(
         self, mock_ssh: object, mock_print: object,
     ) -> None:
-        """wfp_critical must be True when post-mpssvc-restart npb_after is still >= NP_POOL_BYTES_THRESHOLD.
+        """wfp_critical must be True when two post-restart npb measurements stay high.
 
         Exercises the case where mpssvc restart cannot drain the non-paged pool
         (e.g. crashed process handles accumulate independently of WFP filters).
@@ -2309,13 +2365,17 @@ class TestWfpPreflightCleanup(unittest.TestCase):
             ),
             stderr="",
         )
-        mock_ssh.side_effect = [sweep_result, restart_ok, retry_sweep]
+        mock_ssh.side_effect = [sweep_result, restart_ok, retry_sweep, retry_sweep]
         t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
         result = wfp_preflight_cleanup(
             t,
             log_prefix="  [tag]",
             timeout=100,
             restart_threshold=WFP_RESTART_THRESHOLD,
+            sweep_attempts=1,
+            retry_delay_secs=0,
+            restart_attempts=2,
+            verify_delay_secs=0,
         )
         self.assertIsNotNone(result)
         self.assertTrue(
@@ -2326,6 +2386,188 @@ class TestWfpPreflightCleanup(unittest.TestCase):
         self.assertTrue(
             any("CRITICAL" in p and "reboot required" in p for p in printed),
             f"must print CRITICAL reboot-required warning; got: {printed}",
+        )
+
+    @patch("builtins.print")
+    @patch("lib.deploy._run_ssh_cli_with_retry")
+    def test_sweep_retries_transient_nonzero_exit(
+        self, mock_ssh: object, mock_print: object,
+    ) -> None:
+        """A transient non-zero exit must be retried, not reported as exhausted."""
+        transient = subprocess.CompletedProcess(
+            args=[], returncode=255, stdout="", stderr="Connection reset by peer"
+        )
+        good = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="WFP_AFTER:rc=0,agent=0,wfp=4000,twait=1,npb=200000000\n",
+            stderr="",
+        )
+        mock_ssh.side_effect = [transient, good]
+        t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
+        result = wfp_preflight_cleanup(
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+            sweep_attempts=3,
+            retry_delay_secs=0,
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.get("wfp_after"), 4000)
+        self.assertFalse(result.get("wfp_critical"))
+        self.assertEqual(mock_ssh.call_count, 2, "transient failure must be retried once")
+
+    @patch("builtins.print")
+    @patch("lib.deploy._run_ssh_cli_with_retry")
+    def test_sweep_retries_exhausted_returns_none(
+        self, mock_ssh: object, mock_print: object,
+    ) -> None:
+        """When every probe attempt fails, return None (unmeasured) — never critical."""
+        mock_ssh.side_effect = Exception("connection timed out")
+        t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
+        result = wfp_preflight_cleanup(
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+            sweep_attempts=3,
+            retry_delay_secs=0,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(mock_ssh.call_count, 3)
+
+    @patch("builtins.print")
+    @patch("lib.deploy._run_ssh_cli_with_retry")
+    def test_verification_unavailable_returns_unverified_not_critical(
+        self, mock_ssh: object, mock_print: object,
+    ) -> None:
+        """No post-restart measurement => report unverified, do NOT declare critical.
+
+        This is the 2026-10-25 regression: an unmeasurable state was turned into
+        `wfp_critical`, which (with reboot enabled) rebooted the developer machine.
+        """
+        above = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="WFP_AFTER:rc=0,agent=0,wfp=5800,twait=2,npb=-1\n",
+            stderr="",
+        )
+        restart_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        mock_ssh.side_effect = [above, restart_ok] + [Exception("ssh dropped")] * 6
+        t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
+        result = wfp_preflight_cleanup(
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+            sweep_attempts=1,
+            retry_delay_secs=0,
+            restart_attempts=2,
+            verify_delay_secs=0,
+        )
+        self.assertIsNotNone(result)
+        self.assertFalse(result.get("wfp_critical"), f"must not be critical: {result}")
+        self.assertEqual(result.get("wfp_verify_failed"), 1)
+        self.assertEqual(result.get("wfp_after"), 5800)
+        printed = [str(c.args[0]) for c in mock_print.call_args_list if c.args]
+        self.assertFalse(any("CRITICAL" in p for p in printed))
+
+    @patch("builtins.print")
+    @patch("lib.deploy._run_ssh_cli_with_retry")
+    def test_single_transient_spike_after_restart_is_not_critical(
+        self, mock_ssh: object, mock_print: object,
+    ) -> None:
+        """One high reading followed by a normal one must NOT escalate to critical."""
+        above = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="WFP_AFTER:rc=0,agent=0,wfp=5800,twait=2,npb=-1\n",
+            stderr="",
+        )
+        restart_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        spike = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="WFP_AFTER:rc=0,agent=0,wfp=5750,twait=2,npb=-1\n",
+            stderr="",
+        )
+        settled = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="WFP_AFTER:rc=0,agent=0,wfp=4100,twait=1,npb=210000000\n",
+            stderr="",
+        )
+        mock_ssh.side_effect = [above, restart_ok, spike, settled]
+        t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
+        result = wfp_preflight_cleanup(
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+            sweep_attempts=1,
+            retry_delay_secs=0,
+            restart_attempts=2,
+            verify_delay_secs=0,
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.get("wfp_after"), 4100)
+        self.assertFalse(result.get("wfp_critical"), f"spike must not be critical: {result}")
+
+    @patch("builtins.print")
+    @patch("lib.deploy._run_ssh_cli_with_retry")
+    def test_restart_refused_but_verification_below_threshold_not_critical(
+        self, mock_ssh: object, mock_print: object,
+    ) -> None:
+        """A refused restart with healthy follow-up measurements must not be critical."""
+        above = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="WFP_AFTER:rc=0,agent=0,wfp=5800,twait=2,npb=-1\n",
+            stderr="",
+        )
+        restart_fail = subprocess.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="CouldNotStopService"
+        )
+        healthy = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="WFP_AFTER:rc=0,agent=0,wfp=4050,twait=1,npb=200000000\n",
+            stderr="",
+        )
+        mock_ssh.side_effect = [above, restart_fail, restart_fail, healthy]
+        t = _make_target(work_dir=r"C:\Temp\rc-test", platform="windows", key=self.key_path)
+        result = wfp_preflight_cleanup(
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=WFP_RESTART_THRESHOLD,
+            sweep_attempts=1,
+            retry_delay_secs=0,
+            restart_attempts=2,
+            verify_delay_secs=0,
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.get("wfp_after"), 4050)
+        self.assertFalse(result.get("wfp_critical"), f"must not be critical: {result}")
+
+    def test_threshold_keeps_headroom_above_idle_baseline(self) -> None:
+        """Threshold must sit well above the measured idle baseline (~3 924 items).
+
+        Guards against re-tightening the threshold after the 2026-10-25 false
+        criticals (4 800 was only 876 items above idle).
+        """
+        idle_baseline = 3924
+        exhaustion = 6800
+        self.assertGreaterEqual(
+            WFP_RESTART_THRESHOLD - idle_baseline,
+            1200,
+            "threshold must keep >= 1 200 items of headroom above idle",
+        )
+        self.assertLessEqual(
+            WFP_RESTART_THRESHOLD,
+            exhaustion - 1000,
+            "threshold must stay >= 1 000 items below the observed exhaustion point",
         )
 
     @patch("builtins.print")

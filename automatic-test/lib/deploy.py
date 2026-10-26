@@ -34,15 +34,16 @@ _DEFAULT_REMOTE_CMD_SECS = 30
 # filter conditions, and flag arrays — not just top-level filter objects.
 #
 # Observed baselines on the test VM (Windows 11, firewall disabled, NP disabled):
-#   Post-reboot idle:  ~4 100–4 200 nested items (providerContexts=599, filters=187)
+#   Post-reboot idle:  ~3 900–4 200 nested items (providerContexts=599, filters=187)
 #   Pool exhaustion:   ~6 800+ (seen before fixes; caused WSAENOBUFS / os error 10055)
 #
-# Threshold lowered from 5 500 to 4 800 to catch gradual accumulation earlier:
-# agents fail (os error 10055) before the count reaches 5 500 because zombie
-# FWPM_GENERAL_CONTEXT objects from crashed agent processes consume non-paged pool
-# without adding WFP filter items.  4 800 catches growth of ~600 items above baseline
-# while remaining ~2 000 items below observed exhaustion.
-WFP_RESTART_THRESHOLD = 4800
+# 4 800 was too tight.  The idle baseline alone (3 924 measured on 2026-10-25) sits
+# only 876 items below it, so one Defender/service blip flipped the verdict to
+# `wfp_critical` and (before the default-off reboot guard) rebooted a developer
+# workstation.  5 600 keeps ~1 400 items of headroom above idle while staying
+# ~1 200 items below the observed exhaustion point; the non-paged-pool check below
+# still catches gradual accumulation that the WFP item count alone does not show.
+WFP_RESTART_THRESHOLD = 5600
 
 # Non-paged pool bytes threshold for WFP escalation.  Used as a secondary trigger
 # when the WFP item count alone does not reflect pool pressure (e.g. kernel objects
@@ -55,6 +56,18 @@ WFP_RESTART_THRESHOLD = 4800
 # Set to 350 MB (350_000_000 bytes).  When non-paged pool bytes exceed this value,
 # mpssvc is restarted regardless of the WFP item count.
 NP_POOL_BYTES_THRESHOLD = 350_000_000
+
+# Probe/retry policy for the WFP sweep.  A single failed probe (SSH drop,
+# PowerShell RPC timeout, mpssvc RPC hiccup) must never be read as "pool
+# exhausted": on 2026-10-25 two false critical verdicts rebooted the developer
+# workstation.  `wfp_critical` is now only reported when several independent
+# measurements agree.
+WFP_SWEEP_ATTEMPTS = 3          # probes per sweep: 1 initial + 2 retries
+WFP_SWEEP_RETRY_DELAY_SECS = 3  # pause between failed probes, seconds
+WFP_RESTART_ATTEMPTS = 2        # mpssvc restart attempts before verification
+WFP_VERIFY_ATTEMPTS = 2         # post-restart measurements; every one must exceed
+WFP_VERIFY_DELAY_SECS = 12      # settle time between post-restart measurements, seconds
+
 
 # Hosts confirmed unreachable at startup by check_ssh_targets().  Per-scenario
 # preflight_ssh() calls short-circuit to ScenarioSkipped for these hosts so that
@@ -1424,68 +1437,11 @@ def reboot_windows_vm(
     return False
 
 
-def wfp_preflight_cleanup(
-    target: TargetConfig,
-    *,
-    log_prefix: str = "  [wfp-preflight]",
-    timeout: int | None = None,
-    restart_threshold: int | None = None,
-    np_pool_threshold: int | None = NP_POOL_BYTES_THRESHOLD,
-) -> dict[str, int] | None:
-    """Sweep leftover WFP firewall rules and Defender process exclusions.
+def _wfp_sweep_script() -> str:
+    """返回清理 firewall 规则并输出 WFP/非分页池计数的 PowerShell 脚本。
 
-    Returns a dict with ``wfp_after``, ``twait_after``, ``npb_after``, and optionally
-    ``wfp_critical`` parsed from the ``WFP_AFTER:`` diagnostic line, or
-    ``None`` if the sweep failed or the target is not Windows.
-
-    When ``restart_threshold`` is set and the post-mpssvc-restart WFP count
-    is still >= that threshold, OR when ``np_pool_threshold`` is set and
-    non-paged pool bytes are still >= that value, the returned dict includes
-    ``wfp_critical: True``.  Callers should treat this as a signal that the
-    Windows VM requires a full reboot before further Windows scenarios will
-    succeed — mpssvc restart is insufficient to drain these OS-level WFP
-    filter objects.
-
-    The mpssvc restart is also triggered when non-paged pool bytes exceed
-    ``np_pool_threshold`` even if the WFP item count is below
-    ``restart_threshold``.  This catches pool pressure from kernel objects left
-    behind by crashed agent processes that do not show up in the WFP item count.
-
-    Idempotent and safe to call multiple times (e.g. at suite start and between
-    scenarios); errors are swallowed so a failed sweep never aborts the caller.
-    More diagnostic than :func:`cleanup_windows_harness_work_dir`: reports rule counts
-    before and after so pool-exhaustion events can be correlated with rule accumulation.
-
-    Removes:
-    - All ``RC-Harness-*`` display-name rules (harness-created firewall rules).
-    - All ``agent-*`` display-name rules (Windows-auto-created or old-harness-created
-      rules from prior agent binaries; accumulate across runs if not swept).
-    - ``ExclusionProcess`` entries matching ``agent-*.exe`` / ``stress-agent-*.exe``.
-
-    Never raises: SSH/PowerShell failures are printed and silently swallowed.
-
-    Args:
-        target:    Windows SSH target (no-op on Linux targets).
-        log_prefix: Prefix for diagnostic lines printed to the harness log.
-        timeout:   SSH wait ceiling; defaults to ``max(90, configured remote cmd timeout)``.
-        restart_threshold: If ``wfp_after`` is >= this value after the sweep, restart the
-                   Windows Firewall service (``mpssvc``) and re-run the sweep once.
-                   Rule sweeps cannot remove Defender callout objects; an ``mpssvc``
-                   restart is the only reliable way to drain them.  ``None`` disables
-                   the threshold check entirely.  Suggested value: 4800.
-        np_pool_threshold: If non-paged pool bytes >= this value after the sweep,
-                   restart mpssvc regardless of the WFP item count.  ``None`` disables
-                   this secondary check.  Default: :data:`NP_POOL_BYTES_THRESHOLD`.
+    只负责拼装脚本文本，不做任何 I/O，便于单元测试断言脚本内容。
     """
-    if target.platform != "windows":
-        return None
-
-    if target.host in _globally_unreachable_hosts:
-        return None
-
-    if timeout is None:
-        timeout = max(90, _DEFAULT_REMOTE_CMD_SECS)
-
     script = (
         # Kill WerFault.exe first: a crashed Demon/Archon may leave WerFault running in
         # Session 0 holding the AMSI lock, which blocks subsequent agent DllMain init.
@@ -1560,176 +1516,362 @@ def wfp_preflight_cleanup(
         "Write-Output ('WFP_AFTER:rc=' + $_rc_after + ',agent=' + $_ag_after + ',wfp=' + $_wfp_count_after + ',twait=' + $_twait_after + ',npb=' + $_npb_after)\n"
         "exit 0\n"
     )
-    enc = _powershell_encoded_command(script)
-    remote = f"powershell -NoProfile -EncodedCommand {enc}"
-    cmd = _ssh_args(target) + [remote]
-    try:
-        result = _run_ssh_cli_with_retry(cmd, target.host, timeout=timeout, tool="ssh")
-    except Exception as exc:
-        print(f"{log_prefix} skipped ({target.host}): {exc}")
-        return None
+    return script
 
-    if result.returncode != 0:
-        err = (result.stderr or "").strip()
-        tail = err[-240:] if len(err) > 240 else err
-        print(
-            f"{log_prefix} remote sweep failed ({target.host}): "
-            f"exit {result.returncode} stderr_tail={tail!r}"
-        )
-        return None
 
+def _parse_wfp_counters(
+    stdout: str, *, log_prefix: str, host: str
+) -> dict[str, int] | None:
+    """解析 sweep 输出里的 ``WFP_AFTER:`` 计数。
+
+    返回 ``None`` 表示没有拿到可用的测量值（标记缺失或格式错误）。调用方必须把
+    ``None`` 理解为"测不到"，绝不能理解为"池耗尽"。
+
+    Args:
+        stdout:     sweep 脚本的完整标准输出。
+        log_prefix: 日志前缀。
+        host:       目标主机名，仅用于日志。
+    """
     parsed_after: dict[str, int] | None = None
-    for line in (result.stdout or "").splitlines():
+    for line in stdout.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.startswith("WFP_BEFORE:") or stripped.startswith("WFP_AFTER:"):
-            label = "before" if stripped.startswith("WFP_BEFORE:") else "after"
-            info = stripped.split(":", 1)[1]
-            print(f"{log_prefix} rule counts {label} sweep ({target.host}): {info}")
-            if stripped.startswith("WFP_AFTER:"):
-                try:
-                    parts = dict(kv.split("=") for kv in info.split(","))
-                    remaining = int(parts.get("rc", 0)) + int(parts.get("agent", 0))
-                    if remaining > 0:
-                        print(
-                            f"{log_prefix} WARNING: {remaining} leftover harness "
-                            f"firewall rule(s) still present after sweep on {target.host}"
-                        )
-                    wfp_after = int(parts.get("wfp", -1))
-                    twait_after = int(parts.get("twait", -1))
-                    npb_after = int(parts.get("npb", -1))
-                    parsed_after = {
-                        "wfp_after": wfp_after,
-                        "twait_after": twait_after,
-                        "npb_after": npb_after,
-                    }
-                    if npb_after >= 0:
-                        npb_mb = npb_after // (1024 * 1024)
-                        print(
-                            f"{log_prefix} non-paged pool after sweep ({target.host}):"
-                            f" {npb_after} bytes ({npb_mb} MB)"
-                        )
-                except (ValueError, KeyError):
-                    pass
-
-    # Determine whether to trigger mpssvc restart.  Two independent conditions:
-    # (1) WFP item count >= restart_threshold — WFP filter/context object accumulation.
-    # (2) Non-paged pool bytes >= np_pool_threshold — pool pressure from any kernel
-    #     objects (crashed process handles, WFP callout objects, etc.).
-    wfp_above = (
-        restart_threshold is not None
-        and parsed_after is not None
-        and parsed_after.get("wfp_after", -1) >= restart_threshold
-    )
-    _npb_val = parsed_after.get("npb_after", -1) if parsed_after is not None else -1
-    npb_above = (
-        np_pool_threshold is not None
-        and parsed_after is not None
-        and _npb_val >= 0
-        and _npb_val >= np_pool_threshold
-    )
-    if wfp_above or npb_above:
-        # Both conditions above require parsed_after is not None; assert to narrow the type.
-        assert parsed_after is not None
-        wfp_observed = parsed_after.get("wfp_after", -1)
-        npb_observed = parsed_after.get("npb_after", -1)
-        reasons = []
-        if wfp_above:
-            reasons.append(f"wfp_after={wfp_observed} >= threshold={restart_threshold}")
-        if npb_above:
-            npb_mb = npb_observed // (1024 * 1024)
-            reasons.append(
-                f"npb_after={npb_observed} ({npb_mb} MB) >= threshold={np_pool_threshold}"
-            )
-        print(
-            f"{log_prefix} WARNING: {'; '.join(reasons)} on {target.host}"
-            " — pool pressure detected; restarting mpssvc (Windows Firewall service)."
-        )
-        restart_script = "Restart-Service -Name mpssvc -Force -ErrorAction Stop\n"
-        restart_enc = _powershell_encoded_command(restart_script)
-        restart_cmd = _ssh_args(target) + [
-            f"powershell -NoProfile -EncodedCommand {restart_enc}"
-        ]
+        if not (
+            stripped.startswith("WFP_BEFORE:")
+            or stripped.startswith("WFP_AFTER:")
+        ):
+            continue
+        label = "before" if stripped.startswith("WFP_BEFORE:") else "after"
+        info = stripped.split(":", 1)[1]
+        print(f"{log_prefix} rule counts {label} sweep ({host}): {info}")
+        if label != "after":
+            continue
         try:
-            restart_result = _run_ssh_cli_with_retry(
-                restart_cmd, target.host, timeout=timeout, tool="ssh"
+            parts = dict(kv.split("=") for kv in info.split(","))
+            remaining = int(parts.get("rc", 0)) + int(parts.get("agent", 0))
+            if remaining > 0:
+                print(
+                    f"{log_prefix} WARNING: {remaining} leftover harness "
+                    f"firewall rule(s) still present after sweep on {host}"
+                )
+            wfp_after = int(parts.get("wfp", -1))
+            twait_after = int(parts.get("twait", -1))
+            npb_after = int(parts.get("npb", -1))
+        except (ValueError, KeyError):
+            continue
+        parsed_after = {
+            "wfp_after": wfp_after,
+            "twait_after": twait_after,
+            "npb_after": npb_after,
+        }
+        if npb_after >= 0:
+            npb_mb = npb_after // (1024 * 1024)
+            print(
+                f"{log_prefix} non-paged pool after sweep ({host}):"
+                f" {npb_after} bytes ({npb_mb} MB)"
+            )
+    if parsed_after is None:
+        print(
+            f"{log_prefix} sweep produced no WFP_AFTER marker on {host}"
+            " — measurement unavailable"
+        )
+    return parsed_after
+
+
+def _wfp_pressure_reasons(
+    data: dict[str, int],
+    restart_threshold: int | None,
+    np_pool_threshold: int | None,
+) -> list[str]:
+    """判读一次测量是否越过任一阈值，返回人类可读的触发原因列表。
+
+    空列表表示未越线；非空列表既可作为"需要重启 mpssvc"的依据，也可作为
+    "重启后仍未恢复"的依据，避免两处判定逻辑漂移。
+
+    Args:
+        data:               ``_parse_wfp_counters`` 的返回值。
+        restart_threshold:  WFP 条目数阈值；``None`` 表示不检查。
+        np_pool_threshold:  非分页池字节阈值；``None`` 表示不检查。
+    """
+    reasons: list[str] = []
+    wfp_after = data.get("wfp_after", -1)
+    npb_after = data.get("npb_after", -1)
+    if restart_threshold is not None and wfp_after >= restart_threshold:
+        reasons.append(f"wfp_after={wfp_after} >= threshold={restart_threshold}")
+    if np_pool_threshold is not None and npb_after >= 0 and npb_after >= np_pool_threshold:
+        npb_mb = npb_after // (1024 * 1024)
+        reasons.append(
+            f"npb_after={npb_after} ({npb_mb} MB) >= threshold={np_pool_threshold}"
+        )
+    return reasons
+
+
+class _WfpProbeTransientError(RuntimeError):
+    """一次 WFP 探测的**可重试**失败（SSH 断开、远端非零退出）。
+
+    与"测量拿到但没越线"以及"脚本成功但没有 WFP_AFTER 标记"区分开：
+    只有可重试失败才会触发重探，避免把偶发网络抖动当成池耗尽。
+    """
+
+
+def _wfp_probe(
+    target: TargetConfig, *, log_prefix: str, timeout: int
+) -> dict[str, int] | None:
+    """执行一次 sweep 探测；可重试失败抛 :class:`_WfpProbeTransientError`。"""
+    enc = _powershell_encoded_command(_wfp_sweep_script())
+    cmd = _ssh_args(target) + [f"powershell -NoProfile -EncodedCommand {enc}"]
+    try:
+        result = _run_ssh_cli_with_retry(cmd, target.host, timeout=timeout, tool="ssh")
+    except Exception as exc:
+        raise _WfpProbeTransientError(
+            f"sweep SSH call raised on {target.host}: {exc}"
+        ) from exc
+    if result.returncode != 0:
+        err = (result.stderr or "").strip()
+        tail = err[-240:] if len(err) > 240 else err
+        raise _WfpProbeTransientError(
+            f"remote sweep failed on {target.host}: exit {result.returncode}"
+            f" stderr_tail={tail!r}"
+        )
+    return _parse_wfp_counters(
+        result.stdout or "", log_prefix=log_prefix, host=target.host
+    )
+
+
+def _wfp_probe_with_retries(
+    target: TargetConfig,
+    *,
+    log_prefix: str,
+    timeout: int,
+    attempts: int,
+    delay_secs: float,
+) -> dict[str, int] | None:
+    """带重试的探测；全部可重试失败后返回 ``None``（表示"测不到"）。"""
+    total = max(1, attempts)
+    last_error = ""
+    for attempt in range(1, total + 1):
+        try:
+            return _wfp_probe(target, log_prefix=log_prefix, timeout=timeout)
+        except _WfpProbeTransientError as exc:
+            last_error = str(exc)
+            if attempt < total:
+                print(
+                    f"{log_prefix} probe {attempt}/{total} failed on {target.host}:"
+                    f" {last_error} — retrying in {delay_secs}s"
+                )
+                if delay_secs > 0:
+                    time.sleep(delay_secs)
+    print(
+        f"{log_prefix} skipped ({target.host}): all {total} probe attempts failed:"
+        f" {last_error}"
+    )
+    return None
+
+
+def _restart_mpssvc(
+    target: TargetConfig,
+    *,
+    log_prefix: str,
+    timeout: int,
+    attempts: int,
+    retry_delay_secs: float,
+) -> tuple[bool, int]:
+    """重启 Windows Firewall 服务，返回 ``(是否成功, 最后一次退出码)``。
+
+    退出码 ``-1`` 表示调用本身抛异常（拿不到退出码）。
+    """
+    restart_script = "Restart-Service -Name mpssvc -Force -ErrorAction Stop\n"
+    enc = _powershell_encoded_command(restart_script)
+    cmd = _ssh_args(target) + [f"powershell -NoProfile -EncodedCommand {enc}"]
+    total = max(1, attempts)
+    last_rc = -1
+    for attempt in range(1, total + 1):
+        try:
+            result = _run_ssh_cli_with_retry(
+                cmd, target.host, timeout=timeout, tool="ssh"
             )
         except Exception as exc:
-            print(f"{log_prefix} mpssvc restart failed ({target.host}): {exc}")
-            # Restart failed — WFP state unchanged; skip the redundant sweep and
-            # return the original parsed_after so the caller still has valid data.
-            return parsed_after
-        if restart_result.returncode != 0:
-            err = (restart_result.stderr or "").strip()
+            last_rc = -1
+            print(
+                f"{log_prefix} mpssvc restart attempt {attempt}/{total} raised on"
+                f" {target.host}: {exc}"
+            )
+        else:
+            last_rc = result.returncode
+            if result.returncode == 0:
+                print(
+                    f"{log_prefix} mpssvc restarted on {target.host}"
+                    f" (attempt {attempt}/{total})"
+                )
+                return True, 0
+            err = (result.stderr or "").strip()
             tail = err[-240:] if len(err) > 240 else err
             print(
                 f"{log_prefix} WARNING: mpssvc restart failed"
-                f" (exit {restart_result.returncode}, {target.host}): {tail!r}"
-                " — WFP state unchanged"
+                f" (exit {result.returncode}, attempt {attempt}/{total},"
+                f" {target.host}): {tail!r}"
             )
-            # Restart could not be executed — WFP pool is critically exhausted
-            # and cannot self-recover.  Set wfp_critical so callers skip
-            # remaining Windows scenarios rather than letting them time out.
-            print(
-                f"{log_prefix} CRITICAL: mpssvc restart refused by OS on {target.host}"
-                f" ({'; '.join(reasons)})"
-                " — WFP pool critically exhausted; VM reboot required."
-                " Skipping remaining Windows scenarios."
-            )
-            result_dict = dict(parsed_after)
-            result_dict["wfp_critical"] = True
-            return result_dict
-        print(f"{log_prefix} mpssvc restarted on {target.host}; re-running WFP sweep")
-        # Re-run sweep once without thresholds to avoid recursion.
-        retry = wfp_preflight_cleanup(
-            target,
-            log_prefix=log_prefix,
-            timeout=timeout,
-            restart_threshold=None,
-            np_pool_threshold=None,
-        )
-        if retry is not None:
-            retry_wfp = retry.get("wfp_after", -1)
-            retry_twait = retry.get("twait_after", -1)
-            retry_npb = retry.get("npb_after", -1)
-            retry_npb_mb = retry_npb // (1024 * 1024) if retry_npb >= 0 else -1
-            print(
-                f"{log_prefix} post-mpssvc-restart wfp_after={retry_wfp}"
-                f" twait_after={retry_twait}"
-                f" npb_after={retry_npb} ({retry_npb_mb} MB)"
-            )
-            still_wfp = restart_threshold is not None and retry_wfp >= restart_threshold
-            still_npb = (
-                np_pool_threshold is not None
-                and retry_npb >= 0
-                and retry_npb >= np_pool_threshold
-            )
-            if still_wfp or still_npb:
-                # mpssvc restart did not reduce pool pressure — these are accumulated
-                # OS-level kernel objects that only clear on full VM reboot.
-                post_reasons = []
-                if still_wfp:
-                    post_reasons.append(
-                        f"wfp_after={retry_wfp} >= threshold={restart_threshold}"
-                    )
-                if still_npb:
-                    post_reasons.append(
-                        f"npb_after={retry_npb} ({retry_npb_mb} MB)"
-                        f" >= threshold={np_pool_threshold}"
-                    )
-                print(
-                    f"{log_prefix} CRITICAL: post-mpssvc-restart {'; '.join(post_reasons)}"
-                    f" on {target.host}"
-                    " — WFP pool critically exhausted; VM reboot required."
-                    " Skipping remaining Windows scenarios."
-                )
-                retry["wfp_critical"] = True
-        # Fall back to the pre-restart data if the retry sweep returned nothing
-        # (e.g. SSH re-sweep timed out or WFP_AFTER output was missing).
-        return retry if retry is not None else parsed_after
+        if attempt < total and retry_delay_secs > 0:
+            time.sleep(retry_delay_secs)
+    print(
+        f"{log_prefix} WARNING: mpssvc restart failed after {total} attempt(s) on"
+        f" {target.host} (last exit {last_rc}) — verifying measured state before"
+        " declaring critical"
+    )
+    return False, last_rc
 
-    return parsed_after
+
+def wfp_preflight_cleanup(
+    target: TargetConfig,
+    *,
+    log_prefix: str = "  [wfp-preflight]",
+    timeout: int | None = None,
+    restart_threshold: int | None = None,
+    np_pool_threshold: int | None = NP_POOL_BYTES_THRESHOLD,
+    sweep_attempts: int = WFP_SWEEP_ATTEMPTS,
+    retry_delay_secs: float = WFP_SWEEP_RETRY_DELAY_SECS,
+    restart_attempts: int = WFP_RESTART_ATTEMPTS,
+    verify_attempts: int = WFP_VERIFY_ATTEMPTS,
+    verify_delay_secs: float = WFP_VERIFY_DELAY_SECS,
+) -> dict[str, int] | None:
+    """清扫残留 WFP 规则并测量池压力，必要时重启 mpssvc 后复测。
+
+    返回值是字典，至少含 ``wfp_after`` / ``twait_after`` / ``npb_after``；
+    只有**连续多次**复测都越线时才附加 ``wfp_critical: True``。测不到数据时返回
+    ``None`` —— 调用方不得把 ``None`` 当成池耗尽。
+
+    与旧实现的区别（对应 issue red-cell-c2-c0hig）：
+
+    1. 单次探测失败（SSH 抖动 / PowerShell 非零退出）会重试，不再直接判死。
+    2. mpssvc 重启失败不再等同于"池耗尽"：先复测，由实测数据决定。
+    3. ``wfp_critical`` 需要 ``verify_attempts`` 次独立测量全部越线，抑制瞬时尖峰
+       造成的误判（旧实现一次越线就判 critical，曾误重启开发机）。
+    4. 复测数据缺失时保守返回"未证实"状态（``wfp_verify_failed``），不判 critical。
+
+    Removes:
+    - All ``RC-Harness-*`` display-name rules (harness-created firewall rules).
+    - All ``agent-*`` display-name rules (Windows-auto-created or old-harness-created
+      rules from prior agent binaries; accumulate across runs if not swept).
+    - ``ExclusionProcess`` entries matching ``agent-*.exe`` / ``stress-agent-*.exe``.
+
+    Never raises: SSH/PowerShell failures are printed and swallowed.
+
+    Args:
+        target:             Windows SSH 目标；非 Windows 直接返回 ``None``。
+        log_prefix:         日志前缀。
+        timeout:            SSH 超时；默认 ``max(90, 配置的远端命令超时)``。
+        restart_threshold:  WFP 条目数阈值；``None`` 关闭该检查。
+        np_pool_threshold:  非分页池字节阈值；``None`` 关闭该检查。
+        sweep_attempts:     每次 sweep 的最大探测次数（含首次）。
+        retry_delay_secs:   探测失败后的等待秒数。
+        restart_attempts:   mpssvc 重启尝试次数。
+        verify_attempts:    重启后需要的独立测量次数，全部越线才判 critical。
+        verify_delay_secs:  两次复测之间的等待秒数（让池水位稳定）。
+    """
+    if target.platform != "windows":
+        return None
+
+    if target.host in _globally_unreachable_hosts:
+        return None
+
+    if timeout is None:
+        timeout = max(90, _DEFAULT_REMOTE_CMD_SECS)
+
+    parsed_after = _wfp_probe_with_retries(
+        target,
+        log_prefix=log_prefix,
+        timeout=timeout,
+        attempts=sweep_attempts,
+        delay_secs=retry_delay_secs,
+    )
+    if parsed_after is None:
+        return None
+
+    reasons = _wfp_pressure_reasons(parsed_after, restart_threshold, np_pool_threshold)
+    if not reasons:
+        return parsed_after
+
+    print(
+        f"{log_prefix} WARNING: {'; '.join(reasons)} on {target.host}"
+        " — pool pressure detected; restarting mpssvc (Windows Firewall service)."
+    )
+    restart_ok, restart_rc = _restart_mpssvc(
+        target,
+        log_prefix=log_prefix,
+        timeout=timeout,
+        attempts=restart_attempts,
+        retry_delay_secs=retry_delay_secs,
+    )
+
+    required = max(1, verify_attempts)
+    measurements: list[dict[str, int]] = []
+    for attempt in range(1, required + 1):
+        if verify_delay_secs > 0:
+            time.sleep(verify_delay_secs)
+        probe = _wfp_probe_with_retries(
+            target,
+            log_prefix=f"{log_prefix} [verify {attempt}/{required}]",
+            timeout=timeout,
+            attempts=sweep_attempts,
+            delay_secs=retry_delay_secs,
+        )
+        if probe is None:
+            print(
+                f"{log_prefix} verification measurement {attempt}/{required}"
+                f" unavailable on {target.host}"
+            )
+            continue
+        print(
+            f"{log_prefix} post-restart measurement {attempt}/{required}"
+            f" on {target.host}: wfp_after={probe.get('wfp_after', -1)}"
+            f" twait_after={probe.get('twait_after', -1)}"
+            f" npb_after={probe.get('npb_after', -1)}"
+        )
+        measurements.append(probe)
+        if not _wfp_pressure_reasons(probe, restart_threshold, np_pool_threshold):
+            print(
+                f"{log_prefix} pool pressure cleared after mpssvc restart"
+                f" on {target.host}"
+                f" (wfp_after={probe.get('wfp_after', -1)}"
+                f" npb_after={probe.get('npb_after', -1)})"
+            )
+            return probe
+
+    if not measurements:
+        fallback = dict(parsed_after)
+        fallback["wfp_verify_failed"] = 1
+        fallback["wfp_restart_ok"] = 1 if restart_ok else 0
+        print(
+            f"{log_prefix} WARNING: no post-restart measurement available on"
+            f" {target.host} (mpssvc restart {'ok' if restart_ok else 'failed'},"
+            f" last exit {restart_rc}) — NOT declaring critical (unverified)."
+            " Windows scenarios will run and may fail with os error 10055 if the"
+            " pool really is exhausted."
+        )
+        return fallback
+
+    if len(measurements) < required:
+        partial = dict(measurements[-1])
+        partial["wfp_verify_partial"] = len(measurements)
+        print(
+            f"{log_prefix} WARNING: only {len(measurements)}/{required} post-restart"
+            f" measurements available on {target.host} — staying below critical"
+        )
+        return partial
+
+    latest = dict(measurements[-1])
+    post_reasons = _wfp_pressure_reasons(
+        latest, restart_threshold, np_pool_threshold
+    )
+    print(
+        f"{log_prefix} CRITICAL: post-mpssvc-restart {'; '.join(post_reasons)}"
+        f" on {target.host} — confirmed by {len(measurements)} consecutive"
+        " measurements; WFP pool critically exhausted; VM reboot required."
+        " Skipping remaining Windows scenarios."
+    )
+    latest["wfp_critical"] = True
+    return latest
 
 
 def cleanup_windows_harness_work_dir(

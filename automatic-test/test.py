@@ -22,6 +22,7 @@ import argparse
 import atexit
 import importlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -1328,7 +1329,7 @@ def main():
     # these objects.  Set-MpPreference -EnableNetworkProtection Disabled is included
     # as belt-and-suspenders to suppress the NP callout driver WFP filters.
     # Both settings persist across reboots; calling them each run is idempotent.
-    _wfp_preflight_critical = False
+    _wfp_preflight_degraded = False
     if not ctx.dry_run:
         _wfp_targets = _windows_harness_cleanup_targets(windows_target, windows2_target)
         if _wfp_targets:
@@ -1355,11 +1356,12 @@ def main():
                     restart_threshold=WFP_RESTART_THRESHOLD,
                 )
                 if _wfp_pre_result is None:
-                    _wfp_preflight_critical = True
+                    _wfp_preflight_degraded = True
                     print(
-                        f"\n  *** WFP preflight sweep returned no result"
-                        f" for {_wlabel!r} ({_wtgt.host}) — treating as"
-                        " unrecovered, skipping all Windows scenarios."
+                        f"\n  *** WFP preflight could not measure pool state"
+                        f" for {_wlabel!r} ({_wtgt.host}) after retries — this is"
+                        " NOT evidence of WFP exhaustion; Windows scenarios that"
+                        " need this target are skipped."
                     )
                 elif _wfp_pre_result.get("wfp_critical"):
                     print(
@@ -1370,7 +1372,7 @@ def main():
                     if not args.allow_vm_reboot:
                         # 默认禁止自动重启：Windows 靶机常常就是开发者本机，
                         # 静默重启会打断用户工作，必须有显式开关才允许。
-                        _wfp_preflight_critical = True
+                        _wfp_preflight_degraded = True
                         print(
                             "  [wfp-reboot] auto-reboot disabled (pass"
                             " --allow-vm-reboot to permit rebooting the Windows"
@@ -1406,14 +1408,15 @@ def main():
                             restart_threshold=WFP_RESTART_THRESHOLD,
                         )
                         if _wfp_post_reboot is None:
-                            _wfp_preflight_critical = True
+                            _wfp_preflight_degraded = True
                             print(
-                                f"\n  *** WFP post-reboot sweep returned no result"
-                                f" for {_wlabel!r} ({_wtgt.host}) — treating as"
-                                " unrecovered, skipping all Windows scenarios."
+                                f"\n  *** WFP post-reboot sweep could not measure"
+                                f" pool state for {_wlabel!r} ({_wtgt.host}) after"
+                                " retries — Windows scenarios that need this target"
+                                " are skipped."
                             )
                         elif _wfp_post_reboot.get("wfp_critical"):
-                            _wfp_preflight_critical = True
+                            _wfp_preflight_degraded = True
                             print(
                                 f"\n  *** WFP pool still exhausted on {_wlabel!r}"
                                 f" ({_wtgt.host}) after VM reboot — skipping all Windows"
@@ -1431,11 +1434,19 @@ def main():
                                 )
                             )
                     else:
-                        _wfp_preflight_critical = True
+                        _wfp_preflight_degraded = True
                         print(
                             f"\n  *** VM reboot failed or timed out for {_wlabel!r}"
                             f" ({_wtgt.host}) — skipping all Windows scenarios."
                         )
+                elif _wfp_pre_result.get("wfp_verify_failed") or _wfp_pre_result.get(
+                    "wfp_verify_partial"
+                ):
+                    print(
+                        f"  [wfp-preflight] pool state unverified on {_wlabel!r}"
+                        f" ({_wtgt.host}): mpssvc restart could not be confirmed by"
+                        " repeated measurements — continuing (not treated as critical)."
+                    )
 
     # Pre-flight: clean up leftover listeners from prior runs.  Listeners
     # persisted in the teamserver's SQLite DB may still be bound to ports
@@ -1599,6 +1610,9 @@ def main():
 
     passed = failed = skipped = 0
     failure_reports: list[Path] = []
+    # 每条场景的结果记录，收尾时写入 run_summary.json。历史问题：全部场景通过时
+    # run 目录里一个文件都没有，看日志无法确认“这轮到底跑了什么”（run_120510）。
+    outcome_records: list[dict[str, object]] = []
 
     # 后台轨道只有一列：场景之间仍按顺序执行，只与主轨道并行。
     _bg_pool = (
@@ -1626,8 +1640,16 @@ def main():
                 skipped += 1
             else:
                 failed += 1
-                if report_bg is not None:
-                    failure_reports.append(report_bg)
+            if report_bg is not None:
+                failure_reports.append(report_bg)
+            outcome_records.append(
+                {
+                    "scenario": sid_bg,
+                    "track": "background",
+                    "outcome": outcome_bg,
+                    "report": str(report_bg) if report_bg is not None else None,
+                }
+            )
 
     if _bg_pool is not None:
         for _bg_sid, _bg_path in _background_selected:
@@ -1637,14 +1659,14 @@ def main():
                 ctx,
                 scenario_active_pass=None,
                 corpus_capture=None,
-                windows_degraded=_wfp_preflight_critical,
+                windows_degraded=_wfp_preflight_degraded,
             )
             _bg_futures[
                 _bg_pool.submit(run_scenario, _bg_sid, _bg_path, _bg_ctx, run_dir, "bg")
             ] = _bg_sid
     # Set to True when WFP pool exhaustion survives mpssvc restart — requires VM reboot.
     # Seeded from pre-run preflight so exhaustion detected before the first scenario fires.
-    _win_wfp_exhausted = _wfp_preflight_critical
+    _win_wfp_exhausted = _wfp_preflight_degraded
     for sid, path in _serial_selected:
         if _win_wfp_exhausted and _windows_required[path]:
             print(f"\n{'─' * 60}")
@@ -1658,6 +1680,14 @@ def main():
         ctx.windows_degraded = _win_wfp_exhausted
 
         outcome, report_path = run_scenario(sid, path, ctx, run_dir)
+        outcome_records.append(
+            {
+                "scenario": sid,
+                "track": "serial",
+                "outcome": outcome,
+                "report": str(report_path) if report_path is not None else None,
+            }
+        )
         if outcome == "passed":
             passed += 1
         elif outcome == "skipped":
@@ -1696,9 +1726,9 @@ def main():
                 if _wfp_bs is None:
                     _win_wfp_exhausted = True
                     print(
-                        "  [between-scenarios][wfp] WFP sweep returned no result for"
-                        f" {wtgt.host} — treating as unrecovered, remaining Windows"
-                        " scenarios will be skipped."
+                        "  [between-scenarios][wfp] WFP sweep could not measure pool"
+                        f" state for {wtgt.host} after retries — this is NOT evidence"
+                        " of exhaustion; remaining Windows scenarios will be skipped."
                     )
                 elif _wfp_bs.get("wfp_critical"):
                     # mpssvc restart didn't help — attempt VM reboot mid-run to
@@ -1763,6 +1793,14 @@ def main():
                             " scenarios will be skipped."
                         )
                         _win_wfp_exhausted = True
+                elif _wfp_bs.get("wfp_verify_failed") or _wfp_bs.get(
+                    "wfp_verify_partial"
+                ):
+                    print(
+                        "  [between-scenarios][wfp] pool state unverified on"
+                        f" {wtgt.host}: mpssvc restart could not be confirmed by"
+                        " repeated measurements — continuing (not treated as critical)."
+                    )
 
     if _bg_pool is not None:
         _harvest_background(block=True)
@@ -1777,6 +1815,25 @@ def main():
         for fp in failure_reports:
             print(f"    {fp}")
     print(f"{'═' * 60}\n")
+
+    # run 目录摘要：让“通过但目录为空”的 run 也能自证跑过哪些场景。
+    try:
+        summary = {
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "passed": passed,
+            "failed": failed,
+            "skipped": skipped,
+            "total": total,
+            "windows_wfp_degraded": bool(_wfp_preflight_degraded),
+            "scenarios": outcome_records,
+        }
+        (run_dir / "run_summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        print(f"  (run summary not written: {exc})")
+
     sys.exit(0 if failed == 0 else 1)
 
 
