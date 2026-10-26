@@ -1787,4 +1787,180 @@ mod tests {
             "截图成功审批必须标记为已使用"
         );
     }
+
+    #[tokio::test]
+    async fn file_upload_rejects_missing_source_without_creating_approval() {
+        // 负向：源文件不存在时必须在创建审批之前失败，避免产生注定失败的待办。
+        let fixture = unused_client();
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = dir.path().join("missing.bin");
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 73,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "source_path": missing.to_string_lossy(),
+                        "remote_path": "C:\\Temp\\probe.bin"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(error_code_of(&response), "INVALID_ARGS");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "参数失败不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn file_download_rejects_unsafe_target_path_without_creating_approval() {
+        // 负向：target_path 只能是单段文件名，绝对路径、.. 与子目录都必须在审批前拒绝。
+        let fixture = unused_client();
+        for target in ["../evil.bin", "C:\\Windows\\evil.bin", "sub/evil.bin"] {
+            let response = request(
+                &fixture,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 74,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "file_download",
+                        "arguments": {
+                            "agent_id": "0000002A",
+                            "remote_path": "C:\\Temp\\report.bin",
+                            "target_path": target
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(error_code_of(&response), "INVALID_ARGS", "target_path {target:?} 必须拒绝");
+        }
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "参数失败不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn approved_file_download_times_out_and_marks_approval_unknown() {
+        // 负向：任务已投递但 loot 一直不来时必须超时，并把审批标记为结果未知（禁止自动重放）。
+        use ai_core::approval::ApprovalStatus;
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/download"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "task_id": "DL02" })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot"))
+            .and(query_param("kind", "download"))
+            .and(query_param("agent_id", "0000002A"))
+            .and(query_param("limit", "50"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [] })))
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({
+            "agent_id": "0000002A",
+            "remote_path": "C:\\Temp\\missing.bin",
+            "timeout_secs": 1
+        });
+        let (approval_id, token) = approve_call(&fixture, "file_download", &arguments).await;
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 75,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_download",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(error_code_of(&response), "TIMEOUT");
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Unknown,
+            "任务已投递但结果未知时审批必须标记为 Unknown"
+        );
+        assert!(!fixture.download_dir.join("missing.bin").exists(), "超时不得留下半成品文件");
+    }
+
+    #[tokio::test]
+    async fn approved_screenshot_rejects_non_image_loot_and_marks_approval_unknown() {
+        // 负向：loot 字节既不是 PNG/BMP、Content-Type 也不是 image/* 时必须明确报 UNSUPPORTED。
+        use ai_core::approval::ApprovalStatus;
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/agents/0000002A/task"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(json!({ "task_id": "SC02" })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/agents/0000002A/task-status"))
+            .and(query_param("task_id", "SC02"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": 4353 })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot"))
+            .and(query_param("kind", "screenshot"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "items": [{
+                    "id": 78,
+                    "kind": "screenshot",
+                    "metadata": { "request_id": "0x1101" }
+                }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/loot/78"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/plain")
+                    .set_body_bytes(b"not an image".to_vec()),
+            )
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({ "agent_id": "0000002A", "timeout_secs": 30 });
+        let (approval_id, token) = approve_call(&fixture, "screenshot", &arguments).await;
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 76,
+                "method": "tools/call",
+                "params": {
+                    "name": "screenshot",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(error_code_of(&response), "UNSUPPORTED");
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Unknown,
+            "截图任务已投递但结果不可用时审批必须标记为 Unknown"
+        );
+    }
 }
