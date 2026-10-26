@@ -1,12 +1,14 @@
 //! Demon body buffering, magic pre-check, and transport classification.
 
 use std::net::IpAddr;
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use red_cell_common::crypto::ecdh::CONNECTION_ID_LEN;
 use red_cell_common::demon::{
     ArchonEnvelope, ArchonHeader, DEMON_MAGIC_VALUE, DemonCommand, DemonEnvelope, DemonHeader,
 };
+use tokio::time::{Instant, timeout};
 use tracing::{debug, warn};
 
 use crate::database::EcdhRepository;
@@ -41,6 +43,51 @@ pub(crate) const NONLEGACY_PRECHECK_HEADER_LEN: usize = ArchonHeader::SERIALIZED
 /// Legitimate ECDH traffic is orders of magnitude smaller (registration ≤ a few
 /// KiB, session ≤ a few MiB for typical payloads), so 4 MiB is an ample bound.
 pub(crate) const MAX_NONLEGACY_PREAUTH_BODY_LEN: usize = 4 * 1024 * 1024; // 4 MiB
+
+/// ECDH 会话查询上限：数据库卡住时不能让请求体预检无限等待。
+///
+/// 该查询发生在申请传输租约之前。若它挂起，读协程既不会释放租约也不会超时，
+/// 半开连接问题会以另一种形式复现。5 秒足够覆盖正常的 SQLite 查询。
+pub(crate) const ECDH_SESSION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 请求体读取的空闲上限：超过这么久没有收到任何数据帧就放弃。
+///
+/// 半开连接（对端掉线但不发 FIN/RST）会让读协程无限期停在 `body.frame()`，
+/// 它持有的传输租约也就一直抑制活性巡检，使代理永远显示 Active。30 秒没有
+/// 任何字节，只可能是对端已经不在了，正常移动网络也不会沉默这么久。
+pub(crate) const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 估算整包期限时假设的最低对端上行速率。
+///
+/// 16 KiB/s 已低于常见的 2G/弱网实际上行，取它作为下限可以保证“按最大包体
+/// 估算出的期限”不会把正常的慢速上传误杀。
+const BODY_MIN_THROUGHPUT_BYTES_PER_SEC: u64 = 16 * 1024;
+
+/// 整包期限下限：再小的包也至少给 2 分钟。
+const BODY_TRANSFER_TIMEOUT_FLOOR: Duration = Duration::from_secs(120);
+
+/// 整包期限上限：单个请求最多占用读协程 30 分钟。
+///
+/// 必须小于 [`crate::agents::TRANSFER_LEASE_MAX_AGE`]，否则正常大包读到末尾时
+/// 租约已被判定过期，活性巡检可能在中途清掉会话。
+const BODY_TRANSFER_TIMEOUT_CEILING: Duration = Duration::from_secs(30 * 60);
+
+// 编译期保证：整包读取期限必须短于租约最长有效期，否则正常大包读到一半就会
+// 被巡检判定为过期，反而清掉仍在使用的会话。
+const _: () = assert!(
+    BODY_TRANSFER_TIMEOUT_CEILING.as_secs() < crate::agents::TRANSFER_LEASE_MAX_AGE.as_secs()
+);
+
+/// 按最大可能包体估算整包读取期限：包越大允许越久，但始终落在上下限之间。
+///
+/// 上限存在的意义是防止对端以“每秒一个字节”的节奏滴灌，让空闲超时永不触发、
+/// 总时长却无限延长——那等于把租约变成了永久豁免。
+pub(crate) fn body_read_timeout(max_len: usize) -> Duration {
+    let estimated_secs = (max_len as u64).div_ceil(BODY_MIN_THROUGHPUT_BYTES_PER_SEC);
+    let clamped = estimated_secs
+        .clamp(BODY_TRANSFER_TIMEOUT_FLOOR.as_secs(), BODY_TRANSFER_TIMEOUT_CEILING.as_secs());
+    Duration::from_secs(clamped)
+}
 
 /// Buffers an HTTP request body while performing an early pre-screen on the
 /// Demon transport magic value.
@@ -110,21 +157,69 @@ async fn collect_body_inner(
     ecdh_db: Option<&EcdhRepository>,
     registry: Option<&crate::AgentRegistry>,
 ) -> Option<CollectedBody> {
+    collect_body_with_limits(
+        body,
+        max_len,
+        legacy_mode,
+        ecdh_db,
+        registry,
+        BODY_IDLE_TIMEOUT,
+        body_read_timeout(max_len),
+    )
+    .await
+}
+
+/// [`collect_body_inner`] 的实际实现：显式接收空闲与整包期限，便于用毫秒级
+/// 参数做“半开连接会释放租约”的单元测试。
+#[allow(clippy::too_many_arguments)]
+async fn collect_body_with_limits(
+    mut body: Body,
+    max_len: usize,
+    legacy_mode: bool,
+    ecdh_db: Option<&EcdhRepository>,
+    registry: Option<&crate::AgentRegistry>,
+    idle_timeout: Duration,
+    total_timeout: Duration,
+) -> Option<CollectedBody> {
     use http_body_util::BodyExt as _;
 
     // Precheck fires after this many bytes: 8 for legacy (bytes 4–7),
     // 12 for non-legacy (full Archon header).
     let precheck_threshold = if legacy_mode { 8 } else { NONLEGACY_PRECHECK_HEADER_LEN };
 
-    let mut body = body;
     let mut buf: Vec<u8> = Vec::new();
     let mut magic_checked = false;
     let mut effective_max = max_len;
     // 已知 ECDH 会话的大包传输租约；函数返回后由调用方继续持有。
     let mut transfer_lease: Option<crate::agents::TransferLease> = None;
 
-    while let Some(frame) = body.frame().await {
-        let frame = frame.ok()?;
+    // 整包期限从开始读取计时：空闲超时只拦“完全没数据”，慢速滴灌要靠它兜底。
+    let deadline = Instant::now() + total_timeout;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            debug!(max_len, "request body read exceeded total transfer deadline; aborting");
+            return None;
+        }
+        // 取两者较小值：半开连接等 30 秒就放弃，慢速连接仍受整包期限约束。
+        let wait = remaining.min(idle_timeout);
+        let frame = match timeout(wait, body.frame()).await {
+            Ok(Some(Ok(frame))) => frame,
+            Ok(Some(Err(error))) => {
+                debug!(%error, "request body read failed");
+                return None;
+            }
+            Ok(None) => break,
+            Err(_) => {
+                debug!(
+                    max_len,
+                    wait = ?wait,
+                    "request body read stalled; aborting to release the transfer lease"
+                );
+                return None;
+            }
+        };
         let Ok(data) = frame.into_data() else {
             // Trailers and other non-data frames are skipped.
             continue;
@@ -188,18 +283,37 @@ async fn collect_body_inner(
                             if registry.is_some() {
                                 // 一次查询同时拿到 agent_id 和会话密钥，既完成
                                 // 认证判定，也为在途大包申请活性租约。
-                                match db.lookup_session(&cid).await {
-                                    Ok(Some((agent_id, _session_key))) => {
+                                match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.lookup_session(&cid))
+                                    .await
+                                {
+                                    Ok(Ok(Some((agent_id, _session_key)))) => {
                                         known_agent_id = Some(agent_id);
                                         authenticated = true;
                                     }
-                                    Ok(None) => {}
-                                    Err(error) => {
+                                    Ok(Ok(None)) => {}
+                                    Ok(Err(error)) => {
                                         debug!(%error, "ECDH session lookup failed during body precheck");
                                     }
+                                    Err(_) => {
+                                        debug!(
+                                            timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
+                                            "ECDH session lookup timed out during body precheck"
+                                        );
+                                    }
                                 }
-                            } else if db.session_exists(&cid).await {
-                                authenticated = true;
+                            } else {
+                                match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.session_exists(&cid))
+                                    .await
+                                {
+                                    Ok(true) => authenticated = true,
+                                    Ok(false) => {}
+                                    Err(_) => {
+                                        debug!(
+                                            timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
+                                            "ECDH session existence check timed out during body precheck"
+                                        );
+                                    }
+                                }
                             }
                             if authenticated {
                                 if let (Some(registry), Some(agent_id)) = (registry, known_agent_id)
@@ -876,5 +990,46 @@ mod tests {
             collect_body_with_magic_precheck(make_body(raw), MAX_AGENT_MESSAGE_LEN, false, None)
                 .await;
         assert!(result.is_none(), "body >4 MiB without ecdh_db must be rejected at pre-auth cap");
+    }
+
+    // ── 请求体读取期限（mrpyu）────────────────────────────────────────
+
+    /// 整包期限随包体增大而增大，并始终落在 [2 分钟, 30 分钟]。
+    #[test]
+    fn body_read_timeout_clamps_to_floor_and_ceiling() {
+        assert_eq!(body_read_timeout(1), BODY_TRANSFER_TIMEOUT_FLOOR);
+        assert_eq!(body_read_timeout(8 * 1024 * 1024), Duration::from_secs(512));
+        assert_eq!(body_read_timeout(usize::MAX), BODY_TRANSFER_TIMEOUT_CEILING);
+    }
+
+    /// 半开连接：发来半截请求体后永远不再来数据，读取必须在空闲超时后放弃，
+    /// 而不是永久持有传输租约。用毫秒级参数避免测试真的等 30 秒。
+    #[tokio::test]
+    async fn stalled_body_read_aborts_after_idle_timeout() {
+        use futures_util::StreamExt as _;
+
+        let prefix = vec![0xAB_u8; NONLEGACY_PRECHECK_HEADER_LEN];
+        let stream = futures_util::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(prefix))])
+            .chain(futures_util::stream::pending::<Result<Bytes, std::io::Error>>());
+        let body = Body::from_stream(stream);
+
+        let started = Instant::now();
+        let collected = collect_body_with_limits(
+            body,
+            MAX_AGENT_MESSAGE_LEN,
+            false,
+            None,
+            None,
+            Duration::from_millis(20),
+            Duration::from_millis(500),
+        )
+        .await;
+
+        assert!(collected.is_none(), "stalled body must be dropped");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "idle timeout must fire promptly, elapsed {:?}",
+            started.elapsed()
+        );
     }
 }

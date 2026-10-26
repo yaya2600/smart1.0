@@ -126,3 +126,83 @@ fn payload_build_error_display_messages() {
 }
 
 // Phantom / Specter callback URL tests live in `rust_agent::tests`.
+
+// ── workspace_root 运行时解析（5c3rg）────────────────────────────────
+
+/// 目录名的最后一段，用于跨平台比较临时目录（canonicalize 会改写前缀）。
+fn last_component(path: &Path) -> String {
+    path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned()
+}
+
+#[test]
+fn resolve_workspace_root_prefers_env_override() {
+    let env_root = tempfile::tempdir().expect("env root");
+    std::fs::create_dir_all(env_root.path().join("agent")).expect("env agent dir");
+    let exe_root = tempfile::tempdir().expect("exe root");
+    std::fs::create_dir_all(exe_root.path().join("agent")).expect("exe agent dir");
+    std::fs::create_dir_all(exe_root.path().join("target/debug")).expect("debug dir");
+    let manifest = exe_root.path().join("teamserver");
+    std::fs::create_dir_all(&manifest).expect("manifest dir");
+
+    let (root, source) = resolve_workspace_root(
+        Some(env_root.path().to_str().expect("utf8 path")),
+        Some(&exe_root.path().join("target/debug/red-cell")),
+        &manifest,
+    )
+    .expect("env override should resolve");
+
+    assert_eq!(source, RepoRootSource::EnvOverride);
+    assert_eq!(last_component(&root), last_component(env_root.path()));
+}
+
+#[test]
+fn resolve_workspace_root_ignores_blank_env_and_walks_up_from_exe() {
+    let repo = tempfile::tempdir().expect("repo root");
+    std::fs::create_dir_all(repo.path().join("agent")).expect("agent dir");
+    std::fs::create_dir_all(repo.path().join("target/debug")).expect("debug dir");
+    let compile_time = tempfile::tempdir().expect("compile time dir");
+    std::fs::create_dir_all(compile_time.path().join("teamserver")).expect("manifest dir");
+
+    let (root, source) = resolve_workspace_root(
+        Some("   "),
+        Some(&repo.path().join("target/debug/red-cell")),
+        &compile_time.path().join("teamserver"),
+    )
+    .expect("exe ancestor should resolve");
+
+    assert_eq!(source, RepoRootSource::ExeAncestor);
+    assert_eq!(last_component(&root), last_component(repo.path()));
+}
+
+#[test]
+fn resolve_workspace_root_falls_back_to_compile_time_constant() {
+    let deploy = tempfile::tempdir().expect("deploy dir");
+    let exe = deploy.path().join("bin/red-cell");
+    let compile_time = tempfile::tempdir().expect("compile time dir");
+    std::fs::create_dir_all(compile_time.path().join("teamserver")).expect("manifest dir");
+
+    let (root, source) =
+        resolve_workspace_root(None, Some(&exe), &compile_time.path().join("teamserver"))
+            .expect("compile-time fallback should resolve");
+
+    assert_eq!(source, RepoRootSource::CompileTime);
+    assert_eq!(last_component(&root), last_component(compile_time.path()));
+}
+
+#[test]
+fn resolve_workspace_root_rejects_env_override_without_agent_tree() {
+    let bogus = tempfile::tempdir().expect("bogus root");
+    let compile_time = tempfile::tempdir().expect("compile time dir");
+    std::fs::create_dir_all(compile_time.path().join("teamserver")).expect("manifest dir");
+
+    let error = resolve_workspace_root(
+        Some(bogus.path().to_str().expect("utf8 path")),
+        None,
+        &compile_time.path().join("teamserver"),
+    )
+    .expect_err("env override without agent/ must fail loudly");
+
+    let rendered = error.to_string();
+    assert!(rendered.contains("RED_CELL_REPO_ROOT"), "unexpected error: {rendered}");
+    assert!(rendered.contains("agent"), "unexpected error: {rendered}");
+}

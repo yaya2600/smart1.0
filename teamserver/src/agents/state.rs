@@ -6,12 +6,30 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::time::{Duration, Instant};
 
 use red_cell_common::AgentRecord;
 use tracing::{instrument, warn};
 
 use super::AgentRegistry;
 use crate::database::{DatabaseHealthState, DeferredWrite, TeamserverError, WriteQueue};
+
+/// 单个入站传输租约的最长有效期。
+///
+/// 半开连接（对端掉线但不发 FIN/RST）会让读取协程永久停在 `body.frame()`，
+/// 租约无法释放，活性巡检就一直跳过该代理，表现为永远 Active。超过本时限的
+/// 租约按泄漏处理：巡检不再视其为“传输中”，并从记录中剔除；泄漏的
+/// [`TransferLease`] 之后 drop 也只是空操作。
+///
+/// 必须大于 HTTP 请求体的整包读取上限（30 分钟），否则正常的大包读取到一半
+/// 就失去租约保护，巡检可能清掉仍在使用的 ECDH 会话。
+pub(crate) const TRANSFER_LEASE_MAX_AGE: Duration = Duration::from_secs(45 * 60);
+
+/// 代理 ID → 该代理所有未释放租约的开始时刻。
+///
+/// 每个元素对应一次未释放的 [`TransferLease`]。用时刻列表而不是单纯计数，
+/// 是为了能精确剔除“挂起过久”的那一个，同时保留同一代理上仍然健康的并发租约。
+pub(crate) type TransferLeaseTable = HashMap<u32, Vec<Instant>>;
 
 /// 入站大包传输租约。
 ///
@@ -21,22 +39,33 @@ use crate::database::{DatabaseHealthState, DeferredWrite, TeamserverError, Write
 pub struct TransferLease {
     /// 租约所属代理 ID。
     agent_id: u32,
-    /// 共享的进行中传输计数表；drop 时减一。
-    leases: Arc<StdMutex<HashMap<u32, usize>>>,
+    /// 本次租约的开始时刻；drop 时按值精确移除，避免误删同一代理的并发租约。
+    started_at: Instant,
+    /// 共享的租约表；drop 时移除本租约对应的时刻。
+    leases: Arc<StdMutex<TransferLeaseTable>>,
 }
 
 impl Drop for TransferLease {
     fn drop(&mut self) {
         let mut leases = match self.leases.lock() {
             Ok(guard) => guard,
-            // 锁中毒只可能来自其它线程 panic；计数表结构仍然有效，继续使用。
+            // 锁中毒只可能来自其它线程 panic；租约表结构仍然有效，继续使用。
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(count) = leases.get_mut(&self.agent_id) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                leases.remove(&self.agent_id);
+        let now_empty = match leases.get_mut(&self.agent_id) {
+            Some(starts) => {
+                // 找到本租约的开始时刻并移除；理论上必然存在，缺失时保持原样。
+                if let Some(position) =
+                    starts.iter().position(|started| *started == self.started_at)
+                {
+                    starts.remove(position);
+                }
+                starts.is_empty()
             }
+            None => false,
+        };
+        if now_empty {
+            leases.remove(&self.agent_id);
         }
     }
 }
@@ -45,22 +74,59 @@ impl AgentRegistry {
     /// 标记一次入站大包传输开始，返回的租约在 drop 时自动结束。
     #[must_use]
     pub fn begin_transfer(&self, agent_id: u32) -> TransferLease {
+        self.record_transfer_start(agent_id, Instant::now())
+    }
+
+    /// 以指定开始时刻登记租约；仅测试使用，用来模拟“已经挂起很久”的请求。
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn begin_transfer_at(&self, agent_id: u32, started_at: Instant) -> TransferLease {
+        self.record_transfer_start(agent_id, started_at)
+    }
+
+    /// 登记一条租约记录并返回持有它的句柄。
+    fn record_transfer_start(&self, agent_id: u32, started_at: Instant) -> TransferLease {
         let mut leases = match self.transfer_leases.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        *leases.entry(agent_id).or_insert(0) += 1;
-        TransferLease { agent_id, leases: Arc::clone(&self.transfer_leases) }
+        leases.entry(agent_id).or_default().push(started_at);
+        TransferLease { agent_id, started_at, leases: Arc::clone(&self.transfer_leases) }
     }
 
     /// 该代理是否有正在进行的入站大包传输。
+    ///
+    /// 先剔除超过 [`TRANSFER_LEASE_MAX_AGE`] 仍未释放的记录，避免半开连接把
+    /// 代理永久钉在 Active 状态；剔除后仍有记录才算真正在传输。
     #[must_use]
     pub fn has_active_transfer(&self, agent_id: u32) -> bool {
-        let leases = match self.transfer_leases.lock() {
+        let mut leases = match self.transfer_leases.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        leases.get(&agent_id).is_some_and(|count| *count > 0)
+        let now = Instant::now();
+        let (pruned, active) = match leases.get_mut(&agent_id) {
+            Some(starts) => {
+                let before = starts.len();
+                starts.retain(|started| {
+                    now.saturating_duration_since(*started) < TRANSFER_LEASE_MAX_AGE
+                });
+                (before - starts.len(), !starts.is_empty())
+            }
+            None => (0, false),
+        };
+        if pruned > 0 {
+            warn!(
+                agent_id = format_args!("0x{agent_id:08X}"),
+                pruned,
+                max_age_secs = TRANSFER_LEASE_MAX_AGE.as_secs(),
+                "dropped stale inbound transfer lease(s); the request likely hung on a half-open connection"
+            );
+        }
+        if !active {
+            leases.remove(&agent_id);
+        }
+        active
     }
 
     /// Attach database health state and write queue for degraded-mode support.

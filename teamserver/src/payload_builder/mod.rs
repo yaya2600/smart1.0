@@ -709,20 +709,118 @@ fn append_manifest(
     Ok(())
 }
 
+/// 环境变量：显式指定仓库根（内含 `agent/` 源码树的目录）。
+///
+/// 部署形态下二进制与源码常常不在同一路径，编译期常量只在“原地编译、原地运行”
+/// 时可用的兜底，运维应当用它把仓库根钉死。
+pub(crate) const ENV_REPO_ROOT: &str = "RED_CELL_REPO_ROOT";
+
+/// 判定目录是否是仓库根的唯一标记：`agent/` 源码目录存在。
+const REPO_ROOT_MARKER_DIR: &str = "agent";
+
+/// 仓库根的来源，用于启动日志与错误定位（不同来源对应不同的排查方向）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepoRootSource {
+    /// 环境变量 `RED_CELL_REPO_ROOT` 指定。
+    EnvOverride,
+    /// 从当前可执行文件所在目录逐级向上探测到。
+    ExeAncestor,
+    /// 回退到编译期 `CARGO_MANIFEST_DIR` 的父目录（原地编译原地运行时才有效）。
+    CompileTime,
+}
+
+impl RepoRootSource {
+    /// 日志与错误消息中展示的来源标识。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::EnvOverride => "env:RED_CELL_REPO_ROOT",
+            Self::ExeAncestor => "exe-ancestor",
+            Self::CompileTime => "compile-time",
+        }
+    }
+}
+
+/// 解析仓库根：环境变量 > 可执行文件向上探测 > 编译期常量。
+///
+/// 编译期常量把构建机的绝对路径烧进二进制，换部署目录后载荷构建会报
+/// “找不到仓库根”，而 teamserver 其余功能正常，极难定位。改为运行时解析后，
+/// 部署时只需设置 `RED_CELL_REPO_ROOT`，或把源码树放在可执行文件的上层目录。
 pub(crate) fn workspace_root() -> Result<PathBuf, PayloadBuildError> {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root =
-        manifest_dir.parent().ok_or_else(|| PayloadBuildError::ToolchainUnavailable {
+    let env_override = std::env::var(ENV_REPO_ROOT).ok();
+    let current_exe = std::env::current_exe().ok();
+    let compile_time_manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (root, source) = resolve_workspace_root(
+        env_override.as_deref(),
+        current_exe.as_deref(),
+        compile_time_manifest_dir,
+    )?;
+    tracing::info!(
+        repo_root = %root.display(),
+        source = source.as_str(),
+        "payload builder repository root resolved"
+    );
+    Ok(root)
+}
+
+/// [`workspace_root`] 的纯函数形态：不读环境、不碰进程状态，便于单测三种优先级。
+pub(crate) fn resolve_workspace_root(
+    env_override: Option<&str>,
+    current_exe: Option<&Path>,
+    compile_time_manifest_dir: &Path,
+) -> Result<(PathBuf, RepoRootSource), PayloadBuildError> {
+    if let Some(raw) = env_override {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let candidate = Path::new(trimmed);
+            if !candidate.join(REPO_ROOT_MARKER_DIR).is_dir() {
+                return Err(PayloadBuildError::ToolchainUnavailable {
+                    message: format!(
+                        "failed to resolve repository root: `{}` set to `{}` but `{}/{}` does not exist",
+                        ENV_REPO_ROOT,
+                        candidate.display(),
+                        candidate.display(),
+                        REPO_ROOT_MARKER_DIR
+                    ),
+                });
+            }
+            return canonicalize_repo_root(candidate, RepoRootSource::EnvOverride);
+        }
+    }
+
+    if let Some(exe) = current_exe {
+        // skip(1)：从可执行文件所在目录开始，而不是可执行文件本身。
+        for ancestor in exe.ancestors().skip(1) {
+            if ancestor.join(REPO_ROOT_MARKER_DIR).is_dir() {
+                return canonicalize_repo_root(ancestor, RepoRootSource::ExeAncestor);
+            }
+        }
+    }
+
+    let compile_time_root = compile_time_manifest_dir.parent().ok_or_else(|| {
+        PayloadBuildError::ToolchainUnavailable {
             message: format!(
                 "failed to resolve repository root: manifest directory `{}` has no parent",
-                manifest_dir.display()
+                compile_time_manifest_dir.display()
             ),
-        })?;
+        }
+    })?;
+    canonicalize_repo_root(compile_time_root, RepoRootSource::CompileTime)
+}
+
+/// 规范化仓库根路径并保留来源标记。
+fn canonicalize_repo_root(
+    candidate: &Path,
+    source: RepoRootSource,
+) -> Result<(PathBuf, RepoRootSource), PayloadBuildError> {
     // 同 toolchain::canonicalize_no_verbatim：剥掉 `\\?\` 前缀，
     // 避免以 verbatim 路径启动 gcc 时找不到内部 cc1。
-    toolchain::canonicalize_no_verbatim(workspace_root).map_err(|source| {
+    toolchain::canonicalize_no_verbatim(candidate).map(|path| (path, source)).map_err(|error| {
         PayloadBuildError::ToolchainUnavailable {
-            message: format!("failed to resolve repository root: {source}"),
+            message: format!(
+                "failed to resolve repository root from {}: {error} (path `{}`)",
+                source.as_str(),
+                candidate.display()
+            ),
         }
     })
 }

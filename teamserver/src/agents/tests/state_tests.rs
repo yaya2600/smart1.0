@@ -1,6 +1,7 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use super::super::AgentRegistry;
+use super::super::{AgentRegistry, TRANSFER_LEASE_MAX_AGE};
 use super::{sample_agent, test_database};
 use crate::database::TeamserverError;
 
@@ -335,5 +336,50 @@ async fn set_note_returns_agent_not_found_for_unknown_id() -> Result<(), Teamser
 
     assert!(matches!(error, TeamserverError::AgentNotFound { agent_id } if agent_id == unknown_id));
 
+    Ok(())
+}
+
+// ── 传输租约最长有效期（mrpyu）────────────────────────────────────
+
+/// 超过最长有效期的租约必须是“不可见”的：活性巡检不能因此跳过该代理。
+#[tokio::test]
+async fn stale_transfer_lease_stops_suppressing_liveness() -> Result<(), TeamserverError> {
+    let database = test_database().await?;
+    let registry = AgentRegistry::new(database);
+    let agent_id = 0x1000_0011;
+    let stale_at = Instant::now() - TRANSFER_LEASE_MAX_AGE - Duration::from_secs(1);
+
+    let stale = registry.begin_transfer_at(agent_id, stale_at);
+    assert!(
+        !registry.has_active_transfer(agent_id),
+        "a lease older than TRANSFER_LEASE_MAX_AGE must not suppress the liveness check"
+    );
+
+    // 记录已被剔除，泄漏的租约随后 drop 不能 panic，也不能影响其它租约。
+    drop(stale);
+    assert!(!registry.has_active_transfer(agent_id));
+    Ok(())
+}
+
+/// 同一代理上“一个过期 + 一个健康”的并发租约：只剔除过期的，健康的继续生效。
+#[tokio::test]
+async fn stale_lease_does_not_hide_fresh_concurrent_lease() -> Result<(), TeamserverError> {
+    let database = test_database().await?;
+    let registry = AgentRegistry::new(database);
+    let agent_id = 0x1000_0012;
+    let stale_at = Instant::now() - TRANSFER_LEASE_MAX_AGE - Duration::from_secs(1);
+
+    let fresh = registry.begin_transfer(agent_id);
+    let stale = registry.begin_transfer_at(agent_id, stale_at);
+    assert!(registry.has_active_transfer(agent_id), "fresh lease must survive pruning");
+
+    drop(stale);
+    assert!(
+        registry.has_active_transfer(agent_id),
+        "dropping the pruned stale lease must not release the fresh one"
+    );
+
+    drop(fresh);
+    assert!(!registry.has_active_transfer(agent_id));
     Ok(())
 }
