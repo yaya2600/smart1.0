@@ -1,0 +1,86 @@
+# claw-code 借鉴记录（M2）
+
+- 上游仓库：<https://github.com/ultraworkers/claw-code>
+- 许可证：MIT
+- 参考提交：`8aab1d4`
+- 本地只读副本：`target/refs/claw-code`（不提交、不参与构建）
+- 记录日期：2026-10-26
+
+## 1. 判断前提
+
+上游自述“非生产产品”，主体在 `rust/crates/`，约 12 个 crate、12 万行。
+因此本次采取的策略是：
+
+1. **借设计，不借结构**：SmartLink 按自己的 `ai-core` 分层重写，不引入它的 crate 依赖；
+2. **借算法，必配测试**：每个移植点都补本仓库风格的单元测试；
+3. **不借业务面**：git lane、team cron、stale branch、dogfood、GitHub Action 一律不抄；
+4. **保留归属**：所有借鉴文件头写明来源链接、MIT 与提交号。
+
+## 2. 已落地模块
+
+| SmartLink 文件 | 上游对应 | 吸收的能力 | 单测 |
+|---|---|---|---|
+| `ai-core/src/budget.rs` | `runtime/src/usage.rs`、`runtime/src/compact.rs` | 上下文窗口预算、token 保守估算（CJK 1:1 / ASCII 4:1）、三档预算状态、按百万单价算成本 | 6 |
+| `ai-core/src/compress.rs` | `runtime/src/summary_compression.rs` | 摘要折叠空白、大小写不敏感去重、按优先级（结论 > 小节 > 细节）选行、超预算省略提示 | 9 |
+| `ai-core/src/context.rs` | `runtime/src/compact.rs`、`runtime/src/conversation.rs` | 四层上下文（系统提示 / 摘要 / 近期原文 / 工具句柄）、抽取式折叠、工具调用与结果不拆散、句柄渲染 | 12 |
+| `ai-core/src/loop_guard.rs` | `runtime/src/conversation.rs` | 迭代上限、连续相同调用检测、粘性中断、插话（steering）队列与统一收尾判定 | 13 |
+| `ai-core/src/workspace.rs` | `claw-analog/src/lib.rs`（`validate_rel_path` L1616、`assert_workspace_path` L1640） | 相对路径语法白名单、`..`/绝对路径/反斜杠拒绝、符号链接逃逸检测 | 14 |
+| `ai-core/src/scope.rs` | `runtime/src/approval_tokens.rs` | 审批凭证作用域精确匹配、`max_uses`、执行者绑定、委托只能收窄、固定校验顺序 | 14 |
+
+合计新增 68 个单元测试。
+
+### 2.1 与上游的刻意差异
+
+这些差异不是“抄错”，是适配本仓库的取舍，逐条记录以便复核：
+
+| 位置 | 上游行为 | 本项目行为 | 原因 |
+|---|---|---|---|
+| `compress.rs` | 省略提示放不下就直接丢 | 先牺牲低优先级行给提示腾位置，核心行（结论/待办）绝不让位 | 让模型知道“信息被截断过”，同时不让待办被吃掉 |
+| `context.rs` | `preserve_recent_messages = 0` 时靠 `saturating_sub` 兜底 | 强制至少保留 1 条最新消息 | 上下文被清空后模型无法继续，属于可用性缺陷 |
+| `context.rs` | 工具调用/结果配对由消息结构保证 | 边界落在工具结果上时向左回退到调用消息 | 本仓库消息是扁平结构，需要显式保护 |
+| `workspace.rs` | 逐组件校验 | 额外拒绝反斜杠（先于组件解析） | Windows/POSIX 对 `a\..\b` 解释不一致，是实际绕过点 |
+| `scope.rs` | 自定义错误码 | 复用 `ErrorCode::ApprovalDenied` / `ApprovalExpired` | 保持 CLI/MCP 对外错误码稳定，不新增分支 |
+| `budget.rs` | 内置模型价格表 `pricing_for_model` | 价格由调用方传入 | 价格会变，写死会变成误导数据 |
+
+## 3. 尚未落地（按价值排序）
+
+1. **`runtime/src/permissions.rs` 的判定顺序**
+   `denied_tools -> deny_rules -> override(Deny/Ask；Allow 不绕过 ask) -> ask_rule -> allow_rule -> 默认 Deny`。
+   建议合并进 `policy.rs`，但会改动现有 `authorize_read_only` 的语义，需单独立项 + 回归全量审批测试。
+2. **`glob_workspace_collect`**：在 `workspace.rs` 之上加通配收集，配 `validate_relative_path` 使用。
+3. **`run_turn` 的断流分类**：区分“用户中断”和“真实失败”，避免把人为停止记成错误。
+   当前 `loop_guard.rs` 已提供 `LoopViolation::Interrupted`，还差调用侧接线。
+4. **`prompt_or_deny` 的 fail-closed 兜底**：无审批交互方时直接拒绝，而不是默认放行。
+   `ai-core` 现有实现已是 fail-closed，此条主要影响未来的 master 内嵌执行路径。
+
+## 4. 明确不抄
+
+| 上游能力 | 不抄原因 |
+|---|---|
+| git lane（分支/worktree 自动管理） | 与本项目 zone + 手工提交流程冲突，且 `br` 已覆盖 |
+| team cron / 定时任务 | 属于产品功能，不是 AI 操作员基础能力 |
+| stale branch 清理 | 有破坏性，且与本仓库“绝不自动删分支”的约定相反 |
+| dogfood 自测流水线 | 本项目用 `automatic-test/` + 真实 VPS 联测 |
+| GitHub Action | 仓库 CI 策略明确禁止 |
+| 扁平大文件（单文件数千行） | 违反本仓库拆分规范与 `Large Task Policy` |
+
+## 5. 验收方式
+
+```bash
+cargo fmt --check
+cargo test -p ai-core --lib -- --test-threads=1
+cargo clippy -p ai-core --all-targets --no-deps -- -D warnings
+```
+
+基线（改动前）：`ai-core` 133 passed。
+改动后：133 + 68 = 201 passed；`clippy` 在新增文件上零告警（其余文件的既有告警不在本次范围）。
+
+## 6. 许可证与归属
+
+上游为 MIT 许可。所有借鉴文件均在文件头注明：
+
+```text
+来源：<https://github.com/ultraworkers/claw-code>，MIT 许可，参考提交 8aab1d4。
+```
+
+若后续整体分发，需在 `NOTICE` / 第三方许可清单中一并列出该 MIT 声明。

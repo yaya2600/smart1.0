@@ -2,14 +2,20 @@
 //!
 //! 本 crate 只放“与传输无关”的能力：
 //! - [`tool`]：工具定义、参数校验与统一返回信封（7 个只读 + 6 个需审批的写工具）；
+//! - [`workspace`]：工作区路径校验（相对路径语法 + 符号链接逃逸检测）；
 //! - [`policy`]：工具风险级别与默认拒绝策略；
 //! - [`error`]：稳定错误码与工具错误类型；
+//! - [`loop_guard`]：单轮迭代上限、重复调用检测与人工中断/插话；
 //! - [`config`]：服务地址、API token、超时与证书指纹的解析；
+//! - [`context`]：四层上下文装配（系统提示 / 摘要 / 近期原文 / 工具句柄）；
 //! - [`tls`]：自签 teamserver 的证书指纹校验（certificate pinning）；
 //! - [`client`]：teamserver REST 客户端（只读 GET + 审批后的写请求）；
 //! - [`approval`]：写工具的一次性人工审批、过期与审计；
+//! - [`budget`]：上下文窗口预算、token 保守估算与费用计算；
 //! - [`result`]：大输出的本机结果库与分页回读；
+//! - [`scope`]：审批凭证的作用域、使用次数与执行者绑定校验；
 //! - [`call_log`]：工具调用元数据记录（供 master 运行面板复盘，不存正文）。
+//! - [`compress`]：摘要归一化、去重与预算内压缩（防止摘要逐轮膨胀）；
 //!
 //! 设计约束见 `docs/AI-OPERATOR-PLAN.md`：
 //! - 模型拿不到“自己拼 HTTP 请求”的能力，只能调用注册过的工具；
@@ -22,11 +28,17 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod approval;
+pub mod budget;
 pub mod call_log;
 pub mod client;
+pub mod compress;
 pub mod config;
+pub mod context;
 pub mod error;
+pub mod loop_guard;
 pub mod policy;
 pub mod result;
+pub mod scope;
 pub mod tls;
 pub mod tool;
+pub mod workspace;
