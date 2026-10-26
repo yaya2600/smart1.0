@@ -378,10 +378,11 @@ master 弹窗 / red-cell-cli ai approvals
 | 字段 | 规格 | 说明 |
 |---|---|---|
 | `approval_id` | ULID/UUIDv7 | 审批记录主键 |
-| `consent_token` | 32 字节随机数，base64url | 只返回一次，数据库只存 SHA-256 |
+| `consent_token` | 32 字节随机数，base64url | 只返回一次，审批库只存 SHA-256 |
 | `tool` | 字符串 | 必须与审批时一致 |
 | `args_sha256` | SHA-256 | 规范化 JSON 的哈希 |
-| `agent_id` | 字符串 | 目标绑定；无 agent 的工具可为空 |
+| `agent_id` | 字符串 | agent 目标绑定；无 agent 的工具可为空 |
+| `target` | 字符串/空 | 高危操作的目标标识（agent id 或 listener 名）；批准、token 与执行必须完全一致 |
 | `operator` | 字符串 | 审批人与执行人必须一致 |
 | `session_id` | 字符串 | 绑定当前 MCP/copilot 会话 |
 | `expires_at` | RFC3339 | 默认 120 秒 |
@@ -413,7 +414,13 @@ master 弹窗 / red-cell-cli ai approvals
   - 别的操作员批准、或改参数复用 token，均返回 `APPROVAL_DENIED`；
   - teamserver 明确拒绝（404/409 等 4xx）判定为「请求未发出」，审批释放回 `approved`、token 仍可重试；重复启动同一监听器返回 `CONFLICT`，不会再被误标 `unknown`。
 - `ai-core` 支持证书指纹固定：配置 `RC_CERT_FINGERPRINT`（或 `rc-cert-fingerprint`，冒号分隔的 SHA-256 也可）后只比对叶子证书指纹，用于自签 teamserver；不配置时仍走系统根证书链。
-- 尚未人工验收：master GUI 弹窗上的点击链路（后端命令与 CLI 共用同一审批库与校验规则，仅剩界面交互需要人眼确认）。
+- 2026-10-26 `ai-core` 负向回归补齐（`cargo test -p ai-core --lib -- --test-threads=1`，98 passed）：
+  - `used_token_cannot_be_replayed`：执行成功后同一 token 重放被拒；
+  - `expired_approved_token_cannot_authorize`：批准后过期，带 token 重试返回 `APPROVAL_EXPIRED`；
+  - `authorize_rejects_every_binding_mismatch`：工具名、参数哈希、操作员、会话、agent 任一项不一致均拒绝；
+  - `target_mismatch_is_rejected_even_when_args_and_agent_match`：`danger` 审批的 `target` 被单独绑定，参数哈希与 agent 相同也不能换目标；
+  - `audit_records_tool_hash_decision_operator_and_time`：拒绝路径审计包含工具、参数哈希、决定、操作人、RFC3339 时间；
+  - `approval_decisions_are_not_exposed_as_tools`：`approval_status` 是唯一审批相关工具且为只读，MCP 工具面没有 approve/deny 入口。- 尚未人工验收：master GUI 弹窗上的点击链路（后端命令与 CLI 共用同一审批库与校验规则，仅剩界面交互需要人眼确认）。
 
 **CLI：**
 
@@ -619,28 +626,29 @@ running ──► awaiting_approval ──► running
 - `completed/failed/cancelled` 是终态，不再自动恢复；
 - 任何终态都要写 `stop_reason`、最后事件序号、token 使用量。
 
-### 7.2 持久化表（本机 SQLite）
+### 7.2 持久化（M1 实际实现：追加式 JSONL）
 
-首版使用本机 SQLite（侧车目录），不把 AI 状态写进 teamserver 数据库。表设计：
+M1 的审批状态**不写 teamserver 数据库，也不引入 SQLite**，而是本机追加式 JSONL 事件日志：
 
-| 表 | 关键字段 | 用途 |
+| 文件 | 关键字段 | 用途 |
 |---|---|---|
-| `ai_run` | `run_id`、`session_id`、`operator`、`goal`、`status`、`stop_reason`、`created_at`、`updated_at`、`token_used` | 运行主记录 |
-| `ai_turn` | `turn_id`、`run_id`、`seq`、`role`、`content_ref`、`token_estimate`、`created_at` | 对话轮次 |
-| `ai_tool_call` | `call_id`、`run_id`、`turn_id`、`tool`、`args_sha256`、`status`、`result_id`、`started_at`、`finished_at` | 工具调用与幂等 |
-| `ai_approval` | `approval_id`、`run_id`、`call_id`、`tool`、`args_sha256`、`agent_id`、`status`、`expires_at`、`decided_at`、`consent_hash` | 审批 |
-| `ai_result` | `result_id`、`run_id`、`call_id`、`mime`、`size`、`sha256`、`storage_path`、`expires_at` | 大结果 |
-| `ai_event` | `run_id`、`seq`、`event_type`、`payload`、`created_at` | 事件流/续传 |
-| `ai_memory` | `memory_id`、`scope`、`key`、`value`、`source`、`trust`、`expires_at` | 记忆（M4） |
-| `ai_skill` | `name`、`version`、`sha256`、`path`、`enabled`、`loaded_at` | 技能（M4） |
+| `<data>/red-cell/ai/approvals.jsonl` | `event`、`approval_id`、`ts_unix`、`record`（事件后的完整审批快照）、`reason` | 审批事件回放；每行一个事件，读取时按 `approval_id` 取最后一次快照 |
+| `<data>/red-cell/ai/audit/ai-audit-YYYYMMDD.jsonl` | `ts`、`event`、`approval_id`、`tool`、`risk`、`agent_id`、`args_sha256`、`operator`、`decision`、`reason`、`client` | 审批审计；不复制命令正文 |
 
-迁移必须只增不减；首版不引入破坏性 schema 变更。
+路径可用 `RC_AI_APPROVAL_STORE` 或 `--store` 覆盖；审计目录固定在审批库同级的 `audit/`。选择 JSONL 的理由：
+
+- 审批是本机低并发侧车，事件量小，不需要数据库；
+- 追加写天然抗崩溃，坏行可跳过并告警，不会让整个审批库不可用；
+- 事件日志直接对应审计需求，便于人和脚本核对；
+- 迁移成本低：以后要换 SQLite，只需重放这些事件。
+
+`ai_run` / `ai_turn` / `ai_tool_call` / `ai_result` / `ai_event` 等运行级表属于 M3（长任务与断线恢复），到那时再引入 SQLite；M1 不创建这些表。附录 B 的 schema 是 M3 草案，**不是 M1 现状**。
 
 ### 7.3 事件环与 Last-Event-ID
 
 - 每个 run 维护单调递增的 `seq`；
 - 事件至少包括：`run_started`、`turn_started`、`tool_call_started`、`tool_call_finished`、`approval_requested`、`approval_decided`、`run_suspended`、`run_resumed`、`run_completed`、`run_failed`、`run_cancelled`；
-- 内存保留最近 N 条（例如 1,000 条）用于快速推送；完整事件落 SQLite；
+- 内存保留最近 N 条（例如 1,000 条）用于快速推送；完整事件落 SQLite（M3）；
 - 客户端订阅时带 `Last-Event-ID`（即 `seq`）；
 - 若 `seq` 仍在内存/数据库中：从 `seq+1` 重放；
 - 若已过期：返回 `resync` 事件 + 当前运行快照（状态、最后消息、预算、待审批），客户端清空本地增量状态后继续；
@@ -1664,7 +1672,10 @@ Linux:   ~/.local/share/red-cell/ai/
 
 ---
 
-## 附录 B：数据库 schema 草案
+## 附录 B：数据库 schema 草案（M3 预留，M1 未使用）
+
+> M1 实际使用追加式 JSONL（见 §7.2），不创建本附录任何表。以下 schema 仅作为 M3 长任务（运行、轮次、结果外置、事件续传）的设计草案。
+
 
 ```sql
 CREATE TABLE ai_run (

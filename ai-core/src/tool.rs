@@ -853,6 +853,7 @@ where
         &TokenBinding {
             tool: plan.tool,
             args_sha256: &hash,
+            target: plan.target.as_deref(),
             operator: ctx.operator,
             session_id: ctx.session_id,
             agent_id: plan.agent_id.as_deref(),

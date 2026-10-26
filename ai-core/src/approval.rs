@@ -259,6 +259,8 @@ pub struct TokenBinding<'a> {
     pub tool: &'a str,
     /// 规范化参数哈希。
     pub args_sha256: &'a str,
+    /// 危险操作的目标标识（agent id 或 listener 名）；普通操作为 None。
+    pub target: Option<&'a str>,
     /// 操作员。
     pub operator: &'a str,
     /// MCP 会话 ID。
@@ -687,6 +689,8 @@ impl ApprovalStore {
             Some(format!("工具不匹配：审批为 {}，请求为 {}", record.tool, binding.tool))
         } else if record.args_sha256 != binding.args_sha256 {
             Some("参数哈希不匹配，不能用审批过的 token 调换参数".to_owned())
+        } else if record.target.as_deref() != binding.target {
+            Some(format!("目标不匹配：审批为 {:?}，请求为 {:?}", record.target, binding.target))
         } else if record.operator != binding.operator {
             Some("操作员不匹配".to_owned())
         } else if record.session_id != binding.session_id {
@@ -1021,6 +1025,7 @@ mod tests {
             args_sha256: &record.args_sha256,
             operator: OPERATOR,
             session_id: SESSION,
+            target: None,
             agent_id: Some(AGENT),
         };
         let executing = store.authorize_token(&record.approval_id, &token, &binding).unwrap();
@@ -1053,6 +1058,7 @@ mod tests {
                 args_sha256: args_sha,
                 operator,
                 session_id: session,
+                target: None,
                 agent_id: agent,
             };
             let error = store.authorize_token(&record.approval_id, &token, &binding).unwrap_err();
@@ -1069,6 +1075,7 @@ mod tests {
             args_sha256: &record.args_sha256,
             operator: OPERATOR,
             session_id: SESSION,
+            target: None,
             agent_id: Some(AGENT),
         };
         store.authorize_token(&record.approval_id, &token, &binding).unwrap();
@@ -1167,6 +1174,7 @@ mod tests {
             args_sha256: &record.args_sha256,
             operator: OPERATOR,
             session_id: SESSION,
+            target: None,
             agent_id: Some(AGENT),
         };
         store.authorize_token(&record.approval_id, &token, &binding).unwrap();
@@ -1184,6 +1192,7 @@ mod tests {
             args_sha256: &record.args_sha256,
             operator: OPERATOR,
             session_id: SESSION,
+            target: None,
             agent_id: Some(AGENT),
         };
         let error = store.authorize_token(&record.approval_id, "deadbeef", &binding).unwrap_err();
@@ -1205,5 +1214,106 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 0, "创建审批应当至少写一行审计");
+    }
+
+    #[test]
+    fn expired_approved_token_cannot_authorize() {
+        let (_dir, store) = store();
+        let record = pending(&store, RiskLevel::Confirm, None);
+        let outcome = store
+            .decide(
+                &record.approval_id,
+                Decision::Approve,
+                OPERATOR,
+                None,
+                Some(0),
+                None,
+                Some("test"),
+            )
+            .expect("批准并立即过期");
+        let token = outcome.consent_token.expect("批准必须返回 token");
+
+        let binding = TokenBinding {
+            tool: TOOL,
+            args_sha256: &record.args_sha256,
+            target: None,
+            operator: OPERATOR,
+            session_id: SESSION,
+            agent_id: Some(AGENT),
+        };
+        let error = store.authorize_token(&record.approval_id, &token, &binding).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ApprovalExpired);
+    }
+
+    #[test]
+    fn target_mismatch_is_rejected_even_when_args_and_agent_match() {
+        let (_dir, store) = store();
+        let record = pending(&store, RiskLevel::Danger, Some("listener-a"));
+        let outcome = store
+            .decide(
+                &record.approval_id,
+                Decision::Approve,
+                OPERATOR,
+                Some("listener-a"),
+                None,
+                None,
+                Some("test"),
+            )
+            .expect("批准高危操作");
+        let token = outcome.consent_token.expect("批准必须返回 token");
+
+        // 参数哈希与 agent 都一致，只把目标换成另一个 listener。
+        let binding = TokenBinding {
+            tool: TOOL,
+            args_sha256: &record.args_sha256,
+            target: Some("listener-b"),
+            operator: OPERATOR,
+            session_id: SESSION,
+            agent_id: Some(AGENT),
+        };
+        let error = store.authorize_token(&record.approval_id, &token, &binding).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ApprovalDenied);
+        assert!(error.message.contains("目标不匹配"), "实际错误：{}", error.message);
+        // 拒绝后 token 仍未被消耗，审批保持 approved，可带正确目标重试。
+        assert_eq!(store.get(&record.approval_id).unwrap().status, ApprovalStatus::Approved);
+    }
+
+    #[test]
+    fn audit_records_tool_hash_decision_operator_and_time() {
+        let (dir, store) = store();
+        let record = pending(&store, RiskLevel::Confirm, None);
+        store
+            .decide(
+                &record.approval_id,
+                Decision::Deny,
+                OPERATOR,
+                None,
+                None,
+                Some("不需要"),
+                Some("cli"),
+            )
+            .expect("拒绝审批");
+
+        let mut rows = Vec::new();
+        for entry in fs::read_dir(dir.path().join(AUDIT_DIR_RELATIVE)).expect("审计目录必须存在")
+        {
+            let path = entry.expect("目录项").path();
+            let text = fs::read_to_string(&path).expect("读取审计文件");
+            for line in text.lines() {
+                rows.push(serde_json::from_str::<Value>(line).expect("审计行必须是 JSON"));
+            }
+        }
+
+        let denied = rows
+            .iter()
+            .find(|row| row["event"].as_str() == Some("denied"))
+            .expect("拒绝路径必须写审计");
+        assert_eq!(denied["tool"].as_str(), Some(TOOL));
+        assert_eq!(denied["args_sha256"].as_str(), Some(record.args_sha256.as_str()));
+        assert_eq!(denied["decision"].as_str(), Some("denied"));
+        assert_eq!(denied["operator"].as_str(), Some(OPERATOR));
+        assert_eq!(denied["client"].as_str(), Some("cli"));
+        let ts = denied["ts"].as_str().expect("审计必须带时间");
+        assert!(ts.contains('T') && ts.ends_with('Z'), "时间必须是 RFC3339 UTC：{ts}");
     }
 }

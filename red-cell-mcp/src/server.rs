@@ -427,6 +427,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approval_decisions_are_not_callable_through_mcp() {
+        // 模型只能查审批状态；批准/拒绝只能在本机 CLI 或 master 里由人操作。
+        let fixture = unused_client();
+        for name in ["approve", "deny", "decide", "approval_approve", "approval_decide"] {
+            let response = request(
+                &fixture,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "tools/call",
+                    "params": {
+                        "name": name,
+                        "arguments": { "approval_id": "apr_test" }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(
+                response["result"]["structuredContent"]["error"]["code"], "NOT_FOUND",
+                "审批动作 {name} 不能作为 MCP 工具被调用"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn ping_returns_empty_object() {
         let response =
             request(&unused_client(), json!({"jsonrpc": "2.0", "id": 3, "method": "ping"})).await;

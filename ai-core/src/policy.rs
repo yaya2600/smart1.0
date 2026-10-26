@@ -146,6 +146,26 @@ mod tests {
     }
 
     #[test]
+    fn approval_decisions_are_not_exposed_as_tools() {
+        // 审批动作只能来自本机 CLI / master 人工入口；MCP 工具面只提供
+        // 只读的 approval_status 查询，不能创建、批准或拒绝审批。
+        for definition in tool::definitions() {
+            let name = definition.name;
+            assert!(
+                !matches!(name, "approve" | "deny" | "decide" | "approval_approve"),
+                "发现模型可调用的审批动作工具：{name}"
+            );
+            if name != TOOL_APPROVAL_STATUS {
+                assert!(!name.contains("approv"), "工具 {name} 不应暴露审批动作");
+            }
+        }
+
+        let status = policy_for(TOOL_APPROVAL_STATUS).expect("approval_status 必须有策略");
+        assert_eq!(status.risk, RiskLevel::Read);
+        assert!(status.read_only);
+    }
+
+    #[test]
     fn risk_level_strings_are_stable() {
         assert_eq!(RiskLevel::Read.as_str(), "read");
         assert_eq!(RiskLevel::Confirm.as_str(), "confirm");
