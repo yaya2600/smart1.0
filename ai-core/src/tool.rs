@@ -26,6 +26,7 @@ use crate::approval::{
 };
 use crate::call_log::CallLogStore;
 use crate::client::TeamserverClient;
+use crate::command_risk::{self, CommandAssessment, RiskSeverity};
 use crate::error::{ErrorCode, ToolError};
 use crate::permission_rules::{RuleSet, Verdict};
 use crate::policy::{self, RiskLevel};
@@ -83,6 +84,8 @@ pub const DEFAULT_TRANSFER_TIMEOUT_SECS: u64 = 120;
 const POLL_INTERVAL_MS: u64 = 500;
 /// 审计里的客户端标识。
 const CLIENT_MCP: &str = "mcp";
+/// 审批摘要里“没有任何风险信号”的占位词；与严重度字符串保持同一位置。
+const SUMMARY_NONE: &str = "none";
 
 /// 命中即视为高危的命令片段（小写子串匹配）。
 ///
@@ -953,11 +956,11 @@ where
         return Err(ToolError::new(
             ErrorCode::ApprovalRequired,
             format!(
-                "工具 {} 是写操作，必须由人工批准。请在运行 MCP 的机器上执行 \
+                "工具 {} 是写操作，必须由人工批准。审批摘要：{}。请在运行 MCP 的机器上执行 \
                  `red-cell-cli ai approvals approve {}{confirm_hint}`，\
                  然后把返回的 consent_token 和 approval_id 一起放进本次工具参数原样重试；\
                  审批 {} 将在 {expires_at} 过期。",
-                plan.tool, record.approval_id, record.approval_id,
+                plan.tool, record.summary, record.approval_id, record.approval_id,
             ),
         )
         .with_approval(&record.approval_id, expires_at, &record.args_sha256));
@@ -1015,6 +1018,23 @@ fn is_dangerous_command(command: &str) -> bool {
     DANGEROUS_COMMAND_PATTERNS.iter().any(|pattern| lowered.contains(pattern))
 }
 
+/// 把命令语义评估压成一行审批摘要。
+///
+/// 摘要刻意不含命令正文：审批记录会落盘，命令里可能带口令或敏感路径。
+fn command_risk_summary(assessment: &CommandAssessment) -> String {
+    let severity = assessment.highest_severity().map_or(SUMMARY_NONE, RiskSeverity::as_str);
+    if assessment.findings.is_empty() {
+        return format!("意图={}；最高风险={severity}", assessment.intent);
+    }
+    let kinds = assessment
+        .findings
+        .iter()
+        .map(|finding| finding.kind.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("意图={}；最高风险={severity}；信号={kinds}", assessment.intent)
+}
+
 /// `agent_exec`：投递命令任务，可选等待输出。
 async fn agent_exec(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolData, ToolError> {
     let agent_id = args.required_agent_id()?;
@@ -1027,18 +1047,35 @@ async fn agent_exec(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolDa
     let raw = args.original().clone();
     args.finish()?;
 
-    let dangerous = is_dangerous_command(&command);
+    // 语义评估只用于“审批信息 + 档位”，真正的边界仍是人工审批。
+    let assessment = command_risk::assess(&command);
+    // 两套判定取并集：旧关键词表覆盖 Windows 专有工具（如 wevtutil），
+    // 语义分类覆盖通用的破坏性、提权与写重定向命令。
+    let keyword_danger = is_dangerous_command(&command);
+    let semantic_danger = assessment.requires_exact_target();
+    let danger = keyword_danger || semantic_danger;
+    if danger {
+        tracing::warn!(
+            agent = %agent_id,
+            intent = assessment.intent.as_str(),
+            severity = assessment.highest_severity().map_or(SUMMARY_NONE, RiskSeverity::as_str),
+            first_command = %assessment.first_command,
+            keyword_hit = keyword_danger,
+            "agent_exec 命令被判为高危，批准时必须精确输入 agent ID"
+        );
+    }
     let plan = WritePlan {
         tool: TOOL_AGENT_EXEC,
-        risk: if dangerous { RiskLevel::Danger } else { RiskLevel::Confirm },
+        risk: if danger { RiskLevel::Danger } else { RiskLevel::Confirm },
         args: raw,
         summary: format!(
-            "在 agent {agent_id} 上执行命令（{} 个字符，危险片段：{}）",
+            "在 agent {agent_id} 上执行命令（{} 个字符；{}；危险片段={}）",
             command.chars().count(),
-            if dangerous { "命中" } else { "未命中" }
+            command_risk_summary(&assessment),
+            if keyword_danger { "命中" } else { "未命中" }
         ),
         agent_id: Some(agent_id.clone()),
-        target: dangerous.then(|| agent_id.clone()),
+        target: danger.then(|| agent_id.clone()),
     };
 
     let target_agent = agent_id.clone();
@@ -2241,6 +2278,23 @@ mod tests {
         assert!(is_dangerous_command("reg delete HKLM\\Software\\X /f"));
         assert!(!is_dangerous_command("whoami"));
         assert!(!is_dangerous_command("dir C:\\Users"));
+    }
+
+    #[test]
+    fn risk_summary_names_intent_and_highest_severity() {
+        let assessment = command_risk::assess("rm -rf /");
+        let summary = command_risk_summary(&assessment);
+        assert!(summary.contains("意图=destructive"), "{summary}");
+        assert!(summary.contains("最高风险=critical"), "{summary}");
+        assert!(summary.contains("destructive_pattern"), "{summary}");
+    }
+
+    #[test]
+    fn risk_summary_for_plain_read_only_command_has_no_signal_section() {
+        let assessment = command_risk::assess("ls -la");
+        assert!(assessment.findings.is_empty(), "只读命令不应有风险信号");
+        let summary = command_risk_summary(&assessment);
+        assert_eq!(summary, "意图=read_only；最高风险=none");
     }
 
     #[test]

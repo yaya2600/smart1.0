@@ -26,13 +26,13 @@
 | `ai-core/src/loop_guard.rs` | `runtime/src/conversation.rs` | 迭代上限、连续相同调用检测、粘性中断、插话（steering）队列与统一收尾判定 | 13 |
 | `ai-core/src/workspace.rs` | `claw-analog/src/lib.rs`（`validate_rel_path` L1616、`assert_workspace_path` L1640） | 相对路径语法白名单、`..`/绝对路径/反斜杠拒绝、符号链接逃逸检测；`file_upload` 源路径限制（`RC_AI_WORKSPACE`，fail-closed） | 17 |
 | `ai-core/src/scope.rs` | `runtime/src/approval_tokens.rs` | 审批凭证作用域精确匹配、`max_uses`、执行者绑定、委托只能收窄、固定校验顺序 | 14 |
-| `ai-core/src/command_risk.rs` | `runtime/src/bash_validation.rs`（`classify_command`、`check_destructive`、`extract_first_command`） | exec 命令语义分类（只读/写/破坏性/网络/进程/包管理/系统管理/未知）、风险信号分级、删根精确判定、带值选项跳过 | 24 |
+| `ai-core/src/command_risk.rs` | `runtime/src/bash_validation.rs`（`classify_command`、`check_destructive`、`extract_first_command`） | exec 命令语义分类（只读/写/破坏性/网络/进程/包管理/系统管理/未知）、风险信号分级、删根精确判定、带值选项跳过；exec 审批单展示意图/最高风险，Critical 强制 `--confirm` 复述 agent ID | 24 |
 | `ai-core/src/permission_rules.rs` | `runtime/src/permissions.rs`（`authorize_with_context`、`PermissionRule`、`find_matching_rule`） | 规则语法 `tool` / `tool(*)` / `tool(exact)` / `tool(prefix:*)`、转义、固定判定顺序（allow 不绕过 ask）；TOML 规则文件加载（未知字段报错）与 `run_write_tool` 拒绝接线 | 30 |
 | `ai-core/src/glob.rs` | `claw-analog/src/lib.rs`（`glob_workspace_collect` L1697、`assert_safe_glob_pattern`） | 段级 glob（`*` `?` `[...]` `**`）+ 工作区文件收集（深度/数量上限、跳过构建目录、不跟随符号链接） | 21 |
 | `ai-core/src/line_range.rs` | `runtime/src/line_range_selector.rs`（`parse_selector`、`parse_single_range`、`merge_ranges`） | 行选择器（单行 / `a-b` / `a+n` / 多段合并 / `raw` / 冲突块）、按上限截断并标记 | 27 |
 | `ai-core/src/recovery.rs` | `runtime/src/recovery_recipes.rs`（`recipe_for`、`attempt_recovery`、`RecoveryLedgerEntry`） | 8 类失败场景 → 恢复配方、只自动试一次、步骤失败即停、状态与结构化记录 | 18 |
 
-合计新增 191 个单元测试（第一轮 68 + 第二轮 71 + 第三轮 45 + 接线补测 7）。
+合计新增 193 个单元测试（第一轮 68 + 第二轮 71 + 第三轮 45 + 接线补测 9）。
 
 ### 2.1 与上游的刻意差异
 
@@ -69,7 +69,10 @@
    ask = []
    allow = []
    ```
-2. **`command_risk` 的接线**：分类与信号已具备，尚未在 exec 审批单上展示“意图 + 最高严重度”，也未要求 Critical 操作复述精确目标。
+2. **`command_risk` 的接线（已完成）**
+   `agent_exec` 现在先做语义评估，审批摘要写成 `意图=…；最高风险=…；信号=…`，只含分类与信号名、不含命令正文（命令里可能带口令）。
+   `Critical` 会强制把 `agent_id` 写入 `WritePlan.target`，操作员批准时必须 `--confirm <agent_id>` 原样复述；旧关键词表保留并与语义判定取并集，避免 Windows 专有工具（`wevtutil`、`bcdedit`）漏判。
+   语义评估只决定“审批信息 + 档位”，仍然不能跳过人工审批。
 3. **`glob` 的接线**：`glob.rs` 已能收集工作区文件，尚未被 `file_upload` / 工具参数校验调用。
    `workspace.rs` 已于 2026-10-26 接入 `file_upload` 源路径限制：根目录由 `RC_AI_WORKSPACE` 指定，未设置时取当前目录，设置但无效（空串 / 不存在 / 不是目录）时 fail-closed；越界与父目录穿越均在创建审批单前拒绝。
 4. **`line_range` 的接线**：尚未挂到只读文件工具；接线时要同时展示 `total_lines` 与 `truncated`。
@@ -106,6 +109,7 @@ cargo clippy -p ai-core --all-targets --no-deps
 第三轮后：272 + 45 = 317 passed；`clippy` 在新增文件上零告警（其余文件的既有告警不在本次范围）。
 接线后：317 + 3 = 320 passed；`red-cell-mcp` 39 + 3 = 42 passed（含越界 / 父目录穿越 / 工作区不可用 3 条负向用例）。
 规则接线后：320 + 4 = 324 passed；`red-cell-mcp` 42 + 2 = 44 passed（拒绝规则在审批前生效、`allow` 不绕过审批 2 条用例）。
+命令风险接线后：324 + 2 = 326 passed；`red-cell-mcp` 44 + 2 = 46 passed（critical 升 danger 并精确确认、只读保持 confirm 2 条用例）。
 `red-cell-mcp` 的 clippy 为零告警；`ai-core` 全包仍有历史告警（`approval.rs` / `policy.rs` / `result.rs` / `tool.rs` 的预存位置），本次新增文件与新增代码零告警。
 
 ## 6. 许可证与归属

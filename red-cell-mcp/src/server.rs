@@ -980,6 +980,83 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn agent_exec_destructive_command_creates_danger_approval_with_semantic_summary() {
+        // 语义评估命中 critical：审批档位升到 danger，批准时必须精确确认 agent ID。
+        use ai_core::approval::Decision;
+        use ai_core::policy::RiskLevel;
+
+        let fixture = unused_client();
+        let pending = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 121,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": { "agent_id": "0000002A", "command": "rm -rf /" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&pending), "APPROVAL_REQUIRED");
+
+        let approval_id = approval_id_of(&pending);
+        let record = fixture.approvals.get(&approval_id).unwrap();
+        assert_eq!(record.risk, RiskLevel::Danger, "critical 命令必须升到 danger");
+        assert_eq!(record.target.as_deref(), Some("0000002A"), "批准时必须复述 agent ID");
+        assert!(record.summary.contains("意图=destructive"), "{}", record.summary);
+        assert!(record.summary.contains("最高风险=critical"), "{}", record.summary);
+        assert!(record.summary.contains("destructive_pattern"), "{}", record.summary);
+
+        // 不给 --confirm：拒绝签发 token。
+        let no_confirm = fixture.approvals.decide(
+            &approval_id,
+            Decision::Approve,
+            "tester",
+            None,
+            None,
+            None,
+            Some("cli"),
+        );
+        assert_eq!(no_confirm.unwrap_err().code.as_str(), "POLICY_DENIED");
+    }
+
+    #[tokio::test]
+    async fn agent_exec_read_only_command_stays_confirm_without_target() {
+        // 纯只读命令保持 confirm 档：仍然要审批，但不要求复述目标。
+        use ai_core::policy::RiskLevel;
+
+        let fixture = unused_client();
+        let pending = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 122,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_exec",
+                    "arguments": { "agent_id": "0000002A", "command": "ls -la" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&pending), "APPROVAL_REQUIRED");
+
+        let message =
+            pending["result"]["structuredContent"]["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("审批摘要"), "{message}");
+        assert!(message.contains("意图=read_only"), "{message}");
+
+        let approval_id = approval_id_of(&pending);
+        let record = fixture.approvals.get(&approval_id).unwrap();
+        assert_eq!(record.risk, RiskLevel::Confirm, "只读命令不应升到 danger");
+        assert_eq!(record.target, None, "confirm 档不需要精确确认目标");
+        assert!(record.summary.contains("意图=read_only"), "{}", record.summary);
+        assert!(record.summary.contains("最高风险=none"), "{}", record.summary);
+    }
+
     /// 从第一次写调用里取审批主键。
     fn approval_id_of(response: &Value) -> String {
         response["result"]["structuredContent"]["error"]["approval_id"]
