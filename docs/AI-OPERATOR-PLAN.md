@@ -1276,7 +1276,8 @@ Windows 测试必须 `--test-threads=1`；禁止 GitHub Actions。
 M0（已完成）：
 - MCP 协议测试全绿；
 - 6 个只读工具对真实 teamserver 跑通；
-- 空 key/错 key 正确失败。
+- 空 key/错 key 正确失败；
+- Codex CLI MCP Host 实机配置与完整调用链留档：`docs/AI-M0-MCP-HOST-VERIFICATION.md`。
 
 M1（工具面与审批已实现，端到端按场景验收）：
 - 审批正/负向用例全绿；
@@ -1321,6 +1322,8 @@ M4：
 | 粗估 | 3–5 人日 |
 
 **当前完成定义：** 在一个干净的 MCP Host 里配置 `red-cell-mcp`，能列出 agent、查看详情、读取输出、查审计；任何写工具第一次调用都返回 `APPROVAL_REQUIRED` 而不是执行，操作员在本机执行 `red-cell-cli ai approvals approve <id>` 批准后，模型带 `consent_token` 原样重试才真正下发。
+
+- 2026-10-26 实机验收通过：Codex CLI 0.164 通过 stdio 连接 `red-cell-mcp`，6 个只读工具全部调用成功；写工具首次调用返回 `APPROVAL_REQUIRED` 并只留下 pending 审批，未执行。证据见 `docs/AI-M0-MCP-HOST-VERIFICATION.md`。
 
 ### 15.2 M1：写操作、审批与结果外置
 
