@@ -34,9 +34,14 @@ pub struct TeamserverClient {
 impl TeamserverClient {
     /// 按配置创建客户端。
     pub fn new(config: &Config) -> Result<Self, ToolError> {
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
-            .user_agent(USER_AGENT)
+            .user_agent(USER_AGENT);
+        // 配了指纹就必须走指纹校验：忽略该字段会让自签 teamserver 直接不可达。
+        if let Some(fingerprint) = config.cert_fingerprint.as_deref() {
+            builder = builder.use_preconfigured_tls(crate::tls::build_pinned_config(fingerprint)?);
+        }
+        let http = builder
             .build()
             .map_err(|error| ToolError::server_error(format!("创建 HTTP 客户端失败：{error}")))?;
         let api_key = HeaderValue::from_str(&config.token).map_err(|_| {
@@ -226,6 +231,9 @@ async fn map_status_error(response: reqwest::Response) -> ToolError {
         401 | 403 => ErrorCode::AuthFailure,
         404 => ErrorCode::NotFound,
         400 | 422 => ErrorCode::InvalidArgs,
+        // 409 是明确的状态冲突（例如 listener_already_running），请求没有生效；
+        // 归到 SERVER_ERROR 会被当成“结果未知”并消耗审批 token。
+        409 => ErrorCode::Conflict,
         429 => ErrorCode::RateLimited,
         _ => ErrorCode::ServerError,
     };
@@ -347,6 +355,25 @@ mod tests {
         let client = client_for(&server).await;
         let error = client.get_json("/api/v1/agents", &[]).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthFailure);
+    }
+
+    #[tokio::test]
+    async fn conflict_maps_to_conflict_and_is_not_retryable() {
+        // 409 表示请求明确没有生效：绝不能当成“结果未知”，否则审批 token 会被误消耗。
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/listeners/http-c2/start"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(
+                json!({"error": {"code": "listener_already_running", "message": "already running"}}),
+            ))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server).await;
+        let error = client.get_json("/api/v1/listeners/http-c2/start", &[]).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(!error.retryable);
+        assert!(error.message.contains("already running"));
     }
 
     #[tokio::test]

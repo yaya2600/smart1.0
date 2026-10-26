@@ -18,6 +18,11 @@ pub enum ErrorCode {
     NotFound,
     /// 参数校验失败：缺少必填项、类型不符、范围越界、未知参数（HTTP 400/422）。
     InvalidArgs,
+    /// 与团队服务器当前状态冲突，例如监听器已在运行、名字已被占用（HTTP 409）。
+    ///
+    /// 这类错误说明请求**没有被执行**，不能按“结果未知”处理，否则会白白
+    /// 消耗一次性审批 token。
+    Conflict,
     /// teamserver 内部错误或返回了无法解析的响应（HTTP 5xx）。
     ServerError,
     /// 连不上 teamserver：DNS 失败、连接被拒绝、网络不可达。
@@ -53,6 +58,7 @@ impl ErrorCode {
             Self::AuthFailure => "AUTH_FAILURE",
             Self::NotFound => "NOT_FOUND",
             Self::InvalidArgs => "INVALID_ARGS",
+            Self::Conflict => "CONFLICT",
             Self::ServerError => "SERVER_ERROR",
             Self::Unreachable => "UNREACHABLE",
             Self::Timeout => "TIMEOUT",
@@ -78,6 +84,7 @@ impl ErrorCode {
             Self::AuthFailure
             | Self::NotFound
             | Self::InvalidArgs
+            | Self::Conflict
             | Self::ApprovalRequired
             | Self::ApprovalDenied
             | Self::ApprovalExpired

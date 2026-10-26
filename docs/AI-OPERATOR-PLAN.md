@@ -300,6 +300,7 @@ MCP 映射：
 | `AUTH_FAILURE` | API key/会话无效或角色不足 | 否 |
 | `NOT_FOUND` | agent/listener/审计项不存在 | 否 |
 | `INVALID_ARGS` | 参数校验失败 | 否 |
+| `CONFLICT` | 与当前状态冲突（监听器已在运行、名字已占用等），请求未执行 | 否 |
 | `SERVER_ERROR` | teamserver 5xx | 是（有限次） |
 | `UNREACHABLE` | teamserver 不可达 | 是（退避） |
 | `TIMEOUT` | 工具或任务超时 | 视情况 |
@@ -312,7 +313,7 @@ MCP 映射：
 | `CANCELLED` | 用户取消运行 | 否 |
 | `UNSUPPORTED` | 模型/客户端不支持该内容类型 | 否 |
 
-HTTP 映射：401/403→`AUTH_FAILURE`，404→`NOT_FOUND`，400/422→`INVALID_ARGS`，429→`RATE_LIMITED`，5xx→`SERVER_ERROR`，连接失败→`UNREACHABLE`。
+HTTP 映射：401/403→`AUTH_FAILURE`，404→`NOT_FOUND`，400/422→`INVALID_ARGS`，409→`CONFLICT`，429→`RATE_LIMITED`，5xx→`SERVER_ERROR`，连接失败→`UNREACHABLE`。
 
 ---
 
@@ -406,7 +407,13 @@ master 弹窗 / red-cell-cli ai approvals
 - master 已有侧栏「AI 审批」页（`master/src/pages/Approvals.tsx`）：列表、状态筛选、关键词搜索、5 秒轮询、详情弹窗、批准/拒绝；拒绝原因必填，`danger` 必须手输目标，一次性 `consent_token` 只在批准响应里显示一次。
 - 侧栏「AI 审批」徽标显示待批准条数；数据来自本机审批库，不需要连接 teamserver。
 - 后端命令在 `master/src-tauri/src/ai_approvals.rs`，直接调用 `ai-core` 审批库，不复制也不放宽校验规则。
-- 尚未验证：真实 MCP 写调用产生审批 → GUI 批准 → 模型带 token 重试执行 的完整链路（需要 teamserver 与 MCP 会话联调）。
+- 2026-10-26 真实链路已验证（`red-cell-mcp` 进程 → `https://47.109.103.59:50000` 自签 teamserver）：
+  - 写工具首调只产生审批（`APPROVAL_REQUIRED`），不会把命令发给 teamserver；
+  - `red-cell-cli ai approvals approve` 签发一次性 token，同参数带 `approval_id` + `consent_token` 重试后真实启动监听器成功，审批转 `used`；
+  - 别的操作员批准、或改参数复用 token，均返回 `APPROVAL_DENIED`；
+  - teamserver 明确拒绝（404/409 等 4xx）判定为「请求未发出」，审批释放回 `approved`、token 仍可重试；重复启动同一监听器返回 `CONFLICT`，不会再被误标 `unknown`。
+- `ai-core` 支持证书指纹固定：配置 `RC_CERT_FINGERPRINT`（或 `rc-cert-fingerprint`，冒号分隔的 SHA-256 也可）后只比对叶子证书指纹，用于自签 teamserver；不配置时仍走系统根证书链。
+- 尚未人工验收：master GUI 弹窗上的点击链路（后端命令与 CLI 共用同一审批库与校验规则，仅剩界面交互需要人眼确认）。
 
 **CLI：**
 

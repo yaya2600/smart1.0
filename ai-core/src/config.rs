@@ -22,6 +22,10 @@ pub const ENV_TOKEN: &str = "RED_CELL_TOKEN";
 pub const ENV_SERVER_LEGACY: &str = "RC_SERVER";
 /// 兼容 `red-cell-cli` 的 API token 环境变量。
 pub const ENV_TOKEN_LEGACY: &str = "RC_TOKEN";
+/// 证书指纹环境变量：自签 teamserver 必填，口径与 `client-cli --cert-fingerprint` 一致。
+pub const ENV_CERT_FINGERPRINT: &str = "RED_CELL_CERT_FINGERPRINT";
+/// 兼容 `red-cell-cli` 的证书指纹环境变量。
+pub const ENV_CERT_FINGERPRINT_LEGACY: &str = "RC_CERT_FINGERPRINT";
 /// 当前目录向上查找的本地配置文件名。
 pub const LOCAL_CONFIG_FILE_NAME: &str = ".red-cell-cli.toml";
 /// 用户级配置目录名。
@@ -38,7 +42,9 @@ pub struct Config {
     pub token: String,
     /// HTTP 请求超时，单位秒；必须大于 0。
     pub timeout_secs: u64,
-    /// SHA-256 证书指纹（十六进制）。M0 只用系统根证书，字段先解析保留。
+    /// SHA-256 证书指纹（十六进制，可带冒号）。
+    ///
+    /// 配了就走"叶子证书指纹固定"（自签 teamserver 用），不配才回落到系统根证书校验。
     pub cert_fingerprint: Option<String>,
 }
 
@@ -99,10 +105,11 @@ pub enum ConfigError {
 pub fn resolve(overrides: ConfigOverrides) -> Result<Config, ConfigError> {
     let env_server = first_non_empty_env(&[ENV_SERVER, ENV_SERVER_LEGACY]);
     let env_token = first_non_empty_env(&[ENV_TOKEN, ENV_TOKEN_LEGACY]);
+    let env_cert = first_non_empty_env(&[ENV_CERT_FINGERPRINT, ENV_CERT_FINGERPRINT_LEGACY]);
     // 拿不到工作目录时退化成相对路径，向上查找会只查当前点，属于可接受的降级。
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let file = load_discovered(&cwd, global_config_path().as_deref())?;
-    merge(overrides, env_server.as_deref(), env_token.as_deref(), &file)
+    merge(overrides, env_server.as_deref(), env_token.as_deref(), env_cert.as_deref(), &file)
 }
 
 /// 返回用户级配置文件路径：`~/.config/red-cell-cli/config.toml`。
@@ -149,6 +156,7 @@ fn merge(
     overrides: ConfigOverrides,
     env_server: Option<&str>,
     env_token: Option<&str>,
+    env_cert_fingerprint: Option<&str>,
     file: &FileConfig,
 ) -> Result<Config, ConfigError> {
     let server = overrides
@@ -176,7 +184,13 @@ fn merge(
         return Err(ConfigError::InvalidTimeout);
     }
 
-    Ok(Config { server, token, timeout_secs, cert_fingerprint: file.cert_fingerprint.clone() })
+    // 证书指纹只影响 TLS 校验，不参与必填判断：没配就是“用系统根证书”。
+    let cert_fingerprint = env_cert_fingerprint
+        .map(str::to_owned)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| file.cert_fingerprint.clone());
+
+    Ok(Config { server, token, timeout_secs, cert_fingerprint })
 }
 
 /// 按顺序取第一个非空环境变量。
@@ -219,6 +233,7 @@ mod tests {
             },
             Some("https://from-env"),
             Some("env-token"),
+            None,
             &file,
         )
         .unwrap();
@@ -235,9 +250,14 @@ mod tests {
             timeout: Some(5),
             cert_fingerprint: None,
         };
-        let config =
-            merge(ConfigOverrides::default(), Some("https://from-env"), Some("env-token"), &file)
-                .unwrap();
+        let config = merge(
+            ConfigOverrides::default(),
+            Some("https://from-env"),
+            Some("env-token"),
+            None,
+            &file,
+        )
+        .unwrap();
         assert_eq!(config.server, "https://from-env");
         assert_eq!(config.token, "env-token");
         // 环境变量没给超时，仍应回落到配置文件。
@@ -252,11 +272,26 @@ mod tests {
             timeout: None,
             cert_fingerprint: Some("ab".repeat(32)),
         };
-        let config = merge(ConfigOverrides::default(), None, None, &file).unwrap();
+        let config = merge(ConfigOverrides::default(), None, None, None, &file).unwrap();
         assert_eq!(config.server, "https://from-file");
         assert_eq!(config.token, "file-token");
         assert_eq!(config.timeout_secs, DEFAULT_TIMEOUT_SECS);
         assert_eq!(config.cert_fingerprint, Some("ab".repeat(32)));
+    }
+
+    #[test]
+    fn env_cert_fingerprint_wins_over_file() {
+        // 环境变量给的指纹必须压过配置文件，否则运维改密码/换证书时容易连错机器。
+        let file = FileConfig {
+            server: Some("https://from-file".to_owned()),
+            token: Some("file-token".to_owned()),
+            timeout: None,
+            cert_fingerprint: Some("cd".repeat(32)),
+        };
+        let config =
+            merge(ConfigOverrides::default(), None, None, Some("ef".repeat(32).as_str()), &file)
+                .unwrap();
+        assert_eq!(config.cert_fingerprint, Some("ef".repeat(32)));
     }
 
     #[test]
@@ -269,6 +304,7 @@ mod tests {
             },
             None,
             None,
+            None,
             &empty_file(),
         )
         .unwrap();
@@ -277,7 +313,7 @@ mod tests {
 
     #[test]
     fn missing_server_is_reported() {
-        let error = merge(ConfigOverrides::default(), None, None, &empty_file()).unwrap_err();
+        let error = merge(ConfigOverrides::default(), None, None, None, &empty_file()).unwrap_err();
         assert!(matches!(error, ConfigError::MissingServer));
     }
 
@@ -289,6 +325,7 @@ mod tests {
                 token: None,
                 timeout_secs: None,
             },
+            None,
             None,
             None,
             &empty_file(),
@@ -305,7 +342,7 @@ mod tests {
             timeout: None,
             cert_fingerprint: None,
         };
-        let error = merge(ConfigOverrides::default(), None, None, &file).unwrap_err();
+        let error = merge(ConfigOverrides::default(), None, None, None, &file).unwrap_err();
         assert!(matches!(error, ConfigError::MissingToken));
     }
 
@@ -317,6 +354,7 @@ mod tests {
                 token: Some("t".to_owned()),
                 timeout_secs: Some(0),
             },
+            None,
             None,
             None,
             &empty_file(),

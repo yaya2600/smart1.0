@@ -5,6 +5,7 @@
 //! - [`policy`]：工具风险级别与默认拒绝策略；
 //! - [`error`]：稳定错误码与工具错误类型；
 //! - [`config`]：服务地址、API token、超时与证书指纹的解析；
+//! - [`tls`]：自签 teamserver 的证书指纹校验（certificate pinning）；
 //! - [`client`]：teamserver REST 客户端（只读 GET + 审批后的写请求）；
 //! - [`approval`]：写工具的一次性人工审批、过期与审计。
 //!
@@ -23,4 +24,5 @@ pub mod client;
 pub mod config;
 pub mod error;
 pub mod policy;
+pub mod tls;
 pub mod tool;
