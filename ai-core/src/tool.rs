@@ -28,6 +28,7 @@ use crate::call_log::CallLogStore;
 use crate::client::TeamserverClient;
 use crate::command_risk::{self, CommandAssessment, RiskSeverity};
 use crate::error::{ErrorCode, ToolError};
+use crate::glob::{self, GlobError};
 use crate::permission_rules::{RuleSet, Verdict};
 use crate::policy::{self, RiskLevel};
 use crate::result::{INLINE_MAX_BYTES, MAX_PAGE_BYTES, ReadMode, ResultStore};
@@ -72,6 +73,8 @@ pub const MAX_OFFSET: u64 = 1_000_000;
 pub const MAX_SINCE: u64 = i64::MAX as u64;
 /// 单次上传的最大字节数：32 MiB。base64 后约 43 MiB，仍在单请求合理范围内。
 pub const MAX_UPLOAD_BYTES: u64 = 32 * 1024 * 1024;
+/// 上传源 glob 命中多个文件时，错误消息里最多列出的候选路径数。
+const GLOB_CANDIDATE_HINTS: usize = 5;
 /// 单条命令的最大字符数，避免把整段脚本硬塞进一次任务。
 pub const MAX_COMMAND_CHARS: usize = 8192;
 /// `agent_exec --wait` 的默认等待秒数。
@@ -416,7 +419,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_FILE_UPLOAD,
-            description: "写操作，需要人工审批：把本机文件上传到 agent 指定路径。单个文件上限 32 MiB。首次调用只创建审批并返回 APPROVAL_REQUIRED。",
+            description: "写操作，需要人工审批：把本机文件上传到 agent 指定路径。单个文件上限 32 MiB。source_path 与 source_glob 二选一；source_glob 必须恰好命中 1 个文件。首次调用只创建审批并返回 APPROVAL_REQUIRED。",
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -427,7 +430,11 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     },
                     "source_path": {
                         "type": "string",
-                        "description": "本机工作区内的文件路径；绝对路径，或相对 RC_AI_WORKSPACE 的路径"
+                        "description": "本机工作区内的文件路径；绝对路径，或相对 RC_AI_WORKSPACE 的路径。与 source_glob 二选一"
+                    },
+                    "source_glob": {
+                        "type": "string",
+                        "description": "本机工作区内的 glob 模式（相对路径，支持 * ? [...] **）。必须恰好命中 1 个文件；与 source_path 二选一"
                     },
                     "remote_path": {
                         "type": "string",
@@ -442,7 +449,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                         "description": "与 consent_token 配套的审批主键；首次调用不要填"
                     }
                 },
-                "required": ["agent_id", "source_path", "remote_path"],
+                "required": ["agent_id", "remote_path"],
             }),
         },
         ToolDefinition {
@@ -1204,6 +1211,100 @@ fn output_matches_task(entry: &Value, task_id: &str) -> bool {
     };
     entry.get("request_id").and_then(Value::as_u64) == Some(u64::from(expected))
 }
+/// 上传源参数的两种写法：明确路径，或工作区内 glob。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UploadSource {
+    /// 明确路径（绝对路径或相对工作区），沿用原有校验。
+    Path(String),
+    /// 工作区相对 glob 模式，必须恰好展开成 1 个文件。
+    Glob(String),
+}
+
+/// 校验 `source_path` / `source_glob` 的二选一关系。
+///
+/// 同时提供时直接拒绝：两个值可能指向不同文件，替模型选一个等于猜。
+/// 空白串按“没给”处理，避免空路径被拼成工作区根目录后误判。
+fn select_upload_source(
+    source_path: Option<String>,
+    source_glob: Option<String>,
+) -> Result<UploadSource, ToolError> {
+    match (source_path, source_glob) {
+        (Some(_), Some(_)) => {
+            Err(ToolError::invalid_args("参数 source_path 与 source_glob 只能二选一，不能同时提供"))
+        }
+        (Some(path), None) => {
+            if path.trim().is_empty() {
+                return Err(ToolError::invalid_args("参数 source_path 不能为空"));
+            }
+            Ok(UploadSource::Path(path))
+        }
+        (None, Some(pattern)) => {
+            if pattern.trim().is_empty() {
+                return Err(ToolError::invalid_args("参数 source_glob 不能为空"));
+            }
+            Ok(UploadSource::Glob(pattern))
+        }
+        (None, None) => {
+            Err(ToolError::invalid_args("缺少上传源：请提供 source_path 或 source_glob 之一"))
+        }
+    }
+}
+
+/// 把 glob 校验/收集失败映射成稳定错误码。
+///
+/// 模式写错属于调用方参数问题（`INVALID_ARGS`）；工作区根目录不可用属于
+/// 策略拒绝（`POLICY_DENIED`）。两者都不会创建审批。
+fn glob_violation_to_tool_error(error: GlobError) -> ToolError {
+    let message = format!("上传源 glob 校验失败：{error}");
+    match error {
+        GlobError::WorkspaceUnavailable { .. } => ToolError::new(ErrorCode::PolicyDenied, message),
+        GlobError::EmptyPattern
+        | GlobError::PatternTooLong { .. }
+        | GlobError::InvalidPattern { .. } => ToolError::invalid_args(message),
+    }
+}
+
+/// 在工作区内展开 `source_glob`，要求恰好命中 1 个文件，返回相对路径。
+///
+/// 多命中时不替模型挑目标：上传会覆盖目标机文件，猜错的代价比失败高。
+/// 命中数达到上限（截断）同样拒绝，因为没遍历到的文件可能也匹配。
+fn resolve_upload_glob(ctx: &ToolContext<'_>, pattern: &str) -> Result<String, ToolError> {
+    let Some(root) = ctx.workspace_root else {
+        return Err(ToolError::new(
+            ErrorCode::PolicyDenied,
+            "工作区根目录不可用，拒绝读取本地文件；请检查 RC_AI_WORKSPACE",
+        ));
+    };
+    let (mut matches, truncated) =
+        glob::collect_files(root, pattern, glob::DEFAULT_MAX_DEPTH, glob::DEFAULT_MAX_PATHS)
+            .map_err(glob_violation_to_tool_error)?;
+
+    if truncated {
+        return Err(ToolError::invalid_args(format!(
+            "上传源 glob {pattern:?} 命中达到上限 {} 个（已截断），无法确定唯一目标；请收窄模式",
+            glob::DEFAULT_MAX_PATHS
+        )));
+    }
+    if matches.is_empty() {
+        return Err(ToolError::invalid_args(format!(
+            "上传源 glob {pattern:?} 没有命中任何文件；请检查模式或改用 source_path"
+        )));
+    }
+    if matches.len() > 1 {
+        let hints: Vec<&str> =
+            matches.iter().take(GLOB_CANDIDATE_HINTS).map(String::as_str).collect();
+        return Err(ToolError::invalid_args(format!(
+            "上传源 glob {pattern:?} 命中 {} 个文件，无法确定唯一目标；请收窄模式。候选：{}",
+            matches.len(),
+            hints.join(", ")
+        )));
+    }
+    // 恰好 1 个：上面的判空已经排除空表，这里不会落空。
+    matches
+        .pop()
+        .ok_or_else(|| ToolError::invalid_args(format!("上传源 glob {pattern:?} 没有命中任何文件")))
+}
+
 /// 解析上传源路径，并把它钉死在配置的工作区内。
 ///
 /// 绝对路径先 canonicalize（源文件必须存在）再比较真实前缀；相对路径交给
@@ -1256,17 +1357,34 @@ fn workspace_violation_to_tool_error(violation: PathViolation) -> ToolError {
 }
 
 /// `file_upload`：读本机文件 → base64 → 投递上传任务。
+///
+/// 源文件用 `source_path`（绝对或相对工作区）或 `source_glob`（工作区相对模式，
+/// 必须恰好命中 1 个文件）指定，两者只能二选一。
 async fn file_upload(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolData, ToolError> {
     let agent_id = args.required_agent_id()?;
-    let source_path = args.required_str("source_path")?;
+    let path_arg = args.optional_str("source_path")?;
+    let glob_arg = args.optional_str("source_glob")?;
     let remote_path = args.required_str("remote_path")?;
     let consent = args.take_consent()?;
     let raw = args.original().clone();
     args.finish()?;
 
+    // source_path 与 source_glob 二选一；glob 在这里就展开成唯一文件，
+    // 任何失败都发生在创建审批之前。
+    let mut glob_note: Option<String> = None;
+    let source = match select_upload_source(path_arg, glob_arg)? {
+        UploadSource::Path(path) => path,
+        UploadSource::Glob(pattern) => {
+            let resolved = resolve_upload_glob(ctx, &pattern)?;
+            glob_note = Some(pattern);
+            resolved
+        }
+    };
+
     // 先在本地确认路径落在工作区内、文件可读、大小合法，
-    // 避免创建一条注定失败或越权的审批。
-    let local = resolve_upload_source(ctx, &source_path)?;
+    // 避免创建一条注定失败或越权的审批。glob 结果也再走一遍真实层校验，
+    // 让“遍历得到”与“模型直给”的路径共享同一道防线。
+    let local = resolve_upload_source(ctx, &source)?;
     let local_text = local.to_string_lossy().into_owned();
     let metadata = tokio::fs::metadata(&local).await.map_err(|error| {
         ToolError::invalid_args(format!("读取本地文件 {local_text} 失败：{error}"))
@@ -1281,12 +1399,16 @@ async fn file_upload(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolD
         )));
     }
 
+    // 审批摘要写明“文件是怎么选中的”：路径直给还是 glob 唯一命中，
+    // 操作员据此判断这是不是模型真正想传的那个文件。
+    let glob_note =
+        glob_note.map_or_else(String::new, |pattern| format!("，按 glob {pattern:?} 选定"));
     let plan = WritePlan {
         tool: TOOL_FILE_UPLOAD,
         risk: RiskLevel::Confirm,
         args: raw,
         summary: format!(
-            "上传本机文件 {local_text} 到 agent {agent_id} 的 {remote_path}（{size} 字节）"
+            "上传本机文件 {local_text} 到 agent {agent_id} 的 {remote_path}（{size} 字节{glob_note}）"
         ),
         agent_id: Some(agent_id.clone()),
         target: None,
@@ -2039,11 +2161,12 @@ mod tests {
                 "properties": {
                     "agent_id": { "type": ["string", "integer"] },
                     "source_path": { "type": "string" },
+                    "source_glob": { "type": "string" },
                     "remote_path": { "type": "string" },
                     "consent_token": { "type": "string" },
                     "approval_id": { "type": "string" }
                 },
-                "required": ["agent_id", "source_path", "remote_path"]
+                "required": ["agent_id", "remote_path"]
             })
         );
         assert_eq!(
@@ -2066,6 +2189,51 @@ mod tests {
                 "required": ["agent_id", "remote_path"]
             })
         );
+    }
+
+    #[test]
+    fn upload_source_selection_rejects_path_and_glob_together() {
+        // 两个都给说明模型没想清楚要传哪个文件，替它选等于猜。
+        let error = select_upload_source(Some("a.bin".to_owned()), Some("*.bin".to_owned()))
+            .expect_err("同时提供必须拒绝");
+        assert_eq!(error.code, ErrorCode::InvalidArgs);
+    }
+
+    #[test]
+    fn upload_source_selection_rejects_missing_or_blank_values() {
+        let missing = select_upload_source(None, None).expect_err("一个都不给必须拒绝");
+        assert_eq!(missing.code, ErrorCode::InvalidArgs);
+        // 空白串不能当成合法文件名，否则可能被拼成工作区根目录。
+        let blank_path =
+            select_upload_source(Some("   ".to_owned()), None).expect_err("空白路径必须拒绝");
+        assert_eq!(blank_path.code, ErrorCode::InvalidArgs);
+        let blank_glob =
+            select_upload_source(None, Some("\t".to_owned())).expect_err("空白 glob 必须拒绝");
+        assert_eq!(blank_glob.code, ErrorCode::InvalidArgs);
+    }
+
+    #[test]
+    fn upload_source_selection_keeps_the_single_provided_form() {
+        assert_eq!(
+            select_upload_source(Some("logs/a.log".to_owned()), None).expect("路径形式"),
+            UploadSource::Path("logs/a.log".to_owned())
+        );
+        assert_eq!(
+            select_upload_source(None, Some("logs/*.log".to_owned())).expect("glob 形式"),
+            UploadSource::Glob("logs/*.log".to_owned())
+        );
+    }
+
+    #[test]
+    fn glob_errors_map_to_invalid_args_except_unavailable_workspace() {
+        // 模式写错是调用方问题，可以修正后重试。
+        let invalid = glob_violation_to_tool_error(GlobError::PatternTooLong { limit: 512 });
+        assert_eq!(invalid.code, ErrorCode::InvalidArgs);
+        // 根目录不可用是环境问题，重试同一个模式也不会成功。
+        let denied = glob_violation_to_tool_error(GlobError::WorkspaceUnavailable {
+            path: "/missing".to_owned(),
+        });
+        assert_eq!(denied.code, ErrorCode::PolicyDenied);
     }
 
     /// 建一个临时结果库；`TempDir` 必须由调用方保活。

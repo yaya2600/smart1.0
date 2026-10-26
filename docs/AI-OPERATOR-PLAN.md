@@ -235,7 +235,7 @@ red-cell teamserver
 | 工具 | 风险级别 | 入参 | 返回 | 后端 |
 |---|---|---|---|---|
 | `agent_exec` | confirm / danger | `agent_id`、`command`、`wait?`、`timeout_secs?` | `task_id`、`waited`、`timed_out`、输出、`exit_code` | `POST /api/v1/agents/{id}/task` + 轮询 output |
-| `file_upload` | confirm | `agent_id`、`source_path`（本机绝对路径）、`remote_path` | 传输结果、字节数 | `POST /api/v1/agents/{id}/upload`（单文件 ≤ 32 MiB） |
+| `file_upload` | confirm | `agent_id`、`source_path`（工作区内路径）或 `source_glob`（工作区内模式，唯一命中）、`remote_path` | 传输结果、字节数 | `POST /api/v1/agents/{id}/upload`（单文件 ≤ 32 MiB） |
 | `file_download` | confirm | `agent_id`、`remote_path`、`target_path?` | 本地文件路径、字节数 | `POST /api/v1/agents/{id}/download`，落盘到本机下载目录 |
 | `agent_kill` | danger | `agent_id`、`confirm_agent_id` | 结果 | `DELETE /api/v1/agents/{id}` |
 | `listener_control` | start=confirm / stop=danger | `name`、`action=start 或 stop` | listener 状态 | `PUT /api/v1/listeners/{name}/start` 或 `.../stop` |

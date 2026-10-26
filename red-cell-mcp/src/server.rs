@@ -2054,6 +2054,166 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_upload_glob_requires_exactly_one_match() {
+        // 负向：多命中时不能替模型挑目标，否则一次审批就可能传错文件。
+        let fixture = unused_client();
+        std::fs::write(fixture._dir.path().join("a.bin"), b"a").unwrap();
+        std::fs::write(fixture._dir.path().join("b.bin"), b"b").unwrap();
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 81,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "source_glob": "*.bin",
+                        "remote_path": "C:\\Temp\\probe.bin"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(error_code_of(&response), "INVALID_ARGS");
+        let message = response["result"]["structuredContent"]["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(message.contains("命中 2 个文件"), "{message}");
+        assert!(message.contains("a.bin") && message.contains("b.bin"), "{message}");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "多命中不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn file_upload_glob_without_match_fails_before_approval() {
+        // 负向：零命中说明模式写错或文件不在工作区，不应留下待办审批。
+        let fixture = unused_client();
+        std::fs::write(fixture._dir.path().join("only.bin"), b"only").unwrap();
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 82,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "source_glob": "*.nope",
+                        "remote_path": "C:\\Temp\\probe.bin"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(error_code_of(&response), "INVALID_ARGS");
+        let message = response["result"]["structuredContent"]["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(message.contains("没有命中任何文件"), "{message}");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "零命中不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn file_upload_rejects_unsafe_glob_patterns_without_approval() {
+        // 负向：glob 也必须过 workspace 的语法关，`..` 与反斜杠一律拒绝。
+        let fixture = unused_client();
+        for (id, pattern) in [(83, "../*.bin"), (84, "sub\\*.bin")] {
+            let response = request(
+                &fixture,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "file_upload",
+                        "arguments": {
+                            "agent_id": "0000002A",
+                            "source_glob": pattern,
+                            "remote_path": "C:\\Temp\\probe.bin"
+                        }
+                    }
+                }),
+            )
+            .await;
+
+            assert_eq!(error_code_of(&response), "INVALID_ARGS", "模式 {pattern} 必须拒绝");
+        }
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "非法模式不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn file_upload_glob_with_single_match_creates_confirmation() {
+        // 正向：唯一命中时正常进入审批，摘要把“按 glob 选定”写清楚。
+        use ai_core::policy::RiskLevel;
+
+        let fixture = unused_client();
+        std::fs::write(fixture._dir.path().join("payload.bin"), b"payload").unwrap();
+
+        let pending = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 85,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "source_glob": "*.bin",
+                        "remote_path": "C:\\Temp\\probe.bin"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(error_code_of(&pending), "APPROVAL_REQUIRED");
+        let approval_id = approval_id_of(&pending);
+        let record = fixture.approvals.get(&approval_id).unwrap();
+        assert_eq!(record.risk, RiskLevel::Confirm);
+        assert!(record.summary.contains("按 glob"), "{}", record.summary);
+        assert!(record.summary.contains("payload.bin"), "{}", record.summary);
+        assert_eq!(record.args.get("source_glob").and_then(|value| value.as_str()), Some("*.bin"));
+        assert_eq!(record.args.get("source_path"), None, "glob 模式下不应伪造 source_path");
+    }
+
+    #[tokio::test]
+    async fn file_upload_rejects_both_source_forms_without_approval() {
+        // 负向：两个源参数同时出现时无法判断意图，直接拒绝。
+        let fixture = unused_client();
+        let source = fixture._dir.path().join("payload.bin");
+        std::fs::write(&source, b"payload").unwrap();
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 86,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_upload",
+                    "arguments": {
+                        "agent_id": "0000002A",
+                        "source_path": source.to_string_lossy(),
+                        "source_glob": "*.bin",
+                        "remote_path": "C:\\Temp\\probe.bin"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(error_code_of(&response), "INVALID_ARGS");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "冲突参数不得创建审批");
+    }
+
+    #[tokio::test]
     async fn file_upload_rejects_when_workspace_root_is_unavailable() {
         // 负向：根目录不可用时必须 fail-closed，不能退回当前目录或直接读文件。
         let fixture = unused_client();
