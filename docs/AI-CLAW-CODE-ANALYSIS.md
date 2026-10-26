@@ -26,8 +26,11 @@
 | `ai-core/src/loop_guard.rs` | `runtime/src/conversation.rs` | 迭代上限、连续相同调用检测、粘性中断、插话（steering）队列与统一收尾判定 | 13 |
 | `ai-core/src/workspace.rs` | `claw-analog/src/lib.rs`（`validate_rel_path` L1616、`assert_workspace_path` L1640） | 相对路径语法白名单、`..`/绝对路径/反斜杠拒绝、符号链接逃逸检测 | 14 |
 | `ai-core/src/scope.rs` | `runtime/src/approval_tokens.rs` | 审批凭证作用域精确匹配、`max_uses`、执行者绑定、委托只能收窄、固定校验顺序 | 14 |
+| `ai-core/src/command_risk.rs` | `runtime/src/bash_validation.rs`（`classify_command`、`check_destructive`、`extract_first_command`） | exec 命令语义分类（只读/写/破坏性/网络/进程/包管理/系统管理/未知）、风险信号分级、删根精确判定、带值选项跳过 | 24 |
+| `ai-core/src/permission_rules.rs` | `runtime/src/permissions.rs`（`authorize_with_context`、`PermissionRule`、`find_matching_rule`） | 规则语法 `tool` / `tool(*)` / `tool(exact)` / `tool(prefix:*)`、转义、固定判定顺序（allow 不绕过 ask） | 26 |
+| `ai-core/src/glob.rs` | `claw-analog/src/lib.rs`（`glob_workspace_collect` L1697、`assert_safe_glob_pattern`） | 段级 glob（`*` `?` `[...]` `**`）+ 工作区文件收集（深度/数量上限、跳过构建目录、不跟随符号链接） | 21 |
 
-合计新增 68 个单元测试。
+合计新增 139 个单元测试（第一轮 68 + 第二轮 71）。
 
 ### 2.1 与上游的刻意差异
 
@@ -41,16 +44,20 @@
 | `workspace.rs` | 逐组件校验 | 额外拒绝反斜杠（先于组件解析） | Windows/POSIX 对 `a\..\b` 解释不一致，是实际绕过点 |
 | `scope.rs` | 自定义错误码 | 复用 `ErrorCode::ApprovalDenied` / `ApprovalExpired` | 保持 CLI/MCP 对外错误码稳定，不新增分支 |
 | `budget.rs` | 内置模型价格表 `pricing_for_model` | 价格由调用方传入 | 价格会变，写死会变成误导数据 |
+| `command_risk.rs` | `first_command("sudo -u root systemctl …")` 返回 `root`；`git -C /repo log` 把 `/repo` 当子命令 | 统一跳过 `sudo` / `git` 的带值选项，取真正的可执行名与子命令 | 上游按“第一个非选项词”取名，遇到带值选项就会错位 |
+| `command_risk.rs` | `rm -rf /var/tmp/x` 也可能按删根处理 | `deletes_root()` 只在规范化后目标恰为 `/` 时升级为删根 | 误判会无谓拉满审批档位，降低审批信噪比 |
+| `glob.rs` | 依赖 `globset` + `ignore`（含 `.gitignore` 语义） | 自己实现四种语法的段级匹配，只跳过固定构建目录，不解析 `.gitignore` | 少两个重型依赖；半套 gitignore 语义比不实现更危险 |
 
 ## 3. 尚未落地（按价值排序）
 
-1. **`runtime/src/permissions.rs` 的判定顺序**
-   `denied_tools -> deny_rules -> override(Deny/Ask；Allow 不绕过 ask) -> ask_rule -> allow_rule -> 默认 Deny`。
-   建议合并进 `policy.rs`，但会改动现有 `authorize_read_only` 的语义，需单独立项 + 回归全量审批测试。
-2. **`glob_workspace_collect`**：在 `workspace.rs` 之上加通配收集，配 `validate_relative_path` 使用。
-3. **`run_turn` 的断流分类**：区分“用户中断”和“真实失败”，避免把人为停止记成错误。
+1. **`runtime/src/permissions.rs` 的接线**
+   判定顺序已抽成 `ai-core/src/permission_rules.rs`（见 §2），但**尚未接入** `approval`：写工具目前仍走 `approval::authorize_token`。
+   接入要改既有审批路径，需单独立项 + 回归全量审批测试（issue `red-cell-c2-rmpuo`）。
+2. **`command_risk` 的接线**：分类与信号已具备，尚未在 exec 审批单上展示“意图 + 最高严重度”，也未要求 Critical 操作复述精确目标。
+3. **`glob` 的接线**：`glob.rs` 已能收集工作区文件，尚未被 `file_upload` / 工具参数校验调用。
+4. **`run_turn` 的断流分类**：区分“用户中断”和“真实失败”，避免把人为停止记成错误。
    当前 `loop_guard.rs` 已提供 `LoopViolation::Interrupted`，还差调用侧接线。
-4. **`prompt_or_deny` 的 fail-closed 兜底**：无审批交互方时直接拒绝，而不是默认放行。
+5. **`prompt_or_deny` 的 fail-closed 兜底**：无审批交互方时直接拒绝，而不是默认放行。
    `ai-core` 现有实现已是 fail-closed，此条主要影响未来的 master 内嵌执行路径。
 
 ## 4. 明确不抄
@@ -73,7 +80,8 @@ cargo clippy -p ai-core --all-targets --no-deps -- -D warnings
 ```
 
 基线（改动前）：`ai-core` 133 passed。
-改动后：133 + 68 = 201 passed；`clippy` 在新增文件上零告警（其余文件的既有告警不在本次范围）。
+第一轮后：133 + 68 = 201 passed。
+第二轮后：201 + 71 = 272 passed；`clippy` 在新增文件上零告警（其余文件的既有告警不在本次范围）。
 
 ## 6. 许可证与归属
 

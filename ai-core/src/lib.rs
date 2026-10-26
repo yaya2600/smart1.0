@@ -4,7 +4,9 @@
 //! - [`tool`]：工具定义、参数校验与统一返回信封（7 个只读 + 6 个需审批的写工具）；
 //! - [`workspace`]：工作区路径校验（相对路径语法 + 符号链接逃逸检测）；
 //! - [`policy`]：工具风险级别与默认拒绝策略；
+//! - [`permission_rules`]：按工具名与参数匹配的审批规则（固定判定顺序）；
 //! - [`error`]：稳定错误码与工具错误类型；
+//! - [`glob`]：工作区文件收集（段级 glob 匹配、深度与数量上限）；
 //! - [`loop_guard`]：单轮迭代上限、重复调用检测与人工中断/插话；
 //! - [`config`]：服务地址、API token、超时与证书指纹的解析；
 //! - [`context`]：四层上下文装配（系统提示 / 摘要 / 近期原文 / 工具句柄）；
@@ -12,6 +14,7 @@
 //! - [`client`]：teamserver REST 客户端（只读 GET + 审批后的写请求）；
 //! - [`approval`]：写工具的一次性人工审批、过期与审计；
 //! - [`budget`]：上下文窗口预算、token 保守估算与费用计算；
+//! - [`command_risk`]：exec 命令的语义分类与破坏性信号（供审批弹窗展示）；
 //! - [`result`]：大输出的本机结果库与分页回读；
 //! - [`scope`]：审批凭证的作用域、使用次数与执行者绑定校验；
 //! - [`call_log`]：工具调用元数据记录（供 master 运行面板复盘，不存正文）。
@@ -31,11 +34,14 @@ pub mod approval;
 pub mod budget;
 pub mod call_log;
 pub mod client;
+pub mod command_risk;
 pub mod compress;
 pub mod config;
 pub mod context;
 pub mod error;
+pub mod glob;
 pub mod loop_guard;
+pub mod permission_rules;
 pub mod policy;
 pub mod result;
 pub mod scope;
