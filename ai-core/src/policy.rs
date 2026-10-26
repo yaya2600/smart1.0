@@ -10,7 +10,7 @@ use crate::error::{ErrorCode, ToolError};
 use crate::tool::{
     TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_AGENT_LIST, TOOL_AGENT_OUTPUT, TOOL_AGENT_SHOW,
     TOOL_APPROVAL_STATUS, TOOL_AUDIT_LIST, TOOL_FILE_DOWNLOAD, TOOL_FILE_UPLOAD,
-    TOOL_LISTENER_CONTROL, TOOL_SCREENSHOT, TOOL_SMARTLINK_STATUS,
+    TOOL_LISTENER_CONTROL, TOOL_RESULT_READ, TOOL_SCREENSHOT, TOOL_SMARTLINK_STATUS,
 };
 
 /// 工具风险级别。
@@ -56,6 +56,7 @@ pub const READ_ONLY_TOOLS: &[ToolPolicy] = &[
     ToolPolicy { name: TOOL_AGENT_OUTPUT, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_AUDIT_LIST, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_APPROVAL_STATUS, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_RESULT_READ, risk: RiskLevel::Read, read_only: true },
 ];
 
 /// 全部注册工具。写工具在此表里，但仍必须经过人工审批。
@@ -66,6 +67,7 @@ pub const ALL_TOOLS: &[ToolPolicy] = &[
     ToolPolicy { name: TOOL_AGENT_OUTPUT, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_AUDIT_LIST, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_APPROVAL_STATUS, risk: RiskLevel::Read, read_only: true },
+    ToolPolicy { name: TOOL_RESULT_READ, risk: RiskLevel::Read, read_only: true },
     ToolPolicy { name: TOOL_AGENT_EXEC, risk: RiskLevel::Confirm, read_only: false },
     ToolPolicy { name: TOOL_FILE_UPLOAD, risk: RiskLevel::Confirm, read_only: false },
     ToolPolicy { name: TOOL_FILE_DOWNLOAD, risk: RiskLevel::Confirm, read_only: false },

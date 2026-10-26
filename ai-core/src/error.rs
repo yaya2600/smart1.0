@@ -39,8 +39,10 @@ pub enum ErrorCode {
     ApprovalExpired,
     /// 策略禁止该调用，即使有人工审批也不放行。
     PolicyDenied,
-    /// 结果句柄已过期，无法再读取（M3 起使用）。
+    /// 结果句柄已过期，无法再读取（M1 起 `result_read` 使用）。
     ResultExpired,
+    /// 结果文件 SHA-256 校验失败：内容被篡改或损坏（M1 起 `result_read` 使用）。
+    ResultCorrupt,
     /// 用户取消了本次运行（M3 起使用）。
     Cancelled,
     /// 当前版本不支持该能力。
@@ -68,6 +70,7 @@ impl ErrorCode {
             Self::ApprovalExpired => "APPROVAL_EXPIRED",
             Self::PolicyDenied => "POLICY_DENIED",
             Self::ResultExpired => "RESULT_EXPIRED",
+            Self::ResultCorrupt => "RESULT_CORRUPT",
             Self::Cancelled => "CANCELLED",
             Self::Unsupported => "UNSUPPORTED",
         }
@@ -90,6 +93,7 @@ impl ErrorCode {
             | Self::ApprovalExpired
             | Self::PolicyDenied
             | Self::ResultExpired
+            | Self::ResultCorrupt
             | Self::Cancelled
             | Self::Unsupported => false,
         }
@@ -218,6 +222,8 @@ mod tests {
         assert_eq!(ErrorCode::Timeout.as_str(), "TIMEOUT");
         assert_eq!(ErrorCode::RateLimited.as_str(), "RATE_LIMITED");
         assert_eq!(ErrorCode::PolicyDenied.as_str(), "POLICY_DENIED");
+        assert_eq!(ErrorCode::ResultExpired.as_str(), "RESULT_EXPIRED");
+        assert_eq!(ErrorCode::ResultCorrupt.as_str(), "RESULT_CORRUPT");
     }
 
     #[test]
@@ -230,6 +236,7 @@ mod tests {
         assert!(!ErrorCode::AuthFailure.is_retryable());
         assert!(!ErrorCode::InvalidArgs.is_retryable());
         assert!(!ErrorCode::PolicyDenied.is_retryable());
+        assert!(!ErrorCode::ResultCorrupt.is_retryable());
     }
 
     #[test]

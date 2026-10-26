@@ -63,14 +63,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_result_exposes_six_read_tools_and_six_write_tools() {
+    fn list_result_exposes_seven_read_tools_and_six_write_tools() {
         let result = list_result();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 13);
         for (index, tool) in tools.iter().enumerate() {
             let description = tool["description"].as_str().unwrap();
-            if index < 6 {
-                assert!(description.starts_with("只读"), "前 6 个工具必须是只读：{description}");
+            if index < 7 {
+                assert!(description.starts_with("只读"), "前 7 个工具必须是只读：{description}");
             } else {
                 assert!(
                     description.contains("需要人工审批"),

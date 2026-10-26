@@ -11,10 +11,12 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use ai_core::approval::{self, ApprovalStore};
 use ai_core::client::TeamserverClient;
 use ai_core::config::{self, ConfigOverrides};
+use ai_core::result::ResultStore;
 use clap::Parser;
 
 mod server;
@@ -26,6 +28,8 @@ const LOG_ENV: &str = "RUST_LOG";
 const DEFAULT_LOG_FILTER: &str = "info";
 /// 启动失败的进程退出码：非 0 让 MCP Host 明确知道本 server 不可用。
 const EXIT_STARTUP_FAILURE: u8 = 1;
+/// 结果库后台清理周期：每小时扫一次过期结果，避免长期运行的进程堆积。
+const RESULT_MAINTENANCE_PERIOD: Duration = Duration::from_secs(60 * 60);
 
 /// 命令行参数。
 ///
@@ -100,9 +104,35 @@ async fn run(cli: Cli) -> Result<(), StartupError> {
         approvals = %approvals.path().display(),
         "审批库就绪（写工具必须由操作员在本机批准）"
     );
-    server::serve(client, approvals, operator).await?;
+    let results = ResultStore::from_env();
+    let removed = results.purge_expired();
+    tracing::info!(
+        results = %results.root().display(),
+        ttl_secs = results.ttl_secs(),
+        removed,
+        "结果库就绪（大工具输出落盘，按句柄分页回读）"
+    );
+    spawn_result_maintenance(results.clone());
+    server::serve(client, approvals, results, operator).await?;
     tracing::info!("stdin 已关闭，MCP server 正常退出");
     Ok(())
+}
+
+/// 结果库后台维护：每小时清理一次过期结果。
+///
+/// 启动时已经同步清理过一轮，这里先跳过第一次立即触发，避免重复扫描。
+fn spawn_result_maintenance(results: ResultStore) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(RESULT_MAINTENANCE_PERIOD);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let removed = results.purge_expired();
+            if removed > 0 {
+                tracing::info!(removed, "结果库清理过期结果");
+            }
+        }
+    });
 }
 
 /// 初始化日志：只写 stderr，默认 INFO。

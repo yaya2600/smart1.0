@@ -27,6 +27,7 @@ use crate::approval::{
 use crate::client::TeamserverClient;
 use crate::error::{ErrorCode, ToolError};
 use crate::policy::{self, RiskLevel};
+use crate::result::{INLINE_MAX_BYTES, MAX_PAGE_BYTES, ReadMode, ResultStore};
 
 /// 工具名：teamserver 健康状态 + 当前操作员。
 pub const TOOL_SMARTLINK_STATUS: &str = "smartlink_status";
@@ -40,6 +41,8 @@ pub const TOOL_AGENT_OUTPUT: &str = "agent_output";
 pub const TOOL_AUDIT_LIST: &str = "audit_list";
 /// 工具名：查看单条审批记录的当前状态（只读本地审批库）。
 pub const TOOL_APPROVAL_STATUS: &str = "approval_status";
+/// 工具名：按句柄分页读取外置结果（只读本地结果库）。
+pub const TOOL_RESULT_READ: &str = "result_read";
 /// 工具名：在 agent 上执行命令（需人工审批）。
 pub const TOOL_AGENT_EXEC: &str = "agent_exec";
 /// 工具名：把本机文件上传到 agent（需人工审批）。
@@ -187,6 +190,8 @@ pub struct ToolContext<'a> {
     pub client: &'a TeamserverClient,
     /// 本地审批库。
     pub approvals: &'a ApprovalStore,
+    /// 工具结果外置库：大输出落盘，按句柄分页回读。
+    pub results: &'a ResultStore,
     /// 当前操作员名。
     pub operator: &'a str,
     /// MCP 进程会话 ID。
@@ -316,6 +321,38 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     }
                 },
                 "required": ["approval_id"],
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_RESULT_READ,
+            description: "只读：按句柄分页读取被外置的大结果（工具输出超过 8 KiB 时返回 result_handle）。支持字节与行两种分页模式，每次读取都会校验全文 SHA-256。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "handle": {
+                        "type": "string",
+                        "pattern": "^rc://result/",
+                        "description": "工具输出外置时返回的 result_handle，例如 rc://result/res_<48 位十六进制>"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "起始字节偏移，默认 0；下一页用上一次返回的 next_offset"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_PAGE_BYTES,
+                        "description": "本次最多返回的字节数，默认 16384"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["bytes", "lines"],
+                        "description": "bytes 按字节切（自动对齐 UTF-8 边界），lines 回退到窗口内最后一个换行之后；默认 bytes"
+                    }
+                },
+                "required": ["handle"],
             }),
         },
         ToolDefinition {
@@ -511,6 +548,39 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
     ]
 }
+/// 超过内联上限的工具数据落盘，只把句柄信封留给模型。
+///
+/// 两条例外：
+/// - 截图是二进制，走 `image` 字段，不参与 JSON 外置；
+/// - `result_read` 的分页正文本身就是给模型看的，再外置会无限套娃。
+fn externalize_if_large(
+    store: &ResultStore,
+    tool: &str,
+    mut data: ToolData,
+) -> Result<ToolData, ToolError> {
+    if data.image.is_some() || tool == TOOL_RESULT_READ {
+        return Ok(data);
+    }
+    let serialized = serde_json::to_vec(&data.data).map_err(|error| {
+        ToolError::new(ErrorCode::ServerError, format!("序列化工具结果失败：{error}"))
+    })?;
+    if serialized.len() <= INLINE_MAX_BYTES {
+        return Ok(data);
+    }
+    let stored = store.put(tool, &serialized).map_err(|error| {
+        ToolError::new(error.code, format!("工具结果外置失败：{}", error.message))
+    })?;
+    tracing::info!(
+        tool,
+        bytes = serialized.len(),
+        result_id = %stored.meta.result_id,
+        "工具输出超过内联上限，已改走结果库句柄"
+    );
+    data.data = stored.envelope();
+    data.truncated = data.truncated || stored.meta.truncated;
+    Ok(data)
+}
+
 /// 调用一个工具。
 ///
 /// 流程固定：策略白名单 → 逐个消费已知参数 → 确认没有剩余参数 →
@@ -566,6 +636,21 @@ pub async fn call_tool(
                 args.finish()?;
                 ToolData::plain(approval_status(ctx, &approval_id)?)
             }
+            TOOL_RESULT_READ => {
+                let handle = args.required_str("handle")?;
+                let offset = args.optional_u64("offset", 0, u64::MAX)?.unwrap_or(0);
+                let limit =
+                    args.optional_u64("limit", 1, MAX_PAGE_BYTES)?.unwrap_or(MAX_PAGE_BYTES);
+                let mode = args
+                    .optional_str("mode")?
+                    .map(|raw| ReadMode::parse(&raw))
+                    .transpose()?
+                    .unwrap_or(ReadMode::Bytes);
+                args.finish()?;
+                ToolData::plain(
+                    ctx.results.read(&handle, offset, limit, mode, ctx.operator)?.to_json(),
+                )
+            }
             // 策略表里 read_only 与名字一一对应，走到这里说明两张表漂移了。
             other => {
                 return Err(ToolError::new(
@@ -590,6 +675,8 @@ pub async fn call_tool(
             }
         }
     };
+
+    let data = externalize_if_large(ctx.results, name, data)?;
 
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(ToolSuccess {
@@ -1734,7 +1821,7 @@ mod tests {
     }
 
     #[test]
-    fn definitions_expose_twelve_tools_in_order() {
+    fn definitions_expose_thirteen_tools_in_order() {
         let names: Vec<&str> = definitions().iter().map(|definition| definition.name).collect();
         assert_eq!(
             names,
@@ -1745,6 +1832,7 @@ mod tests {
                 TOOL_AGENT_OUTPUT,
                 TOOL_AUDIT_LIST,
                 TOOL_APPROVAL_STATUS,
+                TOOL_RESULT_READ,
                 TOOL_AGENT_EXEC,
                 TOOL_FILE_UPLOAD,
                 TOOL_FILE_DOWNLOAD,
@@ -1753,6 +1841,90 @@ mod tests {
                 TOOL_LISTENER_CONTROL,
             ]
         );
+    }
+
+    /// 建一个临时结果库；`TempDir` 必须由调用方保活。
+    fn temp_store() -> (tempfile::TempDir, ResultStore) {
+        let dir = tempfile::TempDir::new().expect("临时目录");
+        let store = ResultStore::new(dir.path().join("results"));
+        (dir, store)
+    }
+
+    #[test]
+    fn megabyte_tool_output_is_replaced_by_a_handle_envelope() {
+        // 验收标准：≥1 MB 的工具输出不进上下文，模型只拿到句柄与摘要。
+        let (_dir, store) = temp_store();
+        let body = "x".repeat(1024 * 1024);
+        let payload = json!({ "items": [body] });
+        let expected_bytes = serde_json::to_vec(&payload).unwrap().len() as u64;
+        let data = ToolData::plain(payload);
+
+        let externalized = externalize_if_large(&store, TOOL_AGENT_OUTPUT, data).unwrap();
+        assert!(externalized.image.is_none());
+        assert!(externalized.data.get("items").is_none(), "正文不能留在上下文里");
+        assert_eq!(externalized.data["bytes"], expected_bytes);
+        assert_eq!(externalized.data["original_bytes"], expected_bytes);
+        let handle = externalized.data["result_handle"].as_str().expect("必须给出句柄");
+        assert!(handle.starts_with(crate::result::RESULT_HANDLE_PREFIX));
+        assert!(
+            serde_json::to_vec(&externalized.data).unwrap().len() < INLINE_MAX_BYTES,
+            "句柄信封必须远小于内联上限"
+        );
+
+        // 句柄能读回原文，证明外置没有丢数据。
+        let page = store.read(handle, 0, MAX_PAGE_BYTES, ReadMode::Bytes, "tester").unwrap();
+        assert_eq!(page.total_bytes, expected_bytes);
+        assert!(page.content.contains('x'));
+    }
+
+    #[test]
+    fn small_tool_output_stays_inline() {
+        let (_dir, store) = temp_store();
+        let data = ToolData::plain(json!({ "agents": [] }));
+        let kept = externalize_if_large(&store, TOOL_AGENT_LIST, data).unwrap();
+        assert!(kept.data.get("result_handle").is_none());
+        assert_eq!(kept.data["agents"], json!([]));
+    }
+
+    #[test]
+    fn result_read_pages_and_images_are_never_externalized() {
+        let (_dir, store) = temp_store();
+        let page = "y".repeat(16 * 1024);
+
+        let inline = externalize_if_large(
+            &store,
+            TOOL_RESULT_READ,
+            ToolData::plain(json!({ "content": page })),
+        )
+        .unwrap();
+        assert!(inline.data.get("result_handle").is_none(), "result_read 不能再外置");
+
+        let image = ToolData::with_image(
+            json!({ "note": "z".repeat(32 * 1024) }),
+            ToolImage { data: vec![0u8; 32 * 1024], mime_type: "image/png".to_owned() },
+        );
+        let kept = externalize_if_large(&store, TOOL_SCREENSHOT, image).unwrap();
+        assert!(kept.data.get("result_handle").is_none(), "图片结果不走外置");
+        assert!(kept.image.is_some());
+    }
+
+    #[test]
+    fn result_read_is_read_only_and_never_needs_a_consent_token() {
+        // 结果回读是本地只读操作：既不改变 teamserver 状态，也不进审批流程。
+        let policy = policy::policy_for(TOOL_RESULT_READ).expect("result_read 必须有策略");
+        assert_eq!(policy.risk, RiskLevel::Read);
+        assert!(policy.read_only);
+
+        let definition = definitions()
+            .into_iter()
+            .find(|definition| definition.name == TOOL_RESULT_READ)
+            .expect("result_read 必须出现在工具定义里");
+        assert!(definition.description.starts_with("只读"));
+        assert!(
+            definition.input_schema["properties"]["consent_token"].is_null(),
+            "只读工具不应接受 consent_token"
+        );
+        assert_eq!(definition.input_schema["required"], json!(["handle"]));
     }
 
     #[test]

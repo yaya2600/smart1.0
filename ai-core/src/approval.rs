@@ -881,10 +881,10 @@ fn new_consent_token() -> String {
 }
 
 /// 生成指定字节数的十六进制字符串。
-fn random_hex(bytes_len: usize) -> String {
+pub(crate) fn random_hex(bytes_len: usize) -> String {
     let mut bytes = vec![0_u8; bytes_len];
     if getrandom::fill(&mut bytes).is_err() {
-        tracing::warn!("getrandom 失败，审批 ID 使用降级随机源");
+        tracing::warn!("getrandom 失败，本地随机 ID 使用降级随机源");
         let fallback = format!("{}:{}:{}", now_unix(), std::process::id(), bytes_len);
         return sha256_hex(fallback.as_bytes());
     }

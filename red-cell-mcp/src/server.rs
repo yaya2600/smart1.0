@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use ai_core::approval::{self, ApprovalStore};
 use ai_core::client::TeamserverClient;
+use ai_core::result::ResultStore;
 use ai_core::tool::{self, ToolContext};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -69,6 +70,7 @@ pub enum ServerError {
 pub async fn serve(
     client: TeamserverClient,
     approvals: ApprovalStore,
+    results: ResultStore,
     operator: String,
 ) -> Result<(), ServerError> {
     let stdin = tokio::io::stdin();
@@ -79,6 +81,7 @@ pub async fn serve(
     let ctx = ToolContext {
         client: &client,
         approvals: &approvals,
+        results: &results,
         operator: &operator,
         session_id: &session_id,
     };
@@ -302,6 +305,8 @@ mod tests {
         client: TeamserverClient,
         /// 隔离的审批库。
         approvals: ApprovalStore,
+        /// 隔离的结果库（大工具输出落盘）。
+        results: ResultStore,
         /// 固定操作员名。
         operator: String,
         /// 固定 MCP 会话 ID。
@@ -317,6 +322,7 @@ mod tests {
             Self {
                 client: client_for(server),
                 approvals: ApprovalStore::new(dir.path().join("approvals.jsonl")),
+                results: ResultStore::new(dir.path().join("results")),
                 operator: "tester".to_owned(),
                 session_id: "mcp_test".to_owned(),
                 _dir: dir,
@@ -328,6 +334,7 @@ mod tests {
             ToolContext {
                 client: &self.client,
                 approvals: &self.approvals,
+                results: &self.results,
                 operator: &self.operator,
                 session_id: &self.session_id,
             }
@@ -396,13 +403,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_returns_twelve_tools() {
+    async fn tools_list_returns_thirteen_tools() {
         let response =
             request(&unused_client(), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
                 .await;
 
         let tools = response["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 13);
         let names: Vec<&str> = tools.iter().filter_map(|tool| tool["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -413,6 +420,7 @@ mod tests {
                 "agent_output",
                 "audit_list",
                 "approval_status",
+                "result_read",
                 "agent_exec",
                 "file_upload",
                 "file_download",

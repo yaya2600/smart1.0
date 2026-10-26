@@ -199,14 +199,14 @@ red-cell teamserver
 
 ### 4.1 设计原则
 
-1. **先只读，后写。** 已实现 6 个只读工具（含 `approval_status`）和 6 个写工具；只读工具直接放行，写工具第一次调用只创建人工审批，批准后带 token 重试才执行。
+1. **先只读，后写。** 已实现 7 个只读工具（含 `approval_status`、`result_read`）和 6 个写工具；只读工具直接放行，写工具第一次调用只创建人工审批，批准后带 token 重试才执行。
 2. **工具少而稳。** 每个工具一个明确动作，不做“万能 exec 加一堆子命令”的模糊接口。
 3. **参数可审计。** 所有参数进入审批哈希与审计记录；文件路径、命令、agent id 不得只存在模型上下文里。
 4. **返回可续读。** 大结果返回句柄；小结果内联；错误返回稳定错误码。
 5. **不暴露“审批”给模型。** 审批是人的动作，不是工具。
 6. **不暴露 payload/operator/audit purge 等高风险面。** 首版工具表刻意收窄。
 
-### 4.2 只读工具（6 个，已实现）
+### 4.2 只读工具（7 个，已实现）
 
 | 工具 | 风险级别 | 入参 | 返回 | 后端 |
 |---|---|---|---|---|
@@ -216,10 +216,13 @@ red-cell teamserver
 | `agent_output` | read | `agent_id`、`since?`、`limit?` | 输出条目 + `next_since` | `GET /api/v1/agents/{id}/output?since=` |
 | `audit_list` | read | `limit?`、`offset?`、`action?` | 审计条目 + 总数 | `GET /api/v1/audit` |
 | `approval_status` | read | `approval_id` | 审批状态（pending/approved/denied/expired/used/unknown） | 本机审批库 `ai-core/src/approval.rs` |
+| `result_read` | read | `handle`、`offset?`、`limit?`、`mode?` | 一页结果正文 + `next_offset`/`eof`/`sha256` | 本机结果库 `ai-core/src/result.rs` |
 
 工具名以 `ai-core/src/tool.rs` 的 `definitions()` 为准，顺序就是 `tools/list` 的输出顺序。
 
 `approval_status` 读的是**本机**审批 JSONL，不经过 teamserver；它是只读的，模型只能看到状态，不能改变状态。
+
+`result_read` 读的是**本机**结果库，同样不经过 teamserver；它只接受 `rc://result/` 句柄，拒绝任意本地路径，每次读取都会重算全文 SHA-256 并写读取审计。
 
 当前不提供：payload 构建/下载、operator 管理、credentials/loot 原始内容读取、审计清理。
 
@@ -310,6 +313,7 @@ MCP 映射：
 | `APPROVAL_EXPIRED` | 审批 token 过期 | 否（重新发起） |
 | `POLICY_DENIED` | 策略禁止（即使有审批） | 否 |
 | `RESULT_EXPIRED` | 结果句柄过期 | 否 |
+| `RESULT_CORRUPT` | 结果文件 SHA-256 校验失败（被篡改或损坏） | 否 |
 | `CANCELLED` | 用户取消运行 | 否 |
 | `UNSUPPORTED` | 模型/客户端不支持该内容类型 | 否 |
 
@@ -644,6 +648,16 @@ M1 的审批状态**不写 teamserver 数据库，也不引入 SQLite**，而是
 
 `ai_run` / `ai_turn` / `ai_tool_call` / `ai_result` / `ai_event` 等运行级表属于 M3（长任务与断线恢复），到那时再引入 SQLite；M1 不创建这些表。附录 B 的 schema 是 M3 草案，**不是 M1 现状**。
 
+大结果另有一座**纯文件结果库**（同样不引入 SQLite）：
+
+| 文件 | 关键字段 | 用途 |
+|---|---|---|
+| `<root>/<result_id>.bin` | 原始字节（不压缩、不改写） | 结果正文；单条上限 64 MiB，超出截断并记录 `original_bytes` |
+| `<root>/<result_id>.json` | `result_id`、`tool`、`sha256`、`bytes`、`original_bytes`、`truncated`、`created_unix`、`expires_unix` | 元数据与完整性校验；读取前重算 SHA-256 比对 |
+| `<root>/audit/ai-result-audit-YYYYMMDD.jsonl` | `ts`、`event`、`result_id`、`tool`、`operator`、`offset`、`bytes_returned`、`mode`、`decision` | 读取审计；不记录正文 |
+
+根目录由 `RC_AI_RESULT_DIR` 覆盖，默认 `<data>/red-cell/ai/results`；TTL 由 `RC_AI_RESULT_TTL_SECS` 覆盖，默认 24 小时。`red-cell-mcp` 启动时清理一次过期结果，之后每小时清理一次。
+
 ### 7.3 事件环与 Last-Event-ID
 
 - 每个 run 维护单调递增的 `seq`；
@@ -722,8 +736,10 @@ M1 的审批状态**不写 teamserver 数据库，也不引入 SQLite**，而是
 - 句柄格式：
 
 ```text
-rc://result/<run_id>/<result_id>
+rc://result/<result_id>
 ```
+
+M1 实际生成 `rc://result/res_<48 位十六进制>`；`rc://result/<run_id>/<result_id>` 是 M3 运行级结果预留的前缀形式，读取端已经兼容（取最后一段解析）。
 
 示例：
 
@@ -733,7 +749,7 @@ rc://result/<run_id>/<result_id>
   "tool": "agent_output",
   "data": {
     "summary": "共 12,430 行，匹配 task 3 条",
-    "result_handle": "rc://result/run_01J.../res_01J...",
+    "result_handle": "rc://result/res_<48 位十六进制>",
     "bytes": 482133,
     "sha256": "…",
     "truncated": false
@@ -776,16 +792,18 @@ rc://result/<run_id>/<result_id>
 - 不接受任意本地路径，只接受结果句柄；
 - 结果过期返回 `RESULT_EXPIRED`；
 - 每次读取记审计（谁、何时、读了哪个结果、多少字节）；
-- 默认按字节分页；后续可加 `mode=lines` 与 `grep`，但首版不做，避免把结果库变成搜索服务。
+- `mode` 支持 `bytes`（默认）与 `lines`：`bytes` 的窗口会自动向后对齐到 UTF-8 字符边界（最多多看 3 字节）；`lines` 会回退到窗口内最后一个换行之后，单行超过 `limit` 时按字节切分，避免一页无界膨胀；
+- `offset` 是字节偏移；落在 UTF-8 续字节上返回 `INVALID_ARGS`，提示改用上一次返回的 `next_offset`；
+- `grep` 等检索能力首版不做，避免把结果库变成搜索服务。
 
 ### 8.4 存储
 
-- 小结果：SQLite BLOB；
-- 大结果：`%LOCALAPPDATA%\red-cell\ai\results\<run_id>\<result_id>.bin`（Windows）或 `~/.local/share/red-cell/ai/results/...`（Linux）；
-- 文件权限仅当前用户；
-- 记录 `sha256`、大小、MIME、创建时间、过期时间；
-- 清理任务：启动时 + 每小时；先删过期，再按总配额（默认 1 GiB）FIFO 删除最旧；
-- 删除动作写审计，不静默删除仍被运行引用的结果。
+- M1 **纯文件存储**，不引入 SQLite：小结果直接内联、不落盘，大结果写本机结果库；
+- 默认位置：Windows `%LOCALAPPDATA%\red-cell\ai\results\<result_id>.bin`，Linux `~/.local/share/red-cell/ai/results/<result_id>.bin`；可用 `RC_AI_RESULT_DIR` 覆盖；
+- 每份结果一个 `.bin` + 一个 `.json` 元数据；元数据写入成功才算提交，写失败会删掉半成品；
+- 记录 `sha256`、`bytes`、`original_bytes`、`truncated`、`created_unix`、`expires_unix`；
+- 清理任务：启动时 + 每小时；先删过期，再按总配额（默认 1 GiB）从最旧开始删除；同一秒内写入的结果靠进程内单调序号保持“先写先淘汰”；
+- 读取审计写入 `audit/`，不记录正文；删除动作写 `tracing` 告警，不静默删除仍被引用的结果（M1 没有运行引用，M3 再补引用检查）。
 
 ### 8.5 敏感数据
 
@@ -1338,11 +1356,13 @@ M4：
 | 项 | 内容 |
 |---|---|
 | 目标 | 受控执行命令、文件传输、kill/listener 控制；大结果可回读 |
-| 新增 | `agent_exec`、`file_upload`、`file_download`、`agent_kill`、`listener_control`、`screenshot`（`result_read` 与 master 审批面板仍是后续项） |
-| 关键文件 | `ai-core/src/{approval,tool,policy}.rs`、`red-cell-mcp/src/{server,tools}.rs`、`client-cli/src/{cli/ai.rs,commands/ai.rs}` |
+| 新增 | `agent_exec`、`file_upload`、`file_download`、`agent_kill`、`listener_control`、`screenshot`、`result_read`（master 审批面板仍是后续项） |
+| 关键文件 | `ai-core/src/{approval,result,tool,policy}.rs`、`red-cell-mcp/src/{server,tools}.rs`、`client-cli/src/{cli/ai.rs,commands/ai.rs}` |
 | 验收 | 审批正/负向全绿；参数绑定；token 单次/过期；真实命令与文件传输跑通；审计完整；大输出分页 |
 | 回滚 | 回退到只读提交即恢复旧工具面；审批记录是本地 JSONL，可保留也可删除；teamserver 零改动 |
 | 粗估 | 8–12 人日 |
+
+- 2026-10-26 结果外置与 `result_read` 完成：工具总数 13（7 只读 + 6 写）；超过 8 KiB 的工具输出改写为句柄信封（`summary`/`result_handle`/`bytes`/`sha256`/`truncated`），≥1 MB 输出不再进入模型上下文；分页支持 `bytes` 与 `lines`，篡改结果返回 `RESULT_CORRUPT`；审计不记录正文。单元测试 `ai-core` 120 项、`red-cell-mcp` 16 项全绿。
 
 ### 15.3 M2：上下文、预算与评测
 
@@ -1557,7 +1577,7 @@ memory = false           # M4 记忆
 mcp_client = false       # M4 外部 MCP 工具
 ```
 
-默认全部关闭。当前 `red-cell-mcp` 还不读 `[ai]` 段（用环境变量/命令行参数），也没有 `write_tools` 开关：12 个工具始终注册，但每次写操作都必须人工审批。
+默认全部关闭。当前 `red-cell-mcp` 还不读 `[ai]` 段（用环境变量/命令行参数），也没有 `write_tools` 开关：13 个工具始终注册，但每次写操作都必须人工审批。
 
 ### 18.2 启动顺序
 
@@ -1662,7 +1682,8 @@ Linux:   ~/.local/share/red-cell/ai/
     "properties": {
       "handle": { "type": "string", "pattern": "^rc://result/" },
       "offset": { "type": "integer", "minimum": 0, "default": 0 },
-      "limit": { "type": "integer", "minimum": 1, "maximum": 16384, "default": 16384 }
+      "limit": { "type": "integer", "minimum": 1, "maximum": 16384, "default": 16384 },
+      "mode": { "type": "string", "enum": ["bytes", "lines"], "default": "bytes" }
     },
     "required": ["handle"],
     "additionalProperties": false
@@ -1771,6 +1792,8 @@ CREATE TABLE ai_event (
 | RBAC 角色 | `teamserver/src/api/authorization.rs:107-116` |
 | 认证失败锁定阈值 | `teamserver/src/auth_failure.rs:13` |
 | 屏幕协议文档 | `docs/SCREEN-STREAM-PROTOCOL.md:76-96`、`:188-197` |
+| 结果库实现与 17 项单测 | `ai-core/src/result.rs` |
+| 工具面：7 只读 + 6 写（含 `result_read`） | `ai-core/src/tool.rs`、`ai-core/src/policy.rs` |
 
 外部参照（不在本仓库）：
 
@@ -1798,7 +1821,7 @@ CREATE TABLE ai_event (
 当前工具面用真实 teamserver 跑：
 
 ```bash
-# 1. 工具清单：由 MCP Host 发 tools/list（stdio JSON-RPC），应返回 12 个工具
+# 1. 工具清单：由 MCP Host 发 tools/list（stdio JSON-RPC），应返回 13 个工具
 #    （顺序与 ai-core/src/tool.rs 的 definitions() 一致）
 
 # 2. 只读工具
