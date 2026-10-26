@@ -401,6 +401,13 @@ master 弹窗 / red-cell-cli ai approvals
 - 批准后显示“已批准，等待模型继续”，不直接替模型执行；
 - 拒绝必须填原因（可选预设：范围不对/命令太危险/时间不对/其他）。
 
+**实现状态（2026-10-26）：**
+
+- master 已有侧栏「AI 审批」页（`master/src/pages/Approvals.tsx`）：列表、状态筛选、关键词搜索、5 秒轮询、详情弹窗、批准/拒绝；拒绝原因必填，`danger` 必须手输目标，一次性 `consent_token` 只在批准响应里显示一次。
+- 侧栏「AI 审批」徽标显示待批准条数；数据来自本机审批库，不需要连接 teamserver。
+- 后端命令在 `master/src-tauri/src/ai_approvals.rs`，直接调用 `ai-core` 审批库，不复制也不放宽校验规则。
+- 尚未验证：真实 MCP 写调用产生审批 → GUI 批准 → 模型带 token 重试执行 的完整链路（需要 teamserver 与 MCP 会话联调）。
+
 **CLI：**
 
 ```bash

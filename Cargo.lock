@@ -3993,6 +3993,7 @@ dependencies = [
 name = "master"
 version = "0.1.0"
 dependencies = [
+ "ai-core",
  "base64 0.22.1",
  "futures-util",
  "reqwest 0.12.28",

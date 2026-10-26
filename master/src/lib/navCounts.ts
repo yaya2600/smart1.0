@@ -15,6 +15,8 @@ export interface NavCounts {
   graph: number;
   /** 本机脚本仓库条数 */
   scripts: number;
+  /** 待人工批准的审批数；null 表示尚未成功读取 */
+  approval: number | null;
 }
 
 /** 纯函数入参：便于在 node 里单测合并规则。 */
@@ -29,6 +31,8 @@ export interface NavCountSeed {
   agentsTotal: number;
   /** 本机脚本条数 */
   scripts: number;
+  /** 待人工批准的审批数；null 表示尚未成功读取 */
+  approvals: number | null;
 }
 
 /**
@@ -47,5 +51,6 @@ export function buildNavCounts(seed: NavCountSeed): NavCounts {
     audit: seed.audit,
     graph: seed.agentsTotal,
     scripts: seed.scripts,
+    approval: seed.approvals,
   };
 }

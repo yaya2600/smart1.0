@@ -4,6 +4,7 @@
 // - 载荷、凭据、审计三个计数来自 teamserver 的真实 REST 接口；
 // - 会话图谱徽章直接复用 useServerStatus 已经拿到的 agent 总数，不重复请求；
 // - 脚本仓库只存在本机 localStorage，读本机即可，并跟随脚本变更事件刷新；
+// - 待审批数来自本机审批库（ai-core），与 teamserver 连接状态无关；
 // - 每 15 秒轮询一次：三个接口合计 12 次/分钟，远低于 profile 的 120 次/分钟限流；
 // - 页面隐藏时暂停轮询，回到前台立即补一次；
 // - 任一接口失败都保留上一次成功值，不把 0 当成真实结果。
@@ -12,12 +13,16 @@ import { apiGetJson, withTimeout } from "./apiClient";
 import type { AuditPage } from "./auditTypes";
 import type { ApiCredentialPage } from "./credentialTypes";
 import { buildNavCounts, type NavCounts } from "./navCounts";
+import { listApprovals } from "./aiApprovals";
 import type { ApiPayloadSummary } from "./payloadTypes";
 import { SCRIPT_CHANGED_EVENT, loadScripts } from "./scriptLibrary";
 import type { ServerStatus } from "./useServerStatus";
 
 /** 轮询间隔，单位毫秒。 */
 const REFRESH_INTERVAL_MS = 15_000;
+
+/** 本机审批库轮询间隔，单位毫秒：审批生命周期短，10 秒足够及时且读取量很小。 */
+const APPROVAL_REFRESH_INTERVAL_MS = 10_000;
 
 /** 单次请求超时，单位毫秒。与 Rust 侧 10 秒上限留出余量。 */
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -39,6 +44,7 @@ function initialCounts(): NavCounts {
     audit: null,
     agentsTotal: 0,
     scripts: loadScripts().length,
+    approvals: null,
   });
 }
 
@@ -153,6 +159,35 @@ export function useNavCounts(status: ServerStatus): NavCounts {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [fetchOnce, status.connected]);
+
+  // 待审批数量来自本机审批库，未连接 teamserver 时也要显示徽标，
+  // 因此单独轮询，不挂在 teamserver 的连接状态开关上。
+  useEffect(() => {
+    let alive = true;
+    const refresh = async () => {
+      try {
+        const result = await listApprovals();
+        if (!alive) return;
+        const pending = result.items.filter((item) => item.status === "pending").length;
+        setCounts((previous) =>
+          previous.approval === pending ? previous : { ...previous, approval: pending },
+        );
+      } catch {
+        // 读取失败（如浏览器调试环境没有 Tauri）保留旧值，不把 0 当成真实结果
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), APPROVAL_REFRESH_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
 
   return counts;
 }

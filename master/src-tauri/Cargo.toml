@@ -41,6 +41,9 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
+# AI 审批库：与 red-cell-cli / red-cell-mcp 共用同一份 JSONL 审批记录。
+ai-core = { path = "../../ai-core" }
+
 
 [dev-dependencies]
 # 仅 example/e2e_probe 使用：example 需要自己的 async runtime 入口。

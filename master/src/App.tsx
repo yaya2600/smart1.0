@@ -17,6 +17,7 @@ import { Payloads } from "./pages/Payloads";
 import { Operators } from "./pages/Operators";
 import { Credentials } from "./pages/Credentials";
 import { Audit } from "./pages/Audit";
+import { Approvals } from "./pages/Approvals";
 import { Settings } from "./pages/Settings";
 import { About } from "./pages/About";
 import { Graph } from "./pages/Graph";
@@ -43,6 +44,7 @@ const ROUTE_BY_KEY: Record<string, string> = {
   graph: "/graph",
   operator: "/operators",
   audit: "/audit",
+  approval: "/approvals",
   scripts: "/scripts",
   settings: "/settings",
   about: "/about",
@@ -280,6 +282,8 @@ function AppShell() {
               <Route path="/graph" element={<Graph />} />
               <Route path="/operators" element={<Operators />} />
               <Route path="/audit" element={<Audit />} />
+              {/* AI 审批：本机 ai-core 审批库，与 teamserver 无关 */}
+              <Route path="/approvals" element={<Approvals />} />
               <Route path="/scripts" element={<Scripts />} />
               <Route
                 path="/settings"
