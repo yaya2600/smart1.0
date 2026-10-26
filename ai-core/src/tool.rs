@@ -1532,8 +1532,7 @@ fn resolve_image_mime(content_type: &str, bytes: &[u8]) -> Result<String, ToolEr
 /// `agent_kill`：高危，必须先精确确认 agent ID，再走 danger 审批。
 async fn agent_kill(ctx: &ToolContext<'_>, args: &mut Args<'_>) -> Result<ToolData, ToolError> {
     let agent_id = args.required_agent_id()?;
-    let confirm_raw = args.required_str("confirm_agent_id")?;
-    let confirm_agent_id = validate_agent_id(&confirm_raw)?;
+    let confirm_agent_id = args.required_agent_id_field("confirm_agent_id")?;
     let consent = args.take_consent()?;
     let raw = args.original().clone();
     args.finish()?;
@@ -1749,21 +1748,27 @@ impl<'a> Args<'a> {
     }
 
     /// 取必填的 `agent_id`。
+    fn required_agent_id(&mut self) -> Result<String, ToolError> {
+        self.required_agent_id_field("agent_id")
+    }
+
+    /// 取一个“agent ID 形状”的必填字段（`agent_id` 或 `confirm_agent_id`）。
     ///
     /// 数字按十进制文本处理，之后仍按十六进制校验，与 teamserver 的解释保持一致。
-    fn required_agent_id(&mut self) -> Result<String, ToolError> {
-        let Some(value) = self.take("agent_id") else {
-            return Err(self.invalid("缺少必填参数 agent_id"));
+    /// 两个字段共用同一套解析，避免 schema 写了 `["string", "integer"]` 而实现只认字符串。
+    fn required_agent_id_field(&mut self, key: &str) -> Result<String, ToolError> {
+        let Some(value) = self.take(key) else {
+            return Err(self.invalid(format!("缺少必填参数 {key}")));
         };
         let raw = match &value {
             Value::String(text) => text.clone(),
             Value::Number(number) => match number.as_u64() {
                 Some(number) => number.to_string(),
                 None => {
-                    return Err(self.type_error("agent_id", "非负整数或字符串", &value));
+                    return Err(self.type_error(key, "非负整数或字符串", &value));
                 }
             },
-            _ => return Err(self.type_error("agent_id", "非负整数或字符串", &value)),
+            _ => return Err(self.type_error(key, "非负整数或字符串", &value)),
         };
         validate_agent_id(&raw)
     }
@@ -2285,6 +2290,25 @@ mod tests {
         let error = args.required_agent_id().unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgs);
         assert!(error.message.contains("agent_id"));
+    }
+
+    #[test]
+    fn confirm_agent_id_accepts_integers_like_agent_id() {
+        // schema 声明 confirm_agent_id 接受 string 或 integer，实现必须一致。
+        let mut args = make_args(TOOL_AGENT_KILL, json!({"confirm_agent_id": 42}));
+        assert_eq!(args.required_agent_id_field("confirm_agent_id").unwrap(), "42");
+
+        let mut args = make_args(TOOL_AGENT_KILL, json!({"confirm_agent_id": "0x2a"}));
+        assert_eq!(args.required_agent_id_field("confirm_agent_id").unwrap(), "0x2a");
+
+        let mut args = make_args(TOOL_AGENT_KILL, json!({"confirm_agent_id": true}));
+        let error = args.required_agent_id_field("confirm_agent_id").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgs);
+        assert!(error.message.contains("confirm_agent_id"));
+
+        let mut args = make_args(TOOL_AGENT_KILL, json!({}));
+        let error = args.required_agent_id_field("confirm_agent_id").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgs);
     }
 
     #[test]

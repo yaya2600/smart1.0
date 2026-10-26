@@ -241,7 +241,9 @@ red-cell teamserver
 
 `agent_exec` 的 `wait` 默认 `false`（只入队并立刻返回 `task_id`）；`wait=true` 时最多等 `timeout_secs`（默认 60，上限 600）。等到上限仍无输出不算失败：返回 `ok=true`、`task_id`、`timed_out=true` 与提示，命令可能仍在目标机上执行——模型应改用 `agent_output` 按 `task_id` 继续查询，而不是重复投递。
 
-风险级别由“工具 + 参数”决定：`agent_exec` 命中破坏性子串升 `danger`，`listener_control` 的 `stop` 固定 `danger`。`agent_kill` 在**创建审批之前**就校验 `confirm_agent_id == agent_id`，不一致直接返回 `INVALID_ARGS`，不产生审批记录。
+风险级别由“工具 + 参数”决定：`agent_exec` 命中破坏性子串升 `danger`，`listener_control` 的 `stop` 固定 `danger`。`agent_kill` 在**创建审批之前**就校验 `confirm_agent_id == agent_id`，不一致直接返回 `INVALID_ARGS`，不产生审批记录；`confirm_agent_id` 与 `agent_id` 一样接受字符串或整数。
+
+`listener_control` 的 `start` 只需普通批准；`stop` 是 `danger`，但二次确认不放在工具参数里：工具只接受 `name` 与 `action`，批准时由人执行 `red-cell-cli ai approvals approve <id> --confirm <listener 名>`，名字与审批记录的 `target` 不一致就拒绝签发 token。这样模型无法自己“确认”高危操作（bead `red-cell-c2-wtn5s.8` 里提到的 `confirm_name` 就是这个审批阶段的确认值，不是工具参数）。
 
 `file_download` 的 `target_path` 只接受单段相对文件名（不能带目录分隔符，也不能是绝对路径），最终位置固定在 `RC_AI_DOWNLOAD_DIR`（默认用户数据目录下的 `red-cell/ai/downloads`）。
 
@@ -1368,6 +1370,8 @@ M4：
 
 - 2026-10-26 `agent_exec` 超时语义修正：`wait=true` 到达上限仍无输出时返回 `ok=true`、`task_id`、`timed_out=true` 与带 `task_id` 的提示，不再返回 `TIMEOUT` 错误；三个写工具的 schema 快照测试钉住附录 A.2；真实 agent 上的 exec / 上下行文件验收与 kill/listener 实机验证一起放到后续联测（用户决定以后再测）。
 
+- 2026-10-26 `agent_kill` / `listener_control` 验收补齐：`confirm_agent_id` 改为与 `agent_id` 共用解析（字符串或整数，schema 写什么就收什么），缺字段或与 `agent_id` 不一致直接 `INVALID_ARGS` 且不落审批；`listener_control` 的 `action` 白名单、监听器名非法字符（含路径分隔符）同样在创建审批前拒绝。新增 7 项测试：`ai-core` 1 项（确认字段类型解析）、MCP 层 kill 缺确认/确认不一致/批准时不带 `--confirm`/`--confirm` 写错、listener `restart` 被拒、`stop` 为 danger 且绑定名字、`start` 为 confirm、schema 白名单快照。`ai-core` 123 项、`red-cell-mcp` 23 项全绿，clippy 干净。kill / stop 的真实 VPS 验收按用户要求留待联测。
+
 ### 15.3 M2：上下文、预算与评测
 
 | 项 | 内容 |
@@ -1677,6 +1681,47 @@ Linux:   ~/.local/share/red-cell/ai/
 ```
 
 `wait=false`（默认）立即返回 `task_id`；`wait=true` 超时返回 `ok=true`、`task_id`、`timed_out=true`，不抛 `TIMEOUT` 错误。`ai-core` 有 schema 快照测试钉住这三个写工具的结构。
+
+### A.2a `agent_kill` / `listener_control`
+
+```json
+{
+  "name": "agent_kill",
+  "description": "高危写操作，需要人工审批：注销并终止 agent。批准时必须精确输入 agent ID。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "agent_id": { "type": ["string", "integer"] },
+      "confirm_agent_id": { "type": ["string", "integer"] },
+      "consent_token": { "type": "string" },
+      "approval_id": { "type": "string" }
+    },
+    "required": ["agent_id", "confirm_agent_id"],
+    "additionalProperties": false
+  }
+}
+```
+
+```json
+{
+  "name": "listener_control",
+  "description": "写操作，需要人工审批：启动或停止一个监听器。停止按 danger 级别审批。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+      "action": { "type": "string", "enum": ["start", "stop"] },
+      "consent_token": { "type": "string" },
+      "approval_id": { "type": "string" }
+    },
+    "required": ["name", "action"],
+    "additionalProperties": false
+  }
+}
+```
+
+`agent_kill` 的两次确认分别在工具参数（`confirm_agent_id`）和批准命令（`--confirm <agent id>`）；`listener_control` 只在批准命令确认。
+
 ### A.3 `result_read`
 
 ```json

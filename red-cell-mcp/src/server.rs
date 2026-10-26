@@ -663,4 +663,378 @@ mod tests {
         assert_eq!(envelope["data"]["timed_out"], true);
         assert!(envelope["data"]["note"].as_str().is_some_and(|note| note.contains("01ABCDEF")));
     }
+
+    /// 从第一次写调用里取审批主键。
+    fn approval_id_of(response: &Value) -> String {
+        response["result"]["structuredContent"]["error"]["approval_id"]
+            .as_str()
+            .expect("首次写调用必须返回审批主键")
+            .to_owned()
+    }
+
+    /// 从工具响应里取协议错误码；没有错误时返回空串。
+    fn error_code_of(response: &Value) -> &str {
+        response["result"]["structuredContent"]["error"]["code"].as_str().unwrap_or_default()
+    }
+
+    /// 把一次性审批凭据并进原参数，模拟“批准后原样重试”。
+    fn with_consent(args: Value, approval_id: &str, token: &str) -> Value {
+        let mut map = args.as_object().cloned().expect("参数必须是对象");
+        map.insert("consent_token".to_owned(), json!(token));
+        map.insert("approval_id".to_owned(), json!(approval_id));
+        Value::Object(map)
+    }
+
+    #[tokio::test]
+    async fn agent_kill_rejects_missing_or_mismatched_confirmation_without_creating_approval() {
+        // 验收 1/2：缺二次确认，或确认值与目标不一致，都直接 INVALID_ARGS，且不留审批。
+        let fixture = unused_client();
+
+        let missing = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": { "name": "agent_kill", "arguments": { "agent_id": "0000002A" } }
+            }),
+        )
+        .await;
+        assert_eq!(missing["result"]["isError"], true);
+        assert_eq!(error_code_of(&missing), "INVALID_ARGS");
+
+        let mismatched = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 32,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_kill",
+                    "arguments": { "agent_id": "0000002A", "confirm_agent_id": "0000002B" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(mismatched["result"]["isError"], true);
+        assert_eq!(error_code_of(&mismatched), "INVALID_ARGS");
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "参数不一致不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn agent_kill_creates_danger_approval_bound_to_the_exact_agent_id() {
+        // agent_kill 的二次确认发生在两层：工具参数先比对一次，批准时 --confirm 再比对一次。
+        use ai_core::approval::{ApprovalStatus, Decision};
+        use ai_core::policy::RiskLevel;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/v1/agents/0000002A"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "removed": true })))
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({ "agent_id": "0000002A", "confirm_agent_id": "0000002A" });
+        let pending = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 33,
+                "method": "tools/call",
+                "params": { "name": "agent_kill", "arguments": arguments }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&pending), "APPROVAL_REQUIRED");
+        let approval_id = approval_id_of(&pending);
+
+        let record = fixture.approvals.get(&approval_id).unwrap();
+        assert_eq!(record.risk, RiskLevel::Danger, "kill 必须是 danger 档");
+        assert_eq!(record.target.as_deref(), Some("0000002A"), "批准时必须精确确认 agent ID");
+        assert_eq!(record.agent_id.as_deref(), Some("0000002A"));
+
+        // 批准时不给 --confirm：拒绝，不签 token。
+        let no_confirm = fixture.approvals.decide(
+            &approval_id,
+            Decision::Approve,
+            "tester",
+            None,
+            None,
+            None,
+            Some("cli"),
+        );
+        assert_eq!(no_confirm.unwrap_err().code.as_str(), "POLICY_DENIED");
+
+        // 批准时 --confirm 写成别的 agent：同样拒绝。
+        let wrong = fixture.approvals.decide(
+            &approval_id,
+            Decision::Approve,
+            "tester",
+            Some("0000002B"),
+            None,
+            None,
+            Some("cli"),
+        );
+        assert_eq!(wrong.unwrap_err().code.as_str(), "POLICY_DENIED");
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Pending,
+            "拒绝批准不得改动审批状态"
+        );
+
+        let outcome = fixture
+            .approvals
+            .decide(
+                &approval_id,
+                Decision::Approve,
+                "tester",
+                Some("0000002A"),
+                None,
+                None,
+                Some("cli"),
+            )
+            .expect("精确确认后应批准");
+        let token = outcome.consent_token.expect("批准后必须给一次性 token");
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 34,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_kill",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+        assert_eq!(response["result"]["isError"], false);
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["agent_id"], "0000002A");
+        assert_eq!(
+            fixture.approvals.get(&approval_id).unwrap().status,
+            ApprovalStatus::Used,
+            "执行成功后审批必须标记已使用"
+        );
+    }
+
+    #[tokio::test]
+    async fn listener_control_rejects_unknown_action_and_unsafe_names() {
+        // 验收 3：action 只允许 start/stop；监听器名不允许路径分隔符，顺带堵死目录穿越。
+        let fixture = unused_client();
+
+        let bad_action = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 35,
+                "method": "tools/call",
+                "params": {
+                    "name": "listener_control",
+                    "arguments": { "name": "http-c2", "action": "restart" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(bad_action["result"]["isError"], true);
+        assert_eq!(error_code_of(&bad_action), "INVALID_ARGS");
+
+        let bad_name = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 36,
+                "method": "tools/call",
+                "params": {
+                    "name": "listener_control",
+                    "arguments": { "name": "../etc", "action": "stop" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(bad_name["result"]["isError"], true);
+        assert_eq!(error_code_of(&bad_name), "INVALID_ARGS");
+
+        assert!(fixture.approvals.list(10).unwrap().is_empty(), "非法参数不得创建审批");
+    }
+
+    #[tokio::test]
+    async fn listener_stop_is_danger_and_requires_the_listener_name_to_confirm() {
+        // stop 会中断在跑的业务：danger 档，批准时必须 --confirm <listener 名>。
+        use ai_core::approval::Decision;
+        use ai_core::policy::RiskLevel;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v1/listeners/http-c2/stop"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "stopped" })))
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({ "name": "http-c2", "action": "stop" });
+        let pending = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 37,
+                "method": "tools/call",
+                "params": { "name": "listener_control", "arguments": arguments }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&pending), "APPROVAL_REQUIRED");
+        let approval_id = approval_id_of(&pending);
+
+        let record = fixture.approvals.get(&approval_id).unwrap();
+        assert_eq!(record.risk, RiskLevel::Danger, "stop 必须是 danger 档");
+        assert_eq!(record.target.as_deref(), Some("http-c2"), "批准时必须精确确认监听器名");
+        assert!(record.agent_id.is_none(), "监听器操作不绑定 agent");
+
+        let no_confirm = fixture.approvals.decide(
+            &approval_id,
+            Decision::Approve,
+            "tester",
+            None,
+            None,
+            None,
+            Some("cli"),
+        );
+        assert_eq!(no_confirm.unwrap_err().code.as_str(), "POLICY_DENIED");
+
+        let wrong = fixture.approvals.decide(
+            &approval_id,
+            Decision::Approve,
+            "tester",
+            Some("http-c1"),
+            None,
+            None,
+            Some("cli"),
+        );
+        assert_eq!(wrong.unwrap_err().code.as_str(), "POLICY_DENIED");
+
+        let outcome = fixture
+            .approvals
+            .decide(
+                &approval_id,
+                Decision::Approve,
+                "tester",
+                Some("http-c2"),
+                None,
+                None,
+                Some("cli"),
+            )
+            .expect("精确确认后应批准");
+        let token = outcome.consent_token.expect("批准后必须给一次性 token");
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 38,
+                "method": "tools/call",
+                "params": {
+                    "name": "listener_control",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+        assert_eq!(response["result"]["isError"], false);
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["name"], "http-c2");
+        assert_eq!(envelope["data"]["action"], "stop");
+    }
+
+    #[tokio::test]
+    async fn listener_start_is_confirm_and_needs_no_target_confirmation() {
+        // start 是普通写操作：仍是 confirm 档，但不要求 --confirm。
+        use ai_core::approval::Decision;
+        use ai_core::policy::RiskLevel;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v1/listeners/http-c2/start"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "running" })))
+            .mount(&server)
+            .await;
+
+        let fixture = Fixture::new(&server.uri());
+        let arguments = json!({ "name": "http-c2", "action": "start" });
+        let pending = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 39,
+                "method": "tools/call",
+                "params": { "name": "listener_control", "arguments": arguments }
+            }),
+        )
+        .await;
+        assert_eq!(error_code_of(&pending), "APPROVAL_REQUIRED");
+        let approval_id = approval_id_of(&pending);
+
+        let record = fixture.approvals.get(&approval_id).unwrap();
+        assert_eq!(record.risk, RiskLevel::Confirm, "start 是 confirm 档");
+        assert!(record.target.is_none(), "confirm 档不需要精确确认目标");
+
+        let outcome = fixture
+            .approvals
+            .decide(&approval_id, Decision::Approve, "tester", None, None, None, Some("cli"))
+            .expect("confirm 档不需 --confirm");
+        let token = outcome.consent_token.expect("批准后必须给一次性 token");
+
+        let response = request(
+            &fixture,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 40,
+                "method": "tools/call",
+                "params": {
+                    "name": "listener_control",
+                    "arguments": with_consent(arguments, &approval_id, &token)
+                }
+            }),
+        )
+        .await;
+        assert_eq!(response["result"]["isError"], false);
+        let envelope = response["result"]["structuredContent"].clone();
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"]["action"], "start");
+    }
+
+    #[tokio::test]
+    async fn danger_tool_schemas_expose_confirmation_fields_and_action_whitelist() {
+        // 验收 3 的 schema 侧：action 白名单必须是枚举，确认字段必须在 required 里。
+        let response =
+            request(&unused_client(), json!({"jsonrpc": "2.0", "id": 41, "method": "tools/list"}))
+                .await;
+        let tools = response["result"]["tools"].as_array().unwrap();
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("必须暴露工具 {name}"))
+        };
+
+        let kill = find("agent_kill");
+        assert_eq!(kill["inputSchema"]["required"], json!(["agent_id", "confirm_agent_id"]));
+
+        let listener = find("listener_control");
+        assert_eq!(
+            listener["inputSchema"]["properties"]["action"]["enum"],
+            json!(["start", "stop"])
+        );
+        assert_eq!(listener["inputSchema"]["required"], json!(["name", "action"]));
+    }
 }
