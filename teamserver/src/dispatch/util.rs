@@ -9,11 +9,28 @@ pub(crate) const PROCESS_ARCH_X86: u32 = 1;
 pub(crate) const PROCESS_ARCH_X64: u32 = 2;
 pub(crate) const PROCESS_ARCH_IA64: u32 = 3;
 
+/// Windows 11 的首个正式 build 号（21H2）。后续 22H2/23H2/24H2/25H2/26H2
+/// 以及未来客户端版本都大于它，因此判定只用下界、不设上界。
+///
+/// 出处：Windows 11 21H2 的 NT 版本号为 10.0.22000。
+pub(crate) const WIN11_MIN_BUILD: u32 = 22_000;
+
+/// Windows Server 2016 的 build 号（14393）。
+pub(crate) const WIN2016_SERVER_BUILD: u32 = 14_393;
+/// Windows Server 2019 的 build 号（17763）。
+pub(crate) const WIN2019_SERVER_BUILD: u32 = 17_763;
+/// Windows Server 2022 的 build 号（20348）。
+pub(crate) const WIN2022_SERVER_BUILD: u32 = 20_348;
+/// Windows Server 2025 的 build 号（26100）。
+pub(crate) const WIN2025_SERVER_BUILD: u32 = 26_100;
+
 /// Return a human-readable Windows version string for the given OS fields.
 ///
-/// The mapping matches the original Havoc teamserver logic exactly so that
-/// agent records produced by both the initial INIT path and subsequent
-/// CHECKIN path agree on version strings.
+/// 判定原则：
+/// - 客户端版本用 build 下界判定，避免新版本（如 26H2 的 26300）掉进兜底分支
+///   被误标成 Windows 10；
+/// - Server 版本按 build 精确匹配，未收录的 build 直接显示 build 号，不再
+///   冒充 Server 2016。
 pub(crate) fn windows_version_label(
     major: u32,
     minor: u32,
@@ -21,37 +38,40 @@ pub(crate) fn windows_version_label(
     service_pack: u32,
     build: u32,
 ) -> String {
-    let mut version =
-        if major == 10 && minor == 0 && product_type != VER_NT_WORKSTATION && build == 20_348 {
-            "Windows 2022 Server 22H2".to_owned()
-        } else if major == 10 && minor == 0 && product_type != VER_NT_WORKSTATION && build == 17_763
-        {
-            "Windows 2019 Server".to_owned()
-        } else if major == 10
-            && minor == 0
-            && product_type == VER_NT_WORKSTATION
-            && (22_000..=22_621).contains(&build)
-        {
-            "Windows 11".to_owned()
-        } else if major == 10 && minor == 0 && product_type != VER_NT_WORKSTATION {
-            "Windows 2016 Server".to_owned()
-        } else if major == 10 && minor == 0 && product_type == VER_NT_WORKSTATION {
-            "Windows 10".to_owned()
-        } else if major == 6 && minor == 3 && product_type != VER_NT_WORKSTATION {
-            "Windows Server 2012 R2".to_owned()
-        } else if major == 6 && minor == 3 && product_type == VER_NT_WORKSTATION {
-            "Windows 8.1".to_owned()
-        } else if major == 6 && minor == 2 && product_type != VER_NT_WORKSTATION {
-            "Windows Server 2012".to_owned()
-        } else if major == 6 && minor == 2 && product_type == VER_NT_WORKSTATION {
-            "Windows 8".to_owned()
-        } else if major == 6 && minor == 1 && product_type != VER_NT_WORKSTATION {
-            "Windows Server 2008 R2".to_owned()
-        } else if major == 6 && minor == 1 && product_type == VER_NT_WORKSTATION {
-            "Windows 7".to_owned()
-        } else {
-            "Unknown".to_owned()
-        };
+    // product_type 只有 0x0000_0001 表示工作站；其余值（含 0x2/0x3）都是
+    // Server 系列，参数缺失时按 Server 处理与旧逻辑保持一致。
+    let is_workstation = product_type == VER_NT_WORKSTATION;
+    let mut version = if major == 10 && minor == 0 && is_workstation && build >= WIN11_MIN_BUILD {
+        "Windows 11".to_owned()
+    } else if major == 10 && minor == 0 && !is_workstation && build == WIN2022_SERVER_BUILD {
+        "Windows 2022 Server 22H2".to_owned()
+    } else if major == 10 && minor == 0 && !is_workstation && build == WIN2019_SERVER_BUILD {
+        "Windows 2019 Server".to_owned()
+    } else if major == 10 && minor == 0 && !is_workstation && build == WIN2025_SERVER_BUILD {
+        "Windows 2025 Server".to_owned()
+    } else if major == 10 && minor == 0 && !is_workstation && build == WIN2016_SERVER_BUILD {
+        "Windows 2016 Server".to_owned()
+    } else if major == 10 && minor == 0 && !is_workstation {
+        // 未收录的 Server build：保留 build 号，方便运维一眼看出真实版本，
+        // 也避免未来版本被错误归入某个旧版本。
+        format!("Windows Server (build {build})")
+    } else if major == 10 && minor == 0 {
+        "Windows 10".to_owned()
+    } else if major == 6 && minor == 3 && !is_workstation {
+        "Windows Server 2012 R2".to_owned()
+    } else if major == 6 && minor == 3 {
+        "Windows 8.1".to_owned()
+    } else if major == 6 && minor == 2 && !is_workstation {
+        "Windows Server 2012".to_owned()
+    } else if major == 6 && minor == 2 {
+        "Windows 8".to_owned()
+    } else if major == 6 && minor == 1 && !is_workstation {
+        "Windows Server 2008 R2".to_owned()
+    } else if major == 6 && minor == 1 {
+        "Windows 7".to_owned()
+    } else {
+        "Unknown".to_owned()
+    };
 
     if service_pack != 0 {
         version.push_str(" Service Pack ");
@@ -71,6 +91,35 @@ pub(crate) fn linux_version_label(major: u32, minor: u32, patch: u32) -> String 
         return "Linux".to_owned();
     }
     format!("Linux {major}.{minor}.{patch}")
+}
+
+/// 统一判断 agent 上报的是 Windows 还是 POSIX 系统，并给出展示用版本标签
+/// 与数据库里的 `os_build` 值。
+///
+/// INIT 与 CHECKIN 两条路径必须调用同一个函数，否则 agents 表会出现前后
+/// 不一致的记录（Phantom 首次注册写成 Unknown，后续 checkin 才变成 Linux
+/// 6.x）。判断依据是进程路径而不是版本号：Windows 路径形如 `C:\\...`，
+/// POSIX 路径一定以 `/` 开头；而 Linux 内核 6.1/6.3 恰好落在 Windows 7/8.1
+/// 的版本区间，单看版本号必然误判。
+///
+/// 返回 `(版本标签, os_build)`。POSIX agent 的 `os_build` 固定为 0：Linux
+/// 内核 patch 号已经拼进版本标签，再写进 `os_build` 会和 Windows build 的
+/// 语义冲突。
+pub(crate) fn os_version_label(
+    major: u32,
+    minor: u32,
+    product_type: u32,
+    service_pack: u32,
+    build: u32,
+    process_path: &str,
+) -> (String, u32) {
+    if process_path.starts_with('/') {
+        // Phantom 复用 Demon 的 Windows 字段上报 Linux 内核三元组：
+        // major.minor.patch，其中 patch 存在 build 字段里。
+        (linux_version_label(major, minor, build), 0)
+    } else {
+        (windows_version_label(major, minor, product_type, service_pack, build), build)
+    }
 }
 
 /// Strip the directory prefix from a Windows (or POSIX) path, returning only
@@ -334,16 +383,22 @@ mod tests {
         (10, 0, 3, 0, 20_348, "Windows 2022 Server 22H2"),
         // Windows Server 2019 — exact build 17763, non-workstation
         (10, 0, 3, 0, 17_763, "Windows 2019 Server"),
-        // Windows 11 — workstation, build in [22000, 22621]
+        // Windows Server 2025 — exact build 26100, non-workstation
+        (10, 0, 3, 0, 26_100, "Windows 2025 Server"),
+        // 未收录的 Server build 直接显示 build 号，不再冒充 2016
+        (10, 0, 3, 0, 27_000, "Windows Server (build 27000)"),
+        // Windows 11 — 工作站版本从 build 22000 起，不设上界
         (10, 0, VER_NT_WORKSTATION, 0, 22_000, "Windows 11"),
         (10, 0, VER_NT_WORKSTATION, 0, 22_621, "Windows 11"),
         (10, 0, VER_NT_WORKSTATION, 0, 22_300, "Windows 11"),
-        // Windows 2016 Server fallback — non-workstation, build != 20348/17763
+        (10, 0, VER_NT_WORKSTATION, 0, 22_622, "Windows 11"),
+        (10, 0, VER_NT_WORKSTATION, 0, 26_100, "Windows 11"),
+        (10, 0, VER_NT_WORKSTATION, 0, 26_300, "Windows 11"),
+        // Windows 2016 Server — exact build 14393
         (10, 0, 3, 0, 14_393, "Windows 2016 Server"),
-        // Windows 10 — workstation, build outside Win11 range
+        // Windows 10 — workstation below the Win11 threshold
         (10, 0, VER_NT_WORKSTATION, 0, 19_045, "Windows 10"),
         (10, 0, VER_NT_WORKSTATION, 0, 21_999, "Windows 10"),
-        (10, 0, VER_NT_WORKSTATION, 0, 22_622, "Windows 10"),
         // Windows Server 2012 R2
         (6, 3, 3, 0, 0, "Windows Server 2012 R2"),
         // Windows 8.1
@@ -389,6 +444,47 @@ mod tests {
     fn windows_version_label_service_pack_on_server() {
         let got = windows_version_label(6, 1, 3, 1, 0);
         assert_eq!(got, "Windows Server 2008 R2 Service Pack 1");
+    }
+
+    // ── os_version_label（INIT / CHECKIN 共用分流） ─────────────────
+
+    #[test]
+    fn os_version_label_windows_win11_26h2() {
+        // 真机实测：Windows 11 26H2 build 26300，旧逻辑会掉进 Windows 10 兜底
+        let (label, build) =
+            os_version_label(10, 0, VER_NT_WORKSTATION, 0, 26_300, "C:\\Windows\\a.exe");
+        assert_eq!(label, "Windows 11");
+        assert_eq!(build, 26_300);
+    }
+
+    #[test]
+    fn os_version_label_linux_kernel_6_1_0() {
+        // 6.1 在 Windows 映射表里是 Windows 7，POSIX 路径必须优先判成 Linux
+        let (label, build) = os_version_label(6, 1, 0, 0, 0, "/usr/local/bin/phantom");
+        assert_eq!(label, "Linux 6.1.0");
+        assert_eq!(build, 0);
+    }
+
+    #[test]
+    fn os_version_label_linux_kernel_6_8_3() {
+        let (label, build) = os_version_label(6, 8, 0, 0, 3, "/tmp/phantom-dom.elf");
+        assert_eq!(label, "Linux 6.8.3");
+        assert_eq!(build, 0);
+    }
+
+    #[test]
+    fn os_version_label_linux_all_zero_fields() {
+        // 老 Phantom 未上报内核版本时只显示 Linux，不写 0.0.0
+        let (label, build) = os_version_label(0, 0, 0, 0, 0, "/opt/agent");
+        assert_eq!(label, "Linux");
+        assert_eq!(build, 0);
+    }
+
+    #[test]
+    fn os_version_label_windows_server_keeps_build() {
+        let (label, build) = os_version_label(10, 0, 3, 0, 20_348, "C:\\Windows\\b.exe");
+        assert_eq!(label, "Windows 2022 Server 22H2");
+        assert_eq!(build, 20_348);
     }
 
     #[test]

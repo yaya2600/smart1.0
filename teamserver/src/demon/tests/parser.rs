@@ -1,4 +1,4 @@
-use crate::dispatch::util::windows_version_label;
+use crate::dispatch::util::{os_version_label, windows_version_label};
 
 const SERVER: u32 = 2; // any value != VER_NT_WORKSTATION (1)
 const WS: u32 = crate::dispatch::util::VER_NT_WORKSTATION;
@@ -7,6 +7,23 @@ const WS: u32 = crate::dispatch::util::VER_NT_WORKSTATION;
 fn windows_version_label_win11() {
     assert_eq!(windows_version_label(10, 0, WS, 0, 22_000), "Windows 11");
     assert_eq!(windows_version_label(10, 0, WS, 0, 22_621), "Windows 11");
+    // 22H2 之后的版本不能退回 Windows 10
+    assert_eq!(windows_version_label(10, 0, WS, 0, 22_631), "Windows 11");
+    assert_eq!(windows_version_label(10, 0, WS, 0, 26_100), "Windows 11");
+    assert_eq!(windows_version_label(10, 0, WS, 0, 26_300), "Windows 11");
+}
+
+#[test]
+fn os_version_label_init_path_matches_checkin() {
+    // INIT 与 CHECKIN 必须给出同一结果：Win11 26H2 真机 build 26300
+    let (label, build) = os_version_label(10, 0, WS, 0, 26_300, "C:\\Windows\\a.exe");
+    assert_eq!(label, "Windows 11");
+    assert_eq!(build, 26_300);
+
+    // Phantom：POSIX 路径 + 内核 6.1.0，不能被 Windows 表判成 Windows 7
+    let (label, build) = os_version_label(6, 1, 0, 0, 0, "/usr/local/bin/phantom");
+    assert_eq!(label, "Linux 6.1.0");
+    assert_eq!(build, 0);
 }
 
 #[test]

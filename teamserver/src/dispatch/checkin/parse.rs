@@ -3,8 +3,8 @@ use zeroize::Zeroizing;
 
 use super::validate::validate_checkin_transport_material;
 use super::{
-    CallbackParser, CommandDispatchError, basename, linux_version_label, parse_optional_kill_date,
-    process_arch_label, windows_arch_label, windows_version_label,
+    CallbackParser, CommandDispatchError, basename, os_version_label, parse_optional_kill_date,
+    process_arch_label, windows_arch_label,
 };
 
 /// Decode the 32-bit working-hours bitmask from the Demon CHECKIN payload.
@@ -81,18 +81,17 @@ pub(super) fn parse_checkin_metadata(
     let kill_date = parser.read_u64("checkin kill date")?;
     let working_hours = parser.read_u32("checkin working hours")?;
 
-    // Phantom 复用 Demon 的 Windows 字段上报 Linux 内核三元组，且可执行文件是
-    // POSIX 绝对路径。这里用路径而不是版本号判断：内核 6.1/6.3 会被 Windows
-    // 映射表误判成 Windows 7/8.1，单看版本号不可靠。
-    let is_posix_process_path = process_path.starts_with('/');
-    let (os_version, os_build_label) = if is_posix_process_path {
-        (linux_version_label(os_major, os_minor, os_build), 0)
-    } else {
-        (
-            windows_version_label(os_major, os_minor, os_product_type, os_service_pack, os_build),
-            os_build,
-        )
-    };
+    // Windows / Linux 分流统一由 util::os_version_label 负责（判断依据是
+    // 进程路径是否为 POSIX 绝对路径），保证 INIT 与 CHECKIN 两条路径对同一个
+    // agent 给出完全一致的版本标签和 os_build。
+    let (os_version, os_build_label) = os_version_label(
+        os_major,
+        os_minor,
+        os_product_type,
+        os_service_pack,
+        os_build,
+        &process_path,
+    );
 
     let mut updated = existing;
     updated.active = true;

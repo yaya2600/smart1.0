@@ -21,9 +21,7 @@ use super::{
     DemonInitSecretConfig, DemonParserError, INIT_EXT_ARCHON_BODY_BE, INIT_EXT_MONOTONIC_CTR,
     INIT_EXT_SEQ_PROTECTED,
 };
-use crate::dispatch::util::{
-    basename, process_arch_label, windows_arch_label, windows_version_label,
-};
+use crate::dispatch::util::{basename, os_version_label, process_arch_label, windows_arch_label};
 
 /// Parse a DEMON_INIT payload into an `AgentRecord` and extension flags.
 ///
@@ -215,6 +213,18 @@ pub(crate) fn parse_init_agent(
         }
     };
 
+    // 统一走 util::os_version_label 做 Windows / Linux 分流，和 CHECKIN 路径
+    // 保持同一套判定，避免 Phantom 在 INIT 阶段被 Windows 映射表误判成
+    // Unknown、直到后续 checkin 才纠正。
+    let (os_version, os_build_label) = os_version_label(
+        os_major,
+        os_minor,
+        os_product_type,
+        os_service_pack,
+        os_build,
+        &process_path,
+    );
+
     Ok((
         AgentRecord {
             agent_id: parsed_agent_id,
@@ -235,14 +245,8 @@ pub(crate) fn parse_init_agent(
             process_ppid,
             process_arch: process_arch_label(process_arch).to_owned(),
             elevated,
-            os_version: windows_version_label(
-                os_major,
-                os_minor,
-                os_product_type,
-                os_service_pack,
-                os_build,
-            ),
-            os_build,
+            os_version,
+            os_build: os_build_label,
             os_arch: windows_arch_label(os_arch).to_owned(),
             sleep_delay,
             sleep_jitter,
@@ -324,6 +328,18 @@ pub(crate) fn parse_ecdh_agent_metadata(
         now.format(&Rfc3339).map_err(|_| DemonParserError::InvalidInit("invalid timestamp"))?;
     let kill_date = parse_kill_date(kill_date_raw)?;
 
+    // 统一走 util::os_version_label 做 Windows / Linux 分流，和 CHECKIN 路径
+    // 保持同一套判定，避免 Phantom 在 INIT 阶段被 Windows 映射表误判成
+    // Unknown、直到后续 checkin 才纠正。
+    let (os_version, os_build_label) = os_version_label(
+        os_major,
+        os_minor,
+        os_product_type,
+        os_service_pack,
+        os_build,
+        &process_path,
+    );
+
     Ok((
         AgentRecord {
             agent_id,
@@ -344,14 +360,8 @@ pub(crate) fn parse_ecdh_agent_metadata(
             process_ppid,
             process_arch: process_arch_label(process_arch).to_owned(),
             elevated,
-            os_version: windows_version_label(
-                os_major,
-                os_minor,
-                os_product_type,
-                os_service_pack,
-                os_build,
-            ),
-            os_build,
+            os_version,
+            os_build: os_build_label,
             os_arch: windows_arch_label(os_arch).to_owned(),
             sleep_delay,
             sleep_jitter,

@@ -9,9 +9,7 @@ pub(super) use parse::decode_working_hours;
 // via `super::Foo` rather than long `super::super::` paths.  Mirrors the same
 // pattern used in `dispatch/mod.rs` for its own child modules.
 #[allow(unused_imports)]
-use super::util::{
-    basename, linux_version_label, process_arch_label, windows_arch_label, windows_version_label,
-};
+use super::util::{basename, os_version_label, process_arch_label, windows_arch_label};
 #[allow(unused_imports)]
 use super::{CallbackParser, CommandDispatchError, parse_optional_kill_date};
 
