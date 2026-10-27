@@ -6,7 +6,8 @@
 // 为什么用轮询而不是 SSE：Tauri 侧只有 `api_get` 这种「取完整响应」的
 // 桥接命令，没有流式读取；run 事件存在服务端内存里，按 `after=seq` 增量
 // 拉取同样能拿到完整序列，代价是 0.5-1 秒的延迟。
-import { apiGetJson, apiSendJson } from "./apiClient.ts";
+import { apiGetJson, apiSendJson } from "./apiClient.ts";import { parseHttpError } from "./apiError.ts";
+
 import type {
   AiProvider,
   AiStatus,
@@ -31,9 +32,39 @@ export const EMPTY_RUN_STATE: ChatRunState = {
   lastSeq: 0,
 };
 
-/** 读取 AI 可用性。 */
+/**
+ * 读取 AI 可用性。
+ *
+ * 兼容两种服务端形态：
+ * - 新版多供应商目录：直接带 providers / default_provider；
+ * - 旧版单供应商：只有 available 与 model。
+ * 旧版会被折叠成一个合成供应商，界面因此仍能显示模型下拉框。
+ */
 export async function getAiStatus(): Promise<AiStatus> {
-  return apiGetJson<AiStatus>("/api/v1/ai/status");
+  const raw = await apiGetJson<Partial<AiStatus> & { model?: string }>("/api/v1/ai/status");
+  const legacyModel = typeof raw.model === "string" ? raw.model.trim() : "";
+  const providers =
+    Array.isArray(raw.providers) && raw.providers.length > 0
+      ? raw.providers
+      : legacyModel
+        ? [
+            {
+              id: "default",
+              label: "默认供应商",
+              kind: "openai",
+              models: [legacyModel],
+              default_model: legacyModel,
+              available: raw.available !== false,
+            },
+          ]
+        : [];
+  return {
+    available: raw.available === true,
+    default_provider: raw.default_provider ?? providers[0]?.id ?? null,
+    providers,
+    knowledge: raw.knowledge === true,
+    auto_distill: raw.auto_distill === true,
+  };
 }
 
 /** 启动一次 run；返回初始快照。 */
@@ -61,18 +92,20 @@ export function resolveProvider(
   status: AiStatus | null,
   requestedId: string | null,
 ): AiProvider | null {
-  if (status === null || status.providers.length === 0) return null;
+  // 防御旧服务端/半初始化状态：providers 可能不存在，不能直接读 length。
+  const providers = status?.providers ?? [];
+  if (providers.length === 0) return null;
   if (requestedId) {
-    const requested = status.providers.find((provider) => provider.id === requestedId);
+    const requested = providers.find((provider) => provider.id === requestedId);
     if (requested !== undefined) return requested;
   }
-  if (status.default_provider) {
-    const fallback = status.providers.find(
+  if (status?.default_provider) {
+    const fallback = providers.find(
       (provider) => provider.id === status.default_provider,
     );
     if (fallback !== undefined) return fallback;
   }
-  return status.providers[0] ?? null;
+  return providers[0] ?? null;
 }
 
 /**
@@ -86,6 +119,16 @@ export function resolveModel(provider: AiProvider | null, requestedModel: string
   if (requestedModel && provider.models.includes(requestedModel)) return requestedModel;
   if (provider.models.includes(provider.default_model)) return provider.default_model;
   return provider.models[0] ?? null;
+}
+
+/**
+ * 判断错误是否表示“服务端已经没有这个 run”。
+ *
+ * teamserver 重启后内存里的 run 会消失，旧版服务端甚至没有 /api/v1/ai 路由。
+ * 这类 404 必须把本地轮次收敛为失败；其它错误（断网、超时）仍应继续重试。
+ */
+export function isRunGoneError(error: unknown): boolean {
+  return parseHttpError(error).status === 404;
 }
 
 /** 读取快照；after 为已应用的最大 seq。 */

@@ -29,7 +29,9 @@ import { useToast } from "./components/ui/toast";
 import {
   AUTO_PINNED_FINGERPRINT_KEY,
   applyConnection,
+  fetchConnection,
   loadConnection,
+  saveConnection,
 } from "./lib/apiClient";
 import type { ServerConnection } from "./lib/apiClient";
 import { parseEndpoint } from "./lib/connectionInfo";
@@ -159,13 +161,33 @@ function AppShell() {
   // 侧栏徽章：载荷/凭据/审计来自真实接口，图谱来自健康检查，脚本来自本机
   const navCounts = useNavCounts(status);
 
-  // 启动时把 localStorage 里的配置同步给 Rust 侧。
-  // Rust 进程每次启动内存状态都是默认值，不主动写入的话，上次会话保存的
-  // 地址与 API Key 不会生效，界面会显示新地址但请求仍打到默认地址。
+  // 启动时把连接配置同步给 Rust 侧。
+  //
+  // 顺序很重要：localStorage 属于 WebView profile，换 profile 或重装
+  // WebView2 后会被清空；此时若直接写入前端默认值，会把 Rust 从
+  // connection.json 恢复出来的真实配置覆盖掉，用户就会看到又连回了
+  // 127.0.0.1。所以先判断 localStorage 是否有值，没有就先取 Rust 的
+  // 持久化配置，再补写回 localStorage。
   useEffect(() => {
-    void applyConnection(connection).catch(() => {
-      // 浏览器预览没有 Tauri 运行时：忽略，状态栏会给出未连接提示
-    });
+    void (async () => {
+      try {
+        // 磁盘配置是权威来源：先取 Rust 侧读到的 connection.json，
+        // 避免换 WebView profile 后 localStorage 里的旧默认值反过来
+        // 覆盖掉用户真正保存的 VPS 地址。
+        const saved = await fetchConnection();
+        if (saved) {
+          saveConnection(saved);
+          setConnection(saved);
+          await applyConnection(saved);
+          return;
+        }
+      } catch {
+        // 浏览器预览没有 Tauri 运行时：回落到 localStorage / 默认配置
+      }
+      await applyConnection(connection).catch(() => {
+        // 浏览器预览没有 Tauri 运行时：忽略，状态栏会给出未连接提示
+      });
+    })();
     // 只在首次挂载执行：后续变更由设置页显式调用 applyConnection
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

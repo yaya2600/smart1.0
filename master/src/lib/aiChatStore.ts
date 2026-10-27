@@ -14,6 +14,7 @@ import {
   cancelAiRun,
   getAiRun,
   getAiStatus,
+  isRunGoneError,
   isTerminal,
   resolveModel,
   resolveProvider,
@@ -30,6 +31,10 @@ import {
 import type { AiConversation, ChatTurn, PersistedAiChat } from "./aiChatState.ts";
 import type { AiStatus, ChatRunState, RunSnapshot, RunStatus } from "./aiRunTypes.ts";
 import { httpStatusMessage, parseHttpError } from "./apiError.ts";
+
+/** 服务端查不到 run 时的提示；用于把重启后残留的“执行中”会话收敛为失败。 */
+const RUN_LOST_MESSAGE =
+  "这条执行记录在 teamserver 上已不存在（可能服务端重启过或版本过旧），请重新发送";
 
 /** 会话列表里展示的摘要；不把完整历史复制给侧栏，避免无谓重渲染。 */
 export interface AiConversationSummary {
@@ -382,12 +387,28 @@ async function pollRun(
     );
   } catch (caught) {
     const conversation = findConversation(conversationId);
-    if (conversation?.turns.some((turn) => turn.id === turnId && turn.runId === runId)) {
+    const stillCurrent =
+      conversation?.turns.some((turn) => turn.id === turnId && turn.runId === runId) ?? false;
+    if (!stillCurrent) return;
+    // 服务端已经没有这个 run（teamserver 重启、run 过期或旧版服务端没有 AI 接口）。
+    // 继续轮询只会让会话永远显示“执行中”，这里直接落成失败，并把原因写清楚。
+    if (isRunGoneError(caught)) {
       updateTurn(conversationId, turnId, (turn) => ({
         ...turn,
-        transportError: describeError(caught),
+        state: {
+          ...turn.state,
+          status: "failed",
+          error: RUN_LOST_MESSAGE,
+          pending: null,
+        },
+        transportError: null,
       }));
+      return;
     }
+    updateTurn(conversationId, turnId, (turn) => ({
+      ...turn,
+      transportError: describeError(caught),
+    }));
   } finally {
     pollingIds.delete(runId);
     syncPolling();

@@ -53,6 +53,43 @@ fn webview2_extra_args() -> Option<String> {
     None
 }
 
+/// 单例锁端口：只 bind 不 accept，进程退出时由操作系统自动释放。
+///
+/// 为什么不用文件锁：Windows 上进程被强杀后锁文件可能残留；
+/// TCP 端口随进程销毁自动释放，逻辑更简单，也不会污染用户目录。
+const SINGLE_INSTANCE_PORT: u16 = 50199;
+
+/// 尝试取得单例锁；已有实例在运行时返回 None。
+fn acquire_single_instance() -> Option<std::net::TcpListener> {
+    std::net::TcpListener::bind(("127.0.0.1", SINGLE_INSTANCE_PORT)).ok()
+}
+
+/// 通知已在运行的实例把主窗口提到前台（尽力而为，失败不影响退出）。
+fn signal_running_instance() {
+    use std::io::Write;
+    if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", SINGLE_INSTANCE_PORT)) {
+        let _ = stream.write_all(b"focus");
+    }
+}
+
+/// 单例唤醒循环：阻塞等待后启动实例的连线，每次连线都把主窗口置前。
+fn spawn_instance_focus_thread<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    listener: std::net::TcpListener,
+) {
+    std::thread::spawn(move || {
+        use tauri::Manager;
+        for _ in listener.incoming() {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                // 最小化时先还原，否则 set_focus 只会在任务栏闪一下。
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+    });
+}
+
 /// 创建主窗口。
 ///
 /// 尺寸与行为必须与 `tauri.conf.json` 里原先的窗口定义保持一致：
@@ -83,6 +120,15 @@ pub fn run() {
     // 日志先于 Tauri 初始化：窗口创建失败也要能在 logs/ 里留下原因。
     logging::init();
 
+    // 单例保护：两个实例会同时读写 connection.json，后启动的实例
+    // 会把先启动实例刚保存的配置覆盖掉，用户表现为「配置又被吃了」。
+    // 拿不到锁说明已有实例：连一下它的唤醒端口，让现有窗口置前，然后退出。
+    let Some(instance_listener) = acquire_single_instance() else {
+        signal_running_instance();
+        tracing::warn!("master 已在运行，已请求现有窗口置前，本次启动退出");
+        return;
+    };
+
     tauri::Builder::default()
         .manage(api::ConnectionState::default())
         .invoke_handler(tauri::generate_handler![
@@ -104,7 +150,15 @@ pub fn run() {
             local_fs::local_read_chunk,
             local_fs::local_write_base64,
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            // 单例唤醒线程：后启动的实例连入即把已有窗口提到前台。
+            spawn_instance_focus_thread(app.handle().clone(), instance_listener);
+            // 先恢复落盘的连接配置：WebView 的 localStorage 会随 profile
+            // 更换而清空，磁盘文件才是跨 profile 的权威来源。
+            use tauri::Manager;
+            if let Some(saved) = api::load_persisted_connection(app.handle()) {
+                app.state::<api::ConnectionState>().replace(saved);
+            }
             // 窗口在此创建：走到这里时 Runtime 已就绪，可以安全建窗口。
             build_main_window(app.handle())?;
             Ok(())

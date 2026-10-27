@@ -105,6 +105,41 @@ export function loadConnection(): ServerConnection {
   }
 }
 
+/** 当前 WebView profile 里是否存过连接配置。 */
+//
+// 换 WebView profile、重装 WebView2 或清缓存都会让 localStorage 变空，
+// 启动逻辑据此决定要不要从 Rust 侧的磁盘文件恢复，而不是直接写入默认值。
+export function hasStoredConnection(): boolean {
+  try {
+    return window.localStorage.getItem(CONNECTION_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Rust 侧原始连接配置（serde 输出 snake_case）。 */
+interface RawServerConfig {
+  base_url: string;
+  api_key: string;
+  cert_fingerprint: string | null;
+}
+
+/**
+ * 从 Rust 侧读取当前生效的连接配置。
+ *
+ * Rust 启动时会先读应用数据目录下的 connection.json，所以即使
+ * localStorage 已被清空，这里仍能拿回用户上次保存的地址与 API Key。
+ */
+export async function fetchConnection(): Promise<ServerConnection | null> {
+  const raw = await tauriInvoke<RawServerConfig | null>("get_connection");
+  if (!raw) return null;
+  return {
+    baseUrl: raw.base_url,
+    apiKey: raw.api_key,
+    certFingerprint: raw.cert_fingerprint ?? "",
+  };
+}
+
 /** 把连接配置写入 localStorage，失败时静默（隐私模式下可能不可写）。 */
 export function saveConnection(connection: ServerConnection): void {
   try {

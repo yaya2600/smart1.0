@@ -6,6 +6,7 @@ import {
   applyRunEvents,
   applySnapshot,
   formatCountdown,
+  isRunGoneError,
   isTerminal,
   resolveModel,
   resolveProvider,
@@ -256,6 +257,11 @@ test("供应商解析优先请求值，失效后回落默认值，再回落第�
   assert.equal(resolveProvider(makeStatus([deepseek, claude], "removed"), null)?.id, "deepseek");
   assert.equal(resolveProvider(makeStatus([], null), "deepseek"), null);
   assert.equal(resolveProvider(null, "deepseek"), null);
+  // 旧版服务端响应没有 providers 字段：不能因为读 length 把整个页面打崩。
+  assert.equal(
+    resolveProvider({ ...makeStatus([], null), providers: undefined as unknown as [] }, "deepseek"),
+    null,
+  );
 });
 
 test("模型解析只接受当前供应商列表里的名字", () => {
@@ -265,4 +271,20 @@ test("模型解析只接受当前供应商列表里的名字", () => {
   assert.equal(resolveModel(makeProvider({ default_model: "missing" }), null), "deepseek-chat");
   assert.equal(resolveModel(makeProvider({ models: [], default_model: "" }), null), null);
   assert.equal(resolveModel(null, "deepseek-chat"), null);
+});
+
+test("服务端 404 视为 run 已消失，断网与 5xx 仍继续重试", () => {
+  // Rust 代理层的错误文本格式：{url} returned HTTP {status}: {body}
+  const gone = new Error(
+    'http://127.0.0.1:50000/api/v1/ai/runs/abc returned HTTP 404: {"error":{"code":"NOT_FOUND","message":"run not found"}}',
+  );
+  assert.equal(isRunGoneError(gone), true);
+
+  const offline = new Error("error sending request for url (http://127.0.0.1:50000/api/v1/ai/runs/abc)");
+  assert.equal(isRunGoneError(offline), false);
+
+  const serverError = new Error(
+    'http://127.0.0.1:50000/api/v1/ai/runs/abc returned HTTP 500: {"error":{"code":"INTERNAL","message":"boom"}}',
+  );
+  assert.equal(isRunGoneError(serverError), false);
 });

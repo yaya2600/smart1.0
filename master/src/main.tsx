@@ -7,7 +7,9 @@ import {
   AUTO_PINNED_FINGERPRINT_KEY,
   applyConnection,
   ensureConnectionFingerprint,
+  fetchConnection,
   loadConnection,
+  saveConnection,
 } from "./lib/apiClient";
 import "./index.css";
 
@@ -17,10 +19,17 @@ import "./index.css";
 // 由首页空态提示用户检查连接，不在这里吞掉界面。
 async function bootstrap(): Promise<void> {
   try {
+    // 连接来源优先级：Rust 落盘的 connection.json > localStorage > 默认值。
+    // connection.json 是跨 WebView profile 的权威来源；反过来先用
+    // localStorage 会把换 profile 后残留的默认值写回磁盘，覆盖真实配置。
+    const persisted = await fetchConnection().catch(() => null);
+    const initial = persisted ?? loadConnection();
     // 连接自检：旧配置缺证书指纹时在这里补一次 TOFU 固定，
     // 否则自签 teamserver 只会报 “error sending request”，看不出原因。
-    const resolved = await ensureConnectionFingerprint(loadConnection());
+    const resolved = await ensureConnectionFingerprint(initial);
     await applyConnection(resolved.connection);
+    // 同步回 localStorage，保证刷新/离线预览时也能读到同一份配置。
+    saveConnection(resolved.connection);
     if (resolved.autoPinnedFingerprint) {
       // 交给界面首帧提示一次；提示后即删，不跨窗口重复打扰。
       window.sessionStorage.setItem(AUTO_PINNED_FINGERPRINT_KEY, resolved.autoPinnedFingerprint);

@@ -59,15 +59,44 @@ impl ServerConfig {
     /// 开箱即用的默认连接。
     ///
     /// 取值必须与前端 `apiClient.ts` 的 `DEFAULT_CONNECTION` 完全一致：
-    /// 本地 teamserver 默认监听 `https://127.0.0.1:40056`，
+    /// 本地 teamserver 默认监听 `https://127.0.0.1:50000`，
     /// profile `profiles/havoc.yaotl` 的 `Api` 块示例 key 为 `changeme-api-key`。
     pub fn default_connection() -> Self {
         Self {
-            base_url: "https://127.0.0.1:40056".to_string(),
+            base_url: "https://127.0.0.1:50000".to_string(),
             api_key: "changeme-api-key".to_string(),
             cert_fingerprint: None,
         }
     }
+}
+
+/// 连接配置落盘文件名：放在应用数据目录，不走 WebView 的 localStorage。
+///
+/// 原因：localStorage 按 WebView profile 隔离，换 profile / 重装 WebView2 后
+/// 所有配置都会消失，用户表现为「配置被吃掉」，每次都连回 127.0.0.1。
+const CONNECTION_FILE_NAME: &str = "connection.json";
+
+/// 把连接配置写入应用数据目录，返回落盘路径。
+fn persist_connection(app: &AppHandle, config: &ServerConfig) -> Result<std::path::PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法定位应用数据目录：{error}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("无法创建应用数据目录 {}：{error}", dir.display()))?;
+    let path = dir.join(CONNECTION_FILE_NAME);
+    let text = serde_json::to_string_pretty(config)
+        .map_err(|error| format!("序列化连接配置失败：{error}"))?;
+    std::fs::write(&path, text)
+        .map_err(|error| format!("写入 {} 失败：{error}", path.display()))?;
+    Ok(path)
+}
+
+/// 启动时从应用数据目录恢复连接配置；文件缺失或内容损坏时返回 None。
+pub(crate) fn load_persisted_connection(app: &AppHandle) -> Option<ServerConfig> {
+    let path = app.path().app_data_dir().ok()?.join(CONNECTION_FILE_NAME);
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// Tauri 托管状态：当前生效的连接配置。None 表示尚未配置。
@@ -89,7 +118,7 @@ impl ConnectionState {
     }
 
     /// 覆盖当前配置，返回写入后的副本。
-    fn replace(&self, config: ServerConfig) -> ServerConfig {
+    pub(crate) fn replace(&self, config: ServerConfig) -> ServerConfig {
         let mut guard = self.config.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = Some(config.clone());
         config
@@ -274,6 +303,8 @@ pub async fn save_connection(
         cert_fingerprint,
     };
     let saved = state.replace(normalized);
+    // 先落盘再广播：写盘失败要让设置页看到错误，不能假装已持久化。
+    persist_connection(&app, &saved)?;
     app.emit(EVENT_CONNECTION_CHANGED, &saved)
         .map_err(|error| format!("failed to emit {EVENT_CONNECTION_CHANGED}: {error}"))?;
     Ok(saved)
@@ -436,9 +467,16 @@ pub async fn fetch_server_fingerprint(base_url: String) -> Result<String, String
 /// 读取当前连接配置。
 #[tauri::command]
 pub async fn get_connection(
+    app: AppHandle,
     state: State<'_, ConnectionState>,
 ) -> Result<Option<ServerConfig>, String> {
-    Ok(state.snapshot())
+    // 磁盘文件是跨 WebView profile 的权威来源：localStorage 会随 profile
+    // 清空，内存里的值每次启动也会重置。只有磁盘确实没有文件时才返回 None，
+    // 让前端决定用 localStorage 还是默认值，并重新写盘。
+    if let Some(saved) = load_persisted_connection(&app) {
+        return Ok(Some(state.replace(saved)));
+    }
+    Ok(None)
 }
 
 /// 通用 GET 代理：`path` 形如 `/api/v1/agents`。
