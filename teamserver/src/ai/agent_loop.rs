@@ -52,11 +52,12 @@ pub struct LoopOutcome {
 
 /// 跑完整段模型循环。
 ///
-/// 9 个参数是循环的最小依赖集合；拆成结构体会让只读借用关系变复杂，
-/// 因此在调用点保持显式传参。
+/// 参数是循环的最小依赖集合；拆成结构体会让只读借用关系变复杂，
+/// 因此在调用点保持显式传参。`model` 由 run 启动时选定，逐轮原样透传。
 #[allow(clippy::too_many_arguments)]
 pub async fn run_loop(
     provider: &ProviderClient,
+    model: &str,
     session: &SessionApi,
     system: &str,
     mut messages: Vec<ChatMessage>,
@@ -76,7 +77,8 @@ pub async fn run_loop(
         }
 
         let turn =
-            complete_turn_streaming(provider, system, &messages, &definitions, handle).await?;
+            complete_turn_streaming(provider, model, system, &messages, &definitions, handle)
+                .await?;
 
         usage.input_tokens = usage.input_tokens.saturating_add(turn.usage.input_tokens);
         usage.output_tokens = usage.output_tokens.saturating_add(turn.usage.output_tokens);
@@ -154,6 +156,7 @@ pub async fn run_loop(
 /// 调用 provider，并把文本增量实时推给 run 事件流。
 async fn complete_turn_streaming(
     provider: &ProviderClient,
+    model: &str,
     system: &str,
     messages: &[ChatMessage],
     definitions: &[crate::ai::types::ToolDefinition],
@@ -165,7 +168,7 @@ async fn complete_turn_streaming(
             // 接收端只用于实时转发；发送失败说明 run 已被丢弃，忽略即可。
             let _ = sender.send(text.to_owned());
         };
-        let future = provider.complete_turn(system, messages, definitions, &mut forward);
+        let future = provider.complete_turn(model, system, messages, definitions, &mut forward);
         tokio::pin!(future);
 
         loop {

@@ -68,6 +68,10 @@ export interface RunSnapshot {
   operator: string;
   /** 原始指令。 */
   instruction: string;
+  /** 实际使用的供应商 ID（profile 里的 `Providers[].Id`）。 */
+  provider: string;
+  /** 实际使用的模型名。 */
+  model: string;
   /** 当前状态。 */
   status: RunStatus;
   /** 创建时间（Unix 毫秒）。 */
@@ -84,12 +88,30 @@ export interface RunSnapshot {
   events: RunEvent[];
 }
 
-/** AI 可用性；`GET /api/v1/ai/status` 的响应。 */
-export interface AiStatus {
-  /** profile 配了 Ai 段且密钥可读时为 true。 */
+/** `/api/v1/ai/status` 里的单个供应商。 */
+export interface AiProvider {
+  /** 供应商稳定 ID，启动 run 时原样回传。 */
+  id: string;
+  /** 界面显示名。 */
+  label: string;
+  /** 协议类型：openai 或 anthropic。 */
+  kind: string;
+  /** 该供应商允许选择的模型。 */
+  models: string[];
+  /** 未显式指定模型时使用的默认模型。 */
+  default_model: string;
+  /** 服务端是否读到了该供应商的 API key。 */
   available: boolean;
-  /** 当前模型名；未配置时为空串。 */
-  model: string;
+}
+
+/** AI 可用性与供应商目录；`GET /api/v1/ai/status` 的响应。 */
+export interface AiStatus {
+  /** 至少一个供应商可用时为 true。 */
+  available: boolean;
+  /** 未指定供应商时使用的 ID；未配置时为 null。 */
+  default_provider: string | null;
+  /** profile 里的供应商目录。 */
+  providers: AiProvider[];
 }
 
 /** 一次工具调用在界面上的折叠卡片。 */

@@ -93,6 +93,14 @@ fn run_task_definition() -> Value {
                     "type": "string",
                     "description": "可选会话 ID；同一会话复用最近 40 条对话"
                 },
+                "provider": {
+                    "type": "string",
+                    "description": "可选供应商 ID；省略时用 profile 的默认供应商"
+                },
+                "model": {
+                    "type": "string",
+                    "description": "可选模型名；必须属于所选供应商，省略时用其默认模型"
+                },
                 "run_id": {
                     "type": "string",
                     "description": "action=status/cancel/confirm 时的 run ID"
@@ -197,9 +205,18 @@ async fn run_task(
                 return Err(ToolError::invalid("action=start 需要非空的 instruction"));
             }
             let session_id = arguments.get("session_id").and_then(Value::as_str).map(str::to_owned);
+            let provider = arguments.get("provider").and_then(Value::as_str).map(str::to_owned);
+            let model = arguments.get("model").and_then(Value::as_str).map(str::to_owned);
             let api = session_api(state, client_ip, credential.clone());
             let snapshot = ai
-                .start(instruction.to_owned(), identity.key_id.clone(), session_id, api)
+                .start(
+                    instruction.to_owned(),
+                    identity.key_id.clone(),
+                    session_id,
+                    api,
+                    provider,
+                    model,
+                )
                 .await
                 .map_err(ai_error)?;
 
@@ -295,6 +312,8 @@ fn ai_error(error: crate::ai::AiRunError) -> ToolError {
 
     let code = match &error {
         AiRunError::Disabled(_) => "AI_DISABLED",
+        AiRunError::UnknownProvider(_) => "AI_UNKNOWN_PROVIDER",
+        AiRunError::UnknownModel { .. } => "AI_UNKNOWN_MODEL",
         AiRunError::NotFound => "RUN_NOT_FOUND",
         AiRunError::Forbidden => "RUN_FORBIDDEN",
         AiRunError::InvalidState(_) => "INVALID_RUN_STATE",

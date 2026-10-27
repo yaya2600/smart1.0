@@ -64,8 +64,6 @@ pub struct ProviderConfig {
     pub base_url: String,
     /// 明文密钥；只存在于内存，绝不写日志。
     pub api_key: String,
-    /// 模型名。
-    pub model: String,
     /// 单次回复最大 token。
     pub max_tokens: u32,
 }
@@ -114,9 +112,6 @@ impl ProviderClient {
         if config.base_url.trim().is_empty() {
             return Err(ProviderError::Config("base_url 不能为空".to_owned()));
         }
-        if config.model.trim().is_empty() {
-            return Err(ProviderError::Config("model 不能为空".to_owned()));
-        }
         if config.api_key.trim().is_empty() {
             return Err(ProviderError::Config("API key 为空，请设置对应的环境变量".to_owned()));
         }
@@ -127,17 +122,13 @@ impl ProviderClient {
         Ok(Self { http, config })
     }
 
-    /// 只读配置，供运行记录写入模型名。
-    pub const fn config(&self) -> &ProviderConfig {
-        &self.config
-    }
-
     /// 跑完整一轮对话：发请求、收流、聚合成一条 assistant 回复。
     ///
     /// `on_text` 在每个文本增量到达时调用。已经输出过文本后发生网络错误
     /// 会直接失败，不再重试，避免重复内容。
     pub async fn complete_turn(
         &self,
+        model: &str,
         system: &str,
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
@@ -157,6 +148,7 @@ impl ProviderClient {
                         openai::complete(
                             &self.http,
                             &self.config,
+                            model,
                             system,
                             messages,
                             tools,
@@ -168,6 +160,7 @@ impl ProviderClient {
                         anthropic::complete(
                             &self.http,
                             &self.config,
+                            model,
                             system,
                             messages,
                             tools,

@@ -8,6 +8,7 @@
 // 拉取同样能拿到完整序列，代价是 0.5-1 秒的延迟。
 import { apiGetJson, apiSendJson } from "./apiClient.ts";
 import type {
+  AiProvider,
   AiStatus,
   ChatRunState,
   PendingView,
@@ -36,11 +37,55 @@ export async function getAiStatus(): Promise<AiStatus> {
 }
 
 /** 启动一次 run；返回初始快照。 */
-export async function startAiRun(instruction: string, sessionId?: string): Promise<RunSnapshot> {
+export async function startAiRun(
+  instruction: string,
+  sessionId?: string,
+  provider?: string,
+  model?: string,
+): Promise<RunSnapshot> {
   return apiSendJson<RunSnapshot>("POST", "/api/v1/ai/runs", {
     instruction,
     session_id: sessionId ?? null,
+    provider: provider ?? null,
+    model: model ?? null,
   });
+}
+
+/**
+ * 解析当前应该显示的供应商。
+ *
+ * 优先使用会话里保存的选择；供应商被 profile 删除后回落到默认供应商，
+ * 再回落到目录第一项。返回 null 表示服务端没有配置任何供应商。
+ */
+export function resolveProvider(
+  status: AiStatus | null,
+  requestedId: string | null,
+): AiProvider | null {
+  if (status === null || status.providers.length === 0) return null;
+  if (requestedId) {
+    const requested = status.providers.find((provider) => provider.id === requestedId);
+    if (requested !== undefined) return requested;
+  }
+  if (status.default_provider) {
+    const fallback = status.providers.find(
+      (provider) => provider.id === status.default_provider,
+    );
+    if (fallback !== undefined) return fallback;
+  }
+  return status.providers[0] ?? null;
+}
+
+/**
+ * 解析当前供应商下应该显示的模型。
+ *
+ * 会话保存的模型可能因 profile 调整而消失，因此同样做回退：
+ * 指定模型 → 供应商默认模型 → 模型列表第一项。
+ */
+export function resolveModel(provider: AiProvider | null, requestedModel: string | null): string | null {
+  if (provider === null) return null;
+  if (requestedModel && provider.models.includes(requestedModel)) return requestedModel;
+  if (provider.models.includes(provider.default_model)) return provider.default_model;
+  return provider.models[0] ?? null;
 }
 
 /** 读取快照；after 为已应用的最大 seq。 */

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use red_cell_common::config::{AiConfig, Profile};
+use red_cell_common::config::{AiConfig, AiProviderConfig, Profile};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, RwLock, broadcast};
@@ -200,6 +200,10 @@ pub struct RunState {
     pub operator: String,
     /// 原始指令。
     pub instruction: String,
+    /// 实际使用的供应商 ID（profile 里的 `Providers[].Id`）。
+    pub provider: String,
+    /// 实际使用的模型名。
+    pub model: String,
     /// 当前状态。
     pub status: RunStatus,
     /// 创建时间（Unix 毫秒）。
@@ -227,6 +231,10 @@ pub struct RunSnapshot {
     pub operator: String,
     /// 原始指令。
     pub instruction: String,
+    /// 实际使用的供应商 ID（profile 里的 `Providers[].Id`）。
+    pub provider: String,
+    /// 实际使用的模型名。
+    pub model: String,
     /// 当前状态。
     pub status: RunStatus,
     /// 创建时间（Unix 毫秒）。
@@ -249,6 +257,17 @@ pub enum AiRunError {
     /// 未配置 AI 或缺少密钥。
     #[error("AI 不可用：{0}")]
     Disabled(String),
+    /// 请求的供应商不在 profile 目录里。
+    #[error("未知供应商：{0}")]
+    UnknownProvider(String),
+    /// 请求的模型不在该供应商的模型列表里。
+    #[error("供应商 `{provider}` 不支持模型 `{model}`")]
+    UnknownModel {
+        /// 供应商 ID。
+        provider: String,
+        /// 请求的模型名。
+        model: String,
+    },
     /// run 不存在。
     #[error("run 不存在")]
     NotFound,
@@ -297,6 +316,8 @@ impl RunHandle {
             run_id: state.run_id.clone(),
             operator: state.operator.clone(),
             instruction: state.instruction.clone(),
+            provider: state.provider.clone(),
+            model: state.model.clone(),
             status: state.status,
             created_at_ms: state.created_at_ms,
             updated_at_ms: state.updated_at_ms,
@@ -511,13 +532,64 @@ impl RunHandle {
     }
 }
 
-/// 内置 AI 运行时：provider、run 表、会话表。
+/// 一个已加载的供应商条目。
+///
+/// `client` 为 `None` 表示 profile 里声明了它，但对应环境变量没有值；
+/// 这种条目仍出现在状态接口里，让界面明确显示“该供应商不可用”。
+struct ProviderEntry {
+    /// 供应商 ID。
+    id: String,
+    /// 界面显示名；空串时前端回落到 ID。
+    label: String,
+    /// 协议类型字符串（openai / anthropic）。
+    kind: String,
+    /// 允许选择的模型。
+    models: Vec<String>,
+    /// 默认模型。
+    default_model: String,
+    /// 已构造好的客户端；缺 key 时为 None。
+    client: Option<Arc<ProviderClient>>,
+    /// 不可用原因，供 503 文案展示。
+    unavailable_reason: Option<String>,
+}
+
+/// 状态接口里的单个供应商。
+#[derive(Debug, Clone, Serialize)]
+pub struct AiProviderStatus {
+    /// 供应商 ID。
+    pub id: String,
+    /// 界面显示名。
+    pub label: String,
+    /// 协议类型。
+    pub kind: String,
+    /// 可选模型。
+    pub models: Vec<String>,
+    /// 默认模型。
+    pub default_model: String,
+    /// 是否有可用密钥。
+    pub available: bool,
+}
+
+/// `GET /ai/status` 的响应。
+#[derive(Debug, Clone, Serialize)]
+pub struct AiStatusView {
+    /// 至少一个供应商可用。
+    pub available: bool,
+    /// 未指定供应商时使用的 ID。
+    pub default_provider: Option<String>,
+    /// 供应商目录。
+    pub providers: Vec<AiProviderStatus>,
+}
+
+/// 内置 AI 运行时：供应商目录、run 表、会话表。
 pub struct AiRuntime {
-    /// 已配置的 provider；`None` 表示 AI 未启用或缺 key。
-    provider: Option<Arc<ProviderClient>>,
+    /// 已加载的供应商；空表示未配置。
+    providers: Vec<ProviderEntry>,
+    /// 默认供应商 ID。
+    default_provider: Option<String>,
     /// profile 配置。
     config: Option<AiConfig>,
-    /// 不可用原因，供接口返回明确错误。
+    /// 整体不可用原因，供接口返回明确错误。
     disabled_reason: Option<String>,
     /// 确认令牌密钥。
     confirm_secret: [u8; 32],
@@ -531,7 +603,8 @@ impl std::fmt::Debug for AiRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AiRuntime")
-            .field("available", &self.provider.is_some())
+            .field("available", &self.available())
+            .field("providers", &self.providers.len())
             .field("disabled_reason", &self.disabled_reason)
             .finish_non_exhaustive()
     }
@@ -541,7 +614,8 @@ impl AiRuntime {
     /// 构造禁用状态的运行时；测试与未配置 AI 的部署都走这里。
     pub fn disabled() -> Self {
         Self {
-            provider: None,
+            providers: Vec::new(),
+            default_provider: None,
             config: None,
             disabled_reason: Some("profile 未配置 Ai 块".to_owned()),
             confirm_secret: [0_u8; 32],
@@ -550,50 +624,117 @@ impl AiRuntime {
         }
     }
 
-    /// 按 profile 构造。`Required = true` 且环境变量缺失时返回错误。
+    /// 按 profile 构造。
+    ///
+    /// 新版 `Providers` 非空时按目录逐项加载：缺 key 的供应商只标记为不可用，
+    /// 不影响其他供应商；`Required = true` 时要求至少一个可用，否则启动失败。
     ///
     /// # Errors
     ///
-    /// 配置非法、RNG 不可用或必填密钥缺失时返回 [`TeamserverError`]。
+    /// 配置非法、供应商类型未知、RNG 不可用或必填密钥全部缺失时返回错误。
     pub fn from_profile(profile: &Profile) -> Result<Self, TeamserverError> {
         let Some(config) = profile.ai.clone() else {
             return Ok(Self::disabled());
         };
 
-        let kind = ProviderKind::parse(&config.provider)
-            .map_err(|error| TeamserverError::Internal(error.to_string()))?;
-        let api_key =
-            std::env::var(&config.api_key_env).ok().filter(|value| !value.trim().is_empty());
+        // 统一成“供应商规格”列表：旧版单块视为一个 ID 为 default 的供应商。
+        let specs: Vec<AiProviderConfig> = if config.providers.is_empty() {
+            vec![AiProviderConfig {
+                id: "default".to_owned(),
+                label: "默认".to_owned(),
+                kind: config.provider.clone(),
+                base_url: config.base_url.clone(),
+                api_key_env: config.api_key_env.clone(),
+                models: vec![config.model.clone()],
+                default_model: config.model.clone(),
+                max_tokens: config.max_tokens,
+            }]
+        } else {
+            config.providers.clone()
+        };
 
-        let provider = match api_key {
-            Some(api_key) => {
-                let client = ProviderClient::new(ProviderConfig {
-                    kind,
-                    base_url: config.base_url.clone(),
-                    api_key,
-                    model: config.model.clone(),
-                    max_tokens: config.max_tokens,
-                })
-                .map_err(|error| TeamserverError::Internal(error.to_string()))?;
-                Some(Arc::new(client))
+        let mut providers: Vec<ProviderEntry> = Vec::with_capacity(specs.len());
+        let mut any_available = false;
+        for spec in specs {
+            let id = spec.id.trim().to_owned();
+            let kind = ProviderKind::parse(&spec.kind).map_err(|error| {
+                TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
+            })?;
+            let api_key =
+                std::env::var(&spec.api_key_env).ok().filter(|value| !value.trim().is_empty());
+
+            let (client, unavailable_reason) = match api_key {
+                Some(api_key) => {
+                    let client = ProviderClient::new(ProviderConfig {
+                        kind,
+                        base_url: spec.base_url.clone(),
+                        api_key,
+                        max_tokens: spec.max_tokens,
+                    })
+                    .map_err(|error| {
+                        TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
+                    })?;
+                    (Some(Arc::new(client)), None)
+                }
+                None => {
+                    let reason = format!("供应商 `{id}` 的环境变量 `{}` 为空", spec.api_key_env);
+                    warn!("{reason}，该供应商不可用");
+                    (None, Some(reason))
+                }
+            };
+            any_available |= client.is_some();
+
+            let label = if spec.label.trim().is_empty() {
+                id.clone()
+            } else {
+                spec.label.trim().to_owned()
+            };
+            providers.push(ProviderEntry {
+                id,
+                label,
+                kind: kind.as_str().to_owned(),
+                models: spec
+                    .models
+                    .iter()
+                    .map(|model| model.trim().to_owned())
+                    .filter(|model| !model.is_empty())
+                    .collect(),
+                default_model: spec.default_model.trim().to_owned(),
+                client,
+                unavailable_reason,
+            });
+        }
+
+        if config.required && !any_available {
+            let ids: Vec<&str> = providers.iter().map(|provider| provider.id.as_str()).collect();
+            return Err(TeamserverError::Internal(format!(
+                "AI 已配置 Required=true，但没有任何可用供应商（{}）",
+                ids.join(", ")
+            )));
+        }
+
+        let default_provider = {
+            let requested = config.default_provider.trim();
+            if !requested.is_empty() && providers.iter().any(|provider| provider.id == requested) {
+                Some(requested.to_owned())
+            } else {
+                providers.first().map(|provider| provider.id.clone())
             }
-            None if config.required => {
-                return Err(TeamserverError::Internal(format!(
-                    "AI 已配置 Required=true，但环境变量 `{}` 为空",
-                    config.api_key_env
-                )));
-            }
-            None => None,
         };
 
         let mut secret = [0_u8; 32];
         getrandom::fill(&mut secret)?;
-        let disabled_reason = provider
-            .is_none()
-            .then(|| format!("环境变量 `{}` 为空，AI 调用已禁用", config.api_key_env));
+        let disabled_reason = (!any_available).then(|| {
+            providers
+                .iter()
+                .filter_map(|provider| provider.unavailable_reason.clone())
+                .collect::<Vec<_>>()
+                .join("；")
+        });
 
         Ok(Self {
-            provider,
+            providers,
+            default_provider,
             config: Some(config),
             disabled_reason,
             confirm_secret: secret,
@@ -602,14 +743,29 @@ impl AiRuntime {
         })
     }
 
-    /// AI 是否可用。
+    /// 是否至少有一个供应商可用。
     pub fn available(&self) -> bool {
-        self.provider.is_some()
+        self.providers.iter().any(|provider| provider.client.is_some())
     }
 
-    /// 配置的 provider 模型名，供状态接口展示。
-    pub fn model(&self) -> Option<&str> {
-        self.config.as_ref().map(|config| config.model.as_str())
+    /// 状态接口视图。
+    pub fn status_view(&self) -> AiStatusView {
+        AiStatusView {
+            available: self.available(),
+            default_provider: self.default_provider.clone(),
+            providers: self
+                .providers
+                .iter()
+                .map(|provider| AiProviderStatus {
+                    id: provider.id.clone(),
+                    label: provider.label.clone(),
+                    kind: provider.kind.clone(),
+                    models: provider.models.clone(),
+                    default_model: provider.default_model.clone(),
+                    available: provider.client.is_some(),
+                })
+                .collect(),
+        }
     }
 
     /// 启动一次 run。
@@ -623,18 +779,74 @@ impl AiRuntime {
         operator: String,
         session_id: Option<String>,
         session_api: SessionApi,
+        provider: Option<String>,
+        model: Option<String>,
     ) -> Result<RunSnapshot, AiRunError> {
-        let Some(provider) = self.provider.clone() else {
-            return Err(AiRunError::Disabled(
-                self.disabled_reason.clone().unwrap_or_else(|| "AI 未启用".to_owned()),
-            ));
-        };
         let Some(config) = self.config.clone() else {
             return Err(AiRunError::Disabled("profile 未配置 Ai 块".to_owned()));
         };
         if instruction.trim().is_empty() {
             return Err(AiRunError::Internal("instruction 不能为空".to_owned()));
         }
+        if self.providers.is_empty() {
+            return Err(AiRunError::Disabled(
+                self.disabled_reason.clone().unwrap_or_else(|| "AI 未启用".to_owned()),
+            ));
+        }
+
+        // 供应商：显式请求优先，其次 profile 默认值，最后回落到目录第一项。
+        let requested_provider = provider.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        let provider_id = match requested_provider {
+            Some(id) => {
+                if !self.providers.iter().any(|entry| entry.id == id) {
+                    return Err(AiRunError::UnknownProvider(id.to_owned()));
+                }
+                id.to_owned()
+            }
+            None => self
+                .default_provider
+                .clone()
+                .filter(|id| self.providers.iter().any(|entry| entry.id == *id))
+                .or_else(|| self.providers.first().map(|entry| entry.id.clone()))
+                .ok_or_else(|| AiRunError::Disabled("没有任何已配置的供应商".to_owned()))?,
+        };
+        let entry = self
+            .providers
+            .iter()
+            .find(|entry| entry.id == provider_id)
+            .ok_or_else(|| AiRunError::UnknownProvider(provider_id.clone()))?;
+
+        // 模型：显式请求必须在该供应商的 Models 内；否则用默认模型或列表首项。
+        let requested_model = model.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        let model_name = match requested_model {
+            Some(name) => {
+                if !entry.models.iter().any(|allowed| allowed == name) {
+                    return Err(AiRunError::UnknownModel {
+                        provider: provider_id,
+                        model: name.to_owned(),
+                    });
+                }
+                name.to_owned()
+            }
+            None => {
+                if entry.models.iter().any(|allowed| allowed == &entry.default_model) {
+                    entry.default_model.clone()
+                } else {
+                    entry.models.first().cloned().ok_or_else(|| {
+                        AiRunError::Disabled(format!("供应商 `{}` 没有配置可用模型", entry.id))
+                    })?
+                }
+            }
+        };
+        let Some(provider_client) = entry.client.clone() else {
+            return Err(AiRunError::Disabled(
+                entry
+                    .unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| format!("供应商 `{}` 不可用", entry.id)),
+            ));
+        };
+        let provider_name = entry.id.clone();
 
         let run_id = uuid::Uuid::new_v4().to_string();
         let history = match session_id.as_deref() {
@@ -648,6 +860,8 @@ impl AiRuntime {
                 run_id: run_id.clone(),
                 operator: operator.clone(),
                 instruction: instruction.clone(),
+                provider: provider_name.clone(),
+                model: model_name.clone(),
                 status: RunStatus::Running,
                 created_at_ms: confirm::now_ms(),
                 updated_at_ms: confirm::now_ms(),
@@ -674,7 +888,9 @@ impl AiRuntime {
         let session_for_task = session_id.clone();
         tokio::spawn(async move {
             drive(
-                provider,
+                provider_client,
+                provider_name,
+                model_name,
                 config,
                 secret,
                 handle,
@@ -848,6 +1064,8 @@ fn prune_runs(runs: &mut HashMap<String, Arc<RunHandle>>) {
 #[allow(clippy::too_many_arguments)]
 async fn drive(
     provider: Arc<ProviderClient>,
+    provider_name: String,
+    model: String,
     config: AiConfig,
     confirm_secret: [u8; 32],
     handle: Arc<RunHandle>,
@@ -875,6 +1093,7 @@ async fn drive(
         timeout,
         run_loop(
             &provider,
+            &model,
             &session,
             &system,
             messages,
@@ -889,7 +1108,13 @@ async fn drive(
 
     let (status, output, error, final_messages) = match outcome {
         Ok(Ok(result)) => {
-            info!(run_id = %run_id, text_chars = result.text.chars().count(), "AI run 完成");
+            info!(
+                run_id = %run_id,
+                provider = %provider_name,
+                model = %model,
+                text_chars = result.text.chars().count(),
+                "AI run 完成"
+            );
             (RunStatus::Done, result.text, None, result.messages)
         }
         Ok(Err(LoopError::Cancelled)) => {

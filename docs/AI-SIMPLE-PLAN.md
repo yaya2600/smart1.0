@@ -159,24 +159,77 @@ MCP 直连路径没有 run、没有服务端规划，每次工具调用就是一
 - MCP 客户端用谁的 token，就记谁
 - 不建 `ai` 操作员，不新增 RBAC 角色
 
-## 9. 配置（LLM 必配）
+## 9. 配置（LLM）
+
+把下面的 `Ai` 块合并进 teamserver profile（完整示例见 `profiles/ai.example.yaotl`）。
+密钥只放环境变量，不写进 profile、代码或界面。
 
 ```hcl
-ai {
-  required        = true                       # 缺 key 直接启动失败
-  provider        = "openai"                   # openai | anthropic
-  base_url        = "https://api.deepseek.com/v1"
-  model           = "deepseek-chat"
-  api_key_env     = "RC_AI_API_KEY"            # 密钥走环境变量，不落盘
-  max_tokens      = 8192
-  temperature     = 0.2
-  max_tool_rounds = 40
-  run_timeout_sec = 1800
+Ai {
+    # false：没有可用密钥时只禁用 AI 入口，不阻止 teamserver 启动。
+    # true：至少一个供应商可用，否则直接启动失败。
+    Required = false
+
+    # 未显式选择供应商时使用；留空则用列表第一项。
+    DefaultProvider = "deepseek"
+
+    Providers = [
+        {
+            Id           = "deepseek"
+            Label        = "DeepSeek"
+            Kind         = "openai"
+            BaseUrl      = "https://api.deepseek.com/v1"
+            ApiKeyEnv    = "RC_AI_KEY_DEEPSEEK"
+            Models       = ["deepseek-chat", "deepseek-reasoner"]
+            DefaultModel = "deepseek-chat"
+            MaxTokens    = 8192
+        },
+        {
+            Id           = "claude"
+            Label        = "Claude"
+            Kind         = "anthropic"
+            BaseUrl      = "https://api.anthropic.com"
+            ApiKeyEnv    = "RC_AI_KEY_CLAUDE"
+            Models       = ["claude-sonnet-4-5", "claude-opus-4-1"]
+            DefaultModel = "claude-sonnet-4-5"
+            MaxTokens    = 8192
+        }
+    ]
+
+    MaxToolRounds  = 40
+    RunTimeoutSec  = 1800
 }
 ```
 
-`provider = "openai"` 覆盖 DeepSeek / 通义 / Kimi / vLLM / Ollama 等所有 OpenAI 兼容端点。
+启动前按供应商分别导出密钥：
 
+```bash
+export RC_AI_KEY_DEEPSEEK='...'
+export RC_AI_KEY_CLAUDE='...'
+```
+
+`Kind` 支持 `openai`（覆盖 DeepSeek / 通义 / Kimi / vLLM / Ollama 等
+OpenAI 兼容端点）和 `anthropic`。`Providers` 非空时，旧版顶层
+`Provider / BaseUrl / Model / ApiKeyEnv` 字段被忽略；旧写法仍可继续使用。
+
+master 的每个会话独立保存供应商和模型。选择结果只影响该会话后续指令：
+
+1. 顶部 `LLM` 下拉选择供应商；
+2. 右侧 `模型` 下拉只显示该供应商 `Models` 里的模型；
+3. `GET /api/v1/ai/status` 返回 `default_provider` 与 `providers`；
+4. `POST /api/v1/ai/runs` 原样带上 `provider` 和 `model`：
+
+```json
+{
+  "instruction": "列出所有在线 agent",
+  "session_id": "会话自己的 id",
+  "provider": "deepseek",
+  "model": "deepseek-chat"
+}
+```
+
+未传 `provider` 时使用 `DefaultProvider`；未传 `model` 时使用该供应商的
+`DefaultModel`。显式传了不存在的供应商或模型，接口返回 400。
 ## 10. 与现有代码的关系
 
 ### 保留

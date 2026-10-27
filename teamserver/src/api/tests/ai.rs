@@ -27,7 +27,8 @@ async fn ai_status_reports_disabled_without_config() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
     assert_eq!(body["available"], false);
-    assert!(body["model"].is_null(), "未配置 provider 时模型名必须为 null");
+    assert!(body["default_provider"].is_null(), "未配置供应商时默认项必须为 null");
+    assert_eq!(body["providers"], serde_json::json!([]), "未配置供应商时目录必须为空");
 }
 
 /// 未配置 AI 时启动 run 必须返回 503，而不是让后台任务静默失败。

@@ -1,0 +1,37 @@
+# AI 供应商示例：把整个 Ai 块合并进你的 teamserver profile。
+# 密钥只放环境变量，禁止写进本文件：
+#   export RC_AI_KEY_DEEPSEEK='...'
+#   export RC_AI_KEY_CLAUDE='...'
+#
+# Required = false：缺密钥只禁用对应供应商，不阻止 teamserver 启动。
+# Required = true：至少要有一个供应商可用，否则启动失败。
+Ai {
+    Required = false
+    DefaultProvider = "deepseek"
+
+    Providers = [
+        {
+            Id           = "deepseek"
+            Label        = "DeepSeek"
+            Kind         = "openai"
+            BaseUrl      = "https://api.deepseek.com/v1"
+            ApiKeyEnv    = "RC_AI_KEY_DEEPSEEK"
+            Models       = ["deepseek-chat", "deepseek-reasoner"]
+            DefaultModel = "deepseek-chat"
+            MaxTokens    = 8192
+        },
+        {
+            Id           = "claude"
+            Label        = "Claude"
+            Kind         = "anthropic"
+            BaseUrl      = "https://api.anthropic.com"
+            ApiKeyEnv    = "RC_AI_KEY_CLAUDE"
+            Models       = ["claude-sonnet-4-5", "claude-opus-4-1"]
+            DefaultModel = "claude-sonnet-4-5"
+            MaxTokens    = 8192
+        }
+    ]
+
+    MaxToolRounds = 40
+    RunTimeoutSec = 1800
+}

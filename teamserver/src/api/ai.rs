@@ -36,6 +36,10 @@ pub(crate) struct StartRunRequest {
     pub instruction: String,
     /// 可选会话 ID；相同会话会复用最近 40 条消息。
     pub session_id: Option<String>,
+    /// 可选供应商 ID；不传时使用 profile 的默认供应商。
+    pub provider: Option<String>,
+    /// 可选模型名；必须属于所选供应商，不传时使用该供应商的默认模型。
+    pub model: Option<String>,
 }
 
 /// 快照查询参数。
@@ -85,7 +89,14 @@ pub(crate) async fn start_run(
     match state
         .api
         .ai_runtime()
-        .start(body.instruction, identity.key_id, body.session_id, session)
+        .start(
+            body.instruction,
+            identity.key_id,
+            body.session_id,
+            session,
+            body.provider,
+            body.model,
+        )
         .await
     {
         Ok(snapshot) => Json(snapshot).into_response(),
@@ -208,12 +219,7 @@ pub(crate) async fn cancel_run(
 
 /// `GET /ai/status`：给 master 判断是否显示 AI 入口。
 pub(crate) async fn get_status(State(state): State<TeamserverState>) -> Response {
-    let ai = state.api.ai_runtime();
-    Json(serde_json::json!({
-        "available": ai.available(),
-        "model": ai.model(),
-    }))
-    .into_response()
+    Json(state.api.ai_runtime().status_view()).into_response()
 }
 
 /// SSE 事件流内部状态。
@@ -254,6 +260,8 @@ fn to_sse_event(event: &RunEvent) -> Event {
 fn ai_error_response(error: AiRunError) -> Response {
     let (status, code) = match &error {
         AiRunError::Disabled(_) => (StatusCode::SERVICE_UNAVAILABLE, "ai_disabled"),
+        AiRunError::UnknownProvider(_) => (StatusCode::BAD_REQUEST, "ai_unknown_provider"),
+        AiRunError::UnknownModel { .. } => (StatusCode::BAD_REQUEST, "ai_unknown_model"),
         AiRunError::NotFound => (StatusCode::NOT_FOUND, "run_not_found"),
         AiRunError::Forbidden => (StatusCode::FORBIDDEN, "run_forbidden"),
         AiRunError::InvalidState(_) => (StatusCode::CONFLICT, "invalid_run_state"),

@@ -13,7 +13,7 @@ mod teamserver;
 #[cfg(test)]
 mod tests;
 
-pub use ai::AiConfig;
+pub use ai::{AiConfig, AiProviderConfig};
 pub use api::{ApiConfig, ApiKeyConfig, DiscordWebHookConfig, ServiceConfig, WebHookConfig};
 pub use demon::{
     BinaryConfig, DemonConfig, HeaderConfig, JobExecutionMode, ProcessInjectionConfig,

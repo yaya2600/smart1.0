@@ -7,12 +7,20 @@ import {
   applySnapshot,
   formatCountdown,
   isTerminal,
+  resolveModel,
+  resolveProvider,
   riskLabel,
   statusLabel,
   summarizeToolInput,
   toolResultText,
 } from "./aiRun.ts";
-import type { ChatRunState, RunEvent, RunSnapshot } from "./aiRunTypes.ts";
+import type {
+  AiProvider,
+  AiStatus,
+  ChatRunState,
+  RunEvent,
+  RunSnapshot,
+} from "./aiRunTypes.ts";
 
 /** 构造一个按顺序追加事件的 state。 */
 function withEvents(events: RunEvent[], nowMs = 1_700_000_000_000): ChatRunState {
@@ -25,6 +33,8 @@ function snapshot(overrides: Partial<RunSnapshot>): RunSnapshot {
     run_id: "run_1",
     operator: "tester",
     instruction: "列出 agent",
+    provider: "deepseek",
+    model: "deepseek-chat",
     status: "running",
     created_at_ms: 1_700_000_000_000,
     updated_at_ms: 1_700_000_001_000,
@@ -206,4 +216,47 @@ test("状态与风险文案覆盖 teamserver 的实际取值", () => {
   assert.equal(riskLabel("read"), "只读");
   assert.equal(riskLabel("confirm"), "需确认");
   assert.equal(riskLabel(""), "未知");
+});
+
+
+/** 构造供应商目录中的一项；只填被测字段。 */
+function makeProvider(overrides: Partial<AiProvider> = {}): AiProvider {
+  return {
+    id: "deepseek",
+    label: "DeepSeek",
+    kind: "openai",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+    default_model: "deepseek-chat",
+    available: true,
+    ...overrides,
+  };
+}
+
+/** 构造状态响应；未指定 activeId 时使用目录第一项。 */
+function makeStatus(
+  providers: AiProvider[],
+  defaultProvider: string | null = providers[0]?.id ?? null,
+): AiStatus {
+  return { available: providers.some((provider) => provider.available), default_provider: defaultProvider, providers };
+}
+
+test("供应商解析优先请求值，失效后回落默认值，再回落第一项", () => {
+  const deepseek = makeProvider();
+  const claude = makeProvider({ id: "claude", label: "Claude", kind: "anthropic" });
+  const status = makeStatus([deepseek, claude], "claude");
+
+  assert.equal(resolveProvider(status, "deepseek")?.id, "deepseek");
+  assert.equal(resolveProvider(status, "removed")?.id, "claude");
+  assert.equal(resolveProvider(makeStatus([deepseek, claude], "removed"), null)?.id, "deepseek");
+  assert.equal(resolveProvider(makeStatus([], null), "deepseek"), null);
+  assert.equal(resolveProvider(null, "deepseek"), null);
+});
+
+test("模型解析只接受当前供应商列表里的名字", () => {
+  const provider = makeProvider();
+  assert.equal(resolveModel(provider, "deepseek-reasoner"), "deepseek-reasoner");
+  assert.equal(resolveModel(provider, "gpt-5"), "deepseek-chat");
+  assert.equal(resolveModel(makeProvider({ default_model: "missing" }), null), "deepseek-chat");
+  assert.equal(resolveModel(makeProvider({ models: [], default_model: "" }), null), null);
+  assert.equal(resolveModel(null, "deepseek-chat"), null);
 });

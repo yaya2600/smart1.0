@@ -5,51 +5,115 @@
 //! 2. 卸载后轮询 effect 也被清理，切走期间危险动作确认会一直等到超时。
 //!
 //! 因此状态、轮询和 localStorage 持久化都放在模块作用域；组件只通过
-//! `useSyncExternalStore` 订阅快照。关闭程序后从 localStorage 恢复历史，
-//! 未完成的 run 会根据 run id 继续轮询服务端，直到拿到终态。
-import { POLL_INTERVAL_MS, EMPTY_RUN_STATE, applySnapshot, cancelAiRun, getAiRun, getAiStatus, isTerminal, startAiRun } from "./aiRun.ts";
+//! `useSyncExternalStore` 订阅快照。关闭程序后从 localStorage 恢复会话列表，
+//! 每个会话各自保留 teamserver session_id、草稿、模型选择与未完成 run。
 import {
+  EMPTY_RUN_STATE,
+  POLL_INTERVAL_MS,
+  applySnapshot,
+  cancelAiRun,
+  getAiRun,
+  getAiStatus,
+  isTerminal,
+  resolveModel,
+  resolveProvider,
+  startAiRun,
+} from "./aiRun.ts";
+import {
+  AI_CHAT_CONVERSATION_LIMIT,
   AI_CHAT_STORAGE_KEY,
   AI_CHAT_TURN_LIMIT,
   parseAiChat,
   serializeAiChat,
+  titleFromInstruction,
 } from "./aiChatState.ts";
-import type { ChatTurn, PersistedAiChat } from "./aiChatState.ts";
-import type { AiStatus, ChatRunState, RunSnapshot } from "./aiRunTypes.ts";
+import type { AiConversation, ChatTurn, PersistedAiChat } from "./aiChatState.ts";
+import type { AiStatus, ChatRunState, RunSnapshot, RunStatus } from "./aiRunTypes.ts";
 import { httpStatusMessage, parseHttpError } from "./apiError.ts";
+
+/** 会话列表里展示的摘要；不把完整历史复制给侧栏，避免无谓重渲染。 */
+export interface AiConversationSummary {
+  /** 本地会话 id。 */
+  id: string;
+  /** 自动生成的标题。 */
+  title: string;
+  /** 会话选择的供应商 ID；null 表示跟随服务端默认值。 */
+  provider: string | null;
+  /** 会话选择的模型；null 表示跟随供应商默认值。 */
+  model: string | null;
+  /** 最近消息时间（Unix 毫秒）。 */
+  updatedAtMs: number;
+  /** 最近一轮状态；没有消息时为 null。 */
+  status: RunStatus | null;
+  /** 是否有 run 正在执行。 */
+  running: boolean;
+  /** 是否有危险动作等待确认。 */
+  waitingConfirm: boolean;
+  /** 启动请求是否仍在路上；此时还没有 run id。 */
+  sending: boolean;
+}
 
 /** 组件订阅的完整界面快照；对象只在状态变化时整体替换。 */
 export interface AiChatSnapshot {
-  /** 历史与当前对话轮次。 */
+  /** 所有会话摘要，按创建时间从新到旧排列。 */
+  conversations: AiConversationSummary[];
+  /** 当前选中的会话 id。 */
+  activeId: string;
+  /** 当前会话标题。 */
+  title: string;
+  /** 当前会话的历史与对话轮次。 */
   turns: ChatTurn[];
-  /** 输入框草稿。 */
+  /** 当前会话的输入框草稿。 */
   input: string;
-  /** 启动请求进行中。 */
+  /** 当前会话的启动请求进行中。 */
   sending: boolean;
-  /** 停止请求进行中。 */
+  /** 当前会话的停止请求进行中。 */
   stopping: boolean;
-  /** teamserver AI 可用性；null 表示尚未读到。 */
+  /** 当前会话选择的供应商 ID；null 表示使用服务端默认值。 */
+  provider: string | null;
+  /** 当前会话选择的模型；null 表示使用供应商默认值。 */
+  model: string | null;
+  /** teamserver AI 可用性与供应商目录；null 表示尚未读到。 */
   aiInfo: AiStatus | null;
   /** 读取 AI 状态失败的原因。 */
   statusError: string | null;
   /** 是否正在读取 AI 状态。 */
   statusLoading: boolean;
-  /** 被用户临时关闭的确认令牌；只存内存，刷新后重新弹出。 */
+  /** 当前会话里被用户临时关闭的确认令牌；只存内存，刷新后重新弹出。 */
   dismissedToken: string | null;
 }
 
 /** 订阅回调；返回值用于取消订阅。 */
 export type AiChatUnsubscribe = () => void;
 
-/** localStorage 写入失败时最多倒退尝试的轮数（只影响落盘，不影响内存数据）。 */
-const PERSIST_FALLBACK_TURNS = 10;
+/** localStorage 配额不足时依次尝试的会话数上限。 */
+const PERSIST_CONVERSATION_FALLBACKS: readonly number[] = [AI_CHAT_CONVERSATION_LIMIT, 10, 5, 2, 1];
+
+/** localStorage 配额不足时依次尝试的单会话轮次上限。 */
+const PERSIST_TURN_FALLBACKS: readonly number[] = [AI_CHAT_TURN_LIMIT, 20, 10, 5, 1, 0];
 
 /** 生成会话或本地轮次 id；非安全上下文没有 randomUUID 时退回时间戳加随机数。 */
-function newSessionId(): string {
+function newLocalId(prefix: string): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
-  return `session-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+/** 新建一个空会话；每个会话都有独立的 teamserver 上下文。 */
+function createConversation(provider: string | null, model: string | null): AiConversation {
+  const now = Date.now();
+  return {
+    id: newLocalId("conversation"),
+    sessionId: newLocalId("session"),
+    title: "新会话",
+    input: "",
+    turns: [],
+    provider,
+    model,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
 }
 
 /** 新建一轮空白状态；tools 单独给数组，避免多个 turn 共享同一引用。 */
@@ -66,7 +130,7 @@ function describeError(caught: unknown): string {
   return detail.message || "请求失败，请重试";
 }
 
-/** 从 localStorage 读取上次关闭程序时的对话；不可用时返回 null。 */
+/** 从 localStorage 读取上次关闭程序时的会话；不可用时返回 null。 */
 function loadPersisted(): PersistedAiChat | null {
   if (typeof window === "undefined") return null;
   try {
@@ -77,160 +141,286 @@ function loadPersisted(): PersistedAiChat | null {
   }
 }
 
-/** 启动时恢复一次；没有历史数据时创建新会话 id。 */
-const restored = loadPersisted();
-let sessionId = restored?.sessionId || newSessionId();
-let state: AiChatSnapshot = {
-  turns: restored?.turns ?? [],
-  input: restored?.input ?? "",
-  sending: false,
-  stopping: false,
-  aiInfo: null,
-  statusError: null,
-  statusLoading: true,
-  dismissedToken: null,
-};
-
 /** 所有已挂载组件的订阅者；模块级轮询不依赖其中任何一个。 */
 const listeners = new Set<() => void>();
 
-/** 模块级轮询定时器；切页不清理，只有所有 run 都到终态才停。 */
+/** 模块级轮询定时器；切页不清理，只有所有会话都到终态才停。 */
 let pollTimer: ReturnType<typeof setInterval> | null = null;
-/** 轮询请求是否在途，避免慢请求叠加。 */
-let pollInFlight = false;
+/** 已经在途的 run id；同一 run 不重复发请求。 */
+const pollingIds = new Set<string>();
+/** 正在启动（还没有 run id）的会话 id。 */
+const sendingIds = new Set<string>();
+/** 正在停止 run 的会话 id。 */
+const stoppingIds = new Set<string>();
+/** 每个会话被用户关掉的确认令牌；只存内存。 */
+const dismissedTokens = new Map<string, string | null>();
 /** 是否已经由页面触发过初始化；未触发前不联网。 */
 let started = false;
-/** 发送与停止的防重入标记。 */
-let sendGuard = false;
-let stopGuard = false;
 /** 状态刷新防重入标记。 */
 let statusGuard = false;
+/** AI 状态与供应商目录；运行时字段，不进入 localStorage。 */
+let aiInfo: AiStatus | null = null;
+/** 最近一次状态读取失败原因。 */
+let statusError: string | null = null;
+/** 状态读取是否在途。 */
+let statusLoading = true;
 
-/** 写入 localStorage；配额不足时逐步丢弃最旧轮次，保证至少能留下近期对话。 */
-function persistNow(): void {
-  if (typeof window === "undefined") return;
+/** 恢复历史；没有数据时创建一个空会话，保证界面总有一个可输入目标。 */
+const restored = loadPersisted();
+let conversations: AiConversation[] =
+  restored !== null && restored.conversations.length > 0
+    ? restored.conversations.map((conversation) => ({
+        ...conversation,
+        sessionId: conversation.sessionId.trim()
+          ? conversation.sessionId
+          : newLocalId("session"),
+      }))
+    : [createConversation(null, null)];
+let activeId =
+  restored !== null && conversations.some((conversation) => conversation.id === restored.activeId)
+    ? restored.activeId
+    : (conversations[conversations.length - 1]?.id ?? "");
 
-  const turnCount = state.turns.length;
-  const candidates = new Set<number>([
-    Math.min(turnCount, AI_CHAT_TURN_LIMIT),
-    Math.min(turnCount, PERSIST_FALLBACK_TURNS),
-    Math.min(turnCount, 1),
-    0,
-  ]);
+/** 找到指定会话；已删除的会话返回 null。 */
+function findConversation(id: string): AiConversation | null {
+  return conversations.find((conversation) => conversation.id === id) ?? null;
+}
 
-  for (const keep of candidates) {
-    try {
-      const keptTurns = state.turns.slice(Math.max(0, turnCount - keep));
-      const raw = serializeAiChat(sessionId, state.input, keptTurns);
-      window.localStorage.setItem(AI_CHAT_STORAGE_KEY, raw);
-      return;
-    } catch {
-      // 配额不足时继续尝试更小的快照；全部失败就放弃本次落盘。
+/** 当前会话；正常情况下永远存在。 */
+function activeConversation(): AiConversation | null {
+  return findConversation(activeId) ?? conversations[0] ?? null;
+}
+
+/** 找到会话里仍在执行的轮次；每个会话最多一个。 */
+function activeTurnOf(conversation: AiConversation): ChatTurn | null {
+  return (
+    conversation.turns.find(
+      (turn) => turn.runId !== null && !isTerminal(turn.state.status),
+    ) ?? null
+  );
+}
+
+/** 会话是否有 run 在跑，或启动请求还没拿到 run id。 */
+function conversationBusy(conversation: AiConversation): boolean {
+  return sendingIds.has(conversation.id) || activeTurnOf(conversation) !== null;
+}
+
+/** 收集所有需要轮询的 run；跨会话并发执行，切走也不会停。 */
+function allActiveTurns(): Array<{ conversation: AiConversation; turn: ChatTurn }> {
+  const jobs: Array<{ conversation: AiConversation; turn: ChatTurn }> = [];
+  for (const conversation of conversations) {
+    for (const turn of conversation.turns) {
+      if (turn.runId !== null && !isTerminal(turn.state.status)) {
+        jobs.push({ conversation, turn });
+      }
     }
   }
+  return jobs;
 }
 
-/** 找到当前仍在执行的轮次；同一时间只允许一轮，避免模型上下文交叉。 */
-function activeTurn(): ChatTurn | null {
-  return state.turns.find((turn) => turn.runId !== null && !isTerminal(turn.state.status)) ?? null;
+/** 生成渲染用快照；列表倒序，让最近创建的会话在最上面。 */
+function buildSnapshot(): AiChatSnapshot {
+  const active = activeConversation();
+  const summaries = [...conversations]
+    .sort((left, right) => right.createdAtMs - left.createdAtMs)
+    .map((conversation) => {
+      const runningTurn = activeTurnOf(conversation);
+      const lastTurn = conversation.turns[conversation.turns.length - 1] ?? null;
+      return {
+        id: conversation.id,
+        title: conversation.title,
+        provider: conversation.provider,
+        model: conversation.model,
+        updatedAtMs: conversation.updatedAtMs,
+        status: runningTurn?.state.status ?? lastTurn?.state.status ?? null,
+        running: runningTurn !== null,
+        waitingConfirm: conversation.turns.some((turn) => turn.state.pending !== null),
+        sending: sendingIds.has(conversation.id),
+      } satisfies AiConversationSummary;
+    });
+
+  return {
+    conversations: summaries,
+    activeId: active?.id ?? "",
+    title: active?.title ?? "新会话",
+    turns: active?.turns ?? [],
+    input: active?.input ?? "",
+    sending: active !== null && sendingIds.has(active.id),
+    stopping: active !== null && stoppingIds.has(active.id),
+    provider: active?.provider ?? null,
+    model: active?.model ?? null,
+    aiInfo,
+    statusError,
+    statusLoading,
+    dismissedToken: active !== null ? (dismissedTokens.get(active.id) ?? null) : null,
+  };
 }
+
+/** 初次构建快照；`state` 尚未赋值时由 buildSnapshot 的可选访问兜底。 */
+let state: AiChatSnapshot = buildSnapshot();
 
 /** 停止轮询定时器。 */
 function stopPolling(): void {
   if (pollTimer === null) return;
-  window.clearInterval(pollTimer);
+  if (typeof window !== "undefined") window.clearInterval(pollTimer);
   pollTimer = null;
 }
 
 /** 按当前是否有执行中的 run 启动或停止轮询；与组件生命周期完全解耦。 */
 function syncPolling(): void {
   if (!started) return;
-  if (activeTurn() === null) {
+  if (allActiveTurns().length === 0) {
     stopPolling();
     return;
   }
   if (pollTimer !== null) return;
 
   pollTimer = window.setInterval(() => {
-    void pollActiveRun();
+    void pollAllRuns();
   }, POLL_INTERVAL_MS);
   // 恢复历史时不必等 700ms，立刻向服务端校准一次状态。
-  void pollActiveRun();
+  void pollAllRuns();
 }
 
 /** 用新快照替换状态，通知订阅者，并维护后台轮询。 */
-function commit(next: AiChatSnapshot): void {
-  state = next;
+function commit(): void {
+  state = buildSnapshot();
   persistNow();
   for (const listener of [...listeners]) listener();
   syncPolling();
 }
 
-/** 替换指定轮次；找不到时保持原状态，避免恢复期间误建记录。 */
-function updateTurn(turnId: string, update: (turn: ChatTurn) => ChatTurn): void {
-  let found = false;
-  const turns = state.turns.map((turn) => {
-    if (turn.id !== turnId) return turn;
-    found = true;
-    return update(turn);
-  });
-  if (!found) return;
-  commit({ ...state, turns });
+/** 按上限裁剪会话；正在使用的会话必须保留，即使它创建得最早。 */
+function trimConversations(max: number): AiConversation[] {
+  if (conversations.length <= max) return conversations;
+  const sorted = [...conversations].sort((left, right) => left.createdAtMs - right.createdAtMs);
+  const active = sorted.find((conversation) => conversation.id === activeId);
+  if (active === undefined) return sorted.slice(-max);
+  const others = sorted.filter((conversation) => conversation.id !== active.id);
+  return [active, ...others.slice(Math.max(0, others.length - (max - 1)))];
 }
 
-/** 拉取当前 run 的增量事件并更新界面；失败只记传输错误，不丢已有数据。 */
-async function pollActiveRun(): Promise<void> {
-  if (pollInFlight) return;
+/** 写入 localStorage；配额不足时逐步丢弃旧会话/旧轮次，保证近期数据能落盘。 */
+function persistNow(): void {
+  if (typeof window === "undefined") return;
 
-  const running = activeTurn();
-  if (running === null || running.runId === null) {
-    stopPolling();
-    return;
+  for (const conversationLimit of PERSIST_CONVERSATION_FALLBACKS) {
+    const keptConversations = trimConversations(conversationLimit);
+    for (const turnLimit of PERSIST_TURN_FALLBACKS) {
+      try {
+        const condensed = keptConversations.map((conversation) => ({
+          ...conversation,
+          turns: conversation.turns.slice(
+            Math.max(0, conversation.turns.length - Math.min(turnLimit, AI_CHAT_TURN_LIMIT)),
+          ),
+        }));
+        window.localStorage.setItem(AI_CHAT_STORAGE_KEY, serializeAiChat(activeId, condensed));
+        return;
+      } catch {
+        // 配额不足时继续尝试更小的快照；全部失败就放弃本次落盘。
+      }
+    }
   }
+}
 
-  const turnId = running.id;
-  const runId = running.runId;
-  const after = running.state.lastSeq;
-  pollInFlight = true;
+/** 替换指定会话；找不到时保持原状态，避免异步回包误建已删除会话。 */
+function updateConversation(
+  conversationId: string,
+  update: (conversation: AiConversation) => AiConversation,
+): boolean {
+  let found = false;
+  conversations = conversations.map((conversation) => {
+    if (conversation.id !== conversationId) return conversation;
+    found = true;
+    return update(conversation);
+  });
+  if (!found) return false;
+  commit();
+  return true;
+}
+
+/** 替换指定轮次；时间戳可由服务端快照覆盖，便于列表显示最近活动。 */
+function updateTurn(
+  conversationId: string,
+  turnId: string,
+  update: (turn: ChatTurn) => ChatTurn,
+  updatedAtMs?: number,
+): void {
+  updateConversation(conversationId, (conversation) => ({
+    ...conversation,
+    turns: conversation.turns.map((turn) => (turn.id === turnId ? update(turn) : turn)),
+    updatedAtMs: updatedAtMs ?? Date.now(),
+  }));
+}
+
+/** 拉取单个 run 的增量事件；失败只记传输错误，不丢已有数据。 */
+async function pollRun(
+  conversationId: string,
+  turnId: string,
+  runId: string,
+  after: number,
+): Promise<void> {
+  if (pollingIds.has(runId)) return;
+  pollingIds.add(runId);
   try {
     const snapshot = await getAiRun(runId, after);
-    const current = state.turns.find((turn) => turn.id === turnId);
-    if (current === undefined || current.runId !== runId) return;
+    const conversation = findConversation(conversationId);
+    const current = conversation?.turns.find((turn) => turn.id === turnId) ?? null;
+    if (conversation === null || current === null || current.runId !== runId) return;
     // 本地已经到终态时，忽略迟到的旧轮询结果，避免状态倒退。
     if (isTerminal(current.state.status) && !isTerminal(snapshot.status)) return;
 
     const nextState = applySnapshot(current.state, snapshot);
-    updateTurn(turnId, (turn) => ({
-      ...turn,
-      state: nextState,
-      transportError: null,
-    }));
+    updateTurn(
+      conversationId,
+      turnId,
+      (turn) => ({ ...turn, state: nextState, transportError: null }),
+      snapshot.updated_at_ms,
+    );
   } catch (caught) {
-    const current = state.turns.find((turn) => turn.id === turnId);
-    if (current !== undefined) {
-      updateTurn(turnId, (turn) => ({
+    const conversation = findConversation(conversationId);
+    if (conversation?.turns.some((turn) => turn.id === turnId && turn.runId === runId)) {
+      updateTurn(conversationId, turnId, (turn) => ({
         ...turn,
         transportError: describeError(caught),
       }));
     }
   } finally {
-    pollInFlight = false;
+    pollingIds.delete(runId);
     syncPolling();
   }
 }
 
-/** 读取 AI 可用性；失败时保留旧值，只记录错误。 */
+/** 扫描所有会话的活跃 run；不同会话并发，同一 run 由 pollingIds 防重入。 */
+async function pollAllRuns(): Promise<void> {
+  const jobs = allActiveTurns();
+  if (jobs.length === 0) {
+    stopPolling();
+    return;
+  }
+  await Promise.all(
+    jobs.map(({ conversation, turn }) => {
+      if (turn.runId === null) return Promise.resolve();
+      return pollRun(conversation.id, turn.id, turn.runId, turn.state.lastSeq);
+    }),
+  );
+}
+
+/** 读取 AI 可用性与供应商目录；失败时保留旧值，只记录错误。 */
 export async function refreshAiStatus(): Promise<void> {
   if (statusGuard) return;
   statusGuard = true;
-  commit({ ...state, statusLoading: true });
+  statusLoading = true;
+  commit();
   try {
-    const info = await getAiStatus();
-    commit({ ...state, aiInfo: info, statusError: null, statusLoading: false });
+    aiInfo = await getAiStatus();
+    statusError = null;
   } catch (caught) {
-    commit({ ...state, statusError: describeError(caught), statusLoading: false });
+    statusError = describeError(caught);
   } finally {
     statusGuard = false;
+    statusLoading = false;
+    commit();
   }
 }
 
@@ -242,118 +432,216 @@ export function ensureAiChatStarted(): void {
   syncPolling();
 }
 
-/** 更新输入框草稿并立即持久化，切页或重启后仍在。 */
+/** 更新当前会话的输入框草稿并立即持久化，切页或重启后仍在。 */
 export function setAiChatInput(value: string): void {
-  commit({ ...state, input: value });
+  const conversation = activeConversation();
+  if (conversation === null) return;
+  updateConversation(conversation.id, (current) => ({ ...current, input: value }));
+}
+
+/** 更新当前会话使用的供应商；模型自动回落到该供应商的默认值。 */
+export function setConversationProvider(providerId: string): void {
+  const conversation = activeConversation();
+  const provider = state.aiInfo?.providers.find((item) => item.id === providerId) ?? null;
+  if (conversation === null || provider === null) return;
+  updateConversation(conversation.id, (current) => ({
+    ...current,
+    provider: provider.id,
+    model: resolveModel(provider, current.model),
+  }));
+}
+
+/** 更新当前会话使用的模型；只接受该供应商模型列表里的名字。 */
+export function setConversationModel(model: string): void {
+  const conversation = activeConversation();
+  if (conversation === null) return;
+  const provider = resolveProvider(state.aiInfo, conversation.provider);
+  if (provider === null || !provider.models.includes(model)) return;
+  updateConversation(conversation.id, (current) => ({
+    ...current,
+    provider: provider.id,
+    model,
+  }));
 }
 
 /** 发送一条指令：先插入占位气泡，再换成服务端快照。 */
 export async function sendAiInstruction(): Promise<void> {
-  const instruction = state.input.trim();
-  if (!instruction || sendGuard) return;
-  if (activeTurn() !== null) return;
+  const conversation = activeConversation();
+  if (conversation === null) return;
 
-  sendGuard = true;
-  const turnId = newSessionId();
+  const instruction = conversation.input.trim();
+  if (!instruction || sendingIds.has(conversation.id)) return;
+  if (activeTurnOf(conversation) !== null) return;
+
+  const provider = resolveProvider(state.aiInfo, conversation.provider);
+  const model = resolveModel(provider, conversation.model);
+  if (provider === null || model === null || !provider.available) return;
+
+  const conversationId = conversation.id;
+  const sessionId = conversation.sessionId;
+  const turnId = newLocalId("turn");
+  const now = Date.now();
   const placeholder: ChatTurn = {
     id: turnId,
     runId: null,
     instruction,
-    startedAtMs: Date.now(),
+    startedAtMs: now,
     state: emptyState(),
     transportError: null,
   };
-  commit({
-    ...state,
-    turns: [...state.turns, placeholder],
-    input: "",
-    sending: true,
-  });
+  sendingIds.add(conversationId);
+  conversations = conversations.map((current) =>
+    current.id === conversationId
+      ? {
+          ...current,
+          title:
+            current.turns.length === 0 || current.title === "新会话"
+              ? titleFromInstruction(instruction)
+              : current.title,
+          input: "",
+          provider: provider.id,
+          model,
+          turns: [...current.turns, placeholder],
+          updatedAtMs: now,
+        }
+      : current,
+  );
+  commit();
 
   try {
-    const snapshot = await startAiRun(instruction, sessionId);
+    const snapshot = await startAiRun(instruction, sessionId, provider.id, model);
     const initialState = applySnapshot(emptyState(), snapshot);
-    updateTurn(turnId, (turn) => ({
-      ...turn,
-      runId: snapshot.run_id,
-      state: initialState,
-      transportError: null,
-    }));
+    updateTurn(
+      conversationId,
+      turnId,
+      (turn) => ({
+        ...turn,
+        runId: snapshot.run_id,
+        state: initialState,
+        transportError: null,
+      }),
+      snapshot.updated_at_ms,
+    );
   } catch (caught) {
     const message = describeError(caught);
-    updateTurn(turnId, (turn) => ({
+    updateTurn(conversationId, turnId, (turn) => ({
       ...turn,
       state: { ...turn.state, status: "failed", error: message },
       transportError: message,
     }));
   } finally {
-    sendGuard = false;
-    commit({ ...state, sending: false });
+    sendingIds.delete(conversationId);
+    commit();
   }
 }
 
-/** 停止当前 run；取消结果同样以服务端快照为准。 */
+/** 停止当前会话的 run；取消结果同样以服务端快照为准。 */
 export async function stopActiveAiRun(): Promise<void> {
-  if (stopGuard) return;
-  const current = activeTurn();
+  const conversation = activeConversation();
+  if (conversation === null || stoppingIds.has(conversation.id)) return;
+  const current = activeTurnOf(conversation);
   if (current === null || current.runId === null) return;
 
+  const conversationId = conversation.id;
   const turnId = current.id;
   const runId = current.runId;
-  stopGuard = true;
-  commit({ ...state, stopping: true });
+  stoppingIds.add(conversationId);
+  commit();
   try {
     const snapshot = await cancelAiRun(runId);
-    const target = state.turns.find((turn) => turn.id === turnId);
+    const target = findConversation(conversationId)?.turns.find((turn) => turn.id === turnId);
     if (target === undefined) return;
     const nextState = applySnapshot(target.state, snapshot);
-    updateTurn(turnId, (turn) => ({
-      ...turn,
-      state: nextState,
-      transportError: null,
-    }));
+    updateTurn(
+      conversationId,
+      turnId,
+      (turn) => ({ ...turn, state: nextState, transportError: null }),
+      snapshot.updated_at_ms,
+    );
   } catch (caught) {
-    updateTurn(turnId, (turn) => ({
+    updateTurn(conversationId, turnId, (turn) => ({
       ...turn,
       transportError: describeError(caught),
     }));
   } finally {
-    stopGuard = false;
-    commit({ ...state, stopping: false });
+    stoppingIds.delete(conversationId);
+    commit();
   }
 }
 
 /** 确认成功后用服务端快照接管，继续由后台轮询推进。 */
 export function confirmAiRunSnapshot(snapshot: RunSnapshot): void {
-  const current = state.turns.find((turn) => turn.runId === snapshot.run_id);
-  if (current === undefined) return;
-  const nextState = applySnapshot(current.state, snapshot);
-  const turns = state.turns.map((turn) =>
-    turn.id === current.id
-      ? { ...turn, state: nextState, transportError: null }
-      : turn,
-  );
-  commit({ ...state, turns, dismissedToken: null });
+  for (const conversation of conversations) {
+    const current = conversation.turns.find((turn) => turn.runId === snapshot.run_id);
+    if (current === undefined) continue;
+    const nextState = applySnapshot(current.state, snapshot);
+    dismissedTokens.delete(conversation.id);
+    updateTurn(
+      conversation.id,
+      current.id,
+      (turn) => ({ ...turn, state: nextState, transportError: null }),
+      snapshot.updated_at_ms,
+    );
+    return;
+  }
 }
 
-/** 关闭或重新打开某个待确认弹窗；令牌只留内存，不进入 localStorage。 */
+/** 关闭或重新打开当前会话的待确认弹窗；令牌只留内存，不进入 localStorage。 */
 export function dismissAiPending(token: string | null): void {
-  commit({ ...state, dismissedToken: token });
+  const conversation = activeConversation();
+  if (conversation === null) return;
+  dismissedTokens.set(conversation.id, token);
+  commit();
 }
 
-/** 开新会话：只在没有执行中的 run 时允许，避免旧 run 被丢在后台。 */
+/** 新建会话并切换过去；不同会话的 run 可以并行，不会丢后台轮询。 */
 export function startNewAiConversation(): void {
-  if (activeTurn() !== null || state.sending) return;
+  const current = activeConversation();
+  const provider = resolveProvider(state.aiInfo, current?.provider ?? null);
+  const model = resolveModel(provider, current?.model ?? null);
+  const conversation = createConversation(provider?.id ?? null, model);
+  conversations = [...conversations, conversation];
+  activeId = conversation.id;
+  conversations = trimConversations(AI_CHAT_CONVERSATION_LIMIT);
+  commit();
+}
 
-  sessionId = newSessionId();
-  commit({
-    ...state,
-    turns: [],
-    input: "",
-    dismissedToken: null,
-    sending: false,
-    stopping: false,
-  });
+/** 切换到历史会话；离开的会话继续保留草稿、历史与后台轮询。 */
+export function switchAiConversation(conversationId: string): void {
+  if (!conversations.some((conversation) => conversation.id === conversationId)) return;
+  if (activeId === conversationId) return;
+  activeId = conversationId;
+  commit();
+}
+
+/** 删除历史会话；执行中的会话不允许删除，避免 run 被藏在后台。 */
+export function deleteAiConversation(conversationId: string): boolean {
+  const target = findConversation(conversationId);
+  if (target === null || conversationBusy(target)) return false;
+
+  conversations = conversations.filter((conversation) => conversation.id !== conversationId);
+  dismissedTokens.delete(conversationId);
+  if (conversations.length === 0) {
+    const replacement = createConversation(null, null);
+    conversations = [replacement];
+    activeId = replacement.id;
+  } else if (activeId === conversationId) {
+    activeId = [...conversations].sort(
+      (left, right) => right.createdAtMs - left.createdAtMs,
+    )[0]?.id ?? conversations[0].id;
+  }
+  commit();
+  return true;
+}
+
+/** 重命名会话；空标题会被忽略，避免列表出现无法点击的空白项。 */
+export function renameAiConversation(conversationId: string, title: string): boolean {
+  const normalized = titleFromInstruction(title);
+  if (normalized === "新会话") return false;
+  return updateConversation(conversationId, (conversation) => ({
+    ...conversation,
+    title: normalized,
+  }));
 }
 
 /** 读取当前快照；同一状态期间返回同一引用，满足 useSyncExternalStore 的约定。 */

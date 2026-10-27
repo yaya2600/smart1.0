@@ -15,7 +15,10 @@ pub mod types;
 pub use agent_loop::{LoopError, run_loop};
 pub use confirm::{RiskAssessment, assess};
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
-pub use run::{AiRunError, AiRuntime, RunEvent, RunEventBody, RunSnapshot, RunStatus};
+pub use run::{
+    AiProviderStatus, AiRunError, AiRuntime, AiStatusView, RunEvent, RunEventBody, RunSnapshot,
+    RunStatus,
+};
 pub use session::SessionApi;
 pub use types::{ToolContent, ToolDefinition, ToolError, ToolOutcome, content_to_json};
 #[cfg(test)]

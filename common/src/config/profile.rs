@@ -467,34 +467,95 @@ impl Profile {
 
         // 内置 AI 配置：只校验“启用了就必须可用”，缺省块完全不参与。
         if let Some(ai) = &self.ai {
-            let provider = ai.provider.trim().to_ascii_lowercase();
-            if provider != "openai" && provider != "anthropic" {
-                errors.push(format!(
-                    "Ai.Provider `{}` is not supported; allowed: openai, anthropic",
-                    ai.provider
-                ));
-            }
+            if ai.providers.is_empty() {
+                // 旧版单供应商写法：保持原有校验与兼容性。
+                let provider = ai.provider.trim().to_ascii_lowercase();
+                if provider != "openai" && provider != "anthropic" {
+                    errors.push(format!(
+                        "Ai.Provider `{}` is not supported; allowed: openai, anthropic",
+                        ai.provider
+                    ));
+                }
+                if ai.base_url.trim().is_empty() {
+                    errors.push("Ai.BaseUrl must not be empty".to_owned());
+                }
+                if ai.model.trim().is_empty() {
+                    errors.push("Ai.Model must not be empty".to_owned());
+                }
+                if ai.api_key_env.trim().is_empty() {
+                    errors.push("Ai.ApiKeyEnv must not be empty".to_owned());
+                }
+                if ai.max_tokens == 0 {
+                    errors.push("Ai.MaxTokens must be greater than zero".to_owned());
+                }
+            } else {
+                // 新版多供应商写法：逐项校验，任何一项写错都直接报出来。
+                let mut seen_ids = BTreeSet::new();
+                for provider in &ai.providers {
+                    let id = provider.id.trim();
+                    if id.is_empty() {
+                        errors.push("Ai.Providers[].Id must not be empty".to_owned());
+                    } else if !seen_ids.insert(id.to_owned()) {
+                        errors.push(format!("Ai.Providers Id `{id}` is duplicated"));
+                    }
 
-            if ai.base_url.trim().is_empty() {
-                errors.push("Ai.BaseUrl must not be empty".to_owned());
-            }
+                    let kind = provider.kind.trim().to_ascii_lowercase();
+                    if kind != "openai" && kind != "anthropic" {
+                        errors.push(format!(
+                            "Ai.Providers `{id}` Kind `{}` is not supported; allowed: openai, anthropic",
+                            provider.kind
+                        ));
+                    }
+                    if provider.base_url.trim().is_empty() {
+                        errors.push(format!("Ai.Providers `{id}` BaseUrl must not be empty"));
+                    }
+                    if provider.api_key_env.trim().is_empty() {
+                        errors.push(format!("Ai.Providers `{id}` ApiKeyEnv must not be empty"));
+                    }
+                    if provider.max_tokens == 0 {
+                        errors.push(format!(
+                            "Ai.Providers `{id}` MaxTokens must be greater than zero"
+                        ));
+                    }
 
-            if ai.model.trim().is_empty() {
-                errors.push("Ai.Model must not be empty".to_owned());
-            }
+                    let mut seen_models = BTreeSet::new();
+                    if provider.models.is_empty() {
+                        errors.push(format!("Ai.Providers `{id}` Models must not be empty"));
+                    }
+                    for model in &provider.models {
+                        let model = model.trim();
+                        if model.is_empty() {
+                            errors.push(format!(
+                                "Ai.Providers `{id}` Models must not contain empty strings"
+                            ));
+                        } else if !seen_models.insert(model.to_owned()) {
+                            errors
+                                .push(format!("Ai.Providers `{id}` model `{model}` is duplicated"));
+                        }
+                    }
 
-            if ai.api_key_env.trim().is_empty() {
-                errors.push("Ai.ApiKeyEnv must not be empty".to_owned());
-            }
+                    let default_model = provider.default_model.trim();
+                    if default_model.is_empty() {
+                        errors.push(format!("Ai.Providers `{id}` DefaultModel must not be empty"));
+                    } else if !provider.models.iter().any(|model| model.trim() == default_model) {
+                        errors.push(format!(
+                            "Ai.Providers `{id}` DefaultModel `{default_model}` is not in Models"
+                        ));
+                    }
+                }
 
-            if ai.max_tokens == 0 {
-                errors.push("Ai.MaxTokens must be greater than zero".to_owned());
+                // 留空表示运行时用第一个供应商；显式写错才报错。
+                let default_provider = ai.default_provider.trim();
+                if !default_provider.is_empty() && !seen_ids.contains(default_provider) {
+                    errors.push(format!(
+                        "Ai.DefaultProvider `{default_provider}` does not match any Providers Id"
+                    ));
+                }
             }
 
             if ai.max_tool_rounds == 0 {
                 errors.push("Ai.MaxToolRounds must be greater than zero".to_owned());
             }
-
             if ai.run_timeout_sec == 0 {
                 errors.push("Ai.RunTimeoutSec must be greater than zero".to_owned());
             }

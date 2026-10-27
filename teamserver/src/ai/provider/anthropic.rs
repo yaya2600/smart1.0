@@ -22,13 +22,14 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 pub(super) async fn complete(
     http: &reqwest::Client,
     config: &ProviderConfig,
+    model: &str,
     system: &str,
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<AssistantTurn, ProviderError> {
     let url = endpoint(&config.base_url);
-    let body = build_body(config, system, messages, tools);
+    let body = build_body(config, model, system, messages, tools);
 
     let response = http
         .post(&url)
@@ -83,6 +84,7 @@ fn endpoint(base_url: &str) -> String {
 /// 构造请求体。
 fn build_body(
     config: &ProviderConfig,
+    model: &str,
     system: &str,
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
@@ -119,7 +121,7 @@ fn build_body(
     }
 
     let mut body = json!({
-        "model": config.model,
+        "model": model,
         "max_tokens": config.max_tokens,
         "messages": wire_messages,
         "stream": true,

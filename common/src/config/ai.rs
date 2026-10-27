@@ -1,30 +1,73 @@
 //! 内置 AI 的 profile 配置。
 //!
 //! 约定：密钥**不落盘**。`ApiKeyEnv` 指向一个环境变量名，teamserver 启动时
-//! 读取该变量；`Required = true` 时变量缺失会直接启动失败，避免线上出现
+//! 读取该变量；`Required = true` 时至少要有一个供应商可用，避免线上出现
 //! “看起来配了 AI、实际每次调用都 401”的静默故障。
+//!
+//! 两套写法并存：
+//! - 旧版单供应商：顶层 `Provider / BaseUrl / Model / ApiKeyEnv`；
+//! - 新版多供应商：`DefaultProvider` + `Providers = [{ ... }]`。
+//!
+//! 只要 `Providers` 非空就按新版处理，旧字段完全忽略。
 
 use serde::Deserialize;
+
+/// 一个可选供应商的配置。
+///
+/// 只描述“怎么连、能用哪些模型”，真正的密钥仍由环境变量提供。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AiProviderConfig {
+    /// 供应商稳定 ID，界面和 API 都用它引用；必填且全局唯一。
+    #[serde(rename = "Id", alias = "id", default)]
+    pub id: String,
+    /// 界面显示名；留空时前端回落到 `Id`。
+    #[serde(rename = "Label", alias = "label", default)]
+    pub label: String,
+    /// 协议类型：`openai`（OpenAI 兼容）或 `anthropic`。
+    #[serde(rename = "Kind", alias = "kind", default = "default_provider_kind")]
+    pub kind: String,
+    /// API 根地址，例如 `https://api.deepseek.com/v1`。
+    #[serde(rename = "BaseUrl", alias = "base_url", alias = "BaseURL", default)]
+    pub base_url: String,
+    /// 存放该供应商 API key 的环境变量名。
+    #[serde(rename = "ApiKeyEnv", alias = "api_key_env", default = "default_api_key_env")]
+    pub api_key_env: String,
+    /// 该供应商允许选择的模型列表；顺序即界面顺序。
+    #[serde(rename = "Models", alias = "models", default)]
+    pub models: Vec<String>,
+    /// 未显式指定模型时使用的默认模型；必须出现在 `Models` 中。
+    #[serde(rename = "DefaultModel", alias = "default_model", default)]
+    pub default_model: String,
+    /// 单次回复最大 token；缺省 8192。
+    #[serde(rename = "MaxTokens", alias = "max_tokens", default = "default_max_tokens")]
+    pub max_tokens: u32,
+}
 
 /// 内置 AI 配置。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AiConfig {
-    /// 是否强制要求 API key；true 时缺失会阻止启动。
+    /// 是否强制要求至少一个可用供应商；true 时全部缺 key 会阻止启动。
     #[serde(rename = "Required", alias = "required", default)]
     pub required: bool,
-    /// provider 类型：`openai`（OpenAI 兼容）或 `anthropic`。
+    /// 旧版单供应商的协议类型：`openai` 或 `anthropic`。
     #[serde(rename = "Provider", alias = "provider", default = "default_provider")]
     pub provider: String,
-    /// API 根地址，例如 `https://api.deepseek.com/v1`。
+    /// 旧版单供应商 API 根地址。
     #[serde(rename = "BaseUrl", alias = "base_url", alias = "BaseURL", default)]
     pub base_url: String,
-    /// 模型名，例如 `deepseek-chat`。
+    /// 旧版单供应商模型名。
     #[serde(rename = "Model", alias = "model", default)]
     pub model: String,
-    /// 存放 API key 的环境变量名。
+    /// 旧版单供应商的密钥环境变量名。
     #[serde(rename = "ApiKeyEnv", alias = "api_key_env", default = "default_api_key_env")]
     pub api_key_env: String,
-    /// 单次回复的最大 token 数。
+    /// 新版：未指定供应商时使用的默认供应商 ID。
+    #[serde(rename = "DefaultProvider", alias = "default_provider", default)]
+    pub default_provider: String,
+    /// 新版：供应商目录。非空时忽略上面的旧版单供应商字段。
+    #[serde(rename = "Providers", alias = "providers", default)]
+    pub providers: Vec<AiProviderConfig>,
+    /// 旧版单供应商的单次回复最大 token；新版每个供应商各自配置。
     #[serde(rename = "MaxTokens", alias = "max_tokens", default = "default_max_tokens")]
     pub max_tokens: u32,
     /// 单次 run 允许的最大模型轮次（含工具调用轮）。
@@ -43,7 +86,12 @@ pub struct AiConfig {
     pub run_timeout_sec: u64,
 }
 
-/// 默认 provider：OpenAI 兼容。
+/// 默认协议类型：OpenAI 兼容。
+fn default_provider_kind() -> String {
+    "openai".to_owned()
+}
+
+/// 旧版默认 provider：OpenAI 兼容。
 fn default_provider() -> String {
     "openai".to_owned()
 }
