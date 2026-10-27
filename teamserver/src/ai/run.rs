@@ -268,6 +268,8 @@ pub struct RunState {
     pub run_id: String,
     /// 发起操作员。
     pub operator: String,
+    /// 会话 ID；服务端生成或客户端续用且归属校验通过的 ID。
+    pub session_id: String,
     /// 原始指令。
     pub instruction: String,
     /// 实际使用的供应商 ID（profile 里的 `Providers[].Id`）。
@@ -299,6 +301,8 @@ pub struct RunSnapshot {
     pub run_id: String,
     /// 发起操作员。
     pub operator: String,
+    /// 会话 ID；服务端生成或客户端续用且归属校验通过的 ID。
+    pub session_id: String,
     /// 原始指令。
     pub instruction: String,
     /// 实际使用的供应商 ID（profile 里的 `Providers[].Id`）。
@@ -672,7 +676,7 @@ pub struct AiRuntime {
     /// 活跃与历史 run。
     runs: RwLock<HashMap<String, Arc<RunHandle>>>,
     /// 按 session_id 保存的对话历史（进程内缓存）。
-    sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+    sessions: Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
     /// 会话历史落盘位置；未绑定数据库时为 None，只保留内存行为。
     chat_store: Option<ChatSessionStore>,
     /// 长期知识库；未绑定数据库时为 None，蒸馏与检索都不可用。
@@ -968,6 +972,7 @@ impl AiRuntime {
     /// 会话 ID 非法、历史为空、知识库不可用或模型调用失败时返回错误。
     pub async fn distill(
         &self,
+        operator: &str,
         session_id: &str,
         provider: Option<String>,
         model: Option<String>,
@@ -976,9 +981,12 @@ impl AiRuntime {
         // 先确认知识库可用，避免白花一次模型调用。
         self.require_knowledge_store()?;
 
-        let history = self.load_history(session_id).await;
+        // 按 (操作员, 会话 ID) 读取：别人的会话在这里等价于不存在。
+        let history = self.load_history(operator, session_id).await;
         if history.is_empty() {
-            return Err(AiRunError::Internal(format!("会话 `{session_id}` 没有可蒸馏的历史")));
+            return Err(AiRunError::Internal(
+                "会话不存在或不属于当前操作员，没有可蒸馏的历史".to_owned(),
+            ));
         }
 
         let (client, provider_name, model_name) = self.resolve_provider(provider, model)?;
@@ -1050,15 +1058,21 @@ impl AiRuntime {
     ///
     /// 重启后内存缓存必然为空，落盘记录是唯一来源；首次写入数据库之前，
     /// 同一进程内的缓存仍然有效，两条路径合起来不丢历史。
-    async fn load_history(&self, session_id: &str) -> Vec<ChatMessage> {
+    async fn load_history(&self, operator: &str, session_id: &str) -> Vec<ChatMessage> {
         let persisted = match &self.chat_store {
-            Some(store) => store.load(session_id).await,
+            Some(store) => store.load(operator, session_id).await,
             None => Vec::new(),
         };
         if !persisted.is_empty() {
             return persisted;
         }
-        self.sessions.read().await.get(session_id).cloned().unwrap_or_default()
+        // 内存缓存同样按 (操作员, 会话 ID) 分键，避免进程内横向串话。
+        self.sessions
+            .read()
+            .await
+            .get(&(operator.to_owned(), session_id.to_owned()))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// 启动一次 run。
@@ -1092,22 +1106,30 @@ impl AiRuntime {
         let (provider_client, provider_name, model_name) =
             self.resolve_provider(provider, model)?;
 
-        // 会话 ID 来自客户端；先校验再进 SQL，非法值直接拒绝而不是静默忽略。
-        if let Some(id) = session_id.as_deref() {
-            ChatSessionStore::validate_session_id(id).map_err(AiRunError::InvalidSessionId)?;
-        }
+        // 会话 ID：客户端可以续用自己之前的会话；未提供时由服务端生成 UUID。
+        // 命中其他操作员的 ID 一律拒绝，不确认对方会话是否存在。
+        let session_id = match session_id {
+            Some(id) => {
+                ChatSessionStore::validate_session_id(&id).map_err(AiRunError::InvalidSessionId)?;
+                if let Some(store) = self.chat_store.as_ref()
+                    && store.owned_by_other(&operator, &id).await.map_err(AiRunError::Internal)?
+                {
+                    return Err(AiRunError::Forbidden);
+                }
+                id
+            }
+            None => uuid::Uuid::new_v4().to_string(),
+        };
 
         let run_id = uuid::Uuid::new_v4().to_string();
-        let history = match session_id.as_deref() {
-            Some(id) => self.load_history(id).await,
-            None => Vec::new(),
-        };
+        let history = self.load_history(&operator, &session_id).await;
 
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let handle = Arc::new(RunHandle {
             state: Mutex::new(RunState {
                 run_id: run_id.clone(),
                 operator: operator.clone(),
+                session_id: session_id.clone(),
                 instruction: instruction.clone(),
                 provider: provider_name.clone(),
                 model: model_name.clone(),
@@ -1273,6 +1295,7 @@ fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
     RunSnapshot {
         run_id: state.run_id.clone(),
         operator: state.operator.clone(),
+        session_id: state.session_id.clone(),
         instruction: state.instruction.clone(),
         provider: state.provider.clone(),
         model: state.model.clone(),
@@ -1370,8 +1393,8 @@ async fn drive(
     instruction: String,
     role: OperatorRole,
     history: Vec<ChatMessage>,
-    session_id: Option<String>,
-    sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+    session_id: String,
+    sessions: Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
     chat_store: Option<ChatSessionStore>,
     knowledge_store: Option<KnowledgeStore>,
 ) {
@@ -1453,25 +1476,22 @@ async fn drive(
 
     // 成功回合记做法，失败回合记教训；纯聊天或没调用过工具的回合都没有可复用经验。
     let auto_distill_input = auto_distill_mode(status, config.auto_distill).and_then(|mode| {
-        session_id.as_ref().and_then(|id| {
-            let round = final_messages.get(round_start..).unwrap_or(&final_messages);
-            if !has_tool_use(round) {
-                return None;
-            }
-            let mut transcript = render_transcript(round, MAX_DISTILL_TRANSCRIPT_CHARS);
-            if mode == DistillMode::Failure
-                && let Some(reason) = error.as_deref()
-            {
-                transcript = format!("本轮失败原因：{reason}\n\n{transcript}");
-            }
-            Some((id.clone(), transcript, mode))
-        })
+        let round = final_messages.get(round_start..).unwrap_or(&final_messages);
+        if !has_tool_use(round) {
+            return None;
+        }
+        let mut transcript = render_transcript(round, MAX_DISTILL_TRANSCRIPT_CHARS);
+        if mode == DistillMode::Failure
+            && let Some(reason) = error.as_deref()
+        {
+            transcript = format!("本轮失败原因：{reason}\n\n{transcript}");
+        }
+        Some((session_id.clone(), transcript, mode))
     });
 
-    if let Some(id) = session_id {
-        if !final_messages.is_empty() {
-            remember_session(&sessions, chat_store.as_ref(), id, final_messages).await;
-        }
+    if !final_messages.is_empty() {
+        remember_session(&sessions, chat_store.as_ref(), &operator, session_id, final_messages)
+            .await;
     }
 
     // 后台蒸馏不阻塞 Done 事件：先让操作员看到本轮结果，再慢慢沉淀知识。
@@ -1642,8 +1662,9 @@ fn error_code(status: RunStatus) -> &'static str {
 
 /// 保存会话历史：先写内存缓存，再落盘；落盘失败只告警，不影响 run 结果。
 async fn remember_session(
-    sessions: &Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+    sessions: &Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
     chat_store: Option<&ChatSessionStore>,
+    operator: &str,
     session_id: String,
     messages: Vec<ChatMessage>,
 ) {
@@ -1651,18 +1672,19 @@ async fn remember_session(
     let trimmed: Vec<ChatMessage> = messages.into_iter().skip(start).collect();
 
     if let Some(store) = chat_store
-        && let Err(error) = store.save(&session_id, &trimmed).await
+        && let Err(error) = store.save(operator, &session_id, &trimmed).await
     {
-        warn!(session_id = %session_id, %error, "AI 会话历史保存失败");
+        warn!(operator, session_id = %session_id, %error, "AI 会话历史保存失败");
     }
 
+    let key = (operator.to_owned(), session_id);
     let mut map = sessions.write().await;
-    if map.len() >= MAX_RETAINED_SESSIONS && !map.contains_key(&session_id) {
+    if map.len() >= MAX_RETAINED_SESSIONS && !map.contains_key(&key) {
         if let Some(oldest) = map.keys().next().cloned() {
             map.remove(&oldest);
         }
     }
-    map.insert(session_id, trimmed);
+    map.insert(key, trimmed);
 }
 
 /// 判断指令里是否有需要立刻执行的动作词。
@@ -1958,17 +1980,32 @@ mod tests {
             ChatMessage::user_text("上一轮的问题"),
             ChatMessage::assistant_text("上一轮的回答"),
         ];
-        store.save(session_id, &messages).await.expect("保存应成功");
+        store.save("alice", session_id, &messages).await.expect("保存应成功");
 
         // 新运行时模拟进程重启：内存缓存为空，只能从数据库恢复。
         let runtime = AiRuntime::disabled().with_database(&database);
-        let loaded = runtime.load_history(session_id).await;
+        let loaded = runtime.load_history("alice", session_id).await;
 
         assert_eq!(loaded.len(), 2);
         assert!(matches!(
             loaded[1].blocks[0],
             crate::ai::types::MessageBlock::Text(ref text) if text == "上一轮的回答"
         ));
+    }
+
+    /// 会话历史按操作员隔离：同一个 ID 对别人等价于不存在（蒸馏走同一路径）。
+    #[tokio::test]
+    async fn load_history_is_scoped_by_operator() {
+        let database = Database::connect_in_memory().await.expect("内存数据库应可用");
+        let store = ChatSessionStore::new(database.pool().clone());
+        store
+            .save("alice", "session-scope", &[ChatMessage::user_text("机密")])
+            .await
+            .expect("保存应成功");
+
+        let runtime = AiRuntime::disabled().with_database(&database);
+        assert_eq!(runtime.load_history("alice", "session-scope").await.len(), 1);
+        assert!(runtime.load_history("bob", "session-scope").await.is_empty());
     }
 
     /// 快照与事件流只对发起者开放；其他操作员拿到 Forbidden。
@@ -1980,6 +2017,7 @@ mod tests {
             state: Mutex::new(RunState {
                 run_id: "run-owner".to_owned(),
                 operator: "alice".to_owned(),
+                session_id: "session-owner".to_owned(),
                 instruction: "列出 agent".to_owned(),
                 provider: "test".to_owned(),
                 model: "test".to_owned(),

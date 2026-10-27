@@ -341,7 +341,12 @@ pub(crate) async fn distill_session(
             );
         }
     };
-    match state.api.ai_runtime().distill(&session_id, request.provider, request.model).await {
+    match state
+        .api
+        .ai_runtime()
+        .distill(&access.key_id, &session_id, request.provider, request.model)
+        .await
+    {
         Ok(result) => {
             info!(
                 operator = %access.key_id,
