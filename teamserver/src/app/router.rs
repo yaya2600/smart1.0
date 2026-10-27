@@ -29,7 +29,9 @@ pub fn build_router(state: TeamserverState) -> Router {
         // 屏幕流端点不走 `/api/v1` 的 x-api-key 中间件：浏览器原生 WebSocket
         // 无法设置自定义请求头，鉴权改由连接后的首帧 JSON 完成。
         .route("/ws/screen/{agent_id}", get(crate::websocket::screen_ws_handler))
-        .nest("/api/v1", api_routes(api));
+        .nest("/api/v1", api_routes(api.clone()))
+        // MCP 端点挂在根路径，直接复用同一份 ApiRuntime 做鉴权。
+        .merge(crate::mcp::mcp_routes(api));
 
     if let Some(ref bridge) = state.service_bridge {
         router = router.merge(service_routes(bridge));

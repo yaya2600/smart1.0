@@ -6,6 +6,7 @@
 mod agent_events;
 mod agent_liveness;
 pub mod agents;
+pub mod ai;
 pub mod api;
 pub mod app;
 pub mod audit;
@@ -17,6 +18,7 @@ pub mod dispatch;
 pub mod events;
 mod image_format;
 pub mod listeners;
+pub mod mcp;
 pub mod metrics;
 pub mod normalize;
 pub mod payload_builder;

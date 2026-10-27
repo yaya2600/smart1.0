@@ -28,14 +28,18 @@ use tokio::net::lookup_host;
 use tracing::{info, instrument, warn};
 
 mod logging;
+mod mcp_stdio;
 mod preflight;
 
 #[derive(Debug, Clone, Parser)]
 #[command(name = "red-cell", about = "Red Cell teamserver")]
 struct Cli {
     /// Path to the Havoc-compatible YAOTL profile.
+    ///
+    /// Required for every mode except `mcp-stdio`, which only forwards stdio
+    /// MCP messages to an already-running teamserver.
     #[arg(long)]
-    profile: PathBuf,
+    profile: Option<PathBuf>,
     /// Optional SQLite database path. Defaults to `<profile>.sqlite`.
     #[arg(long)]
     database: Option<PathBuf>,
@@ -66,13 +70,38 @@ enum CliCommand {
         #[arg(long)]
         output_dir: PathBuf,
     },
+    /// 把 stdio 上的 MCP 消息转发到 teamserver 的 `/mcp`。
+    ///
+    /// 给只支持 stdio 传输的客户端用（Claude Desktop、部分 IDE 插件）。
+    /// 该模式不需要 profile，也不打开数据库。
+    #[command(name = "mcp-stdio")]
+    McpStdio {
+        /// teamserver 的 MCP 端点。
+        #[arg(long, default_value = "https://127.0.0.1:50000/mcp")]
+        url: String,
+        /// API key；缺省时依次读 `RC_TOKEN`、`RC_API_KEY`。
+        #[arg(long)]
+        token: Option<String>,
+        /// 接受 teamserver 的自签证书。
+        #[arg(long, default_value_t = false)]
+        insecure: bool,
+    },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let profile = load_profile(&cli.profile)
-        .with_context(|| format!("failed to load profile from {}", cli.profile.display()))?;
+
+    // `mcp-stdio` 只做 stdio→HTTP 转发，既不需要 profile 也不碰数据库。
+    if let Some(CliCommand::McpStdio { url, token, insecure }) = cli.command.clone() {
+        return mcp_stdio::run(url, token, insecure).await;
+    }
+
+    let profile_path = cli.profile.clone().ok_or_else(|| {
+        anyhow!("--profile is required unless running the `mcp-stdio` subcommand")
+    })?;
+    let profile = load_profile(&profile_path)
+        .with_context(|| format!("failed to load profile from {}", profile_path.display()))?;
     let _logging_guard = logging::init_tracing(Some(&profile), cli.debug)
         .map_err(|error| anyhow!("failed to initialize tracing: {error}"))?;
 
@@ -88,7 +117,7 @@ async fn main() -> Result<()> {
         );
     }
 
-    let database_path = resolve_database_path(&cli.profile, cli.database.as_ref());
+    let database_path = resolve_database_path(&profile_path, cli.database.as_ref());
     let master_key = load_or_create_master_key(&database_path).with_context(|| {
         format!("failed to load database master key for {}", database_path.display())
     })?;
@@ -280,7 +309,7 @@ async fn main() -> Result<()> {
 
     let bind_addr = resolve_bind_addr(&profile).await?;
     install_default_crypto_provider();
-    let tls_config = build_tls_config(&profile, &cli.profile).await?;
+    let tls_config = build_tls_config(&profile, &profile_path).await?;
     let _agent_liveness_monitor: AgentLivenessMonitor = spawn_agent_liveness_monitor(
         agent_registry.clone(),
         sockets.clone(),
@@ -292,7 +321,7 @@ async fn main() -> Result<()> {
         .map_err(|error| anyhow!("failed to install prometheus metrics: {error}"))?;
     let state = TeamserverState {
         profile: profile.clone(),
-        profile_path: cli.profile.display().to_string(),
+        profile_path: profile_path.display().to_string(),
         auth: AuthService::from_profile_with_database(&profile, &database).await?,
         database,
         api: ApiRuntime::from_profile(&profile).context("OS RNG unavailable")?,
@@ -350,6 +379,8 @@ async fn main() -> Result<()> {
 /// Run a CLI subcommand and return.
 async fn run_subcommand(command: CliCommand, database: &Database) -> Result<()> {
     match command {
+        // `mcp-stdio` 在 `main` 里提前处理；这里是编译期穷尽匹配的保底分支。
+        CliCommand::McpStdio { url, token, insecure } => mcp_stdio::run(url, token, insecure).await,
         CliCommand::DbBackup { output_dir } => {
             if !output_dir.is_dir() {
                 std::fs::create_dir_all(&output_dir).with_context(|| {

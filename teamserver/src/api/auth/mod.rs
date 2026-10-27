@@ -24,8 +24,11 @@ use tokio::sync::Mutex;
 use tracing::{debug, instrument};
 use utoipa::ToSchema;
 
+use crate::ai::run::AiRuntime;
 use crate::auth::AuthService;
 use crate::rbac::session_token;
+
+use super::session::SessionCredential;
 
 use super::errors::json_error_response;
 
@@ -87,6 +90,11 @@ pub struct ApiRuntime {
     /// 静态 API key，也能用 `POST /auth/login` 签发的 session token。
     /// 未注入时 session token 路径直接视为无凭证，行为与历史版本一致。
     auth_service: Option<AuthService>,
+    /// teamserver 内置 AI 运行时。
+    ///
+    /// 从 profile 构造一次，之后由 /api/v1/ai/* 与 /mcp 共用；
+    /// 未配置 i 块时是禁用态，不影响 C2 核心功能。
+    ai: Arc<AiRuntime>,
 }
 
 impl ApiRuntime {
@@ -128,6 +136,7 @@ impl ApiRuntime {
             windows: Arc::new(Mutex::new(BTreeMap::new())),
             auth_failure_tracker: AuthFailureTracker::new(),
             auth_service: None,
+            ai: Arc::new(AiRuntime::from_profile(profile)?),
         })
     }
 
@@ -145,6 +154,12 @@ impl ApiRuntime {
     #[must_use]
     pub fn auth_service(&self) -> Option<&AuthService> {
         self.auth_service.as_ref()
+    }
+
+    /// 返回内置 AI 运行时。
+    #[must_use]
+    pub fn ai_runtime(&self) -> &Arc<AiRuntime> {
+        &self.ai
     }
 
     /// Return whether protected API routes are enabled.
@@ -427,15 +442,26 @@ impl IntoResponse for ApiAuthError {
 // ── Auth middleware and helpers ──────────────────────────────────────────────
 
 #[instrument(skip(api, request, next))]
-pub(super) async fn api_auth_middleware(
+pub(crate) async fn api_auth_middleware(
     State(api): State<ApiRuntime>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiAuthError> {
     let identity = api.authenticate(request.headers(), client_ip(&request)).await?;
+    let credential = match identity.auth_method {
+        AuthMethod::ApiKey => {
+            extract_api_key(request.headers()).ok().map(SessionCredential::ApiKey)
+        }
+        AuthMethod::SessionToken => {
+            session_token(request.headers()).ok().map(SessionCredential::Session)
+        }
+    };
 
     debug!(key_id = %identity.key_id, role = ?identity.role, "authenticated rest api request");
     request.extensions_mut().insert(identity);
+    if let Some(credential) = credential {
+        request.extensions_mut().insert(credential);
+    }
 
     Ok(next.run(request).await)
 }
@@ -475,6 +501,7 @@ mod tests {
             windows: Arc::new(Mutex::new(BTreeMap::new())),
             auth_failure_tracker: AuthFailureTracker::new(),
             auth_service: None,
+            ai: Arc::new(AiRuntime::disabled()),
         }
     }
 
@@ -539,6 +566,7 @@ mod tests {
             ]))),
             auth_failure_tracker: AuthFailureTracker::new(),
             auth_service: None,
+            ai: Arc::new(AiRuntime::disabled()),
         };
 
         api.check_rate_limit(&RateLimitSubject::PresentedCredential(hash_api_key(

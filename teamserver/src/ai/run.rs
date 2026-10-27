@@ -1,0 +1,930 @@
+//! AI run 状态机：内存态任务、事件流、取消与危险动作确认。
+//!
+//! 一次 run 对应“一句自然语言 + 一个操作员”。run 只在内存里存在，进程
+//! 重启即丢失；审计仍由内部工具走真实 REST 接口落库。
+//!
+//! 事件流用 `tokio::sync::broadcast`，master 通过 SSE 订阅；同时保留
+//! 最近 [`MAX_RUN_EVENTS`] 条事件，供轮询式客户端补拉。
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use red_cell_common::config::{AiConfig, Profile};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, Notify, RwLock, broadcast};
+use tracing::{info, warn};
+
+use crate::TeamserverError;
+use crate::ai::agent_loop::{LoopError, run_loop};
+use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
+use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
+use crate::ai::session::SessionApi;
+use crate::ai::types::ChatMessage;
+
+/// 每个 run 最多保留的事件条数；超出后丢最旧的。
+pub const MAX_RUN_EVENTS: usize = 500;
+/// 事件广播通道容量；慢客户端会收到 `Lagged`，可直接重连补拉。
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+/// 进程内最多保留的 run 数；超出时优先清理已结束的旧 run。
+const MAX_RETAINED_RUNS: usize = 200;
+/// 会话历史保留的消息条数。
+const MAX_SESSION_MESSAGES: usize = 40;
+/// 会话表最多保留的会话数。
+const MAX_RETAINED_SESSIONS: usize = 100;
+
+/// run 状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    /// 正在调用模型或执行工具。
+    Running,
+    /// 命中危险动作，等待人工确认。
+    WaitingConfirm,
+    /// 正常结束。
+    Done,
+    /// 失败结束。
+    Failed,
+    /// 用户取消或确认超时。
+    Cancelled,
+}
+
+impl RunStatus {
+    /// 是否已经结束。
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// 一条 run 事件。
+#[derive(Debug, Clone, Serialize)]
+pub struct RunEvent {
+    /// 单调递增序号，用于 SSE 补拉去重。
+    pub seq: u64,
+    /// 事件正文。
+    #[serde(flatten)]
+    pub body: RunEventBody,
+}
+
+/// 事件正文。
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RunEventBody {
+    /// 状态变化。
+    Status {
+        /// 新状态。
+        status: RunStatus,
+    },
+    /// 模型文本增量。
+    TextDelta {
+        /// 增量文本。
+        text: String,
+    },
+    /// 模型请求调用工具。
+    ToolCall {
+        /// 调用 ID。
+        call_id: String,
+        /// 工具名。
+        name: String,
+        /// 参数。
+        input: Value,
+    },
+    /// 工具执行结果。
+    ToolResult {
+        /// 调用 ID。
+        call_id: String,
+        /// 工具名。
+        name: String,
+        /// 是否成功。
+        ok: bool,
+        /// MCP 形式的 content 数组。
+        content: Value,
+    },
+    /// 危险动作待确认。
+    ConfirmRequest {
+        /// 一次性确认令牌。
+        token: String,
+        /// 中文摘要。
+        summary: String,
+        /// 风险等级。
+        risk: String,
+        /// 令牌剩余有效秒数。
+        expires_in_secs: u64,
+    },
+    /// 正常结束。
+    Done {
+        /// 终态。
+        status: RunStatus,
+        /// 最终文本。
+        output: String,
+    },
+    /// 失败结束。
+    Error {
+        /// 稳定错误码。
+        code: String,
+        /// 中文说明。
+        message: String,
+    },
+}
+
+/// 待确认调用。
+#[derive(Debug, Clone)]
+struct PendingConfirm {
+    /// 已签发的令牌。
+    token: String,
+    /// 工具名。
+    tool: String,
+    /// 原始参数，用于重算签名。
+    args: Value,
+    /// 中文摘要。
+    summary: String,
+    /// 风险等级。
+    risk: String,
+    /// 过期 Unix 秒。
+    expires_at_secs: u64,
+    /// 人工决定；`None` 表示还没点。
+    decision: Option<bool>,
+}
+
+/// 状态快照里的待确认摘要。
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingView {
+    /// 工具名。
+    pub tool: String,
+    /// 中文摘要。
+    pub summary: String,
+    /// 风险等级。
+    pub risk: String,
+    /// 令牌。
+    pub token: String,
+    /// 过期 Unix 秒。
+    pub expires_at_secs: u64,
+}
+
+/// 一次 run 的完整状态。
+#[derive(Debug)]
+pub struct RunState {
+    /// run ID。
+    pub run_id: String,
+    /// 发起操作员。
+    pub operator: String,
+    /// 原始指令。
+    pub instruction: String,
+    /// 当前状态。
+    pub status: RunStatus,
+    /// 创建时间（Unix 毫秒）。
+    pub created_at_ms: u64,
+    /// 最近更新时间（Unix 毫秒）。
+    pub updated_at_ms: u64,
+    /// 最终文本。
+    pub output: String,
+    /// 失败原因。
+    pub error: Option<String>,
+    /// 待确认动作。
+    pending: Option<PendingConfirm>,
+    /// 最近事件。
+    pub events: Vec<RunEvent>,
+    /// 下一个事件序号。
+    next_seq: u64,
+}
+
+/// 对外的状态快照。
+#[derive(Debug, Clone, Serialize)]
+pub struct RunSnapshot {
+    /// run ID。
+    pub run_id: String,
+    /// 发起操作员。
+    pub operator: String,
+    /// 原始指令。
+    pub instruction: String,
+    /// 当前状态。
+    pub status: RunStatus,
+    /// 创建时间（Unix 毫秒）。
+    pub created_at_ms: u64,
+    /// 最近更新时间（Unix 毫秒）。
+    pub updated_at_ms: u64,
+    /// 最终文本。
+    pub output: String,
+    /// 失败原因。
+    pub error: Option<String>,
+    /// 待确认动作。
+    pub pending: Option<PendingView>,
+    /// 最近事件（可按 `after` 过滤）。
+    pub events: Vec<RunEvent>,
+}
+
+/// run 级错误。
+#[derive(Debug, thiserror::Error)]
+pub enum AiRunError {
+    /// 未配置 AI 或缺少密钥。
+    #[error("AI 不可用：{0}")]
+    Disabled(String),
+    /// run 不存在。
+    #[error("run 不存在")]
+    NotFound,
+    /// 操作员与 run 发起人不一致。
+    #[error("只有发起该 run 的操作员可以确认或取消")]
+    Forbidden,
+    /// 当前状态不允许该操作。
+    #[error("当前状态不允许该操作：{0}")]
+    InvalidState(String),
+    /// 令牌无效或过期。
+    #[error("确认令牌无效或已过期")]
+    InvalidToken,
+    /// 内部错误。
+    #[error("AI 内部错误：{0}")]
+    Internal(String),
+}
+
+/// 单个 run 的共享句柄。
+pub struct RunHandle {
+    /// 可变状态。
+    state: Mutex<RunState>,
+    /// 事件广播。
+    events: broadcast::Sender<RunEvent>,
+    /// 是否已请求取消。
+    cancelled: AtomicBool,
+    /// 唤醒确认等待与取消等待。
+    notify: Notify,
+}
+
+impl RunHandle {
+    /// 只读快照；`after` 为 `None` 时返回全部保留事件。
+    pub async fn snapshot(&self, after: Option<u64>) -> RunSnapshot {
+        let state = self.state.lock().await;
+        let events: Vec<RunEvent> = state
+            .events
+            .iter()
+            .filter(|event| after.is_none_or(|seq| event.seq > seq))
+            .cloned()
+            .collect();
+        RunSnapshot {
+            run_id: state.run_id.clone(),
+            operator: state.operator.clone(),
+            instruction: state.instruction.clone(),
+            status: state.status,
+            created_at_ms: state.created_at_ms,
+            updated_at_ms: state.updated_at_ms,
+            output: state.output.clone(),
+            error: state.error.clone(),
+            pending: state.pending.as_ref().map(|pending| PendingView {
+                tool: pending.tool.clone(),
+                summary: pending.summary.clone(),
+                risk: pending.risk.clone(),
+                token: pending.token.clone(),
+                expires_at_secs: pending.expires_at_secs,
+            }),
+            events,
+        }
+    }
+
+    /// 当前状态。
+    pub async fn status(&self) -> RunStatus {
+        self.state.lock().await.status
+    }
+
+    /// 订阅事件。
+    pub fn subscribe(&self) -> broadcast::Receiver<RunEvent> {
+        self.events.subscribe()
+    }
+
+    /// 是否已请求取消。
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// 等待取消通知；已经取消时立即返回。
+    pub async fn cancelled(&self) {
+        if self.is_cancelled() {
+            return;
+        }
+        self.notify.notified().await;
+    }
+
+    /// 请求取消。
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.notify.notify_waiters();
+    }
+
+    /// 推送一条文本增量。
+    pub async fn emit_text(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.emit(RunEventBody::TextDelta { text: text.to_owned() }).await;
+    }
+
+    /// 推送工具调用。
+    pub async fn emit_tool_call(&self, call_id: &str, name: &str, input: &Value) {
+        self.emit(RunEventBody::ToolCall {
+            call_id: call_id.to_owned(),
+            name: name.to_owned(),
+            input: input.clone(),
+        })
+        .await;
+    }
+
+    /// 推送工具结果。
+    pub async fn emit_tool_result(&self, call_id: &str, name: &str, ok: bool, content: Value) {
+        self.emit(RunEventBody::ToolResult {
+            call_id: call_id.to_owned(),
+            name: name.to_owned(),
+            ok,
+            content,
+        })
+        .await;
+    }
+
+    /// 挂起并等待人工确认；返回 true 表示允许执行。
+    pub async fn wait_confirmation(
+        &self,
+        token: String,
+        summary: String,
+        risk: String,
+        tool: String,
+        args: Value,
+        expires_at_secs: u64,
+    ) -> bool {
+        {
+            let mut state = self.state.lock().await;
+            state.status = RunStatus::WaitingConfirm;
+            state.updated_at_ms = confirm::now_ms();
+            state.pending = Some(PendingConfirm {
+                token: token.clone(),
+                tool,
+                args,
+                summary: summary.clone(),
+                risk: risk.clone(),
+                expires_at_secs,
+                decision: None,
+            });
+        }
+        self.emit(RunEventBody::Status { status: RunStatus::WaitingConfirm }).await;
+        self.emit(RunEventBody::ConfirmRequest {
+            token,
+            summary,
+            risk,
+            expires_in_secs: expires_at_secs.saturating_sub(confirm::now_secs()),
+        })
+        .await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(CONFIRM_WAIT_SECS);
+        let approved = loop {
+            {
+                let mut state = self.state.lock().await;
+                if let Some(pending) = state.pending.as_mut() {
+                    if let Some(decision) = pending.decision.take() {
+                        state.pending = None;
+                        break decision;
+                    }
+                }
+            }
+            if self.is_cancelled() {
+                break false;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break false;
+            }
+            tokio::select! {
+                _ = self.notify.notified() => {}
+                _ = tokio::time::sleep_until(deadline) => {}
+            }
+        };
+
+        {
+            let mut state = self.state.lock().await;
+            state.pending = None;
+            state.status = if approved { RunStatus::Running } else { RunStatus::Cancelled };
+            state.updated_at_ms = confirm::now_ms();
+        }
+        self.emit(RunEventBody::Status {
+            status: if approved { RunStatus::Running } else { RunStatus::Cancelled },
+        })
+        .await;
+        approved
+    }
+
+    /// 消费待确认决定（由确认接口调用）。
+    async fn decide(&self, approved: bool) {
+        let mut state = self.state.lock().await;
+        if let Some(pending) = state.pending.as_mut() {
+            pending.decision = Some(approved);
+        }
+        drop(state);
+        self.notify.notify_waiters();
+    }
+
+    /// 追加并广播一条事件。
+    async fn emit(&self, body: RunEventBody) {
+        let mut state = self.state.lock().await;
+        let seq = state.next_seq;
+        state.next_seq = state.next_seq.saturating_add(1);
+        state.updated_at_ms = confirm::now_ms();
+        let event = RunEvent { seq, body };
+        state.events.push(event.clone());
+        if state.events.len() > MAX_RUN_EVENTS {
+            let excess = state.events.len() - MAX_RUN_EVENTS;
+            state.events.drain(0..excess);
+        }
+        // 没有订阅者时 send 会返回 Err，属于正常情况。
+        let _ = self.events.send(event);
+    }
+}
+
+/// 内置 AI 运行时：provider、run 表、会话表。
+pub struct AiRuntime {
+    /// 已配置的 provider；`None` 表示 AI 未启用或缺 key。
+    provider: Option<Arc<ProviderClient>>,
+    /// profile 配置。
+    config: Option<AiConfig>,
+    /// 不可用原因，供接口返回明确错误。
+    disabled_reason: Option<String>,
+    /// 确认令牌密钥。
+    confirm_secret: [u8; 32],
+    /// 活跃与历史 run。
+    runs: RwLock<HashMap<String, Arc<RunHandle>>>,
+    /// 按 session_id 保存的对话历史。
+    sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+}
+
+impl std::fmt::Debug for AiRuntime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AiRuntime")
+            .field("available", &self.provider.is_some())
+            .field("disabled_reason", &self.disabled_reason)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AiRuntime {
+    /// 构造禁用状态的运行时；测试与未配置 AI 的部署都走这里。
+    pub fn disabled() -> Self {
+        Self {
+            provider: None,
+            config: None,
+            disabled_reason: Some("profile 未配置 Ai 块".to_owned()),
+            confirm_secret: [0_u8; 32],
+            runs: RwLock::new(HashMap::new()),
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// 按 profile 构造。`Required = true` 且环境变量缺失时返回错误。
+    ///
+    /// # Errors
+    ///
+    /// 配置非法、RNG 不可用或必填密钥缺失时返回 [`TeamserverError`]。
+    pub fn from_profile(profile: &Profile) -> Result<Self, TeamserverError> {
+        let Some(config) = profile.ai.clone() else {
+            return Ok(Self::disabled());
+        };
+
+        let kind = ProviderKind::parse(&config.provider)
+            .map_err(|error| TeamserverError::Internal(error.to_string()))?;
+        let api_key =
+            std::env::var(&config.api_key_env).ok().filter(|value| !value.trim().is_empty());
+
+        let provider = match api_key {
+            Some(api_key) => {
+                let client = ProviderClient::new(ProviderConfig {
+                    kind,
+                    base_url: config.base_url.clone(),
+                    api_key,
+                    model: config.model.clone(),
+                    max_tokens: config.max_tokens,
+                })
+                .map_err(|error| TeamserverError::Internal(error.to_string()))?;
+                Some(Arc::new(client))
+            }
+            None if config.required => {
+                return Err(TeamserverError::Internal(format!(
+                    "AI 已配置 Required=true，但环境变量 `{}` 为空",
+                    config.api_key_env
+                )));
+            }
+            None => None,
+        };
+
+        let mut secret = [0_u8; 32];
+        getrandom::fill(&mut secret)?;
+        let disabled_reason = provider
+            .is_none()
+            .then(|| format!("环境变量 `{}` 为空，AI 调用已禁用", config.api_key_env));
+
+        Ok(Self {
+            provider,
+            config: Some(config),
+            disabled_reason,
+            confirm_secret: secret,
+            runs: RwLock::new(HashMap::new()),
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+        })
+    }
+
+    /// AI 是否可用。
+    pub fn available(&self) -> bool {
+        self.provider.is_some()
+    }
+
+    /// 配置的 provider 模型名，供状态接口展示。
+    pub fn model(&self) -> Option<&str> {
+        self.config.as_ref().map(|config| config.model.as_str())
+    }
+
+    /// 启动一次 run。
+    ///
+    /// # Errors
+    ///
+    /// AI 未启用、指令为空或内部状态异常时返回错误。
+    pub async fn start(
+        &self,
+        instruction: String,
+        operator: String,
+        session_id: Option<String>,
+        session_api: SessionApi,
+    ) -> Result<RunSnapshot, AiRunError> {
+        let Some(provider) = self.provider.clone() else {
+            return Err(AiRunError::Disabled(
+                self.disabled_reason.clone().unwrap_or_else(|| "AI 未启用".to_owned()),
+            ));
+        };
+        let Some(config) = self.config.clone() else {
+            return Err(AiRunError::Disabled("profile 未配置 Ai 块".to_owned()));
+        };
+        if instruction.trim().is_empty() {
+            return Err(AiRunError::Internal("instruction 不能为空".to_owned()));
+        }
+
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let history = match session_id.as_deref() {
+            Some(id) => self.sessions.read().await.get(id).cloned().unwrap_or_default(),
+            None => Vec::new(),
+        };
+
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let handle = Arc::new(RunHandle {
+            state: Mutex::new(RunState {
+                run_id: run_id.clone(),
+                operator: operator.clone(),
+                instruction: instruction.clone(),
+                status: RunStatus::Running,
+                created_at_ms: confirm::now_ms(),
+                updated_at_ms: confirm::now_ms(),
+                output: String::new(),
+                error: None,
+                pending: None,
+                events: Vec::new(),
+                next_seq: 0,
+            }),
+            events,
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+        });
+
+        {
+            let mut runs = self.runs.write().await;
+            prune_runs(&mut runs);
+            runs.insert(run_id.clone(), handle.clone());
+        }
+
+        let sessions = Arc::clone(&self.sessions);
+        let secret = self.confirm_secret;
+        let session_for_task = session_id.clone();
+        tokio::spawn(async move {
+            drive(
+                provider,
+                config,
+                secret,
+                handle,
+                session_api,
+                instruction,
+                history,
+                session_for_task,
+                sessions,
+            )
+            .await;
+        });
+
+        let handle = self.runs.read().await.get(&run_id).cloned().ok_or(AiRunError::NotFound)?;
+        Ok(handle.snapshot(None).await)
+    }
+
+    /// 读取快照。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在时返回 [`AiRunError::NotFound`]。
+    pub async fn snapshot(
+        &self,
+        run_id: &str,
+        after: Option<u64>,
+    ) -> Result<RunSnapshot, AiRunError> {
+        let handle = self.handle(run_id).await?;
+        Ok(handle.snapshot(after).await)
+    }
+
+    /// 订阅事件。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在时返回 [`AiRunError::NotFound`]。
+    pub async fn subscribe(
+        &self,
+        run_id: &str,
+    ) -> Result<broadcast::Receiver<RunEvent>, AiRunError> {
+        let handle = self.handle(run_id).await?;
+        Ok(handle.subscribe())
+    }
+
+    /// 确认危险动作。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在、操作员不匹配、状态不对或令牌无效时返回错误。
+    pub async fn confirm(
+        &self,
+        run_id: &str,
+        operator: &str,
+        token: &str,
+    ) -> Result<RunSnapshot, AiRunError> {
+        let handle = self.handle(run_id).await?;
+        {
+            let state = handle.state.lock().await;
+            if state.operator != operator {
+                return Err(AiRunError::Forbidden);
+            }
+            if state.status != RunStatus::WaitingConfirm {
+                return Err(AiRunError::InvalidState(format!("{:?}", state.status)));
+            }
+            let Some(pending) = state.pending.as_ref() else {
+                return Err(AiRunError::InvalidState("没有待确认动作".to_owned()));
+            };
+            let valid = confirm::verify_token(
+                &self.confirm_secret,
+                token,
+                &state.run_id,
+                &pending.tool,
+                &pending.args,
+                operator,
+                confirm::now_secs(),
+            );
+            if !valid {
+                return Err(AiRunError::InvalidToken);
+            }
+        }
+        handle.decide(true).await;
+        Ok(handle.snapshot(None).await)
+    }
+
+    /// 取消 run。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在或操作员不匹配时返回错误。
+    pub async fn cancel(&self, run_id: &str, operator: &str) -> Result<RunSnapshot, AiRunError> {
+        let handle = self.handle(run_id).await?;
+        {
+            let state = handle.state.lock().await;
+            if state.operator != operator {
+                return Err(AiRunError::Forbidden);
+            }
+        }
+        handle.cancel();
+        handle.decide(false).await;
+        Ok(handle.snapshot(None).await)
+    }
+
+    /// 取 run 句柄。
+    async fn handle(&self, run_id: &str) -> Result<Arc<RunHandle>, AiRunError> {
+        self.runs.read().await.get(run_id).cloned().ok_or(AiRunError::NotFound)
+    }
+}
+
+/// 清理超出上限的旧 run，优先删除已结束的。
+fn prune_runs(runs: &mut HashMap<String, Arc<RunHandle>>) {
+    if runs.len() < MAX_RETAINED_RUNS {
+        return;
+    }
+
+    // 先按创建时间收集候选；已结束的优先，其次是最老的。
+    let mut finished: Vec<String> = Vec::new();
+    let mut oldest: Option<(String, u64)> = None;
+    for (run_id, handle) in runs.iter() {
+        // 这里只做近似判断：拿不到异步锁时按最老处理已足够安全。
+        let created_at = handle
+            .state
+            .try_lock()
+            .map(|state| (state.created_at_ms, state.status.is_terminal()))
+            .unwrap_or((0, true));
+        if created_at.1 {
+            finished.push(run_id.clone());
+        } else if oldest.as_ref().is_none_or(|(_, time)| created_at.0 < *time) {
+            oldest = Some((run_id.clone(), created_at.0));
+        }
+    }
+
+    for run_id in finished {
+        if runs.len() < MAX_RETAINED_RUNS {
+            return;
+        }
+        runs.remove(&run_id);
+    }
+    if runs.len() >= MAX_RETAINED_RUNS {
+        if let Some((run_id, _)) = oldest {
+            runs.remove(&run_id);
+        }
+    }
+}
+
+/// 后台驱动一次 run。
+#[allow(clippy::too_many_arguments)]
+async fn drive(
+    provider: Arc<ProviderClient>,
+    config: AiConfig,
+    confirm_secret: [u8; 32],
+    handle: Arc<RunHandle>,
+    session: SessionApi,
+    instruction: String,
+    history: Vec<ChatMessage>,
+    session_id: Option<String>,
+    sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+) {
+    let operator = {
+        let state = handle.state.lock().await;
+        state.operator.clone()
+    };
+    let run_id = {
+        let state = handle.state.lock().await;
+        state.run_id.clone()
+    };
+    let system = build_system_prompt(&session, &operator).await;
+
+    let mut messages = history;
+    messages.push(ChatMessage::user_text(instruction.clone()));
+
+    let timeout = Duration::from_secs(config.run_timeout_sec);
+    let outcome = tokio::time::timeout(
+        timeout,
+        run_loop(
+            &provider,
+            &session,
+            &system,
+            messages,
+            config.max_tool_rounds,
+            &handle,
+            &confirm_secret,
+            &operator,
+            &run_id,
+        ),
+    )
+    .await;
+
+    let (status, output, error, final_messages) = match outcome {
+        Ok(Ok(result)) => {
+            info!(run_id = %run_id, text_chars = result.text.chars().count(), "AI run 完成");
+            (RunStatus::Done, result.text, None, result.messages)
+        }
+        Ok(Err(LoopError::Cancelled)) => {
+            (RunStatus::Cancelled, String::new(), Some("任务已取消".to_owned()), Vec::new())
+        }
+        Ok(Err(LoopError::ConfirmDenied(reason))) => (
+            RunStatus::Cancelled,
+            String::new(),
+            Some(format!("危险动作未确认：{reason}")),
+            Vec::new(),
+        ),
+        Ok(Err(LoopError::RoundLimit(limit))) => (
+            RunStatus::Failed,
+            String::new(),
+            Some(format!("达到最大工具轮次 {limit}")),
+            Vec::new(),
+        ),
+        Ok(Err(LoopError::Provider(error))) => {
+            warn!(run_id = %run_id, %error, "AI provider 调用失败");
+            (RunStatus::Failed, String::new(), Some(error.to_string()), Vec::new())
+        }
+        Err(_) => (
+            RunStatus::Failed,
+            String::new(),
+            Some(format!("run 超过 {} 秒未完成", config.run_timeout_sec)),
+            Vec::new(),
+        ),
+    };
+
+    if let Some(id) = session_id {
+        if !final_messages.is_empty() {
+            remember_session(&sessions, id, final_messages).await;
+        }
+    }
+
+    {
+        let mut state = handle.state.lock().await;
+        state.status = status;
+        state.output = output.clone();
+        state.error = error.clone();
+        state.updated_at_ms = confirm::now_ms();
+    }
+    handle.emit(RunEventBody::Status { status }).await;
+    if let Some(message) = error {
+        handle.emit(RunEventBody::Error { code: error_code(status).to_owned(), message }).await;
+    }
+    handle.emit(RunEventBody::Done { status, output }).await;
+}
+
+/// 失败事件的稳定错误码。
+fn error_code(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Cancelled => "CANCELLED",
+        RunStatus::Failed => "RUN_FAILED",
+        RunStatus::Running | RunStatus::WaitingConfirm | RunStatus::Done => "RUN_ENDED",
+    }
+}
+
+/// 保存会话历史，并做条数与会话数上限控制。
+async fn remember_session(
+    sessions: &Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+    session_id: String,
+    messages: Vec<ChatMessage>,
+) {
+    let mut map = sessions.write().await;
+    if map.len() >= MAX_RETAINED_SESSIONS && !map.contains_key(&session_id) {
+        if let Some(oldest) = map.keys().next().cloned() {
+            map.remove(&oldest);
+        }
+    }
+    let start = messages.len().saturating_sub(MAX_SESSION_MESSAGES);
+    map.insert(session_id, messages.into_iter().skip(start).collect());
+}
+
+/// 组装 system prompt，并把当前 agent 列表注入上下文。
+async fn build_system_prompt(session: &SessionApi, operator: &str) -> String {
+    let agents = session.call("agent.list", &json!({})).await;
+    let compact = match agents {
+        Ok(value) => compact_agents(&value),
+        Err(error) => format!("（读取 agent 列表失败：{}）", error.message),
+    };
+
+    format!(
+        "你是 SmartLink teamserver 内置的作战助手，服务于操作员 `{operator}`。\n\
+         你可以调用工具在已上线 agent 上执行命令、传文件、注销会话和启停监听器。\n\
+         规则：\n\
+         1. 需要真实执行时调用工具，绝不编造命令输出、文件内容或 agent 状态。\n\
+         2. agent 参数使用下面列表里的 AgentID；十进制数字与十六进制字符串都可以。\n\
+         3. 删除、格式化、关机、停服务、杀进程、清日志、注销 agent、停止监听器会触发人工确认；调用前先用一句话说明要做什么。\n\
+         4. 截图直接调用 agent_exec，command 传 `screenshot`。\n\
+         5. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
+         6. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\
+         \n当前在线 agent：\n{compact}"
+    )
+}
+
+/// 把 agent.list 压缩成模型需要的字段。
+fn compact_agents(value: &Value) -> String {
+    /// 最多注入的 agent 数量，防止上下文被大集群撑爆。
+    const MAX_AGENTS: usize = 50;
+
+    let Some(items) = value.as_array() else {
+        return "（agent 列表不是数组）".to_owned();
+    };
+    let compact: Vec<Value> = items
+        .iter()
+        .take(MAX_AGENTS)
+        .map(|item| {
+            json!({
+                "AgentID": item.get("AgentID").cloned().unwrap_or(Value::Null),
+                "Hostname": item.get("Hostname").cloned().unwrap_or(Value::Null),
+                "Username": item.get("Username").cloned().unwrap_or(Value::Null),
+                "OSVersion": item.get("OSVersion").cloned().unwrap_or(Value::Null),
+                "InternalIP": item.get("InternalIP").cloned().unwrap_or(Value::Null),
+                "Active": item.get("Active").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&compact).unwrap_or_else(|_| "（序列化失败）".to_owned())
+}
+
+/// SSE 用的辅助类型：把广播接收器变成事件序列。
+pub struct EventStreamState {
+    /// 已补发的历史事件。
+    pub replay: VecDeque<RunEvent>,
+    /// 实时事件接收器。
+    pub receiver: broadcast::Receiver<RunEvent>,
+    /// 已发送的最大序号。
+    pub last_seq: u64,
+    /// 是否已看到终态事件。
+    pub finished: bool,
+}
+
+impl EventStreamState {
+    /// 构造流状态。
+    pub fn new(replay: Vec<RunEvent>, receiver: broadcast::Receiver<RunEvent>) -> Self {
+        let last_seq = replay.last().map(|event| event.seq).unwrap_or(0);
+        let finished = replay.iter().any(|event| matches!(event.body, RunEventBody::Done { .. }));
+        Self { replay: replay.into(), receiver, last_seq, finished }
+    }
+}

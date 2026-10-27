@@ -1,6 +1,7 @@
 mod helpers;
 
 mod agents;
+mod ai;
 mod audit;
 mod auth;
 mod jobs;

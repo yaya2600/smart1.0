@@ -279,6 +279,7 @@ mod tests {
             service: None,
             api: None,
             webhook: None,
+            ai: None,
         }
     }
 

@@ -5931,23 +5931,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "red-cell-mcp"
-version = "0.1.0"
-dependencies = [
- "ai-core",
- "base64 0.22.1",
- "clap",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "wiremock",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

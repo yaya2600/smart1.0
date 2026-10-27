@@ -1,0 +1,344 @@
+//! 危险动作判定与一次性确认令牌。
+//!
+//! 判据来源：`ai-core/src/command_risk.rs`（借鉴 claw-code 的
+//! `runtime/src/bash_validation.rs`）。这里只保留“是否需要人工点一下”的
+//! 最小集合，不做审批队列、不落库。
+//!
+//! 令牌是无状态的：
+//! `HMAC-SHA256(server_secret, run_id | tool | params_hash | operator | exp)`，
+//! 60 秒过期。服务端只在 run 挂起时保存待确认调用，确认后立即丢弃。
+
+use hmac::{Hmac, Mac};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::ai::tools::{TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL};
+
+/// 确认令牌有效期（秒）。
+pub const CONFIRM_TOKEN_TTL_SECS: u64 = 60;
+
+/// 等待人工确认的上限（秒）；超时按取消处理。
+pub const CONFIRM_WAIT_SECS: u64 = 120;
+
+/// 风险等级只有一档：需要确认。
+pub const RISK_CRITICAL: &str = "critical";
+
+/// 确认令牌里的 HMAC 类型。
+type ConfirmMac = Hmac<Sha256>;
+
+/// 一次危险动作评估结果。
+#[derive(Debug, Clone)]
+pub struct RiskAssessment {
+    /// 风险等级字符串，当前只有 `critical`。
+    pub risk: &'static str,
+    /// 给人看的中文摘要。
+    pub summary: String,
+}
+
+/// 危险命令片段表：`(匹配片段, 中文说明)`。
+///
+/// 全部按小写匹配；宁可多问一次，也不静默执行不可恢复的操作。
+const DANGEROUS_PATTERNS: &[(&str, &str)] = &[
+    ("rm -rf", "递归强制删除"),
+    ("rm -fr", "递归强制删除"),
+    ("rm -r", "递归删除"),
+    ("rmdir /s", "递归删除目录"),
+    ("rd /s", "递归删除目录"),
+    ("remove-item", "删除文件或目录"),
+    ("del /f", "强制删除文件"),
+    ("del /q", "静默删除文件"),
+    ("erase /", "擦除文件"),
+    ("format ", "格式化磁盘"),
+    ("mkfs", "格式化文件系统"),
+    ("dd if=", "块设备写入"),
+    ("of=/dev/", "直接写块设备"),
+    ("shred ", "不可恢复擦除"),
+    ("wipefs", "擦除文件系统签名"),
+    ("diskpart", "磁盘分区操作"),
+    ("clear-disk", "清空磁盘"),
+    ("cipher /w", "擦除空闲空间"),
+    ("shutdown", "关机或重启"),
+    ("reboot", "重启"),
+    ("poweroff", "关机"),
+    ("halt", "停机"),
+    ("init 0", "停机"),
+    ("taskkill", "终止进程"),
+    ("kill -9", "强制终止进程"),
+    ("killall", "批量终止进程"),
+    ("pkill", "按名称终止进程"),
+    ("stop-process", "终止进程"),
+    ("systemctl stop", "停止系统服务"),
+    ("stop-service", "停止系统服务"),
+    ("net stop", "停止系统服务"),
+    ("sc stop", "停止系统服务"),
+    ("reg delete", "删除注册表项"),
+    ("bcdedit", "修改启动配置"),
+    ("schtasks /delete", "删除计划任务"),
+    ("schtasks /change", "修改计划任务"),
+    ("crontab -r", "清空计划任务"),
+    ("wevtutil cl", "清空事件日志"),
+    ("clear-eventlog", "清空事件日志"),
+    ("journalctl --vacuum", "清理系统日志"),
+    ("iptables -f", "清空防火墙规则"),
+    ("ufw disable", "关闭防火墙"),
+    ("nft flush", "清空防火墙规则"),
+    ("chmod -r 777 /", "递归放开系统权限"),
+    ("chown -r", "递归改属主"),
+    (":(){", "fork 炸弹"),
+];
+
+/// 判断一次工具调用是否必须人工确认。
+pub fn assess(tool: &str, args: &Value) -> Option<RiskAssessment> {
+    match tool {
+        TOOL_AGENT_KILL => Some(RiskAssessment {
+            risk: RISK_CRITICAL,
+            summary: format!("注销 agent {}", agent_hint(args)),
+        }),
+        TOOL_LISTENER_CONTROL => {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or_default();
+            if action.eq_ignore_ascii_case("stop") {
+                let name = args.get("name").and_then(Value::as_str).unwrap_or("(未命名)");
+                Some(RiskAssessment {
+                    risk: RISK_CRITICAL, summary: format!("停止监听器 {name}")
+                })
+            } else {
+                None
+            }
+        }
+        TOOL_AGENT_EXEC => assess_command(args),
+        _ => None,
+    }
+}
+
+/// 只检查 `agent_exec` 的命令文本；截图模式直接放行。
+fn assess_command(args: &Value) -> Option<RiskAssessment> {
+    let command = args.get("command").and_then(Value::as_str)?;
+    if command.eq_ignore_ascii_case("screenshot") {
+        return None;
+    }
+
+    let lowered = command.to_ascii_lowercase();
+    let matched = DANGEROUS_PATTERNS.iter().find(|(pattern, _)| lowered.contains(pattern))?;
+
+    Some(RiskAssessment {
+        risk: RISK_CRITICAL,
+        summary: format!(
+            "命令命中危险模式 `{}`（{}）：{}",
+            matched.0,
+            matched.1,
+            truncate(command, 160)
+        ),
+    })
+}
+
+/// 给摘要用的 agent 提示。
+fn agent_hint(args: &Value) -> String {
+    args.get("agent")
+        .map(|value| match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_else(|| "(未指定)".to_owned())
+}
+
+/// 参数规范化哈希：同一份 JSON 必须得到同一个值。
+///
+/// `serde_json::Value::Object` 默认按 BTreeMap 排序，所以字段顺序不影响结果。
+pub fn params_hash(args: &Value) -> String {
+    let canonical = serde_json::to_vec(args).unwrap_or_default();
+    let digest = Sha256::digest(canonical);
+    hex_lower(&digest)
+}
+
+/// 签发确认令牌，返回 `{exp}.{hex}`。
+///
+/// # Errors
+///
+/// HMAC 初始化理论上不会失败；失败时返回可读错误而不是 panic。
+pub fn issue_token(
+    secret: &[u8; 32],
+    run_id: &str,
+    tool: &str,
+    args: &Value,
+    operator: &str,
+    exp_secs: u64,
+) -> Result<String, String> {
+    let digest = sign(secret, run_id, tool, args, operator, exp_secs)?;
+    Ok(format!("{exp_secs}.{}", hex_lower(&digest)))
+}
+
+/// 校验确认令牌：签名一致、未过期、绑定字段一致。
+///
+/// 比较使用恒定时间，避免通过响应时间猜签名。
+pub fn verify_token(
+    secret: &[u8; 32],
+    token: &str,
+    run_id: &str,
+    tool: &str,
+    args: &Value,
+    operator: &str,
+    now_secs: u64,
+) -> bool {
+    let Some((exp_raw, provided)) = token.split_once('.') else {
+        return false;
+    };
+    let Ok(exp_secs) = exp_raw.parse::<u64>() else {
+        return false;
+    };
+    if exp_secs < now_secs {
+        return false;
+    }
+    let Ok(expected) = sign(secret, run_id, tool, args, operator, exp_secs) else {
+        return false;
+    };
+
+    let Some(provided_bytes) = decode_hex(provided) else {
+        return false;
+    };
+    provided_bytes.len() == expected.len() && provided_bytes.ct_eq(&expected).into()
+}
+
+/// 计算 HMAC 原始字节。
+fn sign(
+    secret: &[u8; 32],
+    run_id: &str,
+    tool: &str,
+    args: &Value,
+    operator: &str,
+    exp_secs: u64,
+) -> Result<[u8; 32], String> {
+    let mut mac = ConfirmMac::new_from_slice(secret)
+        .map_err(|error| format!("确认令牌 HMAC 初始化失败：{error}"))?;
+    mac.update(run_id.as_bytes());
+    mac.update(b"|");
+    mac.update(tool.as_bytes());
+    mac.update(b"|");
+    mac.update(params_hash(args).as_bytes());
+    mac.update(b"|");
+    mac.update(operator.as_bytes());
+    mac.update(b"|");
+    mac.update(exp_secs.to_string().as_bytes());
+    let digest = mac.finalize().into_bytes();
+    let mut output = [0_u8; 32];
+    output.copy_from_slice(&digest);
+    Ok(output)
+}
+
+/// 十六进制编码（小写）。
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+/// 十六进制解码；长度必须是偶数。
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    let raw = text.as_bytes();
+    let mut index = 0;
+    while index < raw.len() {
+        let high = (raw[index] as char).to_digit(16)?;
+        let low = (raw[index + 1] as char).to_digit(16)?;
+        bytes.push(((high << 4) | low) as u8);
+        index += 2;
+    }
+    Some(bytes)
+}
+
+/// 按字符数截断，避免把多字节字符切坏。
+fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut output: String = text.chars().take(max_chars).collect();
+    output.push('…');
+    output
+}
+
+/// 当前 Unix 秒。
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+/// 当前 Unix 毫秒。
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 测试密钥。
+    fn secret() -> [u8; 32] {
+        [7_u8; 32]
+    }
+
+    /// 删除命令必须命中；普通命令不能命中。
+    #[test]
+    fn destructive_command_needs_confirm() {
+        assert!(
+            assess(TOOL_AGENT_EXEC, &json!({"agent": "A1", "command": "rm -rf /tmp/x"})).is_some()
+        );
+        assert!(assess(TOOL_AGENT_EXEC, &json!({"agent": "A1", "command": "id"})).is_none());
+        assert!(
+            assess(TOOL_AGENT_EXEC, &json!({"agent": "A1", "command": "screenshot"})).is_none()
+        );
+    }
+
+    /// 杀掉 agent 与停止监听器必须确认；启动监听器不用。
+    #[test]
+    fn server_side_actions_need_confirm() {
+        assert!(assess(TOOL_AGENT_KILL, &json!({"agent": 1})).is_some());
+        assert!(assess(TOOL_LISTENER_CONTROL, &json!({"name": "443", "action": "stop"})).is_some());
+        assert!(
+            assess(TOOL_LISTENER_CONTROL, &json!({"name": "443", "action": "start"})).is_none()
+        );
+    }
+
+    /// 令牌绑定 run、工具、参数、操作员，任一变化都必须失败。
+    #[test]
+    fn token_is_bound_to_every_field() {
+        let args = json!({"agent": "A1", "command": "rm -rf /tmp/x"});
+        let now = now_secs();
+        let token = issue_token(&secret(), "run-1", TOOL_AGENT_EXEC, &args, "alice", now + 60)
+            .expect("token");
+
+        assert!(verify_token(&secret(), &token, "run-1", TOOL_AGENT_EXEC, &args, "alice", now));
+        assert!(!verify_token(&secret(), &token, "run-2", TOOL_AGENT_EXEC, &args, "alice", now));
+        assert!(!verify_token(&secret(), &token, "run-1", TOOL_AGENT_KILL, &args, "alice", now));
+        assert!(!verify_token(&secret(), &token, "run-1", TOOL_AGENT_EXEC, &args, "bob", now));
+        assert!(!verify_token(
+            &secret(),
+            &token,
+            "run-1",
+            TOOL_AGENT_EXEC,
+            &json!({}),
+            "alice",
+            now
+        ));
+        assert!(!verify_token(
+            &secret(),
+            &token,
+            "run-1",
+            TOOL_AGENT_EXEC,
+            &args,
+            "alice",
+            now + 61
+        ));
+    }
+}

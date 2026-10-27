@@ -28,6 +28,13 @@ pub(crate) async fn build_test_state() -> TeamserverState {
         }
 
         Demon {}
+
+        Api {
+          RateLimitPerMinute = 600
+          key "test" {
+            Value = "test-key"
+          }
+        }
         "#,
     )
     .expect("profile should parse");

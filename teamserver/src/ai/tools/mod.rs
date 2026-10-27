@@ -1,0 +1,270 @@
+//! 团队内部工具集：4 个。
+//!
+//! 只保留「动目标机」与「动监听器」的最小面：
+//! - [`TOOL_AGENT_EXEC`]：执行命令 / 脚本 / 截图；
+//! - [`TOOL_FILE_TRANSFER`]：双向传文件；
+//! - [`TOOL_AGENT_KILL`]：注销 agent；
+//! - [`TOOL_LISTENER_CONTROL`]：启停监听器。
+//!
+//! 查询类操作（列 agent、看输出、查审计）不占工具名额：模型可以直接调
+//! `run_task` 之前由服务端注入上下文，或由外部 MCP 的 resource 提供。
+
+pub mod exec;
+pub mod kill;
+pub mod listener;
+pub mod transfer;
+
+use serde_json::{Value, json};
+
+use super::session::SessionApi;
+use super::types::{ToolDefinition, ToolError, ToolOutcome};
+
+/// 工具名：执行命令或抓屏。
+pub const TOOL_AGENT_EXEC: &str = "agent_exec";
+/// 工具名：上传或下载文件。
+pub const TOOL_FILE_TRANSFER: &str = "file_transfer";
+/// 工具名：注销 agent。
+pub const TOOL_AGENT_KILL: &str = "agent_kill";
+/// 工具名：启停监听器。
+pub const TOOL_LISTENER_CONTROL: &str = "listener_control";
+
+/// 命令长度上限：8192 字符，和 ai-core 保持一致。
+pub const MAX_COMMAND_CHARS: usize = 8192;
+/// 单次上传上限：32 MiB；base64 后约 43 MiB，仍能塞进单请求。
+pub const MAX_UPLOAD_BYTES: u64 = 32 * 1024 * 1024;
+/// 默认等待秒数：60 秒，够普通命令返回。
+pub const DEFAULT_TASK_TIMEOUT_SECS: u64 = 60;
+/// 等待上限：10 分钟，防止模型把单次调用拖死。
+pub const MAX_TASK_TIMEOUT_SECS: u64 = 600;
+/// 下载默认等待秒数：120 秒，大文件走 loot 需要更久。
+pub const DEFAULT_TRANSFER_TIMEOUT_SECS: u64 = 120;
+/// 轮询间隔：500ms，与 agent 默认回连节奏匹配。
+pub const POLL_INTERVAL_MS: u64 = 500;
+/// 下载结果小于该值时内联返回 base64；超过则只落盘。
+pub const DEFAULT_INLINE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 返回全部内部工具定义。
+pub fn definitions() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: TOOL_AGENT_EXEC,
+            description: "在指定 agent 上执行命令或整段脚本，返回 stdout / stderr / exit_code。command 传 `screenshot` 时直接抓屏并返回图片。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent": {
+                        "type": ["string", "integer"],
+                        "description": "agent ID，十六进制字符串（可带 0x）或 agent_list 返回的十进制数字"
+                    },
+                    "command": {
+                        "type": "string",
+                        "maxLength": MAX_COMMAND_CHARS,
+                        "description": "要执行的命令；传 screenshot 表示抓屏"
+                    },
+                    "shell": {
+                        "type": "string",
+                        "enum": ["sh", "bash", "powershell", "cmd"],
+                        "description": "用哪种解释器执行 command；不传则按目标系统自动选择"
+                    },
+                    "script": {
+                        "type": "boolean",
+                        "description": "true 表示 command 是整段脚本，需要包一层解释器；默认 false"
+                    },
+                    "timeout": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TASK_TIMEOUT_SECS,
+                        "description": "等待输出的秒数，默认 60"
+                    }
+                },
+                "required": ["agent", "command"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_FILE_TRANSFER,
+            description: "在 agent 与本机之间传文件。direction=upload 时从 local_path 或 content_base64 取内容；direction=download 时把远端文件落到 local_path，未指定则小于阈值时内联返回。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent": {
+                        "type": ["string", "integer"],
+                        "description": "agent ID"
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["upload", "download"],
+                        "description": "传输方向"
+                    },
+                    "remote_path": {
+                        "type": "string",
+                        "description": "目标机上的绝对路径"
+                    },
+                    "local_path": {
+                        "type": "string",
+                        "description": "本机路径；upload 时是源文件，download 时是落盘位置"
+                    },
+                    "content_base64": {
+                        "type": "string",
+                        "description": "upload 时可直接给 base64 内容，优先于 local_path"
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "上传大小上限，默认 32 MiB"
+                    },
+                    "timeout": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TASK_TIMEOUT_SECS,
+                        "description": "等待传输完成的秒数，默认 120"
+                    }
+                },
+                "required": ["agent", "direction", "remote_path"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_AGENT_KILL,
+            description: "注销并终止指定 agent。属于不可逆操作，调用方应在对话界面先确认。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent": {
+                        "type": ["string", "integer"],
+                        "description": "agent ID"
+                    }
+                },
+                "required": ["agent"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_LISTENER_CONTROL,
+            description: "启动或停止一个已存在的监听器。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "监听器名称"
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["start", "stop"],
+                        "description": "start 启动，stop 停止"
+                    }
+                },
+                "required": ["name", "action"]
+            }),
+        },
+    ]
+}
+
+/// 分发一次工具调用。
+pub async fn call(api: &SessionApi, name: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
+    match name {
+        TOOL_AGENT_EXEC => exec::run(api, args).await,
+        TOOL_FILE_TRANSFER => transfer::run(api, args).await,
+        TOOL_AGENT_KILL => kill::run(api, args).await,
+        TOOL_LISTENER_CONTROL => listener::run(api, args).await,
+        other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
+    }
+}
+
+/// 工具参数读取器。
+///
+/// 只做「类型 + 必填 + 范围」三件事；业务语义留给各工具自己校验。
+pub(crate) struct Args<'a> {
+    /// 原始 JSON 参数对象。
+    value: &'a Value,
+}
+
+impl<'a> Args<'a> {
+    /// 包装一份原始参数。
+    pub(crate) fn new(value: &'a Value) -> Self {
+        Self { value }
+    }
+
+    /// 必填字符串；自动去掉首尾空白并拒绝空串。
+    pub(crate) fn required_str(&self, key: &str) -> Result<&'a str, ToolError> {
+        self.optional_str(key)?.ok_or_else(|| ToolError::invalid(format!("缺少必填参数 `{key}`")))
+    }
+
+    /// 可选字符串；空串按未提供处理。
+    pub(crate) fn optional_str(&self, key: &str) -> Result<Option<&'a str>, ToolError> {
+        match self.value.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() { Ok(None) } else { Ok(Some(trimmed)) }
+            }
+            Some(_) => Err(ToolError::invalid(format!("参数 `{key}` 必须是字符串"))),
+        }
+    }
+
+    /// 可选布尔。
+    pub(crate) fn optional_bool(&self, key: &str) -> Result<Option<bool>, ToolError> {
+        match self.value.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(value)) => Ok(Some(*value)),
+            Some(_) => Err(ToolError::invalid(format!("参数 `{key}` 必须是布尔值"))),
+        }
+    }
+
+    /// 可选整数，带上下界。
+    pub(crate) fn optional_u64(
+        &self,
+        key: &str,
+        minimum: u64,
+        maximum: u64,
+    ) -> Result<Option<u64>, ToolError> {
+        match self.value.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => {
+                let number = value
+                    .as_u64()
+                    .ok_or_else(|| ToolError::invalid(format!("参数 `{key}` 必须是非负整数")))?;
+                if number < minimum || number > maximum {
+                    return Err(ToolError::invalid(format!(
+                        "参数 `{key}` 必须在 {minimum}..{maximum} 之间，收到 {number}"
+                    )));
+                }
+                Ok(Some(number))
+            }
+        }
+    }
+
+    /// 读取 agent ID 并归一化成 8 位大写十六进制。
+    ///
+    /// `agent_list` 返回的 `AgentID` 是十进制数字；`/agents/{id}` 只接受
+    /// 十六进制字符串。这里统一转换，避免调用方自己做进制猜测。
+    pub(crate) fn agent_id(&self) -> Result<String, ToolError> {
+        let value =
+            self.value.get("agent").ok_or_else(|| ToolError::invalid("缺少必填参数 `agent`"))?;
+
+        match value {
+            Value::Number(number) => {
+                let raw =
+                    number.as_u64().ok_or_else(|| ToolError::invalid("agent 必须是正整数"))?;
+                Ok(format!("{raw:08X}"))
+            }
+            Value::String(text) => normalize_agent_id(text),
+            _ => Err(ToolError::invalid("agent 必须是十六进制字符串或十进制整数")),
+        }
+    }
+}
+
+/// 把字符串形式的 agent ID 归一化成 8 位大写十六进制。
+pub(crate) fn normalize_agent_id(raw: &str) -> Result<String, ToolError> {
+    let trimmed = raw.trim();
+    let digits =
+        trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+    if digits.is_empty() || digits.len() > 8 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ToolError::invalid(format!("agent ID 必须是 1-8 位十六进制，收到 {raw:?}")));
+    }
+    let value = u32::from_str_radix(digits, 16)
+        .map_err(|_| ToolError::invalid(format!("agent ID 无法解析：{raw:?}")))?;
+    Ok(format!("{value:08X}"))
+}

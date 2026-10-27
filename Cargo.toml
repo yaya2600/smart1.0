@@ -8,7 +8,6 @@ members = [
     "client-cli",
     # AI 操作员 M0：独立构建路径，不放进 default-members，避免影响既有多 crate 构建。
     "ai-core",
-    "red-cell-mcp",
     "agent/specter",
     "agent/phantom",
 ]

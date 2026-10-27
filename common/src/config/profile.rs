@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::Deserialize;
 use thiserror::Error;
 
+use super::ai::AiConfig;
 use super::api::{ApiConfig, ServiceConfig, WebHookConfig};
 use super::demon::DemonConfig;
 use super::listeners::ListenersConfig;
@@ -38,6 +39,9 @@ pub struct Profile {
     /// Optional outbound webhook configuration.
     #[serde(rename = "WebHook", default)]
     pub webhook: Option<WebHookConfig>,
+    /// Optional built-in AI configuration; absent means AI endpoints are disabled.
+    #[serde(rename = "Ai", alias = "ai", default)]
+    pub ai: Option<AiConfig>,
 }
 
 impl Profile {
@@ -458,6 +462,41 @@ impl Profile {
                         seen_ports.push(("Dns", &listener.name, listener.port_bind));
                     }
                 }
+            }
+        }
+
+        // 内置 AI 配置：只校验“启用了就必须可用”，缺省块完全不参与。
+        if let Some(ai) = &self.ai {
+            let provider = ai.provider.trim().to_ascii_lowercase();
+            if provider != "openai" && provider != "anthropic" {
+                errors.push(format!(
+                    "Ai.Provider `{}` is not supported; allowed: openai, anthropic",
+                    ai.provider
+                ));
+            }
+
+            if ai.base_url.trim().is_empty() {
+                errors.push("Ai.BaseUrl must not be empty".to_owned());
+            }
+
+            if ai.model.trim().is_empty() {
+                errors.push("Ai.Model must not be empty".to_owned());
+            }
+
+            if ai.api_key_env.trim().is_empty() {
+                errors.push("Ai.ApiKeyEnv must not be empty".to_owned());
+            }
+
+            if ai.max_tokens == 0 {
+                errors.push("Ai.MaxTokens must be greater than zero".to_owned());
+            }
+
+            if ai.max_tool_rounds == 0 {
+                errors.push("Ai.MaxToolRounds must be greater than zero".to_owned());
+            }
+
+            if ai.run_timeout_sec == 0 {
+                errors.push("Ai.RunTimeoutSec must be greater than zero".to_owned());
             }
         }
 
