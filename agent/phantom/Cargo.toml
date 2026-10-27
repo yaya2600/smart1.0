@@ -12,7 +12,11 @@ name = "phantom"
 path = "src/main.rs"
 
 [lints.rust]
-# Process injection (ptrace, mmap, dlsym) requires unsafe.
+# Cargo 不允许 `workspace = true` 与单条覆盖共存，因此这里完整列出与根
+# Cargo.toml `[workspace.lints]` 相同的基线，只把 unsafe_code 从 forbid
+# 改成 allow：进程注入（ptrace / mmap / dlsym）与 X11 调用必须 unsafe，
+# 新增 unsafe 仍要写 SAFETY 注释。
+# 本表与 workspace 的一致性由 common/tests/lint_inheritance.rs 校验。
 unsafe_code = "allow"
 
 [lints.clippy]

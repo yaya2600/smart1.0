@@ -168,6 +168,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::{WsHmacError, decode_hex_tag, open_ws_frame, seal_ws_frame};
 

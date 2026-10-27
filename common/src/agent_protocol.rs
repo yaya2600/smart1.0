@@ -330,6 +330,7 @@ fn length_prefixed_utf16le(value: &str) -> Result<Vec<u8>, AgentProtocolError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::crypto::{ctr_blocks_for_len, decrypt_agent_data, generate_agent_crypto_material};

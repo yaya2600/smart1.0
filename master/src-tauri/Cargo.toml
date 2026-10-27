@@ -10,6 +10,10 @@ description = "SmartLink master UI（Tauri 2 桌面客户端）"
 name = "master_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[lints]
+# 继承 workspace 的 lint 基线：UI 侧同样禁止 unsafe，禁止 unwrap_used。
+workspace = true
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

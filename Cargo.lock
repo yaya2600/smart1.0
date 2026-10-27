@@ -5899,6 +5899,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "toml 0.8.23",
  "tracing",
  "utoipa",
  "x25519-dalek",

@@ -85,11 +85,7 @@ pub struct AiConfig {
     )]
     pub run_timeout_sec: u64,
     /// 是否在“成功且有工具调用”的回合结束后自动蒸馏知识；默认开启。
-    #[serde(
-        rename = "AutoDistill",
-        alias = "auto_distill",
-        default = "default_auto_distill"
-    )]
+    #[serde(rename = "AutoDistill", alias = "auto_distill", default = "default_auto_distill")]
     pub auto_distill: bool,
 }
 

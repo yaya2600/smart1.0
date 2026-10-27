@@ -12,8 +12,12 @@ name = "specter"
 path = "src/main.rs"
 
 [lints.rust]
-# Windows-specific platform helpers require unsafe Win32 FFI calls.
-# Changed from "forbid" so individual modules may opt in with #[allow(unsafe_code)].
+# Cargo 不允许 `workspace = true` 与单条覆盖共存（E: cannot override
+# `workspace.lints`），因此这里完整列出与根 Cargo.toml `[workspace.lints]`
+# 相同的基线，只把 unsafe_code 从 forbid 改成 deny：Win32 FFI 必须 unsafe，
+# deny 允许各模块用 #[allow(unsafe_code)] 逐处放开并写 SAFETY 注释。
+# 本表与 workspace 的一致性由 common/tests/lint_inheritance.rs 校验，
+# 改动根 Cargo.toml 的 lint 而忘记同步这里会让该测试失败。
 unsafe_code = "deny"
 
 [lints.clippy]

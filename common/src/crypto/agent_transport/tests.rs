@@ -1,3 +1,7 @@
+#![allow(clippy::unwrap_used)]
+//! 测试模块：用 unwrap 让断言失败时直接 panic，比 expect 更短；
+//! 这里不涉及运行时错误处理，因此在本文件内放开 workspace 的 unwrap_used 禁止项。
+
 use cipher::InvalidLength;
 use hex_literal::hex;
 

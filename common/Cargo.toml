@@ -69,3 +69,6 @@ hex = "0.4"
 hex-literal = "1.0"
 tempfile = "3.20"
 tokio = { version = "1", features = ["macros", "rt"] }
+
+# lint 一致性测试需要解析 Cargo.toml；仅测试目标使用。
+toml = "0.8"
