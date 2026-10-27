@@ -287,7 +287,12 @@ pub(crate) async fn insert_knowledge(
             );
         }
     };
-    match state.api.ai_runtime().knowledge_insert(body.session_id, body.entries).await {
+    match state
+        .api
+        .ai_runtime()
+        .knowledge_insert(body.session_id, body.entries, &identity.key_id)
+        .await
+    {
         Ok(entries) => {
             info!(operator = %identity.key_id, count = entries.len(), "写入 AI 知识库");
             Json(json!({ "entries": entries })).into_response()

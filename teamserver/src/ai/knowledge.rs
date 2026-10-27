@@ -24,6 +24,14 @@ pub const MAX_KNOWLEDGE_TAGS_CHARS: usize = 200;
 pub const MAX_KNOWLEDGE_ENTRIES: i64 = 500;
 /// 一次蒸馏最多返回的候选条数，防止一次把整个会话压成几十条噪音。
 pub const MAX_DISTILLED_ENTRIES: usize = 10;
+/// 自动蒸馏每轮最多入库的条数；宁可少记，也不要把噪音灌进知识库。
+pub const MAX_AUTO_ENTRIES: usize = 3;
+/// 自动条目标题的最短字符数；过短的标题没有检索价值。
+const MIN_AUTO_TITLE_CHARS: usize = 6;
+/// 自动条目正文的最短字符数；过滤“已确认”这类没有信息量的空话。
+const MIN_AUTO_CONTENT_CHARS: usize = 30;
+/// 内容哈希保留的字节数；16 字节（32 位十六进制）足够区分条目，又不撑大索引。
+const CONTENT_HASH_BYTES: usize = 16;
 /// 每轮对话最多注入的知识条数。
 pub const MAX_INJECTED_KNOWLEDGE: usize = 5;
 /// 单次列表查询允许的最大条数。
@@ -72,6 +80,27 @@ impl KnowledgeKind {
     }
 }
 
+/// 知识条目来源。
+///
+/// 落库保存稳定的小写字符串，界面据此显示「自动」徽标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnowledgeOrigin {
+    /// 操作员在蒸馏弹窗里勾选后确认入库。
+    Manual,
+    /// run 成功结束后由后台自动蒸馏入库。
+    Auto,
+}
+
+impl KnowledgeOrigin {
+    /// 稳定的小写字符串，用于落库与接口返回。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+        }
+    }
+}
+
 /// 一条已入库的知识。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KnowledgeEntry {
@@ -91,6 +120,10 @@ pub struct KnowledgeEntry {
     pub created_at: i64,
     /// 最后更新时间（Unix 毫秒）。
     pub updated_at: i64,
+    /// 条目来源：`manual`（人工确认）或 `auto`（回合结束自动蒸馏）。
+    pub origin: String,
+    /// 写入该条目的操作员标识；自动条目记到发起该 run 的操作员头上。
+    pub operator: String,
 }
 
 /// 蒸馏出来的候选条目，尚未写入数据库。
@@ -136,30 +169,112 @@ impl KnowledgeStore {
         Self { pool }
     }
 
-    /// 批量写入候选条目，返回写入后的条目（含数据库生成的 ID）。
+    /// 手工确认入库：同标题更新，不套用自动蒸馏的质量门槛。
     ///
-    /// 同标题走更新：保留原 `created_at`，刷新 `content`、`tags` 与来源会话。
-    /// 这样反复蒸馏同一会话只会更新知识，不会累积重复条目。
+    /// `operator` 记到真正点击确认的人头上，而不是“AI 主体”。
     ///
     /// # Errors
     ///
     /// 条目为空、字段非法或 SQLite 写入失败时返回中文原因。
-    pub async fn insert_many(
+    pub async fn insert_manual(
         &self,
         session_id: Option<&str>,
         entries: &[NewKnowledge],
+        operator: &str,
     ) -> Result<Vec<KnowledgeEntry>, String> {
         if entries.is_empty() {
             return Err("没有可写入的知识条目".to_owned());
         }
+        self.insert_entries(
+            session_id,
+            entries,
+            KnowledgeOrigin::Manual,
+            operator,
+            MAX_DISTILLED_ENTRIES,
+            false,
+        )
+        .await
+    }
 
+    /// 自动蒸馏入库：过滤低质量条目、按内容哈希去重，最多写 [`MAX_AUTO_ENTRIES`] 条。
+    ///
+    /// 返回实际写入的条目；没有条目通过门槛时返回空列表。
+    ///
+    /// # Errors
+    ///
+    /// SQLite 写入失败时返回中文原因；单条不合格只跳过，不整体失败。
+    pub async fn insert_auto(
+        &self,
+        session_id: Option<&str>,
+        entries: &[NewKnowledge],
+        operator: &str,
+    ) -> Result<Vec<KnowledgeEntry>, String> {
+        self.insert_entries(
+            session_id,
+            entries,
+            KnowledgeOrigin::Auto,
+            operator,
+            MAX_AUTO_ENTRIES,
+            true,
+        )
+        .await
+    }
+
+    /// 两种来源共用的写入实现。
+    ///
+    /// `enforce_quality` 为 true 时启用自动蒸馏门槛：标题/正文最短长度与
+    /// 内容哈希去重；手工确认的条目不受这些限制，因为操作员已经逐条看过。
+    ///
+    /// # Errors
+    ///
+    /// 字段非法或 SQLite 写入失败时返回中文原因。
+    async fn insert_entries(
+        &self,
+        session_id: Option<&str>,
+        entries: &[NewKnowledge],
+        origin: KnowledgeOrigin,
+        operator: &str,
+        max_entries: usize,
+        enforce_quality: bool,
+    ) -> Result<Vec<KnowledgeEntry>, String> {
         let now = i64::try_from(super::confirm::now_ms()).unwrap_or(i64::MAX);
         let source_session = session_id.unwrap_or_default();
-        let mut written = Vec::with_capacity(entries.len());
+        let mut written = Vec::new();
         let mut transaction = self.pool.begin().await.map_err(|error| error.to_string())?;
+        // 同一批里重复的内容只写一次；集合只活在本次事务内。
+        let mut batch_hashes = std::collections::HashSet::new();
 
-        for entry in entries.iter().take(MAX_DISTILLED_ENTRIES) {
+        for entry in entries {
+            if written.len() >= max_entries {
+                break;
+            }
             let normalized = normalize_entry(entry)?;
+            if enforce_quality && !passes_auto_gate(&normalized) {
+                continue;
+            }
+
+            let hash = content_hash(&normalized.content);
+            if enforce_quality {
+                if batch_hashes.contains(&hash) {
+                    continue;
+                }
+                let duplicate: Option<i64> = sqlx::query(
+                    "SELECT id FROM ts_ai_knowledge \
+                     WHERE content_hash = ? AND content_hash <> '' LIMIT 1",
+                )
+                .bind(&hash)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(|error| error.to_string())?
+                .map(|row| row.try_get::<i64, _>("id"))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+                if duplicate.is_some() {
+                    continue;
+                }
+                batch_hashes.insert(hash.clone());
+            }
+
             let existing: Option<i64> =
                 sqlx::query("SELECT id FROM ts_ai_knowledge WHERE title = ? LIMIT 1")
                     .bind(&normalized.title)
@@ -173,12 +288,15 @@ impl KnowledgeStore {
             let id = if let Some(id) = existing {
                 sqlx::query(
                     "UPDATE ts_ai_knowledge SET session_id = ?, kind = ?, content = ?, tags = ?, \
-                     updated_at = ? WHERE id = ?",
+                     origin = ?, operator = ?, content_hash = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(source_session)
                 .bind(KnowledgeKind::parse(&normalized.kind).as_str())
                 .bind(&normalized.content)
                 .bind(&normalized.tags)
+                .bind(origin.as_str())
+                .bind(operator)
+                .bind(&hash)
                 .bind(now)
                 .bind(id)
                 .execute(&mut *transaction)
@@ -188,14 +306,18 @@ impl KnowledgeStore {
             } else {
                 let result = sqlx::query(
                     "INSERT INTO ts_ai_knowledge \
-                     (session_id, kind, title, content, tags, created_at, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (session_id, kind, title, content, tags, origin, operator, content_hash, \
+                      created_at, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(source_session)
                 .bind(KnowledgeKind::parse(&normalized.kind).as_str())
                 .bind(&normalized.title)
                 .bind(&normalized.content)
                 .bind(&normalized.tags)
+                .bind(origin.as_str())
+                .bind(operator)
+                .bind(&hash)
                 .bind(now)
                 .bind(now)
                 .execute(&mut *transaction)
@@ -328,7 +450,26 @@ fn entry_from_row(row: &SqliteRow) -> Result<KnowledgeEntry, sqlx::Error> {
         tags: row.try_get("tags")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
+        origin: row.try_get("origin")?,
+        operator: row.try_get("operator")?,
     })
+}
+
+/// 自动蒸馏的质量门槛：标题要有信息量，正文要能复述出具体内容。
+fn passes_auto_gate(entry: &NewKnowledge) -> bool {
+    entry.title.chars().count() >= MIN_AUTO_TITLE_CHARS
+        && entry.content.chars().count() >= MIN_AUTO_CONTENT_CHARS
+}
+
+/// 计算正文的稳定内容哈希，用于跨轮去重。
+///
+/// 只取 SHA-256 前 [`CONTENT_HASH_BYTES`] 字节：碰撞概率对 500 条上限的
+/// 知识库可以忽略，同时让索引保持紧凑。
+fn content_hash(content: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(content.as_bytes());
+    digest.iter().take(CONTENT_HASH_BYTES).map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// 校验并裁剪单条候选，返回可直接落库的副本。
@@ -501,9 +642,10 @@ mod tests {
     async fn insert_then_list_round_trip() {
         let store = store().await;
         let written = store
-            .insert_many(
+            .insert_manual(
                 Some("session-a"),
                 &[candidate("目标主机", "10.10.10.7 是 Ubuntu 22.04", "linux,主机")],
+                "tester",
             )
             .await
             .expect("写入应成功");
@@ -519,11 +661,11 @@ mod tests {
     async fn same_title_updates_instead_of_duplicating() {
         let store = store().await;
         store
-            .insert_many(None, &[candidate("目标主机", "旧内容", "")])
+            .insert_manual(None, &[candidate("目标主机", "旧内容", "")], "tester")
             .await
             .expect("首次写入应成功");
         store
-            .insert_many(None, &[candidate("目标主机", "新内容", "")])
+            .insert_manual(None, &[candidate("目标主机", "新内容", "")], "tester")
             .await
             .expect("二次写入应成功");
 
@@ -536,12 +678,13 @@ mod tests {
     async fn search_prefers_title_hit() {
         let store = store().await;
         store
-            .insert_many(
+            .insert_manual(
                 None,
                 &[
                     candidate("端口转发", "使用 ssh -L 做本地转发", "网络"),
                     candidate("磁盘清理", "端口转发配置占用了磁盘", ""),
                 ],
+                "tester",
             )
             .await
             .expect("写入应成功");
@@ -555,7 +698,7 @@ mod tests {
     async fn search_without_hit_returns_empty() {
         let store = store().await;
         store
-            .insert_many(None, &[candidate("磁盘清理", "清理 target 目录", "")])
+            .insert_manual(None, &[candidate("磁盘清理", "清理 target 目录", "")], "tester")
             .await
             .expect("写入应成功");
         assert!(store.search("完全无关的词汇组合", 5).await.expect("检索应成功").is_empty());
@@ -564,8 +707,10 @@ mod tests {
     #[tokio::test]
     async fn delete_reports_missing_id() {
         let store = store().await;
-        let written =
-            store.insert_many(None, &[candidate("可删除", "正文", "")]).await.expect("写入应成功");
+        let written = store
+            .insert_manual(None, &[candidate("可删除", "正文", "")], "tester")
+            .await
+            .expect("写入应成功");
         assert!(store.delete(written[0].id).await.expect("删除应成功"));
         assert!(!store.delete(written[0].id).await.expect("重复删除应成功但返回 false"));
     }
@@ -574,10 +719,87 @@ mod tests {
     async fn empty_title_is_rejected() {
         let store = store().await;
         let error = store
-            .insert_many(None, &[candidate("   ", "正文", "")])
+            .insert_manual(None, &[candidate("   ", "正文", "")], "tester")
             .await
             .expect_err("空标题必须失败");
         assert!(error.contains("标题"));
+    }
+
+    #[tokio::test]
+    async fn manual_entry_records_origin_and_operator() {
+        let store = store().await;
+        let written = store
+            .insert_manual(
+                None,
+                &[candidate("目标主机", "10.10.10.7 是 Ubuntu 22.04", "")],
+                "alice",
+            )
+            .await
+            .expect("写入应成功");
+        assert_eq!(written[0].origin, "manual");
+        assert_eq!(written[0].operator, "alice");
+    }
+
+    #[tokio::test]
+    async fn auto_insert_filters_low_quality_entries() {
+        let store = store().await;
+        let good_content = "目标主机 10.10.10.7 运行 Ubuntu 22.04，SSH 端口已改为 55555。";
+        let written = store
+            .insert_auto(
+                Some("session-auto"),
+                &[
+                    // 标题只有 5 个字，低于自动门槛。
+                    candidate("主机信息", good_content, ""),
+                    // 正文不足 30 字，没有可复述的操作细节。
+                    candidate("重启以后服务恢复正常", "已确认", ""),
+                    candidate("目标主机系统版本", good_content, "linux"),
+                ],
+                "alice",
+            )
+            .await
+            .expect("写入应成功");
+        assert_eq!(written.len(), 1, "只有通过质量门槛的条目应入库");
+        assert_eq!(written[0].origin, "auto");
+        assert_eq!(written[0].operator, "alice");
+    }
+
+    #[tokio::test]
+    async fn auto_insert_caps_entries_per_round() {
+        let store = store().await;
+        let entries: Vec<NewKnowledge> = (0..5)
+            .map(|index| {
+                candidate(
+                    &format!("自动条目编号{index}"),
+                    &format!(
+                        "第 {index} 条正文：这是一段足够长的内容，用于验证自动蒸馏每轮最多写入三条的上限。"
+                    ),
+                    "",
+                )
+            })
+            .collect();
+        let written =
+            store.insert_auto(Some("session-cap"), &entries, "alice").await.expect("写入应成功");
+        assert_eq!(written.len(), MAX_AUTO_ENTRIES);
+    }
+
+    #[tokio::test]
+    async fn auto_insert_dedupes_same_content() {
+        let store = store().await;
+        let content = "目标主机 10.10.10.7 运行 Ubuntu 22.04，SSH 端口已改为 55555。";
+        let first = store
+            .insert_auto(Some("session-a"), &[candidate("目标主机系统版本", content, "")], "alice")
+            .await
+            .expect("首次写入应成功");
+        assert_eq!(first.len(), 1);
+
+        let second = store
+            .insert_auto(Some("session-b"), &[candidate("另一条同内容标题", content, "")], "alice")
+            .await
+            .expect("重复写入应成功");
+        assert!(second.is_empty(), "相同正文必须被内容哈希去重");
+
+        let listed = store.list(None, 10).await.expect("列表应成功");
+        assert_eq!(listed.len(), 1);
     }
 
     #[test]

@@ -198,6 +198,8 @@ Ai {
 
     MaxToolRounds  = 40
     RunTimeoutSec  = 1800
+    # 成功且有工具调用的回合结束后自动蒸馏知识；不需要可改为 false。
+    AutoDistill    = true
 }
 ```
 

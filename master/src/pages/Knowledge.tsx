@@ -167,7 +167,7 @@ export function Knowledge() {
           <span className="panel-title">
             <IconInbox className="i-14" /> 知识库
           </span>
-          <span className="knowledge-subtitle">会话蒸馏后确认入库的长期经验</span>
+          <span className="knowledge-subtitle">人工确认与成功回合自动沉淀的长期经验</span>
         </div>
         <div className="panel-actions">
           <label className="search-box is-compact">
@@ -244,7 +244,7 @@ export function Knowledge() {
             <h3>{entries.length === 0 ? "知识库还是空的" : "没有匹配的知识"}</h3>
             <p>
               {entries.length === 0
-                ? "在 AI 对话里点「蒸馏本会话」，勾选候选并确认后即可入库。"
+                ? "成功回合结束时会自动沉淀少量知识；也可以在 AI 对话里点「蒸馏本会话」人工确认后入库。"
                 : "换个关键词，或切换上方的类型筛选。"}
             </p>
           </div>
@@ -257,6 +257,11 @@ export function Knowledge() {
                   <span className="knowledge-kind" data-kind={entry.kind.trim().toLowerCase()}>
                     {knowledgeKindLabel(entry.kind)}
                   </span>
+                  {entry.origin === "auto" ? (
+                    <span className="knowledge-origin" title="成功回合结束后自动蒸馏入库">
+                      自动
+                    </span>
+                  ) : null}
                   <h3 className="knowledge-title">{entry.title}</h3>
                   <button
                     type="button"
@@ -274,6 +279,8 @@ export function Knowledge() {
 
                 <div className="knowledge-meta">
                   <span>更新 {formatUpdated(entry.updated_at)}</span>
+                  <span>{entry.origin === "auto" ? "自动蒸馏" : "人工确认"}</span>
+                  {entry.operator ? <span>操作员 {entry.operator}</span> : null}
                   {entry.session_id ? (
                     <span className="mono" title={entry.session_id}>
                       来源会话 {shortSession(entry.session_id)}

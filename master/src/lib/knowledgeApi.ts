@@ -36,6 +36,10 @@ export interface KnowledgeEntry {
   created_at: number;
   /** 最后更新时间（Unix 毫秒）。 */
   updated_at: number;
+  /** 条目来源：manual=人工确认，auto=回合结束自动蒸馏。 */
+  origin: string;
+  /** 写入该条目的操作员标识；旧数据为空串。 */
+  operator: string;
 }
 
 /** 蒸馏出来、尚未入库的候选条目。 */

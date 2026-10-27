@@ -53,6 +53,19 @@ title（不超过 80 字）、content（不超过 1500 字）、tags（逗号分
 3. 失败经验写成 lesson，包含触发条件与规避方法。\n\
 4. 最多 10 条；没有值得长期保留的内容时输出 []。";
 
+/// 自动蒸馏系统提示词：比手工蒸馏更严格，宁缺毋滥，最多 3 条。
+const AUTO_DISTILL_SYSTEM_PROMPT: &str = "\
+你是知识蒸馏器，把一次已经成功的运维/安全操作回合提炼成可复用的长期知识。\n\
+只输出 JSON 数组，不要 markdown 代码块，不要任何解释。每项字段：\n\
+kind（fact=事实、procedure=可复现步骤、lesson=经验教训、environment=环境信息）、\n\
+title（6-80 字，必须能让未来的操作员一眼看懂主题）、\n\
+content（30-1500 字，写清具体命令、路径与结果）、tags（逗号分隔，可为空）。\n\
+要求：\n\
+1. 只记录本轮明确出现且可验证的事实与步骤，不推测、不补全。\n\
+2. 密码、token、私钥、Cookie 等凭证不得写入 content；只写凭证类型与存放位置。\n\
+3. 一次性的寒暄、临时输出、没有复用价值的内容一律忽略。\n\
+4. 最多 3 条；宁可输出 []，也不要凑数。";
+
 /// run 状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -602,6 +615,8 @@ pub struct AiStatusView {
     pub providers: Vec<AiProviderStatus>,
     /// 知识库是否可用（绑定数据库后为 true）。
     pub knowledge: bool,
+    /// 是否开启“成功回合结束自动蒸馏”。
+    pub auto_distill: bool,
 }
 
 /// 内置 AI 运行时：供应商目录、run 表、会话表。
@@ -883,12 +898,16 @@ impl AiRuntime {
         &self,
         session_id: Option<String>,
         entries: Vec<NewKnowledge>,
+        operator: &str,
     ) -> Result<Vec<KnowledgeEntry>, AiRunError> {
         if let Some(id) = session_id.as_deref() {
             ChatSessionStore::validate_session_id(id).map_err(AiRunError::InvalidSessionId)?;
         }
         let store = self.require_knowledge_store()?;
-        store.insert_many(session_id.as_deref(), &entries).await.map_err(AiRunError::Internal)
+        store
+            .insert_manual(session_id.as_deref(), &entries, operator)
+            .await
+            .map_err(AiRunError::Internal)
     }
 
     /// 删除一条知识；返回是否真的删掉了。
@@ -985,6 +1004,7 @@ impl AiRuntime {
                 })
                 .collect(),
             knowledge: self.knowledge_available(),
+            auto_distill: self.config.as_ref().is_some_and(|config| config.auto_distill),
         }
     }
 
@@ -1289,6 +1309,8 @@ async fn drive(
     }
 
     let mut messages = history;
+    // 记录本轮起始位置：自动蒸馏只看本轮，不重复处理历史消息。
+    let round_start = messages.len();
     messages.push(ChatMessage::user_text(instruction.clone()));
 
     let timeout = Duration::from_secs(config.run_timeout_sec);
@@ -1347,10 +1369,38 @@ async fn drive(
         ),
     };
 
+    // 自动蒸馏只处理“成功 + 至少一次工具调用”的回合：纯聊天没有操作经验可记。
+    let auto_distill_input = if status == RunStatus::Done && config.auto_distill {
+        session_id.as_ref().and_then(|id| {
+            let round = final_messages.get(round_start..).unwrap_or(&final_messages);
+            if has_tool_use(round) {
+                Some((id.clone(), render_transcript(round, MAX_DISTILL_TRANSCRIPT_CHARS)))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
     if let Some(id) = session_id {
         if !final_messages.is_empty() {
             remember_session(&sessions, chat_store.as_ref(), id, final_messages).await;
         }
+    }
+
+    // 后台蒸馏不阻塞 Done 事件：先让操作员看到本轮结果，再慢慢沉淀知识。
+    if let Some((id, transcript)) = auto_distill_input
+        && let Some(store) = knowledge_store.clone()
+    {
+        let provider = Arc::clone(&provider);
+        let model = model.clone();
+        let operator = operator.clone();
+        let run_id = run_id.clone();
+        tokio::spawn(async move {
+            distill_round_in_background(provider, model, id, operator, run_id, store, transcript)
+                .await;
+        });
     }
 
     {
@@ -1365,6 +1415,58 @@ async fn drive(
         handle.emit(RunEventBody::Error { code: error_code(status).to_owned(), message }).await;
     }
     handle.emit(RunEventBody::Done { status, output }).await;
+}
+
+/// 本轮是否发生过至少一次工具调用。
+///
+/// 纯聊天回合没有可复用的操作经验，自动蒸馏直接跳过。
+fn has_tool_use(messages: &[ChatMessage]) -> bool {
+    messages.iter().any(|message| {
+        message.blocks.iter().any(|block| matches!(block, MessageBlock::ToolUse { .. }))
+    })
+}
+
+/// 后台自动蒸馏一个成功回合；任何失败只记 warn，绝不影响 run 结果。
+async fn distill_round_in_background(
+    provider: Arc<ProviderClient>,
+    model: String,
+    session_id: String,
+    operator: String,
+    run_id: String,
+    store: KnowledgeStore,
+    transcript: String,
+) {
+    let messages =
+        vec![ChatMessage::user_text(format!("以下是需要蒸馏的会话记录：\n\n{transcript}"))];
+    let mut ignore = |_delta: &str| {};
+    let turn = match provider
+        .complete_turn(&model, AUTO_DISTILL_SYSTEM_PROMPT, &messages, &[], &mut ignore)
+        .await
+    {
+        Ok(turn) => turn,
+        Err(error) => {
+            warn!(run_id = %run_id, %error, "自动蒸馏调用失败");
+            return;
+        }
+    };
+    let candidates = match knowledge::parse_candidates(&turn.text) {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            warn!(run_id = %run_id, %error, "自动蒸馏结果解析失败");
+            return;
+        }
+    };
+    match store.insert_auto(Some(&session_id), &candidates, &operator).await {
+        Ok(written) => info!(
+            run_id = %run_id,
+            session_id = %session_id,
+            operator = %operator,
+            candidates = candidates.len(),
+            written = written.len(),
+            "自动蒸馏完成"
+        ),
+        Err(error) => warn!(run_id = %run_id, %error, "自动蒸馏入库失败"),
+    }
 }
 
 /// 把历史消息压成蒸馏输入；超长时保留最近的部分。
@@ -1524,6 +1626,26 @@ impl EventStreamState {
 mod tests {
     use super::*;
     use crate::database::Database;
+
+    /// 只有发生过工具调用的回合才值得自动蒸馏；纯聊天必须跳过。
+    #[test]
+    fn only_tool_rounds_are_distilled() {
+        let plain = vec![
+            ChatMessage::user_text("你好"),
+            ChatMessage::assistant_text("你好，有什么可以帮你？"),
+        ];
+        assert!(!has_tool_use(&plain));
+
+        let with_tool = vec![ChatMessage {
+            role: ChatRole::Assistant,
+            blocks: vec![MessageBlock::ToolUse {
+                id: "call-1".to_owned(),
+                name: "agent_exec".to_owned(),
+                input: json!({ "AgentID": "abc" }),
+            }],
+        }];
+        assert!(has_tool_use(&with_tool));
+    }
 
     /// 落盘的历史必须能被运行时读回；这是“重启后模型还记得”的关键路径。
     #[tokio::test]

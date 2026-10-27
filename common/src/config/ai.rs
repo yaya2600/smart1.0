@@ -84,6 +84,13 @@ pub struct AiConfig {
         default = "default_run_timeout_sec"
     )]
     pub run_timeout_sec: u64,
+    /// 是否在“成功且有工具调用”的回合结束后自动蒸馏知识；默认开启。
+    #[serde(
+        rename = "AutoDistill",
+        alias = "auto_distill",
+        default = "default_auto_distill"
+    )]
+    pub auto_distill: bool,
 }
 
 /// 默认协议类型：OpenAI 兼容。
@@ -114,4 +121,9 @@ fn default_max_tool_rounds() -> u32 {
 /// 默认 run 超时：30 分钟。
 fn default_run_timeout_sec() -> u64 {
     1800
+}
+
+/// 默认开启自动蒸馏：成功回合的操作经验直接沉淀，不需要人工再点一次。
+fn default_auto_distill() -> bool {
+    true
 }

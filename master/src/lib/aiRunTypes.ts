@@ -114,6 +114,8 @@ export interface AiStatus {
   providers: AiProvider[];
   /** 是否已绑定知识库：为 false 时蒸馏与检索都不可用。 */
   knowledge: boolean;
+  /** 是否开启“成功回合结束自动蒸馏”。 */
+  auto_distill: boolean;
 }
 
 /** 一次工具调用在界面上的折叠卡片。 */

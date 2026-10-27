@@ -242,6 +242,7 @@ function makeStatus(
     default_provider: defaultProvider,
     providers,
     knowledge: true,
+    auto_distill: true,
   };
 }
 
