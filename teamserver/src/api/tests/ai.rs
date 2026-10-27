@@ -95,3 +95,59 @@ async fn missing_run_events_returns_404() {
     let body = read_json(response).await;
     assert_eq!(body["error"]["code"], "run_not_found");
 }
+
+/// 只读角色不能启动 AI run：这是 P0 的入口闸门。
+#[tokio::test]
+async fn analyst_cannot_start_ai_run() {
+    let app = test_router(Some((60, "ai-analyst", "secret-analyst", OperatorRole::Analyst))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/runs")
+                .header(API_KEY_HEADER, "secret-analyst")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"instruction":"用 workspace_shell 执行 id"}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = read_json(response).await;
+    assert_eq!(body["error"]["code"], "forbidden");
+}
+
+/// 只读角色可以看 AI 状态，但不能写知识库。
+#[tokio::test]
+async fn analyst_can_read_ai_status_but_cannot_write_knowledge() {
+    let app = test_router(Some((60, "ai-analyst", "secret-analyst", OperatorRole::Analyst))).await;
+
+    let status = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ai/status")
+                .header(API_KEY_HEADER, "secret-analyst")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(status.status(), StatusCode::OK);
+
+    let insert = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/knowledge")
+                .header(API_KEY_HEADER, "secret-analyst")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"entries":[]}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(insert.status(), StatusCode::FORBIDDEN);
+}

@@ -42,6 +42,12 @@ mod tests {
     use super::*;
     use crate::api::session::SessionCredential;
     use crate::{api_routes, app::build_test_state};
+    use red_cell_common::config::OperatorRole;
+
+    /// 单元测试统一用 admin 发起者，只验证工具自身行为，不验证角色门禁。
+    fn admin_context() -> tools::ToolContext<'static> {
+        tools::ToolContext { operator: "test-key", role: OperatorRole::Admin }
+    }
 
     /// 内部工具面固定为 9 个：5 个团队工具 + 4 个本机工作区工具。
     #[test]
@@ -91,10 +97,39 @@ mod tests {
             SessionCredential::ApiKey("test-key".to_owned()),
         );
 
-        let error = tools::call(&api, "definitely_not_a_tool", &serde_json::json!({}))
-            .await
-            .expect_err("未知工具应失败");
+        let error =
+            tools::call(&api, &admin_context(), "definitely_not_a_tool", &serde_json::json!({}))
+                .await
+                .expect_err("未知工具应失败");
         assert_eq!(error.code, "INVALID_ARGS");
+    }
+
+    /// AI 权限不得超过发起者：非 admin 角色一律拿不到宿主机工具。
+    #[tokio::test]
+    async fn workspace_tools_require_admin_role() {
+        let state = build_test_state().await;
+        let router =
+            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
+        let api = SessionApi::new(
+            router,
+            SocketAddr::from(([127, 0, 0, 1], 40000)),
+            SessionCredential::ApiKey("test-key".to_owned()),
+        );
+
+        for role in [OperatorRole::Analyst, OperatorRole::Operator] {
+            let context = tools::ToolContext { operator: "test-key", role };
+            for name in [
+                TOOL_WORKSPACE_SHELL,
+                TOOL_WORKSPACE_READ,
+                TOOL_WORKSPACE_WRITE,
+                TOOL_WORKSPACE_EDIT,
+            ] {
+                let error = tools::call(&api, &context, name, &serde_json::json!({}))
+                    .await
+                    .expect_err("非 admin 角色不应拿到宿主机工具");
+                assert_eq!(error.code, "PERMISSION_DENIED", "{role:?} 调用 {name}");
+            }
+        }
     }
 
     /// 通用通道能透传查询命令。
@@ -109,10 +144,14 @@ mod tests {
             SessionCredential::ApiKey("test-key".to_owned()),
         );
 
-        let outcome =
-            tools::call(&api, TOOL_TEAMSERVER_API, &serde_json::json!({"command": "agent.list"}))
-                .await
-                .expect("teamserver_api agent.list");
+        let outcome = tools::call(
+            &api,
+            &admin_context(),
+            TOOL_TEAMSERVER_API,
+            &serde_json::json!({"command": "agent.list"}),
+        )
+        .await
+        .expect("teamserver_api agent.list");
 
         assert_eq!(outcome.structured.get("command"), Some(&serde_json::json!("agent.list")));
         assert!(outcome.structured.get("result").is_some_and(serde_json::Value::is_array));
@@ -132,6 +171,7 @@ mod tests {
 
         let unknown = tools::call(
             &api,
+            &admin_context(),
             TOOL_TEAMSERVER_API,
             &serde_json::json!({"command": "internal.secret"}),
         )
@@ -141,6 +181,7 @@ mod tests {
 
         let bad_args = tools::call(
             &api,
+            &admin_context(),
             TOOL_TEAMSERVER_API,
             &serde_json::json!({"command": "agent.list", "args": []}),
         )

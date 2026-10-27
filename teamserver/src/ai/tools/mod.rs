@@ -21,7 +21,10 @@ pub mod listener;
 pub mod transfer;
 pub mod workspace;
 
+use red_cell_common::config::OperatorRole;
 use serde_json::{Value, json};
+
+use crate::rbac::{Permission, role_grants};
 
 use super::session::SessionApi;
 use super::types::{ToolDefinition, ToolError, ToolOutcome};
@@ -301,8 +304,46 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ]
 }
 
+/// 一次工具调用的发起者上下文。
+///
+/// 只携带「谁在发起」，不携带凭据：凭据仍在 [`SessionApi`] 里，工具本身
+/// 拿不到也不应该拿到 API key。`role` 用于把 AI 能力限制在发起者角色内。
+pub struct ToolContext<'a> {
+    /// 发起者的 API key 标识，用于错误信息与日志关联。
+    pub operator: &'a str,
+    /// 发起者的角色。
+    pub role: OperatorRole,
+}
+
+/// 宿主机级工具：直接在 teamserver 所在机器上执行命令或读写文件。
+///
+/// 这些工具不受 REST 路由的 RBAC 约束，因此必须在分发前显式校验角色；
+/// 与「管理 teamserver 本身」对齐，要求 [`Permission::Admin`]。
+fn requires_admin(name: &str) -> bool {
+    matches!(
+        name,
+        TOOL_WORKSPACE_SHELL | TOOL_WORKSPACE_READ | TOOL_WORKSPACE_WRITE | TOOL_WORKSPACE_EDIT
+    )
+}
+
 /// 分发一次工具调用。
-pub async fn call(api: &SessionApi, name: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
+pub async fn call(
+    api: &SessionApi,
+    context: &ToolContext<'_>,
+    name: &str,
+    args: &Value,
+) -> Result<ToolOutcome, ToolError> {
+    // AI 不能超过发起者：只读角色永远拿不到宿主机 shell / 文件读写。
+    if requires_admin(name) && !role_grants(context.role, Permission::Admin) {
+        return Err(ToolError::new(
+            "PERMISSION_DENIED",
+            format!(
+                "工具 `{name}` 需要 admin 角色，当前操作员 `{}` 的角色是 {:?}",
+                context.operator, context.role
+            ),
+        ));
+    }
+
     match name {
         TOOL_AGENT_EXEC => exec::run(api, args).await,
         TOOL_FILE_TRANSFER => transfer::run(api, args).await,

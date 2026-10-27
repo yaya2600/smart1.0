@@ -4,6 +4,7 @@
 //! `tool_use` 都必须在同一条用户消息里回填一个 `tool_result`，即使工具
 //! 执行失败也要回填错误文本，否则下一轮请求会被上游拒绝。
 
+use red_cell_common::config::OperatorRole;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -12,7 +13,7 @@ use crate::ai::confirm::{self, CONFIRM_TOKEN_TTL_SECS};
 use crate::ai::provider::{ProviderClient, ProviderError};
 use crate::ai::run::RunHandle;
 use crate::ai::session::SessionApi;
-use crate::ai::tools;
+use crate::ai::tools::{self, ToolContext};
 use crate::ai::types::{
     AssistantTurn, ChatMessage, MessageBlock, ToolCall, ToolContent, ToolOutcome, content_to_json,
 };
@@ -68,9 +69,12 @@ pub async fn run_loop(
     handle: &RunHandle,
     confirm_secret: &[u8; 32],
     operator: &str,
+    role: OperatorRole,
     run_id: &str,
 ) -> Result<LoopOutcome, LoopError> {
     let definitions = tools::definitions();
+    // 工具权限跟随发起者：模型只能使用发起者角色本身具备的能力。
+    let tool_context = ToolContext { operator, role };
     let mut visible_text = String::new();
     // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。
     let mut last_round_text = String::new();
@@ -172,7 +176,7 @@ pub async fn run_loop(
             if handle.is_cancelled() {
                 return Err(LoopError::Cancelled);
             }
-            match tools::call(session, &call.name, &call.input).await {
+            match tools::call(session, &tool_context, &call.name, &call.input).await {
                 Ok(outcome) => {
                     let content = content_to_json(&outcome);
                     let model_text = render_for_model(&outcome);

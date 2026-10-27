@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use red_cell_common::config::{AiConfig, AiProviderConfig, Profile};
+use red_cell_common::config::{AiConfig, AiProviderConfig, OperatorRole, Profile};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, RwLock, broadcast};
@@ -379,41 +379,40 @@ impl RunHandle {
     /// 只读快照；`after` 为 `None` 时返回全部保留事件。
     pub async fn snapshot(&self, after: Option<u64>) -> RunSnapshot {
         let state = self.state.lock().await;
-        let events: Vec<RunEvent> = state
-            .events
-            .iter()
-            .filter(|event| after.is_none_or(|seq| event.seq > seq))
-            .cloned()
-            .collect();
-        RunSnapshot {
-            run_id: state.run_id.clone(),
-            operator: state.operator.clone(),
-            instruction: state.instruction.clone(),
-            provider: state.provider.clone(),
-            model: state.model.clone(),
-            status: state.status,
-            created_at_ms: state.created_at_ms,
-            updated_at_ms: state.updated_at_ms,
-            output: state.output.clone(),
-            error: state.error.clone(),
-            pending: state.pending.as_ref().map(|pending| PendingView {
-                tool: batch_tool_name(pending),
-                summary: batch_summary(&pending.calls),
-                risk: pending.risk.clone(),
-                token: pending.token.clone(),
-                expires_at_secs: pending.expires_at_secs,
-                count: pending.calls.len(),
-                items: pending
-                    .calls
-                    .iter()
-                    .map(|call| PendingItemView {
-                        tool: call.tool.clone(),
-                        summary: call.summary.clone(),
-                    })
-                    .collect(),
-            }),
-            events,
+        build_snapshot(&state, after)
+    }
+
+    /// 校验发起者后返回快照。
+    ///
+    /// # Errors
+    ///
+    /// 调用者不是本次 run 的发起人时返回 [`AiRunError::Forbidden`]。
+    pub async fn snapshot_for(
+        &self,
+        operator: &str,
+        after: Option<u64>,
+    ) -> Result<RunSnapshot, AiRunError> {
+        let state = self.state.lock().await;
+        if state.operator != operator {
+            return Err(AiRunError::Forbidden);
         }
+        Ok(build_snapshot(&state, after))
+    }
+
+    /// 校验发起者后订阅事件。
+    ///
+    /// # Errors
+    ///
+    /// 调用者不是本次 run 的发起人时返回 [`AiRunError::Forbidden`]。
+    pub async fn subscribe_for(
+        &self,
+        operator: &str,
+    ) -> Result<broadcast::Receiver<RunEvent>, AiRunError> {
+        let state = self.state.lock().await;
+        if state.operator != operator {
+            return Err(AiRunError::Forbidden);
+        }
+        Ok(self.events.subscribe())
     }
 
     /// 当前状态。
@@ -1071,6 +1070,7 @@ impl AiRuntime {
         &self,
         instruction: String,
         operator: String,
+        role: OperatorRole,
         session_id: Option<String>,
         session_api: SessionApi,
         provider: Option<String>,
@@ -1147,6 +1147,7 @@ impl AiRuntime {
                 handle,
                 session_api,
                 instruction,
+                role,
                 history,
                 session_for_task,
                 sessions,
@@ -1164,27 +1165,31 @@ impl AiRuntime {
     ///
     /// # Errors
     ///
-    /// run 不存在时返回 [`AiRunError::NotFound`]。
+    /// run 不存在时返回 [`AiRunError::NotFound`]；调用者不是发起人时返回
+    /// [`AiRunError::Forbidden`]。
     pub async fn snapshot(
         &self,
         run_id: &str,
+        operator: &str,
         after: Option<u64>,
     ) -> Result<RunSnapshot, AiRunError> {
         let handle = self.handle(run_id).await?;
-        Ok(handle.snapshot(after).await)
+        handle.snapshot_for(operator, after).await
     }
 
     /// 订阅事件。
     ///
     /// # Errors
     ///
-    /// run 不存在时返回 [`AiRunError::NotFound`]。
+    /// run 不存在时返回 [`AiRunError::NotFound`]；调用者不是发起人时返回
+    /// [`AiRunError::Forbidden`]。
     pub async fn subscribe(
         &self,
         run_id: &str,
+        operator: &str,
     ) -> Result<broadcast::Receiver<RunEvent>, AiRunError> {
         let handle = self.handle(run_id).await?;
-        Ok(handle.subscribe())
+        handle.subscribe_for(operator).await
     }
 
     /// 确认危险动作。
@@ -1257,6 +1262,45 @@ impl AiRuntime {
     }
 }
 
+/// 按当前状态构造快照；调用方负责先完成归属校验。
+fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
+    let events: Vec<RunEvent> = state
+        .events
+        .iter()
+        .filter(|event| after.is_none_or(|seq| event.seq > seq))
+        .cloned()
+        .collect();
+    RunSnapshot {
+        run_id: state.run_id.clone(),
+        operator: state.operator.clone(),
+        instruction: state.instruction.clone(),
+        provider: state.provider.clone(),
+        model: state.model.clone(),
+        status: state.status,
+        created_at_ms: state.created_at_ms,
+        updated_at_ms: state.updated_at_ms,
+        output: state.output.clone(),
+        error: state.error.clone(),
+        pending: state.pending.as_ref().map(|pending| PendingView {
+            tool: batch_tool_name(pending),
+            summary: batch_summary(&pending.calls),
+            risk: pending.risk.clone(),
+            token: pending.token.clone(),
+            expires_at_secs: pending.expires_at_secs,
+            count: pending.calls.len(),
+            items: pending
+                .calls
+                .iter()
+                .map(|call| PendingItemView {
+                    tool: call.tool.clone(),
+                    summary: call.summary.clone(),
+                })
+                .collect(),
+        }),
+        events,
+    }
+}
+
 /// 批次工具名：全部同一种工具时返回该名称，否则返回 `batch`。
 fn batch_tool_name(pending: &PendingConfirm) -> String {
     let mut names = pending.calls.iter().map(|call| call.tool.as_str());
@@ -1324,6 +1368,7 @@ async fn drive(
     handle: Arc<RunHandle>,
     session: SessionApi,
     instruction: String,
+    role: OperatorRole,
     history: Vec<ChatMessage>,
     session_id: Option<String>,
     sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
@@ -1367,6 +1412,7 @@ async fn drive(
             &handle,
             &confirm_secret,
             &operator,
+            role,
             &run_id,
         ),
     )
@@ -1923,5 +1969,42 @@ mod tests {
             loaded[1].blocks[0],
             crate::ai::types::MessageBlock::Text(ref text) if text == "上一轮的回答"
         ));
+    }
+
+    /// 快照与事件流只对发起者开放；其他操作员拿到 Forbidden。
+    #[tokio::test]
+    async fn run_snapshot_and_events_are_owner_only() {
+        let runtime = AiRuntime::disabled();
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let handle = Arc::new(RunHandle {
+            state: Mutex::new(RunState {
+                run_id: "run-owner".to_owned(),
+                operator: "alice".to_owned(),
+                instruction: "列出 agent".to_owned(),
+                provider: "test".to_owned(),
+                model: "test".to_owned(),
+                status: RunStatus::Running,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                output: String::new(),
+                error: None,
+                pending: None,
+                events: Vec::new(),
+                next_seq: 0,
+            }),
+            events,
+            cancelled: AtomicBool::new(false),
+            auto_approved: RwLock::new(HashSet::new()),
+            notify: Notify::new(),
+        });
+        runtime.runs.write().await.insert("run-owner".to_owned(), handle);
+
+        assert!(matches!(
+            runtime.snapshot("run-owner", "bob", None).await,
+            Err(AiRunError::Forbidden)
+        ));
+        assert!(runtime.snapshot("run-owner", "alice", None).await.is_ok());
+        assert!(matches!(runtime.subscribe("run-owner", "bob").await, Err(AiRunError::Forbidden)));
+        assert!(runtime.subscribe("run-owner", "alice").await.is_ok());
     }
 }

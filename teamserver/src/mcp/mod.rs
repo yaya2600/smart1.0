@@ -161,7 +161,7 @@ async fn dispatch(
         "resources/list" => Ok(surface::resource_list()),
         "resources/templates/list" => Ok(surface::resource_templates()),
         "resources/read" => {
-            surface::read_resource(state, client_ip, credential, &request.params).await
+            surface::read_resource(state, identity, client_ip, credential, &request.params).await
         }
         "prompts/list" => Ok(json!({ "prompts": [] })),
         "logging/setLevel" => Ok(json!({})),

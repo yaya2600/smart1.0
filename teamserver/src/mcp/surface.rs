@@ -16,7 +16,7 @@ use tracing::warn;
 
 use crate::ai::run::{AiRuntime, RunSnapshot, RunStatus};
 use crate::ai::session::SessionApi;
-use crate::ai::tools::{self, TOOL_AGENT_EXEC, TOOL_FILE_TRANSFER};
+use crate::ai::tools::{self, TOOL_AGENT_EXEC, TOOL_FILE_TRANSFER, ToolContext};
 use crate::ai::types::{ToolDefinition, ToolError, content_to_json};
 use crate::api::ApiIdentity;
 use crate::api::api_routes;
@@ -151,7 +151,9 @@ pub async fn call_tool(
     match name {
         TOOL_AGENT_EXEC | TOOL_FILE_TRANSFER => {
             let api = session_api(state, client_ip, credential.clone());
-            Ok(outcome_to_json(tools::call(&api, name, &arguments).await))
+            // 直连 MCP 的调用同样遵守发起者角色，不能比 REST 路径更宽松。
+            let context = ToolContext { operator: &identity.key_id, role: identity.role };
+            Ok(outcome_to_json(tools::call(&api, &context, name, &arguments).await))
         }
         TOOL_RUN_TASK => {
             Ok(match run_task(state, identity, credential, client_ip, &arguments).await {
@@ -212,6 +214,7 @@ async fn run_task(
                 .start(
                     instruction.to_owned(),
                     identity.key_id.clone(),
+                    identity.role,
                     session_id,
                     api,
                     provider,
@@ -230,14 +233,19 @@ async fn run_task(
                 return Ok(snapshot_to_json(snapshot));
             }
 
-            let snapshot =
-                wait_for_run(ai.as_ref(), &snapshot.run_id, Duration::from_secs(timeout)).await?;
+            let snapshot = wait_for_run(
+                ai.as_ref(),
+                &snapshot.run_id,
+                &identity.key_id,
+                Duration::from_secs(timeout),
+            )
+            .await?;
             Ok(snapshot_to_json(snapshot))
         }
         ACTION_STATUS => {
             let run_id = require_run_id(arguments)?;
             let after = arguments.get("after").and_then(Value::as_u64);
-            let snapshot = ai.snapshot(run_id, after).await.map_err(ai_error)?;
+            let snapshot = ai.snapshot(run_id, &identity.key_id, after).await.map_err(ai_error)?;
             Ok(snapshot_to_json(snapshot))
         }
         ACTION_CANCEL => {
@@ -279,11 +287,12 @@ fn require_run_id(arguments: &Value) -> Result<&str, ToolError> {
 async fn wait_for_run(
     ai: &AiRuntime,
     run_id: &str,
+    operator: &str,
     timeout: Duration,
 ) -> Result<RunSnapshot, ToolError> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        let snapshot = ai.snapshot(run_id, None).await.map_err(ai_error)?;
+        let snapshot = ai.snapshot(run_id, operator, None).await.map_err(ai_error)?;
         if snapshot.status.is_terminal() || snapshot.status == RunStatus::WaitingConfirm {
             return Ok(snapshot);
         }
@@ -364,6 +373,7 @@ pub fn resource_templates() -> Value {
 /// 处理 `resources/read`。
 pub async fn read_resource(
     state: &TeamserverState,
+    identity: &ApiIdentity,
     client_ip: SocketAddr,
     credential: &SessionCredential,
     params: &Value,
@@ -389,7 +399,7 @@ pub async fn read_resource(
         let snapshot = state
             .api
             .ai_runtime()
-            .snapshot(run_id, None)
+            .snapshot(run_id, &identity.key_id, None)
             .await
             .map_err(|error| RpcFailure::resource_not_found(error.to_string()))?;
         let data = serde_json::to_value(&snapshot)

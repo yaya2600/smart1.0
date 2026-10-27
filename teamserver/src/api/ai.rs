@@ -1,8 +1,9 @@
 //! 内置 AI 的 REST 控制面。
 //!
 //! master 用这里的接口发起自然语言任务、轮询/订阅事件、确认危险动作。
-//! 所有路由都挂在 `/api/v1` 的鉴权中间件之后，因此 `Extension<ApiIdentity>`
-//! 与 `Extension<SessionCredential>` 一定来自真实登录身份；AI 自己不会成为
+//! 所有路由都挂在 `/api/v1` 的鉴权中间件之后，并逐个挂载 RBAC 守卫：
+//! 读接口用 `ReadApiAccess`，会改动 run 或知识库的接口用 `TaskAgentApiAccess`。
+//! `Extension<SessionCredential>` 一定来自真实登录身份；AI 自己不会成为
 //! 独立的审计主体。
 
 use std::collections::VecDeque;
@@ -27,7 +28,7 @@ use crate::ai::run::{AiRunError, RunEvent, RunEventBody};
 use crate::ai::session::SessionApi;
 use crate::api::errors::json_error_response;
 use crate::api::session::SessionCredential;
-use crate::api::{ApiIdentity, api_routes};
+use crate::api::{ReadApiAccess, TaskAgentApiAccess, api_routes};
 use crate::app::TeamserverState;
 
 /// SSE 心跳间隔。
@@ -64,7 +65,7 @@ pub(crate) struct ConfirmRequest {
 /// `POST /ai/runs`：启动一次后台 run。
 pub(crate) async fn start_run(
     State(state): State<TeamserverState>,
-    Extension(identity): Extension<ApiIdentity>,
+    access: TaskAgentApiAccess,
     Extension(credential): Extension<SessionCredential>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     body: Result<Json<StartRunRequest>, JsonRejection>,
@@ -94,7 +95,8 @@ pub(crate) async fn start_run(
         .ai_runtime()
         .start(
             body.instruction,
-            identity.key_id,
+            access.key_id.clone(),
+            access.role,
             body.session_id,
             session,
             body.provider,
@@ -110,10 +112,11 @@ pub(crate) async fn start_run(
 /// `GET /ai/runs/{run_id}`：读取快照。
 pub(crate) async fn get_run(
     State(state): State<TeamserverState>,
+    access: ReadApiAccess,
     Path(run_id): Path<String>,
     Query(query): Query<SnapshotQuery>,
 ) -> Response {
-    match state.api.ai_runtime().snapshot(&run_id, query.after).await {
+    match state.api.ai_runtime().snapshot(&run_id, &access.key_id, query.after).await {
         Ok(snapshot) => Json(snapshot).into_response(),
         Err(error) => ai_error_response(error),
     }
@@ -125,15 +128,16 @@ pub(crate) async fn get_run(
 /// 再转发实时事件。终态事件发送完即关闭连接。
 pub(crate) async fn run_events(
     State(state): State<TeamserverState>,
+    access: ReadApiAccess,
     Path(run_id): Path<String>,
     Query(query): Query<SnapshotQuery>,
 ) -> Response {
     let ai = state.api.ai_runtime();
-    let receiver = match ai.subscribe(&run_id).await {
+    let receiver = match ai.subscribe(&run_id, &access.key_id).await {
         Ok(receiver) => receiver,
         Err(error) => return ai_error_response(error),
     };
-    let snapshot = match ai.snapshot(&run_id, query.after).await {
+    let snapshot = match ai.snapshot(&run_id, &access.key_id, query.after).await {
         Ok(snapshot) => snapshot,
         Err(error) => return ai_error_response(error),
     };
@@ -182,7 +186,7 @@ pub(crate) async fn run_events(
 /// `POST /ai/runs/{run_id}/confirm`：确认危险动作。
 pub(crate) async fn confirm_run(
     State(state): State<TeamserverState>,
-    Extension(identity): Extension<ApiIdentity>,
+    access: TaskAgentApiAccess,
     Path(run_id): Path<String>,
     body: Result<Json<ConfirmRequest>, JsonRejection>,
 ) -> Response {
@@ -200,7 +204,7 @@ pub(crate) async fn confirm_run(
     match state
         .api
         .ai_runtime()
-        .confirm(&run_id, &identity.key_id, &body.token, approve_for_run)
+        .confirm(&run_id, &access.key_id, &body.token, approve_for_run)
         .await
     {
         Ok(snapshot) => Json(snapshot).into_response(),
@@ -211,17 +215,20 @@ pub(crate) async fn confirm_run(
 /// `POST /ai/runs/{run_id}/cancel`：取消 run。
 pub(crate) async fn cancel_run(
     State(state): State<TeamserverState>,
-    Extension(identity): Extension<ApiIdentity>,
+    access: TaskAgentApiAccess,
     Path(run_id): Path<String>,
 ) -> Response {
-    match state.api.ai_runtime().cancel(&run_id, &identity.key_id).await {
+    match state.api.ai_runtime().cancel(&run_id, &access.key_id).await {
         Ok(snapshot) => Json(snapshot).into_response(),
         Err(error) => ai_error_response(error),
     }
 }
 
 /// `GET /ai/status`：给 master 判断是否显示 AI 入口。
-pub(crate) async fn get_status(State(state): State<TeamserverState>) -> Response {
+pub(crate) async fn get_status(
+    State(state): State<TeamserverState>,
+    _access: ReadApiAccess,
+) -> Response {
     Json(state.api.ai_runtime().status_view()).into_response()
 }
 
@@ -256,6 +263,7 @@ pub(crate) struct DistillRequest {
 /// `GET /ai/knowledge`：列表与关键词检索。
 pub(crate) async fn list_knowledge(
     State(state): State<TeamserverState>,
+    _access: ReadApiAccess,
     Query(query): Query<KnowledgeQuery>,
 ) -> Response {
     /// 未指定条数时的默认返回量。
@@ -274,7 +282,7 @@ pub(crate) async fn list_knowledge(
 /// `POST /ai/knowledge`：批量写入候选条目。
 pub(crate) async fn insert_knowledge(
     State(state): State<TeamserverState>,
-    Extension(identity): Extension<ApiIdentity>,
+    access: TaskAgentApiAccess,
     body: Result<Json<InsertKnowledgeRequest>, JsonRejection>,
 ) -> Response {
     let Json(body) = match body {
@@ -290,11 +298,11 @@ pub(crate) async fn insert_knowledge(
     match state
         .api
         .ai_runtime()
-        .knowledge_insert(body.session_id, body.entries, &identity.key_id)
+        .knowledge_insert(body.session_id, body.entries, &access.key_id)
         .await
     {
         Ok(entries) => {
-            info!(operator = %identity.key_id, count = entries.len(), "写入 AI 知识库");
+            info!(operator = %access.key_id, count = entries.len(), "写入 AI 知识库");
             Json(json!({ "entries": entries })).into_response()
         }
         Err(error) => ai_error_response(error),
@@ -304,12 +312,12 @@ pub(crate) async fn insert_knowledge(
 /// `DELETE /ai/knowledge/{id}`：删除单条知识。
 pub(crate) async fn delete_knowledge(
     State(state): State<TeamserverState>,
-    Extension(identity): Extension<ApiIdentity>,
+    access: TaskAgentApiAccess,
     Path(id): Path<i64>,
 ) -> Response {
     match state.api.ai_runtime().knowledge_delete(id).await {
         Ok(deleted) => {
-            info!(operator = %identity.key_id, id, deleted, "删除 AI 知识条目");
+            info!(operator = %access.key_id, id, deleted, "删除 AI 知识条目");
             Json(json!({ "deleted": deleted })).into_response()
         }
         Err(error) => ai_error_response(error),
@@ -319,7 +327,7 @@ pub(crate) async fn delete_knowledge(
 /// `POST /ai/sessions/{session_id}/distill`：蒸馏会话，只返回候选。
 pub(crate) async fn distill_session(
     State(state): State<TeamserverState>,
-    Extension(identity): Extension<ApiIdentity>,
+    access: TaskAgentApiAccess,
     Path(session_id): Path<String>,
     body: Result<Json<DistillRequest>, JsonRejection>,
 ) -> Response {
@@ -336,7 +344,7 @@ pub(crate) async fn distill_session(
     match state.api.ai_runtime().distill(&session_id, request.provider, request.model).await {
         Ok(result) => {
             info!(
-                operator = %identity.key_id,
+                operator = %access.key_id,
                 session_id = %result.session_id,
                 candidates = result.entries.len(),
                 "AI 会话蒸馏返回候选"
