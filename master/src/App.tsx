@@ -19,6 +19,7 @@ import { Credentials } from "./pages/Credentials";
 import { Audit } from "./pages/Audit";
 import { Approvals } from "./pages/Approvals";
 import { AiOperator } from "./pages/AiOperator";
+import { AiChat } from "./pages/AiChat";
 import { Settings } from "./pages/Settings";
 import { About } from "./pages/About";
 import { Graph } from "./pages/Graph";
@@ -41,7 +42,7 @@ import type { ServerStatus } from "./lib/useServerStatus";
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 侧边导航路由键 → HashRouter 路径 的映射（原型 8 个主导航 + 2 个底部项）。 */
+/** 侧边导航路由键 → HashRouter 路径 的映射（11 个主导航 + 2 个底部项）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
   listener: "/listeners",
@@ -52,6 +53,7 @@ const ROUTE_BY_KEY: Record<string, string> = {
   audit: "/audit",
   approval: "/approvals",
   ai: "/ai",
+  aiChat: "/ai-chat",
   scripts: "/scripts",
   settings: "/settings",
   about: "/about",
@@ -315,6 +317,8 @@ function AppShell() {
               <Route path="/approvals" element={<Approvals />} />
               {/* AI 运行：本机调用记录 + 待审批只读概览 */}
               <Route path="/ai" element={<AiOperator />} />
+              {/* AI 对话：自然语言驱动 teamserver 自带 AI，危险动作在此确认 */}
+              <Route path="/ai-chat" element={<AiChat />} />
               <Route path="/scripts" element={<Scripts />} />
               <Route
                 path="/settings"

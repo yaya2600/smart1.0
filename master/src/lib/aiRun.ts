@@ -1,0 +1,253 @@
+// AI 对话面板的接口封装与纯函数。
+//
+// 数据源是 teamserver 的 `/api/v1/ai/*`（不是本机 ai-core）：
+// master 只发指令、渲染事件、在危险动作上点确认，不自己执行任何东西。
+//
+// 为什么用轮询而不是 SSE：Tauri 侧只有 `api_get` 这种「取完整响应」的
+// 桥接命令，没有流式读取；run 事件存在服务端内存里，按 `after=seq` 增量
+// 拉取同样能拿到完整序列，代价是 0.5-1 秒的延迟。
+import { apiGetJson, apiSendJson } from "./apiClient.ts";
+import type {
+  AiStatus,
+  ChatRunState,
+  PendingView,
+  RunEvent,
+  RunSnapshot,
+  RunStatus,
+} from "./aiRunTypes.ts";
+
+/** 轮询间隔（毫秒）：模型流式输出时足够顺滑，也不会把 teamserver 打满。 */
+export const POLL_INTERVAL_MS = 700;
+
+/** 初始状态：尚无事件。 */
+export const EMPTY_RUN_STATE: ChatRunState = {
+  status: "running",
+  text: "",
+  output: "",
+  error: null,
+  pending: null,
+  tools: [],
+  lastSeq: 0,
+};
+
+/** 读取 AI 可用性。 */
+export async function getAiStatus(): Promise<AiStatus> {
+  return apiGetJson<AiStatus>("/api/v1/ai/status");
+}
+
+/** 启动一次 run；返回初始快照。 */
+export async function startAiRun(instruction: string, sessionId?: string): Promise<RunSnapshot> {
+  return apiSendJson<RunSnapshot>("POST", "/api/v1/ai/runs", {
+    instruction,
+    session_id: sessionId ?? null,
+  });
+}
+
+/** 读取快照；after 为已应用的最大 seq。 */
+export async function getAiRun(runId: string, after?: number): Promise<RunSnapshot> {
+  const suffix = after && after > 0 ? `?after=${after}` : "";
+  return apiGetJson<RunSnapshot>(`/api/v1/ai/runs/${encodeURIComponent(runId)}${suffix}`);
+}
+
+/** 确认一次危险动作。 */
+export async function confirmAiRun(runId: string, token: string): Promise<RunSnapshot> {
+  return apiSendJson<RunSnapshot>("POST", `/api/v1/ai/runs/${encodeURIComponent(runId)}/confirm`, {
+    token,
+  });
+}
+
+/** 取消一次 run。 */
+export async function cancelAiRun(runId: string): Promise<RunSnapshot> {
+  return apiSendJson<RunSnapshot>("POST", `/api/v1/ai/runs/${encodeURIComponent(runId)}/cancel`);
+}
+
+/** 是否终态。 */
+export function isTerminal(status: RunStatus): boolean {
+  return status === "done" || status === "failed" || status === "cancelled";
+}
+
+/** 状态 → 中文文案。 */
+export function statusLabel(status: RunStatus): string {
+  switch (status) {
+    case "running":
+      return "执行中";
+    case "waiting_confirm":
+      return "待确认";
+    case "done":
+      return "已完成";
+    case "failed":
+      return "失败";
+    case "cancelled":
+      return "已取消";
+    default:
+      return status;
+  }
+}
+
+/** 风险等级 → 中文文案。 */
+export function riskLabel(risk: string): string {
+  switch (risk) {
+    case "read":
+      return "只读";
+    case "confirm":
+      return "需确认";
+    case "danger":
+    case "critical":
+      return "危险";
+    default:
+      return risk || "未知";
+  }
+}
+
+/**
+ * 把事件序列应用到状态上。
+ *
+ * 只按 seq 递增应用：重复事件（轮询窗口重叠）直接跳过，乱序事件丢弃，
+ * 保证界面不会重复追加同一段文本。
+ *
+ * @param state 当前状态
+ * @param events 服务端返回的事件（可能为空）
+ * @param nowMs 当前时间；仅用于把 confirm_request 的相对秒数换算成绝对过期时间
+ */
+export function applyRunEvents(
+  state: ChatRunState,
+  events: RunEvent[],
+  nowMs: number = Date.now(),
+): ChatRunState {
+  let next: ChatRunState = { ...state, tools: state.tools.map((tool) => ({ ...tool })) };
+
+  for (const event of events) {
+    if (event.seq <= next.lastSeq) continue;
+    next.lastSeq = event.seq;
+
+    switch (event.type) {
+      case "status":
+        next.status = event.status;
+        break;
+      case "text_delta":
+        next.text += event.text;
+        break;
+      case "tool_call":
+        next.tools = [
+          ...next.tools,
+          { call_id: event.call_id, name: event.name, input: event.input, ok: null },
+        ];
+        break;
+      case "tool_result":
+        next.tools = next.tools.map((tool) =>
+          tool.call_id === event.call_id
+            ? { ...tool, ok: event.ok, content: event.content }
+            : tool,
+        );
+        break;
+      case "confirm_request":
+        next.status = "waiting_confirm";
+        next.pending = {
+          tool: "",
+          summary: event.summary,
+          risk: event.risk,
+          token: event.token,
+          expires_at_secs: Math.floor(nowMs / 1000) + event.expires_in_secs,
+        };
+        break;
+      case "done":
+        next.status = event.status;
+        next.output = event.output;
+        // 最终文本以 done 为准：流式增量可能因截断少几个字。
+        next.text = event.output || next.text;
+        next.pending = null;
+        break;
+      case "error":
+        next.status = "failed";
+        next.error = event.message || event.code || "未知错误";
+        next.pending = null;
+        break;
+      default:
+        break;
+    }
+  }
+
+  return next;
+}
+
+/**
+ * 用快照覆盖状态。
+ *
+ * 快照比事件更权威：它包含服务端当前的 status / pending / output，
+ * 轮询时先应用增量事件，再用快照字段校正，避免漏事件导致界面卡在旧状态。
+ */
+export function applySnapshot(state: ChatRunState, snapshot: RunSnapshot): ChatRunState {
+  const withEvents = applyRunEvents(state, snapshot.events);
+  return {
+    ...withEvents,
+    status: snapshot.status,
+    pending: snapshot.pending,
+    output: snapshot.output || withEvents.output,
+    error: snapshot.error,
+    // 快照里的最终文本同样覆盖流式文本，保持两端一致。
+    text: snapshot.output ? snapshot.output : withEvents.text,
+  };
+}
+
+/** 确认弹窗的倒计时文案；已过期返回「已过期」。 */
+export function formatCountdown(expiresAtSecs: number, nowSecs: number): string {
+  // 非有限值无法计算剩余时间，按已过期处理，避免界面出现 NaN。
+  if (!Number.isFinite(expiresAtSecs) || !Number.isFinite(nowSecs)) return "已过期";
+  const remaining = Math.floor(expiresAtSecs) - Math.floor(nowSecs);
+  if (remaining <= 0) return "已过期";
+  return `剩余 ${remaining} 秒`;
+}
+
+/**
+ * 工具调用的一行摘要：命令类工具展示命令前 80 字，其余展示 key=value。
+ *
+ * 只是给人看的提示，不参与任何判断；真正的执行参数在 tool_call 事件里。
+ */
+export function summarizeToolInput(name: string, input: unknown): string {
+  if (input === null || typeof input !== "object") {
+    return JSON.stringify(input ?? null) ?? "null";
+  }
+  const record = input as Record<string, unknown>;
+  const command = record.command ?? record.instruction;
+  if (typeof command === "string" && command.trim()) {
+    const text = command.trim().replace(/\s+/g, " ");
+    return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+  }
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (value === null || value === undefined) continue;
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      parts.push(`${key}=${String(value)}`);
+    }
+  }
+  const text = parts.join(" ");
+  if (!text) return name;
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+/** 从工具结果里取一段可读文本，用于折叠卡片展开区。 */
+export function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const texts = content
+      .map((item) => {
+        if (item && typeof item === "object" && "text" in item) {
+          const text = (item as { text?: unknown }).text;
+          return typeof text === "string" ? text : "";
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (texts.length > 0) return texts.join("\n");
+  }
+  try {
+    return JSON.stringify(content, null, 2) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** 待确认视图的安全读取：expires_at_secs 缺失时回落到 0（立即过期）。 */
+export function pendingOf(state: ChatRunState): PendingView | null {
+  return state.pending;
+}

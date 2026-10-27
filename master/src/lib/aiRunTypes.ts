@@ -1,0 +1,109 @@
+// AI 对话面板的数据契约：字段与 teamserver `/api/v1/ai/*` 的 JSON 一一对应。
+//
+// 事件是串行增量，前端只做「按 seq 去重 + 顺序应用」，不推断模型意图；
+// 最终文本以 done 事件里的 output 为准，避免流式增量丢字。
+
+/** run 状态；与 `RunStatus` 的 snake_case 序列化一致。 */
+export type RunStatus = "running" | "waiting_confirm" | "done" | "failed" | "cancelled";
+
+/** 危险动作待确认视图；与 `PendingView` 一致。 */
+export interface PendingView {
+  /** 工具名，例如 agent_exec。 */
+  tool: string;
+  /** 中文摘要，直接展示给操作员。 */
+  summary: string;
+  /** 风险等级：teamserver 当前返回 `critical`。 */
+  risk: string;
+  /** 一次性确认令牌。 */
+  token: string;
+  /** 过期时间（Unix 秒）。 */
+  expires_at_secs: number;
+}
+
+/** 一条 run 事件；`type` 是 serde 的 tag 字段。 */
+export type RunEvent =
+  | { seq: number; type: "status"; status: RunStatus }
+  | { seq: number; type: "text_delta"; text: string }
+  | { seq: number; type: "tool_call"; call_id: string; name: string; input: unknown }
+  | {
+      seq: number;
+      type: "tool_result";
+      call_id: string;
+      name: string;
+      ok: boolean;
+      content: unknown;
+    }
+  | {
+      seq: number;
+      type: "confirm_request";
+      token: string;
+      summary: string;
+      risk: string;
+      expires_in_secs: number;
+    }
+  | { seq: number; type: "done"; status: RunStatus; output: string }
+  | { seq: number; type: "error"; code: string; message: string };
+
+/** 一次 run 的快照；`GET /api/v1/ai/runs/{id}` 的响应。 */
+export interface RunSnapshot {
+  /** run ID。 */
+  run_id: string;
+  /** 发起操作员。 */
+  operator: string;
+  /** 原始指令。 */
+  instruction: string;
+  /** 当前状态。 */
+  status: RunStatus;
+  /** 创建时间（Unix 毫秒）。 */
+  created_at_ms: number;
+  /** 最近更新时间（Unix 毫秒）。 */
+  updated_at_ms: number;
+  /** 最终文本。 */
+  output: string;
+  /** 失败原因。 */
+  error: string | null;
+  /** 待确认动作。 */
+  pending: PendingView | null;
+  /** 本次返回的事件（按 after 过滤）。 */
+  events: RunEvent[];
+}
+
+/** AI 可用性；`GET /api/v1/ai/status` 的响应。 */
+export interface AiStatus {
+  /** profile 配了 Ai 段且密钥可读时为 true。 */
+  available: boolean;
+  /** 当前模型名；未配置时为空串。 */
+  model: string;
+}
+
+/** 一次工具调用在界面上的折叠卡片。 */
+export interface ToolTrace {
+  /** 调用 ID，用于把 tool_result 对回 tool_call。 */
+  call_id: string;
+  /** 工具名。 */
+  name: string;
+  /** 原始参数。 */
+  input: unknown;
+  /** 结果：null 表示还在执行。 */
+  ok: boolean | null;
+  /** 结果正文（MCP content 数组）。 */
+  content?: unknown;
+}
+
+/** 单轮对话在前端的可渲染状态。 */
+export interface ChatRunState {
+  /** run 状态。 */
+  status: RunStatus;
+  /** 已流式累积的文本。 */
+  text: string;
+  /** done 事件的最终文本；空串表示尚未结束。 */
+  output: string;
+  /** 失败原因。 */
+  error: string | null;
+  /** 待确认动作。 */
+  pending: PendingView | null;
+  /** 工具调用轨迹，按出现顺序。 */
+  tools: ToolTrace[];
+  /** 已应用的最大事件序号。 */
+  lastSeq: number;
+}

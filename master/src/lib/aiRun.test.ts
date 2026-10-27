@@ -1,0 +1,201 @@
+// AI 对话纯函数测试：事件去重、流式文本、工具轨迹、确认令牌与倒计时。
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  EMPTY_RUN_STATE,
+  applyRunEvents,
+  applySnapshot,
+  formatCountdown,
+  isTerminal,
+  riskLabel,
+  statusLabel,
+  summarizeToolInput,
+  toolResultText,
+} from "./aiRun.ts";
+import type { ChatRunState, RunEvent, RunSnapshot } from "./aiRunTypes.ts";
+
+/** 构造一个按顺序追加事件的 state。 */
+function withEvents(events: RunEvent[], nowMs = 1_700_000_000_000): ChatRunState {
+  return applyRunEvents(EMPTY_RUN_STATE, events, nowMs);
+}
+
+/** 构造最小快照，只覆盖被测字段。 */
+function snapshot(overrides: Partial<RunSnapshot>): RunSnapshot {
+  return {
+    run_id: "run_1",
+    operator: "tester",
+    instruction: "列出 agent",
+    status: "running",
+    created_at_ms: 1_700_000_000_000,
+    updated_at_ms: 1_700_000_001_000,
+    output: "",
+    error: null,
+    pending: null,
+    events: [],
+    ...overrides,
+  };
+}
+
+test("事件按 seq 去重并丢弃乱序重复帧", () => {
+  const state = withEvents([
+    { seq: 1, type: "text_delta", text: "你" },
+    { seq: 2, type: "text_delta", text: "好" },
+    { seq: 2, type: "text_delta", text: "重复" },
+    { seq: 1, type: "text_delta", text: "旧帧" },
+  ]);
+  assert.equal(state.text, "你好");
+  assert.equal(state.lastSeq, 2);
+});
+
+test("done 用最终文本覆盖流式增量", () => {
+  const state = withEvents([
+    { seq: 1, type: "text_delta", text: "半截" },
+    { seq: 2, type: "done", status: "done", output: "完整结果" },
+  ]);
+  assert.equal(state.status, "done");
+  assert.equal(state.text, "完整结果");
+  assert.equal(state.output, "完整结果");
+  assert.equal(state.pending, null);
+});
+
+test("confirm_request 生成待确认项并把相对秒数换算为绝对时间", () => {
+  const nowMs = 1_700_000_000_000;
+  const state = withEvents(
+    [
+      {
+        seq: 1,
+        type: "confirm_request",
+        token: "tok_abc",
+        summary: "删除临时目录",
+        risk: "critical",
+        expires_in_secs: 60,
+      },
+    ],
+    nowMs,
+  );
+  assert.equal(state.status, "waiting_confirm");
+  assert.deepEqual(state.pending, {
+    tool: "",
+    summary: "删除临时目录",
+    risk: "critical",
+    token: "tok_abc",
+    expires_at_secs: 1_700_000_060,
+  });
+});
+
+test("tool_call 与 tool_result 按 call_id 配对", () => {
+  const state = withEvents([
+    {
+      seq: 1,
+      type: "tool_call",
+      call_id: "call_1",
+      name: "agent_exec",
+      input: { command: "id" },
+    },
+    {
+      seq: 2,
+      type: "tool_result",
+      call_id: "call_1",
+      name: "agent_exec",
+      ok: true,
+      content: [{ type: "text", text: "uid=0(root)" }],
+    },
+  ]);
+  assert.equal(state.tools.length, 1);
+  assert.equal(state.tools[0]?.ok, true);
+  assert.equal(toolResultText(state.tools[0]?.content), "uid=0(root)");
+});
+
+test("工具结果未返回时 ok 保持 null", () => {
+  const state = withEvents([
+    {
+      seq: 1,
+      type: "tool_call",
+      call_id: "call_pending",
+      name: "agent_exec",
+      input: { command: "whoami" },
+    },
+  ]);
+  assert.equal(state.tools[0]?.ok, null);
+});
+
+test("error 事件进入失败终态并清空待确认项", () => {
+  const state = withEvents([
+    {
+      seq: 1,
+      type: "confirm_request",
+      token: "tok",
+      summary: "危险动作",
+      risk: "critical",
+      expires_in_secs: 60,
+    },
+    { seq: 2, type: "error", code: "RUN_FAILED", message: "模型不可用" },
+  ]);
+  assert.equal(state.status, "failed");
+  assert.equal(state.error, "模型不可用");
+  assert.equal(state.pending, null);
+  assert.equal(isTerminal(state.status), true);
+});
+
+test("快照先应用增量事件，再用服务端 pending 校正工具名", () => {
+  const initial = withEvents([{ seq: 1, type: "text_delta", text: "已读取" }]);
+  const next = applySnapshot(
+    initial,
+    snapshot({
+      status: "waiting_confirm",
+      pending: {
+        tool: "agent_exec",
+        summary: "删除文件",
+        risk: "critical",
+        token: "tok_snapshot",
+        expires_at_secs: 1_700_000_100,
+      },
+      events: [{ seq: 2, type: "text_delta", text: "，等待确认" }],
+    }),
+  );
+  assert.equal(next.text, "已读取，等待确认");
+  assert.equal(next.pending?.tool, "agent_exec");
+  assert.equal(next.pending?.token, "tok_snapshot");
+});
+
+test("倒计时覆盖正常、过期与非法值", () => {
+  assert.equal(formatCountdown(100, 40), "剩余 60 秒");
+  assert.equal(formatCountdown(100, 99.9), "剩余 1 秒");
+  assert.equal(formatCountdown(100, 100), "已过期");
+  assert.equal(formatCountdown(100, 101), "已过期");
+  assert.equal(formatCountdown(Number.NaN, 1), "已过期");
+  assert.equal(formatCountdown(100, Number.POSITIVE_INFINITY), "已过期");
+});
+
+test("工具参数摘要优先显示命令并截断到 80 字", () => {
+  assert.equal(summarizeToolInput("agent_exec", { command: "  whoami  " }), "whoami");
+  const long = "A".repeat(100);
+  const summary = summarizeToolInput("agent_exec", { command: long });
+  assert.equal(summary.length, 81);
+  assert.ok(summary.endsWith("…"));
+  assert.equal(summarizeToolInput("agent_list", { agent: 7, active: true }), "agent=7 active=true");
+  assert.equal(summarizeToolInput("agent_list", null), "null");
+});
+
+test("工具结果支持文本数组与普通对象", () => {
+  assert.equal(
+    toolResultText([
+      { type: "text", text: "第一行" },
+      { type: "text", text: "第二行" },
+    ]),
+    "第一行\n第二行",
+  );
+  assert.equal(toolResultText({ ok: true }), '{\n  "ok": true\n}');
+});
+
+test("状态与风险文案覆盖 teamserver 的实际取值", () => {
+  assert.equal(statusLabel("running"), "执行中");
+  assert.equal(statusLabel("waiting_confirm"), "待确认");
+  assert.equal(statusLabel("done"), "已完成");
+  assert.equal(statusLabel("failed"), "失败");
+  assert.equal(statusLabel("cancelled"), "已取消");
+  assert.equal(riskLabel("critical"), "危险");
+  assert.equal(riskLabel("read"), "只读");
+  assert.equal(riskLabel("confirm"), "需确认");
+  assert.equal(riskLabel(""), "未知");
+});
