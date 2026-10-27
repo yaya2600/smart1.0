@@ -40,12 +40,13 @@ pub enum LoopError {
 }
 
 /// 循环成功结束后的结果。
+///
+/// 对话历史由调用方持有：失败或超时时 `run_loop` 会提前返回，但调用方
+/// 仍能拿到已经产生的部分消息，用于失败教训蒸馏。
 #[derive(Debug)]
 pub struct LoopOutcome {
     /// 最终文本（所有轮次的正文拼接）。
     pub text: String,
-    /// 完整对话历史，供会话续跑复用。
-    pub messages: Vec<ChatMessage>,
     /// 本轮累计 token。
     pub usage: crate::ai::types::TokenUsage,
 }
@@ -60,7 +61,7 @@ pub async fn run_loop(
     model: &str,
     session: &SessionApi,
     system: &str,
-    mut messages: Vec<ChatMessage>,
+    messages: &mut Vec<ChatMessage>,
     max_rounds: u32,
     handle: &RunHandle,
     confirm_secret: &[u8; 32],
@@ -76,9 +77,8 @@ pub async fn run_loop(
             return Err(LoopError::Cancelled);
         }
 
-        let turn =
-            complete_turn_streaming(provider, model, system, &messages, &definitions, handle)
-                .await?;
+        let turn = complete_turn_streaming(provider, model, system, messages, &definitions, handle)
+            .await?;
 
         usage.input_tokens = usage.input_tokens.saturating_add(turn.usage.input_tokens);
         usage.output_tokens = usage.output_tokens.saturating_add(turn.usage.output_tokens);
@@ -88,7 +88,7 @@ pub async fn run_loop(
 
         if turn.tool_calls.is_empty() {
             info!(round, text_chars = turn.text.chars().count(), "AI 循环完成");
-            return Ok(LoopOutcome { text: visible_text, messages, usage });
+            return Ok(LoopOutcome { text: visible_text, usage });
         }
 
         // 先把本轮所有调用推给界面，操作员能一眼看到整批动作。

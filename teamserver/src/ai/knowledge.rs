@@ -32,6 +32,16 @@ const MIN_AUTO_TITLE_CHARS: usize = 6;
 const MIN_AUTO_CONTENT_CHARS: usize = 30;
 /// 内容哈希保留的字节数；16 字节（32 位十六进制）足够区分条目，又不撑大索引。
 const CONTENT_HASH_BYTES: usize = 16;
+/// 人工确认条目的可信度基础分；人工逐条看过，起点高于自动条目。
+const CONFIDENCE_MANUAL_BASE: i64 = 60;
+/// 自动蒸馏条目的可信度基础分；没有人工复核，起点更低。
+const CONFIDENCE_AUTO_BASE: i64 = 40;
+/// 条目每被注入一次 AI 上下文增加的可信度。
+const CONFIDENCE_PER_HIT: i64 = 4;
+/// 引用次数带来的可信度加分上限；避免高频引用把分数推到虚高。
+const CONFIDENCE_HIT_BONUS_CAP: i64 = 35;
+/// 可信度上限；没有经过实际结果验证，永远不到 100。
+const CONFIDENCE_MAX: i64 = 95;
 /// 每轮对话最多注入的知识条数。
 pub const MAX_INJECTED_KNOWLEDGE: usize = 5;
 /// 单次列表查询允许的最大条数。
@@ -124,6 +134,12 @@ pub struct KnowledgeEntry {
     pub origin: String,
     /// 写入该条目的操作员标识；自动条目记到发起该 run 的操作员头上。
     pub operator: String,
+    /// 被注入 AI 上下文的次数；只统计检索命中，不代表一定被模型采用。
+    pub hit_count: i64,
+    /// 最近一次被注入的时间（Unix 毫秒）；0 表示从未命中。
+    pub last_hit_at: i64,
+    /// 可信度（0-95）：按来源与引用次数推导的启发式分数，不是模型自评。
+    pub confidence: i64,
 }
 
 /// 蒸馏出来的候选条目，尚未写入数据库。
@@ -378,7 +394,11 @@ impl KnowledgeStore {
             })
             .collect();
         scored.sort_by(|left, right| {
-            right.0.cmp(&left.0).then(right.1.updated_at.cmp(&left.1.updated_at))
+            right
+                .0
+                .cmp(&left.0)
+                .then(right.1.confidence.cmp(&left.1.confidence))
+                .then(right.1.updated_at.cmp(&left.1.updated_at))
         });
         Ok(scored.into_iter().take(limit).map(|(_, entry)| entry).collect())
     }
@@ -405,9 +425,37 @@ impl KnowledgeStore {
             })
             .collect();
         scored.sort_by(|left, right| {
-            right.0.cmp(&left.0).then(right.1.updated_at.cmp(&left.1.updated_at))
+            right
+                .0
+                .cmp(&left.0)
+                .then(right.1.confidence.cmp(&left.1.confidence))
+                .then(right.1.updated_at.cmp(&left.1.updated_at))
         });
-        Ok(scored.into_iter().take(clamp_list_limit(limit)).map(|(_, entry)| entry).collect())
+        let mut selected: Vec<KnowledgeEntry> =
+            scored.into_iter().take(clamp_list_limit(limit)).map(|(_, entry)| entry).collect();
+        // 命中统计失败不能影响注入：知识检索是辅助信息，计数只是观测数据。
+        let now = i64::try_from(super::confirm::now_ms()).unwrap_or(i64::MAX);
+        for entry in &mut selected {
+            match sqlx::query(
+                "UPDATE ts_ai_knowledge SET hit_count = hit_count + 1, last_hit_at = ? \
+                 WHERE id = ?",
+            )
+            .bind(now)
+            .bind(entry.id)
+            .execute(&self.pool)
+            .await
+            {
+                Ok(_) => {
+                    entry.hit_count = entry.hit_count.saturating_add(1);
+                    entry.last_hit_at = now;
+                    entry.confidence = confidence_for(&entry.origin, entry.hit_count);
+                }
+                Err(error) => {
+                    tracing::warn!(id = entry.id, %error, "知识引用计数更新失败，本次注入继续");
+                }
+            }
+        }
+        Ok(selected)
     }
 
     /// 删除一条知识；返回是否真的删掉了。
@@ -441,7 +489,7 @@ impl KnowledgeStore {
 
 /// 把数据库行转换成条目。
 fn entry_from_row(row: &SqliteRow) -> Result<KnowledgeEntry, sqlx::Error> {
-    Ok(KnowledgeEntry {
+    let mut entry = KnowledgeEntry {
         id: row.try_get("id")?,
         session_id: row.try_get("session_id")?,
         kind: row.try_get("kind")?,
@@ -452,7 +500,25 @@ fn entry_from_row(row: &SqliteRow) -> Result<KnowledgeEntry, sqlx::Error> {
         updated_at: row.try_get("updated_at")?,
         origin: row.try_get("origin")?,
         operator: row.try_get("operator")?,
-    })
+        hit_count: row.try_get("hit_count")?,
+        last_hit_at: row.try_get("last_hit_at")?,
+        confidence: 0,
+    };
+    entry.confidence = confidence_for(&entry.origin, entry.hit_count);
+    Ok(entry)
+}
+
+/// 可信度启发式：来源给基础分，引用次数给少量加分，上限 95。
+///
+/// 这不是模型自评，也不代表内容一定正确；界面必须按“参考指标”展示。
+fn confidence_for(origin: &str, hit_count: i64) -> i64 {
+    let base = if origin == KnowledgeOrigin::Auto.as_str() {
+        CONFIDENCE_AUTO_BASE
+    } else {
+        CONFIDENCE_MANUAL_BASE
+    };
+    let bonus = hit_count.max(0).saturating_mul(CONFIDENCE_PER_HIT).min(CONFIDENCE_HIT_BONUS_CAP);
+    base.saturating_add(bonus).min(CONFIDENCE_MAX)
 }
 
 /// 自动蒸馏的质量门槛：标题要有信息量，正文要能复述出具体内容。
@@ -821,5 +887,30 @@ mod tests {
     #[test]
     fn parse_rejects_non_json() {
         assert!(parse_candidates("我觉得没啥可记的").is_err());
+    }
+    #[tokio::test]
+    async fn search_increments_hit_count_and_confidence() {
+        let store = store().await;
+        store
+            .insert_manual(
+                None,
+                &[candidate("端口转发", "使用 ssh -L 做本地转发", "网络")],
+                "tester",
+            )
+            .await
+            .expect("写入应成功");
+
+        let first = store.search("端口转发", 5).await.expect("首次检索应成功");
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].hit_count, 1, "首次注入应记一次引用");
+        assert_eq!(first[0].confidence, 64, "人工条目基础 60 + 一次引用 4");
+        assert!(first[0].last_hit_at > 0);
+
+        let second = store.search("端口转发", 5).await.expect("二次检索应成功");
+        assert_eq!(second[0].hit_count, 2);
+        assert_eq!(second[0].confidence, 68);
+
+        let listed = store.list(None, 10).await.expect("列表应成功");
+        assert_eq!(listed[0].hit_count, 2, "引用次数必须落库");
     }
 }

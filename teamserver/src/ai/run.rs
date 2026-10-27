@@ -53,8 +53,8 @@ title（不超过 80 字）、content（不超过 1500 字）、tags（逗号分
 3. 失败经验写成 lesson，包含触发条件与规避方法。\n\
 4. 最多 10 条；没有值得长期保留的内容时输出 []。";
 
-/// 自动蒸馏系统提示词：比手工蒸馏更严格，宁缺毋滥，最多 3 条。
-const AUTO_DISTILL_SYSTEM_PROMPT: &str = "\
+/// 成功回合的自动蒸馏提示词：比手工蒸馏更严格，宁缺毋滥，最多 3 条。
+const AUTO_SUCCESS_DISTILL_SYSTEM_PROMPT: &str = "\
 你是知识蒸馏器，把一次已经成功的运维/安全操作回合提炼成可复用的长期知识。\n\
 只输出 JSON 数组，不要 markdown 代码块，不要任何解释。每项字段：\n\
 kind（fact=事实、procedure=可复现步骤、lesson=经验教训、environment=环境信息）、\n\
@@ -65,6 +65,44 @@ content（30-1500 字，写清具体命令、路径与结果）、tags（逗号�
 2. 密码、token、私钥、Cookie 等凭证不得写入 content；只写凭证类型与存放位置。\n\
 3. 一次性的寒暄、临时输出、没有复用价值的内容一律忽略。\n\
 4. 最多 3 条；宁可输出 []，也不要凑数。";
+
+/// 失败回合的自动蒸馏提示词：只沉淀教训，不把平台故障写成操作经验。
+const AUTO_FAILURE_DISTILL_SYSTEM_PROMPT: &str = "\
+你是知识蒸馏器，把一次失败或超时的运维/安全操作回合提炼成可复用的教训。\n\
+只输出 JSON 数组，不要 markdown 代码块，不要任何解释。每项字段：\n\
+kind 固定写 lesson；\n\
+title（6-80 字，写成“触发条件 + 现象/规避”，例如“50000 端口被占用导致监听启动失败”）、\n\
+content（30-1500 字，写清失败现象、触发条件、已确认的根因、规避或修复步骤）、\n\
+tags（逗号分隔，可为空）。\n\
+要求：\n\
+1. 只依据本轮出现的报错、工具输出与操作步骤，不推测根因；不确定时明确写“尚未确认”。\n\
+2. 密码、token、私钥、Cookie 等凭证不得写入 content；只写凭证类型与存放位置。\n\
+3. 模型接口超时、断网等纯平台故障，如果没有可复用的操作教训，输出 []。\n\
+4. 最多 3 条；宁可输出 []，也不要凑数。";
+
+/// 自动蒸馏模式：成功回合沉淀做法，失败回合沉淀教训。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DistillMode {
+    /// 成功结束的回合；提炼事实、步骤与环境信息。
+    Success,
+    /// 失败或超时的回合；只提炼可复用的 lesson。
+    Failure,
+}
+
+impl DistillMode {
+    /// 该模式使用的系统提示词。
+    const fn prompt(self) -> &'static str {
+        match self {
+            Self::Success => AUTO_SUCCESS_DISTILL_SYSTEM_PROMPT,
+            Self::Failure => AUTO_FAILURE_DISTILL_SYSTEM_PROMPT,
+        }
+    }
+
+    /// 是否把候选条目强制归为 lesson；失败回合不接受其他类型。
+    const fn forces_lesson(self) -> bool {
+        matches!(self, Self::Failure)
+    }
+}
 
 /// run 状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1321,7 +1359,7 @@ async fn drive(
             &model,
             &session,
             &system,
-            messages,
+            &mut messages,
             config.max_tool_rounds,
             &handle,
             &confirm_secret,
@@ -1331,7 +1369,8 @@ async fn drive(
     )
     .await;
 
-    let (status, output, error, final_messages) = match outcome {
+    // run_loop 现在借用消息表：失败或超时也能保留已经产生的部分对话。
+    let (status, output, error) = match outcome {
         Ok(Ok(result)) => {
             info!(
                 run_id = %run_id,
@@ -1340,48 +1379,45 @@ async fn drive(
                 text_chars = result.text.chars().count(),
                 "AI run 完成"
             );
-            (RunStatus::Done, result.text, None, result.messages)
+            (RunStatus::Done, result.text, None)
         }
         Ok(Err(LoopError::Cancelled)) => {
-            (RunStatus::Cancelled, String::new(), Some("任务已取消".to_owned()), Vec::new())
+            (RunStatus::Cancelled, String::new(), Some("任务已取消".to_owned()))
         }
-        Ok(Err(LoopError::ConfirmDenied(reason))) => (
-            RunStatus::Cancelled,
-            String::new(),
-            Some(format!("危险动作未确认：{reason}")),
-            Vec::new(),
-        ),
-        Ok(Err(LoopError::RoundLimit(limit))) => (
-            RunStatus::Failed,
-            String::new(),
-            Some(format!("达到最大工具轮次 {limit}")),
-            Vec::new(),
-        ),
+        Ok(Err(LoopError::ConfirmDenied(reason))) => {
+            (RunStatus::Cancelled, String::new(), Some(format!("危险动作未确认：{reason}")))
+        }
+        Ok(Err(LoopError::RoundLimit(limit))) => {
+            (RunStatus::Failed, String::new(), Some(format!("达到最大工具轮次 {limit}")))
+        }
         Ok(Err(LoopError::Provider(error))) => {
             warn!(run_id = %run_id, %error, "AI provider 调用失败");
-            (RunStatus::Failed, String::new(), Some(error.to_string()), Vec::new())
+            (RunStatus::Failed, String::new(), Some(error.to_string()))
         }
         Err(_) => (
             RunStatus::Failed,
             String::new(),
             Some(format!("run 超过 {} 秒未完成", config.run_timeout_sec)),
-            Vec::new(),
         ),
     };
+    let final_messages = messages;
 
-    // 自动蒸馏只处理“成功 + 至少一次工具调用”的回合：纯聊天没有操作经验可记。
-    let auto_distill_input = if status == RunStatus::Done && config.auto_distill {
+    // 成功回合记做法，失败回合记教训；纯聊天或没调用过工具的回合都没有可复用经验。
+    let auto_distill_input = auto_distill_mode(status, config.auto_distill).and_then(|mode| {
         session_id.as_ref().and_then(|id| {
             let round = final_messages.get(round_start..).unwrap_or(&final_messages);
-            if has_tool_use(round) {
-                Some((id.clone(), render_transcript(round, MAX_DISTILL_TRANSCRIPT_CHARS)))
-            } else {
-                None
+            if !has_tool_use(round) {
+                return None;
             }
+            let mut transcript = render_transcript(round, MAX_DISTILL_TRANSCRIPT_CHARS);
+            if mode == DistillMode::Failure
+                && let Some(reason) = error.as_deref()
+            {
+                transcript = format!("本轮失败原因：{reason}\n\n{transcript}");
+            }
+            Some((id.clone(), transcript, mode))
         })
-    } else {
-        None
-    };
+    });
 
     if let Some(id) = session_id {
         if !final_messages.is_empty() {
@@ -1390,7 +1426,7 @@ async fn drive(
     }
 
     // 后台蒸馏不阻塞 Done 事件：先让操作员看到本轮结果，再慢慢沉淀知识。
-    if let Some((id, transcript)) = auto_distill_input
+    if let Some((id, transcript, mode)) = auto_distill_input
         && let Some(store) = knowledge_store.clone()
     {
         let provider = Arc::clone(&provider);
@@ -1398,8 +1434,10 @@ async fn drive(
         let operator = operator.clone();
         let run_id = run_id.clone();
         tokio::spawn(async move {
-            distill_round_in_background(provider, model, id, operator, run_id, store, transcript)
-                .await;
+            distill_round_in_background(
+                provider, model, id, operator, run_id, store, transcript, mode,
+            )
+            .await;
         });
     }
 
@@ -1426,7 +1464,32 @@ fn has_tool_use(messages: &[ChatMessage]) -> bool {
     })
 }
 
-/// 后台自动蒸馏一个成功回合；任何失败只记 warn，绝不影响 run 结果。
+/// 判断某个终态是否值得自动蒸馏，并返回对应模式。
+///
+/// 取消和确认拒绝属于操作员主动终止，不是可复用经验，必须跳过。
+const fn auto_distill_mode(status: RunStatus, enabled: bool) -> Option<DistillMode> {
+    if !enabled {
+        return None;
+    }
+    match status {
+        RunStatus::Done => Some(DistillMode::Success),
+        RunStatus::Failed => Some(DistillMode::Failure),
+        RunStatus::Running | RunStatus::WaitingConfirm | RunStatus::Cancelled => None,
+    }
+}
+
+/// 失败回合的候选一律改成 lesson，避免模型把失败记录写成 fact。
+fn force_lesson(mut candidates: Vec<NewKnowledge>, mode: DistillMode) -> Vec<NewKnowledge> {
+    if mode.forces_lesson() {
+        for candidate in &mut candidates {
+            candidate.kind = "lesson".to_owned();
+        }
+    }
+    candidates
+}
+
+/// 后台自动蒸馏一个回合；任何失败只记 warn，绝不影响 run 结果。
+#[allow(clippy::too_many_arguments)]
 async fn distill_round_in_background(
     provider: Arc<ProviderClient>,
     model: String,
@@ -1435,24 +1498,23 @@ async fn distill_round_in_background(
     run_id: String,
     store: KnowledgeStore,
     transcript: String,
+    mode: DistillMode,
 ) {
     let messages =
         vec![ChatMessage::user_text(format!("以下是需要蒸馏的会话记录：\n\n{transcript}"))];
     let mut ignore = |_delta: &str| {};
-    let turn = match provider
-        .complete_turn(&model, AUTO_DISTILL_SYSTEM_PROMPT, &messages, &[], &mut ignore)
-        .await
-    {
-        Ok(turn) => turn,
-        Err(error) => {
-            warn!(run_id = %run_id, %error, "自动蒸馏调用失败");
-            return;
-        }
-    };
+    let turn =
+        match provider.complete_turn(&model, mode.prompt(), &messages, &[], &mut ignore).await {
+            Ok(turn) => turn,
+            Err(error) => {
+                warn!(run_id = %run_id, ?mode, %error, "自动蒸馏调用失败");
+                return;
+            }
+        };
     let candidates = match knowledge::parse_candidates(&turn.text) {
-        Ok(candidates) => candidates,
+        Ok(candidates) => force_lesson(candidates, mode),
         Err(error) => {
-            warn!(run_id = %run_id, %error, "自动蒸馏结果解析失败");
+            warn!(run_id = %run_id, ?mode, %error, "自动蒸馏结果解析失败");
             return;
         }
     };
@@ -1461,11 +1523,12 @@ async fn distill_round_in_background(
             run_id = %run_id,
             session_id = %session_id,
             operator = %operator,
+            ?mode,
             candidates = candidates.len(),
             written = written.len(),
             "自动蒸馏完成"
         ),
-        Err(error) => warn!(run_id = %run_id, %error, "自动蒸馏入库失败"),
+        Err(error) => warn!(run_id = %run_id, ?mode, %error, "自动蒸馏入库失败"),
     }
 }
 
@@ -1645,6 +1708,30 @@ mod tests {
             }],
         }];
         assert!(has_tool_use(&with_tool));
+    }
+
+    /// 只有成功与失败回合进入蒸馏；取消、等待确认和运行中都不蒸馏。
+    #[test]
+    fn auto_distill_covers_done_and_failed_only() {
+        assert_eq!(auto_distill_mode(RunStatus::Done, true), Some(DistillMode::Success));
+        assert_eq!(auto_distill_mode(RunStatus::Failed, true), Some(DistillMode::Failure));
+        assert_eq!(auto_distill_mode(RunStatus::Cancelled, true), None);
+        assert_eq!(auto_distill_mode(RunStatus::WaitingConfirm, true), None);
+        assert_eq!(auto_distill_mode(RunStatus::Done, false), None);
+    }
+
+    /// 失败回合即使模型返回 fact，也必须落成 lesson。
+    #[test]
+    fn failure_candidates_are_forced_to_lesson() {
+        let candidates = vec![NewKnowledge {
+            kind: "fact".to_owned(),
+            title: "50000 端口被占用导致监听启动失败".to_owned(),
+            content: "监听器启动时报端口占用，释放端口后恢复。".to_owned(),
+            tags: "listener".to_owned(),
+        }];
+        let lessons = force_lesson(candidates, DistillMode::Failure);
+        assert_eq!(lessons[0].kind, "lesson");
+        assert_eq!(lessons[0].title, "50000 端口被占用导致监听启动失败");
     }
 
     /// 落盘的历史必须能被运行时读回；这是“重启后模型还记得”的关键路径。

@@ -40,6 +40,12 @@ export interface KnowledgeEntry {
   origin: string;
   /** 写入该条目的操作员标识；旧数据为空串。 */
   operator: string;
+  /** 被注入 AI 上下文的次数；只统计检索命中。 */
+  hit_count: number;
+  /** 最近一次被注入的时间（Unix 毫秒）；0 表示从未命中。 */
+  last_hit_at: number;
+  /** 可信度（0-95）：由来源与引用次数推导的参考指标。 */
+  confidence: number;
 }
 
 /** 蒸馏出来、尚未入库的候选条目。 */

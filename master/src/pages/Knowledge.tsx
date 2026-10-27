@@ -167,7 +167,7 @@ export function Knowledge() {
           <span className="panel-title">
             <IconInbox className="i-14" /> 知识库
           </span>
-          <span className="knowledge-subtitle">人工确认与成功回合自动沉淀的长期经验</span>
+          <span className="knowledge-subtitle">人工确认、成功做法与失败教训的长期经验</span>
         </div>
         <div className="panel-actions">
           <label className="search-box is-compact">
@@ -244,7 +244,7 @@ export function Knowledge() {
             <h3>{entries.length === 0 ? "知识库还是空的" : "没有匹配的知识"}</h3>
             <p>
               {entries.length === 0
-                ? "成功回合结束时会自动沉淀少量知识；也可以在 AI 对话里点「蒸馏本会话」人工确认后入库。"
+                ? "成功回合沉淀做法，失败回合沉淀教训；也可以在 AI 对话里点「蒸馏本会话」人工确认后入库。"
                 : "换个关键词，或切换上方的类型筛选。"}
             </p>
           </div>
@@ -258,7 +258,10 @@ export function Knowledge() {
                     {knowledgeKindLabel(entry.kind)}
                   </span>
                   {entry.origin === "auto" ? (
-                    <span className="knowledge-origin" title="成功回合结束后自动蒸馏入库">
+                    <span
+                      className="knowledge-origin"
+                      title="回合结束后自动蒸馏：成功回合记做法，失败回合记教训"
+                    >
                       自动
                     </span>
                   ) : null}
@@ -281,6 +284,12 @@ export function Knowledge() {
                   <span>更新 {formatUpdated(entry.updated_at)}</span>
                   <span>{entry.origin === "auto" ? "自动蒸馏" : "人工确认"}</span>
                   {entry.operator ? <span>操作员 {entry.operator}</span> : null}
+                  <span title="被注入 AI 上下文的次数，不代表一定被模型采用">
+                    引用 {entry.hit_count} 次 · 可信度 {entry.confidence}
+                  </span>
+                  {entry.last_hit_at > 0 ? (
+                    <span>最近引用 {formatUpdated(entry.last_hit_at)}</span>
+                  ) : null}
                   {entry.session_id ? (
                     <span className="mono" title={entry.session_id}>
                       来源会话 {shortSession(entry.session_id)}
