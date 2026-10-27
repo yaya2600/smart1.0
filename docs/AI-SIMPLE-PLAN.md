@@ -1,6 +1,6 @@
-# SmartLink 内置 AI 操作员（简化版方案 v3）
+# SmartLink 内置 AI 操作员（简化版方案 v4）
 
-- 日期：2026-10-27（v3：工具面从 3+8 收缩到 2+4，截图并入 exec）
+- 日期：2026-10-27（v4：MCP 同时提供直连 2 工具与委派 `run_task`；v3 起截图并入 exec）
 - 状态：方案定稿，待实施
 - 取代：`docs/AI-OPERATOR-PLAN.md` 的 M1–M6 审批体系（该文档已标记废弃）
 
@@ -40,31 +40,35 @@ red-cell                       ← 唯一交付物，单 systemd unit
 | 入口 | 谁在思考 | 传输 |
 |---|---|---|
 | master 对话框 | **teamserver 自带 LLM** | REST + SSE |
-| Claude / Codex（HTTP MCP） | **客户端自己** | `/mcp`，直接调 2 个工具 |
-| Claude Desktop（只支持 stdio） | **客户端自己** | `red-cell mcp-stdio` → 本地 `/mcp` |
+| Claude / Codex（HTTP MCP） | 客户端自己，或委派给 teamserver | `/mcp`：直连 2 工具，或 `run_task` 委派 |
+| Claude Desktop（只支持 stdio） | 客户端自己，或委派 | `red-cell mcp-stdio` → 本地 `/mcp` |
 
 teamserver 侧仍然必须配 LLM：master 那条路、以及以后可能的无人值守任务都靠它。
-MCP 客户端不走这个 LLM，它只是把 teamserver 当成一对「手」。
+MCP 客户端可以自己当大脑，只把 teamserver 当成一对「手」；也可以调 `run_task`，把思考交给 teamserver 的 LLM。
 
-## 4. 对外 MCP 工具面：**2 个**
+## 4. 对外 MCP 工具面：**3 个**
 
-Claude / Codex 直连 `/mcp`，自己当大脑，直接调这两个工具干活。
+Claude / Codex 直连 `/mcp`，两种用法并存：自己当大脑直接干活，或者把活交给 teamserver 的 AI。
 
 | 工具 | 参数 | 作用 |
 |---|---|---|
 | `agent_exec` | `agent`、`command`、`shell?`、`script?`、`timeout?` | 在目标机执行命令或整段脚本（sh / bash / powershell / cmd），返回 stdout / stderr / exit_code；`screenshot` 是内建子模式，直接返回图片 |
 | `file_transfer` | `agent`、`direction`（upload / download）、`remote_path`、`local_path?` / `content_base64?`、`max_bytes?` | 双向传输；下载默认返回 loot 路径，小于阈值时同时内联内容 |
+| `run_task` | `action`（start / status / cancel / confirm）、`instruction?`、`run_id?`、`confirm_token?`、`wait_seconds?`、`session_id?` | 把一句自然语言交给 teamserver 的 LLM 规划执行；长任务返回 `run_id`，后续用 `action=status` 取增量 |
 
-**agent 发现不占工具名额**：MCP resource `agents://list` 返回当前在线 agent（AgentID、主机名、系统与版本、IP）。
-客户端先读 resource 拿到 AgentID，再调工具。这样不用第 3 个工具。
+**另外两个 resource，不占工具名额**：
 
-为什么只留 2 个：
+| resource | 作用 |
+|---|---|
+| `agents://list` | 当前在线 agent（AgentID、主机名、系统与版本、IP）。直连前先读它拿 AgentID |
+| `ai://runs/{run_id}` | 委派任务的进度与结果快照，是 `run_task(action=status)` 的只读版本 |
 
-- 命令执行和脚本执行是一件事 → `agent_exec`（`command` 传一行，`script` 传多行）
-- 上传和下载是一件事 → `file_transfer`（`direction` 区分）
-- 截图不单独成工具 → 见 §5.1
-- 服务端操作（杀 agent、开关监听器）不进 MCP → 见 §5.3
+两种用法，客户端自己挑：
 
+- **直连**：读 `agents://list` → `agent_exec` / `file_transfer`。Claude 自己规划，快、省一次模型调用、上下文留在 Claude 这边。
+- **委派**：`run_task("把 Debian 那台的 nginx 日志打包下载")`。teamserver 的 LLM 规划并执行，Claude 只收发结果。适合长流程、多步骤、需要服务端状态的任务。
+
+为什么是 3 个而不是 2 个：两个直连工具解决「怎么动」，`run_task` 解决「让谁想」。少任何一个，你要么失去 Claude 直控，要么失去 teamserver 自己干活的能力。
 ## 5. 工具取舍
 
 ### 5.1 截图为什么不做第三个工具
@@ -111,12 +115,13 @@ Claude / Codex 直连 `/mcp`，自己当大脑，直接调这两个工具干活�
 
 ## 6. 一次任务怎么跑
 
-两条路，共用同一份工具实现：
+三条路，共用同一份工具实现：
 
 - **master 对话框**：teamserver 自带 LLM 规划 → 内部 4 个工具 → 结果回 SSE
-- **Claude / Codex 直连 `/mcp`**：客户端自己规划 → 直接调 `agent_exec` / `file_transfer`
+- **Claude 直连 `/mcp`，自己当大脑**：客户端自己规划 → 直接调 `agent_exec` / `file_transfer`
+- **Claude 直连 `/mcp`，把活交给 teamserver**：调 `run_task` → teamserver 的 LLM 规划 → 内部 4 个工具
 
-master 路径：
+master 路径（与 `run_task` 委派路径完全相同，只是入口不同）：
 
 1. 入口收到自然语言
 2. 起一个 run（内存态），分配 `run_id`
@@ -126,7 +131,7 @@ master 路径：
 6. 循环直到模型给出结论，或触发轮次上限（默认 40）
 7. 结果回给入口；全程事件写入审计，`operator` = 发起人
 
-MCP 路径没有 run、没有服务端规划，每次工具调用就是一次等价于 REST 的直连。
+MCP 直连路径没有 run、没有服务端规划，每次工具调用就是一次等价于 REST 的直连。
 
 ## 7. 危险动作确认（唯一的闸门）
 
@@ -141,9 +146,11 @@ MCP 路径没有 run、没有服务端规划，每次工具调用就是一次等
 确认实现（无状态、不落库）：
 
 - **master 路径**：循环挂起 → SSE 推 `confirm_request{run_id, 摘要, 风险}` → 用户点确认 → `POST /api/v1/ai/runs/{run_id}/confirm` → 继续。120 秒不点视为取消。
-- **MCP 路径**：工具直接返回 `CONFIRM_REQUIRED` + `confirm_token` + 摘要；客户端把摘要转述给人，人同意后带 token 重调同一个工具。
+- **MCP 直连路径**：工具直接返回 `CONFIRM_REQUIRED` + `confirm_token` + 摘要；客户端转述给人，人同意后带 token 重调同一个工具。
+- **MCP 委派路径**：与 master 相同，`run_task` 返回 `CONFIRM_REQUIRED`，客户端带 token 调 `run_task(action=confirm)` 续跑。
 
 令牌：`HMAC-SHA256(server_secret, run_id | tool | params_hash | operator | exp)`，60 秒过期，无存储、无队列、无数据库表。
+
 ## 8. 身份与审计
 
 - 所有工具调用使用**发起请求的 operator 身份**
@@ -204,7 +211,7 @@ ai {
 | `teamserver/src/ai/tools/` | 4 个内部工具（exec / transfer / kill / listener） |
 | `teamserver/src/ai/confirm.rs` | HMAC 确认令牌 |
 | `teamserver/src/api/ai.rs` | `/api/v1/ai/runs`、`/runs/{id}`、`/runs/{id}/confirm`、`/runs/{id}/events` |
-| `teamserver/src/mcp/mod.rs` | `/mcp` 端点，2 个工具 + `agents://list` resource |
+| `teamserver/src/mcp/mod.rs` | `/mcp` 端点，3 个工具 + 2 个 resource |
 | `teamserver/src/bin/mcp_stdio.rs` | `red-cell mcp-stdio` 子命令 |
 | `master/src/pages/Chat.tsx` | 对话框界面 |
 | `master/src/lib/aiChat.ts` | SSE 客户端 |
@@ -216,7 +223,7 @@ ai {
 | **P0** | 内部工具下沉到 `teamserver/src/ai/tools/`，13 → 4 | 1 session | 4 个工具单测全绿，原有行为不回退 |
 | **P1** | provider + run 状态机 + `/api/v1/ai/runs` + SSE | 1 session | curl 发一句话能跑完一轮并返回结果 |
 | **P2** | 危险确认（判定 + 令牌 + 挂起恢复） | 0.5 session | `rm -rf` 必须确认，`id` 直接跑 |
-| **P3** | `/mcp` 2 工具 + `agents://list` + `mcp-stdio` 子命令，删除 `red-cell-mcp` crate | 1 session | Codex CLI 连上只看到 2 个工具 |
+| **P3** | `/mcp` 3 工具 + 2 resource + `mcp-stdio` 子命令，删除 `red-cell-mcp` crate | 1 session | Codex CLI 连上只看到 3 个工具 |
 | **P4** | master 对话框（流式、工具卡片、确认卡、停止） | 1 session | 一句话跑通完整链路 |
 
 合计约 4.5 session。
@@ -227,7 +234,7 @@ ai {
 2. master 输入「在 Debian 那台上执行 id」→ 真实 stdout
 3. master 输入「下载 /etc/hostname」→ loot 里能看到
 4. master 输入「杀掉 C99371F9」→ 弹确认 → 确认后 agent 消失
-5. Codex CLI 连 `/mcp` → `tools/list` **只有 2 个** → `run_task("列出所有 agent")` 返回结果
+5. Codex CLI 连 `/mcp` → `tools/list` **只有 3 个**（exec / transfer / run_task） → `run_task("列出所有 agent")` 返回结果
 6. `red-cell mcp-stdio` 能被 Claude Desktop 配起来并跑通
 7. 审计里 `operator` 是登录账号，不是 `ai`
 8. 拔掉 LLM key 重启 → 启动失败并给出明确错误
@@ -238,7 +245,7 @@ ai {
 - 服务端审批队列、审批 UI、consent token 存储
 - 权限规则文件、工作区限制、操作白名单
 - AI 独立身份、独立 RBAC 角色
-- 把内部工具全量暴露给外部客户端（对外固定 2 个）
+- 把内部工具全量暴露给外部客户端（对外固定 3 个）
 - 多智能体编排
 - 修改 Demon 协议
 
