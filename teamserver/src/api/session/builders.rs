@@ -233,6 +233,93 @@ pub(super) fn build_session_rest_request(
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
             build("PUT", &format!("/agents/{id}/groups"), Body::from(bytes))
         }
+        "agent.packet_ring" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(format!("/agents/{id}/debug/packet-ring"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "agent.upload_init" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            let mut body_val = session_strip_meta_object(val)?;
+            if let Some(obj) = body_val.as_object_mut() {
+                obj.remove("id");
+            }
+            let bytes = serde_json::to_vec(&body_val)
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
+            build("POST", &format!("/agents/{id}/upload/init"), Body::from(bytes))
+        }
+        "agent.upload_chunk" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            let upload_id = val
+                .get("upload_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "upload_id"))?;
+            let mut body_val = session_strip_meta_object(val)?;
+            if let Some(obj) = body_val.as_object_mut() {
+                obj.remove("id");
+                obj.remove("upload_id");
+            }
+            let bytes = serde_json::to_vec(&body_val)
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
+            build("POST", &format!("/agents/{id}/upload/{upload_id}/chunk"), Body::from(bytes))
+        }
+        "agent.upload_commit" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            let upload_id = val
+                .get("upload_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "upload_id"))?;
+            Ok(HttpRequest::builder()
+                .method("POST")
+                .uri(format!("/agents/{id}/upload/{upload_id}/commit"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "agent.upload_status" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            let upload_id = val
+                .get("upload_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "upload_id"))?;
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(format!("/agents/{id}/upload/{upload_id}/status"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "agent.upload_cancel" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            let upload_id = val
+                .get("upload_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "upload_id"))?;
+            Ok(HttpRequest::builder()
+                .method("DELETE")
+                .uri(format!("/agents/{id}/upload/{upload_id}"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
         "listener.list" => Ok(HttpRequest::builder()
             .method("GET")
             .uri("/listeners")
@@ -331,6 +418,17 @@ pub(super) fn build_session_rest_request(
                 .body(Body::empty())
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
         }
+        "listener.reload_tls" => {
+            let name = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "name"))?;
+            Ok(HttpRequest::builder()
+                .method("POST")
+                .uri(format!("/listeners/{name}/tls-cert"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
         "listener.set_access" => {
             let name = val
                 .get("name")
@@ -390,6 +488,27 @@ pub(super) fn build_session_rest_request(
                 .body(Body::empty())
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
         }
+        "operator.whoami" => Ok(HttpRequest::builder()
+            .method("GET")
+            .uri("/operators/whoami")
+            .body(Body::empty())
+            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "operator.active" => Ok(HttpRequest::builder()
+            .method("GET")
+            .uri("/operators/active")
+            .body(Body::empty())
+            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "operator.logout" => {
+            let username = val
+                .get("username")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "username"))?;
+            Ok(HttpRequest::builder()
+                .method("POST")
+                .uri(format!("/operators/{username}/logout"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
         "operator.set_agent_groups" => {
             let username = val
                 .get("username")
@@ -402,6 +521,25 @@ pub(super) fn build_session_rest_request(
             let bytes = serde_json::to_vec(&body_val)
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
             build("PUT", &format!("/operators/{username}/agent-groups"), Body::from(bytes))
+        }
+        "audit.create" => {
+            let body_val = session_strip_meta_object(val)?;
+            let bytes = serde_json::to_vec(&body_val)
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
+            build("POST", "/audit", Body::from(bytes))
+        }
+        "audit.purge" => {
+            let qs = session_query_string_from_value(val)?;
+            let uri = if qs.is_empty() {
+                "/audit/purge".to_owned()
+            } else {
+                format!("/audit/purge?{qs}")
+            };
+            Ok(HttpRequest::builder()
+                .method("DELETE")
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
         }
         "audit.list" | "log.list" | "log.tail" => {
             let qs = session_query_string_from_value(val)?;
@@ -437,6 +575,12 @@ pub(super) fn build_session_rest_request(
                 .uri(uri)
                 .body(Body::empty())
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "credential.create" => {
+            let body_val = session_strip_meta_object(val)?;
+            let bytes = serde_json::to_vec(&body_val)
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
+            build("POST", "/credentials", Body::from(bytes))
         }
         "credential.show" => {
             let id = val
@@ -526,16 +670,162 @@ pub(super) fn build_session_rest_request(
                 .body(Body::empty())
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
         }
+        "payload.capabilities" => Ok(HttpRequest::builder()
+            .method("GET")
+            .uri("/payloads/capabilities")
+            .body(Body::empty())
+            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "payload.import" => {
+            let body_val = session_strip_meta_object(val)?;
+            let bytes = serde_json::to_vec(&body_val)
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
+            build("POST", "/payloads/import", Body::from(bytes))
+        }
+        "payload.build_script" => {
+            let qs = session_query_string_from_value(val)?;
+            let uri = if qs.is_empty() {
+                "/payloads/build-script".to_owned()
+            } else {
+                format!("/payloads/build-script?{qs}")
+            };
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "payload.delete" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            Ok(HttpRequest::builder()
+                .method("DELETE")
+                .uri(format!("/payloads/{id}"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
         "payload_cache.flush" | "payload-cache.flush" => Ok(HttpRequest::builder()
             .method("POST")
             .uri("/payload-cache")
             .body(Body::empty())
             .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "transfer.list" => {
+            let qs = session_query_string_from_value(val)?;
+            let uri =
+                if qs.is_empty() { "/transfers".to_owned() } else { format!("/transfers?{qs}") };
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "transfer.clear" => Ok(HttpRequest::builder()
+            .method("DELETE")
+            .uri("/transfers")
+            .body(Body::empty())
+            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "transfer.delete" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            Ok(HttpRequest::builder()
+                .method("DELETE")
+                .uri(format!("/transfers/{id}"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
         "webhooks.stats" => Ok(HttpRequest::builder()
             .method("GET")
             .uri("/webhooks/stats")
             .body(Body::empty())
             .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "debug.server_logs" => {
+            let qs = session_query_string_from_value(val)?;
+            let uri = if qs.is_empty() {
+                "/debug/server-logs".to_owned()
+            } else {
+                format!("/debug/server-logs?{qs}")
+            };
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "debug.corpus_keys" => Ok(HttpRequest::builder()
+            .method("GET")
+            .uri("/debug/corpus-keys")
+            .body(Body::empty())
+            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "profile" => Ok(HttpRequest::builder()
+            .method("GET")
+            .uri("/profile")
+            .body(Body::empty())
+            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "metrics" => Ok(HttpRequest::builder()
+            .method("GET")
+            .uri("/metrics")
+            .body(Body::empty())
+            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "ai.status" => Ok(HttpRequest::builder()
+            .method("GET")
+            .uri("/ai/status")
+            .body(Body::empty())
+            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
+        "ai.run" => {
+            let run_id = val
+                .get("run_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "run_id"))?;
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(format!("/ai/runs/{run_id}"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "ai.knowledge_list" => {
+            let qs = session_query_string_from_value(val)?;
+            let uri = if qs.is_empty() {
+                "/ai/knowledge".to_owned()
+            } else {
+                format!("/ai/knowledge?{qs}")
+            };
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "ai.knowledge_insert" => {
+            let body_val = session_strip_meta_object(val)?;
+            let bytes = serde_json::to_vec(&body_val)
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
+            build("POST", "/ai/knowledge", Body::from(bytes))
+        }
+        "ai.knowledge_delete" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            Ok(HttpRequest::builder()
+                .method("DELETE")
+                .uri(format!("/ai/knowledge/{id}"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        "ai.distill" => {
+            let session_id = val
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "session_id"))?;
+            Ok(HttpRequest::builder()
+                .method("POST")
+                .uri(format!("/ai/sessions/{session_id}/distill"))
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
         other => Err(SessionBuildError::UnknownCommand(other.to_owned())),
     }
 }

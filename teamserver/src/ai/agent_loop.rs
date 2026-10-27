@@ -72,6 +72,8 @@ pub async fn run_loop(
 ) -> Result<LoopOutcome, LoopError> {
     let definitions = tools::definitions();
     let mut visible_text = String::new();
+    // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。
+    let mut last_round_text = String::new();
     let mut usage = crate::ai::types::TokenUsage::default();
 
     for round in 0..max_rounds {
@@ -107,13 +109,25 @@ pub async fn run_loop(
 
         usage.input_tokens = usage.input_tokens.saturating_add(turn.usage.input_tokens);
         usage.output_tokens = usage.output_tokens.saturating_add(turn.usage.output_tokens);
-        visible_text.push_str(&turn.text);
 
         messages.push(ChatMessage::from_turn(&turn));
 
+        // 过程轮的文字只是“继续轮询”一类过渡语，不并入最终结果；
+        // 只有模型给出最终答复（本轮无工具调用）时才作为本次 run 的输出。
         if turn.tool_calls.is_empty() {
+            if turn.text.trim().is_empty() {
+                // 最终轮没写正文时退回最近一轮非空文本，避免输出空白。
+                visible_text = last_round_text;
+            } else {
+                visible_text.push_str(&turn.text);
+            }
             info!(round, text_chars = turn.text.chars().count(), "AI 循环完成");
             return Ok(LoopOutcome { text: visible_text, usage });
+        }
+
+        // 记录本轮文本，供最终轮为空时兜底。
+        if !turn.text.trim().is_empty() {
+            last_round_text = turn.text.clone();
         }
 
         // 先把本轮所有调用推给界面，操作员能一眼看到整批动作。

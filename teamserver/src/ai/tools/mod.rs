@@ -1,14 +1,16 @@
-//! 团队内部工具集：4 个。
+//! 团队内部工具集：5 个。
 //!
-//! 只保留「动目标机」与「动监听器」的最小面：
+//! 前 4 个覆盖高频动作：
 //! - [`TOOL_AGENT_EXEC`]：执行命令 / 脚本 / 截图；
 //! - [`TOOL_FILE_TRANSFER`]：双向传文件；
 //! - [`TOOL_AGENT_KILL`]：注销 agent；
 //! - [`TOOL_LISTENER_CONTROL`]：启停监听器。
 //!
-//! 查询类操作（列 agent、看输出、查审计）不占工具名额：模型可以直接调
-//! `run_task` 之前由服务端注入上下文，或由外部 MCP 的 resource 提供。
+//! 第 5 个 [`TOOL_TEAMSERVER_API`] 是通用通道：把 teamserver 会话命令
+//! （监听器、载荷、loot、凭据、操作员、审计、任务、分组、webhook 等）
+//! 一次性暴露给模型，避免为每类功能单独造工具。
 
+pub mod api;
 pub mod exec;
 pub mod kill;
 pub mod listener;
@@ -27,6 +29,8 @@ pub const TOOL_FILE_TRANSFER: &str = "file_transfer";
 pub const TOOL_AGENT_KILL: &str = "agent_kill";
 /// 工具名：启停监听器。
 pub const TOOL_LISTENER_CONTROL: &str = "listener_control";
+/// 工具名：teamserver 会话命令通用通道。
+pub const TOOL_TEAMSERVER_API: &str = "teamserver_api";
 
 /// 命令长度上限：8192 字符。
 pub const MAX_COMMAND_CHARS: usize = 8192;
@@ -164,6 +168,26 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["name", "action"]
             }),
         },
+        ToolDefinition {
+            name: TOOL_TEAMSERVER_API,
+            description: "调用 teamserver 会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.groups{id}、agent.set_groups{id,groups}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.access{name}、listener.set_access{name,...}、listener.reload_tls{name}；operator.list、operator.create{...}、operator.delete{username}、operator.set_role{username,role}、operator.show_agent_groups{username}、operator.set_agent_groups{username,groups}、operator.whoami、operator.active、operator.logout{username}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；audit.list、audit.create、audit.purge{older_than_days?}、log.list、log.tail、session_activity.list；transfer.list、transfer.clear、transfer.delete{id}；webhooks.stats、debug.server_logs、debug.corpus_keys、profile、metrics、ai.status、ai.run{run_id}、ai.knowledge_list、ai.knowledge_insert、ai.knowledge_delete{id}、ai.distill{session_id}。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "会话命令名，例如 agent.list、listener.create、payload.build"
+                    },
+                    "args": {
+                        "type": "object",
+                        "description": "命令参数对象；无参命令省略即可",
+                        "additionalProperties": true
+                    }
+                },
+                "required": ["command"]
+            }),
+        },
     ]
 }
 
@@ -174,6 +198,7 @@ pub async fn call(api: &SessionApi, name: &str, args: &Value) -> Result<ToolOutc
         TOOL_FILE_TRANSFER => transfer::run(api, args).await,
         TOOL_AGENT_KILL => kill::run(api, args).await,
         TOOL_LISTENER_CONTROL => listener::run(api, args).await,
+        TOOL_TEAMSERVER_API => api::run(api, args).await,
         other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
     }
 }

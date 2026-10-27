@@ -6,9 +6,10 @@ use std::sync::LazyLock;
 use crate::AgentId;
 use crate::error::CliError;
 
-/// Valid `cmd` values for session NDJSON (keep in sync with teamserver
-/// `build_session_rest_request` in `teamserver/src/api.rs`, plus CLI-stable
-/// aliases for subcommands that callers expect to spell like the CLI).
+/// 会话 NDJSON 允许的 `cmd` 白名单。
+///
+/// 必须与 teamserver 的 `build_session_rest_request` 分支保持一致；
+/// teamserver 的单元测试会直接读取本文件做一致性校验。
 static SESSION_KNOWN_COMMANDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
         "status",
@@ -22,6 +23,12 @@ static SESSION_KNOWN_COMMANDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|
         "agent.download",
         "agent.groups",
         "agent.set_groups",
+        "agent.packet_ring",
+        "agent.upload_init",
+        "agent.upload_chunk",
+        "agent.upload_commit",
+        "agent.upload_status",
+        "agent.upload_cancel",
         "listener.list",
         "listener.show",
         "listener.create",
@@ -32,17 +39,24 @@ static SESSION_KNOWN_COMMANDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|
         "listener.mark",
         "listener.access",
         "listener.set_access",
+        "listener.reload_tls",
         "operator.list",
         "operator.create",
         "operator.delete",
         "operator.set_role",
         "operator.show_agent_groups",
         "operator.set_agent_groups",
+        "operator.whoami",
+        "operator.active",
+        "operator.logout",
         "audit.list",
+        "audit.create",
+        "audit.purge",
         "log.list",
         "log.tail",
         "session_activity.list",
         "credential.list",
+        "credential.create",
         "credential.show",
         "job.list",
         "job.show",
@@ -53,9 +67,26 @@ static SESSION_KNOWN_COMMANDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|
         "payload.build",
         "payload.job",
         "payload.download",
+        "payload.capabilities",
+        "payload.import",
+        "payload.build_script",
+        "payload.delete",
         "payload_cache.flush",
         "payload-cache.flush",
+        "transfer.list",
+        "transfer.clear",
+        "transfer.delete",
         "webhooks.stats",
+        "debug.server_logs",
+        "debug.corpus_keys",
+        "profile",
+        "metrics",
+        "ai.status",
+        "ai.run",
+        "ai.knowledge_list",
+        "ai.knowledge_insert",
+        "ai.knowledge_delete",
+        "ai.distill",
     ])
 });
 
@@ -101,6 +132,12 @@ fn command_accepts_agent_id(cmd: &str) -> bool {
             | "agent.download"
             | "agent.groups"
             | "agent.set_groups"
+            | "agent.packet_ring"
+            | "agent.upload_init"
+            | "agent.upload_chunk"
+            | "agent.upload_commit"
+            | "agent.upload_status"
+            | "agent.upload_cancel"
     )
 }
 

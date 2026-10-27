@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::ai::tools::{
-    TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL,
+    TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL, TOOL_TEAMSERVER_API,
     kill::{MODE_DEREGISTER, MODE_FORCE},
 };
 
@@ -96,6 +96,32 @@ const DANGEROUS_PATTERNS: &[(&str, &str)] = &[
     (":(){", "fork 炸弹"),
 ];
 
+/// 通过 [`TOOL_TEAMSERVER_API`] 调用时必须人工确认的命令。
+///
+/// 只列「不可逆」或「改变访问控制 / 启动后台任务」的命令；查询类命令
+/// （所有 `*.list`、`*.show`、`*.download`、`status`、`audit.*`）直接放行。
+const API_DANGEROUS_COMMANDS: &[(&str, &str)] = &[
+    ("agent.kill", "注销 agent"),
+    ("listener.stop", "停止监听器"),
+    ("listener.delete", "删除监听器"),
+    ("listener.set_access", "修改监听器访问控制"),
+    ("operator.create", "新建操作员"),
+    ("operator.delete", "删除操作员"),
+    ("operator.set_role", "修改操作员角色"),
+    ("operator.set_agent_groups", "修改操作员可见的 agent 分组"),
+    ("operator.logout", "强制注销在线操作员"),
+    ("audit.purge", "按保留期清理审计日志"),
+    ("payload.build", "启动载荷构建任务"),
+    ("payload.delete", "删除已构建的载荷"),
+    ("payload_cache.flush", "清空载荷缓存"),
+    ("payload-cache.flush", "清空载荷缓存"),
+];
+
+/// 会话命令名：在 agent 上执行命令。
+const API_COMMAND_AGENT_EXEC: &str = "agent.exec";
+/// 会话命令名：注销 agent。
+const API_COMMAND_AGENT_KILL: &str = "agent.kill";
+
 /// 判断一次工具调用是否必须人工确认。
 pub fn assess(tool: &str, args: &Value) -> Option<RiskAssessment> {
     match tool {
@@ -133,8 +159,45 @@ pub fn assess(tool: &str, args: &Value) -> Option<RiskAssessment> {
             }
         }
         TOOL_AGENT_EXEC => assess_command(args),
+        TOOL_TEAMSERVER_API => assess_api(args),
         _ => None,
     }
+}
+
+/// 检查一次 `teamserver_api` 调用。
+///
+/// `agent.exec` 复用命令文本检查（命中的危险模式与直接调用 `agent_exec`
+/// 共用批准键）；其余命令按命令名判断，注销还按 mode 细分。
+fn assess_api(args: &Value) -> Option<RiskAssessment> {
+    let command = args.get("command").and_then(Value::as_str)?;
+    let params = args.get("args").unwrap_or(&Value::Null);
+
+    if command == API_COMMAND_AGENT_EXEC {
+        return assess_command(params);
+    }
+
+    let (_, label) = API_DANGEROUS_COMMANDS.iter().find(|(name, _)| *name == command)?;
+
+    let mut key = format!("teamserver_api:{command}");
+    let mut detail = String::new();
+
+    // deregister 只删记录，force 会立刻断开连接；两者不能共用一个批准。
+    if command == API_COMMAND_AGENT_KILL {
+        let mode = params.get("mode").and_then(Value::as_str).unwrap_or("graceful");
+        let normalized = match mode {
+            MODE_DEREGISTER => MODE_DEREGISTER,
+            MODE_FORCE => MODE_FORCE,
+            _ => "graceful",
+        };
+        key = format!("{key}:{normalized}");
+        detail = format!("（{normalized}）");
+    }
+
+    Some(RiskAssessment {
+        risk: RISK_CRITICAL,
+        summary: format!("{label}：teamserver 命令 `{command}`{detail}"),
+        key,
+    })
 }
 
 /// 只检查 `agent_exec` 的命令文本；截图模式直接放行。
@@ -410,6 +473,48 @@ mod tests {
         assert!(assess(TOOL_LISTENER_CONTROL, &json!({"name": "443", "action": "stop"})).is_some());
         assert!(
             assess(TOOL_LISTENER_CONTROL, &json!({"name": "443", "action": "start"})).is_none()
+        );
+    }
+
+    /// 通用通道：查询放行；注销 / 构建载荷 / 危险命令必须确认。
+    #[test]
+    fn teamserver_api_risk_is_assessed() {
+        assert!(assess(TOOL_TEAMSERVER_API, &json!({"command": "listener.list"})).is_none());
+        assert!(
+            assess(TOOL_TEAMSERVER_API, &json!({"command": "agent.list", "args": {"limit": 10}}))
+                .is_none()
+        );
+
+        let kill = assess(
+            TOOL_TEAMSERVER_API,
+            &json!({"command": "agent.kill", "args": {"id": "00000001", "mode": "deregister"}}),
+        )
+        .expect("注销需要确认");
+        assert_eq!(kill.key, "teamserver_api:agent.kill:deregister");
+
+        let force = assess(
+            TOOL_TEAMSERVER_API,
+            &json!({"command": "agent.kill", "args": {"id": "00000001", "mode": "force"}}),
+        )
+        .expect("强制注销需要确认");
+        assert_ne!(force.key, kill.key, "不同 mode 不能共用批准");
+
+        assert!(
+            assess(TOOL_TEAMSERVER_API, &json!({"command": "payload.build", "args": {}})).is_some()
+        );
+        assert!(
+            assess(
+                TOOL_TEAMSERVER_API,
+                &json!({"command": "agent.exec", "args": {"id": "1", "command": "rm -rf /tmp/x"}})
+            )
+            .is_some()
+        );
+        assert!(
+            assess(
+                TOOL_TEAMSERVER_API,
+                &json!({"command": "agent.exec", "args": {"id": "1", "command": "id"}})
+            )
+            .is_none()
         );
     }
 

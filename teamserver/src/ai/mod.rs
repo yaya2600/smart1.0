@@ -36,18 +36,25 @@ mod tests {
 
     use super::tools::{
         TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_FILE_TRANSFER, TOOL_LISTENER_CONTROL,
+        TOOL_TEAMSERVER_API,
     };
     use super::*;
     use crate::api::session::SessionCredential;
     use crate::{api_routes, app::build_test_state};
 
-    /// 内部工具面固定为 4 个，防止后续实现悄悄加回只读工具。
+    /// 内部工具面固定为 5 个：4 个高频工具 + 1 个通用会话命令通道。
     #[test]
-    fn internal_tool_surface_is_four() {
+    fn internal_tool_surface_is_five() {
         let names: Vec<&str> = tools::definitions().iter().map(|tool| tool.name).collect();
         assert_eq!(
             names,
-            vec![TOOL_AGENT_EXEC, TOOL_FILE_TRANSFER, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL]
+            vec![
+                TOOL_AGENT_EXEC,
+                TOOL_FILE_TRANSFER,
+                TOOL_AGENT_KILL,
+                TOOL_LISTENER_CONTROL,
+                TOOL_TEAMSERVER_API,
+            ]
         );
     }
 
@@ -83,5 +90,57 @@ mod tests {
             .await
             .expect_err("未知工具应失败");
         assert_eq!(error.code, "INVALID_ARGS");
+    }
+
+    /// 通用通道能透传查询命令。
+    #[tokio::test]
+    async fn teamserver_api_lists_agents() {
+        let state = build_test_state().await;
+        let router =
+            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
+        let api = SessionApi::new(
+            router,
+            SocketAddr::from(([127, 0, 0, 1], 40000)),
+            SessionCredential::ApiKey("test-key".to_owned()),
+        );
+
+        let outcome =
+            tools::call(&api, TOOL_TEAMSERVER_API, &serde_json::json!({"command": "agent.list"}))
+                .await
+                .expect("teamserver_api agent.list");
+
+        assert_eq!(outcome.structured.get("command"), Some(&serde_json::json!("agent.list")));
+        assert!(outcome.structured.get("result").is_some_and(serde_json::Value::is_array));
+    }
+
+    /// 白名单外命令与非对象参数都必须被拒绝，不能落到服务端。
+    #[tokio::test]
+    async fn teamserver_api_rejects_bad_command_and_args() {
+        let state = build_test_state().await;
+        let router =
+            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
+        let api = SessionApi::new(
+            router,
+            SocketAddr::from(([127, 0, 0, 1], 40000)),
+            SessionCredential::ApiKey("test-key".to_owned()),
+        );
+
+        let unknown = tools::call(
+            &api,
+            TOOL_TEAMSERVER_API,
+            &serde_json::json!({"command": "internal.secret"}),
+        )
+        .await
+        .expect_err("白名单外命令应失败");
+        assert_eq!(unknown.code, "INVALID_ARGS");
+
+        let bad_args = tools::call(
+            &api,
+            TOOL_TEAMSERVER_API,
+            &serde_json::json!({"command": "agent.list", "args": []}),
+        )
+        .await
+        .expect_err("args 必须是对象");
+        assert_eq!(bad_args.code, "INVALID_ARGS");
     }
 }
