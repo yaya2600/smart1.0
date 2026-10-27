@@ -22,9 +22,12 @@ use crate::TeamserverError;
 use crate::ai::agent_loop::{LoopError, run_loop};
 use crate::ai::chat_store::{ChatSessionStore, MAX_SESSION_MESSAGES};
 use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
+use crate::ai::knowledge::{
+    self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
+};
 use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
 use crate::ai::session::SessionApi;
-use crate::ai::types::ChatMessage;
+use crate::ai::types::{ChatMessage, ChatRole, MessageBlock};
 
 /// 每个 run 最多保留的事件条数；超出后丢最旧的。
 pub const MAX_RUN_EVENTS: usize = 500;
@@ -34,6 +37,21 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 const MAX_RETAINED_RUNS: usize = 200;
 /// 内存会话表最多保留的会话数。
 const MAX_RETAINED_SESSIONS: usize = 100;
+/// 蒸馏输入的最大字符数；约 24 KiB，够覆盖 40 条历史消息的结论部分。
+const MAX_DISTILL_TRANSCRIPT_CHARS: usize = 24_000;
+/// 单条消息块在蒸馏输入里的最大字符数，避免一条命令输出挤掉其余内容。
+const MAX_TRANSCRIPT_BLOCK_CHARS: usize = 1_200;
+/// 蒸馏系统提示词：只输出 JSON，并且禁止把密钥写进知识库。
+const DISTILL_SYSTEM_PROMPT: &str = "\
+你是知识蒸馏器，把一次运维/安全操作会话提炼成可复用的长期知识。\n\
+只输出 JSON 数组，不要 markdown 代码块，不要任何解释。每项字段：\n\
+kind（fact=事实、procedure=可复现步骤、lesson=经验教训、environment=环境信息）、\n\
+title（不超过 80 字）、content（不超过 1500 字）、tags（逗号分隔，可为空）。\n\
+要求：\n\
+1. 只记录会话中明确出现且可验证的事实与步骤，不推测、不补全。\n\
+2. 密码、token、私钥、Cookie 等凭证不得写入 content；如确有必要，只写凭证类型与存放位置。\n\
+3. 失败经验写成 lesson，包含触发条件与规避方法。\n\
+4. 最多 10 条；没有值得长期保留的内容时输出 []。";
 
 /// run 状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -582,6 +600,8 @@ pub struct AiStatusView {
     pub default_provider: Option<String>,
     /// 供应商目录。
     pub providers: Vec<AiProviderStatus>,
+    /// 知识库是否可用（绑定数据库后为 true）。
+    pub knowledge: bool,
 }
 
 /// 内置 AI 运行时：供应商目录、run 表、会话表。
@@ -602,6 +622,8 @@ pub struct AiRuntime {
     sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
     /// 会话历史落盘位置；未绑定数据库时为 None，只保留内存行为。
     chat_store: Option<ChatSessionStore>,
+    /// 长期知识库；未绑定数据库时为 None，蒸馏与检索都不可用。
+    knowledge_store: Option<KnowledgeStore>,
 }
 
 impl std::fmt::Debug for AiRuntime {
@@ -627,6 +649,7 @@ impl AiRuntime {
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
+            knowledge_store: None,
         }
     }
 
@@ -637,6 +660,7 @@ impl AiRuntime {
     #[must_use]
     pub fn with_database(mut self, database: &crate::database::Database) -> Self {
         self.chat_store = Some(ChatSessionStore::new(database.pool().clone()));
+        self.knowledge_store = Some(KnowledgeStore::new(database.pool().clone()));
         self
     }
 
@@ -757,7 +781,185 @@ impl AiRuntime {
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
+            knowledge_store: None,
         })
+    }
+
+    /// 解析供应商与模型：显式请求优先，其次 profile 默认值，最后回落到目录第一项。
+    ///
+    /// run 与蒸馏共用这一套规则，避免两个入口对同一个模型名给出不同结果。
+    fn resolve_provider(
+        &self,
+        provider: Option<String>,
+        model: Option<String>,
+    ) -> Result<(Arc<ProviderClient>, String, String), AiRunError> {
+        if self.config.is_none() {
+            return Err(AiRunError::Disabled("profile 未配置 Ai 块".to_owned()));
+        }
+        if self.providers.is_empty() {
+            return Err(AiRunError::Disabled(
+                self.disabled_reason.clone().unwrap_or_else(|| "AI 未启用".to_owned()),
+            ));
+        }
+
+        let requested_provider = provider.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        let provider_id = match requested_provider {
+            Some(id) => {
+                if !self.providers.iter().any(|entry| entry.id == id) {
+                    return Err(AiRunError::UnknownProvider(id.to_owned()));
+                }
+                id.to_owned()
+            }
+            None => self
+                .default_provider
+                .clone()
+                .filter(|id| self.providers.iter().any(|entry| entry.id == *id))
+                .or_else(|| self.providers.first().map(|entry| entry.id.clone()))
+                .ok_or_else(|| AiRunError::Disabled("没有任何已配置的供应商".to_owned()))?,
+        };
+        let entry = self
+            .providers
+            .iter()
+            .find(|entry| entry.id == provider_id)
+            .ok_or_else(|| AiRunError::UnknownProvider(provider_id.clone()))?;
+
+        let requested_model = model.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        let model_name = match requested_model {
+            Some(name) => {
+                if !entry.models.iter().any(|allowed| allowed == name) {
+                    return Err(AiRunError::UnknownModel {
+                        provider: provider_id,
+                        model: name.to_owned(),
+                    });
+                }
+                name.to_owned()
+            }
+            None => {
+                if entry.models.iter().any(|allowed| allowed == &entry.default_model) {
+                    entry.default_model.clone()
+                } else {
+                    entry.models.first().cloned().ok_or_else(|| {
+                        AiRunError::Disabled(format!("供应商 `{}` 没有配置可用模型", entry.id))
+                    })?
+                }
+            }
+        };
+        let Some(client) = entry.client.clone() else {
+            return Err(AiRunError::Disabled(
+                entry
+                    .unavailable_reason
+                    .clone()
+                    .unwrap_or_else(|| format!("供应商 `{}` 不可用", entry.id)),
+            ));
+        };
+        Ok((client, entry.id.clone(), model_name))
+    }
+
+    /// 知识库是否可用；master 用它决定是否显示“蒸馏 / 知识库”入口。
+    pub fn knowledge_available(&self) -> bool {
+        self.knowledge_store.is_some()
+    }
+
+    /// 列出知识条目；`query` 为空时按更新时间倒序。
+    ///
+    /// # Errors
+    ///
+    /// 未绑定数据库或 SQLite 查询失败时返回错误。
+    pub async fn knowledge_list(
+        &self,
+        query: Option<String>,
+        limit: usize,
+    ) -> Result<Vec<KnowledgeEntry>, AiRunError> {
+        let store = self.require_knowledge_store()?;
+        store.list(query.as_deref(), limit).await.map_err(AiRunError::Internal)
+    }
+
+    /// 写入候选知识；同标题会更新而不是新增。
+    ///
+    /// # Errors
+    ///
+    /// 会话 ID 非法、条目为空或 SQLite 写入失败时返回错误。
+    pub async fn knowledge_insert(
+        &self,
+        session_id: Option<String>,
+        entries: Vec<NewKnowledge>,
+    ) -> Result<Vec<KnowledgeEntry>, AiRunError> {
+        if let Some(id) = session_id.as_deref() {
+            ChatSessionStore::validate_session_id(id).map_err(AiRunError::InvalidSessionId)?;
+        }
+        let store = self.require_knowledge_store()?;
+        store.insert_many(session_id.as_deref(), &entries).await.map_err(AiRunError::Internal)
+    }
+
+    /// 删除一条知识；返回是否真的删掉了。
+    ///
+    /// # Errors
+    ///
+    /// 未绑定数据库或 SQLite 写入失败时返回错误。
+    pub async fn knowledge_delete(&self, id: i64) -> Result<bool, AiRunError> {
+        let store = self.require_knowledge_store()?;
+        store.delete(id).await.map_err(AiRunError::Internal)
+    }
+
+    /// 蒸馏一个会话：调用模型提炼候选，**不写库**。
+    ///
+    /// 候选由界面确认后再走 [`Self::knowledge_insert`]，避免把一次性结论
+    /// 直接固化成长期记忆。
+    ///
+    /// # Errors
+    ///
+    /// 会话 ID 非法、历史为空、知识库不可用或模型调用失败时返回错误。
+    pub async fn distill(
+        &self,
+        session_id: &str,
+        provider: Option<String>,
+        model: Option<String>,
+    ) -> Result<DistillResult, AiRunError> {
+        ChatSessionStore::validate_session_id(session_id).map_err(AiRunError::InvalidSessionId)?;
+        // 先确认知识库可用，避免白花一次模型调用。
+        self.require_knowledge_store()?;
+
+        let history = self.load_history(session_id).await;
+        if history.is_empty() {
+            return Err(AiRunError::Internal(format!("会话 `{session_id}` 没有可蒸馏的历史")));
+        }
+
+        let (client, provider_name, model_name) = self.resolve_provider(provider, model)?;
+        let transcript = render_transcript(&history, MAX_DISTILL_TRANSCRIPT_CHARS);
+        let messages = vec![ChatMessage::user_text(format!(
+            "以下是需要蒸馏的会话记录：
+
+{transcript}"
+        ))];
+        let mut ignore = |_delta: &str| {};
+        let turn = client
+            .complete_turn(&model_name, DISTILL_SYSTEM_PROMPT, &messages, &[], &mut ignore)
+            .await
+            .map_err(|error| AiRunError::Internal(format!("蒸馏调用失败：{error}")))?;
+        let entries = knowledge::parse_candidates(&turn.text).map_err(|error| {
+            warn!(session_id, %error, "AI 蒸馏结果解析失败");
+            AiRunError::Internal(error)
+        })?;
+        info!(
+            session_id,
+            provider = %provider_name,
+            model = %model_name,
+            candidates = entries.len(),
+            "AI 会话蒸馏完成"
+        );
+        Ok(DistillResult {
+            session_id: session_id.to_owned(),
+            provider: provider_name,
+            model: model_name,
+            entries,
+        })
+    }
+
+    /// 取知识库句柄；未绑定数据库时给出明确原因。
+    fn require_knowledge_store(&self) -> Result<&KnowledgeStore, AiRunError> {
+        self.knowledge_store
+            .as_ref()
+            .ok_or_else(|| AiRunError::Disabled("知识库未绑定数据库".to_owned()))
     }
 
     /// 是否至少有一个供应商可用。
@@ -782,6 +984,7 @@ impl AiRuntime {
                     available: provider.client.is_some(),
                 })
                 .collect(),
+            knowledge: self.knowledge_available(),
         }
     }
 
@@ -826,59 +1029,9 @@ impl AiRuntime {
             ));
         }
 
-        // 供应商：显式请求优先，其次 profile 默认值，最后回落到目录第一项。
-        let requested_provider = provider.as_deref().map(str::trim).filter(|id| !id.is_empty());
-        let provider_id = match requested_provider {
-            Some(id) => {
-                if !self.providers.iter().any(|entry| entry.id == id) {
-                    return Err(AiRunError::UnknownProvider(id.to_owned()));
-                }
-                id.to_owned()
-            }
-            None => self
-                .default_provider
-                .clone()
-                .filter(|id| self.providers.iter().any(|entry| entry.id == *id))
-                .or_else(|| self.providers.first().map(|entry| entry.id.clone()))
-                .ok_or_else(|| AiRunError::Disabled("没有任何已配置的供应商".to_owned()))?,
-        };
-        let entry = self
-            .providers
-            .iter()
-            .find(|entry| entry.id == provider_id)
-            .ok_or_else(|| AiRunError::UnknownProvider(provider_id.clone()))?;
-
-        // 模型：显式请求必须在该供应商的 Models 内；否则用默认模型或列表首项。
-        let requested_model = model.as_deref().map(str::trim).filter(|name| !name.is_empty());
-        let model_name = match requested_model {
-            Some(name) => {
-                if !entry.models.iter().any(|allowed| allowed == name) {
-                    return Err(AiRunError::UnknownModel {
-                        provider: provider_id,
-                        model: name.to_owned(),
-                    });
-                }
-                name.to_owned()
-            }
-            None => {
-                if entry.models.iter().any(|allowed| allowed == &entry.default_model) {
-                    entry.default_model.clone()
-                } else {
-                    entry.models.first().cloned().ok_or_else(|| {
-                        AiRunError::Disabled(format!("供应商 `{}` 没有配置可用模型", entry.id))
-                    })?
-                }
-            }
-        };
-        let Some(provider_client) = entry.client.clone() else {
-            return Err(AiRunError::Disabled(
-                entry
-                    .unavailable_reason
-                    .clone()
-                    .unwrap_or_else(|| format!("供应商 `{}` 不可用", entry.id)),
-            ));
-        };
-        let provider_name = entry.id.clone();
+        // 供应商与模型：run 与蒸馏共用同一套解析规则。
+        let (provider_client, provider_name, model_name) =
+            self.resolve_provider(provider, model)?;
 
         // 会话 ID 来自客户端；先校验再进 SQL，非法值直接拒绝而不是静默忽略。
         if let Some(id) = session_id.as_deref() {
@@ -922,6 +1075,7 @@ impl AiRuntime {
 
         let sessions = Arc::clone(&self.sessions);
         let chat_store = self.chat_store.clone();
+        let knowledge_store = self.knowledge_store.clone();
         let secret = self.confirm_secret;
         let session_for_task = session_id.clone();
         tokio::spawn(async move {
@@ -938,6 +1092,7 @@ impl AiRuntime {
                 session_for_task,
                 sessions,
                 chat_store,
+                knowledge_store,
             )
             .await;
         });
@@ -1114,6 +1269,7 @@ async fn drive(
     session_id: Option<String>,
     sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
     chat_store: Option<ChatSessionStore>,
+    knowledge_store: Option<KnowledgeStore>,
 ) {
     let operator = {
         let state = handle.state.lock().await;
@@ -1123,7 +1279,14 @@ async fn drive(
         let state = handle.state.lock().await;
         state.run_id.clone()
     };
-    let system = build_system_prompt(&session, &operator).await;
+    let mut system = build_system_prompt(&session, &operator).await;
+    // 只注入与当前指令相关的条目；检索失败不影响本轮执行。
+    if let Some(store) = knowledge_store.as_ref() {
+        match store.search(&instruction, MAX_INJECTED_KNOWLEDGE).await {
+            Ok(entries) => system.push_str(&knowledge::render_for_prompt(&entries)),
+            Err(error) => warn!(%error, "知识库检索失败，本轮不注入知识"),
+        }
+    }
 
     let mut messages = history;
     messages.push(ChatMessage::user_text(instruction.clone()));
@@ -1202,6 +1365,54 @@ async fn drive(
         handle.emit(RunEventBody::Error { code: error_code(status).to_owned(), message }).await;
     }
     handle.emit(RunEventBody::Done { status, output }).await;
+}
+
+/// 把历史消息压成蒸馏输入；超长时保留最近的部分。
+///
+/// 蒸馏更关心结论与操作路径，因此从头拼接、从尾部截断：宁可丢掉最早的
+/// 寒暄，也要保住最后的结论。
+fn render_transcript(messages: &[ChatMessage], max_chars: usize) -> String {
+    let mut text = String::new();
+    for message in messages {
+        let role = match message.role {
+            ChatRole::User => "操作员",
+            ChatRole::Assistant => "助手",
+        };
+        text.push_str(&format!("[{role}]\n"));
+        for block in &message.blocks {
+            match block {
+                MessageBlock::Text(value) => {
+                    text.push_str(&truncate_text(value, MAX_TRANSCRIPT_BLOCK_CHARS));
+                }
+                MessageBlock::ToolUse { name, input, .. } => {
+                    let args = truncate_text(&input.to_string(), MAX_TRANSCRIPT_BLOCK_CHARS);
+                    text.push_str(&format!("（调用工具 {name}：{args}）"));
+                }
+                MessageBlock::ToolResult { content, is_error, .. } => {
+                    let status = if *is_error { "失败" } else { "成功" };
+                    let body = truncate_text(content, MAX_TRANSCRIPT_BLOCK_CHARS);
+                    text.push_str(&format!("（工具结果{status}：{body}）"));
+                }
+            }
+            text.push('\n');
+        }
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text;
+    }
+    chars[chars.len() - max_chars..].iter().collect()
+}
+
+/// 按字符截断单块内容，避免多字节字符被切坏。
+fn truncate_text(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut truncated: String = text.chars().take(limit).collect();
+    truncated.push_str("…（已截断）");
+    truncated
 }
 
 /// 失败事件的稳定错误码。

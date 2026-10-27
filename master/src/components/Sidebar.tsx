@@ -1,4 +1,4 @@
-// 侧边导航：9 个主导航 + 底部设置/关于/收起 + 操作员卡片。
+// 侧边导航：10 个主导航 + 底部设置/关于/收起 + 操作员卡片。
 // 逐段对照 pic/index.html 原型 aside.sidebar（原型 body 第 49-106 行）复刻。
 // 数据来源：原「团队服务器 HTTPS / 主机 / 运行中」信息卡已按要求整块移除；
 // 徽章与运行时长取 useServerStatus 的真实探测结果，不再沿用原型里的演示计数。
@@ -9,6 +9,7 @@ import {
   IconFile,
   IconGraph,
   IconGrid,
+  IconInbox,
   IconInfo,
   IconKey,
   IconRadar,
@@ -30,7 +31,7 @@ interface NavEntry {
   icon: typeof IconGrid;
 }
 
-/** 9 个主导航项：顺序即界面按钮顺序；徽章值在组件内按实时状态计算。 */
+/** 10 个主导航项：顺序即界面按钮顺序；徽章值在组件内按实时状态计算。 */
 const PRIMARY_NAV: NavEntry[] = [
   { key: "overview", label: "会话总览", icon: IconGrid },
   { key: "listener", label: "监听管理", icon: IconRadar },
@@ -40,6 +41,7 @@ const PRIMARY_NAV: NavEntry[] = [
   { key: "operator", label: "操作人员", icon: IconUsers },
   { key: "audit", label: "审计日志", icon: IconFile },
   { key: "aiChat", label: "AI 对话", icon: IconTerminal },
+  { key: "knowledge", label: "知识库", icon: IconInbox },
   { key: "scripts", label: "脚本仓库", icon: IconCode },
 ];
 

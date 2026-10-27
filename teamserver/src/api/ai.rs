@@ -18,8 +18,11 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use serde::Deserialize;
+use serde_json::json;
 use tokio::sync::broadcast;
+use tracing::info;
 
+use crate::ai::knowledge::NewKnowledge;
 use crate::ai::run::{AiRunError, RunEvent, RunEventBody};
 use crate::ai::session::SessionApi;
 use crate::api::errors::json_error_response;
@@ -220,6 +223,123 @@ pub(crate) async fn cancel_run(
 /// `GET /ai/status`：给 master 判断是否显示 AI 入口。
 pub(crate) async fn get_status(State(state): State<TeamserverState>) -> Response {
     Json(state.api.ai_runtime().status_view()).into_response()
+}
+
+/// 知识库列表查询参数。
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct KnowledgeQuery {
+    /// 可选关键词；为空时按更新时间倒序。
+    pub query: Option<String>,
+    /// 返回条数；缺省 50，服务端最多 200。
+    pub limit: Option<usize>,
+}
+
+/// 批量写入请求体。
+#[derive(Debug, Deserialize)]
+pub(crate) struct InsertKnowledgeRequest {
+    /// 来源会话 ID；手工录入时可为空。
+    pub session_id: Option<String>,
+    /// 待写入条目；同标题会更新而不是新增。
+    #[serde(default)]
+    pub entries: Vec<NewKnowledge>,
+}
+
+/// 蒸馏请求体。
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct DistillRequest {
+    /// 可选供应商 ID；不传时用 profile 默认值。
+    pub provider: Option<String>,
+    /// 可选模型名；必须属于所选供应商。
+    pub model: Option<String>,
+}
+
+/// `GET /ai/knowledge`：列表与关键词检索。
+pub(crate) async fn list_knowledge(
+    State(state): State<TeamserverState>,
+    Query(query): Query<KnowledgeQuery>,
+) -> Response {
+    /// 未指定条数时的默认返回量。
+    const DEFAULT_LIMIT: usize = 50;
+    match state
+        .api
+        .ai_runtime()
+        .knowledge_list(query.query, query.limit.unwrap_or(DEFAULT_LIMIT))
+        .await
+    {
+        Ok(items) => Json(items).into_response(),
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `POST /ai/knowledge`：批量写入候选条目。
+pub(crate) async fn insert_knowledge(
+    State(state): State<TeamserverState>,
+    Extension(identity): Extension<ApiIdentity>,
+    body: Result<Json<InsertKnowledgeRequest>, JsonRejection>,
+) -> Response {
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(rejection) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                rejection.body_text(),
+            );
+        }
+    };
+    match state.api.ai_runtime().knowledge_insert(body.session_id, body.entries).await {
+        Ok(entries) => {
+            info!(operator = %identity.key_id, count = entries.len(), "写入 AI 知识库");
+            Json(json!({ "entries": entries })).into_response()
+        }
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `DELETE /ai/knowledge/{id}`：删除单条知识。
+pub(crate) async fn delete_knowledge(
+    State(state): State<TeamserverState>,
+    Extension(identity): Extension<ApiIdentity>,
+    Path(id): Path<i64>,
+) -> Response {
+    match state.api.ai_runtime().knowledge_delete(id).await {
+        Ok(deleted) => {
+            info!(operator = %identity.key_id, id, deleted, "删除 AI 知识条目");
+            Json(json!({ "deleted": deleted })).into_response()
+        }
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `POST /ai/sessions/{session_id}/distill`：蒸馏会话，只返回候选。
+pub(crate) async fn distill_session(
+    State(state): State<TeamserverState>,
+    Extension(identity): Extension<ApiIdentity>,
+    Path(session_id): Path<String>,
+    body: Result<Json<DistillRequest>, JsonRejection>,
+) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                rejection.body_text(),
+            );
+        }
+    };
+    match state.api.ai_runtime().distill(&session_id, request.provider, request.model).await {
+        Ok(result) => {
+            info!(
+                operator = %identity.key_id,
+                session_id = %result.session_id,
+                candidates = result.entries.len(),
+                "AI 会话蒸馏返回候选"
+            );
+            Json(result).into_response()
+        }
+        Err(error) => ai_error_response(error),
+    }
 }
 
 /// SSE 事件流内部状态。

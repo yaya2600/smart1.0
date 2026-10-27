@@ -237,7 +237,12 @@ function makeStatus(
   providers: AiProvider[],
   defaultProvider: string | null = providers[0]?.id ?? null,
 ): AiStatus {
-  return { available: providers.some((provider) => provider.available), default_provider: defaultProvider, providers };
+  return {
+    available: providers.some((provider) => provider.available),
+    default_provider: defaultProvider,
+    providers,
+    knowledge: true,
+  };
 }
 
 test("供应商解析优先请求值，失效后回落默认值，再回落第一项", () => {

@@ -9,9 +9,10 @@
 // 2. 唯一人工闸门是服务端返回 pending 时的确认弹窗，没有任何自动批准路径；
 // 3. 轮询而不是 SSE：Tauri 的 api_get 只能取完整响应，run 事件按 seq 增量拉取；
 // 4. 确认令牌不落盘，恢复历史后由 store 重新向服务端拉取 pending。
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
 import { AiConfirmDialog } from "../components/AiConfirmDialog";
+import { AiDistillDialog } from "../components/AiDistillDialog";
 import { IconTerminal, IconWarning } from "../components/icons";
 import {
   isTerminal,
@@ -80,6 +81,7 @@ export function AiChat() {
   const {
     conversations,
     activeId,
+    sessionId,
     title,
     turns,
     input,
@@ -92,6 +94,9 @@ export function AiChat() {
     statusLoading,
     dismissedToken,
   } = useSyncExternalStore(subscribeAiChat, getAiChatSnapshot, getAiChatSnapshot);
+
+  // 蒸馏弹窗开关；弹窗自身持有候选与保存状态，关闭即丢弃。
+  const [distillOpen, setDistillOpen] = useState(false);
 
   // 消息流容器与「是否贴底」标记；纯视图状态，切页后重置无影响。
   const streamRef = useRef<HTMLDivElement>(null);
@@ -223,6 +228,21 @@ export function AiChat() {
             disabled={statusLoading}
           >
             {statusLoading ? "读取中…" : "刷新状态"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => setDistillOpen(true)}
+            disabled={turns.length === 0 || !aiInfo?.knowledge || activeTurn !== null}
+            title={
+              !aiInfo?.knowledge
+                ? "teamserver 未绑定知识库"
+                : activeTurn !== null
+                  ? "当前指令执行中，结束后再蒸馏"
+                  : undefined
+            }
+          >
+            蒸馏本会话
           </button>
           <button type="button" className="btn btn-primary" onClick={startNewAiConversation}>
             新会话
@@ -469,6 +489,15 @@ export function AiChat() {
           pending={pending}
           onClose={() => dismissAiPending(pending.token)}
           onConfirmed={confirmAiRunSnapshot}
+        />
+      ) : null}
+
+      {distillOpen ? (
+        <AiDistillDialog
+          sessionId={sessionId}
+          provider={provider?.id ?? null}
+          model={model}
+          onClose={() => setDistillOpen(false)}
         />
       ) : null}
     </section>

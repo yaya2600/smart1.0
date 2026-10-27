@@ -59,6 +59,8 @@ export interface AiChatSnapshot {
   conversations: AiConversationSummary[];
   /** 当前选中的会话 id。 */
   activeId: string;
+  /** 当前会话在 teamserver 侧的 session_id；蒸馏接口用它定位历史。 */
+  sessionId: string;
   /** 当前会话标题。 */
   title: string;
   /** 当前会话的历史与对话轮次。 */
@@ -242,6 +244,7 @@ function buildSnapshot(): AiChatSnapshot {
   return {
     conversations: summaries,
     activeId: active?.id ?? "",
+    sessionId: active?.sessionId ?? "",
     title: active?.title ?? "新会话",
     turns: active?.turns ?? [],
     input: active?.input ?? "",

@@ -112,6 +112,8 @@ export interface AiStatus {
   default_provider: string | null;
   /** profile 里的供应商目录。 */
   providers: AiProvider[];
+  /** 是否已绑定知识库：为 false 时蒸馏与检索都不可用。 */
+  knowledge: boolean;
 }
 
 /** 一次工具调用在界面上的折叠卡片。 */

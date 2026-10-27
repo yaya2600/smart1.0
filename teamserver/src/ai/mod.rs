@@ -7,6 +7,7 @@
 pub mod agent_loop;
 pub mod chat_store;
 pub mod confirm;
+pub mod knowledge;
 pub mod provider;
 pub mod run;
 pub mod session;
@@ -18,6 +19,10 @@ pub use chat_store::{
     ChatSessionStore, MAX_PERSISTED_SESSIONS, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES,
 };
 pub use confirm::{RiskAssessment, assess};
+pub use knowledge::{
+    DistillResult, KnowledgeEntry, KnowledgeKind, KnowledgeStore, MAX_INJECTED_KNOWLEDGE,
+    NewKnowledge,
+};
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run::{
     AiProviderStatus, AiRunError, AiRuntime, AiStatusView, RunEvent, RunEventBody, RunSnapshot,
