@@ -45,11 +45,21 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "202
 /// 出现在 `serverInfo` 里的服务名。
 const SERVER_NAME: &str = "red-cell";
 
-/// 请求体上限 64 MiB。
+/// 普通 JSON-RPC 请求体上限：1 MiB。
 ///
-/// `file_transfer` 单次上传上限 32 MiB，base64 编码后约 43 MiB；再留出
-/// JSON 包装与其它字段的余量。
-const MAX_MCP_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// 正常调用（tools/list、tools/call、resources/read）都是小对象；
+/// 1 MiB 足够容纳长命令与截图列表，还能挡住把 `/mcp` 当文件上传通道的用法。
+const MAX_MCP_RPC_BYTES: usize = 1024 * 1024;
+
+/// 硬上限：8 MiB。
+///
+/// 只有 `file_transfer` 的 `content_base64` 需要超过普通上限（约 6 MiB 原文），
+/// 大文件应改用 `local_path` 由 teamserver 自己读盘，不必经 JSON 传输。
+/// 相比原来的 64 MiB，单个请求的内存放大降到 1/8。
+const MAX_MCP_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// `tools/call` 的方法名。
+const METHOD_TOOLS_CALL: &str = "tools/call";
 
 /// 给模型看的服务端说明。
 const SERVER_INSTRUCTIONS: &str = "Red Cell teamserver。工具：agent_exec（在 agent 上执行命令/脚本，command=screenshot 抓屏）、file_transfer（上传/下载文件）、run_task（把自然语言任务交给内置 AI，涉及删除等危险动作时会返回 pending.token，需要再次 confirm）。agent 列表见资源 agents://list。";
@@ -63,6 +73,16 @@ pub fn mcp_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route(MCP_PATH, post(handle_mcp).get(handle_get))
         .layer(DefaultBodyLimit::max(MAX_MCP_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(api, api_auth_middleware))
+}
+
+/// 该请求是否属于允许更大请求体的工具调用。
+///
+/// 只放行 `tools/call` 且 `params.name` 为 `file_transfer` 的请求；
+/// 其余方法哪怕体积略大也一律按普通 RPC 限制处理。
+fn allows_large_body(request: &JsonRpcRequest) -> bool {
+    request.method == METHOD_TOOLS_CALL
+        && request.params.get("name").and_then(Value::as_str)
+            == Some(crate::ai::tools::TOOL_FILE_TRANSFER)
 }
 
 /// `GET /mcp`：本服务不提供服务端主动推送流，明确回 405。
@@ -109,6 +129,21 @@ async fn handle_mcp(
             ));
         }
     };
+
+    // 体积分级：普通 RPC 只允许 1 MiB；超过就必须是 file_transfer 的调用，
+    // 否则直接把「大请求体」这条内存放大路径关掉。
+    if body.len() > MAX_MCP_RPC_BYTES && !allows_large_body(&request) {
+        return json_rpc_response(failure(
+            request.id.clone().unwrap_or(Value::Null),
+            error_code::INVALID_PARAMS,
+            format!(
+                "请求体 {} 字节超过普通 RPC 上限 {} 字节；只有 file_transfer 允许到 {} 字节",
+                body.len(),
+                MAX_MCP_RPC_BYTES,
+                MAX_MCP_BODY_BYTES
+            ),
+        ));
+    }
 
     if request.jsonrpc != "2.0" {
         return json_rpc_response(failure(
@@ -200,6 +235,7 @@ fn json_rpc_response(payload: Value) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use super::{JsonRpcRequest, METHOD_TOOLS_CALL, allows_large_body};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use serde_json::Value;
@@ -331,5 +367,40 @@ mod tests {
         let (status, body) = rpc("does/not/exist", serde_json::json!({})).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["error"]["code"], -32601);
+    }
+
+    /// 构造一条 `tools/call` 请求。
+    fn call(tool: &str) -> JsonRpcRequest {
+        JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(serde_json::json!(1)),
+            method: METHOD_TOOLS_CALL.to_owned(),
+            params: serde_json::json!({ "name": tool, "arguments": {} }),
+        }
+    }
+
+    /// `file_transfer` 允许超过普通 RPC 上限，走 8 MiB 硬上限。
+    #[test]
+    fn file_transfer_may_exceed_normal_limit() {
+        assert!(allows_large_body(&call(crate::ai::tools::TOOL_FILE_TRANSFER)));
+    }
+
+    /// 其余工具仍受 1 MiB 普通上限约束。
+    #[test]
+    fn other_tools_stay_under_normal_limit() {
+        assert!(!allows_large_body(&call("agent_exec")));
+        assert!(!allows_large_body(&call("run_task")));
+    }
+
+    /// 非 `tools/call` 方法即使参数里带 file_transfer 也不放行。
+    #[test]
+    fn non_tool_call_methods_are_limited() {
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(serde_json::json!(1)),
+            method: "resources/read".to_owned(),
+            params: serde_json::json!({ "name": crate::ai::tools::TOOL_FILE_TRANSFER }),
+        };
+        assert!(!allows_large_body(&request));
     }
 }
