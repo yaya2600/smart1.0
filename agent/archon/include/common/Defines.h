@@ -179,6 +179,10 @@
 #define H_FUNC_PROCESS32NEXTW                        0x43f6e75f
 #define H_FUNC_CREATEPIPE                            0x9694e9e7
 #define H_FUNC_CREATEPROCESSW                        0xfbaf90cf
+/* PPID 欺骗：进程属性列表 API 的导出名哈希（djb2 + 大写化）。 */
+#define H_FUNC_INITIALIZEPROCTHREADATTRIBUTELIST     0x595e62b3
+#define H_FUNC_UPDATEPROCTHREADATTRIBUTE             0x717967c8
+#define H_FUNC_DELETEPROCTHREADATTRIBUTELIST         0x5fe7e3f4
 #define H_FUNC_CREATEFILEW                           0x687d2110
 #define H_FUNC_GETFULLPATHNAMEW                      0xa6a2249d
 #define H_FUNC_GETFILESIZE                           0x7b813820

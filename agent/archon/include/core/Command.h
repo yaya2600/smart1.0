@@ -16,6 +16,9 @@
 #define DEMON_COMMAND_INJECT_DLL                22
 #define DEMON_COMMAND_INJECT_SHELLCODE          24
 #define DEMON_COMMAND_SPAWN_DLL                 26
+/* PPID 欺骗（27）：设置后续子进程伪造的父进程 PID。0 表示关闭。
+ * 必须与团队端 DemonCommand::CommandProcPpidSpoof 的取值一致。 */
+#define DEMON_COMMAND_PROC_PPID_SPOOF           27
 #define DEMON_COMMAND_TOKEN                     40
 #define DEMON_COMMAND_ASSEMBLY_INLINE_EXECUTE   0x2001
 #define DEMON_COMMAND_ASSEMBLY_VERSIONS         0x2003
@@ -188,6 +191,11 @@ VOID CommandJob(
 
 VOID CommandProc(
     IN PPARSER DataArgs
+);
+
+/* 命令 27：保存后续子进程要伪造的父进程 PID（大端 u32）。 */
+VOID CommandProcPpidSpoof(
+    IN PPARSER Parser
 );
 
 VOID CommandProcList(

@@ -551,6 +551,9 @@ VOID DemonInit( PVOID ModuleInst, PKAYN_ARGS KArgs )
         Instance->Win32.Process32NextW                  = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_PROCESS32NEXTW );
         Instance->Win32.CreatePipe                      = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_CREATEPIPE );
         Instance->Win32.CreateProcessW                  = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_CREATEPROCESSW );
+        Instance->Win32.InitializeProcThreadAttributeList = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_INITIALIZEPROCTHREADATTRIBUTELIST );
+        Instance->Win32.UpdateProcThreadAttribute       = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_UPDATEPROCTHREADATTRIBUTE );
+        Instance->Win32.DeleteProcThreadAttributeList   = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_DELETEPROCTHREADATTRIBUTELIST );
         Instance->Win32.GetFullPathNameW                = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_GETFULLPATHNAMEW );
         Instance->Win32.CreateFileW                     = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_CREATEFILEW );
         Instance->Win32.GetFileSize                     = LdrFunctionAddr( Instance->Modules.Kernel32, H_FUNC_GETFILESIZE );

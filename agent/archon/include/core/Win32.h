@@ -110,6 +110,47 @@ typedef struct _PROC_THREAD_ATTRIBUTE_LIST
     PROC_THREAD_ATTRIBUTE_ENTRY Entry;
 } PROC_THREAD_ATTRIBUTE_LIST, *PPROC_THREAD_ATTRIBUTE_LIST;
 
+/* mingw-w64 在 _WIN32_WINNT < 0x0600 时不声明 Vista 引入的进程属性列表 API，
+ * 也不定义 STARTUPINFOEXW / PROC_THREAD_ATTRIBUTE_PARENT_PROCESS。
+ * 为兼容团队现有工具链，这里按 WinSDK 原型与取值自行补齐。
+ * PROC_THREAD_ATTRIBUTE_PARENT_PROCESS = ProcThreadAttributeValue(0, FALSE, TRUE, FALSE)。 */
+/* 扩展启动信息：STARTUPINFOEXW 的最小兼容版本。
+ * 不直接使用系统名，避免与高版本 SDK 的 typedef 冲突。 */
+typedef struct _ARCHON_STARTUPINFOEXW
+{
+    STARTUPINFOW                StartupInfo;     /* 基础启动信息，cb 需填本结构大小 */
+    PPROC_THREAD_ATTRIBUTE_LIST lpAttributeList; /* 属性列表，NULL 时无法使用扩展启动 */
+} ARCHON_STARTUPINFOEXW, *PARCHON_STARTUPINFOEXW;
+
+#if !defined( _WIN32_WINNT ) || ( _WIN32_WINNT < 0x0600 )
+BOOL WINAPI InitializeProcThreadAttributeList(
+    OUT PPROC_THREAD_ATTRIBUTE_LIST lpAttributeList,
+    IN  DWORD                       dwAttributeCount,
+    IN  DWORD                       dwFlags,
+    OUT PSIZE_T                     lpSize
+);
+
+BOOL WINAPI UpdateProcThreadAttribute(
+    IN OUT PPROC_THREAD_ATTRIBUTE_LIST lpAttributeList,
+    IN     DWORD                        dwFlags,
+    IN     DWORD_PTR                    Attribute,
+    IN     PVOID                        lpValue,
+    IN     SIZE_T                       cbSize,
+    OUT    PVOID                        lpPreviousValue,
+    IN OUT PSIZE_T                      lpReturnSize
+);
+
+VOID WINAPI DeleteProcThreadAttributeList(
+    IN OUT PPROC_THREAD_ATTRIBUTE_LIST lpAttributeList
+);
+#endif
+
+/* 进程属性列表里“伪造父进程”的属性编号（0x00020000）。 */
+#define ARCHON_PROC_THREAD_ATTRIBUTE_PARENT_PROCESS 0x00020000UL
+
+/* EXTENDED_STARTUPINFO_PRESENT：告诉 CreateProcessW 使用 STARTUPINFOEXW。 */
+#define ARCHON_EXTENDED_STARTUPINFO_PRESENT         0x00080000UL
+
 typedef PSYSTEM_PROCESS_INFORMATION  PSYS_PROC_INFO;
 typedef SECURITY_QUALITY_OF_SERVICE  SEC_QUALITY_SERVICE;
 typedef OBJECT_ATTRIBUTES            OBJ_ATTR;

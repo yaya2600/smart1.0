@@ -170,6 +170,10 @@ typedef struct
         {
             PWCHAR Spawn64; /* TODO: change type to BUFFER */
             PWCHAR Spawn86; /* TODO: change type to BUFFER */
+            /* PPID 欺骗目标：非 0 时，后续子进程的父进程会被伪装成
+             * 该 PID（需要目标进程的 PROCESS_CREATE_PROCESS 权限）。
+             * 0 表示不启用。由命令 27 设置。 */
+            DWORD  SpoofPpid;
         } Process;
 
         struct
@@ -310,6 +314,10 @@ typedef struct
         WIN_FUNC( LocalFree )       /* TODO: replace with RtlFreeHeap */
         WIN_FUNC( LocalReAlloc )    /* TODO: replace with RtlReAllocateHeap */
         WIN_FUNC( CreateProcessW )
+        /* PPID 欺骗需要的进程属性列表 API（kernel32，Vista+）。 */
+        WIN_FUNC( InitializeProcThreadAttributeList )
+        WIN_FUNC( UpdateProcThreadAttribute )
+        WIN_FUNC( DeleteProcThreadAttributeList )
         WIN_FUNC( GetExitCodeProcess )
         WIN_FUNC( GetExitCodeThread )
         WIN_FUNC( TerminateProcess )
