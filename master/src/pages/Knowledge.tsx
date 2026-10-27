@@ -93,7 +93,7 @@ export function Knowledge() {
   // 请求序号：慢请求晚返回时，旧结果不能覆盖新结果。
   const requestSeq = useRef(0);
 
-  /** 读取列表；keyword 由防抖后的 query 或手动刷新传入。 */
+  /** 读取列表；keyword 由防抖后的 query 传入。 */
   const load = useCallback(async (keyword: string) => {
     const seq = ++requestSeq.current;
     if (loadedRef.current) {
@@ -179,14 +179,6 @@ export function Knowledge() {
               onChange={(event) => setDraftQuery(event.target.value)}
             />
           </label>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void load(query)}
-            disabled={refreshing || loading}
-          >
-            {refreshing ? "刷新中…" : "刷新"}
-          </button>
         </div>
       </div>
 
@@ -209,7 +201,9 @@ export function Knowledge() {
           ))}
         </div>
         <span className="knowledge-count">
-          共 {entries.length} 条 · 显示 {visible.length} 条
+          {refreshing
+            ? "刷新中…"
+            : `共 ${entries.length} 条 · 显示 ${visible.length} 条`}
         </span>
       </div>
 

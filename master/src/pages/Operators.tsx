@@ -1,7 +1,7 @@
 // 操作人员管理页：真实账号列表 + 创建 / 改角色 / 强制下线 / 删除。
 // 数据全部来自 teamserver 的 `/api/v1/operators` 与 `/api/v1/profile`，
 // 视觉沿用首页会话面板：同一张白色卡片、44px 表头/行高、同一套筛选与空态样式。
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { IconInbox, IconRadar, IconUsers, IconWarning } from "../components/icons";
 import { ChangeRoleDialog } from "../components/ChangeRoleDialog";
 import { DeleteOperatorDialog } from "../components/DeleteOperatorDialog";
@@ -21,6 +21,8 @@ import {
 import { roleLabel } from "../lib/operatorFormat";
 import type { ApiOperatorSummary, OperatorRole } from "../lib/operatorTypes";
 import { useOperators } from "../lib/useOperators";
+import { useClientPager } from "../lib/useClientPager";
+import { Pager } from "../components/Pager";
 
 /** 在线状态筛选：all=全部、online=在线、offline=离线。 */
 type PresenceFilter = "all" | "online" | "offline";
@@ -89,6 +91,16 @@ export function Operators() {
   }, [filter, operators]);
 
   // 空态判定：筛选后没有数据，或首屏仍在加载
+  // 客户端分页：分页条统一放在表格后面的面板脚里
+  const pager = useClientPager(visible);
+  const paged = pager.slice;
+  const resetPage = pager.reset;
+
+  // 切换在线状态页签后回到第一页
+  useEffect(() => {
+    resetPage();
+  }, [filter, resetPage]);
+
   const isEmpty = visible.length === 0;
   // 只有「已有成功数据、本次刷新失败」时才显示顶部告警条
   const showAlert = error !== null && operators.length > 0;
@@ -257,7 +269,7 @@ export function Operators() {
 
   return (
     <section className="panel operator-panel" aria-label="操作员管理">
-      {/* 面板头：标题 + 在线状态页签 + 新建/刷新按钮 */}
+      {/* 面板头：标题 + 在线状态页签 + 新建按钮 */}
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
@@ -272,7 +284,7 @@ export function Operators() {
                 aria-selected={filter === tab.key}
                 onClick={() => setFilter(tab.key)}
               >
-                {tab.label} <span className="seg-count">{counts[tab.key]}</span>
+                {tab.label}<span className="seg-count">{counts[tab.key]}</span>
               </button>
             ))}
           </div>
@@ -281,14 +293,6 @@ export function Operators() {
           <span className="operator-sync">最后同步 {formatClock(lastUpdated)}</span>
           <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
             新建操作员
-          </button>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {refreshing ? "刷新中…" : "刷新"}
           </button>
         </div>
       </div>
@@ -314,7 +318,7 @@ export function Operators() {
             </tr>
           </thead>
           <tbody>
-            {visible.map((operator) => (
+            {paged.map((operator) => (
               <OperatorRow
                 key={operator.username}
                 operator={operator}
@@ -351,14 +355,17 @@ export function Operators() {
                   ? "teamserver 当前没有操作员账号，可点击「新建操作员」创建第一个账号。"
                   : "切换筛选条件查看其他操作员。"}
           </p>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {errorOnly ? "重试" : "刷新"}
-          </button>
+          {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
+          {errorOnly ? (
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => void refresh()}
+              disabled={refreshing}
+            >
+              重试
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -369,7 +376,7 @@ export function Operators() {
             ? "正在读取操作员…"
             : `显示 ${visible.length} 个操作员 · 共 ${operators.length} 个`}
         </span>
-        <span className="foot-meta">
+        <div className="foot-meta">
           <span className="legend-item is-active">
             <i className="legend-dot" aria-hidden="true" />
             在线 {counts.online}
@@ -380,7 +387,15 @@ export function Operators() {
           </span>
           <span className="foot-sep" aria-hidden="true" />
           <span>最后同步 {formatClock(lastUpdated)}</span>
-        </span>
+          <Pager
+            total={visible.length}
+            limit={pager.limit}
+            offset={pager.offset}
+            disabled={refreshing}
+            onOffsetChange={pager.setOffset}
+            onLimitChange={pager.setLimit}
+          />
+        </div>
       </footer>
 
       {/* 写操作弹窗：新建 / 改角色 / 删除确认由各自状态控制 */}

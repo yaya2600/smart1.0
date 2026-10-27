@@ -260,7 +260,7 @@ svg { display: block; }
 .seg {
   display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 9px;
   border: 0; border-radius: 7px; background: transparent; color: var(--text-3);
-  font-size: 11.5px; font-weight: 500; white-space: nowrap;
+  font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap;
   transition: background .15s, color .15s, box-shadow .15s;
 }
 .seg:hover { color: var(--text); }
@@ -269,7 +269,12 @@ svg { display: block; }
 .seg[data-tab="windows"] .seg-count { color: #2c67a8; }
 .seg[data-tab="linux"] .seg-count { color: #a96300; }
 .seg.is-active { background: var(--surface); color: var(--navy); font-weight: 600; box-shadow: 0 1px 2px rgba(20, 40, 75, .10), 0 0 0 1px rgba(20, 40, 75, .03); }
-.seg-count { font-family: var(--mono); font-size: 9.5px; color: var(--text-3); }
+/* 页签数字：单独一层 inline-flex 居中，等宽数字防止翻页时宽度跳动 */
+.seg-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  font-family: var(--mono); font-size: 9.5px; line-height: 1;
+  font-variant-numeric: tabular-nums; color: var(--text-3);
+}
 .seg.is-active .seg-count { color: var(--accent); }
 
 .tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
@@ -406,8 +411,23 @@ svg { display: block; }
 .legend-item.is-sleep { color: #a96300; font-weight: 600; }
 .legend-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 .legend-dot.is-sleep { background: var(--amber); }
-.foot-sync { color: #0f7a55; font-weight: 600; }
 .foot-sep { width: 1px; height: 10px; background: var(--line); }
+
+/* 表格分页脚：所有表格的分页条统一放在表格之后的页脚里，位置固定在最右 */
+.panel-foot .pager { margin-left: auto; }
+.files-card-foot,
+.transfer-history-foot {
+  flex: none; min-height: 36px; display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; padding: 6px 12px;
+  border-top: 1px solid var(--line); background: #fcfdff;
+  font-size: 10.5px; color: var(--text-3);
+}
+/* 卡片内只有分页条时靠右，和面板脚的视觉位置保持一致 */
+.files-card-foot .pager,
+.transfer-history-foot .pager { margin-left: auto; }
+/* 弹窗页脚：汇总文案 + 分页 + 操作按钮三组，分页紧贴操作按钮左侧 */
+.task-foot-end { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.task-foot-end .pager { margin-left: 0; }
 
 /* ── status bar ─────────────────────────────────────────────── */
 .statusbar {
@@ -702,6 +722,11 @@ svg { display: block; }
   .info-grid { grid-template-columns: 1fr 1fr; }
   .statusbar { padding: 0 10px; }
   .search-box kbd { display: none; }
+  /* 窄屏下表格统一收窄内边距，避免文件表四列被挤到换行 */
+  .files-table th, .files-table td,
+  .transfer-table th, .transfer-table td,
+  .task-table th, .task-table td { padding: 0 10px; font-size: 12px; }
+  .files-table th, .transfer-table th, .task-table th { font-size: 9.5px; }
 }
 @media (max-width: 640px) {
   .win-btn.min, .win-btn.max { display: none; }
@@ -855,7 +880,7 @@ svg { display: block; }
 /* 行本身不可点击，去掉会话行的手型光标，避免误导 */
 .listener-row { cursor: default; }
 .listener-panel .panel-actions { display: flex; align-items: center; gap: 10px; }
-.listener-sync { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.listener-sync { font-size: 10.5px; line-height: 1; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* 刷新失败但仍展示旧数据时的顶部黄条（warn 语义，不阻断浏览） */
 .listener-alert {
   flex: none; display: flex; align-items: center; gap: 8px;
@@ -951,7 +976,7 @@ svg { display: block; }
 /* 操作员行不承担点击打开详情，光标保持默认，避免误以为可点 */
 .operator-row { cursor: default; }
 /* 同步时间与监听页保持同一字号和数字对齐方式 */
-.operator-sync { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.operator-sync { font-size: 10.5px; line-height: 1; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* 刷新失败但仍展示旧数据时的顶部黄条（warn 语义，不阻断浏览） */
 .operator-alert {
   flex: none; display: flex; align-items: center; gap: 8px;
@@ -1064,7 +1089,10 @@ svg { display: block; }
 
 /* ── 通用分页条 ─────────────────────────────────────────────── */
 .pager { display: flex; align-items: center; gap: 10px; margin-left: auto; }
-.pager-info { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pager-info {
+  white-space: nowrap; line-height: 1; font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
 .pager-size { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .pager-size select {
   height: 24px; padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 5px;
@@ -1147,7 +1175,7 @@ svg { display: block; }
 /* 双页签 + 筛选控件；表格继续复用首页 .session-row 的 44px 行高与固定表头。 */
 .audit-panel .panel-head { gap: 10px; }
 .audit-panel .panel-title-group { gap: 10px; }
-.audit-sync { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.audit-sync { font-size: 10.5px; line-height: 1; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .audit-filter-select {
   height: 32px; padding: 0 26px 0 9px; border: 1px solid var(--line-strong); border-radius: var(--r-sm);
   background: var(--surface); font-size: 11.5px; color: var(--text-2);
@@ -1314,15 +1342,17 @@ svg { display: block; }
   flex: 1; min-height: 0; max-height: 52vh; overflow: auto;
   border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
 }
-.task-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+.task-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 .task-table th {
-  position: sticky; top: 0; z-index: 2; height: 36px; padding: 0 10px; text-align: left;
+  position: sticky; top: 0; z-index: 2; height: 44px; padding: 0 14px; text-align: left;
   background: var(--surface-2); border-bottom: 1px solid var(--line);
-  font-size: 10px; font-weight: 700; letter-spacing: .05em; color: #5e6f86; white-space: nowrap;
+  font-size: 10px; font-weight: 700; letter-spacing: .07em; color: #5e6f86;
+  text-transform: uppercase; white-space: nowrap;
 }
 .task-table td {
-  height: 34px; padding: 0 10px; border-bottom: 1px solid #eef2f8;
-  color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  height: 44px; padding: 0 14px; border-bottom: 1px solid #eef2f7;
+  color: var(--text-2); vertical-align: middle;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .task-table tbody tr:hover { background: #f7faff; }
 .task-table tbody tr:last-child td { border-bottom: 0; }
@@ -1363,7 +1393,6 @@ svg { display: block; }
 .file-name .od-icon, .file-name-btn .od-icon { color: var(--text-3); flex: none; }
 .task-foot { justify-content: space-between; align-items: center; gap: 12px; }
 .task-foot-meta { min-width: 0; font-size: 10.5px; color: var(--text-3); overflow-wrap: anywhere; }
-.task-foot-actions { display: flex; gap: 8px; flex: none; }
 
 /* ── 抽屉最近活动：真实审计三态 ─────────────────────────────── */
 .activity-state {
@@ -1417,7 +1446,7 @@ svg { display: block; }
 /* 行本身不可点击，去掉会话行的手型光标 */
 .payload-row { cursor: default; }
 .payload-panel .panel-actions { display: flex; align-items: center; gap: 10px; }
-.payload-sync { font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.payload-sync { font-size: 10.5px; line-height: 1; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* 刷新失败但仍展示旧数据时的顶部黄条，与监听页同款 */
 .payload-alert {
   flex: none; display: flex; align-items: center; gap: 8px;
@@ -1549,7 +1578,7 @@ svg { display: block; }
   white-space: nowrap; font-size: 10.5px; color: var(--text-3);
 }
 
-/* 路径工具条：上级 / 路径输入 / 前往 / 刷新 */
+/* 路径工具条：上级 / 路径输入 / 前往 */
 .files-toolbar {
   flex: none; display: flex; align-items: center; gap: 6px;
   padding: 8px 10px; background: var(--surface); border-bottom: 1px solid var(--line);
@@ -1574,22 +1603,26 @@ svg { display: block; }
 .files-path-input:disabled { opacity: .7; }
 
 /* 多选勾选列：窄列，复选框自身不带边框，靠 accent 着色 */
-.files-table .col-check { width: 34px; padding: 0 0 0 10px; text-align: left; }
-.files-table th.col-check { padding: 0 0 0 12px; }
+.files-table .col-check { width: 34px; padding: 0 0 0 14px; text-align: left; }
+.files-table th.col-check { padding: 0 0 0 14px; }
 .files-check { width: 13px; height: 13px; margin: 0; cursor: pointer; accent-color: var(--accent); vertical-align: middle; }
 .files-check:disabled { cursor: not-allowed; opacity: .5; }
 
 /* 文件列表：表头吸顶，表头和数据行统一 44px 高 */
 .files-list { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--surface); scrollbar-gutter: stable; }
-.files-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 11.5px; }
+/* 文件表格：与 .session-table 共用同一套表头/行高/字号/内边距/底边 */
+.files-table {
+  width: 100%; border-collapse: separate; border-spacing: 0;
+  table-layout: fixed; font-size: 13px;
+}
 .files-table th {
-  position: sticky; top: 0; z-index: 2; height: 44px; padding: 0 10px;
+  position: sticky; top: 0; z-index: 2; height: 44px; padding: 0 14px;
   background: var(--surface-2); border-bottom: 1px solid var(--line);
-  font-size: 10px; font-weight: 700; letter-spacing: .06em; color: #5e6f86;
+  font-size: 10px; font-weight: 700; letter-spacing: .07em; color: #5e6f86;
   text-align: left; text-transform: uppercase; white-space: nowrap;
 }
 .files-table td {
-  height: 44px; padding: 0 10px; border-bottom: 1px solid #eef2f8;
+  height: 44px; padding: 0 14px; border-bottom: 1px solid #eef2f7;
   color: var(--text-2); vertical-align: middle;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -1657,21 +1690,24 @@ svg { display: block; }
   padding: 0 12px; background: var(--surface-2); border-bottom: 1px solid var(--line);
 }
 .transfer-history-head h3 { margin: 0; font-size: 11.5px; font-weight: 700; color: var(--navy); }
-.transfer-history-count { font-size: 10px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.transfer-history-count {
+  display: inline-flex; align-items: center; line-height: 1;
+  font-size: 10px; color: var(--text-3); font-variant-numeric: tabular-nums;
+}
 .transfer-history-head .btn { height: 26px; margin-left: auto; padding: 0 8px; font-size: 10.5px; }
 .transfer-table-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .transfer-table {
   width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0;
-  table-layout: fixed; font-size: 10.5px;
+  table-layout: fixed; font-size: 13px;
 }
 .transfer-table th {
-  position: sticky; top: 0; z-index: 2; height: 44px; padding: 0 9px;
+  position: sticky; top: 0; z-index: 2; height: 44px; padding: 0 14px;
   background: var(--surface-2); border-bottom: 1px solid var(--line);
-  font-size: 9.5px; font-weight: 700; letter-spacing: .05em; color: #5e6f86;
+  font-size: 10px; font-weight: 700; letter-spacing: .07em; color: #5e6f86;
   text-align: left; text-transform: uppercase; white-space: nowrap;
 }
 .transfer-table td {
-  height: 44px; padding: 0 9px; border-bottom: 1px solid #eef2f8;
+  height: 44px; padding: 0 14px; border-bottom: 1px solid #eef2f7;
   color: var(--text-2); vertical-align: middle;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -2010,7 +2046,12 @@ svg { display: block; }
 }
 .online-switch.is-on .online-track { background: var(--accent); }
 .online-switch.is-on .online-knob { transform: translateX(11px); }
-.online-switch .online-count { font-family: var(--mono); font-size: 9.5px; color: var(--text-3); }
+/* 在线数量：与「仅在线」文字同基线，等宽数字避免轮询时宽度抖动 */
+.online-switch .online-count {
+  display: inline-flex; align-items: center; line-height: 1;
+  font-family: var(--mono); font-size: 9.5px;
+  font-variant-numeric: tabular-nums; color: var(--text-3);
+}
 .online-switch.is-on .online-count { color: var(--accent); }
 
 /* ============================================================
@@ -2341,7 +2382,7 @@ svg { display: block; }
 .knowledge-filter.is-active {
   background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-strong);
 }
-.knowledge-count { font-size: 10.5px; color: var(--text-3); white-space: nowrap; }
+.knowledge-count { font-size: 10.5px; line-height: 1; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 顶部错误条：保留上一次成功结果时使用，不遮挡列表。 */
 .knowledge-error {

@@ -3,9 +3,7 @@
 // 放在 .panel-foot 右侧，保持与首页相同的 36px 面板脚高度。
 // 分页只改 offset，不直接发请求；数据 hook 监听 offset 变化后自动刷新。
 import type { ChangeEvent } from "react";
-
-/** 可选每页条数；20 适合凭证，50/100 适合审计日志快速翻页。 */
-const PAGE_SIZE_OPTIONS = [20, 50, 100];
+import { PAGE_SIZE_OPTIONS } from "../lib/pagerMath.ts";
 
 /** 组件入参。 */
 export interface PagerProps {

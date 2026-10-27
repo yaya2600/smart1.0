@@ -215,7 +215,7 @@ export function Audit() {
 
   return (
     <section className="panel audit-panel" aria-label="审计日志" data-view={tab}>
-      {/* 面板头：标题 + 双页签 + 筛选 + 同步时间/清理/刷新 */}
+      {/* 面板头：标题 + 双页签 + 筛选 + 同步时间 + 清理 */}
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
@@ -315,14 +315,6 @@ export function Audit() {
               清理历史
             </button>
           ) : null}
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {refreshing ? "刷新中…" : "刷新"}
-          </button>
         </div>
       </div>
 
@@ -406,14 +398,17 @@ export function Audit() {
                     ? "teamserver 还没有写入审计记录。"
                     : "teamserver 还没有记录操作员会话活动。"}
           </p>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {errorOnly ? "重试" : "刷新"}
-          </button>
+          {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
+          {errorOnly ? (
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => void refresh()}
+              disabled={refreshing}
+            >
+              重试
+            </button>
+          ) : null}
         </div>
       </div>
 

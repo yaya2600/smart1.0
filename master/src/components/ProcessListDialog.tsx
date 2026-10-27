@@ -11,9 +11,14 @@ import {
   type ProcessRow,
 } from "../lib/sessionActions";
 import { IconClose, IconInbox, IconList, IconWarning } from "./icons";
+import { Pager } from "./Pager";
+import { useClientPager } from "../lib/useClientPager";
 
 /** 超时秒数：只用于界面文案，避免在 JSX 里写魔数。 */
 const TASK_TIMEOUT_SECONDS = TASK_TIMEOUT_MS / 1000;
+
+/** 尚未拿到进程数据时复用同一个空数组，避免每轮渲染都生成新引用。 */
+const EMPTY_PROCESS_ROWS: ProcessRow[] = [];
 
 /** 进程列表弹窗入参。 */
 export interface ProcessListDialogProps {
@@ -35,6 +40,8 @@ export function ProcessListDialog({ agentId, host, onClose }: ProcessListDialogP
   const [loading, setLoading] = useState(true);
   // 重试计数：递增一次就重新触发 effect
   const [reloadToken, setReloadToken] = useState(0);
+  // 进程表可能上百行，弹窗内分页展示，避免一次撑满屏幕。
+  const pager = useClientPager(rows ?? EMPTY_PROCESS_ROWS);
 
   // 挂载与重试时读取一次进程列表；卸载后忽略迟到的响应。
   useEffect(() => {
@@ -145,7 +152,7 @@ export function ProcessListDialog({ agentId, host, onClose }: ProcessListDialogP
                   </tr>
                 </thead>
                 <tbody>
-                  {rows?.map((row) => (
+                  {pager.slice.map((row) => (
                     <tr key={`${row.pid}-${row.name}`}>
                       <td className="col-name mono" title={row.name}>{row.name}</td>
                       <td className="col-pid mono">{row.pid}</td>
@@ -166,15 +173,15 @@ export function ProcessListDialog({ agentId, host, onClose }: ProcessListDialogP
           <span className="task-foot-meta">
             {loading ? "读取中…" : error ? "读取失败" : `共 ${rows?.length ?? 0} 个进程`}
           </span>
-          <div className="task-foot-actions">
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => setReloadToken((value) => value + 1)}
+          <div className="task-foot-end">
+            <Pager
+              total={rows?.length ?? 0}
+              limit={pager.limit}
+              offset={pager.offset}
               disabled={loading}
-            >
-              刷新
-            </button>
+              onOffsetChange={pager.setOffset}
+              onLimitChange={pager.setLimit}
+            />
             <button type="button" className="btn btn-soft" onClick={onClose}>
               关闭
             </button>

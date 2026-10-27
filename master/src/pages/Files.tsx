@@ -63,6 +63,8 @@ import {
 import { formatBytes } from "../lib/payloadFormat";
 import { IconDownload, IconFile, IconFolder, IconUpload, IconWarning } from "../components/icons";
 import { useToast } from "../components/ui/toast";
+import { Pager } from "../components/Pager";
+import { useClientPager } from "../lib/useClientPager";
 
 /** 下载完成后 loot 落库的重试次数：完成事件先于数据库提交，需要短暂重试。 */
 const LOOT_RETRY_ATTEMPTS = 5;
@@ -238,6 +240,12 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
   const localEntries = localListing?.entries ?? [];
   const remoteEntries = remoteListing?.entries ?? [];
 
+  // 双栏各自分页：文件目录通常一次几百项，前端切片即可，不再额外请求。
+  const localPager = useClientPager(localEntries);
+  const remotePager = useClientPager(remoteEntries);
+  const localPageEntries = localPager.slice;
+  const remotePageEntries = remotePager.slice;
+
   // agent 变化（或首次拿到会话信息）时，把远端路径重置为该系统的根目录。
   useEffect(() => {
     if (!agentId) {
@@ -299,23 +307,36 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
   const [remoteSelected, setRemoteSelected] = useState<Set<string>>(new Set());
   const [remoteAnchor, setRemoteAnchor] = useState<string | null>(null);
 
-  // 目录内容变化后立即剔除不可见的选中项，否则会选中已经不在列表里的幽灵行。
+  // 切换目录后回到第一页：避免停留在旧目录的第 N 页看到空表。
   useEffect(() => {
-    setLocalSelected((previous) => pruneSelection(previous, localEntries.map((entry) => entry.path)));
-    setLocalAnchor(null);
-  }, [localListing]);
+    localPager.reset();
+  }, [localListing?.path, localPager.reset]);
 
   useEffect(() => {
-    setRemoteSelected((previous) => pruneSelection(previous, remoteEntries.map((entry) => entry.name)));
+    remotePager.reset();
+  }, [remoteListing?.path, remotePager.reset]);
+
+  // 分页后“可见行”只指当前页：翻页时剔除上一页的勾选，避免误传看不见的文件。
+  useEffect(() => {
+    setLocalSelected((previous) =>
+      pruneSelection(previous, localPageEntries.map((entry) => entry.path)),
+    );
+    setLocalAnchor(null);
+  }, [localPageEntries]);
+
+  useEffect(() => {
+    setRemoteSelected((previous) =>
+      pruneSelection(previous, remotePageEntries.map((entry) => entry.name)),
+    );
     setRemoteAnchor(null);
-  }, [remoteListing]);
+  }, [remotePageEntries]);
 
   /** 本地栏点击：把按键上下文交给纯函数状态机，避免规则散落在 JSX 里。 */
   const onLocalRowClick = useCallback(
     (entry: LocalEntry, event: MouseEvent<HTMLTableRowElement>) => {
       const result: SelectionOutput = applySelectionClick({
         selected: localSelected,
-        visibleKeys: localEntries.map((item) => item.path),
+        visibleKeys: localPageEntries.map((item) => item.path),
         anchorKey: localAnchor,
         click: {
           key: entry.path,
@@ -326,7 +347,7 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
       setLocalSelected(result.selected);
       setLocalAnchor(result.anchorKey);
     },
-    [localAnchor, localEntries, localSelected],
+    [localAnchor, localPageEntries, localSelected],
   );
 
   /** 远端栏点击：与本地栏同一套规则。 */
@@ -334,7 +355,7 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
     (entry: DirectoryEntry, event: MouseEvent<HTMLTableRowElement>) => {
       const result: SelectionOutput = applySelectionClick({
         selected: remoteSelected,
-        visibleKeys: remoteEntries.map((item) => item.name),
+        visibleKeys: remotePageEntries.map((item) => item.name),
         anchorKey: remoteAnchor,
         click: {
           key: entry.name,
@@ -345,12 +366,14 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
       setRemoteSelected(result.selected);
       setRemoteAnchor(result.anchorKey);
     },
-    [remoteAnchor, remoteEntries, remoteSelected],
+    [remoteAnchor, remotePageEntries, remoteSelected],
   );
 
   // ── 传输历史：服务端为真，localStorage 兜底 ────────────────────
   const [history, setHistory] = useState<TransferHistoryItem[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
+  // 传输历史同样分页；服务端已按倒序返回，客户端只负责切片。
+  const historyPager = useClientPager(history);
 
   /** 从服务端拉取传输历史；服务端不可用时保持空表而不是抛错打断界面。 */
   const loadHistory = useCallback(async () => {
@@ -436,29 +459,35 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
     return { agentId, localDir, remoteDir };
   }, [agentId, localListing, remoteListing, remoteRequestedPath]);
 
-  /** 本地栏选中的文件（目录自动剔除，因为不能作为传输对象）。 */
+  /** 本地栏当前页选中的文件（目录自动剔除，因为不能作为传输对象）。 */
   const pickedLocalFiles = useMemo(() => {
     const picked = selectableKeys(
       localSelected,
-      localEntries.map((entry) => ({ key: entry.path, isDir: entry.isDir })),
+      localPageEntries.map((entry) => ({ key: entry.path, isDir: entry.isDir })),
     );
-    return localEntries.filter((entry) => picked.includes(entry.path) && !entry.isDir);
-  }, [localEntries, localSelected]);
+    return localPageEntries.filter((entry) => picked.includes(entry.path) && !entry.isDir);
+  }, [localPageEntries, localSelected]);
 
-  /** 本地栏可勾选的文件（目录不参与多选，因为不能作为传输对象）。 */
-  const localFiles = useMemo(() => localEntries.filter((entry) => !entry.isDir), [localEntries]);
+  /** 本地栏当前页可勾选的文件（目录不参与多选，因为不能作为传输对象）。 */
+  const localFiles = useMemo(
+    () => localPageEntries.filter((entry) => !entry.isDir),
+    [localPageEntries],
+  );
 
-  /** 远端栏可勾选的文件。 */
-  const remoteFiles = useMemo(() => remoteEntries.filter((entry) => !entry.isDir), [remoteEntries]);
+  /** 远端栏当前页可勾选的文件。 */
+  const remoteFiles = useMemo(
+    () => remotePageEntries.filter((entry) => !entry.isDir),
+    [remotePageEntries],
+  );
 
-  /** 远端栏选中的文件。 */
+  /** 远端栏当前页选中的文件。 */
   const pickedRemoteFiles = useMemo(() => {
     const picked = selectableKeys(
       remoteSelected,
-      remoteEntries.map((entry) => ({ key: entry.name, isDir: entry.isDir })),
+      remotePageEntries.map((entry) => ({ key: entry.name, isDir: entry.isDir })),
     );
-    return remoteEntries.filter((entry) => picked.includes(entry.name) && !entry.isDir);
-  }, [remoteEntries, remoteSelected]);
+    return remotePageEntries.filter((entry) => picked.includes(entry.name) && !entry.isDir);
+  }, [remotePageEntries, remoteSelected]);
 
   const canUpload = Boolean(
     target && pickedLocalFiles.length > 0 && busy === null && !remoteLoading,
@@ -724,14 +753,6 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                 前往
               </button>
             </form>
-            <button
-              type="button"
-              className="btn btn-soft"
-              onClick={() => loadLocal(localListing?.path)}
-              disabled={localLoading}
-            >
-              刷新
-            </button>
           </div>
 
           {localError ? (
@@ -765,10 +786,17 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                         type="checkbox"
                         className="files-check"
                         aria-label="全选本地文件"
-                        checked={localFiles.length > 0 && localSelected.size === localFiles.length}
+                        checked={
+                          localFiles.length > 0 &&
+                          localFiles.every((entry) => localSelected.has(entry.path))
+                        }
                         ref={(node) => {
-                          if (node) node.indeterminate =
-                            localSelected.size > 0 && localSelected.size < localFiles.length;
+                          if (!node) return;
+                          const selectedOnPage = localFiles.filter((entry) =>
+                            localSelected.has(entry.path),
+                          ).length;
+                          node.indeterminate =
+                            selectedOnPage > 0 && selectedOnPage < localFiles.length;
                         }}
                         onChange={() => {
                           const result = toggleSelectAll(localSelected, localFiles.map((item) => item.path));
@@ -783,7 +811,7 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {localEntries.map((entry) => (
+                  {localPageEntries.map((entry) => (
                     <tr
                       key={entry.path}
                       className={[
@@ -834,6 +862,16 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
               </table>
             )}
           </div>
+          <div className="files-card-foot">
+            <Pager
+              total={localEntries.length}
+              limit={localPager.limit}
+              offset={localPager.offset}
+              disabled={localLoading}
+              onOffsetChange={localPager.setOffset}
+              onLimitChange={localPager.setLimit}
+            />
+          </div>
         </section>
 
         {/* 右栏：远端 */}
@@ -874,14 +912,6 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                 前往
               </button>
             </form>
-            <button
-              type="button"
-              className="btn btn-soft"
-              onClick={() => setRemoteSeq((value) => value + 1)}
-              disabled={!agentId || remoteLoading}
-            >
-              刷新
-            </button>
           </div>
 
           {remoteError ? (
@@ -917,10 +947,17 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                         type="checkbox"
                         className="files-check"
                         aria-label="全选远端文件"
-                        checked={remoteFiles.length > 0 && remoteSelected.size === remoteFiles.length}
+                        checked={
+                          remoteFiles.length > 0 &&
+                          remoteFiles.every((entry) => remoteSelected.has(entry.name))
+                        }
                         ref={(node) => {
-                          if (node) node.indeterminate =
-                            remoteSelected.size > 0 && remoteSelected.size < remoteFiles.length;
+                          if (!node) return;
+                          const selectedOnPage = remoteFiles.filter((entry) =>
+                            remoteSelected.has(entry.name),
+                          ).length;
+                          node.indeterminate =
+                            selectedOnPage > 0 && selectedOnPage < remoteFiles.length;
                         }}
                         onChange={() => {
                           const result = toggleSelectAll(remoteSelected, remoteFiles.map((item) => item.name));
@@ -935,7 +972,7 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {remoteEntries.map((entry) => (
+                  {remotePageEntries.map((entry) => (
                     <tr
                       key={entry.name}
                       className={[
@@ -985,6 +1022,16 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                 </tbody>
               </table>
             )}
+          </div>
+          <div className="files-card-foot">
+            <Pager
+              total={remoteEntries.length}
+              limit={remotePager.limit}
+              offset={remotePager.offset}
+              disabled={!agentId || remoteLoading}
+              onOffsetChange={remotePager.setOffset}
+              onLimitChange={remotePager.setLimit}
+            />
           </div>
         </section>
       </div>
@@ -1080,7 +1127,7 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
                   <td colSpan={TRANSFER_COLUMN_COUNT}>暂无传输记录</td>
                 </tr>
               ) : (
-                history.map((record) => (
+                historyPager.slice.map((record) => (
                   <tr
                     key={record.id}
                     className={[
@@ -1122,6 +1169,16 @@ export function Files({ initialAgentId }: { initialAgentId?: string }) {
               )}
             </tbody>
           </table>
+        </div>
+        <div className="transfer-history-foot">
+          <Pager
+            total={history.length}
+            limit={historyPager.limit}
+            offset={historyPager.offset}
+            disabled={historyLoading}
+            onOffsetChange={historyPager.setOffset}
+            onLimitChange={historyPager.setLimit}
+          />
         </div>
       </section>
     </section>

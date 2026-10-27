@@ -37,6 +37,8 @@ import { useListeners } from "../lib/useListeners";
 import { usePayloadCapabilities } from "../lib/usePayloadCapabilities";
 import { usePayloads } from "../lib/usePayloads";
 import { saveBuildScript } from "../lib/apiClient";
+import { useClientPager } from "../lib/useClientPager";
+import { Pager } from "../components/Pager";
 
 /** 格式筛选：all=全部，其余按产物格式过滤。 */
 type FormatFilter = "all" | PayloadFormat;
@@ -128,6 +130,16 @@ export function Payloads() {
     if (filter === "all") return payloads;
     return payloads.filter((item) => item.format === filter);
   }, [filter, payloads]);
+
+  // 客户端分页：分页条统一放在表格后面的面板脚里
+  const pager = useClientPager(visible);
+  const paged = pager.slice;
+  const resetPage = pager.reset;
+
+  // 切换格式页签后回到第一页
+  useEffect(() => {
+    resetPage();
+  }, [filter, resetPage]);
 
   const isEmpty = visible.length === 0;
   // 只有「已有成功数据、本次刷新失败」时才显示顶部告警条
@@ -320,7 +332,7 @@ export function Payloads() {
 
   return (
     <section className="panel payload-panel" aria-label="载荷管理">
-      {/* 面板头：标题 + 格式页签 + 新建/刷新按钮 */}
+      {/* 面板头：标题 + 格式页签 + 新建按钮 */}
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
@@ -335,7 +347,7 @@ export function Payloads() {
                 aria-selected={filter === tab.key}
                 onClick={() => setFilter(tab.key)}
               >
-                {tab.label} <span className="seg-count">{counts[tab.key]}</span>
+                {tab.label}<span className="seg-count">{counts[tab.key]}</span>
               </button>
             ))}
           </div>
@@ -362,14 +374,6 @@ export function Payloads() {
           </button>
           <button type="button" className="btn btn-primary" onClick={() => setBuildOpen(true)}>
             新建载荷
-          </button>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {refreshing ? "刷新中…" : "刷新"}
           </button>
         </div>
       </div>
@@ -434,7 +438,7 @@ export function Payloads() {
             </tr>
           </thead>
           <tbody>
-            {visible.map((payload) => (
+            {paged.map((payload) => (
               <PayloadRow
                 key={payload.id}
                 payload={payload}
@@ -470,14 +474,17 @@ export function Payloads() {
                   ? "teamserver 当前没有构建成功的载荷，点击「新建载荷」开始构建。"
                   : "切换筛选条件查看其他格式的载荷。"}
           </p>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {errorOnly ? "重试" : "刷新"}
-          </button>
+          {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
+          {errorOnly ? (
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => void refresh()}
+              disabled={refreshing}
+            >
+              重试
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -488,10 +495,18 @@ export function Payloads() {
             ? "正在读取载荷…"
             : `显示 ${visible.length} 个载荷 · 共 ${payloads.length} 个`}
         </span>
-        <span className="foot-meta">
+        <div className="foot-meta">
           <span className="foot-sep" aria-hidden="true" />
           <span>最后同步 {formatClock(lastUpdated)}</span>
-        </span>
+          <Pager
+            total={visible.length}
+            limit={pager.limit}
+            offset={pager.offset}
+            disabled={refreshing}
+            onOffsetChange={pager.setOffset}
+            onLimitChange={pager.setLimit}
+          />
+        </div>
       </footer>
 
       {deleteTarget !== null ? (

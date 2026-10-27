@@ -51,18 +51,12 @@ function truncate(text: string, max: number): string {
 /** 会话图谱页。 */
 export function Graph() {
   // 两路真实数据各自维护轮询与错误，互不阻塞
-  const {
-    sessions,
-    error: sessionsError,
-    loading: sessionsLoading,
-    refresh: refreshSessions,
-  } = useSessions();
+  // 列表 hook 自带轮询，页面不再提供手动刷新按钮。
+  const { sessions, error: sessionsError } = useSessions();
   const {
     listeners,
     error: listenersError,
-    refreshing: listenersRefreshing,
     lastUpdated: listenersUpdatedAt,
-    refresh: refreshListeners,
   } = useListeners();
 
   // 布局只依赖列表内容，列表未变时不重复计算
@@ -95,12 +89,6 @@ export function Graph() {
   // 任一接口失败都提示，但另一方仍照常绘制
   const errorText = sessionsError ?? listenersError;
 
-  /** 同时刷新两路数据。 */
-  const refreshAll = () => {
-    void refreshSessions();
-    void refreshListeners();
-  };
-
   return (
     <section className="panel graph-panel" aria-label="会话图谱">
       <div className="panel-head">
@@ -112,14 +100,6 @@ export function Graph() {
           <span className="listener-sync">
             监听器 {listeners.length} · Agent {sessions.length}
           </span>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={refreshAll}
-            disabled={listenersRefreshing || sessionsLoading}
-          >
-            {listenersRefreshing || sessionsLoading ? "刷新中…" : "刷新"}
-          </button>
         </div>
       </div>
 

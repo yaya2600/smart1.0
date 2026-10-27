@@ -98,7 +98,7 @@ export function Credentials() {
 
   return (
     <section className="panel credential-panel" aria-label="凭证仓库">
-      {/* 面板头：标题 + 两个筛选框 + 导入/刷新按钮 */}
+      {/* 面板头：标题 + 两个筛选框 + 导入按钮 */}
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
@@ -131,14 +131,6 @@ export function Credentials() {
             onClick={() => setImportOpen(true)}
           >
             导入凭证
-          </button>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {refreshing ? "刷新中…" : "刷新"}
           </button>
         </div>
       </div>
@@ -197,14 +189,17 @@ export function Credentials() {
                   ? "当前筛选条件下没有记录，可调整关键词或清空筛选。"
                   : "teamserver 还没有捕获到凭证，可点击「导入凭证」写入第一条记录。"}
           </p>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {errorOnly ? "重试" : "刷新"}
-          </button>
+          {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
+          {errorOnly ? (
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => void refresh()}
+              disabled={refreshing}
+            >
+              重试
+            </button>
+          ) : null}
         </div>
       </div>
 

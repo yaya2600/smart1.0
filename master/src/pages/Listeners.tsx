@@ -1,7 +1,7 @@
 // 监听管理页：真实监听器列表 + 创建 / 启动 / 停止 / 删除。
 // 数据来自 teamserver `GET /api/v1/listeners`，写操作走同一套 REST API。
 // 视觉沿用首页会话面板：同一张白色卡片、44px 表头/行高、同一套筛选与空态样式。
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { IconInbox, IconRadar, IconWarning } from "../components/icons";
 import { DeleteListenerDialog } from "../components/DeleteListenerDialog";
 import { ListenerDialog } from "../components/ListenerDialog";
@@ -23,6 +23,8 @@ import {
 import { formatClock, isListenerRunning } from "../lib/listenerFormat";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 import { useListeners } from "../lib/useListeners";
+import { useClientPager } from "../lib/useClientPager";
+import { Pager } from "../components/Pager";
 
 /** 状态筛选：all=全部、running=运行中、inactive=未运行（含 Created/Stopped/Error）。 */
 type StatusFilter = "all" | "running" | "inactive";
@@ -87,6 +89,16 @@ export function Listeners() {
     }
     return listeners;
   }, [filter, listeners]);
+
+  // 客户端分页：分页条统一放在表格后面的面板脚里
+  const pager = useClientPager(visible);
+  const paged = pager.slice;
+  const resetPage = pager.reset;
+
+  // 切换状态页签后回到第一页
+  useEffect(() => {
+    resetPage();
+  }, [filter, resetPage]);
 
   // 空态判定：筛选后没有数据，或首屏仍在加载
   const isEmpty = visible.length === 0;
@@ -259,7 +271,7 @@ export function Listeners() {
 
   return (
     <section className="panel listener-panel" aria-label="监听管理">
-      {/* 面板头：标题 + 状态页签 + 新建/刷新按钮 */}
+      {/* 面板头：标题 + 状态页签 + 新建按钮 */}
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
@@ -274,7 +286,7 @@ export function Listeners() {
                 aria-selected={filter === tab.key}
                 onClick={() => setFilter(tab.key)}
               >
-                {tab.label} <span className="seg-count">{counts[tab.key]}</span>
+                {tab.label}<span className="seg-count">{counts[tab.key]}</span>
               </button>
             ))}
           </div>
@@ -283,14 +295,6 @@ export function Listeners() {
           <span className="listener-sync">最后同步 {formatClock(lastUpdated)}</span>
           <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
             新建监听器
-          </button>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {refreshing ? "刷新中…" : "刷新"}
           </button>
         </div>
       </div>
@@ -316,7 +320,7 @@ export function Listeners() {
             </tr>
           </thead>
           <tbody>
-            {visible.map((listener) => (
+            {paged.map((listener) => (
               <ListenerRow
                 key={listener.name}
                 listener={listener}
@@ -354,14 +358,17 @@ export function Listeners() {
                   ? "teamserver 当前没有已配置的监听器。"
                   : "切换筛选条件查看其他监听器。"}
           </p>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          >
-            {errorOnly ? "重试" : "刷新"}
-          </button>
+          {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
+          {errorOnly ? (
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => void refresh()}
+              disabled={refreshing}
+            >
+              重试
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -372,7 +379,7 @@ export function Listeners() {
             ? "正在读取监听器…"
             : `显示 ${visible.length} 个监听器 · 共 ${listeners.length} 个`}
         </span>
-        <span className="foot-meta">
+        <div className="foot-meta">
           <span className="legend-item is-active">
             <i className="legend-dot" aria-hidden="true" />
             运行中 {counts.running}
@@ -383,7 +390,15 @@ export function Listeners() {
           </span>
           <span className="foot-sep" aria-hidden="true" />
           <span>最后同步 {formatClock(lastUpdated)}</span>
-        </span>
+          <Pager
+            total={visible.length}
+            limit={pager.limit}
+            offset={pager.offset}
+            disabled={refreshing}
+            onOffsetChange={pager.setOffset}
+            onLimitChange={pager.setLimit}
+          />
+        </div>
       </footer>
 
       {/* 写操作弹窗：新建与删除确认互斥由各自状态控制 */}

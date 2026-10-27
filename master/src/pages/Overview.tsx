@@ -38,6 +38,8 @@ import {
   type UninstallTarget,
 } from "../lib/uninstallAgent";
 import { useToast } from "../components/ui/toast";
+import { Pager } from "../components/Pager";
+import { useClientPager } from "../lib/useClientPager";
 
 /** 系统页签定义：顺序即原型 segmented 中按钮顺序。 */
 const OS_TABS: { key: OsTab; label: string }[] = [
@@ -159,8 +161,19 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   // 可见会话：筛选 + 排序后的结果
   const visible = useMemo(() => selectSessions(sessions, filter), [filter, sessions]);
 
-  // 批量选择：与文件传输页共用 Ctrl 单击 / Shift 区间选规则
-  const visibleKeys = useMemo(() => visible.map((row) => row.id), [visible]);
+  // 客户端分页：全量筛选结果在前端切片，分页条放在表格后面的面板脚里
+  const pager = useClientPager(visible);
+  const paged = pager.slice;
+  const resetPage = pager.reset;
+
+  // 搜索 / 筛选 / 排序变化后回到第一页，避免停在旧页码看到空表
+  useEffect(() => {
+    resetPage();
+  }, [filter, resetPage]);
+
+  // 批量选择：与文件传输页共用 Ctrl 单击 / Shift 区间选规则。
+  // 可见键取「当前页」，全选与 Shift 区间都只作用于这一页，避免勾到看不见的会话。
+  const visibleKeys = useMemo(() => paged.map((row) => row.id), [paged]);
   const selection = useBatchSelection(visibleKeys);
 
   // 表头全选框引用：部分选中时显示 indeterminate（原生 checkbox 只能这样设置）
@@ -183,11 +196,11 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   // 全局 Toast：批量结果按成功 / 部分失败 / 全失败三色提示
   const showToast = useToast();
 
-  // 表头全选态：全部可见行都勾选才算全选，部分勾选显示为 indeterminate
+  // 表头全选态：当前页全部勾选才算全选，部分勾选显示为 indeterminate
   const allVisibleSelected =
-    visible.length > 0 && visible.every((row) => selection.selected.has(row.id));
+    paged.length > 0 && paged.every((row) => selection.selected.has(row.id));
   const someVisibleSelected =
-    !allVisibleSelected && visible.some((row) => selection.selected.has(row.id));
+    !allVisibleSelected && paged.some((row) => selection.selected.has(row.id));
 
   useEffect(() => {
     if (selectAllRef.current) {
@@ -278,11 +291,8 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         icon: <IconInbox className="i-20" />,
         title: "暂无会话",
         detail: "等待 agent 回连；列表每 3 秒自动刷新。",
-        action: (
-          <button className="btn btn-soft" onClick={() => void refresh()}>
-            立即刷新
-          </button>
-        ),
+        // 列表每 3 秒自动轮询，不再提供手动刷新入口
+        action: null,
         foot: "暂无会话",
         isError: false,
       };
@@ -415,7 +425,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
                 tabIndex={filter.tab === tab.key ? 0 : -1}
                 onClick={() => switchTab(tab.key)}
               >
-                {tab.label} <span className="seg-count">{counts[tab.key]}</span>
+                {tab.label}<span className="seg-count">{counts[tab.key]}</span>
               </button>
             ))}
           </div>
@@ -528,7 +538,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
             </tr>
           </thead>
           <tbody>
-            {visible.map((row) => (
+            {paged.map((row) => (
               <SessionRow
                 key={row.id}
                 row={row}
@@ -550,20 +560,23 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         </div>
       </div>
 
-      {/* 面板脚：汇总数 + 状态图例 + 最后同步 */}
+      {/* 面板脚：汇总数 + 状态图例 + 最后同步 + 分页；分页固定在表格之后 */}
       <footer className="panel-foot">
         <span>{isEmpty ? emptyState.foot : footText(visible.length, sessions.length)}</span>
-        <span className="foot-meta">
+        <div className="foot-meta">
           <span className="legend-item is-active"><i className="legend-dot" aria-hidden="true" />活跃</span>
           <span className="legend-item is-sleep"><i className="legend-dot is-sleep" aria-hidden="true" />休眠</span>
           <span className="foot-sep" aria-hidden="true" />
-          <span>
-            {syncText}{" "}
-            <button className="foot-sync" type="button" onClick={() => void refresh()} disabled={loading}>
-              {loading ? "同步中…" : error ? "重试" : "刷新"}
-            </button>
-          </span>
-        </span>
+          <span>{syncText}</span>
+          <Pager
+            total={visible.length}
+            limit={pager.limit}
+            offset={pager.offset}
+            disabled={loading}
+            onOffsetChange={pager.setOffset}
+            onLimitChange={pager.setLimit}
+          />
+        </div>
       </footer>
 
       {/* 批量确认弹窗：只在打开时挂载，模式默认值随选区在线情况变化 */}
