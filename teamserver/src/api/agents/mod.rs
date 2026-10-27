@@ -134,6 +134,15 @@ impl IntoResponse for AgentApiError {
                 | crate::websocket::UploadSessionError::ChunkOverflow
                 | crate::websocket::UploadSessionError::Incomplete { .. },
             ) => (StatusCode::BAD_REQUEST, "invalid_upload_session"),
+            Self::Upload(crate::websocket::UploadSessionError::TooLarge { .. }) => {
+                (StatusCode::PAYLOAD_TOO_LARGE, "upload_too_large")
+            }
+            Self::Upload(crate::websocket::UploadSessionError::TooManySessions { .. }) => {
+                (StatusCode::TOO_MANY_REQUESTS, "upload_session_limit")
+            }
+            Self::Upload(crate::websocket::UploadSessionError::QuotaExceeded { .. }) => {
+                (StatusCode::INSUFFICIENT_STORAGE, "upload_quota_exceeded")
+            }
             Self::Upload(crate::websocket::UploadSessionError::Io(_)) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "upload_session_io_error")
             }

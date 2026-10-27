@@ -34,6 +34,24 @@ const UPLOAD_SESSION_DIR: &str = "smartlink-uploads";
 /// 避免异常退出留下永久垃圾。
 const UPLOAD_SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// 单个上传会话允许的最大文件字节数：2 GiB。
+///
+/// 没有上限时，一次 init 就能声明一个 TB 级文件，后续磁盘写入不受控；
+/// 2 GiB 覆盖常规载荷与工具包，超过则提示改用其它通道。
+pub const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// 同时存在的上传会话上限：8 个。
+///
+/// 每个会话至少占一个临时文件与一条内存记录，且收发都串行，
+/// 并发会话过多只会互相拖慢，还会放大临时目录占用。
+pub const MAX_ACTIVE_UPLOAD_SESSIONS: usize = 8;
+
+/// 临时目录内所有会话声明大小的总和上限：8 GiB。
+///
+/// 按「声明大小」而不是「已写入大小」统计：一旦允许超卖，攻击者可以
+/// 声明 8 个 2 GiB 会话慢慢写满磁盘，配额就失去意义。
+pub const MAX_UPLOAD_TEMP_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
 /// 入队水位：队列中未派发任务低于该值时继续补块。
 ///
 /// 64 块约 256 MiB 明文，足够覆盖一次 agent 轮询的派发量，
@@ -108,6 +126,30 @@ pub enum UploadSessionError {
         received: u64,
         /// 声明总字节数。
         total: u64,
+    },
+    /// 单个文件超过大小上限。
+    #[error("文件大小 {size} 字节超过单次上传上限 {limit} 字节")]
+    TooLarge {
+        /// 请求声明的总字节数。
+        size: u64,
+        /// 单文件上限。
+        limit: u64,
+    },
+    /// 活跃会话数已达上限。
+    #[error("上传会话数已达上限 {limit} 个，请等现有上传结束后重试")]
+    TooManySessions {
+        /// 会话数上限。
+        limit: usize,
+    },
+    /// 临时目录配额已被占满。
+    #[error("上传临时空间不足：已用 {used} 字节，本次需要 {requested} 字节，上限 {limit} 字节")]
+    QuotaExceeded {
+        /// 已占用的声明字节数。
+        used: u64,
+        /// 本次请求声明的字节数。
+        requested: u64,
+        /// 总配额。
+        limit: u64,
     },
     /// 本地文件 IO 错误。
     #[error("上传临时文件读写失败：{0}")]
@@ -226,6 +268,24 @@ impl UploadSessionStore {
         remote_path: String,
         total_size: u64,
     ) -> Result<UploadSessionView, UploadSessionError> {
+        // 先校验再落盘：任何一项超限都不应该产生临时文件，
+        // 否则「拒绝请求」本身仍会消耗磁盘。
+        if total_size > MAX_UPLOAD_BYTES {
+            return Err(UploadSessionError::TooLarge { size: total_size, limit: MAX_UPLOAD_BYTES });
+        }
+        let mut sessions = self.sessions.lock().await;
+        if sessions.len() >= MAX_ACTIVE_UPLOAD_SESSIONS {
+            return Err(UploadSessionError::TooManySessions { limit: MAX_ACTIVE_UPLOAD_SESSIONS });
+        }
+        let reserved: u64 = sessions.values().map(|session| session.total_size).sum();
+        if reserved.saturating_add(total_size) > MAX_UPLOAD_TEMP_BYTES {
+            return Err(UploadSessionError::QuotaExceeded {
+                used: reserved,
+                requested: total_size,
+                limit: MAX_UPLOAD_TEMP_BYTES,
+            });
+        }
+
         let directory = std::env::temp_dir().join(UPLOAD_SESSION_DIR);
         tokio::fs::create_dir_all(&directory).await?;
         let upload_id = Uuid::new_v4().simple().to_string();
@@ -257,7 +317,7 @@ impl UploadSessionStore {
             created_at: Instant::now(),
         };
         let view = session.view();
-        self.sessions.lock().await.insert(upload_id, session);
+        sessions.insert(upload_id, session);
         Ok(view)
     }
 
@@ -636,6 +696,61 @@ mod tests {
             .expect("创建上传会话应成功");
         let snapshot = store.snapshot(&view.upload_id).await.expect("读取快照应成功");
         (view.upload_id, snapshot.temp_path)
+    }
+
+    #[tokio::test]
+    async fn create_rejects_file_over_limit() {
+        let store = UploadSessionStore::new();
+        let error = store
+            .create(
+                0xABCD_EF01,
+                OPERATOR.to_owned(),
+                "/tmp/big.bin".to_owned(),
+                MAX_UPLOAD_BYTES + 1,
+            )
+            .await
+            .expect_err("超过单文件上限必须被拒绝");
+        assert!(matches!(error, UploadSessionError::TooLarge { .. }));
+        // 被拒绝的请求不能留下临时文件记录。
+        assert!(store.sessions.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_rejects_when_session_table_full() {
+        let store = UploadSessionStore::new();
+        for index in 0..MAX_ACTIVE_UPLOAD_SESSIONS {
+            store
+                .create(0xABCD_EF01, OPERATOR.to_owned(), format!("/tmp/{index}.bin"), 0)
+                .await
+                .expect("未达上限前应创建成功");
+        }
+        let error = store
+            .create(0xABCD_EF01, OPERATOR.to_owned(), "/tmp/one-more.bin".to_owned(), 0)
+            .await
+            .expect_err("会话数达上限必须被拒绝");
+        assert!(matches!(error, UploadSessionError::TooManySessions { .. }));
+    }
+
+    #[tokio::test]
+    async fn create_rejects_when_temp_quota_exceeded() {
+        let store = UploadSessionStore::new();
+        // 每个会话声明到单文件上限，四个正好用满 8 GiB 配额。
+        for index in 0..4u32 {
+            store
+                .create(
+                    0xABCD_EF01,
+                    OPERATOR.to_owned(),
+                    format!("/tmp/quota-{index}.bin"),
+                    MAX_UPLOAD_BYTES,
+                )
+                .await
+                .expect("未超配额前应创建成功");
+        }
+        let error = store
+            .create(0xABCD_EF01, OPERATOR.to_owned(), "/tmp/over-quota.bin".to_owned(), 1)
+            .await
+            .expect_err("超出临时空间配额必须被拒绝");
+        assert!(matches!(error, UploadSessionError::QuotaExceeded { .. }));
     }
 
     #[tokio::test]
