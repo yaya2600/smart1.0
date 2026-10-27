@@ -1,4 +1,4 @@
-<#
+﻿<#
 用途：把一个 stdio-only 的 MCP 客户端（Codex CLI、Claude Desktop 等）接到 teamserver 的 `/mcp`。
 
 为什么要包装脚本：
