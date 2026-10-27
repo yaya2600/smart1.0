@@ -14,7 +14,7 @@ use crate::ai::run::RunHandle;
 use crate::ai::session::SessionApi;
 use crate::ai::tools;
 use crate::ai::types::{
-    AssistantTurn, ChatMessage, MessageBlock, ToolContent, ToolOutcome, content_to_json,
+    AssistantTurn, ChatMessage, MessageBlock, ToolCall, ToolContent, ToolOutcome, content_to_json,
 };
 
 /// 回填给模型的单条工具结果最大字符数。
@@ -63,6 +63,8 @@ pub async fn run_loop(
     system: &str,
     messages: &mut Vec<ChatMessage>,
     max_rounds: u32,
+    force_tool_use: bool,
+    forced_plan: Option<&[ToolCall]>,
     handle: &RunHandle,
     confirm_secret: &[u8; 32],
     operator: &str,
@@ -77,8 +79,31 @@ pub async fn run_loop(
             return Err(LoopError::Cancelled);
         }
 
-        let turn = complete_turn_streaming(provider, model, system, messages, &definitions, handle)
-            .await?;
+        let mut turn = complete_turn_streaming(
+            provider,
+            model,
+            system,
+            messages,
+            &definitions,
+            force_tool_use && round == 0,
+            handle,
+        )
+        .await?;
+
+        // 明确批量指令的兜底：模型首轮没有调用工具，或漏掉了计划中的 agent 时，
+        // 改用服务端根据实时列表算出的执行计划。否则会出现“回复一段介绍、
+        // 界面显示已完成、实际一条记录都没删”的空转。
+        if round == 0
+            && let Some(plan) = forced_plan.filter(|plan| !plan.is_empty())
+            && !plan_satisfied(plan, &turn.tool_calls)
+        {
+            warn!(
+                planned = plan.len(),
+                model_calls = turn.tool_calls.len(),
+                "模型未按计划调用工具，改用服务端执行计划"
+            );
+            turn.tool_calls = plan.to_vec();
+        }
 
         usage.input_tokens = usage.input_tokens.saturating_add(turn.usage.input_tokens);
         usage.output_tokens = usage.output_tokens.saturating_add(turn.usage.output_tokens);
@@ -160,6 +185,7 @@ async fn complete_turn_streaming(
     system: &str,
     messages: &[ChatMessage],
     definitions: &[crate::ai::types::ToolDefinition],
+    force_tool_use: bool,
     handle: &RunHandle,
 ) -> Result<AssistantTurn, LoopError> {
     let (sender, mut receiver) = mpsc::unbounded_channel::<String>();
@@ -168,7 +194,14 @@ async fn complete_turn_streaming(
             // 接收端只用于实时转发；发送失败说明 run 已被丢弃，忽略即可。
             let _ = sender.send(text.to_owned());
         };
-        let future = provider.complete_turn(model, system, messages, definitions, &mut forward);
+        let future = provider.complete_turn(
+            model,
+            system,
+            messages,
+            definitions,
+            force_tool_use,
+            &mut forward,
+        );
         tokio::pin!(future);
 
         loop {
@@ -191,6 +224,19 @@ async fn complete_turn_streaming(
     result.map_err(LoopError::Provider)
 }
 
+/// 判断模型的首轮调用是否已经覆盖服务端计划。
+///
+/// 只比对工具名、agent 参数与 mode；模型可以多调用别的工具，但计划里的
+/// 每个注销目标都必须出现，否则视为漏项并整体替换成计划。
+fn plan_satisfied(plan: &[ToolCall], calls: &[ToolCall]) -> bool {
+    plan.iter().all(|planned| {
+        calls.iter().any(|call| {
+            call.name == planned.name
+                && call.input.get("agent") == planned.input.get("agent")
+                && call.input.get("mode") == planned.input.get("mode")
+        })
+    })
+}
 /// 把工具结果压成给模型看的文本。
 ///
 /// 图片不进模型上下文（base64 太大），只留一句摘要；图片本身已经在

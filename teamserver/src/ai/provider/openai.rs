@@ -24,12 +24,27 @@ pub(super) async fn complete(
     system: &str,
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
+    force_tool_use: bool,
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<AssistantTurn, ProviderError> {
     let url = endpoint(&config.base_url);
-    let body = build_body(config, model, system, messages, tools);
+    // 首轮遇到明确动作指令时强制模型调用工具；部分网关不认 required，
+    // 下面在收到 400 后会降级成 auto 重试一次。
+    let mut tool_choice = if force_tool_use { "required" } else { "auto" };
+    let mut body = build_body(config, model, system, messages, tools, tool_choice);
 
-    let response = http.post(&url).bearer_auth(&config.api_key).json(&body).send().await?;
+    let mut response = http.post(&url).bearer_auth(&config.api_key).json(&body).send().await?;
+
+    if tool_choice == "required" && response.status().as_u16() == 400 {
+        let detail = response.text().await.unwrap_or_default();
+        tracing::warn!(
+            detail = %detail,
+            "上游不支持 tool_choice=required，降级为 auto 重试"
+        );
+        tool_choice = "auto";
+        body = build_body(config, model, system, messages, tools, tool_choice);
+        response = http.post(&url).bearer_auth(&config.api_key).json(&body).send().await?;
+    }
 
     let status = response.status();
     if !status.is_success() {
@@ -77,6 +92,7 @@ fn build_body(
     system: &str,
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
+    tool_choice: &str,
 ) -> Value {
     let mut wire_messages: Vec<Value> = Vec::new();
     if !system.trim().is_empty() {
@@ -108,7 +124,7 @@ fn build_body(
             })
             .collect();
         body["tools"] = Value::Array(wire_tools);
-        body["tool_choice"] = json!("auto");
+        body["tool_choice"] = json!(tool_choice);
     }
 
     body

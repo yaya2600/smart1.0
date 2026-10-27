@@ -132,6 +132,7 @@ impl ProviderClient {
         system: &str,
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
+        force_tool_use: bool,
         on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<AssistantTurn, ProviderError> {
         let mut attempt: u32 = 0;
@@ -152,6 +153,7 @@ impl ProviderClient {
                             system,
                             messages,
                             tools,
+                            force_tool_use,
                             &mut forward,
                         )
                         .await
@@ -164,6 +166,7 @@ impl ProviderClient {
                             system,
                             messages,
                             tools,
+                            force_tool_use,
                             &mut forward,
                         )
                         .await

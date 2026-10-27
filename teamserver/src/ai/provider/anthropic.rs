@@ -26,18 +26,34 @@ pub(super) async fn complete(
     system: &str,
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
+    force_tool_use: bool,
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<AssistantTurn, ProviderError> {
     let url = endpoint(&config.base_url);
-    let body = build_body(config, model, system, messages, tools);
+    let mut forced = force_tool_use;
+    let mut body = build_body(config, model, system, messages, tools, forced);
 
-    let response = http
+    let mut response = http
         .post(&url)
         .header("x-api-key", &config.api_key)
         .header("anthropic-version", ANTHROPIC_VERSION)
         .json(&body)
         .send()
         .await?;
+
+    if forced && response.status().as_u16() == 400 {
+        let detail = response.text().await.unwrap_or_default();
+        tracing::warn!(detail = %detail, "上游不接受 tool_choice=any，降级为自动选择重试");
+        forced = false;
+        body = build_body(config, model, system, messages, tools, forced);
+        response = http
+            .post(&url)
+            .header("x-api-key", &config.api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .json(&body)
+            .send()
+            .await?;
+    }
 
     let status = response.status();
     if !status.is_success() {
@@ -88,6 +104,7 @@ fn build_body(
     system: &str,
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
+    force_tool_use: bool,
 ) -> Value {
     let mut wire_messages: Vec<Value> = Vec::new();
     for message in messages {
@@ -143,6 +160,9 @@ fn build_body(
             })
             .collect();
         body["tools"] = Value::Array(wire_tools);
+        if force_tool_use {
+            body["tool_choice"] = json!({ "type": "any" });
+        }
     }
 
     body

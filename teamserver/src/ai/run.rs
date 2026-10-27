@@ -27,7 +27,7 @@ use crate::ai::knowledge::{
 };
 use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
 use crate::ai::session::SessionApi;
-use crate::ai::types::{ChatMessage, ChatRole, MessageBlock};
+use crate::ai::types::{ChatMessage, ChatRole, MessageBlock, ToolCall};
 
 /// 每个 run 最多保留的事件条数；超出后丢最旧的。
 pub const MAX_RUN_EVENTS: usize = 500;
@@ -990,7 +990,7 @@ impl AiRuntime {
         ))];
         let mut ignore = |_delta: &str| {};
         let turn = client
-            .complete_turn(&model_name, DISTILL_SYSTEM_PROMPT, &messages, &[], &mut ignore)
+            .complete_turn(&model_name, DISTILL_SYSTEM_PROMPT, &messages, &[], false, &mut ignore)
             .await
             .map_err(|error| AiRunError::Internal(format!("蒸馏调用失败：{error}")))?;
         let entries = knowledge::parse_candidates(&turn.text).map_err(|error| {
@@ -1337,7 +1337,7 @@ async fn drive(
         let state = handle.state.lock().await;
         state.run_id.clone()
     };
-    let mut system = build_system_prompt(&session, &operator).await;
+    let (mut system, forced_plan) = build_system_prompt(&session, &operator, &instruction).await;
     // 只注入与当前指令相关的条目；检索失败不影响本轮执行。
     if let Some(store) = knowledge_store.as_ref() {
         match store.search(&instruction, MAX_INJECTED_KNOWLEDGE).await {
@@ -1361,6 +1361,8 @@ async fn drive(
             &system,
             &mut messages,
             config.max_tool_rounds,
+            instruction_requires_tool(&instruction),
+            forced_plan.as_deref(),
             &handle,
             &confirm_secret,
             &operator,
@@ -1503,14 +1505,16 @@ async fn distill_round_in_background(
     let messages =
         vec![ChatMessage::user_text(format!("以下是需要蒸馏的会话记录：\n\n{transcript}"))];
     let mut ignore = |_delta: &str| {};
-    let turn =
-        match provider.complete_turn(&model, mode.prompt(), &messages, &[], &mut ignore).await {
-            Ok(turn) => turn,
-            Err(error) => {
-                warn!(run_id = %run_id, ?mode, %error, "自动蒸馏调用失败");
-                return;
-            }
-        };
+    let turn = match provider
+        .complete_turn(&model, mode.prompt(), &messages, &[], false, &mut ignore)
+        .await
+    {
+        Ok(turn) => turn,
+        Err(error) => {
+            warn!(run_id = %run_id, ?mode, %error, "自动蒸馏调用失败");
+            return;
+        }
+    };
     let candidates = match knowledge::parse_candidates(&turn.text) {
         Ok(candidates) => force_lesson(candidates, mode),
         Err(error) => {
@@ -1614,15 +1618,139 @@ async fn remember_session(
     map.insert(session_id, trimmed);
 }
 
+/// 判断指令里是否有需要立刻执行的动作词。
+fn instruction_requires_tool(instruction: &str) -> bool {
+    const ACTION_WORDS: &[&str] = &[
+        "执行",
+        "运行",
+        "删",
+        "去掉",
+        "清理",
+        "注销",
+        "移除",
+        "清除",
+        "上传",
+        "下载",
+        "传文件",
+        "截图",
+        "抓屏",
+        "启动",
+        "停止",
+        "重启",
+        "安装",
+        "卸载",
+        "配置",
+        "修改",
+        "改成",
+        "查看",
+        "列出",
+        "查询",
+        "连接",
+        "结束",
+        "kill",
+    ];
+    ACTION_WORDS.iter().any(|word| instruction.contains(word))
+}
+
+/// 是否明确要求清理非活跃/离线会话。
+///
+/// 带否定词的指令（如“不要删除非活跃会话”）不触发强制计划，避免
+/// 服务端擅自执行与操作员意图相反的动作。
+fn wants_batch_deregister(instruction: &str) -> bool {
+    const NEGATIONS: &[&str] = &["不要", "别", "禁止", "勿", "不用", "无需"];
+    const CLEANUP: &[&str] = &["删", "去掉", "清理", "注销", "移除", "清除", "kill"];
+    const INACTIVE: &[&str] = &["非活跃", "不活跃", "离线", "inactive", "offline"];
+    if NEGATIONS.iter().any(|word| instruction.contains(word)) {
+        return false;
+    }
+    let lower = instruction.to_ascii_lowercase();
+    CLEANUP.iter().any(|word| lower.contains(word))
+        && INACTIVE.iter().any(|word| lower.contains(word))
+}
+
+/// 从 agent.list 结果里挑出离线 agent，生成一次性的注销计划。
+fn build_deregister_plan(value: &Value) -> Vec<ToolCall> {
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            if item.get("Active").and_then(Value::as_bool) != Some(false) {
+                return None;
+            }
+            let agent = normalize_agent_value(item.get("AgentID")?)?;
+            Some(ToolCall {
+                id: format!("forced_deregister_{index}"),
+                name: crate::ai::tools::TOOL_AGENT_KILL.to_owned(),
+                input: json!({ "agent": agent, "mode": "deregister" }),
+            })
+        })
+        .collect()
+}
+
+/// 把列表里的 AgentID 统一成注销工具接受的形状。
+///
+/// 数字原样保留；字符串如果本身就是十进制（例如 `3381883385`）要转成数字，
+/// 否则注销工具会把它当十六进制解析并因超出 8 位而报错。
+fn normalize_agent_value(value: &Value) -> Option<Value> {
+    match value {
+        Value::Number(_) => Some(value.clone()),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            match trimmed.parse::<u64>() {
+                Ok(number) => Some(json!(number)),
+                Err(_) => Some(json!(trimmed)),
+            }
+        }
+        _ => None,
+    }
+}
+
 /// 组装 system prompt，并把当前 agent 列表注入上下文。
-async fn build_system_prompt(session: &SessionApi, operator: &str) -> String {
+///
+/// 返回值第二项是服务端根据实时列表算出的强制注销计划：只有操作员明确
+/// 要求清理非活跃会话时才存在。模型首轮漏调用工具时用它兜底。
+async fn build_system_prompt(
+    session: &SessionApi,
+    operator: &str,
+    instruction: &str,
+) -> (String, Option<Vec<ToolCall>>) {
     let agents = session.call("agent.list", &json!({})).await;
-    let compact = match agents {
-        Ok(value) => compact_agents(&value),
-        Err(error) => format!("（读取 agent 列表失败：{}）", error.message),
+    let (compact, forced_plan) = match agents {
+        Ok(value) => {
+            let plan = if wants_batch_deregister(instruction) {
+                let calls = build_deregister_plan(&value);
+                (!calls.is_empty()).then_some(calls)
+            } else {
+                None
+            };
+            (compact_agents(&value), plan)
+        }
+        Err(error) => (format!("（读取 agent 列表失败：{}）", error.message), None),
     };
 
-    format!(
+    let forced = match forced_plan.as_ref() {
+        Some(calls) => {
+            let ids: Vec<String> = calls
+                .iter()
+                .filter_map(|call| call.input.get("agent").map(Value::to_string))
+                .collect();
+            format!(
+                "\n本轮强制计划：操作员已经明确要求清理全部非活跃会话。下列 {} 个 agent 的 `Active` 为 false，必须全部注销：\n{}\n请在本轮一次性发出 {} 个 `agent_kill` 调用，`mode` 固定为 `deregister`；不要反问，不要只回复文字。\n",
+                calls.len(),
+                ids.join("\n"),
+                calls.len()
+            )
+        }
+        None => String::new(),
+    };
+
+    let prompt = format!(
         "你是 SmartLink teamserver 内置的作战助手，服务于操作员 `{operator}`。\n\
          你可以调用工具在已上线 agent 上执行命令、传文件、注销会话和启停监听器。\n\
          规则：\n\
@@ -1631,10 +1759,13 @@ async fn build_system_prompt(session: &SessionApi, operator: &str) -> String {
          3. 删除、格式化、关机、停服务、杀进程、清日志、注销 agent、停止监听器会触发人工确认；调用前先用一句话说明要做什么。\n\
          4. 截图直接调用 agent_exec，command 传 `screenshot`。\n\
          5. 注销 agent 时按列表里的 `Active` 选 mode：`Active: false`（离线）必须用 `deregister`，它只删除服务端记录；`Active: true` 用 `graceful` 下发终止命令；只有在线且要求立刻从列表消失时才用 `force`。离线 agent 收不到终止命令，用 graceful 记录不会消失。\n\
-         6. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
-         7. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\
-         \n当前在线 agent：\n{compact}"
-    )
+         6. 只要操作员给出明确动作（执行、上传、下载、截图、注销、清理、启动、停止），本轮必须直接调用工具；禁止只回复“我可以帮你……”，禁止反问，禁止让操作员再给一遍 agent ID。只有目标完全无法从当前列表推断时，才允许追问一次。\n\
+         7. 批量指令要在同一条回复里一次性发完全部调用；界面会合并成一次确认。\n\
+         8. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
+         9. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\
+         \n当前在线 agent：\n{compact}{forced}"
+    );
+    (prompt, forced_plan)
 }
 
 /// 把 agent.list 压缩成模型需要的字段。
@@ -1710,6 +1841,36 @@ mod tests {
         assert!(has_tool_use(&with_tool));
     }
 
+    /// 明确的批量清理指令要能被识别，带否定词的不能误触发。
+    #[test]
+    fn explicit_batch_deregister_is_detected() {
+        assert!(wants_batch_deregister("14 个均为非活跃会话把它去掉"));
+        assert!(wants_batch_deregister("清理所有离线 agent"));
+        assert!(!wants_batch_deregister("不要删除非活跃会话"));
+        assert!(!wants_batch_deregister("列出所有 agent"));
+    }
+
+    /// 强制计划必须覆盖每个离线 agent，并把十进制字符串转成数字。
+    #[test]
+    fn plan_targets_every_offline_agent_with_numeric_id() {
+        let value = json!([
+            {"AgentID": 3381883385_u64, "Active": false},
+            {"AgentID": "1234", "Active": true},
+            {"AgentID": "4321", "Active": false}
+        ]);
+        let plan = build_deregister_plan(&value);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].input["mode"], json!("deregister"));
+        assert_eq!(plan[1].input["agent"], json!(4321));
+    }
+
+    /// 动作词决定是否强制模型首轮调用工具；寒暄不强制。
+    #[test]
+    fn tool_use_is_forced_only_for_actions() {
+        assert!(instruction_requires_tool("把非活跃会话去掉"));
+        assert!(instruction_requires_tool("在 agent 上执行 whoami"));
+        assert!(!instruction_requires_tool("你好"));
+    }
     /// 只有成功与失败回合进入蒸馏；取消、等待确认和运行中都不蒸馏。
     #[test]
     fn auto_distill_covers_done_and_failed_only() {
