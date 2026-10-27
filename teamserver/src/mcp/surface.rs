@@ -318,6 +318,7 @@ fn ai_error(error: crate::ai::AiRunError) -> ToolError {
         AiRunError::Forbidden => "RUN_FORBIDDEN",
         AiRunError::InvalidState(_) => "INVALID_RUN_STATE",
         AiRunError::InvalidToken => "INVALID_CONFIRM_TOKEN",
+        AiRunError::InvalidSessionId(_) => "INVALID_SESSION_ID",
         AiRunError::Internal(_) => "AI_INTERNAL",
     };
     ToolError::new(code, error.to_string())

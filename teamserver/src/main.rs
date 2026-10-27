@@ -323,8 +323,9 @@ async fn main() -> Result<()> {
         profile: profile.clone(),
         profile_path: profile_path.display().to_string(),
         auth: AuthService::from_profile_with_database(&profile, &database).await?,
+        api: ApiRuntime::from_profile_with_database(&profile, Some(&database))
+            .context("OS RNG unavailable")?,
         database,
-        api: ApiRuntime::from_profile(&profile).context("OS RNG unavailable")?,
         events,
         connections: OperatorConnectionManager::new(),
         agent_registry,

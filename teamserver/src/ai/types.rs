@@ -1,5 +1,6 @@
 //! AI 工具层的公共类型：工具定义、错误、返回内容。
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// 一个暴露给模型的工具定义。
@@ -126,7 +127,11 @@ pub fn content_to_json(outcome: &ToolOutcome) -> Value {
     Value::Array(items)
 }
 /// 对话角色。system 单独传，不进入消息列表。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// 需要落盘恢复会话，因此实现 serde；保存的是稳定的 `user` / `assistant`
+/// 字符串，不依赖枚举顺序，后续加角色也不会读坏旧数据。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChatRole {
     /// 用户输入，也承载工具结果。
     User,
@@ -135,7 +140,11 @@ pub enum ChatRole {
 }
 
 /// 一条消息里的内容块。
-#[derive(Debug, Clone)]
+///
+/// 用相邻标签（`type` + `value`）而不是内部标签：`Text` 是 newtype 变体，
+/// serde 的内部标签无法序列化它；相邻标签对三种变体都稳定。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum MessageBlock {
     /// 普通文本。
     Text(String),
@@ -160,7 +169,7 @@ pub enum MessageBlock {
 }
 
 /// 一条对话消息。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// 角色。
     pub role: ChatRole,

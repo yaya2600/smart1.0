@@ -105,6 +105,17 @@ impl ApiRuntime {
     /// Returns an error if the OS random-number generator is unavailable when
     /// generating the HMAC secret used to hash API keys.
     pub fn from_profile(profile: &Profile) -> Result<Self, crate::TeamserverError> {
+        Self::from_profile_with_database(profile, None)
+    }
+
+    /// 与 [`Self::from_profile`] 相同，但可绑定 teamserver 数据库。
+    ///
+    /// 绑定后内置 AI 会把对话历史按 `session_id` 写入 SQLite，重启 teamserver
+    /// 仍能恢复上下文；不绑定（测试、纯内存场景）时保持旧的内存行为。
+    pub fn from_profile_with_database(
+        profile: &Profile,
+        database: Option<&crate::database::Database>,
+    ) -> Result<Self, crate::TeamserverError> {
         let key_hash_secret = Arc::new(generate_key_hash_secret()?);
         let (keys, requests_per_minute) = profile
             .api
@@ -136,7 +147,10 @@ impl ApiRuntime {
             windows: Arc::new(Mutex::new(BTreeMap::new())),
             auth_failure_tracker: AuthFailureTracker::new(),
             auth_service: None,
-            ai: Arc::new(AiRuntime::from_profile(profile)?),
+            ai: Arc::new(match database {
+                Some(database) => AiRuntime::from_profile(profile)?.with_database(database),
+                None => AiRuntime::from_profile(profile)?,
+            }),
         })
     }
 

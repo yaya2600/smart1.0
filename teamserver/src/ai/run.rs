@@ -1,7 +1,8 @@
 //! AI run 状态机：内存态任务、事件流、取消与危险动作确认。
 //!
-//! 一次 run 对应“一句自然语言 + 一个操作员”。run 只在内存里存在，进程
-//! 重启即丢失；审计仍由内部工具走真实 REST 接口落库。
+//! 一次 run 对应“一句自然语言 + 一个操作员”。run 与事件流只在内存里存在，
+//! 进程重启即丢失；**会话历史**在绑定数据库后按 `session_id` 落盘，重启后
+//! 仍能恢复模型上下文。审计仍由内部工具走真实 REST 接口落库。
 //!
 //! 事件流用 `tokio::sync::broadcast`，master 通过 SSE 订阅；同时保留
 //! 最近 [`MAX_RUN_EVENTS`] 条事件，供轮询式客户端补拉。
@@ -19,6 +20,7 @@ use tracing::{info, warn};
 
 use crate::TeamserverError;
 use crate::ai::agent_loop::{LoopError, run_loop};
+use crate::ai::chat_store::{ChatSessionStore, MAX_SESSION_MESSAGES};
 use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
 use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
 use crate::ai::session::SessionApi;
@@ -30,9 +32,7 @@ pub const MAX_RUN_EVENTS: usize = 500;
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 /// 进程内最多保留的 run 数；超出时优先清理已结束的旧 run。
 const MAX_RETAINED_RUNS: usize = 200;
-/// 会话历史保留的消息条数。
-const MAX_SESSION_MESSAGES: usize = 40;
-/// 会话表最多保留的会话数。
+/// 内存会话表最多保留的会话数。
 const MAX_RETAINED_SESSIONS: usize = 100;
 
 /// run 状态。
@@ -280,6 +280,9 @@ pub enum AiRunError {
     /// 令牌无效或过期。
     #[error("确认令牌无效或已过期")]
     InvalidToken,
+    /// 会话 ID 含不允许的字符或长度越界。
+    #[error("会话 ID 不合法：{0}")]
+    InvalidSessionId(String),
     /// 内部错误。
     #[error("AI 内部错误：{0}")]
     Internal(String),
@@ -595,8 +598,10 @@ pub struct AiRuntime {
     confirm_secret: [u8; 32],
     /// 活跃与历史 run。
     runs: RwLock<HashMap<String, Arc<RunHandle>>>,
-    /// 按 session_id 保存的对话历史。
+    /// 按 session_id 保存的对话历史（进程内缓存）。
     sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+    /// 会话历史落盘位置；未绑定数据库时为 None，只保留内存行为。
+    chat_store: Option<ChatSessionStore>,
 }
 
 impl std::fmt::Debug for AiRuntime {
@@ -621,7 +626,18 @@ impl AiRuntime {
             confirm_secret: [0_u8; 32],
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            chat_store: None,
         }
+    }
+
+    /// 绑定 teamserver 数据库，启用会话历史持久化。
+    ///
+    /// 不绑定也能工作，只是保持旧行为：重启后模型上下文丢失。生产路径在
+    /// `ApiRuntime::from_profile_with_database` 里调用；单测与无库场景不调用。
+    #[must_use]
+    pub fn with_database(mut self, database: &crate::database::Database) -> Self {
+        self.chat_store = Some(ChatSessionStore::new(database.pool().clone()));
+        self
     }
 
     /// 按 profile 构造。
@@ -740,6 +756,7 @@ impl AiRuntime {
             confirm_secret: secret,
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            chat_store: None,
         })
     }
 
@@ -766,6 +783,21 @@ impl AiRuntime {
                 })
                 .collect(),
         }
+    }
+
+    /// 读取会话历史：数据库优先，空则回退进程内缓存。
+    ///
+    /// 重启后内存缓存必然为空，落盘记录是唯一来源；首次写入数据库之前，
+    /// 同一进程内的缓存仍然有效，两条路径合起来不丢历史。
+    async fn load_history(&self, session_id: &str) -> Vec<ChatMessage> {
+        let persisted = match &self.chat_store {
+            Some(store) => store.load(session_id).await,
+            None => Vec::new(),
+        };
+        if !persisted.is_empty() {
+            return persisted;
+        }
+        self.sessions.read().await.get(session_id).cloned().unwrap_or_default()
     }
 
     /// 启动一次 run。
@@ -848,9 +880,14 @@ impl AiRuntime {
         };
         let provider_name = entry.id.clone();
 
+        // 会话 ID 来自客户端；先校验再进 SQL，非法值直接拒绝而不是静默忽略。
+        if let Some(id) = session_id.as_deref() {
+            ChatSessionStore::validate_session_id(id).map_err(AiRunError::InvalidSessionId)?;
+        }
+
         let run_id = uuid::Uuid::new_v4().to_string();
         let history = match session_id.as_deref() {
-            Some(id) => self.sessions.read().await.get(id).cloned().unwrap_or_default(),
+            Some(id) => self.load_history(id).await,
             None => Vec::new(),
         };
 
@@ -884,6 +921,7 @@ impl AiRuntime {
         }
 
         let sessions = Arc::clone(&self.sessions);
+        let chat_store = self.chat_store.clone();
         let secret = self.confirm_secret;
         let session_for_task = session_id.clone();
         tokio::spawn(async move {
@@ -899,6 +937,7 @@ impl AiRuntime {
                 history,
                 session_for_task,
                 sessions,
+                chat_store,
             )
             .await;
         });
@@ -1074,6 +1113,7 @@ async fn drive(
     history: Vec<ChatMessage>,
     session_id: Option<String>,
     sessions: Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+    chat_store: Option<ChatSessionStore>,
 ) {
     let operator = {
         let state = handle.state.lock().await;
@@ -1146,7 +1186,7 @@ async fn drive(
 
     if let Some(id) = session_id {
         if !final_messages.is_empty() {
-            remember_session(&sessions, id, final_messages).await;
+            remember_session(&sessions, chat_store.as_ref(), id, final_messages).await;
         }
     }
 
@@ -1173,20 +1213,29 @@ fn error_code(status: RunStatus) -> &'static str {
     }
 }
 
-/// 保存会话历史，并做条数与会话数上限控制。
+/// 保存会话历史：先写内存缓存，再落盘；落盘失败只告警，不影响 run 结果。
 async fn remember_session(
     sessions: &Arc<RwLock<HashMap<String, Vec<ChatMessage>>>>,
+    chat_store: Option<&ChatSessionStore>,
     session_id: String,
     messages: Vec<ChatMessage>,
 ) {
+    let start = messages.len().saturating_sub(MAX_SESSION_MESSAGES);
+    let trimmed: Vec<ChatMessage> = messages.into_iter().skip(start).collect();
+
+    if let Some(store) = chat_store {
+        if let Err(error) = store.save(&session_id, &trimmed).await {
+            warn!(session_id = %session_id, %error, "AI 会话历史保存失败");
+        }
+    }
+
     let mut map = sessions.write().await;
     if map.len() >= MAX_RETAINED_SESSIONS && !map.contains_key(&session_id) {
         if let Some(oldest) = map.keys().next().cloned() {
             map.remove(&oldest);
         }
     }
-    let start = messages.len().saturating_sub(MAX_SESSION_MESSAGES);
-    map.insert(session_id, messages.into_iter().skip(start).collect());
+    map.insert(session_id, trimmed);
 }
 
 /// 组装 system prompt，并把当前 agent 列表注入上下文。
@@ -1257,5 +1306,34 @@ impl EventStreamState {
         let last_seq = replay.last().map(|event| event.seq).unwrap_or(0);
         let finished = replay.iter().any(|event| matches!(event.body, RunEventBody::Done { .. }));
         Self { replay: replay.into(), receiver, last_seq, finished }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::Database;
+
+    /// 落盘的历史必须能被运行时读回；这是“重启后模型还记得”的关键路径。
+    #[tokio::test]
+    async fn persisted_history_is_loaded_after_restart() {
+        let database = Database::connect_in_memory().await.expect("内存数据库应可用");
+        let store = ChatSessionStore::new(database.pool().clone());
+        let session_id = "session-persist-test";
+        let messages = vec![
+            ChatMessage::user_text("上一轮的问题"),
+            ChatMessage::assistant_text("上一轮的回答"),
+        ];
+        store.save(session_id, &messages).await.expect("保存应成功");
+
+        // 新运行时模拟进程重启：内存缓存为空，只能从数据库恢复。
+        let runtime = AiRuntime::disabled().with_database(&database);
+        let loaded = runtime.load_history(session_id).await;
+
+        assert_eq!(loaded.len(), 2);
+        assert!(matches!(
+            loaded[1].blocks[0],
+            crate::ai::types::MessageBlock::Text(ref text) if text == "上一轮的回答"
+        ));
     }
 }

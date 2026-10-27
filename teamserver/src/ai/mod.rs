@@ -5,6 +5,7 @@
 //! 端点按 `docs/AI-SIMPLE-PLAN.md` 的 P1-P3 继续叠加。
 
 pub mod agent_loop;
+pub mod chat_store;
 pub mod confirm;
 pub mod provider;
 pub mod run;
@@ -13,6 +14,9 @@ pub mod tools;
 pub mod types;
 
 pub use agent_loop::{LoopError, run_loop};
+pub use chat_store::{
+    ChatSessionStore, MAX_PERSISTED_SESSIONS, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES,
+};
 pub use confirm::{RiskAssessment, assess};
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run::{

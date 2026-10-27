@@ -266,6 +266,7 @@ fn ai_error_response(error: AiRunError) -> Response {
         AiRunError::Forbidden => (StatusCode::FORBIDDEN, "run_forbidden"),
         AiRunError::InvalidState(_) => (StatusCode::CONFLICT, "invalid_run_state"),
         AiRunError::InvalidToken => (StatusCode::BAD_REQUEST, "invalid_confirm_token"),
+        AiRunError::InvalidSessionId(_) => (StatusCode::BAD_REQUEST, "invalid_session_id"),
         AiRunError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "ai_internal"),
     };
     json_error_response(status, code, error.to_string())
