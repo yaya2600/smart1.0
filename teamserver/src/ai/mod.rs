@@ -36,15 +36,16 @@ mod tests {
 
     use super::tools::{
         TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_FILE_TRANSFER, TOOL_LISTENER_CONTROL,
-        TOOL_TEAMSERVER_API,
+        TOOL_TEAMSERVER_API, TOOL_WORKSPACE_EDIT, TOOL_WORKSPACE_READ, TOOL_WORKSPACE_SHELL,
+        TOOL_WORKSPACE_WRITE,
     };
     use super::*;
     use crate::api::session::SessionCredential;
     use crate::{api_routes, app::build_test_state};
 
-    /// 内部工具面固定为 5 个：4 个高频工具 + 1 个通用会话命令通道。
+    /// 内部工具面固定为 9 个：5 个团队工具 + 4 个本机工作区工具。
     #[test]
-    fn internal_tool_surface_is_five() {
+    fn internal_tool_surface_is_nine() {
         let names: Vec<&str> = tools::definitions().iter().map(|tool| tool.name).collect();
         assert_eq!(
             names,
@@ -54,6 +55,10 @@ mod tests {
                 TOOL_AGENT_KILL,
                 TOOL_LISTENER_CONTROL,
                 TOOL_TEAMSERVER_API,
+                TOOL_WORKSPACE_SHELL,
+                TOOL_WORKSPACE_READ,
+                TOOL_WORKSPACE_WRITE,
+                TOOL_WORKSPACE_EDIT,
             ]
         );
     }

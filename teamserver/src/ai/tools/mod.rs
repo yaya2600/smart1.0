@@ -1,4 +1,4 @@
-//! 团队内部工具集：5 个。
+//! 团队内部工具集：9 个。
 //!
 //! 前 4 个覆盖高频动作：
 //! - [`TOOL_AGENT_EXEC`]：执行命令 / 脚本 / 截图；
@@ -9,12 +9,17 @@
 //! 第 5 个 [`TOOL_TEAMSERVER_API`] 是通用通道：把 teamserver 会话命令
 //! （监听器、载荷、loot、凭据、操作员、审计、任务、分组、webhook 等）
 //! 一次性暴露给模型，避免为每类功能单独造工具。
+//!
+//! 后 4 个 [`TOOL_WORKSPACE_SHELL`] / [`TOOL_WORKSPACE_READ`] /
+//! [`TOOL_WORKSPACE_WRITE`] / [`TOOL_WORKSPACE_EDIT`] 让模型直接操作
+//! teamserver 所在机器：读代码、改代码、跑 cargo、调试。
 
 pub mod api;
 pub mod exec;
 pub mod kill;
 pub mod listener;
 pub mod transfer;
+pub mod workspace;
 
 use serde_json::{Value, json};
 
@@ -31,6 +36,14 @@ pub const TOOL_AGENT_KILL: &str = "agent_kill";
 pub const TOOL_LISTENER_CONTROL: &str = "listener_control";
 /// 工具名：teamserver 会话命令通用通道。
 pub const TOOL_TEAMSERVER_API: &str = "teamserver_api";
+/// 工具名：本机 shell 命令。
+pub const TOOL_WORKSPACE_SHELL: &str = "workspace_shell";
+/// 工具名：读取工作区文件。
+pub const TOOL_WORKSPACE_READ: &str = "workspace_read_file";
+/// 工具名：写入工作区文件。
+pub const TOOL_WORKSPACE_WRITE: &str = "workspace_write_file";
+/// 工具名：精确替换工作区文件内容。
+pub const TOOL_WORKSPACE_EDIT: &str = "workspace_edit_file";
 
 /// 命令长度上限：8192 字符。
 pub const MAX_COMMAND_CHARS: usize = 8192;
@@ -188,6 +201,103 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["command"]
             }),
         },
+        ToolDefinition {
+            name: TOOL_WORKSPACE_SHELL,
+            description: "在 teamserver 所在机器执行 shell 命令（sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "要执行的 shell 命令，可包含管道和重定向"
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "工作目录；相对路径按工作区根目录解析，缺省为工作区根目录"
+                    },
+                    "timeout_sec": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 900,
+                        "description": "超时秒数，默认 120；编译建议 600-900"
+                    }
+                },
+                "required": ["command"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_WORKSPACE_READ,
+            description: "读取工作区内文件，按行返回并带行号。大文件用 offset / limit 分段，默认读前 200 行。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "文件路径；相对路径按工作区根目录解析"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "起始行号（从 0 开始），默认 0"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2000,
+                        "description": "读取行数，默认 200"
+                    }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_WORKSPACE_WRITE,
+            description: "写入或覆盖工作区内文件，自动创建父目录。新建文件或整文件重写用它；局部改动优先用 workspace_edit_file。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "文件路径；必须在工作区内"
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "完整文件内容，原样写入，不做换行转换"
+                    }
+                },
+                "required": ["path", "content"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_WORKSPACE_EDIT,
+            description: "按 old 文本精确替换工作区内文件内容。old 必须唯一匹配，否则报错；批量替换设 replace_all=true。改代码优先用它，避免整文件重写。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "文件路径；必须在工作区内"
+                    },
+                    "old": {
+                        "type": "string",
+                        "description": "要被替换的原文，必须与文件内容逐字一致"
+                    },
+                    "new": {
+                        "type": "string",
+                        "description": "替换后的内容"
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": "true 表示替换全部匹配；默认 false，要求 old 唯一"
+                    }
+                },
+                "required": ["path", "old", "new"]
+            }),
+        },
     ]
 }
 
@@ -199,6 +309,10 @@ pub async fn call(api: &SessionApi, name: &str, args: &Value) -> Result<ToolOutc
         TOOL_AGENT_KILL => kill::run(api, args).await,
         TOOL_LISTENER_CONTROL => listener::run(api, args).await,
         TOOL_TEAMSERVER_API => api::run(api, args).await,
+        TOOL_WORKSPACE_SHELL => workspace::run_shell(args).await,
+        TOOL_WORKSPACE_READ => workspace::run_read(args).await,
+        TOOL_WORKSPACE_WRITE => workspace::run_write(args).await,
+        TOOL_WORKSPACE_EDIT => workspace::run_edit(args).await,
         other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
     }
 }
@@ -220,6 +334,15 @@ impl<'a> Args<'a> {
     /// 必填字符串；自动去掉首尾空白并拒绝空串。
     pub(crate) fn required_str(&self, key: &str) -> Result<&'a str, ToolError> {
         self.optional_str(key)?.ok_or_else(|| ToolError::invalid(format!("缺少必填参数 `{key}`")))
+    }
+
+    /// 必填字符串，保留原始内容（不 trim、允许空串），用于文件正文与替换片段。
+    pub(crate) fn required_raw_str(&self, key: &str) -> Result<&'a str, ToolError> {
+        match self.value.get(key) {
+            Some(Value::String(text)) => Ok(text),
+            None | Some(Value::Null) => Err(ToolError::invalid(format!("缺少必填参数 `{key}`"))),
+            Some(_) => Err(ToolError::invalid(format!("参数 `{key}` 必须是字符串"))),
+        }
     }
 
     /// 可选字符串；空串按未提供处理。

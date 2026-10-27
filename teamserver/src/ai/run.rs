@@ -27,6 +27,7 @@ use crate::ai::knowledge::{
 };
 use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
 use crate::ai::session::SessionApi;
+use crate::ai::tools::workspace;
 use crate::ai::types::{ChatMessage, ChatRole, MessageBlock, ToolCall};
 
 /// 每个 run 最多保留的事件条数；超出后丢最旧的。
@@ -1752,7 +1753,8 @@ async fn build_system_prompt(
 
     let prompt = format!(
         "你是 SmartLink teamserver 内置的作战助手，服务于操作员 `{operator}`。\n\
-         你可以操作 teamserver 的全部功能：agent、监听器、载荷、loot、凭据、操作员、审计日志、任务、agent 分组和 webhook。\n\
+         你可以操作 teamserver 的全部功能：agent、监听器、载荷、loot、凭据、操作员、审计日志、任务、agent 分组和 webhook。也可以直接在 teamserver 所在机器上读写代码、运行编译和测试，并安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等）。\n\
+         当前工作区根目录：`{workspace}`（`workspace_read_file` / `workspace_write_file` / `workspace_edit_file` 只能访问该目录内的文件）。源码通常在它的子目录里（例如 `src/`）；路径不确定时先用 `workspace_shell` 执行 `ls`、`find` 或 `pwd` 确认，不要臆测。\n\
          规则：\n\
          1. 需要真实执行时调用工具，绝不编造命令输出、文件内容或 agent 状态。\n\
          2. agent 参数使用下面列表里的 AgentID；十进制数字与十六进制字符串都可以。\n\
@@ -1764,7 +1766,11 @@ async fn build_system_prompt(
          8. 批量指令要在同一条回复里一次性发完全部调用；界面会合并成一次确认。\n\
          9. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
          10. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\
-         \n当前在线 agent：\n{compact}{forced}"
+         11. 改代码时先用 `workspace_read_file` 读原文，再用 `workspace_edit_file` 精确替换（新建文件用 `workspace_write_file`）；改完必须用 `workspace_shell` 跑 `cargo check` 或测试验证。编译任务传 `timeout_sec` 600-900。禁止只给代码片段而不落盘。\n\
+         12. 需要外部资料时用 `workspace_shell` 执行网络命令：GitHub 仓库/代码检索用 `curl -sS -H 'Accept: application/vnd.github+json' 'https://api.github.com/search/repositories?q=关键词&per_page=10'`；读单个文件用 raw.githubusercontent.com。下载仓库不要用 `git clone https://github.com/...`（本机直连 github.com 常被重置），改用 tarball：`curl -sSL -m 120 -o /tmp/repo.tar.gz https://codeload.github.com/<owner>/<repo>/tar.gz/refs/heads/<branch>` 再 `tar -xzf /tmp/repo.tar.gz -C /tmp`。普通网页用 `curl -L --max-time 30 <url>`，搜索可用 Bing。输出过长时用 `head -c` 或 `sed` 截断。匿名 GitHub 检索有频率限制，遇到 403 换 raw.githubusercontent.com 或 codeload。\n\
+         13. 安装或卸载软件必须用非交互命令，例如 `DEBIAN_FRONTEND=noninteractive apt-get install -y <包名>`、`apt-get remove -y <包名>`；安装/编译任务传 `timeout_sec` 600-900，并在结束后用 `command -v` 或 `--version` 验证。\n\
+         \n当前在线 agent：\n{compact}{forced}",
+        workspace = workspace::workspace_root().display()
     );
     (prompt, forced_plan)
 }

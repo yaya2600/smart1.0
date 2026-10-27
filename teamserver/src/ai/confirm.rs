@@ -15,6 +15,7 @@ use subtle::ConstantTimeEq;
 
 use crate::ai::tools::{
     TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL, TOOL_TEAMSERVER_API,
+    TOOL_WORKSPACE_SHELL,
     kill::{MODE_DEREGISTER, MODE_FORCE},
 };
 
@@ -160,6 +161,8 @@ pub fn assess(tool: &str, args: &Value) -> Option<RiskAssessment> {
         }
         TOOL_AGENT_EXEC => assess_command(args),
         TOOL_TEAMSERVER_API => assess_api(args),
+        // 本机 shell 与 agent 命令共用同一套危险命令判据。
+        TOOL_WORKSPACE_SHELL => assess_command(args),
         _ => None,
     }
 }
