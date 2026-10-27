@@ -1223,10 +1223,10 @@ async fn remember_session(
     let start = messages.len().saturating_sub(MAX_SESSION_MESSAGES);
     let trimmed: Vec<ChatMessage> = messages.into_iter().skip(start).collect();
 
-    if let Some(store) = chat_store {
-        if let Err(error) = store.save(&session_id, &trimmed).await {
-            warn!(session_id = %session_id, %error, "AI 会话历史保存失败");
-        }
+    if let Some(store) = chat_store
+        && let Err(error) = store.save(&session_id, &trimmed).await
+    {
+        warn!(session_id = %session_id, %error, "AI 会话历史保存失败");
     }
 
     let mut map = sessions.write().await;
