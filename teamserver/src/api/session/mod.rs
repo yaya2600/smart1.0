@@ -45,7 +45,7 @@ pub(crate) async fn session_ws_envelope_response(
     if status.is_success() {
         let data: Value = if bytes.is_empty() {
             Value::Null
-        } else if ct.contains("octet-stream") {
+        } else if session_command_returns_binary(cmd) || ct.contains("octet-stream") {
             serde_json::json!({
                 "encoding": "base64",
                 "data": base64::engine::general_purpose::STANDARD.encode(bytes.as_ref()),
@@ -72,4 +72,12 @@ pub(crate) async fn session_ws_envelope_response(
         })
         .to_string()
     }
+}
+/// 判断会话命令是否应始终按二进制回传。
+///
+/// loot 下载的 `Content-Type` 由文件后缀和内容嗅探决定：`.txt` 会是
+/// `text/plain`。会话协议面向机器调用，必须保留原始字节，因此这些命令
+/// 无论声明什么类型都统一走 base64 信封，避免内容被当成字符串截断或转码。
+fn session_command_returns_binary(cmd: &str) -> bool {
+    matches!(cmd, "loot.show" | "loot.download" | "payload.download")
 }

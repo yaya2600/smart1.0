@@ -383,6 +383,25 @@ async fn session_envelope_accepts_response_at_size_limit() {
 }
 
 #[tokio::test]
+async fn session_envelope_base64_encodes_text_loot_download() {
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+
+    // loot 的 Content-Type 由后缀决定，.txt 是 text/plain；会话协议必须
+    // 仍按二进制回传，否则调用方拿到的是被当作字符串的内容而不是 base64。
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from("mcp-ok-2026"))
+        .expect("build response");
+
+    let envelope = session_ws_envelope_response("loot.show", response).await;
+    let parsed: Value = serde_json::from_str(&envelope).expect("valid json");
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["data"]["encoding"], "base64");
+    assert_eq!(parsed["data"]["data"], "bWNwLW9rLTIwMjY=");
+}
+#[tokio::test]
 async fn session_envelope_accepts_small_json_response() {
     use axum::http::header::CONTENT_TYPE;
     use axum::response::Response;
