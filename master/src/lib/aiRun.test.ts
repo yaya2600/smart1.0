@@ -69,17 +69,21 @@ test("confirm_request 生成待确认项并把相对秒数换算为绝对时间"
         summary: "删除临时目录",
         risk: "critical",
         expires_in_secs: 60,
+        count: 1,
+        items: [{ tool: "agent_exec", summary: "删除临时目录" }],
       },
     ],
     nowMs,
   );
   assert.equal(state.status, "waiting_confirm");
   assert.deepEqual(state.pending, {
-    tool: "",
+    tool: "agent_exec",
     summary: "删除临时目录",
     risk: "critical",
     token: "tok_abc",
     expires_at_secs: 1_700_000_060,
+    count: 1,
+    items: [{ tool: "agent_exec", summary: "删除临时目录" }],
   });
 });
 
@@ -128,6 +132,8 @@ test("error 事件进入失败终态并清空待确认项", () => {
       summary: "危险动作",
       risk: "critical",
       expires_in_secs: 60,
+      count: 1,
+      items: [{ tool: "agent_exec", summary: "危险动作" }],
     },
     { seq: 2, type: "error", code: "RUN_FAILED", message: "模型不可用" },
   ]);
@@ -149,6 +155,8 @@ test("快照先应用增量事件，再用服务端 pending 校正工具名", ()
         risk: "critical",
         token: "tok_snapshot",
         expires_at_secs: 1_700_000_100,
+        count: 1,
+        items: [{ tool: "agent_exec", summary: "删除文件" }],
       },
       events: [{ seq: 2, type: "text_delta", text: "，等待确认" }],
     }),

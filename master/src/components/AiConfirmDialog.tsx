@@ -1,9 +1,13 @@
 // 危险动作确认弹窗：AI 命中删除、关机、终止进程等模式时，由操作员在这里点一次确认。
 //
+// 一次模型回复里可能产生多个危险动作（例如批量注销 12 个 agent）。服务端会把
+// 它们合并成一个批次、签发一个覆盖全批次的令牌，所以这里只弹一次、只点一次。
+//
 // 安全边界：
 // 1. 没有任何自动批准路径，也不会轮询后自动确认；
 // 2. 确认令牌只在内存里传递，不显示、不写日志、不落 localStorage；
-// 3. 令牌过期或用户关闭弹窗后，服务端等待上限到达即按取消处理。
+// 3. 「本次任务内同类不再询问」只作用于当前 run，换 run 或重启即失效；
+// 4. 令牌过期或用户关闭弹窗后，服务端等待上限到达即按取消处理。
 import { useEffect, useState } from "react";
 import { confirmAiRun, formatCountdown, riskLabel } from "../lib/aiRun";
 import type { PendingView, RunSnapshot } from "../lib/aiRunTypes";
@@ -14,7 +18,7 @@ import { IconClose, IconWarning } from "./icons";
 export interface AiConfirmDialogProps {
   /** 当前 run ID。 */
   runId: string;
-  /** 服务端返回的待确认动作。 */
+  /** 服务端返回的待确认批次。 */
   pending: PendingView;
   /** 关闭弹窗；不会批准动作。 */
   onClose: () => void;
@@ -37,6 +41,8 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
   const [submitting, setSubmitting] = useState(false);
   // 确认失败原因。
   const [error, setError] = useState<string | null>(null);
+  // 「本次任务内同类操作不再询问」；默认关闭，批量任务由操作员主动勾选。
+  const [approveRun, setApproveRun] = useState(false);
   // 当前 Unix 秒，用于实时刷新倒计时。
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
 
@@ -59,14 +65,16 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
 
   const expired = nowSecs >= pending.expires_at_secs;
   const canConfirm = !expired && !submitting;
+  const count = Math.max(pending.count || 0, pending.items.length, 1);
+  const batched = count > 1;
 
-  /** 提交一次性令牌；成功后由父组件用快照接管状态。 */
+  /** 提交确认令牌；成功后由父组件用快照接管状态。 */
   const handleConfirm = async () => {
     if (!canConfirm) return;
     setSubmitting(true);
     setError(null);
     try {
-      const snapshot = await confirmAiRun(runId, pending.token);
+      const snapshot = await confirmAiRun(runId, pending.token, approveRun ? "run" : "once");
       onConfirmed(snapshot);
     } catch (caught) {
       setError(describeError(caught));
@@ -90,8 +98,12 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
               <IconWarning className="i-18" />
             </span>
             <div>
-              <h2 id="aiConfirmTitle">危险操作待确认</h2>
-              <p id="aiConfirmDesc">AI 已暂停执行。只有在这里手动确认后，动作才会继续。</p>
+              <h2 id="aiConfirmTitle">
+                {batched ? `危险操作待确认（${count} 项）` : "危险操作待确认"}
+              </h2>
+              <p id="aiConfirmDesc">
+                AI 已暂停执行。核对下面的动作后点一次确认，整批一起执行。
+              </p>
             </div>
           </div>
           <button
@@ -109,11 +121,17 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
         <div className="approval-meta">
           <div>
             <span>工具</span>
-            <strong className="mono">{pending.tool || "未知工具"}</strong>
+            <strong className="mono">
+              {pending.tool === "batch" ? "批量操作" : pending.tool || "未知工具"}
+            </strong>
           </div>
           <div>
             <span>风险</span>
             <strong className="approval-risk-danger">{riskLabel(pending.risk)}</strong>
+          </div>
+          <div>
+            <span>操作条数</span>
+            <strong>{count} 项</strong>
           </div>
           <div>
             <span>剩余有效期</span>
@@ -127,6 +145,31 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
           <span className="approval-block-title">操作摘要</span>
           <p>{pending.summary || "服务端未提供摘要，请谨慎确认。"}</p>
         </div>
+
+        {pending.items.length > 0 ? (
+          <div className="ai-confirm-list" aria-label="待确认动作明细">
+            {pending.items.map((item, index) => (
+              <div className="ai-confirm-item" key={`${item.tool}-${index}`}>
+                <span className="ai-confirm-index">{index + 1}</span>
+                <span className="ai-confirm-tool mono">{item.tool || "工具"}</span>
+                <span className="ai-confirm-text">{item.summary}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <label className="ai-confirm-scope">
+          <input
+            type="checkbox"
+            checked={approveRun}
+            onChange={(event) => setApproveRun(event.target.checked)}
+            disabled={submitting}
+          />
+          <span>
+            本次任务内，同类操作不再询问
+            <em>（只影响当前这一次 run；不同危险模式仍然会单独确认）</em>
+          </span>
+        </label>
 
         {expired ? (
           <p className="approval-error" role="alert">
@@ -150,7 +193,7 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
             onClick={() => void handleConfirm()}
             disabled={!canConfirm}
           >
-            {submitting ? "确认中…" : "确认执行"}
+            {submitting ? "确认中…" : batched ? `全部执行（${count} 项）` : "确认执行"}
           </button>
         </div>
       </div>

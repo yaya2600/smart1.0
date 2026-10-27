@@ -125,19 +125,6 @@ pub enum CliError {
         errors: Vec<String>,
     },
 
-    /// AI 审批或本机审批库操作失败。
-    ///
-    /// 保留 `ai-core` 的稳定错误码（`APPROVAL_DENIED`、`POLICY_DENIED`、
-    /// `APPROVAL_EXPIRED` 等），退出码统一为 1；脚本按 `error` 字段分支，
-    /// 不要匹配人类可读文本。
-    #[error("{code}: {message}")]
-    AiTool {
-        /// Stable machine-readable error code from `ai-core`.
-        code: &'static str,
-        /// Human-readable explanation.
-        message: String,
-    },
-
     /// Any other error not covered above.
     #[error("{0}")]
     General(String),
@@ -182,7 +169,6 @@ impl CliError {
             CliError::SerializeFailed(_) => EXIT_GENERAL,
             CliError::Io(_) => EXIT_GENERAL,
             CliError::ProfileInvalid { .. } => EXIT_GENERAL,
-            CliError::AiTool { .. } => EXIT_GENERAL,
             CliError::Config(crate::config::ConfigError::MissingToken) => EXIT_AUTH_FAILURE,
             CliError::Config(_) => EXIT_GENERAL,
             CliError::General(_) => EXIT_GENERAL,
@@ -205,7 +191,6 @@ impl CliError {
             CliError::SerializeFailed(_) => ERROR_CODE_SERIALIZE_FAILED,
             CliError::Io(_) => ERROR_CODE_IO_WRITE_FAILED,
             CliError::ProfileInvalid { .. } => ERROR_CODE_PROFILE_INVALID,
-            CliError::AiTool { code, .. } => code,
             CliError::Config(crate::config::ConfigError::MissingToken) => ERROR_CODE_AUTH_FAILURE,
             CliError::Config(_) => ERROR_CODE_GENERAL,
             CliError::General(_) => ERROR_CODE_GENERAL,

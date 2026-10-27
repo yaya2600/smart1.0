@@ -170,9 +170,8 @@ fn split_host_port(base_url: &str) -> Result<(String, u16), String> {
     if host.is_empty() {
         return Err(format!("地址缺少主机名：{base_url}"));
     }
-    let port = port
-        .parse::<u16>()
-        .map_err(|error| format!("端口不是合法数字：{port}（{error}）"))?;
+    let port =
+        port.parse::<u16>().map_err(|error| format!("端口不是合法数字：{port}（{error}）"))?;
     Ok((host.to_string(), port))
 }
 
@@ -212,9 +211,8 @@ fn fetch_server_fingerprint_blocking(base_url: &str) -> Result<String, String> {
         .map_err(|error| format!("主机名不能用于 TLS：{host}（{error}）"))?;
     let connection = rustls::ClientConnection::new(Arc::new(config), server_name)
         .map_err(|error| format!("创建 TLS 连接失败：{error}"))?;
-    let socket = std::net::TcpStream::connect((host.as_str(), port)).map_err(|error| {
-        format!("连接 {host}:{port} 失败：{error}")
-    })?;
+    let socket = std::net::TcpStream::connect((host.as_str(), port))
+        .map_err(|error| format!("连接 {host}:{port} 失败：{error}"))?;
     socket
         .set_read_timeout(Some(StdDuration::from_secs(CERT_PROBE_TIMEOUT_SECS)))
         .map_err(|error| format!("设置读超时失败：{error}"))?;
@@ -233,7 +231,9 @@ fn fetch_server_fingerprint_blocking(base_url: &str) -> Result<String, String> {
         .map_err(|error| format!("读取探测结果失败：{error}"))?
         .clone()
         .ok_or_else(|| {
-            format!("未能从 {host}:{port} 取得证书：请确认地址与端口；若域名握手被重置，请改用 IP 地址")
+            format!(
+                "未能从 {host}:{port} 取得证书：请确认地址与端口；若域名握手被重置，请改用 IP 地址"
+            )
         })?;
     Ok(format_fingerprint_colon(&certificate_fingerprint(&cert)))
 }

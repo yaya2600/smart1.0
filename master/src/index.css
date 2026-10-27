@@ -2103,47 +2103,8 @@ svg { display: block; }
 .import-plan-path { margin: 6px 0 0; font-size: 10px; line-height: 1.5; color: var(--text-3); word-break: break-all; }
 .import-plan-warn { margin: 7px 0 0; font-size: 10px; line-height: 1.55; color: var(--text-3); }
 
-/* ── AI 审批面板与决策弹窗 ─────────────────────────────────── */
-/* 状态页签有 8 项，允许换行，避免把关键词输入框挤出面板头。 */
-.approval-segmented { flex-wrap: wrap; }
-.approval-segmented .seg { height: 25px; padding: 0 7px; font-size: 10.5px; }
-.approval-pending-count {
-  display: inline-flex; align-items: center; height: 26px; padding: 0 9px;
-  border: 1px solid var(--amber-soft); border-radius: 999px;
-  background: var(--amber-soft); color: var(--amber);
-  font-size: 10.5px; font-weight: 700; white-space: nowrap;
-}
-/* 表格：工具列允许两行摘要，目标列过长省略；窄屏由 .table-wrap 横向滚动。 */
-.approval-table { min-width: 920px; }
-.approval-table .col-status { width: 92px; }
-.approval-table .col-risk { width: 80px; }
-.approval-table .col-operator { width: 110px; }
-.approval-table .col-target { width: 160px; }
-.approval-table .col-time { width: 154px; }
-.approval-table .col-actions { width: 84px; }
-.approval-tool-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 310px; }
-.approval-tool-cell strong { font-size: 11.5px; color: var(--text); }
-.approval-tool-cell span {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 10.5px; color: var(--text-3);
-}
-.approval-target { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.approval-status {
-  display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
-  border-radius: 999px; background: var(--surface-3); color: var(--text-3);
-  font-size: 10px; font-weight: 650; white-space: nowrap;
-}
-.approval-status.is-pending { background: var(--amber-soft); color: var(--amber); }
-.approval-status.is-approved { background: var(--accent-soft); color: var(--accent-strong); }
-.approval-status.is-executing { background: var(--accent-soft); color: var(--accent); }
-.approval-status.is-used { background: var(--green-soft); color: var(--green); }
-.approval-status.is-denied, .approval-status.is-unknown { background: var(--red-soft); color: var(--red); }
-.approval-status.is-expired { background: var(--surface-3); color: var(--text-3); }
+/* ── AI 危险动作确认弹窗 ─────────────────────────────────────── */
 .approval-risk-danger { color: var(--red); font-weight: 700; }
-.approval-store {
-  max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: var(--mono); font-size: 9.5px; color: var(--text-3);
-}
 /* 决策弹窗：比通用 476px 宽，容纳参数与确认输入。 */
 .approval-dialog { width: min(620px, calc(100vw - 32px)); }
 .approval-meta {
@@ -2157,126 +2118,14 @@ svg { display: block; }
 .approval-block-title { font-size: 10px; font-weight: 700; letter-spacing: .04em; color: var(--text-2); }
 .approval-summary { margin: 13px 20px 0; }
 .approval-summary p { margin: 5px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--text-2); overflow-wrap: anywhere; }
-.approval-args {
-  margin: 12px 20px 0; padding: 9px 10px;
-  border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2);
-  font-size: 10.5px; color: var(--text-3);
-}
-.approval-args summary { cursor: pointer; font-weight: 600; color: var(--text-2); }
-.approval-args pre {
-  max-height: 180px; overflow: auto; margin: 9px 0 0; padding: 9px;
-  border-radius: 7px; background: var(--surface); border: 1px solid var(--line);
-  font-family: var(--mono); font-size: 10px; line-height: 1.55; color: var(--text);
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.approval-confirm-field { margin: 13px 20px 0; }
-.approval-field-row { grid-template-columns: 150px minmax(0, 1fr); margin: 13px 20px 0; }
-.approval-field-row textarea { min-height: 64px; resize: vertical; }
 .approval-error {
   margin: 12px 20px 0; padding: 9px 10px;
   border: 1px solid var(--red-line); border-radius: 8px; background: var(--red-soft);
   font-size: 10.5px; line-height: 1.5; color: var(--red-strong); overflow-wrap: anywhere;
 }
-.approval-result { padding-top: 16px; }
-.approval-token-box {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px;
-  margin: 0 20px; padding: 12px 13px;
-  border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-soft);
-}
-.approval-token-label { grid-column: 1 / -1; font-size: 9.5px; font-weight: 700; color: var(--accent-strong); }
-.approval-token {
-  min-width: 0; padding: 8px 9px; border-radius: 7px; background: var(--surface);
-  border: 1px solid var(--accent-line); font-family: var(--mono); font-size: 10.5px;
-  line-height: 1.5; color: var(--text); word-break: break-all;
-}
-.approval-result-note {
-  display: flex; align-items: flex-start; gap: 5px; margin: 10px 20px 0;
-  font-size: 10.5px; line-height: 1.5; color: var(--text-3);
-}
-.approval-result-note .od-icon { flex: none; margin-top: 1px; color: var(--amber); }
-.approval-result-denied { color: var(--green); }
-.approval-result-denied .od-icon { color: var(--green); }
-.approval-result .dialog-foot { padding-top: 16px; }
-
 @media (max-width: 760px) {
   .approval-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .approval-field-row { grid-template-columns: minmax(0, 1fr); }
-  .approval-store { display: none; }
 }
-/* 待审批徽标：与普通计数徽标区分，提示需要人工处理。 */
-.nav-item .nav-badge.is-alert { background: var(--red-soft); color: var(--red-strong); }
-
-/* ── AI 运行面板（wtn5s.11 最小版） ───────────────────────────── */
-/* 左右双栏：左待审批（窄、定宽），右调用记录（自适应）。 */
-.ai-operator-page {
-  flex: 1; min-height: 0; display: grid;
-  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
-  gap: 12px;
-}
-/* 待审批面板需要独立滚动区，避免长摘要把页脚挤出视口。 */
-.ai-pending-panel .ai-pending-body { flex: 1; min-height: 0; overflow: auto; }
-.ai-pending-list { list-style: none; margin: 0; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
-.ai-pending-item { border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; background: var(--surface-2); }
-.ai-pending-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; }
-.ai-pending-item p { margin: 4px 0 0; font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
-.ai-pending-meta { margin-top: 5px; display: flex; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--text-3); }
-.ai-pending-meta span { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-pending-empty {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
-  height: 100%; min-height: 160px; color: var(--text-3); font-size: 11.5px;
-}
-/* 待审批数量提示：黄色，与「需要人处理」的语义一致。 */
-.approval-pending-count {
-  padding: 2px 8px; border-radius: 6px; background: var(--amber-soft); color: var(--amber);
-  font-size: 10.5px; font-weight: 600; white-space: nowrap;
-}
-
-/* 调用记录表：列宽固定，横向滚动兜底（最小 860px）。 */
-.ai-calls-table { min-width: 860px; }
-.ai-calls-table .col-tool { width: 150px; }
-.ai-calls-table .col-target { width: 150px; }
-.ai-calls-table .col-status { width: 120px; }
-.ai-calls-table .col-duration { width: 84px; }
-.ai-calls-table .col-result { width: 96px; }
-.ai-calls-table .col-time { width: 92px; }
-.ai-call-tool { font-size: 11.5px; }
-.ai-write-tag {
-  margin-left: 5px; padding: 0 5px; border-radius: 4px;
-  background: var(--amber-soft); color: var(--amber); font-size: 9.5px;
-}
-.ai-write-off { padding: 2px 7px; border-radius: 6px; background: var(--amber-soft); color: var(--amber); font-size: 10px; }
-.ai-call-code { display: block; margin-top: 2px; font-size: 9.5px; color: var(--red); }
-.ai-call-target { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-call-none { color: var(--text-3); }
-.call-status { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: 10.5px; }
-.call-status.is-ok { background: var(--green-soft); color: var(--green); }
-.call-status.is-error { background: var(--red-soft); color: var(--red); }
-
-/* 外置结果弹窗：正文区独立滚动，长结果不会把按钮顶出屏幕。 */
-.ai-result-dialog { width: min(820px, calc(100vw - 32px)); }
-.ai-result-handle { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
-.ai-result-body {
-  margin: 12px 20px 0; max-height: 52vh; overflow: auto;
-  border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2);
-}
-.ai-result-content {
-  margin: 0; padding: 11px 12px; font-family: var(--mono); font-size: 11px; line-height: 1.6;
-  white-space: pre-wrap; overflow-wrap: anywhere;
-}
-.ai-result-placeholder { margin: 0; padding: 20px 12px; text-align: center; font-size: 11.5px; color: var(--text-3); }
-.ai-result-meta { margin: 8px 20px 0; font-size: 10px; color: var(--text-3); overflow-wrap: anywhere; }
-.ai-result-error {
-  display: flex; gap: 6px; align-items: flex-start; margin: 12px 20px 0; padding: 9px 10px;
-  border: 1px solid var(--red-line); border-radius: 8px; background: var(--red-soft);
-  color: var(--red-strong); font-size: 10.5px;
-}
-.ai-result-error .od-icon { flex: none; margin-top: 1px; }
-
-/* 窄屏改为上下两栏，各自保持最小高度，避免面板被压成一条线。 */
-@media (max-width: 980px) {
-  .ai-operator-page { grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(260px, auto); }
-}
-
 /* ── AI 对话面板 ─────────────────────────────────────────────── */
 /* 一屏三块：面板头（模型/操作）、消息流（独立滚动）、底部输入区。 */
 .ai-chat-page .panel-actions { display: flex; align-items: center; gap: 10px; }

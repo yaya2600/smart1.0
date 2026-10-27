@@ -405,9 +405,9 @@ pub async fn probe_connection(config: ServerConfig) -> Result<ProbeResult, Strin
                 None
             };
             let hint = match suggested_fingerprint.as_deref() {
-                Some(fingerprint) => format!(
-                    "；检测到自签证书，服务器指纹 {fingerprint}，填入「证书指纹」后重试"
-                ),
+                Some(fingerprint) => {
+                    format!("；检测到自签证书，服务器指纹 {fingerprint}，填入「证书指纹」后重试")
+                }
                 None => String::new(),
             };
             Ok(ProbeResult {

@@ -1,7 +1,7 @@
 //! 危险动作判定与一次性确认令牌。
 //!
-//! 判据来源：`ai-core/src/command_risk.rs`（借鉴 claw-code 的
-//! `runtime/src/bash_validation.rs`）。这里只保留“是否需要人工点一下”的
+//! 判据来源：从 claw-code 的 `runtime/src/bash_validation.rs` 移植。
+//! 这里只保留“是否需要人工点一下”的
 //! 最小集合，不做审批队列、不落库。
 //!
 //! 令牌是无状态的：
@@ -13,7 +13,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::ai::tools::{TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL};
+use crate::ai::tools::{
+    TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL,
+    kill::{MODE_DEREGISTER, MODE_FORCE},
+};
 
 /// 确认令牌有效期（秒）。
 pub const CONFIRM_TOKEN_TTL_SECS: u64 = 60;
@@ -34,6 +37,11 @@ pub struct RiskAssessment {
     pub risk: &'static str,
     /// 给人看的中文摘要。
     pub summary: String,
+    /// 同类操作的稳定标识，用于「本次任务内不再询问」。
+    ///
+    /// 只按动作种类区分（例如注销模式、命中的危险命令模式），不按目标区分，
+    /// 因此同一批注销 12 个 agent 可以共用一次批准；不同危险模式互不影响。
+    pub key: String,
 }
 
 /// 危险命令片段表：`(匹配片段, 中文说明)`。
@@ -91,16 +99,34 @@ const DANGEROUS_PATTERNS: &[(&str, &str)] = &[
 /// 判断一次工具调用是否必须人工确认。
 pub fn assess(tool: &str, args: &Value) -> Option<RiskAssessment> {
     match tool {
-        TOOL_AGENT_KILL => Some(RiskAssessment {
-            risk: RISK_CRITICAL,
-            summary: format!("注销 agent {}", agent_hint(args)),
-        }),
+        TOOL_AGENT_KILL => {
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("graceful");
+            // 三种模式对目标机的影响不同，确认框必须写清楚。
+            let mode_label = match mode {
+                MODE_DEREGISTER => "仅删除服务端记录（不下发命令）",
+                MODE_FORCE => "下发终止命令并立即删除记录",
+                _ => "下发终止命令（等待 agent 自行退出）",
+            };
+            // 三种模式的行为不同，自动批准也必须按模式分开。
+            let normalized = match mode {
+                MODE_DEREGISTER => MODE_DEREGISTER,
+                MODE_FORCE => MODE_FORCE,
+                _ => "graceful",
+            };
+            Some(RiskAssessment {
+                risk: RISK_CRITICAL,
+                summary: format!("注销 agent {}（{mode_label}）", agent_hint(args)),
+                key: format!("agent_kill:{normalized}"),
+            })
+        }
         TOOL_LISTENER_CONTROL => {
             let action = args.get("action").and_then(Value::as_str).unwrap_or_default();
             if action.eq_ignore_ascii_case("stop") {
                 let name = args.get("name").and_then(Value::as_str).unwrap_or("(未命名)");
                 Some(RiskAssessment {
-                    risk: RISK_CRITICAL, summary: format!("停止监听器 {name}")
+                    risk: RISK_CRITICAL,
+                    summary: format!("停止监听器 {name}"),
+                    key: "listener_control:stop".to_owned(),
                 })
             } else {
                 None
@@ -129,6 +155,8 @@ fn assess_command(args: &Value) -> Option<RiskAssessment> {
             matched.1,
             truncate(command, 160)
         ),
+        // 按命中的模式区分：批准 `rm -rf` 不等于批准关机。
+        key: format!("agent_exec:{}", matched.0),
     })
 }
 
@@ -199,6 +227,65 @@ pub fn verify_token(
     provided_bytes.len() == expected.len() && provided_bytes.ct_eq(&expected).into()
 }
 
+/// 批量调用的规范作用域：`工具#参数哈希`，按调用顺序用 `;` 连接。
+///
+/// 顺序参与签名，因此重排、增删任意一条都会导致令牌校验失败。
+pub fn batch_scope(calls: &[(String, Value)]) -> String {
+    let mut parts = Vec::with_capacity(calls.len());
+    for (tool, args) in calls {
+        parts.push(format!("{tool}#{}", params_hash(args)));
+    }
+    parts.join(";")
+}
+
+/// 签发批量确认令牌，返回 `{exp}.{hex}`。
+///
+/// 与单条令牌使用同一套 HMAC 结构，但 subject 固定为 `batch`，
+/// 作用域覆盖全部调用，避免复用到别的批次。
+///
+/// # Errors
+///
+/// HMAC 初始化理论上不会失败；失败时返回可读错误而不是 panic。
+pub fn issue_batch_token(
+    secret: &[u8; 32],
+    run_id: &str,
+    calls: &[(String, Value)],
+    operator: &str,
+    exp_secs: u64,
+) -> Result<String, String> {
+    let scope = batch_scope(calls);
+    let digest = sign_scope(secret, run_id, "batch", &scope, operator, exp_secs)?;
+    Ok(format!("{exp_secs}.{}", hex_lower(&digest)))
+}
+
+/// 校验批量确认令牌。
+pub fn verify_batch_token(
+    secret: &[u8; 32],
+    token: &str,
+    run_id: &str,
+    calls: &[(String, Value)],
+    operator: &str,
+    now_secs: u64,
+) -> bool {
+    let Some((exp_raw, provided)) = token.split_once('.') else {
+        return false;
+    };
+    let Ok(exp_secs) = exp_raw.parse::<u64>() else {
+        return false;
+    };
+    if exp_secs < now_secs {
+        return false;
+    }
+    let scope = batch_scope(calls);
+    let Ok(expected) = sign_scope(secret, run_id, "batch", &scope, operator, exp_secs) else {
+        return false;
+    };
+    let Some(provided_bytes) = decode_hex(provided) else {
+        return false;
+    };
+    provided_bytes.len() == expected.len() && provided_bytes.ct_eq(&expected).into()
+}
+
 /// 计算 HMAC 原始字节。
 fn sign(
     secret: &[u8; 32],
@@ -208,13 +295,25 @@ fn sign(
     operator: &str,
     exp_secs: u64,
 ) -> Result<[u8; 32], String> {
+    sign_scope(secret, run_id, tool, &params_hash(args), operator, exp_secs)
+}
+
+/// 通用签名：`run | subject | scope | operator | exp`。
+fn sign_scope(
+    secret: &[u8; 32],
+    run_id: &str,
+    subject: &str,
+    scope: &str,
+    operator: &str,
+    exp_secs: u64,
+) -> Result<[u8; 32], String> {
     let mut mac = ConfirmMac::new_from_slice(secret)
         .map_err(|error| format!("确认令牌 HMAC 初始化失败：{error}"))?;
     mac.update(run_id.as_bytes());
     mac.update(b"|");
-    mac.update(tool.as_bytes());
+    mac.update(subject.as_bytes());
     mac.update(b"|");
-    mac.update(params_hash(args).as_bytes());
+    mac.update(scope.as_bytes());
     mac.update(b"|");
     mac.update(operator.as_bytes());
     mac.update(b"|");
@@ -303,11 +402,40 @@ mod tests {
     /// 杀掉 agent 与停止监听器必须确认；启动监听器不用。
     #[test]
     fn server_side_actions_need_confirm() {
-        assert!(assess(TOOL_AGENT_KILL, &json!({"agent": 1})).is_some());
+        let graceful = assess(TOOL_AGENT_KILL, &json!({"agent": 1})).expect("graceful 需要确认");
+        assert!(graceful.summary.contains("等待 agent 自行退出"));
+        let deregister = assess(TOOL_AGENT_KILL, &json!({"agent": 1, "mode": "deregister"}))
+            .expect("deregister 需要确认");
+        assert!(deregister.summary.contains("仅删除服务端记录"));
         assert!(assess(TOOL_LISTENER_CONTROL, &json!({"name": "443", "action": "stop"})).is_some());
         assert!(
             assess(TOOL_LISTENER_CONTROL, &json!({"name": "443", "action": "start"})).is_none()
         );
+    }
+
+    /// 批量令牌覆盖批次内全部调用：增删、重排、改参数都必须失败。
+    #[test]
+    fn batch_token_covers_whole_batch() {
+        let secret = secret();
+        let now = now_secs();
+        let calls = vec![
+            ("agent_kill".to_owned(), json!({"agent": "A1", "mode": "deregister"})),
+            ("agent_kill".to_owned(), json!({"agent": "A2", "mode": "deregister"})),
+        ];
+        let token = issue_batch_token(&secret, "run-1", &calls, "alice", now + 60).expect("token");
+        assert!(verify_batch_token(&secret, &token, "run-1", &calls, "alice", now));
+
+        let mut extra = calls.clone();
+        extra.push(("agent_kill".to_owned(), json!({"agent": "A3"})));
+        assert!(!verify_batch_token(&secret, &token, "run-1", &extra, "alice", now));
+
+        let mut reordered = calls.clone();
+        reordered.reverse();
+        assert!(!verify_batch_token(&secret, &token, "run-1", &reordered, "alice", now));
+
+        let mut changed = calls.clone();
+        changed[0].1 = json!({"agent": "A9", "mode": "deregister"});
+        assert!(!verify_batch_token(&secret, &token, "run-1", &changed, "alice", now));
     }
 
     /// 令牌绑定 run、工具、参数、操作员，任一变化都必须失败。

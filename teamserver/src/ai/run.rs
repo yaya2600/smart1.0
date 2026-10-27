@@ -6,7 +6,7 @@
 //! 事件流用 `tokio::sync::broadcast`，master 通过 SSE 订阅；同时保留
 //! 最近 [`MAX_RUN_EVENTS`] 条事件，供轮询式客户端补拉。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -112,6 +112,10 @@ pub enum RunEventBody {
         risk: String,
         /// 令牌剩余有效秒数。
         expires_in_secs: u64,
+        /// 本批次的操作条数。
+        count: usize,
+        /// 本批次逐条明细。
+        items: Vec<PendingItemView>,
     },
     /// 正常结束。
     Done {
@@ -129,17 +133,28 @@ pub enum RunEventBody {
     },
 }
 
-/// 待确认调用。
+/// 待确认批次里的一项调用。
 #[derive(Debug, Clone)]
-struct PendingConfirm {
-    /// 已签发的令牌。
-    token: String,
+struct PendingCall {
     /// 工具名。
     tool: String,
-    /// 原始参数，用于重算签名。
+    /// 原始参数，用于重算签名与记录自动批准。
     args: Value,
-    /// 中文摘要。
+    /// 给人看的中文摘要。
     summary: String,
+}
+
+/// 待确认批次。
+///
+/// 一次模型回复可能同时产生多个危险动作（例如批量注销 12 个 agent）。
+/// 这里把它们合并成一个确认单元，操作员只点一次；令牌覆盖整个批次，
+/// 任意增删、重排或改参数都会让令牌失效。
+#[derive(Debug, Clone)]
+struct PendingConfirm {
+    /// 已签发的批量令牌。
+    token: String,
+    /// 本批次包含的全部调用。
+    calls: Vec<PendingCall>,
     /// 风险等级。
     risk: String,
     /// 过期 Unix 秒。
@@ -148,12 +163,21 @@ struct PendingConfirm {
     decision: Option<bool>,
 }
 
-/// 状态快照里的待确认摘要。
+/// 状态快照里的待确认批次中的单项。
 #[derive(Debug, Clone, Serialize)]
-pub struct PendingView {
+pub struct PendingItemView {
     /// 工具名。
     pub tool: String,
     /// 中文摘要。
+    pub summary: String,
+}
+
+/// 状态快照里的待确认摘要。
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingView {
+    /// 工具名；批次内工具不一致时为 `batch`。
+    pub tool: String,
+    /// 中文摘要；批次时为整体描述。
     pub summary: String,
     /// 风险等级。
     pub risk: String,
@@ -161,6 +185,10 @@ pub struct PendingView {
     pub token: String,
     /// 过期 Unix 秒。
     pub expires_at_secs: u64,
+    /// 本批次的操作条数。
+    pub count: usize,
+    /// 本批次逐条明细，供确认弹窗列出。
+    pub items: Vec<PendingItemView>,
 }
 
 /// 一次 run 的完整状态。
@@ -246,6 +274,11 @@ pub struct RunHandle {
     events: broadcast::Sender<RunEvent>,
     /// 是否已请求取消。
     cancelled: AtomicBool,
+    /// 本次 run 内已批准、不再重复询问的动作种类。
+    ///
+    /// 键来自 `confirm::assess(...).key`（例如 `agent_kill:deregister`），
+    /// 只作用于当前 run，进程重启或换 run 都不复用。
+    auto_approved: RwLock<HashSet<String>>,
     /// 唤醒确认等待与取消等待。
     notify: Notify,
 }
@@ -270,11 +303,20 @@ impl RunHandle {
             output: state.output.clone(),
             error: state.error.clone(),
             pending: state.pending.as_ref().map(|pending| PendingView {
-                tool: pending.tool.clone(),
-                summary: pending.summary.clone(),
+                tool: batch_tool_name(pending),
+                summary: batch_summary(&pending.calls),
                 risk: pending.risk.clone(),
                 token: pending.token.clone(),
                 expires_at_secs: pending.expires_at_secs,
+                count: pending.calls.len(),
+                items: pending
+                    .calls
+                    .iter()
+                    .map(|call| PendingItemView {
+                        tool: call.tool.clone(),
+                        summary: call.summary.clone(),
+                    })
+                    .collect(),
             }),
             events,
         }
@@ -339,24 +381,36 @@ impl RunHandle {
     }
 
     /// 挂起并等待人工确认；返回 true 表示允许执行。
+    ///
+    /// `calls` 为 `(工具名, 原始参数, 中文摘要)`。一次模型回复里的多个危险
+    /// 动作会合并成一个批次一起确认，避免批量任务弹出十几次确认框。
     pub async fn wait_confirmation(
         &self,
         token: String,
-        summary: String,
+        calls: Vec<(String, Value, String)>,
         risk: String,
-        tool: String,
-        args: Value,
         expires_at_secs: u64,
     ) -> bool {
+        let count = calls.len();
+        let items: Vec<PendingItemView> = calls
+            .iter()
+            .map(|(tool, _, summary)| PendingItemView {
+                tool: tool.clone(),
+                summary: summary.clone(),
+            })
+            .collect();
+        let pending_calls: Vec<PendingCall> = calls
+            .into_iter()
+            .map(|(tool, args, summary)| PendingCall { tool, args, summary })
+            .collect();
+        let summary = batch_summary(&pending_calls);
         {
             let mut state = self.state.lock().await;
             state.status = RunStatus::WaitingConfirm;
             state.updated_at_ms = confirm::now_ms();
             state.pending = Some(PendingConfirm {
                 token: token.clone(),
-                tool,
-                args,
-                summary: summary.clone(),
+                calls: pending_calls,
                 risk: risk.clone(),
                 expires_at_secs,
                 decision: None,
@@ -368,6 +422,8 @@ impl RunHandle {
             summary,
             risk,
             expires_in_secs: expires_at_secs.saturating_sub(confirm::now_secs()),
+            count,
+            items,
         })
         .await;
 
@@ -406,6 +462,26 @@ impl RunHandle {
         })
         .await;
         approved
+    }
+
+    /// 某个调用是否已经在本次 run 内被同类批准。
+    ///
+    /// 未命中风险表的调用不走审批，自然也不需要自动批准。
+    pub async fn is_auto_approved(&self, tool: &str, args: &Value) -> bool {
+        let Some(risk) = confirm::assess(tool, args) else {
+            return false;
+        };
+        self.auto_approved.read().await.contains(&risk.key)
+    }
+
+    /// 把本批次涉及的动作种类记入本 run 的免确认集合。
+    async fn approve_for_run(&self, calls: &[PendingCall]) {
+        let mut approved = self.auto_approved.write().await;
+        for call in calls {
+            if let Some(risk) = confirm::assess(&call.tool, &call.args) {
+                approved.insert(risk.key);
+            }
+        }
     }
 
     /// 消费待确认决定（由确认接口调用）。
@@ -583,6 +659,7 @@ impl AiRuntime {
             }),
             events,
             cancelled: AtomicBool::new(false),
+            auto_approved: RwLock::new(HashSet::new()),
             notify: Notify::new(),
         });
 
@@ -651,9 +728,10 @@ impl AiRuntime {
         run_id: &str,
         operator: &str,
         token: &str,
+        approve_for_run: bool,
     ) -> Result<RunSnapshot, AiRunError> {
         let handle = self.handle(run_id).await?;
-        {
+        let calls = {
             let state = handle.state.lock().await;
             if state.operator != operator {
                 return Err(AiRunError::Forbidden);
@@ -664,18 +742,23 @@ impl AiRuntime {
             let Some(pending) = state.pending.as_ref() else {
                 return Err(AiRunError::InvalidState("没有待确认动作".to_owned()));
             };
-            let valid = confirm::verify_token(
+            let pairs: Vec<(String, Value)> =
+                pending.calls.iter().map(|call| (call.tool.clone(), call.args.clone())).collect();
+            let valid = confirm::verify_batch_token(
                 &self.confirm_secret,
                 token,
                 &state.run_id,
-                &pending.tool,
-                &pending.args,
+                &pairs,
                 operator,
                 confirm::now_secs(),
             );
             if !valid {
                 return Err(AiRunError::InvalidToken);
             }
+            pending.calls.clone()
+        };
+        if approve_for_run {
+            handle.approve_for_run(&calls).await;
         }
         handle.decide(true).await;
         Ok(handle.snapshot(None).await)
@@ -702,6 +785,26 @@ impl AiRuntime {
     /// 取 run 句柄。
     async fn handle(&self, run_id: &str) -> Result<Arc<RunHandle>, AiRunError> {
         self.runs.read().await.get(run_id).cloned().ok_or(AiRunError::NotFound)
+    }
+}
+
+/// 批次工具名：全部同一种工具时返回该名称，否则返回 `batch`。
+fn batch_tool_name(pending: &PendingConfirm) -> String {
+    let mut names = pending.calls.iter().map(|call| call.tool.as_str());
+    let Some(first) = names.next() else {
+        return "batch".to_owned();
+    };
+    if names.all(|name| name == first) { first.to_owned() } else { "batch".to_owned() }
+}
+
+/// 批次摘要：单项直接用它自己的摘要，多项给一句整体描述。
+///
+/// 逐条明细通过 `PendingView.items` 传给界面，不在摘要里拼长文本。
+fn batch_summary(calls: &[PendingCall]) -> String {
+    match calls {
+        [] => "没有待确认动作".to_owned(),
+        [only] => only.summary.clone(),
+        calls => format!("批量操作：共 {} 项，请逐条核对后一次确认", calls.len()),
     }
 }
 
@@ -877,8 +980,9 @@ async fn build_system_prompt(session: &SessionApi, operator: &str) -> String {
          2. agent 参数使用下面列表里的 AgentID；十进制数字与十六进制字符串都可以。\n\
          3. 删除、格式化、关机、停服务、杀进程、清日志、注销 agent、停止监听器会触发人工确认；调用前先用一句话说明要做什么。\n\
          4. 截图直接调用 agent_exec，command 传 `screenshot`。\n\
-         5. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
-         6. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\
+         5. 注销 agent 时按列表里的 `Active` 选 mode：`Active: false`（离线）必须用 `deregister`，它只删除服务端记录；`Active: true` 用 `graceful` 下发终止命令；只有在线且要求立刻从列表消失时才用 `force`。离线 agent 收不到终止命令，用 graceful 记录不会消失。\n\
+         6. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
+         7. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\
          \n当前在线 agent：\n{compact}"
     )
 }
@@ -902,6 +1006,8 @@ fn compact_agents(value: &Value) -> String {
                 "OSVersion": item.get("OSVersion").cloned().unwrap_or(Value::Null),
                 "InternalIP": item.get("InternalIP").cloned().unwrap_or(Value::Null),
                 "Active": item.get("Active").cloned().unwrap_or(Value::Null),
+                "Reason": item.get("Reason").cloned().unwrap_or(Value::Null),
+                "LastCallIn": item.get("LastCallIn").cloned().unwrap_or(Value::Null),
             })
         })
         .collect();

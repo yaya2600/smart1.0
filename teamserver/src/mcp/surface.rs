@@ -236,7 +236,8 @@ async fn run_task(
                 .map(str::trim)
                 .filter(|token| !token.is_empty())
                 .ok_or_else(|| ToolError::invalid("action=confirm 需要 token"))?;
-            let snapshot = ai.confirm(run_id, &identity.key_id, token).await.map_err(ai_error)?;
+            let snapshot =
+                ai.confirm(run_id, &identity.key_id, token, false).await.map_err(ai_error)?;
             Ok(snapshot_to_json(snapshot))
         }
         other => Err(ToolError::invalid(format!(

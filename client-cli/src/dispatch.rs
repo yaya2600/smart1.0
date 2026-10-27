@@ -137,11 +137,6 @@ pub(crate) async fn dispatch_with_global(cli: Cli, global_path: Option<std::path
             .await;
     }
 
-    // `ai approvals` only touches the local approval store — no server/token needed.
-    if let Some(Commands::Ai { ref store, ref operator, ref action }) = cli.command {
-        return commands::ai::run(store.as_deref(), operator.as_deref(), action.clone(), &fmt);
-    }
-
     // Resolve configuration (CLI flags + env vars were already absorbed by
     // clap; this step adds the file-based fallbacks).
     let resolved = match config::resolve_with_global(
@@ -230,9 +225,6 @@ pub(crate) async fn dispatch_with_global(cli: Cli, global_path: Option<std::path
         Commands::Login { .. } => EXIT_SUCCESS,
         Commands::Server { .. } => EXIT_SUCCESS,
         Commands::Profile { action: ProfileCommands::Validate { .. } } => EXIT_SUCCESS,
-
-        // Handled above before config resolution; this arm is for exhaustiveness.
-        Commands::Ai { .. } => EXIT_SUCCESS,
 
         // Handled synchronously in main() before the runtime is started;
         // these arms exist only for exhaustiveness.

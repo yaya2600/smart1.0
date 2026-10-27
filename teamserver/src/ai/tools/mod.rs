@@ -28,7 +28,7 @@ pub const TOOL_AGENT_KILL: &str = "agent_kill";
 /// 工具名：启停监听器。
 pub const TOOL_LISTENER_CONTROL: &str = "listener_control";
 
-/// 命令长度上限：8192 字符，和 ai-core 保持一致。
+/// 命令长度上限：8192 字符。
 pub const MAX_COMMAND_CHARS: usize = 8192;
 /// 单次上传上限：32 MiB；base64 后约 43 MiB，仍能塞进单请求。
 pub const MAX_UPLOAD_BYTES: u64 = 32 * 1024 * 1024;
@@ -126,7 +126,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_AGENT_KILL,
-            description: "注销并终止指定 agent。属于不可逆操作，调用方应在对话界面先确认。",
+            description: "注销 agent。mode 决定语义：graceful（默认）只下发终止命令，离线 agent 收不到、记录会保留；force 下发终止命令后立即删除服务端记录；deregister 不下发命令、只删除服务端记录（离线 agent 必须用这个）。属于不可逆操作，调用方应在对话界面先确认。",
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -134,6 +134,11 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "agent": {
                         "type": ["string", "integer"],
                         "description": "agent ID"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["graceful", "force", "deregister"],
+                        "description": "注销语义：graceful 仅下发终止命令（默认，仅对在线 agent 有效）；force 下发后立即删除记录；deregister 只删服务端记录、不下发命令（离线 agent 用这个）"
                     }
                 },
                 "required": ["agent"]

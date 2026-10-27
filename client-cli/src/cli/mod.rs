@@ -1,7 +1,6 @@
 //! Clap schema for `red-cell-cli`: global flags and all subcommand enums.
 
 mod agent;
-mod ai;
 mod audit;
 mod listener;
 mod loot;
@@ -11,7 +10,6 @@ mod profile;
 mod server;
 
 pub use agent::AgentCommands;
-pub use ai::{AiCommands, ApprovalCommands};
 pub use audit::AuditCommands;
 pub use listener::ListenerCommands;
 pub use loot::{ExportFormat, LootCommands};
@@ -224,35 +222,6 @@ pub enum Commands {
         #[command(subcommand)]
         action: AuditCommands,
     },
-    /// Manage human approvals for AI write tools.
-    ///
-    /// Read-only commands never need approval.  A write tool's first call
-    /// creates a pending approval instead of executing; approve it here and
-    /// hand the one-time consent token back to the model.
-    ///
-    /// The MCP server and this CLI read the same local approval store
-    /// (RC_AI_APPROVAL_STORE, default: <data dir>/red-cell/ai/approvals.jsonl).
-    ///
-    /// Examples:
-    ///   red-cell-cli ai approvals list
-    ///   red-cell-cli ai approvals show 3f2a9c...
-    ///   red-cell-cli ai approvals approve 3f2a9c... --ttl 120
-    ///   red-cell-cli ai approvals deny 3f2a9c... --reason "wrong target"
-    #[command(verbatim_doc_comment)]
-    Ai {
-        /// Approval store path (default: RC_AI_APPROVAL_STORE or user data dir).
-        #[arg(long, global = true, env = "RC_AI_APPROVAL_STORE")]
-        store: Option<PathBuf>,
-
-        /// Operator name used for decisions (default: RC_AI_OPERATOR / USERNAME / USER).
-        #[arg(long, global = true, env = "RC_AI_OPERATOR")]
-        operator: Option<String>,
-
-        /// Approval subcommand: list / show / approve / deny.
-        #[command(subcommand)]
-        action: AiCommands,
-    },
-
     /// Start a persistent JSON-pipe session for long-running agent interactions.
     ///
     /// Reads newline-delimited JSON commands from stdin and writes successful

@@ -172,28 +172,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ai-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "dirs 5.0.1",
- "getrandom 0.3.4",
- "red-cell-common",
- "reqwest 0.12.28",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "tokio",
- "toml 0.8.23",
- "tracing",
- "wiremock",
-]
-
-[[package]]
 name = "alloc-no-stdlib"
 version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3994,7 +3972,6 @@ dependencies = [
 name = "master"
 version = "0.1.0"
 dependencies = [
- "ai-core",
  "base64 0.22.1",
  "futures-util",
  "reqwest 0.12.28",
@@ -5828,7 +5805,6 @@ dependencies = [
 name = "red-cell-cli"
 version = "0.1.0"
 dependencies = [
- "ai-core",
  "axum 0.8.8",
  "base64 0.22.1",
  "bytes",

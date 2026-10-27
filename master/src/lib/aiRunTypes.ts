@@ -6,9 +6,17 @@
 /** run 状态；与 `RunStatus` 的 snake_case 序列化一致。 */
 export type RunStatus = "running" | "waiting_confirm" | "done" | "failed" | "cancelled";
 
+/** 待确认批次里的单项；与 `PendingItemView` 一致。 */
+export interface PendingItemView {
+  /** 工具名，例如 agent_kill。 */
+  tool: string;
+  /** 中文摘要，直接展示给操作员。 */
+  summary: string;
+}
+
 /** 危险动作待确认视图；与 `PendingView` 一致。 */
 export interface PendingView {
-  /** 工具名，例如 agent_exec。 */
+  /** 工具名；批次内工具不一致时为 batch。 */
   tool: string;
   /** 中文摘要，直接展示给操作员。 */
   summary: string;
@@ -18,6 +26,10 @@ export interface PendingView {
   token: string;
   /** 过期时间（Unix 秒）。 */
   expires_at_secs: number;
+  /** 本批次的操作条数。 */
+  count: number;
+  /** 本批次逐条明细。 */
+  items: PendingItemView[];
 }
 
 /** 一条 run 事件；`type` 是 serde 的 tag 字段。 */
@@ -40,6 +52,10 @@ export type RunEvent =
       summary: string;
       risk: string;
       expires_in_secs: number;
+      /** 本批次的操作条数。 */
+      count: number;
+      /** 本批次逐条明细。 */
+      items: PendingItemView[];
     }
   | { seq: number; type: "done"; status: RunStatus; output: string }
   | { seq: number; type: "error"; code: string; message: string };

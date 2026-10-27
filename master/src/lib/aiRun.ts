@@ -1,6 +1,6 @@
 // AI 对话面板的接口封装与纯函数。
 //
-// 数据源是 teamserver 的 `/api/v1/ai/*`（不是本机 ai-core）：
+// 数据源是 teamserver 的 `/api/v1/ai/*`：
 // master 只发指令、渲染事件、在危险动作上点确认，不自己执行任何东西。
 //
 // 为什么用轮询而不是 SSE：Tauri 侧只有 `api_get` 这种「取完整响应」的
@@ -49,10 +49,20 @@ export async function getAiRun(runId: string, after?: number): Promise<RunSnapsh
   return apiGetJson<RunSnapshot>(`/api/v1/ai/runs/${encodeURIComponent(runId)}${suffix}`);
 }
 
-/** 确认一次危险动作。 */
-export async function confirmAiRun(runId: string, token: string): Promise<RunSnapshot> {
+/**
+ * 确认一次危险动作。
+ *
+ * `scope = "run"` 表示本批次里的动作种类在本次 run 内不再询问；
+ * 默认 `once` 只批准当前这一批。
+ */
+export async function confirmAiRun(
+  runId: string,
+  token: string,
+  scope: "once" | "run" = "once",
+): Promise<RunSnapshot> {
   return apiSendJson<RunSnapshot>("POST", `/api/v1/ai/runs/${encodeURIComponent(runId)}/confirm`, {
     token,
+    scope,
   });
 }
 
@@ -143,11 +153,14 @@ export function applyRunEvents(
       case "confirm_request":
         next.status = "waiting_confirm";
         next.pending = {
-          tool: "",
+          // 老服务端没有 items 字段时回落到摘要文本，界面仍能显示一条。
+          tool: event.items?.[0]?.tool ?? "",
           summary: event.summary,
           risk: event.risk,
           token: event.token,
           expires_at_secs: Math.floor(nowMs / 1000) + event.expires_in_secs,
+          count: event.count || event.items?.length || 1,
+          items: event.items ?? [],
         };
         break;
       case "done":

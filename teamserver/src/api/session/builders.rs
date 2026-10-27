@@ -169,9 +169,23 @@ pub(super) fn build_session_rest_request(
                 .get("id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            // 三种语义映射到 `DELETE /agents/{id}` 的不同 query：
+            // graceful（默认）只下发终止命令；force 下发后立即删记录；
+            // deregister 只删服务端记录。离线 agent 收不到命令，必须用 deregister。
+            let mode = val.get("mode").and_then(|v| v.as_str()).unwrap_or("graceful");
+            let uri = match mode {
+                "graceful" => format!("/agents/{id}"),
+                "force" => format!("/agents/{id}?force=true"),
+                "deregister" => format!("/agents/{id}?deregister_only=true"),
+                other => {
+                    return Err(SessionBuildError::InvalidBody(format!(
+                        "invalid agent.kill mode `{other}`: expected graceful / force / deregister"
+                    )));
+                }
+            };
             Ok(HttpRequest::builder()
                 .method("DELETE")
-                .uri(format!("/agents/{id}"))
+                .uri(uri)
                 .body(Body::empty())
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
         }
@@ -644,6 +658,30 @@ mod tests {
         let req = build_session_rest_request("agent.groups", &val).unwrap();
         assert_eq!(req.method(), "GET");
         assert_eq!(req.uri(), "/agents/DEADBEEF/groups");
+    }
+
+    /// 注销模式必须映射到正确的 query：离线 agent 走 deregister_only，
+    /// 否则只会下发一条永远送不到的命令。
+    #[test]
+    fn agent_kill_modes_produce_correct_request() {
+        let base = serde_json::json!({"id": "DEADBEEF"});
+        let req = build_session_rest_request("agent.kill", &base).unwrap();
+        assert_eq!(req.method(), "DELETE");
+        assert_eq!(req.uri(), "/agents/DEADBEEF");
+
+        let force = serde_json::json!({"id": "DEADBEEF", "mode": "force"});
+        let req = build_session_rest_request("agent.kill", &force).unwrap();
+        assert_eq!(req.uri(), "/agents/DEADBEEF?force=true");
+
+        let deregister = serde_json::json!({"id": "DEADBEEF", "mode": "deregister"});
+        let req = build_session_rest_request("agent.kill", &deregister).unwrap();
+        assert_eq!(req.uri(), "/agents/DEADBEEF?deregister_only=true");
+
+        let bad = serde_json::json!({"id": "DEADBEEF", "mode": "delete"});
+        assert!(matches!(
+            build_session_rest_request("agent.kill", &bad),
+            Err(SessionBuildError::InvalidBody(_))
+        ));
     }
 
     #[test]

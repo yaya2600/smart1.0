@@ -89,40 +89,48 @@ pub async fn run_loop(
             return Ok(LoopOutcome { text: visible_text, messages, usage });
         }
 
+        // 先把本轮所有调用推给界面，操作员能一眼看到整批动作。
         for call in &turn.tool_calls {
             if handle.is_cancelled() {
                 return Err(LoopError::Cancelled);
             }
             handle.emit_tool_call(&call.id, &call.name, &call.input).await;
+        }
 
-            if let Some(risk) = confirm::assess(&call.name, &call.input) {
-                let exp_secs = confirm::now_secs().saturating_add(CONFIRM_TOKEN_TTL_SECS);
-                let token = confirm::issue_token(
-                    confirm_secret,
-                    run_id,
-                    &call.name,
-                    &call.input,
-                    operator,
-                    exp_secs,
-                )
-                .map_err(LoopError::ConfirmDenied)?;
-
-                let approved = handle
-                    .wait_confirmation(
-                        token,
-                        risk.summary,
-                        risk.risk.to_owned(),
-                        call.name.clone(),
-                        call.input.clone(),
-                        exp_secs,
-                    )
-                    .await;
-                if !approved {
-                    warn!(tool = %call.name, "危险动作未确认，终止 run");
-                    return Err(LoopError::ConfirmDenied(call.name.clone()));
-                }
+        // 收集本批次危险动作；当前 run 内已批准过的同类动作直接放行。
+        let mut risky: Vec<(String, Value, String)> = Vec::new();
+        for call in &turn.tool_calls {
+            let Some(risk) = confirm::assess(&call.name, &call.input) else {
+                continue;
+            };
+            if handle.is_auto_approved(&call.name, &call.input).await {
+                continue;
             }
+            risky.push((call.name.clone(), call.input.clone(), risk.summary));
+        }
 
+        // 同一次模型回复里的危险动作合并成一个批次，只弹一次确认。
+        if !risky.is_empty() {
+            let exp_secs = confirm::now_secs().saturating_add(CONFIRM_TOKEN_TTL_SECS);
+            let scope: Vec<(String, Value)> =
+                risky.iter().map(|(tool, args, _)| (tool.clone(), args.clone())).collect();
+            let token =
+                confirm::issue_batch_token(confirm_secret, run_id, &scope, operator, exp_secs)
+                    .map_err(LoopError::ConfirmDenied)?;
+            let count = risky.len();
+            let approved = handle
+                .wait_confirmation(token, risky, confirm::RISK_CRITICAL.to_owned(), exp_secs)
+                .await;
+            if !approved {
+                warn!(count, "危险动作未确认，终止 run");
+                return Err(LoopError::ConfirmDenied(format!("{count} 项危险动作")));
+            }
+        }
+
+        for call in &turn.tool_calls {
+            if handle.is_cancelled() {
+                return Err(LoopError::Cancelled);
+            }
             match tools::call(session, &call.name, &call.input).await {
                 Ok(outcome) => {
                     let content = content_to_json(&outcome);

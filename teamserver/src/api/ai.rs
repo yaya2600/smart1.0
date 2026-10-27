@@ -50,6 +50,8 @@ pub(crate) struct SnapshotQuery {
 pub(crate) struct ConfirmRequest {
     /// 一次性确认令牌。
     pub token: String,
+    /// 批准范围：`once`（默认）只批准本批次；`run` 表示本次 run 内同类动作不再询问。
+    pub scope: Option<String>,
 }
 
 /// `POST /ai/runs`：启动一次后台 run。
@@ -180,7 +182,13 @@ pub(crate) async fn confirm_run(
             );
         }
     };
-    match state.api.ai_runtime().confirm(&run_id, &identity.key_id, &body.token).await {
+    let approve_for_run = body.scope.as_deref() == Some("run");
+    match state
+        .api
+        .ai_runtime()
+        .confirm(&run_id, &identity.key_id, &body.token, approve_for_run)
+        .await
+    {
         Ok(snapshot) => Json(snapshot).into_response(),
         Err(error) => ai_error_response(error),
     }
