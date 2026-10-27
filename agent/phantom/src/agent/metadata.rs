@@ -195,7 +195,7 @@ impl PhantomAgent {
             os_major,
             os_minor,
             // 发行版编号与版本号借用 Windows 的两个字段，编码规则见
-            // common::linux_distro；teamserver 侧据此拼出 Ubuntu 22.04。
+            // common::linux_distro；teamserver 侧据此拼出 Ubuntu22.04。
             os_product_type: distro_id,
             os_service_pack: linux_distro::encode_version(distro_major, distro_minor),
             os_build,

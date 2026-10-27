@@ -208,7 +208,7 @@ pub fn decode_version(raw: u32) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// 生成展示用的发行版标签，例如 `Ubuntu 22.04`、`Debian 12`。
+/// 生成展示用的发行版标签，例如 `Ubuntu22.04`、`Debian12`。
 ///
 /// 返回 `None` 表示编号未知，调用方不应凭空编一个名字出来。
 /// 版本号全为 0 时只返回发行版名（例如 `/etc/os-release` 缺 `VERSION_ID`）。
@@ -218,12 +218,12 @@ pub fn format_version_label(id: u32, major: u32, minor: u32) -> Option<String> {
         return Some(distro.display_name.to_owned());
     }
     if distro.padded_minor {
-        return Some(format!("{} {major}.{minor:02}", distro.display_name));
+        return Some(format!("{}{major}.{minor:02}", distro.display_name));
     }
     if minor == 0 {
-        return Some(format!("{} {major}", distro.display_name));
+        return Some(format!("{}{major}", distro.display_name));
     }
-    Some(format!("{} {major}.{minor}", distro.display_name))
+    Some(format!("{}{major}.{minor}", distro.display_name))
 }
 
 #[cfg(test)]
@@ -283,14 +283,14 @@ mod tests {
 
     #[test]
     fn format_version_label_pads_ubuntu_style_minor() {
-        assert_eq!(format_version_label(1, 22, 4).as_deref(), Some("Ubuntu 22.04"));
-        assert_eq!(format_version_label(10, 2024, 1).as_deref(), Some("Kali 2024.01"));
+        assert_eq!(format_version_label(1, 22, 4).as_deref(), Some("Ubuntu22.04"));
+        assert_eq!(format_version_label(10, 2024, 1).as_deref(), Some("Kali2024.01"));
     }
 
     #[test]
     fn format_version_label_omits_zero_minor_for_debian_style() {
-        assert_eq!(format_version_label(2, 12, 0).as_deref(), Some("Debian 12"));
-        assert_eq!(format_version_label(3, 7, 9).as_deref(), Some("CentOS 7.9"));
+        assert_eq!(format_version_label(2, 12, 0).as_deref(), Some("Debian12"));
+        assert_eq!(format_version_label(3, 7, 9).as_deref(), Some("CentOS7.9"));
     }
 
     #[test]

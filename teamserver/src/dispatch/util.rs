@@ -83,7 +83,10 @@ pub(crate) fn windows_version_label(
     version
 }
 
-/// 生成 Linux agent 的版本标签，例如 `Ubuntu 22.04 (Linux 6.8.0)`。
+/// 生成 Linux agent 的版本标签，例如 `Ubuntu22.04(6.8.0)`。
+///
+/// 有发行版时括号里只放内核三元组，不再重复 `Linux`，保持界面紧凑；
+/// 只有旧 agent（没有发行版信息）时才输出 `Linux 6.8.0`。
 ///
 /// Phantom 复用 Demon 的 Windows OS 字段上报 Linux 信息，字段分工：
 /// - `major.minor` + `build` → 内核三元组（major.minor.patch）；
@@ -107,7 +110,7 @@ pub(crate) fn linux_version_label(
         });
 
     match (distro, kernel) {
-        (Some(distro), Some(kernel)) => format!("{distro} (Linux {kernel})"),
+        (Some(distro), Some(kernel)) => format!("{distro}({kernel})"),
         (Some(distro), None) => distro,
         (None, Some(kernel)) => format!("Linux {kernel}"),
         (None, None) => "Linux".to_owned(),
@@ -522,7 +525,7 @@ mod tests {
     fn os_version_label_linux_ubuntu_22_04() {
         let service_pack = linux_distro::encode_version(22, 4);
         let (label, build) = os_version_label(6, 8, 1, service_pack, 0, "/opt/agent");
-        assert_eq!(label, "Ubuntu 22.04 (Linux 6.8.0)");
+        assert_eq!(label, "Ubuntu22.04(6.8.0)");
         assert_eq!(build, 0, "POSIX 不上报 Windows build");
     }
 
@@ -530,14 +533,14 @@ mod tests {
     fn os_version_label_linux_debian_12() {
         let service_pack = linux_distro::encode_version(12, 0);
         let (label, _) = os_version_label(6, 1, 2, service_pack, 0, "/usr/bin/phantom");
-        assert_eq!(label, "Debian 12 (Linux 6.1.0)");
+        assert_eq!(label, "Debian12(6.1.0)");
     }
 
     #[test]
     fn os_version_label_linux_centos_7_9() {
         let service_pack = linux_distro::encode_version(7, 9);
         let (label, _) = os_version_label(3, 10, 3, service_pack, 0, "/tmp/agent");
-        assert_eq!(label, "CentOS 7.9 (Linux 3.10.0)");
+        assert_eq!(label, "CentOS7.9(3.10.0)");
     }
 
     #[test]
@@ -545,14 +548,14 @@ mod tests {
         // Kali 用年份当版本号，14 位主版本空间必须装得下 2024。
         let service_pack = linux_distro::encode_version(2024, 1);
         let (label, _) = os_version_label(6, 6, 10, service_pack, 10, "/opt/kali");
-        assert_eq!(label, "Kali 2024.01 (Linux 6.6.10)");
+        assert_eq!(label, "Kali2024.01(6.6.10)");
     }
 
     #[test]
     fn os_version_label_linux_alpine_without_kernel_version() {
         let service_pack = linux_distro::encode_version(3, 19);
         let (label, _) = os_version_label(0, 0, 11, service_pack, 0, "/tmp/agent");
-        assert_eq!(label, "Alpine 3.19", "没有内核版本时不显示空括号");
+        assert_eq!(label, "Alpine3.19", "没有内核版本时不显示空括号");
     }
 
     #[test]
