@@ -23,7 +23,7 @@ use super::{
 
 mod env;
 mod script;
-mod url;
+pub(crate) mod url;
 
 use env::{
     clear_inherited_rust_agent_bake_env, pinned_cert_pem_for_rust_listener, rust_agent_env_vars,

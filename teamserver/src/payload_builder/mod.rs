@@ -640,15 +640,11 @@ fn build_manifest(
     };
 
     let callback_url = match listener {
-        ListenerConfig::Http(http) => {
-            let scheme = if http.secure { "https" } else { "http" };
-            let p = http.port_conn.unwrap_or(http.port_bind);
-            let host = http.hosts.first().map(|h| h.as_str()).unwrap_or("127.0.0.1");
-            let host_name = host
-                .rsplit_once(':')
-                .and_then(|(name, p)| p.parse::<u16>().ok().map(|_| name))
-                .unwrap_or(host);
-            Some(format!("{scheme}://{host_name}:{p}/"))
+        ListenerConfig::Http(_) => {
+            // 清单里的回调地址必须和真正编译进 agent 的地址一致，
+            // 否则 `payload inspect` 会显示根路径、实际却回调到 URI 路径。
+            // 复用 Rust agent 的构造逻辑，避免两处规则漂移。
+            rust_agent::url::rust_agent_callback_url(listener).ok()
         }
         _ => None,
     };

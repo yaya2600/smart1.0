@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use red_cell_common::linux_distro;
+
 /// Return trimmed file contents, if the file exists and is readable.
 pub(crate) fn read_trimmed(path: impl Into<PathBuf>) -> Option<String> {
     let path = path.into();
@@ -92,6 +94,61 @@ pub(crate) fn kernel_version() -> (u32, u32, u32) {
     (major, minor, patch)
 }
 
+/// 去掉 `/etc/os-release` 取值两侧的引号。
+///
+/// 该文件的取值可能写成 `ID=ubuntu`，也可能写成 `VERSION_ID="22.04"`，
+/// 两种写法都要能吃。
+fn unquote(raw: &str) -> &str {
+    raw.trim().trim_matches(|c| c == '"' || c == '\'')
+}
+
+/// 把 `VERSION_ID` 解析成 `(主版本, 次版本)`。
+///
+/// 只取前两段：Ubuntu 是 `22.04`，Debian 是 `12`，Alpine 是 `3.19.1`
+/// （第三段补丁号对本项目没有区分价值，忽略）。
+fn parse_version_id(raw: &str) -> (u32, u32) {
+    let mut parts = raw.split('.');
+    let major = parts
+        .next()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    (major, minor)
+}
+
+/// 从 `/etc/os-release` 的文本内容解析发行版编号与版本号。
+///
+/// 返回 `(发行版编号, 主版本, 次版本)`。发行版不在
+/// `linux_distro::LINUX_DISTROS` 里时编号为 0，teamserver 侧会退化成
+/// 只显示内核版本，不会瞎猜一个名字。
+pub(crate) fn parse_os_release(contents: &str) -> (u32, u32, u32) {
+    let mut distro_id = linux_distro::LINUX_DISTRO_UNKNOWN;
+    let mut version = (0, 0);
+    for line in contents.lines() {
+        let line = line.trim();
+        // 只认行首的 ID=，不会误命中 ID_LIKE=。
+        if let Some(value) = line.strip_prefix("ID=") {
+            if let Some(distro) = linux_distro::distro_from_os_release_id(unquote(value)) {
+                distro_id = distro.id;
+            }
+        } else if let Some(value) = line.strip_prefix("VERSION_ID=") {
+            version = parse_version_id(unquote(value));
+        }
+    }
+    (distro_id, version.0, version.1)
+}
+
+/// 读取本机 `/etc/os-release`，返回 `(发行版编号, 主版本, 次版本)`。
+///
+/// 文件缺失或不可读时返回全 0（未知发行版），不影响 `DEMON_INIT` 其余字段。
+pub(crate) fn distro_identity() -> (u32, u32, u32) {
+    fs::read_to_string("/etc/os-release")
+        .map(|contents| parse_os_release(&contents))
+        .unwrap_or((linux_distro::LINUX_DISTRO_UNKNOWN, 0, 0))
+}
 pub(crate) fn parent_pid() -> u32 {
     read_trimmed("/proc/self/status")
         .and_then(|contents| {
@@ -120,6 +177,7 @@ impl PhantomAgent {
     /// Collect Linux host metadata for `DEMON_INIT`.
     pub fn collect_metadata(&self) -> AgentMetadata {
         let (os_major, os_minor, os_build) = kernel_version();
+        let (distro_id, distro_major, distro_minor) = distro_identity();
         AgentMetadata {
             hostname: read_trimmed("/etc/hostname").unwrap_or_else(|| String::from("unknown")),
             username: std::env::var("USER").unwrap_or_else(|_| String::from("unknown")),
@@ -136,8 +194,10 @@ impl PhantomAgent {
             base_address: base_address(),
             os_major,
             os_minor,
-            os_product_type: 1,
-            os_service_pack: 0,
+            // 发行版编号与版本号借用 Windows 的两个字段，编码规则见
+            // common::linux_distro；teamserver 侧据此拼出 Ubuntu 22.04。
+            os_product_type: distro_id,
+            os_service_pack: linux_distro::encode_version(distro_major, distro_minor),
             os_build,
             os_arch: if cfg!(target_arch = "x86_64") { 9 } else { 0 },
             sleep_delay: (self.config.sleep_delay_ms + 500) / 1000,
@@ -225,5 +285,57 @@ mod tests {
     fn base_address_zero_or_plausible_user_mapping() {
         let addr = base_address();
         assert!(addr == 0 || (0x1000..0x0000_7fff_ffff_ffff).contains(&addr));
+    }
+    // ── 发行版解析（/etc/os-release） ───────────────────────
+
+    #[test]
+    fn parse_os_release_ubuntu_22_04() {
+        let contents = "PRETTY_NAME=\"Ubuntu 22.04.4 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nID=ubuntu\nID_LIKE=debian\n";
+        assert_eq!(parse_os_release(contents), (1, 22, 4));
+    }
+
+    #[test]
+    fn parse_os_release_debian_12() {
+        let contents = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nVERSION_ID=\"12\"\nID=debian\n";
+        assert_eq!(parse_os_release(contents), (2, 12, 0));
+    }
+
+    #[test]
+    fn parse_os_release_does_not_match_id_like() {
+        // ID_LIKE 出现在 ID 之前，不能把 debian 当成发行版。
+        let contents = "ID_LIKE=debian\nID=ubuntu\nVERSION_ID=\"20.04\"\n";
+        assert_eq!(parse_os_release(contents), (1, 20, 4));
+    }
+
+    #[test]
+    fn parse_os_release_unknown_distro_keeps_version() {
+        let contents = "ID=plan9\nVERSION_ID=\"9\"\n";
+        assert_eq!(parse_os_release(contents), (linux_distro::LINUX_DISTRO_UNKNOWN, 9, 0));
+    }
+
+    #[test]
+    fn parse_os_release_missing_version_returns_zeroed_version() {
+        assert_eq!(parse_os_release("ID=alpine\n"), (11, 0, 0));
+    }
+
+    #[test]
+    fn parse_os_release_empty_input_is_unknown() {
+        assert_eq!(parse_os_release(""), (0, 0, 0));
+    }
+
+    #[test]
+    fn parse_os_release_handles_unquoted_values() {
+        // 带空格的 "ID = nope" 不是合法 key，必须忽略；rocky 命中 9.3。
+        let contents = "  ID = nope  \nID=rocky\nVERSION_ID=9.3\n";
+        assert_eq!(parse_os_release(contents), (6, 9, 3));
+    }
+
+    // 只在 Linux 上跑：该用例需要真实的 /etc/os-release，Windows 主机没有此文件。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn distro_identity_matches_parse_of_real_file() {
+        let contents = std::fs::read_to_string("/etc/os-release")
+            .expect("Linux 上应当存在 /etc/os-release");
+        assert_eq!(distro_identity(), parse_os_release(&contents));
     }
 }

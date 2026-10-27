@@ -1,6 +1,8 @@
 //! Shared helpers used by both the initial Demon INIT parser (`demon.rs`) and
 //! the per-command dispatch handlers (`dispatch/`).
 
+use red_cell_common::linux_distro;
+
 /// Windows product-type constant: workstation SKU.
 pub(crate) const VER_NT_WORKSTATION: u32 = 0x0000_0001;
 
@@ -81,16 +83,35 @@ pub(crate) fn windows_version_label(
     version
 }
 
-/// 生成 Linux agent 的版本标签。
+/// 生成 Linux agent 的版本标签，例如 `Ubuntu 22.04 (Linux 6.8.0)`。
 ///
-/// Phantom 复用 Demon 的 Windows OS 字段来上报 Linux 内核三元组
-/// （major.minor.patch）。这里把三元组还原成人类可读字符串；patch 为 0
-/// 时也保留，避免 `6.8.0` 被显示成 `6.8`。
-pub(crate) fn linux_version_label(major: u32, minor: u32, patch: u32) -> String {
-    if major == 0 && minor == 0 && patch == 0 {
-        return "Linux".to_owned();
+/// Phantom 复用 Demon 的 Windows OS 字段上报 Linux 信息，字段分工：
+/// - `major.minor` + `build` → 内核三元组（major.minor.patch）；
+/// - `product_type` → 发行版编号（见 `common::linux_distro`）；
+/// - `service_pack` → 发行版版本号，带魔数标记（见 `linux_distro::encode_version`）。
+///
+/// 旧版 Phantom 与 Demon 都不会写发行版标记，此时退化成只显示内核版本，
+/// 输出与升级前完全一致。patch 为 0 时也保留，避免 `6.8.0` 被显示成 `6.8`。
+pub(crate) fn linux_version_label(
+    major: u32,
+    minor: u32,
+    patch: u32,
+    product_type: u32,
+    service_pack: u32,
+) -> String {
+    let kernel =
+        (major != 0 || minor != 0 || patch != 0).then(|| format!("{major}.{minor}.{patch}"));
+    let distro =
+        linux_distro::decode_version(service_pack).and_then(|(distro_major, distro_minor)| {
+            linux_distro::format_version_label(product_type, distro_major, distro_minor)
+        });
+
+    match (distro, kernel) {
+        (Some(distro), Some(kernel)) => format!("{distro} (Linux {kernel})"),
+        (Some(distro), None) => distro,
+        (None, Some(kernel)) => format!("Linux {kernel}"),
+        (None, None) => "Linux".to_owned(),
     }
-    format!("Linux {major}.{minor}.{patch}")
 }
 
 /// 统一判断 agent 上报的是 Windows 还是 POSIX 系统，并给出展示用版本标签
@@ -98,9 +119,12 @@ pub(crate) fn linux_version_label(major: u32, minor: u32, patch: u32) -> String 
 ///
 /// INIT 与 CHECKIN 两条路径必须调用同一个函数，否则 agents 表会出现前后
 /// 不一致的记录（Phantom 首次注册写成 Unknown，后续 checkin 才变成 Linux
-/// 6.x）。判断依据是进程路径而不是版本号：Windows 路径形如 `C:\\...`，
+/// 6.x）。判断依据是进程路径而不是版本号：Windows 路径形如 `C:\...`，
 /// POSIX 路径一定以 `/` 开头；而 Linux 内核 6.1/6.3 恰好落在 Windows 7/8.1
 /// 的版本区间，单看版本号必然误判。
+///
+/// POSIX 分支里 `product_type` / `service_pack` 不再有 Windows 语义，而是
+/// 发行版编号与发行版版本号，解析规则见 `common::linux_distro`。
 ///
 /// 返回 `(版本标签, os_build)`。POSIX agent 的 `os_build` 固定为 0：Linux
 /// 内核 patch 号已经拼进版本标签，再写进 `os_build` 会和 Windows build 的
@@ -116,12 +140,11 @@ pub(crate) fn os_version_label(
     if process_path.starts_with('/') {
         // Phantom 复用 Demon 的 Windows 字段上报 Linux 内核三元组：
         // major.minor.patch，其中 patch 存在 build 字段里。
-        (linux_version_label(major, minor, build), 0)
+        (linux_version_label(major, minor, build, product_type, service_pack), 0)
     } else {
         (windows_version_label(major, minor, product_type, service_pack, build), build)
     }
 }
-
 /// Strip the directory prefix from a Windows (or POSIX) path, returning only
 /// the file name component.
 pub(crate) fn basename(path: &str) -> String {
@@ -491,6 +514,69 @@ mod tests {
     fn windows_version_label_service_pack_on_unknown() {
         let got = windows_version_label(5, 1, VER_NT_WORKSTATION, 3, 0);
         assert_eq!(got, "Unknown Service Pack 3");
+    }
+
+    // ── Linux 发行版细分（Ubuntu / Debian / CentOS …） ──────────────
+
+    #[test]
+    fn os_version_label_linux_ubuntu_22_04() {
+        let service_pack = linux_distro::encode_version(22, 4);
+        let (label, build) = os_version_label(6, 8, 1, service_pack, 0, "/opt/agent");
+        assert_eq!(label, "Ubuntu 22.04 (Linux 6.8.0)");
+        assert_eq!(build, 0, "POSIX 不上报 Windows build");
+    }
+
+    #[test]
+    fn os_version_label_linux_debian_12() {
+        let service_pack = linux_distro::encode_version(12, 0);
+        let (label, _) = os_version_label(6, 1, 2, service_pack, 0, "/usr/bin/phantom");
+        assert_eq!(label, "Debian 12 (Linux 6.1.0)");
+    }
+
+    #[test]
+    fn os_version_label_linux_centos_7_9() {
+        let service_pack = linux_distro::encode_version(7, 9);
+        let (label, _) = os_version_label(3, 10, 3, service_pack, 0, "/tmp/agent");
+        assert_eq!(label, "CentOS 7.9 (Linux 3.10.0)");
+    }
+
+    #[test]
+    fn os_version_label_linux_kali_year_version() {
+        // Kali 用年份当版本号，14 位主版本空间必须装得下 2024。
+        let service_pack = linux_distro::encode_version(2024, 1);
+        let (label, _) = os_version_label(6, 6, 10, service_pack, 10, "/opt/kali");
+        assert_eq!(label, "Kali 2024.01 (Linux 6.6.10)");
+    }
+
+    #[test]
+    fn os_version_label_linux_alpine_without_kernel_version() {
+        let service_pack = linux_distro::encode_version(3, 19);
+        let (label, _) = os_version_label(0, 0, 11, service_pack, 0, "/tmp/agent");
+        assert_eq!(label, "Alpine 3.19", "没有内核版本时不显示空括号");
+    }
+
+    #[test]
+    fn os_version_label_linux_unknown_distro_id_falls_back_to_kernel() {
+        // 编号 0 = 没识别出发行版，只显示内核，不瞎猜名字。
+        let service_pack = linux_distro::encode_version(12, 0);
+        let (label, _) = os_version_label(6, 1, 0, service_pack, 0, "/tmp/agent");
+        assert_eq!(label, "Linux 6.1.0");
+    }
+
+    #[test]
+    fn os_version_label_linux_legacy_agent_without_tag() {
+        // 旧版 Phantom / Demon 不带发行版标记，输出必须与升级前完全一致。
+        let (label, _) = os_version_label(6, 8, 0, 0, 3, "/tmp/phantom-dom.elf");
+        assert_eq!(label, "Linux 6.8.3");
+    }
+
+    #[test]
+    fn os_version_label_windows_ignores_distro_encoding() {
+        // Windows 分支不能把 service_pack 当成发行版标记来解。
+        let (label, build) =
+            os_version_label(10, 0, VER_NT_WORKSTATION, 1, 26_300, "C:\\Windows\\a.exe");
+        assert_eq!(label, "Windows 11 Service Pack 1");
+        assert_eq!(build, 26_300);
     }
 
     // ── process_arch_label ──────────────────────────────────────────
