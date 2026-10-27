@@ -76,16 +76,71 @@ impl ServerConfig {
 /// 所有配置都会消失，用户表现为「配置被吃掉」，每次都连回 127.0.0.1。
 const CONNECTION_FILE_NAME: &str = "connection.json";
 
+/// 系统凭据库服务名：Windows 凭据管理器里显示为「com.smartlink.master」。
+const KEYRING_SERVICE: &str = "com.smartlink.master";
+
+/// 系统凭据库账户名：一个 master 只保存当前 teamserver 的一份 API key。
+const KEYRING_ACCOUNT: &str = "teamserver-api-key";
+
+/// 落盘的连接配置：**不含 API key**。
+///
+/// 为什么拆出独立结构：API key 属于长期凭据，明文写 JSON 会被任意本机进程
+/// 与任何能读文件的前端注入读取；它改存系统凭据库（Windows Credential
+/// Manager），配置文件只留地址与证书指纹这类非敏感字段。
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedConnection {
+    /// teamserver 基础地址，例如 `https://127.0.0.1:50000`。
+    pub base_url: String,
+    /// 叶子证书 SHA-256 指纹；None 表示按系统 CA 校验。
+    #[serde(default)]
+    pub cert_fingerprint: Option<String>,
+    /// 旧版本明文写入的 API key：只为一次性迁移读取，写盘时恒为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+/// 打开系统凭据库条目；平台凭据库初始化失败时给出可读原因。
+fn keyring_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+        .map_err(|error| format!("无法打开系统凭据库：{error}"))
+}
+
+/// 把 API key 写入系统凭据库；覆盖式写入，旧值直接替换。
+fn store_api_key(api_key: &str) -> Result<(), String> {
+    keyring_entry()?.set_password(api_key).map_err(|error| format!("写入系统凭据库失败：{error}"))
+}
+
+/// 从系统凭据库读取 API key；条目不存在时返回 None。
+fn load_api_key() -> Result<Option<String>, String> {
+    match keyring_entry()?.get_password() {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(format!("读取系统凭据库失败：{error}")),
+    }
+}
+
 /// 把连接配置写入应用数据目录，返回落盘路径。
-fn persist_connection(app: &AppHandle, config: &ServerConfig) -> Result<std::path::PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("无法定位应用数据目录：{error}"))?;
+///
+/// 落盘内容不含 API key；key 先写系统凭据库，写失败就让保存失败，
+/// 避免出现「配置文件说保存成功、实际连不上」的半截状态。
+fn persist_connection(
+    app: &AppHandle,
+    config: &ServerConfig,
+) -> Result<std::path::PathBuf, String> {
+    let dir =
+        app.path().app_data_dir().map_err(|error| format!("无法定位应用数据目录：{error}"))?;
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("无法创建应用数据目录 {}：{error}", dir.display()))?;
+    if !config.api_key.trim().is_empty() {
+        store_api_key(config.api_key.trim())?;
+    }
+    let persisted = PersistedConnection {
+        base_url: config.base_url.clone(),
+        cert_fingerprint: config.cert_fingerprint.clone(),
+        api_key: None,
+    };
     let path = dir.join(CONNECTION_FILE_NAME);
-    let text = serde_json::to_string_pretty(config)
+    let text = serde_json::to_string_pretty(&persisted)
         .map_err(|error| format!("序列化连接配置失败：{error}"))?;
     std::fs::write(&path, text)
         .map_err(|error| format!("写入 {} 失败：{error}", path.display()))?;
@@ -93,10 +148,53 @@ fn persist_connection(app: &AppHandle, config: &ServerConfig) -> Result<std::pat
 }
 
 /// 启动时从应用数据目录恢复连接配置；文件缺失或内容损坏时返回 None。
+///
+/// 兼容旧版本：文件里若还留着明文 `api_key`，这里先把它搬进系统凭据库，
+/// 再以「无 key」的形式重写文件，实现静默迁移。凭据库不可用时退回文件内的
+/// 明文值（仅本次会话可用），不让用户突然连不上。
 pub(crate) fn load_persisted_connection(app: &AppHandle) -> Option<ServerConfig> {
     let path = app.path().app_data_dir().ok()?.join(CONNECTION_FILE_NAME);
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = std::fs::read_to_string(&path).ok()?;
+    let persisted: PersistedConnection = serde_json::from_str(&text).ok()?;
+
+    // 旧版本明文 key → 凭据库：迁移失败也不阻塞启动，只在日志里留痕。
+    let legacy_key = persisted
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if let Some(key) = legacy_key.as_deref() {
+        match store_api_key(key) {
+            Ok(()) => {
+                let migrated = PersistedConnection {
+                    base_url: persisted.base_url.clone(),
+                    cert_fingerprint: persisted.cert_fingerprint.clone(),
+                    api_key: None,
+                };
+                if let Ok(rewritten) = serde_json::to_string_pretty(&migrated) {
+                    let _ = std::fs::write(&path, rewritten);
+                }
+                tracing::info!("已把 connection.json 中的明文 API key 迁移到系统凭据库");
+            }
+            Err(error) => tracing::warn!("API key 迁移到系统凭据库失败，本次仍用明文值：{error}"),
+        }
+    }
+
+    let stored_key = match load_api_key() {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!("{error}");
+            None
+        }
+    };
+    let api_key = stored_key.or(legacy_key).unwrap_or_default();
+
+    Some(ServerConfig {
+        base_url: persisted.base_url,
+        api_key,
+        cert_fingerprint: persisted.cert_fingerprint,
+    })
 }
 
 /// Tauri 托管状态：当前生效的连接配置。None 表示尚未配置。

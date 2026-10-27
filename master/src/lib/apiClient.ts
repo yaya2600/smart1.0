@@ -87,7 +87,13 @@ export const DEFAULT_CONNECTION: ServerConnection = {
   certFingerprint: "",
 };
 
-/** 从 localStorage 读取连接配置；不存在或解析失败时回落到默认值。 */
+/**
+ * 从 localStorage 读取连接配置；不存在或解析失败时回落到默认值。
+ *
+ * API key 不在 localStorage 里：它由 Rust 侧写入系统凭据库，启动时通过
+ * `get_connection` 取回。这里读不到 key 是正常状态，留空等 Rust 回填，
+ * 绝不能拿默认 key 覆盖掉用户真实配置。
+ */
 export function loadConnection(): ServerConnection {
   try {
     const raw = window.localStorage.getItem(CONNECTION_STORAGE_KEY);
@@ -97,7 +103,7 @@ export function loadConnection(): ServerConnection {
     const parsed = JSON.parse(raw) as Partial<ServerConnection>;
     return {
       baseUrl: parsed.baseUrl?.trim() || DEFAULT_BASE_URL,
-      apiKey: parsed.apiKey?.trim() || DEFAULT_CONNECTION.apiKey,
+      apiKey: parsed.apiKey?.trim() || "",
       certFingerprint: parsed.certFingerprint?.trim() || "",
     };
   } catch {
@@ -140,10 +146,18 @@ export async function fetchConnection(): Promise<ServerConnection | null> {
   };
 }
 
-/** 把连接配置写入 localStorage，失败时静默（隐私模式下可能不可写）。 */
+/**
+ * 把非敏感连接信息写入 localStorage，失败时静默（隐私模式下可能不可写）。
+ *
+ * 只写地址与证书指纹：API key 一旦落 localStorage 就等于明文落盘，
+ * 任何前端注入都能读走。key 的唯一持久化位置是 Rust 侧的系统凭据库。
+ */
 export function saveConnection(connection: ServerConnection): void {
   try {
-    window.localStorage.setItem(CONNECTION_STORAGE_KEY, JSON.stringify(connection));
+    window.localStorage.setItem(
+      CONNECTION_STORAGE_KEY,
+      JSON.stringify({ baseUrl: connection.baseUrl, certFingerprint: connection.certFingerprint }),
+    );
   } catch {
     // 忽略写入失败：配置仍可用于本次会话
   }

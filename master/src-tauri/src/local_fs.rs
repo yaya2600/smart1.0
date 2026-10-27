@@ -14,7 +14,8 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
 
 use crate::api::{dedupe_path, sanitize_download_name};
 
@@ -32,6 +33,99 @@ pub const UPLOAD_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
 /// 字节到 MiB 的换算基数，仅用于错误文案。
 const BYTES_PER_MIB: u64 = 1024 * 1024;
+
+/// 允许访问的根目录配置文件：与 `connection.json` 同目录，只能由本机用户手工编辑。
+///
+/// 为什么用「用户手工维护的白名单」而不是前端可调用的「添加根目录」命令：
+/// 后者等于把边界交给 WebView，任何前端注入都能先加一个根再读文件，
+/// 白名单就形同虚设。配置文件位于应用数据目录，`local_write_base64`
+/// 又没有该目录的写权限，因此前端无法自行扩大范围。
+const ALLOWED_ROOTS_FILE_NAME: &str = "local_fs_roots.json";
+
+/// 配置文件结构：`{"roots": ["C:\\Users\\me\\Downloads"]}`。
+#[derive(Debug, Deserialize)]
+struct AllowedRootsFile {
+    /// 允许浏览与读写的根目录绝对路径列表。
+    pub roots: Vec<String>,
+}
+
+/// 应用数据目录（与 connection.json 同目录）。
+fn app_data_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok()
+}
+
+/// 允许根目录配置文件路径；用于错误文案与排障。
+fn allowed_roots_path(app: &AppHandle) -> Option<PathBuf> {
+    app_data_dir(app).map(|dir| dir.join(ALLOWED_ROOTS_FILE_NAME))
+}
+
+/// 默认允许根：用户主目录、系统临时目录、当前工作目录。
+///
+/// 不默认放开整块磁盘：任意前端注入都能读 `C:\` 就等于没有白名单。
+fn default_allowed_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for key in ["USERPROFILE", "HOME"] {
+        if let Some(value) = std::env::var_os(key) {
+            roots.push(PathBuf::from(value));
+        }
+    }
+    roots.push(std::env::temp_dir());
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    roots
+}
+
+/// 读取允许根：配置文件优先，缺失或解析失败时回落到默认根。
+///
+/// 所有候选路径都做 `canonicalize`，目录不存在或不是目录的条目直接丢弃，
+/// 保证后续 `starts_with` 比较的是同一形态的绝对路径。
+fn allowed_roots(app: &AppHandle) -> Vec<PathBuf> {
+    let mut configured: Vec<PathBuf> = Vec::new();
+    if let Some(path) = allowed_roots_path(app) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<AllowedRootsFile>(&text) {
+                Ok(file) => configured = file.roots.into_iter().map(PathBuf::from).collect(),
+                Err(error) => {
+                    tracing::warn!("{} 解析失败，改用默认允许根：{error}", path.display());
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!("读取 {} 失败：{error}", path.display()),
+        }
+    }
+    let candidates = if configured.is_empty() { default_allowed_roots() } else { configured };
+    let mut roots = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if let Ok(resolved) = std::fs::canonicalize(&candidate)
+            && resolved.is_dir()
+        {
+            roots.push(resolved);
+        }
+    }
+    roots
+}
+
+/// 校验目标路径是否落在允许根内。
+///
+/// 调用前必须已 `canonicalize`：只有解析掉 `..`、符号链接与 8.3 短名之后，
+/// `starts_with` 才是可靠的包含判断（否则 `C:\Users\me\..\Windows`
+/// 这类路径能绕过前缀比较）。
+fn ensure_allowed(app: &AppHandle, target: &Path) -> Result<(), String> {
+    let roots = allowed_roots(app);
+    if roots.iter().any(|root| target.starts_with(root)) {
+        return Ok(());
+    }
+    let hint = allowed_roots_path(app)
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "应用数据目录".to_string());
+    Err(format!(
+        "路径 {} 不在允许范围内。master 只允许访问用户主目录、系统临时目录，\
+         以及 {hint} 中列出的根目录；如需访问其它位置，请编辑该文件，\
+         例如 {{\"roots\": [\"D:\\\\work\"]}}。",
+        display_path(target)
+    ))
+}
 
 /// 本地目录项。字段名转成 camelCase 以匹配 TypeScript 习惯。
 #[derive(Debug, Serialize)]
@@ -105,8 +199,8 @@ fn default_local_root() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// 解析并规范化用户给定的目录。
-fn resolve_dir(raw: &str) -> Result<PathBuf, String> {
+/// 解析并规范化用户给定的目录，并校验其落在允许根内。
+fn resolve_dir(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     let candidate = if trimmed.is_empty() {
         default_local_root()
@@ -120,6 +214,7 @@ fn resolve_dir(raw: &str) -> Result<PathBuf, String> {
     if !metadata.is_dir() {
         return Err(format!("{} 不是目录", display_path(&resolved)));
     }
+    ensure_allowed(app, &resolved)?;
     Ok(resolved)
 }
 
@@ -134,8 +229,8 @@ fn modified_millis(metadata: &std::fs::Metadata) -> Option<u64> {
 ///
 /// `path` 为空或 null 时从用户主目录开始，便于首次进入页面就有内容可看。
 #[tauri::command]
-pub async fn local_list(path: Option<String>) -> Result<LocalListing, String> {
-    let dir = resolve_dir(path.as_deref().unwrap_or(""))?;
+pub async fn local_list(app: AppHandle, path: Option<String>) -> Result<LocalListing, String> {
+    let dir = resolve_dir(&app, path.as_deref().unwrap_or(""))?;
     let read_dir = std::fs::read_dir(&dir)
         .map_err(|error| format!("无法读取目录 {}：{error}", display_path(&dir)))?;
 
@@ -164,14 +259,17 @@ pub async fn local_list(path: Option<String>) -> Result<LocalListing, String> {
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
 
-    let parent = dir.parent().map(display_path);
+    // 上一级若已在允许范围之外就不提供：避免界面把用户引到一个必然报错的路径。
+    let parent = dir.parent().filter(|path| ensure_allowed(&app, path).is_ok()).map(display_path);
     Ok(LocalListing { path: display_path(&dir), parent, entries })
 }
 
 /// 读取本地文件并编码为 base64，供 `POST /agents/{id}/upload` 使用。
 #[tauri::command]
-pub async fn local_read_base64(path: String) -> Result<LocalFilePayload, String> {
-    let candidate = PathBuf::from(path.trim());
+pub async fn local_read_base64(app: AppHandle, path: String) -> Result<LocalFilePayload, String> {
+    let candidate = std::fs::canonicalize(path.trim())
+        .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
+    ensure_allowed(&app, &candidate)?;
     let metadata = std::fs::metadata(&candidate)
         .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
     if !metadata.is_file() {
@@ -202,11 +300,12 @@ pub async fn local_read_base64(path: String) -> Result<LocalFilePayload, String>
 /// 文件名会清洗非法字符；同名文件自动变成 `name (1).ext`，不覆盖用户文件。
 #[tauri::command]
 pub async fn local_write_base64(
+    app: AppHandle,
     dir: String,
     filename: String,
     content: String,
 ) -> Result<String, String> {
-    let directory = resolve_dir(&dir)?;
+    let directory = resolve_dir(&app, &dir)?;
     let bytes = BASE64
         .decode(content.as_bytes())
         .map_err(|error| format!("下载内容不是合法 base64：{error}"))?;
@@ -246,8 +345,10 @@ pub struct LocalFileChunk {
 /// 流式上传需要先知道总字节数，才能计算分块数量并展示总进度；
 /// 这里只读 metadata，不把文件内容载入内存。
 #[tauri::command]
-pub async fn local_file_stat(path: String) -> Result<LocalFileStat, String> {
-    let candidate = PathBuf::from(path.trim());
+pub async fn local_file_stat(app: AppHandle, path: String) -> Result<LocalFileStat, String> {
+    let candidate = std::fs::canonicalize(path.trim())
+        .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
+    ensure_allowed(&app, &candidate)?;
     let metadata = std::fs::metadata(&candidate)
         .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
     if !metadata.is_file() {
@@ -268,6 +369,7 @@ pub async fn local_file_stat(path: String) -> Result<LocalFileStat, String> {
 /// - 返回的 `eof` 表示本块是否已覆盖到文件末尾。
 #[tauri::command]
 pub async fn local_read_chunk(
+    app: AppHandle,
     path: String,
     offset: u64,
     length: u64,
@@ -275,7 +377,9 @@ pub async fn local_read_chunk(
     if length == 0 || length > UPLOAD_CHUNK_BYTES {
         return Err(format!("分块长度必须在 1..={} 字节之间，实际 {length}", UPLOAD_CHUNK_BYTES));
     }
-    let candidate = PathBuf::from(path.trim());
+    let candidate = std::fs::canonicalize(path.trim())
+        .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
+    ensure_allowed(&app, &candidate)?;
     let metadata = std::fs::metadata(&candidate)
         .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
     if !metadata.is_file() {
