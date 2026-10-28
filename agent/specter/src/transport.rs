@@ -531,9 +531,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
             now,
         ) {
             Ok(verified) => Ok(verified),
-            Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::NotValidForName,
-            ))
+            Err(rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName))
             | Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::NotValidForNameContext { .. },
             )) => Ok(rustls::client::danger::ServerCertVerified::assertion()),
