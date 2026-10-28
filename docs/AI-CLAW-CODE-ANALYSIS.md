@@ -56,6 +56,8 @@
 
 ## 3. 尚未落地（按价值排序）
 
+> 2026-10-28 注：`ai-core` crate 已在 `9817a4c` 删除，下列第 5–7 条引用的 `recovery.rs`、`run_turn`、`prompt_or_deny` 在当前仓库已不存在。recovery 接线由 `red-cell-c2-5bkze` 跟踪，循环护栏由 `red-cell-c2-wtn5s.14` 跟踪。
+
 1. **`runtime/src/permissions.rs` 的接线（已完成拒绝语义）**
    `run_write_tool` 现在会在创建审批单之前先查规则表：命中 `denied_tools` 或 `deny` 规则立即返回 `POLICY_DENIED`，不建审批、不消耗 consent token。
    规则文件由 `RC_AI_PERMISSION_RULES` 指定，未设置时读 `<config_dir>/red-cell-cli/ai-rules.toml`；文件不存在 = 不启用规则，读取或解析失败 = 告警后停用规则（写工具仍需人工审批）。

@@ -31,7 +31,7 @@
 //!
 //! The teamserver-side DNS listener is responsible for reassembling uplink
 //! chunks, processing the C2 packet, and publishing downlink TXT records
-//! (see issue `red-cell-c2-XXXX` for the teamserver DNS handler).
+//! (the teamserver-side handler lives in `teamserver/src/listeners/dns/`).
 
 use std::net::SocketAddr;
 use std::time::Duration;
