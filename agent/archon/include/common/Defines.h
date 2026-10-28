@@ -179,6 +179,8 @@
 #define H_FUNC_PROCESS32NEXTW                        0x43f6e75f
 #define H_FUNC_CREATEPIPE                            0x9694e9e7
 #define H_FUNC_CREATEPROCESSW                        0xfbaf90cf
+/* 单例运行保护：命名互斥量（kernel32）。 */
+#define H_FUNC_CREATEMUTEXW                          0x8952e903
 /* PPID 欺骗：进程属性列表 API 的导出名哈希（djb2 + 大写化）。 */
 #define H_FUNC_INITIALIZEPROCTHREADATTRIBUTELIST     0x595e62b3
 #define H_FUNC_UPDATEPROCTHREADATTRIBUTE             0x717967c8

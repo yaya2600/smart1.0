@@ -6,7 +6,8 @@ set( PROJECT_NAME Archon )
 # set compiler settings
 set( CMAKE_C_STANDARD 11 )
 set( CMAKE_C_COMPILER x86_64-w64-mingw32-gcc )
-set( CMAKE_C_FLAGS "-Wl,--pic-executable,-e,main -Wl,-Bstatic -s -w -ffunction-sections -fdata-sections -Wno-write-strings -fno-exceptions -fmerge-all-constants -static-libgcc -Wl,-Bstatic " )
+# gcc 14+ 把若干 C 语义问题从警告升级为默认硬错误，而 Archon 源码依赖老版 gcc 的警告级语义；这些开关与 teamserver payload_builder 的默认编译参数保持一致，保证 CMake 开发构建与真实载荷构建行为相同。
+set( CMAKE_C_FLAGS "-std=gnu11 -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wl,--pic-executable,-e,main -Wl,-Bstatic -s -w -ffunction-sections -fdata-sections -Wno-write-strings -fno-exceptions -fmerge-all-constants -static-libgcc -Wl,-Bstatic " )
 
 # adding demon sources
 include_directories( include )
@@ -76,25 +77,25 @@ set( MAIN_SOURCE
 # ARC-10: generate a random 4-byte magic per build so no two Archon binaries
 # share the same network fingerprint.  The teamserver independently supplies
 # -DARCHON_MAGIC_VALUE=0x... when producing a real payload via the build API.
-execute_process(
-    COMMAND openssl rand -hex 4
-    OUTPUT_VARIABLE ARCHON_MAGIC_HEX
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-string( PREPEND ARCHON_MAGIC_HEX "0x" )
-add_compile_definitions( ARCHON_MAGIC_VALUE=${ARCHON_MAGIC_HEX} )
+# 允许外部注入 -DARCHON_MAGIC_VALUE=0x...；未注入时用纯 CMake 随机数，
+# 避免依赖 Windows 上通常不存在的 openssl 命令。
+if(NOT DEFINED ARCHON_MAGIC_VALUE)
+    string(RANDOM LENGTH 8 ALPHABET "0123456789ABCDEF" ARCHON_MAGIC_HEX)
+    string( PREPEND ARCHON_MAGIC_HEX "0x" )
+    set(ARCHON_MAGIC_VALUE ${ARCHON_MAGIC_HEX})
+endif()
+add_compile_definitions( ARCHON_MAGIC_VALUE=${ARCHON_MAGIC_VALUE} )
 
 # ARC-12: randomize the DLL export name per build so no two Archon binaries
 # share the "Start" export fingerprint detected by AV/scanners.  The teamserver
 # independently supplies -DDEMON_EXPORT_NAME=<id> via the build API and records
 # the name for use by the payload generator.  The cmake-level random is only used
 # for manual (non-teamserver) builds.
-execute_process(
-    COMMAND sh -c "printf 'Arc'; openssl rand -hex 8"
-    OUTPUT_VARIABLE DEMON_EXPORT_NAME_VAL
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-add_compile_definitions( DEMON_EXPORT_NAME=${DEMON_EXPORT_NAME_VAL} )
+if(NOT DEFINED DEMON_EXPORT_NAME)
+    string(RANDOM LENGTH 8 ALPHABET "0123456789ABCDEF" DEMON_EXPORT_SUFFIX)
+    set(DEMON_EXPORT_NAME "Arc${DEMON_EXPORT_SUFFIX}")
+endif()
+add_compile_definitions( DEMON_EXPORT_NAME=${DEMON_EXPORT_NAME} )
 
 # preprocessor flags
 add_compile_definitions( DEBUG )

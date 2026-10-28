@@ -5,6 +5,7 @@
 
 use tracing::info;
 
+use specter::singleton::{AcquireError, InstanceGuard};
 use specter::{SpecterAgent, SpecterConfig};
 
 // A single-threaded async executor is sufficient for a C2 agent: all I/O is
@@ -17,6 +18,22 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_max_level(log_level_from_env()).init();
 
     info!("specter agent starting");
+
+    // 单例保护：必须在读取配置和建立网络连接之前完成。
+    // 第二个实例直接返回，不产生新会话，也不影响第一个实例的状态。
+    let _singleton = match InstanceGuard::acquire() {
+        Ok(guard) => Some(guard),
+        Err(AcquireError::AlreadyRunning) => {
+            info!("已有 Specter 实例在运行，本进程退出");
+            return Ok(());
+        }
+        Err(AcquireError::Win32(code)) => {
+            // 互斥量创建失败不阻断 agent：此时按“无法判断”处理，
+            // 宁可允许重复运行，也不要让一个本来能工作的载荷起不来。
+            tracing::warn!(code, "单例互斥量创建失败，跳过单例检查");
+            None
+        }
+    };
 
     let config = SpecterConfig::from_sources(std::env::args_os(), std::env::vars_os())?;
     let mut agent = SpecterAgent::new(config)?;

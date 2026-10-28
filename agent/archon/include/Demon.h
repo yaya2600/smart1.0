@@ -314,6 +314,8 @@ typedef struct
         WIN_FUNC( LocalFree )       /* TODO: replace with RtlFreeHeap */
         WIN_FUNC( LocalReAlloc )    /* TODO: replace with RtlReAllocateHeap */
         WIN_FUNC( CreateProcessW )
+        /* 单例运行保护（ARC-10）：命名互斥量。 */
+        WIN_FUNC( CreateMutexW )
         /* PPID 欺骗需要的进程属性列表 API（kernel32，Vista+）。 */
         WIN_FUNC( InitializeProcThreadAttributeList )
         WIN_FUNC( UpdateProcThreadAttribute )
