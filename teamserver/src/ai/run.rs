@@ -186,6 +186,8 @@ pub enum RunEventBody {
         count: usize,
         /// 本批次逐条明细。
         items: Vec<PendingItemView>,
+        /// 发起该 run 的操作员（申请人）。
+        operator: String,
     },
     /// 正常结束。
     Done {
@@ -240,6 +242,10 @@ pub struct PendingItemView {
     pub tool: String,
     /// 中文摘要。
     pub summary: String,
+    /// 操作目标：agent ID、监听器名、文件路径或接口命令名。
+    pub target: String,
+    /// 脱敏并截断后的原始参数，供操作员核对完整命令。
+    pub args: serde_json::Value,
 }
 
 /// 状态快照里的待确认摘要。
@@ -259,6 +265,8 @@ pub struct PendingView {
     pub count: usize,
     /// 本批次逐条明细，供确认弹窗列出。
     pub items: Vec<PendingItemView>,
+    /// 发起该 run 的操作员（申请人）。
+    pub operator: String,
 }
 
 /// 一次 run 的完整状态。
@@ -491,9 +499,11 @@ impl RunHandle {
         let count = calls.len();
         let items: Vec<PendingItemView> = calls
             .iter()
-            .map(|(tool, _, summary)| PendingItemView {
+            .map(|(tool, args, summary)| PendingItemView {
                 tool: tool.clone(),
                 summary: summary.clone(),
+                target: describe_target(tool, args),
+                args: redact_args(args),
             })
             .collect();
         let pending_calls: Vec<PendingCall> = calls
@@ -501,7 +511,7 @@ impl RunHandle {
             .map(|(tool, args, summary)| PendingCall { tool, args, summary })
             .collect();
         let summary = batch_summary(&pending_calls);
-        {
+        let operator = {
             let mut state = self.state.lock().await;
             state.status = RunStatus::WaitingConfirm;
             state.updated_at_ms = confirm::now_ms();
@@ -512,7 +522,8 @@ impl RunHandle {
                 expires_at_secs,
                 decision: None,
             });
-        }
+            state.operator.clone()
+        };
         self.emit(RunEventBody::Status { status: RunStatus::WaitingConfirm }).await;
         self.emit(RunEventBody::ConfirmRequest {
             token,
@@ -521,6 +532,7 @@ impl RunHandle {
             expires_in_secs: expires_at_secs.saturating_sub(confirm::now_secs()),
             count,
             items,
+            operator,
         })
         .await;
 
@@ -1317,13 +1329,116 @@ fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
                 .map(|call| PendingItemView {
                     tool: call.tool.clone(),
                     summary: call.summary.clone(),
+                    target: describe_target(&call.tool, &call.args),
+                    args: redact_args(&call.args),
                 })
                 .collect(),
+            operator: state.operator.clone(),
         }),
         events,
     }
 }
 
+/// 确认弹窗里单个参数值最多展示的字符数。
+///
+/// 完整的 command 通常只有几百字符；content / content_base64 可能有
+/// 几十 MB，全部塞进弹窗会让界面卡死。超长值只展示前
+/// `MAX_PENDING_ARG_CHARS` 个字符并标注总长度，完整内容仍可在对话记录里查看。
+const MAX_PENDING_ARG_CHARS: usize = 2_000;
+
+/// 需要脱敏的参数键名片段（小写子串匹配）。
+///
+/// 命中后值统一替换成 `***`，避免把密码、令牌、Cookie 等写进界面快照。
+const SECRET_KEY_HINTS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "private_key",
+    "authorization",
+    "cookie",
+];
+
+/// 把参数值转成单行文本；字符串去掉 JSON 引号。
+fn scalar_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// 从工具参数里提取操作目标，供确认弹窗显示“打到哪里”。
+fn describe_target(tool: &str, args: &Value) -> String {
+    // agent 类工具：目标是具体的机器。
+    if let Some(agent) = args.get("agent") {
+        return format!("agent {}", scalar_text(agent));
+    }
+    // 文件类工具：目标是路径。
+    if let Some(path) = args.get("path").and_then(Value::as_str) {
+        return path.to_owned();
+    }
+    if let Some(path) = args.get("remote_path").and_then(Value::as_str) {
+        return path.to_owned();
+    }
+    // 监听器控制：目标是监听器名。
+    if let Some(name) = args.get("name").and_then(Value::as_str) {
+        return format!("监听器 {name}");
+    }
+    // teamserver 通用通道：目标是接口命令名。
+    if tool == crate::ai::tools::TOOL_TEAMSERVER_API
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+    {
+        return format!("接口 {command}");
+    }
+    // 本机 shell：没有单一目标，标明执行位置。
+    if tool == crate::ai::tools::TOOL_WORKSPACE_SHELL {
+        return args
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map_or_else(|| "teamserver 本机".to_owned(), |cwd| format!("teamserver 本机 {cwd}"));
+    }
+    if let Some(command) = args.get("command").and_then(Value::as_str) {
+        return command.chars().take(60).collect();
+    }
+    "未指定".to_owned()
+}
+
+/// 复制一份参数用于界面展示：敏感键脱敏、超长值截断。
+fn redact_args(args: &Value) -> Value {
+    match args {
+        Value::Object(map) => {
+            let mut redacted = serde_json::Map::with_capacity(map.len());
+            for (key, value) in map {
+                let lower = key.to_ascii_lowercase();
+                if SECRET_KEY_HINTS.iter().any(|hint| lower.contains(hint)) {
+                    redacted.insert(key.clone(), Value::String("***".to_owned()));
+                    continue;
+                }
+                redacted.insert(key.clone(), truncate_value(value));
+            }
+            Value::Object(redacted)
+        }
+        other => truncate_value(other),
+    }
+}
+
+/// 递归截断超长字符串，保留前 `MAX_PENDING_ARG_CHARS` 个字符。
+fn truncate_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) if text.chars().count() > MAX_PENDING_ARG_CHARS => {
+            let total = text.chars().count();
+            let head: String = text.chars().take(MAX_PENDING_ARG_CHARS).collect();
+            Value::String(format!("{head}…（共 {total} 字符，已截断）"))
+        }
+        Value::Array(items) => Value::Array(items.iter().map(truncate_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter().map(|(key, value)| (key.clone(), truncate_value(value))).collect(),
+        ),
+        other => other.clone(),
+    }
+}
 /// 批次工具名：全部同一种工具时返回该名称，否则返回 `batch`。
 fn batch_tool_name(pending: &PendingConfirm) -> String {
     let mut names = pending.calls.iter().map(|call| call.tool.as_str());
@@ -1896,6 +2011,45 @@ mod tests {
     use super::*;
     use crate::database::Database;
 
+    /// 确认弹窗要显示目标与脱敏参数：敏感键替换、超长值截断。
+    #[test]
+    fn pending_item_view_describes_target_and_redacts_args() {
+        let long_content = "a".repeat(MAX_PENDING_ARG_CHARS + 5);
+        let args = json!({
+            "agent": "3381883385",
+            "command": "rm -rf /tmp/x",
+            "password": "hunter2",
+            "api_key": "sk-123",
+            "content": long_content,
+        });
+        let view = PendingItemView {
+            tool: crate::ai::tools::TOOL_AGENT_EXEC.to_owned(),
+            summary: "递归删除".to_owned(),
+            target: describe_target(crate::ai::tools::TOOL_AGENT_EXEC, &args),
+            args: redact_args(&args),
+        };
+        assert_eq!(view.target, "agent 3381883385");
+        assert_eq!(view.args["password"], json!("***"));
+        assert_eq!(view.args["api_key"], json!("***"));
+        assert_eq!(view.args["command"], json!("rm -rf /tmp/x"));
+        let content = view.args["content"].as_str().unwrap_or_default();
+        assert!(content.contains("已截断"), "超长内容必须标注截断");
+    }
+
+    /// teamserver 通用通道的目标是接口命令名，本机 shell 标明执行位置。
+    #[test]
+    fn pending_item_target_covers_api_and_shell() {
+        let api_args = json!({ "command": "agent.kill", "args": { "agent": 1 } });
+        assert_eq!(
+            describe_target(crate::ai::tools::TOOL_TEAMSERVER_API, &api_args),
+            "接口 agent.kill"
+        );
+        let shell_args = json!({ "command": "apt install -y x" });
+        assert_eq!(
+            describe_target(crate::ai::tools::TOOL_WORKSPACE_SHELL, &shell_args),
+            "teamserver 本机"
+        );
+    }
     /// 只有发生过工具调用的回合才值得自动蒸馏；纯聊天必须跳过。
     #[test]
     fn only_tool_rounds_are_distilled() {

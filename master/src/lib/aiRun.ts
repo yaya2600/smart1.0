@@ -249,6 +249,7 @@ export function applyRunEvents(
           expires_at_secs: Math.floor(nowMs / 1000) + event.expires_in_secs,
           count: event.count || event.items?.length || 1,
           items: event.items ?? [],
+          ...(typeof event.operator === "string" ? { operator: event.operator } : {}),
         };
         break;
       case "done":

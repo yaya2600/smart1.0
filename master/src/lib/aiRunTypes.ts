@@ -12,6 +12,10 @@ export interface PendingItemView {
   tool: string;
   /** 中文摘要，直接展示给操作员。 */
   summary: string;
+  /** 操作目标：agent ID、监听器名、文件路径或接口命令名；老服务端可能缺省。 */
+  target?: string;
+  /** 脱敏并截断后的原始参数，供操作员核对完整命令；老服务端可能缺省。 */
+  args?: unknown;
 }
 
 /** 危险动作待确认视图；与 `PendingView` 一致。 */
@@ -30,6 +34,8 @@ export interface PendingView {
   count: number;
   /** 本批次逐条明细。 */
   items: PendingItemView[];
+  /** 发起该 run 的操作员（申请人）；老服务端可能缺省。 */
+  operator?: string;
 }
 
 /** 一条 run 事件；`type` 是 serde 的 tag 字段。 */
@@ -56,6 +62,8 @@ export type RunEvent =
       count: number;
       /** 本批次逐条明细。 */
       items: PendingItemView[];
+      /** 发起该 run 的操作员（申请人）。 */
+      operator?: string;
     }
   | { seq: number; type: "done"; status: RunStatus; output: string }
   | { seq: number; type: "error"; code: string; message: string };

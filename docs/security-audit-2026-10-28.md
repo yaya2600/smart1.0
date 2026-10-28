@@ -278,6 +278,9 @@ P0 与既有 `red-cell-c2-rmpuo`（工作区路径校验与审批凭证作用域
 | `red-cell-c2-jdues` | 本次整改提交 | master 启动失败改 `tracing::error` + `exit(1)`，不再 panic |
 | `red-cell-c2-rmpuo` | 本次整改提交 | `file_transfer` 带 `local_path` 升格为 admin 能力；审批令牌作用域按现状核实 |
 | `red-cell-c2-6zmz3` | 本次整改提交 | agent ID 统一归一化：纯数字按十进制、含 a-f 或 `0x` 前缀按十六进制 |
+| `red-cell-c2-vuxd7` | `2896b70` | Specter/Archon 增加单例运行保护（命名互斥量 / 文件锁），同一主机不会重复驻留 |
+| `red-cell-c2-vprz9` | `5ee0611` | Archon PPID 欺骗（命令 27）载荷注释纠正为小端，与实现一致 |
+| `red-cell-c2-wtn5s.9` | `69b25ae` + 本次提交 | CLI 新增 `ai status/run/show/confirm/cancel`；master 审批弹窗补齐申请人、操作目标与脱敏后的参数全文 |
 
 `red-cell-c2-rmpuo` 已按现状整改并关闭。它引用的 `ai-core` crate 已在 `9817a4c` 删除，`scope::CredentialScope`、`permission_rules` 均不存在。
 

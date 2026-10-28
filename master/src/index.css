@@ -2169,6 +2169,34 @@ svg { display: block; }
   border: 1px solid var(--red-line); border-radius: 8px; background: var(--red-soft);
   font-size: 10.5px; line-height: 1.5; color: var(--red-strong); overflow-wrap: anywhere;
 }
+/* 逐条明细：第一行是工具名与目标，下面依次是摘要和脱敏后的参数全文。 */
+.ai-confirm-list {
+  margin: 13px 20px 0; display: flex; flex-direction: column; gap: 8px;
+  max-height: 320px; overflow: auto;
+}
+.ai-confirm-item {
+  padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface-2);
+}
+.ai-confirm-item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-confirm-index {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--surface-3); color: var(--text-2); font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ai-confirm-tool { font-size: 11px; font-weight: 700; color: var(--text); }
+.ai-confirm-target { font-size: 10px; color: var(--text-3); overflow-wrap: anywhere; }
+.ai-confirm-text {
+  margin: 6px 0 0; font-size: 11px; line-height: 1.5; color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.ai-confirm-args {
+  margin: 7px 0 0; padding: 8px 9px; max-height: 160px; overflow: auto;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
+  font-family: var(--mono); font-size: 10px; line-height: 1.45; color: var(--text);
+  white-space: pre-wrap; word-break: break-all;
+}
 @media (max-width: 760px) {
   .approval-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

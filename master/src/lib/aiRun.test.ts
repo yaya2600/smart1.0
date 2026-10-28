@@ -289,3 +289,36 @@ test("服务端 404 视为 run 已消失，断网与 5xx 仍继续重试", () =>
   );
   assert.equal(isRunGoneError(serverError), false);
 });
+
+test("confirm_request 透传申请人、目标与脱敏参数", () => {
+  const nowMs = 1_700_000_000_000;
+  const state = withEvents(
+    [
+      {
+        seq: 1,
+        type: "confirm_request",
+        token: "tok",
+        summary: "批量注销",
+        risk: "critical",
+        expires_in_secs: 60,
+        count: 1,
+        operator: "alice",
+        items: [
+          {
+            tool: "agent_kill",
+            summary: "注销 agent",
+            target: "agent 3381883385",
+            args: { agent: "3381883385", mode: "deregister" },
+          },
+        ],
+      },
+    ],
+    nowMs,
+  );
+  assert.equal(state.pending?.operator, "alice");
+  assert.equal(state.pending?.items[0]?.target, "agent 3381883385");
+  assert.deepEqual(state.pending?.items[0]?.args, {
+    agent: "3381883385",
+    mode: "deregister",
+  });
+});

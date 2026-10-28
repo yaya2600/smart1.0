@@ -36,6 +36,15 @@ function describeError(caught: unknown): string {
   return detail.message || "确认失败，请重试";
 }
 
+/** 把参数对象格式化成可读 JSON；无法序列化时退回字符串。 */
+function formatArgs(args: unknown): string {
+  try {
+    return JSON.stringify(args, null, 2) ?? String(args);
+  } catch {
+    return String(args);
+  }
+}
+
 /** 危险动作确认弹窗。 */
 export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConfirmDialogProps) {
   // 提交中：禁止重复点击与 Esc 关闭，避免请求结果丢失。
@@ -120,7 +129,7 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
         </div>
 
         <p className="approval-hint" role="note">
-          关键词提醒可能漏掉等价写法；它不是安全边界，请核对完整命令与目标。
+          关键词提醒可能漏掉等价写法；它不是安全边界，请核对完整命令与目标（参数已脱敏，超长内容截断显示）。
         </p>
 
         <div className="approval-meta">
@@ -144,6 +153,10 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
               {formatCountdown(pending.expires_at_secs, nowSecs)}
             </strong>
           </div>
+          <div>
+            <span>申请人</span>
+            <strong className="mono">{pending.operator || "未知"}</strong>
+          </div>
         </div>
 
         <div className="approval-summary">
@@ -155,9 +168,17 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
           <div className="ai-confirm-list" aria-label="待确认动作明细">
             {pending.items.map((item, index) => (
               <div className="ai-confirm-item" key={`${item.tool}-${index}`}>
-                <span className="ai-confirm-index">{index + 1}</span>
-                <span className="ai-confirm-tool mono">{item.tool || "工具"}</span>
-                <span className="ai-confirm-text">{item.summary}</span>
+                <div className="ai-confirm-item-head">
+                  <span className="ai-confirm-index">{index + 1}</span>
+                  <span className="ai-confirm-tool mono">{item.tool || "工具"}</span>
+                  {item.target ? (
+                    <span className="ai-confirm-target">目标：{item.target}</span>
+                  ) : null}
+                </div>
+                <p className="ai-confirm-text">{item.summary}</p>
+                {item.args === undefined || item.args === null ? null : (
+                  <pre className="ai-confirm-args">{formatArgs(item.args)}</pre>
+                )}
               </div>
             ))}
           </div>
