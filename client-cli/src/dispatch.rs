@@ -191,6 +191,8 @@ pub(crate) async fn dispatch_with_global(cli: Cli, global_path: Option<std::path
             }
         },
 
+        Commands::Ai { action } => commands::ai::run(&api_client, &fmt, action).await,
+
         Commands::Agent { action } => commands::agent::run(&api_client, &fmt, action).await,
 
         Commands::Listener { action } => commands::listener::run(&api_client, &fmt, action).await,
@@ -286,6 +288,75 @@ mod tests {
         assert_eq!(code, EXIT_SUCCESS);
     }
 
+    /// `ai confirm` must POST the single-use token and scope to the run-bound
+    /// confirm route.  This is the CLI half of wtn5s.9 acceptance criterion 1.
+    #[tokio::test]
+    async fn dispatch_ai_confirm_posts_token_and_scope() {
+        use crate::AiCommands;
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/ai/runs/run-1/confirm"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "token": "tok-abc",
+                "scope": "once"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "run-1",
+                "status": "running"
+            })))
+            .mount(&server)
+            .await;
+
+        let cli = Cli {
+            server: Some(server.uri()),
+            token: Some("api".into()),
+            output: OutputFormat::Json,
+            timeout: None,
+            ca_cert: None,
+            cert_fingerprint: None,
+            pin_intermediate: false,
+            command: Some(Commands::Ai {
+                action: AiCommands::Confirm {
+                    run_id: "run-1".into(),
+                    token: "tok-abc".into(),
+                    scope: "once".into(),
+                },
+            }),
+        };
+
+        assert_eq!(dispatch(cli).await, EXIT_SUCCESS);
+    }
+
+    /// `ai cancel` must reach the run-bound cancel route (the "deny" path for
+    /// a pending action is to cancel the run; the server has no approval queue).
+    #[tokio::test]
+    async fn dispatch_ai_cancel_posts_to_run_cancel_route() {
+        use crate::AiCommands;
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/ai/runs/run-2/cancel"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "run-2",
+                "status": "cancelled"
+            })))
+            .mount(&server)
+            .await;
+
+        let cli = Cli {
+            server: Some(server.uri()),
+            token: Some("api".into()),
+            output: OutputFormat::Json,
+            timeout: None,
+            ca_cert: None,
+            cert_fingerprint: None,
+            pin_intermediate: false,
+            command: Some(Commands::Ai { action: AiCommands::Cancel { run_id: "run-2".into() } }),
+        };
+
+        assert_eq!(dispatch(cli).await, EXIT_SUCCESS);
+    }
     #[test]
     fn write_setup_hint_contains_key_instructions() {
         let mut buf = Vec::new();

@@ -1,6 +1,7 @@
 //! Clap schema for `red-cell-cli`: global flags and all subcommand enums.
 
 mod agent;
+mod ai;
 mod audit;
 mod listener;
 mod loot;
@@ -10,6 +11,7 @@ mod profile;
 mod server;
 
 pub use agent::AgentCommands;
+pub use ai::AiCommands;
 pub use audit::AuditCommands;
 pub use listener::ListenerCommands;
 pub use loot::{ExportFormat, LootCommands};
@@ -221,6 +223,19 @@ pub enum Commands {
     Audit {
         #[command(subcommand)]
         action: AuditCommands,
+    },
+    /// Operate the teamserver's built-in AI runtime.
+    ///
+    /// Examples:
+    ///   red-cell-cli ai status
+    ///   red-cell-cli ai run "列出在线 agent"
+    ///   red-cell-cli ai show <run-id>
+    ///   red-cell-cli ai confirm <run-id> --token <token>
+    ///   red-cell-cli ai cancel <run-id>
+    #[command(verbatim_doc_comment)]
+    Ai {
+        #[command(subcommand)]
+        action: AiCommands,
     },
     /// Start a persistent JSON-pipe session for long-running agent interactions.
     ///

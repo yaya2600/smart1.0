@@ -14,8 +14,8 @@ mod util;
 
 pub(crate) use agent_id::AgentId;
 pub(crate) use cli::{
-    AgentCommands, AuditCommands, ExportFormat, ListenerCommands, LootCommands, OperatorCommands,
-    PayloadCommands,
+    AgentCommands, AiCommands, AuditCommands, ExportFormat, ListenerCommands, LootCommands,
+    OperatorCommands, PayloadCommands,
 };
 
 fn main() {
