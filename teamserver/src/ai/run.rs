@@ -1,8 +1,9 @@
 //! AI run 状态机：内存态任务、事件流、取消与危险动作确认。
 //!
-//! 一次 run 对应“一句自然语言 + 一个操作员”。run 与事件流只在内存里存在，
-//! 进程重启即丢失；**会话历史**在绑定数据库后按 `session_id` 落盘，重启后
-//! 仍能恢复模型上下文。审计仍由内部工具走真实 REST 接口落库。
+//! 一次 run 对应“一句自然语言 + 一个操作员”。绑定数据库后，run 摘要、事件环
+//! 与待确认批次都写入 SQLite（见 [`super::run_store`]）；进程重启时未结束的
+//! run 统一标成 `suspended`，由操作员决定是否继续。会话历史按 `session_id`
+//! 落盘，重启后仍能恢复模型上下文。审计仍由内部工具走真实 REST 接口落库。
 //!
 //! 事件流用 `tokio::sync::broadcast`，master 通过 SSE 订阅；同时保留
 //! 最近 [`MAX_RUN_EVENTS`] 条事件，供轮询式客户端补拉。
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use red_cell_common::config::{AiConfig, AiProviderConfig, OperatorRole, Profile};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, RwLock, broadcast};
 use tracing::{info, warn};
@@ -26,7 +27,10 @@ use crate::ai::knowledge::{
     self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
 };
 use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
+use crate::ai::run_store::{PendingRecord, RunRecord, RunStore};
 use crate::ai::session::SessionApi;
+pub use crate::ai::state_machine::RunStatus;
+use crate::ai::state_machine::transition;
 use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::workspace;
 use crate::ai::types::{ChatMessage, ChatRole, MessageBlock, ToolCall};
@@ -106,31 +110,8 @@ impl DistillMode {
     }
 }
 
-/// run 状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunStatus {
-    /// 正在调用模型或执行工具。
-    Running,
-    /// 命中危险动作，等待人工确认。
-    WaitingConfirm,
-    /// 正常结束。
-    Done,
-    /// 失败结束。
-    Failed,
-    /// 用户取消或确认超时。
-    Cancelled,
-}
-
-impl RunStatus {
-    /// 是否已经结束。
-    pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
-    }
-}
-
 /// 一条 run 事件。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunEvent {
     /// 单调递增序号，用于 SSE 补拉去重。
     pub seq: u64,
@@ -140,7 +121,7 @@ pub struct RunEvent {
 }
 
 /// 事件正文。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunEventBody {
     /// 状态变化。
@@ -209,7 +190,7 @@ pub enum RunEventBody {
 }
 
 /// 待确认批次里的一项调用。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingCall {
     /// 工具名。
     tool: String,
@@ -239,7 +220,7 @@ struct PendingConfirm {
 }
 
 /// 状态快照里的待确认批次中的单项。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingItemView {
     /// 工具名。
     pub tool: String,
@@ -366,6 +347,14 @@ pub enum AiRunError {
     /// 当前状态不允许该操作。
     #[error("当前状态不允许该操作：{0}")]
     InvalidState(String),
+    /// 状态机拒绝了这次跃迁；`code` 稳定为 `INVALID_TRANSITION`。
+    #[error("非法状态跃迁：{from} -> {to}")]
+    InvalidTransition {
+        /// 跃迁前的状态。
+        from: RunStatus,
+        /// 被拒绝的目标状态。
+        to: RunStatus,
+    },
     /// 令牌无效或过期。
     #[error("确认令牌无效或已过期")]
     InvalidToken,
@@ -392,6 +381,8 @@ pub struct RunHandle {
     auto_approved: RwLock<HashSet<String>>,
     /// 唤醒确认等待与取消等待。
     notify: Notify,
+    /// run 持久化入口；未绑定数据库时为 None，只保留内存行为。
+    store: Option<RunStore>,
 }
 
 impl RunHandle {
@@ -518,20 +509,42 @@ impl RunHandle {
             .map(|(tool, args, summary)| PendingCall { tool, args, summary })
             .collect();
         let summary = batch_summary(&pending_calls);
-        let operator = {
+        let (operator, run_id, record, pending_record) = {
             let mut state = self.state.lock().await;
-            state.status = RunStatus::WaitingConfirm;
+            state.status = match transition(state.status, RunStatus::AwaitingApproval) {
+                Ok(next) => next,
+                Err(error) => {
+                    warn!(run_id = %state.run_id, %error, "进入待确认的跃迁被拒绝");
+                    RunStatus::AwaitingApproval
+                }
+            };
             state.updated_at_ms = confirm::now_ms();
             state.pending = Some(PendingConfirm {
                 token: token.clone(),
-                calls: pending_calls,
+                calls: pending_calls.clone(),
                 risk: risk.clone(),
                 expires_at_secs,
                 decision: None,
             });
-            state.operator.clone()
+            let pending_record = PendingRecord {
+                token: token.clone(),
+                // 序列化失败只在内存不可写时发生；退化成空批次，至少保留 run 状态。
+                calls_json: serde_json::to_string(&pending_calls)
+                    .unwrap_or_else(|_| "[]".to_owned()),
+                risk: risk.clone(),
+                expires_at_secs,
+            };
+            (state.operator.clone(), state.run_id.clone(), self.to_record(&state), pending_record)
         };
-        self.emit(RunEventBody::Status { status: RunStatus::WaitingConfirm }).await;
+        if let Some(store) = self.store.as_ref() {
+            if let Err(error) = store.save_run(&record).await {
+                warn!(%run_id, %error, "待确认 run 落库失败");
+            }
+            if let Err(error) = store.save_pending(&run_id, &pending_record).await {
+                warn!(%run_id, %error, "待确认批次落库失败");
+            }
+        }
+        self.emit(RunEventBody::Status { status: RunStatus::AwaitingApproval }).await;
         self.emit(RunEventBody::ConfirmRequest {
             token,
             summary,
@@ -567,16 +580,27 @@ impl RunHandle {
             }
         };
 
-        {
+        let target = if approved { RunStatus::Running } else { RunStatus::Cancelled };
+        let record = {
             let mut state = self.state.lock().await;
             state.pending = None;
-            state.status = if approved { RunStatus::Running } else { RunStatus::Cancelled };
+            state.status = match transition(state.status, target) {
+                Ok(next) => next,
+                Err(error) => {
+                    warn!(run_id = %state.run_id, %error, "确认结果的跃迁被拒绝");
+                    target
+                }
+            };
             state.updated_at_ms = confirm::now_ms();
+            self.to_record(&state)
+        };
+        self.save_record(record).await;
+        if let Some(store) = self.store.as_ref() {
+            if let Err(error) = store.clear_pending(&run_id).await {
+                warn!(%run_id, %error, "清除待确认批次失败");
+            }
         }
-        self.emit(RunEventBody::Status {
-            status: if approved { RunStatus::Running } else { RunStatus::Cancelled },
-        })
-        .await;
+        self.emit(RunEventBody::Status { status: target }).await;
         approved
     }
 
@@ -611,19 +635,122 @@ impl RunHandle {
     }
 
     /// 追加并广播一条事件。
+    ///
+    /// 事件同时写入 `ts_ai_run_events`，让 SSE 在 `Lagged` 或重连后按序号补拉。
+    /// 落库放到独立任务里：文本增量频率高，不能让它拖慢模型流式输出；
+    /// 序号在锁内分配，插入按主键去重，乱序到达也不会丢事件。
     async fn emit(&self, body: RunEventBody) {
-        let mut state = self.state.lock().await;
-        let seq = state.next_seq;
-        state.next_seq = state.next_seq.saturating_add(1);
-        state.updated_at_ms = confirm::now_ms();
-        let event = RunEvent { seq, body };
-        state.events.push(event.clone());
-        if state.events.len() > MAX_RUN_EVENTS {
-            let excess = state.events.len() - MAX_RUN_EVENTS;
-            state.events.drain(0..excess);
-        }
+        let (event, run_id) = {
+            let mut state = self.state.lock().await;
+            let seq = state.next_seq;
+            state.next_seq = state.next_seq.saturating_add(1);
+            state.updated_at_ms = confirm::now_ms();
+            let event = RunEvent { seq, body };
+            state.events.push(event.clone());
+            if state.events.len() > MAX_RUN_EVENTS {
+                let excess = state.events.len() - MAX_RUN_EVENTS;
+                state.events.drain(0..excess);
+            }
+            (event, state.run_id.clone())
+        };
         // 没有订阅者时 send 会返回 Err，属于正常情况。
-        let _ = self.events.send(event);
+        let _ = self.events.send(event.clone());
+        if let Some(store) = self.store.clone() {
+            match serde_json::to_string(&event.body) {
+                Ok(body_json) => {
+                    tokio::spawn(async move {
+                        if let Err(error) = store.append_event(&run_id, event.seq, &body_json).await
+                        {
+                            warn!(%run_id, seq = event.seq, %error, "AI run 事件落库失败");
+                        }
+                    });
+                }
+                Err(error) => warn!(%run_id, %error, "AI run 事件序列化失败，跳过落库"),
+            }
+        }
+    }
+
+    /// 把内存状态整理成一条可落库的记录。
+    fn to_record(&self, state: &RunState) -> RunRecord {
+        RunRecord {
+            run_id: state.run_id.clone(),
+            operator: state.operator.clone(),
+            session_id: state.session_id.clone(),
+            instruction: state.instruction.clone(),
+            provider: state.provider.clone(),
+            model: state.model.clone(),
+            status: state.status,
+            output: state.output.clone(),
+            error: state.error.clone(),
+            stop_reason: state.stop_reason.map(|reason| reason.as_str().to_owned()),
+            created_at_ms: state.created_at_ms,
+            updated_at_ms: state.updated_at_ms,
+            heartbeat_at_ms: confirm::now_ms(),
+        }
+    }
+
+    /// 落库；未绑定数据库或写入失败都只记日志，不打断 run。
+    async fn save_record(&self, record: RunRecord) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        if let Err(error) = store.save_run(&record).await {
+            warn!(run_id = %record.run_id, %error, "AI run 落库失败");
+        }
+    }
+
+    /// 校验状态机后写入新状态并落库。
+    ///
+    /// # Errors
+    ///
+    /// 跃迁不在状态机允许的边集合里时返回 [`AiRunError::InvalidTransition`]。
+    async fn set_status(&self, to: RunStatus) -> Result<(), AiRunError> {
+        let record = {
+            let mut state = self.state.lock().await;
+            let next = transition(state.status, to).map_err(|error| {
+                AiRunError::InvalidTransition { from: error.from, to: error.to }
+            })?;
+            state.status = next;
+            state.updated_at_ms = confirm::now_ms();
+            self.to_record(&state)
+        };
+        self.save_record(record).await;
+        Ok(())
+    }
+
+    /// 用数据库记录重建只读句柄；用于进程重启后查看历史 run。
+    fn from_record(
+        record: RunRecord,
+        events: Vec<RunEvent>,
+        pending: Option<PendingConfirm>,
+        store: Option<RunStore>,
+    ) -> Self {
+        let next_seq = events.last().map_or(0, |event| event.seq.saturating_add(1));
+        let (sender, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Self {
+            state: Mutex::new(RunState {
+                run_id: record.run_id,
+                operator: record.operator,
+                session_id: record.session_id,
+                instruction: record.instruction,
+                provider: record.provider,
+                model: record.model,
+                status: record.status,
+                created_at_ms: record.created_at_ms,
+                updated_at_ms: record.updated_at_ms,
+                output: record.output,
+                error: record.error,
+                stop_reason: record.stop_reason.as_deref().and_then(StopReason::parse),
+                pending,
+                events,
+                next_seq,
+            }),
+            events: sender,
+            cancelled: AtomicBool::new(false),
+            auto_approved: RwLock::new(HashSet::new()),
+            notify: Notify::new(),
+            store,
+        }
     }
 }
 
@@ -700,6 +827,8 @@ pub struct AiRuntime {
     chat_store: Option<ChatSessionStore>,
     /// 长期知识库；未绑定数据库时为 None，蒸馏与检索都不可用。
     knowledge_store: Option<KnowledgeStore>,
+    /// run 状态、事件与待确认批次的落库入口；未绑定数据库时为 None。
+    run_store: Option<RunStore>,
 }
 
 impl std::fmt::Debug for AiRuntime {
@@ -726,6 +855,7 @@ impl AiRuntime {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
             knowledge_store: None,
+            run_store: None,
         }
     }
 
@@ -737,6 +867,22 @@ impl AiRuntime {
     pub fn with_database(mut self, database: &crate::database::Database) -> Self {
         self.chat_store = Some(ChatSessionStore::new(database.pool().clone()));
         self.knowledge_store = Some(KnowledgeStore::new(database.pool().clone()));
+        let run_store = RunStore::new(database.pool().clone());
+        // 启动扫描：进程重启前还在跑的 run 一律降级为 suspended。
+        // 这里不重放任何工具调用，恢复动作留给 `.20` 的显式流程。
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let store = run_store.clone();
+            handle.spawn(async move {
+                match store.suspend_interrupted(confirm::now_ms()).await {
+                    Ok(0) => {}
+                    Ok(count) => {
+                        info!(count, "启动扫描：未结束的 AI run 已标记为 suspended");
+                    }
+                    Err(error) => warn!(%error, "启动扫描未结束 AI run 失败"),
+                }
+            });
+        }
+        self.run_store = Some(run_store);
         self
     }
 
@@ -858,6 +1004,7 @@ impl AiRuntime {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
             knowledge_store: None,
+            run_store: None,
         })
     }
 
@@ -1166,7 +1313,31 @@ impl AiRuntime {
             cancelled: AtomicBool::new(false),
             auto_approved: RwLock::new(HashSet::new()),
             notify: Notify::new(),
+            store: self.run_store.clone(),
         });
+
+        // 先落一行 run 摘要：即使进程在模型返回前崩溃，重启后也能看到这次请求。
+        if let Some(store) = self.run_store.as_ref() {
+            let now = confirm::now_ms();
+            let record = RunRecord {
+                run_id: run_id.clone(),
+                operator: operator.clone(),
+                session_id: session_id.clone(),
+                instruction: instruction.clone(),
+                provider: provider_name.clone(),
+                model: model_name.clone(),
+                status: RunStatus::Running,
+                output: String::new(),
+                error: None,
+                stop_reason: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+                heartbeat_at_ms: now,
+            };
+            if let Err(error) = store.save_run(&record).await {
+                warn!(%run_id, %error, "AI run 初始记录落库失败");
+            }
+        }
 
         {
             let mut runs = self.runs.write().await;
@@ -1252,7 +1423,7 @@ impl AiRuntime {
             if state.operator != operator {
                 return Err(AiRunError::Forbidden);
             }
-            if state.status != RunStatus::WaitingConfirm {
+            if state.status != RunStatus::AwaitingApproval {
                 return Err(AiRunError::InvalidState(format!("{:?}", state.status)));
             }
             let Some(pending) = state.pending.as_ref() else {
@@ -1293,14 +1464,74 @@ impl AiRuntime {
                 return Err(AiRunError::Forbidden);
             }
         }
+        let previous = handle.status().await;
         handle.cancel();
         handle.decide(false).await;
+        // 内存中的 run 由 drive 收尾；suspended/queued 没有后台任务，必须这里落终态。
+        if matches!(previous, RunStatus::Suspended | RunStatus::Queued)
+            && let Err(error) = handle.set_status(RunStatus::Cancelled).await
+        {
+            warn!(run_id, %error, "取消挂起的 run 时状态跃迁失败");
+        }
         Ok(handle.snapshot(None).await)
     }
 
-    /// 取 run 句柄。
+    /// 取 run 句柄；内存里没有时从数据库重建只读句柄。
+    ///
+    /// 重启后内存表必然为空。此时仍要能查询历史 run 的快照与事件，
+    /// 否则 master 刷新一次就只剩“run 不存在”。
     async fn handle(&self, run_id: &str) -> Result<Arc<RunHandle>, AiRunError> {
-        self.runs.read().await.get(run_id).cloned().ok_or(AiRunError::NotFound)
+        if let Some(handle) = self.runs.read().await.get(run_id).cloned() {
+            return Ok(handle);
+        }
+        let Some(store) = self.run_store.as_ref() else {
+            return Err(AiRunError::NotFound);
+        };
+        let record = store
+            .load_run(run_id)
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))?
+            .ok_or(AiRunError::NotFound)?;
+
+        let raw_events = store
+            .load_events(run_id, None)
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))?;
+        let mut events = Vec::with_capacity(raw_events.len());
+        for raw in raw_events {
+            match serde_json::from_str::<RunEventBody>(&raw.body_json) {
+                Ok(body) => events.push(RunEvent { seq: raw.seq, body }),
+                Err(error) => {
+                    warn!(run_id, seq = raw.seq, %error, "AI run 事件 JSON 损坏，跳过");
+                }
+            }
+        }
+
+        let pending = match store.load_pending(run_id).await {
+            Ok(Some(pending)) => {
+                match serde_json::from_str::<Vec<PendingCall>>(&pending.calls_json) {
+                    Ok(calls) if !calls.is_empty() => Some(PendingConfirm {
+                        token: pending.token,
+                        calls,
+                        risk: pending.risk,
+                        expires_at_secs: pending.expires_at_secs,
+                        decision: None,
+                    }),
+                    Ok(_) => None,
+                    Err(error) => {
+                        warn!(run_id, %error, "待确认批次 JSON 损坏，忽略");
+                        None
+                    }
+                }
+            }
+            Ok(None) => None,
+            Err(error) => {
+                warn!(run_id, %error, "读取待确认批次失败");
+                None
+            }
+        };
+
+        Ok(Arc::new(RunHandle::from_record(record, events, pending, Some(store.clone()))))
     }
 }
 
@@ -1584,7 +1815,7 @@ async fn drive(
                 stop_reason = result.stop_reason.as_str(),
                 "AI run 完成"
             );
-            (RunStatus::Done, result.text, None, Some(result.stop_reason))
+            (RunStatus::Completed, result.text, None, Some(result.stop_reason))
         }
         Ok(Err(error)) => {
             let stop_reason = error.stop_reason();
@@ -1642,11 +1873,20 @@ async fn drive(
 
     {
         let mut state = handle.state.lock().await;
-        state.status = status;
+        state.status = match transition(state.status, status) {
+            Ok(next) => next,
+            Err(error) => {
+                warn!(run_id = %run_id, %error, "终态跃迁被拒绝，强制写入终态");
+                status
+            }
+        };
         state.output = output.clone();
         state.error = error.clone();
         state.stop_reason = stop_reason;
         state.updated_at_ms = confirm::now_ms();
+        let record = handle.to_record(&state);
+        drop(state);
+        handle.save_record(record).await;
     }
     handle.emit(RunEventBody::Status { status }).await;
     if let Some(message) = error {
@@ -1672,9 +1912,14 @@ const fn auto_distill_mode(status: RunStatus, enabled: bool) -> Option<DistillMo
         return None;
     }
     match status {
-        RunStatus::Done => Some(DistillMode::Success),
+        RunStatus::Completed => Some(DistillMode::Success),
         RunStatus::Failed => Some(DistillMode::Failure),
-        RunStatus::Running | RunStatus::WaitingConfirm | RunStatus::Cancelled => None,
+        // 其余状态要么还没结束，要么是操作员主动终止，都不适合沉淀经验。
+        RunStatus::Queued
+        | RunStatus::Running
+        | RunStatus::AwaitingApproval
+        | RunStatus::Suspended
+        | RunStatus::Cancelled => None,
     }
 }
 
@@ -1787,7 +2032,7 @@ fn error_code(status: RunStatus) -> &'static str {
     match status {
         RunStatus::Cancelled => "CANCELLED",
         RunStatus::Failed => "RUN_FAILED",
-        RunStatus::Running | RunStatus::WaitingConfirm | RunStatus::Done => "RUN_ENDED",
+        _ => "RUN_ENDED",
     }
 }
 
@@ -2119,11 +2364,11 @@ mod tests {
     /// 只有成功与失败回合进入蒸馏；取消、等待确认和运行中都不蒸馏。
     #[test]
     fn auto_distill_covers_done_and_failed_only() {
-        assert_eq!(auto_distill_mode(RunStatus::Done, true), Some(DistillMode::Success));
+        assert_eq!(auto_distill_mode(RunStatus::Completed, true), Some(DistillMode::Success));
         assert_eq!(auto_distill_mode(RunStatus::Failed, true), Some(DistillMode::Failure));
         assert_eq!(auto_distill_mode(RunStatus::Cancelled, true), None);
-        assert_eq!(auto_distill_mode(RunStatus::WaitingConfirm, true), None);
-        assert_eq!(auto_distill_mode(RunStatus::Done, false), None);
+        assert_eq!(auto_distill_mode(RunStatus::AwaitingApproval, true), None);
+        assert_eq!(auto_distill_mode(RunStatus::Completed, false), None);
     }
 
     /// 失败回合即使模型返回 fact，也必须落成 lesson。
@@ -2205,6 +2450,7 @@ mod tests {
             cancelled: AtomicBool::new(false),
             auto_approved: RwLock::new(HashSet::new()),
             notify: Notify::new(),
+            store: None,
         });
         runtime.runs.write().await.insert("run-owner".to_owned(), handle);
 

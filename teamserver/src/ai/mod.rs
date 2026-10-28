@@ -12,7 +12,9 @@ pub mod knowledge;
 pub mod provider;
 pub mod results;
 pub mod run;
+pub mod run_store;
 pub mod session;
+pub mod state_machine;
 pub mod stop_reason;
 pub mod tools;
 pub mod types;
@@ -29,9 +31,10 @@ pub use knowledge::{
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run::{
     AiProviderStatus, AiRunError, AiRuntime, AiStatusView, RunEvent, RunEventBody, RunSnapshot,
-    RunStatus,
 };
+pub use run_store::{PendingRecord, RunEventRecord, RunRecord, RunStore};
 pub use session::SessionApi;
+pub use state_machine::{RunStatus, TransitionError, transition};
 pub use stop_reason::StopReason;
 pub use types::{ToolContent, ToolDefinition, ToolError, ToolOutcome, content_to_json};
 #[cfg(test)]

@@ -3,8 +3,22 @@
 // 事件是串行增量，前端只做「按 seq 去重 + 顺序应用」，不推断模型意图；
 // 最终文本以 done 事件里的 output 为准，避免流式增量丢字。
 
-/** run 状态；与 `RunStatus` 的 snake_case 序列化一致。 */
-export type RunStatus = "running" | "waiting_confirm" | "done" | "failed" | "cancelled";
+/**
+ * run 状态；与 `RunStatus` 的 snake_case 序列化一致。
+ *
+ * `waiting_confirm` / `done` 是升级前的旧编码，保留它们是为了让本地缓存的
+ * 历史快照仍能读回；新服务端分别输出 `awaiting_approval` / `completed`。
+ */
+export type RunStatus =
+  | "queued"
+  | "running"
+  | "awaiting_approval"
+  | "suspended"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "waiting_confirm"
+  | "done";
 
 /**
  * run 的停止原因；老服务端不返回该字段。

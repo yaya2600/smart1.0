@@ -1,13 +1,12 @@
 //! run 停止原因（M2 `.14`）。
 //!
-//! `RunStatus` 只有 Running / WaitingConfirm / Done / Failed / Cancelled 五态，
-//! 直接加状态会破坏多处穷举匹配与前端联合类型。停止原因单独放在
-//! `stop_reason` 字段里：状态回答“结果如何”，停止原因回答“为什么停”。
+//! 状态（`RunStatus`）回答“结果如何”，停止原因回答“为什么停”。两者分开，
+//! 前端既能按状态渲染按钮，又能按停止原因提示调参，不必为每种原因加状态。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 一次 run 的停止原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
     /// 模型主动给出最终答复，正常收尾。
@@ -41,6 +40,22 @@ impl StopReason {
             Self::ProviderError => "provider_error",
             Self::Cancelled => "cancelled",
             Self::ConfirmDenied => "confirm_denied",
+        }
+    }
+
+    /// 从持久化编码解析；未知值返回 `None`，由调用方决定降级方式。
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "completed" => Some(Self::Completed),
+            "max_turns" => Some(Self::MaxTurns),
+            "max_tokens" => Some(Self::MaxTokens),
+            "max_wallclock" => Some(Self::MaxWallclock),
+            "loop_detected" => Some(Self::LoopDetected),
+            "provider_error" => Some(Self::ProviderError),
+            "cancelled" => Some(Self::Cancelled),
+            "confirm_denied" => Some(Self::ConfirmDenied),
+            _ => None,
         }
     }
 

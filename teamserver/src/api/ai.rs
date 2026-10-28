@@ -403,6 +403,7 @@ fn ai_error_response(error: AiRunError) -> Response {
         AiRunError::NotFound => (StatusCode::NOT_FOUND, "run_not_found"),
         AiRunError::Forbidden => (StatusCode::FORBIDDEN, "run_forbidden"),
         AiRunError::InvalidState(_) => (StatusCode::CONFLICT, "invalid_run_state"),
+        AiRunError::InvalidTransition { .. } => (StatusCode::CONFLICT, "invalid_run_transition"),
         AiRunError::InvalidToken => (StatusCode::BAD_REQUEST, "invalid_confirm_token"),
         AiRunError::InvalidSessionId(_) => (StatusCode::BAD_REQUEST, "invalid_session_id"),
         AiRunError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "ai_internal"),
@@ -417,10 +418,12 @@ mod tests {
 
     #[test]
     fn terminal_status_is_stable() {
-        assert!(RunStatus::Done.is_terminal());
+        assert!(RunStatus::Completed.is_terminal());
         assert!(RunStatus::Failed.is_terminal());
         assert!(RunStatus::Cancelled.is_terminal());
         assert!(!RunStatus::Running.is_terminal());
-        assert!(!RunStatus::WaitingConfirm.is_terminal());
+        assert!(!RunStatus::AwaitingApproval.is_terminal());
+        assert!(!RunStatus::Queued.is_terminal());
+        assert!(!RunStatus::Suspended.is_terminal());
     }
 }

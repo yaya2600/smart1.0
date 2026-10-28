@@ -27,15 +27,19 @@ const STALE_START_MESSAGE = "上次关闭程序时这条指令还没有启动完
 
 /** 可以安全落盘的状态集合；用于过滤被手改坏的 JSON。 */
 const RUN_STATUSES: readonly RunStatus[] = [
+  "queued",
   "running",
+  "awaiting_approval",
   "waiting_confirm",
+  "suspended",
+  "completed",
   "done",
   "failed",
   "cancelled",
 ];
 
 /** 已有终态的状态集合；用于判断占位轮次是否需要改成失败。 */
-const TERMINAL_STATUSES: readonly RunStatus[] = ["done", "failed", "cancelled"];
+const TERMINAL_STATUSES: readonly RunStatus[] = ["completed", "done", "failed", "cancelled"];
 
 /** 一轮对话在前端的完整状态：用户指令 + 服务端 run 快照。 */
 export interface ChatTurn {

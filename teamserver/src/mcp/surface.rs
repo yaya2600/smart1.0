@@ -298,7 +298,7 @@ async fn wait_for_run(
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let snapshot = ai.snapshot(run_id, operator, None).await.map_err(ai_error)?;
-        if snapshot.status.is_terminal() || snapshot.status == RunStatus::WaitingConfirm {
+        if snapshot.status.is_terminal() || snapshot.status == RunStatus::AwaitingApproval {
             return Ok(snapshot);
         }
         if tokio::time::Instant::now() >= deadline {
@@ -333,6 +333,7 @@ fn ai_error(error: crate::ai::AiRunError) -> ToolError {
         AiRunError::InvalidState(_) => "INVALID_RUN_STATE",
         AiRunError::InvalidToken => "INVALID_CONFIRM_TOKEN",
         AiRunError::InvalidSessionId(_) => "INVALID_SESSION_ID",
+        AiRunError::InvalidTransition { .. } => "INVALID_TRANSITION",
         AiRunError::Internal(_) => "AI_INTERNAL",
     };
     ToolError::new(code, error.to_string())
