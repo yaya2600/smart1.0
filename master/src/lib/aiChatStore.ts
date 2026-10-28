@@ -331,6 +331,15 @@ function persistNow(): void {
   }
 }
 
+/** 采用服务端返回的会话 ID；服务端可能新生成或规范化 ID。 */
+function adoptServerSessionId(conversationId: string, serverSessionId: string): void {
+  const next = serverSessionId.trim();
+  if (!next) return;
+  const current = findConversation(conversationId);
+  if (current === null || current.sessionId === next) return;
+  updateConversation(conversationId, (conversation) => ({ ...conversation, sessionId: next }));
+}
+
 /** 替换指定会话；找不到时保持原状态，避免异步回包误建已删除会话。 */
 function updateConversation(
   conversationId: string,
@@ -378,6 +387,7 @@ async function pollRun(
     // 本地已经到终态时，忽略迟到的旧轮询结果，避免状态倒退。
     if (isTerminal(current.state.status) && !isTerminal(snapshot.status)) return;
 
+    adoptServerSessionId(conversationId, snapshot.session_id);
     const nextState = applySnapshot(current.state, snapshot);
     updateTurn(
       conversationId,
@@ -534,6 +544,8 @@ export async function sendAiInstruction(): Promise<void> {
 
   try {
     const snapshot = await startAiRun(instruction, sessionId, provider.id, model);
+    // 服务端可能生成或规范化 session_id；后续轮次必须沿用同一个 ID。
+    adoptServerSessionId(conversationId, snapshot.session_id);
     const initialState = applySnapshot(emptyState(), snapshot);
     updateTurn(
       conversationId,

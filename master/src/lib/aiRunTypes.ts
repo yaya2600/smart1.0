@@ -66,6 +66,8 @@ export interface RunSnapshot {
   run_id: string;
   /** 发起操作员。 */
   operator: string;
+  /** 会话 ID；服务端生成或沿用客户端传入的 ID。 */
+  session_id: string;
   /** 原始指令。 */
   instruction: string;
   /** 实际使用的供应商 ID（profile 里的 `Providers[].Id`）。 */

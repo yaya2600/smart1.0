@@ -33,6 +33,7 @@ function snapshot(overrides: Partial<RunSnapshot>): RunSnapshot {
   return {
     run_id: "run_1",
     operator: "tester",
+    session_id: "session_1",
     instruction: "列出 agent",
     provider: "deepseek",
     model: "deepseek-chat",

@@ -7,7 +7,8 @@
 // 1. 没有任何自动批准路径，也不会轮询后自动确认；
 // 2. 确认令牌只在内存里传递，不显示、不写日志、不落 localStorage；
 // 3. 「本次任务内同类不再询问」只作用于当前 run，换 run 或重启即失效；
-// 4. 令牌过期或用户关闭弹窗后，服务端等待上限到达即按取消处理。
+// 4. 令牌过期或用户关闭弹窗后，服务端等待上限到达即按取消处理；
+// 5. 危险模式只做关键词提醒，可能漏判，不是安全边界。
 import { useEffect, useState } from "react";
 import { confirmAiRun, formatCountdown, riskLabel } from "../lib/aiRun";
 import type { PendingView, RunSnapshot } from "../lib/aiRunTypes";
@@ -117,6 +118,10 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
             <IconClose className="i-16" />
           </button>
         </div>
+
+        <p className="approval-hint" role="note">
+          关键词提醒可能漏掉等价写法；它不是安全边界，请核对完整命令与目标。
+        </p>
 
         <div className="approval-meta">
           <div>

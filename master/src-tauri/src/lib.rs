@@ -129,7 +129,7 @@ pub fn run() {
         return;
     };
 
-    tauri::Builder::default()
+    let runtime = tauri::Builder::default()
         .manage(api::ConnectionState::default())
         .invoke_handler(tauri::generate_handler![
             api::save_connection,
@@ -163,6 +163,11 @@ pub fn run() {
             build_main_window(app.handle())?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Tauri 运行时启动失败");
+        .run(tauri::generate_context!());
+
+    // 事件循环退出即启动失败：不让 panic 带走日志，明确记录后返回稳定退出码。
+    if let Err(error) = runtime {
+        tracing::error!(%error, "Tauri 运行时启动失败");
+        std::process::exit(1);
+    }
 }

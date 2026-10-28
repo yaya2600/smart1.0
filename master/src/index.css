@@ -2159,6 +2159,11 @@ svg { display: block; }
 .approval-block-title { font-size: 10px; font-weight: 700; letter-spacing: .04em; color: var(--text-2); }
 .approval-summary { margin: 13px 20px 0; }
 .approval-summary p { margin: 5px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--text-2); overflow-wrap: anywhere; }
+.approval-hint {
+  margin: 12px 20px 0; padding: 8px 10px;
+  border: 1px solid #f2e0bb; border-radius: 8px; background: var(--amber-soft);
+  font-size: 10.5px; line-height: 1.5; color: var(--amber); overflow-wrap: anywhere;
+}
 .approval-error {
   margin: 12px 20px 0; padding: 9px 10px;
   border: 1px solid var(--red-line); border-radius: 8px; background: var(--red-soft);

@@ -3,8 +3,8 @@
 - 审计日期：2026-10-28
 - 审计基线：`main` @ `d0cc5e3`（工作区干净，与 origin 同步）
 - 范围：`teamserver/`、`common/`、`client-cli/`、`client/`、`master/`（Tauri 2 + React）、`agent/phantom/`、`agent/specter/`；`agent/demon/` 为冻结的上游拷贝，仅做只读抽查
-- 方法：静态阅读 + 路由/权限矩阵脚本比对 + 已有质量门产物（`.artifacts/clippy-audit.txt`、`.artifacts/clippy-lib.txt`）+ 前端 211 项单测基线
-- 说明：本次未修改任何业务代码，只新增本报告
+- 方法：静态阅读 + 路由/权限矩阵脚本比对 + 质量门产物（`.artifacts/clippy-audit.txt`、`.artifacts/clippy-lib.txt`、整改后 `.artifacts/clippy-all-current.txt`、`.artifacts/clippy-master-current.txt`）+ 前端 211 项单测基线
+- 说明：审计当时未修改业务代码；整改结果见 §8 与 §12，整改后基线为 `main` 最新提交（`git log -1`）
 
 ## 1. 结论摘要
 
@@ -211,25 +211,22 @@ curl -k "https://<TEAMSERVER>:50000/api/v1/ai/runs/<RUN_ID>" -H "x-api-key: <ANA
 
 ## 8. 质量门现状
 
+整改后（2026-10-28）实测：
+
 | 检查 | 结果 | 证据 |
 |---|---|---|
-| `cargo clippy`（lib） | exit 0，70 warning（多为 `collapsible_if`） | `.artifacts/clippy-lib.txt` |
-| `cargo clippy --all-targets` | **exit 101，10 error**，全在 `red-cell-common` 测试代码违反 `unwrap_used="deny"` | `.artifacts/clippy-audit.txt` |
-| 前端 `pnpm test` | 211 passed / 0 failed | 上一轮运行记录 |
-| 工作区 | 干净，HEAD `d0cc5e3` | `git status` |
+| `cargo fmt -p red-cell -- --check` | exit 0 | 本次运行 |
+| `cargo clippy -p red-cell --lib --all-targets` | exit 0（仅既有 warning，无 error） | `.artifacts/clippy-all-current.txt` |
+| `cargo clippy -p master --lib --all-targets` | exit 0 | `.artifacts/clippy-master-current.txt` |
+| `cargo test -p red-cell --lib` | 3038 passed / 0 failed | 本次运行（`--test-threads=1`） |
+| `cargo test -p red-cell --bin red-cell` | 68 passed / 0 failed | 本次运行（`--test-threads=1`） |
+| 前端 `pnpm exec tsc --noEmit` | exit 0 | 本次运行 |
+| 前端 `pnpm test` | 211 passed / 0 failed | 本次运行 |
 
-clippy 报错位置（均为测试代码）：
+说明：
 
-```
-common/src/agent_protocol.rs:538
-common/src/crypto/agent_transport/tests.rs:854,855
-common/src/crypto/ecdh/tests.rs:123
-common/src/crypto/ws_hmac.rs:179,187
-common/src/demon/commands.rs:543,545,546
-common/src/operator/operators.rs:55
-```
-
-结论：AGENTS.md 的"提交前 clippy"目前只对 lib 成立；`--all-targets` 是红的。建议要么在测试模块上 `#[allow(clippy::unwrap_used)]`，要么把测试代码排除出该 lint。
+- 原报告 `cargo clippy --all-targets` 的 10 处 `unwrap_used` 告警，已由 `dcac6f7` 在测试模块上放开该 lint 后清零。
+- 追加 `-D warnings` 仍会失败：原因是 `common/` 里 7 处既有 `collapsible_if` / `manual_is_multiple_of` / `chunks_exact_to_as_chunks` 告警。这些不在本次审计条目内，未改动，避免夹带无关重构。
 
 ## 9. 未覆盖范围
 
@@ -247,11 +244,7 @@ common/src/operator/operators.rs:55
 4. **下周**：P2-2 上传配额、P2-3 MCP body 上限、P2-5 lints 继承。
 5. **随手**：P2-1 文档标注、P2-4 补守卫、P3-1/P3-2。
 
----
-
-审计人：Codex（自动审计）
-证据基线：`d0cc5e3`；本文所有行号均对应该提交
-## 9. 问题登记（beads）
+## 11. 问题登记（beads）
 
 | 等级 | issue | 标题 |
 |---|---|---|
@@ -264,5 +257,28 @@ common/src/operator/operators.rs:55
 | P2 | `red-cell-c2-sftrg` | lints 未继承到 master/specter/phantom |
 | P2 | `red-cell-c2-yb27i` | cargo clippy --all-targets 因测试代码 unwrap_used 失败 |
 | P2 | `red-cell-c2-0n5q5` | /ai/status 守卫、危险命令黑名单标注、命令日志掩码 |
+| P3 | `red-cell-c2-jdues` | master 启动失败走 panic，未记录错误并以非零码退出 |
 
 P0 与既有 `red-cell-c2-rmpuo`（工作区路径校验与审批凭证作用域接入执行路径）相关，实施时可一并处理。
+
+## 12. 整改记录（2026-10-28）
+
+| issue | 提交 | 内容 |
+|---|---|---|
+| `red-cell-c2-o8c0n` | `eee0924` | AI 端点补 RBAC，工具权限跟随发起者角色 |
+| `red-cell-c2-sxmbz` | `eee0924` | AI run 快照与事件流按操作员归属校验 |
+| `red-cell-c2-1pteo` | `2849d5c` | AI 会话历史按操作员隔离 |
+| `red-cell-c2-90e8k` | `55b721a` | master CSP、本地文件白名单、API key 迁系统凭证库 |
+| `red-cell-c2-qdoh5` | `25c8d39` | 上传会话大小/并发/临时空间配额 |
+| `red-cell-c2-d76k3` | `e0ad824` | MCP 请求体按工具分级（普通 RPC 1 MiB，file_transfer 8 MiB） |
+| `red-cell-c2-sftrg` | `dcac6f7` | specter/phantom/master 继承 workspace lints |
+| `red-cell-c2-yb27i` | `dcac6f7` | 测试代码放开 `unwrap_used`，`clippy --all-targets` 转绿 |
+| `red-cell-c2-0n5q5` | 本次整改提交 | 危险命令边界标注、命令日志掩码，子进程测试隔离 `RUST_LOG` |
+| `red-cell-c2-jdues` | 本次整改提交 | master 启动失败改 `tracing::error` + `exit(1)`，不再 panic |
+
+`red-cell-c2-rmpuo` 仍为 OPEN：它引用的 `ai-core` crate 已在 `9817a4c` 删除，`scope::CredentialScope` 不再存在；当前 `confirm.rs` 的无状态 HMAC 批量令牌已绑定 run_id / tool / 参数哈希 / operator / 过期时间。该条需按现状改写或关闭后再决定，本轮未擅自结案。
+
+---
+
+审计人：Codex（自动审计）
+证据基线：`d0cc5e3`；本文所有行号均对应该提交

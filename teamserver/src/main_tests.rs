@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    Cli, build_tls_config, first_resolved_addr, load_or_create_master_key, load_profile,
-    profile_listener_names, resolve_bind_addr, resolve_database_path, run_shutdown_sequence,
-    start_new_profile_listeners, tls_subject_alt_names,
+    Cli, CliCommand, build_tls_config, first_resolved_addr, load_or_create_master_key,
+    load_profile, profile_listener_names, resolve_bind_addr, resolve_database_path,
+    run_shutdown_sequence, start_new_profile_listeners, tls_subject_alt_names,
 };
 use axum::extract::FromRef;
 use axum_server::Handle;
@@ -22,10 +22,16 @@ use red_cell_common::tls::{TlsKeyAlgorithm, generate_self_signed_tls_identity};
 use tempfile::NamedTempFile;
 
 #[test]
-fn cli_requires_profile_argument() {
-    let result = Cli::try_parse_from(["red-cell"]);
+fn cli_allows_omitting_profile_for_mcp_stdio() {
+    // profile 自 mcp-stdio 子命令加入后变成 Option：解析阶段允许省略，
+    // 非 mcp-stdio 路径由 main 在运行期显式报错（见 main.rs 的 ok_or_else）。
+    let cli = Cli::try_parse_from(["red-cell"]).expect("裸启动应该能通过参数解析");
+    assert!(cli.profile.is_none());
+    assert!(cli.command.is_none());
 
-    assert!(result.is_err());
+    let cli = Cli::try_parse_from(["red-cell", "mcp-stdio"]).expect("mcp-stdio 不需要 profile");
+    assert!(cli.profile.is_none());
+    assert!(matches!(cli.command, Some(CliCommand::McpStdio { .. })));
 }
 
 #[test]
@@ -34,7 +40,7 @@ fn cli_parses_profile_and_debug_flag() {
         .expect("CLI arguments should parse");
 
     assert!(cli.debug);
-    assert_eq!(cli.profile.to_string_lossy(), "teamserver.yaotl");
+    assert_eq!(cli.profile.as_deref(), Some(Path::new("teamserver.yaotl")));
     assert!(cli.database.is_none());
 }
 
@@ -747,9 +753,9 @@ async fn startup_fails_when_new_http_profile_listener_cannot_bind() {
     let http = listeners.summary("http").await.expect("http listener should exist");
     assert_eq!(http.state.status, ListenerStatus::Error);
     assert!(
-        http.state.last_error.as_deref().is_some_and(|message| {
-            message.contains("failed to bind") && message.to_lowercase().contains("already in use")
-        }),
+        // 只校验稳定前缀：底层 OS 文案随语言/平台变化（中文 Windows 为“通常每个套接字地址…”，
+        // 英文为 “only one usage of each socket address…”），匹配固定英文会在非英文环境误报。
+        http.state.last_error.as_deref().is_some_and(|message| message.contains("failed to bind")),
         "expected bind error, got {:?}",
         http.state.last_error
     );
@@ -812,9 +818,9 @@ async fn startup_fails_when_restored_http_listener_cannot_bind() {
     let http = listeners.summary("http").await.expect("http listener should exist");
     assert_eq!(http.state.status, ListenerStatus::Error);
     assert!(
-        http.state.last_error.as_deref().is_some_and(|message| {
-            message.contains("failed to bind") && message.to_lowercase().contains("already in use")
-        }),
+        // 只校验稳定前缀：底层 OS 文案随语言/平台变化（中文 Windows 为“通常每个套接字地址…”，
+        // 英文为 “only one usage of each socket address…”），匹配固定英文会在非英文环境误报。
+        http.state.last_error.as_deref().is_some_and(|message| message.contains("failed to bind")),
         "expected bind error, got {:?}",
         http.state.last_error
     );

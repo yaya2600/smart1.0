@@ -68,7 +68,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: TOOL_AGENT_EXEC,
-            description: "在指定 agent 上执行命令或整段脚本，返回 stdout / stderr / exit_code。command 传 `screenshot` 时直接抓屏并返回图片。",
+            description: "在指定 agent 上执行命令或整段脚本，返回 stdout / stderr / exit_code。command 传 `screenshot` 时直接抓屏并返回图片。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。",
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -206,7 +206,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_WORKSPACE_SHELL,
-            description: "在 teamserver 所在机器执行 shell 命令（sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认。",
+            description: "在 teamserver 所在机器执行 shell 命令（sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。",
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,

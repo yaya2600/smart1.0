@@ -137,6 +137,12 @@ MCP 直连路径没有 run、没有服务端规划，每次工具调用就是一
 
 只对破坏性动作确认，其余直接执行。判据复用 `ai-core/src/command_risk.rs`。
 
+**边界说明**：这里的危险模式匹配是防误触提示，不是安全边界。它按小写子串
+匹配，`rm -r -f`、`rm --recursive --force`、`find -delete`、
+`python -c "import shutil; shutil.rmtree(...)"`、变量拼接和 `$IFS` 都可能绕过；
+未命中也不代表命令安全。真正的约束来自发起者角色、teamserver 进程权限、审计
+记录和部署隔离。文档与界面不得暗示“确认过就安全”。
+
 | 需要确认 | 直接执行 |
 |---|---|
 | `agent_exec` 命中删除 / 格式化 / 关机 / 改启动项 / 停服务 / 杀进程 / 清日志 | 普通命令、`screenshot` |
