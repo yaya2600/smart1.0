@@ -11,6 +11,7 @@ import { apiGetJson, apiSendJson } from "./apiClient.ts";import { parseHttpError
 import type {
   AiProvider,
   AiStatus,
+  AiToolCall,
   ChatRunState,
   PendingView,
   RunEvent,
@@ -174,6 +175,42 @@ export async function cancelAiRun(runId: string): Promise<RunSnapshot> {
 }
 
 /** 是否终态。 */
+/**
+ * 从挂起的 run 恢复：服务端会新建一次 run，沿用旧会话与指令。
+ * 旧 run 里未回填的工具调用不会被重放。
+ */
+export async function resumeAiRun(runId: string): Promise<RunSnapshot> {
+  return apiSendJson<RunSnapshot>(
+    "POST",
+    `/api/v1/ai/runs/${encodeURIComponent(runId)}/resume`,
+  );
+}
+
+/**
+ * 列出需要人工处置的工具调用（状态 unknown/pending/running/abandoned）。
+ * 崩溃恢复后先调用它，再决定重试或放弃。
+ */
+export async function listAiToolCalls(runId: string): Promise<AiToolCall[]> {
+  const payload = await apiGetJson<{ calls: AiToolCall[] }>(
+    `/api/v1/ai/runs/${encodeURIComponent(runId)}/tool-calls`,
+  );
+  return payload.calls ?? [];
+}
+
+/** 人工处置一条未知调用：retry 允许重试，abandon 放弃。 */
+export async function resolveAiToolCall(
+  runId: string,
+  callId: string,
+  action: "retry" | "abandon",
+): Promise<AiToolCall[]> {
+  const payload = await apiSendJson<{ calls: AiToolCall[] }>(
+    "POST",
+    `/api/v1/ai/runs/${encodeURIComponent(runId)}/tool-calls/${encodeURIComponent(callId)}`,
+    { action },
+  );
+  return payload.calls ?? [];
+}
+
 export function isTerminal(status: RunStatus): boolean {
   return status === "done" || status === "failed" || status === "cancelled";
 }

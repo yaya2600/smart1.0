@@ -63,6 +63,42 @@ pub(crate) struct ConfirmRequest {
     pub scope: Option<String>,
 }
 
+/// 人工处置工具调用的请求体。
+#[derive(Debug, Deserialize)]
+pub(crate) struct ResolveToolCallRequest {
+    /// `retry` 允许重试；`abandon` 放弃该调用。
+    pub action: String,
+}
+
+/// 返回给界面的工具调用视图；哈希等内部字段不暴露。
+#[derive(Debug, serde::Serialize)]
+struct ToolCallView {
+    /// 调用 ID。
+    call_id: String,
+    /// 工具名。
+    tool: String,
+    /// 持久化状态。
+    status: String,
+    /// 占位时间（Unix 毫秒）。
+    started_at_ms: u64,
+    /// 完成时间；未回填为 null。
+    finished_at_ms: Option<u64>,
+}
+
+/// 把持久化记录转成界面视图。
+fn tool_call_views(records: Vec<crate::ai::run_store::ToolCallRecord>) -> Vec<ToolCallView> {
+    records
+        .into_iter()
+        .map(|record| ToolCallView {
+            call_id: record.call_id,
+            tool: record.tool,
+            status: record.status.as_str().to_owned(),
+            started_at_ms: record.started_at_ms,
+            finished_at_ms: record.finished_at_ms,
+        })
+        .collect()
+}
+
 /// `POST /ai/runs`：启动一次后台 run。
 pub(crate) async fn start_run(
     State(state): State<TeamserverState>,
@@ -297,6 +333,80 @@ pub(crate) async fn confirm_run(
     }
 }
 
+/// `POST /ai/runs/{run_id}/resume`：从挂起状态恢复。
+///
+/// 恢复会新建一次 run，沿用旧 run 的会话与指令；旧 run 的未知调用不会重放。
+pub(crate) async fn resume_run(
+    State(state): State<TeamserverState>,
+    access: TaskAgentApiAccess,
+    Extension(credential): Extension<SessionCredential>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Path(run_id): Path<String>,
+) -> Response {
+    let client_ip = connect_info
+        .map_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)), |Extension(ConnectInfo(addr))| addr);
+    let session = SessionApi::new(
+        api_routes(state.api.clone().with_auth_service(state.auth.clone()))
+            .with_state(state.clone()),
+        client_ip,
+        credential,
+    );
+    match state.api.ai_runtime().resume(&run_id, &access.key_id, access.role, session).await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `GET /ai/runs/{run_id}/tool-calls`：列出待人工处置的工具调用。
+pub(crate) async fn list_tool_calls(
+    State(state): State<TeamserverState>,
+    access: ReadApiAccess,
+    Path(run_id): Path<String>,
+) -> Response {
+    match state.api.ai_runtime().unresolved_tool_calls(&run_id, &access.key_id).await {
+        Ok(calls) => {
+            Json(json!({ "run_id": run_id, "calls": tool_call_views(calls) })).into_response()
+        }
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `POST /ai/runs/{run_id}/tool-calls/{call_id}`：人工重试或放弃未知调用。
+pub(crate) async fn resolve_tool_call(
+    State(state): State<TeamserverState>,
+    access: TaskAgentApiAccess,
+    Path((run_id, call_id)): Path<(String, String)>,
+    body: Result<Json<ResolveToolCallRequest>, JsonRejection>,
+) -> Response {
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(rejection) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                rejection.body_text(),
+            );
+        }
+    };
+    let retry = match body.action.as_str() {
+        "retry" => true,
+        "abandon" => false,
+        other => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_action",
+                format!("action 只能是 retry 或 abandon，收到 {other}"),
+            );
+        }
+    };
+    match state.api.ai_runtime().resolve_tool_call(&run_id, &access.key_id, &call_id, retry).await {
+        Ok(calls) => {
+            Json(json!({ "run_id": run_id, "calls": tool_call_views(calls) })).into_response()
+        }
+        Err(error) => ai_error_response(error),
+    }
+}
+
 /// `POST /ai/runs/{run_id}/cancel`：取消 run。
 pub(crate) async fn cancel_run(
     State(state): State<TeamserverState>,
@@ -475,6 +585,7 @@ fn to_sse_event(event: &RunEvent) -> Event {
         RunEventBody::ConfirmRequest { .. } => "confirm_request",
         RunEventBody::Done { .. } => "done",
         RunEventBody::Error { .. } => "error",
+        RunEventBody::Resumed { .. } => "resumed",
     };
     let payload = serde_json::to_string(event).unwrap_or_else(|error| {
         serde_json::json!({

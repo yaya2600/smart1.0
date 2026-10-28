@@ -27,7 +27,9 @@ use crate::ai::knowledge::{
     self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
 };
 use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
-use crate::ai::run_store::{PendingRecord, RunRecord, RunStore};
+use crate::ai::run_store::{
+    PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus,
+};
 use crate::ai::session::SessionApi;
 pub use crate::ai::state_machine::RunStatus;
 use crate::ai::state_machine::transition;
@@ -186,6 +188,13 @@ pub enum RunEventBody {
         code: String,
         /// 中文说明。
         message: String,
+    },
+    /// 操作员从历史 run 恢复；新 run 继承旧 run 的会话与指令。
+    Resumed {
+        /// 被恢复的旧 run ID。
+        from_run_id: String,
+        /// 执行恢复的操作员。
+        operator: String,
     },
 }
 
@@ -371,6 +380,29 @@ pub enum AiRunError {
     /// 内部错误。
     #[error("AI 内部错误：{0}")]
     Internal(String),
+}
+
+/// 工具调用占位结果，决定循环是执行、复用还是要求人工确认。
+#[derive(Debug, Clone)]
+pub enum ToolClaim {
+    /// 首次执行或明确失败后重试。
+    Fresh,
+    /// 之前已成功执行；直接复用缓存结果，不再调用工具。
+    Reuse {
+        /// 缓存的 MCP content JSON，用于界面展示。
+        content: Value,
+        /// 缓存的模型可见文本，保留当时的结果外置句柄。
+        model_text: String,
+    },
+    /// 状态未知、被放弃或参数冲突；必须操作员人工处置。
+    NeedsManualConfirmation {
+        /// 调用 ID。
+        call_id: String,
+        /// 工具名。
+        tool: String,
+        /// 持久化状态，用于日志与界面提示。
+        status: ToolCallStatus,
+    },
 }
 
 /// 单个 run 的共享句柄。
@@ -787,6 +819,97 @@ impl RunHandle {
         }
     }
 
+    /// 工具调用占位：写操作执行前先落一行，崩溃后据此判定结果未知。
+    ///
+    /// 未绑定数据库时退化为纯内存行为（直接放行）；数据库写入失败只记日志，
+    /// 因为持久化是增强项，不能因此让整个 AI 循环停摆。
+    pub async fn claim_tool_call(&self, operator: &str, call: &ToolCall) -> ToolClaim {
+        let Some(store) = self.store.as_ref() else {
+            return ToolClaim::Fresh;
+        };
+        let run_id = self.state.lock().await.run_id.clone();
+        let record = ToolCallRecord {
+            run_id: run_id.clone(),
+            call_id: call.id.clone(),
+            operator: operator.to_owned(),
+            tool: call.name.clone(),
+            args_hash: confirm::params_hash(&call.input),
+            status: ToolCallStatus::Pending,
+            result_json: None,
+            error_json: None,
+            started_at_ms: confirm::now_ms(),
+            finished_at_ms: None,
+        };
+        match store.claim_tool_call(&record).await {
+            Ok(ToolCallClaim::Fresh) => {
+                if let Err(error) = store.mark_tool_call_running(&run_id, &call.id).await {
+                    warn!(%error, %run_id, call_id = %call.id, "工具调用状态推进失败");
+                }
+                ToolClaim::Fresh
+            }
+            Ok(ToolCallClaim::Completed(record)) => {
+                let Some(payload) = record.result_json.as_deref() else {
+                    warn!(%run_id, call_id = %call.id, "已完成调用缺少结果，转人工确认");
+                    return ToolClaim::NeedsManualConfirmation {
+                        call_id: call.id.clone(),
+                        tool: call.name.clone(),
+                        status: record.status,
+                    };
+                };
+                match serde_json::from_str::<Value>(payload) {
+                    Ok(value) => {
+                        let content = value.get("content").cloned().unwrap_or(Value::Null);
+                        let model_text = value
+                            .get("model_text")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| content.to_string());
+                        ToolClaim::Reuse { content, model_text }
+                    }
+                    Err(error) => {
+                        warn!(%error, %run_id, call_id = %call.id, "缓存结果无法解析，转人工确认");
+                        ToolClaim::NeedsManualConfirmation {
+                            call_id: call.id.clone(),
+                            tool: call.name.clone(),
+                            status: record.status,
+                        }
+                    }
+                }
+            }
+            Ok(ToolCallClaim::NeedsManualConfirmation(record)) => {
+                warn!(
+                    %run_id,
+                    call_id = %call.id,
+                    status = record.status.as_str(),
+                    "工具调用状态未知或参数冲突，必须人工确认"
+                );
+                ToolClaim::NeedsManualConfirmation {
+                    call_id: call.id.clone(),
+                    tool: call.name.clone(),
+                    status: record.status,
+                }
+            }
+            Err(error) => {
+                warn!(%error, %run_id, call_id = %call.id, "工具调用占位失败，按首次执行继续");
+                ToolClaim::Fresh
+            }
+        }
+    }
+
+    /// 回填工具调用结果；未绑定数据库时什么都不做。
+    pub async fn finish_tool_call(&self, call_id: &str, ok: bool, payload: &Value) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        let run_id = self.state.lock().await.run_id.clone();
+        if let Err(error) = store
+            .finish_tool_call(&run_id, call_id, ok, &payload.to_string(), confirm::now_ms())
+            .await
+        {
+            warn!(%error, %run_id, call_id, "工具调用结果落库失败");
+        }
+    }
+
     /// 落库；未绑定数据库或写入失败都只记日志，不打断 run。
     async fn save_record(&self, record: RunRecord) {
         let Some(store) = self.store.as_ref() else {
@@ -979,6 +1102,15 @@ impl AiRuntime {
                         info!(count, "启动扫描：未结束的 AI run 已标记为 suspended");
                     }
                     Err(error) => warn!(%error, "启动扫描未结束 AI run 失败"),
+                }
+                // 未回填的工具调用意味着“可能已执行”：一律标 unknown，
+                // 由操作员复核后决定重试或放弃，服务端绝不自动重放。
+                match store.mark_interrupted_tool_calls_unknown().await {
+                    Ok(0) => {}
+                    Ok(count) => {
+                        info!(count, "启动扫描：未回填的 AI 工具调用已标记为 unknown");
+                    }
+                    Err(error) => warn!(%error, "启动扫描未回填工具调用失败"),
                 }
             });
         }
@@ -1590,6 +1722,126 @@ impl AiRuntime {
             warn!(run_id, %error, "取消挂起的 run 时状态跃迁失败");
         }
         Ok(handle.snapshot(None).await)
+    }
+
+    /// 从历史 run 恢复：沿用原会话与指令，启动一个新的 run 继续执行。
+    ///
+    /// 不重放旧 run 的任何工具调用；旧 run 里未回填的调用已被启动扫描标成
+    /// `unknown`，需要操作员先人工处置。恢复动作会在新 run 的事件流里写入
+    /// `resumed`，并记录恢复人。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在、操作员不匹配、状态不是 `suspended`、或 AI 未配置时返回错误。
+    pub async fn resume(
+        &self,
+        run_id: &str,
+        operator: &str,
+        role: OperatorRole,
+        session_api: SessionApi,
+    ) -> Result<RunSnapshot, AiRunError> {
+        let Some(store) = self.run_store.as_ref() else {
+            return Err(AiRunError::Disabled("恢复需要数据库持久化".to_owned()));
+        };
+        let record = store
+            .load_run(run_id)
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))?
+            .ok_or(AiRunError::NotFound)?;
+        if record.operator != operator {
+            return Err(AiRunError::Forbidden);
+        }
+        if record.status != RunStatus::Suspended {
+            return Err(AiRunError::InvalidState(format!("{:?}", record.status)));
+        }
+
+        let snapshot = self
+            .start(
+                record.instruction.clone(),
+                operator.to_owned(),
+                role,
+                Some(record.session_id.clone()),
+                session_api,
+                Some(record.provider.clone()),
+                Some(record.model.clone()),
+            )
+            .await?;
+
+        // 新 run 已进入内存表；补一条恢复事件，审计里能追到“从哪次 run 恢复”。
+        if let Some(handle) = self.runs.read().await.get(&snapshot.run_id).cloned() {
+            handle
+                .emit(RunEventBody::Resumed {
+                    from_run_id: run_id.to_owned(),
+                    operator: operator.to_owned(),
+                })
+                .await;
+        }
+        info!(from_run_id = run_id, new_run_id = %snapshot.run_id, operator, "AI run 已恢复");
+        Ok(snapshot)
+    }
+
+    /// 列出某次 run 里需要人工处置的工具调用。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在或操作员不匹配时返回错误。
+    pub async fn unresolved_tool_calls(
+        &self,
+        run_id: &str,
+        operator: &str,
+    ) -> Result<Vec<ToolCallRecord>, AiRunError> {
+        let Some(store) = self.run_store.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let record = store
+            .load_run(run_id)
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))?
+            .ok_or(AiRunError::NotFound)?;
+        if record.operator != operator {
+            return Err(AiRunError::Forbidden);
+        }
+        store
+            .load_unresolved_tool_calls(run_id)
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))
+    }
+
+    /// 人工处置一条未知调用：`retry=true` 允许重试，`false` 标记放弃。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在、操作员不匹配或调用记录不存在时返回错误。
+    pub async fn resolve_tool_call(
+        &self,
+        run_id: &str,
+        operator: &str,
+        call_id: &str,
+        retry: bool,
+    ) -> Result<Vec<ToolCallRecord>, AiRunError> {
+        let Some(store) = self.run_store.as_ref() else {
+            return Err(AiRunError::Disabled("人工处置需要数据库持久化".to_owned()));
+        };
+        let record = store
+            .load_run(run_id)
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))?
+            .ok_or(AiRunError::NotFound)?;
+        if record.operator != operator {
+            return Err(AiRunError::Forbidden);
+        }
+        let changed = store
+            .resolve_tool_call(run_id, call_id, retry)
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))?;
+        if !changed {
+            return Err(AiRunError::Internal(format!("工具调用不存在：{call_id}")));
+        }
+        info!(run_id, call_id, retry, operator, "操作员已处置未知工具调用");
+        store
+            .load_unresolved_tool_calls(run_id)
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))
     }
 
     /// 取 run 句柄；内存里没有时从数据库重建只读句柄。

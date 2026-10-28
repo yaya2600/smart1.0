@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 
 use crate::ai::confirm::{self, CONFIRM_TOKEN_TTL_SECS};
 use crate::ai::provider::{ProviderClient, ProviderError};
-use crate::ai::run::RunHandle;
+use crate::ai::run::{RunHandle, ToolClaim};
 use crate::ai::session::SessionApi;
 use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::{self, ToolContext};
@@ -284,6 +284,30 @@ pub async fn run_loop(
             }
             // 重复调用检测必须在执行前：同一调用连发三次就停，别让工具白跑。
             guard.record_call(&call.name, &call.input.to_string())?;
+            // 幂等占位：已完成的调用复用结果；状态未知的调用必须人工确认，
+            // 服务端绝不自动重放可能已经产生副作用的写操作。
+            match handle.claim_tool_call(operator, call).await {
+                ToolClaim::Reuse { content, model_text } => {
+                    info!(tool = %call.name, call_id = %call.id, "复用已完成的工具调用结果");
+                    round_evidence.push_str(&content.to_string());
+                    handle.emit_tool_result(&call.id, &call.name, true, content).await;
+                    messages.push(ChatMessage::tool_result(&call.id, model_text, false));
+                    continue;
+                }
+                ToolClaim::NeedsManualConfirmation { call_id, tool, status } => {
+                    warn!(
+                        %call_id,
+                        %tool,
+                        status = status.as_str(),
+                        "工具调用需要人工确认，终止本轮"
+                    );
+                    return Err(LoopError::ConfirmDenied(format!(
+                        "工具调用 {call_id}（{tool}）状态为 {}，需要操作员人工确认",
+                        status.as_str()
+                    )));
+                }
+                ToolClaim::Fresh => {}
+            }
             match tools::call(session, &tool_context, &call.name, &call.input).await {
                 Ok(outcome) => {
                     let content = content_to_json(&outcome);
@@ -294,6 +318,14 @@ pub async fn run_loop(
                         config.inline_limit_bytes,
                     );
                     round_evidence.push_str(&content.to_string());
+                    // 结果与模型可见文本一起落库：重放时连结果外置句柄都能复用。
+                    handle
+                        .finish_tool_call(
+                            &call.id,
+                            true,
+                            &json!({ "content": content.clone(), "model_text": model_text }),
+                        )
+                        .await;
                     handle.emit_tool_result(&call.id, &call.name, true, content).await;
                     messages.push(ChatMessage::tool_result(&call.id, model_text, false));
                 }
@@ -301,6 +333,8 @@ pub async fn run_loop(
                     debug!(tool = %call.name, code = %error.code, "工具调用失败");
                     let payload = json!({ "code": error.code, "message": error.message });
                     round_evidence.push_str(&payload.to_string());
+                    // 明确失败可以重试；先落库，后续同参数调用会回到 Fresh。
+                    handle.finish_tool_call(&call.id, false, &payload).await;
                     handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
                     messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
                 }

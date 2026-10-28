@@ -720,6 +720,23 @@ M1 的审批状态**不写 teamserver 数据库，也不引入 SQLite**，而是
 
 启动握手：master 生成随机 token，通过环境变量/一次性文件交给侧车；之后每个请求带 `Authorization: Bearer <token>`。禁止监听 `0.0.0.0`。
 
+### 7.7 实现记录（`wtn5s.20`，2026-10-28）
+
+- 新表 `ts_ai_tool_calls`：主键 `(run_id, call_id)`，记录工具名、参数哈希、
+  `pending/running/completed/failed/unknown/abandoned` 状态与结果。
+- 每次工具调用执行前先 `INSERT OR IGNORE` 占位，执行后回填结果：
+  - 首次出现或上次 `failed` 且参数一致 → 正常执行；
+  - 上次 `completed` 且参数哈希一致 → 直接复用缓存结果，不重跑；
+  - `pending/running/unknown/abandoned` 或参数哈希冲突 → 要求人工确认。
+- 启动扫描把未回填的调用统一标 `unknown`，不自动重放；`suspended` run
+  由操作员显式恢复。
+- 恢复接口 `POST /ai/runs/{id}/resume` 新建一次 run，沿用旧会话与指令，
+  并在新 run 事件流写入 `resumed`（含恢复人）。旧 run 的未知调用必须先经
+  `GET /ai/runs/{id}/tool-calls` 查看，再用 `POST /ai/runs/{id}/tool-calls/{call_id}`
+  的 `retry` / `abandon` 处置。
+- 测试覆盖：占位后回填前崩溃（`pending`/`running` → `unknown`）、成功后复用、
+  参数冲突转人工、失败可重试、人工重试与放弃。
+
 ---
 
 ## 8. 结果外置与 `result_read`

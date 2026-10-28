@@ -66,6 +66,24 @@ export interface PendingView {
   operator?: string;
 }
 
+/**
+ * 需要人工处置的工具调用；崩溃恢复后由 `GET /ai/runs/{id}/tool-calls` 返回。
+ *
+ * `unknown` 表示“可能已执行但没回填”，重试前必须由操作员判断副作用。
+ */
+export interface AiToolCall {
+  /** 模型给出的调用 ID。 */
+  call_id: string;
+  /** 工具名。 */
+  tool: string;
+  /** pending / running / unknown / abandoned。 */
+  status: string;
+  /** 占位时间（Unix 毫秒）。 */
+  started_at_ms: number;
+  /** 完成时间；未回填为 null。 */
+  finished_at_ms: number | null;
+}
+
 /** 一条 run 事件；`type` 是 serde 的 tag 字段。 */
 export type RunEvent =
   | { seq: number; type: "status"; status: RunStatus }
@@ -102,6 +120,13 @@ export type RunEvent =
       stop_reason?: StopReason | null;
     }
   | { seq: number; type: "error"; code: string; message: string }
+  /** 操作员从历史 run 恢复；新 run 继承旧会话与指令。老服务端不会发。 */
+  | {
+      seq: number;
+      type: "resumed";
+      from_run_id: string;
+      operator: string;
+    }
   /**
    * 事件已过期或补拉失败；服务端附带完整快照，客户端必须用快照覆盖状态。
    * `seq` 使用快照最后一条事件的序号，便于去重逻辑继续前进。
