@@ -284,6 +284,11 @@ pub struct RunState {
     pending: Option<PendingConfirm>,
     /// 最近事件。
     pub events: Vec<RunEvent>,
+    /// 当前事件环中仍可回放的最小序号；0 表示从未淘汰过事件。
+    ///
+    /// SSE 客户端携带的 `Last-Event-ID` 小于该值时，说明它需要的旧事件已被
+    /// FIFO 淘汰，服务端必须发送 `resync` 与完整快照，不能静默跳过。
+    pub events_min_seq: u64,
     /// 下一个事件序号。
     next_seq: u64,
 }
@@ -317,6 +322,8 @@ pub struct RunSnapshot {
     pub stop_reason: Option<StopReason>,
     /// 待确认动作。
     pub pending: Option<PendingView>,
+    /// 当前事件环中仍可回放的最小序号；0 表示从未淘汰过事件。
+    pub events_min_seq: u64,
     /// 最近事件（可按 `after` 过滤）。
     pub events: Vec<RunEvent>,
 }
@@ -407,6 +414,93 @@ impl RunHandle {
             return Err(AiRunError::Forbidden);
         }
         Ok(build_snapshot(&state, after))
+    }
+
+    /// 按游标补拉事件，并判断是否存在无法补齐的空洞。
+    ///
+    /// 内存事件环只保留最近 [`MAX_RUN_EVENTS`] 条；当客户端游标落在水位之前时，
+    /// 再从 SQLite 补拉。只有数据库也补不齐时，`expired` 才为 true，调用方必须
+    /// 发送 `resync` 与完整快照，而不是继续静默跳过。
+    ///
+    /// # Errors
+    ///
+    /// 调用者不是本次 run 的发起人时返回 [`AiRunError::Forbidden`]。
+    pub async fn backfill_after(
+        &self,
+        operator: &str,
+        after: Option<u64>,
+    ) -> Result<(RunSnapshot, Vec<RunEvent>, bool), AiRunError> {
+        use std::collections::BTreeMap;
+
+        let (snapshot, memory, min_seq, run_id, store) = {
+            let state = self.state.lock().await;
+            if state.operator != operator {
+                return Err(AiRunError::Forbidden);
+            }
+            let memory: Vec<RunEvent> = state
+                .events
+                .iter()
+                .filter(|event| after.is_none_or(|seq| event.seq > seq))
+                .cloned()
+                .collect();
+            (
+                build_snapshot(&state, None),
+                memory,
+                state.events_min_seq,
+                state.run_id.clone(),
+                self.store.clone(),
+            )
+        };
+
+        let mut merged: BTreeMap<u64, RunEvent> =
+            memory.into_iter().map(|event| (event.seq, event)).collect();
+        let mut expired = false;
+        // 从头回放但内存已淘汰过事件，或游标在水位之前，或内存里已经
+        // 看不到下一序号，才需要查数据库。
+        let needs_store = match after {
+            Some(seq) => {
+                seq < min_seq
+                    || merged.keys().next().is_none_or(|first| *first > seq.saturating_add(1))
+            }
+            None => min_seq > 0,
+        };
+        if needs_store {
+            match store.as_ref() {
+                Some(store) => match store.load_events(&run_id, after).await {
+                    Ok(records) => {
+                        for record in records {
+                            match serde_json::from_str::<RunEventBody>(&record.body_json) {
+                                Ok(body) => {
+                                    merged
+                                        .entry(record.seq)
+                                        .or_insert(RunEvent { seq: record.seq, body });
+                                }
+                                Err(error) => {
+                                    warn!(%run_id, seq = record.seq, %error, "补拉事件 JSON 损坏，跳过");
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        warn!(%run_id, %error, "补拉 AI run 事件失败，将发送 resync");
+                        expired = true;
+                    }
+                },
+                None => expired = true,
+            }
+        }
+
+        let events: Vec<RunEvent> = merged.into_values().collect();
+        if let Some(first) = events.first() {
+            let expected = after.map_or(0, |cursor| cursor.saturating_add(1));
+            if first.seq > expected {
+                expired = true;
+            }
+        } else if after.is_none() && min_seq > 0 {
+            // 内存淘汰过事件且数据库也补不齐，只能 resync。
+            expired = true;
+        }
+        Ok((snapshot, events, expired))
     }
 
     /// 校验发起者后订阅事件。
@@ -650,6 +744,10 @@ impl RunHandle {
             if state.events.len() > MAX_RUN_EVENTS {
                 let excess = state.events.len() - MAX_RUN_EVENTS;
                 state.events.drain(0..excess);
+                // 记录淘汰后的最小可回放序号；客户端游标低于它时必须 resync。
+                if let Some(first) = state.events.first() {
+                    state.events_min_seq = first.seq;
+                }
             }
             (event, state.run_id.clone())
         };
@@ -743,6 +841,8 @@ impl RunHandle {
                 stop_reason: record.stop_reason.as_deref().and_then(StopReason::parse),
                 pending,
                 events,
+                // 数据库里保存了全部事件，重建句柄后不存在内存淘汰水位。
+                events_min_seq: 0,
                 next_seq,
             }),
             events: sender,
@@ -1307,6 +1407,7 @@ impl AiRuntime {
                 stop_reason: None,
                 pending: None,
                 events: Vec::new(),
+                events_min_seq: 0,
                 next_seq: 0,
             }),
             events,
@@ -1403,6 +1504,21 @@ impl AiRuntime {
     ) -> Result<broadcast::Receiver<RunEvent>, AiRunError> {
         let handle = self.handle(run_id).await?;
         handle.subscribe_for(operator).await
+    }
+
+    /// 按游标补拉事件；用于 SSE 重连与广播 `Lagged` 恢复。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在或调用者不是发起人时返回错误。
+    pub async fn backfill_events(
+        &self,
+        run_id: &str,
+        operator: &str,
+        after: Option<u64>,
+    ) -> Result<(RunSnapshot, Vec<RunEvent>, bool), AiRunError> {
+        let handle = self.handle(run_id).await?;
+        handle.backfill_after(operator, after).await
     }
 
     /// 确认危险动作。
@@ -1556,6 +1672,7 @@ fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
         output: state.output.clone(),
         error: state.error.clone(),
         stop_reason: state.stop_reason,
+        events_min_seq: state.events_min_seq,
         pending: state.pending.as_ref().map(|pending| PendingView {
             tool: batch_tool_name(pending),
             summary: batch_summary(&pending.calls),
@@ -2444,6 +2561,7 @@ mod tests {
                 stop_reason: None,
                 pending: None,
                 events: Vec::new(),
+                events_min_seq: 0,
                 next_seq: 0,
             }),
             events,
@@ -2461,5 +2579,63 @@ mod tests {
         assert!(runtime.snapshot("run-owner", "alice", None).await.is_ok());
         assert!(matches!(runtime.subscribe("run-owner", "bob").await, Err(AiRunError::Forbidden)));
         assert!(runtime.subscribe("run-owner", "alice").await.is_ok());
+    }
+
+    /// 事件环超出容量后必须暴露水位；游标落在水位之前时请求 resync。
+    #[tokio::test]
+    async fn event_ring_waterline_and_backfill_are_monotonic() {
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let handle = Arc::new(RunHandle {
+            state: Mutex::new(RunState {
+                run_id: "run-waterline".to_owned(),
+                operator: "alice".to_owned(),
+                session_id: "session-waterline".to_owned(),
+                instruction: "压力测试".to_owned(),
+                provider: "test".to_owned(),
+                model: "test".to_owned(),
+                status: RunStatus::Running,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                output: String::new(),
+                error: None,
+                stop_reason: None,
+                pending: None,
+                events: Vec::new(),
+                events_min_seq: 0,
+                next_seq: 0,
+            }),
+            events,
+            cancelled: AtomicBool::new(false),
+            auto_approved: RwLock::new(HashSet::new()),
+            notify: Notify::new(),
+            store: None,
+        });
+
+        for index in 0..(MAX_RUN_EVENTS + 5) {
+            handle.emit(RunEventBody::TextDelta { text: index.to_string() }).await;
+        }
+
+        let snapshot = handle.snapshot(None).await;
+        assert_eq!(snapshot.events.len(), MAX_RUN_EVENTS);
+        assert_eq!(snapshot.events_min_seq, 5);
+        assert_eq!(snapshot.events.first().map(|event| event.seq), Some(5));
+        assert!(
+            snapshot.events.windows(2).all(|pair| pair[0].seq < pair[1].seq),
+            "事件序号必须严格递增"
+        );
+
+        // 没有数据库可补拉：从头回放与旧游标都必须 resync。
+        let (_, _, expired) = handle.backfill_after("alice", None).await.expect("归属校验应通过");
+        assert!(expired, "内存已淘汰但无数据库，必须 resync");
+        let (_, _, expired) =
+            handle.backfill_after("alice", Some(0)).await.expect("归属校验应通过");
+        assert!(expired, "游标 0 落在水位之前，必须 resync");
+
+        // 游标仍在水位之内时正常补拉，不触发 resync。
+        let (_, events, expired) =
+            handle.backfill_after("alice", Some(10)).await.expect("归属校验应通过");
+        assert!(!expired);
+        assert_eq!(events.first().map(|event| event.seq), Some(11));
+        assert_eq!(events.last().map(|event| event.seq), Some(504));
     }
 }

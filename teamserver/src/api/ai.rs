@@ -9,12 +9,13 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, Extension, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
@@ -24,7 +25,7 @@ use tokio::sync::broadcast;
 use tracing::info;
 
 use crate::ai::knowledge::NewKnowledge;
-use crate::ai::run::{AiRunError, RunEvent, RunEventBody};
+use crate::ai::run::{AiRunError, AiRuntime, RunEvent, RunEventBody, RunSnapshot};
 use crate::ai::session::SessionApi;
 use crate::api::errors::json_error_response;
 use crate::api::session::SessionCredential;
@@ -130,28 +131,61 @@ pub(crate) async fn run_events(
     State(state): State<TeamserverState>,
     access: ReadApiAccess,
     Path(run_id): Path<String>,
+    headers: HeaderMap,
     Query(query): Query<SnapshotQuery>,
 ) -> Response {
-    let ai = state.api.ai_runtime();
+    // 标准 SSE 重连头优先于查询参数；两者都缺省时从头回放。
+    let after = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .or(query.after);
+
+    let ai = Arc::clone(state.api.ai_runtime());
+    // 先订阅再补拉，避免订阅与快照之间新产生的事件丢失。
     let receiver = match ai.subscribe(&run_id, &access.key_id).await {
         Ok(receiver) => receiver,
         Err(error) => return ai_error_response(error),
     };
-    let snapshot = match ai.snapshot(&run_id, &access.key_id, query.after).await {
-        Ok(snapshot) => snapshot,
+    let (snapshot, events, expired) = match ai.backfill_events(&run_id, &access.key_id, after).await
+    {
+        Ok(result) => result,
         Err(error) => return ai_error_response(error),
     };
 
+    let mut pending = VecDeque::new();
+    let mut last_seq = after;
+    let mut finished = snapshot.status.is_terminal();
+    if expired {
+        pending.push_back(resync_sse(&snapshot, "events_expired"));
+        // resync 自带完整快照（含当前保留的全部事件），客户端应用后无需再逐条回放。
+        last_seq = snapshot.events.last().map_or(last_seq, |event| Some(event.seq));
+    } else if events.is_empty() {
+        finished = snapshot.status.is_terminal();
+    } else {
+        finished = false;
+    }
+
     let state_stream = EventStream {
         receiver,
-        replay: snapshot.events.into_iter().collect(),
-        last_seq: query.after.unwrap_or(0),
-        finished: snapshot.status.is_terminal(),
+        replay: if expired { VecDeque::new() } else { events.into_iter().collect() },
+        pending,
+        last_seq,
+        finished,
+        ai,
+        operator: access.key_id.clone(),
+        run_id: run_id.clone(),
     };
     let stream = stream::unfold(state_stream, |mut state| async move {
         loop {
+            if let Some(frame) = state.pending.pop_front() {
+                return Some((Ok::<_, Infallible>(frame), state));
+            }
             if let Some(event) = state.replay.pop_front() {
-                state.last_seq = event.seq;
+                if state.last_seq.is_some_and(|last| event.seq <= last) {
+                    continue;
+                }
+                state.last_seq = Some(event.seq);
                 if matches!(event.body, RunEventBody::Done { .. }) {
                     state.finished = true;
                 }
@@ -163,16 +197,67 @@ pub(crate) async fn run_events(
 
             match state.receiver.recv().await {
                 Ok(event) => {
-                    if event.seq <= state.last_seq {
+                    if state.last_seq.is_some_and(|last| event.seq <= last) {
                         continue;
                     }
-                    state.last_seq = event.seq;
+                    state.last_seq = Some(event.seq);
                     if matches!(event.body, RunEventBody::Done { .. }) {
                         state.finished = true;
                     }
                     return Some((Ok::<_, Infallible>(to_sse_event(&event)), state));
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    // 慢客户端的事件已被广播通道丢弃。先从内存/SQLite 补拉；
+                    // 补不齐就发 resync，让客户端用快照重建，绝不静默继续。
+                    info!(
+                        run_id = %state.run_id,
+                        skipped,
+                        last_seq = ?state.last_seq,
+                        "SSE 客户端滞后，开始补拉事件"
+                    );
+                    match state
+                        .ai
+                        .backfill_events(&state.run_id, &state.operator, state.last_seq)
+                        .await
+                    {
+                        Ok((snapshot, events, expired)) => {
+                            if expired {
+                                state.pending.push_back(resync_sse(&snapshot, "events_expired"));
+                                state.last_seq = snapshot
+                                    .events
+                                    .last()
+                                    .map_or(state.last_seq, |event| Some(event.seq));
+                                state.replay.clear();
+                                state.finished = snapshot.status.is_terminal();
+                            } else {
+                                state.replay.extend(events.into_iter().filter(|event| {
+                                    state.last_seq.is_none_or(|last| event.seq > last)
+                                }));
+                            }
+                        }
+                        Err(error) => {
+                            // 补拉失败时先记录原因，再退回快照重建，避免静默丢事件。
+                            info!(run_id = %state.run_id, %error, "SSE 事件补拉失败，改用快照重建");
+                            let snapshot =
+                                state.ai.snapshot(&state.run_id, &state.operator, None).await;
+                            match snapshot {
+                                Ok(snapshot) => {
+                                    state.pending.push_back(resync_sse(&snapshot, "resync_failed"));
+                                    state.last_seq = snapshot
+                                        .events
+                                        .last()
+                                        .map_or(state.last_seq, |event| Some(event.seq));
+                                    state.replay.clear();
+                                    state.finished = snapshot.status.is_terminal();
+                                }
+                                Err(error) => {
+                                    info!(run_id = %state.run_id, %error, "SSE 补拉与快照均失败，关闭连接");
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
@@ -366,10 +451,18 @@ struct EventStream {
     receiver: broadcast::Receiver<RunEvent>,
     /// 快照回放队列。
     replay: VecDeque<RunEvent>,
-    /// 已发送的最大序号。
-    last_seq: u64,
+    /// 待发送的 `resync` 帧（补拉失败或水位过期时使用）。
+    pending: VecDeque<Event>,
+    /// 已发送的最大序号；`None` 表示尚未发送任何事件。
+    last_seq: Option<u64>,
     /// 是否已经发出终态事件。
     finished: bool,
+    /// 运行时句柄，用于 `Lagged` 后补拉。
+    ai: Arc<AiRuntime>,
+    /// 发起该 run 的操作员；补拉和快照都必须继续通过归属校验。
+    operator: String,
+    /// run ID。
+    run_id: String,
 }
 
 /// 把 run 事件转换成 SSE 帧。
@@ -391,7 +484,21 @@ fn to_sse_event(event: &RunEvent) -> Event {
         })
         .to_string()
     });
-    Event::default().event(name).data(payload)
+    Event::default().id(event.seq.to_string()).event(name).data(payload)
+}
+
+/// 构造 `resync` 帧：告诉客户端事件已过期或补拉失败，并附带完整快照。
+///
+/// 该帧没有 `id`，因为 `id` 必须是可续传的事件序号；客户端只按 snapshot
+/// 覆盖状态，不把它当成普通 run 事件写进时间线。
+fn resync_sse(snapshot: &RunSnapshot, reason: &str) -> Event {
+    let payload = json!({
+        "type": "resync",
+        "reason": reason,
+        "snapshot": snapshot,
+    })
+    .to_string();
+    Event::default().event("resync").data(payload)
 }
 
 /// 把内部错误映射为 REST 错误。

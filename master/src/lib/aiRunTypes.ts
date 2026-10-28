@@ -101,7 +101,17 @@ export type RunEvent =
       /** 停止原因；老服务端可能缺省。 */
       stop_reason?: StopReason | null;
     }
-  | { seq: number; type: "error"; code: string; message: string };
+  | { seq: number; type: "error"; code: string; message: string }
+  /**
+   * 事件已过期或补拉失败；服务端附带完整快照，客户端必须用快照覆盖状态。
+   * `seq` 使用快照最后一条事件的序号，便于去重逻辑继续前进。
+   */
+  | {
+      seq: number;
+      type: "resync";
+      reason: string;
+      snapshot: RunSnapshot;
+    };
 
 /** 一次 run 的快照；`GET /api/v1/ai/runs/{id}` 的响应。 */
 export interface RunSnapshot {
@@ -131,6 +141,11 @@ export interface RunSnapshot {
   stop_reason?: StopReason | null;
   /** 待确认动作。 */
   pending: PendingView | null;
+  /**
+   * 当前事件环中仍可回放的最小序号；0 表示从未淘汰过事件。
+   * 客户端游标小于它时，下一次连接会收到 `resync` 快照。
+   */
+  events_min_seq?: number;
   /** 本次返回的事件（按 after 过滤）。 */
   events: RunEvent[];
 }

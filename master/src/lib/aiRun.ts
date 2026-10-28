@@ -279,6 +279,10 @@ export function applyRunEvents(
         next.error = event.message || event.code || "未知错误";
         next.pending = null;
         break;
+      case "resync":
+        // 快照是权威状态：事件过期后不再尝试逐条重放，直接整体覆盖。
+        next = applySnapshot(next, event.snapshot);
+        break;
       default:
         break;
     }
