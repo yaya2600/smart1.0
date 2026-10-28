@@ -133,15 +133,33 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Search PATH then well-known toolchain install locations for `program`.
+/// 环境变量名：显式指定 MinGW 工具链所在目录（`gcc` 与 `nasm` 同时可用的 bin 目录）。
 ///
-/// Checked directories beyond PATH: `/usr/bin`, `/usr/local/bin`, `/opt/mingw/bin`,
-/// `/opt/mingw64/bin`, `/usr/x86_64-w64-mingw32/bin`, `/usr/i686-w64-mingw32/bin`.
-pub(super) fn find_in_path_or_common_locations(program: &str) -> Option<PathBuf> {
-    if let Some(found) = find_in_path(program) {
-        return Some(found);
+/// Windows 上 MinGW 通常不在 PATH 里（如 winlibs 解压即用），该变量让运维
+/// 不用改系统 PATH 就能让 teamserver 找到工具链；多个目录用 `;`/`:` 分隔。
+pub(super) const MINGW_BIN_ENV: &str = "SMARTLINK_MINGW_BIN";
+
+/// 除 PATH 外还要搜索的工具链目录。
+///
+/// POSIX 侧沿用发行版常见安装位置；Windows 侧覆盖 MSYS2 的默认布局，
+/// 以及 winlibs 便携包在本机的解压位置（README 记录的标准路径）。
+fn extra_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(raw) = std::env::var_os(MINGW_BIN_ENV) {
+        dirs.extend(std::env::split_paths(&raw));
     }
-    const EXTRA_DIRS: &[&str] = &[
+    #[cfg(windows)]
+    const PLATFORM_DIRS: &[&str] = &[
+        r"C:\msys64\mingw64\bin",
+        r"C:\msys64\ucrt64\bin",
+        r"C:\msys64\mingw32\bin",
+        r"C:\mingw64\bin",
+        r"C:\mingw32\bin",
+        r"D:\tools\winlibs\mingw64\bin",
+        r"D:\tools\winlibs\mingw32\bin",
+    ];
+    #[cfg(not(windows))]
+    const PLATFORM_DIRS: &[&str] = &[
         "/usr/bin",
         "/usr/local/bin",
         "/opt/mingw/bin",
@@ -149,7 +167,18 @@ pub(super) fn find_in_path_or_common_locations(program: &str) -> Option<PathBuf>
         "/usr/x86_64-w64-mingw32/bin",
         "/usr/i686-w64-mingw32/bin",
     ];
-    EXTRA_DIRS.iter().map(|dir| std::path::Path::new(dir).join(program)).find(|p| p.is_file())
+    dirs.extend(PLATFORM_DIRS.iter().map(PathBuf::from));
+    dirs
+}
+
+/// Search PATH then well-known toolchain install locations for `program`.
+///
+/// 顺序：PATH（或调用方给的绝对路径）→ `SMARTLINK_MINGW_BIN` → 平台常见目录。
+pub(super) fn find_in_path_or_common_locations(program: &str) -> Option<PathBuf> {
+    if let Some(found) = find_in_path(program) {
+        return Some(found);
+    }
+    extra_search_dirs().iter().map(|dir| dir.join(program)).find(|p| p.is_file())
 }
 
 /// Parse `major.minor.patch` triples from a version token.
@@ -278,6 +307,23 @@ pub(super) fn verify_tool_version_with(
 mod tests {
     use super::*;
 
+    /// 平台常见目录必须覆盖实际安装布局，否则「装了 MinGW 但不在 PATH」
+    /// 时载荷构建会误报找不到工具链。
+    #[test]
+    fn extra_search_dirs_include_platform_layouts() {
+        let dirs = extra_search_dirs();
+        assert!(!dirs.is_empty(), "搜索目录列表不能为空");
+        #[cfg(windows)]
+        assert!(
+            dirs.iter().any(|dir| dir.to_string_lossy().ends_with(r"msys64\mingw64\bin")),
+            "Windows 搜索目录应包含 MSYS2 默认 MinGW 位置: {dirs:?}"
+        );
+        #[cfg(not(windows))]
+        assert!(
+            dirs.iter().any(|dir| dir.as_path() == Path::new("/usr/bin")),
+            "POSIX 搜索目录应包含 /usr/bin: {dirs:?}"
+        );
+    }
     #[test]
     fn parse_gcc_version_extracts_version_triple() -> Result<(), Box<dyn std::error::Error>> {
         let output = "x86_64-w64-mingw32-gcc (GCC) 12.2.0 20220819 (Release)\n";
