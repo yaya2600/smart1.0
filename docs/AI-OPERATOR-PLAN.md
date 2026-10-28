@@ -737,6 +737,23 @@ M1 的审批状态**不写 teamserver 数据库，也不引入 SQLite**，而是
 - 测试覆盖：占位后回填前崩溃（`pending`/`running` → `unknown`）、成功后复用、
   参数冲突转人工、失败可重试、人工重试与放弃。
 
+### 7.8 实现记录（`wtn5s.21`，2026-10-28）
+
+- 新增 `provider::MockTurn` / `ProviderClient::new_mock`：脚本化回放文本与工具调用，
+  不发起网络请求；文本按固定字符数切片回调，脚本用尽返回 `Empty`，便于离线
+  跑通完整工具轮次的端到端测试。
+- `ProviderKind::capabilities()` 给出协议静态能力矩阵（工具调用、并行工具、
+  视觉、JSON Schema、上下文与输出上限）。OpenAI 兼容默认 `vision=false`，
+  避免把截图发给不支持的网关；Anthropic 明确支持图片输入。
+- 凭证解析新增 `api_key_file` 回退：环境变量为空时读取文件，支持裸 key、
+  `KEY=VALUE`、`export KEY=VALUE` 三种写法；错误信息只带路径，绝不回显密钥。
+  `ProviderConfig` 与 `ProviderClient` 的 `Debug` 均对密钥脱敏。
+- 一致性测试：同一份 OpenAI / Anthropic 响应分别以 SSE 流式与整包 JSON 解析，
+  断言文本、工具调用与用量一致；另有交错 `tool_calls` 分片合并、mock 回放、
+  能力矩阵与密钥脱敏用例。
+- 测试：`ai::provider` 12 项、`ai::` 107 项全部通过；mock provider 在
+  `agent_loop` 内完成“列 agent → 工具结果 → 最终文本”的完整多轮闭环。
+
 ---
 
 ## 8. 结果外置与 `result_read`

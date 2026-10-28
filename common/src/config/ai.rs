@@ -32,6 +32,12 @@ pub struct AiProviderConfig {
     /// 存放该供应商 API key 的环境变量名。
     #[serde(rename = "ApiKeyEnv", alias = "api_key_env", default = "default_api_key_env")]
     pub api_key_env: String,
+    /// 凭证文件路径；环境变量为空时从这里读取 key。
+    ///
+    /// 文件内容可以是裸 key，也可以是 `RC_AI_KEY=xxx` 这种 `KEY=VALUE` 行；
+    /// 路径支持 `~` 开头。文件本身不进版本库，日志只记录路径不记录内容。
+    #[serde(rename = "ApiKeyFile", alias = "api_key_file", default)]
+    pub api_key_file: String,
     /// 该供应商允许选择的模型列表；顺序即界面顺序。
     #[serde(rename = "Models", alias = "models", default)]
     pub models: Vec<String>,
@@ -61,6 +67,9 @@ pub struct AiConfig {
     /// 旧版单供应商的密钥环境变量名。
     #[serde(rename = "ApiKeyEnv", alias = "api_key_env", default = "default_api_key_env")]
     pub api_key_env: String,
+    /// 旧版单供应商的凭证文件路径；环境变量为空时回退到这里。
+    #[serde(rename = "ApiKeyFile", alias = "api_key_file", default)]
+    pub api_key_file: String,
     /// 新版：未指定供应商时使用的默认供应商 ID。
     #[serde(rename = "DefaultProvider", alias = "default_provider", default)]
     pub default_provider: String,
@@ -95,11 +104,7 @@ pub struct AiConfig {
     )]
     pub max_context_tokens: usize,
     /// 单次 run 累计允许消耗的 token（输入 + 输出 + 缓存命中），超限立即停止。
-    #[serde(
-        rename = "MaxRunTokens",
-        alias = "max_run_tokens",
-        default = "default_max_run_tokens"
-    )]
+    #[serde(rename = "MaxRunTokens", alias = "max_run_tokens", default = "default_max_run_tokens")]
     pub max_run_tokens: usize,
     /// 上下文压缩后保留的近期消息条数（至少 1 条）。
     #[serde(

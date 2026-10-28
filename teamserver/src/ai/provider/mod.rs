@@ -5,15 +5,19 @@
 //! 过文本就不再重试**，避免界面出现重复片段。
 
 mod anthropic;
+mod mock;
 mod openai;
 mod sse;
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::ai::types::{AssistantTurn, ChatMessage, ToolDefinition};
 
+pub use mock::MockTurn;
 pub use sse::SseDecoder;
 
 /// 含首次请求在内的最大尝试次数。
@@ -32,6 +36,8 @@ pub enum ProviderKind {
     OpenAi,
     /// Anthropic 原生 Messages 协议。
     Anthropic,
+    /// 测试/离线用的脚本化 provider，不发起任何网络请求。
+    Mock,
 }
 
 impl ProviderKind {
@@ -40,8 +46,9 @@ impl ProviderKind {
         match raw.trim().to_ascii_lowercase().as_str() {
             "openai" | "openai_compat" => Ok(Self::OpenAi),
             "anthropic" | "claude" => Ok(Self::Anthropic),
+            "mock" => Ok(Self::Mock),
             other => Err(ProviderError::Config(format!(
-                "不支持的 provider `{other}`，只接受 openai 或 anthropic"
+                "不支持的 provider `{other}`，只接受 openai、anthropic 或 mock"
             ))),
         }
     }
@@ -51,12 +58,70 @@ impl ProviderKind {
         match self {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::Mock => "mock",
+        }
+    }
+
+    /// 该协议的静态能力矩阵。
+    ///
+    /// 这里是“协议层能做什么”的上限，具体模型仍可能更弱（例如某些
+    /// OpenAI 兼容网关不支持并行工具调用）；调用方必须按此值做前置拒绝，
+    /// 不能假设模型一定能看图或多工具并发。
+    pub const fn capabilities(self) -> ProviderCapabilities {
+        match self {
+            Self::OpenAi => ProviderCapabilities {
+                tool_calling: true,
+                parallel_tool_calls: true,
+                // OpenAI 兼容协议本身不规定视觉能力，按不同模型差异处理；
+                // 默认关闭，避免把截图发给不支持的网关。
+                vision: false,
+                json_schema: true,
+                max_context_tokens: 128_000,
+                max_output_tokens: 8_192,
+            },
+            Self::Anthropic => ProviderCapabilities {
+                tool_calling: true,
+                parallel_tool_calls: true,
+                vision: true,
+                json_schema: false,
+                max_context_tokens: 200_000,
+                max_output_tokens: 8_192,
+            },
+            Self::Mock => ProviderCapabilities {
+                tool_calling: true,
+                parallel_tool_calls: false,
+                // 打开视觉能力，便于在离线测试里覆盖截图链路。
+                vision: true,
+                json_schema: false,
+                max_context_tokens: 32_000,
+                max_output_tokens: 4_096,
+            },
         }
     }
 }
 
+/// 协议能力矩阵，供状态接口与工具前置校验共用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ProviderCapabilities {
+    /// 是否支持工具调用。
+    pub tool_calling: bool,
+    /// 是否支持一轮返回多个工具调用。
+    pub parallel_tool_calls: bool,
+    /// 是否支持图片输入。
+    pub vision: bool,
+    /// 是否支持 JSON Schema 约束输出。
+    pub json_schema: bool,
+    /// 协议允许的最大上下文 token。
+    pub max_context_tokens: u32,
+    /// 协议允许的单次最大输出 token。
+    pub max_output_tokens: u32,
+}
+
 /// 构造客户端所需的全部参数。
-#[derive(Debug, Clone)]
+///
+/// 手写 `Debug` 而不用派生：`api_key` 一旦被 `{:?}` 打进日志就是泄漏，
+/// 这里固定输出 `redacted`。
+#[derive(Clone)]
 pub struct ProviderConfig {
     /// 协议类型。
     pub kind: ProviderKind,
@@ -66,6 +131,18 @@ pub struct ProviderConfig {
     pub api_key: String,
     /// 单次回复最大 token。
     pub max_tokens: u32,
+}
+
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderConfig")
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            .field("api_key", &"redacted")
+            .field("max_tokens", &self.max_tokens)
+            .finish()
+    }
 }
 
 /// provider 调用错误。
@@ -104,6 +181,20 @@ pub struct ProviderClient {
     http: reqwest::Client,
     /// 不变的 provider 参数。
     config: ProviderConfig,
+    /// mock 脚本；仅 `kind == Mock` 时存在。
+    mock: Option<Arc<mock::MockScript>>,
+}
+
+/// 只暴露协议与地址，不输出密钥和脚本内容。
+impl std::fmt::Debug for ProviderClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderClient")
+            .field("kind", &self.config.kind)
+            .field("base_url", &self.config.base_url)
+            .field("mock", &self.mock.is_some())
+            .finish()
+    }
 }
 
 impl ProviderClient {
@@ -119,7 +210,25 @@ impl ProviderClient {
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
             .build()?;
-        Ok(Self { http, config })
+        Ok(Self { http, config, mock: None })
+    }
+
+    /// 构造脚本化 mock 客户端，不联网。
+    ///
+    /// 只给单测、评测和离线演示使用；脚本用尽后按 `Empty` 失败，避免
+    /// 静默返回空回复让上层误判成功。
+    pub fn new_mock(turns: Vec<MockTurn>) -> Self {
+        let config = ProviderConfig {
+            kind: ProviderKind::Mock,
+            base_url: "mock://local".to_owned(),
+            api_key: "mock".to_owned(),
+            max_tokens: 8_192,
+        };
+        Self {
+            http: reqwest::Client::new(),
+            config,
+            mock: Some(Arc::new(mock::MockScript::new(turns))),
+        }
     }
 
     /// 跑完整一轮对话：发请求、收流、聚合成一条 assistant 回复。
@@ -135,6 +244,12 @@ impl ProviderClient {
         force_tool_use: bool,
         on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<AssistantTurn, ProviderError> {
+        // mock 不走网络，也不参与重试；文本仍按增量回调，保证与真实
+        // provider 的流式路径行为一致。
+        if let Some(script) = &self.mock {
+            return script.next(on_text);
+        }
+
         let mut attempt: u32 = 0;
         loop {
             attempt += 1;
@@ -171,6 +286,10 @@ impl ProviderClient {
                         )
                         .await
                     }
+                    // mock 已在函数开头提前返回；走到这里说明客户端没挂脚本。
+                    ProviderKind::Mock => {
+                        Err(ProviderError::Config("mock provider 未配置脚本".to_owned()))
+                    }
                 }
             };
 
@@ -202,6 +321,9 @@ fn is_retryable(error: &ProviderError) -> bool {
         ProviderError::Config(_) | ProviderError::Stream(_) | ProviderError::Empty => false,
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 /// 把响应体截断到固定长度，防止错误信息把日志撑爆。
 fn truncate_body(body: &str) -> String {

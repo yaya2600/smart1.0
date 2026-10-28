@@ -26,7 +26,7 @@ use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
 use crate::ai::knowledge::{
     self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
 };
-use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
+use crate::ai::provider::{ProviderCapabilities, ProviderClient, ProviderConfig, ProviderKind};
 use crate::ai::run_store::{
     PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus,
 };
@@ -425,6 +425,40 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
+    /// 仅测试使用：构造一个不落库、无待确认的句柄。
+    ///
+    /// 生产路径一律走 [`AiRuntime::start`]；这里只让循环层单测能拿到
+    /// 与真实运行一致的事件/取消语义。
+    #[cfg(test)]
+    pub(crate) fn for_test(run_id: &str, operator: &str) -> Self {
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Self {
+            state: Mutex::new(RunState {
+                run_id: run_id.to_owned(),
+                operator: operator.to_owned(),
+                session_id: "session-test".to_owned(),
+                instruction: "测试指令".to_owned(),
+                provider: "mock".to_owned(),
+                model: "mock".to_owned(),
+                status: RunStatus::Running,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                output: String::new(),
+                error: None,
+                stop_reason: None,
+                pending: None,
+                events: Vec::new(),
+                events_min_seq: 0,
+                next_seq: 0,
+            }),
+            events,
+            cancelled: AtomicBool::new(false),
+            auto_approved: RwLock::new(HashSet::new()),
+            notify: Notify::new(),
+            store: None,
+        }
+    }
+
     /// 只读快照；`after` 为 `None` 时返回全部保留事件。
     pub async fn snapshot(&self, after: Option<u64>) -> RunSnapshot {
         let state = self.state.lock().await;
@@ -977,6 +1011,67 @@ impl RunHandle {
     }
 }
 
+/// 从环境变量或凭证文件解析供应商密钥。
+///
+/// 顺序固定：非空环境变量 → `ApiKeyFile`。返回值只包含密钥本身；所有
+/// 失败原因只提变量名与文件路径，绝不带出文件内容或密钥片段。
+fn resolve_api_key(env_name: &str, file: &str) -> Result<Option<String>, String> {
+    let env_name = env_name.trim();
+    if !env_name.is_empty()
+        && let Ok(value) = std::env::var(env_name)
+    {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Ok(Some(value.to_owned()));
+        }
+    }
+
+    let file = file.trim();
+    if file.is_empty() {
+        return Ok(None);
+    }
+    let path = expand_home(file);
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|error| format!("读取凭证文件 `{}` 失败：{error}", path.display()))?;
+    match parse_credential_file(&raw) {
+        Some(key) => Ok(Some(key)),
+        None => Err(format!("凭证文件 `{}` 没有可用内容", path.display())),
+    }
+}
+
+/// 解析凭证文件内容。
+///
+/// 支持三种常见写法，取第一条有效行：
+/// - 裸 key；
+/// - `KEY=VALUE`；
+/// - `export KEY=VALUE`。
+///
+/// 以 `#` 开头的行与空行忽略；值两侧的单双引号会被去掉。
+fn parse_credential_file(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let value = line.split_once('=').map_or(line, |(_, value)| value).trim();
+        let value = value.trim_matches(|character| character == '"' || character == '\'').trim();
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
+/// 展开路径开头的 `~`，Windows 用 `USERPROFILE`，其余用 `HOME`。
+fn expand_home(path: &str) -> std::path::PathBuf {
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        let home =
+            std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+        return std::path::Path::new(&home).join(rest);
+    }
+    std::path::PathBuf::from(path)
+}
+
 /// 一个已加载的供应商条目。
 ///
 /// `client` 为 `None` 表示 profile 里声明了它，但对应环境变量没有值；
@@ -986,8 +1081,10 @@ struct ProviderEntry {
     id: String,
     /// 界面显示名；空串时前端回落到 ID。
     label: String,
-    /// 协议类型字符串（openai / anthropic）。
+    /// 协议类型字符串（openai / anthropic / mock）。
     kind: String,
+    /// 协议能力矩阵，状态接口原样透出给界面做前置提示。
+    capabilities: ProviderCapabilities,
     /// 允许选择的模型。
     models: Vec<String>,
     /// 默认模型。
@@ -1013,6 +1110,8 @@ pub struct AiProviderStatus {
     pub default_model: String,
     /// 是否有可用密钥。
     pub available: bool,
+    /// 协议能力矩阵（工具调用、视觉、上下文上限等）。
+    pub capabilities: ProviderCapabilities,
 }
 
 /// `GET /ai/status` 的响应。
@@ -1139,6 +1238,7 @@ impl AiRuntime {
                 kind: config.provider.clone(),
                 base_url: config.base_url.clone(),
                 api_key_env: config.api_key_env.clone(),
+                api_key_file: config.api_key_file.clone(),
                 models: vec![config.model.clone()],
                 default_model: config.model.clone(),
                 max_tokens: config.max_tokens,
@@ -1154,28 +1254,36 @@ impl AiRuntime {
             let kind = ProviderKind::parse(&spec.kind).map_err(|error| {
                 TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
             })?;
-            let api_key =
-                std::env::var(&spec.api_key_env).ok().filter(|value| !value.trim().is_empty());
-
-            let (client, unavailable_reason) = match api_key {
-                Some(api_key) => {
-                    let client = ProviderClient::new(ProviderConfig {
-                        kind,
-                        base_url: spec.base_url.clone(),
-                        api_key,
-                        max_tokens: spec.max_tokens,
-                    })
-                    .map_err(|error| {
-                        TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
-                    })?;
-                    (Some(Arc::new(client)), None)
-                }
-                None => {
-                    let reason = format!("供应商 `{id}` 的环境变量 `{}` 为空", spec.api_key_env);
-                    warn!("{reason}，该供应商不可用");
-                    (None, Some(reason))
-                }
-            };
+            // 密钥只从环境变量或凭证文件读取；两者都没有时该供应商保持
+            // “已声明但不可用”，不影响其他供应商。
+            let (client, unavailable_reason) =
+                match resolve_api_key(&spec.api_key_env, &spec.api_key_file) {
+                    Ok(Some(api_key)) => {
+                        let client = ProviderClient::new(ProviderConfig {
+                            kind,
+                            base_url: spec.base_url.clone(),
+                            api_key,
+                            max_tokens: spec.max_tokens,
+                        })
+                        .map_err(|error| {
+                            TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
+                        })?;
+                        (Some(Arc::new(client)), None)
+                    }
+                    Ok(None) => {
+                        let reason = format!(
+                            "供应商 `{id}` 未配置密钥：环境变量 `{}` 为空且未指定 ApiKeyFile",
+                            spec.api_key_env
+                        );
+                        warn!("{reason}，该供应商不可用");
+                        (None, Some(reason))
+                    }
+                    Err(detail) => {
+                        let reason = format!("供应商 `{id}` 密钥读取失败：{detail}");
+                        warn!("{reason}，该供应商不可用");
+                        (None, Some(reason))
+                    }
+                };
             any_available |= client.is_some();
 
             let label = if spec.label.trim().is_empty() {
@@ -1194,6 +1302,7 @@ impl AiRuntime {
                     .filter(|model| !model.is_empty())
                     .collect(),
                 default_model: spec.default_model.trim().to_owned(),
+                capabilities: kind.capabilities(),
                 client,
                 unavailable_reason,
             });
@@ -1445,6 +1554,7 @@ impl AiRuntime {
                     models: provider.models.clone(),
                     default_model: provider.default_model.clone(),
                     available: provider.client.is_some(),
+                    capabilities: provider.capabilities,
                 })
                 .collect(),
             knowledge: self.knowledge_available(),
@@ -2640,6 +2750,52 @@ impl EventStreamState {
 mod tests {
     use super::*;
     use crate::database::Database;
+
+    /// 凭证文件三种写法都要能解析，注释与空行不能当成 key。
+    #[test]
+    fn credential_file_accepts_bare_and_key_value_forms() {
+        assert_eq!(parse_credential_file("sk-abc\n"), Some("sk-abc".to_owned()));
+        assert_eq!(
+            parse_credential_file("# 注释\n\nRC_AI_KEY=\"sk-quoted\"\n"),
+            Some("sk-quoted".to_owned())
+        );
+        assert_eq!(
+            parse_credential_file("export RC_AI_KEY='sk-exported'\n"),
+            Some("sk-exported".to_owned())
+        );
+        assert_eq!(parse_credential_file("   \n# only comments\n"), None);
+    }
+
+    /// 环境变量为空时回退到凭证文件；环境变量有值时优先用环境变量。
+    #[test]
+    fn api_key_resolution_prefers_env_then_file() {
+        let path = std::env::temp_dir().join(format!("rc-ai-key-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "sk-from-file\n").expect("应能写临时凭证文件");
+        let path_text = path.to_str().expect("临时路径应为 UTF-8").to_owned();
+
+        temp_env::with_var_unset("RC_AI_TEST_FILE_KEY", || {
+            let key =
+                resolve_api_key("RC_AI_TEST_FILE_KEY", &path_text).expect("读取凭证文件应成功");
+            assert_eq!(key.as_deref(), Some("sk-from-file"));
+        });
+        temp_env::with_var("RC_AI_TEST_FILE_KEY", Some("sk-from-env"), || {
+            let key =
+                resolve_api_key("RC_AI_TEST_FILE_KEY", &path_text).expect("环境变量路径应成功");
+            assert_eq!(key.as_deref(), Some("sk-from-env"));
+        });
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 读取失败只报路径，不得把文件内容或密钥带进错误。
+    #[test]
+    fn missing_credential_file_reports_path_only() {
+        let path = std::env::temp_dir().join("rc-ai-key-does-not-exist.txt");
+        let error = resolve_api_key("RC_AI_TEST_MISSING_KEY", path.to_str().unwrap())
+            .expect_err("文件不存在应失败");
+        assert!(error.contains("rc-ai-key-does-not-exist.txt"));
+        assert!(!error.contains("sk-"));
+    }
 
     /// 确认弹窗要显示目标与脱敏参数：敏感键替换、超长值截断。
     #[test]

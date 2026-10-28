@@ -531,8 +531,66 @@ fn describe_messages(messages: &[ChatMessage]) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
     use super::*;
+    use crate::ai::provider::MockTurn;
+    use crate::ai::run::RunHandle;
+    use crate::api::session::SessionCredential;
+    use crate::{api_routes, app::build_test_state};
     use serde_json::json;
+
+    /// mock provider 端到端：模型发起工具调用 → 服务端执行 → 结果回填 →
+    /// 模型给出最终答复。这条路径不联网，覆盖 copilot 主循环的核心分支。
+    #[tokio::test]
+    async fn mock_provider_completes_tool_round_trip() {
+        let state = build_test_state().await;
+        let router =
+            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
+        let api = SessionApi::new(
+            router,
+            SocketAddr::from(([127, 0, 0, 1], 40000)),
+            SessionCredential::ApiKey("test-key".to_owned()),
+        );
+
+        let provider = ProviderClient::new_mock(vec![
+            MockTurn::tool("teamserver_api", "call-1", json!({ "command": "agent.list" }), 30, 8),
+            MockTurn::text("已列出全部 agent", 20, 5),
+        ]);
+        let handle = RunHandle::for_test("run-mock-loop", "test-key");
+        let mut messages = vec![ChatMessage::user_text("列出全部 agent")];
+        let config = LoopConfig { run_id: "run-mock-loop".to_owned(), ..LoopConfig::default() };
+
+        let outcome = run_loop(
+            &provider,
+            "mock-model",
+            &api,
+            "你是测试助手",
+            &mut messages,
+            &config,
+            false,
+            None,
+            &handle,
+            &[0_u8; 32],
+            "test-key",
+            OperatorRole::Admin,
+        )
+        .await
+        .expect("mock provider 应跑完整段循环");
+
+        assert_eq!(outcome.text, "已列出全部 agent");
+        // 两轮用量累加：输入 30+20，输出 8+5。
+        assert_eq!(outcome.usage.input_tokens, 50);
+        assert_eq!(outcome.usage.output_tokens, 13);
+        assert_eq!(outcome.stop_reason, StopReason::Completed);
+
+        // 工具结果必须回填进历史，否则下一轮请求会缺 tool_result 被上游拒绝。
+        let filled = messages.iter().any(|message| {
+            message.blocks.iter().any(|block| matches!(block, MessageBlock::ToolResult { .. }))
+        });
+        assert!(filled, "工具结果没有回填到对话历史");
+        assert!(messages.len() >= 4, "历史应包含用户、工具调用、工具结果与最终答复");
+    }
 
     /// 累计用量越过上限时必须立刻停止。
     #[test]

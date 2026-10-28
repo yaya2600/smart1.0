@@ -188,7 +188,7 @@ fn translate_message(message: &ChatMessage) -> Vec<Value> {
 
 /// 流式聚合状态。
 #[derive(Debug, Default)]
-struct Accumulator {
+pub(super) struct Accumulator {
     /// 已收到的正文。
     text: String,
     /// 按 index 聚合的工具调用分片。
@@ -212,7 +212,7 @@ struct PartialCall {
 
 impl Accumulator {
     /// 处理一个 SSE JSON 帧。
-    fn apply(
+    pub(super) fn apply(
         &mut self,
         payload: &str,
         on_text: &mut (dyn FnMut(&str) + Send),
@@ -274,7 +274,7 @@ impl Accumulator {
     }
 
     /// 收尾：把分片转成最终结果。
-    fn finish(self) -> Result<AssistantTurn, ProviderError> {
+    pub(super) fn finish(self) -> Result<AssistantTurn, ProviderError> {
         if self.text.is_empty() && self.calls.is_empty() {
             return Err(ProviderError::Empty);
         }
