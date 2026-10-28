@@ -87,6 +87,41 @@ pub struct AiConfig {
     /// 是否在“成功且有工具调用”的回合结束后自动蒸馏知识；默认开启。
     #[serde(rename = "AutoDistill", alias = "auto_distill", default = "default_auto_distill")]
     pub auto_distill: bool,
+    /// 单次 run 允许的模型上下文窗口（token）；预算按此值扣掉输出预留。
+    #[serde(
+        rename = "MaxContextTokens",
+        alias = "max_context_tokens",
+        default = "default_max_context_tokens"
+    )]
+    pub max_context_tokens: usize,
+    /// 单次 run 累计允许消耗的 token（输入 + 输出 + 缓存命中），超限立即停止。
+    #[serde(
+        rename = "MaxRunTokens",
+        alias = "max_run_tokens",
+        default = "default_max_run_tokens"
+    )]
+    pub max_run_tokens: usize,
+    /// 上下文压缩后保留的近期消息条数（至少 1 条）。
+    #[serde(
+        rename = "ContextKeepMessages",
+        alias = "context_keep_messages",
+        default = "default_context_keep_messages"
+    )]
+    pub context_keep_messages: usize,
+    /// 工具结果内联上限（字节）；超过该值转入结果库，只把压缩视图喂给模型。
+    #[serde(
+        rename = "InlineLimitBytes",
+        alias = "inline_limit_bytes",
+        default = "default_inline_limit_bytes"
+    )]
+    pub inline_limit_bytes: usize,
+    /// `result_read` 单页返回的字节数。
+    #[serde(
+        rename = "ResultPageBytes",
+        alias = "result_page_bytes",
+        default = "default_result_page_bytes"
+    )]
+    pub result_page_bytes: usize,
 }
 
 /// 默认协议类型：OpenAI 兼容。
@@ -122,4 +157,29 @@ fn default_run_timeout_sec() -> u64 {
 /// 默认开启自动蒸馏：成功回合的操作经验直接沉淀，不需要人工再点一次。
 fn default_auto_distill() -> bool {
     true
+}
+
+/// 默认上下文窗口：100k token，够装下多轮工具结果。
+fn default_max_context_tokens() -> usize {
+    100_000
+}
+
+/// 默认单 run token 上限：200k，约等于两倍上下文，允许压缩后继续推进。
+fn default_max_run_tokens() -> usize {
+    200_000
+}
+
+/// 默认压缩后保留 4 条近期原文。
+fn default_context_keep_messages() -> usize {
+    4
+}
+
+/// 默认工具结果内联上限 16 KiB。
+fn default_inline_limit_bytes() -> usize {
+    16 * 1024
+}
+
+/// 默认 `result_read` 单页 16 KiB。
+fn default_result_page_bytes() -> usize {
+    16 * 1024
 }

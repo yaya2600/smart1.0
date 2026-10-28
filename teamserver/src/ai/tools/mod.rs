@@ -1,4 +1,4 @@
-//! 团队内部工具集：9 个。
+//! 团队内部工具集：10 个。
 //!
 //! 前 4 个覆盖高频动作：
 //! - [`TOOL_AGENT_EXEC`]：执行命令 / 脚本 / 截图；
@@ -13,6 +13,9 @@
 //! 后 4 个 [`TOOL_WORKSPACE_SHELL`] / [`TOOL_WORKSPACE_READ`] /
 //! [`TOOL_WORKSPACE_WRITE`] / [`TOOL_WORKSPACE_EDIT`] 让模型直接操作
 //! teamserver 所在机器：读代码、改代码、跑 cargo、调试。
+//!
+//! 第 10 个 [`TOOL_RESULT_READ`] 只读结果库：超长工具结果被外置后，
+//! 模型按页回读原文，避免上下文被一次 `cat` 撑爆。
 
 pub mod api;
 pub mod exec;
@@ -47,6 +50,8 @@ pub const TOOL_WORKSPACE_READ: &str = "workspace_read_file";
 pub const TOOL_WORKSPACE_WRITE: &str = "workspace_write_file";
 /// 工具名：精确替换工作区文件内容。
 pub const TOOL_WORKSPACE_EDIT: &str = "workspace_edit_file";
+/// 工具名：分页回读被外置的大工具结果。
+pub const TOOL_RESULT_READ: &str = "result_read";
 
 /// 命令长度上限：8192 字符。
 pub const MAX_COMMAND_CHARS: usize = 8192;
@@ -301,6 +306,32 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["path", "old", "new"]
             }),
         },
+        ToolDefinition {
+            name: TOOL_RESULT_READ,
+            description: "分页回读被外移到结果库的工具原始输出。只接受 rc://result/ 句柄；offset 与 limit 均以字节为单位，返回 next_offset 表示还能继续读。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "result_id": {
+                        "type": "string",
+                        "description": "工具结果句柄，形如 rc://result/0123456789abcdef"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "起始字节偏移，默认 0"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": super::results::MAX_PAGE_BYTES,
+                        "description": "本页最多返回的字节数，默认 16 KiB"
+                    }
+                },
+                "required": ["result_id"]
+            }),
+        },
     ]
 }
 
@@ -313,6 +344,8 @@ pub struct ToolContext<'a> {
     pub operator: &'a str,
     /// 发起者的角色。
     pub role: OperatorRole,
+    /// `result_read` 默认分页字节数，来自 `AiConfig.result_page_bytes`。
+    pub result_page_bytes: usize,
 }
 
 /// 宿主机级工具：直接在 teamserver 所在机器上执行命令或读写文件。
@@ -368,6 +401,7 @@ pub async fn call(
         TOOL_WORKSPACE_READ => workspace::run_read(args).await,
         TOOL_WORKSPACE_WRITE => workspace::run_write(args).await,
         TOOL_WORKSPACE_EDIT => workspace::run_edit(args).await,
+        TOOL_RESULT_READ => super::results::run_read(args, context.result_page_bytes),
         other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
     }
 }

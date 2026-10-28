@@ -559,6 +559,27 @@ impl Profile {
             if ai.run_timeout_sec == 0 {
                 errors.push("Ai.RunTimeoutSec must be greater than zero".to_owned());
             }
+            if ai.max_context_tokens == 0 {
+                errors.push("Ai.MaxContextTokens must be greater than zero".to_owned());
+            }
+            if ai.max_run_tokens == 0 {
+                errors.push("Ai.MaxRunTokens must be greater than zero".to_owned());
+            }
+            if ai.max_context_tokens > 0 && ai.max_run_tokens < ai.max_context_tokens {
+                errors.push(
+                    "Ai.MaxRunTokens must be greater than or equal to Ai.MaxContextTokens"
+                        .to_owned(),
+                );
+            }
+            if ai.context_keep_messages == 0 {
+                errors.push("Ai.ContextKeepMessages must be greater than zero".to_owned());
+            }
+            if ai.inline_limit_bytes == 0 {
+                errors.push("Ai.InlineLimitBytes must be greater than zero".to_owned());
+            }
+            if ai.result_page_bytes == 0 {
+                errors.push("Ai.ResultPageBytes must be greater than zero".to_owned());
+            }
         }
 
         if errors.is_empty() { Ok(()) } else { Err(ProfileValidationError { errors }) }

@@ -19,7 +19,7 @@ use tokio::sync::{Mutex, Notify, RwLock, broadcast};
 use tracing::{info, warn};
 
 use crate::TeamserverError;
-use crate::ai::agent_loop::{LoopError, run_loop};
+use crate::ai::agent_loop::{LoopConfig, run_loop};
 use crate::ai::chat_store::{ChatSessionStore, MAX_SESSION_MESSAGES};
 use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
 use crate::ai::knowledge::{
@@ -27,6 +27,7 @@ use crate::ai::knowledge::{
 };
 use crate::ai::provider::{ProviderClient, ProviderConfig, ProviderKind};
 use crate::ai::session::SessionApi;
+use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::workspace;
 use crate::ai::types::{ChatMessage, ChatRole, MessageBlock, ToolCall};
 
@@ -195,6 +196,8 @@ pub enum RunEventBody {
         status: RunStatus,
         /// 最终文本。
         output: String,
+        /// 停止原因；运行中不会出现该事件。
+        stop_reason: Option<StopReason>,
     },
     /// 失败结束。
     Error {
@@ -294,6 +297,8 @@ pub struct RunState {
     pub output: String,
     /// 失败原因。
     pub error: Option<String>,
+    /// 停止原因；运行中为 `None`。
+    pub stop_reason: Option<StopReason>,
     /// 待确认动作。
     pending: Option<PendingConfirm>,
     /// 最近事件。
@@ -327,6 +332,8 @@ pub struct RunSnapshot {
     pub output: String,
     /// 失败原因。
     pub error: Option<String>,
+    /// 停止原因；运行中为 `None`。
+    pub stop_reason: Option<StopReason>,
     /// 待确认动作。
     pub pending: Option<PendingView>,
     /// 最近事件（可按 `after` 过滤）。
@@ -1150,6 +1157,7 @@ impl AiRuntime {
                 updated_at_ms: confirm::now_ms(),
                 output: String::new(),
                 error: None,
+                stop_reason: None,
                 pending: None,
                 events: Vec::new(),
                 next_seq: 0,
@@ -1316,6 +1324,7 @@ fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
         updated_at_ms: state.updated_at_ms,
         output: state.output.clone(),
         error: state.error.clone(),
+        stop_reason: state.stop_reason,
         pending: state.pending.as_ref().map(|pending| PendingView {
             tool: batch_tool_name(pending),
             summary: batch_summary(&pending.calls),
@@ -1535,6 +1544,15 @@ async fn drive(
     let round_start = messages.len();
     messages.push(ChatMessage::user_text(instruction.clone()));
 
+    let loop_config = LoopConfig {
+        max_rounds: config.max_tool_rounds,
+        max_context_tokens: config.max_context_tokens,
+        max_run_tokens: config.max_run_tokens,
+        keep_messages: config.context_keep_messages,
+        inline_limit_bytes: config.inline_limit_bytes,
+        result_page_bytes: config.result_page_bytes,
+        run_id: run_id.clone(),
+    };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(
         timeout,
@@ -1544,47 +1562,44 @@ async fn drive(
             &session,
             &system,
             &mut messages,
-            config.max_tool_rounds,
+            &loop_config,
             instruction_requires_tool(&instruction),
             forced_plan.as_deref(),
             &handle,
             &confirm_secret,
             &operator,
             role,
-            &run_id,
         ),
     )
     .await;
 
     // run_loop 现在借用消息表：失败或超时也能保留已经产生的部分对话。
-    let (status, output, error) = match outcome {
+    let (status, output, error, stop_reason) = match outcome {
         Ok(Ok(result)) => {
             info!(
                 run_id = %run_id,
                 provider = %provider_name,
                 model = %model,
                 text_chars = result.text.chars().count(),
+                stop_reason = result.stop_reason.as_str(),
                 "AI run 完成"
             );
-            (RunStatus::Done, result.text, None)
+            (RunStatus::Done, result.text, None, Some(result.stop_reason))
         }
-        Ok(Err(LoopError::Cancelled)) => {
-            (RunStatus::Cancelled, String::new(), Some("任务已取消".to_owned()))
-        }
-        Ok(Err(LoopError::ConfirmDenied(reason))) => {
-            (RunStatus::Cancelled, String::new(), Some(format!("危险动作未确认：{reason}")))
-        }
-        Ok(Err(LoopError::RoundLimit(limit))) => {
-            (RunStatus::Failed, String::new(), Some(format!("达到最大工具轮次 {limit}")))
-        }
-        Ok(Err(LoopError::Provider(error))) => {
-            warn!(run_id = %run_id, %error, "AI provider 调用失败");
-            (RunStatus::Failed, String::new(), Some(error.to_string()))
+        Ok(Err(error)) => {
+            let stop_reason = error.stop_reason();
+            let status = match stop_reason {
+                StopReason::Cancelled | StopReason::ConfirmDenied => RunStatus::Cancelled,
+                _ => RunStatus::Failed,
+            };
+            warn!(run_id = %run_id, reason = stop_reason.as_str(), %error, "AI run 提前结束");
+            (status, String::new(), Some(error.to_string()), Some(stop_reason))
         }
         Err(_) => (
             RunStatus::Failed,
             String::new(),
             Some(format!("run 超过 {} 秒未完成", config.run_timeout_sec)),
+            Some(StopReason::MaxWallclock),
         ),
     };
     let final_messages = messages;
@@ -1630,13 +1645,14 @@ async fn drive(
         state.status = status;
         state.output = output.clone();
         state.error = error.clone();
+        state.stop_reason = stop_reason;
         state.updated_at_ms = confirm::now_ms();
     }
     handle.emit(RunEventBody::Status { status }).await;
     if let Some(message) = error {
         handle.emit(RunEventBody::Error { code: error_code(status).to_owned(), message }).await;
     }
-    handle.emit(RunEventBody::Done { status, output }).await;
+    handle.emit(RunEventBody::Done { status, output, stop_reason }).await;
 }
 
 /// 本轮是否发生过至少一次工具调用。
@@ -2180,6 +2196,7 @@ mod tests {
                 updated_at_ms: 0,
                 output: String::new(),
                 error: None,
+                stop_reason: None,
                 pending: None,
                 events: Vec::new(),
                 next_seq: 0,

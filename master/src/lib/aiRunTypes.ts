@@ -6,6 +6,20 @@
 /** run 状态；与 `RunStatus` 的 snake_case 序列化一致。 */
 export type RunStatus = "running" | "waiting_confirm" | "done" | "failed" | "cancelled";
 
+/**
+ * run 的停止原因；老服务端不返回该字段。
+ * 状态回答“结果如何”，停止原因回答“为什么停”。
+ */
+export type StopReason =
+  | "completed"
+  | "max_turns"
+  | "max_tokens"
+  | "max_wallclock"
+  | "loop_detected"
+  | "provider_error"
+  | "cancelled"
+  | "confirm_denied";
+
 /** 待确认批次里的单项；与 `PendingItemView` 一致。 */
 export interface PendingItemView {
   /** 工具名，例如 agent_kill。 */
@@ -65,7 +79,14 @@ export type RunEvent =
       /** 发起该 run 的操作员（申请人）。 */
       operator?: string;
     }
-  | { seq: number; type: "done"; status: RunStatus; output: string }
+  | {
+      seq: number;
+      type: "done";
+      status: RunStatus;
+      output: string;
+      /** 停止原因；老服务端可能缺省。 */
+      stop_reason?: StopReason | null;
+    }
   | { seq: number; type: "error"; code: string; message: string };
 
 /** 一次 run 的快照；`GET /api/v1/ai/runs/{id}` 的响应。 */
@@ -92,6 +113,8 @@ export interface RunSnapshot {
   output: string;
   /** 失败原因。 */
   error: string | null;
+  /** 停止原因；运行中为 null，老服务端可能缺省。 */
+  stop_reason?: StopReason | null;
   /** 待确认动作。 */
   pending: PendingView | null;
   /** 本次返回的事件（按 after 过滤）。 */
@@ -152,6 +175,8 @@ export interface ChatRunState {
   output: string;
   /** 失败原因。 */
   error: string | null;
+  /** 停止原因；运行中为 null，老服务端可能缺省。 */
+  stop_reason?: StopReason | null;
   /** 待确认动作。 */
   pending: PendingView | null;
   /** 工具调用轨迹，按出现顺序。 */

@@ -152,7 +152,12 @@ pub async fn call_tool(
         TOOL_AGENT_EXEC | TOOL_FILE_TRANSFER => {
             let api = session_api(state, client_ip, credential.clone());
             // 直连 MCP 的调用同样遵守发起者角色，不能比 REST 路径更宽松。
-            let context = ToolContext { operator: &identity.key_id, role: identity.role };
+            let context = ToolContext {
+                operator: &identity.key_id,
+                role: identity.role,
+                // MCP 面不暴露 result_read，这里只提供配置位，取默认分页。
+                result_page_bytes: crate::ai::results::DEFAULT_PAGE_BYTES,
+            };
             Ok(outcome_to_json(tools::call(&api, &context, name, &arguments).await))
         }
         TOOL_RUN_TASK => {

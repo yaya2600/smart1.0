@@ -24,6 +24,7 @@ metrics-exporter-prometheus = { version = "0.16", default-features = false }
 opentelemetry = { version = "0.28", optional = true }
 opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"], optional = true }
 opentelemetry-otlp = { version = "0.28", default-features = false, features = ["grpc-tonic", "trace"], optional = true }
+ai-core = { path = "../ai-core" }
 red-cell-common = { path = "../common" }
 rustls = { version = "0.23", default-features = false }
 rustls-pki-types = { version = "1", features = ["std"] }

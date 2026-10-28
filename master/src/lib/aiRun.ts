@@ -271,6 +271,7 @@ export function applyRunEvents(
         next.output = event.output;
         // 最终文本以 done 为准：流式增量可能因截断少几个字。
         next.text = event.output || next.text;
+        next.stop_reason = event.stop_reason ?? null;
         next.pending = null;
         break;
       case "error":
@@ -297,6 +298,8 @@ export function applySnapshot(state: ChatRunState, snapshot: RunSnapshot): ChatR
   return {
     ...withEvents,
     status: snapshot.status,
+    // 停止原因以快照为准；老服务端缺省时保留事件里的值。
+    stop_reason: snapshot.stop_reason ?? withEvents.stop_reason ?? null,
     pending: snapshot.pending,
     output: snapshot.output || withEvents.output,
     error: snapshot.error,

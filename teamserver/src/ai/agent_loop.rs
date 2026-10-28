@@ -4,6 +4,14 @@
 //! `tool_use` 都必须在同一条用户消息里回填一个 `tool_result`，即使工具
 //! 执行失败也要回填错误文本，否则下一轮请求会被上游拒绝。
 
+use ai_core::budget::{
+    ContextBudget, DEFAULT_MAX_TOOL_RESULT_TOKENS, DEFAULT_RESERVE_OUTPUT_TOKENS,
+    NEAR_LIMIT_PERCENT,
+};
+use ai_core::loop_guard::{
+    DEFAULT_MAX_REPEATED_CALLS, LoopGuard, LoopViolation, ProgressState, text_signature,
+};
+use ai_core::result_view::{ResultViewConfig, render as render_result_view};
 use red_cell_common::config::OperatorRole;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -13,15 +21,48 @@ use crate::ai::confirm::{self, CONFIRM_TOKEN_TTL_SECS};
 use crate::ai::provider::{ProviderClient, ProviderError};
 use crate::ai::run::RunHandle;
 use crate::ai::session::SessionApi;
+use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::{self, ToolContext};
 use crate::ai::types::{
     AssistantTurn, ChatMessage, MessageBlock, ToolCall, ToolContent, ToolOutcome, content_to_json,
 };
+use crate::ai::{context_bridge, results};
 
-/// 回填给模型的单条工具结果最大字符数。
+/// 模型循环的可调参数。
 ///
-/// 64 KiB 足够放命令输出与报错，又不会因为一次 `cat` 大文件把上下文撑爆。
-const MAX_TOOL_TEXT_CHARS: usize = 64 * 1024;
+/// 参数曾经以 13 个裸参数传入，新增能力时极易错位；这里收成结构体，
+/// 调用点用字段名赋值，顺序不再重要。
+#[derive(Debug, Clone)]
+pub struct LoopConfig {
+    /// 最大模型轮次。
+    pub max_rounds: u32,
+    /// 单次 run 的上下文窗口（token）。
+    pub max_context_tokens: usize,
+    /// 单次 run 累计 token 上限。
+    pub max_run_tokens: usize,
+    /// 压缩后保留的近期消息条数。
+    pub keep_messages: usize,
+    /// 工具结果内联上限（字节）。
+    pub inline_limit_bytes: usize,
+    /// `result_read` 默认分页字节数。
+    pub result_page_bytes: usize,
+    /// run ID，用于结果库归属。
+    pub run_id: String,
+}
+
+impl Default for LoopConfig {
+    fn default() -> Self {
+        Self {
+            max_rounds: 40,
+            max_context_tokens: 100_000,
+            max_run_tokens: 200_000,
+            keep_messages: 4,
+            inline_limit_bytes: 16 * 1024,
+            result_page_bytes: 16 * 1024,
+            run_id: String::new(),
+        }
+    }
+}
 
 /// 循环终止原因。
 #[derive(Debug, thiserror::Error)]
@@ -32,12 +73,45 @@ pub enum LoopError {
     /// 危险动作未获确认或确认超时。
     #[error("危险动作未确认：{0}")]
     ConfirmDenied(String),
-    /// 达到最大模型轮次。
-    #[error("达到最大工具轮次 {0}")]
-    RoundLimit(u32),
+    /// 循环护栏触发（迭代上限 / 重复调用 / 中断）。
+    #[error("循环护栏：{0}")]
+    Guard(#[from] LoopViolation),
+    /// 单次 run 的累计 token 预算用完。
+    #[error("run token 预算已用完（上限 {limit}）")]
+    TokenBudgetExceeded {
+        /// 配置的累计上限。
+        limit: usize,
+    },
+    /// 压缩后上下文仍然放不下。
+    #[error("上下文超出窗口（估算 {estimated} token，可用 {budget}）")]
+    ContextBudgetExceeded {
+        /// 估算占用。
+        estimated: usize,
+        /// 可用输入预算。
+        budget: usize,
+    },
     /// provider 调用失败。
     #[error("模型调用失败：{0}")]
     Provider(#[from] ProviderError),
+}
+
+impl LoopError {
+    /// 映射成对外停止原因。
+    #[must_use]
+    pub fn stop_reason(&self) -> StopReason {
+        match self {
+            Self::Cancelled => StopReason::Cancelled,
+            Self::ConfirmDenied(_) => StopReason::ConfirmDenied,
+            Self::Guard(LoopViolation::MaxIterations { .. }) => StopReason::MaxTurns,
+            Self::Guard(LoopViolation::RepeatedCall { .. }) => StopReason::LoopDetected,
+            Self::Guard(LoopViolation::NoProgress { .. }) => StopReason::LoopDetected,
+            Self::Guard(LoopViolation::Interrupted) => StopReason::Cancelled,
+            Self::TokenBudgetExceeded { .. } | Self::ContextBudgetExceeded { .. } => {
+                StopReason::MaxTokens
+            }
+            Self::Provider(_) => StopReason::ProviderError,
+        }
+    }
 }
 
 /// 循环成功结束后的结果。
@@ -50,12 +124,14 @@ pub struct LoopOutcome {
     pub text: String,
     /// 本轮累计 token。
     pub usage: crate::ai::types::TokenUsage,
+    /// 停止原因；正常收尾固定为 `Completed`。
+    pub stop_reason: StopReason,
 }
 
 /// 跑完整段模型循环。
 ///
-/// 参数是循环的最小依赖集合；拆成结构体会让只读借用关系变复杂，
-/// 因此在调用点保持显式传参。`model` 由 run 启动时选定，逐轮原样透传。
+/// 参数是循环的最小依赖集合。`model` 由 run 启动时选定，逐轮原样透传；
+/// 预算、护栏与结果库参数收在 [`LoopConfig`] 里。
 #[allow(clippy::too_many_arguments)]
 pub async fn run_loop(
     provider: &ProviderClient,
@@ -63,35 +139,43 @@ pub async fn run_loop(
     session: &SessionApi,
     system: &str,
     messages: &mut Vec<ChatMessage>,
-    max_rounds: u32,
+    config: &LoopConfig,
     force_tool_use: bool,
     forced_plan: Option<&[ToolCall]>,
     handle: &RunHandle,
     confirm_secret: &[u8; 32],
     operator: &str,
     role: OperatorRole,
-    run_id: &str,
 ) -> Result<LoopOutcome, LoopError> {
     let definitions = tools::definitions();
     // 工具权限跟随发起者：模型只能使用发起者角色本身具备的能力。
-    let tool_context = ToolContext { operator, role };
+    let tool_context = ToolContext { operator, role, result_page_bytes: config.result_page_bytes };
     let mut visible_text = String::new();
     // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。
     let mut last_round_text = String::new();
     let mut usage = crate::ai::types::TokenUsage::default();
+    let mut guard = LoopGuard::new(config.max_rounds, DEFAULT_MAX_REPEATED_CALLS);
 
-    for round in 0..max_rounds {
+    loop {
+        // 护栏先于一切：中断、迭代上限都在这里判定。
+        let round = guard.begin_iteration()?;
         if handle.is_cancelled() {
             return Err(LoopError::Cancelled);
         }
 
+        // 每轮重新估算上下文：历史会随工具结果增长，预算必须实时看。
+        let (model_messages, effective_system) = build_model_view(system, messages, config)?;
+        // 本轮真正发给模型的上下文估算值；与 provider 返回的 usage 对照后
+        // 写日志，作为 token 估算系数的校准样本（计划 §6.3）。
+        let estimated_tokens = context_bridge::estimate_tokens(&effective_system, &model_messages);
+
         let mut turn = complete_turn_streaming(
             provider,
             model,
-            system,
-            messages,
+            &effective_system,
+            &model_messages,
             &definitions,
-            force_tool_use && round == 0,
+            force_tool_use && round == 1,
             handle,
         )
         .await?;
@@ -99,7 +183,7 @@ pub async fn run_loop(
         // 明确批量指令的兜底：模型首轮没有调用工具，或漏掉了计划中的 agent 时，
         // 改用服务端根据实时列表算出的执行计划。否则会出现“回复一段介绍、
         // 界面显示已完成、实际一条记录都没删”的空转。
-        if round == 0
+        if round == 1
             && let Some(plan) = forced_plan.filter(|plan| !plan.is_empty())
             && !plan_satisfied(plan, &turn.tool_calls)
         {
@@ -113,6 +197,17 @@ pub async fn run_loop(
 
         usage.input_tokens = usage.input_tokens.saturating_add(turn.usage.input_tokens);
         usage.output_tokens = usage.output_tokens.saturating_add(turn.usage.output_tokens);
+        // 只在拿到真实输入用量时记录偏差，避免流式回包缺 usage 时刷出 0 样本。
+        if turn.usage.input_tokens > 0 {
+            info!(
+                round,
+                estimated = estimated_tokens,
+                actual = turn.usage.input_tokens,
+                ratio = estimated_tokens as f64 / f64::from(turn.usage.input_tokens),
+                "上下文 token 估算偏差"
+            );
+        }
+        ensure_run_budget(u64::from(usage.input_tokens) + u64::from(usage.output_tokens), config)?;
 
         messages.push(ChatMessage::from_turn(&turn));
 
@@ -126,7 +221,11 @@ pub async fn run_loop(
                 visible_text.push_str(&turn.text);
             }
             info!(round, text_chars = turn.text.chars().count(), "AI 循环完成");
-            return Ok(LoopOutcome { text: visible_text, usage });
+            return Ok(LoopOutcome {
+                text: visible_text,
+                usage,
+                stop_reason: StopReason::Completed,
+            });
         }
 
         // 记录本轮文本，供最终轮为空时兜底。
@@ -159,9 +258,14 @@ pub async fn run_loop(
             let exp_secs = confirm::now_secs().saturating_add(CONFIRM_TOKEN_TTL_SECS);
             let scope: Vec<(String, Value)> =
                 risky.iter().map(|(tool, args, _)| (tool.clone(), args.clone())).collect();
-            let token =
-                confirm::issue_batch_token(confirm_secret, run_id, &scope, operator, exp_secs)
-                    .map_err(LoopError::ConfirmDenied)?;
+            let token = confirm::issue_batch_token(
+                confirm_secret,
+                &config.run_id,
+                &scope,
+                operator,
+                exp_secs,
+            )
+            .map_err(LoopError::ConfirmDenied)?;
             let count = risky.len();
             let approved = handle
                 .wait_confirmation(token, risky, confirm::RISK_CRITICAL.to_owned(), exp_secs)
@@ -172,28 +276,97 @@ pub async fn run_loop(
             }
         }
 
+        // 汇总本轮所有工具结果，作为“是否带来新证据”的签名。
+        let mut round_evidence = String::new();
         for call in &turn.tool_calls {
             if handle.is_cancelled() {
                 return Err(LoopError::Cancelled);
             }
+            // 重复调用检测必须在执行前：同一调用连发三次就停，别让工具白跑。
+            guard.record_call(&call.name, &call.input.to_string())?;
             match tools::call(session, &tool_context, &call.name, &call.input).await {
                 Ok(outcome) => {
                     let content = content_to_json(&outcome);
-                    let model_text = render_for_model(&outcome);
+                    let model_text = render_for_model(
+                        &config.run_id,
+                        &call.name,
+                        &outcome,
+                        config.inline_limit_bytes,
+                    );
+                    round_evidence.push_str(&content.to_string());
                     handle.emit_tool_result(&call.id, &call.name, true, content).await;
                     messages.push(ChatMessage::tool_result(&call.id, model_text, false));
                 }
                 Err(error) => {
                     debug!(tool = %call.name, code = %error.code, "工具调用失败");
                     let payload = json!({ "code": error.code, "message": error.message });
+                    round_evidence.push_str(&payload.to_string());
                     handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
                     messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
                 }
             }
         }
+
+        // 只换命令、结果没变同样算原地打转：连续多轮结果相同就停。
+        match guard.record_round_outcome(&text_signature(&round_evidence)) {
+            ProgressState::Progressed => {}
+            ProgressState::Stagnant { rounds } => {
+                warn!(rounds, "连续多轮没有新工具结果，模型可能在原地打转");
+            }
+            ProgressState::Stop { rounds } => {
+                return Err(LoopError::Guard(LoopViolation::NoProgress { rounds }));
+            }
+        }
+    }
+}
+
+/// 构造本轮模型可见视图：接近上限时压缩，并重新估算。
+fn build_model_view(
+    system: &str,
+    messages: &[ChatMessage],
+    config: &LoopConfig,
+) -> Result<(Vec<ChatMessage>, String), LoopError> {
+    let budget = ContextBudget {
+        context_window_tokens: config.max_context_tokens,
+        reserve_output_tokens: DEFAULT_RESERVE_OUTPUT_TOKENS,
+        max_tool_result_tokens: DEFAULT_MAX_TOOL_RESULT_TOKENS,
+    };
+    let input_budget = budget.input_budget_tokens();
+    let near_limit = input_budget.saturating_mul(NEAR_LIMIT_PERCENT as usize) / 100;
+    let estimated = context_bridge::estimate_tokens(system, messages);
+
+    if estimated < near_limit {
+        return Ok((messages.to_vec(), system.to_owned()));
     }
 
-    Err(LoopError::RoundLimit(max_rounds))
+    let compacted = context_bridge::build_view(
+        messages,
+        config.keep_messages,
+        context_bridge::summary_budget_chars(config.max_context_tokens),
+    );
+    let effective_system = context_bridge::attach_summary(system, compacted.summary.as_deref());
+    let compacted_tokens = context_bridge::estimate_tokens(&effective_system, &compacted.messages);
+    info!(
+        before = estimated,
+        after = compacted_tokens,
+        dropped = compacted.dropped,
+        "上下文接近上限，已压缩历史"
+    );
+    if compacted_tokens >= input_budget {
+        return Err(LoopError::ContextBudgetExceeded {
+            estimated: compacted_tokens,
+            budget: input_budget,
+        });
+    }
+    Ok((compacted.messages, effective_system))
+}
+
+/// 检查累计 token 是否越过 run 预算。
+fn ensure_run_budget(used: u64, config: &LoopConfig) -> Result<(), LoopError> {
+    if used >= config.max_run_tokens as u64 {
+        return Err(LoopError::TokenBudgetExceeded { limit: config.max_run_tokens });
+    }
+    Ok(())
 }
 
 /// 调用 provider，并把文本增量实时推给 run 事件流。
@@ -255,15 +428,31 @@ fn plan_satisfied(plan: &[ToolCall], calls: &[ToolCall]) -> bool {
         })
     })
 }
+
 /// 把工具结果压成给模型看的文本。
 ///
+/// 短结果原样内联；超过内联上限的结果先入结果库，再生成“首尾 + 错误行 +
+/// 省略量”的压缩视图，模型可以用 `result_read` 按页回读原文。
 /// 图片不进模型上下文（base64 太大），只留一句摘要；图片本身已经在
 /// `tool_result` 事件里交给 master 展示。
-fn render_for_model(outcome: &ToolOutcome) -> String {
+fn render_for_model(
+    run_id: &str,
+    tool: &str,
+    outcome: &ToolOutcome,
+    inline_limit_bytes: usize,
+) -> String {
+    let config = ResultViewConfig { inline_limit_bytes, ..ResultViewConfig::default() };
     let mut parts: Vec<String> = Vec::new();
     for block in &outcome.content {
         match block {
-            ToolContent::Text(text) => parts.push(truncate_chars(text, MAX_TOOL_TEXT_CHARS)),
+            ToolContent::Text(text) => {
+                let handle = if text.len() > inline_limit_bytes {
+                    results::store(run_id, tool, text).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                parts.push(render_result_view(text, &handle, config).text);
+            }
             ToolContent::Image { mime_type, data } => parts.push(format!(
                 "[截图已返回：{mime_type}，base64 长度 {}，界面可直接查看]",
                 data.len()
@@ -274,16 +463,6 @@ fn render_for_model(outcome: &ToolOutcome) -> String {
         return "{}".to_owned();
     }
     parts.join("\n")
-}
-
-/// 按字符数截断。
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
-    }
-    let mut output: String = text.chars().take(max_chars).collect();
-    output.push_str("\n…(已截断)");
-    output
 }
 
 /// 把消息历史转成调试字符串，仅日志使用。
@@ -314,4 +493,52 @@ fn describe_messages(messages: &[ChatMessage]) -> Value {
         })
         .collect();
     Value::Array(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 累计用量越过上限时必须立刻停止。
+    #[test]
+    fn run_budget_stops_execution() {
+        let config = LoopConfig { max_run_tokens: 100, ..LoopConfig::default() };
+        assert!(ensure_run_budget(99, &config).is_ok());
+        let error = ensure_run_budget(100, &config).expect_err("应越界");
+        assert_eq!(error.stop_reason(), StopReason::MaxTokens);
+    }
+
+    /// 小结果原样内联，不带句柄。
+    #[test]
+    fn short_tool_result_stays_inline() {
+        let outcome = ToolOutcome::text(json!({ "ok": true }));
+        let text = render_for_model("run", "agent_exec", &outcome, 16 * 1024);
+        assert!(text.contains("ok"));
+        assert!(!text.contains(results::RESULT_HANDLE_PREFIX));
+    }
+
+    /// 超长结果转结果库，并给出可回读句柄。
+    #[test]
+    fn long_tool_result_is_externalized() {
+        let big = "x".repeat(40 * 1024);
+        let outcome = ToolOutcome::text(json!({ "data": big }));
+        let text = render_for_model("run-x", "workspace_read_file", &outcome, 1024);
+        assert!(text.contains(results::RESULT_HANDLE_PREFIX));
+        assert!(text.len() < 40 * 1024);
+    }
+
+    /// 护栏违规映射到稳定停止原因。
+    #[test]
+    fn guard_violations_map_to_stop_reason() {
+        let error = LoopError::Guard(LoopViolation::RepeatedCall {
+            tool: "agent_exec".to_owned(),
+            repeats: 3,
+        });
+        assert_eq!(error.stop_reason(), StopReason::LoopDetected);
+        let error = LoopError::Guard(LoopViolation::MaxIterations { limit: 40 });
+        assert_eq!(error.stop_reason(), StopReason::MaxTurns);
+        let error = LoopError::Guard(LoopViolation::NoProgress { rounds: 5 });
+        assert_eq!(error.stop_reason(), StopReason::LoopDetected);
+    }
 }

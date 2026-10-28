@@ -1,0 +1,78 @@
+//! run 停止原因（M2 `.14`）。
+//!
+//! `RunStatus` 只有 Running / WaitingConfirm / Done / Failed / Cancelled 五态，
+//! 直接加状态会破坏多处穷举匹配与前端联合类型。停止原因单独放在
+//! `stop_reason` 字段里：状态回答“结果如何”，停止原因回答“为什么停”。
+
+use serde::Serialize;
+
+/// 一次 run 的停止原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// 模型主动给出最终答复，正常收尾。
+    Completed,
+    /// 达到最大模型轮次（单轮循环的 `max_rounds` 护栏）。
+    MaxTurns,
+    /// 达到 run 总 token 预算（输入 + 输出）。
+    MaxTokens,
+    /// 达到 run 墙钟超时。
+    MaxWallclock,
+    /// 检测到连续重复调用，判定为死循环。
+    LoopDetected,
+    /// provider 调用失败（网络、鉴权、上游 5xx）。
+    ProviderError,
+    /// 操作员取消或进程中断。
+    Cancelled,
+    /// 危险动作未获确认或确认超时。
+    ConfirmDenied,
+}
+
+impl StopReason {
+    /// 稳定的字符串编码，供 REST / CLI / MCP 直接透传。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::MaxTurns => "max_turns",
+            Self::MaxTokens => "max_tokens",
+            Self::MaxWallclock => "max_wallclock",
+            Self::LoopDetected => "loop_detected",
+            Self::ProviderError => "provider_error",
+            Self::Cancelled => "cancelled",
+            Self::ConfirmDenied => "confirm_denied",
+        }
+    }
+
+    /// 是否属于“被护栏拦下”，前端可据此提示调参。
+    #[must_use]
+    pub const fn is_guard_hit(self) -> bool {
+        matches!(self, Self::MaxTurns | Self::MaxTokens | Self::MaxWallclock | Self::LoopDetected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每个变体都有稳定且互不相同的编码。
+    #[test]
+    fn codes_are_unique() {
+        let all = [
+            StopReason::Completed,
+            StopReason::MaxTurns,
+            StopReason::MaxTokens,
+            StopReason::MaxWallclock,
+            StopReason::LoopDetected,
+            StopReason::ProviderError,
+            StopReason::Cancelled,
+            StopReason::ConfirmDenied,
+        ];
+        let mut codes: Vec<&str> = all.iter().map(|reason| reason.as_str()).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), all.len());
+        assert!(StopReason::MaxTokens.is_guard_hit());
+        assert!(!StopReason::Completed.is_guard_hit());
+    }
+}
