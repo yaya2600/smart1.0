@@ -193,7 +193,7 @@ VOID CommandProc(
     IN PPARSER DataArgs
 );
 
-/* 命令 27：保存后续子进程要伪造的父进程 PID（大端 u32）。 */
+/* 命令 27：保存后续子进程要伪造的父进程 PID（小端 u32）。 */
 VOID CommandProcPpidSpoof(
     IN PPARSER Parser
 );

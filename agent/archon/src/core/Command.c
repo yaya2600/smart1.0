@@ -334,7 +334,7 @@ VOID CommandJob( PPARSER Parser )
 /*
  * 命令 27：PPID 欺骗。
  *
- * 载荷：大端 u32，目标父进程 PID；0 表示恢复为真实父进程。
+ * 载荷：小端 u32，目标父进程 PID；0 表示恢复为真实父进程。
  * 回包：同样的 u32，团队端据此更新 Agent 信息里的 ProcessPPID。
  * 只保存配置，真正生效在 ProcessCreate()。
  */
