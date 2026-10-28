@@ -451,28 +451,87 @@ impl<'a> Args<'a> {
     pub(crate) fn agent_id(&self) -> Result<String, ToolError> {
         let value =
             self.value.get("agent").ok_or_else(|| ToolError::invalid("缺少必填参数 `agent`"))?;
+        coerce_agent_id(value)
+    }
+}
 
-        match value {
-            Value::Number(number) => {
-                let raw =
-                    number.as_u64().ok_or_else(|| ToolError::invalid("agent 必须是正整数"))?;
-                Ok(format!("{raw:08X}"))
-            }
-            Value::String(text) => normalize_agent_id(text),
-            _ => Err(ToolError::invalid("agent 必须是十六进制字符串或十进制整数")),
+/// 把 JSON 值形式的 agent ID 归一化成 8 位大写十六进制。
+///
+/// 数字按十进制解释；字符串纯数字按十进制，带 `0x` 前缀或含 a-f 的按十六进制。
+/// `agent_list` 返回的 `AgentID` 就是十进制数字，原样回传即可。
+pub(crate) fn coerce_agent_id(value: &Value) -> Result<String, ToolError> {
+    match value {
+        Value::Number(number) => {
+            let raw =
+                number.as_u64().ok_or_else(|| ToolError::invalid("agent ID 必须是非负整数"))?;
+            let id = u32::try_from(raw)
+                .map_err(|_| ToolError::invalid(format!("agent ID 超出 u32 范围：{raw}")))?;
+            Ok(format!("{id:08X}"))
         }
+        Value::String(text) => normalize_agent_id(text),
+        _ => Err(ToolError::invalid("agent ID 必须是十六进制字符串或十进制整数")),
     }
 }
 
 /// 把字符串形式的 agent ID 归一化成 8 位大写十六进制。
+///
+/// 纯数字按十进制处理（与 [`coerce_agent_id`] 一致）；含 a-f 或加 `0x` 前缀
+/// 时按十六进制处理。8 位纯数字若要按十六进制解释，必须显式写 `0x` 前缀。
 pub(crate) fn normalize_agent_id(raw: &str) -> Result<String, ToolError> {
     let trimmed = raw.trim();
+    let has_hex_prefix = trimmed.starts_with("0x") || trimmed.starts_with("0X");
     let digits =
         trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+
+    // 纯十进制：`agent_list` 的 AgentID 就是这种形状，直接按 u32 解析。
+    if !has_hex_prefix && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        let value: u32 = digits
+            .parse()
+            .map_err(|_| ToolError::invalid(format!("agent ID 十进制无法解析：{raw:?}")))?;
+        return Ok(format!("{value:08X}"));
+    }
+
     if digits.is_empty() || digits.len() > 8 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(ToolError::invalid(format!("agent ID 必须是 1-8 位十六进制，收到 {raw:?}")));
+        return Err(ToolError::invalid(format!(
+            "agent ID 必须是 1-8 位十六进制或十进制 u32，收到 {raw:?}"
+        )));
     }
     let value = u32::from_str_radix(digits, 16)
         .map_err(|_| ToolError::invalid(format!("agent ID 无法解析：{raw:?}")))?;
     Ok(format!("{value:08X}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 十进制数字、十进制字符串、0x 前缀和十六进制字符串都落到 8 位大写十六进制。
+    #[test]
+    fn agent_id_accepts_decimal_and_hex() {
+        assert_eq!(coerce_agent_id(&json!(114135542)).expect("数字"), "06CD91F6");
+        assert_eq!(coerce_agent_id(&json!("114135542")).expect("十进制字符串"), "06CD91F6");
+        assert_eq!(coerce_agent_id(&json!("3381883385")).expect("十进制字符串"), "C99371F9");
+        assert_eq!(coerce_agent_id(&json!("0x1a")).expect("0x 前缀"), "0000001A");
+        assert_eq!(coerce_agent_id(&json!("06CD91F6")).expect("十六进制字符串"), "06CD91F6");
+        assert_eq!(coerce_agent_id(&json!(1)).expect("小数字"), "00000001");
+    }
+
+    /// 负数、非法字符、超出 u32 的十进制、空值都必须拒绝。
+    #[test]
+    fn agent_id_rejects_invalid_values() {
+        assert!(coerce_agent_id(&json!(-1)).is_err());
+        assert!(coerce_agent_id(&json!("not-hex")).is_err());
+        assert!(coerce_agent_id(&json!("9999999999")).is_err());
+        assert!(coerce_agent_id(&json!("")).is_err());
+        assert!(coerce_agent_id(&json!(null)).is_err());
+    }
+
+    /// `Args::agent_id` 与 `session_api` 走同一套归一化，避免工具之间规则不一致。
+    #[test]
+    fn args_agent_id_uses_shared_rule() {
+        let value = json!({ "agent": "114135542" });
+        let args = Args::new(&value);
+        assert_eq!(args.agent_id().expect("十进制字符串"), "06CD91F6");
+    }
 }

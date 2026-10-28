@@ -277,12 +277,15 @@ P0 与既有 `red-cell-c2-rmpuo`（工作区路径校验与审批凭证作用域
 | `red-cell-c2-0n5q5` | 本次整改提交 | 危险命令边界标注、命令日志掩码，子进程测试隔离 `RUST_LOG` |
 | `red-cell-c2-jdues` | 本次整改提交 | master 启动失败改 `tracing::error` + `exit(1)`，不再 panic |
 | `red-cell-c2-rmpuo` | 本次整改提交 | `file_transfer` 带 `local_path` 升格为 admin 能力；审批令牌作用域按现状核实 |
+| `red-cell-c2-6zmz3` | 本次整改提交 | agent ID 统一归一化：纯数字按十进制、含 a-f 或 `0x` 前缀按十六进制 |
 
 `red-cell-c2-rmpuo` 已按现状整改并关闭。它引用的 `ai-core` crate 已在 `9817a4c` 删除，`scope::CredentialScope`、`permission_rules` 均不存在。
 
 审批凭证的作用域约束由 `confirm.rs` 的无状态 HMAC 批量令牌承担：`params_hash`（`confirm.rs:245`）是规范化 JSON 的 SHA-256；`batch_scope`（`confirm.rs:302`）按调用顺序把 `工具#参数哈希` 用 `;` 连接，重排、增删或改参即失效；签名域（`confirm.rs:318`/`:331`）为 `run_id | "batch" | scope | operator | exp`，60 秒 TTL，恒定时间比较。
 
 「工作区路径校验」这一半落到工具分发层：`file_transfer` 一旦带 `local_path`，读写的就是 teamserver 宿主机文件，`requires_admin`（`tools/mod.rs:326`）按 `Permission::Admin` 拦截，AI 权限不超过发起者角色；只传 `content_base64` 或内联回传时只碰 agent 数据，仍按 agent 权限放行。新增用例 `file_transfer_with_local_path_requires_admin_role`（`teamserver/src/ai/mod.rs`）覆盖 Analyst/Operator 被拒、无 `local_path` 时不被该门禁拦截两种情况。
+
+`red-cell-c2-6zmz3` 统一了 `agent` 参数的编码入口 `coerce_agent_id`（`teamserver/src/ai/tools/mod.rs`）：JSON 数字与纯数字字符串按十进制 u32 解析，含 `a-f` 或带 `0x` 前缀的字符串按十六进制解析，最终都格式化成 8 位大写十六进制。`agent_list` 返回的十进制 `AgentID` 现在可以原样回传；8 位纯数字若要按十六进制解释必须显式写 `0x`。`api.rs` 删除重复实现，改走同一函数。
 
 ---
 

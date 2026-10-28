@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::session::SessionApi;
 use super::super::types::{ToolError, ToolOutcome};
-use super::{Args, normalize_agent_id};
+use super::{Args, coerce_agent_id};
 
 /// 允许调用的会话命令白名单。
 ///
@@ -171,37 +171,6 @@ fn normalize_params(
     }
 
     Ok(params)
-}
-
-/// 把数字或字符串形式的 agent ID 转成 8 位大写十六进制。
-///
-/// agent 列表里的 `AgentID` 是十进制数字，而 `/agents/{id}` 只接受十六进制。
-/// 纯数字字符串按十进制处理；带 `0x` 前缀或含 a-f 的字符串按十六进制处理。
-fn coerce_agent_id(value: &Value) -> Result<String, ToolError> {
-    match value {
-        Value::Number(number) => {
-            let raw =
-                number.as_u64().ok_or_else(|| ToolError::invalid("agent ID 必须是非负整数"))?;
-            let id = u32::try_from(raw)
-                .map_err(|_| ToolError::invalid(format!("agent ID 超出 u32 范围：{raw}")))?;
-            Ok(format!("{id:08X}"))
-        }
-        Value::String(text) => {
-            let trimmed = text.trim();
-            let is_decimal = !trimmed.is_empty()
-                && trimmed.chars().all(|c| c.is_ascii_digit())
-                && !trimmed.starts_with("0x")
-                && !trimmed.starts_with("0X");
-            if is_decimal {
-                let id: u32 = trimmed
-                    .parse()
-                    .map_err(|_| ToolError::invalid(format!("agent ID 无法解析：{text:?}")))?;
-                return Ok(format!("{id:08X}"));
-            }
-            normalize_agent_id(trimmed)
-        }
-        _ => Err(ToolError::invalid("agent ID 必须是十六进制字符串或十进制整数")),
-    }
 }
 
 #[cfg(test)]

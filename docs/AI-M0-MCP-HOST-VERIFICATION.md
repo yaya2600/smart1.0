@@ -118,6 +118,8 @@ agent_id "114135542" 不是合法的 32 位十六进制 ID（可带 0x 前缀）
 
 改用十六进制字符串 `06CD91F6` 即成功。工具描述里“与 agent_list 返回的 AgentID 同一编码”与实现不一致，已单独记 issue 跟踪；验收本身不阻塞。
 
+2026-10-28 已修（issue `6zmz3`）：旧的 `agent_show` 工具已随 `red-cell-mcp` 移除，现统一走 `session_api` 的 `agent.show`。`coerce_agent_id`（`teamserver/src/ai/tools/mod.rs`）把 JSON 数字和纯数字字符串都按十进制转成 8 位十六进制；`0x` 前缀或含 a-f 的按十六进制。8 位纯数字若要按十六进制解释，必须显式写 `0x` 前缀。
+
 ## 3. 写操作审批门禁
 
 证据文件：
