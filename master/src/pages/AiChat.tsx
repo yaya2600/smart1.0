@@ -29,6 +29,7 @@ import {
   ensureAiChatStarted,
   getAiChatSnapshot,
   refreshAiStatus,
+  renameAiConversation,
   sendAiInstruction,
   setAiChatInput,
   setConversationModel,
@@ -166,6 +167,15 @@ export function AiChat() {
     if (confirmed) deleteAiConversation(conversation.id);
   };
 
+  // 重命名只改标题，不影响会话内容与正在执行的任务；空标题由 store 忽略。
+  const handleRenameConversation = (conversation: AiConversationSummary) => {
+    const next = window.prompt("会话名称", conversation.title);
+    if (next === null) return;
+    const trimmed = next.trim();
+    if (trimmed.length === 0 || trimmed === conversation.title) return;
+    renameAiConversation(conversation.id, trimmed);
+  };
+
   return (
     <section className="panel ai-chat-page" aria-label="AI 对话">
       <div className="panel-head">
@@ -278,6 +288,15 @@ export function AiChat() {
                         <span className={`ai-chat-status ${badge.tone}`}>{badge.label}</span>
                       ) : null}
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ai-chat-conversation-rename"
+                    onClick={() => handleRenameConversation(conversation)}
+                    title="重命名会话"
+                    aria-label={`重命名会话 ${conversation.title}`}
+                  >
+                    ✎
                   </button>
                   <button
                     type="button"

@@ -2217,7 +2217,7 @@ svg { display: block; }
 .ai-chat-conversation.is-active { background: var(--accent-soft); }
 .ai-chat-conversation-main {
   flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px;
-  padding: 8px 26px 8px 9px; border: 0; background: transparent;
+  padding: 8px 48px 8px 9px; border: 0; background: transparent;
   color: inherit; text-align: left; cursor: pointer;
 }
 .ai-chat-conversation-title {
@@ -2228,6 +2228,13 @@ svg { display: block; }
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   color: var(--text-3); font-size: 9.5px; font-variant-numeric: tabular-nums;
 }
+.ai-chat-conversation-rename {
+  position: absolute; right: 26px; top: 50%; transform: translateY(-50%);
+  width: 20px; height: 20px; display: grid; place-items: center;
+  border: 0; border-radius: 5px; background: transparent;
+  color: var(--text-3); font-size: 12px; line-height: 1; cursor: pointer;
+}
+.ai-chat-conversation-rename:hover { background: var(--accent-soft); color: var(--accent); }
 .ai-chat-conversation-delete {
   position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
   width: 20px; height: 20px; display: grid; place-items: center;
