@@ -16,6 +16,7 @@ import {
   getAiStatus,
   isRunGoneError,
   isTerminal,
+  normalizeServerSessionId,
   resolveModel,
   resolveProvider,
   startAiRun,
@@ -178,9 +179,8 @@ let conversations: AiConversation[] =
   restored !== null && restored.conversations.length > 0
     ? restored.conversations.map((conversation) => ({
         ...conversation,
-        sessionId: conversation.sessionId.trim()
-          ? conversation.sessionId
-          : newLocalId("session"),
+        sessionId:
+          normalizeServerSessionId(conversation.sessionId) ?? newLocalId("session"),
       }))
     : [createConversation(null, null)];
 let activeId =
@@ -332,9 +332,9 @@ function persistNow(): void {
 }
 
 /** 采用服务端返回的会话 ID；服务端可能新生成或规范化 ID。 */
-function adoptServerSessionId(conversationId: string, serverSessionId: string): void {
-  const next = serverSessionId.trim();
-  if (!next) return;
+function adoptServerSessionId(conversationId: string, serverSessionId: unknown): void {
+  const next = normalizeServerSessionId(serverSessionId);
+  if (next === null) return;
   const current = findConversation(conversationId);
   if (current === null || current.sessionId === next) return;
   updateConversation(conversationId, (conversation) => ({ ...conversation, sessionId: next }));

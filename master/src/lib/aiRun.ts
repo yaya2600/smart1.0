@@ -21,6 +21,20 @@ import type {
 /** 轮询间隔（毫秒）：模型流式输出时足够顺滑，也不会把 teamserver 打满。 */
 export const POLL_INTERVAL_MS = 700;
 
+/**
+ * 规范化服务端返回的会话 ID。
+ *
+ * 2026-10-28 之前构建的 teamserver（`2849d5c` 之前）不返回 `session_id`，
+ * 直接调用 `.trim()` 会让 master 在 run 已经启动后抛 TypeError，表现为
+ * AI 对话显示「失败」并提示重试。这里把缺失/非字符串统一收敛成 null，
+ * 由调用方决定是否沿用本地 ID。
+ */
+export function normalizeServerSessionId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /** 初始状态：尚无事件。 */
 export const EMPTY_RUN_STATE: ChatRunState = {
   status: "running",

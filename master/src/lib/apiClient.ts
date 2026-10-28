@@ -330,7 +330,7 @@ export async function apiSendJson<T>(
 ): Promise<T> {
   const text = await apiSend(method, path, body);
   // 空响应体（例如部分 DELETE 返回 204）时按 Null 处理，避免 JSON.parse 抛错。
-  if (!text.trim()) {
+  if (typeof text !== "string" || !text.trim()) {
     return null as T;
   }
   return JSON.parse(text) as T;

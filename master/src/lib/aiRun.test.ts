@@ -8,6 +8,7 @@ import {
   formatCountdown,
   isRunGoneError,
   isTerminal,
+  normalizeServerSessionId,
   resolveModel,
   resolveProvider,
   riskLabel,
@@ -321,4 +322,12 @@ test("confirm_request 透传申请人、目标与脱敏参数", () => {
     agent: "3381883385",
     mode: "deregister",
   });
+});
+
+test("normalizeServerSessionId 兼容旧版服务端缺失 session_id", () => {
+  assert.equal(normalizeServerSessionId(" session-1 "), "session-1");
+  assert.equal(normalizeServerSessionId("   "), null);
+  assert.equal(normalizeServerSessionId(undefined), null);
+  assert.equal(normalizeServerSessionId(null), null);
+  assert.equal(normalizeServerSessionId(42), null);
 });
