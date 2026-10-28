@@ -208,6 +208,7 @@ curl -k "https://<TEAMSERVER>:50000/api/v1/ai/runs/<RUN_ID>" -H "x-api-key: <ANA
 3. **危险命令确认弹窗**：定位为防误触 UX，不是安全边界（见 P2-1）。
 4. **TLS 指纹 TOFU**：`master` 首次连接取指纹由用户确认，属可用性与安全的平衡；本次未发现降级校验。
 5. **团队内部单操作员部署**：P1-1/P1-2 的横向读在单操作员场景影响有限，但 RBAC 既已实现，就应按角色闭环。
+6. **`file_transfer` 落盘路径不设 workspace 围栏**：带 `local_path` 时按宿主机文件全权读写（`transfer.rs:137` 直接 `create_dir_all`，`:144` 写入）。按用户既定设计（AI 全权、不做服务端审批、不搞 workspace jail）不加路径围栏，边界改由 admin 角色门禁承担（`tools/mod.rs:326`）。
 
 ## 8. 质量门现状
 
@@ -218,7 +219,7 @@ curl -k "https://<TEAMSERVER>:50000/api/v1/ai/runs/<RUN_ID>" -H "x-api-key: <ANA
 | `cargo fmt -p red-cell -- --check` | exit 0 | 本次运行 |
 | `cargo clippy -p red-cell --lib --all-targets` | exit 0（仅既有 warning，无 error） | `.artifacts/clippy-all-current.txt` |
 | `cargo clippy -p master --lib --all-targets` | exit 0 | `.artifacts/clippy-master-current.txt` |
-| `cargo test -p red-cell --lib` | 3038 passed / 0 failed | 本次运行（`--test-threads=1`） |
+| `cargo test -p red-cell --lib` | 3039 passed / 0 failed | 本次运行（`--test-threads=1`），含 `rmpuo` 新增用例 |
 | `cargo test -p red-cell --bin red-cell` | 68 passed / 0 failed | 本次运行（`--test-threads=1`） |
 | 前端 `pnpm exec tsc --noEmit` | exit 0 | 本次运行 |
 | 前端 `pnpm test` | 211 passed / 0 failed | 本次运行 |
@@ -259,7 +260,7 @@ curl -k "https://<TEAMSERVER>:50000/api/v1/ai/runs/<RUN_ID>" -H "x-api-key: <ANA
 | P2 | `red-cell-c2-0n5q5` | /ai/status 守卫、危险命令黑名单标注、命令日志掩码 |
 | P3 | `red-cell-c2-jdues` | master 启动失败走 panic，未记录错误并以非零码退出 |
 
-P0 与既有 `red-cell-c2-rmpuo`（工作区路径校验与审批凭证作用域接入执行路径）相关，实施时可一并处理。
+P0 与既有 `red-cell-c2-rmpuo`（工作区路径校验与审批凭证作用域接入执行路径）相关，已在 §12 一并整改。
 
 ## 12. 整改记录（2026-10-28）
 
@@ -275,8 +276,13 @@ P0 与既有 `red-cell-c2-rmpuo`（工作区路径校验与审批凭证作用域
 | `red-cell-c2-yb27i` | `dcac6f7` | 测试代码放开 `unwrap_used`，`clippy --all-targets` 转绿 |
 | `red-cell-c2-0n5q5` | 本次整改提交 | 危险命令边界标注、命令日志掩码，子进程测试隔离 `RUST_LOG` |
 | `red-cell-c2-jdues` | 本次整改提交 | master 启动失败改 `tracing::error` + `exit(1)`，不再 panic |
+| `red-cell-c2-rmpuo` | 本次整改提交 | `file_transfer` 带 `local_path` 升格为 admin 能力；审批令牌作用域按现状核实 |
 
-`red-cell-c2-rmpuo` 仍为 OPEN：它引用的 `ai-core` crate 已在 `9817a4c` 删除，`scope::CredentialScope` 不再存在；当前 `confirm.rs` 的无状态 HMAC 批量令牌已绑定 run_id / tool / 参数哈希 / operator / 过期时间。该条需按现状改写或关闭后再决定，本轮未擅自结案。
+`red-cell-c2-rmpuo` 已按现状整改并关闭。它引用的 `ai-core` crate 已在 `9817a4c` 删除，`scope::CredentialScope`、`permission_rules` 均不存在。
+
+审批凭证的作用域约束由 `confirm.rs` 的无状态 HMAC 批量令牌承担：`params_hash`（`confirm.rs:245`）是规范化 JSON 的 SHA-256；`batch_scope`（`confirm.rs:302`）按调用顺序把 `工具#参数哈希` 用 `;` 连接，重排、增删或改参即失效；签名域（`confirm.rs:318`/`:331`）为 `run_id | "batch" | scope | operator | exp`，60 秒 TTL，恒定时间比较。
+
+「工作区路径校验」这一半落到工具分发层：`file_transfer` 一旦带 `local_path`，读写的就是 teamserver 宿主机文件，`requires_admin`（`tools/mod.rs:326`）按 `Permission::Admin` 拦截，AI 权限不超过发起者角色；只传 `content_base64` 或内联回传时只碰 agent 数据，仍按 agent 权限放行。新增用例 `file_transfer_with_local_path_requires_admin_role`（`teamserver/src/ai/mod.rs`）覆盖 Analyst/Operator 被拒、无 `local_path` 时不被该门禁拦截两种情况。
 
 ---
 

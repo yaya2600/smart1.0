@@ -132,6 +132,52 @@ mod tests {
         }
     }
 
+    /// `file_transfer` 触碰本机文件时同样按宿主机能力限权：
+    /// 低权限操作员不能用它把 teamserver 本机文件读走或写到任意路径。
+    #[tokio::test]
+    async fn file_transfer_with_local_path_requires_admin_role() {
+        let state = build_test_state().await;
+        let router =
+            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
+        let api = SessionApi::new(
+            router,
+            SocketAddr::from(([127, 0, 0, 1], 40000)),
+            SessionCredential::ApiKey("test-key".to_owned()),
+        );
+        let with_local = serde_json::json!({
+            "direction": "upload",
+            "agent": "DEADBEEF",
+            "remote_path": "/tmp/x",
+            "local_path": "/etc/passwd",
+        });
+
+        for role in [OperatorRole::Analyst, OperatorRole::Operator] {
+            let context = tools::ToolContext { operator: "test-key", role };
+            let error = tools::call(&api, &context, TOOL_FILE_TRANSFER, &with_local)
+                .await
+                .expect_err("非 admin 角色不应读写本机文件");
+            assert_eq!(error.code, "PERMISSION_DENIED", "{role:?} 带 local_path");
+        }
+
+        // 不带 local_path 的纯 base64 传输不因角色被拒；用不存在的 agent 触发后续失败，
+        // 只要错误码不是 PERMISSION_DENIED，就说明已经越过角色门禁。
+        let context = tools::ToolContext { operator: "test-key", role: OperatorRole::Operator };
+        let error = tools::call(
+            &api,
+            &context,
+            TOOL_FILE_TRANSFER,
+            &serde_json::json!({
+                "direction": "upload",
+                "agent": "DEADBEEF",
+                "remote_path": "/tmp/x",
+                "content_base64": "aGk=",
+            }),
+        )
+        .await
+        .expect_err("不存在的 agent 应失败");
+        assert_ne!(error.code, "PERMISSION_DENIED");
+    }
+
     /// 通用通道能透传查询命令。
     #[tokio::test]
     async fn teamserver_api_lists_agents() {

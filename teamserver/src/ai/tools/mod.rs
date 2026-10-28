@@ -103,7 +103,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_FILE_TRANSFER,
-            description: "在 agent 与本机之间传文件。direction=upload 时从 local_path 或 content_base64 取内容；direction=download 时把远端文件落到 local_path，未指定则小于阈值时内联返回。",
+            description: "在 agent 与本机之间传文件。direction=upload 时从 local_path 或 content_base64 取内容；direction=download 时把远端文件落到 local_path，未指定则小于阈值时内联返回。带 local_path 时读写的是 teamserver 本机文件，需要 admin 角色。",
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -123,7 +123,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     },
                     "local_path": {
                         "type": "string",
-                        "description": "本机路径；upload 时是源文件，download 时是落盘位置"
+                        "description": "teamserver 本机路径；upload 时是源文件，download 时是落盘位置。指定后按宿主机文件读写处理，需要 admin 角色"
                     },
                     "content_base64": {
                         "type": "string",
@@ -319,11 +319,25 @@ pub struct ToolContext<'a> {
 ///
 /// 这些工具不受 REST 路由的 RBAC 约束，因此必须在分发前显式校验角色；
 /// 与「管理 teamserver 本身」对齐，要求 [`Permission::Admin`]。
-fn requires_admin(name: &str) -> bool {
-    matches!(
-        name,
-        TOOL_WORKSPACE_SHELL | TOOL_WORKSPACE_READ | TOOL_WORKSPACE_WRITE | TOOL_WORKSPACE_EDIT
-    )
+///
+/// `file_transfer` 是否升格取决于参数：带 `local_path` 时读写的是
+/// teamserver 本机文件，必须按宿主机能力处理；只传 `content_base64`
+/// 或回传内联内容时只碰 agent 数据，仍按 agent 权限放行。
+fn requires_admin(name: &str, args: &Value) -> bool {
+    match name {
+        TOOL_WORKSPACE_SHELL | TOOL_WORKSPACE_READ | TOOL_WORKSPACE_WRITE | TOOL_WORKSPACE_EDIT => {
+            true
+        }
+        TOOL_FILE_TRANSFER => touches_local_path(args),
+        _ => false,
+    }
+}
+
+/// 判断 `file_transfer` 是否触碰本机文件系统。
+///
+/// 与 [`Args::optional_str`] 保持一致：缺省、`null`、纯空白都视为未提供。
+fn touches_local_path(args: &Value) -> bool {
+    args.get("local_path").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())
 }
 
 /// 分发一次工具调用。
@@ -334,7 +348,7 @@ pub async fn call(
     args: &Value,
 ) -> Result<ToolOutcome, ToolError> {
     // AI 不能超过发起者：只读角色永远拿不到宿主机 shell / 文件读写。
-    if requires_admin(name) && !role_grants(context.role, Permission::Admin) {
+    if requires_admin(name, args) && !role_grants(context.role, Permission::Admin) {
         return Err(ToolError::new(
             "PERMISSION_DENIED",
             format!(
