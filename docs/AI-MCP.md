@@ -10,7 +10,7 @@ teamserver 在同一个进程里同时提供 C2 控制面和 MCP 服务，不需
 | 端点 | `POST https://<host>:50000/mcp` |
 | 传输 | Streamable HTTP，无状态（不签发 `Mcp-Session-Id`） |
 | 协议版本 | `2025-06-18`（兼容 `2025-03-26`、`2024-11-05`，回显客户端版本） |
-| 请求体上限 | 64 MiB |
+| 请求体上限 | 8 MiB（普通 JSON-RPC 1 MiB；仅 `file_transfer` 放宽到 8 MiB） |
 | 鉴权 | 与 `/api/v1` 完全相同：`x-api-key`、`Authorization: Bearer`、`x-session-token` 任选其一 |
 | 审计 | 沿用 `/api/v1` 中间件，操作者就是密钥对应的账号，不会记成 `ai` |
 
