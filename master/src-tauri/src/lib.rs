@@ -138,6 +138,8 @@ pub fn run() {
             api::fetch_server_fingerprint,
             api::api_get,
             api::api_get_base64,
+            api::api_sse,
+            api::api_sse_cancel,
             api::api_request,
             api::api_download,
             api::save_build_script,

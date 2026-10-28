@@ -237,4 +237,11 @@ export interface ChatRunState {
   tools: ToolTrace[];
   /** 已应用的最大事件序号。 */
   lastSeq: number;
+  /**
+   * 事件过期后的重同步提示；null 表示没有发生。
+   *
+   * 服务端保留窗口有限，客户端游标太旧时只能整体套用快照。
+   * 这里保留提示而不是静默处理，让操作员知道中间可能有事件没看到。
+   */
+  resyncNotice: string | null;
 }

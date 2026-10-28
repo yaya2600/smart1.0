@@ -5,14 +5,18 @@
 //! 直接 fetch 会被预检请求拦截；此外 teamserver 使用自签 TLS 证书，浏览器
 //! 无法校验证书链。由 Rust 侧 reqwest 发出请求可以同时绕开这两个限制，
 //! 且不需要改动 teamserver 一行代码。
+use std::collections::HashMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use tokio::io::AsyncWriteExt;
 
 use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::tls;
@@ -204,6 +208,11 @@ pub(crate) fn load_persisted_connection(app: &AppHandle) -> Option<ServerConfig>
 #[derive(Default)]
 pub struct ConnectionState {
     config: RwLock<Option<ServerConfig>>,
+    /// 正在进行的 SSE 连接：stream_id → 取消标志。
+    ///
+    /// 前端切换会话或停止阅读时必须能主动断开，否则旧连接会一直占用
+    /// 到 run 终态；这里用原子标志让读取循环在下一个数据块处退出。
+    streams: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 impl ConnectionState {
@@ -601,6 +610,128 @@ pub async fn api_get(state: State<'_, ConnectionState>, path: String) -> Result<
         return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
     }
     Ok(body)
+}
+
+/// SSE 代理：把 teamserver 的事件流逐帧推给前端。
+///
+/// `path` 形如 `/api/v1/ai/runs/{id}/events?after=12`；调用方负责在重连时
+/// 带上最后收到的序号。每帧以原始 SSE 文本（`event:` / `id:` / `data:` 行）
+/// 通过 Tauri Channel 发送，前端只解析 `data:` 的 JSON，避免在 Rust 侧
+/// 重复定义整套事件类型。
+///
+/// `stream_id` 用于取消：同一 ID 再次订阅会先停掉旧连接；页面卸载或切换
+/// 会话时调用 [`api_sse_cancel`] 立即释放。连接正常结束（run 终态）时
+/// 命令返回 `Ok(())`，异常断开返回可读错误，由前端决定是否按序号续传。
+#[tauri::command]
+pub async fn api_sse(
+    state: State<'_, ConnectionState>,
+    path: String,
+    stream_id: String,
+    on_event: Channel<String>,
+) -> Result<(), String> {
+    let Some(config) = state.snapshot() else {
+        return Err("teamserver connection is not configured".to_string());
+    };
+    let url = format!("{}{}", config.base_url, path);
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut streams = state.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 同一 stream_id 的旧连接先停下来，避免一个会话叠多条流。
+        if let Some(previous) = streams.insert(stream_id.clone(), Arc::clone(&cancel)) {
+            previous.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let result = stream_sse(&config, &url, &cancel, &on_event).await;
+
+    // 只有映射仍指向本次连接时才移除，防止误删后来者的取消标志。
+    let mut streams = state.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if streams.get(&stream_id).is_some_and(|current| Arc::ptr_eq(current, &cancel)) {
+        streams.remove(&stream_id);
+    }
+    result
+}
+
+/// 取消一条 SSE 连接；不存在时视为已经结束。
+#[tauri::command]
+pub async fn api_sse_cancel(
+    state: State<'_, ConnectionState>,
+    stream_id: String,
+) -> Result<(), String> {
+    let mut streams = state.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(cancel) = streams.remove(&stream_id) {
+        cancel.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// 读取 SSE 响应并按空行切帧。
+///
+/// 用字节缓冲而不是先转字符串：一个 UTF-8 汉字可能跨两个网络块，
+/// 逐块 `from_utf8_lossy` 会把中间状态替换成 `�`，最终 JSON 解析失败。
+/// 找到帧边界后再整体解码即可保证字符完整。
+async fn stream_sse(
+    config: &ServerConfig,
+    url: &str,
+    cancel: &AtomicBool,
+    on_event: &Channel<String>,
+) -> Result<(), String> {
+    let client = build_stream_client(config)?;
+    let response = send_with_connect_retry(|| {
+        client.get(url).header("x-api-key", &config.api_key).header("accept", "text/event-stream")
+    })
+    .await
+    .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut buffer: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let bytes = chunk.map_err(|error| format!("failed to read {url}: {error}"))?;
+        buffer.extend_from_slice(&bytes);
+        // 一帧以空行结束：标准是 CRLF CRLF，个别代理会改写成 LF LF。
+        while let Some(text) = take_sse_frame(&mut buffer) {
+            // 注释帧（心跳）没有 data，前端不需要看到。
+            if text.trim().is_empty() || text.starts_with(':') {
+                continue;
+            }
+            on_event.send(text).map_err(|error| format!("failed to forward SSE frame: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// 帧分隔符，优先匹配更长的 CRLF 形式。
+///
+/// 必须先试 `\r\n\r\n`：只按 `\n\n` 找时，CRLF 流里相邻两行的 `\n` 与
+/// `\r\n` 不会拼成 `\n\n`，但混用换行的代理会给出 `\n\n`，两种都要认。
+const SSE_FRAME_SEPARATORS: [&[u8]; 2] = [b"\r\n\r\n", b"\n\n"];
+
+/// 从缓冲区头部切出一帧；没有完整帧时返回 `None` 且不动缓冲区。
+///
+/// 只有找到分隔符后才整体解码，避免多字节字符被网络分块切断。
+/// 切出的文本统一成 `\n` 换行，调用方只关心 `event:` / `data:` 行。
+fn take_sse_frame(buffer: &mut Vec<u8>) -> Option<String> {
+    let (position, width) = SSE_FRAME_SEPARATORS
+        .iter()
+        .filter_map(|separator| {
+            buffer
+                .windows(separator.len())
+                .position(|window| window == *separator)
+                .map(|position| (position, separator.len()))
+        })
+        .min_by_key(|(position, _)| *position)?;
+    let frame: Vec<u8> = buffer.drain(..position + width).collect();
+    // `str::lines` 本身会去掉行尾的 `\r`，这里再按 `\n` 拼回去即可。
+    let text = String::from_utf8_lossy(&frame);
+    Some(text.lines().collect::<Vec<_>>().join("\n"))
 }
 
 /// 二进制 GET 代理：读取截图等二进制资源并返回 base64 文本。
@@ -1107,4 +1238,54 @@ pub async fn api_download_stream(
 /// `task_id` 已内嵌在 `progress` 里，不需要额外参数。
 fn emit_progress(app: &AppHandle, progress: DownloadProgress) {
     let _ = app.emit(EVENT_DOWNLOAD_PROGRESS, progress);
+}
+
+#[cfg(test)]
+mod sse_frame_tests {
+    use super::take_sse_frame;
+
+    /// 两帧连在一起时按出现顺序逐帧切出，切完缓冲区为空。
+    #[test]
+    fn splits_consecutive_crlf_frames() {
+        let mut buffer = b"id: 1\r\ndata: a\r\n\r\nid: 2\r\ndata: b\r\n\r\n".to_vec();
+        assert_eq!(take_sse_frame(&mut buffer).as_deref(), Some("id: 1\ndata: a\n"));
+        assert_eq!(take_sse_frame(&mut buffer).as_deref(), Some("id: 2\ndata: b\n"));
+        assert!(take_sse_frame(&mut buffer).is_none());
+        assert!(buffer.is_empty());
+    }
+
+    /// LF 换行的流同样要能切帧（部分代理会改写换行）。
+    #[test]
+    fn splits_lf_frames() {
+        let mut buffer = b"data: x\n\n".to_vec();
+        assert_eq!(take_sse_frame(&mut buffer).as_deref(), Some("data: x\n"));
+    }
+
+    /// 只有半个帧时返回 None，且不消费缓冲区。
+    #[test]
+    fn keeps_partial_frame() {
+        let mut buffer = b"data: x\r\n".to_vec();
+        assert!(take_sse_frame(&mut buffer).is_none());
+        assert_eq!(buffer, b"data: x\r\n");
+    }
+
+    /// 多字节字符被网络块从中间切断时不能出现替换字符。
+    #[test]
+    fn multibyte_split_across_chunks_is_intact() {
+        let mut buffer = Vec::new();
+        let payload = "data: 中文\r\n\r\n".as_bytes();
+        // 第 8 个字节落在“中”的 UTF-8 序列中间，模拟分块切断。
+        buffer.extend_from_slice(&payload[..8]);
+        assert!(take_sse_frame(&mut buffer).is_none());
+        buffer.extend_from_slice(&payload[8..]);
+        assert_eq!(take_sse_frame(&mut buffer).as_deref(), Some("data: 中文\n"));
+    }
+
+    /// 心跳帧原样返回，由调用方按 `:` 前缀丢弃。
+    #[test]
+    fn returns_heartbeat_frame() {
+        let mut buffer = b": ping\r\n\r\n".to_vec();
+        let frame = take_sse_frame(&mut buffer).expect("heartbeat frame");
+        assert!(frame.starts_with(':'));
+    }
 }
