@@ -26,6 +26,7 @@ pub mod plugins;
 pub(crate) mod rate_limiter;
 pub mod rbac;
 pub mod screen_stream;
+pub mod screen_udp;
 pub mod service;
 mod session_ws;
 pub mod shutdown;
@@ -120,6 +121,10 @@ pub use rbac::{
 pub use red_cell_common::crypto::hash_password_sha3;
 pub use screen_stream::{
     SCREEN_FRAME_CHANNEL_CAPACITY, ScreenFrameHub, ScreenFrameSubscription, ScreenStreamStats,
+};
+pub use screen_udp::{
+    DEFAULT_SCREEN_UDP_PORT, RegistryScreenKeys, SCREEN_UDP_MAX_TRACKED_AGENTS,
+    ScreenSessionKeySource, ScreenUdpServer,
 };
 pub use service::{ServiceBridge, ServiceBridgeError, service_routes};
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};

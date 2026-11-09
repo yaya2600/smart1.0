@@ -13,10 +13,11 @@ use red_cell::{
     AgentLivenessMonitor, AgentRegistry, ApiRuntime, AuditLogPruner, AuditWebhookNotifier,
     AuthService, DEFAULT_AUDIT_PRUNE_INTERVAL_SECS, DEFAULT_AUDIT_RETENTION_DAYS,
     DEFAULT_BACKUP_INTERVAL_SECS, DEFAULT_DEGRADED_THRESHOLD, DEFAULT_MAX_REGISTERED_AGENTS,
-    DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_WRITE_QUEUE_CAPACITY, Database,
-    DatabaseBackupScheduler, DatabaseHealthMonitor, DbMasterKey, EventBus, ListenerManager,
-    ListenerManagerError, LoginRateLimiter, NormalizedMakeService, OperatorConnectionManager,
-    PayloadBuildError, PayloadBuilderService, PluginRuntime, SocketRelayManager, TeamserverState,
+    DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_SCREEN_UDP_PORT,
+    DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor,
+    DbMasterKey, EventBus, ListenerManager, ListenerManagerError, LoginRateLimiter,
+    NormalizedMakeService, OperatorConnectionManager, PayloadBuildError, PayloadBuilderService,
+    PluginRuntime, RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState,
     UploadSessionStore, WriteQueue, build_router, spawn_agent_liveness_monitor,
 };
 use red_cell_common::config::{Profile, ProfileValidationError};
@@ -348,6 +349,26 @@ async fn main() -> Result<()> {
         upload_sessions: UploadSessionStore::new(),
         session_ws_max_message_size: None,
     };
+    {
+        // 启动屏幕流 UDP 监听：agent 推流与 NACK/IDR 反馈都走这条独立 socket，
+        // 与 HTTP(S) 控制面完全分离，避免大帧抢占控制消息的带宽和延迟预算。
+        let screen_keys =
+            RegistryScreenKeys::new(state.database.clone(), state.agent_registry.clone());
+        let screen_shutdown = state.shutdown.clone();
+        let screen_addr = std::net::SocketAddr::from(([0, 0, 0, 0], DEFAULT_SCREEN_UDP_PORT));
+        tokio::spawn(async move {
+            match ScreenUdpServer::bind(screen_addr, screen_keys, screen_shutdown).await {
+                Ok(server) => {
+                    if let Err(error) = server.run().await {
+                        tracing::error!(%error, "screen udp server exited with error");
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, %screen_addr, "failed to bind screen udp server");
+                }
+            }
+        });
+    }
     let router = build_router(state.clone());
     let handle = Handle::new();
 
