@@ -43,6 +43,15 @@
 //! `frag_idx = 0, frag_cnt = 1`：包头编码器拒绝 `frag_cnt = 0`，而控制包
 //! 没有分片语义，用「单分片」占位是最省事且不违反校验的写法。
 //!
+//! # 帧序号与 nonce 空间
+//!
+//! 每片数据报的 CTR 计数器是 `(frame_seq << 16) | frag_idx`。`frame_seq` 是
+//! u32，一条会话最多能发 2^32 帧；序号用尽后**不能回绕到 0**，否则会与
+//! 历史 nonce 复用，AES-256-CTR 的机密性随即失效。因此最后一帧（序号
+//! `u32::MAX`）发完后，`send_frame` 会拒绝后续发送并返回
+//! [`ChannelError::SequenceExhausted`]；调用方必须重新握手换密钥并调用
+//! [`ScreenChannel::reset`] 才能继续。
+//!
 //! # 发件箱背压
 //!
 //! 发件箱上限 [`SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS`] 个数据报。超过上限时
@@ -166,6 +175,12 @@ pub enum ChannelError {
         /// FEC 编码产出的分片数。
         count: usize,
     },
+    /// 本方向帧序号已用尽 u32 空间，必须重新握手换密钥才能继续发送。
+    ///
+    /// nonce 由 `(frame_seq << 16) | frag_idx` 组成，序号回绕会与历史 nonce
+    /// 复用并破坏 AES-256-CTR 机密性，因此这里宁可停发并向上报错。
+    #[error("screen send sequence exhausted; rekey required before sending more frames")]
+    SequenceExhausted,
 }
 
 /// 状态机产出的对外事件。
@@ -268,7 +283,15 @@ pub struct ScreenChannel {
     /// 双向保活计时器。
     keepalive: KeepAliveTimer,
     /// 下一帧将使用的序号；会话内单调递增。
+    ///
+    /// 发完 `u32::MAX` 后本字段保持 `u32::MAX`，由
+    /// [`Self::send_seq_exhausted`] 标记不可再发，避免回绕复用 nonce。
     next_send_seq: u32,
+    /// 本方向帧序号是否已用尽。
+    ///
+    /// 最后一帧使用 `u32::MAX` 后置位；只有重新握手换密钥并调用
+    /// [`Self::reset`] 才能清零。
+    send_seq_exhausted: bool,
     /// 待发出的数据报。
     outbox: VecDeque<Vec<u8>>,
     /// 在途帧的旁路备注。
@@ -302,6 +325,7 @@ impl ScreenChannel {
             adaptor: super::fec::FecAdaptor::new(),
             keepalive: KeepAliveTimer::new(now_us),
             next_send_seq: 0,
+            send_seq_exhausted: false,
             outbox: VecDeque::new(),
             notes: BTreeMap::new(),
             completed: BTreeSet::new(),
@@ -319,6 +343,8 @@ impl ScreenChannel {
     }
 
     /// 下一帧将使用的序号。
+    ///
+    /// 序号耗尽后本方法仍返回 `u32::MAX`，此时 `send_frame` 会拒绝发送。
     pub fn next_send_seq(&self) -> u32 {
         self.next_send_seq
     }
@@ -336,12 +362,16 @@ impl ScreenChannel {
     /// 清空会话状态，保留累计统计。
     ///
     /// 用于重连或重新握手：帧序号回到 0，重组表、重传缓冲、发件箱全部清空。
+    ///
+    /// 注意：序号清零会让 nonce 空间从头开始，调用方必须保证本次 reset 之前
+    /// 已经换过新密钥（重新握手），否则旧密文与新密文会复用同一批 nonce。
     pub fn reset(&mut self, now_us: u64) {
         self.reassembler.reset();
         self.ring.clear();
         self.adaptor = super::fec::FecAdaptor::new();
         self.keepalive = KeepAliveTimer::new(now_us);
         self.next_send_seq = 0;
+        self.send_seq_exhausted = false;
         self.outbox.clear();
         self.notes.clear();
         self.completed.clear();
@@ -361,6 +391,12 @@ impl ScreenChannel {
         is_idr: bool,
         now_us: u64,
     ) -> Result<u32, ChannelError> {
+        // 序号耗尽后 nonce 空间已经用完，继续发送必然复用旧 nonce；这里
+        // 先于任何编码动作拒绝，且不占用发件箱容量。
+        if self.send_seq_exhausted {
+            return Err(ChannelError::SequenceExhausted);
+        }
+
         if self.outbox.len() >= SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS {
             return Err(ChannelError::OutboxFull { queued: self.outbox.len(), incoming: 1 });
         }
@@ -404,7 +440,13 @@ impl ScreenChannel {
         // 环形缓冲要求帧序号严格连续；record 成功后才推进序号，编码失败时
         // 序号保持不变，重试不会在缓冲里留下空洞。
         self.ring.record(frame_seq, datagrams.clone()).map_err(ChannelError::Ring)?;
-        self.next_send_seq = frame_seq.wrapping_add(1);
+        // 只有 `frame_seq == u32::MAX` 时 checked_add 才会返回 None：这是
+        // 本方向最后一帧，序号保持在 u32::MAX 并置位耗尽标记，下一次调用
+        // 直接返回 SequenceExhausted，绝不回绕到 0 复用 nonce。
+        match frame_seq.checked_add(1) {
+            Some(next_seq) => self.next_send_seq = next_seq,
+            None => self.send_seq_exhausted = true,
+        }
         self.stats.datagrams_sent += datagrams.len() as u64;
         self.stats.frames_sent += 1;
         self.outbox.extend(datagrams);
@@ -1295,6 +1337,40 @@ mod tests {
         assert!(channel.poll_outgoing().is_empty());
         assert_eq!(channel.pending_frames(), 0);
         assert_eq!(channel.send_frame(&frame_of(64, 0x04), false, T0 + 1_000_001).unwrap(), 0);
+    }
+
+    #[test]
+    fn send_frame_allows_max_sequence_then_rejects_with_sequence_exhausted() {
+        let mut channel = make_channel();
+        // 直接把序号推到 u32::MAX：这是 u32 空间里最后一帧。
+        // 测试模块是 channel 的子模块，可以直接访问私有字段，无需扩大可见性。
+        channel.next_send_seq = u32::MAX;
+        assert_eq!(channel.send_frame(&frame_of(64, 0x51), false, T0).unwrap(), u32::MAX);
+        // 先清空发件箱，便于证明被拒绝的调用不会半截入队。
+        assert!(!channel.poll_outgoing().is_empty());
+
+        // u32::MAX 本身已成功发出；再发就必然回绕复用 nonce，必须拒绝。
+        let err = channel.send_frame(&frame_of(64, 0x52), false, T0).unwrap_err();
+        assert!(matches!(err, ChannelError::SequenceExhausted));
+        // 被拒绝的调用不推进序号、不向发件箱追加数据报。
+        assert_eq!(channel.next_send_seq(), u32::MAX);
+        assert!(channel.poll_outgoing().is_empty());
+    }
+
+    #[test]
+    fn reset_clears_sequence_exhaustion_and_allows_restart_from_zero() {
+        let mut channel = make_channel();
+        channel.next_send_seq = u32::MAX;
+        channel.send_frame(&frame_of(64, 0x61), false, T0).unwrap();
+        assert!(matches!(
+            channel.send_frame(&frame_of(64, 0x62), false, T0),
+            Err(ChannelError::SequenceExhausted)
+        ));
+
+        channel.reset(T0 + 1_000_000);
+        // reset 前由调用方换好新密钥，序号从 0 重新开始。
+        assert_eq!(channel.next_send_seq(), 0);
+        assert_eq!(channel.send_frame(&frame_of(64, 0x63), false, T0 + 1_000_001).unwrap(), 0);
     }
 
     #[test]
