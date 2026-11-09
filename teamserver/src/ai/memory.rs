@@ -1,9 +1,10 @@
 //! AI 记忆存储：按作用域隔离的短期与长期记忆。
 //!
 //! 设计取舍：
-//! 1. **三档作用域**——`run` 只在当前 run 内有效，`agent` 按 agent 隔离并
-//!    默认 30 天过期，`engagement` 是整个交战共享的长期记忆；不同作用域
-//!    的写入互不可见，避免把 A 主机的结论带到 B 主机上；
+//! 1. **四档作用域**——`run` 只在当前 run 内有效，`agent` 按 agent 隔离并
+//!    默认 30 天过期，`engagement` 是整个交战共享的长期记忆，`global`
+//!    是跨项目复用的通用知识（写入需人工确认）；不同作用域的写入互不可见，
+//!    避免把 A 主机的结论带到 B 主机上；
 //! 2. **按标题去重**——同一作用域内同标题视为同一条记忆，重复写入只更新
 //!    内容与时间，防止模型反复记录同一件事把库撑爆；
 //! 3. **拒绝敏感形态**——密码、令牌、私钥、云厂商密钥等一律拒绝落库，
@@ -16,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
-use sqlx::{SqlitePool, sqlite::SqliteRow};
+use sqlx::{QueryBuilder, Sqlite, SqlitePool, sqlite::SqliteRow};
 
 /// 单条记忆标题最大字符数；足够表达一句结论，又不至于把列表撑乱。
 pub const MAX_MEMORY_TITLE_CHARS: usize = 120;
@@ -39,6 +40,19 @@ const DEFAULT_MEMORY_CONFIDENCE: f64 = 0.5;
 const MIN_MEMORY_CONFIDENCE: f64 = 0.0;
 /// 置信度上界：1 表示操作员已确认的事实。
 const MAX_MEMORY_CONFIDENCE: f64 = 1.0;
+/// 置信度参与排序时的下界：0 置信度仍保留记录，但排序时按 0.1 计权，
+/// 避免它被永久压到所有条目之后而完全失去被复核的机会。
+const MIN_CONFIDENCE_WEIGHT: f64 = 0.1;
+/// 标题命中的权重：标题是人工提炼的结论，命中标题通常比命中正文更相关。
+const TITLE_MATCH_WEIGHT: f64 = 6.0;
+/// agent_id 命中的权重：用于同一主机上的定向检索，低于标题、高于正文。
+const AGENT_MATCH_WEIGHT: f64 = 2.0;
+/// 正文命中的权重：正文信息量大但噪声也大，作为最弱的相关性证据。
+const CONTENT_MATCH_WEIGHT: f64 = 1.0;
+/// 记忆时间衰减的半衰期：90 天（毫秒）。90 天后旧条目的时间权重减半。
+const RECENCY_HALF_LIFE_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+/// 指数衰减的底数；半衰期定义决定此处固定为 0.5。
+const RECENCY_DECAY_BASE: f64 = 0.5;
 /// 软删除墓碑的保留时长：30 天（毫秒），与取证留存的常用窗口一致。
 const SOFT_DELETE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// 证据来源字段最大字符数；通常是 evidence id 或一句人工说明。
@@ -441,21 +455,65 @@ impl MemoryStore {
             return Ok(Vec::new());
         }
         let all = self.load_scope(scope, scope_key).await?;
-        let mut scored: Vec<(i64, MemoryEntry)> = all
+        let now = now_ms();
+        let mut scored: Vec<(f64, MemoryEntry)> = all
             .into_iter()
             .filter_map(|entry| {
-                let score = score_entry(&entry, &tokens);
-                (score > 0).then_some((score, entry))
+                let similarity = score_entry(&entry, &tokens);
+                if similarity <= 0.0 {
+                    return None;
+                }
+                Some((ranking_score(&entry, similarity, now), entry))
             })
             .collect();
+        // 先按综合分降序；分相同时保留“更新更晚、id 更大”的稳定次序，
+        // 让同一批命中在多次检索之间结果可复现。
         scored.sort_by(|left, right| {
             right
                 .0
-                .cmp(&left.0)
+                .total_cmp(&left.0)
                 .then(right.1.updated_at.cmp(&left.1.updated_at))
                 .then(right.1.id.cmp(&left.1.id))
         });
-        Ok(scored.into_iter().take(clamp_list_limit(limit)).map(|(_, entry)| entry).collect())
+        let mut selected: Vec<MemoryEntry> =
+            scored.into_iter().take(clamp_list_limit(limit)).map(|(_, entry)| entry).collect();
+        self.touch_hits(&mut selected, now).await;
+        Ok(selected)
+    }
+
+    /// 刷新本次检索命中条目的 `last_hit_at`。
+    ///
+    /// 只更新已经返回给调用方的条目，避免把一次宽泛查询的全部候选都标成
+    /// “用过”。统计失败只告警、不影响检索结果：引用计数是观测数据，
+    /// 不能阻断记忆注入。
+    async fn touch_hits(&self, entries: &mut [MemoryEntry], now: i64) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut builder: QueryBuilder<'_, Sqlite> =
+            QueryBuilder::new("UPDATE ts_ai_memory SET last_hit_at = ");
+        builder.push_bind(now).push(" WHERE id IN (");
+        {
+            let mut separated = builder.separated(", ");
+            for entry in entries.iter() {
+                separated.push_bind(entry.id);
+            }
+        }
+        builder.push(")");
+        match builder.build().execute(&self.pool).await {
+            Ok(_) => {
+                for entry in entries.iter_mut() {
+                    entry.last_hit_at = now;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    count = entries.len(),
+                    "记忆命中时间更新失败，本次检索继续"
+                );
+            }
+        }
     }
 
     /// 列出当前作用域内未过期的记忆，按更新时间倒序。
@@ -765,27 +823,46 @@ fn normalize_confidence(raw: Option<f64>) -> f64 {
     }
 }
 
-/// 按命中位置打分：标题 > agent_id > 正文。
-fn score_entry(entry: &MemoryEntry, tokens: &[String]) -> i64 {
+/// 按命中位置计算归一化相似度：标题 > agent_id > 正文。
+///
+/// 返回值在 `(0, 1]`：每个检索词最多贡献标题满权重，再除以理论上限。
+/// 归一化后不同长度的查询可以直接比较，也方便与时间、置信度相乘。
+fn score_entry(entry: &MemoryEntry, tokens: &[String]) -> f64 {
     let title = entry.title.to_lowercase();
     let agent_id = entry.agent_id.to_lowercase();
     let content = entry.content.to_lowercase();
-    tokens
+    let weighted: f64 = tokens
         .iter()
         .map(|token| {
-            let mut score = 0_i64;
+            let mut score = 0.0;
             if title.contains(token.as_str()) {
-                score += 6;
+                score += TITLE_MATCH_WEIGHT;
             }
             if agent_id.contains(token.as_str()) {
-                score += 2;
+                score += AGENT_MATCH_WEIGHT;
             }
             if content.contains(token.as_str()) {
-                score += 1;
+                score += CONTENT_MATCH_WEIGHT;
             }
             score
         })
-        .sum()
+        .sum();
+    let max_score = tokens.len() as f64 * TITLE_MATCH_WEIGHT;
+    if max_score <= 0.0 {
+        return 0.0;
+    }
+    (weighted / max_score).clamp(0.0, 1.0)
+}
+
+/// 计算综合排序分：相似度 × 时间衰减 × 置信度。
+///
+/// 时间衰减以 `updated_at` 为基准，按 90 天半衰期指数下降；未来时间戳
+/// 按“刚更新”处理。该分数只影响排序，不参与过滤，也不删除任何条目。
+fn ranking_score(entry: &MemoryEntry, similarity: f64, now: i64) -> f64 {
+    let age_ms = now.saturating_sub(entry.updated_at);
+    let recency = RECENCY_DECAY_BASE.powf(age_ms as f64 / RECENCY_HALF_LIFE_MS as f64);
+    let confidence = entry.confidence.clamp(MIN_CONFIDENCE_WEIGHT, MAX_MEMORY_CONFIDENCE);
+    similarity * recency * confidence
 }
 
 /// 检出敏感信息形态；返回命中的中文标签。
@@ -1142,6 +1219,136 @@ mod tests {
         assert_eq!(history.len(), 3);
         assert_eq!(history[1].id, second.id);
         assert_eq!(history[1].superseded_by, Some(third.id));
+    }
+
+    /// 时间衰减：陈旧但标题完全命中的条目，应当排在近期但只命中正文的条目之后。
+    #[tokio::test]
+    async fn recency_decay_prefers_recent_entry() {
+        let store = store().await;
+        let stale = store
+            .write(
+                MemoryScope::Run,
+                "run-decay",
+                "agent-a",
+                &NewMemory {
+                    title: "alpha 陈旧结论".to_owned(),
+                    content: "旧版本".to_owned(),
+                    confidence: Some(1.0),
+                    ..Default::default()
+                },
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        let fresh = store
+            .write(
+                MemoryScope::Run,
+                "run-decay",
+                "agent-a",
+                &NewMemory {
+                    title: "近期观察".to_owned(),
+                    content: "alpha 新版本".to_owned(),
+                    confidence: Some(1.0),
+                    ..Default::default()
+                },
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+
+        // 把陈旧条目的更新时间推到 4 个半衰期之前：时间权重只剩 1/16。
+        let stale_time = now_ms() - RECENCY_HALF_LIFE_MS * 4;
+        sqlx::query("UPDATE ts_ai_memory SET updated_at = ? WHERE id = ?")
+            .bind(stale_time)
+            .bind(stale.id)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+
+        let hits = store.search(MemoryScope::Run, "run-decay", "alpha", 10).await.unwrap();
+        assert_eq!(hits.len(), 2, "衰减只改变排序，不能改变返回集合");
+        assert_eq!(hits[0].id, fresh.id, "近期低相似条目应超过陈旧高相似条目");
+        assert_eq!(hits[1].id, stale.id);
+    }
+
+    /// 置信度：时间与相似度相同时，高置信度条目排在前面。
+    #[tokio::test]
+    async fn confidence_breaks_similarity_ties() {
+        let store = store().await;
+        let low = store
+            .write(
+                MemoryScope::Run,
+                "run-confidence",
+                "agent-a",
+                &NewMemory {
+                    title: "端口 低置信".to_owned(),
+                    content: "待复核".to_owned(),
+                    confidence: Some(0.2),
+                    ..Default::default()
+                },
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        let high = store
+            .write(
+                MemoryScope::Run,
+                "run-confidence",
+                "agent-a",
+                &NewMemory {
+                    title: "端口 高置信".to_owned(),
+                    content: "已确认".to_owned(),
+                    confidence: Some(0.9),
+                    ..Default::default()
+                },
+                MemorySource::Tool,
+                MemoryTrust::Trusted,
+            )
+            .await
+            .unwrap();
+
+        // 两个条目的相似度都是标题全命中 1.0；把更新时间对齐后只比置信度。
+        let same_time = now_ms();
+        for id in [low.id, high.id] {
+            sqlx::query("UPDATE ts_ai_memory SET updated_at = ? WHERE id = ?")
+                .bind(same_time)
+                .bind(id)
+                .execute(&store.pool)
+                .await
+                .unwrap();
+        }
+
+        let hits = store.search(MemoryScope::Run, "run-confidence", "端口", 10).await.unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].id, high.id, "高置信度条目应排在前");
+    }
+
+    /// 检索命中后刷新 `last_hit_at`，返回值与落库值保持一致。
+    #[tokio::test]
+    async fn search_updates_last_hit_at() {
+        let store = store().await;
+        let written = store
+            .write(
+                MemoryScope::Run,
+                "run-hit",
+                "agent-a",
+                &entry("命中时间", "记录一次检索命中"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        assert_eq!(written.last_hit_at, 0, "新写入的条目从未命中");
+
+        let hits = store.search(MemoryScope::Run, "run-hit", "命中时间", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].last_hit_at > 0, "返回条目应带上本次命中时间");
+
+        let reloaded = store.load_by_id(written.id).await.unwrap().unwrap();
+        assert_eq!(reloaded.last_hit_at, hits[0].last_hit_at, "落库值应与返回值一致");
     }
 
     #[tokio::test]
