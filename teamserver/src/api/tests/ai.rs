@@ -151,3 +151,26 @@ async fn analyst_can_read_ai_status_but_cannot_write_knowledge() {
         .expect("response");
     assert_eq!(insert.status(), StatusCode::FORBIDDEN);
 }
+
+/// `GET /ai/skills` 必须返回稳定的对象结构：技能数组、被拒条目数组与根目录。
+#[tokio::test]
+async fn ai_skills_lists_registry_shape() {
+    let app = test_router(Some((60, "ai-key", "secret-ai", OperatorRole::Analyst))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/ai/skills")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert!(body["skills"].is_array(), "skills 必须是数组：{body}");
+    assert!(body["invalid"].is_array(), "invalid 必须是数组：{body}");
+    assert!(body.get("root").is_some(), "root 字段必须存在：{body}");
+}

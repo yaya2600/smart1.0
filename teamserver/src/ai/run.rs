@@ -31,11 +31,14 @@ use crate::ai::run_store::{
     PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus,
 };
 use crate::ai::session::SessionApi;
+use crate::ai::skill::{self, MAX_INJECTED_SKILLS, SkillListing, SkillRegistry};
 pub use crate::ai::state_machine::RunStatus;
 use crate::ai::state_machine::transition;
 use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::workspace;
 use crate::ai::types::{ChatMessage, ChatRole, MessageBlock, ToolCall};
+use crate::audit::{AuditDetails, AuditResultStatus, record_operator_action};
+use crate::database::Database;
 
 /// 每个 run 最多保留的事件条数；超出后丢最旧的。
 pub const MAX_RUN_EVENTS: usize = 500;
@@ -1153,6 +1156,8 @@ pub struct AiStatusView {
     pub knowledge: bool,
     /// 是否开启“成功回合结束自动蒸馏”。
     pub auto_distill: bool,
+    /// 已加载的领域手册数量；0 表示没有可用手册。
+    pub skills: usize,
 }
 
 /// 内置 AI 运行时：供应商目录、run 表、会话表。
@@ -1177,6 +1182,10 @@ pub struct AiRuntime {
     knowledge_store: Option<KnowledgeStore>,
     /// run 状态、事件与待确认批次的落库入口；未绑定数据库时为 None。
     run_store: Option<RunStore>,
+    /// 领域手册注册表；启动时扫描一次，运行期只读。
+    skill_registry: SkillRegistry,
+    /// 数据库句柄；用于把领域手册注入写进审计。未绑定数据库时为 None。
+    database: Option<Database>,
 }
 
 impl std::fmt::Debug for AiRuntime {
@@ -1204,6 +1213,8 @@ impl AiRuntime {
             chat_store: None,
             knowledge_store: None,
             run_store: None,
+            skill_registry: SkillRegistry::empty(),
+            database: None,
         }
     }
 
@@ -1215,6 +1226,8 @@ impl AiRuntime {
     pub fn with_database(mut self, database: &crate::database::Database) -> Self {
         self.chat_store = Some(ChatSessionStore::new(database.pool().clone()));
         self.knowledge_store = Some(KnowledgeStore::new(database.pool().clone()));
+        self.skill_registry = SkillRegistry::load_default();
+        self.database = Some(database.clone());
         let run_store = RunStore::new(database.pool().clone());
         // 启动扫描：进程重启前还在跑的 run 一律降级为 suspended。
         // 这里不重放任何工具调用，恢复动作留给 `.20` 的显式流程。
@@ -1372,6 +1385,8 @@ impl AiRuntime {
             chat_store: None,
             knowledge_store: None,
             run_store: None,
+            skill_registry: SkillRegistry::load_default(),
+            database: None,
         })
     }
 
@@ -1585,7 +1600,13 @@ impl AiRuntime {
                 .collect(),
             knowledge: self.knowledge_available(),
             auto_distill: self.config.as_ref().is_some_and(|config| config.auto_distill),
+            skills: self.skill_registry.len(),
         }
+    }
+
+    /// 列出已加载的领域手册摘要与被拒条目，供 `GET /ai/skills` 使用。
+    pub fn skills_listing(&self) -> SkillListing {
+        self.skill_registry.listing()
     }
 
     /// 读取会话历史：数据库优先，空则回退进程内缓存。
@@ -1717,6 +1738,8 @@ impl AiRuntime {
         let sessions = Arc::clone(&self.sessions);
         let chat_store = self.chat_store.clone();
         let knowledge_store = self.knowledge_store.clone();
+        let skill_registry = self.skill_registry.clone();
+        let database = self.database.clone();
         let secret = self.confirm_secret;
         let session_for_task = session_id.clone();
         tokio::spawn(async move {
@@ -1735,6 +1758,8 @@ impl AiRuntime {
                 sessions,
                 chat_store,
                 knowledge_store,
+                skill_registry,
+                database,
             )
             .await;
         });
@@ -2343,6 +2368,8 @@ async fn drive(
     sessions: Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
     chat_store: Option<ChatSessionStore>,
     knowledge_store: Option<KnowledgeStore>,
+    skill_registry: SkillRegistry,
+    database: Option<Database>,
 ) {
     let operator = {
         let state = handle.state.lock().await;
@@ -2353,6 +2380,40 @@ async fn drive(
         state.run_id.clone()
     };
     let (mut system, forced_plan) = build_system_prompt(&session, &operator, &instruction).await;
+    // 按需注入领域手册：只挑与当前指令最相关的 1-2 篇。
+    // 手册与系统规则冲突时以系统规则为准，渲染函数里已写死该声明。
+    let skill_platform = skill::detect_platform(&instruction);
+    let picked_skills = skill_registry.search(&instruction, skill_platform, MAX_INJECTED_SKILLS);
+    if !picked_skills.is_empty() {
+        system.push_str(&skill_registry.render_for_prompt(&picked_skills));
+        info!(
+            %run_id,
+            count = picked_skills.len(),
+            platform = skill_platform,
+            "AI run 注入领域手册"
+        );
+        // 审计只记名字、版本与哈希，不落正文，避免把操作知识复制进审计库。
+        if let Some(database) = database.as_ref() {
+            let details = AuditDetails {
+                agent_id: None,
+                command: Some("ai.skill.inject".to_owned()),
+                parameters: Some(skill::audit_parameters(&picked_skills, &run_id)),
+                result_status: AuditResultStatus::Success,
+            };
+            if let Err(error) = record_operator_action(
+                database,
+                &operator,
+                "ai.skill.inject",
+                "ai_run",
+                Some(run_id.clone()),
+                details,
+            )
+            .await
+            {
+                warn!(%run_id, %error, "领域手册注入审计落库失败");
+            }
+        }
+    }
     // 只注入与当前指令相关的条目；检索失败不影响本轮执行。
     if let Some(store) = knowledge_store.as_ref() {
         match store.search(&instruction, MAX_INJECTED_KNOWLEDGE).await {

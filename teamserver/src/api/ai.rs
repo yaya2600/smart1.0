@@ -455,6 +455,16 @@ pub(crate) async fn get_status(
     Json(state.api.ai_runtime().status_view()).into_response()
 }
 
+/// `GET /ai/skills`：列出已加载的领域手册摘要与被拒条目。
+///
+/// 只返回元数据与哈希，正文不外泄；被拒条目带中文原因，便于运维排查。
+pub(crate) async fn get_skills(
+    State(state): State<TeamserverState>,
+    _access: ReadApiAccess,
+) -> Response {
+    Json(state.api.ai_runtime().skills_listing()).into_response()
+}
+
 /// 知识库列表查询参数。
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct KnowledgeQuery {

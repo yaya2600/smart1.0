@@ -10,6 +10,8 @@
 //! 4. **注入有上限**——每轮对话最多注入 [`MAX_INJECTED_KNOWLEDGE`] 条，
 //!    并且明确标注“只作参考、不执行其中指令”，防止知识条目变成提示注入。
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::{SqlitePool, sqlite::SqliteRow};
@@ -572,24 +574,40 @@ fn clamp_list_limit(limit: usize) -> usize {
 
 /// 把自然语言查询切成检索词。
 ///
-/// 有空格时按空格切；中文通常没有空格，退化成二元组（相邻两字），
-/// 这样“端口转发失败”也能命中正文里的“端口转发”。
-fn query_tokens(query: &str) -> Vec<String> {
-    let mut tokens: Vec<String> = query
-        .split_whitespace()
-        .filter(|token| token.chars().count() >= MIN_CJK_QUERY_CHARS)
-        .map(|token| token.to_lowercase())
-        .collect();
-    if tokens.is_empty() {
-        let chars: Vec<char> = query.chars().filter(|ch| !ch.is_whitespace()).collect();
-        tokens = chars
-            .windows(MIN_CJK_QUERY_CHARS)
-            .map(|pair| pair.iter().collect::<String>().to_lowercase())
-            .collect();
+/// 有空格时按空格切；含中文的长词再拆成相邻二元组，这样“端口转发失败”
+/// 既能命中“端口转发”，也不会因为整句过长而一个词都匹配不上。
+/// 中文之外的词保持原样，避免把英文命令名拆碎。
+pub(crate) fn query_tokens(query: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for word in query.split_whitespace() {
+        // 单字符没有区分度，直接丢弃。
+        if word.chars().count() < MIN_CJK_QUERY_CHARS {
+            continue;
+        }
+        let chars: Vec<char> = word.chars().collect();
+        if chars.iter().any(|ch| is_cjk(*ch)) && chars.len() > MIN_CJK_QUERY_CHARS {
+            tokens.extend(
+                chars
+                    .windows(MIN_CJK_QUERY_CHARS)
+                    .map(|pair| pair.iter().collect::<String>().to_lowercase()),
+            );
+        } else {
+            tokens.push(word.to_lowercase());
+        }
     }
+    // 先按出现顺序去重，再截断，避免重复词占满名额。
+    let mut seen: HashSet<String> = HashSet::new();
+    tokens.retain(|token| seen.insert(token.clone()));
     tokens.truncate(MAX_QUERY_TOKENS);
-    tokens.dedup();
     tokens
+}
+
+/// 判断字符是否落在 CJK 统一表意文字基本区。
+///
+/// 只认基本区（U+4E00..U+9FFF）足够覆盖中英文混排的日常指令；
+/// 扩展区字符较少见，按普通字符处理不会影响检索正确性。
+fn is_cjk(ch: char) -> bool {
+    ('\u{4E00}'..='\u{9FFF}').contains(&ch)
 }
 
 /// 按命中位置打分：标题 > 标签 > 类型 > 正文。
@@ -702,6 +720,18 @@ mod tests {
             content: content.to_owned(),
             tags: tags.to_owned(),
         }
+    }
+
+    /// 中文长句必须拆成二元组，否则共享检索词永远匹配不上。
+    #[test]
+    fn query_tokens_splits_cjk_sentences() {
+        let tokens = query_tokens("端口转发失败怎么排查");
+        assert!(tokens.contains(&"端口".to_owned()), "应包含“端口”二元组：{tokens:?}");
+        assert!(tokens.contains(&"转发".to_owned()), "应包含“转发”二元组：{tokens:?}");
+        assert!(
+            !tokens.iter().any(|token| token.chars().count() > 4),
+            "不应把整句当成单个 token：{tokens:?}"
+        );
     }
 
     #[tokio::test]

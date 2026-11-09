@@ -80,6 +80,7 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/agents/{id}/upload/{upload_id}/status", get(agents::upload_session::upload_status))
         .route("/agents/{id}/upload/{upload_id}", delete(agents::upload_session::upload_cancel))
         .route("/ai/status", get(ai::get_status))
+        .route("/ai/skills", get(ai::get_skills))
         .route("/ai/runs", post(ai::start_run))
         .route("/ai/runs/{run_id}", get(ai::get_run))
         .route("/ai/runs/{run_id}/events", get(ai::run_events))
