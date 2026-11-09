@@ -403,8 +403,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "scope": {
                         "type": "string",
-                        "enum": ["run", "agent", "engagement"],
-                        "description": "作用域：run 本次任务（默认）、agent 单台主机、engagement 整个交战"
+                        "enum": ["run", "agent", "engagement", "global"],
+                        "description": "作用域：run 本次任务（默认）、agent 单台主机、engagement 整个交战、global 跨项目通用"
                     },
                     "scope_key": {
                         "type": "string",
@@ -430,15 +430,15 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_MEMORY_WRITE,
-            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有操作员确认过的内容才可标 trusted；写入会进入后续对话的注入面，需要人工确认。",
+            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有操作员确认过的内容才可标 trusted；只有 global 作用域写入会进入所有项目的后续对话，需要人工确认；其余作用域自动放行。",
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                     "scope": {
                         "type": "string",
-                        "enum": ["run", "agent", "engagement"],
-                        "description": "作用域：run 本次任务（默认）、agent 跨 run 复用、engagement 整个交战"
+                        "enum": ["run", "agent", "engagement", "global"],
+                        "description": "作用域：run 本次任务（默认）、agent 跨 run 复用、engagement 整个交战、global 跨项目通用（写入需人工确认）"
                     },
                     "scope_key": {
                         "type": "string",
@@ -500,6 +500,11 @@ pub struct ToolContext<'a> {
     ///
     /// 模型通常不关心 run_id，让它自己拼只会拼错；由调用方注入更可靠。
     pub run_id: &'a str,
+    /// 审计落库句柄；`None` 表示当前路径不落操作审计（单测与 MCP 直调）。
+    ///
+    /// 只给「会产生持久化副作用」的工具补审计用：记忆工具直写存储，
+    /// 绕开了运行时的 `memory_write`，没有这个句柄就查不到是谁写的。
+    pub database: Option<&'a crate::database::Database>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -513,6 +518,7 @@ impl<'a> ToolContext<'a> {
             vision: true,
             memory: None,
             run_id: "",
+            database: None,
         }
     }
 
@@ -533,6 +539,15 @@ impl<'a> ToolContext<'a> {
     ) -> Self {
         self.memory = memory;
         self.run_id = run_id;
+        self
+    }
+
+    /// 绑定审计库，返回自身便于链式构造。
+    ///
+    /// 记忆写入在工具层直接落存储，绕开了 `ApiRuntime::memory_write`
+    /// 自带的审计，因此必须单独把数据库句柄传进来补一条。
+    pub fn with_database(mut self, database: Option<&'a crate::database::Database>) -> Self {
+        self.database = database;
         self
     }
 }

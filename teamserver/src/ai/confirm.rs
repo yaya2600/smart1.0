@@ -166,18 +166,30 @@ pub fn assess(tool: &str, args: &Value) -> Option<RiskAssessment> {
         TOOL_TEAMSERVER_API => assess_api(args),
         // 本机 shell 与 agent 命令共用同一套危险命令判据。
         TOOL_WORKSPACE_SHELL => assess_command(args),
-        // 记忆写入会长期保留，并在之后每一轮注入上下文，属于持续性的污染面。
-        // 检索是只读操作，不进入确认队列。
-        TOOL_MEMORY_WRITE => Some(RiskAssessment {
+        // 记忆写入会把内容长期保留，并在之后每一轮注入上下文。只有 `global`
+        // 作用域跨项目生效，才需要人工确认；run / agent / engagement 都被当前
+        // 任务或交战包住，自动放行，避免每写一条记忆都打断连续操作。
+        // 检索是只读操作，同样不进入确认队列。
+        TOOL_MEMORY_WRITE if memory_write_is_global(args) => Some(RiskAssessment {
             risk: RISK_CRITICAL,
             summary: format!(
-                "写入 AI 记忆（会长期保留并注入后续对话）：{}",
+                "写入 AI 全局记忆（跨项目生效，会注入后续每次对话）：{}",
                 truncate(args.get("title").and_then(Value::as_str).unwrap_or("(未命名)"), 80)
             ),
             key: format!("memory_write:{}", params_hash(args)),
         }),
         _ => None,
     }
+}
+
+/// 判断一次 `memory_write` 是否落在 `global` 作用域。
+///
+/// 与工具层 `read_scope` 对齐：缺省是 `run`，比较时忽略大小写与首尾空白。
+/// 未知值不当作 `global`——工具层会直接拒绝这次调用，不会真的写进去。
+fn memory_write_is_global(args: &Value) -> bool {
+    args.get("scope")
+        .and_then(Value::as_str)
+        .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("global"))
 }
 
 /// 检查一次 `teamserver_api` 调用。
@@ -462,17 +474,40 @@ mod tests {
     use crate::ai::tools::TOOL_MEMORY_SEARCH;
     use serde_json::json;
 
-    /// 记忆写入属于长期污染面，必须进确认队列，且批准键按参数哈希区分。
+    /// global 作用域跨项目生效，必须进确认队列，且批准键按参数哈希区分。
     #[test]
-    fn memory_write_needs_confirmation() {
-        let first = assess(TOOL_MEMORY_WRITE, &json!({"title": "内网线索", "content": "a"}))
-            .expect("写入必须确认");
+    fn global_memory_write_needs_confirmation() {
+        let first = assess(
+            TOOL_MEMORY_WRITE,
+            &json!({"scope": "global", "title": "内网线索", "content": "a"}),
+        )
+        .expect("global 写入必须确认");
         assert_eq!(first.risk, RISK_CRITICAL);
         assert!(first.key.starts_with("memory_write:"), "批准键前缀不对：{}", first.key);
 
-        let second = assess(TOOL_MEMORY_WRITE, &json!({"title": "内网线索", "content": "b"}))
-            .expect("写入必须确认");
+        let second = assess(
+            TOOL_MEMORY_WRITE,
+            &json!({"scope": "global", "title": "内网线索", "content": "b"}),
+        )
+        .expect("global 写入必须确认");
         assert_ne!(first.key, second.key, "正文不同必须换批准键");
+    }
+
+    /// 非 global 作用域都被当前任务或交战包住，自动放行，不打断连续操作。
+    #[test]
+    fn scoped_memory_write_skips_confirmation() {
+        // run / session（别名）/ agent / engagement / project（别名）逐个断言放行。
+        for scope in ["run", "session", "agent", "engagement", "project"] {
+            let args = json!({"scope": scope, "title": "内网线索", "content": "a"});
+            assert!(assess(TOOL_MEMORY_WRITE, &args).is_none(), "作用域 {scope} 不该进确认队列");
+        }
+        // 缺省 scope 等价 run。
+        assert!(assess(TOOL_MEMORY_WRITE, &json!({"title": "内网线索", "content": "a"})).is_none());
+        // 未知作用域不会被工具层接受，也就不会写进去，无需确认。
+        assert!(
+            assess(TOOL_MEMORY_WRITE, &json!({"scope": "galaxy", "title": "t", "content": "c"}))
+                .is_none()
+        );
     }
 
     /// 记忆检索是只读操作，自动执行，不打断流程。

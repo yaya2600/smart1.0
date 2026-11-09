@@ -2610,6 +2610,8 @@ async fn drive(
         vision: provider.capabilities().vision,
         run_id: run_id.clone(),
         memory: memory_store,
+        // 工具层写记忆要自己补审计，句柄必须带进循环。
+        database: database.clone(),
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(
