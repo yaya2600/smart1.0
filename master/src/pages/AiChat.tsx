@@ -23,6 +23,7 @@ import {
   toolResultText,
 } from "../lib/aiRun";
 import {
+  clearResyncNotice,
   confirmAiRunSnapshot,
   deleteAiConversation,
   dismissAiPending,
@@ -30,6 +31,7 @@ import {
   getAiChatSnapshot,
   refreshAiStatus,
   renameAiConversation,
+  resumeSuspendedAiRun,
   sendAiInstruction,
   setAiChatInput,
   setConversationModel,
@@ -88,6 +90,7 @@ export function AiChat() {
     input,
     sending,
     stopping,
+    resuming,
     provider: selectedProviderId,
     model: selectedModel,
     aiInfo,
@@ -408,6 +411,38 @@ export function AiChat() {
                           与 teamserver 的请求暂时失败，正在重试：{turn.transportError}
                         </p>
                       ) : null}
+
+                      {/* 事件窗口过期只提示不阻塞；用户确认后清掉，避免每轮都刷屏。 */}
+                      {turn.state.resyncNotice ? (
+                        <div className="ai-chat-banner is-warn" role="status">
+                          <IconWarning className="i-14" />
+                          <span>{turn.state.resyncNotice}</span>
+                          <button
+                            type="button"
+                            className="btn btn-soft"
+                            onClick={() => clearResyncNotice(activeId, turn.id)}
+                          >
+                            知道了
+                          </button>
+                        </div>
+                      ) : null}
+
+                      {/* 挂起是 teamserver 重启后的中间态：只能恢复（新建 run）或取消。 */}
+                      {turn.state.status === "suspended" && turn.runId !== null ? (
+                        <div className="ai-chat-banner is-warn" role="status">
+                          <span>
+                            这次执行已挂起（teamserver 重启或中断）。恢复会新建一次 run，沿用原指令与会话，不重放旧工具调用。
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-soft"
+                            onClick={() => void resumeSuspendedAiRun()}
+                            disabled={resuming}
+                          >
+                            {resuming ? "恢复中…" : "恢复执行"}
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 </div>
@@ -422,6 +457,14 @@ export function AiChat() {
                 teamserver 的 profile 里没有可用的 Ai 供应商（Providers 或旧版单供应商）。
                 配好 ApiKeyEnv 后点「刷新状态」。
               </span>
+              <button
+                type="button"
+                className="btn btn-soft"
+                onClick={() => void refreshAiStatus()}
+                disabled={statusLoading}
+              >
+                {statusLoading ? "重试中…" : "重试"}
+              </button>
             </div>
           ) : null}
           {providerUnavailable ? (
@@ -434,6 +477,14 @@ export function AiChat() {
             <div className="ai-chat-banner is-warn" role="alert">
               <IconWarning className="i-14" />
               <span>读取 AI 状态失败：{statusError}</span>
+              <button
+                type="button"
+                className="btn btn-soft"
+                onClick={() => void refreshAiStatus()}
+                disabled={statusLoading}
+              >
+                {statusLoading ? "重试中…" : "重试"}
+              </button>
             </div>
           ) : null}
 

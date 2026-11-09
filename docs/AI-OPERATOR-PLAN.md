@@ -1413,86 +1413,65 @@ M4：
 
 > 估算为粗估，用于排期参考，不是承诺。每个里程碑都必须独立可回滚。
 
-### 15.1 M0：只读 MCP 桥接
+### 15.1 M0：MCP 端点与只读工具（已交付）
 
 | 项 | 内容 |
 |---|---|
-| 目标 | 让 Claude Code/Codex 等 MCP Host 通过 stdio 读取 SmartLink 状态 |
-| 新增 crate | `ai-core/`、`red-cell-mcp/` |
-| 关键文件 | `ai-core/src/{lib,tool,policy,error,config,client,approval}.rs`、`red-cell-mcp/src/{main,server,tools}.rs` |
-| 工具 | 6 个只读工具 + 6 个写工具（§4.2、§4.3） |
-| 配置 | `RED_CELL_SERVER`、`RED_CELL_TOKEN`、可选 TOML；审批侧 `RC_AI_APPROVAL_STORE`、`RC_AI_OPERATOR`、`RC_AI_DOWNLOAD_DIR`；不新增 teamserver 端点 |
-| 验收 | MCP 协议测试全绿；真实 teamserver 跑通；写操作未经审批不得执行；错误码稳定；日志可复盘 |
-| 回滚 | 回退到只读提交即恢复旧工具面；审批库是本地 JSONL，删除即清空；teamserver 零改动 |
-| 粗估 | 3–5 人日 |
+| 目标 | 让外部 MCP Host 读到 SmartLink 状态 |
+| 交付形态 | 不是独立 `red-cell-mcp` crate；端点在 teamserver 内 `teamserver/src/mcp/`，只支持 stdio 的客户端用 `red-cell mcp-stdio` 子命令转发 |
+| 工具 | 11 个（§4.2），只读与写共用同一注册表 |
+| 鉴权 | teamserver API key + RBAC；模型 key 只在 teamserver 环境变量 / `ApiKeyFile` |
+| 验收 | 2026-10-26 实机通过：Codex CLI 经 stdio 调通只读工具，证据 `docs/AI-M0-MCP-HOST-VERIFICATION.md` |
+| 回滚 | profile 删 `[Ai]` 段即关闭 `/mcp` |
 
-**当前完成定义：** 在一个干净的 MCP Host 里配置 `red-cell-mcp`，能列出 agent、查看详情、读取输出、查审计；任何写工具第一次调用都返回 `APPROVAL_REQUIRED` 而不是执行，操作员在本机执行 `red-cell-cli ai approvals approve <id>` 批准后，模型带 `consent_token` 原样重试才真正下发。
-
-- 2026-10-26 实机验收通过：Codex CLI 0.164 通过 stdio 连接 `red-cell-mcp`，6 个只读工具全部调用成功；写工具首次调用返回 `APPROVAL_REQUIRED` 并只留下 pending 审批，未执行。证据见 `docs/AI-M0-MCP-HOST-VERIFICATION.md`。
-
-### 15.2 M1：写操作、审批与结果外置
+### 15.2 M1：写工具、确认与结果外置（已交付）
 
 | 项 | 内容 |
 |---|---|
-| 目标 | 受控执行命令、文件传输、kill/listener 控制；大结果可回读 |
-| 新增 | `agent_exec`、`file_upload`、`file_download`、`agent_kill`、`listener_control`、`screenshot`、`result_read`（master 审批面板仍是后续项） |
-| 关键文件 | `ai-core/src/{approval,result,tool,policy}.rs`、`red-cell-mcp/src/{server,tools}.rs`、`client-cli/src/{cli/ai.rs,commands/ai.rs}` |
-| 验收 | 审批正/负向全绿；参数绑定；token 单次/过期；真实命令与文件传输跑通；审计完整；大输出分页 |
-| 回滚 | 回退到只读提交即恢复旧工具面；审批记录是本地 JSONL，可保留也可删除；teamserver 零改动 |
-| 粗估 | 8–12 人日 |
+| 目标 | 受控执行命令、文件传输、kill / listener 控制；大结果可回读 |
+| 工具 | `agent_exec`、`file_transfer`、`agent_kill`、`listener_control`、`screen_read`、`result_read` 等（完整表见附录 A） |
+| 确认 | 单档 `critical`；HMAC 票据 60 秒过期、单次使用；`POST /ai/runs/{id}/confirm` 与 `/deny` |
+| 结果 | 进程内存 256 条 FIFO；内联 16 KiB，单页 16 KiB，上限 256 KiB |
+| 证据 | `teamserver/src/ai/tools/mod.rs`、`confirm.rs`、`results.rs`；迁移 `20261028110000_ai_runs.sql`、`20261028120000_ai_tool_calls.sql` |
+| 状态 | beads `.5` / `.6` / `.10` / `.11` closed；`.9` 仍待真机验收 |
 
-- 2026-10-26 结果外置与 `result_read` 完成：工具总数 13（7 只读 + 6 写）；超过 8 KiB 的工具输出改写为句柄信封（`summary`/`result_handle`/`bytes`/`sha256`/`truncated`），≥1 MB 输出不再进入模型上下文；分页支持 `bytes` 与 `lines`，篡改结果返回 `RESULT_CORRUPT`；审计不记录正文。单元测试 `ai-core` 122 项、`red-cell-mcp` 17 项全绿。
-
-- 2026-10-26 `agent_exec` 超时语义修正：`wait=true` 到达上限仍无输出时返回 `ok=true`、`task_id`、`timed_out=true` 与带 `task_id` 的提示，不再返回 `TIMEOUT` 错误；三个写工具的 schema 快照测试钉住附录 A.2；真实 agent 上的 exec / 上下行文件验收与 kill/listener 实机验证一起放到后续联测（用户决定以后再测）。
-
-- 2026-10-26 `agent_kill` / `listener_control` 验收补齐：`confirm_agent_id` 改为与 `agent_id` 共用解析（字符串或整数，schema 写什么就收什么），缺字段或与 `agent_id` 不一致直接 `INVALID_ARGS` 且不落审批；`listener_control` 的 `action` 白名单、监听器名非法字符（含路径分隔符）同样在创建审批前拒绝。新增 7 项测试：`ai-core` 1 项（确认字段类型解析）、MCP 层 kill 缺确认/确认不一致/批准时不带 `--confirm`/`--confirm` 写错、listener `restart` 被拒、`stop` 为 danger 且绑定名字、`start` 为 confirm、schema 白名单快照。`ai-core` 123 项、`red-cell-mcp` 23 项全绿，clippy 干净。kill / stop 的真实 VPS 验收按用户要求留待联测。
-
-- 2026-10-26 审批绕过与参数绑定负向测试补齐：审批库的 `decide` / `authorize_token` / `mark_used` / `release` / `mark_unknown` 全部改走 `<审批库>.jsonl.lock` 上的跨进程独占文件锁，保证 MCP 进程与 `red-cell-cli` 同时使用同一 token 时只有一个赢家（8 线程并发测试断言恰好 1 个成功、其余 `APPROVAL_DENIED`、终态 `Executing`）。新增 MCP 层 5 项负向测试（伪造 approval_id → `NOT_FOUND`、伪造 token → `APPROVAL_DENIED`、只带一个审批字段 → `INVALID_ARGS`、token 重放与跨工具复用 → `APPROVAL_DENIED` 且不再触达 teamserver、参数/agent 被替换 → `APPROVAL_DENIED`、只读角色 403 → `AUTH_FAILURE` 且 token 退回 `Approved`、ttl=0 → `APPROVAL_EXPIRED`）。`File::lock` 自 Rust 1.89 起稳定，工作区 `rust-version` 相应从 1.85 升到 1.89。`ai-core` 125 项、`red-cell-mcp` 28 项全绿。
-
-### 15.3 M2：上下文、预算与评测
+### 15.3 M2：上下文、预算与评测（已交付）
 
 | 项 | 内容 |
 |---|---|
-| 目标 | 让一次调查能稳定跑多轮，不爆上下文、不循环、可评测 |
-| 新增 | 四层上下文、双预算、压缩、循环护栏、停止原因、golden runner |
-| 关键文件 | `ai-core/src/{context,budget,compress,loop_guard}.rs`、`ai-core/tests/golden/`、`automatic-test/ai/` |
-| 验收 | 预算/压缩单测全绿；15 个 golden cases ≥13 通过；危险操作 0 绕过；输出可回读 |
-| 回滚 | 配置回退到固定小上下文/关闭压缩；不影响 M0/M1 工具 |
-| 粗估 | 6–8 人日 |
+| 交付 | 四层上下文、上下文 100k / run 200k token 双预算、压缩保留 4 条、轮次上限 40、8 值 `StopReason`、golden runner |
+| 关键文件 | `teamserver/src/ai/{context_bridge,stop_reason,agent_loop}.rs`、`teamserver/src/ai/tests/golden/` |
+| 状态 | `.13`–`.17` 全部 closed |
 
-### 15.4 M3：长任务、事件续传与内置 copilot
+### 15.4 M3：长任务、事件续传与内置主循环（基本交付）
 
 | 项 | 内容 |
 |---|---|
-| 目标 | 支持挂起/恢复/重启对账；内置模型主循环与 master 流式面板 |
-| 新增 | `red-cell-copilot/`、运行状态机、事件环、`Last-Event-ID`/`resync`、provider 适配层、模型主循环 |
-| 关键文件 | `red-cell-copilot/src/{main,server,runner,events}.rs`、`ai-core/src/{run_store,event_store,provider}.rs`、`master/src/pages/AiOperator.tsx`、`master/src/lib/useAiEvents.ts` |
-| 验收 | 挂起/恢复/重启对账通过；事件不丢；重复写操作 0；provider mock 与真实 provider 均可跑；UI 可停止/恢复 |
-| 回滚 | 关闭 `ai.enabled`，master 回到原有四视图；侧车不启动 |
-| 粗估 | 10–15 人日 |
+| 交付 | run 状态机、事件环与 resync、`suspend_interrupted` 恢复、provider 适配层、模型主循环、master 流式面板 |
+| 关键文件 | `teamserver/src/ai/{run_store,run,state_machine,session}.rs`、`teamserver/src/ai/provider/`、`master/src/pages/AiChat.tsx` |
+| 状态 | `.18`–`.21` closed；`.22` in_progress（面板收尾）；`.23` open（里程碑待验收） |
+| 说明 | 「copilot」不是独立进程，主循环在 teamserver 进程内 |
 
-### 15.5 M4：视觉、Skills、记忆与 MCP 客户端
+### 15.5 M4：视觉、Skills、记忆与 MCP 客户端（部分交付）
 
 | 项 | 内容 |
 |---|---|
-| 目标 | AI 能看屏幕、按领域手册操作、记住非敏感事实、接外部工具 |
-| 新增 | `screen_read` 视觉链路、Skills 加载器、记忆库、MCP 客户端 |
-| 关键文件 | `ai-core/src/{vision,skills,memory,mcp_client}.rs`、`skills/*/SKILL.md`、`red-cell-copilot/src/mcp_client.rs` |
-| 验收 | 截图→JPEG→image content；视觉不支持时存盘降级；Skills 哈希/审计；记忆作用域/删除；外部 mock MCP server 连通 |
-| 回滚 | `ai.vision=false`、`ai.skills=false`、`ai.memory=false`、`ai.mcp_client=false` 分别关闭 |
-| 粗估 | 8–12 人日 |
+| 已交付 | `screen_read`：截图 → JPEG → 多模态；供应商无视觉能力时落盘并返回路径；单 run 20 次上限 |
+| 未交付 | Skills 加载器、记忆库、MCP 客户端 |
+| 关键文件 | `teamserver/src/ai/tools/screen.rs` |
+| 状态 | `.24` in_progress（待真机验收）；`.25`–`.29` open |
+| 开关 | 视觉跟随供应商能力自动生效，没有独立布尔开关 |
 
-### 15.6 M5：知识层与长上下文
+### 15.6 M5：知识层与长上下文（未开工）
 
 | 项 | 内容 |
 |---|---|
-| 目标 | 让 AI 能按需查仓库、查文档、查记忆，并在必要时开 1M 深读 |
-| 新增 | 长上下文三档预算、SQLite 知识库、tree-sitter 仓库索引、混合检索、`knowledge_search`、记忆增强 |
-| 关键文件 | `ai-core/src/{context_budget,knowledge,indexer,retrieve,memory}.rs`、`red-cell-copilot/src/{indexer,embed}.rs`、`automatic-test/ai/knowledge/` |
+| 目标 | 按需查仓库、文档、记忆，必要时开 1M 深读 |
+| 新增 | 长上下文三档预算、SQLite 知识库、tree-sitter 索引、混合检索、`knowledge_search`、记忆增强 |
+| 关键文件 | `teamserver/src/ai/knowledge.rs`（现有骨架）、后续拆分 `{context_budget,indexer,retrieve,memory}.rs`；测试 `automatic-test/ai/knowledge/` |
 | 详细设计 | `docs/AI-KNOWLEDGE-PLAN.md` |
-| 验收 | 本仓库索引就绪；代码/文档/记忆三类查询命中并带引用；deep 档费用闸门生效 |
-| 回滚 | `ai.knowledge=false`、`ai.deep_context=false`、`ai.memory_write=false` 分别关闭 |
-| 粗估 | 10–15 人日 |
+| 状态 | `.31`–`.39` 全部 open，未开工 |
+| 回滚 | 未上线，无回滚面 |
 
 ### 15.7 M6：多智能体（后置，不启动）
 
@@ -1523,12 +1502,16 @@ M4：
 
 | 工作 | zone |
 |---|---|
-| `ai-core`、共享类型 | `zone:common` |
-| `red-cell-mcp`、`client-cli` 审批命令 | `zone:client-cli` |
-| master AI 面板、侧车生命周期 | `zone:client` |
-| 若未来需要 teamserver 端点 | `zone:teamserver` |
+| AI 引擎、工具、结果库、确认逻辑（`teamserver/src/ai/`） | `zone:teamserver` |
+| MCP 端点与 stdio 桥（`teamserver/src/mcp/`） | `zone:teamserver` |
+| `client-cli` 的 AI 子命令 | `zone:client-cli` |
+| master AI 面板 | `zone:client` |
+| `[Ai]` 共享配置结构 | `zone:common` |
+| 自动化测试 | `zone:autotest` |
 
 ### 16.3 issue 清单
+
+> 下表是 2026-10 立项时的历史拆分，保留用于追溯标题与依赖来源。实际交付形态已收敛为 teamserver 内置 AI + 11 个工具，以 §16.4 与代码为准。
 
 | 里程碑 | issue 标题 | zone | 优先级 | 依赖 |
 |---|---|---|---|---|
@@ -1573,58 +1556,24 @@ M4：
 | M5 | feat(ai): M5 知识层与长上下文（里程碑） | zone:common | P1 | M5 子任务 |
 | M6 | feat(ai): 多智能体编排（M6，后置） | zone:common | P4 | M5 |
 
-### 16.4 实际登记
+### 16.4 实际登记与当前状态
 
-> 本节在 issue 创建后回填实际 ID；未回填前以 `.beads/issues.jsonl` 为准。
+> 下表为 `br list --status all --json` 实查（2026-11-10）。里程碑标题保留立项原文，其中「三档审批」「ai-core」「red-cell-mcp」等命名已被实现取代，实际形态见 §4、§5、§7。
 
-登记结果如下（`br list --json` 实查，2026-10-23）：
+| 里程碑 | 状态 | 说明 |
+|---|---|---|
+| E0 `red-cell-c2-wtn5s` | open | epic，留到 M5 收口后再关 |
+| M0 `.1`–`.4` | 全部 closed | 交付为 teamserver 内置 `teamserver/src/mcp/` + 11 个工具，不是独立 `red-cell-mcp` crate |
+| M1 `.5`–`.12` | `.5/.6/.10/.11` closed；`.7/.8` deferred；`.9` in_progress；`.12` open | 审批落成单档 `critical` + HMAC 票据；`.7/.8` 的工具已在 `teamserver/src/ai/tools/` 实现，beads 状态待复核；`.9` 待真机验收 |
+| M2 `.13`–`.17` | 全部 closed | 四层上下文、双预算、golden 评测已落地 |
+| M3 `.18`–`.23` | `.18`–`.21` closed；`.22` in_progress；`.23` open | 主循环、状态机、resync 已落地；master 流式面板收尾中 |
+| M4 `.24`–`.29` | `.24` in_progress；其余 open | 截图视觉已可用，待真机验收；Skills / 记忆 / MCP 客户端未开工 |
+| M5 `.31`–`.39` | 全部 open | 知识层未开工 |
+| M6 `.30` | deferred | 不排期 |
 
-| 里程碑 | issue ID | 标题 | zone | 状态 |
-|---|---|---|---|---|
-| E0 | `red-cell-c2-wtn5s` | epic(ai): SmartLink AI 操作员（智能体外壳） | `zone:common` | open |
-| M0 | `red-cell-c2-wtn5s.1` | feat(ai): ai-core 与 red-cell-mcp 骨架 | `zone:common` | open |
-| M0 | `red-cell-c2-wtn5s.2` | feat(ai): MCP 只读工具集 | `zone:client-cli` | open |
-| M0 | `red-cell-c2-wtn5s.3` | test(ai): MCP 协议一致性与只读负向测试 | `zone:client-cli` | open |
-| M0 | `red-cell-c2-wtn5s.4` | feat(ai): M0 只读 MCP 桥接（里程碑） | `zone:client-cli` | open |
-| M1 | `red-cell-c2-wtn5s.5` | feat(ai): 三档审批与 consent token | `zone:common` | open |
-| M1 | `red-cell-c2-wtn5s.6` | feat(ai): 结果外置与 result_read 分页 | `zone:common` | open |
-| M1 | `red-cell-c2-wtn5s.7` | feat(ai): agent_exec 与文件传输工具 | `zone:client-cli` | open |
-| M1 | `red-cell-c2-wtn5s.8` | feat(ai): agent_kill/listener 控制等危险工具 | `zone:client-cli` | open |
-| M1 | `red-cell-c2-wtn5s.9` | feat(ai): CLI 审批命令与 master 审批弹窗 | `zone:client-cli` | open |
-| M1 | `red-cell-c2-wtn5s.10` | test(ai): 审批绕过与参数绑定负向测试 | `zone:common` | open |
-| M1 | `red-cell-c2-wtn5s.11` | feat(ai): master AI 运行面板（最小版） | `zone:client` | open |
-| M1 | `red-cell-c2-wtn5s.12` | feat(ai): M1 写操作、三档审批与结果外置（里程碑） | `zone:common` | open |
-| M2 | `red-cell-c2-wtn5s.13` | feat(ai): 四层上下文与 token 预算 | `zone:common` | open |
-| M2 | `red-cell-c2-wtn5s.14` | feat(ai): 循环护栏与停止原因 | `zone:common` | open |
-| M2 | `red-cell-c2-wtn5s.15` | feat(ai): 结果压缩与证据保真 | `zone:common` | open |
-| M2 | `red-cell-c2-wtn5s.16` | test(ai): golden 评测集与本地 runner | `zone:common` | open |
-| M2 | `red-cell-c2-wtn5s.17` | feat(ai): M2 上下文、双预算与 golden 评测（里程碑） | `zone:common` | open |
-| M3 | `red-cell-c2-wtn5s.18` | feat(ai): 长任务状态机与持久化 | `zone:common` | open |
-| M3 | `red-cell-c2-wtn5s.19` | feat(ai): 事件环 Last-Event-ID 与 resync | `zone:common` | open |
-| M3 | `red-cell-c2-wtn5s.20` | feat(ai): 崩溃恢复与幂等重放 | `zone:common` | open |
-| M3 | `red-cell-c2-wtn5s.21` | feat(ai): 模型适配层与 copilot 主循环 | `zone:client-cli` | open |
-| M3 | `red-cell-c2-wtn5s.22` | feat(ai): master AI 运行面板（流式） | `zone:client` | open |
-| M3 | `red-cell-c2-wtn5s.23` | feat(ai): M3 长任务、事件续传与内置 copilot（里程碑） | `zone:client-cli` | open |
-| M4 | `red-cell-c2-wtn5s.24` | feat(ai): screen_read 视觉输入（BMP→JPEG 多模态） | `zone:client-cli` | open |
-| M4 | `red-cell-c2-wtn5s.25` | feat(ai): Skills 加载器与内置操作手册 | `zone:common` | open |
-| M4 | `red-cell-c2-wtn5s.26` | feat(ai): 记忆存储与检索 | `zone:common` | open |
-| M4 | `red-cell-c2-wtn5s.27` | feat(ai): MCP 客户端（接入外部工具） | `zone:client-cli` | open |
-| M4 | `red-cell-c2-wtn5s.28` | docs(ai): 第三方许可证与安全说明 | `zone:common` | open |
-| M4 | `red-cell-c2-wtn5s.29` | feat(ai): M4 视觉、Skills、记忆与 MCP 客户端（里程碑） | `zone:client-cli` | open |
-| M5 | `red-cell-c2-wtn5s.31` | feat(ai): 长上下文预算与 1M 深读模式 | `zone:common` | open |
-| M5 | `red-cell-c2-wtn5s.32` | feat(ai): 知识存储与增量索引框架 | `zone:common` | open |
-| M5 | `red-cell-c2-wtn5s.33` | feat(ai): 仓库级代码索引与 repo map | `zone:common` | open |
-| M5 | `red-cell-c2-wtn5s.34` | feat(ai): 知识库导入、切片与引用 | `zone:common` | open |
-| M5 | `red-cell-c2-wtn5s.35` | feat(ai): 长期记忆增强（冲突/衰减/去重/审计） | `zone:common` | open |
-| M5 | `red-cell-c2-wtn5s.36` | feat(ai): 混合检索与 knowledge_search 工具 | `zone:common` | open |
-| M5 | `red-cell-c2-wtn5s.37` | feat(ai): 目标主机文件索引（可选，默认关闭） | `zone:client-cli` | open |
-| M5 | `red-cell-c2-wtn5s.38` | test(ai): 知识层评测与 deep 成本对比 | `zone:common` | open |
-| M5 | `red-cell-c2-wtn5s.39` | feat(ai): M5 知识层与长上下文（里程碑） | `zone:common` | open |
-| M6 | `red-cell-c2-wtn5s.30` | feat(ai): 多智能体编排（M6，后置） | `zone:common` | deferred |
+当前可并行推进的开放项：`.22`（master 流式面板收尾）、`.9`（CLI 审批与弹窗真机验收）、`.24`（截图真机验收）、`.25` / `.26` / `.27`（M4 剩余）。
 
-依赖关系已用 `br dep add` 建立，里程碑与子任务的从属关系用 `--parent` 挂到 epic。当前唯一可开工入口是 `red-cell-c2-wtn5s.1`（其余均被前置依赖阻塞）；M6 保持 `deferred`，不排期。
-
-验收口径：每个 issue 的 `acceptance_criteria` 字段随 issue 一起存放，`br show <id>` 可查。
+验收口径：每个 issue 的 `acceptance_criteria` 字段随 issue 一起存放，`br show <id>` 可查。autotest 场景仍失败时不得关单。
 
 ---
 
@@ -1632,271 +1581,272 @@ M4：
 
 | 风险 | 影响 | 对策 |
 |---|---|---|
-| 模型幻觉/编造输出 | 误判目标状态 | 工具证据强制；结论必须带 id/片段；无证据标“未验证” |
-| 模型选错 agent | 在错误目标执行命令 | 审批展示 agent 名称/ID/主机；参数绑定；danger 二次确认 |
-| 提示注入 | 执行攻击者文本 | 输出标记 untrusted；system prompt；写操作审批；技能本地可信 |
-| 审批疲劳 | 用户无脑点批准 | 只读自动；写操作聚合展示；危险操作强提示；默认拒绝 |
-| 结果库泄露 | 凭据/屏幕内容外泄 | 本地权限；日志只记 hash；导出二次确认；TTL/配额 |
-| 外部模型泄露 | 数据发给第三方 | 默认关闭；provider 配置；本地模型选项；审计记录模型名 |
-| 长任务失控 | 烧 token/权限 | 双预算、墙钟、轮次、工具调用上限；可挂起/取消 |
-| 重复执行 | 写操作重复 | 幂等键、token 单次、unknown 人工确认 |
-| MCP 客户端不兼容 | 工具不可用 | 文本 JSON + structuredContent 双输出；协议测试；版本协商 |
-| 侧车崩溃 | 运行中断 | 持久化状态；重启对账；不自动重放写操作 |
-| 范围蔓延 | 做成通用 Agent | 非目标清单；工具表收窄；M6 后置 |
-| 许可证 | 分发风险 | 不直接复制 ToShell/Virga 代码；如复制补 notices；GPL 兼容审查 |
-| 性能 | UI 卡顿 | 侧车异步；流式事件；结果分页；大结果不塞 WebView |
+| 模型幻觉 / 编造输出 | 误判目标状态 | 工具证据强制；结论必须带 agent id 与片段；无证据一律标“未验证” |
+| 模型选错 agent | 在错误目标执行命令 | `agent` 由操作员指令或会话上下文确定；`critical` 确认弹窗展示 agent 名称 / ID / 主机 |
+| 提示注入 | 执行目标机上的攻击者文本 | 工具输出标记 untrusted；system prompt 声明不执行目标机文本中的指令；`critical` 动作仍要操作员确认 |
+| 确认疲劳 | 操作员无脑点确认 | 只对 `critical` 弹窗（杀进程、服务 / 注册表 / 计划任务、凭据、持久化、监听器、跨主机）；其余自主执行 |
+| 结果外泄 | 凭据 / 屏幕内容外泄 | 结果只存 teamserver 进程内存（256 条 FIFO）；日志只记 hash 与长度；重启即清 |
+| 外部模型泄露 | 数据发给第三方 | 供应商由操作员在 `[Ai]` 里显式配置；审计记录模型名与 run id；可换自建兼容端点 |
+| 长任务失控 | 烧 token / 越权 | 轮次上限 40、run 超时 1800 秒、上下文 100k 与 run 200k token 双预算；随时 cancel |
+| 重复执行 | 写操作重复 | 确认票据 HMAC 单次有效、60 秒过期；同 run 内工具调用幂等 |
+| MCP 客户端不兼容 | 工具不可用 | 文本 JSON + structuredContent 双输出；stdio 桥 `mcp-stdio` 兜底 |
+| 进程崩溃 | 运行中断 | run 与事件落 SQLite；重启时 `suspend_interrupted` 把中断 run 标为挂起，不自动重放写操作 |
+| 范围蔓延 | 做成通用 Agent | 非目标清单；工具表收窄到 11 个；多智能体后置 |
+| 许可证 | 分发风险 | 不直接复制 ToShell / Virga 代码；如复制补 notices；GPL 兼容审查 |
+| 性能 | UI 卡顿 | teamserver 内异步 + 流式事件；结果分页（16 KiB/页，上限 256 KiB）；大结果不塞 WebView |
 
 ---
 
 ## 18. 部署、开关与回滚
 
-### 18.1 功能开关
+### 18.1 配置块
+
+AI 配置写在 teamserver profile（`.yaotl`）根部的 `[Ai]` 段，字段定义见 `common/src/config/ai.rs:54-130`。最小可用配置：
 
 ```toml
-[ai]
-enabled = false          # 总开关
-write_tools = false      # M1 写工具
-vision = false           # M4 截图视觉
-skills = false           # M4 技能
-memory = false           # M4 记忆
-mcp_client = false       # M4 外部 MCP 工具
+[Ai]
+DefaultProvider  = "deepseek"   # 未指定供应商时的默认项
+MaxToolRounds    = 40           # 单 run 模型轮次上限（含工具轮）
+RunTimeoutSec    = 1800         # 单 run 总超时（秒）
+InlineLimitBytes = 16384        # 工具结果内联上限，超出转入结果库
+ResultPageBytes  = 16384        # result_read 单页字节
+
+[[Ai.Providers]]
+Id           = "deepseek"
+Label        = "DeepSeek"
+Kind         = "openai"                    # openai（兼容）或 anthropic
+BaseUrl      = "https://api.deepseek.com/v1"
+ApiKeyEnv    = "RC_AI_API_KEY"             # 从该环境变量读 key
+ApiKeyFile   = ""                          # 或用文件；路径支持 ~
+Models       = ["deepseek-chat"]
+DefaultModel = "deepseek-chat"
 ```
 
-默认全部关闭。当前 `red-cell-mcp` 还不读 `[ai]` 段（用环境变量/命令行参数），也没有 `write_tools` 开关：13 个工具始终注册，但每次写操作都必须人工审批。
+缺省行为：
+
+- 没有 `[Ai]` 段 → AI 路由不挂载，`/ai/*` 与 `/mcp` 返回 404，C2 本体完全不受影响。
+- `Required = true` 且所有供应商都取不到 key → 启动直接失败，避免“看着配了、每次调用都 401”的静默故障。
+- 密钥只来自环境变量或 `ApiKeyFile`；日志只记路径不记内容；文件不进版本库。
 
 ### 18.2 启动顺序
 
-1. teamserver 已运行；
-2. 配置 `RED_CELL_SERVER`/`RED_CELL_TOKEN`；
-3. 启动 `red-cell-copilot`（可选）或由 MCP Host 启动 `red-cell-mcp`；
-4. master 连接侧车/直接使用 MCP Host；
-5. 健康检查通过后 UI 显示 AI 面板。
+1. 在 profile 里加 `[Ai]`（可跳过，跳过就是纯 C2）；
+2. 起 teamserver：`red-cell --profile profiles/havoc.yaotl`；
+3. master 连 REST + WebSocket（`/ai/*`）；外部 MCP Host 连 `POST /mcp`；
+4. 只支持 stdio 的 MCP 客户端用 `red-cell mcp-stdio --url https://127.0.0.1:50000/mcp --token <API_KEY>` 转发；该子命令不读 profile、不打开数据库。
+
+没有额外进程需要拉起：master 不启动任何后台助手，MCP 也不是独立服务。
 
 ### 18.3 回滚
 
 | 层级 | 回滚动作 | 影响 |
 |---|---|---|
-| 工具 | `write_tools=false` | 写工具返回 `POLICY_DENIED` |
-| 视觉 | `vision=false` | `screen_read` 存盘降级到 `ai-screenshots/` 并返回路径 |
-| Skills | `skills=false` | 只使用 system prompt |
-| 记忆 | `memory=false` | 不读写记忆库 |
-| 侧车 | 停止 `red-cell-copilot` | master 四视图不受影响 |
-| 代码 | 移除新 crate / 不加入 workspace | teamserver 零改动 |
-| 数据 | 删除本机 AI 数据目录 | 不影响 teamserver/agent |
+| AI 整体 | 从 profile 删掉 `[Ai]` 段并重启 | `/ai/*`、`/mcp` 不再挂载，C2 本体不变 |
+| 供应商 | 停用对应 `Providers` 条目 | 其它供应商仍可用 |
+| 密钥 | 清空环境变量 / 删除 `ApiKeyFile` | 该供应商调用失败，run 以错误停止 |
+| 工具 | 调整 `teamserver/src/ai/tools/confirm.rs` 的危险动作清单并重新发布 | 只影响新启动的 run |
+| 数据 | 删除 SQLite 里的 `ts_ai_*` 表 | 历史 run 与事件丢失，C2 会话与凭据不受影响 |
+| 代码 | 撤回 `teamserver/src/ai/` 与 `teamserver/src/mcp/` 的提交 | teamserver 其余模块零依赖 |
 
-### 18.4 数据目录
+### 18.4 数据位置
 
-```text
-Windows: %LOCALAPPDATA%\red-cell\ai\
-  runs.db
-  results\
-  audit\ai-audit-YYYYMMDD.jsonl
-  skills\          # 可选，本地覆盖
-Linux:   ~/.local/share/red-cell/ai/
-```
+| 内容 | 位置 | 生命周期 |
+|---|---|---|
+| run / 事件 / 待确认 / 工具调用 | SQLite 表 `ts_ai_runs`、`ts_ai_run_events`、`ts_ai_pending`、`ts_ai_tool_calls` | 随数据库持久 |
+| 工具结果正文 | 进程内存，256 条 FIFO | 重启即失 |
+| 运行日志 | 可执行文件同级 `logs/` | 单文件 50MB 滚动，保留 20 个 |
 
-不写入仓库目录；不随 git 提交。
+不写 `%LOCALAPPDATA%`，不写仓库目录，不随 git 提交。
 
 ---
 
-## 19. 待确认决策（附建议）
+## 19. 已定决策
 
-| 问题 | 建议默认 | 备选 | 影响 |
-|---|---|---|---|
-| 先做外部 MCP 还是内置 copilot？ | 先 M0 外部 MCP | 直接内置 copilot | 外部 MCP 交付快、风险低、可立即用 Claude Code/Codex |
-| 审批存本地还是 teamserver？ | 首版本地 | 服务端集中审批 | 本地简单；多操作员需服务端 |
-| 结果存本地还是 teamserver？ | 首版本地 | 服务端结果库 | 本地简单；跨机器共享需服务端 |
-| 视觉用截图还是实时流？ | 截图 | H.264 解码 | 截图成本低、证据清晰；实时流复杂 |
-| 是否支持本地模型？ | 支持但默认只读 | 只支持云端 | 本地模型工具调用稳定性需评测 |
-| 多智能体何时做？ | M6 后置 | 提前 | 单 Agent 未稳前做多 Agent 会放大问题 |
-| 是否复制 ToShell/Virga 代码？ | 不复制，只参考设计 | vendor 代码 | 许可证/维护/供应链成本 |
+| 问题 | 已定 | 说明 |
+|---|---|---|
+| 先做外部 MCP 还是内置 copilot？ | 内置，与 teamserver 同进程 | 无侧车、无独立 crate；master 只连 REST + WebSocket，外部 MCP Host 走 `POST /mcp` |
+| 审批存本地还是 teamserver？ | teamserver 进程内 | 待确认记录落 `ts_ai_pending`；确认凭证是 HMAC 无状态票据，不落库 |
+| 结果存本地还是 teamserver？ | teamserver 进程内 | 结果库 256 条 FIFO，重启即失；不写 `%LOCALAPPDATA%` |
+| 视觉用截图还是实时流？ | 截图 | `screen_read` 按需取一帧，单 run 上限 20 次 |
+| 是否支持本地模型？ | 支持 | 只要实现 OpenAI 兼容或 Anthropic 协议，在 `Providers` 里加一条即可 |
+| 多智能体何时做？ | 后置 | 单 Agent 稳定前不做 |
+| 是否复制 ToShell / Virga 代码？ | 不复制，只参考设计 | 许可证、维护、供应链成本 |
+| 授权模型？ | 操作员单方决定 | 谁给 AI 下命令谁为它的动作负责；AI 默认自主连续操作，仅危险动作需确认 |
+| 确认档位？ | 单档 `critical` | 不再区分 read / write / danger 三档 |
 
-这些决策不阻塞 M0；M0 可以按“外部 MCP + 本地审批 + 本地结果”推进。
+上述决策已落地，不再是待选项。
 
 ---
 
-## 附录 A：MCP 工具 schema 示例
+## 附录 A：工具 schema（实际实现）
 
-### A.1 `agent_list`
+工具定义在 `teamserver/src/ai/tools/mod.rs:40-393`，全部 `additionalProperties: false`。agent 标识字段统一叫 `agent`，收十六进制字符串（可带 `0x`）或十进制整数。
 
-```json
-{
-  "name": "agent_list",
-  "description": "列出当前在线的 SmartLink agent。只读。",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "status": { "type": "string", "enum": ["active", "dead", "all"] },
-      "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
-      "offset": { "type": "integer", "minimum": 0 }
-    },
-    "additionalProperties": false
-  }
-}
-```
+### A.1 工具清单
+
+| 工具 | 作用 | 需要确认 |
+|---|---|---|
+| `agent_exec` | 在 agent 上执行命令/脚本，或抓屏（`command: "screenshot"`） | 命中危险片段时 |
+| `file_transfer` | agent ↔ teamserver 双向传文件 | 带 `local_path` 时要求 admin |
+| `agent_kill` | 注销 agent（graceful / force / deregister） | 不可逆，界面先确认 |
+| `listener_control` | 启动或停止监听器 | 停监听器属高危 |
+| `teamserver_api` | 会话命令通用通道（除 AI 自身 run 控制外的全部功能） | 按命令判定 |
+| `workspace_shell` | 在 teamserver 本机执行 `sh -c` | 命中危险片段时 |
+| `workspace_read_file` | 按行读取工作区文件 | 否 |
+| `workspace_write_file` | 写入/覆盖工作区文件 | 否（admin 场合见 `requires_admin`） |
+| `workspace_edit_file` | 按 `old` 精确替换 | 否 |
+| `result_read` | 分页回读外置结果 | 否 |
+| `screen_read` | 低频单帧读屏，返回 JPEG | 否（单 run 上限 20 次） |
 
 ### A.2 `agent_exec`
 
 ```json
 {
   "name": "agent_exec",
-  "description": "在指定 agent 上执行命令。需要人工审批。",
+  "description": "在指定 agent 上执行命令或整段脚本，返回 stdout / stderr / exit_code。command 传 screenshot 时直接抓屏并返回图片。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。",
   "inputSchema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
-      "agent_id": { "type": ["string", "integer"] },
+      "agent": { "type": ["string", "integer"], "description": "agent ID" },
       "command": { "type": "string", "maxLength": 8192 },
-      "wait": { "type": "boolean", "default": false },
-      "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600, "default": 60 },
-      "consent_token": { "type": "string" },
-      "approval_id": { "type": "string" }
+      "shell": { "type": "string", "enum": ["sh", "bash", "powershell", "cmd"] },
+      "script": { "type": "boolean", "description": "true 表示 command 是整段脚本" },
+      "timeout": { "type": "integer", "minimum": 1, "maximum": 600, "description": "默认 60 秒" }
     },
-    "required": ["agent_id", "command"],
-    "additionalProperties": false
+    "required": ["agent", "command"]
   }
 }
 ```
 
-`wait=false`（默认）立即返回 `task_id`；`wait=true` 超时返回 `ok=true`、`task_id`、`timed_out=true`，不抛 `TIMEOUT` 错误。`ai-core` 有 schema 快照测试钉住这三个写工具的结构。
-
-### A.2a `agent_kill` / `listener_control`
+### A.3 `file_transfer`
 
 ```json
 {
-  "name": "agent_kill",
-  "description": "高危写操作，需要人工审批：注销并终止 agent。批准时必须精确输入 agent ID。",
+  "name": "file_transfer",
   "inputSchema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
-      "agent_id": { "type": ["string", "integer"] },
-      "confirm_agent_id": { "type": ["string", "integer"] },
-      "consent_token": { "type": "string" },
-      "approval_id": { "type": "string" }
+      "agent": { "type": ["string", "integer"] },
+      "direction": { "type": "string", "enum": ["upload", "download"] },
+      "remote_path": { "type": "string", "description": "目标机上的绝对路径" },
+      "local_path": { "type": "string", "description": "teamserver 本机路径；指定后需要 admin 角色" },
+      "content_base64": { "type": "string", "description": "upload 时可替代 local_path，优先于它" },
+      "max_bytes": { "type": "integer", "minimum": 1, "description": "上传上限，默认 32 MiB" },
+      "timeout": { "type": "integer", "minimum": 1, "maximum": 600, "description": "默认 120 秒" }
     },
-    "required": ["agent_id", "confirm_agent_id"],
-    "additionalProperties": false
+    "required": ["agent", "direction", "remote_path"]
   }
 }
 ```
+
+download 未给 `local_path` 时，小于 2 MiB 的内容按 base64 内联返回，超过则只落盘。
+
+### A.4 其余工具的必填参数
+
+| 工具 | 必填 | 可选 |
+|---|---|---|
+| `agent_kill` | `agent` | `mode` = `graceful`(默认) / `force` / `deregister` |
+| `listener_control` | `name`、`action`=`start`/`stop` | — |
+| `teamserver_api` | `command` | `args`（对象，用该命令自己的参数名） |
+| `workspace_shell` | `command` | `cwd`、`timeout_sec`（默认 120，上限 900） |
+| `workspace_read_file` | `path` | `offset`（默认 0）、`limit`（默认 200，上限 2000） |
+| `workspace_write_file` | `path`、`content` | — |
+| `workspace_edit_file` | `path`、`old`、`new` | `replace_all`（默认 false） |
+| `result_read` | `result_id`（`rc://result/<16 hex>`） | `offset`（默认 0）、`limit`（默认 16 KiB，上限 256 KiB） |
+| `screen_read` | `agent` | `region{x,y,width,height}`、`scale`(0.1–1.0，默认 0.45)、`quality`(30–95，默认 75)、`timeout` |
+
+### A.5 MCP 层额外暴露的 `run_task`
+
+`POST /mcp` 只暴露 3 个工具：`agent_exec`、`file_transfer`、`run_task`。前两个与内部工具同构；`run_task` 是「把自然语言交给内置 AI」的入口：
 
 ```json
 {
-  "name": "listener_control",
-  "description": "写操作，需要人工审批：启动或停止一个监听器。停止按 danger 级别审批。",
+  "name": "run_task",
   "inputSchema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
-      "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
-      "action": { "type": "string", "enum": ["start", "stop"] },
-      "consent_token": { "type": "string" },
-      "approval_id": { "type": "string" }
+      "action": { "type": "string", "enum": ["start", "status", "cancel", "confirm"] },
+      "instruction": { "type": "string", "description": "action=start 时的自然语言指令" },
+      "session_id": { "type": "string", "description": "可选会话 ID；同一会话复用最近 40 条对话" },
+      "provider": { "type": "string", "description": "可选供应商 ID" },
+      "model": { "type": "string", "description": "可选模型名" },
+      "run_id": { "type": "string", "description": "status / cancel / confirm 时必填" },
+      "token": { "type": "string", "description": "confirm 时必填，取自 pending.token" },
+      "after": { "type": "integer", "minimum": 0, "description": "status 时只返回序号更大的事件" },
+      "wait": { "type": "boolean", "description": "start 是否等待到结束或待确认，默认 true" },
+      "timeout": { "type": "integer", "minimum": 1, "maximum": 600, "description": "start 的等待秒数，默认 120" }
     },
-    "required": ["name", "action"],
-    "additionalProperties": false
+    "required": ["action"]
   }
 }
 ```
 
-`agent_kill` 的两次确认分别在工具参数（`confirm_agent_id`）和批准命令（`--confirm <agent id>`）；`listener_control` 只在批准命令确认。
-
-### A.3 `result_read`
-
-```json
-{
-  "name": "result_read",
-  "description": "按句柄分页读取外置结果。只读。",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "handle": { "type": "string", "pattern": "^rc://result/" },
-      "offset": { "type": "integer", "minimum": 0, "default": 0 },
-      "limit": { "type": "integer", "minimum": 1, "maximum": 16384, "default": 16384 },
-      "mode": { "type": "string", "enum": ["bytes", "lines"], "default": "bytes" },
-      "lines": { "type": "string", "maxLength": 512 }
-    },
-    "required": ["handle"],
-    "additionalProperties": false
-  }
-}
-```
+危险动作不会执行，`start` 返回 `isError: true` 且 payload 带 `pending.token`；调用方确认后带同一 token 发 `action=confirm`。
 
 ---
 
-## 附录 B：数据库 schema 草案（M3 预留，M1 未使用）
+## 附录 B：AI 相关数据库表（已落地）
 
-> M1 实际使用追加式 JSONL（见 §7.2），不创建本附录任何表。以下 schema 仅作为 M3 长任务（运行、轮次、结果外置、事件续传）的设计草案。
-
+AI 状态已落 SQLite，迁移文件在 `teamserver/migrations/`。运行态结果库仍在进程内存（见 §8.4），只有 run / 事件 / 待确认 / 工具调用落盘。
 
 ```sql
-CREATE TABLE ai_run (
-  run_id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  operator TEXT NOT NULL,
-  goal TEXT NOT NULL,
-  status TEXT NOT NULL,
-  stop_reason TEXT,
-  token_used INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+-- 20261028110000_ai_runs.sql
+CREATE TABLE IF NOT EXISTS ts_ai_runs (
+    run_id          TEXT PRIMARY KEY,           -- run 唯一 ID
+    operator        TEXT NOT NULL,              -- 发起操作员
+    session_id      TEXT NOT NULL,              -- 会话 ID，用于续聊
+    instruction     TEXT NOT NULL,              -- 原始自然语言指令
+    provider        TEXT NOT NULL,              -- 供应商 ID
+    model           TEXT NOT NULL,              -- 实际模型名
+    status          TEXT NOT NULL,              -- queued/running/awaiting_approval/suspended/completed/failed/cancelled
+    output          TEXT NOT NULL DEFAULT '',
+    error           TEXT,
+    stop_reason     TEXT,
+    created_at_ms   INTEGER NOT NULL,
+    updated_at_ms   INTEGER NOT NULL,
+    heartbeat_at_ms INTEGER NOT NULL            -- 崩溃恢复判定用
 );
 
-CREATE TABLE ai_tool_call (
-  call_id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL,
-  turn_id TEXT NOT NULL,
-  tool TEXT NOT NULL,
-  args_sha256 TEXT NOT NULL,
-  status TEXT NOT NULL,
-  result_id TEXT,
-  error_code TEXT,
-  started_at TEXT,
-  finished_at TEXT,
-  UNIQUE(run_id, call_id)
+CREATE TABLE IF NOT EXISTS ts_ai_run_events (
+    run_id    TEXT NOT NULL,
+    seq       INTEGER NOT NULL,                 -- 单调递增，SSE Last-Event-ID 依据
+    body_json TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq)
 );
 
-CREATE TABLE ai_approval (
-  approval_id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL,
-  call_id TEXT NOT NULL,
-  tool TEXT NOT NULL,
-  args_sha256 TEXT NOT NULL,
-  agent_id TEXT,
-  status TEXT NOT NULL,
-  consent_hash TEXT,
-  expires_at TEXT NOT NULL,
-  decided_at TEXT,
-  used_at TEXT,
-  reason TEXT
+CREATE TABLE IF NOT EXISTS ts_ai_pending (
+    run_id          TEXT PRIMARY KEY,
+    token           TEXT NOT NULL,              -- 一次性批量确认令牌
+    calls_json      TEXT NOT NULL,              -- 批次内各调用的工具名/参数/摘要
+    risk            TEXT NOT NULL,              -- 风险等级编码
+    expires_at_secs INTEGER NOT NULL
 );
 
-CREATE TABLE ai_result (
-  result_id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL,
-  call_id TEXT,
-  mime TEXT NOT NULL,
-  size_bytes INTEGER NOT NULL,
-  sha256 TEXT NOT NULL,
-  storage_path TEXT,
-  expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE ai_event (
-  run_id TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  event_type TEXT NOT NULL,
-  payload TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY(run_id, seq)
+-- 20261028120000_ai_tool_calls.sql
+CREATE TABLE IF NOT EXISTS ts_ai_tool_calls (
+    run_id        TEXT NOT NULL,
+    call_id       TEXT NOT NULL,
+    operator      TEXT NOT NULL,
+    tool          TEXT NOT NULL,
+    args_hash     TEXT NOT NULL,                -- 参数字节规范化后的 SHA-256
+    status        TEXT NOT NULL,                -- pending/running/completed/failed/unknown/abandoned
+    result_json   TEXT,
+    error_json    TEXT,
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    PRIMARY KEY (run_id, call_id)
 );
 ```
 
 约束：
 
-- `ai_event.seq` 每个 run 单调递增；
-- `ai_tool_call` 的 `status` 包含 `pending/running/completed/failed/unknown`；
-- `ai_approval` 的 `status` 包含 `pending/approved/denied/expired/used`；
-- 所有时间用 RFC3339 UTC；
+- `ts_ai_run_events.seq` 每个 run 单调递增；SSE 断线用 `Last-Event-ID` 补拉；
+- `ts_ai_tool_calls` 执行前先占位、执行后回填；崩溃后未回填的行标 `unknown`，必须人工复核才能重试；
+- 没有 `ai_approval` 表：确认令牌是 HMAC 无状态凭证，服务端只在 run 挂起期间保存待确认批次（`ts_ai_pending`），确认后立即丢弃；
+- 时间统一用 Unix 毫秒整数（`*_at_ms`），避免本地时区歧义；
 - 迁移只增不减。
 
 ---
@@ -1921,8 +1871,20 @@ CREATE TABLE ai_event (
 | RBAC 角色 | `teamserver/src/api/authorization.rs:107-116` |
 | 认证失败锁定阈值 | `teamserver/src/auth_failure.rs:13` |
 | 屏幕协议文档 | `docs/SCREEN-STREAM-PROTOCOL.md:76-96`、`:188-197` |
-| 结果库实现与 17 项单测 | `ai-core/src/result.rs` |
-| 工具面：7 只读 + 6 写（含 `result_read`） | `ai-core/src/tool.rs`、`ai-core/src/policy.rs` |
+| 结果库：进程内 256 条 FIFO，16 KiB 默认页 / 256 KiB 上限 | `teamserver/src/ai/results.rs:23-31` |
+| 工具面 11 个定义与常量 | `teamserver/src/ai/tools/mod.rs:40-81` |
+| 单档确认、60 秒令牌、120 秒等待 | `teamserver/src/ai/confirm.rs:23-27` |
+| 危险片段表（提醒，不是安全边界） | `teamserver/src/ai/confirm.rs:54`、`:107` |
+| run 状态机与终态判定 | `teamserver/src/ai/state_machine.rs:29-88` |
+| 停止原因 8 值 | `teamserver/src/ai/stop_reason.rs:13-27` |
+| 工具调用状态 6 值 | `teamserver/src/ai/run_store.rs:91-99` |
+| 启动对账 `suspend_interrupted` | `teamserver/src/ai/run_store.rs:707` |
+| resume 新建 run | `teamserver/src/ai/run.rs:1945-1999` |
+| AI REST 路由 14 条 | `teamserver/src/api/mod.rs:82-95` |
+| MCP 端点 / 协议版本 / 体积上限 | `teamserver/src/mcp/mod.rs:37-59` |
+| MCP 工具面 3 个（`agent_exec`/`file_transfer`/`run_task`） | `teamserver/src/mcp/surface.rs` |
+| mcp-stdio 子命令 | `teamserver/src/main.rs:90-93`、`teamserver/src/mcp_stdio.rs` |
+| AI 配置块 `[Ai]` | `common/src/config/ai.rs:57-129`、`profiles/ai.example.yaotl` |
 
 外部参照（不在本仓库）：
 
@@ -1941,46 +1903,47 @@ CREATE TABLE ai_event (
 | ToShell | **参考外壳，不直接 vendor** | 审批、长任务、结果外置、预算、评测值得抄；其 MCP 只做 server、无多模态、无技能加载器/记忆；示例弱口令与跳过 TLS 校验不能带 |
 | Virga | **暂不集成，保留参考** | 当前方案不依赖其代码；若后续复用组件，先做许可证与维护性审查，补 `THIRD_PARTY_NOTICES` |
 | 许可证 | MIT → GPL-3.0-only 兼容 | 复制代码需保留版权与许可声明；仅参考设计不产生代码复制 |
-| 供应链 | 最小依赖 | MCP 协议可先用 `serde_json` + stdio 实现，避免过早引入大框架；如用 crate，锁定版本并审查 |
+| 供应链 | 最小依赖 | MCP 协议用 `serde_json` + axum 手写在 `teamserver/src/mcp/`，未引入大框架；新增 crate 需锁版本并审查 |
 
 ---
 
 ## 附录 E：最小可用验收脚本（建议）
 
-当前工具面用真实 teamserver 跑：
+MCP 端点：`POST https://127.0.0.1:50000/mcp`（与 REST 同端口、同一份 API key / RBAC 鉴权）；
+stdio 桥：`red-cell mcp-stdio --url https://127.0.0.1:50000/mcp`，把同一套 JSON-RPC 转发到 stdin/stdout。
 
 ```bash
-# 1. 工具清单：由 MCP Host 发 tools/list（stdio JSON-RPC），应返回 13 个工具
-#    （顺序与 ai-core/src/tool.rs 的 definitions() 一致）
+# 1. 握手：initialize，protocolVersion 支持 2025-06-18 / 2025-03-26 / 2024-11-05
+#    -> serverInfo.name = "red-cell"
+# tools/list 只暴露 3 个工具：agent_exec / file_transfer / run_task
 
-# 2. 只读工具
-# tools/call smartlink_status {}
-# tools/call agent_list {"limit": 20}
-# tools/call agent_show {"agent_id": "<id>"}
-# tools/call agent_output {"agent_id": "<id>", "since": 0, "limit": 50}
-# tools/call audit_list {"limit": 20}
-# tools/call approval_status {"approval_id": "<id>"}
+# 2. 直接执行（非危险命令，立即下发）
+# tools/call agent_exec {"agent": "<id>", "command": "whoami"}
+#   -> content[0].text 里是 stdout / stderr / exit_code 的 JSON
+# 参数名是 agent，不是 agent_id；十六进制字符串或十进制整数都收
 
-# 3. 写工具第一次调用：只创建审批，不执行
-# tools/call agent_exec {"agent_id": "<id>", "command": "whoami"}
-#   -> isError: true, code: APPROVAL_REQUIRED，带 approval_id / expires_at / args_sha256
+# 3. 传文件（双向）
+# tools/call file_transfer {"agent": "<id>", "direction": "upload",
+#                           "local_path": "C:\\tmp\\a.txt", "remote_path": "/tmp/a.txt"}
 
-# 4. 本机人工批准（另一个终端；模型不能自己批准）
-red-cell-cli ai approvals list
-red-cell-cli ai approvals show <approval_id>
-red-cell-cli ai approvals approve <approval_id> --ttl 120
+# 4. 自然语言任务：危险动作会被挂起并返回 pending token
+# tools/call run_task {"action": "start", "instruction": "把 /var/log 打包传到本机"}
+#   -> 若需确认：isError: true，payload 带 pending.token
+# tools/call run_task {"action": "status", "run_id": "<id>"}
+# tools/call run_task {"action": "confirm", "run_id": "<id>", "token": "<token>"}
+# tools/call run_task {"action": "cancel", "run_id": "<id>"}
 
-# 5. 带 token 原样重试同一工具与参数，才真正下发
-# tools/call agent_exec {"agent_id": "<id>", "command": "whoami",
-#                        "approval_id": "<id>", "consent_token": "<token>"}
+# 5. 资源
+# resources/list      -> agents://list、ai_run
+# resources/read      -> {"uri": "agents://list"}
 ```
 
 验收记录必须包含：
 
-- 命令/请求；
-- 原始返回（脱敏后）；
-- 时间；
-- teamserver 日志片段；
+- 请求方法、路径、原始 body（脱敏后）；
+- 原始返回；
+- 时间戳；
+- teamserver 日志片段（INFO 级别应能复盘完整路径）；
 - 失败时的错误码与复现步骤。
 
 ---
@@ -1991,26 +1954,28 @@ red-cell-cli ai approvals approve <approval_id> --ttl 120
 |---|---|
 | MCP | Model Context Protocol，模型与工具之间的标准协议 |
 | MCP Host | 运行模型的客户端，例如 Claude Code、Codex |
-| MCP Server | 对外提供工具的服务，例如 `red-cell-mcp` |
-| consent token | 人工批准后签发的一次性执行凭证 |
-| result handle | 大结果外置后的句柄，例如 `rc://result/...` |
+| MCP Server | 对外提供工具的端点；本项目是 teamserver 的 `POST /mcp`，stdio 桥为 `red-cell mcp-stdio` 子命令 |
+| 确认令牌 | 危险动作挂起后由 `/confirm` 使用的一次性凭证（HMAC-SHA256 无状态，60 秒有效） |
+| result handle | 大结果外置后的句柄，例如 `rc://result/...`；存储在 teamserver 进程内存，重启即失 |
 | golden case | 有固定输入与期望行为的评测用例 |
 | untrusted | 来自目标/工具输出、不能作为指令的文本 |
-| sidecar | 与 master 同机运行、独立进程的侧车服务 |
+| 操作员 | 持有 teamserver API key 的账号，即授权模型里的决定方与责任方 |
+| run | 一次 AI 任务的执行记录，状态机见 §7.1 |
+| 内嵌运行时 | 运行在 `red-cell` 进程内的 AI provider 调用、工具循环、状态机与结果库 |
 
 ---
 
 ## 20. 结论
 
-SmartLink 的 AI 能力不应该从“接哪个模型”开始，而应该从“把领域能力做成可审批、可恢复、可评测的工具”开始。
+SmartLink 的 AI 能力最终落在 teamserver 进程内，不是独立侧车。设计重心从「接哪个模型」变成「把领域能力做成可确认、可恢复、可审计的工具」。
 
-推荐路径：
+当前实现口径：
 
-1. **M0 只读 MCP**：一周内让现成 Agent 能用（已完成）；
-2. **M1 审批 + 结果外置**：写工具与审批已落地，结果外置待做；
-3. **M2 上下文 + 评测**：让多轮调查稳定；
-4. **M3 长任务 + copilot**：让一次调查能跑几十分钟；
-5. **M4 视觉 + Skills + 记忆 + MCP 客户端**：补齐 ToShell 的缺口；
-6. **M6 多智能体**：只登记，不启动。
+1. **内嵌运行时**：provider 调用、工具循环、状态机、结果库都在 `teamserver/src/ai/`；master 不拉起任何进程；
+2. **11 个工具**：`agent_exec`、`file_transfer`、`agent_kill`、`listener_control`、`teamserver_api`、`workspace_shell`、`workspace_read_file`、`workspace_write_file`、`workspace_edit_file`、`result_read`、`screen_read`；
+3. **单档确认**：只有 `critical` 风险会挂起等人工确认，其余动作由 AI 自主连续执行；
+4. **两条对外通道**：master 走 REST + WebSocket；外部 MCP Host 走 `POST /mcp` 或 `red-cell mcp-stdio`；
+5. **恢复**：启动对账把未完成 run 置 `suspended`，`POST /ai/runs/{run_id}/resume` 新建 run 继续；
+6. **授权模型**：操作员单方决定，谁给 AI 下命令谁为 AI 的动作负责。
 
-这条路径的每一步都能独立验收、独立回滚，并且**不改变 agent 体积、不改变 Demon 协议、不重启 v0.4 UDP 工作**。
+这条路径不改变 agent 体积、不改变 Demon 协议、不阻塞 v0.4 的 UDP 媒体通道工作。

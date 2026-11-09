@@ -19,6 +19,7 @@ import {
   normalizeServerSessionId,
   resolveModel,
   resolveProvider,
+  resumeAiRun,
   startAiRun,
 } from "./aiRun.ts";
 import {
@@ -77,6 +78,8 @@ export interface AiChatSnapshot {
   sending: boolean;
   /** 当前会话的停止请求进行中。 */
   stopping: boolean;
+  /** 当前会话的挂起恢复请求进行中。 */
+  resuming: boolean;
   /** 当前会话选择的供应商 ID；null 表示使用服务端默认值。 */
   provider: string | null;
   /** 当前会话选择的模型；null 表示使用供应商默认值。 */
@@ -160,6 +163,8 @@ const pollingIds = new Set<string>();
 const sendingIds = new Set<string>();
 /** 正在停止 run 的会话 id。 */
 const stoppingIds = new Set<string>();
+/** 正在恢复挂起 run 的会话 id；恢复会新建 run，必须防重入。 */
+const resumingIds = new Set<string>();
 /** 每个会话被用户关掉的确认令牌；只存内存。 */
 const dismissedTokens = new Map<string, string | null>();
 /** 是否已经由页面触发过初始化；未触发前不联网。 */
@@ -212,12 +217,26 @@ function conversationBusy(conversation: AiConversation): boolean {
   return sendingIds.has(conversation.id) || activeTurnOf(conversation) !== null;
 }
 
+/**
+ * 是否需要继续轮询。
+ *
+ * `suspended` 的 run 在服务端没有后台任务，状态只会在操作员手动恢复后变化；
+ * 继续每 700ms 请求一次纯属浪费，界面改由「恢复执行」按钮驱动。
+ */
+function needsPolling(turn: ChatTurn): boolean {
+  return (
+    turn.runId !== null &&
+    turn.state.status !== "suspended" &&
+    !isTerminal(turn.state.status)
+  );
+}
+
 /** 收集所有需要轮询的 run；跨会话并发执行，切走也不会停。 */
 function allActiveTurns(): Array<{ conversation: AiConversation; turn: ChatTurn }> {
   const jobs: Array<{ conversation: AiConversation; turn: ChatTurn }> = [];
   for (const conversation of conversations) {
     for (const turn of conversation.turns) {
-      if (turn.runId !== null && !isTerminal(turn.state.status)) {
+      if (needsPolling(turn)) {
         jobs.push({ conversation, turn });
       }
     }
@@ -255,6 +274,7 @@ function buildSnapshot(): AiChatSnapshot {
     input: active?.input ?? "",
     sending: active !== null && sendingIds.has(active.id),
     stopping: active !== null && stoppingIds.has(active.id),
+    resuming: active !== null && resumingIds.has(active.id),
     provider: active?.provider ?? null,
     model: active?.model ?? null,
     aiInfo,
@@ -605,6 +625,60 @@ export async function stopActiveAiRun(): Promise<void> {
   }
 }
 
+/**
+ * 恢复当前会话里第一条挂起的 run。
+ *
+ * 服务端恢复不是续跑旧 run，而是沿用 session_id / 指令 / 供应商新建一次 run，
+ * 因此必须把轮次的 run_id 换成新值，否则后续轮询打到旧 run 会一直 404。
+ * 旧 run 里没有回填结果的工具调用不会被重放，是否重试由 AI 在新 run 里自行决定。
+ */
+export async function resumeSuspendedAiRun(): Promise<void> {
+  const conversation = activeConversation();
+  if (conversation === null || resumingIds.has(conversation.id)) return;
+  const suspended = conversation.turns.find(
+    (turn) => turn.runId !== null && turn.state.status === "suspended",
+  );
+  if (suspended === undefined || suspended.runId === null) return;
+
+  const conversationId = conversation.id;
+  const turnId = suspended.id;
+  const runId = suspended.runId;
+  resumingIds.add(conversationId);
+  commit();
+  try {
+    const snapshot = await resumeAiRun(runId);
+    adoptServerSessionId(conversationId, snapshot.session_id);
+    const target = findConversation(conversationId)?.turns.find((turn) => turn.id === turnId);
+    if (target === undefined) return;
+    const nextState = applySnapshot(target.state, snapshot);
+    updateTurn(
+      conversationId,
+      turnId,
+      (turn) => ({ ...turn, runId: snapshot.run_id, state: nextState, transportError: null }),
+      snapshot.updated_at_ms,
+    );
+  } catch (caught) {
+    // 恢复失败不改状态，保留「已挂起」，操作员可以再点一次。
+    updateTurn(conversationId, turnId, (turn) => ({
+      ...turn,
+      transportError: describeError(caught),
+    }));
+  } finally {
+    resumingIds.delete(conversationId);
+    commit();
+  }
+}
+
+/** 清掉一条轮次的事件窗口过期提示；只影响界面，不改 run 状态。 */
+export function clearResyncNotice(conversationId: string, turnId: string): void {
+  const target = findConversation(conversationId)?.turns.find((turn) => turn.id === turnId);
+  if (target === undefined || target.state.resyncNotice === null) return;
+  updateTurn(conversationId, turnId, (turn) => ({
+    ...turn,
+    state: { ...turn.state, resyncNotice: null },
+  }));
+}
+
 /** 确认成功后用服务端快照接管，继续由后台轮询推进。 */
 export function confirmAiRunSnapshot(snapshot: RunSnapshot): void {
   for (const conversation of conversations) {
@@ -657,6 +731,7 @@ export function deleteAiConversation(conversationId: string): boolean {
 
   conversations = conversations.filter((conversation) => conversation.id !== conversationId);
   dismissedTokens.delete(conversationId);
+  resumingIds.delete(conversationId);
   if (conversations.length === 0) {
     const replacement = createConversation(null, null);
     conversations = [replacement];

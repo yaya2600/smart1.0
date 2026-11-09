@@ -6,7 +6,8 @@
 // 为什么用轮询而不是 SSE：Tauri 侧只有 `api_get` 这种「取完整响应」的
 // 桥接命令，没有流式读取；run 事件存在服务端内存里，按 `after=seq` 增量
 // 拉取同样能拿到完整序列，代价是 0.5-1 秒的延迟。
-import { apiGetJson, apiSendJson } from "./apiClient.ts";import { parseHttpError } from "./apiError.ts";
+import { apiGetJson, apiSendJson } from "./apiClient.ts";
+import { parseHttpError } from "./apiError.ts";
 
 import type {
   AiProvider,
@@ -187,7 +188,6 @@ export async function cancelAiRun(runId: string): Promise<RunSnapshot> {
   return apiSendJson<RunSnapshot>("POST", `/api/v1/ai/runs/${encodeURIComponent(runId)}/cancel`);
 }
 
-/** 是否终态。 */
 /**
  * 从挂起的 run 恢复：服务端会新建一次 run，沿用旧会话与指令。
  * 旧 run 里未回填的工具调用不会被重放。
@@ -225,16 +225,28 @@ export async function resolveAiToolCall(
 }
 
 export function isTerminal(status: RunStatus): boolean {
-  return status === "done" || status === "failed" || status === "cancelled";
+  // `completed` 是新版服务端的正常终态；旧版仍用 `done`，两者都要收敛。
+  return (
+    status === "completed" ||
+    status === "done" ||
+    status === "failed" ||
+    status === "cancelled"
+  );
 }
 
 /** 状态 → 中文文案。 */
 export function statusLabel(status: RunStatus): string {
   switch (status) {
+    case "queued":
+      return "排队中";
     case "running":
       return "执行中";
+    case "awaiting_approval":
     case "waiting_confirm":
       return "待确认";
+    case "suspended":
+      return "已挂起";
+    case "completed":
     case "done":
       return "已完成";
     case "failed":

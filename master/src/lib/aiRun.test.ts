@@ -221,6 +221,32 @@ test("状态与风险文案覆盖 teamserver 的实际取值", () => {
   assert.equal(riskLabel(""), "未知");
 });
 
+test("isTerminal 覆盖 completed 与旧版 done", () => {
+  // completed 是新版服务端的终态；旧服务的 done 仍在历史记录里出现，两者都必须收敛。
+  assert.equal(isTerminal("completed"), true);
+  assert.equal(isTerminal("done"), true);
+  assert.equal(isTerminal("failed"), true);
+  assert.equal(isTerminal("cancelled"), true);
+  assert.equal(isTerminal("queued"), false);
+  assert.equal(isTerminal("running"), false);
+  assert.equal(isTerminal("awaiting_approval"), false);
+  assert.equal(isTerminal("waiting_confirm"), false);
+  assert.equal(isTerminal("suspended"), false);
+});
+
+test("statusLabel 覆盖全部服务端状态码", () => {
+  // 状态胶囊直接显示这些中文，缺一个就会露出英文枚举名。
+  assert.equal(statusLabel("queued"), "排队中");
+  assert.equal(statusLabel("running"), "执行中");
+  assert.equal(statusLabel("awaiting_approval"), "待确认");
+  assert.equal(statusLabel("waiting_confirm"), "待确认");
+  assert.equal(statusLabel("suspended"), "已挂起");
+  assert.equal(statusLabel("completed"), "已完成");
+  assert.equal(statusLabel("done"), "已完成");
+  assert.equal(statusLabel("failed"), "失败");
+  assert.equal(statusLabel("cancelled"), "已取消");
+});
+
 
 /** 构造供应商目录中的一项；只填被测字段。 */
 function makeProvider(overrides: Partial<AiProvider> = {}): AiProvider {
