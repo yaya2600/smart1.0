@@ -16,6 +16,7 @@ pub mod linux_distro;
 pub mod operator;
 #[cfg(feature = "payload-manifest")]
 pub mod payload_manifest;
+pub mod screen;
 #[cfg(feature = "tls")]
 pub mod tls;
 

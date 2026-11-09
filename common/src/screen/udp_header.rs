@@ -1,0 +1,526 @@
+//! SmartLink UDP 数据报头（18 字节）编解码。
+//!
+//! 设计文档：`docs/PLAN-SMARTLINK-V1.md` §4.1 / §4.2 / §7.1（U1）。
+//!
+//! 布局（大端，总长固定 18 字节，后面直接跟载荷）：
+//!
+//! ```text
+//! 0  type       u8     0=data 1=nack 2=idr_req 3=keepalive
+//! 1  flags      u8     bit0=IDR bit1=last_frag bit2=retransmit
+//! 2  reserved   u16    发送端写 0，接收端忽略
+//! 4  agent_id   u32    明文，供接收端查密钥表
+//! 8  frame_seq  u32    明文
+//! 12 frag_idx   u16
+//! 14 frag_cnt   u16
+//! 16 payload    载荷，≤1200 字节
+//! ```
+//!
+//! **前 16 字节必须明文**：接收端拿到一个数据报时还不知道它属于哪个
+//! agent，必须先读 `agent_id` 才能从密钥表里取到会话密钥，才能解密
+//! 载荷。这是协议设计约束，不是漏加密。真正需要保密的是 H.264 载荷。
+//!
+//! 本模块只做「字节 ↔ 结构体」的纯函数转换与范围校验，不碰 socket、
+//! 不碰时钟，便于在两个 agent 与 teamserver 之间共用同一套单测。
+
+use std::fmt;
+use std::ops::Range;
+
+/// UDP 数据报头的固定长度，单位字节。
+///
+/// 拆成常量而不是到处写字面量 18：接收端判断「够不够一个头」和发送端
+/// 预留缓冲区都用它，任何一方改动都会在这里集中暴露。
+pub const SCREEN_UDP_HEADER_LEN: usize = 18;
+
+/// 单个数据报里载荷的上限，单位字节。
+///
+/// 取值 1200 而不是常见网卡的 1500：公网链路普遍存在 PPPoE（1492）
+/// 与各种隧道封装，1200 能躲开绝大多数路径 MTU 陷阱，避免 IP 分片。
+/// IP 分片一旦发生，丢一片等于整包报废，FEC 也救不回来。
+pub const SCREEN_UDP_MAX_PAYLOAD: usize = 1200;
+
+/// 单个数据报的最大长度 = 头 + 载荷，单位字节。
+pub const SCREEN_UDP_MAX_DATAGRAM_LEN: usize = SCREEN_UDP_HEADER_LEN + SCREEN_UDP_MAX_PAYLOAD;
+
+/// 一帧最多能切成的分片数。
+///
+/// `frag_idx` 是 u16，取值 0..=65535，因此一帧最多 65536 片。
+/// 按 1200 字节一片算，单帧上限约 75 MiB —— 远超实际 IDR 大小（约 124 KiB），
+/// 这个上限只是为了让 `(frame_seq << 16) | frag_idx` 的计数器不重复。
+pub const SCREEN_UDP_MAX_FRAGMENTS: usize = 65_536;
+
+/// 标志位：本片属于一个 IDR（关键帧）。
+///
+/// 接收端据此判断「这一帧能不能当作解码起点」。
+pub const SCREEN_UDP_FLAG_IDR: u8 = 0b0000_0001;
+
+/// 标志位：本片是该帧的最后一片。
+///
+/// 接收端收齐 `frag_cnt` 片即可组帧；缺片时靠这个位提前判断尾部丢失，
+/// 不必死等到超时。
+pub const SCREEN_UDP_FLAG_LAST_FRAG: u8 = 0b0000_0010;
+
+/// 标志位：本片是重传片（NACK 之后补发）。
+///
+/// 统计丢包时要把重传片排除，否则会把重传量误算成新增流量。
+pub const SCREEN_UDP_FLAG_RETRANSMIT: u8 = 0b0000_0100;
+
+/// 所有已定义标志位的掩码；其余位保留，发送端必须写 0。
+pub const SCREEN_UDP_FLAG_KNOWN_MASK: u8 =
+    SCREEN_UDP_FLAG_IDR | SCREEN_UDP_FLAG_LAST_FRAG | SCREEN_UDP_FLAG_RETRANSMIT;
+
+/// 数据报类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ScreenUdpDatagramType {
+    /// 视频分片：携带一段 H.264 Annex-B 字节。
+    Data = 0,
+    /// 选择性重传请求：告诉发送端「这几片没收到」。
+    Nack = 1,
+    /// 关键帧请求：参考链已断，请尽快出一个 IDR。
+    IdrRequest = 2,
+    /// 保活：10 秒一次，维持 NAT 映射与「agent 在线」判断。
+    KeepAlive = 3,
+}
+
+impl ScreenUdpDatagramType {
+    /// 从线上字节还原类型；未定义取值返回 `None`。
+    ///
+    /// 用 `Option` 而不是默认值：未知类型说明对端版本不匹配或链路被
+    /// 注入垃圾，静默当成 `Data` 会把它喂给解码器。
+    pub const fn from_wire(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Data),
+            1 => Some(Self::Nack),
+            2 => Some(Self::IdrRequest),
+            3 => Some(Self::KeepAlive),
+            _ => None,
+        }
+    }
+
+    /// 转成线上字节。
+    pub const fn to_wire(self) -> u8 {
+        self as u8
+    }
+}
+
+impl fmt::Display for ScreenUdpDatagramType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Data => "data",
+            Self::Nack => "nack",
+            Self::IdrRequest => "idr_req",
+            Self::KeepAlive => "keepalive",
+        };
+        f.write_str(name)
+    }
+}
+
+/// 解析或构造数据报头时的错误。
+///
+/// 所有错误都是「本地数据坏了」，不是网络抖动：调用方拿到错误应当丢包
+/// 并计一次协议错误，而不是重试。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenUdpHeaderError {
+    /// 缓冲区连一个头都装不下。
+    TooShort {
+        /// 实际收到的字节数。
+        actual: usize,
+    },
+    /// 类型字节是未定义取值。
+    UnknownType(u8),
+    /// `frag_cnt` 为 0：一帧至少一片。
+    ZeroFragmentCount,
+    /// `frag_idx` 越界，必须满足 `frag_idx < frag_cnt`。
+    FragmentIndexOutOfRange {
+        /// 包头里写的分片下标。
+        index: u16,
+        /// 包头里写的分片总数。
+        count: u16,
+    },
+    /// 载荷超过 [`SCREEN_UDP_MAX_PAYLOAD`]。
+    PayloadTooLarge {
+        /// 实际载荷长度。
+        actual: usize,
+    },
+}
+
+impl fmt::Display for ScreenUdpHeaderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooShort { actual } => {
+                write!(f, "udp datagram too short: {actual} < {SCREEN_UDP_HEADER_LEN}")
+            }
+            Self::UnknownType(value) => write!(f, "unknown udp datagram type: {value}"),
+            Self::ZeroFragmentCount => f.write_str("fragment count must not be zero"),
+            Self::FragmentIndexOutOfRange { index, count } => {
+                write!(f, "fragment index {index} out of range for count {count}")
+            }
+            Self::PayloadTooLarge { actual } => {
+                write!(f, "payload too large: {actual} > {SCREEN_UDP_MAX_PAYLOAD}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ScreenUdpHeaderError {}
+
+/// 已解析的 UDP 数据报头。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenUdpHeader {
+    /// 数据报类型，决定载荷怎么解释。
+    pub datagram_type: ScreenUdpDatagramType,
+    /// 标志位，取值见 `SCREEN_UDP_FLAG_*` 常量。
+    pub flags: u8,
+    /// 保留字段；本实现始终写 0，读入后原样暴露以便排查对端实现。
+    pub reserved: u16,
+    /// agent 的会话标识，明文传输，用于查密钥表。
+    pub agent_id: u32,
+    /// 帧序号，同一会话内单调递增；与 `frag_idx` 一起构成 CTR 计数器。
+    pub frame_seq: u32,
+    /// 本片在该帧内的下标，从 0 开始。
+    pub frag_idx: u16,
+    /// 该帧被切成的总片数，至少为 1。
+    pub frag_cnt: u16,
+}
+
+impl ScreenUdpHeader {
+    /// 构造一个数据报头。
+    ///
+    /// 不做范围校验：`frag_idx < frag_cnt` 由 [`Self::write_to`] 与
+    /// [`Self::parse`] 校验，构造点保持零开销。
+    pub const fn new(
+        datagram_type: ScreenUdpDatagramType,
+        flags: u8,
+        agent_id: u32,
+        frame_seq: u32,
+        frag_idx: u16,
+        frag_cnt: u16,
+    ) -> Self {
+        Self { datagram_type, flags, reserved: 0, agent_id, frame_seq, frag_idx, frag_cnt }
+    }
+
+    /// 该片是否属于关键帧。
+    pub const fn is_idr(&self) -> bool {
+        self.flags & SCREEN_UDP_FLAG_IDR != 0
+    }
+
+    /// 该片是否为所在帧的最后一片。
+    pub const fn is_last_fragment(&self) -> bool {
+        self.flags & SCREEN_UDP_FLAG_LAST_FRAG != 0
+    }
+
+    /// 该片是否为重传片。
+    pub const fn is_retransmit(&self) -> bool {
+        self.flags & SCREEN_UDP_FLAG_RETRANSMIT != 0
+    }
+
+    /// 把包头写进固定长度的缓冲区。
+    ///
+    /// 返回 [`ScreenUdpHeaderError`] 而不是静默写坏：`frag_cnt == 0` 或
+    /// `frag_idx >= frag_cnt` 是对端一定无法组帧的非法组合，越早炸越好。
+    pub fn write_to(
+        &self,
+        out: &mut [u8; SCREEN_UDP_HEADER_LEN],
+    ) -> Result<(), ScreenUdpHeaderError> {
+        if self.frag_cnt == 0 {
+            return Err(ScreenUdpHeaderError::ZeroFragmentCount);
+        }
+        if self.frag_idx >= self.frag_cnt {
+            return Err(ScreenUdpHeaderError::FragmentIndexOutOfRange {
+                index: self.frag_idx,
+                count: self.frag_cnt,
+            });
+        }
+
+        out[0] = self.datagram_type.to_wire();
+        out[1] = self.flags & SCREEN_UDP_FLAG_KNOWN_MASK;
+        out[2..4].copy_from_slice(&0u16.to_be_bytes());
+        out[4..8].copy_from_slice(&self.agent_id.to_be_bytes());
+        out[8..12].copy_from_slice(&self.frame_seq.to_be_bytes());
+        out[12..14].copy_from_slice(&self.frag_idx.to_be_bytes());
+        out[14..16].copy_from_slice(&self.frag_cnt.to_be_bytes());
+        Ok(())
+    }
+
+    /// 从数据报里解析包头，并把载荷原样切出来返回。
+    ///
+    /// 返回的载荷切片借用入参，调用方拿到后应立即解密，不要长期持有。
+    pub fn parse(bytes: &[u8]) -> Result<(Self, &[u8]), ScreenUdpHeaderError> {
+        if bytes.len() < SCREEN_UDP_HEADER_LEN {
+            return Err(ScreenUdpHeaderError::TooShort { actual: bytes.len() });
+        }
+
+        let datagram_type = ScreenUdpDatagramType::from_wire(bytes[0])
+            .ok_or(ScreenUdpHeaderError::UnknownType(bytes[0]))?;
+        let flags = bytes[1] & SCREEN_UDP_FLAG_KNOWN_MASK;
+        let reserved = u16::from_be_bytes([bytes[2], bytes[3]]);
+        let agent_id = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let frame_seq = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let frag_idx = u16::from_be_bytes([bytes[12], bytes[13]]);
+        let frag_cnt = u16::from_be_bytes([bytes[14], bytes[15]]);
+        let payload = &bytes[SCREEN_UDP_HEADER_LEN..];
+
+        if frag_cnt == 0 {
+            return Err(ScreenUdpHeaderError::ZeroFragmentCount);
+        }
+        if frag_idx >= frag_cnt {
+            return Err(ScreenUdpHeaderError::FragmentIndexOutOfRange {
+                index: frag_idx,
+                count: frag_cnt,
+            });
+        }
+        if payload.len() > SCREEN_UDP_MAX_PAYLOAD {
+            return Err(ScreenUdpHeaderError::PayloadTooLarge { actual: payload.len() });
+        }
+
+        Ok((
+            Self { datagram_type, flags, reserved, agent_id, frame_seq, frag_idx, frag_cnt },
+            payload,
+        ))
+    }
+}
+
+/// 计算一帧切成多少片。
+///
+/// 空载荷返回 0（调用方不该发空帧，这里只是不让它除零）。
+pub const fn fragment_count(payload_len: usize) -> usize {
+    if payload_len == 0 {
+        return 0;
+    }
+    payload_len.div_ceil(SCREEN_UDP_MAX_PAYLOAD)
+}
+
+/// 返回第 `index` 片在原始帧里的字节区间。
+///
+/// 越界返回 `None`，而不是 panic：分片数是算出来的，传错属于调用方 bug，
+/// 但网络路径上不该因为一个坏下标把整个 agent 打崩。
+pub const fn fragment_range(payload_len: usize, index: usize) -> Option<Range<usize>> {
+    let count = fragment_count(payload_len);
+    if index >= count {
+        return None;
+    }
+    let start = index * SCREEN_UDP_MAX_PAYLOAD;
+    let end = if start + SCREEN_UDP_MAX_PAYLOAD > payload_len {
+        payload_len
+    } else {
+        start + SCREEN_UDP_MAX_PAYLOAD
+    };
+    Some(start..end)
+}
+
+/// 计算 AES-256-CTR 的计数器值。
+///
+/// 定义见 §4.2：`(frame_seq << 16) | frag_idx`。
+///
+/// 这个函数存在的唯一目的，是让「计数器唯一性」只有一个实现点：
+/// CTR 模式下计数器重复等于把两段明文异或后公开，是这套传输里最致命的
+/// 一类 bug。`frag_idx` 是 u16，天然小于 65536，所以只要 `frame_seq`
+/// 在会话内单调递增，计数器就不会重复。调用方负责保证单调性。
+pub const fn ctr_nonce(frame_seq: u32, frag_idx: u16) -> u64 {
+    ((frame_seq as u64) << 16) | (frag_idx as u64)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// 造一个字段全非零的头，避免「默认值恰好正确」掩盖解析顺序错误。
+    fn sample_header() -> ScreenUdpHeader {
+        ScreenUdpHeader::new(
+            ScreenUdpDatagramType::Data,
+            SCREEN_UDP_FLAG_IDR | SCREEN_UDP_FLAG_LAST_FRAG,
+            0x0A0B_0C0D,
+            0x1122_3344,
+            0x0102,
+            0x0304,
+        )
+    }
+
+    #[test]
+    fn header_round_trips_through_bytes() {
+        let header = sample_header();
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+
+        let (parsed, payload) = ScreenUdpHeader::parse(&buf).unwrap();
+        assert_eq!(parsed, header);
+        assert!(payload.is_empty());
+    }
+
+    #[test]
+    fn payload_is_returned_verbatim() {
+        let header = sample_header();
+        let mut datagram = Vec::new();
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+        datagram.extend_from_slice(&buf);
+        datagram.extend_from_slice(b"h264-slice");
+
+        let (parsed, payload) = ScreenUdpHeader::parse(&datagram).unwrap();
+        assert_eq!(parsed, header);
+        assert_eq!(payload, b"h264-slice");
+    }
+
+    #[test]
+    fn header_fields_are_little_endian_hazards() {
+        // 逐个字段确认是大端：把 0x0102 写成小端会读成 0x0201。
+        let header = ScreenUdpHeader::new(
+            ScreenUdpDatagramType::Nack,
+            0,
+            0x0102_0304,
+            0x0506_0708,
+            0x0001,
+            0x0002,
+        );
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+
+        assert_eq!(&buf[4..8], &[0x01, 0x02, 0x03, 0x04]);
+        assert_eq!(&buf[8..12], &[0x05, 0x06, 0x07, 0x08]);
+        assert_eq!(&buf[12..14], &[0x00, 0x01]);
+        assert_eq!(&buf[14..16], &[0x00, 0x02]);
+    }
+
+    #[test]
+    fn agent_id_is_readable_without_any_key() {
+        // §4.1 的硬约束：接收端必须先读到 agent_id 才能查密钥表。
+        let header = sample_header();
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+
+        let plain_agent_id = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+        assert_eq!(plain_agent_id, header.agent_id);
+    }
+
+    #[test]
+    fn rejects_datagram_shorter_than_header() {
+        let err = ScreenUdpHeader::parse(&[0u8; SCREEN_UDP_HEADER_LEN - 1]).unwrap_err();
+        assert_eq!(err, ScreenUdpHeaderError::TooShort { actual: SCREEN_UDP_HEADER_LEN - 1 });
+    }
+
+    #[test]
+    fn rejects_unknown_type_byte() {
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        sample_header().write_to(&mut buf).unwrap();
+        buf[0] = 4;
+
+        let err = ScreenUdpHeader::parse(&buf).unwrap_err();
+        assert_eq!(err, ScreenUdpHeaderError::UnknownType(4));
+    }
+
+    #[test]
+    fn rejects_zero_fragment_count() {
+        let header = ScreenUdpHeader::new(ScreenUdpDatagramType::Data, 0, 1, 1, 0, 0);
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        assert_eq!(header.write_to(&mut buf), Err(ScreenUdpHeaderError::ZeroFragmentCount));
+    }
+
+    #[test]
+    fn rejects_fragment_index_at_or_past_count() {
+        let header = ScreenUdpHeader::new(ScreenUdpDatagramType::Data, 0, 1, 1, 3, 3);
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        assert_eq!(
+            header.write_to(&mut buf),
+            Err(ScreenUdpHeaderError::FragmentIndexOutOfRange { index: 3, count: 3 })
+        );
+    }
+
+    #[test]
+    fn rejects_payload_over_limit() {
+        let mut datagram = vec![0u8; SCREEN_UDP_HEADER_LEN];
+        // 先写一个合法头，再把载荷塞到超限。
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        sample_header().write_to(&mut buf).unwrap();
+        datagram[..SCREEN_UDP_HEADER_LEN].copy_from_slice(&buf);
+        datagram.extend(std::iter::repeat_n(0u8, SCREEN_UDP_MAX_PAYLOAD + 1));
+
+        let err = ScreenUdpHeader::parse(&datagram).unwrap_err();
+        assert_eq!(
+            err,
+            ScreenUdpHeaderError::PayloadTooLarge { actual: SCREEN_UDP_MAX_PAYLOAD + 1 }
+        );
+    }
+
+    #[test]
+    fn reserved_field_is_always_written_as_zero() {
+        let mut header = sample_header();
+        header.reserved = 0xFFFF;
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+        assert_eq!(&buf[2..4], &[0, 0]);
+    }
+
+    #[test]
+    fn unknown_flag_bits_are_masked_off_on_write() {
+        let header = ScreenUdpHeader::new(ScreenUdpDatagramType::Data, 0xFF, 1, 1, 0, 1);
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+        assert_eq!(buf[1], SCREEN_UDP_FLAG_KNOWN_MASK);
+    }
+
+    #[test]
+    fn flag_helpers_match_bits() {
+        let header = ScreenUdpHeader::new(
+            ScreenUdpDatagramType::Data,
+            SCREEN_UDP_FLAG_IDR | SCREEN_UDP_FLAG_RETRANSMIT,
+            1,
+            1,
+            0,
+            1,
+        );
+        assert!(header.is_idr());
+        assert!(!header.is_last_fragment());
+        assert!(header.is_retransmit());
+    }
+
+    #[test]
+    fn fragment_count_matches_ceiling_division() {
+        assert_eq!(fragment_count(0), 0);
+        assert_eq!(fragment_count(1), 1);
+        assert_eq!(fragment_count(SCREEN_UDP_MAX_PAYLOAD), 1);
+        assert_eq!(fragment_count(SCREEN_UDP_MAX_PAYLOAD + 1), 2);
+        // 一个典型 IDR（约 124 KiB）应切成 104 片，与 §4.3 的 RS(104,21) 对齐。
+        assert_eq!(fragment_count(124_328), 104);
+    }
+
+    #[test]
+    fn fragment_ranges_tile_the_frame_without_gaps() {
+        let len = SCREEN_UDP_MAX_PAYLOAD * 2 + 7;
+        let mut cursor = 0usize;
+        let mut pieces = 0usize;
+        while let Some(range) = fragment_range(len, pieces) {
+            assert_eq!(range.start, cursor);
+            assert!(range.end > range.start);
+            cursor = range.end;
+            pieces += 1;
+        }
+        assert_eq!(cursor, len);
+        assert_eq!(pieces, fragment_count(len));
+    }
+
+    #[test]
+    fn fragment_range_rejects_out_of_bounds() {
+        assert!(fragment_range(10, 1).is_none());
+        assert!(fragment_range(0, 0).is_none());
+    }
+
+    #[test]
+    fn ctr_nonce_is_unique_across_frame_and_fragment() {
+        assert_ne!(ctr_nonce(0, 0), ctr_nonce(1, 0));
+        assert_ne!(ctr_nonce(0, 0), ctr_nonce(0, 1));
+        // 相邻帧的首片与上一帧的末片不能撞车：这正是把 frame_seq 左移 16 位的意义。
+        assert_ne!(ctr_nonce(1, 0), ctr_nonce(0, 65_535));
+        assert_eq!(ctr_nonce(1, 2), 0x0001_0002);
+    }
+
+    #[test]
+    fn datagram_type_round_trips() {
+        for value in 0u8..=3 {
+            let parsed = ScreenUdpDatagramType::from_wire(value).unwrap();
+            assert_eq!(parsed.to_wire(), value);
+        }
+        assert_eq!(ScreenUdpDatagramType::from_wire(4), None);
+        assert_eq!(ScreenUdpDatagramType::from_wire(255), None);
+    }
+}
