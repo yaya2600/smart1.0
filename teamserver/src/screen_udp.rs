@@ -266,7 +266,8 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                 }
                 // 操作员请求排在自动事件之后、最后一次 poll_outgoing 之前：
                 // 这样同一拍就能把新入队的 IDR 数据报发出去。
-                consume_operator_idr_request(entry, hub, now_us);
+                // 返回值只表示本拍是否新入队了一个 IDR 数据报，循环里不做分支；
+                let _idr_queued = consume_operator_idr_request(entry, hub, now_us);
                 let outgoing = entry.channel.poll_outgoing();
                 send_datagrams(&socket, entry.peer, agent_id, outgoing).await;
             }

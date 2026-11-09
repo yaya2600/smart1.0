@@ -301,11 +301,12 @@ Linux 全部工作必须在 Ubuntu VM 上做，不能在这台机器上验证。
 | 算法 | AES-256-CTR（复用现有实现，0 新依赖） |
 | 密钥 | `HKDF(salt="screen-udp", info=agent_id)`，从现有 per-agent 会话密钥派生 |
 | 范围 | 仅 payload（覆盖 FEC 冗余片） |
-| 计数器 | **`(frame_seq << 16) \| frag_idx`**，每包唯一 |
+| 计数器 | **`(frame_seq << 18) \| (datagram_type << 16) \| frag_idx`**，每包唯一（类型进 IV，防止控制包与数据帧撞 keystream） |
 | AEAD | 不做（省 16 B/包） |
 
 **流密码头号坑**：CTR 模式下计数器重复 = 明文异或泄露。必须加断言
 `assert!(frag_idx < 65536)`，并且 `frame_seq` 在会话内单调。这一条不写完不许合并。
+本次修复把 2 位 `datagram_type` 并入计数器：keepalive / IDR 请求 / NACK 与数据帧共用同一发送序号，如果不带类型，序号 N 的控制包会和序号 N 的数据帧首片得到同一 IV，导致 keystream 复用。18 字节明文头格式不变。
 
 **必须纠正的表述**：加密解决「内容不可还原」，**不解决「流量不可识别」**。
 包长恒定 1200 B + 30 fps 节拍 + 单向大流量，DPI 仍然看得出是推流。

@@ -328,16 +328,50 @@ pub const fn fragment_range(payload_len: usize, index: usize) -> Option<Range<us
     Some(start..end)
 }
 
-/// 计算 AES-256-CTR 的计数器值。
+/// 数据报类型在 IV 里占用的位数。
 ///
-/// 定义见 §4.2：`(frame_seq << 16) | frag_idx`。
+/// 当前只有 4 种类型（`Data` / `Nack` / `IdrRequest` / `KeepAlive`），
+/// 2 位足够表达 0..=3。将来若要新增类型，必须同步加宽这里，
+/// 否则新类型会与旧类型撞 IV。
+const SCREEN_UDP_TYPE_BITS: u32 = 2;
+
+/// 数据报类型在 IV 里的起始位。
+///
+/// 布局 = `frame_seq(bits 18..49) | type(bits 16..17) | frag_idx(bits 0..15)`。
+/// `frag_idx` 是 u16，恰好占满 0..15；类型紧跟其后；帧序号从第 18 位起。
+const SCREEN_UDP_TYPE_SHIFT: u32 = 16;
+
+/// 帧序号在 IV 里的起始位。
+const SCREEN_UDP_FRAME_SHIFT: u32 = SCREEN_UDP_TYPE_SHIFT + SCREEN_UDP_TYPE_BITS;
+
+/// 计算 AES-256-CTR 的计数器值，按数据报类型做域分隔。
+///
+/// 位布局：`(frame_seq << 18) | (type << 16) | frag_idx`，三段互不重叠，
+/// 共占 50 位，u64 绰绰有余。
+///
+/// 为什么必须带类型：早期版本只用 `(frame_seq << 16) | frag_idx`，而
+/// keepalive / IDR 请求 / NACK 与数据帧共用同一套发送序号，
+/// 于是「序号 N 的控制包」和「序号 N 数据帧的第 0 片」会算出同一个 IV。
+/// CTR 模式下同一 IV 加密两段明文，两段密文异或即得两段明文的异或，
+/// 等于把 keystream 复用给攻击者。把类型并进 IV 后，同类数据报之间的
+/// 唯一性完全不变，跨类型则天然落在不同计数器上。
+///
+/// 类型在包头里是明文（偏移 0），收发两侧解析头之后都能算出一致的 IV，
+/// 因此线上 18 字节头格式完全不用改，也不需要额外传递任何随机数。
 ///
 /// 这个函数存在的唯一目的，是让「计数器唯一性」只有一个实现点：
 /// CTR 模式下计数器重复等于把两段明文异或后公开，是这套传输里最致命的
-/// 一类 bug。`frag_idx` 是 u16，天然小于 65536，所以只要 `frame_seq`
-/// 在会话内单调递增，计数器就不会重复。调用方负责保证单调性。
-pub const fn ctr_nonce(frame_seq: u32, frag_idx: u16) -> u64 {
-    ((frame_seq as u64) << 16) | (frag_idx as u64)
+/// 一类 bug。`frag_idx` 是 u16，天然小于 65536；只要同一类型下
+/// `frame_seq` 在会话内单调递增，计数器就不会重复。调用方负责保证单调性。
+pub const fn ctr_nonce_typed(
+    datagram_type: ScreenUdpDatagramType,
+    frame_seq: u32,
+    frag_idx: u16,
+) -> u64 {
+    // 类型取值只有 2 位：即使调用方构造出越界值也不会污染帧序号所在的位段。
+    let type_bits =
+        ((datagram_type as u64) & ((1u64 << SCREEN_UDP_TYPE_BITS) - 1)) << SCREEN_UDP_TYPE_SHIFT;
+    ((frame_seq as u64) << SCREEN_UDP_FRAME_SHIFT) | type_bits | (frag_idx as u64)
 }
 
 #[cfg(test)]
@@ -536,11 +570,39 @@ mod tests {
 
     #[test]
     fn ctr_nonce_is_unique_across_frame_and_fragment() {
-        assert_ne!(ctr_nonce(0, 0), ctr_nonce(1, 0));
-        assert_ne!(ctr_nonce(0, 0), ctr_nonce(0, 1));
-        // 相邻帧的首片与上一帧的末片不能撞车：这正是把 frame_seq 左移 16 位的意义。
-        assert_ne!(ctr_nonce(1, 0), ctr_nonce(0, 65_535));
-        assert_eq!(ctr_nonce(1, 2), 0x0001_0002);
+        let data = ScreenUdpDatagramType::Data;
+        assert_ne!(ctr_nonce_typed(data, 0, 0), ctr_nonce_typed(data, 1, 0));
+        assert_ne!(ctr_nonce_typed(data, 0, 0), ctr_nonce_typed(data, 0, 1));
+        // 相邻帧的首片与上一帧的末片不能撞车：这正是把 frame_seq 左移 18 位的意义。
+        assert_ne!(ctr_nonce_typed(data, 1, 0), ctr_nonce_typed(data, 0, 65_535));
+        // 布局钉住：帧序号左移 18，类型左移 16，片号占低 16 位。
+        assert_eq!(ctr_nonce_typed(data, 1, 2), 0x0004_0002);
+    }
+
+    /// 同一序号下，四种类型必须落在不同计数器上。
+    ///
+    /// 这是修复「控制包与数据帧首片共用 IV」这个 keystream 复用缺陷的
+    /// 回归测试：任何一处把类型从 IV 里去掉，这里立刻红。
+    #[test]
+    fn ctr_nonce_separates_datagram_types() {
+        let types = [
+            ScreenUdpDatagramType::Data,
+            ScreenUdpDatagramType::Nack,
+            ScreenUdpDatagramType::IdrRequest,
+            ScreenUdpDatagramType::KeepAlive,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for datagram_type in types {
+            for frame_seq in [0u32, 1, 7, u32::MAX] {
+                for frag_idx in [0u16, 1, u16::MAX] {
+                    assert!(
+                        seen.insert(ctr_nonce_typed(datagram_type, frame_seq, frag_idx)),
+                        "类型 {datagram_type:?} 在 {frame_seq}/{frag_idx} 上与其他组合撞了计数器"
+                    );
+                }
+            }
+        }
+        assert_eq!(seen.len(), types.len() * 4 * 3);
     }
 
     #[test]
