@@ -1,0 +1,618 @@
+//! SmartLink UDP 分片重组。
+//!
+//! 设计文档：`docs/PLAN-SMARTLINK-V1.md` §4.2 / §4.3 / §4.4（U1 + U2）。
+//!
+//! 职责边界：本模块只做「按帧收集分片 + 计时」，**不做 FEC 数学**，
+//! 也不碰 socket 与时钟。收到分片就入账；到解码时限把半成品交给 FEC 层；
+//! 到丢弃窗口还没齐就整帧作废并报告缺片数。这样 FEC 与重组各自的单测
+//! 互不干扰，出问题时能立刻判断是「收不齐」还是「算不出」。
+//!
+//! 所有时间都是调用方传入的 `now_us`（微秒）。模块内部不读系统时钟，
+//! 单测可以随便拨表，也不会因为机器卡顿导致超时行为不稳定。
+
+use std::collections::BTreeMap;
+
+/// 解码时限，单位微秒。
+///
+/// 30 ms ≈ 1 帧（30 fps）。P 帧等更久没有意义：等到的帧已经错过显示时机。
+/// 到点后把现有分片交给 FEC 尝试恢复，恢复不出再等 NACK。
+pub const SCREEN_FRAME_DECODE_DEADLINE_US: u64 = 30_000;
+
+/// 整帧丢弃窗口，单位微秒。
+///
+/// 200 ms = 最坏 RTT。超过这个时间还没收齐，说明这一帧要么被 NACK 丢了，
+/// 要么对端已经推进到更晚的帧；再留着只是白占内存。
+pub const SCREEN_FRAME_DROP_TIMEOUT_US: u64 = 200_000;
+
+/// 同时pending 的帧数上限。
+///
+/// 26 fps 下 200 ms 最多 6 帧，取 8 留出乱序与硬编码器突发余量。
+pub const SCREEN_REASSEMBLY_MAX_PENDING_FRAMES: usize = 8;
+
+/// 单帧允许的最大分片数。
+///
+/// 按 1200 字节一片算，256 片 = 300 KiB，已经超过 1080p30 单个 IDR 的两倍。
+/// 加这个上限是为了挡住伪造 `frag_cnt=65535` 造成的内存放大：不设限的话
+/// 一个空包就能让对端预分配 65536 个槽位。
+pub const SCREEN_REASSEMBLY_MAX_SHARDS: usize = 256;
+
+/// 单次 NACK 最多点名多少个缺失分片。
+///
+/// 64 × 2 字节 = 128 字节，远小于 1200 字节的载荷上限，也给未来的扩展字段
+/// 留了空间。缺片超过这个数说明是突发丢包，NACK 也补不回来，直接等 IDR。
+pub const SCREEN_NACK_MAX_MISSING: usize = 64;
+
+/// NACK 最多发几轮。
+///
+/// §4.4 明确「最多 1 轮」：200 ms 一个来回等于 6 帧，补回来的帧参考链已断。
+pub const SCREEN_NACK_MAX_ROUNDS: u8 = 1;
+
+/// 重组阶段拒绝一次分片的原因。
+///
+/// 全部视为「本片作废」，不是会传染的状态错误：丢掉这一片，下一片继续处理。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReassemblyError {
+    /// 帧头声明的分片数超过 [`SCREEN_REASSEMBLY_MAX_SHARDS`]。
+    TooManyShards {
+        /// 帧头里写的 `frag_cnt`。
+        declared: u16,
+    },
+    /// 帧序号已经落后于当前推进位置，属于迟到的旧帧。
+    StaleFrame {
+        /// 本片所属的帧序号。
+        frame_seq: u32,
+        /// 当前已见过的最新帧序号。
+        newest: u32,
+    },
+    /// 同一帧的两片声明了不同的分片总数，说明链路数据被破坏。
+    FragmentCountMismatch {
+        /// 先到的片声明的总数。
+        expected: u16,
+        /// 后到的片声明的总数。
+        got: u16,
+    },
+}
+
+impl std::fmt::Display for ReassemblyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyShards { declared } => {
+                write!(
+                    f,
+                    "frag_cnt {declared} exceeds reassembly limit {SCREEN_REASSEMBLY_MAX_SHARDS}"
+                )
+            }
+            Self::StaleFrame { frame_seq, newest } => {
+                write!(f, "stale frame_seq {frame_seq} behind newest {newest}")
+            }
+            Self::FragmentCountMismatch { expected, got } => {
+                write!(f, "frag_cnt mismatch within frame: {expected} vs {got}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReassemblyError {}
+
+/// 一帧的分片集合（可能不完整）。
+///
+/// `shards` 的长度恒等于帧头声明的 `shard_cnt`，每个位置要么是载荷，
+/// 要么是 `None` 表示还没收到。保持这个形状是为了让 FEC 层可以直接
+/// 按「数据片 / 校验片」下标取值，不必再做一次映射。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameShards {
+    /// 帧序号。
+    pub frame_seq: u32,
+    /// 是否关键帧（任一分片带 IDR 标志即为真）。
+    pub is_idr: bool,
+    /// 该帧声明的分片总数（含 FEC 校验片）。
+    pub shard_cnt: u16,
+    /// 按下标存放的分片载荷。
+    pub shards: Vec<Option<Vec<u8>>>,
+    /// 已收到的分片数量，等于 `shards` 里 `Some` 的个数。
+    pub received: usize,
+}
+
+impl FrameShards {
+    /// 是否已收齐全部分片。
+    pub fn is_complete(&self) -> bool {
+        self.received == self.shards.len()
+    }
+
+    /// 还缺多少片。
+    pub fn missing_count(&self) -> usize {
+        self.shards.len().saturating_sub(self.received)
+    }
+
+    /// 列出缺失分片的下标，升序。
+    pub fn missing_indexes(&self) -> Vec<usize> {
+        self.shards
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shard)| shard.is_none().then_some(index))
+            .collect()
+    }
+
+    /// 取第 `index` 片；缺失或越界返回 `None`。
+    pub fn shard(&self, index: usize) -> Option<&[u8]> {
+        self.shards.get(index).and_then(|slot| slot.as_deref())
+    }
+}
+
+/// 收到一片之后的即时结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IngestOutcome {
+    /// 已入账，但这一帧还没收齐。
+    Accepted,
+    /// 这一片正好补齐整帧，`FrameShards` 就是完整帧。
+    Complete(FrameShards),
+    /// 这一片之前已经收到过，直接忽略。
+    Duplicate,
+    /// 本片被拒绝，`FrameShards` 未受影响。
+    Rejected(ReassemblyError),
+}
+
+/// 由定时轮询产生的帧级事件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssemblyEvent {
+    /// 到达 30 ms 解码时限但仍缺片：交给 FEC 尝试恢复。
+    ///
+    /// 事件只在首次越过时限时产生一次，帧仍留在表里等后续分片。
+    Deadline(FrameShards),
+    /// 到达 200 ms 丢弃窗口：整帧作废。
+    Dropped {
+        /// 被丢弃的帧序号。
+        frame_seq: u32,
+        /// 丢弃时还缺多少片。
+        missing: usize,
+    },
+}
+
+/// 一次 NACK 请求。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NackRequest {
+    /// 需要补发的帧序号。
+    pub frame_seq: u32,
+    /// 缺失分片下标列表，升序。
+    pub missing: Vec<u16>,
+    /// 这是该帧的第几轮 NACK，从 1 开始。
+    pub round: u8,
+}
+
+/// 表内一帧的重组状态。
+#[derive(Debug)]
+struct PendingFrame {
+    /// 帧头声明的分片总数。
+    frag_cnt: u16,
+    /// 是否已看到 IDR 标志。
+    is_idr: bool,
+    /// 首个分片到达的时间，单位微秒。
+    first_seen_us: u64,
+    /// 按下标存放的分片。
+    shards: Vec<Option<Vec<u8>>>,
+    /// 已收片数。
+    received: usize,
+    /// 是否已经上报过 30 ms 解码时限事件。
+    deadline_reported: bool,
+    /// 已发出的 NACK 轮数。
+    nack_rounds: u8,
+}
+
+impl PendingFrame {
+    /// 转成对外暴露的只读快照。
+    fn snapshot(&self, frame_seq: u32) -> FrameShards {
+        FrameShards {
+            frame_seq,
+            is_idr: self.is_idr,
+            shard_cnt: self.frag_cnt,
+            shards: self.shards.clone(),
+            received: self.received,
+        }
+    }
+}
+
+/// 单 agent 的分片重组器。
+///
+/// 一个 agent 一个实例：`frame_seq` 只在同一会话内单调，多个 agent 的
+/// 序号会互相穿插。调用方按 `agent_id` 各持一份即可。
+#[derive(Debug, Default)]
+pub struct FrameReassembler {
+    /// 按帧序号升序存放的未完成帧。
+    pending: BTreeMap<u32, PendingFrame>,
+    /// 已见过的最新帧序号，用于识别迟到的旧帧。
+    newest_seq: Option<u32>,
+    /// 因表满而被动淘汰的帧，`poll` 时作为 `Dropped` 事件补报。
+    overflow_drops: Vec<(u32, usize)>,
+}
+
+impl FrameReassembler {
+    /// 新建一个空重组器。
+    pub const fn new() -> Self {
+        Self { pending: BTreeMap::new(), newest_seq: None, overflow_drops: Vec::new() }
+    }
+
+    /// 投入一片。
+    ///
+    /// `payload` 是**解密后**的分片载荷；调用方负责先用 UDP 头里的
+    /// `agent_id` 查密钥并解密，再调用这里。
+    pub fn ingest(
+        &mut self,
+        frame_seq: u32,
+        frag_idx: u16,
+        frag_cnt: u16,
+        is_idr: bool,
+        payload: &[u8],
+        now_us: u64,
+    ) -> IngestOutcome {
+        if usize::from(frag_cnt) > SCREEN_REASSEMBLY_MAX_SHARDS {
+            return IngestOutcome::Rejected(ReassemblyError::TooManyShards { declared: frag_cnt });
+        }
+
+        if let Some(newest) = self.newest_seq
+            && frame_seq < newest
+            && !self.pending.contains_key(&frame_seq)
+        {
+            // 迟到的旧帧：对应的显示时机已经过去，收它没有意义。
+            return IngestOutcome::Rejected(ReassemblyError::StaleFrame { frame_seq, newest });
+        }
+
+        if let Some(pending) = self.pending.get(&frame_seq)
+            && pending.frag_cnt != frag_cnt
+        {
+            return IngestOutcome::Rejected(ReassemblyError::FragmentCountMismatch {
+                expected: pending.frag_cnt,
+                got: frag_cnt,
+            });
+        }
+
+        if !self.pending.contains_key(&frame_seq) {
+            self.make_room();
+            self.pending.insert(
+                frame_seq,
+                PendingFrame {
+                    frag_cnt,
+                    is_idr,
+                    first_seen_us: now_us,
+                    shards: vec![None; usize::from(frag_cnt)],
+                    received: 0,
+                    deadline_reported: false,
+                    nack_rounds: 0,
+                },
+            );
+        }
+
+        self.newest_seq = Some(self.newest_seq.map_or(frame_seq, |newest| newest.max(frame_seq)));
+
+        // 上面刚保证过这一帧存在，取不到属于内部状态错误；这里用 let-else
+        // 把「不可能」显式表达出来，而不是 panic 让整个 agent 陪葬。
+        let Some(pending) = self.pending.get_mut(&frame_seq) else {
+            return IngestOutcome::Rejected(ReassemblyError::StaleFrame { frame_seq, newest: 0 });
+        };
+
+        let index = usize::from(frag_idx);
+        let Some(slot) = pending.shards.get_mut(index) else {
+            // 帧头解析阶段已保证 frag_idx < frag_cnt，走到这里说明调用方传了别的头。
+            return IngestOutcome::Rejected(ReassemblyError::FragmentCountMismatch {
+                expected: pending.frag_cnt,
+                got: frag_idx,
+            });
+        };
+
+        if slot.is_some() {
+            return IngestOutcome::Duplicate;
+        }
+
+        *slot = Some(payload.to_vec());
+        pending.received += 1;
+        pending.is_idr |= is_idr;
+
+        if pending.received == pending.shards.len() {
+            let Some(done) = self.pending.remove(&frame_seq) else {
+                return IngestOutcome::Accepted;
+            };
+            return IngestOutcome::Complete(done.snapshot(frame_seq));
+        }
+
+        IngestOutcome::Accepted
+    }
+
+    /// 定时轮询：产生解码时限与丢弃事件。
+    ///
+    /// 建议每 5 ms 调一次。`Dropped` 事件里带缺片数，便于统计 FEC 是否真的
+    /// 救回了帧；只看「帧没出来」无法区分是 FEC 不够还是根本没收到。
+    pub fn poll(&mut self, now_us: u64) -> Vec<AssemblyEvent> {
+        let mut events: Vec<AssemblyEvent> = self
+            .overflow_drops
+            .drain(..)
+            .map(|(frame_seq, missing)| AssemblyEvent::Dropped { frame_seq, missing })
+            .collect();
+
+        let mut expired: Vec<u32> = Vec::new();
+        for (&frame_seq, pending) in self.pending.iter_mut() {
+            let age_us = now_us.saturating_sub(pending.first_seen_us);
+            if age_us >= SCREEN_FRAME_DROP_TIMEOUT_US {
+                expired.push(frame_seq);
+                continue;
+            }
+            if age_us >= SCREEN_FRAME_DECODE_DEADLINE_US && !pending.deadline_reported {
+                pending.deadline_reported = true;
+                events.push(AssemblyEvent::Deadline(pending.snapshot(frame_seq)));
+            }
+        }
+
+        for frame_seq in expired {
+            if let Some(pending) = self.pending.remove(&frame_seq) {
+                events.push(AssemblyEvent::Dropped {
+                    frame_seq,
+                    missing: pending.shards.len().saturating_sub(pending.received),
+                });
+            }
+        }
+
+        events
+    }
+
+    /// 生成 NACK 请求。
+    ///
+    /// 只在「已经过了 30 ms 解码时限、FEC 又没救回来」的帧上发，符合
+    /// §4.4 的 FEC → NACK → IDR 顺序。每帧最多发 [`SCREEN_NACK_MAX_ROUNDS`] 轮。
+    pub fn nack_hints(&mut self, max_per_frame: usize) -> Vec<NackRequest> {
+        let limit = max_per_frame.min(SCREEN_NACK_MAX_MISSING);
+        let mut requests = Vec::new();
+
+        for (&frame_seq, pending) in self.pending.iter_mut() {
+            if !pending.deadline_reported || pending.nack_rounds >= SCREEN_NACK_MAX_ROUNDS {
+                continue;
+            }
+            let missing: Vec<u16> = pending
+                .shards
+                .iter()
+                .enumerate()
+                .filter_map(|(index, slot)| slot.is_none().then_some(index as u16))
+                .take(limit)
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            pending.nack_rounds += 1;
+            requests.push(NackRequest { frame_seq, missing, round: pending.nack_rounds });
+        }
+
+        requests
+    }
+
+    /// 当前还在重组中的帧数。
+    pub fn pending_frames(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// 已见过的最新帧序号。
+    pub fn newest_seq(&self) -> Option<u32> {
+        self.newest_seq
+    }
+
+    /// 清空全部状态；agent 重连或切换分辨率时调用。
+    pub fn reset(&mut self) {
+        self.pending.clear();
+        self.newest_seq = None;
+        self.overflow_drops.clear();
+    }
+
+    /// 表满时淘汰最旧的帧，为新的帧让位。
+    ///
+    /// 淘汰最新的反而更糟：新帧才是观众要看的画面。被淘汰的帧记进
+    /// `overflow_drops`，由下一次 `poll` 补报，避免统计口径悄悄丢事件。
+    fn make_room(&mut self) {
+        while self.pending.len() >= SCREEN_REASSEMBLY_MAX_PENDING_FRAMES {
+            let Some((&oldest, pending)) = self.pending.iter().next() else {
+                return;
+            };
+            let missing = pending.shards.len().saturating_sub(pending.received);
+            self.pending.remove(&oldest);
+            self.overflow_drops.push((oldest, missing));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// 造一片载荷，内容随下标变化，便于验证拼接顺序。
+    fn payload_for(index: u16) -> Vec<u8> {
+        vec![index as u8; 4]
+    }
+
+    #[test]
+    fn in_order_fragments_complete_the_frame() {
+        let mut reasm = FrameReassembler::new();
+        assert_eq!(reasm.ingest(1, 0, 3, true, &payload_for(0), 0), IngestOutcome::Accepted);
+        assert_eq!(reasm.ingest(1, 1, 3, true, &payload_for(1), 1_000), IngestOutcome::Accepted);
+
+        let outcome = reasm.ingest(1, 2, 3, true, &payload_for(2), 2_000);
+        let IngestOutcome::Complete(frame) = outcome else {
+            panic!("expected complete frame, got {outcome:?}");
+        };
+
+        assert_eq!(frame.frame_seq, 1);
+        assert!(frame.is_idr);
+        assert_eq!(frame.shard_cnt, 3);
+        assert_eq!(frame.received, 3);
+        assert!(frame.is_complete());
+        assert_eq!(frame.shard(0), Some(payload_for(0).as_slice()));
+        assert_eq!(frame.shard(2), Some(payload_for(2).as_slice()));
+        assert_eq!(reasm.pending_frames(), 0);
+    }
+
+    #[test]
+    fn out_of_order_fragments_still_complete() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(5, 2, 3, false, &payload_for(2), 0);
+        reasm.ingest(5, 0, 3, false, &payload_for(0), 0);
+
+        let outcome = reasm.ingest(5, 1, 3, false, &payload_for(1), 0);
+        assert!(matches!(outcome, IngestOutcome::Complete(_)));
+    }
+
+    #[test]
+    fn duplicate_fragment_is_ignored() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 2, false, &payload_for(0), 0);
+
+        assert_eq!(reasm.ingest(1, 0, 2, false, &payload_for(0), 10), IngestOutcome::Duplicate);
+        assert_eq!(reasm.pending_frames(), 1);
+    }
+
+    #[test]
+    fn deadline_is_reported_once_after_30ms() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 4, false, &payload_for(0), 1_000);
+
+        assert!(reasm.poll(1_000 + SCREEN_FRAME_DECODE_DEADLINE_US - 1).is_empty());
+
+        let events = reasm.poll(1_000 + SCREEN_FRAME_DECODE_DEADLINE_US);
+        assert_eq!(events.len(), 1);
+        let AssemblyEvent::Deadline(frame) = &events[0] else {
+            panic!("expected deadline event, got {events:?}");
+        };
+        assert_eq!(frame.missing_indexes(), vec![1, 2, 3]);
+
+        // 第二次轮询不得重复上报同一帧。
+        assert!(reasm.poll(1_000 + SCREEN_FRAME_DECODE_DEADLINE_US + 1).is_empty());
+    }
+
+    #[test]
+    fn frame_is_dropped_after_200ms() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(3, 0, 3, true, &payload_for(0), 0);
+        reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US);
+
+        let events = reasm.poll(SCREEN_FRAME_DROP_TIMEOUT_US);
+        assert_eq!(events, vec![AssemblyEvent::Dropped { frame_seq: 3, missing: 2 }]);
+        assert_eq!(reasm.pending_frames(), 0);
+    }
+
+    #[test]
+    fn late_fragment_after_deadline_still_completes() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 2, false, &payload_for(0), 0);
+        reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US);
+
+        let outcome = reasm.ingest(1, 1, 2, false, &payload_for(1), 40_000);
+        assert!(matches!(outcome, IngestOutcome::Complete(_)));
+    }
+
+    #[test]
+    fn rejects_stale_frame_sequence() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(10, 0, 2, false, &payload_for(0), 0);
+
+        let outcome = reasm.ingest(9, 1, 2, false, &payload_for(1), 0);
+        assert_eq!(
+            outcome,
+            IngestOutcome::Rejected(ReassemblyError::StaleFrame { frame_seq: 9, newest: 10 })
+        );
+    }
+
+    #[test]
+    fn rejects_inconsistent_fragment_count() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 3, false, &payload_for(0), 0);
+
+        let outcome = reasm.ingest(1, 1, 4, false, &payload_for(1), 0);
+        assert_eq!(
+            outcome,
+            IngestOutcome::Rejected(ReassemblyError::FragmentCountMismatch { expected: 3, got: 4 })
+        );
+    }
+
+    #[test]
+    fn rejects_absurd_fragment_count() {
+        let mut reasm = FrameReassembler::new();
+        let declared = SCREEN_REASSEMBLY_MAX_SHARDS as u16 + 1;
+
+        let outcome = reasm.ingest(1, 0, declared, false, &payload_for(0), 0);
+        assert_eq!(outcome, IngestOutcome::Rejected(ReassemblyError::TooManyShards { declared }));
+        assert_eq!(reasm.pending_frames(), 0);
+    }
+
+    #[test]
+    fn pending_overflow_evicts_oldest_and_reports_it() {
+        let mut reasm = FrameReassembler::new();
+        for seq in 0..SCREEN_REASSEMBLY_MAX_PENDING_FRAMES as u32 {
+            reasm.ingest(seq, 0, 2, false, &payload_for(0), 0);
+        }
+        // 再开一帧，最旧的 0 号应被淘汰。
+        reasm.ingest(SCREEN_REASSEMBLY_MAX_PENDING_FRAMES as u32, 0, 2, false, &payload_for(0), 0);
+
+        assert_eq!(reasm.pending_frames(), SCREEN_REASSEMBLY_MAX_PENDING_FRAMES);
+        let events = reasm.poll(0);
+        assert_eq!(events, vec![AssemblyEvent::Dropped { frame_seq: 0, missing: 1 }]);
+    }
+
+    #[test]
+    fn nack_is_only_sent_after_deadline_and_only_once() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 4, false, &payload_for(0), 0);
+
+        // 还没到解码时限，不得发 NACK。
+        assert!(reasm.nack_hints(SCREEN_NACK_MAX_MISSING).is_empty());
+
+        reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US);
+        let requests = reasm.nack_hints(SCREEN_NACK_MAX_MISSING);
+        assert_eq!(requests, vec![NackRequest { frame_seq: 1, missing: vec![1, 2, 3], round: 1 }]);
+
+        // 已发过 1 轮，第二轮必须为空。
+        assert!(reasm.nack_hints(SCREEN_NACK_MAX_MISSING).is_empty());
+    }
+
+    #[test]
+    fn nack_missing_list_is_capped() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 40, false, &payload_for(0), 0);
+        reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US);
+
+        let requests = reasm.nack_hints(8);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].missing.len(), 8);
+        assert_eq!(requests[0].missing, (1..9).collect::<Vec<u16>>());
+    }
+
+    #[test]
+    fn idr_flag_is_ored_across_fragments() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 2, false, &payload_for(0), 0);
+
+        let outcome = reasm.ingest(1, 1, 2, true, &payload_for(1), 0);
+        let IngestOutcome::Complete(frame) = outcome else {
+            panic!("expected complete frame");
+        };
+        assert!(frame.is_idr);
+    }
+
+    #[test]
+    fn reset_clears_everything() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 2, false, &payload_for(0), 0);
+        reasm.reset();
+
+        assert_eq!(reasm.pending_frames(), 0);
+        assert_eq!(reasm.newest_seq(), None);
+        // 复位后允许重新从序号 1 开始。
+        assert_eq!(reasm.ingest(1, 0, 2, false, &payload_for(0), 0), IngestOutcome::Accepted);
+    }
+
+    #[test]
+    fn missing_indexes_are_ascending() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 3, 5, false, &payload_for(3), 0);
+        reasm.ingest(1, 1, 5, false, &payload_for(1), 0);
+
+        let events = reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US);
+        let AssemblyEvent::Deadline(frame) = &events[0] else {
+            panic!("expected deadline event");
+        };
+        assert_eq!(frame.missing_indexes(), vec![0, 2, 4]);
+    }
+}

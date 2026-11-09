@@ -6,4 +6,7 @@
 //!
 //! 设计文档：`docs/PLAN-SMARTLINK-V1.md`。
 
+pub mod fec;
+pub mod reassembly;
+pub mod ring_buffer;
 pub mod udp_header;
