@@ -1,0 +1,1029 @@
+//! SmartLink 屏幕 UDP 通道状态机。
+//!
+//! 模块边界：本文件只做「一帧进、一组数据报出」的纯状态机转换。不 spawn
+//! 任务、不 await、不持有 socket、不读系统时钟；所有时间点由调用方以单调
+//! 微秒 `now_us` 传入，因此单测可以精确验证 30 ms 解码时限、10 s 心跳和
+//! 30 s 判死，不依赖 `sleep`。
+//!
+//! # 发送流水线
+//!
+//! ```text
+//! 帧字节 → FEC 编码（k 片数据 + m 片校验）→ 逐片 AES-256-CTR 封装
+//!        → 重传环形缓冲（存已封好的完整数据报）→ 发件箱
+//! ```
+//!
+//! 顺序不可颠倒。环形缓冲存的是**封装后的完整数据报**，因此 NACK 重传只需
+//! 把包头的重传标志位置 1，不必解密再重新加密：CTR 模式的 nonce 只由
+//! `(frame_seq, frag_idx)` 决定，同一片重复封装得到的密文完全一致，重发
+//! 原包与重新封装等价，但省两次 AES 运算。
+//!
+//! # 接收流水线
+//!
+//! ```text
+//! 数据报 → 校验 agent_id → 解密 → 按 datagram_type 分派
+//!   数据片   → 分片重组 → 收齐直接解码 / 30 ms 到期尝试 FEC / 200 ms 丢弃
+//!   NACK     → 从环形缓冲取片、置重传标志、塞回发件箱
+//!   IDR 请求 → 上报 `ChannelAction::IdrRequested`，由编码侧决定何时编关键帧
+//!   保活     → 刷新对端活跃时刻
+//! ```
+//!
+//! 只有「收齐后 FEC 解码仍失败」的帧才会进入 NACK 流程；FEC 已经救回来的
+//! 帧不发 NACK，避免把重复片再拉一遍。
+//!
+//! # NACK 报文线上格式（协议契约，U2 只复用不重定义）
+//!
+//! ```text
+//! 头:   datagram_type = Nack, flags = 0, frame_seq = 目标帧,
+//!       frag_idx = 0, frag_cnt = 1
+//! 载荷: [round u8][count u8][frag_idx u16 大端] × count
+//! ```
+//!
+//! `count` 上限为 [`SCREEN_NACK_MAX_MISSING`]（64），与
+//! `FrameReassembler::nack_hints` 的 `limit` 对齐。控制包统一写成
+//! `frag_idx = 0, frag_cnt = 1`：包头编码器拒绝 `frag_cnt = 0`，而控制包
+//! 没有分片语义，用「单分片」占位是最省事且不违反校验的写法。
+//!
+//! # 发件箱背压
+//!
+//! 发件箱上限 [`SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS`] 个数据报。超过上限时
+//! `send_frame` 直接返回 [`ChannelError::OutboxFull`]，由调用方决定降码率或
+//! 丢帧；状态机不会自己丢帧，也不会阻塞等待。
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use thiserror::Error;
+
+use super::crypto::{ScreenCryptoError, ScreenKey};
+use super::fec::{FecError, FecFrameSet, FecProfile, encode};
+use super::keepalive::KeepAliveTimer;
+use super::reassembly::{
+    AssemblyEvent, FrameReassembler, FrameShards, IngestOutcome, NackRequest, ReassemblyError,
+    SCREEN_NACK_MAX_MISSING,
+};
+use super::ring_buffer::{RetransmitRing, RingError};
+use super::udp_header::{
+    SCREEN_UDP_FLAG_IDR, SCREEN_UDP_FLAG_LAST_FRAG, SCREEN_UDP_FLAG_RETRANSMIT,
+    ScreenUdpDatagramType, ScreenUdpHeader,
+};
+
+/// 有待重组帧时建议的事件循环轮询间隔，单位微秒（5 ms）。
+///
+/// 重组层只在 `poll` 被调用时才会产出 30 ms 解码时限事件，状态机无法预知
+/// 每个帧的 `first_seen_us`，因此用固定刻度兜底：5 ms 的误差相对 30 ms
+/// 时限可以忽略，又不会让事件循环空转得太频繁。
+pub const SCREEN_CHANNEL_POLL_TICK_US: u64 = 5_000;
+
+/// 发件箱最多积压的数据报数量（512 个 ≈ 4 个满尺寸 IDR 帧）。
+///
+/// 取这个值是为了在 200 ms RTT 的链路上容忍一次突发重传，同时避免内存
+/// 无限增长。超过上限说明链路已经跟不上采集速度，必须由上层降码率。
+pub const SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS: usize = 512;
+
+/// NACK 载荷固定头长度：`round` + `count` 各 1 字节。
+pub const SCREEN_NACK_PAYLOAD_HEADER_LEN: usize = 2;
+
+/// NACK 载荷里单个分片下标的长度，单位字节（u16 大端）。
+pub const SCREEN_NACK_ENTRY_LEN: usize = 2;
+
+/// 已交付帧序号的记忆容量。
+///
+/// 收齐后迟到的校验片会在重组层重新开出一个「幻影帧」，200 ms 后必然触发
+/// 一次丢弃。记住最近交付过的序号即可把这类假丢帧过滤掉；32 帧按 30 fps
+/// 折算约 1 秒，远大于 200 ms 窗口。
+pub const SCREEN_CHANNEL_COMPLETED_MEMORY: usize = 32;
+
+/// 每个在途帧的旁路备注上限。
+///
+/// 与重组层 `SCREEN_REASSEMBLY_MAX_PENDING_FRAMES`（8）同一量级，留四倍余量
+/// 吸收迟到帧和幻影帧。
+pub const SCREEN_CHANNEL_MAX_FRAME_NOTES: usize = 32;
+
+/// 通道侧错误。
+///
+/// 全部属于「本次数据报或本次发送不可用」，拿到错误应当记日志并继续跑，
+/// 不要让编码线程或收包线程退出。
+#[derive(Debug, Error)]
+pub enum ChannelError {
+    /// 包头解析或载荷解密失败。
+    #[error("screen crypto: {0}")]
+    Crypto(ScreenCryptoError),
+    /// FEC 编码或解码失败。
+    #[error("screen fec: {0}")]
+    Fec(FecError),
+    /// 分片重组拒绝。
+    #[error("screen reassembly: {0}")]
+    Reassembly(ReassemblyError),
+    /// 重传环形缓冲拒绝。
+    #[error("screen retransmit ring: {0}")]
+    Ring(RingError),
+    /// 数据报的 agent_id 与本通道不一致。
+    #[error("agent id mismatch: expected {expected}, got {got}")]
+    AgentMismatch {
+        /// 本通道绑定的 agent_id。
+        expected: u32,
+        /// 数据报头里声明的 agent_id。
+        got: u32,
+    },
+    /// NACK 载荷长度或计数字段不合法。
+    #[error("malformed nack payload: {reason}")]
+    MalformedNack {
+        /// 具体原因，用于日志。
+        reason: &'static str,
+    },
+    /// 发件箱积压超过上限。
+    #[error("screen send queue full: {queued} queued, {incoming} incoming")]
+    OutboxFull {
+        /// 当前已积压的数据报数量。
+        queued: usize,
+        /// 本次希望追加的数据报数量。
+        incoming: usize,
+    },
+    /// 分片数无法用 u16 表示。
+    #[error("shard count {count} does not fit in u16")]
+    ShardCountOverflow {
+        /// FEC 编码产出的分片数。
+        count: usize,
+    },
+}
+
+/// 状态机产出的对外事件。
+///
+/// 不对外提供 `PartialEq` / `Clone`：内存的 [`ChannelError`] 包含底层 AES
+/// 错误，底层类型未实现相等比较与克隆；测试用 `matches!` 按分支断言即可。
+#[derive(Debug)]
+pub enum ChannelAction {
+    /// 成功还原出一帧原始画面数据。
+    Frame {
+        /// 帧序号。
+        frame_seq: u32,
+        /// 是否为关键帧。
+        is_idr: bool,
+        /// 原始帧字节（FEC 解码后已裁掉填充）。
+        bytes: Vec<u8>,
+    },
+    /// 一帧在 200 ms 窗口内没能还原，编码侧需要靠下一帧 IDR 恢复画面。
+    FrameDropped {
+        /// 被丢弃的帧序号。
+        frame_seq: u32,
+        /// 丢弃时仍缺多少片。
+        missing: usize,
+    },
+    /// 对端请求关键帧。
+    IdrRequested {
+        /// 建议使用的下一帧序号，方便调用方对齐日志。
+        suggested_seq: u32,
+    },
+    /// 对端已静默超过判死阈值。
+    PeerDead,
+    /// 协议层可恢复错误，建议记日志但不终止会话。
+    ProtocolError {
+        /// 具体错误。
+        error: ChannelError,
+    },
+}
+
+/// 通道运行统计，全部为会话内累计值。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChannelStats {
+    /// 成功发出并进入发件箱的数据报数量。
+    pub datagrams_sent: u64,
+    /// 通过校验并解密的入站数据报数量。
+    pub datagrams_received: u64,
+    /// 被丢弃的入站数据报数量（解密失败、agent_id 不符、迟到重片等）。
+    pub datagrams_rejected: u64,
+    /// 成功发送的帧数量。
+    pub frames_sent: u64,
+    /// 成功交付给上层的帧数量（含 FEC 救回的帧）。
+    pub frames_delivered: u64,
+    /// 判定丢失的帧数量。
+    pub frames_dropped: u64,
+    /// 靠 FEC 校验片救回的帧数量。
+    pub fec_recoveries: u64,
+    /// 发出的 NACK 报文数量。
+    pub nacks_sent: u64,
+    /// 按 NACK 请求重发的分片数量。
+    pub retransmits_sent: u64,
+    /// 收到的 IDR 请求数量。
+    pub idr_requests_received: u64,
+}
+
+/// 单个在途帧的旁路备注。
+///
+/// 只服务于两件事：丢失采样只采一次；交付过的帧不再重复交付。
+#[derive(Debug, Clone, Copy)]
+struct FrameNote {
+    /// 该帧声明的分片总数，用于丢失率采样。
+    shard_cnt: u16,
+    /// 本帧是否已经贡献过一次丢失率样本。
+    loss_sampled: bool,
+}
+
+impl FrameNote {
+    /// 新建备注。
+    const fn new(shard_cnt: u16) -> Self {
+        Self { shard_cnt, loss_sampled: false }
+    }
+}
+
+/// 屏幕 UDP 通道状态机。
+///
+/// 一个 `ScreenChannel` 对应一条「agent ↔ 观看端」的单向推流会话；反向控制
+/// 走 TCP 注入通道，不经过本结构。
+#[derive(Debug)]
+pub struct ScreenChannel {
+    /// 本会话所属 agent 的编号，用于过滤串话数据报。
+    agent_id: u32,
+    /// 由会话密钥派生的屏幕专用密钥。
+    key: ScreenKey,
+    /// 入站分片重组表。
+    reassembler: FrameReassembler,
+    /// 最近若干帧的已封装数据报，供 NACK 重传。
+    ring: RetransmitRing,
+    /// 基于丢失率的 FEC 参数自适应器。
+    adaptor: super::fec::FecAdaptor,
+    /// 双向保活计时器。
+    keepalive: KeepAliveTimer,
+    /// 下一帧将使用的序号；会话内单调递增。
+    next_send_seq: u32,
+    /// 待发出的数据报。
+    outbox: VecDeque<Vec<u8>>,
+    /// 在途帧的旁路备注。
+    notes: BTreeMap<u32, FrameNote>,
+    /// 已交付帧序号，用于过滤幻影帧的重复交付与假丢帧。
+    completed: BTreeSet<u32>,
+    /// 是否已经上报过 `PeerDead`，避免每个 poll 重复上报。
+    peer_dead_reported: bool,
+    /// 累计统计。
+    stats: ChannelStats,
+}
+
+impl ScreenChannel {
+    /// 创建一条通道。
+    ///
+    /// `session_key` 必须是与对端共享的 32 字节会话密钥；`now_us` 是单调
+    /// 时钟读数，用作保活计时起点。
+    pub fn new(agent_id: u32, session_key: &[u8], now_us: u64) -> Result<Self, ChannelError> {
+        let key = ScreenKey::derive(session_key, agent_id).map_err(ChannelError::Crypto)?;
+        Ok(Self {
+            agent_id,
+            key,
+            reassembler: FrameReassembler::new(),
+            ring: RetransmitRing::default(),
+            adaptor: super::fec::FecAdaptor::new(),
+            keepalive: KeepAliveTimer::new(now_us),
+            next_send_seq: 0,
+            outbox: VecDeque::new(),
+            notes: BTreeMap::new(),
+            completed: BTreeSet::new(),
+            peer_dead_reported: false,
+            stats: ChannelStats::default(),
+        })
+    }
+
+    /// 本通道绑定的 agent 编号。
+    pub fn agent_id(&self) -> u32 {
+        self.agent_id
+    }
+
+    /// 下一帧将使用的序号。
+    pub fn next_send_seq(&self) -> u32 {
+        self.next_send_seq
+    }
+
+    /// 当前统计快照。
+    pub fn stats(&self) -> ChannelStats {
+        self.stats
+    }
+
+    /// 当前仍在重组中的帧数量。
+    pub fn pending_frames(&self) -> usize {
+        self.reassembler.pending_frames()
+    }
+
+    /// 清空会话状态，保留累计统计。
+    ///
+    /// 用于重连或重新握手：帧序号回到 0，重组表、重传缓冲、发件箱全部清空。
+    pub fn reset(&mut self, now_us: u64) {
+        self.reassembler.reset();
+        self.ring.clear();
+        self.adaptor = super::fec::FecAdaptor::new();
+        self.keepalive = KeepAliveTimer::new(now_us);
+        self.next_send_seq = 0;
+        self.outbox.clear();
+        self.notes.clear();
+        self.completed.clear();
+        self.peer_dead_reported = false;
+    }
+
+    /// 编码并入队一帧，返回该帧使用的序号。
+    ///
+    /// 关键帧的每一片都会带 IDR 标志；末片带 LAST_FRAG 标志；首发不带宽
+    /// 重传标志。成功的帧会同时写入重传环形缓冲，供对端 NACK 时重发。
+    pub fn send_frame(
+        &mut self,
+        frame: &[u8],
+        is_idr: bool,
+        now_us: u64,
+    ) -> Result<u32, ChannelError> {
+        if self.outbox.len() >= SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS {
+            return Err(ChannelError::OutboxFull { queued: self.outbox.len(), incoming: 1 });
+        }
+
+        let profile = self.adaptor.profile(is_idr);
+        let encoded = encode(profile, frame).map_err(ChannelError::Fec)?;
+        let frag_cnt = u16::try_from(encoded.shards.len())
+            .map_err(|_| ChannelError::ShardCountOverflow { count: encoded.shards.len() })?;
+
+        if self.outbox.len() + encoded.shards.len() > SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS {
+            return Err(ChannelError::OutboxFull {
+                queued: self.outbox.len(),
+                incoming: encoded.shards.len(),
+            });
+        }
+
+        let frame_seq = self.next_send_seq;
+        let mut datagrams = Vec::with_capacity(encoded.shards.len());
+        for (index, shard) in encoded.shards.iter().enumerate() {
+            let frag_idx = u16::try_from(index)
+                .map_err(|_| ChannelError::ShardCountOverflow { count: index })?;
+            let mut flags = 0u8;
+            if is_idr {
+                flags |= SCREEN_UDP_FLAG_IDR;
+            }
+            if frag_idx + 1 == frag_cnt {
+                flags |= SCREEN_UDP_FLAG_LAST_FRAG;
+            }
+            let header = ScreenUdpHeader::new(
+                ScreenUdpDatagramType::Data,
+                flags,
+                self.agent_id,
+                frame_seq,
+                frag_idx,
+                frag_cnt,
+            );
+            let datagram = self.key.seal(&header, shard).map_err(ChannelError::Crypto)?;
+            datagrams.push(datagram);
+        }
+
+        // 环形缓冲要求帧序号严格连续；record 成功后才推进序号，编码失败时
+        // 序号保持不变，重试不会在缓冲里留下空洞。
+        self.ring.record(frame_seq, datagrams.clone()).map_err(ChannelError::Ring)?;
+        self.next_send_seq = frame_seq.wrapping_add(1);
+        self.stats.datagrams_sent += datagrams.len() as u64;
+        self.stats.frames_sent += 1;
+        self.outbox.extend(datagrams);
+        self.keepalive.on_send(now_us);
+        Ok(frame_seq)
+    }
+
+    /// 处理一个入站数据报，返回需要上层关注的事件。
+    ///
+    /// 解密失败、agent_id 不符、迟到重片等一律静默计数丢弃：公网 UDP 上
+    /// 对端会持续重发，为每个坏包产出一个事件只会放大日志。
+    pub fn on_datagram(&mut self, bytes: &[u8], now_us: u64) -> Vec<ChannelAction> {
+        let mut actions = Vec::new();
+
+        let (header, payload) = match self.key.open(bytes) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                self.stats.datagrams_rejected += 1;
+                return actions;
+            }
+        };
+        if header.agent_id != self.agent_id {
+            self.stats.datagrams_rejected += 1;
+            return actions;
+        }
+
+        self.stats.datagrams_received += 1;
+        self.keepalive.on_received(now_us);
+        self.peer_dead_reported = false;
+
+        match header.datagram_type {
+            ScreenUdpDatagramType::Data => {
+                // 已交付帧的迟到校验片会重新开表，直接挡掉。
+                if self.completed.contains(&header.frame_seq) {
+                    self.stats.datagrams_rejected += 1;
+                    return actions;
+                }
+                self.prune_notes();
+                self.notes.entry(header.frame_seq).or_insert(FrameNote::new(header.frag_cnt));
+
+                let outcome = self.reassembler.ingest(
+                    header.frame_seq,
+                    header.frag_idx,
+                    header.frag_cnt,
+                    header.is_idr(),
+                    &payload,
+                    now_us,
+                );
+                match outcome {
+                    IngestOutcome::Accepted | IngestOutcome::Duplicate => {}
+                    IngestOutcome::Complete(shards) => {
+                        self.handle_complete(shards, &mut actions);
+                    }
+                    IngestOutcome::Rejected(error) => {
+                        self.stats.datagrams_rejected += 1;
+                        actions.push(ChannelAction::ProtocolError {
+                            error: ChannelError::Reassembly(error),
+                        });
+                    }
+                }
+            }
+            ScreenUdpDatagramType::Nack => {
+                self.handle_nack(&header, &payload, now_us);
+            }
+            ScreenUdpDatagramType::IdrRequest => {
+                self.stats.idr_requests_received += 1;
+                actions.push(ChannelAction::IdrRequested { suggested_seq: self.next_send_seq });
+            }
+            ScreenUdpDatagramType::KeepAlive => {}
+        }
+
+        actions
+    }
+
+    /// 推进时钟：处理重组超时、生成 NACK、补发心跳、检查判死。
+    ///
+    /// 建议在事件循环里每 [`SCREEN_CHANNEL_POLL_TICK_US`] 调用一次；有帧在
+    /// 重组时更不能省，否则 30 ms 的 FEC 解码时机和 200 ms 的丢弃窗口都会
+    /// 被拖后。
+    pub fn poll(&mut self, now_us: u64) -> Vec<ChannelAction> {
+        let mut actions = Vec::new();
+
+        for event in self.reassembler.poll(now_us) {
+            match event {
+                AssemblyEvent::Deadline(shards) => {
+                    self.handle_deadline(shards, &mut actions);
+                }
+                AssemblyEvent::Dropped { frame_seq, missing } => {
+                    self.handle_dropped(frame_seq, missing, &mut actions);
+                }
+            }
+        }
+
+        // 重组层不知道哪些帧已经交付过，NACK 请求在这里过滤。
+        let requests = self.reassembler.nack_hints(SCREEN_NACK_MAX_MISSING);
+        for request in requests {
+            if self.completed.contains(&request.frame_seq) {
+                continue;
+            }
+            if let Ok(datagram) = self.build_nack(&request) {
+                self.outbox.push_back(datagram);
+                self.stats.nacks_sent += 1;
+                self.keepalive.on_send(now_us);
+            }
+        }
+
+        if self.keepalive.should_send(now_us)
+            && let Ok(datagram) = self.build_keepalive()
+        {
+            self.outbox.push_back(datagram);
+            self.keepalive.on_send(now_us);
+        }
+
+        if !self.keepalive.peer_alive(now_us) && !self.peer_dead_reported {
+            self.peer_dead_reported = true;
+            actions.push(ChannelAction::PeerDead);
+        }
+
+        actions
+    }
+
+    /// 取走当前全部待发数据报。
+    pub fn poll_outgoing(&mut self) -> Vec<Vec<u8>> {
+        self.outbox.drain(..).collect()
+    }
+
+    /// 距离下一次必须调用 `poll` 的建议时刻。
+    ///
+    /// 取「下一次心跳」与「重组轮询刻度」的较小值；`now_us + 5ms` 只是保守
+    /// 上限，不会早于真实的 30 ms 帧时限。
+    pub fn next_deadline_us(&self, now_us: u64) -> Option<u64> {
+        let mut wait_us = self.keepalive.time_until_next_send(now_us);
+        if self.reassembler.pending_frames() > 0 {
+            wait_us = wait_us.min(SCREEN_CHANNEL_POLL_TICK_US);
+        }
+        Some(now_us.saturating_add(wait_us))
+    }
+
+    /// 处理一帧在重组层收齐。
+    fn handle_complete(&mut self, shards: FrameShards, actions: &mut Vec<ChannelAction>) {
+        let missing = shards.missing_count();
+        self.sample_loss(shards.frame_seq, shards.shard_cnt, missing);
+        self.notes.remove(&shards.frame_seq);
+
+        match self.decode_shards(&shards) {
+            Ok(bytes) => {
+                self.mark_completed(shards.frame_seq);
+                self.stats.frames_delivered += 1;
+                actions.push(ChannelAction::Frame {
+                    frame_seq: shards.frame_seq,
+                    is_idr: shards.is_idr,
+                    bytes,
+                });
+            }
+            Err(_) => {
+                self.stats.frames_dropped += 1;
+                actions.push(ChannelAction::FrameDropped { frame_seq: shards.frame_seq, missing });
+            }
+        }
+    }
+
+    /// 处理重组层 30 ms 解码时限：先试 FEC，失败再等 NACK。
+    fn handle_deadline(&mut self, shards: FrameShards, actions: &mut Vec<ChannelAction>) {
+        // 幻影帧（收齐后迟到校验片重新开表）不再尝试解码，也不能污染
+        // 丢失率采样：它缺的是「已经交付过」的片，不是真丢包。
+        if self.completed.contains(&shards.frame_seq) {
+            return;
+        }
+
+        let missing = shards.missing_count();
+        self.sample_loss(shards.frame_seq, shards.shard_cnt, missing);
+
+        if let Ok(bytes) = self.decode_shards(&shards) {
+            let recovered_data = self.missing_data_shards(&shards);
+            self.notes.remove(&shards.frame_seq);
+            self.mark_completed(shards.frame_seq);
+            self.stats.frames_delivered += 1;
+            // 只有真的丢了数据片、靠校验片补回来的才算 FEC 救回；
+            // 单纯丢了校验片时数据本来就齐全，不计入救回率。
+            if recovered_data > 0 {
+                self.stats.fec_recoveries += 1;
+            }
+            actions.push(ChannelAction::Frame {
+                frame_seq: shards.frame_seq,
+                is_idr: shards.is_idr,
+                bytes,
+            });
+        }
+        // 解码失败不产出事件：帧仍留在重组表里，等 NACK 补片后再由
+        // `Complete` 路径交付；200 ms 还没救回来才走 Dropped。
+    }
+
+    /// 处理一帧超过丢弃窗口。
+    fn handle_dropped(&mut self, frame_seq: u32, missing: usize, actions: &mut Vec<ChannelAction>) {
+        self.notes.remove(&frame_seq);
+        if self.completed.remove(&frame_seq) {
+            // 已交付帧的幻影条目，静默清掉。
+            return;
+        }
+        self.stats.frames_dropped += 1;
+        actions.push(ChannelAction::FrameDropped { frame_seq, missing });
+    }
+
+    /// 处理对端 NACK：从环形缓冲取原包，只改重传标志位。
+    fn handle_nack(&mut self, header: &ScreenUdpHeader, payload: &[u8], now_us: u64) {
+        let (_round, missing) = match parse_nack(payload) {
+            Some(parsed) => parsed,
+            None => {
+                self.stats.datagrams_rejected += 1;
+                return;
+            }
+        };
+
+        let mut queued = 0usize;
+        for frag_idx in missing {
+            let Some(stored) = self.ring.datagram(header.frame_seq, usize::from(frag_idx)) else {
+                // 请求的帧已经滑出重传窗口，放弃这一片；对端最终会走 IDR。
+                continue;
+            };
+            let mut datagram = stored.to_vec();
+            if let Some(flags) = datagram.get_mut(1) {
+                *flags |= SCREEN_UDP_FLAG_RETRANSMIT;
+            }
+            self.outbox.push_back(datagram);
+            queued += 1;
+        }
+
+        if queued > 0 {
+            self.stats.retransmits_sent += queued as u64;
+            self.keepalive.on_send(now_us);
+        }
+    }
+
+    /// 按分片数反查 FEC 参数。
+    ///
+    /// 四组参数的总片数互不相同（13 / 14 / 125 / 135），因此可以无歧义
+    /// 还原，接收端不需要在线上额外传 profile。
+    fn profile_for(is_idr: bool, shard_cnt: u16) -> Option<FecProfile> {
+        for aggressive in [false, true] {
+            let profile = FecProfile::select(is_idr, aggressive);
+            if profile.total_shards() == usize::from(shard_cnt) {
+                return Some(profile);
+            }
+        }
+        None
+    }
+
+    /// 统计缺失的**数据片**数量。
+    ///
+    /// 校验片缺失不影响解码，不能算作 FEC 救回；只有数据片缺失后靠
+    /// 校验片补出来，才是真正意义上的「救回一帧」。
+    fn missing_data_shards(&self, shards: &FrameShards) -> usize {
+        let Some(profile) = Self::profile_for(shards.is_idr, shards.shard_cnt) else {
+            return 0;
+        };
+        shards.shards.iter().take(profile.data_shards).filter(|slot| slot.is_none()).count()
+    }
+
+    /// 把重组出的分片集合交给 FEC 解码。
+    fn decode_shards(&self, shards: &FrameShards) -> Result<Vec<u8>, ChannelError> {
+        let profile = Self::profile_for(shards.is_idr, shards.shard_cnt).ok_or(
+            ChannelError::Fec(FecError::ShardCountMismatch {
+                expected: usize::from(shards.shard_cnt),
+                got: shards.shards.len(),
+            }),
+        )?;
+        let set =
+            FecFrameSet::from_shards(profile, shards.shards.clone()).map_err(ChannelError::Fec)?;
+        set.decode().map_err(ChannelError::Fec)
+    }
+
+    /// 记录一次丢失率样本，同一帧只采一次。
+    fn sample_loss(&mut self, frame_seq: u32, shard_cnt: u16, missing: usize) {
+        let already_sampled =
+            self.notes.get(&frame_seq).map(|note| note.loss_sampled).unwrap_or(false);
+        if already_sampled {
+            return;
+        }
+        self.prune_notes();
+        match self.notes.get_mut(&frame_seq) {
+            Some(note) => {
+                note.loss_sampled = true;
+                note.shard_cnt = shard_cnt;
+            }
+            None => {
+                let mut note = FrameNote::new(shard_cnt);
+                note.loss_sampled = true;
+                self.notes.insert(frame_seq, note);
+            }
+        }
+        let lost = u32::try_from(missing).unwrap_or(u32::MAX);
+        let total = u32::from(shard_cnt).max(1);
+        self.adaptor.observe(lost, total);
+    }
+
+    /// 记住已交付帧，并按容量淘汰最旧记录。
+    fn mark_completed(&mut self, frame_seq: u32) {
+        self.completed.insert(frame_seq);
+        while self.completed.len() > SCREEN_CHANNEL_COMPLETED_MEMORY {
+            if self.completed.pop_first().is_none() {
+                break;
+            }
+        }
+    }
+
+    /// 备注表超过容量时淘汰最旧条目。
+    fn prune_notes(&mut self) {
+        while self.notes.len() > SCREEN_CHANNEL_MAX_FRAME_NOTES {
+            let Some(oldest) = self.notes.keys().next().copied() else {
+                break;
+            };
+            self.notes.remove(&oldest);
+        }
+    }
+
+    /// 生成一个 NACK 数据报。
+    fn build_nack(&self, request: &NackRequest) -> Result<Vec<u8>, ChannelError> {
+        let count = request.missing.len().min(SCREEN_NACK_MAX_MISSING);
+        let count_u8 = u8::try_from(count)
+            .map_err(|_| ChannelError::MalformedNack { reason: "nack entry count overflow" })?;
+        let mut payload =
+            Vec::with_capacity(SCREEN_NACK_PAYLOAD_HEADER_LEN + count * SCREEN_NACK_ENTRY_LEN);
+        payload.push(request.round);
+        payload.push(count_u8);
+        for frag_idx in request.missing.iter().take(count) {
+            payload.extend_from_slice(&frag_idx.to_be_bytes());
+        }
+        let header = ScreenUdpHeader::new(
+            ScreenUdpDatagramType::Nack,
+            0,
+            self.agent_id,
+            request.frame_seq,
+            0,
+            1,
+        );
+        self.key.seal(&header, &payload).map_err(ChannelError::Crypto)
+    }
+
+    /// 生成一个保活数据报。
+    fn build_keepalive(&self) -> Result<Vec<u8>, ChannelError> {
+        let header = ScreenUdpHeader::new(
+            ScreenUdpDatagramType::KeepAlive,
+            0,
+            self.agent_id,
+            self.next_send_seq,
+            0,
+            1,
+        );
+        self.key.seal(&header, &[]).map_err(ChannelError::Crypto)
+    }
+}
+
+/// 解析 NACK 载荷，返回 `(round, missing)`。
+fn parse_nack(payload: &[u8]) -> Option<(u8, Vec<u16>)> {
+    if payload.len() < SCREEN_NACK_PAYLOAD_HEADER_LEN {
+        return None;
+    }
+    let round = payload[0];
+    let count = usize::from(payload[1]);
+    if count > SCREEN_NACK_MAX_MISSING {
+        return None;
+    }
+    let expected = SCREEN_NACK_PAYLOAD_HEADER_LEN + count * SCREEN_NACK_ENTRY_LEN;
+    if payload.len() != expected {
+        return None;
+    }
+    let mut missing = Vec::with_capacity(count);
+    // 逐条读取分片号（每条 2 字节大端），此处按索引取值，避免切片迭代器的额外分配。
+    for index in 0..count {
+        let base = SCREEN_NACK_PAYLOAD_HEADER_LEN + index * SCREEN_NACK_ENTRY_LEN;
+        missing.push(u16::from_be_bytes([payload[base], payload[base + 1]]));
+    }
+    Some((round, missing))
+}
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::screen::keepalive::{SCREEN_KEEPALIVE_INTERVAL_US, SCREEN_KEEPALIVE_TIMEOUT_US};
+    use crate::screen::reassembly::SCREEN_FRAME_DECODE_DEADLINE_US;
+    use crate::screen::udp_header::SCREEN_UDP_HEADER_LEN;
+
+    /// 收发两侧共用：同一个 agent_id + 同一把 32 字节会话密钥。
+    const AGENT_ID: u32 = 7;
+
+    /// 会话起点，取非零值避免「初值 0 恰好通过」。
+    const T0: u64 = 1_000_000;
+
+    /// 32 字节会话密钥，测试不追求随机性。
+    fn session_key() -> [u8; 32] {
+        [0x11; 32]
+    }
+
+    /// 建一条默认通道。
+    fn make_channel() -> ScreenChannel {
+        ScreenChannel::new(AGENT_ID, &session_key(), T0).unwrap()
+    }
+
+    /// 造一段可区分内容的测试帧。
+    fn frame_of(len: usize, seed: u8) -> Vec<u8> {
+        (0..len).map(|i| seed.wrapping_add(i as u8)).collect()
+    }
+
+    /// 只解明文包头，不解密载荷。
+    fn peek_header(datagram: &[u8]) -> ScreenUdpHeader {
+        ScreenUdpHeader::parse(datagram).unwrap().0
+    }
+
+    /// 从动作列表里挑出第一帧。
+    fn first_frame(actions: &[ChannelAction]) -> Option<(u32, bool, Vec<u8>)> {
+        actions.iter().find_map(|action| match action {
+            ChannelAction::Frame { frame_seq, is_idr, bytes } => {
+                Some((*frame_seq, *is_idr, bytes.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    /// 手工拼一个 18 字节包头（不做加密）。
+    ///
+    /// 用于构造 `ScreenUdpHeader::new` + `write_to` 会拒绝的畸形头：
+    /// `frag_cnt = 0`、`frag_idx >= frag_cnt` 这类组合只能绕过构造校验。
+    fn raw_header(
+        datagram_type: u8,
+        agent_id: u32,
+        frame_seq: u32,
+        frag_idx: u16,
+        frag_cnt: u16,
+    ) -> Vec<u8> {
+        let mut bytes = vec![0u8; SCREEN_UDP_HEADER_LEN];
+        bytes[0] = datagram_type;
+        bytes[4..8].copy_from_slice(&agent_id.to_be_bytes());
+        bytes[8..12].copy_from_slice(&frame_seq.to_be_bytes());
+        bytes[12..14].copy_from_slice(&frag_idx.to_be_bytes());
+        bytes[14..16].copy_from_slice(&frag_cnt.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn shard_headers_mark_fragments_flags_and_sequences() {
+        let mut channel = make_channel();
+
+        // 2048 字节 P 帧：RS(11,2) → 13 片。
+        let p_frame = frame_of(2048, 0x10);
+        assert_eq!(channel.send_frame(&p_frame, false, T0).unwrap(), 0);
+        let p_datagrams = channel.poll_outgoing();
+        assert_eq!(p_datagrams.len(), 13);
+        for (index, datagram) in p_datagrams.iter().enumerate() {
+            let header = peek_header(datagram);
+            assert_eq!(header.datagram_type, ScreenUdpDatagramType::Data);
+            assert_eq!(header.frame_seq, 0);
+            assert_eq!(header.frag_idx, index as u16);
+            assert_eq!(header.frag_cnt, 13);
+            assert!(!header.is_idr());
+            assert!(!header.is_retransmit());
+            assert_eq!(header.is_last_fragment(), index == p_datagrams.len() - 1);
+        }
+
+        // 2048 字节 I 帧：RS(104,21) → 125 片，每片都带 IDR 标志。
+        let i_frame = frame_of(2048, 0x40);
+        assert_eq!(channel.send_frame(&i_frame, true, T0).unwrap(), 1);
+        let i_datagrams = channel.poll_outgoing();
+        assert_eq!(i_datagrams.len(), 125);
+        for (index, datagram) in i_datagrams.iter().enumerate() {
+            let header = peek_header(datagram);
+            assert_eq!(header.frame_seq, 1);
+            assert_eq!(header.frag_idx, index as u16);
+            assert_eq!(header.frag_cnt, 125);
+            assert!(header.is_idr());
+            assert!(!header.is_retransmit());
+            assert_eq!(header.is_last_fragment(), index == i_datagrams.len() - 1);
+        }
+    }
+
+    #[test]
+    fn lossless_datagrams_deliver_the_original_frame() {
+        let mut sender = make_channel();
+        let mut receiver = make_channel();
+        let frame = frame_of(2048, 0x33);
+
+        let seq = sender.send_frame(&frame, false, T0).unwrap();
+        let datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 13);
+
+        let mut actions = Vec::new();
+        for datagram in &datagrams {
+            actions.extend(receiver.on_datagram(datagram, T0));
+        }
+
+        let (frame_seq, is_idr, bytes) = first_frame(&actions).expect("帧应交付");
+        assert_eq!(frame_seq, seq);
+        assert!(!is_idr);
+        assert_eq!(bytes, frame);
+        assert_eq!(receiver.stats().frames_delivered, 1);
+        assert_eq!(receiver.stats().datagrams_received, 13);
+        assert_eq!(receiver.stats().datagrams_rejected, 0);
+    }
+
+    #[test]
+    fn fec_recovers_one_lost_data_shard_and_ignores_lost_parity() {
+        let mut sender = make_channel();
+        let mut receiver = make_channel();
+        let frame = frame_of(2048, 0x55);
+        sender.send_frame(&frame, false, T0).unwrap();
+        let datagrams = sender.poll_outgoing();
+
+        // 丢一个数据片（下标 < 11），靠 2 片校验恢复。
+        for (index, datagram) in datagrams.iter().enumerate() {
+            if index == 3 {
+                continue;
+            }
+            receiver.on_datagram(datagram, T0);
+        }
+        let actions = receiver.poll(T0 + SCREEN_FRAME_DECODE_DEADLINE_US);
+        let (_, _, bytes) = first_frame(&actions).expect("FEC 应救回一帧");
+        assert_eq!(bytes, frame);
+        assert_eq!(receiver.stats().fec_recoveries, 1);
+
+        // 第二帧丢一个校验片（下标 >= 11），数据片齐全，不算 FEC 救回。
+        let second = frame_of(2048, 0x77);
+        let t1 = T0 + 200_000;
+        sender.send_frame(&second, false, t1).unwrap();
+        let datagrams = sender.poll_outgoing();
+        for (index, datagram) in datagrams.iter().enumerate() {
+            if index == 12 {
+                continue;
+            }
+            receiver.on_datagram(datagram, t1);
+        }
+        let actions = receiver.poll(t1 + SCREEN_FRAME_DECODE_DEADLINE_US);
+        let (_, _, bytes) = first_frame(&actions).expect("缺校验片不影响解码");
+        assert_eq!(bytes, second);
+        assert_eq!(receiver.stats().fec_recoveries, 1);
+        assert_eq!(receiver.stats().frames_delivered, 2);
+    }
+
+    #[test]
+    fn nack_requests_missing_shards_and_retransmits_them() {
+        let mut sender = make_channel();
+        let mut receiver = make_channel();
+        let frame = frame_of(2048, 0x99);
+
+        sender.send_frame(&frame, false, T0).unwrap();
+        let originals = sender.poll_outgoing();
+        assert_eq!(originals.len(), 13);
+
+        // 丢 3 个数据片，超过 2 片校验的恢复能力。
+        let lost = [0usize, 4, 9];
+        for (index, datagram) in originals.iter().enumerate() {
+            if lost.contains(&index) {
+                continue;
+            }
+            receiver.on_datagram(datagram, T0);
+        }
+
+        // 30 ms 到期：FEC 解不出来，转入 NACK。
+        let actions = receiver.poll(T0 + SCREEN_FRAME_DECODE_DEADLINE_US);
+        assert!(first_frame(&actions).is_none());
+        let nacks = receiver.poll_outgoing();
+        assert_eq!(nacks.len(), 1);
+
+        let key = ScreenKey::derive(&session_key(), AGENT_ID).unwrap();
+        let (header, payload) = key.open(&nacks[0]).unwrap();
+        assert_eq!(header.datagram_type, ScreenUdpDatagramType::Nack);
+        assert_eq!(header.frame_seq, 0);
+        let (round, missing) = parse_nack(&payload).expect("NACK 载荷应合法");
+        assert_eq!(round, 1);
+        assert_eq!(missing, vec![0, 4, 9]);
+
+        // 发送端按 NACK 从环形缓冲取原包，只改重传标志位。
+        let now = T0 + SCREEN_FRAME_DECODE_DEADLINE_US;
+        assert!(sender.on_datagram(&nacks[0], now).is_empty());
+        let retransmits = sender.poll_outgoing();
+        assert_eq!(retransmits.len(), 3);
+        for (slot, datagram) in retransmits.iter().enumerate() {
+            let index = lost[slot];
+            assert!(peek_header(datagram).is_retransmit());
+            assert_eq!(datagram[1], originals[index][1] | SCREEN_UDP_FLAG_RETRANSMIT);
+            assert_eq!(&datagram[..1], &originals[index][..1]);
+            assert_eq!(&datagram[2..], &originals[index][2..]);
+        }
+        assert_eq!(sender.stats().retransmits_sent, 3);
+
+        // 补片回灌接收端后整帧凑齐并交付。
+        let mut delivered = None;
+        for datagram in &retransmits {
+            for action in receiver.on_datagram(datagram, now + 10_000) {
+                if let ChannelAction::Frame { bytes, .. } = action {
+                    delivered = Some(bytes);
+                }
+            }
+        }
+        assert_eq!(delivered.expect("补片后应交付"), frame);
+    }
+
+    #[test]
+    fn foreign_agent_id_datagrams_are_rejected_without_events() {
+        let mut other = ScreenChannel::new(2, &session_key(), T0).unwrap();
+        let mut receiver = ScreenChannel::new(1, &session_key(), T0).unwrap();
+
+        other.send_frame(&frame_of(2048, 0xAB), false, T0).unwrap();
+        let datagrams = other.poll_outgoing();
+        assert_eq!(datagrams.len(), 13);
+
+        for datagram in &datagrams {
+            assert!(receiver.on_datagram(datagram, T0).is_empty());
+        }
+        assert_eq!(receiver.stats().datagrams_rejected, 13);
+        assert_eq!(receiver.stats().datagrams_received, 0);
+    }
+
+    #[test]
+    fn keepalive_fires_every_ten_seconds_and_peer_death_is_reported_once() {
+        let mut channel = make_channel();
+
+        // 10 s 到点补发心跳（含等号边界）。
+        let actions = channel.poll(T0 + SCREEN_KEEPALIVE_INTERVAL_US);
+        assert!(actions.is_empty());
+        let outgoing = channel.poll_outgoing();
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(peek_header(&outgoing[0]).datagram_type, ScreenUdpDatagramType::KeepAlive);
+
+        // 30 s 无入站包判死，且只报一次。
+        let actions = channel.poll(T0 + SCREEN_KEEPALIVE_TIMEOUT_US);
+        assert!(actions.iter().any(|action| matches!(action, ChannelAction::PeerDead)));
+        let actions = channel.poll(T0 + SCREEN_KEEPALIVE_TIMEOUT_US + 1_000_000);
+        assert!(!actions.iter().any(|action| matches!(action, ChannelAction::PeerDead)));
+
+        // 本地发送会刷新心跳起点：5 s 后发帧，10 s 时不应再补心跳。
+        let mut refreshed = make_channel();
+        refreshed.send_frame(&frame_of(64, 0x01), false, T0 + 5_000_000).unwrap();
+        refreshed.poll_outgoing();
+        let actions = refreshed.poll(T0 + SCREEN_KEEPALIVE_INTERVAL_US);
+        assert!(actions.is_empty());
+        assert!(refreshed.poll_outgoing().is_empty());
+    }
+
+    #[test]
+    fn malformed_datagrams_bump_rejection_counter_without_protocol_events() {
+        let mut channel = make_channel();
+
+        // type=4 未定义。
+        let unknown_type = raw_header(4, AGENT_ID, 0, 0, 1);
+        // 长度 17，连头都不够。
+        let too_short = vec![0u8; SCREEN_UDP_HEADER_LEN - 1];
+        // frag_cnt = 0。
+        let zero_fragments = raw_header(0, AGENT_ID, 0, 0, 0);
+        // frag_idx = 5 但 frag_cnt = 5，越界。
+        let index_out_of_range = raw_header(0, AGENT_ID, 0, 5, 5);
+
+        for datagram in [&unknown_type, &too_short, &zero_fragments, &index_out_of_range] {
+            let actions = channel.on_datagram(datagram, T0);
+            assert!(actions.is_empty());
+        }
+        assert_eq!(channel.stats().datagrams_rejected, 4);
+        assert_eq!(channel.stats().datagrams_received, 0);
+    }
+}
