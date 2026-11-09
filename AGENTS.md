@@ -19,7 +19,7 @@ compatibility is maintained.
 1. **master UI** — Tauri 2 + React/TS UI client replaces the egui client; it connects to the standalone teamserver (`red-cell` binary, untouched) over REST + WebSocket. No embedding.
 2. **Four views** — sessions / interactive terminal / file browser / screenshots wired to live teamserver data.
 
-**Deferred to v0.4 (user decision 2026-10-19):** UDP media channel (UdpChannelMux + FEC unreliable lane + keepalive, ROADMAP 5.3/5.4), reliable lane (NACK + file CRC32), smartsr UDP relay (ROADMAP S10). Current scope is the HTTP(S) control plane only.
+UDP 媒体通道已在 M1 进入实现（以 `docs/PLAN-SMARTLINK-V1.md` 与 `docs/SCREEN-STREAM-PROTOCOL.md` 为准，`UdpChannelMux + FEC(K=8,M=1..4) unreliable lane + NACK reliable lane + 10s keepalive`），smartsr UDP relay 仍推迟。
 
 **New VM setup?** See [docs/setup.md](docs/setup.md) for install steps.
 

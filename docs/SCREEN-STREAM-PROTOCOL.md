@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1–S11 已实现并完成端到端验收（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点 + master 本机回环代理与 WebCodecs 解码上屏 + agent 侧 2590 推流与失效退避 + WTS 会话状态看门狗）。2026-10-24 实测 1080×2284 / 29.87–30.75 fps / dropped=0，会话断开恢复后自动重建采集管线；详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md)**
+> 状态：**S1–S11 已实现并完成端到端验收（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点 + master 本机回环代理与 WebCodecs 解码上屏 + agent 侧 2590 推流与失效退避 + WTS 会话状态看门狗）。2026-10-24 实测 1080×2284 / 29.87–30.75 fps / dropped=0，会话断开恢复后自动重建采集管线；详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md)**  **M1 新增：UDP 数据面实现中**（2590 载荷 UDP 端点扩展、UDP 数据报 / FEC / NACK / 保活、teamserver UDP 监听与端口公告，契约见 §10–§12）。
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -386,3 +386,233 @@ AMD 硬件编码器是 High（`avc1.64xxxx`），MF 软件 MFT 是 Main（`avc1.
 
 **已知限制（留给 S11）**：`request_keyframe` 在阶段 1a 仍是空操作，弱网丢关键帧
 后只能等编码器下一个 GOP（当前 600 帧 ≈ 20 秒）；端到端延迟与丢帧率没有实测数据。
+
+
+---
+
+## 10. 2590 载荷扩展格式（权威契约）
+
+M1 起，`CommandScreenStream = 2590` 的 payload 首字节仍是 action，后续可选携带
+agent 应推流到的 UDP 端点。本节是 master → teamserver → agent 的**唯一权威契约**；
+Specter / Phantom 的解析实现与 master 的组包逻辑都必须以此为准。
+
+| 偏移 | 长度 | 字段 | 含义 |
+|---|---|---|---|
+| 0 | 1 | `action` | `1` = start（开始推流），`0` = stop（停止推流） |
+| 1 | 2 | `udp_port` | 仅当 `len >= 3` 存在；u16 **大端**；合法范围 `1..=65535` |
+| 3 | 1 | `host_len` | 仅当 `len >= 4` 存在；`host` 的 UTF-8 **字节数**，上限 255 |
+| 4 | `host_len` | `host` | UTF-8 主机名（IP 或域名），不含端口 |
+
+解析规则按 payload 长度分档：
+
+| 条件 | 行为 |
+|---|---|
+| `len == 1` | 旧行为：agent 回退到自身回连地址（回调对端 IP）+ 端口 `2601` |
+| `len >= 3` | 读取 `bytes[1..3]` 作为 `udp_port`（u16 大端） |
+| `len >= 4` | 读取 `bytes[3]` 作为 `host_len`，再读 `bytes[4..4+host_len]` 作为 `host` |
+| `len == 2` | 端点字段不完整，回退旧行为（回连地址 + 2601） |
+| `4 + host_len > len` | host 字段被截断，host 不可用；端口仍合法时只使用端口 |
+| `udp_port` 不在 `1..=65535`（含 0） | 整个端点视为非法，回退旧行为 |
+| `host_len > 255` | 线格式不可能出现（`host_len` 只有 1 字节）；master 组包侧超长时丢弃 host、仅保留端口 |
+| `host_len == 0` | 等价于「未指定主机」，agent 使用回连地址，端口仍可生效 |
+
+约束：
+
+- `host_len` 是 **UTF-8 字节数**，不是字符数；中文域名或非 ASCII 主机名按字节计。
+- stop（`action = 0`）忽略后续端点字段，只执行停止动作。
+- master 在 `normalizeScreenUdpEndpoint()` 层把非法端点收敛成 `undefined`，最终发单字节 `0x01`（旧行为），保证新旧组件互通；`buildScreenStreamPayload()` 只在调用方绕过该层、直接传入非法端口时抛 `RangeError`，属编程错误而非运行时输入。
+- 旧 agent 只读 `payload[0]`，因此新 master 携带扩展字段对旧 agent 安全（多余字节被忽略）。
+- 多余尾部字节一律忽略，为后续扩展留余地。
+
+实现位置：
+
+- master 组包：`master/src/lib/screenStreamCommand.ts` — `buildScreenStreamPayload()`、`normalizeScreenUdpEndpoint()`；常量 `SCREEN_UDP_PORT_MIN = 1`、`SCREEN_UDP_PORT_MAX = 65535`（两者导出）、`SCREEN_UDP_HOST_MAX_BYTES = 255`（文件内常量，未导出）。
+- Specter 解析：`agent/specter/src/agent/screen_bridge.rs` — `SCREEN_ACTION_START = 1`、`SCREEN_ACTION_STOP = 0`、`parse_screen_action()`；当前只读取首字节，扩展端点解析与 UDP 发送**实现中**。
+
+---
+
+## 11. UDP 数据报结构速查
+
+本节所有数字均从 `common/src/screen/` 下的常量核对得出，不凭记忆填写；
+改动这些常量时必须同步改本节。
+
+### 11.1 两个头别混：SCM1 是 HTTP 帧头，UDP 头是 18 字节
+
+| 头 | 长度 | 所在层 | 字节序 | 定义位置 |
+|---|---|---|---|---|
+| SCM1 单帧头 | 26 字节 | HTTP 回调 payload 内部 | 小端 | `common/src/demon/screen_stream.rs` |
+| UDP 数据报头 | 18 字节 | UDP 数据报最前 | 大端 | `common/src/screen/udp_header.rs` |
+
+**SCM1 单帧头（26 字节，小端）**与 §3 一致：
+
+| 偏移 | 长度 | 字段 | 说明 |
+|---|---|---|---|
+| 0 | 4 | `magic` | `SCM1`（`0x53434D31`） |
+| 4 | 4 | `frame_seq` | 帧序号，从 0 单调递增 |
+| 8 | 8 | `capture_ts_us` | 采集时刻（微秒，QPC 相对基准） |
+| 16 | 1 | `flags` | bit0 = IDR 关键帧 |
+| 17 | 1 | `reserved` | 必须为 0 |
+| 18 | 2 | `fragment_index` | 分片下标，0 起 |
+| 20 | 2 | `fragment_total` | 本帧总分片数，≥ 1 |
+| 22 | 4 | `payload_len` | 本片负载字节数 |
+| 26 | N | `payload` | H.264 Annex-B 码流片段 |
+
+### 11.2 UDP 数据报头（18 字节，大端）
+
+| 偏移 | 长度 | 字段 | 说明 |
+|---|---|---|---|
+| 0 | 1 | `type` | `0`=data、`1`=nack、`2`=idr_req、`3`=keepalive |
+| 1 | 1 | `flags` | bit0=IDR（`0x01`）、bit1=last_frag（`0x02`）、bit2=retransmit（`0x04`） |
+| 2 | 2 | `reserved` | 发送端写 0，接收端忽略 |
+| 4 | 4 | `agent_id` | **明文**，用于查找该 agent 的密钥 |
+| 8 | 4 | `frame_seq` | **明文** |
+| 12 | 2 | `frag_idx` | 分片下标 |
+| 14 | 2 | `frag_cnt` | 本帧分片总数 |
+| 16 | 2 | `reserved2` | 发送端写 0，接收端忽略 |
+| 18 | N | `payload` | 密文，单包 ≤ 1200 字节 |
+
+常量与约束：
+
+| 常量 | 值 | 说明 |
+|---|---|---|
+| `SCREEN_UDP_HEADER_LEN` | 18 | 头长度（字节） |
+| `SCREEN_UDP_MAX_PAYLOAD` | 1200 | 单包密文上限（字节） |
+| `SCREEN_UDP_MAX_DATAGRAM_LEN` | 1218 | 单包总长上限（18 + 1200） |
+| `SCREEN_UDP_MAX_FRAGMENTS` | 65536 | 分片下标上限（`frag_idx < 65536` 断言） |
+
+前 16 字节（含 `agent_id`、`frame_seq`）必须明文：接收端要先读 `agent_id`
+才能取密钥解密 payload，这是设计约束不是疏漏。
+
+### 11.3 控制报类型与载荷
+
+| type | 名称 | flags | 载荷 | 用途 |
+|---|---|---|---|---|
+| 0 | data | 见位定义 | 密文分片 ≤ 1200 B | H.264 码流分片 |
+| 1 | nack | 0 | `[round u8][count u8][frag_idx u16 BE] × count` | 请求重传缺失分片 |
+| 2 | idr_req | 0 | `[last_idr_seq u32 BE]`（4 字节） | 请求新的关键帧 |
+| 3 | keepalive | 0 | 空 | 保活心跳 |
+
+控制报的固定头字段：`type` 按上表，`flags = 0`，`frag_idx = 0`，
+`frag_cnt = 1`；`frame_seq` 对 NACK / IDR 请求指向目标帧。
+
+控制报载荷同样走 `seal()` 加密（头保持明文），上表「载荷」栏写的是解密后的明文结构。
+
+### 11.4 FEC（前向纠错）
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 有限域 | GF(256)，本原多项式 `0x011D` | `fec.rs` |
+| 帧长前缀 | 4 字节 u32 大端（原文长度，用于裁掉末片填充） | `fec.rs` |
+| P 帧默认 | `RS(11,2)`，13 片，带宽 +181‰（约 +18%） | `fec.rs` |
+| P 帧激进 | `RS(11,3)`，带宽 +27% | `fec.rs` |
+| I 帧默认 | `RS(104,21)`，125 片，带宽 +201‰（约 +20%） | `fec.rs` |
+| I 帧激进 | `RS(104,31)`，带宽 +30% | `fec.rs` |
+| 参数上限 | `k + m ≤ 255`，单片 ≤ 1200 B | `fec.rs` |
+| 顺序 | 明文分片 → FEC 编码 → AES-CTR 逐包 → UDP | §4.2 |
+| 自适应 | 丢包 EMA 平滑权重 1/8，≥ 30‰（3%）切激进 | `FecAdaptor` |
+
+**注意**：ROADMAP 5.3 里的 `K=8, M=1..4` 是早期通用描述，与当前实现不一致；
+实现以 `common/src/screen/fec.rs` 的 `FecProfile` 常量为准。
+
+### 11.5 NACK（重传兜底）
+
+| 项 | 值 |
+|---|---|
+| 最大缺失片数 | 64（`SCREEN_NACK_MAX_MISSING`） |
+| 最大轮数 | 1（`SCREEN_NACK_MAX_ROUNDS`） |
+| 载荷头 | 2 字节（`round` u8 + `count` u8） |
+| 表项 | 2 字节（`frag_idx` u16 大端） |
+| 触发条件 | 只有 FEC 解不出的帧才进 NACK |
+
+### 11.6 IDR 请求
+
+| 项 | 值 |
+|---|---|
+| 报类型 | `type = 2` |
+| 载荷 | 4 字节 `last_idr_seq`（u32 大端） |
+| 哨兵值 | `u32::MAX` 表示「从未请求过」 |
+| 退避 | 200 ms（1 RTT，`SCREEN_IDR_REQUEST_BACKOFF_US`） |
+| 上限 | 3 次（`SCREEN_IDR_REQUEST_MAX_ATTEMPTS`） |
+
+### 11.7 保活与判死
+
+| 项 | 值 |
+|---|---|
+| 心跳类型 | `type = 3`，空载荷 |
+| 发送间隔 | 10 秒（`SCREEN_KEEPALIVE_INTERVAL_US = 10_000_000`） |
+| 补心跳规则 | 期间发过任意数据报就顺延，有流量时不额外补心跳 |
+| 判死阈值 | 连续 3 个间隔（30 秒，`SCREEN_KEEPALIVE_TIMEOUT_US`）收不到对端任何数据报 |
+| 时钟来源 | 调用方传入单调微秒 `now_us`，纯数据层不读系统时钟 |
+
+### 11.8 重组时限与通道容量
+
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `SCREEN_FRAME_DECODE_DEADLINE_US` | 30 ms | 收齐或超时后尝试 FEC 解码 |
+| `SCREEN_FRAME_DROP_TIMEOUT_US` | 200 ms | 帧重组超时后丢弃 |
+| `SCREEN_REASSEMBLY_MAX_PENDING_FRAMES` | 8 | 同时挂起的帧上限 |
+| `SCREEN_REASSEMBLY_MAX_SHARDS` | 256 | 单帧分片上限 |
+| `SCREEN_CHANNEL_POLL_TICK_US` | 5 ms | 通道状态机推进节拍 |
+| `SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS` | 512 | 发送队列深度上限 |
+| `SCREEN_CHANNEL_COMPLETED_MEMORY` | 32 | 已完成帧记录数 |
+| `SCREEN_CHANNEL_MAX_FRAME_NOTES` | 32 | 每帧备注上限 |
+| `SCREEN_UDP_RECV_BUFFER_LEN` | 2048 B | 收包缓冲 |
+| `SCREEN_TRANSPORT_MIN_WAIT_US` / `MAX_WAIT_US` | 1 ms / 1 s | 单拍等待区间 |
+
+### 11.9 加密与计数器
+
+| 项 | 值 |
+|---|---|
+| 算法 | AES-256-CTR，仅加密 payload，头保持明文 |
+| 密钥 | `HKDF-SHA256(salt = "screen-udp", info = agent_id 的 4 字节大端, ikm = 会话密钥)` |
+| IV | 8 字节 nonce 放在 IV 低 64 位，`block_offset = 0` |
+| 计数器 | `ctr_nonce(frame_seq, frag_idx) = (frame_seq << 16) | frag_idx`，每包唯一 |
+| 断言 | `frag_idx < 65536`，`frame_seq` 会话内单调 |
+| 重传 | 只置 `retransmit` 位，**不重新加密** |
+
+---
+
+## 12. teamserver 端口配置（实现中）
+
+以下配置项是并行 agent 正在落地的契约，当前标注为**实现中**；合入前以
+`teamserver/src/main.rs`、`teamserver/src/screen_udp.rs`、`teamserver/src/api/health.rs`
+的实际代码为准。
+
+### 12.1 监听与公告
+
+| 配置 | 类型 | 默认值 | 优先级 | 说明 |
+|---|---|---|---|---|
+| `SCREEN_UDP_BIND` | 环境变量 | `0.0.0.0:2601` | CLI `--screen-udp-bind` > 环境变量 > 默认 | UDP 监听地址；非法值记 warn 并回退默认 |
+| `SCREEN_UDP_ADVERTISE_HOST` | 环境变量 | 空串 | CLI `--screen-udp-advertise-host` > 环境变量 > 默认 | 公告给 agent 的主机名；空串表示 master 复用当前 HTTP(S) 连接主机名 |
+
+补充规则：
+
+- 端口 `2601` 定义在 `teamserver/src/screen_udp.rs` 的 `DEFAULT_SCREEN_UDP_PORT`。
+- 绑定端口配置为 `0` 时，由系统分配临时端口，绑定成功后用
+  `set_screen_udp_advertised_port()` 回写真实端口，健康接口返回的是真实端口。
+- 公告主机在 `trim` 后为空即视为空串，不做 DNS 解析。
+- 进程内只跑一条屏幕流 UDP 监听；端点信息是进程级单例。
+
+### 12.2 状态接口新增字段
+
+`GET /api/v1/health` 新增两个字段，供 master 组装 2590 扩展载荷：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `screen_udp_port` | `u16` | 当前公告端口；绑定 0 端口时是系统分配的真实端口 |
+| `screen_udp_host` | `String` | 公告主机；空串表示复用当前 HTTP(S) 连接主机名 |
+
+master 侧消费：
+
+- `master/src/lib/useServerStatus.ts` 读取 `health.screen_udp_port ?? null` 与 `health.screen_udp_host ?? null`。
+- `master/src/pages/Screen.tsx` 把 `screenUdpEndpoint` 传给 `startScreenStream()`；
+  端点缺失或非法时 agent 回落旧行为（回连地址 + 2601）。
+
+### 12.3 资源与回收
+
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `SCREEN_UDP_MAX_TRACKED_AGENTS` | 256 | 同时跟踪的 agent 上限，超出后新包丢弃并记日志 |
+| `SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US` | 60 秒 | 通道空闲多久后释放（心跳 10 s、判死 30 s，再留 3 个周期余量） |
+
+---
