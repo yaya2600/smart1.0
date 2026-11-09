@@ -326,10 +326,11 @@ fn handle_client_text(text: &str, agent_id: u32) -> bool {
     };
 
     match value.get("type").and_then(Value::as_str) {
-        // 阶段 1a 还没有从 teamserver 到编码器的反向控制通道，先接受请求
-        // 但不动作；阶段 2 的 UDP 通道会把它映射成 IDR 请求。
+        // 只在进程级表里登记一次请求，不阻塞 WS 读循环、不碰网络；
+        // 真正的 IDR 数据报由 UDP 循环在下一拍取走后发出。
         Some("request_keyframe") => {
-            debug!(%agent_id, "screen websocket received request_keyframe (not wired in phase 1a)");
+            ScreenFrameHub::global().request_keyframe(agent_id);
+            debug!(%agent_id, "screen websocket registered an idr request");
             false
         }
         Some("close") => true,

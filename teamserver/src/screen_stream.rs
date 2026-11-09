@@ -124,11 +124,40 @@ impl AgentChannel {
     }
 }
 
+/// 待处理关键帧请求的最长保留时间，单位微秒（5 秒）。
+///
+/// 操作员经 WS 登记后由 UDP 循环每拍取走，正常 1 秒内就会消费。超过
+/// 5 秒仍未取走说明该 agent 没有存活的 UDP 通道：新会话的第一帧本来就
+/// 是 IDR，丢掉请求不影响画面恢复。设 TTL 还防止伪造 agent_id 把待处理
+/// 表撑满后永久挡住真实请求。
+const SCREEN_KEYFRAME_REQUEST_TTL_US: u64 = 5_000_000;
+
+/// 待处理关键帧请求表的上限（条目数）。
+///
+/// 与 UDP 通道表上限 `SCREEN_UDP_MAX_TRACKED_AGENTS` 同一数量级：
+/// 正常操作员远达不到这个量，超过后新请求只记 debug 并丢弃，
+/// 避免异常调用把进程内存撑大。
+const SCREEN_KEYFRAME_REQUEST_MAX_PENDING: usize = 256;
+
+/// 一条等待 UDP 循环取走的操作员关键帧请求。
+#[derive(Debug, Clone, Copy)]
+struct KeyframeRequest {
+    /// 该 agent 累计的请求代际号，从 1 开始；重复请求只递增，不新增条目。
+    generation: u64,
+    /// 最近一次登记的单调微秒时刻，用来判断 TTL 是否过期。
+    requested_at_us: u64,
+}
+
 /// 屏幕帧通道。克隆成本很低（内部共享同一个 `Arc`）。
 #[derive(Clone, Debug)]
 pub struct ScreenFrameHub {
     /// 按 agent 分组的通道表。
     channels: Arc<Mutex<HashMap<u32, AgentChannel>>>,
+    /// 操作员通过 WS 登记、等待 UDP 循环取走的关键帧请求。
+    ///
+    /// 单独一张表而不是挂在 [`AgentChannel`] 上：请求可能在 agent 的
+    /// UDP 通道建立之前就到达，挂在通道上会被直接丢掉。
+    keyframe_requests: Arc<Mutex<HashMap<u32, KeyframeRequest>>>,
     /// 进程/实例启动时刻，用来生成单调微秒时间戳。
     started_at: Instant,
 }
@@ -143,7 +172,11 @@ impl ScreenFrameHub {
     /// 新建一个独立通道，测试用；生产路径应使用 [`Self::global`]。
     #[must_use]
     pub fn new() -> Self {
-        Self { channels: Arc::new(Mutex::new(HashMap::new())), started_at: Instant::now() }
+        Self {
+            channels: Arc::new(Mutex::new(HashMap::new())),
+            keyframe_requests: Arc::new(Mutex::new(HashMap::new())),
+            started_at: Instant::now(),
+        }
     }
 
     /// 返回进程级全局通道。
@@ -228,6 +261,10 @@ impl ScreenFrameHub {
     /// 若保留上一轮的 `highest_seq_seen`，新帧会全部被判为陈旧而丢弃。
     /// 这里只复位流会话状态：`sender` 与订阅者保持不动，前端无需重连；
     /// 累计统计保留，便于观察整个 teamserver 生命周期的总吞吐。
+    ///
+    /// 这里**不**复位待处理的操作员关键帧请求：请求可能在 UDP 通道建立
+    /// 之前就登记，复位会把它在通道刚建好的瞬间丢掉。待处理请求的生命
+    /// 周期由 TTL 与 [`Self::forget_agent`] 管理。
     pub fn reset(&self, agent_id: u32) {
         let mut channels = self.lock_channels();
         if let Some(channel) = channels.get_mut(&agent_id) {
@@ -240,8 +277,77 @@ impl ScreenFrameHub {
     ///
     /// agent 下线时调用，避免长期运行后 `channels` 里堆积已经不会再来的 ID。
     pub fn forget_agent(&self, agent_id: u32) {
-        let mut channels = self.lock_channels();
-        channels.remove(&agent_id);
+        {
+            let mut channels = self.lock_channels();
+            channels.remove(&agent_id);
+        }
+        // 待处理请求是进程级表，必须跟着清：agent 已下线，请求不会再有人消费，
+        // 留着只会占表位。
+        self.lock_keyframe_requests().remove(&agent_id);
+    }
+
+    /// 登记一次操作员关键帧（IDR）请求。
+    ///
+    /// WS 文本帧 `request_keyframe` 走这里。方法只写内存表，不阻塞、不碰
+    /// 网络，可以在 WS 读循环里直接调用。同一 agent 的重复请求合并成一条，
+    /// 只递增代际号，避免前端连点让 UDP 循环连续重置通道。
+    pub fn request_keyframe(&self, agent_id: u32) {
+        let now_us = self.now_us();
+        let mut pending = self.lock_keyframe_requests();
+        // 先清过期条目：伪造 agent_id 最多占用表位到 TTL 到期，不会永久挡住
+        // 真实请求。
+        pending.retain(|_, request| {
+            now_us.saturating_sub(request.requested_at_us) < SCREEN_KEYFRAME_REQUEST_TTL_US
+        });
+
+        if let Some(request) = pending.get_mut(&agent_id) {
+            request.generation = request.generation.saturating_add(1);
+            request.requested_at_us = now_us;
+            debug!(
+                %agent_id,
+                generation = request.generation,
+                "screen keyframe request coalesced"
+            );
+            return;
+        }
+
+        if pending.len() >= SCREEN_KEYFRAME_REQUEST_MAX_PENDING {
+            debug!(
+                %agent_id,
+                max = SCREEN_KEYFRAME_REQUEST_MAX_PENDING,
+                "screen keyframe request dropped: pending table full"
+            );
+            return;
+        }
+
+        pending.insert(agent_id, KeyframeRequest { generation: 1, requested_at_us: now_us });
+        debug!(%agent_id, "screen keyframe request registered");
+    }
+
+    /// 取出并清除指定 agent 的待处理关键帧请求。
+    ///
+    /// UDP 循环每拍对每个通道调用一次：返回 `true` 表示自上次取出后至少
+    /// 有一条新请求（多次请求已合并），调用方随即发送 IDR 请求。没有对应
+    /// UDP 通道时请求会保留到被取走或 TTL 到期。
+    #[must_use]
+    pub fn take_keyframe_request(&self, agent_id: u32) -> bool {
+        self.take_keyframe_request_at(agent_id, self.now_us())
+    }
+
+    /// [`Self::take_keyframe_request`] 的显式时刻版本，便于测试 TTL 行为。
+    fn take_keyframe_request_at(&self, agent_id: u32, now_us: u64) -> bool {
+        let mut pending = self.lock_keyframe_requests();
+        // `KeyframeRequest` 是 `Copy`，先取值再删表，避免同时持有可变借用。
+        let Some(request) = pending.get(&agent_id).copied() else {
+            return false;
+        };
+        // 无论是否过期都要移除：过期条目不能一直占着表位。
+        pending.remove(&agent_id);
+        if now_us.saturating_sub(request.requested_at_us) < SCREEN_KEYFRAME_REQUEST_TTL_US {
+            return true;
+        }
+        debug!(%agent_id, "screen keyframe request expired before a udp channel consumed it");
+        false
     }
 
     /// 当前单调微秒读数。
@@ -253,6 +359,11 @@ impl ScreenFrameHub {
     /// 加锁；锁中毒时取回内部数据继续运行（统计通道不应该因一次 panic 失效）。
     fn lock_channels(&self) -> MutexGuard<'_, HashMap<u32, AgentChannel>> {
         self.channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 加锁待处理请求表，锁风格与 [`Self::lock_channels`] 保持一致。
+    fn lock_keyframe_requests(&self) -> MutexGuard<'_, HashMap<u32, KeyframeRequest>> {
+        self.keyframe_requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -421,5 +532,65 @@ mod tests {
         let frame = subscription.recv().await.expect("坏帧之后仍应收到正常帧");
         assert_eq!(frame.frame_seq, 0);
         assert_eq!(hub.stats(agent_id).malformed_frames, 1);
+    }
+
+    /// 一次操作员请求只能被 UDP 循环消费一次，避免同一拍重复发 IDR。
+    #[test]
+    fn keyframe_request_is_consumed_once() {
+        let hub = ScreenFrameHub::new();
+        let agent_id = 0x1010_2020;
+
+        assert!(!hub.take_keyframe_request(agent_id), "未登记时不应命中");
+        hub.request_keyframe(agent_id);
+        assert!(hub.take_keyframe_request(agent_id), "首次取出应命中");
+        assert!(!hub.take_keyframe_request(agent_id), "同一请求只能消费一次");
+    }
+
+    /// 同一 agent 的重复登记合并成一条，只消费一次。
+    #[test]
+    fn repeated_keyframe_requests_coalesce_into_one() {
+        let hub = ScreenFrameHub::new();
+        let agent_id = 0x3030_4040;
+
+        hub.request_keyframe(agent_id);
+        hub.request_keyframe(agent_id);
+        hub.request_keyframe(agent_id);
+        assert!(hub.take_keyframe_request(agent_id), "合并后的请求仍应命中");
+        assert!(!hub.take_keyframe_request(agent_id), "合并后也只消费一次");
+    }
+
+    /// 超过 TTL 仍未取走的请求视为过期，取出时不命中并清掉条目。
+    #[test]
+    fn expired_keyframe_request_is_discarded() {
+        let hub = ScreenFrameHub::new();
+        let agent_id = 0x5050_6060;
+
+        hub.request_keyframe(agent_id);
+        let after_ttl = hub.now_us() + SCREEN_KEYFRAME_REQUEST_TTL_US;
+        assert!(!hub.take_keyframe_request_at(agent_id, after_ttl), "TTL 到期后不应再交付");
+        // 过期条目已被移除，后续正常时刻也不应命中。
+        assert!(!hub.take_keyframe_request(agent_id));
+    }
+
+    /// agent 下线时待处理请求一并清理，避免表无界增长。
+    #[test]
+    fn forget_agent_clears_pending_keyframe_request() {
+        let hub = ScreenFrameHub::new();
+        let agent_id = 0x7070_8080;
+
+        hub.request_keyframe(agent_id);
+        hub.forget_agent(agent_id);
+        assert!(!hub.take_keyframe_request(agent_id), "forget_agent 后不能残留请求");
+    }
+
+    /// 新 UDP 通道建立时的 reset 不能丢掉已登记请求（无通道时保留语义）。
+    #[test]
+    fn reset_keeps_pending_keyframe_request() {
+        let hub = ScreenFrameHub::new();
+        let agent_id = 0x9090_A0A0;
+
+        hub.request_keyframe(agent_id);
+        hub.reset(agent_id);
+        assert!(hub.take_keyframe_request(agent_id), "reset 只复位流会话状态，不丢待处理请求");
     }
 }

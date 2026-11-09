@@ -255,7 +255,8 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
             prune_idle_entries(&mut entries, hub, now_us);
 
             // 每拍推进所有通道：先 poll（产 NACK / 心跳 / 超时事件），
-            // 再发发件箱，最后处理事件——事件本身可能再生成待发包（IDR）。
+            // 再发发件箱，处理事件与操作员请求——两者都可能再生成待发包
+            // （IDR），最后统一抽干发件箱。
             for entry in entries.values_mut() {
                 let agent_id = entry.channel.agent_id();
                 let cycle = poll_cycle(&mut entry.channel, now_us);
@@ -263,6 +264,9 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                 for action in cycle.actions {
                     handle_action(entry, action, hub, now_us);
                 }
+                // 操作员请求排在自动事件之后、最后一次 poll_outgoing 之前：
+                // 这样同一拍就能把新入队的 IDR 数据报发出去。
+                consume_operator_idr_request(entry, hub, now_us);
                 let outgoing = entry.channel.poll_outgoing();
                 send_datagrams(&socket, entry.peer, agent_id, outgoing).await;
             }
@@ -500,6 +504,53 @@ fn handle_action(
         ChannelAction::ProtocolError { error } => {
             // 可恢复错误：记日志但不终止会话，靠 NACK / IDR 自愈。
             warn!(%agent_id, ?error, "screen udp protocol error");
+        }
+    }
+}
+
+/// 消费操作员经 WS 登记的关键帧请求。
+///
+/// 返回 `true` 表示已把 IDR 请求排进该通道的发件箱。WS 侧只登记内存
+/// 状态，真正的协议动作放在 UDP 循环里做：只有这里持有可变的通道句柄，
+/// 才能安全地重置状态并向发件箱入队。
+///
+/// 边界语义：登记请求时该 agent 可能还没有 UDP 通道，请求会留在
+/// [`ScreenFrameHub`] 里等通道建立后的下一拍被取走（最长
+/// `SCREEN_KEYFRAME_REQUEST_TTL_US`）；`forget_agent` 或 TTL 到期会清除。
+#[must_use]
+fn consume_operator_idr_request(
+    entry: &mut AgentUdpEntry,
+    hub: &ScreenFrameHub,
+    now_us: u64,
+) -> bool {
+    let agent_id = entry.channel.agent_id();
+    if !hub.take_keyframe_request(agent_id) {
+        return false;
+    }
+
+    // 与丢帧恢复路径同样的坑：`send_idr_request` 以「下一帧序号」为目标
+    // 并做同帧去重，而 teamserver 从不 `send_frame`，`next_send_seq` 恒
+    // 为 0。不先 reset，第二次操作员请求起就永远返回 false。
+    // 重置会清空在途分片与发件箱：操作员主动要新关键帧，旧内容被 IDR
+    // 取代是预期行为，且此刻本拍的自动 outgoing 已经发完。
+    entry.channel.reset(now_us);
+    match entry.channel.send_idr_request(now_us) {
+        Ok(true) => {
+            // 操作员显式请求代表人工意图，重置自动恢复的追问计数，
+            // 让后续丢帧仍可重新走满一轮退避；通道自身的 200 ms 退避
+            // 仍是最终闸门。
+            entry.idr_attempts = 0;
+            entry.idr_backoff_until_us = 0;
+            info!(%agent_id, "operator idr request queued");
+            true
+        }
+        Ok(false) => {
+            debug!(%agent_id, "operator idr request refused by channel state");
+            false
+        }
+        Err(error) => {
+            warn!(%agent_id, %error, "operator idr request failed");
+            false
         }
     }
 }
@@ -811,5 +862,49 @@ mod tests {
 
         assert!(entries.contains_key(&alive), "仍在活跃窗口内的通道不能释放");
         assert!(!entries.contains_key(&stale), "超时通道必须释放");
+    }
+
+    /// 操作员登记的关键帧请求由 UDP 循环取走，并真正排出一个 IDR 数据报。
+    #[test]
+    fn operator_keyframe_request_is_forwarded_as_idr_request() {
+        let hub = ScreenFrameHub::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+
+        // 未登记时不能凭空发请求。
+        assert!(!consume_operator_idr_request(&mut entry, &hub, T0_US));
+        assert!(entry.channel.poll_outgoing().is_empty());
+
+        hub.request_keyframe(AGENT_ID);
+        assert!(
+            consume_operator_idr_request(&mut entry, &hub, T0_US),
+            "登记后应把 IDR 请求排进发件箱"
+        );
+        let outgoing = entry.channel.poll_outgoing();
+        assert_eq!(outgoing.len(), 1, "一次操作员请求只应产生一个 IDR 数据报");
+        assert_eq!(datagram_type(&outgoing[0]), ScreenUdpDatagramType::IdrRequest);
+
+        // 同一请求已被消费，下一拍不能重复发。
+        assert!(!consume_operator_idr_request(&mut entry, &hub, T0_US));
+        assert!(entry.channel.poll_outgoing().is_empty());
+    }
+
+    /// 操作员请求不受自动丢帧恢复的次数上限与退避窗口限制。
+    #[test]
+    fn operator_keyframe_request_bypasses_auto_recovery_throttle() {
+        let hub = ScreenFrameHub::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+        entry.idr_attempts = SCREEN_IDR_REQUEST_MAX_ATTEMPTS;
+        entry.idr_backoff_until_us = T0_US + SCREEN_IDR_REQUEST_BACKOFF_US;
+
+        hub.request_keyframe(AGENT_ID);
+        assert!(
+            consume_operator_idr_request(&mut entry, &hub, T0_US),
+            "操作员显式请求应绕过自动恢复的节流"
+        );
+        let outgoing = entry.channel.poll_outgoing();
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(datagram_type(&outgoing[0]), ScreenUdpDatagramType::IdrRequest);
+        assert_eq!(entry.idr_attempts, 0, "操作员请求后应重置自动追问计数");
+        assert_eq!(entry.idr_backoff_until_us, 0, "操作员请求后应解除自动退避");
     }
 }
