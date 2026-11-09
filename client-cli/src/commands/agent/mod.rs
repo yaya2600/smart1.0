@@ -21,6 +21,7 @@
 //! | `agent set-groups <id>` | `PUT /agents/{id}/groups` | replace group membership |
 //! | `agent task <id> --task-id` | `GET /agents/{id}/task-status?task_id=` | queue / dispatch / callback correlation |
 //! | `agent packet-ring <id>` | `GET /agents/{id}/debug/packet-ring` | last N raw frames (hex) |
+//! | `agent screen <id> --start/--stop` | `POST /agents/{id}/task` | Demon CommandID 2590 screen stream start/stop |
 
 pub(crate) mod exec;
 pub(crate) mod groups;
@@ -29,6 +30,7 @@ pub(crate) mod list;
 pub(crate) mod output_cmd;
 pub(crate) mod packet_ring;
 pub(crate) mod prune;
+pub(crate) mod screen;
 pub(crate) mod show;
 pub(crate) mod task;
 pub(crate) mod task_correlation;
@@ -52,6 +54,7 @@ use self::list::{list, watch_agents};
 use self::output_cmd::{fetch_output, take_cursor_reset_warning, watch_output};
 use self::packet_ring::fetch_packet_ring;
 use self::prune::prune;
+use self::screen::submit_screen_stream;
 use self::show::show;
 use self::task::fetch_task_status;
 use self::transfer::{download, upload};
@@ -162,6 +165,31 @@ pub async fn run(client: &ApiClient, fmt: &OutputFormat, action: AgentCommands) 
                         print_error(&e).ok();
                         e.exit_code()
                     }
+                }
+            }
+        }
+
+        AgentCommands::Screen { id, start, stop, host, port } => {
+            // clap 的 ArgGroup 已保证 --start / --stop 二选一；这里再兜底一次，
+            // 防止直接构造枚举时绕过解析层。
+            let result = if start {
+                submit_screen_stream(client, id, true, host.as_deref(), port).await
+            } else if stop {
+                submit_screen_stream(client, id, false, None, None).await
+            } else {
+                Err(CliError::InvalidArgs("agent screen requires --start or --stop".to_owned()))
+            };
+            match result {
+                Ok(data) => match print_success(fmt, &data) {
+                    Ok(()) => EXIT_SUCCESS,
+                    Err(e) => {
+                        print_error(&e).ok();
+                        e.exit_code()
+                    }
+                },
+                Err(e) => {
+                    print_error(&e).ok();
+                    e.exit_code()
                 }
             }
         }

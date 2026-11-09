@@ -264,3 +264,54 @@ impl TextRender for AgentGroupsInfo {
         }
     }
 }
+
+/// `agent screen` 的启动 / 停止动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenAction {
+    /// 启动：发送 action=1，可携带 UDP 端口与主机。
+    Start,
+    /// 停止：发送 action=0，载荷仅 1 字节。
+    Stop,
+}
+
+impl ScreenAction {
+    /// 返回 JSON / 文本输出使用的动作名称（`start` / `stop`）。
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+        }
+    }
+}
+
+/// `agent screen` 提交结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct ScreenStreamResult {
+    /// 目标 agent ID。
+    pub agent_id: AgentId,
+    /// 本次动作（start / stop）。
+    pub action: ScreenAction,
+    /// UDP 主机（仅 start 且显式给出时为 Some）。
+    pub host: Option<String>,
+    /// UDP 端口（仅 start 且显式给出时为 Some）。
+    pub port: Option<u16>,
+    /// Teamserver 分配的 job ID。
+    pub job_id: String,
+    /// 实际发送的 2590 载荷（base64），便于 AI 操作员核对字节。
+    pub payload_base64: String,
+}
+
+impl TextRender for ScreenStreamResult {
+    fn render_text(&self) -> String {
+        let host = self.host.as_deref().unwrap_or("-");
+        let port = self.port.map_or_else(|| "-".to_owned(), |value| value.to_string());
+        format!(
+            "screen {}  agent: {}  host: {host}  port: {port}  job: {}  payload: {}",
+            self.action.as_str(),
+            self.agent_id,
+            self.job_id,
+            self.payload_base64
+        )
+    }
+}

@@ -108,3 +108,71 @@ fn agent_help_has_exec_not_shell() {
     );
     assert!(names.iter().any(|n| n == "exec"), "expected agent exec subcommand; got {names:?}");
 }
+
+// ── agent screen（Demon 2590 屏幕流启停）CLI 解析 ─────────────────────────
+
+#[test]
+fn agent_screen_start_accepts_host_and_port() {
+    let cli = Cli::try_parse_from([
+        "red-cell-cli",
+        "agent",
+        "screen",
+        "abc123",
+        "--start",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "2601",
+    ])
+    .expect("agent screen --start --host --port must parse");
+    match cli.command {
+        Some(Commands::Agent { action: AgentCommands::Screen { start, stop, host, port, .. } }) => {
+            assert!(start, "--start must set the start flag");
+            assert!(!stop, "--stop must stay false when --start is used");
+            assert_eq!(host.as_deref(), Some("127.0.0.1"));
+            assert_eq!(port, Some(2601));
+        }
+        other => panic!("expected Agent::Screen, got {other:?}"),
+    }
+}
+
+#[test]
+fn agent_screen_stop_rejects_host_and_port() {
+    for args in [
+        vec!["red-cell-cli", "agent", "screen", "abc123", "--stop", "--port", "2601"],
+        vec!["red-cell-cli", "agent", "screen", "abc123", "--stop", "--host", "127.0.0.1"],
+    ] {
+        let err = Cli::try_parse_from(args).expect_err("--stop must reject host/port");
+        let message = err.to_string();
+        assert!(
+            message.contains("cannot be used with") || message.contains("--start"),
+            "unexpected error for --stop with host/port: {message}"
+        );
+    }
+}
+
+#[test]
+fn agent_screen_host_requires_port() {
+    let err = Cli::try_parse_from([
+        "red-cell-cli",
+        "agent",
+        "screen",
+        "abc123",
+        "--start",
+        "--host",
+        "127.0.0.1",
+    ])
+    .expect_err("--host without --port must be rejected");
+    assert!(err.to_string().contains("--port"), "expected missing --port error, got: {}", err);
+}
+
+#[test]
+fn agent_screen_requires_start_or_stop() {
+    let err = Cli::try_parse_from(["red-cell-cli", "agent", "screen", "abc123"])
+        .expect_err("agent screen must require --start or --stop");
+    let message = err.to_string();
+    assert!(
+        message.contains("--start") && message.contains("--stop"),
+        "expected action-group error, got: {message}"
+    );
+}

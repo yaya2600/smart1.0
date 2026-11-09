@@ -88,6 +88,42 @@ pub enum AgentCommands {
         since: Option<i64>,
     },
 
+    /// Start or stop the Demon UDP screen stream (Demon CommandID 2590).
+    ///
+    /// --start sends action=1; --port appends the UDP port (u16 big-endian);
+    /// --host appends a length-prefixed UTF-8 host (requires --port).
+    /// --stop sends action=0 with a 1-byte payload.
+    ///
+    /// Examples:
+    ///   red-cell-cli agent screen abc123 --start
+    ///   red-cell-cli agent screen abc123 --start --port 2601
+    ///   red-cell-cli agent screen abc123 --start --host 127.0.0.1 --port 2601
+    ///   red-cell-cli agent screen abc123 --stop
+    ///   red-cell-cli agent screen abc123 --start --port 2601 --output text
+    #[command(
+        verbatim_doc_comment,
+        group = clap::ArgGroup::new("screen_action")
+            .required(true)
+            .multiple(false)
+            .args(["start", "stop"])
+    )]
+    Screen {
+        /// Agent ID
+        id: AgentId,
+        /// 启动屏幕流（action=1）
+        #[arg(long)]
+        start: bool,
+        /// 停止屏幕流（action=0，载荷仅 1 字节）
+        #[arg(long)]
+        stop: bool,
+        /// UDP 主机（仅 --start，必须与 --port 同时给出；UTF-8 不超过 255 字节）
+        #[arg(long, requires_all = ["port", "start"], conflicts_with = "stop")]
+        host: Option<String>,
+        /// UDP 端口 1..=65535（仅 --start）
+        #[arg(long, requires = "start", conflicts_with = "stop")]
+        port: Option<u32>,
+    },
+
     /// Send a kill task to an agent and optionally wait for acknowledgement.
     ///
     /// By default, queues a CommandExit task on the teamserver for the agent
