@@ -150,6 +150,7 @@ impl SpecterAgent {
                     height = streamer.height(),
                     hardware = streamer.is_hardware(),
                     encoder = streamer.encoder_name(),
+                    bitrate_bps = streamer.bitrate_bps(),
                     "屏幕流已启动"
                 );
                 self.screen_stream = Some(streamer);
@@ -234,9 +235,11 @@ impl SpecterAgent {
                 udp.pump();
                 // 关键帧请求与发送失败累计必须在同一处取走：前者决定要不要补
                 // IDR，后者决定编码前是否该丢帧，两者都只对本拍有意义。
-                (udp.take_keyframe_request(), udp.send_failures())
+                (udp.take_keyframe_request(), Some(udp.send_failures()))
             }
-            None => (false, 0),
+            // 没有 UDP 通道时明确传 None：TCP 路径没有发送失败测点，
+            // 自适应码率必须关闭，不能把「无信号」当成链路健康。
+            None => (false, None),
         };
 
         let pump_result = match self.screen_stream.as_mut() {

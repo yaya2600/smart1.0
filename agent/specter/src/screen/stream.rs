@@ -102,6 +102,48 @@ const BACKPRESSURE_MAX_SKIP_US: u64 = 1_000_000;
 /// 30 fps 下 2 秒足够覆盖两次 IDR 编码，超过即视为请求失效。
 const KEYFRAME_REQUEST_TIMEOUT_US: u64 = 2_000_000;
 
+/// 自适应码率下限，单位 bit/s（1.5 Mbps）。
+///
+/// 1080p30 H.264 低于这个码率时文字界面已经难以辨认，再降就失去远程
+/// 操作价值；宁可少出几帧，也不能把画面压成马赛克。
+const SCREEN_MIN_BITRATE_BPS: u32 = 1_500_000;
+
+/// 自适应码率上限，单位 bit/s（12 Mbps）。
+///
+/// 1080p30 动态画面在 12 Mbps 下已接近视觉无损，继续提高只会加重
+/// 公网链路排队，不会让操作员看得更清楚。
+const SCREEN_MAX_BITRATE_BPS: u32 = 12_000_000;
+
+/// 每次升码率的乘数。
+///
+/// 取 1.1 是「慢升」：升得太快会把刚探测到的余量一次吃光，随后立刻
+/// 触发丢包再降回来，形成震荡。
+const BITRATE_RAISE_FACTOR: f64 = 1.1;
+
+/// 每次降码率的乘数。
+///
+/// 取 0.7 是「快降」：公网 RTT 常到 200 ms，等链路压力显现时队列里
+/// 已经积压了几十帧，降得不够快会让操作延迟持续数秒。
+const BITRATE_LOWER_FACTOR: f64 = 0.7;
+
+/// 码率评估周期。
+///
+/// 2 秒足够覆盖一次 RTT 200 ms 链路的多轮升降，又不会因为窗口太短
+/// 被单个丢包尖峰带偏。
+const BITRATE_EVAL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// 连续多少个「干净窗口」才允许升码率。
+///
+/// 取 2（约 4 秒）：单个窗口没有失败可能只是链路暂时空闲，不足以
+/// 证明还有带宽余量；连续两个干净窗口才升，避免升降来回震荡。
+const BITRATE_CLEAN_WINDOWS_BEFORE_RAISE: u8 = 2;
+
+/// 编码器按新码率重建失败后的冷却时间。
+///
+/// 重建失败通常是编码器 MFT 初始化失败（设备移除、会话被系统回收），
+/// 每 2 秒重试一次只会刷屏日志且没有成功可能，冷却 10 秒再试。
+const BITRATE_REBUILD_FAILURE_COOLDOWN: Duration = Duration::from_secs(10);
+
 /// 把累计耗时换算成「每帧平均毫秒数」；计数为 0 时返回 0，避免除零。
 fn average_ms(total: Duration, count: u64) -> f64 {
     if count == 0 {
@@ -344,9 +386,21 @@ fn build_components(
     capture: &CaptureBackend,
     force_software: bool,
 ) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
+    build_components_at_bitrate(capture, force_software, DEFAULT_BITRATE_BPS)
+}
+
+/// 按指定码率创建转换器与编码器。
+///
+/// 与 [`build_components`] 的唯一区别是码率可调，供自适应码率重建编码器
+/// 时复用；采集后端与软件/硬件编码的选择规则完全一致。
+fn build_components_at_bitrate(
+    capture: &CaptureBackend,
+    force_software: bool,
+    bitrate_bps: u32,
+) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
     let width = capture.width();
     let height = capture.height();
-    let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, DEFAULT_BITRATE_BPS);
+    let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, bitrate_bps);
 
     match capture {
         CaptureBackend::Dxgi(_) => {
@@ -625,6 +679,53 @@ pub struct ScreenStreamer {
     keyframe_requested: bool,
     /// 关键帧请求的发起时刻（微秒）；超时后清除 `keyframe_requested`。
     keyframe_requested_at_us: Option<u64>,
+    /// 当前编码码率，单位 bit/s；自适应评估只改这个值对应的编码器配置。
+    current_bitrate_bps: u32,
+    /// 上一次码率评估时刻；每 `BITRATE_EVAL_INTERVAL` 评估一次。
+    last_bitrate_eval: Instant,
+    /// 上一次码率评估时的传输层发送失败累计数，用于算窗口增量。
+    last_bitrate_send_failures: u64,
+    /// 上一次码率评估时的队列丢帧累计数，用于算窗口增量。
+    last_bitrate_dropped_frames: u64,
+    /// 上一次码率评估时的背压跳过累计拍数，用于算窗口增量。
+    last_bitrate_skips: u64,
+    /// 连续「干净窗口」计数：无发送失败、无队列丢帧、无背压跳过。
+    bitrate_clean_windows: u8,
+    /// 当前是否有可用的传输层压力测点（UDP 通道在运行）。
+    ///
+    /// TCP/2590 回调路径没有发送失败计数，无法区分「链路空闲」与
+    /// 「根本没有测点」；没有测点时必须关闭自适应，否则会盲目升到上限。
+    transport_signal_available: bool,
+}
+
+/// 一个码率评估窗口内的压力指标。
+///
+/// 全部取累计计数在窗口内的差值，避免长时间运行后早期数据稀释当前趋势。
+#[derive(Debug, Clone, Copy, Default)]
+struct BitrateWindow {
+    /// 窗口内 UDP 发送失败的数据报数。
+    send_failures: u64,
+    /// 窗口内因队列满被丢弃的帧数。
+    dropped_frames: u64,
+    /// 窗口内因链路背压跳过提交的拍数。
+    backpressure_skips: u64,
+}
+
+impl BitrateWindow {
+    /// 是否有明确压力：任意发送失败达到背压阈值、队列丢帧或背压跳过。
+    ///
+    /// 只数「已经丢东西」的信号，不把轻微失败当成压力，避免码率
+    /// 因为单个数据报抖动就下调。
+    fn is_pressured(&self) -> bool {
+        self.backpressure_skips > 0
+            || self.dropped_frames > 0
+            || self.send_failures >= SEND_FAILURE_BACKPRESSURE_DATAGRAMS
+    }
+
+    /// 是否为干净窗口：完全没有发送失败，也没有丢帧/背压跳过。
+    fn is_clean(&self) -> bool {
+        self.send_failures == 0 && self.dropped_frames == 0 && self.backpressure_skips == 0
+    }
 }
 
 impl ScreenStreamer {
@@ -710,6 +811,14 @@ impl ScreenStreamer {
             // 首帧已经请求 IDR，视为在途，第一次提交不会被背压判据拦下。
             keyframe_requested: true,
             keyframe_requested_at_us: Some(0),
+            current_bitrate_bps: DEFAULT_BITRATE_BPS,
+            last_bitrate_eval: now,
+            last_bitrate_send_failures: 0,
+            last_bitrate_dropped_frames: 0,
+            last_bitrate_skips: 0,
+            bitrate_clean_windows: 0,
+            // 首拍还没有收到 UDP 压力信号；`note_transport_pressure` 会刷新。
+            transport_signal_available: false,
         })
     }
 
@@ -766,6 +875,11 @@ impl ScreenStreamer {
         if !self.session_watch.is_active() {
             return Ok(Vec::new());
         }
+
+        // 自适应码率：根据上一个窗口的发送失败/丢帧/背压情况升降码率。
+        // 码率只能在编码器创建时写入（部分驱动在 SetOutputType 后就固化），
+        // 所以真正变更时走「只重建编码器」而不是每拍调参。
+        self.evaluate_bitrate_if_due();
 
         // 周期兜底：接收端可能因为丢包长期缺少参考帧，每 5 秒补一个 IDR。
         if self.throttle.request(now_us, ScreenKeyframeCause::PeriodicFallback) {
@@ -1208,6 +1322,132 @@ impl ScreenStreamer {
         self.keyframe_requested_at_us = Some(self.started.elapsed().as_micros() as u64);
     }
 
+    /// 按新码率只重建编码器，保留采集器、转换器与推流序号。
+    ///
+    /// 码控参数必须在编码器创建时写入，运行中修改会返回 `E_NOTIMPL`
+    /// （见 `mf_encoder.rs` 的 `apply_codec_options` 注释），因此自适应
+    /// 码率只能换一个编码器实例。转换器输出尺寸不变，无需重建采集链路。
+    fn rebuild_encoder_at_bitrate(&mut self, bitrate_bps: u32) -> Result<(), ScreenStreamError> {
+        let width = self.converter.width();
+        let height = self.converter.height();
+        let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, bitrate_bps);
+        // 硬件编码只在 DXGI 链路上成立；WGC/GDI 或已降级为软件编码时
+        // 继续用软件编码，避免重建把刚踩过的硬件兼容问题带回来。
+        let use_hardware =
+            self.encoder.is_hardware() && matches!(self.capture, CaptureBackend::Dxgi(_));
+        let mut encoder = if use_hardware {
+            ScreenEncoder::new(self.capture.device(), self.capture.context(), config)?
+        } else {
+            ScreenEncoder::new_software(self.capture.device(), self.capture.context(), config)?
+        };
+        encoder.request_keyframe();
+
+        self.encoder = encoder;
+        self.current_bitrate_bps = bitrate_bps;
+        // 换编码器后旧参考链失效：清空待发队列并立即补 IDR。
+        self.reset_after_session_resume();
+        // 队列已被重建，累计丢帧数归零；基准同步归零，否则下一个窗口
+        // 的差值会被旧的较大基准吃掉，丢帧压力量不出来。
+        self.last_bitrate_dropped_frames = 0;
+        info!(
+            bitrate_bps,
+            width,
+            height,
+            hardware = self.encoder.is_hardware(),
+            "屏幕流编码器已按新码率重建"
+        );
+        Ok(())
+    }
+
+    /// 按窗口压力评估并应用自适应码率。
+    ///
+    /// 只在 UDP 通道提供发送失败测点时启用；窗口指标来自累计计数的差值，
+    /// 所以码率变更后不需要清零累计值，只需要把评估基准前移。
+    fn evaluate_bitrate_if_due(&mut self) {
+        if !self.transport_signal_available {
+            return;
+        }
+        if self.last_bitrate_eval.elapsed() < BITRATE_EVAL_INTERVAL {
+            return;
+        }
+
+        let stats = self.queue.stats();
+        let window = BitrateWindow {
+            send_failures: self
+                .transport_send_failures
+                .saturating_sub(self.last_bitrate_send_failures),
+            dropped_frames: stats.dropped_frames.saturating_sub(self.last_bitrate_dropped_frames),
+            backpressure_skips: self.backpressure_skips.saturating_sub(self.last_bitrate_skips),
+        };
+        // 先把基准前移，再决定是否重建：重建失败时下一个窗口照常评估，
+        // 不会因为基准没动而把同一段压力重复计算。
+        self.last_bitrate_send_failures = self.transport_send_failures;
+        self.last_bitrate_dropped_frames = stats.dropped_frames;
+        self.last_bitrate_skips = self.backpressure_skips;
+        self.last_bitrate_eval = Instant::now();
+
+        if window.is_pressured() || !window.is_clean() {
+            self.bitrate_clean_windows = 0;
+        } else {
+            self.bitrate_clean_windows = self.bitrate_clean_windows.saturating_add(1);
+        }
+
+        let Some(next_bps) =
+            Self::plan_bitrate_change(self.current_bitrate_bps, window, self.bitrate_clean_windows)
+        else {
+            return;
+        };
+
+        match self.rebuild_encoder_at_bitrate(next_bps) {
+            Ok(()) => {
+                // 变更后重新累计干净窗口：升码率要重新攒两个窗口，
+                // 降码率后也要先观察到链路确实稳住，避免立刻反弹。
+                self.bitrate_clean_windows = 0;
+            }
+            Err(error) => {
+                // 冷却：把评估时刻推到未来，`elapsed()` 对未来时刻饱和为 0，
+                // 于是这 10 秒内的每一拍都会提前返回，不会重复重试。
+                self.last_bitrate_eval = Instant::now() + BITRATE_REBUILD_FAILURE_COOLDOWN;
+                warn!(
+                    error = %error,
+                    target_bitrate_bps = next_bps,
+                    cooldown_secs = BITRATE_REBUILD_FAILURE_COOLDOWN.as_secs(),
+                    "自适应码率重建编码器失败，保持当前码率并进入冷却"
+                );
+            }
+        }
+    }
+
+    /// 纯函数形式的码率决策：便于脱离 DXGI/MF 做单元测试。
+    ///
+    /// 有压力时按 `BITRATE_LOWER_FACTOR` 快降；连续
+    /// `BITRATE_CLEAN_WINDOWS_BEFORE_RAISE` 个干净窗口才按
+    /// `BITRATE_RAISE_FACTOR` 慢升；其余情况保持不动。
+    fn plan_bitrate_change(
+        current_bps: u32,
+        window: BitrateWindow,
+        clean_windows: u8,
+    ) -> Option<u32> {
+        if window.is_pressured() {
+            if current_bps <= SCREEN_MIN_BITRATE_BPS {
+                return None;
+            }
+            let lowered = (f64::from(current_bps) * BITRATE_LOWER_FACTOR) as u32;
+            let next = lowered.clamp(SCREEN_MIN_BITRATE_BPS, SCREEN_MAX_BITRATE_BPS);
+            return (next < current_bps).then_some(next);
+        }
+
+        if !window.is_clean() || clean_windows < BITRATE_CLEAN_WINDOWS_BEFORE_RAISE {
+            return None;
+        }
+        if current_bps >= SCREEN_MAX_BITRATE_BPS {
+            return None;
+        }
+        let raised = (f64::from(current_bps) * BITRATE_RAISE_FACTOR) as u32;
+        let next = raised.clamp(SCREEN_MIN_BITRATE_BPS, SCREEN_MAX_BITRATE_BPS);
+        (next > current_bps).then_some(next)
+    }
+
     /// 只用当前 D3D11 设备重建转换器与编码器。
     ///
     /// 采集器由调用方保证已经绑定到当前桌面尺寸；本函数不碰
@@ -1374,6 +1614,8 @@ impl ScreenStreamer {
             converter = self.converter.kind(),
             hardware = self.encoder.is_hardware(),
             encoder = self.encoder.encoder_name(),
+            // 当前自适应码率：掉帧/延迟异常时先看它是否已降到下限。
+            bitrate_bps = self.current_bitrate_bps,
             submitted = self.submitted_frames,
             encoded = self.emitted_packets,
             delivered = stats.delivered_frames,
@@ -1468,10 +1710,21 @@ impl ScreenStreamer {
     ///
     /// 由 `screen_bridge` 在每拍 `pump()` 前调用一次。计数值回退（通道重建、
     /// 计数器归零）时用饱和减法得到 0 增量，不会误判成巨大背压。
-    pub fn note_transport_pressure(&mut self, send_failures: u64) {
-        self.transport_send_failure_delta =
-            send_failures.saturating_sub(self.transport_send_failures);
-        self.transport_send_failures = send_failures;
+    pub fn note_transport_pressure(&mut self, send_failures: Option<u64>) {
+        match send_failures {
+            Some(total) => {
+                self.transport_send_failure_delta =
+                    total.saturating_sub(self.transport_send_failures);
+                self.transport_send_failures = total;
+                self.transport_signal_available = true;
+            }
+            None => {
+                // 没有 UDP 通道时不存在发送失败测点：增量归零，并关闭
+                // 自适应码率，避免把「无信号」误当成「链路完全健康」。
+                self.transport_send_failure_delta = 0;
+                self.transport_signal_available = false;
+            }
+        }
     }
 
     /// 判断当前是否应该在编码前跳过一次抓帧/提交。
@@ -1529,6 +1782,11 @@ impl ScreenStreamer {
     /// 采集高度，单位像素（旋转后）。
     pub fn height(&self) -> u32 {
         self.converter.height()
+    }
+
+    /// 当前编码码率，单位 bit/s。
+    pub fn bitrate_bps(&self) -> u32 {
+        self.current_bitrate_bps
     }
 }
 
@@ -1668,6 +1926,88 @@ mod tests {
             SEND_FAILURE_BACKPRESSURE_DATAGRAMS * 10,
             true
         ));
+    }
+
+    /// 构造一个没有压力的干净窗口。
+    fn clean_window() -> BitrateWindow {
+        BitrateWindow { send_failures: 0, dropped_frames: 0, backpressure_skips: 0 }
+    }
+
+    /// 发送失败达到背压阈值：按 0.7 快降。
+    #[test]
+    fn bitrate_lowers_on_transport_pressure() {
+        let window = BitrateWindow {
+            send_failures: SEND_FAILURE_BACKPRESSURE_DATAGRAMS,
+            dropped_frames: 0,
+            backpressure_skips: 0,
+        };
+        let next = ScreenStreamer::plan_bitrate_change(8_000_000, window, 0)
+            .expect("有压力时必须给出更低的码率");
+        assert_eq!(next, 5_600_000);
+    }
+
+    /// 队列丢帧与背压跳过同样算压力，即使发送失败为 0。
+    #[test]
+    fn bitrate_lowers_on_queue_drop_or_backpressure_skip() {
+        let dropped = BitrateWindow { send_failures: 0, dropped_frames: 3, backpressure_skips: 0 };
+        assert_eq!(ScreenStreamer::plan_bitrate_change(8_000_000, dropped, 0), Some(5_600_000));
+
+        let skipped = BitrateWindow { send_failures: 0, dropped_frames: 0, backpressure_skips: 1 };
+        assert_eq!(ScreenStreamer::plan_bitrate_change(8_000_000, skipped, 0), Some(5_600_000));
+    }
+
+    /// 降码率必须夹在下限，且已在下限时不再变化。
+    #[test]
+    fn bitrate_never_drops_below_minimum() {
+        let pressure = BitrateWindow {
+            send_failures: SEND_FAILURE_BACKPRESSURE_DATAGRAMS,
+            dropped_frames: 0,
+            backpressure_skips: 0,
+        };
+        // 下限 + 50 万按 0.7 降到 140 万，必须被夹回下限（+100 万会降到 175 万，仍在限内，测不出夹取）。
+        assert_eq!(
+            ScreenStreamer::plan_bitrate_change(SCREEN_MIN_BITRATE_BPS + 500_000, pressure, 0),
+            Some(SCREEN_MIN_BITRATE_BPS)
+        );
+        assert_eq!(ScreenStreamer::plan_bitrate_change(SCREEN_MIN_BITRATE_BPS, pressure, 0), None);
+    }
+
+    /// 干净窗口不足两个时不升码率。
+    #[test]
+    fn bitrate_raise_requires_two_clean_windows() {
+        assert_eq!(ScreenStreamer::plan_bitrate_change(8_000_000, clean_window(), 1), None);
+        assert_eq!(
+            ScreenStreamer::plan_bitrate_change(8_000_000, clean_window(), 2),
+            Some(8_800_000)
+        );
+    }
+
+    /// 中性窗口（有失败但未达阈值）不升不降。
+    #[test]
+    fn bitrate_holds_on_neutral_window() {
+        let neutral = BitrateWindow {
+            send_failures: SEND_FAILURE_BACKPRESSURE_DATAGRAMS - 1,
+            dropped_frames: 0,
+            backpressure_skips: 0,
+        };
+        assert_eq!(ScreenStreamer::plan_bitrate_change(8_000_000, neutral, 5), None);
+    }
+
+    /// 升码率必须夹在上限，且已在上限时不再变化。
+    #[test]
+    fn bitrate_never_raises_above_maximum() {
+        assert_eq!(
+            ScreenStreamer::plan_bitrate_change(
+                SCREEN_MAX_BITRATE_BPS - 500_000,
+                clean_window(),
+                2
+            ),
+            Some(SCREEN_MAX_BITRATE_BPS)
+        );
+        assert_eq!(
+            ScreenStreamer::plan_bitrate_change(SCREEN_MAX_BITRATE_BPS, clean_window(), 2),
+            None
+        );
     }
 
     /// 会话不可用必须被识别为可恢复，避免误触发 agent 的停流阈值。
