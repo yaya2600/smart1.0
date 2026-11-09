@@ -1278,4 +1278,69 @@ mod tests {
         // 次数、去重、退避全部清零，reset 后立刻请求应放行。
         assert!(channel.send_idr_request(T0 + 1_000_001).unwrap());
     }
+
+    #[test]
+    fn reset_clears_next_send_seq_and_outbox() {
+        let mut channel = make_channel();
+        channel.send_frame(&frame_of(64, 0x01), false, T0).unwrap();
+        channel.send_frame(&frame_of(64, 0x02), false, T0).unwrap();
+        assert_eq!(channel.next_send_seq(), 2);
+        channel.send_frame(&frame_of(64, 0x03), false, T0).unwrap();
+        channel.poll_outgoing();
+        assert_eq!(channel.next_send_seq(), 3);
+
+        channel.reset(T0 + 1_000_000);
+        // reset 后 seq 必须回到 0，发送队列与重组表清空。
+        assert_eq!(channel.next_send_seq(), 0);
+        assert!(channel.poll_outgoing().is_empty());
+        assert_eq!(channel.pending_frames(), 0);
+        assert_eq!(channel.send_frame(&frame_of(64, 0x04), false, T0 + 1_000_001).unwrap(), 0);
+    }
+
+    #[test]
+    fn send_frame_rejects_when_outbox_would_overflow() {
+        use crate::screen::fec::FecProfile;
+        let mut channel = make_channel();
+        let p_frame = frame_of(2048, 0x10);
+        let p_shards = FecProfile::p_frame().total_shards();
+        // 39 × 13 = 507，再加一帧的 13 片会超过 512 上限。
+        let full_frames = SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS / p_shards;
+        for _ in 0..full_frames {
+            channel.send_frame(&p_frame, false, T0).unwrap();
+        }
+        let queued = full_frames * p_shards;
+        assert_eq!(channel.next_send_seq(), full_frames as u32);
+
+        let err = channel.send_frame(&p_frame, false, T0).unwrap_err();
+        assert!(matches!(
+            err,
+            ChannelError::OutboxFull { queued, incoming }
+                if queued == full_frames * p_shards && incoming == p_shards
+        ));
+        // 被拒绝的帧不能推进序号，也不能半截入队。
+        assert_eq!(channel.next_send_seq(), full_frames as u32);
+        assert_eq!(channel.poll_outgoing().len(), queued);
+    }
+
+    #[test]
+    fn single_byte_frame_uses_full_profile_shard_count() {
+        use crate::screen::fec::FecProfile;
+        // 即使只有 1 字节，也要按固定档位切满数据片 + 校验片。
+        let mut channel = make_channel();
+        assert_eq!(channel.send_frame(&[0xA5], false, T0).unwrap(), 0);
+        assert_eq!(channel.poll_outgoing().len(), FecProfile::p_frame().total_shards());
+        assert_eq!(channel.send_frame(&[0x5A], true, T0).unwrap(), 1);
+        assert_eq!(channel.poll_outgoing().len(), FecProfile::i_frame().total_shards());
+    }
+
+    #[test]
+    fn peer_dead_threshold_is_exact() {
+        let mut channel = make_channel();
+        // 判死阈值前 1 微秒仍视为存活。
+        let actions = channel.poll(T0 + SCREEN_KEEPALIVE_TIMEOUT_US - 1);
+        assert!(!actions.iter().any(|action| matches!(action, ChannelAction::PeerDead)));
+        // 恰好到阈值立即判死。
+        let actions = channel.poll(T0 + SCREEN_KEEPALIVE_TIMEOUT_US);
+        assert!(actions.iter().any(|action| matches!(action, ChannelAction::PeerDead)));
+    }
 }

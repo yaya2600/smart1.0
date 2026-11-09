@@ -407,4 +407,37 @@ mod tests {
         // 防御性检查：任何一段十六进制形式的密钥都不该出现在输出里。
         assert!(!text.contains("5a"));
     }
+
+    #[test]
+    fn packet_iv_grid_is_pairwise_unique() {
+        use std::collections::HashSet;
+        // (frame_seq, frag_idx) 是双射，任意两对组合都不允许撞 IV。
+        let mut seen = HashSet::new();
+        for frame_seq in 0..64u32 {
+            for frag_idx in 0..64u16 {
+                assert!(
+                    seen.insert(packet_iv(frame_seq, frag_idx)),
+                    "IV 重复: {frame_seq}/{frag_idx}"
+                );
+            }
+        }
+        assert_eq!(seen.len(), 64 * 64);
+    }
+
+    #[test]
+    fn packet_iv_at_u32_max_and_zero_differ() {
+        let last = packet_iv(u32::MAX, 0);
+        let first = packet_iv(0, 0);
+        assert_ne!(last, first);
+        assert_eq!(last.len(), SCREEN_IV_LEN);
+        assert_eq!(first.len(), SCREEN_IV_LEN);
+    }
+
+    #[test]
+    fn packet_iv_accepts_max_fragment_without_assertion() {
+        // 疑似缺陷钉住：文档要求 debug 构建断言 frag_idx < 65536，
+        // 但本模块没有任何 debug_assert；u16::MAX 会正常返回 IV。
+        let iv = packet_iv(0, u16::MAX);
+        assert_eq!(&iv[8..], &[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF]);
+    }
 }

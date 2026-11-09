@@ -290,4 +290,16 @@ mod tests {
         let expected: usize = 100 + 23 + 7;
         assert_eq!(ring.bytes(), expected);
     }
+
+    #[test]
+    fn frame_seq_wraps_from_u32_max_to_zero() {
+        let mut ring = RetransmitRing::new();
+        ring.record(u32::MAX, vec![vec![0x01]]).unwrap();
+        // wrapping_add：u32::MAX 的下一帧必须是 0。
+        assert_eq!(ring.next_seq_to_record(), Some(0));
+        ring.record(0, vec![vec![0x02]]).unwrap();
+        assert_eq!(ring.len(), 2);
+        assert!(ring.contains(u32::MAX));
+        assert!(ring.contains(0));
+    }
 }

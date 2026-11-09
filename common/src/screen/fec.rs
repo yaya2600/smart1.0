@@ -1011,4 +1011,74 @@ mod tests {
         }
         assert!(!adaptor.is_aggressive());
     }
+
+    #[test]
+    fn p_frame_recovers_any_two_missing_shards() {
+        // P 帧正式参数 RS(11,2)：13 片里丢任意 2 片都必须完整恢复。
+        let profile = FecProfile::p_frame();
+        let frame = frame_of(1024);
+        let encoded = encode(profile, &frame).unwrap();
+        let total = encoded.datagram_count();
+        assert_eq!(total, profile.total_shards());
+
+        for first in 0..total {
+            for second in first + 1..total {
+                let shards: Vec<Option<Vec<u8>>> = encoded
+                    .shards
+                    .iter()
+                    .enumerate()
+                    .map(|(index, shard)| {
+                        (index != first && index != second).then(|| shard.clone())
+                    })
+                    .collect();
+                let set = FecFrameSet::from_shards(profile, shards).unwrap();
+                assert_eq!(set.decode().unwrap(), frame, "丢 {first}/{second} 无法恢复");
+            }
+        }
+    }
+
+    #[test]
+    fn p_frame_reports_not_enough_when_three_data_shards_lost() {
+        // 丢 3 个数据片、只剩 2 个校验片：必须走 NotEnoughShards 降级路径。
+        let profile = FecProfile::p_frame();
+        let frame = frame_of(1024);
+        let encoded = encode(profile, &frame).unwrap();
+        let missing = [0usize, 1, 2];
+        let shards: Vec<Option<Vec<u8>>> = encoded
+            .shards
+            .iter()
+            .enumerate()
+            .map(|(index, shard)| (!missing.contains(&index)).then(|| shard.clone()))
+            .collect();
+        let set = FecFrameSet::from_shards(profile, shards).unwrap();
+        assert_eq!(set.decode().unwrap_err(), FecError::NotEnoughShards { needed: 3, received: 2 });
+    }
+
+    #[test]
+    fn profile_boundary_accepts_255_total_and_rejects_256() {
+        // GF(256) 去掉 0 后只有 255 个元素：总数 255 合法，256 必须拒绝。
+        let p = FecProfile::p_frame();
+        let max_total = usize::from(u8::MAX);
+        let over_total = max_total + 1;
+        assert!(
+            FecProfile { data_shards: max_total - p.parity_shards, parity_shards: p.parity_shards }
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            FecProfile {
+                data_shards: over_total - p.parity_shards,
+                parity_shards: p.parity_shards
+            }
+            .validate()
+            .is_err()
+        );
+        // 校验片为 0、总数超限同样拒绝。
+        assert!(FecProfile { data_shards: p.data_shards, parity_shards: 0 }.validate().is_err());
+        assert!(
+            FecProfile { data_shards: p.data_shards, parity_shards: over_total - p.data_shards }
+                .validate()
+                .is_err()
+        );
+    }
 }

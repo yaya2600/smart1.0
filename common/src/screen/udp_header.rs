@@ -541,4 +541,39 @@ mod tests {
         assert_eq!(ScreenUdpDatagramType::from_wire(4), None);
         assert_eq!(ScreenUdpDatagramType::from_wire(255), None);
     }
+
+    #[test]
+    fn parse_empty_slice_returns_too_short_without_panicking() {
+        // 空输入是最极端的截断：必须走错误分支，不能越界读。
+        let err = ScreenUdpHeader::parse(&[]).unwrap_err();
+        assert_eq!(err, ScreenUdpHeaderError::TooShort { actual: 0 });
+    }
+
+    #[test]
+    fn parse_accepts_payload_exactly_at_limit() {
+        // 18 + 1200 = 1218 字节是允许的最大数据报；多 1 字节才拒绝。
+        let mut datagram = vec![0u8; SCREEN_UDP_HEADER_LEN];
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        sample_header().write_to(&mut buf).unwrap();
+        datagram[..SCREEN_UDP_HEADER_LEN].copy_from_slice(&buf);
+        datagram.extend(std::iter::repeat_n(0x5Au8, SCREEN_UDP_MAX_PAYLOAD));
+
+        let (parsed, payload) = ScreenUdpHeader::parse(&datagram).unwrap();
+        assert_eq!(parsed, sample_header());
+        assert_eq!(payload.len(), SCREEN_UDP_MAX_PAYLOAD);
+        assert_eq!(datagram.len(), SCREEN_UDP_MAX_DATAGRAM_LEN);
+    }
+
+    #[test]
+    fn fragment_count_field_allows_u16_max() {
+        // 现状钉住：SCREEN_UDP_MAX_FRAGMENTS=65536，但 frag_cnt 是 u16，
+        // 实际最大只能表达 65535；write/parse 都不拒绝 u16::MAX。
+        assert_eq!(SCREEN_UDP_MAX_FRAGMENTS, usize::from(u16::MAX) + 1);
+        let header =
+            ScreenUdpHeader::new(ScreenUdpDatagramType::Data, 0, 1, 1, u16::MAX - 1, u16::MAX);
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+        let (parsed, _) = ScreenUdpHeader::parse(&buf).unwrap();
+        assert_eq!(parsed.frag_cnt, u16::MAX);
+    }
 }

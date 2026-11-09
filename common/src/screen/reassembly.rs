@@ -615,4 +615,41 @@ mod tests {
         };
         assert_eq!(frame.missing_indexes(), vec![0, 2, 4]);
     }
+
+    #[test]
+    fn duplicate_fragment_counts_once_across_three_shards() {
+        // 三片帧里重复投同一片：received 只能加一次，否则会提前判完成。
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, 3, false, &payload_for(0), 0);
+        assert_eq!(reasm.ingest(1, 0, 3, false, &payload_for(0), 10), IngestOutcome::Duplicate);
+        assert_eq!(reasm.ingest(1, 1, 3, false, &payload_for(1), 20), IngestOutcome::Accepted);
+        let outcome = reasm.ingest(1, 2, 3, false, &payload_for(2), 30);
+        let IngestOutcome::Complete(frame) = outcome else {
+            panic!("expected complete frame");
+        };
+        assert_eq!(frame.received, 3);
+        assert_eq!(frame.shard_cnt, 3);
+    }
+
+    #[test]
+    fn no_last_frag_signal_means_missing_tail_waits_for_deadline() {
+        // 现状钉住：ingest 没有 flags 参数，接收端根本不读 LAST_FRAG；
+        // 末片缺失只能在 30 ms 上报 Deadline、200 ms 丢弃。
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(7, 0, 2, false, &payload_for(0), 0);
+        assert!(reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US - 1).is_empty());
+        let events = reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US);
+        assert!(matches!(events.as_slice(), [AssemblyEvent::Deadline(_)]));
+    }
+
+    #[test]
+    fn timeout_clears_pending_frame_but_keeps_newest_seq() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(9, 0, 4, false, &payload_for(0), 0);
+        let events = reasm.poll(SCREEN_FRAME_DROP_TIMEOUT_US);
+        assert_eq!(events, vec![AssemblyEvent::Dropped { frame_seq: 9, missing: 3 }]);
+        assert_eq!(reasm.pending_frames(), 0);
+        // 丢弃后 newest_seq 仍保留：迟到旧帧仍会被判 StaleFrame。
+        assert_eq!(reasm.newest_seq(), Some(9));
+    }
 }
