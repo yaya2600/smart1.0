@@ -8,6 +8,7 @@ mod jobs;
 mod listeners;
 mod login;
 mod loot;
+mod memory;
 mod operators;
 mod payload;
 mod profile;

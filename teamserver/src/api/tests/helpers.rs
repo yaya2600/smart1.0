@@ -365,3 +365,57 @@ pub(super) async fn create_runtime_operator(
         .await
         .expect("response")
 }
+
+/// 构造一个绑定了内存数据库的 AI 路由，专供 `/ai/memory` 一类需要落库的测试使用。
+///
+/// 其它 helper 走 `ApiRuntime::from_profile`，AI 运行时拿不到记忆库，记忆接口会
+/// 一律返回 503；这里改用 `from_profile_with_database`，让读写真正落到 SQLite。
+pub(super) async fn test_router_with_ai_database(
+    api_key: Option<(u32, &str, &str, OperatorRole)>,
+) -> (Router, Database) {
+    let database = Database::connect_in_memory().await.expect("database");
+    let profile = test_profile(api_key);
+    let agent_registry = AgentRegistry::new(database.clone());
+    let events = EventBus::default();
+    let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
+    let listeners = ListenerManager::new(
+        database.clone(),
+        agent_registry.clone(),
+        events.clone(),
+        sockets.clone(),
+        None,
+    )
+    .with_demon_allow_legacy_ctr(true);
+
+    // 关键差异：绑定数据库后，AI 运行时才会建好 chat / knowledge / memory / run 四个库。
+    let api = ApiRuntime::from_profile_with_database(&profile, Some(&database)).expect("api");
+    let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
+
+    (
+        api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
+            profile: profile.clone(),
+            profile_path: "test.yaotl".to_owned(),
+            database: database.clone(),
+            auth: auth.clone(),
+            api,
+            events,
+            connections: OperatorConnectionManager::new(),
+            agent_registry: agent_registry.clone(),
+            listeners,
+            payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
+            sockets,
+            webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
+            login_rate_limiter: crate::LoginRateLimiter::new(),
+            shutdown: crate::ShutdownController::new(),
+            service_bridge: None,
+            started_at: std::time::Instant::now(),
+            plugins_loaded: 0,
+            plugins_failed: 0,
+            metrics: crate::metrics::standalone_metrics_handle(),
+            corpus_dir: None,
+            upload_sessions: crate::UploadSessionStore::new(),
+            session_ws_max_message_size: None,
+        }),
+        database,
+    )
+}

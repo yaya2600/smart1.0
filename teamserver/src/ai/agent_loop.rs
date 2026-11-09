@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::ai::confirm::{self, CONFIRM_TOKEN_TTL_SECS};
+use crate::ai::memory::MemoryStore;
 use crate::ai::provider::{ProviderClient, ProviderError};
 use crate::ai::run::{RunHandle, ToolClaim};
 use crate::ai::session::SessionApi;
@@ -54,6 +55,10 @@ pub struct LoopConfig {
     pub vision: bool,
     /// run ID，用于结果库归属。
     pub run_id: String,
+    /// 长期记忆库；未初始化时工具报 `MEMORY_UNAVAILABLE`。
+    ///
+    /// 由 run 启动时从服务端状态克隆进来，按 Arc 语义共享连接池。
+    pub memory: Option<MemoryStore>,
 }
 
 impl Default for LoopConfig {
@@ -69,6 +74,7 @@ impl Default for LoopConfig {
             // 明确不接受图片的上游，导致整轮请求失败。
             vision: false,
             run_id: String::new(),
+            memory: None,
         }
     }
 }
@@ -158,8 +164,9 @@ pub async fn run_loop(
 ) -> Result<LoopOutcome, LoopError> {
     let definitions = tools::definitions();
     // 工具权限跟随发起者：模型只能使用发起者角色本身具备的能力。
-    let tool_context =
-        ToolContext::new(operator, role, config.result_page_bytes).with_vision(config.vision);
+    let tool_context = ToolContext::new(operator, role, config.result_page_bytes)
+        .with_vision(config.vision)
+        .with_memory(config.memory.as_ref(), &config.run_id);
     let mut visible_text = String::new();
     // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。
     let mut last_round_text = String::new();

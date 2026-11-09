@@ -25,6 +25,7 @@ use tokio::sync::broadcast;
 use tracing::info;
 
 use crate::ai::knowledge::NewKnowledge;
+use crate::ai::memory::{MemoryScope, MemorySource, MemoryTrust, NewMemory};
 use crate::ai::run::{AiRunError, AiRuntime, RunEvent, RunEventBody, RunSnapshot};
 use crate::ai::session::SessionApi;
 use crate::api::errors::json_error_response;
@@ -538,6 +539,188 @@ pub(crate) async fn insert_knowledge(
             info!(operator = %access.key_id, count = entries.len(), "写入 AI 知识库");
             Json(json!({ "entries": entries })).into_response()
         }
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// 记忆接口的公共查询参数。
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MemoryQuery {
+    /// 作用域：run / agent / engagement；缺省 engagement（个人使用下的共享池）。
+    pub scope: Option<String>,
+    /// 作用域键：run 传 run_id、agent 传 agent_id、engagement 缺省 `default`。
+    pub scope_key: Option<String>,
+    /// 返回条数；缺省 50，服务端最多 200。
+    pub limit: Option<usize>,
+}
+
+/// 写入记忆的请求体。
+#[derive(Debug, Deserialize)]
+pub(crate) struct InsertMemoryRequest {
+    /// 作用域：run / agent / engagement；缺省 engagement。
+    pub scope: Option<String>,
+    /// 作用域键；规则同查询参数。
+    pub scope_key: Option<String>,
+    /// 归属 agent；engagement 作用域可省略。
+    pub agent_id: Option<String>,
+    /// 可信度：trusted / untrusted；缺省 untrusted，宁可多疑。
+    pub trust: Option<String>,
+    /// 记忆标题；必填，同作用域内唯一。
+    pub title: String,
+    /// 记忆正文；必填。
+    pub content: String,
+}
+
+/// 记忆接口的作用域键缺省值：engagement 全共享一个池。
+const DEFAULT_ENGAGEMENT_SCOPE_KEY: &str = "default";
+/// 记忆接口未指定条数时的默认返回量。
+const DEFAULT_MEMORY_LIMIT: usize = 50;
+
+/// 解析作用域：未知值直接报 400，不静默降级到 run。
+///
+/// 错误统一用 `Box<Response>` 传递：`Response` 本身体型较大，直接放进 `Result` 会让每个
+/// 解析函数都背上 128 字节以上的返回值，触发 clippy 的 result_large_err。
+fn parse_memory_scope(raw: Option<&str>) -> Result<MemoryScope, Box<Response>> {
+    match raw.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(MemoryScope::Engagement),
+        Some("run") => Ok(MemoryScope::Run),
+        Some("agent") => Ok(MemoryScope::Agent),
+        Some("engagement") => Ok(MemoryScope::Engagement),
+        Some(other) => Err(Box::new(json_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            format!("未知作用域 `{other}`，只能是 run / agent / engagement"),
+        ))),
+    }
+}
+
+/// 解析作用域键：engagement 缺省 `default`，其它作用域必须显式给出。
+fn resolve_memory_scope_key(
+    scope: MemoryScope,
+    raw: Option<&str>,
+) -> Result<String, Box<Response>> {
+    let given = raw.map(str::trim).filter(|value| !value.is_empty());
+    match (scope, given) {
+        (MemoryScope::Engagement, None) => Ok(DEFAULT_ENGAGEMENT_SCOPE_KEY.to_owned()),
+        (MemoryScope::Engagement, Some(_)) => Ok(DEFAULT_ENGAGEMENT_SCOPE_KEY.to_owned()),
+        (_, Some(key)) => Ok(key.to_owned()),
+        (_, None) => Err(Box::new(json_error_response(
+            StatusCode::BAD_REQUEST,
+            "missing_scope_key",
+            "run / agent 作用域必须提供 scope_key",
+        ))),
+    }
+}
+
+/// 从查询参数里一次解析出（作用域，作用域键）。
+fn memory_target(query: &MemoryQuery) -> Result<(MemoryScope, String), Box<Response>> {
+    let scope = parse_memory_scope(query.scope.as_deref())?;
+    let key = resolve_memory_scope_key(scope, query.scope_key.as_deref())?;
+    Ok((scope, key))
+}
+
+/// `GET /ai/memory`：按作用域列出记忆。
+pub(crate) async fn list_memory(
+    State(state): State<TeamserverState>,
+    _access: ReadApiAccess,
+    Query(query): Query<MemoryQuery>,
+) -> Response {
+    let (scope, scope_key) = match memory_target(&query) {
+        Ok(target) => target,
+        Err(response) => return *response,
+    };
+    match state
+        .api
+        .ai_runtime()
+        .memory_list(scope, &scope_key, query.limit.unwrap_or(DEFAULT_MEMORY_LIMIT))
+        .await
+    {
+        Ok(entries) => Json(json!({ "entries": entries })).into_response(),
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `POST /ai/memory`：操作员手工写入一条记忆（来源固定为 user）。
+pub(crate) async fn insert_memory(
+    State(state): State<TeamserverState>,
+    access: TaskAgentApiAccess,
+    body: Result<Json<InsertMemoryRequest>, JsonRejection>,
+) -> Response {
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(rejection) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_json",
+                rejection.body_text(),
+            );
+        }
+    };
+    let scope = match parse_memory_scope(body.scope.as_deref()) {
+        Ok(scope) => scope,
+        Err(response) => return *response,
+    };
+    let scope_key = match resolve_memory_scope_key(scope, body.scope_key.as_deref()) {
+        Ok(key) => key,
+        Err(response) => return *response,
+    };
+    let agent_id = body.agent_id.unwrap_or_default();
+    let trust = MemoryTrust::parse(body.trust.as_deref().unwrap_or("untrusted"));
+    let entry = NewMemory { title: body.title, content: body.content };
+    match state
+        .api
+        .ai_runtime()
+        .memory_write(
+            scope,
+            &scope_key,
+            &agent_id,
+            entry,
+            MemorySource::User,
+            trust,
+            &access.key_id,
+        )
+        .await
+    {
+        Ok(saved) => {
+            info!(operator = %access.key_id, id = saved.id, scope = scope.as_str(), "写入 AI 记忆");
+            Json(saved).into_response()
+        }
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `DELETE /ai/memory/{id}`：按作用域删除一条记忆。
+pub(crate) async fn delete_memory(
+    State(state): State<TeamserverState>,
+    access: TaskAgentApiAccess,
+    Path(id): Path<i64>,
+    Query(query): Query<MemoryQuery>,
+) -> Response {
+    let (scope, scope_key) = match memory_target(&query) {
+        Ok(target) => target,
+        Err(response) => return *response,
+    };
+    match state.api.ai_runtime().memory_delete(scope, &scope_key, id, &access.key_id).await {
+        Ok(deleted) => {
+            info!(operator = %access.key_id, id, deleted, "删除 AI 记忆");
+            Json(json!({ "deleted": deleted })).into_response()
+        }
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `GET /ai/memory/export`：导出整个作用域，带版本号。
+pub(crate) async fn export_memory(
+    State(state): State<TeamserverState>,
+    _access: ReadApiAccess,
+    Query(query): Query<MemoryQuery>,
+) -> Response {
+    let (scope, scope_key) = match memory_target(&query) {
+        Ok(target) => target,
+        Err(response) => return *response,
+    };
+    match state.api.ai_runtime().memory_export(scope, &scope_key).await {
+        Ok(payload) => Json(payload).into_response(),
         Err(error) => ai_error_response(error),
     }
 }

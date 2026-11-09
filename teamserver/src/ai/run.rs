@@ -26,6 +26,9 @@ use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
 use crate::ai::knowledge::{
     self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
 };
+use crate::ai::memory::{
+    MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory,
+};
 use crate::ai::provider::{ProviderCapabilities, ProviderClient, ProviderConfig, ProviderKind};
 use crate::ai::run_store::{
     PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus,
@@ -1154,6 +1157,8 @@ pub struct AiStatusView {
     pub providers: Vec<AiProviderStatus>,
     /// 知识库是否可用（绑定数据库后为 true）。
     pub knowledge: bool,
+    /// 长期记忆库是否可用（绑定数据库后为 true）。
+    pub memory: bool,
     /// 是否开启“成功回合结束自动蒸馏”。
     pub auto_distill: bool,
     /// 已加载的领域手册数量；0 表示没有可用手册。
@@ -1180,6 +1185,8 @@ pub struct AiRuntime {
     chat_store: Option<ChatSessionStore>,
     /// 长期知识库；未绑定数据库时为 None，蒸馏与检索都不可用。
     knowledge_store: Option<KnowledgeStore>,
+    /// 长期记忆库；未绑定数据库时为 None，`memory_*` 工具报不可用。
+    memory_store: Option<MemoryStore>,
     /// run 状态、事件与待确认批次的落库入口；未绑定数据库时为 None。
     run_store: Option<RunStore>,
     /// 领域手册注册表；启动时扫描一次，运行期只读。
@@ -1212,6 +1219,7 @@ impl AiRuntime {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
             knowledge_store: None,
+            memory_store: None,
             run_store: None,
             skill_registry: SkillRegistry::empty(),
             database: None,
@@ -1226,6 +1234,8 @@ impl AiRuntime {
     pub fn with_database(mut self, database: &crate::database::Database) -> Self {
         self.chat_store = Some(ChatSessionStore::new(database.pool().clone()));
         self.knowledge_store = Some(KnowledgeStore::new(database.pool().clone()));
+        let memory_store = MemoryStore::new(database.pool().clone());
+        self.memory_store = Some(memory_store.clone());
         self.skill_registry = SkillRegistry::load_default();
         self.database = Some(database.clone());
         let run_store = RunStore::new(database.pool().clone());
@@ -1243,6 +1253,12 @@ impl AiRuntime {
                 }
                 // 未回填的工具调用意味着“可能已执行”：一律标 unknown，
                 // 由操作员复核后决定重试或放弃，服务端绝不自动重放。
+                // 记忆按过期时间清理；失败只告警，不影响启动。
+                match memory_store.purge_expired().await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "启动扫描：过期 AI 记忆已清理"),
+                    Err(error) => warn!(%error, "启动扫描清理过期 AI 记忆失败"),
+                }
                 match store.mark_interrupted_tool_calls_unknown().await {
                     Ok(0) => {}
                     Ok(count) => {
@@ -1384,6 +1400,7 @@ impl AiRuntime {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
             knowledge_store: None,
+            memory_store: None,
             run_store: None,
             skill_registry: SkillRegistry::load_default(),
             database: None,
@@ -1575,6 +1592,139 @@ impl AiRuntime {
             .ok_or_else(|| AiRunError::Disabled("知识库未绑定数据库".to_owned()))
     }
 
+    /// 记忆库是否可用。
+    pub fn memory_available(&self) -> bool {
+        self.memory_store.is_some()
+    }
+
+    /// 列出某个作用域的记忆；`limit` 由调用方钳到列表上限。
+    ///
+    /// # Errors
+    ///
+    /// 未绑定数据库或 SQLite 查询失败时返回错误。
+    pub async fn memory_list(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>, AiRunError> {
+        let store = self.require_memory_store()?;
+        store.list(scope, scope_key, limit).await.map_err(AiRunError::Internal)
+    }
+
+    /// 写入一条记忆；同作用域同标题改为更新。
+    ///
+    /// 审计只记作用域、标题与来源，不落正文。
+    ///
+    /// # Errors
+    ///
+    /// 内容为空、命中敏感形态或 SQLite 写入失败时返回错误。
+    pub async fn memory_write(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        agent_id: &str,
+        entry: NewMemory,
+        source: MemorySource,
+        trust: MemoryTrust,
+        operator: &str,
+    ) -> Result<MemoryEntry, AiRunError> {
+        let store = self.require_memory_store()?;
+        let saved = store
+            .write(scope, scope_key, agent_id, &entry, source, trust)
+            .await
+            .map_err(AiRunError::Internal)?;
+        if let Some(database) = self.database.as_ref() {
+            let details = AuditDetails {
+                agent_id: (!agent_id.is_empty()).then(|| agent_id.to_owned()),
+                command: Some("ai.memory.written".to_owned()),
+                parameters: Some(json!({
+                    "scope": scope.as_str(),
+                    "scope_key": scope_key,
+                    "title": saved.title,
+                    "source": source.as_str(),
+                    "trust": trust.as_str(),
+                })),
+                result_status: AuditResultStatus::Success,
+            };
+            if let Err(error) = record_operator_action(
+                database,
+                operator,
+                "ai.memory.written",
+                "ai_memory",
+                Some(saved.id.to_string()),
+                details,
+            )
+            .await
+            {
+                warn!(%error, "AI 记忆写入审计落库失败");
+            }
+        }
+        Ok(saved)
+    }
+
+    /// 删除一条记忆；返回是否真的删掉了。
+    ///
+    /// # Errors
+    ///
+    /// 未绑定数据库或 SQLite 写入失败时返回错误。
+    pub async fn memory_delete(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        id: i64,
+        operator: &str,
+    ) -> Result<bool, AiRunError> {
+        let store = self.require_memory_store()?;
+        let deleted = store.delete(scope, scope_key, id).await.map_err(AiRunError::Internal)?;
+        if deleted && let Some(database) = self.database.as_ref() {
+            let details = AuditDetails {
+                agent_id: None,
+                command: Some("ai.memory.deleted".to_owned()),
+                parameters: Some(json!({
+                    "scope": scope.as_str(),
+                    "scope_key": scope_key,
+                    "id": id,
+                })),
+                result_status: AuditResultStatus::Success,
+            };
+            if let Err(error) = record_operator_action(
+                database,
+                operator,
+                "ai.memory.deleted",
+                "ai_memory",
+                Some(id.to_string()),
+                details,
+            )
+            .await
+            {
+                warn!(%error, "AI 记忆删除审计落库失败");
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// 导出某个作用域的全部记忆（带版本号，便于离线核对）。
+    ///
+    /// # Errors
+    ///
+    /// 未绑定数据库或 SQLite 查询失败时返回错误。
+    pub async fn memory_export(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+    ) -> Result<Value, AiRunError> {
+        let store = self.require_memory_store()?;
+        store.export(scope, scope_key).await.map_err(AiRunError::Internal)
+    }
+
+    /// 取记忆库句柄；未绑定数据库时给出明确原因。
+    fn require_memory_store(&self) -> Result<&MemoryStore, AiRunError> {
+        self.memory_store
+            .as_ref()
+            .ok_or_else(|| AiRunError::Disabled("记忆库未绑定数据库".to_owned()))
+    }
+
     /// 是否至少有一个供应商可用。
     pub fn available(&self) -> bool {
         self.providers.iter().any(|provider| provider.client.is_some())
@@ -1599,6 +1749,7 @@ impl AiRuntime {
                 })
                 .collect(),
             knowledge: self.knowledge_available(),
+            memory: self.memory_available(),
             auto_distill: self.config.as_ref().is_some_and(|config| config.auto_distill),
             skills: self.skill_registry.len(),
         }
@@ -1738,6 +1889,7 @@ impl AiRuntime {
         let sessions = Arc::clone(&self.sessions);
         let chat_store = self.chat_store.clone();
         let knowledge_store = self.knowledge_store.clone();
+        let memory_store = self.memory_store.clone();
         let skill_registry = self.skill_registry.clone();
         let database = self.database.clone();
         let secret = self.confirm_secret;
@@ -1758,6 +1910,7 @@ impl AiRuntime {
                 sessions,
                 chat_store,
                 knowledge_store,
+                memory_store,
                 skill_registry,
                 database,
             )
@@ -2368,6 +2521,7 @@ async fn drive(
     sessions: Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
     chat_store: Option<ChatSessionStore>,
     knowledge_store: Option<KnowledgeStore>,
+    memory_store: Option<MemoryStore>,
     skill_registry: SkillRegistry,
     database: Option<Database>,
 ) {
@@ -2437,6 +2591,7 @@ async fn drive(
         // 视觉能力由协议矩阵决定；OpenAI 兼容网关默认关闭，避免被拒。
         vision: provider.capabilities().vision,
         run_id: run_id.clone(),
+        memory: memory_store,
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(

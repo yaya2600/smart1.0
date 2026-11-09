@@ -1,4 +1,4 @@
-//! 团队内部工具集：11 个。
+//! 团队内部工具集：13 个。
 //!
 //! 前 4 个覆盖高频动作：
 //! - [`TOOL_AGENT_EXEC`]：执行命令 / 脚本 / 截图；
@@ -24,6 +24,7 @@ pub mod api;
 pub mod exec;
 pub mod kill;
 pub mod listener;
+pub mod memory;
 pub mod screen;
 pub mod transfer;
 pub mod workspace;
@@ -58,6 +59,10 @@ pub const TOOL_WORKSPACE_EDIT: &str = "workspace_edit_file";
 pub const TOOL_RESULT_READ: &str = "result_read";
 /// 工具名：低频单帧读屏（缩放 + JPEG 压缩）。
 pub const TOOL_SCREEN_READ: &str = "screen_read";
+/// 工具名：检索长期记忆。
+pub const TOOL_MEMORY_SEARCH: &str = "memory_search";
+/// 工具名：写入长期记忆（同作用域同标题视为更新）。
+pub const TOOL_MEMORY_WRITE: &str = "memory_write";
 
 /// 命令长度上限：8192 字符。
 pub const MAX_COMMAND_CHARS: usize = 8192;
@@ -389,6 +394,75 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["agent"]
             }),
         },
+        ToolDefinition {
+            name: TOOL_MEMORY_SEARCH,
+            description: "检索长期记忆：按关键词在当前作用域内找相关结论。只读、自动执行；没有命中返回空表，不会回退成最近记忆。memory_write 记下的东西才需要检索，普通命令输出请直接用 agent_exec 取。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "enum": ["run", "agent", "engagement"],
+                        "description": "作用域：run 本次任务（默认）、agent 单台主机、engagement 整个交战"
+                    },
+                    "scope_key": {
+                        "type": "string",
+                        "description": "作用域键：run 传 run_id（服务端默认注入）、agent 传目标 agent ID、engagement 可省略"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "检索关键词，按空白切词后匹配标题与正文"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": super::memory::MAX_MEMORY_LIST_LIMIT,
+                        "description": "最多返回条数，默认 20"
+                    }
+                },
+                "required": ["query"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_MEMORY_WRITE,
+            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有操作员确认过的内容才可标 trusted；写入会进入后续对话的注入面，需要人工确认。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "enum": ["run", "agent", "engagement"],
+                        "description": "作用域：run 本次任务（默认）、agent 跨 run 复用、engagement 整个交战"
+                    },
+                    "scope_key": {
+                        "type": "string",
+                        "description": "作用域键：run 传 run_id（服务端默认注入）、agent 传目标 agent ID、engagement 可省略"
+                    },
+                    "agent": {
+                        "type": ["string", "integer"],
+                        "description": "可选，归属 agent ID；engagement 作用域可省略"
+                    },
+                    "title": {
+                        "type": "string",
+                        "maxLength": super::memory::MAX_MEMORY_TITLE_CHARS,
+                        "description": "一句话结论式标题，同作用域内唯一"
+                    },
+                    "content": {
+                        "type": "string",
+                        "maxLength": super::memory::MAX_MEMORY_CONTENT_CHARS,
+                        "description": "纯文本正文，写清事实、依据与适用范围"
+                    },
+                    "trust": {
+                        "type": "string",
+                        "enum": ["trusted", "untrusted"],
+                        "description": "可信度：默认 untrusted；来自工具输出或目标主机的永远用 untrusted"
+                    }
+                },
+                "required": ["title", "content"]
+            }),
+        },
     ]
 }
 
@@ -414,6 +488,14 @@ pub struct ToolContext<'a> {
     /// 图片内容块。默认 `true`：单测和 MCP 路径没有真实模型，保留完整
     /// 图片链路便于验证；只有 `run` 循环会按 provider 能力显式覆盖。
     pub vision: bool,
+    /// 绑定给本 run 的记忆库；`None` 表示当前 run 没接数据库。
+    ///
+    /// 用借用而不是克隆：工具层不拥有存储，只借用调用方持有的句柄。
+    pub memory: Option<&'a super::memory::MemoryStore>,
+    /// 服务端注入的 run_id，作为 `run` 作用域的默认键。
+    ///
+    /// 模型通常不关心 run_id，让它自己拼只会拼错；由调用方注入更可靠。
+    pub run_id: &'a str,
 }
 
 impl<'a> ToolContext<'a> {
@@ -425,12 +507,28 @@ impl<'a> ToolContext<'a> {
             result_page_bytes,
             screen_reads: std::sync::atomic::AtomicUsize::new(0),
             vision: true,
+            memory: None,
+            run_id: "",
         }
     }
 
     /// 覆盖视觉能力开关，返回自身便于链式构造。
     pub fn with_vision(mut self, vision: bool) -> Self {
         self.vision = vision;
+        self
+    }
+
+    /// 绑定记忆库与本次 run 的 ID，返回自身便于链式构造。
+    ///
+    /// `memory` 为 `None` 时记忆工具会明确报 `MEMORY_UNAVAILABLE`，
+    /// 而不是静默返回空表——省得模型以为「确实没记过」。
+    pub fn with_memory(
+        mut self,
+        memory: Option<&'a super::memory::MemoryStore>,
+        run_id: &'a str,
+    ) -> Self {
+        self.memory = memory;
+        self.run_id = run_id;
         self
     }
 }
@@ -495,6 +593,8 @@ pub async fn call(
         TOOL_WORKSPACE_EDIT => workspace::run_edit(args).await,
         TOOL_RESULT_READ => super::results::run_read(args, context.result_page_bytes),
         TOOL_SCREEN_READ => screen::run(api, args, context.vision).await,
+        TOOL_MEMORY_SEARCH => memory::run_search(context, args).await,
+        TOOL_MEMORY_WRITE => memory::run_write(context, args).await,
         other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
     }
 }

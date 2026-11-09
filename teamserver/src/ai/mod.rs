@@ -9,6 +9,7 @@ pub mod chat_store;
 pub mod confirm;
 pub mod context_bridge;
 pub mod knowledge;
+pub mod memory;
 pub mod provider;
 pub mod results;
 pub mod run;
@@ -29,6 +30,7 @@ pub use knowledge::{
     DistillResult, KnowledgeEntry, KnowledgeKind, KnowledgeStore, MAX_INJECTED_KNOWLEDGE,
     NewKnowledge,
 };
+pub use memory::{MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory};
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run::{
     AiProviderStatus, AiRunError, AiRuntime, AiStatusView, RunEvent, RunEventBody, RunSnapshot,
@@ -48,8 +50,9 @@ mod tests {
 
     use super::tools::{
         TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_FILE_TRANSFER, TOOL_LISTENER_CONTROL,
-        TOOL_RESULT_READ, TOOL_SCREEN_READ, TOOL_TEAMSERVER_API, TOOL_WORKSPACE_EDIT,
-        TOOL_WORKSPACE_READ, TOOL_WORKSPACE_SHELL, TOOL_WORKSPACE_WRITE,
+        TOOL_MEMORY_SEARCH, TOOL_MEMORY_WRITE, TOOL_RESULT_READ, TOOL_SCREEN_READ,
+        TOOL_TEAMSERVER_API, TOOL_WORKSPACE_EDIT, TOOL_WORKSPACE_READ, TOOL_WORKSPACE_SHELL,
+        TOOL_WORKSPACE_WRITE,
     };
     use super::*;
     use crate::api::session::SessionCredential;
@@ -61,9 +64,9 @@ mod tests {
         tools::ToolContext::new("test-key", OperatorRole::Admin, 16 * 1024)
     }
 
-    /// 内部工具面固定为 11 个：5 个团队工具 + 4 个本机工作区工具 + 1 个结果回读 + 1 个读屏。
+    /// 内部工具面固定为 13 个：5 个团队工具 + 4 个本机工作区工具 + 1 个结果回读 + 1 个读屏 + 2 个长期记忆。
     #[test]
-    fn internal_tool_surface_is_eleven() {
+    fn internal_tool_surface_is_thirteen() {
         let names: Vec<&str> = tools::definitions().iter().map(|tool| tool.name).collect();
         assert_eq!(
             names,
@@ -79,6 +82,8 @@ mod tests {
                 TOOL_WORKSPACE_EDIT,
                 TOOL_RESULT_READ,
                 TOOL_SCREEN_READ,
+                TOOL_MEMORY_SEARCH,
+                TOOL_MEMORY_WRITE,
             ]
         );
     }

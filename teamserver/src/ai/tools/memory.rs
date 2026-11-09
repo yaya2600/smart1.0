@@ -1,0 +1,231 @@
+//! `memory_search` / `memory_write`：AI 长期记忆的读写入口。
+//!
+//! 记忆分三个作用域，互相隔离：
+//! - `run`：本次 run 内有效，服务端自动把 run_id 填成作用域键；
+//! - `agent`：按 agent 隔离，跨 run 复用同一台主机的事实；
+//! - `engagement`：整个交战共享，v1 只有一个全局桶（`default`）。
+//!
+//! 写入口默认按「不可信」落库：工具输出可能夹带目标主机上的提示注入文本，
+//! 只有操作员明确标 `trusted` 才升格。正文命中口令 / 密钥等形态时直接拒绝，
+//! 避免把凭据抄进一张会被反复注入上下文的表。
+
+use serde_json::{Value, json};
+
+use super::super::memory::{
+    MAX_MEMORY_LIST_LIMIT, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory,
+};
+use super::super::types::{ToolError, ToolOutcome};
+use super::{Args, ToolContext, coerce_agent_id};
+
+/// 检索默认返回条数：20 条，够回答「之前记过什么」又不至于挤满上下文。
+pub const DEFAULT_SEARCH_LIMIT: u64 = 20;
+/// engagement 作用域固定键：v1 不按交战分桶。
+pub const ENGAGEMENT_SCOPE_KEY: &str = "default";
+/// 错误码：本次调用没有绑定记忆库（run 未接数据库）。
+const CODE_UNAVAILABLE: &str = "MEMORY_UNAVAILABLE";
+/// 错误码：存储层拒绝写入或查询失败（含敏感内容拦截）。
+const CODE_REJECTED: &str = "MEMORY_REJECTED";
+
+/// 执行一次检索。
+///
+/// 只读动作，不走人工确认；没有命中就返回空表，绝不回退成「最近记忆」。
+pub async fn run_search(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, ToolError> {
+    let reader = Args::new(args);
+    let scope = read_scope(&reader)?;
+    let query = reader.required_str("query")?;
+    let limit =
+        to_usize(reader.optional_u64("limit", 1, max_limit())?.unwrap_or(DEFAULT_SEARCH_LIMIT));
+    let store = require_store(context)?;
+    let scope_key = resolve_scope_key(&reader, context, scope)?;
+
+    let entries = store
+        .search(scope, &scope_key, query, limit)
+        .await
+        .map_err(|error| ToolError::new(CODE_REJECTED, error))?;
+
+    Ok(ToolOutcome::text(json!({
+        "scope": scope.as_str(),
+        "scope_key": scope_key,
+        "query": query,
+        "count": entries.len(),
+        "entries": entries,
+    })))
+}
+
+/// 执行一次写入。
+///
+/// 同作用域同标题视为更新：模型反复总结同一件事时不会堆出一串重复条目。
+pub async fn run_write(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, ToolError> {
+    let reader = Args::new(args);
+    let scope = read_scope(&reader)?;
+    let title = reader.required_str("title")?;
+    let content = reader.required_str("content")?;
+    let trust = read_trust(&reader)?;
+    // 先判可用性再判参数：记忆库没绑定时，直接告诉模型「这个能力不可用」，
+    // 比抛一个「缺少 scope_key」更能说明问题，也和检索侧保持一致。
+    let store = require_store(context)?;
+    let scope_key = resolve_scope_key(&reader, context, scope)?;
+    // agent 归属只是标注，engagement 作用域允许为空串。
+    let agent_id = match args.get("agent") {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => coerce_agent_id(value)?,
+    };
+
+    let entry = NewMemory { title: title.to_owned(), content: content.to_owned() };
+    let saved = store
+        .write(scope, &scope_key, &agent_id, &entry, MemorySource::Tool, trust)
+        .await
+        .map_err(|error| ToolError::new(CODE_REJECTED, error))?;
+
+    Ok(ToolOutcome::text(json!({
+        "written": true,
+        "entry": saved,
+    })))
+}
+
+/// 读取 `scope` 参数；缺省按 `run` 处理，未知值直接报错。
+///
+/// 不做静默降级：把本该写进 engagement 的内容落到 run，run 结束会被清掉，
+/// 模型却以为记下了，这类「记了个空」比直接报错更难排查。
+fn read_scope(reader: &Args<'_>) -> Result<MemoryScope, ToolError> {
+    match reader.optional_str("scope")? {
+        None => Ok(MemoryScope::Run),
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "run" => Ok(MemoryScope::Run),
+            "agent" => Ok(MemoryScope::Agent),
+            "engagement" => Ok(MemoryScope::Engagement),
+            other => Err(ToolError::invalid(format!(
+                "参数 `scope` 只能是 run / agent / engagement，收到 {other:?}"
+            ))),
+        },
+    }
+}
+
+/// 读取 `trust` 参数；缺省按不可信处理，未知值报错。
+///
+/// 与 [`MemoryTrust::parse`] 的宽松解析不同：入口处必须明确，避免模型
+/// 拼错一个字母就把攻击者可控的内容升格成「事实」。
+fn read_trust(reader: &Args<'_>) -> Result<MemoryTrust, ToolError> {
+    match reader.optional_str("trust")?.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("untrusted") => Ok(MemoryTrust::Untrusted),
+        Some("trusted") => Ok(MemoryTrust::Trusted),
+        Some(other) => Err(ToolError::invalid(format!(
+            "参数 `trust` 只能是 trusted / untrusted，收到 {other:?}"
+        ))),
+    }
+}
+
+/// 决定本次调用落在哪个作用域键上。
+///
+/// 优先级：显式 `scope_key` > 服务端注入的 run_id > engagement 默认桶。
+/// `agent` 没有可推导的默认值，必须显式给出。
+fn resolve_scope_key(
+    reader: &Args<'_>,
+    context: &ToolContext<'_>,
+    scope: MemoryScope,
+) -> Result<String, ToolError> {
+    if let Some(explicit) = reader.optional_str("scope_key")? {
+        return Ok(explicit.to_owned());
+    }
+    match scope {
+        MemoryScope::Run => {
+            if context.run_id.trim().is_empty() {
+                Err(ToolError::invalid("run 作用域缺少 scope_key，且服务端未注入 run_id"))
+            } else {
+                Ok(context.run_id.to_owned())
+            }
+        }
+        MemoryScope::Agent => {
+            Err(ToolError::invalid("agent 作用域必须显式传 `scope_key`（目标 agent ID）"))
+        }
+        MemoryScope::Engagement => Ok(ENGAGEMENT_SCOPE_KEY.to_owned()),
+    }
+}
+
+/// 取出绑定的记忆库；未绑定说明当前 run 没有数据库。
+fn require_store<'a>(context: &ToolContext<'a>) -> Result<&'a MemoryStore, ToolError> {
+    context.memory.ok_or_else(|| ToolError::new(CODE_UNAVAILABLE, "记忆库未绑定数据库"))
+}
+
+/// `MAX_MEMORY_LIST_LIMIT` 的 u64 形式，供参数校验使用。
+fn max_limit() -> u64 {
+    u64::try_from(MAX_MEMORY_LIST_LIMIT).unwrap_or(u64::MAX)
+}
+
+/// 把已通过上界校验的条数转回 usize；越界时退回上限，不做截断猜测。
+fn to_usize(value: u64) -> usize {
+    usize::try_from(value).unwrap_or(MAX_MEMORY_LIST_LIMIT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 合法取值逐条解析；`agent` / `engagement` 不得落到 run。
+    #[test]
+    fn scope_parser_accepts_documented_values() {
+        let args = json!({ "scope": "agent" });
+        assert_eq!(read_scope(&Args::new(&args)).expect("agent"), MemoryScope::Agent);
+        let args = json!({ "scope": "Engagement" });
+        assert_eq!(read_scope(&Args::new(&args)).expect("大小写不敏感"), MemoryScope::Engagement);
+        let args = json!({});
+        assert_eq!(read_scope(&Args::new(&args)).expect("缺省"), MemoryScope::Run);
+    }
+
+    /// 未知作用域必须报错，不能静默降级成 run。
+    #[test]
+    fn scope_parser_rejects_unknown_value() {
+        let args = json!({ "scope": "global" });
+        assert_eq!(read_scope(&Args::new(&args)).expect_err("未知作用域").code, "INVALID_ARGS");
+    }
+
+    /// 可信度只认 trusted / untrusted；拼错要报错。
+    #[test]
+    fn trust_parser_is_strict() {
+        let trusted = json!({ "trust": "trusted" });
+        assert_eq!(read_trust(&Args::new(&trusted)).expect("trusted"), MemoryTrust::Trusted);
+        let defaulted = json!({});
+        assert_eq!(read_trust(&Args::new(&defaulted)).expect("缺省"), MemoryTrust::Untrusted);
+        let typo = json!({ "trust": "trust" });
+        assert_eq!(read_trust(&Args::new(&typo)).expect_err("拼错").code, "INVALID_ARGS");
+    }
+
+    /// 作用域键解析：显式优先，run 回落到 run_id，agent 必须显式给键。
+    #[test]
+    fn scope_key_resolution_order() {
+        let context =
+            ToolContext::new("test-key", red_cell_common::config::OperatorRole::Admin, 1024)
+                .with_memory(None, "run-7");
+        let explicit = json!({ "scope": "agent", "scope_key": "ABCD1234" });
+        assert_eq!(
+            resolve_scope_key(&Args::new(&explicit), &context, MemoryScope::Agent).expect("显式键"),
+            "ABCD1234"
+        );
+        let run = json!({});
+        assert_eq!(
+            resolve_scope_key(&Args::new(&run), &context, MemoryScope::Run).expect("run_id"),
+            "run-7"
+        );
+        assert_eq!(
+            resolve_scope_key(&Args::new(&run), &context, MemoryScope::Engagement).expect("默认桶"),
+            ENGAGEMENT_SCOPE_KEY
+        );
+        assert_eq!(
+            resolve_scope_key(&Args::new(&run), &context, MemoryScope::Agent)
+                .expect_err("agent 无默认键")
+                .code,
+            "INVALID_ARGS"
+        );
+    }
+
+    /// 未绑定记忆库时两个工具都必须给出明确错误码。
+    #[tokio::test]
+    async fn unbound_store_reports_unavailable() {
+        let context =
+            ToolContext::new("test-key", red_cell_common::config::OperatorRole::Admin, 1024);
+        let search = json!({ "query": "域控" });
+        assert_eq!(run_search(&context, &search).await.expect_err("未绑定").code, CODE_UNAVAILABLE);
+        let write = json!({ "title": "t", "content": "c" });
+        assert_eq!(run_write(&context, &write).await.expect_err("未绑定").code, CODE_UNAVAILABLE);
+    }
+}

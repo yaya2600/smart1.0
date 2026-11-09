@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::ai::tools::{
-    TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL, TOOL_TEAMSERVER_API,
-    TOOL_WORKSPACE_SHELL,
+    TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL, TOOL_MEMORY_WRITE,
+    TOOL_TEAMSERVER_API, TOOL_WORKSPACE_SHELL,
     kill::{MODE_DEREGISTER, MODE_FORCE},
 };
 
@@ -166,6 +166,16 @@ pub fn assess(tool: &str, args: &Value) -> Option<RiskAssessment> {
         TOOL_TEAMSERVER_API => assess_api(args),
         // 本机 shell 与 agent 命令共用同一套危险命令判据。
         TOOL_WORKSPACE_SHELL => assess_command(args),
+        // 记忆写入会长期保留，并在之后每一轮注入上下文，属于持续性的污染面。
+        // 检索是只读操作，不进入确认队列。
+        TOOL_MEMORY_WRITE => Some(RiskAssessment {
+            risk: RISK_CRITICAL,
+            summary: format!(
+                "写入 AI 记忆（会长期保留并注入后续对话）：{}",
+                truncate(args.get("title").and_then(Value::as_str).unwrap_or("(未命名)"), 80)
+            ),
+            key: format!("memory_write:{}", params_hash(args)),
+        }),
         _ => None,
     }
 }
@@ -449,7 +459,27 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::tools::TOOL_MEMORY_SEARCH;
     use serde_json::json;
+
+    /// 记忆写入属于长期污染面，必须进确认队列，且批准键按参数哈希区分。
+    #[test]
+    fn memory_write_needs_confirmation() {
+        let first = assess(TOOL_MEMORY_WRITE, &json!({"title": "内网线索", "content": "a"}))
+            .expect("写入必须确认");
+        assert_eq!(first.risk, RISK_CRITICAL);
+        assert!(first.key.starts_with("memory_write:"), "批准键前缀不对：{}", first.key);
+
+        let second = assess(TOOL_MEMORY_WRITE, &json!({"title": "内网线索", "content": "b"}))
+            .expect("写入必须确认");
+        assert_ne!(first.key, second.key, "正文不同必须换批准键");
+    }
+
+    /// 记忆检索是只读操作，自动执行，不打断流程。
+    #[test]
+    fn memory_search_runs_without_confirmation() {
+        assert!(assess(TOOL_MEMORY_SEARCH, &json!({"query": "内网"})).is_none());
+    }
 
     /// 测试密钥。
     fn secret() -> [u8; 32] {

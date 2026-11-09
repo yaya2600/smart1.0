@@ -1,0 +1,197 @@
+//! `/ai/memory` 接口测试：作用域解析、增删查导出、角色闸门。
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use tower::ServiceExt;
+
+use red_cell_common::config::OperatorRole;
+
+use crate::api::auth::API_KEY_HEADER;
+
+use super::helpers::{read_json, test_router_with_ai_database};
+
+/// 绑定数据库后，空记忆库应返回 200 与空数组，而不是 503。
+#[tokio::test]
+async fn list_memory_returns_empty_entries() {
+    let (app, _database) =
+        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = read_json(response).await;
+    assert_eq!(body["entries"], serde_json::json!([]), "空库必须返回空数组");
+}
+
+/// 写入 → 列表 → 导出 → 删除：整条链路都应落在 engagement 缺省作用域里。
+///
+/// 导出这一步顺带证明静态路由 `/ai/memory/export` 不会被 `/{id}` 吞掉——
+/// 一旦被当成 id 解析，`Path<i64>` 会直接 400。
+#[tokio::test]
+async fn memory_write_list_export_delete_round_trip() {
+    let (app, _database) =
+        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+
+    let created = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/memory")
+                .header(API_KEY_HEADER, "secret-ai")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"scope":"engagement","title":"内网线索","content":"A1 常驻 10.0.0.10"}"#,
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = read_json(created).await;
+    let id = created["id"].as_i64().expect("写入必须返回数字 id");
+    assert_eq!(created["scope"], "engagement");
+    assert_eq!(created["scope_key"], "default", "engagement 缺省键必须是 default");
+    assert_eq!(created["title"], "内网线索");
+
+    let listed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory?scope=engagement")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = read_json(listed).await;
+    let entries = listed["entries"].as_array().expect("entries 必须是数组");
+    assert_eq!(entries.len(), 1, "同作用域只应看到刚写入的一条");
+    assert_eq!(entries[0]["id"], id);
+
+    let exported = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory/export?scope=engagement")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(exported.status(), StatusCode::OK);
+    let exported = read_json(exported).await;
+    assert_eq!(exported["version"], 1);
+    assert_eq!(exported["scope"], "engagement");
+    assert_eq!(exported["entries"].as_array().map(Vec::len), Some(1));
+
+    let deleted = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/ai/memory/{id}?scope=engagement"))
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let deleted = read_json(deleted).await;
+    assert_eq!(deleted["deleted"], true);
+}
+
+/// 未知作用域必须 400 `invalid_scope`，不能悄悄退化成 engagement。
+#[tokio::test]
+async fn unknown_scope_is_rejected() {
+    let (app, _database) =
+        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory?scope=bogus")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = read_json(response).await;
+    assert_eq!(body["error"]["code"], "invalid_scope");
+}
+
+/// run / agent 作用域缺 scope_key 时必须 400，避免串到别的 run 或 agent。
+#[tokio::test]
+async fn run_scope_without_key_is_rejected() {
+    let (app, _database) =
+        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory?scope=run")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = read_json(response).await;
+    assert_eq!(body["error"]["code"], "missing_scope_key");
+}
+
+/// 只读角色能查记忆，但不能写。
+#[tokio::test]
+async fn analyst_can_read_memory_but_cannot_write() {
+    let (app, _database) = test_router_with_ai_database(Some((
+        60,
+        "ai-analyst",
+        "secret-analyst",
+        OperatorRole::Analyst,
+    )))
+    .await;
+
+    let listed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory?scope=engagement")
+                .header(API_KEY_HEADER, "secret-analyst")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(listed.status(), StatusCode::OK);
+
+    let created = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/memory")
+                .header(API_KEY_HEADER, "secret-analyst")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"scope":"engagement","title":"越权","content":"不该写进去"}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(created.status(), StatusCode::FORBIDDEN);
+}

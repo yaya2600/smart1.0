@@ -93,6 +93,10 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "ai.knowledge_list",
     "ai.knowledge_insert",
     "ai.knowledge_delete",
+    "ai.memory_list",
+    "ai.memory_write",
+    "ai.memory_delete",
+    "ai.memory_export",
     "ai.distill",
 ];
 
@@ -164,6 +168,7 @@ fn normalize_params(
             | "payload.delete"
             | "transfer.delete"
             | "ai.knowledge_delete"
+            | "ai.memory_delete"
     ) {
         if let Some(Value::Number(number)) = params.get(ARG_ID) {
             params.insert(ARG_ID.to_owned(), Value::String(number.to_string()));
@@ -211,5 +216,15 @@ mod tests {
         for command in ALLOWED_COMMANDS {
             assert!(seen.insert(*command), "重复命令 {command}");
         }
+    }
+
+    /// `ai.memory_delete` 的路径参数是 i64，模型给数字时服务端也能接收，
+    /// 但统一转字符串以复用同一套归一化逻辑。
+    #[test]
+    fn memory_delete_ids_become_strings() {
+        let mut params = Map::new();
+        params.insert(ARG_ID.to_owned(), json!(7));
+        let normalized = normalize_params("ai.memory_delete", params).expect("归一化");
+        assert_eq!(normalized.get(ARG_ID), Some(&json!("7")));
     }
 }

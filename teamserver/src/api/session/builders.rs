@@ -815,6 +815,64 @@ pub(super) fn build_session_rest_request(
                 .body(Body::empty())
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
         }
+        // AI 长期记忆：列表（GET /ai/memory?scope=&scope_key=&limit=）。
+        "ai.memory_list" => {
+            let qs = session_query_string_from_value(val)?;
+            let uri =
+                if qs.is_empty() { "/ai/memory".to_owned() } else { format!("/ai/memory?{qs}") };
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        // AI 长期记忆：写入（POST /ai/memory，正文去掉 cmd/wait/timeout）。
+        "ai.memory_write" => {
+            let body_val = session_strip_meta_object(val)?;
+            let bytes = serde_json::to_vec(&body_val)
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
+            build("POST", "/ai/memory", Body::from(bytes))
+        }
+        // AI 长期记忆：删除（DELETE /ai/memory/{id}，作用域走查询串，id 不重复进查询串）。
+        "ai.memory_delete" => {
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| SessionBuildError::missing(cmd, "id"))?;
+            // 只把作用域字段拼进查询串，避免 id 同时出现在路径与查询串里。
+            let mut scope_only = serde_json::Map::new();
+            for key in ["scope", "scope_key"] {
+                if let Some(v) = val.get(key) {
+                    scope_only.insert(key.to_owned(), v.clone());
+                }
+            }
+            let qs = session_query_string_from_value(&Value::Object(scope_only))?;
+            let uri = if qs.is_empty() {
+                format!("/ai/memory/{id}")
+            } else {
+                format!("/ai/memory/{id}?{qs}")
+            };
+            Ok(HttpRequest::builder()
+                .method("DELETE")
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+        // AI 长期记忆：导出（GET /ai/memory/export；静态段必须比 {id} 先命中）。
+        "ai.memory_export" => {
+            let qs = session_query_string_from_value(val)?;
+            let uri = if qs.is_empty() {
+                "/ai/memory/export".to_owned()
+            } else {
+                format!("/ai/memory/export?{qs}")
+            };
+            Ok(HttpRequest::builder()
+                .method("GET")
+                .uri(uri)
+                .body(Body::empty())
+                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
+        }
+
         "ai.distill" => {
             let session_id = val
                 .get("session_id")
