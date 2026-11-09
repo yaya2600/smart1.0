@@ -728,6 +728,10 @@ async fn health_endpoint_includes_active_operators_count() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
     assert_eq!(body["active_operators"], 2);
+    // SmartLink 屏幕流端点公告：两个字段必须始终存在且类型稳定，
+    // master 靠它们拼推流地址，缺字段会导致 UI 退回默认端口探测。
+    assert!(body["screen_udp_port"].is_u64(), "screen_udp_port 必须是数字");
+    assert!(body["screen_udp_host"].is_string(), "screen_udp_host 必须是字符串");
 }
 
 // ── POST /operators/{username}/logout tests ─────────────────────────────────

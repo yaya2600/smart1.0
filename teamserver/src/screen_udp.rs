@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use red_cell_common::demon::{ScreenFrame, ScreenFrameFlags};
@@ -38,6 +40,66 @@ use crate::shutdown::ShutdownController;
 ///
 /// 与 HTTP(S) 监听端口错开，防火墙只需要额外放行一条 UDP 规则。
 pub const DEFAULT_SCREEN_UDP_PORT: u16 = 2601;
+
+/// 屏幕流 UDP 端点公告快照，供 `/api/v1/health` 原样转给 master。
+///
+/// 字段含义见 [`screen_udp_endpoint`] 的说明：master 拿到这份快照后，
+/// 用 `host`（可能为空串）+ `port` 拼出推流地址。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenUdpEndpoint {
+    /// 屏幕流 UDP 端口；绑定端口配 0 时这里是系统分配的真实端口。
+    pub port: u16,
+    /// 对外公告主机；空串表示 master 复用当前 HTTP(S) 连接的主机名。
+    pub host: String,
+}
+
+/// 进程级端点公告：一个 teamserver 进程只跑一条屏幕流 UDP 监听，
+/// 因此端点信息是进程级配置，不需要在每个 `TeamserverState` 构造点重复填写。
+struct ScreenUdpAdvertisement {
+    /// 当前公告端口（原子读写：启动时配置值，绑定成功后可能被真实端口覆盖）。
+    port: AtomicU16,
+    /// 对外公告主机，构造后不再变化；空串语义见 [`ScreenUdpEndpoint::host`]。
+    host: String,
+}
+
+/// 端点公告的进程级单例；`OnceLock` 保证并发初始化只成功一次。
+static SCREEN_UDP_ADVERTISEMENT: OnceLock<ScreenUdpAdvertisement> = OnceLock::new();
+
+/// 登记屏幕流 UDP 端点公告（启动时调用一次）。
+///
+/// 重复调用会被忽略：进程内以第一次登记的配置为准，避免运行期被
+/// 其它调用方意外改写。端口配 0 时先记 0，绑定成功后再用
+/// [`set_screen_udp_advertised_port`] 回写真实端口。
+pub fn init_screen_udp_advertisement(port: u16, host: String) {
+    // 忽略 `set` 的返回值是有意为之：重复初始化不视为错误。
+    let _ =
+        SCREEN_UDP_ADVERTISEMENT.set(ScreenUdpAdvertisement { port: AtomicU16::new(port), host });
+}
+
+/// 绑定成功后回写真实监听端口（仅在启动时配置了 0 端口时才有实际差异）。
+///
+/// 未初始化时静默忽略：单元测试或 `mcp-stdio` 等不启动 UDP 的模式
+/// 不需要先登记公告。
+pub fn set_screen_udp_advertised_port(port: u16) {
+    if let Some(advertisement) = SCREEN_UDP_ADVERTISEMENT.get() {
+        advertisement.port.store(port, Ordering::Relaxed);
+    }
+}
+
+/// 读取当前屏幕流 UDP 端点公告。
+///
+/// 未初始化时返回默认端口 + 空主机，与改造前「固定 2601、不公告主机」等价，
+/// 保证旧客户端拿到的语义不变。
+#[must_use]
+pub fn screen_udp_endpoint() -> ScreenUdpEndpoint {
+    match SCREEN_UDP_ADVERTISEMENT.get() {
+        Some(advertisement) => ScreenUdpEndpoint {
+            port: advertisement.port.load(Ordering::Relaxed),
+            host: advertisement.host.clone(),
+        },
+        None => ScreenUdpEndpoint { port: DEFAULT_SCREEN_UDP_PORT, host: String::new() },
+    }
+}
 
 /// 同时跟踪的 agent 数量上限。
 ///
@@ -156,6 +218,14 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
     pub async fn bind(addr: SocketAddr, keys: S, shutdown: ShutdownController) -> io::Result<Self> {
         let socket = UdpSocket::bind(addr).await?;
         Ok(Self { socket, keys, shutdown })
+    }
+
+    /// 返回实际绑定的本地地址（只读，不触碰协议逻辑）。
+    ///
+    /// 调用方在端口配 0 时靠这里拿到系统分配的真实端口，再回写端点公告；
+    /// 绑定后立即读取 socket，不需要等 `run()` 启动。
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.local_addr()
     }
 
     /// 进入事件循环，直到停机通知到达或 socket 出现不可恢复错误。

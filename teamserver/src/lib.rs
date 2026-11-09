@@ -124,7 +124,8 @@ pub use screen_stream::{
 };
 pub use screen_udp::{
     DEFAULT_SCREEN_UDP_PORT, RegistryScreenKeys, SCREEN_UDP_MAX_TRACKED_AGENTS,
-    ScreenSessionKeySource, ScreenUdpServer,
+    ScreenSessionKeySource, ScreenUdpEndpoint, ScreenUdpServer, init_screen_udp_advertisement,
+    screen_udp_endpoint, set_screen_udp_advertised_port,
 };
 pub use service::{ServiceBridge, ServiceBridgeError, service_routes};
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};

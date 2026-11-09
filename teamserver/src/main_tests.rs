@@ -3,16 +3,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    Cli, CliCommand, build_tls_config, first_resolved_addr, load_or_create_master_key,
-    load_profile, profile_listener_names, resolve_bind_addr, resolve_database_path,
-    run_shutdown_sequence, start_new_profile_listeners, tls_subject_alt_names,
+    Cli, CliCommand, build_tls_config, default_screen_udp_bind, first_resolved_addr,
+    load_or_create_master_key, load_profile, parse_screen_udp_bind, profile_listener_names,
+    resolve_bind_addr, resolve_database_path, run_shutdown_sequence, start_new_profile_listeners,
+    tls_subject_alt_names,
 };
 use axum::extract::FromRef;
 use axum_server::Handle;
 use clap::Parser;
 use red_cell::{
-    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
-    ListenerManager, ListenerManagerError, ListenerStatus, LoginRateLimiter,
+    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, DEFAULT_SCREEN_UDP_PORT,
+    Database, EventBus, ListenerManager, ListenerManagerError, ListenerStatus, LoginRateLimiter,
     OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager,
     TeamserverState, UploadSessionStore,
 };
@@ -42,6 +43,53 @@ fn cli_parses_profile_and_debug_flag() {
     assert!(cli.debug);
     assert_eq!(cli.profile.as_deref(), Some(Path::new("teamserver.yaotl")));
     assert!(cli.database.is_none());
+}
+
+#[test]
+fn cli_parses_screen_udp_overrides() {
+    // 两个覆盖参数都要能从命令行解析出来，main 才能优先于环境变量使用。
+    let cli = Cli::try_parse_from([
+        "red-cell",
+        "--profile",
+        "teamserver.yaotl",
+        "--screen-udp-bind",
+        "127.0.0.1:3001",
+        "--screen-udp-advertise-host",
+        "screen.example.com",
+    ])
+    .expect("屏幕流参数应该能解析");
+
+    assert_eq!(cli.screen_udp_bind.as_deref(), Some("127.0.0.1:3001"));
+    assert_eq!(cli.screen_udp_advertise_host.as_deref(), Some("screen.example.com"));
+}
+
+#[test]
+fn screen_udp_bind_defaults_to_unspecified_default_port() {
+    // 未设置时保持改造前行为：0.0.0.0:2601，且不算回退。
+    let outcome = parse_screen_udp_bind(None);
+
+    assert_eq!(outcome.addr, default_screen_udp_bind());
+    assert_eq!(outcome.addr.port(), DEFAULT_SCREEN_UDP_PORT);
+    assert!(!outcome.used_fallback);
+}
+
+#[test]
+fn screen_udp_bind_accepts_valid_address() {
+    // 合法值必须原样采用，不能被默认值覆盖。
+    let outcome = parse_screen_udp_bind(Some("127.0.0.1:3001"));
+
+    assert_eq!(outcome.addr, SocketAddr::from(([127, 0, 0, 1], 3001)));
+    assert!(!outcome.used_fallback);
+}
+
+#[test]
+fn screen_udp_bind_falls_back_on_invalid_value() {
+    // 非法值（含空串）回退默认地址并标记 used_fallback，调用方据此打 warn。
+    for raw in ["not-a-socket-addr", "", "0.0.0.0:99999"] {
+        let outcome = parse_screen_udp_bind(Some(raw));
+        assert_eq!(outcome.addr, default_screen_udp_bind(), "input={raw:?}");
+        assert!(outcome.used_fallback, "input={raw:?}");
+    }
 }
 
 #[test]

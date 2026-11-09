@@ -104,6 +104,10 @@ pub(super) struct HealthResponse {
     /// Subsystem collection failures (empty when listener list and plugin runtime probe both succeed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     subsystem_errors: Vec<HealthSubsystemError>,
+    /// 屏幕流 UDP 端口（number）：绑定成功后为真实端口，端口配 0 时是系统分配值。
+    screen_udp_port: u16,
+    /// 屏幕流 UDP 对外公告主机（string）：空串表示 master 复用当前连接主机名。
+    screen_udp_host: String,
 }
 
 #[utoipa::path(
@@ -174,6 +178,8 @@ pub(super) async fn get_health(
     let disabled_count = plugin_health.iter().filter(|e| e.disabled).count() as u32;
 
     let overall = overall_health_status(&db_status, &subsystem_errors);
+    // 屏幕流端点来自进程级公告；未启动 UDP 的模式下返回默认端口与空主机。
+    let screen_udp = crate::screen_udp::screen_udp_endpoint();
 
     Json(HealthResponse {
         status: overall,
@@ -189,6 +195,8 @@ pub(super) async fn get_health(
         },
         plugin_health,
         subsystem_errors,
+        screen_udp_port: screen_udp.port,
+        screen_udp_host: screen_udp.host,
     })
 }
 
@@ -227,6 +235,8 @@ mod tests {
             plugins: HealthPluginCounts { loaded: 0, failed: 0, disabled: 0 },
             plugin_health: vec![],
             subsystem_errors: vec![],
+            screen_udp_port: crate::DEFAULT_SCREEN_UDP_PORT,
+            screen_udp_host: String::new(),
         };
         let v = serde_json::to_value(&body).expect("serialize");
         assert!(v.get("subsystem_errors").is_none());
@@ -247,6 +257,8 @@ mod tests {
                 subsystem: HealthFailedSubsystem::Plugins,
                 message: "plugin runtime mutex poisoned".to_owned(),
             }],
+            screen_udp_port: crate::DEFAULT_SCREEN_UDP_PORT,
+            screen_udp_host: String::new(),
         };
         let v = serde_json::to_value(&body).expect("serialize");
         let errs = v.get("subsystem_errors").expect("subsystem_errors present");

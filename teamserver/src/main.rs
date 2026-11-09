@@ -54,6 +54,18 @@ struct Cli {
     /// Python test harness as well for the directories to match.
     #[arg(long, value_name = "DIR")]
     capture_corpus: Option<PathBuf>,
+    /// 屏幕流 UDP 绑定地址，形如 `0.0.0.0:2601`。
+    ///
+    /// 优先级：本参数 > 环境变量 `SCREEN_UDP_BIND` > 默认 `0.0.0.0:2601`。
+    /// 非法值只记 warn 并回退默认，不会阻止 teamserver 启动。
+    #[arg(long, value_name = "ADDR")]
+    screen_udp_bind: Option<String>,
+    /// 屏幕流 UDP 对外公告主机。
+    ///
+    /// 优先级：本参数 > 环境变量 `SCREEN_UDP_ADVERTISE_HOST` > 空串。
+    /// 空串表示 master 复用当前 HTTP(S) 连接的主机名。
+    #[arg(long, value_name = "HOST")]
+    screen_udp_advertise_host: Option<String>,
     /// Subcommand to run. If omitted, starts the teamserver.
     #[command(subcommand)]
     command: Option<CliCommand>,
@@ -355,10 +367,23 @@ async fn main() -> Result<()> {
         let screen_keys =
             RegistryScreenKeys::new(state.database.clone(), state.agent_registry.clone());
         let screen_shutdown = state.shutdown.clone();
-        let screen_addr = std::net::SocketAddr::from(([0, 0, 0, 0], DEFAULT_SCREEN_UDP_PORT));
+        // 绑定地址与公告主机：CLI 参数优先，其次环境变量，最后回退默认值；
+        // 非法值已在解析阶段记 warn，这里拿到的始终是可用地址。
+        let screen_addr = resolve_screen_udp_bind(cli.screen_udp_bind.as_deref());
+        let screen_advertise_host =
+            resolve_screen_udp_advertise_host(cli.screen_udp_advertise_host.as_deref());
+        // 先按配置登记公告；绑定成功后若端口是 0，再用真实端口覆盖。
+        red_cell::init_screen_udp_advertisement(screen_addr.port(), screen_advertise_host);
         tokio::spawn(async move {
             match ScreenUdpServer::bind(screen_addr, screen_keys, screen_shutdown).await {
                 Ok(server) => {
+                    // 端口配 0 时真实端口由系统分配，这里回写公告值供 `/api/v1/health` 读取。
+                    match server.local_addr() {
+                        Ok(local) => red_cell::set_screen_udp_advertised_port(local.port()),
+                        Err(error) => {
+                            tracing::warn!(%error, "screen udp server bound but local_addr unavailable");
+                        }
+                    }
                     if let Err(error) = server.run().await {
                         tracing::error!(%error, "screen udp server exited with error");
                     }
@@ -541,6 +566,76 @@ fn first_resolved_addr(
     port: u16,
 ) -> Result<SocketAddr> {
     addrs.next().ok_or_else(|| anyhow!("no socket addresses resolved for {}:{}", host, port))
+}
+
+/// 屏幕流 UDP 绑定地址的环境变量名，取值形如 `0.0.0.0:2601`。
+const SCREEN_UDP_BIND_ENV: &str = "SCREEN_UDP_BIND";
+
+/// 屏幕流 UDP 对外公告主机的环境变量名；空值等同于未设置。
+const SCREEN_UDP_ADVERTISE_HOST_ENV: &str = "SCREEN_UDP_ADVERTISE_HOST";
+
+/// 屏幕流 UDP 默认绑定 IP（全部网卡），沿用改造前的固定行为。
+const SCREEN_UDP_DEFAULT_IP: [u8; 4] = [0, 0, 0, 0];
+
+/// 屏幕流 UDP 绑定地址的解析结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScreenUdpBindOutcome {
+    /// 最终采用的绑定地址。
+    addr: SocketAddr,
+    /// 是否因输入非法而回退到默认地址（供调用方决定打不打 warn）。
+    used_fallback: bool,
+}
+
+/// 构造默认绑定地址：全部网卡 + [`DEFAULT_SCREEN_UDP_PORT`]，与改造前完全一致。
+fn default_screen_udp_bind() -> SocketAddr {
+    SocketAddr::from((SCREEN_UDP_DEFAULT_IP, DEFAULT_SCREEN_UDP_PORT))
+}
+
+/// 解析 `<IP>:<PORT>` 形式的屏幕流 UDP 绑定地址。
+///
+/// 纯函数：不读环境变量、不打日志，只报告结果与是否发生回退，
+/// 便于单元测试覆盖「未设置 / 合法 / 非法」三条分支。
+fn parse_screen_udp_bind(raw: Option<&str>) -> ScreenUdpBindOutcome {
+    let default_addr = default_screen_udp_bind();
+    match raw.map(str::trim) {
+        // 未设置：直接用默认值，不算回退。
+        None => ScreenUdpBindOutcome { addr: default_addr, used_fallback: false },
+        Some(value) => match value.parse::<SocketAddr>() {
+            Ok(addr) => ScreenUdpBindOutcome { addr, used_fallback: false },
+            // 非法值（含空串）：报告回退，由调用方统一记 warn。
+            Err(_) => ScreenUdpBindOutcome { addr: default_addr, used_fallback: true },
+        },
+    }
+}
+
+/// 解析最终使用的屏幕流 UDP 绑定地址。
+///
+/// 优先级：`--screen-udp-bind` > 环境变量 `SCREEN_UDP_BIND` > 默认 `0.0.0.0:2601`。
+/// 非法值只记 warn 并回退默认，绝不 panic、也不让启动失败。
+fn resolve_screen_udp_bind(cli_value: Option<&str>) -> SocketAddr {
+    let env_value = std::env::var(SCREEN_UDP_BIND_ENV).ok();
+    let raw = cli_value.or(env_value.as_deref());
+    let outcome = parse_screen_udp_bind(raw);
+    if outcome.used_fallback {
+        warn!(
+            value = %raw.unwrap_or_default(),
+            default = %outcome.addr,
+            "invalid screen udp bind address; falling back to default"
+        );
+    }
+    outcome.addr
+}
+
+/// 解析最终使用的屏幕流 UDP 公告主机。
+///
+/// 优先级：`--screen-udp-advertise-host` > 环境变量 `SCREEN_UDP_ADVERTISE_HOST` > 空串。
+/// 空串（未设置或显式给空）表示 master 复用当前连接主机名。
+fn resolve_screen_udp_advertise_host(cli_value: Option<&str>) -> String {
+    let env_value = std::env::var(SCREEN_UDP_ADVERTISE_HOST_ENV).ok();
+    match cli_value.or(env_value.as_deref()).map(str::trim) {
+        Some(value) if !value.is_empty() => value.to_owned(),
+        _ => String::new(),
+    }
 }
 
 #[instrument(skip(profile, profile_path), fields(bind_host = %profile.teamserver.host))]
