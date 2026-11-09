@@ -101,3 +101,6 @@ automatic-test/runs/
 
 # AI golden 评测带时间戳的报告副本（latest.json 入库，其余本机保留）
 automatic-test/ai/reports/golden-*.json
+
+# 本机备份目录（含大体积 tar.gz），不入库
+backups/
