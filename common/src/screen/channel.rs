@@ -98,6 +98,28 @@ pub const SCREEN_CHANNEL_COMPLETED_MEMORY: usize = 32;
 /// 吸收迟到帧和幻影帧。
 pub const SCREEN_CHANNEL_MAX_FRAME_NOTES: usize = 32;
 
+/// IDR 请求的最小重发间隔，单位微秒（1 个 RTT = 200 ms）。
+///
+/// 公网实测 RTT 常在 60–200 ms 之间波动，取 200 ms 作为最坏情况的一个
+/// 来回：追问得比这更快，只会让多个请求同时压在链路上，等真正到达时
+/// 目标帧早就过期。文档 §4.4 第 3 条把「1 RTT 退避」定义为 200 ms。
+pub const SCREEN_IDR_REQUEST_BACKOFF_US: u64 = 200_000;
+
+/// 连续 IDR 请求的次数上限。
+///
+/// 3 次仍收不到关键帧，说明链路带宽或抖动已经超出当前编码档位的承载力，
+/// 继续追问没有意义；上层应按文档 §4.4 降码率 / 降分辨率。
+pub const SCREEN_IDR_REQUEST_MAX_ATTEMPTS: u32 = 3;
+
+/// IDR 请求载荷长度，单位字节：一个 4 字节大端的 `last_idr_seq`。
+pub const SCREEN_IDR_REQUEST_PAYLOAD_LEN: usize = 4;
+
+/// 「从未请求过 IDR」的哨兵值，写在载荷的 `last_idr_seq` 字段里。
+///
+/// 选 `u32::MAX` 而不是 0：帧序号从 0 开始，0 是合法序号，拿它当哨兵会让
+/// 对端误以为「上次请求的是第 0 帧」。
+pub const SCREEN_IDR_REQUEST_NO_LAST_SEQ: u32 = u32::MAX;
+
 /// 通道侧错误。
 ///
 /// 全部属于「本次数据报或本次发送不可用」，拿到错误应当记日志并继续跑，
@@ -205,6 +227,8 @@ pub struct ChannelStats {
     pub retransmits_sent: u64,
     /// 收到的 IDR 请求数量。
     pub idr_requests_received: u64,
+    /// 本端发出的 IDR 请求数量（去重或退避被拦下的不计）。
+    pub idr_requests_sent: u64,
 }
 
 /// 单个在途帧的旁路备注。
@@ -253,6 +277,12 @@ pub struct ScreenChannel {
     completed: BTreeSet<u32>,
     /// 是否已经上报过 `PeerDead`，避免每个 poll 重复上报。
     peer_dead_reported: bool,
+    /// 上一次成功发出 IDR 请求时请求的帧序号；`None` 表示本会话还没请求过。
+    last_idr_seq: Option<u32>,
+    /// 本会话连续成功发出的 IDR 请求次数，用于上限与上层降级判定。
+    idr_request_count: u32,
+    /// 下一次允许发出 IDR 请求的最早时刻，单位微秒；0 表示无限制。
+    next_idr_allowed_us: u64,
     /// 累计统计。
     stats: ChannelStats,
 }
@@ -276,6 +306,9 @@ impl ScreenChannel {
             notes: BTreeMap::new(),
             completed: BTreeSet::new(),
             peer_dead_reported: false,
+            last_idr_seq: None,
+            idr_request_count: 0,
+            next_idr_allowed_us: 0,
             stats: ChannelStats::default(),
         })
     }
@@ -313,6 +346,9 @@ impl ScreenChannel {
         self.notes.clear();
         self.completed.clear();
         self.peer_dead_reported = false;
+        self.last_idr_seq = None;
+        self.idr_request_count = 0;
+        self.next_idr_allowed_us = 0;
     }
 
     /// 编码并入队一帧，返回该帧使用的序号。
@@ -434,6 +470,8 @@ impl ScreenChannel {
                 self.handle_nack(&header, &payload, now_us);
             }
             ScreenUdpDatagramType::IdrRequest => {
+                // 载荷里的 `last_idr_seq` 只用于日志排障，当前实现不据此
+                // 做任何决策：编码侧拿到事件后自己决定何时编关键帧。
                 self.stats.idr_requests_received += 1;
                 actions.push(ChannelAction::IdrRequested { suggested_seq: self.next_send_seq });
             }
@@ -718,6 +756,93 @@ impl ScreenChannel {
             1,
         );
         self.key.seal(&header, &[]).map_err(ChannelError::Crypto)
+    }
+
+    /// 本会话连续成功发出的 IDR 请求次数（`reset` 清零）。
+    ///
+    /// 上层据此做降级：2 次降码率、3 次降分辨率（文档 §4.4）。
+    pub fn idr_request_count(&self) -> u32 {
+        self.idr_request_count
+    }
+
+    /// 下一次允许发送 IDR 请求的最早时刻，单位微秒（单调时钟）。
+    ///
+    /// 当前不在退避窗口内时返回 0，调用方可以立刻发。
+    pub fn next_idr_allowed_us(&self) -> u64 {
+        self.next_idr_allowed_us
+    }
+
+    /// 向对端请求一个关键帧（IDR）。
+    ///
+    /// 返回 `true` 表示请求已经进入发件箱；返回 `false` 表示被下列规则挡下，
+    /// 调用方直接跳过即可，不要重试：
+    ///
+    /// 1. 连续请求已达 [`SCREEN_IDR_REQUEST_MAX_ATTEMPTS`] 次——应交给上层
+    ///    降码率 / 降分辨率，而不是继续追问；
+    /// 2. 与上一次请求的帧序号相同——同一帧不重复请求；
+    /// 3. 仍在 [`SCREEN_IDR_REQUEST_BACKOFF_US`] 退避窗口内——200 ms 是
+    ///    1 个 RTT，更快地追问只会在链路上堆一串过期请求。
+    ///
+    /// 判定顺序固定为「上限 → 去重 → 退避」：同一帧即使退避已到期，也仍
+    /// 返回 `false`，符合文档「同一个已请求过的帧序号不重复请求」的约定。
+    pub fn send_idr_request(&mut self, now_us: u64) -> Result<bool, ChannelError> {
+        // 1) 次数上限：再发也不会有结果，交给上层降级。
+        if self.idr_request_count >= SCREEN_IDR_REQUEST_MAX_ATTEMPTS {
+            return Ok(false);
+        }
+
+        // 请求的永远是「下一帧」：序号只由发送帧推进，这里只读取。
+        let target_seq = self.next_send_seq;
+
+        // 2) 同一帧只请求一次：对端已经在编 IDR 的路上，重复请求只会让它
+        //    在编码队列里插队，反而拖慢参考链恢复。
+        if self.last_idr_seq == Some(target_seq) {
+            return Ok(false);
+        }
+
+        // 3) 退避未到：窗口内的请求到达时目标帧多半已经过期。
+        if now_us < self.next_idr_allowed_us {
+            return Ok(false);
+        }
+
+        let datagram = self.build_idr_request()?;
+        self.outbox.push_back(datagram);
+        self.stats.idr_requests_sent += 1;
+        self.idr_request_count += 1;
+        self.last_idr_seq = Some(target_seq);
+        self.next_idr_allowed_us = now_us.saturating_add(SCREEN_IDR_REQUEST_BACKOFF_US);
+        // 请求本身也是「本端出声」，刷新保活起点，避免紧接着再补一个心跳。
+        self.keepalive.on_send(now_us);
+        Ok(true)
+    }
+
+    /// 生成一个 IDR 请求数据报。
+    ///
+    /// 线上格式（协议契约见文档 §4.4）：
+    ///
+    /// ```text
+    /// 头:   datagram_type = IdrRequest, flags = 0,
+    ///       frame_seq = 目标帧（下一帧的序号）, frag_idx = 0, frag_cnt = 1
+    /// 载荷: [last_idr_seq u32 大端]
+    ///       —— 上一次请求过的帧序号；从未请求过时写
+    ///       SCREEN_IDR_REQUEST_NO_LAST_SEQ
+    /// ```
+    ///
+    /// 载荷不是协议必需（对端当前只读头），但带上上次序号后，对端日志能
+    /// 直接看出「这是第几次追问、上次追到哪一帧」，排障成本低得多。
+    fn build_idr_request(&self) -> Result<Vec<u8>, ChannelError> {
+        let last_seq = self.last_idr_seq.unwrap_or(SCREEN_IDR_REQUEST_NO_LAST_SEQ);
+        let mut payload = Vec::with_capacity(SCREEN_IDR_REQUEST_PAYLOAD_LEN);
+        payload.extend_from_slice(&last_seq.to_be_bytes());
+        let header = ScreenUdpHeader::new(
+            ScreenUdpDatagramType::IdrRequest,
+            0,
+            self.agent_id,
+            self.next_send_seq,
+            0,
+            1,
+        );
+        self.key.seal(&header, &payload).map_err(ChannelError::Crypto)
     }
 }
 
@@ -1025,5 +1150,132 @@ mod tests {
         }
         assert_eq!(channel.stats().datagrams_rejected, 4);
         assert_eq!(channel.stats().datagrams_received, 0);
+    }
+
+    #[test]
+    fn idr_request_reaches_peer_and_updates_both_sides() {
+        let mut watcher = make_channel();
+        let mut agent = make_channel();
+
+        assert!(watcher.send_idr_request(T0).unwrap());
+        assert_eq!(watcher.stats().idr_requests_sent, 1);
+        assert_eq!(watcher.idr_request_count(), 1);
+        assert_eq!(watcher.next_idr_allowed_us(), T0 + SCREEN_IDR_REQUEST_BACKOFF_US);
+
+        let datagrams = watcher.poll_outgoing();
+        assert_eq!(datagrams.len(), 1);
+        let header = peek_header(&datagrams[0]);
+        assert_eq!(header.datagram_type, ScreenUdpDatagramType::IdrRequest);
+        assert_eq!(header.flags, 0);
+        assert_eq!(header.frag_idx, 0);
+        assert_eq!(header.frag_cnt, 1);
+
+        // 首次请求的载荷应写「从未请求过」的哨兵值。
+        let key = ScreenKey::derive(&session_key(), AGENT_ID).unwrap();
+        let (_, payload) = key.open(&datagrams[0]).unwrap();
+        assert_eq!(payload.len(), SCREEN_IDR_REQUEST_PAYLOAD_LEN);
+        let mut raw = [0u8; SCREEN_IDR_REQUEST_PAYLOAD_LEN];
+        raw.copy_from_slice(&payload);
+        assert_eq!(u32::from_be_bytes(raw), SCREEN_IDR_REQUEST_NO_LAST_SEQ);
+
+        let actions = agent.on_datagram(&datagrams[0], T0);
+        assert!(
+            actions.iter().any(|action| matches!(action, ChannelAction::IdrRequested { .. })),
+            "对端应产出 IdrRequested 事件"
+        );
+        assert_eq!(agent.stats().idr_requests_received, 1);
+        assert_eq!(agent.stats().idr_requests_sent, 0);
+    }
+
+    #[test]
+    fn duplicate_idr_request_for_same_frame_is_suppressed() {
+        let mut channel = make_channel();
+        assert!(channel.send_idr_request(T0).unwrap());
+        channel.poll_outgoing();
+
+        // 退避已到期（正好是 200 ms 边界），但帧序号没变：去重规则必须
+        // 先于「允许发送」生效，否则同一帧会被反复追问。
+        let later = T0 + SCREEN_IDR_REQUEST_BACKOFF_US;
+        assert!(!channel.send_idr_request(later).unwrap());
+        assert_eq!(channel.stats().idr_requests_sent, 1);
+        assert_eq!(channel.idr_request_count(), 1);
+        assert!(channel.poll_outgoing().is_empty());
+    }
+
+    #[test]
+    fn idr_request_is_backed_off_for_one_rtt() {
+        let mut channel = make_channel();
+        assert!(channel.send_idr_request(T0).unwrap());
+        channel.poll_outgoing();
+
+        // 推进一帧让目标序号变化，排除去重规则的干扰。
+        channel.send_frame(&frame_of(64, 0x21), false, T0).unwrap();
+        channel.poll_outgoing();
+
+        // 199.999 ms：仍在退避窗口内。
+        assert!(!channel.send_idr_request(T0 + SCREEN_IDR_REQUEST_BACKOFF_US - 1).unwrap());
+        // 正好 200 ms：边界放行。
+        assert!(channel.send_idr_request(T0 + SCREEN_IDR_REQUEST_BACKOFF_US).unwrap());
+        assert_eq!(channel.stats().idr_requests_sent, 2);
+    }
+
+    #[test]
+    fn idr_requests_stop_at_three_attempts() {
+        let mut channel = make_channel();
+        for round in 0..SCREEN_IDR_REQUEST_MAX_ATTEMPTS {
+            // 每轮先发一帧换一个目标序号，绕过去重规则。
+            channel.send_frame(&frame_of(64, round as u8), false, T0).unwrap();
+            channel.poll_outgoing();
+            let now = T0 + u64::from(round) * SCREEN_IDR_REQUEST_BACKOFF_US;
+            assert!(channel.send_idr_request(now).unwrap(), "第 {round} 次应放行");
+            channel.poll_outgoing();
+        }
+        assert_eq!(channel.stats().idr_requests_sent, 3);
+        assert_eq!(channel.idr_request_count(), SCREEN_IDR_REQUEST_MAX_ATTEMPTS);
+
+        // 第 4 次：即使换了帧、退避也早已到期，仍应被上限拦下。
+        channel.send_frame(&frame_of(64, 0x99), false, T0).unwrap();
+        channel.poll_outgoing();
+        let now = T0 + SCREEN_IDR_REQUEST_BACKOFF_US * u64::from(SCREEN_IDR_REQUEST_MAX_ATTEMPTS);
+        assert!(!channel.send_idr_request(now).unwrap());
+        assert_eq!(channel.stats().idr_requests_sent, 3);
+    }
+
+    #[test]
+    fn idr_request_payload_records_previous_requested_frame() {
+        let mut channel = make_channel();
+        assert!(channel.send_idr_request(T0).unwrap());
+        channel.poll_outgoing();
+
+        // 发一帧让去重放行；第二次请求的载荷应带上第一次请求的帧序号。
+        channel.send_frame(&frame_of(64, 0x31), false, T0).unwrap();
+        channel.poll_outgoing();
+        assert!(channel.send_idr_request(T0 + SCREEN_IDR_REQUEST_BACKOFF_US).unwrap());
+        let datagrams = channel.poll_outgoing();
+        assert_eq!(datagrams.len(), 1);
+
+        let key = ScreenKey::derive(&session_key(), AGENT_ID).unwrap();
+        let (header, payload) = key.open(&datagrams[0]).unwrap();
+        let mut raw = [0u8; SCREEN_IDR_REQUEST_PAYLOAD_LEN];
+        raw.copy_from_slice(&payload);
+        // 第一次请求时还没发过帧，目标序号是 0，因此这里应回报 0。
+        assert_eq!(u32::from_be_bytes(raw), 0);
+        // 包头 frame_seq 是当前下一帧序号（已发过 1 帧，所以是 1）。
+        assert_eq!(header.frame_seq, 1);
+    }
+
+    #[test]
+    fn reset_clears_idr_request_state() {
+        let mut channel = make_channel();
+        assert!(channel.send_idr_request(T0).unwrap());
+        channel.send_frame(&frame_of(64, 0x41), false, T0).unwrap();
+        assert!(channel.send_idr_request(T0 + SCREEN_IDR_REQUEST_BACKOFF_US).unwrap());
+        assert_eq!(channel.idr_request_count(), 2);
+
+        channel.reset(T0 + 1_000_000);
+        assert_eq!(channel.idr_request_count(), 0);
+        assert_eq!(channel.next_idr_allowed_us(), 0);
+        // 次数、去重、退避全部清零，reset 后立刻请求应放行。
+        assert!(channel.send_idr_request(T0 + 1_000_001).unwrap());
     }
 }
