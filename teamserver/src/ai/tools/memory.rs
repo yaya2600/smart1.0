@@ -32,15 +32,33 @@ const CODE_REJECTED: &str = "MEMORY_REJECTED";
 /// 执行一次检索。
 ///
 /// 只读动作，不走人工确认；没有命中就返回空表，绝不回退成「最近记忆」。
+///
+/// 传 `history_of=<标题>` 时改走历史链：同标题新值覆盖旧值时旧版本被标
+/// `superseded_by`，普通检索只看得到新值，只有这里能把旧结论翻出来。
 pub async fn run_search(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, ToolError> {
     let reader = Args::new(args);
     let scope = read_scope(&reader)?;
-    let query = reader.required_str("query")?;
     let limit =
         to_usize(reader.optional_u64("limit", 1, max_limit())?.unwrap_or(DEFAULT_SEARCH_LIMIT));
     let store = require_store(context)?;
     let scope_key = resolve_scope_key(&reader, context, scope)?;
 
+    // 历史链分支：参数是标题而不是关键词，所以不走 search。
+    if let Some(title) = reader.optional_str("history_of")? {
+        let entries = store
+            .history(scope, &scope_key, title, limit)
+            .await
+            .map_err(|error| ToolError::new(CODE_REJECTED, error))?;
+        return Ok(ToolOutcome::text(json!({
+            "scope": scope.as_str(),
+            "scope_key": scope_key,
+            "history_of": title,
+            "count": entries.len(),
+            "entries": entries,
+        })));
+    }
+
+    let query = reader.required_str("query")?;
     let entries = store
         .search(scope, &scope_key, query, limit)
         .await

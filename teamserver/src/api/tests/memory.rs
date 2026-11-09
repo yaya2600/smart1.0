@@ -305,3 +305,91 @@ async fn scope_aliases_resolve_to_canonical_names() {
     assert_eq!(session.status(), StatusCode::BAD_REQUEST);
     assert_eq!(read_json(session).await["error"]["code"], "missing_scope_key");
 }
+
+/// 同标题新值覆盖旧值：列表只给新值，历史链接口能把旧版本翻出来。
+///
+/// 顺带证明静态路由 `/ai/memory/history` 不会被 `/ai/memory/{id}` 吞掉。
+#[tokio::test]
+async fn memory_history_exposes_superseded_versions() {
+    let (app, _database) =
+        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+
+    let mut ids = Vec::new();
+    for content in ["A1 常驻 10.0.0.10", "A1 迁移到 10.0.0.20"] {
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/ai/memory")
+                    .header(API_KEY_HEADER, "secret-ai")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"scope":"engagement","title":"dc-notes","content":"{content}"}}"#
+                    )))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(created.status(), StatusCode::OK);
+        ids.push(read_json(created).await["id"].as_i64().expect("id"));
+    }
+    assert_ne!(ids[0], ids[1], "内容变化必须产生新版本，而不是原地改");
+
+    let listed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory?scope=engagement")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let listed = read_json(listed).await;
+    let entries = listed["entries"].as_array().expect("entries 必须是数组");
+    assert_eq!(entries.len(), 1, "默认只返回当前有效值");
+    assert_eq!(entries[0]["id"], ids[1]);
+    assert_eq!(entries[0]["content"], "A1 迁移到 10.0.0.20");
+
+    let history = app
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory/history?scope=engagement&title=dc-notes")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(history.status(), StatusCode::OK);
+    let history = read_json(history).await;
+    assert_eq!(history["title"], "dc-notes");
+    let chain = history["entries"].as_array().expect("entries 必须是数组");
+    assert_eq!(chain.len(), 2, "历史链必须包含旧版本");
+    assert_eq!(chain[0]["id"], ids[1], "最新版本排在最前");
+    assert_eq!(chain[0]["superseded_by"], serde_json::Value::Null);
+    assert_eq!(chain[1]["id"], ids[0]);
+    assert_eq!(chain[1]["superseded_by"], ids[1], "旧版本必须指向新版本");
+    assert_eq!(chain[1]["content"], "A1 常驻 10.0.0.10");
+}
+
+/// 历史链接口缺少 title 时要给 400，而不是回退成整表导出。
+#[tokio::test]
+async fn memory_history_requires_title() {
+    let (app, _database) =
+        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory/history?scope=engagement")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}

@@ -396,7 +396,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_MEMORY_SEARCH,
-            description: "检索长期记忆：按关键词在当前作用域内找相关结论。只读、自动执行；没有命中返回空表，不会回退成最近记忆。memory_write 记下的东西才需要检索，普通命令输出请直接用 agent_exec 取。",
+            description: "检索长期记忆：按关键词在当前作用域内找相关结论。只读、自动执行；没有命中返回空表，不会回退成最近记忆。memory_write 记下的东西才需要检索，普通命令输出请直接用 agent_exec 取。同一个标题被新值覆盖后，普通检索只返回新值；要回溯旧结论（含已删除的墓碑）时传 history_of=标题。",
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -412,7 +412,11 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     },
                     "query": {
                         "type": "string",
-                        "description": "检索关键词，按空白切词后匹配标题与正文"
+                        "description": "检索关键词，按空白切词后匹配标题与正文；与 history_of 二选一"
+                    },
+                    "history_of": {
+                        "type": "string",
+                        "description": "按标题回溯版本链：返回该标题的全部历史版本（含被覆盖的旧值与墓碑），最新在前"
                     },
                     "limit": {
                         "type": "integer",
@@ -421,7 +425,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                         "description": "最多返回条数，默认 20"
                     }
                 },
-                "required": ["query"]
+                "required": []
             }),
         },
         ToolDefinition {

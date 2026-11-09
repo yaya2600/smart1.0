@@ -303,11 +303,12 @@ impl MemoryStore {
             return Err("记忆作用域键不能为空".to_owned());
         }
 
-        // 查重只看活条目：墓碑保留 30 天，但写入同标题时另起一条，
-        // 避免「删掉又写回」把旧内容悄悄复活。
-        let existing: Option<i64> = sqlx::query(
-            "SELECT id FROM ts_ai_memory \
-             WHERE scope = ? AND scope_key = ? AND title = ? AND deleted_at = 0 LIMIT 1",
+        // 查重只看「当前有效」条目：墓碑保留 30 天，被取代的旧版本留作历史。
+        // 两者都不参与覆盖判定，否则「删掉又写回」会把旧内容悄悄复活。
+        let existing: Option<(i64, String, String, f64, String)> = sqlx::query(
+            "SELECT id, content, kind, confidence, provenance FROM ts_ai_memory \
+             WHERE scope = ? AND scope_key = ? AND title = ? \
+               AND deleted_at = 0 AND superseded_by IS NULL LIMIT 1",
         )
         .bind(scope.as_str())
         .bind(scope_key)
@@ -315,31 +316,79 @@ impl MemoryStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| error.to_string())?
-        .map(|row| row.try_get::<i64, _>("id"))
+        .map(|row| {
+            Ok::<_, sqlx::Error>((
+                row.try_get::<i64, _>("id")?,
+                row.try_get::<String, _>("content")?,
+                row.try_get::<String, _>("kind")?,
+                row.try_get::<f64, _>("confidence")?,
+                row.try_get::<String, _>("provenance")?,
+            ))
+        })
         .transpose()
         .map_err(|error| error.to_string())?;
 
-        let id = if let Some(id) = existing {
-            sqlx::query(
-                "UPDATE ts_ai_memory SET agent_id = ?, content = ?, source = ?, trust = ?, \
-                 kind = ?, confidence = ?, provenance = ?, source_run_id = ?, \
-                 updated_at = ?, expires_at = ? WHERE id = ?",
-            )
-            .bind(agent_id)
-            .bind(&content)
-            .bind(source.as_str())
-            .bind(trust.as_str())
-            .bind(kind)
-            .bind(confidence)
-            .bind(&provenance)
-            .bind(&source_run_id)
-            .bind(now)
-            .bind(expires_at)
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(|error| error.to_string())?;
-            id
+        let id = if let Some((old_id, old_content, old_kind, old_confidence, old_provenance)) =
+            existing
+        {
+            // 判断「同值重写」：内容与结论性字段都没变时，只刷新元数据，
+            // 避免每次重复上报都制造一个空版本。
+            let unchanged = old_content == content
+                && old_kind == kind
+                && (old_confidence - confidence).abs() < f64::EPSILON
+                && old_provenance == provenance;
+            if unchanged {
+                sqlx::query(
+                    "UPDATE ts_ai_memory SET agent_id = ?, source = ?, trust = ?, \
+                     source_run_id = ?, updated_at = ?, expires_at = ? WHERE id = ?",
+                )
+                .bind(agent_id)
+                .bind(source.as_str())
+                .bind(trust.as_str())
+                .bind(&source_run_id)
+                .bind(now)
+                .bind(expires_at)
+                .bind(old_id)
+                .execute(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                old_id
+            } else {
+                // 正文或结论性字段变了：旧值原地标 superseded_by，新值另起一行。
+                // 这样检索默认只看到新值，历史链仍可按标题查回。
+                let result = sqlx::query(
+                    "INSERT INTO ts_ai_memory \
+                     (scope, scope_key, agent_id, title, content, source, trust, \
+                      kind, confidence, provenance, source_run_id, \
+                      created_at, updated_at, expires_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(scope.as_str())
+                .bind(scope_key)
+                .bind(agent_id)
+                .bind(&title)
+                .bind(&content)
+                .bind(source.as_str())
+                .bind(trust.as_str())
+                .bind(kind)
+                .bind(confidence)
+                .bind(&provenance)
+                .bind(&source_run_id)
+                .bind(now)
+                .bind(now)
+                .bind(expires_at)
+                .execute(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                let new_id = result.last_insert_rowid();
+                sqlx::query("UPDATE ts_ai_memory SET superseded_by = ? WHERE id = ?")
+                    .bind(new_id)
+                    .bind(old_id)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                new_id
+            }
         } else {
             let result = sqlx::query(
                 "INSERT INTO ts_ai_memory \
@@ -432,6 +481,44 @@ impl MemoryStore {
         .bind(scope.as_str())
         .bind(scope_key)
         .bind(now)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        rows.iter()
+            .map(entry_from_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())
+    }
+
+    /// 查一条记忆的完整历史链：含被取代的旧版本与已软删除的版本。
+    ///
+    /// 按 id 倒序返回（最新的在前）。只看同一作用域同一标题，不跨作用域串数据；
+    /// 调用方拿 `superseded_by` 就能把链串起来：最后一条的该字段为 `NULL`。
+    ///
+    /// # Errors
+    ///
+    /// 标题为空或 SQLite 查询失败时返回中文原因。
+    pub async fn history(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        title: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>, String> {
+        let title = truncate_chars(title.trim(), MAX_MEMORY_TITLE_CHARS);
+        if title.is_empty() {
+            return Err("记忆标题不能为空".to_owned());
+        }
+        let limit = i64::try_from(clamp_list_limit(limit)).unwrap_or(i64::MAX);
+        let rows = sqlx::query(
+            "SELECT * FROM ts_ai_memory \
+             WHERE scope = ? AND scope_key = ? AND title = ? \
+             ORDER BY id DESC LIMIT ?",
+        )
+        .bind(scope.as_str())
+        .bind(scope_key.trim())
+        .bind(&title)
         .bind(limit)
         .fetch_all(&self.pool)
         .await
@@ -966,8 +1053,40 @@ mod tests {
         }
     }
 
+    /// 同标题同值重写：不产生新版本，只刷新元数据。
     #[tokio::test]
-    async fn same_title_updates_instead_of_duplicating() {
+    async fn same_title_same_value_rewrites_in_place() {
+        let store = store().await;
+        let first = store
+            .write(
+                MemoryScope::Run,
+                "run-2",
+                "agent-a",
+                &entry("当前目录", "初始在 /home/user"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        let second = store
+            .write(
+                MemoryScope::Run,
+                "run-2",
+                "agent-a",
+                &entry("当前目录", "初始在 /home/user"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.id, second.id, "同值重写必须落在同一条记忆上");
+        let history = store.history(MemoryScope::Run, "run-2", "当前目录", 10).await.unwrap();
+        assert_eq!(history.len(), 1, "同值重写不应制造空版本");
+    }
+
+    /// 同标题新值：旧版本标 `superseded_by`，列表只看到新值，历史链完整。
+    #[tokio::test]
+    async fn same_title_new_value_supersedes_old_version() {
         let store = store().await;
         let first = store
             .write(
@@ -991,10 +1110,38 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(first.id, second.id, "同标题必须更新同一条记忆");
+        assert_ne!(first.id, second.id, "新值必须另起一行，不能覆盖旧版本");
+        assert_eq!(second.superseded_by, None, "新版本自己必须是当前有效值");
+
         let listed = store.list(MemoryScope::Run, "run-2", 10).await.unwrap();
-        assert_eq!(listed.len(), 1);
+        assert_eq!(listed.len(), 1, "列表默认只返回当前有效版本");
         assert!(listed[0].content.contains("/opt/app"));
+
+        let history = store.history(MemoryScope::Run, "run-2", "当前目录", 10).await.unwrap();
+        assert_eq!(history.len(), 2, "历史链应保留旧版本");
+        assert_eq!(history[0].id, second.id, "最新版本排在最前");
+        assert_eq!(history[1].id, first.id);
+        assert_eq!(history[1].superseded_by, Some(second.id), "旧版本必须指向新版本");
+        assert!(history[1].content.contains("/home/user"));
+
+        // 被取代的版本不参与后续覆盖判定：再写一次应接在当前有效值后面。
+        let third = store
+            .write(
+                MemoryScope::Run,
+                "run-2",
+                "agent-a",
+                &entry("当前目录", "最终位于 /srv"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        let reloaded = store.list(MemoryScope::Run, "run-2", 10).await.unwrap();
+        assert_eq!(reloaded[0].id, third.id);
+        let history = store.history(MemoryScope::Run, "run-2", "当前目录", 10).await.unwrap();
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[1].id, second.id);
+        assert_eq!(history[1].superseded_by, Some(third.id));
     }
 
     #[tokio::test]

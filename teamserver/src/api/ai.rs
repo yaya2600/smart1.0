@@ -754,6 +754,61 @@ pub(crate) async fn export_memory(
     }
 }
 
+/// 历史链查询参数：在公共参数上加一个必填标题。
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MemoryHistoryQuery {
+    /// 作用域：run / agent / engagement / global（接受 session / project 别名）。
+    pub scope: Option<String>,
+    /// 作用域键；规则同 `GET /ai/memory`。
+    pub scope_key: Option<String>,
+    /// 要回溯的记忆标题；必填，空串按缺少参数处理。
+    pub title: Option<String>,
+    /// 返回条数；缺省 50，服务端最多 200。
+    pub limit: Option<usize>,
+}
+
+/// `GET /ai/memory/history`：回溯某个标题的版本链（含被覆盖的旧值）。
+///
+/// 列表接口只返回当前有效值；同标题新值覆盖旧值时旧行被标 `superseded_by`，
+/// 需要看「以前记的是什么」就走这里。墓碑（软删除）也会出现在链里，
+/// 行为与审计口径一致。
+pub(crate) async fn memory_history(
+    State(state): State<TeamserverState>,
+    _access: ReadApiAccess,
+    Query(query): Query<MemoryHistoryQuery>,
+) -> Response {
+    let target = MemoryQuery { scope: query.scope, scope_key: query.scope_key, limit: query.limit };
+    let (scope, scope_key) = match memory_target(&target) {
+        Ok(target) => target,
+        Err(response) => return *response,
+    };
+    let title = match query.title.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(title) => title,
+        None => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                "missing_title",
+                "历史链查询必须提供 title",
+            );
+        }
+    };
+    match state
+        .api
+        .ai_runtime()
+        .memory_history(scope, &scope_key, title, query.limit.unwrap_or(DEFAULT_MEMORY_LIMIT))
+        .await
+    {
+        Ok(entries) => Json(json!({
+            "scope": scope.as_str(),
+            "scope_key": scope_key,
+            "title": title,
+            "entries": entries,
+        }))
+        .into_response(),
+        Err(error) => ai_error_response(error),
+    }
+}
+
 /// `DELETE /ai/knowledge/{id}`：删除单条知识。
 pub(crate) async fn delete_knowledge(
     State(state): State<TeamserverState>,

@@ -95,6 +95,7 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/ai/knowledge/{id}", delete(ai::delete_knowledge))
         .route("/ai/memory", get(ai::list_memory).post(ai::insert_memory))
         .route("/ai/memory/export", get(ai::export_memory))
+        .route("/ai/memory/history", get(ai::memory_history))
         .route("/ai/memory/{id}", delete(ai::delete_memory))
         .route("/ai/sessions/{session_id}/distill", post(ai::distill_session))
         .route("/audit", get(audit::list_audit).post(audit::create_audit))

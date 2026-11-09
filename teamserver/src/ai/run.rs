@@ -1612,6 +1612,24 @@ impl AiRuntime {
         store.list(scope, scope_key, limit).await.map_err(AiRunError::Internal)
     }
 
+    /// 列出某个标题的历史版本链（含被覆盖的旧值与墓碑），按写入顺序倒序。
+    ///
+    /// 检索默认只看当前有效值；需要回溯「这条结论以前是什么」时才调这里。
+    ///
+    /// # Errors
+    ///
+    /// 未绑定数据库或 SQLite 查询失败时返回错误。
+    pub async fn memory_history(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        title: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>, AiRunError> {
+        let store = self.require_memory_store()?;
+        store.history(scope, scope_key, title, limit).await.map_err(AiRunError::Internal)
+    }
+
     /// 写入一条记忆；同作用域同标题改为更新。
     ///
     /// 审计只记作用域、标题与来源，不落正文。
