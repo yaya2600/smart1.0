@@ -96,6 +96,27 @@ export type DecoderErrorHandler = (message: string) => void;
 export type DecodedFrameHandler = (frame: VideoFrame) => void;
 
 /**
+ * 向上游请求关键帧的原因。
+ *
+ * - `nack`：传输层发现丢包（UDP 或 WebSocket 层）；
+ * - `idr`：常规 IDR 请求（首帧、手工触发、重连）；
+ * - `recovery`：解码器报错或 SPS 缺失，需要重建参考链；
+ * - `resolution`：画面尺寸变化，旧配置无法继续解码；
+ * - `codec-change`：SPS 的 profile/level 变化，必须重新 configure；
+ * - `render-freeze`：渲染层积压/冻结，主动丢弃 delta 帧后补关键帧。
+ */
+export type KeyframeRequestReason =
+  | "nack"
+  | "idr"
+  | "recovery"
+  | "resolution"
+  | "codec-change"
+  | "render-freeze";
+
+/** 关键帧请求回调签名；实现方负责把请求转成上游控制消息。 */
+export type KeyframeRequestHandler = (reason: KeyframeRequestReason) => void;
+
+/**
  * 解码加速路径。
  *
  * - `hardware`：已明确要求浏览器使用硬件解码器；
@@ -141,6 +162,10 @@ export class ScreenDecoder {
   private decoder: VideoDecoder | null = null;
   /** 当前配置的 codec 字符串，供界面显示。 */
   private codec: string | null = null;
+  /** 最近一帧的显示宽度（像素）；0 表示还没有观测到有效尺寸。 */
+  private displayWidth = 0;
+  /** 最近一帧的显示高度（像素）；0 表示还没有观测到有效尺寸。 */
+  private displayHeight = 0;
   /** 下一帧使用的解码时间戳，单位微秒。 */
   private nextTimestampUs = 0;
   /** 是否仍优先请求硬件解码；首次失败后永久降级为 auto。 */
@@ -155,6 +180,8 @@ export class ScreenDecoder {
   private readonly onError: DecoderErrorHandler;
   /** 解码器工厂；单测可注入假实现。 */
   private readonly createVideoDecoder: VideoDecoderFactory;
+  /** 上游关键帧请求回调；由构造参数注入，默认空实现。 */
+  private readonly onKeyframeRequest: KeyframeRequestHandler;
 
   // 刻意不用 TypeScript 的参数属性（constructor(private x: T)）：
   // 前端单测用 `node --experimental-strip-types` 直接跑 TS，该模式只做类型
@@ -163,10 +190,12 @@ export class ScreenDecoder {
     onFrame: DecodedFrameHandler,
     onError: DecoderErrorHandler,
     createVideoDecoder: VideoDecoderFactory = defaultDecoderFactory,
+    onKeyframeRequest: KeyframeRequestHandler = () => {},
   ) {
     this.onFrame = onFrame;
     this.onError = onError;
     this.createVideoDecoder = createVideoDecoder;
+    this.onKeyframeRequest = onKeyframeRequest;
   }
 
   /** 当前 codec 字符串；尚未配置时为 null。 */
@@ -185,16 +214,32 @@ export class ScreenDecoder {
   }
 
   /**
-   * 用关键帧里的 SPS 配置解码器；已配置时直接返回 true。
+   * 用关键帧里的 SPS 配置解码器。
+   *
+   * 三种情况：
+   * 1. 尚未配置：按 SPS 新建解码器；
+   * 2. 已配置且 codec 没变：直接返回 true，不重建（避免每个 GOP 都抖动）；
+   * 3. 已配置但 codec 变了：先 {@link reset} 丢掉旧实例，再按新参数重建。
    *
    * @param keyframeData 关键帧的 Annex-B 负载
    */
   configureFromKeyframe(keyframeData: Uint8Array): boolean {
-    if (this.decoder) return true;
-
     const codec = buildAvcCodecString(keyframeData);
+
+    if (this.decoder && this.codec) {
+      // 关键帧里没有 SPS（例如只带 IDR 切片）时保持现有配置继续用。
+      if (!codec) return true;
+      // profile/level 没变：复用现有解码器。
+      if (codec === this.codec) return true;
+      // 编码参数变了（典型场景：硬编切软编）。必须重置，否则 WebCodecs
+      // 会继续按旧 profile 解码，表现为花屏或 NotSupportedError。
+      this.reset("codec-change");
+    }
+
     if (!codec) {
       this.onError("关键帧里没有找到 SPS，无法初始化解码器");
+      // 没有 SPS 无法配置，通知上游补发一个带 SPS 的关键帧。
+      this.onKeyframeRequest("recovery");
       return false;
     }
 
@@ -208,7 +253,27 @@ export class ScreenDecoder {
             frame.close();
             return;
           }
+          // 分辨率变化检测：只有已经观测到有效尺寸后才比较，首帧不误判。
+          // 0 在这里表示「尺寸未知」，不是画布尺寸。
+          const width = frame.displayWidth;
+          const height = frame.displayHeight;
+          const hasSize = width > 0 && height > 0;
+          const resolutionChanged =
+            hasSize &&
+            this.displayWidth > 0 &&
+            this.displayHeight > 0 &&
+            (width !== this.displayWidth || height !== this.displayHeight);
+          if (hasSize) {
+            this.displayWidth = width;
+            this.displayHeight = height;
+          }
+          // 先交付这一帧（它就是新尺寸的首帧），再重置解码器，避免旧尺寸的
+          // 参考帧继续影响后续解码。页面会在自己的 finally 里 close 该帧。
           this.onFrame(frame);
+          if (resolutionChanged) {
+            this.reset("resolution");
+            this.onKeyframeRequest("resolution");
+          }
         },
         error: (error) => this.handleDecoderError(error, generation),
       });
@@ -228,6 +293,8 @@ export class ScreenDecoder {
     } catch (error) {
       if (!this.preferHardware) {
         this.onError(`无法初始化 H.264 解码器（${codec}）：${describeError(error)}`);
+        // 配置不可用时只有新的关键帧才可能带来不同的 SPS，先请上游补发。
+        this.onKeyframeRequest("recovery");
         return false;
       }
       // 显式硬解可能整体不被支持：只降级一次到 auto，之后不再反复试。
@@ -237,12 +304,16 @@ export class ScreenDecoder {
         created = attempt(false);
       } catch (fallbackError) {
         this.onError(`无法初始化 H.264 解码器（${codec}）：${describeError(fallbackError)}`);
+        this.onKeyframeRequest("recovery");
         return false;
       }
     }
 
     this.decoder = created.decoder;
     this.codec = codec;
+    // 新配置下第一帧会重新登记尺寸，这里先清空旧的观测值。
+    this.displayWidth = 0;
+    this.displayHeight = 0;
     this.acceleration = this.preferHardware ? "hardware" : "auto";
     this.nextTimestampUs = 0;
     return true;
@@ -253,10 +324,12 @@ export class ScreenDecoder {
    *
    * @param data Annex-B 负载（已去掉 1 字节 Wire 标志）
    * @param keyframe 该帧是否为 IDR
+   * @returns 是否真的提交给了解码器；未配置或提交失败时为 false。
+   *          调用方据此立即释放渲染门控，避免等待永远不会到来的 output。
    */
-  decode(data: Uint8Array, keyframe: boolean): void {
+  decode(data: Uint8Array, keyframe: boolean): boolean {
     const decoder = this.decoder;
-    if (!decoder) return;
+    if (!decoder) return false;
 
     // 时间戳必须严格递增；用固定步长避免依赖墙钟。
     const timestamp = this.nextTimestampUs;
@@ -270,8 +343,46 @@ export class ScreenDecoder {
           data,
         }),
       );
+      return true;
     } catch (error) {
       this.onError(`提交解码帧失败：${describeError(error)}`);
+      return false;
+    }
+  }
+
+  /**
+   * 把解码器重置到未配置状态，并让旧代的所有迟到回调失效。
+   *
+   * 调用后必须等下一个关键帧重新 {@link configureFromKeyframe}。本方法
+   * 不主动请求关键帧：调用方最清楚触发原因（解码错误 / 分辨率变化 /
+   * 渲染冻结），由它们自行调用 onKeyframeRequest，避免一次 reset 产生
+   * 两条重复请求。
+   *
+   * @param reason 触发原因；只用于日志语义，状态清理与原因无关
+   */
+  reset(reason: KeyframeRequestReason): void {
+    // 原因只承担可读性：状态清理对所有触发源完全一致。
+    void reason;
+    const decoder = this.decoder;
+    this.decoder = null;
+    this.codec = null;
+    this.displayWidth = 0;
+    this.displayHeight = 0;
+    // 代数 +1：旧解码器排队中的帧回调一律按过期帧释放。
+    this.generation += 1;
+    this.nextTimestampUs = 0;
+    if (!decoder) return;
+    try {
+      // reset 丢弃排队中的块；不同 WebView 版本对未配置实例的 reset
+      // 行为略有差异，因此失败时继续走 close 兜底。
+      decoder.reset();
+    } catch {
+      // 已处于 closed 状态时 reset 会抛异常，忽略后继续 close。
+    }
+    try {
+      decoder.close();
+    } catch {
+      // 已经 closed 的解码器再 close 会抛异常，直接忽略。
     }
   }
 
@@ -299,10 +410,16 @@ export class ScreenDecoder {
     if (generation !== this.generation) return;
     this.decoder = null;
     this.codec = null;
+    this.displayWidth = 0;
+    this.displayHeight = 0;
+    // 代数 +1：旧解码器可能还有排队帧，全部按过期帧丢弃。
+    this.generation += 1;
     if (this.preferHardware) {
       this.preferHardware = false;
       this.acceleration = "auto";
     }
     this.onError(`H.264 解码失败：${error.message}`);
+    // 参考链已断：通知上游立刻补一个关键帧，否则后续 delta 全是花屏。
+    this.onKeyframeRequest("recovery");
   }
 }

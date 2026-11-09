@@ -125,7 +125,8 @@ export function Screen({
   const targetBlocked = !targetKnown || targetOffline || targetUnsupported;
   const streamAgentId = targetBlocked ? "" : agentId;
 
-  const { status, error, codec, decodeAcceleration, stats, restart } = useScreenStream(streamAgentId, onFrame);
+  const { status, error, codec, decodeAcceleration, stats, restart, requestKeyframe } =
+    useScreenStream(streamAgentId, onFrame);
 
   // 页面打开即让 agent 开始推流：agent 只在收到 2590 后才创建采集管道。
   // 这里不等待 WebSocket 握手完成——两者独立，谁先成功都不影响最终出帧；
@@ -323,6 +324,15 @@ export function Screen({
           <button
             type="button"
             className="btn btn-ghost"
+            disabled={targetBlocked || status !== "streaming"}
+            onClick={() => requestKeyframe()}
+            title="请求 agent 立即补一个关键帧（IDR）；阶段 1a teamserver 暂为空操作"
+          >
+            请求关键帧
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
             disabled={!agentId || targetBlocked}
             onClick={restart}
           >
@@ -401,6 +411,11 @@ export function Screen({
         <span>
           累计 <span className="mono">{formatBytes(stats.bytes)}</span>
           <span className="screen-foot-weak"> / {stats.frames} 帧</span>
+        </span>
+        <span className="status-sep" aria-hidden="true" />
+        <span>
+          丢帧 <span className="mono">{stats.droppedFrames}</span>
+          <span className="screen-foot-weak"> / 冻结 {stats.frozenEpisodes} 次</span>
         </span>
         <span className="status-sep" aria-hidden="true" />
         <span>

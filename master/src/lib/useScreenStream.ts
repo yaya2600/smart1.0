@@ -15,7 +15,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tauriInvoke } from "./apiClient";
 import { ScreenDecoder } from "./screenDecoder";
-import type { DecodeAcceleration } from "./screenDecoder";
+import type { DecodeAcceleration, KeyframeRequestReason } from "./screenDecoder";
+import { ScreenRenderGate } from "./screenRenderGate";
 
 /** 屏幕流连接状态。 */
 export type ScreenStreamStatus =
@@ -58,10 +59,22 @@ export interface ScreenStats {
   bitrateKbps: number;
   /** 从点击到首帧上屏的耗时，单位毫秒；未收到帧时为 null。 */
   firstFrameMs: number | null;
+  /** 因渲染冻结（上一帧未上屏）而丢弃的帧数；这些帧仍计入 frames。 */
+  droppedFrames: number;
+  /** 进入冻结状态的次数；一次连续冻结只计一次。 */
+  frozenEpisodes: number;
 }
 
 /** 统计初值：切换 agent 时复位。 */
-const EMPTY_STATS: ScreenStats = { frames: 0, bytes: 0, fps: 0, bitrateKbps: 0, firstFrameMs: null };
+const EMPTY_STATS: ScreenStats = {
+  frames: 0,
+  bytes: 0,
+  fps: 0,
+  bitrateKbps: 0,
+  firstFrameMs: null,
+  droppedFrames: 0,
+  frozenEpisodes: 0,
+};
 
 /** hook 返回值。 */
 export interface UseScreenStreamResult {
@@ -77,6 +90,12 @@ export interface UseScreenStreamResult {
   stats: ScreenStats;
   /** 重连：关闭当前连接并重新走一遍打开流程。 */
   restart: () => void;
+  /**
+   * 主动向上游请求一个关键帧（IDR）。
+   *
+   * @param reason 请求原因，默认 `idr`；会原样写进 `request_keyframe` 消息
+   */
+  requestKeyframe: (reason?: KeyframeRequestReason) => void;
 }
 
 /** Tauri `screen_ws_open` 的返回结构（与 Rust 侧 rename_all = "camelCase" 对齐）。 */
@@ -109,6 +128,13 @@ export function useScreenStream(
     onFrameRef.current = onFrame;
   });
 
+  // 当前连接的关键帧请求发送器：连接未建立或已断开时保持 null。
+  const keyframeSenderRef = useRef<((reason: KeyframeRequestReason) => void) | null>(null);
+  /** 页面手动请求关键帧；默认 `idr`，用于丢包/花屏后的手工恢复。 */
+  const requestKeyframe = useCallback((reason: KeyframeRequestReason = "idr") => {
+    keyframeSenderRef.current?.(reason);
+  }, []);
+
   useEffect(() => {
     if (!agentId) {
       setStatus("idle");
@@ -125,6 +151,10 @@ export function useScreenStream(
     let decoder: ScreenDecoder | null = null;
     let openTimer: ReturnType<typeof setTimeout> | undefined;
     let firstFrameTimer: ReturnType<typeof setTimeout> | undefined;
+    // 渲染门控：一次连接一个实例，重连时连同统计一起重建。
+    const gate = new ScreenRenderGate();
+    // 已放行帧的票据队列：解码输出不携带提交序号，只能按提交顺序先进先出。
+    const pendingTickets: number[] = [];
 
     // 统计用的可变累加器：高频写入，不走 React 状态
     const startedAt = performance.now();
@@ -147,16 +177,35 @@ export function useScreenStream(
       const now = performance.now();
       const elapsed = now - windowStart;
       if (elapsed < STATS_WINDOW_MS) return;
+      const gateStats = gate.stats;
       setStats({
         frames: totalFrames,
         bytes: totalBytes,
         fps: Math.round((windowFrames * 1000) / elapsed),
         bitrateKbps: Math.round((windowBytes * 8) / elapsed),
         firstFrameMs,
+        droppedFrames: gateStats.droppedFrames,
+        frozenEpisodes: gateStats.frozenEpisodes,
       });
       windowStart = now;
       windowFrames = 0;
       windowBytes = 0;
+    };
+
+    /**
+     * 向上游请求关键帧。
+     *
+     * 连接未就绪时直接丢弃：请求只是「尽快恢复画面」的提示，不值得为它排队。
+     * 阶段 1a 的 teamserver 会记录日志但不主动触发编码器关键帧，属已知限制。
+     */
+    const sendKeyframeRequest = (reason: KeyframeRequestReason) => {
+      const ws = socket;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify({ type: "request_keyframe", reason }));
+      } catch {
+        // 发送失败由 onclose 统一处理，这里不覆盖已有错误文案。
+      }
     };
 
     /** 处理一个二进制屏幕帧。 */
@@ -167,33 +216,62 @@ export function useScreenStream(
       // subarray 是零拷贝视图，WebCodecs 会直接读这块内存
       const payload = view.subarray(framePrefixBytes);
 
-      if (!decoder) return;
-      // 关键帧里带 SPS：解码器出错重建后，靠下一个关键帧自动恢复
-      if (keyframe) {
-        if (!decoder.configureFromKeyframe(payload)) return;
-        // configure 成功后才把实际 codec / 解码路径上报给界面，避免显示假值
-        const nextCodec = decoder.codecString;
-        setCodec((previous) => (previous === nextCodec ? previous : nextCodec));
-        const nextAcceleration = decoder.decodeAcceleration;
-        setDecodeAcceleration((previous) =>
-          previous === nextAcceleration ? previous : nextAcceleration,
-        );
-      }
-      decoder.decode(payload, keyframe);
-
+      // 统计对每个到达的帧计数（包括随后被门控丢弃的帧）：
+      // 这样才能看出「上游真实入流」与「实际解码/上屏」之间的差距。
       totalFrames += 1;
       totalBytes += buffer.byteLength;
       windowFrames += 1;
       windowBytes += buffer.byteLength;
 
-      if (firstFrameMs === null) {
-        firstFrameMs = Math.round(performance.now() - startedAt);
-        if (firstFrameTimer !== undefined) {
-          clearTimeout(firstFrameTimer);
-          firstFrameTimer = undefined;
-        }
-        setStatus("streaming");
+      const activeDecoder = decoder;
+      if (!activeDecoder) {
+        publishStats();
+        return;
       }
+
+      // 提交解码前先过门控：上一帧还在途时，delta 帧不排队，直接丢。
+      const previousGateState = gate.state;
+      const decision = gate.beginFrame(keyframe);
+      if (!decision.admit) {
+        // 只在「刚进入冻结」的那一帧请求关键帧，避免控制面被刷爆。
+        if (decision.requestKeyframe) sendKeyframeRequest("render-freeze");
+        publishStats();
+        return;
+      }
+      const ticket = decision.ticket;
+
+      // 关键帧穿透在途帧或从冻结恢复：旧参考链已不可用，
+      // 先 reset 丢弃旧解码器排队块，再按新关键帧重新 configure。
+      if (keyframe && previousGateState !== "idle") {
+        activeDecoder.reset("render-freeze");
+        // 旧代帧不会再触发 output，对应的票据必须一起清掉，否则会错位。
+        pendingTickets.length = 0;
+      }
+
+      // 关键帧里带 SPS：解码器出错重建后，靠下一个关键帧自动恢复。
+      if (keyframe) {
+        if (!activeDecoder.configureFromKeyframe(payload)) {
+          gate.frameDropped(ticket);
+          publishStats();
+          return;
+        }
+        // configure 成功后才把实际 codec / 解码路径上报给界面，避免显示假值
+        const nextCodec = activeDecoder.codecString;
+        setCodec((previous) => (previous === nextCodec ? previous : nextCodec));
+        const nextAcceleration = activeDecoder.decodeAcceleration;
+        setDecodeAcceleration((previous) =>
+          previous === nextAcceleration ? previous : nextAcceleration,
+        );
+      }
+
+      // decode 返回 false 表示未配置或提交失败：立即释放门控，
+      // 否则这张票据永远等不到 output，画面会永久冻结。
+      if (!activeDecoder.decode(payload, keyframe)) {
+        gate.frameDropped(ticket);
+        publishStats();
+        return;
+      }
+      pendingTickets.push(ticket);
       publishStats();
     };
 
@@ -277,29 +355,65 @@ export function useScreenStream(
           clearTimeout(openTimer);
           openTimer = undefined;
         }
-        // 解码器只在首个关键帧到达时配置；这里先准备好实例
+        // 解码器只在首个关键帧到达时配置；这里先准备好实例。
         decoder = new ScreenDecoder(
           (frame) => {
+            if (disposed) {
+              // 已断开：没有页面接手，必须在这里释放，避免显存泄漏。
+              frame.close();
+              return;
+            }
+            // 解码输出不带提交序号：按先提交先输出的顺序取票据。
+            const ticket = pendingTickets.shift();
+            // 真正解出一帧才算「上屏」，首帧耗时与状态都在这里落定。
+            if (firstFrameMs === null) {
+              firstFrameMs = Math.round(performance.now() - startedAt);
+              if (firstFrameTimer !== undefined) {
+                clearTimeout(firstFrameTimer);
+                firstFrameTimer = undefined;
+              }
+            }
             // 首帧超时或解码报错后，只要又解出一帧就说明链路已经恢复。
             // 必须同时清掉错误文案：否则画面已经动了，「屏幕流中断」还在
             // 画面上挂着，操作员会误判成流仍然是死的。
             setError(null);
             setStatus("streaming");
-            // 页面负责 close()；这里只负责转交
-            onFrameRef.current(frame);
+            let delivered = true;
+            try {
+              // 页面负责 close()；这里只负责转交
+              onFrameRef.current(frame);
+            } catch {
+              // 页面绘制异常不能让门控永久挂起：按丢帧释放票据。
+              delivered = false;
+            }
+            if (ticket === undefined) return;
+            if (delivered) {
+              gate.frameRendered(ticket);
+            } else {
+              gate.frameDropped(ticket);
+            }
           },
           (message) => {
             if (disposed) return;
+            // 解码器报错意味着参考链已断：门控切冻结，等关键帧恢复。
+            gate.invalidate();
             setError(message);
             setStatus("error");
           },
+          undefined,
+          (reason) => {
+            if (disposed) return;
+            // 解码器已重置代数：旧代排队帧不会再回调，
+            // 清空票据并释放门控，防止 pending 永久挂起。
+            pendingTickets.length = 0;
+            gate.invalidate();
+            sendKeyframeRequest(reason);
+          },
         );
+        // 允许页面按钮通过 ref 触发关键帧请求；断开时清空。
+        keyframeSenderRef.current = sendKeyframeRequest;
         // 阶段 1a 的 teamserver 接受但不处理该请求；发出去是为后续 UDP 通道保留语义
-        try {
-          ws.send(JSON.stringify({ type: "request_keyframe" }));
-        } catch {
-          // 发送失败由 onclose 统一处理
-        }
+        sendKeyframeRequest("idr");
         firstFrameTimer = setTimeout(() => {
           if (disposed || firstFrameMs !== null) return;
           fail("20 秒内没有收到任何屏幕帧：会话可能处于休眠，或目标编码器尚未启动");
@@ -325,6 +439,9 @@ export function useScreenStream(
         if (disposed) return;
         decoder?.close();
         decoder = null;
+        keyframeSenderRef.current = null;
+        pendingTickets.length = 0;
+        gate.reset();
         if (openTimer !== undefined) {
           clearTimeout(openTimer);
           openTimer = undefined;
@@ -354,6 +471,8 @@ export function useScreenStream(
       if (firstFrameTimer !== undefined) clearTimeout(firstFrameTimer);
       decoder?.close();
       decoder = null;
+      keyframeSenderRef.current = null;
+      pendingTickets.length = 0;
       if (socket) {
         socket.onopen = null;
         socket.onmessage = null;
@@ -371,5 +490,5 @@ export function useScreenStream(
 
   const restart = useCallback(() => setRestartToken((value) => value + 1), []);
 
-  return { status, error, codec, decodeAcceleration, stats, restart };
+  return { status, error, codec, decodeAcceleration, stats, restart, requestKeyframe };
 }

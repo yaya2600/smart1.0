@@ -85,6 +85,13 @@ declare class VideoDecoder {
   configure(config: VideoDecoderConfig): void;
   /** 提交一个待解码块；未 configure 时调用会抛异常。 */
   decode(chunk: EncodedVideoChunk): void;
+  /**
+   * 把解码器重置到未配置状态。
+   *
+   * 排队中的待解码块会被丢弃，之后必须重新 configure 才能继续使用。
+   * 用于关键帧穿透、分辨率变化或丢包后修复参考链。
+   */
+  reset(): void;
   /** 关闭解码器，释放底层资源。 */
   close(): void;
 }
