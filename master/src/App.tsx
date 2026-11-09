@@ -3,7 +3,7 @@
 //   .app(height:100vh 纵向 flex) = .titlebar(52px) + .shell(flex:1) + .statusbar(30px)
 // 路由用 HashRouter：Tauri 生产环境以 file:// 加载，History 路由不可用。
 // 注意：状态栏与抽屉都在 .app 内部、位于 .shell 之后（原型顺序）。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { HashRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Titlebar } from "./components/Titlebar";
 import { SvgBrandDefs } from "./components/icons";
@@ -39,6 +39,7 @@ import { useServerStatus } from "./lib/useServerStatus";
 import { useNavCounts } from "./lib/useNavCounts";
 import { APP_DISPLAY_VERSION } from "./lib/version";
 import type { ServerStatus } from "./lib/useServerStatus";
+import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
@@ -158,6 +159,12 @@ function AppShell() {
   const toast = useToast();
   // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
   const status = useServerStatus();
+  // 屏幕流 UDP 端点：从健康检查的 screen_udp_port / screen_udp_host 归一化。
+  // 必须 useMemo：Screen 的启动 effect 以该对象为依赖，每次渲染新建对象会重复下发 2590。
+  const screenUdpEndpoint = useMemo(
+    () => normalizeScreenUdpEndpoint(status.screenUdpPort, status.screenUdpHost),
+    [status.screenUdpPort, status.screenUdpHost],
+  );
   // 侧栏徽章：载荷/凭据/审计来自真实接口，图谱来自健康检查，脚本来自本机
   const navCounts = useNavCounts(status);
 
@@ -325,7 +332,15 @@ function AppShell() {
               {/* 文件传输：本地 / 远端双栏 + 传输历史，从会话抽屉进入 */}
               <Route path="/files" element={<Files initialAgentId={filesAgentId} />} />
               {/* 屏幕监控：订阅 agent 的 H.264 实时桌面，从会话抽屉进入 */}
-              <Route path="/screen" element={<Screen initialAgentId={screenAgentId} />} />
+              <Route
+                path="/screen"
+                element={
+                  <Screen
+                    initialAgentId={screenAgentId}
+                    screenUdpEndpoint={screenUdpEndpoint}
+                  />
+                }
+              />
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               <Route path="/payloads" element={<Payloads />} />

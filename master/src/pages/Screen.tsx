@@ -11,6 +11,7 @@ import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
 import { useScreenStream } from "../lib/useScreenStream";
 import { startScreenStream } from "../lib/screenStreamCommand";
+import type { ScreenUdpEndpoint } from "../lib/screenStreamCommand";
 import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
 import { pickScreenTarget } from "../lib/screenTarget";
 import { screenStreamUnavailableReason, supportsScreenStream } from "../lib/screenCapability";
@@ -47,8 +48,15 @@ const STATUS_LABEL: Record<ScreenStreamStatus, { text: string; tone: string }> =
  * 屏幕监控页。
  *
  * @param initialAgentId 从会话抽屉带入的目标 agent id；为空时自动选第一个会话
+ * @param screenUdpEndpoint teamserver 通告的屏幕流 UDP 端点；缺失时 agent 回落旧行为
  */
-export function Screen({ initialAgentId }: { initialAgentId?: string }) {
+export function Screen({
+  initialAgentId,
+  screenUdpEndpoint,
+}: {
+  initialAgentId?: string;
+  screenUdpEndpoint?: ScreenUdpEndpoint;
+}) {
   const navigate = useNavigate();
   const { sessions, error: sessionsError } = useSessions();
   // 目标 agent：优先用外部带入值；用户手动改过之后以本地选择为准
@@ -131,7 +139,9 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
     // StrictMode 会先 setup → cleanup → setup。第二轮 setup 先撤销上一轮
     // 清理排队的 stop，否则 agent 会收到「start、start、stop」而刚出画面就断流。
     screenStreamStopGuard.cancel(agentId);
-    startScreenStream(agentId).catch((reason: unknown) => {
+    // 端点来自 teamserver 健康检查（screen_udp_port / screen_udp_host）；
+    // 取不到时传 undefined，保持单字节旧载荷，绝不因缺端点阻断推流。
+    startScreenStream(agentId, screenUdpEndpoint).catch((reason: unknown) => {
       if (cancelled) return;
       const message = reason instanceof Error ? reason.message : String(reason);
       toast(`屏幕流启动失败：${message}`, "error");
@@ -143,7 +153,7 @@ export function Screen({ initialAgentId }: { initialAgentId?: string }) {
       // 真正卸载时定时器仍会触发，不会漏停。
       screenStreamStopGuard.schedule(agentId);
     };
-  }, [agentId, targetKnown, targetOffline, targetUnsupported, toast]);
+  }, [agentId, targetKnown, targetOffline, targetUnsupported, screenUdpEndpoint, toast]);
 
   useEffect(() => {
     // 规则细节见 screenTarget.ts；抽成纯函数便于单测覆盖轮询时序。

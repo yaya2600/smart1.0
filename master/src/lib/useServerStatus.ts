@@ -78,6 +78,10 @@ export interface ServerStatus {
   pluginHealth: ApiPluginHealth[];
   /** 健康快照里采集失败的子系统；全部正常时为空数组 */
   subsystemErrors: ApiSubsystemError[];
+  /** teamserver 屏幕流 UDP 通告端口；null 表示未通告或旧版服务端 */
+  screenUdpPort: number | null;
+  /** teamserver 屏幕流 UDP 通告主机；null 表示未通告 */
+  screenUdpHost: string | null;
   /** 最近一次探测失败原因；null 表示正常 */
   error: string | null;
 }
@@ -111,6 +115,8 @@ const INITIAL_STATUS: ServerStatus = {
   pluginsDisabled: 0,
   pluginHealth: [],
   subsystemErrors: [],
+  screenUdpPort: null,
+  screenUdpHost: null,
   error: null,
 };
 
@@ -155,6 +161,9 @@ export function useServerStatus(): ServerStatusHandle {
         // 老版本服务端可能没有这两个字段：统一回落空数组，避免页面读 undefined
         pluginHealth: health.plugin_health ?? [],
         subsystemErrors: health.subsystem_errors ?? [],
+        // 屏幕流 UDP 端点：老版本服务端不返回该字段，缺失即回落 null（保持单字节旧载荷）
+        screenUdpPort: health.screen_udp_port ?? null,
+        screenUdpHost: health.screen_udp_host ?? null,
         error: null,
       }));
 

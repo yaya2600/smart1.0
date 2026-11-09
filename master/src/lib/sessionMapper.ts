@@ -74,6 +74,16 @@ export interface ApiHealth {
   plugins: { loaded: number; failed: number; disabled: number };
   /** 已加载插件的逐项运行健康度；没有插件时为空数组 */
   plugin_health?: ApiPluginHealth[];
+  /**
+   * 屏幕流 UDP 通告端口；旧版 teamserver 不返回该字段。
+   * 取值与 teamserver/src/screen_udp.rs 的 DEFAULT_SCREEN_UDP_PORT 对应。
+   */
+  screen_udp_port?: number;
+  /**
+   * 屏幕流 UDP 通告主机（IP 或域名）；旧版 teamserver 不返回该字段，
+   * 空串表示只通告端口、由 agent 回落到回调地址。
+   */
+  screen_udp_host?: string;
   /** 子系统采集失败列表；全部正常时服务端省略该字段 */
   subsystem_errors?: ApiSubsystemError[];
 }
