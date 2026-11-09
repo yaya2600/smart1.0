@@ -26,6 +26,7 @@ function makeTurn(index: number, overrides: Partial<ChatTurn> = {}): ChatTurn {
       pending: null,
       tools: [],
       lastSeq: index,
+      resyncNotice: null,
     },
     transportError: null,
     ...overrides,
@@ -69,6 +70,7 @@ test("序列化保留会话、草稿、历史、供应商与模型，但确认�
       },
       tools: [{ call_id: "call-1", name: "agent_exec", input: { command: "rm -rf /tmp/x" }, ok: null }],
       lastSeq: 7,
+      resyncNotice: null,
     },
   });
   const conversation = makeConversation(1, {
@@ -113,6 +115,7 @@ test("上次关闭时还没拿到 run id 的执行中轮次恢复为失败", () 
           pending: null,
           tools: [],
           lastSeq: 0,
+          resyncNotice: null,
         },
       }),
     ],

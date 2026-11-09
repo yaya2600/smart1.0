@@ -9,6 +9,8 @@
 //! | `ai show <run-id>` | `GET /ai/runs/{id}` | snapshot + events (`--after` for增量) |
 //! | `ai confirm <run-id> --token` | `POST /ai/runs/{id}/confirm` | single-use consent token |
 //! | `ai cancel <run-id>` | `POST /ai/runs/{id}/cancel` | stops the run |
+//! | `ai deny <run-id>` | `POST /ai/runs/{id}/deny` | rejects the pending batch (`confirm_denied`) |
+//! | `ai approvals` | `GET /ai/pending` | every pending batch owned by this operator |
 //!
 //! The teamserver owns the model loop.  This module never prompts: every
 //! input arrives as a flag, so the command is safe for agent-driven loops.
@@ -135,6 +137,21 @@ pub async fn run(client: &ApiClient, fmt: &OutputFormat, action: AiCommands) -> 
                 Err(e) => report(e),
             }
         }
+
+        AiCommands::Deny { run_id } => {
+            if let Err(e) = validate_run_id(&run_id) {
+                return report(e);
+            }
+            match client.post_empty::<serde_json::Value>(&format!("/ai/runs/{run_id}/deny")).await {
+                Ok(value) => emit(value, fmt),
+                Err(e) => report(e),
+            }
+        }
+
+        AiCommands::Approvals => match client.get::<serde_json::Value>("/ai/pending").await {
+            Ok(value) => emit(value, fmt),
+            Err(e) => report(e),
+        },
     }
 }
 

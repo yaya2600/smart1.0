@@ -262,6 +262,20 @@ pub struct PendingView {
     pub operator: String,
 }
 
+/// `GET /ai/pending` 返回的单条待审批记录。
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingRunView {
+    /// 所属 run。
+    pub run_id: String,
+    /// 发起操作员。
+    pub operator: String,
+    /// 原始指令。
+    pub instruction: String,
+    /// 创建时间（Unix 毫秒）。
+    pub created_at_ms: u64,
+    /// 待确认批次视图。
+    pub pending: PendingView,
+}
 /// 一次 run 的完整状态。
 #[derive(Debug)]
 pub struct RunState {
@@ -954,23 +968,35 @@ impl RunHandle {
         }
     }
 
-    /// 校验状态机后写入新状态并落库。
+    /// 没有后台循环代为收尾时，直接把 run 落到终态。
     ///
-    /// # Errors
-    ///
-    /// 跃迁不在状态机允许的边集合里时返回 [`AiRunError::InvalidTransition`]。
-    async fn set_status(&self, to: RunStatus) -> Result<(), AiRunError> {
-        let record = {
+    /// 活着的 `AwaitingApproval` 由 `wait_confirmation` + `run_loop` 自己清批次、
+    /// 写 `stop_reason`；数据库重建的句柄和 `Suspended` 句柄没有后台任务，
+    /// 必须在这里补齐，否则重启后看到的终态 run 仍挂着过期批次、停止原因为空。
+    async fn finish_without_loop(&self, status: RunStatus, stop_reason: StopReason) {
+        let (record, applied) = {
             let mut state = self.state.lock().await;
-            let next = transition(state.status, to).map_err(|error| {
-                AiRunError::InvalidTransition { from: error.from, to: error.to }
-            })?;
-            state.status = next;
+            // 批次一定要清：留着会让 `list_pending` 继续把这条终态 run 当成待审批。
+            state.pending = None;
+            state.stop_reason = Some(stop_reason);
+            state.status = match transition(state.status, status) {
+                Ok(next) => next,
+                Err(error) => {
+                    warn!(run_id = %state.run_id, %error, "无后台循环收尾时状态跃迁被拒绝");
+                    state.status
+                }
+            };
             state.updated_at_ms = confirm::now_ms();
-            self.to_record(&state)
+            (self.to_record(&state), state.status)
         };
+        let run_id = record.run_id.clone();
         self.save_record(record).await;
-        Ok(())
+        if let Some(store) = self.store.as_ref()
+            && let Err(error) = store.clear_pending(&run_id).await
+        {
+            warn!(%run_id, %error, "清除待确认批次失败");
+        }
+        self.emit(RunEventBody::Status { status: applied }).await;
     }
 
     /// 用数据库记录重建只读句柄；用于进程重启后查看历史 run。
@@ -1763,6 +1789,53 @@ impl AiRuntime {
         handle.backfill_after(operator, after).await
     }
 
+    /// 列出当前操作员仍在等待审批的全部批次。
+    ///
+    /// 只读数据库、不碰内存句柄：`ai approvals` 不该为了列个表就把历史 run
+    /// 全部重建成 `RunHandle`。
+    ///
+    /// # Errors
+    ///
+    /// 未绑定数据库时返回空列表；数据库不可用时返回 `Internal`。
+    pub async fn pending_for(&self, operator: &str) -> Result<Vec<PendingRunView>, AiRunError> {
+        let Some(store) = self.run_store.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let rows = store
+            .list_pending(operator, confirm::now_secs())
+            .await
+            .map_err(|error| AiRunError::Internal(error.to_string()))?;
+
+        let mut views = Vec::with_capacity(rows.len());
+        for row in rows {
+            let calls: Vec<PendingCall> = match serde_json::from_str(&row.pending.calls_json) {
+                Ok(calls) => calls,
+                Err(error) => {
+                    warn!(run_id = %row.run_id, %error, "待审批批次 JSON 损坏，列表跳过");
+                    continue;
+                }
+            };
+            if calls.is_empty() {
+                continue;
+            }
+            // 复用同一套视图构造：临时 PendingConfirm 只用来算 tool/summary/items。
+            let pending = PendingConfirm {
+                token: row.pending.token,
+                calls,
+                risk: row.pending.risk,
+                expires_at_secs: row.pending.expires_at_secs,
+                decision: None,
+            };
+            views.push(PendingRunView {
+                pending: pending_view(&row.operator, &pending),
+                run_id: row.run_id,
+                operator: row.operator,
+                instruction: row.instruction,
+                created_at_ms: row.created_at_ms,
+            });
+        }
+        Ok(views)
+    }
     /// 确认危险动作。
     ///
     /// # Errors
@@ -1826,11 +1899,46 @@ impl AiRuntime {
         handle.cancel();
         handle.decide(false).await;
         // 内存中的 run 由 drive 收尾；suspended/queued 没有后台任务，必须这里落终态。
-        if matches!(previous, RunStatus::Suspended | RunStatus::Queued)
-            && let Err(error) = handle.set_status(RunStatus::Cancelled).await
-        {
-            warn!(run_id, %error, "取消挂起的 run 时状态跃迁失败");
+        if matches!(previous, RunStatus::Suspended | RunStatus::Queued) {
+            handle.finish_without_loop(RunStatus::Cancelled, StopReason::Cancelled).await;
         }
+        Ok(handle.snapshot(None).await)
+    }
+
+    /// 拒绝待审批批次：run 以 `confirm_denied` 结束，批次内动作一个都不执行。
+    ///
+    /// 与 [`Self::cancel`] 的区别在审计语义：`deny` 表示“这批危险动作我不批”，
+    /// `cancel` 表示“停掉任务”；CLI 与界面按钮分开，日志也分开记录。
+    ///
+    /// # Errors
+    ///
+    /// run 不存在、操作员不匹配，或当前状态不在待审批/挂起时返回错误。
+    pub async fn deny(&self, run_id: &str, operator: &str) -> Result<RunSnapshot, AiRunError> {
+        let handle = self.handle(run_id).await?;
+        // 先取“是否活跃”的判定，再锁 state，避免在 state 锁内二次申请 runs 读锁
+        // 造成与其它路径相反的加锁顺序。
+        let live = self.runs.read().await.contains_key(run_id);
+        let previous = {
+            let state = handle.state.lock().await;
+            if state.operator != operator {
+                return Err(AiRunError::Forbidden);
+            }
+            state.status
+        };
+        if !matches!(previous, RunStatus::AwaitingApproval | RunStatus::Suspended) {
+            return Err(AiRunError::InvalidState(format!("{previous:?}")));
+        }
+
+        // 先置取消位，再投递否定决定：后台循环看到任意一个都会退出确认等待。
+        handle.cancel();
+        handle.decide(false).await;
+
+        // 活着的 AwaitingApproval 由 wait_confirmation 自己收尾并写 stop_reason；
+        // Suspended 或 DB 重建句柄没有后台任务，必须在这里补落终态。
+        if !live || matches!(previous, RunStatus::Suspended) {
+            handle.finish_without_loop(RunStatus::Cancelled, StopReason::ConfirmDenied).await;
+        }
+        info!(run_id, operator, "操作员拒绝了危险动作");
         Ok(handle.snapshot(None).await)
     }
 
@@ -2013,6 +2121,28 @@ impl AiRuntime {
     }
 }
 
+/// 用待确认批次构造界面视图；快照与待审批列表共用同一套脱敏规则。
+fn pending_view(operator: &str, pending: &PendingConfirm) -> PendingView {
+    PendingView {
+        tool: batch_tool_name(pending),
+        summary: batch_summary(&pending.calls),
+        risk: pending.risk.clone(),
+        token: pending.token.clone(),
+        expires_at_secs: pending.expires_at_secs,
+        count: pending.calls.len(),
+        items: pending
+            .calls
+            .iter()
+            .map(|call| PendingItemView {
+                tool: call.tool.clone(),
+                summary: call.summary.clone(),
+                target: describe_target(&call.tool, &call.args),
+                args: redact_args(&call.args),
+            })
+            .collect(),
+        operator: operator.to_owned(),
+    }
+}
 /// 按当前状态构造快照；调用方负责先完成归属校验。
 fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
     let events: Vec<RunEvent> = state
@@ -2035,25 +2165,7 @@ fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
         error: state.error.clone(),
         stop_reason: state.stop_reason,
         events_min_seq: state.events_min_seq,
-        pending: state.pending.as_ref().map(|pending| PendingView {
-            tool: batch_tool_name(pending),
-            summary: batch_summary(&pending.calls),
-            risk: pending.risk.clone(),
-            token: pending.token.clone(),
-            expires_at_secs: pending.expires_at_secs,
-            count: pending.calls.len(),
-            items: pending
-                .calls
-                .iter()
-                .map(|call| PendingItemView {
-                    tool: call.tool.clone(),
-                    summary: call.summary.clone(),
-                    target: describe_target(&call.tool, &call.args),
-                    args: redact_args(&call.args),
-                })
-                .collect(),
-            operator: state.operator.clone(),
-        }),
+        pending: state.pending.as_ref().map(|pending| pending_view(&state.operator, pending)),
         events,
     }
 }
@@ -2989,6 +3101,61 @@ mod tests {
         assert!(runtime.snapshot("run-owner", "alice", None).await.is_ok());
         assert!(matches!(runtime.subscribe("run-owner", "bob").await, Err(AiRunError::Forbidden)));
         assert!(runtime.subscribe("run-owner", "alice").await.is_ok());
+    }
+
+    /// 重启后由数据库重建的句柄被拒绝时，必须补齐终态：
+    /// 状态 cancelled、停止原因 confirm_denied、待确认批次内存与库同时清空。
+    #[tokio::test]
+    async fn deny_on_rebuilt_handle_writes_terminal_state() {
+        const RUN_ID: &str = "run-rebuilt-deny";
+        const OPERATOR: &str = "alice";
+
+        let database = Database::connect_in_memory().await.expect("内存数据库应可用");
+        let store = RunStore::new(database.pool().clone());
+        let record = RunRecord {
+            run_id: RUN_ID.to_owned(),
+            operator: OPERATOR.to_owned(),
+            session_id: "session-rebuilt".to_owned(),
+            instruction: "把非活跃会话去掉".to_owned(),
+            provider: "test".to_owned(),
+            model: "test".to_owned(),
+            status: RunStatus::AwaitingApproval,
+            output: String::new(),
+            error: None,
+            stop_reason: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            heartbeat_at_ms: 0,
+        };
+        store.save_run(&record).await.expect("run 落库应成功");
+
+        let pending = PendingRecord {
+            token: "token-rebuilt".to_owned(),
+            calls_json: serde_json::to_string(&vec![PendingCall {
+                tool: "agent_kill".to_owned(),
+                args: json!({ "AgentID": 1 }),
+                summary: "注销 agent 1".to_owned(),
+            }])
+            .expect("批次序列化应成功"),
+            risk: "destructive".to_owned(),
+            // 过期时间给足，避免启动扫描与本断言之间出现时间窗竞态。
+            expires_at_secs: confirm::now_secs() + 3600,
+        };
+        store.save_pending(RUN_ID, &pending).await.expect("批次落库应成功");
+
+        // `disabled().with_database()` 会 spawn 启动扫描，把未结束的 run 降级成
+        // suspended；两条路（awaiting_approval / suspended）都走“无后台循环”分支，
+        // 断言不受扫描时序影响。
+        let runtime = AiRuntime::disabled().with_database(&database);
+        let snapshot = runtime.deny(RUN_ID, OPERATOR).await.expect("拒绝应成功");
+
+        assert_eq!(snapshot.status, RunStatus::Cancelled);
+        assert_eq!(snapshot.stop_reason, Some(StopReason::ConfirmDenied));
+        assert!(snapshot.pending.is_none());
+        assert!(store.load_pending(RUN_ID).await.expect("读批次应成功").is_none());
+        let reloaded = store.load_run(RUN_ID).await.expect("读 run 应成功").expect("run 应存在");
+        assert_eq!(reloaded.status, RunStatus::Cancelled);
+        assert_eq!(reloaded.stop_reason.as_deref(), Some("confirm_denied"));
     }
 
     /// 事件环超出容量后必须暴露水位；游标落在水位之前时请求 resync。

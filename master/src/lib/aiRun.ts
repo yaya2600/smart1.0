@@ -45,6 +45,8 @@ export const EMPTY_RUN_STATE: ChatRunState = {
   pending: null,
   tools: [],
   lastSeq: 0,
+  // 首屏没有发生过事件窗口过期，提示为空。
+  resyncNotice: null,
 };
 
 /**
@@ -167,6 +169,17 @@ export async function confirmAiRun(
     token,
     scope,
   });
+}
+
+/**
+ * 拒绝一次 run 的待审批批次。
+ *
+ * 服务端会把整批动作标记为未执行，run 以 `confirm_denied` 收尾；
+ * 与 `cancel` 的区别只体现在审计语义，界面按钮拆开是为了让操作员
+ * 明确表达「这批我不批」而不是「任务停掉」。
+ */
+export async function denyAiRun(runId: string): Promise<RunSnapshot> {
+  return apiSendJson<RunSnapshot>("POST", `/api/v1/ai/runs/${encodeURIComponent(runId)}/deny`);
 }
 
 /** 取消一次 run。 */
@@ -319,6 +332,8 @@ export function applyRunEvents(
       case "resync":
         // 快照是权威状态：事件过期后不再尝试逐条重放，直接整体覆盖。
         next = applySnapshot(next, event.snapshot);
+        // 留痕提示：操作员需要知道中间可能有事件没看到。
+        next.resyncNotice = "事件窗口已过期，已改用服务端快照同步；中间可能有事件未显示。";
         break;
       default:
         break;
@@ -411,3 +426,4 @@ export function toolResultText(content: unknown): string {
 export function pendingOf(state: ChatRunState): PendingView | null {
   return state.pending;
 }
+

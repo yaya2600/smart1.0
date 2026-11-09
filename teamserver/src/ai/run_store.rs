@@ -69,6 +69,20 @@ pub struct PendingRecord {
     pub expires_at_secs: u64,
 }
 
+/// 待审批批次连同所属 run 的摘要，供 `ai approvals` 列表直接渲染。
+#[derive(Debug, Clone)]
+pub struct PendingListRecord {
+    /// 所属 run。
+    pub run_id: String,
+    /// 发起操作员。
+    pub operator: String,
+    /// 原始指令，帮助操作员判断这批动作属于哪次任务。
+    pub instruction: String,
+    /// run 创建时间（Unix 毫秒），仅用于排序。
+    pub created_at_ms: u64,
+    /// 待审批批次本体。
+    pub pending: PendingRecord,
+}
 /// 工具调用在幂等表里的状态。
 ///
 /// 状态只由服务端写入；`unknown` 专指“进程在占位与回填之间退出”，
@@ -369,6 +383,49 @@ impl RunStore {
         }))
     }
 
+    /// 列出某操作员当前仍在等待审批的批次，按 run 创建时间倒序。
+    ///
+    /// 只认 `ts_ai_runs.status = 'awaiting_approval'` 且未过期的行：
+    /// 进程重启后 `suspend_interrupted` 不改 `ts_ai_pending`，靠状态过滤排除孤儿。
+    ///
+    /// # Errors
+    ///
+    /// 数据库不可用时返回 SQLx 错误。
+    pub async fn list_pending(
+        &self,
+        operator: &str,
+        now_secs: u64,
+    ) -> Result<Vec<PendingListRecord>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT p.run_id, p.token, p.calls_json, p.risk, p.expires_at_secs,
+                    r.operator, r.instruction, r.created_at_ms
+             FROM ts_ai_pending p
+             JOIN ts_ai_runs r ON r.run_id = p.run_id
+             WHERE r.operator = ? AND r.status = 'awaiting_approval' AND p.expires_at_secs > ?
+             ORDER BY r.created_at_ms DESC",
+        )
+        .bind(operator)
+        .bind(i64::try_from(now_secs).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            records.push(PendingListRecord {
+                run_id: row.try_get("run_id")?,
+                operator: row.try_get("operator")?,
+                instruction: row.try_get("instruction")?,
+                created_at_ms: row.try_get::<i64, _>("created_at_ms")?.max(0) as u64,
+                pending: PendingRecord {
+                    token: row.try_get("token")?,
+                    calls_json: row.try_get("calls_json")?,
+                    risk: row.try_get("risk")?,
+                    expires_at_secs: row.try_get::<i64, _>("expires_at_secs")?.max(0) as u64,
+                },
+            });
+        }
+        Ok(records)
+    }
     /// 占位一次工具调用，并返回后续处理方式。
     ///
     /// 语义：
@@ -746,6 +803,72 @@ mod tests {
         assert!(store.load_pending("run-1").await.expect("读取应成功").is_none());
     }
 
+    /// 待审批列表：过期、非待审批、他人 run 都不能出现。
+    #[tokio::test]
+    async fn list_pending_filters_operator_status_and_expiry() {
+        let database = Database::connect_in_memory().await.expect("内存库应可初始化");
+        let store = RunStore::new(database.pool().clone());
+
+        let mut fresh = record("fresh", RunStatus::AwaitingApproval);
+        fresh.created_at_ms = 3_000;
+        let mut stale = record("stale", RunStatus::AwaitingApproval);
+        stale.created_at_ms = 2_000;
+        let mut running = record("running", RunStatus::Running);
+        running.created_at_ms = 1_000;
+        let mut other = record("other", RunStatus::AwaitingApproval);
+        other.operator = "someone-else".to_owned();
+        for row in [&fresh, &stale, &running, &other] {
+            store.save_run(row).await.expect("写入应成功");
+        }
+
+        for (run_id, token, expires) in [
+            ("fresh", "t-fresh", 100_u64),
+            ("stale", "t-stale", 10),
+            ("running", "t-running", 100),
+            ("other", "t-other", 100),
+        ] {
+            let pending = PendingRecord {
+                token: token.to_owned(),
+                calls_json: "[]".to_owned(),
+                risk: "high".to_owned(),
+                expires_at_secs: expires,
+            };
+            store.save_pending(run_id, &pending).await.expect("写入应成功");
+        }
+
+        let rows = store.list_pending("tester", 50).await.expect("查询应成功");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].run_id, "fresh");
+        assert_eq!(rows[0].pending.token, "t-fresh");
+    }
+
+    /// 多条待审批时按 run 创建时间倒序，新任务排在前面。
+    #[tokio::test]
+    async fn list_pending_orders_by_created_at_desc() {
+        let database = Database::connect_in_memory().await.expect("内存库应可初始化");
+        let store = RunStore::new(database.pool().clone());
+
+        let mut older = record("older", RunStatus::AwaitingApproval);
+        older.created_at_ms = 1_000;
+        let mut newer = record("newer", RunStatus::AwaitingApproval);
+        newer.created_at_ms = 5_000;
+        store.save_run(&older).await.expect("写入应成功");
+        store.save_run(&newer).await.expect("写入应成功");
+        for (run_id, token) in [("older", "t-old"), ("newer", "t-new")] {
+            let pending = PendingRecord {
+                token: token.to_owned(),
+                calls_json: "[]".to_owned(),
+                risk: "high".to_owned(),
+                expires_at_secs: 100,
+            };
+            store.save_pending(run_id, &pending).await.expect("写入应成功");
+        }
+
+        let rows = store.list_pending("tester", 50).await.expect("查询应成功");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].run_id, "newer");
+        assert_eq!(rows[1].run_id, "older");
+    }
     /// 构造一条工具调用记录，默认 pending。
     fn tool_call(call_id: &str, args_hash: &str) -> ToolCallRecord {
         ToolCallRecord {

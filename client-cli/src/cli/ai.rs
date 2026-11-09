@@ -84,4 +84,28 @@ pub enum AiCommands {
         /// Run ID.
         run_id: String,
     },
+
+    /// Reject the pending dangerous action of a run.
+    ///
+    /// Nothing executes.  The run ends with `stop_reason=confirm_denied`,
+    /// which is distinct from `cancel` in the audit log.
+    ///
+    /// Example:
+    ///   red-cell-cli ai deny run-123
+    #[command(verbatim_doc_comment)]
+    Deny {
+        /// Run ID.
+        run_id: String,
+    },
+
+    /// List every pending confirmation batch owned by this operator.
+    ///
+    /// Each entry carries the run ID, instruction, and the same redacted
+    /// action view as `ai show`, so a supervisor can triage without opening
+    /// every run.
+    ///
+    /// Example:
+    ///   red-cell-cli ai approvals
+    #[command(verbatim_doc_comment)]
+    Approvals,
 }

@@ -419,6 +419,34 @@ pub(crate) async fn cancel_run(
     }
 }
 
+/// `POST /ai/runs/{run_id}/deny`：拒绝待审批批次，批次内动作一个都不执行。
+///
+/// 与 `cancel` 的区别在审计语义：`deny` 只否定“这一批危险动作”，
+/// run 以 `confirm_denied` 收尾；`cancel` 表示停掉整个任务。
+pub(crate) async fn deny_run(
+    State(state): State<TeamserverState>,
+    access: TaskAgentApiAccess,
+    Path(run_id): Path<String>,
+) -> Response {
+    match state.api.ai_runtime().deny(&run_id, &access.key_id).await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(error) => ai_error_response(error),
+    }
+}
+
+/// `GET /ai/pending`：列出当前操作员所有仍有效、等待确认的动作批次。
+///
+/// 只返回自己发起的 run；令牌过期或 run 已不在待审批状态的批次直接过滤。
+pub(crate) async fn list_pending(
+    State(state): State<TeamserverState>,
+    access: ReadApiAccess,
+) -> Response {
+    match state.api.ai_runtime().pending_for(&access.key_id).await {
+        Ok(runs) => Json(json!({ "runs": runs })).into_response(),
+        Err(error) => ai_error_response(error),
+    }
+}
+
 /// `GET /ai/status`：给 master 判断是否显示 AI 入口。
 pub(crate) async fn get_status(
     State(state): State<TeamserverState>,

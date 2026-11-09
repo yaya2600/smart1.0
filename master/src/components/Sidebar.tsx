@@ -97,6 +97,10 @@ function navBadge(key: string, status: ServerStatus, counts: NavCounts): string 
       // 脚本仓库徽章 = 本机 localStorage 中的脚本条数
       value = counts.scripts;
       break;
+    case "aiChat":
+      // AI 对话徽章 = 待审批 run 数；0 条不挂徽章，避免常驻噪音
+      value = counts.aiPending !== null && counts.aiPending > 0 ? counts.aiPending : null;
+      break;
     default:
       value = null;
   }
@@ -206,3 +210,4 @@ export function Sidebar({
     </aside>
   );
 }
+

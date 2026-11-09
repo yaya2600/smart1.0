@@ -507,7 +507,7 @@ export function AiChat() {
           runId={activeTurn.runId}
           pending={pending}
           onClose={() => dismissAiPending(pending.token)}
-          onConfirmed={confirmAiRunSnapshot}
+          onResolved={confirmAiRunSnapshot}
         />
       ) : null}
 

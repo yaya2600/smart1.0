@@ -6,14 +6,18 @@
 // 安全边界：
 // 1. 没有任何自动批准路径，也不会轮询后自动确认；
 // 2. 确认令牌只在内存里传递，不显示、不写日志、不落 localStorage；
-// 3. 「本次任务内同类不再询问」只作用于当前 run，换 run 或重启即失效；
+// 3. 界面只提供「确认一次」与「拒绝执行」，不提供批量放行开关：
+//    每一次危险批次都必须由操作员本人过目；
 // 4. 令牌过期或用户关闭弹窗后，服务端等待上限到达即按取消处理；
 // 5. 危险模式只做关键词提醒，可能漏判，不是安全边界。
 import { useEffect, useState } from "react";
-import { confirmAiRun, formatCountdown, riskLabel } from "../lib/aiRun";
+import { confirmAiRun, denyAiRun, formatCountdown, riskLabel } from "../lib/aiRun";
 import type { PendingView, RunSnapshot } from "../lib/aiRunTypes";
 import { httpStatusMessage, parseHttpError } from "../lib/apiError";
 import { IconClose, IconWarning } from "./icons";
+
+/** 令牌过期后自动关闭弹窗的延迟（毫秒）：留 3 秒给操作员看清「已过期」。 */
+const EXPIRED_AUTO_CLOSE_MS = 3000;
 
 /** 弹窗入参。 */
 export interface AiConfirmDialogProps {
@@ -23,8 +27,8 @@ export interface AiConfirmDialogProps {
   pending: PendingView;
   /** 关闭弹窗；不会批准动作。 */
   onClose: () => void;
-  /** 确认成功后回灌服务端快照；父组件据此继续轮询。 */
-  onConfirmed: (snapshot: RunSnapshot) => void;
+  /** 确认或拒绝成功后回灌服务端快照；父组件据此继续轮询。 */
+  onResolved: (snapshot: RunSnapshot) => void;
 }
 
 /** 把任意异常还原成可读中文。 */
@@ -46,13 +50,13 @@ function formatArgs(args: unknown): string {
 }
 
 /** 危险动作确认弹窗。 */
-export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConfirmDialogProps) {
-  // 提交中：禁止重复点击与 Esc 关闭，避免请求结果丢失。
+export function AiConfirmDialog({ runId, pending, onClose, onResolved }: AiConfirmDialogProps) {
+  // 确认请求在途：禁止重复点击与 Esc 关闭，避免请求结果丢失。
   const [submitting, setSubmitting] = useState(false);
-  // 确认失败原因。
+  // 拒绝请求在途：与确认互斥，两个按钮同时禁用。
+  const [denying, setDenying] = useState(false);
+  // 确认/拒绝失败原因。
   const [error, setError] = useState<string | null>(null);
-  // 「本次任务内同类操作不再询问」；默认关闭，批量任务由操作员主动勾选。
-  const [approveRun, setApproveRun] = useState(false);
   // 当前 Unix 秒，用于实时刷新倒计时。
   const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
 
@@ -64,17 +68,31 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
     return () => window.clearInterval(timer);
   }, []);
 
-  // Esc 关闭：只在没有提交请求时允许。
+  const expired = nowSecs >= pending.expires_at_secs;
+  // 任一请求在途都视为忙：两个动作互斥，避免并发改动同一个 run 的状态。
+  const busy = submitting || denying;
+
+  // Esc 关闭：只在没有请求在途时允许。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) onClose();
+      if (event.key === "Escape" && !busy) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, submitting]);
+  }, [onClose, busy]);
 
-  const expired = nowSecs >= pending.expires_at_secs;
-  const canConfirm = !expired && !submitting;
+  // 令牌过期后自动收尾：弹窗停留没有意义，3 秒后自行关闭，让操作员重新下达指令。
+  useEffect(() => {
+    if (!expired) return;
+    const timer = window.setTimeout(() => {
+      onClose();
+    }, EXPIRED_AUTO_CLOSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [expired, onClose]);
+
+  const canConfirm = !expired && !busy;
+  // 过期后拒绝也没有意义：服务端已按取消处理，只保留关闭。
+  const canDeny = !expired && !busy;
   const count = Math.max(pending.count || 0, pending.items.length, 1);
   const batched = count > 1;
 
@@ -84,12 +102,28 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
     setSubmitting(true);
     setError(null);
     try {
-      const snapshot = await confirmAiRun(runId, pending.token, approveRun ? "run" : "once");
-      onConfirmed(snapshot);
+      // 只批准当前批次：界面不再提供 run 级放行开关。
+      const snapshot = await confirmAiRun(runId, pending.token, "once");
+      onResolved(snapshot);
     } catch (caught) {
       setError(describeError(caught));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  /** 拒绝整批动作；服务端把 run 收尾为 `confirm_denied`，什么都不会执行。 */
+  const handleDeny = async () => {
+    if (!canDeny) return;
+    setDenying(true);
+    setError(null);
+    try {
+      const snapshot = await denyAiRun(runId);
+      onResolved(snapshot);
+    } catch (caught) {
+      setError(describeError(caught));
+    } finally {
+      setDenying(false);
     }
   };
 
@@ -122,7 +156,7 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
             aria-label="关闭确认弹窗"
             title="关闭（不会批准动作）"
             onClick={onClose}
-            disabled={submitting}
+            disabled={busy}
           >
             <IconClose className="i-16" />
           </button>
@@ -184,22 +218,9 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
           </div>
         ) : null}
 
-        <label className="ai-confirm-scope">
-          <input
-            type="checkbox"
-            checked={approveRun}
-            onChange={(event) => setApproveRun(event.target.checked)}
-            disabled={submitting}
-          />
-          <span>
-            本次任务内，同类操作不再询问
-            <em>（只影响当前这一次 run；不同危险模式仍然会单独确认）</em>
-          </span>
-        </label>
-
         {expired ? (
           <p className="approval-error" role="alert">
-            确认令牌已过期，本次动作不会执行。关闭弹窗后重新下达指令。
+            确认令牌已过期，本次动作不会执行。弹窗即将关闭，请重新下达指令。
           </p>
         ) : null}
 
@@ -210,8 +231,16 @@ export function AiConfirmDialog({ runId, pending, onClose, onConfirmed }: AiConf
         ) : null}
 
         <div className="dialog-foot">
-          <button type="button" className="btn btn-soft" onClick={onClose} disabled={submitting} autoFocus>
+          <button type="button" className="btn btn-soft" onClick={onClose} disabled={busy} autoFocus>
             取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => void handleDeny()}
+            disabled={!canDeny}
+          >
+            {denying ? "拒绝中…" : "拒绝执行"}
           </button>
           <button
             type="button"

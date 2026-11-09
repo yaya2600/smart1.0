@@ -85,6 +85,8 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/ai/runs/{run_id}/events", get(ai::run_events))
         .route("/ai/runs/{run_id}/confirm", post(ai::confirm_run))
         .route("/ai/runs/{run_id}/cancel", post(ai::cancel_run))
+        .route("/ai/runs/{run_id}/deny", post(ai::deny_run))
+        .route("/ai/pending", get(ai::list_pending))
         .route("/ai/runs/{run_id}/resume", post(ai::resume_run))
         .route("/ai/runs/{run_id}/tool-calls", get(ai::list_tool_calls))
         .route("/ai/runs/{run_id}/tool-calls/{call_id}", post(ai::resolve_tool_call))

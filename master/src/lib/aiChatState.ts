@@ -191,6 +191,8 @@ function parseRunState(value: unknown): ChatRunState | null {
       typeof source.lastSeq === "number" && Number.isFinite(source.lastSeq) && source.lastSeq >= 0
         ? Math.floor(source.lastSeq)
         : 0,
+    // 重同步提示允许随本地缓存恢复；缺失时按「没有发生」处理。
+    resyncNotice: readNullableString(source.resyncNotice),
   };
 }
 
