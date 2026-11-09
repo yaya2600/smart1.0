@@ -264,3 +264,41 @@ fn same_calls(left: &AssistantTurn, right: &AssistantTurn) -> bool {
 fn assert_tool_shape(call: &ToolCall) -> Option<&Value> {
     Some(&call.input)
 }
+
+/// 账号池耗尽的 503 必须被识别出来，并给出中文处置建议。
+///
+/// 回归依据：`red-cell-c2-vh5jz` 里网关返回 `no usable account for realm 'cn'`，
+/// 旧实现只当成普通 5xx 重试三次、耗时 15 秒，前端一直显示「正在重试」。
+#[test]
+fn pool_exhausted_503_is_recognised_and_not_retried() {
+    let error =
+        ProviderError::Status { status: 503, body: "no usable account for realm 'cn'".to_owned() };
+    assert!(error.is_pool_exhausted());
+    // 快速失败：这类错误不进重试队列。
+    assert!(!is_retryable(&error));
+    let message = error.operator_message();
+    assert!(message.contains("上游模型池不可用"), "实际文案：{message}");
+    assert!(message.contains("切换"), "文案要给操作员出路：{message}");
+}
+
+/// 不带账号语义的 503 仍按普通上游错误处理：保留原始返回体，继续重试。
+#[test]
+fn plain_503_keeps_original_message_and_stays_retryable() {
+    let error = ProviderError::Status { status: 503, body: "service unavailable".to_owned() };
+    assert!(!error.is_pool_exhausted());
+    assert!(is_retryable(&error));
+    assert_eq!(error.operator_message(), error.to_string());
+}
+
+/// 鉴权失败与限流各有独立文案，且都保留状态码方便核对。
+#[test]
+fn auth_and_rate_limit_have_dedicated_hints() {
+    let auth = ProviderError::Status { status: 401, body: "invalid api key".to_owned() };
+    assert!(auth.operator_message().contains("HTTP 401"));
+    assert!(auth.operator_message().contains("AI Key"));
+
+    let limited = ProviderError::Status { status: 429, body: "slow down".to_owned() };
+    assert!(limited.operator_message().contains("HTTP 429"));
+    // 限流是短时现象，仍然值得重试。
+    assert!(is_retryable(&limited));
+}

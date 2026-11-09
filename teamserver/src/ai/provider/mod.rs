@@ -170,6 +170,52 @@ pub enum ProviderError {
     Empty,
 }
 
+impl ProviderError {
+    /// 上游账号池整体不可用：网关没有任何可用账号（冷却 / 软限流）。
+    ///
+    /// 这类失败不会在几秒内自愈，重试只会让界面长时间停在「正在重试」，
+    /// 因此上层要据此快速失败，并把原因直接讲给操作员。
+    #[must_use]
+    pub fn is_pool_exhausted(&self) -> bool {
+        match self {
+            Self::Status { status, body } => {
+                // 网关统一的“无可用账号”文案；大小写不敏感，避免受上游措辞变化影响。
+                *status == 503 && body.to_ascii_lowercase().contains("no usable account")
+            }
+            // 其它错误没有账号池语义。
+            Self::Config(_) | Self::Http(_) | Self::Stream(_) | Self::Empty => false,
+        }
+    }
+
+    /// 给操作员看的中文失败说明。
+    ///
+    /// 能判断出具体病因时替换掉原始英文错误；判断不出来时原样返回，避免把
+    /// 有用的排查信息吞掉。
+    #[must_use]
+    pub fn operator_message(&self) -> String {
+        if self.is_pool_exhausted() {
+            return "上游模型池不可用：网关当前没有可用账号（冷却或软限流），重试不会很快恢复。请切换到其它模型，或稍后再试。".to_owned();
+        }
+        if let Self::Status { status, .. } = self {
+            match *status {
+                // 密钥与模型名不匹配时网关也返回 401/403，重试无意义。
+                401 | 403 => {
+                    return format!(
+                        "上游拒绝鉴权（HTTP {status}）：请检查 AI Key 与模型名是否匹配。"
+                    );
+                }
+                // 限流是短时现象，提示等待与切换两条路。
+                429 => {
+                    return "上游限流（HTTP 429）：请稍后重试，或切换到其它模型。".to_owned();
+                }
+                // 其它状态码保留原始错误，方便排查上游返回体。
+                _ => {}
+            }
+        }
+        self.to_string()
+    }
+}
+
 /// 判断该状态码是否值得重试。
 fn retryable_status(status: u16) -> bool {
     status == 429 || (500..=599).contains(&status)
@@ -324,6 +370,10 @@ impl ProviderClient {
 
 /// 是否值得重试：网络错误或 429/5xx。
 fn is_retryable(error: &ProviderError) -> bool {
+    // 账号池整体不可用属于“等几分钟也不会好”的失败，重试只会拖长界面卡顿。
+    if error.is_pool_exhausted() {
+        return false;
+    }
     match error {
         ProviderError::Http(_) => true,
         ProviderError::Status { status, .. } => retryable_status(*status),

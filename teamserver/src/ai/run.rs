@@ -2633,7 +2633,9 @@ async fn drive(
                 _ => RunStatus::Failed,
             };
             warn!(run_id = %run_id, reason = stop_reason.as_str(), %error, "AI run 提前结束");
-            (status, String::new(), Some(error.to_string()), Some(stop_reason))
+            // 落库与前端展示都用中文说明：账号池耗尽、鉴权、限流这类病因，
+            // 原始英文错误对操作员没有指导意义。原始错误已经在上面的 warn 里留痕。
+            (status, String::new(), Some(error.operator_message()), Some(stop_reason))
         }
         Err(_) => (
             RunStatus::Failed,

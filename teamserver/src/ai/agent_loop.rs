@@ -127,6 +127,18 @@ impl LoopError {
             Self::Provider(_) => StopReason::ProviderError,
         }
     }
+
+    /// 给操作员看的失败文本。
+    ///
+    /// provider 层能判断具体病因时（账号池耗尽、鉴权失败、限流）给出中文处置
+    /// 建议；判断不出来时退回原始错误串，保留排查线索。
+    #[must_use]
+    pub fn operator_message(&self) -> String {
+        match self {
+            Self::Provider(error) => error.operator_message(),
+            other => other.to_string(),
+        }
+    }
 }
 
 /// 循环成功结束后的结果。
@@ -656,6 +668,24 @@ mod tests {
         let text = render_for_model("run-x", "workspace_read_file", &outcome, 1024);
         assert!(text.contains(results::RESULT_HANDLE_PREFIX));
         assert!(text.len() < 40 * 1024);
+    }
+
+    /// provider 失败时对外文案走中文处置建议，护栏错误保持原始描述。
+    #[test]
+    fn provider_failure_uses_operator_message() {
+        let error = LoopError::Provider(ProviderError::Status {
+            status: 503,
+            body: "no usable account for realm 'cn'".to_owned(),
+        });
+        // 停止原因仍是稳定的 provider_error，前端语义不变。
+        assert_eq!(error.stop_reason(), StopReason::ProviderError);
+        assert!(error.operator_message().contains("上游模型池不可用"));
+
+        let guard = LoopError::Guard(LoopViolation::RepeatedCall {
+            tool: "agent_exec".to_owned(),
+            repeats: 3,
+        });
+        assert_eq!(guard.operator_message(), guard.to_string());
     }
 
     /// 护栏违规映射到稳定停止原因。
