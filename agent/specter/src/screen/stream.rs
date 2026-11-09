@@ -81,6 +81,27 @@ const DXGI_FALLBACK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 /// 创建 D3D11 设备和编码器，把显存与句柄耗光。
 const RESUME_REBUILD_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
+/// 单拍发送失败数据报数达到该值即判定链路背压，单位个。
+///
+/// 一次 1080p IDR 约 125 片；30 片失败（约 1/4）说明内核发送队列已满，
+/// 继续编码只会烧 CPU/GPU 而帧注定丢掉。实测 2026-11：UDP 分支每帧
+/// 入队后立刻冲刷，发件箱水位恒为 0，只有 `send_to` 的 `WouldBlock`
+/// 计数能真实反映背压。
+const SEND_FAILURE_BACKPRESSURE_DATAGRAMS: u64 = 30;
+
+/// 背压期间最长连续跳过提交的时间，单位微秒（1 秒）。
+///
+/// 超过这个时长仍处于背压，说明链路短期不会自愈；补一个 IDR，
+/// 让接收端在链路恢复的第一时间重建参考链，不必等 5 秒周期兜底。
+const BACKPRESSURE_MAX_SKIP_US: u64 = 1_000_000;
+
+/// 关键帧请求的最长等待时间，单位微秒（2 秒）。
+///
+/// 编码器可能因为驱动兼容性问题忽略 `request_keyframe`。若不设时限，
+/// `keyframe_requested` 会永久为 true，编码前背压丢帧就永远不生效。
+/// 30 fps 下 2 秒足够覆盖两次 IDR 编码，超过即视为请求失效。
+const KEYFRAME_REQUEST_TIMEOUT_US: u64 = 2_000_000;
+
 /// 把累计耗时换算成「每帧平均毫秒数」；计数为 0 时返回 0，避免除零。
 fn average_ms(total: Duration, count: u64) -> f64 {
     if count == 0 {
@@ -589,6 +610,21 @@ pub struct ScreenStreamer {
     last_copy_back_frames: u64,
     /// 上一次打统计时的抓帧成功计数。
     last_captured_frames: u64,
+    /// 上一拍看到的传输层发送失败累计数；与 `transport_send_failure_delta` 配对。
+    transport_send_failures: u64,
+    /// 上一拍新增的发送失败数据报数，作为编码前背压判据。
+    transport_send_failure_delta: u64,
+    /// 因背压跳过抓帧/提交的拍数，统计日志用。
+    backpressure_skips: u64,
+    /// 连续背压的起点时刻（微秒，相对推流起点）；`None` 表示当前无背压。
+    backpressure_since_us: Option<u64>,
+    /// 是否有一个关键帧请求尚未见到编码器产出 IDR。
+    ///
+    /// 关键帧在途时必须放行提交，否则接收端永远等不到恢复参考链的 IDR，
+    /// 画面会一直停在花屏或黑屏状态。
+    keyframe_requested: bool,
+    /// 关键帧请求的发起时刻（微秒）；超时后清除 `keyframe_requested`。
+    keyframe_requested_at_us: Option<u64>,
 }
 
 impl ScreenStreamer {
@@ -667,6 +703,13 @@ impl ScreenStreamer {
             last_copy_back_elapsed: Duration::ZERO,
             last_copy_back_frames: 0,
             last_captured_frames: 0,
+            transport_send_failures: 0,
+            transport_send_failure_delta: 0,
+            backpressure_skips: 0,
+            backpressure_since_us: None,
+            // 首帧已经请求 IDR，视为在途，第一次提交不会被背压判据拦下。
+            keyframe_requested: true,
+            keyframe_requested_at_us: Some(0),
         })
     }
 
@@ -727,8 +770,10 @@ impl ScreenStreamer {
         // 周期兜底：接收端可能因为丢包长期缺少参考帧，每 5 秒补一个 IDR。
         if self.throttle.request(now_us, ScreenKeyframeCause::PeriodicFallback) {
             self.encoder.request_keyframe();
-            // 请求已经交给编码器，清掉「在途」标志，5 秒后才能再次兜底。
+            // 请求已经交给编码器，清掉节流的「在途」标志，5 秒后才能再次兜底。
             self.throttle.take();
+            self.keyframe_requested = true;
+            self.keyframe_requested_at_us = Some(now_us);
         }
 
         // 编码器忙时不要抓新帧：抓了也必须丢掉，只会白占一次 GPU 复制。
@@ -751,7 +796,38 @@ impl ScreenStreamer {
             self.rebuild_pipeline(true)?;
         }
 
-        if self.encoder.needs_input() {
+        // 关键帧请求超时保护：编码器若忽略请求，必须放行背压丢帧，
+        // 否则链路已饱和时还会持续抓帧，白白消耗 CPU/GPU。
+        if let Some(requested_at) = self.keyframe_requested_at_us
+            && now_us.saturating_sub(requested_at) >= KEYFRAME_REQUEST_TIMEOUT_US
+        {
+            self.keyframe_requested = false;
+            self.keyframe_requested_at_us = None;
+        }
+
+        // 编码前背压判断：上一拍有足够多的数据报发送失败，说明内核发送队列
+        // 与链路都已饱和，继续抓帧只会产出一批注定在发送阶段丢掉的帧。
+        let skip_submit =
+            Self::should_skip_submit(self.transport_send_failure_delta, self.keyframe_requested);
+        if skip_submit {
+            self.backpressure_skips = self.backpressure_skips.saturating_add(1);
+            let since = *self.backpressure_since_us.get_or_insert(now_us);
+            // 持续背压时补一个 IDR：链路一旦恢复，接收端能立刻重建参考链，
+            // 不用等 5 秒周期兜底。请求成功才清起点，失败下一拍继续等。
+            if now_us.saturating_sub(since) >= BACKPRESSURE_MAX_SKIP_US
+                && self.throttle.request(now_us, ScreenKeyframeCause::PeriodicFallback)
+            {
+                self.encoder.request_keyframe();
+                self.throttle.take();
+                self.keyframe_requested = true;
+                self.keyframe_requested_at_us = Some(now_us);
+                self.backpressure_since_us = None;
+            }
+        } else {
+            self.backpressure_since_us = None;
+        }
+
+        if self.encoder.needs_input() && !skip_submit {
             self.input_ready_calls = self.input_ready_calls.saturating_add(1);
             self.submit_one_frame()?;
         }
@@ -764,6 +840,11 @@ impl ScreenStreamer {
             self.last_output_at = Instant::now();
         }
         for packet in packets {
+            // 编码器吐出关键帧，说明请求已兑现；背压判据恢复生效。
+            if packet.keyframe {
+                self.keyframe_requested = false;
+                self.keyframe_requested_at_us = None;
+            }
             let frame = packet_to_screen_frame(self.frame_seq, now_us, &packet);
             self.frame_seq = self.frame_seq.wrapping_add(1);
             self.emitted_packets = self.emitted_packets.saturating_add(1);
@@ -774,6 +855,8 @@ impl ScreenStreamer {
                 if self.throttle.request(now_us, ScreenKeyframeCause::FrameLoss) {
                     self.encoder.request_keyframe();
                     self.throttle.take();
+                    self.keyframe_requested = true;
+                    self.keyframe_requested_at_us = Some(now_us);
                 }
             }
         }
@@ -1118,6 +1201,11 @@ impl ScreenStreamer {
         self.last_slot = None;
         self.idle_pacer.reset();
         self.last_output_at = Instant::now();
+        // 重建后编码器会重新请求 IDR，背压状态一并复位；否则旧起点会让
+        // 恢复后的第一拍立刻触发「持续背压」补帧逻辑。
+        self.backpressure_since_us = None;
+        self.keyframe_requested = true;
+        self.keyframe_requested_at_us = Some(self.started.elapsed().as_micros() as u64);
     }
 
     /// 只用当前 D3D11 设备重建转换器与编码器。
@@ -1300,6 +1388,9 @@ impl ScreenStreamer {
             idle_reused = self.idle_reused,
             in_flight = in_flight,
             skipped_frames = skipped,
+            // 传输层发送失败累计与背压跳过拍数：判断「编码侧没问题但链路发不出去」。
+            transport_send_failures = self.transport_send_failures,
+            backpressure_skips = self.backpressure_skips,
             encode_fps = window_packets as f64 / window,
             pump_fps = window_pumps as f64 / window,
             send_fps = window_sends as f64 / window,
@@ -1373,6 +1464,25 @@ impl ScreenStreamer {
         self.sleep_calls = self.sleep_calls.saturating_add(1);
     }
 
+    /// 接收传输层发送失败累计数，换算成上一拍增量供编码前背压判断。
+    ///
+    /// 由 `screen_bridge` 在每拍 `pump()` 前调用一次。计数值回退（通道重建、
+    /// 计数器归零）时用饱和减法得到 0 增量，不会误判成巨大背压。
+    pub fn note_transport_pressure(&mut self, send_failures: u64) {
+        self.transport_send_failure_delta =
+            send_failures.saturating_sub(self.transport_send_failures);
+        self.transport_send_failures = send_failures;
+    }
+
+    /// 判断当前是否应该在编码前跳过一次抓帧/提交。
+    ///
+    /// 判据是「上一拍发送失败数据报增量」而不是发件箱水位：UDP 分支每帧
+    /// 入队后立刻冲刷，发件箱永远是空的，水位信号无效（2026-11 实测）。
+    /// 关键帧在途时必须放行，否则接收端永远等不到恢复参考链的 IDR。
+    fn should_skip_submit(send_failure_delta: u64, keyframe_requested: bool) -> bool {
+        !keyframe_requested && send_failure_delta >= SEND_FAILURE_BACKPRESSURE_DATAGRAMS
+    }
+
     /// 记录一次屏幕帧发送耗时（含 TCP/TLS 写出与等待响应）。
     pub fn record_send_elapsed(&mut self, elapsed: Duration) {
         self.send_elapsed += elapsed;
@@ -1391,6 +1501,10 @@ impl ScreenStreamer {
     pub fn force_keyframe(&mut self) -> bool {
         if self.throttle.force() {
             self.encoder.request_keyframe();
+            // 记录「IDR 在途」：编码器吐出关键帧前，背压判据不拦提交。
+            let now_us = self.started.elapsed().as_micros() as u64;
+            self.keyframe_requested = true;
+            self.keyframe_requested_at_us = Some(now_us);
             true
         } else {
             false
@@ -1524,6 +1638,36 @@ mod tests {
             duration_100ns: 333_333,
             keyframe,
         }
+    }
+
+    /// 无发送失败、无关键帧在途：正常提交。
+    #[test]
+    fn backpressure_not_triggered_without_failures() {
+        assert!(!ScreenStreamer::should_skip_submit(0, false));
+        // 差 1 个未达阈值也不能跳过，避免单包抖动造成不必要丢帧。
+        assert!(!ScreenStreamer::should_skip_submit(
+            SEND_FAILURE_BACKPRESSURE_DATAGRAMS - 1,
+            false
+        ));
+    }
+
+    /// 达到阈值且无关键帧在途：跳过本次提交。
+    #[test]
+    fn backpressure_skips_submit_at_threshold() {
+        assert!(ScreenStreamer::should_skip_submit(SEND_FAILURE_BACKPRESSURE_DATAGRAMS, false));
+        assert!(ScreenStreamer::should_skip_submit(
+            SEND_FAILURE_BACKPRESSURE_DATAGRAMS + 50,
+            false
+        ));
+    }
+
+    /// 关键帧在途时即使背压很深也必须提交，否则接收端永远等不到 IDR。
+    #[test]
+    fn backpressure_never_blocks_pending_keyframe() {
+        assert!(!ScreenStreamer::should_skip_submit(
+            SEND_FAILURE_BACKPRESSURE_DATAGRAMS * 10,
+            true
+        ));
     }
 
     /// 会话不可用必须被识别为可恢复，避免误触发 agent 的停流阈值。

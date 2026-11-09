@@ -229,16 +229,21 @@ impl SpecterAgent {
     pub(super) async fn pump_and_send_screen(&mut self, transport: ScreenTransport) {
         // UDP 通道必须每一拍无条件推进：即使这一拍采集失败，NACK、保活包与
         // 对端的关键帧请求也要按时处理，否则对端会误判链路已断。
-        let keyframe_requested = match self.screen_udp.as_mut() {
+        let (keyframe_requested, send_failures) = match self.screen_udp.as_mut() {
             Some(udp) => {
                 udp.pump();
-                udp.take_keyframe_request()
+                // 关键帧请求与发送失败累计必须在同一处取走：前者决定要不要补
+                // IDR，后者决定编码前是否该丢帧，两者都只对本拍有意义。
+                (udp.take_keyframe_request(), udp.send_failures())
             }
-            None => false,
+            None => (false, 0),
         };
 
         let pump_result = match self.screen_stream.as_mut() {
             Some(streamer) => {
+                // 先喂背压信号再 pump：编码器必须在决定「这一拍要不要抓帧」
+                // 之前就知道上一拍的链路状况。
+                streamer.note_transport_pressure(send_failures);
                 if keyframe_requested {
                     // 丢包后尽快恢复画面：立刻向编码器要一个 IDR，而不是等
                     // 下一帧自然关键帧（默认 GOP 可能长达数秒）。

@@ -359,6 +359,14 @@ impl ScreenChannel {
         self.reassembler.pending_frames()
     }
 
+    /// 当前待发出的数据报数量，单位个。
+    ///
+    /// 供发端做「编码前背压」判断：积压越深，说明链路越跟不上采集速度。
+    /// 本方法只读，不会触发任何状态推进；发件箱清空依赖 [`Self::poll_outgoing`]。
+    pub fn outbox_len(&self) -> usize {
+        self.outbox.len()
+    }
+
     /// 清空会话状态，保留累计统计。
     ///
     /// 用于重连或重新握手：帧序号回到 0，重组表、重传缓冲、发件箱全部清空。

@@ -201,10 +201,13 @@ impl ScreenUdpTransport {
         if let Err(error) = self.channel.send_frame(payload, is_idr, now_us) {
             // 走到这里只有两种可能：发件箱还没被内核收走（背压），
             // 或者单帧分片数超过 u16（1200 字节一片，需要 ≈78 MB 的帧）。
+            // 带上当前发件箱深度：队列满时能直接看出积压了多少数据报，
+            // 是判断「帧太大」还是「链路太慢」的关键线索。
             warn!(
                 %error,
                 bytes = payload.len(),
                 is_idr,
+                outbox = self.channel.outbox_len(),
                 "屏幕 UDP 帧入队失败（发送队列满或分片溢出）"
             );
             self.send_failures = self.send_failures.saturating_add(1);
