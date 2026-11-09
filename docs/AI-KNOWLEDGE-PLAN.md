@@ -280,12 +280,14 @@ M4 的 `记忆存储与检索`（`red-cell-c2-wtn5s.26`）只做“能存能取�
 ### 7.5 落地映射（schema v2，`red-cell-c2-wq9mq`）
 
 - **作用域别名**：方案里的 `session` 落库为 `run`（键 = run id），`project` 落库为 `engagement`（键缺省 `default`），`global` 为 v2 新增（键固定 `default`）；`agent` 保留。API 与工具层同时接受新旧两套写法，旧数据零迁移。
-- **新增列**：`kind`（默认 `fact`）、`confidence`（默认 0.5，范围 0~1）、`provenance`、`source_run_id`、`superseded_by`（NULL = 当前有效）、`deleted_at`（0 = 未删除）、`last_hit_at`（0 = 从未命中）。
+- **新增列**：`kind`（默认 `fact`）、`confidence`（默认 0.5，范围 0~1）、`provenance`、`source_run_id`、`superseded_by`（NULL = 当前有效）、`deleted_at`（0 = 未删除）、`last_hit_at`（0 = 从未命中）、`archived_at`（0 = 未归档，见下方容量归档）。
 - **删除语义**：`DELETE` 只打墓碑（`deleted_at` 置时间戳），30 天内可恢复；检索与导出默认过滤 `deleted_at = 0 AND superseded_by IS NULL`。
 - **导出格式**：`MEMORY_EXPORT_VERSION = 2`，校验器接受上述新字段并拒绝未知作用域/类型。
 - **冲突覆盖**（`y6rym`，已落地）：写入时若同作用域同标题存在有效条目，先比对正文/类型/置信度/证据来源；全等则原地刷新元数据，不产生新版本；任一不同则插入新行并把旧行 `superseded_by` 指向新行。`list` / `search` / `export` 只看当前有效值，历史链走 `GET /ai/memory/history?title=<标题>`，AI 侧对应 `memory_search` 的 `history_of` 参数（含墓碑，最新在前）。
 - **衰减排序**（`093ae`，已落地）：检索分 = 归一化相似度 × 时间衰减 × 置信度；时间衰减以 `updated_at` 为基准、90 天半衰期，置信度下限按 0.1 计权。分数只影响排序，不参与过滤、不删除条目；命中后刷新返回条目的 `last_hit_at`（写库失败只告警）。相似度仍按“标题 > agent_id > 正文”加权，再除以查询词数 × 标题权重完成归一化。
-- **尚未落地**：相似度去重提示、容量归档、global 写入人工确认——分别对应 `unlka` / `3ogsx` / `cc1ew`。
+- **相似度去重提示**（`unlka`，已落地）：同类型且文本相似度 > 0.92 时只返回合并提示，不自动合并。
+- **容量归档**（`3ogsx`，已落地）：单作用域活条目上限 5000；超出按 `last_hit_at` 最旧 → `confidence` 最低 → `updated_at` 最旧归档，只打 `archived_at`、不物理删除；刚写入的条目本轮不参与淘汰；`list` / `search` / `export` 过滤 `archived_at = 0`，`history` 可回查归档行；导出条数上限与容量上限一致，不再被接口列表的 200 条截断。
+- **尚未落地**：global 写入人工确认——对应 `cc1ew`。
 
 ## 8. 知识库
 

@@ -27,8 +27,12 @@ pub const MAX_MEMORY_TITLE_CHARS: usize = 120;
 pub const MAX_MEMORY_CONTENT_CHARS: usize = 4000;
 /// 单次列表 / 导出允许的最大条数。
 pub const MAX_MEMORY_LIST_LIMIT: usize = 200;
-/// 单个作用域最多保留的条目数；超出后淘汰最久未更新的。
-const MAX_MEMORY_ENTRIES_PER_SCOPE: i64 = 200;
+/// 单个作用域的活条目容量上限；对应方案里的「单 project 默认 5000 条」。
+///
+/// 超出后不物理删除，只按「最久未命中 → 低置信度 → 最久未更新」打
+/// `archived_at` 归档；`list` / `search` / `export` 默认看不到归档行，
+/// `history` 仍能回查，避免容量压力把审计线索一起抹掉。
+const MAX_MEMORY_ENTRIES_PER_PROJECT: i64 = 5000;
 /// agent 作用域记忆的默认存活时间：30 天（毫秒）。
 const AGENT_MEMORY_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// 记忆导出格式版本；结构变更时递增，导入方据此拒绝旧格式。
@@ -244,6 +248,11 @@ pub struct MemoryEntry {
     pub deleted_at: i64,
     /// 最近一次被检索命中的时间（Unix 毫秒）；0 表示从未命中。
     pub last_hit_at: i64,
+    /// 容量归档时间（Unix 毫秒）；0 表示未归档。
+    ///
+    /// 与 `deleted_at` 区分：软删除是人为删除、30 天内可恢复；归档是容量压力下
+    /// 的自然淘汰，不进墓碑队列、不占恢复窗口，只在 `history` 里保留可查。
+    pub archived_at: i64,
 }
 
 /// 待写入的记忆；字段缺省时由存储层补齐。
@@ -380,7 +389,7 @@ impl MemoryStore {
         let existing: Option<(i64, String, String, String, f64, String)> = sqlx::query(
             "SELECT id, title, content, kind, confidence, provenance FROM ts_ai_memory \
              WHERE scope = ? AND scope_key = ? AND title = ? \
-               AND deleted_at = 0 AND superseded_by IS NULL LIMIT 1",
+               AND deleted_at = 0 AND superseded_by IS NULL AND archived_at = 0 LIMIT 1",
         )
         .bind(scope.as_str())
         .bind(scope_key)
@@ -407,7 +416,7 @@ impl MemoryStore {
             Some(row) => Some(row),
             None => {
                 let key = normalize_title_key(&title);
-                self.load_scope(scope, scope_key)
+                self.list_upto(scope, scope_key, MAX_MEMORY_ENTRIES_PER_PROJECT)
                     .await?
                     .into_iter()
                     .find(|candidate| normalize_title_key(&candidate.title) == key)
@@ -546,8 +555,8 @@ impl MemoryStore {
             result.last_insert_rowid()
         };
 
-        // 统一淘汰：单个作用域超过上限时删掉最久未更新的条目。
-        self.enforce_scope_cap(scope, scope_key).await?;
+        // 统一归档：单个作用域超过容量上限时，把最该淘汰的活条目标记为归档。
+        self.enforce_scope_cap(scope, scope_key, id).await?;
         let saved = self.load_by_id(id).await?.ok_or_else(|| "记忆写入后回查失败".to_owned())?;
         let merge_hint = if created_new_row {
             self.find_merge_hint(scope, scope_key, &saved).await?
@@ -568,7 +577,7 @@ impl MemoryStore {
     ) -> Result<Option<MergeHint>, String> {
         let text = format!("{}\n{}", saved.title, saved.content);
         let mut best: Option<MergeHint> = None;
-        for candidate in self.load_scope(scope, scope_key).await? {
+        for candidate in self.list_upto(scope, scope_key, MAX_MEMORY_ENTRIES_PER_PROJECT).await? {
             // 类型不同直接跳过：事实与流程即使文字接近也不是一回事。
             if candidate.id == saved.id || candidate.kind != saved.kind {
                 continue;
@@ -603,7 +612,7 @@ impl MemoryStore {
         if tokens.is_empty() {
             return Ok(Vec::new());
         }
-        let all = self.load_scope(scope, scope_key).await?;
+        let all = self.list_upto(scope, scope_key, MAX_MEMORY_ENTRIES_PER_PROJECT).await?;
         let now = now_ms();
         let mut scored: Vec<(f64, MemoryEntry)> = all
             .into_iter()
@@ -665,7 +674,7 @@ impl MemoryStore {
         }
     }
 
-    /// 列出当前作用域内未过期的记忆，按更新时间倒序。
+    /// 列出当前作用域内未过期、未归档的记忆，按更新时间倒序。
     ///
     /// # Errors
     ///
@@ -677,17 +686,29 @@ impl MemoryStore {
         limit: usize,
     ) -> Result<Vec<MemoryEntry>, String> {
         let limit = i64::try_from(clamp_list_limit(limit)).unwrap_or(i64::MAX);
-        let now = now_ms();
+        self.list_upto(scope, scope_key, limit).await
+    }
+
+    /// 按给定条数上限读取作用域内的活条目，按更新时间倒序。
+    ///
+    /// 与 [`Self::list`] 的区别只有两点：条数不收敛到接口上限，且供导出、
+    /// 检索、去重兜底共用。`archived_at = 0` 是这里统一的可见性过滤。
+    async fn list_upto(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        limit: i64,
+    ) -> Result<Vec<MemoryEntry>, String> {
         let rows = sqlx::query(
             "SELECT * FROM ts_ai_memory \
              WHERE scope = ? AND scope_key = ? \
-               AND deleted_at = 0 AND superseded_by IS NULL \
+               AND deleted_at = 0 AND superseded_by IS NULL AND archived_at = 0 \
                AND (expires_at = 0 OR expires_at > ?) \
              ORDER BY updated_at DESC, id DESC LIMIT ?",
         )
         .bind(scope.as_str())
         .bind(scope_key)
-        .bind(now)
+        .bind(now_ms())
         .bind(limit)
         .fetch_all(&self.pool)
         .await
@@ -698,7 +719,7 @@ impl MemoryStore {
             .map_err(|error| error.to_string())
     }
 
-    /// 查一条记忆的完整历史链：含被取代的旧版本与已软删除的版本。
+    /// 查一条记忆的完整历史链：含被取代的旧版本、已软删除与已归档的版本。
     ///
     /// 按 id 倒序返回（最新的在前）。只看同一作用域同一标题，不跨作用域串数据；
     /// 调用方拿 `superseded_by` 就能把链串起来：最后一条的该字段为 `NULL`。
@@ -766,7 +787,8 @@ impl MemoryStore {
 
     /// 恢复 30 天内软删除的一条记忆；超过保留窗口返回 `false`。
     ///
-    /// 恢复只清 `deleted_at`，不重置更新时间：历史时间线保持原样。
+    /// 恢复清 `deleted_at`，同时清 `archived_at`：操作员显式恢复的条目必须
+    /// 重新可见，不能恢复完还因归档标记继续藏在列表外。更新时间保持原样。
     ///
     /// # Errors
     ///
@@ -779,7 +801,7 @@ impl MemoryStore {
     ) -> Result<bool, String> {
         let cutoff = now_ms().saturating_sub(SOFT_DELETE_RETENTION_MS);
         let result = sqlx::query(
-            "UPDATE ts_ai_memory SET deleted_at = 0 \
+            "UPDATE ts_ai_memory SET deleted_at = 0, archived_at = 0 \
              WHERE id = ? AND scope = ? AND scope_key = ? \
                AND deleted_at <> 0 AND deleted_at >= ?",
         )
@@ -846,7 +868,7 @@ impl MemoryStore {
     ///
     /// 查询失败或导出结构自检不通过时返回中文原因。
     pub async fn export(&self, scope: MemoryScope, scope_key: &str) -> Result<Value, String> {
-        let entries = self.list(scope, scope_key, MAX_MEMORY_LIST_LIMIT).await?;
+        let entries = self.list_upto(scope, scope_key, MAX_MEMORY_ENTRIES_PER_PROJECT).await?;
         let payload = json!({
             "version": MEMORY_EXPORT_VERSION,
             "exported_at": now_ms(),
@@ -856,32 +878,6 @@ impl MemoryStore {
         });
         validate_export(&payload)?;
         Ok(payload)
-    }
-
-    /// 读取单个作用域内未过期的全部条目，供检索与淘汰共用。
-    async fn load_scope(
-        &self,
-        scope: MemoryScope,
-        scope_key: &str,
-    ) -> Result<Vec<MemoryEntry>, String> {
-        let rows = sqlx::query(
-            "SELECT * FROM ts_ai_memory \
-             WHERE scope = ? AND scope_key = ? \
-               AND deleted_at = 0 AND superseded_by IS NULL \
-               AND (expires_at = 0 OR expires_at > ?) \
-             ORDER BY updated_at DESC, id DESC LIMIT ?",
-        )
-        .bind(scope.as_str())
-        .bind(scope_key)
-        .bind(now_ms())
-        .bind(MAX_MEMORY_ENTRIES_PER_SCOPE)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|error| error.to_string())?;
-        rows.iter()
-            .map(entry_from_row)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())
     }
 
     /// 按主键回查一条记忆。
@@ -894,24 +890,51 @@ impl MemoryStore {
         row.as_ref().map(entry_from_row).transpose().map_err(|error| error.to_string())
     }
 
-    /// 单个作用域超出上限时，物理删除最久未更新的活条目。
+    /// 单个作用域超出容量上限时，把最该淘汰的活条目打上归档时间。
     ///
-    /// 容量淘汰不进墓碑队列：保留窗口是给人为删除用的，容量压力下直接回收。
-    async fn enforce_scope_cap(&self, scope: MemoryScope, scope_key: &str) -> Result<(), String> {
-        sqlx::query(
-            "DELETE FROM ts_ai_memory WHERE id IN ( \
+    /// 实现方式：按「保留优先级」倒序排列（`last_hit_at` 越新越靠前、同新比
+    /// 置信度、再同比更新时间，最后比 id 保证结果可复现），跳过前 N 条保留，
+    /// 其余全部归档；等价于优先淘汰最久未命中、置信度最低的条目。
+    ///
+    /// `keep_id` 是本次刚写入的条目，本轮永不参与淘汰：否则一条低置信度的
+    /// 新记忆可能刚写完就被自己挤进归档，调用方会立刻看不到它。
+    ///
+    /// 归档只写 `archived_at`，不物理删除，也不进软删除墓碑队列——恢复窗口
+    /// 是给人为删除用的，容量归档需要长期可回查。
+    async fn enforce_scope_cap(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        keep_id: i64,
+    ) -> Result<(), String> {
+        let archived_at = now_ms();
+        let result = sqlx::query(
+            "UPDATE ts_ai_memory SET archived_at = ? WHERE id IN ( \
                  SELECT id FROM ts_ai_memory \
                  WHERE scope = ? AND scope_key = ? \
-                   AND deleted_at = 0 AND superseded_by IS NULL \
-                 ORDER BY updated_at DESC, id DESC LIMIT -1 OFFSET ? \
+                   AND deleted_at = 0 AND superseded_by IS NULL AND archived_at = 0 \
+                   AND id <> ? \
+                 ORDER BY last_hit_at DESC, confidence DESC, updated_at DESC, id DESC \
+                 LIMIT -1 OFFSET ? \
              )",
         )
+        .bind(archived_at)
         .bind(scope.as_str())
         .bind(scope_key)
-        .bind(MAX_MEMORY_ENTRIES_PER_SCOPE)
+        .bind(keep_id)
+        // 候选集已排除刚写入的 keep_id，故跳过的保留条数要减一，否则永远差一条不归档。
+        .bind(MAX_MEMORY_ENTRIES_PER_PROJECT.saturating_sub(1))
         .execute(&self.pool)
         .await
         .map_err(|error| error.to_string())?;
+        if result.rows_affected() > 0 {
+            tracing::info!(
+                scope = scope.as_str(),
+                scope_key,
+                archived = result.rows_affected(),
+                "记忆超出容量上限，已归档最久未命中与低置信度条目"
+            );
+        }
         Ok(())
     }
 }
@@ -937,6 +960,7 @@ fn entry_from_row(row: &SqliteRow) -> Result<MemoryEntry, sqlx::Error> {
         superseded_by: row.try_get("superseded_by")?,
         deleted_at: row.try_get("deleted_at")?,
         last_hit_at: row.try_get("last_hit_at")?,
+        archived_at: row.try_get("archived_at")?,
     })
 }
 
@@ -1126,7 +1150,15 @@ pub fn validate_export(value: &Value) -> Result<(), String> {
                 return Err(format!("entries[{index}].{field} 必须是字符串"));
             }
         }
-        for field in ["id", "created_at", "updated_at", "expires_at", "deleted_at", "last_hit_at"] {
+        for field in [
+            "id",
+            "created_at",
+            "updated_at",
+            "expires_at",
+            "deleted_at",
+            "last_hit_at",
+            "archived_at",
+        ] {
             if entry.get(field).and_then(Value::as_i64).is_none() {
                 return Err(format!("entries[{index}].{field} 必须是整数"));
             }
@@ -1191,6 +1223,42 @@ mod tests {
 
     fn entry(title: &str, content: &str) -> NewMemory {
         NewMemory { title: title.to_owned(), content: content.to_owned(), ..Default::default() }
+    }
+
+    /// 直接批量造活条目，绕开写入校验，用来构造容量归档场景。
+    ///
+    /// 调用方只控制标题、置信度、最近命中时间三列，其余列取固定值，
+    /// 保证测试观察到的差异只来自归档排序本身。
+    async fn seed_rows(store: &MemoryStore, rows: &[(String, f64, i64)]) {
+        // 单批插入行数：15 列 × 500 行远低于 SQLite 的绑定参数上限。
+        const CHUNK_ROWS: usize = 500;
+        for chunk in rows.chunks(CHUNK_ROWS) {
+            let mut builder: QueryBuilder<'_, Sqlite> = QueryBuilder::new(
+                "INSERT INTO ts_ai_memory \
+                 (scope, scope_key, agent_id, title, content, source, trust, kind, \
+                  confidence, provenance, source_run_id, created_at, updated_at, \
+                  expires_at, last_hit_at) ",
+            );
+            builder.push_values(chunk, |mut row, (title, confidence, last_hit_at)| {
+                row.push_bind("engagement")
+                    .push_bind("default")
+                    .push_bind("")
+                    .push_bind(title.as_str())
+                    .push_bind("容量归档测试正文")
+                    .push_bind("tool")
+                    .push_bind("untrusted")
+                    .push_bind("fact")
+                    .push_bind(*confidence)
+                    .push_bind("")
+                    .push_bind("")
+                    // 造数时间固定，排序只受命中时间与置信度影响。
+                    .push_bind(1_i64)
+                    .push_bind(2_i64)
+                    .push_bind(0_i64)
+                    .push_bind(*last_hit_at);
+            });
+            builder.build().execute(&store.pool).await.expect("批量造数应成功");
+        }
     }
 
     #[tokio::test]
@@ -1868,5 +1936,132 @@ SMB1 已禁用；后续可尝试用已获取的普通域账号做只读枚举，
         assert!(outcome.merge_hint.is_none(), "同值重写不新建行，不应提示重复");
         let listed = store.list(MemoryScope::Engagement, "default", 10).await.expect("列表应成功");
         assert_eq!(listed.len(), 1, "同值重写不应产生第二条");
+    }
+
+    /// 容量归档：第 5001 条写入后归档「最久未命中」的那条，并从活视图消失。
+    #[tokio::test]
+    async fn cap_archives_oldest_unhit_and_hides_from_views() {
+        let store = store().await;
+        // index 0 命中时间最旧，其余依次更近；置信度一致，排序变量只剩命中时间。
+        let rows: Vec<(String, f64, i64)> = (0..5000)
+            .map(|index| {
+                let title = if index == 0 {
+                    "唯一归档目标".to_owned()
+                } else {
+                    format!("容量测试条目 {index}")
+                };
+                (title, 0.9, index as i64 + 1)
+            })
+            .collect();
+        seed_rows(&store, &rows).await;
+
+        let archived_id: i64 = sqlx::query_scalar(
+            "SELECT id FROM ts_ai_memory WHERE title = ? ORDER BY id ASC LIMIT 1",
+        )
+        .bind("唯一归档目标")
+        .fetch_one(&store.pool)
+        .await
+        .expect("应能查到目标行");
+
+        // 触发一次真实写入，让容量检查跑起来。
+        store
+            .write(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("触发归档的新条目", "容量压满后的第 5001 条"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("压满容量后写入仍应成功");
+
+        let archived_at: i64 =
+            sqlx::query_scalar("SELECT archived_at FROM ts_ai_memory WHERE id = ?")
+                .bind(archived_id)
+                .fetch_one(&store.pool)
+                .await
+                .expect("应能回查归档时间");
+        assert!(archived_at > 0, "最久未命中的条目应被归档");
+        let archived_total: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM ts_ai_memory WHERE archived_at <> 0")
+                .fetch_one(&store.pool)
+                .await
+                .expect("应能统计归档条目");
+        assert_eq!(archived_total, 1, "只超出 1 条，应只归档 1 条");
+
+        let listed = store
+            .list(MemoryScope::Engagement, "default", MAX_MEMORY_LIST_LIMIT)
+            .await
+            .expect("列表应成功");
+        assert!(listed.iter().all(|item| item.id != archived_id), "列表不应返回已归档条目");
+
+        let hits = store
+            .search(MemoryScope::Engagement, "default", "唯一归档目标", 10)
+            .await
+            .expect("检索应成功");
+        // 新写入的条目标题里也带“归档”，检索会命中它；这里只关心被归档的那条。
+        assert!(hits.iter().all(|item| item.id != archived_id), "检索不应返回已归档条目");
+
+        let exported = store.export(MemoryScope::Engagement, "default").await.expect("导出应成功");
+        let entries = exported["entries"].as_array().expect("导出应含 entries 数组");
+        assert_eq!(
+            entries.len(),
+            MAX_MEMORY_ENTRIES_PER_PROJECT as usize,
+            "导出应覆盖整个作用域，不被列表条数上限截断"
+        );
+        assert!(
+            entries.iter().all(|item| item["id"].as_i64() != Some(archived_id)),
+            "导出不应包含已归档条目"
+        );
+
+        let history = store
+            .history(MemoryScope::Engagement, "default", "唯一归档目标", 10)
+            .await
+            .expect("历史查询应成功");
+        assert_eq!(history.len(), 1, "历史链应保留归档条目");
+        assert!(history[0].archived_at > 0, "历史链里的归档时间应与落库一致");
+    }
+
+    /// 命中时间相同时，低置信度条目先被归档，而不是按写入顺序淘汰。
+    #[tokio::test]
+    async fn cap_archives_low_confidence_before_same_hit_rows() {
+        let store = store().await;
+        let rows: Vec<(String, f64, i64)> = (0..5000)
+            .map(|index| {
+                if index == 0 {
+                    ("低置信度目标".to_owned(), 0.05, 777_i64)
+                } else {
+                    (format!("置信度测试条目 {index}"), 0.95, 777_i64)
+                }
+            })
+            .collect();
+        seed_rows(&store, &rows).await;
+
+        store
+            .write(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("触发置信度归档", "命中时间全部相同，只比置信度"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("压满容量后写入仍应成功");
+
+        let archived_at: i64 =
+            sqlx::query_scalar("SELECT archived_at FROM ts_ai_memory WHERE title = ?")
+                .bind("低置信度目标")
+                .fetch_one(&store.pool)
+                .await
+                .expect("应能回查目标行");
+        assert!(archived_at > 0, "低置信度条目应先被归档");
+        let archived_total: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM ts_ai_memory WHERE archived_at <> 0")
+                .fetch_one(&store.pool)
+                .await
+                .expect("应能统计归档条目");
+        assert_eq!(archived_total, 1, "其余条目置信度更高，不应被归档");
     }
 }
