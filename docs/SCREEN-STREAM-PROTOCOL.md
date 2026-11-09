@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1–S11 已实现并完成端到端验收（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点 + master 本机回环代理与 WebCodecs 解码上屏 + agent 侧 2590 推流与失效退避 + WTS 会话状态看门狗）。2026-10-24 实测 1080×2284 / 29.87–30.75 fps / dropped=0，会话断开恢复后自动重建采集管线；详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md)**  **M1 新增：UDP 数据面实现中**（2590 载荷 UDP 端点扩展、UDP 数据报 / FEC / NACK / 保活、teamserver UDP 监听与端口公告，契约见 §10–§12）。
+> 状态：**S1–S11 已实现并完成端到端验收（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点 + master 本机回环代理与 WebCodecs 解码上屏 + agent 侧 2590 推流与失效退避 + WTS 会话状态看门狗）。2026-10-24 实测 1080×2284 / 29.87–30.75 fps / dropped=0，会话断开恢复后自动重建采集管线；详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md)**  **M1 新增：UDP 数据面已落地**（2590 载荷 UDP 端点扩展、UDP 数据报 / FEC / NACK / 保活、teamserver UDP 监听与端口公告，契约见 §10–§12；common 协议层与 teamserver 侧已完成，Specter 发端已合入，待 E2E 联调验证）。
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -427,7 +427,7 @@ Specter / Phantom 的解析实现与 master 的组包逻辑都必须以此为准
 实现位置：
 
 - master 组包：`master/src/lib/screenStreamCommand.ts` — `buildScreenStreamPayload()`、`normalizeScreenUdpEndpoint()`；常量 `SCREEN_UDP_PORT_MIN = 1`、`SCREEN_UDP_PORT_MAX = 65535`（两者导出）、`SCREEN_UDP_HOST_MAX_BYTES = 255`（文件内常量，未导出）。
-- Specter 解析：`agent/specter/src/agent/screen_bridge.rs` — `SCREEN_ACTION_START = 1`、`SCREEN_ACTION_STOP = 0`、`parse_screen_action()`；当前只读取首字节，扩展端点解析与 UDP 发送**实现中**。
+- Specter 解析：`agent/specter/src/agent/screen_bridge.rs` — `SCREEN_ACTION_START = 1`、`SCREEN_ACTION_STOP = 0`、`parse_screen_action()`；已支持 2590 载荷里的扩展端点字段（host + port），发端实现见 `agent/specter/src/agent/screen_udp.rs`。
 
 ---
 
@@ -478,7 +478,7 @@ Specter / Phantom 的解析实现与 master 的组包逻辑都必须以此为准
 | `SCREEN_UDP_HEADER_LEN` | 18 | 头长度（字节） |
 | `SCREEN_UDP_MAX_PAYLOAD` | 1200 | 单包密文上限（字节） |
 | `SCREEN_UDP_MAX_DATAGRAM_LEN` | 1218 | 单包总长上限（18 + 1200） |
-| `SCREEN_UDP_MAX_FRAGMENTS` | 65536 | 分片下标上限（`frag_idx < 65536` 断言） |
+| `SCREEN_UDP_MAX_FRAGMENTS` | 256 | 单帧分片上限，等于 `SCREEN_REASSEMBLY_MAX_SHARDS` |
 
 前 16 字节（含 `agent_id`、`frame_seq`）必须明文：接收端要先读 `agent_id`
 才能取密钥解密 payload，这是设计约束不是疏漏。
@@ -567,16 +567,15 @@ Specter / Phantom 的解析实现与 master 的组包逻辑都必须以此为准
 | 密钥 | `HKDF-SHA256(salt = "screen-udp", info = agent_id 的 4 字节大端, ikm = 会话密钥)` |
 | IV | 8 字节 nonce 放在 IV 低 64 位，`block_offset = 0` |
 | 计数器 | `ctr_nonce(frame_seq, frag_idx) = (frame_seq << 16) | frag_idx`，每包唯一 |
-| 断言 | `frag_idx < 65536`，`frame_seq` 会话内单调 |
+| 断言 | `frag_idx < frag_cnt ≤ SCREEN_UDP_MAX_FRAGMENTS (256)` 由包头编解码拦截；`frame_seq` 会话内单调，回绕前必须换密钥 |
 | 重传 | 只置 `retransmit` 位，**不重新加密** |
 
 ---
 
-## 12. teamserver 端口配置（实现中）
+## 12. teamserver 端口配置
 
-以下配置项是并行 agent 正在落地的契约，当前标注为**实现中**；合入前以
-`teamserver/src/main.rs`、`teamserver/src/screen_udp.rs`、`teamserver/src/api/health.rs`
-的实际代码为准。
+以下配置项已实现，以 `teamserver/src/main.rs`、`teamserver/src/screen_udp.rs`、
+`teamserver/src/api/health.rs` 的实际代码为准。
 
 ### 12.1 监听与公告
 

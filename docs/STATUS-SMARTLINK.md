@@ -17,10 +17,10 @@
 | `common/src/screen/channel.rs` | 已完成 | 并行 agent / 待指定 | 通道状态机 + NACK + IDR 请求（`eaa1dc3` / `fe9d729`） |
 | `common/src/screen/transport.rs` | 已完成 | 并行 agent / 待指定 | 时钟换算 + 单拍推进 + 收包缓冲常量（`92282b6`） |
 | `teamserver/src/screen_udp.rs` | 已完成 | 并行 agent / 待指定 | UDP 监听与通道派发（`a149a24`）；端口配置化、端点公告与健康接口字段（`86eff41`） |
-| Specter UDP 发端 | 实现中 | 并行 agent / 待指定 | `agent/specter/src/agent/screen_bridge.rs` 目前只解析 action 首字节，仍走 HTTP 回调；2590 扩展端点解析与 UDP 发送未完成 |
+| Specter UDP 发端 | 已完成（待 E2E 联调） | 并行 agent / 待指定 | `agent/specter/src/agent/screen_bridge.rs` 解析 2590 扩展端点（host + port）；`agent/specter/src/agent/screen_udp.rs` 完成 UDP 发端（分片发送、NACK 重传、IDR 请求、保活）。单测已绿，尚未接真实 200 ms RTT 链路 |
 | Phantom | 未开始 | 并行 agent / 待指定 | 现有 2510 单张截图；Linux 屏幕流排在 M6 |
 | master UI 屏幕页 | 部分完成 | 并行 agent / 待指定 | `Screen.tsx`、`screenCapability.ts`、`screenStreamCommand.ts`、`useServerStatus.ts` 已接入 UDP 端点（`6c43dc2`）；UDP 端到端联调未做 |
-| M1 验收 | 未完成 | 并行 agent / 待指定 | 缺真实 200 ms RTT / 3% 丢包的 1080p30 连续 10 分钟稳定性测试 |
+| M1 验收 | 未完成 | 并行 agent / 待指定 | 代码侧齐了（common + teamserver + Specter 发端）；仅缺真实 200 ms RTT / 3% 丢包下 1080p30 连续 10 分钟联调与长稳 |
 
 ## 2. 里程碑与人日
 

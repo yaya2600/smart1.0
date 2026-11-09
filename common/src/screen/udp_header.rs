@@ -27,6 +27,8 @@
 use std::fmt;
 use std::ops::Range;
 
+use super::reassembly::SCREEN_REASSEMBLY_MAX_SHARDS;
+
 /// UDP 数据报头的固定长度，单位字节。
 ///
 /// 拆成常量而不是到处写字面量 18：接收端判断「够不够一个头」和发送端
@@ -49,10 +51,15 @@ pub const SCREEN_UDP_MAX_DATAGRAM_LEN: usize = SCREEN_UDP_HEADER_LEN + SCREEN_UD
 
 /// 一帧最多能切成的分片数。
 ///
-/// `frag_idx` 是 u16，取值 0..=65535，因此一帧最多 65536 片。
-/// 按 1200 字节一片算，单帧上限约 75 MiB —— 远超实际 IDR 大小（约 124 KiB），
-/// 这个上限只是为了让 `(frame_seq << 16) | frag_idx` 的计数器不重复。
-pub const SCREEN_UDP_MAX_FRAGMENTS: usize = 65_536;
+/// 直接取 [`SCREEN_REASSEMBLY_MAX_SHARDS`]（256 片）：接收端重组器遇到
+/// `frag_cnt > 256` 会按 [`super::reassembly::ReassemblyError::TooManyShards`]
+/// 整帧拒收，所以发送端与协议文档都只能承诺到这个上限。
+///
+/// 这不是当前流量的瓶颈：FEC 参数把一帧切成固定片数，I 帧 RS(104,21) = 125 片、
+/// P 帧 RS(11,2) = 13 片，都远低于 256。这条上限的真正作用是挡住伪造的大
+/// `frag_cnt`——不设限的话一个空包就能让对端预分配 65536 个槽位，构成内存放大。
+/// 底层 `frag_cnt` 字段是 u16（0..=65535），协议格式能表达更大的值，但对端不收。
+pub const SCREEN_UDP_MAX_FRAGMENTS: usize = SCREEN_REASSEMBLY_MAX_SHARDS;
 
 /// 标志位：本片属于一个 IDR（关键帧）。
 ///
@@ -61,8 +68,10 @@ pub const SCREEN_UDP_FLAG_IDR: u8 = 0b0000_0001;
 
 /// 标志位：本片是该帧的最后一片。
 ///
-/// 接收端收齐 `frag_cnt` 片即可组帧；缺片时靠这个位提前判断尾部丢失，
-/// 不必死等到超时。
+/// 当前接收端**不消费**这个位：重组器按 `frag_idx + 1 == frag_cnt` 判尾，
+/// 收齐 `frag_cnt` 片即组帧，缺片走 30 ms 解码时限与 200 ms 丢弃窗口。
+/// 本标志位仍然按规范置位，只用于抓包排障（一眼看出这一帧的尾巴在哪），
+/// 不参与组帧。保留位定义是为了线上格式稳定，将来若要提前判尾不必改协议。
 pub const SCREEN_UDP_FLAG_LAST_FRAG: u8 = 0b0000_0010;
 
 /// 标志位：本片是重传片（NACK 之后补发）。
@@ -211,6 +220,8 @@ impl ScreenUdpHeader {
     }
 
     /// 该片是否为所在帧的最后一片。
+    ///
+    /// 仅作诊断用途：重组器不读这个位，判尾靠 `frag_idx + 1 == frag_cnt`。
     pub const fn is_last_fragment(&self) -> bool {
         self.flags & SCREEN_UDP_FLAG_LAST_FRAG != 0
     }
@@ -565,15 +576,17 @@ mod tests {
     }
 
     #[test]
-    fn fragment_count_field_allows_u16_max() {
-        // 现状钉住：SCREEN_UDP_MAX_FRAGMENTS=65536，但 frag_cnt 是 u16，
-        // 实际最大只能表达 65535；write/parse 都不拒绝 u16::MAX。
-        assert_eq!(SCREEN_UDP_MAX_FRAGMENTS, usize::from(u16::MAX) + 1);
+    fn fragment_count_limit_matches_reassembler_cap() {
+        // 协议层承诺的单帧上限必须等于重组器的真实上限：超出的帧对端会整帧丢弃，
+        // 发送端如果按更大的值切片就是在制造无效流量。
+        assert_eq!(SCREEN_UDP_MAX_FRAGMENTS, SCREEN_REASSEMBLY_MAX_SHARDS);
+        // 边界：正好达到上限的帧头仍然合法（frag_cnt 最多表达到 u16::MAX）。
+        let max_shards = u16::try_from(SCREEN_UDP_MAX_FRAGMENTS).unwrap();
         let header =
-            ScreenUdpHeader::new(ScreenUdpDatagramType::Data, 0, 1, 1, u16::MAX - 1, u16::MAX);
+            ScreenUdpHeader::new(ScreenUdpDatagramType::Data, 0, 1, 1, max_shards - 1, max_shards);
         let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
         header.write_to(&mut buf).unwrap();
         let (parsed, _) = ScreenUdpHeader::parse(&buf).unwrap();
-        assert_eq!(parsed.frag_cnt, u16::MAX);
+        assert_eq!(parsed.frag_cnt, max_shards);
     }
 }
