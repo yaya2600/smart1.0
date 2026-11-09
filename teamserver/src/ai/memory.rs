@@ -9,7 +9,9 @@
 //! 3. **拒绝敏感形态**——密码、令牌、私钥、云厂商密钥等一律拒绝落库，
 //!    记忆是给模型看的参考，不是凭据仓库；
 //! 4. **导出必须过 schema 校验**——导出 JSON 先自检再返回，避免把结构
-//!    损坏的数据交给外部工具。
+//!    损坏的数据交给外部工具；
+//! 5. **M5 只加列不改旧列**——新增类型、置信度、证据来源与软删除列，
+//!    旧数据按默认值补齐；删除是打墓碑而不是物理删除，30 天内可恢复。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,7 +29,22 @@ const MAX_MEMORY_ENTRIES_PER_SCOPE: i64 = 200;
 /// agent 作用域记忆的默认存活时间：30 天（毫秒）。
 const AGENT_MEMORY_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// 记忆导出格式版本；结构变更时递增，导入方据此拒绝旧格式。
-pub const MEMORY_EXPORT_VERSION: i64 = 1;
+/// M5 增加 kind/confidence/provenance/软删除字段，版本从 1 升到 2。
+pub const MEMORY_EXPORT_VERSION: i64 = 2;
+/// 记忆类型的缺省值：没有明确类型时按事实记录。
+const DEFAULT_MEMORY_KIND: &str = "fact";
+/// 记忆置信度的缺省值：未标置信度时按中等可信处理，避免新条目压过人工确认的旧条目。
+const DEFAULT_MEMORY_CONFIDENCE: f64 = 0.5;
+/// 置信度下界：0 表示完全不可信但保留记录，用于审计与后续复核。
+const MIN_MEMORY_CONFIDENCE: f64 = 0.0;
+/// 置信度上界：1 表示操作员已确认的事实。
+const MAX_MEMORY_CONFIDENCE: f64 = 1.0;
+/// 软删除墓碑的保留时长：30 天（毫秒），与取证留存的常用窗口一致。
+const SOFT_DELETE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// 证据来源字段最大字符数；通常是 evidence id 或一句人工说明。
+pub const MAX_MEMORY_PROVENANCE_CHARS: usize = 512;
+/// 作用域键 / 来源 run id 的最大字符数；超长输入截断，避免脏键撑爆索引。
+const MAX_MEMORY_SCOPE_KEY_CHARS: usize = 128;
 /// 记忆作用域。
 ///
 /// 落库保存稳定的小写字符串，后续新增作用域不会读坏旧数据。
@@ -39,14 +56,20 @@ pub enum MemoryScope {
     Agent,
     /// 整个交战/项目共享；v1 固定 scope_key 为 `default`，手动清理。
     Engagement,
+    /// 跨项目共享的通用流程知识；写入需人工确认，固定 scope_key 为 `default`。
+    Global,
 }
 
 impl MemoryScope {
     /// 从接口参数解析；未知值按 run 处理，绝不默认成共享作用域。
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            // `session` 是 M5 计划里的外部叫法，落库仍用 M4 的 `run`，避免迁移旧数据。
+            "run" | "session" => Self::Run,
             "agent" => Self::Agent,
-            "engagement" => Self::Engagement,
+            // `project` 是 M5 计划里的外部叫法，落库仍用 M4 的 `engagement`。
+            "engagement" | "project" => Self::Engagement,
+            "global" => Self::Global,
             _ => Self::Run,
         }
     }
@@ -57,6 +80,42 @@ impl MemoryScope {
             Self::Run => "run",
             Self::Agent => "agent",
             Self::Engagement => "engagement",
+            Self::Global => "global",
+        }
+    }
+}
+
+/// 记忆类型：决定默认作用域与检索呈现方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryKind {
+    /// 可验证的事实，例如「10.0.1.5 是域控」。
+    Fact,
+    /// 操作员偏好，例如「先只读后写」。
+    Preference,
+    /// 可复用的操作流程，例如「Windows 取证先跑 whoami /priv」。
+    Procedure,
+    /// 一次行动的结论，例如「2510 截图在该主机失败」。
+    Outcome,
+}
+
+impl MemoryKind {
+    /// 从接口参数解析；未知值按事实处理，保证旧调用不需要改。
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "preference" => Self::Preference,
+            "procedure" => Self::Procedure,
+            "outcome" => Self::Outcome,
+            _ => Self::Fact,
+        }
+    }
+
+    /// 稳定的小写字符串，用于落库与接口返回。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fact => "fact",
+            Self::Preference => "preference",
+            Self::Procedure => "procedure",
+            Self::Outcome => "outcome",
         }
     }
 }
@@ -148,10 +207,24 @@ pub struct MemoryEntry {
     pub updated_at: i64,
     /// 过期时间（Unix 毫秒）；0 表示不过期。
     pub expires_at: i64,
+    /// 记忆类型：fact / preference / procedure / outcome。
+    pub kind: String,
+    /// 置信度 0..1；参与检索排序，不改变是否返回。
+    pub confidence: f64,
+    /// 证据来源：evidence id 或人工记录说明。
+    pub provenance: String,
+    /// 产生该记忆的 run id；手工写入时为空串。
+    pub source_run_id: String,
+    /// 被哪条新记忆取代；`None` 表示当前有效。
+    pub superseded_by: Option<i64>,
+    /// 软删除时间（Unix 毫秒）；0 表示未删除。
+    pub deleted_at: i64,
+    /// 最近一次被检索命中的时间（Unix 毫秒）；0 表示从未命中。
+    pub last_hit_at: i64,
 }
 
 /// 待写入的记忆；字段缺省时由存储层补齐。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewMemory {
     /// 记忆标题；必填，去重键的一部分。
     #[serde(default)]
@@ -159,6 +232,18 @@ pub struct NewMemory {
     /// 记忆正文；必填。
     #[serde(default)]
     pub content: String,
+    /// 记忆类型；空串按 `fact` 处理。
+    #[serde(default)]
+    pub kind: String,
+    /// 置信度；`None` 按 [`DEFAULT_MEMORY_CONFIDENCE`] 补齐。
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    /// 证据来源：evidence id 或人工记录说明；可空。
+    #[serde(default)]
+    pub provenance: String,
+    /// 产生该记忆的 run id；可空。
+    #[serde(default)]
+    pub source_run_id: String,
 }
 
 /// 记忆库读写入口；只持有连接池，可安全跨任务克隆。
@@ -205,6 +290,12 @@ impl MemoryStore {
             return Err(format!("记忆内容疑似包含敏感信息（{label}），已拒绝写入"));
         }
 
+        // 类型、置信度、证据来源在这里统一归一化：入口宽松、落库严格，旧调用不用改。
+        let kind = normalize_kind(&entry.kind);
+        let confidence = normalize_confidence(entry.confidence);
+        let provenance = truncate_chars(entry.provenance.trim(), MAX_MEMORY_PROVENANCE_CHARS);
+        let source_run_id = truncate_chars(entry.source_run_id.trim(), MAX_MEMORY_SCOPE_KEY_CHARS);
+
         let now = now_ms();
         let expires_at = expiry_for(scope, now);
         let scope_key = scope_key.trim();
@@ -212,8 +303,11 @@ impl MemoryStore {
             return Err("记忆作用域键不能为空".to_owned());
         }
 
+        // 查重只看活条目：墓碑保留 30 天，但写入同标题时另起一条，
+        // 避免「删掉又写回」把旧内容悄悄复活。
         let existing: Option<i64> = sqlx::query(
-            "SELECT id FROM ts_ai_memory WHERE scope = ? AND scope_key = ? AND title = ? LIMIT 1",
+            "SELECT id FROM ts_ai_memory \
+             WHERE scope = ? AND scope_key = ? AND title = ? AND deleted_at = 0 LIMIT 1",
         )
         .bind(scope.as_str())
         .bind(scope_key)
@@ -228,12 +322,17 @@ impl MemoryStore {
         let id = if let Some(id) = existing {
             sqlx::query(
                 "UPDATE ts_ai_memory SET agent_id = ?, content = ?, source = ?, trust = ?, \
+                 kind = ?, confidence = ?, provenance = ?, source_run_id = ?, \
                  updated_at = ?, expires_at = ? WHERE id = ?",
             )
             .bind(agent_id)
             .bind(&content)
             .bind(source.as_str())
             .bind(trust.as_str())
+            .bind(kind)
+            .bind(confidence)
+            .bind(&provenance)
+            .bind(&source_run_id)
             .bind(now)
             .bind(expires_at)
             .bind(id)
@@ -245,8 +344,9 @@ impl MemoryStore {
             let result = sqlx::query(
                 "INSERT INTO ts_ai_memory \
                  (scope, scope_key, agent_id, title, content, source, trust, \
+                  kind, confidence, provenance, source_run_id, \
                   created_at, updated_at, expires_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(scope.as_str())
             .bind(scope_key)
@@ -255,6 +355,10 @@ impl MemoryStore {
             .bind(&content)
             .bind(source.as_str())
             .bind(trust.as_str())
+            .bind(kind)
+            .bind(confidence)
+            .bind(&provenance)
+            .bind(&source_run_id)
             .bind(now)
             .bind(now)
             .bind(expires_at)
@@ -320,7 +424,9 @@ impl MemoryStore {
         let now = now_ms();
         let rows = sqlx::query(
             "SELECT * FROM ts_ai_memory \
-             WHERE scope = ? AND scope_key = ? AND (expires_at = 0 OR expires_at > ?) \
+             WHERE scope = ? AND scope_key = ? \
+               AND deleted_at = 0 AND superseded_by IS NULL \
+               AND (expires_at = 0 OR expires_at > ?) \
              ORDER BY updated_at DESC, id DESC LIMIT ?",
         )
         .bind(scope.as_str())
@@ -336,8 +442,9 @@ impl MemoryStore {
             .map_err(|error| error.to_string())
     }
 
-    /// 删除当前作用域内的一条记忆；返回是否真的删掉了。
+    /// 软删除当前作用域内的一条记忆；返回是否真的标记成功。
     ///
+    /// 只打墓碑（`deleted_at`），30 天内可用 [`Self::restore`] 找回；
     /// 带上 `scope` / `scope_key` 条件，防止跨作用域误删。
     ///
     /// # Errors
@@ -349,45 +456,94 @@ impl MemoryStore {
         scope_key: &str,
         id: i64,
     ) -> Result<bool, String> {
-        let result =
-            sqlx::query("DELETE FROM ts_ai_memory WHERE id = ? AND scope = ? AND scope_key = ?")
-                .bind(id)
-                .bind(scope.as_str())
-                .bind(scope_key)
-                .execute(&self.pool)
-                .await
-                .map_err(|error| error.to_string())?;
+        let result = sqlx::query(
+            "UPDATE ts_ai_memory SET deleted_at = ? \
+             WHERE id = ? AND scope = ? AND scope_key = ? AND deleted_at = 0",
+        )
+        .bind(now_ms())
+        .bind(id)
+        .bind(scope.as_str())
+        .bind(scope_key)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// 恢复 30 天内软删除的一条记忆；超过保留窗口返回 `false`。
+    ///
+    /// 恢复只清 `deleted_at`，不重置更新时间：历史时间线保持原样。
+    ///
+    /// # Errors
+    ///
+    /// SQLite 写入失败时返回中文原因。
+    pub async fn restore(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        id: i64,
+    ) -> Result<bool, String> {
+        let cutoff = now_ms().saturating_sub(SOFT_DELETE_RETENTION_MS);
+        let result = sqlx::query(
+            "UPDATE ts_ai_memory SET deleted_at = 0 \
+             WHERE id = ? AND scope = ? AND scope_key = ? \
+               AND deleted_at <> 0 AND deleted_at >= ?",
+        )
+        .bind(id)
+        .bind(scope.as_str())
+        .bind(scope_key)
+        .bind(cutoff)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
         Ok(result.rows_affected() > 0)
     }
 
     /// 清空一个作用域；run 结束时清理本 run 的记忆。
     ///
+    /// 与 [`Self::delete`] 一样只打墓碑，30 天内可恢复；物理清理由
+    /// [`Self::purge_expired`] 统一做。
+    ///
     /// # Errors
     ///
     /// SQLite 写入失败时返回中文原因。
     pub async fn clear(&self, scope: MemoryScope, scope_key: &str) -> Result<u64, String> {
-        let result = sqlx::query("DELETE FROM ts_ai_memory WHERE scope = ? AND scope_key = ?")
-            .bind(scope.as_str())
-            .bind(scope_key)
-            .execute(&self.pool)
-            .await
-            .map_err(|error| error.to_string())?;
+        let result = sqlx::query(
+            "UPDATE ts_ai_memory SET deleted_at = ? \
+             WHERE scope = ? AND scope_key = ? AND deleted_at = 0",
+        )
+        .bind(now_ms())
+        .bind(scope.as_str())
+        .bind(scope_key)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
         Ok(result.rows_affected())
     }
 
-    /// 清理所有已过期记忆；返回删除条数。
+    /// 清理已过期记忆与超过保留窗口的墓碑；返回删除条数。
+    ///
+    /// 两段删除合并成一次计数：调用方只关心总回收量。
     ///
     /// # Errors
     ///
     /// SQLite 写入失败时返回中文原因。
     pub async fn purge_expired(&self) -> Result<u64, String> {
-        let result =
+        let now = now_ms();
+        let expired =
             sqlx::query("DELETE FROM ts_ai_memory WHERE expires_at <> 0 AND expires_at <= ?")
-                .bind(now_ms())
+                .bind(now)
                 .execute(&self.pool)
                 .await
                 .map_err(|error| error.to_string())?;
-        Ok(result.rows_affected())
+        let cutoff = now.saturating_sub(SOFT_DELETE_RETENTION_MS);
+        let tombstones =
+            sqlx::query("DELETE FROM ts_ai_memory WHERE deleted_at <> 0 AND deleted_at <= ?")
+                .bind(cutoff)
+                .execute(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?;
+        Ok(expired.rows_affected() + tombstones.rows_affected())
     }
 
     /// 导出一个作用域的全部记忆，返回前先过 schema 自检。
@@ -416,7 +572,9 @@ impl MemoryStore {
     ) -> Result<Vec<MemoryEntry>, String> {
         let rows = sqlx::query(
             "SELECT * FROM ts_ai_memory \
-             WHERE scope = ? AND scope_key = ? AND (expires_at = 0 OR expires_at > ?) \
+             WHERE scope = ? AND scope_key = ? \
+               AND deleted_at = 0 AND superseded_by IS NULL \
+               AND (expires_at = 0 OR expires_at > ?) \
              ORDER BY updated_at DESC, id DESC LIMIT ?",
         )
         .bind(scope.as_str())
@@ -442,11 +600,15 @@ impl MemoryStore {
         row.as_ref().map(entry_from_row).transpose().map_err(|error| error.to_string())
     }
 
-    /// 单个作用域超出上限时，删除最久未更新的条目。
+    /// 单个作用域超出上限时，物理删除最久未更新的活条目。
+    ///
+    /// 容量淘汰不进墓碑队列：保留窗口是给人为删除用的，容量压力下直接回收。
     async fn enforce_scope_cap(&self, scope: MemoryScope, scope_key: &str) -> Result<(), String> {
         sqlx::query(
             "DELETE FROM ts_ai_memory WHERE id IN ( \
-                 SELECT id FROM ts_ai_memory WHERE scope = ? AND scope_key = ? \
+                 SELECT id FROM ts_ai_memory \
+                 WHERE scope = ? AND scope_key = ? \
+                   AND deleted_at = 0 AND superseded_by IS NULL \
                  ORDER BY updated_at DESC, id DESC LIMIT -1 OFFSET ? \
              )",
         )
@@ -474,6 +636,13 @@ fn entry_from_row(row: &SqliteRow) -> Result<MemoryEntry, sqlx::Error> {
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
         expires_at: row.try_get("expires_at")?,
+        kind: row.try_get("kind")?,
+        confidence: row.try_get("confidence")?,
+        provenance: row.try_get("provenance")?,
+        source_run_id: row.try_get("source_run_id")?,
+        superseded_by: row.try_get("superseded_by")?,
+        deleted_at: row.try_get("deleted_at")?,
+        last_hit_at: row.try_get("last_hit_at")?,
     })
 }
 
@@ -486,6 +655,26 @@ fn expiry_for(scope: MemoryScope, now: i64) -> i64 {
         MemoryScope::Agent => now.saturating_add(AGENT_MEMORY_TTL_MS),
         // engagement 记忆由操作员手动清理。
         MemoryScope::Engagement => 0,
+        // global 是跨项目通用知识，只在人工确认后清理，同样不设过期。
+        MemoryScope::Global => 0,
+    }
+}
+
+/// 归一化记忆类型：空串或未知值一律按 `fact` 处理。
+fn normalize_kind(raw: &str) -> &'static str {
+    if raw.trim().is_empty() {
+        return DEFAULT_MEMORY_KIND;
+    }
+    MemoryKind::parse(raw).as_str()
+}
+
+/// 归一化置信度：缺省 0.5，非有限值按缺省，越界夹到 [0,1]。
+fn normalize_confidence(raw: Option<f64>) -> f64 {
+    match raw {
+        Some(value) if value.is_finite() => {
+            value.clamp(MIN_MEMORY_CONFIDENCE, MAX_MEMORY_CONFIDENCE)
+        }
+        _ => DEFAULT_MEMORY_CONFIDENCE,
     }
 }
 
@@ -575,19 +764,44 @@ pub fn validate_export(value: &Value) -> Result<(), String> {
         .ok_or_else(|| "导出内容缺少 entries 数组".to_owned())?;
     for (index, entry) in entries.iter().enumerate() {
         let entry = entry.as_object().ok_or_else(|| format!("entries[{index}] 不是对象"))?;
-        for field in ["scope", "scope_key", "agent_id", "title", "content", "source", "trust"] {
+        for field in [
+            "scope",
+            "scope_key",
+            "agent_id",
+            "title",
+            "content",
+            "source",
+            "trust",
+            "kind",
+            "provenance",
+            "source_run_id",
+        ] {
             if !entry.get(field).is_some_and(Value::is_string) {
                 return Err(format!("entries[{index}].{field} 必须是字符串"));
             }
         }
-        for field in ["id", "created_at", "updated_at", "expires_at"] {
+        for field in ["id", "created_at", "updated_at", "expires_at", "deleted_at", "last_hit_at"] {
             if entry.get(field).and_then(Value::as_i64).is_none() {
                 return Err(format!("entries[{index}].{field} 必须是整数"));
             }
         }
+        // 置信度是浮点；JSON 里的整数字面量也接受，不在类型宽度上挑刺。
+        if entry.get("confidence").and_then(Value::as_f64).is_none() {
+            return Err(format!("entries[{index}].confidence 必须是数字"));
+        }
+        // superseded_by 只有两种合法形态：整数（已被某条取代）或 null（当前有效）。
+        match entry.get("superseded_by") {
+            None | Some(Value::Null) => {}
+            Some(value) if value.as_i64().is_some() => {}
+            Some(_) => return Err(format!("entries[{index}].superseded_by 必须是整数或 null")),
+        }
         let scope = entry["scope"].as_str().unwrap_or_default();
-        if !matches!(scope, "run" | "agent" | "engagement") {
+        if !matches!(scope, "run" | "agent" | "engagement" | "global") {
             return Err(format!("entries[{index}].scope 取值非法：{scope}"));
+        }
+        let kind = entry["kind"].as_str().unwrap_or_default();
+        if !matches!(kind, "fact" | "preference" | "procedure" | "outcome") {
+            return Err(format!("entries[{index}].kind 取值非法：{kind}"));
         }
         let source = entry["source"].as_str().unwrap_or_default();
         if !matches!(source, "tool" | "user" | "skill") {
@@ -630,7 +844,7 @@ mod tests {
     }
 
     fn entry(title: &str, content: &str) -> NewMemory {
-        NewMemory { title: title.to_owned(), content: content.to_owned() }
+        NewMemory { title: title.to_owned(), content: content.to_owned(), ..Default::default() }
     }
 
     #[tokio::test]
@@ -806,6 +1020,178 @@ mod tests {
         let mut missing = exported;
         missing["entries"][0].as_object_mut().unwrap().remove("content");
         assert!(validate_export(&missing).is_err(), "缺字段必须被拒绝");
+    }
+
+    /// 软删除只打墓碑：检索与列表都看不到，restore 之后原条目回来。
+    #[tokio::test]
+    async fn soft_delete_hides_entry_and_restore_brings_it_back() {
+        let store = store().await;
+        let written = store
+            .write(
+                MemoryScope::Agent,
+                "agent-c",
+                "agent-c",
+                &entry("代理配置", "目标走 10.9.0.1:3128 代理"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("写入应成功");
+
+        assert!(store.delete(MemoryScope::Agent, "agent-c", written.id).await.unwrap());
+        assert!(
+            store.search(MemoryScope::Agent, "agent-c", "代理", 10).await.unwrap().is_empty(),
+            "软删除后检索必须为空"
+        );
+        assert!(
+            store.list(MemoryScope::Agent, "agent-c", 10).await.unwrap().is_empty(),
+            "软删除后列表也必须为空"
+        );
+
+        assert!(
+            store.restore(MemoryScope::Agent, "agent-c", written.id).await.unwrap(),
+            "30 天保留窗口内应可以恢复"
+        );
+        let restored = store.search(MemoryScope::Agent, "agent-c", "代理", 10).await.unwrap();
+        assert_eq!(restored.len(), 1, "恢复后应重新可检索");
+        assert_eq!(restored[0].id, written.id, "恢复的必须是原条目而不是新副本");
+    }
+
+    /// global 作用域独立于交战：同标题在两边各存一份，互不覆盖。
+    #[tokio::test]
+    async fn global_scope_is_isolated_from_engagement() {
+        let store = store().await;
+        store
+            .write(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("排查顺序", "先看进程再看网络连接"),
+                MemorySource::User,
+                MemoryTrust::Trusted,
+            )
+            .await
+            .unwrap();
+        store
+            .write(
+                MemoryScope::Global,
+                "default",
+                "",
+                &entry("排查顺序", "先看登录日志再看进程"),
+                MemorySource::User,
+                MemoryTrust::Trusted,
+            )
+            .await
+            .unwrap();
+
+        let global = store.list(MemoryScope::Global, "default", 10).await.unwrap();
+        let engagement = store.list(MemoryScope::Engagement, "default", 10).await.unwrap();
+        assert_eq!(global.len(), 1);
+        assert_eq!(engagement.len(), 1);
+        assert!(global[0].content.contains("登录日志"), "global 不得被 engagement 覆盖");
+        assert!(engagement[0].content.contains("网络连接"));
+    }
+
+    /// 类型、置信度、证据来源写入后按原值回读；越界与未知值按规约归一化。
+    #[tokio::test]
+    async fn kind_confidence_and_provenance_round_trip() {
+        let store = store().await;
+        let written = store
+            .write(
+                MemoryScope::Run,
+                "run-meta",
+                "agent-a",
+                &NewMemory {
+                    title: "提权路径".to_owned(),
+                    content: "目标存在可写服务目录".to_owned(),
+                    kind: "procedure".to_owned(),
+                    confidence: Some(0.8),
+                    provenance: "evidence-42".to_owned(),
+                    source_run_id: "run-meta".to_owned(),
+                },
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        assert_eq!(written.kind, "procedure");
+        assert!((written.confidence - 0.8).abs() < f64::EPSILON);
+        assert_eq!(written.provenance, "evidence-42");
+        assert_eq!(written.source_run_id, "run-meta");
+        assert!(written.superseded_by.is_none(), "新写入的条目不应带取代者");
+        assert_eq!(written.deleted_at, 0);
+
+        // 越界置信度夹到上界，而不是把非法数值落库。
+        let clamped = store
+            .write(
+                MemoryScope::Run,
+                "run-meta",
+                "agent-a",
+                &NewMemory {
+                    title: "越界置信度".to_owned(),
+                    content: "测试夹紧".to_owned(),
+                    confidence: Some(7.5),
+                    ..Default::default()
+                },
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        assert!((clamped.confidence - MAX_MEMORY_CONFIDENCE).abs() < f64::EPSILON);
+
+        // 未知类型落到 fact，空串同样按事实处理。
+        let fallback = store
+            .write(
+                MemoryScope::Run,
+                "run-meta",
+                "agent-a",
+                &NewMemory {
+                    title: "未知类型".to_owned(),
+                    content: "测试归一化".to_owned(),
+                    kind: "rumour".to_owned(),
+                    ..Default::default()
+                },
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .unwrap();
+        assert_eq!(fallback.kind, DEFAULT_MEMORY_KIND);
+    }
+
+    /// 导出校验覆盖 global 与 v2 新字段：合法通过，非法 kind / 缺 confidence 拒绝。
+    #[tokio::test]
+    async fn export_validation_covers_v2_fields() {
+        let store = store().await;
+        store
+            .write(
+                MemoryScope::Global,
+                "default",
+                "",
+                &NewMemory {
+                    title: "通用流程".to_owned(),
+                    content: "先收集再验证".to_owned(),
+                    kind: "preference".to_owned(),
+                    confidence: Some(0.9),
+                    ..Default::default()
+                },
+                MemorySource::User,
+                MemoryTrust::Trusted,
+            )
+            .await
+            .unwrap();
+        let exported = store.export(MemoryScope::Global, "default").await.unwrap();
+        assert_eq!(exported["version"], json!(MEMORY_EXPORT_VERSION));
+        validate_export(&exported).expect("global 导出应通过校验");
+
+        let mut bad_kind = exported.clone();
+        bad_kind["entries"][0]["kind"] = json!("rumour");
+        assert!(validate_export(&bad_kind).is_err(), "非法 kind 必须被拒绝");
+
+        let mut missing_confidence = exported;
+        missing_confidence["entries"][0].as_object_mut().unwrap().remove("confidence");
+        assert!(validate_export(&missing_confidence).is_err(), "缺 confidence 必须被拒绝");
     }
 
     #[test]

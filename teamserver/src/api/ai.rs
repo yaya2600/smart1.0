@@ -546,7 +546,8 @@ pub(crate) async fn insert_knowledge(
 /// 记忆接口的公共查询参数。
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct MemoryQuery {
-    /// 作用域：run / agent / engagement；缺省 engagement（个人使用下的共享池）。
+    /// 作用域：run / agent / engagement / global（接受 session / project 别名）；
+    /// 缺省 engagement（个人使用下的共享池）。
     pub scope: Option<String>,
     /// 作用域键：run 传 run_id、agent 传 agent_id、engagement 缺省 `default`。
     pub scope_key: Option<String>,
@@ -557,7 +558,8 @@ pub(crate) struct MemoryQuery {
 /// 写入记忆的请求体。
 #[derive(Debug, Deserialize)]
 pub(crate) struct InsertMemoryRequest {
-    /// 作用域：run / agent / engagement；缺省 engagement。
+    /// 作用域：run / agent / engagement / global（接受 session / project 别名）；
+    /// 缺省 engagement。
     pub scope: Option<String>,
     /// 作用域键；规则同查询参数。
     pub scope_key: Option<String>,
@@ -569,6 +571,18 @@ pub(crate) struct InsertMemoryRequest {
     pub title: String,
     /// 记忆正文；必填。
     pub content: String,
+    /// 记忆类型：fact / preference / procedure / outcome；缺省 fact。
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// 置信度 0..1；缺省 0.5，越界值由存储层夹紧。
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    /// 证据来源：evidence id 或人工说明；可空。
+    #[serde(default)]
+    pub provenance: Option<String>,
+    /// 产生该记忆的 run id；手工写入可空。
+    #[serde(default)]
+    pub source_run_id: Option<String>,
 }
 
 /// 记忆接口的作用域键缺省值：engagement 全共享一个池。
@@ -581,15 +595,20 @@ const DEFAULT_MEMORY_LIMIT: usize = 50;
 /// 错误统一用 `Box<Response>` 传递：`Response` 本身体型较大，直接放进 `Result` 会让每个
 /// 解析函数都背上 128 字节以上的返回值，触发 clippy 的 result_large_err。
 fn parse_memory_scope(raw: Option<&str>) -> Result<MemoryScope, Box<Response>> {
+    // 接口层接受 M5 计划里的 session / project 别名；落库仍是 run / engagement，
+    // 旧数据与旧客户端都不需要迁移。
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
         None => Ok(MemoryScope::Engagement),
-        Some("run") => Ok(MemoryScope::Run),
+        Some("run" | "session") => Ok(MemoryScope::Run),
         Some("agent") => Ok(MemoryScope::Agent),
-        Some("engagement") => Ok(MemoryScope::Engagement),
+        Some("engagement" | "project") => Ok(MemoryScope::Engagement),
+        Some("global") => Ok(MemoryScope::Global),
         Some(other) => Err(Box::new(json_error_response(
             StatusCode::BAD_REQUEST,
             "invalid_scope",
-            format!("未知作用域 `{other}`，只能是 run / agent / engagement"),
+            format!(
+                "未知作用域 `{other}`，只能是 run(session) / agent / engagement(project) / global"
+            ),
         ))),
     }
 }
@@ -601,8 +620,11 @@ fn resolve_memory_scope_key(
 ) -> Result<String, Box<Response>> {
     let given = raw.map(str::trim).filter(|value| !value.is_empty());
     match (scope, given) {
-        (MemoryScope::Engagement, None) => Ok(DEFAULT_ENGAGEMENT_SCOPE_KEY.to_owned()),
-        (MemoryScope::Engagement, Some(_)) => Ok(DEFAULT_ENGAGEMENT_SCOPE_KEY.to_owned()),
+        // engagement 与 global 都只有一个固定桶；显式传入的键被忽略而不是报错，
+        // 兼容旧客户端习惯性带上 scope_key=default 的调用。
+        (MemoryScope::Engagement | MemoryScope::Global, _) => {
+            Ok(DEFAULT_ENGAGEMENT_SCOPE_KEY.to_owned())
+        }
         (_, Some(key)) => Ok(key.to_owned()),
         (_, None) => Err(Box::new(json_error_response(
             StatusCode::BAD_REQUEST,
@@ -666,7 +688,14 @@ pub(crate) async fn insert_memory(
     };
     let agent_id = body.agent_id.unwrap_or_default();
     let trust = MemoryTrust::parse(body.trust.as_deref().unwrap_or("untrusted"));
-    let entry = NewMemory { title: body.title, content: body.content };
+    let entry = NewMemory {
+        title: body.title,
+        content: body.content,
+        kind: body.kind.unwrap_or_default(),
+        confidence: body.confidence,
+        provenance: body.provenance.unwrap_or_default(),
+        source_run_id: body.source_run_id.unwrap_or_default(),
+    };
     match state
         .api
         .ai_runtime()

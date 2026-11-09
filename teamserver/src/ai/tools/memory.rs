@@ -1,9 +1,10 @@
 //! `memory_search` / `memory_write`：AI 长期记忆的读写入口。
 //!
-//! 记忆分三个作用域，互相隔离：
-//! - `run`：本次 run 内有效，服务端自动把 run_id 填成作用域键；
+//! 记忆分四个作用域，互相隔离：
+//! - `run`（外部别名 `session`）：本次 run 内有效，服务端自动把 run_id 填成作用域键；
 //! - `agent`：按 agent 隔离，跨 run 复用同一台主机的事实；
-//! - `engagement`：整个交战共享，v1 只有一个全局桶（`default`）。
+//! - `engagement`（外部别名 `project`）：整个交战共享，只有一个固定桶（`default`）；
+//! - `global`：跨项目通用知识，同样只有一个固定桶，写入需人工确认（后续里程碑启用）。
 //!
 //! 写入口默认按「不可信」落库：工具输出可能夹带目标主机上的提示注入文本，
 //! 只有操作员明确标 `trusted` 才升格。正文命中口令 / 密钥等形态时直接拒绝，
@@ -21,6 +22,8 @@ use super::{Args, ToolContext, coerce_agent_id};
 pub const DEFAULT_SEARCH_LIMIT: u64 = 20;
 /// engagement 作用域固定键：v1 不按交战分桶。
 pub const ENGAGEMENT_SCOPE_KEY: &str = "default";
+/// global 作用域固定键：跨项目知识只有一个桶，与具体交战无关。
+pub const GLOBAL_SCOPE_KEY: &str = "default";
 /// 错误码：本次调用没有绑定记忆库（run 未接数据库）。
 const CODE_UNAVAILABLE: &str = "MEMORY_UNAVAILABLE";
 /// 错误码：存储层拒绝写入或查询失败（含敏感内容拦截）。
@@ -71,7 +74,20 @@ pub async fn run_write(context: &ToolContext<'_>, args: &Value) -> Result<ToolOu
         Some(value) => coerce_agent_id(value)?,
     };
 
-    let entry = NewMemory { title: title.to_owned(), content: content.to_owned() };
+    // 类型、置信度、证据来源都是可选项：缺省由存储层补 fact / 0.5 / 空串，
+    // 只传 title + content 的老调用行为不变。
+    let entry = NewMemory {
+        title: title.to_owned(),
+        content: content.to_owned(),
+        kind: reader.optional_str("kind")?.unwrap_or_default().to_owned(),
+        confidence: reader.optional_f64("confidence", 0.0, 1.0)?,
+        provenance: reader.optional_str("provenance")?.unwrap_or_default().to_owned(),
+        // 工具写入天然发生在一个 run 内，未显式给出时直接用当前 run_id。
+        source_run_id: reader
+            .optional_str("source_run_id")?
+            .map(str::to_owned)
+            .unwrap_or_else(|| context.run_id.to_owned()),
+    };
     let saved = store
         .write(scope, &scope_key, &agent_id, &entry, MemorySource::Tool, trust)
         .await
@@ -91,11 +107,13 @@ fn read_scope(reader: &Args<'_>) -> Result<MemoryScope, ToolError> {
     match reader.optional_str("scope")? {
         None => Ok(MemoryScope::Run),
         Some(raw) => match raw.to_ascii_lowercase().as_str() {
-            "run" => Ok(MemoryScope::Run),
+            // 外部文档用 session / project 称呼 run / engagement；落库仍用旧值。
+            "run" | "session" => Ok(MemoryScope::Run),
             "agent" => Ok(MemoryScope::Agent),
-            "engagement" => Ok(MemoryScope::Engagement),
+            "engagement" | "project" => Ok(MemoryScope::Engagement),
+            "global" => Ok(MemoryScope::Global),
             other => Err(ToolError::invalid(format!(
-                "参数 `scope` 只能是 run / agent / engagement，收到 {other:?}"
+                "参数 `scope` 只能是 run(session) / agent / engagement(project) / global，收到 {other:?}"
             ))),
         },
     }
@@ -139,6 +157,8 @@ fn resolve_scope_key(
             Err(ToolError::invalid("agent 作用域必须显式传 `scope_key`（目标 agent ID）"))
         }
         MemoryScope::Engagement => Ok(ENGAGEMENT_SCOPE_KEY.to_owned()),
+        // global 与 engagement 一样只有一个固定桶，不按 agent 或交战分桶。
+        MemoryScope::Global => Ok(GLOBAL_SCOPE_KEY.to_owned()),
     }
 }
 
@@ -168,6 +188,13 @@ mod tests {
         assert_eq!(read_scope(&Args::new(&args)).expect("agent"), MemoryScope::Agent);
         let args = json!({ "scope": "Engagement" });
         assert_eq!(read_scope(&Args::new(&args)).expect("大小写不敏感"), MemoryScope::Engagement);
+        // 外部别名必须落到同一个落库值。
+        let args = json!({ "scope": "session" });
+        assert_eq!(read_scope(&Args::new(&args)).expect("session 别名"), MemoryScope::Run);
+        let args = json!({ "scope": "project" });
+        assert_eq!(read_scope(&Args::new(&args)).expect("project 别名"), MemoryScope::Engagement);
+        let args = json!({ "scope": "global" });
+        assert_eq!(read_scope(&Args::new(&args)).expect("global"), MemoryScope::Global);
         let args = json!({});
         assert_eq!(read_scope(&Args::new(&args)).expect("缺省"), MemoryScope::Run);
     }
@@ -175,7 +202,7 @@ mod tests {
     /// 未知作用域必须报错，不能静默降级成 run。
     #[test]
     fn scope_parser_rejects_unknown_value() {
-        let args = json!({ "scope": "global" });
+        let args = json!({ "scope": "galaxy" });
         assert_eq!(read_scope(&Args::new(&args)).expect_err("未知作用域").code, "INVALID_ARGS");
     }
 
@@ -209,6 +236,11 @@ mod tests {
         assert_eq!(
             resolve_scope_key(&Args::new(&run), &context, MemoryScope::Engagement).expect("默认桶"),
             ENGAGEMENT_SCOPE_KEY
+        );
+        assert_eq!(
+            resolve_scope_key(&Args::new(&run), &context, MemoryScope::Global)
+                .expect("global 默认桶"),
+            GLOBAL_SCOPE_KEY
         );
         assert_eq!(
             resolve_scope_key(&Args::new(&run), &context, MemoryScope::Agent)

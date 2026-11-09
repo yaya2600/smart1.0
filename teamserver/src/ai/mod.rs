@@ -30,7 +30,9 @@ pub use knowledge::{
     DistillResult, KnowledgeEntry, KnowledgeKind, KnowledgeStore, MAX_INJECTED_KNOWLEDGE,
     NewKnowledge,
 };
-pub use memory::{MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory};
+pub use memory::{
+    MemoryEntry, MemoryKind, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory,
+};
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run::{
     AiProviderStatus, AiRunError, AiRuntime, AiStatusView, RunEvent, RunEventBody, RunSnapshot,

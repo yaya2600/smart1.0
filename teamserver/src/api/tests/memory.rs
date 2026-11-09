@@ -93,7 +93,11 @@ async fn memory_write_list_export_delete_round_trip() {
         .expect("response");
     assert_eq!(exported.status(), StatusCode::OK);
     let exported = read_json(exported).await;
-    assert_eq!(exported["version"], 1);
+    assert_eq!(
+        exported["version"],
+        serde_json::json!(crate::ai::memory::MEMORY_EXPORT_VERSION),
+        "导出格式版本必须跟随代码常量，禁止写死"
+    );
     assert_eq!(exported["scope"], "engagement");
     assert_eq!(exported["entries"].as_array().map(Vec::len), Some(1));
 
@@ -194,4 +198,110 @@ async fn analyst_can_read_memory_but_cannot_write() {
         .await
         .expect("response");
     assert_eq!(created.status(), StatusCode::FORBIDDEN);
+}
+
+/// `global` 是 v2 新增作用域：缺省键固定为 `default`，与 `engagement` 互不串数据。
+#[tokio::test]
+async fn global_scope_is_isolated_from_engagement() {
+    let (app, _database) =
+        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+
+    let created = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/memory")
+                .header(API_KEY_HEADER, "secret-ai")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"scope":"global","title":"通用偏好","content":"输出一律用中文"}"#,
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = read_json(created).await;
+    assert_eq!(created["scope"], "global");
+    assert_eq!(created["scope_key"], "default", "global 缺省键固定 default");
+
+    let global_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory?scope=global")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(global_list.status(), StatusCode::OK);
+    let global_list = read_json(global_list).await;
+    assert_eq!(
+        global_list["entries"].as_array().map(Vec::len),
+        Some(1),
+        "global 作用域应只看到刚写入的一条"
+    );
+
+    let engagement_list = app
+        .oneshot(
+            Request::builder()
+                .uri("/ai/memory?scope=engagement")
+                .header(API_KEY_HEADER, "secret-ai")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let engagement_list = read_json(engagement_list).await;
+    assert_eq!(
+        engagement_list["entries"].as_array().map(Vec::len),
+        Some(0),
+        "engagement 不得看到 global 条目"
+    );
+}
+
+/// 文档里的 `session` / `project` 别名必须在 API 层落到 `run` / `engagement`。
+#[tokio::test]
+async fn scope_aliases_resolve_to_canonical_names() {
+    let (app, _database) =
+        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+
+    let project = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/memory")
+                .header(API_KEY_HEADER, "secret-ai")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"scope":"project","title":"别名","content":"project 应归一为 engagement"}"#,
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(project.status(), StatusCode::OK);
+    assert_eq!(read_json(project).await["scope"], "engagement");
+
+    // session 归一为 run，但 run 必须显式带 scope_key，否则 400。
+    let session = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ai/memory")
+                .header(API_KEY_HEADER, "secret-ai")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"scope":"session","title":"别名","content":"session 缺键应被拒"}"#,
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(session.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read_json(session).await["error"]["code"], "missing_scope_key");
 }

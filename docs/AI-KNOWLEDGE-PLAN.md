@@ -277,6 +277,14 @@ CREATE VIRTUAL TABLE kb_chunk_fts USING fts5(
 
 M4 的 `记忆存储与检索`（`red-cell-c2-wtn5s.26`）只做“能存能取”；本方案的增强项在其之上补冲突、衰减、去重、容量与审计，避免推翻已完成的工作。实现上共用 `ai_memory` 表，只加字段与策略层。
 
+### 7.5 落地映射（schema v2，`red-cell-c2-wq9mq`）
+
+- **作用域别名**：方案里的 `session` 落库为 `run`（键 = run id），`project` 落库为 `engagement`（键缺省 `default`），`global` 为 v2 新增（键固定 `default`）；`agent` 保留。API 与工具层同时接受新旧两套写法，旧数据零迁移。
+- **新增列**：`kind`（默认 `fact`）、`confidence`（默认 0.5，范围 0~1）、`provenance`、`source_run_id`、`superseded_by`（NULL = 当前有效）、`deleted_at`（0 = 未删除）、`last_hit_at`（0 = 从未命中）。
+- **删除语义**：`DELETE` 只打墓碑（`deleted_at` 置时间戳），30 天内可恢复；检索与导出默认过滤 `deleted_at = 0 AND superseded_by IS NULL`。
+- **导出格式**：`MEMORY_EXPORT_VERSION = 2`，校验器接受上述新字段并拒绝未知作用域/类型。
+- **尚未落地**：冲突覆盖（写 `superseded_by`）、衰减排序、相似度去重提示、容量归档、global 写入人工确认——分别对应 `y6rym` / `093ae` / `unlka` / `3ogsx` / `cc1ew`。
+
 ## 8. 知识库
 
 ### 8.1 导入
