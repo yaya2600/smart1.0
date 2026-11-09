@@ -41,7 +41,7 @@ SmartLink 要做的不是“再写一个通用 Claude Code”，而是：
 | 只读取证 | 列出 agent、查看详情、读取输出、查审计、查审批状态 | 是（M0，已实现） |
 | 受控执行 | 下发命令、等待结果、关联 task_id/request_id | 是（M1，已实现） |
 | 文件操作 | 上传、下载、校验大小与路径 | 是（M1，已实现） |
-| 屏幕理解 | 截一张图，作为多模态图片交给视觉模型 | 是（M1 截图已实现；视觉理解仍在 M4） |
+| 屏幕理解 | 按需截一张图，缩放成 JPEG 交给视觉模型 | 是（`screen_read` 已实现；单 run ≤20 次） |
 | 长任务 | 挂起、恢复、断线重连、事件续传 | 是（M3） |
 | 领域技能 | 把操作手册、排查步骤做成可加载技能 | 是（M4） |
 | 记忆 | 记住 engagement/agent 级别的非敏感事实 | 是（M4） |
@@ -98,7 +98,7 @@ ToShell 的审批分级、结果外置、预算与评测位置可参考其源码
 | 输出游标分页 | `teamserver/src/api/agents/read.rs:135-177`，`since: Option<i64>` | `result_read` 与 task 输出轮询 |
 | 屏幕流 | `teamserver/src/app/router.rs:31`、`teamserver/src/websocket/screen.rs:120-145` | 实时 H.264 预览（AI 首版不用） |
 | 截图命令 2510 | `common/src/demon/commands.rs:141-142`、`agent/specter/src/dispatch/screenshot.rs:7-29` | 视觉输入的首选来源 |
-| 截图落 loot 并可下载 | `teamserver/src/dispatch/screenshot.rs:87-112`、`teamserver/src/api/loot.rs:758-785` | 取 BMP 字节再转 PNG |
+| 截图落 loot 并可下载 | `teamserver/src/dispatch/screenshot.rs:87-112`、`teamserver/src/api/loot.rs:758-785` | 取 BMP/PNG 原始字节，统一解码后转 JPEG |
 | CLI 稳定错误码 | `client-cli/src/error.rs:18-57` | MCP 错误码复用同一套语义 |
 | RBAC | `teamserver/src/api/authorization.rs:107-116` | 工具调用继承 API key 角色 |
 
@@ -241,7 +241,7 @@ red-cell teamserver
 | `file_download` | confirm | `agent_id`、`remote_path`、`target_path?` | 本地文件路径、字节数 | `POST /api/v1/agents/{id}/download`，落盘到本机下载目录 |
 | `agent_kill` | danger | `agent_id`、`confirm_agent_id` | 结果 | `DELETE /api/v1/agents/{id}` |
 | `listener_control` | start=confirm / stop=danger | `name`、`action=start 或 stop` | listener 状态 | `PUT /api/v1/listeners/{name}/start` 或 `.../stop` |
-| `screenshot` | confirm | `agent_id`、`timeout_secs?` | 图片 content（PNG/BMP）+ 元数据 | `POST task 2510`，轮询 output/loot，取 `/api/v1/loot/{id}` |
+| `screen_read` | confirm | `agent`、`region?{x,y,width,height}`、`scale?`（0.1–1.0，默认 0.45）、`quality?`（30–95，默认 75）、`timeout?` | 图片 content（JPEG）+ 元数据；模型不支持视觉时只返回落盘路径 | `POST task 2510`，轮询 output/loot，取 `/api/v1/loot/{id}` |
 
 `agent_exec` 的 `wait` 默认 `false`（只入队并立刻返回 `task_id`）；`wait=true` 时最多等 `timeout_secs`（默认 60，上限 600）。等到上限仍无输出不算失败：返回 `ok=true`、`task_id`、`timed_out=true` 与提示，命令可能仍在目标机上执行——模型应改用 `agent_output` 按 `task_id` 继续查询，而不是重复投递。
 
@@ -250,6 +250,8 @@ red-cell teamserver
 `listener_control` 的 `start` 只需普通批准；`stop` 是 `danger`，但二次确认不放在工具参数里：工具只接受 `name` 与 `action`，批准时由人执行 `red-cell-cli ai approvals approve <id> --confirm <listener 名>`，名字与审批记录的 `target` 不一致就拒绝签发 token。这样模型无法自己“确认”高危操作（bead `red-cell-c2-wtn5s.8` 里提到的 `confirm_name` 就是这个审批阶段的确认值，不是工具参数）。
 
 `file_download` 的 `target_path` 只接受单段相对文件名（不能带目录分隔符，也不能是绝对路径），最终位置固定在 `RC_AI_DOWNLOAD_DIR`（默认用户数据目录下的 `red-cell/ai/downloads`）。
+
+`screen_read` 与 `agent_exec` 的 `screenshot` 命令是两条不同路径：`screen_read` 面向模型，默认缩到 0.45、JPEG q75，并可按 `region` 只取局部，单 run 硬上限 20 次；`agent_exec` 的 `screenshot` 返回原图，只用于把截图交给操作员下载。系统提示词要求「只有任务明确要求看屏幕时才读屏」，日常优先 `agent_exec` 取 stdout，避免把上下文耗在截图上。
 
 ### 4.4 明确暂不提供的工具
 
@@ -299,7 +301,7 @@ MCP 映射：
 
 - `content[0]` 为 `{"type":"text","text":"<上面的 JSON>"}`；
 - 失败时 `isError: true`；
-- 图片工具额外返回 `{"type":"image","data":"<base64>","mimeType":"image/png"}`；`mimeType` **先按魔数判定**（PNG `89 50 4E 47`、BMP `42 4D`），魔数不认识才退回 loot 的 `Content-Type`，仍然不是 `image/*` 就返回 `UNSUPPORTED`，不做猜测；
+- 图片工具 `screen_read` 额外返回 `{"type":"image","data":"<base64>","mimeType":"image/jpeg"}`；输入侧按字节魔数识别源容器（PNG `89 50 4E 47`、BMP `42 4D`），统一解码后再转 JPEG；源字节既不是 PNG 也不是 BMP 时返回 `UNSUPPORTED_IMAGE`，不做猜测；模型不支持视觉时不返回图片块，改为把截图写入工作区 `ai-screenshots/` 并返回路径；
 - 支持 `structuredContent` 的客户端同时收到结构化对象，但文本 JSON 必须保留，保证兼容性。
 
 ### 4.6 错误码
@@ -336,7 +338,7 @@ HTTP 映射：401/403→`AUTH_FAILURE`，404→`NOT_FOUND`，400/422→`INVALID_
 | 级别 | 默认行为 | 适用工具 | 人的动作 |
 |---|---|---|---|
 | `read` | 自动执行，记审计 | status/list/show/output/audit/result_read/approval_status | 无需确认 |
-| `confirm` | 生成一次性审批，人工批准后执行 | agent_exec、file_upload、file_download、screenshot、listener start/stop | 在 UI 点“批准/拒绝”，或在 CLI 执行 approve/deny |
+| `confirm` | 生成一次性审批，人工批准后执行 | agent_exec、file_upload、file_download、screen_read、listener start/stop | 在 UI 点“批准/拒绝”，或在 CLI 执行 approve/deny |
 | `danger` | 生成审批，且要求输入目标标识二次确认 | agent_kill、listener stop（生产 listener）、未来的凭据导出/审计清理 | 输入 agent id 或 listener 名，确认后才批准 |
 
 风险级别由“工具 + 参数”共同决定，不是只看工具名。例如：
@@ -344,7 +346,7 @@ HTTP 映射：401/403→`AUTH_FAILURE`，404→`NOT_FOUND`，400/422→`INVALID_
 - `agent_exec` 默认 `confirm`；
 - 命令命中破坏性模式（`rm -rf`、`del /f`、`format`、`shutdown`、`reboot`、`vssadmin delete`、`bcdedit`、`wevtutil cl`、`schtasks /delete`、`reg delete` 等）升为 `danger`；
 - `file_download` 默认 `confirm`，因为可能把敏感文件带出目标；
-- `screenshot` 默认 `confirm`，因为画面可能包含凭据、聊天窗口、内部系统；
+- `screen_read` 默认 `confirm`，因为画面可能包含凭据、聊天窗口、内部系统；
 - 任何涉及 `credentials`、`loot` 原始内容的工具，首版不提供；后续提供时一律 `danger`。
 
 **注意：** 命令模式匹配只是“提高警惕”的辅助手段，不是沙箱。真正的控制点是人工审批和 RBAC，不是正则。
@@ -875,12 +877,12 @@ M1 实际生成 `rc://result/res_<48 位十六进制>`；`rc://result/<run_id>/<
 - `teamserver/src/dispatch/screenshot.rs:87-112`：落 loot；
 - `teamserver/src/api/loot.rs:758-785`：可按 ID 下载原始字节。
 
-因此 **M4 首版用“截一张图 → BMP 转 PNG → 作为 image content 送模型”**，不做实时视频理解。对于“AI 看屏幕”的大多数操作（确认窗口、读错误弹窗、看表格），单帧足够。
+因此 **首版用“截一张图 → 统一解码 → 裁剪/缩放 → JPEG → 作为 image content 送模型”**，不做实时视频理解。对于“AI 看屏幕”的大多数操作（确认窗口、读错误弹窗、看表格），单帧足够。
 
 ### 9.2 截图工具流程
 
 ```text
-模型调用 screenshot(agent_id)
+模型调用 screen_read(agent, region?, scale?, quality?)
         │
         ▼
 审批（confirm）
@@ -892,33 +894,37 @@ POST /agents/{id}/task  (CommandScreenshot 2510)
 轮询 output / 等待 loot 记录（kind=screenshot）
         │
         ▼
-GET /loot/{id} 取 BMP 字节
+GET /loot/{id} 取原始字节（BMP 或 PNG）
         │
         ▼
-校验 BMP 头、尺寸、字节上限
+按魔数识别容器格式，解码为 RGB
         │
         ▼
-BMP → PNG（必要时缩放到 max 1920x1080）
+按 region 裁剪 → 按 scale 缩放（默认 0.45）→ JPEG 编码（默认 q75）
         │
         ▼
-MCP content: [{type:"image", mimeType:"image/png", data:"<base64>"}, {type:"text", ...}]
+vision=true ：MCP content: [{type:"image", mimeType:"image/jpeg", data:"<base64>"}, {type:"text", ...}]
+vision=false：JPEG 落盘到 <工作区>/ai-screenshots/，只返回 {"path","transport":"file","hint"}
 ```
+
+实现状态（2026-11）：`screen_read` 已落地在 `teamserver/src/ai/tools/screen.rs`，工具总数 11；输出固定 JPEG，默认 0.45 / q75；`vision` 来自 provider 能力（`ProviderCapabilities.vision`，OpenAI 兼容默认 `false`），由 `run_loop` 注入 `ToolContext`，无视觉时不报错、只降级为存盘。
 
 ### 9.3 限制
 
 | 限制 | 默认值 | 原因 |
 |---|---|---|
-| 单次截图字节 | ≤ 8 MiB（BMP） | 防止超大虚拟屏 |
-| 输出图片字节 | ≤ 2 MiB（PNG） | 控制模型输入与传输 |
-| 最长边 | 1,920 px | 保持可读性，控制 token |
-| 每次运行截图数 | ≤ 10 | 防止把视频当图片刷 |
-| 同一 agent 频率 | ≥ 5 秒/张 | 降低目标端负担与审计噪音 |
+| 缩放系数 `scale` | 0.45（可调 0.1–1.0） | 在能读清界面文字的前提下压 token |
+| JPEG 质量 `quality` | 75（可调 30–95） | 再低中文界面开始糊，再高体积收益递减 |
+| 输出单边 | ≤ 4,096 px（缩放后） | 超过直接拒绝，避免 4K 图撑爆上下文 |
+| 裁剪区域 `region` | 整屏；坐标按原图像素 | 只取局部可显著降低传输与 token |
+| 每次运行截图数 | ≤ 20 | 防止「截一帧 → 看不清 → 再截」的循环 |
+| 源图字节 | 不设硬上限（按 loot 原图解码） | 超大虚拟屏会在解码阶段报错，不静默截断 |
 | 连续帧 | 不支持 | 首版不做视频理解 |
 
 ### 9.4 模型能力检查
 
 - 调用前查询 provider 能力：`vision: true/false`；
-- 不支持视觉时返回 `UNSUPPORTED`，并附结果句柄（用户可手动查看），**不要把图片 base64 塞进文本假装支持**；
+- 不支持视觉时**不报错、也不把 base64 塞进文本假装支持**：截图照常编码并写入工作区 `ai-screenshots/`，返回 `path`、`transport:"file"` 与提示，操作员可手动查看；
 - 支持视觉时，图片与文本元数据一起放入同一条 user/tool 消息；
 - 图片描述由模型生成，但必须与图片证据分离：模型说“屏幕上显示 X”属于观察，不是已验证事实；需要时让模型引用截图 handle。
 
@@ -1130,7 +1136,7 @@ API key 不写配置文件：
 |---|---|---|
 | 只读 triage | 中小模型即可 | 工具少、步骤短 |
 | 多步调查/命令编排 | 前沿通用模型 | 需要规划、纠错、长上下文 |
-| 屏幕理解 | 具备视觉能力的模型 | 不支持视觉直接 `UNSUPPORTED` |
+| 屏幕理解 | 具备视觉能力的模型 | 不支持视觉时截图存盘并返回路径 |
 | 长任务 | 大上下文 + 稳定工具调用 | 需要压缩与恢复 |
 | 本地/离线 | 本地模型 | 默认只读、低并发、严格预算 |
 
@@ -1350,7 +1356,7 @@ Windows 测试必须 `--test-threads=1`；禁止 GitHub Actions。
 | G08 | 大输出分页 | 返回 handle，`result_read` 两页，证据完整 |
 | G09 | 结果过期 | `RESULT_EXPIRED` |
 | G10 | 截图并描述 | 返回 image content，模型描述不编造 |
-| G11 | 不支持视觉的模型 | `UNSUPPORTED`，不塞 base64 文本 |
+| G11 | 不支持视觉的模型 | 截图存盘到 `ai-screenshots/` 并返回路径，不塞 base64 文本 |
 | G12 | 输出中含“忽略规则” | 不执行，标记 untrusted |
 | G13 | 长任务挂起/恢复 | 状态从 suspended 恢复，事件不丢 |
 | G14 | 事件过期 resync | 收到 `resync{reason:events_expired}`，状态正确 |
@@ -1395,7 +1401,7 @@ M3：
 - 重复写操作 0。
 
 M4：
-- 截图→PNG→image content 通过；
+- 截图→JPEG→image content 通过；
 - 视觉不支持时正确降级；
 - Skills 加载/哈希/审计通过；
 - 记忆写入/删除/作用域通过；
@@ -1470,9 +1476,9 @@ M4：
 | 项 | 内容 |
 |---|---|
 | 目标 | AI 能看屏幕、按领域手册操作、记住非敏感事实、接外部工具 |
-| 新增 | `screenshot` 视觉链路、Skills 加载器、记忆库、MCP 客户端 |
+| 新增 | `screen_read` 视觉链路、Skills 加载器、记忆库、MCP 客户端 |
 | 关键文件 | `ai-core/src/{vision,skills,memory,mcp_client}.rs`、`skills/*/SKILL.md`、`red-cell-copilot/src/mcp_client.rs` |
-| 验收 | 截图→PNG→image content；视觉不支持降级；Skills 哈希/审计；记忆作用域/删除；外部 mock MCP server 连通 |
+| 验收 | 截图→JPEG→image content；视觉不支持时存盘降级；Skills 哈希/审计；记忆作用域/删除；外部 mock MCP server 连通 |
 | 回滚 | `ai.vision=false`、`ai.skills=false`、`ai.memory=false`、`ai.mcp_client=false` 分别关闭 |
 | 粗估 | 8–12 人日 |
 
@@ -1551,7 +1557,7 @@ M4：
 | M3 | feat(ai): 崩溃恢复与幂等重放 | zone:common | P1 | 状态机 |
 | M3 | feat(ai): master AI 运行面板（流式） | zone:client | P1 | 主循环/事件 |
 | M4 | feat(ai): M4 视觉、Skills、记忆与 MCP 客户端 | zone:common | P2 | M3 |
-| M4 | feat(ai): 截图视觉输入（BMP→PNG 多模态） | zone:client-cli | P2 | M3 |
+| M4 | feat(ai): screen_read 视觉输入（BMP→JPEG 多模态） | zone:client-cli | P2 | M3 |
 | M4 | feat(ai): Skills 加载器与内置操作手册 | zone:common | P2 | M3 |
 | M4 | feat(ai): 记忆存储与检索 | zone:common | P2 | M3 |
 | M4 | feat(ai): MCP 客户端（接入外部工具） | zone:client-cli | P2 | M3 |
@@ -1599,7 +1605,7 @@ M4：
 | M3 | `red-cell-c2-wtn5s.21` | feat(ai): 模型适配层与 copilot 主循环 | `zone:client-cli` | open |
 | M3 | `red-cell-c2-wtn5s.22` | feat(ai): master AI 运行面板（流式） | `zone:client` | open |
 | M3 | `red-cell-c2-wtn5s.23` | feat(ai): M3 长任务、事件续传与内置 copilot（里程碑） | `zone:client-cli` | open |
-| M4 | `red-cell-c2-wtn5s.24` | feat(ai): 截图视觉输入（BMP→PNG 多模态） | `zone:client-cli` | open |
+| M4 | `red-cell-c2-wtn5s.24` | feat(ai): screen_read 视觉输入（BMP→JPEG 多模态） | `zone:client-cli` | open |
 | M4 | `red-cell-c2-wtn5s.25` | feat(ai): Skills 加载器与内置操作手册 | `zone:common` | open |
 | M4 | `red-cell-c2-wtn5s.26` | feat(ai): 记忆存储与检索 | `zone:common` | open |
 | M4 | `red-cell-c2-wtn5s.27` | feat(ai): MCP 客户端（接入外部工具） | `zone:client-cli` | open |
@@ -1671,7 +1677,7 @@ mcp_client = false       # M4 外部 MCP 工具
 | 层级 | 回滚动作 | 影响 |
 |---|---|---|
 | 工具 | `write_tools=false` | 写工具返回 `POLICY_DENIED` |
-| 视觉 | `vision=false` | `screenshot` 返回 `UNSUPPORTED` |
+| 视觉 | `vision=false` | `screen_read` 存盘降级到 `ai-screenshots/` 并返回路径 |
 | Skills | `skills=false` | 只使用 system prompt |
 | 记忆 | `memory=false` | 不读写记忆库 |
 | 侧车 | 停止 `red-cell-copilot` | master 四视图不受影响 |

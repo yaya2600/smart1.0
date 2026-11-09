@@ -43,8 +43,8 @@ mod tests {
 
     use super::tools::{
         TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_FILE_TRANSFER, TOOL_LISTENER_CONTROL,
-        TOOL_RESULT_READ, TOOL_TEAMSERVER_API, TOOL_WORKSPACE_EDIT, TOOL_WORKSPACE_READ,
-        TOOL_WORKSPACE_SHELL, TOOL_WORKSPACE_WRITE,
+        TOOL_RESULT_READ, TOOL_SCREEN_READ, TOOL_TEAMSERVER_API, TOOL_WORKSPACE_EDIT,
+        TOOL_WORKSPACE_READ, TOOL_WORKSPACE_SHELL, TOOL_WORKSPACE_WRITE,
     };
     use super::*;
     use crate::api::session::SessionCredential;
@@ -53,16 +53,12 @@ mod tests {
 
     /// 单元测试统一用 admin 发起者，只验证工具自身行为，不验证角色门禁。
     fn admin_context() -> tools::ToolContext<'static> {
-        tools::ToolContext {
-            operator: "test-key",
-            role: OperatorRole::Admin,
-            result_page_bytes: 16 * 1024,
-        }
+        tools::ToolContext::new("test-key", OperatorRole::Admin, 16 * 1024)
     }
 
-    /// 内部工具面固定为 10 个：5 个团队工具 + 4 个本机工作区工具 + 1 个结果回读。
+    /// 内部工具面固定为 11 个：5 个团队工具 + 4 个本机工作区工具 + 1 个结果回读 + 1 个读屏。
     #[test]
-    fn internal_tool_surface_is_ten() {
+    fn internal_tool_surface_is_eleven() {
         let names: Vec<&str> = tools::definitions().iter().map(|tool| tool.name).collect();
         assert_eq!(
             names,
@@ -77,6 +73,7 @@ mod tests {
                 TOOL_WORKSPACE_WRITE,
                 TOOL_WORKSPACE_EDIT,
                 TOOL_RESULT_READ,
+                TOOL_SCREEN_READ,
             ]
         );
     }
@@ -129,8 +126,7 @@ mod tests {
         );
 
         for role in [OperatorRole::Analyst, OperatorRole::Operator] {
-            let context =
-                tools::ToolContext { operator: "test-key", role, result_page_bytes: 16 * 1024 };
+            let context = tools::ToolContext::new("test-key", role, 16 * 1024);
             for name in [
                 TOOL_WORKSPACE_SHELL,
                 TOOL_WORKSPACE_READ,
@@ -165,8 +161,7 @@ mod tests {
         });
 
         for role in [OperatorRole::Analyst, OperatorRole::Operator] {
-            let context =
-                tools::ToolContext { operator: "test-key", role, result_page_bytes: 16 * 1024 };
+            let context = tools::ToolContext::new("test-key", role, 16 * 1024);
             let error = tools::call(&api, &context, TOOL_FILE_TRANSFER, &with_local)
                 .await
                 .expect_err("非 admin 角色不应读写本机文件");
@@ -175,11 +170,7 @@ mod tests {
 
         // 不带 local_path 的纯 base64 传输不因角色被拒；用不存在的 agent 触发后续失败，
         // 只要错误码不是 PERMISSION_DENIED，就说明已经越过角色门禁。
-        let context = tools::ToolContext {
-            operator: "test-key",
-            role: OperatorRole::Operator,
-            result_page_bytes: 16 * 1024,
-        };
+        let context = tools::ToolContext::new("test-key", OperatorRole::Operator, 16 * 1024);
         let error = tools::call(
             &api,
             &context,

@@ -198,6 +198,15 @@ impl std::fmt::Debug for ProviderClient {
 }
 
 impl ProviderClient {
+    /// 当前协议的能力矩阵。
+    ///
+    /// 只读快照，供上层做「这个模型能不能看图」这类前置判断；具体模型
+    /// 可能弱于协议上限，拿到 `false` 必须走降级路径（截图存盘），
+    /// 不能假设模型一定看得懂图片。
+    pub fn capabilities(&self) -> ProviderCapabilities {
+        self.config.kind.capabilities()
+    }
+
     /// 构造客户端。`api_key` 为空视为配置错误。
     pub fn new(config: ProviderConfig) -> Result<Self, ProviderError> {
         if config.base_url.trim().is_empty() {

@@ -125,6 +125,24 @@ pub trait ScreenSessionKeySource: Send + Sync {
     fn session_key(&self, agent_id: u32) -> impl Future<Output = Option<Vec<u8>>> + Send;
 }
 
+/// 屏幕 UDP 事件循环使用的单调时钟。
+///
+/// 生产路径永远走 [`ScreenClock`]（基于 `Instant`）。抽成 trait 只是为了让
+/// 集成测试能注入可手动推进的时钟，从而在毫秒级跑完「静默 30 秒判死」这类
+/// 场景，而不必真的等待。该接口不改变任何协议行为。
+#[doc(hidden)]
+pub trait ScreenUdpClock: Send + Sync {
+    /// 读取当前单调微秒数；只要求同一进程内单调不减。
+    fn now_us(&self) -> u64;
+}
+
+impl ScreenUdpClock for ScreenClock {
+    fn now_us(&self) -> u64 {
+        // 显式标注类型，避免与 trait 方法同名造成递归调用。
+        ScreenClock::now_us(self)
+    }
+}
+
 /// 生产环境的密钥来源：先查 ECDH 会话表，再回退到 agent 注册表里的 AES key。
 #[derive(Clone)]
 pub struct RegistryScreenKeys {
@@ -208,6 +226,8 @@ pub struct ScreenUdpServer<S> {
     keys: S,
     /// 优雅停机协调器。
     shutdown: ShutdownController,
+    /// 测试可注入时钟；`None` 表示使用生产默认的 [`ScreenClock`]。
+    clock: Option<Box<dyn ScreenUdpClock>>,
 }
 
 impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
@@ -217,7 +237,24 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
     /// 需要的话可以在 `bind` 之后读 `local_addr` 处理端口 0 的测试场景。
     pub async fn bind(addr: SocketAddr, keys: S, shutdown: ShutdownController) -> io::Result<Self> {
         let socket = UdpSocket::bind(addr).await?;
-        Ok(Self { socket, keys, shutdown })
+        Ok(Self { socket, keys, shutdown, clock: None })
+    }
+
+    /// 绑定 UDP 地址并注入测试时钟；生产代码请使用 [`Self::bind`]。
+    ///
+    /// 只有集成测试会调用这里：把时钟换成可手动推进的实现后，保活判死、
+    /// 空闲槽位回收等依赖时间的行为可以在毫秒级验证。除时钟来源外，
+    /// 与 [`Self::bind`] 完全等价。
+    #[doc(hidden)]
+    pub async fn bind_with_clock(
+        addr: SocketAddr,
+        keys: S,
+        shutdown: ShutdownController,
+        clock: Box<dyn ScreenUdpClock>,
+    ) -> io::Result<Self> {
+        let mut server = Self::bind(addr, keys, shutdown).await?;
+        server.clock = Some(clock);
+        Ok(server)
     }
 
     /// 返回实际绑定的本地地址（只读，不触碰协议逻辑）。
@@ -230,8 +267,9 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
 
     /// 进入事件循环，直到停机通知到达或 socket 出现不可恢复错误。
     pub async fn run(self) -> io::Result<()> {
-        let Self { socket, keys, shutdown } = self;
-        let clock = ScreenClock::new();
+        let Self { socket, keys, shutdown, clock } = self;
+        // 生产路径没有注入时钟，这里回落到基于 `Instant` 的默认实现。
+        let clock: Box<dyn ScreenUdpClock> = clock.unwrap_or_else(|| Box::new(ScreenClock::new()));
         let hub = ScreenFrameHub::global();
         let mut entries: HashMap<u32, AgentUdpEntry> = HashMap::new();
         // 收包缓冲复用一块定长数组：单个数据报上限 1218 字节，2048 足够。

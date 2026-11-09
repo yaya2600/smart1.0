@@ -123,12 +123,36 @@ fn build_body(
                     "name": name,
                     "input": input,
                 })),
-                MessageBlock::ToolResult { tool_use_id, content, is_error } => Some(json!({
-                    "type": "tool_result",
-                    "tool_use_id": tool_use_id,
-                    "content": content,
-                    "is_error": is_error,
-                })),
+                MessageBlock::ToolResult { tool_use_id, content, is_error, images } => {
+                    if images.is_empty() {
+                        // 无图片时保持字符串形式，避免多包一层数组。
+                        Some(json!({
+                            "type": "tool_result",
+                            "tool_use_id": tool_use_id,
+                            "content": content,
+                            "is_error": is_error,
+                        }))
+                    } else {
+                        // Anthropic 的 tool_result.content 支持块数组：文本 + base64 图片。
+                        let mut blocks = vec![json!({ "type": "text", "text": content })];
+                        for image in images {
+                            blocks.push(json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": image.mime_type,
+                                    "data": image.data,
+                                }
+                            }));
+                        }
+                        Some(json!({
+                            "type": "tool_result",
+                            "tool_use_id": tool_use_id,
+                            "content": blocks,
+                            "is_error": is_error,
+                        }))
+                    }
+                }
             })
             .collect();
         if content.is_empty() {
@@ -373,4 +397,51 @@ fn parse_full_response(body: &str) -> Result<AssistantTurn, ProviderError> {
         },
         stop_reason: value.get("stop_reason").and_then(Value::as_str).map(str::to_owned),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::provider::ProviderKind;
+    use crate::ai::types::ToolImage;
+
+    /// 测试用配置：只填构造请求体必需的字段。
+    fn config() -> ProviderConfig {
+        ProviderConfig {
+            kind: ProviderKind::Anthropic,
+            base_url: "https://api.anthropic.com".to_owned(),
+            api_key: "test".to_owned(),
+            max_tokens: 1024,
+        }
+    }
+
+    /// 带图片的工具结果必须翻译成 content 块数组，图片走 base64 source。
+    #[test]
+    fn tool_result_with_image_uses_content_blocks() {
+        let image = ToolImage { mime_type: "image/jpeg".to_owned(), data: "AAAA".to_owned() };
+        let messages = vec![ChatMessage::tool_result_with_images(
+            "call_1",
+            "{\"ok\":true}",
+            false,
+            vec![image],
+        )];
+        let body = build_body(&config(), "claude-test", "", &messages, &[], false);
+        let block = &body["messages"][0]["content"][0];
+        assert_eq!(block["type"], json!("tool_result"));
+        let content = block["content"].as_array().expect("应翻译成块数组");
+        assert_eq!(content[0]["type"], json!("text"));
+        assert_eq!(content[1]["type"], json!("image"));
+        assert_eq!(content[1]["source"]["type"], json!("base64"));
+        assert_eq!(content[1]["source"]["media_type"], json!("image/jpeg"));
+        assert_eq!(content[1]["source"]["data"], json!("AAAA"));
+    }
+
+    /// 没有图片时保持字符串，避免多包一层数组破坏兼容性。
+    #[test]
+    fn tool_result_without_image_stays_string() {
+        let messages = vec![ChatMessage::tool_result("call_2", "done", false)];
+        let body = build_body(&config(), "claude-test", "", &messages, &[], false);
+        let block = &body["messages"][0]["content"][0];
+        assert!(block["content"].is_string(), "无图时 content 必须是字符串");
+    }
 }

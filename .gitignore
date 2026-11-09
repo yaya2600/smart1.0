@@ -104,3 +104,6 @@ automatic-test/ai/reports/golden-*.json
 
 # 本机备份目录（含大体积 tar.gz），不入库
 backups/
+
+# AI 读屏无视觉降级落盘目录（运行时产物，不入库）
+ai-screenshots/

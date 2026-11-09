@@ -139,6 +139,19 @@ pub enum ChatRole {
     Assistant,
 }
 
+/// 工具结果里随文本一起回填的一张图片。
+///
+/// `screen_read` 抓到的单帧快照必须让模型真正「看到」，因此和文本一起
+/// 挂在 `ToolResult` 上。`data` 是 base64，不带 `data:` 前缀；前缀由
+/// 各 provider 在翻译请求时按自己的格式拼接。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolImage {
+    /// 图片 MIME，例如 `image/jpeg`。
+    pub mime_type: String,
+    /// base64 编码后的图片字节。
+    pub data: String,
+}
+
 /// 一条消息里的内容块。
 ///
 /// 用相邻标签（`type` + `value`）而不是内部标签：`Text` 是 newtype 变体，
@@ -165,6 +178,9 @@ pub enum MessageBlock {
         content: String,
         /// 是否表示失败。
         is_error: bool,
+        /// 随结果返回的图片；老会话存档没有这个字段，按空表读。
+        #[serde(default)]
+        images: Vec<ToolImage>,
     },
 }
 
@@ -194,12 +210,26 @@ impl ChatMessage {
         content: impl Into<String>,
         is_error: bool,
     ) -> Self {
+        Self::tool_result_with_images(tool_use_id, content, is_error, Vec::new())
+    }
+
+    /// 构造一条「文本 + 图片」的工具结果消息。
+    ///
+    /// 图片按传入顺序贴在文本之后；没有图片时与 [`ChatMessage::tool_result`]
+    /// 完全等价。
+    pub fn tool_result_with_images(
+        tool_use_id: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+        images: Vec<ToolImage>,
+    ) -> Self {
         Self {
             role: ChatRole::User,
             blocks: vec![MessageBlock::ToolResult {
                 tool_use_id: tool_use_id.into(),
                 content: content.into(),
                 is_error,
+                images,
             }],
         }
     }

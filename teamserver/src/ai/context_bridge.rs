@@ -31,6 +31,13 @@ pub const DEFAULT_SUMMARY_RATIO_PERCENT: usize = 8;
 /// 按 125% 补足后约 399 token，回到 ±15% 口径内，方向仍是高估。
 pub const TOOL_JSON_SAFETY_PERCENT: usize = 125;
 
+/// 单张 `screen_read` 图片的 token 估算值。
+///
+/// 主流视觉模型按「像素面积 / 750」计费；0.45 缩放的 1080p 截图约
+/// 864x486 ≈ 42 万像素，换算约 560 token。这里取 1024 作为保守上界，
+/// 宁高不低：低估会让预算判定失效，高估只是提前压缩一点历史。
+pub const IMAGE_TOKEN_ESTIMATE: usize = 1024;
+
 /// 一次裁剪的结果。
 #[derive(Debug, Clone)]
 pub struct CompactedView {
@@ -56,7 +63,13 @@ pub fn estimate_tokens(system: &str, messages: &[ChatMessage]) -> usize {
                     let raw = estimate_message_tokens(&format!("{id}{name}{input}"));
                     raw.saturating_mul(TOOL_JSON_SAFETY_PERCENT) / 100
                 }
-                MessageBlock::ToolResult { content, .. } => estimate_message_tokens(content),
+                MessageBlock::ToolResult { content, images, .. } => {
+                    // 图片 token 按张数固定估算；base64 长度只反映压缩率，
+                    // 与视觉模型的计费口径无关。
+                    let text_tokens = estimate_message_tokens(content);
+                    let image_tokens = images.len().saturating_mul(IMAGE_TOKEN_ESTIMATE);
+                    text_tokens.saturating_add(image_tokens)
+                }
             });
         }
     }

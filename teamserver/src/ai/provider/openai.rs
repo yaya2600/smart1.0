@@ -170,15 +170,37 @@ fn translate_message(message: &ChatMessage) -> Vec<Value> {
             .iter()
             .filter_map(|block| match block {
                 MessageBlock::Text(value) => Some(json!({ "role": "user", "content": value })),
-                MessageBlock::ToolResult { tool_use_id, content, is_error } => {
+                MessageBlock::ToolResult { tool_use_id, content, is_error, images } => {
                     // OpenAI 没有 is_error 字段；错误信息直接拼进文本。
                     let body =
                         if *is_error { format!("ERROR: {content}") } else { content.clone() };
-                    Some(json!({
-                        "role": "tool",
-                        "tool_call_id": tool_use_id,
-                        "content": body,
-                    }))
+                    if images.is_empty() {
+                        // 没有图片时保持纯字符串，兼容那些不接受 content 数组的上游。
+                        Some(json!({
+                            "role": "tool",
+                            "tool_call_id": tool_use_id,
+                            "content": body,
+                        }))
+                    } else {
+                        // 有图片时 content 必须是块数组：文本 + data URL 图片。
+                        let mut parts = vec![json!({ "type": "text", "text": body })];
+                        for image in images {
+                            parts.push(json!({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!(
+                                        "data:{};base64,{}",
+                                        image.mime_type, image.data
+                                    )
+                                }
+                            }));
+                        }
+                        Some(json!({
+                            "role": "tool",
+                            "tool_call_id": tool_use_id,
+                            "content": parts,
+                        }))
+                    }
                 }
                 MessageBlock::ToolUse { .. } => None,
             })
@@ -369,5 +391,57 @@ fn read_usage(value: &Value) -> TokenUsage {
     TokenUsage {
         input_tokens: value.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0) as u32,
         output_tokens: value.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0) as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::provider::ProviderKind;
+    use crate::ai::types::ToolImage;
+
+    /// 测试用配置：只填构造请求体必需的字段。
+    fn config() -> ProviderConfig {
+        ProviderConfig {
+            kind: ProviderKind::OpenAi,
+            base_url: "https://api.openai.com/v1".to_owned(),
+            api_key: "test".to_owned(),
+            max_tokens: 1024,
+        }
+    }
+
+    /// 带图片的工具结果必须翻译成数组：文本块 + data URL 图片块。
+    ///
+    /// 注意：部分 OpenAI 兼容网关拒绝 `role:"tool"` 的数组 content。
+    /// 这里选择数组是 OpenAI 官方 schema 的写法；若遇到拒绝，备选方案是
+    /// 把图片拆成紧随其后的独立 `role:"user"` 消息。
+    #[test]
+    fn tool_result_with_image_uses_content_array() {
+        let image = ToolImage { mime_type: "image/jpeg".to_owned(), data: "AAAA".to_owned() };
+        let messages = vec![ChatMessage::tool_result_with_images(
+            "call_1",
+            "{\"ok\":true}",
+            false,
+            vec![image],
+        )];
+        let body = build_body(&config(), "gpt-test", "", &messages, &[], "auto");
+        let wire = &body["messages"][0];
+        assert_eq!(wire["role"], json!("tool"));
+        assert_eq!(wire["tool_call_id"], json!("call_1"));
+        let parts = wire["content"].as_array().expect("有图时 content 必须是数组");
+        assert_eq!(parts[0]["type"], json!("text"));
+        assert_eq!(parts[1]["type"], json!("image_url"));
+        let url = parts[1]["image_url"]["url"].as_str().expect("url 必须是字符串");
+        assert!(url.starts_with("data:image/jpeg;base64,"), "图片必须是 data URL：{url}");
+        assert!(url.ends_with("AAAA"));
+    }
+
+    /// 无图片时保持纯字符串，兼容不接受 content 数组的上游。
+    #[test]
+    fn tool_result_without_image_stays_string() {
+        let messages = vec![ChatMessage::tool_result("call_2", "done", false)];
+        let body = build_body(&config(), "gpt-test", "", &messages, &[], "auto");
+        let wire = &body["messages"][0];
+        assert!(wire["content"].is_string(), "无图时 content 必须是字符串");
     }
 }

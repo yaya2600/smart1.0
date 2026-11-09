@@ -5931,6 +5931,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hmac 0.12.1",
  "http-body-util",
+ "image",
  "interprocess",
  "metrics",
  "metrics-exporter-prometheus",

@@ -128,8 +128,29 @@ fn sh_wrapped(shell: &str, script: &str) -> String {
     format!("{interpreter} -c '{quoted}'")
 }
 
+/// 一次抓屏取回的原图。
+///
+/// `exec` 与 `screen_read` 共用同一段 2510 → loot 取图流程；这里把产物
+/// 与定位信息一起返回，两个工具各自决定后续怎么编码、怎么上报。
+pub(crate) struct CapturedScreenshot {
+    /// 任务 ID，来自 `agent.exec` 的响应。
+    pub(crate) task_id: String,
+    /// 任务实际分配的请求 ID。
+    pub(crate) request_id: u32,
+    /// 截图在 loot 库里的主键。
+    pub(crate) loot_id: i64,
+    /// 原图字节（PNG 或 BMP）。
+    pub(crate) bytes: Vec<u8>,
+    /// 按魔数识别出的容器格式。
+    pub(crate) format: ImageFormat,
+}
+
 /// 投递 2510 抓屏任务，等 request_id 与 loot，再取图片字节。
-async fn screenshot(api: &SessionApi, agent: &str, timeout: u64) -> Result<ToolOutcome, ToolError> {
+pub(crate) async fn capture(
+    api: &SessionApi,
+    agent: &str,
+    timeout: u64,
+) -> Result<CapturedScreenshot, ToolError> {
     let queued = api
         .call(
             "agent.exec",
@@ -159,16 +180,22 @@ async fn screenshot(api: &SessionApi, agent: &str, timeout: u64) -> Result<ToolO
         return Err(ToolError::api("UNSUPPORTED_IMAGE", "截图字节既不是 PNG 也不是 BMP"));
     }
 
-    let mime = format.content_type().to_owned();
+    Ok(CapturedScreenshot { task_id, request_id, loot_id, bytes, format })
+}
+
+/// `agent_exec` 的截图分支：原图直接内联返回，不做缩放与转码。
+async fn screenshot(api: &SessionApi, agent: &str, timeout: u64) -> Result<ToolOutcome, ToolError> {
+    let captured = capture(api, agent, timeout).await?;
+    let mime = captured.format.content_type().to_owned();
     let payload = json!({
         "agent": agent,
-        "task_id": task_id,
-        "request_id": format!("{request_id:X}"),
-        "loot_id": loot_id,
+        "task_id": captured.task_id,
+        "request_id": format!("{:X}", captured.request_id),
+        "loot_id": captured.loot_id,
         "mime_type": mime,
-        "size_bytes": bytes.len(),
+        "size_bytes": captured.bytes.len(),
     });
-    Ok(ToolOutcome::with_image(payload, mime, &bytes))
+    Ok(ToolOutcome::with_image(payload, mime, &captured.bytes))
 }
 
 /// 轮询任务状态直到 `request_id` 出现。

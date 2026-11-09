@@ -24,7 +24,8 @@ use crate::ai::session::SessionApi;
 use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::{self, ToolContext};
 use crate::ai::types::{
-    AssistantTurn, ChatMessage, MessageBlock, ToolCall, ToolContent, ToolOutcome, content_to_json,
+    AssistantTurn, ChatMessage, MessageBlock, ToolCall, ToolContent, ToolImage, ToolOutcome,
+    content_to_json,
 };
 use crate::ai::{context_bridge, results};
 
@@ -46,6 +47,11 @@ pub struct LoopConfig {
     pub inline_limit_bytes: usize,
     /// `result_read` 默认分页字节数。
     pub result_page_bytes: usize,
+    /// 当前模型是否支持图片输入。
+    ///
+    /// 由 provider 能力矩阵决定：`false` 时 `screen_read` 不把图片塞进
+    /// 上下文，改为存盘并返回路径，避免上游直接拒绝整个请求。
+    pub vision: bool,
     /// run ID，用于结果库归属。
     pub run_id: String,
 }
@@ -59,6 +65,9 @@ impl Default for LoopConfig {
             keep_messages: 4,
             inline_limit_bytes: 16 * 1024,
             result_page_bytes: 16 * 1024,
+            // 默认按不支持视觉处理：宁可取不到图，也不要把图片发给
+            // 明确不接受图片的上游，导致整轮请求失败。
+            vision: false,
             run_id: String::new(),
         }
     }
@@ -149,7 +158,8 @@ pub async fn run_loop(
 ) -> Result<LoopOutcome, LoopError> {
     let definitions = tools::definitions();
     // 工具权限跟随发起者：模型只能使用发起者角色本身具备的能力。
-    let tool_context = ToolContext { operator, role, result_page_bytes: config.result_page_bytes };
+    let tool_context =
+        ToolContext::new(operator, role, config.result_page_bytes).with_vision(config.vision);
     let mut visible_text = String::new();
     // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。
     let mut last_round_text = String::new();
@@ -327,7 +337,27 @@ pub async fn run_loop(
                         )
                         .await;
                     handle.emit_tool_result(&call.id, &call.name, true, content).await;
-                    messages.push(ChatMessage::tool_result(&call.id, model_text, false));
+                    // 读屏结果里带图片：只有 `screen_read` 把图片真正塞回上下文，
+                    // `agent_exec` 的 screenshot 分支仍走纯文本，避免同一张大图
+                    // 在多轮里反复计费。
+                    let images: Vec<ToolImage> = if call.name == tools::TOOL_SCREEN_READ {
+                        outcome
+                            .content
+                            .iter()
+                            .filter_map(|block| match block {
+                                ToolContent::Image { mime_type, data } => Some(ToolImage {
+                                    mime_type: mime_type.clone(),
+                                    data: data.clone(),
+                                }),
+                                ToolContent::Text(_) => None,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    messages.push(ChatMessage::tool_result_with_images(
+                        &call.id, model_text, false, images,
+                    ));
                 }
                 Err(error) => {
                     debug!(tool = %call.name, code = %error.code, "工具调用失败");
@@ -515,10 +545,11 @@ fn describe_messages(messages: &[ChatMessage]) -> Value {
                     MessageBlock::ToolUse { id, name, .. } => {
                         json!({ "type": "tool_use", "id": id, "name": name })
                     }
-                    MessageBlock::ToolResult { tool_use_id, content, is_error } => json!({
+                    MessageBlock::ToolResult { tool_use_id, content, is_error, images } => json!({
                         "type": "tool_result",
                         "tool_use_id": tool_use_id,
                         "chars": content.chars().count(),
+                        "images": images.len(),
                         "is_error": is_error,
                     }),
                 })

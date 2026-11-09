@@ -1,4 +1,4 @@
-//! 团队内部工具集：10 个。
+//! 团队内部工具集：11 个。
 //!
 //! 前 4 个覆盖高频动作：
 //! - [`TOOL_AGENT_EXEC`]：执行命令 / 脚本 / 截图；
@@ -16,11 +16,15 @@
 //!
 //! 第 10 个 [`TOOL_RESULT_READ`] 只读结果库：超长工具结果被外置后，
 //! 模型按页回读原文，避免上下文被一次 `cat` 撑爆。
+//!
+//! 第 11 个 [`TOOL_SCREEN_READ`] 是低频单帧读屏：只取一张缩放后的 JPEG
+//! 供模型「看一眼」，与操作员 30 fps 远程桌面完全分家。
 
 pub mod api;
 pub mod exec;
 pub mod kill;
 pub mod listener;
+pub mod screen;
 pub mod transfer;
 pub mod workspace;
 
@@ -52,6 +56,8 @@ pub const TOOL_WORKSPACE_WRITE: &str = "workspace_write_file";
 pub const TOOL_WORKSPACE_EDIT: &str = "workspace_edit_file";
 /// 工具名：分页回读被外置的大工具结果。
 pub const TOOL_RESULT_READ: &str = "result_read";
+/// 工具名：低频单帧读屏（缩放 + JPEG 压缩）。
+pub const TOOL_SCREEN_READ: &str = "screen_read";
 
 /// 命令长度上限：8192 字符。
 pub const MAX_COMMAND_CHARS: usize = 8192;
@@ -67,6 +73,12 @@ pub const DEFAULT_TRANSFER_TIMEOUT_SECS: u64 = 120;
 pub const POLL_INTERVAL_MS: u64 = 500;
 /// 下载结果小于该值时内联返回 base64；超过则只落盘。
 pub const DEFAULT_INLINE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// 单次 AI run 内允许的 `screen_read` 次数上限。
+///
+/// 读屏是低频动作：正常任务靠 `agent_exec` 拿 stdout，只有明确要求
+/// 「看看屏幕」时才取一帧。20 次足够排查界面问题，又能防止模型陷入
+/// 「截一帧 → 看不清 → 再截一帧」的循环，把上下文和链路都拖垮。
+pub const MAX_SCREEN_READ_PER_RUN: usize = 20;
 
 /// 返回全部内部工具定义。
 pub fn definitions() -> Vec<ToolDefinition> {
@@ -332,6 +344,51 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["result_id"]
             }),
         },
+        ToolDefinition {
+            name: TOOL_SCREEN_READ,
+            description: "低频单帧读屏：抓一张当前屏幕并缩放成 JPEG 返回，供模型「看一眼」界面。默认 scale=0.45、quality=75、整屏；可传 region 只取局部。单 run 最多 20 次，日常请优先用 agent_exec 取 stdout。",
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent": {
+                        "type": ["string", "integer"],
+                        "description": "agent ID，十六进制字符串（可带 0x）或 agent_list 返回的十进制数字"
+                    },
+                    "region": {
+                        "type": "object",
+                        "description": "只截取原图上的一块矩形；不传表示整屏",
+                        "additionalProperties": false,
+                        "properties": {
+                            "x": { "type": "integer", "minimum": 0, "description": "左上角横坐标" },
+                            "y": { "type": "integer", "minimum": 0, "description": "左上角纵坐标" },
+                            "width": { "type": "integer", "minimum": 1, "description": "宽度，像素" },
+                            "height": { "type": "integer", "minimum": 1, "description": "高度，像素" }
+                        },
+                        "required": ["x", "y", "width", "height"]
+                    },
+                    "scale": {
+                        "type": "number",
+                        "minimum": 0.1,
+                        "maximum": 1.0,
+                        "description": "缩放系数，默认 0.45；1.0 保持原尺寸"
+                    },
+                    "quality": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 95,
+                        "description": "JPEG 质量，默认 75"
+                    },
+                    "timeout": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TASK_TIMEOUT_SECS,
+                        "description": "等待截图的秒数，默认 60"
+                    }
+                },
+                "required": ["agent"]
+            }),
+        },
     ]
 }
 
@@ -346,6 +403,36 @@ pub struct ToolContext<'a> {
     pub role: OperatorRole,
     /// `result_read` 默认分页字节数，来自 `AiConfig.result_page_bytes`。
     pub result_page_bytes: usize,
+    /// 本 run 已发生的 `screen_read` 次数。
+    ///
+    /// `call()` 只拿到不可变引用，所以用原子计数；同一个 run 内所有工具
+    /// 调用共享一个 `ToolContext`，计数才能覆盖整个 run 而不是单次调用。
+    pub screen_reads: std::sync::atomic::AtomicUsize,
+    /// 当前模型是否支持图片输入。
+    ///
+    /// `false` 时 `screen_read` 把截图写到工作区并只返回路径，不产生
+    /// 图片内容块。默认 `true`：单测和 MCP 路径没有真实模型，保留完整
+    /// 图片链路便于验证；只有 `run` 循环会按 provider 能力显式覆盖。
+    pub vision: bool,
+}
+
+impl<'a> ToolContext<'a> {
+    /// 新建一份工具上下文，`screen_read` 计数从 0 开始。
+    pub fn new(operator: &'a str, role: OperatorRole, result_page_bytes: usize) -> Self {
+        Self {
+            operator,
+            role,
+            result_page_bytes,
+            screen_reads: std::sync::atomic::AtomicUsize::new(0),
+            vision: true,
+        }
+    }
+
+    /// 覆盖视觉能力开关，返回自身便于链式构造。
+    pub fn with_vision(mut self, vision: bool) -> Self {
+        self.vision = vision;
+        self
+    }
 }
 
 /// 宿主机级工具：直接在 teamserver 所在机器上执行命令或读写文件。
@@ -391,6 +478,11 @@ pub async fn call(
         ));
     }
 
+    // 读屏预算：单 run 超过上限直接拒绝，避免模型陷入反复截图。
+    if name == TOOL_SCREEN_READ {
+        take_screen_budget(context)?;
+    }
+
     match name {
         TOOL_AGENT_EXEC => exec::run(api, args).await,
         TOOL_FILE_TRANSFER => transfer::run(api, args).await,
@@ -402,8 +494,30 @@ pub async fn call(
         TOOL_WORKSPACE_WRITE => workspace::run_write(args).await,
         TOOL_WORKSPACE_EDIT => workspace::run_edit(args).await,
         TOOL_RESULT_READ => super::results::run_read(args, context.result_page_bytes),
+        TOOL_SCREEN_READ => screen::run(api, args, context.vision).await,
         other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
     }
+}
+
+/// 占用一次 `screen_read` 配额；超出上限时回退计数并报错。
+///
+/// 计数在参数校验之前发生：一次注定失败的调用也会消耗一次配额。
+/// 这是有意的取舍——预算的目的是限制「模型反复尝试读屏」这种行为，
+/// 而不是限制成功次数；校验失败同样是一次尝试。
+fn take_screen_budget(context: &ToolContext<'_>) -> Result<(), ToolError> {
+    use std::sync::atomic::Ordering;
+    let used = context.screen_reads.fetch_add(1, Ordering::Relaxed);
+    if used >= MAX_SCREEN_READ_PER_RUN {
+        // 超限后回退计数，避免后续错误统计虚高。
+        context.screen_reads.fetch_sub(1, Ordering::Relaxed);
+        return Err(ToolError::new(
+            "SCREEN_READ_BUDGET_EXCEEDED",
+            format!(
+                "本 run 的 `{TOOL_SCREEN_READ}` 已达上限 {MAX_SCREEN_READ_PER_RUN} 次；读屏是低频动作，请改用 `{TOOL_AGENT_EXEC}` 取 stdout 或 `screenshot` 命令"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// 工具参数读取器。
@@ -468,6 +582,34 @@ impl<'a> Args<'a> {
                 let number = value
                     .as_u64()
                     .ok_or_else(|| ToolError::invalid(format!("参数 `{key}` 必须是非负整数")))?;
+                if number < minimum || number > maximum {
+                    return Err(ToolError::invalid(format!(
+                        "参数 `{key}` 必须在 {minimum}..{maximum} 之间，收到 {number}"
+                    )));
+                }
+                Ok(Some(number))
+            }
+        }
+    }
+
+    /// 可选浮点数，带上下界。
+    ///
+    /// 拒绝 NaN / ±Inf：这类值会让后续尺寸、缩放计算失真，必须在入口挡掉。
+    pub(crate) fn optional_f64(
+        &self,
+        key: &str,
+        minimum: f64,
+        maximum: f64,
+    ) -> Result<Option<f64>, ToolError> {
+        match self.value.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => {
+                let number = value
+                    .as_f64()
+                    .ok_or_else(|| ToolError::invalid(format!("参数 `{key}` 必须是数字")))?;
+                if !number.is_finite() {
+                    return Err(ToolError::invalid(format!("参数 `{key}` 必须是有限数字")));
+                }
                 if number < minimum || number > maximum {
                     return Err(ToolError::invalid(format!(
                         "参数 `{key}` 必须在 {minimum}..{maximum} 之间，收到 {number}"
@@ -567,5 +709,30 @@ mod tests {
         let value = json!({ "agent": "114135542" });
         let args = Args::new(&value);
         assert_eq!(args.agent_id().expect("十进制字符串"), "06CD91F6");
+    }
+
+    /// 第 21 次读屏必须被预算拦下，且超限不会把计数继续抬高。
+    #[test]
+    fn screen_budget_rejects_after_limit() {
+        let context = ToolContext::new("tester", OperatorRole::Admin, 4096);
+        for _ in 0..MAX_SCREEN_READ_PER_RUN {
+            take_screen_budget(&context).expect("上限内应放行");
+        }
+        let error = take_screen_budget(&context).expect_err("第 21 次应被拒绝");
+        assert_eq!(error.code, "SCREEN_READ_BUDGET_EXCEEDED");
+        // 超限分支回退了计数，所以仍停在上限值，而不是 21。
+        assert_eq!(
+            context.screen_reads.load(std::sync::atomic::Ordering::Relaxed),
+            MAX_SCREEN_READ_PER_RUN
+        );
+    }
+
+    /// 默认上下文保留视觉能力（单测 / MCP 路径），可用构造器显式关闭。
+    #[test]
+    fn tool_context_vision_defaults_on_and_can_be_disabled() {
+        let enabled = ToolContext::new("tester", OperatorRole::Admin, 4096);
+        assert!(enabled.vision, "默认应保留图片链路");
+        let disabled = ToolContext::new("tester", OperatorRole::Admin, 4096).with_vision(false);
+        assert!(!disabled.vision, "with_vision(false) 应关闭图片链路");
     }
 }
