@@ -11,6 +11,7 @@ pub mod demon;
 #[cfg(feature = "domain")]
 pub mod domain;
 pub mod error;
+pub mod input;
 pub mod linux_distro;
 #[cfg(feature = "operator")]
 pub mod operator;
