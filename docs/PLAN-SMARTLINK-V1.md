@@ -277,10 +277,11 @@ Linux 全部工作必须在 Ubuntu VM 上做，不能在这台机器上验证。
 8  frame_seq   u32 BE  明文
 12 frag_idx    u16 BE
 14 frag_cnt    u16 BE
-16 payload     ≤1200 B
+16 reserved2   u16    发送端写 0，接收端忽略
+18 payload     ≤1200 B
 ```
 
-前 16 字节**必须明文**：接收端要先读 `agent_id` 才能找到该 agent 的密钥，才能解密 payload。
+包头 18 字节全部**明文**：接收端要先读 `agent_id` 才能找到该 agent 的密钥，才能解密 payload。
 这是设计约束，不是疏漏。
 
 ### 4.1.1 保活与死链判定

@@ -12,7 +12,9 @@
 //! 8  frame_seq  u32    明文
 //! 12 frag_idx   u16
 //! 14 frag_cnt   u16
-//! 16 payload    载荷，≤1200 字节
+//! 16 reserved2  u16    发送端写 0，接收端忽略（把 18 字节头填满，
+//!                     避免未初始化字节被发到线上）
+//! 18 payload    载荷，≤1200 字节
 //! ```
 //!
 //! **前 16 字节必须明文**：接收端拿到一个数据报时还不知道它属于哪个
@@ -29,6 +31,10 @@ use std::ops::Range;
 ///
 /// 拆成常量而不是到处写字面量 18：接收端判断「够不够一个头」和发送端
 /// 预留缓冲区都用它，任何一方改动都会在这里集中暴露。
+///
+/// 布局见模块文档：`0..16` 是路由与分片元数据，`16..18` 是第二段保留位。
+/// 发送端必须把这两字节显式写成 0，否则调用方缓冲区里的残留字节会被
+/// 原样发到线上，构成小范围信息泄露。
 pub const SCREEN_UDP_HEADER_LEN: usize = 18;
 
 /// 单个数据报里载荷的上限，单位字节。
@@ -239,6 +245,9 @@ impl ScreenUdpHeader {
         out[8..12].copy_from_slice(&self.frame_seq.to_be_bytes());
         out[12..14].copy_from_slice(&self.frag_idx.to_be_bytes());
         out[14..16].copy_from_slice(&self.frag_cnt.to_be_bytes());
+        // 16..18 是第二段保留位。必须显式写 0：调用方可能复用未清零的
+        // 缓冲区，漏写就会把栈/堆残留内容发到线上。
+        out[16..18].copy_from_slice(&0u16.to_be_bytes());
         Ok(())
     }
 
@@ -440,6 +449,15 @@ mod tests {
             err,
             ScreenUdpHeaderError::PayloadTooLarge { actual: SCREEN_UDP_MAX_PAYLOAD + 1 }
         );
+    }
+
+    #[test]
+    fn trailing_reserved_bytes_are_zeroed() {
+        // 缓冲区先填 0xFF，模拟调用方复用了未清零的栈/堆内存。
+        // 头写完后 16..18 必须是 0，否则残留字节会被原样发到线上。
+        let mut buf = [0xFFu8; SCREEN_UDP_HEADER_LEN];
+        sample_header().write_to(&mut buf).unwrap();
+        assert_eq!(&buf[16..18], &[0, 0]);
     }
 
     #[test]
