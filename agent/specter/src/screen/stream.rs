@@ -1379,6 +1379,24 @@ impl ScreenStreamer {
         self.send_frames = self.send_frames.saturating_add(1);
     }
 
+    /// 要求下一帧编码为关键帧（IDR），返回是否真正排入请求。
+    ///
+    /// 由 UDP 接收侧触发：对端判定某帧丢失或主动请求时，只有重新编一个
+    /// 关键帧才能让解码器恢复参考链。节流器里已经有在途请求时返回 `false`，
+    /// 避免连续多个 IDR 请求把码率瞬间打爆；此时不发新请求也不会丢画面，
+    /// 因为上一帧关键帧已经在编码管线里。
+    ///
+    /// 注意：这里只置「请求」标志，真正变成关键帧要等下一次 `pump()`
+    /// 从编码器取到码流时；本函数不阻塞、不等待。
+    pub fn force_keyframe(&mut self) -> bool {
+        if self.throttle.force() {
+            self.encoder.request_keyframe();
+            true
+        } else {
+            false
+        }
+    }
+
     /// 当前是否走硬件编码。
     pub fn is_hardware(&self) -> bool {
         self.encoder.is_hardware()

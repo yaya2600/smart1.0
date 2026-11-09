@@ -31,6 +31,7 @@ mod ecdh_loop;
 mod legacy_loop;
 mod pivot_bridge;
 mod screen_bridge;
+mod screen_udp;
 mod working_hours;
 
 /// Running state of a Specter agent session.
@@ -80,6 +81,11 @@ pub struct SpecterAgent {
     /// 连续推流失败次数；达到阈值自动停流，避免日志与 CPU 空转。
     #[cfg(windows)]
     pub(super) screen_error_streak: u32,
+    /// 屏幕 UDP 发端通道；`None` 表示尚未启动推流或 UDP 建链失败（自动退回 2590 回调）。
+    ///
+    /// 生命周期由 `screen_bridge` 持有：2590 启动成功后创建，停止命令或推流管道销毁时置回 `None`。
+    #[cfg(windows)]
+    pub(in crate::agent) screen_udp: Option<screen_udp::ScreenUdpTransport>,
     /// Active ECDH session when `listener_pub_key` is set in config.
     ///
     /// When `Some`, all post-registration traffic uses AES-256-GCM session
@@ -139,6 +145,8 @@ impl SpecterAgent {
             screen_request_id: 0,
             #[cfg(windows)]
             screen_error_streak: 0,
+            #[cfg(windows)]
+            screen_udp: None,
             ecdh_session: None,
         })
     }

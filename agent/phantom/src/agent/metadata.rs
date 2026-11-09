@@ -108,14 +108,8 @@ fn unquote(raw: &str) -> &str {
 /// （第三段补丁号对本项目没有区分价值，忽略）。
 fn parse_version_id(raw: &str) -> (u32, u32) {
     let mut parts = raw.split('.');
-    let major = parts
-        .next()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or(0);
-    let minor = parts
-        .next()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or(0);
+    let major = parts.next().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0);
     (major, minor)
 }
 
@@ -145,9 +139,11 @@ pub(crate) fn parse_os_release(contents: &str) -> (u32, u32, u32) {
 ///
 /// 文件缺失或不可读时返回全 0（未知发行版），不影响 `DEMON_INIT` 其余字段。
 pub(crate) fn distro_identity() -> (u32, u32, u32) {
-    fs::read_to_string("/etc/os-release")
-        .map(|contents| parse_os_release(&contents))
-        .unwrap_or((linux_distro::LINUX_DISTRO_UNKNOWN, 0, 0))
+    fs::read_to_string("/etc/os-release").map(|contents| parse_os_release(&contents)).unwrap_or((
+        linux_distro::LINUX_DISTRO_UNKNOWN,
+        0,
+        0,
+    ))
 }
 pub(crate) fn parent_pid() -> u32 {
     read_trimmed("/proc/self/status")
@@ -296,7 +292,8 @@ mod tests {
 
     #[test]
     fn parse_os_release_debian_12() {
-        let contents = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nVERSION_ID=\"12\"\nID=debian\n";
+        let contents =
+            "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nVERSION_ID=\"12\"\nID=debian\n";
         assert_eq!(parse_os_release(contents), (2, 12, 0));
     }
 
@@ -334,8 +331,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn distro_identity_matches_parse_of_real_file() {
-        let contents = std::fs::read_to_string("/etc/os-release")
-            .expect("Linux 上应当存在 /etc/os-release");
+        let contents =
+            std::fs::read_to_string("/etc/os-release").expect("Linux 上应当存在 /etc/os-release");
         assert_eq!(distro_identity(), parse_os_release(&contents));
     }
 }
