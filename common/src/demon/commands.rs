@@ -151,6 +151,16 @@ protocol_enum! {
         ///
         /// 与截图 2510 不同，2590 不写 SQLite loot，也不广播 LootNew。
         CommandScreenStream = 2590,
+        /// 屏幕输入注入：键盘 / 鼠标事件，走 TCP 控制面。
+        ///
+        /// 与 2590 视频流分开的理由：输入是低频、可靠、必须保序的指令，
+        /// 走 UDP 会让「松开按键」这类关键消息承担额外丢包风险。
+        CommandInput = 2600,
+        /// 剪贴板读写：纯文本按需 get / set，走 TCP 控制面。
+        ///
+        /// v1 只做纯文本，单次 ≤256 KiB；Linux 仅 X11，Wayland 返回
+        /// UNSUPPORTED_PLATFORM。不做自动同步与 PRIMARY 选区。
+        CommandClipboard = 2610,
         CommandPersist = 3000,
         /// 卸载：清理 Specter 持久化、删除自身文件并退出。
         ///
@@ -495,6 +505,31 @@ mod tests {
         let expected = u32::from(DemonCommand::CommandScreenStream).to_string();
         assert_eq!(COMMAND_SCREEN_STREAM_ID, expected);
         assert_eq!(COMMAND_SCREEN_STREAM_ID, "2590");
+    }
+
+    #[test]
+    fn command_input_id_is_2600() {
+        assert_eq!(u32::from(DemonCommand::CommandInput), 2600);
+    }
+
+    #[test]
+    fn command_clipboard_id_is_2610() {
+        assert_eq!(u32::from(DemonCommand::CommandClipboard), 2610);
+    }
+
+    #[test]
+    fn screen_control_command_ids_are_distinct() {
+        let ids = [
+            u32::from(DemonCommand::CommandScreenStream),
+            u32::from(DemonCommand::CommandInput),
+            u32::from(DemonCommand::CommandClipboard),
+        ];
+        // 两两比较：任意两个相等都说明屏幕相关命令号撞车。
+        for (index, left) in ids.iter().enumerate() {
+            for right in &ids[index + 1..] {
+                assert_ne!(left, right, "屏幕相关命令号重复: {left} vs {right}");
+            }
+        }
     }
 
     #[test]
