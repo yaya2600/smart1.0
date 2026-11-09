@@ -31,7 +31,8 @@ pub use knowledge::{
     NewKnowledge,
 };
 pub use memory::{
-    MemoryEntry, MemoryKind, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory,
+    MemoryEntry, MemoryKind, MemoryScope, MemorySource, MemoryStore, MemoryTrust,
+    MemoryWriteOutcome, MergeHint, NewMemory,
 };
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run::{

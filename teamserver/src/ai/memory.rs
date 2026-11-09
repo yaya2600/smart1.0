@@ -14,6 +14,8 @@
 //! 5. **M5 只加列不改旧列**——新增类型、置信度、证据来源与软删除列，
 //!    旧数据按默认值补齐；删除是打墓碑而不是物理删除，30 天内可恢复。
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -53,6 +55,13 @@ const CONTENT_MATCH_WEIGHT: f64 = 1.0;
 const RECENCY_HALF_LIFE_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 /// 指数衰减的底数；半衰期定义决定此处固定为 0.5。
 const RECENCY_DECAY_BASE: f64 = 0.5;
+/// 疑似重复提示阈值：同类型且文本相似度高于该值时只提示、不自动合并。
+///
+/// 阈值刻意定得很高：0.92 只覆盖「几乎逐字相同」的情况，措辞接近但结论
+/// 不同的记录不会被误判，真正需要合并的语义重复交给操作员决定。
+const MERGE_HINT_THRESHOLD: f64 = 0.92;
+/// 相似度按字符二元组（shingle）切分；高阈值下对近重复文本最稳定。
+const SIMILARITY_SHINGLE_CHARS: usize = 2;
 /// 软删除墓碑的保留时长：30 天（毫秒），与取证留存的常用窗口一致。
 const SOFT_DELETE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// 证据来源字段最大字符数；通常是 evidence id 或一句人工说明。
@@ -260,6 +269,27 @@ pub struct NewMemory {
     pub source_run_id: String,
 }
 
+/// 一次写入的结果：落库条目 + 可选的疑似重复提示。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryWriteOutcome {
+    /// 落库后的记忆；发生归一化合并时是旧行更新后的样子。
+    pub entry: MemoryEntry,
+    /// 与已有条目高度相似时的提示；`None` 表示没有发现疑似重复。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_hint: Option<MergeHint>,
+}
+
+/// 疑似重复提示：同类型且相似度超过阈值，只提示、不自动合并。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeHint {
+    /// 疑似重复的已有条目主键，调用方可直接用 `history_of` 或界面跳转核对。
+    pub id: i64,
+    /// 已有条目标题，便于直接展示给操作员或模型。
+    pub title: String,
+    /// 文本相似度 0..1；只用于解释提示强度，不参与任何自动决策。
+    pub similarity: f64,
+}
+
 /// 记忆库读写入口；只持有连接池，可安全跨任务克隆。
 #[derive(Debug, Clone)]
 pub struct MemoryStore {
@@ -273,10 +303,13 @@ impl MemoryStore {
         Self { pool }
     }
 
-    /// 写入一条记忆；同作用域同标题改为更新。
+    /// 写入一条记忆；同作用域同标题（归一化后）改为更新。
     ///
     /// `scope_key` 由调用方给出：run 传 run_id，agent 传 agent_id，
     /// engagement v1 固定传 `"default"`。
+    ///
+    /// 只关心落库结果的调用用这个入口；需要「疑似重复」提示时用
+    /// [`Self::write_with_hint`]。
     ///
     /// # Errors
     ///
@@ -290,6 +323,31 @@ impl MemoryStore {
         source: MemorySource,
         trust: MemoryTrust,
     ) -> Result<MemoryEntry, String> {
+        self.write_with_hint(scope, scope_key, agent_id, entry, source, trust)
+            .await
+            .map(|outcome| outcome.entry)
+    }
+
+    /// 写入一条记忆，并把「疑似重复」提示一并返回。
+    ///
+    /// 去重分两层：
+    /// 1. 归一化标题相同（仅大小写 / 空白 / 句尾标点不同）直接合并进旧行，
+    ///    这是同一句话的不同写法，不算新条目；
+    /// 2. 同类型且文本相似度超过 [`MERGE_HINT_THRESHOLD`] 时**只提示不合并**——
+    ///    两条措辞接近但结论可能相反的记录必须由操作员判断，自动合并会悄悄丢结论。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`Self::write`] 相同。
+    pub async fn write_with_hint(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        agent_id: &str,
+        entry: &NewMemory,
+        source: MemorySource,
+        trust: MemoryTrust,
+    ) -> Result<MemoryWriteOutcome, String> {
         let title = truncate_chars(entry.title.trim(), MAX_MEMORY_TITLE_CHARS);
         let content = truncate_chars(entry.content.trim(), MAX_MEMORY_CONTENT_CHARS);
         if title.is_empty() {
@@ -319,8 +377,8 @@ impl MemoryStore {
 
         // 查重只看「当前有效」条目：墓碑保留 30 天，被取代的旧版本留作历史。
         // 两者都不参与覆盖判定，否则「删掉又写回」会把旧内容悄悄复活。
-        let existing: Option<(i64, String, String, f64, String)> = sqlx::query(
-            "SELECT id, content, kind, confidence, provenance FROM ts_ai_memory \
+        let existing: Option<(i64, String, String, String, f64, String)> = sqlx::query(
+            "SELECT id, title, content, kind, confidence, provenance FROM ts_ai_memory \
              WHERE scope = ? AND scope_key = ? AND title = ? \
                AND deleted_at = 0 AND superseded_by IS NULL LIMIT 1",
         )
@@ -333,6 +391,7 @@ impl MemoryStore {
         .map(|row| {
             Ok::<_, sqlx::Error>((
                 row.try_get::<i64, _>("id")?,
+                row.try_get::<String, _>("title")?,
                 row.try_get::<String, _>("content")?,
                 row.try_get::<String, _>("kind")?,
                 row.try_get::<f64, _>("confidence")?,
@@ -342,16 +401,71 @@ impl MemoryStore {
         .transpose()
         .map_err(|error| error.to_string())?;
 
-        let id = if let Some((old_id, old_content, old_kind, old_confidence, old_provenance)) =
-            existing
+        // 精确标题没命中时按归一化键兜底：只差大小写 / 空白 / 句尾标点的
+        // 「同一句话」不算新条目，合并到旧行，避免库里堆两条近义记录。
+        let existing = match existing {
+            Some(row) => Some(row),
+            None => {
+                let key = normalize_title_key(&title);
+                self.load_scope(scope, scope_key)
+                    .await?
+                    .into_iter()
+                    .find(|candidate| normalize_title_key(&candidate.title) == key)
+                    .map(|candidate| {
+                        (
+                            candidate.id,
+                            candidate.title,
+                            candidate.content,
+                            candidate.kind,
+                            candidate.confidence,
+                            candidate.provenance,
+                        )
+                    })
+            }
+        };
+
+        // 只有新建整行才可能是「同一件事换了个说法」；合并与重写天然不是重复。
+        let mut created_new_row = false;
+        let id = if let Some((
+            old_id,
+            old_title,
+            old_content,
+            old_kind,
+            old_confidence,
+            old_provenance,
+        )) = existing
         {
-            // 判断「同值重写」：内容与结论性字段都没变时，只刷新元数据，
-            // 避免每次重复上报都制造一个空版本。
-            let unchanged = old_content == content
+            if old_title != title {
+                // 归一化键相同但写法不同：认定是同一条语义，原地换标题覆盖，
+                // 不建历史版本——否则每次改个标点都会留下一条空版本。
+                sqlx::query(
+                    "UPDATE ts_ai_memory SET title = ?, content = ?, kind = ?, \
+                     confidence = ?, provenance = ?, agent_id = ?, source = ?, trust = ?, \
+                     source_run_id = ?, updated_at = ?, expires_at = ? WHERE id = ?",
+                )
+                .bind(&title)
+                .bind(&content)
+                .bind(kind)
+                .bind(confidence)
+                .bind(&provenance)
+                .bind(agent_id)
+                .bind(source.as_str())
+                .bind(trust.as_str())
+                .bind(&source_run_id)
+                .bind(now)
+                .bind(expires_at)
+                .bind(old_id)
+                .execute(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                old_id
+            } else if old_content == content
                 && old_kind == kind
                 && (old_confidence - confidence).abs() < f64::EPSILON
-                && old_provenance == provenance;
-            if unchanged {
+                && old_provenance == provenance
+            {
+                // 判断「同值重写」：内容与结论性字段都没变时，只刷新元数据，
+                // 避免每次重复上报都制造一个空版本。
                 sqlx::query(
                     "UPDATE ts_ai_memory SET agent_id = ?, source = ?, trust = ?, \
                      source_run_id = ?, updated_at = ?, expires_at = ? WHERE id = ?",
@@ -428,12 +542,47 @@ impl MemoryStore {
             .execute(&self.pool)
             .await
             .map_err(|error| error.to_string())?;
+            created_new_row = true;
             result.last_insert_rowid()
         };
 
         // 统一淘汰：单个作用域超过上限时删掉最久未更新的条目。
         self.enforce_scope_cap(scope, scope_key).await?;
-        self.load_by_id(id).await?.ok_or_else(|| "记忆写入后回查失败".to_owned())
+        let saved = self.load_by_id(id).await?.ok_or_else(|| "记忆写入后回查失败".to_owned())?;
+        let merge_hint = if created_new_row {
+            self.find_merge_hint(scope, scope_key, &saved).await?
+        } else {
+            None
+        };
+        Ok(MemoryWriteOutcome { entry: saved, merge_hint })
+    }
+
+    /// 在作用域内找与新条目最相似的同类条目，超过阈值时返回提示。
+    ///
+    /// 只返回最相似的一条：提示的目的是让操作员核对，不是自动合并。
+    async fn find_merge_hint(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        saved: &MemoryEntry,
+    ) -> Result<Option<MergeHint>, String> {
+        let text = format!("{}\n{}", saved.title, saved.content);
+        let mut best: Option<MergeHint> = None;
+        for candidate in self.load_scope(scope, scope_key).await? {
+            // 类型不同直接跳过：事实与流程即使文字接近也不是一回事。
+            if candidate.id == saved.id || candidate.kind != saved.kind {
+                continue;
+            }
+            let similarity =
+                text_similarity(&text, &format!("{}\n{}", candidate.title, candidate.content));
+            if similarity <= MERGE_HINT_THRESHOLD {
+                continue;
+            }
+            if best.as_ref().is_none_or(|hint| similarity > hint.similarity) {
+                best = Some(MergeHint { id: candidate.id, title: candidate.title, similarity });
+            }
+        }
+        Ok(best)
     }
 
     /// 按相关度检索当前作用域内的记忆。
@@ -821,6 +970,39 @@ fn normalize_confidence(raw: Option<f64>) -> f64 {
         }
         _ => DEFAULT_MEMORY_CONFIDENCE,
     }
+}
+
+/// 归一化标题键：转小写、去掉所有空白、剥掉句尾标点。
+///
+/// 只做「同一句话的不同写法」这一层归一，不做同义词替换——
+/// 语义判断交给相似度提示，避免把不同结论误合并。
+fn normalize_title_key(title: &str) -> String {
+    /// 句尾标点：中英文标点混用很常见，一并剥掉。
+    const TRAILING_PUNCTUATION: &[char] =
+        &['。', '．', '.', '！', '!', '？', '?', '：', ':', '；', ';', '，', ',', '、'];
+    let lowered: String = title.to_lowercase().chars().filter(|ch| !ch.is_whitespace()).collect();
+    lowered.trim_end_matches(TRAILING_PUNCTUATION).to_owned()
+}
+
+/// 文本相似度：字符二元组（shingle）的 Dice 系数，返回 0..1。
+///
+/// 阈值取得很高，只会命中「几乎逐字相同」的文本，因此不需要词典或分词；
+/// 任一侧不足两个字符时切不出二元组，退回精确相等判断。
+fn text_similarity(left: &str, right: &str) -> f64 {
+    /// 把文本切成去空白后的字符二元组集合。
+    fn shingles(text: &str) -> HashSet<String> {
+        let chars: Vec<char> = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        chars.windows(SIMILARITY_SHINGLE_CHARS).map(|window| window.iter().collect()).collect()
+    }
+    let left_set = shingles(left);
+    let right_set = shingles(right);
+    if left_set.is_empty() || right_set.is_empty() {
+        return if left == right { 1.0 } else { 0.0 };
+    }
+    let shared = left_set.intersection(&right_set).count();
+    let total = left_set.len() + right_set.len();
+    // 两个非空集合的长度和必然大于 0，这里不会除以零。
+    (2.0 * shared as f64) / total as f64
 }
 
 /// 按命中位置计算归一化相似度：标题 > agent_id > 正文。
@@ -1555,5 +1737,136 @@ mod tests {
         assert!(find_sensitive("-----BEGIN OPENSSH PRIVATE KEY-----").is_some());
         assert!(find_sensitive("ghp_abcdefghijklmnop").is_some());
         assert!(find_sensitive("目标主机开放 8080 端口").is_none());
+    }
+    #[tokio::test]
+    async fn normalized_title_merges_variant_spelling() {
+        let store = store().await;
+        let first = store
+            .write(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("目标主机端口", "10.0.1.5 开放 445"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("首次写入应成功");
+        // 只差内部空格与句尾标点：归一化键相同，必须落到同一行。
+        let second = store
+            .write(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry(" 目标 主机端口。", "10.0.1.5 开放 445 与 3389"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("变体写法应合并");
+        assert_eq!(second.id, first.id, "归一化标题相同应复用旧行");
+        assert_eq!(second.title, "目标 主机端口。", "标题应被新写法覆盖");
+        let listed = store.list(MemoryScope::Engagement, "default", 10).await.expect("列表应成功");
+        assert_eq!(listed.len(), 1, "合并后库里只应剩一条");
+        assert!(listed[0].content.contains("3389"), "正文应更新为新内容");
+    }
+
+    #[tokio::test]
+    async fn similar_content_returns_hint_without_merging() {
+        let store = store().await;
+        // 正文刻意写长：相似度按整段文本计算，长正文能让标题差异的影响变小。
+        let body = "10.0.1.5 的 445 端口开放，SMB 版本 3.1.1，匿名登录被拒绝，签名要求开启，\
+SMB1 已禁用；后续可尝试用已获取的普通域账号做只读枚举，核对共享列表与 ACL 配置，\
+并记录每一步的原始回显，便于后续复盘与取证留存；如果只读枚举同样被拒绝，\
+改走凭据喷洒之前必须先确认账号锁定策略，避免把账号锁死影响后续行动";
+        let first = store
+            .write(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("SMB 探测结论", body),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("首次写入应成功");
+        let outcome = store
+            .write_with_hint(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("SMB 复测结论", body),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("第二次写入应成功");
+        // 标题不同、正文逐字相同：只提示不合并，否则两条不同结论会被静默吞掉。
+        let hint = outcome.merge_hint.expect("应该给出疑似重复提示");
+        assert_eq!(hint.id, first.id, "提示应指向已有条目");
+        assert!(hint.similarity > MERGE_HINT_THRESHOLD, "相似度应超过阈值");
+        let listed = store.list(MemoryScope::Engagement, "default", 10).await.expect("列表应成功");
+        assert_eq!(listed.len(), 2, "提示不等于合并，两条都应保留");
+    }
+
+    #[tokio::test]
+    async fn different_kind_never_hints() {
+        let store = store().await;
+        let body = "10.0.1.5 的 445 端口开放，SMB 版本 3.1.1，匿名登录被拒绝，签名要求开启";
+        store
+            .write(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("SMB 事实", body),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("事实写入应成功");
+        let mut procedure = entry("SMB 流程", body);
+        procedure.kind = "procedure".to_owned();
+        let outcome = store
+            .write_with_hint(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &procedure,
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("流程写入应成功");
+        assert!(outcome.merge_hint.is_none(), "类型不同不应提示重复");
+    }
+
+    #[tokio::test]
+    async fn unchanged_rewrite_has_no_hint() {
+        let store = store().await;
+        store
+            .write(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("重复结论", "同一份正文"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("首次写入应成功");
+        let outcome = store
+            .write_with_hint(
+                MemoryScope::Engagement,
+                "default",
+                "",
+                &entry("重复结论", "同一份正文"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("重写应成功");
+        assert!(outcome.merge_hint.is_none(), "同值重写不新建行，不应提示重复");
+        let listed = store.list(MemoryScope::Engagement, "default", 10).await.expect("列表应成功");
+        assert_eq!(listed.len(), 1, "同值重写不应产生第二条");
     }
 }

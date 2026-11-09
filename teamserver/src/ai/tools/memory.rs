@@ -75,7 +75,9 @@ pub async fn run_search(context: &ToolContext<'_>, args: &Value) -> Result<ToolO
 
 /// 执行一次写入。
 ///
-/// 同作用域同标题视为更新：模型反复总结同一件事时不会堆出一串重复条目。
+/// 同作用域同标题（归一化后）视为更新：模型反复总结同一件事时不会堆出一串
+/// 重复条目。完全新建的条目如果与同类旧条目高度相似，只在返回值里附一条
+/// `merge_hint`，由操作员决定要不要合并，工具本身绝不自动合并两条结论。
 pub async fn run_write(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, ToolError> {
     let reader = Args::new(args);
     let scope = read_scope(&reader)?;
@@ -106,14 +108,16 @@ pub async fn run_write(context: &ToolContext<'_>, args: &Value) -> Result<ToolOu
             .map(str::to_owned)
             .unwrap_or_else(|| context.run_id.to_owned()),
     };
-    let saved = store
-        .write(scope, &scope_key, &agent_id, &entry, MemorySource::Tool, trust)
+    let outcome = store
+        .write_with_hint(scope, &scope_key, &agent_id, &entry, MemorySource::Tool, trust)
         .await
         .map_err(|error| ToolError::new(CODE_REJECTED, error))?;
 
     Ok(ToolOutcome::text(json!({
         "written": true,
-        "entry": saved,
+        "entry": outcome.entry,
+        // 疑似重复时回传提示供操作员核对；`null` 表示没有发现。
+        "merge_hint": outcome.merge_hint,
     })))
 }
 
