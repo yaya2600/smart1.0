@@ -29,7 +29,10 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
     D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_ROTATE90,
+    DXGI_MODE_ROTATION_ROTATE270,
+};
 
 use super::dxgi_capture::{CaptureOutcome, DxgiCapture, DxgiCaptureError};
 use super::encoder::ScreenEncoder;
@@ -143,6 +146,129 @@ const BITRATE_CLEAN_WINDOWS_BEFORE_RAISE: u8 = 2;
 /// 重建失败通常是编码器 MFT 初始化失败（设备移除、会话被系统回收），
 /// 每 2 秒重试一次只会刷屏日志且没有成功可能，冷却 10 秒再试。
 const BITRATE_REBUILD_FAILURE_COOLDOWN: Duration = Duration::from_secs(10);
+
+/// NV12 纹理允许的最小边长，单位像素。
+///
+/// NV12 的色度平面宽高是亮度的一半，宽高必须是偶数且不能为 0；
+/// 任何缩放结果都要先夹到这个下限再对齐偶数。
+const MIN_NV12_DIMENSION: u32 = 2;
+
+/// 自适应分辨率的高度下限，单位像素（640）。
+///
+/// 1366x768 降到 640 高之后正文小字已经接近 8px，再低就认不出字了；
+/// 远程操作的价值是「看得清」，不是「压得小」。
+const RESOLUTION_MIN_HEIGHT_PX: u32 = 640;
+
+/// 900p 档位的缩放分子：五分之六 ≈ 0.833（1080p → 900p）。
+const RESOLUTION_P900_NUM: u32 = 5;
+
+/// 900p 档位的缩放分母。
+const RESOLUTION_P900_DEN: u32 = 6;
+
+/// 720p 档位的缩放分子：三分之二 ≈ 0.667（1080p → 720p）。
+const RESOLUTION_P720_NUM: u32 = 2;
+
+/// 720p 档位的缩放分母。
+const RESOLUTION_P720_DEN: u32 = 3;
+
+/// 连续多少个「干净窗口」才允许升分辨率。
+///
+/// 取 6（约 12 秒）比升码率的 2 个窗口保守得多：升分辨率会一次性把
+/// 像素量抬上去 20%~44%，链路余量判断错一次就要重新花十几秒降回来，
+/// 而升码率只动 10%，试错成本低。
+const RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE: u8 = 6;
+
+/// 转换器按新分辨率重建失败后的冷却时间。
+///
+/// 失败原因和码率重建相同（MFT 初始化失败、设备移除）；分辨率重建还多一次
+/// NV12 纹理分配，显存紧张时更容易失败，同样冷却 10 秒避免每窗口重试刷屏。
+const RESOLUTION_REBUILD_FAILURE_COOLDOWN: Duration = Duration::from_secs(10);
+
+/// 自适应分辨率档位。
+///
+/// 只降「输出尺寸」，采集仍是原生桌面纹理：DXGI 复制不能改分辨率，
+/// 缩小由视频处理器在 GPU 内做重采样，不额外拷贝显存。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolutionTier {
+    /// 原生分辨率，不做缩放（默认档位）。
+    Native,
+    /// 约 900p：1080p 桌面输出 900x506 级尺寸，像素量降约 31%。
+    P900,
+    /// 约 720p：最低档位，1080p 桌面输出 720x404 级尺寸，像素量降约 56%。
+    P720,
+}
+
+impl ResolutionTier {
+    /// 档位对应的缩放比例（分子, 分母）。原生档位为 1/1。
+    fn scale_ratio(self) -> (u32, u32) {
+        match self {
+            Self::Native => (1, 1),
+            Self::P900 => (RESOLUTION_P900_NUM, RESOLUTION_P900_DEN),
+            Self::P720 => (RESOLUTION_P720_NUM, RESOLUTION_P720_DEN),
+        }
+    }
+
+    /// 下一档更低的分辨率；已经是最低档时返回 `None`。
+    fn next_lower(self) -> Option<Self> {
+        match self {
+            Self::Native => Some(Self::P900),
+            Self::P900 => Some(Self::P720),
+            Self::P720 => None,
+        }
+    }
+
+    /// 下一档更高的分辨率；已经是原生档时返回 `None`。
+    fn next_higher(self) -> Option<Self> {
+        match self {
+            Self::Native => None,
+            Self::P900 => Some(Self::Native),
+            Self::P720 => Some(Self::P900),
+        }
+    }
+
+    /// 档位名称，只用于日志与调试输出。
+    fn name(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::P900 => "900p",
+            Self::P720 => "720p",
+        }
+    }
+}
+
+/// 把边长对齐到 NV12 要求的偶数，并且不小于 2。
+fn align_nv12_dimension(value: u32) -> u32 {
+    value.max(MIN_NV12_DIMENSION) & !1
+}
+
+/// 按档位计算**旋转后**的输出尺寸（编码器输入）。
+///
+/// `base_width` / `base_height` 必须是旋转后的尺寸：90°/270° 时调用方
+/// 先互换宽高，否则缩放后的画面比例会被拉歪。
+/// 规则：乘档位比例 → 对齐偶数 → 高度不低于可读性下限 → 宽度按比例回算。
+fn scale_dimensions(base_width: u32, base_height: u32, tier: ResolutionTier) -> (u32, u32) {
+    let base_width = align_nv12_dimension(base_width);
+    let base_height = align_nv12_dimension(base_height);
+    let (numerator, denominator) = tier.scale_ratio();
+
+    let mut width = align_nv12_dimension(base_width.saturating_mul(numerator) / denominator);
+    let mut height = align_nv12_dimension(base_height.saturating_mul(numerator) / denominator);
+
+    // 小屏（例如 1366x768）降到 720p 后高度只剩 512，低于可读性下限。
+    // 此时把高度抬回下限，宽度按同一比例回算，保持画面不被拉伸。
+    let min_height = RESOLUTION_MIN_HEIGHT_PX.min(base_height);
+    if height < min_height {
+        height = min_height;
+        width = align_nv12_dimension(base_width.saturating_mul(height) / base_height);
+    }
+
+    (width.clamp(MIN_NV12_DIMENSION, base_width), height.clamp(MIN_NV12_DIMENSION, base_height))
+}
+
+/// 旋转 90°/270° 时，旋转后的宽高与采集纹理互换。
+fn rotation_swaps_dimensions(rotation: DXGI_MODE_ROTATION) -> bool {
+    rotation == DXGI_MODE_ROTATION_ROTATE90 || rotation == DXGI_MODE_ROTATION_ROTATE270
+}
 
 /// 把累计耗时换算成「每帧平均毫秒数」；计数为 0 时返回 0，避免除零。
 fn average_ms(total: Duration, count: u64) -> f64 {
@@ -400,10 +526,12 @@ fn build_components_at_bitrate(
 ) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
     let width = capture.width();
     let height = capture.height();
-    let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, bitrate_bps);
 
     match capture {
         CaptureBackend::Dxgi(_) => {
+            // 先建转换器：90°/270° 时它的输出宽高会与采集纹理互换，
+            // 编码器必须按**转换器输出尺寸**配置，否则 SPS 声明的分辨率
+            // 和 NV12 纹理对不上，接收端解出来是花屏。
             let converter = Nv12Converter::new(
                 capture.device(),
                 capture.context(),
@@ -411,6 +539,12 @@ fn build_components_at_bitrate(
                 height,
                 capture.rotation(),
             )?;
+            let config = MfEncoderConfig::new(
+                converter.width(),
+                converter.height(),
+                DEFAULT_FPS,
+                bitrate_bps,
+            );
             // force_software=true 用于硬件卡死看门狗：跳过硬件枚举。
             let encoder = if force_software {
                 ScreenEncoder::new_software(capture.device(), capture.context(), config)?
@@ -421,6 +555,7 @@ fn build_components_at_bitrate(
         }
         // WGC 和 GDI 的像素最终都在 CPU 内存里，走同一条转换与软件编码链路。
         CaptureBackend::Wgc(_) | CaptureBackend::Gdi(_) => {
+            let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, bitrate_bps);
             let converter = Nv12CpuConverter::new(width, height)?;
             let encoder = ScreenEncoder::new_software(capture.device(), capture.context(), config)?;
             Ok((FrameConverter::Cpu(converter), encoder))
@@ -696,6 +831,12 @@ pub struct ScreenStreamer {
     /// TCP/2590 回调路径没有发送失败计数，无法区分「链路空闲」与
     /// 「根本没有测点」；没有测点时必须关闭自适应，否则会盲目升到上限。
     transport_signal_available: bool,
+    /// 当前自适应分辨率档位；只对 DXGI 采集生效。
+    current_resolution_tier: ResolutionTier,
+    /// 上一次分辨率评估时刻；与码率评估共用同一个 2 秒节拍。
+    last_resolution_eval: Instant,
+    /// 连续「干净窗口」计数，升分辨率需要攒够 6 个。
+    resolution_clean_windows: u8,
 }
 
 /// 一个码率评估窗口内的压力指标。
@@ -819,6 +960,10 @@ impl ScreenStreamer {
             bitrate_clean_windows: 0,
             // 首拍还没有收到 UDP 压力信号；`note_transport_pressure` 会刷新。
             transport_signal_available: false,
+            // 自适应分辨率从原生档位起步，第一次评估至少在 2 秒之后。
+            current_resolution_tier: ResolutionTier::Native,
+            last_resolution_eval: now,
+            resolution_clean_windows: 0,
         })
     }
 
@@ -876,10 +1021,11 @@ impl ScreenStreamer {
             return Ok(Vec::new());
         }
 
-        // 自适应码率：根据上一个窗口的发送失败/丢帧/背压情况升降码率。
-        // 码率只能在编码器创建时写入（部分驱动在 SetOutputType 后就固化），
-        // 所以真正变更时走「只重建编码器」而不是每拍调参。
-        self.evaluate_bitrate_if_due();
+        // 自适应码率与分辨率：根据上一个窗口的发送失败/丢帧/背压情况
+        // 先决定是否降分辨率，再决定是否升降码率。码率与分辨率都只能在
+        // 编码器/转换器创建时写入，所以真正变更时走「重建对应组件」，
+        // 而不是每拍调参。
+        self.evaluate_adaptation_if_due();
 
         // 周期兜底：接收端可能因为丢包长期缺少参考帧，每 5 秒补一个 IDR。
         if self.throttle.request(now_us, ScreenKeyframeCause::PeriodicFallback) {
@@ -1359,15 +1505,22 @@ impl ScreenStreamer {
         Ok(())
     }
 
-    /// 按窗口压力评估并应用自适应码率。
+    /// 每个评估窗口同时决策「分辨率」与「码率」。
     ///
     /// 只在 UDP 通道提供发送失败测点时启用；窗口指标来自累计计数的差值，
-    /// 所以码率变更后不需要清零累计值，只需要把评估基准前移。
-    fn evaluate_bitrate_if_due(&mut self) {
+    /// 所以重建后不需要清零累计值，只需要把评估基准前移。
+    /// 顺序固定：先降分辨率（像素量一次降 20%~40%，比调码率更直接），
+    /// 再在**新分辨率下**决定码率。分辨率重建成功后本窗口不再评估码率——
+    /// 新编码器的码控还没跑过任何数据，立刻再调只会白重建一次。
+    fn evaluate_adaptation_if_due(&mut self) {
         if !self.transport_signal_available {
             return;
         }
-        if self.last_bitrate_eval.elapsed() < BITRATE_EVAL_INTERVAL {
+        // 码率与分辨率共用同一个 2 秒节拍，不额外起定时器；
+        // 两个时刻都读一次，避免其中一个成为「只写不读」的死字段。
+        let bitrate_due = self.last_bitrate_eval.elapsed() >= BITRATE_EVAL_INTERVAL;
+        let resolution_due = self.last_resolution_eval.elapsed() >= BITRATE_EVAL_INTERVAL;
+        if !bitrate_due && !resolution_due {
             return;
         }
 
@@ -1384,12 +1537,52 @@ impl ScreenStreamer {
         self.last_bitrate_send_failures = self.transport_send_failures;
         self.last_bitrate_dropped_frames = stats.dropped_frames;
         self.last_bitrate_skips = self.backpressure_skips;
-        self.last_bitrate_eval = Instant::now();
+        let now = Instant::now();
+        self.last_bitrate_eval = now;
+        self.last_resolution_eval = now;
 
+        // 两个 clean 计数用同一个窗口更新，各自的门槛互不影响。
         if window.is_pressured() || !window.is_clean() {
             self.bitrate_clean_windows = 0;
+            self.resolution_clean_windows = 0;
         } else {
             self.bitrate_clean_windows = self.bitrate_clean_windows.saturating_add(1);
+            self.resolution_clean_windows = self.resolution_clean_windows.saturating_add(1);
+        }
+
+        // 分辨率优先：只有码率已经压到下限仍压不住，才值得牺牲清晰度。
+        let at_min_bitrate = self.current_bitrate_bps <= SCREEN_MIN_BITRATE_BPS;
+        if let Some(tier) = Self::plan_resolution_change(
+            self.current_resolution_tier,
+            window,
+            self.resolution_clean_windows,
+            at_min_bitrate,
+        ) {
+            match self.rebuild_converter_at_resolution(tier) {
+                Ok(()) => {
+                    // 新分辨率下链路稳不稳要重新观察：降档后立刻反弹、
+                    // 升档后才发现撑不住，都靠这两个计数重新累积。
+                    self.bitrate_clean_windows = 0;
+                    self.resolution_clean_windows = 0;
+                    self.last_bitrate_eval = now;
+                    self.last_resolution_eval = now;
+                    return;
+                }
+                Err(error) => {
+                    // 与码率重建同样的冷却手段：把评估时刻推到未来，
+                    // `elapsed()` 对未来时刻饱和为 0，冷却期内直接提前返回。
+                    let retry_at = now + RESOLUTION_REBUILD_FAILURE_COOLDOWN;
+                    self.last_bitrate_eval = retry_at;
+                    self.last_resolution_eval = retry_at;
+                    warn!(
+                        error = %error,
+                        tier = tier.name(),
+                        cooldown_secs = RESOLUTION_REBUILD_FAILURE_COOLDOWN.as_secs(),
+                        "自适应分辨率重建失败，保持当前档位并进入冷却"
+                    );
+                    return;
+                }
+            }
         }
 
         let Some(next_bps) =
@@ -1416,6 +1609,93 @@ impl ScreenStreamer {
                 );
             }
         }
+    }
+
+    /// 纯函数形式的分辨率决策：便于脱离 DXGI/MF 做单元测试。
+    ///
+    /// 降档条件：本窗口有压力且码率已在下限——先牺牲码率保流畅，
+    /// 码率救不回来才牺牲清晰度。升档条件：连续
+    /// `RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE` 个干净窗口，且码率还有
+    /// 余量（不在下限），否则升回来会立刻因为带宽不足再降下去。
+    fn plan_resolution_change(
+        current: ResolutionTier,
+        window: BitrateWindow,
+        clean_windows: u8,
+        at_min_bitrate: bool,
+    ) -> Option<ResolutionTier> {
+        if window.is_pressured() && at_min_bitrate {
+            return current.next_lower();
+        }
+        if window.is_clean()
+            && clean_windows >= RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE
+            && !at_min_bitrate
+        {
+            return current.next_higher();
+        }
+        None
+    }
+
+    /// 按目标档位重建转换器与编码器（只对 DXGI 生效）。
+    ///
+    /// 采集器与桌面纹理不动，缩放由 NV12 转换器里的视频处理器在 GPU 内
+    /// 重采样完成，因此不需要重绑 `IDXGIOutputDuplication`。WGC/GDI 是
+    /// CPU 路径，这类虚拟机上链路瓶颈通常不是带宽，缩分辨率只会多占
+    /// 一次 CPU 重采样，保持原尺寸即可。
+    fn rebuild_converter_at_resolution(
+        &mut self,
+        tier: ResolutionTier,
+    ) -> Result<(), ScreenStreamError> {
+        if !matches!(self.capture, CaptureBackend::Dxgi(_)) {
+            debug!("CPU 采集路径不支持自适应分辨率，保持原尺寸");
+            return Ok(());
+        }
+
+        let capture_width = self.capture.width();
+        let capture_height = self.capture.height();
+        // 90°/270° 时转换器输出宽高与桌面纹理互换，缩放基准必须先换成
+        // 旋转后的尺寸，否则画面比例会被二次拉伸。
+        let (base_width, base_height) = if rotation_swaps_dimensions(self.capture.rotation()) {
+            (capture_height, capture_width)
+        } else {
+            (capture_width, capture_height)
+        };
+        let (width, height) = scale_dimensions(base_width, base_height, tier);
+
+        let converter = Nv12Converter::new_scaled(
+            self.capture.device(),
+            self.capture.context(),
+            capture_width,
+            capture_height,
+            self.capture.rotation(),
+            width,
+            height,
+        )?;
+        // 已经在软件编码的链路上继续保持软件编码，别把踩过的硬件兼容
+        // 问题带回来；硬件链路上缩小分辨率不影响硬件编码可用性。
+        let use_hardware = self.encoder.is_hardware();
+        let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, self.current_bitrate_bps);
+        let mut encoder = if use_hardware {
+            ScreenEncoder::new(self.capture.device(), self.capture.context(), config)?
+        } else {
+            ScreenEncoder::new_software(self.capture.device(), self.capture.context(), config)?
+        };
+        encoder.request_keyframe();
+
+        self.converter = FrameConverter::Gpu(converter);
+        self.encoder = encoder;
+        self.current_resolution_tier = tier;
+        // 尺寸变了，旧参考链与待发队列全部作废，由 IDR 重建。
+        self.reset_after_session_resume();
+        // 队列已重建，累计丢帧基准同步归零，否则下一窗口量不出压力。
+        self.last_bitrate_dropped_frames = 0;
+        info!(
+            tier = tier.name(),
+            width,
+            height,
+            hardware = self.encoder.is_hardware(),
+            "屏幕流已按新分辨率重建转换器/编码器"
+        );
+        Ok(())
     }
 
     /// 纯函数形式的码率决策：便于脱离 DXGI/MF 做单元测试。
@@ -1614,8 +1894,9 @@ impl ScreenStreamer {
             converter = self.converter.kind(),
             hardware = self.encoder.is_hardware(),
             encoder = self.encoder.encoder_name(),
-            // 当前自适应码率：掉帧/延迟异常时先看它是否已降到下限。
+            // 当前自适应码率与分辨率：掉帧/延迟异常时先看两者是否已降到最低。
             bitrate_bps = self.current_bitrate_bps,
+            resolution = self.current_resolution_tier.name(),
             submitted = self.submitted_frames,
             encoded = self.emitted_packets,
             delivered = stats.delivered_frames,
@@ -1801,6 +2082,7 @@ impl std::fmt::Debug for ScreenStreamer {
             .field("height", &self.converter.height())
             .field("hardware", &self.encoder.is_hardware())
             .field("encoder", &self.encoder.encoder_name())
+            .field("resolution", &self.current_resolution_tier.name())
             .finish()
     }
 }
@@ -1887,6 +2169,8 @@ impl ScreenStreamError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 180° 只在旋转测试里用；放在此处避免 lib 构建出现未使用导入告警。
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION_ROTATE180;
 
     /// 构造一段假码流，只验证字段映射，不碰 DXGI。
     fn sample_packet(keyframe: bool) -> EncodedPacket {
@@ -2008,6 +2292,149 @@ mod tests {
             ScreenStreamer::plan_bitrate_change(SCREEN_MAX_BITRATE_BPS, clean_window(), 2),
             None
         );
+    }
+
+    /// 构造一个有压力的窗口（发送失败达到背压阈值）。
+    fn pressure_window() -> BitrateWindow {
+        BitrateWindow {
+            send_failures: SEND_FAILURE_BACKPRESSURE_DATAGRAMS,
+            dropped_frames: 0,
+            backpressure_skips: 0,
+        }
+    }
+
+    /// 码率已在下限且有压力：降一档分辨率。
+    #[test]
+    fn resolution_lowers_when_pressured_at_min_bitrate() {
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change(
+                ResolutionTier::Native,
+                pressure_window(),
+                0,
+                true
+            ),
+            Some(ResolutionTier::P900)
+        );
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change(
+                ResolutionTier::P900,
+                pressure_window(),
+                0,
+                true
+            ),
+            Some(ResolutionTier::P720)
+        );
+    }
+
+    /// 已经在最低档：再降没有档位可去，必须返回 None 而不是死循环。
+    #[test]
+    fn resolution_never_drops_below_lowest_tier() {
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change(
+                ResolutionTier::P720,
+                pressure_window(),
+                0,
+                true
+            ),
+            None
+        );
+    }
+
+    /// 升分辨率必须连续攒够 6 个干净窗口，第 5 个仍然不动。
+    #[test]
+    fn resolution_raise_requires_six_clean_windows() {
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change(
+                ResolutionTier::P720,
+                clean_window(),
+                RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE - 1,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change(
+                ResolutionTier::P720,
+                clean_window(),
+                RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE,
+                false
+            ),
+            Some(ResolutionTier::P900)
+        );
+        // 已到原生档位时升档无处可去。
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change(
+                ResolutionTier::Native,
+                clean_window(),
+                RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE,
+                false
+            ),
+            None
+        );
+    }
+
+    /// 中性窗口（有失败但未达阈值）既不算压力也不算干净，不升不降。
+    #[test]
+    fn resolution_holds_on_neutral_window() {
+        let neutral = BitrateWindow {
+            send_failures: SEND_FAILURE_BACKPRESSURE_DATAGRAMS - 1,
+            dropped_frames: 0,
+            backpressure_skips: 0,
+        };
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change(
+                ResolutionTier::Native,
+                neutral,
+                RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE,
+                true
+            ),
+            None
+        );
+    }
+
+    /// 码率还有下降余量时不动分辨率：先让码率去扛压力。
+    #[test]
+    fn resolution_does_not_drop_when_bitrate_has_headroom() {
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change(
+                ResolutionTier::Native,
+                pressure_window(),
+                0,
+                false
+            ),
+            None
+        );
+    }
+
+    /// 缩放结果必须对齐偶数、夹在合理范围，并且不低于可读性下限。
+    #[test]
+    fn resolution_scaled_dimensions_stay_even_and_clamped() {
+        // 1080p 标准比例。
+        assert_eq!(scale_dimensions(1920, 1080, ResolutionTier::Native), (1920, 1080));
+        assert_eq!(scale_dimensions(1920, 1080, ResolutionTier::P900), (1600, 900));
+        assert_eq!(scale_dimensions(1920, 1080, ResolutionTier::P720), (1280, 720));
+
+        // 奇数输入先对齐偶数，不能把 NV12 的色度平面切断。
+        let (odd_width, odd_height) = scale_dimensions(1367, 769, ResolutionTier::Native);
+        assert_eq!((odd_width, odd_height), (1366, 768));
+        assert_eq!(odd_width % 2, 0);
+        assert_eq!(odd_height % 2, 0);
+
+        // 小屏（1366x768）降到 720p 后高度只剩 512，必须抬回 640，
+        // 宽度按同一比例回算，避免画面被垂直拉伸。
+        let (small_width, small_height) = scale_dimensions(1366, 768, ResolutionTier::P720);
+        assert_eq!(small_height, RESOLUTION_MIN_HEIGHT_PX);
+        assert_eq!(small_width, 1138);
+        assert_eq!(small_width % 2, 0);
+    }
+
+    /// 90°/270° 旋转会让宽高互换，缩放前必须先换基准尺寸。
+    #[test]
+    fn resolution_rotation_swaps_dimensions_only_for_quarter_turns() {
+        assert!(rotation_swaps_dimensions(DXGI_MODE_ROTATION_ROTATE90));
+        assert!(rotation_swaps_dimensions(DXGI_MODE_ROTATION_ROTATE270));
+        assert!(!rotation_swaps_dimensions(DXGI_MODE_ROTATION_IDENTITY));
+        assert!(!rotation_swaps_dimensions(DXGI_MODE_ROTATION_ROTATE180));
     }
 
     /// 会话不可用必须被识别为可恢复，避免误触发 agent 的停流阈值。

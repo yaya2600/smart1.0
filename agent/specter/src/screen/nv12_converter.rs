@@ -122,6 +122,15 @@ pub enum Nv12ConverterError {
         height: u32,
     },
 
+    /// 请求的输出尺寸非法（为 0 或奇数），缩放后无法创建 NV12 纹理。
+    #[error("转换输出尺寸非法：{width}x{height}（NV12 要求宽高为偶数且非 0）")]
+    InvalidOutputDimensions {
+        /// 输出宽度，单位像素。
+        width: u32,
+        /// 输出高度，单位像素。
+        height: u32,
+    },
+
     /// 显示器旋转角度无法映射到 D3D11 的旋转枚举。
     #[error("不支持的显示器旋转值：{rotation}")]
     RotationUnsupported {
@@ -231,7 +240,7 @@ pub struct Nv12Converter {
 }
 
 impl Nv12Converter {
-    /// 用采集器的设备创建转换器。
+    /// 用采集器的设备创建转换器（输出尺寸 = 旋转后的原始尺寸）。
     ///
     /// `width` / `height` 是桌面纹理的尺寸；`rotation` 取自
     /// `DXGI_OUTDUPL_DESC.Rotation`（见 [`crate::screen::DxgiCapture::rotation`]）。
@@ -243,14 +252,44 @@ impl Nv12Converter {
         height: u32,
         rotation: DXGI_MODE_ROTATION,
     ) -> Result<Self, Nv12ConverterError> {
+        // 原生档位：先按旋转方向互换宽高，再交给带缩放的通用构造函数。
+        let (_, swaps_dimensions) = rotation_plan(rotation)?;
+        let (output_width, output_height) =
+            if swaps_dimensions { (height, width) } else { (width, height) };
+        Self::new_scaled(device, context, width, height, rotation, output_width, output_height)
+    }
+
+    /// 创建带缩放的转换器：输入是桌面纹理尺寸，输出是编码器输入尺寸。
+    ///
+    /// `output_width` / `output_height` 必须是**旋转后**方向的尺寸（调用方
+    /// 先判断 90°/270° 是否需要互换宽高），由视频处理器的缩放能力完成
+    /// 重采样，不额外占用显存或 CPU。自适应分辨率降低档位时调用。
+    pub fn new_scaled(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        width: u32,
+        height: u32,
+        rotation: DXGI_MODE_ROTATION,
+        output_width: u32,
+        output_height: u32,
+    ) -> Result<Self, Nv12ConverterError> {
         if width == 0 || height == 0 || width % NV12_ALIGNMENT != 0 || height % NV12_ALIGNMENT != 0
         {
             return Err(Nv12ConverterError::InvalidDimensions { width, height });
         }
+        // 输出尺寸同样受 NV12 约束：0 或奇数会让输出纹理创建失败。
+        if output_width == 0
+            || output_height == 0
+            || output_width % NV12_ALIGNMENT != 0
+            || output_height % NV12_ALIGNMENT != 0
+        {
+            return Err(Nv12ConverterError::InvalidOutputDimensions {
+                width: output_width,
+                height: output_height,
+            });
+        }
 
         let (processor_rotation, swaps_dimensions) = rotation_plan(rotation)?;
-        let (output_width, output_height) =
-            if swaps_dimensions { (height, width) } else { (width, height) };
 
         // SAFETY: 设备与上下文由调用方保证有效；接口转换只做 QueryInterface。
         unsafe {
