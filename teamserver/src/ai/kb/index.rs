@@ -5,13 +5,16 @@
 //! 2. [`index_source`] 按计划写库，单文件失败隔离，不阻断其余文件；
 //! 3. [`super::status::knowledge_status`] 读回状态供 UI/工具展示。
 //!
-//! 增量判定依据 `docs/AI-KNOWLEDGE-PLAN.md` §5.4：先比 `mtime + 字节数`，
-//! 相同即视为未变（省掉哈希与读盘）；不同再算 `sha256` 与库里 `content_hash`
-//! 比较，最终得出 新增 / 更新 / 未变 / 删除。切片首版统一走 60 行窗口 +
-//! 10 行重叠，符号级切片留给后续迭代。
+//! 增量判定依据 `docs/AI-KNOWLEDGE-PLAN.md` §5.4：`revision` 变化时先用
+//! `git diff --name-status` 加未跟踪清单收窄候选面，git 明确没动过的文件直接
+//! 沿用旧哈希；其余文件先比 `mtime + 字节数`，相同即视为未变（省掉哈希与读盘），
+//! 不同再算 `sha256` 与库里 `content_hash` 比较，最终得出 新增 / 更新 / 未变 / 删除。
+//! 非 git 目录或 git 命令失败退回纯 `mtime + 字节数 + 哈希`。切片首版统一走
+//! 60 行窗口 + 10 行重叠，符号级切片留给后续迭代。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
@@ -140,6 +143,54 @@ pub fn load_gitignore(root: &Path) -> IgnoreRules {
     rules
 }
 
+/// 相对上一版索引后改动过的文件清单（含未提交的工作区修改）；删除项仍由磁盘遍历判定。
+///
+/// 比对基准是工作区而不是 `HEAD`：索引收录的是磁盘内容，未提交的改动也必须算变化。
+/// 重命名按「删除 + 新增」处理（`--no-renames`），与 `docs/AI-KNOWLEDGE-PLAN.md` §5.4 一致。
+/// 命令失败（非 git 目录、浅克隆缺旧 commit 等）返回 `None`，调用方退回全量
+/// `mtime + 字节数 + 哈希` 判定，只记一条 warn，不阻断索引。
+fn git_touched_paths(root: &Path, from: &str) -> Option<BTreeSet<String>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["diff", "--name-status", "-z", "--no-renames", "--relative", from])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        tracing::warn!(from, "git 增量比对失败，退回 mtime+哈希判定");
+        return None;
+    }
+    let mut touched = parse_name_status(&output.stdout);
+    // 未跟踪文件不会出现在 `git diff` 里，但同样可能被改过：一律并入
+    // 「必须重算哈希」名单，避免把改过的未跟踪文件误判成未变化。
+    if let Ok(listing) = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "--others", "--exclude-standard", "-z"])
+        .output()
+        && listing.status.success()
+    {
+        for path in listing.stdout.split(|byte| *byte == 0).filter(|part| !part.is_empty()) {
+            touched.insert(String::from_utf8_lossy(path).replace('\\', "/"));
+        }
+    }
+    Some(touched)
+}
+
+/// 解析 `git diff --name-status -z` 的输出：`状态\0路径\0` 成对出现，只收新增/修改。
+fn parse_name_status(raw: &[u8]) -> BTreeSet<String> {
+    let mut touched = BTreeSet::new();
+    let mut parts = raw.split(|byte| *byte == 0).filter(|part| !part.is_empty());
+    while let (Some(status), Some(path)) = (parts.next(), parts.next()) {
+        // D 是删除，交给磁盘遍历处理；A/M/T 等都要重新读内容。
+        if status.first() == Some(&b'D') {
+            continue;
+        }
+        touched.insert(String::from_utf8_lossy(path).replace('\\', "/"));
+    }
+    touched
+}
+
 /// 文件相对上一次索引的变化类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -251,12 +302,26 @@ pub async fn scan_source(
     // 关闭闭包前留一份旧路径集合：闭包会拿走整个 previous 做增量比对。
     let known_paths: BTreeSet<String> = previous.keys().cloned().collect();
     let revision = revision.map(str::to_string).or_else(|| detect_git_revision(&root));
+    // 库里上一版 revision：存在且与当前不同才值得起 git 子进程；否则走原有 stat 快路径。
+    let previous_revision: Option<String> =
+        sqlx::query_scalar("SELECT revision FROM kb_source WHERE id = ?")
+            .bind(source_id)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
     let scan_root = root.clone();
     // 忽略规则在扫描前一次性读入，闭包里只做内存匹配。
     let ignore = load_gitignore(&root);
-    let scanned = tokio::task::spawn_blocking(move || walk_tree(&scan_root, &previous, &ignore))
-        .await
-        .map_err(|error| KnowledgeError::Schema(format!("扫描任务异常: {error}")))?;
+    let target_revision = revision.clone();
+    let scanned = tokio::task::spawn_blocking(move || {
+        let delta = match (previous_revision.as_deref(), target_revision.as_deref()) {
+            (Some(from), Some(to)) if from != to => git_touched_paths(&scan_root, from),
+            _ => None,
+        };
+        walk_tree(&scan_root, &previous, &ignore, delta.as_ref())
+    })
+    .await
+    .map_err(|error| KnowledgeError::Schema(format!("扫描任务异常: {error}")))?;
     let WalkOutput { changes, skipped, failures, seen } = scanned;
     let mut changes = changes;
     for path in &known_paths {
@@ -546,6 +611,7 @@ fn walk_tree(
     root: &Path,
     previous: &BTreeMap<String, PreviousDocument>,
     ignore: &IgnoreRules,
+    delta: Option<&BTreeSet<String>>,
 ) -> WalkOutput {
     let mut output = WalkOutput {
         changes: Vec::new(),
@@ -642,8 +708,25 @@ fn walk_tree(
                 .map(|value| value.as_secs() as i64)
                 .unwrap_or(0);
             let previous_entry = previous.get(&rel);
-            let quick_same =
-                previous_entry.is_some_and(|old| old.mtime == mtime && old.bytes == size as i64);
+            // git 明确说没动过的老文件：直接沿用旧哈希，省掉一次读盘与 SHA-256。
+            if let (Some(touched), Some(old)) = (delta, previous_entry)
+                && !touched.contains(&rel)
+            {
+                output.seen.insert(rel.clone());
+                output.changes.push(FileChange {
+                    path: rel,
+                    kind: ChangeKind::Unchanged,
+                    lang: language_of(&extension),
+                    bytes: size,
+                    mtime,
+                    content_hash: old.hash.clone(),
+                });
+                continue;
+            }
+            // git 点名改过的文件必须重算哈希：mtime+size 相同并不代表内容没变。
+            let forced = delta.is_some_and(|touched| touched.contains(&rel));
+            let quick_same = !forced
+                && previous_entry.is_some_and(|old| old.mtime == mtime && old.bytes == size as i64);
             let (kind, hash) = if quick_same {
                 (
                     ChangeKind::Unchanged,
@@ -1024,5 +1107,93 @@ mod tests {
         // 扩展名白名单先判：非白名单文件仍记 `extension`，不会因为 `.gitignore` 改口。
         assert!(skipped.contains(&("debug.log", "extension")));
         assert!(skipped.contains(&("src/notes.txt", "extension")));
+    }
+
+    /// `git diff --name-status -z` 解析：只收新增/修改，删除项留给磁盘遍历。
+    #[test]
+    fn parses_name_status_output() {
+        let touched = parse_name_status(b"A\0src/a.rs\0M\0src/b.rs\0D\0old.rs\0T\0src/c.rs\0");
+        let paths: Vec<&str> = touched.iter().map(String::as_str).collect();
+        assert_eq!(paths, vec!["src/a.rs", "src/b.rs", "src/c.rs"]);
+    }
+
+    /// 非 git 目录：增量比对返回 `None`，扫描照常（revision 为空，走 stat 快路径）。
+    #[tokio::test]
+    async fn git_delta_falls_back_outside_repository() {
+        let root_dir = tempfile::tempdir().expect("仓库目录");
+        let root = root_dir.path();
+        write_file(root, "src/a.rs", "fn a() {}\n");
+        assert!(git_touched_paths(root, "HEAD").is_none());
+        let (_store, plan, _dir) = store_and_plan("repo:nogit", root).await;
+        assert_eq!(plan.changes.len(), 1);
+        assert_eq!(plan.changes[0].kind, ChangeKind::Added);
+    }
+
+    /// revision 变化时 git 增量点名改过的文件必须重算哈希：
+    /// 即使 `mtime` 与字节数都被做回原值，也不能当成未变。
+    #[tokio::test]
+    async fn git_delta_forces_hash_for_touched_file() {
+        let root_dir = tempfile::tempdir().expect("仓库目录");
+        let root = root_dir.path();
+        run_git(root, &["init", "--quiet"]);
+        write_file(root, "src/a.rs", "fn a() {}\n");
+        write_file(root, "src/b.rs", "fn bbb() {}\n");
+        run_git(root, &["add", "-A"]);
+        run_git(root, &["commit", "--quiet", "-m", "init"]);
+
+        let (store, plan, _dir) = store_and_plan("repo:delta", root).await;
+        assert_eq!(plan.changes.iter().filter(|item| item.kind == ChangeKind::Added).count(), 2);
+        assert_eq!(index_source(&store, &plan).await.expect("首次索引").added, 2);
+
+        // 等长改写 + 把 mtime 写回原值：stat 快路径会认为「没变」，只有 git 增量能识破。
+        let target = root.join("src/b.rs");
+        let original_mtime =
+            std::fs::metadata(&target).expect("读元数据").modified().expect("mtime");
+        write_file(root, "src/b.rs", "fn baz() {}\n");
+        let handle = std::fs::OpenOptions::new().write(true).open(&target).expect("打开文件");
+        handle
+            .set_times(std::fs::FileTimes::new().set_modified(original_mtime))
+            .expect("写回 mtime");
+        run_git(root, &["commit", "--quiet", "-am", "tweak"]);
+
+        let rescanned = scan_source(store.pool(), "repo:delta", root, None).await.expect("再扫");
+        let updated: Vec<&str> = rescanned
+            .changes
+            .iter()
+            .filter(|item| item.kind == ChangeKind::Updated)
+            .map(|item| item.path.as_str())
+            .collect();
+        assert_eq!(updated, vec!["src/b.rs"]);
+        let unchanged: Vec<&str> = rescanned
+            .changes
+            .iter()
+            .filter(|item| item.kind == ChangeKind::Unchanged)
+            .map(|item| item.path.as_str())
+            .collect();
+        assert_eq!(unchanged, vec!["src/a.rs"]);
+        assert_eq!(index_source(&store, &rescanned).await.expect("二次索引").updated, 1);
+    }
+
+    /// 跑一条 git 子进程并断言成功；统一固定身份与签名设置，避免受全局配置影响。
+    fn run_git(root: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=kb-test",
+                "-c",
+                "user.email=kb-test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("启动 git");
+        assert!(
+            output.status.success(),
+            "git {args:?} 失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
