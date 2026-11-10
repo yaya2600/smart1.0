@@ -42,6 +42,17 @@ const AWS_TEST_SUFFIX: &str = "ABCDEFGHIJKLMNOP";
 /// 凭据测试值；仅用于验收。
 const CREDENTIAL_TEST_VALUE: &str = "Sup3rSecretValue";
 
+/// DOCX 正文里的唯一词。
+const TERM_DOCX: &str = "zzdocxalpha";
+/// DOCX 表格里的唯一词。
+const TERM_DOCX_TABLE: &str = "zzdocxtable";
+/// PDF 第一页里的唯一词。
+const TERM_PDF_PAGE_ONE: &str = "zzdocpdfpage";
+/// PDF 第二页里的唯一词。
+const TERM_PDF_PAGE_TWO: &str = "zzdocpdfsecond";
+/// DOCX 一级标题文本；导入后应成为文档标题。
+const TITLE_DOCX: &str = "导入验收手册";
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::args()
@@ -83,6 +94,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     check(
         html.imported && html.document_id.is_some() && html.chunks > 0 && html.symbols >= 2,
         "AC1 HTML 导入（<title> + h1/h2）",
+        &mut passed,
+    );
+
+    // ---- AC1：二进制格式（DOCX / PDF）导入 ----
+    let docx = import_file(&store, SOURCE_DOCS, "manual.docx", false).await?;
+    let pdf = import_file(&store, SOURCE_DOCS, "paper.pdf", false).await?;
+    println!("导入: docx 切片 {} / 符号 {} / 标题「{}」", docx.chunks, docx.symbols, docx.title);
+    println!("导入: pdf 切片 {} / 符号 {} / 标题「{}」", pdf.chunks, pdf.symbols, pdf.title);
+    check(
+        docx.imported
+            && docx.document_id.is_some()
+            && docx.chunks > 0
+            && docx.symbols >= 2
+            && docx.title == TITLE_DOCX,
+        "AC1 DOCX 导入（ZIP 解包 + 标题/表格）",
+        &mut passed,
+    );
+    // PDF 标题不用「第 1 页」面包屑，一律回退文件名（见 parse::pick_title）。
+    check(
+        pdf.imported && pdf.document_id.is_some() && pdf.chunks > 0 && pdf.title == "paper",
+        "AC1 PDF 导入（逐页抽取 + 文件名标题）",
         &mut passed,
     );
 
@@ -139,6 +171,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut passed,
     );
 
+    let docx_hits = search_documents(store.pool(), SOURCE_DOCS, TERM_DOCX, 0).await?;
+    let docx_hit = docx_hits.first().cloned();
+    check(
+        docx_hit.as_ref().map(|hit| hit.path == "manual.docx").unwrap_or(false),
+        "AC1 DOCX 正文检索命中",
+        &mut passed,
+    );
+
+    let docx_table_hits = search_documents(store.pool(), SOURCE_DOCS, TERM_DOCX_TABLE, 0).await?;
+    check(
+        docx_table_hits.first().map(|hit| hit.kind.as_str() == "table").unwrap_or(false),
+        "AC1 DOCX 表格整片入库",
+        &mut passed,
+    );
+
+    let pdf_hits = search_documents(store.pool(), SOURCE_DOCS, TERM_PDF_PAGE_ONE, 0).await?;
+    let pdf_hit = pdf_hits.first().cloned();
+    check(
+        pdf_hit
+            .as_ref()
+            .map(|hit| {
+                hit.path == "paper.pdf" && hit.symbol.as_deref().unwrap_or("").contains("第 1 页")
+            })
+            .unwrap_or(false),
+        "AC1 PDF 正文检索命中（页面包屑）",
+        &mut passed,
+    );
+
+    let pdf_second_hits = search_documents(store.pool(), SOURCE_DOCS, TERM_PDF_PAGE_TWO, 0).await?;
+    check(
+        pdf_second_hits
+            .first()
+            .map(|hit| hit.symbol.as_deref().unwrap_or("").contains("第 2 页"))
+            .unwrap_or(false),
+        "AC1 PDF 第二页独立成片",
+        &mut passed,
+    );
+
     // ---- AC1：kb_symbol 精确命中标题名 ----
     let heading_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM kb_symbol s JOIN kb_document d ON d.id = s.document_id \
@@ -176,6 +246,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .transpose()?
             .unwrap_or(false),
         "AC2 纯文本引用回链到原文行区间",
+        &mut passed,
+    );
+
+    // 二进制格式没有可直接对拍的 UTF-8 原文行号：断言引用正文仍是原命中文本。
+    let docx_target = match docx_hit.as_ref() {
+        Some(hit) => resolve_hit(store.pool(), &hit.path, hit.ordinal, hit.text.as_str()).await?,
+        None => None,
+    };
+    check(
+        docx_target
+            .as_ref()
+            .map(|target| target.start_line > 0 && target.text.contains(TERM_DOCX))
+            .unwrap_or(false),
+        "AC2 DOCX 引用回链到抽取文本行区间",
+        &mut passed,
+    );
+    let pdf_target = match pdf_hit.as_ref() {
+        Some(hit) => resolve_hit(store.pool(), &hit.path, hit.ordinal, hit.text.as_str()).await?,
+        None => None,
+    };
+    check(
+        pdf_target
+            .as_ref()
+            .map(|target| target.start_line > 0 && target.text.contains(TERM_PDF_PAGE_ONE))
+            .unwrap_or(false),
+        "AC2 PDF 引用回链到抽取文本行区间",
         &mut passed,
     );
     if let Some(hit) = markdown_hit.as_ref() {
@@ -490,5 +586,153 @@ fn write_fixtures(dir: &Path) -> Result<(), std::io::Error> {
          password=Sup3rSecretValue\n\
          -----BEGIN RSA PRIVATE KEY-----\n",
     )?;
+    write_binary_fixtures(dir)?;
     Ok(())
+}
+
+/// ZIP 本地文件头签名（`PK\x03\x04`）。
+const ZIP_LOCAL_SIGNATURE: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
+/// ZIP 中央目录条目签名（`PK\x01\x02`）。
+const ZIP_CENTRAL_SIGNATURE: [u8; 4] = [0x50, 0x4B, 0x01, 0x02];
+/// ZIP 中央目录结束签名（`PK\x05\x06`）。
+const ZIP_EOCD_SIGNATURE: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
+/// ZIP 版本字段值：2.0。
+const ZIP_VERSION: u16 = 20;
+/// ZIP 通用位标记：0 = 不加密、无数据描述符。
+const ZIP_FLAGS_NONE: u16 = 0;
+/// ZIP 压缩方法：0 = stored（原样存放；验收只要求能解开）。
+const ZIP_METHOD_STORED: u16 = 0;
+/// ZIP 修改时间字段：0 = 不关心（导入路径不读）。
+const ZIP_DOS_TIME: u16 = 0;
+/// ZIP 修改日期字段：0 = 不关心。
+const ZIP_DOS_DATE: u16 = 0;
+/// ZIP CRC32 字段：0 = 占位（导入路径不校验）。
+const ZIP_CRC_PLACEHOLDER: u32 = 0;
+/// ZIP 额外字段长度：0 = 没有额外字段。
+const ZIP_EXTRA_LEN: u16 = 0;
+/// ZIP 注释长度：0 = 没有注释。
+const ZIP_COMMENT_LEN: u16 = 0;
+/// ZIP 磁盘号：0 = 单磁盘。
+const ZIP_DISK_NUMBER: u16 = 0;
+/// ZIP 内部属性：0 = 文本文件。
+const ZIP_INTERNAL_ATTRS: u16 = 0;
+/// ZIP 外部属性：0 = 不设置（导入路径不读）。
+const ZIP_EXTERNAL_ATTRS: u32 = 0;
+/// DOCX 正文在 ZIP 内的固定路径。
+const DOCX_BODY_PATH: &str = "word/document.xml";
+/// PDF 文件头；解析器用它判定文件类型。
+const PDF_HEADER: &str = "%PDF-1.4\n";
+/// PDF 页面对象起始号：1 号是目录、2 号是页树，3 号起每页占两个对象。
+const PDF_FIRST_PAGE_OBJECT: u32 = 3;
+
+/// 写 DOCX / PDF 两份二进制样本（覆盖写，保证可重复运行）。
+fn write_binary_fixtures(dir: &Path) -> Result<(), std::io::Error> {
+    std::fs::write(dir.join("manual.docx"), build_docx_fixture())?;
+    std::fs::write(dir.join("paper.pdf"), build_pdf_fixture())?;
+    Ok(())
+}
+
+/// 构造 stored 条目 ZIP；结构与 `docx.rs` 单测里的夹具一致。
+fn build_stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut output: Vec<u8> = Vec::new();
+    let mut directory: Vec<u8> = Vec::new();
+    for (name, payload) in files {
+        let local_offset = output.len() as u32;
+        output.extend_from_slice(&ZIP_LOCAL_SIGNATURE);
+        output.extend_from_slice(&ZIP_VERSION.to_le_bytes());
+        output.extend_from_slice(&ZIP_FLAGS_NONE.to_le_bytes());
+        output.extend_from_slice(&ZIP_METHOD_STORED.to_le_bytes());
+        output.extend_from_slice(&ZIP_DOS_TIME.to_le_bytes());
+        output.extend_from_slice(&ZIP_DOS_DATE.to_le_bytes());
+        output.extend_from_slice(&ZIP_CRC_PLACEHOLDER.to_le_bytes());
+        output.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        output.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        output.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        output.extend_from_slice(&ZIP_EXTRA_LEN.to_le_bytes());
+        output.extend_from_slice(name.as_bytes());
+        output.extend_from_slice(payload);
+
+        directory.extend_from_slice(&ZIP_CENTRAL_SIGNATURE);
+        directory.extend_from_slice(&ZIP_VERSION.to_le_bytes());
+        directory.extend_from_slice(&ZIP_VERSION.to_le_bytes());
+        directory.extend_from_slice(&ZIP_FLAGS_NONE.to_le_bytes());
+        directory.extend_from_slice(&ZIP_METHOD_STORED.to_le_bytes());
+        directory.extend_from_slice(&ZIP_DOS_TIME.to_le_bytes());
+        directory.extend_from_slice(&ZIP_DOS_DATE.to_le_bytes());
+        directory.extend_from_slice(&ZIP_CRC_PLACEHOLDER.to_le_bytes());
+        directory.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        directory.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        directory.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        directory.extend_from_slice(&ZIP_EXTRA_LEN.to_le_bytes());
+        directory.extend_from_slice(&ZIP_COMMENT_LEN.to_le_bytes());
+        directory.extend_from_slice(&ZIP_DISK_NUMBER.to_le_bytes());
+        directory.extend_from_slice(&ZIP_INTERNAL_ATTRS.to_le_bytes());
+        directory.extend_from_slice(&ZIP_EXTERNAL_ATTRS.to_le_bytes());
+        directory.extend_from_slice(&local_offset.to_le_bytes());
+        directory.extend_from_slice(name.as_bytes());
+    }
+    let directory_offset = output.len() as u32;
+    output.extend_from_slice(&directory);
+    output.extend_from_slice(&ZIP_EOCD_SIGNATURE);
+    output.extend_from_slice(&ZIP_DISK_NUMBER.to_le_bytes());
+    output.extend_from_slice(&ZIP_DISK_NUMBER.to_le_bytes());
+    output.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    output.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    output.extend_from_slice(&(directory.len() as u32).to_le_bytes());
+    output.extend_from_slice(&directory_offset.to_le_bytes());
+    output.extend_from_slice(&ZIP_COMMENT_LEN.to_le_bytes());
+    output
+}
+
+/// 最小 DOCX：一级标题、正文段落（含唯一词）、二级标题、两行表格。
+fn build_docx_fixture() -> Vec<u8> {
+    let xml = concat!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        "<w:body>",
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>导入验收手册</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>正文段落，关键词 zzdocxalpha 只出现一次。</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>参数表</w:t></w:r></w:p>"#,
+        r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>名称</w:t></w:r></w:p></w:tc>"#,
+        r#"<w:tc><w:p><w:r><w:t>取值</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:p><w:r><w:t>模式</w:t></w:r></w:p></w:tc>"#,
+        r#"<w:tc><w:p><w:r><w:t>zzdocxtable</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        "</w:body></w:document>"
+    );
+    build_stored_zip(&[(DOCX_BODY_PATH, xml.as_bytes())])
+}
+
+/// 最小两页 PDF：每页一条未压缩内容流，各带一个唯一检索词。
+fn build_pdf_fixture() -> Vec<u8> {
+    let pages: Vec<Vec<u8>> = vec![
+        b"BT /F1 12 Tf 72 720 Td (PDF acceptance page one zzdocpdfpage) Tj ET".to_vec(),
+        b"BT /F1 12 Tf 72 720 Td (PDF acceptance page two zzdocpdfsecond) Tj ET".to_vec(),
+    ];
+    let mut objects: Vec<Vec<u8>> = Vec::new();
+    let kids: Vec<String> = (0..pages.len())
+        .map(|index| format!("{} 0 R", PDF_FIRST_PAGE_OBJECT + index as u32 * 2))
+        .collect();
+    objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    objects.push(
+        format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len())
+            .into_bytes(),
+    );
+    for (index, page) in pages.iter().enumerate() {
+        let page_number = PDF_FIRST_PAGE_OBJECT + index as u32 * 2;
+        let content_number = page_number + 1;
+        objects.push(
+            format!("<< /Type /Page /Parent 2 0 R /Contents {content_number} 0 R >>").into_bytes(),
+        );
+        let mut content = format!("<< /Length {} >>\nstream\n", page.len()).into_bytes();
+        content.extend_from_slice(page);
+        content.extend_from_slice(b"\nendstream");
+        objects.push(content);
+    }
+    let mut file = PDF_HEADER.as_bytes().to_vec();
+    for (index, body) in objects.iter().enumerate() {
+        file.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        file.extend_from_slice(body);
+        file.extend_from_slice(b"\nendobj\n");
+    }
+    file.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    file
 }

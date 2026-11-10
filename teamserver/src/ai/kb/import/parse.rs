@@ -305,6 +305,11 @@ fn pick_title(
             return trimmed.to_string();
         }
     }
+    // PDF 的标题来自抽取器插入的「## 第 N 页」面包屑，用它当标题只会得到「第 1 页」；
+    // 因此 PDF 一律用文件名兜底，页信息保留在切片符号里。
+    if format == ImportFormat::Pdf {
+        return fallback.to_string();
+    }
     if format != ImportFormat::Text
         && let Some(first) =
             headings.iter().find(|item| item.level == 1).or_else(|| headings.first())

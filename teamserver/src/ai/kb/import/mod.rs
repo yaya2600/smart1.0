@@ -1,4 +1,4 @@
-//! 文档导入（M5 · bead `.34`）：把 Markdown / 纯文本 / HTML 拆块入库。
+//! 文档导入（M5 · bead `.34`）：把 Markdown / 纯文本 / HTML / DOCX / PDF 拆块入库。
 //!
 //! 与 [`super::index`] 的代码索引分工：
 //! - 代码索引按 60 行窗口切分，符号来自语法解析；
@@ -12,8 +12,16 @@
 //! 4. 出境闸 → `kb_source.local_only = 1` 的来源，正文一律替换为占位符。
 //!
 //! 设计依据：`docs/AI-KNOWLEDGE-PLAN.md` §4.1（表结构）与 §11（隐私）。
+//!
+//! DOCX / PDF 属于二进制格式：先在 [`docx`] / [`pdf`] 内还原成 Markdown 形态，
+//! 再走同一套敏感扫描、切块与引用回链，原始字节仅用于哈希与体积统计。
 
 pub mod parse;
+
+mod docx;
+mod inflate;
+mod pdf;
+mod zip_reader;
 
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -83,6 +91,10 @@ pub enum ImportFormat {
     Text,
     /// HTML：先粗转 Markdown 再走同一套块解析。
     Html,
+    /// DOCX：解 ZIP 取 `word/document.xml`，按标题/段落/表格还原成 Markdown 形态。
+    Docx,
+    /// PDF：逐页抽取内容流文本，每页插「## 第 N 页」面包屑。
+    Pdf,
 }
 
 impl ImportFormat {
@@ -95,6 +107,8 @@ impl ImportFormat {
         match extension.as_deref() {
             Some("md") | Some("markdown") => Self::Markdown,
             Some("html") | Some("htm") => Self::Html,
+            Some("docx") => Self::Docx,
+            Some("pdf") => Self::Pdf,
             _ => Self::Text,
         }
     }
@@ -105,6 +119,8 @@ impl ImportFormat {
             Self::Markdown => "markdown",
             Self::Text => "text",
             Self::Html => "html",
+            Self::Docx => "docx",
+            Self::Pdf => "pdf",
         }
     }
 }
@@ -241,7 +257,15 @@ pub async fn import_document(
     }
 
     let bytes = tokio::fs::read(request.absolute).await?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    // 二进制格式先还原成 Markdown 形态文本，后续敏感扫描与切块走同一条路径；
+    // 原始字节仍用于入库哈希与体积统计。
+    let text = match request.format {
+        ImportFormat::Docx => docx::extract_markdown(&bytes)
+            .map_err(|error| KnowledgeError::Policy(format!("DOCX 抽取失败: {error}")))?,
+        ImportFormat::Pdf => pdf::extract_markdown(&bytes)
+            .map_err(|error| KnowledgeError::Policy(format!("PDF 抽取失败: {error}")))?,
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
+    };
     let fallback_title =
         request.fallback_title.map(str::to_string).unwrap_or_else(|| file_stem(request.path));
     let parsed = parse_document(&text, request.format, &fallback_title);
