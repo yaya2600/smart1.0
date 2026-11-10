@@ -5,11 +5,13 @@
 //! - [`schema`]：表结构与版本迁移（`PRAGMA user_version`）；
 //! - [`store`]：文件路径解析、连接池打开、权限收紧；
 //! - [`index`]：扫描、增量判定、切片与入库；
+//! - [`map`]：repo map 渲染与 token 预算截断；
 //! - [`status`]：新鲜度与失败清单的只读视图。
 //!
 //! 设计依据：`docs/AI-KNOWLEDGE-PLAN.md` §4-§5 与 §10。
 
 pub mod index;
+pub mod map;
 pub mod schema;
 pub mod status;
 pub mod store;
@@ -18,6 +20,10 @@ pub mod symbols;
 pub use index::{
     ChangeKind, FileChange, IndexFailure, IndexSummary, ScanPlan, SkippedEntry, index_source,
     scan_source,
+};
+pub use map::{
+    MapEntry, REPO_MAP_DEFAULT_TOKENS, REPO_MAP_MAX_SYMBOLS_PER_FILE, RepoMap, build_repo_map,
+    render_repo_map,
 };
 pub use schema::{AppliedSchema, KNOWLEDGE_SCHEMA_VERSION, KnowledgeError};
 pub use status::{FailureView, KnowledgeStatus, knowledge_status};

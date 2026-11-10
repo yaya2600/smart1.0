@@ -53,7 +53,7 @@ pub struct KnowledgeStatus {
     pub documents: i64,
     /// 切片数。
     pub chunks: i64,
-    /// 符号数（首版不做符号抽取，预期为 0）。
+    /// 符号数（来自 `kb_symbol`；解析失败的符号不会计入）。
     pub symbols: i64,
     /// 最近一次索引保留的失败清单。
     pub failures: Vec<FailureView>,
