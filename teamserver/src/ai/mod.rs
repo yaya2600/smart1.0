@@ -54,10 +54,10 @@ mod tests {
     use std::net::SocketAddr;
 
     use super::tools::{
-        TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_FILE_TRANSFER, TOOL_LISTENER_CONTROL,
-        TOOL_MEMORY_SEARCH, TOOL_MEMORY_WRITE, TOOL_RESULT_READ, TOOL_SCREEN_READ,
-        TOOL_TEAMSERVER_API, TOOL_WORKSPACE_EDIT, TOOL_WORKSPACE_READ, TOOL_WORKSPACE_SHELL,
-        TOOL_WORKSPACE_WRITE,
+        TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_FILE_TRANSFER, TOOL_KNOWLEDGE_SEARCH,
+        TOOL_LISTENER_CONTROL, TOOL_MEMORY_SEARCH, TOOL_MEMORY_WRITE, TOOL_RESULT_READ,
+        TOOL_SCREEN_READ, TOOL_TEAMSERVER_API, TOOL_WORKSPACE_EDIT, TOOL_WORKSPACE_READ,
+        TOOL_WORKSPACE_SHELL, TOOL_WORKSPACE_WRITE,
     };
     use super::*;
     use crate::api::session::SessionCredential;
@@ -69,9 +69,10 @@ mod tests {
         tools::ToolContext::new("test-key", OperatorRole::Admin, 16 * 1024)
     }
 
-    /// 内部工具面固定为 13 个：5 个团队工具 + 4 个本机工作区工具 + 1 个结果回读 + 1 个读屏 + 2 个长期记忆。
+    /// 内部工具面固定为 14 个：5 个团队工具 + 4 个本机工作区工具 + 1 个结果回读 +
+    /// 1 个读屏 + 2 个长期记忆 + 1 个知识库检索。
     #[test]
-    fn internal_tool_surface_is_thirteen() {
+    fn internal_tool_surface_is_fourteen() {
         let names: Vec<String> =
             tools::definitions().iter().map(|tool| tool.name.clone()).collect();
         assert_eq!(
@@ -90,6 +91,7 @@ mod tests {
                 TOOL_SCREEN_READ.to_owned(),
                 TOOL_MEMORY_SEARCH.to_owned(),
                 TOOL_MEMORY_WRITE.to_owned(),
+                TOOL_KNOWLEDGE_SEARCH.to_owned(),
             ]
         );
     }

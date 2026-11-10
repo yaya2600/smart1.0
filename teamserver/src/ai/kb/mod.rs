@@ -6,7 +6,8 @@
 //! - [`store`]：文件路径解析、连接池打开、权限收紧；
 //! - [`index`]：扫描、增量判定、切片与入库；
 //! - [`map`]：repo map 渲染与 token 预算截断；
-//! - [`status`]：新鲜度与失败清单的只读视图。
+//! - [`status`]：新鲜度与失败清单的只读视图；
+//! - [`search`]：关键词 / 符号 / 向量三路召回与 RRF 融合检索。
 //!
 //! 设计依据：`docs/AI-KNOWLEDGE-PLAN.md` §4-§5 与 §10。
 
@@ -14,6 +15,7 @@ pub mod import;
 pub mod index;
 pub mod map;
 pub mod schema;
+pub mod search;
 pub mod status;
 pub mod store;
 pub mod symbols;
@@ -37,6 +39,10 @@ pub use map::{
     render_repo_map,
 };
 pub use schema::{AppliedSchema, KNOWLEDGE_SCHEMA_VERSION, KnowledgeError};
+pub use search::{
+    DEFAULT_TOP_K, KnowledgeSearchRequest, KnowledgeSearchResponse, MAX_RESULT_TOKENS, MAX_TOP_K,
+    SearchFilters, SearchResultItem, embed_text, search, store_embeddings,
+};
 pub use status::{FailureView, KnowledgeStatus, knowledge_status};
 pub use store::{KnowledgeStore, default_database_path};
 pub use symbols::{Symbol, SymbolKind, enclosing_symbol, extract_symbols};

@@ -947,7 +947,7 @@ for line in sys.stdin:
             .expect_err("server 不存在时应报错");
         assert_eq!(error.code, CODE_SERVER_UNAVAILABLE);
         // 内置工具表不受外部 server 影响。
-        assert_eq!(definitions().len(), 13);
+        assert_eq!(definitions().len(), 14);
     }
 
     #[tokio::test]

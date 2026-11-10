@@ -79,6 +79,11 @@ pub struct LoopConfig {
     ///
     /// 记忆写入走工具层直写存储，必须显式传入才能补 `ai.memory.written`。
     pub database: Option<crate::database::Database>,
+    /// 知识库；`None` 时 `knowledge_search` 报 `KNOWLEDGE_UNAVAILABLE`。
+    ///
+    /// 知识库是独立 SQLite 文件，打开失败不影响其他工具，因此这里用
+    /// `Option` 而不是让整个 run 失败。
+    pub knowledge: Option<crate::ai::kb::store::KnowledgeStore>,
     /// 外部 MCP server 配置；空表时只暴露内置工具。
     pub mcp_servers: Vec<McpServerConfig>,
 }
@@ -106,6 +111,7 @@ impl Default for LoopConfig {
             run_id: String::new(),
             memory: None,
             database: None,
+            knowledge: None,
             mcp_servers: Vec::new(),
         }
     }
@@ -221,7 +227,8 @@ pub async fn run_loop(
     let tool_context = ToolContext::new(operator, role, config.result_page_bytes)
         .with_vision(config.vision)
         .with_memory(config.memory.as_ref(), &config.run_id)
-        .with_database(config.database.as_ref());
+        .with_database(config.database.as_ref())
+        .with_knowledge(config.knowledge.as_ref());
     let mut visible_text = String::new();
     // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。
     let mut last_round_text = String::new();
