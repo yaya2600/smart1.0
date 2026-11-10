@@ -566,12 +566,8 @@ impl Profile {
             if ai.max_run_tokens == 0 {
                 errors.push("Ai.MaxRunTokens must be greater than zero".to_owned());
             }
-            if ai.max_context_tokens > 0 && ai.max_run_tokens < ai.max_context_tokens {
-                errors.push(
-                    "Ai.MaxRunTokens must be greater than or equal to Ai.MaxContextTokens"
-                        .to_owned(),
-                );
-            }
+            // 上下文窗口是单次请求的输入上限，`MaxRunTokens` 管的是整个 run 的
+            // 累计花费；两者量纲独立（窗口还会被 provider 能力再收窄），不做大小比较。
             if ai.context_keep_messages == 0 {
                 errors.push("Ai.ContextKeepMessages must be greater than zero".to_owned());
             }
