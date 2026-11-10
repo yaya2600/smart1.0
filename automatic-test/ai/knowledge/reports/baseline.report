@@ -1,0 +1,403 @@
+{
+  "commit": "0511a4802e71355c660cca266a21055b8da01c87",
+  "deep": {
+    "blocked_by": [
+      "red-cell-c2-wtn5s.31",
+      "red-cell-c2-wtn5s.29"
+    ],
+    "executed": false,
+    "pricing_configured": false,
+    "pricing_note": "未配单价，仅出 token 口径",
+    "reason": "deep 真实调用依赖宿主执行与真机环境，尚未接线",
+    "tasks": [
+      {
+        "deep_1m": {
+          "accuracy": null,
+          "context_limit": 1000000,
+          "estimated_input_cost_usd": 0.0,
+          "fits_context": false,
+          "prompt_tokens": 5187442,
+          "repo_tokens": 5187418,
+          "total_ms": null,
+          "ttfb_ms": null
+        },
+        "id": 1,
+        "prompt": "定位 knowledge_search 工具在哪个模块注册，并说明它的入参",
+        "retrieval_128k": {
+          "accuracy": null,
+          "chunk_tokens": 2524,
+          "context_limit": 128000,
+          "estimated_input_cost_usd": 0.0,
+          "prompt_tokens": 22496,
+          "repo_map_tokens": 19948,
+          "total_ms": null,
+          "ttfb_ms": null
+        }
+      },
+      {
+        "deep_1m": {
+          "accuracy": null,
+          "context_limit": 1000000,
+          "estimated_input_cost_usd": 0.0,
+          "fits_context": false,
+          "prompt_tokens": 5187438,
+          "repo_tokens": 5187418,
+          "total_ms": null,
+          "ttfb_ms": null
+        },
+        "id": 2,
+        "prompt": "解释 UDP 媒体通道的 FEC 分片与 NACK 重传如何配合",
+        "retrieval_128k": {
+          "accuracy": null,
+          "chunk_tokens": 2825,
+          "context_limit": 128000,
+          "estimated_input_cost_usd": 0.0,
+          "prompt_tokens": 22793,
+          "repo_map_tokens": 19948,
+          "total_ms": null,
+          "ttfb_ms": null
+        }
+      },
+      {
+        "deep_1m": {
+          "accuracy": null,
+          "context_limit": 1000000,
+          "estimated_input_cost_usd": 0.0,
+          "fits_context": false,
+          "prompt_tokens": 5187435,
+          "repo_tokens": 5187418,
+          "total_ms": null,
+          "ttfb_ms": null
+        },
+        "id": 3,
+        "prompt": "给出新增一个 REST 端点需要改哪些文件",
+        "retrieval_128k": {
+          "accuracy": null,
+          "chunk_tokens": 2985,
+          "context_limit": 128000,
+          "estimated_input_cost_usd": 0.0,
+          "prompt_tokens": 22950,
+          "repo_map_tokens": 19948,
+          "total_ms": null,
+          "ttfb_ms": null
+        }
+      },
+      {
+        "deep_1m": {
+          "accuracy": null,
+          "context_limit": 1000000,
+          "estimated_input_cost_usd": 0.0,
+          "fits_context": false,
+          "prompt_tokens": 5187434,
+          "repo_tokens": 5187418,
+          "total_ms": null,
+          "ttfb_ms": null
+        },
+        "id": 4,
+        "prompt": "说明记忆库如何避免同标题重复写入",
+        "retrieval_128k": {
+          "accuracy": null,
+          "chunk_tokens": 2008,
+          "context_limit": 128000,
+          "estimated_input_cost_usd": 0.0,
+          "prompt_tokens": 21972,
+          "repo_map_tokens": 19948,
+          "total_ms": null,
+          "ttfb_ms": null
+        }
+      },
+      {
+        "deep_1m": {
+          "accuracy": null,
+          "context_limit": 1000000,
+          "estimated_input_cost_usd": 0.0,
+          "fits_context": false,
+          "prompt_tokens": 5187437,
+          "repo_tokens": 5187418,
+          "total_ms": null,
+          "ttfb_ms": null
+        },
+        "id": 5,
+        "prompt": "列出 Windows 上测试必须单线程的原因与影响",
+        "retrieval_128k": {
+          "accuracy": null,
+          "chunk_tokens": 2226,
+          "context_limit": 128000,
+          "estimated_input_cost_usd": 0.0,
+          "prompt_tokens": 22193,
+          "repo_map_tokens": 19948,
+          "total_ms": null,
+          "ttfb_ms": null
+        }
+      }
+    ],
+    "token_note": "近似口径：SQLite 字符数 ÷ 4 与 estimate_text_tokens 混用"
+  },
+  "generated_at": "20261110T151908Z",
+  "index": {
+    "added": 1937,
+    "chunks": 10389,
+    "documents": 1937,
+    "index_seconds": 8.51,
+    "revision": "0511a4802e71355c660cca266a21055b8da01c87",
+    "scan_seconds": 0.62,
+    "status": "ready",
+    "symbols": 25066,
+    "unchanged": 0,
+    "updated": 0
+  },
+  "memory": {
+    "conflict_ok": true,
+    "facts": 50,
+    "hit_rate": 1.0,
+    "hit_target": 0.8,
+    "queries": 20,
+    "sensitive_reject_rate": 1.0,
+    "sensitive_samples": 20
+  },
+  "pass": true,
+  "retrieval": {
+    "avg_tokens": 2119.23,
+    "buckets": {
+      "docs": {
+        "avg_tokens": 2653.3,
+        "cases_total": 10,
+        "mrr": 0.5067,
+        "recall_at_5": 0.9
+      },
+      "locate": {
+        "avg_tokens": 2459.0,
+        "cases_total": 15,
+        "mrr": 0.8667,
+        "recall_at_5": 1.0
+      },
+      "memory": {
+        "avg_tokens": 31.8,
+        "cases_total": 5,
+        "mrr": 1.0,
+        "recall_at_5": 1.0
+      }
+    },
+    "cases": [
+      {
+        "expected": "teamserver/src/ai/kb/symbols.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2908,
+        "top": "teamserver/src/ai/kb/symbols.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/index.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2798,
+        "top": "teamserver/src/ai/kb/index.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/index.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2955,
+        "top": "teamserver/src/ai/kb/index.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/index.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 3024,
+        "top": "teamserver/src/ai/kb/index.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/index.rs",
+        "hit": true,
+        "rank": 2,
+        "tokens": 2493,
+        "top": "client/src/known_servers.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/index.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2112,
+        "top": "teamserver/src/ai/kb/index.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/map.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2039,
+        "top": "teamserver/src/ai/kb/map.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/status.rs",
+        "hit": true,
+        "rank": 2,
+        "tokens": 2312,
+        "top": "teamserver/src/ai/kb/index.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/store.rs",
+        "hit": true,
+        "rank": 2,
+        "tokens": 2295,
+        "top": "teamserver/src/ai/knowledge.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/memory.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2261,
+        "top": "teamserver/src/ai/memory.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/memory.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2747,
+        "top": "teamserver/src/ai/memory.rs"
+      },
+      {
+        "expected": "ai-core/src/budget.rs",
+        "hit": true,
+        "rank": 2,
+        "tokens": 1770,
+        "top": "teamserver/src/ai/types.rs"
+      },
+      {
+        "expected": "ai-core/src/budget.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2644,
+        "top": "ai-core/src/budget.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/search.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2261,
+        "top": "teamserver/src/ai/kb/search.rs"
+      },
+      {
+        "expected": "teamserver/src/ai/kb/import/mod.rs",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2266,
+        "top": "teamserver/src/ai/kb/import/mod.rs"
+      },
+      {
+        "expected": "docs/AI-KNOWLEDGE-PLAN.md",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2421,
+        "top": "docs/AI-KNOWLEDGE-PLAN.md"
+      },
+      {
+        "expected": "docs/SCREEN-STREAM-PROTOCOL.md",
+        "hit": true,
+        "rank": 5,
+        "tokens": 2542,
+        "top": "agent/specter/src/screen/dxgi_capture.rs"
+      },
+      {
+        "expected": "docs/PLAN-SMARTLINK-V1.md",
+        "hit": true,
+        "rank": 2,
+        "tokens": 3324,
+        "top": "agent/specter/src/screen/wgc_capture.rs"
+      },
+      {
+        "expected": "docs/win11-ssh-setup.md",
+        "hit": true,
+        "rank": 2,
+        "tokens": 2535,
+        "top": "automatic-test/lib/config.py"
+      },
+      {
+        "expected": "docs/ubuntu-test-setup.md",
+        "hit": true,
+        "rank": 1,
+        "tokens": 2138,
+        "top": "docs/ubuntu-test-setup.md"
+      },
+      {
+        "expected": "docs/setup.md",
+        "hit": true,
+        "rank": 3,
+        "tokens": 2751,
+        "top": "README.md"
+      },
+      {
+        "expected": "docs/agent-toolchain-setup.md",
+        "hit": true,
+        "rank": 5,
+        "tokens": 2846,
+        "top": "agent/archon/README.md"
+      },
+      {
+        "expected": "docs/operator-security.md",
+        "hit": true,
+        "rank": 1,
+        "tokens": 1818,
+        "top": "docs/operator-security.md"
+      },
+      {
+        "expected": "docs/AI-SECURITY.md",
+        "hit": false,
+        "rank": 0,
+        "tokens": 2703,
+        "top": "automatic-test/lib/config.py"
+      },
+      {
+        "expected": "docs/known-flaky-tests.md",
+        "hit": true,
+        "rank": 3,
+        "tokens": 3455,
+        "top": "AGENT_SCORECARD.md"
+      },
+      {
+        "expected": "域控主机地址",
+        "hit": true,
+        "rank": 1,
+        "tokens": 33,
+        "top": "域控主机地址"
+      },
+      {
+        "expected": "跳板机入口",
+        "hit": true,
+        "rank": 1,
+        "tokens": 17,
+        "top": "跳板机入口"
+      },
+      {
+        "expected": "文件服务器盘符",
+        "hit": true,
+        "rank": 1,
+        "tokens": 32,
+        "top": "文件服务器盘符"
+      },
+      {
+        "expected": "邮件网关端口",
+        "hit": true,
+        "rank": 1,
+        "tokens": 38,
+        "top": "邮件网关端口"
+      },
+      {
+        "expected": "数据库主库地址",
+        "hit": true,
+        "rank": 1,
+        "tokens": 39,
+        "top": "数据库主库地址"
+      }
+    ],
+    "cases_total": 30,
+    "mrr": 0.7689,
+    "recall_at_5": 0.9667,
+    "targets": {
+      "max_avg_tokens": 4000.0,
+      "mrr": 0.6,
+      "recall_at_5": 0.8
+    }
+  },
+  "root": "\\\\?\\D:\\claude\\smart1.0"
+}

@@ -1,0 +1,14 @@
+{
+  "cases": [
+    { "query": "知识层与长上下文方案 抄 ToShell 设计 namespace 深读模式", "expect": { "path": "docs/AI-KNOWLEDGE-PLAN.md" }, "note": "§12 评测" },
+    { "query": "实时屏幕流协议设计 DXGI Desktop Duplication 帧头编解码 分片重组 发送队列 关键帧节流", "expect": { "path": "docs/SCREEN-STREAM-PROTOCOL.md" }, "note": "屏幕流协议" },
+    { "query": "SmartLink rev3 剪贴板 免确认", "expect": { "path": "docs/PLAN-SMARTLINK-V1.md" }, "note": "阶段方案" },
+    { "query": "Windows 11 测试机 OpenSSH 部署脚本", "expect": { "path": "docs/win11-ssh-setup.md" }, "note": "Win11 测试机" },
+    { "query": "Ubuntu 测试机 OpenSSH Server 安装", "expect": { "path": "docs/ubuntu-test-setup.md" }, "note": "Ubuntu 测试机" },
+    { "query": "New VM Setup oomd-setup.sh 日志滚动", "expect": { "path": "docs/setup.md" }, "note": "VM 准备" },
+    { "query": "Agent Build Toolchain Setup 每个 agent 变体 nasm MinGW-w64 prerequisites", "expect": { "path": "docs/agent-toolchain-setup.md" }, "note": "代理构建工具链" },
+    { "query": "keystream reuse two-time-pad 风险", "expect": { "path": "docs/operator-security.md" }, "note": "操作员安全" },
+    { "query": "AI 子系统安全说明 威胁模型", "expect": { "path": "docs/AI-SECURITY.md" }, "note": "AI 安全说明" },
+    { "query": "Known Flaky Tests 间歇性失败 端口冲突 不是代码 bug", "expect": { "path": "docs/known-flaky-tests.md" }, "note": "flaky 清单" }
+  ]
+}

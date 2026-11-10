@@ -1,0 +1,19 @@
+{
+  "cases": [
+    { "query": "extract_symbols", "expect": { "path": "teamserver/src/ai/kb/symbols.rs", "symbol": "extract_symbols" }, "note": "符号提取入口" },
+    { "query": "split_into_chunks", "expect": { "path": "teamserver/src/ai/kb/index.rs", "symbol": "split_into_chunks" }, "note": "60 行切片实现" },
+    { "query": "scan_source", "expect": { "path": "teamserver/src/ai/kb/index.rs", "symbol": "scan_source" }, "note": "增量扫描入口" },
+    { "query": "index_source", "expect": { "path": "teamserver/src/ai/kb/index.rs", "symbol": "index_source" }, "note": "落库入口" },
+    { "query": "store_file", "expect": { "path": "teamserver/src/ai/kb/index.rs" }, "note": "单文件落库" },
+    { "query": "detect_git_revision", "expect": { "path": "teamserver/src/ai/kb/index.rs" }, "note": "git revision 探测" },
+    { "query": "build_repo_map", "expect": { "path": "teamserver/src/ai/kb/map.rs", "symbol": "build_repo_map" }, "note": "仓库地图" },
+    { "query": "knowledge_status", "expect": { "path": "teamserver/src/ai/kb/status.rs", "symbol": "knowledge_status" }, "note": "索引状态查询" },
+    { "query": "KnowledgeStore", "expect": { "path": "teamserver/src/ai/kb/store.rs" }, "note": "知识库句柄" },
+    { "query": "MemoryStore", "expect": { "path": "teamserver/src/ai/memory.rs" }, "note": "记忆库句柄" },
+    { "query": "find_sensitive", "expect": { "path": "teamserver/src/ai/memory.rs", "symbol": "find_sensitive" }, "note": "敏感形态拦截" },
+    { "query": "TokenUsage", "expect": { "path": "ai-core/src/budget.rs" }, "note": "token 用量结构" },
+    { "query": "Pricing", "expect": { "path": "ai-core/src/budget.rs" }, "note": "单价结构" },
+    { "query": "embed_text", "expect": { "path": "teamserver/src/ai/kb/search.rs", "symbol": "embed_text" }, "note": "本地哈希嵌入" },
+    { "query": "import_document", "expect": { "path": "teamserver/src/ai/kb/import/mod.rs", "symbol": "import_document" }, "note": "文档导入入口" }
+  ]
+}
