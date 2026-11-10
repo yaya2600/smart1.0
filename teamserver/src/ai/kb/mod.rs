@@ -13,6 +13,7 @@ pub mod index;
 pub mod schema;
 pub mod status;
 pub mod store;
+pub mod symbols;
 
 pub use index::{
     ChangeKind, FileChange, IndexFailure, IndexSummary, ScanPlan, SkippedEntry, index_source,
@@ -21,3 +22,4 @@ pub use index::{
 pub use schema::{AppliedSchema, KNOWLEDGE_SCHEMA_VERSION, KnowledgeError};
 pub use status::{FailureView, KnowledgeStatus, knowledge_status};
 pub use store::{KnowledgeStore, default_database_path};
+pub use symbols::{Symbol, SymbolKind, enclosing_symbol, extract_symbols};

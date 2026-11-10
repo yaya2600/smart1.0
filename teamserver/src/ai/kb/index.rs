@@ -19,6 +19,7 @@ use sqlx::SqlitePool;
 
 use super::schema::KnowledgeError;
 use super::store::KnowledgeStore;
+use super::symbols::extract_symbols;
 
 /// 单文件上限：超过 2MB 的文本不索引（生成的锁文件、压缩产物通常无检索价值）。
 pub const KNOWLEDGE_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -312,6 +313,8 @@ async fn store_file(
     })?;
     let text = String::from_utf8_lossy(&bytes);
     let chunks = split_into_chunks(&text);
+    // 符号表与切片同事务写入；文档开头已 DELETE，旧符号随级联一并清除。
+    let symbols = extract_symbols(&text, change.lang.as_deref());
     let document_id = uuid::Uuid::new_v4().to_string();
     let mut tx = store.pool().begin().await.map_err(|error| IndexFailure {
         path: change.path.clone(),
@@ -360,6 +363,26 @@ async fn store_file(
         .bind(chunk.end_line as i64)
         .bind(&chunk.text)
         .bind(chunk.tokens as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| IndexFailure {
+            path: change.path.clone(),
+            stage: "store",
+            message: error.to_string(),
+        })?;
+    }
+    // 符号记录供「按符号定位文件:行号」与 repo map 使用；解析失败只会少报。
+    for symbol in &symbols {
+        sqlx::query(
+            "INSERT INTO kb_symbol (id, document_id, name, kind, start_line, end_line) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&document_id)
+        .bind(&symbol.name)
+        .bind(symbol.kind.as_str())
+        .bind(symbol.start_line as i64)
+        .bind(symbol.end_line as i64)
         .execute(&mut *tx)
         .await
         .map_err(|error| IndexFailure {
@@ -747,6 +770,42 @@ mod tests {
         assert!(split_into_chunks("").is_empty());
     }
 
+    /// 符号随文档入库；文件更新后旧符号被替换而不是累加。
+    #[tokio::test]
+    async fn symbols_are_stored_and_replaced() {
+        let root_dir = tempfile::tempdir().expect("仓库目录");
+        let root = root_dir.path();
+        write_file(root, "src/a.rs", "fn alpha() {}\n\nstruct Beta { value: u8 }\n");
+        let (store, plan, _dir) = store_and_plan("repo:symbols", root).await;
+        index_source(&store, &plan).await.expect("首次索引");
+        let first: Vec<(String, String)> = sqlx::query_as(
+            "SELECT s.name, s.kind FROM kb_symbol s \
+             JOIN kb_document d ON d.id = s.document_id \
+             WHERE d.source_id = 'repo:symbols' AND d.path = 'src/a.rs' \
+             ORDER BY s.start_line",
+        )
+        .fetch_all(store.pool())
+        .await
+        .expect("读符号");
+        assert_eq!(
+            first,
+            vec![("alpha".into(), "function".into()), ("Beta".into(), "struct".into())]
+        );
+
+        // 改成只剩一个函数：旧符号必须消失，避免检索命中已不存在的定义。
+        write_file(root, "src/a.rs", "fn gamma() {}\n");
+        let again = scan_source(store.pool(), "repo:symbols", root, None).await.expect("再扫");
+        index_source(&store, &again).await.expect("二次索引");
+        let second: Vec<String> = sqlx::query_scalar(
+            "SELECT s.name FROM kb_symbol s \
+             JOIN kb_document d ON d.id = s.document_id \
+             WHERE d.source_id = 'repo:symbols' AND d.path = 'src/a.rs'",
+        )
+        .fetch_all(store.pool())
+        .await
+        .expect("读符号");
+        assert_eq!(second, vec!["gamma".to_string()]);
+    }
     /// 单文件读失败不阻断其余文件，失败清单落库且状态为 failed。
     #[tokio::test]
     async fn failure_is_isolated() {
