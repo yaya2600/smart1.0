@@ -5,8 +5,8 @@
 //! 执行失败也要回填错误文本，否则下一轮请求会被上游拒绝。
 
 use ai_core::budget::{
-    ContextBudget, DEFAULT_MAX_TOOL_RESULT_TOKENS, DEFAULT_RESERVE_OUTPUT_TOKENS,
-    NEAR_LIMIT_PERCENT,
+    BudgetTier, DEFAULT_RESERVE_OUTPUT_TOKENS, NEAR_LIMIT_PERCENT, Pricing,
+    STANDARD_CONTEXT_LIMIT_TOKENS, effective_input_budget,
 };
 use ai_core::loop_guard::{
     DEFAULT_MAX_REPEATED_CALLS, LoopGuard, LoopViolation, ProgressState, text_signature,
@@ -42,6 +42,22 @@ pub struct LoopConfig {
     pub max_context_tokens: usize,
     /// 单次 run 累计 token 上限。
     pub max_run_tokens: usize,
+    /// 当前预算档位：标准 / 扩展 / 深读。
+    ///
+    /// 档位只决定输入上限这一个维度，真实窗口仍以 `context_window_tokens` 为准。
+    pub tier: BudgetTier,
+    /// 本次 run 的有效上下文窗口（token）。
+    ///
+    /// 调用方已与模型真实能力、服务端硬上限取过 min，这里不再放大。
+    pub context_window_tokens: usize,
+    /// 给模型输出预留的 token。
+    pub output_reserve_tokens: usize,
+    /// 单次 run 费用上限（美元）；`None` 表示不启用费用闸门。
+    pub cost_limit_usd: Option<f64>,
+    /// 每百万 token 单价（美元），用于费用闸门与最终成本统计。
+    pub pricing: Pricing,
+    /// 深读档只读闸门：`true` 时只放行不产生副作用的读取类工具。
+    pub deep_read_only: bool,
     /// 压缩后保留的近期消息条数。
     pub keep_messages: usize,
     /// 工具结果内联上限（字节）。
@@ -73,6 +89,14 @@ impl Default for LoopConfig {
             max_rounds: 40,
             max_context_tokens: 100_000,
             max_run_tokens: 200_000,
+            tier: BudgetTier::Standard,
+            // 默认窗口取标准档上限，与 common 层的缺省档位保持同一口径。
+            context_window_tokens: STANDARD_CONTEXT_LIMIT_TOKENS,
+            output_reserve_tokens: DEFAULT_RESERVE_OUTPUT_TOKENS,
+            cost_limit_usd: None,
+            // 价格未知时显式填 0：宁可让费用闸门不生效，也不猜一个价格。
+            pricing: Pricing::new(0.0, 0.0, 0.0),
+            deep_read_only: false,
             keep_messages: 4,
             inline_limit_bytes: 16 * 1024,
             result_page_bytes: 16 * 1024,
@@ -105,6 +129,14 @@ pub enum LoopError {
         /// 配置的累计上限。
         limit: usize,
     },
+    /// 单次 run 的费用预算用完。
+    #[error("run 费用预算已用完（已用 {used_usd:.4} 美元，上限 {limit_usd:.4} 美元）")]
+    CostBudgetExceeded {
+        /// 已产生的估算费用，单位美元。
+        used_usd: f64,
+        /// 配置的费用上限，单位美元。
+        limit_usd: f64,
+    },
     /// 压缩后上下文仍然放不下。
     #[error("上下文超出窗口（估算 {estimated} token，可用 {budget}）")]
     ContextBudgetExceeded {
@@ -129,9 +161,11 @@ impl LoopError {
             Self::Guard(LoopViolation::RepeatedCall { .. }) => StopReason::LoopDetected,
             Self::Guard(LoopViolation::NoProgress { .. }) => StopReason::LoopDetected,
             Self::Guard(LoopViolation::Interrupted) => StopReason::Cancelled,
-            Self::TokenBudgetExceeded { .. } | Self::ContextBudgetExceeded { .. } => {
-                StopReason::MaxTokens
-            }
+            // 三个预算闸门统一对外报 budget_exhausted：操作员只需要知道
+            // “预算用完了”，具体是 token 还是费用去看消息文本。
+            Self::TokenBudgetExceeded { .. }
+            | Self::ContextBudgetExceeded { .. }
+            | Self::CostBudgetExceeded { .. } => StopReason::BudgetExhausted,
             Self::Provider(_) => StopReason::ProviderError,
         }
     }
@@ -235,6 +269,9 @@ pub async fn run_loop(
 
         usage.input_tokens = usage.input_tokens.saturating_add(turn.usage.input_tokens);
         usage.output_tokens = usage.output_tokens.saturating_add(turn.usage.output_tokens);
+        // 缓存命中的输入同样计入累计用量与费用：这部分不是免费流量。
+        usage.cached_input_tokens =
+            usage.cached_input_tokens.saturating_add(turn.usage.cached_input_tokens);
         // 只在拿到真实输入用量时记录偏差，避免流式回包缺 usage 时刷出 0 样本。
         if turn.usage.input_tokens > 0 {
             info!(
@@ -245,7 +282,7 @@ pub async fn run_loop(
                 "上下文 token 估算偏差"
             );
         }
-        ensure_run_budget(u64::from(usage.input_tokens) + u64::from(usage.output_tokens), config)?;
+        ensure_run_budget(&usage, config)?;
 
         messages.push(ChatMessage::from_turn(&turn));
 
@@ -350,6 +387,20 @@ pub async fn run_loop(
                 }
                 ToolClaim::Fresh => {}
             }
+            // 深读档只读闸门放在工具层之前：拒绝原因要落库并回填给模型，
+            // 下一轮它就能据此改用只读工具，而不是整段 run 直接崩掉。
+            if config.deep_read_only && !is_deep_read_only_tool(&call.name) {
+                let payload = json!({
+                    "code": "DEEP_READ_ONLY",
+                    "message": "deep 深读档只允许只读工具：workspace_read_file / result_read / screen_read / memory_search",
+                });
+                warn!(tool = %call.name, "深读档拒绝非只读工具");
+                round_evidence.push_str(&payload.to_string());
+                handle.finish_tool_call(&call.id, false, &payload).await;
+                handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
+                messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
+                continue;
+            }
             match tools::call(session, &tool_context, &call.name, &call.input, &config.mcp_servers)
                 .await
             {
@@ -424,12 +475,13 @@ fn build_model_view(
     messages: &[ChatMessage],
     config: &LoopConfig,
 ) -> Result<(Vec<ChatMessage>, String), LoopError> {
-    let budget = ContextBudget {
-        context_window_tokens: config.max_context_tokens,
-        reserve_output_tokens: DEFAULT_RESERVE_OUTPUT_TOKENS,
-        max_tool_result_tokens: DEFAULT_MAX_TOOL_RESULT_TOKENS,
-    };
-    let input_budget = budget.input_budget_tokens();
+    // 输入预算按三档口径合算：档位、真实窗口、输出预留与安全余量都要算进去。
+    // 不能只减输出预留，否则会漏掉安全余量，压缩后的边界判断会偏乐观。
+    let input_budget = effective_input_budget(
+        config.tier,
+        config.context_window_tokens,
+        config.output_reserve_tokens,
+    );
     let near_limit = input_budget.saturating_mul(NEAR_LIMIT_PERCENT as usize) / 100;
     let estimated = context_bridge::estimate_tokens(system, messages);
 
@@ -440,7 +492,7 @@ fn build_model_view(
     let compacted = context_bridge::build_view(
         messages,
         config.keep_messages,
-        context_bridge::summary_budget_chars(config.max_context_tokens),
+        context_bridge::summary_budget_chars(input_budget),
     );
     let effective_system = context_bridge::attach_summary(system, compacted.summary.as_deref());
     let compacted_tokens = context_bridge::estimate_tokens(&effective_system, &compacted.messages);
@@ -459,12 +511,43 @@ fn build_model_view(
     Ok((compacted.messages, effective_system))
 }
 
-/// 检查累计 token 是否越过 run 预算。
-fn ensure_run_budget(used: u64, config: &LoopConfig) -> Result<(), LoopError> {
-    if used >= config.max_run_tokens as u64 {
+/// 检查累计用量是否越过 run 的双闸门（token 与费用）。
+///
+/// 两道闸门都在 `>=` 时触发：达到上限就视为用完，不等下一次调用再停。
+fn ensure_run_budget(
+    usage: &crate::ai::types::TokenUsage,
+    config: &LoopConfig,
+) -> Result<(), LoopError> {
+    // 缓存命中的输入 token 也要计入：它确实产生了费用，只是单价不同。
+    let used_tokens = u64::from(usage.input_tokens)
+        .saturating_add(u64::from(usage.output_tokens))
+        .saturating_add(u64::from(usage.cached_input_tokens));
+    if used_tokens >= config.max_run_tokens as u64 {
         return Err(LoopError::TokenBudgetExceeded { limit: config.max_run_tokens });
     }
+    if let Some(limit_usd) = config.cost_limit_usd {
+        let used_usd = ai_core::budget::TokenUsage::from(*usage)
+            .estimate_cost(config.pricing)
+            .total_cost_usd();
+        if used_usd >= limit_usd {
+            return Err(LoopError::CostBudgetExceeded { used_usd, limit_usd });
+        }
+    }
     Ok(())
+}
+
+/// 判断工具在 deep 深读档是否允许执行。
+///
+/// 白名单只放行不产生副作用的读取类工具。外部 MCP 工具的风险等级来自配置，
+/// 深读档不做动态推断，一律按可写处理；需要执行动作就让操作员换回标准档。
+fn is_deep_read_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        tools::TOOL_WORKSPACE_READ
+            | tools::TOOL_RESULT_READ
+            | tools::TOOL_SCREEN_READ
+            | tools::TOOL_MEMORY_SEARCH
+    )
 }
 
 /// 调用 provider，并把文本增量实时推给 run 事件流。
@@ -661,9 +744,69 @@ mod tests {
     #[test]
     fn run_budget_stops_execution() {
         let config = LoopConfig { max_run_tokens: 100, ..LoopConfig::default() };
-        assert!(ensure_run_budget(99, &config).is_ok());
-        let error = ensure_run_budget(100, &config).expect_err("应越界");
-        assert_eq!(error.stop_reason(), StopReason::MaxTokens);
+        let under = crate::ai::types::TokenUsage { input_tokens: 99, ..Default::default() };
+        assert!(ensure_run_budget(&under, &config).is_ok());
+        let over = crate::ai::types::TokenUsage { input_tokens: 100, ..Default::default() };
+        let error = ensure_run_budget(&over, &config).expect_err("应越界");
+        assert_eq!(error.stop_reason(), StopReason::BudgetExhausted);
+    }
+
+    /// 费用闸门独立于 token 闸门：token 远未用满，费用先越界也要停。
+    #[test]
+    fn cost_budget_stops_execution() {
+        let config = LoopConfig {
+            // 把 token 上限拉高，确保本次只验证费用路径。
+            max_run_tokens: 1_000_000,
+            cost_limit_usd: Some(0.000_001),
+            pricing: Pricing::new(1.0, 1.0, 0.0),
+            ..LoopConfig::default()
+        };
+        let usage = crate::ai::types::TokenUsage { input_tokens: 1, ..Default::default() };
+        let error = ensure_run_budget(&usage, &config).expect_err("费用应越界");
+        match &error {
+            LoopError::CostBudgetExceeded { used_usd, limit_usd } => {
+                assert!(*used_usd >= *limit_usd, "已用费用应不小于上限");
+            }
+            other => panic!("期望费用闸门，实际 {other:?}"),
+        }
+        assert_eq!(error.stop_reason(), StopReason::BudgetExhausted);
+    }
+
+    /// 缺省循环配置落在标准档，费用闸门默认关闭，深读闸门默认关闭。
+    #[test]
+    fn loop_config_defaults_to_standard_tier() {
+        let config = LoopConfig::default();
+        assert_eq!(config.tier, BudgetTier::Standard);
+        assert_eq!(config.context_window_tokens, STANDARD_CONTEXT_LIMIT_TOKENS);
+        assert!(config.cost_limit_usd.is_none());
+        assert!(!config.deep_read_only);
+    }
+
+    /// 深读档白名单只认四个读取类工具，外部 MCP 与执行类一律拒绝。
+    #[test]
+    fn deep_read_only_whitelist_is_read_only() {
+        for name in [
+            tools::TOOL_WORKSPACE_READ,
+            tools::TOOL_RESULT_READ,
+            tools::TOOL_SCREEN_READ,
+            tools::TOOL_MEMORY_SEARCH,
+        ] {
+            assert!(is_deep_read_only_tool(name), "{name} 应放行");
+        }
+        for name in [
+            tools::TOOL_AGENT_EXEC,
+            tools::TOOL_WORKSPACE_SHELL,
+            tools::TOOL_WORKSPACE_WRITE,
+            tools::TOOL_WORKSPACE_EDIT,
+            tools::TOOL_FILE_TRANSFER,
+            tools::TOOL_AGENT_KILL,
+            tools::TOOL_LISTENER_CONTROL,
+            tools::TOOL_TEAMSERVER_API,
+            tools::TOOL_MEMORY_WRITE,
+            "mcp.foo.bar",
+        ] {
+            assert!(!is_deep_read_only_tool(name), "{name} 不应放行");
+        }
     }
 
     /// 小结果原样内联，不带句柄。

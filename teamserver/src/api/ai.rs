@@ -26,8 +26,12 @@ use tracing::info;
 
 use crate::ai::knowledge::NewKnowledge;
 use crate::ai::memory::{MemoryScope, MemorySource, MemoryTrust, NewMemory};
-use crate::ai::run::{AiRunError, AiRuntime, RunEvent, RunEventBody, RunSnapshot};
+use crate::ai::run::{
+    AiRunError, AiRuntime, RunEvent, RunEventBody, RunSnapshot, StartRequestOptions,
+};
 use crate::ai::session::SessionApi;
+use ai_core::budget::BudgetTier;
+
 use crate::api::errors::json_error_response;
 use crate::api::session::SessionCredential;
 use crate::api::{ReadApiAccess, TaskAgentApiAccess, api_routes};
@@ -46,6 +50,12 @@ pub(crate) struct StartRunRequest {
     pub provider: Option<String>,
     /// 可选模型名；必须属于所选供应商，不传时使用该供应商的默认模型。
     pub model: Option<String>,
+    /// 显式预算档位：`standard` / `extended` / `deep`；留空时使用 profile 的 ContextTier。
+    pub tier: Option<String>,
+    /// `true` 等价于 `tier=deep`，优先级高于 `tier` 字段。
+    pub deep: Option<bool>,
+    /// 深读档的显式确认；`tier=deep`（或 `deep=true`）时必须为 `true`。
+    pub deep_confirmed: Option<bool>,
 }
 
 /// 快照查询参数。
@@ -128,6 +138,18 @@ pub(crate) async fn start_run(
         client_ip,
         credential,
     );
+    // 预算档位解析放在 handler 里：非法档位要返回 400，而不是落到通用内部错误。
+    let tier = if body.deep == Some(true) {
+        Some(BudgetTier::Deep)
+    } else if let Some(raw) = body.tier.as_deref() {
+        match BudgetTier::parse(raw) {
+            Some(tier) => Some(tier),
+            None => return ai_error_response(AiRunError::InvalidTier(raw.to_owned())),
+        }
+    } else {
+        None
+    };
+
     match state
         .api
         .ai_runtime()
@@ -135,10 +157,14 @@ pub(crate) async fn start_run(
             body.instruction,
             access.key_id.clone(),
             access.role,
-            body.session_id,
+            StartRequestOptions {
+                session_id: body.session_id,
+                provider: body.provider,
+                model: body.model,
+                tier,
+                deep_confirmed: body.deep_confirmed.unwrap_or(false),
+            },
             session,
-            body.provider,
-            body.model,
         )
         .await
     {
@@ -929,6 +955,9 @@ fn ai_error_response(error: AiRunError) -> Response {
         AiRunError::InvalidTransition { .. } => (StatusCode::CONFLICT, "invalid_run_transition"),
         AiRunError::InvalidToken => (StatusCode::BAD_REQUEST, "invalid_confirm_token"),
         AiRunError::InvalidSessionId(_) => (StatusCode::BAD_REQUEST, "invalid_session_id"),
+        AiRunError::InvalidTier(_) => (StatusCode::BAD_REQUEST, "invalid_tier"),
+        AiRunError::DeepNotConfirmed => (StatusCode::BAD_REQUEST, "deep_not_confirmed"),
+        AiRunError::BudgetPreExceeded { .. } => (StatusCode::BAD_REQUEST, "budget_exceeded"),
         AiRunError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "ai_internal"),
     };
     json_error_response(status, code, error.to_string())

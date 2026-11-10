@@ -394,6 +394,12 @@ fn parse_full_response(body: &str) -> Result<AssistantTurn, ProviderError> {
                 .and_then(|usage| usage.get("output_tokens"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as u32,
+            // Anthropic 把缓存命中单独放在 cache_read_input_tokens；
+            // 未启用提示词缓存时该字段缺省，按 0 处理。
+            cached_input_tokens: usage
+                .and_then(|usage| usage.get("cache_read_input_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
         },
         stop_reason: value.get("stop_reason").and_then(Value::as_str).map(str::to_owned),
     })

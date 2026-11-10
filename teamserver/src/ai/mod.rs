@@ -37,6 +37,7 @@ pub use memory::{
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run::{
     AiProviderStatus, AiRunError, AiRuntime, AiStatusView, RunEvent, RunEventBody, RunSnapshot,
+    StartRequestOptions, UsageSummary,
 };
 pub use run_store::{PendingRecord, RunEventRecord, RunRecord, RunStore};
 pub use session::SessionApi;

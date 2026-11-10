@@ -35,7 +35,7 @@ impl MockTurn {
         Self {
             text: text.into(),
             tool_calls: Vec::new(),
-            usage: TokenUsage { input_tokens, output_tokens },
+            usage: TokenUsage { input_tokens, output_tokens, cached_input_tokens: 0 },
             stop_reason: Some("stop".to_owned()),
         }
     }
@@ -51,7 +51,7 @@ impl MockTurn {
         Self {
             text: String::new(),
             tool_calls: vec![ToolCall { id: id.into(), name: name.into(), input }],
-            usage: TokenUsage { input_tokens, output_tokens },
+            usage: TokenUsage { input_tokens, output_tokens, cached_input_tokens: 0 },
             stop_reason: Some("tool_calls".to_owned()),
         }
     }
@@ -66,7 +66,7 @@ impl MockTurn {
         Self {
             text: text.into(),
             tool_calls,
-            usage: TokenUsage { input_tokens, output_tokens },
+            usage: TokenUsage { input_tokens, output_tokens, cached_input_tokens: 0 },
             stop_reason: Some("tool_calls".to_owned()),
         }
     }

@@ -15,7 +15,9 @@ use red_cell_common::config::McpServerConfig;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use crate::ai::run::{AiRuntime, RunSnapshot, RunStatus};
+use ai_core::budget::BudgetTier;
+
+use crate::ai::run::{AiRuntime, RunSnapshot, RunStatus, StartRequestOptions};
 use crate::ai::session::SessionApi;
 use crate::ai::tools::{self, MCP_TOOL_PREFIX, TOOL_AGENT_EXEC, TOOL_FILE_TRANSFER, ToolContext};
 use crate::ai::types::{ToolDefinition, ToolError, content_to_json};
@@ -108,6 +110,15 @@ fn run_task_definition() -> Value {
                 "model": {
                     "type": "string",
                     "description": "可选模型名；必须属于所选供应商，省略时用其默认模型"
+                },
+                "tier": {
+                    "type": "string",
+                    "enum": ["standard", "extended", "deep"],
+                    "description": "可选预算档位；省略时用 profile 的 ContextTier"
+                },
+                "deep_confirmed": {
+                    "type": "boolean",
+                    "description": "tier=deep 时必须为 true；每次 start 都要重新确认"
                 },
                 "run_id": {
                     "type": "string",
@@ -229,16 +240,28 @@ async fn run_task(
             let session_id = arguments.get("session_id").and_then(Value::as_str).map(str::to_owned);
             let provider = arguments.get("provider").and_then(Value::as_str).map(str::to_owned);
             let model = arguments.get("model").and_then(Value::as_str).map(str::to_owned);
+            // 预算档位：显式传入即校验，拼错要立刻报错而不是静默回落。
+            let tier = match arguments.get("tier").and_then(Value::as_str) {
+                Some(raw) => match BudgetTier::parse(raw) {
+                    Some(tier) => Some(tier),
+                    None => {
+                        return Err(ToolError::invalid(format!(
+                            "未知预算档位 `{raw}`，只支持 standard/extended/deep"
+                        )));
+                    }
+                },
+                None => None,
+            };
+            let deep_confirmed =
+                arguments.get("deep_confirmed").and_then(Value::as_bool).unwrap_or(false);
             let api = session_api(state, client_ip, credential.clone());
             let snapshot = ai
                 .start(
                     instruction.to_owned(),
                     identity.key_id.clone(),
                     identity.role,
-                    session_id,
+                    StartRequestOptions { session_id, provider, model, tier, deep_confirmed },
                     api,
-                    provider,
-                    model,
                 )
                 .await
                 .map_err(ai_error)?;
@@ -348,6 +371,9 @@ fn ai_error(error: crate::ai::AiRunError) -> ToolError {
         AiRunError::InvalidState(_) => "INVALID_RUN_STATE",
         AiRunError::InvalidToken => "INVALID_CONFIRM_TOKEN",
         AiRunError::InvalidSessionId(_) => "INVALID_SESSION_ID",
+        AiRunError::InvalidTier(_) => "INVALID_TIER",
+        AiRunError::DeepNotConfirmed => "DEEP_NOT_CONFIRMED",
+        AiRunError::BudgetPreExceeded { .. } => "AI_BUDGET_EXCEEDED",
         AiRunError::InvalidTransition { .. } => "INVALID_TRANSITION",
         AiRunError::Internal(_) => "AI_INTERNAL",
     };

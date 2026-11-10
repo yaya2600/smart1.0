@@ -391,6 +391,13 @@ fn read_usage(value: &Value) -> TokenUsage {
     TokenUsage {
         input_tokens: value.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0) as u32,
         output_tokens: value.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0) as u32,
+        // OpenAI 兼容实现把缓存命中放在 prompt_tokens_details.cached_tokens；
+        // 没有该字段的供应商按 0 处理，不猜测。
+        cached_input_tokens: value
+            .get("prompt_tokens_details")
+            .and_then(|details| details.get("cached_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32,
     }
 }
 

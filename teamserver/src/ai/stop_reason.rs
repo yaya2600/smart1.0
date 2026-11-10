@@ -25,6 +25,11 @@ pub enum StopReason {
     Cancelled,
     /// 危险动作未获确认或确认超时。
     ConfirmDenied,
+    /// 上下文 token、运行 token 或费用上限任一被触发。
+    ///
+    /// 与 `MaxTokens` 的区别：`MaxTokens` 是历史编码，只为已落库的旧 run 保留解析能力；
+    /// 新 run 的预算类停止统一使用本变体。
+    BudgetExhausted,
 }
 
 impl StopReason {
@@ -40,6 +45,7 @@ impl StopReason {
             Self::ProviderError => "provider_error",
             Self::Cancelled => "cancelled",
             Self::ConfirmDenied => "confirm_denied",
+            Self::BudgetExhausted => "budget_exhausted",
         }
     }
 
@@ -55,6 +61,7 @@ impl StopReason {
             "provider_error" => Some(Self::ProviderError),
             "cancelled" => Some(Self::Cancelled),
             "confirm_denied" => Some(Self::ConfirmDenied),
+            "budget_exhausted" => Some(Self::BudgetExhausted),
             _ => None,
         }
     }
@@ -62,7 +69,14 @@ impl StopReason {
     /// 是否属于“被护栏拦下”，前端可据此提示调参。
     #[must_use]
     pub const fn is_guard_hit(self) -> bool {
-        matches!(self, Self::MaxTurns | Self::MaxTokens | Self::MaxWallclock | Self::LoopDetected)
+        matches!(
+            self,
+            Self::MaxTurns
+                | Self::MaxTokens
+                | Self::MaxWallclock
+                | Self::LoopDetected
+                | Self::BudgetExhausted
+        )
     }
 }
 
@@ -82,6 +96,7 @@ mod tests {
             StopReason::ProviderError,
             StopReason::Cancelled,
             StopReason::ConfirmDenied,
+            StopReason::BudgetExhausted,
         ];
         let mut codes: Vec<&str> = all.iter().map(|reason| reason.as_str()).collect();
         codes.sort_unstable();

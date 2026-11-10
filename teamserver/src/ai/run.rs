@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use ai_core::budget::{BudgetTier, DEFAULT_RESERVE_OUTPUT_TOKENS, Pricing, effective_input_budget};
 use red_cell_common::config::{AiConfig, AiProviderConfig, OperatorRole, Profile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,9 +21,10 @@ use tokio::sync::{Mutex, Notify, RwLock, broadcast};
 use tracing::{info, warn};
 
 use crate::TeamserverError;
-use crate::ai::agent_loop::{LoopConfig, run_loop};
+use crate::ai::agent_loop::{LoopConfig, LoopOutcome, run_loop};
 use crate::ai::chat_store::{ChatSessionStore, MAX_SESSION_MESSAGES};
 use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
+use crate::ai::context_bridge;
 use crate::ai::knowledge::{
     self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
 };
@@ -187,6 +189,8 @@ pub enum RunEventBody {
         output: String,
         /// 停止原因；运行中不会出现该事件。
         stop_reason: Option<StopReason>,
+        /// 预算与用量摘要。
+        usage: UsageSummary,
     },
     /// 失败结束。
     Error {
@@ -282,6 +286,26 @@ pub struct PendingRunView {
     /// 待确认批次视图。
     pub pending: PendingView,
 }
+/// 一次 run 的预算与用量摘要。
+///
+/// 历史 run 从数据库重建时没有 token 明细（表里不存 usage），这里回落到全 0；
+/// 只有档位与有效预算能从当前 profile 重新算出来。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageSummary {
+    /// 实际生效的预算档位（standard / extended / deep）。
+    pub tier: String,
+    /// 本次 run 的有效输入预算（token），已扣除输出预留与安全余量。
+    pub effective_input_tokens: usize,
+    /// 未被缓存命中的输入 token。
+    pub input_tokens: u32,
+    /// 模型生成的输出 token。
+    pub output_tokens: u32,
+    /// 命中缓存的输入 token。
+    pub cached_input_tokens: u32,
+    /// 按供应商单价估算的费用（美元）；未配置单价时为 0。
+    pub estimated_cost_usd: f64,
+}
+
 /// 一次 run 的完整状态。
 #[derive(Debug)]
 pub struct RunState {
@@ -309,6 +333,8 @@ pub struct RunState {
     pub error: Option<String>,
     /// 停止原因；运行中为 `None`。
     pub stop_reason: Option<StopReason>,
+    /// 预算与用量摘要。
+    pub usage: UsageSummary,
     /// 待确认动作。
     pending: Option<PendingConfirm>,
     /// 最近事件。
@@ -349,6 +375,8 @@ pub struct RunSnapshot {
     pub error: Option<String>,
     /// 停止原因；运行中为 `None`。
     pub stop_reason: Option<StopReason>,
+    /// 预算与用量摘要。
+    pub usage: UsageSummary,
     /// 待确认动作。
     pub pending: Option<PendingView>,
     /// 当前事件环中仍可回放的最小序号；0 表示从未淘汰过事件。
@@ -400,6 +428,20 @@ pub enum AiRunError {
     /// 内部错误。
     #[error("AI 内部错误：{0}")]
     Internal(String),
+    /// 预算档位字符串无法识别。
+    #[error("未知预算档位：{0}")]
+    InvalidTier(String),
+    /// 深读档未显式确认。
+    #[error("深读档需要显式确认：请带上 deep_confirmed=true")]
+    DeepNotConfirmed,
+    /// 启动前估算已超出有效输入预算。
+    #[error("上下文超出预算（估算 {estimated} token，可用 {budget}）")]
+    BudgetPreExceeded {
+        /// 估算的输入 token。
+        estimated: usize,
+        /// 当前档位可用的输入 token。
+        budget: usize,
+    },
 }
 
 /// 工具调用占位结果，决定循环是执行、复用还是要求人工确认。
@@ -466,6 +508,7 @@ impl RunHandle {
                 output: String::new(),
                 error: None,
                 stop_reason: None,
+                usage: UsageSummary::default(),
                 pending: None,
                 events: Vec::new(),
                 events_min_seq: 0,
@@ -1028,6 +1071,7 @@ impl RunHandle {
                 output: record.output,
                 error: record.error,
                 stop_reason: record.stop_reason.as_deref().and_then(StopReason::parse),
+                usage: UsageSummary::default(),
                 pending,
                 events,
                 // 数据库里保存了全部事件，重建句柄后不存在内存淘汰水位。
@@ -1104,6 +1148,23 @@ fn expand_home(path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(path)
 }
 
+/// run 启动参数：会话、供应商、模型与预算档位。
+///
+/// 用结构体而不是继续加参数，避免 7 个位置参数在调用点读不出含义。
+#[derive(Debug, Clone, Default)]
+pub struct StartRequestOptions {
+    /// 沿用已有会话；`None` 时服务端生成 UUID。
+    pub session_id: Option<String>,
+    /// 显式指定供应商；`None` 时用 profile 默认。
+    pub provider: Option<String>,
+    /// 显式指定模型；`None` 时用供应商默认。
+    pub model: Option<String>,
+    /// 显式指定预算档位；`None` 时用 profile 的 ContextTier。
+    pub tier: Option<BudgetTier>,
+    /// 深读档的显式确认；每次 start 都必须重新确认，不跨调用继承。
+    pub deep_confirmed: bool,
+}
+
 /// 一个已加载的供应商条目。
 ///
 /// `client` 为 `None` 表示 profile 里声明了它，但对应环境变量没有值；
@@ -1121,6 +1182,16 @@ struct ProviderEntry {
     models: Vec<String>,
     /// 默认模型。
     default_model: String,
+    /// profile 覆盖的上下文窗口（token）；`None` 时只看协议能力。
+    context_window_tokens: Option<usize>,
+    /// profile 覆盖的输出预留（token）；`None` 时用默认预留。
+    output_reserve_tokens: Option<usize>,
+    /// 输入 token 单价（美元 / 百万 token）；`None` 表示未配置。
+    input_price_per_million: Option<f64>,
+    /// 输出 token 单价（美元 / 百万 token）；`None` 表示未配置。
+    output_price_per_million: Option<f64>,
+    /// 缓存命中输入 token 单价（美元 / 百万 token）；`None` 表示未配置。
+    cached_input_price_per_million: Option<f64>,
     /// 已构造好的客户端；缺 key 时为 None。
     client: Option<Arc<ProviderClient>>,
     /// 不可用原因，供 503 文案展示。
@@ -1297,6 +1368,12 @@ impl AiRuntime {
                 models: vec![config.model.clone()],
                 default_model: config.model.clone(),
                 max_tokens: config.max_tokens,
+                // 旧版单供应商配置没有这些新字段，统一按“未配置”处理。
+                context_window_tokens: None,
+                output_reserve_tokens: None,
+                input_price_per_million: None,
+                output_price_per_million: None,
+                cached_input_price_per_million: None,
             }]
         } else {
             config.providers.clone()
@@ -1357,6 +1434,11 @@ impl AiRuntime {
                     .filter(|model| !model.is_empty())
                     .collect(),
                 default_model: spec.default_model.trim().to_owned(),
+                context_window_tokens: spec.context_window_tokens,
+                output_reserve_tokens: spec.output_reserve_tokens,
+                input_price_per_million: spec.input_price_per_million,
+                output_price_per_million: spec.output_price_per_million,
+                cached_input_price_per_million: spec.cached_input_price_per_million,
                 capabilities: kind.capabilities(),
                 client,
                 unavailable_reason,
@@ -1809,10 +1891,8 @@ impl AiRuntime {
         instruction: String,
         operator: String,
         role: OperatorRole,
-        session_id: Option<String>,
+        options: StartRequestOptions,
         session_api: SessionApi,
-        provider: Option<String>,
-        model: Option<String>,
     ) -> Result<RunSnapshot, AiRunError> {
         let Some(config) = self.config.clone() else {
             return Err(AiRunError::Disabled("profile 未配置 Ai 块".to_owned()));
@@ -1826,13 +1906,42 @@ impl AiRuntime {
             ));
         }
 
+        // 预算档位：显式请求优先，其次 profile 的 ContextTier；无法识别的档位回落到标准档。
+        let tier = match options.tier {
+            Some(tier) => tier,
+            None => BudgetTier::parse(&config.context_tier).unwrap_or_else(|| {
+                warn!(tier = %config.context_tier, "未知 ContextTier，回落到标准档");
+                BudgetTier::Standard
+            }),
+        };
+        // deep 是每次 start 都要重新确认的动作：不按 run 计数，也不跨调用记忆。
+        if tier == BudgetTier::Deep && !options.deep_confirmed {
+            return Err(AiRunError::DeepNotConfirmed);
+        }
+
         // 供应商与模型：run 与蒸馏共用同一套解析规则。
         let (provider_client, provider_name, model_name) =
-            self.resolve_provider(provider, model)?;
+            self.resolve_provider(options.provider, options.model)?;
+        // 预算字段不在 `ProviderClient` 上，按 ID 回查条目；上面已保证它存在。
+        let entry = self
+            .providers
+            .iter()
+            .find(|entry| entry.id == provider_name)
+            .ok_or_else(|| AiRunError::UnknownProvider(provider_name.clone()))?;
+        // 真实窗口 = min(协议能力, profile 覆盖值, profile 全局上限)，任何一层都不能被放大。
+        let capability_window =
+            usize::try_from(entry.capabilities.max_context_tokens).unwrap_or(usize::MAX);
+        let context_window_tokens = capability_window
+            .min(entry.context_window_tokens.unwrap_or(usize::MAX))
+            .min(config.max_context_tokens);
+        let output_reserve_tokens =
+            entry.output_reserve_tokens.unwrap_or(DEFAULT_RESERVE_OUTPUT_TOKENS);
+        let effective_input_tokens =
+            effective_input_budget(tier, context_window_tokens, output_reserve_tokens);
 
         // 会话 ID：客户端可以续用自己之前的会话；未提供时由服务端生成 UUID。
         // 命中其他操作员的 ID 一律拒绝，不确认对方会话是否存在。
-        let session_id = match session_id {
+        let session_id = match options.session_id {
             Some(id) => {
                 ChatSessionStore::validate_session_id(&id).map_err(AiRunError::InvalidSessionId)?;
                 if let Some(store) = self.chat_store.as_ref()
@@ -1847,6 +1956,34 @@ impl AiRuntime {
 
         let run_id = uuid::Uuid::new_v4().to_string();
         let history = self.load_history(&operator, &session_id).await;
+
+        // 启动前先粗估一次：系统提示词在后台任务里才装配，这里用指令本身作占位，
+        // 先把明显放不下的请求挡在门外，避免白发一次必然被截断的上游调用。
+        let estimated_input_tokens = context_bridge::estimate_tokens(&instruction, &history);
+        if estimated_input_tokens >= effective_input_tokens {
+            return Err(AiRunError::BudgetPreExceeded {
+                estimated: estimated_input_tokens,
+                budget: effective_input_tokens,
+            });
+        }
+
+        // 未配置任何单价时费用闸门恒为 0；token 用量照常记录。
+        let pricing = if entry.input_price_per_million.is_none()
+            && entry.output_price_per_million.is_none()
+            && entry.cached_input_price_per_million.is_none()
+        {
+            info!(provider = %provider_name, "供应商未配置单价，费用闸门不生效");
+            Pricing::new(0.0, 0.0, 0.0)
+        } else {
+            Pricing::new(
+                entry.input_price_per_million.unwrap_or(0.0),
+                entry.output_price_per_million.unwrap_or(0.0),
+                entry.cached_input_price_per_million.unwrap_or(0.0),
+            )
+        };
+        let cost_limit_usd = config.max_run_cost_usd;
+        // deep 档只读：只有读取类工具能穿过 agent_loop 的白名单。
+        let deep_read_only = tier == BudgetTier::Deep;
 
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let handle = Arc::new(RunHandle {
@@ -1863,6 +2000,11 @@ impl AiRuntime {
                 output: String::new(),
                 error: None,
                 stop_reason: None,
+                usage: UsageSummary {
+                    tier: tier.as_str().to_owned(),
+                    effective_input_tokens,
+                    ..Default::default()
+                },
                 pending: None,
                 events: Vec::new(),
                 events_min_seq: 0,
@@ -1918,6 +2060,12 @@ impl AiRuntime {
                 provider_name,
                 model_name,
                 config,
+                tier,
+                context_window_tokens,
+                output_reserve_tokens,
+                cost_limit_usd,
+                pricing,
+                deep_read_only,
                 secret,
                 handle,
                 session_api,
@@ -2146,6 +2294,11 @@ impl AiRuntime {
     ///
     /// # Errors
     ///
+    /// 恢复不继承旧 run 的预算档位：回落到 profile 的 ContextTier；deep 档仍需
+    /// 操作员重新显式确认，恢复动作不代签。
+    ///
+    /// # Errors
+    ///
     /// run 不存在、操作员不匹配、状态不是 `suspended`、或 AI 未配置时返回错误。
     pub async fn resume(
         &self,
@@ -2174,10 +2327,16 @@ impl AiRuntime {
                 record.instruction.clone(),
                 operator.to_owned(),
                 role,
-                Some(record.session_id.clone()),
+                StartRequestOptions {
+                    session_id: Some(record.session_id.clone()),
+                    provider: Some(record.provider.clone()),
+                    model: Some(record.model.clone()),
+                    // 恢复不继承旧 run 的档位：回落到 profile 的 ContextTier。
+                    tier: None,
+                    // deep 必须由操作员重新确认，恢复不代签。
+                    deep_confirmed: false,
+                },
                 session_api,
-                Some(record.provider.clone()),
-                Some(record.model.clone()),
             )
             .await?;
 
@@ -2360,6 +2519,7 @@ fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
         output: state.output.clone(),
         error: state.error.clone(),
         stop_reason: state.stop_reason,
+        usage: state.usage.clone(),
         events_min_seq: state.events_min_seq,
         pending: state.pending.as_ref().map(|pending| pending_view(&state.operator, pending)),
         events,
@@ -2529,6 +2689,12 @@ async fn drive(
     provider_name: String,
     model: String,
     config: AiConfig,
+    tier: BudgetTier,
+    context_window_tokens: usize,
+    output_reserve_tokens: usize,
+    cost_limit_usd: Option<f64>,
+    pricing: Pricing,
+    deep_read_only: bool,
     confirm_secret: [u8; 32],
     handle: Arc<RunHandle>,
     session: SessionApi,
@@ -2551,6 +2717,10 @@ async fn drive(
         let state = handle.state.lock().await;
         state.run_id.clone()
     };
+    // 与 start 的预检口径一致：档位上限、模型真实窗口、输出预留三者取小，
+    // 再扣掉固定安全余量，得到本轮可用的输入预算。
+    let effective_input_tokens =
+        effective_input_budget(tier, context_window_tokens, output_reserve_tokens);
     let (mut system, forced_plan) = build_system_prompt(&session, &operator, &instruction).await;
     // 按需注入领域手册：只挑与当前指令最相关的 1-2 篇。
     // 手册与系统规则冲突时以系统规则为准，渲染函数里已写死该声明。
@@ -2603,6 +2773,12 @@ async fn drive(
         max_rounds: config.max_tool_rounds,
         max_context_tokens: config.max_context_tokens,
         max_run_tokens: config.max_run_tokens,
+        tier,
+        context_window_tokens,
+        output_reserve_tokens,
+        cost_limit_usd,
+        pricing,
+        deep_read_only,
         keep_messages: config.context_keep_messages,
         inline_limit_bytes: config.inline_limit_bytes,
         result_page_bytes: config.result_page_bytes,
@@ -2637,17 +2813,38 @@ async fn drive(
     .await;
 
     // run_loop 现在借用消息表：失败或超时也能保留已经产生的部分对话。
-    let (status, output, error, stop_reason) = match outcome {
+    let (status, output, error, stop_reason, usage) = match outcome {
         Ok(Ok(result)) => {
+            let LoopOutcome { text, usage: turn_usage, stop_reason } = result;
+            let estimated_cost_usd = ai_core::budget::TokenUsage::from(turn_usage)
+                .estimate_cost(pricing)
+                .total_cost_usd();
             info!(
                 run_id = %run_id,
                 provider = %provider_name,
                 model = %model,
-                text_chars = result.text.chars().count(),
-                stop_reason = result.stop_reason.as_str(),
+                text_chars = text.chars().count(),
+                stop_reason = stop_reason.as_str(),
+                input_tokens = turn_usage.input_tokens,
+                output_tokens = turn_usage.output_tokens,
+                cached_input_tokens = turn_usage.cached_input_tokens,
+                estimated_cost_usd,
                 "AI run 完成"
             );
-            (RunStatus::Completed, result.text, None, Some(result.stop_reason))
+            (
+                RunStatus::Completed,
+                text,
+                None,
+                Some(stop_reason),
+                UsageSummary {
+                    tier: tier.as_str().to_owned(),
+                    effective_input_tokens,
+                    input_tokens: turn_usage.input_tokens,
+                    output_tokens: turn_usage.output_tokens,
+                    cached_input_tokens: turn_usage.cached_input_tokens,
+                    estimated_cost_usd,
+                },
+            )
         }
         Ok(Err(error)) => {
             let stop_reason = error.stop_reason();
@@ -2658,13 +2855,28 @@ async fn drive(
             warn!(run_id = %run_id, reason = stop_reason.as_str(), %error, "AI run 提前结束");
             // 落库与前端展示都用中文说明：账号池耗尽、鉴权、限流这类病因，
             // 原始英文错误对操作员没有指导意义。原始错误已经在上面的 warn 里留痕。
-            (status, String::new(), Some(error.operator_message()), Some(stop_reason))
+            (
+                status,
+                String::new(),
+                Some(error.operator_message()),
+                Some(stop_reason),
+                UsageSummary {
+                    tier: tier.as_str().to_owned(),
+                    effective_input_tokens,
+                    ..Default::default()
+                },
+            )
         }
         Err(_) => (
             RunStatus::Failed,
             String::new(),
             Some(format!("run 超过 {} 秒未完成", config.run_timeout_sec)),
             Some(StopReason::MaxWallclock),
+            UsageSummary {
+                tier: tier.as_str().to_owned(),
+                effective_input_tokens,
+                ..Default::default()
+            },
         ),
     };
     let final_messages = messages;
@@ -2717,6 +2929,7 @@ async fn drive(
         state.output = output.clone();
         state.error = error.clone();
         state.stop_reason = stop_reason;
+        state.usage = usage.clone();
         state.updated_at_ms = confirm::now_ms();
         let record = handle.to_record(&state);
         drop(state);
@@ -2726,7 +2939,7 @@ async fn drive(
     if let Some(message) = error {
         handle.emit(RunEventBody::Error { code: error_code(status).to_owned(), message }).await;
     }
-    handle.emit(RunEventBody::Done { status, output, stop_reason }).await;
+    handle.emit(RunEventBody::Done { status, output, stop_reason, usage }).await;
 }
 
 /// 本轮是否发生过至少一次工具调用。
@@ -3322,6 +3535,7 @@ mod tests {
                 output: String::new(),
                 error: None,
                 stop_reason: None,
+                usage: UsageSummary::default(),
                 pending: None,
                 events: Vec::new(),
                 events_min_seq: 0,
@@ -3417,6 +3631,7 @@ mod tests {
                 output: String::new(),
                 error: None,
                 stop_reason: None,
+                usage: UsageSummary::default(),
                 pending: None,
                 events: Vec::new(),
                 events_min_seq: 0,
@@ -3455,5 +3670,30 @@ mod tests {
         assert!(!expired);
         assert_eq!(events.first().map(|event| event.seq), Some(11));
         assert_eq!(events.last().map(|event| event.seq), Some(504));
+    }
+
+    /// 预算摘要默认值必须是全 0，供历史 run 从数据库重建时回落。
+    #[test]
+    fn usage_summary_default_is_all_zero() {
+        let usage = UsageSummary::default();
+        assert_eq!(usage.tier, "");
+        assert_eq!(usage.effective_input_tokens, 0);
+        assert_eq!(usage.input_tokens, 0);
+        assert_eq!(usage.output_tokens, 0);
+        assert_eq!(usage.cached_input_tokens, 0);
+        assert!(usage.estimated_cost_usd.abs() < f64::EPSILON);
+    }
+
+    /// 新增的预算错误必须带可读中文，且把关键字段带进消息里。
+    #[test]
+    fn new_budget_errors_have_readable_messages() {
+        assert!(AiRunError::InvalidTier("huge".to_owned()).to_string().contains("huge"));
+        assert!(AiRunError::DeepNotConfirmed.to_string().contains("deep_confirmed"));
+        assert!(
+            AiRunError::BudgetPreExceeded { estimated: 10, budget: 8 }.to_string().contains("10")
+        );
+        assert!(
+            AiRunError::BudgetPreExceeded { estimated: 10, budget: 8 }.to_string().contains("8")
+        );
     }
 }

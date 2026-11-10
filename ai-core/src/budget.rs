@@ -23,6 +23,14 @@ pub const CJK_CHARS_PER_TOKEN: usize = 1;
 pub const MESSAGE_OVERHEAD_TOKENS: usize = 4;
 /// 使用率达到该百分比时进入“接近上限”状态。
 pub const NEAR_LIMIT_PERCENT: u64 = 80;
+/// 标准档输入上限：128k token，日常单目标调查的默认档位。
+pub const STANDARD_CONTEXT_LIMIT_TOKENS: usize = 128_000;
+/// 扩展档输入上限：400k token，大结果汇总与跨目标对比时使用。
+pub const EXTENDED_CONTEXT_LIMIT_TOKENS: usize = 400_000;
+/// 深读档输入上限：1M token，仅在人工确认且通过费用预检后启用。
+pub const DEEP_CONTEXT_LIMIT_TOKENS: usize = 1_000_000;
+/// 预算安全余量：为 token 估算误差与协议头预留的固定缓冲。
+pub const CONTEXT_SAFETY_MARGIN_TOKENS: usize = 4_000;
 /// 一百万 token 对应的计价单位。
 const TOKENS_PER_MILLION: f64 = 1_000_000.0;
 
@@ -134,6 +142,72 @@ impl BudgetStatus {
             Self::Exceeded => "exceeded",
         }
     }
+}
+
+/// 长上下文三档预算。
+///
+/// 档位只决定“输入上限”这一个维度；模型真实窗口、输出预留与安全余量
+/// 由 [`effective_input_budget`] 统一合算，避免把 1M 当成所有模型都支持。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetTier {
+    /// 标准档：128k 输入上限，日常 C2 操作的默认档。
+    #[default]
+    Standard,
+    /// 扩展档：400k 输入上限，大结果汇总或跨目标对比时使用。
+    Extended,
+    /// 深读档：1M 输入上限，只在人工确认并做过费用预检后使用。
+    Deep,
+}
+
+impl BudgetTier {
+    /// 协议/日志里的稳定字符串。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Extended => "extended",
+            Self::Deep => "deep",
+        }
+    }
+
+    /// 从配置或请求字符串解析；未知值返回 `None`，由调用方给出明确错误。
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "standard" => Some(Self::Standard),
+            "extended" => Some(Self::Extended),
+            "deep" => Some(Self::Deep),
+            _ => None,
+        }
+    }
+
+    /// 该档位的输入上限（尚未扣除输出预留与安全余量）。
+    #[must_use]
+    pub const fn input_limit_tokens(self) -> usize {
+        match self {
+            Self::Standard => STANDARD_CONTEXT_LIMIT_TOKENS,
+            Self::Extended => EXTENDED_CONTEXT_LIMIT_TOKENS,
+            Self::Deep => DEEP_CONTEXT_LIMIT_TOKENS,
+        }
+    }
+}
+
+/// 计算某档位在给定模型窗口下的有效输入预算。
+///
+/// 口径：`min(档位上限, 模型真实窗口) - 输出预留 - 安全余量`。
+/// 全部使用饱和减法，结果永远非负；模型窗口更小时以模型窗口为准，
+/// 绝不把“配置写了 1M”当成模型真的能接收 1M。
+#[must_use]
+pub fn effective_input_budget(
+    tier: BudgetTier,
+    model_window_tokens: usize,
+    output_reserve_tokens: usize,
+) -> usize {
+    tier.input_limit_tokens()
+        .min(model_window_tokens)
+        .saturating_sub(output_reserve_tokens)
+        .saturating_sub(CONTEXT_SAFETY_MARGIN_TOKENS)
 }
 
 /// 上下文预算配置。
@@ -293,6 +367,44 @@ mod tests {
         };
         assert_eq!(budget.remaining_tokens(10), 70);
         assert_eq!(budget.remaining_tokens(999), 0);
+    }
+
+    #[test]
+    fn tier_limits_match_documented_budgets() {
+        assert_eq!(BudgetTier::Standard.input_limit_tokens(), 128_000);
+        assert_eq!(BudgetTier::Extended.input_limit_tokens(), 400_000);
+        assert_eq!(BudgetTier::Deep.input_limit_tokens(), 1_000_000);
+    }
+
+    #[test]
+    fn default_tier_is_standard() {
+        assert_eq!(BudgetTier::default(), BudgetTier::Standard);
+    }
+
+    #[test]
+    fn tier_parse_round_trips_and_rejects_unknown() {
+        for tier in [BudgetTier::Standard, BudgetTier::Extended, BudgetTier::Deep] {
+            assert_eq!(BudgetTier::parse(tier.as_str()), Some(tier));
+        }
+        assert_eq!(BudgetTier::parse(" DEEP "), Some(BudgetTier::Deep));
+        assert_eq!(BudgetTier::parse("huge"), None);
+    }
+
+    #[test]
+    fn effective_budget_uses_smaller_model_window() {
+        // 模型窗口只有 200k 时，deep 档也不能超过 200k。
+        let budget = effective_input_budget(BudgetTier::Deep, 200_000, 8_000);
+        assert_eq!(budget, 200_000 - 8_000 - CONTEXT_SAFETY_MARGIN_TOKENS);
+
+        // 模型窗口大于档位上限时，按档位上限算。
+        let budget = effective_input_budget(BudgetTier::Standard, 1_000_000, 8_000);
+        assert_eq!(budget, 128_000 - 8_000 - CONTEXT_SAFETY_MARGIN_TOKENS);
+    }
+
+    #[test]
+    fn effective_budget_saturates_at_zero() {
+        let budget = effective_input_budget(BudgetTier::Standard, 10_000, 8_000);
+        assert_eq!(budget, 0);
     }
 
     #[test]

@@ -266,10 +266,22 @@ pub struct ToolCall {
 /// 令牌用量；上游没给就保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TokenUsage {
-    /// 输入 token。
+    /// 未被缓存命中的输入 token。
     pub input_tokens: u32,
     /// 输出 token。
     pub output_tokens: u32,
+    /// 命中提示词缓存的输入 token；上游不返回缓存明细时为 0。
+    pub cached_input_tokens: u32,
+}
+
+impl From<TokenUsage> for ai_core::budget::TokenUsage {
+    fn from(value: TokenUsage) -> Self {
+        Self {
+            input_tokens: value.input_tokens,
+            output_tokens: value.output_tokens,
+            cached_input_tokens: value.cached_input_tokens,
+        }
+    }
 }
 
 /// 模型一轮回复的聚合结果。

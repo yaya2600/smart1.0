@@ -16,7 +16,8 @@ use super::listeners::ListenersConfig;
 use super::teamserver::{OperatorsConfig, TeamserverConfig};
 
 /// A full Havoc/Red Cell YAOTL profile.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+// 不再派生 Eq：`AiConfig` 含 f64 单价字段，f64 不实现 Eq，只保留 PartialEq 供等值比较。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Profile {
     /// Teamserver network and build settings.
     #[serde(rename = "Teamserver")]

@@ -15,7 +15,7 @@ use serde::Deserialize;
 /// 一个可选供应商的配置。
 ///
 /// 只描述“怎么连、能用哪些模型”，真正的密钥仍由环境变量提供。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AiProviderConfig {
     /// 供应商稳定 ID，界面和 API 都用它引用；必填且全局唯一。
     #[serde(rename = "Id", alias = "id", default)]
@@ -47,10 +47,31 @@ pub struct AiProviderConfig {
     /// 单次回复最大 token；缺省 8192。
     #[serde(rename = "MaxTokens", alias = "max_tokens", default = "default_max_tokens")]
     pub max_tokens: u32,
+    /// 该供应商/模型的真实上下文窗口（token）；留空时回落协议内置能力值。
+    ///
+    /// 这个值宁可写小不可写大：预算会与档位上限取 min，写大只会让请求被上游拒绝。
+    #[serde(rename = "ContextWindowTokens", alias = "context_window_tokens", default)]
+    pub context_window_tokens: Option<usize>,
+    /// 给模型输出预留的 token；留空时使用 8k 默认值。
+    #[serde(rename = "OutputReserveTokens", alias = "output_reserve_tokens", default)]
+    pub output_reserve_tokens: Option<usize>,
+    /// 普通输入 token 的每百万单价（美元）；留空视为未知，费用统计按 0 计。
+    #[serde(rename = "InputPricePerMillion", alias = "input_price_per_million", default)]
+    pub input_price_per_million: Option<f64>,
+    /// 输出 token 的每百万单价（美元）；留空视为未知，费用统计按 0 计。
+    #[serde(rename = "OutputPricePerMillion", alias = "output_price_per_million", default)]
+    pub output_price_per_million: Option<f64>,
+    /// 缓存命中输入 token 的每百万单价（美元）；留空视为未知，费用统计按 0 计。
+    #[serde(
+        rename = "CachedInputPricePerMillion",
+        alias = "cached_input_price_per_million",
+        default
+    )]
+    pub cached_input_price_per_million: Option<f64>,
 }
 
 /// 内置 AI 配置。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AiConfig {
     /// 是否强制要求至少一个可用供应商；true 时全部缺 key 会阻止启动。
     #[serde(rename = "Required", alias = "required", default)]
@@ -96,13 +117,23 @@ pub struct AiConfig {
     /// 是否在“成功且有工具调用”的回合结束后自动蒸馏知识；默认开启。
     #[serde(rename = "AutoDistill", alias = "auto_distill", default = "default_auto_distill")]
     pub auto_distill: bool,
-    /// 单次 run 允许的模型上下文窗口（token）；预算按此值扣掉输出预留。
+    /// 默认上下文预算档位：`standard` / `extended` / `deep`；缺省 standard。
+    ///
+    /// 单次请求可以显式覆盖；这里只是运行时的默认值。
+    #[serde(rename = "ContextTier", alias = "context_tier", default = "default_context_tier")]
+    pub context_tier: String,
+    /// 单次 run 允许的模型上下文窗口硬上限（token）；预算会再按档位与模型窗口取 min。
+    ///
+    /// 默认 1M 只是“不额外卡死 deep 档”的上限，标准档的 128k 由档位单独压住。
     #[serde(
         rename = "MaxContextTokens",
         alias = "max_context_tokens",
         default = "default_max_context_tokens"
     )]
     pub max_context_tokens: usize,
+    /// 单次 run 的费用上限（美元）；留空表示不启用费用闸门。
+    #[serde(rename = "MaxRunCostUsd", alias = "max_run_cost_usd", default)]
+    pub max_run_cost_usd: Option<f64>,
     /// 单次 run 累计允许消耗的 token（输入 + 输出 + 缓存命中），超限立即停止。
     #[serde(rename = "MaxRunTokens", alias = "max_run_tokens", default = "default_max_run_tokens")]
     pub max_run_tokens: usize,
@@ -239,9 +270,17 @@ fn default_auto_distill() -> bool {
     true
 }
 
-/// 默认上下文窗口：100k token，够装下多轮工具结果。
+/// 默认上下文预算档位：标准档，避免深读档被无意开启。
+fn default_context_tier() -> String {
+    "standard".to_owned()
+}
+
+/// 默认上下文窗口硬上限：1M token。
+///
+/// 这里不再是“实际可用窗口”：标准档 128k、扩展档 400k 由档位常量单独压住，
+/// deep 档才需要这个 1M 上限，否则默认 100k 会把深读档直接卡死。
 fn default_max_context_tokens() -> usize {
-    100_000
+    1_000_000
 }
 
 /// 默认单 run token 上限：200k，约等于两倍上下文，允许压缩后继续推进。
