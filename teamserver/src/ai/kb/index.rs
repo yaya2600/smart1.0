@@ -1,0 +1,813 @@
+//! 仓库扫描、增量判定与切片入库。
+//!
+//! 流程分三步，任何一步都可单独调用：
+//! 1. [`scan_source`] 只读文件系统与库里的旧记录，产出 [`ScanPlan`]（不写库）；
+//! 2. [`index_source`] 按计划写库，单文件失败隔离，不阻断其余文件；
+//! 3. [`super::status::knowledge_status`] 读回状态供 UI/工具展示。
+//!
+//! 增量判定依据 `docs/AI-KNOWLEDGE-PLAN.md` §5.4：先比 `mtime + 字节数`，
+//! 相同即视为未变（省掉哈希与读盘）；不同再算 `sha256` 与库里 `content_hash`
+//! 比较，最终得出 新增 / 更新 / 未变 / 删除。切片首版统一走 60 行窗口 +
+//! 10 行重叠，符号级切片留给后续迭代。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+
+use super::schema::KnowledgeError;
+use super::store::KnowledgeStore;
+
+/// 单文件上限：超过 2MB 的文本不索引（生成的锁文件、压缩产物通常无检索价值）。
+pub const KNOWLEDGE_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+/// 单来源总字节上限：2GB 文本；超出后停止收录并记入跳过清单。
+pub const KNOWLEDGE_MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// 单个切片的行数上限。
+pub const KNOWLEDGE_CHUNK_LINES: usize = 60;
+/// 相邻切片的重叠行数；保证跨窗口的函数/段落至少在一个切片里完整出现。
+pub const KNOWLEDGE_CHUNK_OVERLAP_LINES: usize = 10;
+/// token 估算除数：中文约 1.5 字符/token，英文约 4 字符/token，取保守的 4。
+pub const KNOWLEDGE_TOKEN_CHARS_PER_TOKEN: usize = 4;
+/// 首版全部切片都标 `window`；符号切片上线后新增 `symbol` 取值。
+pub const KNOWLEDGE_CHUNK_KIND_WINDOW: &str = "window";
+/// 来源状态：正在索引。
+pub const KNOWLEDGE_STATUS_INDEXING: &str = "indexing";
+/// 来源状态：索引完成且无失败。
+pub const KNOWLEDGE_STATUS_READY: &str = "ready";
+/// 来源状态：索引完成但有文件失败（其余文件仍可用）。
+pub const KNOWLEDGE_STATUS_FAILED: &str = "failed";
+
+/// 允许索引的扩展名；比较时统一转小写。
+pub const KNOWLEDGE_INDEXABLE_EXTENSIONS: &[&str] =
+    &["rs", "ts", "tsx", "js", "py", "go", "sql", "toml", "yaml", "json", "md"];
+/// 默认忽略的目录名（任一层级命中即整棵跳过）。
+pub const KNOWLEDGE_IGNORED_DIRECTORIES: &[&str] =
+    &["target", "node_modules", ".git", "dist", "logs"];
+
+/// 文件相对上一次索引的变化类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// 库里没有该路径：首次收录。
+    Added,
+    /// 路径已存在但内容哈希变化：重切片并替换旧行。
+    Updated,
+    /// `mtime + 字节数 + 哈希` 全部一致：本次不读正文、不写库。
+    Unchanged,
+    /// 库里有、磁盘上已消失：删除文档（级联删切片与符号）。
+    Deleted,
+}
+
+/// 计划中的一个文件动作；`Deleted` 的正文相关字段为空。
+#[derive(Debug, Clone)]
+pub struct FileChange {
+    /// 相对仓库根的路径，统一用 `/` 分隔（跨平台入库一致）。
+    pub path: String,
+    /// 变化类型。
+    pub kind: ChangeKind,
+    /// 语言标识（rust/typescript/...）；未知扩展名为 `None`。
+    pub lang: Option<String>,
+    /// 文件字节数；删除项为 0。
+    pub bytes: u64,
+    /// 修改时间（Unix 秒）；删除项为 0。
+    pub mtime: i64,
+    /// 内容 sha256 十六进制；删除项为空串。
+    pub content_hash: String,
+}
+
+/// 被跳过的条目及原因（用于向用户解释“为什么这个文件没进索引”）。
+#[derive(Debug, Clone)]
+pub struct SkippedEntry {
+    /// 相对路径。
+    pub path: String,
+    /// 机器可读的原因：ignored-directory / extension / too-large / symlink / source-budget。
+    pub reason: &'static str,
+}
+
+/// 索引过程中单个文件的失败记录；会落库以便跨重启保留。
+#[derive(Debug, Clone)]
+pub struct IndexFailure {
+    /// 相对路径。
+    pub path: String,
+    /// 失败阶段：scan / read / decode / store。
+    pub stage: &'static str,
+    /// 错误文本（不含文件内容）。
+    pub message: String,
+}
+
+/// 一次扫描的完整计划；不写库，可重复执行。
+#[derive(Debug, Clone)]
+pub struct ScanPlan {
+    /// 来源标识，如 `repo:smartlink`。
+    pub source_id: String,
+    /// 来源类型：repo / doc / memory / remote-fs。
+    pub kind: String,
+    /// 扫描根目录（绝对路径）。
+    pub root: PathBuf,
+    /// 本次识别到的版本号（git commit）；非 git 目录为 `None`。
+    pub revision: Option<String>,
+    /// 文件动作，按路径升序。
+    pub changes: Vec<FileChange>,
+    /// 被跳过的条目。
+    pub skipped: Vec<SkippedEntry>,
+    /// 扫描阶段已出现的失败（读元数据、读文件等）。
+    pub failures: Vec<IndexFailure>,
+}
+
+/// 一次入库的统计结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexSummary {
+    /// 新增文档数。
+    pub added: usize,
+    /// 更新文档数。
+    pub updated: usize,
+    /// 未变文档数。
+    pub unchanged: usize,
+    /// 删除文档数。
+    pub deleted: usize,
+    /// 写入的切片总数。
+    pub chunks: usize,
+    /// 失败文件数。
+    pub failures: usize,
+}
+
+/// 根据来源 id 推导来源类型；未知前缀按文档库处理。
+pub fn source_kind(source_id: &str) -> &'static str {
+    match source_id.split(':').next().unwrap_or(source_id) {
+        "repo" => "repo",
+        "kb" => "doc",
+        "mem" => "memory",
+        "remote-fs" => "remote-fs",
+        _ => "doc",
+    }
+}
+
+/// 扫描来源目录并比对库内旧记录；不写库。
+///
+/// 耗时的文件遍历与哈希放进 `spawn_blocking`，避免阻塞 Tokio 工作线程。
+pub async fn scan_source(
+    pool: &SqlitePool,
+    source_id: &str,
+    root: impl AsRef<Path>,
+    revision: Option<&str>,
+) -> Result<ScanPlan, KnowledgeError> {
+    let root = root.as_ref().to_path_buf();
+    let previous = load_previous(pool, source_id).await?;
+    // 关闭闭包前留一份旧路径集合：闭包会拿走整个 previous 做增量比对。
+    let known_paths: BTreeSet<String> = previous.keys().cloned().collect();
+    let revision = revision.map(str::to_string).or_else(|| detect_git_revision(&root));
+    let scan_root = root.clone();
+    let scanned = tokio::task::spawn_blocking(move || walk_tree(&scan_root, &previous))
+        .await
+        .map_err(|error| KnowledgeError::Schema(format!("扫描任务异常: {error}")))?;
+    let WalkOutput { changes, skipped, failures, seen } = scanned;
+    let mut changes = changes;
+    for path in &known_paths {
+        if !seen.contains(path) {
+            changes.push(FileChange {
+                path: path.clone(),
+                kind: ChangeKind::Deleted,
+                lang: None,
+                bytes: 0,
+                mtime: 0,
+                content_hash: String::new(),
+            });
+        }
+    }
+    changes.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(ScanPlan {
+        source_id: source_id.to_string(),
+        kind: source_kind(source_id).to_string(),
+        root,
+        revision,
+        changes,
+        skipped,
+        failures,
+    })
+}
+
+/// 按计划写库。返回统计；单文件失败写入 `kb_index_failure` 后继续。
+pub async fn index_source(
+    store: &KnowledgeStore,
+    plan: &ScanPlan,
+) -> Result<IndexSummary, KnowledgeError> {
+    let pool = store.pool();
+    let now = unix_now();
+    upsert_source(pool, plan, now, KNOWLEDGE_STATUS_INDEXING).await?;
+    // 上一轮的失败清单先清空：本轮结束后的清单才是“当前状态”。
+    sqlx::query("DELETE FROM kb_index_failure WHERE source_id = ?")
+        .bind(&plan.source_id)
+        .execute(pool)
+        .await?;
+
+    let mut summary = IndexSummary::default();
+    let mut memory_failures: Vec<IndexFailure> = plan.failures.clone();
+    for change in &plan.changes {
+        match change.kind {
+            ChangeKind::Unchanged => summary.unchanged += 1,
+            ChangeKind::Deleted => {
+                sqlx::query("DELETE FROM kb_document WHERE source_id = ? AND path = ?")
+                    .bind(&plan.source_id)
+                    .bind(&change.path)
+                    .execute(pool)
+                    .await?;
+                summary.deleted += 1;
+            }
+            ChangeKind::Added | ChangeKind::Updated => {
+                match store_file(store, plan, change).await {
+                    Ok(chunks) => {
+                        summary.chunks += chunks;
+                        if change.kind == ChangeKind::Added {
+                            summary.added += 1;
+                        } else {
+                            summary.updated += 1;
+                        }
+                    }
+                    Err(failure) => {
+                        tracing::warn!(
+                            source = %plan.source_id,
+                            path = %failure.path,
+                            stage = failure.stage,
+                            "知识库索引单文件失败: {}",
+                            failure.message
+                        );
+                        memory_failures.push(failure);
+                    }
+                }
+            }
+        }
+    }
+
+    for failure in &memory_failures {
+        sqlx::query(
+            "INSERT INTO kb_index_failure (source_id, path, stage, message, at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&plan.source_id)
+        .bind(&failure.path)
+        .bind(failure.stage)
+        .bind(&failure.message)
+        .bind(now)
+        .execute(pool)
+        .await?;
+    }
+    summary.failures = memory_failures.len();
+    let status =
+        if memory_failures.is_empty() { KNOWLEDGE_STATUS_READY } else { KNOWLEDGE_STATUS_FAILED };
+    upsert_source(pool, plan, now, status).await?;
+    tracing::info!(
+        source = %plan.source_id,
+        added = summary.added,
+        updated = summary.updated,
+        unchanged = summary.unchanged,
+        deleted = summary.deleted,
+        chunks = summary.chunks,
+        failures = summary.failures,
+        "知识库索引完成"
+    );
+    Ok(summary)
+}
+
+/// 读库中该来源的旧文档索引，按相对路径索引。
+async fn load_previous(
+    pool: &SqlitePool,
+    source_id: &str,
+) -> Result<BTreeMap<String, PreviousDocument>, KnowledgeError> {
+    let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT path, content_hash, mtime, bytes FROM kb_document WHERE source_id = ?",
+    )
+    .bind(source_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(path, hash, mtime, bytes)| (path, PreviousDocument { hash, mtime, bytes }))
+        .collect())
+}
+
+/// 旧文档的关键字段，用于增量判定。
+#[derive(Debug, Clone)]
+struct PreviousDocument {
+    /// 上次入库时的内容 sha256。
+    hash: String,
+    /// 上次入库时的修改时间（Unix 秒）。
+    mtime: i64,
+    /// 上次入库时的字节数。
+    bytes: i64,
+}
+
+/// 写单个文件：先删旧文档（级联清理切片/FTS），再插文档与切片。
+///
+/// 整个替换在一个事务里完成；任何一步失败都回滚，旧索引保持可见。
+async fn store_file(
+    store: &KnowledgeStore,
+    plan: &ScanPlan,
+    change: &FileChange,
+) -> Result<usize, IndexFailure> {
+    let absolute = plan.root.join(&change.path);
+    let bytes = tokio::fs::read(&absolute).await.map_err(|error| IndexFailure {
+        path: change.path.clone(),
+        stage: "read",
+        message: error.to_string(),
+    })?;
+    let text = String::from_utf8_lossy(&bytes);
+    let chunks = split_into_chunks(&text);
+    let document_id = uuid::Uuid::new_v4().to_string();
+    let mut tx = store.pool().begin().await.map_err(|error| IndexFailure {
+        path: change.path.clone(),
+        stage: "store",
+        message: error.to_string(),
+    })?;
+    sqlx::query("DELETE FROM kb_document WHERE source_id = ? AND path = ?")
+        .bind(&plan.source_id)
+        .bind(&change.path)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| IndexFailure {
+            path: change.path.clone(),
+            stage: "store",
+            message: error.to_string(),
+        })?;
+    sqlx::query(
+        "INSERT INTO kb_document (id, source_id, path, lang, content_hash, mtime, bytes) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&document_id)
+    .bind(&plan.source_id)
+    .bind(&change.path)
+    .bind(&change.lang)
+    .bind(&change.content_hash)
+    .bind(change.mtime)
+    .bind(change.bytes as i64)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| IndexFailure {
+        path: change.path.clone(),
+        stage: "store",
+        message: error.to_string(),
+    })?;
+    for (ordinal, chunk) in chunks.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO kb_chunk (id, document_id, ordinal, kind, symbol, start_line, end_line, text, tokens) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&document_id)
+        .bind(ordinal as i64)
+        .bind(KNOWLEDGE_CHUNK_KIND_WINDOW)
+        .bind(Option::<String>::None)
+        .bind(chunk.start_line as i64)
+        .bind(chunk.end_line as i64)
+        .bind(&chunk.text)
+        .bind(chunk.tokens as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| IndexFailure {
+            path: change.path.clone(),
+            stage: "store",
+            message: error.to_string(),
+        })?;
+    }
+    tx.commit().await.map_err(|error| IndexFailure {
+        path: change.path.clone(),
+        stage: "store",
+        message: error.to_string(),
+    })?;
+    Ok(chunks.len())
+}
+
+/// 一条切片；行号 1 起算，闭区间。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TextChunk {
+    /// 起始行（含）。
+    start_line: usize,
+    /// 结束行（含）。
+    end_line: usize,
+    /// 切片正文（保留换行）。
+    text: String,
+    /// 估算 token 数。
+    tokens: usize,
+}
+
+/// 按 60 行窗口 + 10 行重叠切分；空文本不产生切片。
+fn split_into_chunks(text: &str) -> Vec<TextChunk> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let step = KNOWLEDGE_CHUNK_LINES.saturating_sub(KNOWLEDGE_CHUNK_OVERLAP_LINES).max(1);
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < lines.len() {
+        let end = (start + KNOWLEDGE_CHUNK_LINES).min(lines.len());
+        let body = lines[start..end].join("\n");
+        let tokens = body.chars().count().div_ceil(KNOWLEDGE_TOKEN_CHARS_PER_TOKEN).max(1);
+        chunks.push(TextChunk { start_line: start + 1, end_line: end, text: body, tokens });
+        if end == lines.len() {
+            break;
+        }
+        start += step;
+    }
+    chunks
+}
+
+/// 扫描输出：文件动作、跳过项、失败项，以及磁盘上实际看到的路径集合。
+struct WalkOutput {
+    /// 判定后的新增/更新/未变动作（删除项由调用方补）。
+    changes: Vec<FileChange>,
+    /// 跳过清单。
+    skipped: Vec<SkippedEntry>,
+    /// 扫描阶段失败。
+    failures: Vec<IndexFailure>,
+    /// 磁盘上命中的相对路径，用于算出删除项。
+    seen: BTreeSet<String>,
+}
+
+/// 递归遍历目录；同步实现，由 `spawn_blocking` 调用。
+fn walk_tree(root: &Path, previous: &BTreeMap<String, PreviousDocument>) -> WalkOutput {
+    let mut output = WalkOutput {
+        changes: Vec::new(),
+        skipped: Vec::new(),
+        failures: Vec::new(),
+        seen: BTreeSet::new(),
+    };
+    let mut budget = KNOWLEDGE_MAX_SOURCE_BYTES;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                output.failures.push(IndexFailure {
+                    path: relative_path(root, &dir),
+                    stage: "scan",
+                    message: error.to_string(),
+                });
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let rel = relative_path(root, &path);
+            let file_type = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) => {
+                    output.failures.push(IndexFailure {
+                        path: rel,
+                        stage: "scan",
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            if file_type.is_symlink() {
+                output.skipped.push(SkippedEntry { path: rel, reason: "symlink" });
+                continue;
+            }
+            if file_type.is_dir() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if KNOWLEDGE_IGNORED_DIRECTORIES.iter().any(|item| *item == name) {
+                    output.skipped.push(SkippedEntry { path: rel, reason: "ignored-directory" });
+                } else {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+                output.skipped.push(SkippedEntry { path: rel, reason: "extension" });
+                continue;
+            };
+            let extension = extension.to_ascii_lowercase();
+            if !KNOWLEDGE_INDEXABLE_EXTENSIONS.contains(&extension.as_str()) {
+                output.skipped.push(SkippedEntry { path: rel, reason: "extension" });
+                continue;
+            }
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    output.failures.push(IndexFailure {
+                        path: rel,
+                        stage: "scan",
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            let size = metadata.len();
+            if size > KNOWLEDGE_MAX_FILE_BYTES {
+                output.skipped.push(SkippedEntry { path: rel, reason: "too-large" });
+                continue;
+            }
+            if size > budget {
+                output.skipped.push(SkippedEntry { path: rel, reason: "source-budget" });
+                continue;
+            }
+            budget -= size;
+            let mtime = metadata
+                .modified()
+                .ok()
+                .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+                .map(|value| value.as_secs() as i64)
+                .unwrap_or(0);
+            let previous_entry = previous.get(&rel);
+            let quick_same =
+                previous_entry.is_some_and(|old| old.mtime == mtime && old.bytes == size as i64);
+            let (kind, hash) = if quick_same {
+                (
+                    ChangeKind::Unchanged,
+                    previous_entry.map(|old| old.hash.clone()).unwrap_or_default(),
+                )
+            } else {
+                match std::fs::read(&path) {
+                    Ok(content) => {
+                        let hash = sha256_hex(&content);
+                        let kind = if previous_entry.is_some() {
+                            ChangeKind::Updated
+                        } else {
+                            ChangeKind::Added
+                        };
+                        // mtime 变了但内容没变：按未变处理，避免无意义重切片。
+                        if previous_entry.is_some_and(|old| old.hash == hash) {
+                            (ChangeKind::Unchanged, hash)
+                        } else {
+                            (kind, hash)
+                        }
+                    }
+                    Err(error) => {
+                        output.failures.push(IndexFailure {
+                            path: rel,
+                            stage: "read",
+                            message: error.to_string(),
+                        });
+                        continue;
+                    }
+                }
+            };
+            output.seen.insert(rel.clone());
+            output.changes.push(FileChange {
+                path: rel,
+                kind,
+                lang: language_of(&extension),
+                bytes: size,
+                mtime,
+                content_hash: hash,
+            });
+        }
+    }
+    output
+}
+
+/// 相对路径转 `/` 分隔；根目录本身返回空串。
+fn relative_path(root: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    relative.to_string_lossy().replace('\\', "/")
+}
+
+/// 扩展名到语言标识；只覆盖白名单里的值。
+fn language_of(extension: &str) -> Option<String> {
+    let lang = match extension {
+        "rs" => "rust",
+        "ts" => "typescript",
+        "tsx" => "tsx",
+        "js" => "javascript",
+        "py" => "python",
+        "go" => "go",
+        "sql" => "sql",
+        "toml" => "toml",
+        "yaml" => "yaml",
+        "json" => "json",
+        "md" => "markdown",
+        _ => return None,
+    };
+    Some(lang.to_string())
+}
+
+/// sha256 十六进制；与团队库的哈希写法保持一致。
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// 读 git HEAD 得到当前版本；支持 worktree 的 `.git` 文件形式。
+fn detect_git_revision(root: &Path) -> Option<String> {
+    let git = root.join(".git");
+    let git_dir = if git.is_dir() {
+        git
+    } else if git.is_file() {
+        let content = std::fs::read_to_string(&git).ok()?;
+        let target = content.trim().strip_prefix("gitdir:")?.trim().to_string();
+        let candidate = PathBuf::from(target);
+        if candidate.is_absolute() { candidate } else { root.join(candidate) }
+    } else {
+        return None;
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    if let Some(reference) = head.strip_prefix("ref:") {
+        let reference = reference.trim();
+        std::fs::read_to_string(git_dir.join(reference)).ok().map(|value| value.trim().to_string())
+    } else {
+        Some(head.to_string())
+    }
+}
+
+/// 当前 Unix 秒；时间回拨等异常按 0 处理。
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 写来源行（存在则更新）；索引开始与结束各调用一次。
+async fn upsert_source(
+    pool: &SqlitePool,
+    plan: &ScanPlan,
+    indexed_at: i64,
+    status: &str,
+) -> Result<(), KnowledgeError> {
+    sqlx::query(
+        "INSERT INTO kb_source (id, kind, root, revision, indexed_at, status) VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, root = excluded.root, \
+         revision = excluded.revision, indexed_at = excluded.indexed_at, status = excluded.status",
+    )
+    .bind(&plan.source_id)
+    .bind(&plan.kind)
+    .bind(plan.root.to_string_lossy().to_string())
+    .bind(&plan.revision)
+    .bind(indexed_at)
+    .bind(status)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 建一个临时库并把来源登记好。
+    async fn store_and_plan(
+        source_id: &str,
+        root: &Path,
+    ) -> (KnowledgeStore, ScanPlan, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let db = dir.path().join("knowledge.db");
+        let store = KnowledgeStore::open(&db).await.expect("打开知识库");
+        let plan = scan_source(store.pool(), source_id, root, None).await.expect("扫描");
+        (store, plan, dir)
+    }
+
+    /// 写文件并建父目录。
+    fn write_file(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("建目录");
+        }
+        std::fs::write(path, body).expect("写文件");
+    }
+
+    /// 增量判定：新增 → 未变 → 更新 → 删除。
+    #[tokio::test]
+    async fn incremental_classification() {
+        let root_dir = tempfile::tempdir().expect("仓库目录");
+        let root = root_dir.path();
+        write_file(root, "src/a.rs", "fn a() {}\n");
+        write_file(root, "src/b.rs", "fn b() {}\n");
+        write_file(root, "README.md", "# 标题\n");
+        let (store, plan, _dir) = store_and_plan("repo:test", root).await;
+        assert_eq!(plan.changes.iter().filter(|item| item.kind == ChangeKind::Added).count(), 3);
+        let first = index_source(&store, &plan).await.expect("首次索引");
+        assert_eq!(first.added, 3);
+        assert_eq!(first.chunks, 3);
+
+        let again = scan_source(store.pool(), "repo:test", root, None).await.expect("再扫");
+        assert_eq!(
+            again.changes.iter().filter(|item| item.kind == ChangeKind::Unchanged).count(),
+            3
+        );
+        assert_eq!(index_source(&store, &again).await.expect("二次索引").unchanged, 3);
+
+        // 同一秒内改内容：mtime 可能不变，但哈希会变，仍应判定 Updated。
+        write_file(root, "src/a.rs", "fn a() { /* 改 */ }\n");
+        let changed = scan_source(store.pool(), "repo:test", root, None).await.expect("三扫");
+        assert_eq!(
+            changed.changes.iter().filter(|item| item.kind == ChangeKind::Updated).count(),
+            1
+        );
+        assert_eq!(index_source(&store, &changed).await.expect("三次索引").updated, 1);
+
+        std::fs::remove_file(root.join("README.md")).expect("删文件");
+        let deleted = scan_source(store.pool(), "repo:test", root, None).await.expect("四扫");
+        assert_eq!(
+            deleted.changes.iter().filter(|item| item.kind == ChangeKind::Deleted).count(),
+            1
+        );
+        assert_eq!(index_source(&store, &deleted).await.expect("四次索引").deleted, 1);
+        let documents: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM kb_document WHERE source_id = 'repo:test'")
+                .fetch_one(store.pool())
+                .await
+                .expect("统计文档");
+        assert_eq!(documents, 2);
+    }
+
+    /// 忽略目录、扩展名与超大文件。
+    #[tokio::test]
+    async fn ignores_directories_extensions_and_big_files() {
+        let root_dir = tempfile::tempdir().expect("仓库目录");
+        let root = root_dir.path();
+        write_file(root, "src/a.rs", "fn a() {}\n");
+        write_file(root, "target/gen.rs", "fn generated() {}\n");
+        write_file(root, ".git/config", "[core]\n");
+        write_file(root, "bin/tool.exe", "MZ");
+        let big = "x".repeat((KNOWLEDGE_MAX_FILE_BYTES as usize) + 1);
+        write_file(root, "src/huge.rs", &big);
+        let (store, plan, _dir) = store_and_plan("repo:ignores", root).await;
+        let paths: Vec<&str> = plan.changes.iter().map(|item| item.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/a.rs"]);
+        let reasons: Vec<&str> = plan.skipped.iter().map(|item| item.reason).collect();
+        assert!(reasons.contains(&"ignored-directory"));
+        assert!(reasons.contains(&"extension"));
+        assert!(reasons.contains(&"too-large"));
+        assert_eq!(index_source(&store, &plan).await.expect("索引").added, 1);
+    }
+
+    /// 切片窗口：120 行按 60/50 步长切出 3 片，首尾行号连续可覆盖。
+    #[tokio::test]
+    async fn chunk_windows_overlap() {
+        let text: String = (1..=120).map(|index| format!("line{index}\n")).collect();
+        let chunks = split_into_chunks(&text);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].start_line, 1);
+        assert_eq!(chunks[0].end_line, 60);
+        assert_eq!(chunks[1].start_line, 51);
+        assert_eq!(chunks[2].end_line, 120);
+        assert!(split_into_chunks("").is_empty());
+    }
+
+    /// 单文件读失败不阻断其余文件，失败清单落库且状态为 failed。
+    #[tokio::test]
+    async fn failure_is_isolated() {
+        let root_dir = tempfile::tempdir().expect("仓库目录");
+        let root = root_dir.path();
+        write_file(root, "a.rs", "fn a() {}\n");
+        write_file(root, "b.rs", "fn b() {}\n");
+        let (store, plan, _dir) = store_and_plan("repo:partial", root).await;
+        // 扫描后删除文件，模拟索引阶段读取失败。
+        std::fs::remove_file(root.join("a.rs")).expect("删文件");
+        let summary = index_source(&store, &plan).await.expect("索引");
+        assert_eq!(summary.failures, 1);
+        assert_eq!(summary.added, 1);
+        let failures: Vec<(String, String)> = sqlx::query_as(
+            "SELECT path, stage FROM kb_index_failure WHERE source_id = 'repo:partial'",
+        )
+        .fetch_all(store.pool())
+        .await
+        .expect("读失败清单");
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].0, "a.rs");
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM kb_source WHERE id = 'repo:partial'")
+                .fetch_one(store.pool())
+                .await
+                .expect("读状态");
+        assert_eq!(status, KNOWLEDGE_STATUS_FAILED);
+    }
+
+    /// 入库后 FTS 能命中正文；替换后旧词消失。
+    #[tokio::test]
+    async fn fts_tracks_chunk_changes() {
+        let root_dir = tempfile::tempdir().expect("仓库目录");
+        let root = root_dir.path();
+        write_file(root, "a.rs", "fn alphaword() {}\n");
+        let (store, plan, _dir) = store_and_plan("repo:fts", root).await;
+        index_source(&store, &plan).await.expect("索引");
+        let hits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM kb_chunk_fts WHERE kb_chunk_fts MATCH 'alphaword'",
+        )
+        .fetch_one(store.pool())
+        .await
+        .expect("FTS 查询");
+        assert_eq!(hits, 1);
+
+        write_file(root, "a.rs", "fn betaword() {}\n");
+        let changed = scan_source(store.pool(), "repo:fts", root, None).await.expect("再扫");
+        index_source(&store, &changed).await.expect("更新索引");
+        let old_hits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM kb_chunk_fts WHERE kb_chunk_fts MATCH 'alphaword'",
+        )
+        .fetch_one(store.pool())
+        .await
+        .expect("旧词查询");
+        assert_eq!(old_hits, 0);
+        let new_hits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM kb_chunk_fts WHERE kb_chunk_fts MATCH 'betaword'",
+        )
+        .fetch_one(store.pool())
+        .await
+        .expect("新词查询");
+        assert_eq!(new_hits, 1);
+    }
+}

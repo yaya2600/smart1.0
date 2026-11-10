@@ -1,0 +1,23 @@
+//! 知识库（M5）：独立 SQLite 文件的索引与检索。
+//!
+//! 与团队库（`ts_*` 表）物理隔离：知识库落在 `knowledge.db`，只存代码/文档
+//! 切片，不存会话、审计和凭据。模块划分：
+//! - [`schema`]：表结构与版本迁移（`PRAGMA user_version`）；
+//! - [`store`]：文件路径解析、连接池打开、权限收紧；
+//! - [`index`]：扫描、增量判定、切片与入库；
+//! - [`status`]：新鲜度与失败清单的只读视图。
+//!
+//! 设计依据：`docs/AI-KNOWLEDGE-PLAN.md` §4-§5 与 §10。
+
+pub mod index;
+pub mod schema;
+pub mod status;
+pub mod store;
+
+pub use index::{
+    ChangeKind, FileChange, IndexFailure, IndexSummary, ScanPlan, SkippedEntry, index_source,
+    scan_source,
+};
+pub use schema::{AppliedSchema, KNOWLEDGE_SCHEMA_VERSION, KnowledgeError};
+pub use status::{FailureView, KnowledgeStatus, knowledge_status};
+pub use store::{KnowledgeStore, default_database_path};
