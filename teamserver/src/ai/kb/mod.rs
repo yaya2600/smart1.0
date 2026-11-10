@@ -10,6 +10,7 @@
 //!
 //! 设计依据：`docs/AI-KNOWLEDGE-PLAN.md` §4-§5 与 §10。
 
+pub mod import;
 pub mod index;
 pub mod map;
 pub mod schema;
@@ -17,6 +18,16 @@ pub mod status;
 pub mod store;
 pub mod symbols;
 
+/// 文档导入的公开出口；对外只暴露一次，避免调用方跨模块拼路径。
+pub use import::{
+    CITATION_PREFIX, CitationTarget, ImportFormat, ImportRequest, ImportSummary,
+    KNOWLEDGE_CHUNK_KIND_DOC, KNOWLEDGE_CHUNK_KIND_TABLE, KNOWLEDGE_IMPORT_MAX_FILE_BYTES,
+    KNOWLEDGE_LOCAL_ONLY_PLACEHOLDER, KNOWLEDGE_SEARCH_DEFAULT_LIMIT, KNOWLEDGE_SOURCE_KIND_DOC,
+    QUARANTINE_STATUS_PENDING, QUARANTINE_STATUS_RELEASED, QuarantineEntry, RemoteChunk,
+    SENSITIVE_MAX_FINDINGS, SearchHit, SearchMatch, citation, delete_document, drop_quarantined,
+    export_chunks_for_remote, import_document, list_quarantine, release_quarantined,
+    resolve_citation, scan_for_secrets, search_documents,
+};
 pub use index::{
     ChangeKind, FileChange, IgnoreRules, IndexFailure, IndexSummary, ScanPlan, SkippedEntry,
     index_source, load_gitignore, scan_source,

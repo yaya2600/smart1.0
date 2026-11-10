@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use sqlx::SqlitePool;
 
 /// 当前知识库 schema 版本；新增一条 [`MIGRATIONS`] 时同步加一。
-pub const KNOWLEDGE_SCHEMA_VERSION: i64 = 1;
+pub const KNOWLEDGE_SCHEMA_VERSION: i64 = 2;
 
 /// 单个版本的迁移定义。
 ///
@@ -145,9 +145,50 @@ DROP TABLE IF EXISTS kb_document;
 DROP TABLE IF EXISTS kb_source;
 "#;
 
+/// v2：文档库策略（仅本地、容量、保留期）+ 文档标题 + 敏感内容隔离队列。
+///
+/// 为什么加 `title`：按标题层级切片需要把「文档标题 > 一级 > 二级」面包屑
+/// 落库；面包屑本身写 `kb_chunk.symbol`，文档级标题写 `kb_document.title`，
+/// 这样引用回查不必再读原文件。
+/// 为什么隔离队列不带正文：命中敏感规则的内容不应再次落库。队列只存规则名、
+/// 掩码后的片段与时间，人工确认后由调用方重新导入原文件。
+const V2_UP: &str = r#"
+ALTER TABLE kb_source ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE kb_source ADD COLUMN max_bytes INTEGER NOT NULL DEFAULT 2147483648;
+ALTER TABLE kb_source ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE kb_document ADD COLUMN title TEXT;
+
+CREATE TABLE kb_import_quarantine (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id TEXT NOT NULL REFERENCES kb_source(id) ON DELETE CASCADE,
+  path      TEXT NOT NULL,
+  rule      TEXT NOT NULL,
+  excerpt   TEXT NOT NULL,
+  at        INTEGER NOT NULL,
+  status    TEXT NOT NULL
+);
+
+CREATE INDEX kb_import_quarantine_source ON kb_import_quarantine(source_id, status, at);
+"#;
+
+/// v2 的回退：先删索引与队列表，再按新增顺序反向删列。
+///
+/// `ALTER TABLE ... DROP COLUMN` 要求被删列没有索引、主键或生成列约束；
+/// 这里四列都只是普通列，满足条件。
+const V2_DOWN: &str = r#"
+DROP INDEX IF EXISTS kb_import_quarantine_source;
+DROP TABLE IF EXISTS kb_import_quarantine;
+ALTER TABLE kb_document DROP COLUMN title;
+ALTER TABLE kb_source DROP COLUMN retention_days;
+ALTER TABLE kb_source DROP COLUMN max_bytes;
+ALTER TABLE kb_source DROP COLUMN local_only;
+"#;
+
 /// 全部迁移；顺序即执行顺序，版本号必须严格递增。
-pub const MIGRATIONS: &[Migration] =
-    &[Migration { version: 1, name: "kb_tables", up: V1_UP, down: V1_DOWN }];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, name: "kb_tables", up: V1_UP, down: V1_DOWN },
+    Migration { version: 2, name: "kb_doc_policy", up: V2_UP, down: V2_DOWN },
+];
 
 /// 知识库层错误。
 ///
@@ -164,6 +205,10 @@ pub enum KnowledgeError {
     /// 结构异常：例如版本号比代码支持的还新。
     #[error("知识库结构异常: {0}")]
     Schema(String),
+    /// 策略拒绝：二次确认缺失、容量超限、来源配置非法等「代码本身没坏，
+    /// 但按策略不能继续」的情况。与 `Schema` 分开，便于调用方决定是否可重试。
+    #[error("知识库策略拒绝: {0}")]
+    Policy(String),
 }
 
 /// 一次迁移执行的结果。
@@ -263,14 +308,24 @@ mod tests {
         let first = apply_migrations(&pool).await.expect("首次迁移");
         assert_eq!(first.from, 0);
         assert_eq!(first.to, KNOWLEDGE_SCHEMA_VERSION);
-        assert_eq!(first.applied, vec![1]);
+        assert_eq!(first.applied, vec![1, 2]);
         let tables = table_names(&pool).await.expect("表名");
         assert!(tables.contains("kb_chunk_fts"));
+        assert!(tables.contains("kb_import_quarantine"));
 
         let second = apply_migrations(&pool).await.expect("重复迁移");
         assert!(second.applied.is_empty(), "已是最新版本时应为空操作");
 
-        let rolled_back = rollback_last(&pool).await.expect("回退");
+        // 先退回 v1：v1 的六张表仍在，只是少了 v2 的策略列与隔离队列。
+        let rolled_back = rollback_last(&pool).await.expect("回退到 v1");
+        assert_eq!(rolled_back, Some(1));
+        assert_eq!(current_version(&pool).await.expect("版本"), 1);
+        let tables = table_names(&pool).await.expect("表名");
+        assert!(tables.contains("kb_source"));
+        assert!(!tables.contains("kb_import_quarantine"));
+
+        // 再退回空库。
+        let rolled_back = rollback_last(&pool).await.expect("回退到 0");
         assert_eq!(rolled_back, Some(0));
         assert_eq!(current_version(&pool).await.expect("版本"), 0);
         let tables = table_names(&pool).await.expect("表名");

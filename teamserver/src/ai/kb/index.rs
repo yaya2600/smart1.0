@@ -561,19 +561,19 @@ async fn store_file(
 
 /// 一条切片；行号 1 起算，闭区间。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct TextChunk {
+pub(crate) struct TextChunk {
     /// 起始行（含）。
-    start_line: usize,
+    pub(crate) start_line: usize,
     /// 结束行（含）。
-    end_line: usize,
+    pub(crate) end_line: usize,
     /// 切片正文（保留换行）。
-    text: String,
+    pub(crate) text: String,
     /// 估算 token 数。
-    tokens: usize,
+    pub(crate) tokens: usize,
 }
 
 /// 按 60 行窗口 + 10 行重叠切分；空文本不产生切片。
-fn split_into_chunks(text: &str) -> Vec<TextChunk> {
+pub(crate) fn split_into_chunks(text: &str) -> Vec<TextChunk> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
         return Vec::new();
@@ -798,7 +798,7 @@ fn language_of(extension: &str) -> Option<String> {
 }
 
 /// sha256 十六进制；与团队库的哈希写法保持一致。
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -826,7 +826,7 @@ fn detect_git_revision(root: &Path) -> Option<String> {
 }
 
 /// 当前 Unix 秒；时间回拨等异常按 0 处理。
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_secs() as i64)
