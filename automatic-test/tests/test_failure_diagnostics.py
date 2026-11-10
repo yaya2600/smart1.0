@@ -26,6 +26,7 @@ from lib.failure_diagnostics import (
     capture_server_logs,
     create_run_dir,
     tail_text_file,
+    write_run_summary,
     write_scenario_diag_bundle,
     write_scenario_failure_file,
 )
@@ -785,6 +786,62 @@ class TestCollectPacketRingBytes(unittest.TestCase):
         frame_len = struct.unpack_from(">I", result, 4 + agent_id_len + 4 + 1)[0]
         expected_total = 4 + agent_id_len + 4 + 1 + 4 + frame_len
         self.assertEqual(len(result), expected_total)
+
+
+class TestWriteRunSummary(unittest.TestCase):
+    """run_summary.json 落盘断言：空目录/写盘失败不得被误判通过。"""
+
+    def test_writes_valid_summary_with_scenarios(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            run_dir = Path(d)
+            path = write_run_summary(
+                run_dir,
+                finished_at="2026-11-10T00:00:00+0000",
+                passed=2,
+                failed=0,
+                skipped=1,
+                total=3,
+                windows_wfp_degraded=False,
+                scenarios=[
+                    {"scenario": "sc01", "track": "serial", "outcome": "passed", "report": None},
+                ],
+            )
+            # 文件必须落盘，且 scenarios 字段是列表
+            self.assertTrue(path.is_file())
+            reloaded = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIsInstance(reloaded.get("scenarios"), list)
+            self.assertEqual(reloaded["total"], 3)
+            self.assertEqual(reloaded["passed"], 2)
+
+    def test_oserror_not_silently_swallowed(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            run_dir = Path(d)
+            # 让 write_text 抛 OSError，模拟磁盘满/权限问题：
+            # 旧收尾段会静默吞掉该异常并仍判“通过”，留下空目录。
+            # 修复后该异常必须上抛（write_run_summary 不捕获 OSError），
+            # 由调用方 test.py 转成 sys.exit(1)，杜绝空目录误判通过。
+            real_write = Path.write_text
+
+            def _boom(self, data, encoding="utf-8"):
+                if self.name.endswith("run_summary.json"):
+                    raise OSError("disk full")
+                return real_write(self, data, encoding)
+
+            with patch.object(Path, "write_text", _boom):
+                with self.assertRaises(OSError):
+                    write_run_summary(
+                        run_dir,
+                        finished_at="2026-11-10T00:00:00+0000",
+                        passed=0,
+                        failed=0,
+                        skipped=0,
+                        total=0,
+                        windows_wfp_degraded=False,
+                        scenarios=[],
+                    )
+
 
 
 if __name__ == "__main__":

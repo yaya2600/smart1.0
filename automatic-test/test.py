@@ -57,6 +57,7 @@ from lib.openssl_probe import find_openssl, run_openssl
 from lib.failure_diagnostics import (
     build_failure_diagnostic_report,
     create_run_dir,
+    write_run_summary,
     write_scenario_diag_bundle,
     write_scenario_failure_file,
 )
@@ -1817,22 +1818,25 @@ def main():
     print(f"{'═' * 60}\n")
 
     # run 目录摘要：让“通过但目录为空”的 run 也能自证跑过哪些场景。
+    # 抽成 write_run_summary：写盘失败或结构损坏会抛 AssertionError，
+    # 不再静默吞错，避免空目录被误判通过（run_120510 的根因）。
     try:
-        summary = {
-            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "passed": passed,
-            "failed": failed,
-            "skipped": skipped,
-            "total": total,
-            "windows_wfp_degraded": bool(_wfp_preflight_degraded),
-            "scenarios": outcome_records,
-        }
-        (run_dir / "run_summary.json").write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
+        write_run_summary(
+            run_dir,
+            finished_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            passed=passed,
+            failed=failed,
+            skipped=skipped,
+            total=total,
+            windows_wfp_degraded=bool(_wfp_preflight_degraded),
+            scenarios=outcome_records,
         )
+    except AssertionError as exc:
+        print(f"  (run summary assertion failed: {exc})")
+        sys.exit(1)
     except OSError as exc:
         print(f"  (run summary not written: {exc})")
+        sys.exit(1)
 
     sys.exit(0 if failed == 0 else 1)
 

@@ -589,3 +589,45 @@ def write_scenario_failure_file(
     # ADMINI~1 这类 8.3 短名展开，导致返回值的父目录与调用方传入的
     # run_dir 不一致，路径拼接和断言都会错位。
     return path
+
+def write_run_summary(
+    run_dir: Path,
+    *,
+    finished_at: str,
+    passed: int,
+    failed: int,
+    skipped: int,
+    total: int,
+    windows_wfp_degraded: bool,
+    scenarios: list[dict[str, object]],
+) -> Path:
+    """写 run_summary.json 并做落盘断言。
+    历史问题：run_120510 整轮通过却留下空 run 目录，旧收尾段在
+    try/except OSError 里静默写摘要，写盘失败被吞掉且 main() 可能在
+    写摘要前异常退出。此处抽成独立函数，写后强制断言文件已落盘、JSON
+    可解析、scenarios 字段为列表——任一项不满足就抛 AssertionError，
+    让上层退出码非 0，避免空目录误判通过。
+    """
+    run_dir.mkdir(parents=True, exist_ok=True)
+    path = run_dir / 'run_summary.json'
+    summary = {
+        "finished_at": finished_at,
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "total": total,
+        "windows_wfp_degraded": windows_wfp_degraded,
+        "scenarios": scenarios,
+    }
+    # 写入即断言：OSError（磁盘满/权限）必须上抛，不能再静默吞掉。
+    path.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + chr(10),
+        encoding='utf-8',
+    )
+    # 落盘断言：文件必须存在，否则空目录会被误判为“通过”。
+    assert path.is_file(), f'run_summary.json 未落盘: {path}'
+    reloaded = json.loads(path.read_text(encoding='utf-8'))
+    assert isinstance(reloaded.get('scenarios'), list), (
+        'run_summary.json 的 scenarios 字段不是列表，结构损坏'
+    )
+    return path
