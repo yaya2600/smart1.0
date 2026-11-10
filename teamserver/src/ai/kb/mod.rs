@@ -8,12 +8,14 @@
 //! - [`map`]：repo map 渲染与 token 预算截断；
 //! - [`status`]：新鲜度与失败清单的只读视图；
 //! - [`search`]：关键词 / 符号 / 向量三路召回与 RRF 融合检索。
+//! - [`remote`]：目标主机文件元数据索引（默认关闭，只记元数据不拉内容）。
 //!
 //! 设计依据：`docs/AI-KNOWLEDGE-PLAN.md` §4-§5 与 §10。
 
 pub mod import;
 pub mod index;
 pub mod map;
+pub mod remote;
 pub mod schema;
 pub mod search;
 pub mod status;
@@ -37,6 +39,12 @@ pub use index::{
 pub use map::{
     MapEntry, REPO_MAP_DEFAULT_TOKENS, REPO_MAP_MAX_SYMBOLS_PER_FILE, RepoMap, build_repo_map,
     render_repo_map,
+};
+pub use remote::{
+    REMOTE_AUDIT_ACTION_ENABLED, REMOTE_AUDIT_TARGET_KIND, REMOTE_INDEX_DEFAULT_ENABLED,
+    REMOTE_MAX_ENTRIES, REMOTE_NAMESPACE_PREFIX, REMOTE_SOURCE_KIND, RemoteEntry,
+    RemoteIndexConfig, RemoteScanPlan, parse_listing, path_depth, plan_remote_changes,
+    record_remote_index_enabled, remote_agent_id, remote_namespace,
 };
 pub use schema::{AppliedSchema, KNOWLEDGE_SCHEMA_VERSION, KnowledgeError};
 pub use search::{
