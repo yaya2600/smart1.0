@@ -16,6 +16,7 @@ pub mod import;
 pub mod index;
 pub mod map;
 pub mod remote;
+pub mod remote_store;
 pub mod schema;
 pub mod search;
 pub mod status;
@@ -46,6 +47,7 @@ pub use remote::{
     RemoteIndexConfig, RemoteScanPlan, parse_listing, path_depth, plan_remote_changes,
     record_remote_index_enabled, remote_agent_id, remote_namespace,
 };
+pub use remote_store::{REMOTE_REVISION_INCOMPLETE, RemoteStoreSummary, store_remote_listing};
 pub use schema::{AppliedSchema, KNOWLEDGE_SCHEMA_VERSION, KnowledgeError};
 pub use search::{
     DEFAULT_TOP_K, KnowledgeSearchRequest, KnowledgeSearchResponse, MAX_RESULT_TOKENS, MAX_TOP_K,

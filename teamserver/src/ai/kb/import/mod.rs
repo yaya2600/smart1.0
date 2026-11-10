@@ -223,7 +223,13 @@ pub async fn import_document(
     request: &ImportRequest<'_>,
 ) -> Result<ImportSummary, KnowledgeError> {
     let metadata = tokio::fs::metadata(request.absolute).await?;
-    let max_bytes = register_source(store.pool(), request.source_id, request.local_only).await?;
+    let max_bytes = register_source(
+        store.pool(),
+        request.source_id,
+        request.local_only,
+        KNOWLEDGE_SOURCE_KIND_DOC,
+    )
+    .await?;
     let limit = max_bytes.min(KNOWLEDGE_IMPORT_MAX_FILE_BYTES);
     if metadata.len() > limit {
         return Err(KnowledgeError::Policy(format!(
@@ -365,6 +371,7 @@ async fn register_source(
     pool: &SqlitePool,
     source_id: &str,
     local_only: bool,
+    kind: &str,
 ) -> Result<u64, KnowledgeError> {
     sqlx::query(
         "INSERT INTO kb_source (id, kind, root, revision, indexed_at, status, local_only) \
@@ -372,7 +379,7 @@ async fn register_source(
          ON CONFLICT(id) DO UPDATE SET local_only = excluded.local_only",
     )
     .bind(source_id)
-    .bind(KNOWLEDGE_SOURCE_KIND_DOC)
+    .bind(kind)
     .bind(unix_now())
     .bind(KNOWLEDGE_STATUS_READY)
     .bind(i64::from(local_only))

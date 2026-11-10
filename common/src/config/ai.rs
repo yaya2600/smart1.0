@@ -167,6 +167,21 @@ pub struct AiConfig {
     /// 与内置工具冲突时内置优先并告警。外部 server 崩溃不影响主循环。
     #[serde(rename = "McpServers", alias = "mcp_servers", default = "default_mcp_servers")]
     pub mcp_servers: Vec<McpServerConfig>,
+
+    /// 目标主机文件索引开关；默认关闭（文件列表本身是敏感信息）。
+    #[serde(
+        rename = "RemoteIndexEnabled",
+        alias = "remote_index_enabled",
+        default = "default_remote_index_enabled"
+    )]
+    pub remote_index_enabled: bool,
+    /// 单 agent 远端索引条目上限；超出按目录深度截断并标「不完整」。
+    #[serde(
+        rename = "RemoteIndexMaxEntries",
+        alias = "remote_index_max_entries",
+        default = "default_remote_index_max_entries"
+    )]
+    pub remote_index_max_entries: usize,
 }
 
 /// 外部 MCP server 的传输类型。
@@ -301,4 +316,14 @@ fn default_inline_limit_bytes() -> usize {
 /// 默认 `result_read` 单页 16 KiB。
 fn default_result_page_bytes() -> usize {
     16 * 1024
+}
+
+/// 默认关闭目标主机文件索引：文件路径与大小本身即敏感信息。
+fn default_remote_index_enabled() -> bool {
+    false
+}
+
+/// 默认单 agent 远端索引条目上限：20 万条（与 `REMOTE_MAX_ENTRIES` 对齐）。
+fn default_remote_index_max_entries() -> usize {
+    200_000
 }

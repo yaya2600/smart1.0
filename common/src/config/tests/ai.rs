@@ -173,3 +173,28 @@ fn shipped_ai_example_parses_and_validates() {
     assert_eq!(ai.providers.len(), 2);
     assert_eq!(ai.default_provider, "deepseek");
 }
+#[test]
+fn remote_index_defaults_are_off_and_bounded() {
+    // 目标主机文件列表属于敏感信息，缺省必须关闭；上限与 teamserver 的
+    // REMOTE_MAX_ENTRIES 保持一致（20 万条）。
+    let profile = Profile::parse(&profile_with_ai("Ai {}")).expect("空 Ai 块应能解析");
+    let ai = profile.ai.expect("应存在 Ai 配置");
+    assert!(!ai.remote_index_enabled, "缺省必须关闭远端文件索引");
+    assert_eq!(ai.remote_index_max_entries, 200_000);
+}
+
+#[test]
+fn parses_remote_index_overrides() {
+    let profile = Profile::parse(&profile_with_ai(
+        r#"
+        Ai {
+          RemoteIndexEnabled = true
+          RemoteIndexMaxEntries = 1000
+        }
+        "#,
+    ))
+    .expect("显式开启远端索引的 profile 应能解析");
+    let ai = profile.ai.expect("应存在 Ai 配置");
+    assert!(ai.remote_index_enabled);
+    assert_eq!(ai.remote_index_max_entries, 1000);
+}
