@@ -47,6 +47,99 @@ pub const KNOWLEDGE_INDEXABLE_EXTENSIONS: &[&str] =
 pub const KNOWLEDGE_IGNORED_DIRECTORIES: &[&str] =
     &["target", "node_modules", ".git", "dist", "logs"];
 
+/// 仓库根目录下复用的忽略规则文件名。
+pub const KNOWLEDGE_GITIGNORE_FILE: &str = ".gitignore";
+
+/// 从 `.gitignore` 解析出的简化忽略规则。
+///
+/// 首版只认三类写法：目录/文件名、`*.扩展名`、根相对路径。不支持 `!` 取反、
+/// `**` 通配和字符类：命中这些写法时整行丢弃，宁可多收也不误删。
+/// 只读仓库根目录一份，不递归子目录里的 `.gitignore`。
+#[derive(Debug, Default, Clone)]
+pub struct IgnoreRules {
+    /// 任意层级按名字匹配的目录或文件（已转小写）。
+    names: BTreeSet<String>,
+    /// 按扩展名匹配（`*.log` 形式，已转小写且不含点）。
+    extensions: BTreeSet<String>,
+    /// 按根相对路径匹配的文件或目录（已转小写、`/` 分隔、无前导斜杠）。
+    paths: BTreeSet<String>,
+}
+
+impl IgnoreRules {
+    /// 目录是否按名字命中（任意层级）。锚定路径由 [`Self::is_ignored_path`] 负责。
+    pub fn is_ignored_dir(&self, name: &str) -> bool {
+        self.names.contains(&name.to_ascii_lowercase())
+    }
+
+    /// 根相对路径是否命中忽略规则：锚定路径、文件名、扩展名三类任一命中即为真。
+    pub fn is_ignored_path(&self, relative: &str) -> bool {
+        let normalized = relative.replace('\\', "/");
+        let normalized = normalized.trim_start_matches('/').to_ascii_lowercase();
+        if normalized.is_empty() {
+            return false;
+        }
+        // 锚定路径：自身命中，或位于被忽略目录之下。
+        if self.paths.contains(&normalized)
+            || self
+                .paths
+                .iter()
+                .any(|rule| normalized.strip_prefix(rule).is_some_and(|rest| rest.starts_with('/')))
+        {
+            return true;
+        }
+        // 裸名字对任意层级都生效：目录段命中就整条路径忽略，文件名命中同理。
+        if normalized.split('/').any(|segment| self.names.contains(segment)) {
+            return true;
+        }
+        match normalized.rsplit_once('.') {
+            // 文件名本身不能算扩展名（例如无点的 `build`），用非空 stem 兜住。
+            Some((stem, extension)) if !stem.is_empty() => self.extensions.contains(extension),
+            _ => false,
+        }
+    }
+}
+
+/// 读取根目录 `.gitignore`；文件不存在或读不出来就返回空规则，索引照常进行。
+pub fn load_gitignore(root: &Path) -> IgnoreRules {
+    let mut rules = IgnoreRules::default();
+    let Ok(content) = std::fs::read_to_string(root.join(KNOWLEDGE_GITIGNORE_FILE)) else {
+        return rules;
+    };
+    for raw in content.lines() {
+        // BOM 与行尾空白一并清掉；空行和注释直接跳过。
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+            continue;
+        }
+        // `dir/**` 退化成 `dir`；其余含 `**` 的写法不支持，整行丢弃。
+        let line = line.strip_suffix("/**").unwrap_or(line);
+        if line.contains("**") {
+            continue;
+        }
+        // 前导斜杠表示只锚定仓库根，去掉斜杠后必须记住这个语义。
+        let anchored = line.starts_with('/');
+        let line = line.trim_start_matches('/');
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(extension) = line.strip_prefix("*.") {
+            rules.extensions.insert(extension.to_ascii_lowercase());
+        } else if let Some(directory) = line.strip_suffix('/') {
+            // 带层级的目录写法按根相对路径处理，裸目录名按任意层级名字处理。
+            if anchored || directory.contains('/') {
+                rules.paths.insert(directory.to_ascii_lowercase());
+            } else {
+                rules.names.insert(directory.to_ascii_lowercase());
+            }
+        } else if anchored || line.contains('/') {
+            rules.paths.insert(line.to_ascii_lowercase());
+        } else {
+            rules.names.insert(line.to_ascii_lowercase());
+        }
+    }
+    rules
+}
+
 /// 文件相对上一次索引的变化类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -82,7 +175,7 @@ pub struct FileChange {
 pub struct SkippedEntry {
     /// 相对路径。
     pub path: String,
-    /// 机器可读的原因：ignored-directory / extension / too-large / symlink / source-budget。
+    /// 机器可读的原因：ignored-directory / gitignore / extension / too-large / symlink / source-budget。
     pub reason: &'static str,
 }
 
@@ -159,7 +252,9 @@ pub async fn scan_source(
     let known_paths: BTreeSet<String> = previous.keys().cloned().collect();
     let revision = revision.map(str::to_string).or_else(|| detect_git_revision(&root));
     let scan_root = root.clone();
-    let scanned = tokio::task::spawn_blocking(move || walk_tree(&scan_root, &previous))
+    // 忽略规则在扫描前一次性读入，闭包里只做内存匹配。
+    let ignore = load_gitignore(&root);
+    let scanned = tokio::task::spawn_blocking(move || walk_tree(&scan_root, &previous, &ignore))
         .await
         .map_err(|error| KnowledgeError::Schema(format!("扫描任务异常: {error}")))?;
     let WalkOutput { changes, skipped, failures, seen } = scanned;
@@ -447,7 +542,11 @@ struct WalkOutput {
 }
 
 /// 递归遍历目录；同步实现，由 `spawn_blocking` 调用。
-fn walk_tree(root: &Path, previous: &BTreeMap<String, PreviousDocument>) -> WalkOutput {
+fn walk_tree(
+    root: &Path,
+    previous: &BTreeMap<String, PreviousDocument>,
+    ignore: &IgnoreRules,
+) -> WalkOutput {
     let mut output = WalkOutput {
         changes: Vec::new(),
         skipped: Vec::new(),
@@ -490,6 +589,9 @@ fn walk_tree(root: &Path, previous: &BTreeMap<String, PreviousDocument>) -> Walk
                 let name = entry.file_name().to_string_lossy().to_string();
                 if KNOWLEDGE_IGNORED_DIRECTORIES.iter().any(|item| *item == name) {
                     output.skipped.push(SkippedEntry { path: rel, reason: "ignored-directory" });
+                } else if ignore.is_ignored_dir(&name) || ignore.is_ignored_path(&rel) {
+                    // `.gitignore` 命中的目录整棵跳过，不再逐个子项记录噪音。
+                    output.skipped.push(SkippedEntry { path: rel, reason: "gitignore" });
                 } else {
                     stack.push(path);
                 }
@@ -505,6 +607,11 @@ fn walk_tree(root: &Path, previous: &BTreeMap<String, PreviousDocument>) -> Walk
             let extension = extension.to_ascii_lowercase();
             if !KNOWLEDGE_INDEXABLE_EXTENSIONS.contains(&extension.as_str()) {
                 output.skipped.push(SkippedEntry { path: rel, reason: "extension" });
+                continue;
+            }
+            // 先过扩展名白名单，再由 `.gitignore` 做二次过滤（白名单决定候选面）。
+            if ignore.is_ignored_path(&rel) {
+                output.skipped.push(SkippedEntry { path: rel, reason: "gitignore" });
                 continue;
             }
             let metadata = match entry.metadata() {
@@ -868,5 +975,54 @@ mod tests {
         .await
         .expect("新词查询");
         assert_eq!(new_hits, 1);
+    }
+
+    /// `.gitignore` 四类写法：名字、扩展名、锚定路径、目录前缀；`**` 整行丢弃。
+    #[test]
+    fn gitignore_rules_match_names_paths_and_extensions() {
+        let dir = tempfile::tempdir().expect("规则目录");
+        write_file(
+            dir.path(),
+            ".gitignore",
+            "# 注释\n/root-only.rs\nlogs\n*.tmp\ndocs/gen/\n!keep.rs\n**/skip.rs\n",
+        );
+        let rules = load_gitignore(dir.path());
+        assert!(rules.is_ignored_dir("logs"));
+        assert!(rules.is_ignored_path("a/logs/b.rs"));
+        assert!(rules.is_ignored_path("root-only.rs"));
+        // 锚定路径只命中仓库根，嵌在子目录里的同名文件照收。
+        assert!(!rules.is_ignored_path("nested/root-only.rs"));
+        assert!(rules.is_ignored_path("dump.tmp"));
+        assert!(rules.is_ignored_path("docs/gen/a.rs"));
+        assert!(!rules.is_ignored_dir("docs"));
+        // 不支持的 `**` 与 `!` 写法整行丢弃，不会误伤正常文件。
+        assert!(!rules.is_ignored_path("skip.rs"));
+        assert!(!rules.is_ignored_path("keep.rs"));
+        // 没有 `.gitignore` 时是空规则，索引照常。
+        let empty = load_gitignore(&dir.path().join("missing"));
+        assert!(!empty.is_ignored_path("a.rs"));
+    }
+
+    /// 扫描阶段按 `.gitignore` 跳过命中项，跳过原因写 `gitignore`。
+    #[tokio::test]
+    async fn scan_source_applies_gitignore() {
+        let root_dir = tempfile::tempdir().expect("仓库目录");
+        let root = root_dir.path();
+        write_file(root, ".gitignore", "*.log\nbuild/\nsecret/keys.rs\n");
+        write_file(root, "src/a.rs", "fn a() {}\n");
+        write_file(root, "debug.log", "noise\n");
+        write_file(root, "build/gen.rs", "fn gen() {}\n");
+        write_file(root, "secret/keys.rs", "fn keys() {}\n");
+        write_file(root, "src/notes.txt", "txt\n");
+        let (_store, plan, _dir) = store_and_plan("repo:ignore", root).await;
+        let paths: Vec<&str> = plan.changes.iter().map(|item| item.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/a.rs"]);
+        let skipped: Vec<(&str, &str)> =
+            plan.skipped.iter().map(|item| (item.path.as_str(), item.reason)).collect();
+        assert!(skipped.contains(&("build", "gitignore")));
+        assert!(skipped.contains(&("secret/keys.rs", "gitignore")));
+        // 扩展名白名单先判：非白名单文件仍记 `extension`，不会因为 `.gitignore` 改口。
+        assert!(skipped.contains(&("debug.log", "extension")));
+        assert!(skipped.contains(&("src/notes.txt", "extension")));
     }
 }

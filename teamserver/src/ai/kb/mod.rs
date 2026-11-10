@@ -18,8 +18,8 @@ pub mod store;
 pub mod symbols;
 
 pub use index::{
-    ChangeKind, FileChange, IndexFailure, IndexSummary, ScanPlan, SkippedEntry, index_source,
-    scan_source,
+    ChangeKind, FileChange, IgnoreRules, IndexFailure, IndexSummary, ScanPlan, SkippedEntry,
+    index_source, load_gitignore, scan_source,
 };
 pub use map::{
     MapEntry, REPO_MAP_DEFAULT_TOKENS, REPO_MAP_MAX_SYMBOLS_PER_FILE, RepoMap, build_repo_map,
