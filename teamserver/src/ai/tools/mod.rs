@@ -24,12 +24,13 @@ pub mod api;
 pub mod exec;
 pub mod kill;
 pub mod listener;
+pub mod mcp_client;
 pub mod memory;
 pub mod screen;
 pub mod transfer;
 pub mod workspace;
 
-use red_cell_common::config::OperatorRole;
+use red_cell_common::config::{McpServerConfig, OperatorRole};
 use serde_json::{Value, json};
 
 use crate::rbac::{Permission, role_grants};
@@ -85,12 +86,18 @@ pub const DEFAULT_INLINE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// 「截一帧 → 看不清 → 再截一帧」的循环，把上下文和链路都拖垮。
 pub const MAX_SCREEN_READ_PER_RUN: usize = 20;
 
+/// 外部 MCP 工具的统一命名空间前缀：`mcp.<server>.<tool>`。
+///
+/// 前缀同时承担三件事：与内置工具互不遮蔽、按 server 定位配置、
+/// 让确认与审计能一眼分清「本机工具」和「外部 server 工具」。
+pub const MCP_TOOL_PREFIX: &str = "mcp.";
+
 /// 返回全部内部工具定义。
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
-            name: TOOL_AGENT_EXEC,
-            description: "在指定 agent 上执行命令或整段脚本，返回 stdout / stderr / exit_code。command 传 `screenshot` 时直接抓屏并返回图片。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。",
+            name: TOOL_AGENT_EXEC.to_owned(),
+            description: "在指定 agent 上执行命令或整段脚本，返回 stdout / stderr / exit_code。command 传 `screenshot` 时直接抓屏并返回图片。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -124,8 +131,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_FILE_TRANSFER,
-            description: "在 agent 与本机之间传文件。direction=upload 时从 local_path 或 content_base64 取内容；direction=download 时把远端文件落到 local_path，未指定则小于阈值时内联返回。带 local_path 时读写的是 teamserver 本机文件，需要 admin 角色。",
+            name: TOOL_FILE_TRANSFER.to_owned(),
+            description: "在 agent 与本机之间传文件。direction=upload 时从 local_path 或 content_base64 取内容；direction=download 时把远端文件落到 local_path，未指定则小于阈值时内联返回。带 local_path 时读写的是 teamserver 本机文件，需要 admin 角色。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -167,8 +174,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_AGENT_KILL,
-            description: "注销 agent。mode 决定语义：graceful（默认）只下发终止命令，离线 agent 收不到、记录会保留；force 下发终止命令后立即删除服务端记录；deregister 不下发命令、只删除服务端记录（离线 agent 必须用这个）。属于不可逆操作，调用方应在对话界面先确认。",
+            name: TOOL_AGENT_KILL.to_owned(),
+            description: "注销 agent。mode 决定语义：graceful（默认）只下发终止命令，离线 agent 收不到、记录会保留；force 下发终止命令后立即删除服务端记录；deregister 不下发命令、只删除服务端记录（离线 agent 必须用这个）。属于不可逆操作，调用方应在对话界面先确认。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -187,8 +194,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_LISTENER_CONTROL,
-            description: "启动或停止一个已存在的监听器。",
+            name: TOOL_LISTENER_CONTROL.to_owned(),
+            description: "启动或停止一个已存在的监听器。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -207,8 +214,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_TEAMSERVER_API,
-            description: "调用 teamserver 会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.groups{id}、agent.set_groups{id,groups}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.access{name}、listener.set_access{name,...}、listener.reload_tls{name}；operator.list、operator.create{...}、operator.delete{username}、operator.set_role{username,role}、operator.show_agent_groups{username}、operator.set_agent_groups{username,groups}、operator.whoami、operator.active、operator.logout{username}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；audit.list、audit.create、audit.purge{older_than_days?}、log.list、log.tail、session_activity.list；transfer.list、transfer.clear、transfer.delete{id}；webhooks.stats、debug.server_logs、debug.corpus_keys、profile、metrics、ai.status、ai.run{run_id}、ai.knowledge_list、ai.knowledge_insert、ai.knowledge_delete{id}、ai.distill{session_id}。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。",
+            name: TOOL_TEAMSERVER_API.to_owned(),
+            description: "调用 teamserver 会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.groups{id}、agent.set_groups{id,groups}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.access{name}、listener.set_access{name,...}、listener.reload_tls{name}；operator.list、operator.create{...}、operator.delete{username}、operator.set_role{username,role}、operator.show_agent_groups{username}、operator.set_agent_groups{username,groups}、operator.whoami、operator.active、operator.logout{username}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；audit.list、audit.create、audit.purge{older_than_days?}、log.list、log.tail、session_activity.list；transfer.list、transfer.clear、transfer.delete{id}；webhooks.stats、debug.server_logs、debug.corpus_keys、profile、metrics、ai.status、ai.run{run_id}、ai.knowledge_list、ai.knowledge_insert、ai.knowledge_delete{id}、ai.distill{session_id}。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -227,8 +234,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_WORKSPACE_SHELL,
-            description: "在 teamserver 所在机器执行 shell 命令（sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。",
+            name: TOOL_WORKSPACE_SHELL.to_owned(),
+            description: "在 teamserver 所在机器执行 shell 命令（sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -252,8 +259,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_WORKSPACE_READ,
-            description: "读取工作区内文件，按行返回并带行号。大文件用 offset / limit 分段，默认读前 200 行。",
+            name: TOOL_WORKSPACE_READ.to_owned(),
+            description: "读取工作区内文件，按行返回并带行号。大文件用 offset / limit 分段，默认读前 200 行。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -278,8 +285,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_WORKSPACE_WRITE,
-            description: "写入或覆盖工作区内文件，自动创建父目录。新建文件或整文件重写用它；局部改动优先用 workspace_edit_file。",
+            name: TOOL_WORKSPACE_WRITE.to_owned(),
+            description: "写入或覆盖工作区内文件，自动创建父目录。新建文件或整文件重写用它；局部改动优先用 workspace_edit_file。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -297,8 +304,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_WORKSPACE_EDIT,
-            description: "按 old 文本精确替换工作区内文件内容。old 必须唯一匹配，否则报错；批量替换设 replace_all=true。改代码优先用它，避免整文件重写。",
+            name: TOOL_WORKSPACE_EDIT.to_owned(),
+            description: "按 old 文本精确替换工作区内文件内容。old 必须唯一匹配，否则报错；批量替换设 replace_all=true。改代码优先用它，避免整文件重写。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -324,8 +331,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_RESULT_READ,
-            description: "分页回读被外移到结果库的工具原始输出。只接受 rc://result/ 句柄；offset 与 limit 均以字节为单位，返回 next_offset 表示还能继续读。",
+            name: TOOL_RESULT_READ.to_owned(),
+            description: "分页回读被外移到结果库的工具原始输出。只接受 rc://result/ 句柄；offset 与 limit 均以字节为单位，返回 next_offset 表示还能继续读。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -350,8 +357,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_SCREEN_READ,
-            description: "低频单帧读屏：抓一张当前屏幕并缩放成 JPEG 返回，供模型「看一眼」界面。默认 scale=0.45、quality=75、整屏；可传 region 只取局部。单 run 最多 20 次，日常请优先用 agent_exec 取 stdout。",
+            name: TOOL_SCREEN_READ.to_owned(),
+            description: "低频单帧读屏：抓一张当前屏幕并缩放成 JPEG 返回，供模型「看一眼」界面。默认 scale=0.45、quality=75、整屏；可传 region 只取局部。单 run 最多 20 次，日常请优先用 agent_exec 取 stdout。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -395,8 +402,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_MEMORY_SEARCH,
-            description: "检索长期记忆：按关键词在当前作用域内找相关结论。只读、自动执行；没有命中返回空表，不会回退成最近记忆。memory_write 记下的东西才需要检索，普通命令输出请直接用 agent_exec 取。同一个标题被新值覆盖后，普通检索只返回新值；要回溯旧结论（含已删除的墓碑）时传 history_of=标题。",
+            name: TOOL_MEMORY_SEARCH.to_owned(),
+            description: "检索长期记忆：按关键词在当前作用域内找相关结论。只读、自动执行；没有命中返回空表，不会回退成最近记忆。memory_write 记下的东西才需要检索，普通命令输出请直接用 agent_exec 取。同一个标题被新值覆盖后，普通检索只返回新值；要回溯旧结论（含已删除的墓碑）时传 history_of=标题。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -429,8 +436,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_MEMORY_WRITE,
-            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有操作员确认过的内容才可标 trusted；只有 global 作用域写入会进入所有项目的后续对话，需要人工确认；其余作用域自动放行。",
+            name: TOOL_MEMORY_WRITE.to_owned(),
+            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有操作员确认过的内容才可标 trusted；只有 global 作用域写入会进入所有项目的后续对话，需要人工确认；其余作用域自动放行。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -468,6 +475,26 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
     ]
+}
+
+/// 返回内置工具定义叠加已发现的外部 MCP 工具。
+///
+/// 外部工具只做「发现 → 映射」：每次 run 重新拉取，避免外部 server
+/// 升级后工具表与真实能力脱节。任何一个 server 发现失败都只告警，
+/// 内置工具照常可用。
+pub async fn with_external(servers: &[McpServerConfig]) -> Vec<ToolDefinition> {
+    let mut definitions = definitions();
+    if servers.is_empty() {
+        return definitions;
+    }
+    for external in mcp_client::discover(servers).await {
+        definitions.push(ToolDefinition {
+            name: external.namespaced_name,
+            description: external.description,
+            input_schema: external.schema,
+        });
+    }
+    definitions
 }
 
 /// 一次工具调用的发起者上下文。
@@ -561,6 +588,11 @@ impl<'a> ToolContext<'a> {
 /// teamserver 本机文件，必须按宿主机能力处理；只传 `content_base64`
 /// 或回传内联内容时只碰 agent 数据，仍按 agent 权限放行。
 fn requires_admin(name: &str, args: &Value) -> bool {
+    // 外部 MCP 工具由宿主机拉起子进程或向外部端点发起请求，属于宿主
+    // 机能力，与 workspace 系列同档：一律要求 admin。
+    if name.starts_with(MCP_TOOL_PREFIX) {
+        return true;
+    }
     match name {
         TOOL_WORKSPACE_SHELL | TOOL_WORKSPACE_READ | TOOL_WORKSPACE_WRITE | TOOL_WORKSPACE_EDIT => {
             true
@@ -583,6 +615,7 @@ pub async fn call(
     context: &ToolContext<'_>,
     name: &str,
     args: &Value,
+    mcp_servers: &[McpServerConfig],
 ) -> Result<ToolOutcome, ToolError> {
     // AI 不能超过发起者：只读角色永远拿不到宿主机 shell / 文件读写。
     if requires_admin(name, args) && !role_grants(context.role, Permission::Admin) {
@@ -614,6 +647,9 @@ pub async fn call(
         TOOL_SCREEN_READ => screen::run(api, args, context.vision).await,
         TOOL_MEMORY_SEARCH => memory::run_search(context, args).await,
         TOOL_MEMORY_WRITE => memory::run_write(context, args).await,
+        other if other.starts_with(MCP_TOOL_PREFIX) => {
+            mcp_client::call(context, other, args, mcp_servers).await
+        }
         other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
     }
 }

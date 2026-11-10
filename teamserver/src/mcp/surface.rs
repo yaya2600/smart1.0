@@ -11,12 +11,13 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use red_cell_common::config::McpServerConfig;
 use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::ai::run::{AiRuntime, RunSnapshot, RunStatus};
 use crate::ai::session::SessionApi;
-use crate::ai::tools::{self, TOOL_AGENT_EXEC, TOOL_FILE_TRANSFER, ToolContext};
+use crate::ai::tools::{self, MCP_TOOL_PREFIX, TOOL_AGENT_EXEC, TOOL_FILE_TRANSFER, ToolContext};
 use crate::ai::types::{ToolDefinition, ToolError, content_to_json};
 use crate::api::ApiIdentity;
 use crate::api::api_routes;
@@ -50,11 +51,18 @@ const RESOURCE_AGENTS: &str = "agents://list";
 const RESOURCE_AI_RUN_PREFIX: &str = "ai://runs/";
 
 /// 返回 `tools/list` 的工具数组。
-pub fn tool_definitions() -> Vec<Value> {
-    let mut tools: Vec<Value> = tools::definitions()
+///
+/// 内置面仍只暴露 `agent_exec` / `file_transfer` / `run_task` 三个；
+/// 外部 MCP 工具以 `mcp.<server>.<tool>` 命名整体追加，调用侧统一走
+/// 内置工具层，因此同样受发起者角色与确认机制约束。
+pub async fn tool_definitions(mcp_servers: &[McpServerConfig]) -> Vec<Value> {
+    let mut tools: Vec<Value> = tools::with_external(mcp_servers)
+        .await
         .into_iter()
         .filter(|definition| {
-            definition.name == TOOL_AGENT_EXEC || definition.name == TOOL_FILE_TRANSFER
+            definition.name == TOOL_AGENT_EXEC
+                || definition.name == TOOL_FILE_TRANSFER
+                || definition.name.starts_with(MCP_TOOL_PREFIX)
         })
         .map(|definition| definition_to_json(&definition))
         .collect();
@@ -66,7 +74,7 @@ pub fn tool_definitions() -> Vec<Value> {
 fn definition_to_json(definition: &ToolDefinition) -> Value {
     json!({
         "name": definition.name,
-        "description": definition.description,
+        "description": definition.description.clone(),
         "inputSchema": definition.input_schema,
     })
 }
@@ -137,6 +145,7 @@ pub async fn call_tool(
     identity: &ApiIdentity,
     credential: &SessionCredential,
     params: &Value,
+    mcp_servers: &[McpServerConfig],
 ) -> Result<Value, RpcFailure> {
     let name = params
         .get("name")
@@ -148,18 +157,24 @@ pub async fn call_tool(
         Some(_) => return Err(RpcFailure::invalid_params("tools/call 的 arguments 必须是对象")),
     };
 
+    // 内置执行类工具与外部 `mcp.*` 工具共用一个入口：
+    // 直连 MCP 的调用同样遵守发起者角色，不能比 REST 路径更宽松。
+    let is_exec_surface =
+        name == TOOL_AGENT_EXEC || name == TOOL_FILE_TRANSFER || name.starts_with(MCP_TOOL_PREFIX);
+    if is_exec_surface {
+        let api = session_api(state, client_ip, credential.clone());
+        let context = ToolContext::new(
+            &identity.key_id,
+            identity.role,
+            // MCP 面不暴露 result_read，这里只提供配置位，取默认分页。
+            crate::ai::results::DEFAULT_PAGE_BYTES,
+        );
+        return Ok(outcome_to_json(
+            tools::call(&api, &context, name, &arguments, mcp_servers).await,
+        ));
+    }
+
     match name {
-        TOOL_AGENT_EXEC | TOOL_FILE_TRANSFER => {
-            let api = session_api(state, client_ip, credential.clone());
-            // 直连 MCP 的调用同样遵守发起者角色，不能比 REST 路径更宽松。
-            let context = ToolContext::new(
-                &identity.key_id,
-                identity.role,
-                // MCP 面不暴露 result_read，这里只提供配置位，取默认分页。
-                crate::ai::results::DEFAULT_PAGE_BYTES,
-            );
-            Ok(outcome_to_json(tools::call(&api, &context, name, &arguments).await))
-        }
         TOOL_RUN_TASK => {
             Ok(match run_task(state, identity, credential, client_ip, &arguments).await {
                 Ok(value) => value,

@@ -70,23 +70,24 @@ mod tests {
     /// 内部工具面固定为 13 个：5 个团队工具 + 4 个本机工作区工具 + 1 个结果回读 + 1 个读屏 + 2 个长期记忆。
     #[test]
     fn internal_tool_surface_is_thirteen() {
-        let names: Vec<&str> = tools::definitions().iter().map(|tool| tool.name).collect();
+        let names: Vec<String> =
+            tools::definitions().iter().map(|tool| tool.name.clone()).collect();
         assert_eq!(
             names,
             vec![
-                TOOL_AGENT_EXEC,
-                TOOL_FILE_TRANSFER,
-                TOOL_AGENT_KILL,
-                TOOL_LISTENER_CONTROL,
-                TOOL_TEAMSERVER_API,
-                TOOL_WORKSPACE_SHELL,
-                TOOL_WORKSPACE_READ,
-                TOOL_WORKSPACE_WRITE,
-                TOOL_WORKSPACE_EDIT,
-                TOOL_RESULT_READ,
-                TOOL_SCREEN_READ,
-                TOOL_MEMORY_SEARCH,
-                TOOL_MEMORY_WRITE,
+                TOOL_AGENT_EXEC.to_owned(),
+                TOOL_FILE_TRANSFER.to_owned(),
+                TOOL_AGENT_KILL.to_owned(),
+                TOOL_LISTENER_CONTROL.to_owned(),
+                TOOL_TEAMSERVER_API.to_owned(),
+                TOOL_WORKSPACE_SHELL.to_owned(),
+                TOOL_WORKSPACE_READ.to_owned(),
+                TOOL_WORKSPACE_WRITE.to_owned(),
+                TOOL_WORKSPACE_EDIT.to_owned(),
+                TOOL_RESULT_READ.to_owned(),
+                TOOL_SCREEN_READ.to_owned(),
+                TOOL_MEMORY_SEARCH.to_owned(),
+                TOOL_MEMORY_WRITE.to_owned(),
             ]
         );
     }
@@ -119,10 +120,15 @@ mod tests {
             SessionCredential::ApiKey("test-key".to_owned()),
         );
 
-        let error =
-            tools::call(&api, &admin_context(), "definitely_not_a_tool", &serde_json::json!({}))
-                .await
-                .expect_err("未知工具应失败");
+        let error = tools::call(
+            &api,
+            &admin_context(),
+            "definitely_not_a_tool",
+            &serde_json::json!({}),
+            &[],
+        )
+        .await
+        .expect_err("未知工具应失败");
         assert_eq!(error.code, "INVALID_ARGS");
     }
 
@@ -141,12 +147,12 @@ mod tests {
         for role in [OperatorRole::Analyst, OperatorRole::Operator] {
             let context = tools::ToolContext::new("test-key", role, 16 * 1024);
             for name in [
-                TOOL_WORKSPACE_SHELL,
-                TOOL_WORKSPACE_READ,
-                TOOL_WORKSPACE_WRITE,
-                TOOL_WORKSPACE_EDIT,
+                TOOL_WORKSPACE_SHELL.to_owned(),
+                TOOL_WORKSPACE_READ.to_owned(),
+                TOOL_WORKSPACE_WRITE.to_owned(),
+                TOOL_WORKSPACE_EDIT.to_owned(),
             ] {
-                let error = tools::call(&api, &context, name, &serde_json::json!({}))
+                let error = tools::call(&api, &context, &name, &serde_json::json!({}), &[])
                     .await
                     .expect_err("非 admin 角色不应拿到宿主机工具");
                 assert_eq!(error.code, "PERMISSION_DENIED", "{role:?} 调用 {name}");
@@ -175,7 +181,7 @@ mod tests {
 
         for role in [OperatorRole::Analyst, OperatorRole::Operator] {
             let context = tools::ToolContext::new("test-key", role, 16 * 1024);
-            let error = tools::call(&api, &context, TOOL_FILE_TRANSFER, &with_local)
+            let error = tools::call(&api, &context, TOOL_FILE_TRANSFER, &with_local, &[])
                 .await
                 .expect_err("非 admin 角色不应读写本机文件");
             assert_eq!(error.code, "PERMISSION_DENIED", "{role:?} 带 local_path");
@@ -194,6 +200,7 @@ mod tests {
                 "remote_path": "/tmp/x",
                 "content_base64": "aGk=",
             }),
+            &[],
         )
         .await
         .expect_err("不存在的 agent 应失败");
@@ -217,6 +224,7 @@ mod tests {
             &admin_context(),
             TOOL_TEAMSERVER_API,
             &serde_json::json!({"command": "agent.list"}),
+            &[],
         )
         .await
         .expect("teamserver_api agent.list");
@@ -242,6 +250,7 @@ mod tests {
             &admin_context(),
             TOOL_TEAMSERVER_API,
             &serde_json::json!({"command": "internal.secret"}),
+            &[],
         )
         .await
         .expect_err("白名单外命令应失败");
@@ -252,6 +261,7 @@ mod tests {
             &admin_context(),
             TOOL_TEAMSERVER_API,
             &serde_json::json!({"command": "agent.list", "args": []}),
+            &[],
         )
         .await
         .expect_err("args 必须是对象");

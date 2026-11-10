@@ -2612,6 +2612,9 @@ async fn drive(
         memory: memory_store,
         // 工具层写记忆要自己补审计，句柄必须带进循环。
         database: database.clone(),
+        // 外部 MCP 工具表由配置决定；每轮 run 都重新发现一遍，
+        // 外部 server 重启或增删工具后无需重启 teamserver。
+        mcp_servers: config.mcp_servers.clone(),
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(

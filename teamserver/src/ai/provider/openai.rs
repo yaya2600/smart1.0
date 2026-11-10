@@ -117,7 +117,7 @@ fn build_body(
                     "type": "function",
                     "function": {
                         "name": tool.name,
-                        "description": tool.description,
+                        "description": tool.description.clone(),
                         "parameters": tool.input_schema,
                     }
                 })

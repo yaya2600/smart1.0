@@ -127,6 +127,81 @@ pub struct AiConfig {
         default = "default_result_page_bytes"
     )]
     pub result_page_bytes: usize,
+
+    /// 外部 MCP server 清单：让内置 AI 连接第三方工具服务器。
+    ///
+    /// 每个 server 支持 stdio（拉起子进程，JSON-RPC over 标准输入输出）或
+    /// http（Streamable HTTP，与 teamserver 自己的 /mcp 端点同协议）两类。
+    /// 外部工具名统一加 `mcp.<server>.<tool>` 前缀并入内置工具表，
+    /// 与内置工具冲突时内置优先并告警。外部 server 崩溃不影响主循环。
+    #[serde(rename = "McpServers", alias = "mcp_servers", default = "default_mcp_servers")]
+    pub mcp_servers: Vec<McpServerConfig>,
+}
+
+/// 外部 MCP server 的传输类型。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub enum McpServerKind {
+    /// 标准输入输出：teamserver 拉起子进程，按行发送/接收 JSON-RPC。
+    #[serde(rename = "stdio", alias = "Stdio")]
+    Stdio,
+    /// Streamable HTTP：与 teamserver 自己的 /mcp 端点同协议。
+    #[serde(rename = "http", alias = "Http", alias = "HTTP")]
+    Http,
+}
+
+/// 外部工具的默认风险档位：需要一次性确认。
+fn default_mcp_risk() -> String {
+    "confirm".to_owned()
+}
+
+/// 外部工具调用的默认超时秒数：30 秒，够一次普通工具往返。
+fn default_mcp_call_timeout_sec() -> u64 {
+    30
+}
+
+/// 默认外部 MCP server 清单：空，不强制接入任何外部工具。
+fn default_mcp_servers() -> Vec<McpServerConfig> {
+    Vec::new()
+}
+
+/// 单个外部 MCP server 的配置。
+///
+/// 密钥不落盘：stdio server 若需要凭证，由它自己的环境或启动参数提供，
+/// teamserver 只负责拉起与通信。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct McpServerConfig {
+    /// server 稳定 ID，前缀命名空间与审计都引用它；必填且全局唯一。
+    #[serde(rename = "Name", alias = "name", default)]
+    pub name: String,
+    /// 传输类型：`stdio` 或 `http`。
+    #[serde(rename = "Kind", alias = "kind", default = "default_mcp_kind")]
+    pub kind: McpServerKind,
+    /// stdio 模式：要拉起的命令（含路径）。
+    #[serde(rename = "Command", alias = "command", default)]
+    pub command: String,
+    /// stdio 模式：命令参数。
+    #[serde(rename = "Args", alias = "args", default)]
+    pub args: Vec<String>,
+    /// http 模式：服务端地址，例如 `http://127.0.0.1:9000/mcp`。
+    #[serde(rename = "Url", alias = "url", default)]
+    pub url: String,
+    /// 该 server 上外部工具的风险档位：
+    /// `confirm`（默认，需人工确认）、`danger`（同 confirm 但标记高危）、
+    /// `disabled`（整 server 不接入，工具直接报不可用）。
+    #[serde(rename = "Risk", alias = "risk", default = "default_mcp_risk")]
+    pub risk: String,
+    /// 单次工具调用的超时秒数；超过按失败处理。
+    #[serde(
+        rename = "CallTimeoutSec",
+        alias = "call_timeout_sec",
+        default = "default_mcp_call_timeout_sec"
+    )]
+    pub call_timeout_sec: u64,
+}
+
+/// 默认传输类型：stdio。
+fn default_mcp_kind() -> McpServerKind {
+    McpServerKind::Stdio
 }
 
 /// 默认协议类型：OpenAI 兼容。

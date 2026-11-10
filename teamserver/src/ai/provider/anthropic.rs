@@ -178,7 +178,7 @@ fn build_body(
             .map(|tool| {
                 json!({
                     "name": tool.name,
-                    "description": tool.description,
+                    "description": tool.description.clone(),
                     "input_schema": tool.input_schema,
                 })
             })

@@ -5,14 +5,15 @@ use serde_json::{Value, json};
 
 /// 一个暴露给模型的工具定义。
 ///
-/// `name` 与 `description` 用 `&'static str`，因为工具表在编译期固定，
-/// 运行期只读，避免每次 `tools/list` 都分配字符串。
+/// `name` 用 `String` 而不是 `&'static str`：外部 MCP 工具带
+/// `mcp.<server>.<tool>` 前缀，只能在运行期拼出来，编译期固定字面量
+/// 反而表达不了。
 #[derive(Debug, Clone)]
 pub struct ToolDefinition {
     /// 工具名；MCP 与模型都用这个名字调用。
-    pub name: &'static str,
+    pub name: String,
     /// 给模型看的中文说明，写清前置条件与返回值。
-    pub description: &'static str,
+    pub description: String,
     /// JSON Schema 形式的参数定义。
     pub input_schema: Value,
 }

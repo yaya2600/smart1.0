@@ -186,12 +186,17 @@ async fn dispatch(
     client_ip: SocketAddr,
     request: &JsonRpcRequest,
 ) -> Result<Value, RpcFailure> {
+    // 外部 MCP 工具表随 profile 的 Ai.McpServers 配置走；
+    // 未配置 AI 时为空表，工具面与旧版完全一致。
+    let mcp_servers = state.profile.ai.as_ref().map(|ai| ai.mcp_servers.as_slice()).unwrap_or(&[]);
+
     match request.method.as_str() {
         "initialize" => Ok(initialize_result(&request.params)),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": surface::tool_definitions() })),
+        "tools/list" => Ok(json!({ "tools": surface::tool_definitions(mcp_servers).await })),
         "tools/call" => {
-            surface::call_tool(state, client_ip, identity, credential, &request.params).await
+            surface::call_tool(state, client_ip, identity, credential, &request.params, mcp_servers)
+                .await
         }
         "resources/list" => Ok(surface::resource_list()),
         "resources/templates/list" => Ok(surface::resource_templates()),

@@ -12,7 +12,7 @@ use ai_core::loop_guard::{
     DEFAULT_MAX_REPEATED_CALLS, LoopGuard, LoopViolation, ProgressState, text_signature,
 };
 use ai_core::result_view::{ResultViewConfig, render as render_result_view};
-use red_cell_common::config::OperatorRole;
+use red_cell_common::config::{McpServerConfig, OperatorRole};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -63,6 +63,8 @@ pub struct LoopConfig {
     ///
     /// 记忆写入走工具层直写存储，必须显式传入才能补 `ai.memory.written`。
     pub database: Option<crate::database::Database>,
+    /// 外部 MCP server 配置；空表时只暴露内置工具。
+    pub mcp_servers: Vec<McpServerConfig>,
 }
 
 impl Default for LoopConfig {
@@ -80,6 +82,7 @@ impl Default for LoopConfig {
             run_id: String::new(),
             memory: None,
             database: None,
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -179,7 +182,7 @@ pub async fn run_loop(
     operator: &str,
     role: OperatorRole,
 ) -> Result<LoopOutcome, LoopError> {
-    let definitions = tools::definitions();
+    let definitions = tools::with_external(&config.mcp_servers).await;
     // 工具权限跟随发起者：模型只能使用发起者角色本身具备的能力。
     let tool_context = ToolContext::new(operator, role, config.result_page_bytes)
         .with_vision(config.vision)
@@ -279,7 +282,11 @@ pub async fn run_loop(
         // 收集本批次危险动作；当前 run 内已批准过的同类动作直接放行。
         let mut risky: Vec<(String, Value, String)> = Vec::new();
         for call in &turn.tool_calls {
-            let Some(risk) = confirm::assess(&call.name, &call.input) else {
+            // 内置工具走原风险表；`mcp.*` 外部工具统一按高危处理，
+            // 不进自动批准集，每次调用都要重新确认。
+            let Some(risk) = confirm::assess(&call.name, &call.input).or_else(|| {
+                tools::mcp_client::assess(&call.name, &call.input, &config.mcp_servers)
+            }) else {
                 continue;
             };
             if handle.is_auto_approved(&call.name, &call.input).await {
@@ -343,7 +350,9 @@ pub async fn run_loop(
                 }
                 ToolClaim::Fresh => {}
             }
-            match tools::call(session, &tool_context, &call.name, &call.input).await {
+            match tools::call(session, &tool_context, &call.name, &call.input, &config.mcp_servers)
+                .await
+            {
                 Ok(outcome) => {
                     let content = content_to_json(&outcome);
                     let model_text = render_for_model(
