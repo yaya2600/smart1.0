@@ -1,14 +1,14 @@
 //! 屏幕流编码管道：采集 → NV12 转换 → H.264 编码 → 帧队列（S11）。
 //!
 //! 本模块只负责「把桌面变成可发送的 `ScreenFrame`」，不碰网络：
-//! 主循环每 33 ms 调一次 [`ScreenStreamer::pump`]，拿到帧后用自己的
+//! 主循环按目标帧间隔调一次 [`ScreenStreamer::pump`]，拿到帧后用自己的
 //! 传输通道（legacy 回调或 ECDH 会话包）发出去。
 //!
 //! 设计取舍：
 //! - **不 spawn 线程**：specter 跑在 `current_thread` 运行时上，DXGI/MF 对象
 //!   也不保证可以跨线程移动，推流必须在主循环里有限步进；
-//! - **非阻塞抓帧**：`AcquireNextFrame(0)` 只取当前已就绪的帧，没有新画面就
-//!   立刻返回，绝不为了等一帧把主循环卡住；
+//! - **阻塞采集**：`AcquireNextFrame(wait_ms)` 等到新画面或帧间隔超时；
+//!   采集本身是节拍源，超时返回 `NoChange` 后复用上一帧，不会忙等；
 //! - **宁可丢帧不攒延迟**：复用 common 的容量 2 队列，满了丢最旧；
 //! - **丢帧补关键帧**：丢帧后由 `ScreenKeyframeThrottle` 节流到 250 ms 一次，
 //!   另外每 5 秒兜底一个 IDR，避免接收端长期花屏。
@@ -52,11 +52,11 @@ use super::wgc_capture::{WgcCapture, WgcCaptureError, WgcOutcome};
 /// 30 fps 下逐帧打日志会写满磁盘；5 秒一次足够看清 fps、丢帧和编码器状态。
 const STATS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
-/// 抓帧等待时长，单位毫秒。
+/// 单次抓帧等待上限，单位毫秒。
 ///
-/// 0 = 只取已经就绪的帧。推流节拍由主循环的 33 ms sleep 控制，
-/// 这里再等就会把「采集」和「发送」串成一条更长的阻塞链。
-const NON_BLOCKING_ACQUIRE_MS: u32 = 0;
+/// 等待本身就是节拍源：等到新帧立刻返回，超时则复用上一帧。上限 100 ms
+/// 保证停流、背压与关键帧请求都能及时得到处理；低帧率场景由外层补睡。
+pub const MAX_ACQUIRE_WAIT_MS: u32 = 100;
 
 /// 硬件编码器「已送帧但长时间没有任何码流」的判定阈值。
 ///
@@ -760,7 +760,7 @@ pub struct ScreenStreamer {
     emitted_packets: u64,
     /// 上一次打统计时的 `emitted_packets`，用来算窗口内的真实帧率。
     last_emitted_packets: u64,
-    /// 累计调用 pump 的次数；用于判断主循环是否真的在按 33 ms 推进。
+    /// 累计调用 pump 的次数；用于判断主循环是否按目标帧率推进。
     pump_calls: u64,
     /// 其中编码器已就绪、允许送帧的次数。
     input_ready_calls: u64,
@@ -810,7 +810,7 @@ pub struct ScreenStreamer {
     tick_elapsed: Duration,
     /// 已统计的节拍间隔数量。
     tick_count: u64,
-    /// 推流切片内累计睡眠耗时。
+    /// 一拍内累计睡眠耗时。
     sleep_elapsed: Duration,
     /// 已统计的睡眠次数。
     sleep_calls: u64,
@@ -1030,9 +1030,13 @@ impl ScreenStreamer {
 
     /// 推进一次采集/编码，返回本次可以发送的帧（按序号从旧到新）。
     ///
+    /// `acquire_wait_ms` 是这一拍抓帧最多阻塞的毫秒数，由调用方按目标帧率
+    /// 给出，内部截断到 [`MAX_ACQUIRE_WAIT_MS`]；传 0 表示只取已就绪帧。
     /// 调用方拿到空列表是正常情况：桌面静止、编码器还没吐出码流、
     /// 或正处在背压状态。
-    pub fn pump(&mut self) -> Result<Vec<ScreenFrame>, ScreenStreamError> {
+    pub fn pump(&mut self, acquire_wait_ms: u32) -> Result<Vec<ScreenFrame>, ScreenStreamError> {
+        // 等待上限只在这里统一夹紧，采集后端不重复判断。
+        let acquire_wait_ms = acquire_wait_ms.min(MAX_ACQUIRE_WAIT_MS);
         let pump_started = Instant::now();
         if self.pump_calls > 0 {
             self.tick_elapsed += pump_started.saturating_duration_since(self.last_pump_started);
@@ -1150,7 +1154,7 @@ impl ScreenStreamer {
 
         if self.encoder.needs_input() && !skip_submit {
             self.input_ready_calls = self.input_ready_calls.saturating_add(1);
-            self.submit_one_frame()?;
+            self.submit_one_frame(acquire_wait_ms)?;
         }
 
         let poll_start = Instant::now();
@@ -1193,9 +1197,10 @@ impl ScreenStreamer {
 
     /// 抓一帧并提交给编码器。
     ///
+    /// `wait_ms` 只影响 DXGI/WGC 的等待；GDI 的 BitBlt 天然同步返回。
     /// DXGI 分支无论成功失败都保证释放帧；GDI 分支没有「持有帧」的概念，
     /// 每拍抓一张新位图、上传后走同一条转换与编码链路。
-    fn submit_one_frame(&mut self) -> Result<(), ScreenStreamError> {
+    fn submit_one_frame(&mut self, wait_ms: u32) -> Result<(), ScreenStreamError> {
         // 时间戳必须在借用采集后端之前取，避免同一作用域里同时可变借 self。
         let timestamp_100ns = self.elapsed_100ns();
 
@@ -1205,7 +1210,7 @@ impl ScreenStreamer {
                 // `SessionUnavailable`。这属于可恢复的桌面会话状态，必须继续走
                 // 2/4/8/16/30 秒退避；若直接上抛，上层会在约 1 秒内累计 30 次
                 // 失败并永久停流，锁屏或 RDP 断开后就再也收不到画面。
-                let outcome = match capture.acquire_with_timeout(NON_BLOCKING_ACQUIRE_MS) {
+                let outcome = match capture.acquire_with_timeout(wait_ms) {
                     Ok(outcome) => outcome,
                     Err(DxgiCaptureError::SessionUnavailable) => {
                         return self.handle_access_lost();
@@ -1258,7 +1263,7 @@ impl ScreenStreamer {
                 }
 
                 let capture_start = Instant::now();
-                let outcome = backend.capture.capture(NON_BLOCKING_ACQUIRE_MS)?;
+                let outcome = backend.capture.capture(wait_ms)?;
                 self.capture_elapsed += capture_start.elapsed();
 
                 match outcome {
@@ -2094,7 +2099,7 @@ impl ScreenStreamer {
         self.pump_elapsed += elapsed;
     }
 
-    /// 记录一次推流切片内的实际睡眠时长。
+    /// 记录一次拍内实际睡眠时长。
     pub fn record_sleep_elapsed(&mut self, elapsed: Duration) {
         self.sleep_elapsed += elapsed;
         self.sleep_calls = self.sleep_calls.saturating_add(1);
@@ -2161,7 +2166,7 @@ impl ScreenStreamer {
     /// 编码器是否已准备好接收下一帧。
     ///
     /// 推流节拍用它决定要不要提前结束睡眠：硬件编码器每隔 20~30 ms 才
-    /// 释放一个输入缓冲，固定切片睡眠会把这段等待量化成整个切片。
+    /// 释放一个输入缓冲，固定睡眠会把这段等待量化成整个帧间隔。
     pub fn needs_input(&self) -> bool {
         self.encoder.needs_input()
     }
@@ -2635,7 +2640,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut frames = 0usize;
         while Instant::now() < deadline && frames == 0 {
-            frames += streamer.pump().expect("pump 不应失败").len();
+            frames += streamer.pump(0).expect("pump 不应失败").len();
             std::thread::sleep(Duration::from_millis(33));
         }
 
@@ -2668,7 +2673,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut frames = 0usize;
         while Instant::now() < deadline && frames == 0 {
-            frames += streamer.pump().expect("pump 不应失败").len();
+            frames += streamer.pump(0).expect("pump 不应失败").len();
             std::thread::sleep(Duration::from_millis(33));
         }
 

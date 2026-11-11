@@ -7,8 +7,8 @@
 //!   排队，再用 UDP 发出去，同时回收 NACK / 关键帧请求 / 保活计时等事件。
 //!
 //! 为什么用 `std::net::UdpSocket` 而不是 tokio 的 UDP：Specter 主循环跑在
-//! `current_thread` 运行时上，整个 agent 只有一个线程。推流期间每 33 ms
-//! 切片调用一次 [`ScreenUdpTransport::pump`]，把 socket 设为非阻塞后内联
+//! `current_thread` 运行时上，整个 agent 只有一个线程。推流期间每拍（约
+//! 一个帧间隔）调用一次 [`ScreenUdpTransport::pump`]，把 socket 设为非阻塞后内联
 //! drain 即可，不需要额外任务，也就不需要 `tokio::spawn`（在 current_thread
 //! 上反而会引出「后台任务永远排不上」的假死）。
 //!
@@ -175,7 +175,7 @@ impl ScreenUdpTransport {
 
     /// 推进一拍：收包 → 跑状态机 → 发包 → 处理事件。
     ///
-    /// 每 33 ms 推流切片调用一次，且必须**无条件**调用：即使这一拍采集失败，
+    /// 每拍（约一个帧间隔）调用一次，且必须**无条件**调用：即使这一拍采集失败，
     /// NACK、保活包和对端请求也要及时处理，否则对端会误判链路已断。
     pub(super) fn pump(&mut self) {
         let now_us = self.clock.now_us();
@@ -214,7 +214,7 @@ impl ScreenUdpTransport {
             return false;
         }
 
-        // 立刻冲刷：UDP 没有连接建立成本，压到下一拍只会平白多 33 ms 延迟。
+        // 立刻冲刷：UDP 没有连接建立成本，压到下一拍只会平白多一拍延迟。
         let peer = self.peer;
         for datagram in self.channel.poll_outgoing() {
             if let Err(error) = self.socket.send_to(&datagram, peer) {
@@ -302,7 +302,7 @@ impl ScreenUdpTransport {
     /// 记一次发送失败。
     ///
     /// `WouldBlock` 不刷日志：它只表示内核发送队列暂时满，是正常背压，
-    /// 每 33 ms 打一条会把日志冲垮。
+    /// 每帧打一条会把日志冲垮。
     fn note_send_failure(&mut self, error: &std::io::Error, bytes: usize) {
         if error.kind() != ErrorKind::WouldBlock {
             warn!(%error, bytes, "屏幕 UDP 数据报发送失败");

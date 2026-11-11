@@ -7,12 +7,18 @@
 //! 推流期间**不走混淆睡眠**。Cronos 系列会在睡眠窗口里 XOR `.rdata`，
 //! 而主循环此时仍在调 DXGI / Media Foundation；这些库会读全局字符串和
 //! COM 表，读到被打乱的数据会直接崩。实时桌面与长时间混淆睡眠天然互斥，
-//! 这里改为短切片普通睡眠（默认 4 ms，可用 `SPECTER_STREAM_SLICE_MS`
-//! 覆盖），并在编码器一就绪时立刻醒来。切片只是「最早可以再抓一帧」的
-//! 下限，不是帧率目标；固定 16 ms 曾把硬编 4.16 ms/帧量化成一整拍，
-//! 实测封顶 20.8 fps。
+//! 这里改为普通睡眠。
 //!
-//! 睡眠切片只负责「按时推帧」，不额外拉取任务；停止命令最迟在下一轮
+//! 节拍对齐 rustdesk：
+//! - **采集是节拍源**：`AcquireNextFrame` 阻塞到新画面或帧间隔超时，
+//!   抓到帧立刻转换、编码、发送；
+//! - **只补差额**：一帧处理耗时不足一个帧间隔才补睡 `spf - elapsed`，
+//!   处理已经超时就立刻进入下一拍，绝不叠加固定睡眠；
+//! - 默认目标 30 fps，可用 `SPECTER_STREAM_TARGET_FPS` 调整（1..=120）；
+//! - `SPECTER_STREAM_SLICE_MS` 只覆盖单次采集等待上限（现场 A/B 用），
+//!   不再决定帧率。
+//!
+//! 推流只负责「按时推帧」，不额外拉取任务；停止命令最迟在下一轮
 //! `get_job` 被处理，延迟上限等于配置的 sleep 间隔。
 
 use std::time::{Duration, Instant};
@@ -40,46 +46,76 @@ const SCREEN_ACTION_START: u8 = 1;
 /// 2590 载荷首字节：停止推流。
 const SCREEN_ACTION_STOP: u8 = 0;
 
-/// 推流切片的默认长度，单位毫秒。
+/// 推流目标帧率的默认值，单位 fps。
 ///
-/// 4 ms 是「最早可以再抓一帧」的下限，本身不限制帧率；真正的帧间隔
-/// 由编码器就绪时刻决定，编码器忙时主循环会在 `needs_input` 为假时提前
-/// 唤醒，自动退化到编码器实际节拍。
-///
-/// 历史结论：16 ms 切片把 3440x1440 硬编的 4.16 ms/帧量化成一整个切片，
-/// 实测封顶 20.8 fps；33 ms 更只能跑出约 15 fps。改回 4 ms 后端到端
-/// 实测 30.3 fps（编码侧 34.8 fps）。
-const STREAM_SLICE_MS_DEFAULT: u64 = 4;
+/// 30 fps 与 rustdesk 的默认值一致，也是 3440x1440 硬编链路的实测上限
+/// 区间；再高只会让编码器背压丢帧，不会提升观感。
+const STREAM_TARGET_FPS_DEFAULT: u32 = 30;
 
-/// 推流切片的合法上限，单位毫秒。
+/// 目标帧率下限，单位 fps。
 ///
-/// 超过 1 秒的切片会让停止命令与码率自适应都失去响应性，按 1 秒截断。
-const STREAM_SLICE_MS_MAX: u64 = 1_000;
+/// 1 fps 是「几乎静止也保持一张活帧」的最低值，低于它不如直接停流。
+const STREAM_TARGET_FPS_MIN: u32 = 1;
 
-/// 等待编码器就绪时的轮询粒度，单位毫秒。
+/// 目标帧率上限，单位 fps。
 ///
-/// Windows 在推流期间已把定时器粒度压到 1 ms，2 ms 轮询足以把编码器
-/// 就绪延迟控制在 1 个睡眠精度内，同时避免 1 ms 空转抬高 CPU。
-const STREAM_INPUT_POLL_MS: u64 = 2;
+/// 与 rustdesk 的上限对齐；采集等待上限 100 ms 也能覆盖 120 fps
+/// （8.3 ms/帧）的节拍。
+const STREAM_TARGET_FPS_MAX: u32 = 120;
 
-/// 读取推流切片配置，单位毫秒。
+/// 单次采集等待上限，单位毫秒。
 ///
-/// 环境变量 `SPECTER_STREAM_SLICE_MS` 仅用于现场 A/B 与压测；缺省、非法
-/// 值或 0 一律回退到 [`STREAM_SLICE_MS_DEFAULT`]，保证线上行为可预期。
-fn stream_slice_ms() -> u64 {
-    parse_slice_ms(std::env::var("SPECTER_STREAM_SLICE_MS").ok().as_deref())
+/// 等待本身就是节拍源，但必须设上界：停流、背压和 NACK 都要在百毫秒级
+/// 得到响应。与 `screen::stream::MAX_ACQUIRE_WAIT_MS` 保持一致。
+const STREAM_ACQUIRE_WAIT_MS_MAX: u32 = 100;
+
+/// 读取推流目标帧率。
+///
+/// 环境变量 `SPECTER_STREAM_TARGET_FPS` 用于现场调档；缺省、非法或越界
+/// 一律回退到 [`STREAM_TARGET_FPS_DEFAULT`]。
+fn target_fps() -> u32 {
+    parse_target_fps(std::env::var("SPECTER_STREAM_TARGET_FPS").ok().as_deref())
 }
 
-/// 解析切片配置文本；抽出来便于单测，不依赖进程环境变量。
-fn parse_slice_ms(raw: Option<&str>) -> u64 {
-    raw.and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| (1..=STREAM_SLICE_MS_MAX).contains(value))
-        .unwrap_or(STREAM_SLICE_MS_DEFAULT)
+/// 解析目标帧率文本；抽出来便于单测，不依赖进程环境变量。
+fn parse_target_fps(raw: Option<&str>) -> u32 {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| (STREAM_TARGET_FPS_MIN..=STREAM_TARGET_FPS_MAX).contains(value))
+        .unwrap_or(STREAM_TARGET_FPS_DEFAULT)
+}
+
+/// 由目标帧率算出帧间隔。
+///
+/// 用微秒而不是毫秒：30 fps 的真实间隔是 33.333 ms，按 33 ms 会跑成
+/// 30.3 fps，长时间推流会持续偏快；微秒精度还能覆盖 60/120 fps。
+fn frame_interval(fps: u32) -> Duration {
+    let clamped = fps.clamp(STREAM_TARGET_FPS_MIN, STREAM_TARGET_FPS_MAX);
+    Duration::from_micros(1_000_000 / u64::from(clamped))
+}
+
+/// 读取单次采集等待上限，单位毫秒。
+///
+/// 缺省值取一个帧间隔（30 fps → 33 ms），让采集阻塞等满一拍；环境变量
+/// `SPECTER_STREAM_SLICE_MS` 可覆盖，用于现场 A/B 和压测。调用方传入已算好
+/// 的帧间隔，避免在这里重复解析目标帧率。
+fn stream_acquire_wait_ms(interval: Duration) -> u32 {
+    // 毫秒向下取整：30 fps 的 33.333 ms 取 33 ms，宁可短等一次，也不要让
+    // 采集等待超过帧间隔把节拍拖慢。
+    let default_ms = interval.as_millis().clamp(1, u128::from(STREAM_ACQUIRE_WAIT_MS_MAX)) as u32;
+    parse_acquire_wait_ms(std::env::var("SPECTER_STREAM_SLICE_MS").ok().as_deref(), default_ms)
+}
+
+/// 解析采集等待覆盖值；非法、0 或超过上限一律用调用方给的缺省值。
+fn parse_acquire_wait_ms(raw: Option<&str>, default_ms: u32) -> u32 {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| (1..=STREAM_ACQUIRE_WAIT_MS_MAX).contains(value))
+        .unwrap_or(default_ms)
 }
 
 /// 连续失败多少次后自动停流。
 ///
-/// 按 33 ms 一拍计算，约 1 秒仍无恢复就停：继续重试只会刷日志、烧 CPU。
+/// 按目标 30 fps 计算约 1 秒；到这个量级仍无恢复就停：继续重试只会刷
+/// 日志、烧 CPU。
 const MAX_CONSECUTIVE_SCREEN_FAILURES: u32 = 30;
 
 /// 推流期间请求的高精度定时器周期，单位毫秒。
@@ -261,8 +297,14 @@ impl SpecterAgent {
 
     /// 推进一拍采集/编码，并把产出的帧全部发出去。
     ///
+    /// `acquire_wait_ms` 是本次抓帧的阻塞上限，由主循环按目标帧率算好传入：
+    /// 同一轮 `sleep_with_stream` 内所有帧复用同一个值，避免每帧读环境变量。
     /// 没有新画面时 `pump()` 返回空列表，这是正常情况，不计失败。
-    pub(super) async fn pump_and_send_screen(&mut self, transport: ScreenTransport) {
+    pub(super) async fn pump_and_send_screen(
+        &mut self,
+        transport: ScreenTransport,
+        acquire_wait_ms: u32,
+    ) {
         // UDP 通道必须每一拍无条件推进：即使这一拍采集失败，NACK、保活包与
         // 对端的关键帧请求也要按时处理，否则对端会误判链路已断。
         let (keyframe_requested, send_failures) = match self.screen_udp.as_mut() {
@@ -277,6 +319,7 @@ impl SpecterAgent {
             None => (false, None),
         };
 
+        // 本拍抓帧最多阻塞一个帧间隔：采集阻塞本身就是节拍源。
         let pump_result = match self.screen_stream.as_mut() {
             Some(streamer) => {
                 // 先喂背压信号再 pump：编码器必须在决定「这一拍要不要抓帧」
@@ -293,7 +336,7 @@ impl SpecterAgent {
                 }
                 // 统计整拍耗时：采集 + 转换 + 提交 + 取码流都算在内。
                 let pump_start = Instant::now();
-                let result = streamer.pump();
+                let result = streamer.pump(acquire_wait_ms);
                 streamer.record_pump_elapsed(pump_start.elapsed());
                 result
             }
@@ -391,25 +434,30 @@ impl SpecterAgent {
         }
     }
 
-    /// 睡眠 `delay_ms`：未推流时保持原混淆睡眠，推流时按切片节拍推帧。
+    /// 睡眠 `delay_ms`：未推流时保持原混淆睡眠，推流时按目标帧率推帧。
+    ///
+    /// 节拍模型与 rustdesk 一致：先推进一拍（采集会阻塞到新帧或帧间隔
+    /// 超时），再把「本拍耗时」补足到一个帧间隔。处理已经超时就立刻进入
+    /// 下一拍，不做任何固定睡眠，避免把编码延迟串行叠加到每一帧。
     pub(super) async fn sleep_with_stream(&mut self, delay_ms: u64, transport: ScreenTransport) {
         if self.screen_stream.is_none() {
             crate::sleep_obf::obfuscated_sleep(delay_ms, self.config.sleep_technique).await;
             return;
         }
 
+        // 帧率每轮主循环只解析一次：同一轮内所有帧复用同一个节拍和采集
+        // 等待上限，避免每帧读环境变量。
+        let interval = frame_interval(target_fps());
+        let acquire_wait_ms = stream_acquire_wait_ms(interval);
         let deadline = Instant::now() + Duration::from_millis(delay_ms);
-        let frame_budget = Duration::from_millis(stream_slice_ms());
-        // 绝对节拍基准：每拍不是「固定再睡一个切片」，而是补睡到下一个
-        // 切片边界。Windows 默认定时器粒度约 15.6 ms；按绝对时刻补睡能让
-        // 超时的一拍在下一拍扣回，平均节拍不会因系统拖延而逐步漂移。
-        let mut next_slice = Instant::now();
         loop {
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 break;
             }
 
-            self.pump_and_send_screen(transport).await;
+            let tick_start = Instant::now();
+            self.pump_and_send_screen(transport, acquire_wait_ms).await;
 
             if self.screen_stream.is_none() {
                 // 推流已因故障或停止命令关闭；剩余睡眠仍要补满，维持心跳节拍。
@@ -420,43 +468,16 @@ impl SpecterAgent {
                 break;
             }
 
-            next_slice += frame_budget;
-            let now = Instant::now();
-            if next_slice <= now {
-                // 落后超过一拍（编码抖动/系统卡顿）：放弃补帧风暴，
-                // 以当前时刻为新基准继续，避免堆积延迟。
-                next_slice = now;
-            }
-            let deadline_left = deadline.saturating_duration_since(now);
-            let sleep_for = next_slice.saturating_duration_since(now).min(deadline_left);
-            if sleep_for.is_zero() {
-                // 本拍已经超预算，让出执行权后立刻进入下一拍。
-                tokio::task::yield_now().await;
-            } else {
+            // 只补差额：采集+编码+发送不足一个帧间隔才睡；已经超时就不睡。
+            let sleep_for = interval
+                .saturating_sub(tick_start.elapsed())
+                .min(deadline.saturating_duration_since(Instant::now()));
+            if !sleep_for.is_zero() {
                 // Tokio 定时器在 9 ms 级别会固定多睡 1.3~1.6 ms（本机实测）。
                 // 本 agent 跑在 current_thread 运行时上，阻塞一个线程即阻塞全局；
                 // 但这段 sleep 本身就是主循环本体，占住线程换准节拍是划算的。
                 let sleep_start = Instant::now();
-                let poll = Duration::from_millis(STREAM_INPUT_POLL_MS);
-                let mut slept = Duration::ZERO;
-                while slept < sleep_for {
-                    // 只在编码器还忙着上一帧时提前醒来：编码一就绪就立刻进入
-                    // 下一拍抓帧。空闲时 `needs_input` 恒为真，提前醒只会让
-                    // 主循环反复抓同一张静止桌面，白白烧 CPU。
-                    let encoder_busy =
-                        self.screen_stream.as_ref().is_some_and(|streamer| !streamer.needs_input());
-                    if !encoder_busy {
-                        std::thread::sleep(sleep_for - slept);
-                        break;
-                    }
-                    let step = (sleep_for - slept).min(poll);
-                    let step_start = Instant::now();
-                    std::thread::sleep(step);
-                    slept += step_start.elapsed();
-                    if self.screen_stream.as_ref().is_some_and(|streamer| streamer.needs_input()) {
-                        break;
-                    }
-                }
+                std::thread::sleep(sleep_for);
                 if let Some(streamer) = self.screen_stream.as_mut() {
                     streamer.record_sleep_elapsed(sleep_start.elapsed());
                 }
@@ -483,7 +504,12 @@ impl SpecterAgent {
     }
 
     /// 非 Windows 构建没有推流管道，空实现。
-    pub(super) async fn pump_and_send_screen(&mut self, _transport: ScreenTransport) {}
+    pub(super) async fn pump_and_send_screen(
+        &mut self,
+        _transport: ScreenTransport,
+        _acquire_wait_ms: u32,
+    ) {
+    }
 }
 
 #[cfg(test)]
@@ -497,16 +523,39 @@ mod tests {
     }
 
     #[test]
-    fn slice_config_falls_back_to_default_on_bad_values() {
-        // 缺省、非法文本、0 与超过 1 秒上限都回退默认值，避免现场误配把
-        // 推流节拍改到不可用的量级。
-        assert_eq!(parse_slice_ms(None), STREAM_SLICE_MS_DEFAULT);
-        assert_eq!(parse_slice_ms(Some("abc")), STREAM_SLICE_MS_DEFAULT);
-        assert_eq!(parse_slice_ms(Some("0")), STREAM_SLICE_MS_DEFAULT);
-        assert_eq!(parse_slice_ms(Some("1001")), STREAM_SLICE_MS_DEFAULT);
+    fn target_fps_config_falls_back_to_default_on_bad_values() {
+        // 缺省、非法文本、0 与超过 120 上限都回退默认值，避免现场误配
+        // 把推流节拍改到不可用的量级。
+        assert_eq!(parse_target_fps(None), STREAM_TARGET_FPS_DEFAULT);
+        assert_eq!(parse_target_fps(Some("abc")), STREAM_TARGET_FPS_DEFAULT);
+        assert_eq!(parse_target_fps(Some("0")), STREAM_TARGET_FPS_DEFAULT);
+        assert_eq!(parse_target_fps(Some("121")), STREAM_TARGET_FPS_DEFAULT);
         // 合法值原样生效，允许前后空白（环境变量常带换行）。
-        assert_eq!(parse_slice_ms(Some(" 8 ")), 8);
-        assert_eq!(parse_slice_ms(Some("1000")), STREAM_SLICE_MS_MAX);
+        assert_eq!(parse_target_fps(Some(" 60 ")), 60);
+        assert_eq!(parse_target_fps(Some("120")), STREAM_TARGET_FPS_MAX);
+    }
+
+    #[test]
+    fn frame_interval_keeps_microsecond_precision() {
+        // 30 fps 必须按 33.333 ms 算，按 33 ms 会长期跑快 1%。
+        assert_eq!(frame_interval(30), Duration::from_micros(33_333));
+        assert_eq!(frame_interval(60), Duration::from_micros(16_666));
+        // 越界值先夹紧：0 走 1 fps，999 走 120 fps，不能除零也不能失控。
+        assert_eq!(frame_interval(0), Duration::from_secs(1));
+        assert_eq!(frame_interval(999), Duration::from_micros(8_333));
+    }
+
+    #[test]
+    fn acquire_wait_config_falls_back_to_frame_budget() {
+        // 缺省值由调用方按帧间隔算出（30 fps → 33 ms），非法值不改变它。
+        let default_ms = 33;
+        assert_eq!(parse_acquire_wait_ms(None, default_ms), default_ms);
+        assert_eq!(parse_acquire_wait_ms(Some("abc"), default_ms), default_ms);
+        assert_eq!(parse_acquire_wait_ms(Some("0"), default_ms), default_ms);
+        assert_eq!(parse_acquire_wait_ms(Some("101"), default_ms), default_ms);
+        // 合法覆盖值原样生效，上限 100 ms。
+        assert_eq!(parse_acquire_wait_ms(Some(" 8 "), default_ms), 8);
+        assert_eq!(parse_acquire_wait_ms(Some("100"), default_ms), STREAM_ACQUIRE_WAIT_MS_MAX);
     }
 
     #[test]

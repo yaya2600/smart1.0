@@ -10,7 +10,7 @@
 | 模块 | 文件 | 说明 |
 |---|---|---|
 | 采集 → 转换 → 编码单步管道 | `agent/specter/src/screen/stream.rs` | `pump()` 每次最多推进一帧，返回可发送的 `ScreenFrame` 列表 |
-| 2590 命令与推流节拍 | `agent/specter/src/agent/screen_bridge.rs` | `start` / `stop` 解析、33 ms 切片、连续 30 次失败自动停流 |
+| 2590 命令与推流节拍 | `agent/specter/src/agent/screen_bridge.rs` | `start` / `stop` 解析、目标 30 fps 节拍（采集阻塞 + 补差）、连续 30 次失败自动停流 |
 | 两条主循环接入 | `agent/specter/src/agent/legacy_loop.rs`、`ecdh_loop.rs` | Legacy 与 ECDH 共用同一份 `screen_bridge` |
 | 静帧复用 | `agent/specter/src/screen/stream_idle.rs` | 桌面静止时按 2 fps 复送上一张 NV12 纹理，避免新订阅者黑屏 |
 | 失效退避 | `agent/specter/src/screen/stream_rebuild.rs` | 2 / 4 / 8 / 16 / 30 秒指数退避，5 个单测 |

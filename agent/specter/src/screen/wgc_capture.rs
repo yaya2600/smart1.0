@@ -58,7 +58,7 @@ const FRAME_POOL_BUFFERS: i32 = 2;
 
 /// 无帧时的轮询间隔。
 ///
-/// 上层按 33 ms 节拍调用，正常情况下第一轮就能拿到帧；这里只服务
+/// 上层按目标帧间隔调用，正常情况下第一轮就能拿到帧；这里只服务
 /// 调用方显式要求等待的场景，1 ms 足够细且不会空转烧 CPU。
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
 

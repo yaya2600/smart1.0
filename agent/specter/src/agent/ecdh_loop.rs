@@ -109,7 +109,7 @@ impl SpecterAgent {
             }
 
             let delay = self.compute_sleep_delay();
-            // 推流期间改走 33 ms 切片，未推流时保持原混淆睡眠。
+            // 推流期间按目标帧率推进（采集阻塞 + 补差），未推流时保持原混淆睡眠。
             self.sleep_with_stream(delay, ScreenTransport::Ecdh).await;
 
             let message = match self.ecdh_checkin_and_get_job().await {
@@ -183,9 +183,6 @@ impl SpecterAgent {
                 }
             }
             self.job_store.reap_dead();
-
-            // 任务处理耗时可能超过一个采集周期，这里补推一拍，避免画面停顿。
-            self.pump_and_send_screen(ScreenTransport::Ecdh).await;
         }
     }
 

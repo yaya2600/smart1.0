@@ -754,7 +754,7 @@ cargo test -p common --lib -- --test-threads=1
 | `docs/SCREEN-ENCODER-RESEARCH.md` | 编码器选型 + 背压模型 §2.5.6 |
 | `agent/specter/src/screen/dxgi_capture.rs` | Windows 采集（复用） |
 | `agent/specter/src/screen/mf_encoder.rs` | Windows 编码（需加背压） |
-| `agent/specter/src/agent/screen_bridge.rs:35,43` | 2590 start/stop；33 ms 切片 |
+| `agent/specter/src/agent/screen_bridge.rs:35,43` | 2590 start/stop；目标 30 fps 节拍（采集阻塞 + 补差） |
 | `agent/phantom/src/command/screenshot.rs:26` | Linux X11 截图（PNG，2510），可作为采集起点 |
 | `agent/phantom/Cargo.toml` | 已有 `x11-dl` / `png` / `libc`；无编码器 |
 | `master/src/pages/Screen.tsx` | 屏幕页（383 行，WebCodecs + 截图降级已就绪）；rev3 增加鼠标 / 键盘采集与 8～16 ms 合批，全部输入走 2600 |

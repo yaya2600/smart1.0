@@ -312,8 +312,10 @@ WebView2 自带 H.264 硬解码。优先级：
 结论：
 
 - **编码器不按 `MF_MT_FRAME_RATE` 节流**：640x360 合成输入实测 249 fps，送帧间隔完全由
-  编码器背压决定。生产链路的 30 fps 来自 `agent/specter/src/agent/screen_bridge.rs` 的
-  `STREAM_SLICE_MS = 33`；3440x1440 编码器最多约 25.7 fps，节拍快于吞吐时只能丢帧。
+  编码器背压决定。生产链路的 30 fps 来自 `agent/specter/src/agent/screen_bridge.rs`：
+  目标帧率 30 fps（`SPECTER_STREAM_TARGET_FPS`），节拍由采集阻塞 + `spf - elapsed`
+  补差实现；`SPECTER_STREAM_SLICE_MS` 只是单次采集等待上限的 A/B 开关。3440x1440
+  编码器最多约 25.7 fps，节拍快于吞吐时只能丢帧。
 - **除 `QualityVsSpeed` 外码控全部无效**：`AVEncCommonRateControlMode`（CBR）、
   `AVEncCommonMeanBitRate` / `MaxBitRate` / `BufferSize` / `MeanBitRateInterval`、
   `AVEncVideoEncodeQP` / `MinQP` / `MaxQP` 写入均返回成功并回读一致，但码流大小不变。
@@ -337,9 +339,10 @@ WebView2 自带 H.264 硬解码。优先级：
 3. **送帧必须完全事件驱动。** 只有 `needs_input()` 为真时才抓屏、转换、`ProcessInput`；
    如果在每轮末尾再加固定 `sleep(33ms)`，编码延迟会串行叠加到每帧，实测掉到约 10 fps。
 4. **应用层不要再叠加 30 fps 节流。** 编码器不按 `MF_MT_FRAME_RATE` 自节流（640x360
-   实测 249 fps），送帧节奏完全由背压决定。应用层用 `Sleep` 补齐只会把定时器误差叠加进
-   每一帧（旧实测约 28 fps），还会把编码器背压误判成帧率不足。生产链路的 30 fps 由
-   `screen_bridge` 的 `STREAM_SLICE_MS = 33` 控制，编码器吞吐不足时由该层丢帧。
+   实测 249 fps），送帧节奏完全由背压决定。应用层用固定 `Sleep` 补齐只会把定时器误差
+   叠加进每一帧（旧实测约 28 fps），还会把编码器背压误判成帧率不足。生产链路的 30 fps
+   由 `screen_bridge` 的 `SPECTER_STREAM_TARGET_FPS`（默认 30）控制：采集阻塞当节拍源，
+   只补 `spf - elapsed` 的差额，不再叠加固定 33 ms 睡眠；编码器吞吐不足时由该层丢帧。
 
 补充边界：桌面完全静止时 DXGI Desktop Duplication 不产生新帧（`NoChange`），编码器会复用
 上一张 NV12 纹理继续编码；但在拿到**首帧之前**无法出流，产品层需要提示「等待桌面刷新」。
