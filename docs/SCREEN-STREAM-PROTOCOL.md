@@ -320,7 +320,7 @@ WebView2 自带 H.264 硬解码。优先级：
   该驱动只认 `QualityVsSpeed` 与分辨率，`DEFAULT_BITRATE_BPS` 只是提示值。
 - **6.4 fps 是端到端指标，不是编码器吞吐**：`master/src/lib/useScreenStream.ts` 的
   `publishStats` 统计的是「送达并提交解码」的帧。3440x1440 原始码流约 139 Mbps，
-  叠加 UDP FEC（K=8，M=1..4，放大 1.4–2 倍）后极易打爆链路，引发 NACK 与关键帧风暴，
+  叠加 UDP FEC（P 帧 RS(11,2/3) 放大 18%/27%，I 帧 RS(104,21/31) 放大 20%/30%）后极易打爆链路，引发 NACK 与关键帧风暴，
   把端到端帧率压到 6.4。排查时先看 master 的 `bitrateKbps` / `droppedFrames` /
   `frozenEpisodes`，再看 agent 的 `frames_sent` / `frames_dropped` / `nacks_sent` /
   `idr_requests_received`。
