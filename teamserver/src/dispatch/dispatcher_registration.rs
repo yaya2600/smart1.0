@@ -75,13 +75,19 @@ impl CommandDispatcher {
     ) {
         if include_get_job {
             let get_job_registry = registry.clone();
+            // GET_JOB 同时承担心跳审计写入，需要数据库句柄；按代理 60 秒
+            // 节流，避免 Demon 每秒轮询把审计表写爆。
+            let get_job_database = database.clone();
             self.register_handler(
                 u32::from(DemonCommand::CommandGetJob),
                 move |agent_id, request_id, _| {
                     let registry = get_job_registry.clone();
+                    let database = get_job_database.clone();
                     Box::pin(async move {
-                        super::dispatcher_runtime::handle_get_job(&registry, agent_id, request_id)
-                            .await
+                        super::dispatcher_runtime::handle_get_job(
+                            &registry, &database, agent_id, request_id,
+                        )
+                        .await
                     })
                 },
             );

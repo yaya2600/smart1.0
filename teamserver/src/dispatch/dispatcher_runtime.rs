@@ -5,7 +5,10 @@ use tracing::warn;
 use red_cell_common::demon::{DemonCommand, DemonMessage, DemonPackage};
 
 use super::{AgentRegistry, CommandDispatchError, CommandDispatcher, DemonCallbackPackage};
-use crate::TeamserverError;
+use crate::{
+    AuditResultStatus, Database, TeamserverError, audit_details, parameter_object,
+    record_operator_action,
+};
 
 impl CommandDispatcher {
     /// Dispatch a single parsed callback package.
@@ -70,8 +73,49 @@ impl CommandDispatcher {
     }
 }
 
+/// 在节流窗口允许时补写一条 `agent.checkin` 心跳审计。
+///
+/// GET_JOB 只证明代理存活、不携带新元数据，因此 details 里只放代理 ID、
+/// `command = "checkin"` 和来源 IP；actor 固定为 `teamserver`，与真实 CHECKIN
+/// 回调写入的审计保持同样的归属，便于统一按 `agent.checkin` 检索。
+async fn audit_heartbeat_if_due(
+    registry: &AgentRegistry,
+    database: &Database,
+    agent: &red_cell_common::AgentRecord,
+) {
+    if !registry.claim_heartbeat_audit(agent.agent_id, std::time::Instant::now()) {
+        return;
+    }
+
+    if let Err(error) = record_operator_action(
+        database,
+        "teamserver",
+        "agent.checkin",
+        "agent",
+        Some(format!("{:08X}", agent.agent_id)),
+        audit_details(
+            AuditResultStatus::Success,
+            Some(agent.agent_id),
+            Some("checkin"),
+            Some(parameter_object([(
+                "external_ip",
+                serde_json::Value::String(agent.external_ip.clone()),
+            )])),
+        ),
+    )
+    .await
+    {
+        warn!(
+            agent_id = format_args!("{:08X}", agent.agent_id),
+            %error,
+            "GET_JOB 心跳审计写入失败"
+        );
+    }
+}
+
 pub(in crate::dispatch) async fn handle_get_job(
     registry: &AgentRegistry,
+    database: &Database,
     agent_id: u32,
     request_id: u32,
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
@@ -81,15 +125,20 @@ pub(in crate::dispatch) async fn handle_get_job(
     // `sleep_delay * 3` seconds even when they are actively polling (sc08 root cause).
     // The ECDH path does the same thing in listeners/http/ecdh_dispatch/session.rs.
     match OffsetDateTime::now_utc().format(&Rfc3339) {
-        Ok(ts) => {
-            if let Err(e) = registry.set_last_call_in(agent_id, ts).await {
+        Ok(ts) => match registry.set_last_call_in(agent_id, ts).await {
+            Ok(agent) => {
+                // 审计写入放在 liveness 刷新成功之后：代理确实存在且时间戳
+                // 已落库，才认为这次心跳有效；写入失败只告警，不影响派发。
+                audit_heartbeat_if_due(registry, database, &agent).await;
+            }
+            Err(e) => {
                 warn!(
                     agent_id = format_args!("{agent_id:08X}"),
                     "GET_JOB liveness refresh: set_last_call_in failed — \
                      agent is alive but last_call_in is stale: {e}"
                 );
             }
-        }
+        },
         Err(e) => {
             warn!(
                 agent_id = format_args!("{agent_id:08X}"),
@@ -199,7 +248,7 @@ mod tests {
         // strictly later than the seeded timestamp.
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 
-        handle_get_job(&registry, AGENT_ID, 0x01).await.expect("handle_get_job must succeed");
+        handle_get_job(&registry, &_db, AGENT_ID, 0x01).await.expect("handle_get_job must succeed");
 
         let after = registry.get(AGENT_ID).await.expect("agent must exist").last_call_in.clone();
 
@@ -220,8 +269,60 @@ mod tests {
     /// `dequeue_jobs` also cannot find the agent.
     #[tokio::test]
     async fn get_job_unknown_agent_returns_error() {
-        let (registry, _db) = setup().await;
-        let result = handle_get_job(&registry, 0xFFFF_FFFF, 0x01).await;
+        let (registry, db) = setup().await;
+        let result = handle_get_job(&registry, &db, 0xFFFF_FFFF, 0x01).await;
         assert!(result.is_err(), "unknown agent must return an error from dequeue_jobs");
+    }
+
+    /// GET_JOB 必须补写一条 `agent.checkin` 审计：Demon 的心跳走 GET_JOB 而不是
+    /// CHECKIN，若这里不写，部署后从未被显式下发 checkin 的代理在审计日志里
+    /// 只有 registered，操作员无法从审计确认它仍在活动（场景 11 根因）。
+    #[tokio::test]
+    async fn get_job_writes_agent_checkin_audit_entry() {
+        let (registry, db) = setup().await;
+
+        handle_get_job(&registry, &db, AGENT_ID, 0x01).await.expect("handle_get_job must succeed");
+
+        let page = crate::query_audit_log(
+            &db,
+            &crate::AuditQuery {
+                action: Some("agent.checkin".to_owned()),
+                target_id: Some(format!("{AGENT_ID:08X}")),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("audit query must succeed");
+
+        assert_eq!(page.items.len(), 1, "首条 GET_JOB 心跳必须写且只写一条审计");
+        assert_eq!(page.items[0].action, "agent.checkin");
+        assert_eq!(page.items[0].actor, "teamserver", "心跳审计归属系统 actor");
+    }
+
+    /// 60 秒节流窗口内的后续心跳只刷新 last_call_in，不得重复写审计；
+    /// 否则 Demon 1 秒心跳会把审计表打成每天 8.6 万行/代理。
+    #[tokio::test]
+    async fn get_job_heartbeat_audit_is_throttled() {
+        let (registry, db) = setup().await;
+
+        handle_get_job(&registry, &db, AGENT_ID, 0x01)
+            .await
+            .expect("first handle_get_job must succeed");
+        handle_get_job(&registry, &db, AGENT_ID, 0x02)
+            .await
+            .expect("second handle_get_job must succeed");
+
+        let page = crate::query_audit_log(
+            &db,
+            &crate::AuditQuery {
+                action: Some("agent.checkin".to_owned()),
+                target_id: Some(format!("{AGENT_ID:08X}")),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("audit query must succeed");
+
+        assert_eq!(page.items.len(), 1, "节流窗口内的重复心跳不得重复写审计");
     }
 }

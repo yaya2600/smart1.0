@@ -70,7 +70,49 @@ impl Drop for TransferLease {
     }
 }
 
+/// 心跳审计的最小写入间隔。
+///
+/// 单位：秒。Demon 默认 `sleep_delay = 1`，即每个代理每秒发一次
+/// `DEMON_COMMAND_GET_JOB`；若每次轮询都写一条 `agent.checkin` 审计，
+/// 单代理每天将新增约 8.6 万行，审计检索会失去意义。取 60 秒后，审计里
+/// 仍能看到“该代理最近一分钟内仍在活动”，同时把心跳噪声压到每分钟最多一行。
+pub(crate) const HEARTBEAT_AUDIT_INTERVAL: Duration = Duration::from_secs(60);
+
 impl AgentRegistry {
+    /// 判断本次心跳是否应当写入审计行，并在判定为“应当写”时记录当前时刻。
+    ///
+    /// 返回 `true` 表示距该代理上次心跳审计已超过
+    /// [`HEARTBEAT_AUDIT_INTERVAL`]，调用方应补写一条 `agent.checkin`；
+    /// 返回 `false` 表示仍在节流窗口内，只需刷新 `last_call_in`。
+    ///
+    /// 判定与记录在同一把锁内完成，避免同一代理的并发心跳同时判定为
+    /// “应当写”而落出重复审计行。
+    pub(crate) fn claim_heartbeat_audit(&self, agent_id: u32, now: Instant) -> bool {
+        let mut table = match self.heartbeat_audit_at.lock() {
+            Ok(guard) => guard,
+            // 锁中毒只可能来自其它线程 panic；表结构本身仍可继续使用。
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(last) = table.get(&agent_id)
+            && now.saturating_duration_since(*last) < HEARTBEAT_AUDIT_INTERVAL
+        {
+            return false;
+        }
+        table.insert(agent_id, now);
+        true
+    }
+
+    /// 丢弃某个代理的心跳审计节流记录。
+    ///
+    /// 代理注册（含重新注册）和移除时调用：新会话的第一条心跳应立即产生审计，
+    /// 不应受上一会话遗留的 60 秒窗口压制；移除后也不再需要保留该键。
+    pub(crate) fn forget_heartbeat_audit(&self, agent_id: u32) {
+        let mut table = match self.heartbeat_audit_at.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        table.remove(&agent_id);
+    }
     /// 标记一次入站大包传输开始，返回的租约在 drop 时自动结束。
     #[must_use]
     pub fn begin_transfer(&self, agent_id: u32) -> TransferLease {
