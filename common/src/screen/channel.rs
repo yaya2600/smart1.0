@@ -248,19 +248,25 @@ pub struct ChannelStats {
 
 /// 单个在途帧的旁路备注。
 ///
-/// 只服务于两件事：丢失采样只采一次；交付过的帧不再重复交付。
+/// 服务三件事：丢失采样只采一次；交付过的帧不再重复交付；记住发送端
+/// 写在 flags 里的校验片数量，供 FEC 解码还原动态扩片后的 `k`。
 #[derive(Debug, Clone, Copy)]
 struct FrameNote {
     /// 该帧声明的分片总数，用于丢失率采样。
     shard_cnt: u16,
+    /// 该帧线上携带的校验片数量（FEC 的 `m`）。
+    ///
+    /// 0 表示发送端是旧版本，没写 flags bit3..7；此时解码只能按
+    /// `frag_cnt` 反查固定的四组参数。动态扩片帧一律 > 0。
+    parity: u8,
     /// 本帧是否已经贡献过一次丢失率样本。
     loss_sampled: bool,
 }
 
 impl FrameNote {
     /// 新建备注。
-    const fn new(shard_cnt: u16) -> Self {
-        Self { shard_cnt, loss_sampled: false }
+    const fn new(shard_cnt: u16, parity: u8) -> Self {
+        Self { shard_cnt, parity, loss_sampled: false }
     }
 }
 
@@ -409,8 +415,14 @@ impl ScreenChannel {
             return Err(ChannelError::OutboxFull { queued: self.outbox.len(), incoming: 1 });
         }
 
-        let profile = self.adaptor.profile(is_idr);
+        // 小帧走原档位，大帧按 1200 B/片动态扩片；parity 随每个数据报一起
+        // 上线，接收端据此还原 `k = frag_cnt - m`。
+        let profile = self.adaptor.profile_for_frame(is_idr, frame.len());
         let encoded = encode(profile, frame).map_err(ChannelError::Fec)?;
+        // `FecProfile` 的 m 最大 31，一定放得进 u8；转换失败只可能是
+        // 未来有人放宽了档位而上限常量没跟上，此时写 0 让对端走旧档位
+        // 反查，属于可观测的降级而不是发错参数。
+        let parity = u8::try_from(profile.parity_shards).unwrap_or(0);
         let frag_cnt = u16::try_from(encoded.shards.len())
             .map_err(|_| ChannelError::ShardCountOverflow { count: encoded.shards.len() })?;
 
@@ -440,7 +452,8 @@ impl ScreenChannel {
                 frame_seq,
                 frag_idx,
                 frag_cnt,
-            );
+            )
+            .with_parity(parity);
             let datagram = self.key.seal(&header, shard).map_err(ChannelError::Crypto)?;
             datagrams.push(datagram);
         }
@@ -493,7 +506,17 @@ impl ScreenChannel {
                     return actions;
                 }
                 self.prune_notes();
-                self.notes.entry(header.frame_seq).or_insert(FrameNote::new(header.frag_cnt));
+                self.notes
+                    .entry(header.frame_seq)
+                    .and_modify(|note| {
+                        // 采样兜底可能先写了 parity=0；后续数据报带着真实 m
+                        // 到达时补上，动态扩片帧仍按线上参数解码。
+                        if note.parity == 0 {
+                            note.parity = header.parity();
+                        }
+                        note.shard_cnt = header.frag_cnt;
+                    })
+                    .or_insert(FrameNote::new(header.frag_cnt, header.parity()));
 
                 let outcome = self.reassembler.ingest(
                     header.frame_seq,
@@ -598,10 +621,15 @@ impl ScreenChannel {
     /// 处理一帧在重组层收齐。
     fn handle_complete(&mut self, shards: FrameShards, actions: &mut Vec<ChannelAction>) {
         let missing = shards.missing_count();
+        // 解码依赖 note 里的动态 parity；采样在 note 缺失时会重建条目并写
+        // parity=0，所以必须先解码，最后才删 note。
+        // 先解码再删 note：动态扩片帧的 `m` 只存在 note 里，删早了就只能
+        // 按固定档位反查，170 片的帧会直接解不出来。
+        let decoded = self.decode_shards(&shards);
         self.sample_loss(shards.frame_seq, shards.shard_cnt, missing);
         self.notes.remove(&shards.frame_seq);
 
-        match self.decode_shards(&shards) {
+        match decoded {
             Ok(bytes) => {
                 self.mark_completed(shards.frame_seq);
                 self.stats.frames_delivered += 1;
@@ -627,9 +655,11 @@ impl ScreenChannel {
         }
 
         let missing = shards.missing_count();
+        // 与 handle_complete 同理：先解码后采样，避免采样重建 note 抹掉 parity。
+        let decoded = self.decode_shards(&shards);
         self.sample_loss(shards.frame_seq, shards.shard_cnt, missing);
 
-        if let Ok(bytes) = self.decode_shards(&shards) {
+        if let Ok(bytes) = decoded {
             let recovered_data = self.missing_data_shards(&shards);
             self.notes.remove(&shards.frame_seq);
             self.mark_completed(shards.frame_seq);
@@ -690,10 +720,26 @@ impl ScreenChannel {
         }
     }
 
-    /// 按分片数反查 FEC 参数。
+    /// 还原一帧的 FEC 参数：优先用线上 parity，缺失时回退固定档位表。
+    ///
+    /// 动态扩片后总片数不再是 13 / 14 / 125 / 135 之一，无法单靠
+    /// `frag_cnt` 反查；flags bit3..7 的 `m` 是唯一可靠来源。
+    /// `parity == 0` 表示发送端是旧版本，继续走 [`Self::profile_for`]。
+    fn profile_of_frame(&self, shards: &FrameShards) -> Option<FecProfile> {
+        let parity = self.notes.get(&shards.frame_seq).map(|note| note.parity).unwrap_or(0);
+        let total = usize::from(shards.shard_cnt);
+        let parity = usize::from(parity);
+        // 防御坏包：m 必须小于总片数，否则 k 会下溢；m 为 0 时走旧档位。
+        if parity > 0 && parity < total {
+            return Some(FecProfile { data_shards: total - parity, parity_shards: parity });
+        }
+        Self::profile_for(shards.is_idr, shards.shard_cnt)
+    }
+
+    /// 按分片数反查固定档位参数。
     ///
     /// 四组参数的总片数互不相同（13 / 14 / 125 / 135），因此可以无歧义
-    /// 还原，接收端不需要在线上额外传 profile。
+    /// 还原。该函数只服务旧发送端与 `parity == 0` 的兜底路径。
     fn profile_for(is_idr: bool, shard_cnt: u16) -> Option<FecProfile> {
         for aggressive in [false, true] {
             let profile = FecProfile::select(is_idr, aggressive);
@@ -709,7 +755,7 @@ impl ScreenChannel {
     /// 校验片缺失不影响解码，不能算作 FEC 救回；只有数据片缺失后靠
     /// 校验片补出来，才是真正意义上的「救回一帧」。
     fn missing_data_shards(&self, shards: &FrameShards) -> usize {
-        let Some(profile) = Self::profile_for(shards.is_idr, shards.shard_cnt) else {
+        let Some(profile) = self.profile_of_frame(shards) else {
             return 0;
         };
         shards.shards.iter().take(profile.data_shards).filter(|slot| slot.is_none()).count()
@@ -717,12 +763,12 @@ impl ScreenChannel {
 
     /// 把重组出的分片集合交给 FEC 解码。
     fn decode_shards(&self, shards: &FrameShards) -> Result<Vec<u8>, ChannelError> {
-        let profile = Self::profile_for(shards.is_idr, shards.shard_cnt).ok_or(
-            ChannelError::Fec(FecError::ShardCountMismatch {
+        let profile = self.profile_of_frame(shards).ok_or(ChannelError::Fec(
+            FecError::ShardCountMismatch {
                 expected: usize::from(shards.shard_cnt),
                 got: shards.shards.len(),
-            }),
-        )?;
+            },
+        ))?;
         let set =
             FecFrameSet::from_shards(profile, shards.shards.clone()).map_err(ChannelError::Fec)?;
         set.decode().map_err(ChannelError::Fec)
@@ -742,7 +788,9 @@ impl ScreenChannel {
                 note.shard_cnt = shard_cnt;
             }
             None => {
-                let mut note = FrameNote::new(shard_cnt);
+                // 走到这里说明 note 已被裁剪掉，parity 不可知；填 0 让
+                // 解码回退旧档位。正常路径下 note 在首个数据报就已建立。
+                let mut note = FrameNote::new(shard_cnt, 0);
                 note.loss_sampled = true;
                 self.notes.insert(frame_seq, note);
             }
@@ -1426,5 +1474,61 @@ mod tests {
         // 恰好到阈值立即判死。
         let actions = channel.poll(T0 + SCREEN_KEEPALIVE_TIMEOUT_US);
         assert!(actions.iter().any(|action| matches!(action, ChannelAction::PeerDead)));
+    }
+    #[test]
+    fn large_idr_is_encoded_and_delivered_end_to_end() {
+        // 复现真机 Specter 1080p 关键帧：168,488 B。旧实现按 RS(104,21)
+        // 切成 1621 B/片，超过 1200 B 上限，整帧被拒。动态扩片后应为
+        // k=141、m=29、总片数 170，单片 1195 B。
+        let frame = frame_of(168_488, 0x5A);
+        let mut sender = make_channel();
+        let mut receiver = make_channel();
+
+        let seq = sender.send_frame(&frame, true, T0).expect("大 IDR 必须能编码");
+        let datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 170);
+        for datagram in &datagrams {
+            let header = peek_header(datagram);
+            assert!(header.is_idr());
+            assert_eq!(header.frag_cnt, 170);
+            assert_eq!(header.parity(), 29, "flags bit3..7 必须携带真实 m");
+        }
+
+        let mut actions = Vec::new();
+        for datagram in &datagrams {
+            actions.extend(receiver.on_datagram(datagram, T0));
+        }
+        let (frame_seq, is_idr, bytes) = first_frame(&actions).expect("大 IDR 应完整交付");
+        assert_eq!(frame_seq, seq);
+        assert!(is_idr);
+        assert_eq!(bytes, frame);
+        assert_eq!(receiver.stats().frames_delivered, 1);
+    }
+
+    #[test]
+    fn zero_parity_falls_back_to_legacy_profile() {
+        // 旧发送端不写 flags bit3..7。接收端必须把 parity=0 当成旧版本，
+        // 用 frag_cnt 反查 RS(11,2)，否则 13 片的小帧会被误判。
+        let frame = frame_of(2048, 0x6C);
+        let mut sender = make_channel();
+        let mut receiver = make_channel();
+        let seq = sender.send_frame(&frame, false, T0).unwrap();
+        let mut datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 13);
+        for datagram in &mut datagrams {
+            // 只清高 5 位，低三位的 IDR / 末片 / 重传标志原样保留。
+            datagram[1] &= 0b0000_0111;
+            let header = peek_header(datagram);
+            assert_eq!(header.parity(), 0);
+        }
+
+        let mut actions = Vec::new();
+        for datagram in &datagrams {
+            actions.extend(receiver.on_datagram(datagram, T0));
+        }
+        let (frame_seq, _, bytes) = first_frame(&actions).expect("旧档位应正常解码");
+        assert_eq!(frame_seq, seq);
+        assert_eq!(bytes, frame);
+        assert_eq!(receiver.stats().frames_delivered, 1);
     }
 }

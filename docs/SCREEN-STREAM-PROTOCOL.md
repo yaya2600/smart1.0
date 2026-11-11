@@ -498,7 +498,7 @@ Specter / Phantom 的解析实现与 master 的组包逻辑都必须以此为准
 | 偏移 | 长度 | 字段 | 说明 |
 |---|---|---|---|
 | 0 | 1 | `type` | `0`=data、`1`=nack、`2`=idr_req、`3`=keepalive |
-| 1 | 1 | `flags` | bit0=IDR（`0x01`）、bit1=last_frag（`0x02`）、bit2=retransmit（`0x04`） |
+| 1 | 1 | `flags` | bit0=IDR（`0x01`）、bit1=last_frag（`0x02`）、bit2=retransmit（`0x04`）、bit3..7=parity（本帧校验片数 `m`，`0` = 旧发送端未写） |
 | 2 | 2 | `reserved` | 发送端写 0，接收端忽略 |
 | 4 | 4 | `agent_id` | **明文**，用于查找该 agent 的密钥 |
 | 8 | 4 | `frame_seq` | **明文** |
@@ -546,9 +546,24 @@ Specter / Phantom 的解析实现与 master 的组包逻辑都必须以此为准
 | 参数上限 | `k + m ≤ 255`，单片 ≤ 1200 B | `fec.rs` |
 | 顺序 | 明文分片 → FEC 编码 → AES-CTR 逐包 → UDP | §4.2 |
 | 自适应 | 丢包 EMA 平滑权重 1/8，≥ 30‰（3%）切激进 | `FecAdaptor` |
+| 兼容规则 | legacy-first：按原档位切出的单片 ≤ 1200 B 就**不扩片**，13 / 125 片契约不变 | `FecProfile::fit` |
+| 动态扩片 | 只有单片 > 1200 B 才扩：`k = ceil((4 + len) / 1200)`，`m = clamp(ceil(k × 原档位冗余‰ / 1000), 2, 31)` | `FecProfile::fit` |
+| 线上参数 | `m` 写进每个数据报 `flags` bit3..7；接收端 `k = frag_cnt - m` | `udp_header.rs` |
+| 实测例 | Specter 1080p IDR 168,488 B → `RS(141,29)`，170 片，单片 1195 B | `fec.rs` 单测 |
 
 **注意**：ROADMAP 5.3 里的 `K=8, M=1..4` 是早期通用描述，与当前实现不一致；
 实现以 `common/src/screen/fec.rs` 的 `FecProfile` 常量为准。
+
+**为什么必须扩片**：旧档位把 `k` 写死成 11 / 104，Specter 1080p 关键帧实测
+168,488 B，按 104 片切出 1621 B/片，超过 `SCREEN_UDP_MAX_PAYLOAD`（1200 B）后
+`encode()` 直接报 `FrameTooLarge`，整帧丢弃——真机表现为 20 s 只有 16 帧、
+fps 0.8、零关键帧、4.6 s 空窗。动态扩片把同一帧切成 141 + 29 = 170 片、
+单片 1195 B，正常上线。
+
+**双向兼容**：发送端写 `flags` bit3..7；旧接收端用 `flags & 0b111` 取标志位，
+天然看不见这 5 位，行为不变。新接收端读 `parity == 0` 时判定对端是旧版本，
+回退「按 `frag_cnt` 反查四组固定参数」的老路径。因此新旧任意组合都能解小帧，
+新发新收能解大帧，只有「旧发送端 + 大帧」仍会失败（旧端本来就发不出去）。
 
 ### 11.5 NACK（重传兜底）
 

@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! 0  type       u8     0=data 1=nack 2=idr_req 3=keepalive
-//! 1  flags      u8     bit0=IDR bit1=last_frag bit2=retransmit
+//! 1  flags      u8     bit0=IDR bit1=last_frag bit2=retransmit bit3..7=parity
 //! 2  reserved   u16    发送端写 0，接收端忽略
 //! 4  agent_id   u32    明文，供接收端查密钥表
 //! 8  frame_seq  u32    明文
@@ -79,9 +79,34 @@ pub const SCREEN_UDP_FLAG_LAST_FRAG: u8 = 0b0000_0010;
 /// 统计丢包时要把重传片排除，否则会把重传量误算成新增流量。
 pub const SCREEN_UDP_FLAG_RETRANSMIT: u8 = 0b0000_0100;
 
+/// 标志位：本帧校验片数量（FEC 的 `m`）在 flags 中的起始位。
+///
+/// 动态扩片后一帧的 `k` 不再是 11 / 104 这两个固定值，接收端必须知道
+/// `m` 才能从 `frag_cnt` 反推 `k = frag_cnt - m`。把 `m` 直接写进每个
+/// 数据报的 flags，比另开一个头部字段省 1 字节，也不必引入版本协商：
+/// 旧接收端用 `& 0b111` 取标志位，天然看不见这 5 位。
+pub const SCREEN_UDP_FLAG_PARITY_SHIFT: u8 = 3;
+
+/// 校验片数量的位掩码（flags bit3..7）。
+///
+/// 5 位可表达 0..=31，恰好覆盖 `FecProfile` 允许的全部 `m`（最大 31）。
+pub const SCREEN_UDP_FLAG_PARITY_MASK: u8 = 0b1111_1000;
+
+/// 校验片数量能写进 flags 的最大值。
+///
+/// 该上限同时约束 [`super::fec::FecProfile`] 的动态扩片结果：`m` 超过 31
+/// 就没法在线上表达，接收端会按错的 `k` 解码。
+pub const SCREEN_UDP_FLAG_PARITY_MAX: u8 = 31;
+
 /// 所有已定义标志位的掩码；其余位保留，发送端必须写 0。
-pub const SCREEN_UDP_FLAG_KNOWN_MASK: u8 =
-    SCREEN_UDP_FLAG_IDR | SCREEN_UDP_FLAG_LAST_FRAG | SCREEN_UDP_FLAG_RETRANSMIT;
+///
+/// 注意这里必须包含 [`SCREEN_UDP_FLAG_PARITY_MASK`]：写入端与解析端共用
+/// 同一个掩码，漏掉 parity 位会在 `write_to` 被抹掉、在 `parse` 被清零，
+/// 编译期不会报错，只会表现为大帧在接收端解码失败。
+pub const SCREEN_UDP_FLAG_KNOWN_MASK: u8 = SCREEN_UDP_FLAG_IDR
+    | SCREEN_UDP_FLAG_LAST_FRAG
+    | SCREEN_UDP_FLAG_RETRANSMIT
+    | SCREEN_UDP_FLAG_PARITY_MASK;
 
 /// 数据报类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +254,34 @@ impl ScreenUdpHeader {
     /// 该片是否为重传片。
     pub const fn is_retransmit(&self) -> bool {
         self.flags & SCREEN_UDP_FLAG_RETRANSMIT != 0
+    }
+
+    /// 本帧携带的校验片数量（FEC 的 `m`）。
+    ///
+    /// 返回 0 表示发送端是旧版本（未写 parity 位）。接收端此时只能按
+    /// `frag_cnt` 反查固定的四组参数，遇到动态扩片的大帧会解不出来。
+    pub const fn parity(&self) -> u8 {
+        (self.flags & SCREEN_UDP_FLAG_PARITY_MASK) >> SCREEN_UDP_FLAG_PARITY_SHIFT
+    }
+
+    /// 返回一个附带校验片数量的新包头。
+    ///
+    /// 只在发送端使用。超过 31 的 `m` 会被截到 31：线上格式表达不了更大
+    /// 的值，静默截断比发出一个高位溢出的错值更容易在对端暴露问题。
+    pub const fn with_parity(self, parity: u8) -> Self {
+        let clamped =
+            if parity > SCREEN_UDP_FLAG_PARITY_MAX { SCREEN_UDP_FLAG_PARITY_MAX } else { parity };
+        let flags = (self.flags & !SCREEN_UDP_FLAG_PARITY_MASK)
+            | ((clamped << SCREEN_UDP_FLAG_PARITY_SHIFT) & SCREEN_UDP_FLAG_PARITY_MASK);
+        Self {
+            datagram_type: self.datagram_type,
+            flags,
+            reserved: self.reserved,
+            agent_id: self.agent_id,
+            frame_seq: self.frame_seq,
+            frag_idx: self.frag_idx,
+            frag_cnt: self.frag_cnt,
+        }
     }
 
     /// 把包头写进固定长度的缓冲区。
@@ -650,5 +703,62 @@ mod tests {
         header.write_to(&mut buf).unwrap();
         let (parsed, _) = ScreenUdpHeader::parse(&buf).unwrap();
         assert_eq!(parsed.frag_cnt, max_shards);
+    }
+
+    #[test]
+    fn parity_bits_round_trip_through_wire() {
+        // 29 是 Specter 大 IDR 动态扩片后真实的 m；写读一轮必须原样回来，
+        // 且不能破坏低三位的 IDR / 末片 / 重传标志。
+        let header = ScreenUdpHeader::new(
+            ScreenUdpDatagramType::Data,
+            SCREEN_UDP_FLAG_IDR | SCREEN_UDP_FLAG_LAST_FRAG,
+            1,
+            1,
+            169,
+            170,
+        )
+        .with_parity(29);
+        assert_eq!(header.parity(), 29);
+        assert!(header.is_idr());
+        assert!(header.is_last_fragment());
+
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+        // flags = IDR(bit0) | LAST(bit1) | 29 << 3 = 0b0000_1110_1011 = 0xEB。
+        assert_eq!(buf[1], 0xEB);
+        let (parsed, _) = ScreenUdpHeader::parse(&buf).unwrap();
+        assert_eq!(parsed, header);
+        assert_eq!(parsed.parity(), 29);
+    }
+
+    #[test]
+    fn parity_above_max_is_clamped() {
+        // bit3..7 只有 5 位：40 和 255 都必须截到 31，不能溢出到低三位。
+        let base =
+            ScreenUdpHeader::new(ScreenUdpDatagramType::Data, SCREEN_UDP_FLAG_IDR, 1, 1, 0, 1);
+        assert_eq!(base.with_parity(40).parity(), SCREEN_UDP_FLAG_PARITY_MAX);
+        let clamped = base.with_parity(255);
+        assert_eq!(clamped.parity(), SCREEN_UDP_FLAG_PARITY_MAX);
+        assert!(clamped.is_idr());
+        assert!(!clamped.is_last_fragment());
+        assert!(!clamped.is_retransmit());
+    }
+
+    #[test]
+    fn legacy_receiver_mask_ignores_parity() {
+        // 旧接收端只取 flags & 0b111；新发送端写入的 parity 位在它眼里
+        // 必须"看起来不存在"，否则旧版本会把大帧误判成别的标志。
+        let header = ScreenUdpHeader::new(
+            ScreenUdpDatagramType::Data,
+            SCREEN_UDP_FLAG_IDR | SCREEN_UDP_FLAG_RETRANSMIT,
+            1,
+            1,
+            0,
+            1,
+        )
+        .with_parity(29);
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+        assert_eq!(buf[1] & 0b0000_0111, SCREEN_UDP_FLAG_IDR | SCREEN_UDP_FLAG_RETRANSMIT);
     }
 }

@@ -46,6 +46,24 @@ const GF_PRIMITIVE_POLYNOMIAL: u32 = 0x011D;
 /// 才能裁掉填充。把长度放在第 0 片开头，即使第 0 片丢了也能被 FEC 恢复。
 const FRAME_LENGTH_PREFIX_LEN: usize = 4;
 
+/// 动态扩片时校验片数量的下限。
+///
+/// 即使链路估计为 0 丢包也不能低于 2 片：公网 UDP 的单帧突发丢两片是
+/// 常态，少于 2 片的冗余等于没有冗余。
+const FEC_DYNAMIC_MIN_PARITY: usize = 2;
+
+/// 动态扩片时校验片数量的上限。
+///
+/// 必须与 `SCREEN_UDP_FLAG_PARITY_MAX` 一致（flags bit3..7 只有 5 位）：
+/// 超过 31 的 `m` 无法在线上表达，接收端会按错的 `k` 解码。
+const FEC_DYNAMIC_MAX_PARITY: usize = 31;
+
+/// GF(256) 允许的总片数硬上限（`k + m <= 255`）。
+///
+/// 与 [`super::udp_header::SCREEN_UDP_MAX_FRAGMENTS`]（256）不是同一个约束：
+/// 256 是接收端重组器的防内存放大上限，255 是 Reed-Solomon 数学上限。
+const FEC_MAX_TOTAL_SHARDS: usize = 255;
+
 /// 一份 FEC 参数：`k` 个数据片 + `m` 个校验片。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FecProfile {
@@ -84,6 +102,42 @@ impl FecProfile {
             (false, false) => Self::p_frame(),
             (false, true) => Self::p_frame_aggressive(),
         }
+    }
+
+    /// 按帧长选参数：装得下就用原档位，装不下才按 1200 B/片动态扩数据片。
+    ///
+    /// 为什么不是简单地把 `k` 固定成 `ceil(len/1200)`：
+    /// 1. P 帧通常只有几百字节到几 KB，原档位 RS(11,2) 已能满足 1200 B
+    ///    的限制；扩到 20 片以上只会拉长突发、放大尾丢概率，还让接收端
+    ///    对旧档位（13 / 125 片）的识别失效；
+    /// 2. 现有协议文档与单测都锚定 13 / 125 这两个片数，legacy-first 是
+    ///    兼容底线。
+    ///
+    /// 只有「按原档位切出来的单片 > 1200 B」时才扩片。此时：
+    /// - `k = ceil((4 + len) / 1200)`，保证每片不超过数据报载荷上限；
+    /// - `m = ceil(k * 原档位冗余千分比 / 1000)`，保持与原档位相同的抗丢包
+    ///   比例，夹在 2..=31（31 是 flags 能表达的上限）。
+    ///
+    /// 返回的参数仍可能让 [`encode`] 报 `FrameTooLarge`：`k + m` 受
+    /// GF(256) 的 255 片硬上限约束（约 300 KB 原始帧）。超过这个量级的
+    /// 单帧只能由编码侧降分辨率/降码率解决，不能靠继续加片。
+    pub fn fit(is_idr: bool, aggressive: bool, frame_len: usize) -> Self {
+        let legacy = Self::select(is_idr, aggressive);
+        let payload_len = FRAME_LENGTH_PREFIX_LEN.saturating_add(frame_len);
+        if payload_len.div_ceil(legacy.data_shards) <= SCREEN_UDP_MAX_PAYLOAD {
+            return legacy;
+        }
+
+        // 至少 1 片：空帧不该走到这里的除零。
+        let data_shards = payload_len.div_ceil(SCREEN_UDP_MAX_PAYLOAD).max(1);
+        let parity_shards = data_shards
+            .saturating_mul(legacy.overhead_permille())
+            .div_ceil(1000)
+            .clamp(FEC_DYNAMIC_MIN_PARITY, FEC_DYNAMIC_MAX_PARITY);
+        // GF(256) 只允许 k + m <= 255。数据片留不够时缩 k，让 encode 以
+        // FrameTooLarge 明确失败，而不是发出一个对端无法解码的参数。
+        let data_shards = data_shards.min(FEC_MAX_TOTAL_SHARDS - parity_shards);
+        Self { data_shards, parity_shards }
     }
 
     /// 数据片 + 校验片的总数，也是一帧要发多少个数据报。
@@ -683,8 +737,19 @@ impl FecAdaptor {
     }
 
     /// 按帧类型选参数。
+    ///
+    /// 保留固定档位语义：测试与状态机里只关心「当前链路档位」的调用点
+    /// 仍走这里，不因帧长变化而改变参数。
     pub fn profile(&self, is_idr: bool) -> FecProfile {
         FecProfile::select(is_idr, self.is_aggressive())
+    }
+
+    /// 按帧类型与帧长选参数：小帧走原档位，大帧动态扩片。
+    ///
+    /// 发送端必须用这个入口；接收端从 flags 的 parity 位还原 `m`，
+    /// 不依赖本地档位，因此两端在丢包突变导致档位不一致时也能解码。
+    pub fn profile_for_frame(&self, is_idr: bool, frame_len: usize) -> FecProfile {
+        FecProfile::fit(is_idr, self.is_aggressive(), frame_len)
     }
 }
 
@@ -1080,5 +1145,64 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn fit_keeps_legacy_profile_for_small_frames() {
+        // 2048 B 的 P 帧按 RS(11,2) 切只有 187 B/片，远低于 1200 B 上限，
+        // 必须原样保留旧档位，否则 13 / 125 片的协议契约会失效。
+        assert_eq!(FecProfile::fit(false, false, 2048), FecProfile::p_frame());
+        assert_eq!(FecProfile::fit(true, false, 2048), FecProfile::i_frame());
+        // 临界值：124,328 B 的 IDR 按 104 片切刚好 1196 B/片，仍不扩片。
+        assert_eq!(FecProfile::fit(true, false, 124_328), FecProfile::i_frame());
+        // 加冗余档位同理：P 帧 11 片、I 帧 104 片，小帧一律不扩。
+        assert_eq!(FecProfile::fit(false, true, 2048), FecProfile::p_frame_aggressive());
+        assert_eq!(FecProfile::fit(true, true, 2048), FecProfile::i_frame_aggressive());
+    }
+
+    #[test]
+    fn fit_expands_data_shards_for_large_idr() {
+        // Specter 1080p 关键帧实测约 168,488 B：旧档位会切成 1621 B/片被
+        // encode 整帧拒绝。动态扩片后 k=141、m=ceil(141×20.1%)=29。
+        let profile = FecProfile::fit(true, false, 168_488);
+        assert_eq!(profile.data_shards, 141);
+        assert_eq!(profile.parity_shards, 29);
+        assert_eq!(profile.total_shards(), 170);
+        assert!(profile.validate().is_ok());
+    }
+
+    #[test]
+    fn fit_encodes_dynamic_profile_within_payload_limit() {
+        // 扩片后的参数必须真的能编码，且每片不超过 UDP 载荷上限；
+        // 接收端按同一组参数应能完整还原原始帧。
+        let frame = frame_of(168_488);
+        let profile = FecProfile::fit(true, false, frame.len());
+        let encoded = encode(profile, &frame).unwrap();
+
+        assert_eq!(encoded.shards.len(), 170);
+        assert!(encoded.shard_size <= SCREEN_UDP_MAX_PAYLOAD);
+        for shard in &encoded.shards {
+            assert_eq!(shard.len(), encoded.shard_size);
+        }
+
+        let shards: Vec<Option<Vec<u8>>> = encoded.shards.iter().cloned().map(Some).collect();
+        let set = FecFrameSet::from_shards(profile, shards).unwrap();
+        assert_eq!(set.decode().unwrap(), frame);
+    }
+
+    #[test]
+    fn fit_respects_gf_total_bound() {
+        // 约 400 KB 的帧按 1200 B/片需要 334 片数据片，加上校验片会超过
+        // GF(256) 的 255 片硬上限；fit 必须把数据片缩到 255 - m。
+        let profile = FecProfile::fit(true, false, 400_000);
+        assert_eq!(profile.parity_shards, FEC_DYNAMIC_MAX_PARITY);
+        assert_eq!(profile.data_shards, FEC_MAX_TOTAL_SHARDS - FEC_DYNAMIC_MAX_PARITY);
+        assert_eq!(profile.total_shards(), FEC_MAX_TOTAL_SHARDS);
+        assert!(profile.validate().is_ok());
+
+        // 缩片后单片仍有 1786 B，encode 必须以 FrameTooLarge 明确失败，
+        // 而不是发出一个对端无法解码的参数。
+        let err = encode(profile, &frame_of(400_000)).unwrap_err();
+        assert!(matches!(err, FecError::FrameTooLarge { .. }));
     }
 }
