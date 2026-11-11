@@ -277,7 +277,7 @@ WebView2 自带 H.264 硬解码。优先级：
 | S3 | agent 侧发送队列（容量 2 + drop-oldest）+ 计数 | 约 150 行 | S1 |
 | S4 | DXGI 采集（Desktop Duplication，主屏）— **已实现**：`agent/specter/src/screen/dxgi_capture.rs`，真实桌面 3440x1440 取帧验证通过 | 约 420 行（含注释） | 无（可与 S1 并行） |
 | S5 | GPU 内 BGRA -> NV12（VideoProcessorBlt）— **已实现**：`agent/specter/src/screen/nv12_converter.rs` | 约 350 行（含注释） | S4 |
-| S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟）— **已实现**：`agent/specter/src/screen/mf_encoder.rs`；3440x1440 / AMDh264Encoder / Annex-B，首段含 SPS+PPS+IDR，实测 30.0 fps | 约 1150 行（含注释与测试） | S5 |
+| S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟）— **已实现**：`agent/specter/src/screen/mf_encoder.rs`；3440x1440 / AMDh264Encoder / Annex-B，首段含 SPS+PPS+IDR；**2026-11-11 复测修正**：合成画面 QVS=0/10 约 25.7 fps、QVS=100 约 14.7 fps（旧记录 30.0 fps 来自非代表性桌面画面） | 约 1150 行（含注释与测试） | S5 |
 | S7 | 软件 MFT 兜底 — **已实现**：`agent/specter/src/screen/mf_software_encoder.rs`（同步 MFT + NV12 CPU 回读）+ `encoder.rs`（`ScreenEncoder` 自动降级）；本机 3440x1440 实测回读 5.48 ms/帧，首段 SPS+PPS+IDR 齐全，ffmpeg 解码画质正常 | 约 900 行（含注释与测试） | S6 |
 | S8 | teamserver 2590 handler + 帧通道 + T4 — **已实现**：`teamserver/src/screen_stream.rs`（容量 2 广播环 + 无订阅者丢弃计数）+ `teamserver/src/dispatch/screen_stream.rs`（只进通道，不写库不发事件） | 约 380 行（含注释与测试） | S1 |
 | S9 | `/ws/screen/{agent_id}` 端点 — **已实现**：`teamserver/src/websocket/screen.rs`（首帧 JSON 认证 + meta + 1 字节标志前缀的二进制帧 + 断开清理） | 约 330 行（含注释与测试） | S8 |
@@ -288,10 +288,44 @@ WebView2 自带 H.264 硬解码。优先级：
 
 - 编码器：`AMDh264Encoder`，H.264 High Profile（100），Annex-B 输出；首段 NAL 顺序为
   AUD(`09`) → SPS(`67`) → PPS(`64`) → IDR，`sequence_header` 为 0 字节（参数集内联在首段）。
-- 帧率：事件驱动连续跑 5 秒，送帧 150 / 出流 150 段，**30.0 fps**，平均送帧间隔 33.3 ms；
-  另一轮 146 段 / 5 秒 = 29.2 fps。首段 124,328 字节。
+- 帧率：旧探针连续跑 5 秒，送帧 150 / 出流 150 段，曾报 **30.0 fps**，平均送帧间隔 33.3 ms；
+  另一轮 146 段 / 5 秒 = 29.2 fps。首段 124,328 字节。该数字**不能当作 3440x1440 的编码上限**：
+  旧探针读真实桌面，画面运动量低，且送帧节奏受抓屏反馈牵引，采样不具代表性；以 2026-11-11
+  合成画面复测为准（见下节）。
 - 5 秒分段耗时：抓屏 3.5 ms、颜色转换 7.1 ms、`ProcessInput` 23.7 ms、收码流 141.4 ms。
   瓶颈不在抓屏，送帧必须等编码器要输入。
+
+### S6 复测修正（2026-11-11，本机 RX 580 + 3440x1440，合成滚动画面）
+
+探针：`mf_encoder_probe --synthetic`，每次 3 秒采样，`AMDh264Encoder`，High Profile（100）。
+`QualityVsSpeed` 呈台阶式（0 与 10 同档、30 与 50 同档），方向是 **0 = 最快、100 = 最慢（画质）**：
+
+| 分辨率 | QualityVsSpeed | 实测 fps | 约合码率 | 每帧字节 |
+|---|---:|---:|---:|---:|
+| 3440x1440 | 0 / 10 | 25.7 | 139.3 Mbps | 678 KB |
+| 3440x1440 | 30 / 50 | 23.3 | 124.2 Mbps | 665 KB |
+| 3440x1440 | 100 | 14.7 | 80.2 Mbps | 684 KB |
+| 1920x1080 | 0 / 10 | 56.3 | 132.4 Mbps | 294 KB |
+| 1920x1080 | 100 | 32.3 | 74.7 Mbps | 289 KB |
+| 640x360 | 0 | 249 | 约 75 Mbps | — |
+
+结论：
+
+- **编码器不按 `MF_MT_FRAME_RATE` 节流**：640x360 合成输入实测 249 fps，送帧间隔完全由
+  编码器背压决定。生产链路的 30 fps 来自 `agent/specter/src/agent/screen_bridge.rs` 的
+  `STREAM_SLICE_MS = 33`；3440x1440 编码器最多约 25.7 fps，节拍快于吞吐时只能丢帧。
+- **除 `QualityVsSpeed` 外码控全部无效**：`AVEncCommonRateControlMode`（CBR）、
+  `AVEncCommonMeanBitRate` / `MaxBitRate` / `BufferSize` / `MeanBitRateInterval`、
+  `AVEncVideoEncodeQP` / `MinQP` / `MaxQP` 写入均返回成功并回读一致，但码流大小不变。
+  该驱动只认 `QualityVsSpeed` 与分辨率，`DEFAULT_BITRATE_BPS` 只是提示值。
+- **6.4 fps 是端到端指标，不是编码器吞吐**：`master/src/lib/useScreenStream.ts` 的
+  `publishStats` 统计的是「送达并提交解码」的帧。3440x1440 原始码流约 139 Mbps，
+  叠加 UDP FEC（K=8，M=1..4，放大 1.4–2 倍）后极易打爆链路，引发 NACK 与关键帧风暴，
+  把端到端帧率压到 6.4。排查时先看 master 的 `bitrateKbps` / `droppedFrames` /
+  `frozenEpisodes`，再看 agent 的 `frames_sent` / `frames_dropped` / `nacks_sent` /
+  `idr_requests_received`。
+- 要真正压码率，需改用 AMF 或 D3D12 Video Encode（当前未立项）；短期手段是超宽屏默认
+  降到 1080p（约 56.3 fps / 132 Mbps），或接受 3440x1440 约 25 fps 并提高链路预算。
 
 ### S6 四条硬约束（违反会直接掉到 10 fps 或整条流水线报错）
 
@@ -302,8 +336,10 @@ WebView2 自带 H.264 硬解码。优先级：
    「一个事件取一个样本」，不要写循环排空。
 3. **送帧必须完全事件驱动。** 只有 `needs_input()` 为真时才抓屏、转换、`ProcessInput`；
    如果在每轮末尾再加固定 `sleep(33ms)`，编码延迟会串行叠加到每帧，实测掉到约 10 fps。
-4. **应用层不要再叠加 30 fps 节流。** 驱动会按「上次输入 + 33.3 ms」自节流；应用层用
-   `Sleep` 补齐会在定时器粒度上每帧多约 2 ms，误差永久累积，只能跑到约 28 fps。
+4. **应用层不要再叠加 30 fps 节流。** 编码器不按 `MF_MT_FRAME_RATE` 自节流（640x360
+   实测 249 fps），送帧节奏完全由背压决定。应用层用 `Sleep` 补齐只会把定时器误差叠加进
+   每一帧（旧实测约 28 fps），还会把编码器背压误判成帧率不足。生产链路的 30 fps 由
+   `screen_bridge` 的 `STREAM_SLICE_MS = 33` 控制，编码器吞吐不足时由该层丢帧。
 
 补充边界：桌面完全静止时 DXGI Desktop Duplication 不产生新帧（`NoChange`），编码器会复用
 上一张 NV12 纹理继续编码；但在拿到**首帧之前**无法出流，产品层需要提示「等待桌面刷新」。
@@ -340,7 +376,7 @@ WebView2 自带 H.264 硬解码。优先级：
 
 1. ~~真实 DXGI Desktop Duplication 采集~~ — **已验证（2026-10-23）**：`dxgi_probe` 示例在 3440x1440 桌面上取样 5.01s，画面变化期间抓到 53 帧（10.6 fps，与测试窗口 120ms 换色节奏一致），`AccumulatedFrames` 最大 1（无累积丢帧）；桌面静止时按设计返回 `NoChange`。
    **S5 同机验证**：`nv12_probe` 采样 5.00s 转换 52 帧，`VideoProcessorBlt` CPU 提交 0.479 ms/帧（GPU 异步执行）；回读 NV12 得 Y min=0 / max=255 / mean=27.7、U mean=127.3、V mean=131.5，色度接近中性，确认输出是真实画面而非全零。
-2. ~~`ICodecAPI` 的码率与 `AVLowLatencyMode` 在真抓屏 + 真实运动画面下的效果~~ — **已验证（2026-10-23）**：`mf_encoder_probe` 在 3440x1440 真实桌面上稳定 30.0 fps，Annex-B 首段 SPS/PPS/IDR 齐全；`AVLowLatencyMode`、`AVScenarioInfo=DisplayRemoting`、GOP=600 均已生效。
+2. ~~`ICodecAPI` 的码率与 `AVLowLatencyMode` 在真抓屏 + 真实运动画面下的效果~~ — **已验证，2026-11-11 复测修正**：`AVLowLatencyMode`、`AVScenarioInfo=DisplayRemoting`、GOP=600 均生效，Annex-B 首段 SPS/PPS/IDR 齐全；但除 `QualityVsSpeed` 外，CBR / MeanBitRate / MaxBitRate / BufferSize / MeanBitRateInterval / QP 写入均被驱动忽略（回读一致、码流不变）。3440x1440 编码上限为 QVS=0/10 约 25.7 fps、QVS=100 约 14.7 fps；旧记录「稳定 30.0 fps」来自非代表性桌面画面，已更正。曲线见第 8 节「S6 复测修正」。
 3. ~~无硬件编码器机器的软件 MFT 兜底实测~~ — **已验证（2026-10-23）**：`mf_encoder_probe --software` 在本机强制走软件路径，3440x1440 回读 5.48 ms/帧、出流含完整 SPS/PPS/IDR、ffmpeg 解码画面正常。注意本机本身有硬件编码器，验证的是「软件 MFT 代码路径」，不是「物理上没有硬件编码器的机器」；后者只剩驱动枚举差异，已加不带 `TRANSCODE_ONLY` 的二次枚举兜底。
 4. 公网高 RTT 下的吞吐与首帧时间。
 5. axum 默认 2 MB body limit 在更高分辨率/更高码率关键帧下是否够。3440x1440 @ 8 Mbps 首段实测 124 KB，当前无风险；后续若上调码率或改 4K 高刷需复核。

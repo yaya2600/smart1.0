@@ -30,8 +30,10 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_NV12};
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncH264CABACEnable,
-    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMaxBitRate,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonRealTime,
+    CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo,
     ICodecAPI, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer,
     IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput,
@@ -52,7 +54,8 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{
-    VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4,
+    VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4, VariantToBoolean,
+    VariantToUInt32,
 };
 use windows::core::Interface;
 
@@ -66,8 +69,10 @@ pub const DEFAULT_FPS: u32 = 30;
 
 /// 默认平均码率，单位 bit/s（8 Mbps）。
 ///
-/// 3440x1440 桌面文字场景下，8 Mbps 的 H.264 已经能保持文字清晰；
-/// 后续可以由服务端按网络状况下发覆盖值。
+/// 这只是「码控目标」的提示值：本机 RX 580 的 AMDh264Encoder 会接受写入并
+/// 原样回读，但码流大小完全不受它影响（详见 `RATE_CONTROL_CBR` 注释）。
+/// 真正决定码率的是分辨率、实际帧率与 `CODECAPI_AVEncCommonQualityVsSpeed`。
+/// 桌面文字场景下 8 Mbps 的 H.264 足够清晰；后续可由服务端按网络状况下发。
 pub const DEFAULT_BITRATE_BPS: u32 = 8_000_000;
 
 /// 允许的最大帧率。超过 240 没有实际意义，也容易触发驱动拒绝。
@@ -76,6 +81,36 @@ const MAX_FPS: u32 = 240;
 /// GOP 兜底长度（帧）。这里设得很大，让关键帧只由显式请求触发：
 /// 丢帧后由上层调用 `request_keyframe()`，避免固定周期插入大帧浪费带宽。
 pub(crate) const DEFAULT_GOP_SIZE: u32 = 600;
+
+/// `eAVEncCommonRateControlMode_CBR`：请求固定码率模式。
+///
+/// 取值来自 Windows SDK `codecapi.h` 的 `eAVEncCommonRateControlMode` 枚举。
+/// 仍然写入，是因为别的驱动/别的 GPU 世代可能真的遵守它；但必须清楚：
+/// 本机 RX 580 的 AMDh264Encoder **接受写入并原样回读，码流却毫无变化**。
+/// 实测 CBR、MaxBitRate、BufferSize、MeanBitRate、MeanBitRateInterval、
+/// MinQP、MaxQP 全部无效，唯一能改变输出的是 `QualityVsSpeed`。
+/// 结论：码率 ≈ 每帧固定字节数 × 实际帧率，不是这里配出来的。
+const RATE_CONTROL_CBR: u32 = 0;
+
+/// 码控缓冲区时长，单位毫秒。
+///
+/// 取值 1 秒：足够平滑帧间码率波动，又不会让首帧积压过多比特。
+const RATE_CONTROL_BUFFER_MS: u32 = 1000;
+
+/// 每秒毫秒数，用于比特与毫秒之间的换算。
+const MILLIS_PER_SECOND: u32 = 1000;
+
+/// `CODECAPI_AVEncCommonQualityVsSpeed` 的取值：**0 = 最偏向速度，100 = 最偏向画质**。
+///
+/// 方向与直觉相反：数值越小越快。本机 RX 580（Polaris VCE）实测，
+/// 3440x1440 合成滚动画面、3 秒采样、每档位稳定后的结果：
+/// - 0 / 10 → 约 25.7 fps，约 139 Mbps；
+/// - 30 / 50 → 约 23.3 fps，约 124 Mbps；
+/// - 100    → 约 14.7 fps，约 80 Mbps。
+/// 1920x1080 在 0 档约 56.3 fps，640x360 在 0 档约 249 fps。
+/// 档位呈台阶式（0 与 10 同档），不是连续可调；屏幕共享不需要离线画质，
+/// 取最快档把算力换成帧率。3440x1440 即使最快档也到不了 30 fps。
+const QUALITY_VS_SPEED_FASTEST: u32 = 0;
 
 /// H.264 High Profile 的 `MF_MT_MPEG2_PROFILE` 取值。
 pub(crate) const H264_PROFILE_HIGH: u32 = 100;
@@ -984,6 +1019,9 @@ fn configure_candidate(
 
     // 这些选项必须在 SetOutputType 之前写入。
     apply_codec_options(codec_api.as_ref(), &config, &encoder_name);
+    // 写入后立刻回读：SetValue 返回 S_OK 不代表驱动真的采用该值，
+    // 有些 MFT 会静默忽略不支持的属性。
+    log_codec_readback(codec_api.as_ref(), &encoder_name, "类型协商前");
 
     // 先试 High（压缩效率更好），失败回退 Main（兼容性最好）。
     // SAFETY: output_type 与 mft 都由本次配置持有，属性键为 MF 静态 GUID。
@@ -1018,6 +1056,9 @@ fn configure_candidate(
     // SAFETY: 流编号与媒体类型都来自编码器自身。
     unsafe { mft.SetInputType(0, &input_type, 0)? };
 
+    // 再回读一次：只有协商后的值才代表真正进入编码循环的配置。
+    log_codec_readback(codec_api.as_ref(), &encoder_name, "类型协商后");
+
     // 输出流信息决定我们要不要自己准备样本缓冲区。
     let stream_info = unsafe { mft.GetOutputStreamInfo(0)? };
     let output_provides_samples =
@@ -1029,7 +1070,7 @@ fn configure_candidate(
         is_async,
         provides_samples = output_provides_samples,
         buffer_size = output_buffer_size,
-        input_streams = stream_info.dwFlags,
+        output_stream_flags = stream_info.dwFlags,
         "编码器类型协商完成"
     );
     // 有些驱动把 SPS/PPS 放在输出类型的属性里，提前取出来备用。
@@ -1137,6 +1178,25 @@ fn apply_codec_options(
         return;
     };
 
+    // 码控模式必须先写：硬件 MFT 的默认档位是「画质优先」，只写平均码率
+    // 不构成上限，实测 3440x1440 会输出 137 Mbps。
+    set_codec_u32(
+        api,
+        &CODECAPI_AVEncCommonRateControlMode,
+        RATE_CONTROL_CBR,
+        encoder_name,
+        "码控模式(CBR)",
+    );
+    set_codec_u32(
+        api,
+        &CODECAPI_AVEncCommonMaxBitRate,
+        config.bitrate_bps,
+        encoder_name,
+        "最大码率",
+    );
+    // BufferSize 的单位是比特：码率 × 缓冲时长（秒）。
+    let buffer_bits = config.bitrate_bps.saturating_mul(RATE_CONTROL_BUFFER_MS) / MILLIS_PER_SECOND;
+    set_codec_u32(api, &CODECAPI_AVEncCommonBufferSize, buffer_bits, encoder_name, "码控缓冲");
     set_codec_u32(
         api,
         &CODECAPI_AVEncCommonMeanBitRate,
@@ -1144,6 +1204,20 @@ fn apply_codec_options(
         encoder_name,
         "平均码率",
     );
+    // 编码速度档位：屏幕共享取最快档，把算力从画质挪到帧率。
+    set_codec_u32(
+        api,
+        &CODECAPI_AVEncCommonQualityVsSpeed,
+        QUALITY_VS_SPEED_FASTEST,
+        encoder_name,
+        "编码速度档位",
+    );
+    // 实时模式只接受 VT_BOOL，部分 MFT 会拒绝 UI4。
+    let real_time = variant_bool(true);
+    // SAFETY: GUID 是 MF 静态常量，VARIANT 在调用期间存活。
+    if let Err(error) = unsafe { api.SetValue(&CODECAPI_AVEncCommonRealTime, &real_time) } {
+        tracing::debug!(encoder = %encoder_name, %error, "编码器不支持实时模式，继续");
+    }
     set_codec_u32(api, &CODECAPI_AVLowLatencyMode, 1, encoder_name, "低延迟模式");
     set_codec_u32(api, &CODECAPI_AVEncMPVGOPSize, DEFAULT_GOP_SIZE, encoder_name, "GOP 上限");
     set_codec_u32(
@@ -1185,6 +1259,58 @@ pub(crate) fn set_codec_u32(
             "编码器不支持该参数，继续"
         );
     }
+}
+
+/// 回读一个 VT_UI4 类型的编码参数；不支持时由调用方决定怎么记。
+fn read_codec_u32(api: &ICodecAPI, key: &windows::core::GUID) -> windows::core::Result<u32> {
+    // SAFETY: key 指向静态 GUID；GetValue 返回的 VARIANT 由本函数持有，
+    // VariantToUInt32 只做只读转换，不接管所有权。
+    let value = unsafe { api.GetValue(key) }?;
+    // SAFETY: value 由 GetValue 填充且在本行内保持存活。
+    unsafe { VariantToUInt32(&value) }
+}
+
+/// 回读一个 VT_BOOL 类型的编码参数。
+fn read_codec_bool(api: &ICodecAPI, key: &windows::core::GUID) -> windows::core::Result<bool> {
+    // SAFETY: 同上，VARIANT 由本函数持有。
+    let value = unsafe { api.GetValue(key) }?;
+    // SAFETY: value 由 GetValue 填充；BOOL 非零即真。
+    unsafe { VariantToBoolean(&value) }.map(|flag| flag.as_bool())
+}
+
+/// 把关键编码参数回读出来打日志，用于区分「参数没生效」与「编码器本身慢」。
+///
+/// `SetValue` 返回 S_OK 只表示编码器接受了写入请求，不代表它真的采用该值：
+/// 驱动可能静默忽略，也可能在类型协商时重置。本机 RX 580 的
+/// AMDh264Encoder 就是「返回成功但码流大小完全不变」的典型案例。
+///
+/// 只在初始化阶段调用两次（类型协商前后），不进编码循环，不会影响帧率。
+fn log_codec_readback(api: Option<&ICodecAPI>, encoder_name: &str, stage: &str) {
+    let Some(api) = api else {
+        return;
+    };
+    // 每项单独容错：某个属性不支持不应该影响其余属性的回读。
+    let rate_control = read_codec_u32(api, &CODECAPI_AVEncCommonRateControlMode).ok();
+    let mean_bitrate = read_codec_u32(api, &CODECAPI_AVEncCommonMeanBitRate).ok();
+    let max_bitrate = read_codec_u32(api, &CODECAPI_AVEncCommonMaxBitRate).ok();
+    let buffer_size = read_codec_u32(api, &CODECAPI_AVEncCommonBufferSize).ok();
+    let quality_vs_speed = read_codec_u32(api, &CODECAPI_AVEncCommonQualityVsSpeed).ok();
+    let gop_size = read_codec_u32(api, &CODECAPI_AVEncMPVGOPSize).ok();
+    let real_time = read_codec_bool(api, &CODECAPI_AVEncCommonRealTime).ok();
+
+    tracing::info!(
+        encoder = %encoder_name,
+        stage = stage,
+        // None 表示该属性不被编码器支持（GetValue 直接失败）。
+        rate_control_mode = ?rate_control,
+        mean_bitrate = ?mean_bitrate,
+        max_bitrate = ?max_bitrate,
+        buffer_size = ?buffer_size,
+        quality_vs_speed = ?quality_vs_speed,
+        gop_size = ?gop_size,
+        real_time = ?real_time,
+        "硬件编码器参数回读"
+    );
 }
 
 /// 从输出媒体类型里读取 MPEG 序列头（通常就是 SPS/PPS）。
