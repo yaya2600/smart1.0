@@ -111,3 +111,7 @@ ai-screenshots/
 # 知识层评测（kb_eval）的报告：入库基线是 reports/baseline.report（.report 不在索引白名单里），
 # 带时间戳的副本写到已忽略的 .artifacts/kb-eval/reports/；这里再兜一层，防 json 报告进库。
 automatic-test/ai/knowledge/reports/*.json
+
+# autotest 运行时 loot 目录与旧库备份（含密钥材料，不入库）
+profiles/loot/
+profiles/_bak/
