@@ -42,7 +42,7 @@ use super::mf_encoder::{
 };
 use super::nv12_converter::{Nv12Converter, Nv12ConverterError};
 use super::nv12_cpu_converter::{Nv12CpuConverter, Nv12CpuError, nv12_buffer_len};
-use super::stream_idle::IdleResubmitPacer;
+use super::stream_idle::StaticRefreshPacer;
 use super::stream_rebuild::RebuildBackoff;
 use super::stream_session::{SessionTransition, SessionWatch};
 use super::wgc_capture::{WgcCapture, WgcCaptureError, WgcOutcome};
@@ -736,6 +736,30 @@ fn create_warp_device() -> Result<(ID3D11Device, ID3D11DeviceContext), ScreenStr
     Err(ScreenStreamError::WarpDevice { message: last_message })
 }
 
+/// 本拍提交给编码器的帧类型，决定 `poll` 之后如何结算复送节拍。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubmitKind {
+    /// 真实新帧：编码成功后打开复送窗口。
+    Real,
+    /// 桌面静止时的上一帧复送：结果直接累计到复送窗口。
+    Repeat,
+}
+
+/// 已提交、但还没在 `poll` 之后结算的帧。
+#[derive(Clone, Copy, Debug)]
+enum PendingSubmit {
+    /// 真实新帧已提交。
+    Real {
+        /// 编码器是否接收了这次提交；`false` 表示背压丢弃。
+        accepted: bool,
+    },
+    /// 复送帧已提交。
+    Repeat {
+        /// 编码器是否接收了这次提交；`false` 表示背压丢弃。
+        accepted: bool,
+    },
+}
+
 /// 屏幕流编码管道。
 pub struct ScreenStreamer {
     /// 桌面采集后端：DXGI 优先，GDI 兜底。
@@ -772,8 +796,12 @@ pub struct ScreenStreamer {
     submit_rejected: u64,
     /// 上一次成功转换出的 NV12 槽位；桌面静止时重复提交它。
     last_slot: Option<usize>,
-    /// 静帧重复提交节拍器（500 ms 一次）。
-    idle_pacer: IdleResubmitPacer,
+    /// 静帧复送节拍器；模型对齐 rustdesk `static_refresh`。
+    static_refresh: StaticRefreshPacer,
+    /// 当前主循环的目标帧间隔；静帧复送按同一节拍推进。
+    target_interval: Duration,
+    /// 本拍已提交、等待 `poll` 后结算的帧；`None` 表示本拍没有提交。
+    pending_submit: Option<PendingSubmit>,
     /// 最后一次拿到编码输出的时刻；硬件卡死看门狗据此判断。
     last_output_at: Instant,
     /// 桌面静止期间复用上一帧的次数。
@@ -966,7 +994,11 @@ impl ScreenStreamer {
             no_change_calls: 0,
             submit_rejected: 0,
             last_slot: None,
-            idle_pacer: IdleResubmitPacer::with_default_interval(),
+            static_refresh: StaticRefreshPacer::new(),
+            // 目标帧间隔先按默认帧率给值，主循环每轮通过
+            // `set_target_interval` 覆盖成实际帧率。
+            target_interval: Duration::from_secs(1) / DEFAULT_FPS,
+            pending_submit: None,
             last_output_at: now,
             idle_reused: 0,
             rebuild_backoff: RebuildBackoff::with_defaults(),
@@ -1026,6 +1058,15 @@ impl ScreenStreamer {
             last_adaptive_rebuild_at: now,
             last_adaptation_emitted_packets: 0,
         })
+    }
+
+    /// 设置主循环当前的目标帧间隔；静帧复送按同一节拍推进。
+    ///
+    /// 传零值视为调用方尚未算好帧率，回退到默认帧率，避免复送间隔
+    /// 变成 0 后每拍都提交。
+    pub fn set_target_interval(&mut self, interval: Duration) {
+        self.target_interval =
+            if interval.is_zero() { Duration::from_secs(1) / DEFAULT_FPS } else { interval };
     }
 
     /// 推进一次采集/编码，返回本次可以发送的帧（按序号从旧到新）。
@@ -1152,14 +1193,30 @@ impl ScreenStreamer {
             self.backpressure_since_us = None;
         }
 
+        // 先记下提交前的码流计数，`poll` 之后用差值判断这一拍到底有没有
+        // 产出数据；驱动可能把重复画面直接吞掉。
+        let packets_before = self.encoder.packets_emitted();
         if self.encoder.needs_input() && !skip_submit {
             self.input_ready_calls = self.input_ready_calls.saturating_add(1);
-            self.submit_one_frame(acquire_wait_ms)?;
+            if let Err(error) = self.submit_one_frame(acquire_wait_ms) {
+                // 提交链路已经出错，本拍不会再有 poll；仍要结算节拍器，
+                // 否则「已放行未结算」的状态会让复送窗口无法推进。
+                self.settle_pending_submit(pump_started, 0);
+                return Err(error);
+            }
         }
 
         let poll_start = Instant::now();
-        let packets = self.encoder.poll(Duration::ZERO)?;
+        let poll_result = self.encoder.poll(Duration::ZERO);
         self.poll_elapsed += poll_start.elapsed();
+        if poll_result.is_err() {
+            // 取码流失败同样不会推进复送窗口，按「无输出」结算后上抛。
+            self.settle_pending_submit(pump_started, 0);
+        }
+        let packets = poll_result?;
+        // 本拍新增的码流段数：真实帧与复送帧共用同一结算口径。
+        let emitted_delta = self.encoder.packets_emitted().saturating_sub(packets_before);
+        self.settle_pending_submit(pump_started, emitted_delta);
         // 有输出就刷新看门狗基准；硬件真正工作时不会误判。
         if !packets.is_empty() {
             self.last_output_at = Instant::now();
@@ -1193,6 +1250,38 @@ impl ScreenStreamer {
 
         self.log_stats_if_due();
         Ok(ready)
+    }
+
+    /// 结算上一拍提交给编码器的帧，把结果记到静帧复送节拍器上。
+    ///
+    /// - 真实帧被接收且产出码流：打开复送窗口；
+    /// - 真实帧被接收但没有输出：记录一次「无输出」，等待下一张真实帧；
+    /// - 真实帧被背压丢弃：不改节拍器状态，下一拍照常抓新帧；
+    /// - 复送帧被接收且有输出：累计一次成功复送；
+    /// - 复送帧被接收但无输出 / 被背压丢弃：计入无输出与失败熔断。
+    fn settle_pending_submit(&mut self, at: Instant, emitted_delta: u64) {
+        let Some(pending) = self.pending_submit.take() else {
+            return;
+        };
+        let produced_output = emitted_delta > 0;
+        match pending {
+            PendingSubmit::Real { accepted } => {
+                if accepted {
+                    self.static_refresh.on_frame_encoded(at, produced_output);
+                }
+            }
+            PendingSubmit::Repeat { accepted } => {
+                if accepted {
+                    if produced_output {
+                        self.static_refresh.on_repeat_output(at);
+                    } else {
+                        self.static_refresh.on_repeat_no_output(at);
+                    }
+                } else {
+                    self.static_refresh.on_repeat_failure(at);
+                }
+            }
+        }
     }
 
     /// 抓一帧并提交给编码器。
@@ -1246,10 +1335,10 @@ impl ScreenStreamer {
                 }
 
                 let slot = converted?;
-                // 有新画面就重置节拍：下一次静止可以立刻复送这张纹理。
-                self.idle_pacer.reset();
+                // 新画面到达：清零复送窗口，等这张纹理编码成功后重新开窗。
+                self.static_refresh.on_new_frame();
                 self.last_slot = Some(slot);
-                self.submit_slot(slot, timestamp_100ns)
+                self.submit_slot(slot, timestamp_100ns, SubmitKind::Real)
             }
             CaptureBackend::Wgc(backend) => {
                 // 分辨率变化后 WGC 会重建帧池与会话；CPU 转换器和编码器都绑定
@@ -1286,7 +1375,9 @@ impl ScreenStreamer {
 
                         self.captured_frames = self.captured_frames.saturating_add(1);
                         self.rebuild_backoff.record_success();
-                        self.idle_pacer.reset();
+                        // 新画面到达：清零复送窗口，等这张纹理编码成功后重新开窗。
+                        self.static_refresh.on_new_frame();
+                        self.pending_submit = Some(PendingSubmit::Real { accepted });
                         if accepted {
                             self.submitted_frames = self.submitted_frames.saturating_add(1);
                             Ok(())
@@ -1297,11 +1388,12 @@ impl ScreenStreamer {
                         }
                     }
                     WgcOutcome::NoChange => {
-                        // 桌面静止时 WGC 不产生新帧，这不是错误。按 2 fps
-                        // 重复提交上一帧，避免编码器和接收端一起「冻住」。
+                        // 桌面静止时 WGC 不产生新帧，这不是错误。按 rustdesk
+                        // static_refresh 的窗口补送上一帧，避免接收端「冻住」。
                         self.no_change_calls = self.no_change_calls.saturating_add(1);
                         self.rebuild_backoff.record_success();
-                        if !self.idle_pacer.should_submit(Instant::now()) {
+                        if !self.static_refresh.should_repeat(Instant::now(), self.target_interval)
+                        {
                             return Ok(());
                         }
                         let submit_start = Instant::now();
@@ -1312,6 +1404,7 @@ impl ScreenStreamer {
                         self.submit_elapsed += submit_start.elapsed();
                         self.submit_count = self.submit_count.saturating_add(1);
                         self.idle_reused = self.idle_reused.saturating_add(1);
+                        self.pending_submit = Some(PendingSubmit::Repeat { accepted });
                         if accepted {
                             self.submitted_frames = self.submitted_frames.saturating_add(1);
                         } else {
@@ -1353,7 +1446,9 @@ impl ScreenStreamer {
 
                 self.captured_frames = self.captured_frames.saturating_add(1);
                 self.rebuild_backoff.record_success();
-                self.idle_pacer.reset();
+                // 新画面到达：清零复送窗口，等这张纹理编码成功后重新开窗。
+                self.static_refresh.on_new_frame();
+                self.pending_submit = Some(PendingSubmit::Real { accepted });
                 if accepted {
                     self.submitted_frames = self.submitted_frames.saturating_add(1);
                     Ok(())
@@ -1368,23 +1463,31 @@ impl ScreenStreamer {
         }
     }
 
-    /// 桌面静止时按低频率复送上一张 NV12 纹理（约 2 fps）。
+    /// 桌面静止时按 rustdesk `static_refresh` 窗口复送上一张 NV12 纹理。
     ///
+    /// 首次至少等 100 ms，之后按目标帧间隔推进，窗口用尽或熔断后停止；
     /// 还没抓到过任何帧时直接跳过：没有纹理可送，等下一次真实抓帧。
     fn submit_idle_frame(&mut self) -> Result<(), ScreenStreamError> {
         let Some(slot) = self.last_slot else {
             return Ok(());
         };
-        if !self.idle_pacer.should_submit(Instant::now()) {
+        if !self.static_refresh.should_repeat(Instant::now(), self.target_interval) {
             return Ok(());
         }
         let timestamp_100ns = self.elapsed_100ns();
         self.idle_reused = self.idle_reused.saturating_add(1);
-        self.submit_slot(slot, timestamp_100ns)
+        self.submit_slot(slot, timestamp_100ns, SubmitKind::Repeat)
     }
 
     /// 把指定槽位的 NV12 纹理提交给编码器，并更新提交/背压计数。
-    fn submit_slot(&mut self, slot: usize, timestamp_100ns: i64) -> Result<(), ScreenStreamError> {
+    ///
+    /// `kind` 决定本拍结果在 `poll` 之后如何结算到静帧复送节拍器。
+    fn submit_slot(
+        &mut self,
+        slot: usize,
+        timestamp_100ns: i64,
+        kind: SubmitKind,
+    ) -> Result<(), ScreenStreamError> {
         let texture = self
             .converter
             .gpu_texture(slot)
@@ -1394,6 +1497,10 @@ impl ScreenStreamer {
             self.encoder.try_submit(texture, timestamp_100ns).map_err(ScreenStreamError::Submit)?;
         self.submit_elapsed += submit_start.elapsed();
         self.submit_count = self.submit_count.saturating_add(1);
+        self.pending_submit = Some(match kind {
+            SubmitKind::Real => PendingSubmit::Real { accepted },
+            SubmitKind::Repeat => PendingSubmit::Repeat { accepted },
+        });
         if accepted {
             self.submitted_frames = self.submitted_frames.saturating_add(1);
             Ok(())
@@ -1525,7 +1632,8 @@ impl ScreenStreamer {
         self.queue = ScreenFrameQueue::new();
         self.throttle.take();
         self.last_slot = None;
-        self.idle_pacer.reset();
+        self.static_refresh.reset();
+        self.pending_submit = None;
         self.last_output_at = Instant::now();
         // 重建后编码器会重新请求 IDR，背压状态一并复位；否则旧起点会让
         // 恢复后的第一拍立刻触发「持续背压」补帧逻辑。
@@ -2026,6 +2134,9 @@ impl ScreenStreamer {
             no_change_calls = self.no_change_calls,
             submit_rejected = self.submit_rejected,
             idle_reused = self.idle_reused,
+            // 当前复送窗口已产出码流的帧数与上限；两者相等说明本轮补送已用完。
+            repeat_outputs = self.static_refresh.repeat_outputs(),
+            repeat_limit = self.static_refresh.repeat_limit(),
             in_flight = in_flight,
             skipped_frames = skipped,
             garbage_frames = garbage,

@@ -449,6 +449,10 @@ impl SpecterAgent {
         // 等待上限，避免每帧读环境变量。
         let interval = frame_interval(target_fps());
         let acquire_wait_ms = stream_acquire_wait_ms(interval);
+        // 把本轮目标帧间隔交给推流器：静帧复送按同一节拍推进（对齐 rustdesk）。
+        if let Some(streamer) = self.screen_stream.as_mut() {
+            streamer.set_target_interval(interval);
+        }
         let deadline = Instant::now() + Duration::from_millis(delay_ms);
         loop {
             let now = Instant::now();

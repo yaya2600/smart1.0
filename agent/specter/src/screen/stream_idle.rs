@@ -1,61 +1,183 @@
-//! 桌面静止时的「静帧复用」节拍器（S11）。
+//! 桌面静止时的「静帧复送」节拍器（S11）。
 //!
-//! DXGI 桌面复制在画面没变化时返回 `NoChange`，不会给新纹理。
-//! 如果这时什么都不送，编码器就不会产出码流，新接入的 master 端会一直
-//! 黑屏，直到用户动一下鼠标。更糟的是显示器进入休眠后桌面根本不再刷新，
-//! 整条链路看起来像「死了」。
+//! DXGI / WGC 在画面没有变化时返回 `NoChange`，不会给新纹理。如果这时
+//! 什么都不送，编码器就不会产出码流，新接入的 master 端会一直黑屏，
+//! 直到用户动一下鼠标；显示器休眠后桌面根本不再刷新，整条链路看起来
+//! 像「死了」。
 //!
-//! 处理办法：把上一张 NV12 纹理按低频率重复送进编码器。同一帧重复编码
-//! 几乎不花 CPU/GPU（驱动会输出极小的 P 帧），但能保证：
-//! - 编码器事件循环持续转动，关键时刻能吐出 IDR；
-//! - 新订阅者最多等一个关键帧周期（5 秒）就能出图；
-//! - 显示器休眠时画面保持最后一帧，而不是黑屏。
+//! 处理模型对齐 rustdesk `static_refresh.rs`：
+//! - 真实新帧编码成功后才打开复送窗口（`source_ready`）；
+//! - 第一次复送至少等 100 ms，让接收端先确认画面静止；
+//! - 之后按目标帧间隔复送，最高 30 fps；
+//! - 连续复送 60 帧后停止，不再空烧编码器；
+//! - 任意真实新帧到达立即清零重开；
+//! - 连续 3 次编码失败或 100 次「成功但无输出」时熔断，等新帧重置。
 //!
-//! 频率刻意压低到 2 fps：再快只会浪费带宽，且静止画面本来没有新信息。
+//! 与 rustdesk 的差异：Specter 只有 H.264，因此复送上限固定取 H.264
+//! 平衡档 60 帧，不做 AV1 / VP8 / VP9 分支。
 
 use std::time::{Duration, Instant};
 
-/// 静帧重复提交的默认间隔，单位毫秒。
+/// 首次复送前的等待时长，单位毫秒。
 ///
-/// 500 ms = 2 fps。静止桌面下发 2 fps 的极小 P 帧，码率可以忽略；
-/// 同时保证编码器不会因为长时间没输入而被驱动挂起。
-pub const IDLE_RESUBMIT_INTERVAL_MS: u64 = 500;
+/// 出处：rustdesk `static_refresh.rs` 的 `INITIAL_REPEAT_INTERVAL`。
+/// 静止瞬间先让接收端看到最后一帧稳定下来，再开始补送。
+pub const INITIAL_REPEAT_INTERVAL_MS: u64 = 100;
 
-/// 控制「上一帧要不要再送一次」的节拍器。
+/// 复送帧率的硬上限，单位 fps。
 ///
-/// 只做时间判断，不持有纹理；纹理槽位由 `ScreenStreamer` 管理。
-pub struct IdleResubmitPacer {
-    /// 两次重复提交之间的最小间隔。
-    interval: Duration,
-    /// 上一次重复提交的时刻；`None` 表示还没提交过（首次立刻允许）。
-    last_at: Option<Instant>,
+/// 出处：rustdesk `MAX_REPEAT_FPS`。目标帧率再高也不按更高频率补送，
+/// 否则静止画面会白占带宽。
+pub const MAX_REPEAT_FPS: u32 = 30;
+
+/// 连续编码失败达到该次数后停止复送。
+///
+/// 出处：rustdesk `MAX_REPEAT_FAILURES`。驱动连续报错通常意味着需要
+/// 重建编码器，继续补送只会刷屏。
+pub const MAX_REPEAT_FAILURES: u32 = 3;
+
+/// 连续「编码成功但没有码流输出」达到该次数后停止复送。
+///
+/// 出处：rustdesk `MAX_REPEAT_NO_OUTPUTS`。AMD VCE 会跳过重复画面、
+/// 只给事件不给数据；连续太多次说明编码器不接受这类输入。
+pub const MAX_REPEAT_NO_OUTPUTS: u32 = 100;
+
+/// H.264 平衡档的复送帧数上限，单位帧。
+///
+/// 出处：rustdesk `max_repeat_frames`（H.264 / quality >= BR_BALANCED
+/// 时返回 60）。补送 60 帧约 2 秒，足够覆盖接收端重建参考链。
+pub const H264_REPEAT_LIMIT: u32 = 60;
+
+/// 桌面静止时控制「上一帧要不要再送一次」的节拍与熔断状态。
+///
+/// 只做状态判断，不持有纹理；纹理槽位由 `ScreenStreamer` 管理。
+pub struct StaticRefreshPacer {
+    /// 上一次编码动作（真实帧或复送帧）的发起时刻。
+    last_encode: Instant,
+    /// 当前复送窗口内已经成功产出码流的复送帧数。
+    repeat_output_counter: u32,
+    /// 当前复送窗口允许的最大复送帧数；新帧到达时重置为 H.264 上限。
+    repeat_output_limit: u32,
+    /// 当前复送窗口内「编码成功但没有码流输出」的累计次数。
+    repeat_no_outputs: u32,
+    /// 连续编码失败次数；成功产出码流后清零。
+    repeat_failures: u32,
+    /// 是否已经有过一次成功的真实帧编码；未就绪时一律不复送。
+    source_ready: bool,
 }
 
-impl IdleResubmitPacer {
-    /// 用指定间隔创建节拍器。
-    pub fn new(interval: Duration) -> Self {
-        Self { interval, last_at: None }
-    }
-
-    /// 用默认间隔（500 ms）创建节拍器。
-    pub fn with_default_interval() -> Self {
-        Self::new(Duration::from_millis(IDLE_RESUBMIT_INTERVAL_MS))
-    }
-
-    /// 判断此刻是否该重复提交；返回 `true` 时同时记录本次时刻。
-    pub fn should_submit(&mut self, now: Instant) -> bool {
-        match self.last_at {
-            Some(last) if now.duration_since(last) < self.interval => false,
-            _ => {
-                self.last_at = Some(now);
-                true
-            }
+impl StaticRefreshPacer {
+    /// 创建节拍器：所有窗口计数归零，编码基准取当前时刻。
+    pub fn new() -> Self {
+        Self {
+            last_encode: Instant::now(),
+            repeat_output_counter: 0,
+            repeat_output_limit: H264_REPEAT_LIMIT,
+            repeat_no_outputs: 0,
+            repeat_failures: 0,
+            source_ready: false,
         }
     }
 
-    /// 清空节拍：重新抓到新画面后调用，下一次静止可以立刻复用。
+    /// 真实新帧到达：清零复送窗口，等待这一帧真正编码成功后再复送。
+    ///
+    /// 与 rustdesk `on_frame` 一致：不清 `repeat_failures`，连续失败的
+    /// 熔断状态要等一次成功编码才会解除。
+    pub fn on_new_frame(&mut self) {
+        self.repeat_output_counter = 0;
+        self.repeat_output_limit = H264_REPEAT_LIMIT;
+        self.repeat_no_outputs = 0;
+        self.source_ready = false;
+    }
+
+    /// 真实帧编码尝试结束。
+    ///
+    /// `success` 为 `true` 表示这一拍拿到的码流段数大于 0，编码器已经
+    /// 建立了可复用的参考帧；`false` 表示编码成功但被驱动跳过（无输出）。
+    /// 两种情况都刷新 `last_encode`，与 rustdesk 一致，避免编码耗时
+    /// 被算进下一拍间隔。
+    pub fn on_frame_encoded(&mut self, now: Instant, success: bool) {
+        self.last_encode = now;
+        if success {
+            self.source_ready = true;
+            self.repeat_failures = 0;
+        }
+    }
+
+    /// 复送帧成功产出码流：累计一次，并解除失败计数。
+    pub fn on_repeat_output(&mut self, now: Instant) {
+        self.last_encode = now;
+        self.repeat_output_counter = self.repeat_output_counter.saturating_add(1);
+        self.repeat_failures = 0;
+    }
+
+    /// 复送帧被编码器接受但没有产出码流（AMD VCE 跳过重复画面）。
+    pub fn on_repeat_no_output(&mut self, now: Instant) {
+        self.last_encode = now;
+        self.repeat_no_outputs = self.repeat_no_outputs.saturating_add(1);
+    }
+
+    /// 复送帧提交失败：同时累计「无输出」与「连续失败」。
+    pub fn on_repeat_failure(&mut self, now: Instant) {
+        self.last_encode = now;
+        self.repeat_no_outputs = self.repeat_no_outputs.saturating_add(1);
+        self.repeat_failures = self.repeat_failures.saturating_add(1);
+    }
+
+    /// 判断此刻是否该复送上一帧；返回 `true` 时同时把 `last_encode`
+    /// 推进到 `now`，防止同一拍重复放行。
+    ///
+    /// `frame_interval` 是主循环当前的目标帧间隔；内部先夹到
+    /// 1/30 秒的下限。门控顺序与 rustdesk `try_encode` 一致：
+    /// 源未就绪 → 连续失败 → 连续无输出 → 复送额度 → 时间间隔。
+    pub fn should_repeat(&mut self, now: Instant, frame_interval: Duration) -> bool {
+        // 复送频率不超过 30 fps：目标帧间隔小于 1/30 秒时抬到下限。
+        let frame_interval = frame_interval.max(Duration::from_secs(1) / MAX_REPEAT_FPS);
+        if !self.source_ready {
+            return false;
+        }
+        if self.repeat_failures >= MAX_REPEAT_FAILURES {
+            return false;
+        }
+        if self.repeat_no_outputs >= MAX_REPEAT_NO_OUTPUTS {
+            return false;
+        }
+        if self.repeat_output_counter >= self.repeat_output_limit {
+            return false;
+        }
+        // 窗口内第一次补送（且还没有无输出记录）至少等 100 ms；
+        // 之后按目标帧间隔推进。
+        let interval = if self.repeat_output_counter == 0 && self.repeat_no_outputs == 0 {
+            Duration::from_millis(INITIAL_REPEAT_INTERVAL_MS).max(frame_interval)
+        } else {
+            frame_interval
+        };
+        if now.duration_since(self.last_encode) < interval {
+            return false;
+        }
+        self.last_encode = now;
+        true
+    }
+
+    /// 清空全部状态；会话恢复重建编码器后调用。
     pub fn reset(&mut self) {
-        self.last_at = None;
+        *self = Self::new();
+    }
+
+    /// 当前复送窗口内成功产出码流的帧数。
+    pub fn repeat_outputs(&self) -> u32 {
+        self.repeat_output_counter
+    }
+
+    /// 当前复送窗口的帧数上限。
+    pub fn repeat_limit(&self) -> u32 {
+        self.repeat_output_limit
+    }
+}
+
+impl Default for StaticRefreshPacer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -63,35 +185,132 @@ impl IdleResubmitPacer {
 mod tests {
     use super::*;
 
-    #[test]
-    fn first_call_is_allowed_immediately() {
-        let mut pacer = IdleResubmitPacer::with_default_interval();
-        assert!(pacer.should_submit(Instant::now()));
+    /// 常用目标帧间隔：40 ms，能体现「按 spf 推进」又不受 33.3 ms 下限干扰。
+    const SPF_40MS: Duration = Duration::from_millis(40);
+
+    /// 构造一个已经完成首帧编码、可以开始复送的节拍器。
+    fn ready_pacer(start: Instant) -> StaticRefreshPacer {
+        let mut pacer = StaticRefreshPacer::new();
+        pacer.on_new_frame();
+        pacer.on_frame_encoded(start, true);
+        pacer
     }
 
     #[test]
-    fn calls_inside_interval_are_suppressed() {
-        let mut pacer = IdleResubmitPacer::new(Duration::from_millis(500));
+    fn does_not_repeat_before_source_is_ready() {
+        let mut pacer = StaticRefreshPacer::new();
         let start = Instant::now();
-        assert!(pacer.should_submit(start));
-        assert!(!pacer.should_submit(start + Duration::from_millis(100)));
-        assert!(!pacer.should_submit(start + Duration::from_millis(499)));
+        // 首帧还没编码成功，等再久也不允许复送。
+        assert!(!pacer.should_repeat(start + Duration::from_secs(1), SPF_40MS));
     }
 
     #[test]
-    fn call_after_interval_is_allowed_again() {
-        let mut pacer = IdleResubmitPacer::new(Duration::from_millis(500));
+    fn first_repeat_waits_initial_interval() {
         let start = Instant::now();
-        assert!(pacer.should_submit(start));
-        assert!(pacer.should_submit(start + Duration::from_millis(500)));
+        let mut pacer = ready_pacer(start);
+        assert!(!pacer.should_repeat(start + Duration::from_millis(99), SPF_40MS));
+        assert!(pacer.should_repeat(start + Duration::from_millis(100), SPF_40MS));
     }
 
     #[test]
-    fn reset_allows_immediate_submit() {
-        let mut pacer = IdleResubmitPacer::new(Duration::from_millis(500));
+    fn subsequent_repeats_follow_frame_interval() {
         let start = Instant::now();
-        assert!(pacer.should_submit(start));
+        let mut pacer = ready_pacer(start);
+        let first = start + Duration::from_millis(100);
+        assert!(pacer.should_repeat(first, SPF_40MS));
+        pacer.on_repeat_output(first);
+        // 第二次从第一次实际编码时刻起算 40 ms。
+        assert!(!pacer.should_repeat(first + Duration::from_millis(39), SPF_40MS));
+        assert!(pacer.should_repeat(first + Duration::from_millis(40), SPF_40MS));
+    }
+
+    #[test]
+    fn repeat_interval_is_floored_at_max_repeat_fps() {
+        let start = Instant::now();
+        let mut pacer = ready_pacer(start);
+        let first = start + Duration::from_millis(100);
+        // 目标帧间隔为 0 时按 1/30 秒处理（33.333 ms）。
+        assert!(pacer.should_repeat(first, Duration::ZERO));
+        pacer.on_repeat_output(first);
+        assert!(!pacer.should_repeat(first + Duration::from_micros(33_333), Duration::ZERO));
+        assert!(pacer.should_repeat(first + Duration::from_micros(33_334), Duration::ZERO));
+    }
+
+    #[test]
+    fn stops_after_repeat_limit() {
+        let start = Instant::now();
+        let mut pacer = ready_pacer(start);
+        let mut now = start;
+        for index in 0..H264_REPEAT_LIMIT {
+            now += if index == 0 { Duration::from_millis(100) } else { SPF_40MS };
+            assert!(pacer.should_repeat(now, SPF_40MS), "第 {index} 次复送应放行");
+            pacer.on_repeat_output(now);
+        }
+        assert_eq!(pacer.repeat_outputs(), H264_REPEAT_LIMIT);
+        // 额度用尽后，即使等足一个帧间隔也不再复送。
+        assert!(!pacer.should_repeat(now + SPF_40MS, SPF_40MS));
+    }
+
+    #[test]
+    fn stops_after_no_output_limit() {
+        let start = Instant::now();
+        let mut pacer = ready_pacer(start);
+        let mut now = start;
+        for index in 0..MAX_REPEAT_NO_OUTPUTS {
+            now += if index == 0 { Duration::from_millis(100) } else { SPF_40MS };
+            assert!(pacer.should_repeat(now, SPF_40MS), "第 {index} 次无输出应放行");
+            pacer.on_repeat_no_output(now);
+        }
+        assert!(!pacer.should_repeat(now + SPF_40MS, SPF_40MS));
+    }
+
+    #[test]
+    fn stops_after_failure_limit() {
+        let start = Instant::now();
+        let mut pacer = ready_pacer(start);
+        let mut now = start;
+        for index in 0..MAX_REPEAT_FAILURES {
+            now += if index == 0 { Duration::from_millis(100) } else { SPF_40MS };
+            assert!(pacer.should_repeat(now, SPF_40MS), "第 {index} 次失败应放行");
+            pacer.on_repeat_failure(now);
+        }
+        // 连续 3 次失败后熔断，等真实新帧重置。
+        assert!(!pacer.should_repeat(now + SPF_40MS, SPF_40MS));
+    }
+
+    #[test]
+    fn new_frame_reopens_repeat_window() {
+        let start = Instant::now();
+        let mut pacer = ready_pacer(start);
+        let mut now = start;
+        for _ in 0..H264_REPEAT_LIMIT {
+            now += Duration::from_millis(100);
+            assert!(pacer.should_repeat(now, SPF_40MS));
+            pacer.on_repeat_output(now);
+        }
+        assert!(!pacer.should_repeat(now + SPF_40MS, SPF_40MS));
+        // 新画面到达：窗口清零，下一次复送重新等 100 ms。
+        now += Duration::from_millis(10);
+        pacer.on_new_frame();
+        pacer.on_frame_encoded(now, true);
+        assert!(!pacer.should_repeat(now + Duration::from_millis(99), SPF_40MS));
+        assert!(pacer.should_repeat(now + Duration::from_millis(100), SPF_40MS));
+    }
+
+    #[test]
+    fn reset_clears_window() {
+        let start = Instant::now();
+        let mut pacer = ready_pacer(start);
+        let first = start + Duration::from_millis(100);
+        assert!(pacer.should_repeat(first, SPF_40MS));
+        pacer.on_repeat_output(first);
         pacer.reset();
-        assert!(pacer.should_submit(start + Duration::from_millis(1)));
+        // 重置后源未就绪，即使等很久也不复送。
+        assert!(!pacer.should_repeat(first + Duration::from_secs(5), SPF_40MS));
+        // 新帧重新编码成功后恢复，首次仍等 100 ms。
+        let next = first + Duration::from_secs(6);
+        pacer.on_new_frame();
+        pacer.on_frame_encoded(next, true);
+        assert!(pacer.should_repeat(next + Duration::from_millis(100), SPF_40MS));
     }
 }
