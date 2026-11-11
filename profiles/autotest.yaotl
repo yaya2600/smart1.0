@@ -17,11 +17,14 @@ Teamserver {
     Host = "127.0.0.1"
     Port = 40156
 
-    Build {
-        Compiler64 = "data/x86_64-w64-mingw32-cross/bin/x86_64-w64-mingw32-gcc"
-        Compiler86 = "data/i686-w64-mingw32-cross/bin/i686-w64-mingw32-gcc"
-        Nasm = "/usr/bin/nasm"
-    }
+    # 工具链不再写死交叉目录：留空后由 teamserver 按 PATH -> SMARTLINK_MINGW_BIN -> 平台常见目录
+    # 自动解析（Windows 命中 C:\msys64\mingw*，Linux 命中 /usr/bin），避免换机就报 toolchain unavailable。
+    # 如需固定路径，再取消下面注释并改成实际安装位置。
+    # Build {
+    #     Compiler64 = "C:/msys64/mingw64/bin/x86_64-w64-mingw32-gcc.exe"
+    #     Compiler86 = "C:/msys64/mingw32/bin/i686-w64-mingw32-gcc.exe"
+    #     Nasm = "C:/msys64/mingw64/bin/nasm.exe"
+    # }
 }
 
 Operators {

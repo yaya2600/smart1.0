@@ -114,23 +114,41 @@ pub(super) fn canonicalize_no_verbatim(path: &Path) -> std::io::Result<PathBuf> 
     })
 }
 
-fn find_in_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    // Windows 上 PATHEXT 补全需要 push 候选名，因此只在该平台
-    // 声明 mut；其余平台名单固定，不需 mut（避免 unused_mut）。
+/// 生成某个工具名在文件系统上的候选文件名。
+///
+/// Windows 的可执行文件带 `.exe` 扩展名，而调用方（profile、测试、用户）
+/// 通常只传不带扩展的工具名（如 `x86_64-w64-mingw32-gcc`）。若不做这一步补全，
+/// `SMARTLINK_MINGW_BIN` 与 MSYS2 默认目录这两条兜底路径会永远匹配不到文件，
+/// 表现为「装了 MinGW 却报 toolchain unavailable」。
+fn executable_names(program: &str) -> Vec<String> {
+    // Windows 上需要追加 `.exe` 候选名，因此声明 mut；其余平台名单固定。
     #[cfg(windows)]
     let mut names = vec![program.to_owned()];
     #[cfg(not(windows))]
     let names = vec![program.to_owned()];
     #[cfg(windows)]
     if !program.to_ascii_lowercase().ends_with(".exe") {
-        // Windows 的 PATH 查找按 PATHEXT 补全扩展名；裸名永远匹配不到
-        // `cmd.exe` / `gcc.exe` 这类可执行文件。
         names.push(format!("{program}.exe"));
     }
-    std::env::split_paths(&path)
+    names
+}
+
+/// 在给定目录集合里按候选文件名查找可执行文件。
+///
+/// 抽成纯函数是为了让单元测试能用临时目录验证「目录里有 `xxx.exe`、
+/// 调用方只传 `xxx`」这种 Windows 特有场景，而不必改动进程级环境变量。
+fn find_in_dirs(program: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let names = executable_names(program);
+    dirs.iter()
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|candidate| candidate.is_file())
+}
+
+/// 在 PATH 里按候选文件名查找可执行文件。
+fn find_in_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    find_in_dirs(program, &dirs)
 }
 
 /// 环境变量名：显式指定 MinGW 工具链所在目录（`gcc` 与 `nasm` 同时可用的 bin 目录）。
@@ -178,7 +196,10 @@ pub(super) fn find_in_path_or_common_locations(program: &str) -> Option<PathBuf>
     if let Some(found) = find_in_path(program) {
         return Some(found);
     }
-    extra_search_dirs().iter().map(|dir| dir.join(program)).find(|p| p.is_file())
+    // 兜底目录同样要按平台补全扩展名，否则 Windows 上只能命中 PATH，
+    // MSYS2 / SMARTLINK_MINGW_BIN 这两条兜底路径的命中率是 0。
+    let dirs = extra_search_dirs();
+    find_in_dirs(program, &dirs)
 }
 
 /// Parse `major.minor.patch` triples from a version token.
@@ -413,6 +434,33 @@ mod tests {
         #[cfg(not(windows))]
         let found = find_in_path_or_common_locations("sh");
         assert!(found.is_some(), "PATH lookup should find the platform shell");
+    }
+
+    /// Windows 上工具名不带 `.exe`，兜底目录搜索必须自动补扩展名。
+    ///
+    /// 回归背景：本机装了 MSYS2 且已设置 `SMARTLINK_MINGW_BIN`，teamserver 仍报
+    /// `required executable ... was not found`；根因是兜底目录分支直接 join 裸工具名。
+    #[test]
+    fn find_in_dirs_completes_windows_executable_extension() {
+        let dir =
+            std::env::temp_dir().join(format!("red-cell-toolchain-fixture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        // Windows 夹具带 `.exe`，POSIX 夹具不带扩展名，模拟两侧真实布局。
+        let file_name = if cfg!(windows) { "fake-tool.exe" } else { "fake-tool" };
+        let tool = dir.join(file_name);
+        std::fs::write(&tool, b"").expect("write placeholder");
+        // 调用方只传工具名（与 profile / resolve_executable 的入参一致）。
+        let found = find_in_dirs("fake-tool", std::slice::from_ref(&dir));
+        assert_eq!(found.as_deref(), Some(tool.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 已带 `.exe` 的名字不能重复补后缀，否则候选列表会多出 `xxx.exe.exe`。
+    #[cfg(windows)]
+    #[test]
+    fn executable_names_adds_exe_suffix_once() {
+        assert_eq!(executable_names("nasm"), vec!["nasm".to_owned(), "nasm.exe".to_owned()]);
+        assert_eq!(executable_names("nasm.exe"), vec!["nasm.exe".to_owned()]);
     }
 
     #[test]

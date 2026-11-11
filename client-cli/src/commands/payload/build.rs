@@ -71,10 +71,10 @@ pub(super) async fn list(client: &ApiClient) -> Result<Vec<PayloadRow>, CliError
 ///
 /// # Examples
 /// ```text
-/// red-cell-cli payload build --listener http1 --arch x86_64 --format exe
-/// red-cell-cli payload build --listener http1 --arch x86_64 --format exe --wait
-/// red-cell-cli payload build --listener http1 --arch x86_64 --format bin --agent phantom
-/// red-cell-cli payload build --listener http1 --arch x86_64 --format exe --amsi-etw none
+/// red-cell-cli payload build --listener http1 --arch x64 --format exe
+/// red-cell-cli payload build --listener http1 --arch x64 --format exe --wait
+/// red-cell-cli payload build --listener http1 --arch x64 --format bin --agent phantom
+/// red-cell-cli payload build --listener http1 --arch x64 --format exe --amsi-etw none
 /// ```
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip(client))]

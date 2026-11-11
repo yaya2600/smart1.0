@@ -18,6 +18,40 @@ enum StreamTag {
     Stderr,
 }
 
+/// 构造编译器子进程，并把工具自身所在目录前置到子进程的 `PATH`。
+///
+/// 为什么需要这一步：Windows 上 `x86_64-w64-mingw32-gcc.exe` 只是驱动，
+/// 真正编译的是 `lib/gcc/<triple>/<ver>/cc1.exe`，链接时还会拉起同目录的
+/// `as.exe` / `ld.exe`。这些后端进程依赖 `mingw64/bin` 下的运行库 DLL
+/// （libgmp-10.dll、libmpc-*.dll、libisl-*.dll、libzstd.dll 等）。若启动
+/// teamserver 的 shell 没有把工具目录写进 `PATH`，后端进程在加载阶段就以
+/// `STATUS_DLL_NOT_FOUND`（0xC0000135）秒退，驱动侧只看到 exit code 1 且
+/// stderr 为空——即典型的「静默编译失败」。显式前置工具目录即可覆盖该场景，
+/// 且不影响 Linux（那里工具目录本身就在 PATH 中，前置只是多一条同值项）。
+fn command_with_toolchain_env(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    if let Some(path) = toolchain_search_path(program) {
+        command.env("PATH", path);
+    }
+    command
+}
+
+/// 计算子进程应使用的 `PATH`：工具目录在前，当前进程的 `PATH` 在后。
+///
+/// 拆成独立函数是为了能直接对结果做断言——`tokio::process::Command`
+/// 不暴露读取已设置环境变量的接口。
+fn toolchain_search_path(program: &Path) -> Option<OsString> {
+    // 目录名为空说明调用方传的是裸工具名，交给系统 PATH 搜索即可。
+    let dir = program.parent().filter(|dir| !dir.as_os_str().is_empty())?;
+    let mut search_paths = Vec::with_capacity(2);
+    search_paths.push(dir.to_path_buf());
+    if let Some(existing) = std::env::var_os("PATH") {
+        search_paths.extend(std::env::split_paths(&existing));
+    }
+    // join_paths 只在路径里出现平台分隔符时才失败，失败就保持继承的 PATH。
+    std::env::join_paths(search_paths).ok()
+}
+
 /// Spawn a compiler command, stream its output via `progress`, and collect
 /// stderr for diagnostic parsing on failure.
 pub(super) async fn run_command<F>(
@@ -35,7 +69,7 @@ where
         .join(" ");
     progress(BuildProgress { level: "Info".to_owned(), message: command_line.clone() });
 
-    let mut command = Command::new(program);
+    let mut command = command_with_toolchain_env(program);
     command.args(args).current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
     let stdout = child
@@ -92,6 +126,16 @@ where
     if status.success() {
         Ok(())
     } else {
+        // 空 stderr + 立即失败说明问题不在源码，而在后端进程没起来：
+        // Windows 上最常见的是运行库 DLL 缺失或 PATH 未包含工具目录。
+        // 补一条带退出码的提示，避免操作者只看到一句无迹可循的 command failed。
+        let stderr_lines = if stderr_lines.is_empty() {
+            vec![format!(
+                "note: compiler {status} and produced no output; on Windows this usually means a missing runtime DLL or a PATH that omits the toolchain directory"
+            )]
+        } else {
+            stderr_lines
+        };
         let diagnostics =
             stderr_lines.iter().filter_map(|l| parse_compiler_diagnostic(l)).collect();
         let stderr_tail: Vec<String> =
@@ -226,6 +270,20 @@ pub(super) fn asm_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：子进程 PATH 的首项必须是工具自身目录。
+    ///
+    /// 背景：MSYS2 GCC 16 的 `cc1.exe` 位于 `lib/gcc/...`，自身目录没有运行库，
+    /// 必须靠 PATH 里前置的 `mingw64/bin` 才能加载 libgmp/libmpc/libisl，
+    /// 否则后端以 STATUS_DLL_NOT_FOUND 秒退、stderr 为空。
+    #[test]
+    fn toolchain_search_path_prepends_program_directory() {
+        let program = std::env::temp_dir().join("red-cell-fake-compiler.exe");
+        let path_value = toolchain_search_path(&program).expect("absolute path has a parent dir");
+        let first_entry =
+            std::env::split_paths(&path_value).next().expect("PATH should contain the tool dir");
+        assert_eq!(first_entry, program.parent().expect("program path has a parent directory"));
+    }
 
     #[test]
     fn parse_compiler_diagnostic_gcc_with_column() {

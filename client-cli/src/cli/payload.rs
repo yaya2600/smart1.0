@@ -10,17 +10,17 @@ pub enum PayloadCommands {
     /// With --detach:  always returns immediately (overrides --wait if both set).
     ///
     /// Examples:
-    ///   red-cell-cli payload build --listener http1 --arch x86_64 --format exe
-    ///   red-cell-cli payload build --listener dns1  --arch aarch64 --format bin --sleep 5 --wait
-    ///   red-cell-cli payload build --listener http1 --arch x86_64 --format bin --agent phantom
-    ///   red-cell-cli payload build --detach --listener http1 --arch x86_64 --format exe
-    ///   red-cell-cli payload build --listener http1 --arch x86_64 --format exe --amsi-etw none
+    ///   red-cell-cli payload build --listener http1 --arch x64 --format exe
+    ///   red-cell-cli payload build --listener dns1  --arch x86 --format bin --sleep 5 --wait
+    ///   red-cell-cli payload build --listener http1 --arch x64 --format bin --agent phantom
+    ///   red-cell-cli payload build --detach --listener http1 --arch x64 --format exe
+    ///   red-cell-cli payload build --listener http1 --arch x64 --format exe --amsi-etw none
     #[command(verbatim_doc_comment)]
     Build {
         /// Listener name the payload connects back to
         #[arg(long)]
         listener: String,
-        /// Target architecture (x86_64, x86, aarch64)
+        /// Target architecture (x64, x86) — server only accepts these two values
         #[arg(long)]
         arch: String,
         /// Output format (exe, dll, bin)

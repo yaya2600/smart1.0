@@ -161,7 +161,7 @@ pub enum Commands {
     ///
     /// Examples:
     ///   red-cell-cli payload list
-    ///   red-cell-cli payload build --listener http1 --os windows --arch x86_64
+    ///   red-cell-cli payload build --listener http1 --arch x64 --format exe
     ///   red-cell-cli payload download <id> --out ./payload.exe
     #[command(verbatim_doc_comment)]
     Payload {
