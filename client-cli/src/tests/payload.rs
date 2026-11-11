@@ -61,7 +61,7 @@ fn payload_build_wait_timeout_is_captured() {
         "--listener",
         "http1",
         "--arch",
-        "x86_64",
+        "x64",
         "--format",
         "exe",
         "--wait",
@@ -86,7 +86,7 @@ fn payload_build_wait_timeout_defaults_to_none_when_omitted() {
         "--listener",
         "http1",
         "--arch",
-        "x86_64",
+        "x64",
         "--format",
         "exe",
     ])

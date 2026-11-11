@@ -115,3 +115,6 @@ automatic-test/ai/knowledge/reports/*.json
 # autotest 运行时 loot 目录与旧库备份（含密钥材料，不入库）
 profiles/loot/
 profiles/_bak/
+
+# 本机交叉编译缓存（swagger-ui 压缩包 / 目标机 libpython），不入库
+.cache/
