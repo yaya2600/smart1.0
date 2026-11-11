@@ -319,7 +319,7 @@ WebView2 自带 H.264 硬解码。优先级：
   `AVEncVideoEncodeQP` / `MinQP` / `MaxQP` 写入均返回成功并回读一致，但码流大小不变。
   该驱动只认 `QualityVsSpeed` 与分辨率，`DEFAULT_BITRATE_BPS` 只是提示值。
 - **6.4 fps 是端到端指标，不是编码器吞吐**：`master/src/lib/useScreenStream.ts` 的
-  `publishStats` 统计的是「送达并提交解码」的帧。3440x1440 原始码流约 139 Mbps，
+  `publishStats` 统计的是「拼帧完成并送达 master」的帧（含随后被门控丢弃的帧，见 `master/src/lib/useScreenStream.ts:219-240`）；真正上屏的帧还要再减去 `droppedFrames`。3440x1440 原始码流约 139 Mbps，
   叠加 UDP FEC（P 帧 RS(11,2/3) 放大 18%/27%，I 帧 RS(104,21/31) 放大 20%/30%）后极易打爆链路，引发 NACK 与关键帧风暴，
   把端到端帧率压到 6.4。排查时先看 master 的 `bitrateKbps` / `droppedFrames` /
   `frozenEpisodes`，再看 agent 的 `frames_sent` / `frames_dropped` / `nacks_sent` /
