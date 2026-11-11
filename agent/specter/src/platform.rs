@@ -11,7 +11,7 @@ mod imp {
     use std::mem;
 
     use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
@@ -20,6 +20,9 @@ mod imp {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, DESKTOP_READOBJECTS, DESKTOP_SWITCHDESKTOP, OpenInputDesktop,
+    };
     use windows_sys::Win32::System::SystemInformation::{
         ComputerNameDnsDomain, ComputerNameDnsHostname, GetComputerNameExW, OSVERSIONINFOEXW,
     };
@@ -166,6 +169,29 @@ mod imp {
         handle as u64
     }
 
+    /// 判断当前进程能否打开“输入桌面”（当前用户正在看的那个桌面）。
+    ///
+    /// 锁屏、登录界面、UAC 安全桌面等场景下，输入桌面会切到 Winlogon 所有，
+    /// 普通进程 `OpenInputDesktop` 失败；此时 `GetDC(NULL)` 拿不到可用的显示
+    /// 表面，GDI 抓屏必然返回 `None`。这是环境前置条件，不是抓屏代码缺陷。
+    ///
+    /// 返回 `true` 表示能打开输入桌面（桌面已附着且未锁屏），可以尝试 GDI 抓屏。
+    pub fn has_input_desktop() -> bool {
+        // SAFETY: OpenInputDesktop 返回桌面句柄或 NULL；句柄非空时用 CloseDesktop 释放。
+        unsafe {
+            let h_desk = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP);
+            if h_desk.is_null() {
+                tracing::debug!(
+                    error = GetLastError(),
+                    "input desktop unavailable (session locked or no attached desktop)"
+                );
+                return false;
+            }
+            CloseDesktop(h_desk);
+            true
+        }
+    }
+
     /// Capture a screenshot of all virtual screens using Windows GDI.
     ///
     /// Returns the screenshot as a 24-bit BMP file in memory, matching the
@@ -204,11 +230,20 @@ mod imp {
             let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
             if width <= 0 || height <= 0 {
+                tracing::debug!(
+                    width,
+                    height,
+                    "screenshot capture skipped: virtual screen has no extent"
+                );
                 return None;
             }
 
             let h_dc = GetDC(core::ptr::null_mut());
             if h_dc.is_null() {
+                tracing::warn!(
+                    error = GetLastError(),
+                    "screenshot capture failed: GetDC(NULL) returned null"
+                );
                 return None;
             }
 
@@ -226,9 +261,18 @@ mod imp {
                 bmi.bmiHeader.biPlanes = 1;
                 bmi.bmiHeader.biWidth = width;
                 bmi.bmiHeader.biHeight = height;
+                // 显式填 biSizeImage：CreateDIBSection 允许为 0，但填上后头部与像素
+                // 数据长度自洽，便于排查抓屏产物。
+                #[allow(clippy::cast_possible_truncation)]
+                let bmi_image_size = pixel_bytes as u32;
+                bmi.bmiHeader.biSizeImage = bmi_image_size;
 
                 let h_mem_dc = CreateCompatibleDC(h_dc);
                 if h_mem_dc.is_null() {
+                    tracing::warn!(
+                        error = GetLastError(),
+                        "screenshot capture failed: CreateCompatibleDC returned null"
+                    );
                     return None;
                 }
 
@@ -242,18 +286,38 @@ mod imp {
                     0,
                 );
                 if h_bitmap.is_null() || bits_ptr.is_null() {
+                    tracing::warn!(
+                        error = GetLastError(),
+                        "screenshot capture failed: CreateDIBSection returned null"
+                    );
                     DeleteDC(h_mem_dc);
                     return None;
                 }
 
+                // SelectObject 失败时返回 HGDI_ERROR（即 (HGDIOBJ)-1）；选择区域类
+                // GDI 对象时才返回 NULL。windows-sys 未导出 HGDI_ERROR 常量，
+                // 这里按 Win32 文档的取值直接判断，两种失败都必须拦截。
+                const HGDI_ERROR_AS_ISIZE: isize = -1;
                 let old_obj = SelectObject(h_mem_dc, h_bitmap);
-                if old_obj.is_null() {
+                if old_obj.is_null() || old_obj as isize == HGDI_ERROR_AS_ISIZE {
+                    tracing::warn!(
+                        error = GetLastError(),
+                        "screenshot capture failed: SelectObject rejected the DIB section"
+                    );
                     DeleteObject(h_bitmap);
                     DeleteDC(h_mem_dc);
                     return None;
                 }
 
                 let blt_ok = BitBlt(h_mem_dc, 0, 0, width, height, h_dc, x, y, SRCCOPY);
+                if blt_ok == 0 {
+                    tracing::warn!(
+                        error = GetLastError(),
+                        width,
+                        height,
+                        "screenshot capture failed: BitBlt could not copy the screen surface"
+                    );
+                }
 
                 // Build the BMP file in memory.
                 let bmp_size = BMP_FILE_HEADER_SIZE + BMP_INFO_HEADER_SIZE + pixel_bytes;
@@ -355,6 +419,11 @@ mod imp {
         0
     }
 
+    /// Input-desktop stub for non-Windows builds — 非 Windows 无输入桌面概念。
+    pub fn has_input_desktop() -> bool {
+        false
+    }
+
     /// Screenshot stub for non-Windows builds — always returns `None`.
     pub fn capture_screenshot() -> Option<Vec<u8>> {
         None
@@ -385,8 +454,8 @@ pub fn local_ip() -> String {
 // ─── Public re-exports ────────────────────────────────────────────────────────
 
 pub use imp::{
-    base_address, capture_screenshot, domain_name, hostname, is_elevated, os_version, process_ppid,
-    process_tid, username,
+    base_address, capture_screenshot, domain_name, has_input_desktop, hostname, is_elevated,
+    os_version, process_ppid, process_tid, username,
 };
 
 #[cfg(test)]
@@ -467,6 +536,16 @@ mod tests {
     fn capture_screenshot_returns_bmp_on_windows_none_otherwise() {
         let result = capture_screenshot();
         if cfg!(windows) {
+            // 锁屏 / 登录界面 / 安全桌面下没有可用的输入桌面，GDI 抓屏必然失败。
+            // 这是环境前置条件：明确跳过并打印原因，绝不能把 None 当成通过，
+            // 否则会掩盖真正的抓屏回归。
+            if !has_input_desktop() {
+                eprintln!(
+                    "skip: no input desktop (session locked or no interactive desktop attached) — \
+                     GDI screen capture requires an attached unlocked desktop"
+                );
+                return;
+            }
             let bmp = result.expect("screenshot must succeed on Windows");
             // Minimum size: 14 (file header) + 40 (info header) = 54 bytes.
             assert!(bmp.len() >= 54, "BMP must be at least 54 bytes, got {}", bmp.len());

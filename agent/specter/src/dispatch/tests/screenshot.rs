@@ -31,6 +31,16 @@ fn screenshot_response_starts_with_success_flag() {
     assert!(resp.payload.len() >= 4, "payload must contain at least the success flag");
     let success = u32::from_le_bytes(resp.payload[..4].try_into().unwrap());
     if cfg!(windows) {
+        // 锁屏 / 登录界面 / 安全桌面下没有可用的输入桌面，GDI 抓屏必然失败。
+        // 这是环境前置条件：明确跳过并打印原因，绝不能把 success=0 当成通过，
+        // 否则会掩盖真正的抓屏回归。
+        if !crate::platform::has_input_desktop() {
+            eprintln!(
+                "skip: no input desktop (session locked or no interactive desktop attached) — \
+                 GDI screen capture requires an attached unlocked desktop"
+            );
+            return;
+        }
         assert_eq!(success, 1, "screenshot must succeed on Windows");
         // Verify the image bytes are present after the success flag.
         assert!(resp.payload.len() > 8, "payload must contain image data");
