@@ -193,6 +193,10 @@ class TargetSectionConfig:
     key: str
     display: str | None = None
     platform: str = "linux"  # "linux" or "windows"
+    # 可选：覆盖 WFP 预检里的“非分页池字节数”判定阈值，单位 byte。
+    # None（未配置）= 沿用 lib.deploy.NP_POOL_BYTES_THRESHOLD；
+    # 0 = 对该目标关闭这一项检查，只按 WFP 条目数判定。
+    np_pool_threshold_bytes: int | None = None
 
 
 @dataclass
@@ -288,7 +292,19 @@ _REQUIRED_TIMEOUTS_CORE = (
 )
 
 _ALLOWED_TARGET_STANZAS = frozenset({"linux", "windows", "windows2"})
-_ALLOWED_TARGET_KEYS = frozenset({"host", "port", "user", "work_dir", "key", "display", "platform"})
+# 允许的 targets.toml 单目标键集合。
+# np_pool_threshold_bytes：可选，覆盖“非分页池字节数”这一 WFP 压力判定阈值。
+# 缺省不写=沿用全局默认（NP_POOL_BYTES_THRESHOLD）；写 0=对该目标关闭此项检查。
+_ALLOWED_TARGET_KEYS = frozenset({
+    "host",
+    "port",
+    "user",
+    "work_dir",
+    "key",
+    "display",
+    "platform",
+    "np_pool_threshold_bytes",
+})
 
 
 def _unknown_keys(d: dict[str, Any], allowed: Iterable[str], label: str, errors: list[str]) -> None:
@@ -774,11 +790,21 @@ def _parse_target_section(
             errors.append(f"{label}.platform: must be 'linux' or 'windows', got {platform_raw!r}")
         else:
             platform = platform_raw
+    # 可选的非分页池阈值覆盖：开发者台式机常驻驱动/服务占用天然高于测试 VM 基线，
+    # 用统一的 350 MB 阈值会把正常机器误判成 WFP 耗尽并要求重启。
+    np_pool_raw = d.get("np_pool_threshold_bytes")
+    np_pool_threshold_bytes: int | None = None
+    if np_pool_raw is not None:
+        np_pool_threshold_bytes = _require_int(
+            np_pool_raw, f"{label}.np_pool_threshold_bytes", errors
+        )
+        if np_pool_threshold_bytes is not None and np_pool_threshold_bytes < 0:
+            errors.append(f"{label}.np_pool_threshold_bytes: must be >= 0 (0 disables the check)")
     if host is None or port is None or user is None or work_dir is None or key is None:
         return None
     return TargetSectionConfig(
         host=host, port=port, user=user, work_dir=work_dir, key=key, display=display,
-        platform=platform,
+        platform=platform, np_pool_threshold_bytes=np_pool_threshold_bytes,
     )
 
 

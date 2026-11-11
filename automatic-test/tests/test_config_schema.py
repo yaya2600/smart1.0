@@ -287,6 +287,40 @@ class TestValidateTargetsDict(unittest.TestCase):
         self.assertIn("platform", str(ctx.exception))
         self.assertIn("macos", str(ctx.exception))
 
+    # 非分页池阈值覆盖：本机开发机基线高于测试 VM，需要能按目标放宽或关闭该项判定。
+    def test_np_pool_threshold_defaults_to_none(self) -> None:
+        cfg = parse_targets_config(_minimal_valid_targets())
+        assert cfg.windows is not None
+        self.assertIsNone(cfg.windows.np_pool_threshold_bytes)
+
+    def test_np_pool_threshold_zero_disables_check(self) -> None:
+        raw = _minimal_valid_targets()
+        raw["windows"]["np_pool_threshold_bytes"] = 0
+        cfg = parse_targets_config(raw)
+        assert cfg.windows is not None
+        self.assertEqual(cfg.windows.np_pool_threshold_bytes, 0)
+
+    def test_np_pool_threshold_positive_accepted(self) -> None:
+        raw = _minimal_valid_targets()
+        raw["windows"]["np_pool_threshold_bytes"] = 900_000_000
+        cfg = parse_targets_config(raw)
+        assert cfg.windows is not None
+        self.assertEqual(cfg.windows.np_pool_threshold_bytes, 900_000_000)
+
+    def test_np_pool_threshold_negative_raises(self) -> None:
+        raw = _minimal_valid_targets()
+        raw["windows"]["np_pool_threshold_bytes"] = -1
+        with self.assertRaises(ConfigError) as ctx:
+            parse_targets_config(raw)
+        self.assertIn("np_pool_threshold_bytes", str(ctx.exception))
+
+    def test_np_pool_threshold_non_integer_raises(self) -> None:
+        raw = _minimal_valid_targets()
+        raw["windows"]["np_pool_threshold_bytes"] = "350000000"
+        with self.assertRaises(ConfigError) as ctx:
+            parse_targets_config(raw)
+        self.assertIn("np_pool_threshold_bytes", str(ctx.exception))
+
     def test_platform_non_c_drive_windows_target(self) -> None:
         """D:\\ work_dir is valid when platform='windows' is explicit."""
         raw = _minimal_valid_targets()
@@ -409,3 +443,4 @@ available = ["demon"]
 
 if __name__ == "__main__":
     unittest.main()
+

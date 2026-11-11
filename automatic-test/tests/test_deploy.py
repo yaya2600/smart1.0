@@ -1508,6 +1508,14 @@ class TestInjectHostsEntry(unittest.TestCase):
         self.assertIn("sudo", remote_cmd)
         self.assertIn("tee", remote_cmd)
 
+    def test_command_removes_stale_mapping_for_same_domain(self) -> None:
+        """Linux branch must delete old lines for the same domain before appending."""
+        with patch("subprocess.run", return_value=self._completed(0)) as mock_run:
+            inject_hosts_entry(self.target, "c2.test.local", "127.0.0.1")
+        remote_cmd = mock_run.call_args[0][0][-1]
+        self.assertIn("sed -i -E", remote_cmd)
+        self.assertIn("[[:space:]]", remote_cmd)
+
     def test_transient_failure_exhausts_retries_and_raises(self) -> None:
         """Transient SSH failures are retried; exhaustion must raise DeployError."""
         bad = self._completed(255, "ssh: connect to host 10.0.0.1 port 22: Connection refused")
@@ -1561,12 +1569,26 @@ class TestInjectHostsEntryWindows(unittest.TestCase):
         self.assertNotIn("sudo", remote_cmd)
 
     def test_command_contains_idempotent_check(self) -> None:
-        """Windows command must check hosts file before appending (Select-String)."""
+        """Windows command must no-op on an exact match, else rewrite the file."""
         with patch("subprocess.run", return_value=self._completed(0)) as mock_run:
             inject_hosts_entry(self.target, "c2.test.local", "192.168.1.50")
         remote_cmd = mock_run.call_args[0][0][-1]
         self.assertIn("Select-String", remote_cmd)
-        self.assertIn("Add-Content", remote_cmd)
+        self.assertIn("Set-Content", remote_cmd)
+
+    def test_command_removes_stale_mapping_for_same_domain(self) -> None:
+        """An existing old IP for the same domain must be deleted before appending.
+
+        Regression: a reused Windows target kept ``47.109.103.59  c2.test.local``
+        ahead of the injected ``127.0.0.1  c2.test.local``, so DNS resolved to the
+        stale VPS IP and scenario 20 was skipped.
+        """
+        with patch("subprocess.run", return_value=self._completed(0)) as mock_run:
+            inject_hosts_entry(self.target, "c2.test.local", "127.0.0.1")
+        remote_cmd = mock_run.call_args[0][0][-1]
+        self.assertIn("[regex]::Escape", remote_cmd)
+        self.assertIn("-notmatch", remote_cmd)
+        self.assertIn("Where-Object", remote_cmd)
 
     def test_command_targets_windows_hosts_path(self) -> None:
         """Windows command must target the Windows hosts file path."""
@@ -2598,6 +2620,107 @@ sweep_attempts=1, retry_delay_secs=0, restart_attempts=2, verify_delay_secs=0,
         self.assertEqual(mock_ssh.call_count, 1)
         self.assertIsNotNone(result)
         self.assertFalse(result.get("wfp_critical"))
+
+
+    @patch("builtins.print")
+    @patch("lib.deploy._run_ssh_cli_with_retry")
+    def test_target_np_pool_zero_disables_byte_check(
+        self, mock_ssh: object, mock_print: object,
+    ) -> None:
+        """目标级 ``np_pool_threshold_bytes = 0`` 必须关闭字节判定。
+
+        开发台式机常驻驱动多，非分页池基线天然高于测试 VM；只看字节数会把
+        健康机器误判成 WFP 耗尽（2026-11-11 场景 05 的 between-passes 误判）。
+        """
+        high_npb = NP_POOL_BYTES_THRESHOLD + 200_000_000
+        mock_ssh.return_value = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                f"WFP_BEFORE:rc=0,agent=0,wfp=3878,twait=6,npb={high_npb}\n"
+                f"WFP_AFTER:rc=0,agent=0,wfp=3878,twait=6,npb={high_npb}\n"
+            ),
+            stderr="",
+        )
+        t = _make_target(
+            work_dir=r"C:\Temp\rc-test",
+            platform="windows",
+            key=self.key_path,
+            np_pool_threshold_bytes=0,
+        )
+        result = wfp_preflight_cleanup(t, log_prefix="  [tag]", timeout=100)
+        self.assertEqual(mock_ssh.call_count, 1, "关闭字节判定后不应重启 mpssvc")
+        self.assertIsNotNone(result)
+        self.assertFalse(result.get("wfp_critical"))
+        printed = [str(c.args[0]) for c in mock_print.call_args_list if c.args]
+        self.assertFalse(
+            any("WARNING" in p and "npb_after" in p for p in printed), printed
+        )
+
+    @patch("builtins.print")
+    @patch("lib.deploy._run_ssh_cli_with_retry")
+    def test_target_np_pool_override_used(
+        self, mock_ssh: object, mock_print: object,
+    ) -> None:
+        """目标级阈值（900 MB）必须优先于全局默认（350 MB），400 MB 不得触发压力。"""
+        npb = 400_000_000
+        mock_ssh.return_value = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                f"WFP_BEFORE:rc=0,agent=0,wfp=3900,twait=5,npb={npb}\n"
+                f"WFP_AFTER:rc=0,agent=0,wfp=3890,twait=4,npb={npb}\n"
+            ),
+            stderr="",
+        )
+        t = _make_target(
+            work_dir=r"C:\Temp\rc-test",
+            platform="windows",
+            key=self.key_path,
+            np_pool_threshold_bytes=900_000_000,
+        )
+        result = wfp_preflight_cleanup(t, log_prefix="  [tag]", timeout=100)
+        self.assertEqual(mock_ssh.call_count, 1, "目标阈值未生效，误重启了 mpssvc")
+        self.assertIsNotNone(result)
+        self.assertFalse(result.get("wfp_critical"))
+
+    @patch("builtins.print")
+    @patch("lib.deploy._run_ssh_cli_with_retry")
+    def test_target_np_pool_none_falls_back_to_explicit(
+        self, mock_ssh: object, mock_print: object,
+    ) -> None:
+        """目标未配置时，调用方传入的显式阈值仍然生效（400 MB >= 100 MB 触发复测）。"""
+        npb = 400_000_000
+        mock_ssh.return_value = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                f"WFP_BEFORE:rc=0,agent=0,wfp=3900,twait=5,npb={npb}\n"
+                f"WFP_AFTER:rc=0,agent=0,wfp=3890,twait=4,npb={npb}\n"
+            ),
+            stderr="",
+        )
+        t = _make_target(
+            work_dir=r"C:\Temp\rc-test",
+            platform="windows",
+            key=self.key_path,
+            np_pool_threshold_bytes=None,
+        )
+        result = wfp_preflight_cleanup(
+            t,
+            log_prefix="  [tag]",
+            timeout=100,
+            restart_threshold=None,
+            np_pool_threshold=100_000_000,
+            sweep_attempts=1,
+            retry_delay_secs=0,
+            restart_attempts=1,
+            verify_attempts=1,
+            verify_delay_secs=0,
+        )
+        self.assertGreaterEqual(mock_ssh.call_count, 3, "显式阈值未触发重启+复测")
+        self.assertIsNotNone(result)
+        self.assertTrue(result.get("wfp_critical"), f"应判 critical: {result}")
 
 
 class TestRebootWindowsVm(unittest.TestCase):

@@ -9,6 +9,7 @@ are needed. Both Linux and Windows targets are accessed via SSH
 from __future__ import annotations
 
 import base64
+import re
 import hashlib
 import logging
 import shlex
@@ -200,6 +201,9 @@ class TargetConfig:
     key: str  # path to SSH private key — required, password auth is not supported
     display: str = ""  # X11 DISPLAY value for Linux targets with Xvfb (e.g. ":99")
     platform: str = "linux"  # "linux" or "windows"
+    # 可选：WFP 预检的“非分页池字节数”判定阈值覆盖，单位 byte。
+    # None = 沿用 NP_POOL_BYTES_THRESHOLD；0 = 关闭该项检查（只按 WFP 条目数判定）。
+    np_pool_threshold_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if self.platform not in ("linux", "windows"):
@@ -380,18 +384,29 @@ def inject_hosts_entry(target: TargetConfig, domain: str, ip: str) -> None:
         return
     if is_windows:
         hosts_path = r"C:\Windows\System32\drivers\etc\hosts"
-        escaped_entry = entry.replace("'", "''")
-        escaped_path = hosts_path.replace("'", "''")
-        cmd = (
-            "powershell -NoProfile -Command \""
-            f"$h = '{escaped_path}'; "
-            f"$e = '{escaped_entry}'; "
-            "if (-not (Select-String -Path $h -SimpleMatch $e -Quiet)) "
-            "{ Add-Content -Path $h -Value $e }\""
+        # 精确行已存在则直接退出；否则先删掉同一域名的所有旧映射再追加。
+        # 只追加不清理会让旧条目（例如上一轮联测的 VPS IP）继续排在前面，
+        # Windows 解析器取第一条，导致新映射永远不生效（场景 20 曾因此被跳过）。
+        script = (
+            f"$h = {_quote_powershell(hosts_path)}; "
+            f"$d = {_quote_powershell(domain)}; "
+            f"$e = {_quote_powershell(entry)}; "
+            "if (Select-String -Path $h -SimpleMatch $e -Quiet) { exit 0 }; "
+            r"$pat = '^\s*[^\s#]+\s+' + [regex]::Escape($d) + '(\s|$)'; "
+            "$keep = @(Get-Content -LiteralPath $h | "
+            "Where-Object { $_ -notmatch $pat }); "
+            "$keep += $e; "
+            "Set-Content -LiteralPath $h -Value $keep -Encoding Ascii"
         )
+        cmd = f"powershell -NoProfile -Command \"{script}\""
     else:
+        # Linux 分支同样先删同一域名的旧行（sed -i）再追加，语义与 Windows 对齐。
+        domain_re = re.escape(domain)
         cmd = (
-            f"grep -qF {shlex.quote(entry)} /etc/hosts || "
+            f"(sudo grep -qxF {shlex.quote(entry)} /etc/hosts && exit 0); "
+            "sudo sed -i -E "
+            f"'/^[[:space:]]*[^[:space:]#]+[[:space:]]+{domain_re}([[:space:]]|$)/d' "
+            "/etc/hosts && "
             f"echo {shlex.quote(entry)} | sudo tee -a /etc/hosts > /dev/null"
         )
     result = _run_ssh_cli_with_retry(
@@ -1722,6 +1737,23 @@ def _restart_mpssvc(
     return False, last_rc
 
 
+def _resolve_np_pool_threshold(
+    target: TargetConfig, explicit: int | None
+) -> int | None:
+    """解析非分页池字节阈值：目标级配置优先，0 表示关闭该检查。
+
+    Args:
+        target:   Windows 靶机配置；`np_pool_threshold_bytes` 为 None 表示未配置。
+        explicit: 调用方传入的阈值（通常是全局默认）。
+
+    Returns:
+        生效阈值（字节）；`None` 表示不按字节数判定。
+    """
+    if target.np_pool_threshold_bytes is None:
+        return explicit
+    return target.np_pool_threshold_bytes or None
+
+
 def wfp_preflight_cleanup(
     target: TargetConfig,
     *,
@@ -1774,6 +1806,13 @@ def wfp_preflight_cleanup(
 
     if target.host in _globally_unreachable_hosts:
         return None
+
+    # 目标级阈值覆盖优先于调用方传入的全局默认：
+    # 开发台式机的常驻驱动/服务基线天然高于测试 VM，统一阈值会把健康机器
+    # 误判成 WFP 耗尽；写 0 表示对该目标关闭字节数检查（仍按条目数判定）。
+    # 在函数入口统一解析，避免每个调用点各写一遍而漏掉（曾漏掉 scenario 05
+    # 的 between-passes 调用点）。
+    np_pool_threshold = _resolve_np_pool_threshold(target, np_pool_threshold)
 
     if timeout is None:
         timeout = max(90, _DEFAULT_REMOTE_CMD_SECS)

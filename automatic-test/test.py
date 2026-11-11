@@ -76,6 +76,7 @@ def make_target(cfg: dict) -> TargetConfig:
         key=cfg.get("key", ""),
         display=cfg.get("display", ""),
         platform=cfg.get("platform", "linux"),
+        np_pool_threshold_bytes=cfg.get("np_pool_threshold_bytes"),
     )
 
 
@@ -1843,4 +1844,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
