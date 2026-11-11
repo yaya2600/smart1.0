@@ -12,8 +12,10 @@ use crate::image_format::ImageFormat;
 use crate::{AgentRegistry, Database, EventBus, LootRecord, PluginRuntime};
 
 use super::{
-    CallbackParser, CommandDispatchError, agent_response_event, agent_response_event_with_extra,
-    insert_loot_record, loot_context, loot_new_event, metadata_with_context, win32_error_code_name,
+    AgentResponseEntry, CallbackParser, CommandDispatchError, agent_response_event_with_extra,
+    broadcast_and_persist_agent_response, enrich_loot_context_with_request_id, insert_loot_record,
+    loot_context, loot_new_event, metadata_with_context, persist_agent_response_record,
+    win32_error_code_name,
 };
 
 pub(super) async fn handle_screenshot_callback(
@@ -53,27 +55,44 @@ pub(super) async fn handle_screenshot_callback(
                 }
             }
         };
-        events.broadcast(agent_response_event(
-            agent_id,
-            u32::from(DemonCommand::CommandScreenshot),
-            request_id,
-            "Error",
-            &message,
-            None,
-        )?);
+        // 失败也必须落一条终态行：`/agents/{id}/output` 只读 agent_responses 表，
+        // 只广播不落库会让 `agent exec --wait` 永远等不到结果（表现为 exit 5 超时）。
+        broadcast_and_persist_agent_response(
+            database,
+            events,
+            AgentResponseEntry {
+                agent_id,
+                command_id: u32::from(DemonCommand::CommandScreenshot),
+                request_id,
+                kind: "Error".to_owned(),
+                message,
+                extra: BTreeMap::new(),
+                output: String::new(),
+            },
+            &context,
+        )
+        .await?;
         return Ok(None);
     }
 
     let bytes = parser.read_bytes("screenshot bytes")?;
     if bytes.is_empty() {
-        events.broadcast(agent_response_event(
-            agent_id,
-            u32::from(DemonCommand::CommandScreenshot),
-            request_id,
-            "Error",
-            "Failed to take a screenshot",
-            None,
-        )?);
+        // 空图同样按失败终态落库，保证 CLI 轮询能拿到明确的失败行。
+        broadcast_and_persist_agent_response(
+            database,
+            events,
+            AgentResponseEntry {
+                agent_id,
+                command_id: u32::from(DemonCommand::CommandScreenshot),
+                request_id,
+                kind: "Error".to_owned(),
+                message: "Failed to take a screenshot".to_owned(),
+                extra: BTreeMap::new(),
+                output: String::new(),
+            },
+            &context,
+        )
+        .await?;
         return Ok(None);
     }
 
@@ -131,6 +150,31 @@ pub(super) async fn handle_screenshot_callback(
     {
         warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to emit python loot_captured event");
     }
+
+    // 终态行单独落库：下面那条广播带整张图（Base64 约 20 MB），既不该进数据库，
+    // 也不该被 CLI 的 `agent output` 轮询拉到；这里补一条紧凑终态（仅文件名 + LootID），
+    // 让 `agent exec --wait` 能在 `/output` 里按 task_id 对上并收口。
+    // 与 `broadcast_and_persist_agent_response` 保持同一套 task_id 合成规则，
+    // 确保 `/output` 里的行能按 `{:08X}` 与提交时分配的 job_id 对上。
+    let terminal_context = enrich_loot_context_with_request_id(&context, request_id);
+    persist_agent_response_record(
+        database,
+        &AgentResponseEntry {
+            agent_id,
+            command_id: u32::from(DemonCommand::CommandScreenshot),
+            request_id,
+            kind: "Good".to_owned(),
+            message: format!("Screenshot saved: {name}"),
+            extra: BTreeMap::from([
+                ("MiscType".to_owned(), Value::String("screenshot".to_owned())),
+                ("LootID".to_owned(), Value::String(record.id.unwrap_or_default().to_string())),
+                ("MiscData2".to_owned(), Value::String(name.clone())),
+            ]),
+            output: String::new(),
+        },
+        &terminal_context,
+    )
+    .await?;
 
     events.broadcast(agent_response_event_with_extra(
         agent_id,
@@ -422,6 +466,65 @@ mod tests {
         // No loot record should be stored.
         let loot_records = db.loot().list_for_agent(AGENT_ID).await.expect("loot query");
         assert!(loot_records.is_empty());
+    }
+
+    /// azavo 回归：截图成功必须在 agent_responses 落一条紧凑终态行。
+    ///
+    /// `/agents/{id}/output` 只读 agent_responses 表；历史实现只广播 WS 事件，
+    /// 表里永远没有该 task_id 的行，`agent exec --wait` 必然以 exit 5 超时。
+    #[tokio::test]
+    async fn success_persists_compact_terminal_row_for_output_polling() {
+        let (registry, db, events) = setup().await;
+
+        let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let payload = success_payload(&png);
+
+        handle_screenshot_callback(&registry, &db, &events, None, AGENT_ID, REQUEST_ID, &payload)
+            .await
+            .expect("screenshot callback");
+
+        let rows = db.agent_responses().list_for_agent(AGENT_ID).await.expect("list responses");
+        assert_eq!(rows.len(), 1, "success must persist exactly one terminal row");
+
+        let row = &rows[0];
+        assert_eq!(row.response_type, "Good");
+        assert_eq!(row.task_id.as_deref(), Some("00000042"));
+        assert!(
+            row.message.starts_with("Screenshot saved: Desktop_"),
+            "unexpected message: {}",
+            row.message
+        );
+        assert!(row.output.is_empty(), "compact terminal row must not carry the image payload");
+
+        let extra = row.extra.as_ref().and_then(Value::as_object).expect("extra object");
+        assert_eq!(extra.get("MiscType").and_then(Value::as_str), Some("screenshot"));
+        assert!(extra.get("LootID").and_then(Value::as_str).is_some());
+        // 关键：终态行不得带 Base64 图体，否则 `/output` 会把整张图灌给 CLI。
+        assert!(extra.get("MiscData").is_none(), "terminal row must not embed MiscData");
+    }
+
+    /// azavo 回归：失败路径同样要落库，CLI 拿到的应是 Error 终态而不是超时。
+    #[tokio::test]
+    async fn failure_persists_terminal_row_for_output_polling() {
+        let (registry, db, events) = setup().await;
+
+        let payload = failure_payload();
+
+        handle_screenshot_callback(&registry, &db, &events, None, AGENT_ID, REQUEST_ID, &payload)
+            .await
+            .expect("screenshot callback");
+
+        let rows = db.agent_responses().list_for_agent(AGENT_ID).await.expect("list responses");
+        assert_eq!(rows.len(), 1, "failure must persist exactly one terminal row");
+
+        let row = &rows[0];
+        assert_eq!(row.response_type, "Error");
+        assert_eq!(row.task_id.as_deref(), Some("00000042"));
+        assert!(
+            row.message.contains("GetDC(NULL) failed -- NULL display DC"),
+            "unexpected message: {}",
+            row.message
+        );
     }
 
     /// Truncated payload (no success field) returns a parse error.
