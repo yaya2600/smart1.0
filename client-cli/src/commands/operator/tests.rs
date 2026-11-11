@@ -1,3 +1,6 @@
+#![allow(clippy::unwrap_used)]
+// 测试模块允许 unwrap：夹具失败时应让用例直接失败。
+
 use super::handlers::operator_row_from_raw;
 use super::types::*;
 use super::validate_role;

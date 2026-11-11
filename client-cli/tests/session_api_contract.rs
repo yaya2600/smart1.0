@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Integration tests — session command routes against the real teamserver router.
 //!
 //! These tests exercise the contract between the session loop's expected

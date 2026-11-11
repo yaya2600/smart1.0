@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! Integration tests — audit log commands against the real teamserver router.
 //!
 //! These tests verify that the CLI's expected route, query parameters, and

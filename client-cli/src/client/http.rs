@@ -144,6 +144,8 @@ pub(super) fn map_reqwest_error(e: reqwest::Error, url: &str) -> CliError {
     }
 }
 
+// 单元测试允许 unwrap：夹具构造失败就该让用例直接失败，无需再包一层错误处理。
+#[allow(clippy::unwrap_used)]
 #[cfg(test)]
 mod tests {
     use super::*;

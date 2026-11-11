@@ -1,3 +1,6 @@
+#![allow(clippy::unwrap_used)]
+// 测试模块允许 unwrap：夹具失败时应让用例直接失败。
+
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
