@@ -230,6 +230,34 @@ pub struct ScreenUdpServer<S> {
     clock: Option<Box<dyn ScreenUdpClock>>,
 }
 
+/// 判断一次 `recv_from` 失败是否属于可恢复的瞬时网络错误。
+///
+/// Windows 上向一个已经关闭的 UDP 端口发包后，内核会把回程 ICMP 端口不可达
+/// 转成下一次 `recv_from` 的 `WSAECONNRESET (10054)`（Rust 映射为
+/// [`io::ErrorKind::ConnectionReset`]）。这不代表本地 socket 损坏，只是「对端
+/// 暂时没了」：agent 正常停流、重启或短暂掉线都会触发。若按致命错误处理，
+/// 服务所有 agent 的整条 UDP 中继会永久退出，屏幕流只能退回 2590 TCP 回调，
+/// 实测吞吐从数十 fps 掉到约 1 fps（2026-11 真机联测的周期性空窗即由此触发）。
+///
+/// 同类瞬时错误一并忽略：
+/// - [`io::ErrorKind::ConnectionRefused`]：Linux 上 ICMP 端口不可达的等价映射；
+/// - [`io::ErrorKind::ConnectionAborted`]：Windows 上部分 ICMP 错误的映射；
+/// - [`io::ErrorKind::HostUnreachable`] / [`io::ErrorKind::NetworkUnreachable`]：
+///   对端网络短暂不可达。
+///
+/// 其余错误（权限不足、参数非法等）仍然按致命处理：继续循环只会空转刷日志，
+/// 交给 `main.rs` 的重启循环接手。
+fn is_recoverable_recv_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkUnreachable
+    )
+}
+
 impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
     /// 绑定 UDP 地址并构造服务。
     ///
@@ -333,6 +361,11 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                         }
                         // 信号打断不是错误，回到循环顶部继续。
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        // 对端关停或网络抖动带来的瞬时错误只丢弃这一拍：让整条
+                        // UDP 中继退出会把所有 agent 永久压回慢速 TCP 回调。
+                        Err(error) if is_recoverable_recv_error(&error) => {
+                            debug!(%error, "screen udp recv transient error; continuing");
+                        }
                         Err(error) => return Err(error),
                     }
                 }
@@ -664,6 +697,21 @@ mod tests {
     /// 生成可重复的测试载荷。
     fn test_payload(len: usize) -> Vec<u8> {
         (0..len).map(|index| u8::try_from(index % 251).unwrap()).collect()
+    }
+
+    /// Windows 上对端关停 UDP 后，`recv_from` 会返回 `WSAECONNRESET`；
+    /// 这类错误必须判定为可恢复，否则整条 UDP 中继会退出、全员退回 TCP 回调。
+    #[test]
+    fn connection_reset_is_recoverable() {
+        // Windows 的 10054（对端端口已关）映射。
+        assert!(is_recoverable_recv_error(&io::Error::from(io::ErrorKind::ConnectionReset)));
+        // Linux 上 ICMP 端口不可达的等价映射。
+        assert!(is_recoverable_recv_error(&io::Error::from(io::ErrorKind::ConnectionRefused)));
+        // 网络短暂不可达。
+        assert!(is_recoverable_recv_error(&io::Error::from(io::ErrorKind::HostUnreachable)));
+        // 真正的本地故障仍然致命，不能被静默吞掉。
+        assert!(!is_recoverable_recv_error(&io::Error::from(io::ErrorKind::PermissionDenied)));
+        assert!(!is_recoverable_recv_error(&io::Error::from(io::ErrorKind::InvalidInput)));
     }
 
     #[tokio::test]

@@ -616,8 +616,11 @@ async fn scenario_3_shell_command_echo() {
 #[tokio::test]
 async fn scenario_4_filesystem_dir_and_getpwd() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    // 列目录路径必须在本机真实存在：硬编码 "/tmp" 只在 Linux 成立，
+    // Windows 上 Dir 会回 BeaconOutput 错误帧，回调序号随即错位。
+    let existing_dir = std::env::temp_dir().to_string_lossy().to_string();
     let fs_tasks = vec![
-        (u32::from(DemonCommand::CommandFs), 200_u32, build_fs_dir_payload("/tmp")),
+        (u32::from(DemonCommand::CommandFs), 200_u32, build_fs_dir_payload(&existing_dir)),
         (u32::from(DemonCommand::CommandFs), 201_u32, build_fs_getpwd_payload()),
     ];
     // Each Fs task → 1 Respond callback (2 total).
@@ -636,7 +639,7 @@ async fn scenario_4_filesystem_dir_and_getpwd() {
     let callbacks = server.join().expect("server thread");
     assert_eq!(callbacks.len(), 2, "expected 2 callbacks from Dir + GetPwd tasks");
 
-    // Callback 0: Dir listing for /tmp.
+    // Callback 0: 目录列表（路径取自 temp_dir，跨平台可用）。
     let cb0 = &callbacks[0];
     assert_eq!(cb0.command_id, u32::from(DemonCommand::CommandFs));
     assert_eq!(cb0.request_id, 200);

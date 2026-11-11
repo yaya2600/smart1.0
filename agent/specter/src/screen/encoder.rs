@@ -160,6 +160,16 @@ impl ScreenEncoder {
         }
     }
 
+    /// 硬件 CPU 输入缓冲池容量；0 表示每帧新建。
+    ///
+    /// 软件编码器是同步 MFT，单块缓冲复用没有歧义，固定返回 1。
+    pub fn input_buffer_pool(&self) -> usize {
+        match self {
+            Self::Hardware(encoder) => encoder.input_buffer_pool(),
+            Self::Software(_) => 1,
+        }
+    }
+
     /// 编码器是否准备好接收下一帧。
     pub fn needs_input(&self) -> bool {
         match self {
@@ -192,13 +202,25 @@ impl ScreenEncoder {
         }
     }
 
-    /// 编码器主动不输出的次数（有输出事件但样本为空）。
+    /// 编码器给出输出事件、但样本为空的次数。
     ///
-    /// 软件编码器是同步 MFT，每次 `HaveOutput` 都必然带回码流，因此恒为 0。
+    /// 硬件路径（AMD VCE 实测）会跳过重复画面；软件同步 MFT 读不到样本时
+    /// 同样返回空。两条路径都要如实计入在途量，否则 `in_flight` 会虚高。
     pub fn empty_outputs(&self) -> u64 {
         match self {
             Self::Hardware(encoder) => encoder.empty_outputs(),
-            Self::Software(_) => 0,
+            Self::Software(encoder) => encoder.empty_outputs(),
+        }
+    }
+
+    /// 编码器吐出字节但没有 Annex-B 起始码（或长度不足）的次数。
+    ///
+    /// 这类样本无法封包，已被编码器层丢弃；单独计数是为了把「编码器异常」
+    /// 和「编码器正常跳过」分开，便于排查空洞。
+    pub fn garbage_outputs(&self) -> u64 {
+        match self {
+            Self::Hardware(encoder) => encoder.garbage_outputs(),
+            Self::Software(encoder) => encoder.garbage_outputs(),
         }
     }
 

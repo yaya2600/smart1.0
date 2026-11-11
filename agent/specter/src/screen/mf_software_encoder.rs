@@ -51,8 +51,8 @@ use windows::core::Interface;
 
 use super::mf_encoder::{
     DEFAULT_GOP_SIZE, EncodedPacket, H264_PROFILE_HIGH, H264_PROFILE_MAIN, MfEncoderConfig,
-    MfEncoderError, MfSession, activate_name, enumerate_encoders, pack_pair, packet_from_sample,
-    read_sequence_header, set_codec_u32, variant_bool, variant_u32,
+    MfEncoderError, MfSession, PacketOutcome, activate_name, enumerate_encoders, pack_pair,
+    packet_from_sample, read_sequence_header, set_codec_u32, variant_bool, variant_u32,
 };
 
 /// NV12 平均每像素 1.5 字节：Y 平面全采样，UV 平面各半采样。
@@ -312,6 +312,10 @@ pub struct MfSoftwareH264Encoder {
     frames_submitted: u64,
     /// 已产出的码流段数。
     packets_emitted: u64,
+    /// 编码器给出输出事件、但样本为空的次数。
+    empty_outputs: u64,
+    /// 有字节但缺少 Annex-B 起始码的垃圾输出次数。
+    garbage_outputs: u64,
     /// 驱动友好名称。
     encoder_name: String,
     /// 实际 Profile。
@@ -395,6 +399,8 @@ impl MfSoftwareH264Encoder {
                         keyframe_requested: true,
                         frames_submitted: 0,
                         packets_emitted: 0,
+                        empty_outputs: 0,
+                        garbage_outputs: 0,
                         encoder_name: configured.encoder_name,
                         profile: configured.profile,
                         copy_back_elapsed: Duration::ZERO,
@@ -444,6 +450,16 @@ impl MfSoftwareH264Encoder {
     /// 已产出码流段数。
     pub fn packets_emitted(&self) -> u64 {
         self.packets_emitted
+    }
+
+    /// 编码器主动不输出的次数（有输出事件但样本为空）。
+    pub fn empty_outputs(&self) -> u64 {
+        self.empty_outputs
+    }
+
+    /// 驱动垃圾输出的次数（有字节但缺少 Annex-B 起始码）。
+    pub fn garbage_outputs(&self) -> u64 {
+        self.garbage_outputs
     }
 
     /// 输出类型携带的 SPS/PPS 字节数；为 0 表示编码器没有单独给出。
@@ -654,21 +670,25 @@ impl MfSoftwareH264Encoder {
                         // 编码器没有返回样本，继续循环也没有意义。
                         break;
                     };
-                    if let Some(packet) = packet_from_sample(
+                    match packet_from_sample(
                         &sample,
                         &self.sequence_header,
                         self.frame_duration_100ns,
                     )? {
-                        self.packets_emitted += 1;
-                        if packet.keyframe {
-                            // 关键帧每 5 秒最多一条，debug 级足以复盘 IDR 节奏。
-                            tracing::debug!(
-                                bytes = packet.data.len(),
-                                timestamp_100ns = packet.timestamp_100ns,
-                                "软件编码器产出关键帧"
-                            );
+                        PacketOutcome::Packet(packet) => {
+                            self.packets_emitted += 1;
+                            if packet.keyframe {
+                                // 关键帧每 5 秒最多一条，debug 级足以复盘 IDR 节奏。
+                                tracing::debug!(
+                                    bytes = packet.data.len(),
+                                    timestamp_100ns = packet.timestamp_100ns,
+                                    "软件编码器产出关键帧"
+                                );
+                            }
+                            packets.push(packet);
                         }
-                        packets.push(packet);
+                        PacketOutcome::Empty => self.empty_outputs += 1,
+                        PacketOutcome::Garbage => self.garbage_outputs += 1,
                     }
                 }
                 // 正常的「暂时没有输出」，本轮结束。

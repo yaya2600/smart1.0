@@ -333,12 +333,13 @@ fn run_live(
         if last_progress.elapsed() >= PROGRESS_INTERVAL {
             last_progress = Instant::now();
             println!(
-                "[{:>3.1}s] 抓屏 {}，送编码 {}，出段 {}，空输出 {}",
+                "[{:>3.1}s] 抓屏 {}，送编码 {}，出段 {}，空输出 {}，垃圾输出 {}",
                 start.elapsed().as_secs_f64(),
                 captured_frames,
                 submitted_frames,
                 stats.segments,
-                encoder.empty_outputs()
+                encoder.empty_outputs(),
+                encoder.garbage_outputs()
             );
         }
     }
@@ -350,15 +351,19 @@ fn run_live(
     let elapsed = loop_elapsed.as_secs_f64();
     let total_elapsed = (loop_elapsed + drain_elapsed).as_secs_f64();
     let empty_outputs = encoder.empty_outputs();
+    // 垃圾样本（无起始码/长度不足）单独计数：它既不是有效出帧，也不是编码器的正常跳过，
+    // 混进空输出会把「编码器异常」误读成「画面无变化」。
+    let garbage_outputs = encoder.garbage_outputs();
     let gap_count = submitted_frames.saturating_sub(1).max(1);
 
     println!(
-        "统计：抓屏 {} 帧，送编码 {} 帧，输出 {} 段（关键帧 {}），空输出 {}，共 {} 字节，访问丢失 {} 次",
+        "统计：抓屏 {} 帧，送编码 {} 帧，输出 {} 段（关键帧 {}），空输出 {}，垃圾输出 {}，共 {} 字节，访问丢失 {} 次",
         captured_frames,
         submitted_frames,
         stats.segments,
         stats.keyframes,
         empty_outputs,
+        garbage_outputs,
         stats.bytes,
         access_lost_count
     );
@@ -382,11 +387,12 @@ fn run_live(
         DRAIN_POLL_INTERVAL.as_millis()
     );
     println!(
-        "排空后输出事件帧率：(段 {} + 空输出 {}) / {:.2} s = {:.1} fps",
+        "排空后输出事件帧率：(段 {} + 空输出 {}) / {:.2} s = {:.1} fps（另计垃圾输出 {} 段，不算正常出帧）",
         stats.segments,
         empty_outputs,
         total_elapsed,
-        (stats.segments + empty_outputs) as f64 / total_elapsed
+        (stats.segments + empty_outputs) as f64 / total_elapsed,
+        garbage_outputs
     );
     println!(
         "内部计数：frames_submitted={} packets_emitted={}",
@@ -502,11 +508,12 @@ fn run_synthetic(
         if last_progress.elapsed() >= PROGRESS_INTERVAL {
             last_progress = Instant::now();
             println!(
-                "[{:>3.1}s] 送编码 {}，出段 {}，空输出 {}",
+                "[{:>3.1}s] 送编码 {}，出段 {}，空输出 {}，垃圾输出 {}",
                 start.elapsed().as_secs_f64(),
                 submitted_frames,
                 stats.segments,
-                encoder.empty_outputs()
+                encoder.empty_outputs(),
+                encoder.garbage_outputs()
             );
         }
     }
@@ -517,23 +524,27 @@ fn run_synthetic(
     let elapsed = loop_elapsed.as_secs_f64();
     let total_elapsed = (loop_elapsed + drain_elapsed).as_secs_f64();
     let empty_outputs = encoder.empty_outputs();
+    // 与硬件路径同一口径：垃圾样本单独列，不并入空输出。
+    let garbage_outputs = encoder.garbage_outputs();
     let gap_count = submitted_frames.saturating_sub(1).max(1);
 
     println!(
-        "统计：送编码 {} 帧（{:.1} fps），输出 {} 段（关键帧 {}），空输出 {}，共 {} 字节",
+        "统计：送编码 {} 帧（{:.1} fps），输出 {} 段（关键帧 {}），空输出 {}，垃圾输出 {}，共 {} 字节",
         submitted_frames,
         submitted_frames as f64 / elapsed,
         stats.segments,
         stats.keyframes,
         empty_outputs,
+        garbage_outputs,
         stats.bytes
     );
     println!(
-        "编码输出事件帧率：(段 {} + 空输出 {}) / {:.2} s = {:.1} fps",
+        "编码输出事件帧率：(段 {} + 空输出 {}) / {:.2} s = {:.1} fps（另计垃圾输出 {} 段，不算正常出帧）",
         stats.segments,
         empty_outputs,
         total_elapsed,
-        (stats.segments + empty_outputs) as f64 / total_elapsed
+        (stats.segments + empty_outputs) as f64 / total_elapsed,
+        garbage_outputs
     );
     println!(
         "有效码流帧率：{:.1} fps（{} 段 / {:.2} s）",
@@ -567,11 +578,12 @@ fn run_synthetic(
 /// 打印编码器选择结果。
 fn print_encoder(encoder: &ScreenEncoder) {
     println!(
-        "编码路径：{}（{}），Profile {}，序列头 {} 字节",
+        "编码路径：{}（{}），Profile {}，序列头 {} 字节，输入缓冲池 {}",
         if encoder.is_hardware() { "硬件" } else { "软件兜底" },
         encoder.encoder_name(),
         encoder.profile(),
-        encoder.sequence_header_len()
+        encoder.sequence_header_len(),
+        encoder.input_buffer_pool()
     );
 }
 

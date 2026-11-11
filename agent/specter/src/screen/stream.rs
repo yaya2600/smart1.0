@@ -184,6 +184,21 @@ const RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE: u8 = 6;
 /// NV12 纹理分配，显存紧张时更容易失败，同样冷却 10 秒避免每窗口重试刷屏。
 const RESOLUTION_REBUILD_FAILURE_COOLDOWN: Duration = Duration::from_secs(10);
 
+/// 自适应「升档」重建（升码率或升分辨率）之间的最短间隔，单位秒。
+///
+/// AMDh264Encoder 新建后要 3–5 秒才稳定出码流，且每次重建都会强制一个
+/// 3440x1440 的 IDR。生产日志（2026-11-11 06:42–06:51）显示升码率每
+/// 4.04 秒触发一次重建，编码器永远停在预热态，`encode_fps` 只有 2.4–5.2。
+/// 降档是救火动作，不受这个间隔限制。
+const ENCODER_REBUILD_MIN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// 吞吐判据的健康线：窗口内出帧数达到「目标帧率 × 该比例」才算编码器跟得上。
+///
+/// 取 0.5 是留出驱动抖动与静止画面的余量：桌面静止时编码器会跳过重复画面，
+/// 有效出帧本来就低于 30 fps；低于一半（3440x1440 下约 15 fps）则明确是
+/// 编码器产能不足，而不是画面没变化。
+const THROUGHPUT_HEALTHY_FRACTION: f64 = 0.5;
+
 /// 自适应分辨率档位。
 ///
 /// 只降「输出尺寸」，采集仍是原生桌面纹理：DXGI 复制不能改分辨率，
@@ -223,6 +238,17 @@ impl ResolutionTier {
             Self::Native => None,
             Self::P900 => Some(Self::Native),
             Self::P720 => Some(Self::P900),
+        }
+    }
+
+    /// 画质高低序：数值越大分辨率越高（原生=2，900p=1，720p=0）。
+    ///
+    /// 只用于区分「升档」和「降档」：升档要过重建冷却，降档不需要。
+    fn quality_rank(self) -> u8 {
+        match self {
+            Self::P720 => 0,
+            Self::P900 => 1,
+            Self::Native => 2,
         }
     }
 
@@ -268,6 +294,28 @@ fn scale_dimensions(base_width: u32, base_height: u32, tier: ResolutionTier) -> 
 /// 旋转 90°/270° 时，旋转后的宽高与采集纹理互换。
 fn rotation_swaps_dimensions(rotation: DXGI_MODE_ROTATION) -> bool {
     rotation == DXGI_MODE_ROTATION_ROTATE90 || rotation == DXGI_MODE_ROTATION_ROTATE270
+}
+
+/// 窗口内编码吞吐是否达标。
+///
+/// 达标线 = 目标帧率 × `THROUGHPUT_HEALTHY_FRACTION` × 窗口秒数。
+/// 低于这条线说明编码器没跟上输入节拍（预热、驱动降频、GPU 排队）；
+/// 此时链路不会报任何错，把它当成「干净窗口」会让自适应逻辑升档重建，
+/// 反而把帧率压得更低。
+fn throughput_is_healthy(encoded_delta: u64, window: Duration, target_fps: u32) -> bool {
+    if window.is_zero() {
+        return false;
+    }
+    let required = f64::from(target_fps) * THROUGHPUT_HEALTHY_FRACTION * window.as_secs_f64();
+    encoded_delta as f64 >= required
+}
+
+/// 自适应升档（升码率 / 升分辨率）是否已过重建冷却。
+///
+/// 编码器每次重建都要重新预热 3–5 秒，并强制一个原生分辨率 IDR；
+/// 间隔太短的「升档」等于不停重启编码器。
+fn adaptive_raise_ready(last_rebuild_at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_rebuild_at) >= ENCODER_REBUILD_MIN_INTERVAL
 }
 
 /// 把累计耗时换算成「每帧平均毫秒数」；计数为 0 时返回 0，避免除零。
@@ -837,6 +885,16 @@ pub struct ScreenStreamer {
     last_resolution_eval: Instant,
     /// 连续「干净窗口」计数，升分辨率需要攒够 6 个。
     resolution_clean_windows: u8,
+    /// 上一次自适应**升档**重建完成的时刻（升码率或升分辨率）。
+    ///
+    /// 编码器每次重建都要重新预热并强制一个原生分辨率 IDR；两次升档之间
+    /// 至少隔 `ENCODER_REBUILD_MIN_INTERVAL`，避免把编码器一直按在预热态。
+    last_adaptive_rebuild_at: Instant,
+    /// 上一次自适应评估时的 `emitted_packets`，用来算窗口内真实出帧量。
+    ///
+    /// 不复用 `last_emitted_packets`：那是 5 秒统计日志的基准，两者节拍
+    /// 不同，混用会让吞吐判据读到跨窗口的差值。
+    last_adaptation_emitted_packets: u64,
 }
 
 /// 一个码率评估窗口内的压力指标。
@@ -964,6 +1022,9 @@ impl ScreenStreamer {
             current_resolution_tier: ResolutionTier::Native,
             last_resolution_eval: now,
             resolution_clean_windows: 0,
+            // 启动时编码器刚建好，按「刚重建过」处理，先给足预热时间。
+            last_adaptive_rebuild_at: now,
+            last_adaptation_emitted_packets: 0,
         })
     }
 
@@ -1490,6 +1551,8 @@ impl ScreenStreamer {
 
         self.encoder = encoder;
         self.current_bitrate_bps = bitrate_bps;
+        // 记录升档重建时刻，冷却期内不再触发下一次自适应重建。
+        self.last_adaptive_rebuild_at = Instant::now();
         // 换编码器后旧参考链失效：清空待发队列并立即补 IDR。
         self.reset_after_session_resume();
         // 队列已被重建，累计丢帧数归零；基准同步归零，否则下一个窗口
@@ -1532,6 +1595,13 @@ impl ScreenStreamer {
             dropped_frames: stats.dropped_frames.saturating_sub(self.last_bitrate_dropped_frames),
             backpressure_skips: self.backpressure_skips.saturating_sub(self.last_bitrate_skips),
         };
+        // 吞吐判据要用窗口内的真实出帧量，必须在基准前移之前算。
+        let emitted_delta =
+            self.emitted_packets.saturating_sub(self.last_adaptation_emitted_packets);
+        self.last_adaptation_emitted_packets = self.emitted_packets;
+        // 窗口的真实长度：重建失败冷却会把上一次评估时刻推到未来，
+        // 此时 `elapsed()` 饱和为 0，用评估周期兜底避免零长度窗口。
+        let window_elapsed = self.last_bitrate_eval.elapsed().max(BITRATE_EVAL_INTERVAL);
         // 先把基准前移，再决定是否重建：重建失败时下一个窗口照常评估，
         // 不会因为基准没动而把同一段压力重复计算。
         self.last_bitrate_send_failures = self.transport_send_failures;
@@ -1541,8 +1611,19 @@ impl ScreenStreamer {
         self.last_bitrate_eval = now;
         self.last_resolution_eval = now;
 
-        // 两个 clean 计数用同一个窗口更新，各自的门槛互不影响。
-        if window.is_pressured() || !window.is_clean() {
+        // 窗口必须同时满足「链路无压力」和「编码器吞吐达标」才算干净。
+        // 帧率低的时候链路当然不会报错，只看传输信号会把「编码器跑不动」
+        // 误判成「带宽有余量」，进而升档 → 重建 → 帧率更低（自激环）。
+        let throughput_ok = throughput_is_healthy(emitted_delta, window_elapsed, DEFAULT_FPS);
+        if !throughput_ok {
+            debug!(
+                emitted = emitted_delta,
+                window_secs = window_elapsed.as_secs_f64(),
+                target_fps = DEFAULT_FPS,
+                "编码器吞吐未达标，本窗口不计入干净窗口"
+            );
+        }
+        if window.is_pressured() || !window.is_clean() || !throughput_ok {
             self.bitrate_clean_windows = 0;
             self.resolution_clean_windows = 0;
         } else {
@@ -1552,12 +1633,25 @@ impl ScreenStreamer {
 
         // 分辨率优先：只有码率已经压到下限仍压不住，才值得牺牲清晰度。
         let at_min_bitrate = self.current_bitrate_bps <= SCREEN_MIN_BITRATE_BPS;
-        if let Some(tier) = Self::plan_resolution_change(
-            self.current_resolution_tier,
-            window,
-            self.resolution_clean_windows,
-            at_min_bitrate,
-        ) {
+        // 只有 DXGI 链路具备 GPU 缩放；其它采集路径的重建函数会原样返回，
+        // 不提前拦住就会每个窗口都算出一个永远不会执行的升/降档决策。
+        let can_scale = matches!(self.capture, CaptureBackend::Dxgi(_));
+        // 升档冷却与降档无关：降档是救火，任何时候都放行。
+        let raise_ready = adaptive_raise_ready(self.last_adaptive_rebuild_at, now);
+        let planned_rank = self.current_resolution_tier.quality_rank();
+        let planned_tier = if can_scale {
+            Self::plan_resolution_change(
+                self.current_resolution_tier,
+                window,
+                self.resolution_clean_windows,
+                at_min_bitrate,
+            )
+            // 升分辨率会把像素量一次抬 20%~44%，必须等编码器预热结束。
+            .filter(|tier| tier.quality_rank() <= planned_rank || raise_ready)
+        } else {
+            None
+        };
+        if let Some(tier) = planned_tier {
             match self.rebuild_converter_at_resolution(tier) {
                 Ok(()) => {
                     // 新分辨率下链路稳不稳要重新观察：降档后立刻反弹、
@@ -1590,6 +1684,17 @@ impl ScreenStreamer {
         else {
             return;
         };
+        // 升码率同样要换编码器实例；升 10% 换来一次重新预热并不划算，
+        // 冷却期内宁可保持当前码率。降码率不受限制。
+        if next_bps > self.current_bitrate_bps && !raise_ready {
+            debug!(
+                current_bps = self.current_bitrate_bps,
+                target_bps = next_bps,
+                cooldown_secs = ENCODER_REBUILD_MIN_INTERVAL.as_secs(),
+                "自适应升码率处于重建冷却期，本窗口保持不动"
+            );
+            return;
+        }
 
         match self.rebuild_encoder_at_bitrate(next_bps) {
             Ok(()) => {
@@ -1684,6 +1789,8 @@ impl ScreenStreamer {
         self.converter = FrameConverter::Gpu(converter);
         self.encoder = encoder;
         self.current_resolution_tier = tier;
+        // 记录升档重建时刻，冷却期内不再触发下一次自适应重建。
+        self.last_adaptive_rebuild_at = Instant::now();
         // 尺寸变了，旧参考链与待发队列全部作废，由 IDR 重建。
         self.reset_after_session_resume();
         // 队列已重建，累计丢帧基准同步归零，否则下一窗口量不出压力。
@@ -1870,10 +1977,12 @@ impl ScreenStreamer {
         let window = self.last_stats.elapsed().as_secs_f64().max(f64::EPSILON);
         // 窗口内新增的码流段数：累计值直接除窗口会得到随运行时长单调上升的假帧率。
         let window_packets = self.emitted_packets.saturating_sub(self.last_emitted_packets);
-        // 编码器跳过重复画面时会回一个空样本（AMD VCE 实测）。
-        // 被跳过的输入已经处理完毕，不属于「在途」，必须从积压里扣掉；
-        // 否则静态桌面下这个数会以约 2 帧/秒线性上涨，看起来像内存泄漏。
+        // 空样本：编码器跳过重复画面时只给事件不给数据（AMD VCE 实测）；
+        // 垃圾样本：给了字节但没有 Annex-B 起始码，已在编码器层丢弃。
+        // 两者都代表「这批输入已经处理完」，不属于在途量，必须从积压里扣掉；
+        // 否则静态桌面下这个数会线性上涨，看起来像内存泄漏。
         let skipped = self.encoder.empty_outputs();
+        let garbage = self.encoder.garbage_outputs();
         // 窗口内真实推进了多少拍、发出多少帧；累计值只能看趋势，不能看速率。
         let window_pumps = self.pump_calls.saturating_sub(self.last_pump_calls);
         let window_sends = self.send_frames.saturating_sub(self.last_send_frames);
@@ -1886,9 +1995,12 @@ impl ScreenStreamer {
         let window_submit_count = self.submit_count.saturating_sub(self.last_submit_count);
         let window_copy_back_frames =
             self.encoder.copy_back_frames().saturating_sub(self.last_copy_back_frames);
-        // 真正的在途量：已提交 - 已出码流 - 已确认跳过。
-        let in_flight =
-            self.submitted_frames.saturating_sub(self.emitted_packets).saturating_sub(skipped);
+        // 真正的在途量：已提交 - 已出码流 - 空样本 - 垃圾样本。
+        let in_flight = self
+            .submitted_frames
+            .saturating_sub(self.emitted_packets)
+            .saturating_sub(skipped)
+            .saturating_sub(garbage);
         info!(
             capture = self.capture.kind(),
             converter = self.converter.kind(),
@@ -1911,6 +2023,7 @@ impl ScreenStreamer {
             idle_reused = self.idle_reused,
             in_flight = in_flight,
             skipped_frames = skipped,
+            garbage_frames = garbage,
             // 传输层发送失败累计与背压跳过拍数：判断「编码侧没问题但链路发不出去」。
             transport_send_failures = self.transport_send_failures,
             backpressure_skips = self.backpressure_skips,
@@ -2043,6 +2156,14 @@ impl ScreenStreamer {
         } else {
             false
         }
+    }
+
+    /// 编码器是否已准备好接收下一帧。
+    ///
+    /// 推流节拍用它决定要不要提前结束睡眠：硬件编码器每隔 20~30 ms 才
+    /// 释放一个输入缓冲，固定切片睡眠会把这段等待量化成整个切片。
+    pub fn needs_input(&self) -> bool {
+        self.encoder.needs_input()
     }
 
     /// 当前是否走硬件编码。
@@ -2210,6 +2331,36 @@ mod tests {
             SEND_FAILURE_BACKPRESSURE_DATAGRAMS * 10,
             true
         ));
+    }
+
+    /// 吞吐判据：2 秒窗口 30 fps，低于 15 fps 不算健康。
+    #[test]
+    fn throughput_requires_half_of_target_fps() {
+        let two_secs = BITRATE_EVAL_INTERVAL;
+        // 15 fps 是边界：刚好达标。
+        assert!(throughput_is_healthy(DEFAULT_FPS as u64, two_secs, DEFAULT_FPS));
+        // 差一帧就不算什么健康，避免边界抖动导致计数忽上忽下。
+        assert!(!throughput_is_healthy(DEFAULT_FPS as u64 - 1, two_secs, DEFAULT_FPS));
+        // 生产事故现场 3 fps：必须判为不健康。
+        assert!(!throughput_is_healthy(6, two_secs, DEFAULT_FPS));
+        // 零长度窗口无法判断，一律按不健康处理。
+        assert!(!throughput_is_healthy(0, Duration::ZERO, DEFAULT_FPS));
+    }
+
+    /// 升档冷却：重建后 30 秒内不许升，满 30 秒才放行。
+    #[test]
+    fn adaptive_raise_waits_for_rebuild_cooldown() {
+        let rebuilt_at = Instant::now();
+        assert!(!adaptive_raise_ready(rebuilt_at, rebuilt_at));
+        assert!(!adaptive_raise_ready(rebuilt_at, rebuilt_at + ENCODER_REBUILD_MIN_INTERVAL / 2));
+        assert!(adaptive_raise_ready(rebuilt_at, rebuilt_at + ENCODER_REBUILD_MIN_INTERVAL));
+    }
+
+    /// 档位高低序：Native > 900p > 720p，用于区分升档与降档。
+    #[test]
+    fn resolution_tier_rank_orders_by_quality() {
+        assert!(ResolutionTier::Native.quality_rank() > ResolutionTier::P900.quality_rank());
+        assert!(ResolutionTier::P900.quality_rank() > ResolutionTier::P720.quality_rank());
     }
 
     /// 构造一个没有压力的干净窗口。

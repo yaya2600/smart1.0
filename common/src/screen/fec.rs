@@ -129,14 +129,22 @@ impl FecProfile {
         }
 
         // 至少 1 片：空帧不该走到这里的除零。
-        let data_shards = payload_len.div_ceil(SCREEN_UDP_MAX_PAYLOAD).max(1);
-        let parity_shards = data_shards
+        let mut data_shards = payload_len.div_ceil(SCREEN_UDP_MAX_PAYLOAD).max(1);
+        let mut parity_shards = data_shards
             .saturating_mul(legacy.overhead_permille())
             .div_ceil(1000)
             .clamp(FEC_DYNAMIC_MIN_PARITY, FEC_DYNAMIC_MAX_PARITY);
-        // GF(256) 只允许 k + m <= 255。数据片留不够时缩 k，让 encode 以
-        // FrameTooLarge 明确失败，而不是发出一个对端无法解码的参数。
-        let data_shards = data_shards.min(FEC_MAX_TOTAL_SHARDS - parity_shards);
+        // GF(256) 只允许 k + m <= 255。超限时先牺牲冗余、把校验片降到下限，
+        // 再缩数据片：数据片决定单片长度，先缩数据片会把本来放得下的大帧
+        // 误判成 FrameTooLarge（3440x1440 的 IDR 就栽在这里）。
+        let overflow = (data_shards + parity_shards).saturating_sub(FEC_MAX_TOTAL_SHARDS);
+        if overflow > 0 {
+            let parity_cut = overflow.min(parity_shards - FEC_DYNAMIC_MIN_PARITY);
+            parity_shards -= parity_cut;
+            // 校验片已到下限仍放不下时，只能缩数据片，让 encode 以
+            // FrameTooLarge 明确失败，而不是发出一个对端无法解码的参数。
+            data_shards = data_shards.saturating_sub(overflow - parity_cut);
+        }
         Self { data_shards, parity_shards }
     }
 
@@ -1193,16 +1201,39 @@ mod tests {
     #[test]
     fn fit_respects_gf_total_bound() {
         // 约 400 KB 的帧按 1200 B/片需要 334 片数据片，加上校验片会超过
-        // GF(256) 的 255 片硬上限；fit 必须把数据片缩到 255 - m。
+        // GF(256) 的 255 片硬上限；超限时先把校验片降到下限 2，再缩数据片，
+        // 避免冗余把数据容量挤掉。
         let profile = FecProfile::fit(true, false, 400_000);
-        assert_eq!(profile.parity_shards, FEC_DYNAMIC_MAX_PARITY);
-        assert_eq!(profile.data_shards, FEC_MAX_TOTAL_SHARDS - FEC_DYNAMIC_MAX_PARITY);
+        assert_eq!(profile.parity_shards, FEC_DYNAMIC_MIN_PARITY);
+        assert_eq!(profile.data_shards, FEC_MAX_TOTAL_SHARDS - FEC_DYNAMIC_MIN_PARITY);
         assert_eq!(profile.total_shards(), FEC_MAX_TOTAL_SHARDS);
         assert!(profile.validate().is_ok());
 
-        // 缩片后单片仍有 1786 B，encode 必须以 FrameTooLarge 明确失败，
-        // 而不是发出一个对端无法解码的参数。
+        // 缩片后单片仍有 1582 B，物理上放不进 255 片 x 1200 B，encode 必须
+        // 以 FrameTooLarge 明确失败，而不是发出一个对端无法解码的参数。
         let err = encode(profile, &frame_of(400_000)).unwrap_err();
         assert!(matches!(err, FecError::FrameTooLarge { .. }));
+    }
+
+    #[test]
+    fn fit_makes_3440x1440_idr_fit_by_dropping_parity_first() {
+        // 真机 3440x1440 关键帧 284,968 B：按 1200 B/片需要 238 片数据片。
+        // 旧逻辑先把 m 顶到 31 再缩 k 到 224，单片 1273 B 被整帧拒绝；
+        // 新逻辑只把 m 降到 17、k 保持 238，单片 1198 B 可以正常编码。
+        let frame = frame_of(284_968);
+        let profile = FecProfile::fit(true, false, frame.len());
+
+        assert_eq!(profile.data_shards, 238);
+        assert_eq!(profile.parity_shards, 17);
+        assert_eq!(profile.total_shards(), FEC_MAX_TOTAL_SHARDS);
+        assert!(profile.validate().is_ok());
+
+        let encoded = encode(profile, &frame).unwrap();
+        assert!(encoded.shard_size <= SCREEN_UDP_MAX_PAYLOAD);
+        assert_eq!(encoded.shards.len(), profile.total_shards());
+
+        let shards: Vec<Option<Vec<u8>>> = encoded.shards.iter().cloned().map(Some).collect();
+        let set = FecFrameSet::from_shards(profile, shards).unwrap();
+        assert_eq!(set.decode().unwrap(), frame);
     }
 }

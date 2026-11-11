@@ -28,6 +28,21 @@ use rustls_pki_types::pem::PemObject;
 use tokio::net::lookup_host;
 use tracing::{info, instrument, warn};
 
+/// 屏幕流 UDP 中继重启的最小退避间隔。
+///
+/// 绑定失败或运行期致命错误后先等这么久；连续失败则逐次翻倍。
+const SCREEN_UDP_RESTART_BACKOFF_MIN: Duration = Duration::from_secs(2);
+
+/// 屏幕流 UDP 中继重启的退避上限。
+///
+/// 上限 30 秒：端口长期被占用时既不放弃恢复，也不会把日志刷爆。
+const SCREEN_UDP_RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// 判定「一次运行足够稳定」的连续在线时长。
+///
+/// 超过这个时长后发生的故障按偶发处理，重启退避从最小值重新开始。
+const SCREEN_UDP_RESTART_STABLE_UPTIME: Duration = Duration::from_secs(60);
+
 mod logging;
 mod mcp_stdio;
 mod preflight;
@@ -375,22 +390,48 @@ async fn main() -> Result<()> {
         // 先按配置登记公告；绑定成功后若端口是 0，再用真实端口覆盖。
         red_cell::init_screen_udp_advertisement(screen_addr.port(), screen_advertise_host);
         tokio::spawn(async move {
-            match ScreenUdpServer::bind(screen_addr, screen_keys, screen_shutdown).await {
-                Ok(server) => {
-                    // 端口配 0 时真实端口由系统分配，这里回写公告值供 `/api/v1/health` 读取。
-                    match server.local_addr() {
-                        Ok(local) => red_cell::set_screen_udp_advertised_port(local.port()),
-                        Err(error) => {
-                            tracing::warn!(%error, "screen udp server bound but local_addr unavailable");
+            // 一条 socket 服务所有 agent：绑定失败或运行期致命错误都不该让 UDP
+            // 中继在进程剩余生命周期里彻底消失，这里用指数退避把它拉起来。
+            let mut restart_backoff = SCREEN_UDP_RESTART_BACKOFF_MIN;
+            while !screen_shutdown.is_shutting_down() {
+                let session_started = std::time::Instant::now();
+                match ScreenUdpServer::bind(
+                    screen_addr,
+                    screen_keys.clone(),
+                    screen_shutdown.clone(),
+                )
+                .await
+                {
+                    Ok(server) => {
+                        // 端口配 0 时真实端口由系统分配，这里回写公告值供 `/api/v1/health` 读取。
+                        match server.local_addr() {
+                            Ok(local) => red_cell::set_screen_udp_advertised_port(local.port()),
+                            Err(error) => {
+                                tracing::warn!(%error, "screen udp server bound but local_addr unavailable");
+                            }
+                        }
+                        if let Err(error) = server.run().await {
+                            tracing::error!(%error, "screen udp server exited with error");
                         }
                     }
-                    if let Err(error) = server.run().await {
-                        tracing::error!(%error, "screen udp server exited with error");
+                    Err(error) => {
+                        tracing::error!(%error, %screen_addr, "failed to bind screen udp server");
                     }
                 }
-                Err(error) => {
-                    tracing::error!(%error, %screen_addr, "failed to bind screen udp server");
+                if screen_shutdown.is_shutting_down() {
+                    break;
                 }
+                // 稳定运行过一段时间后再出事（例如对端重启）属于偶发故障，
+                // 从头开始退避即可；连续失败则保持翻倍，避免刷日志空转。
+                if session_started.elapsed() >= SCREEN_UDP_RESTART_STABLE_UPTIME {
+                    restart_backoff = SCREEN_UDP_RESTART_BACKOFF_MIN;
+                }
+                tracing::warn!(
+                    retry_in_ms = restart_backoff.as_millis(),
+                    "screen udp server restarting after failure"
+                );
+                tokio::time::sleep(restart_backoff).await;
+                restart_backoff = (restart_backoff * 2).min(SCREEN_UDP_RESTART_BACKOFF_MAX);
             }
         });
     }

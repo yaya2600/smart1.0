@@ -35,7 +35,7 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonRealTime,
     CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo,
-    ICodecAPI, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer,
+    ICodecAPI, IMFActivate, IMFAttributes, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer,
     IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput,
     METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
@@ -82,6 +82,147 @@ const MAX_FPS: u32 = 240;
 /// 丢帧后由上层调用 `request_keyframe()`，避免固定周期插入大帧浪费带宽。
 pub(crate) const DEFAULT_GOP_SIZE: u32 = 600;
 
+/// 输入缓冲池容量的环境变量名：`SPECTER_INPUT_BUFFER_POOL`。
+///
+/// `N>=1` 建 N 块缓冲轮转复用；`0` 表示每帧新建一块。
+/// 未设置时使用 [`DEFAULT_INPUT_BUFFER_POOL`]。
+const INPUT_BUFFER_POOL_ENV: &str = "SPECTER_INPUT_BUFFER_POOL";
+
+/// 默认输入缓冲池容量。
+///
+/// 与合成探针的 4 缓冲轮转保持一致：异步 MFT 只保证「输入队列有空位」，
+/// 单块缓冲原地覆写可能让编码器读到半新半旧的数据。
+const DEFAULT_INPUT_BUFFER_POOL: usize = 4;
+
+/// 输入缓冲池容量上限，防止环境变量写错把内存吃光
+/// （3440x1440 一块 NV12 缓冲约 7.4 MB，16 块约 119 MB）。
+const MAX_INPUT_BUFFER_POOL: usize = 16;
+
+/// 输入缓冲抽检开关的环境变量名：`SPECTER_PROBE_INPUT_BYTES`。
+///
+/// 打开后每次 `ProcessInput` 之前锁定输入缓冲，统计长度、前若干字节、
+/// 0xFF 占比与首行均值。仅用于定位「垃圾码流来自输入还是编码器」，默认关闭。
+const PROBE_INPUT_BYTES_ENV: &str = "SPECTER_PROBE_INPUT_BYTES";
+
+/// 抽检时打印的头部字节数：够看清是否为 Annex-B 起始码或整块 0xFF。
+const PROBE_HEAD_BYTES: usize = 32;
+
+/// 抽检抽样步长（字节）：整块 NV12 约 7.4 MB，逐字节统计会拖慢送帧节拍，
+/// 用质数步长抽样既覆盖全块又不影响帧率。
+const PROBE_SAMPLE_STRIDE: usize = 977;
+
+/// 抽检首行时统计的字节数：只取一行开头，代表亮度平面顶部的取值水平。
+const PROBE_HEAD_ROW_BYTES: usize = 4096;
+/// 原始样本内容采样字节数（TEMP 诊断用）：16 字节足以覆盖 4 字节起始码 + NAL 头。
+const RAW_HEAD_BYTES: usize = 16;
+
+/// 读取并校验输入缓冲池容量。
+fn input_buffer_pool_size() -> usize {
+    let raw = match std::env::var(INPUT_BUFFER_POOL_ENV) {
+        Ok(value) => value,
+        Err(_) => return DEFAULT_INPUT_BUFFER_POOL,
+    };
+    match raw.trim().parse::<usize>() {
+        Ok(value) if value <= MAX_INPUT_BUFFER_POOL => value,
+        Ok(value) => {
+            tracing::warn!(
+                value,
+                max = MAX_INPUT_BUFFER_POOL,
+                "输入缓冲池容量超出上限，按上限处理"
+            );
+            MAX_INPUT_BUFFER_POOL
+        }
+        Err(error) => {
+            tracing::warn!(%error, raw, "输入缓冲池容量解析失败，使用默认值");
+            DEFAULT_INPUT_BUFFER_POOL
+        }
+    }
+}
+
+/// 判断输入缓冲抽检是否打开。
+///
+/// 与文件里其他诊断开关一致，只看环境变量是否存在；改开关要重启进程。
+fn probe_input_bytes_enabled() -> bool {
+    std::env::var_os(PROBE_INPUT_BYTES_ENV).is_some()
+}
+
+/// 抽检一帧输入缓冲的可观测特征。
+///
+/// 调用点在 `ProcessInput` 之前，读到的就是本帧 `copy_into` 刚写好的内容。
+/// 关注三件事：当前长度是否等于整块 NV12 尺寸（否则说明 `SetCurrentLength`
+/// 没生效）、头部是否是全 0xFF（未初始化内存）、首行均值是否落在合理范围
+/// （纯黑桌面 Y 应在 16~20 附近）。
+///
+/// Lock / Unlock 成对出现；抽检失败只记日志，不阻断编码。
+fn probe_input_buffer(buffer: &IMFMediaBuffer, sequence: u64) {
+    let mut data: *mut u8 = std::ptr::null_mut();
+    let mut max_len = 0u32;
+    let mut current_len = 0u32;
+    // SAFETY: data / max_len / current_len 都是本栈变量，buffer 由调用方持有。
+    if let Err(error) =
+        unsafe { buffer.Lock(&mut data, Some(&mut max_len), Some(&mut current_len)) }
+    {
+        tracing::warn!(%error, sequence, "输入缓冲抽检：Lock 失败");
+        return;
+    }
+
+    // SAFETY: 以下读取都限制在 [data, data + current_len) 内；函数返回前必 Unlock。
+    unsafe {
+        if data.is_null() || current_len == 0 {
+            let _ = buffer.Unlock();
+            tracing::warn!(sequence, current_len, max_len, "输入缓冲抽检：空缓冲或空指针");
+            return;
+        }
+        let len = current_len as usize;
+        let bytes = std::slice::from_raw_parts(data, len);
+
+        // 头部十六进制：一眼区分 Annex-B（00 00 00 01）、全 FF、全 0。
+        let head_len = len.min(PROBE_HEAD_BYTES);
+        let mut head = String::with_capacity(head_len * 2);
+        {
+            use std::fmt::Write as _;
+            for byte in &bytes[..head_len] {
+                let _ = write!(head, "{byte:02x}");
+            }
+        }
+
+        // 全块抽样：0xFF 占比与均值，判断整块是否未初始化。
+        let mut sampled = 0usize;
+        let mut ff_count = 0usize;
+        let mut sum = 0u64;
+        let mut index = 0usize;
+        while index < len {
+            let value = bytes[index];
+            sampled += 1;
+            if value == 0xFF {
+                ff_count += 1;
+            }
+            sum += u64::from(value);
+            index += PROBE_SAMPLE_STRIDE;
+        }
+
+        // 首行均值：桌面纯黑时亮度应接近有限范围下限，全 FF 则明显异常。
+        let row_len = len.min(PROBE_HEAD_ROW_BYTES);
+        let mut row_sum = 0u64;
+        for byte in &bytes[..row_len] {
+            row_sum += u64::from(*byte);
+        }
+
+        tracing::info!(
+            sequence,
+            len,
+            max_len,
+            ff_ratio = ff_count as f64 / sampled as f64,
+            mean = sum as f64 / sampled as f64,
+            head_row_mean = row_sum as f64 / row_len as f64,
+            head = %head,
+            "输入缓冲抽检"
+        );
+
+        let _ = buffer.Unlock();
+    }
+}
+
 /// `eAVEncCommonRateControlMode_CBR`：请求固定码率模式。
 ///
 /// 取值来自 Windows SDK `codecapi.h` 的 `eAVEncCommonRateControlMode` 枚举。
@@ -107,9 +248,14 @@ const MILLIS_PER_SECOND: u32 = 1000;
 /// - 0 / 10 → 约 25.7 fps，约 139 Mbps；
 /// - 30 / 50 → 约 23.3 fps，约 124 Mbps；
 /// - 100    → 约 14.7 fps，约 80 Mbps。
+///
 /// 1920x1080 在 0 档约 56.3 fps，640x360 在 0 档约 249 fps。
 /// 档位呈台阶式（0 与 10 同档），不是连续可调；屏幕共享不需要离线画质，
-/// 取最快档把算力换成帧率。3440x1440 即使最快档也到不了 30 fps。
+/// 取最快档把算力换成帧率。
+///
+/// 上表是 16 ms 推流切片时期的读数：每拍只够交一帧，把编码器真实吞吐
+/// 量化压低了。切片改为 4 ms 后，3440x1440 在 0 档实测编码侧 34.8 fps
+/// （端到端 30.3 fps），编码器本身足以支撑 30 fps。
 const QUALITY_VS_SPEED_FASTEST: u32 = 0;
 
 /// H.264 High Profile 的 `MF_MT_MPEG2_PROFILE` 取值。
@@ -119,6 +265,13 @@ pub(crate) const H264_PROFILE_HIGH: u32 = 100;
 pub(crate) const H264_PROFILE_MAIN: u32 = 77;
 
 /// `CODECAPI_AVScenarioInfo` 的「显示远程」场景值，提示驱动走低延迟模式。
+///
+/// **默认不启用**：本机 RX 580（Polaris VCE，AMDh264Encoder）实测，设置该值后
+/// 桌面抓屏输入（3440x1440，3 秒采样）会交出 37/78 到 49/78 条「整块 0xFF +
+/// 尾字节 0x80」的垃圾样本，有效码流只有 13.7 fps；不设置同样参数则是
+/// 118/118 合法、0 垃圾、39.3 fps。合成画面输入下设置该值不产生垃圾（57.0 fps），
+/// 说明是「显示远程场景 × 真实抓屏输入」的驱动组合缺陷。
+/// 需要复测其他驱动时用环境变量 `SPECTER_MF_SCENARIO=1` 重新打开。
 const SCENARIO_DISPLAY_REMOTING: u32 = 1;
 
 /// H.264 NAL 类型：IDR 切片（随机访问帧）。
@@ -207,6 +360,21 @@ pub struct EncodedPacket {
     pub duration_100ns: i64,
     /// 是否为关键帧（IDR），上层可据此决定是否可独立解码。
     pub keyframe: bool,
+}
+
+/// 一次 `ProcessOutput` 结果的分类。
+///
+/// 硬件 MFT 在两种情况下会「成功但没有码流」：重复画面被 VCE 跳过
+/// （样本为空），以及驱动预热期吐出未初始化垃圾（有字节但缺 Annex-B
+/// 起始码）。两者都必须从在途计数里扣掉，但成因不同；分开计数才能
+/// 判断是「画面静止」还是「驱动还没热起来」。
+pub(crate) enum PacketOutcome {
+    /// 正常产出的一段 Annex-B 码流。
+    Packet(EncodedPacket),
+    /// 样本为空：编码器主动不输出，属于正常行为。
+    Empty,
+    /// 样本有数据但不是合法 Annex-B 码流：驱动垃圾输出，必须丢弃。
+    Garbage,
 }
 
 /// 编码器错误。
@@ -406,6 +574,12 @@ pub struct MfH264Encoder {
     /// 驱动内部丢帧（例如重复画面被 VCE 跳过）会走这条路径；
     /// 单独计数才能区分「码流还没出来」和「编码器主动不输出」。
     empty_outputs: u64,
+    /// 驱动给出有字节、但缺少 Annex-B 起始码的垃圾输出次数。
+    ///
+    /// 历史实测：AMD 驱动预热阶段会吐出整段 0xFF 的未初始化样本。
+    /// 这类输出不是「编码器主动跳过」，必须单独计数，否则会被误算成
+    /// 正常跳帧，掩盖编码器没热起来的事实。
+    garbage_outputs: u64,
     /// 驱动友好名称。
     encoder_name: String,
     /// 实际 Profile。
@@ -415,8 +589,16 @@ pub struct MfH264Encoder {
     /// 本机 AMD 实测：硬件 MFT 直读 D3D11 纹理会吐全 0xFF 的无效样本，
     /// 生产路径统一走「回读 + 内存样本」，同时保留无回读变体给探针对照。
     readback: Option<Nv12Readback>,
-    /// 硬件路径复用的 CPU 输入缓冲；与 `readback` 同时存在或同时缺失。
-    input_buffer: Option<IMFMediaBuffer>,
+    /// 硬件路径复用的 CPU 输入缓冲池；与 `readback` 同时存在或同时缺失。
+    ///
+    /// 异步 MFT 收到 `METransformNeedInput` 只代表「输入队列有空位」，
+    /// 不代表上一帧已经被完全消费。单块缓冲原地覆写时，编码器可能读到
+    /// 被下一帧改过的数据，因此这里保留可配置的轮转池。
+    input_buffers: Vec<IMFMediaBuffer>,
+    /// 输入缓冲池的轮转下标，指向本帧要写入的那一块。
+    input_buffer_cursor: usize,
+    /// 输入缓冲池容量；0 表示每帧新建一块（最干净但最慢的对照档）。
+    input_buffer_pool: usize,
     /// 累计 GPU→CPU 回读耗时（CopyResource + Map + 行拷贝 + Unmap）。
     copy_back_elapsed: Duration,
     /// 已完成回读的帧数，用于把累计耗时换算成单帧平均值。
@@ -447,23 +629,30 @@ impl MfH264Encoder {
         config: MfEncoderConfig,
     ) -> Result<Self, MfEncoderError> {
         let readback = Nv12Readback::new(device, context, config.width, config.height)?;
-        // 输入缓冲只分配一次，每帧回读后覆写；异步 MFT 只有在
-        // `needs_input` 为真时才会接收新样本，因此复用是安全的。
-        let input_buffer = unsafe { MFCreateMemoryBuffer(readback.buffer_size())? };
-        Self::build(device, config, Some((readback, input_buffer)))
+        // 输入缓冲数量由 `SPECTER_INPUT_BUFFER_POOL` 决定：
+        // - N>=1：建 N 块缓冲轮转复用，避免异步编码器还没消费完上一帧
+        //   就被本帧覆写；
+        // - 0：每帧新建一块，用来对照「缓冲复用是否导致编码器读到脏数据」。
+        let pool_size = input_buffer_pool_size();
+        let mut input_buffers = Vec::with_capacity(pool_size);
+        for _ in 0..pool_size {
+            // SAFETY: 只创建一块与回读输出等长的空内存缓冲，无外部指针。
+            input_buffers.push(unsafe { MFCreateMemoryBuffer(readback.buffer_size())? });
+        }
+        Self::build(device, config, Some((readback, input_buffers, pool_size)))
     }
 
     /// 两种构造入口共用的初始化流程。
     fn build(
         device: &ID3D11Device,
         config: MfEncoderConfig,
-        cpu_input: Option<(Nv12Readback, IMFMediaBuffer)>,
+        cpu_input: Option<(Nv12Readback, Vec<IMFMediaBuffer>, usize)>,
     ) -> Result<Self, MfEncoderError> {
         config.validate()?;
         let session = MfSession::start()?;
-        let (readback, input_buffer) = match cpu_input {
-            Some((readback, buffer)) => (Some(readback), Some(buffer)),
-            None => (None, None),
+        let (readback, input_buffers, input_buffer_pool) = match cpu_input {
+            Some((readback, buffers, pool_size)) => (Some(readback), buffers, pool_size),
+            None => (None, Vec::new(), 0),
         };
 
         // 设备管理器让 MFT 直接拿到 D3D11 设备，从而能读 NV12 纹理。
@@ -499,6 +688,7 @@ impl MfH264Encoder {
                         bitrate_bps = config.bitrate_bps,
                         profile = configured.profile,
                         sequence_header_bytes = configured.sequence_header.len(),
+                        input_buffer_pool,
                         "硬件 H.264 编码器就绪（NV12 回读输入，异步 MFT）"
                     );
                     return Ok(Self {
@@ -516,10 +706,13 @@ impl MfH264Encoder {
                         frames_submitted: 0,
                         packets_emitted: 0,
                         empty_outputs: 0,
+                        garbage_outputs: 0,
                         encoder_name: configured.encoder_name,
                         profile: configured.profile,
                         readback,
-                        input_buffer,
+                        input_buffers,
+                        input_buffer_cursor: 0,
+                        input_buffer_pool,
                         copy_back_elapsed: Duration::ZERO,
                         copy_back_frames: 0,
                         session,
@@ -587,9 +780,42 @@ impl MfH264Encoder {
         self.empty_outputs
     }
 
+    /// 驱动垃圾输出的次数（有字节但缺少 Annex-B 起始码）。
+    pub fn garbage_outputs(&self) -> u64 {
+        self.garbage_outputs
+    }
+
     /// 输出类型携带的 SPS/PPS 字节数；为 0 表示驱动没有给出。
     pub fn sequence_header_len(&self) -> usize {
         self.sequence_header.len()
+    }
+
+    /// 当前 CPU 输入缓冲池容量；0 表示每帧新建。
+    pub fn input_buffer_pool(&self) -> usize {
+        self.input_buffer_pool
+    }
+
+    /// 取一块本帧可写的 CPU 输入缓冲。
+    ///
+    /// 池容量为 0 时每帧新建；否则按下标轮转，保证本帧写入的缓冲
+    /// 不是上一帧刚送进异步编码器的那一块。
+    fn next_input_buffer(&mut self) -> Result<IMFMediaBuffer, MfEncoderError> {
+        if self.input_buffer_pool == 0 {
+            let readback = self
+                .readback
+                .as_ref()
+                .ok_or_else(|| MfEncoderError::InvalidConfig("硬件回读器缺失，编码器状态不一致"))?;
+            // SAFETY: 只创建一块与回读输出等长的空内存缓冲，无外部指针。
+            return unsafe { Ok(MFCreateMemoryBuffer(readback.buffer_size())?) };
+        }
+        let pool_len = self.input_buffers.len();
+        if pool_len == 0 {
+            return Err(MfEncoderError::InvalidConfig("硬件 CPU 输入缓冲池为空，编码器状态不一致"));
+        }
+        let index = self.input_buffer_cursor % pool_len;
+        let buffer = self.input_buffers[index].clone();
+        self.input_buffer_cursor = (index + 1) % pool_len;
+        Ok(buffer)
     }
 
     /// 把一张 NV12 纹理送进编码器。
@@ -624,13 +850,7 @@ impl MfH264Encoder {
         // 生产路径：先把 NV12 纹理回读到 CPU，再用普通内存样本送帧。
         // 直接包显存纹理在本机 AMD 驱动上会产出全 0xFF 的无效码流。
         if self.readback.is_some() {
-            let buffer = self
-                .input_buffer
-                .as_ref()
-                .ok_or_else(|| {
-                    MfEncoderError::InvalidConfig("硬件 CPU 输入缓冲缺失，编码器状态不一致")
-                })?
-                .clone();
+            let buffer = self.next_input_buffer()?;
             let readback_start = Instant::now();
             {
                 let readback = self.readback.as_ref().ok_or_else(|| {
@@ -690,6 +910,12 @@ impl MfH264Encoder {
     ) -> Result<bool, MfEncoderError> {
         if !self.needs_input {
             return Ok(false);
+        }
+
+        // 诊断：先确认送进编码器的内存样本本身是否已经是脏数据，
+        // 再决定问题出在回读路径还是编码器。
+        if probe_input_bytes_enabled() {
+            probe_input_buffer(buffer, self.frames_submitted);
         }
 
         // SAFETY: buffer 由调用方持有并在本次调用期间有效；样本只增加引用计数。
@@ -805,13 +1031,26 @@ impl MfH264Encoder {
         // 无论成功还是失败，都要把 ManuallyDrop 里的引用取出来手动释放，
         // 否则 MFT 返回的样本会泄漏。
         let produced = unsafe { ManuallyDrop::take(&mut output[0].pSample) };
+        // 诊断用：dwStatus 的非零位表示驱动「交回了一个不完整/异常的输出」，
+        // 这是判断垃圾样本来源的关键证据，排查结束后可降回 trace。
+        let output_status = output[0].dwStatus;
+        if output_status != 0 {
+            tracing::debug!(
+                frames_submitted = self.frames_submitted,
+                output_status,
+                succeeded = result.is_ok(),
+                "ProcessOutput 返回了非零 dwStatus"
+            );
+        }
         unsafe { ManuallyDrop::drop(&mut output[0].pEvents) };
 
         match result {
             Ok(()) => {
                 if let Some(sample) = produced {
-                    if let Some(packet) = self.packet_from_sample(&sample)? {
-                        packets.push(packet);
+                    match self.packet_from_sample(&sample)? {
+                        PacketOutcome::Packet(packet) => packets.push(packet),
+                        // 空样本与垃圾样本都已在编码器内部计数，这里不再处理。
+                        PacketOutcome::Empty | PacketOutcome::Garbage => {}
                     }
                 }
             }
@@ -835,20 +1074,93 @@ impl MfH264Encoder {
         Ok(())
     }
 
-    /// 把编码器输出的 `IMFSample` 转成一段可发送的 Annex-B 码流。
-    fn packet_from_sample(
-        &mut self,
-        sample: &IMFSample,
-    ) -> Result<Option<EncodedPacket>, MfEncoderError> {
-        let packet = packet_from_sample(sample, &self.sequence_header, self.frame_duration_100ns)?;
-        if packet.is_some() {
-            self.packets_emitted += 1;
-        } else {
-            // 编码器对重复画面可能返回空样本；单独计数，避免和「码流还没出来」混淆。
-            self.empty_outputs += 1;
+    fn packet_from_sample(&mut self, sample: &IMFSample) -> Result<PacketOutcome, MfEncoderError> {
+        let outcome = packet_from_sample(sample, &self.sequence_header, self.frame_duration_100ns)?;
+        match &outcome {
+            PacketOutcome::Packet(_) => self.packets_emitted += 1,
+            // 重复画面被驱动跳过：不是错误，也不产生码流。
+            PacketOutcome::Empty => self.empty_outputs += 1,
+            // 驱动预热期的未初始化样本：上层必须丢弃，不能污染参考帧链。
+            PacketOutcome::Garbage => self.garbage_outputs += 1,
         }
-        Ok(packet)
+        Ok(outcome)
     }
+}
+
+/// 原始输出样本的缓冲形态（TEMP 诊断，随垃圾样本排查结束删除）。
+#[derive(Debug)]
+struct RawSampleInfo {
+    /// 样本里挂载的缓冲个数；0 表示驱动交回的是空样本。
+    buffer_count: u32,
+    /// 是否有任一缓冲可转换成 IMFDXGIBuffer，即结果寄居在 GPU 表面积。
+    dxgi_backed: bool,
+    /// 所有缓冲声明容量的总和，单位字节。
+    max_len: usize,
+    /// 所有缓冲当前已写入长度的总和，单位字节。
+    current_len: usize,
+    /// 第一个可加锁缓冲的前导 0xFF 个数，用于判断是否整块未初始化。
+    leading_ff: usize,
+    /// 第一个可加锁缓冲的前 16 字节，用于肉眼比对 NAL 起始码。
+    head: [u8; RAW_HEAD_BYTES],
+}
+
+impl Default for RawSampleInfo {
+    fn default() -> Self {
+        Self {
+            buffer_count: 0,
+            dxgi_backed: false,
+            max_len: 0,
+            current_len: 0,
+            leading_ff: 0,
+            head: [0u8; RAW_HEAD_BYTES],
+        }
+    }
+}
+
+/// 直接读编码器交回的原始样本，不经过 `ConvertToContiguousBuffer`。
+///
+/// 存在的意义只有一个：把「驱动写坏」和「连续化读空」分开。任何失败都不
+/// 上抛，诊断失败本身不能影响码流判定。
+fn inspect_raw_sample(sample: &IMFSample) -> RawSampleInfo {
+    let mut info = RawSampleInfo::default();
+    // SAFETY: GetBufferCount 只读取样本自身的计数，不涉及外部内存。
+    let Ok(count) = (unsafe { sample.GetBufferCount() }) else {
+        return info;
+    };
+    info.buffer_count = count;
+    for index in 0..count {
+        // SAFETY: index 一定小于样本自报的缓冲数，索引合法。
+        let Ok(raw) = (unsafe { sample.GetBufferByIndex(index) }) else {
+            continue;
+        };
+        if raw.cast::<IMFDXGIBuffer>().is_ok() {
+            info.dxgi_backed = true;
+        }
+        // SAFETY: 两个长度查询只读缓冲自身的元数据。
+        if let Ok(len) = unsafe { raw.GetMaxLength() } {
+            info.max_len += len as usize;
+        }
+        if let Ok(len) = unsafe { raw.GetCurrentLength() } {
+            info.current_len += len as usize;
+        }
+        // DXGI 表面无法 Lock，只有普通内存缓冲能采到内容。
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut lock_max = 0u32;
+        let mut lock_current = 0u32;
+        // SAFETY: 三个输出指针都指向本栈变量；成功后必须在同一缓冲上 Unlock。
+        if unsafe { raw.Lock(&mut ptr, Some(&mut lock_max), Some(&mut lock_current)) }.is_ok() {
+            if !ptr.is_null() && lock_current > 0 {
+                // SAFETY: Lock 保证 [ptr, ptr + lock_current) 在 Unlock 前可读。
+                let bytes = unsafe { std::slice::from_raw_parts(ptr, lock_current as usize) };
+                info.leading_ff = bytes.iter().take_while(|byte| **byte == 0xFF).count();
+                let head_len = bytes.len().min(RAW_HEAD_BYTES);
+                info.head[..head_len].copy_from_slice(&bytes[..head_len]);
+            }
+            // SAFETY: 与上面的 Lock 成对。
+            let _ = unsafe { raw.Unlock() };
+        }
+    }
+    info
 }
 
 /// 把编码器输出的 `IMFSample` 转成一段可发送的 Annex-B 码流。
@@ -860,7 +1172,7 @@ pub(crate) fn packet_from_sample(
     sample: &IMFSample,
     sequence_header: &[u8],
     fallback_duration_100ns: i64,
-) -> Result<Option<EncodedPacket>, MfEncoderError> {
+) -> Result<PacketOutcome, MfEncoderError> {
     // SAFETY: sample 来自编码器输出；缓冲区在 Unlock 前保持有效。
     let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
     let mut data_ptr: *mut u8 = std::ptr::null_mut();
@@ -873,7 +1185,7 @@ pub(crate) fn packet_from_sample(
     if data_ptr.is_null() || current_len == 0 {
         // 空样本没有内容，但仍需解锁。
         unsafe { buffer.Unlock()? };
-        return Ok(None);
+        return Ok(PacketOutcome::Empty);
     }
     // SAFETY: MF 保证 [data_ptr, data_ptr + current_len) 在 Unlock 前可读。
     let data = unsafe { std::slice::from_raw_parts(data_ptr, current_len as usize) }.to_vec();
@@ -897,15 +1209,11 @@ pub(crate) fn packet_from_sample(
         let missing_sps = !contains_nal(&data, NAL_TYPE_SPS);
         let missing_pps = !contains_nal(&data, NAL_TYPE_PPS);
         let mut prefix = Vec::new();
-        if missing_sps {
-            if let Some(sps) = header_sps {
-                prefix.extend_from_slice(&sps);
-            }
+        if missing_sps && let Some(sps) = header_sps {
+            prefix.extend_from_slice(&sps);
         }
-        if missing_pps {
-            if let Some(pps) = header_pps {
-                prefix.extend_from_slice(&pps);
-            }
+        if missing_pps && let Some(pps) = header_pps {
+            prefix.extend_from_slice(&pps);
         }
         if !prefix.is_empty() {
             prefix.extend_from_slice(&data);
@@ -917,16 +1225,48 @@ pub(crate) fn packet_from_sample(
     // 外全是 0xFF）。没有 Annex-B 起始码的数据任何解码器都无法使用，
     // 直接丢弃，避免污染接收端的参考帧链。
     if !has_annex_b_start_code(&data) {
+        // TEMP 诊断：量化垃圾样本的形态（前导 FF 长度、尾部字节、起始码位置）。
+        let leading_ff = data.iter().take_while(|byte| **byte == 0xFF).count();
+        let trailing_ff = data.iter().rev().take_while(|byte| **byte == 0xFF).count();
+        let first_sc = (0..data.len().saturating_sub(2))
+            .find(|index| data[*index] == 0 && data[*index + 1] == 0 && data[*index + 2] == 1);
+        let tail_start = data.len().saturating_sub(16);
+        // 诊断：绕过 ConvertToContiguousBuffer，直接检查编码器交回的原始缓冲。
+        // 原始缓冲本身是 0xFF 说明驱动没写内容；原始缓冲有数据而连续化结果是
+        // 0xFF 说明结果寄居在 GPU 表面上，连续化没有把它下载下来。
+        let raw = inspect_raw_sample(sample);
+        if let Some(dir) = std::env::var_os("SPECTER_DUMP_GARBAGE_DIR") {
+            static DUMP_SEQ: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let seq = DUMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if seq < 4 {
+                let path = std::path::PathBuf::from(dir).join(format!("garbage-{seq}.bin"));
+                let _ = std::fs::write(&path, &data);
+            }
+        }
         tracing::debug!(
             bytes = data.len(),
             keyframe,
+            leading_ff,
+            trailing_ff,
+            first_sc,
+            contiguous_max_len = max_len,
+            contiguous_len = current_len,
+            raw_buffers = raw.buffer_count,
+            raw_dxgi = raw.dxgi_backed,
+            raw_max_len = raw.max_len,
+            raw_len = raw.current_len,
+            raw_leading_ff = raw.leading_ff,
+            raw_head = format_args!("{:02X?}", raw.head),
+            timestamp_100ns,
             head = format_args!("{:02X?}", &data[..data.len().min(24)]),
+            tail = format_args!("{:02X?}", &data[tail_start..]),
             "编码输出缺少 Annex-B 起始码，丢弃该段"
         );
-        return Ok(None);
+        return Ok(PacketOutcome::Garbage);
     }
 
-    Ok(Some(EncodedPacket { data, timestamp_100ns, duration_100ns, keyframe }))
+    Ok(PacketOutcome::Packet(EncodedPacket { data, timestamp_100ns, duration_100ns, keyframe }))
 }
 
 /// 枚举系统中的硬件 H.264 编码器。
@@ -1003,7 +1343,12 @@ fn configure_candidate(
         // SAFETY: attributes 属于当前候选编码器，调用期间保持存活。
         unsafe { attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)? };
     }
-    if let Err(error) = unsafe { attributes.SetUINT32(&MF_LOW_LATENCY, 1) } {
+    // 诊断开关 SPECTER_MF_SKIP_LOWLATENCY=1：同时跳过属性层与 ICodecAPI 层的
+    // 低延迟设置，用于排查 AMD 驱动「低延迟 + 显示远程」组合是否产生空输出样本。
+    let skip_low_latency = std::env::var_os("SPECTER_MF_SKIP_LOWLATENCY").is_some();
+    if skip_low_latency {
+        tracing::warn!(encoder = %encoder_name, "诊断开关生效：跳过 MF_LOW_LATENCY 与低延迟模式");
+    } else if let Err(error) = unsafe { attributes.SetUINT32(&MF_LOW_LATENCY, 1) } {
         // 低延迟只是优化项，驱动不支持时照常工作。
         tracing::debug!(encoder = %encoder_name, %error, "编码器不支持 MF_LOW_LATENCY");
     }
@@ -1023,33 +1368,54 @@ fn configure_candidate(
     // 有些 MFT 会静默忽略不支持的属性。
     log_codec_readback(codec_api.as_ref(), &encoder_name, "类型协商前");
 
+    // 诊断开关 SPECTER_MF_PROFILE：直接钉死 Profile，跳过 High→Main 回退链。
+    // 取值 100 = High，77 = Main；其他值按未设置处理。
+    let forced_profile = std::env::var("SPECTER_MF_PROFILE")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|value| *value == H264_PROFILE_HIGH || *value == H264_PROFILE_MAIN);
     // 先试 High（压缩效率更好），失败回退 Main（兼容性最好）。
     // SAFETY: output_type 与 mft 都由本次配置持有，属性键为 MF 静态 GUID。
-    let high_result = unsafe {
-        output_type
-            .SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_HIGH)
-            .and_then(|()| mft.SetOutputType(0, &output_type, 0))
-    };
-    let profile = match high_result {
-        Ok(()) => H264_PROFILE_HIGH,
-        Err(high_error) => {
-            tracing::debug!(
-                encoder = %encoder_name,
-                %high_error,
-                "High Profile 不被接受，回退 Main Profile"
-            );
-            unsafe {
-                output_type.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN)?;
-                mft.SetOutputType(0, &output_type, 0)?;
+    let profile = if let Some(forced) = forced_profile {
+        unsafe {
+            output_type.SetUINT32(&MF_MT_MPEG2_PROFILE, forced)?;
+            mft.SetOutputType(0, &output_type, 0)?;
+        }
+        tracing::warn!(encoder = %encoder_name, profile = forced, "诊断开关生效：强制 Profile");
+        forced
+    } else {
+        let high_result = unsafe {
+            output_type
+                .SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_HIGH)
+                .and_then(|()| mft.SetOutputType(0, &output_type, 0))
+        };
+        match high_result {
+            Ok(()) => H264_PROFILE_HIGH,
+            Err(high_error) => {
+                tracing::debug!(
+                    encoder = %encoder_name,
+                    %high_error,
+                    "High Profile 不被接受，回退 Main Profile"
+                );
+                unsafe {
+                    output_type.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN)?;
+                    mft.SetOutputType(0, &output_type, 0)?;
+                }
+                H264_PROFILE_MAIN
             }
-            H264_PROFILE_MAIN
         }
     };
 
     // 设备管理器必须在输入类型之前注入；MFT 会持有它的引用。
-    // SAFETY: device_manager 由调用方在编码器生命周期内保活。
-    unsafe {
-        mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, device_manager.as_raw() as usize)?;
+    // 诊断开关 SPECTER_MF_SKIP_D3D_MANAGER=1：本机 AMD 驱动挂载管理器后约一半
+    // 输出样本是未填充的 0xFF 块；输入本身走 CPU 内存，理论上不依赖设备管理器。
+    if std::env::var_os("SPECTER_MF_SKIP_D3D_MANAGER").is_some() {
+        tracing::warn!(encoder = %encoder_name, "诊断开关生效：跳过 MFT_MESSAGE_SET_D3D_MANAGER");
+    } else {
+        // SAFETY: device_manager 由调用方在编码器生命周期内保活。
+        unsafe {
+            mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, device_manager.as_raw() as usize)?;
+        }
     }
 
     let input_type = select_input_type(&mft, &config)?;
@@ -1061,9 +1427,18 @@ fn configure_candidate(
 
     // 输出流信息决定我们要不要自己准备样本缓冲区。
     let stream_info = unsafe { mft.GetOutputStreamInfo(0)? };
-    let output_provides_samples =
+    let driver_provides_samples =
         stream_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
-    let output_buffer_size = stream_info.cbSize;
+    // 诊断开关 SPECTER_MF_FORCE_CLIENT_BUFFER=1：强制由我们自备输出缓冲，
+    // 用于 A/B 验证驱动是否把未初始化的内部样本当成有效输出交回来。
+    let force_client_buffer = std::env::var_os("SPECTER_MF_FORCE_CLIENT_BUFFER").is_some();
+    let output_provides_samples = driver_provides_samples && !force_client_buffer;
+    // 驱动自带样本时 cbSize 为 0；自备缓冲区必须给一个足够大的上限。
+    // H.264 单帧不可能超过原始 NV12 帧大小，用它兜底。
+    let fallback_buffer_size =
+        ((config.width as u64) * (config.height as u64) * 3 / 2).min(u32::MAX as u64) as u32;
+    let output_buffer_size =
+        if stream_info.cbSize != 0 { stream_info.cbSize } else { fallback_buffer_size };
 
     tracing::debug!(
         encoder = %encoder_name,
@@ -1205,10 +1580,19 @@ fn apply_codec_options(
         "平均码率",
     );
     // 编码速度档位：屏幕共享取最快档，把算力从画质挪到帧率。
+    // 诊断开关 SPECTER_MF_QVS 可覆盖为任意 0..=100 的档位。
+    let quality_vs_speed = std::env::var("SPECTER_MF_QVS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|value| *value <= 100)
+        .unwrap_or(QUALITY_VS_SPEED_FASTEST);
+    if quality_vs_speed != QUALITY_VS_SPEED_FASTEST {
+        tracing::warn!(encoder = %encoder_name, quality_vs_speed, "诊断开关生效：覆盖编码速度档位");
+    }
     set_codec_u32(
         api,
         &CODECAPI_AVEncCommonQualityVsSpeed,
-        QUALITY_VS_SPEED_FASTEST,
+        quality_vs_speed,
         encoder_name,
         "编码速度档位",
     );
@@ -1218,15 +1602,24 @@ fn apply_codec_options(
     if let Err(error) = unsafe { api.SetValue(&CODECAPI_AVEncCommonRealTime, &real_time) } {
         tracing::debug!(encoder = %encoder_name, %error, "编码器不支持实时模式，继续");
     }
-    set_codec_u32(api, &CODECAPI_AVLowLatencyMode, 1, encoder_name, "低延迟模式");
+    let skip_low_latency = std::env::var_os("SPECTER_MF_SKIP_LOWLATENCY").is_some();
+    if !skip_low_latency {
+        set_codec_u32(api, &CODECAPI_AVLowLatencyMode, 1, encoder_name, "低延迟模式");
+    }
     set_codec_u32(api, &CODECAPI_AVEncMPVGOPSize, DEFAULT_GOP_SIZE, encoder_name, "GOP 上限");
-    set_codec_u32(
-        api,
-        &CODECAPI_AVScenarioInfo,
-        SCENARIO_DISPLAY_REMOTING,
-        encoder_name,
-        "显示远程场景",
-    );
+    // 默认不写 AVScenarioInfo：见 SCENARIO_DISPLAY_REMOTING 的注释，
+    // AMD 驱动在该场景标记下会对真实抓屏输入交出未填充的输出样本。
+    // SPECTER_MF_SCENARIO=1 可重新打开，用于对其他驱动做对照测试。
+    if scenario_info_enabled(std::env::var_os("SPECTER_MF_SCENARIO").as_deref()) {
+        tracing::warn!(encoder = %encoder_name, "诊断开关生效：写入 AVScenarioInfo(显示远程)");
+        set_codec_u32(
+            api,
+            &CODECAPI_AVScenarioInfo,
+            SCENARIO_DISPLAY_REMOTING,
+            encoder_name,
+            "显示远程场景",
+        );
+    }
     set_codec_u32(api, &CODECAPI_AVEncMPVDefaultBPictureCount, 0, encoder_name, "B 帧数量");
 
     // CABAC 在部分驱动里只接受 VT_BOOL，用 UI4 会被拒绝。
@@ -1239,6 +1632,15 @@ fn apply_codec_options(
             "编码器不支持 CABAC 开关，继续"
         );
     }
+}
+
+/// 是否把 `AVScenarioInfo` 写成「显示远程」。
+///
+/// 默认关闭：AMD 驱动在该场景标记下会对真实抓屏输入交出未填充的输出样本
+/// （实测 RX580 3440x1440 只剩 6.4 fps 且大量 0xFF 垃圾帧）。只有显式
+/// 设置 `SPECTER_MF_SCENARIO` 才打开，用于对其他驱动做对照测试。
+fn scenario_info_enabled(raw: Option<&std::ffi::OsStr>) -> bool {
+    raw.is_some()
 }
 
 /// 设置一个 UI4 类型的 ICodecAPI 参数；失败只记 debug 日志。
@@ -1523,6 +1925,15 @@ mod tests {
         let (sps, pps) = extract_parameter_sets(&stream);
         assert_eq!(sps.as_deref(), Some(&[0u8, 0, 0, 1, 0x67, 0x11][..]));
         assert_eq!(pps.as_deref(), Some(&[0u8, 0, 1, 0x68, 0x22][..]));
+    }
+
+    #[test]
+    fn scenario_info_is_off_by_default() {
+        use std::ffi::OsStr;
+        // 默认路径绝不能写 AVScenarioInfo：这是 RX580 垃圾帧的直接诱因。
+        assert!(!scenario_info_enabled(None));
+        // 只有显式打开诊断开关才写，供其他驱动做对照测试。
+        assert!(scenario_info_enabled(Some(OsStr::new("1"))));
     }
 
     #[test]
