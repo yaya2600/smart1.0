@@ -6,14 +6,14 @@
 use red_cell_common::operator::{BuildPayloadRequestInfo, Message};
 use crate::payload_builder::ecdh::ecdh_pub_key_for_archon_build;
 use crate::websocket::events::{build_payload_message_event, build_payload_response_event, format_diagnostic};
-use crate::{Database, EventBus, ListenerManager, PayloadBuildError, PayloadBuilderService, authorize_listener_access};
+use crate::{Database, EventBus, ListenerManager, PayloadBuildError, PayloadBuilderService};
 
 pub(super) async fn handle_build_payload_request(
     listeners: &ListenerManager,
     payload_builder: &PayloadBuilderService,
     events: &EventBus,
     database: &Database,
-    session: &crate::OperatorSession,
+    session: &crate::websocket::LocalOperator,
     message: Message<BuildPayloadRequestInfo>,
 ) {
     let actor = session.username.clone();
@@ -22,11 +22,6 @@ pub(super) async fn handle_build_payload_request(
     let payload_builder = payload_builder.clone();
     let database = database.clone();
     let listener_name = message.info.listener.clone();
-
-    if let Err(error) = authorize_listener_access(&database, &actor, &listener_name).await {
-        events.broadcast(build_payload_message_event(&actor, "Error", &error.to_string()));
-        return;
-    }
 
     tokio::spawn(async move {
         let summary = match listeners.summary(&listener_name).await {

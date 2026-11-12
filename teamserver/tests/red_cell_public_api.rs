@@ -1,24 +1,23 @@
-mod common;
+//! Public-surface smoke tests for the single-user SmartLink teamserver.
+//!
+//! 单机单用户模型下不再有操作员登录、RBAC 与 API key；本文件只验证
+//! 仓库根导出的构建与路由入口仍然可用：最小状态能装配、REST 发现端点
+//! 与 agent 列表可访问、`/havoc` WebSocket 一连上就推送本机操作员快照。
 
-use std::time::Duration;
+mod common;
 
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use futures_util::StreamExt;
 use red_cell::{
-    AgentRegistry, ApiRuntime, AuthService, Database, EventBus,
-    ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
-    ShutdownController, SocketRelayManager, TeamserverState, build_router, hash_password_sha3,
+    AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, OperatorConnectionManager,
+    PayloadBuilderService, ShutdownController, SocketRelayManager, TeamserverState, build_router,
 };
 use red_cell_common::config::Profile;
-use red_cell_common::crypto::hash_password_sha3 as sha3;
-use red_cell_common::operator::{EventCode, LoginInfo, Message, MessageHead, OperatorMessage};
-use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::Message as ClientMessage;
 use tower::ServiceExt;
 
+/// 最小可用 profile：只有监听地址与 Demon 段，无操作员账号、无 API 段。
 fn test_profile() -> Profile {
     Profile::parse(
         r#"
@@ -27,65 +26,23 @@ fn test_profile() -> Profile {
           Port = 40056
         }
 
-        Operators {
-          user "operator" {
-            Password = "password1234"
-            Role = "Operator"
-          }
-        }
-
         Demon {}
         "#,
     )
     .expect("test profile should parse")
 }
 
-/// Profile that includes an API section with a valid key so REST endpoints can
-/// be exercised through `build_router`.
-fn test_profile_with_api() -> Profile {
-    Profile::parse(
-        r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "operator" {
-            Password = "password1234"
-            Role = "Operator"
-          }
-        }
-
-        Api {
-          RateLimitPerMinute = 120
-
-          key "test-key" {
-            Value = "test-api-secret"
-            Role  = "Admin"
-          }
-        }
-
-        Demon {}
-        "#,
-    )
-    .expect("test profile with API should parse")
-}
-
-#[tokio::test]
-async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
-    let profile = test_profile();
+/// 从 profile 装配一个完整的 `TeamserverState`（内存数据库，无真实输出）。
+async fn build_state(profile: Profile) -> TeamserverState {
     let database =
         Database::connect_in_memory().await.expect("in-memory database should initialize");
     let agent_registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(8);
     let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
-    let shutdown = ShutdownController::new();
-    let state = TeamserverState {
+    TeamserverState {
         profile: profile.clone(),
         profile_path: "test.yaotl".to_owned(),
         database: database.clone(),
-        auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
         api: ApiRuntime::from_profile(&profile).expect("rng should work in tests"),
         events: events.clone(),
         connections: OperatorConnectionManager::new(),
@@ -93,14 +50,35 @@ async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
         listeners: ListenerManager::new(database, agent_registry, events, sockets.clone()),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        login_rate_limiter: LoginRateLimiter::new(),
-        shutdown: shutdown.clone(),
+        shutdown: ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         session_ws_max_message_size: None,
         upload_sessions: red_cell::UploadSessionStore::new(),
-    };
+    }
+}
+
+/// 在随机端口上起一个完整 router（REST + `/havoc` WebSocket）。
+async fn spawn_full_router_server(profile: Profile) -> std::net::SocketAddr {
+    let state = build_state(profile).await;
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind should succeed");
+    let addr = tcp.local_addr().expect("local_addr should succeed");
+    tokio::spawn(async move {
+        let app = build_router(state);
+        let _ = axum::serve(tcp, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await;
+    });
+    addr
+}
+
+#[tokio::test]
+async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
+    let shutdown = ShutdownController::new();
+    let state = build_state(test_profile()).await;
+    // 用调用方自己的停机句柄替换，方便断言状态未变。
+    let mut state = state;
+    state.shutdown = shutdown.clone();
 
     let response = build_router(state)
         .oneshot(
@@ -117,65 +95,11 @@ async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
             .is_empty()
     );
     assert!(!shutdown.is_shutting_down());
-    assert_eq!(
-        hash_password_sha3("password1234"),
-        "2f7d3e77d0786c5d305c0afadd4c1a2a6869a3210956c963ad2420c52e797022"
-    );
 }
-
-// ---------------------------------------------------------------------------
-// Helper: build TeamserverState from a profile
-// ---------------------------------------------------------------------------
-
-async fn build_state(profile: Profile) -> TeamserverState {
-    let database =
-        Database::connect_in_memory().await.expect("in-memory database should initialize");
-    let agent_registry = AgentRegistry::new(database.clone());
-    let events = EventBus::new(8);
-    let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
-    TeamserverState {
-        profile: profile.clone(),
-        profile_path: "test.yaotl".to_owned(),
-        database: database.clone(),
-        auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
-        api: ApiRuntime::from_profile(&profile).expect("rng should work in tests"),
-        events: events.clone(),
-        connections: OperatorConnectionManager::new(),
-        agent_registry: agent_registry.clone(),
-        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone()),
-        payload_builder: PayloadBuilderService::disabled_for_tests(),
-        sockets,
-        login_rate_limiter: LoginRateLimiter::new(),
-        shutdown: ShutdownController::new(),
-        started_at: std::time::Instant::now(),
-        metrics: red_cell::metrics::standalone_metrics_handle(),
-        corpus_dir: None,
-        upload_sessions: red_cell::UploadSessionStore::new(),
-        session_ws_max_message_size: None,
-    }
-}
-
-/// Spawn a teamserver using `build_router` (the full router including REST API
-/// and `/havoc` WebSocket) on a random port and return the socket address.
-async fn spawn_full_router_server(profile: Profile) -> std::net::SocketAddr {
-    let state = build_state(profile).await;
-    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind should succeed");
-    let addr = tcp.local_addr().expect("local_addr should succeed");
-    tokio::spawn(async move {
-        let app = build_router(state);
-        let _ = axum::serve(tcp, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .await;
-    });
-    addr
-}
-
-// ---------------------------------------------------------------------------
-// REST API tests through build_router
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn rest_api_discovery_endpoint_responds_through_build_router() {
-    let state = build_state(test_profile_with_api()).await;
+    let state = build_state(test_profile()).await;
     let response = build_router(state)
         .oneshot(
             Request::builder().uri("/api/v1").body(Body::empty()).expect("request should build"),
@@ -188,39 +112,19 @@ async fn rest_api_discovery_endpoint_responds_through_build_router() {
         to_bytes(response.into_body(), usize::MAX).await.expect("response body should be readable");
     let json: serde_json::Value =
         serde_json::from_slice(&body).expect("response should be valid JSON");
-    assert_eq!(json["enabled"], true);
-    assert_eq!(json["authentication_header"], "x-api-key");
+    assert!(json["version"].is_string(), "expected version field, got {json}");
+    assert_eq!(json["prefix"], "/api/v1");
+    assert!(json["openapi_path"].is_string(), "expected openapi_path field, got {json}");
+    assert!(json["documentation_path"].is_string(), "expected documentation_path, got {json}");
 }
 
 #[tokio::test]
-async fn rest_api_agents_rejects_missing_api_key_through_build_router() {
-    let state = build_state(test_profile_with_api()).await;
+async fn rest_api_agents_returns_ok_for_local_caller() {
+    let state = build_state(test_profile()).await;
     let response = build_router(state)
         .oneshot(
             Request::builder()
                 .uri("/api/v1/agents")
-                .body(Body::empty())
-                .expect("request should build"),
-        )
-        .await
-        .expect("router should respond");
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let body =
-        to_bytes(response.into_body(), usize::MAX).await.expect("response body should be readable");
-    let json: serde_json::Value =
-        serde_json::from_slice(&body).expect("response should be valid JSON");
-    assert_eq!(json["error"]["code"], "missing_api_key");
-}
-
-#[tokio::test]
-async fn rest_api_agents_accepts_valid_api_key_through_build_router() {
-    let state = build_state(test_profile_with_api()).await;
-    let response = build_router(state)
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/agents")
-                .header("x-api-key", "test-api-secret")
                 .body(Body::empty())
                 .expect("request should build"),
         )
@@ -236,133 +140,18 @@ async fn rest_api_agents_accepts_valid_api_key_through_build_router() {
 }
 
 #[tokio::test]
-async fn rest_api_rejects_invalid_api_key_through_build_router() {
-    let state = build_state(test_profile_with_api()).await;
-    let response = build_router(state)
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/agents")
-                .header("x-api-key", "wrong-key")
-                .body(Body::empty())
-                .expect("request should build"),
-        )
-        .await
-        .expect("router should respond");
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let body =
-        to_bytes(response.into_body(), usize::MAX).await.expect("response body should be readable");
-    let json: serde_json::Value =
-        serde_json::from_slice(&body).expect("response should be valid JSON");
-    assert_eq!(json["error"]["code"], "invalid_api_key");
-}
-
-// ---------------------------------------------------------------------------
-// WebSocket login tests through build_router (/havoc)
-// ---------------------------------------------------------------------------
-
-/// Helper: build and send a login message over WebSocket.
-async fn send_login(
-    socket: &mut common::WsSession,
-    username: &str,
-    password: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let payload = serde_json::to_string(&OperatorMessage::Login(Message {
-        head: MessageHead {
-            event: EventCode::InitConnection,
-            user: username.to_owned(),
-            timestamp: String::new(),
-            one_time: String::new(),
-        },
-        info: LoginInfo { user: username.to_owned(), password: sha3(password) },
-    }))?;
-    socket.send_text(payload).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn websocket_login_succeeds_with_valid_credentials_via_build_router() {
+async fn websocket_snapshot_reports_local_operator_via_build_router() {
     let addr = spawn_full_router_server(test_profile()).await;
-    let (raw_socket_, response) = tokio_tungstenite::connect_async(format!("ws://{addr}/havoc"))
+    let (raw_socket, response) = tokio_tungstenite::connect_async(format!("ws://{addr}/havoc"))
         .await
         .expect("WebSocket handshake should succeed");
-    let mut socket = common::WsSession::new(raw_socket_);
+    let mut socket = common::WsSession::new(raw_socket);
 
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
 
-    send_login(&mut socket, "operator", "password1234")
-        .await
-        .expect("sending login should succeed");
-
-    let msg =
-        common::read_operator_message(&mut socket).await.expect("should receive login response");
-    assert!(
-        matches!(msg, OperatorMessage::InitConnectionSuccess(_)),
-        "expected InitConnectionSuccess, got {msg:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn websocket_login_rejected_with_wrong_password_via_build_router() {
-    let addr = spawn_full_router_server(test_profile()).await;
-    let (raw_socket_, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/havoc"))
-        .await
-        .expect("WebSocket handshake should succeed");
-    let mut socket = common::WsSession::new(raw_socket_);
-
-    send_login(&mut socket, "operator", "wrong-password")
-        .await
-        .expect("sending login should succeed");
-
-    // The server should respond with an error and close the connection.
-    // Allow generous timeout for Argon2id password verification.
-    let msg = timeout(Duration::from_secs(30), socket.socket.next()).await;
-    match msg {
-        Ok(Some(Ok(ClientMessage::Text(text)))) => {
-            let parsed: OperatorMessage =
-                serde_json::from_str(&text).expect("response should be valid OperatorMessage");
-            assert!(
-                matches!(parsed, OperatorMessage::InitConnectionError(_)),
-                "expected InitConnectionError for wrong password, got {parsed:?}"
-            );
-        }
-        Ok(Some(Ok(ClientMessage::Close(_)))) => {
-            // Server closed connection without sending an error frame — acceptable
-            // rejection behavior.
-        }
-        other => {
-            panic!("expected error message or close frame for wrong password, got {other:?}");
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn websocket_login_rejected_for_nonexistent_user_via_build_router() {
-    let addr = spawn_full_router_server(test_profile()).await;
-    let (raw_socket_, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/havoc"))
-        .await
-        .expect("WebSocket handshake should succeed");
-    let mut socket = common::WsSession::new(raw_socket_);
-
-    send_login(&mut socket, "nonexistent", "password1234")
-        .await
-        .expect("sending login should succeed");
-
-    let msg = timeout(Duration::from_secs(30), socket.socket.next()).await;
-    match msg {
-        Ok(Some(Ok(ClientMessage::Text(text)))) => {
-            let parsed: OperatorMessage =
-                serde_json::from_str(&text).expect("response should be valid OperatorMessage");
-            assert!(
-                matches!(parsed, OperatorMessage::InitConnectionError(_)),
-                "expected InitConnectionError for nonexistent user, got {parsed:?}"
-            );
-        }
-        Ok(Some(Ok(ClientMessage::Close(_)))) => {
-            // Closed without error frame — acceptable.
-        }
-        other => {
-            panic!("expected error message or close frame for nonexistent user, got {other:?}");
-        }
-    }
+    // 单机单用户：连接建立后无需登录，首帧即操作员快照。
+    let operators =
+        common::read_operator_snapshot(&mut socket).await.expect("should receive operator snapshot");
+    assert_eq!(operators.len(), 1, "single-user server should expose exactly one operator");
+    assert_eq!(operators[0].username, "local");
 }

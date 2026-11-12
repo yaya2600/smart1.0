@@ -157,7 +157,7 @@ mod tests {
         ApiPermissionGuard::from_identity_for_test(ApiIdentity {
             key_id: "test-key".into(),
             role: OperatorRole::Admin,
-            auth_method: AuthMethod::ApiKey,
+            auth_method: AuthMethod::Local,
         })
     }
 

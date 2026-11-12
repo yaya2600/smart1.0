@@ -9,7 +9,7 @@ use crate::EventBus;
 /// 审计与 webhook 投递已随审计层移除（D29），此处理器只负责广播。
 pub(super) async fn handle_chat_message(
     events: &EventBus,
-    session: &crate::OperatorSession,
+    session: &crate::websocket::LocalOperator,
     message: Message<FlatInfo>,
 ) {
     let text = flat_info_string(&message.info, &["Message", "Text"]).unwrap_or_default();

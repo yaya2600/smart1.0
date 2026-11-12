@@ -16,7 +16,6 @@ use crate::websocket::{AgentCommandError, execute_agent_task};
 
 use crate::api::{TaskAgentApiAccess, next_task_id, parse_api_agent_id};
 
-use super::access::authorize_agent_access;
 use super::{AgentApiError, AgentDeregisteredResponse, AgentTaskQueuedResponse};
 
 /// Query parameters for `DELETE /agents/{id}`.
@@ -58,7 +57,6 @@ pub(crate) async fn kill_agent(
     Query(params): Query<DeleteAgentQuery>,
 ) -> Result<Response, AgentApiError> {
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent_access(&state, &identity.key_id, agent_id).await?;
 
     if params.deregister_only {
         return deregister_agent(&state, agent_id).await;
@@ -161,7 +159,6 @@ pub(crate) async fn queue_agent_task(
     Json(mut task): Json<AgentTaskInfo>,
 ) -> Result<(StatusCode, Json<AgentTaskQueuedResponse>), AgentApiError> {
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent_access(&state, &identity.key_id, agent_id).await?;
     let canonical_id = format!("{agent_id:08X}");
 
     if !task.demon_id.is_empty() && !task.demon_id.eq_ignore_ascii_case(&canonical_id) {

@@ -1,28 +1,34 @@
+//! REST API 测试基座。
+//!
+//! 单机单用户模式没有 API key、速率限制与操作员表：路由直接接受本机请求，
+//! 身份固定为本地管理员，因此这里只负责搭出一个可用的内存态 teamserver。
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use axum::response::Response;
 use serde_json::Value;
-use tower::ServiceExt;
 use zeroize::Zeroizing;
 
 use red_cell_common::AgentRecord;
-use red_cell_common::config::{OperatorRole, Profile};
+use red_cell_common::config::Profile;
 
 use crate::api::api_routes;
-use crate::api::auth::{API_KEY_HEADER, ApiRuntime};
+use crate::api::auth::ApiRuntime;
 use crate::app::TeamserverState;
-use crate::{AgentRegistry, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager, SessionPolicy, SocketRelayManager};
+use crate::{
+    AgentRegistry, Database, EventBus, ListenerManager, OperatorConnectionManager,
+    SocketRelayManager,
+};
 
-pub(super) async fn test_router(api_key: Option<(u32, &str, &str, OperatorRole)>) -> Router {
-    test_router_with_registry(api_key).await.0
+/// 构造一个只处理 API 请求的路由（不关心代理注册表）。
+pub(super) async fn test_router() -> Router {
+    test_router_with_registry().await.0
 }
 
-pub(super) async fn test_router_with_database(
-    database: Database,
-    api_key: Option<(u32, &str, &str, OperatorRole)>,
-) -> (Router, AgentRegistry, AuthService) {
-    let profile = test_profile(api_key);
+/// 构造绑定指定数据库的路由，并返回共享的代理注册表。
+pub(super) async fn test_router_from_database(database: Database) -> (Router, AgentRegistry) {
+    let profile = test_profile();
     let agent_registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
@@ -35,14 +41,12 @@ pub(super) async fn test_router_with_database(
     .with_demon_allow_legacy_ctr(true);
 
     let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
-    let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
 
     (
-        api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
-            profile: profile.clone(),
+        api_routes(api.clone()).with_state(TeamserverState {
+            profile,
             profile_path: "test.yaotl".to_owned(),
             database,
-            auth: auth.clone(),
             api,
             events,
             connections: OperatorConnectionManager::new(),
@@ -50,7 +54,6 @@ pub(super) async fn test_router_with_database(
             listeners,
             payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
             sockets,
-                        login_rate_limiter: crate::LoginRateLimiter::new(),
             shutdown: crate::ShutdownController::new(),
             started_at: std::time::Instant::now(),
             metrics: crate::metrics::standalone_metrics_handle(),
@@ -59,66 +62,19 @@ pub(super) async fn test_router_with_database(
             session_ws_max_message_size: None,
         }),
         agent_registry,
-        auth,
     )
 }
 
-/// Like [`test_router_with_registry`] but installs an explicit session expiry policy.
-///
-/// `with_session_policy` is a consuming builder, so a router built by the other
-/// helpers can never have its policy changed afterwards. Tests that must observe
-/// an expired token (short TTL) or a session that never expires (no idle timeout)
-/// need this variant, otherwise every issued token would inherit the 24h/30min
-/// default policy of [`test_profile`].
-pub(super) async fn test_router_with_session_policy(
-    api_key: Option<(u32, &str, &str, OperatorRole)>,
-    policy: SessionPolicy,
-) -> (Router, AgentRegistry, AuthService) {
+/// 构造一个内存数据库路由，并返回共享的代理注册表。
+pub(super) async fn test_router_with_registry() -> (Router, AgentRegistry) {
     let database = Database::connect_in_memory().await.expect("database");
-    let profile = test_profile(api_key);
-    let agent_registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
-    let listeners = ListenerManager::new(
-        database.clone(),
-        agent_registry.clone(),
-        events.clone(),
-        sockets.clone(),
-    )
-    .with_demon_allow_legacy_ctr(true);
-
-    let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
-    let auth = AuthService::from_profile_with_database(&profile, &database)
-        .await
-        .expect("auth")
-        .with_session_policy(policy);
-
-    (
-        api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
-            profile: profile.clone(),
-            profile_path: "test.yaotl".to_owned(),
-            database,
-            auth: auth.clone(),
-            api,
-            events,
-            connections: OperatorConnectionManager::new(),
-            agent_registry: agent_registry.clone(),
-            listeners,
-            payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
-            sockets,
-                        login_rate_limiter: crate::LoginRateLimiter::new(),
-            shutdown: crate::ShutdownController::new(),
-            started_at: std::time::Instant::now(),
-            metrics: crate::metrics::standalone_metrics_handle(),
-            corpus_dir: None,
-            upload_sessions: crate::UploadSessionStore::new(),
-            session_ws_max_message_size: None,
-        }),
-        agent_registry,
-        auth,
-    )
+    test_router_from_database(database).await
 }
 
+/// 用指定 profile 搭路由；调用方自行准备数据库。
+///
+/// 目前测试面统一走 `test_router_from_database`，这里保留给需要自定义 profile 的用例。
+#[allow(dead_code)]
 pub(super) async fn build_router_from_profile(profile: Profile, database: Database) -> Router {
     let agent_registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
@@ -132,13 +88,11 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
     .with_demon_allow_legacy_ctr(true);
 
     let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
-    let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
 
-    api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
-        profile: profile.clone(),
+    api_routes(api.clone()).with_state(TeamserverState {
+        profile,
         profile_path: "test.yaotl".to_owned(),
         database,
-        auth,
         api,
         events,
         connections: OperatorConnectionManager::new(),
@@ -146,7 +100,6 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
         listeners,
         payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
         sockets,
-                login_rate_limiter: crate::LoginRateLimiter::new(),
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),
@@ -156,101 +109,28 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
     })
 }
 
-pub(super) async fn test_router_with_registry(
-    api_key: Option<(u32, &str, &str, OperatorRole)>,
-) -> (Router, AgentRegistry, AuthService) {
-    let database = Database::connect_in_memory().await.expect("database");
-    test_router_with_database(database, api_key).await
-}
-
-/// Like [`test_router_with_registry`] but also returns the shared
-/// [`OperatorConnectionManager`] so tests can pre-populate connected operators.
-pub(super) async fn test_router_with_connections(
-    api_key: Option<(u32, &str, &str, OperatorRole)>,
-) -> (Router, AgentRegistry, AuthService, OperatorConnectionManager) {
-    let database = Database::connect_in_memory().await.expect("database");
-    let profile = test_profile(api_key);
-    let agent_registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
-    let listeners = ListenerManager::new(
-        database.clone(),
-        agent_registry.clone(),
-        events.clone(),
-        sockets.clone(),
-    )
-    .with_demon_allow_legacy_ctr(true);
-
-    let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
-    let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
-    let connections = OperatorConnectionManager::new();
-
-    let router =
-        api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
-            profile: profile.clone(),
-            profile_path: "test.yaotl".to_owned(),
-            database,
-            auth: auth.clone(),
-            api,
-            events,
-            connections: connections.clone(),
-            agent_registry: agent_registry.clone(),
-            listeners,
-            payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
-            sockets,
-                        login_rate_limiter: crate::LoginRateLimiter::new(),
-            shutdown: crate::ShutdownController::new(),
-            started_at: std::time::Instant::now(),
-            metrics: crate::metrics::standalone_metrics_handle(),
-            corpus_dir: None,
-            upload_sessions: crate::UploadSessionStore::new(),
-            session_ws_max_message_size: None,
-        });
-
-    (router, agent_registry, auth, connections)
-}
-
-pub(super) fn test_profile(api_key: Option<(u32, &str, &str, OperatorRole)>) -> Profile {
-    let api_block = api_key.map_or_else(String::new, |(limit, name, value, role)| {
-        format!(
-            r#"
-                Api {{
-                  RateLimitPerMinute = {limit}
-                  key "{name}" {{
-                    Value = "{value}"
-                    Role = "{role:?}"
-                  }}
-                }}
-                "#
-        )
-    });
-
-    Profile::parse(&format!(
+/// 最小可解析 profile：只有监听地址与 Demon 段。
+pub(super) fn test_profile() -> Profile {
+    Profile::parse(
         r#"
-            Teamserver {{
+            Teamserver {
               Host = "127.0.0.1"
               Port = 40056
-            }}
+            }
 
-            Operators {{
-              user "Neo" {{
-                Password = "password1234"
-              }}
-            }}
-
-            {api_block}
-
-            Demon {{}}
-            "#
-    ))
+            Demon {}
+            "#,
+    )
     .expect("profile")
 }
 
+/// 读取响应体并按 JSON 解析。
 pub(super) async fn read_json(response: Response) -> Value {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("response body bytes");
     serde_json::from_slice(&bytes).expect("json body")
 }
 
+/// 构造一条可注册进代理表的样例记录。
 pub(super) fn sample_agent(agent_id: u32) -> AgentRecord {
     AgentRecord {
         agent_id,
@@ -258,13 +138,13 @@ pub(super) fn sample_agent(agent_id: u32) -> AgentRecord {
         reason: "http".to_owned(),
         note: String::new(),
         encryption: red_cell_common::AgentEncryptionInfo {
-            aes_key: Zeroizing::new(vec![0u8; 32]),
-            aes_iv: Zeroizing::new(vec![0u8; 16]),
+            aes_key: Zeroizing::new(vec![0x11; 32]),
+            aes_iv: Zeroizing::new(vec![0x22; 16]),
             monotonic_ctr: false,
         },
-        hostname: "workstation".to_owned(),
-        username: "neo".to_owned(),
-        domain_name: "LAB".to_owned(),
+        hostname: "wkstn-01".to_owned(),
+        username: "operator".to_owned(),
+        domain_name: "REDCELL".to_owned(),
         external_ip: "203.0.113.10".to_owned(),
         internal_ip: "10.0.0.10".to_owned(),
         process_name: "demon.exe".to_owned(),
@@ -311,48 +191,22 @@ pub(super) fn free_tcp_port() -> u16 {
     sock.local_addr().expect("failed to read local addr").port()
 }
 
-pub(super) fn create_listener_request(body: &str, api_key: &str) -> Request<Body> {
+pub(super) fn create_listener_request(body: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/listeners")
-        .header(API_KEY_HEADER, api_key)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .expect("request")
-}
-
-pub(super) async fn create_runtime_operator(
-    app: &Router,
-    api_key: &str,
-    username: &str,
-    password: &str,
-    role: &str,
-) -> Response {
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/operators")
-                .header(API_KEY_HEADER, api_key)
-                .header("content-type", "application/json")
-                .body(Body::from(format!(
-                    r#"{{"username":"{username}","password":"{password}","role":"{role}"}}"#
-                )))
-                .expect("request"),
-        )
-        .await
-        .expect("response")
 }
 
 /// 构造一个绑定了内存数据库的 AI 路由，专供 `/ai/memory` 一类需要落库的测试使用。
 ///
 /// 其它 helper 走 `ApiRuntime::from_profile`，AI 运行时拿不到记忆库，记忆接口会
 /// 一律返回 503；这里改用 `from_profile_with_database`，让读写真正落到 SQLite。
-pub(super) async fn test_router_with_ai_database(
-    api_key: Option<(u32, &str, &str, OperatorRole)>,
-) -> (Router, Database) {
+pub(super) async fn test_router_with_ai_database() -> (Router, Database) {
     let database = Database::connect_in_memory().await.expect("database");
-    let profile = test_profile(api_key);
+    let profile = test_profile();
     let agent_registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
@@ -366,22 +220,19 @@ pub(super) async fn test_router_with_ai_database(
 
     // 关键差异：绑定数据库后，AI 运行时才会建好 chat / knowledge / memory / run 四个库。
     let api = ApiRuntime::from_profile_with_database(&profile, Some(&database)).expect("api");
-    let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
 
     (
-        api_routes(api.clone().with_auth_service(auth.clone())).with_state(TeamserverState {
-            profile: profile.clone(),
+        api_routes(api.clone()).with_state(TeamserverState {
+            profile,
             profile_path: "test.yaotl".to_owned(),
             database: database.clone(),
-            auth: auth.clone(),
             api,
             events,
             connections: OperatorConnectionManager::new(),
-            agent_registry: agent_registry.clone(),
+            agent_registry,
             listeners,
             payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
             sockets,
-                        login_rate_limiter: crate::LoginRateLimiter::new(),
             shutdown: crate::ShutdownController::new(),
             started_at: std::time::Instant::now(),
             metrics: crate::metrics::standalone_metrics_handle(),

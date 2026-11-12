@@ -51,6 +51,9 @@ pub(super) async fn read_socks_connect_request(
     }
 
     if command != SOCKS_COMMAND_CONNECT {
+        // 先把请求尾部读干净再写拒绝应答：Windows 内核在套接字仍有未读数据时
+        // 关闭连接会发 RST，可能把刚写入的应答一起丢掉，客户端只看到连接重置。
+        drain_rejected_request_tail(stream, atyp).await;
         stream
             .write_all(&[
                 SOCKS_VERSION,
@@ -65,6 +68,8 @@ pub(super) async fn read_socks_connect_request(
                 0,
             ])
             .await?;
+        // 半关闭写端，让客户端先读完应答再收到 EOF，而不是被 RST 打断。
+        let _ = stream.shutdown().await;
         return Err(io::Error::new(io::ErrorKind::Unsupported, "SOCKS command not supported"));
     }
 
@@ -115,6 +120,38 @@ pub(super) async fn send_socks_connect_reply(
 
     let mut writer = writer.lock().await;
     let _ = writer.write_all(&response).await;
+}
+
+/// 拒绝非 CONNECT 命令前，等待请求尾部到齐的最长时间。
+/// 取值 500 ms：正常客户端在同一段 TCP 里已发完地址和端口，瞬时即可读齐；
+/// 半开或恶意客户端不应拖住拒绝路径。
+const REJECT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// 读取被拒绝请求的地址与端口字段后丢弃，仅为排空接收缓冲区。
+/// 读取失败或超时都直接放过——这只是为了优雅关闭，不影响拒绝结果。
+async fn drain_rejected_request_tail(stream: &mut TcpStream, atyp: u8) {
+    let drain = async {
+        match atyp {
+            SOCKS_ATYP_IPV4 => {
+                read_exact_vec(stream, 4).await?;
+            }
+            SOCKS_ATYP_IPV6 => {
+                read_exact_vec(stream, 16).await?;
+            }
+            SOCKS_ATYP_DOMAIN => {
+                let len = usize::from(read_u8(stream).await?);
+                read_exact_vec(stream, len).await?;
+            }
+            _ => return Ok::<(), io::Error>(()),
+        }
+        let mut port_bytes = [0_u8; 2];
+        stream.read_exact(&mut port_bytes).await?;
+        Ok(())
+    };
+
+    if tokio::time::timeout(REJECT_DRAIN_TIMEOUT, drain).await.is_err() {
+        warn!("draining rejected SOCKS request tail timed out");
+    }
 }
 
 async fn read_u8(stream: &mut TcpStream) -> Result<u8, io::Error> {

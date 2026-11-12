@@ -15,7 +15,6 @@ use utoipa::ToSchema;
 use crate::app::TeamserverState;
 use crate::database::{TransferRecord, TransferStatus};
 use crate::websocket::upload_session::{UploadSessionView, spawn_upload_pump};
-use crate::{authorize_agent_group_access, authorize_listener_access};
 
 use super::super::{TaskAgentApiAccess, next_task_id, now_rfc3339, parse_api_agent_id};
 use super::AgentApiError;
@@ -103,19 +102,6 @@ pub(crate) struct UploadStatusResponse {
     pub(crate) remote_path: String,
 }
 
-/// 校验 agent 访问权限（与旧上传端点保持一致）。
-async fn authorize_agent(
-    state: &TeamserverState,
-    identity: &TaskAgentApiAccess,
-    agent_id: u32,
-) -> Result<(), AgentApiError> {
-    authorize_agent_group_access(&state.database, &identity.key_id, agent_id).await?;
-    if let Some(listener_name) = state.agent_registry.listener_name(agent_id).await {
-        authorize_listener_access(&state.database, &identity.key_id, &listener_name).await?;
-    }
-    Ok(())
-}
-
 /// 从会话视图构造状态响应。
 fn status_from_view(view: UploadSessionView) -> UploadStatusResponse {
     UploadStatusResponse {
@@ -154,7 +140,6 @@ pub(crate) async fn upload_init(
     Json(body): Json<UploadInitRequest>,
 ) -> Result<Json<UploadInitResponse>, AgentApiError> {
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent(&state, &identity, agent_id).await?;
     if body.remote_path.trim().is_empty() {
         return Err(
             crate::websocket::AgentCommandError::MissingField { field: "remote_path" }.into()
@@ -218,7 +203,6 @@ pub(crate) async fn upload_chunk(
     Json(body): Json<UploadChunkRequest>,
 ) -> Result<Json<UploadChunkResponse>, AgentApiError> {
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent(&state, &identity, agent_id).await?;
     // 会话归属在 store 内校验，避免操作员拿到别人的 upload_id 继续写入。
     let snapshot = state.upload_sessions.snapshot(&upload_id).await?;
     if snapshot.agent_id != agent_id {
@@ -264,7 +248,6 @@ pub(crate) async fn upload_commit(
     Path((id, upload_id)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<UploadCommitResponse>), AgentApiError> {
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent(&state, &identity, agent_id).await?;
     let view = state.upload_sessions.prepare_commit(&upload_id, &identity.key_id).await?;
     if view.agent_id != format!("{agent_id:08X}") {
         return Err(crate::websocket::UploadSessionError::NotFound.into());
@@ -317,7 +300,6 @@ pub(crate) async fn upload_status(
     Path((id, upload_id)): Path<(String, String)>,
 ) -> Result<Json<UploadStatusResponse>, AgentApiError> {
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent(&state, &identity, agent_id).await?;
     let snapshot = state.upload_sessions.snapshot(&upload_id).await?;
     if snapshot.operator != identity.key_id || snapshot.agent_id != agent_id {
         return Err(crate::websocket::UploadSessionError::Forbidden.into());
@@ -376,7 +358,6 @@ pub(crate) async fn upload_cancel(
     Path((id, upload_id)): Path<(String, String)>,
 ) -> Result<StatusCode, AgentApiError> {
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent(&state, &identity, agent_id).await?;
     let snapshot = state.upload_sessions.snapshot(&upload_id).await?;
     if snapshot.agent_id != agent_id {
         return Err(crate::websocket::UploadSessionError::NotFound.into());

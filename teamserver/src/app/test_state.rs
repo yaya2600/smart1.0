@@ -5,9 +5,8 @@ use std::time::Instant;
 use red_cell_common::config::Profile;
 
 use crate::{
-    AgentRegistry, ApiRuntime, AuthService, Database, EventBus,
-    ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
-    ShutdownController, SocketRelayManager, UploadSessionStore,
+    AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, OperatorConnectionManager,
+    PayloadBuilderService, ShutdownController, SocketRelayManager, UploadSessionStore,
 };
 
 use super::state::TeamserverState;
@@ -20,21 +19,7 @@ pub(crate) async fn build_test_state() -> TeamserverState {
           Port = 40056
         }
 
-        Operators {
-          user "operator" {
-            Password = "password1234"
-            Role = "Operator"
-          }
-        }
-
         Demon {}
-
-        Api {
-          RateLimitPerMinute = 600
-          key "test" {
-            Value = "test-key"
-          }
-        }
         "#,
     )
     .expect("profile should parse");
@@ -46,7 +31,6 @@ pub(crate) async fn build_test_state() -> TeamserverState {
         profile: profile.clone(),
         profile_path: "test.yaotl".to_owned(),
         database: database.clone(),
-        auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
         api: ApiRuntime::from_profile(&profile).expect("rng should work in tests"),
         events: events.clone(),
         connections: OperatorConnectionManager::new(),
@@ -55,7 +39,6 @@ pub(crate) async fn build_test_state() -> TeamserverState {
             .with_demon_allow_legacy_ctr(true),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        login_rate_limiter: LoginRateLimiter::new(),
         shutdown: ShutdownController::new(),
         started_at: Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),

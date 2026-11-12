@@ -408,10 +408,10 @@ async fn job_kill_remove_failure_broadcasts_error_response()
     Ok(())
 }
 
-/// `handle_job_callback` with `Died` subcommand must succeed (2xx) but must NOT
-/// broadcast any `AgentResponse` to operators.
+/// `handle_job_callback` 收到 `Died` 子命令时必须返回 2xx，并向操作员广播一条
+/// `Type=Info` 的自然退出事件（Demon/Archon 子进程结束时只发 Died，正文由服务端补）。
 #[tokio::test]
-async fn job_died_no_broadcast() -> Result<(), Box<dyn std::error::Error>> {
+async fn job_died_broadcasts_info_event() -> Result<(), Box<dyn std::error::Error>> {
     let server = common::spawn_test_server(common::default_test_profile()).await?;
     let (listener_port, listener_guard) = common::available_port_excluding(server.addr.port())?;
     let client = reqwest::Client::new();
@@ -462,8 +462,26 @@ async fn job_died_no_broadcast() -> Result<(), Box<dyn std::error::Error>> {
         response.status()
     );
 
-    // Died intentionally emits nothing — verify no broadcast.
-    common::assert_no_operator_message(&mut socket, std::time::Duration::from_millis(200)).await;
+    // Demon/Archon 在子进程自然退出时只发 Died 子命令，服务端补一条 Info 事件。
+    let died_event = common::read_operator_message(&mut socket).await?;
+    let OperatorMessage::AgentResponse(died_msg) = died_event else {
+        panic!("expected AgentResponse for job-died, got {died_event:?}");
+    };
+    assert_eq!(
+        died_msg.info.extra.get("Type").and_then(|v| v.as_str()),
+        Some("Info"),
+        "job-died event must be Type=Info"
+    );
+    let died_text = died_msg
+        .info
+        .extra
+        .get("Message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(
+        died_text.contains("exited naturally"),
+        "job-died message must describe natural exit, got {died_text:?}"
+    );
 
     socket.close(None).await?;
     server.listeners.stop("out-job-died").await?;

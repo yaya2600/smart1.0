@@ -677,7 +677,6 @@ mod tests {
     use super::*;
     use crate::ai::provider::MockTurn;
     use crate::ai::run::RunHandle;
-    use crate::api::session::SessionCredential;
     use crate::{api_routes, app::build_test_state};
     use serde_json::json;
 
@@ -686,13 +685,8 @@ mod tests {
     #[tokio::test]
     async fn mock_provider_completes_tool_round_trip() {
         let state = build_test_state().await;
-        let router =
-            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
-        let api = SessionApi::new(
-            router,
-            SocketAddr::from(([127, 0, 0, 1], 40000)),
-            SessionCredential::ApiKey("test-key".to_owned()),
-        );
+        let router = api_routes(state.api.clone()).with_state(state);
+        let api = SessionApi::new(router, SocketAddr::from(([127, 0, 0, 1], 40000)));
 
         let provider = ProviderClient::new_mock(vec![
             MockTurn::tool("teamserver_api", "call-1", json!({ "command": "agent.list" }), 30, 8),

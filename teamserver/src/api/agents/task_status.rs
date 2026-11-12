@@ -10,7 +10,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::app::TeamserverState;
 
-use super::{AgentApiError, ReadApiAccess, authorize_agent_access, parse_api_agent_id};
+use super::{AgentApiError, ReadApiAccess, parse_api_agent_id};
 
 /// Query string for [`get_agent_task_status`].
 #[derive(Debug, serde::Deserialize, IntoParams)]
@@ -132,7 +132,7 @@ impl IntoResponse for TaskStatusError {
 )]
 pub async fn get_agent_task_status(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Path(agent_path): Path<String>,
     Query(query): Query<AgentTaskStatusQuery>,
 ) -> Result<Json<AgentTaskStatusBody>, TaskStatusError> {
@@ -151,9 +151,6 @@ pub async fn get_agent_task_status(
         .await
         .ok_or(crate::TeamserverError::AgentNotFound { agent_id })
         .map_err(|e| TaskStatusError::Agent(AgentApiError::Teamserver(e)))?;
-    authorize_agent_access(&state, &identity.key_id, agent_id)
-        .await
-        .map_err(|e| TaskStatusError::Agent(AgentApiError::Authorization(e)))?;
 
     let rid_from_hex = parse_task_id_as_request_id(&task_id);
 

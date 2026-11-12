@@ -650,16 +650,24 @@ async fn download_flow_emits_progress_loot_and_complete_events()
         Some(remote_path),
         "download-complete event must carry the remote path"
     );
-    // MiscData carries the base64-encoded file content.
-    let misc_data = complete_msg
-        .info
-        .extra
-        .get("MiscData")
-        .and_then(|v| v.as_str())
-        .expect("download-complete must include MiscData");
-    use base64::Engine as _;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(misc_data)?;
-    assert_eq!(decoded, file_data, "MiscData must round-trip the file bytes");
+    // 文件本体已落盘，完成事件只带定位字段与字节数，不再携带 base64 内容。
+    assert!(
+        !complete_msg.info.extra.contains_key("MiscData"),
+        "download-complete must not inline file content"
+    );
+    assert!(
+        !complete_msg.info.extra.contains_key("MiscData2"),
+        "download-complete must not inline file content (MiscData2)"
+    );
+    assert!(
+        complete_msg.info.output.is_empty(),
+        "download-complete must not carry body text"
+    );
+    assert_eq!(
+        complete_msg.info.extra.get("SizeBytes").and_then(|v| v.as_str()),
+        Some(expected_size.to_string().as_str()),
+        "download-complete must report the received byte count"
+    );
 
     // ── Step 4: verify persistence ───────────────────────────────────────────
     let loot_records = server.database.loot().list_for_agent(agent_id).await?;
@@ -676,6 +684,21 @@ async fn download_flow_emits_progress_loot_and_complete_events()
         record.size_bytes,
         Some(i64::try_from(expected_size).expect("file size fits in i64")),
         "loot record size_bytes must match the transferred data length"
+    );
+    assert_eq!(
+        record.file_path.as_deref(),
+        Some(remote_path),
+        "loot record must keep the remote path"
+    );
+    assert_eq!(record.data, None, "文件本体已落盘，BLOB 列应为空");
+    let stored_path = record
+        .storage_path
+        .as_deref()
+        .expect("download loot must be spooled to disk");
+    assert_eq!(
+        std::fs::read(stored_path)?,
+        file_data,
+        "spooled loot must contain the transferred bytes"
     );
 
     socket.close(None).await?;

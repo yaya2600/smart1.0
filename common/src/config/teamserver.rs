@@ -1,8 +1,5 @@
 //! Teamserver bind settings, operators, logging, database, and build tooling.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -189,46 +186,6 @@ pub struct BuildConfig {
     /// NASM executable path.
     #[serde(rename = "Nasm", default)]
     pub nasm: Option<String>,
-}
-
-/// Operator accounts defined in the profile.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct OperatorsConfig {
-    /// Maximum wall-clock lifetime of an authenticated operator WebSocket session, in hours.
-    ///
-    /// When omitted, the teamserver applies its default session TTL. Set to a positive value to
-    /// override. Zero is rejected at validation (use the teamserver default by omitting the key).
-    #[serde(rename = "SessionTtlHours", default)]
-    pub session_ttl_hours: Option<u64>,
-    /// Disconnect an authenticated session after this many minutes without inbound traffic.
-    ///
-    /// When omitted, the teamserver applies its default idle timeout. Zero is rejected at
-    /// validation.
-    #[serde(rename = "IdleTimeoutMinutes", default)]
-    pub idle_timeout_minutes: Option<u64>,
-    /// Operators keyed by their block label.
-    #[serde(rename = "user", default)]
-    pub users: BTreeMap<String, OperatorConfig>,
-}
-
-/// A single operator account definition.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-pub struct OperatorConfig {
-    /// Operator password.
-    #[serde(rename = "Password")]
-    pub password: String,
-    /// Operator role used by the teamserver RBAC layer.
-    #[serde(rename = "Role", default)]
-    pub role: OperatorRole,
-}
-
-impl fmt::Debug for OperatorConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OperatorConfig")
-            .field("password", &"[redacted]")
-            .field("role", &self.role)
-            .finish()
-    }
 }
 
 /// Role assigned to an operator account.

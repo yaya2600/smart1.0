@@ -4,7 +4,6 @@ mod escape;
 mod serde_helpers;
 
 mod ai;
-mod api;
 mod demon;
 mod listeners;
 mod profile;
@@ -14,7 +13,6 @@ mod teamserver;
 mod tests;
 
 pub use ai::{AiConfig, AiProviderConfig};
-pub use api::{ApiConfig, ApiKeyConfig};
 pub use demon::{
     BinaryConfig, DemonConfig, HeaderConfig, JobExecutionMode, ProcessInjectionConfig,
     VersionedInitSecret,
@@ -27,5 +25,5 @@ pub use listeners::{
 pub use profile::{Profile, ProfileError, ProfileValidationError};
 pub use teamserver::{
     BuildConfig, DatabaseConfig, LogFileConfig, LogFormat, LogRotation, LoggingConfig,
-    ObservabilityConfig, OperatorConfig, OperatorRole, OperatorsConfig, TeamserverConfig,
+    ObservabilityConfig, OperatorRole, TeamserverConfig,
 };

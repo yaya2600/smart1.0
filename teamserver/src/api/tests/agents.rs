@@ -3,9 +3,7 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
 use crate::api::agents::AgentApiError;
-use crate::api::auth::API_KEY_HEADER;
 use crate::{Database, Job};
-use red_cell_common::config::OperatorRole;
 use red_cell_common::demon::DemonCommand;
 
 use super::helpers::*;
@@ -24,8 +22,7 @@ fn sample_job(command: u32, request_id: u32, operator: &str) -> Job {
 
 #[tokio::test]
 async fn list_agents_returns_registered_entries() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -33,7 +30,6 @@ async fn list_agents_returns_registered_entries() {
         .oneshot(
             Request::builder()
                 .uri("/agents")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -52,8 +48,7 @@ async fn list_agents_includes_dead_agents() {
     // Dead agents must remain visible in GET /agents so operators can use the
     // endpoint for forensics and inventory.  If someone mistakenly switches the
     // implementation to list_active() this test will fail.
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
 
     registry.insert(sample_agent(0xDEAD_C0DE)).await.expect("agent should insert");
@@ -63,7 +58,6 @@ async fn list_agents_includes_dead_agents() {
         .oneshot(
             Request::builder()
                 .uri("/agents")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -90,8 +84,7 @@ async fn list_agents_includes_dead_agents() {
 
 #[tokio::test]
 async fn get_agent_omits_transport_crypto_material() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -99,7 +92,6 @@ async fn get_agent_omits_transport_crypto_material() {
         .oneshot(
             Request::builder()
                 .uri("/agents/DEADBEEF")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -114,15 +106,13 @@ async fn get_agent_omits_transport_crypto_material() {
 
 #[tokio::test]
 async fn get_agent_returns_not_found_for_unknown_agent() {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/agents/DEADBEEF")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -136,8 +126,7 @@ async fn get_agent_returns_not_found_for_unknown_agent() {
 
 #[tokio::test]
 async fn queue_agent_task_enqueues_job() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -146,7 +135,6 @@ async fn queue_agent_task_enqueues_job() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEADBEEF/task")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"TaskID":"2A","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
@@ -170,8 +158,7 @@ async fn queue_agent_task_enqueues_job() {
 
 #[tokio::test]
 async fn queue_agent_task_returns_not_found_for_unknown_agent() {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let response = app
@@ -179,7 +166,6 @@ async fn queue_agent_task_returns_not_found_for_unknown_agent() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEADBEEF/task")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"TaskID":"2A","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
@@ -196,8 +182,7 @@ async fn queue_agent_task_returns_not_found_for_unknown_agent() {
 
 #[tokio::test]
 async fn queue_agent_task_returns_429_when_queue_is_full() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -214,7 +199,6 @@ async fn queue_agent_task_returns_429_when_queue_is_full() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEADBEEF/task")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"TaskID":"FF","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
@@ -236,10 +220,7 @@ async fn queue_agent_task_returns_429_when_queue_is_full() {
 #[tokio::test]
 async fn queue_agent_task_queue_full_returns_too_many_requests() {
     let database = Database::connect_in_memory().await.expect("database");
-    let (app, registry, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, registry) = test_router_from_database(database.clone())
     .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -256,7 +237,6 @@ async fn queue_agent_task_queue_full_returns_too_many_requests() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEADBEEF/task")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"TaskID":"FF","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
@@ -271,8 +251,7 @@ async fn queue_agent_task_queue_full_returns_too_many_requests() {
 
 #[tokio::test]
 async fn delete_agent_queues_kill_job() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -281,7 +260,6 @@ async fn delete_agent_queues_kill_job() {
             Request::builder()
                 .method("DELETE")
                 .uri("/agents/DEADBEEF")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -300,8 +278,7 @@ async fn delete_agent_queues_kill_job() {
 
 #[tokio::test]
 async fn delete_agent_returns_not_found_for_unknown_agent() {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let response = app
@@ -309,7 +286,6 @@ async fn delete_agent_returns_not_found_for_unknown_agent() {
             Request::builder()
                 .method("DELETE")
                 .uri("/agents/DEADBEEF")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -323,8 +299,7 @@ async fn delete_agent_returns_not_found_for_unknown_agent() {
 
 #[tokio::test]
 async fn delete_agent_force_deregisters_immediately() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -333,7 +308,6 @@ async fn delete_agent_force_deregisters_immediately() {
             Request::builder()
                 .method("DELETE")
                 .uri("/agents/DEADBEEF?force=true")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -349,8 +323,7 @@ async fn delete_agent_force_deregisters_immediately() {
 
 #[tokio::test]
 async fn delete_agent_deregister_only_skips_kill_task() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -359,7 +332,6 @@ async fn delete_agent_deregister_only_skips_kill_task() {
             Request::builder()
                 .method("DELETE")
                 .uri("/agents/DEADBEEF?deregister_only=true")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -375,8 +347,7 @@ async fn delete_agent_deregister_only_skips_kill_task() {
 
 #[tokio::test]
 async fn delete_agent_deregister_only_returns_not_found_for_unknown_agent() {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let response = app
@@ -384,7 +355,6 @@ async fn delete_agent_deregister_only_returns_not_found_for_unknown_agent() {
             Request::builder()
                 .method("DELETE")
                 .uri("/agents/DEADBEEF?deregister_only=true")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -399,8 +369,7 @@ async fn delete_agent_deregister_only_returns_not_found_for_unknown_agent() {
 /// Sends a GET request to `/agents/{id}` with the given malformed ID and asserts
 /// a 400 Bad Request with error code `"invalid_agent_task"`.
 async fn assert_get_agent_bad_request(malformed_id: &str) {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let uri = format!("/agents/{malformed_id}");
@@ -408,7 +377,6 @@ async fn assert_get_agent_bad_request(malformed_id: &str) {
         .oneshot(
             Request::builder()
                 .uri(&uri)
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -433,15 +401,13 @@ async fn get_agent_rejects_non_hex_id() {
 #[tokio::test]
 async fn get_agent_returns_not_found_for_short_hex_id() {
     // "DEAD" is valid hex (parses as 0x0000DEAD) but no agent has that ID.
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/agents/DEAD")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -460,8 +426,7 @@ async fn get_agent_rejects_too_long_id() {
 
 /// Sends a DELETE request to `/agents/{id}` with a malformed ID and asserts 400.
 async fn assert_delete_agent_bad_request(malformed_id: &str) {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let uri = format!("/agents/{malformed_id}");
@@ -470,7 +435,6 @@ async fn assert_delete_agent_bad_request(malformed_id: &str) {
             Request::builder()
                 .method("DELETE")
                 .uri(&uri)
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -499,8 +463,7 @@ async fn delete_agent_rejects_too_long_id() {
 
 /// Sends a POST request to `/agents/{id}/task` with a malformed ID and asserts 400.
 async fn assert_queue_task_bad_request(malformed_id: &str) {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let uri = format!("/agents/{malformed_id}/task");
@@ -509,7 +472,6 @@ async fn assert_queue_task_bad_request(malformed_id: &str) {
             Request::builder()
                 .method("POST")
                 .uri(&uri)
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"TaskID":"01","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
@@ -539,8 +501,7 @@ async fn queue_task_returns_error_for_short_hex_id() {
     // "DEAD" is valid hex (parses as 0x0000DEAD) but the canonical 8-char form
     // "0000DEAD" differs from the body DemonID "DEAD", triggering a 400
     // mismatch error. Either 400 or 404 is acceptable — not 500.
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
 
     let response = app
@@ -548,7 +509,6 @@ async fn queue_task_returns_error_for_short_hex_id() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEAD/task")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"TaskID":"01","CommandLine":"checkin","DemonID":"DEAD","CommandID":"100"}"#,
@@ -570,35 +530,6 @@ async fn queue_task_returns_error_for_short_hex_id() {
 #[tokio::test]
 async fn queue_task_rejects_too_long_id() {
     assert_queue_task_bad_request("DEADBEEF00").await;
-}
-
-#[tokio::test]
-async fn analyst_key_cannot_task_agents() {
-    let (app, registry, _) = test_router_with_registry(Some((
-        60,
-        "rest-analyst",
-        "secret-analyst",
-        OperatorRole::Analyst,
-    )))
-    .await;
-    registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/agents/DEADBEEF/task")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"TaskID":"2A","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 // ── parse_api_agent_id unit tests ─────────────────────────────────────
@@ -661,10 +592,7 @@ fn parse_api_agent_id_rejects_overflow() {
 #[tokio::test]
 async fn get_agent_output_returns_empty_page_for_agent_with_no_output() {
     let database = Database::connect_in_memory().await.expect("database");
-    let (app, registry, _) = test_router_with_database(
-        database,
-        Some((60, "reader", "secret-reader", OperatorRole::Operator)),
-    )
+    let (app, registry) = test_router_from_database(database)
     .await;
 
     let agent = sample_agent(0xDEAD_0001);
@@ -674,7 +602,6 @@ async fn get_agent_output_returns_empty_page_for_agent_with_no_output() {
         .oneshot(
             Request::builder()
                 .uri("/agents/DEAD0001/output")
-                .header(API_KEY_HEADER, "secret-reader")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -692,10 +619,7 @@ async fn get_agent_output_returns_persisted_responses() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0002u32;
 
-    let (app, registry, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "reader", "secret-reader", OperatorRole::Operator)),
-    )
+    let (app, registry) = test_router_from_database(database.clone())
     .await;
 
     // Register agent via registry (persists to DB for FK constraint).
@@ -722,7 +646,6 @@ async fn get_agent_output_returns_persisted_responses() {
         .oneshot(
             Request::builder()
                 .uri("/agents/DEAD0002/output")
-                .header(API_KEY_HEADER, "secret-reader")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -742,10 +665,7 @@ async fn get_agent_output_since_cursor_filters_older_entries() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0003u32;
 
-    let (app, registry, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "reader", "secret-reader", OperatorRole::Operator)),
-    )
+    let (app, registry) = test_router_from_database(database.clone())
     .await;
 
     registry.insert(sample_agent(agent_id)).await.expect("insert");
@@ -787,7 +707,6 @@ async fn get_agent_output_since_cursor_filters_older_entries() {
         .oneshot(
             Request::builder()
                 .uri(format!("/agents/DEAD0003/output?since={id1}"))
-                .header(API_KEY_HEADER, "secret-reader")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -805,10 +724,7 @@ async fn get_agent_output_surfaces_exit_code_from_extra() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0004u32;
 
-    let (app, registry, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "reader", "secret-reader", OperatorRole::Operator)),
-    )
+    let (app, registry) = test_router_from_database(database.clone())
     .await;
     registry.insert(sample_agent(agent_id)).await.expect("insert");
 
@@ -832,7 +748,6 @@ async fn get_agent_output_surfaces_exit_code_from_extra() {
         .oneshot(
             Request::builder()
                 .uri("/agents/DEAD0004/output")
-                .header(API_KEY_HEADER, "secret-reader")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -851,10 +766,7 @@ async fn get_agent_output_omits_exit_code_when_absent() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0005u32;
 
-    let (app, registry, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "reader", "secret-reader", OperatorRole::Operator)),
-    )
+    let (app, registry) = test_router_from_database(database.clone())
     .await;
     registry.insert(sample_agent(agent_id)).await.expect("insert");
 
@@ -878,7 +790,6 @@ async fn get_agent_output_omits_exit_code_when_absent() {
         .oneshot(
             Request::builder()
                 .uri("/agents/DEAD0005/output")
-                .header(API_KEY_HEADER, "secret-reader")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -894,13 +805,12 @@ async fn get_agent_output_omits_exit_code_when_absent() {
 
 #[tokio::test]
 async fn get_agent_output_returns_404_for_unknown_agent() {
-    let app = test_router(Some((60, "reader", "secret-reader", OperatorRole::Operator))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/agents/FFFFFFFF/output")
-                .header(API_KEY_HEADER, "secret-reader")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -914,8 +824,7 @@ async fn get_agent_output_returns_404_for_unknown_agent() {
 
 #[tokio::test]
 async fn get_agent_task_status_reports_queued_job() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "tasker", "secret-tasker", OperatorRole::Operator)))
+    let (app, registry) = test_router_with_registry()
             .await;
     let agent_id = 0xDEAD_00F0u32;
     registry.insert(sample_agent(agent_id)).await.expect("insert");
@@ -927,7 +836,6 @@ async fn get_agent_task_status_reports_queued_job() {
         .oneshot(
             Request::builder()
                 .uri(&uri)
-                .header(API_KEY_HEADER, "secret-tasker")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -944,8 +852,7 @@ async fn get_agent_task_status_reports_queued_job() {
 
 #[tokio::test]
 async fn get_agent_task_status_rejects_empty_task_id_query() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "tasker", "secret-tasker", OperatorRole::Operator)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_00F1u32)).await.expect("insert");
 
@@ -953,7 +860,6 @@ async fn get_agent_task_status_rejects_empty_task_id_query() {
         .oneshot(
             Request::builder()
                 .uri("/agents/DEAD00F1/task-status?task_id=")
-                .header(API_KEY_HEADER, "secret-tasker")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -967,8 +873,7 @@ async fn get_agent_task_status_rejects_empty_task_id_query() {
 
 #[tokio::test]
 async fn agent_upload_queues_task_for_existing_agent() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "tasker", "secret-tasker", OperatorRole::Operator)))
+    let (app, registry) = test_router_with_registry()
             .await;
 
     let agent_id = 0xDEAD_0010u32;
@@ -979,7 +884,6 @@ async fn agent_upload_queues_task_for_existing_agent() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEAD0010/upload")
-                .header(API_KEY_HEADER, "secret-tasker")
                 .header("Content-Type", "application/json")
                 .body(Body::from(
                     serde_json::to_string(&serde_json::json!({
@@ -1001,14 +905,13 @@ async fn agent_upload_queues_task_for_existing_agent() {
 
 #[tokio::test]
 async fn agent_upload_returns_404_for_unknown_agent() {
-    let app = test_router(Some((60, "tasker", "secret-tasker", OperatorRole::Operator))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/agents/FFFFFFFF/upload")
-                .header(API_KEY_HEADER, "secret-tasker")
                 .header("Content-Type", "application/json")
                 .body(Body::from(r#"{"remote_path":"C:\\x","content":"AA=="}"#))
                 .expect("request"),
@@ -1021,8 +924,7 @@ async fn agent_upload_returns_404_for_unknown_agent() {
 
 #[tokio::test]
 async fn agent_upload_accepts_body_larger_than_2mb() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "tasker", "secret-tasker", OperatorRole::Operator)))
+    let (app, registry) = test_router_with_registry()
             .await;
 
     let agent_id = 0xDEAD_0011u32;
@@ -1044,7 +946,6 @@ async fn agent_upload_accepts_body_larger_than_2mb() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEAD0011/upload")
-                .header(API_KEY_HEADER, "secret-tasker")
                 .header("Content-Type", "application/json")
                 .body(Body::from(json_body))
                 .expect("request"),
@@ -1061,8 +962,7 @@ async fn agent_upload_accepts_body_larger_than_2mb() {
 
 #[tokio::test]
 async fn agent_download_queues_task_for_existing_agent() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "tasker", "secret-tasker", OperatorRole::Operator)))
+    let (app, registry) = test_router_with_registry()
             .await;
 
     let agent_id = 0xDEAD_0020u32;
@@ -1073,7 +973,6 @@ async fn agent_download_queues_task_for_existing_agent() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEAD0020/download")
-                .header(API_KEY_HEADER, "secret-tasker")
                 .header("Content-Type", "application/json")
                 .body(Body::from(
                     serde_json::to_string(&serde_json::json!({
@@ -1094,14 +993,13 @@ async fn agent_download_queues_task_for_existing_agent() {
 
 #[tokio::test]
 async fn agent_download_returns_404_for_unknown_agent() {
-    let app = test_router(Some((60, "tasker", "secret-tasker", OperatorRole::Operator))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/agents/FFFFFFFF/download")
-                .header(API_KEY_HEADER, "secret-tasker")
                 .header("Content-Type", "application/json")
                 .body(Body::from(r#"{"remote_path":"C:\\x"}"#))
                 .expect("request"),

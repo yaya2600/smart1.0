@@ -5,7 +5,6 @@
 
 use hkdf::Hkdf;
 use sha2::Sha256;
-use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 
 use super::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, AgentCryptoMaterial, CryptoError};
@@ -104,21 +103,4 @@ pub fn derive_session_keys_for_version(
         .map(|(_, s)| *s)
         .ok_or(CryptoError::UnknownSecretVersion { version })?;
     derive_session_keys(agent_key, agent_iv, secret)
-}
-
-/// Hash a password with SHA3-256 and return the lowercase hex digest.
-///
-/// This matches the Havoc operator protocol which sends `Password` as a SHA3-256 hex string.
-#[must_use]
-pub fn hash_password_sha3(password: &str) -> String {
-    use std::fmt::Write;
-
-    let mut hasher = Sha3_256::new();
-    hasher.update(password.as_bytes());
-    let result = hasher.finalize();
-    let mut hex_string = String::with_capacity(result.len() * 2);
-    for byte in result {
-        let _ = write!(hex_string, "{byte:02x}");
-    }
-    hex_string
 }

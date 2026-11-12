@@ -1,8 +1,8 @@
-//! Operator WebSocket route, upgrade handler, and per-connection event loop.
+//! 操作员 WebSocket 路由、升级处理与单连接事件循环。
 //!
-//! This is the entry point that ties together authentication, snapshot
-//! synchronization, command dispatch, and lifecycle cleanup for a single
-//! operator session.
+//! 单机单用户模式下没有登录、令牌与会话表：连接一建立就视为本地操作员，
+//! 随后推送一次快照，进入“收命令 / 推事件”的双向循环。这里是把监听器、
+//! 代理、命令分发与退出信号串起来的唯一入口。
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -15,46 +15,40 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use red_cell_common::crypto::{WsEnvelope, open_ws_frame};
 use red_cell_common::operator::OperatorMessage;
 use tracing::{debug, info, instrument, warn};
 use uuid::Uuid;
 
-use super::acl::operator_may_see_event;
-use super::auth::handle_authentication;
 use super::connection::{
-    DisconnectKind, OPERATOR_MAX_MESSAGE_SIZE, OperatorConnectionManager, SocketLoopControl,
-    WsSession, send_hmac_message, send_operator_message,
+    DisconnectKind, LOCAL_OPERATOR_NAME, LocalOperator, OPERATOR_MAX_MESSAGE_SIZE,
+    OperatorConnectionManager, SocketLoopControl, send_operator_message,
 };
 use super::dispatch::dispatch_operator_command;
 use super::events::{chat_presence_event, teamserver_shutdown_event};
-use super::lifecycle::{cleanup_connection, first_online_session};
+use super::lifecycle::cleanup_connection;
 use super::snapshot::send_session_snapshot;
 use crate::{
-    AgentRegistry, AuthService, Database, EventBus, ListenerManager, LoginRateLimiter,
-    PayloadBuilderService, SessionActivity, SessionExpiryReason, ShutdownController,
-    SocketRelayManager, authorize_websocket_command, session_expired_message,
+    AgentRegistry, Database, EventBus, ListenerManager, PayloadBuilderService, ShutdownController,
+    SocketRelayManager,
 };
 
-/// Register the Havoc-compatible operator WebSocket endpoint at `/`.
+/// 在根路径 `/` 注册与 Havoc 兼容的操作员 WebSocket 端点。
 pub fn routes<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
-    AuthService: FromRef<S>,
     EventBus: FromRef<S>,
     ListenerManager: FromRef<S>,
     AgentRegistry: FromRef<S>,
     SocketRelayManager: FromRef<S>,
     PayloadBuilderService: FromRef<S>,
     OperatorConnectionManager: FromRef<S>,
-    LoginRateLimiter: FromRef<S>,
     Database: FromRef<S>,
     ShutdownController: FromRef<S>,
 {
     Router::new().route("/", get(websocket_handler::<S>))
 }
 
-/// Upgrade a `/havoc/` HTTP request to the operator WebSocket protocol.
+/// 把 `/` 上的 HTTP 请求升级为操作员 WebSocket 连接。
 #[instrument(skip(state, websocket))]
 pub async fn websocket_handler<S>(
     State(state): State<S>,
@@ -63,14 +57,12 @@ pub async fn websocket_handler<S>(
 ) -> impl IntoResponse
 where
     S: Clone + Send + Sync + 'static,
-    AuthService: FromRef<S>,
     EventBus: FromRef<S>,
     ListenerManager: FromRef<S>,
     AgentRegistry: FromRef<S>,
     SocketRelayManager: FromRef<S>,
     PayloadBuilderService: FromRef<S>,
     OperatorConnectionManager: FromRef<S>,
-    LoginRateLimiter: FromRef<S>,
     Database: FromRef<S>,
     ShutdownController: FromRef<S>,
 {
@@ -79,27 +71,25 @@ where
         .on_upgrade(move |socket| handle_operator_socket(state, socket, addr.ip()))
 }
 
+/// 单条操作员连接的完整生命周期：登记 → 快照 → 收命令/推事件 → 清理。
 async fn handle_operator_socket<S>(state: S, mut socket: WebSocket, client_ip: IpAddr)
 where
     S: Clone + Send + Sync + 'static,
-    AuthService: FromRef<S>,
     EventBus: FromRef<S>,
     ListenerManager: FromRef<S>,
     AgentRegistry: FromRef<S>,
     SocketRelayManager: FromRef<S>,
     PayloadBuilderService: FromRef<S>,
     OperatorConnectionManager: FromRef<S>,
-    LoginRateLimiter: FromRef<S>,
     Database: FromRef<S>,
     ShutdownController: FromRef<S>,
 {
     let connection_id = Uuid::new_v4();
-    let auth = AuthService::from_ref(&state);
     let connections = OperatorConnectionManager::from_ref(&state);
-    let database = Database::from_ref(&state);
-    let rate_limiter = LoginRateLimiter::from_ref(&state);
+    let event_bus = EventBus::from_ref(&state);
     let shutdown = ShutdownController::from_ref(&state);
 
+    // 正在退出时不再接受新连接，先告知对方再关帧。
     if shutdown.is_shutting_down() {
         if let Err(e) = send_operator_message(&mut socket, &teamserver_shutdown_event()).await {
             debug!(%e, "shutdown: failed to send shutdown event to connecting operator");
@@ -111,98 +101,42 @@ where
     }
 
     connections.register(connection_id, client_ip).await;
+    let operator = LocalOperator::local(connection_id);
 
-    if handle_authentication(
-        &auth,
-        &connections,
-        &rate_limiter,
-        connection_id,
-        client_ip,
-        &mut socket,
-    )
-    .await
-    .is_err()
-    {
-        cleanup_connection(
-            &auth,
-            &connections,
-            &EventBus::from_ref(&state),
-            connection_id,
-            DisconnectKind::Error,
-        )
-        .await;
-        return;
+    // 首个连接上线时广播一次在线状态，供前端操作员面板显示。
+    if connections.connection_count().await == 1 {
+        event_bus.broadcast(chat_presence_event(LOCAL_OPERATOR_NAME, true));
     }
-
-    let Some(session) = auth.session_for_connection(connection_id).await else {
-        if let Err(e) = socket.send(WsMessage::Close(None)).await {
-            debug!(%e, "auth: failed to send close frame for missing session");
-        }
-        cleanup_connection(
-            &auth,
-            &connections,
-            &EventBus::from_ref(&state),
-            connection_id,
-            DisconnectKind::Error,
-        )
-        .await;
-        return;
-    };
-
-    let event_bus = EventBus::from_ref(&state);
-    if first_online_session(&auth, &session.username).await {
-        event_bus.broadcast(chat_presence_event(&session.username, true));
-    }
-
 
     info!(
         %connection_id,
-        username = %session.username,
-        "operator authenticated"
+        %client_ip,
+        "operator websocket connected"
     );
 
-    // Derive per-session HMAC key from the session token.
-    let mut ws_session = WsSession::new(&session.token);
-
     let mut event_receiver = event_bus.subscribe();
-    let registry = AgentRegistry::from_ref(&state);
     if let Err(error) = send_session_snapshot(
         &mut socket,
-        &auth,
         &event_bus,
         &ListenerManager::from_ref(&state),
-        &registry,
+        &AgentRegistry::from_ref(&state),
         &SocketRelayManager::from_ref(&state),
-        &database,
-        &session.username,
-        &mut ws_session,
     )
     .await
     {
-        warn!(
-            connection_id = %session.connection_id,
-            username = %session.username,
-            %error,
-            "failed to synchronize operator session state"
-        );
-        cleanup_connection(
-            &auth,
-            &connections,
-            &event_bus,
-            connection_id,
-            DisconnectKind::Error,
-        )
-        .await;
+        warn!(%connection_id, %error, "failed to synchronize operator session state");
+        cleanup_connection(&connections, &event_bus, connection_id, DisconnectKind::Error).await;
         return;
     }
 
+    // 退出信号只通知一次，后续分支共用同一个 future。
     let shutdown_signal = shutdown.notified();
     tokio::pin!(shutdown_signal);
 
     let disconnect_kind = 'recv: loop {
         tokio::select! {
             _ = &mut shutdown_signal => {
-                if let Err(e) = send_hmac_message(&mut socket, &teamserver_shutdown_event(), &mut ws_session).await {
+                if let Err(e) = send_operator_message(&mut socket, &teamserver_shutdown_event()).await {
                     debug!(%e, "shutdown: failed to send shutdown event to operator");
                 }
                 if let Err(e) = socket.send(WsMessage::Close(None)).await {
@@ -211,7 +145,7 @@ where
                 break 'recv DisconnectKind::ServerShutdown;
             }
             incoming = socket.recv() => {
-                match handle_incoming_frame(&state, &mut socket, &session, incoming, &mut ws_session).await {
+                match handle_incoming_frame(&state, &mut socket, &operator, incoming).await {
                     Ok(SocketLoopControl::Continue) => {}
                     Ok(SocketLoopControl::Break) => break 'recv DisconnectKind::CleanClose,
                     Err(()) => break 'recv DisconnectKind::Error,
@@ -222,35 +156,28 @@ where
                     break 'recv DisconnectKind::ServerShutdown;
                 };
 
-                if operator_may_see_event(&event, &database, &registry, &session.username).await
-                    && send_hmac_message(&mut socket, &event, &mut ws_session).await.is_err()
-                {
+                // 单机单用户：事件全量转发，不再做按操作员的可见性过滤。
+                if send_operator_message(&mut socket, &event).await.is_err() {
                     break 'recv DisconnectKind::Error;
                 }
             }
         }
     };
 
-    cleanup_connection(
-        &auth,
-        &connections,
-        &event_bus,
-        connection_id,
-        disconnect_kind,
-    )
-    .await;
+    cleanup_connection(&connections, &event_bus, connection_id, disconnect_kind).await;
 }
 
+/// 处理一帧入站消息。
+///
+/// 文本帧按 `OperatorMessage` 解析后交给分发层；其余控制帧就地应答或忽略。
 async fn handle_incoming_frame<S>(
     state: &S,
     socket: &mut WebSocket,
-    session: &crate::OperatorSession,
+    operator: &LocalOperator,
     incoming: Option<Result<WsMessage, axum::Error>>,
-    ws_session: &mut WsSession,
 ) -> Result<SocketLoopControl, ()>
 where
     S: Clone + Send + Sync + 'static,
-    AuthService: FromRef<S>,
     EventBus: FromRef<S>,
     ListenerManager: FromRef<S>,
     AgentRegistry: FromRef<S>,
@@ -259,52 +186,13 @@ where
     Database: FromRef<S>,
     ShutdownController: FromRef<S>,
 {
-    let Some(frame) = incoming else {
-        return Ok(SocketLoopControl::Break);
-    };
-
-    match frame {
-        Ok(WsMessage::Text(payload)) => {
-            // Every post-login frame must be a valid WsEnvelope.
-            let inner_json = match serde_json::from_str::<WsEnvelope>(payload.as_str()) {
-                Ok(envelope) => {
-                    match open_ws_frame(&ws_session.key, &envelope, ws_session.recv_seq) {
-                        Ok(json) => {
-                            ws_session.recv_seq = Some(envelope.seq);
-                            json
-                        }
-                        Err(_) => {
-                            warn!(
-                                connection_id = %session.connection_id,
-                                username = %session.username,
-                                "HMAC verification failed on incoming frame — closing connection"
-                            );
-                            if let Err(e) = socket.send(WsMessage::Close(None)).await {
-                                debug!(%e, "failed to send close frame after HMAC failure");
-                            }
-                            return Err(());
-                        }
-                    }
-                }
-                Err(error) => {
-                    warn!(
-                        connection_id = %session.connection_id,
-                        username = %session.username,
-                        %error,
-                        "failed to parse HMAC envelope on incoming frame"
-                    );
-                    if let Err(e) = socket.send(WsMessage::Close(None)).await {
-                        debug!(%e, "failed to send close frame after envelope parse error");
-                    }
-                    return Err(());
-                }
-            };
-            let message = match serde_json::from_str::<OperatorMessage>(&inner_json) {
+    match incoming {
+        Some(Ok(WsMessage::Text(payload))) => {
+            let message = match serde_json::from_str::<OperatorMessage>(payload.as_str()) {
                 Ok(message) => message,
                 Err(error) => {
                     warn!(
-                        connection_id = %session.connection_id,
-                        username = %session.username,
+                        connection_id = %operator.connection_id,
                         %error,
                         "failed to parse operator websocket message"
                     );
@@ -315,101 +203,33 @@ where
                 }
             };
 
-            let auth = AuthService::from_ref(state);
-            match auth.touch_session_activity(session.connection_id).await {
-                SessionActivity::Ok => {}
-                SessionActivity::Expired { reason, username } => {
-                    report_session_expired(socket, session, ws_session, reason, &username).await;
-                    return Err(());
-                }
-                SessionActivity::NotFound => {
-                    warn!(
-                        connection_id = %session.connection_id,
-                        username = %session.username,
-                        "session no longer registered; closing operator connection"
-                    );
-                    if let Err(e) = socket.send(WsMessage::Close(None)).await {
-                        debug!(%e, "failed to send close frame after session_not_found");
-                    }
-                    return Err(());
-                }
-            }
-
-            match authorize_websocket_command(session, &message) {
-                Ok(permission) => {
-                    debug!(
-                        connection_id = %session.connection_id,
-                        username = %session.username,
-                        role = ?session.role,
-                        permission = permission.as_str(),
-                        event = ?message.event_code(),
-                        "dispatching operator websocket command"
-                    );
-
-                    dispatch_operator_command(state, session, message).await;
-                    Ok(SocketLoopControl::Continue)
-                }
-                Err(error) => {
-                    warn!(
-                        connection_id = %session.connection_id,
-                        username = %session.username,
-                        role = ?session.role,
-                        %error,
-                        "rejecting unauthorized operator websocket command"
-                    );
-                    if let Err(e) = socket.send(WsMessage::Close(None)).await {
-                        debug!(%e, "failed to send close frame after command error");
-                    }
-                    Err(())
-                }
-            }
+            debug!(
+                connection_id = %operator.connection_id,
+                event = ?message.event_code(),
+                "dispatching operator websocket command"
+            );
+            dispatch_operator_command(state, operator, message).await;
+            Ok(SocketLoopControl::Continue)
         }
-        Ok(WsMessage::Close(_)) => Ok(SocketLoopControl::Break),
-        Ok(WsMessage::Ping(payload)) => {
+        Some(Ok(WsMessage::Close(_))) => Ok(SocketLoopControl::Break),
+        Some(Ok(WsMessage::Ping(payload))) => {
             if socket.send(WsMessage::Pong(payload)).await.is_err() {
                 return Err(());
             }
             Ok(SocketLoopControl::Continue)
         }
-        Ok(WsMessage::Pong(_)) => Ok(SocketLoopControl::Continue),
-        Ok(WsMessage::Binary(_)) => Ok(SocketLoopControl::Continue),
-        Err(error) => {
+        Some(Ok(WsMessage::Pong(_))) | Some(Ok(WsMessage::Binary(_))) => {
+            Ok(SocketLoopControl::Continue)
+        }
+        Some(Err(error)) => {
             warn!(
-                connection_id = %session.connection_id,
-                username = %session.username,
+                connection_id = %operator.connection_id,
                 %error,
                 "operator websocket receive loop failed"
             );
             Err(())
         }
-    }
-}
-
-/// Notify the operator that their authenticated session has been revoked
-/// server-side, then close the WebSocket.
-///
-/// Used when [`AuthService::touch_session_activity`] reports that the session's
-/// TTL or idle timeout has elapsed between frames.
-async fn report_session_expired(
-    socket: &mut WebSocket,
-    session: &crate::OperatorSession,
-    ws_session: &mut WsSession,
-    reason: SessionExpiryReason,
-    username: &str,
-) {
-    warn!(
-        connection_id = %session.connection_id,
-        username,
-        reason = reason.as_reason_str(),
-        "operator session expired; revoking"
-    );
-
-    if let Err(error) =
-        send_hmac_message(socket, &session_expired_message(username, reason), ws_session).await
-    {
-        debug!(%error, "failed to send session-expired message to operator");
-    }
-    if let Err(e) = socket.send(WsMessage::Close(None)).await {
-        debug!(%e, "failed to send close frame after session expiry");
+        // 连接已被对端关闭。
+        None => Ok(SocketLoopControl::Break),
     }
 }

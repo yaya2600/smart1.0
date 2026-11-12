@@ -10,9 +10,8 @@ use red_cell_common::ListenerConfig;
 
 use crate::app::TeamserverState;
 use crate::listeners::{ListenerManagerError, ListenerMarkRequest, ListenerSummary};
-use crate::authorize_listener_access;
 
-use super::{AdminApiAccess, ApiErrorBody, ListenerManagementApiAccess, ReadApiAccess, now_rfc3339};
+use super::{ApiErrorBody, now_rfc3339};
 
 /// Request body for hot-reloading a running HTTPS listener's TLS certificate.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -40,21 +39,9 @@ pub struct TlsCertReloadRequest {
 )]
 pub(super) async fn list_listeners(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
 ) -> Result<Json<Vec<ListenerSummary>>, ListenerManagerError> {
     let summaries = state.listeners.list().await?;
-    let mut visible = Vec::with_capacity(summaries.len());
-    for summary in summaries {
-        if state
-            .database
-            .listener_access()
-            .operator_may_use_listener(&identity.key_id, &summary.name)
-            .await?
-        {
-            visible.push(summary);
-        }
-    }
-    Ok(Json(visible))
+    Ok(Json(summaries))
 }
 
 #[utoipa::path(
@@ -75,7 +62,6 @@ pub(super) async fn list_listeners(
 )]
 pub(super) async fn create_listener(
     State(state): State<TeamserverState>,
-    _identity: ListenerManagementApiAccess,
     Json(config): Json<ListenerConfig>,
 ) -> Result<(StatusCode, Json<ListenerSummary>), ListenerManagerError> {
     validate_listener_config_fields(&config)?;
@@ -114,11 +100,9 @@ fn validate_listener_config_fields(config: &ListenerConfig) -> Result<(), Listen
 )]
 pub(super) async fn get_listener(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
     Path(name): Path<String>,
 ) -> Result<Json<ListenerSummary>, ListenerManagerError> {
     let summary = state.listeners.summary(&name).await?;
-    authorize_listener_access(&state.database, &identity.key_id, &summary.name).await?;
     Ok(Json(summary))
 }
 
@@ -140,11 +124,9 @@ pub(super) async fn get_listener(
 )]
 pub(super) async fn update_listener(
     State(state): State<TeamserverState>,
-    identity: ListenerManagementApiAccess,
     Path(name): Path<String>,
     Json(config): Json<ListenerConfig>,
 ) -> Result<Json<ListenerSummary>, ListenerManagerError> {
-    authorize_listener_access(&state.database, &identity.key_id, &name).await?;
     // Snapshot the current config so we can detect no-op updates later.
     let old_config = state.listeners.summary(&name).await.ok().map(|s| s.config);
     if config.name() != name {
@@ -208,10 +190,8 @@ pub(super) async fn update_listener(
 )]
 pub(super) async fn delete_listener(
     State(state): State<TeamserverState>,
-    identity: ListenerManagementApiAccess,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ListenerManagerError> {
-    authorize_listener_access(&state.database, &identity.key_id, &name).await?;
     match state.listeners.delete(&name).await {
         Ok(()) => {
             Ok(StatusCode::NO_CONTENT)
@@ -240,10 +220,8 @@ pub(super) async fn delete_listener(
 )]
 pub(super) async fn start_listener(
     State(state): State<TeamserverState>,
-    identity: ListenerManagementApiAccess,
     Path(name): Path<String>,
 ) -> Result<Json<ListenerSummary>, ListenerManagerError> {
-    authorize_listener_access(&state.database, &identity.key_id, &name).await?;
     let summary = match state.listeners.start(&name).await {
         Ok(summary) => summary,
         Err(error) => {
@@ -270,10 +248,8 @@ pub(super) async fn start_listener(
 )]
 pub(super) async fn stop_listener(
     State(state): State<TeamserverState>,
-    identity: ListenerManagementApiAccess,
     Path(name): Path<String>,
 ) -> Result<Json<ListenerSummary>, ListenerManagerError> {
-    authorize_listener_access(&state.database, &identity.key_id, &name).await?;
     let summary = match state.listeners.stop(&name).await {
         Ok(summary) => summary,
         Err(error) => {
@@ -301,11 +277,9 @@ pub(super) async fn stop_listener(
 )]
 pub(super) async fn mark_listener(
     State(state): State<TeamserverState>,
-    identity: ListenerManagementApiAccess,
     Path(name): Path<String>,
     Json(request): Json<ListenerMarkRequest>,
 ) -> Result<Json<ListenerSummary>, ListenerManagerError> {
-    authorize_listener_access(&state.database, &identity.key_id, &name).await?;
     let summary = match request.mark.as_str() {
         mark if mark.eq_ignore_ascii_case("start") || mark.eq_ignore_ascii_case("online") => {
             match state.listeners.start(&name).await {
@@ -350,11 +324,9 @@ pub(super) async fn mark_listener(
 )]
 pub(super) async fn reload_listener_tls_cert(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
     Path(name): Path<String>,
     Json(body): Json<TlsCertReloadRequest>,
 ) -> Result<StatusCode, ListenerManagerError> {
-    authorize_listener_access(&state.database, &identity.key_id, &name).await?;
     match state
         .listeners
         .reload_tls_cert(&name, body.cert_pem.as_bytes(), body.key_pem.as_bytes())

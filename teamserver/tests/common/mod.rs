@@ -9,20 +9,18 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use red_cell::demon::INIT_EXT_MONOTONIC_CTR;
 use red_cell::{
-    AgentRegistry, ApiRuntime, AuthService, Database, EventBus, ListenerManager, LoginRateLimiter,
-    OperatorConnectionManager, PayloadBuilderService, SocketRelayManager, TeamserverState,
-    build_router,
+    AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, OperatorConnectionManager,
+    PayloadBuilderService, SocketRelayManager, TeamserverState, build_router,
 };
 use red_cell_common::HttpListenerConfig;
 use red_cell_common::OperatorInfo;
 use red_cell_common::config::Profile;
 use red_cell_common::crypto::{
-    AGENT_IV_LENGTH, AGENT_KEY_LENGTH, WsEnvelope, ctr_blocks_for_len, derive_ws_hmac_key,
-    encrypt_agent_data, encrypt_agent_data_at_offset, hash_password_sha3, open_ws_frame,
-    seal_ws_frame,
+    AGENT_IV_LENGTH, AGENT_KEY_LENGTH, ctr_blocks_for_len, encrypt_agent_data,
+    encrypt_agent_data_at_offset,
 };
 use red_cell_common::demon::{ArchonEnvelope, DemonCommand, DemonEnvelope};
-use red_cell_common::operator::{EventCode, LoginInfo, Message, MessageHead, OperatorMessage};
+use red_cell_common::operator::OperatorMessage;
 use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message as ClientMessage};
@@ -30,49 +28,31 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message as ClientMessage};
 /// Raw underlying WebSocket stream.
 type RawWsStream = WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// A WebSocket session with HMAC envelope state for post-login frames.
+/// 操作员端点的 WebSocket 会话。
 ///
-/// After a successful login the teamserver wraps every outgoing frame in a
-/// `WsEnvelope` (HMAC-SHA256 + monotonic seq).  Clients must likewise wrap
-/// every post-login send.  This struct tracks the per-session key and sequence
-/// counters so that [`login`], [`login_as`], [`read_operator_message`], and
-/// direct sends all stay in sync.
-///
-/// The inner `socket` field is intentionally `pub` so that tests which need
-/// low-level access (e.g. `socket.next()` for raw close frames) can reach it
-/// directly.
+/// 单机单用户模型下，连接建立后服务端立即推送快照，不存在登录握手与
+/// HMAC 帧封装层，因此这里只保留裸帧收发。`socket` 字段保持 `pub`，
+/// 供需要直接观察 Close 帧的测试使用。
 pub struct WsSession {
     pub socket: RawWsStream,
-    hmac_key: Option<[u8; 32]>,
-    send_seq: u64,
-    recv_seq: Option<u64>,
 }
 
 impl WsSession {
-    /// Wrap a raw WebSocket stream into a fresh session (no HMAC key yet).
+    /// 用一条已建立的 WebSocket 连接构造会话。
     pub fn new(socket: RawWsStream) -> Self {
-        Self { socket, hmac_key: None, send_seq: 0, recv_seq: None }
+        Self { socket }
     }
 
-    /// Send a JSON string, HMAC-wrapping it when the session key is available.
+    /// 发送一条 JSON 文本帧。
     pub async fn send_text(
         &mut self,
         json: impl Into<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let json = json.into();
-        if let Some(key) = &self.hmac_key {
-            let seq = self.send_seq;
-            self.send_seq += 1;
-            let envelope = seal_ws_frame(key, seq, &json);
-            let wire = serde_json::to_string(&envelope)?;
-            self.socket.send(ClientMessage::Text(wire.into())).await?;
-        } else {
-            self.socket.send(ClientMessage::Text(json.into())).await?;
-        }
+        self.socket.send(ClientMessage::Text(json.into().into())).await?;
         Ok(())
     }
 
-    /// Send a raw WebSocket frame, bypassing HMAC (for pre-login or close frames).
+    /// 发送原始 WebSocket 帧（用于 Close 帧或故意构造的畸形帧）。
     pub async fn send_frame(
         &mut self,
         frame: ClientMessage,
@@ -81,7 +61,7 @@ impl WsSession {
         Ok(())
     }
 
-    /// Close the WebSocket connection.
+    /// 关闭 WebSocket 连接。
     pub async fn close(
         &mut self,
         code: Option<tokio_tungstenite::tungstenite::protocol::CloseFrame>,
@@ -90,40 +70,15 @@ impl WsSession {
         Ok(())
     }
 
-    /// Receive the next `OperatorMessage`, unwrapping the `WsEnvelope` when
-    /// the HMAC key is established (i.e. after `InitConnectionSuccess`).
+    /// 读取下一条 `OperatorMessage`。
     ///
-    /// On the first successful `InitConnectionSuccess` frame the session key
-    /// is derived from the embedded token and stored for all subsequent frames.
-    //
-    // The 120s ceiling accommodates failed-login paths under workspace-wide
-    // load: the server adds `FAILED_LOGIN_DELAY` (2 s) after each rejected
-    // attempt on top of Argon2 verification, and when many tests run in
-    // parallel Argon2 queues behind other CPU-bound work. A 60 s ceiling was
-    // observed to flake (red-cell-c2-02sv8).
+    /// 120 秒上限沿用原设置：整个测试套件并行跑时，广播帧可能被 CPU 密集任务
+    /// 拖慢，60 秒曾出现过抖动（red-cell-c2-02sv8）。
     pub async fn recv_msg(&mut self) -> Result<OperatorMessage, Box<dyn std::error::Error>> {
         let next = timeout(Duration::from_secs(120), self.socket.next()).await?;
         let frame = next.ok_or_else(|| "missing websocket frame".to_owned())??;
         match frame {
-            ClientMessage::Text(payload) => {
-                if let Some(key) = &self.hmac_key {
-                    let envelope: WsEnvelope = serde_json::from_str(payload.as_str())?;
-                    let inner_json = open_ws_frame(key, &envelope, self.recv_seq)
-                        .map_err(|e| format!("HMAC verification failed: {e}"))?;
-                    self.recv_seq = Some(envelope.seq);
-                    Ok(serde_json::from_str(&inner_json)?)
-                } else {
-                    let msg: OperatorMessage = serde_json::from_str(payload.as_str())?;
-                    if let OperatorMessage::InitConnectionSuccess(ref m) = msg {
-                        if let Some(token) =
-                            m.info.message.split_once("SessionToken=").map(|(_, t)| t)
-                        {
-                            self.hmac_key = Some(derive_ws_hmac_key(token));
-                        }
-                    }
-                    Ok(msg)
-                }
-            }
+            ClientMessage::Text(payload) => Ok(serde_json::from_str(payload.as_str())?),
             other => Err(format!("unexpected websocket frame: {other:?}").into()),
         }
     }
@@ -149,7 +104,6 @@ pub struct TestServer {
     pub database: Database,
     pub events: EventBus,
     pub sockets: SocketRelayManager,
-    pub rate_limiter: LoginRateLimiter,
 }
 
 impl TestServer {
@@ -197,12 +151,10 @@ async fn spawn_test_server_inner(
         ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets.clone())
             .with_demon_allow_legacy_ctr(profile.demon.allow_legacy_ctr),
     );
-    let rate_limiter = LoginRateLimiter::new();
     let state = TeamserverState {
         profile: profile.clone(),
         profile_path: "test.yaotl".to_owned(),
         database: database.clone(),
-        auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
         api: ApiRuntime::from_profile(&profile).expect("rng should work in tests"),
         events: events.clone(),
         connections: OperatorConnectionManager::new(),
@@ -210,7 +162,6 @@ async fn spawn_test_server_inner(
         listeners: listeners.clone(),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets: sockets.clone(),
-        login_rate_limiter: rate_limiter.clone(),
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
@@ -234,40 +185,24 @@ async fn spawn_test_server_inner(
         database,
         events,
         sockets,
-        rate_limiter,
     })
 }
 
-/// Authenticate over WebSocket as `"operator"` / `"password1234"` and consume the
-/// success + snapshot frames.
+/// 单机单用户模型下没有登录流程：连接建立后服务端立即推送快照。
+///
+/// 保留该函数名，让既有测试仍按原顺序消费首帧快照。
 pub async fn login(session: &mut WsSession) -> Result<(), Box<dyn std::error::Error>> {
-    login_as(session, "operator", "password1234").await
+    let _ = read_operator_snapshot(session).await?;
+    Ok(())
 }
 
-/// Authenticate over WebSocket as `username`/`password`; consume the success + snapshot frames.
+/// 兼容旧测试签名的别名；用户名与密码已无意义，仅消费首帧快照。
 pub async fn login_as(
     session: &mut WsSession,
-    username: &str,
-    password: &str,
+    _username: &str,
+    _password: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let payload = serde_json::to_string(&OperatorMessage::Login(Message {
-        head: MessageHead {
-            event: EventCode::InitConnection,
-            user: username.to_owned(),
-            timestamp: String::new(),
-            one_time: String::new(),
-        },
-        info: LoginInfo { user: username.to_owned(), password: hash_password_sha3(password) },
-    }))?;
-    // Login message is always sent plain (pre-auth, no HMAC key yet).
-    session.socket.send(ClientMessage::Text(payload.into())).await?;
-    let response = read_operator_message(session).await?;
-    assert!(
-        matches!(response, OperatorMessage::InitConnectionSuccess(_)),
-        "expected InitConnectionSuccess, got {response:?}"
-    );
-    let _snapshot = read_operator_snapshot(session).await?;
-    Ok(())
+    login(session).await
 }
 
 /// Read the next operator WebSocket frame, expecting a JSON [`OperatorMessage`].

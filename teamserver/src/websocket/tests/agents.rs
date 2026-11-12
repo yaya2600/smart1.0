@@ -1,6 +1,5 @@
 //! Agent-dispatch WebSocket tests: AgentTask enqueue/broadcast, AgentNote
-//! registry updates, AgentRemove behaviour (including ACL enforcement),
-//! and missing-agent dispatch reporting.
+//! registry updates, AgentRemove behaviour, and missing-agent dispatch reporting.
 
 use std::time::Duration;
 
@@ -11,8 +10,8 @@ use red_cell_common::{
 use tokio::time::timeout;
 
 use super::{
-    TestState, agent_remove_message, agent_task_message, login, read_operator_message,
-    sample_agent, sample_http_listener, spawn_server,
+    TestState, agent_remove_message, agent_task_message, read_operator_message,
+    read_operator_snapshot, sample_agent, spawn_server,
 };
 
 #[tokio::test]
@@ -20,12 +19,10 @@ async fn websocket_agent_task_enqueues_job_and_broadcasts_event() {
     let state = TestState::new().await;
     let registry = state.registry.clone();
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
-    // Login each socket immediately after connecting to avoid the 5-second
-    // unauthenticated-connection timeout firing under heavy parallel-test load.
     let (mut sender, server) = spawn_server(state.clone()).await;
-    login(&mut sender, "operator", "password1234").await;
+    let _sender_snapshot = read_operator_snapshot(&mut sender).await;
     let (mut observer, _) = spawn_server(state).await;
-    login(&mut observer, "operator", "password1234").await;
+    let _observer_snapshot = read_operator_snapshot(&mut observer).await;
     let snapshot = read_operator_message(&mut sender).await;
     assert!(matches!(snapshot, OperatorMessage::AgentNew(_)));
     let snapshot = read_operator_message(&mut observer).await;
@@ -33,7 +30,7 @@ async fn websocket_agent_task_enqueues_job_and_broadcasts_event() {
 
     sender
         .send_text(agent_task_message(
-            "operator",
+            "local",
             AgentTaskInfo {
                 task_id: "2A".to_owned(),
                 command_line: "checkin".to_owned(),
@@ -48,7 +45,7 @@ async fn websocket_agent_task_enqueues_job_and_broadcasts_event() {
     let OperatorMessage::AgentTask(message) = event else {
         panic!("expected agent task broadcast");
     };
-    assert_eq!(message.head.user, "operator");
+    assert_eq!(message.head.user, "local");
     assert_eq!(message.info.demon_id, "DEADBEEF");
 
     let queued = registry.queued_jobs(0xDEAD_BEEF).await.expect("queue should load");
@@ -68,12 +65,12 @@ async fn websocket_agent_note_updates_registry() {
     let registry = state.registry.clone();
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
+    let _snapshot = read_operator_snapshot(&mut socket).await;
+    let _agent_new = read_operator_message(&mut socket).await;
 
     socket
         .send_text(agent_task_message(
-            "operator",
+            "local",
             AgentTaskInfo {
                 task_id: "2B".to_owned(),
                 command_line: "note tracked through vpn".to_owned(),
@@ -106,7 +103,7 @@ async fn websocket_agent_note_updates_registry() {
 }
 
 #[tokio::test]
-async fn websocket_agent_remove_deletes_agent_for_admins() {
+async fn websocket_agent_remove_deletes_agent() {
     let state = TestState::new().await;
     let registry = state.registry.clone();
     let sockets = state.sockets.clone();
@@ -114,12 +111,11 @@ async fn websocket_agent_remove_deletes_agent_for_admins() {
     sockets.add_socks_server(0xDEAD_BEEF, "0").await.expect("SOCKS server should start");
     assert!(sockets.list_socks_servers(0xDEAD_BEEF).await.contains("SOCKS5 servers"));
     let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "admin", "adminpass").await;
+    let _snapshot = read_operator_snapshot(&mut socket).await;
     let snapshot = read_operator_message(&mut socket).await;
     assert!(matches!(snapshot, OperatorMessage::AgentNew(_)));
 
-    socket.send_text(agent_remove_message("admin", "DEADBEEF")).await;
+    socket.send_text(agent_remove_message("local", "DEADBEEF")).await;
 
     let event = read_operator_message(&mut socket).await;
     assert!(matches!(event, OperatorMessage::AgentRemove(_)));
@@ -131,110 +127,14 @@ async fn websocket_agent_remove_deletes_agent_for_admins() {
 }
 
 #[tokio::test]
-async fn websocket_agent_remove_enforces_operator_acl() {
-    // Two operators with disjoint scopes: `admin` is restricted to
-    // `admin-group` / `alpha-admin`, while a second agent owned by
-    // `beta-public` belongs to an operator on `public-group`. AgentRemove
-    // requires Admin role, so this test narrows `admin`'s agent-group and
-    // listener allow-lists to simulate "operator A" whose ACL does not cover
-    // the target agent, then asserts the sibling agent owned by "operator B"
-    // survives the denied remove.
-    let state = TestState::new().await;
-    let registry = state.registry.clone();
-    let listeners = state.listeners.clone();
-    let database = state.database.clone();
-
-    listeners
-        .create(sample_http_listener("alpha-admin", 0))
-        .await
-        .expect("admin listener should persist");
-    listeners
-        .create(sample_http_listener("beta-public", 0))
-        .await
-        .expect("public listener should persist");
-
-    // Restrict each listener to its owning operator so the remove command
-    // would still be blocked even if group ACLs were misconfigured.
-    database
-        .listener_access()
-        .set_allowed_operators("alpha-admin", &["admin".to_owned()])
-        .await
-        .expect("seed alpha listener access");
-    database
-        .listener_access()
-        .set_allowed_operators("beta-public", &["operator".to_owned()])
-        .await
-        .expect("seed beta listener access");
-
-    registry
-        .insert_with_listener(sample_agent(0xAAAA_1111), "alpha-admin")
-        .await
-        .expect("admin agent should insert");
-    registry
-        .insert_with_listener(sample_agent(0xBBBB_2222), "beta-public")
-        .await
-        .expect("public agent should insert");
-
-    database
-        .agent_groups()
-        .set_agent_groups(0xAAAA_1111, &["admin-group".to_owned()])
-        .await
-        .expect("seed admin agent group");
-    database
-        .agent_groups()
-        .set_agent_groups(0xBBBB_2222, &["public-group".to_owned()])
-        .await
-        .expect("seed public agent group");
-    database
-        .agent_groups()
-        .set_operator_allowed_groups("admin", &["admin-group".to_owned()])
-        .await
-        .expect("seed admin agent-group scope");
-
-    let (mut socket, server) = spawn_server(state).await;
-    login(&mut socket, "admin", "adminpass").await;
-
-    // Drain the snapshot so the only frame that arrives after sending the
-    // AgentRemove is the authorization-denied teamserver log.
-    while (timeout(Duration::from_millis(200), socket.recv_msg()).await).is_ok() {}
-
-    // `admin` dispatches an AgentRemove for the agent that belongs to
-    // operator B's listener — outside admin's agent-group and listener ACL.
-    socket.send_text(agent_remove_message("admin", "BBBB2222")).await;
-
-    let event = read_operator_message(&mut socket).await;
-    let OperatorMessage::TeamserverLog(message) = event else {
-        panic!("expected teamserver log for denied remove, got {event:?}");
-    };
-    assert!(
-        message.info.text.contains("not permitted"),
-        "expected authorization error, got: {}",
-        message.info.text
-    );
-
-    // The other operator's agent must still be registered — the denial must
-    // block the remove before it reaches the registry.
-    assert!(
-        registry.get(0xBBBB_2222).await.is_some(),
-        "public agent must survive a denied remove from a disjoint admin"
-    );
-    // The admin's own agent must be untouched.
-    assert!(registry.get(0xAAAA_1111).await.is_some(), "admin agent must remain untouched");
-
-    socket.close().await;
-    server.abort();
-}
-
-#[tokio::test]
 async fn websocket_reports_missing_agents_for_agent_commands() {
     let state = TestState::new().await;
     let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
+    let _snapshot = read_operator_snapshot(&mut socket).await;
 
     socket
         .send_text(agent_task_message(
-            "operator",
+            "local",
             AgentTaskInfo {
                 task_id: "2C".to_owned(),
                 command_line: "checkin".to_owned(),

@@ -8,7 +8,7 @@ use axum::body::to_bytes;
 use axum::http::header::CONTENT_TYPE;
 use serde_json::Value;
 
-pub(crate) use dispatch::{SessionCredential, session_api_dispatch_line};
+pub(crate) use dispatch::session_api_dispatch_line;
 
 /// Maximum response body size (in bytes) that session WebSocket dispatch will buffer.
 ///

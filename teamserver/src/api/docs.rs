@@ -1,25 +1,21 @@
 //! OpenAPI / Swagger documentation setup and API root endpoint.
 
 use axum::Json;
-use axum::extract::State;
 use red_cell_common::ListenerConfig;
 use serde::Serialize;
-use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
-use utoipa::{Modify, OpenApi, ToSchema};
-
-use super::auth::API_KEY_HEADER;
-use super::auth::ApiRuntime;
+use utoipa::{OpenApi, ToSchema};
 use super::{API_PREFIX, API_VERSION, DOCS_PATH, OPENAPI_PATH};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub(super) struct ApiInfoResponse {
+    /// API 版本号。
     version: String,
+    /// 路由前缀。
     prefix: String,
+    /// OpenAPI 描述文件路径。
     openapi_path: String,
+    /// Swagger UI 路径。
     documentation_path: String,
-    authentication_header: String,
-    enabled: bool,
-    rate_limit_per_minute: Option<u32>,
 }
 
 #[derive(OpenApi)]
@@ -50,11 +46,6 @@ pub(super) struct ApiInfoResponse {
         super::transfers::list_transfers,
         super::transfers::clear_transfers,
         super::transfers::delete_transfer,
-        super::operators::list_operators,
-        super::operators::create_operator,
-        super::operators::delete_operator,
-        super::operators::update_operator_role,
-        super::operators::logout_operator,
         super::listeners::list_listeners,
         super::listeners::create_listener,
         super::listeners::get_listener,
@@ -107,8 +98,6 @@ pub(super) struct ApiInfoResponse {
             super::agents::upload_session::UploadCommitResponse,
             super::agents::upload_session::UploadStatusResponse,
             super::agents::read::ApiAgentInfo,
-            super::agents::AgentGroupsResponse,
-            super::agents::SetAgentGroupsRequest,
             super::loot::CredentialPage,
             super::loot::CredentialSummary,
             super::loot::JobPage,
@@ -117,15 +106,6 @@ pub(super) struct ApiInfoResponse {
             super::transfers::TransferSummary,
             super::transfers::TransferPage,
             super::loot::LootSummary,
-            super::operators::OperatorSummary,
-            super::operators::CreateOperatorRequest,
-            super::operators::CreatedOperatorResponse,
-            super::operators::UpdateOperatorRoleRequest,
-            super::operators::OperatorGroupAccessResponse,
-            super::operators::SetOperatorGroupAccessRequest,
-            super::operators::ListenerAccessResponse,
-            super::operators::SetListenerAccessRequest,
-            super::operators::OperatorLogoutResponse,
             red_cell_common::operator::AgentTaskInfo,
             ListenerConfig,
             crate::listeners::ListenerSummary,
@@ -142,32 +122,18 @@ pub(super) struct ApiInfoResponse {
             super::agents::debug::PacketRingResponse
         )
     ),
-    modifiers(&ApiSecurity),
     tags(
         (name = "rest", description = "Versioned REST API for Red Cell automation clients"),
         (name = "credentials", description = "Captured credential inventory endpoints"),
         (name = "agents", description = "Agent inventory and tasking endpoints"),
         (name = "jobs", description = "Queued agent job inspection endpoints"),
         (name = "loot", description = "Captured loot listing and download endpoints"),
-        (name = "operators", description = "Administrative operator-management endpoints"),
         (name = "listeners", description = "Listener lifecycle management endpoints"),
         (name = "payloads", description = "Payload build and download endpoints"),
         (name = "payload_cache", description = "Payload build artifact cache management")
     )
 )]
 pub(super) struct ApiDoc;
-
-pub(super) struct ApiSecurity;
-
-impl Modify for ApiSecurity {
-    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
-        let components = openapi.components.get_or_insert_with(Default::default);
-        components.add_security_scheme(
-            "api_key",
-            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::new(API_KEY_HEADER))),
-        );
-    }
-}
 
 #[utoipa::path(
     get,
@@ -178,16 +144,11 @@ impl Modify for ApiSecurity {
         (status = 200, description = "API version and discovery metadata", body = ApiInfoResponse)
     )
 )]
-pub(super) async fn api_root(State(api): State<ApiRuntime>) -> Json<ApiInfoResponse> {
-    let rate_limit = api.rate_limit();
-
+pub(super) async fn api_root() -> Json<ApiInfoResponse> {
     Json(ApiInfoResponse {
         version: API_VERSION.to_owned(),
         prefix: API_PREFIX.to_owned(),
         openapi_path: OPENAPI_PATH.to_owned(),
         documentation_path: DOCS_PATH.to_owned(),
-        authentication_header: API_KEY_HEADER.to_owned(),
-        enabled: api.enabled(),
-        rate_limit_per_minute: (!rate_limit.disabled()).then_some(rate_limit.requests_per_minute),
     })
 }

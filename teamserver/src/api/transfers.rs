@@ -13,14 +13,9 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::app::TeamserverState;
 use crate::database::{TransferFilter, TransferRecord, TransferStatus};
-use crate::{AuthorizationError, TeamserverError};
+use crate::TeamserverError;
 
-use super::agents::{authorize_agent_access, operator_may_access_agent};
 use super::{AdminApiAccess, ReadApiAccess, json_error_response};
-
-/// 访问过滤后最多扫描的行数：与 loot 的 ACL 过滤上限保持一致，
-/// 避免单个查询把整张历史表读进内存。
-const TRANSFER_ACL_ROW_CAP: i64 = 5_000;
 
 /// 默认每页条数。
 const DEFAULT_LIMIT: usize = 50;
@@ -105,9 +100,6 @@ pub(super) enum TransferApiError {
     /// 数据库或授权层错误。
     #[error("{0}")]
     Teamserver(#[from] TeamserverError),
-    /// 授权失败。
-    #[error("{0}")]
-    Authorization(#[from] AuthorizationError),
     /// agent id 不是合法十六进制。
     #[error("invalid agent id `{value}`")]
     InvalidAgentId { value: String },
@@ -124,21 +116,14 @@ pub(super) enum TransferApiError {
 
 impl IntoResponse for TransferApiError {
     fn into_response(self) -> Response {
-        match self {
-            Self::Authorization(err) => err.into_response(),
-            other => {
-                let (status, code) = match &other {
-                    Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
-                    Self::InvalidDirection { .. } => (StatusCode::BAD_REQUEST, "invalid_direction"),
-                    Self::InvalidStatus { .. } => (StatusCode::BAD_REQUEST, "invalid_status"),
-                    Self::NotFound { .. } => (StatusCode::NOT_FOUND, "transfer_not_found"),
-                    Self::Teamserver(_) | Self::Authorization(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, "transfer_api_error")
-                    }
-                };
-                json_error_response(status, code, other.to_string())
-            }
-        }
+        let (status, code) = match &self {
+            Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
+            Self::InvalidDirection { .. } => (StatusCode::BAD_REQUEST, "invalid_direction"),
+            Self::InvalidStatus { .. } => (StatusCode::BAD_REQUEST, "invalid_status"),
+            Self::NotFound { .. } => (StatusCode::NOT_FOUND, "transfer_not_found"),
+            Self::Teamserver(_) => (StatusCode::INTERNAL_SERVER_ERROR, "transfer_api_error"),
+        };
+        json_error_response(status, code, self.to_string())
     }
 }
 
@@ -218,32 +203,28 @@ fn parse_status(value: Option<&str>) -> Result<Option<String>, TransferApiError>
 )]
 pub(super) async fn list_transfers(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Query(query): Query<TransferQuery>,
 ) -> Result<Json<TransferPage>, TransferApiError> {
     let limit = query.limit();
     let offset = query.offset();
-    let filter = TransferFilter {
+    let base_filter = TransferFilter {
         agent_id: parse_agent_id(query.agent_id.as_deref())?,
         direction: parse_direction(query.direction.as_deref())?,
         status: parse_status(query.status.as_deref())?,
-        limit: Some(TRANSFER_ACL_ROW_CAP),
-        offset: Some(0),
+        limit: None,
+        offset: None,
     };
     let repo = state.database.transfers();
+    // 单用户部署没有可见性过滤，total 直接取数据库计数，分页下推给 SQL。
+    let total = repo.count(&base_filter).await? as usize;
+    let filter = TransferFilter {
+        limit: Some(limit as i64),
+        offset: Some(offset as i64),
+        ..base_filter
+    };
     let rows = repo.list(&filter).await?;
-
-    // 历史记录按 agent 归属做可见性过滤；分页在过滤之后执行，
-    // 保证 total 反映调用者能看到的条数，而不是全表条数。
-    let mut visible = Vec::with_capacity(rows.len());
-    for record in rows {
-        if !operator_may_access_agent(&state, &identity.key_id, record.agent_id).await {
-            continue;
-        }
-        visible.push(transfer_summary(record));
-    }
-    let total = visible.len();
-    let items = visible.into_iter().skip(offset).take(limit).collect();
+    let items = rows.into_iter().map(transfer_summary).collect();
     Ok(Json(TransferPage { total, limit, offset, items }))
 }
 
@@ -281,12 +262,9 @@ pub(super) async fn clear_transfers(
 )]
 pub(super) async fn delete_transfer(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Result<StatusCode, TransferApiError> {
-    let record =
-        state.database.transfers().get(id).await?.ok_or(TransferApiError::NotFound { id })?;
-    authorize_agent_access(&state, &identity.key_id, record.agent_id).await?;
+    state.database.transfers().get(id).await?.ok_or(TransferApiError::NotFound { id })?;
     state.database.transfers().delete(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

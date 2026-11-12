@@ -2,15 +2,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::api::api_routes;
-use crate::api::auth::{API_KEY_HEADER, ApiRuntime};
-use crate::app::TeamserverState;
-use crate::{
-    AgentRegistry, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager,
-    SocketRelayManager,
-};
 use red_cell_common::ListenerConfig;
-use red_cell_common::config::{OperatorRole, Profile};
 
 use super::helpers::*;
 
@@ -18,10 +10,10 @@ use super::helpers::*;
 
 #[tokio::test]
 async fn create_listener_returns_created_summary_body() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot")))
         .await
         .expect("response");
 
@@ -38,14 +30,11 @@ async fn create_listener_returns_created_summary_body() {
 #[tokio::test]
 async fn create_http_listener_preserves_doh_fields_on_get() {
     let port = free_tcp_port();
-    let app = test_router(Some((60, "doh-admin", "secret-doh", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .clone()
-        .oneshot(create_listener_request(
-            &http_listener_json_with_doh("doh-http", port),
-            "secret-doh",
-        ))
+        .oneshot(create_listener_request(&http_listener_json_with_doh("doh-http", port)))
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -55,7 +44,6 @@ async fn create_http_listener_preserves_doh_fields_on_get() {
         .oneshot(
             Request::builder()
                 .uri("/listeners/doh-http")
-                .header(API_KEY_HEADER, "secret-doh")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -72,17 +60,17 @@ async fn create_http_listener_preserves_doh_fields_on_get() {
 
 #[tokio::test]
 async fn create_listener_rejects_duplicate_name() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot")))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
 
     let duplicate_response = app
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot")))
         .await
         .expect("response");
 
@@ -93,10 +81,10 @@ async fn create_listener_rejects_duplicate_name() {
 
 #[tokio::test]
 async fn create_listener_rejects_empty_name() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
-        .oneshot(create_listener_request(&http_listener_json_auto(""), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("")))
         .await
         .expect("response");
 
@@ -109,11 +97,11 @@ async fn create_listener_rejects_empty_name() {
 
 #[tokio::test]
 async fn get_listener_returns_summary_for_existing_listener() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot")))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
@@ -122,7 +110,6 @@ async fn get_listener_returns_summary_for_existing_listener() {
         .oneshot(
             Request::builder()
                 .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -138,13 +125,12 @@ async fn get_listener_returns_summary_for_existing_listener() {
 
 #[tokio::test]
 async fn get_listener_returns_not_found_for_missing_listener() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/listeners/nonexistent")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -160,12 +146,12 @@ async fn get_listener_returns_not_found_for_missing_listener() {
 
 #[tokio::test]
 async fn update_listener_replaces_config() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     // 建监听器时绑 40150，PUT 换成 40151，验证返回体反映的是新配置。
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json("pivot", 40150), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("pivot", 40150)))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
@@ -175,7 +161,6 @@ async fn update_listener_replaces_config() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(http_listener_json("pivot", 40151)))
                 .expect("request"),
@@ -191,11 +176,11 @@ async fn update_listener_replaces_config() {
 
 #[tokio::test]
 async fn update_listener_rejects_name_mismatch() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot")))
         .await
         .expect("response");
 
@@ -204,7 +189,6 @@ async fn update_listener_rejects_name_mismatch() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(http_listener_json_auto("wrong-name")))
                 .expect("request"),
@@ -219,14 +203,13 @@ async fn update_listener_rejects_name_mismatch() {
 
 #[tokio::test]
 async fn update_listener_returns_not_found_for_missing() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/nonexistent")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(http_listener_json_auto("nonexistent")))
                 .expect("request"),
@@ -241,11 +224,11 @@ async fn update_listener_returns_not_found_for_missing() {
 
 #[tokio::test]
 async fn delete_listener_removes_persisted_entry() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot")))
         .await
         .expect("response");
 
@@ -255,7 +238,6 @@ async fn delete_listener_removes_persisted_entry() {
             Request::builder()
                 .method("DELETE")
                 .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -268,7 +250,6 @@ async fn delete_listener_removes_persisted_entry() {
         .oneshot(
             Request::builder()
                 .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -280,14 +261,13 @@ async fn delete_listener_removes_persisted_entry() {
 
 #[tokio::test]
 async fn delete_listener_returns_not_found_for_missing() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("DELETE")
                 .uri("/listeners/ghost")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -302,11 +282,11 @@ async fn delete_listener_returns_not_found_for_missing() {
 #[tokio::test]
 async fn start_listener_transitions_to_running() {
     let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json("edge", port), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("edge", port)))
         .await
         .expect("response");
 
@@ -315,7 +295,6 @@ async fn start_listener_transitions_to_running() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/edge/start")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -330,14 +309,13 @@ async fn start_listener_transitions_to_running() {
 
 #[tokio::test]
 async fn start_listener_returns_not_found_for_missing() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/ghost/start")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -350,11 +328,11 @@ async fn start_listener_returns_not_found_for_missing() {
 #[tokio::test]
 async fn start_listener_rejects_already_running() {
     let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json("edge-dup", port), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("edge-dup", port)))
         .await
         .expect("response");
 
@@ -364,7 +342,6 @@ async fn start_listener_rejects_already_running() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/edge-dup/start")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -376,7 +353,6 @@ async fn start_listener_rejects_already_running() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/edge-dup/start")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -393,11 +369,11 @@ async fn start_listener_rejects_already_running() {
 #[tokio::test]
 async fn stop_listener_transitions_to_stopped() {
     let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json("edge-stop", port), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("edge-stop", port)))
         .await
         .expect("response");
 
@@ -407,7 +383,6 @@ async fn stop_listener_transitions_to_stopped() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/edge-stop/start")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -419,7 +394,6 @@ async fn stop_listener_transitions_to_stopped() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/edge-stop/stop")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -434,14 +408,13 @@ async fn stop_listener_transitions_to_stopped() {
 
 #[tokio::test]
 async fn stop_listener_returns_not_found_for_missing() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/ghost/stop")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -453,11 +426,11 @@ async fn stop_listener_returns_not_found_for_missing() {
 
 #[tokio::test]
 async fn stop_listener_rejects_not_running() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("idle"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("idle")))
         .await
         .expect("response");
 
@@ -466,7 +439,6 @@ async fn stop_listener_rejects_not_running() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/idle/stop")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -483,11 +455,11 @@ async fn stop_listener_rejects_not_running() {
 #[tokio::test]
 async fn mark_listener_start_transitions_to_running() {
     let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json("mark-edge", port), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("mark-edge", port)))
         .await
         .expect("response");
 
@@ -496,7 +468,6 @@ async fn mark_listener_start_transitions_to_running() {
             Request::builder()
                 .method("POST")
                 .uri("/listeners/mark-edge/mark")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"mark":"start"}"#))
                 .expect("request"),
@@ -513,11 +484,11 @@ async fn mark_listener_start_transitions_to_running() {
 #[tokio::test]
 async fn mark_listener_stop_transitions_to_stopped() {
     let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json("mark-stop", port), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("mark-stop", port)))
         .await
         .expect("response");
 
@@ -527,7 +498,6 @@ async fn mark_listener_stop_transitions_to_stopped() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/mark-stop/start")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -539,7 +509,6 @@ async fn mark_listener_stop_transitions_to_stopped() {
             Request::builder()
                 .method("POST")
                 .uri("/listeners/mark-stop/mark")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"mark":"stop"}"#))
                 .expect("request"),
@@ -556,11 +525,11 @@ async fn mark_listener_stop_transitions_to_stopped() {
 #[tokio::test]
 async fn mark_listener_online_alias_transitions_to_running() {
     let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json("mark-online", port), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("mark-online", port)))
         .await
         .expect("response");
 
@@ -569,7 +538,6 @@ async fn mark_listener_online_alias_transitions_to_running() {
             Request::builder()
                 .method("POST")
                 .uri("/listeners/mark-online/mark")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"mark":"online"}"#))
                 .expect("request"),
@@ -584,11 +552,11 @@ async fn mark_listener_online_alias_transitions_to_running() {
 
 #[tokio::test]
 async fn mark_listener_rejects_unsupported_mark() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("mark-bad"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("mark-bad")))
         .await
         .expect("response");
 
@@ -597,7 +565,6 @@ async fn mark_listener_rejects_unsupported_mark() {
             Request::builder()
                 .method("POST")
                 .uri("/listeners/mark-bad/mark")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"mark":"explode"}"#))
                 .expect("request"),
@@ -612,14 +579,13 @@ async fn mark_listener_rejects_unsupported_mark() {
 
 #[tokio::test]
 async fn mark_listener_returns_not_found_for_missing() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/listeners/ghost/mark")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"mark":"start"}"#))
                 .expect("request"),
@@ -634,13 +600,12 @@ async fn mark_listener_returns_not_found_for_missing() {
 
 #[tokio::test]
 async fn list_listeners_returns_empty_array_initially() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/listeners")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -654,18 +619,18 @@ async fn list_listeners_returns_empty_array_initially() {
 
 #[tokio::test]
 async fn list_listeners_returns_created_listeners() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot-a")))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
 
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot-b"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot-b")))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
@@ -674,7 +639,6 @@ async fn list_listeners_returns_created_listeners() {
         .oneshot(
             Request::builder()
                 .uri("/listeners")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -695,12 +659,12 @@ async fn list_listeners_returns_created_listeners() {
 #[tokio::test]
 async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete() {
     let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     // 1. Create
     let response = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json("roundtrip", port), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("roundtrip", port)))
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -714,7 +678,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
         .oneshot(
             Request::builder()
                 .uri("/listeners/roundtrip")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -730,7 +693,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
         .oneshot(
             Request::builder()
                 .uri("/listeners")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -750,7 +712,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/roundtrip")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(http_listener_json("roundtrip", new_port)))
                 .expect("request"),
@@ -768,7 +729,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/roundtrip/start")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -785,7 +745,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/roundtrip/stop")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -802,7 +761,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
             Request::builder()
                 .method("DELETE")
                 .uri("/listeners/roundtrip")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -815,7 +773,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
         .oneshot(
             Request::builder()
                 .uri("/listeners/roundtrip")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -826,210 +783,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
 
 // ── RBAC: analyst cannot delete listeners ─────────────────────────
 
-#[tokio::test]
-async fn analyst_key_cannot_delete_listeners() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/listeners/any-listener")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = read_json(response).await;
-    assert_eq!(body["error"]["code"], "forbidden");
-}
-
-#[tokio::test]
-async fn analyst_key_cannot_start_listeners() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/any-listener/start")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = read_json(response).await;
-    assert_eq!(body["error"]["code"], "forbidden");
-}
-
-#[tokio::test]
-async fn analyst_key_cannot_stop_listeners() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/any-listener/stop")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = read_json(response).await;
-    assert_eq!(body["error"]["code"], "forbidden");
-}
-
-#[tokio::test]
-async fn analyst_key_cannot_update_listeners() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/any-listener")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .header("content-type", "application/json")
-                .body(Body::from(http_listener_json_auto("any-listener")))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = read_json(response).await;
-    assert_eq!(body["error"]["code"], "forbidden");
-}
-
-#[tokio::test]
-async fn analyst_key_cannot_mark_listeners() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/listeners/any-listener/mark")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"mark":"start"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = read_json(response).await;
-    assert_eq!(body["error"]["code"], "forbidden");
-}
-
 // ── Audit: start/stop record audit entries ────────────────────────
 
 // ── Analyst can GET a single listener ─────────────────────────────
-
-#[tokio::test]
-async fn analyst_key_can_get_individual_listener() {
-    let database = Database::connect_in_memory().await.expect("database");
-    let agent_registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
-    let listeners = ListenerManager::new(
-        database.clone(),
-        agent_registry.clone(),
-        events.clone(),
-        sockets.clone(),
-    )
-    .with_demon_allow_legacy_ctr(true);
-
-    // Build a profile with both admin and analyst keys.
-    let profile = Profile::parse(
-        r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "Neo" {
-            Password = "password1234"
-          }
-        }
-
-        Api {
-          RateLimitPerMinute = 60
-          key "rest-admin" {
-            Value = "secret-admin"
-            Role = "Admin"
-          }
-          key "rest-analyst" {
-            Value = "secret-analyst"
-            Role = "Analyst"
-          }
-        }
-
-        Demon {}
-        "#,
-    )
-    .expect("profile");
-
-    let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
-    let auth = AuthService::from_profile_with_database(&profile, &database).await.expect("auth");
-    let app = api_routes(api.clone()).with_state(TeamserverState {
-        profile: profile.clone(),
-        profile_path: "test.yaotl".to_owned(),
-        database,
-        auth,
-        api,
-        events,
-        connections: OperatorConnectionManager::new(),
-        agent_registry,
-        listeners,
-        payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
-        sockets,
-        login_rate_limiter: crate::LoginRateLimiter::new(),
-        shutdown: crate::ShutdownController::new(),
-        started_at: std::time::Instant::now(),
-        metrics: crate::metrics::standalone_metrics_handle(),
-        corpus_dir: None,
-        upload_sessions: crate::UploadSessionStore::new(),
-        session_ws_max_message_size: None,
-    });
-
-    // Admin creates a listener.
-    let create_response = app
-        .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
-        .await
-        .expect("response");
-    assert_eq!(create_response.status(), StatusCode::CREATED);
-
-    // Analyst can read the individual listener.
-    let get_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(get_response.status(), StatusCode::OK);
-    let body = read_json(get_response).await;
-    assert_eq!(body["name"], "pivot");
-}

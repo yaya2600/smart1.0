@@ -2,11 +2,9 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use serde_json::Value;
 
-use red_cell_common::config::OperatorRole;
-
 use crate::Database;
 use crate::api::session::{
-    SESSION_MAX_RESPONSE_BODY, SessionCredential, session_api_dispatch_line,
+    SESSION_MAX_RESPONSE_BODY, session_api_dispatch_line,
     session_ws_envelope_response,
 };
 use crate::database::AgentResponseRecord;
@@ -15,8 +13,7 @@ use super::helpers::*;
 
 #[tokio::test]
 async fn session_dispatch_status_returns_health_payload() {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
     let value = serde_json::json!({"cmd": "status"});
     let line = session_api_dispatch_line(
@@ -24,7 +21,6 @@ async fn session_dispatch_status_returns_health_payload() {
         "status",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
     let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -44,8 +40,7 @@ async fn session_dispatch_status_returns_health_payload() {
 
 #[tokio::test]
 async fn session_dispatch_unknown_command_returns_envelope() {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, _) = test_router_with_registry()
             .await;
     let value = serde_json::json!({"cmd": "nosuch"});
     let line = session_api_dispatch_line(
@@ -53,7 +48,6 @@ async fn session_dispatch_unknown_command_returns_envelope() {
         "nosuch",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
     let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -164,8 +158,7 @@ async fn session_envelope_error_response_not_affected_by_size_limit() {
 
 #[tokio::test]
 async fn session_agent_exec_without_wait_returns_task_submission() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("insert agent");
 
@@ -179,7 +172,6 @@ async fn session_agent_exec_without_wait_returns_task_submission() {
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
     let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -195,10 +187,7 @@ async fn session_agent_exec_wait_returns_output_when_available() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0010u32;
 
-    let (app, registry, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, registry) = test_router_from_database(database.clone())
     .await;
     registry.insert(sample_agent(agent_id)).await.expect("insert agent");
 
@@ -245,7 +234,6 @@ async fn session_agent_exec_wait_returns_output_when_available() {
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
 
@@ -261,8 +249,7 @@ async fn session_agent_exec_wait_returns_output_when_available() {
 
 #[tokio::test]
 async fn session_agent_exec_wait_times_out_when_no_output() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_0011)).await.expect("insert agent");
 
@@ -278,7 +265,6 @@ async fn session_agent_exec_wait_times_out_when_no_output() {
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
 
@@ -290,8 +276,7 @@ async fn session_agent_exec_wait_times_out_when_no_output() {
 
 #[tokio::test]
 async fn session_agent_exec_wait_false_behaves_like_no_wait() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_0012)).await.expect("insert agent");
 
@@ -306,7 +291,6 @@ async fn session_agent_exec_wait_false_behaves_like_no_wait() {
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
     let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -321,10 +305,7 @@ async fn session_agent_exec_wait_ignores_stale_output_with_colliding_request_id(
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0020u32;
 
-    let (app, registry, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, registry) = test_router_from_database(database.clone())
     .await;
     registry.insert(sample_agent(agent_id)).await.expect("insert agent");
 
@@ -387,7 +368,6 @@ async fn session_agent_exec_wait_ignores_stale_output_with_colliding_request_id(
         "agent.exec",
         &value,
         std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-        SessionCredential::ApiKey("secret-admin".to_owned()),
     )
     .await;
 
@@ -402,21 +382,17 @@ async fn session_agent_exec_wait_ignores_stale_output_with_colliding_request_id(
 
 #[tokio::test]
 async fn session_dispatch_error_envelope_preserves_cmd_for_non_exec_commands() {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "op", "secret", OperatorRole::Admin))).await;
+    let (app, _) = test_router_with_registry().await;
 
-    // Use an API key with a newline — invalid for HTTP headers — to trigger
-    // the INVALID_API_KEY_HEADER error path inside dispatch_one.
-    let bad_api_key = "bad\nkey";
-
-    for cmd in &["listener.list", "operator.list", "status"] {
+    // 单机单用户模式没有 API key，改用未注册的会话命令触发构建错误；
+    // 本用例只验证错误信封原样带回命令名，而不是固定写成 agent.exec。
+    for cmd in &["nosuch", "listener.nosuch"] {
         let value = serde_json::json!({"cmd": cmd});
         let line = session_api_dispatch_line(
             &app,
             cmd,
             &value,
             std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
-            SessionCredential::ApiKey(bad_api_key.to_owned()),
         )
         .await;
         let parsed: Value = serde_json::from_str(&line).expect("session line json");
@@ -425,6 +401,6 @@ async fn session_dispatch_error_envelope_preserves_cmd_for_non_exec_commands() {
             parsed["cmd"], *cmd,
             "cmd={cmd}: error envelope must preserve the original command, not hardcode agent.exec"
         );
-        assert_eq!(parsed["error"], "INVALID_API_KEY_HEADER");
+        assert_eq!(parsed["error"], "UNKNOWN_COMMAND");
     }
 }

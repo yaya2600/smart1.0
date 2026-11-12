@@ -4,25 +4,24 @@
 use red_cell_common::operator::OperatorMessage;
 
 use super::{
-    TestState, listener_mark_message, listener_new_message, listener_remove_message, login,
-    read_operator_message, sample_listener_info, spawn_server,
+    TestState, listener_mark_message, listener_new_message, listener_remove_message,
+    read_operator_message, read_operator_snapshot, sample_listener_info, spawn_server,
 };
 
 #[tokio::test]
 async fn websocket_listener_commands_broadcast_and_persist_state() {
     let state = TestState::new().await;
     let listeners = state.listeners.clone();
-    // Login each socket immediately after connecting to avoid the 5-second
-    // unauthenticated-connection timeout firing while the other login round-trip
-    // is in flight under heavy parallel-test load.
     let (mut sender, server) = spawn_server(state.clone()).await;
-    login(&mut sender, "operator", "password1234").await;
     let (mut observer, _) = spawn_server(state).await;
-    login(&mut observer, "operator", "password1234").await;
+
+    // 两个连接各自会先收到一份会话快照；读掉它，后续断言才对得上广播帧。
+    let _ = read_operator_snapshot(&mut sender).await;
+    let _ = read_operator_snapshot(&mut observer).await;
 
     sender
         .send_text(listener_new_message(
-            "operator",
+            "local",
             sample_listener_info("alpha", "Online", 0),
             false,
         ))
@@ -32,7 +31,7 @@ async fn websocket_listener_commands_broadcast_and_persist_state() {
     let OperatorMessage::ListenerNew(message) = created else {
         panic!("expected listener create broadcast");
     };
-    assert_eq!(message.head.user, "operator");
+    assert_eq!(message.head.user, "local");
     assert_eq!(message.info.name.as_deref(), Some("alpha"));
 
     let started = read_operator_message(&mut observer).await;
@@ -46,7 +45,7 @@ async fn websocket_listener_commands_broadcast_and_persist_state() {
         crate::ListenerStatus::Running
     );
 
-    sender.send_text(listener_mark_message("operator", "alpha", "stopped")).await;
+    sender.send_text(listener_mark_message("local", "alpha", "stopped")).await;
 
     let stopped = read_operator_message(&mut observer).await;
     let OperatorMessage::ListenerMark(message) = stopped else {
@@ -59,7 +58,7 @@ async fn websocket_listener_commands_broadcast_and_persist_state() {
         crate::ListenerStatus::Stopped
     );
 
-    sender.send_text(listener_remove_message("operator", "alpha")).await;
+    sender.send_text(listener_remove_message("local", "alpha")).await;
 
     let removed = read_operator_message(&mut observer).await;
     let OperatorMessage::ListenerRemove(message) = removed else {

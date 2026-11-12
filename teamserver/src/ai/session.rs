@@ -2,19 +2,19 @@
 //!
 //! AI 工具不直接操作数据库或 registry，而是复用会话 WebSocket 的
 //! `session_api_dispatch_line`：它把一条 `cmd + JSON` 变成一次真实的
-//! `/api/v1` 请求，并原样带上调用方的凭据。
+//! `/api/v1` 请求。
 //!
 //! 这样做有三个好处：
-//! 1. 审计、RBAC、参数校验与普通客户端完全一致，不产生第二套写入路径；
+//! 1. 参数校验与普通客户端完全一致，不产生第二套写入路径；
 //! 2. 工具只需关心 JSON，不需要理解 `TeamserverState` 内部结构；
-//! 3. 工具层只服务 master 的 AI 循环，凭据不向外扩散。
+//! 3. 工具层只服务 master 的 AI 循环，身份固定为本地管理员。
 
 use std::net::SocketAddr;
 
 use axum::Router;
 use serde_json::Value;
 
-use crate::api::session::{SessionCredential, session_api_dispatch_line};
+use crate::api::session::session_api_dispatch_line;
 
 use super::types::ToolError;
 
@@ -23,32 +23,19 @@ use super::types::ToolError;
 pub struct SessionApi {
     /// 只含 `/api/v1` 的 Router，已注入 `TeamserverState`。
     router: Router,
-    /// 调用方 IP，写入审计详情并供限流使用。
+    /// 调用方 IP，写入审计详情。
     client_ip: SocketAddr,
-    /// 调用方凭据：API key 或 operator session token。
-    credential: SessionCredential,
 }
 
 impl SessionApi {
     /// 构造一个绑定到指定身份的调用通道。
-    pub(crate) fn new(
-        router: Router,
-        client_ip: SocketAddr,
-        credential: SessionCredential,
-    ) -> Self {
-        Self { router, client_ip, credential }
+    pub(crate) fn new(router: Router, client_ip: SocketAddr) -> Self {
+        Self { router, client_ip }
     }
 
     /// 执行一条会话命令，成功返回 `data`，失败返回带错误码的 [`ToolError`]。
     pub async fn call(&self, cmd: &str, args: &Value) -> Result<Value, ToolError> {
-        let line = session_api_dispatch_line(
-            &self.router,
-            cmd,
-            args,
-            self.client_ip,
-            self.credential.clone(),
-        )
-        .await;
+        let line = session_api_dispatch_line(&self.router, cmd, args, self.client_ip).await;
         let envelope: Value = serde_json::from_str(&line)
             .map_err(|e| ToolError::api("INVALID_DISPATCH_RESPONSE", e.to_string()))?;
 

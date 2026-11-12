@@ -19,15 +19,9 @@ use crate::agents::QueuedJob;
 use crate::app::TeamserverState;
 use crate::database::LootFilter;
 use crate::image_format::ImageFormat;
-use crate::{AuthorizationError, LootRecord, TeamserverError};
+use crate::{LootRecord, TeamserverError};
 
-use super::agents::{authorize_agent_access, operator_may_access_agent};
 use super::{ApiErrorBody, ReadApiAccess, TaskAgentApiAccess, json_error_response, now_rfc3339};
-
-/// Upper bound on rows fetched from the loot table when ACL filtering is
-/// applied in-memory.  Pagination happens after the ACL filter so callers see
-/// `total` for rows they may access, not the raw row count.
-const ACL_FILTER_ROW_CAP: i64 = 5_000;
 
 // ── Loot DTOs ─────────────────────────────────────────────────────────────────
 
@@ -270,8 +264,6 @@ async fn ensure_import_agent(state: &TeamserverState) -> Result<(), CredentialAp
 pub(super) enum LootApiError {
     #[error("{0}")]
     Teamserver(#[from] TeamserverError),
-    #[error("{0}")]
-    Authorization(#[from] AuthorizationError),
     #[error("invalid loot id `{value}`")]
     InvalidLootId { value: String },
     #[error("invalid agent id `{value}`")]
@@ -287,24 +279,15 @@ pub(super) enum LootApiError {
 
 impl IntoResponse for LootApiError {
     fn into_response(self) -> Response {
-        match self {
-            Self::Authorization(err) => err.into_response(),
-            other => {
-                let (status, code) = match &other {
-                    Self::InvalidLootId { .. } => (StatusCode::BAD_REQUEST, "invalid_loot_id"),
-                    Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
-                    Self::NotFound { .. } => (StatusCode::NOT_FOUND, "loot_not_found"),
-                    Self::MissingData { .. } => (StatusCode::CONFLICT, "loot_missing_data"),
-                    Self::StorageIo { .. } => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, "loot_storage_io")
-                    }
-                    Self::Teamserver(_) | Self::Authorization(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, "loot_api_error")
-                    }
-                };
-                json_error_response(status, code, other.to_string())
-            }
-        }
+        let (status, code) = match &self {
+            Self::InvalidLootId { .. } => (StatusCode::BAD_REQUEST, "invalid_loot_id"),
+            Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
+            Self::NotFound { .. } => (StatusCode::NOT_FOUND, "loot_not_found"),
+            Self::MissingData { .. } => (StatusCode::CONFLICT, "loot_missing_data"),
+            Self::StorageIo { .. } => (StatusCode::INTERNAL_SERVER_ERROR, "loot_storage_io"),
+            Self::Teamserver(_) => (StatusCode::INTERNAL_SERVER_ERROR, "loot_api_error"),
+        };
+        json_error_response(status, code, self.to_string())
     }
 }
 
@@ -312,8 +295,6 @@ impl IntoResponse for LootApiError {
 pub(super) enum CredentialApiError {
     #[error("{0}")]
     Teamserver(#[from] TeamserverError),
-    #[error("{0}")]
-    Authorization(#[from] AuthorizationError),
     #[error("invalid credential id `{value}`")]
     InvalidCredentialId { value: String },
     #[error("invalid agent id `{value}`")]
@@ -326,25 +307,14 @@ pub(super) enum CredentialApiError {
 
 impl IntoResponse for CredentialApiError {
     fn into_response(self) -> Response {
-        match self {
-            Self::Authorization(err) => err.into_response(),
-            other => {
-                let (status, code) = match &other {
-                    Self::InvalidCredentialId { .. } => {
-                        (StatusCode::BAD_REQUEST, "invalid_credential_id")
-                    }
-                    Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
-                    Self::NotFound { .. } => (StatusCode::NOT_FOUND, "credential_not_found"),
-                    Self::InvalidIngest { .. } => {
-                        (StatusCode::BAD_REQUEST, "invalid_credential_ingest")
-                    }
-                    Self::Teamserver(_) | Self::Authorization(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, "credential_api_error")
-                    }
-                };
-                json_error_response(status, code, other.to_string())
-            }
-        }
+        let (status, code) = match &self {
+            Self::InvalidCredentialId { .. } => (StatusCode::BAD_REQUEST, "invalid_credential_id"),
+            Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
+            Self::NotFound { .. } => (StatusCode::NOT_FOUND, "credential_not_found"),
+            Self::InvalidIngest { .. } => (StatusCode::BAD_REQUEST, "invalid_credential_ingest"),
+            Self::Teamserver(_) => (StatusCode::INTERNAL_SERVER_ERROR, "credential_api_error"),
+        };
+        json_error_response(status, code, self.to_string())
     }
 }
 
@@ -352,8 +322,6 @@ impl IntoResponse for CredentialApiError {
 pub(super) enum JobApiError {
     #[error("{0}")]
     Teamserver(#[from] TeamserverError),
-    #[error("{0}")]
-    Authorization(#[from] AuthorizationError),
     #[error("invalid agent id `{value}`")]
     InvalidAgentId { value: String },
     #[error("invalid request id `{value}`")]
@@ -364,22 +332,13 @@ pub(super) enum JobApiError {
 
 impl IntoResponse for JobApiError {
     fn into_response(self) -> Response {
-        match self {
-            Self::Authorization(err) => err.into_response(),
-            other => {
-                let (status, code) = match &other {
-                    Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
-                    Self::InvalidRequestId { .. } => {
-                        (StatusCode::BAD_REQUEST, "invalid_request_id")
-                    }
-                    Self::NotFound { .. } => (StatusCode::NOT_FOUND, "job_not_found"),
-                    Self::Teamserver(_) | Self::Authorization(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, "job_api_error")
-                    }
-                };
-                json_error_response(status, code, other.to_string())
-            }
-        }
+        let (status, code) = match &self {
+            Self::InvalidAgentId { .. } => (StatusCode::BAD_REQUEST, "invalid_agent_id"),
+            Self::InvalidRequestId { .. } => (StatusCode::BAD_REQUEST, "invalid_request_id"),
+            Self::NotFound { .. } => (StatusCode::NOT_FOUND, "job_not_found"),
+            Self::Teamserver(_) => (StatusCode::INTERNAL_SERVER_ERROR, "job_api_error"),
+        };
+        json_error_response(status, code, self.to_string())
     }
 }
 
@@ -402,7 +361,7 @@ impl IntoResponse for JobApiError {
 )]
 pub(super) async fn list_credentials(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Query(query): Query<CredentialQuery>,
 ) -> Result<Json<CredentialPage>, CredentialApiError> {
     let offset = query.offset();
@@ -421,22 +380,14 @@ pub(super) async fn list_credentials(
         ..LootFilter::default()
     };
     let repo = state.database.loot();
-    // Hide credentials whose source agent is outside the operator's allow-list.
-    // Pagination is applied after filtering so `total` reflects what the caller
-    // can see, not what exists in the database; the row cap matches the
-    // largest practical credential corpus while bounding memory.
-    let unfiltered = repo.query_filtered(&filter, ACL_FILTER_ROW_CAP, 0).await?;
-    let mut visible: Vec<CredentialSummary> = Vec::with_capacity(unfiltered.len());
-    for record in unfiltered {
-        if !operator_may_access_agent(&state, &identity.key_id, record.agent_id).await {
-            continue;
-        }
-        if let Some(summary) = credential_summary(record) {
-            visible.push(summary);
-        }
-    }
-    let total = visible.len();
-    let items = visible.into_iter().skip(offset).take(limit).collect();
+    // 单用户部署没有可见性过滤，total 走数据库计数，分页下推给 SQL。
+    let total = repo.count_filtered(&filter).await? as usize;
+    let items = repo
+        .query_filtered(&filter, limit as i64, offset as i64)
+        .await?
+        .into_iter()
+        .filter_map(credential_summary)
+        .collect();
 
     Ok(Json(CredentialPage { total, limit, offset, items }))
 }
@@ -458,7 +409,7 @@ pub(super) async fn list_credentials(
 )]
 pub(super) async fn get_credential(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Path(id): Path<String>,
 ) -> Result<Json<CredentialSummary>, CredentialApiError> {
     let credential_id = id
@@ -472,7 +423,6 @@ pub(super) async fn get_credential(
         .await?
         .filter(|record| record.kind.eq_ignore_ascii_case("credential"))
         .ok_or(CredentialApiError::NotFound { id: credential_id })?;
-    authorize_agent_access(&state, &identity.key_id, record.agent_id).await?;
 
     credential_summary(record).map(Json).ok_or(CredentialApiError::NotFound { id: credential_id })
 }
@@ -571,7 +521,7 @@ pub(super) async fn create_credential(
 )]
 pub(super) async fn list_jobs(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Query(query): Query<JobQuery>,
 ) -> Result<Json<JobPage>, JobApiError> {
     let normalized_agent_id = normalize_agent_filter(query.agent_id.as_deref(), |value| {
@@ -596,16 +546,7 @@ pub(super) async fn list_jobs(
         })
         .collect();
 
-    // Skip jobs whose agent is outside the operator's allow-list before
-    // paginating so `total` reflects what the caller can see.
-    let mut items: Vec<JobSummary> = Vec::with_capacity(raw.len());
-    for queued_job in raw {
-        if !operator_may_access_agent(&state, &identity.key_id, queued_job.agent_id).await {
-            continue;
-        }
-        items.push(job_summary(queued_job));
-    }
-
+    let mut items: Vec<JobSummary> = raw.into_iter().map(job_summary).collect();
     let total = items.len();
     let offset = query.offset();
     let limit = query.limit();
@@ -634,7 +575,7 @@ pub(super) async fn list_jobs(
 )]
 pub(super) async fn get_job(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Path((agent_id, request_id)): Path<(String, String)>,
 ) -> Result<Json<JobSummary>, JobApiError> {
     let normalized_agent_id = normalize_agent_filter(Some(agent_id.as_str()), |value| {
@@ -660,7 +601,6 @@ pub(super) async fn get_job(
             request_id: normalized_request_id.clone(),
         })?;
 
-    authorize_agent_access(&state, &identity.key_id, queued_job.agent_id).await?;
     Ok(Json(job_summary(queued_job)))
 }
 
@@ -682,7 +622,7 @@ pub(super) async fn get_job(
 )]
 pub(super) async fn list_loot(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Query(query): Query<LootQuery>,
 ) -> Result<Json<LootPage>, LootApiError> {
     let offset = query.offset();
@@ -701,19 +641,14 @@ pub(super) async fn list_loot(
         ..LootFilter::default()
     };
     let repo = state.database.loot();
-    // Hide loot whose source agent is outside the operator's allow-list.
-    // Pagination is applied after filtering so `total` reflects what the
-    // caller can see, not the raw row count.
-    let unfiltered = repo.query_filtered(&filter, ACL_FILTER_ROW_CAP, 0).await?;
-    let mut visible: Vec<LootSummary> = Vec::with_capacity(unfiltered.len());
-    for record in unfiltered {
-        if !operator_may_access_agent(&state, &identity.key_id, record.agent_id).await {
-            continue;
-        }
-        visible.push(loot_summary(record));
-    }
-    let total = visible.len();
-    let items = visible.into_iter().skip(offset).take(limit).collect();
+    // 单用户部署没有可见性过滤，total 走数据库计数，分页下推给 SQL。
+    let total = repo.count_filtered(&filter).await? as usize;
+    let items = repo
+        .query_filtered(&filter, limit as i64, offset as i64)
+        .await?
+        .into_iter()
+        .map(loot_summary)
+        .collect();
 
     Ok(Json(LootPage { total, limit, offset, items }))
 }
@@ -736,14 +671,13 @@ pub(super) async fn list_loot(
 )]
 pub(super) async fn get_loot(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Path(id): Path<String>,
 ) -> Result<Response, LootApiError> {
     let loot_id =
         id.parse::<i64>().map_err(|_| LootApiError::InvalidLootId { value: id.clone() })?;
     let record =
         state.database.loot().get(loot_id).await?.ok_or(LootApiError::NotFound { id: loot_id })?;
-    authorize_agent_access(&state, &identity.key_id, record.agent_id).await?;
     // 先读前 8 字节做图片魔数判定。storage_path 分支单独打开一次，
     // 不能为了嗅探把整个大文件读进内存；后续仍按流式回放。
     let prefix = if let Some(path) = record.storage_path.as_deref() {

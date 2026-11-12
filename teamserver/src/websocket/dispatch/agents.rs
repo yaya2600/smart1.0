@@ -9,7 +9,7 @@ use tracing::debug;
 
 use crate::websocket::command_enc::{build_jobs, flat_info_string, note_from_task, parse_agent_id, required_string, socket_command};
 use crate::websocket::events::teamserver_log_event;
-use crate::{AgentRegistry, Database, EventBus, SocketRelayManager, authorize_agent_group_access, authorize_listener_access};
+use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
 
 use super::AgentCommandError;
 
@@ -17,15 +17,15 @@ pub(super) async fn handle_agent_task_message(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    database: &Database,
-    session: &crate::OperatorSession,
+    _database: &Database,
+    session: &crate::websocket::LocalOperator,
     message: Message<AgentTaskInfo>,
 ) {
     if let Err(error) = handle_agent_task(
         registry,
         sockets,
         events,
-        database,
+        _database,
         session,
         sanitize_agent_task(session, message),
     )
@@ -39,15 +39,15 @@ pub(super) async fn handle_agent_remove_message(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    database: &Database,
-    session: &crate::OperatorSession,
+    _database: &Database,
+    session: &crate::websocket::LocalOperator,
     message: Message<FlatInfo>,
 ) {
     if let Err(error) = handle_agent_remove(
         registry,
         sockets,
         events,
-        database,
+        _database,
         session,
         sanitize_agent_remove(session, message),
     )
@@ -61,17 +61,11 @@ async fn handle_agent_task(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    database: &Database,
-    session: &crate::OperatorSession,
+    _database: &Database,
+    session: &crate::websocket::LocalOperator,
     message: Message<AgentTaskInfo>,
 ) -> Result<(), AgentCommandError> {
     let agent_id = parse_agent_id(&message.info.demon_id)?;
-
-    authorize_agent_group_access(database, &session.username, agent_id).await?;
-
-    if let Some(listener_name) = registry.listener_name(agent_id).await {
-        authorize_listener_access(database, &session.username, &listener_name).await?;
-    }
 
     execute_agent_task(registry, sockets, events, &session.username, message).await?;
     debug!(
@@ -126,20 +120,14 @@ async fn handle_agent_remove(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    database: &Database,
-    session: &crate::OperatorSession,
+    _database: &Database,
+    session: &crate::websocket::LocalOperator,
     message: Message<FlatInfo>,
 ) -> Result<(), AgentCommandError> {
     let Some(agent_id) = flat_info_string(&message.info, &["AgentID", "DemonID"]) else {
         return Err(AgentCommandError::InvalidRemovePayload);
     };
     let agent_id = parse_agent_id(&agent_id)?;
-
-    authorize_agent_group_access(database, &session.username, agent_id).await?;
-
-    if let Some(listener_name) = registry.listener_name(agent_id).await {
-        authorize_listener_access(database, &session.username, &listener_name).await?;
-    }
 
     match registry.remove(agent_id).await {
         Ok(_) => {
@@ -160,7 +148,7 @@ async fn handle_agent_remove(
 }
 
 fn sanitize_agent_task(
-    session: &crate::OperatorSession,
+    session: &crate::websocket::LocalOperator,
     mut message: Message<AgentTaskInfo>,
 ) -> Message<AgentTaskInfo> {
     message.head.user = session.username.clone();
@@ -168,7 +156,7 @@ fn sanitize_agent_task(
 }
 
 fn sanitize_agent_remove(
-    session: &crate::OperatorSession,
+    session: &crate::websocket::LocalOperator,
     mut message: Message<FlatInfo>,
 ) -> Message<FlatInfo> {
     message.head.user = session.username.clone();

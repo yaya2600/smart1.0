@@ -17,13 +17,10 @@ base64 = "0.22"
 cipher = "0.4"
 ctr = "0.9"
 getrandom = "0.3"
-subtle = "1"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = { version = "1", features = ["derive", "serde"] }
-hmac = "0.12"
 hkdf = "0.12"
 sha2 = "0.10"
-sha3 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 tracing = "0.1"
@@ -66,6 +63,8 @@ test-utils = []
 
 [dev-dependencies]
 hex = "0.4"
+# 仅在 ECDH 黄金向量测试里手算 RFC 5869，验证 hkdf 封装未走样。
+hmac = "0.12"
 hex-literal = "1.0"
 tempfile = "3.20"
 tokio = { version = "1", features = ["macros", "rt"] }

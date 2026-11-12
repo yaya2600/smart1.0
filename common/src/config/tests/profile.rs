@@ -16,17 +16,6 @@ fn parses_base_havoc_profile() {
         profile.teamserver.build.as_ref().and_then(|build| build.nasm.as_deref()),
         Some("/usr/bin/nasm")
     );
-    assert_eq!(profile.operators.users.len(), 2);
-    assert!(profile.operators.session_ttl_hours.is_none());
-    assert!(profile.operators.idle_timeout_minutes.is_none());
-    assert_eq!(
-        profile.operators.users.get("Neo").map(|operator| operator.password.as_str()),
-        Some("password1234")
-    );
-    assert_eq!(
-        profile.operators.users.get("Neo").map(|operator| operator.role),
-        Some(OperatorRole::Admin)
-    );
     assert_eq!(profile.demon.sleep, Some(2));
     assert_eq!(profile.demon.jitter, Some(15));
     assert!(!profile.demon.trust_x_forwarded_for);
@@ -39,80 +28,12 @@ fn parses_base_havoc_profile() {
 }
 
 #[test]
-fn parses_operators_session_policy_fields() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              SessionTtlHours = 48
-              IdleTimeoutMinutes = 90
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile with operator session policy should parse");
-
-    assert_eq!(profile.operators.session_ttl_hours, Some(48));
-    assert_eq!(profile.operators.idle_timeout_minutes, Some(90));
+fn ignores_legacy_operators_block() {
+    // 单用户模式已删除 Operators 配置；旧 profile 里残留的块必须被 serde 静默忽略，
+    // 不能因为历史夹具仍在写 Operators 就让启动失败。
+    let profile = Profile::parse(HAVOC_PROFILE).expect("legacy Operators block must parse");
+    assert_eq!(profile.teamserver.port, 40056);
     assert!(profile.validate().is_ok());
-}
-
-#[test]
-fn rejects_zero_operators_session_ttl_hours() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              SessionTtlHours = 0
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("zero SessionTtlHours should fail validation");
-    assert!(error.errors.iter().any(|message| message.contains("SessionTtlHours")));
-}
-
-#[test]
-fn rejects_zero_operators_idle_timeout_minutes() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              IdleTimeoutMinutes = 0
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("zero IdleTimeoutMinutes should fail validation");
-    assert!(error.errors.iter().any(|message| message.contains("IdleTimeoutMinutes")));
 }
 
 #[test]
@@ -202,7 +123,6 @@ fn rejects_invalid_profile_configuration() {
 
     assert!(error.errors.iter().any(|entry| entry.contains("Teamserver.Host")));
     assert!(error.errors.iter().any(|entry| entry.contains("Teamserver.Port")));
-    assert!(error.errors.iter().any(|entry| entry.contains("Operators must define")));
     assert!(error.errors.iter().any(|entry| entry.contains("PortBind")));
 }
 

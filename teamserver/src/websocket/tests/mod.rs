@@ -5,9 +5,8 @@ use axum::extract::FromRef;
 use futures_util::{SinkExt, StreamExt};
 use red_cell_common::{
     AgentEncryptionInfo, OperatorInfo,
-    config::Profile,
     operator::{
-        AgentTaskInfo, EventCode, FlatInfo, ListenerInfo, ListenerMarkInfo, LoginInfo, Message,
+        AgentTaskInfo, EventCode, FlatInfo, ListenerInfo, ListenerMarkInfo, Message,
         MessageHead, NameInfo, OperatorMessage,
     },
 };
@@ -16,18 +15,14 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage};
 
-use super::{LoginRateLimiter, OperatorConnectionManager, routes, teamserver_log_event};
+use super::{OperatorConnectionManager, routes, teamserver_log_event};
 use crate::{
-    AgentRegistry, AuthService, Database, EventBus, ListenerManager, PayloadBuilderService,
+    AgentRegistry, Database, EventBus, ListenerManager, PayloadBuilderService,
     ShutdownController, SocketRelayManager,
-};
-use red_cell_common::crypto::{
-    WsEnvelope, derive_ws_hmac_key, hash_password_sha3, open_ws_frame, seal_ws_frame,
 };
 use zeroize::Zeroizing;
 
 mod agents;
-mod auth;
 mod lifecycle;
 mod listeners;
 mod payload;
@@ -36,7 +31,6 @@ mod snapshot;
 
 #[derive(Clone)]
 struct TestState {
-    auth: AuthService,
     database: Database,
     events: EventBus,
     connections: OperatorConnectionManager,
@@ -44,53 +38,17 @@ struct TestState {
     listeners: ListenerManager,
     payload_builder: PayloadBuilderService,
     sockets: SocketRelayManager,
-    login_rate_limiter: LoginRateLimiter,
     shutdown: ShutdownController,
 }
 
 impl TestState {
-    async fn new_with_session_policy(policy: crate::SessionPolicy) -> Self {
-        let mut state = Self::new().await;
-        let updated = state.auth.clone().with_session_policy(policy);
-        state.auth = updated;
-        state
-    }
-
     async fn new() -> Self {
-        let profile = Profile::parse(
-            r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "operator" {
-                Password = "password1234"
-                Role = "Operator"
-              }
-              user "analyst" {
-                Password = "readonly"
-                Role = "Analyst"
-              }
-              user "admin" {
-                Password = "adminpass"
-                Role = "Admin"
-              }
-            }
-
-            Demon {}
-            "#,
-        )
-        .expect("test profile should parse");
-
         let database = Database::connect_in_memory().await.expect("database should initialize");
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
         Self {
-            auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
             database: database.clone(),
             events: events.clone(),
             connections: OperatorConnectionManager::new(),
@@ -99,15 +57,8 @@ impl TestState {
                 .with_demon_allow_legacy_ctr(true),
             payload_builder: PayloadBuilderService::disabled_for_tests(),
             sockets,
-            login_rate_limiter: LoginRateLimiter::new(),
             shutdown: ShutdownController::new(),
         }
-    }
-}
-
-impl FromRef<TestState> for AuthService {
-    fn from_ref(input: &TestState) -> Self {
-        input.auth.clone()
     }
 }
 
@@ -153,73 +104,42 @@ impl FromRef<TestState> for PayloadBuilderService {
     }
 }
 
-impl FromRef<TestState> for LoginRateLimiter {
-    fn from_ref(input: &TestState) -> Self {
-        input.login_rate_limiter.clone()
-    }
-}
-
 impl FromRef<TestState> for ShutdownController {
     fn from_ref(input: &TestState) -> Self {
         input.shutdown.clone()
     }
 }
 
-// ── Test WebSocket session (HMAC-aware) ───────────────────────────────────
+// ── Test WebSocket session ────────────────────────────────────────────────
 
 /// Raw WebSocket stream type used in tests.
 type RawTestSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// Test helper that wraps a raw WebSocket connection with per-session HMAC state.
-///
-/// Pre-login frames (the `Login` message) are sent/received as plain JSON.
-/// Once `InitConnectionSuccess` is received, the HMAC key is derived from the
-/// embedded session token, and all subsequent frames are wrapped/unwrapped.
+/// 测试用 WebSocket 会话：单机单用户模式下操作员帧全部是明文 JSON。
 struct WsTestSession {
     socket: RawTestSocket,
-    hmac_key: Option<[u8; 32]>,
-    send_seq: u64,
-    recv_seq: Option<u64>,
 }
 
 impl WsTestSession {
     fn new(socket: RawTestSocket) -> Self {
-        Self { socket, hmac_key: None, send_seq: 0, recv_seq: None }
+        Self { socket }
     }
 
-    /// Send a pre-serialised JSON string, HMAC-wrapping it if the session key
-    /// is already established (i.e. after a successful login).
+    /// 发送一条已序列化的 JSON 文本帧。
     async fn send_text(&mut self, json: impl Into<String>) {
-        let json = json.into();
-        if let Some(key) = &self.hmac_key {
-            let seq = self.send_seq;
-            self.send_seq += 1;
-            let envelope = seal_ws_frame(key, seq, &json);
-            let wire = serde_json::to_string(&envelope).expect("envelope must serialize");
-            self.socket
-                .send(ClientMessage::Text(wire.into()))
-                .await
-                .expect("send_text should succeed");
-        } else {
-            self.socket
-                .send(ClientMessage::Text(json.into()))
-                .await
-                .expect("send_text should succeed");
-        }
+        self.socket
+            .send(ClientMessage::Text(tokio_tungstenite::tungstenite::Utf8Bytes::from(json.into())))
+            .await
+            .expect("send_text should succeed");
     }
 
-    /// Send an arbitrary raw WebSocket frame (bypasses HMAC — for pre-login tests).
+    /// 发送任意原始 WebSocket 帧（用于底层关闭/错误帧测试）。
     async fn send_frame(&mut self, frame: ClientMessage) {
         self.socket.send(frame).await.expect("send_frame should succeed");
     }
 
-    /// Receive the next `OperatorMessage`.
-    ///
-    /// If the session key is set, expects and verifies a `WsEnvelope`.
-    /// If the key is not yet set and the received message is
-    /// `InitConnectionSuccess`, the HMAC key is derived from the embedded
-    /// session token for all future messages.
+    /// 接收下一条 `OperatorMessage`。
     async fn recv_msg(&mut self) -> OperatorMessage {
         let frame = timeout(Duration::from_secs(30), self.socket.next())
             .await
@@ -232,39 +152,22 @@ impl WsTestSession {
             other => panic!("unexpected websocket frame type: {other:?}"),
         };
 
-        if let Some(key) = &self.hmac_key {
-            let envelope: WsEnvelope =
-                serde_json::from_str(text.as_str()).expect("expected HMAC envelope post-login");
-            let inner_json = open_ws_frame(key, &envelope, self.recv_seq)
-                .expect("HMAC verification must succeed in tests");
-            self.recv_seq = Some(envelope.seq);
-            serde_json::from_str(&inner_json).expect("inner payload must parse as OperatorMessage")
-        } else {
-            let msg: OperatorMessage =
-                serde_json::from_str(text.as_str()).expect("plain frame must parse");
-            if let OperatorMessage::InitConnectionSuccess(ref m) = msg {
-                if let Some(token) = m.info.message.split_once("SessionToken=").map(|(_, t)| t) {
-                    self.hmac_key = Some(derive_ws_hmac_key(token));
-                }
-            }
-            msg
-        }
+        serde_json::from_str(text.as_str()).expect("frame must parse as OperatorMessage")
     }
 
-    /// Receive the next raw WebSocket frame without HMAC processing.
-    ///
-    /// Used for low-level tests that need to inspect close/error frames.
+    /// 接收下一条原始 WebSocket 帧，不做解析。
     async fn next_raw_frame(
         &mut self,
     ) -> Option<Result<ClientMessage, tokio_tungstenite::tungstenite::Error>> {
         self.socket.next().await
     }
 
-    /// Send a clean WebSocket close frame.
+    /// 发送干净关闭帧。
     async fn close(&mut self) {
         self.socket.close(None).await.expect("close should send");
     }
 }
+
 
 async fn spawn_server(state: TestState) -> (WsTestSession, tokio::task::JoinHandle<()>) {
     let app = routes::<TestState>().with_state(state);
@@ -313,19 +216,6 @@ async fn wait_for_connection_count(manager: &OperatorConnectionManager, expected
     })
     .await
     .expect("connection registry should reach expected size");
-}
-
-fn login_message(user: &str, password: &str) -> String {
-    serde_json::to_string(&OperatorMessage::Login(Message {
-        head: MessageHead {
-            event: EventCode::InitConnection,
-            user: user.to_owned(),
-            timestamp: String::new(),
-            one_time: String::new(),
-        },
-        info: LoginInfo { user: user.to_owned(), password: hash_password_sha3(password) },
-    }))
-    .expect("login should serialize")
 }
 
 fn agent_task_message(user: &str, info: AgentTaskInfo) -> String {
@@ -433,13 +323,6 @@ fn chat_message(user: &str, text: &str) -> String {
         },
     }))
     .expect("chat should serialize")
-}
-
-async fn login(session: &mut WsTestSession, user: &str, password: &str) {
-    session.send_frame(ClientMessage::Text(login_message(user, password).into())).await;
-    let response = session.recv_msg().await;
-    assert!(matches!(response, OperatorMessage::InitConnectionSuccess(_)));
-    let _snapshot = read_operator_snapshot(session).await;
 }
 
 fn sample_agent(agent_id: u32) -> red_cell_common::AgentRecord {

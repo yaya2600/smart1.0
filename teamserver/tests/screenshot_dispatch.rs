@@ -624,8 +624,12 @@ async fn screenshot_callback_large_payload_stores_and_roundtrips()
     );
 
     // Build a 2 MB synthetic image payload (repeating byte pattern).
+    // 头部填真实 PNG 签名：服务端按魔数判定容器格式并据此生成扩展名，
+    // 任意随机字节会被判定为 .bin，导致本用例断言失真。
     const LARGE_SIZE: usize = 2 * 1024 * 1024; // 2 MB
-    let large_image: Vec<u8> = (0..LARGE_SIZE).map(|i| (i % 251) as u8).collect();
+    const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut large_image: Vec<u8> = (0..LARGE_SIZE).map(|i| (i % 251) as u8).collect();
+    large_image[..PNG_SIGNATURE.len()].copy_from_slice(&PNG_SIGNATURE);
     let payload = screenshot_success_payload(&large_image);
 
     client

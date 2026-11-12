@@ -46,9 +46,7 @@ pub fn run(
     let listener_count = verify_listeners(profile)?;
     verify_listener_tls_certs(profile)?;
 
-    let operator_count = profile.operators.users.len();
-
-    log_startup_banner(listener_count, operator_count, database_path);
+    log_startup_banner(listener_count, database_path);
     Ok(())
 }
 
@@ -105,13 +103,12 @@ fn verify_listener_tls_certs(profile: &Profile) -> Result<(), PreflightError> {
 }
 
 /// Log a startup banner summarizing the runtime configuration.
-fn log_startup_banner(listener_count: usize, operator_count: usize, database_path: &Path) {
+fn log_startup_banner(listener_count: usize, database_path: &Path) {
     info!(
         version = env!("CARGO_PKG_VERSION"),
         listeners = listener_count,
-        operators = operator_count,
         database = %database_path.display(),
-        "red-cell teamserver starting"
+        "red-cell teamserver starting (single-user local mode)"
     );
 }
 
@@ -226,9 +223,7 @@ mod tests {
     // -- test helpers --
 
     fn minimal_profile_no_listeners() -> Profile {
-        use red_cell_common::config::{
-            DemonConfig, JobExecutionMode, OperatorsConfig, TeamserverConfig,
-        };
+        use red_cell_common::config::{DemonConfig, JobExecutionMode, TeamserverConfig};
 
         Profile {
             teamserver: TeamserverConfig {
@@ -248,10 +243,6 @@ mod tests {
                 observability: None,
                 replay_lockout_threshold: None,
                 replay_lockout_duration_secs: None,
-            },
-            operators: OperatorsConfig {
-                users: std::collections::BTreeMap::new(),
-                ..Default::default()
             },
             listeners: red_cell_common::config::ListenersConfig::default(),
             demon: DemonConfig {
@@ -274,7 +265,6 @@ mod tests {
                 job_execution: JobExecutionMode::Thread,
                 stomp_dll: None,
             },
-            api: None,
             ai: None,
         }
     }

@@ -56,7 +56,8 @@ async fn database_runs_migrations_for_all_tables() -> Result<(), TeamserverError
     assert!(tables.iter().any(|name| name == "ts_loot"));
     assert!(tables.iter().any(|name| name == "ts_agent_responses"));
     assert!(!tables.iter().any(|name| name == "ts_audit_log"));
-    assert!(tables.iter().any(|name| name == "ts_runtime_operators"));
+    // 单机单用户模型下没有操作员账号表（见 P2-3b 的数据库收敛）。
+    assert!(!tables.iter().any(|name| name == "ts_runtime_operators"));
 
     Ok(())
 }

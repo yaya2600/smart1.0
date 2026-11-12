@@ -3,10 +3,8 @@ use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use tower::ServiceExt;
 
-use red_cell_common::config::OperatorRole;
 
 use crate::Database;
-use crate::api::auth::API_KEY_HEADER;
 use crate::api::payload::{
     cli_format_to_havoc, normalize_agent_type, validate_agent_format_combination,
 };
@@ -17,14 +15,13 @@ use super::helpers::*;
 
 #[tokio::test]
 async fn flush_payload_cache_returns_flushed_count_for_admin() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/payload-cache")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -37,36 +34,16 @@ async fn flush_payload_cache_returns_flushed_count_for_admin() {
     assert_eq!(body["flushed"], 0);
 }
 
-#[tokio::test]
-async fn flush_payload_cache_requires_admin_role() {
-    let app = test_router(Some((60, "rest-operator", "secret-op", OperatorRole::Operator))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/payload-cache")
-                .header(API_KEY_HEADER, "secret-op")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
 // ── GET /payloads ───────────────────────────────────────────────────
 
 #[tokio::test]
 async fn list_payloads_returns_empty_initially() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -99,17 +76,13 @@ async fn list_payloads_returns_completed_builds() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database)
     .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -148,17 +121,13 @@ async fn list_payloads_excludes_pending_builds() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database)
     .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -174,14 +143,13 @@ async fn list_payloads_excludes_pending_builds() {
 
 #[tokio::test]
 async fn submit_payload_build_rejects_invalid_format() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/payloads/build")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"listener":"http1","arch":"x64","format":"elf"}"#))
                 .expect("request"),
@@ -196,14 +164,13 @@ async fn submit_payload_build_rejects_invalid_format() {
 
 #[tokio::test]
 async fn submit_payload_build_rejects_invalid_arch() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/payloads/build")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"listener":"http1","arch":"arm64","format":"exe"}"#))
                 .expect("request"),
@@ -218,14 +185,13 @@ async fn submit_payload_build_rejects_invalid_arch() {
 
 #[tokio::test]
 async fn submit_payload_build_rejects_invalid_amsi_etw() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/payloads/build")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"listener":"http1","arch":"x64","format":"exe","amsi_etw":"garbage"}"#,
@@ -242,14 +208,13 @@ async fn submit_payload_build_rejects_invalid_amsi_etw() {
 
 #[tokio::test]
 async fn submit_payload_build_rejects_missing_listener() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/payloads/build")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"listener":"nonexistent","arch":"x64","format":"exe"}"#))
                 .expect("request"),
@@ -262,36 +227,16 @@ async fn submit_payload_build_rejects_missing_listener() {
     assert_eq!(body["error"]["code"], "listener_not_found");
 }
 
-#[tokio::test]
-async fn submit_payload_build_requires_auth() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/payloads/build")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"listener":"http1","arch":"x64","format":"exe"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
 // ── GET /payloads/jobs/{job_id} ─────────────────────────────────────
 
 #[tokio::test]
 async fn get_payload_job_returns_not_found_for_missing_job() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/jobs/nonexistent")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -324,17 +269,13 @@ async fn get_payload_job_returns_status_for_pending_job() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database)
     .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/jobs/job-pending")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -369,17 +310,13 @@ async fn get_payload_job_returns_payload_id_for_done_job() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database)
     .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/jobs/job-done")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -415,17 +352,13 @@ async fn get_payload_job_returns_error_for_failed_job() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database)
     .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/jobs/job-err")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -462,17 +395,13 @@ async fn download_payload_returns_artifact_bytes() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database)
     .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/dl-test/download")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -518,17 +447,13 @@ async fn download_payload_returns_not_found_for_pending_build() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database)
     .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/dl-pending/download")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -542,13 +467,12 @@ async fn download_payload_returns_not_found_for_pending_build() {
 
 #[tokio::test]
 async fn download_payload_returns_not_found_for_missing_id() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/no-such-id/download")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -581,17 +505,13 @@ async fn download_payload_returns_gone_for_stale_build() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database)
     .await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/dl-stale/download")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -626,16 +546,13 @@ async fn update_listener_invalidates_done_payload_builds() {
     };
     database.payload_builds().create(&done_record).await.expect("create build record");
 
-    let (app, _, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database.clone())
     .await;
 
     // Create the listener first so the update endpoint has something to mutate.
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot")))
         .await
         .expect("create listener response");
 
@@ -645,7 +562,6 @@ async fn update_listener_invalidates_done_payload_builds() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(http_listener_json_auto("pivot")))
                 .expect("request"),
@@ -687,10 +603,7 @@ async fn identical_listener_put_preserves_done_payload_builds() {
     };
     database.payload_builds().create(&done_record).await.expect("create build record");
 
-    let (app, _, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database.clone())
     .await;
 
     // 同一份 JSON 先 POST 建监听器、再原样 PUT，才能保证两次配置逐字段一致。
@@ -700,7 +613,7 @@ async fn identical_listener_put_preserves_done_payload_builds() {
     // Create the listener.
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&body, "secret-admin"))
+        .oneshot(create_listener_request(&body))
         .await
         .expect("create listener response");
 
@@ -710,7 +623,6 @@ async fn identical_listener_put_preserves_done_payload_builds() {
             Request::builder()
                 .method("PUT")
                 .uri("/listeners/noop-http")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(body))
                 .expect("request"),
@@ -730,66 +642,6 @@ async fn identical_listener_put_preserves_done_payload_builds() {
 }
 
 // ── RBAC: analyst can list payloads but not build or download artifacts ─
-
-#[tokio::test]
-async fn analyst_can_list_payloads() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/payloads")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::OK);
-}
-
-#[tokio::test]
-async fn analyst_cannot_submit_payload_build() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/payloads/build")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"listener":"http1","arch":"x64","format":"exe"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn analyst_cannot_download_payload_artifact() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/payloads/any-id/download")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
 
 // ── cli_format_to_havoc unit tests ──────────────────────────────────
 
@@ -871,14 +723,13 @@ fn agent_format_combination_accepts_specter_exe_only() {
 
 #[tokio::test]
 async fn payload_build_rejects_unsupported_agent_type() {
-    let app = test_router(Some((60, "operator", "secret-operator", OperatorRole::Operator))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/payloads/build")
-                .header(API_KEY_HEADER, "secret-operator")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"listener":"http1","arch":"x64","format":"exe","agent":"alien"}"#,
@@ -900,7 +751,7 @@ async fn payload_build_accepts_all_valid_agent_types() {
     // 400 agent-validation error.  That proves the agent value passed validation.
     for agent in &["demon", "archon", "phantom", "specter"] {
         let app =
-            test_router(Some((60, "operator", "secret-operator", OperatorRole::Operator))).await;
+            test_router().await;
         let body =
             serde_json::json!({"listener":"nonexistent","arch":"x64","format":"exe","agent": agent})
                 .to_string();
@@ -909,7 +760,6 @@ async fn payload_build_accepts_all_valid_agent_types() {
                 Request::builder()
                     .method("POST")
                     .uri("/payloads/build")
-                    .header(API_KEY_HEADER, "secret-operator")
                     .header("content-type", "application/json")
                     .body(Body::from(body))
                     .expect("request"),
@@ -936,7 +786,7 @@ async fn payload_build_rejects_unsupported_agent_format_combination() {
         &[("phantom", "dll"), ("phantom", "bin"), ("specter", "dll"), ("specter", "bin")]
     {
         let app =
-            test_router(Some((60, "operator", "secret-operator", OperatorRole::Operator))).await;
+            test_router().await;
         let body =
             serde_json::json!({"listener":"nonexistent","arch":"x64","format": format,"agent": agent})
                 .to_string();
@@ -945,7 +795,6 @@ async fn payload_build_rejects_unsupported_agent_format_combination() {
                 Request::builder()
                     .method("POST")
                     .uri("/payloads/build")
-                    .header(API_KEY_HEADER, "secret-operator")
                     .header("content-type", "application/json")
                     .body(Body::from(body))
                     .expect("request"),
@@ -972,14 +821,13 @@ async fn payload_build_defaults_to_demon_when_agent_omitted() {
     // Without an `agent` field the default "demon" value should apply, so
     // validation passes and we fail at the listener lookup (404) rather
     // than at agent validation (400).
-    let app = test_router(Some((60, "operator", "secret-operator", OperatorRole::Operator))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/payloads/build")
-                .header(API_KEY_HEADER, "secret-operator")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"listener":"nonexistent","arch":"x64","format":"exe"}"#))
                 .expect("request"),
@@ -1001,16 +849,13 @@ async fn payload_build_agent_type_reaches_job_record() {
         &[("demon", "Demon"), ("archon", "Archon"), ("phantom", "Phantom"), ("specter", "Specter")]
     {
         let app =
-            test_router(Some((60, "operator", "secret-operator", OperatorRole::Operator))).await;
+            test_router().await;
 
         // First create a listener so the build request passes the listener-lookup
         // check and a job record is actually created.
         let create_resp = app
             .clone()
-            .oneshot(create_listener_request(
-                &http_listener_json_auto("build-test-pivot"),
-                "secret-operator",
-            ))
+            .oneshot(create_listener_request(&http_listener_json_auto("build-test-pivot")))
             .await
             .expect("create listener response");
         assert_eq!(
@@ -1029,7 +874,6 @@ async fn payload_build_agent_type_reaches_job_record() {
                 Request::builder()
                     .method("POST")
                     .uri("/payloads/build")
-                    .header(API_KEY_HEADER, "secret-operator")
                     .header("content-type", "application/json")
                     .body(Body::from(body))
                     .expect("request"),
@@ -1046,7 +890,6 @@ async fn payload_build_agent_type_reaches_job_record() {
             .oneshot(
                 Request::builder()
                     .uri(format!("/payloads/jobs/{job_id}"))
-                    .header(API_KEY_HEADER, "secret-operator")
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -1316,10 +1159,7 @@ fn done_payload_record(id: &str) -> crate::PayloadBuildRecord {
 async fn delete_payload_removes_record_and_disappears_from_list() {
     let database = Database::connect_in_memory().await.expect("database");
     database.payload_builds().create(&done_payload_record("delete-me")).await.expect("create");
-    let (app, _, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (app, _) = test_router_from_database(database.clone())
     .await;
 
     let response = app
@@ -1328,7 +1168,6 @@ async fn delete_payload_removes_record_and_disappears_from_list() {
             Request::builder()
                 .method("DELETE")
                 .uri("/payloads/delete-me")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1345,7 +1184,6 @@ async fn delete_payload_removes_record_and_disappears_from_list() {
         .oneshot(
             Request::builder()
                 .uri("/payloads")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1358,14 +1196,13 @@ async fn delete_payload_removes_record_and_disappears_from_list() {
 
 #[tokio::test]
 async fn delete_payload_returns_not_found_for_missing_id() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .method("DELETE")
                 .uri("/payloads/missing-id")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1378,34 +1215,13 @@ async fn delete_payload_returns_not_found_for_missing_id() {
 }
 
 #[tokio::test]
-async fn analyst_cannot_delete_payload() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/payloads/any-id")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
 async fn payload_capabilities_reports_host_build_support() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/capabilities")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1458,10 +1274,7 @@ fn import_request_body(listener: &str, name: Option<&str>, artifact: &[u8]) -> S
 async fn create_import_listener(app: &axum::Router, name: &str) {
     let response = app
         .clone()
-        .oneshot(create_listener_request(
-            &http_listener_json(name, free_tcp_port()),
-            "secret-admin",
-        ))
+        .oneshot(create_listener_request(&http_listener_json(name, free_tcp_port())))
         .await
         .expect("create listener response");
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -1469,7 +1282,7 @@ async fn create_import_listener(app: &axum::Router, name: &str) {
 
 #[tokio::test]
 async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
     let listener = "import-http";
     create_import_listener(&app, listener).await;
 
@@ -1481,7 +1294,6 @@ async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
             Request::builder()
                 .method("POST")
                 .uri("/payloads/import")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(body))
                 .expect("request"),
@@ -1502,7 +1314,6 @@ async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
         .oneshot(
             Request::builder()
                 .uri("/payloads")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1527,7 +1338,6 @@ async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
         .oneshot(
             Request::builder()
                 .uri(format!("/payloads/{payload_id}/download"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1544,7 +1354,6 @@ async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
             Request::builder()
                 .method("DELETE")
                 .uri(format!("/payloads/{payload_id}"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1556,7 +1365,6 @@ async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
         .oneshot(
             Request::builder()
                 .uri("/payloads")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1571,7 +1379,7 @@ async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
 
 #[tokio::test]
 async fn import_payload_uses_default_name_and_accepts_windows_path() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
     let listener = "import-name-http";
     create_import_listener(&app, listener).await;
     let artifact = fake_elf(0x3E);
@@ -1583,7 +1391,6 @@ async fn import_payload_uses_default_name_and_accepts_windows_path() {
             Request::builder()
                 .method("POST")
                 .uri("/payloads/import")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(import_request_body(listener, None, &artifact)))
                 .expect("request"),
@@ -1599,7 +1406,6 @@ async fn import_payload_uses_default_name_and_accepts_windows_path() {
             Request::builder()
                 .method("POST")
                 .uri("/payloads/import")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(import_request_body(
                     listener,
@@ -1616,7 +1422,7 @@ async fn import_payload_uses_default_name_and_accepts_windows_path() {
 
 #[tokio::test]
 async fn import_payload_rejects_invalid_artifacts_and_names() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
     let listener = "import-invalid-http";
     create_import_listener(&app, listener).await;
 
@@ -1671,7 +1477,6 @@ async fn import_payload_rejects_invalid_artifacts_and_names() {
                 Request::builder()
                     .method("POST")
                     .uri("/payloads/import")
-                    .header(API_KEY_HEADER, "secret-admin")
                     .header("content-type", "application/json")
                     .body(Body::from(body))
                     .expect("request"),
@@ -1684,28 +1489,6 @@ async fn import_payload_rejects_invalid_artifacts_and_names() {
     }
 }
 
-#[tokio::test]
-async fn analyst_cannot_import_payload() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-
-    let body = import_request_body("any-listener", Some("phantom.x64.elf"), &fake_elf(0x3E));
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/payloads/import")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .header("content-type", "application/json")
-                .body(Body::from(body))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
 // ── GET /payloads/build-script：Phantom 外部构建脚本 ─────────────────
 
 /// 读取纯文本响应体；脚本接口返回 shell 文本而不是 JSON。
@@ -1716,7 +1499,7 @@ async fn read_script_text(response: axum::response::Response) -> String {
 
 #[tokio::test]
 async fn build_script_contains_required_exports() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
     let listener = "script-http";
     create_import_listener(&app, listener).await;
 
@@ -1724,7 +1507,6 @@ async fn build_script_contains_required_exports() {
         .oneshot(
             Request::builder()
                 .uri(format!("/payloads/build-script?listener={listener}"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1751,7 +1533,7 @@ async fn build_script_contains_required_exports() {
 
 #[tokio::test]
 async fn build_script_escapes_single_quote_in_listener_values() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
     let listener = "script-quote";
     // 监听器配置里的 User-Agent 直接进入 export 语句，含单引号时必须转义，
     // 否则构建机执行脚本会提前结束字面量并执行后续内容。
@@ -1761,7 +1543,7 @@ async fn build_script_escapes_single_quote_in_listener_values() {
     );
     let response = app
         .clone()
-        .oneshot(create_listener_request(&body, "secret-admin"))
+        .oneshot(create_listener_request(&body))
         .await
         .expect("create listener response");
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -1770,7 +1552,6 @@ async fn build_script_escapes_single_quote_in_listener_values() {
         .oneshot(
             Request::builder()
                 .uri(format!("/payloads/build-script?listener={listener}"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1783,7 +1564,7 @@ async fn build_script_escapes_single_quote_in_listener_values() {
 
 #[tokio::test]
 async fn legacy_listener_script_omits_ecdh_public_key() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
     let listener = "script-legacy";
     let body = format!(
         r#"{{"protocol":"http","config":{{"name":"{listener}","hosts":["127.0.0.1"],"host_bind":"127.0.0.1","host_rotation":"round-robin","port_bind":{},"uris":["/"],"secure":false,"legacy_mode":true}}}}"#,
@@ -1791,7 +1572,7 @@ async fn legacy_listener_script_omits_ecdh_public_key() {
     );
     let response = app
         .clone()
-        .oneshot(create_listener_request(&body, "secret-admin"))
+        .oneshot(create_listener_request(&body))
         .await
         .expect("create listener response");
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -1800,7 +1581,6 @@ async fn legacy_listener_script_omits_ecdh_public_key() {
         .oneshot(
             Request::builder()
                 .uri(format!("/payloads/build-script?listener={listener}"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1814,12 +1594,11 @@ async fn legacy_listener_script_omits_ecdh_public_key() {
 
 #[tokio::test]
 async fn build_script_returns_404_for_unknown_listener() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
+    let app = test_router().await;
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/payloads/build-script?listener=missing-listener")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -1827,21 +1606,4 @@ async fn build_script_returns_404_for_unknown_listener() {
         .expect("response");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(read_json(response).await["error"]["code"], "listener_not_found");
-}
-
-#[tokio::test]
-async fn analyst_cannot_export_build_script() {
-    let app =
-        test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/payloads/build-script?listener=any")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }

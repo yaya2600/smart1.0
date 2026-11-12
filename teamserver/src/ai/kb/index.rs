@@ -1150,11 +1150,14 @@ mod tests {
         let original_mtime =
             std::fs::metadata(&target).expect("读元数据").modified().expect("mtime");
         write_file(root, "src/b.rs", "fn baz() {}\n");
+        // 先让 git 看到新 mtime 并提交：若在提交前把 mtime 写回原值，git 的 stat 缓存
+        // 会认为文件未变（等长改写 + 同 mtime），`commit -a` 直接报「nothing to commit」。
+        // 提交后再把 mtime 写回原值，才能稳定构造出「stat 快路径失明、只有 git 增量能识破」的场景。
+        run_git(root, &["commit", "--quiet", "-am", "tweak"]);
         let handle = std::fs::OpenOptions::new().write(true).open(&target).expect("打开文件");
         handle
             .set_times(std::fs::FileTimes::new().set_modified(original_mtime))
             .expect("写回 mtime");
-        run_git(root, &["commit", "--quiet", "-am", "tweak"]);
 
         let rescanned = scan_source(store.pool(), "repo:delta", root, None).await.expect("再扫");
         let updated: Vec<&str> = rescanned

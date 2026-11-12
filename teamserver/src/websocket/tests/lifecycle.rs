@@ -1,4 +1,4 @@
-//! Lifecycle, disconnect-kind, session-timeout, and route-wiring WebSocket tests.
+//! Lifecycle, disconnect-kind, and route-wiring WebSocket tests.
 
 use std::time::Duration;
 
@@ -9,49 +9,23 @@ use serde_json::Value;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message as ClientMessage;
 
-use super::super::{AUTHENTICATION_FRAME_TIMEOUT, OPERATOR_MAX_MESSAGE_SIZE, routes};
+use super::super::{OPERATOR_MAX_MESSAGE_SIZE, routes};
 use super::{
-    TestState, chat_message, login, login_message, read_operator_message, read_operator_snapshot,
-    spawn_server, wait_for_connection_count,
+    TestState, chat_message, read_operator_message, read_operator_snapshot, spawn_server,
+    wait_for_connection_count,
 };
 
-// ── connection / idle / oversized ────────────────────────────────────────────
+// ── connection / oversized ───────────────────────────────────────────────────
 
 #[tokio::test]
-async fn websocket_closes_idle_unauthenticated_connections() {
-    let state = TestState::new().await;
-    let connection_registry = state.connections.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    let frame =
-        timeout(AUTHENTICATION_FRAME_TIMEOUT + Duration::from_secs(2), socket.next_raw_frame())
-            .await
-            .expect("socket should close idle unauthenticated connection")
-            .expect("close frame should be present")
-            .expect("close frame should decode");
-    assert!(matches!(frame, ClientMessage::Close(_)));
-
-    wait_for_connection_count(&connection_registry, 0).await;
-    assert_eq!(connection_registry.authenticated_count().await, 0);
-    server.abort();
-}
-
-#[tokio::test]
-async fn websocket_forwards_event_bus_messages_after_login() {
+async fn websocket_forwards_event_bus_messages() {
     let state = TestState::new().await;
     let event_bus = state.events.clone();
     let connection_registry = state.connections.clone();
-    let auth = state.auth.clone();
     let (mut socket, server) = spawn_server(state).await;
 
-    socket.send_frame(ClientMessage::Text(login_message("operator", "password1234").into())).await;
-
-    let response = read_operator_message(&mut socket).await;
-    assert!(matches!(response, OperatorMessage::InitConnectionSuccess(_)));
     let _snapshot = read_operator_snapshot(&mut socket).await;
     assert_eq!(connection_registry.connection_count().await, 1);
-    assert_eq!(connection_registry.authenticated_count().await, 1);
-    assert_eq!(auth.session_count().await, 1);
 
     let event = OperatorMessage::TeamserverLog(Message {
         head: MessageHead {
@@ -69,7 +43,6 @@ async fn websocket_forwards_event_bus_messages_after_login() {
 
     socket.close().await;
     wait_for_connection_count(&connection_registry, 0).await;
-    assert_eq!(auth.session_count().await, 0);
     server.abort();
 }
 
@@ -78,8 +51,8 @@ async fn websocket_closes_oversized_messages() {
     let state = TestState::new().await;
     let connection_registry = state.connections.clone();
     let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
+    // 先吃掉连接快照，避免把快照帧误判成“未关闭”。
+    let _snapshot = read_operator_snapshot(&mut socket).await;
 
     let oversized_payload = "x".repeat(OPERATOR_MAX_MESSAGE_SIZE + 1);
     socket.send_frame(ClientMessage::Text(oversized_payload.into())).await;
@@ -91,23 +64,18 @@ async fn websocket_closes_oversized_messages() {
     assert!(matches!(frame, Err(_) | Ok(ClientMessage::Close(_))));
 
     wait_for_connection_count(&connection_registry, 0).await;
-    assert_eq!(connection_registry.authenticated_count().await, 0);
     server.abort();
 }
 
-// ── websocket_handler direct contract tests ───────────────────────────────────
+// ── websocket_handler direct contract tests ──────────────────────────────────
 
-/// Happy path: `websocket_handler` increments the connection count when a socket
-/// is upgraded, increments the authenticated count after a valid login, and
-/// decrements both back to zero once the client closes the connection.
+/// 连接升级后连接计数加一，客户端关闭后回到零。
 #[tokio::test]
 async fn websocket_handler_connection_tracking_lifecycle() {
     let state = TestState::new().await;
     let connections = state.connections.clone();
-    let auth = state.auth.clone();
     let (mut socket, server) = spawn_server(state).await;
 
-    // After upgrade, exactly one connection should be registered.
     timeout(Duration::from_secs(2), async {
         loop {
             if connections.connection_count().await == 1 {
@@ -118,34 +86,23 @@ async fn websocket_handler_connection_tracking_lifecycle() {
     })
     .await
     .expect("connection count should reach 1 after upgrade");
-    assert_eq!(connections.authenticated_count().await, 0);
-
-    // After a valid login, the connection should become authenticated.
-    login(&mut socket, "operator", "password1234").await;
     assert_eq!(connections.connection_count().await, 1);
-    assert_eq!(connections.authenticated_count().await, 1);
-    assert_eq!(auth.session_count().await, 1);
 
-    // After the client closes, both counts must return to zero.
+    let _snapshot = read_operator_snapshot(&mut socket).await;
+
     socket.close().await;
     wait_for_connection_count(&connections, 0).await;
-    assert_eq!(connections.authenticated_count().await, 0);
-    assert_eq!(auth.session_count().await, 0);
 
     server.abort();
 }
 
 #[tokio::test]
-async fn websocket_notifies_authenticated_clients_before_shutdown_close() {
+async fn websocket_notifies_clients_before_shutdown_close() {
     let state = TestState::new().await;
     let shutdown = state.shutdown.clone();
     let (mut socket, server) = spawn_server(state).await;
 
-    socket.send_frame(ClientMessage::Text(login_message("operator", "password1234").into())).await;
-
-    let response = read_operator_message(&mut socket).await;
-    assert!(matches!(response, OperatorMessage::InitConnectionSuccess(_)));
-    let _ = read_operator_snapshot(&mut socket).await;
+    let _snapshot = read_operator_snapshot(&mut socket).await;
 
     shutdown.initiate();
 
@@ -166,52 +123,21 @@ async fn websocket_notifies_authenticated_clients_before_shutdown_close() {
 }
 
 #[tokio::test]
-async fn websocket_broadcasts_operator_presence_changes() {
-    let state = TestState::new().await;
-    // Login each socket immediately after connecting to avoid the 5-second
-    // unauthenticated-connection timeout firing under heavy parallel-test load.
-    let (mut first, server) = spawn_server(state.clone()).await;
-    login(&mut first, "operator", "password1234").await;
-    let (mut second, _) = spawn_server(state).await;
-    login(&mut second, "analyst", "readonly").await;
-
-    let joined = read_operator_message(&mut first).await;
-    let OperatorMessage::ChatUserConnected(message) = joined else {
-        panic!("expected operator join broadcast");
-    };
-    assert_eq!(message.info.user, "analyst");
-
-    second.close().await;
-
-    let left = read_operator_message(&mut first).await;
-    let OperatorMessage::ChatUserDisconnected(message) = left else {
-        panic!("expected operator disconnect broadcast");
-    };
-    assert_eq!(message.info.user, "analyst");
-
-    first.close().await;
-    server.abort();
-}
-
-#[tokio::test]
 async fn websocket_broadcasts_chat_messages_to_other_operators() {
     let state = TestState::new().await;
-    // Login each socket immediately after connecting to avoid the 5-second
-    // unauthenticated-connection timeout firing under heavy parallel-test load.
     let (mut sender, server) = spawn_server(state.clone()).await;
-    login(&mut sender, "operator", "password1234").await;
+    let _sender_snapshot = read_operator_snapshot(&mut sender).await;
     let (mut observer, _) = spawn_server(state).await;
-    login(&mut observer, "analyst", "readonly").await;
-    let _presence = read_operator_message(&mut sender).await;
+    let _observer_snapshot = read_operator_snapshot(&mut observer).await;
 
-    sender.send_text(chat_message("operator", "hello team")).await;
+    sender.send_text(chat_message("local", "hello team")).await;
 
     let message = read_operator_message(&mut observer).await;
     let OperatorMessage::ChatMessage(message) = message else {
         panic!("expected chat broadcast");
     };
-    assert_eq!(message.head.user, "operator");
-    assert_eq!(message.info.fields.get("User"), Some(&Value::String("operator".to_owned())));
+    assert_eq!(message.head.user, "local");
+    assert_eq!(message.info.fields.get("User"), Some(&Value::String("local".to_owned())));
     assert_eq!(message.info.fields.get("Message"), Some(&Value::String("hello team".to_owned())));
 
     sender.close().await;
@@ -219,7 +145,7 @@ async fn websocket_broadcasts_chat_messages_to_other_operators() {
     server.abort();
 }
 
-// ── disconnect kind ───────────────────────────────────────────────────────────
+// ── disconnect kind ──────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn disconnect_kind_as_str_returns_stable_labels() {
@@ -228,114 +154,7 @@ async fn disconnect_kind_as_str_returns_stable_labels() {
     assert_eq!(super::super::DisconnectKind::ServerShutdown.as_str(), "server_shutdown");
 }
 
-// ── session timeout ───────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn authenticated_session_expires_after_idle_timeout() {
-    use crate::SessionPolicy;
-
-    // Drive both TTL and idle timeout short enough that a single post-login
-    // frame sent after a small sleep crosses the threshold. 200 ms is large
-    // enough to absorb scheduler jitter while keeping the test quick.
-    let state = TestState::new_with_session_policy(SessionPolicy {
-        ttl: Some(Duration::from_secs(3600)),
-        idle_timeout: Some(Duration::from_millis(200)),
-    })
-    .await;
-    let connections = state.connections.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    // Wait past the idle window, then send any authenticated frame. The server
-    // must respond with an InitConnectionError carrying the expiry message and
-    // then close the socket.
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    socket.send_text(chat_message("operator", "hello after idle")).await;
-
-    let response = read_operator_message(&mut socket).await;
-    match response {
-        OperatorMessage::InitConnectionError(ref message) => {
-            assert!(
-                message.info.message.contains("inactivity")
-                    || message.info.message.contains("idle"),
-                "expected idle-timeout message, got {:?}",
-                message.info.message
-            );
-        }
-        other => panic!("expected InitConnectionError, got {other:?}"),
-    }
-
-    wait_for_connection_count(&connections, 0).await;
-
-    server.abort();
-}
-
-#[tokio::test]
-async fn authenticated_session_expires_after_absolute_ttl() {
-    use crate::SessionPolicy;
-
-    // Short TTL; leave idle generous so the expiry is unambiguously from TTL.
-    let state = TestState::new_with_session_policy(SessionPolicy {
-        ttl: Some(Duration::from_millis(200)),
-        idle_timeout: Some(Duration::from_secs(600)),
-    })
-    .await;
-    let connections = state.connections.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    socket.send_text(chat_message("operator", "still here")).await;
-
-    let response = read_operator_message(&mut socket).await;
-    match response {
-        OperatorMessage::InitConnectionError(ref message) => {
-            assert!(
-                message.info.message.contains("lifetime"),
-                "expected TTL-expiry message, got {:?}",
-                message.info.message
-            );
-        }
-        other => panic!("expected InitConnectionError, got {other:?}"),
-    }
-
-    wait_for_connection_count(&connections, 0).await;
-
-    server.abort();
-}
-
-#[tokio::test]
-async fn authenticated_session_within_idle_window_is_not_expired() {
-    use crate::SessionPolicy;
-
-    // Generous idle and TTL — no expiry should fire for a normal post-login
-    // frame. Guards against regressions where the expiry check mis-triggers on
-    // healthy sessions.
-    let state = TestState::new_with_session_policy(SessionPolicy {
-        ttl: Some(Duration::from_secs(3600)),
-        idle_timeout: Some(Duration::from_secs(3600)),
-    })
-    .await;
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    socket.send_text(chat_message("operator", "hi")).await;
-    // ChatMessage broadcasts to all operators (including the sender), so we
-    // expect to receive the broadcast rather than an error.
-    let response = read_operator_message(&mut socket).await;
-    assert!(
-        matches!(response, OperatorMessage::ChatMessage(_)),
-        "chat should echo for live session, got {response:?}"
-    );
-
-    socket.close().await;
-    server.abort();
-}
-
-// ── route wiring ──────────────────────────────────────────────────────────────
+// ── route wiring ─────────────────────────────────────────────────────────────
 
 async fn build_ws_router() -> axum::Router {
     let state = TestState::new().await;

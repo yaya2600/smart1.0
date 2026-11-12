@@ -2,18 +2,15 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use red_cell_common::config::OperatorRole;
 use red_cell_common::demon::DemonCommand;
 
 use crate::Job;
-use crate::api::auth::API_KEY_HEADER;
 
 use super::helpers::*;
 
 #[tokio::test]
 async fn jobs_endpoint_lists_queued_jobs_with_filters() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.insert(sample_agent(0xABCD_EF01)).await.expect("agent should insert");
@@ -24,7 +21,6 @@ async fn jobs_endpoint_lists_queued_jobs_with_filters() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEADBEEF/task")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"TaskID":"2A","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
@@ -41,7 +37,6 @@ async fn jobs_endpoint_lists_queued_jobs_with_filters() {
             Request::builder()
                 .method("DELETE")
                 .uri("/agents/ABCDEF01")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -53,7 +48,6 @@ async fn jobs_endpoint_lists_queued_jobs_with_filters() {
         .oneshot(
             Request::builder()
                 .uri("/jobs?agent_id=DEADBEEF&command=checkin")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -70,8 +64,7 @@ async fn jobs_endpoint_lists_queued_jobs_with_filters() {
 
 #[tokio::test]
 async fn get_job_returns_specific_queued_job() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -81,7 +74,6 @@ async fn get_job_returns_specific_queued_job() {
             Request::builder()
                 .method("POST")
                 .uri("/agents/DEADBEEF/task")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"TaskID":"2A","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
@@ -96,7 +88,6 @@ async fn get_job_returns_specific_queued_job() {
         .oneshot(
             Request::builder()
                 .uri("/jobs/DEADBEEF/2A")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -126,8 +117,7 @@ fn sample_job(command: u32, request_id: u32, operator: &str) -> Job {
 
 #[tokio::test]
 async fn list_jobs_returns_enqueued_jobs() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(10, 0x100, "Neo")).await.expect("enqueue");
@@ -137,7 +127,6 @@ async fn list_jobs_returns_enqueued_jobs() {
         .oneshot(
             Request::builder()
                 .uri("/jobs")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -162,8 +151,7 @@ async fn list_jobs_returns_enqueued_jobs() {
 
 #[tokio::test]
 async fn get_job_returns_specific_enqueued_job() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(42, 0xABC, "Neo")).await.expect("enqueue");
@@ -172,7 +160,6 @@ async fn get_job_returns_specific_enqueued_job() {
         .oneshot(
             Request::builder()
                 .uri("/jobs/DEADBEEF/ABC")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -191,8 +178,7 @@ async fn get_job_returns_specific_enqueued_job() {
 
 #[tokio::test]
 async fn get_job_returns_not_found_for_unknown_job() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
@@ -200,7 +186,6 @@ async fn get_job_returns_not_found_for_unknown_job() {
         .oneshot(
             Request::builder()
                 .uri("/jobs/DEADBEEF/999")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -214,8 +199,7 @@ async fn get_job_returns_not_found_for_unknown_job() {
 
 #[tokio::test]
 async fn list_jobs_returns_empty_after_dequeue() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(10, 0x100, "Neo")).await.expect("enqueue");
@@ -228,7 +212,6 @@ async fn list_jobs_returns_empty_after_dequeue() {
         .oneshot(
             Request::builder()
                 .uri("/jobs")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -243,8 +226,7 @@ async fn list_jobs_returns_empty_after_dequeue() {
 
 #[tokio::test]
 async fn list_jobs_filters_by_agent_id() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("insert agent 1");
     registry.insert(sample_agent(0xABCD_EF01)).await.expect("insert agent 2");
@@ -255,7 +237,6 @@ async fn list_jobs_filters_by_agent_id() {
         .oneshot(
             Request::builder()
                 .uri("/jobs?agent_id=ABCDEF01")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -272,8 +253,7 @@ async fn list_jobs_filters_by_agent_id() {
 
 #[tokio::test]
 async fn get_job_accepts_0x_prefixed_agent_id() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (app, registry) = test_router_with_registry()
             .await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(7, 0x42, "Neo")).await.expect("enqueue");
@@ -282,7 +262,6 @@ async fn get_job_accepts_0x_prefixed_agent_id() {
         .oneshot(
             Request::builder()
                 .uri("/jobs/0xDEADBEEF/0x42")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )

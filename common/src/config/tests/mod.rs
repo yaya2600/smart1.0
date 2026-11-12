@@ -2,7 +2,6 @@ use super::escape::escape_hcl_string;
 
 mod ai;
 mod listeners;
-mod operators;
 mod profile;
 mod teamserver;
 

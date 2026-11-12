@@ -1,290 +1,124 @@
-//! Connection-management types and send helpers for the operator WebSocket.
+//! 操作员 WebSocket 的连接登记与发送辅助。
+//!
+//! 单机单用户模式下不存在登录、身份协商与多操作员表：每个连上来的
+//! WebSocket 都直接记为本地操作员。此模块只保留“有多少条连接”“往连接
+//! 里写一条 OperatorMessage”这类最小职责。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket};
-use red_cell_common::crypto::{derive_ws_hmac_key, seal_ws_frame};
 use red_cell_common::operator::OperatorMessage;
 use thiserror::Error;
 use tokio::sync::RwLock;
-use tracing::{debug, instrument, warn};
 use uuid::Uuid;
 
-use crate::rate_limiter::{AttemptWindow, evict_oldest_windows, prune_expired_windows};
-use crate::{AuthenticationFailure, login_failure_message};
-
-// ── Constants ────────────────────────────────────────────────────────────────
-
-/// Maximum failed login attempts per IP within the sliding window.
-pub(super) const MAX_FAILED_LOGIN_ATTEMPTS: u32 = 5;
-
-/// Duration of the sliding window for tracking failed login attempts.
-pub(super) const LOGIN_WINDOW_DURATION: Duration = Duration::from_secs(60);
-
-/// Maximum number of IP windows retained before oldest entries are evicted.
-pub(super) const MAX_LOGIN_ATTEMPT_WINDOWS: usize = 10_000;
-
-/// Delay applied before responding to a failed login attempt to slow brute-force attacks.
-pub(super) const FAILED_LOGIN_DELAY: Duration = Duration::from_secs(2);
-
-/// Maximum time an unauthenticated socket may idle before sending the first login frame.
-pub(super) const AUTHENTICATION_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Maximum operator WebSocket message size accepted by the teamserver.
+/// 单条操作员 WebSocket 消息允许的最大字节数。
+///
+/// 取值 1 MiB：足够承载一次命令输出或文件分片，同时挡住明显异常的
+/// 巨型帧，避免单个客户端把 teamserver 内存打满。
 pub(super) const OPERATOR_MAX_MESSAGE_SIZE: usize = 1024 * 1024;
 
-// ── OperatorConnectionManager ────────────────────────────────────────────────
+/// 本地操作员的固定用户名。
+///
+/// 单机模式下所有连接都归同一个身份，前端展示与日志统一用它。
+pub(super) const LOCAL_OPERATOR_NAME: &str = "local";
 
-/// Summary of a currently connected and authenticated operator.
+// ── 连接登记 ────────────────────────────────────────────────────────────────
+
+/// 一条当前存活的操作员连接摘要。
 #[derive(Debug, Clone)]
 pub struct ActiveOperatorInfo {
-    /// Operator username.
+    /// 操作员用户名，单机模式下恒为 [`LOCAL_OPERATOR_NAME`]。
     pub username: String,
-    /// Timestamp when the WebSocket connection was established.
+    /// WebSocket 建立时刻（UTC）。
     pub connect_time: OffsetDateTime,
-    /// Remote IP address of the operator.
+    /// 对端 IP 地址。
     pub remote_addr: IpAddr,
 }
 
-/// Tracks currently connected operator WebSocket clients.
+/// 记录当前打开的操作员 WebSocket，用于健康检查与关闭时清理。
 #[derive(Debug, Clone, Default)]
 pub struct OperatorConnectionManager {
+    /// 连接 ID 到连接信息的映射；连接断开时按 ID 精确删除。
     connections: Arc<RwLock<BTreeMap<Uuid, OperatorConnection>>>,
 }
 
 impl OperatorConnectionManager {
-    /// Create an empty connection registry.
+    /// 建一个空连接表。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Return the number of currently open WebSocket connections.
-    #[instrument(skip(self))]
+    /// 返回当前打开的 WebSocket 连接数。
     pub async fn connection_count(&self) -> usize {
         self.connections.read().await.len()
     }
 
-    /// Return the number of authenticated WebSocket connections.
-    #[instrument(skip(self))]
-    pub async fn authenticated_count(&self) -> usize {
-        self.connections
-            .read()
-            .await
-            .values()
-            .filter(|connection| connection.username.is_some())
-            .count()
-    }
-
-    /// Return details for all currently authenticated operator connections.
+    /// 返回所有存活连接的摘要。
+    ///
+    /// 单机模式下没有“未认证连接”，登记即代表可用的本地操作员。
     pub async fn active_operators(&self) -> Vec<ActiveOperatorInfo> {
         self.connections
             .read()
             .await
             .values()
-            .filter_map(|conn| {
-                let username = conn.username.as_ref()?;
-                Some(ActiveOperatorInfo {
-                    username: username.clone(),
-                    connect_time: conn.connect_time,
-                    remote_addr: conn.remote_addr,
-                })
+            .map(|connection| ActiveOperatorInfo {
+                username: connection.username.clone(),
+                connect_time: connection.connect_time,
+                remote_addr: connection.remote_addr,
             })
             .collect()
     }
 
+    /// 登记一条新连接。连接建立时立即完成，不再等待任何认证帧。
     pub(crate) async fn register(&self, id: Uuid, remote_addr: IpAddr) {
         self.connections.write().await.insert(
             id,
             OperatorConnection {
-                username: None,
+                username: LOCAL_OPERATOR_NAME.to_owned(),
                 connect_time: OffsetDateTime::now_utc(),
                 remote_addr,
             },
         );
     }
 
-    pub(crate) async fn authenticate(&self, id: Uuid, username: String) {
-        if let Some(connection) = self.connections.write().await.get_mut(&id) {
-            connection.username = Some(username);
-        }
-    }
-
+    /// 删除一条已经断开的连接。
     pub(super) async fn unregister(&self, id: Uuid) {
         self.connections.write().await.remove(&id);
     }
 }
 
+/// 内部连接记录，只服务于摘要输出与清理。
 #[derive(Debug, Clone)]
 struct OperatorConnection {
-    username: Option<String>,
+    /// 固定为本地操作员名。
+    username: String,
+    /// 连接建立时刻。
     connect_time: OffsetDateTime,
+    /// 对端地址，用于日志与健康信息。
     remote_addr: IpAddr,
 }
 
-// ── LoginRateLimiter ─────────────────────────────────────────────────────────
+// ── 断开原因 ────────────────────────────────────────────────────────────────
 
-/// Per-source-IP rate limiter for WebSocket operator login attempts.
-///
-/// Tracks failed login attempts in a sliding window per IP address. Once the
-/// maximum number of failures is reached, further attempts from that IP are
-/// rejected until the window expires.
-#[derive(Debug, Clone, Default)]
-pub struct LoginRateLimiter {
-    windows: Arc<tokio::sync::Mutex<HashMap<IpAddr, AttemptWindow>>>,
-}
-
-impl LoginRateLimiter {
-    /// Create an empty rate limiter.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Return `true` if the given IP has not exceeded the failed-attempt threshold.
-    ///
-    /// Read-only check for tests and diagnostics; production code should use
-    /// [`try_acquire`] (which atomically checks **and** reserves a slot).
-    pub async fn is_allowed(&self, ip: IpAddr) -> bool {
-        let mut windows = self.windows.lock().await;
-        let Some(window) = windows.get_mut(&ip) else {
-            return true;
-        };
-
-        if window.window_start.elapsed() >= LOGIN_WINDOW_DURATION {
-            windows.remove(&ip);
-            return true;
-        }
-
-        window.attempts < MAX_FAILED_LOGIN_ATTEMPTS
-    }
-
-    /// Atomically check whether this IP is under the rate-limit threshold and,
-    /// if so, reserve a slot for this attempt.
-    ///
-    /// Returns `true` if the attempt is allowed (and has been pre-counted),
-    /// `false` if the IP is currently rate-limited.
-    ///
-    /// This method is race-free: concurrent calls from the same IP cannot all
-    /// pass the check before any attempt is recorded.
-    ///
-    /// On successful authentication the caller must call [`record_success`] to
-    /// clear the counter.  On failure no further call is needed — the attempt is
-    /// already counted.
-    pub(crate) async fn try_acquire(&self, ip: IpAddr) -> bool {
-        let mut windows = self.windows.lock().await;
-        let now = Instant::now();
-
-        prune_expired_windows(&mut windows, LOGIN_WINDOW_DURATION, now);
-        if !windows.contains_key(&ip) && windows.len() >= MAX_LOGIN_ATTEMPT_WINDOWS {
-            evict_oldest_windows(&mut windows, MAX_LOGIN_ATTEMPT_WINDOWS / 2);
-        }
-
-        let window = windows.entry(ip).or_default();
-
-        if now.duration_since(window.window_start) >= LOGIN_WINDOW_DURATION {
-            // Expired window: reset and allow this attempt as the first.
-            window.attempts = 1;
-            window.window_start = now;
-            return true;
-        }
-
-        if window.attempts >= MAX_FAILED_LOGIN_ATTEMPTS {
-            return false;
-        }
-
-        window.attempts += 1;
-        true
-    }
-
-    /// Record a failed login attempt from the given IP without going through
-    /// the full WebSocket login flow.
-    ///
-    /// Intended for tests that need to pre-populate the limiter without
-    /// incurring `FAILED_LOGIN_DELAY` on every attempt.  Production callers
-    /// should use [`try_acquire`] instead, which atomically checks and records.
-    pub async fn record_failure(&self, ip: IpAddr) {
-        let mut windows = self.windows.lock().await;
-        let now = Instant::now();
-
-        prune_expired_windows(&mut windows, LOGIN_WINDOW_DURATION, now);
-        if !windows.contains_key(&ip) && windows.len() >= MAX_LOGIN_ATTEMPT_WINDOWS {
-            evict_oldest_windows(&mut windows, MAX_LOGIN_ATTEMPT_WINDOWS / 2);
-        }
-
-        let window = windows.entry(ip).or_default();
-
-        if now.duration_since(window.window_start) >= LOGIN_WINDOW_DURATION {
-            window.attempts = 1;
-            window.window_start = now;
-        } else {
-            window.attempts += 1;
-        }
-    }
-
-    /// Clear the failure counter for an IP after a successful login.
-    pub(crate) async fn record_success(&self, ip: IpAddr) {
-        self.windows.lock().await.remove(&ip);
-    }
-
-    /// Return the number of IPs currently tracked (for tests).
-    #[cfg(test)]
-    pub(super) async fn tracked_ip_count(&self) -> usize {
-        self.windows.lock().await.len()
-    }
-
-    /// Return `(attempts, window_start)` for a given IP (for tests).
-    #[cfg(test)]
-    pub(super) async fn window_state(&self, ip: IpAddr) -> Option<(u32, std::time::Instant)> {
-        self.windows.lock().await.get(&ip).map(|w| (w.attempts, w.window_start))
-    }
-
-    /// Direct mutable access to the underlying windows map (for tests that
-    /// need to inject synthetic window state such as expired timestamps).
-    #[cfg(test)]
-    pub(super) async fn with_windows_mut<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce(&mut HashMap<IpAddr, AttemptWindow>) -> R,
-    {
-        let mut guard = self.windows.lock().await;
-        f(&mut guard)
-    }
-}
-
-// ── WsSession ────────────────────────────────────────────────────────────────
-
-/// Per-connection HMAC state for post-login WebSocket frames.
-pub(super) struct WsSession {
-    pub(super) key: [u8; 32],
-    pub(super) send_seq: u64,
-    pub(super) recv_seq: Option<u64>,
-}
-
-impl WsSession {
-    pub(super) fn new(token: &str) -> Self {
-        Self { key: derive_ws_hmac_key(token), send_seq: 0, recv_seq: None }
-    }
-}
-
-// ── DisconnectKind ───────────────────────────────────────────────────────────
-
-/// Reason a WebSocket operator connection was closed.
+/// WebSocket 操作员连接被关闭的原因。
 #[derive(Debug, Clone, Copy)]
 pub(super) enum DisconnectKind {
-    /// Client sent a clean WebSocket close frame.
+    /// 客户端正常发送了关闭帧。
     CleanClose,
-    /// Connection dropped due to a socket or protocol error.
+    /// 套接字或协议错误导致断开。
     Error,
-    /// Teamserver is shutting down and terminated the connection.
+    /// teamserver 正在退出，主动终止连接。
     ServerShutdown,
 }
 
 impl DisconnectKind {
+    /// 返回稳定的字符串标签，供日志与指标使用。
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::CleanClose => "clean_close",
@@ -294,25 +128,30 @@ impl DisconnectKind {
     }
 }
 
-// ── SocketLoopControl ────────────────────────────────────────────────────────
+// ── 接收循环控制 ────────────────────────────────────────────────────────────
 
+/// 接收循环读完一帧后的下一步动作。
 pub(super) enum SocketLoopControl {
+    /// 继续读下一帧。
     Continue,
+    /// 结束接收循环。
     Break,
 }
 
-// ── SendMessageError ─────────────────────────────────────────────────────────
+// ── 发送错误与辅助 ──────────────────────────────────────────────────────────
 
+/// 往操作员 WebSocket 写消息时可能出现的失败。
 #[derive(Debug, Error)]
 pub(super) enum SendMessageError {
+    /// 消息序列化为 JSON 失败。
     #[error("failed to serialize operator message: {0}")]
     Serialize(#[from] serde_json::Error),
+    /// 底层 WebSocket 发送失败。
     #[error("failed to send operator websocket message: {0}")]
     Socket(#[from] axum::Error),
 }
 
-// ── Send helpers ─────────────────────────────────────────────────────────────
-
+/// 把一条 `OperatorMessage` 序列化为 JSON 文本帧并发送。
 pub(super) async fn send_operator_message(
     socket: &mut WebSocket,
     message: &OperatorMessage,
@@ -321,33 +160,37 @@ pub(super) async fn send_operator_message(
     socket.send(WsMessage::Text(payload.into())).await?;
     Ok(())
 }
+// ── 本地操作员身份 ──────────────────────────────────────────────────────────
 
-/// Send an `OperatorMessage` wrapped in an HMAC `WsEnvelope`.
-pub(super) async fn send_hmac_message(
-    socket: &mut WebSocket,
-    message: &OperatorMessage,
-    ws_session: &mut WsSession,
-) -> Result<(), SendMessageError> {
-    let inner_json = serde_json::to_string(message)?;
-    let envelope = seal_ws_frame(&ws_session.key, ws_session.send_seq, &inner_json);
-    ws_session.send_seq += 1;
-    let wire = serde_json::to_string(&envelope)?;
-    socket.send(WsMessage::Text(wire.into())).await?;
-    Ok(())
+/// 单机模式下的本地操作员身份，替代已删除的认证会话。
+///
+/// 单机单用户不再有登录与令牌：每条操作员连接在建立时即确定身份为
+/// [`LOCAL_OPERATOR_NAME`]，命令分发与日志只用到这两个字段。
+#[derive(Debug, Clone)]
+pub(crate) struct LocalOperator {
+    /// 当前 WebSocket 连接 ID，用于日志串联同一条连接的整段生命周期。
+    pub connection_id: Uuid,
+    /// 操作员用户名，恒为 [`LOCAL_OPERATOR_NAME`]。
+    pub username: String,
 }
 
-pub(super) async fn send_login_error(
-    socket: &mut WebSocket,
-    user: &str,
-    failure: AuthenticationFailure,
-    connection_id: Uuid,
-) {
-    if let Err(error) = send_operator_message(socket, &login_failure_message(user, &failure)).await
-    {
-        warn!(%connection_id, %error, "failed to send operator websocket authentication error");
+impl LocalOperator {
+    /// 按连接 ID 构造本地操作员身份。
+    pub(crate) fn local(connection_id: Uuid) -> Self {
+        Self { connection_id, username: LOCAL_OPERATOR_NAME.to_owned() }
     }
+}
 
-    if let Err(e) = socket.send(WsMessage::Close(None)).await {
-        debug!(%connection_id, error = %e, "failed to send close frame after auth failure");
+/// 构造单机模式下唯一的操作员摘要。
+///
+/// 前端仍按 Havoc 的 `InitConnectionInfo` 结构读取操作员列表，这里返回
+/// 固定一条本地身份，`Online` 恒为真（只有连上 WebSocket 才会走到这里）。
+pub(super) fn local_operator_info() -> red_cell_common::OperatorInfo {
+    red_cell_common::OperatorInfo {
+        username: LOCAL_OPERATOR_NAME.to_owned(),
+        password_hash: None,
+        role: Some("Admin".to_owned()),
+        online: true,
+        last_seen: None,
     }
 }

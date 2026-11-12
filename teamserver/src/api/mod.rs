@@ -1,7 +1,7 @@
 //! Versioned REST API framework for the Red Cell teamserver.
 //!
 //! Sub-modules by concern:
-//! - [`auth`] — API-key authentication, rate-limiting, and permission guards
+//! - [`auth`] — fixed local identity and guards for handler signatures
 //! - [`errors`] — Standard error envelope types and helpers
 //! - [`health`] — Health-check endpoint and response types
 //! - [`docs`] — OpenAPI / Swagger documentation setup
@@ -15,9 +15,7 @@ mod docs;
 pub mod errors;
 mod health;
 pub mod listeners;
-mod login;
 pub mod loot;
-pub mod operators;
 pub mod payload;
 mod profile;
 mod server_logs;
@@ -26,7 +24,6 @@ pub mod transfers;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::middleware;
 use axum::routing::{delete, get, post, put};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -38,10 +35,9 @@ use crate::MAX_AGENT_MESSAGE_LEN;
 
 // Re-export public types that were previously defined in this module,
 // preserving the `crate::api::X` and `super::X` import paths.
-pub(crate) use auth::extract_api_key;
 pub use auth::{
-    AdminApiAccess, ApiAuthError, ApiIdentity, ApiPermissionGuard, ApiRateLimit, ApiRuntime,
-    AuthMethod, ListenerManagementApiAccess, ReadApiAccess, TaskAgentApiAccess,
+    AdminApiAccess, ApiIdentity, ApiPermissionGuard, ApiRuntime, AuthMethod,
+    ListenerManagementApiAccess, ReadApiAccess, TaskAgentApiAccess,
 };
 pub use errors::{ApiErrorBody, ApiErrorDetail, json_error_response};
 pub(crate) use session::session_api_dispatch_line;
@@ -56,7 +52,7 @@ const DOCS_ROUTE: &str = "/docs";
 // ── Route assembly ──────────────────────────────────────────────────────────
 
 /// Build the `/api/v1` router, including version metadata and OpenAPI docs.
-pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
+pub fn api_routes(_api: ApiRuntime) -> Router<TeamserverState> {
     let protected = Router::new()
         .route("/agents", get(agents::list_agents))
         .route("/agents/{id}", get(agents::get_agent).delete(agents::kill_agent))
@@ -101,24 +97,6 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/loot/{id}", get(loot::get_loot))
         .route("/transfers", get(transfers::list_transfers).delete(transfers::clear_transfers))
         .route("/transfers/{id}", delete(transfers::delete_transfer))
-        .route(
-            "/agents/{id}/groups",
-            get(agents::groups::get_agent_groups).put(agents::groups::set_agent_groups),
-        )
-        .route("/operators", get(operators::list_operators).post(operators::create_operator))
-        .route("/operators/whoami", get(operators::whoami))
-        .route("/operators/active", get(operators::active_operators))
-        .route("/operators/{username}", delete(operators::delete_operator))
-        .route("/operators/{username}/role", put(operators::update_operator_role))
-        .route("/operators/{username}/logout", post(operators::logout_operator))
-        .route(
-            "/operators/{username}/agent-groups",
-            get(operators::get_operator_agent_groups).put(operators::set_operator_agent_groups),
-        )
-        .route(
-            "/listeners/{name}/access",
-            get(operators::get_listener_access).put(operators::set_listener_access),
-        )
         .route("/listeners", get(listeners::list_listeners).post(listeners::create_listener))
         .route(
             "/listeners/{name}",
@@ -145,12 +123,11 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/health", get(health::get_health))
         .route("/profile", get(profile::get_profile))
         .route("/metrics", get(crate::metrics::get_metrics))
-        .route_layer(middleware::from_fn_with_state(api, auth::api_auth_middleware))
         .layer(DefaultBodyLimit::max(MAX_AGENT_MESSAGE_LEN));
 
+    // 路由不再做鉴权；`_api` 保留参数是为了让调用点与测试夹具零改动。
     Router::new()
         .route("/", get(docs::api_root))
-        .route("/auth/login", post(login::post_login))
         .merge(protected)
         .merge(SwaggerUi::new(DOCS_ROUTE).url(OPENAPI_ROUTE, docs::ApiDoc::openapi()))
         .fallback(errors::api_not_found)

@@ -4,13 +4,12 @@ use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
 
-use red_cell_common::config::OperatorRole;
 
 use crate::api::api_routes;
-use crate::api::auth::{API_KEY_HEADER, ApiRuntime};
+use crate::api::auth::ApiRuntime;
 use crate::api::loot::{CredentialQuery, LootQuery};
 use crate::app::TeamserverState;
-use crate::{AgentRegistry, AuthService, Database, EventBus, ListenerManager, LootRecord, OperatorConnectionManager, SocketRelayManager};
+use crate::{AgentRegistry, Database, EventBus, ListenerManager, LootRecord, OperatorConnectionManager, SocketRelayManager};
 
 use super::helpers::*;
 
@@ -43,17 +42,13 @@ async fn loot_endpoint_lists_filtered_records() {
         .await
         .expect("loot should insert");
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri("/loot?kind=credential&operator=neo")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -92,10 +87,7 @@ async fn credentials_endpoint_lists_filtered_records() {
         .await
         .expect("loot should insert");
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     let response = router
@@ -103,7 +95,6 @@ async fn credentials_endpoint_lists_filtered_records() {
         .oneshot(
             Request::builder()
                 .uri("/credentials?operator=neo&pattern=pass")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -143,10 +134,7 @@ async fn get_credential_returns_specific_record_and_not_found_error() {
         .await
         .expect("loot should insert");
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     let response = router
@@ -154,7 +142,6 @@ async fn get_credential_returns_specific_record_and_not_found_error() {
         .oneshot(
             Request::builder()
                 .uri(format!("/credentials/{credential_id}"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -173,7 +160,6 @@ async fn get_credential_returns_specific_record_and_not_found_error() {
         .oneshot(
             Request::builder()
                 .uri("/credentials/999999")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -187,7 +173,7 @@ async fn get_credential_returns_specific_record_and_not_found_error() {
 
 #[tokio::test]
 async fn get_loot_returns_stored_bytes_and_not_found_error() {
-    let profile = test_profile(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)));
+    let profile = test_profile();
     let database = Database::connect_in_memory().await.expect("database");
     database.agents().create(&sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     let loot_id = database
@@ -221,7 +207,6 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         profile: profile.clone(),
         profile_path: "test.yaotl".to_owned(),
         database,
-        auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
         api,
         events,
         connections: OperatorConnectionManager::new(),
@@ -229,7 +214,6 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         listeners,
         payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
         sockets,
-                login_rate_limiter: crate::LoginRateLimiter::new(),
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),
@@ -243,7 +227,6 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         .oneshot(
             Request::builder()
                 .uri(format!("/loot/{loot_id}"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -266,7 +249,6 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         .oneshot(
             Request::builder()
                 .uri("/loot/999999")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -303,10 +285,7 @@ async fn credentials_pagination_returns_correct_slices() {
             .expect("loot should insert");
     }
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     // First page: offset=0, limit=2
@@ -315,7 +294,6 @@ async fn credentials_pagination_returns_correct_slices() {
         .oneshot(
             Request::builder()
                 .uri("/credentials?limit=2&offset=0")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -335,7 +313,6 @@ async fn credentials_pagination_returns_correct_slices() {
         .oneshot(
             Request::builder()
                 .uri("/credentials?limit=2&offset=2")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -354,7 +331,6 @@ async fn credentials_pagination_returns_correct_slices() {
         .oneshot(
             Request::builder()
                 .uri("/credentials?limit=2&offset=4")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -369,15 +345,13 @@ async fn credentials_pagination_returns_correct_slices() {
 
 #[tokio::test]
 async fn get_credential_with_invalid_id_returns_bad_request() {
-    let (router, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (router, _) = test_router_with_registry()
             .await;
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri("/credentials/not-a-number")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -410,17 +384,13 @@ async fn get_credential_returns_not_found_for_non_credential_loot() {
         .await
         .expect("loot should insert");
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri(format!("/credentials/{download_id}"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -453,17 +423,13 @@ async fn credentials_default_pagination_applies_when_no_params() {
         .await
         .expect("loot should insert");
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri("/credentials")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -503,10 +469,7 @@ async fn loot_pagination_returns_correct_slices() {
             .expect("loot should insert");
     }
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     // First page: offset=0, limit=3
@@ -515,7 +478,6 @@ async fn loot_pagination_returns_correct_slices() {
         .oneshot(
             Request::builder()
                 .uri("/loot?limit=3&offset=0")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -534,7 +496,6 @@ async fn loot_pagination_returns_correct_slices() {
         .oneshot(
             Request::builder()
                 .uri("/loot?limit=3&offset=3")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -551,15 +512,13 @@ async fn loot_pagination_returns_correct_slices() {
 
 #[tokio::test]
 async fn get_loot_with_invalid_id_returns_bad_request() {
-    let (router, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (router, _) = test_router_with_registry()
             .await;
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri("/loot/not-a-number")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -592,17 +551,13 @@ async fn get_loot_returns_conflict_when_data_is_missing() {
         .await
         .expect("loot should insert");
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri(format!("/loot/{loot_id}"))
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -635,17 +590,13 @@ async fn loot_default_pagination_applies_when_no_params() {
         .await
         .expect("loot should insert");
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri("/loot")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -700,17 +651,13 @@ async fn credentials_endpoint_excludes_non_credential_loot() {
         .await
         .expect("download should insert");
 
-    let (router, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
+    let (router, _) = test_router_from_database(database)
     .await;
 
     let response = router
         .oneshot(
             Request::builder()
                 .uri("/credentials")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -726,8 +673,7 @@ async fn credentials_endpoint_excludes_non_credential_loot() {
 
 #[tokio::test]
 async fn post_credentials_ingests_from_external_tooling() {
-    let (router, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
+    let (router, _) = test_router_with_registry()
             .await;
 
     let payload = serde_json::json!({
@@ -746,7 +692,6 @@ async fn post_credentials_ingests_from_external_tooling() {
             Request::builder()
                 .method("POST")
                 .uri("/credentials")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))
                 .expect("request"),
@@ -766,7 +711,6 @@ async fn post_credentials_ingests_from_external_tooling() {
         .oneshot(
             Request::builder()
                 .uri("/credentials?name=smbprobe")
-                .header(API_KEY_HEADER, "secret-admin")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -788,7 +732,6 @@ async fn post_credentials_ingests_from_external_tooling() {
             Request::builder()
                 .method("POST")
                 .uri("/credentials")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     serde_json::json!({"name": "CORP\\jdoe", "content": "Passw0rd!"}).to_string(),
@@ -808,7 +751,6 @@ async fn post_credentials_ingests_from_external_tooling() {
             Request::builder()
                 .method("POST")
                 .uri("/credentials")
-                .header(API_KEY_HEADER, "secret-admin")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(serde_json::json!({"name": "  ", "content": "x"}).to_string()))
                 .expect("request"),
@@ -816,34 +758,6 @@ async fn post_credentials_ingests_from_external_tooling() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn post_credentials_denies_read_only_keys() {
-    let (router, _, _) = test_router_with_registry(Some((
-        60,
-        "rest-analyst",
-        "secret-analyst",
-        OperatorRole::Analyst,
-    )))
-    .await;
-
-    let response = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/credentials")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .header(CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::json!({"name": "CORP\\jdoe", "content": "Passw0rd!"}).to_string(),
-                ))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::FORBIDDEN, "analyst keys are read-only");
 }
 
 // ── sanitize_filename：Content-Disposition 头注入面 ─────────────────────────

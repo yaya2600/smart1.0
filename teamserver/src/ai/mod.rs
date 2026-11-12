@@ -60,7 +60,6 @@ mod tests {
         TOOL_WORKSPACE_SHELL, TOOL_WORKSPACE_WRITE,
     };
     use super::*;
-    use crate::api::session::SessionCredential;
     use crate::{api_routes, app::build_test_state};
     use red_cell_common::config::OperatorRole;
 
@@ -100,13 +99,8 @@ mod tests {
     #[tokio::test]
     async fn session_api_can_list_agents() {
         let state = build_test_state().await;
-        let router =
-            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
-        let api = SessionApi::new(
-            router,
-            SocketAddr::from(([127, 0, 0, 1], 40000)),
-            SessionCredential::ApiKey("test-key".to_owned()),
-        );
+        let router = api_routes(state.api.clone()).with_state(state);
+        let api = SessionApi::new(router, SocketAddr::from(([127, 0, 0, 1], 40000)));
 
         let data = api.call("agent.list", &serde_json::json!({})).await.expect("agent.list");
         assert!(data.is_array(), "agent.list 应返回裸数组，实际 {data}");
@@ -116,13 +110,8 @@ mod tests {
     #[tokio::test]
     async fn unknown_tool_is_rejected() {
         let state = build_test_state().await;
-        let router =
-            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
-        let api = SessionApi::new(
-            router,
-            SocketAddr::from(([127, 0, 0, 1], 40000)),
-            SessionCredential::ApiKey("test-key".to_owned()),
-        );
+        let router = api_routes(state.api.clone()).with_state(state);
+        let api = SessionApi::new(router, SocketAddr::from(([127, 0, 0, 1], 40000)));
 
         let error =
             tools::call(&api, &admin_context(), "definitely_not_a_tool", &serde_json::json!({}))
@@ -135,13 +124,8 @@ mod tests {
     #[tokio::test]
     async fn workspace_tools_require_admin_role() {
         let state = build_test_state().await;
-        let router =
-            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
-        let api = SessionApi::new(
-            router,
-            SocketAddr::from(([127, 0, 0, 1], 40000)),
-            SessionCredential::ApiKey("test-key".to_owned()),
-        );
+        let router = api_routes(state.api.clone()).with_state(state);
+        let api = SessionApi::new(router, SocketAddr::from(([127, 0, 0, 1], 40000)));
 
         for role in [OperatorRole::Analyst, OperatorRole::Operator] {
             let context = tools::ToolContext::new("test-key", role, 16 * 1024);
@@ -164,13 +148,8 @@ mod tests {
     #[tokio::test]
     async fn file_transfer_with_local_path_requires_admin_role() {
         let state = build_test_state().await;
-        let router =
-            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
-        let api = SessionApi::new(
-            router,
-            SocketAddr::from(([127, 0, 0, 1], 40000)),
-            SessionCredential::ApiKey("test-key".to_owned()),
-        );
+        let router = api_routes(state.api.clone()).with_state(state);
+        let api = SessionApi::new(router, SocketAddr::from(([127, 0, 0, 1], 40000)));
         let with_local = serde_json::json!({
             "direction": "upload",
             "agent": "DEADBEEF",
@@ -209,13 +188,8 @@ mod tests {
     #[tokio::test]
     async fn teamserver_api_lists_agents() {
         let state = build_test_state().await;
-        let router =
-            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
-        let api = SessionApi::new(
-            router,
-            SocketAddr::from(([127, 0, 0, 1], 40000)),
-            SessionCredential::ApiKey("test-key".to_owned()),
-        );
+        let router = api_routes(state.api.clone()).with_state(state);
+        let api = SessionApi::new(router, SocketAddr::from(([127, 0, 0, 1], 40000)));
 
         let outcome = tools::call(
             &api,
@@ -234,13 +208,8 @@ mod tests {
     #[tokio::test]
     async fn teamserver_api_rejects_bad_command_and_args() {
         let state = build_test_state().await;
-        let router =
-            api_routes(state.api.clone().with_auth_service(state.auth.clone())).with_state(state);
-        let api = SessionApi::new(
-            router,
-            SocketAddr::from(([127, 0, 0, 1], 40000)),
-            SessionCredential::ApiKey("test-key".to_owned()),
-        );
+        let router = api_routes(state.api.clone()).with_state(state);
+        let api = SessionApi::new(router, SocketAddr::from(([127, 0, 0, 1], 40000)));
 
         let unknown = tools::call(
             &api,

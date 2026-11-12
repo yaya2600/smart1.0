@@ -33,7 +33,6 @@ use crate::ai::session::SessionApi;
 use ai_core::budget::BudgetTier;
 
 use crate::api::errors::json_error_response;
-use crate::api::session::SessionCredential;
 use crate::api::{ReadApiAccess, TaskAgentApiAccess, api_routes};
 use crate::app::TeamserverState;
 
@@ -114,7 +113,6 @@ fn tool_call_views(records: Vec<crate::ai::run_store::ToolCallRecord>) -> Vec<To
 pub(crate) async fn start_run(
     State(state): State<TeamserverState>,
     access: TaskAgentApiAccess,
-    Extension(credential): Extension<SessionCredential>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     body: Result<Json<StartRunRequest>, JsonRejection>,
 ) -> Response {
@@ -132,12 +130,7 @@ pub(crate) async fn start_run(
     // 测试或未注入 ConnectInfo 的调用方没有真实来源 IP，仅影响审计字段。
     let client_ip = connect_info
         .map_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)), |Extension(ConnectInfo(addr))| addr);
-    let session = SessionApi::new(
-        api_routes(state.api.clone().with_auth_service(state.auth.clone()))
-            .with_state(state.clone()),
-        client_ip,
-        credential,
-    );
+    let session = SessionApi::new(api_routes(state.api.clone()).with_state(state.clone()), client_ip);
     // 预算档位解析放在 handler 里：非法档位要返回 400，而不是落到通用内部错误。
     let tier = if body.deep == Some(true) {
         Some(BudgetTier::Deep)
@@ -366,18 +359,12 @@ pub(crate) async fn confirm_run(
 pub(crate) async fn resume_run(
     State(state): State<TeamserverState>,
     access: TaskAgentApiAccess,
-    Extension(credential): Extension<SessionCredential>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     Path(run_id): Path<String>,
 ) -> Response {
     let client_ip = connect_info
         .map_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)), |Extension(ConnectInfo(addr))| addr);
-    let session = SessionApi::new(
-        api_routes(state.api.clone().with_auth_service(state.auth.clone()))
-            .with_state(state.clone()),
-        client_ip,
-        credential,
-    );
+    let session = SessionApi::new(api_routes(state.api.clone()).with_state(state.clone()), client_ip);
     match state.api.ai_runtime().resume(&run_id, &access.key_id, access.role, session).await {
         Ok(snapshot) => Json(snapshot).into_response(),
         Err(error) => ai_error_response(error),

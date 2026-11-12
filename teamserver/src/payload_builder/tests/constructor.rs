@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::*;
@@ -28,16 +27,6 @@ fn constructor_test_profile(compiler_x64: &Path, compiler_x86: &Path, nasm: &Pat
                 nasm: Some(nasm.display().to_string()),
             }),
         },
-        operators: red_cell_common::config::OperatorsConfig {
-            users: BTreeMap::from([(
-                "operator".to_owned(),
-                red_cell_common::config::OperatorConfig {
-                    password: "password".to_owned(),
-                    role: red_cell_common::config::OperatorRole::Admin,
-                },
-            )]),
-            ..Default::default()
-        },
         listeners: red_cell_common::config::ListenersConfig::default(),
         demon: DemonConfig {
             sleep: Some(5),
@@ -59,7 +48,6 @@ fn constructor_test_profile(compiler_x64: &Path, compiler_x86: &Path, nasm: &Pat
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         },
-        api: None,
         ai: None,
     }
 }

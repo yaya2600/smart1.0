@@ -773,8 +773,8 @@ fn download_complete_event_encodes_data_and_path() {
     );
 
     // 文件本体已落盘，事件只回放字节数，不再携带 base64 内容
-    assert!(msg.info.extra.get("MiscData").is_none(), "MiscData 已移除");
-    assert!(msg.info.extra.get("MiscData2").is_none(), "MiscData2 已移除");
+    assert!(!msg.info.extra.contains_key("MiscData"), "MiscData 已移除");
+    assert!(!msg.info.extra.contains_key("MiscData2"), "MiscData2 已移除");
     assert_eq!(
         msg.info.extra.get("SizeBytes").and_then(|v| v.as_str()),
         Some("4"),

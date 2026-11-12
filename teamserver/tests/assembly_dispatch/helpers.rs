@@ -1,6 +1,6 @@
 //! Shared test harness and payload builders for assembly dispatch tests.
 
-use red_cell::{AgentRegistry, ApiRuntime, AuthService, Database, EventBus, ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService, SocketRelayManager, TeamserverState, build_router};
+use red_cell::{AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, OperatorConnectionManager, PayloadBuilderService, SocketRelayManager, TeamserverState, build_router};
 use red_cell_common::config::Profile;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, ctr_blocks_for_len};
 use tokio::net::TcpListener;
@@ -160,7 +160,6 @@ pub(super) async fn start_server()
         profile: profile.clone(),
         profile_path: "test.yaotl".to_owned(),
         database: database.clone(),
-        auth: AuthService::from_profile(&profile).expect("auth service should init"),
         api: ApiRuntime::from_profile(&profile).expect("rng should work in tests"),
         events,
         connections: OperatorConnectionManager::new(),
@@ -168,7 +167,6 @@ pub(super) async fn start_server()
         listeners: listeners.clone(),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-                login_rate_limiter: LoginRateLimiter::new(),
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),

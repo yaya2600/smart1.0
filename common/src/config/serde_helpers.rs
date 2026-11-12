@@ -23,10 +23,6 @@ pub(crate) fn default_true() -> bool {
     true
 }
 
-pub(crate) const fn default_api_rate_limit_per_minute() -> u32 {
-    60
-}
-
 pub(crate) fn deserialize_one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,

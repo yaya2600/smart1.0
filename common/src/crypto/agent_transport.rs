@@ -41,7 +41,6 @@ pub use primitives::{
 mod session;
 pub use session::{
     derive_session_keys, derive_session_keys_for_version, generate_agent_crypto_material,
-    hash_password_sha3,
 };
 
 use cipher::InvalidLength;

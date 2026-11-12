@@ -7,7 +7,7 @@
 //! Modules:
 //! - `helpers`        — shared test harness and utilities
 //! - `init`           — basic init, output delivery, idle-poll, and multi-agent tests
-//! - `auth`           — operator auth rejection and malformed message tests
+//! - `malformed`      — malformed operator frame handling
 //! - `reconnect`      — reconnect protocol and CTR synchronisation tests
 //! - `seq_protection` — wrong-key rejection and duplicate-init protection tests
 //! - `legacy_ctr`     — legacy CTR mode behaviour tests
@@ -17,8 +17,8 @@ mod common;
 #[path = "mock_demon_agent_checkin/helpers.rs"]
 mod helpers;
 
-#[path = "mock_demon_agent_checkin/auth.rs"]
-mod auth;
+#[path = "mock_demon_agent_checkin/malformed.rs"]
+mod malformed;
 #[path = "mock_demon_agent_checkin/init.rs"]
 mod init;
 #[path = "mock_demon_agent_checkin/legacy_ctr.rs"]

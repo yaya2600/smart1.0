@@ -11,7 +11,6 @@ use crate::app::TeamserverState;
 use crate::database::{TransferDirection, TransferRecord, TransferStatus};
 use crate::events::broadcast_teamserver_warning;
 use crate::websocket::{AgentCommandError, execute_agent_task};
-use crate::{authorize_agent_group_access, authorize_listener_access};
 
 use super::super::{TaskAgentApiAccess, next_task_id, now_rfc3339, parse_api_agent_id};
 use super::{AgentApiError, AgentDownloadRequest, AgentTaskQueuedResponse, AgentUploadRequest};
@@ -43,10 +42,6 @@ pub(crate) async fn agent_upload(
     use base64::engine::general_purpose::STANDARD as BASE64;
 
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent_group_access(&state.database, &identity.key_id, agent_id).await?;
-    if let Some(listener_name) = state.agent_registry.listener_name(agent_id).await {
-        authorize_listener_access(&state.database, &identity.key_id, &listener_name).await?;
-    }
     let canonical_id = format!("{agent_id:08X}");
     let task_id = next_task_id();
 
@@ -189,10 +184,6 @@ pub(crate) async fn agent_download(
     use base64::engine::general_purpose::STANDARD as BASE64;
 
     let agent_id = parse_api_agent_id(&id)?;
-    authorize_agent_group_access(&state.database, &identity.key_id, agent_id).await?;
-    if let Some(listener_name) = state.agent_registry.listener_name(agent_id).await {
-        authorize_listener_access(&state.database, &identity.key_id, &listener_name).await?;
-    }
     let canonical_id = format!("{agent_id:08X}");
     let task_id = next_task_id();
 

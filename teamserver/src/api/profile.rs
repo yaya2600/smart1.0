@@ -9,21 +9,6 @@ use crate::app::TeamserverState;
 
 use super::auth::AdminApiAccess;
 
-/// Redacted operator entry (password omitted, role shown).
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub(super) struct ProfileOperatorEntry {
-    name: String,
-    role: String,
-    has_password: bool,
-}
-
-/// Redacted API key entry (secret omitted, role shown).
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub(super) struct ProfileApiKeyEntry {
-    name: String,
-    role: String,
-}
-
 /// Summary of a configured HTTP listener.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub(super) struct ProfileHttpListenerEntry {
@@ -58,9 +43,6 @@ pub(super) struct ProfileResponse {
     path: String,
     host: String,
     port: u16,
-    operators: Vec<ProfileOperatorEntry>,
-    api_keys: Vec<ProfileApiKeyEntry>,
-    api_rate_limit_per_minute: Option<u32>,
     listeners: ProfileListeners,
     demon: ProfileDemonDefaults,
 }
@@ -85,33 +67,6 @@ pub(super) async fn get_profile(
     let profile = &state.profile;
 
 
-    let operators: Vec<ProfileOperatorEntry> = profile
-        .operators
-        .users
-        .iter()
-        .map(|(name, cfg)| ProfileOperatorEntry {
-            name: name.clone(),
-            role: format!("{:?}", cfg.role),
-            has_password: !cfg.password.is_empty(),
-        })
-        .collect();
-
-    let api_keys: Vec<ProfileApiKeyEntry> = profile
-        .api
-        .as_ref()
-        .map(|api| {
-            api.keys
-                .iter()
-                .map(|(name, cfg)| ProfileApiKeyEntry {
-                    name: name.clone(),
-                    role: format!("{:?}", cfg.role),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let api_rate_limit_per_minute = profile.api.as_ref().map(|api| api.rate_limit_per_minute);
-
     let http_listeners: Vec<ProfileHttpListenerEntry> = profile
         .listeners
         .http
@@ -131,9 +86,6 @@ pub(super) async fn get_profile(
         path: state.profile_path.clone(),
         host: profile.teamserver.host.clone(),
         port: profile.teamserver.port,
-        operators,
-        api_keys,
-        api_rate_limit_per_minute,
         listeners: ProfileListeners { http: http_listeners },
         demon: ProfileDemonDefaults {
             sleep: profile.demon.sleep,

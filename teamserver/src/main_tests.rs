@@ -6,8 +6,8 @@ use super::{Cli, build_tls_config, default_screen_udp_bind, first_resolved_addr,
 use axum::extract::FromRef;
 use axum_server::Handle;
 use clap::Parser;
-use red_cell::{AgentRegistry, ApiRuntime, AuthService, DEFAULT_SCREEN_UDP_PORT, Database, EventBus, ListenerManager, ListenerManagerError, ListenerStatus, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager, TeamserverState, UploadSessionStore};
-use red_cell_common::config::{OperatorRole, Profile, escape_hcl_string};
+use red_cell::{AgentRegistry, ApiRuntime, DEFAULT_SCREEN_UDP_PORT, Database, EventBus, ListenerManager, ListenerManagerError, ListenerStatus, OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager, TeamserverState, UploadSessionStore};
+use red_cell_common::config::{Profile, escape_hcl_string};
 use red_cell_common::tls::{TlsKeyAlgorithm, generate_self_signed_tls_identity};
 use tempfile::NamedTempFile;
 
@@ -220,7 +220,6 @@ async fn app_state_exposes_shared_services_via_from_ref() {
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
     let state = TeamserverState {
-        auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
         api: ApiRuntime::from_profile(&profile).expect("rng should work in tests"),
         database: database.clone(),
         events: events.clone(),
@@ -231,7 +230,6 @@ async fn app_state_exposes_shared_services_via_from_ref() {
         sockets,
         profile,
         profile_path: "test.yaotl".to_owned(),
-        login_rate_limiter: LoginRateLimiter::new(),
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
@@ -240,7 +238,6 @@ async fn app_state_exposes_shared_services_via_from_ref() {
         session_ws_max_message_size: None,
     };
 
-    let _ = AuthService::from_ref(&state);
     let _ = ApiRuntime::from_ref(&state);
     let _ = Database::from_ref(&state);
     let _ = EventBus::from_ref(&state);
@@ -249,39 +246,6 @@ async fn app_state_exposes_shared_services_via_from_ref() {
     let _ = SocketRelayManager::from_ref(&state);
     let _ = ListenerManager::from_ref(&state);
     let _ = PayloadBuilderService::from_ref(&state);
-}
-
-#[test]
-fn explicit_operator_roles_parse_in_teamserver_profiles() {
-    let profile = Profile::parse(
-        r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "admin" {
-            Password = "password1234"
-          }
-          user "operator" {
-            Password = "password1234"
-            Role = "Operator"
-          }
-          user "analyst" {
-            Password = "password1234"
-            Role = "Analyst"
-          }
-        }
-
-        Demon {}
-        "#,
-    )
-    .expect("profile should parse");
-
-    assert_eq!(profile.operators.users["admin"].role, OperatorRole::Admin);
-    assert_eq!(profile.operators.users["operator"].role, OperatorRole::Operator);
-    assert_eq!(profile.operators.users["analyst"].role, OperatorRole::Analyst);
 }
 
 #[test]
@@ -829,7 +793,6 @@ async fn build_shutdown_test_state() -> (TeamserverState, ShutdownController) {
     let shutdown = listeners.shutdown_controller();
 
     let state = TeamserverState {
-        auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
         api: ApiRuntime::from_profile(&profile).expect("rng should work in tests"),
         database,
         events,
@@ -840,7 +803,6 @@ async fn build_shutdown_test_state() -> (TeamserverState, ShutdownController) {
         sockets,
         profile,
         profile_path: "test.yaotl".to_owned(),
-        login_rate_limiter: LoginRateLimiter::new(),
         shutdown: shutdown.clone(),
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
@@ -972,7 +934,6 @@ async fn shutdown_sequence_drains_active_listener_before_closing_database() {
     let pool = database.pool().clone();
     let handle: Handle<SocketAddr> = Handle::new();
     let state = TeamserverState {
-        auth: AuthService::from_profile(&profile).expect("auth service should initialize"),
         api: ApiRuntime::from_profile(&profile).expect("rng should work in tests"),
         database,
         events,
@@ -983,7 +944,6 @@ async fn shutdown_sequence_drains_active_listener_before_closing_database() {
         sockets,
         profile,
         profile_path: "test.yaotl".to_owned(),
-        login_rate_limiter: LoginRateLimiter::new(),
         shutdown: shutdown.clone(),
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),

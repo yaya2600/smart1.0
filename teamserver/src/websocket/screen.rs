@@ -1,8 +1,8 @@
 //! 实时屏幕 WebSocket 端点（S9）：`GET /ws/screen/{agent_id}`。
 //!
-//! 鉴权放在**首帧 JSON**里，而不是 HTTP 请求头：master 跑在 Tauri 的
-//! WebView2 中，浏览器原生 `new WebSocket()` 不支持自定义请求头，令牌
-//! 只能走首帧。令牌也不放 URL 查询参数，避免进入访问日志与浏览器历史。
+//! 单机单用户模式下没有身份鉴权：端点只服务本机，进程内不存在第二个
+//! 用户。首帧仍要求一条 `{"type":"auth"}` 握手 JSON，用来确认对端说的是
+//! 屏幕流协议，而不是误连上来的普通 WebSocket 客户端。
 //!
 //! 认证通过后先发一条 `meta` 文本帧，之后每帧屏幕数据用二进制帧直推：
 //! `[1 字节标志][H.264 Annex-B 负载]`。标志位 bit0 表示关键帧，前端据此
@@ -11,7 +11,7 @@
 //! 帧来源是 [`ScreenFrameHub`] 的全局单例，与 2590 回调处理器共用同一份
 //! 队列；订阅句柄随连接结束自动释放，不需要显式退订。
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
+use super::connection::LOCAL_OPERATOR_NAME;
 use crate::app::TeamserverState;
 use crate::screen_stream::ScreenFrameHub;
 
@@ -46,36 +47,27 @@ const SCREEN_FRAME_PREFIX_LEN: usize = 1;
 /// 二进制帧标志位 bit0：该帧是关键帧（IDR，可独立解码）。
 const SCREEN_FRAME_FLAG_KEYFRAME: u8 = 0b0000_0001;
 
-/// WebSocket 关闭码 4401：首帧认证失败或令牌过期。
+/// WebSocket 关闭码 4402：首帧不是合法的握手 JSON。
 ///
 /// 4400-4999 是协议允许的应用自定义关闭码。
-const CLOSE_CODE_UNAUTHORIZED: u16 = 4401;
-
-/// WebSocket 关闭码 4402：首帧不是合法的认证 JSON。
 const CLOSE_CODE_PROTOCOL_ERROR: u16 = 4402;
 
-/// 客户端首帧认证消息。
+/// 客户端首帧握手消息。
+///
+/// 单机单用户模式下没有凭据字段；保留结构体是为了校验 `type` 并让
+/// 反序列化容忍前端顺手带来的额外字段。
 #[derive(Debug, serde::Deserialize)]
 struct ScreenAuthFrame {
     /// 消息类型，必须是 `auth`。
     #[serde(rename = "type")]
     kind: String,
-    /// `POST /api/v1/auth/login` 返回的会话令牌（与 `api_key` 二选一）。
-    #[serde(default)]
-    token: Option<String>,
-    /// profile `Api` 块里的静态 API key（与 `token` 二选一）。
-    ///
-    /// master 的 Tauri 客户端只持有 API key，不保存操作员密码；允许用它
-    /// 建立屏幕订阅，屏幕页才能做到「打开即看」。
-    #[serde(default)]
-    api_key: Option<String>,
 }
 
 /// 处理 `/ws/screen/{agent_id}` 的升级请求。
 ///
 /// `agent_id` 接受十六进制（可带 `0x` 前缀），与 REST 的 agent 路径一致。
 pub async fn screen_ws_handler(
-    State(state): State<TeamserverState>,
+    State(_state): State<TeamserverState>,
     Path(agent_id): Path<String>,
     websocket: WebSocketUpgrade,
 ) -> Response {
@@ -93,7 +85,7 @@ pub async fn screen_ws_handler(
 
     websocket
         .max_message_size(SCREEN_CLIENT_MAX_MESSAGE_SIZE)
-        .on_upgrade(move |socket| run_screen_socket(socket, state, agent_id))
+        .on_upgrade(move |socket| run_screen_socket(socket, agent_id))
         .into_response()
 }
 
@@ -106,10 +98,12 @@ fn parse_screen_agent_id(raw: &str) -> Option<u32> {
 }
 
 /// 单个屏幕订阅连接的完整生命周期。
-async fn run_screen_socket(mut socket: WebSocket, state: TeamserverState, agent_id: u32) {
-    let Some(username) = authenticate_screen_socket(&mut socket, &state).await else {
+async fn run_screen_socket(mut socket: WebSocket, agent_id: u32) {
+    // 单机单用户：首帧只做协议握手校验，通过后就没有身份概念了。
+    if !authenticate_screen_socket(&mut socket).await {
         return;
-    };
+    }
+    let username = LOCAL_OPERATOR_NAME;
 
     // 全局通道与 2590 回调共用同一份队列；用局部实例会收不到任何帧。
     let hub = ScreenFrameHub::global();
@@ -185,19 +179,20 @@ async fn run_screen_socket(mut socket: WebSocket, state: TeamserverState, agent_
     // `subscription` 在此处随函数返回 drop，广播接收端释放，订阅者计数归零（T4.5）。
 }
 
-/// 校验首帧认证消息；成功返回操作员用户名（API key 分支返回 key 名称）。
-async fn authenticate_screen_socket(
-    socket: &mut WebSocket,
-    state: &TeamserverState,
-) -> Option<String> {
+/// 校验首帧握手消息；成功返回 `true`。
+///
+/// 单机单用户模式下没有凭据可校验，这里只确认首帧是文本 JSON 且
+/// `type == "auth"`，避免普通 WebSocket 客户端误连后白占一帧读取任务。
+/// 任何不合法输入都按协议错误关闭连接。
+async fn authenticate_screen_socket(socket: &mut WebSocket) -> bool {
     let frame = match timeout(SCREEN_AUTH_TIMEOUT, socket.recv()).await {
         Ok(Some(Ok(WsMessage::Text(text)))) => text,
         Ok(Some(Ok(WsMessage::Close(_))) | None) => {
-            debug!("screen websocket closed before authentication");
-            return None;
+            debug!("screen websocket closed before handshake");
+            return false;
         }
         Ok(Some(Ok(other))) => {
-            warn!(frame = ?other, "screen websocket requires a text auth frame");
+            warn!(frame = ?other, "screen websocket requires a text handshake frame");
             reject_screen_socket(
                 socket,
                 CLOSE_CODE_PROTOCOL_ERROR,
@@ -205,34 +200,35 @@ async fn authenticate_screen_socket(
                 "首帧必须是 auth JSON",
             )
             .await;
-            return None;
+            return false;
         }
         Ok(Some(Err(error))) => {
-            debug!(%error, "screen websocket receive failed during authentication");
-            return None;
+            debug!(%error, "screen websocket receive failed during handshake");
+            return false;
         }
         Err(_) => {
             warn!(
                 timeout_secs = SCREEN_AUTH_TIMEOUT.as_secs(),
-                "screen websocket authentication timed out"
+                "screen websocket handshake timed out"
             );
-            reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "AUTH_TIMEOUT", "认证超时").await;
-            return None;
+            reject_screen_socket(socket, CLOSE_CODE_PROTOCOL_ERROR, "AUTH_TIMEOUT", "握手超时")
+                .await;
+            return false;
         }
     };
 
     let parsed: ScreenAuthFrame = match serde_json::from_str(frame.as_str()) {
         Ok(value) => value,
         Err(error) => {
-            debug!(%error, "screen websocket auth frame is not valid JSON");
+            debug!(%error, "screen websocket handshake frame is not valid JSON");
             reject_screen_socket(
                 socket,
                 CLOSE_CODE_PROTOCOL_ERROR,
                 "INVALID_AUTH_FRAME",
-                "认证消息不是合法 JSON",
+                "握手消息不是合法 JSON",
             )
             .await;
-            return None;
+            return false;
         }
     };
 
@@ -244,60 +240,10 @@ async fn authenticate_screen_socket(
             "首帧类型必须是 auth",
         )
         .await;
-        return None;
+        return false;
     }
 
-    // 优先用操作员会话令牌；没有令牌时再看静态 API key。
-    // master 走 API key 分支：它不需要保存操作员密码，连接配置里的
-    // API key 本来就已经用于 REST 代理。
-    if let Some(token) = parsed.token.filter(|token| !token.is_empty()) {
-        let Some(session) = state.auth.session_for_token(&token).await else {
-            warn!("screen websocket rejected an unknown session token");
-            reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "会话令牌无效")
-                .await;
-            return None;
-        };
-
-        // `session_for_token` 只做恒定时间查找，不校验过期；必须显式补齐，
-        // 否则过期令牌会被当成永久有效凭证。
-        if session.expiry_at(Instant::now(), &state.auth.session_policy()).is_some() {
-            warn!(username = %session.username, "screen websocket rejected an expired session token");
-            reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "会话令牌已过期")
-                .await;
-            return None;
-        }
-
-        return Some(session.username);
-    }
-
-    if let Some(api_key) = parsed.api_key.filter(|key| !key.is_empty()) {
-        match state.api.authenticate_api_key_value(&api_key).await {
-            Ok(identity) => {
-                info!(
-                    key_id = %identity.key_id,
-                    role = ?identity.role,
-                    "screen websocket authenticated with api key"
-                );
-                return Some(identity.key_id);
-            }
-            Err(error) => {
-                // `ApiAuthError` 的 Display 只描述错误类型，不会带出 key 本身。
-                warn!(%error, "screen websocket rejected api key");
-                reject_screen_socket(
-                    socket,
-                    CLOSE_CODE_UNAUTHORIZED,
-                    "UNAUTHORIZED",
-                    "API key 无效或已触发限流",
-                )
-                .await;
-                return None;
-            }
-        }
-    }
-
-    reject_screen_socket(socket, CLOSE_CODE_UNAUTHORIZED, "UNAUTHORIZED", "缺少会话令牌或 API key")
-        .await;
-    None
+    true
 }
 
 /// 先回一条错误文本帧，再用指定关闭码关闭连接。

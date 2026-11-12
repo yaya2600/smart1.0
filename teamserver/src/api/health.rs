@@ -89,7 +89,7 @@ pub(super) async fn get_health(
     _identity: ReadApiAccess,
 ) -> Json<HealthResponse> {
     let uptime_secs = state.started_at.elapsed().as_secs();
-    let active_operators = state.connections.authenticated_count().await as u64;
+    let active_operators = state.connections.connection_count().await as u64;
 
     let all_agents = state.agent_registry.list().await;
     let active = all_agents.iter().filter(|a| a.active).count() as u64;

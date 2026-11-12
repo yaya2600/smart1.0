@@ -1,16 +1,13 @@
 //! Agent inventory, tasking, upload/download, and group-membership REST handlers.
 
-pub(crate) mod access;
 pub(crate) mod debug;
 pub(crate) mod read;
 pub(crate) mod tasking;
 
-pub(crate) mod groups;
 pub(crate) mod task_status;
 pub(crate) mod transfer;
 pub(crate) mod upload_session;
 
-pub(super) use access::{authorize_agent_access, operator_may_access_agent};
 pub(super) use debug::get_agent_packet_ring;
 pub(super) use read::{get_agent, get_agent_output, list_agents};
 pub(super) use tasking::{kill_agent, queue_agent_task};
@@ -21,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::ToSchema;
 
-use crate::AuthorizationError;
 use crate::websocket::AgentCommandError;
 
 use super::json_error_response;
@@ -61,22 +57,6 @@ pub(crate) struct AgentDownloadRequest {
     pub(crate) remote_path: String,
 }
 
-/// Response body for agent group membership endpoints.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct AgentGroupsResponse {
-    /// Hex-encoded agent id (e.g. `"DEADBEEF"`).
-    pub agent_id: String,
-    /// Group names the agent currently belongs to.
-    pub groups: Vec<String>,
-}
-
-/// Request body for setting agent group membership.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SetAgentGroupsRequest {
-    /// Replacement group list.  An empty array removes all memberships.
-    pub groups: Vec<String>,
-}
-
 // ── Error type ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Error)]
@@ -85,8 +65,6 @@ pub(crate) enum AgentApiError {
     Teamserver(#[from] crate::TeamserverError),
     #[error("{0}")]
     Task(#[from] AgentCommandError),
-    #[error("{0}")]
-    Authorization(#[from] AuthorizationError),
     #[error("{0}")]
     Upload(#[from] crate::websocket::UploadSessionError),
 }
@@ -150,15 +128,7 @@ impl IntoResponse for AgentApiError {
             | Self::Task(AgentCommandError::Teamserver(crate::TeamserverError::QueueFull {
                 ..
             })) => (StatusCode::TOO_MANY_REQUESTS, "queue_full"),
-            Self::Task(AgentCommandError::Authorization(
-                AuthorizationError::AgentGroupDenied { .. }
-                | AuthorizationError::ListenerAccessDenied { .. },
-            ))
-            | Self::Authorization(
-                AuthorizationError::AgentGroupDenied { .. }
-                | AuthorizationError::ListenerAccessDenied { .. },
-            ) => (StatusCode::FORBIDDEN, "agent_access_denied"),
-            Self::Teamserver(_) | Self::Task(_) | Self::Authorization(_) => {
+            Self::Teamserver(_) | Self::Task(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "agent_api_error")
             }
         };

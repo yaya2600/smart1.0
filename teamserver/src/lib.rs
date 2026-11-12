@@ -9,7 +9,6 @@ pub mod agents;
 pub mod ai;
 pub mod api;
 pub mod app;
-pub mod auth;
 pub mod corpus_capture;
 pub mod database;
 pub mod demon;
@@ -32,26 +31,20 @@ pub mod websocket;
 pub use agent_liveness::{AgentLivenessMonitor, spawn_agent_liveness_monitor};
 pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, PivotInfo};
 pub use api::{
-    AdminApiAccess, ApiAuthError, ApiErrorBody, ApiErrorDetail, ApiIdentity, ApiPermissionGuard,
-    ApiRateLimit, ApiRuntime, AuthMethod, ListenerManagementApiAccess, ReadApiAccess, api_routes,
+    AdminApiAccess, ApiErrorBody, ApiErrorDetail, ApiIdentity, ApiPermissionGuard, ApiRuntime,
+    AuthMethod, ListenerManagementApiAccess, ReadApiAccess, TaskAgentApiAccess, api_routes,
     json_error_response,
 };
 pub use app::{TeamserverState, build_router};
-pub use auth::{
-    AuthError, AuthService, AuthenticationFailure, AuthenticationResult, AuthenticationSuccess,
-    DEFAULT_IDLE_TIMEOUT, DEFAULT_SESSION_TTL, OperatorSession, SessionActivity,
-    SessionExpiryReason, SessionPolicy, login_failure_message, login_success_message,
-    session_expired_message,
-};
 pub use database::{
-    AgentGroupRepository, AgentRepository, AgentResponseRecord, AgentResponseRepository,
+    AgentRepository, AgentResponseRecord, AgentResponseRepository,
     DEFAULT_BACKUP_INTERVAL_SECS,
     DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
     DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor,
     DatabaseHealthState, DbMasterKey, DeferredWrite, LinkRecord, LinkRepository,
-    ListenerAccessRepository, ListenerRepository, ListenerStatus, LootRecord, LootRepository,
-    OperatorRepository, PayloadBuildRecord, PayloadBuildRepository, PayloadBuildSummary,
-    PersistedListener, PersistedListenerState, PersistedOperator, TeamserverError, WriteQueue,
+    ListenerRepository, ListenerStatus, LootRecord, LootRepository,
+    PayloadBuildRecord, PayloadBuildRepository, PayloadBuildSummary,
+    PersistedListener, PersistedListenerState, TeamserverError, WriteQueue,
 };
 pub use demon::{
     DemonCallbackPackage, DemonInitSecretConfig, DemonPacketParser, DemonParserError,
@@ -100,12 +93,7 @@ pub use normalize::NormalizedMakeService;
 pub use payload_builder::{
     BuildProgress, PayloadArtifact, PayloadBuildError, PayloadBuilderService, PayloadCache,
 };
-pub use rbac::{
-    AdminAccess, AuthenticatedOperator, AuthorizationError, ListenerManagementAccess, Permission,
-    ReadAccess, TaskAgentAccess, authorize_agent_group_access, authorize_listener_access,
-    authorize_permission, authorize_websocket_command,
-};
-pub use red_cell_common::crypto::hash_password_sha3;
+pub use rbac::{Permission, role_grants};
 pub use screen_stream::{
     SCREEN_FRAME_CHANNEL_CAPACITY, ScreenFrameHub, ScreenFrameSubscription, ScreenStreamStats,
 };
@@ -118,6 +106,6 @@ pub use shutdown::{ActiveCallbackGuard, ShutdownController};
 pub use sockets::{SocketRelayError, SocketRelayManager};
 pub use websocket::UploadSessionStore;
 pub use websocket::{
-    ActiveOperatorInfo, LoginRateLimiter, OperatorConnectionManager, routes as websocket_routes,
+    ActiveOperatorInfo, OperatorConnectionManager, routes as websocket_routes,
     websocket_handler,
 };

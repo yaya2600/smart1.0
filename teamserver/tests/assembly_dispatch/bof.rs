@@ -13,7 +13,7 @@ use super::helpers::{
 };
 
 /// A BOF inline-execute callback with output text must broadcast an `AgentResponse`
-/// event to the operator with the correct message and kind fields.
+/// event to the operator with the correct kind, byte-count message and output field.
 #[tokio::test]
 async fn bof_output_callback_broadcasts_output_to_operator()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -72,8 +72,14 @@ async fn bof_output_callback_broadcasts_output_to_operator()
     };
     assert_eq!(msg.info.demon_id, format!("{agent_id:08X}"));
     assert_eq!(msg.info.command_id, u32::from(DemonCommand::CommandInlineExecute).to_string());
-    assert_eq!(msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Output"));
-    assert_eq!(msg.info.extra.get("Message").and_then(|v| v.as_str()), Some(output_text));
+    assert_eq!(msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));
+    // 与 Havoc 语义一致：Message 只写「收到 N 字节」，正文放在 output 字段。
+    let expected_message = format!("Received BOF Output [{} bytes]:", output_text.len());
+    assert_eq!(
+        msg.info.extra.get("Message").and_then(|v| v.as_str()),
+        Some(expected_message.as_str())
+    );
+    assert_eq!(msg.info.output, output_text);
 
     socket.close(None).await?;
     listeners.stop("asm-test-bof-out").await?;
@@ -81,7 +87,7 @@ async fn bof_output_callback_broadcasts_output_to_operator()
 }
 
 /// A BOF inline-execute callback with BOF_CALLBACK_OUTPUT carrying an **empty string**
-/// must still broadcast a valid `AgentResponse` with Type="Output" and Message=""
+/// must still broadcast a valid `AgentResponse` with Type="Good" and a zero-byte marker
 /// without panicking on a zero-length payload read.
 #[tokio::test]
 async fn bof_output_empty_payload_broadcasts_output_without_panic()
@@ -141,10 +147,15 @@ async fn bof_output_empty_payload_broadcasts_output_without_panic()
     };
     assert_eq!(msg.info.demon_id, format!("{agent_id:08X}"));
     assert_eq!(msg.info.command_id, u32::from(DemonCommand::CommandInlineExecute).to_string());
-    assert_eq!(msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Output"));
-    // The message must be present and empty (or at least not cause a panic).
+    assert_eq!(msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));
+    // 正文为空时 Message 仍要标出 0 字节，output 必须是空串且不得 panic。
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
-    assert!(message.is_empty(), "expected empty message for empty BOF output, got {message:?}");
+    assert!(message.contains("[0 bytes]"), "expected zero-byte marker, got {message:?}");
+    assert!(
+        msg.info.output.is_empty(),
+        "expected empty output for empty BOF output, got {:?}",
+        msg.info.output
+    );
 
     socket.close(None).await?;
     listeners.stop("asm-test-bof-empty").await?;
@@ -474,7 +485,12 @@ async fn bof_callback_error_broadcasts_error_with_text() -> Result<(), Box<dyn s
     assert_eq!(msg.info.demon_id, format!("{agent_id:08X}"));
     assert_eq!(msg.info.command_id, u32::from(DemonCommand::CommandInlineExecute).to_string());
     assert_eq!(msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"));
-    assert_eq!(msg.info.extra.get("Message").and_then(|v| v.as_str()), Some(error_text));
+    let expected_message = format!("Received BOF Error Output [{} bytes]:", error_text.len());
+    assert_eq!(
+        msg.info.extra.get("Message").and_then(|v| v.as_str()),
+        Some(expected_message.as_str())
+    );
+    assert_eq!(msg.info.output, error_text);
 
     socket.close(None).await?;
     listeners.stop("asm-test-bof-err").await?;

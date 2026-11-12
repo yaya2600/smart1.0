@@ -11,7 +11,6 @@ use red_cell_common::AgentRecord;
 use crate::app::TeamserverState;
 
 use super::AgentApiError;
-use super::access::{authorize_agent_access, operator_may_access_agent};
 use crate::api::{ReadApiAccess, parse_api_agent_id};
 
 /// Sanitized REST representation of an agent/session.
@@ -206,19 +205,15 @@ pub(crate) struct AgentOutputQuery {
 )]
 pub(crate) async fn list_agents(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
 ) -> Json<Vec<ApiAgentInfo>> {
     let agents = state.agent_registry.list_with_listeners_and_kind().await;
-    let mut visible = Vec::with_capacity(agents.len());
-    for (agent, listener, kind) in agents {
-        if operator_may_access_agent(&state, &identity.key_id, agent.agent_id).await {
-            visible.push(ApiAgentInfo::from_record_with_listener(
-                &agent,
-                listener,
-                kind.as_str().to_owned(),
-            ));
-        }
-    }
+    let visible = agents
+        .into_iter()
+        .map(|(agent, listener, kind)| {
+            ApiAgentInfo::from_record_with_listener(&agent, listener, kind.as_str().to_owned())
+        })
+        .collect();
     Json(visible)
 }
 
@@ -239,7 +234,7 @@ pub(crate) async fn list_agents(
 )]
 pub(crate) async fn get_agent(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Path(id): Path<String>,
 ) -> Result<Json<ApiAgentInfo>, AgentApiError> {
     let agent_id = parse_api_agent_id(&id)?;
@@ -248,7 +243,6 @@ pub(crate) async fn get_agent(
         .get(agent_id)
         .await
         .ok_or(crate::TeamserverError::AgentNotFound { agent_id })?;
-    authorize_agent_access(&state, &identity.key_id, agent_id).await?;
     let listener = state.agent_registry.listener_name(agent_id).await.unwrap_or_default();
     // 家族推断失败时按 Demon 处理：这是最保守的分支，绝不会误发 3010。
     let agent_type = state
@@ -279,7 +273,7 @@ pub(crate) async fn get_agent(
 )]
 pub(crate) async fn get_agent_output(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Path(id): Path<String>,
     Query(query): Query<AgentOutputQuery>,
 ) -> Result<Json<AgentOutputPage>, AgentApiError> {
@@ -291,7 +285,6 @@ pub(crate) async fn get_agent_output(
         .get(agent_id)
         .await
         .ok_or(crate::TeamserverError::AgentNotFound { agent_id })?;
-    authorize_agent_access(&state, &identity.key_id, agent_id).await?;
 
     let records = state
         .database

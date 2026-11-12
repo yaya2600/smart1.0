@@ -111,3 +111,6 @@ profiles/_bak/
 
 # 单用户不再使用 beads 问题库（v1 多 agent 开发脚手架）
 .beads/
+
+# 本地临时工具目录（日志、一次性脚本），不入库
+.tools/

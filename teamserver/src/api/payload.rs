@@ -14,10 +14,10 @@ use uuid::Uuid;
 use crate::app::TeamserverState;
 use crate::listeners::ListenerManagerError;
 use crate::payload_builder::ecdh::ecdh_pub_key_for_archon_build;
-use crate::{AuthorizationError, PayloadBuildRecord, authorize_listener_access};
+use crate::PayloadBuildRecord;
 
 use super::{
-    AdminApiAccess, ApiErrorBody, ReadApiAccess, TaskAgentApiAccess, json_error_response,
+    AdminApiAccess, ApiErrorBody, ReadApiAccess, json_error_response,
     now_rfc3339,
 };
 
@@ -166,13 +166,6 @@ pub(super) struct PayloadCapabilities {
 
 // ── Private helpers ───────────────────────────────────────────────────────────
 
-/// Convert an [`AuthorizationError`] into a JSON [`Response`] so payload handlers
-/// that already return `Response` can surface ACL denials without rewriting
-/// their signatures.
-fn authorization_error_to_response(err: AuthorizationError) -> Response {
-    err.into_response()
-}
-
 /// Map CLI-style format names to Havoc builder format strings.
 pub(super) fn cli_format_to_havoc(format: &str) -> Result<&'static str, String> {
     match format {
@@ -261,42 +254,22 @@ pub(super) async fn get_payload_capabilities(
         (status = 429, description = "Rate limit exceeded", body = ApiErrorBody),
     )
 )]
-pub(super) async fn list_payloads(
-    State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
-) -> Response {
+pub(super) async fn list_payloads(State(state): State<TeamserverState>) -> Response {
     match state.database.payload_builds().list_summaries().await {
         Ok(records) => {
-            let mut summaries = Vec::with_capacity(records.len());
-            for r in records {
-                if r.status != "done" {
-                    continue;
-                }
-                match state
-                    .database
-                    .listener_access()
-                    .operator_may_use_listener(&identity.key_id, &r.listener)
-                    .await
-                {
-                    Ok(true) => summaries.push(PayloadSummary {
-                        id: r.id,
-                        name: r.name,
-                        arch: r.arch,
-                        format: r.format,
-                        built_at: r.created_at,
-                        size_bytes: r.size_bytes.map(|s| s as u64),
-                    }),
-                    Ok(false) => {}
-                    Err(err) => {
-                        tracing::warn!(
-                            operator = %identity.key_id,
-                            listener = %r.listener,
-                            %err,
-                            "listener access check failed during list_payloads; hiding record"
-                        );
-                    }
-                }
-            }
+            // 单用户本地部署：不再做监听器归属过滤，只保留构建完成的记录。
+            let summaries: Vec<PayloadSummary> = records
+                .into_iter()
+                .filter(|r| r.status == "done")
+                .map(|r| PayloadSummary {
+                    id: r.id,
+                    name: r.name,
+                    arch: r.arch,
+                    format: r.format,
+                    built_at: r.created_at,
+                    size_bytes: r.size_bytes.map(|s| s as u64),
+                })
+                .collect();
             Json(summaries).into_response()
         }
         Err(err) => {
@@ -328,17 +301,8 @@ pub(super) async fn list_payloads(
 )]
 pub(super) async fn submit_payload_build(
     State(state): State<TeamserverState>,
-    identity: TaskAgentApiAccess,
     Json(request): Json<PayloadBuildRequest>,
 ) -> Response {
-    // Enforce the per-listener operator allow-list before kicking off a build so
-    // an operator restricted to listener A cannot produce payloads for listener B.
-    if let Err(err) =
-        authorize_listener_access(&state.database, &identity.key_id, &request.listener).await
-    {
-        return authorization_error_to_response(err);
-    }
-
     // Validate format.
     let havoc_format = match cli_format_to_havoc(&request.format) {
         Ok(f) => f,
@@ -549,15 +513,9 @@ pub(super) async fn submit_payload_build(
 pub(super) async fn get_payload_job(
     State(state): State<TeamserverState>,
     Path(job_id): Path<String>,
-    identity: ReadApiAccess,
 ) -> Response {
     match state.database.payload_builds().get_summary(&job_id).await {
         Ok(Some(record)) => {
-            if let Err(err) =
-                authorize_listener_access(&state.database, &identity.key_id, &record.listener).await
-            {
-                return authorization_error_to_response(err);
-            }
             let payload_id = if record.status == "done" { Some(record.id.clone()) } else { None };
             Json(PayloadJobStatus {
                 job_id: record.id,
@@ -608,18 +566,9 @@ pub(super) async fn get_payload_job(
 )]
 pub(super) async fn import_payload(
     State(state): State<TeamserverState>,
-    identity: TaskAgentApiAccess,
     Json(request): Json<PayloadImportRequest>,
 ) -> Response {
-    // 先校验监听器访问权：无权操作该监听器的操作员不应通过错误差异探测其是否存在。
-    if let Err(err) =
-        authorize_listener_access(&state.database, &identity.key_id, &request.listener).await
-    {
-        return authorization_error_to_response(err);
-    }
-
-    // 导入记录必须绑定真实监听器：列表按监听器权限过滤，下载时还会再次授权；
-    // 绑定一个不存在的名字会导致记录创建后永远看不到、也无法下载。
+    // 导入记录必须绑定真实监听器：绑定一个不存在的名字会让记录永远无法下载。
     if let Err(err) = state.listeners.summary(&request.listener).await {
         return match err {
             ListenerManagerError::ListenerNotFound { .. } => json_error_response(
@@ -785,15 +734,9 @@ pub(super) async fn import_payload(
 pub(super) async fn download_payload(
     State(state): State<TeamserverState>,
     Path(id): Path<String>,
-    identity: TaskAgentApiAccess,
 ) -> Response {
     match state.database.payload_builds().get(&id).await {
         Ok(Some(mut record)) if record.status == "done" && record.artifact.is_some() => {
-            if let Err(err) =
-                authorize_listener_access(&state.database, &identity.key_id, &record.listener).await
-            {
-                return authorization_error_to_response(err);
-            }
             // SAFETY: guard above checks is_some(); use take() to avoid expect()/unwrap()
             let Some(artifact) = record.artifact.take() else {
                 return json_error_response(
@@ -870,11 +813,9 @@ pub(super) async fn download_payload(
 pub(super) async fn delete_payload(
     State(state): State<TeamserverState>,
     Path(id): Path<String>,
-    identity: TaskAgentApiAccess,
 ) -> Response {
-    // 先取摘要拿到监听器归属，确认当前操作员有权操作该监听器；
-    // 产物可能包含回调地址和密钥，不能仅凭载荷 ID 就允许删除。
-    let summary = match state.database.payload_builds().get_summary(&id).await {
+    // 先取摘要确认记录存在，再执行删除；不存在时按幂等语义返回 404。
+    let _summary = match state.database.payload_builds().get_summary(&id).await {
         Ok(Some(record)) => record,
         Ok(None) => {
             return json_error_response(
@@ -892,12 +833,6 @@ pub(super) async fn delete_payload(
             );
         }
     };
-
-    if let Err(err) =
-        authorize_listener_access(&state.database, &identity.key_id, &summary.listener).await
-    {
-        return authorization_error_to_response(err);
-    }
 
     match state.database.payload_builds().delete(&id).await {
         Ok(true) => {
@@ -960,17 +895,8 @@ pub(super) struct PayloadBuildScriptQuery {
 )]
 pub(super) async fn get_phantom_build_script(
     State(state): State<TeamserverState>,
-    identity: TaskAgentApiAccess,
     Query(params): Query<PayloadBuildScriptQuery>,
 ) -> Response {
-    // 与构建、导入接口保持同一授权顺序：先确认监听器可被当前操作员使用，
-    // 避免通过 404/403 差异探测其他分组的监听器是否存在。
-    if let Err(err) =
-        authorize_listener_access(&state.database, &identity.key_id, &params.listener).await
-    {
-        return authorization_error_to_response(err);
-    }
-
     let summary = match state.listeners.summary(&params.listener).await {
         Ok(summary) => summary,
         Err(ListenerManagerError::ListenerNotFound { .. }) => {

@@ -20,7 +20,7 @@ pub(crate) use agents::execute_agent_task;
 
 pub(super) async fn dispatch_operator_command<S>(
     state: &S,
-    session: &crate::OperatorSession,
+    session: &crate::websocket::LocalOperator,
     message: OperatorMessage,
 ) where
     S: Clone + Send + Sync + 'static,
@@ -153,7 +153,4 @@ pub(crate) enum AgentCommandError {
     Teamserver(#[from] crate::TeamserverError),
     #[error(transparent)]
     SocketRelay(#[from] crate::SocketRelayError),
-    /// Granular RBAC check (group access or listener access) failed.
-    #[error(transparent)]
-    Authorization(#[from] crate::AuthorizationError),
 }

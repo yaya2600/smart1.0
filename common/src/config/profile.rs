@@ -10,10 +10,9 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::ai::AiConfig;
-use super::api::ApiConfig;
 use super::demon::DemonConfig;
 use super::listeners::ListenersConfig;
-use super::teamserver::{OperatorsConfig, TeamserverConfig};
+use super::teamserver::TeamserverConfig;
 
 /// A full Havoc/Red Cell YAOTL profile.
 // 不再派生 Eq：`AiConfig` 含 f64 单价字段，f64 不实现 Eq，只保留 PartialEq 供等值比较。
@@ -22,18 +21,12 @@ pub struct Profile {
     /// Teamserver network and build settings.
     #[serde(rename = "Teamserver")]
     pub teamserver: TeamserverConfig,
-    /// Operator accounts keyed by username.
-    #[serde(rename = "Operators")]
-    pub operators: OperatorsConfig,
     /// Listener definitions grouped by transport type.
     #[serde(rename = "Listeners", default)]
     pub listeners: ListenersConfig,
     /// Demon default settings used during payload generation.
     #[serde(rename = "Demon")]
     pub demon: DemonConfig,
-    /// Optional REST API configuration.
-    #[serde(rename = "Api", default)]
-    pub api: Option<ApiConfig>,
     /// Optional built-in AI configuration; absent means AI endpoints are disabled.
     #[serde(rename = "Ai", alias = "ai", default)]
     pub ai: Option<AiConfig>,
@@ -118,36 +111,6 @@ impl Profile {
             }
         }
 
-        if self.operators.users.is_empty() {
-            errors.push("Operators must define at least one user".to_owned());
-        }
-
-        for (username, operator) in &self.operators.users {
-            if username.trim().is_empty() {
-                errors.push("Operators.user labels must not be empty".to_owned());
-            }
-
-            if operator.password.trim().is_empty() {
-                errors.push(format!(
-                    "Operators.user \"{username}\" must define a non-empty Password"
-                ));
-            }
-        }
-
-        if self.operators.session_ttl_hours == Some(0) {
-            errors.push(
-                "Operators.SessionTtlHours must be greater than zero when specified — omit the field to use the teamserver default"
-                    .to_owned(),
-            );
-        }
-
-        if self.operators.idle_timeout_minutes == Some(0) {
-            errors.push(
-                "Operators.IdleTimeoutMinutes must be greater than zero when specified — omit the field to use the teamserver default"
-                    .to_owned(),
-            );
-        }
-
         for listener in &self.listeners.http {
             if listener.name.trim().is_empty() {
                 errors.push("Listeners.Http.Name must not be empty".to_owned());
@@ -217,55 +180,6 @@ impl Profile {
                         "Listeners.Http \"{}\" DoHDomain `{}` is not a valid FQDN",
                         listener.name,
                         doh.trim()
-                    ));
-                }
-            }
-        }
-
-        if let Some(api) = &self.api {
-            if api.keys.is_empty() {
-                errors.push("Api must define at least one key".to_owned());
-            }
-
-            if api.rate_limit_per_minute == 0 {
-                errors.push("Api.RateLimitPerMinute must be greater than zero".to_owned());
-            }
-
-            for (name, key) in &api.keys {
-                if name.trim().is_empty() {
-                    errors.push("Api.key labels must not be empty".to_owned());
-                }
-
-                if key.value.trim().is_empty() {
-                    errors.push(format!("Api.key \"{name}\" must define a non-empty Value"));
-                }
-            }
-
-            // API key 的 Value 必须全局唯一：ApiRuntime 用「digest 列表 + 命中即取
-            // 最后一个匹配」的方式做常量时间查找（见 teamserver/src/api/auth/mod.rs
-            // 的 lookup_key_ct）。两条 key 共享同一 Value 时，后一条的角色会静默
-            // 覆盖前一条 —— 例如把本该只读的 Analyst 配成与 Admin 相同的 Value，
-            // 持有该 Value 的调用方就直接拿到了 Admin 权限，而 profile 本身看不出来。
-            // 因此在配置阶段就拒绝重复 Value，把问题暴露在启动前。
-            let mut seen_api_key_values: BTreeSet<&str> = BTreeSet::new();
-            for (name, key) in &api.keys {
-                let value = key.value.trim();
-                if value.is_empty() {
-                    continue;
-                }
-                if !seen_api_key_values.insert(value) {
-                    let other = api
-                        .keys
-                        .iter()
-                        .find(|(other_name, other_key)| {
-                            *other_name != name && other_key.value.trim() == value
-                        })
-                        .map(|(other_name, _)| other_name.as_str())
-                        .unwrap_or_default();
-                    errors.push(format!(
-                        "Api.key \"{name}\" has the same Value as Api.key \"{other}\" — \
-                         API key values must be unique or the later entry silently \
-                         overrides the earlier role"
                     ));
                 }
             }

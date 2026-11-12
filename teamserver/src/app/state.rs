@@ -7,9 +7,9 @@ use axum::extract::FromRef;
 use red_cell_common::config::Profile;
 
 use crate::{
-    AgentRegistry, ApiRuntime, AuthService, Database, EventBus,
-    ListenerManager, LoginRateLimiter, MetricsHandle, OperatorConnectionManager,
-    PayloadBuilderService, ShutdownController, SocketRelayManager, UploadSessionStore,
+    AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, MetricsHandle,
+    OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager,
+    UploadSessionStore,
 };
 
 /// Shared state injected into Axum routes and middleware.
@@ -21,9 +21,7 @@ pub struct TeamserverState {
     pub profile_path: String,
     /// SQLite-backed persistence services.
     pub database: Database,
-    /// Operator WebSocket/session authentication.
-    pub auth: AuthService,
-    /// REST API authentication and rate limiting.
+    /// REST API runtime (AI 配置与模型客户端)。
     pub api: ApiRuntime,
     /// Internal event fan-out bus.
     pub events: EventBus,
@@ -37,8 +35,6 @@ pub struct TeamserverState {
     pub payload_builder: PayloadBuilderService,
     /// Pivot socket relay manager.
     pub sockets: SocketRelayManager,
-    /// WebSocket login rate limiter.
-    pub login_rate_limiter: LoginRateLimiter,
     /// Coordinated graceful-shutdown controller.
     pub shutdown: ShutdownController,
     /// Instant at which the teamserver was started, used to compute uptime.
@@ -58,12 +54,6 @@ pub struct TeamserverState {
     /// Tests set a small value to verify frame-size rejection without
     /// allocating 100+ MiB.
     pub session_ws_max_message_size: Option<usize>,
-}
-
-impl FromRef<TeamserverState> for AuthService {
-    fn from_ref(input: &TeamserverState) -> Self {
-        input.auth.clone()
-    }
 }
 
 impl FromRef<TeamserverState> for ApiRuntime {
@@ -111,12 +101,6 @@ impl FromRef<TeamserverState> for AgentRegistry {
 impl FromRef<TeamserverState> for SocketRelayManager {
     fn from_ref(input: &TeamserverState) -> Self {
         input.sockets.clone()
-    }
-}
-
-impl FromRef<TeamserverState> for LoginRateLimiter {
-    fn from_ref(input: &TeamserverState) -> Self {
-        input.login_rate_limiter.clone()
     }
 }
 

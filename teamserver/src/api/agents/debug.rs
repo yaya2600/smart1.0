@@ -10,7 +10,6 @@ use crate::app::TeamserverState;
 use crate::corpus_capture::bytes_to_hex;
 
 use super::AgentApiError;
-use super::access::authorize_agent_access;
 
 /// Query parameters for `GET /agents/{id}/debug/packet-ring`.
 #[derive(Debug, Deserialize, IntoParams)]
@@ -64,7 +63,7 @@ pub(crate) struct PacketRingResponse {
 )]
 pub(crate) async fn get_agent_packet_ring(
     State(state): State<TeamserverState>,
-    identity: ReadApiAccess,
+    _identity: ReadApiAccess,
     Path(id): Path<String>,
     Query(query): Query<PacketRingQuery>,
 ) -> Result<Json<PacketRingResponse>, AgentApiError> {
@@ -75,7 +74,6 @@ pub(crate) async fn get_agent_packet_ring(
         .get(agent_id)
         .await
         .ok_or(crate::TeamserverError::AgentNotFound { agent_id })?;
-    authorize_agent_access(&state, &identity.key_id, agent_id).await?;
 
     let n = query.n.unwrap_or(5).min(20);
 

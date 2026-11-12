@@ -4,23 +4,18 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use red_cell_common::config::OperatorRole;
-
-use crate::api::auth::API_KEY_HEADER;
-
 use super::helpers::{read_json, test_router_with_ai_database};
 
 /// 绑定数据库后，空记忆库应返回 200 与空数组，而不是 503。
 #[tokio::test]
 async fn list_memory_returns_empty_entries() {
     let (app, _database) =
-        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+        test_router_with_ai_database().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/ai/memory")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -39,7 +34,7 @@ async fn list_memory_returns_empty_entries() {
 #[tokio::test]
 async fn memory_write_list_export_delete_round_trip() {
     let (app, _database) =
-        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+        test_router_with_ai_database().await;
 
     let created = app
         .clone()
@@ -47,7 +42,6 @@ async fn memory_write_list_export_delete_round_trip() {
             Request::builder()
                 .method("POST")
                 .uri("/ai/memory")
-                .header(API_KEY_HEADER, "secret-ai")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"scope":"engagement","title":"内网线索","content":"A1 常驻 10.0.0.10"}"#,
@@ -68,7 +62,6 @@ async fn memory_write_list_export_delete_round_trip() {
         .oneshot(
             Request::builder()
                 .uri("/ai/memory?scope=engagement")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -85,7 +78,6 @@ async fn memory_write_list_export_delete_round_trip() {
         .oneshot(
             Request::builder()
                 .uri("/ai/memory/export?scope=engagement")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -106,7 +98,6 @@ async fn memory_write_list_export_delete_round_trip() {
             Request::builder()
                 .method("DELETE")
                 .uri(format!("/ai/memory/{id}?scope=engagement"))
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -121,13 +112,12 @@ async fn memory_write_list_export_delete_round_trip() {
 #[tokio::test]
 async fn unknown_scope_is_rejected() {
     let (app, _database) =
-        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+        test_router_with_ai_database().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/ai/memory?scope=bogus")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -143,13 +133,12 @@ async fn unknown_scope_is_rejected() {
 #[tokio::test]
 async fn run_scope_without_key_is_rejected() {
     let (app, _database) =
-        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+        test_router_with_ai_database().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/ai/memory?scope=run")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -161,50 +150,11 @@ async fn run_scope_without_key_is_rejected() {
     assert_eq!(body["error"]["code"], "missing_scope_key");
 }
 
-/// 只读角色能查记忆，但不能写。
-#[tokio::test]
-async fn analyst_can_read_memory_but_cannot_write() {
-    let (app, _database) = test_router_with_ai_database(Some((
-        60,
-        "ai-analyst",
-        "secret-analyst",
-        OperatorRole::Analyst,
-    )))
-    .await;
-
-    let listed = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/ai/memory?scope=engagement")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(listed.status(), StatusCode::OK);
-
-    let created = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/ai/memory")
-                .header(API_KEY_HEADER, "secret-analyst")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"scope":"engagement","title":"越权","content":"不该写进去"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(created.status(), StatusCode::FORBIDDEN);
-}
-
 /// `global` 是 v2 新增作用域：缺省键固定为 `default`，与 `engagement` 互不串数据。
 #[tokio::test]
 async fn global_scope_is_isolated_from_engagement() {
     let (app, _database) =
-        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+        test_router_with_ai_database().await;
 
     let created = app
         .clone()
@@ -212,7 +162,6 @@ async fn global_scope_is_isolated_from_engagement() {
             Request::builder()
                 .method("POST")
                 .uri("/ai/memory")
-                .header(API_KEY_HEADER, "secret-ai")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"scope":"global","title":"通用偏好","content":"输出一律用中文"}"#,
@@ -231,7 +180,6 @@ async fn global_scope_is_isolated_from_engagement() {
         .oneshot(
             Request::builder()
                 .uri("/ai/memory?scope=global")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -249,7 +197,6 @@ async fn global_scope_is_isolated_from_engagement() {
         .oneshot(
             Request::builder()
                 .uri("/ai/memory?scope=engagement")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -267,7 +214,7 @@ async fn global_scope_is_isolated_from_engagement() {
 #[tokio::test]
 async fn scope_aliases_resolve_to_canonical_names() {
     let (app, _database) =
-        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+        test_router_with_ai_database().await;
 
     let project = app
         .clone()
@@ -275,7 +222,6 @@ async fn scope_aliases_resolve_to_canonical_names() {
             Request::builder()
                 .method("POST")
                 .uri("/ai/memory")
-                .header(API_KEY_HEADER, "secret-ai")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"scope":"project","title":"别名","content":"project 应归一为 engagement"}"#,
@@ -293,7 +239,6 @@ async fn scope_aliases_resolve_to_canonical_names() {
             Request::builder()
                 .method("POST")
                 .uri("/ai/memory")
-                .header(API_KEY_HEADER, "secret-ai")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     r#"{"scope":"session","title":"别名","content":"session 缺键应被拒"}"#,
@@ -312,7 +257,7 @@ async fn scope_aliases_resolve_to_canonical_names() {
 #[tokio::test]
 async fn memory_history_exposes_superseded_versions() {
     let (app, _database) =
-        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+        test_router_with_ai_database().await;
 
     let mut ids = Vec::new();
     for content in ["A1 常驻 10.0.0.10", "A1 迁移到 10.0.0.20"] {
@@ -322,7 +267,6 @@ async fn memory_history_exposes_superseded_versions() {
                 Request::builder()
                     .method("POST")
                     .uri("/ai/memory")
-                    .header(API_KEY_HEADER, "secret-ai")
                     .header("content-type", "application/json")
                     .body(Body::from(format!(
                         r#"{{"scope":"engagement","title":"dc-notes","content":"{content}"}}"#
@@ -341,7 +285,6 @@ async fn memory_history_exposes_superseded_versions() {
         .oneshot(
             Request::builder()
                 .uri("/ai/memory?scope=engagement")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -357,7 +300,6 @@ async fn memory_history_exposes_superseded_versions() {
         .oneshot(
             Request::builder()
                 .uri("/ai/memory/history?scope=engagement&title=dc-notes")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -379,13 +321,12 @@ async fn memory_history_exposes_superseded_versions() {
 #[tokio::test]
 async fn memory_history_requires_title() {
     let (app, _database) =
-        test_router_with_ai_database(Some((60, "ai-key", "secret-ai", OperatorRole::Admin))).await;
+        test_router_with_ai_database().await;
 
     let response = app
         .oneshot(
             Request::builder()
                 .uri("/ai/memory/history?scope=engagement")
-                .header(API_KEY_HEADER, "secret-ai")
                 .body(Body::empty())
                 .expect("request"),
         )

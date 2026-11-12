@@ -8,7 +8,6 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tracing::instrument;
 
-pub mod agent_groups;
 pub mod agents;
 pub mod backup;
 pub mod crypto;
@@ -17,14 +16,11 @@ pub mod error;
 pub mod health;
 pub mod jobs;
 pub mod links;
-pub mod listener_access;
 pub mod listeners;
 pub mod loot;
-pub mod operators;
 pub mod transfers;
 pub mod write_queue;
 
-pub use agent_groups::AgentGroupRepository;
 pub use agents::{AgentRepository, PersistedAgent};
 pub use backup::{DEFAULT_BACKUP_INTERVAL_SECS, DatabaseBackupScheduler};
 pub use crypto::DbMasterKey;
@@ -39,12 +35,10 @@ pub use jobs::{
     PayloadBuildSummary,
 };
 pub use links::{LinkRecord, LinkRepository};
-pub use listener_access::ListenerAccessRepository;
 pub use listeners::{
     ListenerRepository, ListenerStatus, PersistedListener, PersistedListenerState,
 };
 pub use loot::{LootFilter, LootRecord, LootRepository};
-pub use operators::{OperatorRepository, PersistedOperator};
 pub use transfers::{
     TransferDirection, TransferFilter, TransferRecord, TransferRepository, TransferStatus,
 };
@@ -216,28 +210,10 @@ impl Database {
         AgentResponseRepository::new(self.pool.clone())
     }
 
-    /// Access runtime-operator persistence methods.
-    #[must_use]
-    pub fn operators(&self) -> OperatorRepository {
-        OperatorRepository::new(self.pool.clone())
-    }
-
     /// Access payload build job persistence methods.
     #[must_use]
     pub fn payload_builds(&self) -> PayloadBuildRepository {
         PayloadBuildRepository::new(self.pool.clone())
-    }
-
-    /// Access agent group and operator group-access persistence methods.
-    #[must_use]
-    pub fn agent_groups(&self) -> AgentGroupRepository {
-        AgentGroupRepository::new(self.pool.clone())
-    }
-
-    /// Access per-listener operator allow-list persistence methods.
-    #[must_use]
-    pub fn listener_access(&self) -> ListenerAccessRepository {
-        ListenerAccessRepository::new(self.pool.clone())
     }
 
     /// Access ECDH listener keypair and session persistence methods.
