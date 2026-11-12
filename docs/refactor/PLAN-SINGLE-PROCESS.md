@@ -1,4 +1,7 @@
-# SmartLink 单进程重构方案（v1）
+# SmartLink 单进程重构方案（v1，已被 v2 替代）
+
+> **v2 架构已落地**：见 [ARCH-V2-RUSTDESK.md](./ARCH-V2-RUSTDESK.md)。
+> 本文档保留作历史参考，分层与 crate 布局以 v2 为准。
 
 ## 决策（用户已拍板）
 
@@ -76,3 +79,4 @@ master/src-tauri/src/
 - P5 (1-2d) EventBus -> emit（含 ai:event）
 - P6 (1-2d) 屏幕流改造：WSS 代理 → Tauri channel
 - P7 (2-3d) E2E 测试 + Tauri bundle（目标 ≤ 80 MB）
+
