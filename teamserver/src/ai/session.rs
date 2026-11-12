@@ -7,7 +7,7 @@
 //! 这样做有三个好处：
 //! 1. 审计、RBAC、参数校验与普通客户端完全一致，不产生第二套写入路径；
 //! 2. 工具只需关心 JSON，不需要理解 `TeamserverState` 内部结构；
-//! 3. 同一个工具既能服务 master 的 AI 循环，也能服务外部 MCP 客户端。
+//! 3. 工具层只服务 master 的 AI 循环，凭据不向外扩散。
 
 use std::net::SocketAddr;
 

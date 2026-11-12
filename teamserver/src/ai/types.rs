@@ -5,12 +5,12 @@ use serde_json::{Value, json};
 
 /// 一个暴露给模型的工具定义。
 ///
-/// `name` 用 `String` 而不是 `&'static str`：外部 MCP 工具带
-/// `mcp.<server>.<tool>` 前缀，只能在运行期拼出来，编译期固定字面量
+/// `name` 用 `String` 而不是 `&'static str`：工具名来自模型回包，
+/// 只能在运行期解析，编译期无法固定成字面量。
 /// 反而表达不了。
 #[derive(Debug, Clone)]
 pub struct ToolDefinition {
-    /// 工具名；MCP 与模型都用这个名字调用。
+    /// 工具名；模型用这个名字发起调用。
     pub name: String,
     /// 给模型看的中文说明，写清前置条件与返回值。
     pub description: String,
@@ -21,7 +21,7 @@ pub struct ToolDefinition {
 /// 工具调用失败。
 ///
 /// `code` 是稳定的机器可读错误码（`INVALID_ARGS`、`NOT_FOUND`、`API_ERROR`…），
-/// `message` 是给人看的中文说明。上层 MCP 直接映射成 `isError: true`。
+/// `message` 是给人看的中文说明。上层直接把失败映射成明确错误回包。
 #[derive(Debug, Clone)]
 pub struct ToolError {
     /// 稳定错误码。
@@ -67,7 +67,7 @@ impl std::error::Error for ToolError {}
 
 /// 工具返回的一块内容。
 ///
-/// MCP 的 `content` 数组就是这个形状：文本块与图片块可以同时返回。
+/// 工具结果的 `content` 数组就是这个形状：文本块与图片块可以同时返回。
 #[derive(Debug, Clone)]
 pub enum ToolContent {
     /// 文本结果，通常是 JSON 字符串。
@@ -113,7 +113,7 @@ impl ToolOutcome {
     }
 }
 
-/// 把工具结果压成 MCP `content` 数组的 JSON 形式。
+/// 把工具结果压成 `content` 数组的 JSON 形式。
 pub fn content_to_json(outcome: &ToolOutcome) -> Value {
     let items: Vec<Value> = outcome
         .content

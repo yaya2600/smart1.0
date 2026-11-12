@@ -33,7 +33,7 @@ pub enum StopReason {
 }
 
 impl StopReason {
-    /// 稳定的字符串编码，供 REST / CLI / MCP 直接透传。
+    /// 稳定的字符串编码，供 REST / master 直接透传。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

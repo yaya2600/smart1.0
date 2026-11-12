@@ -33,7 +33,7 @@ pub const DEFAULT_MAX_REPEATED_CALLS: u32 = 3;
 pub const DEFAULT_MAX_NO_PROGRESS_ROUNDS: u32 = 5;
 /// 签名里分隔工具名与参数的分隔符，防止 `ab` + `c` 与 `a` + `bc` 撞车。
 const SIGNATURE_SEPARATOR: char = '\u{0}';
-/// 违规错误码前缀，供 CLI / MCP 的稳定错误码映射使用。
+/// 违规错误码前缀，供 teamserver / master 的稳定错误码映射使用。
 const CODE_LOOP_LIMIT: &str = "LOOP_LIMIT";
 /// 重复调用错误码。
 const CODE_REPEATED_CALL: &str = "REPEATED_CALL";

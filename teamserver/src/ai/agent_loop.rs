@@ -12,7 +12,7 @@ use ai_core::loop_guard::{
     DEFAULT_MAX_REPEATED_CALLS, LoopGuard, LoopViolation, ProgressState, text_signature,
 };
 use ai_core::result_view::{ResultViewConfig, render as render_result_view};
-use red_cell_common::config::{McpServerConfig, OperatorRole};
+use red_cell_common::config::OperatorRole;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -84,8 +84,6 @@ pub struct LoopConfig {
     /// 知识库是独立 SQLite 文件，打开失败不影响其他工具，因此这里用
     /// `Option` 而不是让整个 run 失败。
     pub knowledge: Option<crate::ai::kb::store::KnowledgeStore>,
-    /// 外部 MCP server 配置；空表时只暴露内置工具。
-    pub mcp_servers: Vec<McpServerConfig>,
 }
 
 impl Default for LoopConfig {
@@ -112,7 +110,6 @@ impl Default for LoopConfig {
             memory: None,
             database: None,
             knowledge: None,
-            mcp_servers: Vec::new(),
         }
     }
 }
@@ -222,7 +219,7 @@ pub async fn run_loop(
     operator: &str,
     role: OperatorRole,
 ) -> Result<LoopOutcome, LoopError> {
-    let definitions = tools::with_external(&config.mcp_servers).await;
+    let definitions = tools::definitions();
     // 工具权限跟随发起者：模型只能使用发起者角色本身具备的能力。
     let tool_context = ToolContext::new(operator, role, config.result_page_bytes)
         .with_vision(config.vision)
@@ -326,11 +323,8 @@ pub async fn run_loop(
         // 收集本批次危险动作；当前 run 内已批准过的同类动作直接放行。
         let mut risky: Vec<(String, Value, String)> = Vec::new();
         for call in &turn.tool_calls {
-            // 内置工具走原风险表；`mcp.*` 外部工具统一按高危处理，
-            // 不进自动批准集，每次调用都要重新确认。
-            let Some(risk) = confirm::assess(&call.name, &call.input).or_else(|| {
-                tools::mcp_client::assess(&call.name, &call.input, &config.mcp_servers)
-            }) else {
+            // 单进程单用户部署只有内置工具：风险一律由本地风险表判定。
+            let Some(risk) = confirm::assess(&call.name, &call.input) else {
                 continue;
             };
             if handle.is_auto_approved(&call.name, &call.input).await {
@@ -408,9 +402,7 @@ pub async fn run_loop(
                 messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
                 continue;
             }
-            match tools::call(session, &tool_context, &call.name, &call.input, &config.mcp_servers)
-                .await
-            {
+            match tools::call(session, &tool_context, &call.name, &call.input).await {
                 Ok(outcome) => {
                     let content = content_to_json(&outcome);
                     let model_text = render_for_model(
@@ -545,8 +537,8 @@ fn ensure_run_budget(
 
 /// 判断工具在 deep 深读档是否允许执行。
 ///
-/// 白名单只放行不产生副作用的读取类工具。外部 MCP 工具的风险等级来自配置，
-/// 深读档不做动态推断，一律按可写处理；需要执行动作就让操作员换回标准档。
+/// 白名单只放行不产生副作用的读取类工具；执行类与写类工具在深读档一律拒绝，
+/// 需要执行动作就让操作员换回标准档。
 fn is_deep_read_only_tool(name: &str) -> bool {
     matches!(
         name,
@@ -789,7 +781,7 @@ mod tests {
         assert!(!config.deep_read_only);
     }
 
-    /// 深读档白名单只认四个读取类工具，外部 MCP 与执行类一律拒绝。
+    /// 深读档白名单只认四个读取类工具，执行类与写类一律拒绝。
     #[test]
     fn deep_read_only_whitelist_is_read_only() {
         for name in [
@@ -810,7 +802,6 @@ mod tests {
             tools::TOOL_LISTENER_CONTROL,
             tools::TOOL_TEAMSERVER_API,
             tools::TOOL_MEMORY_WRITE,
-            "mcp.foo.bar",
         ] {
             assert!(!is_deep_read_only_tool(name), "{name} 不应放行");
         }

@@ -92,7 +92,7 @@ pub struct ApiRuntime {
     auth_service: Option<AuthService>,
     /// teamserver 内置 AI 运行时。
     ///
-    /// 从 profile 构造一次，之后由 /api/v1/ai/* 与 /mcp 共用；
+    /// 从 profile 构造一次，之后由 /api/v1/ai/* 复用；
     /// 未配置 i 块时是禁用态，不影响 C2 核心功能。
     ai: Arc<AiRuntime>,
 }

@@ -44,7 +44,6 @@ const SCREEN_UDP_RESTART_BACKOFF_MAX: Duration = Duration::from_secs(30);
 const SCREEN_UDP_RESTART_STABLE_UPTIME: Duration = Duration::from_secs(60);
 
 mod logging;
-mod mcp_stdio;
 mod preflight;
 
 #[derive(Debug, Clone, Parser)]
@@ -52,10 +51,9 @@ mod preflight;
 struct Cli {
     /// Path to the Havoc-compatible YAOTL profile.
     ///
-    /// Required for every mode except `mcp-stdio`, which only forwards stdio
-    /// MCP messages to an already-running teamserver.
+    /// 单进程单用户部署必填：teamserver 只从这一份配置启动。
     #[arg(long)]
-    profile: Option<PathBuf>,
+    profile: PathBuf,
     /// Optional SQLite database path. Defaults to `<profile>.sqlite`.
     #[arg(long)]
     database: Option<PathBuf>,
@@ -98,36 +96,13 @@ enum CliCommand {
         #[arg(long)]
         output_dir: PathBuf,
     },
-    /// 把 stdio 上的 MCP 消息转发到 teamserver 的 `/mcp`。
-    ///
-    /// 给只支持 stdio 传输的客户端用（Claude Desktop、部分 IDE 插件）。
-    /// 该模式不需要 profile，也不打开数据库。
-    #[command(name = "mcp-stdio")]
-    McpStdio {
-        /// teamserver 的 MCP 端点。
-        #[arg(long, default_value = "https://127.0.0.1:50000/mcp")]
-        url: String,
-        /// API key；缺省时依次读 `RC_TOKEN`、`RC_API_KEY`。
-        #[arg(long)]
-        token: Option<String>,
-        /// 接受 teamserver 的自签证书。
-        #[arg(long, default_value_t = false)]
-        insecure: bool,
-    },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    // `mcp-stdio` 只做 stdio→HTTP 转发，既不需要 profile 也不碰数据库。
-    if let Some(CliCommand::McpStdio { url, token, insecure }) = cli.command.clone() {
-        return mcp_stdio::run(url, token, insecure).await;
-    }
-
-    let profile_path = cli.profile.clone().ok_or_else(|| {
-        anyhow!("--profile is required unless running the `mcp-stdio` subcommand")
-    })?;
+    let profile_path = cli.profile.clone();
     let profile = load_profile(&profile_path)
         .with_context(|| format!("failed to load profile from {}", profile_path.display()))?;
     let _logging_guard = logging::init_tracing(Some(&profile), cli.debug)
@@ -442,8 +417,6 @@ async fn main() -> Result<()> {
 /// Run a CLI subcommand and return.
 async fn run_subcommand(command: CliCommand, database: &Database) -> Result<()> {
     match command {
-        // `mcp-stdio` 在 `main` 里提前处理；这里是编译期穷尽匹配的保底分支。
-        CliCommand::McpStdio { url, token, insecure } => mcp_stdio::run(url, token, insecure).await,
         CliCommand::DbBackup { output_dir } => {
             if !output_dir.is_dir() {
                 std::fs::create_dir_all(&output_dir).with_context(|| {

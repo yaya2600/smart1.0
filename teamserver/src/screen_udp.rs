@@ -78,7 +78,7 @@ pub fn init_screen_udp_advertisement(port: u16, host: String) {
 
 /// 绑定成功后回写真实监听端口（仅在启动时配置了 0 端口时才有实际差异）。
 ///
-/// 未初始化时静默忽略：单元测试或 `mcp-stdio` 等不启动 UDP 的模式
+/// 未初始化时静默忽略：单元测试等不启动 UDP 的模式
 /// 不需要先登记公告。
 pub fn set_screen_udp_advertised_port(port: u16) {
     if let Some(advertisement) = SCREEN_UDP_ADVERTISEMENT.get() {

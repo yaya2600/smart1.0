@@ -161,7 +161,7 @@ pub enum RunEventBody {
         name: String,
         /// 是否成功。
         ok: bool,
-        /// MCP 形式的 content 数组。
+        /// 工具结果的 content 数组（文本块与图片块混排）。
         content: Value,
     },
     /// 危险动作待确认。
@@ -451,7 +451,7 @@ pub enum ToolClaim {
     Fresh,
     /// 之前已成功执行；直接复用缓存结果，不再调用工具。
     Reuse {
-        /// 缓存的 MCP content JSON，用于界面展示。
+        /// 缓存的工具结果 content JSON，用于界面展示。
         content: Value,
         /// 缓存的模型可见文本，保留当时的结果外置句柄。
         model_text: String,
@@ -2844,9 +2844,6 @@ async fn drive(
         knowledge: knowledge_base,
         // 工具层写记忆要自己补审计，句柄必须带进循环。
         database: database.clone(),
-        // 外部 MCP 工具表由配置决定；每轮 run 都重新发现一遍，
-        // 外部 server 重启或增删工具后无需重启 teamserver。
-        mcp_servers: config.mcp_servers.clone(),
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(

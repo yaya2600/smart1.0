@@ -147,7 +147,7 @@ pub struct ToolCallRecord {
     pub args_hash: String,
     /// 当前状态。
     pub status: ToolCallStatus,
-    /// 成功结果（MCP content JSON）。
+    /// 成功结果（工具结果 content JSON）。
     pub result_json: Option<String>,
     /// 失败结果（code/message JSON）。
     pub error_json: Option<String>,

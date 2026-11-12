@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    Cli, CliCommand, build_tls_config, default_screen_udp_bind, first_resolved_addr,
-    load_or_create_master_key, load_profile, parse_screen_udp_bind, profile_listener_names,
-    resolve_bind_addr, resolve_database_path, run_shutdown_sequence, start_new_profile_listeners,
+    Cli, build_tls_config, default_screen_udp_bind, first_resolved_addr, load_or_create_master_key,
+    load_profile, parse_screen_udp_bind, profile_listener_names, resolve_bind_addr,
+    resolve_database_path, run_shutdown_sequence, start_new_profile_listeners,
     tls_subject_alt_names,
 };
 use axum::extract::FromRef;
@@ -22,16 +22,10 @@ use red_cell_common::tls::{TlsKeyAlgorithm, generate_self_signed_tls_identity};
 use tempfile::NamedTempFile;
 
 #[test]
-fn cli_allows_omitting_profile_for_mcp_stdio() {
-    // profile 自 mcp-stdio 子命令加入后变成 Option：解析阶段允许省略，
-    // 非 mcp-stdio 路径由 main 在运行期显式报错（见 main.rs 的 ok_or_else）。
-    let cli = Cli::try_parse_from(["red-cell"]).expect("裸启动应该能通过参数解析");
-    assert!(cli.profile.is_none());
-    assert!(cli.command.is_none());
-
-    let cli = Cli::try_parse_from(["red-cell", "mcp-stdio"]).expect("mcp-stdio 不需要 profile");
-    assert!(cli.profile.is_none());
-    assert!(matches!(cli.command, Some(CliCommand::McpStdio { .. })));
+fn cli_requires_profile_for_bare_invocation() {
+    // 单进程单用户部署只有一种启动方式：必须显式给 profile。
+    // clap 在解析阶段就会拒绝缺省 profile 的裸启动，避免运行期再补报错。
+    Cli::try_parse_from(["red-cell"]).expect_err("缺少 --profile 时解析必须失败");
 }
 
 #[test]
@@ -40,7 +34,7 @@ fn cli_parses_profile_and_debug_flag() {
         .expect("CLI arguments should parse");
 
     assert!(cli.debug);
-    assert_eq!(cli.profile.as_deref(), Some(Path::new("teamserver.yaotl")));
+    assert_eq!(cli.profile, Path::new("teamserver.yaotl"));
     assert!(cli.database.is_none());
 }
 

@@ -1,7 +1,7 @@
 //! SmartLink 内置 AI。
 //!
 //! 当前阶段（P0）只落地内部工具层：4 个工具全部通过进程内 REST 通道执行，
-//! 与普通客户端共用同一套鉴权、RBAC 与审计。provider、run 状态机、`/mcp`
+//! 与普通客户端共用同一套鉴权、RBAC 与审计。provider、run 状态机、
 //! 端点按 `docs/AI-SIMPLE-PLAN.md` 的 P1-P3 继续叠加。
 
 pub mod agent_loop;
@@ -124,15 +124,10 @@ mod tests {
             SessionCredential::ApiKey("test-key".to_owned()),
         );
 
-        let error = tools::call(
-            &api,
-            &admin_context(),
-            "definitely_not_a_tool",
-            &serde_json::json!({}),
-            &[],
-        )
-        .await
-        .expect_err("未知工具应失败");
+        let error =
+            tools::call(&api, &admin_context(), "definitely_not_a_tool", &serde_json::json!({}))
+                .await
+                .expect_err("未知工具应失败");
         assert_eq!(error.code, "INVALID_ARGS");
     }
 
@@ -156,7 +151,7 @@ mod tests {
                 TOOL_WORKSPACE_WRITE.to_owned(),
                 TOOL_WORKSPACE_EDIT.to_owned(),
             ] {
-                let error = tools::call(&api, &context, &name, &serde_json::json!({}), &[])
+                let error = tools::call(&api, &context, &name, &serde_json::json!({}))
                     .await
                     .expect_err("非 admin 角色不应拿到宿主机工具");
                 assert_eq!(error.code, "PERMISSION_DENIED", "{role:?} 调用 {name}");
@@ -185,7 +180,7 @@ mod tests {
 
         for role in [OperatorRole::Analyst, OperatorRole::Operator] {
             let context = tools::ToolContext::new("test-key", role, 16 * 1024);
-            let error = tools::call(&api, &context, TOOL_FILE_TRANSFER, &with_local, &[])
+            let error = tools::call(&api, &context, TOOL_FILE_TRANSFER, &with_local)
                 .await
                 .expect_err("非 admin 角色不应读写本机文件");
             assert_eq!(error.code, "PERMISSION_DENIED", "{role:?} 带 local_path");
@@ -204,7 +199,6 @@ mod tests {
                 "remote_path": "/tmp/x",
                 "content_base64": "aGk=",
             }),
-            &[],
         )
         .await
         .expect_err("不存在的 agent 应失败");
@@ -228,7 +222,6 @@ mod tests {
             &admin_context(),
             TOOL_TEAMSERVER_API,
             &serde_json::json!({"command": "agent.list"}),
-            &[],
         )
         .await
         .expect("teamserver_api agent.list");
@@ -254,7 +247,6 @@ mod tests {
             &admin_context(),
             TOOL_TEAMSERVER_API,
             &serde_json::json!({"command": "internal.secret"}),
-            &[],
         )
         .await
         .expect_err("白名单外命令应失败");
@@ -265,7 +257,6 @@ mod tests {
             &admin_context(),
             TOOL_TEAMSERVER_API,
             &serde_json::json!({"command": "agent.list", "args": []}),
-            &[],
         )
         .await
         .expect_err("args 必须是对象");

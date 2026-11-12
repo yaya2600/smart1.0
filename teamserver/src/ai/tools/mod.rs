@@ -29,13 +29,12 @@ pub mod exec;
 pub mod kill;
 pub mod knowledge;
 pub mod listener;
-pub mod mcp_client;
 pub mod memory;
 pub mod screen;
 pub mod transfer;
 pub mod workspace;
 
-use red_cell_common::config::{McpServerConfig, OperatorRole};
+use red_cell_common::config::OperatorRole;
 use serde_json::{Value, json};
 
 use crate::rbac::{Permission, role_grants};
@@ -92,12 +91,6 @@ pub const DEFAULT_INLINE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// 「看看屏幕」时才取一帧。20 次足够排查界面问题，又能防止模型陷入
 /// 「截一帧 → 看不清 → 再截一帧」的循环，把上下文和链路都拖垮。
 pub const MAX_SCREEN_READ_PER_RUN: usize = 20;
-
-/// 外部 MCP 工具的统一命名空间前缀：`mcp.<server>.<tool>`。
-///
-/// 前缀同时承担三件事：与内置工具互不遮蔽、按 server 定位配置、
-/// 让确认与审计能一眼分清「本机工具」和「外部 server 工具」。
-pub const MCP_TOOL_PREFIX: &str = "mcp.";
 
 /// 返回全部内部工具定义。
 pub fn definitions() -> Vec<ToolDefinition> {
@@ -535,26 +528,6 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ]
 }
 
-/// 返回内置工具定义叠加已发现的外部 MCP 工具。
-///
-/// 外部工具只做「发现 → 映射」：每次 run 重新拉取，避免外部 server
-/// 升级后工具表与真实能力脱节。任何一个 server 发现失败都只告警，
-/// 内置工具照常可用。
-pub async fn with_external(servers: &[McpServerConfig]) -> Vec<ToolDefinition> {
-    let mut definitions = definitions();
-    if servers.is_empty() {
-        return definitions;
-    }
-    for external in mcp_client::discover(servers).await {
-        definitions.push(ToolDefinition {
-            name: external.namespaced_name,
-            description: external.description,
-            input_schema: external.schema,
-        });
-    }
-    definitions
-}
-
 /// 一次工具调用的发起者上下文。
 ///
 /// 只携带「谁在发起」，不携带凭据：凭据仍在 [`SessionApi`] 里，工具本身
@@ -574,8 +547,8 @@ pub struct ToolContext<'a> {
     /// 当前模型是否支持图片输入。
     ///
     /// `false` 时 `screen_read` 把截图写到工作区并只返回路径，不产生
-    /// 图片内容块。默认 `true`：单测和 MCP 路径没有真实模型，保留完整
-    /// 图片链路便于验证；只有 `run` 循环会按 provider 能力显式覆盖。
+    /// 图片内容块。默认 `true`：单测直调没有真实模型，保留完整图片链路
+    /// 便于验证；只有 `run` 循环会按 provider 能力显式覆盖。
     pub vision: bool,
     /// 绑定给本 run 的记忆库；`None` 表示当前 run 没接数据库。
     ///
@@ -585,7 +558,7 @@ pub struct ToolContext<'a> {
     ///
     /// 模型通常不关心 run_id，让它自己拼只会拼错；由调用方注入更可靠。
     pub run_id: &'a str,
-    /// 审计落库句柄；`None` 表示当前路径不落操作审计（单测与 MCP 直调）。
+    /// 审计落库句柄；`None` 表示当前路径不落操作审计（单测直调）。
     ///
     /// 只给「会产生持久化副作用」的工具补审计用：记忆工具直写存储，
     /// 绕开了运行时的 `memory_write`，没有这个句柄就查不到是谁写的。
@@ -663,11 +636,6 @@ impl<'a> ToolContext<'a> {
 /// teamserver 本机文件，必须按宿主机能力处理；只传 `content_base64`
 /// 或回传内联内容时只碰 agent 数据，仍按 agent 权限放行。
 fn requires_admin(name: &str, args: &Value) -> bool {
-    // 外部 MCP 工具由宿主机拉起子进程或向外部端点发起请求，属于宿主
-    // 机能力，与 workspace 系列同档：一律要求 admin。
-    if name.starts_with(MCP_TOOL_PREFIX) {
-        return true;
-    }
     match name {
         TOOL_WORKSPACE_SHELL | TOOL_WORKSPACE_READ | TOOL_WORKSPACE_WRITE | TOOL_WORKSPACE_EDIT => {
             true
@@ -690,7 +658,6 @@ pub async fn call(
     context: &ToolContext<'_>,
     name: &str,
     args: &Value,
-    mcp_servers: &[McpServerConfig],
 ) -> Result<ToolOutcome, ToolError> {
     // AI 不能超过发起者：只读角色永远拿不到宿主机 shell / 文件读写。
     if requires_admin(name, args) && !role_grants(context.role, Permission::Admin) {
@@ -723,9 +690,6 @@ pub async fn call(
         TOOL_MEMORY_SEARCH => memory::run_search(context, args).await,
         TOOL_MEMORY_WRITE => memory::run_write(context, args).await,
         TOOL_KNOWLEDGE_SEARCH => knowledge::run(context, args).await,
-        other if other.starts_with(MCP_TOOL_PREFIX) => {
-            mcp_client::call(context, other, args, mcp_servers).await
-        }
         other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
     }
 }
@@ -958,7 +922,7 @@ mod tests {
         );
     }
 
-    /// 默认上下文保留视觉能力（单测 / MCP 路径），可用构造器显式关闭。
+    /// 默认上下文保留视觉能力（单测直调），可用构造器显式关闭。
     #[test]
     fn tool_context_vision_defaults_on_and_can_be_disabled() {
         let enabled = ToolContext::new("tester", OperatorRole::Admin, 4096);

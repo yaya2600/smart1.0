@@ -18,7 +18,6 @@ pub mod dispatch;
 pub mod events;
 mod image_format;
 pub mod listeners;
-pub mod mcp;
 pub mod metrics;
 pub mod normalize;
 pub mod payload_builder;
