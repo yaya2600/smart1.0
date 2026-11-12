@@ -5,7 +5,7 @@ use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
 use crate::{
-    AgentRegistry, AuditResultStatus, Database, EventBus, PluginRuntime, SocketRelayManager,
+    AgentRegistry, AuditResultStatus, Database, EventBus,SocketRelayManager,
     TeamserverError, agent_events::agent_mark_event, audit_details, parameter_object,
     record_operator_action,
 };
@@ -88,11 +88,6 @@ pub(super) async fn mark_stale_agent_if_unchanged(
         }
     }
 
-    if let Ok(Some(plugins)) = PluginRuntime::current() {
-        if let Err(error) = plugins.emit_agent_dead(stale_agent.agent_id).await {
-            warn!(agent_id = format_args!("{:08X}", stale_agent.agent_id), %error, "failed to emit python agent_dead event");
-        }
-    }
 
     Ok(true)
 }

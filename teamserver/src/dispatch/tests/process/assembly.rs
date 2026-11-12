@@ -21,7 +21,7 @@ async fn builtin_sleep_ppid_and_assembly_handlers_update_state_and_broadcast()
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -129,7 +129,7 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -251,7 +251,7 @@ async fn sleep_callback_returns_agent_not_found_for_unregistered_agent()
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 

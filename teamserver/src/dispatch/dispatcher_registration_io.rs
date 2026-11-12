@@ -2,7 +2,7 @@ use red_cell_common::demon::DemonCommand;
 
 use super::{
     AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DemonInitSecretConfig,
-    DownloadTracker, EventBus, PluginRuntime, SocketRelayManager, filesystem, harvest, kerberos,
+    DownloadTracker, EventBus,SocketRelayManager, filesystem, harvest, kerberos,
     pivot, screen_stream, screenshot, socket, transfer,
 };
 use crate::Database;
@@ -16,7 +16,6 @@ impl CommandDispatcher {
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
-        plugins: Option<PluginRuntime>,
         downloads: DownloadTracker,
         sockets: SocketRelayManager,
         pivot_dispatch_depth: usize,
@@ -28,7 +27,6 @@ impl CommandDispatcher {
         let fs_events = events.clone();
         let fs_database = database.clone();
         let fs_downloads = downloads.clone();
-        let fs_plugins = plugins.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandFs),
             move |agent_id, request_id, payload| {
@@ -36,14 +34,12 @@ impl CommandDispatcher {
                 let database = fs_database.clone();
                 let events = fs_events.clone();
                 let downloads = fs_downloads.clone();
-                let plugins = fs_plugins.clone();
                 Box::pin(async move {
                     filesystem::handle_filesystem_callback(
                         &registry,
                         &database,
                         &events,
                         &downloads,
-                        plugins.as_ref(),
                         agent_id,
                         request_id,
                         &payload,
@@ -56,20 +52,17 @@ impl CommandDispatcher {
         let screenshot_registry = registry.clone();
         let screenshot_events = events.clone();
         let screenshot_database = database.clone();
-        let screenshot_plugins = plugins.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandScreenshot),
             move |agent_id, request_id, payload| {
                 let registry = screenshot_registry.clone();
                 let database = screenshot_database.clone();
                 let events = screenshot_events.clone();
-                let plugins = screenshot_plugins.clone();
                 Box::pin(async move {
                     screenshot::handle_screenshot_callback(
                         &registry,
                         &database,
                         &events,
-                        plugins.as_ref(),
                         agent_id,
                         request_id,
                         &payload,
@@ -97,20 +90,17 @@ impl CommandDispatcher {
         let harvest_registry = registry.clone();
         let harvest_events = events.clone();
         let harvest_database = database.clone();
-        let harvest_plugins = plugins.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandHarvest),
             move |agent_id, request_id, payload| {
                 let registry = harvest_registry.clone();
                 let database = harvest_database.clone();
                 let events = harvest_events.clone();
-                let plugins = harvest_plugins.clone();
                 Box::pin(async move {
                     harvest::handle_harvest_callback(
                         &registry,
                         &database,
                         &events,
-                        plugins.as_ref(),
                         agent_id,
                         request_id,
                         &payload,
@@ -195,7 +185,6 @@ impl CommandDispatcher {
         let pivot_database = database.clone();
         let pivot_sockets = sockets.clone();
         let pivot_downloads = downloads.clone();
-        let pivot_plugins = plugins.clone();
         let pivot_init_secret_config = init_secret_config;
         self.register_handler(
             u32::from(DemonCommand::CommandPivot),
@@ -205,7 +194,6 @@ impl CommandDispatcher {
                 let database = pivot_database.clone();
                 let sockets = pivot_sockets.clone();
                 let downloads = pivot_downloads.clone();
-                let plugins = pivot_plugins.clone();
                 let init_secret_config = pivot_init_secret_config.clone();
                 Box::pin(async move {
                     let context = BuiltinDispatchContext {
@@ -214,7 +202,6 @@ impl CommandDispatcher {
                         database: &database,
                         sockets: &sockets,
                         downloads: &downloads,
-                        plugins: plugins.as_ref(),
                         pivot_dispatch_depth,
                         max_pivot_chain_depth,
                         allow_legacy_ctr,

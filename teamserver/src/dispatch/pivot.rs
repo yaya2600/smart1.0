@@ -348,7 +348,6 @@ pub(super) async fn dispatch_builtin_packages(
             database: context.database.clone(),
             sockets: context.sockets.clone(),
             downloads: context.downloads.clone(),
-            plugins: context.plugins.cloned(),
             pivot_dispatch_depth: context.pivot_dispatch_depth + 1,
             max_pivot_chain_depth: context.max_pivot_chain_depth,
             allow_legacy_ctr: context.allow_legacy_ctr,

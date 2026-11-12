@@ -11,7 +11,7 @@ async fn http_listener_returns_fake_404_for_non_matching_requests()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
     let agent_id = 0x1234_5678;
@@ -84,7 +84,7 @@ async fn https_listener_generates_tls_and_accepts_requests()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
     let agent_id = 1;

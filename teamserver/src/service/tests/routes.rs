@@ -42,7 +42,7 @@ async fn test_state_with_bridge(bridge: ServiceBridge) -> crate::TeamserverState
             agent_registry,
             events,
             sockets.clone(),
-            None,
+
         )
         .with_demon_allow_legacy_ctr(true),
         payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
@@ -52,8 +52,6 @@ async fn test_state_with_bridge(bridge: ServiceBridge) -> crate::TeamserverState
         shutdown: crate::ShutdownController::new(),
         service_bridge: Some(bridge),
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),

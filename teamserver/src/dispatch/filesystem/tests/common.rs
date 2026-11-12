@@ -105,7 +105,7 @@ pub(in crate::dispatch::filesystem) async fn call_and_recv(
     let (registry, db, events, downloads) = dir_test_deps_for(agent_id).await;
     let mut rx = events.subscribe();
     handle_filesystem_callback(
-        &registry, &db, &events, &downloads, None, agent_id, request_id, payload,
+        &registry, &db, &events, &downloads,  agent_id, request_id, payload,
     )
     .await
     .expect("handler should succeed");
@@ -123,7 +123,7 @@ pub(in crate::dispatch::filesystem) async fn call_and_expect_error(
 ) -> CommandDispatchError {
     let (registry, db, events, downloads) = dir_test_deps_for(agent_id).await;
     handle_filesystem_callback(
-        &registry, &db, &events, &downloads, None, agent_id, request_id, payload,
+        &registry, &db, &events, &downloads,  agent_id, request_id, payload,
     )
     .await
     .expect_err("handler should return error for truncated payload")

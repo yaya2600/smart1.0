@@ -29,7 +29,7 @@ async fn restore_running_restarts_persisted_running_listeners()
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+        let manager = ListenerManager::new(database.clone(), registry, events, sockets)
             .with_demon_allow_legacy_ctr(true);
         manager.create(http_config("lc-restore", port)).await?;
         // Force the DB state to Running without starting the actual runtime task.
@@ -43,7 +43,7 @@ async fn restore_running_restarts_persisted_running_listeners()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets, None)
+    let restored = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     // Release the port reservation so restore_running() can bind it.
@@ -75,7 +75,7 @@ async fn restore_running_with_port_in_use_transitions_to_error_state()
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+        let manager = ListenerManager::new(database.clone(), registry, events, sockets)
             .with_demon_allow_legacy_ctr(true);
         manager.create(http_config("lc-restore-err", port)).await?;
         manager.repository().set_state("lc-restore-err", ListenerStatus::Running, None).await?;
@@ -86,7 +86,7 @@ async fn restore_running_with_port_in_use_transitions_to_error_state()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets, None)
+    let restored = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let result = restored.restore_running().await;
@@ -125,7 +125,7 @@ async fn restore_running_continues_past_failed_listener() -> Result<(), Box<dyn 
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+        let manager = ListenerManager::new(database.clone(), registry, events, sockets)
             .with_demon_allow_legacy_ctr(true);
         manager.create(http_config("lc-restore-aa-fail", port_fail)).await?;
         manager.create(http_config("lc-restore-bb-ok", port_ok)).await?;
@@ -140,7 +140,7 @@ async fn restore_running_continues_past_failed_listener() -> Result<(), Box<dyn 
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets, None)
+    let restored = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let result = restored.restore_running().await;
@@ -187,7 +187,7 @@ async fn restore_running_transitions_all_failing_listeners_to_error()
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+        let manager = ListenerManager::new(database.clone(), registry, events, sockets)
             .with_demon_allow_legacy_ctr(true);
         manager.create(http_config("lc-restore-fail-a", port_a)).await?;
         manager.create(http_config("lc-restore-fail-b", port_b)).await?;
@@ -198,7 +198,7 @@ async fn restore_running_transitions_all_failing_listeners_to_error()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets, None)
+    let restored = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let result = restored.restore_running().await;

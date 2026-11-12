@@ -87,7 +87,7 @@ pub(super) async fn dns_state(name: &str) -> DnsListenerState {
         events,
         database,
         sockets,
-        None,
+
         DownloadTracker::from_max_download_bytes(crate::DEFAULT_MAX_DOWNLOAD_BYTES),
         DemonInitRateLimiter::new(),
         UnknownCallbackProbeAuditLimiter::new(),
@@ -113,7 +113,7 @@ pub(super) async fn spawn_test_dns_listener(
         events,
         database,
         sockets,
-        None,
+
         DownloadTracker::from_max_download_bytes(crate::DEFAULT_MAX_DOWNLOAD_BYTES),
         DemonInitRateLimiter::new(),
         UnknownCallbackProbeAuditLimiter::new(),

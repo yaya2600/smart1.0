@@ -235,7 +235,6 @@ mod tests {
             teamserver: TeamserverConfig {
                 host: "0.0.0.0".to_owned(),
                 port: 40056,
-                plugins_dir: None,
                 max_download_bytes: None,
                 max_concurrent_downloads_per_agent: None,
                 max_aggregate_download_bytes: None,

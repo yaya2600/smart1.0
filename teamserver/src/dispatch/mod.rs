@@ -9,7 +9,7 @@ use red_cell_common::demon::DemonProtocolError;
 
 use crate::DEFAULT_MAX_DOWNLOAD_BYTES;
 use crate::{
-    AgentRegistry, DemonCallbackPackage, DemonInitSecretConfig, EventBus, PluginRuntime,
+    AgentRegistry, DemonCallbackPackage, DemonInitSecretConfig, EventBus,
     SocketRelayManager,
 };
 

@@ -86,7 +86,7 @@ async fn restore_running_restarts_persisted_dns_listener() -> Result<(), Box<dyn
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+        let manager = ListenerManager::new(database.clone(), registry, events, sockets)
             .with_demon_allow_legacy_ctr(true);
         manager.create(dns_config("lc-dns-restore", port)).await?;
         manager.repository().set_state("lc-dns-restore", ListenerStatus::Running, None).await?;
@@ -99,7 +99,7 @@ async fn restore_running_restarts_persisted_dns_listener() -> Result<(), Box<dyn
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets, None)
+    let restored = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     // Release the port reservation so restore_running() can bind it.

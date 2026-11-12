@@ -12,7 +12,7 @@ async fn token_find_tokens_callback_formats_table() -> Result<(), Box<dyn std::e
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::FindTokens));
@@ -45,7 +45,7 @@ async fn token_find_tokens_callback_failure() -> Result<(), Box<dyn std::error::
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::FindTokens));
@@ -70,7 +70,7 @@ async fn token_find_tokens_zero_count_returns_no_tokens() -> Result<(), Box<dyn 
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::FindTokens));
@@ -96,7 +96,7 @@ async fn token_find_tokens_impersonation_type_with_delegation()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::FindTokens));
@@ -134,7 +134,7 @@ async fn token_find_tokens_failure_emits_error_type() -> Result<(), Box<dyn std:
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::FindTokens));
@@ -162,7 +162,7 @@ async fn token_find_tokens_integrity_levels_formatted_correctly()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::FindTokens));
@@ -225,7 +225,7 @@ async fn token_find_tokens_callback_rejects_truncated_row() -> Result<(), Box<dy
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     // FindTokens with success=1, num_tokens=2 but only one complete token row,
     // the second row truncated after domain_user.

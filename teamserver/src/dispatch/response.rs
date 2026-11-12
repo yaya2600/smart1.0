@@ -8,9 +8,8 @@ use red_cell_common::operator::{
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tracing::warn;
 
-use crate::{AgentRegistry, Database, EventBus, LootRecord, PluginRuntime};
+use crate::{AgentRegistry, Database, EventBus, LootRecord,};
 
 use super::CommandDispatchError;
 
@@ -391,7 +390,6 @@ pub(in crate::dispatch) fn looks_like_pwdump_hash(line: &str) -> bool {
 pub(in crate::dispatch) async fn persist_credentials_from_output(
     database: &Database,
     events: &EventBus,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     command_id: u32,
     request_id: u32,
@@ -425,11 +423,6 @@ pub(in crate::dispatch) async fn persist_credentials_from_output(
         .await?;
         events.broadcast(loot_new_event(&record, command_id, request_id, context)?);
         broadcast_credential_event(events, agent_id, &credential, context, request_id)?;
-        if let Some(plugins) = plugins
-            && let Err(error) = plugins.emit_loot_captured(&record).await
-        {
-            warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to emit python loot_captured event");
-        }
     }
 
     Ok(())

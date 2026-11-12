@@ -12,7 +12,7 @@ use red_cell_common::ExternalListenerConfig;
 
 use crate::{
     AgentRegistry, CommandDispatcher, Database, DemonInitSecretConfig, DemonPacketParser,
-    PluginRuntime, ShutdownController, SocketRelayManager, dispatch::DownloadTracker,
+ShutdownController, SocketRelayManager, dispatch::DownloadTracker,
     events::EventBus, shutdown::ActiveCallbackGuard,
 };
 
@@ -71,7 +71,6 @@ pub(crate) fn spawn_external_listener_runtime(
     events: EventBus,
     database: Database,
     sockets: SocketRelayManager,
-    plugins: Option<PluginRuntime>,
     downloads: DownloadTracker,
     demon_init_rate_limiter: DemonInitRateLimiter,
     unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
@@ -101,7 +100,6 @@ pub(crate) fn spawn_external_listener_runtime(
             events.clone(),
             database,
             sockets,
-            plugins,
             downloads,
             max_pivot_chain_depth,
             allow_legacy_ctr,

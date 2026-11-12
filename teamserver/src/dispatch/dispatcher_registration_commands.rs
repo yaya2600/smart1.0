@@ -1,7 +1,7 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus, PluginRuntime, assembly, network,
+    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus,assembly, network,
     output, process, token, transfer,
 };
 use crate::Database;
@@ -125,26 +125,22 @@ impl CommandDispatcher {
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
-        plugins: Option<PluginRuntime>,
         downloads: DownloadTracker,
     ) {
         let command_output_registry = registry.clone();
         let command_output_events = events.clone();
         let command_output_database = database.clone();
-        let command_output_plugins = plugins.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandOutput),
             move |agent_id, request_id, payload| {
                 let registry = command_output_registry.clone();
                 let database = command_output_database.clone();
                 let events = command_output_events.clone();
-                let plugins = command_output_plugins.clone();
                 Box::pin(async move {
                     output::handle_command_output_callback(
                         &registry,
                         &database,
                         &events,
-                        plugins.as_ref(),
                         agent_id,
                         request_id,
                         &payload,
@@ -176,7 +172,6 @@ impl CommandDispatcher {
         let beacon_events = events.clone();
         let beacon_database = database.clone();
         let beacon_downloads = downloads.clone();
-        let beacon_plugins = plugins.clone();
         self.register_handler(
             u32::from(DemonCommand::BeaconOutput),
             move |agent_id, request_id, payload| {
@@ -184,14 +179,12 @@ impl CommandDispatcher {
                 let database = beacon_database.clone();
                 let events = beacon_events.clone();
                 let downloads = beacon_downloads.clone();
-                let plugins = beacon_plugins.clone();
                 Box::pin(async move {
                     transfer::handle_beacon_output_callback(
                         &registry,
                         &database,
                         &events,
                         &downloads,
-                        plugins.as_ref(),
                         agent_id,
                         request_id,
                         &payload,

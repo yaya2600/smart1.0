@@ -6,7 +6,6 @@ use serde::Serialize;
 use tracing::warn;
 use utoipa::ToSchema;
 
-use crate::PluginHealthEntry;
 use crate::app::TeamserverState;
 
 use super::auth::ReadApiAccess;
@@ -17,8 +16,6 @@ use super::auth::ReadApiAccess;
 pub(super) enum HealthFailedSubsystem {
     /// Listener inventory could not be read from the listener manager.
     Listeners,
-    /// The global plugin runtime handle could not be read (for example mutex poisoned).
-    Plugins,
 }
 
 /// One failed health probe — preserves the error for operators and monitors.
@@ -48,38 +45,6 @@ pub(super) struct HealthListenerCounts {
     stopped: u64,
 }
 
-/// Python plugin load counts returned by the health endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub(super) struct HealthPluginCounts {
-    /// Number of plugins successfully loaded at startup.
-    loaded: u32,
-    /// Number of plugins that failed to load at startup.
-    failed: u32,
-    /// Number of plugins currently auto-disabled due to repeated runtime failures.
-    disabled: u32,
-}
-
-/// Runtime health entry for a single loaded Python plugin.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub(super) struct HealthPluginEntry {
-    /// Name of the `.py` module (without extension).
-    name: String,
-    /// Number of consecutive callback/command failures since the last success.
-    consecutive_failures: u32,
-    /// Whether the plugin has been automatically disabled.
-    disabled: bool,
-}
-
-impl From<PluginHealthEntry> for HealthPluginEntry {
-    fn from(entry: PluginHealthEntry) -> Self {
-        Self {
-            name: entry.plugin_name,
-            consecutive_failures: entry.consecutive_failures,
-            disabled: entry.disabled,
-        }
-    }
-}
-
 /// Full health check response body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub(super) struct HealthResponse {
@@ -97,11 +62,7 @@ pub(super) struct HealthResponse {
     listeners: HealthListenerCounts,
     /// Database probe result — `"ok"` or `"degraded"`.
     database: String,
-    /// Python plugin load counts.
-    plugins: HealthPluginCounts,
-    /// Per-plugin runtime health (only populated when plugins are loaded).
-    plugin_health: Vec<HealthPluginEntry>,
-    /// Subsystem collection failures (empty when listener list and plugin runtime probe both succeed).
+    /// Subsystem collection failures (empty when the listener inventory probe succeeds).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     subsystem_errors: Vec<HealthSubsystemError>,
     /// 屏幕流 UDP 端口（number）：绑定成功后为真实端口，端口配 0 时是系统分配值。
@@ -161,22 +122,6 @@ pub(super) async fn get_health(
     let db_ok = state.database.probe(std::time::Duration::from_millis(500)).await;
     let db_status = if db_ok { "ok".to_owned() } else { "degraded".to_owned() };
 
-    let plugin_health: Vec<HealthPluginEntry> = match crate::PluginRuntime::current() {
-        Ok(Some(rt)) => {
-            rt.plugin_health_summary().into_iter().map(HealthPluginEntry::from).collect()
-        }
-        Ok(None) => Vec::new(),
-        Err(error) => {
-            warn!(%error, "health snapshot: failed to read plugin runtime handle");
-            subsystem_errors.push(HealthSubsystemError {
-                subsystem: HealthFailedSubsystem::Plugins,
-                message: error.to_string(),
-            });
-            Vec::new()
-        }
-    };
-    let disabled_count = plugin_health.iter().filter(|e| e.disabled).count() as u32;
-
     let overall = overall_health_status(&db_status, &subsystem_errors);
     // 屏幕流端点来自进程级公告；未启动 UDP 的模式下返回默认端口与空主机。
     let screen_udp = crate::screen_udp::screen_udp_endpoint();
@@ -188,12 +133,6 @@ pub(super) async fn get_health(
         agents: HealthAgentCounts { active, total },
         listeners: HealthListenerCounts { running, stopped },
         database: db_status,
-        plugins: HealthPluginCounts {
-            loaded: state.plugins_loaded,
-            failed: state.plugins_failed,
-            disabled: disabled_count,
-        },
-        plugin_health,
         subsystem_errors,
         screen_udp_port: screen_udp.port,
         screen_udp_host: screen_udp.host,
@@ -232,8 +171,6 @@ mod tests {
             agents: HealthAgentCounts { active: 0, total: 0 },
             listeners: HealthListenerCounts { running: 0, stopped: 0 },
             database: "ok".to_owned(),
-            plugins: HealthPluginCounts { loaded: 0, failed: 0, disabled: 0 },
-            plugin_health: vec![],
             subsystem_errors: vec![],
             screen_udp_port: crate::DEFAULT_SCREEN_UDP_PORT,
             screen_udp_host: String::new(),
@@ -251,18 +188,16 @@ mod tests {
             agents: HealthAgentCounts { active: 0, total: 0 },
             listeners: HealthListenerCounts { running: 0, stopped: 0 },
             database: "ok".to_owned(),
-            plugins: HealthPluginCounts { loaded: 0, failed: 0, disabled: 0 },
-            plugin_health: vec![],
             subsystem_errors: vec![HealthSubsystemError {
-                subsystem: HealthFailedSubsystem::Plugins,
-                message: "plugin runtime mutex poisoned".to_owned(),
+                subsystem: HealthFailedSubsystem::Listeners,
+                message: "listener inventory unavailable".to_owned(),
             }],
             screen_udp_port: crate::DEFAULT_SCREEN_UDP_PORT,
             screen_udp_host: String::new(),
         };
         let v = serde_json::to_value(&body).expect("serialize");
         let errs = v.get("subsystem_errors").expect("subsystem_errors present");
-        assert_eq!(errs[0]["subsystem"], "plugins");
-        assert_eq!(errs[0]["message"], "plugin runtime mutex poisoned");
+        assert_eq!(errs[0]["subsystem"], "listeners");
+        assert_eq!(errs[0]["message"], "listener inventory unavailable");
     }
 }

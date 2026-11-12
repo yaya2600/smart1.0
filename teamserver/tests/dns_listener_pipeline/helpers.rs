@@ -307,7 +307,7 @@ pub(super) async fn setup_dns_test(
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let port = free_udp_port();

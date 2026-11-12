@@ -4,7 +4,7 @@ use tracing::warn;
 
 use crate::agent_events::agent_mark_event;
 use crate::{AgentRegistry, audit_details, parameter_object, record_operator_action};
-use crate::{AuditResultStatus, Database, EventBus, PluginRuntime, TeamserverError};
+use crate::{AuditResultStatus, Database, EventBus,TeamserverError};
 
 use super::CommandDispatchError;
 use super::parse::parse_checkin_metadata;
@@ -18,7 +18,6 @@ pub(in crate::dispatch) async fn handle_checkin(
     registry: &AgentRegistry,
     events: &EventBus,
     database: &Database,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
@@ -99,11 +98,6 @@ pub(in crate::dispatch) async fn handle_checkin(
     .await
     {
         warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to persist agent.checkin audit entry");
-    }
-    if let Some(plugins) = plugins
-        && let Err(error) = plugins.emit_agent_checkin(agent_id).await
-    {
-        warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to emit python agent_checkin event");
     }
     Ok(None)
 }

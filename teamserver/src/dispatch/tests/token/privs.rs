@@ -13,7 +13,7 @@ async fn token_privs_list_callback_formats_privilege_table()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::PrivsGetOrList));
@@ -43,7 +43,7 @@ async fn token_privs_get_callback_success_and_failure() -> Result<(), Box<dyn st
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::PrivsGetOrList));
@@ -84,7 +84,7 @@ async fn token_privs_get_success_emits_good_type() -> Result<(), Box<dyn std::er
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     // Enable privilege — success
     let mut payload = Vec::new();
@@ -133,7 +133,7 @@ async fn token_privs_list_emits_good_type_with_all_states() -> Result<(), Box<dy
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::PrivsGetOrList));
@@ -170,7 +170,7 @@ async fn token_privs_list_callback_rejects_truncated_row() -> Result<(), Box<dyn
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     // PrivsGetOrList with priv_list=1 (list mode), one complete priv followed by truncation.
     let mut payload = Vec::new();

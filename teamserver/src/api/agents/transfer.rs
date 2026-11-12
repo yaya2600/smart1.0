@@ -115,7 +115,6 @@ pub(crate) async fn agent_upload(
         &state.sockets,
         &state.events,
         &identity.key_id,
-        identity.role,
         message,
     )
     .await
@@ -291,7 +290,6 @@ pub(crate) async fn agent_download(
         &state.sockets,
         &state.events,
         &identity.key_id,
-        identity.role,
         message,
     )
     .await

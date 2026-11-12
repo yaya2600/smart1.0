@@ -124,7 +124,7 @@ async fn get_webhook_stats_returns_discord_failures_when_configured() {
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
+
     )
     .with_demon_allow_legacy_ctr(true);
     let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
@@ -147,8 +147,6 @@ async fn get_webhook_stats_returns_discord_failures_when_configured() {
         shutdown: crate::ShutdownController::new(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),

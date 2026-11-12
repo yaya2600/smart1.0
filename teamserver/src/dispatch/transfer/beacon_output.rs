@@ -21,7 +21,7 @@ use super::super::{
     persist_credentials_from_output,
 };
 use crate::{
-    AgentRegistry, AuditResultStatus, Database, EventBus, PluginRuntime, audit_details,
+    AgentRegistry, AuditResultStatus, Database, EventBus,audit_details,
     parameter_object, record_operator_action,
 };
 
@@ -30,7 +30,6 @@ pub(in crate::dispatch) async fn handle_beacon_output(
     database: &Database,
     events: &EventBus,
     downloads: &DownloadTracker,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     request_id: u32,
     payload: &[u8],
@@ -66,7 +65,6 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                 persist_credentials_from_output(
                     database,
                     events,
-                    plugins,
                     agent_id,
                     u32::from(DemonCommand::BeaconOutput),
                     request_id,
@@ -97,7 +95,6 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                 persist_credentials_from_output(
                     database,
                     events,
-                    plugins,
                     agent_id,
                     u32::from(DemonCommand::BeaconOutput),
                     request_id,
@@ -128,7 +125,6 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                 persist_credentials_from_output(
                     database,
                     events,
-                    plugins,
                     agent_id,
                     u32::from(DemonCommand::BeaconOutput),
                     request_id,
@@ -342,11 +338,6 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                     file_id,
                     &state,
                 )?);
-                if let Some(plugins) = plugins
-                    && let Err(error) = plugins.emit_loot_captured(&record).await
-                {
-                    warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to emit python loot_captured event");
-                }
             }
         }
     }

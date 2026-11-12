@@ -1347,7 +1347,7 @@ async fn analyst_key_can_get_individual_listener() {
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
+
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -1401,8 +1401,6 @@ async fn analyst_key_can_get_individual_listener() {
         shutdown: crate::ShutdownController::new(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),

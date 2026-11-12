@@ -22,7 +22,6 @@ pub mod mcp;
 pub mod metrics;
 pub mod normalize;
 pub mod payload_builder;
-pub mod plugins;
 pub(crate) mod rate_limiter;
 pub mod rbac;
 pub mod screen_stream;
@@ -112,7 +111,6 @@ pub use normalize::NormalizedMakeService;
 pub use payload_builder::{
     BuildProgress, PayloadArtifact, PayloadBuildError, PayloadBuilderService, PayloadCache,
 };
-pub use plugins::{PluginError, PluginEvent, PluginHealthEntry, PluginRuntime};
 pub use rbac::{
     AdminAccess, AuthenticatedOperator, AuthorizationError, ListenerManagementAccess, Permission,
     ReadAccess, TaskAgentAccess, authorize_agent_group_access, authorize_listener_access,

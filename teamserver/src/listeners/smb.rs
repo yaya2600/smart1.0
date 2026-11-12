@@ -29,7 +29,7 @@ use crate::events::EventBus;
 use crate::rate_limiter::AttemptWindow;
 use crate::{
     AgentRegistry, CommandDispatcher, Database, DemonInitSecretConfig, DemonPacketParser,
-    PluginRuntime, ShutdownController, SocketRelayManager,
+ShutdownController, SocketRelayManager,
 };
 
 use super::{DemonHttpDisposition, DemonTransportKind};
@@ -59,7 +59,6 @@ impl SmbListenerState {
         events: EventBus,
         database: Database,
         sockets: SocketRelayManager,
-        plugins: Option<PluginRuntime>,
         downloads: DownloadTracker,
         unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
         reconnect_probe_rate_limiter: ReconnectProbeRateLimiter,
@@ -88,7 +87,6 @@ impl SmbListenerState {
                 events.clone(),
                 database,
                 sockets,
-                plugins,
                 downloads,
                 max_pivot_chain_depth,
                 allow_legacy_ctr,
@@ -137,7 +135,6 @@ pub(crate) async fn spawn_smb_listener_runtime(
     events: EventBus,
     database: Database,
     sockets: SocketRelayManager,
-    plugins: Option<PluginRuntime>,
     downloads: DownloadTracker,
     unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
     reconnect_probe_rate_limiter: ReconnectProbeRateLimiter,
@@ -153,7 +150,6 @@ pub(crate) async fn spawn_smb_listener_runtime(
         events,
         database,
         sockets,
-        plugins,
         downloads,
         unknown_callback_probe_audit_limiter,
         reconnect_probe_rate_limiter,

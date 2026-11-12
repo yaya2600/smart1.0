@@ -1,6 +1,5 @@
 mod common;
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::{
@@ -11,7 +10,7 @@ use futures_util::StreamExt;
 use red_cell::{
     AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
     ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
-    PluginError, PluginRuntime, ShutdownController, SocketRelayManager, TeamserverState,
+    ShutdownController, SocketRelayManager, TeamserverState,
     build_router, hash_password_sha3,
 };
 use red_cell_common::config::Profile;
@@ -20,7 +19,6 @@ use red_cell_common::operator::{EventCode, LoginInfo, Message, MessageHead, Oper
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message as ClientMessage;
 use tower::ServiceExt;
-use uuid::Uuid;
 
 fn test_profile() -> Profile {
     Profile::parse(
@@ -75,10 +73,6 @@ fn test_profile_with_api() -> Profile {
     .expect("test profile with API should parse")
 }
 
-fn missing_plugins_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("red-cell-missing-plugins-{}", Uuid::new_v4()))
-}
-
 #[tokio::test]
 async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
     let profile = test_profile();
@@ -97,7 +91,7 @@ async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
         events: events.clone(),
         connections: OperatorConnectionManager::new(),
         agent_registry: agent_registry.clone(),
-        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone(), None),
+        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone()),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
         webhooks: AuditWebhookNotifier::from_profile(&profile),
@@ -105,8 +99,6 @@ async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
         shutdown: shutdown.clone(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         session_ws_max_message_size: None,
@@ -134,24 +126,6 @@ async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
     );
 }
 
-#[tokio::test]
-async fn plugin_runtime_reports_invalid_plugin_directory_via_crate_root_exports() {
-    let database =
-        Database::connect_in_memory().await.expect("in-memory database should initialize");
-    let agents = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(agents.clone(), events.clone());
-    let plugins_dir = missing_plugins_dir();
-
-    let runtime = PluginRuntime::initialize(database, agents, events, sockets, Some(plugins_dir))
-        .await
-        .expect("plugin runtime should initialize without loading plugins");
-    let error =
-        runtime.load_plugins().await.expect_err("loading a missing plugin directory should fail");
-
-    assert!(matches!(error, PluginError::InvalidPluginDirectory { .. }));
-}
-
 // ---------------------------------------------------------------------------
 // Helper: build TeamserverState from a profile
 // ---------------------------------------------------------------------------
@@ -171,7 +145,7 @@ async fn build_state(profile: Profile) -> TeamserverState {
         events: events.clone(),
         connections: OperatorConnectionManager::new(),
         agent_registry: agent_registry.clone(),
-        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone(), None),
+        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone()),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
         webhooks: AuditWebhookNotifier::from_profile(&profile),
@@ -179,8 +153,6 @@ async fn build_state(profile: Profile) -> TeamserverState {
         shutdown: ShutdownController::new(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: red_cell::UploadSessionStore::new(),

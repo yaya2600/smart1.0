@@ -14,7 +14,7 @@ async fn builtin_job_and_package_dropped_handlers_broadcast_agent_responses()
     registry.insert(agent).await?;
 
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, );
     let mut receiver = events.subscribe();
 
     let mut job_payload = Vec::new();
@@ -65,7 +65,7 @@ async fn handle_job_list_with_entries_broadcasts_formatted_table()
     registry.insert(agent).await?;
 
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, );
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -117,7 +117,7 @@ async fn handle_job_list_with_zero_rows_still_broadcasts_header()
     registry.insert(agent).await?;
 
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, );
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -148,7 +148,7 @@ async fn handle_job_list_unknown_type_and_state_shows_unknown_label()
     registry.insert(agent).await?;
 
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, );
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -186,7 +186,7 @@ async fn handle_job_list_truncated_mid_row_returns_invalid_payload()
     registry.insert(agent).await?;
 
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonJobCommand::List));
@@ -220,7 +220,7 @@ async fn handle_job_suspend_success_and_failure_broadcasts_correct_messages()
     registry.insert(agent).await?;
 
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, );
     let mut receiver = events.subscribe();
 
     // Suspend success
@@ -270,7 +270,7 @@ async fn handle_job_killremove_success_and_failure_broadcasts_correct_messages()
     registry.insert(agent).await?;
 
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database, sockets, );
     let mut receiver = events.subscribe();
 
     // KillRemove success
@@ -317,7 +317,7 @@ async fn handle_job_died_broadcasts_info_event() -> Result<(), Box<dyn std::erro
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonJobCommand::Died));
@@ -344,7 +344,7 @@ async fn handle_job_unknown_subcommand_returns_invalid_callback_payload()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, 0xFF_u32); // invalid subcommand

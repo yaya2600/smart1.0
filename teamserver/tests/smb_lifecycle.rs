@@ -122,7 +122,7 @@ async fn restore_running_restarts_persisted_smb_listener() -> Result<(), Box<dyn
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+        let manager = ListenerManager::new(database.clone(), registry, events, sockets)
             .with_demon_allow_legacy_ctr(true);
         manager.create(smb_config("lc-smb-restore", &pipe)).await?;
         manager.repository().set_state("lc-smb-restore", ListenerStatus::Running, None).await?;
@@ -132,7 +132,7 @@ async fn restore_running_restarts_persisted_smb_listener() -> Result<(), Box<dyn
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets, None)
+    let restored = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     restored.restore_running().await?;

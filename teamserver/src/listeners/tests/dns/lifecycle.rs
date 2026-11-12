@@ -75,7 +75,7 @@ async fn dns_listener_runtime_exits_when_shutdown_started_before_first_poll() {
         events,
         database,
         sockets,
-        None,
+
         DownloadTracker::from_max_download_bytes(crate::DEFAULT_MAX_DOWNLOAD_BYTES),
         DemonInitRateLimiter::new(),
         UnknownCallbackProbeAuditLimiter::new(),
@@ -398,7 +398,7 @@ async fn dns_listener_start_rejects_unsupported_record_types() {
         events,
         database,
         sockets,
-        None,
+
         DownloadTracker::from_max_download_bytes(crate::DEFAULT_MAX_DOWNLOAD_BYTES),
         DemonInitRateLimiter::new(),
         UnknownCallbackProbeAuditLimiter::new(),

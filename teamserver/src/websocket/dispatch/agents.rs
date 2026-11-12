@@ -88,7 +88,7 @@ async fn handle_agent_task(
 
     let command = message.info.command.clone().unwrap_or_else(|| message.info.command_line.clone());
     let parameters = serialize_for_audit(&message.info, "agent.task");
-    match execute_agent_task(registry, sockets, events, &session.username, session.role, message)
+    match execute_agent_task(registry, sockets, events, &session.username, message)
         .await
     {
         Ok(_) => {
@@ -144,7 +144,6 @@ pub(crate) async fn execute_agent_task(
     sockets: &SocketRelayManager,
     events: &EventBus,
     actor: &str,
-    caller_role: red_cell_common::config::OperatorRole,
     mut message: Message<AgentTaskInfo>,
 ) -> Result<usize, AgentCommandError> {
     message.head.user = actor.to_owned();
@@ -161,43 +160,18 @@ pub(crate) async fn execute_agent_task(
         events.broadcast(teamserver_log_event(actor, &result));
         0
     } else {
-        let handled_by_plugin = if let Some(plugins) = crate::PluginRuntime::current()? {
-            if let Some((command, args)) = plugins.match_registered_command(&message.info).await {
-                plugins
-                    .invoke_registered_command(&command, actor, caller_role, agent_id, args)
-                    .await?
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-
-        if handled_by_plugin {
-            0
-        } else {
-            let jobs = build_jobs(&message.info, actor)?;
-            // 2590 的 stop/start 会让 agent 重建推流器、帧序号从 0 重新开始。
-            // 在命令入队时复位重组器，保证新流第一帧不会被陈旧序号检查丢掉；
-            // 启停都复位是幂等的，也能覆盖 agent 已自行停流后 UI 再点启动的情况。
-            if jobs.iter().any(|job| job.command == u32::from(DemonCommand::CommandScreenStream)) {
-                crate::screen_stream::ScreenFrameHub::global().reset(agent_id);
-            }
-            let queued_jobs = jobs.len();
-            for job in jobs {
-                if let Ok(Some(plugins)) = crate::PluginRuntime::current() {
-                    if let Err(error) = plugins.emit_task_created(agent_id, &job).await {
-                        tracing::warn!(
-                            agent_id = format_args!("{agent_id:08X}"),
-                            %error,
-                            "failed to emit python task_created event"
-                        );
-                    }
-                }
-                registry.enqueue_job(agent_id, job).await?;
-            }
-            queued_jobs
+        let jobs = build_jobs(&message.info, actor)?;
+        // 2590 的 stop/start 会让 agent 重建推流器、帧序号从 0 重新开始。
+        // 在命令入队时复位重组器，保证新流第一帧不会被陈旧序号检查丢掉；
+        // 启停都复位是幂等的，也能覆盖 agent 已自行停流后 UI 再点启动的情况。
+        if jobs.iter().any(|job| job.command == u32::from(DemonCommand::CommandScreenStream)) {
+            crate::screen_stream::ScreenFrameHub::global().reset(agent_id);
         }
+        let queued_jobs = jobs.len();
+        for job in jobs {
+            registry.enqueue_job(agent_id, job).await?;
+        }
+        queued_jobs
     };
 
     events.broadcast(OperatorMessage::AgentTask(message));

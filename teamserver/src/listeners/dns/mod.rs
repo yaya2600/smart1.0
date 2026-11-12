@@ -12,7 +12,7 @@ use tracing::warn;
 
 use crate::{
     AgentRegistry, CommandDispatcher, Database, DemonInitSecretConfig, DemonPacketParser,
-    PluginRuntime, ShutdownController, SocketRelayManager, dispatch::DownloadTracker,
+ShutdownController, SocketRelayManager, dispatch::DownloadTracker,
     events::EventBus,
 };
 
@@ -226,7 +226,6 @@ impl DnsListenerState {
         events: EventBus,
         database: Database,
         sockets: SocketRelayManager,
-        plugins: Option<PluginRuntime>,
         downloads: DownloadTracker,
         demon_init_rate_limiter: DemonInitRateLimiter,
         unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
@@ -252,7 +251,6 @@ impl DnsListenerState {
                 events.clone(),
                 database,
                 sockets,
-                plugins,
                 downloads,
                 max_pivot_chain_depth,
                 allow_legacy_ctr,
@@ -397,7 +395,6 @@ pub(crate) async fn spawn_dns_listener_runtime(
     events: EventBus,
     database: Database,
     sockets: SocketRelayManager,
-    plugins: Option<PluginRuntime>,
     downloads: DownloadTracker,
     demon_init_rate_limiter: DemonInitRateLimiter,
     unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
@@ -423,7 +420,6 @@ pub(crate) async fn spawn_dns_listener_runtime(
         events,
         database,
         sockets,
-        plugins,
         downloads,
         demon_init_rate_limiter,
         unknown_callback_probe_audit_limiter,

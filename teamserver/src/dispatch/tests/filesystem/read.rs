@@ -12,7 +12,7 @@ async fn builtin_filesystem_getpwd_broadcasts_current_directory()
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_000A, test_key(0x11), test_iv(0x22))).await?;
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::GetPwd));
@@ -40,7 +40,7 @@ async fn builtin_filesystem_cat_success_broadcasts_content()
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_000B, test_key(0x11), test_iv(0x22))).await?;
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let file_content = "Hello, world!\nLine two.";
     let mut payload = Vec::new();
@@ -73,7 +73,7 @@ async fn builtin_filesystem_cat_failure_broadcasts_error() -> Result<(), Box<dyn
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_000C, test_key(0x11), test_iv(0x22))).await?;
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Cat));

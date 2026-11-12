@@ -24,7 +24,7 @@ async fn dns_listener_concurrent_multi_agent_sessions_are_isolated()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 
@@ -215,7 +215,7 @@ async fn dns_listener_pipeline_download_returns_wait_for_registered_agent_with_n
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 
@@ -282,7 +282,7 @@ async fn dns_listener_pipeline_registered_agent_downloads_task_after_enqueue()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 
@@ -383,7 +383,7 @@ async fn dns_task_delivery_happy_path_decrypts_correctly() -> Result<(), Box<dyn
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 
@@ -481,7 +481,7 @@ async fn dns_task_delivery_multi_chunk() -> Result<(), Box<dyn std::error::Error
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 
@@ -583,7 +583,7 @@ async fn dns_listener_out_of_order_upload_reassembles_correctly()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 
@@ -671,7 +671,7 @@ async fn dns_listener_duplicate_chunk_retransmission_is_idempotent()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 

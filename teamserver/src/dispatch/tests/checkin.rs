@@ -25,7 +25,7 @@ async fn builtin_checkin_handler_updates_last_call_in_and_broadcasts()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let key = test_key(0x77);
     let iv = test_iv(0x44);
     let agent_id = 0x1020_3040;
@@ -68,7 +68,7 @@ async fn builtin_checkin_handler_rejects_truncated_metadata_payload()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let key = test_key(0x77);
     let iv = test_iv(0x44);
     let agent_id = 0x1020_3040;
@@ -105,7 +105,7 @@ async fn builtin_checkin_handler_truncated_payload_does_not_mutate_state()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let key = test_key(0x77);
     let iv = test_iv(0x44);
     let agent_id = 0x1020_3040;
@@ -150,7 +150,7 @@ async fn builtin_checkin_handler_refreshes_metadata_and_transport_state()
         events,
         database.clone(),
         sockets,
-        None,
+
     );
     let key = test_key(0x77);
     let iv = test_iv(0x44);
@@ -220,7 +220,7 @@ async fn builtin_checkin_handler_rejects_key_rotation_and_preserves_ctr_offset()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let original_key = test_key(0x77);
     let original_iv = test_iv(0x44);
     let attempted_key = test_key(0x12);
@@ -289,7 +289,7 @@ async fn builtin_checkin_handler_rejects_kill_date_exceeding_i64_range()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let key = test_key(0x77);
     let iv = test_iv(0x44);
     let refreshed_key = test_key(0x12);
@@ -345,7 +345,7 @@ async fn builtin_checkin_handler_rejects_all_zero_rotated_aes_key_without_mutati
         events,
         database.clone(),
         sockets,
-        None,
+
     );
     let original_key = test_key(0x77);
     let original_iv = test_iv(0x44);
@@ -407,7 +407,7 @@ async fn builtin_checkin_handler_rejects_all_zero_rotated_aes_iv_without_mutatin
         events,
         database.clone(),
         sockets,
-        None,
+
     );
     let original_key = test_key(0x77);
     let original_iv = test_iv(0x44);
@@ -465,7 +465,7 @@ async fn builtin_checkin_handler_returns_agent_not_found_for_unknown_agent()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
     let agent_id = 0x1020_3042;
 
     let error = dispatcher
@@ -497,7 +497,7 @@ async fn builtin_checkin_handler_preserves_high_bit_working_hours()
         events,
         database.clone(),
         sockets,
-        None,
+
     );
     let key = test_key(0x77);
     let iv = test_iv(0x44);
@@ -547,7 +547,7 @@ async fn builtin_checkin_handler_refuses_transport_rotation_for_pivoted_agents()
         events,
         database.clone(),
         sockets,
-        None,
+
     );
     let parent_id = 0x4546_4748;
     let parent_key = test_key(0x21);
@@ -606,7 +606,7 @@ async fn builtin_checkin_handler_records_agent_checkin_audit_entry()
         events,
         database.clone(),
         sockets,
-        None,
+
     );
     let key = test_key(0x77);
     let iv = test_iv(0x44);
@@ -671,7 +671,7 @@ async fn builtin_checkin_handler_labels_posix_process_path_as_linux()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let key = test_key(0x71);
     let iv = test_iv(0x42);
     let agent_id = 0x1020_3050;

@@ -10,7 +10,7 @@ use red_cell_common::crypto::ecdh::{ConnectionId, build_registration_response};
 use crate::database::TeamserverError;
 use crate::listeners::ListenerManagerError;
 use crate::{
-    AgentRegistry, AuditResultStatus, Database, PluginRuntime, agent_events::agent_new_event,
+    AgentRegistry, AuditResultStatus, Database,agent_events::agent_new_event,
     audit_details, events::EventBus, parameter_object, record_operator_action,
     sockets::AgentSocketSnapshot,
 };
@@ -165,15 +165,6 @@ pub(crate) async fn process_ecdh_registration(
         );
     }
 
-    if let Ok(Some(plugins)) = PluginRuntime::current() {
-        if let Err(error) = plugins.emit_agent_registered(agent_id).await {
-            tracing::warn!(
-                agent_id = format_args!("{agent_id:08X}"),
-                %error,
-                "failed to emit python agent_registered event (ECDH)"
-            );
-        }
-    }
 
     Ok(EcdhResponse { payload: response, agent_id, session_key, listener_secret_bytes })
 }

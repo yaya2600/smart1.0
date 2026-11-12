@@ -162,7 +162,6 @@ pub(super) async fn start_server()
         registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
     )
     .with_demon_allow_legacy_ctr(true);
     let state = TeamserverState {
@@ -182,8 +181,6 @@ pub(super) async fn start_server()
         shutdown: red_cell::ShutdownController::new(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         session_ws_max_message_size: None,

@@ -13,7 +13,7 @@ use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
 use crate::{
-    AgentRegistry, AuditResultStatus, Database, EventBus, LootRecord, PluginRuntime, audit_details,
+    AgentRegistry, AuditResultStatus, Database, EventBus, LootRecord,audit_details,
     parameter_object, record_operator_action,
 };
 
@@ -31,7 +31,6 @@ pub(super) async fn handle_download(
     database: &Database,
     events: &EventBus,
     downloads: &DownloadTracker,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     request_id: u32,
     parser: &mut CallbackParser<'_>,
@@ -259,11 +258,6 @@ pub(super) async fn handle_download(
                         file_id,
                         &state,
                     )?);
-                    if let Some(plugins) = plugins
-                        && let Err(error) = plugins.emit_loot_captured(&record).await
-                    {
-                        warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to emit python loot_captured event");
-                    }
                 } else {
                     // 取消同样要落终态，否则前端会把它当成进度事件一直等下去。
                     persist_download_outcome(

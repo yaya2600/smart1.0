@@ -105,7 +105,7 @@ async fn builtin_get_job_handler_serializes_and_drains_jobs()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let key = test_key(0x55);
     let iv = test_iv(0x22);
     let agent_id = 0x5566_7788;
@@ -148,7 +148,7 @@ async fn builtin_get_job_wraps_linked_child_jobs_through_pivot_chain()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let root_id = 0x0102_0304;
     let pivot_id = 0x1112_1314;
     let child_id = 0x2122_2324;
@@ -224,7 +224,7 @@ async fn with_builtin_handlers_and_downloads_registers_all_builtin_commands()
         events,
         database,
         sockets,
-        None,
+
         tracker,
         crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         true,
@@ -296,7 +296,7 @@ async fn with_builtin_handlers_and_downloads_dispatches_known_builtin_command()
         events,
         database,
         sockets,
-        None,
+
         tracker,
         crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         true,

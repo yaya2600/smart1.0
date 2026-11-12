@@ -6,34 +6,6 @@ use super::super::*;
 use zeroize::Zeroizing;
 
 #[test]
-fn parses_teamserver_plugins_dir() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-              PluginsDir = "plugins"
-              MaxDownloadBytes = 1048576
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    assert_eq!(profile.teamserver.plugins_dir.as_deref(), Some("plugins"));
-    assert_eq!(profile.teamserver.max_download_bytes, Some(1_048_576));
-    assert_eq!(profile.teamserver.max_registered_agents, None);
-    assert_eq!(profile.teamserver.drain_timeout_secs, None);
-}
-
-#[test]
 fn parses_teamserver_download_and_pivot_limits() {
     let profile = Profile::parse(
         r#"
@@ -172,31 +144,6 @@ fn parses_teamserver_logging_configuration() {
     assert_eq!(file.directory, "logs");
     assert_eq!(file.prefix, "teamserver.log");
     assert_eq!(file.rotation, Some(LogRotation::Hourly));
-}
-
-#[test]
-fn rejects_empty_teamserver_plugins_dir() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-              PluginsDir = "   "
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("profile should be invalid");
-    assert!(error.errors.iter().any(|message| message.contains("PluginsDir")));
 }
 
 #[test]

@@ -33,7 +33,7 @@ use super::rate_limiters::{
 use super::summary::ListenerSummary;
 use crate::{
     AgentRegistry, DEFAULT_MAX_DOWNLOAD_BYTES, Database, DemonInitSecretConfig, ListenerRepository,
-    ListenerStatus, PluginRuntime, ShutdownController, SocketRelayManager, TeamserverError,
+    ListenerStatus,ShutdownController, SocketRelayManager, TeamserverError,
     dispatch::DownloadTracker, events::EventBus, json_error_response,
 };
 
@@ -119,7 +119,6 @@ pub struct ListenerManager {
     pub(super) agent_registry: AgentRegistry,
     pub(super) events: EventBus,
     pub(super) sockets: SocketRelayManager,
-    pub(super) plugins: Option<PluginRuntime>,
     pub(super) downloads: DownloadTracker,
     pub(super) demon_init_rate_limiter: DemonInitRateLimiter,
     pub(super) unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
@@ -179,14 +178,12 @@ impl ListenerManager {
         agent_registry: AgentRegistry,
         events: EventBus,
         sockets: SocketRelayManager,
-        plugins: Option<PluginRuntime>,
     ) -> Self {
         Self::with_max_download_bytes(
             database,
             agent_registry,
             events,
             sockets,
-            plugins,
             DEFAULT_MAX_DOWNLOAD_BYTES,
         )
     }
@@ -198,7 +195,6 @@ impl ListenerManager {
         agent_registry: AgentRegistry,
         events: EventBus,
         sockets: SocketRelayManager,
-        plugins: Option<PluginRuntime>,
         max_download_bytes: u64,
     ) -> Self {
         let downloads = DownloadTracker::from_max_download_bytes(max_download_bytes);
@@ -228,7 +224,6 @@ impl ListenerManager {
             agent_registry,
             events,
             sockets,
-            plugins,
             downloads,
             demon_init_rate_limiter: DemonInitRateLimiter::new(),
             unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter::new(),

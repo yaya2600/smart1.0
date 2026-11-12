@@ -189,7 +189,7 @@ async fn setup_http_listener(
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
 
@@ -343,7 +343,7 @@ async fn setup_dns_listener(
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = free_udp_port();
 
@@ -438,7 +438,7 @@ async fn setup_smb_listener(
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let pipe_name = unique_pipe_name(pipe_suffix);
 

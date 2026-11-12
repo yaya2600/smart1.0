@@ -51,7 +51,7 @@ async fn spawn_http_listener_with_manager(
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_max_aggregate_download_bytes(max_aggregate_download_bytes)
         .with_demon_allow_legacy_ctr(true);
 
@@ -333,7 +333,7 @@ async fn registry_at_capacity_rejects_new_agents() -> Result<(), Box<dyn std::er
     let registry = AgentRegistry::with_max_registered_agents(database.clone(), CAP);
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let (port, guard) = common::available_port()?;
@@ -560,7 +560,6 @@ async fn download_limit_enforced_under_concurrent_upload() -> Result<(), Box<dyn
         registry.clone(),
         events,
         sockets,
-        None,
         PER_DOWNLOAD_CAP,
     )
     .with_max_aggregate_download_bytes(AGGREGATE_CAP)

@@ -10,7 +10,7 @@ async fn http_listener_unknown_callback_probe_is_rate_limited_before_auditing()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+    let manager = ListenerManager::new(database.clone(), registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
     let client = Client::new();
@@ -82,7 +82,7 @@ async fn http_listener_unknown_reconnect_probe_is_rate_limited_before_auditing()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+    let manager = ListenerManager::new(database.clone(), registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
     let client = Client::new();
@@ -151,7 +151,7 @@ async fn http_listener_unknown_reconnect_probes_share_per_ip_budget()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+    let manager = ListenerManager::new(database.clone(), registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
     let client = Client::new();

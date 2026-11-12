@@ -311,7 +311,7 @@ async fn app_state_exposes_shared_services_via_from_ref() {
         events: events.clone(),
         connections: OperatorConnectionManager::new(),
         agent_registry: agent_registry.clone(),
-        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone(), None),
+        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone()),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
         webhooks: AuditWebhookNotifier::from_profile(&profile),
@@ -321,8 +321,6 @@ async fn app_state_exposes_shared_services_via_from_ref() {
         shutdown: red_cell::ShutdownController::new(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: UploadSessionStore::new(),
@@ -458,7 +456,7 @@ async fn startup_only_auto_starts_new_profile_listeners() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets, None);
+    let listeners = ListenerManager::new(database, registry, events, sockets);
 
     listeners.sync_profile(&profile).await.expect("profile listeners should sync");
     start_new_profile_listeners(&listeners, &profile)
@@ -513,7 +511,7 @@ async fn startup_auto_starts_new_smb_profile_listener() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets, None);
+    let listeners = ListenerManager::new(database, registry, events, sockets);
 
     listeners.sync_profile(&profile).await.expect("profile listeners should sync");
     start_new_profile_listeners(&listeners, &profile)
@@ -563,7 +561,7 @@ async fn startup_auto_starts_new_dns_profile_listener() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets, None);
+    let listeners = ListenerManager::new(database, registry, events, sockets);
 
     listeners.sync_profile(&profile).await.expect("profile listeners should sync");
     start_new_profile_listeners(&listeners, &profile)
@@ -631,7 +629,7 @@ async fn startup_removes_profile_listener_deleted_before_next_boot() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets, None);
+    let listeners = ListenerManager::new(database, registry, events, sockets);
 
     listeners.sync_profile(&old_profile).await.expect("old profile listeners should sync");
     listeners
@@ -689,7 +687,7 @@ async fn startup_restores_supported_listeners_without_external_special_cases() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets, None);
+    let listeners = ListenerManager::new(database, registry, events, sockets);
 
     listeners.sync_profile(&profile).await.expect("profile listeners should sync");
     listeners
@@ -739,7 +737,7 @@ async fn sync_profile_persists_external_listener_configs() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets, None);
+    let listeners = ListenerManager::new(database, registry, events, sockets);
 
     listeners
         .sync_profile(&profile)
@@ -790,7 +788,7 @@ async fn startup_fails_when_new_http_profile_listener_cannot_bind() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets, None);
+    let listeners = ListenerManager::new(database, registry, events, sockets);
 
     listeners.sync_profile(&profile).await.expect("profile listeners should sync");
     let error = start_new_profile_listeners(&listeners, &profile)
@@ -848,7 +846,7 @@ async fn startup_fails_when_restored_http_listener_cannot_bind() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets, None);
+    let listeners = ListenerManager::new(database, registry, events, sockets);
 
     listeners.sync_profile(&profile).await.expect("profile listeners should sync");
     listeners
@@ -1073,7 +1071,6 @@ async fn build_shutdown_test_state() -> (TeamserverState, ShutdownController) {
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
     );
     let shutdown = listeners.shutdown_controller();
 
@@ -1094,8 +1091,6 @@ async fn build_shutdown_test_state() -> (TeamserverState, ShutdownController) {
         shutdown: shutdown.clone(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: UploadSessionStore::new(),
@@ -1256,7 +1251,6 @@ async fn shutdown_sequence_drains_active_listener_before_closing_database() {
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
     );
     let shutdown = listeners.shutdown_controller();
 
@@ -1282,8 +1276,6 @@ async fn shutdown_sequence_drains_active_listener_before_closing_database() {
         shutdown: shutdown.clone(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: UploadSessionStore::new(),

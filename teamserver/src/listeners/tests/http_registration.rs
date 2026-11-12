@@ -15,7 +15,7 @@ async fn http_listener_registers_demon_init_and_broadcasts_agent_event()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let manager =
-        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets, None)
+        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
             .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
     let port = available_port()?;
@@ -61,7 +61,7 @@ async fn http_listener_demon_init_records_agent_registered_audit_entry()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database.clone(), registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
 
@@ -107,7 +107,7 @@ async fn http_listener_uses_peer_ip_when_not_behind_redirector()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
 
@@ -138,7 +138,7 @@ async fn http_listener_trusts_forwarded_ip_from_trusted_redirector()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
 
@@ -174,7 +174,7 @@ async fn http_listener_rate_limits_demon_init_per_source_ip()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
 

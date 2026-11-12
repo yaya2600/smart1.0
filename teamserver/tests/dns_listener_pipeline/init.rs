@@ -22,7 +22,7 @@ async fn dns_listener_pipeline_registers_agent_and_broadcasts_checkin()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 
@@ -116,7 +116,7 @@ async fn dns_listener_pipeline_rejects_callbacks_from_unregistered_agent()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let port = free_udp_port();
@@ -176,7 +176,7 @@ async fn dns_listener_pipeline_reinit_updates_key_material()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
 
@@ -244,7 +244,7 @@ async fn dns_listener_pipeline_download_returns_wait_for_unknown_agent()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let port = free_udp_port();

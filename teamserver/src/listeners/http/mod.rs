@@ -50,7 +50,7 @@ use red_cell_common::crypto::ecdh::ListenerKeypair;
 
 use crate::{
     AgentRegistry, CommandDispatcher, CorpusCapture, Database, DemonInitSecretConfig,
-    DemonPacketParser, PluginRuntime, ShutdownController, SocketRelayManager,
+    DemonPacketParser,ShutdownController, SocketRelayManager,
     dispatch::DownloadTracker, events::EventBus,
 };
 
@@ -101,7 +101,6 @@ impl HttpListenerState {
         events: EventBus,
         database: Database,
         sockets: SocketRelayManager,
-        plugins: Option<PluginRuntime>,
         downloads: DownloadTracker,
         demon_init_rate_limiter: DemonInitRateLimiter,
         unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
@@ -150,7 +149,6 @@ impl HttpListenerState {
                 events.clone(),
                 database.clone(),
                 sockets,
-                plugins,
                 downloads,
                 max_pivot_chain_depth,
                 allow_legacy_ctr,
@@ -205,7 +203,6 @@ pub(super) async fn spawn_http_listener_runtime(
     events: EventBus,
     database: Database,
     sockets: SocketRelayManager,
-    plugins: Option<PluginRuntime>,
     downloads: DownloadTracker,
     demon_init_rate_limiter: DemonInitRateLimiter,
     unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
@@ -246,7 +243,6 @@ pub(super) async fn spawn_http_listener_runtime(
         events,
         database,
         sockets,
-        plugins,
         downloads,
         demon_init_rate_limiter,
         unknown_callback_probe_audit_limiter,

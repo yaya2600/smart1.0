@@ -21,7 +21,7 @@ async fn dns_listener_doh_uplink_returns_nxdomain() -> Result<(), Box<dyn std::e
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let port = free_udp_port();
@@ -59,7 +59,7 @@ async fn dns_listener_doh_grammar_registers_and_delivers_init_ack()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let port = free_udp_port();

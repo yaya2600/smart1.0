@@ -77,15 +77,6 @@ impl Profile {
             errors.push("Teamserver.Port must be greater than zero".to_owned());
         }
 
-        if self
-            .teamserver
-            .plugins_dir
-            .as_deref()
-            .is_some_and(|plugins_dir| plugins_dir.trim().is_empty())
-        {
-            errors.push("Teamserver.PluginsDir must not be empty when specified".to_owned());
-        }
-
         if self.teamserver.max_download_bytes == Some(0) {
             errors.push("Teamserver.MaxDownloadBytes must be greater than zero".to_owned());
         }

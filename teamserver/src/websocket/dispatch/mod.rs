@@ -171,8 +171,6 @@ pub(crate) enum AgentCommandError {
     #[error(transparent)]
     Teamserver(#[from] crate::TeamserverError),
     #[error(transparent)]
-    Plugin(#[from] crate::PluginError),
-    #[error(transparent)]
     SocketRelay(#[from] crate::SocketRelayError),
     /// Granular RBAC check (group access or listener access) failed.
     #[error(transparent)]

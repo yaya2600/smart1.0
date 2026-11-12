@@ -34,7 +34,7 @@ pub(super) async fn test_router_with_database(
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
+
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -59,8 +59,6 @@ pub(super) async fn test_router_with_database(
             shutdown: crate::ShutdownController::new(),
             service_bridge: None,
             started_at: std::time::Instant::now(),
-            plugins_loaded: 0,
-            plugins_failed: 0,
             metrics: crate::metrics::standalone_metrics_handle(),
             corpus_dir: None,
             upload_sessions: crate::UploadSessionStore::new(),
@@ -92,7 +90,7 @@ pub(super) async fn test_router_with_session_policy(
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
+
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -120,8 +118,6 @@ pub(super) async fn test_router_with_session_policy(
             shutdown: crate::ShutdownController::new(),
             service_bridge: None,
             started_at: std::time::Instant::now(),
-            plugins_loaded: 0,
-            plugins_failed: 0,
             metrics: crate::metrics::standalone_metrics_handle(),
             corpus_dir: None,
             upload_sessions: crate::UploadSessionStore::new(),
@@ -141,7 +137,7 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
+
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -165,8 +161,6 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
         shutdown: crate::ShutdownController::new(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),
@@ -196,7 +190,7 @@ pub(super) async fn test_router_with_connections(
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
+
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -222,8 +216,6 @@ pub(super) async fn test_router_with_connections(
             shutdown: crate::ShutdownController::new(),
             service_bridge: None,
             started_at: std::time::Instant::now(),
-            plugins_loaded: 0,
-            plugins_failed: 0,
             metrics: crate::metrics::standalone_metrics_handle(),
             corpus_dir: None,
             upload_sessions: crate::UploadSessionStore::new(),
@@ -383,7 +375,7 @@ pub(super) async fn test_router_with_ai_database(
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
+
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -409,8 +401,6 @@ pub(super) async fn test_router_with_ai_database(
             shutdown: crate::ShutdownController::new(),
             service_bridge: None,
             started_at: std::time::Instant::now(),
-            plugins_loaded: 0,
-            plugins_failed: 0,
             metrics: crate::metrics::standalone_metrics_handle(),
             corpus_dir: None,
             upload_sessions: crate::UploadSessionStore::new(),

@@ -111,7 +111,7 @@ async fn exit_callback_thread_exit_marks_agent_dead() {
     let payload = exit_payload(1);
 
     let result =
-        handle_exit_callback(&registry, &sockets, &events, None, AGENT_ID, REQUEST_ID, &payload)
+        handle_exit_callback(&registry, &sockets, &events,  AGENT_ID, REQUEST_ID, &payload)
             .await;
     assert!(result.is_ok());
     assert_eq!(result.expect("unwrap"), None);
@@ -130,7 +130,7 @@ async fn exit_callback_process_exit_marks_agent_dead() {
     let (registry, events, sockets) = setup_with_sockets().await;
     let payload = exit_payload(2);
 
-    handle_exit_callback(&registry, &sockets, &events, None, AGENT_ID, REQUEST_ID, &payload)
+    handle_exit_callback(&registry, &sockets, &events,  AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -148,7 +148,7 @@ async fn exit_callback_unknown_method_marks_agent_dead_generic() {
     let (registry, events, sockets) = setup_with_sockets().await;
     let payload = exit_payload(99);
 
-    handle_exit_callback(&registry, &sockets, &events, None, AGENT_ID, REQUEST_ID, &payload)
+    handle_exit_callback(&registry, &sockets, &events,  AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -163,7 +163,7 @@ async fn exit_callback_broadcasts_mark_and_response() {
     let mut rx = events.subscribe();
     let payload = exit_payload(1);
 
-    handle_exit_callback(&registry, &sockets, &events, None, AGENT_ID, REQUEST_ID, &payload)
+    handle_exit_callback(&registry, &sockets, &events,  AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -189,7 +189,7 @@ async fn exit_callback_empty_payload_returns_error() {
     let payload = Vec::new();
 
     let result =
-        handle_exit_callback(&registry, &sockets, &events, None, AGENT_ID, REQUEST_ID, &payload)
+        handle_exit_callback(&registry, &sockets, &events,  AGENT_ID, REQUEST_ID, &payload)
             .await;
     let err = result.expect_err("empty payload must fail");
     assert!(
@@ -203,7 +203,7 @@ async fn kill_date_callback_marks_agent_dead() {
     let (registry, events, sockets) = setup_with_sockets().await;
     let payload = Vec::new(); // kill date callback ignores payload
 
-    handle_kill_date_callback(&registry, &sockets, &events, None, AGENT_ID, REQUEST_ID, &payload)
+    handle_kill_date_callback(&registry, &sockets, &events,  AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -222,7 +222,7 @@ async fn kill_date_callback_broadcasts_mark_and_response() {
     let mut rx = events.subscribe();
     let payload = Vec::new();
 
-    handle_kill_date_callback(&registry, &sockets, &events, None, AGENT_ID, REQUEST_ID, &payload)
+    handle_kill_date_callback(&registry, &sockets, &events,  AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -256,7 +256,7 @@ async fn exit_callback_nonexistent_agent_returns_error() {
         &registry,
         &sockets,
         &events,
-        None,
+
         nonexistent_id,
         REQUEST_ID,
         &payload,
@@ -288,7 +288,7 @@ async fn kill_date_callback_nonexistent_agent_returns_error() {
         &registry,
         &sockets,
         &events,
-        None,
+
         nonexistent_id,
         REQUEST_ID,
         &payload,

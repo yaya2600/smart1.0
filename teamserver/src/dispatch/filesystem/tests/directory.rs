@@ -163,7 +163,7 @@ async fn dir_explorer_mode_broadcasts_file_explorer_misc_data() {
         }],
     );
 
-    handle_filesystem_callback(&registry, &db, &events, &downloads, None, 0xAA, 1, &payload)
+    handle_filesystem_callback(&registry, &db, &events, &downloads,  0xAA, 1, &payload)
         .await
         .expect("handler should succeed");
 
@@ -257,7 +257,7 @@ async fn dir_list_only_mode_outputs_concatenated_paths() {
         }],
     );
 
-    handle_filesystem_callback(&registry, &db, &events, &downloads, None, 0xBB, 2, &payload)
+    handle_filesystem_callback(&registry, &db, &events, &downloads,  0xBB, 2, &payload)
         .await
         .expect("handler should succeed");
 
@@ -293,7 +293,7 @@ async fn dir_success_zero_rows_outputs_no_file_found_message() {
     // success=true but no directory entries → empty lines → "No file or folder was found"
     let payload = build_dir_payload(false, false, "C:\\empty", true, &[]);
 
-    handle_filesystem_callback(&registry, &db, &events, &downloads, None, 0xCC, 3, &payload)
+    handle_filesystem_callback(&registry, &db, &events, &downloads,  0xCC, 3, &payload)
         .await
         .expect("handler should succeed");
 
@@ -319,7 +319,7 @@ async fn dir_failure_outputs_no_file_found_message() {
     // success=false → loop body skipped → lines empty → "No file or folder was found"
     let payload = build_dir_payload(false, false, "C:\\denied", false, &[]);
 
-    handle_filesystem_callback(&registry, &db, &events, &downloads, None, 0xDD, 4, &payload)
+    handle_filesystem_callback(&registry, &db, &events, &downloads,  0xDD, 4, &payload)
         .await
         .expect("handler should succeed");
 
@@ -375,7 +375,7 @@ async fn dir_normal_mode_formats_directory_listing() {
         }],
     );
 
-    handle_filesystem_callback(&registry, &db, &events, &downloads, None, 0xB0, 90, &payload)
+    handle_filesystem_callback(&registry, &db, &events, &downloads,  0xB0, 90, &payload)
         .await
         .expect("handler should succeed");
 
@@ -424,7 +424,7 @@ async fn dir_item_count_overflow_returns_error() {
     add_u32_le(&mut buf, 1); // dir_count — sum wraps to 0
     add_u64_le(&mut buf, 0); // total_size (not list_only)
 
-    let err = handle_filesystem_callback(&registry, &db, &events, &downloads, None, 0xBB, 1, &buf)
+    let err = handle_filesystem_callback(&registry, &db, &events, &downloads,  0xBB, 1, &buf)
         .await
         .expect_err("should fail on item count overflow");
 
@@ -738,7 +738,7 @@ async fn getpwd_response_is_persisted_for_rest_polling() {
         &db,
         &events,
         &downloads,
-        None,
+
         0xF1,
         request_id,
         &build_getpwd_payload("C:\\Users\\admin"),
@@ -766,7 +766,7 @@ async fn mkdir_response_is_persisted_for_rest_polling() {
         &db,
         &events,
         &downloads,
-        None,
+
         0xF2,
         request_id,
         &build_mkdir_payload("C:\\Users\\admin\\new_dir"),
@@ -825,7 +825,7 @@ async fn dir_response_is_persisted_for_rest_polling() {
         }],
     );
     handle_filesystem_callback(
-        &registry, &db, &events, &downloads, None, 0xF3, request_id, &payload,
+        &registry, &db, &events, &downloads,  0xF3, request_id, &payload,
     )
     .await
     .expect("handler should succeed");

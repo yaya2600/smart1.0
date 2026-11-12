@@ -9,7 +9,6 @@ fn constructor_test_profile(compiler_x64: &Path, compiler_x86: &Path, nasm: &Pat
         teamserver: red_cell_common::config::TeamserverConfig {
             host: "127.0.0.1".to_owned(),
             port: 40056,
-            plugins_dir: None,
             max_download_bytes: None,
             max_concurrent_downloads_per_agent: None,
             max_aggregate_download_bytes: None,

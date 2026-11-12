@@ -43,7 +43,7 @@ async fn test_manager()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let manager =
-        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets, None)
+        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
             .with_demon_allow_legacy_ctr(true);
     Ok((database, registry, events, manager))
 }

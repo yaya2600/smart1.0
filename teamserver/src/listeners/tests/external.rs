@@ -53,7 +53,7 @@ async fn external_listener_create_start_stop_lifecycle() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let config = external_listener_config("ext1", "/bridge");
@@ -91,7 +91,7 @@ async fn external_listener_to_operator_info_includes_endpoint() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let config = external_listener_config("ext-info", "/c2");
@@ -141,7 +141,7 @@ async fn external_state_for_path_returns_none_for_unknown() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     assert!(
@@ -156,7 +156,7 @@ async fn external_listener_serializes_and_restores() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     let config = external_listener_config("ext-persist", "/persist");
@@ -180,7 +180,7 @@ async fn update_external_listener_rejects_duplicate_endpoint() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     // Create two external listeners with distinct endpoints.
@@ -217,7 +217,7 @@ async fn handle_external_request_rate_limits_demon_init_per_source_ip() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     manager.create(external_listener_config("ext-rate", "/rate")).await.expect("create");
@@ -254,7 +254,7 @@ async fn handle_external_request_rejects_new_callbacks_during_shutdown() {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets, None)
+    let manager = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     manager.create(external_listener_config("ext-shutdown", "/shutdown")).await.expect("create");

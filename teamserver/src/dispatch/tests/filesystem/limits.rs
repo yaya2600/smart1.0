@@ -16,7 +16,7 @@ async fn builtin_beacon_file_callbacks_surface_over_limit_as_error_event()
         events,
         database.clone(),
         sockets,
-        None,
+
         4,
     );
 
@@ -99,7 +99,7 @@ async fn builtin_filesystem_download_handler_surfaces_concurrent_limit_as_error_
         events,
         database.clone(),
         sockets,
-        None,
+
         tracker,
         DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         false,
@@ -177,7 +177,7 @@ async fn builtin_beacon_file_callbacks_surface_concurrent_limit_as_error_event()
         events,
         database.clone(),
         sockets,
-        None,
+
         tracker,
         DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         false,
@@ -256,7 +256,7 @@ async fn with_builtin_handlers_and_max_download_bytes_happy_path()
         events,
         database.clone(),
         sockets,
-        None,
+
         512,
     );
 
@@ -326,7 +326,7 @@ async fn with_builtin_handlers_and_max_download_bytes_ceiling_exceeded()
         events,
         database.clone(),
         sockets,
-        None,
+
         8,
     );
 
@@ -399,7 +399,7 @@ async fn with_builtin_handlers_and_max_download_bytes_zero_ceiling()
         events,
         database.clone(),
         sockets,
-        None,
+
         0,
     );
 

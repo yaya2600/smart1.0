@@ -21,7 +21,7 @@ async fn screen_stream_callback_uses_frame_channel_only() -> Result<(), Box<dyn 
         events.clone(),
         database.clone(),
         sockets,
-        None,
+
     );
 
     // 用固定但不常见的 agent ID，避免与其他用例共用全局通道时互相干扰。

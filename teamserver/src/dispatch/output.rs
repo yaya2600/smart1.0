@@ -3,12 +3,11 @@ use std::collections::BTreeMap;
 use red_cell_common::demon::{
     DemonCallbackError, DemonCommand, DemonConfigKey, DemonInfoClass, DemonJobCommand,
 };
-use tracing::warn;
 
 use crate::agent_events::agent_mark_event;
 use crate::events::broadcast_teamserver_warning;
 use crate::{
-    AgentRegistry, Database, EventBus, PluginRuntime, SocketRelayManager, TeamserverError,
+    AgentRegistry, Database, EventBus,SocketRelayManager, TeamserverError,
 };
 
 use super::checkin::decode_working_hours;
@@ -24,7 +23,6 @@ pub(super) async fn handle_command_output_callback(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     request_id: u32,
     payload: &[u8],
@@ -63,7 +61,6 @@ pub(super) async fn handle_command_output_callback(
     persist_credentials_from_output(
         database,
         events,
-        plugins,
         agent_id,
         u32::from(DemonCommand::CommandOutput),
         request_id,
@@ -71,18 +68,6 @@ pub(super) async fn handle_command_output_callback(
         &context,
     )
     .await?;
-    if let Some(plugins) = plugins
-        && let Err(error) = plugins
-            .emit_command_output(
-                agent_id,
-                u32::from(DemonCommand::CommandOutput),
-                request_id,
-                &output,
-            )
-            .await
-    {
-        warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to emit python command_output event");
-    }
     Ok(None)
 }
 
@@ -161,7 +146,6 @@ pub(super) async fn handle_exit_callback(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     request_id: u32,
     payload: &[u8],
@@ -178,7 +162,6 @@ pub(super) async fn handle_exit_callback(
         registry,
         sockets,
         events,
-        plugins,
         agent_id,
         u32::from(DemonCommand::CommandExit),
         request_id,
@@ -191,7 +174,6 @@ pub(super) async fn handle_kill_date_callback(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     request_id: u32,
     _payload: &[u8],
@@ -200,7 +182,6 @@ pub(super) async fn handle_kill_date_callback(
         registry,
         sockets,
         events,
-        plugins,
         agent_id,
         u32::from(DemonCommand::CommandKillDate),
         request_id,
@@ -213,7 +194,6 @@ pub(super) async fn mark_agent_dead_and_broadcast(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     command_id: u32,
     request_id: u32,
@@ -226,11 +206,6 @@ pub(super) async fn mark_agent_dead_and_broadcast(
     }
     events
         .broadcast(agent_response_event(agent_id, command_id, request_id, "Good", message, None)?);
-    if let Some(plugins) = plugins
-        && let Err(error) = plugins.emit_agent_dead(agent_id).await
-    {
-        warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to emit python agent_dead event");
-    }
     Ok(None)
 }
 

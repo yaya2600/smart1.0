@@ -11,7 +11,7 @@ async fn http_listener_returns_no_job_when_agent_has_no_queued_tasks()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
     let key = test_key(0x51);
@@ -57,7 +57,7 @@ async fn http_listener_preserves_headers_but_not_decoy_body_for_empty_successful
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
     let key = test_key(0x31);
@@ -133,7 +133,7 @@ async fn http_listener_reconnect_ack_does_not_advance_ctr_offset()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
     let key = test_key(0x52);

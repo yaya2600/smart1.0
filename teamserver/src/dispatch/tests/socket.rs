@@ -23,7 +23,7 @@ async fn socket_read_callback_broadcasts_error_when_relay_delivery_fails()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonSocketCommand::Read));
@@ -54,7 +54,7 @@ async fn socket_rportfwd_add_callback_broadcasts_success_and_failure()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut success = Vec::new();
     add_u32(&mut success, u32::from(DemonSocketCommand::ReversePortForwardAdd));
@@ -114,7 +114,7 @@ async fn socket_rportfwd_list_callback_formats_output_rows()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonSocketCommand::ReversePortForwardList));
@@ -155,7 +155,7 @@ async fn socket_rportfwd_remove_callback_only_broadcasts_for_rportfwd_type()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonSocketCommand::ReversePortForwardRemove));
@@ -210,7 +210,7 @@ async fn socket_rportfwd_clear_callback_broadcasts_success_and_failure()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut success = Vec::new();
     add_u32(&mut success, u32::from(DemonSocketCommand::ReversePortForwardClear));
@@ -253,7 +253,7 @@ async fn socket_write_callback_broadcasts_error_on_failure()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonSocketCommand::Write));
@@ -289,7 +289,7 @@ async fn socket_connect_and_close_callbacks_drive_socks_client_lifecycle()
         events,
         database,
         sockets.clone(),
-        None,
+
     );
 
     let started = sockets.add_socks_server(0x1234_5678, "0").await?;
@@ -355,7 +355,7 @@ async fn socket_callback_rejects_unknown_subcommands() -> Result<(), Box<dyn std
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let error = dispatcher
         .dispatch(
@@ -383,7 +383,7 @@ async fn socket_read_callback_broadcasts_error_on_agent_read_failure()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonSocketCommand::Read));
@@ -415,7 +415,7 @@ async fn socket_read_callback_success_non_reverse_proxy_is_silent()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonSocketCommand::Read));
@@ -441,7 +441,7 @@ async fn socket_write_callback_no_broadcast_on_success() -> Result<(), Box<dyn s
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonSocketCommand::Write));
@@ -466,7 +466,7 @@ async fn socket_rportfwd_list_callback_rejects_truncated_payload()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonSocketCommand::ReversePortForwardList));

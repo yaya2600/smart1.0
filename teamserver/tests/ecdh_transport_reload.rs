@@ -175,7 +175,7 @@ async fn queued_job_for_restored_ecdh_agent_dispatches_plaintext()
     let events = EventBus::new(8);
     let sockets = SocketRelayManager::new(reloaded.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(reloaded.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(reloaded.clone(), events, database, sockets);
 
     // --- Phase 3: dispatch CommandGetJob and inspect the returned bytes ---
     let response_bytes = dispatcher
@@ -244,7 +244,7 @@ async fn queued_job_for_non_ecdh_agent_is_still_encrypted_after_reload()
     let events = EventBus::new(8);
     let sockets = SocketRelayManager::new(reloaded.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(reloaded.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(reloaded.clone(), events, database, sockets);
 
     let response_bytes = dispatcher
         .dispatch(agent_id, u32::from(DemonCommand::CommandGetJob), 0, &[])

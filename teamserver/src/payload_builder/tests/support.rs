@@ -35,10 +35,6 @@ use std::path::{Path, PathBuf};
 /// (`build-fixtures/toolchain_stub.rs`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum StubBehaviour {
-    /// Write `asm` into the `-o` target and print `nasm-ok` on stdout.
-    ///
-    /// Replaces the NASM stub that made the assembler step of a build succeed.
-    NasOk,
     /// Write `payload` into the `-o` target.
     ///
     /// Replaces the generic GCC stub that made the compile step succeed.
@@ -114,10 +110,6 @@ impl StubBehaviour {
     fn sidecar_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         match self {
-            StubBehaviour::NasOk => {
-                lines.push("STUB_OUTPUT_CONTENT=asm".to_owned());
-                lines.push("STUB_STDOUT=nasm-ok".to_owned());
-            }
             StubBehaviour::GccOk => {
                 lines.push("STUB_OUTPUT_CONTENT=payload".to_owned());
             }

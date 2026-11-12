@@ -45,19 +45,9 @@ export interface ApiAgentInfo {
   AgentType?: string;
 }
 
-/** 单个 Python 插件的运行健康度；字段见 teamserver/src/api/health.rs 的 HealthPluginEntry。 */
-export interface ApiPluginHealth {
-  /** 插件模块名（不含 .py） */
-  name: string;
-  /** 自上次成功以来连续失败次数 */
-  consecutive_failures: number;
-  /** 是否已因连续失败被自动禁用 */
-  disabled: boolean;
-}
-
 /** 健康检查里收集失败的子系统；空数组时服务端不下发该字段。 */
 export interface ApiSubsystemError {
-  /** 失败的子系统：listeners / plugins */
+  /** 失败的子系统：listeners */
   subsystem: string;
   /** 失败原因原文 */
   message: string;
@@ -71,9 +61,6 @@ export interface ApiHealth {
   agents: { active: number; total: number };
   listeners: { running: number; stopped: number };
   database: string;
-  plugins: { loaded: number; failed: number; disabled: number };
-  /** 已加载插件的逐项运行健康度；没有插件时为空数组 */
-  plugin_health?: ApiPluginHealth[];
   /**
    * 屏幕流 UDP 通告端口；旧版 teamserver 不返回该字段。
    * 取值与 teamserver/src/screen_udp.rs 的 DEFAULT_SCREEN_UDP_PORT 对应。

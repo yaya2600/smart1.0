@@ -69,7 +69,7 @@ async fn restore_running_restarts_persisted_external_listener()
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let manager = ListenerManager::new(database.clone(), registry, events, sockets, None)
+        let manager = ListenerManager::new(database.clone(), registry, events, sockets)
             .with_demon_allow_legacy_ctr(true);
         manager.create(external_config("lc-ext-restore", "/bridge-restore")).await?;
         manager.repository().set_state("lc-ext-restore", ListenerStatus::Running, None).await?;
@@ -84,7 +84,7 @@ async fn restore_running_restarts_persisted_external_listener()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets, None)
+    let restored = ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true);
 
     restored.restore_running().await?;

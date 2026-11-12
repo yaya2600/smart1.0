@@ -17,7 +17,7 @@ use red_cell::{
     DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor,
     DbMasterKey, EventBus, ListenerManager, ListenerManagerError, LoginRateLimiter,
     NormalizedMakeService, OperatorConnectionManager, PayloadBuildError, PayloadBuilderService,
-    PluginRuntime, RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState,
+RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState,
     UploadSessionStore, WriteQueue, build_router, spawn_agent_liveness_monitor,
 };
 use red_cell_common::config::{Profile, ProfileValidationError};
@@ -243,21 +243,11 @@ async fn main() -> Result<()> {
     };
 
     let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
-    let plugins = PluginRuntime::initialize(
-        database.clone(),
-        agent_registry.clone(),
-        events.clone(),
-        sockets.clone(),
-        profile.teamserver.plugins_dir.as_ref().map(PathBuf::from),
-    )
-    .await
-    .context("failed to initialize embedded Python runtime")?;
     let base_listeners = ListenerManager::with_max_download_bytes(
         database.clone(),
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        Some(plugins.clone()),
         profile.teamserver.max_download_bytes.unwrap_or(512 * 1024 * 1024),
     );
     // Wire init-secret configuration from profile.
@@ -298,7 +288,6 @@ async fn main() -> Result<()> {
         listeners = listeners.with_corpus_dir(dir.clone());
     }
 
-    plugins.attach_listener_manager(listeners.clone()).await;
     // The Demon payload toolchain (MinGW + NASM) is optional at startup: a host
     // without it can still operate listeners and sessions; only payload
     // generation returns `ToolchainUnavailable` until the toolchain is installed.
@@ -323,18 +312,6 @@ async fn main() -> Result<()> {
     listeners.sync_profile(&profile).await?;
     listeners.restore_running().await?;
     start_new_profile_listeners(&listeners, &profile).await?;
-    let (loaded_plugins, plugins_failed) =
-        plugins.load_plugins().await.context("failed to load Python plugins")?;
-    let plugins_loaded = u32::try_from(loaded_plugins.len()).unwrap_or(u32::MAX);
-    if !loaded_plugins.is_empty() || plugins_failed > 0 {
-        info!(
-            count = loaded_plugins.len(),
-            failed = plugins_failed,
-            plugins = ?loaded_plugins,
-            "loaded Python plugins",
-        );
-    }
-
     let bind_addr = resolve_bind_addr(&profile).await?;
     install_default_crypto_provider();
     let tls_config = build_tls_config(&profile, &profile_path).await?;
@@ -369,8 +346,6 @@ async fn main() -> Result<()> {
             .map(|sc| red_cell::ServiceBridge::new(sc.clone()))
             .transpose()?,
         started_at: std::time::Instant::now(),
-        plugins_loaded,
-        plugins_failed,
         metrics: metrics_handle,
         corpus_dir,
         upload_sessions: UploadSessionStore::new(),

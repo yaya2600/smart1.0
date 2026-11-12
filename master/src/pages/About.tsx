@@ -126,11 +126,8 @@ export function About({ status, connection }: AboutProps) {
   // 但「未连接」时仍用占位符，避免把旧值当成当前状态。
   const databaseText = online && status.database ? status.database : NO_VALUE;
   const healthText = online && status.healthStatus ? status.healthStatus : NO_VALUE;
-  // 只有失败或被自动禁用的插件才值得单独列出；全部健康时不占版面
-  const unhealthyPlugins = status.pluginHealth.filter(
-    (item) => item.disabled || item.consecutive_failures > 0,
-  );
-  const hasAlerts = online && (status.subsystemErrors.length > 0 || unhealthyPlugins.length > 0);
+  // 仅有子系统采集失败时需要提示；全部正常时不占版面
+  const hasAlerts = online && status.subsystemErrors.length > 0;
 
   return (
     <section className="panel settings-panel about-panel" aria-label="关于">
@@ -201,13 +198,6 @@ export function About({ status, connection }: AboutProps) {
                 <dt>操作员（在线 / 总数）</dt>
                 <dd className="mono">
                   {onlineNumber(online, status.operatorsOnline)} / {onlineNumber(online, status.operatorsTotal)}
-                </dd>
-              </div>
-              <div>
-                <dt>插件（加载 / 失败 / 禁用）</dt>
-                <dd className="mono">
-                  {onlineNumber(online, status.pluginsLoaded)} / {onlineNumber(online, status.pluginsFailed)} /{" "}
-                  {onlineNumber(online, status.pluginsDisabled)}
                 </dd>
               </div>
             </dl>
@@ -317,21 +307,6 @@ export function About({ status, connection }: AboutProps) {
                 </ul>
               ) : null}
 
-              {unhealthyPlugins.length > 0 ? (
-                <ul className="about-alert-list">
-                  {unhealthyPlugins.map((item) => (
-                    <li key={item.name}>
-                      <IconWarning className="i-14" />
-                      <span className="mono about-alert-key">{item.name}</span>
-                      <span>
-                        {item.disabled
-                          ? "因连续失败已被自动禁用"
-                          : `连续失败 ${item.consecutive_failures} 次`}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
             </section>
           ) : null}
         </div>

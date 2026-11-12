@@ -212,7 +212,7 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-        None,
+
     )
     .with_demon_allow_legacy_ctr(true);
     let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
@@ -233,8 +233,6 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         shutdown: crate::ShutdownController::new(),
         service_bridge: None,
         started_at: std::time::Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),

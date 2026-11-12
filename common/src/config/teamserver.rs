@@ -17,9 +17,6 @@ pub struct TeamserverConfig {
     /// TCP port for the teamserver listener.
     #[serde(rename = "Port")]
     pub port: u16,
-    /// Optional directory containing Python plugin modules.
-    #[serde(rename = "PluginsDir", default)]
-    pub plugins_dir: Option<String>,
     /// Maximum in-memory size of a single agent download before the server drops it.
     #[serde(rename = "MaxDownloadBytes", default)]
     pub max_download_bytes: Option<u64>,

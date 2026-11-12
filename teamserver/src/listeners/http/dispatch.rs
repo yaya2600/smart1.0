@@ -11,7 +11,7 @@ use crate::listeners::{
 };
 use crate::{
     AgentRegistry, AuditResultStatus, CommandDispatchError, CommandDispatcher, Database,
-    DemonCallbackPackage, DemonPacketParser, DemonParserError, ParsedDemonPacket, PluginRuntime,
+    DemonCallbackPackage, DemonPacketParser, DemonParserError, ParsedDemonPacket,
     TeamserverError,
     agent_events::{agent_new_event, agent_reregistered_event},
     audit_details, build_init_ack, build_reconnect_ack,
@@ -126,15 +126,6 @@ pub(crate) async fn process_demon_transport(
                     ),
                 );
             }
-            if let Ok(Some(plugins)) = PluginRuntime::current() {
-                if let Err(error) = plugins.emit_agent_registered(agent_id).await {
-                    tracing::warn!(
-                        agent_id = format_args!("{agent_id:08X}"),
-                        %error,
-                        "failed to emit python agent_registered event"
-                    );
-                }
-            }
             registry.record_packet_ring_exchange(agent_id, body, response.as_slice(), None).await;
             Ok(ProcessedDemonResponse {
                 agent_id,
@@ -187,15 +178,6 @@ pub(crate) async fn process_demon_transport(
                         "[listener={listener_name}] agent={agent_id:08X} listener audit persist failed (agent.reregistered): {error}"
                     ),
                 );
-            }
-            if let Ok(Some(plugins)) = PluginRuntime::current() {
-                if let Err(error) = plugins.emit_agent_registered(agent_id).await {
-                    tracing::warn!(
-                        agent_id = format_args!("{agent_id:08X}"),
-                        %error,
-                        "failed to emit python agent_registered event for re-registration"
-                    );
-                }
             }
             registry.record_packet_ring_exchange(agent_id, body, response.as_slice(), None).await;
             Ok(ProcessedDemonResponse {

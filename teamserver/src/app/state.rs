@@ -48,10 +48,6 @@ pub struct TeamserverState {
     pub service_bridge: Option<ServiceBridge>,
     /// Instant at which the teamserver was started, used to compute uptime.
     pub started_at: Instant,
-    /// Number of Python plugins successfully loaded at startup.
-    pub plugins_loaded: u32,
-    /// Number of Python plugins that failed to load at startup.
-    pub plugins_failed: u32,
     /// Prometheus metrics exporter handle.
     pub metrics: MetricsHandle,
     /// Root corpus directory set by `--capture-corpus`.

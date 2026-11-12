@@ -1,7 +1,6 @@
 //! Agent-dispatch WebSocket tests: AgentTask enqueue/broadcast, AgentNote
 //! registry updates, AgentRemove behaviour (including audit trail and ACL
-//! enforcement), missing-agent dispatch reporting, and plugin TaskCreated
-//! event firing through `execute_agent_task`.
+//! enforcement), and missing-agent dispatch reporting.
 
 use std::time::Duration;
 
@@ -12,7 +11,6 @@ use red_cell_common::{
 use serde_json::Value;
 use tokio::time::timeout;
 
-use super::super::execute_agent_task;
 use super::{
     TestState, agent_remove_message, agent_task_message, login, read_operator_message,
     sample_agent, sample_http_listener, spawn_server,
@@ -329,138 +327,4 @@ async fn websocket_reports_missing_agents_for_agent_commands() {
 
     socket.close().await;
     server.abort();
-}
-
-#[allow(clippy::await_holding_lock)]
-#[tokio::test(flavor = "multi_thread")]
-async fn execute_agent_task_fires_plugin_task_created_event()
--> Result<(), Box<dyn std::error::Error>> {
-    use crate::{
-        AgentRegistry, Database, EventBus, PluginEvent, PluginRuntime, SocketRelayManager,
-    };
-    use pyo3::prelude::*;
-    use pyo3::types::{PyDict, PyList};
-
-    let _guard = crate::plugins::PLUGIN_RUNTIME_TEST_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    // Build a PluginRuntime and install it as the active runtime.
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let runtime = PluginRuntime::initialize(
-        database.clone(),
-        registry.clone(),
-        events.clone(),
-        sockets.clone(),
-        None,
-    )
-    .await?;
-
-    struct RuntimeGuard(Option<PluginRuntime>);
-    impl Drop for RuntimeGuard {
-        fn drop(&mut self) {
-            let _ = PluginRuntime::swap_active(self.0.take());
-        }
-    }
-    let previous = PluginRuntime::swap_active(Some(runtime.clone()))?;
-    let _reset = RuntimeGuard(previous);
-
-    // Register a TaskCreated callback that records the command_line for each event.
-    let (tracker, callback) = tokio::task::spawn_blocking({
-        let runtime = runtime.clone();
-        move || {
-            Python::attach(|py| {
-                runtime.install_api_module_for_test(py)?;
-                let tracker = PyList::empty(py);
-                let locals = PyDict::new(py);
-                locals.set_item("_tracker", tracker.clone())?;
-                let cb = py.eval(
-                    pyo3::ffi::c_str!(
-                        "(lambda t: lambda event: t.append(event.data['command_line']))(_tracker)"
-                    ),
-                    None,
-                    Some(&locals),
-                )?;
-                Ok::<_, PyErr>((tracker.unbind(), cb.unbind()))
-            })
-        }
-    })
-    .await??;
-
-    runtime.register_callback_for_test(PluginEvent::TaskCreated, callback).await?;
-
-    // Insert an agent so execute_agent_task can find it.
-    let agent_id: u32 = 0xABCD_1234;
-    registry.insert(sample_agent(agent_id)).await?;
-
-    // Build a task message that produces exactly one job (a checkin command).
-    let message = red_cell_common::operator::Message {
-        head: red_cell_common::operator::MessageHead {
-            event: red_cell_common::operator::EventCode::Session,
-            user: "operator".to_owned(),
-            timestamp: String::new(),
-            one_time: String::new(),
-        },
-        info: AgentTaskInfo {
-            task_id: "FF".to_owned(), // task_id must parse as hex
-            command_line: "checkin".to_owned(),
-            demon_id: format!("{agent_id:08X}"),
-            command_id: u32::from(DemonCommand::CommandCheckin).to_string(),
-            ..AgentTaskInfo::default()
-        },
-    };
-
-    let queued = execute_agent_task(
-        &registry,
-        &sockets,
-        &events,
-        "operator",
-        red_cell_common::config::OperatorRole::Admin,
-        message,
-    )
-    .await?;
-    assert_eq!(queued, 1, "checkin command should queue exactly one job");
-
-    // Poll until the spawn_blocking inside invoke_callbacks appends to the
-    // tracker list, or until 10 s elapse.  A fixed sleep is racy under
-    // cargo test --workspace concurrency (Argon2id in parallel tests causes
-    // CPU contention that can push the callback well past 100 ms).
-    //
-    // Py<T> does not implement Clone without a GIL token, so wrap it in
-    // Arc to share across poll iterations.
-    let tracker = std::sync::Arc::new(tracker);
-    let deadline = std::time::Duration::from_secs(10);
-    let (count, cmd_line) = tokio::time::timeout(deadline, async {
-        loop {
-            let tracker_ref = tracker.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                Python::attach(|py| -> PyResult<Option<(usize, String)>> {
-                    let list = tracker_ref.bind(py);
-                    if list.is_empty() {
-                        return Ok(None);
-                    }
-                    let count = list.len();
-                    let first = list.get_item(0)?.extract::<String>()?;
-                    Ok(Some((count, first)))
-                })
-            })
-            .await
-            .expect("spawn_blocking panicked")
-            .expect("Python GIL error");
-
-            if let Some(pair) = result {
-                break pair;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timed out waiting for task_created callback after 10 s");
-
-    assert_eq!(count, 1, "exactly one task_created callback should have fired");
-    assert_eq!(cmd_line, "checkin");
-    Ok(())
 }

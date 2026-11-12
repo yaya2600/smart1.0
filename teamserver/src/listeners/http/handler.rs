@@ -483,7 +483,6 @@ mod tests {
                 events,
                 db,
                 sockets,
-                None,
                 downloads,
                 DemonInitRateLimiter::new(),
                 UnknownCallbackProbeAuditLimiter::new(),

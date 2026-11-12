@@ -22,7 +22,7 @@ pub async fn test_manager() -> Result<ListenerManager, Box<dyn std::error::Error
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    Ok(ListenerManager::new(database, registry, events, sockets, None))
+    Ok(ListenerManager::new(database, registry, events, sockets))
 }
 
 /// Build a minimal HTTP listener config bound to `port`.

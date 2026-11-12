@@ -28,7 +28,7 @@ async fn smb_listener_registers_demon_init_and_returns_framed_ack()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let manager =
-        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets, None)
+        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
             .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
     let pipe_name = unique_smb_pipe_name("init");
@@ -71,7 +71,7 @@ async fn smb_listener_rate_limits_demon_init_per_named_pipe_connection()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let pipe_name = unique_smb_pipe_name("init-limit");
 
@@ -142,7 +142,7 @@ async fn smb_listener_reinit_updates_pivot_agent_registration()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let manager =
-        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets, None)
+        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
             .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
     let pipe_name = unique_smb_pipe_name("pivot-reinit");
@@ -215,7 +215,7 @@ async fn smb_listener_serializes_all_queued_jobs_for_get_job()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let pipe_name = unique_smb_pipe_name("jobs");
     let key = test_key(0x61);
@@ -388,7 +388,7 @@ async fn spawn_test_smb_runtime(
         events,
         database,
         sockets,
-        None,
+
         DownloadTracker::from_max_download_bytes(crate::DEFAULT_MAX_DOWNLOAD_BYTES),
         UnknownCallbackProbeAuditLimiter::new(),
         ReconnectProbeRateLimiter::new(),

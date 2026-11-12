@@ -106,7 +106,6 @@ async fn queue_kill_task(
         &state.sockets,
         &state.events,
         &identity.key_id,
-        identity.role,
         message,
     )
     .await
@@ -230,7 +229,6 @@ pub(crate) async fn queue_agent_task(
         &state.sockets,
         &state.events,
         &identity.key_id,
-        identity.role,
         Message {
             head: MessageHead {
                 event: EventCode::Session,

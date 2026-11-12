@@ -24,7 +24,7 @@ async fn builtin_config_and_mem_file_handlers_update_agent_state_and_broadcast()
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -85,7 +85,7 @@ async fn builtin_config_handler_preserves_high_bit_working_hours()
         events.clone(),
         database.clone(),
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
     let working_hours = 0x8000_002A;
@@ -136,7 +136,7 @@ async fn builtin_config_handler_rejects_kill_date_exceeding_i64_range()
         events.clone(),
         database.clone(),
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -183,7 +183,7 @@ async fn builtin_config_handler_kill_date_set_then_clear_and_sleep_update()
         events.clone(),
         database.clone(),
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -290,7 +290,7 @@ async fn builtin_config_handler_memory_alloc() -> Result<(), Box<dyn std::error:
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -324,7 +324,7 @@ async fn builtin_config_handler_memory_execute() -> Result<(), Box<dyn std::erro
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -358,7 +358,7 @@ async fn builtin_config_handler_inject_spawn64() -> Result<(), Box<dyn std::erro
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -394,7 +394,7 @@ async fn builtin_config_handler_inject_spawn32() -> Result<(), Box<dyn std::erro
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -431,7 +431,7 @@ async fn builtin_config_handler_implant_spf_thread_start() -> Result<(), Box<dyn
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -469,7 +469,7 @@ async fn builtin_config_handler_implant_sleep_technique() -> Result<(), Box<dyn 
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -503,7 +503,7 @@ async fn builtin_config_handler_implant_coffee_veh() -> Result<(), Box<dyn std::
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -554,7 +554,7 @@ async fn builtin_config_handler_implant_coffee_threaded() -> Result<(), Box<dyn 
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -588,7 +588,7 @@ async fn builtin_config_handler_inject_technique() -> Result<(), Box<dyn std::er
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -622,7 +622,7 @@ async fn builtin_config_handler_inject_spoof_addr() -> Result<(), Box<dyn std::e
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -659,7 +659,7 @@ async fn builtin_config_handler_implant_verbose() -> Result<(), Box<dyn std::err
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -709,7 +709,7 @@ async fn builtin_config_handler_working_hours_disabled() -> Result<(), Box<dyn s
         events.clone(),
         database,
         sockets,
-        None,
+
     );
     let mut receiver = events.subscribe();
 
@@ -749,7 +749,7 @@ async fn builtin_config_handler_unknown_key_returns_error() -> Result<(), Box<dy
         events.clone(),
         database,
         sockets,
-        None,
+
     );
 
     let mut payload = Vec::new();

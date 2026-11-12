@@ -11,7 +11,7 @@ async fn pivot_connect_callback_registers_child_and_link() -> Result<(), Box<dyn
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let parent_id = 0x4546_4748;
     let parent_key = test_key(0x21);
     let parent_iv = test_iv(0x31);
@@ -59,7 +59,7 @@ async fn pivot_connect_callback_child_snapshot_preserves_listener_provenance()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let parent_id = 0xAABB_CCDD;
     let parent_key = test_key(0x11);
     let parent_iv = test_iv(0x22);
@@ -98,7 +98,7 @@ async fn pivot_list_callback_demon_id_is_zero_padded_on_left()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let agent_id = 0xAAAA_BBBB;
     let key = test_key(0x11);
     let iv = test_iv(0x22);
@@ -143,7 +143,7 @@ async fn pivot_list_callback_with_entries_broadcasts_formatted_table()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let agent_id = 0xAAAA_BBBB;
     let key = test_key(0x11);
     let iv = test_iv(0x22);
@@ -190,7 +190,7 @@ async fn pivot_list_callback_empty_broadcasts_no_pivots_message()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let agent_id = 0xCCCC_DDDD;
     let key = test_key(0x33);
     let iv = test_iv(0x44);
@@ -230,7 +230,7 @@ async fn pivot_disconnect_callback_success_marks_affected_and_broadcasts_info()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let parent_id = 0x9192_9394;
     let child_id = 0xA1A2_A3A4;
     let parent_key = test_key(0x91);
@@ -305,7 +305,7 @@ async fn pivot_disconnect_callback_success_no_link_emits_response_without_marks(
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
     let parent_id = 0xB1B2_B3B4;
     let child_id = 0xC1C2_C3C4;
     let parent_key = test_key(0xB1);
@@ -350,7 +350,7 @@ async fn pivot_command_callback_dispatches_inner_package_and_emits_mark_event()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, None);
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
 
     let parent_id = 0x1111_2222;
     let parent_key = test_key(0xAA);
@@ -570,7 +570,6 @@ async fn pivot_command_callback_happy_path_updates_last_call_in_and_dispatches()
         database: &database,
         sockets: &sockets,
         downloads: &downloads,
-        plugins: None,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         allow_legacy_ctr: true,
@@ -630,7 +629,6 @@ async fn dispatch_builtin_packages_with_command_output_emits_event()
         database: &database,
         sockets: &sockets,
         downloads: &downloads,
-        plugins: None,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         allow_legacy_ctr: true,

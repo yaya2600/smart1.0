@@ -20,7 +20,7 @@ async fn http_listener_pipeline_registers_agent_and_broadcasts_checkin()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
     let (port, guard) = common::available_port()?;
@@ -105,7 +105,7 @@ async fn http_listener_pipeline_rejects_plaintext_zero_key_init()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
     let agent_id = 0x1357_9BDF;
@@ -136,7 +136,7 @@ async fn http_listener_pipeline_rejects_callbacks_from_unregistered_agent()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
     let key: [u8; AGENT_KEY_LENGTH] = [
@@ -200,7 +200,7 @@ async fn http_listener_pipeline_attributes_real_ip_from_trusted_redirector()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
     let agent_id = 0xABCD_1234;
@@ -250,7 +250,7 @@ async fn http_listener_pipeline_ignores_real_ip_from_untrusted_redirector()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
     let agent_id = 0xABCD_5678;
@@ -300,7 +300,7 @@ async fn http_listener_pipeline_ignores_forwarded_for_when_not_behind_redirector
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
     let agent_id = 0xF0F0_A0D1_u32;
@@ -350,7 +350,7 @@ async fn http_listener_pipeline_ignores_forwarded_for_from_untrusted_peer()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
     let agent_id = 0xF0F0_B0D2_u32;
@@ -413,7 +413,7 @@ async fn http_listener_pipeline_reinit_updates_key_material()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
     let agent_id = 0xDEAD_C0DE;
@@ -484,7 +484,7 @@ async fn http_listener_rejects_malformed_and_truncated_bodies()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
 
@@ -578,7 +578,7 @@ async fn http_listener_rejects_oversized_body() -> Result<(), Box<dyn std::error
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
 
@@ -653,7 +653,7 @@ async fn http_listener_pipeline_reconnect_probe_after_registration()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
         .with_demon_allow_legacy_ctr(true);
     let (port, guard) = common::available_port()?;
     let key: [u8; AGENT_KEY_LENGTH] = [
@@ -734,7 +734,7 @@ async fn http_listener_pipeline_concurrent_multi_agent_init()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets, None)
+    let manager = ListenerManager::new(database, registry.clone(), events.clone(), sockets)
         .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
     let (port, guard) = common::available_port()?;

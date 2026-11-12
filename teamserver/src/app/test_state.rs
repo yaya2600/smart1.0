@@ -51,7 +51,7 @@ pub(crate) async fn build_test_state() -> TeamserverState {
         events: events.clone(),
         connections: OperatorConnectionManager::new(),
         agent_registry: agent_registry.clone(),
-        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone(), None)
+        listeners: ListenerManager::new(database, agent_registry, events, sockets.clone())
             .with_demon_allow_legacy_ctr(true),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
@@ -60,8 +60,6 @@ pub(crate) async fn build_test_state() -> TeamserverState {
         shutdown: ShutdownController::new(),
         service_bridge: None,
         started_at: Instant::now(),
-        plugins_loaded: 0,
-        plugins_failed: 0,
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: UploadSessionStore::new(),

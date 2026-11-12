@@ -152,7 +152,7 @@ async fn manager() -> Result<ListenerManager, ListenerManagerError> {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    Ok(ListenerManager::new(database, registry, events, sockets, None)
+    Ok(ListenerManager::new(database, registry, events, sockets)
         .with_demon_allow_legacy_ctr(true))
 }
 
@@ -528,7 +528,7 @@ async fn manager_with_secret(
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let manager =
-        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets, None)
+        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
             .with_demon_allow_legacy_ctr(true)
             .with_demon_init_secret(Some(secret));
     Ok((manager, registry, database, events))

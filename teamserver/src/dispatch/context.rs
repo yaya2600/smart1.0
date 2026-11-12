@@ -1,5 +1,5 @@
 use crate::{
-    AgentRegistry, Database, DemonInitSecretConfig, EventBus, PluginRuntime, SocketRelayManager,
+    AgentRegistry, Database, DemonInitSecretConfig, EventBus,SocketRelayManager,
 };
 
 use super::download::DownloadTracker;
@@ -20,7 +20,6 @@ pub(super) struct BuiltinDispatchContext<'a> {
     pub(super) database: &'a Database,
     pub(super) sockets: &'a SocketRelayManager,
     pub(super) downloads: &'a DownloadTracker,
-    pub(super) plugins: Option<&'a PluginRuntime>,
     /// Current pivot dispatch nesting depth — incremented each time a pivot
     /// command callback is recursively dispatched through a child agent.
     pub(super) pivot_dispatch_depth: usize,
@@ -47,7 +46,6 @@ pub(super) struct BuiltinHandlerDependencies {
     pub(super) database: Database,
     pub(super) sockets: SocketRelayManager,
     pub(super) downloads: DownloadTracker,
-    pub(super) plugins: Option<PluginRuntime>,
     /// Pivot dispatch nesting depth captured at handler-registration time.
     pub(super) pivot_dispatch_depth: usize,
     /// Configured maximum allowed pivot dispatch nesting depth.

@@ -472,7 +472,7 @@ mod tests {
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
         let listeners =
-            ListenerManager::new(database.clone(), registry, events.clone(), sockets, None)
+            ListenerManager::new(database.clone(), registry, events.clone(), sockets)
                 .with_demon_allow_legacy_ctr(true);
         let profile = Profile::parse(
             r#"

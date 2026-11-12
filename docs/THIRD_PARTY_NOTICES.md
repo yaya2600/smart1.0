@@ -82,8 +82,6 @@
   该命令只读取本地 `Cargo.toml` / `Cargo.lock`，不联网。
 - **没有内置 MCP SDK**：`/mcp` 端点（`teamserver/src/mcp/mod.rs:37-59`）与 `mcp-stdio` 桥都是自实现，
   只依赖已有的 HTTP / JSON 基础库，未引入第三方 MCP 框架。这条决定了供应链面很小。
-- `pyo3`（Python 插件宿主）为 MIT / Apache-2.0 双许可；它链接的 Python 解释器为 PSF-2.0。
-  构建版本由 `.cargo/config.toml` 的 `PYO3_PYTHON` 指定。
 - 本项目**不使用 GitHub Actions 或任何托管 CI**；构建、测试、lint 全部在本地 VM 执行。
   这条同时是供应链安全策略：没有 CI 令牌、没有第三方构建脚本执行权。
 

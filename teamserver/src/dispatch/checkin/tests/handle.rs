@@ -1,6 +1,6 @@
 use super::super::{CommandDispatchError, decode_working_hours, handle_checkin};
 use super::{make_checkin_payload, sample_agent, test_iv, test_key};
-use crate::{AgentRegistry, AuditQuery, Database, EventBus, query_audit_log};
+use crate::{AgentRegistry, Database, EventBus};
 
 /// Verify that `handle_checkin` preserves the original AES session key when
 /// the CHECKIN payload carries different key/IV material (replay-attack
@@ -23,7 +23,7 @@ async fn handle_checkin_rejects_key_rotation_and_preserves_original_session_key(
     // Build a CHECKIN payload with attacker-controlled key material.
     let payload = make_checkin_payload(agent_id, attacker_key, attacker_iv);
 
-    handle_checkin(&registry, &events, &database, None, agent_id, &payload).await?;
+    handle_checkin(&registry, &events, &database, agent_id, &payload).await?;
 
     // The agent's stored encryption must be the original, not the attacker's.
     let agent = registry.get(agent_id).await.ok_or("agent should still be registered")?;
@@ -59,7 +59,7 @@ async fn handle_checkin_accepts_same_key_without_triggering_rotation_guard()
 
     // CHECKIN with the same key — should update metadata without warnings.
     let payload = make_checkin_payload(agent_id, key, iv);
-    handle_checkin(&registry, &events, &database, None, agent_id, &payload).await?;
+    handle_checkin(&registry, &events, &database, agent_id, &payload).await?;
 
     let agent = registry.get(agent_id).await.ok_or("agent should still be registered")?;
 
@@ -88,7 +88,7 @@ async fn handle_checkin_empty_payload_updates_last_call_in_only()
     let original = sample_agent(agent_id, key, iv);
     registry.insert(original.clone()).await?;
 
-    handle_checkin(&registry, &events, &database, None, agent_id, &[]).await?;
+    handle_checkin(&registry, &events, &database, agent_id, &[]).await?;
 
     let agent = registry.get(agent_id).await.ok_or("agent should still exist")?;
     assert_eq!(agent.hostname, original.hostname, "hostname must not change on empty checkin");
@@ -115,7 +115,7 @@ async fn handle_checkin_truncated_payload_does_not_mutate_agent()
     registry.insert(original.clone()).await?;
 
     // 10 bytes — too short for the 48-byte metadata prefix.
-    let result = handle_checkin(&registry, &events, &database, None, agent_id, &[0x42; 10]).await;
+    let result = handle_checkin(&registry, &events, &database, agent_id, &[0x42; 10]).await;
     assert!(result.is_err(), "truncated payload must be rejected");
 
     let agent = registry.get(agent_id).await.ok_or("agent should still exist")?;
@@ -150,7 +150,7 @@ async fn handle_checkin_valid_payload_updates_all_metadata_and_broadcasts_alive(
     registry.insert(original.clone()).await?;
 
     let payload = make_checkin_payload(agent_id, key, iv);
-    handle_checkin(&registry, &events, &database, None, agent_id, &payload).await?;
+    handle_checkin(&registry, &events, &database, agent_id, &payload).await?;
 
     let agent = registry.get(agent_id).await.ok_or("agent should exist")?;
 
@@ -214,7 +214,7 @@ async fn handle_checkin_weak_aes_key_rejects_and_does_not_mutate()
     // Build payload with all-zero key (weak).
     let weak_key = [0u8; AGENT_KEY_LENGTH];
     let payload = make_checkin_payload(agent_id, weak_key, good_iv);
-    let result = handle_checkin(&registry, &events, &database, None, agent_id, &payload).await;
+    let result = handle_checkin(&registry, &events, &database, agent_id, &payload).await;
 
     assert!(result.is_err(), "weak AES key must be rejected");
     match result.expect_err("expected Err") {
@@ -255,7 +255,7 @@ async fn handle_checkin_weak_aes_iv_rejects_and_does_not_mutate()
     // Build payload with all-zero IV (weak).
     let weak_iv = [0u8; AGENT_IV_LENGTH];
     let payload = make_checkin_payload(agent_id, good_key, weak_iv);
-    let result = handle_checkin(&registry, &events, &database, None, agent_id, &payload).await;
+    let result = handle_checkin(&registry, &events, &database, agent_id, &payload).await;
 
     assert!(result.is_err(), "weak AES IV must be rejected");
     match result.expect_err("expected Err") {
@@ -291,7 +291,7 @@ async fn handle_checkin_empty_payload_still_broadcasts_alive()
 
     registry.insert(sample_agent(agent_id, key, iv)).await?;
 
-    handle_checkin(&registry, &events, &database, None, agent_id, &[]).await?;
+    handle_checkin(&registry, &events, &database, agent_id, &[]).await?;
 
     let event = rx.recv().await.ok_or("should have received a broadcast")?;
     match event {
@@ -301,110 +301,6 @@ async fn handle_checkin_empty_payload_still_broadcasts_alive()
         }
         other => panic!("expected AgentUpdate, got: {other:?}"),
     }
-
-    Ok(())
-}
-
-// -- plugin branch (emit_agent_checkin) tests --
-
-/// Happy path: `handle_checkin` with `plugins = Some(stub_succeeding)` still
-/// returns `Ok(None)` and completes without error.
-#[tokio::test]
-async fn handle_checkin_with_succeeding_plugin_runtime_returns_ok()
--> Result<(), Box<dyn std::error::Error>> {
-    use crate::{PluginRuntime, SocketRelayManager};
-
-    let key = test_key(0xAA);
-    let iv = test_iv(0xBB);
-    let agent_id = 0xDEAD_0020;
-
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-
-    registry.insert(sample_agent(agent_id, key, iv)).await?;
-
-    let runtime =
-        PluginRuntime::stub_succeeding(database.clone(), registry.clone(), events.clone(), sockets);
-
-    let result =
-        handle_checkin(&registry, &events, &database, Some(&runtime), agent_id, &[]).await?;
-    assert_eq!(result, None, "handle_checkin must return Ok(None) with succeeding plugins");
-
-    Ok(())
-}
-
-/// Error path: `handle_checkin` with `plugins = Some(stub_failing)` still
-/// returns `Ok(None)` — plugin errors are non-fatal.
-#[tokio::test]
-async fn handle_checkin_with_failing_plugin_runtime_returns_ok()
--> Result<(), Box<dyn std::error::Error>> {
-    use crate::{PluginRuntime, SocketRelayManager};
-
-    let key = test_key(0xAA);
-    let iv = test_iv(0xBB);
-    let agent_id = 0xDEAD_0021;
-
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-
-    registry.insert(sample_agent(agent_id, key, iv)).await?;
-
-    let runtime =
-        PluginRuntime::stub_failing(database.clone(), registry.clone(), events.clone(), sockets);
-
-    let result =
-        handle_checkin(&registry, &events, &database, Some(&runtime), agent_id, &[]).await?;
-    assert_eq!(result, None, "handle_checkin must return Ok(None) even when plugin emit fails");
-
-    Ok(())
-}
-
-/// The audit entry for `agent.checkin` must still be written when the plugin
-/// emit fails — the spawned audit task is independent of the plugin branch.
-#[tokio::test]
-async fn handle_checkin_audit_entry_written_despite_plugin_failure()
--> Result<(), Box<dyn std::error::Error>> {
-    use crate::{PluginRuntime, SocketRelayManager};
-
-    let key = test_key(0xAA);
-    let iv = test_iv(0xBB);
-    let agent_id = 0xDEAD_0022;
-
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-
-    registry.insert(sample_agent(agent_id, key, iv)).await?;
-
-    let runtime =
-        PluginRuntime::stub_failing(database.clone(), registry.clone(), events.clone(), sockets);
-
-    handle_checkin(&registry, &events, &database, Some(&runtime), agent_id, &[]).await?;
-
-    // The audit write is spawned as a background task — yield to let it complete.
-    tokio::task::yield_now().await;
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery {
-            action: Some("agent.checkin".to_owned()),
-            target_id: Some(format!("{agent_id:08X}")),
-            ..Default::default()
-        },
-    )
-    .await?;
-
-    assert!(
-        !page.items.is_empty(),
-        "agent.checkin audit entry must be written even when plugin emit fails"
-    );
-    assert_eq!(page.items[0].action, "agent.checkin");
 
     Ok(())
 }
@@ -433,7 +329,7 @@ async fn handle_checkin_non_seq_protected_agent_metadata_updated_with_warning()
 
     let payload = make_checkin_payload(agent_id, key, iv);
     // Must succeed (warning is emitted but does not block the update).
-    handle_checkin(&registry, &events, &database, None, agent_id, &payload).await?;
+    handle_checkin(&registry, &events, &database, agent_id, &payload).await?;
 
     let agent = registry.get(agent_id).await.ok_or("agent should still exist")?;
     // Metadata must have been updated despite the replay-warning path.
@@ -466,7 +362,7 @@ async fn handle_checkin_seq_protected_agent_metadata_updated_without_replay_warn
 
     let payload = make_checkin_payload(agent_id, key, iv);
     // Must succeed without emitting the replay warning.
-    handle_checkin(&registry, &events, &database, None, agent_id, &payload).await?;
+    handle_checkin(&registry, &events, &database, agent_id, &payload).await?;
 
     let agent = registry.get(agent_id).await.ok_or("agent should still exist")?;
     assert_eq!(agent.hostname, "wkstn-02", "hostname must be updated for seq-protected agent");

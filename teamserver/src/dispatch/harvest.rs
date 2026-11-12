@@ -4,9 +4,8 @@ use red_cell_common::demon::DemonCommand;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tracing::warn;
 
-use crate::{AgentRegistry, Database, EventBus, LootRecord, PluginRuntime};
+use crate::{AgentRegistry, Database, EventBus, LootRecord,};
 
 use super::{
     CallbackParser, CommandDispatchError, agent_response_event_with_extra, insert_loot_record,
@@ -31,7 +30,6 @@ pub(super) async fn handle_harvest_callback(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,
-    plugins: Option<&PluginRuntime>,
     agent_id: u32,
     request_id: u32,
     payload: &[u8],
@@ -82,15 +80,6 @@ pub(super) async fn handle_harvest_callback(
 
         events.broadcast(loot_new_event(&record, cmd_id, request_id, &context)?);
 
-        if let Some(plugins) = plugins {
-            if let Err(error) = plugins.emit_loot_captured(&record).await {
-                warn!(
-                    agent_id = format_args!("{agent_id:08X}"),
-                    %error,
-                    "failed to emit python loot_captured event for harvest entry"
-                );
-            }
-        }
 
         stored += 1;
     }
@@ -214,7 +203,7 @@ mod tests {
             b"-----BEGIN OPENSSH PRIVATE KEY-----\ndata\n-----END OPENSSH PRIVATE KEY-----",
         )]);
 
-        handle_harvest_callback(&registry, &db, &events, None, AGENT_ID, REQUEST_ID, &payload)
+        handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("handler must succeed");
 
@@ -255,7 +244,7 @@ mod tests {
             ("credentials", "/root/.aws/credentials", creds_data),
         ]);
 
-        handle_harvest_callback(&registry, &db, &events, None, AGENT_ID, REQUEST_ID, &payload)
+        handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("handler must succeed");
 
@@ -282,7 +271,7 @@ mod tests {
 
         let payload = make_payload(&[]);
 
-        handle_harvest_callback(&registry, &db, &events, None, AGENT_ID, REQUEST_ID, &payload)
+        handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("handler must succeed");
 
@@ -308,7 +297,7 @@ mod tests {
             ("shadow", "/etc/shadow", b"root:x:0:0:root:/root:/bin/bash"),
         ]);
 
-        handle_harvest_callback(&registry, &db, &events, None, AGENT_ID, REQUEST_ID, &payload)
+        handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("handler must succeed");
 
@@ -338,7 +327,7 @@ mod tests {
 
         // Less than 4 bytes — cannot read entry_count.
         let result =
-            handle_harvest_callback(&registry, &db, &events, None, AGENT_ID, REQUEST_ID, &[1, 2])
+            handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &[1, 2])
                 .await;
         assert!(result.is_err());
     }

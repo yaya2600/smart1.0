@@ -84,8 +84,6 @@ pub(super) struct ApiInfoResponse {
             super::health::HealthResponse,
             super::health::HealthAgentCounts,
             super::health::HealthListenerCounts,
-            super::health::HealthPluginCounts,
-            super::health::HealthPluginEntry,
             super::health::HealthFailedSubsystem,
             super::health::HealthSubsystemError,
             super::payload::WebhookStats,

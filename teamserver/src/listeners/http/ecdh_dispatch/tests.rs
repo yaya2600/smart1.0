@@ -1162,7 +1162,7 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
         events.clone(),
         db,
         sockets,
-        None,
+
     );
 
     // 明文只有 8 字节 seq_num 前缀 —— 正是 agent 无待回传结果时的真实轮询包。

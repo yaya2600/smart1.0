@@ -1,7 +1,7 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BuiltinHandlerDependencies, CommandDispatcher, EventBus, PluginRuntime,
+    AgentRegistry, BuiltinHandlerDependencies, CommandDispatcher, EventBus,
     SocketRelayManager, checkin, output, process,
 };
 use crate::Database;
@@ -25,7 +25,6 @@ impl CommandDispatcher {
             database,
             sockets,
             downloads,
-            plugins,
             pivot_dispatch_depth,
             max_pivot_chain_depth,
             allow_legacy_ctr,
@@ -36,7 +35,6 @@ impl CommandDispatcher {
             registry.clone(),
             events.clone(),
             database.clone(),
-            plugins.clone(),
             sockets.clone(),
             include_get_job,
         );
@@ -45,14 +43,12 @@ impl CommandDispatcher {
             registry.clone(),
             events.clone(),
             database.clone(),
-            plugins.clone(),
             downloads.clone(),
         );
         self.register_io_handlers(
             registry,
             events,
             database,
-            plugins,
             downloads,
             sockets,
             pivot_dispatch_depth,
@@ -69,7 +65,6 @@ impl CommandDispatcher {
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
-        plugins: Option<PluginRuntime>,
         sockets: SocketRelayManager,
         include_get_job: bool,
     ) {
@@ -96,20 +91,17 @@ impl CommandDispatcher {
         let checkin_registry = registry.clone();
         let checkin_events = events.clone();
         let checkin_database = database.clone();
-        let checkin_plugins = plugins.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandCheckin),
             move |agent_id, _, payload| {
                 let registry = checkin_registry.clone();
                 let events = checkin_events.clone();
                 let database = checkin_database.clone();
-                let plugins = checkin_plugins.clone();
                 Box::pin(async move {
                     checkin::handle_checkin(
                         &registry,
                         &events,
                         &database,
-                        plugins.as_ref(),
                         agent_id,
                         &payload,
                     )
@@ -167,20 +159,17 @@ impl CommandDispatcher {
         let exit_registry = registry.clone();
         let exit_sockets = sockets.clone();
         let exit_events = events.clone();
-        let exit_plugins = plugins.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandExit),
             move |agent_id, request_id, payload| {
                 let registry = exit_registry.clone();
                 let sockets = exit_sockets.clone();
                 let events = exit_events.clone();
-                let plugins = exit_plugins.clone();
                 Box::pin(async move {
                     output::handle_exit_callback(
                         &registry,
                         &sockets,
                         &events,
-                        plugins.as_ref(),
                         agent_id,
                         request_id,
                         &payload,
@@ -193,20 +182,17 @@ impl CommandDispatcher {
         let kill_date_registry = registry.clone();
         let kill_date_sockets = sockets.clone();
         let kill_date_events = events.clone();
-        let kill_date_plugins = plugins.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandKillDate),
             move |agent_id, request_id, payload| {
                 let registry = kill_date_registry.clone();
                 let sockets = kill_date_sockets.clone();
                 let events = kill_date_events.clone();
-                let plugins = kill_date_plugins.clone();
                 Box::pin(async move {
                     output::handle_kill_date_callback(
                         &registry,
                         &sockets,
                         &events,
-                        plugins.as_ref(),
                         agent_id,
                         request_id,
                         &payload,
