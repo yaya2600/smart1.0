@@ -62,7 +62,10 @@ pub(super) struct ApiInfoResponse {
         super::payload::get_payload_job,
         super::payload::download_payload,
         super::payload::flush_payload_cache,
-        super::agents::debug::get_agent_packet_ring
+        super::agents::debug::get_agent_packet_ring,
+        super::screen::get_screen_meta,
+        super::screen::get_screen_frame,
+        super::screen::request_screen_keyframe
     ),
     components(
         schemas(
@@ -119,7 +122,11 @@ pub(super) struct ApiInfoResponse {
             red_cell_common::HttpListenerProxyConfig,
             super::listeners::TlsCertReloadRequest,
             super::agents::debug::PacketRingFrame,
-            super::agents::debug::PacketRingResponse
+            super::agents::debug::PacketRingResponse,
+            super::screen::ScreenMetaResponse,
+            super::screen::ScreenStatsBody,
+            super::screen::KeyframeRequestBody,
+            super::screen::KeyframeRequestResponse
         )
     ),
     tags(
@@ -130,7 +137,8 @@ pub(super) struct ApiInfoResponse {
         (name = "loot", description = "Captured loot listing and download endpoints"),
         (name = "listeners", description = "Listener lifecycle management endpoints"),
         (name = "payloads", description = "Payload build and download endpoints"),
-        (name = "payload_cache", description = "Payload build artifact cache management")
+        (name = "payload_cache", description = "Payload build artifact cache management"),
+        (name = "screen", description = "屏幕帧快照拉取端点（单机拉取式，无推流）")
     )
 )]
 pub(super) struct ApiDoc;

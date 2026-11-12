@@ -6,6 +6,7 @@
 //! - [`health`] — Health-check endpoint and response types
 //! - [`docs`] — OpenAPI / Swagger documentation setup
 //! - [`session`] — Session WebSocket dispatch (NDJSON → REST bridge)
+//! - [`screen`] — 屏幕帧快照拉取端（meta / frame / keyframe）
 
 pub mod agents;
 pub mod ai;
@@ -18,6 +19,7 @@ pub mod listeners;
 pub mod loot;
 pub mod payload;
 mod profile;
+mod screen;
 mod server_logs;
 pub(crate) mod session;
 pub mod transfers;
@@ -122,6 +124,9 @@ pub fn api_routes(_api: ApiRuntime) -> Router<TeamserverState> {
         .route("/debug/corpus-keys", get(debug::get_corpus_keys))
         .route("/health", get(health::get_health))
         .route("/profile", get(profile::get_profile))
+        .route("/screen/{id}/meta", get(screen::get_screen_meta))
+        .route("/screen/{id}/frame", get(screen::get_screen_frame))
+        .route("/screen/{id}/keyframe", post(screen::request_screen_keyframe))
         .route("/metrics", get(crate::metrics::get_metrics))
         .layer(DefaultBodyLimit::max(MAX_AGENT_MESSAGE_LEN));
 
