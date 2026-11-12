@@ -14,9 +14,7 @@ import { Files } from "./pages/Files";
 import { Screen } from "./pages/Screen";
 import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
-import { Operators } from "./pages/Operators";
 import { Credentials } from "./pages/Credentials";
-import { Audit } from "./pages/Audit";
 import { AiChat } from "./pages/AiChat";
 import { Knowledge } from "./pages/Knowledge";
 import { Settings } from "./pages/Settings";
@@ -44,15 +42,13 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 侧边导航路由键 → HashRouter 路径 的映射（10 个主导航 + 2 个底部项）。 */
+/** 侧边导航路由键 → HashRouter 路径 的映射（8 个主导航 + 2 个底部项）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
   listener: "/listeners",
   payload: "/payloads",
   credential: "/credentials",
   graph: "/graph",
-  operator: "/operators",
-  audit: "/audit",
   aiChat: "/ai-chat",
   knowledge: "/knowledge",
   scripts: "/scripts",
@@ -346,8 +342,6 @@ function AppShell() {
               <Route path="/payloads" element={<Payloads />} />
               <Route path="/credentials" element={<Credentials />} />
               <Route path="/graph" element={<Graph />} />
-              <Route path="/operators" element={<Operators />} />
-              <Route path="/audit" element={<Audit />} />
               {/* AI 对话：自然语言驱动 teamserver 自带 AI，危险动作在此确认 */}
               <Route path="/ai-chat" element={<AiChat />} />
               {/* 知识库：会话蒸馏候选经人工确认后入库的长期经验 */}

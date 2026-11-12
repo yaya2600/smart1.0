@@ -1,8 +1,7 @@
-// 关于页：展示版本、连接端点、服务端运行概况与管理员可见的 profile 摘要。
+// 关于页：展示版本、连接端点、服务端运行概况与 profile 摘要。
 //
-// 关键约束（见 lib/profileTypes.ts）：
-// `GET /api/v1/profile` 只允许 Admin 角色的 API Key 访问，而且每次调用都会写一条
-// `profile.show` 审计记录。因此本页只在挂载时请求一次，不轮询、不提供刷新按钮。
+// profile 是只读快照（见 lib/profileTypes.ts）：本页只在挂载时请求一次，
+// 不轮询、不提供刷新按钮，避免无意义的重复往返。
 import { useEffect, useState } from "react";
 import { IconInfo, IconShield, IconWarning } from "../components/icons";
 import { apiGetJson, type ServerConnection } from "../lib/apiClient";
@@ -15,12 +14,12 @@ import type { ServerStatus } from "../lib/useServerStatus";
 /** teamserver 的 profile 只读接口路径。 */
 const PROFILE_PATH = "/api/v1/profile";
 
-/** 管理员区块的加载状态：ready 之外的状态都不会渲染 profile 明细。 */
-type AdminState = "loading" | "ready" | "forbidden" | "error";
+/** profile 区块的加载状态：只有 ready 才渲染明细。 */
+type ProfileState = "loading" | "ready" | "error";
 
 /**
  * 进行中的 profile 请求：StrictMode 在开发环境会把 effect 执行两次，
- * 若不做去重，一次进入页面就会写两条审计记录。只在请求未结束时复用。
+ * 去重后同一地址只发一次请求。只在请求未结束时复用。
  */
 let inFlightProfile: { url: string; promise: Promise<ApiProfileResponse> } | null = null;
 
@@ -74,8 +73,8 @@ function onlineNumber(connected: boolean, value: number): string {
 export function About({ status, connection }: AboutProps) {
   // profile 正文；null 表示尚未拿到或无权查看
   const [profile, setProfile] = useState<ApiProfileResponse | null>(null);
-  // 管理员区块状态；403 时整块隐藏
-  const [adminState, setAdminState] = useState<AdminState>("loading");
+  // profile 区块状态
+  const [profileState, setProfileState] = useState<ProfileState>("loading");
   // 非 403 的读取失败原因
   const [profileError, setProfileError] = useState<string | null>(null);
 
@@ -84,24 +83,18 @@ export function About({ status, connection }: AboutProps) {
     let cancelled = false;
     setProfile(null);
     setProfileError(null);
-    setAdminState("loading");
+    setProfileState("loading");
 
     requestProfileOnce(connection.baseUrl).then(
       (data) => {
         if (cancelled) return;
         setProfile(data);
-        setAdminState("ready");
+        setProfileState("ready");
       },
       (error: unknown) => {
         if (cancelled) return;
         const detail = parseHttpError(error);
-        // 403 = 当前 API Key 不是管理员：按需求静默隐藏管理员区块，
-        // 不把「无权查看」渲染成错误，避免误导成连接故障。
-        if (detail.status === 403) {
-          setAdminState("forbidden");
-          return;
-        }
-        setAdminState("error");
+        setProfileState("error");
         setProfileError(httpStatusMessage(detail.status) ?? detail.message);
       },
     );
@@ -194,12 +187,6 @@ export function About({ status, connection }: AboutProps) {
                   {onlineNumber(online, status.listenersRunning)} / {onlineNumber(online, status.listenersTotal)}
                 </dd>
               </div>
-              <div>
-                <dt>操作员（在线 / 总数）</dt>
-                <dd className="mono">
-                  {onlineNumber(online, status.operatorsOnline)} / {onlineNumber(online, status.operatorsTotal)}
-                </dd>
-              </div>
             </dl>
 
             {/* 最近一次健康探测失败原因：与设置页保持同样的红色提示样式 */}
@@ -210,75 +197,47 @@ export function About({ status, connection }: AboutProps) {
             ) : null}
           </section>
 
-          {/* 右卡：仅管理员 API Key 可见；403 时整卡不渲染 */}
-          {adminState !== "forbidden" ? (
-            <section className="settings-card">
-              <div className="settings-card-head">
-                <h3>Teamserver 配置</h3>
-                <p>
-                  profile 只读一次；该接口会写 profile.show 审计，因此本页没有刷新按钮。
-                </p>
-              </div>
+          {/* 右卡：profile 摘要 */}
+          <section className="settings-card">
+            <div className="settings-card-head">
+              <h3>Teamserver 配置</h3>
+              <p>只读快照，只在进入本页时读取一次，没有刷新按钮。</p>
+            </div>
 
-              {adminState === "loading" ? <p className="form-note">正在读取 profile…</p> : null}
+            {profileState === "loading" ? <p className="form-note">正在读取 profile…</p> : null}
 
-              {adminState === "error" && profileError ? (
-                <p className="settings-error" title={profileError}>
-                  {profileError}
-                </p>
-              ) : null}
+            {profileState === "error" && profileError ? (
+              <p className="settings-error" title={profileError}>
+                {profileError}
+              </p>
+            ) : null}
 
-              {adminState === "ready" && profile ? (
-                <dl className="settings-facts">
-                  <div>
-                    <dt>profile 路径</dt>
-                    <dd className="mono">{profile.path}</dd>
-                  </div>
-                  <div>
-                    <dt>绑定地址</dt>
-                    <dd className="mono">
-                      {profile.host}:{profile.port}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>请求限流</dt>
-                    <dd className="mono">
-                      {profile.api_rate_limit_per_minute === null
-                        ? "未配置"
-                        : `${profile.api_rate_limit_per_minute} 次/分钟`}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>操作员 / API Key</dt>
-                    <dd className="mono">
-                      {profile.operators.length} / {profile.api_keys.length}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Webhook</dt>
-                    <dd>
-                      {profile.webhook === null
-                        ? "未配置"
-                        : profile.webhook.discord_configured
-                          ? "Discord 已配置"
-                          : "Discord 未配置"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>默认睡眠 / 抖动</dt>
-                    <dd className="mono">
-                      {profile.demon.sleep === null ? "未配置" : `${profile.demon.sleep} 秒`} /{" "}
-                      {profile.demon.jitter === null ? "未配置" : `${profile.demon.jitter}%`}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>监听器配置</dt>
-                    <dd className="mono">HTTP {profile.listeners.http.length}</dd>
-                  </div>
-                </dl>
-              ) : null}
-            </section>
-          ) : null}
+            {profileState === "ready" && profile ? (
+              <dl className="settings-facts">
+                <div>
+                  <dt>profile 路径</dt>
+                  <dd className="mono">{profile.path}</dd>
+                </div>
+                <div>
+                  <dt>绑定地址</dt>
+                  <dd className="mono">
+                    {profile.host}:{profile.port}
+                  </dd>
+                </div>
+                <div>
+                  <dt>默认睡眠 / 抖动</dt>
+                  <dd className="mono">
+                    {profile.demon.sleep === null ? "未配置" : `${profile.demon.sleep} 秒`} /{" "}
+                    {profile.demon.jitter === null ? "未配置" : `${profile.demon.jitter}%`}
+                  </dd>
+                </div>
+                <div>
+                  <dt>监听器配置</dt>
+                  <dd className="mono">HTTP {profile.listeners.http.length}</dd>
+                </div>
+              </dl>
+            ) : null}
+          </section>
 
           {/* 子系统告警与不健康插件：只有存在问题时才占一整行 */}
           {hasAlerts ? (
@@ -306,7 +265,7 @@ export function About({ status, connection }: AboutProps) {
       </div>
 
       <footer className="panel-foot">
-        <span>关于页只读取一次 profile，避免产生多余的审计记录。</span>
+        <span>关于页只读取一次 profile，不做重复请求。</span>
         <span className="foot-meta">
           <span>{APP_DISPLAY_VERSION}</span>
           <span className="foot-sep" aria-hidden="true" />

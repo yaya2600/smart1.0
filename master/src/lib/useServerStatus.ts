@@ -1,16 +1,15 @@
-//! 服务端运行状态数据源：汇总 teamserver 的三个只读接口，
+//! 服务端运行状态数据源：读取 teamserver 的健康检查接口，
 //! 给侧栏信息卡、导航徽章与底部状态栏提供真实数字。
 //!
 //! 行为约定：
 //! - 首次挂载立即探测一次，之后按 REFRESH_INTERVAL_MS 周期刷新；
 //! - `/api/v1/health` 是连接判定的唯一依据：成功即「已连接」，失败即「未连接」；
-//! - `/api/v1/listeners`、`/api/v1/operators` 失败不影响连接判定，只保留上一次成功值；
 //! - 页面隐藏时暂停轮询，回到前台立即补一次，避免后台无谓请求。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGetJson, withTimeout } from "./apiClient";
 import type { ApiHealth, ApiSubsystemError } from "./sessionMapper";
 
-/** 轮询间隔，单位毫秒。取 8000：三个接口合计约 22 次/分钟，远低于 profile 的 120 次/分钟限流。 */
+/** 轮询间隔，单位毫秒。取 8000：单接口约 8 次/分钟，开销可忽略。 */
 const REFRESH_INTERVAL_MS = 8_000;
 
 /** 单次请求超时，单位毫秒。与 Rust 侧 10 秒上限留出余量。 */
@@ -29,21 +28,6 @@ const OFFLINE_AFTER_FAILURES = 2;
 /** 健康检查路径：连接判定与 agent/监听器计数的主来源。 */
 const HEALTH_PATH = "/api/v1/health";
 
-/** 操作员列表路径：用于操作人员徽章与在线人数。 */
-const OPERATORS_PATH = "/api/v1/operators";
-
-/** `GET /api/v1/operators` 的单条记录。 */
-export interface ApiOperatorInfo {
-  /** 登录名 */
-  username: string;
-  /** 角色：Admin / Analyst 等 */
-  role: string;
-  /** 当前是否在线 */
-  online: boolean;
-  /** 最近一次在线时刻（ISO 8601）；从未在线为 null */
-  last_seen: string | null;
-}
-
 /** 界面直接消费的服务端状态快照。 */
 export interface ServerStatus {
   /** 连接状态：null=尚未探测，true=健康检查成功，false=最近一次探测失败 */
@@ -58,10 +42,6 @@ export interface ServerStatus {
   listenersRunning: number;
   /** 监听器总数（运行 + 停止） */
   listenersTotal: number;
-  /** 配置的操作员总数 */
-  operatorsTotal: number;
-  /** 当前在线的操作员数 */
-  operatorsOnline: number;
   /** teamserver 运行时长，单位秒 */
   uptimeSecs: number;
   /** 数据库健康状态文案，正常为 ok */
@@ -97,8 +77,6 @@ const INITIAL_STATUS: ServerStatus = {
   agentsTotal: 0,
   listenersRunning: 0,
   listenersTotal: 0,
-  operatorsTotal: 0,
-  operatorsOnline: 0,
   uptimeSecs: 0,
   database: "",
   healthStatus: "",
@@ -151,21 +129,7 @@ export function useServerStatus(): ServerStatusHandle {
       }));
 
       // 监听器总数/运行数已由 /health 的 listeners.running + stopped 给出，
-      // 这里不再重复请求 /listeners：每轮少一次往返，轮询压力降三分之一。
-      // 操作员列表仍要单独拉，因为 /health 只暴露在线连接数、没有账号总数。
-      const operatorResult = await Promise.allSettled([
-        withTimeout(apiGetJson<ApiOperatorInfo[]>(OPERATORS_PATH), REQUEST_TIMEOUT_MS),
-      ]);
-      if (!mountedRef.current) return;
-      setStatus((prev) => {
-        const next = { ...prev };
-        const result = operatorResult[0];
-        if (result.status === "fulfilled") {
-          next.operatorsTotal = result.value.length;
-          next.operatorsOnline = result.value.filter((item) => item.online).length;
-        }
-        return next;
-      });
+      // 这里不再重复请求 /listeners：每轮少一次往返。
     } catch (err) {
       if (!mountedRef.current) return;
       failureStreakRef.current += 1;

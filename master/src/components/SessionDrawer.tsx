@@ -1,27 +1,12 @@
 // 会话详情抽屉：点击列表行后从右侧滑出。
 // 逐段对照 pic/index.html 原型 overlay.drawer-overlay（原型 body 第 335-408 行）复刻。
-// 四段内容：连接信息 / 会话操作 / 最近活动 / 危险操作。
+// 三段内容：连接信息 / 会话操作 / 危险操作。
 //
 // 所有数据都来自 teamserver：
-// - 最近活动：GET /api/v1/audit?agent_id=...
 // - 文件浏览、进程列表：下发真实 agent 任务并轮询输出
 // - 结束会话：DELETE /api/v1/agents/{id}
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import type { AuditRecord } from "../lib/auditTypes";
-import {
-  auditActionLabel,
-  auditActorRole,
-  auditOccurredAgo,
-  auditOccurredAt,
-  auditParameterSummary,
-} from "../lib/auditFormat";
-import {
-  AUDIT_PAGE_SIZE,
-  describeAgentTaskError,
-  fetchAgentAudit,
-  killAgent,
-} from "../lib/sessionActions";
+import { describeAgentTaskError, killAgent } from "../lib/sessionActions";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { supportsScreenStream } from "../lib/screenCapability";
 import {
@@ -89,15 +74,6 @@ export function SessionDrawer({
   // 开机自启命令下发是否进行中
   const [persisting, setPersisting] = useState(false);
 
-  // 最近活动：null=尚未返回，[]=确实没有记录
-  const [activity, setActivity] = useState<AuditRecord[] | null>(null);
-  // 最近活动读取失败文案
-  const [activityError, setActivityError] = useState<string | null>(null);
-  // 最近活动是否正在读取
-  const [activityLoading, setActivityLoading] = useState(false);
-  // 最近活动重试计数：递增一次就重新请求
-  const [activityReload, setActivityReload] = useState(0);
-
   // 当前 agent 的短 id；row 为 null 时为空串
   const agentId = row?.id ?? "";
 
@@ -113,30 +89,6 @@ export function SessionDrawer({
     setUninstalling(false);
     setPersisting(false);
   }, [agentId]);
-
-  // 读取该 agent 的真实审计记录；卸载或切换 agent 后丢弃迟到响应
-  useEffect(() => {
-    if (!agentId) return;
-    let cancelled = false;
-    setActivityLoading(true);
-    setActivityError(null);
-    setActivity(null);
-
-    void fetchAgentAudit(agentId, AUDIT_PAGE_SIZE)
-      .then((page) => {
-        if (!cancelled) setActivity(page.items);
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setActivityError(describeAgentTaskError(reason));
-      })
-      .finally(() => {
-        if (!cancelled) setActivityLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [agentId, activityReload]);
 
   // Esc 关闭抽屉；有子弹窗时让子弹窗自己处理，避免一次 Esc 关掉两层
   useEffect(() => {
@@ -340,55 +292,6 @@ export function SessionDrawer({
             {!isActive ? (
               <p className="action-note">会话休眠中，文件与进程操作需等待 Agent 下次回连。</p>
             ) : null}
-          </section>
-
-          {/* 最近活动：真实审计记录，按发生时间从新到旧 */}
-          <section className="drawer-section">
-            <h3>最近活动</h3>
-            {activityLoading ? (
-              <div className="activity-state" role="status">正在读取最近活动…</div>
-            ) : activityError ? (
-              <div className="activity-state is-error" role="alert">
-                <span>{activityError}</span>
-                <button
-                  type="button"
-                  className="btn btn-soft"
-                  onClick={() => setActivityReload((value) => value + 1)}
-                >
-                  重试
-                </button>
-              </div>
-            ) : activity && activity.length === 0 ? (
-              <div className="activity-state">暂无活动记录</div>
-            ) : (
-              <ul className="activity-list">
-                {(activity ?? []).map((record) => (
-                  <li key={record.id}>
-                    <span
-                      className={
-                        record.result_status === "success"
-                          ? "act-dot is-success"
-                          : "act-dot is-failure"
-                      }
-                      aria-hidden="true"
-                    />
-                    <span className="act-time" title={auditOccurredAt(record)}>
-                      {auditOccurredAgo(record)}
-                    </span>
-                    <span className="act-text">
-                      {auditActionLabel(record.action)}
-                      <span className="act-meta">
-                        {auditActorRole(record.actor)} · {auditParameterSummary(record.parameters)}
-                        {record.result_status === "failure" ? " · 失败" : ""}
-                      </span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <Link className="activity-more" to="/audit" onClick={onClose}>
-              查看全部活动 →
-            </Link>
           </section>
 
           {/* 危险操作 */}

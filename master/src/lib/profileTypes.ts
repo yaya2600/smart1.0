@@ -1,26 +1,8 @@
 // 关于页使用的 profile 接口类型。
 //
-// 对应 teamserver `GET /api/v1/profile`（证据：teamserver/src/api/profile.rs:93-104）。
-// 该接口只允许 Admin 角色的 API Key 访问，且每次调用都会写一条 `profile.show`
-// 审计记录，因此前端只在进入关于页时请求一次，绝不轮询。
-
-/** 脱敏后的操作员条目：不含密码。 */
-export interface ApiProfileOperator {
-  /** 登录名 */
-  name: string;
-  /** 角色：Admin / Operator / Analyst */
-  role: string;
-  /** 是否配置了密码 */
-  has_password: boolean;
-}
-
-/** 脱敏后的 API Key 条目：不含密钥正文。 */
-export interface ApiProfileApiKey {
-  /** 密钥标识名 */
-  name: string;
-  /** 该密钥的角色 */
-  role: string;
-}
+// 对应 teamserver `GET /api/v1/profile`（证据：teamserver/src/api/profile.rs:42-48）。
+// 单用户模式下没有 RBAC：身份固定为本地管理员，接口不再返回操作员、API Key
+// 与 Webhook 字段。本页只在进入关于页时请求一次，绝不轮询。
 
 /** profile 中的 HTTP/HTTPS 监听器摘要。 */
 export interface ApiProfileHttpListener {
@@ -52,11 +34,6 @@ export interface ApiProfileDemon {
   sleep_technique: string | null;
 }
 
-/** Webhook 配置状态，只暴露是否配置，不含地址。 */
-export interface ApiProfileWebhook {
-  discord_configured: boolean;
-}
-
 /** `GET /api/v1/profile` 的响应。 */
 export interface ApiProfileResponse {
   /** 当前生效的 profile 文件路径 */
@@ -65,12 +42,6 @@ export interface ApiProfileResponse {
   host: string;
   /** teamserver 绑定端口 */
   port: number;
-  operators: ApiProfileOperator[];
-  api_keys: ApiProfileApiKey[];
-  /** 每分钟请求上限；未配置 API 段时为 null */
-  api_rate_limit_per_minute: number | null;
   listeners: ApiProfileListeners;
   demon: ApiProfileDemon;
-  /** 未配置 webhook 时为 null */
-  webhook: ApiProfileWebhook | null;
 }

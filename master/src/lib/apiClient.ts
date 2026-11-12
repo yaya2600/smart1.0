@@ -459,24 +459,6 @@ export async function localWriteBase64(
 ): Promise<string> {
   return tauriInvoke<string>("local_write_base64", { dir, filename, content });
 }
-/**
- * 用 operator 账号密码登录 teamserver，换取 session token。
- *
- * 走 `POST /auth/login`（该路由不在 API key 中间件后面），成功后返回 token。
- * 供后续需要按操作员身份审计的场景使用；普通界面操作仍走 API key。
- */
-export async function login(credentials: {
-  user: string;
-  password: string;
-}): Promise<{ token: string; user: string }> {
-  const { hashPasswordSha3 } = await import("./crypto");
-  return apiSendJson<{ token: string; user: string }>("POST", "/api/v1/auth/login", {
-    user: credentials.user,
-    // teamserver 只接受 SHA3-256 十六进制摘要，明文密码不进网络。
-    password_sha3: await hashPasswordSha3(credentials.password),
-  });
-}
-
 // ── 流式传输（大文件） ────────────────────────────────────────────────────────
 //
 // 为什么要有这一组：早先的上传走「整份文件 base64 进一个 JSON」，

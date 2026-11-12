@@ -15,7 +15,6 @@ import {
   awaitTaskOutputWith,
   buildFileListTask,
   buildProcessListTask,
-  fetchAgentAuditWith,
   joinRemotePath,
   killAgentWith,
   parentRemotePath,
@@ -109,29 +108,6 @@ test("buildFileListTask 空路径回落到当前目录，含分号时明确拒�
     rejected = error instanceof Error && error.message.includes("分号");
   }
   assert.equal(rejected, true);
-});
-
-test("fetchAgentAuditWith 拼出 agent_id / limit / offset 查询串", async () => {
-  const page = { total: 1, limit: 5, offset: 0, items: [] };
-  const { gateway, calls } = fakeGateway([page]);
-  const result = await fetchAgentAuditWith(gateway, "9a14d431", 5);
-  assert.equal(calls[0].method, "GET");
-  assert.equal(
-    calls[0].path,
-    "/api/v1/audit?agent_id=9a14d431&limit=5&offset=0",
-  );
-  assert.deepEqual(result, page);
-});
-
-test("fetchAgentAuditWith 拒绝缺少 items 的异常响应", async () => {
-  const { gateway } = fakeGateway([{ total: 0 }]);
-  let message = "";
-  try {
-    await fetchAgentAuditWith(gateway, "9a14d431");
-  } catch (error) {
-    message = error instanceof Error ? error.message : String(error);
-  }
-  assert.ok(message.includes("items 数组"));
 });
 
 test("parseProcessTable 解析带 User 与不带 User 的真实样本", () => {

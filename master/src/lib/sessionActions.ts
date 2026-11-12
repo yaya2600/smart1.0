@@ -6,7 +6,6 @@
 //! 3. 统一「下发任务 → 轮询输出 → 超时」的等待语义，避免每个弹窗各写一套。
 //!
 //! 数据来源（证据）：
-//! - 审计：`GET /api/v1/audit?agent_id=...`（teamserver/src/api/audit.rs）
 //! - 任务：`POST /api/v1/agents/{id}/task`（teamserver/src/api/agents/tasking.rs）
 //! - 输出：`GET /api/v1/agents/{id}/output?since=...`（teamserver/src/api/agents/read.rs）
 //! - 结束：`DELETE /api/v1/agents/{id}`（teamserver/src/api/agents/lifecycle.rs）
@@ -17,17 +16,10 @@ import {
   type AgentGateway,
 } from "./agentApi.ts";
 import type { AgentOutputEntry, AgentTaskRequest } from "./agentTypes.ts";
-import type { AuditPage } from "./auditTypes.ts";
 import { httpStatusMessage, parseHttpError } from "./apiError.ts";
 
 /** teamserver agent 接口前缀。 */
 const AGENTS_PATH = "/api/v1/agents";
-
-/** teamserver 审计接口路径。 */
-const AUDIT_PATH = "/api/v1/audit";
-
-/** 抽屉「最近活动」展示条数；取 5 条，足够看清最近几次心跳与操作。 */
-export const AUDIT_PAGE_SIZE = 5;
 
 /** 任务输出轮询间隔，单位毫秒；与交互终端保持一致。 */
 export const TASK_POLL_INTERVAL_MS = 1500;
@@ -201,38 +193,6 @@ export function buildFileListTask(agentId: string, path: string): AgentTaskReque
     Arguments: `${target};${FS_DIR_FLAGS}`,
     DemonID: demonId(agentId),
   };
-}
-
-/**
- * 拉取指定 agent 的审计记录（可注入 gateway）。
- *
- * @param gateway 网络实现
- * @param agentId agent 短 id；服务端接受大小写十六进制
- * @param limit 条数，默认 5
- */
-export async function fetchAgentAuditWith(
-  gateway: AgentGateway,
-  agentId: string,
-  limit: number = AUDIT_PAGE_SIZE,
-): Promise<AuditPage> {
-  const params = new URLSearchParams();
-  params.set("agent_id", agentId);
-  params.set("limit", String(limit));
-  params.set("offset", "0");
-  const text = await gateway.send("GET", `${AUDIT_PATH}?${params.toString()}`);
-  const page = JSON.parse(text) as AuditPage;
-  if (!page || !Array.isArray(page.items)) {
-    throw new Error("审计接口返回格式异常：期望 items 数组");
-  }
-  return page;
-}
-
-/** 生产环境封装：拉取指定 agent 的审计记录。 */
-export function fetchAgentAudit(
-  agentId: string,
-  limit: number = AUDIT_PAGE_SIZE,
-): Promise<AuditPage> {
-  return fetchAgentAuditWith(defaultAgentGateway, agentId, limit);
 }
 
 /**
