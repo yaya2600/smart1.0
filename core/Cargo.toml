@@ -11,10 +11,25 @@ description = "SmartLink 业务核心：DB、agent 注册表、listener 管理�
 workspace = true
 
 [dependencies]
-# 仅骨架依赖；搬入 database/agents/ai 时再补全。
+# 领域模型与协议（Demon/Archon/Phantom/Specter 共用）。
 red-cell-common = { path = "../common" }
+# AI 纯逻辑层（provider / prompt / 解析）。
 ai-core = { path = "../ai-core" }
+# 列级密钥加密（agent 会话密钥落库保护）。
+aes-gcm = "0.10"
+base64 = "0.22"
+getrandom = { version = "0.3", features = ["std"] }
+zeroize = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# 唯一持久化层：SQLite + WAL + 迁移。
+sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio-rustls", "macros", "migrate"] }
 thiserror = "2.0"
+time = { version = "0.3", features = ["formatting", "macros"] }
+tokio = { version = "1.45", features = ["fs", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
+
+
+[dev-dependencies]
+tempfile = "3.20"
+
