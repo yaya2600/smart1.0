@@ -315,11 +315,6 @@ async fn main() -> Result<()> {
         webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: shutdown.clone(),
-        service_bridge: profile
-            .service
-            .as_ref()
-            .map(|sc| red_cell::ServiceBridge::new(sc.clone()))
-            .transpose()?,
         started_at: std::time::Instant::now(),
         metrics: metrics_handle,
         corpus_dir,
@@ -387,10 +382,6 @@ async fn main() -> Result<()> {
     }
     let router = build_router(state.clone());
     let handle = Handle::new();
-
-    if let Some(ref bridge) = state.service_bridge {
-        info!(endpoint = %bridge.endpoint(), "service bridge enabled on /{}", bridge.endpoint());
-    }
 
     let shutdown_task =
         tokio::spawn(wait_for_shutdown_signal(handle.clone(), shutdown, state, shutdown_timeout));

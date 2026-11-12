@@ -9,7 +9,7 @@ use axum::{
     routing::{any, get},
 };
 
-use crate::{api_routes, service_routes};
+use crate::api_routes;
 
 use super::state::TeamserverState;
 
@@ -19,16 +19,12 @@ pub fn build_router(state: TeamserverState) -> Router {
     // `POST /auth/login` 签发的 session token（master UI 登录后的唯一凭证形式）。
     let api = state.api.clone().with_auth_service(state.auth.clone());
 
-    let mut router = Router::new()
+    let router = Router::new()
         .route("/havoc", get(crate::websocket_handler::<TeamserverState>))
         // 屏幕流端点不走 `/api/v1` 的 x-api-key 中间件：浏览器原生 WebSocket
         // 无法设置自定义请求头，鉴权改由连接后的首帧 JSON 完成。
         .route("/ws/screen/{agent_id}", get(crate::websocket::screen_ws_handler))
         .nest("/api/v1", api_routes(api.clone()));
-
-    if let Some(ref bridge) = state.service_bridge {
-        router = router.merge(service_routes(bridge));
-    }
 
     router.fallback(any(teamserver_fallback)).with_state(state)
 }

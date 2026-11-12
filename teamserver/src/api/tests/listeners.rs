@@ -1376,7 +1376,6 @@ async fn analyst_key_can_get_individual_listener() {
         webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: crate::LoginRateLimiter::new(),
         shutdown: crate::ShutdownController::new(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,

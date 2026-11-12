@@ -71,8 +71,6 @@ export interface ApiProfileResponse {
   api_rate_limit_per_minute: number | null;
   listeners: ApiProfileListeners;
   demon: ApiProfileDemon;
-  /** 是否以 Windows 服务方式安装 */
-  service_configured: boolean;
   /** 未配置 webhook 时为 null */
   webhook: ApiProfileWebhook | null;
 }

@@ -78,13 +78,9 @@ async fn spawn_api_server_with_options(
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(
-        database.clone(),
-        registry.clone(),
-        events.clone(),
-        sockets.clone(),
-    )
-    .with_demon_allow_legacy_ctr(true);
+    let listeners =
+        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets.clone())
+            .with_demon_allow_legacy_ctr(true);
     let webhooks = AuditWebhookNotifier::from_profile(&profile);
 
     if let Some(agent) = pre_registered_ctr_agent {
@@ -109,7 +105,6 @@ async fn spawn_api_server_with_options(
         webhooks,
         login_rate_limiter: red_cell::LoginRateLimiter::new(),
         shutdown: red_cell::ShutdownController::new(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir,

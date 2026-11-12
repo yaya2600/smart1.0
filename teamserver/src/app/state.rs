@@ -9,8 +9,7 @@ use red_cell_common::config::Profile;
 use crate::{
     AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
     ListenerManager, LoginRateLimiter, MetricsHandle, OperatorConnectionManager,
-    PayloadBuilderService, ServiceBridge, ShutdownController, SocketRelayManager,
-    UploadSessionStore,
+    PayloadBuilderService, ShutdownController, SocketRelayManager, UploadSessionStore,
 };
 
 /// Shared state injected into Axum routes and middleware.
@@ -44,8 +43,6 @@ pub struct TeamserverState {
     pub login_rate_limiter: LoginRateLimiter,
     /// Coordinated graceful-shutdown controller.
     pub shutdown: ShutdownController,
-    /// Optional service bridge for external tool integration.
-    pub service_bridge: Option<ServiceBridge>,
     /// Instant at which the teamserver was started, used to compute uptime.
     pub started_at: Instant,
     /// Prometheus metrics exporter handle.

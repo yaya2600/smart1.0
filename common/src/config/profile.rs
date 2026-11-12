@@ -10,7 +10,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::ai::AiConfig;
-use super::api::{ApiConfig, ServiceConfig, WebHookConfig};
+use super::api::{ApiConfig, WebHookConfig};
 use super::demon::DemonConfig;
 use super::listeners::ListenersConfig;
 use super::teamserver::{OperatorsConfig, TeamserverConfig};
@@ -31,9 +31,6 @@ pub struct Profile {
     /// Demon default settings used during payload generation.
     #[serde(rename = "Demon")]
     pub demon: DemonConfig,
-    /// Optional service API configuration.
-    #[serde(rename = "Service", default)]
-    pub service: Option<ServiceConfig>,
     /// Optional REST API configuration.
     #[serde(rename = "Api", default)]
     pub api: Option<ApiConfig>,
@@ -225,15 +222,6 @@ impl Profile {
                         doh.trim()
                     ));
                 }
-            }
-        }
-
-        if let Some(service) = &self.service {
-            if service.endpoint.is_empty() {
-                errors.push("Service.Endpoint must not be empty".to_owned());
-            }
-            if service.password.is_empty() {
-                errors.push("Service.Password must not be empty".to_owned());
             }
         }
 

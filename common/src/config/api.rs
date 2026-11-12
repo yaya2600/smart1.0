@@ -8,26 +8,6 @@ use serde::Deserialize;
 use super::serde_helpers::default_api_rate_limit_per_minute;
 use super::teamserver::OperatorRole;
 
-/// Optional service bridge configuration.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-pub struct ServiceConfig {
-    /// Service endpoint name or address.
-    #[serde(rename = "Endpoint")]
-    pub endpoint: String,
-    /// Service shared secret.
-    #[serde(rename = "Password")]
-    pub password: String,
-}
-
-impl fmt::Debug for ServiceConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ServiceConfig")
-            .field("endpoint", &self.endpoint)
-            .field("password", &"[redacted]")
-            .finish()
-    }
-}
-
 /// Optional REST API configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ApiConfig {

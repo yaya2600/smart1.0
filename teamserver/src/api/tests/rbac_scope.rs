@@ -73,7 +73,6 @@ async fn two_operator_router() -> (Router, Database, AgentRegistry) {
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -95,7 +94,6 @@ async fn two_operator_router() -> (Router, Database, AgentRegistry) {
         webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: crate::LoginRateLimiter::new(),
         shutdown: crate::ShutdownController::new(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,

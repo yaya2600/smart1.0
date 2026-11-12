@@ -25,7 +25,6 @@ pub(crate) mod rate_limiter;
 pub mod rbac;
 pub mod screen_stream;
 pub mod screen_udp;
-pub mod service;
 mod session_ws;
 pub mod shutdown;
 pub mod sockets;
@@ -124,7 +123,6 @@ pub use screen_udp::{
     ScreenSessionKeySource, ScreenUdpEndpoint, ScreenUdpServer, init_screen_udp_advertisement,
     screen_udp_endpoint, set_screen_udp_advertised_port,
 };
-pub use service::{ServiceBridge, ServiceBridgeError, service_routes};
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};
 pub use sockets::{SocketRelayError, SocketRelayManager};
 pub use webhook::AuditWebhookNotifier;

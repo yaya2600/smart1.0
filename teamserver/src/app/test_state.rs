@@ -58,7 +58,6 @@ pub(crate) async fn build_test_state() -> TeamserverState {
         webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: ShutdownController::new(),
-        service_bridge: None,
         started_at: Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,

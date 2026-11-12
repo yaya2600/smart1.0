@@ -157,13 +157,9 @@ pub(super) async fn start_server()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(
-        database.clone(),
-        registry.clone(),
-        events.clone(),
-        sockets.clone(),
-    )
-    .with_demon_allow_legacy_ctr(true);
+    let listeners =
+        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets.clone())
+            .with_demon_allow_legacy_ctr(true);
     let state = TeamserverState {
         profile: profile.clone(),
         profile_path: "test.yaotl".to_owned(),
@@ -179,7 +175,6 @@ pub(super) async fn start_server()
         webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: red_cell::ShutdownController::new(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,

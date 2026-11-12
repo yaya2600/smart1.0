@@ -195,13 +195,8 @@ async fn spawn_test_server_inner(
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let listeners = customize(
-        ListenerManager::new(
-            database.clone(),
-            registry.clone(),
-            events.clone(),
-            sockets.clone(),
-        )
-        .with_demon_allow_legacy_ctr(profile.demon.allow_legacy_ctr),
+        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets.clone())
+            .with_demon_allow_legacy_ctr(profile.demon.allow_legacy_ctr),
     );
     let webhooks = AuditWebhookNotifier::from_profile(&profile);
     let rate_limiter = LoginRateLimiter::new();
@@ -220,7 +215,6 @@ async fn spawn_test_server_inner(
         webhooks: webhooks.clone(),
         login_rate_limiter: rate_limiter.clone(),
         shutdown: red_cell::ShutdownController::new(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,

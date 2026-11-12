@@ -18,7 +18,6 @@ output-dispatch-basic-serial = { max-threads = 1 }
 output-dispatch-command-serial = { max-threads = 1 }
 output-dispatch-config-serial = { max-threads = 1 }
 output-dispatch-harvest-serial = { max-threads = 1 }
-service-bridge-serial = { max-threads = 1 }
 red-cell-lib-serial = { max-threads = 1 }
 database-audit-serial = { max-threads = 1 }
 
@@ -45,10 +44,6 @@ test-group = 'output-dispatch-config-serial'
 [[profile.default.overrides]]
 filter = 'package(red-cell) & binary(output_dispatch_harvest)'
 test-group = 'output-dispatch-harvest-serial'
-
-[[profile.default.overrides]]
-filter = 'package(red-cell) & binary(service_bridge)'
-test-group = 'service-bridge-serial'
 
 [[profile.default.overrides]]
 filter = 'package(red-cell) & binary(red_cell)'

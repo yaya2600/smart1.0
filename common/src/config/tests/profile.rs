@@ -36,7 +36,6 @@ fn parses_base_havoc_profile() {
         Some("C:\\Windows\\System32\\notepad.exe")
     );
     assert!(profile.listeners.http.is_empty());
-    assert!(profile.service.is_none());
     assert!(profile.webhook.is_none());
 }
 

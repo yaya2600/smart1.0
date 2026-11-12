@@ -205,38 +205,6 @@ fn load_profile_rejects_invalid_configuration() {
     assert!(message.contains("Teamserver.Host"));
 }
 
-#[test]
-fn load_profile_accepts_service_block_configuration() {
-    let temp_file = NamedTempFile::new().expect("temporary file should be created");
-    std::fs::write(
-        temp_file.path(),
-        r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "Neo" {
-            Password = "password1234"
-          }
-        }
-
-        Service {
-          Endpoint = "service-endpoint"
-          Password = "service-password"
-        }
-
-        Demon {}
-        "#,
-    )
-    .expect("profile should be written");
-
-    let profile = load_profile(&temp_file.path().to_path_buf())
-        .expect("profile with Service block should load successfully");
-    assert!(profile.service.is_some());
-}
-
 #[tokio::test]
 async fn app_state_exposes_shared_services_via_from_ref() {
     let profile = Profile::parse(
@@ -276,7 +244,6 @@ async fn app_state_exposes_shared_services_via_from_ref() {
         profile_path: "test.yaotl".to_owned(),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: red_cell::ShutdownController::new(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
@@ -887,7 +854,6 @@ async fn build_shutdown_test_state() -> (TeamserverState, ShutdownController) {
         profile_path: "test.yaotl".to_owned(),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: shutdown.clone(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
@@ -1072,7 +1038,6 @@ async fn shutdown_sequence_drains_active_listener_before_closing_database() {
         profile_path: "test.yaotl".to_owned(),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: shutdown.clone(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,

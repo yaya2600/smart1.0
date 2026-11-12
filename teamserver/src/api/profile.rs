@@ -70,7 +70,6 @@ pub(super) struct ProfileResponse {
     api_rate_limit_per_minute: Option<u32>,
     listeners: ProfileListeners,
     demon: ProfileDemonDefaults,
-    service_configured: bool,
     webhook: Option<ProfileWebhookStatus>,
 }
 
@@ -171,7 +170,6 @@ pub(super) async fn get_profile(
             stack_duplication: profile.demon.stack_duplication,
             sleep_technique: profile.demon.sleep_technique.clone(),
         },
-        service_configured: profile.service.is_some(),
         webhook,
     })
 }

@@ -249,10 +249,6 @@ export function About({ status, connection }: AboutProps) {
                     </dd>
                   </div>
                   <div>
-                    <dt>服务安装</dt>
-                    <dd>{profile.service_configured ? "已安装为 Windows 服务" : "未安装（进程方式运行）"}</dd>
-                  </div>
-                  <div>
                     <dt>操作员 / API Key</dt>
                     <dd className="mono">
                       {profile.operators.length} / {profile.api_keys.length}

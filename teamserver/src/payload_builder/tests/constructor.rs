@@ -59,7 +59,6 @@ fn constructor_test_profile(compiler_x64: &Path, compiler_x86: &Path, nasm: &Pat
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         },
-        service: None,
         api: None,
         webhook: None,
         ai: None,

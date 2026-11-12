@@ -583,35 +583,6 @@ fn rejects_ipv6_trusted_proxy_peer_with_invalid_prefix_length() {
 }
 
 #[test]
-fn accepts_service_block_with_warning() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Service {
-              Endpoint = "service-endpoint"
-              Password = "service-password"
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    profile.validate().expect("profile with Service block should validate successfully");
-    assert!(profile.service.is_some());
-}
-
-#[test]
 fn parses_rest_api_configuration() {
     let profile = Profile::parse(
         r#"
@@ -905,87 +876,6 @@ fn rejects_empty_discord_webhook_url() {
     .expect("profile should parse");
     let err = profile.validate().expect_err("empty webhook URL must be rejected");
     assert!(err.errors.iter().any(|m| m.contains("must not be empty")));
-}
-
-#[test]
-fn rejects_service_block_with_empty_endpoint() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Service {
-              Endpoint = ""
-              Password = "service-password"
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("profile should be invalid");
-    assert!(
-        error.errors.iter().any(|m| m.contains("Service.Endpoint must not be empty")),
-        "expected endpoint error; got: {:?}",
-        error.errors
-    );
-}
-
-#[test]
-fn rejects_service_block_with_empty_password() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Service {
-              Endpoint = "service-endpoint"
-              Password = ""
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("profile should be invalid");
-    assert!(
-        error.errors.iter().any(|m| m.contains("Service.Password must not be empty")),
-        "expected password error; got: {:?}",
-        error.errors
-    );
-}
-
-#[test]
-fn service_config_debug_redacts_password() {
-    let config = ServiceConfig {
-        endpoint: "https://bridge.example.com".to_owned(),
-        password: "super-secret-password".to_owned(),
-    };
-
-    let debug = format!("{config:?}");
-
-    assert!(debug.contains("ServiceConfig"));
-    assert!(debug.contains("endpoint: \"https://bridge.example.com\""));
-    assert!(debug.contains("password: \"[redacted]\""));
-    assert!(!debug.contains("super-secret-password"));
 }
 
 #[test]

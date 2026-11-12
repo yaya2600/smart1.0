@@ -274,7 +274,6 @@ mod tests {
                 job_execution: JobExecutionMode::Thread,
                 stomp_dll: None,
             },
-            service: None,
             api: None,
             webhook: None,
             ai: None,

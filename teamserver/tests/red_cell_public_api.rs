@@ -10,8 +10,7 @@ use futures_util::StreamExt;
 use red_cell::{
     AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
     ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
-    ShutdownController, SocketRelayManager, TeamserverState,
-    build_router, hash_password_sha3,
+    ShutdownController, SocketRelayManager, TeamserverState, build_router, hash_password_sha3,
 };
 use red_cell_common::config::Profile;
 use red_cell_common::crypto::hash_password_sha3 as sha3;
@@ -97,7 +96,6 @@ async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
         webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: shutdown.clone(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
@@ -151,7 +149,6 @@ async fn build_state(profile: Profile) -> TeamserverState {
         webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: ShutdownController::new(),
-        service_bridge: None,
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
