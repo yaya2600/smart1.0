@@ -4,7 +4,7 @@
 use super::super::profile::is_valid_fqdn;
 use super::super::*;
 
-use super::{HAVOC_DATA_PROFILE, HAVOC_PROFILE, HTTP_SMB_PROFILE, WEBHOOK_PROFILE};
+use super::{HAVOC_DATA_PROFILE, HAVOC_PROFILE, HTTP_PROFILE, WEBHOOK_PROFILE};
 
 #[test]
 fn parses_base_havoc_profile() {
@@ -36,8 +36,6 @@ fn parses_base_havoc_profile() {
         Some("C:\\Windows\\System32\\notepad.exe")
     );
     assert!(profile.listeners.http.is_empty());
-    assert!(profile.listeners.smb.is_empty());
-    assert!(profile.listeners.external.is_empty());
     assert!(profile.service.is_none());
     assert!(profile.webhook.is_none());
 }
@@ -157,7 +155,7 @@ fn loads_all_embedded_profile_fixtures_from_disk() {
     let temp_dir = tempfile::TempDir::new().expect("temporary directory should be created");
     let fixtures = [
         ("havoc.yaotl", HAVOC_PROFILE),
-        ("http-smb.yaotl", HTTP_SMB_PROFILE),
+        ("http.yaotl", HTTP_PROFILE),
         ("webhook.yaotl", WEBHOOK_PROFILE),
     ];
 

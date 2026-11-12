@@ -13,12 +13,6 @@ use crate::error::CommonError;
 pub enum ListenerProtocol {
     /// HTTP or HTTPS transport.
     Http,
-    /// SMB pivot transport.
-    Smb,
-    /// DNS C2 transport.
-    Dns,
-    /// External C2 bridge transport.
-    External,
 }
 
 impl ListenerProtocol {
@@ -28,9 +22,6 @@ impl ListenerProtocol {
             value if value.eq_ignore_ascii_case("http") || value.eq_ignore_ascii_case("https") => {
                 Ok(Self::Http)
             }
-            value if value.eq_ignore_ascii_case("smb") => Ok(Self::Smb),
-            value if value.eq_ignore_ascii_case("dns") => Ok(Self::Dns),
-            value if value.eq_ignore_ascii_case("external") => Ok(Self::External),
             _ => Err(CommonError::UnsupportedListenerProtocol { protocol: protocol.to_string() }),
         }
     }
@@ -40,9 +31,6 @@ impl ListenerProtocol {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Http => "http",
-            Self::Smb => "smb",
-            Self::Dns => "dns",
-            Self::External => "external",
         }
     }
 }

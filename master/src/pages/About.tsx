@@ -277,10 +277,7 @@ export function About({ status, connection }: AboutProps) {
                   </div>
                   <div>
                     <dt>监听器配置</dt>
-                    <dd className="mono">
-                      HTTP {profile.listeners.http.length} · SMB {profile.listeners.smb.length} · DNS{" "}
-                      {profile.listeners.dns.length} · External {profile.listeners.external.length}
-                    </dd>
+                    <dd className="mono">HTTP {profile.listeners.http.length}</dd>
                   </div>
                 </dl>
               ) : null}

@@ -622,32 +622,19 @@ fn build_manifest(
     demon: &DemonConfig,
     export_name: Option<&str>,
 ) -> PayloadManifest {
-    let (hosts, port, secure, kill_date_str, working_hours_str) = match listener {
-        ListenerConfig::Http(http) => (
-            http.hosts.clone(),
-            Some(http.port_conn.unwrap_or(http.port_bind)),
-            http.secure,
-            http.kill_date.clone(),
-            http.working_hours.clone(),
-        ),
-        ListenerConfig::Smb(smb) => {
-            (vec![smb.name.clone()], None, false, smb.kill_date.clone(), smb.working_hours.clone())
-        }
-        ListenerConfig::Dns(dns) => {
-            (vec![dns.name.clone()], None, false, dns.kill_date.clone(), dns.working_hours.clone())
-        }
-        ListenerConfig::External(ext) => (vec![ext.name.clone()], None, false, None, None),
-    };
+    let ListenerConfig::Http(http) = listener;
+    let (hosts, port, secure, kill_date_str, working_hours_str) = (
+        http.hosts.clone(),
+        Some(http.port_conn.unwrap_or(http.port_bind)),
+        http.secure,
+        http.kill_date.clone(),
+        http.working_hours.clone(),
+    );
 
-    let callback_url = match listener {
-        ListenerConfig::Http(_) => {
-            // 清单里的回调地址必须和真正编译进 agent 的地址一致，
-            // 否则 `payload inspect` 会显示根路径、实际却回调到 URI 路径。
-            // 复用 Rust agent 的构造逻辑，避免两处规则漂移。
-            rust_agent::url::rust_agent_callback_url(listener).ok()
-        }
-        _ => None,
-    };
+    // 清单里的回调地址必须和真正编译进 agent 的地址一致，
+    // 否则 `payload inspect` 会显示根路径、实际却回调到 URI 路径。
+    // 复用 Rust agent 的构造逻辑，避免两处规则漂移。
+    let callback_url = Some(rust_agent::url::rust_agent_callback_url(listener));
 
     let init_secret_hash = if !demon.init_secrets.is_empty() {
         demon

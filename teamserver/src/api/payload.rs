@@ -1167,7 +1167,7 @@ pub(super) async fn get_phantom_build_script(
     {
         Ok(vars) => vars,
         Err(crate::payload_builder::PayloadBuildError::InvalidRequest { message }) => {
-            // SMB / DNS / 外部监听器不提供 Phantom 所需的 HTTP 回调地址，
+            // 非 HTTP 监听器不提供 Phantom 所需的 HTTP 回调地址，
             // 这是请求本身不适用，不是服务端故障。
             return json_error_response(StatusCode::BAD_REQUEST, "unsupported_listener", message);
         }

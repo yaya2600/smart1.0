@@ -17,8 +17,8 @@ use red_cell::{
     DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor,
     DbMasterKey, EventBus, ListenerManager, ListenerManagerError, LoginRateLimiter,
     NormalizedMakeService, OperatorConnectionManager, PayloadBuildError, PayloadBuilderService,
-RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState,
-    UploadSessionStore, WriteQueue, build_router, spawn_agent_liveness_monitor,
+    RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState, UploadSessionStore,
+    WriteQueue, build_router, spawn_agent_liveness_monitor,
 };
 use red_cell_common::config::{Profile, ProfileValidationError};
 use red_cell_common::tls::{
@@ -797,9 +797,6 @@ async fn start_new_profile_listeners(
 fn profile_listener_names(profile: &Profile) -> Vec<String> {
     let mut names = Vec::new();
     names.extend(profile.listeners.http.iter().map(|listener| listener.name.clone()));
-    names.extend(profile.listeners.smb.iter().map(|listener| listener.name.clone()));
-    names.extend(profile.listeners.dns.iter().map(|listener| listener.name.clone()));
-    names.extend(profile.listeners.external.iter().map(|listener| listener.name.clone()));
     names
 }
 

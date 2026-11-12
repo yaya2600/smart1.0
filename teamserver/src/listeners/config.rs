@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use red_cell_common::config::Profile;
 use red_cell_common::operator::ListenerInfo;
 use red_cell_common::{
-    DnsListenerConfig, ExternalListenerConfig, HttpListenerConfig, HttpListenerProxyConfig,
-    HttpListenerResponseConfig, ListenerConfig, ListenerProtocol, SmbListenerConfig,
+    HttpListenerConfig, HttpListenerProxyConfig, HttpListenerResponseConfig, ListenerConfig,
+    ListenerProtocol,
 };
 use zeroize::Zeroizing;
 
@@ -87,32 +87,6 @@ pub fn listener_config_from_operator(
             legacy_mode: parse_extra_bool(info, EXTRA_LEGACY_MODE)?,
             suppress_opsec_warnings: parse_extra_bool(info, EXTRA_SUPPRESS_OPSEC_WARNINGS)?,
         })),
-        Ok(ListenerProtocol::Smb) => Ok(ListenerConfig::from(SmbListenerConfig {
-            name: name.to_owned(),
-            pipe_name: required_extra_string(info, "PipeName")?,
-            kill_date: validated_kill_date(optional_extra_string(info, EXTRA_KILL_DATE))?,
-            working_hours: optional_extra_string(info, EXTRA_WORKING_HOURS),
-        })),
-        Ok(ListenerProtocol::Dns) => Ok(ListenerConfig::from(DnsListenerConfig {
-            name: name.to_owned(),
-            host_bind: info
-                .host_bind
-                .as_deref()
-                .and_then(|value| optional_trimmed(Some(value)))
-                .unwrap_or_else(|| "0.0.0.0".to_owned()),
-            port_bind: parse_u16("PortBind", info.port_bind.as_deref())?,
-            domain: required_extra_string(info, "Domain")?,
-            record_types: split_csv(
-                info.extra.get("RecordTypes").and_then(serde_json::Value::as_str),
-            ),
-            kill_date: validated_kill_date(optional_extra_string(info, EXTRA_KILL_DATE))?,
-            working_hours: optional_extra_string(info, EXTRA_WORKING_HOURS),
-            suppress_opsec_warnings: parse_extra_bool(info, EXTRA_SUPPRESS_OPSEC_WARNINGS)?,
-        })),
-        Ok(ListenerProtocol::External) => Ok(ListenerConfig::from(ExternalListenerConfig {
-            name: name.to_owned(),
-            endpoint: required_extra_string(info, "Endpoint")?,
-        })),
         Err(error) => Err(ListenerManagerError::InvalidConfig { message: error.to_string() }),
     }
 }
@@ -151,32 +125,6 @@ pub(crate) fn profile_listener_configs(
             suppress_opsec_warnings: config.suppress_opsec_warnings,
         }));
     }
-    for config in profile.listeners.smb.iter().cloned() {
-        listeners.push(ListenerConfig::from(SmbListenerConfig {
-            name: config.name,
-            pipe_name: config.pipe_name,
-            kill_date: validated_kill_date(config.kill_date)?,
-            working_hours: config.working_hours,
-        }));
-    }
-    for config in profile.listeners.dns.iter().cloned() {
-        listeners.push(ListenerConfig::from(DnsListenerConfig {
-            name: config.name,
-            host_bind: config.host_bind,
-            port_bind: config.port_bind,
-            domain: config.domain,
-            record_types: config.record_types,
-            kill_date: validated_kill_date(config.kill_date)?,
-            working_hours: config.working_hours,
-            suppress_opsec_warnings: config.suppress_opsec_warnings,
-        }));
-    }
-    listeners.extend(profile.listeners.external.iter().cloned().map(|config| {
-        ListenerConfig::from(ExternalListenerConfig {
-            name: config.name,
-            endpoint: config.endpoint,
-        })
-    }));
     Ok(listeners)
 }
 
@@ -187,16 +135,6 @@ pub(super) fn required_field<'a>(
     value.map(str::trim).filter(|value| !value.is_empty()).ok_or_else(|| {
         ListenerManagerError::InvalidConfig { message: format!("{field} is required") }
     })
-}
-
-pub(super) fn required_extra_string(
-    info: &ListenerInfo,
-    field: &'static str,
-) -> Result<String, ListenerManagerError> {
-    match info.extra.get(field).and_then(serde_json::Value::as_str).map(str::trim) {
-        Some(value) if !value.is_empty() => Ok(value.to_owned()),
-        _ => Err(ListenerManagerError::InvalidConfig { message: format!("{field} is required") }),
-    }
 }
 
 pub(super) fn optional_extra_string(info: &ListenerInfo, field: &'static str) -> Option<String> {

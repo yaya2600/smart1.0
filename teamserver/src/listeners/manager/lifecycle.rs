@@ -130,10 +130,6 @@ impl ListenerManager {
             }
         }
 
-        // Clean up external listener endpoint registry entries that won't get
-        // deregistered inside the aborted future.
-        self.external_endpoints.write().await.retain(|_, state| state.listener_name() != name);
-
         // Stop the cert file-watcher task if one was spawned for this listener.
         if let Some(watcher) = self.watcher_handles.write().await.remove(name) {
             watcher.abort();
@@ -195,60 +191,6 @@ impl ListenerManager {
                     corpus_capture,
                 )
                 .await
-            }
-            ListenerConfig::Smb(config) => {
-                super::super::smb::spawn_smb_listener_runtime(
-                    config,
-                    self.agent_registry.clone(),
-                    self.events.clone(),
-                    self.database.clone(),
-                    self.sockets.clone(),
-                    self.downloads.clone(),
-                    self.unknown_callback_probe_audit_limiter.clone(),
-                    self.reconnect_probe_rate_limiter.clone(),
-                    self.demon_init_rate_limiter.clone(),
-                    self.shutdown.clone(),
-                    self.init_secret_config(),
-                    self.max_pivot_chain_depth,
-                    self.demon_allow_legacy_ctr,
-                )
-                .await
-            }
-            ListenerConfig::Dns(config) => {
-                super::super::dns::spawn_dns_listener_runtime(
-                    config,
-                    self.agent_registry.clone(),
-                    self.events.clone(),
-                    self.database.clone(),
-                    self.sockets.clone(),
-                    self.downloads.clone(),
-                    self.demon_init_rate_limiter.clone(),
-                    self.unknown_callback_probe_audit_limiter.clone(),
-                    self.reconnect_probe_rate_limiter.clone(),
-                    self.shutdown.clone(),
-                    self.init_secret_config(),
-                    self.max_pivot_chain_depth,
-                    self.demon_allow_legacy_ctr,
-                )
-                .await
-            }
-            ListenerConfig::External(config) => {
-                super::super::external::spawn_external_listener_runtime(
-                    config,
-                    self.agent_registry.clone(),
-                    self.events.clone(),
-                    self.database.clone(),
-                    self.sockets.clone(),
-                    self.downloads.clone(),
-                    self.demon_init_rate_limiter.clone(),
-                    self.unknown_callback_probe_audit_limiter.clone(),
-                    self.reconnect_probe_rate_limiter.clone(),
-                    self.shutdown.clone(),
-                    self.external_endpoints.clone(),
-                    self.init_secret_config(),
-                    self.max_pivot_chain_depth,
-                    self.demon_allow_legacy_ctr,
-                )
             }
         }?;
 

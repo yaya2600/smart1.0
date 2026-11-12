@@ -226,18 +226,8 @@ pub(crate) fn pack_config(
         add_wstring(&mut out, optional_string(config, "StompDll").unwrap_or(""))?;
     }
 
-    match listener {
-        ListenerConfig::Http(http) => pack_http_listener(&mut out, http)?,
-        ListenerConfig::Smb(smb) => pack_smb_listener(&mut out, smb)?,
-        ListenerConfig::Dns(_) | ListenerConfig::External(_) => {
-            return Err(PayloadBuildError::InvalidRequest {
-                message: format!(
-                    "{} listeners are not supported for Demon payload builds",
-                    listener.protocol()
-                ),
-            });
-        }
-    }
+    let ListenerConfig::Http(http) = listener;
+    pack_http_listener(&mut out, http)?;
     Ok(out)
 }
 
@@ -339,16 +329,6 @@ fn pack_http_listener(
         },
     );
 
-    Ok(())
-}
-
-fn pack_smb_listener(
-    out: &mut Vec<u8>,
-    config: &red_cell_common::SmbListenerConfig,
-) -> Result<(), PayloadBuildError> {
-    add_wstring(out, &format!(r"\\.\pipe\{}", config.pipe_name))?;
-    add_u64(out, parse_kill_date(config.kill_date.as_deref())?);
-    add_u32(out, parse_working_hours(config.working_hours.as_deref())? as u32);
     Ok(())
 }
 

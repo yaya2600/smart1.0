@@ -1,4 +1,4 @@
-//! Listener blocks deserialised from the YAOTL profile (HTTP, SMB, DNS, external).
+//! Listener blocks deserialised from the YAOTL profile (HTTP only).
 
 use std::fmt;
 
@@ -15,27 +15,6 @@ pub struct ListenersConfig {
         deserialize_with = "crate::config::serde_helpers::deserialize_one_or_many"
     )]
     pub http: Vec<ProfileHttpListenerConfig>,
-    /// SMB listeners.
-    #[serde(
-        rename = "Smb",
-        default,
-        deserialize_with = "crate::config::serde_helpers::deserialize_one_or_many"
-    )]
-    pub smb: Vec<SmbListenerConfig>,
-    /// External connector listeners.
-    #[serde(
-        rename = "External",
-        default,
-        deserialize_with = "crate::config::serde_helpers::deserialize_one_or_many"
-    )]
-    pub external: Vec<ExternalListenerConfig>,
-    /// DNS C2 listeners.
-    #[serde(
-        rename = "Dns",
-        default,
-        deserialize_with = "crate::config::serde_helpers::deserialize_one_or_many"
-    )]
-    pub dns: Vec<DnsListenerConfig>,
 }
 
 /// Havoc HTTP listener profile.
@@ -109,67 +88,6 @@ pub struct ProfileHttpListenerConfig {
     /// Suppress opsec-risk warnings at listener startup (default `false`).
     #[serde(rename = "SuppressOpsecWarnings", default)]
     pub suppress_opsec_warnings: bool,
-}
-
-/// SMB pivot listener configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct SmbListenerConfig {
-    /// Display name of the listener.
-    #[serde(rename = "Name")]
-    pub name: String,
-    /// Named pipe used for peer traffic.
-    #[serde(rename = "PipeName")]
-    pub pipe_name: String,
-    /// Optional kill date.
-    #[serde(rename = "KillDate", default)]
-    pub kill_date: Option<String>,
-    /// Optional working-hours restriction.
-    #[serde(rename = "WorkingHours", default)]
-    pub working_hours: Option<String>,
-}
-
-/// External listener/service bridge configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ExternalListenerConfig {
-    /// Display name of the listener.
-    #[serde(rename = "Name")]
-    pub name: String,
-    /// External service endpoint.
-    #[serde(rename = "Endpoint")]
-    pub endpoint: String,
-}
-
-/// DNS C2 listener profile configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct DnsListenerConfig {
-    /// Display name of the listener.
-    #[serde(rename = "Name")]
-    pub name: String,
-    /// Local interface to bind (default `0.0.0.0`).
-    #[serde(rename = "HostBind", default = "default_all_interfaces")]
-    pub host_bind: String,
-    /// UDP port to listen on (default 53).
-    #[serde(rename = "PortBind")]
-    pub port_bind: u16,
-    /// C2 domain suffix handled by this listener (e.g., `c2.example.com`).
-    #[serde(rename = "Domain")]
-    pub domain: String,
-    /// Enabled DNS record types for C2 (e.g., `["TXT", "A"]`).
-    #[serde(rename = "RecordTypes", default)]
-    pub record_types: Vec<String>,
-    /// Optional kill date.
-    #[serde(rename = "KillDate", default)]
-    pub kill_date: Option<String>,
-    /// Optional working-hours restriction.
-    #[serde(rename = "WorkingHours", default)]
-    pub working_hours: Option<String>,
-    /// Suppress opsec-risk warnings at listener startup (default `false`).
-    #[serde(rename = "SuppressOpsecWarnings", default)]
-    pub suppress_opsec_warnings: bool,
-}
-
-fn default_all_interfaces() -> String {
-    "0.0.0.0".to_owned()
 }
 
 /// TLS material for an HTTP listener.

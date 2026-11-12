@@ -42,7 +42,7 @@ const HAVOC_PROFILE: &str = r#"
 
     "#;
 
-const HTTP_SMB_PROFILE: &str = r#"
+const HTTP_PROFILE: &str = r#"
         Teamserver {
           Host = "127.0.0.1"
           Port = 40056
@@ -74,11 +74,6 @@ const HTTP_SMB_PROFILE: &str = r#"
                 "H5: 5", "H6: 6", "H7: 7", "H8: 8"
               ]
             }
-          }
-
-          Smb {
-            Name = "Pivot - Smb"
-            PipeName = "demon_pipe"
           }
         }
 

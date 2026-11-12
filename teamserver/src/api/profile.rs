@@ -37,39 +37,10 @@ pub(super) struct ProfileHttpListenerEntry {
     secure: bool,
 }
 
-/// Summary of a configured SMB listener.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub(super) struct ProfileSmbListenerEntry {
-    name: String,
-    protocol: String,
-    pipe_name: String,
-}
-
-/// Summary of a configured DNS listener.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub(super) struct ProfileDnsListenerEntry {
-    name: String,
-    protocol: String,
-    host_bind: String,
-    port_bind: u16,
-    domain: String,
-}
-
-/// Summary of a configured external listener.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub(super) struct ProfileExternalListenerEntry {
-    name: String,
-    protocol: String,
-    endpoint: String,
-}
-
-/// Listener summaries across all transport types.
+/// HTTP listener summaries (the only transport type).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub(super) struct ProfileListeners {
     http: Vec<ProfileHttpListenerEntry>,
-    smb: Vec<ProfileSmbListenerEntry>,
-    dns: Vec<ProfileDnsListenerEntry>,
-    external: Vec<ProfileExternalListenerEntry>,
 }
 
 /// Demon default settings from the profile.
@@ -180,41 +151,6 @@ pub(super) async fn get_profile(
         })
         .collect();
 
-    let smb_listeners: Vec<ProfileSmbListenerEntry> = profile
-        .listeners
-        .smb
-        .iter()
-        .map(|l| ProfileSmbListenerEntry {
-            name: l.name.clone(),
-            protocol: "smb".to_owned(),
-            pipe_name: l.pipe_name.clone(),
-        })
-        .collect();
-
-    let dns_listeners: Vec<ProfileDnsListenerEntry> = profile
-        .listeners
-        .dns
-        .iter()
-        .map(|l| ProfileDnsListenerEntry {
-            name: l.name.clone(),
-            protocol: "dns".to_owned(),
-            host_bind: l.host_bind.clone(),
-            port_bind: l.port_bind,
-            domain: l.domain.clone(),
-        })
-        .collect();
-
-    let external_listeners: Vec<ProfileExternalListenerEntry> = profile
-        .listeners
-        .external
-        .iter()
-        .map(|l| ProfileExternalListenerEntry {
-            name: l.name.clone(),
-            protocol: "external".to_owned(),
-            endpoint: l.endpoint.clone(),
-        })
-        .collect();
-
     let webhook = profile
         .webhook
         .as_ref()
@@ -227,12 +163,7 @@ pub(super) async fn get_profile(
         operators,
         api_keys,
         api_rate_limit_per_minute,
-        listeners: ProfileListeners {
-            http: http_listeners,
-            smb: smb_listeners,
-            dns: dns_listeners,
-            external: external_listeners,
-        },
+        listeners: ProfileListeners { http: http_listeners },
         demon: ProfileDemonDefaults {
             sleep: profile.demon.sleep,
             jitter: profile.demon.jitter,

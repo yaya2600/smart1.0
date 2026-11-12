@@ -2,40 +2,6 @@ use super::*;
 
 // ── pack_config listener-type rejection tests ────────────────────────
 
-#[test]
-fn pack_config_rejects_dns_listener() -> Result<(), Box<dyn std::error::Error>> {
-    let config = serde_json::from_value::<Map<String, Value>>(json!({
-        "Sleep": "5",
-        "Jitter": "0",
-        "Sleep Technique": "WaitForSingleObjectEx",
-        "Injection": {
-            "Alloc": "Win32",
-            "Execute": "Win32",
-            "Spawn64": "a",
-            "Spawn32": "b"
-        }
-    }))?;
-    let listener = ListenerConfig::Dns(red_cell_common::DnsListenerConfig {
-        name: "dns".to_owned(),
-        host_bind: "0.0.0.0".to_owned(),
-        port_bind: 53,
-        domain: "c2.local".to_owned(),
-        record_types: vec!["TXT".to_owned()],
-        kill_date: None,
-        working_hours: None,
-        suppress_opsec_warnings: true,
-    });
-
-    let error =
-        pack_config(&listener, &config, "demon").expect_err("dns listener should be rejected");
-    assert!(matches!(
-        error,
-        PayloadBuildError::InvalidRequest { message }
-            if message.contains("not supported for Demon payload builds")
-    ));
-    Ok(())
-}
-
 // ── pack_config HTTP method rejection tests ──────────────────────────
 
 #[test]

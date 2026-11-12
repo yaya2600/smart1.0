@@ -15,12 +15,12 @@ test("监听器与 agent 数量决定连线数量", () => {
   const layout = layoutGraph({
     listeners: [
       { name: "https-a", running: true },
-      { name: "smb-b", running: false },
+      { name: "http-b", running: false },
     ],
     agents: [
       { id: "00000001", host: "WIN-A", listener: "https-a", online: true },
       { id: "00000002", host: "WIN-B", listener: "https-a", online: false },
-      { id: "00000003", host: "UBUNTU", listener: "smb-b", online: true },
+      { id: "00000003", host: "UBUNTU", listener: "http-b", online: true },
     ],
   });
   // 2 个监听器 + 1 个 server + 3 个 agent

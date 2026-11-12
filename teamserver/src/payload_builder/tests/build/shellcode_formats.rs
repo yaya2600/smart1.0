@@ -50,36 +50,6 @@ async fn build_payload_raw_shellcode_rejects_x86() -> Result<(), Box<dyn std::er
 }
 
 #[tokio::test]
-async fn build_payload_staged_shellcode_rejects_non_http() -> Result<(), Box<dyn std::error::Error>>
-{
-    let service = PayloadBuilderService::disabled_for_tests();
-    let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
-        listener: "smb".to_owned(),
-        arch: "x64".to_owned(),
-        format: "Windows Shellcode Staged".to_owned(),
-        config: "{}".to_owned(),
-    };
-    let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-        name: "smb".to_owned(),
-        pipe_name: "pivot".to_owned(),
-        kill_date: None,
-        working_hours: None,
-    });
-
-    let err = service
-        .build_payload(&listener, &request, None, |_| {})
-        .await
-        .expect_err("staged shellcode with SMB listener must be rejected");
-    assert!(
-        matches!(&err, PayloadBuildError::InvalidRequest { message }
-            if message.contains("HTTP listener")),
-        "unexpected error: {err}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn build_payload_staged_shellcode_uses_stager_template()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;

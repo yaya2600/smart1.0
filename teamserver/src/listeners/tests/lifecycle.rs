@@ -917,26 +917,6 @@ fn operator_protocol_name_emits_havoc_compatible_title_case_labels() {
         suppress_opsec_warnings: true,
     });
     assert_eq!(operator_protocol_name(&https), "Https");
-
-    // SMB → "Smb"
-    let smb = ListenerConfig::from(SmbListenerConfig {
-        name: "smb-test".to_owned(),
-        pipe_name: "pipe-test".to_owned(),
-        kill_date: None,
-        working_hours: None,
-    });
-    assert_eq!(operator_protocol_name(&smb), "Smb");
-
-    // DNS → "Dns"
-    let dns = dns_listener_config("dns-test", 53, "c2.example");
-    assert_eq!(operator_protocol_name(&dns), "Dns");
-
-    // External → "External"
-    let external = ListenerConfig::from(ExternalListenerConfig {
-        name: "ext-test".to_owned(),
-        endpoint: "/bridge".to_owned(),
-    });
-    assert_eq!(operator_protocol_name(&external), "External");
 }
 
 // ── ListenerManager constructor helpers and shutdown lifecycle ────────────
@@ -956,7 +936,6 @@ async fn with_max_download_bytes_exposes_registry_and_shutdown_handles_and_drain
         registry.clone(),
         events,
         sockets,
-
         1024 * 1024,
     )
     .with_demon_allow_legacy_ctr(true);
@@ -1036,15 +1015,9 @@ async fn cleanup_hook_installed_by_with_max_download_bytes_fires_on_agent_remova
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::with_max_download_bytes(
-        database,
-        registry.clone(),
-        events,
-        sockets,
-
-        1024,
-    )
-    .with_demon_allow_legacy_ctr(true);
+    let manager =
+        ListenerManager::with_max_download_bytes(database, registry.clone(), events, sockets, 1024)
+            .with_demon_allow_legacy_ctr(true);
 
     // Register a spy hook after construction to confirm the full cleanup chain fires.
     // Hooks run in registration order: the download-drain hook runs first, then the spy.
@@ -1098,7 +1071,6 @@ async fn ecdh_sessions_purged_on_agent_removal() -> Result<(), ListenerManagerEr
         registry.clone(),
         events,
         sockets,
-
         1024,
     );
 

@@ -25,10 +25,9 @@ pub mod tls;
 // 避免把 HCL 配置解析、证书签发（aws-lc）等只在 teamserver 用到的代码链进载荷。
 #[cfg(feature = "domain")]
 pub use domain::{
-    AgentEncryptionInfo, AgentRecord, DnsListenerConfig, ExternalListenerConfig,
-    HttpListenerConfig, HttpListenerProxyConfig, HttpListenerResponseConfig, ListenerConfig,
-    ListenerProtocol, ListenerTlsConfig, OperatorInfo, SmbListenerConfig, parse_kill_date_to_epoch,
-    validate_kill_date,
+    AgentEncryptionInfo, AgentRecord, HttpListenerConfig, HttpListenerProxyConfig,
+    HttpListenerResponseConfig, ListenerConfig, ListenerProtocol, ListenerTlsConfig, OperatorInfo,
+    parse_kill_date_to_epoch, validate_kill_date,
 };
 pub use error::CommonError;
 
@@ -67,21 +66,6 @@ mod tests {
     #[test]
     fn http_listener_config_accessible() {
         fn _assert_type(_: &HttpListenerConfig) {}
-    }
-
-    #[test]
-    fn dns_listener_config_accessible() {
-        fn _assert_type(_: &DnsListenerConfig) {}
-    }
-
-    #[test]
-    fn smb_listener_config_accessible() {
-        fn _assert_type(_: &SmbListenerConfig) {}
-    }
-
-    #[test]
-    fn external_listener_config_accessible() {
-        fn _assert_type(_: &ExternalListenerConfig) {}
     }
 
     #[test]
@@ -135,9 +119,6 @@ mod tests {
         assert_sized::<HttpListenerConfig>();
         assert_sized::<HttpListenerProxyConfig>();
         assert_sized::<HttpListenerResponseConfig>();
-        assert_sized::<SmbListenerConfig>();
-        assert_sized::<DnsListenerConfig>();
-        assert_sized::<ExternalListenerConfig>();
         assert_sized::<AgentRecord>();
         assert_sized::<AgentEncryptionInfo>();
         assert_sized::<OperatorInfo>();

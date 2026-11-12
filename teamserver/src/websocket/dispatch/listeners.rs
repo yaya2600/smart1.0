@@ -471,9 +471,8 @@ mod tests {
         let registry = AgentRegistry::new(database.clone());
         let events = EventBus::default();
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let listeners =
-            ListenerManager::new(database.clone(), registry, events.clone(), sockets)
-                .with_demon_allow_legacy_ctr(true);
+        let listeners = ListenerManager::new(database.clone(), registry, events.clone(), sockets)
+            .with_demon_allow_legacy_ctr(true);
         let profile = Profile::parse(
             r#"
             Teamserver {
@@ -595,9 +594,8 @@ mod tests {
         assert_log_event_for_user(&envelope, "bob");
 
         let after = h.listeners.summary("alice-only").await.expect("summary");
-        let ListenerConfig::Http(http) = &after.config else {
-            panic!("expected http listener");
-        };
+        // 唯一变体是 Http，不需要 else 分支。
+        let ListenerConfig::Http(http) = &after.config;
         assert_eq!(http.port_bind, 40130, "edit must not have applied");
     }
 

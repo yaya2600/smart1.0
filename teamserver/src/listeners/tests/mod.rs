@@ -1,5 +1,3 @@
-mod dns;
-mod external;
 mod http_body_precheck;
 mod http_callbacks;
 mod http_proxy_headers;
@@ -9,30 +7,21 @@ mod http_request_matching;
 mod http_response_headers;
 mod http_tls;
 mod lifecycle;
-mod lifecycle_dns;
-mod lifecycle_external;
 mod lifecycle_http;
-mod lifecycle_smb;
-mod smb;
 
 use std::net::TcpListener as StdTcpListener;
 use std::time::Duration;
 
 use super::{
-    DemonInitRateLimiter, DownloadTracker, ListenerManager, ListenerManagerError, ListenerStatus,
-    ListenerSummary, ReconnectProbeRateLimiter, UnknownCallbackProbeAuditLimiter,
+    DemonInitRateLimiter, ListenerManager, ListenerManagerError, ListenerStatus, ListenerSummary,
+    ReconnectProbeRateLimiter, UnknownCallbackProbeAuditLimiter,
 };
-use crate::{
-    AgentRegistry, Database, DemonInitSecretConfig, EventBus, PersistedListenerState,
-    ShutdownController, SocketRelayManager,
-};
+use crate::{AgentRegistry, Database, EventBus, PersistedListenerState, SocketRelayManager};
 use red_cell_common::AgentEncryptionInfo;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, encrypt_agent_data};
 use red_cell_common::demon::{DemonCommand, DemonEnvelope};
 use red_cell_common::operator::ListenerInfo;
-use red_cell_common::{
-    ExternalListenerConfig, HttpListenerConfig, ListenerConfig, ListenerProtocol, SmbListenerConfig,
-};
+use red_cell_common::{HttpListenerConfig, ListenerConfig, ListenerProtocol};
 use reqwest::Client;
 use tokio::time::sleep;
 use zeroize::Zeroizing;
@@ -138,22 +127,12 @@ fn http_listener_with_redirector(
     })
 }
 
-fn smb_listener(name: &str, pipe_name: &str) -> ListenerConfig {
-    ListenerConfig::from(SmbListenerConfig {
-        name: name.to_owned(),
-        pipe_name: pipe_name.to_owned(),
-        kill_date: None,
-        working_hours: None,
-    })
-}
-
 async fn manager() -> Result<ListenerManager, ListenerManagerError> {
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    Ok(ListenerManager::new(database, registry, events, sockets)
-        .with_demon_allow_legacy_ctr(true))
+    Ok(ListenerManager::new(database, registry, events, sockets).with_demon_allow_legacy_ctr(true))
 }
 
 /// Return a port that is free on 127.0.0.1 and is unique across all concurrent callers
@@ -527,40 +506,8 @@ async fn manager_with_secret(
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager =
-        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
-            .with_demon_allow_legacy_ctr(true)
-            .with_demon_init_secret(Some(secret));
+    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
+        .with_demon_allow_legacy_ctr(true)
+        .with_demon_init_secret(Some(secret));
     Ok((manager, registry, database, events))
-}
-
-/// HTTP listener configured with `with_demon_init_secret` accepts a
-/// DEMON_INIT packet and the returned ACK is encrypted with the derived
-/// (HKDF) session keys — not the raw agent keys.
-
-fn external_listener_config(name: &str, endpoint: &str) -> ListenerConfig {
-    ListenerConfig::from(ExternalListenerConfig {
-        name: name.to_owned(),
-        endpoint: endpoint.to_owned(),
-    })
-}
-
-fn dns_listener_config(name: &str, port: u16, domain: &str) -> ListenerConfig {
-    ListenerConfig::from(red_cell_common::DnsListenerConfig {
-        name: name.to_owned(),
-        host_bind: "127.0.0.1".to_owned(),
-        port_bind: port,
-        domain: domain.to_owned(),
-        record_types: vec!["TXT".to_owned()],
-        kill_date: None,
-        working_hours: None,
-        suppress_opsec_warnings: true,
-    })
-}
-
-fn free_udp_port() -> u16 {
-    // Bind on :0 to let the OS pick an ephemeral port, then return it.
-    let sock =
-        std::net::UdpSocket::bind("127.0.0.1:0").expect("failed to bind ephemeral UDP socket");
-    sock.local_addr().expect("failed to read local addr").port()
 }

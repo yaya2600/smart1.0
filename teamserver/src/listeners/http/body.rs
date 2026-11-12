@@ -127,6 +127,7 @@ pub(crate) struct CollectedBody {
     pub(crate) transfer_lease: Option<crate::agents::TransferLease>,
 }
 
+#[cfg(test)]
 pub(crate) async fn collect_body_with_magic_precheck(
     body: Body,
     max_len: usize,

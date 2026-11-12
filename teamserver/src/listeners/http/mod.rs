@@ -6,11 +6,10 @@ mod ecdh_dispatch;
 mod handler;
 mod proxy;
 
-pub(crate) use body::{
-    DemonTransportKind, allow_demon_init_for_ip, classify_demon_transport,
-    collect_body_with_magic_precheck, is_valid_demon_callback_request,
-};
-pub(crate) use dispatch::{DemonHttpDisposition, process_demon_transport};
+// body 内部的 Demon 传输分类与初始化预检只服务本模块（handler 走 `super::body::`
+// 直接引用），因此无需在 http 命名空间再导出；仅测试文件需要取用预检包装。
+#[cfg(test)]
+pub(crate) use body::collect_body_with_magic_precheck;
 
 // Test-only re-exports consumed by listeners::tests
 #[cfg(test)]
@@ -50,8 +49,8 @@ use red_cell_common::crypto::ecdh::ListenerKeypair;
 
 use crate::{
     AgentRegistry, CommandDispatcher, CorpusCapture, Database, DemonInitSecretConfig,
-    DemonPacketParser,ShutdownController, SocketRelayManager,
-    dispatch::DownloadTracker, events::EventBus,
+    DemonPacketParser, ShutdownController, SocketRelayManager, dispatch::DownloadTracker,
+    events::EventBus,
 };
 
 use handler::{

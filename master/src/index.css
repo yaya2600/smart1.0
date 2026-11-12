@@ -888,15 +888,12 @@ svg { display: block; }
   font-size: 11px; color: #8a5c07;
 }
 .listener-alert .od-icon { flex: none; color: #b07a10; }
-/* 协议胶囊：HTTP 蓝、SMB 紫、DNS 绿、External 灰 */
+/* 协议胶囊：仅 HTTP（蓝） */
 .listener-proto {
   display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px;
   font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: .04em;
   background: #eef5ff; color: #235f9f; border: 1px solid #d8e6f8; white-space: nowrap;
 }
-.listener-proto.is-smb { background: #f6efff; color: #7a3fa8; border-color: #e6d9f7; }
-.listener-proto.is-dns { background: #eaf6f1; color: #0f7a55; border-color: #cfe9df; }
-.listener-proto.is-external { background: #f1f5fa; color: #53647c; border-color: #e2e9f2; }
 /* 状态胶囊：运行中绿、未启动灰、已停止黄、异常红；四色即 Toast 三色 + 中性灰 */
 .listener-status {
   display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 5px;
@@ -921,8 +918,8 @@ svg { display: block; }
 .row-action.is-danger { border-color: #f0cfcf; background: var(--surface); color: var(--red); }
 .row-action.is-danger:hover { border-color: #e9bcbc; background: var(--red-soft); }
 .row-action:disabled { cursor: default; opacity: .55; }
-/* 五档协议按钮：比通用四列多一个 External 档位 */
-.listener-proto-group { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* 两档协议按钮：HTTPS / HTTP 各占一列 */
+.listener-proto-group { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 /* 监听表格响应式：先收窄列宽，再逐列隐藏，760px 以下走 .session-row 卡片规则 */
 @media (max-width: 1280px) {

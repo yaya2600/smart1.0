@@ -114,11 +114,7 @@ pub(crate) fn operator_status(status: ListenerStatus) -> &'static str {
 }
 
 pub(crate) fn operator_protocol_name(config: &ListenerConfig) -> String {
-    match config {
-        ListenerConfig::Http(config) if config.secure => "Https".to_owned(),
-        ListenerConfig::Http(_) => "Http".to_owned(),
-        ListenerConfig::Smb(_) => "Smb".to_owned(),
-        ListenerConfig::Dns(_) => "Dns".to_owned(),
-        ListenerConfig::External(_) => "External".to_owned(),
-    }
+    // 现在只剩 HTTP 一种 listener：按是否启用 TLS 区分 Https / Http 展示名。
+    let ListenerConfig::Http(config) = config;
+    if config.secure { "Https".to_owned() } else { "Http".to_owned() }
 }

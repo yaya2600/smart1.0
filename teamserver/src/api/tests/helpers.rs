@@ -34,7 +34,6 @@ pub(super) async fn test_router_with_database(
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -90,7 +89,6 @@ pub(super) async fn test_router_with_session_policy(
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -137,7 +135,6 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -190,7 +187,6 @@ pub(super) async fn test_router_with_connections(
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -303,8 +299,9 @@ pub(super) fn sample_agent(agent_id: u32) -> AgentRecord {
     }
 }
 
-pub(super) fn smb_listener_json(name: &str, pipe_name: &str) -> String {
-    format!(r#"{{"protocol":"smb","config":{{"name":"{name}","pipe_name":"{pipe_name}"}}}}"#)
+/// 以临时端口构造一个 HTTP 监听器 JSON：名字取入参，绑定地址固定回环。
+pub(super) fn http_listener_json_auto(name: &str) -> String {
+    http_listener_json(name, free_tcp_port())
 }
 
 pub(super) fn http_listener_json(name: &str, port: u16) -> String {
@@ -375,7 +372,6 @@ pub(super) async fn test_router_with_ai_database(
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-
     )
     .with_demon_allow_legacy_ctr(true);
 

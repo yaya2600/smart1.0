@@ -13,13 +13,10 @@ async fn build_payload_archon_with_ecdh_key_injects_ecdh_defines()
     let archon_root = temp.path().join("agent/archon");
     create_archon_source_tree(&archon_root)?;
 
-    let listener = match listener_template {
-        ListenerConfig::Http(mut http) => {
-            http.legacy_mode = false;
-            ListenerConfig::Http(http)
-        }
-        other => other,
-    };
+    // ListenerConfig 现在只有 Http 一个变体，直接解构即可。
+    let ListenerConfig::Http(mut http) = listener_template;
+    http.legacy_mode = false;
+    let listener = ListenerConfig::Http(http);
 
     let request = BuildPayloadRequestInfo {
         agent_type: "Archon".to_owned(),
@@ -100,13 +97,10 @@ async fn build_payload_archon_with_ecdh_key_links_bcrypt() -> Result<(), Box<dyn
     let archon_root = temp.path().join("agent/archon");
     create_archon_source_tree(&archon_root)?;
 
-    let listener = match listener_template {
-        ListenerConfig::Http(mut http) => {
-            http.legacy_mode = false;
-            ListenerConfig::Http(http)
-        }
-        other => other,
-    };
+    // ListenerConfig 现在只有 Http 一个变体，直接解构即可。
+    let ListenerConfig::Http(mut http) = listener_template;
+    http.legacy_mode = false;
+    let listener = ListenerConfig::Http(http);
 
     let request = BuildPayloadRequestInfo {
         agent_type: "Archon".to_owned(),

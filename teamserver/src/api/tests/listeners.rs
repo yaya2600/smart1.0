@@ -21,18 +21,18 @@ async fn create_listener_returns_created_summary_body() {
     let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
 
     let response = app
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
 
     assert_eq!(response.status(), StatusCode::CREATED);
     let body = read_json(response).await;
     assert_eq!(body["name"], "pivot");
-    assert_eq!(body["protocol"], "smb");
+    assert_eq!(body["protocol"], "http");
     assert_eq!(body["state"]["status"], "Created");
-    assert_eq!(body["config"]["protocol"], "smb");
+    assert_eq!(body["config"]["protocol"], "http");
     assert_eq!(body["config"]["config"]["name"], "pivot");
-    assert_eq!(body["config"]["config"]["pipe_name"], "pipe-a");
+    assert!(body["config"]["config"]["port_bind"].is_number());
 }
 
 #[tokio::test]
@@ -65,13 +65,9 @@ async fn create_http_listener_preserves_doh_fields_on_get() {
     let body = read_json(response).await;
     let config: ListenerConfig =
         serde_json::from_value(body["config"].clone()).expect("listener config");
-    match config {
-        ListenerConfig::Http(h) => {
-            assert_eq!(h.doh_domain.as_deref(), Some("c2.example.com"));
-            assert_eq!(h.doh_provider.as_deref(), Some("cloudflare"));
-        }
-        other => panic!("expected HTTP listener config, got {other:?}"),
-    }
+    let ListenerConfig::Http(h) = config;
+    assert_eq!(h.doh_domain.as_deref(), Some("c2.example.com"));
+    assert_eq!(h.doh_provider.as_deref(), Some("cloudflare"));
 }
 
 #[tokio::test]
@@ -80,14 +76,14 @@ async fn create_listener_rejects_duplicate_name_and_records_audit_failure() {
 
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
 
     let duplicate_response = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-b"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
 
@@ -121,7 +117,7 @@ async fn create_listener_rejects_empty_name() {
     let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
 
     let response = app
-        .oneshot(create_listener_request(&smb_listener_json("", "pipe-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto(""), "secret-admin"))
         .await
         .expect("response");
 
@@ -138,7 +134,7 @@ async fn get_listener_returns_summary_for_existing_listener() {
 
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
@@ -157,7 +153,7 @@ async fn get_listener_returns_summary_for_existing_listener() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
     assert_eq!(body["name"], "pivot");
-    assert_eq!(body["config"]["protocol"], "smb");
+    assert_eq!(body["config"]["protocol"], "http");
     assert_eq!(body["state"]["status"], "Created");
 }
 
@@ -187,9 +183,10 @@ async fn get_listener_returns_not_found_for_missing_listener() {
 async fn update_listener_replaces_config() {
     let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
 
+    // 建监听器时绑 40150，PUT 换成 40151，验证返回体反映的是新配置。
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "old-pipe"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json("pivot", 40150), "secret-admin"))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
@@ -201,7 +198,7 @@ async fn update_listener_replaces_config() {
                 .uri("/listeners/pivot")
                 .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
-                .body(Body::from(smb_listener_json("pivot", "new-pipe")))
+                .body(Body::from(http_listener_json("pivot", 40151)))
                 .expect("request"),
         )
         .await
@@ -210,7 +207,7 @@ async fn update_listener_replaces_config() {
     assert_eq!(update_response.status(), StatusCode::OK);
     let body = read_json(update_response).await;
     assert_eq!(body["name"], "pivot");
-    assert_eq!(body["config"]["config"]["pipe_name"], "new-pipe");
+    assert_eq!(body["config"]["config"]["port_bind"], 40151);
 }
 
 #[tokio::test]
@@ -219,7 +216,7 @@ async fn update_listener_rejects_name_mismatch() {
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
 
@@ -230,7 +227,7 @@ async fn update_listener_rejects_name_mismatch() {
                 .uri("/listeners/pivot")
                 .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
-                .body(Body::from(smb_listener_json("wrong-name", "pipe-b")))
+                .body(Body::from(http_listener_json_auto("wrong-name")))
                 .expect("request"),
         )
         .await
@@ -252,7 +249,7 @@ async fn update_listener_returns_not_found_for_missing() {
                 .uri("/listeners/nonexistent")
                 .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
-                .body(Body::from(smb_listener_json("nonexistent", "pipe")))
+                .body(Body::from(http_listener_json_auto("nonexistent")))
                 .expect("request"),
         )
         .await
@@ -267,7 +264,7 @@ async fn update_listener_records_audit_entry_on_success() {
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "old-pipe"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
 
@@ -279,7 +276,7 @@ async fn update_listener_records_audit_entry_on_success() {
                 .uri("/listeners/pivot")
                 .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
-                .body(Body::from(smb_listener_json("pivot", "new-pipe")))
+                .body(Body::from(http_listener_json_auto("pivot")))
                 .expect("request"),
         )
         .await
@@ -313,7 +310,7 @@ async fn update_listener_records_audit_entry_on_name_mismatch() {
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
 
@@ -325,7 +322,7 @@ async fn update_listener_records_audit_entry_on_name_mismatch() {
                 .uri("/listeners/pivot")
                 .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
-                .body(Body::from(smb_listener_json("wrong-name", "pipe-b")))
+                .body(Body::from(http_listener_json_auto("wrong-name")))
                 .expect("request"),
         )
         .await
@@ -359,7 +356,7 @@ async fn delete_listener_removes_persisted_entry() {
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-del"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
 
@@ -417,7 +414,7 @@ async fn delete_listener_records_audit_entry_on_success() {
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-del"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
 
@@ -653,7 +650,7 @@ async fn stop_listener_rejects_not_running() {
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("idle", "idle-pipe"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("idle"), "secret-admin"))
         .await
         .expect("response");
 
@@ -784,10 +781,7 @@ async fn mark_listener_rejects_unsupported_mark() {
 
     let _ = app
         .clone()
-        .oneshot(create_listener_request(
-            &smb_listener_json("mark-bad", "pipe-bad"),
-            "secret-admin",
-        ))
+        .oneshot(create_listener_request(&http_listener_json_auto("mark-bad"), "secret-admin"))
         .await
         .expect("response");
 
@@ -857,14 +851,14 @@ async fn list_listeners_returns_created_listeners() {
 
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot-a", "pipe-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot-a"), "secret-admin"))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
 
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot-b", "pipe-b"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot-b"), "secret-admin"))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);
@@ -1023,22 +1017,6 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-// ── Validation: empty SMB pipe name ───────────────────────────────
-
-#[tokio::test]
-async fn create_listener_rejects_empty_smb_pipe_name() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let response = app
-        .oneshot(create_listener_request(&smb_listener_json("pivot", ""), "secret-admin"))
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = read_json(response).await;
-    assert_eq!(body["error"]["code"], "listener_invalid_config");
-}
-
 // ── RBAC: analyst cannot delete listeners ─────────────────────────
 
 #[tokio::test]
@@ -1119,7 +1097,7 @@ async fn analyst_key_cannot_update_listeners() {
                 .uri("/listeners/any-listener")
                 .header(API_KEY_HEADER, "secret-analyst")
                 .header("content-type", "application/json")
-                .body(Body::from(smb_listener_json("any-listener", "pipe")))
+                .body(Body::from(http_listener_json_auto("any-listener")))
                 .expect("request"),
         )
         .await
@@ -1347,7 +1325,6 @@ async fn analyst_key_can_get_individual_listener() {
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-
     )
     .with_demon_allow_legacy_ctr(true);
 
@@ -1410,7 +1387,7 @@ async fn analyst_key_can_get_individual_listener() {
     // Admin creates a listener.
     let create_response = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "pipe-a"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
     assert_eq!(create_response.status(), StatusCode::CREATED);

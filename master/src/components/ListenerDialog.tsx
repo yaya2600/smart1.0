@@ -1,8 +1,7 @@
 // 监听器弹窗：新建与编辑共用同一套字段与校验。
 //
-// 视觉沿用 pic/index.html 的 #listenerModal（476px 卡片、五段式表单、底部操作条）。
-// 与原型的差异：原型只有 HTTPS/TCP/DNS/SMB 四个演示按钮，这里按真实协议提供
-// HTTPS / HTTP / DNS / SMB / External 五个档位，HTTPS 与 HTTP 都提交 http 协议。
+// 当前产品只保留 HTTP 一种监听器协议；HTTPS 与 HTTP 都提交 teamserver 的 http，
+// 由 secure 字段决定是否启用 TLS。
 //
 // 编辑模式的两条硬约束：
 // - 名称不可改：teamserver 的 PUT 要求路径名与配置名一致，改名等同于新建；
@@ -13,7 +12,7 @@ import type { ListenerCreateInput, ListenerProtocolChoice } from "../lib/listene
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 
 /** 表单字段键；用于错误定位与输入时清除错误。 */
-type FieldKey = "name" | "host" | "port" | "pipe" | "domain" | "endpoint";
+type FieldKey = "name" | "host" | "port";
 
 /** 字段错误集合；没有错误的字段不出现。 */
 type FieldErrors = Partial<Record<FieldKey, string>>;
@@ -26,18 +25,12 @@ const MAX_PORT = 65535;
 const PROTOCOL_OPTIONS: { value: ListenerProtocolChoice; label: string }[] = [
   { value: "https", label: "HTTPS" },
   { value: "http", label: "HTTP" },
-  { value: "dns", label: "DNS" },
-  { value: "smb", label: "SMB" },
-  { value: "external", label: "External" },
 ];
 
-/** 切换协议时使用的默认端口；SMB / External 不需要端口，留空。 */
+/** 切换协议时使用的默认端口。 */
 const DEFAULT_PORTS: Record<ListenerProtocolChoice, string> = {
   https: "443",
   http: "8080",
-  dns: "53",
-  smb: "",
-  external: "",
 };
 
 /** 通用文本字段：统一 label、错误提示、等宽字体与无障碍属性。 */
@@ -118,9 +111,6 @@ export interface ListenerDialogProps {
  */
 function resolveProtocol(initial?: ApiListenerSummary): ListenerProtocolChoice {
   if (!initial) return "https";
-  if (initial.protocol === "dns") return "dns";
-  if (initial.protocol === "smb") return "smb";
-  if (initial.protocol === "external") return "external";
   return initial.config?.config?.secure ? "https" : "http";
 }
 
@@ -136,9 +126,6 @@ function seedForm(initial?: ApiListenerSummary) {
       config?.port_bind === undefined ? DEFAULT_PORTS[protocol] : String(config.port_bind),
     // 回连主机为空表示沿用服务端现有值（编辑模式下提交时不会覆盖）
     callbackHost: config?.hosts?.join(", ") ?? (initial ? "" : "127.0.0.1"),
-    pipeName: config?.pipe_name ?? "smartlink_pipe",
-    domain: config?.domain ?? "",
-    endpoint: config?.endpoint ?? "/bridge",
   };
 }
 
@@ -158,22 +145,15 @@ export function ListenerDialog({
   const [name, setName] = useState(seed.name);
   // 当前协议档位
   const [protocol, setProtocol] = useState<ListenerProtocolChoice>(seed.protocol);
-  // HTTP/DNS 绑定地址
+  // 本地绑定地址
   const [hostBind, setHostBind] = useState(seed.hostBind);
-  // HTTP/DNS 绑定端口
+  // 本地绑定端口
   const [portBind, setPortBind] = useState(seed.portBind);
-  // HTTP 回连主机
+  // 回连主机
   const [callbackHost, setCallbackHost] = useState(seed.callbackHost);
-  // SMB 管道名
-  const [pipeName, setPipeName] = useState(seed.pipeName);
-  // DNS 域名
-  const [domain, setDomain] = useState(seed.domain);
-  // External 端点
-  const [endpoint, setEndpoint] = useState(seed.endpoint);
   // 字段错误
   const [errors, setErrors] = useState<FieldErrors>({});
 
-  const isHttp = protocol === "https" || protocol === "http";
   // 编辑模式下该监听器是否正在运行：决定提示文案与保存时的重启行为
   const running = initial?.state?.status === "Running";
 
@@ -206,31 +186,16 @@ export function ListenerDialog({
     setErrors({});
   };
 
-  /** 按协议校验必填项；返回 true 表示可以提交。 */
+  /** 校验必填项；返回 true 表示可以提交。 */
   const validate = (): boolean => {
     const next: FieldErrors = {};
     if (!name.trim()) next.name = "请输入监听器名称";
-
-    if (isHttp || protocol === "dns") {
-      if (!hostBind.trim()) next.host = "请输入监听地址";
-      const portText = portBind.trim();
-      const portNumber = Number(portText);
-      if (!/^\d+$/.test(portText) || portNumber < MIN_PORT || portNumber > MAX_PORT) {
-        next.port = "端口需为 1–65535 之间的整数";
-      }
+    if (!hostBind.trim()) next.host = "请输入监听地址";
+    const portText = portBind.trim();
+    const portNumber = Number(portText);
+    if (!/^\d+$/.test(portText) || portNumber < MIN_PORT || portNumber > MAX_PORT) {
+      next.port = "端口需为 1–65535 之间的整数";
     }
-
-    if (protocol === "dns" && !domain.trim()) next.domain = "请输入 DNS C2 域名";
-    if (protocol === "smb" && !pipeName.trim()) next.pipe = "请输入命名管道名";
-    if (protocol === "external") {
-      const value = endpoint.trim();
-      if (!value) {
-        next.endpoint = "请输入外部端点路径";
-      } else if (!value.startsWith("/")) {
-        next.endpoint = "端点必须以 / 开头，例如 /bridge";
-      }
-    }
-
     setErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -245,24 +210,15 @@ export function ListenerDialog({
       hostBind: hostBind.trim(),
       portBind: portBind.trim(),
       callbackHost: callbackHost.trim(),
-      pipeName: pipeName.trim(),
-      domain: domain.trim(),
-      endpoint: endpoint.trim(),
     });
   };
 
-  /** 按当前协议生成底部说明。 */
+  /** 按当前模式生成底部说明。 */
   const note = editing
     ? running
       ? "保存后会先停止监听器、写入新配置，再按新配置重启，期间可能有短暂断连；该监听器已构建的载荷会被标记为过期。"
       : "保存后写入新配置；监听器保持未启动状态，需要手动启动。"
-    : protocol === "external"
-      ? "External 监听器会在 teamserver 主 HTTP 端口注册一个路径，启动后接收外部 C2 中转流量。"
-      : protocol === "smb"
-        ? "SMB 监听器通过命名管道接收中转流量，不占用新的 TCP 端口。"
-        : protocol === "dns"
-          ? "DNS 监听器使用 UDP 端口接收查询；创建后需手动启动才会开始解析。"
-          : "HTTP/HTTPS 监听器启动后才会绑定端口；HTTPS 未提供证书时由 teamserver 生成自签名证书。";
+    : "HTTP/HTTPS 监听器启动后才会绑定端口；HTTPS 未提供证书时由 teamserver 生成自签名证书。";
 
   return (
     <div
@@ -307,7 +263,7 @@ export function ListenerDialog({
             readOnly={editing}
             value={name}
             placeholder="例如：https-lab-03"
-            hint={editing ? "名称是监听器的唯一标识，如需改名请新建后删除旧项。" : undefined}
+            hint={editing ? "名称是监听器的唯一标识，编辑模式不可修改；改名请新建后删除旧项。" : undefined}
             error={errors.name}
             onChange={(next) => {
               setName(next);
@@ -337,95 +293,43 @@ export function ListenerDialog({
             </div>
           </div>
 
-          {isHttp || protocol === "dns" ? (
-            <div className="field-row">
-              <TextField
-                id="listenerHost"
-                label="监听地址"
-                required
-                mono
-                value={hostBind}
-                error={errors.host}
-                onChange={(next) => {
-                  setHostBind(next);
-                  clearError("host");
-                }}
-              />
-              <TextField
-                id="listenerPort"
-                label="端口"
-                required
-                mono
-                inputMode="numeric"
-                value={portBind}
-                error={errors.port}
-                onChange={(next) => {
-                  setPortBind(next);
-                  clearError("port");
-                }}
-              />
-            </div>
-          ) : null}
-
-          {isHttp ? (
+          <div className="field-row">
             <TextField
-              id="listenerCallbackHost"
-              label="回连主机"
-              mono
-              value={callbackHost}
-              placeholder="127.0.0.1"
-              hint="多个主机用逗号分隔；留空时回落到 127.0.0.1。"
-              onChange={setCallbackHost}
-            />
-          ) : null}
-
-          {protocol === "dns" ? (
-            <TextField
-              id="listenerDomain"
-              label="C2 域名"
+              id="listenerHost"
+              label="监听地址"
               required
               mono
-              value={domain}
-              placeholder="例如：c2.example.com"
-              error={errors.domain}
+              value={hostBind}
+              error={errors.host}
               onChange={(next) => {
-                setDomain(next);
-                clearError("domain");
+                setHostBind(next);
+                clearError("host");
               }}
             />
-          ) : null}
-
-          {protocol === "smb" ? (
             <TextField
-              id="listenerPipe"
-              label="命名管道"
+              id="listenerPort"
+              label="端口"
               required
               mono
-              value={pipeName}
-              placeholder="例如：smartlink_pipe"
-              error={errors.pipe}
+              inputMode="numeric"
+              value={portBind}
+              error={errors.port}
               onChange={(next) => {
-                setPipeName(next);
-                clearError("pipe");
+                setPortBind(next);
+                clearError("port");
               }}
             />
-          ) : null}
+          </div>
 
-          {protocol === "external" ? (
-            <TextField
-              id="listenerEndpoint"
-              label="外部端点"
-              required
-              mono
-              value={endpoint}
-              placeholder="/bridge"
-              error={errors.endpoint}
-              onChange={(next) => {
-                setEndpoint(next);
-                clearError("endpoint");
-              }}
-            />
-          ) : null}
+          <TextField
+            id="listenerCallbackHost"
+            label="回连主机"
+            mono
+            value={callbackHost}
+            placeholder="127.0.0.1"
+            hint="多个主机用逗号分隔；留空时回落到 127.0.0.1。"
+            onChange={setCallbackHost}
+          />
 
           <p className="form-note">{note}</p>
 

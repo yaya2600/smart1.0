@@ -29,9 +29,8 @@ async fn listener_repository_supports_crud_queries() -> Result<(), TeamserverErr
         })
     );
 
-    if let ListenerConfig::Http(config) = &mut listener {
-        config.port_bind = 9443;
-    }
+    let ListenerConfig::Http(config) = &mut listener;
+    config.port_bind = 9443;
     repository.update(&listener).await?;
     assert_eq!(
         repository.list().await?,
@@ -93,10 +92,9 @@ async fn listener_repository_update_persists_config_changes() -> Result<(), Team
 
     repository.create(&listener).await?;
 
-    if let ListenerConfig::Http(config) = &mut listener {
-        config.port_bind = 9443;
-        config.host_bind = "127.0.0.1".to_owned();
-    }
+    let ListenerConfig::Http(config) = &mut listener;
+    config.port_bind = 9443;
+    config.host_bind = "127.0.0.1".to_owned();
     repository.update(&listener).await?;
 
     let stored =
@@ -117,10 +115,9 @@ async fn listener_repository_update_is_a_noop_for_missing_listener() -> Result<(
     repository.create(&existing).await?;
 
     let mut ghost = sample_listener();
-    if let ListenerConfig::Http(config) = &mut ghost {
-        config.name = "never-created".to_owned();
-        config.port_bind = 9999;
-    }
+    let ListenerConfig::Http(config) = &mut ghost;
+    config.name = "never-created".to_owned();
+    config.port_bind = 9999;
     // update on a non-existent listener should succeed silently (no-op)
     repository.update(&ghost).await?;
 
@@ -158,9 +155,8 @@ async fn listener_repository_names_returns_sorted_names() -> Result<(), Teamserv
     // Insert two listeners with names that sort alphabetically: "alpha" < "http-main".
     let listener_a = {
         let mut l = sample_listener();
-        if let ListenerConfig::Http(config) = &mut l {
-            config.name = "alpha".to_owned();
-        }
+        let ListenerConfig::Http(config) = &mut l;
+        config.name = "alpha".to_owned();
         l
     };
     let listener_b = sample_listener(); // name = "http-main"
@@ -197,9 +193,8 @@ async fn listener_repository_count_tracks_insertions_and_deletions() -> Result<(
 
     let listener_a = {
         let mut l = sample_listener();
-        if let ListenerConfig::Http(config) = &mut l {
-            config.name = "alpha".to_owned();
-        }
+        let ListenerConfig::Http(config) = &mut l;
+        config.name = "alpha".to_owned();
         l
     };
     let listener_b = sample_listener(); // name = "http-main"

@@ -171,9 +171,7 @@ async fn analyst_key_can_read_but_cannot_modify() {
                 .uri("/listeners")
                 .header(API_KEY_HEADER, "secret-analyst")
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"protocol":"smb","config":{"name":"pivot","pipe_name":"pivot-pipe"}}"#,
-                ))
+                .body(Body::from(http_listener_json_auto("pivot")))
                 .expect("request"),
         )
         .await
@@ -201,9 +199,7 @@ async fn permission_denied_audit_record_created_when_analyst_key_attempts_write(
                 .uri("/listeners")
                 .header(API_KEY_HEADER, "secret-analyst")
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"protocol":"smb","config":{"name":"pivot","pipe_name":"pivot-pipe"}}"#,
-                ))
+                .body(Body::from(http_listener_json_auto("pivot")))
                 .expect("request"),
         )
         .await

@@ -136,14 +136,6 @@ fn validate_listener_config_fields(config: &ListenerConfig) -> Result<(), Listen
         });
     }
 
-    if let ListenerConfig::Smb(config) = config
-        && config.pipe_name.trim().is_empty()
-    {
-        return Err(ListenerManagerError::InvalidConfig {
-            message: "pipe name is required".to_owned(),
-        });
-    }
-
     Ok(())
 }
 

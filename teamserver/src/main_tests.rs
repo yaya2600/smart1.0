@@ -17,7 +17,6 @@ use red_cell::{
     OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager,
     TeamserverState, UploadSessionStore,
 };
-use red_cell_common::ListenerProtocol;
 use red_cell_common::config::{OperatorRole, Profile, escape_hcl_string};
 use red_cell_common::tls::{TlsKeyAlgorithm, generate_self_signed_tls_identity};
 use tempfile::NamedTempFile;
@@ -244,42 +243,6 @@ fn load_profile_accepts_service_block_configuration() {
     assert!(profile.service.is_some());
 }
 
-#[test]
-fn load_profile_accepts_external_listener_configuration() {
-    let temp_file = NamedTempFile::new().expect("temporary file should be created");
-    std::fs::write(
-        temp_file.path(),
-        r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "Neo" {
-            Password = "password1234"
-          }
-        }
-
-        Listeners {
-          External {
-            Name = "bridge"
-            Endpoint = "/svc"
-          }
-        }
-
-        Demon {}
-        "#,
-    )
-    .expect("profile should be written");
-
-    let profile = load_profile(&temp_file.path().to_path_buf())
-        .expect("profile with External listener should load successfully");
-    assert_eq!(profile.listeners.external.len(), 1);
-    assert_eq!(profile.listeners.external[0].name, "bridge");
-    assert_eq!(profile.listeners.external[0].endpoint, "/svc");
-}
-
 #[tokio::test]
 async fn app_state_exposes_shared_services_via_from_ref() {
     let profile = Profile::parse(
@@ -372,7 +335,7 @@ fn explicit_operator_roles_parse_in_teamserver_profiles() {
 }
 
 #[test]
-fn profile_listener_names_collect_all_listener_types() {
+fn profile_listener_names_collects_http_listeners() {
     let profile = Profile::parse(
         r#"
         Teamserver {
@@ -395,21 +358,6 @@ fn profile_listener_names_collect_all_listener_types() {
             PortBind = 8443
             Secure = false
           }]
-          Smb = [{
-            Name = "smb"
-            PipeName = "foo"
-          }]
-          Dns = [{
-            Name = "dns"
-            HostBind = "127.0.0.1"
-            PortBind = 5353
-            Domain = "c2.example.com"
-            RecordTypes = ["TXT"]
-          }]
-          External = [{
-            Name = "bridge"
-            Endpoint = "/svc"
-          }]
         }
 
         Demon {}
@@ -417,7 +365,7 @@ fn profile_listener_names_collect_all_listener_types() {
     )
     .expect("profile should parse");
 
-    assert_eq!(profile_listener_names(&profile), vec!["http", "smb", "dns", "bridge"]);
+    assert_eq!(profile_listener_names(&profile), vec!["http"]);
 }
 
 #[tokio::test]
@@ -477,102 +425,6 @@ async fn startup_only_auto_starts_new_profile_listeners() {
     assert_eq!(
         listeners.summary("http").await.expect("listener should exist").state.status,
         ListenerStatus::Stopped
-    );
-}
-
-#[tokio::test]
-async fn startup_auto_starts_new_smb_profile_listener() {
-    let profile = Profile::parse(
-        r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "operator" {
-            Password = "password1234"
-          }
-        }
-
-        Listeners {
-          Smb = [{
-            Name = "smb-pipe"
-            PipeName = "test-pipe"
-          }]
-        }
-
-        Demon {}
-        "#,
-    )
-    .expect("profile should parse");
-
-    let database = Database::connect_in_memory().await.expect("database should initialize");
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets);
-
-    listeners.sync_profile(&profile).await.expect("profile listeners should sync");
-    start_new_profile_listeners(&listeners, &profile)
-        .await
-        .expect("new SMB profile listener should auto-start");
-
-    let smb = listeners.summary("smb-pipe").await.expect("SMB listener should exist");
-    assert_eq!(
-        smb.state.status,
-        ListenerStatus::Running,
-        "SMB listener should transition to Running during startup"
-    );
-}
-
-#[tokio::test]
-async fn startup_auto_starts_new_dns_profile_listener() {
-    let port = available_udp_port().expect("ephemeral UDP port should be available");
-    let profile = Profile::parse(&format!(
-        r#"
-        Teamserver {{
-          Host = "127.0.0.1"
-          Port = 40056
-        }}
-
-        Operators {{
-          user "operator" {{
-            Password = "password1234"
-          }}
-        }}
-
-        Listeners {{
-          Dns = [{{
-            Name = "dns-c2"
-            HostBind = "127.0.0.1"
-            PortBind = {port}
-            Domain = "c2.example.com"
-            RecordTypes = ["TXT"]
-          }}]
-        }}
-
-        Demon {{}}
-        "#
-    ))
-    .expect("profile should parse");
-
-    let database = Database::connect_in_memory().await.expect("database should initialize");
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets);
-
-    listeners.sync_profile(&profile).await.expect("profile listeners should sync");
-    start_new_profile_listeners(&listeners, &profile)
-        .await
-        .expect("new DNS profile listener should auto-start");
-
-    let dns = listeners.summary("dns-c2").await.expect("DNS listener should exist");
-    assert_eq!(
-        dns.state.status,
-        ListenerStatus::Running,
-        "DNS listener should transition to Running during startup"
     );
 }
 
@@ -652,7 +504,7 @@ async fn startup_removes_profile_listener_deleted_before_next_boot() {
 }
 
 #[tokio::test]
-async fn startup_restores_supported_listeners_without_external_special_cases() {
+async fn startup_restores_http_listeners() {
     let port = available_port().expect("ephemeral port should be available");
     let profile = Profile::parse(&format!(
         r#"
@@ -704,49 +556,6 @@ async fn startup_restores_supported_listeners_without_external_special_cases() {
     let http = listeners.summary("http").await.expect("http listener should exist");
 
     assert_eq!(http.state.status, ListenerStatus::Running);
-}
-
-#[tokio::test]
-async fn sync_profile_persists_external_listener_configs() {
-    let profile = Profile::parse(
-        r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "operator" {
-            Password = "password1234"
-          }
-        }
-
-        Listeners {
-          External = [{
-            Name = "external"
-            Endpoint = "/svc"
-          }]
-        }
-
-        Demon {}
-        "#,
-    )
-    .expect("profile should parse");
-
-    let database = Database::connect_in_memory().await.expect("database should initialize");
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let listeners = ListenerManager::new(database, registry, events, sockets);
-
-    listeners
-        .sync_profile(&profile)
-        .await
-        .expect("sync_profile must succeed with External entries");
-
-    let summary =
-        listeners.summary("external").await.expect("External listener should have been persisted");
-    assert_eq!(summary.config.protocol(), ListenerProtocol::External);
 }
 
 #[tokio::test]
@@ -875,11 +684,6 @@ async fn startup_fails_when_restored_http_listener_cannot_bind() {
 fn available_port() -> std::io::Result<u16> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(listener.local_addr()?.port())
-}
-
-fn available_udp_port() -> std::io::Result<u16> {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    Ok(socket.local_addr()?.port())
 }
 
 #[tokio::test]
@@ -1288,61 +1092,6 @@ async fn shutdown_sequence_drains_active_listener_before_closing_database() {
 
     assert!(shutdown.is_shutting_down());
     assert!(pool.is_closed(), "database should be closed even with an active listener");
-}
-
-/// Regression test: an in-flight External-listener request that has acquired
-/// a callback guard (as the teamserver fallback handler now does) must delay
-/// database closure during `run_shutdown_sequence`, just like HTTP/SMB/DNS
-/// callbacks do.
-#[tokio::test]
-async fn shutdown_sequence_waits_for_external_listener_callback_guard() {
-    let (state, shutdown) = build_shutdown_test_state().await;
-
-    // Create and start an External listener so we can grab its state.
-    use red_cell_common::{ExternalListenerConfig, ListenerConfig};
-    let ext_config = ListenerConfig::from(ExternalListenerConfig {
-        name: "ext-drain-test".to_owned(),
-        endpoint: "/drain-test".to_owned(),
-    });
-    state.listeners.create(ext_config).await.expect("create");
-    state.listeners.start("ext-drain-test").await.expect("start");
-
-    let ext_state = state
-        .listeners
-        .external_state_for_path("/drain-test")
-        .await
-        .expect("endpoint should be registered");
-
-    // Simulate what the teamserver fallback handler does: acquire a callback
-    // guard via ExternalListenerState::try_track_callback() *before* body
-    // collection.  This guard must keep the callback drain open.
-    let guard = ext_state.try_track_callback().expect("guard must succeed before shutdown");
-
-    let pool = state.database.pool().clone();
-    let handle: Handle<SocketAddr> = Handle::new();
-
-    // Launch shutdown in the background with a generous timeout.
-    let shutdown_handle = tokio::spawn({
-        let shutdown = shutdown.clone();
-        async move { run_shutdown_sequence(handle, shutdown, state, Duration::from_secs(5)).await }
-    });
-
-    // Give the shutdown sequence a moment to initiate and start draining.
-    tokio::time::sleep(Duration::from_millis(20)).await;
-
-    assert!(shutdown.is_shutting_down(), "shutdown should have been initiated");
-    assert!(!pool.is_closed(), "database must NOT be closed while external callback guard is held");
-
-    // Release the guard — this should allow the drain to complete and the
-    // database to close.
-    drop(guard);
-
-    shutdown_handle
-        .await
-        .expect("shutdown task should not panic")
-        .expect("shutdown sequence should succeed");
-
-    assert!(pool.is_closed(), "database should be closed after external callback guard is dropped");
 }
 
 #[test]

@@ -26,14 +26,10 @@ fn operator_payload_maps_to_http_listener_config() -> Result<(), ListenerManager
     let config = listener_config_from_operator(&info)?;
 
     assert!(operator_requests_start(&info));
-    match config {
-        ListenerConfig::Http(config) => {
-            assert_eq!(config.name, "alpha");
-            assert!(config.secure);
-            assert_eq!(config.hosts, vec!["a.example".to_owned(), "b.example".to_owned()]);
-        }
-        other => panic!("unexpected config: {other:?}"),
-    }
+    let ListenerConfig::Http(config) = config;
+    assert_eq!(config.name, "alpha");
+    assert!(config.secure);
+    assert_eq!(config.hosts, vec!["a.example".to_owned(), "b.example".to_owned()]);
 
     Ok(())
 }
@@ -112,13 +108,9 @@ fn listener_config_from_operator_http_reads_doh_extra_havoc_keys()
     info.extra.insert("DoHProvider".to_owned(), serde_json::Value::String("google".to_owned()));
 
     let config = listener_config_from_operator(&info)?;
-    match config {
-        ListenerConfig::Http(h) => {
-            assert_eq!(h.doh_domain.as_deref(), Some("c2.doh.test"));
-            assert_eq!(h.doh_provider.as_deref(), Some("google"));
-        }
-        other => panic!("unexpected config: {other:?}"),
-    }
+    let ListenerConfig::Http(h) = config;
+    assert_eq!(h.doh_domain.as_deref(), Some("c2.doh.test"));
+    assert_eq!(h.doh_provider.as_deref(), Some("google"));
     Ok(())
 }
 
@@ -142,13 +134,9 @@ fn listener_config_from_operator_http_reads_doh_extra_snake_case()
         .insert("doh_provider".to_owned(), serde_json::Value::String("cloudflare".to_owned()));
 
     let config = listener_config_from_operator(&info)?;
-    match config {
-        ListenerConfig::Http(h) => {
-            assert_eq!(h.doh_domain.as_deref(), Some("snake.example"));
-            assert_eq!(h.doh_provider.as_deref(), Some("cloudflare"));
-        }
-        other => panic!("unexpected config: {other:?}"),
-    }
+    let ListenerConfig::Http(h) = config;
+    assert_eq!(h.doh_domain.as_deref(), Some("snake.example"));
+    assert_eq!(h.doh_provider.as_deref(), Some("cloudflare"));
     Ok(())
 }
 
@@ -237,9 +225,7 @@ fn profile_listener_configs_preserve_http_host_header() {
     let listeners = profile_listener_configs(&profile).expect("configs should be valid");
 
     assert_eq!(listeners.len(), 1);
-    let ListenerConfig::Http(config) = &listeners[0] else {
-        panic!("expected http listener");
-    };
+    let ListenerConfig::Http(config) = &listeners[0];
     assert_eq!(config.host_header.as_deref(), Some("front.example"));
     assert!(config.behind_redirector);
     assert_eq!(config.trusted_proxy_peers, vec!["127.0.0.1/32".to_owned()]);
@@ -404,12 +390,8 @@ fn listener_config_from_operator_parses_optional_port_conn() -> Result<(), Liste
     };
 
     let config = listener_config_from_operator(&info)?;
-    match config {
-        ListenerConfig::Http(http) => {
-            assert_eq!(http.port_conn, Some(443));
-        }
-        other => panic!("expected Http config, got {other:?}"),
-    }
+    let ListenerConfig::Http(http) = config;
+    assert_eq!(http.port_conn, Some(443));
 
     Ok(())
 }
@@ -428,12 +410,8 @@ fn listener_config_from_operator_accepts_absent_port_conn() -> Result<(), Listen
     };
 
     let config = listener_config_from_operator(&info)?;
-    match config {
-        ListenerConfig::Http(http) => {
-            assert!(http.port_conn.is_none());
-        }
-        other => panic!("expected Http config, got {other:?}"),
-    }
+    let ListenerConfig::Http(http) = config;
+    assert!(http.port_conn.is_none());
 
     Ok(())
 }
@@ -456,12 +434,8 @@ fn listener_config_from_operator_wires_ja3_randomize_false() -> Result<(), Liste
     };
 
     let config = listener_config_from_operator(&info)?;
-    match config {
-        ListenerConfig::Http(http) => {
-            assert_eq!(http.ja3_randomize, Some(false), "ja3_randomize should be Some(false)");
-        }
-        other => panic!("expected Http config, got {other:?}"),
-    }
+    let ListenerConfig::Http(http) = config;
+    assert_eq!(http.ja3_randomize, Some(false), "ja3_randomize should be Some(false)");
     Ok(())
 }
 
@@ -482,12 +456,8 @@ fn listener_config_from_operator_wires_ja3_randomize_true() -> Result<(), Listen
     };
 
     let config = listener_config_from_operator(&info)?;
-    match config {
-        ListenerConfig::Http(http) => {
-            assert_eq!(http.ja3_randomize, Some(true), "ja3_randomize should be Some(true)");
-        }
-        other => panic!("expected Http config, got {other:?}"),
-    }
+    let ListenerConfig::Http(http) = config;
+    assert_eq!(http.ja3_randomize, Some(true), "ja3_randomize should be Some(true)");
     Ok(())
 }
 
@@ -507,12 +477,8 @@ fn listener_config_from_operator_ja3_randomize_absent_yields_none()
     };
 
     let config = listener_config_from_operator(&info)?;
-    match config {
-        ListenerConfig::Http(http) => {
-            assert!(http.ja3_randomize.is_none(), "absent Ja3Randomize should yield None");
-        }
-        other => panic!("expected Http config, got {other:?}"),
-    }
+    let ListenerConfig::Http(http) = config;
+    assert!(http.ja3_randomize.is_none(), "absent Ja3Randomize should yield None");
     Ok(())
 }
 
@@ -570,9 +536,7 @@ fn profile_listener_configs_wires_ja3_randomize_false() {
 
     let listeners = profile_listener_configs(&profile).expect("configs should be valid");
     assert_eq!(listeners.len(), 1);
-    let ListenerConfig::Http(config) = &listeners[0] else {
-        panic!("expected http listener");
-    };
+    let ListenerConfig::Http(config) = &listeners[0];
     assert_eq!(config.ja3_randomize, Some(false));
 }
 
@@ -609,8 +573,6 @@ fn profile_listener_configs_ja3_randomize_absent_yields_none() {
 
     let listeners = profile_listener_configs(&profile).expect("configs should be valid");
     assert_eq!(listeners.len(), 1);
-    let ListenerConfig::Http(config) = &listeners[0] else {
-        panic!("expected http listener");
-    };
+    let ListenerConfig::Http(config) = &listeners[0];
     assert!(config.ja3_randomize.is_none());
 }

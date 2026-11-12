@@ -25,7 +25,7 @@ pub enum PreflightError {
 
     #[error(
         "preflight: no listeners defined — the teamserver needs at least one \
-         Http, Smb, External, or Dns listener to accept agent callbacks"
+         Http listener to accept agent callbacks"
     )]
     NoListeners,
 
@@ -67,8 +67,7 @@ fn verify_master_key(master_key: &DbMasterKey) -> Result<(), PreflightError> {
 /// Verify at least one listener is defined in the profile.
 fn verify_listeners(profile: &Profile) -> Result<usize, PreflightError> {
     let listeners = &profile.listeners;
-    let count =
-        listeners.http.len() + listeners.smb.len() + listeners.external.len() + listeners.dns.len();
+    let count = listeners.http.len();
     if count == 0 {
         return Err(PreflightError::NoListeners);
     }

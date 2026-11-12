@@ -8,22 +8,12 @@ use crate::error::CommonError;
 fn listener_protocol_accepts_havoc_labels() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(ListenerProtocol::try_from_str("Http")?, ListenerProtocol::Http);
     assert_eq!(ListenerProtocol::try_from_str("Https")?, ListenerProtocol::Http);
-    assert_eq!(ListenerProtocol::try_from_str("SMB")?, ListenerProtocol::Smb);
-    Ok(())
-}
-
-#[test]
-fn listener_protocol_accepts_dns() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(ListenerProtocol::try_from_str("dns")?, ListenerProtocol::Dns);
-    assert_eq!(ListenerProtocol::try_from_str("DNS")?, ListenerProtocol::Dns);
     Ok(())
 }
 
 #[test]
 fn listener_protocol_as_str_returns_canonical_labels() {
     assert_eq!(ListenerProtocol::Http.as_str(), "http");
-    assert_eq!(ListenerProtocol::Smb.as_str(), "smb");
-    assert_eq!(ListenerProtocol::Dns.as_str(), "dns");
 }
 
 #[test]
@@ -35,16 +25,6 @@ fn listener_protocol_display_uses_canonical_label() {
 fn listener_protocol_rejects_unknown_labels() {
     let error = ListenerProtocol::try_from_str("quic").expect_err("unknown protocol should fail");
     assert_eq!(error, CommonError::UnsupportedListenerProtocol { protocol: "quic".to_string() });
-}
-
-#[test]
-fn listener_protocol_accepts_external() {
-    assert_eq!(
-        ListenerProtocol::try_from_str("external").expect("external should be supported"),
-        ListenerProtocol::External,
-    );
-    assert_eq!(ListenerProtocol::External.as_str(), "external");
-    assert_eq!(ListenerProtocol::External.to_string(), "external");
 }
 
 #[test]
@@ -157,59 +137,6 @@ fn response_body_round_trips_with_http_listener_config() -> Result<(), Box<dyn s
     assert_eq!(encoded["protocol"], payload["protocol"]);
     assert_eq!(encoded["config"]["response"]["body"], payload["config"]["response"]["body"]);
     assert_eq!(encoded["config"]["response"]["headers"], payload["config"]["response"]["headers"]);
-    Ok(())
-}
-
-#[test]
-fn dns_listener_config_round_trips() -> Result<(), Box<dyn std::error::Error>> {
-    let original = ListenerConfig::from(DnsListenerConfig {
-        name: "dns-c2".to_string(),
-        host_bind: "0.0.0.0".to_string(),
-        port_bind: 53,
-        domain: "c2.example.com".to_string(),
-        record_types: vec!["TXT".to_string(), "A".to_string()],
-        kill_date: Some("1798761599".to_string()),
-        working_hours: Some("08:00-18:00".to_string()),
-        suppress_opsec_warnings: false,
-    });
-
-    let encoded = serde_json::to_value(&original)?;
-    let decoded: ListenerConfig = serde_json::from_value(encoded)?;
-    assert_eq!(decoded, original);
-    Ok(())
-}
-
-#[test]
-fn external_listener_config_round_trips() -> Result<(), Box<dyn std::error::Error>> {
-    let original = ListenerConfig::from(ExternalListenerConfig {
-        name: "bridge".to_string(),
-        endpoint: "/svc".to_string(),
-    });
-
-    let encoded = serde_json::to_value(&original)?;
-    let decoded: ListenerConfig = serde_json::from_value(encoded)?;
-    assert_eq!(decoded, original);
-    Ok(())
-}
-
-#[test]
-fn dns_listener_config_record_types_defaults_to_txt_when_absent()
--> Result<(), Box<dyn std::error::Error>> {
-    let payload = serde_json::json!({
-        "protocol": "dns",
-        "config": {
-            "name": "dns-c2",
-            "host_bind": "0.0.0.0",
-            "port_bind": 53,
-            "domain": "c2.example.com"
-        }
-    });
-
-    let config: ListenerConfig = serde_json::from_value(payload)?;
-    let ListenerConfig::Dns(dns) = config else {
-        panic!("expected Dns variant");
-    };
-    assert_eq!(dns.record_types, vec!["TXT".to_string()]);
     Ok(())
 }
 
@@ -410,9 +337,8 @@ fn listener_config_http_json_preserves_doh_fields() -> Result<(), Box<dyn std::e
     // Matches the `listener create --config-json` envelope + autotest scenario 20 shape.
     let j = r#"{"protocol":"http","config":{"name":"t","host_bind":"0.0.0.0","port_bind":19182,"host_rotation":"round-robin","secure":false,"hosts":["192.168.1.1"],"uris":["/"],"doh_domain":"c2.test.local","doh_provider":"cloudflare"}}"#;
     let c: ListenerConfig = serde_json::from_str(j)?;
-    let ListenerConfig::Http(h) = c else {
-        panic!("expected http listener");
-    };
+    // ListenerConfig 目前只有 Http 一个变体，直接解构即可
+    let ListenerConfig::Http(h) = c;
     assert_eq!(h.doh_domain.as_deref(), Some("c2.test.local"));
     assert_eq!(h.doh_provider.as_deref(), Some("cloudflare"));
     Ok(())

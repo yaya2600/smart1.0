@@ -2,37 +2,25 @@
 
 use red_cell_common::ListenerConfig;
 
-use super::super::PayloadBuildError;
-
 /// Build the callback URL that a Rust agent should use from the listener config.
-pub(crate) fn rust_agent_callback_url(
-    listener: &ListenerConfig,
-) -> Result<String, PayloadBuildError> {
-    match listener {
-        ListenerConfig::Http(http) => {
-            let scheme = if http.secure { "https" } else { "http" };
-            let port = http.port_conn.unwrap_or(http.port_bind);
-            let host = http.hosts.first().map(|h| h.as_str()).unwrap_or("127.0.0.1");
-            // Strip an existing port suffix if the host entry already includes one.
-            let host_name = host
-                .rsplit_once(':')
-                .and_then(|(name, p)| p.parse::<u16>().ok().map(|_| name))
-                .unwrap_or(host);
-            // 回调路径必须与监听器配置的第一个 URI 一致：监听器只接受
-            // `config.uris` 里列出的路径，固定写 "/" 会让 Phantom/Specter
-            // 在配了自定义 URI 的监听器上直接吃 404。未配置 URI 时才退回 "/"。
-            let path =
-                http.uris.iter().find(|uri| !uri.is_empty()).map(String::as_str).unwrap_or("/");
-            let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
-            Ok(format!("{scheme}://{host_name}:{port}{path}"))
-        }
-        other => Err(PayloadBuildError::InvalidRequest {
-            message: format!(
-                "{} listeners are not supported for Rust agent payload builds",
-                other.protocol()
-            ),
-        }),
-    }
+///
+/// P2 精简后监听器只有 HTTP 一种，`ListenerConfig` 单变体可直接解构。
+pub(crate) fn rust_agent_callback_url(listener: &ListenerConfig) -> String {
+    let ListenerConfig::Http(http) = listener;
+    let scheme = if http.secure { "https" } else { "http" };
+    let port = http.port_conn.unwrap_or(http.port_bind);
+    let host = http.hosts.first().map(|h| h.as_str()).unwrap_or("127.0.0.1");
+    // Strip an existing port suffix if the host entry already includes one.
+    let host_name = host
+        .rsplit_once(':')
+        .and_then(|(name, p)| p.parse::<u16>().ok().map(|_| name))
+        .unwrap_or(host);
+    // 回调路径必须与监听器配置的第一个 URI 一致：监听器只接受
+    // `config.uris` 里列出的路径，固定写 "/" 会让 Phantom/Specter
+    // 在配了自定义 URI 的监听器上直接吃 404。未配置 URI 时才退回 "/"。
+    let path = http.uris.iter().find(|uri| !uri.is_empty()).map(String::as_str).unwrap_or("/");
+    let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
+    format!("{scheme}://{host_name}:{port}{path}")
 }
 
 #[cfg(test)]
@@ -68,7 +56,7 @@ mod tests {
             legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
-        let url = rust_agent_callback_url(&listener)?;
+        let url = rust_agent_callback_url(&listener);
         assert_eq!(url, "https://c2.example.com:8443/");
         Ok(())
     }
@@ -102,7 +90,7 @@ mod tests {
             legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
-        let url = rust_agent_callback_url(&listener)?;
+        let url = rust_agent_callback_url(&listener);
         assert_eq!(url, "http://10.0.0.1:80/");
         Ok(())
     }
@@ -138,10 +126,7 @@ mod tests {
             legacy_mode: true,
             suppress_opsec_warnings: true,
         }));
-        assert_eq!(
-            rust_agent_callback_url(&listener)?,
-            "http://47.109.103.59:50001/api/v1/checkin"
-        );
+        assert_eq!(rust_agent_callback_url(&listener), "http://47.109.103.59:50001/api/v1/checkin");
         Ok(())
     }
 
@@ -174,7 +159,7 @@ mod tests {
             legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
-        assert_eq!(rust_agent_callback_url(&listener)?, "http://10.0.0.2:8080/beacon");
+        assert_eq!(rust_agent_callback_url(&listener), "http://10.0.0.2:8080/beacon");
         Ok(())
     }
 
@@ -207,20 +192,8 @@ mod tests {
             legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
-        let url = rust_agent_callback_url(&listener)?;
+        let url = rust_agent_callback_url(&listener);
         assert_eq!(url, "https://127.0.0.1:443/");
         Ok(())
-    }
-
-    #[test]
-    fn rust_agent_callback_url_rejects_smb_listener() {
-        let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-            name: "smb".to_owned(),
-            pipe_name: "pipe".to_owned(),
-            kill_date: None,
-            working_hours: None,
-        });
-        let err = rust_agent_callback_url(&listener).expect_err("SMB listener should be rejected");
-        assert!(matches!(err, PayloadBuildError::InvalidRequest { .. }));
     }
 }

@@ -21,9 +21,8 @@ pub use demon::{
 };
 pub use escape::escape_hcl_string;
 pub use listeners::{
-    DnsListenerConfig, ExternalListenerConfig, HclHttpListenerProxyConfig,
-    HclHttpListenerResponseConfig, HttpListenerCertConfig, ListenersConfig,
-    ProfileHttpListenerConfig, SmbListenerConfig,
+    HclHttpListenerProxyConfig, HclHttpListenerResponseConfig, HttpListenerCertConfig,
+    ListenersConfig, ProfileHttpListenerConfig,
 };
 pub use profile::{Profile, ProfileError, ProfileValidationError};
 pub use teamserver::{

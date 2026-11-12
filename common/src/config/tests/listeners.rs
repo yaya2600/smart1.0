@@ -1,16 +1,15 @@
 //! Tests for listener configuration parsing and validation:
-//! HTTP, SMB, DNS, External, webhook, service, and REST API config.
+//! HTTP listener, webhook, service, and REST API config.
 
 use super::super::*;
 
-use super::{HTTP_SMB_PROFILE, WEBHOOK_PROFILE};
+use super::{HTTP_PROFILE, WEBHOOK_PROFILE};
 
 #[test]
 fn parses_listener_profile() {
-    let profile = Profile::parse(HTTP_SMB_PROFILE).expect("listener profile should parse");
+    let profile = Profile::parse(HTTP_PROFILE).expect("listener profile should parse");
 
     assert_eq!(profile.listeners.http.len(), 1);
-    assert_eq!(profile.listeners.smb.len(), 1);
 
     let http_listener = &profile.listeners.http[0];
     assert_eq!(http_listener.name, "teams profile - http");
@@ -25,10 +24,6 @@ fn parses_listener_profile() {
     assert_eq!(http_listener.host_header, None);
     assert_eq!(http_listener.response.as_ref().map(|response| response.headers.len()), Some(8));
     assert_eq!(http_listener.response.as_ref().and_then(|response| response.body.as_deref()), None);
-
-    let smb_listener = &profile.listeners.smb[0];
-    assert_eq!(smb_listener.name, "Pivot - Smb");
-    assert_eq!(smb_listener.pipe_name, "demon_pipe");
 }
 
 #[test]
@@ -617,116 +612,6 @@ fn accepts_service_block_with_warning() {
 }
 
 #[test]
-fn accepts_valid_external_listener_configuration() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Listeners {
-              External {
-                Name = "bridge"
-                Endpoint = "/svc"
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    profile.validate().expect("profile with External listener should validate successfully");
-    assert_eq!(profile.listeners.external.len(), 1);
-    assert_eq!(profile.listeners.external[0].name, "bridge");
-    assert_eq!(profile.listeners.external[0].endpoint, "/svc");
-}
-
-#[test]
-fn rejects_external_listener_missing_endpoint_slash() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Listeners {
-              External {
-                Name = "bridge"
-                Endpoint = "svc"
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("endpoint without leading / should fail");
-    assert!(error.to_string().contains("must start with '/'"), "unexpected error: {error}");
-}
-
-#[test]
-fn rejects_invalid_dns_listener_configuration() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Listeners {
-              Dns {
-                Name = ""
-                Domain = ""
-                PortBind = 0
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("profile should be invalid");
-    assert!(
-        error.errors.iter().any(|m| m.contains("Listeners.Dns.Name must not be empty")),
-        "expected name-empty error; got: {:?}",
-        error.errors
-    );
-    assert!(
-        error.errors.iter().any(|m| m.contains("must define Domain")),
-        "expected domain-empty error; got: {:?}",
-        error.errors
-    );
-    assert!(
-        error.errors.iter().any(|m| m.contains("must define a PortBind greater than zero")),
-        "expected port-bind-zero error; got: {:?}",
-        error.errors
-    );
-}
-
-#[test]
 fn parses_rest_api_configuration() {
     let profile = Profile::parse(
         r#"
@@ -1023,79 +908,6 @@ fn rejects_empty_discord_webhook_url() {
 }
 
 #[test]
-fn rejects_smb_listener_with_empty_pipe_name() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Listeners {
-              Smb {
-                Name = "pivot"
-                PipeName = "   "
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("profile should be invalid");
-    assert!(
-        error
-            .errors
-            .iter()
-            .any(|m| m.contains("Listeners.Smb \"pivot\"") && m.contains("PipeName")),
-        "expected PipeName error; got: {:?}",
-        error.errors
-    );
-}
-
-#[test]
-fn rejects_smb_listener_with_empty_name() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Listeners {
-              Smb {
-                Name = ""
-                PipeName = "demo_pipe"
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("profile should be invalid");
-    assert!(
-        error.errors.iter().any(|m| m.contains("Listeners.Smb.Name must not be empty")),
-        "expected name-empty error; got: {:?}",
-        error.errors
-    );
-}
-
-#[test]
 fn rejects_service_block_with_empty_endpoint() {
     let profile = Profile::parse(
         r#"
@@ -1162,41 +974,6 @@ fn rejects_service_block_with_empty_password() {
 }
 
 #[test]
-fn accepts_valid_dns_listener_configuration() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Listeners {
-              Dns {
-                Name = "dns-c2"
-                Domain = "c2.example.com"
-                PortBind = 53
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    profile.validate().expect("valid DNS listener should pass validation");
-    assert_eq!(profile.listeners.dns.len(), 1);
-    assert_eq!(profile.listeners.dns[0].name, "dns-c2");
-    assert_eq!(profile.listeners.dns[0].domain, "c2.example.com");
-    assert_eq!(profile.listeners.dns[0].port_bind, 53);
-}
-
-#[test]
 fn service_config_debug_redacts_password() {
     let config = ServiceConfig {
         endpoint: "https://bridge.example.com".to_owned(),
@@ -1221,44 +998,6 @@ fn api_key_config_debug_redacts_value() {
     assert!(debug.contains("value: \"[redacted]\""));
     assert!(debug.contains("role: Admin"));
     assert!(!debug.contains("rc2-api-key-secret"));
-}
-
-#[test]
-fn rejects_smb_listener_with_empty_name_and_pipe_name() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Listeners {
-              Smb {
-                Name = ""
-                PipeName = ""
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("profile should be invalid");
-    assert!(
-        error.errors.iter().any(|message| message.contains("Smb.Name")),
-        "expected Smb.Name error, got: {error:?}"
-    );
-    assert!(
-        error.errors.iter().any(|message| message.contains("PipeName")),
-        "expected PipeName error, got: {error:?}"
-    );
 }
 
 #[test]
@@ -1426,49 +1165,6 @@ fn rejects_duplicate_listener_ports() {
 }
 
 #[test]
-fn rejects_dns_listener_port_conflict_with_http() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Listeners {
-              Http {
-                Name = "web"
-                Hosts = ["listener.local"]
-                HostBind = "127.0.0.1"
-                HostRotation = "round-robin"
-                PortBind = 8080
-              }
-
-              Dns {
-                Name = "dns-c2"
-                Domain = "c2.example.com"
-                PortBind = 8080
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile should parse");
-
-    let error = profile.validate().expect_err("profile should be invalid");
-    assert!(
-        error.errors.iter().any(|m| m.contains("Dns") && m.contains("port 8080 conflicts")),
-        "expected DNS/HTTP port conflict error; got: {error:?}"
-    );
-}
-
-#[test]
 fn accepts_listeners_on_different_ports() {
     let profile = Profile::parse(
         r#"
@@ -1498,12 +1194,6 @@ fn accepts_listeners_on_different_ports() {
                 HostBind = "127.0.0.1"
                 HostRotation = "round-robin"
                 PortBind = 8443
-              }
-
-              Dns {
-                Name = "dns-c2"
-                Domain = "c2.example.com"
-                PortBind = 53
               }
             }
 

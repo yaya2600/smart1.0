@@ -9,7 +9,7 @@ import type { ApiListenerSummary } from "./listenerTypes";
 export type ListenerActionKind = "start" | "stop" | "edit" | "delete" | "tls";
 
 /** 新建监听器时可选的协议档位；HTTP 与 HTTPS 最终都映射到 teamserver 的 http。 */
-export type ListenerProtocolChoice = "https" | "http" | "dns" | "smb" | "external";
+export type ListenerProtocolChoice = "https" | "http";
 
 /** 新建监听器表单提交的原始输入；端口保留字符串，交给校验与 payload 构造处理。 */
 export interface ListenerCreateInput {
@@ -17,18 +17,12 @@ export interface ListenerCreateInput {
   name: string;
   /** 界面协议档位 */
   protocol: ListenerProtocolChoice;
-  /** HTTP/DNS 本地绑定地址 */
+  /** HTTP 本地绑定地址 */
   hostBind: string;
-  /** HTTP/DNS 本地绑定端口（字符串形式） */
+  /** HTTP 本地绑定端口（字符串形式） */
   portBind: string;
   /** HTTP 回连主机，多个用逗号分隔 */
   callbackHost: string;
-  /** SMB 命名管道名 */
-  pipeName: string;
-  /** DNS C2 域名后缀 */
-  domain: string;
-  /** External 在主 HTTP 端口注册的路径 */
-  endpoint: string;
 }
 
 /** 写请求超时，单位毫秒。略大于 Rust 侧 10 秒，让 Rust 的错误先返回。 */
@@ -42,9 +36,6 @@ const DEFAULT_CALLBACK_HOST = "127.0.0.1";
 
 /** 主机轮询策略缺省值：与 teamserver 现有 default 监听器保持一致。 */
 const DEFAULT_HOST_ROTATION = "round-robin";
-
-/** DNS 记录类型缺省值：当前 DNS C2 主路径使用 TXT。 */
-const DEFAULT_DNS_RECORD_TYPES = ["TXT"];
 
 /** 错误响应中常见的稳定错误码。 */
 export interface ListenerErrorDetail {
@@ -69,39 +60,6 @@ function parseCallbackHosts(value: string): string[] {
 export function buildListenerPayload(input: ListenerCreateInput): Record<string, unknown> {
   const name = input.name.trim();
   const protocol = input.protocol;
-
-  if (protocol === "smb") {
-    return {
-      protocol: "smb",
-      config: {
-        name,
-        pipe_name: input.pipeName.trim(),
-      },
-    };
-  }
-
-  if (protocol === "dns") {
-    return {
-      protocol: "dns",
-      config: {
-        name,
-        host_bind: input.hostBind.trim(),
-        port_bind: Number(input.portBind),
-        domain: input.domain.trim(),
-        record_types: DEFAULT_DNS_RECORD_TYPES,
-      },
-    };
-  }
-
-  if (protocol === "external") {
-    return {
-      protocol: "external",
-      config: {
-        name,
-        endpoint: input.endpoint.trim(),
-      },
-    };
-  }
 
   // HTTP 与 HTTPS 共用 teamserver 的 http 协议，secure 决定是否启用 TLS。
   return {
@@ -129,7 +87,7 @@ export function buildListenerPayload(input: ListenerCreateInput): Record<string,
  * 关键点：必须从当前配置深拷贝后再改字段。
  * teamserver 的 PUT 接收完整 ListenerConfig，而我们表单只覆盖少数几个字段；
  * 如果按创建逻辑重新拼一个对象，headers / uris / behind_redirector /
- * suppress_opsec_warnings / record_types 等未展示字段会被静默清空。
+ * suppress_opsec_warnings / response 等未展示字段会被静默清空。
  *
  * @param current 列表接口返回的当前监听器摘要
  * @param input 表单输入（协议在编辑模式下锁定，以 current.protocol 为准）
@@ -151,26 +109,6 @@ export function buildListenerUpdatePayload(
   envelope.protocol = current.config?.protocol ?? current.protocol;
   envelope.config = config;
   config.name = input.name.trim();
-
-  const protocol = current.protocol;
-
-  if (protocol === "smb") {
-    config.pipe_name = input.pipeName.trim();
-    return envelope;
-  }
-
-  if (protocol === "dns") {
-    config.host_bind = input.hostBind.trim();
-    config.port_bind = Number(input.portBind);
-    config.domain = input.domain.trim();
-    // record_types 保持不变：编辑表单没有暴露该字段
-    return envelope;
-  }
-
-  if (protocol === "external") {
-    config.endpoint = input.endpoint.trim();
-    return envelope;
-  }
 
   // HTTP / HTTPS
   config.host_bind = input.hostBind.trim();

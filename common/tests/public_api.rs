@@ -1,7 +1,6 @@
 use red_cell_common::{
-    AgentEncryptionInfo, AgentRecord, CommonError, DnsListenerConfig, HttpListenerConfig,
-    HttpListenerProxyConfig, HttpListenerResponseConfig, ListenerConfig, ListenerProtocol,
-    ListenerTlsConfig, OperatorInfo, SmbListenerConfig,
+    AgentEncryptionInfo, AgentRecord, CommonError, HttpListenerConfig, HttpListenerProxyConfig,
+    HttpListenerResponseConfig, ListenerConfig, ListenerProtocol, ListenerTlsConfig, OperatorInfo,
 };
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -107,45 +106,6 @@ fn crate_root_exports_compile_without_private_module_paths() {
 
     assert_eq!(listener.protocol(), ListenerProtocol::Http);
     assert_eq!(listener.name(), "edge-compile");
-}
-
-#[test]
-fn crate_root_exports_round_trip_dns_and_smb_listener_configs()
--> Result<(), Box<dyn std::error::Error>> {
-    let smb = SmbListenerConfig {
-        name: "pivot".to_string(),
-        pipe_name: r"\\.\pipe\red-cell".to_string(),
-        kill_date: Some("2026-04-01 00:00:00".to_string()),
-        working_hours: Some("09:00-17:00".to_string()),
-    };
-    let dns = DnsListenerConfig {
-        name: "beacon-dns".to_string(),
-        host_bind: "0.0.0.0".to_string(),
-        port_bind: 53,
-        domain: "c2.example.com".to_string(),
-        record_types: vec!["TXT".to_string(), "A".to_string()],
-        kill_date: Some("2026-04-01 00:00:00".to_string()),
-        working_hours: Some("09:00-17:00".to_string()),
-        suppress_opsec_warnings: false,
-    };
-
-    let smb_listener = ListenerConfig::from(smb.clone());
-    let dns_listener = ListenerConfig::from(dns.clone());
-
-    assert_eq!(
-        serde_json::from_value::<ListenerConfig>(serde_json::to_value(&smb_listener)?)?,
-        smb_listener
-    );
-    assert_eq!(
-        serde_json::from_value::<ListenerConfig>(serde_json::to_value(&dns_listener)?)?,
-        dns_listener
-    );
-    assert_eq!(smb_listener.protocol(), ListenerProtocol::Smb);
-    assert_eq!(dns_listener.protocol(), ListenerProtocol::Dns);
-    assert_eq!(smb_listener.name(), smb.name);
-    assert_eq!(dns_listener.name(), dns.name);
-
-    Ok(())
 }
 
 #[test]

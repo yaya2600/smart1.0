@@ -1,6 +1,6 @@
 use super::super::PayloadBuildError;
 use super::define_utils::{format_config_bytes, validate_define};
-use red_cell_common::{ListenerConfig, ListenerProtocol};
+use red_cell_common::ListenerConfig;
 
 /// Build the `-D` defines injected into the Demon agent compiler invocation.
 ///
@@ -14,26 +14,15 @@ pub(in super::super) fn build_defines(
     let config_bytes_define = format!("CONFIG_BYTES={{{}}}", format_config_bytes(config_bytes));
     validate_define(&config_bytes_define)?;
     let mut defines = vec![config_bytes_define];
-    let transport = match listener.protocol() {
-        ListenerProtocol::Http => "TRANSPORT_HTTP",
-        ListenerProtocol::Smb => "TRANSPORT_SMB",
-        ListenerProtocol::Dns | ListenerProtocol::External => {
-            return Err(PayloadBuildError::InvalidRequest {
-                message: format!(
-                    "{} listeners are not supported for Demon payload builds",
-                    listener.protocol()
-                ),
-            });
-        }
-    };
+    // P2 精简后只剩 HTTP 监听器，传输标识固定为 TRANSPORT_HTTP。
+    let transport = "TRANSPORT_HTTP";
     validate_define(transport)?;
     defines.push(transport.to_owned());
     // ARC-08: add TRANSPORT_DOH when an HTTP listener has a DoH fallback domain.
-    if let ListenerConfig::Http(http) = listener {
-        if http.doh_domain.as_deref().is_some_and(|d| !d.is_empty()) {
-            validate_define("TRANSPORT_DOH")?;
-            defines.push("TRANSPORT_DOH".to_owned());
-        }
+    let ListenerConfig::Http(http) = listener;
+    if http.doh_domain.as_deref().is_some_and(|d| !d.is_empty()) {
+        validate_define("TRANSPORT_DOH")?;
+        defines.push("TRANSPORT_DOH".to_owned());
     }
     if shellcode_define {
         validate_define("SHELLCODE")?;
@@ -96,37 +85,6 @@ mod tests {
         assert!(defines.iter().any(|d| d == "SHELLCODE"), "SHELLCODE define missing");
         assert_eq!(defines.len(), 3);
         Ok(())
-    }
-
-    #[test]
-    fn build_defines_uses_transport_smb_for_smb_listener() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-            name: "smb".to_owned(),
-            pipe_name: "pivot".to_owned(),
-            kill_date: None,
-            working_hours: None,
-        });
-        let defines = build_defines(&listener, &[0x01], false)?;
-        assert!(defines.iter().any(|d| d == "TRANSPORT_SMB"), "TRANSPORT_SMB missing");
-        Ok(())
-    }
-
-    #[test]
-    fn build_defines_rejects_dns_listener() {
-        let listener = ListenerConfig::Dns(red_cell_common::DnsListenerConfig {
-            name: "dns".to_owned(),
-            host_bind: "0.0.0.0".to_owned(),
-            port_bind: 53,
-            domain: "c2.local".to_owned(),
-            record_types: vec!["TXT".to_owned()],
-            kill_date: None,
-            working_hours: None,
-            suppress_opsec_warnings: true,
-        });
-        let err =
-            build_defines(&listener, &[0x01], false).expect_err("DNS listener should be rejected");
-        assert!(matches!(err, PayloadBuildError::InvalidRequest { .. }));
     }
 
     #[test]

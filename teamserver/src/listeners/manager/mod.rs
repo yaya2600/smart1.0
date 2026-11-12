@@ -25,7 +25,6 @@ use tracing::{instrument, warn};
 use zeroize::Zeroizing;
 
 use super::config::profile_listener_configs;
-use super::external::ExternalListenerState;
 use super::rate_limiters::{
     DemonInitRateLimiter, EcdhRegistrationRateLimiter, ReconnectProbeRateLimiter,
     UnknownCallbackProbeAuditLimiter,
@@ -33,7 +32,7 @@ use super::rate_limiters::{
 use super::summary::ListenerSummary;
 use crate::{
     AgentRegistry, DEFAULT_MAX_DOWNLOAD_BYTES, Database, DemonInitSecretConfig, ListenerRepository,
-    ListenerStatus,ShutdownController, SocketRelayManager, TeamserverError,
+    ListenerStatus, ShutdownController, SocketRelayManager, TeamserverError,
     dispatch::DownloadTracker, events::EventBus, json_error_response,
 };
 
@@ -71,9 +70,6 @@ pub enum ListenerManagerError {
     /// The WebSocket mark command used an unsupported action.
     #[error("unsupported listener mark `{mark}`")]
     UnsupportedMark { mark: String },
-    /// An external listener endpoint path is already claimed by another listener.
-    #[error("endpoint `{endpoint}` is already registered by listener `{existing_listener}`")]
-    DuplicateEndpoint { endpoint: String, existing_listener: String },
     /// The listener is not a running HTTPS listener; TLS cert hot-reload requires it.
     #[error("listener `{name}` is not a running HTTPS listener")]
     NotTlsListener { name: String },
@@ -98,7 +94,6 @@ impl IntoResponse for ListenerManagerError {
             Self::InvalidConfig { .. } => (StatusCode::BAD_REQUEST, "listener_invalid_config"),
             Self::UnsupportedMark { .. } => (StatusCode::BAD_REQUEST, "listener_unsupported_mark"),
             Self::StartFailed { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "listener_start_failed"),
-            Self::DuplicateEndpoint { .. } => (StatusCode::CONFLICT, "listener_duplicate_endpoint"),
             Self::NotTlsListener { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "listener_not_tls"),
             Self::TlsCertError { .. } => (StatusCode::BAD_REQUEST, "listener_tls_cert_error"),
             Self::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "listener_error"),
@@ -127,8 +122,6 @@ pub struct ListenerManager {
     pub(super) shutdown: ShutdownController,
     pub(super) active_handles: Arc<RwLock<BTreeMap<String, JoinHandle<()>>>>,
     pub(super) operations: Arc<Mutex<()>>,
-    /// Active external listener endpoints keyed by path (e.g. `"/bridge"`).
-    pub(super) external_endpoints: Arc<RwLock<BTreeMap<String, Arc<ExternalListenerState>>>>,
     /// Live `RustlsConfig` handles for running HTTPS listeners, keyed by listener name.
     ///
     /// Each entry is a cloneable handle into the running axum-server TLS config.
@@ -232,7 +225,6 @@ impl ListenerManager {
             shutdown: ShutdownController::new(),
             active_handles: Arc::new(RwLock::new(BTreeMap::new())),
             operations: Arc::new(Mutex::new(())),
-            external_endpoints: Arc::new(RwLock::new(BTreeMap::new())),
             tls_configs: Arc::new(RwLock::new(HashMap::new())),
             watcher_handles: Arc::new(RwLock::new(HashMap::new())),
             demon_init_secrets: None,
@@ -366,13 +358,6 @@ impl ListenerManager {
         self.agent_registry.clone()
     }
 
-    /// Look up an active External listener by its endpoint path.
-    ///
-    /// Returns `None` if no running External listener owns `path`.
-    pub async fn external_state_for_path(&self, path: &str) -> Option<Arc<ExternalListenerState>> {
-        self.external_endpoints.read().await.get(path).cloned()
-    }
-
     /// Return the shared graceful-shutdown controller used by listener runtimes.
     #[must_use]
     pub fn shutdown_controller(&self) -> ShutdownController {
@@ -414,20 +399,6 @@ impl ListenerManager {
             return Err(ListenerManagerError::DuplicateListener { name: config.name().to_owned() });
         }
 
-        // Reject external listeners whose endpoint path is already claimed.
-        if let ListenerConfig::External(ref ext) = config {
-            for existing in repository.list().await? {
-                if let ListenerConfig::External(ref other) = existing.config {
-                    if other.endpoint == ext.endpoint {
-                        return Err(ListenerManagerError::DuplicateEndpoint {
-                            endpoint: ext.endpoint.clone(),
-                            existing_listener: other.name.clone(),
-                        });
-                    }
-                }
-            }
-        }
-
         repository.create(&config).await?;
         self.summary(config.name()).await
     }
@@ -450,21 +421,6 @@ impl ListenerManager {
         let existing = repository.get(config.name()).await?.ok_or_else(|| {
             ListenerManagerError::ListenerNotFound { name: config.name().to_owned() }
         })?;
-
-        // Reject external listeners whose endpoint path is already claimed by
-        // another listener (same check as create_locked, excluding self).
-        if let ListenerConfig::External(ref ext) = config {
-            for other_stored in repository.list().await? {
-                if let ListenerConfig::External(ref other) = other_stored.config {
-                    if other.endpoint == ext.endpoint && other.name != ext.name {
-                        return Err(ListenerManagerError::DuplicateEndpoint {
-                            endpoint: ext.endpoint.clone(),
-                            existing_listener: other.name.clone(),
-                        });
-                    }
-                }
-            }
-        }
 
         // 数据库中遗留的 Running 状态可能是上一个进程留下的陈旧标记，本进程从未启动过该
         // listener（active_handles 为空）。此时停止会得到 ListenerNotRunning；该状态在配置

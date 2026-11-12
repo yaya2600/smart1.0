@@ -95,48 +95,6 @@ fn pack_config_matches_expected_http_layout() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
-fn pack_config_ends_after_listener_specific_fields() -> Result<(), Box<dyn std::error::Error>> {
-    let config = serde_json::from_value::<Map<String, Value>>(json!({
-        "Sleep": "5",
-        "Jitter": "0",
-        "Sleep Technique": "WaitForSingleObjectEx",
-        "Injection": {
-            "Alloc": "Win32",
-            "Execute": "Win32",
-            "Spawn64": "a",
-            "Spawn32": "b"
-        }
-    }))?;
-    let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-        name: "smb".to_owned(),
-        pipe_name: "pivot".to_owned(),
-        kill_date: None,
-        working_hours: None,
-    });
-
-    let bytes = pack_config(&listener, &config, "demon")?;
-    let mut cursor = bytes.as_slice();
-    assert_eq!(read_u32(&mut cursor)?, 5);
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 1);
-    assert_eq!(read_u32(&mut cursor)?, 1);
-    assert_eq!(read_wstring(&mut cursor)?, "a");
-    assert_eq!(read_wstring(&mut cursor)?, "b");
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    // HeapEnc, JobExecution, StompDll are Archon-only — absent for demon builds
-    assert_eq!(read_wstring(&mut cursor)?, r"\\.\pipe\pivot");
-    assert_eq!(read_u64(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    assert!(cursor.is_empty());
-    Ok(())
-}
-
-#[test]
 fn pack_config_http_without_proxy_ends_after_disabled_proxy_flag()
 -> Result<(), Box<dyn std::error::Error>> {
     let config = serde_json::from_value::<Map<String, Value>>(json!({

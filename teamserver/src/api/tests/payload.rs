@@ -124,7 +124,6 @@ async fn get_webhook_stats_returns_discord_failures_when_configured() {
         agent_registry.clone(),
         events.clone(),
         sockets.clone(),
-
     )
     .with_demon_allow_legacy_ctr(true);
     let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
@@ -749,7 +748,7 @@ async fn update_listener_invalidates_done_payload_builds() {
     // Create the listener first so the update endpoint has something to mutate.
     let _ = app
         .clone()
-        .oneshot(create_listener_request(&smb_listener_json("pivot", "old-pipe"), "secret-admin"))
+        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("create listener response");
 
@@ -761,7 +760,7 @@ async fn update_listener_invalidates_done_payload_builds() {
                 .uri("/listeners/pivot")
                 .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
-                .body(Body::from(smb_listener_json("pivot", "new-pipe")))
+                .body(Body::from(http_listener_json_auto("pivot")))
                 .expect("request"),
         )
         .await
@@ -789,7 +788,7 @@ async fn identical_listener_put_preserves_done_payload_builds() {
         name: "demon.x64.exe".to_owned(),
         arch: "x64".to_owned(),
         format: "exe".to_owned(),
-        listener: "noop-smb".to_owned(),
+        listener: "noop-http".to_owned(),
         agent_type: "Demon".to_owned(),
         sleep_secs: None,
         artifact: Some(vec![0xDE, 0xAD]),
@@ -807,13 +806,14 @@ async fn identical_listener_put_preserves_done_payload_builds() {
     )
     .await;
 
+    // 同一份 JSON 先 POST 建监听器、再原样 PUT，才能保证两次配置逐字段一致。
+    // 若分别调用 http_listener_json_auto 会各取一个随机空闲端口，PUT 必然判定为变更。
+    let body = http_listener_json_auto("noop-http");
+
     // Create the listener.
     let _ = app
         .clone()
-        .oneshot(create_listener_request(
-            &smb_listener_json("noop-smb", "same-pipe"),
-            "secret-admin",
-        ))
+        .oneshot(create_listener_request(&body, "secret-admin"))
         .await
         .expect("create listener response");
 
@@ -822,10 +822,10 @@ async fn identical_listener_put_preserves_done_payload_builds() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/listeners/noop-smb")
+                .uri("/listeners/noop-http")
                 .header(API_KEY_HEADER, "secret-admin")
                 .header("content-type", "application/json")
-                .body(Body::from(smb_listener_json("noop-smb", "same-pipe")))
+                .body(Body::from(body))
                 .expect("request"),
         )
         .await
@@ -1121,7 +1121,7 @@ async fn payload_build_agent_type_reaches_job_record() {
         let create_resp = app
             .clone()
             .oneshot(create_listener_request(
-                &smb_listener_json("build-test-pivot", "test-pipe"),
+                &http_listener_json_auto("build-test-pivot"),
                 "secret-operator",
             ))
             .await
@@ -1940,34 +1940,6 @@ async fn build_script_returns_404_for_unknown_listener() {
         .expect("response");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(read_json(response).await["error"]["code"], "listener_not_found");
-}
-
-#[tokio::test]
-async fn build_script_rejects_non_http_listener() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-    let listener = "script-smb";
-    let response = app
-        .clone()
-        .oneshot(create_listener_request(
-            &smb_listener_json(listener, "smartlink-pipe"),
-            "secret-admin",
-        ))
-        .await
-        .expect("create listener response");
-    assert_eq!(response.status(), StatusCode::CREATED);
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri(format!("/payloads/build-script?listener={listener}"))
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(read_json(response).await["error"]["code"], "unsupported_listener");
 }
 
 #[tokio::test]

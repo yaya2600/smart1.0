@@ -35,35 +35,9 @@ export interface ApiProfileHttpListener {
   secure: boolean;
 }
 
-/** profile 中的 SMB 监听器摘要。 */
-export interface ApiProfileSmbListener {
-  name: string;
-  protocol: string;
-  pipe_name: string;
-}
-
-/** profile 中的 DNS 监听器摘要。 */
-export interface ApiProfileDnsListener {
-  name: string;
-  protocol: string;
-  host_bind: string;
-  port_bind: number;
-  domain: string;
-}
-
-/** profile 中的 External 监听器摘要。 */
-export interface ApiProfileExternalListener {
-  name: string;
-  protocol: string;
-  endpoint: string;
-}
-
-/** 四类监听器的分组摘要。 */
+/** 监听器分组摘要：当前只有 HTTP 一类。 */
 export interface ApiProfileListeners {
   http: ApiProfileHttpListener[];
-  smb: ApiProfileSmbListener[];
-  dns: ApiProfileDnsListener[];
-  external: ApiProfileExternalListener[];
 }
 
 /** Demon 默认参数。 */

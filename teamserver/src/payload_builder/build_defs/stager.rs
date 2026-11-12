@@ -5,14 +5,8 @@ use red_cell_common::{HttpListenerConfig, ListenerConfig};
 fn extract_http_params(
     listener: &ListenerConfig,
 ) -> Result<(&HttpListenerConfig, &str, u16, &str), PayloadBuildError> {
-    let http = match listener {
-        ListenerConfig::Http(http) => http,
-        _ => {
-            return Err(PayloadBuildError::InvalidRequest {
-                message: "Windows Shellcode Staged requires an HTTP listener".to_owned(),
-            });
-        }
-    };
+    // P2 精简后 ListenerConfig 只剩 HTTP 变体，直接解构即可。
+    let ListenerConfig::Http(http) = listener;
     let host = http.hosts.first().ok_or_else(|| PayloadBuildError::InvalidRequest {
         message: "HTTP listener has no configured hosts".to_owned(),
     })?;
@@ -200,23 +194,6 @@ mod tests {
     }
 
     #[test]
-    fn build_stager_defines_rejects_non_http_listener() {
-        let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-            name: "smb".to_owned(),
-            pipe_name: "pivot".to_owned(),
-            kill_date: None,
-            working_hours: None,
-        });
-        let err = build_stager_defines(&listener)
-            .expect_err("non-HTTP listener should be rejected for stager");
-        assert!(
-            matches!(&err, PayloadBuildError::InvalidRequest { message }
-                if message.contains("HTTP listener")),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
     fn stager_cache_bytes_includes_host_port_uri_secure() -> Result<(), Box<dyn std::error::Error>>
     {
         let listener = ListenerConfig::Http(Box::new(HttpListenerConfig {
@@ -254,22 +231,6 @@ mod tests {
         assert_eq!(u16::from_le_bytes([bytes[port_offset], bytes[port_offset + 1]]), 443);
         assert!(bytes.ends_with(&[1])); // secure=true
         Ok(())
-    }
-
-    #[test]
-    fn stager_cache_bytes_rejects_non_http_listener() {
-        let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-            name: "smb".to_owned(),
-            pipe_name: "pivot".to_owned(),
-            kill_date: None,
-            working_hours: None,
-        });
-        let err = stager_cache_bytes(&listener).expect_err("non-HTTP listener should be rejected");
-        assert!(matches!(
-            err,
-            PayloadBuildError::InvalidRequest { message }
-                if message.contains("HTTP listener")
-        ));
     }
 
     #[test]

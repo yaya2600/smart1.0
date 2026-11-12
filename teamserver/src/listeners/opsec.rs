@@ -4,7 +4,7 @@
 //! create detectable fingerprints in live engagements (default port, stale
 //! User-Agent, self-signed TLS certificate).
 
-use red_cell_common::{DnsListenerConfig, HttpListenerConfig, ListenerConfig};
+use red_cell_common::{HttpListenerConfig, ListenerConfig};
 
 /// The Red Cell C2 default listener port, which is becoming a known signature.
 pub(super) const FINGERPRINT_PORT: u16 = 40056;
@@ -21,11 +21,9 @@ const BAD_UA_EXACT: &[&str] = &["Mozilla/5.0"];
 /// Returns an empty `Vec` when no warnings apply, or when the listener has
 /// `suppress_opsec_warnings` set to `true`.
 pub(super) fn opsec_warnings(config: &ListenerConfig) -> Vec<&'static str> {
-    match config {
-        ListenerConfig::Http(c) => http_warnings(c),
-        ListenerConfig::Dns(c) => dns_warnings(c),
-        ListenerConfig::Smb(_) | ListenerConfig::External(_) => vec![],
-    }
+    // 现在只剩 HTTP 一种 listener，直接解构；协议分支不再需要 match。
+    let ListenerConfig::Http(config) = config;
+    http_warnings(config)
 }
 
 fn http_warnings(config: &HttpListenerConfig) -> Vec<&'static str> {
@@ -63,28 +61,9 @@ fn http_warnings(config: &HttpListenerConfig) -> Vec<&'static str> {
     warnings
 }
 
-fn dns_warnings(config: &DnsListenerConfig) -> Vec<&'static str> {
-    if config.suppress_opsec_warnings {
-        return vec![];
-    }
-
-    let mut warnings = Vec::new();
-
-    if config.port_bind == FINGERPRINT_PORT {
-        warnings.push(
-            "opsec: DNS listener bound to port 40056 — this port is a known Red Cell C2 \
-             fingerprint; change PortBind for live engagements",
-        );
-    }
-
-    warnings
-}
-
 #[cfg(test)]
 mod tests {
-    use red_cell_common::{
-        DnsListenerConfig, HttpListenerConfig, ListenerConfig, ListenerTlsConfig, SmbListenerConfig,
-    };
+    use red_cell_common::{HttpListenerConfig, ListenerConfig, ListenerTlsConfig};
 
     use super::{FINGERPRINT_PORT, opsec_warnings};
 
@@ -117,19 +96,6 @@ mod tests {
         }
     }
 
-    fn base_dns() -> DnsListenerConfig {
-        DnsListenerConfig {
-            name: "dns-test".to_owned(),
-            host_bind: "0.0.0.0".to_owned(),
-            port_bind: 53,
-            domain: "c2.example.com".to_owned(),
-            record_types: vec!["TXT".to_owned()],
-            kill_date: None,
-            working_hours: None,
-            suppress_opsec_warnings: false,
-        }
-    }
-
     #[test]
     fn no_warnings_for_safe_http_config() {
         let config = ListenerConfig::from(base_http());
@@ -139,15 +105,6 @@ mod tests {
     #[test]
     fn warns_on_fingerprint_port_http() {
         let mut c = base_http();
-        c.port_bind = FINGERPRINT_PORT;
-        let warnings = opsec_warnings(&ListenerConfig::from(c));
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("port 40056"));
-    }
-
-    #[test]
-    fn warns_on_fingerprint_port_dns() {
-        let mut c = base_dns();
         c.port_bind = FINGERPRINT_PORT;
         let warnings = opsec_warnings(&ListenerConfig::from(c));
         assert_eq!(warnings.len(), 1);
@@ -234,24 +191,5 @@ mod tests {
         c.cert = None;
         c.suppress_opsec_warnings = true;
         assert!(opsec_warnings(&ListenerConfig::from(c)).is_empty());
-    }
-
-    #[test]
-    fn suppress_flag_silences_dns_warnings() {
-        let mut c = base_dns();
-        c.port_bind = FINGERPRINT_PORT;
-        c.suppress_opsec_warnings = true;
-        assert!(opsec_warnings(&ListenerConfig::from(c)).is_empty());
-    }
-
-    #[test]
-    fn smb_and_external_never_warn() {
-        let smb = ListenerConfig::from(SmbListenerConfig {
-            name: "smb".to_owned(),
-            pipe_name: "\\\\.\\pipe\\test".to_owned(),
-            kill_date: None,
-            working_hours: None,
-        });
-        assert!(opsec_warnings(&smb).is_empty());
     }
 }

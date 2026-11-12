@@ -49,22 +49,21 @@ pub(super) fn clear_inherited_rust_agent_bake_env(cmd: &mut Command, env_prefix:
 pub(super) async fn pinned_cert_pem_for_rust_listener(
     listener: &ListenerConfig,
 ) -> Result<Option<String>, PayloadBuildError> {
-    match listener {
-        ListenerConfig::Http(http) => match &http.cert {
-            Some(tls) => Ok(Some(
-                tokio::fs::read_to_string(&tls.cert).await.map_err(|err| {
-                    PayloadBuildError::Io(std::io::Error::new(
-                        err.kind(),
-                        format!(
-                            "failed to read listener TLS cert PEM at {} for Rust-agent payload build: {err}",
-                            tls.cert
-                        ),
-                    ))
-                })?,
-            )),
-            None => Ok(None),
-        },
-        _ => Ok(None),
+    // P2 精简后 ListenerConfig 只有 Http 一个变体，无需再兜非 HTTP 分支。
+    let ListenerConfig::Http(http) = listener;
+    match &http.cert {
+        Some(tls) => Ok(Some(
+            tokio::fs::read_to_string(&tls.cert).await.map_err(|err| {
+                PayloadBuildError::Io(std::io::Error::new(
+                    err.kind(),
+                    format!(
+                        "failed to read listener TLS cert PEM at {} for Rust-agent payload build: {err}",
+                        tls.cert
+                    ),
+                ))
+            })?,
+        )),
+        None => Ok(None),
     }
 }
 
@@ -83,21 +82,20 @@ pub(super) fn rust_agent_env_vars(
 ) -> Result<Vec<(String, String)>, PayloadBuildError> {
     let mut env_vars: Vec<(String, String)> = Vec::new();
 
-    env_vars.push((format!("{env_prefix}_CALLBACK_URL"), rust_agent_callback_url(listener)?));
+    env_vars.push((format!("{env_prefix}_CALLBACK_URL"), rust_agent_callback_url(listener)));
 
-    if let ListenerConfig::Http(http) = listener {
-        if let Some(ua) = &http.user_agent {
-            env_vars.push((format!("{env_prefix}_USER_AGENT"), ua.clone()));
-        }
-        if let Some(pem) = pinned_cert_pem {
-            env_vars.push((format!("{env_prefix}_PINNED_CERT_PEM"), pem));
-        }
-        if let Some(domain) = &http.doh_domain {
-            env_vars.push((format!("{env_prefix}_DOH_DOMAIN"), domain.clone()));
-        }
-        if let Some(provider) = &http.doh_provider {
-            env_vars.push((format!("{env_prefix}_DOH_PROVIDER"), provider.clone()));
-        }
+    let ListenerConfig::Http(http) = listener;
+    if let Some(ua) = &http.user_agent {
+        env_vars.push((format!("{env_prefix}_USER_AGENT"), ua.clone()));
+    }
+    if let Some(pem) = pinned_cert_pem {
+        env_vars.push((format!("{env_prefix}_PINNED_CERT_PEM"), pem));
+    }
+    if let Some(domain) = &http.doh_domain {
+        env_vars.push((format!("{env_prefix}_DOH_DOMAIN"), domain.clone()));
+    }
+    if let Some(provider) = &http.doh_provider {
+        env_vars.push((format!("{env_prefix}_DOH_PROVIDER"), provider.clone()));
     }
 
     // Listener ECDH public key.  Encoded as standard base64 (no padding) to
@@ -137,12 +135,9 @@ pub(super) fn rust_agent_env_vars(
         }
     }
 
-    let (kill_date_str, working_hours_str) = match listener {
-        ListenerConfig::Http(http) => (http.kill_date.as_deref(), http.working_hours.as_deref()),
-        ListenerConfig::Dns(dns) => (dns.kill_date.as_deref(), dns.working_hours.as_deref()),
-        ListenerConfig::Smb(smb) => (smb.kill_date.as_deref(), smb.working_hours.as_deref()),
-        ListenerConfig::External(_) => (None, None),
-    };
+    let ListenerConfig::Http(http) = listener;
+    let (kill_date_str, working_hours_str) =
+        (http.kill_date.as_deref(), http.working_hours.as_deref());
     let kill_date_epoch = parse_kill_date(kill_date_str)?;
     if kill_date_epoch > 0 {
         env_vars.push((format!("{env_prefix}_KILL_DATE"), kill_date_epoch.to_string()));
@@ -626,19 +621,6 @@ mod tests {
     async fn pinned_cert_pem_is_none_when_http_listener_has_no_tls() {
         let listener = http_listener(None);
         let got = pinned_cert_pem_for_rust_listener(&listener).await.expect("listener without tls");
-        assert!(got.is_none());
-    }
-
-    #[tokio::test]
-    async fn pinned_cert_pem_is_none_for_non_http_listener() {
-        let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-            name: "smb".to_owned(),
-            pipe_name: "pipe".to_owned(),
-            kill_date: None,
-            working_hours: None,
-        });
-        let got =
-            pinned_cert_pem_for_rust_listener(&listener).await.expect("non-http has no pinning");
         assert!(got.is_none());
     }
 

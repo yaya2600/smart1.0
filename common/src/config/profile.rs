@@ -228,48 +228,6 @@ impl Profile {
             }
         }
 
-        for listener in &self.listeners.smb {
-            if listener.name.trim().is_empty() {
-                errors.push("Listeners.Smb.Name must not be empty".to_owned());
-            }
-
-            if listener.pipe_name.trim().is_empty() {
-                errors.push(format!("Listeners.Smb \"{}\" must define PipeName", listener.name));
-            }
-        }
-
-        for listener in &self.listeners.external {
-            if listener.name.trim().is_empty() {
-                errors.push("Listeners.External.Name must not be empty".to_owned());
-            }
-            if listener.endpoint.trim().is_empty() {
-                errors
-                    .push(format!("Listeners.External \"{}\" must define Endpoint", listener.name));
-            } else if !listener.endpoint.starts_with('/') {
-                errors.push(format!(
-                    "Listeners.External \"{}\" Endpoint must start with '/'",
-                    listener.name
-                ));
-            }
-        }
-
-        for listener in &self.listeners.dns {
-            if listener.name.trim().is_empty() {
-                errors.push("Listeners.Dns.Name must not be empty".to_owned());
-            }
-
-            if listener.domain.trim().is_empty() {
-                errors.push(format!("Listeners.Dns \"{}\" must define Domain", listener.name));
-            }
-
-            if listener.port_bind == 0 {
-                errors.push(format!(
-                    "Listeners.Dns \"{}\" must define a PortBind greater than zero",
-                    listener.name
-                ));
-            }
-        }
-
         if let Some(service) = &self.service {
             if service.endpoint.is_empty() {
                 errors.push("Service.Endpoint must not be empty".to_owned());
@@ -437,21 +395,6 @@ impl Profile {
                         ));
                     } else {
                         seen_ports.push(("Http", &listener.name, listener.port_bind));
-                    }
-                }
-            }
-
-            for listener in &self.listeners.dns {
-                if listener.port_bind != 0 {
-                    if let Some((kind, name, _)) =
-                        seen_ports.iter().find(|(_, _, p)| *p == listener.port_bind)
-                    {
-                        errors.push(format!(
-                            "Listeners.Dns \"{}\" port {} conflicts with {kind} \"{name}\"",
-                            listener.name, listener.port_bind
-                        ));
-                    } else {
-                        seen_ports.push(("Dns", &listener.name, listener.port_bind));
                     }
                 }
             }

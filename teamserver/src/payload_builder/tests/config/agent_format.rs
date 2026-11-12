@@ -1,5 +1,38 @@
 use super::*;
 
+/// 构造最小 HTTP 监听器，供配置尾部布局断言使用。
+///
+/// P2 精简后 `ListenerConfig` 只剩 HTTP 变体，原来拿 SMB 当"尾部填充"的用例
+/// 统一改用该构造函数。
+fn http_listener_for_tail() -> ListenerConfig {
+    ListenerConfig::Http(Box::new(HttpListenerConfig {
+        name: "http".to_owned(),
+        kill_date: None,
+        working_hours: None,
+        hosts: vec!["listener.local".to_owned()],
+        host_bind: "0.0.0.0".to_owned(),
+        host_rotation: "round-robin".to_owned(),
+        port_bind: 80,
+        port_conn: None,
+        method: None,
+        behind_redirector: false,
+        trusted_proxy_peers: Vec::new(),
+        user_agent: None,
+        headers: Vec::new(),
+        uris: Vec::new(),
+        host_header: None,
+        secure: false,
+        cert: None,
+        response: None,
+        proxy: None,
+        ja3_randomize: None,
+        doh_domain: None,
+        doh_provider: None,
+        legacy_mode: false,
+        suppress_opsec_warnings: true,
+    }))
+}
+
 // ── Agent format matrix: archon vs demon binary differences ──────────
 
 #[test]
@@ -16,12 +49,7 @@ fn pack_config_heap_enc_false_is_packed_as_zero() -> Result<(), Box<dyn std::err
             "Spawn32": "b"
         }
     }))?;
-    let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-        name: "smb".to_owned(),
-        pipe_name: "pivot".to_owned(),
-        kill_date: None,
-        working_hours: None,
-    });
+    let listener = http_listener_for_tail();
 
     // HeapEnc is Archon-only — use "archon" to verify the explicit-false case.
     let bytes = pack_config(&listener, &config, "archon")?;
@@ -41,10 +69,9 @@ fn pack_config_heap_enc_false_is_packed_as_zero() -> Result<(), Box<dyn std::err
     assert_eq!(read_u32(&mut cursor)?, 0); // HeapEnc (explicit false)
     read_u32(&mut cursor)?; // JobExecution (Archon-only)
     read_wstring(&mut cursor)?; // StompDll (Archon-only)
-    assert_eq!(read_wstring(&mut cursor)?, r"\\.\pipe\pivot");
-    assert_eq!(read_u64(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 0);
-    assert!(cursor.is_empty());
+    // Archon-only 字段之后紧跟 HTTP 监听器的 KillDate/WorkingHours。
+    assert_eq!(read_u64(&mut cursor)?, 0); // KillDate
+    assert_eq!(read_u32(&mut cursor)?, 0); // WorkingHours
     Ok(())
 }
 
@@ -63,12 +90,7 @@ fn pack_config_job_execution_threadpool_is_packed_as_one() -> Result<(), Box<dyn
             "Spawn32": "b"
         }
     }))?;
-    let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-        name: "smb".to_owned(),
-        pipe_name: "pivot".to_owned(),
-        kill_date: None,
-        working_hours: None,
-    });
+    let listener = http_listener_for_tail();
     let bytes = pack_config(&listener, &config, "archon")?;
     let mut cursor = bytes.as_slice();
     // skip sleep, jitter, alloc, execute, spawn64, spawn32, technique, bypass, stackspoof,
@@ -105,12 +127,7 @@ fn pack_config_stomp_dll_is_packed_as_wstring() -> Result<(), Box<dyn std::error
             "Spawn32": "b"
         }
     }))?;
-    let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-        name: "smb".to_owned(),
-        pipe_name: "pivot".to_owned(),
-        kill_date: None,
-        working_hours: None,
-    });
+    let listener = http_listener_for_tail();
     let bytes = pack_config(&listener, &config, "archon")?;
     let mut cursor = bytes.as_slice();
     read_u32(&mut cursor)?; // sleep
@@ -135,8 +152,8 @@ fn pack_config_stomp_dll_is_packed_as_wstring() -> Result<(), Box<dyn std::error
 fn pack_config_demon_excludes_archon_only_fields() -> Result<(), Box<dyn std::error::Error>> {
     // Demon blobs must NOT include HeapEnc, JobExecution, or StompDll, even
     // when those keys are present in the config map.  After AmsiEtwPatch, the
-    // next bytes must be the SMB pipe wstring — the frozen Demon agent does
-    // not read any Archon-only fields.
+    // next field must be the HTTP listener kill date — the frozen Demon agent
+    // does not read any Archon-only fields.
     let config = serde_json::from_value::<Map<String, Value>>(json!({
         "Sleep": "5",
         "Jitter": "0",
@@ -151,12 +168,7 @@ fn pack_config_demon_excludes_archon_only_fields() -> Result<(), Box<dyn std::er
             "Spawn32": "b"
         }
     }))?;
-    let listener = ListenerConfig::Smb(red_cell_common::SmbListenerConfig {
-        name: "smb".to_owned(),
-        pipe_name: "pivot".to_owned(),
-        kill_date: None,
-        working_hours: None,
-    });
+    let listener = http_listener_for_tail();
     let bytes = pack_config(&listener, &config, "demon")?;
     let mut cursor = bytes.as_slice();
     read_u32(&mut cursor)?; // sleep
@@ -171,10 +183,9 @@ fn pack_config_demon_excludes_archon_only_fields() -> Result<(), Box<dyn std::er
     read_u32(&mut cursor)?; // ProxyLoading
     read_u32(&mut cursor)?; // SysIndirect
     read_u32(&mut cursor)?; // AmsiEtwPatch
-    // Next field must be the pipe path — HeapEnc/JobExecution/StompDll must not be present
-    assert_eq!(read_wstring(&mut cursor)?, r"\\.\pipe\pivot");
-    read_u64(&mut cursor)?; // KillDate
-    read_u32(&mut cursor)?; // WorkingHours
-    assert!(cursor.is_empty(), "demon blob has unexpected trailing bytes (Archon fields leaked)");
+    // 紧接 AmsiEtwPatch 的必须是 HTTP 监听器的 KillDate(u64)。
+    // 若 HeapEnc/JobExecution/StompDll 泄漏进来，这里读到的 u64 不可能为 0。
+    assert_eq!(read_u64(&mut cursor)?, 0, "demon blob leaked Archon-only fields");
+    assert_eq!(read_u32(&mut cursor)?, 0); // WorkingHours
     Ok(())
 }

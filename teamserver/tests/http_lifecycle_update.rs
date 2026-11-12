@@ -30,12 +30,8 @@ async fn update_stopped_listener_replaces_config() -> Result<(), Box<dyn std::er
 
     // Verify the persisted config has the new port.
     let summary = manager.summary("lc-update-stopped").await?;
-    match &summary.config {
-        ListenerConfig::Http(http) => {
-            assert_eq!(http.port_bind, port_b, "port must be updated to the new value");
-        }
-        other => panic!("expected Http config, got {:?}", other.protocol()),
-    }
+    let ListenerConfig::Http(http) = &summary.config;
+    assert_eq!(http.port_bind, port_b, "port must be updated to the new value");
 
     // Start on the new port to confirm it actually works.
     drop(guard_b);
@@ -74,12 +70,8 @@ async fn update_running_listener_restarts_with_new_config() -> Result<(), Box<dy
 
     // Verify the persisted config reflects the new port.
     let summary = manager.summary("lc-update-running").await?;
-    match &summary.config {
-        ListenerConfig::Http(http) => {
-            assert_eq!(http.port_bind, port_b, "port must be updated to the new value");
-        }
-        other => panic!("expected Http config, got {:?}", other.protocol()),
-    }
+    let ListenerConfig::Http(http) = &summary.config;
+    assert_eq!(http.port_bind, port_b, "port must be updated to the new value");
 
     manager.stop("lc-update-running").await?;
     Ok(())
@@ -139,33 +131,17 @@ async fn update_running_listener_persists_non_port_config_changes()
     // (2) summary() must reflect the new config values.
     let summary = manager.summary("lc-update-cfg").await?;
     assert_eq!(summary.state.status, ListenerStatus::Running, "persisted state must be Running");
-    match &summary.config {
-        ListenerConfig::Http(http) => {
-            assert_eq!(http.host_rotation, "random", "host_rotation must be updated");
-            assert_eq!(
-                http.user_agent.as_deref(),
-                Some("RedCell/1.0"),
-                "user_agent must be updated"
-            );
-            assert_eq!(http.port_bind, port, "port must remain unchanged");
-        }
-        other => panic!("expected Http config, got {:?}", other.protocol()),
-    }
+    let ListenerConfig::Http(http) = &summary.config;
+    assert_eq!(http.host_rotation, "random", "host_rotation must be updated");
+    assert_eq!(http.user_agent.as_deref(), Some("RedCell/1.0"), "user_agent must be updated");
+    assert_eq!(http.port_bind, port, "port must remain unchanged");
 
     // (3) Verify the DB persisted the update by reading a fresh summary (which
     //     always reads from the database).
     let db_summary = manager.summary("lc-update-cfg").await?;
-    match &db_summary.config {
-        ListenerConfig::Http(http) => {
-            assert_eq!(http.host_rotation, "random", "DB must persist host_rotation");
-            assert_eq!(
-                http.user_agent.as_deref(),
-                Some("RedCell/1.0"),
-                "DB must persist user_agent"
-            );
-        }
-        other => panic!("expected Http config, got {:?}", other.protocol()),
-    }
+    let ListenerConfig::Http(http) = &db_summary.config;
+    assert_eq!(http.host_rotation, "random", "DB must persist host_rotation");
+    assert_eq!(http.user_agent.as_deref(), Some("RedCell/1.0"), "DB must persist user_agent");
 
     // The listener should still be accepting connections on the same port.
     timeout(Duration::from_secs(2), common::wait_for_listener(port)).await??;

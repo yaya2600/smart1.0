@@ -1,36 +1,6 @@
 use super::super::*;
 
 #[tokio::test]
-async fn build_payload_rejects_unsupported_listener_protocol()
--> Result<(), Box<dyn std::error::Error>> {
-    let service = PayloadBuilderService::disabled_for_tests();
-    let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
-        listener: "dns".to_owned(),
-        arch: "x64".to_owned(),
-        format: "Windows Exe".to_owned(),
-        config: r#"{"Sleep":"5","Jitter":"0","Sleep Technique":"WaitForSingleObjectEx","Injection":{"Alloc":"Win32","Execute":"Win32","Spawn64":"a","Spawn32":"b"}}"#.to_owned(),
-    };
-    let listener = ListenerConfig::Dns(red_cell_common::DnsListenerConfig {
-        name: "dns".to_owned(),
-        host_bind: "0.0.0.0".to_owned(),
-        port_bind: 53,
-        domain: "c2.local".to_owned(),
-        record_types: vec!["TXT".to_owned()],
-        kill_date: None,
-        working_hours: None,
-        suppress_opsec_warnings: true,
-    });
-
-    let error = service
-        .build_payload(&listener, &request, None, |_| {})
-        .await
-        .expect_err("invalid request should be rejected");
-    assert!(matches!(error, PayloadBuildError::InvalidRequest { .. }));
-    Ok(())
-}
-
-#[tokio::test]
 async fn build_payload_rejects_unsupported_agent_type() -> Result<(), Box<dyn std::error::Error>> {
     let service = PayloadBuilderService::disabled_for_tests();
     let request = BuildPayloadRequestInfo {

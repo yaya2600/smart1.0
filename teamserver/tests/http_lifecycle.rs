@@ -225,19 +225,16 @@ async fn restart_preserves_config_unchanged() -> Result<(), Box<dyn std::error::
 
     // Config must be identical after the stop-start cycle.
     let after = manager.summary("lc-restart-cfg").await?;
-    match (&before.config, &after.config) {
-        (ListenerConfig::Http(before_http), ListenerConfig::Http(after_http)) => {
-            assert_eq!(before_http.port_bind, after_http.port_bind, "port must be preserved");
-            assert_eq!(before_http.host_bind, after_http.host_bind, "host must be preserved");
-            assert_eq!(
-                before_http.host_rotation, after_http.host_rotation,
-                "host_rotation must be preserved"
-            );
-            assert_eq!(before_http.uris, after_http.uris, "URIs must be preserved");
-            assert_eq!(before_http.method, after_http.method, "method must be preserved");
-        }
-        _ => panic!("expected Http config on both sides"),
-    }
+    let ListenerConfig::Http(before_http) = &before.config;
+    let ListenerConfig::Http(after_http) = &after.config;
+    assert_eq!(before_http.port_bind, after_http.port_bind, "port must be preserved");
+    assert_eq!(before_http.host_bind, after_http.host_bind, "host must be preserved");
+    assert_eq!(
+        before_http.host_rotation, after_http.host_rotation,
+        "host_rotation must be preserved"
+    );
+    assert_eq!(before_http.uris, after_http.uris, "URIs must be preserved");
+    assert_eq!(before_http.method, after_http.method, "method must be preserved");
 
     manager.stop("lc-restart-cfg").await?;
     Ok(())
@@ -335,12 +332,8 @@ async fn create_duplicate_name_returns_error_and_preserves_original()
     // The original config must be unchanged — still bound to port_a.
     let summary = manager.summary("lc-dup").await?;
     assert_eq!(summary.state.status, ListenerStatus::Created);
-    match &summary.config {
-        ListenerConfig::Http(http) => {
-            assert_eq!(http.port_bind, port_a, "original port must be preserved");
-        }
-        other => panic!("expected Http config, got {:?}", other.protocol()),
-    }
+    let ListenerConfig::Http(http) = &summary.config;
+    assert_eq!(http.port_bind, port_a, "original port must be preserved");
 
     // Only one listener entry must exist.
     let all = manager.list().await?;
