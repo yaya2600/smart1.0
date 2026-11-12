@@ -5,7 +5,7 @@ use std::time::Duration;
 use red_cell_common::demon::{DemonCommand, ScreenFrame, ScreenFrameFlags};
 
 use crate::dispatch::CommandDispatcher;
-use crate::screen_stream::ScreenFrameHub;
+use crate::frame_sink::FrameSink;
 use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
 
 /// 给调度器喂一帧 2590，断言帧进了通道、数据库和 EventBus 都没有被碰。
@@ -21,13 +21,11 @@ async fn screen_stream_callback_uses_frame_channel_only() -> Result<(), Box<dyn 
         events.clone(),
         database.clone(),
         sockets,
-
     );
 
     // 用固定但不常见的 agent ID，避免与其他用例共用全局通道时互相干扰。
     let agent_id = 0x5C12_3456;
-    let hub = ScreenFrameHub::global();
-    let mut subscription = hub.subscribe(agent_id);
+    let hub = FrameSink::global();
     let mut event_receiver = events.subscribe();
 
     let frame = ScreenFrame {
@@ -45,10 +43,8 @@ async fn screen_stream_callback_uses_frame_channel_only() -> Result<(), Box<dyn 
         .await?;
     assert!(response.is_none(), "屏幕流是单向推送，不应产生应用层应答");
 
-    let received = tokio::time::timeout(Duration::from_secs(1), subscription.recv())
-        .await
-        .expect("1 秒内应收到帧")
-        .expect("通道不应关闭");
+    // 帧槽是拉取式：回调返回后最新一帧已经就位，不需要等待订阅消息。
+    let received = hub.latest(agent_id).expect("回调应把帧写进快照槽");
     assert_eq!(received.frame_seq, 7);
     assert_eq!(received.payload, frame.payload);
 

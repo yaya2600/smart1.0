@@ -7,14 +7,14 @@
 use red_cell_common::demon::ScreenFrame;
 
 use super::CommandDispatchError;
-use crate::screen_stream::ScreenFrameHub;
+use crate::frame_sink::FrameSink;
 
 /// 处理一个 2590 回调。
 ///
 /// 返回值恒为 `Ok(None)`：屏幕流是单向推送，agent 不需要应用层应答。
 /// 坏帧按协议「整包丢弃并计数」，不返回错误，避免单个坏包中断回调链路。
 pub async fn handle_screen_stream_callback(
-    hub: &ScreenFrameHub,
+    hub: &FrameSink,
     agent_id: u32,
     _request_id: u32,
     payload: &[u8],

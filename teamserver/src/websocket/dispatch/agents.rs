@@ -7,7 +7,9 @@ use red_cell_common::demon::DemonCommand;
 use red_cell_common::operator::{AgentTaskInfo, FlatInfo, Message, OperatorMessage};
 use tracing::debug;
 
-use crate::websocket::command_enc::{build_jobs, flat_info_string, note_from_task, parse_agent_id, required_string, socket_command};
+use crate::websocket::command_enc::{
+    build_jobs, flat_info_string, note_from_task, parse_agent_id, required_string, socket_command,
+};
 use crate::websocket::events::teamserver_log_event;
 use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
 
@@ -103,7 +105,7 @@ pub(crate) async fn execute_agent_task(
         // 在命令入队时复位重组器，保证新流第一帧不会被陈旧序号检查丢掉；
         // 启停都复位是幂等的，也能覆盖 agent 已自行停流后 UI 再点启动的情况。
         if jobs.iter().any(|job| job.command == u32::from(DemonCommand::CommandScreenStream)) {
-            crate::screen_stream::ScreenFrameHub::global().reset(agent_id);
+            crate::frame_sink::FrameSink::global().reset(agent_id);
         }
         let queued_jobs = jobs.len();
         for job in jobs {

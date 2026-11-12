@@ -14,6 +14,7 @@ pub mod database;
 pub mod demon;
 pub mod dispatch;
 pub mod events;
+pub mod frame_sink;
 mod image_format;
 pub mod listeners;
 pub mod metrics;
@@ -21,7 +22,6 @@ pub mod normalize;
 pub mod payload_builder;
 pub(crate) mod rate_limiter;
 pub mod rbac;
-pub mod screen_stream;
 pub mod screen_udp;
 mod session_ws;
 pub mod shutdown;
@@ -37,14 +37,13 @@ pub use api::{
 };
 pub use app::{TeamserverState, build_router};
 pub use database::{
-    AgentRepository, AgentResponseRecord, AgentResponseRepository,
-    DEFAULT_BACKUP_INTERVAL_SECS,
+    AgentRepository, AgentResponseRecord, AgentResponseRepository, DEFAULT_BACKUP_INTERVAL_SECS,
     DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
     DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor,
     DatabaseHealthState, DbMasterKey, DeferredWrite, LinkRecord, LinkRepository,
-    ListenerRepository, ListenerStatus, LootRecord, LootRepository,
-    PayloadBuildRecord, PayloadBuildRepository, PayloadBuildSummary,
-    PersistedListener, PersistedListenerState, TeamserverError, WriteQueue,
+    ListenerRepository, ListenerStatus, LootRecord, LootRepository, PayloadBuildRecord,
+    PayloadBuildRepository, PayloadBuildSummary, PersistedListener, PersistedListenerState,
+    TeamserverError, WriteQueue,
 };
 pub use demon::{
     DemonCallbackPackage, DemonInitSecretConfig, DemonPacketParser, DemonParserError,
@@ -82,6 +81,7 @@ pub const MAX_JOBS_PER_DISPATCH: usize = 8;
 pub use corpus_capture::CorpusCapture;
 pub use dispatch::{CommandDispatchError, CommandDispatcher};
 pub use events::{EventBus, EventReceiver};
+pub use frame_sink::{FrameSink, FrameSinkStats};
 pub use listeners::{
     ListenerEventAction, ListenerManager, ListenerManagerError, ListenerMarkRequest,
     ListenerSummary, MAX_DEMON_INIT_ATTEMPTS_PER_IP, action_from_mark,
@@ -94,9 +94,6 @@ pub use payload_builder::{
     BuildProgress, PayloadArtifact, PayloadBuildError, PayloadBuilderService, PayloadCache,
 };
 pub use rbac::{Permission, role_grants};
-pub use screen_stream::{
-    SCREEN_FRAME_CHANNEL_CAPACITY, ScreenFrameHub, ScreenFrameSubscription, ScreenStreamStats,
-};
 pub use screen_udp::{
     DEFAULT_SCREEN_UDP_PORT, RegistryScreenKeys, SCREEN_UDP_MAX_TRACKED_AGENTS,
     ScreenSessionKeySource, ScreenUdpEndpoint, ScreenUdpServer, init_screen_udp_advertisement,
@@ -106,6 +103,5 @@ pub use shutdown::{ActiveCallbackGuard, ShutdownController};
 pub use sockets::{SocketRelayError, SocketRelayManager};
 pub use websocket::UploadSessionStore;
 pub use websocket::{
-    ActiveOperatorInfo, OperatorConnectionManager, routes as websocket_routes,
-    websocket_handler,
+    ActiveOperatorInfo, OperatorConnectionManager, routes as websocket_routes, websocket_handler,
 };

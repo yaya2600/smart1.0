@@ -6,8 +6,8 @@ use futures_util::{SinkExt, StreamExt};
 use red_cell_common::{
     AgentEncryptionInfo, OperatorInfo,
     operator::{
-        AgentTaskInfo, EventCode, FlatInfo, ListenerInfo, ListenerMarkInfo, Message,
-        MessageHead, NameInfo, OperatorMessage,
+        AgentTaskInfo, EventCode, FlatInfo, ListenerInfo, ListenerMarkInfo, Message, MessageHead,
+        NameInfo, OperatorMessage,
     },
 };
 use serde_json::Value;
@@ -17,8 +17,8 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage};
 
 use super::{OperatorConnectionManager, routes, teamserver_log_event};
 use crate::{
-    AgentRegistry, Database, EventBus, ListenerManager, PayloadBuilderService,
-    ShutdownController, SocketRelayManager,
+    AgentRegistry, Database, EventBus, ListenerManager, PayloadBuilderService, ShutdownController,
+    SocketRelayManager,
 };
 use zeroize::Zeroizing;
 
@@ -26,7 +26,6 @@ mod agents;
 mod lifecycle;
 mod listeners;
 mod payload;
-mod screen;
 mod snapshot;
 
 #[derive(Clone)]
@@ -167,7 +166,6 @@ impl WsTestSession {
         self.socket.close(None).await.expect("close should send");
     }
 }
-
 
 async fn spawn_server(state: TestState) -> (WsTestSession, tokio::task::JoinHandle<()>) {
     let app = routes::<TestState>().with_state(state);

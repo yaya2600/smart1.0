@@ -1,104 +1,87 @@
-//! 屏幕帧独立通道（S8）：2590 回调 -> 容量 2 的广播队列 -> 订阅者。
+//! 屏幕帧快照槽（S8 精简版）：2590 回调 -> 每 agent 最新完整帧 -> 消费方按需拉取。
 //!
 //! 为什么绕开 EventBus：EventBus 是容量 256 的通用广播，满了会随机丢事件；
-//! 屏幕流需要「只保留最新、满了丢最旧」的背压语义，而且二进制帧不应该被
-//! base64 塞进 JSON（体积 +33%）。设计细节见
-//! `docs/SCREEN-STREAM-PROTOCOL.md` §1.1 与 §4。
+//! 屏幕流需要「只保留最新一帧」的背压语义，而且二进制帧不应该被 base64 塞进
+//! JSON（体积 +33%）。设计细节见 `docs/SCREEN-STREAM-PROTOCOL.md` §1.1 与 §4。
 //!
-//! 一个 teamserver 进程只应有一个全局通道（[`ScreenFrameHub::global`]），
-//! 因为 agent 回调处理器与运维端 WebSocket 端点必须看到同一份队列。
-//! 测试可以调用 [`ScreenFrameHub::new`] 建独立实例，互不影响。
+//! 单机单用户收敛后不再有 WebSocket 推流端点：帧只落在本模块的槽里，
+//! Tauri 侧（P4）通过控制面命令按需拉取 [`FrameSink::latest`]。这样：
+//! - 没有订阅者时不做任何广播与唤醒，空闲开销接近零；
+//! - 消费端慢或暂停时自然只看到最新帧，不会积压延迟；
+//! - 帧不进入数据库，也不进入审计日志。
+//!
+//! 一个 teamserver 进程只应有一个全局槽（[`FrameSink::global`]），因为 agent
+//! 回调处理器与 UDP 中继必须看到同一份状态。测试可以调用 [`FrameSink::new`]
+//! 建独立实例，互不影响。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use red_cell_common::demon::{ScreenFrame, ScreenFrameReassembler, ScreenReassemblyOutcome};
-use tokio::sync::broadcast;
 use tracing::{debug, info};
 
-/// 每个订阅者最多积压的帧数。
+/// 统计日志的最小间隔。
 ///
-/// 取 2 的理由：允许「正在发送的一帧 + 排队一帧」，轻微抖动不丢帧；
-/// 再大就会攒延迟（10 帧约 333 ms），实时桌面宁可丢帧也不要延迟。
-pub const SCREEN_FRAME_CHANNEL_CAPACITY: usize = 2;
-
-/// 统计日志的最小间隔（秒）。
-///
-/// 每帧都打日志会把磁盘写满，5 秒一次足够复盘吞吐与丢帧趋势。
+/// 每帧都打日志会把磁盘写满，5 秒一次足够复盘吞吐与失败趋势。
 const STATS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
-/// 单个 agent 的屏幕通道累计计数。
+/// 单个 agent 的屏幕帧累计计数。
+///
+/// 只统计「收到 / 入库 / 坏帧」三类，订阅者相关的丢帧计数在单用户架构下
+/// 已无意义，不再保留。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ScreenStreamStats {
+pub struct FrameSinkStats {
     /// 收到的 2590 回调帧数（含分片）。
     pub received_frames: u64,
-    /// 成功投递给至少一个订阅者的完整帧数。
-    pub published_frames: u64,
-    /// 因为没有订阅者而直接丢弃的完整帧数（T4.3）。
-    pub dropped_no_subscriber: u64,
-    /// 订阅者消费太慢、被广播环覆盖的帧数（T4.2）。
-    pub dropped_lagged: u64,
+    /// 成功重组并写入快照槽的完整帧数。
+    pub stored_frames: u64,
     /// 帧头解析失败或分片重组失败的次数。
     pub malformed_frames: u64,
 }
 
-/// 单个 agent 的通道状态。
+/// 单个 agent 的屏幕帧状态。
 #[derive(Debug)]
 struct AgentChannel {
-    /// 广播发送端；容量固定为 [`SCREEN_FRAME_CHANNEL_CAPACITY`]。
-    sender: broadcast::Sender<Arc<ScreenFrame>>,
+    /// 最新一帧完整画面；还没有完整帧时为 `None`。
+    ///
+    /// 用 `Arc` 保存，消费方取走的是同一份负载的引用，不会重复拷贝几十 KB
+    /// 的 H.264 数据。
+    latest: Option<Arc<ScreenFrame>>,
     /// 分片重组器，只服务这一个 agent。
     reassembler: ScreenFrameReassembler,
     /// 累计收到的帧数。
     received_frames: u64,
-    /// 累计投递成功的完整帧数。
-    published_frames: u64,
-    /// 累计因无订阅者丢弃的帧数。
-    dropped_no_subscriber: u64,
-    /// 订阅者侧记录的滞后丢帧数，写入这里供统计读取。
-    dropped_lagged: Arc<AtomicU64>,
+    /// 累计写入快照槽的完整帧数。
+    stored_frames: u64,
     /// 累计解析/重组失败次数。
     malformed_frames: u64,
     /// 上一次打印统计日志的时刻。
     last_log_at: Instant,
-    /// 上一次打印统计日志时的 `published_frames`，用来算瞬时 fps。
-    last_log_published: u64,
+    /// 上一次打印统计日志时的 `stored_frames`，用来算瞬时 fps。
+    last_log_stored: u64,
 }
 
 impl AgentChannel {
-    /// 新建一个空通道。
+    /// 新建一个空状态。
     fn new() -> Self {
-        let (sender, _receiver) = broadcast::channel(SCREEN_FRAME_CHANNEL_CAPACITY);
         Self {
-            sender,
+            latest: None,
             reassembler: ScreenFrameReassembler::new(),
             received_frames: 0,
-            published_frames: 0,
-            dropped_no_subscriber: 0,
-            dropped_lagged: Arc::new(AtomicU64::new(0)),
+            stored_frames: 0,
             malformed_frames: 0,
             last_log_at: Instant::now(),
-            last_log_published: 0,
+            last_log_stored: 0,
         }
     }
 
-    /// 把完整帧投递给所有订阅者。
+    /// 用新完整帧覆盖快照槽。
     ///
-    /// 广播环满时由 tokio 自动覆盖最旧的帧，订阅者下次读取会先收到
-    /// `Lagged`，再由订阅端把跳过的帧数记到 `dropped_lagged`。
-    fn publish(&mut self, frame: ScreenFrame) {
-        // `receiver_count()` 为 0 时 `send` 必然返回 `Err`，这里提前计数，
-        // 避免无人观看时每帧都构造一次 `Arc` 并走一次错误分支。
-        if self.sender.receiver_count() == 0 {
-            self.dropped_no_subscriber += 1;
-            return;
-        }
-        match self.sender.send(Arc::new(frame)) {
-            Ok(_) => self.published_frames += 1,
-            Err(_) => self.dropped_no_subscriber += 1,
-        }
+    /// 旧帧直接释放：实时桌面只关心最新画面，保留历史既占内存又增加延迟。
+    fn store(&mut self, frame: ScreenFrame) {
+        self.latest = Some(Arc::new(frame));
+        self.stored_frames += 1;
     }
 
     /// 每 [`STATS_LOG_INTERVAL`] 打印一次汇总，避免逐帧刷日志。
@@ -108,38 +91,37 @@ impl AgentChannel {
         if elapsed < STATS_LOG_INTERVAL {
             return;
         }
-        let published_delta = self.published_frames.saturating_sub(self.last_log_published);
-        let fps = published_delta as f64 / elapsed.as_secs_f64();
+        let stored_delta = self.stored_frames.saturating_sub(self.last_log_stored);
+        let fps = stored_delta as f64 / elapsed.as_secs_f64();
         info!(
             %agent_id,
-            sent = self.published_frames,
-            dropped_no_subscriber = self.dropped_no_subscriber,
-            dropped_lagged = self.dropped_lagged.load(Ordering::Relaxed),
+            received = self.received_frames,
+            stored = self.stored_frames,
             malformed = self.malformed_frames,
             fps = fps,
-            "screen stream stats"
+            "screen frame sink stats"
         );
         self.last_log_at = now;
-        self.last_log_published = self.published_frames;
+        self.last_log_stored = self.stored_frames;
     }
 }
 
 /// 待处理关键帧请求的最长保留时间，单位微秒（5 秒）。
 ///
-/// 操作员经 WS 登记后由 UDP 循环每拍取走，正常 1 秒内就会消费。超过
-/// 5 秒仍未取走说明该 agent 没有存活的 UDP 通道：新会话的第一帧本来就
-/// 是 IDR，丢掉请求不影响画面恢复。设 TTL 还防止伪造 agent_id 把待处理
+/// 消费方（Tauri 控制面）登记后由 UDP 循环每拍取走，正常 1 秒内就会消费。
+/// 超过 5 秒仍未取走说明该 agent 没有存活的 UDP 通道：新会话的第一帧本来
+/// 就是 IDR，丢掉请求不影响画面恢复。设 TTL 还防止伪造 agent_id 把待处理
 /// 表撑满后永久挡住真实请求。
 const SCREEN_KEYFRAME_REQUEST_TTL_US: u64 = 5_000_000;
 
 /// 待处理关键帧请求表的上限（条目数）。
 ///
 /// 与 UDP 通道表上限 `SCREEN_UDP_MAX_TRACKED_AGENTS` 同一数量级：
-/// 正常操作员远达不到这个量，超过后新请求只记 debug 并丢弃，
+/// 正常单用户远达不到这个量，超过后新请求只记 debug 并丢弃，
 /// 避免异常调用把进程内存撑大。
 const SCREEN_KEYFRAME_REQUEST_MAX_PENDING: usize = 256;
 
-/// 一条等待 UDP 循环取走的操作员关键帧请求。
+/// 一条等待 UDP 循环取走的关键帧请求。
 #[derive(Debug, Clone, Copy)]
 struct KeyframeRequest {
     /// 该 agent 累计的请求代际号，从 1 开始；重复请求只递增，不新增条目。
@@ -148,12 +130,12 @@ struct KeyframeRequest {
     requested_at_us: u64,
 }
 
-/// 屏幕帧通道。克隆成本很低（内部共享同一个 `Arc`）。
+/// 屏幕帧快照槽。克隆成本很低（内部共享同一个 `Arc`）。
 #[derive(Clone, Debug)]
-pub struct ScreenFrameHub {
-    /// 按 agent 分组的通道表。
+pub struct FrameSink {
+    /// 按 agent 分组的快照与统计。
     channels: Arc<Mutex<HashMap<u32, AgentChannel>>>,
-    /// 操作员通过 WS 登记、等待 UDP 循环取走的关键帧请求。
+    /// 消费方登记、等待 UDP 循环取走的关键帧请求。
     ///
     /// 单独一张表而不是挂在 [`AgentChannel`] 上：请求可能在 agent 的
     /// UDP 通道建立之前就到达，挂在通道上会被直接丢掉。
@@ -162,14 +144,14 @@ pub struct ScreenFrameHub {
     started_at: Instant,
 }
 
-impl Default for ScreenFrameHub {
+impl Default for FrameSink {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ScreenFrameHub {
-    /// 新建一个独立通道，测试用；生产路径应使用 [`Self::global`]。
+impl FrameSink {
+    /// 新建一个独立槽，测试用；生产路径应使用 [`Self::global`]。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -179,47 +161,26 @@ impl ScreenFrameHub {
         }
     }
 
-    /// 返回进程级全局通道。
+    /// 返回进程级全局槽。
     ///
-    /// 2590 回调处理器与 `/ws/screen/{agent_id}` 端点都必须拿这一份，
-    /// 否则帧会进到一个没人读取的队列里。
+    /// 2590 回调处理器、UDP 中继与消费方都必须拿这一份，否则帧会进到
+    /// 一个没人读取的槽里。
     #[must_use]
     pub fn global() -> &'static Self {
-        static GLOBAL: OnceLock<ScreenFrameHub> = OnceLock::new();
+        static GLOBAL: OnceLock<FrameSink> = OnceLock::new();
         GLOBAL.get_or_init(Self::new)
     }
 
-    /// 订阅指定 agent 的屏幕帧。
+    /// 喂入一帧（可能是分片），完成重组后刷新快照。
     ///
-    /// 返回的 [`ScreenFrameSubscription`] 被丢弃时，底层广播接收端随之释放，
-    /// `receiver_count()` 自动减一，无需显式退订（对应 T4.5）。
-    #[must_use]
-    pub fn subscribe(&self, agent_id: u32) -> ScreenFrameSubscription {
-        let (sender, dropped_lagged) = {
-            let mut channels = self.lock_channels();
-            let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
-            (channel.sender.clone(), Arc::clone(&channel.dropped_lagged))
-        };
-        ScreenFrameSubscription { agent_id, receiver: sender.subscribe(), dropped_lagged }
-    }
-
-    /// 当前订阅者数量。
-    #[must_use]
-    pub fn subscriber_count(&self, agent_id: u32) -> usize {
-        let channels = self.lock_channels();
-        channels.get(&agent_id).map_or(0, |channel| channel.sender.receiver_count())
-    }
-
-    /// 喂入一帧（可能是分片），完成重组后投递。
-    ///
-    /// 单分片帧（阶段 1a 的全部帧）不经过缓冲，直接投递。
+    /// 单分片帧（阶段 1a 的全部帧）不经过缓冲，直接写入。
     pub fn ingest(&self, agent_id: u32, frame: ScreenFrame) {
         let now_us = self.now_us();
         let mut channels = self.lock_channels();
         let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
         channel.received_frames += 1;
         match channel.reassembler.feed(frame, now_us) {
-            Ok(ScreenReassemblyOutcome::Completed(complete)) => channel.publish(complete),
+            Ok(ScreenReassemblyOutcome::Completed(complete)) => channel.store(complete),
             Ok(ScreenReassemblyOutcome::Pending { .. }) => {}
             Ok(ScreenReassemblyOutcome::Ignored) => {}
             Err(error) => {
@@ -240,40 +201,48 @@ impl ScreenFrameHub {
         channel.malformed_frames += 1;
     }
 
+    /// 取指定 agent 的最新完整帧；从未收到完整帧时返回 `None`。
+    ///
+    /// 消费方拿到的是 `Arc` 克隆，与槽内是同一份负载，不产生拷贝。
+    /// 若取到的帧不是关键帧（`flags.is_keyframe()` 为假）且手里还没有
+    /// 可解码的 IDR，应先调用 [`Self::request_keyframe`] 再等下一帧。
+    #[must_use]
+    pub fn latest(&self, agent_id: u32) -> Option<Arc<ScreenFrame>> {
+        let channels = self.lock_channels();
+        channels.get(&agent_id).and_then(|channel| channel.latest.clone())
+    }
+
     /// 读取指定 agent 的累计统计；从未收到帧时返回全零。
     #[must_use]
-    pub fn stats(&self, agent_id: u32) -> ScreenStreamStats {
+    pub fn stats(&self, agent_id: u32) -> FrameSinkStats {
         let channels = self.lock_channels();
-        channels.get(&agent_id).map_or_else(ScreenStreamStats::default, |channel| {
-            ScreenStreamStats {
-                received_frames: channel.received_frames,
-                published_frames: channel.published_frames,
-                dropped_no_subscriber: channel.dropped_no_subscriber,
-                dropped_lagged: channel.dropped_lagged.load(Ordering::Relaxed),
-                malformed_frames: channel.malformed_frames,
-            }
+        channels.get(&agent_id).map_or_else(FrameSinkStats::default, |channel| FrameSinkStats {
+            received_frames: channel.received_frames,
+            stored_frames: channel.stored_frames,
+            malformed_frames: channel.malformed_frames,
         })
     }
 
-    /// 复位指定 agent 的帧序号与未完成分片状态。
+    /// 复位指定 agent 的帧序号与未完成分片状态，并清空旧快照。
     ///
     /// 2590 的 stop/start 会重建 agent 侧推流器，新流 `frame_seq` 从 0 开始；
     /// 若保留上一轮的 `highest_seq_seen`，新帧会全部被判为陈旧而丢弃。
-    /// 这里只复位流会话状态：`sender` 与订阅者保持不动，前端无需重连；
+    /// 旧快照一并清掉：停流之后不应再向消费方展示已经过期的画面。
     /// 累计统计保留，便于观察整个 teamserver 生命周期的总吞吐。
     ///
-    /// 这里**不**复位待处理的操作员关键帧请求：请求可能在 UDP 通道建立
+    /// 这里**不**复位待处理的关键帧请求：请求可能在 UDP 通道建立
     /// 之前就登记，复位会把它在通道刚建好的瞬间丢掉。待处理请求的生命
     /// 周期由 TTL 与 [`Self::forget_agent`] 管理。
     pub fn reset(&self, agent_id: u32) {
         let mut channels = self.lock_channels();
         if let Some(channel) = channels.get_mut(&agent_id) {
             channel.reassembler.reset();
-            debug!(%agent_id, "screen stream reassembler reset for new stream session");
+            channel.latest = None;
+            debug!(%agent_id, "screen frame sink reset for new stream session");
         }
     }
 
-    /// 丢弃一个 agent 的全部通道状态。
+    /// 丢弃一个 agent 的全部状态。
     ///
     /// agent 下线时调用，避免长期运行后 `channels` 里堆积已经不会再来的 ID。
     pub fn forget_agent(&self, agent_id: u32) {
@@ -286,10 +255,10 @@ impl ScreenFrameHub {
         self.lock_keyframe_requests().remove(&agent_id);
     }
 
-    /// 登记一次操作员关键帧（IDR）请求。
+    /// 登记一次关键帧（IDR）请求。
     ///
-    /// WS 文本帧 `request_keyframe` 走这里。方法只写内存表，不阻塞、不碰
-    /// 网络，可以在 WS 读循环里直接调用。同一 agent 的重复请求合并成一条，
+    /// Tauri 控制面命令走这里（P4 接入）。方法只写内存表，不阻塞、不碰
+    /// 网络，可以直接在异步命令里调用。同一 agent 的重复请求合并成一条，
     /// 只递增代际号，避免前端连点让 UDP 循环连续重置通道。
     pub fn request_keyframe(&self, agent_id: u32) {
         let now_us = self.now_us();
@@ -356,7 +325,7 @@ impl ScreenFrameHub {
         u64::try_from(micros).unwrap_or(u64::MAX)
     }
 
-    /// 加锁；锁中毒时取回内部数据继续运行（统计通道不应该因一次 panic 失效）。
+    /// 加锁；锁中毒时取回内部数据继续运行（帧槽不应该因一次 panic 失效）。
     fn lock_channels(&self) -> MutexGuard<'_, HashMap<u32, AgentChannel>> {
         self.channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -364,46 +333,6 @@ impl ScreenFrameHub {
     /// 加锁待处理请求表，锁风格与 [`Self::lock_channels`] 保持一致。
     fn lock_keyframe_requests(&self) -> MutexGuard<'_, HashMap<u32, KeyframeRequest>> {
         self.keyframe_requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-}
-
-/// 一个 agent 屏幕流的订阅句柄。
-///
-/// 读取端只拿 `Arc<ScreenFrame>`，同一帧在多个订阅者之间共享，不会重复拷贝
-/// 几十 KB 的 H.264 负载（对应「每帧只解析一次，广播给所有订阅者」）。
-#[derive(Debug)]
-pub struct ScreenFrameSubscription {
-    /// 订阅的 agent ID。
-    agent_id: u32,
-    /// 底层广播接收端。
-    receiver: broadcast::Receiver<Arc<ScreenFrame>>,
-    /// 滞后丢帧计数，与 [`ScreenFrameHub`] 内的统计共享。
-    dropped_lagged: Arc<AtomicU64>,
-}
-
-impl ScreenFrameSubscription {
-    /// 订阅的 agent ID。
-    #[must_use]
-    pub fn agent_id(&self) -> u32 {
-        self.agent_id
-    }
-
-    /// 等待下一帧。
-    ///
-    /// 返回 `None` 表示通道已关闭（发送端被释放）；正常情况下应一直等待。
-    /// 消费过慢导致跳帧时，跳过的数量会累加到 `dropped_lagged`，然后继续
-    /// 返回仍然可用的最新帧。
-    pub async fn recv(&mut self) -> Option<Arc<ScreenFrame>> {
-        loop {
-            match self.receiver.recv().await {
-                Ok(frame) => return Some(frame),
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    self.dropped_lagged.fetch_add(skipped, Ordering::Relaxed);
-                    debug!(agent_id = self.agent_id, skipped, "screen subscriber lagged");
-                }
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
-        }
     }
 }
 
@@ -427,61 +356,41 @@ mod tests {
         }
     }
 
-    /// T4.2：订阅者来不及消费时，旧帧被覆盖，最新帧仍能取到，计数递增。
-    #[tokio::test]
-    async fn lagging_subscriber_drops_oldest_and_still_receives_newest() {
-        let hub = ScreenFrameHub::new();
+    /// 连续喂入多帧时，槽里只保留最后一帧，写入计数递增。
+    #[test]
+    fn ingest_overwrites_previous_snapshot() {
+        let hub = FrameSink::new();
         let agent_id = 0x1234_5678;
-        let mut subscription = hub.subscribe(agent_id);
 
-        // 连发 3 帧，容量只有 2，第一帧必然被覆盖。
         for seq in 0..3 {
             hub.ingest(agent_id, single_fragment_frame(seq, b"payload"));
         }
 
-        // 第一次读取会先拿到 Lagged(1)，随后按序拿到最后两帧。
-        let first = subscription.recv().await.expect("应取到倒数第二帧");
-        let second = subscription.recv().await.expect("应取到最新帧");
-        assert_eq!(first.frame_seq, 1);
-        assert_eq!(second.frame_seq, 2);
-        assert_eq!(hub.stats(agent_id).dropped_lagged, 1);
-        assert_eq!(hub.stats(agent_id).published_frames, 3);
-    }
-
-    /// T4.3：没有订阅者时帧被丢弃并计数，不占用队列内存。
-    #[tokio::test]
-    async fn frames_are_dropped_and_counted_without_subscribers() {
-        let hub = ScreenFrameHub::new();
-        let agent_id = 0x2222_3333;
-        hub.ingest(agent_id, single_fragment_frame(0, b"payload"));
-
+        let latest = hub.latest(agent_id).expect("应保留最新一帧");
+        assert_eq!(latest.frame_seq, 2);
         let stats = hub.stats(agent_id);
-        assert_eq!(stats.received_frames, 1);
-        assert_eq!(stats.published_frames, 0);
-        assert_eq!(stats.dropped_no_subscriber, 1);
-        assert_eq!(hub.subscriber_count(agent_id), 0);
+        assert_eq!(stats.received_frames, 3);
+        assert_eq!(stats.stored_frames, 3);
     }
 
-    /// 订阅句柄丢弃后，订阅者计数归零，后续帧重新按「无订阅者」处理。
-    #[tokio::test]
-    async fn dropping_subscription_removes_subscriber() {
-        let hub = ScreenFrameHub::new();
-        let agent_id = 0x4444_5555;
-        let subscription = hub.subscribe(agent_id);
-        assert_eq!(hub.subscriber_count(agent_id), 1);
-        drop(subscription);
-        assert_eq!(hub.subscriber_count(agent_id), 0);
+    /// 没有消费方时帧照样写入快照，下一次拉取直接拿到最新画面。
+    #[test]
+    fn frame_is_stored_without_consumers() {
+        let hub = FrameSink::new();
+        let agent_id = 0x2222_3333;
 
         hub.ingest(agent_id, single_fragment_frame(0, b"payload"));
-        assert_eq!(hub.stats(agent_id).dropped_no_subscriber, 1);
+
+        assert!(hub.latest(agent_id).is_some(), "单用户架构下无需订阅者也能取到帧");
+        assert_eq!(hub.stats(agent_id).received_frames, 1);
+        assert_eq!(hub.stats(agent_id).stored_frames, 1);
     }
 
-    /// 分片帧经通道重组后只投递一次，负载保持完整。
-    #[tokio::test]
-    async fn fragmented_frame_is_reassembled_before_delivery() {
-        let hub = ScreenFrameHub::new();
+    /// 分片帧在完成重组前不进快照，重组后负载保持完整。
+    #[test]
+    fn fragmented_frame_is_reassembled_before_storing() {
+        let hub = FrameSink::new();
         let agent_id = 0x6666_7777;
-        let mut subscription = hub.subscribe(agent_id);
 
         let mut first = single_fragment_frame(0, b"abc");
         first.fragment_index = 0;
@@ -491,53 +400,51 @@ mod tests {
         second.fragment_total = 2;
 
         hub.ingest(agent_id, first);
-        assert_eq!(hub.stats(agent_id).published_frames, 0);
-        hub.ingest(agent_id, second);
+        assert!(hub.latest(agent_id).is_none(), "首片不足以构成完整帧");
+        assert_eq!(hub.stats(agent_id).stored_frames, 0);
 
-        let frame = subscription.recv().await.expect("重组完成后应有帧");
+        hub.ingest(agent_id, second);
+        let frame = hub.latest(agent_id).expect("重组完成后应有帧");
         assert_eq!(frame.payload, b"abcdef");
-        assert_eq!(hub.stats(agent_id).published_frames, 1);
+        assert_eq!(hub.stats(agent_id).stored_frames, 1);
     }
 
-    /// 2590 stop/start 后 agent 从 0 重新编号，复位后订阅者仍能收到新流。
-    #[tokio::test]
-    async fn reset_accepts_sequence_restart_without_resubscribe() {
-        let hub = ScreenFrameHub::new();
+    /// 2590 stop/start 后 agent 从 0 重新编号，复位后新流第一帧即可入库。
+    #[test]
+    fn reset_accepts_sequence_restart() {
+        let hub = FrameSink::new();
         let agent_id = 0xABCD_1234;
-        let mut subscription = hub.subscribe(agent_id);
 
         hub.ingest(agent_id, single_fragment_frame(3000, b"old"));
-        let old = subscription.recv().await.expect("旧流应收到帧");
-        assert_eq!(old.frame_seq, 3000);
+        assert_eq!(hub.latest(agent_id).expect("旧流应有帧").frame_seq, 3000);
 
         // 未复位时 0 号帧会被陈旧检查丢掉；复位后应立即可见。
         hub.reset(agent_id);
+        assert!(hub.latest(agent_id).is_none(), "复位应清掉过期快照");
         hub.ingest(agent_id, single_fragment_frame(0, b"new"));
-        let new = subscription.recv().await.expect("新流应收到帧");
+        let new = hub.latest(agent_id).expect("新流应入库");
         assert_eq!(new.frame_seq, 0);
         assert_eq!(new.payload, b"new");
-        assert_eq!(hub.subscriber_count(agent_id), 1);
     }
 
     /// 坏帧头只增加失败计数，不影响后续正常帧。
-    #[tokio::test]
-    async fn malformed_frames_are_counted_without_poisoning_channel() {
-        let hub = ScreenFrameHub::new();
+    #[test]
+    fn malformed_frames_are_counted_without_poisoning_channel() {
+        let hub = FrameSink::new();
         let agent_id = 0x8888_9999;
-        let mut subscription = hub.subscribe(agent_id);
 
         hub.record_malformed(agent_id);
         hub.ingest(agent_id, single_fragment_frame(0, b"payload"));
 
-        let frame = subscription.recv().await.expect("坏帧之后仍应收到正常帧");
+        let frame = hub.latest(agent_id).expect("坏帧之后仍应收到正常帧");
         assert_eq!(frame.frame_seq, 0);
         assert_eq!(hub.stats(agent_id).malformed_frames, 1);
     }
 
-    /// 一次操作员请求只能被 UDP 循环消费一次，避免同一拍重复发 IDR。
+    /// 一次关键帧请求只能被 UDP 循环消费一次，避免同一拍重复发 IDR。
     #[test]
     fn keyframe_request_is_consumed_once() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let agent_id = 0x1010_2020;
 
         assert!(!hub.take_keyframe_request(agent_id), "未登记时不应命中");
@@ -549,7 +456,7 @@ mod tests {
     /// 同一 agent 的重复登记合并成一条，只消费一次。
     #[test]
     fn repeated_keyframe_requests_coalesce_into_one() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let agent_id = 0x3030_4040;
 
         hub.request_keyframe(agent_id);
@@ -562,7 +469,7 @@ mod tests {
     /// 超过 TTL 仍未取走的请求视为过期，取出时不命中并清掉条目。
     #[test]
     fn expired_keyframe_request_is_discarded() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let agent_id = 0x5050_6060;
 
         hub.request_keyframe(agent_id);
@@ -575,7 +482,7 @@ mod tests {
     /// agent 下线时待处理请求一并清理，避免表无界增长。
     #[test]
     fn forget_agent_clears_pending_keyframe_request() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let agent_id = 0x7070_8080;
 
         hub.request_keyframe(agent_id);
@@ -586,7 +493,7 @@ mod tests {
     /// 新 UDP 通道建立时的 reset 不能丢掉已登记请求（无通道时保留语义）。
     #[test]
     fn reset_keeps_pending_keyframe_request() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let agent_id = 0x9090_A0A0;
 
         hub.request_keyframe(agent_id);

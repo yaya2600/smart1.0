@@ -20,9 +20,6 @@ pub fn build_router(state: TeamserverState) -> Router {
 
     let router = Router::new()
         .route("/havoc", get(crate::websocket_handler::<TeamserverState>))
-        // 屏幕流端点不走 `/api/v1` 的 x-api-key 中间件：浏览器原生 WebSocket
-        // 无法设置自定义请求头，鉴权改由连接后的首帧 JSON 完成。
-        .route("/ws/screen/{agent_id}", get(crate::websocket::screen_ws_handler))
         .nest("/api/v1", api_routes(api.clone()));
 
     router.fallback(any(teamserver_fallback)).with_state(state)

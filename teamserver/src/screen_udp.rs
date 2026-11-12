@@ -1,8 +1,8 @@
 //! SmartLink 屏幕流的 teamserver 侧 UDP 入口（M1/U3）。
 //!
 //! 职责边界：
-//! - 只负责「收包 → 按 agent 路由到通道 → 把还原出的整帧投进 [`ScreenFrameHub`]」；
-//! - 不碰 H.264、不碰渲染，也不做 RBAC —— 屏幕帧的消费方是 `/ws/screen/{agent_id}`；
+//! - 只负责「收包 → 按 agent 路由到通道 → 把还原出的整帧投进 [`FrameSink`]」；
+//! - 不碰 H.264、不碰渲染，也不做 RBAC —— 消费方直接从 [`FrameSink`] 按需拉取最新一帧；
 //! - 协议状态机全部在 `red_cell_common::screen` 里，agent 与 teamserver 共用同一份实现，
 //!   避免两侧对包头、FEC 参数、重组规则的理解分叉。
 //!
@@ -33,7 +33,7 @@ use tracing::{debug, info, warn};
 
 use crate::agents::AgentRegistry;
 use crate::database::Database;
-use crate::screen_stream::ScreenFrameHub;
+use crate::frame_sink::FrameSink;
 use crate::shutdown::ShutdownController;
 
 /// 屏幕流 UDP 监听端口默认值。
@@ -298,7 +298,7 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
         let Self { socket, keys, shutdown, clock } = self;
         // 生产路径没有注入时钟，这里回落到基于 `Instant` 的默认实现。
         let clock: Box<dyn ScreenUdpClock> = clock.unwrap_or_else(|| Box::new(ScreenClock::new()));
-        let hub = ScreenFrameHub::global();
+        let hub = FrameSink::global();
         let mut entries: HashMap<u32, AgentUdpEntry> = HashMap::new();
         // 收包缓冲复用一块定长数组：单个数据报上限 1218 字节，2048 足够。
         let mut buffer = [0u8; SCREEN_UDP_RECV_BUFFER_LEN];
@@ -393,11 +393,7 @@ async fn send_datagrams(
 }
 
 /// 释放 `SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US` 内没有任何来包的通道。
-fn prune_idle_entries(
-    entries: &mut HashMap<u32, AgentUdpEntry>,
-    hub: &ScreenFrameHub,
-    now_us: u64,
-) {
+fn prune_idle_entries(entries: &mut HashMap<u32, AgentUdpEntry>, hub: &FrameSink, now_us: u64) {
     let expired: Vec<u32> = entries
         .iter()
         .filter(|(_, entry)| {
@@ -422,7 +418,7 @@ fn prune_idle_entries(
 async fn handle_datagram<S: ScreenSessionKeySource>(
     entries: &mut HashMap<u32, AgentUdpEntry>,
     keys: &S,
-    hub: &ScreenFrameHub,
+    hub: &FrameSink,
     datagram: &[u8],
     peer: SocketAddr,
     now_us: u64,
@@ -490,12 +486,7 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
 }
 
 /// 处理通道状态机产出的单个事件。
-fn handle_action(
-    entry: &mut AgentUdpEntry,
-    action: ChannelAction,
-    hub: &ScreenFrameHub,
-    now_us: u64,
-) {
+fn handle_action(entry: &mut AgentUdpEntry, action: ChannelAction, hub: &FrameSink, now_us: u64) {
     let agent_id = entry.channel.agent_id();
     match action {
         ChannelAction::Frame { frame_seq, is_idr, bytes } => {
@@ -587,14 +578,10 @@ fn handle_action(
 /// 才能安全地重置状态并向发件箱入队。
 ///
 /// 边界语义：登记请求时该 agent 可能还没有 UDP 通道，请求会留在
-/// [`ScreenFrameHub`] 里等通道建立后的下一拍被取走（最长
+/// [`FrameSink`] 里等通道建立后的下一拍被取走（最长
 /// `SCREEN_KEYFRAME_REQUEST_TTL_US`）；`forget_agent` 或 TTL 到期会清除。
 #[must_use]
-fn consume_operator_idr_request(
-    entry: &mut AgentUdpEntry,
-    hub: &ScreenFrameHub,
-    now_us: u64,
-) -> bool {
+fn consume_operator_idr_request(entry: &mut AgentUdpEntry, hub: &FrameSink, now_us: u64) -> bool {
     let agent_id = entry.channel.agent_id();
     if !hub.take_keyframe_request(agent_id) {
         return false;
@@ -715,13 +702,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p_frame_datagrams_reach_hub_subscriber() {
+    async fn p_frame_datagrams_land_in_sink() {
         let payload = test_payload(P_FRAME_LEN);
         let datagrams = p_frame_datagrams(AGENT_ID, &payload, T0_US);
         assert_eq!(datagrams.len(), 13, "2048 字节 P 帧应切成 RS(11,2) 的 13 片");
 
-        let hub = ScreenFrameHub::new();
-        let mut subscription = hub.subscribe(AGENT_ID);
+        let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);
         let mut entries = HashMap::new();
 
@@ -730,10 +716,8 @@ mod tests {
         }
 
         assert_eq!(entries.len(), 1, "首次收到该 agent 的数据报后应建立通道");
-        let received = tokio::time::timeout(Duration::from_millis(200), subscription.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        // 帧槽是拉取式：重组完成后最新一帧直接可读，不需要订阅者。
+        let received = hub.latest(AGENT_ID).expect("P 帧应写入快照槽");
         assert_eq!(received.frame_seq, 0);
         assert_eq!(received.payload, payload);
         assert!(!received.flags.is_keyframe(), "P 帧不能带关键帧标志");
@@ -742,15 +726,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idr_frame_sets_keyframe_flag_in_hub() {
+    async fn idr_frame_sets_keyframe_flag_in_sink() {
         let payload = test_payload(104);
         let mut sender = ScreenChannel::new(AGENT_ID, &TEST_KEY, T0_US).unwrap();
         sender.send_frame(&payload, true, T0_US).unwrap();
         let datagrams = sender.poll_outgoing();
         assert_eq!(datagrams.len(), 125, "I 帧应使用 RS(104,21) 的 125 片");
 
-        let hub = ScreenFrameHub::new();
-        let mut subscription = hub.subscribe(AGENT_ID);
+        let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);
         let mut entries = HashMap::new();
 
@@ -758,10 +741,7 @@ mod tests {
             handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
         }
 
-        let received = tokio::time::timeout(Duration::from_millis(200), subscription.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let received = hub.latest(AGENT_ID).expect("IDR 帧应写入快照槽");
         assert!(received.flags.is_keyframe(), "IDR 帧必须带关键帧标志");
         assert_eq!(received.payload, payload);
     }
@@ -779,7 +759,7 @@ mod tests {
         assert!(!entries.contains_key(&newcomer));
         let datagrams = p_frame_datagrams(newcomer, &test_payload(256), T0_US);
         let keys = keys_for(newcomer, &TEST_KEY);
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
 
         handle_datagram(&mut entries, &keys, &hub, &datagrams[0], peer(), T0_US).await;
 
@@ -790,7 +770,7 @@ mod tests {
     #[tokio::test]
     async fn missing_session_key_drops_datagram_without_panic() {
         let keys = FixedKeys(HashMap::new());
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let mut entries = HashMap::new();
         let datagrams = p_frame_datagrams(AGENT_ID, &test_payload(64), T0_US);
 
@@ -803,7 +783,7 @@ mod tests {
 
     #[test]
     fn idr_requests_respect_backoff_and_attempt_limit() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let mut entry = new_entry(AGENT_ID, T0_US);
 
         // 第一次丢帧：立即发一次 IDR。
@@ -844,7 +824,7 @@ mod tests {
 
     #[test]
     fn recovered_frame_clears_idr_attempts() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let mut entry = new_entry(AGENT_ID, T0_US);
         entry.idr_attempts = 2;
         entry.idr_backoff_until_us = T0_US + SCREEN_IDR_REQUEST_BACKOFF_US;
@@ -873,7 +853,7 @@ mod tests {
         });
         assert_eq!(datagrams.len(), 10);
 
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);
         let mut entries = HashMap::new();
         for datagram in &datagrams {
@@ -922,7 +902,7 @@ mod tests {
 
     #[test]
     fn silent_peer_reports_dead_after_timeout() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let mut entry = new_entry(AGENT_ID, T0_US);
 
         let cycle = poll_cycle(&mut entry.channel, T0_US + 30_000_001);
@@ -938,7 +918,7 @@ mod tests {
 
     #[test]
     fn idle_entries_are_pruned() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let mut entries = HashMap::new();
         let alive = AGENT_ID;
         let stale = AGENT_ID + 1;
@@ -954,7 +934,7 @@ mod tests {
     /// 操作员登记的关键帧请求由 UDP 循环取走，并真正排出一个 IDR 数据报。
     #[test]
     fn operator_keyframe_request_is_forwarded_as_idr_request() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let mut entry = new_entry(AGENT_ID, T0_US);
 
         // 未登记时不能凭空发请求。
@@ -978,7 +958,7 @@ mod tests {
     /// 操作员请求不受自动丢帧恢复的次数上限与退避窗口限制。
     #[test]
     fn operator_keyframe_request_bypasses_auto_recovery_throttle() {
-        let hub = ScreenFrameHub::new();
+        let hub = FrameSink::new();
         let mut entry = new_entry(AGENT_ID, T0_US);
         entry.idr_attempts = SCREEN_IDR_REQUEST_MAX_ATTEMPTS;
         entry.idr_backoff_until_us = T0_US + SCREEN_IDR_REQUEST_BACKOFF_US;

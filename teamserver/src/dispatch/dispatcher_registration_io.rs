@@ -2,8 +2,8 @@ use red_cell_common::demon::DemonCommand;
 
 use super::{
     AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DemonInitSecretConfig,
-    DownloadTracker, EventBus,SocketRelayManager, filesystem, harvest, kerberos,
-    pivot, screen_stream, screenshot, socket, transfer,
+    DownloadTracker, EventBus, SocketRelayManager, filesystem, harvest, kerberos, pivot,
+    screen_stream, screenshot, socket, transfer,
 };
 use crate::Database;
 
@@ -36,13 +36,7 @@ impl CommandDispatcher {
                 let downloads = fs_downloads.clone();
                 Box::pin(async move {
                     filesystem::handle_filesystem_callback(
-                        &registry,
-                        &database,
-                        &events,
-                        &downloads,
-                        agent_id,
-                        request_id,
-                        &payload,
+                        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
                     )
                     .await
                 })
@@ -60,12 +54,7 @@ impl CommandDispatcher {
                 let events = screenshot_events.clone();
                 Box::pin(async move {
                     screenshot::handle_screenshot_callback(
-                        &registry,
-                        &database,
-                        &events,
-                        agent_id,
-                        request_id,
-                        &payload,
+                        &registry, &database, &events, agent_id, request_id, &payload,
                     )
                     .await
                 })
@@ -73,7 +62,7 @@ impl CommandDispatcher {
         );
 
         // 2590 屏幕流：只进独立帧通道，不写库、不发 EventBus。
-        let screen_frames = crate::screen_stream::ScreenFrameHub::global().clone();
+        let screen_frames = crate::frame_sink::FrameSink::global().clone();
         self.register_handler(
             u32::from(DemonCommand::CommandScreenStream),
             move |agent_id, request_id, payload| {
@@ -98,12 +87,7 @@ impl CommandDispatcher {
                 let events = harvest_events.clone();
                 Box::pin(async move {
                     harvest::handle_harvest_callback(
-                        &registry,
-                        &database,
-                        &events,
-                        agent_id,
-                        request_id,
-                        &payload,
+                        &registry, &database, &events, agent_id, request_id, &payload,
                     )
                     .await
                 })
