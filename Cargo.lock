@@ -6934,6 +6934,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "smartlink-core"
+version = "0.1.0"
+dependencies = [
+ "ai-core",
+ "red-cell-common",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
 name = "smithay-client-toolkit"
 version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
