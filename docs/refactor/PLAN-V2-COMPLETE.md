@@ -1,6 +1,6 @@
 # SmartLink v2 完整重构计划 · PLAN-V2-COMPLETE
 
-> 2026-11-12 立。2026-11-12 v1.1：追加一轮精简（DNS/SMB listener、agent_events、normalize、AI 通用通道、MCP 外部桥、webhook、preflight、测试瘦身）。
+> 2026-11-12 立。v1.1：追加 D10-D20（DNS/SMB listener、agent_events、normalize、AI 通用通道、MCP 外部桥、webhook、preflight、测试瘦身）。v1.2：追加 D21-D28（加密/压缩精简：砍 sha3/argon2/ws_hmac/rcgen-aws-lc/FEC 动态分支/PNG-BMP/KB deflate，JPEG-only，静态证书，FEC 固定 K8 M2）。
 > 本文件是 v2 单进程精简版的**唯一开工依据**。配套架构图见 `docs/refactor/ARCH-V2-RUSTDESK.md`。
 > v1 方案 `PLAN-SINGLE-PROCESS.md` 已作废，仅留档。
 
@@ -12,7 +12,8 @@
 |---|---|
 | **目标** | teamserver + master 合并为单二进制 `SmartLink.exe`；对标 RustDesk 单进程、内存通道、事件驱动；保留 C2 核心（Demon 协议 / HTTP listener / payload 构建 / socket pivot / job 队列）；AI 副驾驶全留并加强 |
 | **最终 listener** | 只剩 **HTTP** + **external 转发**两种。DNS(UDP 53) / SMB(named pipe) 全砍 |
-| **砍（累计 ~220k 行）** | REST 30+ 路由、operator WS、auth/RBAC/rate_limiter、PyO3（-30 MB）、client-cli、egui client、webhook、mcp_stdio、metrics、corpus_capture、loopback HTTP、DNS listener、SMB listener、external bridge、opsec 警告、agent_events（Havoc OperatorMessage 构建器）、normalize 中间件、main_tests、screen_ws、AI `teamserver_api` 通用通道、AI `mcp_client`、audit webhook、preflight 简化、agents/listeners/dispatch/payload_builder 测试网瘦身 |
+| **砍（累计 ~240k 行）** | REST 30+ 路由、operator WS、auth/RBAC/rate_limiter、PyO3（-30 MB）、client-cli、egui client、webhook、mcp_stdio、metrics、corpus_capture、loopback HTTP、DNS listener、SMB listener、external bridge、opsec 警告、agent_events、normalize 中间件、main_tests、screen_ws、AI `teamserver_api`、AI `mcp_client`、audit webhook、preflight 简化、测试网瘦身、ws_hmac 信封、argon2/sha3、rcgen/aws-lc-rs 动态证书、KB deflate 导入、PNG/BMP 解码 |
+| **加密/压缩策略** | agent 传输 AES-256-CTR（Demon frozen）/ AES-256-GCM（ECDH Phantom/Specter）；屏幕 UDP AES-256-CTR 无 AEAD；TLS rustls+ring（静态证书）；FEC 固定 K=8 M=2；截图 JPEG-only；不做 HTTP gzip、不做 DB 落盘加密（文件系统权限为界） |
 | **留（存活核心 ~130k 行）** | Demon/Archon/Phantom/Specter agent 协议、AI 整树 ~22k、screen_udp ~42k、dispatch ~20k、HTTP listener ~4k、payload_builder ~6k（去测试）、core infra ~10k、edge ~6k、master commands ~1k、集成测试 ~10k |
 | **新结构** | 3 个业务 crate：`smartlink-core`（L2+L3+L4）/ `smartlink-edge`（L1）/ `master`（L5 Tauri）；`ai-core` 与 `common` 不动 |
 | **单二进制** | `master/src-tauri/` 启动时 `Core::boot(profile)` 起 core 与 edge，只暴露 HTTP listener 端口，不开内部 REST/WS |
@@ -61,6 +62,14 @@
 | **D18** | **砍 `audit/webhook.rs`** | 外部 webhook 推送 |
 | **D19** | **`preflight.rs` 从 11.6k 行简化到 ≤200 行** | 只保留 master key roundtrip 验证 |
 | **D20** | **测试瘦身**：agents/tests 15k → 2k，listeners/tests 6.5k → 2k，dispatch/tests 3.4k → 1.5k，payload_builder/tests 4.2k → 2k，audit/tests/query 1.4k → 0，sockets/tests 1.6k → 0.5k | 单用户场景不需要这么厚的测试网，留集成 smoke |
+| **D21** | **砍 `sha3` 依赖** | Cargo.toml 里有声明但代码零引用（`sha3::` 无任何调用），纯死依赖 |
+| **D22** | **砍 `argon2` + `auth/password.rs` + `database/operators.rs`** | D2 已砍 RBAC，单用户无登录无密码，argon2 KDF 无调用者 |
+| **D23** | **砍 `common/src/crypto/ws_hmac.rs`（10.5k）operator HMAC 信封** | D1 单进程 + D8 内部零 HTTP，operator WS 已不存在，HMAC 信封无对端 |
+| **D24** | **TLS 用 profile 预置静态自签证书，砍 `rcgen` + `x509-parser` + `aws-lc-rs`** | 证书不再运行时签发；rcgen 拉 aws-lc-rs ~1.5MB 依赖图，静态证书文件省掉整棵树 |
+| **D25** | **FEC 固定 K=8 M=2，砍动态 M=1..4 分支** | 单用户固定冗余度，编码路径固定，省 GF(256) 系数表分支 |
+| **D26** | **截图编码统一 JPEG-only，砍 PNG/BMP 解码** | agent（specter/phantom）直发 JPEG，server 不再做 PNG/BMP→JPEG 转码；image crate 只留 `jpeg` feature |
+| **D27** | **砍 AI KB `inflate.rs`（17.7k deflate 导入）** | KB = 纯 markdown 目录直接读，不支持 zip/压缩包导入 |
+| **D28** | **屏幕通道保持 AES-256-CTR 无 AEAD（不动）** | 已是最快路径，每包省 16B GCM tag；被篡改密文交给 H.264 解码器丢弃，可接受 |
 
 ---
 
@@ -279,7 +288,11 @@ AI token：旧 SSE 绕一圈，v2 `broadcast::Sender<AiTokenEvent>` 直推。
 | **payload_builder/tests/ 砍瘦身** | ~2.2k | D20 |
 | **audit/tests/query/** | 1,442 | D20 |
 | **sockets/tests/ 砍瘦身** | ~1.1k | D20 |
-| **累计删除** | **~220k** | |
+| **common/src/crypto/ws_hmac.rs** | 10.5k | D23 |
+| **teamserver/src/auth/password.rs** + operators.rs 密码相关 | ~3k | D22 |
+| **teamserver/src/ai/kb/import/inflate.rs** | 17.7k | D27 |
+| **rcgen + x509-parser + aws-lc-rs 依赖图** | ~1.5MB 二进制 | D24 |
+| **累计删除** | **~240k** | |
 
 ---
 
