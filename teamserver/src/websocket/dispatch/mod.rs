@@ -6,14 +6,10 @@
 //! per-message logic stays isolated and the dispatcher itself stays small.
 
 use red_cell_common::operator::OperatorMessage;
-use serde_json::Value;
 use thiserror::Error;
-use tracing::{debug, warn};
+use tracing::debug;
 
-use crate::{
-    AgentRegistry, AuditWebhookNotifier, Database, EventBus, ListenerManager,
-    PayloadBuilderService, ShutdownController, SocketRelayManager,
-};
+use crate::{AgentRegistry, Database, EventBus, ListenerManager, PayloadBuilderService, ShutdownController, SocketRelayManager};
 
 mod agents;
 mod chat;
@@ -21,18 +17,6 @@ mod listeners;
 mod payload;
 
 pub(crate) use agents::execute_agent_task;
-
-/// Attempt to serialize a value for audit logging, warning on failure instead
-/// of silently discarding the error.
-pub(super) fn serialize_for_audit<T: serde::Serialize>(value: &T, context: &str) -> Option<Value> {
-    match serde_json::to_value(value) {
-        Ok(v) => Some(v),
-        Err(error) => {
-            warn!(%error, context, "failed to serialize audit parameters");
-            None
-        }
-    }
-}
 
 pub(super) async fn dispatch_operator_command<S>(
     state: &S,
@@ -45,7 +29,6 @@ pub(super) async fn dispatch_operator_command<S>(
     AgentRegistry: axum::extract::FromRef<S>,
     SocketRelayManager: axum::extract::FromRef<S>,
     PayloadBuilderService: axum::extract::FromRef<S>,
-    AuditWebhookNotifier: axum::extract::FromRef<S>,
     Database: axum::extract::FromRef<S>,
     ShutdownController: axum::extract::FromRef<S>,
 {
@@ -56,43 +39,42 @@ pub(super) async fn dispatch_operator_command<S>(
     let registry = AgentRegistry::from_ref(state);
     let sockets = SocketRelayManager::from_ref(state);
     let payload_builder = PayloadBuilderService::from_ref(state);
-    let webhooks = AuditWebhookNotifier::from_ref(state);
     let database = Database::from_ref(state);
 
     match message {
         OperatorMessage::ListenerNew(message) => {
             listeners::handle_listener_new(
-                &listeners, &events, &database, &webhooks, session, message,
+                &listeners, &events, &database, session, message,
             )
             .await;
         }
         OperatorMessage::ListenerEdit(message) => {
             listeners::handle_listener_edit(
-                &listeners, &events, &database, &webhooks, session, message,
+                &listeners, &events, &database, session, message,
             )
             .await;
         }
         OperatorMessage::ListenerRemove(message) => {
             listeners::handle_listener_remove(
-                &listeners, &events, &database, &webhooks, session, message,
+                &listeners, &events, &database, session, message,
             )
             .await;
         }
         OperatorMessage::ListenerMark(message) => {
             listeners::handle_listener_mark(
-                &listeners, &events, &database, &webhooks, session, message,
+                &listeners, &events, &database, session, message,
             )
             .await;
         }
         OperatorMessage::AgentTask(message) => {
             agents::handle_agent_task_message(
-                &registry, &sockets, &events, &database, &webhooks, session, message,
+                &registry, &sockets, &events, &database, session, message,
             )
             .await;
         }
         OperatorMessage::AgentRemove(message) => {
             agents::handle_agent_remove_message(
-                &registry, &sockets, &events, &database, &webhooks, session, message,
+                &registry, &sockets, &events, &database, session, message,
             )
             .await;
         }
@@ -102,14 +84,13 @@ pub(super) async fn dispatch_operator_command<S>(
                 &payload_builder,
                 &events,
                 &database,
-                &webhooks,
                 session,
                 message,
             )
             .await;
         }
         OperatorMessage::ChatMessage(message) => {
-            chat::handle_chat_message(&events, &database, &webhooks, session, message).await;
+            chat::handle_chat_message(&events, session, message).await;
         }
         other => {
             debug!(

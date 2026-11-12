@@ -9,7 +9,6 @@ pub mod agents;
 pub mod ai;
 pub mod api;
 pub mod app;
-pub mod audit;
 pub mod auth;
 pub mod corpus_capture;
 pub mod database;
@@ -28,7 +27,6 @@ pub mod screen_udp;
 mod session_ws;
 pub mod shutdown;
 pub mod sockets;
-pub mod webhook;
 pub mod websocket;
 
 pub use agent_liveness::{AgentLivenessMonitor, spawn_agent_liveness_monitor};
@@ -39,12 +37,6 @@ pub use api::{
     json_error_response,
 };
 pub use app::{TeamserverState, build_router};
-pub use audit::{
-    AuditDetails, AuditPage, AuditQuery, AuditRecord, AuditResultStatus, AuthVector,
-    SessionActivityPage, SessionActivityQuery, SessionActivityRecord, audit_details,
-    login_parameters, parameter_object, query_audit_log, query_session_activity,
-    record_operator_action, record_operator_action_with_notifications,
-};
 pub use auth::{
     AuthError, AuthService, AuthenticationFailure, AuthenticationResult, AuthenticationSuccess,
     DEFAULT_IDLE_TIMEOUT, DEFAULT_SESSION_TTL, OperatorSession, SessionActivity,
@@ -53,8 +45,7 @@ pub use auth::{
 };
 pub use database::{
     AgentGroupRepository, AgentRepository, AgentResponseRecord, AgentResponseRepository,
-    AuditLogEntry, AuditLogFilter, AuditLogPruner, AuditLogRepository,
-    DEFAULT_AUDIT_PRUNE_INTERVAL_SECS, DEFAULT_AUDIT_RETENTION_DAYS, DEFAULT_BACKUP_INTERVAL_SECS,
+    DEFAULT_BACKUP_INTERVAL_SECS,
     DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
     DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor,
     DatabaseHealthState, DbMasterKey, DeferredWrite, LinkRecord, LinkRepository,
@@ -125,9 +116,6 @@ pub use screen_udp::{
 };
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};
 pub use sockets::{SocketRelayError, SocketRelayManager};
-pub use webhook::AuditWebhookNotifier;
-#[cfg(feature = "test-helpers")]
-pub use webhook::StuckDeliveryGuard;
 pub use websocket::UploadSessionStore;
 pub use websocket::{
     ActiveOperatorInfo, LoginRateLimiter, OperatorConnectionManager, routes as websocket_routes,

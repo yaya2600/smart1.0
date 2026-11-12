@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use super::{
     DemonInitRateLimiter, ListenerManager, ListenerManagerError, ListenerStatus, ListenerSummary,
-    ReconnectProbeRateLimiter, UnknownCallbackProbeAuditLimiter,
+    ReconnectProbeRateLimiter, UnknownCallbackProbeWarningLimiter,
 };
 use crate::{AgentRegistry, Database, EventBus, PersistedListenerState, SocketRelayManager};
 use red_cell_common::AgentEncryptionInfo;

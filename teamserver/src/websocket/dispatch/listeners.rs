@@ -2,46 +2,25 @@
 //! (`ListenerNew`, `ListenerEdit`, `ListenerRemove`, `ListenerMark`).
 
 use red_cell_common::operator::{ListenerInfo, ListenerMarkInfo, Message, NameInfo};
-use serde_json::Value;
 
-use super::serialize_for_audit;
 use crate::websocket::events::teamserver_log_event;
-use crate::websocket::lifecycle::log_operator_action;
 use crate::{
-    AuditResultStatus, AuditWebhookNotifier, Database, EventBus, ListenerEventAction,
-    ListenerManager, action_from_mark, audit_details, authorize_listener_access,
-    listener_config_from_operator, listener_error_event, listener_event_for_action,
-    listener_removed_event, operator_requests_start, parameter_object,
+    Database, EventBus, ListenerEventAction, ListenerManager, action_from_mark,
+    authorize_listener_access, listener_config_from_operator, listener_error_event,
+    listener_event_for_action, listener_removed_event, operator_requests_start,
 };
 
 pub(super) async fn handle_listener_new(
     listeners: &ListenerManager,
     events: &EventBus,
-    database: &Database,
-    webhooks: &AuditWebhookNotifier,
+    _database: &Database,
     session: &crate::OperatorSession,
     message: Message<ListenerInfo>,
 ) {
     let name = message.info.name.clone().unwrap_or_default();
-    let parameters = serialize_for_audit(&message.info, "listener.create");
     match listener_config_from_operator(&message.info) {
         Ok(config) => match listeners.create(config).await {
             Ok(summary) => {
-                log_operator_action(
-                    database,
-                    webhooks,
-                    &session.username,
-                    "listener.create",
-                    "listener",
-                    Some(summary.name.clone()),
-                    audit_details(
-                        AuditResultStatus::Success,
-                        None,
-                        Some("create"),
-                        parameters.clone(),
-                    ),
-                )
-                .await;
                 events.broadcast(listener_event_for_action(
                     &session.username,
                     &summary,
@@ -51,24 +30,6 @@ pub(super) async fn handle_listener_new(
                 if operator_requests_start(&message.info) {
                     match listeners.start(&summary.name).await {
                         Ok(started) => {
-                            log_operator_action(
-                                database,
-                                webhooks,
-                                &session.username,
-                                "listener.start",
-                                "listener",
-                                Some(started.name.clone()),
-                                audit_details(
-                                    AuditResultStatus::Success,
-                                    None,
-                                    Some("start"),
-                                    Some(parameter_object([(
-                                        "listener",
-                                        Value::String(started.name.clone()),
-                                    )])),
-                                ),
-                            )
-                            .await;
                             events.broadcast(listener_event_for_action(
                                 &session.username,
                                 &started,
@@ -76,24 +37,6 @@ pub(super) async fn handle_listener_new(
                             ));
                         }
                         Err(error) => {
-                            log_operator_action(
-                                database,
-                                webhooks,
-                                &session.username,
-                                "listener.start",
-                                "listener",
-                                Some(summary.name.clone()),
-                                audit_details(
-                                    AuditResultStatus::Failure,
-                                    None,
-                                    Some("start"),
-                                    Some(parameter_object([
-                                        ("listener", Value::String(summary.name.clone())),
-                                        ("error", Value::String(error.to_string())),
-                                    ])),
-                                ),
-                            )
-                            .await;
                             events.broadcast(listener_error_event(
                                 &session.username,
                                 &summary.name,
@@ -104,46 +47,10 @@ pub(super) async fn handle_listener_new(
                 }
             }
             Err(error) => {
-                log_operator_action(
-                    database,
-                    webhooks,
-                    &session.username,
-                    "listener.create",
-                    "listener",
-                    (!name.is_empty()).then_some(name.clone()),
-                    audit_details(
-                        AuditResultStatus::Failure,
-                        None,
-                        Some("create"),
-                        Some(parameter_object([
-                            ("name", Value::String(name.clone())),
-                            ("error", Value::String(error.to_string())),
-                        ])),
-                    ),
-                )
-                .await;
                 events.broadcast(listener_error_event(&session.username, &name, &error));
             }
         },
         Err(error) => {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "listener.create",
-                "listener",
-                (!name.is_empty()).then_some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("create"),
-                    Some(parameter_object([
-                        ("name", Value::String(name.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             events.broadcast(listener_error_event(&session.username, &name, &error));
         }
     }
@@ -153,32 +60,12 @@ pub(super) async fn handle_listener_edit(
     listeners: &ListenerManager,
     events: &EventBus,
     database: &Database,
-    webhooks: &AuditWebhookNotifier,
     session: &crate::OperatorSession,
     message: Message<ListenerInfo>,
 ) {
     let name = message.info.name.clone().unwrap_or_default();
-    let parameters = serialize_for_audit(&message.info, "listener.update");
     if !name.is_empty() {
         if let Err(error) = authorize_listener_access(database, &session.username, &name).await {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "listener.update",
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("update"),
-                    Some(parameter_object([
-                        ("config", parameters.clone().unwrap_or(Value::Null)),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             events.broadcast(teamserver_log_event(&session.username, &error.to_string()));
             return;
         }
@@ -186,21 +73,6 @@ pub(super) async fn handle_listener_edit(
     match listener_config_from_operator(&message.info) {
         Ok(config) => match listeners.update(config).await {
             Ok(summary) => {
-                log_operator_action(
-                    database,
-                    webhooks,
-                    &session.username,
-                    "listener.update",
-                    "listener",
-                    Some(summary.name.clone()),
-                    audit_details(
-                        AuditResultStatus::Success,
-                        None,
-                        Some("update"),
-                        serialize_for_audit(&summary.config, "listener.update.config"),
-                    ),
-                )
-                .await;
                 events.broadcast(listener_event_for_action(
                     &session.username,
                     &summary,
@@ -208,46 +80,10 @@ pub(super) async fn handle_listener_edit(
                 ));
             }
             Err(error) => {
-                log_operator_action(
-                    database,
-                    webhooks,
-                    &session.username,
-                    "listener.update",
-                    "listener",
-                    (!name.is_empty()).then_some(name.clone()),
-                    audit_details(
-                        AuditResultStatus::Failure,
-                        None,
-                        Some("update"),
-                        Some(parameter_object([
-                            ("config", parameters.clone().unwrap_or(Value::Null)),
-                            ("error", Value::String(error.to_string())),
-                        ])),
-                    ),
-                )
-                .await;
                 events.broadcast(listener_error_event(&session.username, &name, &error));
             }
         },
         Err(error) => {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "listener.update",
-                "listener",
-                (!name.is_empty()).then_some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("update"),
-                    Some(parameter_object([
-                        ("config", parameters.unwrap_or(Value::Null)),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             events.broadcast(listener_error_event(&session.username, &name, &error));
         }
     }
@@ -257,73 +93,21 @@ pub(super) async fn handle_listener_remove(
     listeners: &ListenerManager,
     events: &EventBus,
     database: &Database,
-    webhooks: &AuditWebhookNotifier,
     session: &crate::OperatorSession,
     message: Message<NameInfo>,
 ) {
     let name = message.info.name;
     if !name.is_empty() {
         if let Err(error) = authorize_listener_access(database, &session.username, &name).await {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "listener.delete",
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([
-                        ("name", Value::String(name.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             events.broadcast(teamserver_log_event(&session.username, &error.to_string()));
             return;
         }
     }
     match listeners.delete(&name).await {
         Ok(()) => {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "listener.delete",
-                "listener",
-                (!name.is_empty()).then_some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([("name", Value::String(name.clone()))])),
-                ),
-            )
-            .await;
             events.broadcast(listener_removed_event(&session.username, &name));
         }
         Err(error) => {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "listener.delete",
-                "listener",
-                (!name.is_empty()).then_some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([
-                        ("name", Value::String(name.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             events.broadcast(listener_error_event(&session.username, &name, &error));
         }
     }
@@ -333,38 +117,12 @@ pub(super) async fn handle_listener_mark(
     listeners: &ListenerManager,
     events: &EventBus,
     database: &Database,
-    webhooks: &AuditWebhookNotifier,
     session: &crate::OperatorSession,
     message: Message<ListenerMarkInfo>,
 ) {
     let name = message.info.name.clone();
-    let mark = message.info.mark.clone();
     if !name.is_empty() {
         if let Err(error) = authorize_listener_access(database, &session.username, &name).await {
-            let audit_action =
-                if mark.eq_ignore_ascii_case("start") || mark.eq_ignore_ascii_case("online") {
-                    "listener.start"
-                } else {
-                    "listener.stop"
-                };
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                audit_action,
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some(mark.as_str()),
-                    Some(parameter_object([
-                        ("mark", Value::String(mark.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             events.broadcast(teamserver_log_event(&session.username, &error.to_string()));
             return;
         }
@@ -383,53 +141,9 @@ pub(super) async fn handle_listener_mark(
             } else {
                 ListenerEventAction::Stopped
             };
-            let audit_action = if summary.state.status == crate::ListenerStatus::Running {
-                "listener.start"
-            } else {
-                "listener.stop"
-            };
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                audit_action,
-                "listener",
-                Some(summary.name.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    None,
-                    Some(mark.as_str()),
-                    Some(parameter_object([("mark", Value::String(mark.clone()))])),
-                ),
-            )
-            .await;
             events.broadcast(listener_event_for_action(&session.username, &summary, action));
         }
         Err(error) => {
-            let audit_action =
-                if mark.eq_ignore_ascii_case("start") || mark.eq_ignore_ascii_case("online") {
-                    "listener.start"
-                } else {
-                    "listener.stop"
-                };
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                audit_action,
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some(mark.as_str()),
-                    Some(parameter_object([
-                        ("mark", Value::String(mark.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             events.broadcast(listener_error_event(&session.username, &name, &error));
         }
     }
@@ -443,7 +157,7 @@ mod tests {
 
     use std::time::{Duration, Instant};
 
-    use red_cell_common::config::{OperatorRole, Profile};
+    use red_cell_common::config::OperatorRole;
     use red_cell_common::operator::{
         EventCode, ListenerInfo, ListenerMarkInfo, Message, MessageHead, NameInfo, OperatorMessage,
     };
@@ -452,10 +166,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::auth::OperatorSession;
-    use crate::{
-        AgentRegistry, AuditWebhookNotifier, Database, EventBus, ListenerManager,
-        SocketRelayManager,
-    };
+    use crate::{AgentRegistry, Database, EventBus, ListenerManager, SocketRelayManager};
 
     use super::{handle_listener_edit, handle_listener_mark, handle_listener_remove};
 
@@ -463,7 +174,6 @@ mod tests {
         listeners: ListenerManager,
         events: EventBus,
         database: Database,
-        webhooks: AuditWebhookNotifier,
     }
 
     async fn build_harness() -> Harness {
@@ -473,23 +183,7 @@ mod tests {
         let sockets = SocketRelayManager::new(registry.clone(), events.clone());
         let listeners = ListenerManager::new(database.clone(), registry, events.clone(), sockets)
             .with_demon_allow_legacy_ctr(true);
-        let profile = Profile::parse(
-            r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40090
-            }
-            Operators {
-              user "Neo" {
-                Password = "password1234"
-              }
-            }
-            Demon {}
-            "#,
-        )
-        .expect("profile");
-        let webhooks = AuditWebhookNotifier::from_profile(&profile);
-        Harness { listeners, events, database, webhooks }
+        Harness { listeners, events, database }
     }
 
     fn session(username: &str) -> OperatorSession {
@@ -584,7 +278,6 @@ mod tests {
             &h.listeners,
             &h.events,
             &h.database,
-            &h.webhooks,
             &session("bob"),
             edit_message("alice-only", 40131),
         )
@@ -615,7 +308,6 @@ mod tests {
             &h.listeners,
             &h.events,
             &h.database,
-            &h.webhooks,
             &session("bob"),
             Message {
                 head: MessageHead {
@@ -651,7 +343,6 @@ mod tests {
             &h.listeners,
             &h.events,
             &h.database,
-            &h.webhooks,
             &session("bob"),
             Message {
                 head: MessageHead {

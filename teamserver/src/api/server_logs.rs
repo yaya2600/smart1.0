@@ -8,7 +8,6 @@ use utoipa::{IntoParams, ToSchema};
 use red_cell_common::operator::OperatorMessage;
 
 use crate::app::TeamserverState;
-use crate::{AuditDetails, AuditResultStatus};
 
 use super::auth::AdminApiAccess;
 
@@ -56,26 +55,11 @@ pub(super) struct ServerLogsResponse {
 )]
 pub(super) async fn get_server_logs(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
     Query(query): Query<ServerLogsQuery>,
 ) -> Json<ServerLogsResponse> {
     let limit = query.lines.unwrap_or(DEFAULT_LINES).min(MAX_LINES) as usize;
 
-    super::record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "server.logs.show",
-        "debug",
-        None,
-        AuditDetails {
-            agent_id: None,
-            command: None,
-            parameters: Some(serde_json::json!({ "lines": limit })),
-            result_status: AuditResultStatus::Success,
-        },
-    )
-    .await;
 
     let all_logs = state.events.recent_teamserver_logs();
 

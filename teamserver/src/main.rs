@@ -9,21 +9,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use clap::{Parser, Subcommand};
-use red_cell::{
-    AgentLivenessMonitor, AgentRegistry, ApiRuntime, AuditLogPruner, AuditWebhookNotifier,
-    AuthService, DEFAULT_AUDIT_PRUNE_INTERVAL_SECS, DEFAULT_AUDIT_RETENTION_DAYS,
-    DEFAULT_BACKUP_INTERVAL_SECS, DEFAULT_DEGRADED_THRESHOLD, DEFAULT_MAX_REGISTERED_AGENTS,
-    DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_SCREEN_UDP_PORT,
-    DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor,
-    DbMasterKey, EventBus, ListenerManager, ListenerManagerError, LoginRateLimiter,
-    NormalizedMakeService, OperatorConnectionManager, PayloadBuildError, PayloadBuilderService,
-    RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState, UploadSessionStore,
-    WriteQueue, build_router, spawn_agent_liveness_monitor,
-};
+use red_cell::{AgentLivenessMonitor, AgentRegistry, ApiRuntime, AuthService, DEFAULT_BACKUP_INTERVAL_SECS, DEFAULT_DEGRADED_THRESHOLD, DEFAULT_MAX_REGISTERED_AGENTS, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_SCREEN_UDP_PORT, DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor, DbMasterKey, EventBus, ListenerManager, ListenerManagerError, LoginRateLimiter, NormalizedMakeService, OperatorConnectionManager, PayloadBuildError, PayloadBuilderService, RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState, UploadSessionStore, WriteQueue, build_router, spawn_agent_liveness_monitor};
 use red_cell_common::config::{Profile, ProfileValidationError};
-use red_cell_common::tls::{
-    TlsKeyAlgorithm, install_default_crypto_provider, resolve_or_persist_tls_identity,
-};
+use red_cell_common::tls::{TlsKeyAlgorithm, install_default_crypto_provider, resolve_or_persist_tls_identity};
 use rustls_pki_types::pem::PemObject;
 use tokio::net::lookup_host;
 use tracing::{info, instrument, warn};
@@ -199,24 +187,6 @@ async fn main() -> Result<()> {
         }
     };
 
-    let _audit_log_pruner: Option<AuditLogPruner> = {
-        let db_cfg = profile.teamserver.database.as_ref();
-        let retention_days =
-            db_cfg.and_then(|c| c.audit_retention_days).unwrap_or(DEFAULT_AUDIT_RETENTION_DAYS);
-        if retention_days > 0 {
-            let interval = Duration::from_secs(
-                db_cfg
-                    .and_then(|c| c.audit_prune_interval_secs)
-                    .unwrap_or(DEFAULT_AUDIT_PRUNE_INTERVAL_SECS),
-            );
-            info!(retention_days, ?interval, "starting audit-log retention pruner");
-            Some(AuditLogPruner::spawn(database.clone(), retention_days, interval))
-        } else {
-            info!("audit-log retention pruning disabled (retention_days = 0)");
-            None
-        }
-    };
-
     let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
     let base_listeners = ListenerManager::with_max_download_bytes(
         database.clone(),
@@ -294,7 +264,6 @@ async fn main() -> Result<()> {
         agent_registry.clone(),
         sockets.clone(),
         events.clone(),
-        database.clone(),
         &profile,
     );
     let metrics_handle = red_cell::install_prometheus_recorder()
@@ -312,7 +281,6 @@ async fn main() -> Result<()> {
         sockets,
         listeners,
         payload_builder,
-        webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: shutdown.clone(),
         started_at: std::time::Instant::now(),
@@ -705,7 +673,7 @@ async fn wait_for_shutdown_signal(
 /// Orchestrates the shutdown sequence after a signal has been received.
 ///
 /// Steps: initiate the shutdown controller, trigger Axum graceful shutdown,
-/// drain listener callbacks, drain audit webhooks, and close the database.
+/// drain listener callbacks and close the database.
 #[instrument(skip(handle, shutdown, state))]
 async fn run_shutdown_sequence(
     handle: Handle<SocketAddr>,
@@ -723,10 +691,6 @@ async fn run_shutdown_sequence(
             timeout_seconds = timeout.as_secs(),
             "timed out waiting for in-flight agent callbacks to drain"
         );
-    }
-
-    if !state.webhooks.shutdown(timeout).await {
-        tracing::warn!(timeout_seconds = timeout.as_secs(), "timed out waiting for audit webhooks");
     }
 
     state.database.close().await;

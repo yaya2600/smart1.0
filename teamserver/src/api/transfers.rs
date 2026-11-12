@@ -16,8 +16,7 @@ use crate::database::{TransferFilter, TransferRecord, TransferStatus};
 use crate::{AuthorizationError, TeamserverError};
 
 use super::agents::{authorize_agent_access, operator_may_access_agent};
-use super::{AdminApiAccess, ReadApiAccess, json_error_response, record_audit_entry};
-use crate::{AuditResultStatus, parameter_object};
+use super::{AdminApiAccess, ReadApiAccess, json_error_response};
 
 /// 访问过滤后最多扫描的行数：与 loot 的 ACL 过滤上限保持一致，
 /// 避免单个查询把整张历史表读进内存。
@@ -262,24 +261,9 @@ pub(super) async fn list_transfers(
 )]
 pub(super) async fn clear_transfers(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
 ) -> Result<Json<serde_json::Value>, TransferApiError> {
     let deleted = state.database.transfers().clear().await?;
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "transfers.clear",
-        "transfer",
-        None,
-        crate::audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("transfer"),
-            Some(parameter_object([("deleted", serde_json::Value::from(deleted))])),
-        ),
-    )
-    .await;
     Ok(Json(serde_json::json!({ "deleted": deleted })))
 }
 
@@ -304,20 +288,5 @@ pub(super) async fn delete_transfer(
         state.database.transfers().get(id).await?.ok_or(TransferApiError::NotFound { id })?;
     authorize_agent_access(&state, &identity.key_id, record.agent_id).await?;
     state.database.transfers().delete(id).await?;
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "transfers.delete",
-        "transfer",
-        Some(id.to_string()),
-        crate::audit_details(
-            AuditResultStatus::Success,
-            Some(record.agent_id),
-            Some("transfer"),
-            Some(parameter_object([("transfer_id", serde_json::Value::from(id))])),
-        ),
-    )
-    .await;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -19,7 +19,6 @@ output-dispatch-command-serial = { max-threads = 1 }
 output-dispatch-config-serial = { max-threads = 1 }
 output-dispatch-harvest-serial = { max-threads = 1 }
 red-cell-lib-serial = { max-threads = 1 }
-database-audit-serial = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'package(red-cell) & binary(assembly_dispatch)'
@@ -49,6 +48,3 @@ test-group = 'output-dispatch-harvest-serial'
 filter = 'package(red-cell) & binary(red_cell)'
 test-group = 'red-cell-lib-serial'
 
-[[profile.default.overrides]]
-filter = 'package(red-cell) & binary(database_audit)'
-test-group = 'database-audit-serial'

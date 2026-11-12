@@ -92,7 +92,7 @@ async fn spawn_agent_liveness_monitor_starts_and_shuts_down_cleanly() -> Result<
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
-    let monitor = spawn_agent_liveness_monitor(registry, sockets, events, database, &profile);
+    let monitor = spawn_agent_liveness_monitor(registry, sockets, events, &profile);
     tokio::task::yield_now().await;
 
     assert!(!monitor.task.is_finished());
@@ -111,7 +111,7 @@ async fn spawn_agent_liveness_monitor_handles_aggressive_timing_profile()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
-    let monitor = spawn_agent_liveness_monitor(registry, sockets, events, database, &profile);
+    let monitor = spawn_agent_liveness_monitor(registry, sockets, events, &profile);
     tokio::task::yield_now().await;
 
     assert_eq!(config.sweep_interval, Duration::from_secs(1));
@@ -140,7 +140,6 @@ async fn spawn_agent_liveness_monitor_marks_stale_agents_dead_and_emits_side_eff
         registry.clone(),
         sockets.clone(),
         events.clone(),
-        database.clone(),
         &profile,
     );
 
@@ -164,8 +163,7 @@ async fn spawn_agent_liveness_monitor_marks_stale_agents_dead_and_emits_side_eff
     assert_eq!(message.info.agent_id, "C0DECAFE");
     assert_eq!(message.info.marked, "Dead");
 
-    // The sweep writes audit entries inline before pruning sockets, so we
-    // must let the sweep task finish after it broadcasts the agent event.
+    // 等待 sweep 后台任务完成广播与 socket 清理（不阻塞事件接收）。
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let stored = registry
@@ -218,7 +216,6 @@ async fn sweep_marks_stale_agents_dead_broadcasts_and_cleans_relay_state()
         &registry,
         &sockets,
         &events,
-        &database,
         config,
         time::macros::datetime!(2026-03-10 10:00:15 UTC),
     )
@@ -284,7 +281,6 @@ async fn sweep_uses_timeout_override_instead_of_sleep_delay() -> Result<(), Team
         &registry,
         &sockets,
         &events,
-        &database,
         config,
         time::macros::datetime!(2026-03-10 10:00:30 UTC),
     )
@@ -328,7 +324,6 @@ async fn sweep_skips_agents_with_malformed_last_call_in() -> Result<(), Teamserv
         &registry,
         &sockets,
         &events,
-        &database,
         config,
         time::macros::datetime!(2026-03-10 10:00:15 UTC),
     )
@@ -436,7 +431,7 @@ async fn sweep_mixed_liveness_only_marks_stale_agents_dead() -> Result<(), Teams
     registry.insert(fresh.clone()).await?;
 
     let now = time::macros::datetime!(2026-03-10 10:00:16 UTC);
-    let dead = sweep_dead_agents_at(&registry, &sockets, &events, &database, config, now).await?;
+    let dead = sweep_dead_agents_at(&registry, &sockets, &events, config, now).await?;
 
     // Only the two stale agents must be returned, in ascending sorted order.
     assert_eq!(dead, vec![stale_low.agent_id, stale_high.agent_id]);
@@ -503,7 +498,7 @@ async fn sweep_toctou_guard_skips_agents_that_check_in_during_mark_phase()
     registry.update_agent(agent.clone()).await?;
 
     let marked =
-        mark_stale_agent_if_unchanged(&registry, &events, &database, &stale_agents[0]).await?;
+        mark_stale_agent_if_unchanged(&registry, &events, &stale_agents[0]).await?;
 
     assert!(!marked);
     let stored = registry
@@ -576,7 +571,7 @@ async fn sweep_toctou_guard_skips_agent_already_marked_dead_before_mark_phase()
     let mut receiver = events.subscribe();
 
     let marked =
-        mark_stale_agent_if_unchanged(&registry, &events, &database, &stale_agents[0]).await?;
+        mark_stale_agent_if_unchanged(&registry, &events, &stale_agents[0]).await?;
 
     // The guard must detect active=false and bail out without double-marking.
     assert!(!marked);
@@ -623,7 +618,6 @@ async fn sweep_handles_non_utc_offset_timestamps_correctly() -> Result<(), Teams
         &registry,
         &sockets,
         &events,
-        &database,
         config,
         time::macros::datetime!(2026-03-10 10:00:14 UTC),
     )
@@ -641,7 +635,6 @@ async fn sweep_handles_non_utc_offset_timestamps_correctly() -> Result<(), Teams
         &registry,
         &sockets,
         &events,
-        &database,
         config,
         time::macros::datetime!(2026-03-10 10:00:16 UTC),
     )
@@ -678,7 +671,6 @@ async fn sweep_handles_negative_utc_offset_timestamps_correctly() -> Result<(), 
         &registry,
         &sockets,
         &events,
-        &database,
         config,
         time::macros::datetime!(2026-03-10 10:00:14 UTC),
     )
@@ -690,7 +682,6 @@ async fn sweep_handles_negative_utc_offset_timestamps_correctly() -> Result<(), 
         &registry,
         &sockets,
         &events,
-        &database,
         config,
         time::macros::datetime!(2026-03-10 10:00:16 UTC),
     )
@@ -761,159 +752,6 @@ fn timeout_for_sleep_delay_u16_max_returns_expected_value() {
         196_605,
         "timeout_for with sleep_delay=u16::MAX must return 65535 * 3 = 196605",
     );
-}
-
-#[tokio::test]
-async fn sweep_side_effects_persist_when_audit_database_fails() -> Result<(), TeamserverError> {
-    // The audit write is spawned as a background task.  If the database pool
-    // used for auditing is closed, that write must fail silently (logged via
-    // tracing::warn) while the important side effects — agent marked dead,
-    // AgentUpdate event broadcast, and SOCKS relay state pruned — still occur.
-    let profile = sample_profile(None, 5); // sleep=5 → timeout=15 s
-    let config = AgentLivenessConfig::from_profile(&profile);
-
-    // Working database for the registry (agent state).
-    let registry_db = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(registry_db.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-
-    let agent = sample_agent(0xFA11_FA11);
-    registry.insert(agent.clone()).await?;
-    sockets.add_socks_server(agent.agent_id, "0").await.map_err(|error| {
-        TeamserverError::InvalidPersistedValue { field: "socket_relay", message: error.to_string() }
-    })?;
-
-    // Separate database for audit writes — close it so every INSERT fails.
-    let audit_db = Database::connect_in_memory().await?;
-    audit_db.close().await;
-
-    let mut receiver = events.subscribe();
-
-    let dead = sweep_dead_agents_at(
-        &registry,
-        &sockets,
-        &events,
-        &audit_db, // closed → audit write will fail
-        config,
-        time::macros::datetime!(2026-03-10 10:00:15 UTC),
-    )
-    .await?;
-
-    // Side-effect 1: stale agent is returned as dead.
-    assert_eq!(dead, vec![agent.agent_id]);
-
-    // Side-effect 2: agent is marked dead in the registry.
-    let stored = registry
-        .get(agent.agent_id)
-        .await
-        .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
-    assert!(!stored.active);
-    assert_eq!(stored.reason, "agent timed out after 15 seconds without callback");
-
-    // Side-effect 3: SOCKS relay state is pruned.
-    assert_eq!(sockets.list_socks_servers(agent.agent_id).await, "No active SOCKS5 servers");
-
-    // Side-effect 4: AgentUpdate event was broadcast to operators.
-    let event = receiver.recv().await.ok_or(TeamserverError::InvalidPersistedValue {
-        field: "operator_event",
-        message: "missing dead-agent event".to_owned(),
-    })?;
-    let OperatorMessage::AgentUpdate(message) = event else {
-        return Err(TeamserverError::InvalidPersistedValue {
-            field: "operator_event",
-            message: "expected AgentUpdate event".to_owned(),
-        });
-    };
-    assert_eq!(message.info.agent_id, "FA11FA11");
-    assert_eq!(message.info.marked, "Dead");
-
-    // Give the spawned audit task a moment to run and fail gracefully
-    // (it should log a warning, not panic).
-    tokio::task::yield_now().await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
-    // Confirm no audit entry was written (the audit DB is closed).
-    // Use the registry DB to show that no audit row leaked there either.
-    let entries = registry_db.audit_log().list().await?;
-    assert!(
-        entries.iter().all(|e| e.action != "agent.dead"),
-        "no agent.dead audit entry should exist when the audit database is closed",
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn sweep_records_agent_dead_audit_entry() -> Result<(), TeamserverError> {
-    // Verify that marking a stale agent dead via the sweep writes an
-    // agent.dead audit log entry with actor="teamserver".
-    let profile = sample_profile(None, 5);
-    let config = AgentLivenessConfig::from_profile(&profile);
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let agent = sample_agent(0xDEAD_CAFE);
-    registry.insert(agent.clone()).await?;
-
-    let dead = sweep_dead_agents_at(
-        &registry,
-        &sockets,
-        &events,
-        &database,
-        config,
-        time::macros::datetime!(2026-03-10 10:00:15 UTC),
-    )
-    .await?;
-
-    assert_eq!(dead, vec![agent.agent_id]);
-
-    // The audit write is spawned as a background task.  Poll with a bounded
-    // timeout so the test is deterministic even on a loaded CI worker.
-    let dead_entry = timeout(Duration::from_millis(500), async {
-        loop {
-            let entries = database.audit_log().list().await?;
-            if let Some(entry) = entries.into_iter().find(|e| e.action == "agent.dead") {
-                return Ok::<_, TeamserverError>(entry);
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .map_err(|_| TeamserverError::InvalidPersistedValue {
-        field: "audit_log",
-        message: "expected agent.dead audit entry within timeout".to_owned(),
-    })??;
-    let dead_entry = &dead_entry;
-    assert_eq!(dead_entry.actor, "teamserver");
-    assert_eq!(dead_entry.target_kind, "agent");
-    assert_eq!(dead_entry.target_id.as_deref(), Some("DEADCAFE"));
-    let details = dead_entry.details.as_ref().ok_or(TeamserverError::InvalidPersistedValue {
-        field: "details",
-        message: "agent.dead audit entry must include details".to_owned(),
-    })?;
-    assert_eq!(details["result_status"], "success");
-    assert_eq!(details["command"], "dead");
-
-    // Verify the structured parameters include the timeout reason and external_ip.
-    // A regression that drops or renames these fields would leave operators and
-    // downstream audit/webhook consumers without context distinguishing a timeout
-    // from other death paths.
-    let params = details.get("parameters").ok_or(TeamserverError::InvalidPersistedValue {
-        field: "parameters",
-        message: "agent.dead audit entry must include parameters".to_owned(),
-    })?;
-    assert_eq!(
-        params["reason"], "agent timed out after 15 seconds without callback",
-        "parameters.reason must contain the timeout message",
-    );
-    assert_eq!(
-        params["external_ip"], "203.0.113.10",
-        "parameters.external_ip must match the agent's external_ip",
-    );
-
-    Ok(())
 }
 
 #[test]

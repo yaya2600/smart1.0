@@ -12,18 +12,10 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
-use crate::{
-    AgentRegistry, AuditResultStatus, Database, EventBus, LootRecord,audit_details,
-    parameter_object, record_operator_action,
-};
+use crate::{AgentRegistry, Database, EventBus, LootRecord};
 
 use super::super::transfer::byte_count;
-use super::super::{
-    AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
-    LootContext, agent_response_event_with_extra, enrich_loot_context_with_request_id,
-    insert_loot_record, loot_context, loot_new_event, metadata_with_context,
-    persist_agent_response_record,
-};
+use super::super::{AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker, LootContext, agent_response_event_with_extra, enrich_loot_context_with_request_id, insert_loot_record, loot_context, loot_new_event, metadata_with_context, persist_agent_response_record};
 use super::emit_fs_response;
 
 pub(super) async fn handle_download(
@@ -75,7 +67,7 @@ pub(super) async fn handle_download(
                     )?);
                 }
                 Err(
-                    ref error @ CommandDispatchError::DownloadConcurrentLimitExceeded {
+                    CommandDispatchError::DownloadConcurrentLimitExceeded {
                         max_concurrent,
                         ..
                     },
@@ -91,33 +83,6 @@ pub(super) async fn handle_download(
                         max_concurrent,
                         "download rejected: per-agent concurrent download limit exceeded"
                     );
-                    if let Err(audit_error) = record_operator_action(
-                        database,
-                        "teamserver",
-                        "download.rejected",
-                        "agent",
-                        Some(format!("{agent_id:08X}")),
-                        audit_details(
-                            AuditResultStatus::Failure,
-                            Some(agent_id),
-                            Some("download"),
-                            Some(parameter_object([
-                                ("limit_type", Value::String("concurrent".to_owned())),
-                                ("file_id", Value::String(format!("{file_id:08X}"))),
-                                ("file_path", Value::String(remote_path.clone())),
-                                ("max_concurrent", Value::Number(max_concurrent.into())),
-                                ("error", Value::String(error.to_string())),
-                            ])),
-                        ),
-                    )
-                    .await
-                    {
-                        warn!(
-                            agent_id = format_args!("{agent_id:08X}"),
-                            %audit_error,
-                            "failed to persist download.rejected audit entry"
-                        );
-                    }
                     emit_fs_response(
                         registry,
                         database,
@@ -176,32 +141,6 @@ pub(super) async fn handle_download(
                         max_download_bytes,
                         "download rejected: download size limit exceeded"
                     );
-                    if let Err(audit_error) = record_operator_action(
-                        database,
-                        "teamserver",
-                        "download.rejected",
-                        "agent",
-                        Some(format!("{agent_id:08X}")),
-                        audit_details(
-                            AuditResultStatus::Failure,
-                            Some(agent_id),
-                            Some("download"),
-                            Some(parameter_object([
-                                ("limit_type", Value::String(limit_type.to_owned())),
-                                ("file_id", Value::String(format!("{file_id:08X}"))),
-                                ("max_bytes", Value::Number(max_download_bytes.into())),
-                                ("error", Value::String(error.to_string())),
-                            ])),
-                        ),
-                    )
-                    .await
-                    {
-                        warn!(
-                            agent_id = format_args!("{agent_id:08X}"),
-                            %audit_error,
-                            "failed to persist download.rejected audit entry"
-                        );
-                    }
                     emit_fs_response(
                         registry,
                         database,

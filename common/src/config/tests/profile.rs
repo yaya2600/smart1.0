@@ -4,7 +4,7 @@
 use super::super::profile::is_valid_fqdn;
 use super::super::*;
 
-use super::{HAVOC_DATA_PROFILE, HAVOC_PROFILE, HTTP_PROFILE, WEBHOOK_PROFILE};
+use super::{HAVOC_DATA_PROFILE, HAVOC_PROFILE, HTTP_PROFILE};
 
 #[test]
 fn parses_base_havoc_profile() {
@@ -36,7 +36,6 @@ fn parses_base_havoc_profile() {
         Some("C:\\Windows\\System32\\notepad.exe")
     );
     assert!(profile.listeners.http.is_empty());
-    assert!(profile.webhook.is_none());
 }
 
 #[test]
@@ -155,7 +154,6 @@ fn loads_all_embedded_profile_fixtures_from_disk() {
     let fixtures = [
         ("havoc.yaotl", HAVOC_PROFILE),
         ("http.yaotl", HTTP_PROFILE),
-        ("webhook.yaotl", WEBHOOK_PROFILE),
     ];
 
     for (name, fixture) in fixtures {

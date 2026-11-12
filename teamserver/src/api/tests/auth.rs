@@ -184,13 +184,9 @@ async fn analyst_key_can_read_but_cannot_modify() {
 }
 
 #[tokio::test]
-async fn permission_denied_audit_record_created_when_analyst_key_attempts_write() {
-    let database = Database::connect_in_memory().await.expect("database");
-    let (app, _, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst)),
-    )
-    .await;
+async fn analyst_key_cannot_create_listener() {
+    // 审计存储已移除：本用例只校验写权限被拒绝这一行为本身。
+    let app = test_router(Some((60, "rest-analyst", "secret-analyst", OperatorRole::Analyst))).await;
 
     let response = app
         .oneshot(
@@ -206,26 +202,6 @@ async fn permission_denied_audit_record_created_when_analyst_key_attempts_write(
         .expect("response");
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-
-    let page = crate::query_audit_log(
-        &database,
-        &crate::AuditQuery {
-            action: Some("api.permission_denied".to_owned()),
-            actor: Some("rest-analyst".to_owned()),
-            ..crate::AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "one api.permission_denied record expected");
-    let record = &page.items[0];
-    assert_eq!(record.action, "api.permission_denied");
-    assert_eq!(record.actor, "rest-analyst");
-    assert_eq!(record.result_status, crate::AuditResultStatus::Failure);
-    let required =
-        record.parameters.as_ref().and_then(|p| p.get("required")).and_then(|v| v.as_str());
-    assert!(required.is_some(), "permission_denied record should include required permission");
 }
 
 // ---- rate_limiting integration tests ----

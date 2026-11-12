@@ -121,9 +121,8 @@ async fn non_legacy_http_listener_rejects_demon_packet_at_pre_filter()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager =
-        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
-            .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
+        .with_demon_allow_legacy_ctr(true);
     let port = available_port()?;
 
     let config = ListenerConfig::from(HttpListenerConfig {

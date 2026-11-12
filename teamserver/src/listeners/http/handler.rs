@@ -159,11 +159,10 @@ pub(super) async fn http_listener_handler(
     match process_demon_transport(
         &state.config.name,
         &state.registry,
-        &state.database,
         &state.parser,
         &state.events,
         &state.dispatcher,
-        &state.unknown_callback_probe_audit_limiter,
+        &state.unknown_callback_probe_warning_limiter,
         &state.reconnect_probe_rate_limiter,
         &state.demon_init_rate_limiter,
         &body,
@@ -421,7 +420,7 @@ mod tests {
         events::EventBus,
         listeners::{
             DemonInitRateLimiter, EcdhRegistrationRateLimiter, ReconnectProbeRateLimiter,
-            UnknownCallbackProbeAuditLimiter,
+            UnknownCallbackProbeWarningLimiter,
         },
     };
 
@@ -485,7 +484,7 @@ mod tests {
                 sockets,
                 downloads,
                 DemonInitRateLimiter::new(),
-                UnknownCallbackProbeAuditLimiter::new(),
+                UnknownCallbackProbeWarningLimiter::new(),
                 ReconnectProbeRateLimiter::new(),
                 EcdhRegistrationRateLimiter::new(),
                 ShutdownController::new(),

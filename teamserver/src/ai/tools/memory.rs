@@ -11,9 +11,6 @@
 //! 避免把凭据抄进一张会被反复注入上下文的表。
 
 use serde_json::{Value, json};
-use tracing::warn;
-
-use crate::audit::{AuditDetails, AuditResultStatus, record_operator_action};
 
 use super::super::memory::{
     MAX_MEMORY_LIST_LIMIT, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory,
@@ -118,40 +115,6 @@ pub async fn run_write(context: &ToolContext<'_>, args: &Value) -> Result<ToolOu
         .write_with_hint(scope, &scope_key, &agent_id, &entry, MemorySource::Tool, trust)
         .await
         .map_err(|error| ToolError::new(CODE_REJECTED, error))?;
-
-    // 工具层直写存储，绕开了 `ApiRuntime::memory_write` 自带的审计；
-    // 不在这里补一条，模型自主写入就会在审计面上完全隐身。
-    if let Some(database) = context.database {
-        let details = AuditDetails {
-            // agent 作用域才有归属；run / engagement / global 落空。
-            agent_id: (!agent_id.is_empty()).then(|| agent_id.clone()),
-            command: Some("ai.memory.written".to_owned()),
-            parameters: Some(json!({
-                "scope": scope.as_str(),
-                "scope_key": scope_key,
-                // 借用而非移动：函数末尾还要整体序列化 outcome.entry。
-                "title": outcome.entry.title.as_str(),
-                "kind": outcome.entry.kind.as_str(),
-                "source": MemorySource::Tool.as_str(),
-                "trust": trust.as_str(),
-                // 与操作员经 API 写入区分，便于审计时定位来源路径。
-                "via": "tool",
-            })),
-            result_status: AuditResultStatus::Success,
-        };
-        if let Err(error) = record_operator_action(
-            database,
-            context.operator,
-            "ai.memory.written",
-            "ai_memory",
-            Some(outcome.entry.id.to_string()),
-            details,
-        )
-        .await
-        {
-            warn!(%error, "AI 记忆工具写入审计落库失败");
-        }
-    }
 
     Ok(ToolOutcome::text(json!({
         "written": true,
@@ -321,41 +284,5 @@ mod tests {
         assert_eq!(run_search(&context, &search).await.expect_err("未绑定").code, CODE_UNAVAILABLE);
         let write = json!({ "title": "t", "content": "c" });
         assert_eq!(run_write(&context, &write).await.expect_err("未绑定").code, CODE_UNAVAILABLE);
-    }
-
-    /// 工具层写入必须落 `ai.memory.written` 审计，且详情里不得出现记忆正文。
-    #[tokio::test]
-    async fn tool_write_records_audit_without_content() {
-        let database = crate::database::Database::connect_in_memory().await.expect("内存库");
-        let store = MemoryStore::new(database.pool().clone());
-        let context =
-            ToolContext::new("test-key", red_cell_common::config::OperatorRole::Admin, 1024)
-                .with_memory(Some(&store), "run-audit")
-                .with_database(Some(&database));
-        let args = json!({
-            "scope": "global",
-            "title": "线索",
-            "content": "正文-不应进审计",
-            "kind": "fact",
-        });
-        let outcome = run_write(&context, &args).await.expect("写入成功");
-        assert_eq!(outcome.structured["written"], json!(true));
-
-        let entries = database
-            .audit_log()
-            .query_filtered(&crate::database::AuditLogFilter::default(), 100, 0)
-            .await
-            .expect("查询审计");
-        assert_eq!(entries.len(), 1, "只应有一条写入审计");
-        let entry = &entries[0];
-        assert_eq!(entry.action, "ai.memory.written");
-        assert_eq!(entry.target_kind, "ai_memory");
-        let details = entry.details.as_ref().expect("审计详情");
-        assert_eq!(details["parameters"]["scope"], json!("global"));
-        assert_eq!(details["parameters"]["title"], json!("线索"));
-        assert_eq!(details["parameters"]["via"], json!("tool"));
-        // 正文绝不进审计：整段序列化反查，避免只比对单个字段而漏掉其它落点。
-        let serialized = serde_json::to_string(details).expect("序列化审计详情");
-        assert!(!serialized.contains("正文-不应进审计"), "审计详情泄漏了记忆正文");
     }
 }

@@ -534,7 +534,7 @@ async fn pivot_command_callback_truncated_inner_returns_protocol_error()
 }
 
 #[tokio::test]
-async fn dispatch_builtin_packages_at_max_depth_logs_audit_and_returns_ok_none()
+async fn dispatch_builtin_packages_at_max_depth_returns_ok_none()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
 
@@ -579,14 +579,6 @@ async fn dispatch_builtin_packages_at_max_depth_logs_audit_and_returns_ok_none()
         error_text.contains("Pivot") || error_text.to_lowercase().contains("depth"),
         "error message must mention pivot depth: {:?}",
         msg.info
-    );
-
-    let page = crate::audit::query_audit_log(&database, &crate::audit::AuditQuery::default())
-        .await
-        .expect("audit query must succeed");
-    assert!(
-        page.items.iter().any(|r| r.action == "pivot_depth_exceeded"),
-        "an audit record with action=pivot_depth_exceeded must exist"
     );
 
     Ok(())

@@ -1,10 +1,6 @@
 //! Shared test harness and payload builders for assembly dispatch tests.
 
-use red_cell::{
-    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
-    ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
-    SocketRelayManager, TeamserverState, build_router,
-};
+use red_cell::{AgentRegistry, ApiRuntime, AuthService, Database, EventBus, ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService, SocketRelayManager, TeamserverState, build_router};
 use red_cell_common::config::Profile;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, ctr_blocks_for_len};
 use tokio::net::TcpListener;
@@ -172,8 +168,7 @@ pub(super) async fn start_server()
         listeners: listeners.clone(),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: AuditWebhookNotifier::from_profile(&profile),
-        login_rate_limiter: LoginRateLimiter::new(),
+                login_rate_limiter: LoginRateLimiter::new(),
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: red_cell::metrics::standalone_metrics_handle(),

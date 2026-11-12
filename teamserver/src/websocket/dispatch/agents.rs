@@ -5,19 +5,11 @@
 
 use red_cell_common::demon::DemonCommand;
 use red_cell_common::operator::{AgentTaskInfo, FlatInfo, Message, OperatorMessage};
-use serde_json::Value;
 use tracing::debug;
 
-use super::serialize_for_audit;
-use crate::websocket::command_enc::{
-    build_jobs, flat_info_string, note_from_task, parse_agent_id, required_string, socket_command,
-};
+use crate::websocket::command_enc::{build_jobs, flat_info_string, note_from_task, parse_agent_id, required_string, socket_command};
 use crate::websocket::events::teamserver_log_event;
-use crate::websocket::lifecycle::log_operator_action;
-use crate::{
-    AgentRegistry, AuditResultStatus, AuditWebhookNotifier, Database, EventBus, SocketRelayManager,
-    audit_details, authorize_agent_group_access, authorize_listener_access, parameter_object,
-};
+use crate::{AgentRegistry, Database, EventBus, SocketRelayManager, authorize_agent_group_access, authorize_listener_access};
 
 use super::AgentCommandError;
 
@@ -26,7 +18,6 @@ pub(super) async fn handle_agent_task_message(
     sockets: &SocketRelayManager,
     events: &EventBus,
     database: &Database,
-    webhooks: &AuditWebhookNotifier,
     session: &crate::OperatorSession,
     message: Message<AgentTaskInfo>,
 ) {
@@ -35,7 +26,6 @@ pub(super) async fn handle_agent_task_message(
         sockets,
         events,
         database,
-        webhooks,
         session,
         sanitize_agent_task(session, message),
     )
@@ -50,7 +40,6 @@ pub(super) async fn handle_agent_remove_message(
     sockets: &SocketRelayManager,
     events: &EventBus,
     database: &Database,
-    webhooks: &AuditWebhookNotifier,
     session: &crate::OperatorSession,
     message: Message<FlatInfo>,
 ) {
@@ -59,7 +48,6 @@ pub(super) async fn handle_agent_remove_message(
         sockets,
         events,
         database,
-        webhooks,
         session,
         sanitize_agent_remove(session, message),
     )
@@ -74,7 +62,6 @@ async fn handle_agent_task(
     sockets: &SocketRelayManager,
     events: &EventBus,
     database: &Database,
-    webhooks: &AuditWebhookNotifier,
     session: &crate::OperatorSession,
     message: Message<AgentTaskInfo>,
 ) -> Result<(), AgentCommandError> {
@@ -86,50 +73,7 @@ async fn handle_agent_task(
         authorize_listener_access(database, &session.username, &listener_name).await?;
     }
 
-    let command = message.info.command.clone().unwrap_or_else(|| message.info.command_line.clone());
-    let parameters = serialize_for_audit(&message.info, "agent.task");
-    match execute_agent_task(registry, sockets, events, &session.username, message)
-        .await
-    {
-        Ok(_) => {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "agent.task",
-                "agent",
-                Some(format!("{agent_id:08X}")),
-                audit_details(
-                    AuditResultStatus::Success,
-                    Some(agent_id),
-                    Some(command.as_str()),
-                    parameters,
-                ),
-            )
-            .await;
-        }
-        Err(error) => {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "agent.task",
-                "agent",
-                Some(format!("{agent_id:08X}")),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    Some(agent_id),
-                    Some(command.as_str()),
-                    Some(parameter_object([
-                        ("task", parameters.unwrap_or(Value::Null)),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
-            return Err(error);
-        }
-    }
+    execute_agent_task(registry, sockets, events, &session.username, message).await?;
     debug!(
         connection_id = %session.connection_id,
         username = %session.username,
@@ -183,7 +127,6 @@ async fn handle_agent_remove(
     sockets: &SocketRelayManager,
     events: &EventBus,
     database: &Database,
-    webhooks: &AuditWebhookNotifier,
     session: &crate::OperatorSession,
     message: Message<FlatInfo>,
 ) -> Result<(), AgentCommandError> {
@@ -200,46 +143,10 @@ async fn handle_agent_remove(
 
     match registry.remove(agent_id).await {
         Ok(_) => {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "agent.delete",
-                "agent",
-                Some(format!("{agent_id:08X}")),
-                audit_details(
-                    AuditResultStatus::Success,
-                    Some(agent_id),
-                    Some("delete"),
-                    Some(parameter_object([(
-                        "agent_id",
-                        Value::String(format!("{agent_id:08X}")),
-                    )])),
-                ),
-            )
-            .await;
             sockets.remove_agent(agent_id).await;
             events.broadcast(OperatorMessage::AgentRemove(message));
         }
         Err(error) => {
-            log_operator_action(
-                database,
-                webhooks,
-                &session.username,
-                "agent.delete",
-                "agent",
-                Some(format!("{agent_id:08X}")),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    Some(agent_id),
-                    Some("delete"),
-                    Some(parameter_object([
-                        ("agent_id", Value::String(format!("{agent_id:08X}"))),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             return Err(error.into());
         }
     }

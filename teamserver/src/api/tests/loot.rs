@@ -10,12 +10,14 @@ use crate::api::api_routes;
 use crate::api::auth::{API_KEY_HEADER, ApiRuntime};
 use crate::api::loot::{CredentialQuery, LootQuery};
 use crate::app::TeamserverState;
-use crate::{
-    AgentRegistry, AuthService, Database, EventBus, ListenerManager, LootRecord,
-    OperatorConnectionManager, SocketRelayManager, parameter_object,
-};
+use crate::{AgentRegistry, AuthService, Database, EventBus, ListenerManager, LootRecord, OperatorConnectionManager, SocketRelayManager};
 
 use super::helpers::*;
+
+/// 把键值对收集为 JSON 对象，供 loot metadata 断言使用。
+fn parameter_object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    Value::Object(entries.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+}
 
 #[tokio::test]
 async fn loot_endpoint_lists_filtered_records() {
@@ -227,8 +229,7 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         listeners,
         payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-        login_rate_limiter: crate::LoginRateLimiter::new(),
+                login_rate_limiter: crate::LoginRateLimiter::new(),
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),

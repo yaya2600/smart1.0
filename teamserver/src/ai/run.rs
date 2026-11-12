@@ -25,16 +25,10 @@ use crate::ai::agent_loop::{LoopConfig, LoopOutcome, run_loop};
 use crate::ai::chat_store::{ChatSessionStore, MAX_SESSION_MESSAGES};
 use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
 use crate::ai::context_bridge;
-use crate::ai::knowledge::{
-    self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
-};
-use crate::ai::memory::{
-    MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory,
-};
+use crate::ai::knowledge::{self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge};
+use crate::ai::memory::{MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory};
 use crate::ai::provider::{ProviderCapabilities, ProviderClient, ProviderConfig, ProviderKind};
-use crate::ai::run_store::{
-    PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus,
-};
+use crate::ai::run_store::{PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus};
 use crate::ai::session::SessionApi;
 use crate::ai::skill::{self, MAX_INJECTED_SKILLS, SkillListing, SkillRegistry};
 pub use crate::ai::state_machine::RunStatus;
@@ -42,8 +36,6 @@ use crate::ai::state_machine::transition;
 use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::workspace;
 use crate::ai::types::{ChatMessage, ChatRole, MessageBlock, ToolCall};
-use crate::audit::{AuditDetails, AuditResultStatus, record_operator_action};
-use crate::database::Database;
 
 /// 每个 run 最多保留的事件条数；超出后丢最旧的。
 pub const MAX_RUN_EVENTS: usize = 500;
@@ -1288,8 +1280,6 @@ pub struct AiRuntime {
     run_store: Option<RunStore>,
     /// 领域手册注册表；启动时扫描一次，运行期只读。
     skill_registry: SkillRegistry,
-    /// 数据库句柄；用于把领域手册注入写进审计。未绑定数据库时为 None。
-    database: Option<Database>,
 }
 
 impl std::fmt::Debug for AiRuntime {
@@ -1320,7 +1310,6 @@ impl AiRuntime {
             memory_store: None,
             run_store: None,
             skill_registry: SkillRegistry::empty(),
-            database: None,
         }
     }
 
@@ -1335,7 +1324,6 @@ impl AiRuntime {
         let memory_store = MemoryStore::new(database.pool().clone());
         self.memory_store = Some(memory_store.clone());
         self.skill_registry = SkillRegistry::load_default();
-        self.database = Some(database.clone());
         // 新知识库（`ai::kb`）必须异步打开：这里先建占位句柄，交给下面的启动任务。
         let kb_handle = Arc::new(RwLock::new(None));
         self.kb_store = Some(Arc::clone(&kb_handle));
@@ -1531,7 +1519,6 @@ impl AiRuntime {
             memory_store: None,
             run_store: None,
             skill_registry: SkillRegistry::load_default(),
-            database: None,
         })
     }
 
@@ -1760,8 +1747,6 @@ impl AiRuntime {
 
     /// 写入一条记忆；同作用域同标题改为更新。
     ///
-    /// 审计只记作用域、标题与来源，不落正文。
-    ///
     /// # Errors
     ///
     /// 内容为空、命中敏感形态或 SQLite 写入失败时返回错误。
@@ -1773,39 +1758,13 @@ impl AiRuntime {
         entry: NewMemory,
         source: MemorySource,
         trust: MemoryTrust,
-        operator: &str,
+        _operator: &str,
     ) -> Result<MemoryEntry, AiRunError> {
         let store = self.require_memory_store()?;
         let saved = store
             .write(scope, scope_key, agent_id, &entry, source, trust)
             .await
             .map_err(AiRunError::Internal)?;
-        if let Some(database) = self.database.as_ref() {
-            let details = AuditDetails {
-                agent_id: (!agent_id.is_empty()).then(|| agent_id.to_owned()),
-                command: Some("ai.memory.written".to_owned()),
-                parameters: Some(json!({
-                    "scope": scope.as_str(),
-                    "scope_key": scope_key,
-                    "title": saved.title,
-                    "source": source.as_str(),
-                    "trust": trust.as_str(),
-                })),
-                result_status: AuditResultStatus::Success,
-            };
-            if let Err(error) = record_operator_action(
-                database,
-                operator,
-                "ai.memory.written",
-                "ai_memory",
-                Some(saved.id.to_string()),
-                details,
-            )
-            .await
-            {
-                warn!(%error, "AI 记忆写入审计落库失败");
-            }
-        }
         Ok(saved)
     }
 
@@ -1819,34 +1778,10 @@ impl AiRuntime {
         scope: MemoryScope,
         scope_key: &str,
         id: i64,
-        operator: &str,
+        _operator: &str,
     ) -> Result<bool, AiRunError> {
         let store = self.require_memory_store()?;
         let deleted = store.delete(scope, scope_key, id).await.map_err(AiRunError::Internal)?;
-        if deleted && let Some(database) = self.database.as_ref() {
-            let details = AuditDetails {
-                agent_id: None,
-                command: Some("ai.memory.deleted".to_owned()),
-                parameters: Some(json!({
-                    "scope": scope.as_str(),
-                    "scope_key": scope_key,
-                    "id": id,
-                })),
-                result_status: AuditResultStatus::Success,
-            };
-            if let Err(error) = record_operator_action(
-                database,
-                operator,
-                "ai.memory.deleted",
-                "ai_memory",
-                Some(id.to_string()),
-                details,
-            )
-            .await
-            {
-                warn!(%error, "AI 记忆删除审计落库失败");
-            }
-        }
         Ok(deleted)
     }
 
@@ -2098,7 +2033,6 @@ impl AiRuntime {
         let kb_store = self.kb_store.clone();
         let memory_store = self.memory_store.clone();
         let skill_registry = self.skill_registry.clone();
-        let database = self.database.clone();
         let secret = self.confirm_secret;
         let session_for_task = session_id.clone();
         tokio::spawn(async move {
@@ -2125,7 +2059,6 @@ impl AiRuntime {
                 knowledge_store,
                 memory_store,
                 skill_registry,
-                database,
                 kb_store,
             )
             .await;
@@ -2755,7 +2688,6 @@ async fn drive(
     knowledge_store: Option<KnowledgeStore>,
     memory_store: Option<MemoryStore>,
     skill_registry: SkillRegistry,
-    database: Option<Database>,
     kb_store: Option<Arc<RwLock<Option<crate::ai::kb::store::KnowledgeStore>>>>,
 ) {
     let operator = {
@@ -2783,27 +2715,6 @@ async fn drive(
             platform = skill_platform,
             "AI run 注入领域手册"
         );
-        // 审计只记名字、版本与哈希，不落正文，避免把操作知识复制进审计库。
-        if let Some(database) = database.as_ref() {
-            let details = AuditDetails {
-                agent_id: None,
-                command: Some("ai.skill.inject".to_owned()),
-                parameters: Some(skill::audit_parameters(&picked_skills, &run_id)),
-                result_status: AuditResultStatus::Success,
-            };
-            if let Err(error) = record_operator_action(
-                database,
-                &operator,
-                "ai.skill.inject",
-                "ai_run",
-                Some(run_id.clone()),
-                details,
-            )
-            .await
-            {
-                warn!(%run_id, %error, "领域手册注入审计落库失败");
-            }
-        }
     }
     // 只注入与当前指令相关的条目；检索失败不影响本轮执行。
     if let Some(store) = knowledge_store.as_ref() {
@@ -2842,8 +2753,6 @@ async fn drive(
         memory: memory_store,
         // 新知识库句柄：`knowledge_search` 工具用它做混合检索。
         knowledge: knowledge_base,
-        // 工具层写记忆要自己补审计，句柄必须带进循环。
-        database: database.clone(),
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(
@@ -3297,7 +3206,7 @@ async fn build_system_prompt(
 
     let prompt = format!(
         "你是 SmartLink teamserver 内置的作战助手，服务于操作员 `{operator}`。\n\
-         你可以操作 teamserver 的全部功能：agent、监听器、载荷、loot、凭据、操作员、审计日志、任务、agent 分组和 webhook。也可以直接在 teamserver 所在机器上读写代码、运行编译和测试，并安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等）。\n\
+         你可以操作 teamserver 的全部功能：agent、监听器、载荷、loot、凭据、操作员、任务和 agent 分组。也可以直接在 teamserver 所在机器上读写代码、运行编译和测试，并安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等）。\n\
          当前工作区根目录：`{workspace}`（`workspace_read_file` / `workspace_write_file` / `workspace_edit_file` 只能访问该目录内的文件）。源码通常在它的子目录里（例如 `src/`）；路径不确定时先用 `workspace_shell` 执行 `ls`、`find` 或 `pwd` 确认，不要臆测。\n\
          规则：\n\
          1. 需要真实执行时调用工具，绝不编造命令输出、文件内容或 agent 状态。\n\
@@ -3306,7 +3215,7 @@ async fn build_system_prompt(
          4. 需要看界面时调用 `screen_read`：它自带缩放与 region 裁剪，单 run 最多 20 次；只有取原图才用 agent_exec 的 `screenshot` 命令。读屏是低频动作，只有任务明确要求看屏幕时才用，日常核对结果一律看 stdout。\n\
          5. 注销 agent 时按列表里的 `Active` 选 mode：`Active: false`（离线）必须用 `deregister`，它只删除服务端记录；`Active: true` 用 `graceful` 下发终止命令；只有在线且要求立刻从列表消失时才用 `force`。离线 agent 收不到终止命令，用 graceful 记录不会消失。\n\
          6. 只要操作员给出明确动作（执行、上传、下载、截图、注销、清理、启动、停止），本轮必须直接调用工具；禁止只回复“我可以帮你……”，禁止反问，禁止让操作员再给一遍 agent ID。只有目标完全无法从当前列表推断时，才允许追问一次。\n\
-         7. 执行命令、传文件、注销 agent、启停监听器优先用专用工具。其余任何 teamserver 功能都用 `teamserver_api`：`command` 填会话命令名，`args` 填该命令自己的参数对象。例如列出监听器用 `listener.list`，新建监听器用 `listener.create`，构建载荷用 `payload.build` 后轮询 `payload.job`，看审计用 `audit.list`，查 loot 用 `loot.list` / `loot.show`，管理操作员用 `operator.*`，改 agent 分组用 `agent.set_groups`。不要因为“工具里没看到”就回答做不到。轮询异步任务（如 `payload.job`）时每次调用间隔 3-5 秒、最多 20 次；过程轮不要输出“继续轮询”“仍在运行”这类过渡语。\n\
+         7. 执行命令、传文件、注销 agent、启停监听器优先用专用工具。其余任何 teamserver 功能都用 `teamserver_api`：`command` 填会话命令名，`args` 填该命令自己的参数对象。例如列出监听器用 `listener.list`，新建监听器用 `listener.create`，构建载荷用 `payload.build` 后轮询 `payload.job`，查 loot 用 `loot.list` / `loot.show`，管理操作员用 `operator.*`，改 agent 分组用 `agent.set_groups`。不要因为“工具里没看到”就回答做不到。轮询异步任务（如 `payload.job`）时每次调用间隔 3-5 秒、最多 20 次；过程轮不要输出“继续轮询”“仍在运行”这类过渡语。\n\
          8. 批量指令要在同一条回复里一次性发完全部调用；界面会合并成一次确认。\n\
          9. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
          10. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\

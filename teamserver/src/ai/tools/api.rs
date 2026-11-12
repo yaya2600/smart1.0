@@ -2,11 +2,11 @@
 //!
 //! 其余内部工具只覆盖高频动作（执行命令、传文件、注销 agent、启停监听器）；
 //! 本工具把 `red-cell-cli session` 的完整命令面交给模型，因此监听器管理、
-//! 载荷构建、loot、凭据、操作员、审计日志、任务、agent 分组和 webhook
+//! 载荷构建、loot、凭据、操作员、任务和 agent 分组
 //! 都能直接操作。
 //!
 //! 所有调用都经过 [`SessionApi`]，与外部客户端共用同一套 REST 中间件，
-//! 因此 RBAC、参数校验和审计日志的行为完全一致，不存在第二条写入路径。
+//! 因此参数校验和调用行为完全一致，不存在第二条写入路径。
 
 use serde_json::{Map, Value, json};
 
@@ -56,11 +56,6 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "operator.whoami",
     "operator.active",
     "operator.logout",
-    "audit.list",
-    "audit.create",
-    "audit.purge",
-    "log.list",
-    "log.tail",
     "session_activity.list",
     "credential.list",
     "credential.create",
@@ -83,7 +78,6 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "transfer.list",
     "transfer.clear",
     "transfer.delete",
-    "webhooks.stats",
     "debug.server_logs",
     "debug.corpus_keys",
     "profile",

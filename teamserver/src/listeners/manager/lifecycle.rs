@@ -13,8 +13,6 @@ use red_cell_common::corpus::CorpusAgentType;
 use red_cell_common::operator::{
     EventCode, Message, MessageHead, OperatorMessage, TeamserverLogInfo,
 };
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tracing::{info, instrument, warn};
@@ -22,7 +20,7 @@ use tracing::{info, instrument, warn};
 use super::ListenerManager;
 use super::ListenerManagerError;
 use super::ListenerRuntimeFuture;
-use crate::{AuditLogEntry, CorpusCapture, ListenerRepository, ListenerStatus};
+use crate::{CorpusCapture, ListenerRepository, ListenerStatus};
 
 impl ListenerManager {
     /// Start the named listener runtime.
@@ -69,29 +67,6 @@ impl ListenerManager {
                         },
                         info: TeamserverLogInfo { text: warning.to_owned() },
                     }));
-                    let occurred_at = OffsetDateTime::now_utc()
-                        .format(&Rfc3339)
-                        .unwrap_or_else(|_| String::from("unknown"));
-                    if let Err(err) = self
-                        .database
-                        .audit_log()
-                        .create(&AuditLogEntry {
-                            id: None,
-                            actor: "teamserver".to_owned(),
-                            action: "opsec_warning".to_owned(),
-                            target_kind: "listener".to_owned(),
-                            target_id: Some(name.to_owned()),
-                            details: Some(serde_json::json!({ "warning": warning })),
-                            occurred_at,
-                        })
-                        .await
-                    {
-                        warn!(
-                            listener = name,
-                            error = %err,
-                            "failed to write opsec warning audit log entry"
-                        );
-                    }
                 }
                 self.summary(name).await
             }
@@ -179,7 +154,7 @@ impl ListenerManager {
                     self.sockets.clone(),
                     self.downloads.clone(),
                     self.demon_init_rate_limiter.clone(),
-                    self.unknown_callback_probe_audit_limiter.clone(),
+                    self.unknown_callback_probe_warning_limiter.clone(),
                     self.reconnect_probe_rate_limiter.clone(),
                     self.ecdh_registration_rate_limiter.clone(),
                     self.shutdown.clone(),

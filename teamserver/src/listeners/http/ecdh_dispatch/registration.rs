@@ -10,8 +10,7 @@ use red_cell_common::crypto::ecdh::{ConnectionId, build_registration_response};
 use crate::database::TeamserverError;
 use crate::listeners::ListenerManagerError;
 use crate::{
-    AgentRegistry, AuditResultStatus, Database,agent_events::agent_new_event,
-    audit_details, events::EventBus, parameter_object, record_operator_action,
+    AgentRegistry, Database, agent_events::agent_new_event, events::EventBus,
     sockets::AgentSocketSnapshot,
 };
 
@@ -126,7 +125,7 @@ pub(crate) async fn process_ecdh_registration(
         }
     }
 
-    // Emit events and audit.
+    // Emit events.
     let pivots = registry.pivots(agent_id).await;
     events.broadcast(agent_new_event(
         listener_name,
@@ -135,36 +134,6 @@ pub(crate) async fn process_ecdh_registration(
         &pivots,
         AgentSocketSnapshot::default(),
     ));
-
-    let listener_name_for_audit = listener_name.to_owned();
-    let external_ip_for_audit = external_ip.to_string();
-    if let Err(error) = record_operator_action(
-        database,
-        "teamserver",
-        "agent.registered",
-        "agent",
-        Some(format!("{agent_id:08X}")),
-        audit_details(
-            AuditResultStatus::Success,
-            Some(agent_id),
-            Some("registered"),
-            Some(parameter_object([
-                ("listener", serde_json::Value::String(listener_name_for_audit)),
-                ("external_ip", serde_json::Value::String(external_ip_for_audit)),
-                ("protocol", serde_json::Value::String("ecdh".into())),
-            ])),
-        ),
-    )
-    .await
-    {
-        warn!(
-            listener = listener_name,
-            agent_id = format_args!("{agent_id:08X}"),
-            %error,
-            "failed to persist ECDH agent.registered audit entry"
-        );
-    }
-
 
     Ok(EcdhResponse { payload: response, agent_id, session_key, listener_secret_bytes })
 }

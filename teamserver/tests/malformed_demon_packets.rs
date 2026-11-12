@@ -10,8 +10,6 @@
 
 mod common;
 
-use std::time::Duration;
-
 use red_cell::{AgentRegistry, Database, EventBus, ListenerManager, SocketRelayManager};
 use red_cell_common::crypto::{
     AGENT_IV_LENGTH, AGENT_KEY_LENGTH, encrypt_agent_data, encrypt_agent_data_at_offset,

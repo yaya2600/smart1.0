@@ -117,8 +117,6 @@ impl AgentRegistry {
         })
         .await?;
 
-        // 新会话的首条心跳应立即产生审计，不受上一会话遗留窗口影响。
-        self.forget_heartbeat_audit(agent.agent_id);
         entries.insert(
             agent.agent_id,
             Arc::new(AgentEntry::new(
@@ -155,8 +153,6 @@ impl AgentRegistry {
         legacy_ctr: bool,
         seq_protected: bool,
     ) -> Result<(), TeamserverError> {
-        // 重新注册视为新会话：清掉旧会话的节流记录，让首条心跳立即入审计。
-        self.forget_heartbeat_audit(agent.agent_id);
 
         let entry = self
             .entry(agent.agent_id)
@@ -218,7 +214,6 @@ impl AgentRegistry {
             entries.remove(&agent_id).ok_or(TeamserverError::AgentNotFound { agent_id })?
         };
 
-        self.forget_heartbeat_audit(agent_id);
         self.repository.delete(agent_id).await?;
         self.run_cleanup_hooks(agent_id).await;
 

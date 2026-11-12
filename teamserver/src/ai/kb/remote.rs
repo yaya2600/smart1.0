@@ -16,11 +16,6 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::json;
-
-use crate::Database;
-use crate::TeamserverError;
-use crate::audit::{AuditDetails, AuditResultStatus, record_operator_action};
 
 /// 命名空间前缀：`remote-fs:<agent_id>`。
 ///
@@ -36,10 +31,6 @@ pub const REMOTE_SOURCE_KIND: &str = "remote-fs";
 pub const REMOTE_INDEX_DEFAULT_ENABLED: bool = false;
 /// 单个 agent 的默认条目上限：20 万条（§6 容量）。
 pub const REMOTE_MAX_ENTRIES: usize = 200_000;
-/// 审计动作名：开启目标主机文件索引。
-pub const REMOTE_AUDIT_ACTION_ENABLED: &str = "ai.remote_index.enabled";
-/// 审计目标类型：目标主机文件索引。
-pub const REMOTE_AUDIT_TARGET_KIND: &str = "ai_remote_index";
 
 /// `dir` 文本回包中修改时间列的固定宽度：`DD/MM/YYYY  HH:MM` 共 17 字节。
 const LISTING_MODIFIED_LEN: usize = 17;
@@ -416,42 +407,6 @@ fn metadata_changed(previous: &RemoteEntry, current: &RemoteEntry) -> bool {
         || previous.modified != current.modified
 }
 
-/// 记录「开启目标主机文件索引」的审计；关闭状态返回 `None` 且不落库。
-///
-/// 只在真正开启时调用，避免每次配置读取都产生审计噪音。
-pub async fn record_remote_index_enabled(
-    database: &Database,
-    actor: &str,
-    agent_id: &str,
-    config: &RemoteIndexConfig,
-) -> Result<Option<i64>, TeamserverError> {
-    if !config.enabled {
-        return Ok(None);
-    }
-    let namespace = remote_namespace(agent_id);
-    let details = AuditDetails {
-        agent_id: Some(agent_id.to_owned()),
-        command: Some(REMOTE_AUDIT_ACTION_ENABLED.to_owned()),
-        parameters: Some(json!({
-            "namespace": namespace,
-            "max_entries": config.max_entries,
-            // 内容抓取不在索引里发生，只能由操作员对候选显式下载。
-            "content_fetch": "on_demand_via_file_download",
-        })),
-        result_status: AuditResultStatus::Success,
-    };
-    let id = record_operator_action(
-        database,
-        actor,
-        REMOTE_AUDIT_ACTION_ENABLED,
-        REMOTE_AUDIT_TARGET_KIND,
-        Some(namespace),
-        details,
-    )
-    .await?;
-    Ok(Some(id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,45 +626,5 @@ mod tests {
         assert!(plan.added.is_empty());
         assert!(plan.updated.is_empty());
         assert_eq!(plan.unchanged, 1);
-    }
-
-    #[tokio::test]
-    async fn enabling_records_audit_and_disabled_does_not() {
-        let database = Database::connect_in_memory().await.expect("内存库应可打开");
-
-        let disabled = record_remote_index_enabled(
-            &database,
-            "operator",
-            "CAFE0001",
-            &RemoteIndexConfig::default(),
-        )
-        .await
-        .expect("关闭状态不应报错");
-        assert_eq!(disabled, None, "关闭状态不落审计");
-
-        let id = record_remote_index_enabled(
-            &database,
-            "operator",
-            "CAFE0001",
-            &RemoteIndexConfig::enabled_with_limit(1_000),
-        )
-        .await
-        .expect("开启状态应写审计")
-        .expect("应返回审计 id");
-
-        let entries = database
-            .audit_log()
-            .query_filtered(&crate::database::AuditLogFilter::default(), 100, 0)
-            .await
-            .expect("查询审计");
-        assert_eq!(entries.len(), 1, "只应有一条开启审计");
-        let entry = &entries[0];
-        assert_eq!(entry.id, Some(id));
-        assert_eq!(entry.action, REMOTE_AUDIT_ACTION_ENABLED);
-        assert_eq!(entry.target_kind, REMOTE_AUDIT_TARGET_KIND);
-        assert_eq!(entry.target_id.as_deref(), Some("remote-fs:CAFE0001"));
-        let details = entry.details.as_ref().expect("审计详情");
-        assert_eq!(details["parameters"]["max_entries"], 1_000);
-        assert_eq!(details["parameters"]["content_fetch"], "on_demand_via_file_download");
     }
 }

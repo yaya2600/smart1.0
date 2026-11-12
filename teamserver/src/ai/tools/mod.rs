@@ -7,7 +7,7 @@
 //! - [`TOOL_LISTENER_CONTROL`]：启停监听器。
 //!
 //! 第 5 个 [`TOOL_TEAMSERVER_API`] 是通用通道：把 teamserver 会话命令
-//! （监听器、载荷、loot、凭据、操作员、审计、任务、分组、webhook 等）
+//! （监听器、载荷、loot、凭据、操作员、任务、分组等）
 //! 一次性暴露给模型，避免为每类功能单独造工具。
 //!
 //! 后 4 个 [`TOOL_WORKSPACE_SHELL`] / [`TOOL_WORKSPACE_READ`] /
@@ -215,7 +215,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_TEAMSERVER_API.to_owned(),
-            description: "调用 teamserver 会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.groups{id}、agent.set_groups{id,groups}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.access{name}、listener.set_access{name,...}、listener.reload_tls{name}；operator.list、operator.create{...}、operator.delete{username}、operator.set_role{username,role}、operator.show_agent_groups{username}、operator.set_agent_groups{username,groups}、operator.whoami、operator.active、operator.logout{username}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；audit.list、audit.create、audit.purge{older_than_days?}、log.list、log.tail、session_activity.list；transfer.list、transfer.clear、transfer.delete{id}；webhooks.stats、debug.server_logs、debug.corpus_keys、profile、metrics、ai.status、ai.run{run_id}、ai.knowledge_list、ai.knowledge_insert、ai.knowledge_delete{id}、ai.distill{session_id}。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。".to_owned(),
+            description: "调用 teamserver 会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.groups{id}、agent.set_groups{id,groups}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.access{name}、listener.set_access{name,...}、listener.reload_tls{name}；operator.list、operator.create{...}、operator.delete{username}、operator.set_role{username,role}、operator.show_agent_groups{username}、operator.set_agent_groups{username,groups}、operator.whoami、operator.active、operator.logout{username}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；session_activity.list；transfer.list、transfer.clear、transfer.delete{id}；debug.server_logs、debug.corpus_keys、profile、metrics、ai.status、ai.run{run_id}、ai.knowledge_list、ai.knowledge_insert、ai.knowledge_delete{id}、ai.distill{session_id}。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -558,11 +558,6 @@ pub struct ToolContext<'a> {
     ///
     /// 模型通常不关心 run_id，让它自己拼只会拼错；由调用方注入更可靠。
     pub run_id: &'a str,
-    /// 审计落库句柄；`None` 表示当前路径不落操作审计（单测直调）。
-    ///
-    /// 只给「会产生持久化副作用」的工具补审计用：记忆工具直写存储，
-    /// 绕开了运行时的 `memory_write`，没有这个句柄就查不到是谁写的。
-    pub database: Option<&'a crate::database::Database>,
     /// 本 run 绑定的知识库；`None` 表示知识库未打开，检索工具会明确报错。
     ///
     /// 与 [`Self::memory`] 同样用借用：工具层只读，不拥有连接池。
@@ -580,7 +575,6 @@ impl<'a> ToolContext<'a> {
             vision: true,
             memory: None,
             run_id: "",
-            database: None,
             knowledge: None,
         }
     }
@@ -602,15 +596,6 @@ impl<'a> ToolContext<'a> {
     ) -> Self {
         self.memory = memory;
         self.run_id = run_id;
-        self
-    }
-
-    /// 绑定审计库，返回自身便于链式构造。
-    ///
-    /// 记忆写入在工具层直接落存储，绕开了 `ApiRuntime::memory_write`
-    /// 自带的审计，因此必须单独把数据库句柄传进来补一条。
-    pub fn with_database(mut self, database: Option<&'a crate::database::Database>) -> Self {
-        self.database = database;
         self
     }
 

@@ -339,24 +339,6 @@ impl SkillRegistry {
     }
 }
 
-/// 审计参数：记录注入了哪些技能、各自的版本与哈希。
-#[must_use]
-pub fn audit_parameters(skills: &[&SkillMeta], run_id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "run_id": run_id,
-        "skills": skills
-            .iter()
-            .map(|skill| serde_json::json!({
-                "name": skill.name,
-                "version": skill.version,
-                "risk": skill.risk.as_str(),
-                "sha256": skill.sha256,
-                "path": skill.path.display().to_string(),
-            }))
-            .collect::<Vec<_>>(),
-    })
-}
-
 /// 从任务文本推断目标平台，供 `applies_to` 过滤。
 #[must_use]
 pub fn detect_platform(instruction: &str) -> &'static str {

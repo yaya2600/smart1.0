@@ -103,7 +103,7 @@ const DANGEROUS_PATTERNS: &[(&str, &str)] = &[
 /// 通过 [`TOOL_TEAMSERVER_API`] 调用时必须人工确认的命令。
 ///
 /// 只列「不可逆」或「改变访问控制 / 启动后台任务」的命令；查询类命令
-/// （所有 `*.list`、`*.show`、`*.download`、`status`、`audit.*`）直接放行。
+/// （所有 `*.list`、`*.show`、`*.download`、`status`）直接放行。
 const API_DANGEROUS_COMMANDS: &[(&str, &str)] = &[
     ("agent.kill", "注销 agent"),
     ("listener.stop", "停止监听器"),
@@ -114,7 +114,6 @@ const API_DANGEROUS_COMMANDS: &[(&str, &str)] = &[
     ("operator.set_role", "修改操作员角色"),
     ("operator.set_agent_groups", "修改操作员可见的 agent 分组"),
     ("operator.logout", "强制注销在线操作员"),
-    ("audit.purge", "按保留期清理审计日志"),
     ("payload.build", "启动载荷构建任务"),
     ("payload.delete", "删除已构建的载荷"),
     ("payload_cache.flush", "清空载荷缓存"),

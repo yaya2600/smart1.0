@@ -3,7 +3,6 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use serde_json::Value;
 
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use red_cell_common::operator::{AgentTaskInfo, EventCode, Message, MessageHead};
@@ -12,14 +11,9 @@ use crate::app::TeamserverState;
 use crate::database::{TransferDirection, TransferRecord, TransferStatus};
 use crate::events::broadcast_teamserver_warning;
 use crate::websocket::{AgentCommandError, execute_agent_task};
-use crate::{
-    AuditResultStatus, audit_details, authorize_agent_group_access, authorize_listener_access,
-    parameter_object,
-};
+use crate::{authorize_agent_group_access, authorize_listener_access};
 
-use super::super::{
-    TaskAgentApiAccess, next_task_id, now_rfc3339, parse_api_agent_id, record_audit_entry,
-};
+use super::super::{TaskAgentApiAccess, next_task_id, now_rfc3339, parse_api_agent_id};
 use super::{AgentApiError, AgentDownloadRequest, AgentTaskQueuedResponse, AgentUploadRequest};
 
 #[utoipa::path(
@@ -120,24 +114,6 @@ pub(crate) async fn agent_upload(
     .await
     {
         Ok(queued_jobs) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "agent.upload",
-                "agent",
-                Some(canonical_id.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    Some(agent_id),
-                    Some("upload"),
-                    Some(parameter_object([
-                        ("task_id", Value::String(task_id.clone())),
-                        ("remote_path", Value::String(body.remote_path)),
-                    ])),
-                ),
-            )
-            .await;
             if let Err(error) = state
                 .database
                 .transfers()
@@ -170,24 +146,6 @@ pub(crate) async fn agent_upload(
                     format!("[rest agent.upload] failed to mark transfer failed: {update_error}"),
                 );
             }
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "agent.upload",
-                "agent",
-                Some(canonical_id.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    Some(agent_id),
-                    Some("upload"),
-                    Some(parameter_object([
-                        ("task_id", Value::String(task_id.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             broadcast_teamserver_warning(
                 &state.events,
                 format!(
@@ -306,24 +264,6 @@ pub(crate) async fn agent_download(
                     format!("[rest agent.download] failed to mark transfer running: {error}"),
                 );
             }
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "agent.download",
-                "agent",
-                Some(canonical_id.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    Some(agent_id),
-                    Some("download"),
-                    Some(parameter_object([
-                        ("task_id", Value::String(task_id.clone())),
-                        ("remote_path", Value::String(body.remote_path)),
-                    ])),
-                ),
-            )
-            .await;
             queued_jobs
         }
         Err(error) => {
@@ -345,24 +285,6 @@ pub(crate) async fn agent_download(
                     format!("[rest agent.download] failed to mark transfer failed: {update_error}"),
                 );
             }
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "agent.download",
-                "agent",
-                Some(canonical_id.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    Some(agent_id),
-                    Some("download"),
-                    Some(parameter_object([
-                        ("task_id", Value::String(task_id.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             broadcast_teamserver_warning(
                 &state.events,
                 format!(

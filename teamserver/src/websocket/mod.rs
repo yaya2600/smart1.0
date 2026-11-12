@@ -24,8 +24,6 @@ use connection::{
     MAX_LOGIN_ATTEMPT_WINDOWS, OPERATOR_MAX_MESSAGE_SIZE,
 };
 pub use connection::{ActiveOperatorInfo, LoginRateLimiter, OperatorConnectionManager};
-#[cfg(test)]
-use dispatch::serialize_for_audit;
 pub(crate) use dispatch::{AgentCommandError, execute_agent_task};
 #[cfg(test)]
 use events::teamserver_log_event;

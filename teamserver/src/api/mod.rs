@@ -9,7 +9,6 @@
 
 pub mod agents;
 pub mod ai;
-pub mod audit;
 pub mod auth;
 mod debug;
 mod docs;
@@ -31,15 +30,11 @@ use axum::middleware;
 use axum::routing::{delete, get, post, put};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tracing::debug;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::app::TeamserverState;
-use crate::{
-    AuditDetails, AuditWebhookNotifier, Database, MAX_AGENT_MESSAGE_LEN,
-    record_operator_action_with_notifications,
-};
+use crate::MAX_AGENT_MESSAGE_LEN;
 
 // Re-export public types that were previously defined in this module,
 // preserving the `crate::api::X` and `super::X` import paths.
@@ -98,9 +93,6 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/ai/memory/history", get(ai::memory_history))
         .route("/ai/memory/{id}", delete(ai::delete_memory))
         .route("/ai/sessions/{session_id}/distill", post(ai::distill_session))
-        .route("/audit", get(audit::list_audit).post(audit::create_audit))
-        .route("/audit/purge", delete(audit::purge_audit))
-        .route("/session-activity", get(audit::list_session_activity))
         .route("/credentials", get(loot::list_credentials).post(loot::create_credential))
         .route("/credentials/{id}", get(loot::get_credential))
         .route("/jobs", get(loot::list_jobs))
@@ -138,7 +130,6 @@ pub fn api_routes(api: ApiRuntime) -> Router<TeamserverState> {
         .route("/listeners/{name}/stop", put(listeners::stop_listener))
         .route("/listeners/{name}/mark", post(listeners::mark_listener))
         .route("/listeners/{name}/tls-cert", post(listeners::reload_listener_tls_cert))
-        .route("/webhooks/stats", get(payload::get_webhook_stats))
         .route("/payloads", get(payload::list_payloads))
         .route("/payloads/capabilities", get(payload::get_payload_capabilities))
         .route("/payloads/build", post(payload::submit_payload_build))
@@ -192,31 +183,6 @@ pub(super) fn next_task_id() -> String {
 /// Format the current UTC time as RFC 3339.
 pub(super) fn now_rfc3339() -> String {
     OffsetDateTime::now_utc().format(&Rfc3339).unwrap_or_else(|_| "unknown".to_owned())
-}
-
-/// Record an audit log entry, logging a warning if the write fails.
-pub(super) async fn record_audit_entry(
-    database: &Database,
-    webhooks: &AuditWebhookNotifier,
-    actor: &str,
-    action: &str,
-    target_kind: &str,
-    target_id: Option<String>,
-    details: AuditDetails,
-) {
-    if let Err(error) = record_operator_action_with_notifications(
-        database,
-        webhooks,
-        actor,
-        action,
-        target_kind,
-        target_id,
-        details,
-    )
-    .await
-    {
-        debug!(actor, action, %error, "failed to persist audit log entry");
-    }
 }
 
 #[cfg(test)]

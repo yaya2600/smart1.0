@@ -14,7 +14,7 @@ mod teamserver;
 mod tests;
 
 pub use ai::{AiConfig, AiProviderConfig};
-pub use api::{ApiConfig, ApiKeyConfig, DiscordWebHookConfig, WebHookConfig};
+pub use api::{ApiConfig, ApiKeyConfig};
 pub use demon::{
     BinaryConfig, DemonConfig, HeaderConfig, JobExecutionMode, ProcessInjectionConfig,
     VersionedInitSecret,

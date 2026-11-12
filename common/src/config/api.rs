@@ -1,4 +1,4 @@
-//! Service bridge, REST API keys, and outbound webhook profile blocks.
+//! REST API keys and rate-limit profile blocks.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -46,43 +46,4 @@ impl fmt::Debug for ApiKeyConfig {
             .field("role", &self.role)
             .finish()
     }
-}
-
-/// Outbound webhook settings.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct WebHookConfig {
-    /// Discord webhook integration.
-    #[serde(rename = "Discord", default)]
-    pub discord: Option<DiscordWebHookConfig>,
-}
-
-/// Discord webhook configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct DiscordWebHookConfig {
-    /// Webhook URL.
-    #[serde(rename = "Url")]
-    pub url: String,
-    /// Optional avatar URL.
-    #[serde(rename = "AvatarUrl", default)]
-    pub avatar_url: Option<String>,
-    /// Optional display name.
-    #[serde(rename = "User", default)]
-    pub user: Option<String>,
-    /// Maximum number of retry attempts after the initial POST fails.
-    ///
-    /// Defaults to 3.  Set to 0 to disable retries entirely.  Each retry is
-    /// preceded by an exponential backoff delay: `RetryBaseDelaySecs * 4^n`
-    /// (n = 0 for the first retry).
-    #[serde(rename = "MaxRetries", default = "crate::config::serde_helpers::default_max_retries")]
-    pub max_retries: u32,
-    /// Base delay in seconds for the first retry.
-    ///
-    /// Each subsequent retry multiplies the previous delay by 4.
-    /// Defaults to 1 second (giving delays of 1 s, 4 s, 16 s with the
-    /// default `MaxRetries = 3`).
-    #[serde(
-        rename = "RetryBaseDelaySecs",
-        default = "crate::config::serde_helpers::default_retry_base_delay_secs"
-    )]
-    pub retry_base_delay_secs: u64,
 }

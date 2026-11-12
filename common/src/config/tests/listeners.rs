@@ -1,9 +1,9 @@
 //! Tests for listener configuration parsing and validation:
-//! HTTP listener, webhook, service, and REST API config.
+//! HTTP listener, service, and REST API config.
 
 use super::super::*;
 
-use super::{HTTP_PROFILE, WEBHOOK_PROFILE};
+use super::HTTP_PROFILE;
 
 #[test]
 fn parses_listener_profile() {
@@ -24,93 +24,6 @@ fn parses_listener_profile() {
     assert_eq!(http_listener.host_header, None);
     assert_eq!(http_listener.response.as_ref().map(|response| response.headers.len()), Some(8));
     assert_eq!(http_listener.response.as_ref().and_then(|response| response.body.as_deref()), None);
-}
-
-#[test]
-fn parses_webhook_profile() {
-    let profile = Profile::parse(WEBHOOK_PROFILE).expect("webhook profile should parse");
-
-    let webhook = profile.webhook.and_then(|config| config.discord);
-    assert_eq!(
-        webhook.as_ref().map(|discord| discord.url.as_str()),
-        Some("https://discord.com/api/webhooks/000000000000000000/test-token")
-    );
-    assert_eq!(webhook.as_ref().and_then(|discord| discord.user.as_deref()), Some("Havoc"));
-}
-
-#[test]
-fn webhook_retry_defaults_when_omitted() {
-    let profile = Profile::parse(WEBHOOK_PROFILE).expect("profile should parse");
-    let discord =
-        profile.webhook.and_then(|w| w.discord).expect("discord config should be present");
-    assert_eq!(discord.max_retries, 3, "default MaxRetries should be 3");
-    assert_eq!(discord.retry_base_delay_secs, 1, "default RetryBaseDelaySecs should be 1");
-}
-
-#[test]
-fn webhook_retry_parses_explicit_values() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "operator" {
-                Password = "password1234"
-              }
-            }
-
-            WebHook {
-              Discord {
-                Url = "https://discord.com/api/webhooks/123/token"
-                MaxRetries = 5
-                RetryBaseDelaySecs = 2
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile with explicit retry settings should parse");
-
-    let discord =
-        profile.webhook.and_then(|w| w.discord).expect("discord config should be present");
-    assert_eq!(discord.max_retries, 5);
-    assert_eq!(discord.retry_base_delay_secs, 2);
-}
-
-#[test]
-fn webhook_retry_zero_disables_retries() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-
-            Operators {
-              user "operator" {
-                Password = "password1234"
-              }
-            }
-
-            WebHook {
-              Discord {
-                Url = "https://discord.com/api/webhooks/123/token"
-                MaxRetries = 0
-              }
-            }
-
-            Demon {}
-            "#,
-    )
-    .expect("profile with MaxRetries=0 should parse");
-
-    let discord =
-        profile.webhook.and_then(|w| w.discord).expect("discord config should be present");
-    assert_eq!(discord.max_retries, 0, "MaxRetries=0 should be preserved");
 }
 
 #[test]
@@ -760,122 +673,6 @@ fn rejects_rest_api_configuration_without_keys() {
     assert!(
         error.errors.iter().any(|message| message.contains("Api must define at least one key"))
     );
-}
-
-/// Build a minimal valid profile with the given Discord webhook URL for validation tests.
-fn profile_with_discord_url(url: &str) -> Profile {
-    Profile::parse(&format!(
-        r#"
-            Teamserver {{
-              Host = "127.0.0.1"
-              Port = 40056
-            }}
-            Operators {{
-              user "neo" {{
-                Password = "pw"
-              }}
-            }}
-            Demon {{}}
-            WebHook {{
-              Discord {{
-                Url = "{url}"
-              }}
-            }}
-            "#
-    ))
-    .expect("profile should parse")
-}
-
-#[test]
-fn accepts_valid_discord_webhook_urls() {
-    let valid = [
-        "https://discord.com/api/webhooks/123/token",
-        "https://discordapp.com/api/webhooks/123/token",
-        "https://hooks.discord.com/services/T/B/x",
-        "https://hooks.discordapp.com/services/T/B/x",
-    ];
-    for url in valid {
-        let profile = profile_with_discord_url(url);
-        assert!(
-            profile.validate().is_ok(),
-            "expected valid for {url}: {:?}",
-            profile.validate().expect_err("expected Err")
-        );
-    }
-}
-
-#[test]
-fn accepts_discord_webhook_url_with_port() {
-    let profile = profile_with_discord_url("https://discord.com:443/api/webhooks/123/token");
-    assert!(
-        profile.validate().is_ok(),
-        "discord.com with explicit port 443 should be accepted: {:?}",
-        profile.validate().expect_err("expected Err")
-    );
-}
-
-#[test]
-fn rejects_discord_webhook_url_with_host_in_port() {
-    // An attacker might try `evil.com:discord.com` hoping the validator
-    // sees "discord.com" as the host. The colon-split must yield "evil.com".
-    let profile = profile_with_discord_url("https://evil.com:discord.com/hook");
-    let err = profile.validate().expect_err("evil.com disguised via port field must be rejected");
-    assert!(
-        err.errors.iter().any(|m| m.contains("permitted Discord hostname")),
-        "error should mention hostname restriction: {err}"
-    );
-}
-
-#[test]
-fn rejects_http_discord_webhook_url() {
-    let profile = profile_with_discord_url("http://discord.com/api/webhooks/123/token");
-    let err = profile.validate().expect_err("http webhook URL must be rejected");
-    assert!(
-        err.errors.iter().any(|m| m.contains("https://")),
-        "error should mention https requirement: {err}"
-    );
-}
-
-#[test]
-fn rejects_non_discord_webhook_url() {
-    for url in [
-        "https://evil.example.com/hook",
-        "https://169.254.169.254/latest/meta-data/",
-        "https://localhost/hook",
-    ] {
-        let profile = profile_with_discord_url(url);
-        let err = profile.validate().expect_err(&format!("SSRF URL {url} must be rejected"));
-        assert!(
-            err.errors.iter().any(|m| m.contains("permitted Discord hostname")),
-            "error should mention hostname restriction for {url}: {err}"
-        );
-    }
-}
-
-#[test]
-fn rejects_empty_discord_webhook_url() {
-    let profile = Profile::parse(
-        r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-            }
-            Operators {
-              user "neo" {
-                Password = "pw"
-              }
-            }
-            Demon {}
-            WebHook {
-              Discord {
-                Url = ""
-              }
-            }
-            "#,
-    )
-    .expect("profile should parse");
-    let err = profile.validate().expect_err("empty webhook URL must be rejected");
-    assert!(err.errors.iter().any(|m| m.contains("must not be empty")));
 }
 
 #[test]

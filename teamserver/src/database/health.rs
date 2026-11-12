@@ -10,9 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use red_cell_common::operator::{
-    DatabaseStatusInfo, EventCode, Message, MessageHead, OperatorMessage,
-};
+use red_cell_common::operator::{DatabaseStatusInfo, EventCode, Message, MessageHead, OperatorMessage};
 use tracing::{debug, info, warn};
 
 use super::write_queue::WriteQueue;
@@ -241,10 +239,7 @@ mod tests {
 
     use red_cell_common::operator::OperatorMessage;
 
-    use super::{
-        DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
-        DatabaseHealthMonitor,
-    };
+    use super::{DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DatabaseHealthMonitor};
     use crate::database::write_queue::{DeferredWrite, WriteQueue};
     use crate::database::{Database, TeamserverError};
     use crate::events::EventBus;
@@ -596,17 +591,9 @@ mod tests {
         let events = EventBus::default();
         let wq = WriteQueue::new(16);
 
-        // Enqueue a deferred audit log write.
-        let entry = crate::database::audit::AuditLogEntry {
-            id: None,
-            actor: "health-test".to_owned(),
-            action: "test.flush".to_owned(),
-            target_kind: "test".to_owned(),
-            target_id: None,
-            details: None,
-            occurred_at: "2026-04-08T12:00:00Z".to_owned(),
-        };
-        wq.enqueue(DeferredWrite::AuditLogCreate { entry }).await;
+        // 入队一条延迟写入（这里用设置 CTR 偏移的写入占位），用于验证
+        // “从未降级时监视器不会自动冲刷队列”这一行为。
+        wq.enqueue(DeferredWrite::AgentSetCtrOffset { agent_id: 1, offset: 7 }).await;
         assert_eq!(wq.len().await, 1);
 
         // The DB is open and healthy — spawn the monitor with the write queue.
@@ -627,15 +614,8 @@ mod tests {
 
         monitor.stop().await;
 
-        // Manually flush to verify the entry is valid.
-        let (ok, fail) = wq.flush(&db).await;
-        assert_eq!(ok, 1);
-        assert_eq!(fail, 0);
-
-        // Verify the audit entry landed.
-        let entries = db.audit_log().list().await?;
-        assert!(!entries.is_empty());
-        assert_eq!(entries[0].actor, "health-test");
+        // 停机后队列仍应保持原样，未被自动冲刷。
+        assert_eq!(wq.len().await, 1, "write queue must stay intact after monitor stop");
         Ok(())
     }
 }

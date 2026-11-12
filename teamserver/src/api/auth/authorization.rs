@@ -6,13 +6,9 @@ use std::ops::Deref;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use red_cell_common::config::OperatorRole;
-use serde_json::Value;
 
 use crate::app::TeamserverState;
-use crate::rbac::{
-    CanAdminister, CanManageListeners, CanRead, CanTaskAgents, Permission, PermissionMarker,
-};
-use crate::{audit_details, parameter_object, record_operator_action_with_notifications};
+use crate::rbac::{CanAdminister, CanManageListeners, CanRead, CanTaskAgents, Permission, PermissionMarker};
 
 use super::{ApiAuthError, ApiIdentity};
 
@@ -50,33 +46,12 @@ where
 
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &TeamserverState,
+        _state: &TeamserverState,
     ) -> Result<Self, Self::Rejection> {
         let identity =
             parts.extensions.get::<ApiIdentity>().cloned().ok_or(ApiAuthError::MissingIdentity)?;
 
         if let Err(error) = authorize_api_role(identity.role, P::PERMISSION) {
-            if let Err(audit_error) = record_operator_action_with_notifications(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "api.permission_denied",
-                "api_key",
-                Some(identity.key_id.clone()),
-                audit_details(
-                    crate::AuditResultStatus::Failure,
-                    None,
-                    Some("permission_denied"),
-                    Some(parameter_object([
-                        ("required", Value::String(P::PERMISSION.as_str().to_owned())),
-                        ("role", Value::String(format!("{:?}", identity.role))),
-                    ])),
-                ),
-            )
-            .await
-            {
-                tracing::warn!(%audit_error, "failed to persist api permission-denied audit record");
-            }
             return Err(error);
         }
 

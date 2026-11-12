@@ -1157,13 +1157,8 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
 
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        db,
-        sockets,
-
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), db, sockets);
 
     // 明文只有 8 字节 seq_num 前缀 —— 正是 agent 无待回传结果时的真实轮询包。
     let body = seal_session_packet(&conn_id, &session_key, &1u64.to_le_bytes()).expect("seal");

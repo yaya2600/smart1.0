@@ -8,7 +8,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use red_cell::{
-    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
+    AgentRegistry, ApiRuntime, AuthService, Database, EventBus,
     ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
     ShutdownController, SocketRelayManager, TeamserverState, build_router, hash_password_sha3,
 };
@@ -93,7 +93,6 @@ async fn crate_root_reexports_support_minimal_teamserver_bootstrap() {
         listeners: ListenerManager::new(database, agent_registry, events, sockets.clone()),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: shutdown.clone(),
         started_at: std::time::Instant::now(),
@@ -146,7 +145,6 @@ async fn build_state(profile: Profile) -> TeamserverState {
         listeners: ListenerManager::new(database, agent_registry, events, sockets.clone()),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: ShutdownController::new(),
         started_at: std::time::Instant::now(),

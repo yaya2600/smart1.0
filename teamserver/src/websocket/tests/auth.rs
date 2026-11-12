@@ -1,5 +1,5 @@
 //! Authentication-related WebSocket tests: connection manager, login enforcement,
-//! pre-auth frame rejection, rate limiting, and permission-denied auditing.
+//! pre-auth frame rejection, rate limiting, and permission-denied frames.
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -19,7 +19,6 @@ use super::{
     TestState, listener_new_message, login, login_message, read_operator_message,
     read_operator_snapshot, spawn_server, wait_for_connection_count,
 };
-use crate::{AuditQuery, AuditResultStatus, query_audit_log};
 
 #[tokio::test]
 async fn connection_manager_tracks_registered_and_authenticated_clients() {
@@ -383,9 +382,8 @@ async fn websocket_rejects_login_after_too_many_failures() {
 }
 
 #[tokio::test]
-async fn permission_denied_audit_recorded_when_analyst_sends_privileged_command() {
+async fn analyst_privileged_command_is_rejected() {
     let state = TestState::new().await;
-    let database = state.database.clone();
     let connections = state.connections.clone();
     let (mut socket, server) = spawn_server(state).await;
 
@@ -406,23 +404,6 @@ async fn permission_denied_audit_recorded_when_analyst_sends_privileged_command(
 
     // Server closes after rejecting the unauthorized command.
     wait_for_connection_count(&connections, 0).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery {
-            action: Some("operator.permission_denied".to_owned()),
-            actor: Some("analyst".to_owned()),
-            ..AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "one permission_denied record expected");
-    let record = &page.items[0];
-    assert_eq!(record.action, "operator.permission_denied");
-    assert_eq!(record.actor, "analyst");
-    assert_eq!(record.result_status, AuditResultStatus::Failure);
 
     server.abort();
 }

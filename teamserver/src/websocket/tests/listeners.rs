@@ -1,14 +1,12 @@
 //! Listener-lifecycle WebSocket tests: create/start/stop/delete broadcast and
-//! persistence, plus audit-trail entries for remove/edit on both the success
-//! and failure paths.
+//! persistence across the operator WebSocket, including remove/edit paths.
 
 use red_cell_common::operator::OperatorMessage;
 
 use super::{
-    TestState, listener_edit_message, listener_mark_message, listener_new_message,
-    listener_remove_message, login, read_operator_message, sample_listener_info, spawn_server,
+    TestState, listener_mark_message, listener_new_message, listener_remove_message, login,
+    read_operator_message, sample_listener_info, spawn_server,
 };
-use crate::{AuditQuery, AuditResultStatus, query_audit_log};
 
 #[tokio::test]
 async fn websocket_listener_commands_broadcast_and_persist_state() {
@@ -72,151 +70,5 @@ async fn websocket_listener_commands_broadcast_and_persist_state() {
 
     sender.close().await;
     observer.close().await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn websocket_listener_remove_records_audit_trail() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    socket
-        .send_text(listener_new_message(
-            "operator",
-            sample_listener_info("beta", "Online", 0),
-            false,
-        ))
-        .await;
-
-    let _created = read_operator_message(&mut socket).await;
-    let _started = read_operator_message(&mut socket).await;
-
-    socket.send_text(listener_remove_message("operator", "beta")).await;
-
-    let _removed = read_operator_message(&mut socket).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery { action: Some("listener.delete".to_owned()), ..AuditQuery::default() },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert!(!page.items.is_empty(), "expected at least one listener.delete audit entry");
-    let entry = &page.items[0];
-    assert_eq!(entry.action, "listener.delete");
-    assert_eq!(entry.target_kind, "listener");
-    assert_eq!(entry.target_id.as_deref(), Some("beta"));
-    assert_eq!(entry.result_status, AuditResultStatus::Success);
-
-    socket.close().await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn websocket_listener_remove_nonexistent_records_failure_audit() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    socket.send_text(listener_remove_message("operator", "ghost")).await;
-
-    let _error_msg = read_operator_message(&mut socket).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery { action: Some("listener.delete".to_owned()), ..AuditQuery::default() },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert!(!page.items.is_empty(), "expected at least one listener.delete audit entry");
-    let entry = &page.items[0];
-    assert_eq!(entry.action, "listener.delete");
-    assert_eq!(entry.target_kind, "listener");
-    assert_eq!(entry.result_status, AuditResultStatus::Failure);
-
-    socket.close().await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn websocket_listener_edit_records_audit_trail() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    socket
-        .send_text(listener_new_message(
-            "operator",
-            sample_listener_info("gamma", "Online", 8443),
-            false,
-        ))
-        .await;
-
-    let _created = read_operator_message(&mut socket).await;
-    let _started = read_operator_message(&mut socket).await;
-
-    let mut updated = sample_listener_info("gamma", "Online", 9443);
-    updated.headers = Some("X-Test: updated".to_owned());
-
-    socket.send_text(listener_edit_message("operator", updated)).await;
-
-    let _updated = read_operator_message(&mut socket).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery { action: Some("listener.update".to_owned()), ..AuditQuery::default() },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert!(!page.items.is_empty(), "expected at least one listener.update audit entry");
-    let entry = &page.items[0];
-    assert_eq!(entry.action, "listener.update");
-    assert_eq!(entry.target_kind, "listener");
-    assert_eq!(entry.target_id.as_deref(), Some("gamma"));
-    assert_eq!(entry.result_status, AuditResultStatus::Success);
-
-    socket.close().await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn websocket_listener_edit_nonexistent_records_failure_audit() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    socket
-        .send_text(listener_edit_message("operator", sample_listener_info("ghost", "Online", 9443)))
-        .await;
-
-    let _error_msg = read_operator_message(&mut socket).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery { action: Some("listener.update".to_owned()), ..AuditQuery::default() },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert!(!page.items.is_empty(), "expected at least one listener.update audit entry");
-    let entry = &page.items[0];
-    assert_eq!(entry.action, "listener.update");
-    assert_eq!(entry.target_kind, "listener");
-    assert_eq!(entry.target_id.as_deref(), Some("ghost"));
-    assert_eq!(entry.result_status, AuditResultStatus::Failure);
-
-    socket.close().await;
     server.abort();
 }

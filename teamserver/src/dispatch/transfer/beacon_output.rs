@@ -6,24 +6,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use red_cell_common::demon::{DemonCallback, DemonCommand};
-use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
-use super::super::filesystem::{
-    download_complete_event, download_progress_event, parse_file_chunk, parse_file_close,
-    parse_file_open_header, persist_download,
-};
-use super::super::{
-    AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
-    agent_response_event, broadcast_and_persist_agent_response, loot_context, loot_new_event,
-    persist_credentials_from_output,
-};
-use crate::{
-    AgentRegistry, AuditResultStatus, Database, EventBus,audit_details,
-    parameter_object, record_operator_action,
-};
+use super::super::filesystem::{download_complete_event, download_progress_event, parse_file_chunk, parse_file_close, parse_file_open_header, persist_download};
+use super::super::{AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker, agent_response_event, broadcast_and_persist_agent_response, loot_context, loot_new_event, persist_credentials_from_output};
+use crate::{AgentRegistry, Database, EventBus};
 
 pub(in crate::dispatch) async fn handle_beacon_output(
     registry: &AgentRegistry,
@@ -167,7 +156,7 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                     )?);
                 }
                 Err(
-                    ref error @ CommandDispatchError::DownloadConcurrentLimitExceeded {
+                    CommandDispatchError::DownloadConcurrentLimitExceeded {
                         max_concurrent,
                         ..
                     },
@@ -183,33 +172,6 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                         max_concurrent,
                         "download rejected: per-agent concurrent download limit exceeded"
                     );
-                    if let Err(audit_error) = record_operator_action(
-                        database,
-                        "teamserver",
-                        "download.rejected",
-                        "agent",
-                        Some(format!("{agent_id:08X}")),
-                        audit_details(
-                            AuditResultStatus::Failure,
-                            Some(agent_id),
-                            Some("download"),
-                            Some(parameter_object([
-                                ("limit_type", Value::String("concurrent".to_owned())),
-                                ("file_id", Value::String(format!("{file_id:08X}"))),
-                                ("file_path", Value::String(remote_path.clone())),
-                                ("max_concurrent", Value::Number(max_concurrent.into())),
-                                ("error", Value::String(error.to_string())),
-                            ])),
-                        ),
-                    )
-                    .await
-                    {
-                        warn!(
-                            agent_id = format_args!("{agent_id:08X}"),
-                            %audit_error,
-                            "failed to persist download.rejected audit entry"
-                        );
-                    }
                     events.broadcast(agent_response_event(
                         agent_id,
                         u32::from(DemonCommand::BeaconOutput),
@@ -265,32 +227,6 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                         max_download_bytes,
                         "download rejected: download size limit exceeded"
                     );
-                    if let Err(audit_error) = record_operator_action(
-                        database,
-                        "teamserver",
-                        "download.rejected",
-                        "agent",
-                        Some(format!("{agent_id:08X}")),
-                        audit_details(
-                            AuditResultStatus::Failure,
-                            Some(agent_id),
-                            Some("download"),
-                            Some(parameter_object([
-                                ("limit_type", Value::String(limit_type.to_owned())),
-                                ("file_id", Value::String(format!("{file_id:08X}"))),
-                                ("max_bytes", Value::Number(max_download_bytes.into())),
-                                ("error", Value::String(error.to_string())),
-                            ])),
-                        ),
-                    )
-                    .await
-                    {
-                        warn!(
-                            agent_id = format_args!("{agent_id:08X}"),
-                            %audit_error,
-                            "failed to persist download.rejected audit entry"
-                        );
-                    }
                     events.broadcast(agent_response_event(
                         agent_id,
                         u32::from(DemonCommand::BeaconOutput),

@@ -255,45 +255,6 @@ async fn operators_endpoint_includes_persisted_runtime_accounts_loaded_at_startu
     );
 }
 
-#[tokio::test]
-async fn operators_endpoint_includes_last_seen_from_persisted_session_activity() {
-    let database = Database::connect_in_memory().await.expect("database");
-    database
-        .audit_log()
-        .create(&crate::AuditLogEntry {
-            id: None,
-            actor: "Neo".to_owned(),
-            action: "operator.disconnect".to_owned(),
-            target_kind: "operator".to_owned(),
-            target_id: Some("Neo".to_owned()),
-            details: None,
-            occurred_at: "2026-03-11T00:00:00Z".to_owned(),
-        })
-        .await
-        .expect("session activity should persist");
-
-    let (app, _, _) = test_router_with_database(
-        database,
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
-    .await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/operators")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response).await;
-    assert_eq!(body[0]["last_seen"], "2026-03-11T00:00:00Z");
-}
-
 // ---- operator management RBAC tests ----
 
 #[tokio::test]
@@ -428,45 +389,6 @@ async fn delete_operator_returns_not_found_for_profile_configured_user() {
     assert_eq!(body["error"]["code"], "operator_not_found");
 }
 
-#[tokio::test]
-async fn delete_operator_creates_audit_record() {
-    let database = Database::connect_in_memory().await.expect("database");
-    let (app, _, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
-    .await;
-
-    create_runtime_operator(&app, "secret-admin", "audituser", "pass1234", "Analyst").await;
-
-    let _delete_resp = app
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/operators/audituser")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    let page = crate::query_audit_log(
-        &database,
-        &crate::AuditQuery {
-            action: Some("operator.delete".to_owned()),
-            ..crate::AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "one operator.delete audit record expected");
-    let record = &page.items[0];
-    assert_eq!(record.action, "operator.delete");
-    assert_eq!(record.result_status, crate::AuditResultStatus::Success);
-}
-
 // ---- PUT /operators/{username}/role tests ----
 
 #[tokio::test]
@@ -567,46 +489,6 @@ async fn update_operator_role_returns_bad_request_for_invalid_role() {
         "expected 400 or 422 for invalid role, got {}",
         response.status()
     );
-}
-
-#[tokio::test]
-async fn update_operator_role_creates_audit_record() {
-    let database = Database::connect_in_memory().await.expect("database");
-    let (app, _, _) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
-    .await;
-
-    create_runtime_operator(&app, "secret-admin", "auditrole", "pass1234", "Operator").await;
-
-    let _update_resp = app
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/operators/auditrole/role")
-                .header(API_KEY_HEADER, "secret-admin")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"role":"Admin"}"#))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    let page = crate::query_audit_log(
-        &database,
-        &crate::AuditQuery {
-            action: Some("operator.update_role".to_owned()),
-            ..crate::AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "one operator.update_role audit record expected");
-    let record = &page.items[0];
-    assert_eq!(record.action, "operator.update_role");
-    assert_eq!(record.result_status, crate::AuditResultStatus::Success);
 }
 
 // ── Active operators endpoint tests ─────────────────────────────────────────
@@ -932,93 +814,6 @@ async fn logout_operator_requires_api_key() {
         .expect("response");
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn logout_operator_creates_audit_record() {
-    let database = Database::connect_in_memory().await.expect("database");
-    let (app, _, auth) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
-    .await;
-
-    auth.authenticate_login(
-        Uuid::new_v4(),
-        &red_cell_common::operator::LoginInfo {
-            user: "Neo".to_owned(),
-            password: hash_password_sha3("password1234"),
-        },
-    )
-    .await;
-
-    let _resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/operators/Neo/logout")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    let page = crate::query_audit_log(
-        &database,
-        &crate::AuditQuery {
-            action: Some("operator.logout".to_owned()),
-            ..crate::AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "one operator.logout audit record expected");
-    let record = &page.items[0];
-    assert_eq!(record.action, "operator.logout");
-    assert_eq!(record.target_kind, "operator");
-    assert_eq!(record.target_id.as_deref(), Some("Neo"));
-    assert_eq!(record.result_status, crate::AuditResultStatus::Success);
-    let parameters = record.parameters.as_ref().expect("audit parameters");
-    assert_eq!(parameters["revoked_sessions"], 1);
-}
-
-#[tokio::test]
-async fn logout_operator_audit_records_failure_for_unknown_user() {
-    let database = Database::connect_in_memory().await.expect("database");
-    let (app, _, _auth) = test_router_with_database(
-        database.clone(),
-        Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)),
-    )
-    .await;
-
-    let _resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/operators/ghost/logout")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    let page = crate::query_audit_log(
-        &database,
-        &crate::AuditQuery {
-            action: Some("operator.logout".to_owned()),
-            ..crate::AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "failure audit record expected");
-    let record = &page.items[0];
-    assert_eq!(record.result_status, crate::AuditResultStatus::Failure);
-    assert_eq!(record.target_id.as_deref(), Some("ghost"));
 }
 
 // ── whoami ───────────────────────────────────────────────────────────────

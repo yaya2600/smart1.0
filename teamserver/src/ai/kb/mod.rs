@@ -42,10 +42,9 @@ pub use map::{
     render_repo_map,
 };
 pub use remote::{
-    REMOTE_AUDIT_ACTION_ENABLED, REMOTE_AUDIT_TARGET_KIND, REMOTE_INDEX_DEFAULT_ENABLED,
-    REMOTE_MAX_ENTRIES, REMOTE_NAMESPACE_PREFIX, REMOTE_SOURCE_KIND, RemoteEntry,
-    RemoteIndexConfig, RemoteScanPlan, parse_listing, path_depth, plan_remote_changes,
-    record_remote_index_enabled, remote_agent_id, remote_namespace,
+    REMOTE_INDEX_DEFAULT_ENABLED, REMOTE_MAX_ENTRIES, REMOTE_NAMESPACE_PREFIX, REMOTE_SOURCE_KIND,
+    RemoteEntry, RemoteIndexConfig, RemoteScanPlan, parse_listing, path_depth,
+    plan_remote_changes, remote_agent_id, remote_namespace,
 };
 pub use remote_store::{REMOTE_REVISION_INCOMPLETE, RemoteStoreSummary, store_remote_listing};
 pub use schema::{AppliedSchema, KNOWLEDGE_SCHEMA_VERSION, KnowledgeError};

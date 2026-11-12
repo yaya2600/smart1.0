@@ -7,7 +7,7 @@ use axum::extract::FromRef;
 use red_cell_common::config::Profile;
 
 use crate::{
-    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
+    AgentRegistry, ApiRuntime, AuthService, Database, EventBus,
     ListenerManager, LoginRateLimiter, MetricsHandle, OperatorConnectionManager,
     PayloadBuilderService, ShutdownController, SocketRelayManager, UploadSessionStore,
 };
@@ -37,8 +37,6 @@ pub struct TeamserverState {
     pub payload_builder: PayloadBuilderService,
     /// Pivot socket relay manager.
     pub sockets: SocketRelayManager,
-    /// Outbound audit webhook dispatcher.
-    pub webhooks: AuditWebhookNotifier,
     /// WebSocket login rate limiter.
     pub login_rate_limiter: LoginRateLimiter,
     /// Coordinated graceful-shutdown controller.
@@ -113,12 +111,6 @@ impl FromRef<TeamserverState> for AgentRegistry {
 impl FromRef<TeamserverState> for SocketRelayManager {
     fn from_ref(input: &TeamserverState) -> Self {
         input.sockets.clone()
-    }
-}
-
-impl FromRef<TeamserverState> for AuditWebhookNotifier {
-    fn from_ref(input: &TeamserverState) -> Self {
-        input.webhooks.clone()
     }
 }
 

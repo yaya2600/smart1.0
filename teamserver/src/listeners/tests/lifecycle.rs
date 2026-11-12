@@ -5,8 +5,8 @@ use super::super::{
     DEMON_INIT_WINDOW_DURATION, ECDH_REGISTRATION_WINDOW_DURATION, EcdhRegistrationRateLimiter,
     ListenerEventAction, MAX_DEMON_INIT_ATTEMPT_WINDOWS, MAX_DEMON_INIT_ATTEMPTS_PER_IP,
     MAX_ECDH_REGISTRATION_WINDOWS, MAX_ECDH_REGISTRATIONS_PER_IP, MAX_RECONNECT_PROBE_WINDOWS,
-    MAX_RECONNECT_PROBES_PER_AGENT, MAX_UNKNOWN_CALLBACK_PROBE_AUDITS_PER_SOURCE,
-    RECONNECT_PROBE_WINDOW_DURATION, UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOW_DURATION,
+    MAX_RECONNECT_PROBES_PER_AGENT, MAX_UNKNOWN_CALLBACK_PROBE_WARNINGS_PER_SOURCE,
+    RECONNECT_PROBE_WINDOW_DURATION, UNKNOWN_CALLBACK_PROBE_WARNING_WINDOW_DURATION,
     action_from_mark, is_past_kill_date, listener_error_event, listener_event_for_action,
     listener_removed_event, operator_protocol_name, spawn_managed_listener_task,
 };
@@ -184,10 +184,10 @@ async fn ecdh_registration_rate_limiter_evicts_oldest_when_at_capacity() {
 }
 
 #[tokio::test]
-async fn unknown_callback_probe_audit_limiter_blocks_after_threshold() {
-    let limiter = UnknownCallbackProbeAuditLimiter::new();
+async fn unknown_callback_probe_warning_limiter_blocks_after_threshold() {
+    let limiter = UnknownCallbackProbeWarningLimiter::new();
 
-    for _ in 0..MAX_UNKNOWN_CALLBACK_PROBE_AUDITS_PER_SOURCE {
+    for _ in 0..MAX_UNKNOWN_CALLBACK_PROBE_WARNINGS_PER_SOURCE {
         assert!(limiter.allow("edge-http", "127.0.0.1").await);
     }
 
@@ -196,8 +196,8 @@ async fn unknown_callback_probe_audit_limiter_blocks_after_threshold() {
 }
 
 #[tokio::test]
-async fn unknown_callback_probe_audit_limiter_prunes_expired_windows() {
-    let limiter = UnknownCallbackProbeAuditLimiter::new();
+async fn unknown_callback_probe_warning_limiter_prunes_expired_windows() {
+    let limiter = UnknownCallbackProbeWarningLimiter::new();
     let stale_source = format!("{}\0{}", "edge-http", "127.0.0.1");
 
     {
@@ -207,7 +207,7 @@ async fn unknown_callback_probe_audit_limiter_prunes_expired_windows() {
             crate::rate_limiter::AttemptWindow {
                 attempts: 1,
                 window_start: Instant::now()
-                    - UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOW_DURATION
+                    - UNKNOWN_CALLBACK_PROBE_WARNING_WINDOW_DURATION
                     - Duration::from_secs(1),
             },
         );

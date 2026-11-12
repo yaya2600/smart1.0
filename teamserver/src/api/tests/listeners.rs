@@ -71,7 +71,7 @@ async fn create_http_listener_preserves_doh_fields_on_get() {
 }
 
 #[tokio::test]
-async fn create_listener_rejects_duplicate_name_and_records_audit_failure() {
+async fn create_listener_rejects_duplicate_name() {
     let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
 
     let create_response = app
@@ -82,7 +82,6 @@ async fn create_listener_rejects_duplicate_name_and_records_audit_failure() {
     assert_eq!(create_response.status(), StatusCode::CREATED);
 
     let duplicate_response = app
-        .clone()
         .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
         .await
         .expect("response");
@@ -90,26 +89,6 @@ async fn create_listener_rejects_duplicate_name_and_records_audit_failure() {
     assert_eq!(duplicate_response.status(), StatusCode::CONFLICT);
     let body = read_json(duplicate_response).await;
     assert_eq!(body["error"]["code"], "listener_already_exists");
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.create")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let audit_body = read_json(audit_response).await;
-    let items = audit_body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.create audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.create");
-    assert_eq!(entry["target_kind"], "listener");
-    assert_eq!(entry["target_id"], "pivot");
-    assert_eq!(entry["result_status"], "failure");
 }
 
 #[tokio::test]
@@ -258,96 +237,6 @@ async fn update_listener_returns_not_found_for_missing() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
-async fn update_listener_records_audit_entry_on_success() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let _ = app
-        .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
-        .await
-        .expect("response");
-
-    let update_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
-                .header("content-type", "application/json")
-                .body(Body::from(http_listener_json_auto("pivot")))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(update_response.status(), StatusCode::OK);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.update")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.update audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.update");
-    assert_eq!(entry["target_kind"], "listener");
-    assert_eq!(entry["target_id"], "pivot");
-    assert_eq!(entry["result_status"], "success");
-}
-
-#[tokio::test]
-async fn update_listener_records_audit_entry_on_name_mismatch() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let _ = app
-        .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
-        .await
-        .expect("response");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
-                .header("content-type", "application/json")
-                .body(Body::from(http_listener_json_auto("wrong-name")))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.update")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.update audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.update");
-    assert_eq!(entry["result_status"], "failure");
-}
-
 // ── DELETE /listeners/{name} ────────────────────────────────────────
 
 #[tokio::test]
@@ -406,88 +295,6 @@ async fn delete_listener_returns_not_found_for_missing() {
         .expect("response");
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn delete_listener_records_audit_entry_on_success() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let _ = app
-        .clone()
-        .oneshot(create_listener_request(&http_listener_json_auto("pivot"), "secret-admin"))
-        .await
-        .expect("response");
-
-    let delete_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/listeners/pivot")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(delete_response.status(), StatusCode::NO_CONTENT);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.delete")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.delete audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.delete");
-    assert_eq!(entry["target_kind"], "listener");
-    assert_eq!(entry["target_id"], "pivot");
-    assert_eq!(entry["result_status"], "success");
-}
-
-#[tokio::test]
-async fn delete_listener_records_audit_entry_on_not_found() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/listeners/ghost")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.delete")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.delete audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.delete");
-    assert_eq!(entry["result_status"], "failure");
 }
 
 // ── PUT /listeners/{name}/start ─────────────────────────────────────
@@ -1133,185 +940,6 @@ async fn analyst_key_cannot_mark_listeners() {
 
 // ── Audit: start/stop record audit entries ────────────────────────
 
-#[tokio::test]
-async fn start_listener_records_audit_entry_on_success() {
-    let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let _ = app
-        .clone()
-        .oneshot(create_listener_request(&http_listener_json("audit-start", port), "secret-admin"))
-        .await
-        .expect("response");
-
-    let start_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/audit-start/start")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(start_response.status(), StatusCode::OK);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.start")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.start audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.start");
-    assert_eq!(entry["target_kind"], "listener");
-    assert_eq!(entry["target_id"], "audit-start");
-    assert_eq!(entry["result_status"], "success");
-}
-
-#[tokio::test]
-async fn stop_listener_records_audit_entry_on_success() {
-    let port = free_tcp_port();
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let _ = app
-        .clone()
-        .oneshot(create_listener_request(&http_listener_json("audit-stop", port), "secret-admin"))
-        .await
-        .expect("response");
-
-    let _ = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/audit-stop/start")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    let stop_response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/audit-stop/stop")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(stop_response.status(), StatusCode::OK);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.stop")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.stop audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.stop");
-    assert_eq!(entry["target_kind"], "listener");
-    assert_eq!(entry["target_id"], "audit-stop");
-    assert_eq!(entry["result_status"], "success");
-}
-
-#[tokio::test]
-async fn start_listener_records_audit_entry_on_not_found() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/ghost/start")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.start")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.start audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.start");
-    assert_eq!(entry["result_status"], "failure");
-}
-
-#[tokio::test]
-async fn stop_listener_records_audit_entry_on_not_found() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/listeners/ghost/stop")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=listener.stop")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one listener.stop audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "listener.stop");
-    assert_eq!(entry["result_status"], "failure");
-}
-
 // ── Analyst can GET a single listener ─────────────────────────────
 
 #[tokio::test]
@@ -1373,7 +1001,6 @@ async fn analyst_key_can_get_individual_listener() {
         listeners,
         payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: crate::LoginRateLimiter::new(),
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),

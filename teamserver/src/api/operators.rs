@@ -5,7 +5,6 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use thiserror::Error;
 use utoipa::ToSchema;
 
@@ -13,12 +12,9 @@ use red_cell_common::config::OperatorRole;
 
 use crate::app::TeamserverState;
 use crate::listeners::ListenerManagerError;
-use crate::{AuditResultStatus, AuthError, TeamserverError, audit_details, parameter_object};
+use crate::{AuthError, TeamserverError};
 
-use super::{
-    AdminApiAccess, ApiErrorBody, AuthMethod, ReadApiAccess, json_error_response,
-    record_audit_entry,
-};
+use super::{AdminApiAccess, ApiErrorBody, AuthMethod, ReadApiAccess, json_error_response};
 
 // ── Request / response DTOs ───────────────────────────────────────────────────
 
@@ -136,9 +132,6 @@ impl IntoResponse for OperatorApiError {
             Self::Auth(AuthError::ProfileOperator { .. }) => {
                 (StatusCode::NOT_FOUND, "operator_not_found")
             }
-            Self::Auth(AuthError::AuditLog(_)) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "operator_audit_unavailable")
-            }
             Self::Auth(_) | Self::Database(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "operator_api_error")
             }
@@ -160,7 +153,7 @@ impl IntoResponse for OperatorApiError {
         (status = 200, description = "List configured and runtime-created operators with presence state", body = [OperatorSummary]),
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
-        (status = 500, description = "Audit log unavailable for operator presence", body = ApiErrorBody),
+        (status = 500, description = "Operator inventory unavailable", body = ApiErrorBody),
         (status = 429, description = "Rate limit exceeded", body = ApiErrorBody)
     )
 )]
@@ -200,7 +193,7 @@ pub(super) async fn list_operators(
 )]
 pub(super) async fn create_operator(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
     Json(request): Json<CreateOperatorRequest>,
 ) -> Result<(StatusCode, Json<CreatedOperatorResponse>), OperatorApiError> {
     let username = request.username.trim().to_owned();
@@ -210,24 +203,6 @@ pub(super) async fn create_operator(
         .await
     {
         Ok(()) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "operator.create",
-                "operator",
-                Some(username.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    None,
-                    Some("create"),
-                    Some(parameter_object([
-                        ("username", Value::String(username.clone())),
-                        ("role", Value::String(format!("{:?}", request.role))),
-                    ])),
-                ),
-            )
-            .await;
 
             Ok((
                 StatusCode::CREATED,
@@ -235,25 +210,6 @@ pub(super) async fn create_operator(
             ))
         }
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "operator.create",
-                "operator",
-                Some(username.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("create"),
-                    Some(parameter_object([
-                        ("username", Value::String(username)),
-                        ("role", Value::String(format!("{:?}", request.role))),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             Err(error.into())
         }
     }
@@ -278,48 +234,15 @@ pub(super) async fn create_operator(
 )]
 pub(super) async fn delete_operator(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
     Path(username): Path<String>,
 ) -> Result<StatusCode, OperatorApiError> {
     match state.auth.delete_operator(&username).await {
         Ok(()) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "operator.delete",
-                "operator",
-                Some(username.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([("username", Value::String(username))])),
-                ),
-            )
-            .await;
 
             Ok(StatusCode::NO_CONTENT)
         }
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "operator.delete",
-                "operator",
-                Some(username.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([
-                        ("username", Value::String(username)),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             Err(error.into())
         }
     }
@@ -341,36 +264,18 @@ pub(super) async fn delete_operator(
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
         (status = 404, description = "Operator not found or profile-configured", body = ApiErrorBody),
-        (status = 500, description = "Audit log unavailable for operator presence", body = ApiErrorBody),
+        (status = 500, description = "Operator inventory unavailable", body = ApiErrorBody),
         (status = 429, description = "Rate limit exceeded", body = ApiErrorBody)
     )
 )]
 pub(super) async fn update_operator_role(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
     Path(username): Path<String>,
     Json(request): Json<UpdateOperatorRoleRequest>,
 ) -> Result<Json<OperatorSummary>, OperatorApiError> {
     match state.auth.update_operator_role(&username, request.role).await {
         Ok(()) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "operator.update_role",
-                "operator",
-                Some(username.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    None,
-                    Some("update_role"),
-                    Some(parameter_object([
-                        ("username", Value::String(username.clone())),
-                        ("role", Value::String(format!("{:?}", request.role))),
-                    ])),
-                ),
-            )
-            .await;
 
             // Fetch updated presence info for the response.
             let operators = state.auth.operator_inventory().await?;
@@ -393,25 +298,6 @@ pub(super) async fn update_operator_role(
             Ok(Json(summary))
         }
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "operator.update_role",
-                "operator",
-                Some(username.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("update_role"),
-                    Some(parameter_object([
-                        ("username", Value::String(username)),
-                        ("role", Value::String(format!("{:?}", request.role))),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             Err(error.into())
         }
     }
@@ -491,55 +377,15 @@ pub(super) async fn active_operators(
 )]
 pub(super) async fn logout_operator(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
     Path(username): Path<String>,
 ) -> Result<Json<OperatorLogoutResponse>, OperatorApiError> {
     if !state.auth.is_operator_configured(&username).await {
-        record_audit_entry(
-            &state.database,
-            &state.webhooks,
-            &identity.key_id,
-            "operator.logout",
-            "operator",
-            Some(username.clone()),
-            audit_details(
-                AuditResultStatus::Failure,
-                None,
-                Some("logout"),
-                Some(parameter_object([
-                    ("username", Value::String(username.clone())),
-                    ("error", Value::String("operator_not_found".to_owned())),
-                ])),
-            ),
-        )
-        .await;
         return Err(OperatorApiError::Auth(AuthError::OperatorNotFound { username }));
     }
 
     let revoked = state.auth.revoke_sessions_for_username(&username).await;
-    let revoked_connection_ids: Vec<Value> =
-        revoked.iter().map(|session| Value::String(session.connection_id.to_string())).collect();
     let revoked_count = revoked.len();
-
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "operator.logout",
-        "operator",
-        Some(username.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("logout"),
-            Some(parameter_object([
-                ("username", Value::String(username.clone())),
-                ("revoked_sessions", Value::Number(serde_json::Number::from(revoked_count))),
-                ("connection_ids", Value::Array(revoked_connection_ids)),
-            ])),
-        ),
-    )
-    .await;
 
     Ok(Json(OperatorLogoutResponse { username, revoked_sessions: revoked_count }))
 }
@@ -557,7 +403,7 @@ pub(super) async fn get_operator_agent_groups(
 
 pub(super) async fn set_operator_agent_groups(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
     Path(username): Path<String>,
     Json(request): Json<SetOperatorGroupAccessRequest>,
 ) -> Result<Json<OperatorGroupAccessResponse>, OperatorApiError> {
@@ -566,27 +412,6 @@ pub(super) async fn set_operator_agent_groups(
         .agent_groups()
         .set_operator_allowed_groups(&username, &request.allowed_groups)
         .await?;
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "operator.set_agent_groups",
-        "operator",
-        Some(username.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("set_agent_groups"),
-            Some(parameter_object([
-                ("username", Value::String(username.clone())),
-                (
-                    "allowed_groups",
-                    serde_json::to_value(&request.allowed_groups).unwrap_or(Value::Null),
-                ),
-            ])),
-        ),
-    )
-    .await;
     Ok(Json(OperatorGroupAccessResponse { username, allowed_groups: request.allowed_groups }))
 }
 
@@ -603,7 +428,7 @@ pub(super) async fn get_listener_access(
 
 pub(super) async fn set_listener_access(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
     Path(name): Path<String>,
     Json(request): Json<SetListenerAccessRequest>,
 ) -> Result<Json<ListenerAccessResponse>, ListenerManagerError> {
@@ -612,27 +437,6 @@ pub(super) async fn set_listener_access(
         .listener_access()
         .set_allowed_operators(&name, &request.allowed_operators)
         .await?;
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "listener.set_access",
-        "listener",
-        Some(name.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("set_access"),
-            Some(parameter_object([
-                ("listener_name", Value::String(name.clone())),
-                (
-                    "allowed_operators",
-                    serde_json::to_value(&request.allowed_operators).unwrap_or(Value::Null),
-                ),
-            ])),
-        ),
-    )
-    .await;
     Ok(Json(ListenerAccessResponse {
         listener_name: name,
         allowed_operators: request.allowed_operators,

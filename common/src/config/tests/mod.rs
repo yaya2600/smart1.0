@@ -80,28 +80,6 @@ const HTTP_PROFILE: &str = r#"
         Demon {}
     "#;
 
-const WEBHOOK_PROFILE: &str = r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "Neo" {
-            Password = "password1234"
-          }
-        }
-
-        Demon {}
-
-        WebHook {
-          Discord {
-            Url = "https://discord.com/api/webhooks/000000000000000000/test-token"
-            User = "Havoc"
-          }
-        }
-    "#;
-
 const HAVOC_DATA_PROFILE: &str = r#"
         Teamserver {
           Host = "0.0.0.0"

@@ -14,7 +14,6 @@ use super::{
     TestState, chat_message, login, login_message, read_operator_message, read_operator_snapshot,
     spawn_server, wait_for_connection_count,
 };
-use crate::{AuditQuery, AuditResultStatus, query_audit_log};
 
 // ── connection / idle / oversized ────────────────────────────────────────────
 
@@ -220,41 +219,6 @@ async fn websocket_broadcasts_chat_messages_to_other_operators() {
     server.abort();
 }
 
-#[tokio::test]
-async fn websocket_chat_messages_are_persisted_as_session_activity() {
-    let state = TestState::new().await;
-    let (mut sender, server) = spawn_server(state.clone()).await;
-
-    login(&mut sender, "operator", "password1234").await;
-    sender.send_text(chat_message("operator", "hello team")).await;
-    let _broadcast = read_operator_message(&mut sender).await;
-
-    let page = query_audit_log(
-        &state.database,
-        &AuditQuery {
-            action: Some("operator.chat".to_owned()),
-            actor: Some("operator".to_owned()),
-            ..AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1);
-    assert_eq!(page.items[0].action, "operator.chat");
-    assert_eq!(
-        page.items[0]
-            .parameters
-            .as_ref()
-            .and_then(|parameters| parameters.get("message"))
-            .and_then(Value::as_str),
-        Some("hello team")
-    );
-
-    sender.close().await;
-    server.abort();
-}
-
 // ── disconnect kind ───────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -264,118 +228,10 @@ async fn disconnect_kind_as_str_returns_stable_labels() {
     assert_eq!(super::super::DisconnectKind::ServerShutdown.as_str(), "server_shutdown");
 }
 
-#[tokio::test]
-async fn clean_disconnect_audit_includes_kind_field() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let connections = state.connections.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    // Send a clean close frame.
-    socket.close().await;
-    wait_for_connection_count(&connections, 0).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery {
-            action: Some("operator.disconnect".to_owned()),
-            actor: Some("operator".to_owned()),
-            ..AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "exactly one disconnect record expected");
-    let record = &page.items[0];
-    assert_eq!(record.action, "operator.disconnect");
-    let kind = record.parameters.as_ref().and_then(|p| p.get("kind")).and_then(|v| v.as_str());
-    assert_eq!(kind, Some("clean_close"), "clean socket close should record kind=clean_close");
-
-    server.abort();
-}
-
-#[tokio::test]
-async fn server_shutdown_disconnect_audit_includes_kind_field() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let connections = state.connections.clone();
-    let shutdown = state.shutdown.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "operator", "password1234").await;
-
-    shutdown.initiate();
-
-    // Drain the shutdown notice and close frame.
-    let _shutdown_msg = read_operator_message(&mut socket).await;
-    wait_for_connection_count(&connections, 0).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery {
-            action: Some("operator.disconnect".to_owned()),
-            actor: Some("operator".to_owned()),
-            ..AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "exactly one disconnect record expected");
-    let kind =
-        page.items[0].parameters.as_ref().and_then(|p| p.get("kind")).and_then(|v| v.as_str());
-    assert_eq!(
-        kind,
-        Some("server_shutdown"),
-        "server-initiated close should record kind=server_shutdown"
-    );
-
-    server.abort();
-}
-
 // ── session timeout ───────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn session_timeout_audit_recorded_for_idle_unauthenticated_connection() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let connections = state.connections.clone();
-    let (socket, server) = spawn_server(state).await;
-
-    // Drop the socket without sending any frames — the server will time out.
-    drop(socket);
-    wait_for_connection_count(&connections, 0).await;
-
-    // The timeout test uses AUTHENTICATION_FRAME_TIMEOUT + margin in the
-    // existing test. Here we just wait briefly since the TCP drop is immediate.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    // The server records session_timeout only on the timer path. A clean drop
-    // before receiving data hits the "closed before authentication" arm, not the
-    // timeout arm. So verify zero records for session_timeout here; the timeout
-    // path is tested via the existing idle-connection test.
-    let page = query_audit_log(
-        &database,
-        &AuditQuery {
-            action: Some("operator.session_timeout".to_owned()),
-            ..AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    // Dropping the socket closes it immediately (Ok(None) path), so no timeout
-    // audit is expected.
-    assert_eq!(page.total, 0, "early close should not produce a session_timeout record");
-
-    server.abort();
-}
-
-#[tokio::test]
-async fn authenticated_session_expires_after_idle_timeout_and_is_audited() {
+async fn authenticated_session_expires_after_idle_timeout() {
     use crate::SessionPolicy;
 
     // Drive both TTL and idle timeout short enough that a single post-login
@@ -386,7 +242,6 @@ async fn authenticated_session_expires_after_idle_timeout_and_is_audited() {
         idle_timeout: Some(Duration::from_millis(200)),
     })
     .await;
-    let database = state.database.clone();
     let connections = state.connections.clone();
     let (mut socket, server) = spawn_server(state).await;
 
@@ -413,34 +268,11 @@ async fn authenticated_session_expires_after_idle_timeout_and_is_audited() {
 
     wait_for_connection_count(&connections, 0).await;
 
-    let page = query_audit_log(
-        &database,
-        &AuditQuery {
-            action: Some("operator.session_timeout".to_owned()),
-            actor: Some("operator".to_owned()),
-            ..AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "expected one session_timeout audit record");
-    let record = &page.items[0];
-    assert_eq!(record.action, "operator.session_timeout");
-    assert_eq!(record.actor, "operator");
-    assert_eq!(record.result_status, AuditResultStatus::Failure);
-    let reason = record.parameters.as_ref().and_then(|p| p.get("reason")).and_then(|v| v.as_str());
-    assert_eq!(
-        reason,
-        Some("idle_timeout"),
-        "session_timeout audit should record reason=idle_timeout, got {reason:?}"
-    );
-
     server.abort();
 }
 
 #[tokio::test]
-async fn authenticated_session_expires_after_absolute_ttl_and_is_audited() {
+async fn authenticated_session_expires_after_absolute_ttl() {
     use crate::SessionPolicy;
 
     // Short TTL; leave idle generous so the expiry is unambiguously from TTL.
@@ -449,7 +281,6 @@ async fn authenticated_session_expires_after_absolute_ttl_and_is_audited() {
         idle_timeout: Some(Duration::from_secs(600)),
     })
     .await;
-    let database = state.database.clone();
     let connections = state.connections.clone();
     let (mut socket, server) = spawn_server(state).await;
 
@@ -472,22 +303,6 @@ async fn authenticated_session_expires_after_absolute_ttl_and_is_audited() {
 
     wait_for_connection_count(&connections, 0).await;
 
-    let page = query_audit_log(
-        &database,
-        &AuditQuery {
-            action: Some("operator.session_timeout".to_owned()),
-            actor: Some("operator".to_owned()),
-            ..AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert_eq!(page.total, 1, "expected one session_timeout audit record");
-    let reason =
-        page.items[0].parameters.as_ref().and_then(|p| p.get("reason")).and_then(|v| v.as_str());
-    assert_eq!(reason, Some("ttl_exceeded"));
-
     server.abort();
 }
 
@@ -503,7 +318,6 @@ async fn authenticated_session_within_idle_window_is_not_expired() {
         idle_timeout: Some(Duration::from_secs(3600)),
     })
     .await;
-    let database = state.database.clone();
     let (mut socket, server) = spawn_server(state).await;
 
     login(&mut socket, "operator", "password1234").await;
@@ -516,18 +330,6 @@ async fn authenticated_session_within_idle_window_is_not_expired() {
         matches!(response, OperatorMessage::ChatMessage(_)),
         "chat should echo for live session, got {response:?}"
     );
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery {
-            action: Some("operator.session_timeout".to_owned()),
-            actor: Some("operator".to_owned()),
-            ..AuditQuery::default()
-        },
-    )
-    .await
-    .expect("audit query should succeed");
-    assert_eq!(page.total, 0, "live session must not trigger session_timeout audit");
 
     socket.close().await;
     server.abort();

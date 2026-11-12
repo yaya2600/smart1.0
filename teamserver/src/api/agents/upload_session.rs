@@ -15,14 +15,9 @@ use utoipa::ToSchema;
 use crate::app::TeamserverState;
 use crate::database::{TransferRecord, TransferStatus};
 use crate::websocket::upload_session::{UploadSessionView, spawn_upload_pump};
-use crate::{
-    AuditResultStatus, audit_details, authorize_agent_group_access, authorize_listener_access,
-    parameter_object,
-};
+use crate::{authorize_agent_group_access, authorize_listener_access};
 
-use super::super::{
-    TaskAgentApiAccess, next_task_id, now_rfc3339, parse_api_agent_id, record_audit_entry,
-};
+use super::super::{TaskAgentApiAccess, next_task_id, now_rfc3339, parse_api_agent_id};
 use super::AgentApiError;
 
 /// `POST /agents/{id}/upload/init` 请求体。
@@ -190,25 +185,6 @@ pub(crate) async fn upload_init(
     let transfer_id = state.database.transfers().create(&record).await?;
     state.upload_sessions.set_transfer_id(&view.upload_id, Some(transfer_id)).await?;
 
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "agent.upload.init",
-        "agent",
-        Some(format!("{agent_id:08X}")),
-        audit_details(
-            AuditResultStatus::Success,
-            Some(agent_id),
-            Some("upload"),
-            Some(parameter_object([
-                ("upload_id", serde_json::Value::String(view.upload_id.clone())),
-                ("remote_path", serde_json::Value::String(body.remote_path)),
-                ("size_bytes", serde_json::Value::from(body.size_bytes)),
-            ])),
-        ),
-    )
-    .await;
 
     Ok(Json(UploadInitResponse {
         upload_id: view.upload_id,
@@ -308,25 +284,6 @@ pub(crate) async fn upload_commit(
     // 后台泵异步入队；HTTP 立即返回 202，避免大文件把请求拖到超时。
     spawn_upload_pump(state.clone(), upload_id.clone());
 
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "agent.upload.commit",
-        "agent",
-        Some(format!("{agent_id:08X}")),
-        audit_details(
-            AuditResultStatus::Success,
-            Some(agent_id),
-            Some("upload"),
-            Some(parameter_object([
-                ("upload_id", serde_json::Value::String(upload_id.clone())),
-                ("task_id", serde_json::Value::String(task_id.clone())),
-                ("size_bytes", serde_json::Value::from(view.total_size)),
-            ])),
-        ),
-    )
-    .await;
 
     Ok((
         StatusCode::ACCEPTED,

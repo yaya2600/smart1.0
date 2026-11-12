@@ -13,7 +13,7 @@ use red_cell_common::crypto::hash_password_sha3;
 use red_cell_common::operator::OperatorMessage;
 use thiserror::Error;
 use tokio::sync::RwLock;
-use tracing::{instrument, warn};
+use tracing::instrument;
 use uuid::Uuid;
 
 use crate::{Database, OperatorRepository, PersistedOperator, TeamserverError};
@@ -69,9 +69,6 @@ pub enum AuthError {
     /// Runtime operator persistence failed.
     #[error(transparent)]
     Persistence(#[from] TeamserverError),
-    /// Audit log query failed while loading operator presence metadata.
-    #[error(transparent)]
-    AuditLog(TeamserverError),
 }
 
 impl PartialEq for AuthError {
@@ -96,7 +93,6 @@ impl PartialEq for AuthError {
             (Self::Persistence(left), Self::Persistence(right)) => {
                 left.to_string() == right.to_string()
             }
-            (Self::AuditLog(left), Self::AuditLog(right)) => left.to_string() == right.to_string(),
             _ => false,
         }
     }
@@ -155,7 +151,6 @@ pub struct AuthService {
     dummy_password_verifier: String,
     sessions: Arc<RwLock<SessionRegistry>>,
     runtime_operators: Option<OperatorRepository>,
-    audit_log: Option<crate::AuditLogRepository>,
     session_policy: SessionPolicy,
 }
 
@@ -181,7 +176,6 @@ impl AuthService {
             dummy_password_verifier: generate_dummy_verifier()?,
             sessions: Arc::new(RwLock::new(SessionRegistry::default())),
             runtime_operators: None,
-            audit_log: None,
             session_policy: session_policy_from_operators(&profile.operators),
         })
     }
@@ -196,7 +190,6 @@ impl AuthService {
             dummy_password_verifier: generate_dummy_verifier()?,
             sessions: Arc::new(RwLock::new(SessionRegistry::default())),
             runtime_operators: Some(database.operators()),
-            audit_log: Some(database.audit_log()),
             session_policy: session_policy_from_operators(&profile.operators),
         };
 
@@ -410,42 +403,22 @@ impl AuthService {
 
     /// Return all configured and runtime-created operators with current presence state.
     ///
-    /// When an audit log repository is configured (`from_profile_with_database`), a failure
-    /// to query last-activity timestamps is returned as [`AuthError::AuditLog`] so callers do
-    /// not silently return empty `last_seen` values while the backing store is broken.
+    /// Presence comes from the live session registry only; `last_seen` stays empty
+    /// because the audit store has been removed from the codebase.
     pub async fn operator_inventory(&self) -> Result<Vec<OperatorPresence>, AuthError> {
         let credentials = self.credentials.read().await.clone();
         let sessions = self.sessions.read().await.list();
-        let last_seen = match &self.audit_log {
-            Some(audit_log) => audit_log
-                .latest_timestamps_by_actor_for_actions(&[
-                    "operator.connect",
-                    "operator.disconnect",
-                    "operator.chat",
-                ])
-                .await
-                .inspect_err(|err| {
-                    warn!(
-                        error = %err,
-                        "operator_inventory: audit log query failed; last_seen cannot be trusted"
-                    );
-                })
-                .map_err(AuthError::AuditLog)?,
-            None => BTreeMap::new(),
-        };
         let mut operators = credentials
             .into_iter()
             .map(|(username, account)| {
-                let last_seen = last_seen.get(&username).cloned();
                 (
                     username.clone(),
-                    OperatorPresence { username, role: account.role, online: false, last_seen },
+                    OperatorPresence { username, role: account.role, online: false, last_seen: None },
                 )
             })
             .collect::<BTreeMap<_, _>>();
 
         for session in sessions {
-            let session_last_seen = last_seen.get(&session.username).cloned();
             operators
                 .entry(session.username.clone())
                 .and_modify(|operator| operator.online = true)
@@ -453,7 +426,7 @@ impl AuthService {
                     username: session.username,
                     role: session.role,
                     online: true,
-                    last_seen: session_last_seen,
+                    last_seen: None,
                 });
         }
 
@@ -526,9 +499,8 @@ impl AuthService {
 
     /// Revoke every authenticated session belonging to `username`.
     ///
-    /// Returns the sessions that were removed from the registry so the caller
-    /// can record an audit entry describing which tokens/connections were
-    /// invalidated. The underlying WebSocket is not closed synchronously; the
+    /// Returns the sessions that were removed from the registry. The
+    /// underlying WebSocket is not closed synchronously; the
     /// operator session loop detects the revocation via
     /// [`SessionActivity::NotFound`] on the next authenticated frame and
     /// terminates the connection.

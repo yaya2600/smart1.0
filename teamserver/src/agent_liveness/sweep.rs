@@ -4,11 +4,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
-use crate::{
-    AgentRegistry, AuditResultStatus, Database, EventBus,SocketRelayManager,
-    TeamserverError, agent_events::agent_mark_event, audit_details, parameter_object,
-    record_operator_action,
-};
+use crate::{AgentRegistry, EventBus, SocketRelayManager, TeamserverError, agent_events::agent_mark_event};
 
 use super::config::{AgentLivenessConfig, StaleAgent};
 
@@ -16,7 +12,6 @@ pub(super) async fn sweep_dead_agents_at(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    database: &Database,
     config: AgentLivenessConfig,
     now: OffsetDateTime,
 ) -> Result<Vec<u32>, TeamserverError> {
@@ -24,7 +19,7 @@ pub(super) async fn sweep_dead_agents_at(
     let mut dead_agent_ids = Vec::new();
 
     for stale_agent in stale_agents {
-        if mark_stale_agent_if_unchanged(registry, events, database, &stale_agent).await? {
+        if mark_stale_agent_if_unchanged(registry, events, &stale_agent).await? {
             dead_agent_ids.push(stale_agent.agent_id);
         }
     }
@@ -40,7 +35,6 @@ pub(super) async fn sweep_dead_agents_at(
 pub(super) async fn mark_stale_agent_if_unchanged(
     registry: &AgentRegistry,
     events: &EventBus,
-    database: &Database,
     stale_agent: &StaleAgent,
 ) -> Result<bool, TeamserverError> {
     let Some(current) = registry.get(stale_agent.agent_id).await else {
@@ -60,32 +54,6 @@ pub(super) async fn mark_stale_agent_if_unchanged(
 
     if let Some(agent) = registry.get(stale_agent.agent_id).await {
         events.broadcast(agent_mark_event(&agent));
-
-        // Write the audit entry inline so that SQLite write serialisation
-        // provides natural backpressure.  A previous version spawned a detached
-        // task per dead-agent event, which allowed unbounded task accumulation
-        // (same class of bug as red-cell-c2-3abpv in checkin.rs).
-        let agent_id = stale_agent.agent_id;
-        if let Err(error) = record_operator_action(
-            database,
-            "teamserver",
-            "agent.dead",
-            "agent",
-            Some(format!("{agent_id:08X}")),
-            audit_details(
-                AuditResultStatus::Success,
-                Some(agent_id),
-                Some("dead"),
-                Some(parameter_object([
-                    ("reason", serde_json::Value::String(reason)),
-                    ("external_ip", serde_json::Value::String(agent.external_ip.clone())),
-                ])),
-            ),
-        )
-        .await
-        {
-            warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to persist agent.dead audit entry");
-        }
     }
 
 

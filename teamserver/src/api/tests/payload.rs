@@ -1,19 +1,14 @@
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
-use serde_json::Value;
 use tower::ServiceExt;
 
-use red_cell_common::config::{OperatorRole, Profile};
+use red_cell_common::config::OperatorRole;
 
-use crate::api::api_routes;
-use crate::api::auth::{API_KEY_HEADER, ApiRuntime};
+use crate::Database;
+use crate::api::auth::API_KEY_HEADER;
 use crate::api::payload::{
     cli_format_to_havoc, normalize_agent_type, validate_agent_format_combination,
-};
-use crate::{
-    AgentRegistry, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager,
-    SocketRelayManager,
 };
 
 use super::helpers::*;
@@ -59,113 +54,6 @@ async fn flush_payload_cache_requires_admin_role() {
         .expect("response");
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn get_webhook_stats_returns_null_discord_when_not_configured() {
-    let app = test_router(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin))).await;
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/webhooks/stats")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response).await;
-    assert_eq!(body["discord"], Value::Null);
-}
-
-#[tokio::test]
-async fn get_webhook_stats_returns_discord_failures_when_configured() {
-    let profile = Profile::parse(
-        r#"
-        Teamserver {
-          Host = "127.0.0.1"
-          Port = 40056
-        }
-
-        Operators {
-          user "Neo" {
-            Password = "password1234"
-          }
-        }
-
-        Api {
-          RateLimitPerMinute = 60
-          key "rest-admin" {
-            Value = "secret-admin"
-            Role = "Admin"
-          }
-        }
-
-        WebHook {
-          Discord {
-            Url = "http://127.0.0.1:19999/discord-stub"
-          }
-        }
-
-        Demon {}
-        "#,
-    )
-    .expect("profile");
-
-    let database = crate::Database::connect_in_memory().await.expect("database");
-    let agent_registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(agent_registry.clone(), events.clone());
-    let listeners = ListenerManager::new(
-        database.clone(),
-        agent_registry.clone(),
-        events.clone(),
-        sockets.clone(),
-    )
-    .with_demon_allow_legacy_ctr(true);
-    let api = ApiRuntime::from_profile(&profile).expect("rng should work in tests");
-    let auth = AuthService::from_profile(&profile).expect("auth service should initialize");
-
-    let app = api_routes(api.clone()).with_state(crate::TeamserverState {
-        profile: profile.clone(),
-        profile_path: "test.yaotl".to_owned(),
-        database,
-        auth,
-        api,
-        events,
-        connections: OperatorConnectionManager::new(),
-        agent_registry,
-        listeners,
-        payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
-        sockets,
-        webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-        login_rate_limiter: crate::LoginRateLimiter::new(),
-        shutdown: crate::ShutdownController::new(),
-        started_at: std::time::Instant::now(),
-        metrics: crate::metrics::standalone_metrics_handle(),
-        corpus_dir: None,
-        upload_sessions: crate::UploadSessionStore::new(),
-        session_ws_max_message_size: None,
-    });
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/webhooks/stats")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response).await;
-    assert!(body["discord"].is_object(), "discord field should be present when configured");
-    assert_eq!(body["discord"]["failures"], 0u64);
 }
 
 // ── GET /payloads ───────────────────────────────────────────────────
@@ -1956,57 +1844,4 @@ async fn analyst_cannot_export_build_script() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn build_script_audit_records_keys_but_not_secret_values() {
-    // 默认 test_profile 没有初始化密钥；这里显式注入一个可识别值，
-    // 用来证明审计只落键名，不落密钥本体和回连地址。
-    let secret = "audit-leak-canary-0123456789";
-    let mut profile = test_profile(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)));
-    profile.demon.init_secret = Some(zeroize::Zeroizing::new(secret.to_owned()));
-    let database = Database::connect_in_memory().await.expect("database");
-    let app = build_router_from_profile(profile, database).await;
-
-    let listener = "script-audit";
-    create_import_listener(&app, listener).await;
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!("/payloads/build-script?listener={listener}"))
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let script = read_script_text(response).await;
-    assert!(script.contains("export PHANTOM_INIT_SECRET="));
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=payload.build_script&limit=1")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("audit response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response).await;
-    let parameters = &body["items"][0]["parameters"];
-    let keys = parameters["env_keys"].as_array().expect("env_keys array");
-    assert!(keys.iter().any(|value| value == "PHANTOM_INIT_SECRET"));
-    assert!(keys.iter().any(|value| value == "PHANTOM_CALLBACK_URL"));
-
-    let serialized = body.to_string();
-    assert!(!serialized.contains(secret), "audit log must not contain the init secret");
-    assert!(
-        !serialized.contains("http://127.0.0.1"),
-        "audit log must not contain environment values"
-    );
 }

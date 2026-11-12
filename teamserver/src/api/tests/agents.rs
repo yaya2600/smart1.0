@@ -234,7 +234,7 @@ async fn queue_agent_task_returns_429_when_queue_is_full() {
 }
 
 #[tokio::test]
-async fn queue_agent_task_queue_full_audit_records_failure() {
+async fn queue_agent_task_queue_full_returns_too_many_requests() {
     let database = Database::connect_in_memory().await.expect("database");
     let (app, registry, _) = test_router_with_database(
         database.clone(),
@@ -267,69 +267,6 @@ async fn queue_agent_task_queue_full_audit_records_failure() {
         .expect("response");
 
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    // Verify the audit trail recorded a failure entry.
-    let audit_page = crate::audit::query_audit_log(
-        &database,
-        &crate::AuditQuery {
-            action: Some("agent.task".to_owned()),
-            agent_id: Some("DEADBEEF".to_owned()),
-            limit: Some(10),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("audit query");
-    assert!(!audit_page.items.is_empty(), "audit should have at least one entry");
-    let last = &audit_page.items[0];
-    assert_eq!(
-        last.result_status,
-        crate::AuditResultStatus::Failure,
-        "audit entry must record failure for QueueFull"
-    );
-}
-
-#[tokio::test]
-async fn audit_endpoint_returns_filtered_paginated_results() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
-            .await;
-    registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/agents/DEADBEEF/task")
-                .method("POST")
-                .header(API_KEY_HEADER, "secret-admin")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"TaskID":"2A","CommandLine":"checkin","DemonID":"DEADBEEF","CommandID":"100"}"#,
-                ))
-                .expect("request"),
-        )
-        .await;
-    assert!(response.is_ok());
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=agent.task&agent_id=DEADBEEF&limit=1")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = read_json(response).await;
-    assert_eq!(body["total"], 1);
-    assert_eq!(body["limit"], 1);
-    assert_eq!(body["items"][0]["action"], "agent.task");
-    assert_eq!(body["items"][0]["agent_id"], "DEADBEEF");
-    assert_eq!(body["items"][0]["result_status"], "success");
 }
 
 #[tokio::test]
@@ -382,88 +319,6 @@ async fn delete_agent_returns_not_found_for_unknown_agent() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let body = read_json(response).await;
     assert_eq!(body["error"]["code"], "agent_not_found");
-}
-
-#[tokio::test]
-async fn kill_agent_records_audit_entry_on_success() {
-    let (app, registry, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
-            .await;
-    registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/agents/DEADBEEF")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=agent.task&agent_id=DEADBEEF&limit=10")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one agent.task audit entry");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "agent.task");
-    assert_eq!(entry["agent_id"], "DEADBEEF");
-    assert_eq!(entry["result_status"], "success");
-    assert_eq!(entry["command"], "kill");
-}
-
-#[tokio::test]
-async fn kill_agent_records_audit_entry_on_failure() {
-    let (app, _, _) =
-        test_router_with_registry(Some((60, "rest-admin", "secret-admin", OperatorRole::Admin)))
-            .await;
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/agents/DEADBEEF")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-
-    let audit_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/audit?action=agent.task&agent_id=DEADBEEF&limit=10")
-                .header(API_KEY_HEADER, "secret-admin")
-                .body(Body::empty())
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(audit_response.status(), StatusCode::OK);
-    let body = read_json(audit_response).await;
-    let items = body["items"].as_array().expect("items array");
-    assert!(!items.is_empty(), "expected at least one agent.task audit entry for failure");
-    let entry = &items[0];
-    assert_eq!(entry["action"], "agent.task");
-    assert_eq!(entry["agent_id"], "DEADBEEF");
-    assert_eq!(entry["result_status"], "failure");
 }
 
 #[tokio::test]

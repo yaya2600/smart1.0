@@ -117,7 +117,6 @@ async fn agent_marked_dead_after_liveness_timeout_expires() -> Result<(), Box<dy
         server.agent_registry.clone(),
         server.sockets.clone(),
         server.events.clone(),
-        server.database.clone(),
         &server.profile,
     );
 
@@ -154,8 +153,8 @@ async fn agent_marked_dead_after_liveness_timeout_expires() -> Result<(), Box<dy
         stored.reason
     );
 
-    // The sweep writes audit entries inline before pruning sockets, so we
-    // must let the sweep task finish after it broadcasts the agent event.
+    // The sweep broadcasts the agent event after pruning sockets, so we must
+    // let the sweep task finish before asserting on relay state.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     // --- Verify SOCKS relay cleanup ---
@@ -267,7 +266,6 @@ async fn active_agent_survives_liveness_sweep_that_kills_stale_peer()
         server.agent_registry.clone(),
         server.sockets.clone(),
         server.events.clone(),
-        server.database.clone(),
         &server.profile,
     );
 

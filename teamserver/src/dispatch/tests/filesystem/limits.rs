@@ -61,12 +61,6 @@ async fn builtin_beacon_file_callbacks_surface_over_limit_as_error_event()
     let msg = error_message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
     assert!(msg.contains("limit exceeded"), "error message should mention limit exceeded: {msg}");
 
-    // Audit log must have a download.rejected entry.
-    let audit_rows = database.audit_log().list().await?;
-    assert!(
-        audit_rows.iter().any(|r| r.action == "download.rejected"),
-        "audit log must contain a download.rejected entry"
-    );
 
     // No loot must have been persisted.
     assert!(database.loot().list_for_agent(0xABCD_EF41).await?.is_empty());
@@ -150,12 +144,6 @@ async fn builtin_filesystem_download_handler_surfaces_concurrent_limit_as_error_
     let msg = error_message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
     assert!(msg.contains("limit exceeded"), "error message should mention limit exceeded: {msg}");
 
-    // Audit log must contain a download.rejected entry.
-    let audit_rows = database.audit_log().list().await?;
-    assert!(
-        audit_rows.iter().any(|r| r.action == "download.rejected"),
-        "audit log must contain a download.rejected entry"
-    );
 
     // No loot persisted (neither download completed).
     assert!(database.loot().list_for_agent(0xABCD_EF70).await?.is_empty());
@@ -230,12 +218,6 @@ async fn builtin_beacon_file_callbacks_surface_concurrent_limit_as_error_event()
     let msg = error_message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
     assert!(msg.contains("limit exceeded"), "error message should mention limit exceeded: {msg}");
 
-    // Audit log must contain a download.rejected entry.
-    let audit_rows = database.audit_log().list().await?;
-    assert!(
-        audit_rows.iter().any(|r| r.action == "download.rejected"),
-        "audit log must contain a download.rejected entry"
-    );
 
     // No loot persisted (neither download completed).
     assert!(database.loot().list_for_agent(0xABCD_EF71).await?.is_empty());
@@ -375,12 +357,6 @@ async fn with_builtin_handlers_and_max_download_bytes_ceiling_exceeded()
         "no further events after drop"
     );
 
-    // Audit log must contain a download.rejected entry.
-    let audit_rows = database.audit_log().list().await?;
-    assert!(
-        audit_rows.iter().any(|r| r.action == "download.rejected"),
-        "audit log must contain a download.rejected entry"
-    );
     assert!(database.loot().list_for_agent(0xABCD_EF61).await?.is_empty());
     Ok(())
 }
@@ -433,12 +409,6 @@ async fn with_builtin_handlers_and_max_download_bytes_zero_ceiling()
     };
     assert_eq!(error_msg.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
 
-    // Audit log must contain a download.rejected entry.
-    let audit_rows = database.audit_log().list().await?;
-    assert!(
-        audit_rows.iter().any(|r| r.action == "download.rejected"),
-        "audit log must contain a download.rejected entry"
-    );
     assert!(database.loot().list_for_agent(0xABCD_EF62).await?.is_empty());
     Ok(())
 }

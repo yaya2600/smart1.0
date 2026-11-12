@@ -1,4 +1,4 @@
-//! Payload build, download, cache management, and webhook-stats REST handlers.
+//! Payload build, download, and cache-management REST handlers.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -8,21 +8,17 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::app::TeamserverState;
 use crate::listeners::ListenerManagerError;
 use crate::payload_builder::ecdh::ecdh_pub_key_for_archon_build;
-use crate::{
-    AuditResultStatus, AuditWebhookNotifier, AuthorizationError, PayloadBuildRecord, audit_details,
-    authorize_listener_access, parameter_object,
-};
+use crate::{AuthorizationError, PayloadBuildRecord, authorize_listener_access};
 
 use super::{
     AdminApiAccess, ApiErrorBody, ReadApiAccess, TaskAgentApiAccess, json_error_response,
-    now_rfc3339, record_audit_entry,
+    now_rfc3339,
 };
 
 // ── 载荷导入常量 ──────────────────────────────────────────────────────────────
@@ -55,47 +51,6 @@ const PHANTOM_IMPORT_AGENT: &str = "Phantom";
 
 /// 未指定文件名时使用的默认名；前缀让界面能识别出 Phantom。
 const PHANTOM_IMPORT_DEFAULT_NAME: &str = "phantom.x64.elf";
-
-// ── Webhook stats ─────────────────────────────────────────────────────────────
-
-/// Delivery statistics for the Discord outbound webhook.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub(super) struct DiscordWebhookStats {
-    /// Total number of permanent delivery failures (all retry attempts exhausted).
-    failures: u64,
-}
-
-/// Aggregated outbound webhook delivery statistics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub(super) struct WebhookStats {
-    /// Discord webhook stats, or `null` when Discord is not configured.
-    discord: Option<DiscordWebhookStats>,
-}
-
-#[utoipa::path(
-    get,
-    path = "/webhooks/stats",
-    context_path = "/api/v1",
-    tag = "webhooks",
-    security(("api_key" = [])),
-    responses(
-        (status = 200, description = "Outbound webhook delivery statistics", body = WebhookStats),
-        (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
-        (status = 429, description = "Rate limit exceeded", body = ApiErrorBody),
-    )
-)]
-pub(super) async fn get_webhook_stats(
-    State(webhooks): State<AuditWebhookNotifier>,
-    _identity: ReadApiAccess,
-) -> Json<WebhookStats> {
-    let discord = if webhooks.is_enabled() {
-        Some(DiscordWebhookStats { failures: webhooks.discord_failure_count() })
-    } else {
-        None
-    };
-
-    Json(WebhookStats { discord })
-}
 
 // ── Payload DTOs ──────────────────────────────────────────────────────────────
 
@@ -498,12 +453,7 @@ pub(super) async fn submit_payload_build(
     // Spawn the background build task.
     let db = state.database.clone();
     let payload_builder = state.payload_builder.clone();
-    let webhooks = state.webhooks.clone();
-    let actor = identity.key_id.clone();
     let listener_config = listener_summary.config.clone();
-    let listener_name = request.listener.clone();
-    let arch = request.arch.clone();
-    let format_cli = request.format.clone();
     let build_job_id = job_id.clone();
 
     let mut config_map = serde_json::Map::new();
@@ -554,25 +504,6 @@ pub(super) async fn submit_payload_build(
                     tracing::warn!(build_id = %build_job_id, error = %e, "failed to update payload build status to done");
                 }
 
-                record_audit_entry(
-                    &db,
-                    &webhooks,
-                    &actor,
-                    "payload.build",
-                    "payload",
-                    Some(build_job_id),
-                    audit_details(
-                        AuditResultStatus::Success,
-                        None,
-                        None,
-                        Some(parameter_object([
-                            ("listener", Value::String(listener_name)),
-                            ("arch", Value::String(arch)),
-                            ("format", Value::String(format_cli)),
-                        ])),
-                    ),
-                )
-                .await;
             }
             Err(err) => {
                 if let Err(e) = db
@@ -592,26 +523,6 @@ pub(super) async fn submit_payload_build(
                     tracing::warn!(build_id = %build_job_id, error = %e, "failed to update payload build status to error");
                 }
 
-                record_audit_entry(
-                    &db,
-                    &webhooks,
-                    &actor,
-                    "payload.build",
-                    "payload",
-                    Some(build_job_id),
-                    audit_details(
-                        AuditResultStatus::Failure,
-                        None,
-                        None,
-                        Some(parameter_object([
-                            ("listener", Value::String(listener_name)),
-                            ("arch", Value::String(arch)),
-                            ("format", Value::String(format_cli)),
-                            ("error", Value::String(err.to_string())),
-                        ])),
-                    ),
-                )
-                .await;
             }
         }
     });
@@ -841,28 +752,6 @@ pub(super) async fn import_payload(
     }
 
     // 审计只记元数据，绝不记录产物内容：ELF 内含回调地址与初始化密钥。
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "payload.import",
-        "payload",
-        Some(payload_id.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("import"),
-            Some(parameter_object([
-                ("listener", Value::String(request.listener.clone())),
-                ("name", Value::String(name.clone())),
-                ("arch", Value::String(PHANTOM_IMPORT_ARCH.to_owned())),
-                ("format", Value::String(PHANTOM_IMPORT_FORMAT.to_owned())),
-                ("agent", Value::String(PHANTOM_IMPORT_AGENT.to_owned())),
-                ("size_bytes", Value::from(size_bytes)),
-            ])),
-        ),
-    )
-    .await;
 
     tracing::info!(
         payload_id = %payload_id,
@@ -1012,24 +901,6 @@ pub(super) async fn delete_payload(
 
     match state.database.payload_builds().delete(&id).await {
         Ok(true) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "payload.delete",
-                "payload",
-                Some(id.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([
-                        ("listener", Value::String(summary.listener)),
-                        ("payload", Value::String(summary.name)),
-                    ])),
-                ),
-            )
-            .await;
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => {
@@ -1041,24 +912,6 @@ pub(super) async fn delete_payload(
             )
         }
         Err(err) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "payload.delete",
-                "payload",
-                Some(id.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([
-                        ("listener", Value::String(summary.listener)),
-                        ("error", Value::String(err.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             tracing::error!(%id, error = %err, "failed to delete payload build record");
             json_error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1187,27 +1040,6 @@ pub(super) async fn get_phantom_build_script(
         ecdh_pub_key.is_some(),
     );
     let filename = crate::payload_builder::rust_agent::build_script_filename(&params.listener);
-
-    // 审计只收集键名：值里可能含初始化密钥和证书 PEM，不能落库。
-    let env_keys = env_vars.iter().map(|(key, _)| Value::String(key.clone())).collect::<Vec<_>>();
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "payload.build_script",
-        "payload",
-        None,
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("export"),
-            Some(parameter_object([
-                ("listener", Value::String(params.listener.clone())),
-                ("env_keys", Value::Array(env_keys)),
-            ])),
-        ),
-    )
-    .await;
 
     tracing::info!(
         listener = %params.listener,

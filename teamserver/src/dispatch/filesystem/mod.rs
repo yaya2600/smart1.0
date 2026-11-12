@@ -225,7 +225,7 @@ mod tests {
         .expect("first chunk within limit should succeed");
 
         // Append a chunk that pushes past the 64-byte limit (32 + 48 = 80 > 64).
-        // Must return Ok(None) — limit failure is surfaced as an operator event + audit entry.
+        // Must return Ok(None) — limit failure is surfaced as an operator event.
         let overflow_chunk = vec![0xBB; 48];
         handle_filesystem_callback(
             &registry,
@@ -256,12 +256,6 @@ mod tests {
             "limit event must be Error type"
         );
 
-        // Audit log must record the rejection.
-        let audit_rows = db.audit_log().list().await.expect("audit list");
-        assert!(
-            audit_rows.iter().any(|r| r.action == "download.rejected"),
-            "audit log must contain a download.rejected entry"
-        );
     }
 
     #[tokio::test]
@@ -383,8 +377,6 @@ mod tests {
             panic!("expected AgentResponse error event");
         };
         assert_eq!(error_msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"),);
-        let audit_rows = db.audit_log().list().await.expect("audit list");
-        assert!(audit_rows.iter().any(|r| r.action == "download.rejected"));
     }
 
     #[tokio::test]
@@ -435,8 +427,6 @@ mod tests {
             panic!("expected AgentResponse error event");
         };
         assert_eq!(error_msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"),);
-        let audit_rows = db.audit_log().list().await.expect("audit list");
-        assert!(audit_rows.iter().any(|r| r.action == "download.rejected"));
     }
 
     #[tokio::test]

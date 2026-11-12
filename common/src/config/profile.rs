@@ -10,7 +10,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::ai::AiConfig;
-use super::api::{ApiConfig, WebHookConfig};
+use super::api::ApiConfig;
 use super::demon::DemonConfig;
 use super::listeners::ListenersConfig;
 use super::teamserver::{OperatorsConfig, TeamserverConfig};
@@ -34,9 +34,6 @@ pub struct Profile {
     /// Optional REST API configuration.
     #[serde(rename = "Api", default)]
     pub api: Option<ApiConfig>,
-    /// Optional outbound webhook configuration.
-    #[serde(rename = "WebHook", default)]
-    pub webhook: Option<WebHookConfig>,
     /// Optional built-in AI configuration; absent means AI endpoints are disabled.
     #[serde(rename = "Ai", alias = "ai", default)]
     pub ai: Option<AiConfig>,
@@ -272,12 +269,6 @@ impl Profile {
                     ));
                 }
             }
-        }
-
-        if let Some(webhook) = &self.webhook
-            && let Some(discord) = &webhook.discord
-        {
-            validate_discord_webhook_url(&discord.url, &mut errors);
         }
 
         if let Some(secret) = &self.demon.init_secret {
@@ -533,38 +524,6 @@ pub(crate) fn is_valid_fqdn(s: &str) -> bool {
         }
     }
     true
-}
-
-/// Permitted Discord webhook hostnames (scheme must always be `https`).
-const DISCORD_WEBHOOK_HOSTS: &[&str] =
-    &["discord.com", "discordapp.com", "hooks.discord.com", "hooks.discordapp.com"];
-
-/// Validate a Discord webhook URL: must be `https://` and target a known Discord hostname.
-///
-/// Any HTTP URL or unknown host is rejected to prevent SSRF via the webhook HTTP client.
-fn validate_discord_webhook_url(url: &str, errors: &mut Vec<String>) {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        errors.push("WebHook.Discord.Url must not be empty".to_owned());
-        return;
-    }
-
-    // Require the https scheme to prevent plaintext delivery and trivial SSRF.
-    let Some(after_scheme) = trimmed.strip_prefix("https://") else {
-        errors.push("WebHook.Discord.Url must use the https:// scheme to prevent SSRF".to_owned());
-        return;
-    };
-
-    // Extract the host (stop at '/', '?', '#', or ':' for a port).
-    let host = after_scheme.split(['/', '?', '#', ':']).next().unwrap_or("").to_ascii_lowercase();
-
-    if !DISCORD_WEBHOOK_HOSTS.contains(&host.as_str()) {
-        errors.push(format!(
-            "WebHook.Discord.Url host `{host}` is not a permitted Discord hostname; \
-             allowed: {}",
-            DISCORD_WEBHOOK_HOSTS.join(", ")
-        ));
-    }
 }
 
 /// Errors returned while parsing a YAOTL profile.

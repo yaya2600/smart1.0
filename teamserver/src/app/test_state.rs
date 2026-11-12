@@ -5,7 +5,7 @@ use std::time::Instant;
 use red_cell_common::config::Profile;
 
 use crate::{
-    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
+    AgentRegistry, ApiRuntime, AuthService, Database, EventBus,
     ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
     ShutdownController, SocketRelayManager, UploadSessionStore,
 };
@@ -55,7 +55,6 @@ pub(crate) async fn build_test_state() -> TeamserverState {
             .with_demon_allow_legacy_ctr(true),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: AuditWebhookNotifier::from_profile(&profile),
         login_rate_limiter: LoginRateLimiter::new(),
         shutdown: ShutdownController::new(),
         started_at: Instant::now(),

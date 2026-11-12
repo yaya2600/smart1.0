@@ -17,10 +17,7 @@ use crate::api::api_routes;
 use crate::api::auth::{API_KEY_HEADER, ApiRuntime};
 use crate::app::TeamserverState;
 use crate::database::LootRecord;
-use crate::{
-    AgentRegistry, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager,
-    PayloadBuildRecord, SocketRelayManager,
-};
+use crate::{AgentRegistry, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager, PayloadBuildRecord, SocketRelayManager};
 
 use super::helpers::{http_listener_json, read_json, sample_agent};
 
@@ -91,8 +88,7 @@ async fn two_operator_router() -> (Router, Database, AgentRegistry) {
         listeners,
         payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-        login_rate_limiter: crate::LoginRateLimiter::new(),
+                login_rate_limiter: crate::LoginRateLimiter::new(),
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),

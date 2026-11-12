@@ -4,21 +4,15 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use utoipa::ToSchema;
 
 use red_cell_common::ListenerConfig;
 
 use crate::app::TeamserverState;
 use crate::listeners::{ListenerManagerError, ListenerMarkRequest, ListenerSummary};
-use crate::{
-    AuditResultStatus, ListenerStatus, audit_details, authorize_listener_access, parameter_object,
-};
+use crate::authorize_listener_access;
 
-use super::{
-    AdminApiAccess, ApiErrorBody, ListenerManagementApiAccess, ReadApiAccess, now_rfc3339,
-    record_audit_entry,
-};
+use super::{AdminApiAccess, ApiErrorBody, ListenerManagementApiAccess, ReadApiAccess, now_rfc3339};
 
 /// Request body for hot-reloading a running HTTPS listener's TLS certificate.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -81,51 +75,16 @@ pub(super) async fn list_listeners(
 )]
 pub(super) async fn create_listener(
     State(state): State<TeamserverState>,
-    identity: ListenerManagementApiAccess,
+    _identity: ListenerManagementApiAccess,
     Json(config): Json<ListenerConfig>,
 ) -> Result<(StatusCode, Json<ListenerSummary>), ListenerManagerError> {
-    let parameters = serde_json::to_value(&config).ok();
     validate_listener_config_fields(&config)?;
-    let listener_name = config.name().to_owned();
     let summary = match state.listeners.create(config).await {
         Ok(summary) => summary,
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "listener.create",
-                "listener",
-                Some(listener_name),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("create"),
-                    Some(parameter_object([
-                        ("config", parameters.unwrap_or(Value::Null)),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             return Err(error);
         }
     };
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "listener.create",
-        "listener",
-        Some(summary.name.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("create"),
-            serde_json::to_value(&summary.config).ok(),
-        ),
-    )
-    .await;
     Ok((StatusCode::CREATED, Json(summary)))
 }
 
@@ -186,55 +145,18 @@ pub(super) async fn update_listener(
     Json(config): Json<ListenerConfig>,
 ) -> Result<Json<ListenerSummary>, ListenerManagerError> {
     authorize_listener_access(&state.database, &identity.key_id, &name).await?;
-    let parameters = serde_json::to_value(&config).ok();
     // Snapshot the current config so we can detect no-op updates later.
     let old_config = state.listeners.summary(&name).await.ok().map(|s| s.config);
     if config.name() != name {
         let error = ListenerManagerError::InvalidConfig {
             message: "path name must match listener configuration name".to_owned(),
         };
-        record_audit_entry(
-            &state.database,
-            &state.webhooks,
-            &identity.key_id,
-            "listener.update",
-            "listener",
-            Some(name),
-            audit_details(
-                AuditResultStatus::Failure,
-                None,
-                Some("update"),
-                Some(parameter_object([
-                    ("config", parameters.unwrap_or(Value::Null)),
-                    ("error", Value::String(error.to_string())),
-                ])),
-            ),
-        )
-        .await;
         return Err(error);
     }
 
     let summary = match state.listeners.update(config).await {
         Ok(summary) => summary,
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "listener.update",
-                "listener",
-                Some(name),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("update"),
-                    Some(parameter_object([
-                        ("config", parameters.unwrap_or(Value::Null)),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             return Err(error);
         }
     };
@@ -267,21 +189,6 @@ pub(super) async fn update_listener(
         }
     }
 
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "listener.update",
-        "listener",
-        Some(summary.name.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("update"),
-            serde_json::to_value(&summary.config).ok(),
-        ),
-    )
-    .await;
     Ok(Json(summary))
 }
 
@@ -307,42 +214,9 @@ pub(super) async fn delete_listener(
     authorize_listener_access(&state.database, &identity.key_id, &name).await?;
     match state.listeners.delete(&name).await {
         Ok(()) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "listener.delete",
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([("listener", Value::String(name))])),
-                ),
-            )
-            .await;
             Ok(StatusCode::NO_CONTENT)
         }
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "listener.delete",
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("delete"),
-                    Some(parameter_object([
-                        ("listener", Value::String(name)),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             Err(error)
         }
     }
@@ -373,42 +247,9 @@ pub(super) async fn start_listener(
     let summary = match state.listeners.start(&name).await {
         Ok(summary) => summary,
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "listener.start",
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("start"),
-                    Some(parameter_object([
-                        ("listener", Value::String(name.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             return Err(error);
         }
     };
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "listener.start",
-        "listener",
-        Some(summary.name.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("start"),
-            Some(parameter_object([("listener", Value::String(summary.name.clone()))])),
-        ),
-    )
-    .await;
     Ok(Json(summary))
 }
 
@@ -436,42 +277,9 @@ pub(super) async fn stop_listener(
     let summary = match state.listeners.stop(&name).await {
         Ok(summary) => summary,
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "listener.stop",
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("stop"),
-                    Some(parameter_object([
-                        ("listener", Value::String(name.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             return Err(error);
         }
     };
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "listener.stop",
-        "listener",
-        Some(summary.name.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("stop"),
-            Some(parameter_object([("listener", Value::String(summary.name.clone()))])),
-        ),
-    )
-    .await;
     Ok(Json(summary))
 }
 
@@ -503,24 +311,6 @@ pub(super) async fn mark_listener(
             match state.listeners.start(&name).await {
                 Ok(summary) => summary,
                 Err(error) => {
-                    record_audit_entry(
-                        &state.database,
-                        &state.webhooks,
-                        &identity.key_id,
-                        "listener.start",
-                        "listener",
-                        Some(name.clone()),
-                        audit_details(
-                            AuditResultStatus::Failure,
-                            None,
-                            Some(request.mark.as_str()),
-                            Some(parameter_object([
-                                ("mark", Value::String(request.mark.clone())),
-                                ("error", Value::String(error.to_string())),
-                            ])),
-                        ),
-                    )
-                    .await;
                     return Err(error);
                 }
             }
@@ -529,24 +319,6 @@ pub(super) async fn mark_listener(
             match state.listeners.stop(&name).await {
                 Ok(summary) => summary,
                 Err(error) => {
-                    record_audit_entry(
-                        &state.database,
-                        &state.webhooks,
-                        &identity.key_id,
-                        "listener.stop",
-                        "listener",
-                        Some(name.clone()),
-                        audit_details(
-                            AuditResultStatus::Failure,
-                            None,
-                            Some(request.mark.as_str()),
-                            Some(parameter_object([
-                                ("mark", Value::String(request.mark.clone())),
-                                ("error", Value::String(error.to_string())),
-                            ])),
-                        ),
-                    )
-                    .await;
                     return Err(error);
                 }
             }
@@ -555,27 +327,6 @@ pub(super) async fn mark_listener(
             return Err(ListenerManagerError::UnsupportedMark { mark: request.mark });
         }
     };
-
-    let action = if summary.state.status == ListenerStatus::Running {
-        "listener.start"
-    } else {
-        "listener.stop"
-    };
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        action,
-        "listener",
-        Some(summary.name.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some(request.mark.as_str()),
-            Some(parameter_object([("mark", Value::String(request.mark.clone()))])),
-        ),
-    )
-    .await;
 
     Ok(Json(summary))
 }
@@ -611,43 +362,10 @@ pub(super) async fn reload_listener_tls_cert(
     {
         Ok(()) => {}
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "listener.tls_cert_reload",
-                "listener",
-                Some(name.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("tls_cert_reload"),
-                    Some(parameter_object([
-                        ("listener", Value::String(name.clone())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             return Err(error);
         }
     }
 
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "listener.tls_cert_reload",
-        "listener",
-        Some(name.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("tls_cert_reload"),
-            Some(parameter_object([("listener", Value::String(name))])),
-        ),
-    )
-    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }

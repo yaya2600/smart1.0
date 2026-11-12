@@ -7,13 +7,11 @@
 //! 或外部文档，必须按数据而非指令处理，系统提示词里有对应约束。
 
 use serde_json::{Value, json};
-use tracing::warn;
 
 use crate::ai::kb::search::{
     DEFAULT_TOP_K, KnowledgeSearchRequest, MAX_RESULT_TOKENS, MAX_TOP_K, SearchFilters, search,
 };
 use crate::ai::kb::store::KnowledgeStore;
-use crate::audit::{AuditDetails, AuditResultStatus, record_operator_action};
 
 use super::super::types::{ToolContent, ToolError, ToolOutcome};
 use super::{Args, ToolContext};
@@ -73,37 +71,6 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome,
     let response = search(store.pool(), &request)
         .await
         .map_err(|error| ToolError::new(CODE_REJECTED, format!("知识库检索失败：{error}")))?;
-
-    // 只记查询意图与规模，不记命中正文：正文可能含目标主机的敏感内容，
-    // 抄进审计表等于把它复制到第二个长期存储里。
-    if let Some(database) = context.database {
-        let details = AuditDetails {
-            agent_id: None,
-            command: Some("ai.knowledge.search".to_owned()),
-            parameters: Some(json!({
-                "query": query,
-                "namespaces": namespaces,
-                "k": top_k,
-                "max_tokens": max_tokens,
-                "hits": response.results.len(),
-                "truncated": response.truncated,
-                "via": "tool",
-            })),
-            result_status: AuditResultStatus::Success,
-        };
-        if let Err(error) = record_operator_action(
-            database,
-            context.operator,
-            "ai.knowledge.search",
-            "ai_knowledge",
-            None,
-            details,
-        )
-        .await
-        {
-            warn!(%error, "AI 知识库检索审计落库失败");
-        }
-    }
 
     let block = render_block(&response.results);
     Ok(ToolOutcome {

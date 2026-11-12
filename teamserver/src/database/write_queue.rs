@@ -13,7 +13,6 @@ use tracing::{error, info, warn};
 
 use super::TeamserverError;
 use crate::Database;
-use crate::database::audit::AuditLogEntry;
 
 /// Default maximum number of deferred writes held in the queue.
 pub const DEFAULT_WRITE_QUEUE_CAPACITY: usize = 1024;
@@ -77,11 +76,6 @@ pub enum DeferredWrite {
         attempt_count: u32,
         /// Unix timestamp (seconds) when the lockout expires, or `None` to clear.
         lockout_until: Option<i64>,
-    },
-    /// Persist an audit-log entry.
-    AuditLogCreate {
-        /// The audit-log row to insert.
-        entry: AuditLogEntry,
     },
 }
 
@@ -221,9 +215,6 @@ async fn replay_write(database: &Database, write: &DeferredWrite) -> Result<(), 
         DeferredWrite::AgentSetReplayLockout { agent_id, attempt_count, lockout_until } => {
             database.agents().set_replay_lockout(*agent_id, *attempt_count, *lockout_until).await
         }
-        DeferredWrite::AuditLogCreate { entry } => {
-            database.audit_log().create(entry).await.map(|_id| ())
-        }
     }
 }
 
@@ -284,29 +275,4 @@ mod tests {
         assert!(queue.is_empty().await);
     }
 
-    #[tokio::test]
-    async fn flush_replays_audit_log_entry() {
-        let db = Database::connect_in_memory().await.expect("db");
-        let queue = WriteQueue::new(10);
-
-        let entry = AuditLogEntry {
-            id: None,
-            actor: "test-operator".to_owned(),
-            action: "agent.register".to_owned(),
-            target_kind: "agent".to_owned(),
-            target_id: Some("0xDEADBEEF".to_owned()),
-            details: None,
-            occurred_at: "2026-04-08T12:00:00Z".to_owned(),
-        };
-        queue.enqueue(DeferredWrite::AuditLogCreate { entry }).await;
-
-        let (ok, fail) = queue.flush(&db).await;
-        assert_eq!(ok, 1);
-        assert_eq!(fail, 0);
-
-        // Verify the audit log entry was actually written.
-        let entries = db.audit_log().list().await.expect("list audit log");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].actor, "test-operator");
-    }
 }

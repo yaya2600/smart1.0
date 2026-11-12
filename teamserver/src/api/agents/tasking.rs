@@ -6,7 +6,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use serde_json::Value;
 
 use red_cell_common::demon::DemonCommand;
 use red_cell_common::operator::{AgentTaskInfo, EventCode, Message, MessageHead};
@@ -14,9 +13,8 @@ use red_cell_common::operator::{AgentTaskInfo, EventCode, Message, MessageHead};
 use crate::app::TeamserverState;
 use crate::events::broadcast_teamserver_warning;
 use crate::websocket::{AgentCommandError, execute_agent_task};
-use crate::{AuditResultStatus, audit_details, parameter_object};
 
-use crate::api::{TaskAgentApiAccess, next_task_id, parse_api_agent_id, record_audit_entry};
+use crate::api::{TaskAgentApiAccess, next_task_id, parse_api_agent_id};
 
 use super::access::authorize_agent_access;
 use super::{AgentApiError, AgentDeregisteredResponse, AgentTaskQueuedResponse};
@@ -63,13 +61,13 @@ pub(crate) async fn kill_agent(
     authorize_agent_access(&state, &identity.key_id, agent_id).await?;
 
     if params.deregister_only {
-        return deregister_agent(&state, &identity.key_id, agent_id).await;
+        return deregister_agent(&state, agent_id).await;
     }
 
     let (task_id, queued_jobs) = queue_kill_task(&state, &identity, agent_id).await?;
 
     if params.force {
-        return deregister_agent(&state, &identity.key_id, agent_id).await;
+        return deregister_agent(&state, agent_id).await;
     }
 
     Ok((
@@ -111,46 +109,9 @@ async fn queue_kill_task(
     .await
     {
         Ok(queued_jobs) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "agent.task",
-                "agent",
-                Some(format!("{agent_id:08X}")),
-                audit_details(
-                    AuditResultStatus::Success,
-                    Some(agent_id),
-                    Some("kill"),
-                    Some(parameter_object([
-                        ("task_id", Value::String(task_id.clone())),
-                        ("command", Value::String("kill".to_owned())),
-                    ])),
-                ),
-            )
-            .await;
             Ok((task_id, queued_jobs))
         }
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "agent.task",
-                "agent",
-                Some(format!("{agent_id:08X}")),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    Some(agent_id),
-                    Some("kill"),
-                    Some(parameter_object([
-                        ("task_id", Value::String(task_id.clone())),
-                        ("command", Value::String("kill".to_owned())),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             broadcast_teamserver_warning(
                 &state.events,
                 format!(
@@ -165,21 +126,10 @@ async fn queue_kill_task(
 
 async fn deregister_agent(
     state: &TeamserverState,
-    operator: &str,
     agent_id: u32,
 ) -> Result<Response, AgentApiError> {
     state.agent_registry.remove(agent_id).await?;
     state.sockets.remove_agent(agent_id).await;
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        operator,
-        "agent.deregister",
-        "agent",
-        Some(format!("{agent_id:08X}")),
-        audit_details(AuditResultStatus::Success, Some(agent_id), Some("deregister"), None),
-    )
-    .await;
     Ok((
         StatusCode::OK,
         Json(AgentDeregisteredResponse { agent_id: format!("{agent_id:08X}"), deregistered: true }),
@@ -222,8 +172,6 @@ pub(crate) async fn queue_agent_task(
     }
     task.demon_id = canonical_id.clone();
 
-    let audit_parameters = serde_json::to_value(&task).ok();
-    let command = task.command.clone().unwrap_or_else(|| task.command_line.clone());
     let queued_jobs = match execute_agent_task(
         &state.agent_registry,
         &state.sockets,
@@ -242,42 +190,9 @@ pub(crate) async fn queue_agent_task(
     .await
     {
         Ok(queued_jobs) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "agent.task",
-                "agent",
-                Some(canonical_id.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    Some(agent_id),
-                    Some(command.as_str()),
-                    audit_parameters.clone(),
-                ),
-            )
-            .await;
             queued_jobs
         }
         Err(error) => {
-            record_audit_entry(
-                &state.database,
-                &state.webhooks,
-                &identity.key_id,
-                "agent.task",
-                "agent",
-                Some(canonical_id.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    Some(agent_id),
-                    Some(command.as_str()),
-                    Some(parameter_object([
-                        ("task", audit_parameters.unwrap_or(Value::Null)),
-                        ("error", Value::String(error.to_string())),
-                    ])),
-                ),
-            )
-            .await;
             broadcast_teamserver_warning(
                 &state.events,
                 format!(

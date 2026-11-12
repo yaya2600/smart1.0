@@ -275,7 +275,6 @@ mod tests {
                 stomp_dll: None,
             },
             api: None,
-            webhook: None,
             ai: None,
         }
     }

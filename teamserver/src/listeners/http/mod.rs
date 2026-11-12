@@ -42,7 +42,7 @@ use tracing::{info, warn};
 
 use crate::listeners::{
     DemonInitRateLimiter, EcdhRegistrationRateLimiter, ListenerManagerError, ListenerRuntimeFuture,
-    ReconnectProbeRateLimiter, UnknownCallbackProbeAuditLimiter,
+    ReconnectProbeRateLimiter, UnknownCallbackProbeWarningLimiter,
 };
 use base64::Engine as _;
 use red_cell_common::crypto::ecdh::ListenerKeypair;
@@ -70,7 +70,7 @@ pub(super) struct HttpListenerState {
     pub(super) events: EventBus,
     pub(super) dispatcher: CommandDispatcher,
     pub(super) demon_init_rate_limiter: DemonInitRateLimiter,
-    pub(super) unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
+    pub(super) unknown_callback_probe_warning_limiter: UnknownCallbackProbeWarningLimiter,
     pub(super) reconnect_probe_rate_limiter: ReconnectProbeRateLimiter,
     pub(super) ecdh_registration_rate_limiter: EcdhRegistrationRateLimiter,
     pub(super) method: Method,
@@ -102,7 +102,7 @@ impl HttpListenerState {
         sockets: SocketRelayManager,
         downloads: DownloadTracker,
         demon_init_rate_limiter: DemonInitRateLimiter,
-        unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
+        unknown_callback_probe_warning_limiter: UnknownCallbackProbeWarningLimiter,
         reconnect_probe_rate_limiter: ReconnectProbeRateLimiter,
         ecdh_registration_rate_limiter: EcdhRegistrationRateLimiter,
         shutdown: ShutdownController,
@@ -155,7 +155,7 @@ impl HttpListenerState {
             ),
             events,
             demon_init_rate_limiter,
-            unknown_callback_probe_audit_limiter,
+            unknown_callback_probe_warning_limiter,
             reconnect_probe_rate_limiter,
             ecdh_registration_rate_limiter,
             method,
@@ -204,7 +204,7 @@ pub(super) async fn spawn_http_listener_runtime(
     sockets: SocketRelayManager,
     downloads: DownloadTracker,
     demon_init_rate_limiter: DemonInitRateLimiter,
-    unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
+    unknown_callback_probe_warning_limiter: UnknownCallbackProbeWarningLimiter,
     reconnect_probe_rate_limiter: ReconnectProbeRateLimiter,
     ecdh_registration_rate_limiter: EcdhRegistrationRateLimiter,
     shutdown: ShutdownController,
@@ -244,7 +244,7 @@ pub(super) async fn spawn_http_listener_runtime(
         sockets,
         downloads,
         demon_init_rate_limiter,
-        unknown_callback_probe_audit_limiter,
+        unknown_callback_probe_warning_limiter,
         reconnect_probe_rate_limiter,
         ecdh_registration_rate_limiter,
         shutdown,

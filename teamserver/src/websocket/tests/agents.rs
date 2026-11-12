@@ -1,6 +1,6 @@
 //! Agent-dispatch WebSocket tests: AgentTask enqueue/broadcast, AgentNote
-//! registry updates, AgentRemove behaviour (including audit trail and ACL
-//! enforcement), and missing-agent dispatch reporting.
+//! registry updates, AgentRemove behaviour (including ACL enforcement),
+//! and missing-agent dispatch reporting.
 
 use std::time::Duration;
 
@@ -8,14 +8,12 @@ use red_cell_common::{
     demon::DemonCommand,
     operator::{AgentTaskInfo, OperatorMessage},
 };
-use serde_json::Value;
 use tokio::time::timeout;
 
 use super::{
     TestState, agent_remove_message, agent_task_message, login, read_operator_message,
     sample_agent, sample_http_listener, spawn_server,
 };
-use crate::{AuditQuery, AuditResultStatus, query_audit_log};
 
 #[tokio::test]
 async fn websocket_agent_task_enqueues_job_and_broadcasts_event() {
@@ -127,78 +125,6 @@ async fn websocket_agent_remove_deletes_agent_for_admins() {
     assert!(matches!(event, OperatorMessage::AgentRemove(_)));
     assert!(registry.get(0xDEAD_BEEF).await.is_none());
     assert_eq!(sockets.list_socks_servers(0xDEAD_BEEF).await, "No active SOCKS5 servers");
-
-    socket.close().await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn websocket_agent_remove_records_success_audit_trail() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let registry = state.registry.clone();
-    registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "admin", "adminpass").await;
-    let _snapshot = read_operator_message(&mut socket).await;
-
-    socket.send_text(agent_remove_message("admin", "DEADBEEF")).await;
-
-    let _event = read_operator_message(&mut socket).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery { action: Some("agent.delete".to_owned()), ..AuditQuery::default() },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert!(!page.items.is_empty(), "expected at least one agent.delete audit entry");
-    let entry = &page.items[0];
-    assert_eq!(entry.actor, "admin");
-    assert_eq!(entry.action, "agent.delete");
-    assert_eq!(entry.target_kind, "agent");
-    assert_eq!(entry.target_id.as_deref(), Some("DEADBEEF"));
-    assert_eq!(entry.agent_id.as_deref(), Some("DEADBEEF"));
-    assert_eq!(entry.command.as_deref(), Some("delete"));
-    assert_eq!(entry.result_status, AuditResultStatus::Success);
-
-    socket.close().await;
-    server.abort();
-}
-
-#[tokio::test]
-async fn websocket_agent_remove_missing_agent_records_failure_audit() {
-    let state = TestState::new().await;
-    let database = state.database.clone();
-    let (mut socket, server) = spawn_server(state).await;
-
-    login(&mut socket, "admin", "adminpass").await;
-
-    socket.send_text(agent_remove_message("admin", "DEADBEEF")).await;
-
-    let _error = read_operator_message(&mut socket).await;
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery { action: Some("agent.delete".to_owned()), ..AuditQuery::default() },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert!(!page.items.is_empty(), "expected at least one agent.delete audit entry");
-    let entry = &page.items[0];
-    assert_eq!(entry.actor, "admin");
-    assert_eq!(entry.action, "agent.delete");
-    assert_eq!(entry.target_kind, "agent");
-    assert_eq!(entry.target_id.as_deref(), Some("DEADBEEF"));
-    assert_eq!(entry.agent_id.as_deref(), Some("DEADBEEF"));
-    assert_eq!(entry.command.as_deref(), Some("delete"));
-    assert_eq!(entry.result_status, AuditResultStatus::Failure);
-    let parameters = entry.parameters.as_ref().expect("failure audit should include parameters");
-    assert_eq!(parameters.get("agent_id"), Some(&Value::String("DEADBEEF".to_owned())));
-    assert!(parameters.get("error").is_some(), "failure audit should include error details");
 
     socket.close().await;
     server.abort();

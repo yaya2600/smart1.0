@@ -1,7 +1,6 @@
 //! Demon-job payload encoding tests: `build_job` / `build_jobs` coverage
 //! across every DemonCommand variant, task-id validation, unknown-command
-//! handling, plus the shared `write_len_prefixed_bytes` and
-//! `serialize_for_audit` helpers.
+//! handling, plus the shared `write_len_prefixed_bytes` helper.
 
 use std::collections::BTreeMap;
 
@@ -688,24 +687,4 @@ fn write_len_prefixed_bytes_empty_input() -> Result<(), crate::TeamserverError> 
     write_len_prefixed_bytes(&mut buf, &[])?;
     assert_eq!(buf, 0_u32.to_le_bytes());
     Ok(())
-}
-
-#[test]
-fn serialize_for_audit_returns_value_on_success() {
-    let data = serde_json::json!({"key": "value"});
-    let result = super::super::serialize_for_audit(&data, "test");
-    assert_eq!(result, Some(data));
-}
-
-#[test]
-fn serialize_for_audit_returns_none_on_failure() {
-    /// A type whose `Serialize` implementation always fails.
-    struct AlwaysFail;
-    impl serde::Serialize for AlwaysFail {
-        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
-            Err(serde::ser::Error::custom("intentional failure"))
-        }
-    }
-    let result = super::super::serialize_for_audit(&AlwaysFail, "test.fail");
-    assert!(result.is_none(), "should return None on serialization failure");
 }

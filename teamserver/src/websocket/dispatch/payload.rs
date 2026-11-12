@@ -4,26 +4,15 @@
 //! is not blocked while the compiler runs.
 
 use red_cell_common::operator::{BuildPayloadRequestInfo, Message};
-use serde_json::Value;
-
-use super::serialize_for_audit;
 use crate::payload_builder::ecdh::ecdh_pub_key_for_archon_build;
-use crate::websocket::events::{
-    build_payload_message_event, build_payload_response_event, format_diagnostic,
-};
-use crate::websocket::lifecycle::log_operator_action;
-use crate::{
-    AuditResultStatus, AuditWebhookNotifier, Database, EventBus, ListenerManager,
-    PayloadBuildError, PayloadBuilderService, audit_details, authorize_listener_access,
-    parameter_object,
-};
+use crate::websocket::events::{build_payload_message_event, build_payload_response_event, format_diagnostic};
+use crate::{Database, EventBus, ListenerManager, PayloadBuildError, PayloadBuilderService, authorize_listener_access};
 
 pub(super) async fn handle_build_payload_request(
     listeners: &ListenerManager,
     payload_builder: &PayloadBuilderService,
     events: &EventBus,
     database: &Database,
-    webhooks: &AuditWebhookNotifier,
     session: &crate::OperatorSession,
     message: Message<BuildPayloadRequestInfo>,
 ) {
@@ -32,33 +21,10 @@ pub(super) async fn handle_build_payload_request(
     let listeners = listeners.clone();
     let payload_builder = payload_builder.clone();
     let database = database.clone();
-    let webhooks = webhooks.clone();
     let listener_name = message.info.listener.clone();
-    let arch = message.info.arch.clone();
-    let format = message.info.format.clone();
 
     if let Err(error) = authorize_listener_access(&database, &actor, &listener_name).await {
         events.broadcast(build_payload_message_event(&actor, "Error", &error.to_string()));
-        log_operator_action(
-            &database,
-            &webhooks,
-            &actor,
-            "payload.build",
-            "payload",
-            Some(listener_name.clone()),
-            audit_details(
-                AuditResultStatus::Failure,
-                None,
-                None,
-                Some(parameter_object([
-                    ("listener", Value::String(listener_name.clone())),
-                    ("arch", Value::String(arch.clone())),
-                    ("format", Value::String(format.clone())),
-                    ("error", Value::String(error.to_string())),
-                ])),
-            ),
-        )
-        .await;
         return;
     }
 
@@ -103,30 +69,11 @@ pub(super) async fn handle_build_payload_request(
                     artifact.bytes.as_slice(),
                     artifact.export_name.clone(),
                 ));
-                log_operator_action(
-                    &database,
-                    &webhooks,
-                    &actor,
-                    "payload.build",
-                    "payload",
-                    Some(listener_name.clone()),
-                    audit_details(
-                        AuditResultStatus::Success,
-                        None,
-                        None,
-                        Some(parameter_object([
-                            ("listener", Value::String(listener_name)),
-                            ("arch", Value::String(arch)),
-                            ("format", Value::String(format)),
-                        ])),
-                    ),
-                )
-                .await;
             }
             Err(error) => {
                 events.broadcast(build_payload_message_event(&actor, "Error", &error.to_string()));
 
-                let (diagnostic_params, stderr_params) = if let PayloadBuildError::CommandFailed {
+                if let PayloadBuildError::CommandFailed {
                     ref diagnostics,
                     ref stderr_tail,
                     ..
@@ -156,37 +103,7 @@ pub(super) async fn handle_build_payload_request(
                             events.broadcast(build_payload_message_event(&actor, "Error", line));
                         }
                     }
-                    let stderr_value = serialize_for_audit(stderr_tail, "payload.build.stderr");
-                    (serialize_for_audit(diagnostics, "payload.build.diagnostics"), stderr_value)
-                } else {
-                    (None, None)
-                };
-
-                log_operator_action(
-                    &database,
-                    &webhooks,
-                    &actor,
-                    "payload.build",
-                    "payload",
-                    Some(listener_name.clone()),
-                    audit_details(
-                        AuditResultStatus::Failure,
-                        None,
-                        None,
-                        Some(parameter_object(
-                            [
-                                ("listener", Value::String(listener_name)),
-                                ("arch", Value::String(arch)),
-                                ("format", Value::String(format)),
-                                ("error", Value::String(error.to_string())),
-                            ]
-                            .into_iter()
-                            .chain(diagnostic_params.into_iter().map(|d| ("diagnostics", d)))
-                            .chain(stderr_params.into_iter().map(|s| ("stderr", s))),
-                        )),
-                    ),
-                )
-                .await;
+                }
             }
         }
     });

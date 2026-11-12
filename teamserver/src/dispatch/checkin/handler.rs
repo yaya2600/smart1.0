@@ -3,8 +3,7 @@ use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
 use crate::agent_events::agent_mark_event;
-use crate::{AgentRegistry, audit_details, parameter_object, record_operator_action};
-use crate::{AuditResultStatus, Database, EventBus,TeamserverError};
+use crate::{AgentRegistry, Database, EventBus, TeamserverError};
 
 use super::CommandDispatchError;
 use super::parse::parse_checkin_metadata;
@@ -12,12 +11,12 @@ use super::parse::parse_checkin_metadata;
 /// Handle a `COMMAND_CHECKIN` callback from an agent.
 ///
 /// Parses and validates the payload, updates the agent registry, broadcasts an
-/// "Alive" event, writes an audit entry, and notifies any loaded Python plugins.
+/// "Alive" event, and notifies any loaded Python plugins.
 /// Returns `Ok(None)` — checkin callbacks carry no response payload.
 pub(in crate::dispatch) async fn handle_checkin(
     registry: &AgentRegistry,
     events: &EventBus,
-    database: &Database,
+    _database: &Database,
     agent_id: u32,
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
@@ -75,29 +74,5 @@ pub(in crate::dispatch) async fn handle_checkin(
         registry.set_last_call_in(agent_id, timestamp).await?
     };
     events.broadcast(agent_mark_event(&agent));
-    // Write the audit entry inline so that SQLite write serialisation provides
-    // natural backpressure.  A previous version spawned a detached task per
-    // callback, which allowed unbounded task accumulation under aggressive
-    // check-in rates (see red-cell-c2-3abpv).
-    if let Err(error) = record_operator_action(
-        database,
-        "teamserver",
-        "agent.checkin",
-        "agent",
-        Some(format!("{agent_id:08X}")),
-        audit_details(
-            AuditResultStatus::Success,
-            Some(agent_id),
-            Some("checkin"),
-            Some(parameter_object([(
-                "external_ip",
-                serde_json::Value::String(agent.external_ip.clone()),
-            )])),
-        ),
-    )
-    .await
-    {
-        warn!(agent_id = format_args!("{agent_id:08X}"), %error, "failed to persist agent.checkin audit entry");
-    }
     Ok(None)
 }

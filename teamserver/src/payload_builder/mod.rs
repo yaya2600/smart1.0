@@ -103,7 +103,7 @@ pub enum PayloadBuildError {
 /// Maximum number of stderr lines captured in `PayloadBuildError::CommandFailed`.
 ///
 /// Chosen so that the first fatal error is almost always included without
-/// flooding websocket clients or audit logs with an entire verbose build log.
+/// flooding websocket clients with an entire verbose build log.
 pub(crate) const MAX_STDERR_TAIL_LINES: usize = 50;
 
 /// Format a short preview of captured stderr lines for error display.

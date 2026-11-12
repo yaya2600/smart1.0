@@ -6,7 +6,6 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::app::TeamserverState;
-use crate::{AuditDetails, AuditResultStatus};
 
 use super::auth::AdminApiAccess;
 
@@ -53,12 +52,6 @@ pub(super) struct ProfileDemonDefaults {
     sleep_technique: Option<String>,
 }
 
-/// Redacted webhook status.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub(super) struct ProfileWebhookStatus {
-    discord_configured: bool,
-}
-
 /// Effective teamserver profile (secrets redacted).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub(super) struct ProfileResponse {
@@ -70,7 +63,6 @@ pub(super) struct ProfileResponse {
     api_rate_limit_per_minute: Option<u32>,
     listeners: ProfileListeners,
     demon: ProfileDemonDefaults,
-    webhook: Option<ProfileWebhookStatus>,
 }
 
 #[utoipa::path(
@@ -88,25 +80,10 @@ pub(super) struct ProfileResponse {
 )]
 pub(super) async fn get_profile(
     State(state): State<TeamserverState>,
-    identity: AdminApiAccess,
+    _identity: AdminApiAccess,
 ) -> Json<ProfileResponse> {
     let profile = &state.profile;
 
-    super::record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "profile.show",
-        "profile",
-        None,
-        AuditDetails {
-            agent_id: None,
-            command: None,
-            parameters: None,
-            result_status: AuditResultStatus::Success,
-        },
-    )
-    .await;
 
     let operators: Vec<ProfileOperatorEntry> = profile
         .operators
@@ -150,11 +127,6 @@ pub(super) async fn get_profile(
         })
         .collect();
 
-    let webhook = profile
-        .webhook
-        .as_ref()
-        .map(|wh| ProfileWebhookStatus { discord_configured: wh.discord.is_some() });
-
     Json(ProfileResponse {
         path: state.profile_path.clone(),
         host: profile.teamserver.host.clone(),
@@ -170,6 +142,5 @@ pub(super) async fn get_profile(
             stack_duplication: profile.demon.stack_duplication,
             sleep_technique: profile.demon.sleep_technique.clone(),
         },
-        webhook,
     })
 }

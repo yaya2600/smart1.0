@@ -191,7 +191,7 @@ async fn operator_inventory_includes_configured_and_runtime_accounts_with_presen
     let inventory = service
         .operator_inventory()
         .await
-        .expect("operator inventory should succeed when audit log is healthy");
+        .expect("operator inventory should succeed when operator inventory is healthy");
     assert_eq!(
         inventory,
         vec![
@@ -221,38 +221,6 @@ async fn operator_inventory_includes_configured_and_runtime_accounts_with_presen
             },
         ]
     );
-}
-
-#[tokio::test]
-async fn operator_inventory_populates_last_seen_from_audit_log() {
-    let database = Database::connect_in_memory().await.expect("database should initialize");
-    database
-        .audit_log()
-        .create(&crate::AuditLogEntry {
-            id: None,
-            actor: "operator".to_owned(),
-            action: "operator.disconnect".to_owned(),
-            target_kind: "operator".to_owned(),
-            target_id: Some("operator".to_owned()),
-            details: None,
-            occurred_at: "2026-03-11T08:00:00Z".to_owned(),
-        })
-        .await
-        .expect("audit row should persist");
-    let service = AuthService::from_profile_with_database(&super::profile(), &database)
-        .await
-        .expect("auth service should initialize");
-
-    let inventory = service
-        .operator_inventory()
-        .await
-        .expect("operator inventory should succeed when audit log is healthy");
-    let operator = inventory
-        .into_iter()
-        .find(|entry| entry.username == "operator")
-        .expect("operator entry should exist");
-
-    assert_eq!(operator.last_seen.as_deref(), Some("2026-03-11T08:00:00Z"));
 }
 
 #[tokio::test]
@@ -456,43 +424,6 @@ async fn from_profile_with_database_does_not_override_profile_operators() {
 }
 
 #[tokio::test]
-async fn operator_inventory_returns_none_last_seen_with_empty_audit_log() {
-    let database = Database::connect_in_memory().await.expect("database should initialize");
-    let service = AuthService::from_profile_with_database(&super::profile(), &database)
-        .await
-        .expect("auth service should initialize");
-
-    let inventory = service
-        .operator_inventory()
-        .await
-        .expect("operator inventory should succeed when audit log is healthy");
-    assert!(!inventory.is_empty(), "inventory should contain configured operators");
-    for entry in &inventory {
-        assert_eq!(
-            entry.last_seen, None,
-            "operator `{}` should have last_seen None when audit log is empty",
-            entry.username
-        );
-    }
-}
-
-#[tokio::test]
-async fn operator_inventory_returns_audit_error_after_database_closed() {
-    let database = Database::connect_in_memory().await.expect("database should initialize");
-    let service = AuthService::from_profile_with_database(&super::profile(), &database)
-        .await
-        .expect("auth service should initialize");
-
-    database.close().await;
-
-    let result = service.operator_inventory().await;
-    assert!(
-        matches!(result, Err(AuthError::AuditLog(_))),
-        "expected AuditLog error after database close, got {result:?}"
-    );
-}
-
-#[tokio::test]
 async fn create_operator_rejects_duplicate_profile_configured_username() {
     let database = Database::connect_in_memory().await.expect("database should initialize");
     let service = AuthService::from_profile_with_database(&super::profile(), &database)
@@ -528,7 +459,7 @@ async fn delete_operator_removes_runtime_created_account() {
     let inventory = auth
         .operator_inventory()
         .await
-        .expect("operator inventory should succeed when audit log is healthy");
+        .expect("operator inventory should succeed when operator inventory is healthy");
     assert!(
         !inventory.iter().any(|op| op.username == "runtime_user"),
         "deleted operator should not appear in inventory"
@@ -660,7 +591,7 @@ async fn update_operator_role_changes_runtime_account() {
     let inventory = auth
         .operator_inventory()
         .await
-        .expect("operator inventory should succeed when audit log is healthy");
+        .expect("operator inventory should succeed when operator inventory is healthy");
     let op = inventory.iter().find(|op| op.username == "roleuser").expect("should exist");
     assert_eq!(op.role, OperatorRole::Admin);
 }

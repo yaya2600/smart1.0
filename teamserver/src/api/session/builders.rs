@@ -522,34 +522,6 @@ pub(super) fn build_session_rest_request(
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
             build("PUT", &format!("/operators/{username}/agent-groups"), Body::from(bytes))
         }
-        "audit.create" => {
-            let body_val = session_strip_meta_object(val)?;
-            let bytes = serde_json::to_vec(&body_val)
-                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?;
-            build("POST", "/audit", Body::from(bytes))
-        }
-        "audit.purge" => {
-            let qs = session_query_string_from_value(val)?;
-            let uri = if qs.is_empty() {
-                "/audit/purge".to_owned()
-            } else {
-                format!("/audit/purge?{qs}")
-            };
-            Ok(HttpRequest::builder()
-                .method("DELETE")
-                .uri(uri)
-                .body(Body::empty())
-                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
-        }
-        "audit.list" | "log.list" | "log.tail" => {
-            let qs = session_query_string_from_value(val)?;
-            let uri = if qs.is_empty() { "/audit".to_owned() } else { format!("/audit?{qs}") };
-            Ok(HttpRequest::builder()
-                .method("GET")
-                .uri(uri)
-                .body(Body::empty())
-                .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
-        }
         "session_activity.list" => {
             let qs = session_query_string_from_value(val)?;
             let uri = if qs.is_empty() {
@@ -736,11 +708,6 @@ pub(super) fn build_session_rest_request(
                 .body(Body::empty())
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
         }
-        "webhooks.stats" => Ok(HttpRequest::builder()
-            .method("GET")
-            .uri("/webhooks/stats")
-            .body(Body::empty())
-            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
         "debug.server_logs" => {
             let qs = session_query_string_from_value(val)?;
             let uri = if qs.is_empty() {
@@ -998,23 +965,6 @@ mod tests {
         let req = build_session_rest_request("operator.set_agent_groups", &val).unwrap();
         assert_eq!(req.method(), "PUT");
         assert_eq!(req.uri(), "/operators/alice/agent-groups");
-    }
-
-    #[test]
-    fn log_tail_maps_to_audit_endpoint() {
-        let val = serde_json::json!({});
-        let req = build_session_rest_request("log.tail", &val).unwrap();
-        assert_eq!(req.method(), "GET");
-        assert_eq!(req.uri(), "/audit");
-    }
-
-    #[test]
-    fn log_tail_with_params_passes_query_string() {
-        let val = serde_json::json!({"limit": 10});
-        let req = build_session_rest_request("log.tail", &val).unwrap();
-        assert_eq!(req.method(), "GET");
-        assert!(req.uri().to_string().starts_with("/audit?"));
-        assert!(req.uri().to_string().contains("limit=10"));
     }
 
     #[test]

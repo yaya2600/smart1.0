@@ -17,7 +17,6 @@ use axum::{
 };
 use red_cell_common::crypto::{WsEnvelope, open_ws_frame};
 use red_cell_common::operator::OperatorMessage;
-use serde_json::Value;
 use tracing::{debug, info, instrument, warn};
 use uuid::Uuid;
 
@@ -29,13 +28,12 @@ use super::connection::{
 };
 use super::dispatch::dispatch_operator_command;
 use super::events::{chat_presence_event, teamserver_shutdown_event};
-use super::lifecycle::{cleanup_connection, first_online_session, log_operator_action};
+use super::lifecycle::{cleanup_connection, first_online_session};
 use super::snapshot::send_session_snapshot;
 use crate::{
-    AgentRegistry, AuditResultStatus, AuditWebhookNotifier, AuthService, Database, EventBus,
-    ListenerManager, LoginRateLimiter, PayloadBuilderService, SessionActivity, SessionExpiryReason,
-    ShutdownController, SocketRelayManager, audit_details, authorize_websocket_command,
-    parameter_object, session_expired_message,
+    AgentRegistry, AuthService, Database, EventBus, ListenerManager, LoginRateLimiter,
+    PayloadBuilderService, SessionActivity, SessionExpiryReason, ShutdownController,
+    SocketRelayManager, authorize_websocket_command, session_expired_message,
 };
 
 /// Register the Havoc-compatible operator WebSocket endpoint at `/`.
@@ -50,7 +48,6 @@ where
     PayloadBuilderService: FromRef<S>,
     OperatorConnectionManager: FromRef<S>,
     LoginRateLimiter: FromRef<S>,
-    AuditWebhookNotifier: FromRef<S>,
     Database: FromRef<S>,
     ShutdownController: FromRef<S>,
 {
@@ -74,7 +71,6 @@ where
     PayloadBuilderService: FromRef<S>,
     OperatorConnectionManager: FromRef<S>,
     LoginRateLimiter: FromRef<S>,
-    AuditWebhookNotifier: FromRef<S>,
     Database: FromRef<S>,
     ShutdownController: FromRef<S>,
 {
@@ -94,7 +90,6 @@ where
     PayloadBuilderService: FromRef<S>,
     OperatorConnectionManager: FromRef<S>,
     LoginRateLimiter: FromRef<S>,
-    AuditWebhookNotifier: FromRef<S>,
     Database: FromRef<S>,
     ShutdownController: FromRef<S>,
 {
@@ -103,7 +98,6 @@ where
     let connections = OperatorConnectionManager::from_ref(&state);
     let database = Database::from_ref(&state);
     let rate_limiter = LoginRateLimiter::from_ref(&state);
-    let webhooks = AuditWebhookNotifier::from_ref(&state);
     let shutdown = ShutdownController::from_ref(&state);
 
     if shutdown.is_shutting_down() {
@@ -121,8 +115,6 @@ where
     if handle_authentication(
         &auth,
         &connections,
-        &database,
-        &webhooks,
         &rate_limiter,
         connection_id,
         client_ip,
@@ -135,8 +127,6 @@ where
             &auth,
             &connections,
             &EventBus::from_ref(&state),
-            &database,
-            &webhooks,
             connection_id,
             DisconnectKind::Error,
         )
@@ -152,8 +142,6 @@ where
             &auth,
             &connections,
             &EventBus::from_ref(&state),
-            &database,
-            &webhooks,
             connection_id,
             DisconnectKind::Error,
         )
@@ -166,21 +154,6 @@ where
         event_bus.broadcast(chat_presence_event(&session.username, true));
     }
 
-    log_operator_action(
-        &database,
-        &webhooks,
-        &session.username,
-        "operator.connect",
-        "operator",
-        Some(session.username.clone()),
-        audit_details(
-            AuditResultStatus::Success,
-            None,
-            Some("connect"),
-            Some(parameter_object([("connection_id", Value::String(connection_id.to_string()))])),
-        ),
-    )
-    .await;
 
     info!(
         %connection_id,
@@ -216,8 +189,6 @@ where
             &auth,
             &connections,
             &event_bus,
-            &database,
-            &webhooks,
             connection_id,
             DisconnectKind::Error,
         )
@@ -264,8 +235,6 @@ where
         &auth,
         &connections,
         &event_bus,
-        &database,
-        &webhooks,
         connection_id,
         disconnect_kind,
     )
@@ -287,7 +256,6 @@ where
     AgentRegistry: FromRef<S>,
     SocketRelayManager: FromRef<S>,
     PayloadBuilderService: FromRef<S>,
-    AuditWebhookNotifier: FromRef<S>,
     Database: FromRef<S>,
     ShutdownController: FromRef<S>,
 {
@@ -351,8 +319,7 @@ where
             match auth.touch_session_activity(session.connection_id).await {
                 SessionActivity::Ok => {}
                 SessionActivity::Expired { reason, username } => {
-                    report_session_expired(state, socket, session, ws_session, reason, &username)
-                        .await;
+                    report_session_expired(socket, session, ws_session, reason, &username).await;
                     return Err(());
                 }
                 SessionActivity::NotFound => {
@@ -390,26 +357,6 @@ where
                         %error,
                         "rejecting unauthorized operator websocket command"
                     );
-                    let database = Database::from_ref(state);
-                    let webhooks = AuditWebhookNotifier::from_ref(state);
-                    log_operator_action(
-                        &database,
-                        &webhooks,
-                        &session.username,
-                        "operator.permission_denied",
-                        "operator",
-                        Some(session.username.clone()),
-                        audit_details(
-                            AuditResultStatus::Failure,
-                            None,
-                            Some("permission_denied"),
-                            Some(parameter_object([
-                                ("connection_id", Value::String(session.connection_id.to_string())),
-                                ("reason", Value::String(error.to_string())),
-                            ])),
-                        ),
-                    )
-                    .await;
                     if let Err(e) = socket.send(WsMessage::Close(None)).await {
                         debug!(%e, "failed to send close frame after command error");
                     }
@@ -439,49 +386,23 @@ where
 }
 
 /// Notify the operator that their authenticated session has been revoked
-/// server-side, record an audit entry, and close the WebSocket.
+/// server-side, then close the WebSocket.
 ///
 /// Used when [`AuthService::touch_session_activity`] reports that the session's
 /// TTL or idle timeout has elapsed between frames.
-async fn report_session_expired<S>(
-    state: &S,
+async fn report_session_expired(
     socket: &mut WebSocket,
     session: &crate::OperatorSession,
     ws_session: &mut WsSession,
     reason: SessionExpiryReason,
     username: &str,
-) where
-    S: Clone + Send + Sync + 'static,
-    AuditWebhookNotifier: FromRef<S>,
-    Database: FromRef<S>,
-{
+) {
     warn!(
         connection_id = %session.connection_id,
         username,
         reason = reason.as_reason_str(),
         "operator session expired; revoking"
     );
-
-    let database = Database::from_ref(state);
-    let webhooks = AuditWebhookNotifier::from_ref(state);
-    log_operator_action(
-        &database,
-        &webhooks,
-        username,
-        "operator.session_timeout",
-        "operator",
-        Some(username.to_owned()),
-        audit_details(
-            AuditResultStatus::Failure,
-            None,
-            Some(reason.as_reason_str()),
-            Some(parameter_object([
-                ("connection_id", Value::String(session.connection_id.to_string())),
-                ("reason", Value::String(reason.as_reason_str().to_owned())),
-            ])),
-        ),
-    )
-    .await;
 
     if let Err(error) =
         send_hmac_message(socket, &session_expired_message(username, reason), ws_session).await

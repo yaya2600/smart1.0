@@ -8,11 +8,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use red_cell::{
-    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
-    ListenerManager, OperatorConnectionManager, PayloadBuilderService, SocketRelayManager,
-    TeamserverState,
-};
+use red_cell::{AgentRegistry, ApiRuntime, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager, PayloadBuilderService, SocketRelayManager, TeamserverState};
 use red_cell_common::config::Profile;
 use red_cell_common::corpus::CorpusSessionKeys;
 use red_cell_common::{AgentEncryptionInfo, AgentRecord};
@@ -81,7 +77,6 @@ async fn spawn_api_server_with_options(
     let listeners =
         ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets.clone())
             .with_demon_allow_legacy_ctr(true);
-    let webhooks = AuditWebhookNotifier::from_profile(&profile);
 
     if let Some(agent) = pre_registered_ctr_agent {
         registry
@@ -102,7 +97,6 @@ async fn spawn_api_server_with_options(
         listeners,
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks,
         login_rate_limiter: red_cell::LoginRateLimiter::new(),
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),

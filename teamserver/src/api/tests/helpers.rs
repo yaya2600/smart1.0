@@ -12,10 +12,7 @@ use red_cell_common::config::{OperatorRole, Profile};
 use crate::api::api_routes;
 use crate::api::auth::{API_KEY_HEADER, ApiRuntime};
 use crate::app::TeamserverState;
-use crate::{
-    AgentRegistry, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager,
-    SessionPolicy, SocketRelayManager,
-};
+use crate::{AgentRegistry, AuthService, Database, EventBus, ListenerManager, OperatorConnectionManager, SessionPolicy, SocketRelayManager};
 
 pub(super) async fn test_router(api_key: Option<(u32, &str, &str, OperatorRole)>) -> Router {
     test_router_with_registry(api_key).await.0
@@ -53,8 +50,7 @@ pub(super) async fn test_router_with_database(
             listeners,
             payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
             sockets,
-            webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-            login_rate_limiter: crate::LoginRateLimiter::new(),
+                        login_rate_limiter: crate::LoginRateLimiter::new(),
             shutdown: crate::ShutdownController::new(),
             started_at: std::time::Instant::now(),
             metrics: crate::metrics::standalone_metrics_handle(),
@@ -110,8 +106,7 @@ pub(super) async fn test_router_with_session_policy(
             listeners,
             payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
             sockets,
-            webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-            login_rate_limiter: crate::LoginRateLimiter::new(),
+                        login_rate_limiter: crate::LoginRateLimiter::new(),
             shutdown: crate::ShutdownController::new(),
             started_at: std::time::Instant::now(),
             metrics: crate::metrics::standalone_metrics_handle(),
@@ -151,8 +146,7 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
         listeners,
         payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-        login_rate_limiter: crate::LoginRateLimiter::new(),
+                login_rate_limiter: crate::LoginRateLimiter::new(),
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),
         metrics: crate::metrics::standalone_metrics_handle(),
@@ -204,8 +198,7 @@ pub(super) async fn test_router_with_connections(
             listeners,
             payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
             sockets,
-            webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-            login_rate_limiter: crate::LoginRateLimiter::new(),
+                        login_rate_limiter: crate::LoginRateLimiter::new(),
             shutdown: crate::ShutdownController::new(),
             started_at: std::time::Instant::now(),
             metrics: crate::metrics::standalone_metrics_handle(),
@@ -388,8 +381,7 @@ pub(super) async fn test_router_with_ai_database(
             listeners,
             payload_builder: crate::PayloadBuilderService::disabled_for_tests(),
             sockets,
-            webhooks: crate::AuditWebhookNotifier::from_profile(&profile),
-            login_rate_limiter: crate::LoginRateLimiter::new(),
+                        login_rate_limiter: crate::LoginRateLimiter::new(),
             shutdown: crate::ShutdownController::new(),
             started_at: std::time::Instant::now(),
             metrics: crate::metrics::standalone_metrics_handle(),

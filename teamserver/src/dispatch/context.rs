@@ -1,6 +1,4 @@
-use crate::{
-    AgentRegistry, Database, DemonInitSecretConfig, EventBus,SocketRelayManager,
-};
+use crate::{AgentRegistry, Database, DemonInitSecretConfig, EventBus, SocketRelayManager};
 
 use super::download::DownloadTracker;
 
@@ -26,7 +24,7 @@ pub(super) struct BuiltinDispatchContext<'a> {
     /// Configured maximum allowed pivot dispatch nesting depth.
     ///
     /// When `pivot_dispatch_depth` reaches this value the dispatch is rejected,
-    /// an audit log entry is written, and an error event is broadcast to
+    /// an error event is broadcast to
     /// operators. Sourced from the profile `Teamserver.MaxPivotChainDepth`
     /// field; defaults to [`DEFAULT_MAX_PIVOT_CHAIN_DEPTH`] when absent.
     pub(super) max_pivot_chain_depth: usize,

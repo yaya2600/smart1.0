@@ -250,27 +250,25 @@ mod tests {
         let db_path = tmp.path().join("valid-test.sqlite");
         let db = Database::connect(&db_path).await.expect("db should open");
 
-        // Write some data so the backup has content.
-        db.audit_log()
-            .create(&crate::database::audit::AuditLogEntry {
-                id: None,
-                actor: "backup-test".to_owned(),
-                action: "test.verify".to_owned(),
-                target_kind: "test".to_owned(),
-                target_id: None,
-                details: None,
-                occurred_at: "2026-04-08T12:00:00Z".to_owned(),
-            })
+        // 写入一张临时探针表，确保备份文件里有可校验的业务数据。
+        sqlx::query("CREATE TABLE backup_probe (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
+            .execute(db.pool())
             .await
-            .expect("insert audit log");
+            .expect("create probe table");
+        sqlx::query("INSERT INTO backup_probe (note) VALUES ('marker')")
+            .execute(db.pool())
+            .await
+            .expect("insert probe row");
 
         let backup_path = tmp.path().join("valid-backup.db");
         db.backup(&backup_path).await.expect("backup should succeed");
 
-        // Open the backup as a new Database and verify the data is there.
+        // 重新打开备份文件，确认探针表数据确实随备份落盘。
         let backup_db = Database::connect(&backup_path).await.expect("open backup");
-        let entries = backup_db.audit_log().list().await.expect("list audit log from backup");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].actor, "backup-test");
+        let note: String = sqlx::query_scalar("SELECT note FROM backup_probe")
+            .fetch_one(backup_db.pool())
+            .await
+            .expect("probe row must exist in backup");
+        assert_eq!(note, "marker");
     }
 }

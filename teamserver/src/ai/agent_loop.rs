@@ -75,10 +75,6 @@ pub struct LoopConfig {
     ///
     /// 由 run 启动时从服务端状态克隆进来，按 Arc 语义共享连接池。
     pub memory: Option<MemoryStore>,
-    /// 审计库；`None` 时记忆工具不落审计（单测与未接库的运行时）。
-    ///
-    /// 记忆写入走工具层直写存储，必须显式传入才能补 `ai.memory.written`。
-    pub database: Option<crate::database::Database>,
     /// 知识库；`None` 时 `knowledge_search` 报 `KNOWLEDGE_UNAVAILABLE`。
     ///
     /// 知识库是独立 SQLite 文件，打开失败不影响其他工具，因此这里用
@@ -108,7 +104,6 @@ impl Default for LoopConfig {
             vision: false,
             run_id: String::new(),
             memory: None,
-            database: None,
             knowledge: None,
         }
     }
@@ -224,7 +219,6 @@ pub async fn run_loop(
     let tool_context = ToolContext::new(operator, role, config.result_page_bytes)
         .with_vision(config.vision)
         .with_memory(config.memory.as_ref(), &config.run_id)
-        .with_database(config.database.as_ref())
         .with_knowledge(config.knowledge.as_ref());
     let mut visible_text = String::new();
     // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。

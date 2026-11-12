@@ -7,7 +7,7 @@
 //! - [`summary`] — [`ListenerSummary`] and [`ListenerMarkRequest`] payload
 //!   shapes used by REST and WebSocket responses.
 //! - [`rate_limiters`] — sliding-window rate limiters shared across listener
-//!   runtimes (Demon init, reconnect probe, unknown-callback audit).
+//!   runtimes (Demon init, reconnect probe, unknown-callback rejection).
 //! - [`http`] — HTTP runtime and its helpers (including Demon transport
 //!   processing and TLS watching).
 //! - [`config`] — YAOTL-profile / operator-payload parsing for listener
@@ -41,7 +41,7 @@ pub use rate_limiters::MAX_DEMON_INIT_ATTEMPTS_PER_IP;
 pub(crate) use rate_limiters::{
     DEMON_INIT_WINDOW_DURATION, DemonInitRateLimiter, ECDH_REGISTRATION_WINDOW_DURATION,
     EcdhRegistrationRateLimiter, MAX_ECDH_REGISTRATIONS_PER_IP, MAX_RECONNECT_PROBES_PER_AGENT,
-    RECONNECT_PROBE_WINDOW_DURATION, ReconnectProbeRateLimiter, UnknownCallbackProbeAuditLimiter,
+    RECONNECT_PROBE_WINDOW_DURATION, ReconnectProbeRateLimiter, UnknownCallbackProbeWarningLimiter,
 };
 
 // Test-only re-exports: tests in `listeners::tests::*` reach these through
@@ -65,7 +65,7 @@ pub(crate) use http::{
 #[cfg(test)]
 pub(crate) use rate_limiters::{
     MAX_DEMON_INIT_ATTEMPT_WINDOWS, MAX_ECDH_REGISTRATION_WINDOWS, MAX_RECONNECT_PROBE_WINDOWS,
-    MAX_UNKNOWN_CALLBACK_PROBE_AUDITS_PER_SOURCE, UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOW_DURATION,
+    MAX_UNKNOWN_CALLBACK_PROBE_WARNINGS_PER_SOURCE, UNKNOWN_CALLBACK_PROBE_WARNING_WINDOW_DURATION,
 };
 
 #[cfg(test)]

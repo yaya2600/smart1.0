@@ -1,27 +1,15 @@
 use std::net::IpAddr;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket};
-use red_cell_common::operator::OperatorMessage;
-use serde_json::Value;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use super::connection::{
-    AUTHENTICATION_FRAME_TIMEOUT, FAILED_LOGIN_DELAY, LoginRateLimiter, OperatorConnectionManager,
-    send_login_error, send_operator_message,
-};
-use super::lifecycle::log_operator_action;
-use crate::{
-    AuditResultStatus, AuditWebhookNotifier, AuthError, AuthService, AuthVector,
-    AuthenticationFailure, AuthenticationResult, Database, audit_details, login_failure_message,
-    login_parameters, login_success_message, parameter_object,
-};
+use super::connection::{AUTHENTICATION_FRAME_TIMEOUT, FAILED_LOGIN_DELAY, LoginRateLimiter, OperatorConnectionManager, send_login_error, send_operator_message};
+use crate::{AuthError, AuthService, AuthenticationFailure, AuthenticationResult, login_failure_message, login_success_message};
 
 pub(super) async fn handle_authentication(
     auth: &AuthService,
     connections: &OperatorConnectionManager,
-    database: &Database,
-    webhooks: &AuditWebhookNotifier,
     rate_limiter: &LoginRateLimiter,
     connection_id: Uuid,
     client_ip: IpAddr,
@@ -50,24 +38,6 @@ pub(super) async fn handle_authentication(
                 timeout_secs = AUTHENTICATION_FRAME_TIMEOUT.as_secs(),
                 "operator websocket authentication timed out"
             );
-            log_operator_action(
-                database,
-                webhooks,
-                "",
-                "operator.session_timeout",
-                "operator",
-                None,
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("session_timeout"),
-                    Some(parameter_object([(
-                        "connection_id",
-                        Value::String(connection_id.to_string()),
-                    )])),
-                ),
-            )
-            .await;
             if let Err(e) = socket.send(WsMessage::Close(None)).await {
                 debug!(%e, "session timeout: failed to send close frame");
             }
@@ -99,76 +69,19 @@ pub(super) async fn handle_authentication(
         }
     };
 
-    let login_user = serde_json::from_str::<OperatorMessage>(message.as_str())
-        .ok()
-        .and_then(|message| match message {
-            OperatorMessage::Login(message) => Some(message.info.user),
-            _ => None,
-        })
-        .unwrap_or_default();
-
     let response = match auth.authenticate_message(connection_id, message.as_str()).await {
         Ok(AuthenticationResult::Success(success)) => {
             connections.authenticate(connection_id, success.username.clone()).await;
             rate_limiter.record_success(client_ip).await;
-            log_operator_action(
-                database,
-                webhooks,
-                &success.username,
-                "operator.login",
-                "operator",
-                Some(success.username.clone()),
-                audit_details(
-                    AuditResultStatus::Success,
-                    None,
-                    Some("login"),
-                    Some(login_parameters(
-                        &success.username,
-                        &connection_id,
-                        AuthVector::Websocket,
-                    )),
-                ),
-            )
-            .await;
             login_success_message(&success.username, &success.token)
         }
         Ok(AuthenticationResult::Failure(failure)) => {
             tokio::time::sleep(FAILED_LOGIN_DELAY).await;
-            log_operator_action(
-                database,
-                webhooks,
-                &login_user,
-                "operator.login",
-                "operator",
-                (!login_user.is_empty()).then_some(login_user.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("login"),
-                    Some(login_parameters(&login_user, &connection_id, AuthVector::Websocket)),
-                ),
-            )
-            .await;
             send_login_error(socket, "", failure, connection_id).await;
             return Err(());
         }
         Err(AuthError::InvalidLoginMessage) => {
             tokio::time::sleep(FAILED_LOGIN_DELAY).await;
-            log_operator_action(
-                database,
-                webhooks,
-                &login_user,
-                "operator.login",
-                "operator",
-                (!login_user.is_empty()).then_some(login_user.clone()),
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("login"),
-                    Some(login_parameters(&login_user, &connection_id, AuthVector::Websocket)),
-                ),
-            )
-            .await;
             send_login_error(socket, "", AuthenticationFailure::InvalidCredentials, connection_id)
                 .await;
             return Err(());
@@ -176,24 +89,6 @@ pub(super) async fn handle_authentication(
         Err(AuthError::InvalidMessageJson(error)) => {
             warn!(%connection_id, %error, "failed to parse operator login message");
             tokio::time::sleep(FAILED_LOGIN_DELAY).await;
-            log_operator_action(
-                database,
-                webhooks,
-                "",
-                "operator.login",
-                "operator",
-                None,
-                audit_details(
-                    AuditResultStatus::Failure,
-                    None,
-                    Some("login"),
-                    Some(parameter_object([
-                        ("connection_id", Value::String(connection_id.to_string())),
-                        ("error", Value::String(error)),
-                    ])),
-                ),
-            )
-            .await;
             send_login_error(socket, "", AuthenticationFailure::InvalidCredentials, connection_id)
                 .await;
             return Err(());
@@ -217,7 +112,7 @@ pub(super) async fn handle_authentication(
                 .await;
             return Err(());
         }
-        Err(AuthError::Persistence(error)) | Err(AuthError::AuditLog(error)) => {
+        Err(AuthError::Persistence(error)) => {
             warn!(%connection_id, %error, "operator authentication backing store error");
             tokio::time::sleep(FAILED_LOGIN_DELAY).await;
             send_login_error(socket, "", AuthenticationFailure::InvalidCredentials, connection_id)

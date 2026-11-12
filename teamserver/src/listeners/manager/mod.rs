@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 use super::config::profile_listener_configs;
 use super::rate_limiters::{
     DemonInitRateLimiter, EcdhRegistrationRateLimiter, ReconnectProbeRateLimiter,
-    UnknownCallbackProbeAuditLimiter,
+    UnknownCallbackProbeWarningLimiter,
 };
 use super::summary::ListenerSummary;
 use crate::{
@@ -116,7 +116,7 @@ pub struct ListenerManager {
     pub(super) sockets: SocketRelayManager,
     pub(super) downloads: DownloadTracker,
     pub(super) demon_init_rate_limiter: DemonInitRateLimiter,
-    pub(super) unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter,
+    pub(super) unknown_callback_probe_warning_limiter: UnknownCallbackProbeWarningLimiter,
     pub(super) reconnect_probe_rate_limiter: ReconnectProbeRateLimiter,
     pub(super) ecdh_registration_rate_limiter: EcdhRegistrationRateLimiter,
     pub(super) shutdown: ShutdownController,
@@ -219,7 +219,7 @@ impl ListenerManager {
             sockets,
             downloads,
             demon_init_rate_limiter: DemonInitRateLimiter::new(),
-            unknown_callback_probe_audit_limiter: UnknownCallbackProbeAuditLimiter::new(),
+            unknown_callback_probe_warning_limiter: UnknownCallbackProbeWarningLimiter::new(),
             reconnect_probe_rate_limiter: ReconnectProbeRateLimiter::new(),
             ecdh_registration_rate_limiter: EcdhRegistrationRateLimiter::new(),
             shutdown: ShutdownController::new(),
@@ -257,8 +257,8 @@ impl ListenerManager {
     ///
     /// When an inbound callback tunnels commands through a pivot chain, the
     /// dispatch depth is incremented on each recursive hop. If this limit is
-    /// reached the dispatch is rejected, an audit log entry is written, and an
-    /// error event is broadcast to operators.
+    /// reached the dispatch is rejected and an error event is broadcast to
+    /// operators.
     ///
     /// Must be called before any listeners are started.
     #[must_use]

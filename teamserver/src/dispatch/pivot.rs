@@ -7,10 +7,7 @@ use crate::agent_events::{agent_mark_event, agent_new_event};
 use crate::{AgentRegistry, DemonInitSecretConfig, DemonPacketParser, EventBus};
 
 use super::win32_error_code_name;
-use super::{
-    BuiltinDispatchContext, BuiltinHandlerDependencies, CallbackParser, CommandDispatchError,
-    CommandDispatcher, DemonCallbackPackage, DemonProtocolError, agent_response_event,
-};
+use super::{BuiltinDispatchContext, BuiltinHandlerDependencies, CallbackParser, CommandDispatchError, CommandDispatcher, DemonCallbackPackage, DemonProtocolError, agent_response_event};
 
 pub(super) async fn handle_pivot_callback(
     context: BuiltinDispatchContext<'_>,
@@ -291,35 +288,6 @@ pub(super) async fn dispatch_builtin_packages(
             agent_id = format_args!("0x{:08X}", agent_id),
             depth, max_depth, "pivot dispatch depth limit reached — dropping recursive dispatch"
         );
-
-        // Write an audit log entry so operators have a record of which agent
-        // triggered the limit.
-        let occurred_at =
-            OffsetDateTime::now_utc().format(&Rfc3339).unwrap_or_else(|_| String::from("unknown"));
-        let details = serde_json::json!({
-            "result_status": "failure",
-            "parameters": { "depth": depth, "max_depth": max_depth },
-        });
-        if let Err(err) = context
-            .database
-            .audit_log()
-            .create(&crate::AuditLogEntry {
-                id: None,
-                actor: format!("agent:{agent_id:08X}"),
-                action: "pivot_depth_exceeded".to_owned(),
-                target_kind: "agent".to_owned(),
-                target_id: Some(format!("{agent_id:08X}")),
-                details: Some(details),
-                occurred_at,
-            })
-            .await
-        {
-            warn!(
-                agent_id = format_args!("0x{:08X}", agent_id),
-                error = %err,
-                "failed to write pivot depth exceeded audit log entry"
-            );
-        }
 
         // Broadcast an error event so the operator console surfaces this as a
         // COMMAND_ERROR for the triggering agent.

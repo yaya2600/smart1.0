@@ -22,11 +22,7 @@ use crate::image_format::ImageFormat;
 use crate::{AuthorizationError, LootRecord, TeamserverError};
 
 use super::agents::{authorize_agent_access, operator_may_access_agent};
-use super::{
-    ApiErrorBody, ReadApiAccess, TaskAgentApiAccess, json_error_response, now_rfc3339,
-    record_audit_entry,
-};
-use crate::{AuditResultStatus, parameter_object};
+use super::{ApiErrorBody, ReadApiAccess, TaskAgentApiAccess, json_error_response, now_rfc3339};
 
 /// Upper bound on rows fetched from the loot table when ACL filtering is
 /// applied in-memory.  Pagination happens after the ACL filter so callers see
@@ -499,7 +495,7 @@ pub(super) async fn get_credential(
 /// Ingest a credential validated by external tooling (e.g. RedNetExec `rnxc
 /// c2feed`).  The record is stored as loot of kind `credential` attributed to
 /// a synthetic import agent so it flows through the normal credential
-/// inventory and audits.
+/// inventory.
 pub(super) async fn create_credential(
     State(state): State<TeamserverState>,
     identity: TaskAgentApiAccess,
@@ -544,25 +540,6 @@ pub(super) async fn create_credential(
         storage_path: None,
     };
     let id = state.database.loot().create(&record).await?;
-
-    record_audit_entry(
-        &state.database,
-        &state.webhooks,
-        &identity.key_id,
-        "credential.ingest",
-        "credential",
-        Some(id.to_string()),
-        crate::audit_details(
-            AuditResultStatus::Success,
-            Some(IMPORT_AGENT_ID),
-            Some("ingest"),
-            Some(parameter_object([
-                ("name", Value::String(record.name.clone())),
-                ("size_bytes", Value::Number(record.size_bytes.unwrap_or(0).into())),
-            ])),
-        ),
-    )
-    .await;
 
     Ok((
         StatusCode::CREATED,

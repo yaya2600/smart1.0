@@ -7,7 +7,7 @@ use tracing::warn;
 use red_cell_common::config::Profile;
 use time::OffsetDateTime;
 
-use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
+use crate::{AgentRegistry, EventBus, SocketRelayManager};
 
 use super::config::AgentLivenessConfig;
 use super::sweep::sweep_dead_agents_at;
@@ -34,7 +34,6 @@ pub fn spawn_agent_liveness_monitor(
     registry: AgentRegistry,
     sockets: SocketRelayManager,
     events: EventBus,
-    database: Database,
     profile: &Profile,
 ) -> AgentLivenessMonitor {
     let config = AgentLivenessConfig::from_profile(profile);
@@ -50,7 +49,6 @@ pub fn spawn_agent_liveness_monitor(
                         &registry,
                         &sockets,
                         &events,
-                        &database,
                         config,
                         OffsetDateTime::now_utc(),
                     ).await {

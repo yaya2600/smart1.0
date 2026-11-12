@@ -594,46 +594,6 @@ async fn builtin_checkin_handler_refuses_transport_rotation_for_pivoted_agents()
     Ok(())
 }
 
-#[tokio::test]
-async fn builtin_checkin_handler_records_agent_checkin_audit_entry()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events,
-        database.clone(),
-        sockets,
-
-    );
-    let key = test_key(0x77);
-    let iv = test_iv(0x44);
-    let agent_id = 0xABCD_1234_u32;
-
-    registry.insert(sample_agent_info(agent_id, key, iv)).await?;
-    dispatcher.dispatch(agent_id, u32::from(DemonCommand::CommandCheckin), 6, &[]).await?;
-
-    // The audit write is spawned as a background task; yield to let it complete.
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
-
-    let entries = database.audit_log().list().await?;
-    let checkin_entry = entries
-        .iter()
-        .find(|e| e.action == "agent.checkin")
-        .expect("a checkin audit entry with action=\"agent.checkin\" should have been persisted");
-    assert_eq!(checkin_entry.actor, "teamserver");
-    assert_eq!(checkin_entry.target_kind, "agent");
-    assert_eq!(checkin_entry.target_id.as_deref(), Some("ABCD1234"));
-    let details = checkin_entry.details.as_ref().expect("checkin audit entry must include details");
-    assert_eq!(details["result_status"], "success");
-    assert_eq!(details["command"], "checkin");
-    assert_eq!(details["agent_id"], "ABCD1234");
-    Ok(())
-}
-
 // -----------------------------------------------------------------
 // checkin_windows_arch_label
 // -----------------------------------------------------------------

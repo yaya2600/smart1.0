@@ -1,7 +1,7 @@
 //! Sliding-window rate limiters used by listener runtimes.
 //!
 //! The limiters in this module gate abusive or noisy inbound traffic that
-//! would otherwise amplify into database writes or operator-visible audit
+//! would otherwise amplify into database writes or operator-visible error
 //! events.  Each limiter keys on the identifier most useful for the traffic
 //! shape (source IP, agent ID, or `listener\0external_ip`) and uses
 //! [`AttemptWindow`] together with [`prune_expired_windows`] and
@@ -43,9 +43,9 @@ pub(crate) const ECDH_REGISTRATION_WINDOW_DURATION: Duration = Duration::from_se
 /// Maximum number of per-IP windows held simultaneously by the ECDH limiter
 /// before eviction kicks in — keeps memory bounded under distributed attacks.
 pub(crate) const MAX_ECDH_REGISTRATION_WINDOWS: usize = 10_000;
-pub(crate) const MAX_UNKNOWN_CALLBACK_PROBE_AUDITS_PER_SOURCE: u32 = 1;
-pub(crate) const UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOW_DURATION: Duration = Duration::from_secs(60);
-pub(crate) const MAX_UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOWS: usize = 10_000;
+pub(crate) const MAX_UNKNOWN_CALLBACK_PROBE_WARNINGS_PER_SOURCE: u32 = 1;
+pub(crate) const UNKNOWN_CALLBACK_PROBE_WARNING_WINDOW_DURATION: Duration = Duration::from_secs(60);
+pub(crate) const MAX_UNKNOWN_CALLBACK_PROBE_WARNING_WINDOWS: usize = 10_000;
 pub(crate) const MAX_RECONNECT_PROBES_PER_AGENT: u32 = 10;
 pub(crate) const RECONNECT_PROBE_WINDOW_DURATION: Duration = Duration::from_secs(60);
 pub(crate) const MAX_RECONNECT_PROBE_WINDOWS: usize = 10_000;
@@ -152,11 +152,11 @@ impl ReconnectProbeRateLimiter {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct UnknownCallbackProbeAuditLimiter {
+pub(crate) struct UnknownCallbackProbeWarningLimiter {
     pub(super) windows: Arc<Mutex<HashMap<String, AttemptWindow>>>,
 }
 
-impl UnknownCallbackProbeAuditLimiter {
+impl UnknownCallbackProbeWarningLimiter {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
@@ -167,21 +167,22 @@ impl UnknownCallbackProbeAuditLimiter {
         let now = Instant::now();
         let source = format!("{listener_name}\0{external_ip}");
 
-        prune_expired_windows(&mut windows, UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOW_DURATION, now);
+        prune_expired_windows(&mut windows, UNKNOWN_CALLBACK_PROBE_WARNING_WINDOW_DURATION, now);
         if !windows.contains_key(&source)
-            && windows.len() >= MAX_UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOWS
+            && windows.len() >= MAX_UNKNOWN_CALLBACK_PROBE_WARNING_WINDOWS
         {
-            let target_size = MAX_UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOWS / 2;
+            let target_size = MAX_UNKNOWN_CALLBACK_PROBE_WARNING_WINDOWS / 2;
             evict_oldest_windows(&mut windows, target_size);
         }
 
         let window = windows.entry(source).or_default();
-        if now.duration_since(window.window_start) >= UNKNOWN_CALLBACK_PROBE_AUDIT_WINDOW_DURATION {
+        if now.duration_since(window.window_start) >= UNKNOWN_CALLBACK_PROBE_WARNING_WINDOW_DURATION
+        {
             window.attempts = 0;
             window.window_start = now;
         }
 
-        if window.attempts >= MAX_UNKNOWN_CALLBACK_PROBE_AUDITS_PER_SOURCE {
+        if window.attempts >= MAX_UNKNOWN_CALLBACK_PROBE_WARNINGS_PER_SOURCE {
             return false;
         }
 

@@ -60,7 +60,6 @@ fn constructor_test_profile(compiler_x64: &Path, compiler_x86: &Path, nasm: &Pat
             stomp_dll: None,
         },
         api: None,
-        webhook: None,
         ai: None,
     }
 }

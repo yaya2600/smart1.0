@@ -61,7 +61,7 @@ pub enum SessionExpiryReason {
 }
 
 impl SessionExpiryReason {
-    /// Short machine-readable identifier used as the audit log `reason`.
+    /// Short machine-readable identifier used as the structured log `reason`.
     #[must_use]
     pub const fn as_reason_str(self) -> &'static str {
         match self {
@@ -93,7 +93,7 @@ pub enum SessionActivity {
     Expired {
         /// Reason the session was revoked.
         reason: SessionExpiryReason,
-        /// Username of the expired session (for audit logging).
+        /// Username of the expired session (for session logging).
         username: String,
     },
     /// No session matched the supplied connection id.

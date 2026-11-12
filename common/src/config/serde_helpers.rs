@@ -27,14 +27,6 @@ pub(crate) const fn default_api_rate_limit_per_minute() -> u32 {
     60
 }
 
-pub(crate) fn default_max_retries() -> u32 {
-    3
-}
-
-pub(crate) fn default_retry_base_delay_secs() -> u64 {
-    1
-}
-
 pub(crate) fn deserialize_one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,

@@ -18,8 +18,8 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage};
 
 use super::{LoginRateLimiter, OperatorConnectionManager, routes, teamserver_log_event};
 use crate::{
-    AgentRegistry, AuditWebhookNotifier, AuthService, Database, EventBus, ListenerManager,
-    PayloadBuilderService, ShutdownController, SocketRelayManager,
+    AgentRegistry, AuthService, Database, EventBus, ListenerManager, PayloadBuilderService,
+    ShutdownController, SocketRelayManager,
 };
 use red_cell_common::crypto::{
     WsEnvelope, derive_ws_hmac_key, hash_password_sha3, open_ws_frame, seal_ws_frame,
@@ -44,7 +44,6 @@ struct TestState {
     listeners: ListenerManager,
     payload_builder: PayloadBuilderService,
     sockets: SocketRelayManager,
-    webhooks: AuditWebhookNotifier,
     login_rate_limiter: LoginRateLimiter,
     shutdown: ShutdownController,
 }
@@ -100,7 +99,6 @@ impl TestState {
                 .with_demon_allow_legacy_ctr(true),
             payload_builder: PayloadBuilderService::disabled_for_tests(),
             sockets,
-            webhooks: AuditWebhookNotifier::from_profile(&profile),
             login_rate_limiter: LoginRateLimiter::new(),
             shutdown: ShutdownController::new(),
         }
@@ -152,12 +150,6 @@ impl FromRef<TestState> for SocketRelayManager {
 impl FromRef<TestState> for PayloadBuilderService {
     fn from_ref(input: &TestState) -> Self {
         input.payload_builder.clone()
-    }
-}
-
-impl FromRef<TestState> for AuditWebhookNotifier {
-    fn from_ref(input: &TestState) -> Self {
-        input.webhooks.clone()
     }
 }
 
@@ -423,19 +415,6 @@ fn listener_remove_message(user: &str, name: &str) -> String {
         info: NameInfo { name: name.to_owned() },
     }))
     .expect("listener remove should serialize")
-}
-
-fn listener_edit_message(user: &str, info: ListenerInfo) -> String {
-    serde_json::to_string(&OperatorMessage::ListenerEdit(Message {
-        head: MessageHead {
-            event: EventCode::Listener,
-            user: user.to_owned(),
-            timestamp: String::new(),
-            one_time: String::new(),
-        },
-        info,
-    }))
-    .expect("listener edit should serialize")
 }
 
 fn chat_message(user: &str, text: &str) -> String {

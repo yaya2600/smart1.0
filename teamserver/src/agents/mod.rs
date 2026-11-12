@@ -31,9 +31,7 @@ use tokio::sync::{Mutex, RwLock};
 use tracing::error;
 use tracing::{info, instrument, warn};
 
-use crate::database::{
-    AuditLogRepository, Database, DatabaseHealthState, DeferredWrite, TeamserverError, WriteQueue,
-};
+use crate::database::{Database, DatabaseHealthState, DeferredWrite, TeamserverError, WriteQueue};
 
 #[derive(Debug)]
 struct AgentEntry {
@@ -141,7 +139,6 @@ fn unix_secs_to_lockout_instant(unix_secs: Option<i64>) -> Option<Instant> {
 pub struct AgentRegistry {
     repository: crate::database::AgentRepository,
     link_repository: crate::database::LinkRepository,
-    audit_log_repository: AuditLogRepository,
     entries: Arc<RwLock<HashMap<u32, Arc<AgentEntry>>>>,
     parent_links: Arc<RwLock<HashMap<u32, u32>>>,
     child_links: Arc<RwLock<HashMap<u32, BTreeSet<u32>>>>,
@@ -154,13 +151,6 @@ pub struct AgentRegistry {
     /// 阶段找不到会话密钥。持有租约期间跳过超时判定；超过最长有效期的记录
     /// 视为泄漏并在巡检时剔除，避免半开连接把代理永久钉在 Active。
     transfer_leases: Arc<StdMutex<TransferLeaseTable>>,
-    /// 心跳审计节流表：agent_id → 上次写入 `agent.checkin` 审计的时刻。
-    ///
-    /// Demon 默认每秒轮询一次 GET_JOB。若每次轮询都写审计行，单个代理一天
-    /// 就会产生约 8.6 万行，审计视图会被心跳噪声淹没。这里按代理记录上次
-    /// 写入时刻，窗口内只刷新 `last_call_in`，窗口外的第一次心跳补写一条
-    /// 审计，兼顾“能看出代理仍存活”和“审计表体积可控”。
-    heartbeat_audit_at: Arc<StdMutex<HashMap<u32, Instant>>>,
     max_registered_agents: usize,
     /// Consecutive replay rejections required to trigger lockout.
     replay_lockout_threshold: u32,
@@ -200,14 +190,12 @@ impl AgentRegistry {
         Self {
             repository: database.agents(),
             link_repository: database.links(),
-            audit_log_repository: database.audit_log(),
             entries: Arc::new(RwLock::new(HashMap::new())),
             parent_links: Arc::new(RwLock::new(HashMap::new())),
             child_links: Arc::new(RwLock::new(HashMap::new())),
             request_contexts: Arc::new(RwLock::new(HashMap::new())),
             cleanup_hooks: Arc::new(StdMutex::new(Vec::new())),
             transfer_leases: Arc::new(StdMutex::new(TransferLeaseTable::new())),
-            heartbeat_audit_at: Arc::new(StdMutex::new(HashMap::new())),
             max_registered_agents,
             replay_lockout_threshold: REPLAY_LOCKOUT_THRESHOLD,
             replay_lockout_duration_secs: REPLAY_LOCKOUT_DURATION_SECS,

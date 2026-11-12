@@ -1,6 +1,5 @@
 use super::super::MAX_DEMON_INIT_ATTEMPTS_PER_IP;
 use super::*;
-use crate::{AuditQuery, AuditResultStatus, query_audit_log};
 use axum::http::StatusCode;
 use red_cell_common::crypto::decrypt_agent_data;
 use red_cell_common::operator::OperatorMessage;
@@ -14,9 +13,8 @@ async fn http_listener_registers_demon_init_and_broadcasts_agent_event()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager =
-        ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
-            .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
+        .with_demon_allow_legacy_ctr(true);
     let mut event_receiver = events.subscribe();
     let port = available_port()?;
 
@@ -51,52 +49,6 @@ async fn http_listener_registers_demon_init_and_broadcasts_agent_event()
     assert_eq!(message.info.process_path, "C:\\Windows\\explorer.exe");
     assert_eq!(message.info.sleep_delay, serde_json::json!(15));
     manager.stop("edge-http-init").await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn http_listener_demon_init_records_agent_registered_audit_entry()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry.clone(), events, sockets)
-        .with_demon_allow_legacy_ctr(true);
-    let port = available_port()?;
-
-    manager.create(http_listener("edge-http-audit-init", port)).await?;
-    manager.start("edge-http-audit-init").await?;
-    wait_for_listener(port, false).await?;
-
-    let key = test_key(0x41);
-    let iv = test_iv(0x24);
-    let agent_id = 0xDEAD_CAFE_u32;
-    let response = Client::new()
-        .post(format!("http://127.0.0.1:{port}/"))
-        .body(valid_demon_init_body(agent_id, key, iv))
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let page = query_audit_log(
-        &database,
-        &AuditQuery { action: Some("agent.registered".to_owned()), ..AuditQuery::default() },
-    )
-    .await
-    .expect("audit query should succeed");
-
-    assert!(!page.items.is_empty(), "expected at least one agent.registered audit entry");
-    let entry = &page.items[0];
-    assert_eq!(entry.actor, "teamserver");
-    assert_eq!(entry.action, "agent.registered");
-    assert_eq!(entry.target_kind, "agent");
-    assert_eq!(entry.target_id.as_deref(), Some("DEADCAFE"));
-    assert_eq!(entry.result_status, AuditResultStatus::Success);
-    let params = entry.parameters.as_ref().expect("parameters must be present");
-    assert_eq!(params["listener"], "edge-http-audit-init");
-
-    manager.stop("edge-http-audit-init").await?;
     Ok(())
 }
 

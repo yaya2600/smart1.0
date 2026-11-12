@@ -2,21 +2,11 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{
-    Cli, build_tls_config, default_screen_udp_bind, first_resolved_addr, load_or_create_master_key,
-    load_profile, parse_screen_udp_bind, profile_listener_names, resolve_bind_addr,
-    resolve_database_path, run_shutdown_sequence, start_new_profile_listeners,
-    tls_subject_alt_names,
-};
+use super::{Cli, build_tls_config, default_screen_udp_bind, first_resolved_addr, load_or_create_master_key, load_profile, parse_screen_udp_bind, profile_listener_names, resolve_bind_addr, resolve_database_path, run_shutdown_sequence, start_new_profile_listeners, tls_subject_alt_names};
 use axum::extract::FromRef;
 use axum_server::Handle;
 use clap::Parser;
-use red_cell::{
-    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, DEFAULT_SCREEN_UDP_PORT,
-    Database, EventBus, ListenerManager, ListenerManagerError, ListenerStatus, LoginRateLimiter,
-    OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager,
-    TeamserverState, UploadSessionStore,
-};
+use red_cell::{AgentRegistry, ApiRuntime, AuthService, DEFAULT_SCREEN_UDP_PORT, Database, EventBus, ListenerManager, ListenerManagerError, ListenerStatus, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager, TeamserverState, UploadSessionStore};
 use red_cell_common::config::{OperatorRole, Profile, escape_hcl_string};
 use red_cell_common::tls::{TlsKeyAlgorithm, generate_self_signed_tls_identity};
 use tempfile::NamedTempFile;
@@ -239,7 +229,6 @@ async fn app_state_exposes_shared_services_via_from_ref() {
         listeners: ListenerManager::new(database, agent_registry, events, sockets.clone()),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: AuditWebhookNotifier::from_profile(&profile),
         profile,
         profile_path: "test.yaotl".to_owned(),
         login_rate_limiter: LoginRateLimiter::new(),
@@ -849,7 +838,6 @@ async fn build_shutdown_test_state() -> (TeamserverState, ShutdownController) {
         listeners,
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: AuditWebhookNotifier::from_profile(&profile),
         profile,
         profile_path: "test.yaotl".to_owned(),
         login_rate_limiter: LoginRateLimiter::new(),
@@ -900,7 +888,7 @@ async fn shutdown_sequence_completes_with_no_active_listeners() {
     let pool = state.database.pool().clone();
     let handle: Handle<SocketAddr> = Handle::new();
 
-    // With no active listeners or webhooks, shutdown should complete quickly
+    // With no active listeners, shutdown should complete quickly
     // without hitting the timeout path.
     let result = tokio::time::timeout(
         Duration::from_secs(10),
@@ -932,46 +920,6 @@ async fn shutdown_sequence_warns_when_listener_drain_times_out() {
 
     assert!(shutdown.is_shutting_down());
     assert!(pool.is_closed(), "database should be closed even after listener timeout");
-}
-
-#[cfg(feature = "test-helpers")]
-#[tokio::test]
-async fn shutdown_sequence_warns_when_webhook_drain_times_out() {
-    let (state, shutdown) = build_shutdown_test_state().await;
-    let pool = state.database.pool().clone();
-    let handle: Handle<SocketAddr> = Handle::new();
-
-    // Simulate a pending webhook delivery that will never complete.
-    let _stuck_delivery = state.webhooks.simulate_stuck_delivery();
-
-    // Use a tiny timeout so the webhook drain times out immediately,
-    // exercising the `!state.webhooks.shutdown(timeout)` warning branch.
-    run_shutdown_sequence(handle, shutdown.clone(), state, Duration::from_millis(1))
-        .await
-        .expect("shutdown sequence should succeed even when webhook drain times out");
-
-    assert!(shutdown.is_shutting_down());
-    assert!(pool.is_closed(), "database should be closed even after webhook timeout");
-}
-
-#[cfg(feature = "test-helpers")]
-#[tokio::test]
-async fn shutdown_sequence_warns_when_both_listener_and_webhook_drain_time_out() {
-    let (state, shutdown) = build_shutdown_test_state().await;
-    let pool = state.database.pool().clone();
-    let handle: Handle<SocketAddr> = Handle::new();
-
-    // Hold both a callback guard and a stuck webhook delivery.
-    let _stuck_callback =
-        shutdown.try_track_callback().expect("callback tracking should succeed before shutdown");
-    let _stuck_delivery = state.webhooks.simulate_stuck_delivery();
-
-    run_shutdown_sequence(handle, shutdown.clone(), state, Duration::from_millis(1))
-        .await
-        .expect("shutdown sequence should succeed even when both drains time out");
-
-    assert!(shutdown.is_shutting_down());
-    assert!(pool.is_closed(), "database should be closed even after both timeouts");
 }
 
 #[tokio::test]
@@ -1033,7 +981,6 @@ async fn shutdown_sequence_drains_active_listener_before_closing_database() {
         listeners,
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets,
-        webhooks: AuditWebhookNotifier::from_profile(&profile),
         profile,
         profile_path: "test.yaotl".to_owned(),
         login_rate_limiter: LoginRateLimiter::new(),

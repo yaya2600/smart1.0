@@ -119,7 +119,7 @@ async fn build_payload_compiler_failure_surfaces_unstructured_stderr()
 
 #[tokio::test]
 async fn build_payload_stderr_tail_caps_line_count() -> Result<(), Box<dyn std::error::Error>> {
-    // Guard against unbounded memory/audit-log growth: a verbose compiler run
+    // Guard against unbounded memory growth: a verbose compiler run
     // can spew thousands of lines; we keep only the first MAX_STDERR_TAIL_LINES
     // because the first fatal error is what the operator needs to see.
     let temp = TempDir::new()?;

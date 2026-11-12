@@ -9,9 +9,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use red_cell::demon::INIT_EXT_MONOTONIC_CTR;
 use red_cell::{
-    AgentRegistry, ApiRuntime, AuditWebhookNotifier, AuthService, Database, EventBus,
-    ListenerManager, LoginRateLimiter, OperatorConnectionManager, PayloadBuilderService,
-    SocketRelayManager, TeamserverState, build_router,
+    AgentRegistry, ApiRuntime, AuthService, Database, EventBus, ListenerManager, LoginRateLimiter,
+    OperatorConnectionManager, PayloadBuilderService, SocketRelayManager, TeamserverState,
+    build_router,
 };
 use red_cell_common::HttpListenerConfig;
 use red_cell_common::OperatorInfo;
@@ -149,7 +149,6 @@ pub struct TestServer {
     pub database: Database,
     pub events: EventBus,
     pub sockets: SocketRelayManager,
-    pub webhooks: AuditWebhookNotifier,
     pub rate_limiter: LoginRateLimiter,
 }
 
@@ -198,7 +197,6 @@ async fn spawn_test_server_inner(
         ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets.clone())
             .with_demon_allow_legacy_ctr(profile.demon.allow_legacy_ctr),
     );
-    let webhooks = AuditWebhookNotifier::from_profile(&profile);
     let rate_limiter = LoginRateLimiter::new();
     let state = TeamserverState {
         profile: profile.clone(),
@@ -212,7 +210,6 @@ async fn spawn_test_server_inner(
         listeners: listeners.clone(),
         payload_builder: PayloadBuilderService::disabled_for_tests(),
         sockets: sockets.clone(),
-        webhooks: webhooks.clone(),
         login_rate_limiter: rate_limiter.clone(),
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),
@@ -237,7 +234,6 @@ async fn spawn_test_server_inner(
         database,
         events,
         sockets,
-        webhooks,
         rate_limiter,
     })
 }
