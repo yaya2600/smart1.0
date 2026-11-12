@@ -141,7 +141,7 @@ async fn main() -> Result<()> {
              Support for AllowLegacyCtr will be REMOVED on 2027-01-01. \
              Migrate Demon/Archon agents to Specter (Windows) or Phantom (Linux) before \
              that date — recompile with the new stager pointing to the same listener URL. \
-             See docs/operator-security.md for the migration procedure."
+             See docs/refactor/PLAN-V2-COMPLETE.md §0 for the crypto profile."
         );
     }
 

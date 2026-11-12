@@ -22,7 +22,6 @@ const HISTORY_LIMIT = 50;
  * 注意 command 里**不要**带 `shell ` 前缀：团队服务器会把 CommandLine
  * 原样交给 cmd.exe 执行（经 `/c` 包装），带上前缀会让命令行变成
  * `cmd /c "shell whoami"`，直接报「不是内部或外部命令」。
- * 与 client-cli 的 `agent exec --cmd whoami` 行为保持一致。
  */
 const QUICK_COMMANDS: { label: string; command: string }[] = [
   { label: "whoami", command: "whoami" },

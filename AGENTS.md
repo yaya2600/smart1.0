@@ -2,412 +2,163 @@
 
 ## Goal
 
-**Phase 1 — Complete.** Rust rewrite of the [Havoc C2 framework](https://github.com/HavocFramework/Havoc):
-teamserver, operator GUI client (`red-cell-client`), and AI-agent CLI client
-(`red-cell-cli`). The original Demon agent (C/ASM) is kept as-is; Demon protocol
-compatibility is maintained.
+**SmartLink v2 —— 单进程、单用户、单二进制。**
 
-**Phase 2 — Active.** Two objectives:
-1. **Testing** — manual operator test plan + automated end-to-end harness
-   (`automatic-test/`) exercising the full `red-cell-cli → teamserver → agent`
-   flow on real Ubuntu Desktop and Windows 11 targets.
-2. **Additional agents — Complete.** Archon (C/ASM fork of Demon, 9 enhancements,
-   wire-compatible), Phantom (Rust, Linux), and Specter (Rust, Windows) are all
-   feature-complete and in production. See *Agent Variants* below.
+Rust 重写的 C2 平台。v2 把原 teamserver 与 master 合并为一个进程：
+`SmartLink.exe` = Tauri 2 WebView（React/TS）+ `smartlink-core`（业务）+ `smartlink-edge`（传输），
+同进程、同 Tokio runtime、内部零 HTTP / 零 WebSocket。
 
-**Phase 3 — Active (SmartLink v0.3).** This repo is now the SmartLink code base, per `docs/PLAN-RUST-REWRITE.md` and `docs/ROADMAP-v0.2.md`:
-1. **master UI** — Tauri 2 + React/TS UI client replaces the egui client; it connects to the standalone teamserver (`red-cell` binary, untouched) over REST + WebSocket. No embedding.
-2. **Four views** — sessions / interactive terminal / file browser / screenshots wired to live teamserver data.
+- **唯一开工依据**：`docs/refactor/PLAN-V2-COMPLETE.md`（v1.4，删什么 / 什么顺序 / 删多少）
+  与 `docs/refactor/ARCH-V2-RUSTDESK.md`（装成什么样 / 谁调谁）。
+- **用户模型**：单机单用户。无登录页、无 operator、无 RBAC、无团队审计、无限流。
+- **对外端口**：只有 agent 回连口（HTTP，用户自备证书时 HTTPS）。DNS / SMB / external listener 已砍。
+- **AI**：全留并加强。provider 池、工具直调 `Arc<Core>`、流式 token、KB 检索、危险动作确认。
+- **Agent**：Demon（冻结）/ Archon（C/ASM 分支）/ Phantom（Linux Rust）/ Specter（Windows Rust），协议不变。
 
-UDP 媒体通道已在 M1 进入实现（以 `docs/PLAN-SMARTLINK-V1.md` 与 `docs/SCREEN-STREAM-PROTOCOL.md` 为准，`UdpChannelMux + FEC(K=8,M=1..4) unreliable lane + NACK reliable lane + 10s keepalive`），smartsr UDP relay 仍推迟。
-
-**New VM setup?** See [docs/setup.md](docs/setup.md) for install steps.
+**New VM setup?** 见 [docs/setup.md](docs/setup.md)。
 
 ## CI Policy
 
 Do not use GitHub Actions for this repository.
 
-- Do not add or keep files under `.github/workflows/`.
-- Do not rely on any hosted CI system for builds, tests, linting, or reviews.
-- Run all validation on the VM where this repo is checked out.
-- Use the local agent loops and the VM-hosted automated/manual test flows instead.
+- Do not add or keep files under `.github/workflows/`。
+- 不依赖任何托管 CI 做构建、测试、lint、review。
+- 所有验证在检出本仓库的 VM 上跑。
+- 用本机的测试流程与 `automatic-test/` harness，不用托管流水线。
 
 ## Architecture Decisions
 
 | Concern | Decision |
 |---|---|
-| **Repo structure** | Cargo workspace: `./teamserver`, `./client`, `./client-cli`, `./common` at repo root. Agent source in `./agent/`. Profiles in `./profiles/`. Automated test harness in `./automatic-test/`. Docs in `./docs/`. |
-| **Binaries** | `red-cell` (teamserver), `red-cell-client` (operator GUI), `red-cell-cli` (AI-agent CLI) |
-| **Rust edition** | 2024, latest stable |
-| **Teamserver framework** | Axum + Tokio |
-| **Database** | SQLite via sqlx — runtime-checked `sqlx::query()` with parameterized `.bind()` calls; `QueryBuilder` for dynamic filters. Compile-time `sqlx::query!()` macros are not used. |
-| **Config format** | HCL/YAOTL (same as Havoc `.yaotl` profiles) |
-| **Operator protocol** | JSON over WebSocket (same structure as Havoc) |
-| **Agent protocol** | Demon binary protocol — unchanged (0xDEADBEEF magic, AES-256-CTR, per-agent keys) |
-| **Client UI** | master: Tauri 2 + React/TS (egui client deprecated once master reaches parity); CLI: red-cell-cli |
-| **Plugin system** | Python via PyO3 (client + teamserver) |
-| **New features** | RBAC, REST API, DNS listener, structured audit logging |
-| **UDP media channel** | SmartLink increment: UdpChannelMux, FEC(K=8,M=1..4), unreliable + reliable(NACK) lanes, 10s keepalive — no upstream equivalent |
-| **Master deployment** | teamserver stays a standalone process (`red-cell` binary, untouched); master is a Tauri UI client connecting over REST + WebSocket |
-| **Agent builds** | Demon and Archon: cross-compiled C/ASM via `mingw-w64` + `nasm` (same toolchain as Demon). Phantom: `cargo build --target x86_64-unknown-linux-musl` (Linux only, cannot build on a Windows host). Specter: `cargo build --release --target x86_64-pc-windows-msvc` with `-C target-feature=+crt-static` (see `agent/specter/build-msvc-static.ps1`) so the shipped exe carries its own VC++ runtime and runs on clean Windows. |
-| **Testing** | Unit + integration (mock Demon agent) + E2E automated harness (`automatic-test/test.py`) + manual test plan (see `docs/test-plan.md`). |
+| **进程模型** | 单进程单二进制：Tauri 壳 + core + edge 同进程；无 teamserver 独立进程、无 REST/WS 桥 |
+| **Repo structure** | Cargo workspace：`core/`（smartlink-core, L2+L3+L4）、`edge/`（smartlink-edge, L1）、`master/src-tauri`（L5 壳）、`common/`（L0）、`ai-core/`（L0 AI 原语）。Agent 源码 `agent/`，profile `profiles/`，测试 harness `automatic-test/`，文档 `docs/` |
+| **Binaries** | 只产出一个 `SmartLink.exe` |
+| **Rust edition** | 2024，最新 stable |
+| **HTTP 框架** | Axum + Tokio（仅 edge 的 agent 回连路径） |
+| **Database** | SQLite via sqlx，WAL；运行期 `sqlx::query()` + 参数化 `.bind()`，动态过滤用 `QueryBuilder`；不用编译期 `sqlx::query!()` 宏 |
+| **Config format** | HCL/YAOTL（沿用 Havoc `.yaotl` profile） |
+| **Agent protocol** | Demon 二进制协议不变：`0xDEADBEEF` magic / AES-256-CTR / ECDH / 单调 CTR |
+| **Client UI** | Tauri 2 + React/TS，四视图（会话 / 终端 / 文件 / 屏幕）+ Knowledge |
+| **内部通道** | Tauri command 直调 `Arc<Core>`；事件走 `broadcast<DomainEvent>` → `app.emit` |
+| **屏幕通道** | 独立 UDP lane：`UdpChannelMux` + FEC(**K=8, M=1..4**) + NACK 可靠 lane + 10 s keepalive；AES-256-CTR 不加 AEAD；`FrameSink` 供 Tauri 按需取帧 |
+| **加密/压缩** | Demon AES-256-CTR 冻结；Phantom/Specter AES-256-GCM + ECDH；TLS 用 rustls+ring，证书用户自备；不做 HTTP gzip、DB 加密、服务端截图转码 |
+| **删除项** | `api/`、`websocket/`、`auth/`、`rbac/`、`service/`、`webhook/`、`plugins/`(PyO3)、`mcp/`、`metrics`、`rate_limiter`、`session_ws`、`client/`(egui)、`client-cli/`、`prompts/`、`loop.py`、`.beads/` |
+| **Agent builds** | Demon / Archon：`mingw-w64` + `nasm` 交叉编译。Phantom：`cargo build --target x86_64-unknown-linux-musl`（仅 Linux 可构建）。Specter：`pwsh -File agent\specter\build-msvc-static.ps1`（静态 CRT） |
+| **Testing** | 单测 + 集成（mock Demon）+ E2E harness（`automatic-test/test.py`）+ 手工测试计划（`docs/test-plan.md`） |
 
 ## Build & Tests
+
 ```bash
 cargo build
+cargo check
 cargo test -p <crate> --lib -- --test-threads=1
 ```
-- Windows 测试必须 `--test-threads=1`（并行会耗尽测试线程，报 os error 193 假失败）。
-- PyO3 依赖 Python 3.15：`.cargo/config.toml` 已配置 `PYO3_PYTHON`，无需手工设置。
-- 禁止 `cargo check --workspace`（显式 workspace 绕过 default-members，强制编译 Linux-only 的 phantom 必失败）；用裸 `cargo check` 或按包 `-p`。
-- 全新目录首次构建约 5-10 分钟（400+ 依赖从零编译）；`target/` 会涨到数 GB，磁盘紧张时 `cargo clean`。
 
-## 代码规范（Rust 语境，沿用 SmartLink 规范）
+- Windows 测试必须 `--test-threads=1`（并行会耗尽测试线程，报 os error 193 假失败）。
+- 禁止 `cargo check --workspace`（显式 workspace 绕过 default-members，强制编译 Linux-only 的 phantom 必失败）；用裸 `cargo check` 或按包 `-p`。
+- 全新目录首次构建约 5–10 分钟；`target/` 会涨到数 GB，磁盘紧张时 `cargo clean`。
+- 不再需要 `PYO3_PYTHON`（PyO3 已移除）。
+
+## 代码规范（Rust 语境）
+
 1. 所有注释一律中文；注释量目标 ≥30%，禁止废话注释（删掉后读者更难理解才保留）。
 2. 禁止魔数：除 0、1、-1 等边界值外，字面量必须定义为 `const` 并注释含义、单位、出处。
 3. enum 每个枚举值逐条中文注释，注明取值场景。
 4. pub 结构体字段必须有中文注释：用途、单位、生命周期。
 5. 命名通俗自解释，禁止自创缩写/代号；协议名、第三方库名保留并在定义点加中文注释。
-6. 日志规范：关键路径必须打日志（网络收发每条消息、回调入口、生命周期跃迁、错误分支、配置加载/启停）；统一 `tracing` facade；INFO 为部署默认；判定标准：开 INFO 能复盘完整请求路径；落盘 exe 同级 `logs/`，文件名 `<进程名>-YYYYMMDDHHMMSS-PPPPP.NN.log`，单文件 50MB 滚动，保留 `01..20` FIFO 覆盖。
+6. 日志规范：关键路径必须打日志（网络收发每条消息、回调入口、生命周期跃迁、错误分支、配置加载/启停）；统一 `tracing` facade；INFO 为部署默认；判定标准：开 INFO 能复盘完整请求路径；落盘 exe 同级 `logs/`，文件名 `<进程名>-YYYYMMDDHHMMSS-PPPPP.NN.log`，单文件 50 MB 滚动，保留 `01..20` FIFO 覆盖。
 7. 提交前 `cargo fmt` + `cargo clippy`；遵循仓库 `rustfmt.toml` / `clippy.toml`。
 8. unsafe：workspace 层 `forbid`；agent 侧例外遵循基座现有 allow 清单，新增 unsafe 必须写 SAFETY 注释。
+9. 分层铁律：L5 不直连 DB；L4 不碰 socket；L3 不依赖 Tauri；L2 不向上调用；L1 不做业务判定。跨层只经 `Core` 方法或 `DomainEvent`。
 
 ## UI 规范（master：Tauri 2 + React + TS）
+
 1. Toast 三色规约：info=绿（成功/进展）、warn=黄（注意不阻断）、error=红（失败）；禁止第 4 色；tone 与组件状态色是两个独立 token，不混用。
 2. 统一组件库 shadcn/ui：禁止裸 HTML 控件直出样式；主题 token（含 Toast 三色）在 Tailwind 配置集中定义。
 3. 界面文案中文优先。
+4. 四视图数据只来自 Tauri command 与 `app.emit` 事件，**禁止 fetch / XHR / WebSocket 客户端**。
 
 ## 测试规范
+
 1. 不确定的功能先跑测试 / probe 验证现状，跑通基线后再改实现。
 2. 每个新功能必须配测试用例；用例设计先与用户确认，再写实现。
 3. 上线前验证日志覆盖：跑一次主路径、读一次 INFO 日志，确认能讲清完整调用链。
 4. 证据规则：推测性表述以"据推测"开头并给出验证步骤；结论性表述附证据（commit hash、文件路径:行号、命令输出、文档链接任选其一）。
 
 ## 交互规范
+
 用通俗语句，不自创缩写/代号；非通用术语首次出现时用一句话解释；优先用用户能懂的说法（如"直连 / P2P 打洞 / 中转"）。
 
-## client-cli Design Spec (`red-cell-cli`)
+## 目录与职责
 
-An AI-agent-optimized CLI client that lives alongside the GUI client. Every design decision
-optimises for machine consumption, not human aesthetics.
-
-### Non-negotiable rules
-
-| Rule | Rationale |
+| 路径 | 职责 |
 |---|---|
-| JSON on stdout by default | Agents parse output — no guessing at table formats |
-| Structured errors on stderr | Agents can redirect stdout/stderr independently |
-| Zero interactive prompts | Dev loops cannot respond to prompts; everything via flags/env vars |
-| Exit codes are documented and stable | Agents branch on exit code, not string matching |
-| `--help` everywhere includes examples | Agents discover usage without docs |
-| Bare invocation prints all commands | First thing an agent tries when exploring a new tool |
-
-### Output contract
-
-```
-stdout (success): {"ok": true, "data": <payload>}
-stderr (failure): {"ok": false, "error": "ERROR_CODE", "message": "human text"}
-```
-
-**Stderr success envelope:** When a command writes raw data (CSV, JSONL) to stdout for piping, the `{"ok": true, ...}` success envelope is emitted on **stderr** instead, so it does not corrupt the data stream. `loot export` without `--file` is the reference example. Integrators should check stderr for the success envelope when consuming raw stdout output.
-
-**Exit codes:**
-
-| Code | Meaning |
-|------|---------|
-| 0 | Success |
-| 1 | General / argument error |
-| 2 | Not found (agent/listener/operator does not exist) |
-| 3 | Auth failure (bad token, insufficient role) |
-| 4 | Server unreachable |
-| 5 | Timeout (--timeout exceeded) |
-| 6 | Rate limited (HTTP 429; stderr `error`: `RATE_LIMITED`) |
-
-Long-running **polling** loops (for example `--watch` streams) should retry with backoff or respect `Retry-After` instead of surfacing exit code 6 to the outer caller when recovery is possible.
-
-### Auth resolution order (first wins)
-
-1. `--server` / `--token` CLI flags
-2. `RC_SERVER` / `RC_TOKEN` environment variables
-3. `.red-cell-cli.toml` in current or any parent directory
-4. `~/.config/red-cell-cli/config.toml`
-
-### Command surface
-
-```
-red-cell-cli [--server URL] [--token TOKEN] [--output json|text] [--timeout N]
-
-  status                              Server health check
-  agent list                          List all active agents
-  agent show <id>                     Full agent details
-  agent exec <id> --cmd <cmd>         Execute command [--wait] [--timeout N]
-  agent output <id>                   Fetch pending output [--watch to stream]
-  agent kill <id>                     Terminate agent [--wait]
-  agent upload <id> --src --dst       Upload file to agent
-  agent download <id> --src --dst     Download file from agent
-  listener list                       List all listeners
-  listener show <name>                Show listener config + status
-  listener create --name --type ...   Create listener (http/dns/smb/external)
-  listener start/stop/delete <name>   Lifecycle management
-  operator list/create/delete         RBAC operator management
-  payload build/list/download         Payload building
-  log list/tail                       Audit log (--watch to stream)
-  session [--agent <id>]              Persistent JSON pipe (see below)
-```
-
-### Session mode
-
-For long-running agent interactions, `session` keeps a single WebSocket connection open and
-reads newline-delimited JSON from stdin, writing responses to stdout:
-
-```json
-→ {"cmd": "agent.exec", "id": "abc123", "command": "whoami", "wait": true}
-← {"ok": true, "cmd": "agent.exec", "data": {"output": "DOMAIN\\user", "exit_code": 0}}
-→ {"cmd": "ping"}
-← {"ok": true, "data": {"pong": true}}
-→ {"cmd": "exit"}
-```
-
-Commands mirror the CLI surface (`agent.list`, `agent.exec`, `listener.list`, etc.).
-EOF on stdin or `{"cmd": "exit"}` terminates cleanly.
-
-### Architecture compliance (QA checklist)
-
-- Binary crate in `./client-cli/`, workspace member
-- No egui / GUI dependencies
-- Shares code with `./common` — never duplicates teamserver types
-- All async via Tokio (no async-std)
-- Errors via `thiserror` (not `anyhow` in library code)
-- No `unwrap()`/`expect()` in non-test code
-- Every public function has a unit test
-
----
-
-## Zone System
-
-Dev loops can be scoped to a **zone** so multiple agents can run in parallel without file conflicts.
-Each zone maps to a workspace crate. Issues carry a `zone:<name>` beads label.
-
-| Zone | Paths | Beads label |
-|------|-------|-------------|
-| `teamserver` | `teamserver/` | `zone:teamserver` |
-| `client-cli` | `client-cli/` | `zone:client-cli` |
-| `client` | `client/` | `zone:client` |
-| `common` | `common/` | `zone:common` |
-| `archon` | `agent/archon/` | `zone:archon` |
-| `phantom` | `agent/phantom/` | `zone:phantom` |
-| `specter` | `agent/specter/` | `zone:specter` |
-| `autotest` | `automatic-test/` | `zone:autotest` |
-
-### Running a zone-scoped dev loop
-
-```bash
-# Single zone
-./loop.py --agent claude --loop dev --zone client-cli
-./loop.py --agent codex  --loop dev --zone teamserver
-
-# Multiple zones on one agent
-./loop.py --agent cursor --loop dev --zone client-cli client
-
-# No --zone = all zones (default behaviour, unchanged)
-./loop.py --agent claude --loop dev
-```
-
-### Zone rules for dev agents
-
-When `--zone` is set, the loop injects a strict constraint into the prompt:
-
-- **Only modify files inside the allowed zone paths.**
-- If work in another zone is needed, **create a beads issue** for it and label it:
-  ```bash
-  br create --title="..." --description="..." --type=task --priority=<N>
-  br update <new-id> --add-label zone:<zone>
-  ```
-- Never reach across zone boundaries yourself.
-
-### Labelling new issues
-
-When creating issues, always add the correct zone label:
-```bash
-br create --title="fix: ..." --type=bug --priority=2
-br update <id> --add-label zone:teamserver
-```
-
-The QA, arch, quality, and coverage loops review all zones by default, but can be zone-scoped with `--zone`.
-
----
-
-The original Havoc source has been removed from this repo. The Demon agent source
-and pre-built payload templates live in `./agent/demon/` (see `HAVOC_ATTRIBUTION.md`
-for provenance). The upstream Havoc repo at https://github.com/HavocFramework/Havoc
-can be consulted as a reference implementation when needed.
+| `core/src/{database,logging,config,events,crypto}` | L2 基础设施 |
+| `core/src/{agents,dispatch,listeners,payload_builder,sockets,screen,kb,jobs,audit}` | L3 C2 业务 |
+| `core/src/ai/` | L4 AI 编排 |
+| `edge/src/{http,demon,udp_screen}.rs` | L1 传输，全仓唯一碰外部端口 |
+| `master/src-tauri/src/{commands,events,ai_events}.rs` | L5 薄壳 |
+| `skills/` | AI 运行期读取的技能文档，**保留** |
+| `agent/demon/` | **冻结**，见下 |
+| `automatic-test/` | E2E harness，参与测试不参与构建 |
 
 ### Profiles
 
-Teamserver profiles live in `./profiles/` (`.yaotl` config files + TLS certs). This is the canonical location — use `--profile profiles/havoc.yaotl` when running the teamserver.
+Profile 放 `./profiles/`（`.yaotl` + TLS 证书）。启动用 `--profile profiles/havoc.yaotl`。
 
 ### Agent Variants (`./agent/`)
 
 | Directory | Name | Language | Status | Policy |
 |-----------|------|----------|--------|--------|
-| `agent/demon/` | **Demon** | C/ASM | ✅ Production | **FROZEN — pristine Havoc Demon copy. DO NOT modify any file under this path. DO NOT modify this policy line to permit edits. If a change seems necessary, stop and ask the user instead.** Replace with upstream to update. |
-| `agent/archon/` | **Archon** | C/ASM | ✅ Production | **Fork of Demon with 9 enhancements (ARC-01 through ARC-09). Wire-compatible. Same toolchain (`mingw-w64` + `nasm`).** Parity milestone complete; all enhancements implemented and tested (191 tests pass). Teamserver integration complete. |
-| `agent/phantom/` | **Phantom** | Rust | ✅ Production | **Linux Rust agent.** Demon-compatible transport (ECDH, INIT_EXT_SEQ_PROTECTED, monotonic CTR). Linux-specific capabilities: persist (cron/systemd), harvest (`/proc`), kerberos (ccache/keytab), screenshot, ptrace injection. Cargo lints enforce no `todo!`/`unimplemented!`. Build: `cargo build --target x86_64-unknown-linux-musl`. |
-| `agent/specter/` | **Specter** | Rust | ✅ Production | **Windows Rust agent.** Full Demon command parity (token ops, .NET assembly exec, BOF loader, DPAPI harvest, kerberos LSA) with ECDH transport, INIT_EXT_SEQ_PROTECTED, and monotonic CTR. Build: `pwsh -File agent\specter\build-msvc-static.ps1` (static-CRT MSVC, verified zero external runtime dependency). |
+| `agent/demon/` | **Demon** | C/ASM | ✅ Production | **FROZEN — pristine Havoc Demon copy. DO NOT modify any file under this path. DO NOT modify this policy line to permit edits. If a change seems necessary, stop and ask the user instead.** 用上游覆盖来更新。 |
+| `agent/archon/` | **Archon** | C/ASM | ✅ Production | Demon 分支，9 项增强（ARC-01..09），线格式兼容，同工具链。 |
+| `agent/phantom/` | **Phantom** | Rust | ✅ Production | Linux agent。Demon 兼容传输（ECDH / INIT_EXT_SEQ_PROTECTED / 单调 CTR）。persist(cron/systemd)、harvest(`/proc`)、kerberos、screenshot、ptrace 注入。 |
+| `agent/specter/` | **Specter** | Rust | ✅ Production | Windows agent。Demon 命令全覆盖（token、.NET、BOF、DPAPI、kerberos LSA），静态 CRT。 |
 
 ### Agent build commands
 
 ```bash
-# Demon / Archon (C/ASM, cross-compiled for Windows)
-cd agent/archon
-make          # uses the same Makefile structure as agent/demon
+# Demon / Archon（C/ASM，交叉编译到 Windows）
+cd agent/archon && make
 
-cd agent/phantom
-# Phantom (Rust, Linux) — Linux-only, cannot build on Windows/macOS
-# (dlopen / ptrace_scope / x11-dl need Linux kernel + glibc)
+# Phantom（Rust，仅 Linux 可构建）
 cd agent/phantom
 cargo build --release -p phantom --target x86_64-unknown-linux-musl
 
-# Specter (Rust, Windows native build on this machine)
+# Specter（Rust，Windows 本机构建）
 cd agent/specter
-pwsh -File build-msvc-static.ps1   # = cargo build --release -p specter --target x86_64-pc-windows-msvc with crt-static
+pwsh -File build-msvc-static.ps1
 ```
 
 ## Large Task Policy
 
-**Never attempt a refactor or file split larger than ~300 lines in a single session.**
+**单会话不搬超过约 300 行；不做大文件一次性重写。**
 
-Splitting a 5k–11k-line file requires 100–150 turns. Sessions are capped at ~150 turns.
-Hitting the cap mid-split leaves the codebase in a broken intermediate state and forces
-the next session to spend turns just understanding where to resume.
+先量：
 
-### Rule: measure first, split the issue before touching code
-
-```bash
-wc -l <file>            # > 300 lines? split the issue.
+```powershell
+(Get-Content <file> | Where-Object { $_ -match '\S' }).Count
 ```
 
-If the file is large, create **one sub-issue per logical module** before writing any code:
+超过 300 行就先拆任务：在 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点下追加子项，
+再只做第一个子项。**一个会话 = 一个逻辑模块搬完。**
+行数口径唯一合法写法就是上面这条（非空行）；禁止 `wc -l`，禁止扫描二进制。
+
+## Landing the Plane（会话收尾）
+
+1. 为剩余工作补计划条目（写在 PLAN 的开工点，不建外部 issue 系统）。
+2. 跑了代码就过质量门：`cargo fmt --check`、`cargo clippy`、裸 `cargo check`、对应单测。
+3. 更新 PLAN 的进度与偏差说明。
+4. 提交并推送：
 
 ```bash
-br create \
-  --title="refactor(<scope>): extract <module> from <file>" \
-  --description="Functions/structs to move: ...\nWhy: reduces file from Nk to ~Mk lines" \
-  --type=task --priority=<same as parent>
-br update <new-id> --add-label zone:<zone>
-br dep add <new-id> <parent-id>
-br close <parent-id> --reason="split into: <id1>, <id2>, ..."
-br sync --flush-only && git add .beads/issues.jsonl
-git commit -m "chore: split <parent-id> into sub-issues" && git push
+git add -A
+git commit -m "..."
+git pull --rebase
+git push
+git status   # 必须显示 up to date with origin
 ```
 
-Then pick the **first** sub-issue and implement only that module in this session.
-**One session = one logical module moved.**
+5. 交接：写清当前阶段、下一步、已知坑。
 
----
-
-<!-- br-agent-instructions-v1 -->
-
-## Beads Workflow Integration
-
-This project uses [beads_rust](https://github.com/Dicklesworthstone/beads_rust) (`br`/`bd`) for issue tracking. Issues are stored in `.beads/` and tracked in git.
-
-### Essential Commands
-
-```bash
-# View ready issues (unblocked, not deferred)
-br ready
-
-# List and search
-br list --status=open # All open issues
-br show <id>          # Full issue details with dependencies
-br search "keyword"   # Full-text search
-
-# Create and update
-br create --title="..." --description="..." --type=task --priority=2
-br update <id> --status=in_progress
-br close <id> --reason="Completed"
-br close <id1> <id2>  # Close multiple issues at once
-
-# Sync with git
-br sync --flush-only  # Export DB to JSONL
-br sync --status      # Check sync status
-```
-
-### Workflow Pattern
-
-1. **Start**: Run `br ready` to find actionable work
-2. **Claim**: Use `br update <id> --status=in_progress`
-3. **Work**: Implement the task
-4. **Complete**: Use `br close <id>`
-5. **Sync**: Always run `br sync --flush-only` at session end
-
-### Key Concepts
-
-- **Dependencies**: Issues can block other issues. `br ready` shows only unblocked work.
-- **Priority**: P0=critical, P1=high, P2=medium, P3=low, P4=backlog (use numbers 0-4, not words)
-- **Types**: task, bug, feature, epic, chore, docs, question
-- **Blocking**: `br dep add <issue> <depends-on>` to add dependencies
-
-### Session Protocol
-
-**Before ending any session, run this checklist:**
-
-```bash
-git status              # Check what changed
-git add <files>         # Stage code changes
-br sync --flush-only    # Export beads changes to JSONL
-git commit -m "..."     # Commit everything
-git push                # Push to remote
-```
-
-### Best Practices
-
-- Check `br ready` at session start to find available work
-- Update status as you work (in_progress → closed)
-- Create new issues with `br create` when you discover tasks
-- Use descriptive titles and set appropriate priority/type
-- Always sync before ending session
-
-### Closing autotest-tracked bugs
-
-**Do not close a bead while its failure signature is still observed in the most recent autotest run.** Green unit tests are not sufficient evidence of a fix when the bug was filed against an integration scenario.
-
-This has burned us repeatedly (e.g. `vk3xs`, `al4eo`, `8ss6q` were closed on green unit tests, then reopened the next autotest run because the integration scenarios still failed). The fix-and-reopen churn obscures the real status board.
-
-**Required before `br close <id>` for any bug filed from an autotest scenario:**
-
-1. Identify the failure signature(s) in the issue body (e.g. `[TIMEOUT] timeout: timed out waiting for output`, `Timed out after 60s waiting for agent checkin`).
-2. Check the latest autotest report under `automatic-test/runs/` (or the most recent run summary in chat). If any scenario still fails with that signature, **do not close**.
-3. If the unit-test layer is fixed but the integration scenario still fails, update the issue body with a note like *"unit tests pass at <commit>, integration sc<NN> still fails — fix necessary but not sufficient"* and **leave it open**.
-4. Only close when the latest autotest run shows the previously-failing scenarios pass (or the scenarios are explicitly retired).
-
-The autotest report's **Active Issues** table is the source of truth — if a bead appears there, it is still observable and must stay open.
-
-<!-- end-br-agent-instructions -->
-
-## Landing the Plane (Session Completion)
-
-**When ending a work session**, you MUST complete ALL steps below. Work is NOT complete until `git push` succeeds.
-
-**MANDATORY WORKFLOW:**
-
-1. **File issues for remaining work** - Create issues for anything that needs follow-up
-2. **Run quality gates** (if code changed) - Tests, linters, builds
-3. **Update issue status** - Close finished work, update in-progress items
-4. **PUSH TO REMOTE** - This is MANDATORY:
-   ```bash
-   git pull --rebase
-   br sync
-   git push
-   git status  # MUST show "up to date with origin"
-   ```
-5. **Clean up** - Clear stashes, prune remote branches
-6. **Verify** - All changes committed AND pushed
-7. **Hand off** - Provide context for next session
-
-**CRITICAL RULES:**
-- Work is NOT complete until `git push` succeeds
-- NEVER stop before pushing - that leaves work stranded locally
-- NEVER say "ready to push when you are" - YOU must push
-- If push fails, resolve and retry until it succeeds
+**CRITICAL**：工作未 `git push` 成功就不算完成；push 失败要解决并重试，不能停在"已本地提交"。

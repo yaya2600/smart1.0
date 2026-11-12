@@ -17,14 +17,14 @@ key      = "~/.ssh/red_cell_test"
 # Directory on the target where payloads will be uploaded and executed
 work_dir = "/tmp/rc-test"
 # X11 DISPLAY value for screenshot scenarios (scenario 08).
-# Required if the target is headless — start Xvfb first (see docs/ubuntu-test-setup.md §10).
+# Required if the target is headless — start Xvfb first (see docs/setup.md §6).
 # display  = ":99"
 
 [windows]
 host     = "192.168.x.x"
 port     = 22
 user     = "testuser"
-# Path to SSH private key (required — see docs/win11-ssh-setup.md)
+# Path to SSH private key (required — see docs/setup.md §6)
 key      = "~/.ssh/red_cell_test"
 # Directory on the target where payloads will be uploaded and executed
 work_dir = "C:\\Temp\\rc-test"

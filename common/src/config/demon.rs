@@ -173,7 +173,7 @@ pub struct DemonConfig {
     ///
     /// **This field is deprecated.  Support will be removed on 2027-01-01.**
     /// Migrate Demon/Archon agents to Specter (Windows) or Phantom (Linux) before that
-    /// date.  See `docs/operator-security.md` for the migration procedure.
+    /// date.  The two-time-pad risk and migration path are documented in `common/src/crypto/agent_transport.rs`.
     /// The teamserver logs a `WARN`-level deprecation notice at startup when this flag
     /// is `true`.
     ///

@@ -1,6 +1,6 @@
 # SmartLink 知识层与长上下文方案（M5）
 
-> 关联文档：`docs/AI-OPERATOR-PLAN.md`（总方案）
+> 关联文档：v1 规划稿（已删，原文见 git 历史）
 > 参照源码：`D:\claude\ref-toshell`（https://github.com/iQingshan/Toshell，MIT，2026-10-24 克隆，HEAD `0fe3cdc`）
 > 状态：设计稿
 

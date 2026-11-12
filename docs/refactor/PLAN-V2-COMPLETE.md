@@ -1,8 +1,9 @@
 # SmartLink v2 完整重构计划 · PLAN-V2-COMPLETE
 
-> 2026-11-12 立。v1.1：追加 D10-D20（DNS/SMB listener、agent_events、normalize、AI 通用通道、MCP 外部桥、webhook、preflight、测试瘦身）。v1.2：追加 D21-D28（加密/压缩精简：砍 sha3/argon2/ws_hmac/rcgen-aws-lc/FEC 动态分支/PNG-BMP/KB deflate，JPEG-only，静态证书，FEC 固定 K8 M2）。
-> 本文件是 v2 单进程精简版的**唯一开工依据**。配套架构图见 `docs/refactor/ARCH-V2-RUSTDESK.md`。
-> v1 方案 `PLAN-SINGLE-PROCESS.md` 已作废，仅留档。
+> 2026-11-12 立。**v1.4 是定稿版**：修完 v1.3 的三类硬冲突（行数口径、加密参数、保留项误判），并入 D67–D122，补齐回滚 / 测试门槛 / 验收 / 工期 / 开工点。
+> v1.1 / v1.2 的「240k 删除 / 130k 存活 / 14–18 d」全部作废——那批数字用的是含空行的物理行数，虚高 3–40 倍。
+> **行数口径唯一合法写法**（非空行）：`(Get-Content <file> | Where-Object { $_ -match '\S' }).Count`。禁止 `wc -l`、编辑器总行数、扫描二进制。
+> 本文件是 v2 单进程精简版的**唯一开工依据**。配套架构见 `docs/refactor/ARCH-V2-RUSTDESK.md`；v1 方案 `PLAN-SINGLE-PROCESS.md` 已删除，内容全部被本文与 ARCH v2 取代。
 
 ---
 
@@ -10,15 +11,62 @@
 
 | 项 | 内容 |
 |---|---|
-| **目标** | teamserver + master 合并为单二进制 `SmartLink.exe`；对标 RustDesk 单进程、内存通道、事件驱动；保留 C2 核心（Demon 协议 / HTTP listener / payload 构建 / socket pivot / job 队列）；AI 副驾驶全留并加强 |
-| **最终 listener** | 只剩 **HTTP** + **external 转发**两种。DNS(UDP 53) / SMB(named pipe) 全砍 |
-| **砍（累计 ~240k 行）** | REST 30+ 路由、operator WS、auth/RBAC/rate_limiter、PyO3（-30 MB）、client-cli、egui client、webhook、mcp_stdio、metrics、corpus_capture、loopback HTTP、DNS listener、SMB listener、external bridge、opsec 警告、agent_events、normalize 中间件、main_tests、screen_ws、AI `teamserver_api`、AI `mcp_client`、audit webhook、preflight 简化、测试网瘦身、ws_hmac 信封、argon2/sha3、rcgen/aws-lc-rs 动态证书、KB deflate 导入、PNG/BMP 解码 |
-| **加密/压缩策略** | agent 传输 AES-256-CTR（Demon frozen）/ AES-256-GCM（ECDH Phantom/Specter）；屏幕 UDP AES-256-CTR 无 AEAD；TLS rustls+ring（静态证书）；FEC 固定 K=8 M=2；截图 JPEG-only；不做 HTTP gzip、不做 DB 落盘加密（文件系统权限为界） |
-| **留（存活核心 ~130k 行）** | Demon/Archon/Phantom/Specter agent 协议、AI 整树 ~22k、screen_udp ~42k、dispatch ~20k、HTTP listener ~4k、payload_builder ~6k（去测试）、core infra ~10k、edge ~6k、master commands ~1k、集成测试 ~10k |
-| **新结构** | 3 个业务 crate：`smartlink-core`（L2+L3+L4）/ `smartlink-edge`（L1）/ `master`（L5 Tauri）；`ai-core` 与 `common` 不动 |
-| **单二进制** | `master/src-tauri/` 启动时 `Core::boot(profile)` 起 core 与 edge，只暴露 HTTP listener 端口，不开内部 REST/WS |
-| **工期** | **14–18 工作日**（单人全职，约 3–4 周）；P0 已完成 |
-| **体积目标** | `SmartLink.exe` bundle ≤ 80 MB（PyO3 砍掉后预计 50–60 MB） |
+| **目标** | teamserver + master 合并为单进程单二进制 `SmartLink.exe`；对标 RustDesk 的单进程 / 内存通道 / 事件驱动；保留 C2 核心（Demon 协议 / HTTP listener / payload 构建 / socket pivot / job 队列）；AI 副驾驶全留并加强 |
+| **用户模型** | **单机单用户**：无登录页、无 operator 切换、无 RBAC、无团队审计、无接口限流 |
+| **最终 listener** | **只剩 HTTP**（用户自备证书时才启用 HTTPS）。DNS(UDP 53) / SMB(named pipe) / external 转发全砍 |
+| **现有规模** | 9 个代码目录合计 **289,559 非空行**；加脚手架 / 文档 / 测试 harness ≈34.0 万 |
+| **直接删除** | **≈18.4 万**：teamserver/src −9.5 万、client + client-cli −4.5 万、master −0.5 万、common −0.3 万、测试网 −1.8 万、脚手架与文档 −1.8 万 |
+| **净减** | **≈17.2 万**（删除 18.4 万，新写 core/edge/master 胶水 ≈1.2 万） |
+| **存活** | **≈10.6 万**：core ≈4.8 万（L2+L3+L4+AI）/ edge ≈1.0 万 / master ≈2.8 万 / common ≈1.9 万 / ai-core ≈0.2 万 |
+| **加密/压缩** | Demon 传输 AES-256-CTR 冻结；Phantom/Specter AES-256-GCM + ECDH；屏幕 UDP AES-256-CTR 无 AEAD；TLS 用 rustls+ring，证书用户自备；FEC **K=8, M=1..4**；截图 png/bmp/jpeg 原样入库；**不做** HTTP gzip、DB 加密、服务端截图转码 |
+| **新结构** | 5 个 crate：`smartlink-core` / `smartlink-edge` / `master` / `common` / `ai-core` |
+| **工期** | **17–22 工作日**（单人全职）；P0 已完成 |
+
+### 0.1 v1.2 行数勘误（实测留档，防复发）
+
+| v1.2 声称 | 实际非空行 | 倍数 |
+|---|---:|---:|
+| `preflight.rs` 11.6k | **282** | 41× |
+| `screen_udp.rs` 42k | **892** | 47× |
+| `screen_stream.rs` 25k | **531** | 47× |
+| `agent_events.rs` 25,298 | **617** | 41× |
+| `normalize.rs` 7,006 | **169** | 41× |
+| `metrics.rs` 8,965 | **185** | 48× |
+| `rate_limiter.rs` 10,327 | **240** | 43× |
+| `session_ws.rs` 4,687 | **110** | 43× |
+| `corpus_capture.rs` 13,366 | **328** | 41× |
+| `mcp_stdio.rs` 4,756 | **110** | 43× |
+| `ws_hmac.rs` 10.5k | **264** | 40× |
+| `shutdown.rs` 14,926 | **348** | 43× |
+
+### 0.2 v1.2 三处错误决策（v1.3 已修正，v1.4 沿用）
+
+| 编号 | v1.2 错误 | 事实 | 修正 |
+|---|---|---|---|
+| D21 | 「`sha3` 是死依赖」 | `common/src/crypto/agent_transport/session.rs:113` 定义 `hash_password_sha3`，被 `auth/mod.rs`、`service/auth.rs`、`client/login` 生产调用 | sha3 不是死依赖。等 D22 砍完 auth/service/client 后再删函数与依赖，收口 `rg` 确认零引用 |
+| D26 | 「截图统一 JPEG-only」 | Phantom 产 PNG（`agent/phantom/src/command/screenshot.rs:120`）、Specter 产 BMP（`agent/specter/src/dispatch/screenshot.rs:18`），`dispatch/screenshot.rs:103` 按魔数嗅探 | **保留 png + bmp + jpeg 三个 feature**；砍的是「服务端转码」这个从未存在的伪需求 |
+| D31 | 「`ScreenFrameHub` 整删」 | `screen_udp.rs:301/413/483/517/574`、`dispatch/dispatcher_registration_io.rs:83`、`dispatch/screen_stream.rs:24` 都向 hub 投帧；只有 `websocket/screen.rs` 是 WS 消费端 | **只删 `websocket/screen.rs`（312）**；hub 保留、瘦身、改名 `FrameSink` |
+
+### 0.3 v1.4 修正表（v1.3 定稿中仍错的地方，逐条已落到正文）
+
+| 项 | v1.3 写法 | v1.4 定为 |
+|---|---|---|
+| 删除量 / 净减 / 工期 | 16.3 万 / 15.6 万 / 16–21 d | **18.4 万 / 17.2 万 / 17–22 d** |
+| `teamserver/tests` | 33,059 → 8,000 | **33,059 → ≈26,300**（只删已砍功能的用例，C2 回归网全留） |
+| FEC | 固定 M=2 | **K=8, M=1..4**（按丢包自适应，编码路径仍是同一份） |
+| `database/` 删除量 | 1,230 | **1,330** |
+| `common` operator 面 | 整删 2,601 | **裁 ≈1,800 并改名 `domain/events.rs`**（保留 `Message`/`MessageHead`/`EventCode`/`AgentTaskInfo`/`ListenerInfo`/`CompilerDiagnostic`/`BuildPayloadRequestInfo`） |
+| `skills/` | 删 | **保留**（AI 运行期读取），只删 `prompts/` |
+| `TlsCertDialog.tsx` / `tlsCert.ts` | 连 dialog 一起删 | **保留**（仍被 `Listeners.tsx` 用），只删 `master/src-tauri/src/tls.rs`（440），P4 后执行 |
+| `profileTypes.ts` | 直接删 | 先改 `About.tsx`（326）再删 |
+| `SCREEN-ENCODER-RESEARCH.md` | 删 | **保留**（39,437 B），是 v2 屏幕编码的唯一依据 |
+| `tests/wire-corpus/` | 一起删 | **保留 5 个金样**，只删 `tests/wire-corpus-capture/`（881 文件 / 5,730） |
+| `teamserver/examples/` | 删 3 留 1 | **只删 `teamserver_api.py`（13）**，三个 KB 验收基线全留 |
+| `scripts/` | 留 2 个 | **留 3 个**：`install-toolchains.sh` / `verify-screen-stream.ps1` / `setup-win11-test-vm.ps1` |
+| `listeners/` | 删 10,825 留 4,500 | 删 ≈9,448，留 ≈5,663（http + manager + mod/config） |
+| `ai/` | → 19,446 | → **16,000–16,500** |
+| `automatic-test/` | 24,902 | **27,008 → 19,000–21,000**（24,902 为非空行，27,008 含注释空行；按前者计） |
+| R6 编译参数 | `lto=fat` + `opt-level=z` | **`opt-level="s"` + `lto="thin"` + `strip=true`**（根 Cargo.toml 现状，实测体积与编译时间最平衡） |
 
 ---
 
@@ -26,497 +74,378 @@
 
 ### 1.1 为什么合并
 
-1. v1 方案（teamserver 独立进程 + master REST 调用）跨进程通道原封不动，延迟高、部署复杂。
-2. 对标 RustDesk 单二进制、内存通道、broadcast 事件总线。
-3. 单用户场景，不再考虑多人协作、RBAC、审计 webhook。
+1. v1 方案（teamserver 独立进程 + master 走 REST/WS）把跨进程通道原封不动保留，延迟高、部署复杂，还为「多 operator」背了一整套登录 / 权限 / 审计。
+2. 对标 RustDesk：单二进制、内存通道、broadcast 事件总线。
+3. 真实场景是单机单用户：一个人、一台机器、一个 AI 副驾驶。
 
-### 1.2 非目标
+### 1.2 非目标（明确不做）
 
-- **不做**：多人 operator、RBAC、外部 webhook、Prometheus、Python 插件生态。
-- **不做**：agent 协议改造（Demon 0xDEADBEEF / AES-256-CTR / ECDH 一字不改）。
-- **不做**：UI 框架更换。
-- **不做**：数据库迁移（SQLite schema 不动）。
-- **不做**：DNS(UDP 53) / SMB(named pipe) 回连。
+- 不做多人 operator、RBAC、外部 webhook、Prometheus、Python 插件生态。
+- 不改 agent 协议（Demon `0xDEADBEEF` / AES-256-CTR / ECDH 一字不改）。
+- 不换 UI 框架（仍是 Tauri 2 + React/TS）。
+- 不做数据库迁移（SQLite schema 只删不用表，不改存活表结构）。
+- 不做 DNS / SMB / external listener 回连。
+- 不做 HTTP 响应压缩、DB 落盘加密、服务端截图转码。
 
-### 1.3 决策清单（已拍板，不可动摇）
+### 1.3 决策清单（D1–D123）
 
-| 编号 | 决策 | 理由 |
+| 编号 | 决策 | 理由 / 依据 |
 |---|---|---|
-| D1 | 单进程，teamserver + master = `SmartLink.exe` | 砍跨进程通信 |
-| D2 | 单机单用户，砍登录/operator 切换/RBAC/rate limiter/audit webhook | 不为不存在的用户群设计 |
-| D3 | PyO3 / Python 插件砍掉 | -30 MB 体积 |
-| D4 | `client-cli` 独立 CLI 砍掉 | AI 内置 master |
-| D5 | AI 全留并加强 | tool 直接调 `Arc<Core>` |
-| D6 | 五层分层（L5/L4/L3/L2/L1），依赖只能向下 | 防止大泥球 |
-| D7 | 3 个业务 crate | 边界清晰 |
+| D1 | 单进程：teamserver + master = `SmartLink.exe` | 砍跨进程通信 |
+| D2 | 单机单用户，砍登录 / operator 切换 / RBAC / 限流 / 团队审计 | 不为不存在的用户群设计 |
+| D3 | 砍 PyO3 / Python 插件（−30 MB 体积） | 单用户不需要插件生态；AI 直接进进程 |
+| D4 | 砍 `client-cli` 独立 CLI | AI 已内置 master，CLI 无消费者 |
+| D5 | AI 全留并加强 | tool 直接调 `Arc<Core>`，零序列化、零 loopback HTTP |
+| D6 | 五层分层（L5/L4/L3/L2/L1），依赖只能向下 | 防止 core 变泥球 |
+| D7 | 3 个业务 crate：`smartlink-core` / `smartlink-edge` / `master` | 边界清晰，可并行编译 |
 | D8 | 对标 RustDesk：单 `Arc<Core>`、EventBus 唯一 fan-out、内部零 HTTP | 内存通道 |
-| D9 | agent 协议 / listener / payload 构建 / socket pivot / job 队列保留 | C2 核心价值 |
-| **D10** | **砍 DNS listener（UDP 53）** | Archon DoH 走 443 到 HTTP listener，UDP DNS 隧道无对应客户端 |
-| **D11** | **砍 SMB listener（named pipe）** | 单用户外网不用；内网横向靠 socket pivot |
-| **D12** | **砍 `agent_events.rs`（25.3k 行）** | 构建 Havoc OperatorMessage 给 operator WS 推送，WS 已砍 |
-| **D13** | **砍 `normalize.rs`（7k 行）HTTP 路径归一化** | 只服务 30+ REST 路由，agent callback 路径固定 |
-| **D14** | **砍 AI `teamserver_api` 通用通道（`ai/tools/api.rs` 211 行）** | tool 直接调 `Arc<Core>`，不再需要通用命令面 |
-| **D15** | **砍 AI `mcp_client.rs`（920 行）** | 外部 MCP server 接入，单用户内置 AI 不插外部 MCP |
-| **D16** | **砍 `listeners/external.rs` / `opsec.rs` / `summary.rs` / `events.rs` / `rate_limiters.rs`** | external 转发 / opsec 警告 / WS response shape / 事件 action / 单用户限流 |
-| **D17** | **砍 `master/src-tauri/src/screen_ws.rs`（261 行）** | WSS 代理，UDP 直出后无调用者 |
-| **D18** | **砍 `audit/webhook.rs`** | 外部 webhook 推送 |
-| **D19** | **`preflight.rs` 从 11.6k 行简化到 ≤200 行** | 只保留 master key roundtrip 验证 |
-| **D20** | **测试瘦身**：agents/tests 15k → 2k，listeners/tests 6.5k → 2k，dispatch/tests 3.4k → 1.5k，payload_builder/tests 4.2k → 2k，audit/tests/query 1.4k → 0，sockets/tests 1.6k → 0.5k | 单用户场景不需要这么厚的测试网，留集成 smoke |
-| **D21** | **砍 `sha3` 依赖** | Cargo.toml 里有声明但代码零引用（`sha3::` 无任何调用），纯死依赖 |
-| **D22** | **砍 `argon2` + `auth/password.rs` + `database/operators.rs`** | D2 已砍 RBAC，单用户无登录无密码，argon2 KDF 无调用者 |
-| **D23** | **砍 `common/src/crypto/ws_hmac.rs`（10.5k）operator HMAC 信封** | D1 单进程 + D8 内部零 HTTP，operator WS 已不存在，HMAC 信封无对端 |
-| **D24** | **TLS 用 profile 预置静态自签证书，砍 `rcgen` + `x509-parser` + `aws-lc-rs`** | 证书不再运行时签发；rcgen 拉 aws-lc-rs ~1.5MB 依赖图，静态证书文件省掉整棵树 |
-| **D25** | **FEC 固定 K=8 M=2，砍动态 M=1..4 分支** | 单用户固定冗余度，编码路径固定，省 GF(256) 系数表分支 |
-| **D26** | **截图编码统一 JPEG-only，砍 PNG/BMP 解码** | agent（specter/phantom）直发 JPEG，server 不再做 PNG/BMP→JPEG 转码；image crate 只留 `jpeg` feature |
-| **D27** | **砍 AI KB `inflate.rs`（17.7k deflate 导入）** | KB = 纯 markdown 目录直接读，不支持 zip/压缩包导入 |
-| **D28** | **屏幕通道保持 AES-256-CTR 无 AEAD（不动）** | 已是最快路径，每包省 16B GCM tag；被篡改密文交给 H.264 解码器丢弃，可接受 |
+| D9 | agent 协议 / HTTP listener / payload 构建 / socket pivot / job 队列保留 | C2 核心价值 |
+| D10 | 砍 DNS listener（UDP 53） | Archon DoH 走 443 到 HTTP listener，无 UDP DNS 客户端 |
+| D11 | 砍 SMB listener（named pipe） | 单用户外网不用；内网横向靠 socket pivot |
+| D12 | `agent_events.rs` 保留并改写，不整删 | 8 处生产调用（`dispatch/{output,process,pivot,checkin/handler}.rs`、`listeners/http/{dispatch,ecdh_dispatch/registration}.rs`、`agent_liveness/sweep.rs`）；返回值 `OperatorMessage` → `DomainEvent`，保留 4 个构造器 |
+| D13 | 砍 `normalize.rs`（169） | 唯一生产调用 `main.rs:451` 给 operator router 套 `into_make_service_with_connect_info`，router 随 api/ws 砍 |
+| D14 | 砍 AI `tools/api.rs` 的 REST 形态（211） | 改写成 `CoreCommand` 枚举直调 `Arc<Core>`（见 D68） |
+| D15 | 砍 AI `tools/mcp_client.rs`（920） | 单用户内置 AI 不接外部 MCP server |
+| D16 | 砍 `listeners/{external,opsec,summary,events,rate_limiters}.rs`（1,120） | external 转发 / opsec 警告 / WS 响应形状 / 事件 action / 单用户限流 |
+| D17 | 砍 `master/src-tauri/src/screen_ws.rs`（261） | WSS 代理，UDP 直出后无调用者（落地见 D117） |
+| D18 | 砍 audit webhook（并入 D29） | 外部通知 |
+| D19 | `preflight.rs` 282 → ≤200 | 只保留 master key roundtrip 验证 |
+| D20 | 测试网瘦身（口径修正为 D69）：`teamserver/tests` 33,059 → ≈26,300 | 只删已砍功能的测试，C2 回归网（token/output/process/pivot/filesystem/havoc_compat/ctr/wire_replay/screenshot/net）全留 |
+| D21 | **修正**：`sha3` 不是死依赖 | 见 §0.2 |
+| D22 | 砍 `argon2` + `auth/` 整树（2,700）+ `database/operators.rs` | 单用户无登录无密码 |
+| D23 | 砍 `common/src/crypto/ws_hmac.rs`（264） | operator HMAC 信封无对端 |
+| D24 | TLS 用 profile 预置静态证书，砍 `rcgen` + `x509-parser` + `aws-lc-rs` | 证书不再运行时签发 |
+| D25 | **FEC 固定 K=8, M=1..4**，不引入新编码器 | 冗余度按丢包在 1–4 之间自适应，编码路径只有一份；不做动态重排 |
+| D26 | **修正**：截图保留 png + bmp + jpeg | 见 §0.2 |
+| D27 | 砍 AI KB 压缩包导入（并入 D36） | KB = 纯 markdown / 文本目录 |
+| D28 | 屏幕通道保持 AES-256-CTR 无 AEAD | 已是最快路径，每包省 16B tag；坏帧交解码器丢弃 |
+| D29 | 砍 `teamserver/src/audit/`（2,420）+ `webhook/`（1,769） | 单用户不需要操作审计与外部通知 |
+| D30 | 砍 `teamserver/src/app/`（726） | `TeamserverState` / `build_router` / `test_state` 只被 api/ws/mcp/session_ws/main 引用 |
+| D31 | **修正：只砍 `websocket/screen.rs`（312）；`ScreenFrameHub` 保留、瘦身、改名 `FrameSink`** | 见 §0.2；`screen_udp.rs:301/413/483/517/574` 与 `dispatch/screen_stream.rs:24` 仍在投帧 |
+| D32 | **砍 `database/{audit,agent_groups,operators,audit_pruner,listener_access}.rs`（1,330）** | 16 个文件留 11 个（5,592）：ecdh/health/loot/transfers/mod/listeners/write_queue/links/backup/crypto/error |
+| D33 | **砍 master Operators 页 + 4 lib + 3 组件 + `ChangeRoleDialog`（1,434）** | 角色管理无对象 |
+| D34 | **砍 master Audit 页 + 4 lib + 3 组件（1,504）** | 审计整树已砍 |
+| D35 | **`common/src/operator/` 裁 ≈1,800 并改名 `common/src/domain/events.rs`** | 保留 `Message`/`MessageHead`/`EventCode`/`AgentTaskInfo`/`ListenerInfo`/`CompilerDiagnostic`/`BuildPayloadRequestInfo`；删 `operators.rs`(60)、`misc.rs` 的 Login 段、`messages/operator.rs`(135) 及 Login/RBAC/Chat 枚举臂 |
+| D36 | **砍 `ai/kb/import/` 解析器（3,237）：docx/pdf/zip_reader/inflate/parse** | KB 只认 markdown/文本；`search.rs:21` 依赖 `import::citation`，先把 `CITATION_PREFIX`/`citation()`/`resolve_citation()` 移到 `kb/citation.rs` |
+| D37 | 截图保留 png + bmp + jpeg 三 feature | D26 落地；不做服务端转码 |
+| D38 | **砍 v1 开发脚手架 12,000**：`loop.py` 2,852 / `loop.sh` 80 / `prompts/` 2,873 / `AGENT_SCORECARD.md` 5,453 / `setup.sh` 247 / `disable-reboot.sh` 41 / `logrotate-setup.sh` 66 / `oomd-setup.sh` 73 | **`skills/`（146）保留**（`ai/skill.rs:22/170-189` 运行期读取）；**`install.sh`（264）保留**（装 agent 交叉编译工具链） |
+| D39 | **砍 `teamserver/src/service/`（2,750）** | REST 业务桥接层，只有自身测试引用 |
+| D40 | **`scripts/` 1,843 → 3 个（≈230）** | 留 `install-toolchains.sh` / `verify-screen-stream.ps1` / `setup-win11-test-vm.ps1`；其余是 v1 部署运维脚本 |
+| D41 | **砍 OpenTelemetry 依赖 + `otel` feature** | 只在 `logging/{init,mod}.rs` 用；单用户看 `logs/` 足够（D79 落地） |
+| D42 | **砍 `tests/wire-corpus-capture/`（881 文件 / 5,730）** | 抓取语料；`tests/wire-corpus/` 5 个金样保留 |
+| D43 | **`.agent-claim.lock` 出索引并进 `.gitignore`** | 本地并行开发锁，零字节 |
+| D44 | **依赖清理**：`argon2` / `pyo3` / `metrics*` / `utoipa*` / `interprocess` / `sha3` / `hmac` / `rcgen` / `x509-parser` / `aws-lc-rs` | 逐文件 `rg` 后再删；`utoipa` 的 `ToSchema` 残留 4 个 common 文件，删依赖同步去 derive |
+| D45 | **只砍 `master/src-tauri/src/tls.rs`（440）** | **修正 D45 原议**：`TlsCertDialog.tsx`(143) + `tlsCert.ts`(49) + test(29) **保留**，仍被 `Listeners.tsx` 使用；`tls.rs` 在 P4 后执行 |
+| D46 | **先改 `About.tsx`（326）再删 `lib/profileTypes.ts`（94）** | 该文件是唯一消费方；顺序反了会断编译 |
+| D47 | **重写 `automatic-test/`**：删 CLI / session / 40056 装配 | 详见 D70 |
+| D48 | **砍 `ai/kb/remote.rs`（658）+ `remote_store.rs`（460）** | 唯一消费方 `api/kb` 已砍；`kb/mod.rs` re-export 同步删 |
+| D49 | **砍 master 侧 Cargo 依赖**：`reqwest` / `tokio-tungstenite` / `futures-util` / `sha2` / `rustls` / `keyring` | 全为 REST/WS 代理与凭据存储；`base64` 留给 `local_fs.rs` |
+| D50 | **砍 `common/src/input/`（2,067）** | 零外部引用，v1 operator 命令行解析器 |
+| D51 | **砍 `pic/`（3 文件 / 293 KB）** | 无构建/文档/代码引用 |
+| D52 | **砍 `teamserver/build-fixtures/stub.exe`（166,400 B）** | 同目录 `toolchain_stub.rs`(86) 保留，`build.rs` 缺文件时自建 |
+| D53 | 并入 D43 执行，补 `.gitignore` | 同一目标，不重复计数 |
+| D54 | **砍 5 篇过期文档**：`operator-security` 11,570 / `security-audit-2026-10-28` 21,734 / `AI-STATUS-2026-10-26` 14,268 / `AI-CLAW-CODE-ANALYSIS` 13,410 / `AI-M0-MCP-HOST-VERIFICATION` 8,585 | **修正**：`SCREEN-ENCODER-RESEARCH.md`(39,437 B) **保留**，是 v2 屏幕编码唯一依据 |
+| D55 | **砍根 `tests/` 4 个 Python 脚本（≈550）** | 测的是 v1 `loop.py`；`tests/wire-corpus/` 5 金样保留 |
+| D56 | **`teamserver/examples/` 只删 `teamserver_api.py`（13）** | **修正**：`kb_acceptance` 238 / `kb_doc_acceptance` 697 / `kb_eval` 821 是 KB 验收基线，保留 |
+| D57 | **砍 `profiles/{http_smb,webhook_example,anvil}.yaotl`** | SMB/webhook 已砍；anvil 是上游示例，无引用 |
+| D58 | **砍 `metrics.rs`（185）+ 依赖 + 6 处调用点** | `agents/mod.rs:375`、`ecdh_dispatch/classify.rs:194/207`、`dispatch/download.rs:304`、`dispatcher_runtime.rs:28/31`、`api/mod.rs:156` |
+| D59 | **砍 `corpus_capture.rs`（328）** | 把 `bytes_to_hex` 内联进 HTTP handler 后删 |
+| D60 | **砍 `rate_limiter.rs`（240）+ `session_ws.rs`（110）+ `main_tests.rs`（1,251）** | 单用户无限流；CLI 会话已砍；`main_tests` 测的是待删 router 装配 |
+| D61 | 并入 D42 执行：881 文件 / 176,869 B | 同一目标，不重复计数 |
+| D62 | 并入 D38 + D40 执行 | 同一目标，不重复计数 |
+| D63 | **Cargo 依赖清理表**：代码删完必须同步删依赖，见 §3.2 | 防「模块砍了、依赖还在」；`reqwest` 在 core 保留（AI provider），`zeroize`/`clap`/`image`/`aes-gcm` 保留 |
+| D64 | **`install.sh` 264 → ≈150** | 删 `uv` / Python 段与 `--client` 分支，只留 `--agents` / `--teamserver` |
+| D65 | **`common` 领域模型收敛** | 删 `OperatorInfo`/`CreateOperatorInfo`/`RemoveOperatorInfo`；`ListenerProtocol` 只留 `Http`；删 `SmbListenerConfig`/`DnsListenerConfig`/`ExternalListenerConfig` 与 re-export |
+| D66 | **文档二轮清理与同步** | 见 D86 + D111 |
+| D67 | **砍 MCP 整组（1,916）**：`mcp/`（886）+ `mcp_stdio.rs`（110）+ `ai/tools/mcp_client.rs`（920） | `ai/agent_loop.rs:332`、`ai/tools/mod.rs:548/727` 三处调用；`lib.rs:21`、`main.rs:125/471`、`common/config/ai.rs McpServerConfig` 一并删，`rg -n mcp teamserver/src common/src` 必须为零 |
+| D68 | **AI 去 REST 化（不砍功能）**：`ai/session.rs`(73) 删；`ai/tools/api.rs`(211) 改 `CoreCommand` 枚举直调 `Arc<Core>` | 最大隐藏耦合；改造面 ≈600 行（`agent_loop.rs` / `ai/mod.rs:63` / 6 处测试 / `run.rs:38,1941,2356,2748,3267` / `tools/exec.rs` 形参） |
+| D69 | **`teamserver/tests` 精确删 15 文件 / 5,464** | external_listener_pipeline 959 / smb_listener 630 / database_audit 656 / api_key_auth 568 / auth_audit_trail 501 / service_bridge 430 / red_cell_public_api 360 / webhook_delivery 328 / database_operators 162 / session_ws_limits 131 / smb_lifecycle 120 / external_lifecycle 103 / dns_lifecycle 96 / dns_listener_pipeline 24 / e2e_operator_agent_session 16 |
+| D70 | **`automatic-test` 精确处置（24,902 → 19,000–21,000）** | 删 `lib/cli.py` 468 / `lib/session.py` 221 / `tests/test_session.py` 406 / `tests/test_cli_payload.py` 213 / `scenarios/11_loot_audit` 379 / `12_rbac` 321 / `20_agent_doh_dns` 458 + `test.py` 的 CLI 与 40056 装配段；deploy / config / capture / screen_udp_acceptance 全留 |
+| D71 | **砍 master 连接面 1,159**：`connectionForm.ts` 83 + test 96 / `connectionInfo.ts` 49 / `useServerStatus.ts` 226→≈60 / `Settings.tsx` 396 / `About.tsx` 326 / `App.tsx` 4 函数 / `apiClient.ts:463-473 login()` | 单进程后无服务器地址/token/证书可填；`TlsCertDialog` 保留；`apiClient.ts` 保留但 fetch 改 `invoke()` |
+| D72 | **`master/src-tauri/src/api.rs` 1,204 → ≤400** | 改成 14 个 Tauri command 薄壳（参数解包 + `core.xxx().await` + 序列化）；master 侧 `reqwest` 用法全删 |
+| D73 | **前端 v1 REST 面重写 ≈−1,100**：`aiChatStore` 709 / `aiRun` 412 / `aiChatState` 339 / `sessionActions` 517 / `fileTransfer` 390 / `useScreenStream` 454 | 全是「拼 URL + 轮询 + 解 envelope」；直连 command + `listen('agent:event')` 后一半分支消失 |
+| D74 | **`teamserver/examples/` 只删 `teamserver_api.py`** | 修正 D56 |
+| D75 | **`skills/`（5 个 SKILL.md / 146）保留；`prompts/` 删** | 修正 D38/D62 |
+| D76 | **`.beads/` 出库（6 文件）**：`issues.jsonl` 3,067 + config/metadata/qa_checkpoint/test_scan_index/.gitignore | 单用户不背多 agent 问题库；`.br_history/` 本地删；`AGENTS.md` 去 Beads 章节；git 历史保留 |
+| D77 | **`stub.exe` 出库** | 已跟踪的预编译桩；`.gitignore` 补 `teamserver/build-fixtures/*.exe` |
+| D78 | **`agent/` 只做测试瘦身 ≈3,600，源码冻结** | `agents/mod.rs` 内联测试保留生命周期骨架；`archon/include/common/Native.h`（538 KB）是第三方头文件，**保留** |
+| D79 | **`logging/` 1,084 → ≈700** | 删 otel 导出段，留 `tracing` + 滚动文件 + 50 MB FIFO |
+| D80 | **`payload_builder/tests/` 4,219 → ≈1,500** | 留 Demon 构建验收（PE patch / config 注入 / 架构选择），删 Rust agent 重复编译快照 |
+| D81 | **`listeners/tests/` 6,584 → ≈2,000** | 只留 HTTP 生命周期（http_lifecycle 965 + http_listener_pipeline 833 + load_and_chaos 728 的 HTTP 段） |
+| D82 | **砍 KB 远端索引 1,118**：`remote.rs` 658 + `remote_store.rs` 460 | 唯一消费方 `api/kb` 已砍；本地 markdown KB 全链保留 |
+| D83 | **AI 测试段压缩 ≈1,000**：`ai/run.rs` 3,559 压 30% / `ai/memory.rs` 1,960 压 20% | 只压 mock provider 逐 token 断言，状态机/stop_reason/确认流/记忆写入全留 |
+| D84 | **`dispatch/` 测试 22,385 → 4,000** | 生产 6,586 不动；按能力各留 1 主路径 + 1 失败路径；与 §3.1「测试 ≈9,000」统一口径：先归位内联 `#[cfg(test)]` 再统计 |
+| D85 | **`common` 再砍 340**：`config/api.rs` 97 + `config/teamserver.rs` 243 | `ApiConfig`/`ServiceConfig`/`WebHookConfig`/`ApiKeyConfig`/`DiscordWebHookConfig`/`OperatorsConfig`/`OperatorRole` 全随多用户面死 |
+| D86 | **`docs/` 出库 16 篇 ≈7,000 行** | 保留 19 篇，清单见 §3.4 |
+| D87 | **`scripts/` 1,843 → 3 个（≈230）** | `install-toolchains.sh` 2,947 B / `verify-screen-stream.ps1` 7,541 B / `setup-win11-test-vm.ps1` 8,347 B |
+| D88 | **`profiles/` 只留 4 个 `.yaotl`** | `havoc` / `test` / `autotest` / `ai.example`；运行时 `*.sqlite*`/`*.key`/`*.bak` 不入库 |
+| D89 | **根目录垃圾一次清** | `backups/` 224 MB、`.artifacts/` 118 MB、`.tmp/` 16 MB、`.cache/` 12 MB、`profiles/*.sqlite*` 224 MB、`tmp_aschunks.pdb` 1.3 MB、`agent-callback/`、`__pycache__/`、`master/{logs,shots}` |
+| D90 | **`install.sh` 264 → ≈150；`setup.sh`/`disable-reboot.sh`/`logrotate-setup.sh`/`oomd-setup.sh` 删** | D64 落地；单 exe 不需要运维调参脚本 |
+| D91 | **`AGENT_SCORECARD.md`（5,453 / 717 KB）删** | 多 agent 开发评分卡，零代码引用 |
+| D92 | **`loop.py`（2,852 / 133 KB）+ `loop.sh`（80）删** | 开发循环，CI 政策也禁用托管流水线 |
+| D93 | **`tmp_aschunks.pdb`（1.3 MB）删** | 调试符号残渣 |
+| D94 | **`.agent-claim.lock` `git rm --cached`** | 该文件**是跟踪的**，不能只删本地 |
+| D95 | **根 `__pycache__/` + `agent-callback/` + `master/{logs,shots}` 本地删** | 运行产物，`.gitignore` 补规则 |
+| D96 | **`master/src/index.css.m0.bak` + `master/src/data` 空目录删** | 备份残片与空目录 |
+| D97 | **`teamserver/build-fixtures/stub.pdb` 本地删** | 与 D52 同批 |
+| D98 | **`automatic-test/{test-results,runs,__pycache__}` 本地删** | `git ls-files` 已确认 `.pyc` 未跟踪 |
+| D99 | **`profiles/{loot,_bak}` 与 `*.sqlite*`/`*.key` 本地删** | 只在 D88 白名单外才删 |
+| D100 | **`master/node_modules`（687 MB）+ `phantom/dist`（7.5 MB）+ `master/{dist,logs,shots}` 不入库** | `.gitignore` 已覆盖大半，补齐 dist/gen |
+| D101 | **`.config/nextest.toml`（3,444 B）删** | 并入 D121；测试统一 `cargo test --test-threads=1` |
+| D102 | **`master/src-tauri/examples/e2e_probe.rs`（4,997 B）删** | 并入 D121；探针被正式 E2E 取代 |
+| D103 | **`master/src-tauri/gen/schemas/*.json` 出库** | 并入 D120 |
+| D104 | **specter `spikes/` + `examples/` 删** | 并入 D119 |
+| D105 | **archon/phantom 构建产物与 `target/` 不入库** | `.gitignore` 复查 |
+| D106 | **`tests/wire-corpus/` 5 金样保留** | 协议回归唯一离线依据 |
+| D107 | **`payloads/` 保留** | `payload_builder/demon.rs:410/425/444`、`payload_builder/mod.rs:263/551`、`payload_builder/tests/mod.rs:28` 引用 `templates/MainStager.c`、`MainSvc.c`；**删了 payload 构建就断** |
+| D108 | **`docs/ubuntu-test-setup.md` 先并入 `setup.md` 再删源文件** | 避免丢 VM 安装步骤 |
+| D109 | **`profiles/{anvil,http_smb,webhook_example}.yaotl` 删** | 并入 D57 |
+| D110 | **KB 导入死链 2,766 行清理** | `kb/import` 删后 `kb/index.rs`/`schema.rs` 里的 docx/pdf 分支与示例同步删 |
+| D111 | **`README.md`(329) / `AGENTS.md`(314) / `CLAUDE.md`(102) 同步** | 架构表删 client/client-cli/PyO3/RBAC/operator/DNS/SMB/external；Zone 收敛 6 个；删 Beads 章节 |
+| D112 | **KB `index-map` 2,281 行压缩** | 大表改成生成式映射，保留字段与查询语义 |
+| D113 | **`master/src-tauri/src/tls.rs`（440）删** | 必须在 P4 之后；`TlsCertDialog` 走 `Listeners.tsx`，不经此文件 |
+| D114 | **未跟踪垃圾复核**：`AGENT_SCORECARD.md` 717 KB / `loop.py` 133 KB / `tmp_aschunks.pdb` 1.3 MB | 只删未跟踪项；`.agent-claim.lock` 是跟踪的，走 D94 |
+| D115 | **operator 依赖面收口** | `rg -n "operator|Operator" teamserver/src common/src master/src` 清零后再删依赖与类型 |
+| D116 | **`pic/` 与 `payloads/` 的判定修正** | `pic/` 删（D51）；`payloads/` **必须留**（D107）；不存在所谓「带引号目录」 |
+| D117 | **`master/src-tauri/src/screen_ws.rs`（261）删** | `FrameSink` 改走 `app.emit`/channel；`useScreenStream.ts`(454) 同步重写 |
+| D118 | **master 远端连接层净删 ≈1,600** | 含 Connection 表单、状态轮询、登录、证书弹窗接线；Tauri 单实例锁（50199）保留 |
+| D119 | **specter `spikes/` 6 文件 ≈145 KB + `examples/` 6 探针 ≈65 KB 全删** | `mf_encoder_probe` 35,609 / `dxgi_diag` 10,677 / `nv12_probe` 8,318 / `dxgi_rebind_probe` 3,506 / `dxgi_probe` 2,495 / `screen_hw_memory_probe` 4,966 |
+| D120 | **`master/src-tauri/gen/schemas/*.json` 3 文件 ≈298 KB 出库** | `.gitignore` 加 `master/src-tauri/gen/`；Tauri 构建时重生成 |
+| D121 | **`.config/nextest.toml` + `master/src-tauri/examples/e2e_probe.rs` + `master/src/data` 删** | 统一测试口径，去掉第三套测试配置 |
+| D122 | **master `Credentials` 整组 13 文件 + `Graph` 整组 6 文件删** | 单用户无凭证库/图谱视图；只改 `App.tsx` 路由 / `Sidebar.tsx` / `navCounts.ts` / `icons.tsx` |
+| D123 | **`operator-security` / `win11-ssh-setup` / `ubuntu-test-setup` / `AI-OPERATOR-PLAN` 出库** | `operator-security` 的审计/限流结论随 RBAC 一起废弃；后两篇的 SSH + Xvfb 步骤并入 `docs/setup.md` §6；`AI-OPERATOR-PLAN` 原文留在 git 历史 |
 
 ---
 
-## 2. 架构概要
+## 2. 目标架构
 
-### 2.1 五层依赖（铁律）
+### 2.1 五层
+
+| 层 | 归属 | 职责 | 禁止 |
+|---|---|---|---|
+| **L5 界面** | `master/`（Tauri 2 + React/TS） | 四视图（会话 / 终端 / 文件 / 屏幕）+ Knowledge；只经 Tauri command 取数 | 不直连数据库、不拼 URL、不持有 agent 句柄 |
+| **L4 AI 编排** | `core/src/ai/` + `ai-core/` | provider 池、工具表、会话循环、KB 检索、确认流 | 不直接读 socket，不绕过 `Core` 门面 |
+| **L3 C2 业务** | `core/src/{agents,dispatch,listeners,payload_builder,screen,kb,jobs}` | 登记、任务队列、命令分发、构建、投屏、知识库 | 不依赖 Tauri，不 import `master` |
+| **L2 基础设施** | `core/src/{database,logging,config,events,crypto}` | SQLite、日志、配置、事件总线、密钥 | 不向上层反向调用 |
+| **L1 传输** | `edge/` | HTTP/HTTPS listener、agent 编解码、ECDH 握手、帧通道 | 不做业务判定，不碰 UI |
+
+依赖只能向下；跨层调用一律走 `Core` 暴露的方法或 `DomainEvent`。
+
+### 2.2 crate 布局
 
 ```
-L5  UI Bridge    master/src-tauri/          Tauri command ─► core.method()；events.rs ◄─ EventBus
-L4  Services     core/src/services/         agent_ops / listener_ops / payload_ops / ai_ops
-L3  Domain       core/src/domain/           AgentRegistry / ListenerManager / JobQueue / AiRuntime / ...
-L2  Infrastructure core/src/infra/          Database / EventBus / Shutdown / Logging / WriteQueue
-L1  Edge         smartlink-edge/            Axum agent HTTP callback / Demon parser / UDP screen
+core/          package smartlink-core   L2+L3+L4，唯一业务门面
+edge/          package smartlink-edge   L1，HTTP listener + agent codec
+master/        Tauri 2 壳 + React UI    L5
+ai-core/       provider / prompt / 解析  纯逻辑，无 OS 依赖
+common/        协议、加密、领域模型      L0
+agent/         demon(冻结) / archon / phantom / specter
 ```
 
-依赖方向：L5 可调 L4/L3/L2/L1；L4 可调 L3/L2；L3 只能调 L2；L2 只依赖标准库 + sqlx + tokio；L1 可调 L2/L3，不能调 L5。
+`master/src-tauri` 只是 `core` 的薄壳：14 个 command、事件桥、单实例锁、窗口生命周期。
 
-### 2.2 Crate 布局
-
-```
-smart1.0/
-├── ai-core/                 # 不动：纯 AI 原语
-├── common/                  # 不动：Profile / 共享类型
-├── core/                    # = smartlink-core，L2+L3+L4
-│   └── src/
-│       ├── lib.rs           # pub struct Core { ... }
-│       ├── infra/            # db/ + bus.rs + shutdown.rs + logging/
-│       ├── domain/          # agent/ + listener/(仅 HTTP) + job/ + payload/ + pivot/ + screen/ + crypto.rs
-│       ├── services/        # agent_ops / listener_ops / payload_ops / system_ops
-│       └── ai/              # run/memory/knowledge/skill/confirm/provider/kb/tools/(只留 exec/transfer/kill/knowledge/memory/screen/workspace/listener)
-├── edge/                    # L1
-│   └── src/
-│       ├── lib.rs
-│       ├── http.rs          # 仅 /havoc HTTP callback
-│       ├── demon/            # 从 teamserver/src/demon/ 搬
-│       └── udp_screen.rs
-├── master/src-tauri/        # L5
-│   └── src/
-│       ├── lib.rs           # Tauri Builder + setup(Arc<Core>) + 起 edge task
-│       ├── commands/        # agent/listener/payload/ai/system 薄壳
-│       ├── events.rs        # EventBus subscribe → app.emit
-│       ├── ai_events.rs      # AiRuntime broadcast → app.emit("ai:token")
-│       ├── local_fs.rs      # 保留
-│       ├── tls.rs            # 保留
-│       └── logging.rs       # 保留
-└── teamserver/              # P8 完成后整个目录删除
-```
-
-### 2.3 Core 状态容器
+### 2.3 单例门面
 
 ```rust
-// core/src/lib.rs（目标形态）
 pub struct Core {
-    // L2
-    pub db: Database,
-    pub bus: EventBus,
-    pub shutdown: ShutdownController,
-
-    // L3
-    pub agents: AgentRegistry,
-    pub listeners: ListenerManager,   // 只剩 HTTP + external 内部转发
-    pub jobs: CommandDispatcher,
-    pub payloads: PayloadBuilderService,
-    pub pivots: SocketRelayManager,
-    pub screen: ScreenManager,
-
-    // AI runtime
-    pub ai: AiRuntime,
-}
-
-impl Core {
-    pub async fn boot(profile_path: &Path) -> Result<Arc<Self>, CoreError> { /* ... */ }
+    pub cfg: Arc<ProfileConfig>,        // 启动时加载的 profile，只读
+    pub db: SqlitePool,                 // 唯一连接池，WAL
+    pub bus: EventBus,                  // broadcast<DomainEvent>，唯一 fan-out
+    pub agents: AgentRegistry,          // 在线 agent 表 + 每 agent 任务队列
+    pub jobs: JobQueue,                 // 下载/上传/构建等长任务
+    pub listeners: ListenerManager,     // 只含 HTTP/HTTPS
+    pub screen: FrameSink,              // 屏幕帧汇聚，供 Tauri channel 拉取
+    pub kb: KnowledgeBase,              // 本地 markdown 索引
+    pub ai: AiRuntime,                  // provider 池 + 工具表 + 会话
+    pub payloads: PayloadBuilder,       // Demon/Archon/Phantom/Specter 构建
+    pub shutdown: CancellationToken,    // 统一退出信号
 }
 ```
+
+`Arc<Core>` 由 `main` 创建一次，Tauri `manage`、AI 工具表、listener 回调共享同一份。
 
 ### 2.4 事件流
 
-旧：agent → HTTP /havoc → AgentRegistry → EventBus → OperatorConnectionManager → WS → master WS → 前端。延迟 5–20 ms。
+1. agent 帧到达 `edge` → 解密 / 解帧 → `AgentFrame` 投进无界 channel。
+2. `core` 消费帧 → `dispatch` 执行 → 写 SQLite → `bus.publish(DomainEvent)`。
+3. Tauri 桥把 `DomainEvent` 转成 `app.emit("agent:event", ...)`；前端 `listen` 增量更新。
+4. AI 作为普通订阅者消费同一总线；工具调用走 `CoreCommand` 直调 `Core`，不再绕 REST。
 
-v2：agent → edge::http handler → `core.agents.checkin(...)` → `core.bus.broadcast(DomainEvent::AgentCheckin{..})` → master/events.rs 订阅分支 → `app.emit("agent:checkin", payload)` → 前端 addEventListener。延迟 0.1–0.5 ms。
-
-AI token：旧 SSE 绕一圈，v2 `broadcast::Sender<AiTokenEvent>` 直推。
-
----
-
-## 3. 文件搬迁映射表
-
-> 行数基于 2026-11-12 实测。每搬一个文件跑 `cargo check -p smartlink-core`（或 `-p smartlink-edge`）。
-
-### 3.1 L2 Infrastructure（core/src/infra/）
-
-| 源（teamserver/src/） | 目标 | 行数 | 备注 |
-|---|---|---|---|
-| database/mod.rs | infra/db/mod.rs | 351 | 改 pub use；删 operators.rs 相关 |
-| database/error.rs | infra/db/error.rs | 148 | 直搬 |
-| database/audit.rs | infra/db/audit.rs | 449 | 砍 webhook 调用，只留 SQLite 表 |
-| database/audit_pruner.rs | infra/db/audit_pruner.rs | 191 | 直搬 |
-| database/agent_groups.rs | infra/db/agent_groups.rs | 325 | 直搬 |
-| database/backup.rs | infra/db/backup.rs | 236 | 直搬 |
-| database/crypto.rs | infra/db/crypto.rs | 174 | 直搬 |
-| database/ecdh.rs | infra/db/ecdh.rs | 673 | 直搬 |
-| database/health.rs | infra/db/health.rs | 545 | 直搬 |
-| database/links.rs | infra/db/links.rs | 243 | 直搬 |
-| database/listener_access.rs | infra/db/listener_access.rs | 132 | 直搬 |
-| database/listeners.rs | infra/db/listeners.rs | 313 | 直搬 |
-| database/loot.rs | infra/db/loot.rs | 438 | 直搬 |
-| database/transfers.rs | infra/db/transfers.rs | 418 | 直搬 |
-| database/write_queue.rs | infra/db/write_queue.rs | 278 | 直搬 |
-| database/operators.rs | **删除** | 233 | 单用户 |
-| events.rs | infra/bus.rs | ~8k（拆分后） | EventBus + DomainEvent 留下；OperatorConnectionManager 删 |
-| shutdown.rs | infra/shutdown.rs | 14,926 | 直搬（可能也精简，先搬） |
-| logging/ | infra/logging/ | 1,084 | 整树搬 |
-| preflight.rs | infra/preflight.rs | ≤200 | **D19 简化**：只保留 master key roundtrip |
-| **小计存活** | | **~33k** | |
-
-### 3.2 L3 Domain（core/src/domain/）
-
-| 源 | 目标 | 存活行数 | 备注 |
-|---|---|---|---|
-| agents/（20 文件去 41 测试） | domain/agent/ | ~5k | 测试砍到 2k |
-| agent_liveness/（5 文件） | domain/agent/liveness.rs | ~1k | 并入 |
-| listeners/（HTTP 部分） | domain/listener/http/ | ~4.3k | D10/D11/D16 砍 DNS/SMB/external/opsec/summary/events/rate_limiters |
-| listeners/manager/ | domain/listener/manager/ | ~0.9k | 只留 HTTP runtime |
-| listeners/tests/ | 留 ~2k | 2k | 只留 HTTP lifecycle 测试 |
-| dispatch/（103 文件去测试） | domain/job/ | ~20k | 测试砍到 1.5k |
-| payload_builder/（44 文件去测试） | domain/payload/ | ~6.5k | 测试砍到 2k |
-| sockets/（22 文件去测试） | domain/pivot/ | ~1.2k | 测试砍到 0.5k |
-| screen_stream.rs | domain/screen/stream.rs | 25k | 直搬 |
-| screen_udp.rs | domain/screen/udp.rs | 42k | 直搬 |
-| image_format.rs | domain/screen/image_format.rs | 3k | 直搬 |
-| agent_events.rs | **删除** | 0 | **D12**：WS 推送构建器 |
-| normalize.rs | **删除** | 0 | **D13** |
-| **小计存活** | | **~107k** | |
-
-### 3.3 AI 整树（core/src/ai/）
-
-| 源 | 目标 | 存活行数 | 备注 |
-|---|---|---|---|
-| ai/mod.rs | ai/mod.rs | 254 | 改 pub use |
-| ai/run.rs | ai/run.rs | 3,559 | AiRuntime 核心 |
-| ai/memory.rs | ai/memory.rs | 1,960 | 直搬 |
-| ai/agent_loop.rs | ai/agent_loop.rs | 820 | 直搬 |
-| ai/knowledge.rs | ai/knowledge.rs | 876 | 直搬 |
-| ai/skill.rs | ai/skill.rs | 693 | 直搬 |
-| ai/confirm.rs | ai/confirm.rs | 594 | 直搬 |
-| ai/run_store.rs | ai/run_store.rs | 933 | 直搬 |
-| ai/chat_store.rs | ai/chat_store.rs | 281 | 直搬 |
-| ai/types.rs | ai/types.rs | 270 | 直搬 |
-| ai/state_machine.rs | ai/state_machine.rs | 219 | 直搬 |
-| ai/context_bridge.rs | ai/context_bridge.rs | 211 | 直搬 |
-| ai/results.rs | ai/results.rs | 194 | 直搬 |
-| ai/session.rs | ai/session.rs | 73 | 直搬 |
-| ai/stop_reason.rs | ai/stop_reason.rs | 101 | 直搬 |
-| ai/kb/（11 文件） | ai/kb/ | 6,410 | 整树搬 |
-| ai/provider/（6 文件） | ai/provider/ | 1,763 | 整树搬 |
-| ai/tools/exec.rs | ai/tools/exec.rs | 243 | 直搬，改 `Arc<Core>` |
-| ai/tools/transfer.rs | ai/tools/transfer.rs | 201 | 直搬 |
-| ai/tools/kill.rs | ai/tools/kill.rs | 65 | 直搬 |
-| ai/tools/knowledge.rs | ai/tools/knowledge.rs | 330 | 直搬 |
-| ai/tools/memory.rs | ai/tools/memory.rs | 335 | 直搬 |
-| ai/tools/screen.rs | ai/tools/screen.rs | 381 | 直搬 |
-| ai/tools/workspace.rs | ai/tools/workspace.rs | 545 | 直搬 |
-| ai/tools/listener.rs | ai/tools/listener.rs | 28 | 直搬 |
-| ai/tools/mod.rs | ai/tools/mod.rs | ~500 | 改造：删 api/mcp_client 注册 |
-| ai/tools/api.rs | **删除** | 0 | **D14** |
-| ai/tools/mcp_client.rs | **删除** | 0 | **D15** |
-| **小计存活** | | **~22k** | |
-
-### 3.4 L1 Edge（smartlink-edge/）
-
-| 源 | 目标 | 存活行数 | 备注 |
-|---|---|---|---|
-| demon/（11 文件） | edge/src/demon/ | 3,667 | parser + init + ack |
-| api/ 里 /havoc router 部分 | edge/src/http.rs | ~1.5k | 从 api/ 摘出，只留 HTTP agent callback |
-| **新建** edge/src/lib.rs | | ~200 | `run_agent_listener(core, port)` |
-| **新建** edge/src/udp_screen.rs | | ~100 | 起 screen_udp task |
-| **小计存活** | | **~5.5k** | |
-
-### 3.5 删除清单（不搬，直接删）
-
-| 路径 | 行数 | 决策 |
-|---|---|---|
-| teamserver/src/api/（50 文件） | 20,839 | REST 全砍 |
-| teamserver/src/websocket/（27 文件） | 8,594 | operator WS |
-| teamserver/src/auth/（8 文件） | 2,700 | 单用户无登录 |
-| teamserver/src/rbac/（5 文件） | 1,078 | 无权限矩阵 |
-| teamserver/src/service/（13 文件） | 2,750 | REST 桥接 |
-| teamserver/src/mcp/（3 文件） | 886 | 外部 MCP 桥 |
-| teamserver/src/mcp_stdio.rs | 4,756 | 子进程桥 |
-| teamserver/src/plugins/（10 文件） | 4,460 | PyO3 |
-| teamserver/src/webhook/（7 文件） | 1,769 | 外部通知 |
-| teamserver/src/metrics.rs | 8,965 | Prometheus |
-| teamserver/src/rate_limiter.rs | 10,327 | 单用户不限流 |
-| teamserver/src/session_ws.rs | 4,687 | session WS |
-| teamserver/src/corpus_capture.rs | 13,366 | 测试专用 |
-| client/（egui 旧 GUI） | ~50k | 已被 master 替代 |
-| client-cli/（AI CLI） | ~8k | AI 内置 master |
-| **teamserver/src/listeners/dns/**（3 文件） | 1,493 | D10 |
-| **teamserver/src/listeners/smb.rs** + 测试 | 814 | D11 |
-| **teamserver/src/listeners/external.rs** | 182 | D16 |
-| **teamserver/src/listeners/opsec.rs** | 226 | D16 |
-| **teamserver/src/listeners/summary.rs** | 265 | D16 |
-| **teamserver/src/listeners/events.rs** | 112 | D16 |
-| **teamserver/src/listeners/rate_limiters.rs** | 260 | D16 |
-| **teamserver/src/agent_events.rs** | 25,298 | D12 |
-| **teamserver/src/normalize.rs** | 7,006 | D13 |
-| **teamserver/src/main_tests.rs** | 1,251 | teamserver 整体要删 |
-| **master/src-tauri/src/screen_ws.rs** | 261 | D17 |
-| **teamserver/src/ai/tools/api.rs** | 211 | D14 |
-| **teamserver/src/ai/tools/mcp_client.rs** | 920 | D15 |
-| **teamserver/src/audit/webhook.rs** + 测试 | 162 | D18 |
-| **preflight.rs 砍瘦身** | ~11.4k | D19 |
-| **agents/tests/ 砍瘦身** | ~13k | D20 |
-| **listeners/tests/ 砍瘦身** | ~4.5k | D20 |
-| **dispatch/tests/ 砍瘦身** | ~1.9k | D20 |
-| **payload_builder/tests/ 砍瘦身** | ~2.2k | D20 |
-| **audit/tests/query/** | 1,442 | D20 |
-| **sockets/tests/ 砍瘦身** | ~1.1k | D20 |
-| **common/src/crypto/ws_hmac.rs** | 10.5k | D23 |
-| **teamserver/src/auth/password.rs** + operators.rs 密码相关 | ~3k | D22 |
-| **teamserver/src/ai/kb/import/inflate.rs** | 17.7k | D27 |
-| **rcgen + x509-parser + aws-lc-rs 依赖图** | ~1.5MB 二进制 | D24 |
-| **累计删除** | **~240k** | |
+屏幕帧不进军总线：`FrameSink` 只保留最新关键帧 + 序号，Tauri 侧按需拉取，避免事件风暴。
 
 ---
 
-## 4. 阶段拆解（P0–P8）
+## 3. 搬迁与删除明细
 
-### P0 · 文档与骨架（已完成）
+### 3.1 `teamserver/src` 分块（非空行）
 
-- 工时：0.5 d（已花）
-- 已完成：core 骨架、ARCH-V2-RUSTDESK.md、本 PLAN、workspace members
-- 验收：`cargo check -p smartlink-core` 通过
+| 块 | 现有 | 处置 | 存活 |
+|---|---:|---|---:|
+| `dispatch/` | 28,971 | 生产 6,586 不动；内联测试 22,385 → 4,000 | 10,586 |
+| `ai/` | 24,932 | 删 MCP/KB 导入/远端索引/session.rs，测试压缩 | 16,000–16,500 |
+| `api/` + `websocket/` + `app/` | 30,159 | 整树删（REST/WS/router 装配） | 0 |
+| `listeners/` | 15,111 | 只留 HTTP + manager + mod/config | 5,663 |
+| `auth/`+`rbac/`+`plugins/`+`service/`+`webhook/`+`audit/`+`mcp/` | 16,063 | 整树删 | 0 |
+| `database/` | 6,922 | 删 5 文件 / 1,330 | 5,592 |
+| `logging/` | 1,084 | 去 otel | ≈700 |
+| 其余（main/lib/preflight/protocol/agents/demon/payload_builder/sockets/agent_liveness） | 30,285 | 只删 preflight 冗余与依赖面 | ≈29,900 |
+| **合计** | **153,527** | 删 ≈84,800 | **≈68,700** |
 
-### P1 · 立 core crate，搬 L2 Infra（3–4 d，砍后缩短）
+### 3.2 其它树
 
-- **P1a**：搬 `database/`（删 operators.rs）到 `core/src/infra/db/`
-- **P1b**：拆 `events.rs`，EventBus 本体到 `infra/bus.rs`（OperatorConnectionManager 删）
-- **P1c**：搬 `shutdown.rs`、`logging/`
-- **P1d**：`preflight.rs` 简化到 ≤200 行（D19）
-- 验收：`cargo check -p smartlink-core` 通过；database 单测绿
+| 树 | 现有 | 处置 | 存活 |
+|---|---:|---|---:|
+| `teamserver/tests` | 33,059 | 删 15 文件 / 5,464（D69） | ≈26,300 |
+| `client/` | 25,484 | 整树删 | 0 |
+| `client-cli/` | 19,891 | 整树删 | 0 |
+| `common/src` | 22,534 | 删 operator/input/config/ws_hmac ≈4,470 | ≈18,060 |
+| `ai-core/src` | 2,114 | 不动 | 2,114 |
+| `core/src` | 21 | 骨架保留，P1 填实 | 21 |
+| `master/src` | 30,419 | 删 4 页 + 连接面 + REST 重写 ≈3,460 | ≈26,960 |
+| `master/src-tauri/src` | 2,510 | api −804 / screen_ws −261 / tls −440 | ≈1,005 |
+| `automatic-test` | 24,902 | 删 CLI/会话/RBAC/DNS 场景 | 19,000–21,000 |
+| `docs/*.md` | 10,000 | 删 16 篇 | ≈3,000 |
 
-### P2 · 砍 REST / auth / WS / PyO3 / DNS / SMB（2 d）
+代码目录 289,559 中删 ≈14.6 万；加脚手架 / 文档 / 根测试 / agent 测试 / specter 探针 ≈3.4 万，合计 **≈18.0 万**。
 
-- **P2a**：从 `api/` 摘 `/havoc` HTTP router 到 edge（临时），其余 api/ 删
-- **P2b**：删 `websocket/` `auth/` `rbac/` `service/` `webhook/` `mcp/` `mcp_stdio.rs` `plugins/` `metrics.rs` `rate_limiter.rs` `session_ws.rs` `corpus_capture.rs`
-- **P2c**：删 `client/` `client-cli/`
-- **P2d**：删 `listeners/dns/` `listeners/smb.rs` `listeners/external.rs` `listeners/opsec.rs` `listeners/summary.rs` `listeners/events.rs` `listeners/rate_limiters.rs`
-- **P2e**：删 `agent_events.rs` `normalize.rs` `main_tests.rs`
-- **P2f**：删 `audit/webhook.rs`
-- 验收：`cargo check -p red-cell` 通过；Archon HTTP 回连成功
+### 3.3 Cargo 依赖
 
-### P3 · edge crate（1–2 d）
+| 处置 | 依赖 |
+|---|---|
+| **删** | `pyo3`、`argon2`、`metrics`、`metrics-exporter-prometheus`、`utoipa`、`utoipa-swagger-ui`、`interprocess`、`sha3`、`hmac`、`rcgen`、`x509-parser`、`aws-lc-rs`、`tokio-tungstenite`、`keyring`、`opentelemetry*`、`tower-http` 的 `normalize-path` |
+| **留** | `axum`、`tokio`、`sqlx`、`rustls`+`ring`、`aes`+`ctr`+`aes-gcm`、`image`、`clap`、`zeroize`、`serde`、`tracing`、`reqwest`（仅 core 内 AI provider）、`base64` |
 
-- **P3a**：立 `edge/` crate
-- **P3b**：搬 `demon/` 到 `edge/src/demon/`
-- **P3c**：`/havoc` router 移到 `edge/src/http.rs`，调 `Arc<Core>`
-- **P3d**：起 `screen_udp` task
-- 验收：Archon 回连 edge 端口，agent checkin 事件被 EventBus 收到
+`reqwest` 不能再出现在 `master/src-tauri`：AI 出网在 core 内完成。删依赖前逐文件 `rg`，`utoipa` 的 `ToSchema` derive 必须同步清掉。
 
-### P4 · Tauri commands 桥（2 d）
+### 3.4 文档保留清单
 
-- **P4a**：`master/src-tauri/src/lib.rs` setup：`Core::boot(profile)` 起 core
-- **P4b**：新建 `commands/agent.rs` `commands/listener.rs` `commands/payload.rs` `commands/system.rs`，薄壳一行
-- **P4c**：删 `master/src-tauri/src/api.rs`（1204 行 reqwest 代理）+ `screen_ws.rs`（D17）
-- **P4d**：前端 React 改 invoke 路径
-- 验收：sessions / listeners 页通；netstat 看不到 50000 / 40056
+**留 19 篇**：`PLAN-RUST-REWRITE` / `AI-KNOWLEDGE-PLAN` / `AI-SECURITY` / `AI-SIMPLE-PLAN` / `THIRD_PARTY_NOTICES` / `coff-loader-rel32-fix` / `veh-crash-handler` / `bof-output-persistence-fix` / `autotest-baselines` / `known-failures` / `known-flaky-tests` / `agent-capabilities` / `agent-toolchain-setup` / `SCREEN-ENCODER-RESEARCH` / `PLAN-SMARTLINK-V1` / `ROADMAP-v0.2` / `SCREEN-STREAM-PROTOCOL` / `test-plan` / `setup`。
 
-### P5 · AI 整树搬入（2–3 d，砍后缩短）
+**删 16 篇**：`operator-security` / `security-audit-2026-10-28` / `AI-STATUS-2026-10-26` / `AI-CLAW-CODE-ANALYSIS` / `AI-M0-MCP-HOST-VERIFICATION` / `VERIFICATION-WINDOWS-BASELINE` / `win11-ssh-setup` / `ubuntu-test-setup` / `pyo3-embedding` / `AI-MCP` / `AI-OPERATOR-PLAN` / `PLAN-MERGE-ENGINE-2026-11-08` / `PLAN-SMARTLINK-V1.rev1` / `.rev2` / `TODO-S11-SCREEN-E2E` / `STATUS-SMARTLINK`。
 
-- **P5a**：搬 AI 非 tools/ 部分（run/memory/knowledge/skill/confirm/provider/kb）
-- **P5b**：搬 AI tools：只留 exec/transfer/kill/knowledge/memory/screen/workspace/listener；删 api.rs + mcp_client.rs（D14/D15）；tool 持有 `Arc<Core>`
-- **P5c**：新建 `master/src-tauri/src/ai_events.rs`，订阅 AiTokenEvent broadcast
-- **P5d**：前端 AI 聊天窗改 `listen("ai:token", ...)`
-- 验收：AI 聊天流式输出；tool 调 agent_exec 真实执行命令
+`ubuntu-test-setup` 与 `TODO-S11-SCREEN-E2E` 先并入 `setup.md` / `test-plan.md` 再删源文件。
 
-### P6 · EventBus → tauri::emit（1 d）
+### 3.5 本地垃圾（不入库，删前确认未被跟踪）
 
-- **P6a**：新建 `master/src-tauri/src/events.rs`，订阅 DomainEvent 分发到 `app.emit`
-- **P6b**：前端改 `listen("agent:checkin", ...)` 代替 WS
-- 验收：agent checkin 到前端渲染 < 1 ms
+`backups/` 224 MB、`.artifacts/` 118 MB、`.tmp/` 16 MB、`.cache/` 12 MB、`profiles/*.sqlite*` 224 MB、`master/node_modules` 687 MB、`master/{dist,logs,shots}`、`agent/phantom/dist` 7.5 MB、`teamserver/build-fixtures/*.pdb`、`automatic-test/{test-results,runs,__pycache__}`、`agent-callback/`、根 `__pycache__/`、`tmp_aschunks.pdb`、`master/src/index.css.m0.bak`。
 
-### P7 · E2E + bundle（2–3 d）
+---
 
-- **P7a**：`automatic-test/test.py` 改造
-- **P7b**：手动测试清单（Archon 回连、HTTP listener、AI tool、屏幕 UDP、payload 构建）
-- **P7c**：Tauri bundle 打包，测体积 ≤80 MB
-- 验收：E2E 全绿；bundle 体积达标
+## 4. 阶段
 
-### P8 · 分层重构收尾（1–2 d）
+| 阶段 | 内容 | 完成判据 | 天 |
+|---|---|---|---:|
+| **P0** | 行数审计、决策定稿（本文件） | 数字可复算 | 已完成 |
+| **P1** | 建 `core/` `edge/` 骨架；搬 `database`(11 文件) / `logging` / `listeners`(HTTP) / `payload_builder` | 裸 `cargo check` 通过，单测同绿 | 4 |
+| **P2** | 砍多用户面：auth/rbac/plugins/service/webhook/audit/app/api/ws/mcp；删 client / client-cli / PyO3 | `rg` 零引用，依赖表删净 | 3 |
+| **P3** | 单进程接线：`Arc<Core>` 装配、14 个 Tauri command、`DomainEvent` 桥 | `SmartLink.exe` 起得来，能列 agent | 3 |
+| **P4** | 屏幕 `FrameSink`→channel；AI `CoreCommand` 直调；KB 收敛 | 屏幕预览与 AI 工具直调通过 | 3 |
+| **P5** | 前端收敛：删 Operators/Audit/Credentials/Graph/连接面，四视图跑活数据 | UI 无死链、无 40056 | 2 |
+| **P6** | 测试网重建：teamserver/tests、dispatch 测试、automatic-test | 全绿，E2E 六项通过 | 3 |
+| **P7** | 打包验收：体积、端口、冷启动、崩溃恢复 | §9 验收表全过 | 1 |
+| **P8** | 文档与出库：docs/AGENTS/README/scripts/.beads/gen | 提交并推送 | 1 |
 
-- **P8a**：检查反向依赖，修掉
-- **P8b**：`services/` 层薄壳补齐
-- **P8c**：删 `teamserver/` 整目录，workspace members 移除
-- 验收：`cargo check --workspace` 通过；无反向依赖
+P1 与 P6 可交叉（测试随模块搬），P5 可在 P3 后并行。
 
 ---
 
 ## 5. 依赖图
 
 ```
-P0 ─► P1 ─► P2 ─► P3 ─► P4 ─┬─► P6 ─┐
-                             │       │
-                             └─► P5 ─┴─► P7 ─► P8
+master ──▶ core ──▶ edge ──▶ common
+  │          │        │
+  │          ├──▶ ai-core ──▶ common
+  │          └──▶ common
+  └──▶ common
+agent/{archon,phantom,specter} ──▶ common（协议与加密）
+agent/demon ──▶ 冻结，不参与 workspace 构建
 ```
 
-关键路径：P0→P1→P2→P3→P4→P6→P7→P8。P5 可与 P6 并行。
+规则：`edge` 不反向依赖 `core`；`ai-core` 不碰文件系统与网络；`master` 不直接持有 `edge` 类型。
 
 ---
 
-## 6. 风险登记
+## 6. 风险
 
-| ID | 风险 | 概率 | 影响 | 缓解 |
-|---|---|---|---|---|
-| R1 | `events.rs` 拆分时漏搬 EventBus 方法 | 中 | 高 | 拆分前跑 `cargo test -p red-cell` 拿基线 |
-| R2 | `dispatch/` 整体搬 import 风暴 | 高 | 中 | 分批搬：先 mod + dispatcher，再子命令 |
-| R3 | AI tools 改 `Arc<Core>` 循环依赖 | 中 | 高 | AiRuntime 字段在 `Core::boot` 末尾注入 tool core 引用（延迟 set） |
-| R4 | Tauri bundle 超 80 MB | 中 | 中 | PyO3 砍后已省 30 MB；payload_builder 不打包 mingw-w64 |
-| R5 | `screen_udp` Windows 不稳 | 低 | 中 | P3d 本机测；不行退回 TCP loopback 不暴露端口 |
-| R6 | 前端改动量大（fetch → invoke） | 高 | 中 | 分批改页面：sessions/listeners → AI 聊天 → screen |
-| R7 | 删 teamserver/ 后旧 E2E 全挂 | 高 | 低 | P7a 一次性改 test.py，旧测试归档 `automatic-test/legacy/` |
-| R8 | SQLite schema 漂移 | 低 | 中 | schema 不动，只换连接方式 |
-| R9 | 测试瘦身过猛导致回归 | 中 | 中 | 每砍一批测试跑剩余测试；E2E P7 兜底 |
-
----
-
-## 7. 回滚策略
-
-1. git tag：P0 完成打 `v1-stable`（当前 main HEAD `515aa4e`）。
-2. 每个 P 阶段打 tag：`v2-p1`...`v2-p7`。
-3. 数据库不迁移，agent payload 不重编，v1 编的 payload v2 照回连。
-4. `teamserver/` 目录 P8 之前不删，P2 只砍文件不删目录。
-
----
-
-## 8. 测试策略
-
-### 8.1 每层测试（瘦身后）
-
-| 层 | 测试 | 覆盖率目标 |
+| 编号 | 风险 | 缓解 |
 |---|---|---|
-| L2 Infra | database CRUD + EventBus 扇出 | ≥70% |
-| L3 Domain | AgentRegistry / ListenerManager HTTP 生命周期 | ≥60% |
-| L4 Services | core.method() 端到端 | ≥50% |
-| L1 Edge | Archon payload 回连 | ≥60% |
-| L5 UI | 关键页面组件测试 | 100% |
-
-### 8.2 E2E 流程（P7 验收）
-
-```
-1. 启动 SmartLink.exe（一个进程）
-2. 编 Archon payload，指向 edge 端口
-3. 运行 payload，agent 回连
-4. 前端 sessions 页看到 agent，<100 ms
-5. 前端创建 HTTP listener
-6. AI 聊天输入「在 agent xxx 上执行 whoami」
-7. AI tool 调 core.agents.exec(xxx, "whoami")
-8. 前端 AI 窗口流式输出 token，显示命令输出
-9. 前端拉屏幕截图（UDP）
-10. 关闭 SmartLink.exe，所有 tokio task 优雅退出
-```
-
-### 8.3 Windows 测试注意
-
-- `cargo test` 必须加 `-- --test-threads=1`。
-- 禁止 `cargo check --workspace`，用 `cargo check -p <crate>`。
+| R1 | Demon 协议回归 | `wire-corpus` 5 金样 + `havoc_compat` / `wire_replay` / `ctr` 测试全留 |
+| R2 | dispatch 测试腰斩漏回归 | 12 项能力各留成功 + 失败路径；token/output/process 优先 |
+| R3 | AI 去 REST 改造面 600 行 | 先加 `CoreCommand` 适配层并双跑，再删 `SessionApi` |
+| R4 | 单进程崩溃面扩大 | listener/AI 任务 `catch_unwind` 隔离；不启用 `panic=abort` |
+| R5 | Tauri command 契约漂移 | command 入参出参单一来源，前端类型手写并配 test |
+| R6 | 体积与编译时间 | `opt-level="s"` + `lto="thin"` + `strip=true`（现状） |
+| R7 | Windows 测试线程耗尽 | 一律 `--test-threads=1` |
+| R8 | 大文件搬迁超 300 行 | 先拆 issue，一会话只搬一个模块 |
+| R9 | 误删仍在用的文件 | 删前 `rg` 零引用；`payloads/`、`skills/`、`TlsCertDialog` 已列白名单 |
 
 ---
 
-## 9. 验收标准
+## 7. 回滚
 
-### 9.1 功能
-
-- [ ] SmartLink.exe 单进程启动，netstat 只看到 HTTP listener 端口
-- [ ] Archon HTTP 回连成功，checkin < 100 ms 到前端
-- [ ] HTTP listener 创建 / 启动 / 停止全通
-- [ ] Payload 构建（mingw-w64 + nasm）成功
-- [ ] AI 聊天流式输出；AI tool 调 agent_exec 真实执行命令
-- [ ] 屏幕截图 UDP 拉流 30 fps
-- [ ] Socket pivot（SOCKS）通
-
-### 9.2 体积
-
-- [ ] Tauri bundle ≤ 80 MB
-- [ ] 启动内存 ≤ 200 MB
-
-### 9.3 代码
-
-- [ ] 无 client/ client-cli/ teamserver/api/ teamserver/auth/ teamserver/websocket/ teamserver/plugins/ teamserver/dns/ teamserver/smb/ agent_events.rs normalize.rs 残留
-- [ ] 无 loopback HTTP（reqwest 只在 edge outbound）
-- [ ] 无 FromRef impl
-- [ ] 注释 ≥30% 中文，无魔数，无 `unwrap()`（非测试）
-- [ ] `cargo clippy --workspace` 无 warning
-
-### 9.4 文档
-
-- [ ] PLAN-V2-COMPLETE.md 落盘
-- [ ] ARCH-V2-RUSTDESK.md 落盘
-- [ ] docs/setup.md 更新为单进程启动
-- [ ] docs/test-plan.md 更新为 v2 E2E
+- 基线 tag：`v1-stable` 指向 `8f60e13`（v1.2 提交，可完整跑通）。
+- 每阶段结束打 tag：`v2-p1` … `v2-p8`，一个阶段一组提交。
+- 回滚单阶段：`git reset --hard v2-p{n-1}`；回滚全部：`git reset --hard v1-stable`。
+- 删除的文档与代码都在 git 历史里，不另存备份目录。
+- 每阶段收口必须 `git status` 干净 + 裸 `cargo check` 通过，才允许进下一阶段。
 
 ---
 
-## 10. 工期汇总表
+## 8. 测试门槛
 
-| 阶段 | 工时（工作日） | 累计 | 依赖 |
-|---|---|---|---|
-| P0 文档与骨架 | 0.5 | 0.5 | — |
-| P1 搬 L2 Infra + preflight 简化 | 3–4 | 3.5–4.5 | P0 |
-| P2 砍 REST/auth/ws/pyo3/DNS/SMB/agent_events/normalize | 2 | 5.5–6.5 | P1 |
-| P3 edge crate | 1–2 | 6.5–8.5 | P2 |
-| P4 Tauri commands 桥 | 2 | 8.5–10.5 | P3 |
-| P5 AI 整树搬入（砍 tools） | 2–3 | 10.5–13.5 | P4 |
-| P6 EventBus→emit | 1 | 11.5–14.5 | P4 |
-| P7 E2E + bundle | 2–3 | 13.5–17.5 | P5, P6 |
-| P8 分层收尾 | 1–2 | 14.5–19.5 | P7 |
-| **合计** | **14.5–19.5 d** | | |
+| 门槛 | 命令 / 内容 |
+|---|---|
+| 格式与 lint | `cargo fmt --all`；`cargo clippy -p <crate> --all-targets` |
+| 编译 | 裸 `cargo check` 或 `cargo check -p <crate>`；**禁 `--workspace`** |
+| 单测 | `cargo test -p <crate> --lib -- --test-threads=1` |
+| 集成 | `cargo test -p teamserver --test <name> -- --test-threads=1` |
+| E2E | 单 exe 启动 → agent checkin → 执行命令 → 上传/下载 → 屏幕 UDP → AI 工具直调 |
+| 静态检查 | `rg` 确认被删模块零引用；`rg -n "40056\|50000\|red-cell-cli\|pyo3\|smb\|dns"` 只剩文档说明 |
 
-> 单人全职约 **3–4 周**交付 v2.0。P5 与 P6 并行可压到 **14–18 工作日**。
+E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 
 ---
 
-## 11. 下一会话开工点
+## 9. 验收
 
-**P1a：搬 `teamserver/src/database/` 到 `core/src/infra/db/`**。
-
-具体步骤：
-
-1. `core/Cargo.toml` 补依赖：
-   ```toml
-   sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio", "chrono", "uuid"] }
-   tokio = { workspace = true }
-   chrono = { workspace = true }
-   uuid = { workspace = true }
-   tracing-appender = "0.2"
-   tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-   ```
-2. 建 `core/src/infra/mod.rs`、`core/src/infra/db/mod.rs`
-3. 一个一个搬 `database/*.rs`，每搬一个：
-   - 改 `use red_cell::...` → `use smartlink_core::...`
-   - `cargo check -p smartlink-core`
-4. 删 `database/operators.rs`
-5. 跑 `cargo test -p smartlink-core --lib -- --test-threads=1`
-6. 完成后打 tag `v2-p1`，commit + push
-
-**Beads 任务**：`red-cell-c2-ja2nq`（P1 立 core crate）推进到 closed，开始 `red-cell-c2-gwd7l`（P2 砍 REST/auth/ws/DNS/SMB/agent_events/normalize）。
+| 项 | 标准 |
+|---|---|
+| 产物 | 单个 `SmartLink.exe`，无 sidecar、无 `red-cell` 进程 |
+| 体积 | release ≤80 MB（含 WebView 资源与内嵌 agent 模板） |
+| 端口 | 只监听 agent HTTP/HTTPS 端口；无 40056 / 50000；50199 仅本机单实例锁 |
+| 界面 | 会话 / 终端 / 文件 / 屏幕四视图 + Knowledge 全部读活数据 |
+| AI | 能列 agent、执行命令、读屏幕帧、查 KB、构建 payload |
+| 数据 | SQLite 单文件，WAL，重启后会话与 loot 不丢 |
+| 日志 | `logs/` 按 `<进程名>-时间-线程.log` 滚动，INFO 能复盘一次完整命令 |
+| 代码 | `rg` 零悬空引用；无 `unwrap()` 出现在非测试代码；注释中文 ≥30% |
 
 ---
 
-**本计划到此结束。下一会话直接从 P1a 开始搬 database/，不再讨论架构。**
+## 10. 工期
+
+| 阶段 | 乐观 | 保守 |
+|---|---:|---:|
+| P1 骨架与搬运 | 3 | 5 |
+| P2 砍多用户面 | 2 | 4 |
+| P3 单进程接线 | 2 | 4 |
+| P4 屏幕与 AI | 3 | 4 |
+| P5 前端收敛 | 2 | 3 |
+| P6 测试网 | 3 | 4 |
+| P7 打包验收 | 1 | 2 |
+| P8 文档与出库 | 1 | 2 |
+| **合计** | **17** | **28** |
+
+单人全职口径：**17–22 工作日**（P8 与 P7 可重叠）。Demon 退役、跨平台打包签名另算。
+
+---
+
+## 11. 开工点
+
+1. **P1a（第一个会话）**：在 `core/src/lib.rs` 建立 `Core` 骨架与模块声明，只搬 `database/` 11 个存活文件（`mod.rs`/`ecdh`/`health`/`loot`/`transfers`/`listeners`/`write_queue`/`links`/`backup`/`crypto`/`error`），路径引用改 `crate::database`。
+2. **P1b**：搬 `logging/`（去 otel）与 `preflight.rs`（282 → ≤200）。
+3. **P1c**：搬 `listeners/` 的 HTTP 部分与 `payload_builder/`，`edge/` 只放监听与编解码。
+4. 每个会话 ≤300 行搬迁；超过先拆 issue，不做大文件一次性重写。
+5. 第一批提交建议：`refactor(core): add Core skeleton` → `refactor(core): move database` → `refactor(core): move logging`。
+6. 每完成一步跑裸 `cargo check` + 对应 `--lib` 单测，绿了再继续。
+
+> 本文件与 `ARCH-V2-RUSTDESK.md` 同为开工依据：本文件管「删什么、什么时候删」，ARCH 管「装成什么样」。

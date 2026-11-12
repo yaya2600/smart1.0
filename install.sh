@@ -1,17 +1,15 @@
 #!/bin/bash
-# install.sh — Production installer for Red-Cell-C2
+# install.sh — SmartLink 一键安装（单进程、单用户）
 #
-# Installs system dependencies and payload build toolchains on a Ubuntu/Debian
-# server or workstation that will run the teamserver and/or client.
+# 在 Ubuntu/Debian 上安装运行 SmartLink（原 teamserver + master 已合并为单进程）
+# 所需的系统依赖，以及 Demon / Archon / Phantom / Specter 的构建工具链。
 #
-# Must be run as root or with sudo.
+# 必须以 root 或 sudo 运行。
 #
-# Usage:
-#   sudo ./install.sh                  # install everything (teamserver + client + agents)
-#   sudo ./install.sh --teamserver     # teamserver only
-#   sudo ./install.sh --client         # client only
-#   sudo ./install.sh --agents         # Rust cross-compile targets for Phantom + Specter
-#   sudo ./install.sh --teamserver --client  # explicit combination
+# 用法：
+#   sudo ./install.sh                  # 全装（运行环境 + agent 工具链）
+#   sudo ./install.sh --teamserver     # 只装运行环境与 payload 构建链
+#   sudo ./install.sh --agents         # 只装 Rust 交叉编译 target
 
 set -euo pipefail
 
@@ -23,162 +21,102 @@ warn() { echo -e "${YELLOW}[warn]${NC}  $*"; }
 fail() { echo -e "${RED}[fail]${NC}  $*"; }
 info() { echo -e "${BOLD}[--]${NC}    $*"; }
 
-# ── Argument parsing ──────────────────────────────────────────────────────────
+# ── 参数解析 ──────────────────────────────────────────────────────────────────
 
-INSTALL_TEAMSERVER=0
-INSTALL_CLIENT=0
+INSTALL_RUNTIME=0
 INSTALL_AGENTS=0
 
 for arg in "$@"; do
     case "$arg" in
-        --teamserver) INSTALL_TEAMSERVER=1 ;;
-        --client)     INSTALL_CLIENT=1 ;;
+        --teamserver) INSTALL_RUNTIME=1 ;;
         --agents)     INSTALL_AGENTS=1 ;;
         --help|-h)
-            echo "Usage: sudo $0 [--teamserver] [--client] [--agents]"
-            echo "  (no flags = install all)"
+            echo "用法: sudo $0 [--teamserver] [--agents]"
+            echo "  （不带参数 = 全装）"
+            echo "  --teamserver  运行环境 + payload 构建链（nasm / MinGW / SQLite）"
+            echo "  --agents      Rust 交叉编译 target（Phantom / Specter）"
             exit 0
             ;;
         *)
-            fail "Unknown argument: $arg"
-            echo "Usage: sudo $0 [--teamserver] [--client] [--agents]"
+            fail "未知参数: $arg"
+            echo "用法: sudo $0 [--teamserver] [--agents]"
             exit 1
             ;;
     esac
 done
 
-# Default: install all if no flags given
-if [[ "$INSTALL_TEAMSERVER" -eq 0 && "$INSTALL_CLIENT" -eq 0 && "$INSTALL_AGENTS" -eq 0 ]]; then
-    INSTALL_TEAMSERVER=1
-    INSTALL_CLIENT=1
+# 无参数时全装
+if [[ "$INSTALL_RUNTIME" -eq 0 && "$INSTALL_AGENTS" -eq 0 ]]; then
+    INSTALL_RUNTIME=1
     INSTALL_AGENTS=1
 fi
 
-# ── Sudo / root check ─────────────────────────────────────────────────────────
+# ── root / 发行版检查 ─────────────────────────────────────────────────────────
 
 if [[ "$EUID" -ne 0 ]]; then
-    fail "This script must be run as root or with sudo."
-    echo "  Run: sudo $0 $*"
+    fail "必须以 root 或 sudo 运行。"
+    echo "  执行: sudo $0 $*"
     exit 1
 fi
-
-# ── Distro check ─────────────────────────────────────────────────────────────
 
 if ! command -v apt-get &>/dev/null; then
-    fail "apt-get not found. This installer supports Ubuntu/Debian only."
+    fail "未找到 apt-get。本安装脚本只支持 Ubuntu / Debian。"
     exit 1
 fi
 
-# ── Header ────────────────────────────────────────────────────────────────────
+# ── 标题 ──────────────────────────────────────────────────────────────────────
 
 echo ""
-echo -e "${BOLD}=== Red-Cell-C2 Production Installer ===${NC}"
+echo -e "${BOLD}=== SmartLink 安装器（单进程单用户） ===${NC}"
 WHAT_INSTALLING=()
-[[ "$INSTALL_TEAMSERVER" -eq 1 ]] && WHAT_INSTALLING+=("teamserver")
-[[ "$INSTALL_CLIENT"     -eq 1 ]] && WHAT_INSTALLING+=("client")
-[[ "$INSTALL_AGENTS"     -eq 1 ]] && WHAT_INSTALLING+=("agent toolchains")
-info "Installing: $(IFS='+'; echo "${WHAT_INSTALLING[*]}")"
+if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then WHAT_INSTALLING+=("runtime"); fi
+if [[ "$INSTALL_AGENTS"  -eq 1 ]]; then WHAT_INSTALLING+=("agent toolchains"); fi
+info "安装内容: $(IFS='+'; echo "${WHAT_INSTALLING[*]}")"
 echo ""
 
-# ── 1. System packages ────────────────────────────────────────────────────────
+# ── 1. 系统包 ─────────────────────────────────────────────────────────────────
 
-echo "--- system packages ---"
+echo "--- 系统包 ---"
 
-# Packages required by both teamserver and client:
-#   ca-certificates / curl / wget  — used to install uv and fetch artifacts
+# 通用依赖：
+#   ca-certificates / curl / wget —— 拉取构建产物与证书链
 COMMON_PKGS=(
     ca-certificates
     curl
     wget
 )
 
-# Teamserver-only packages:
-#   nasm          — assembler used by the Demon payload builder
-#   libsqlite3-0  — SQLite runtime (sqlx)
-#   sqlite3       — SQLite CLI for ops (WAL checkpoint of .beads/beads.db,
-#                   ad-hoc schema inspection of profiles/*.sqlite)
-TEAMSERVER_PKGS=(
+# 运行环境依赖：
+#   nasm          —— Demon / Archon payload 的汇编器
+#   libsqlite3-0  —— SQLite 运行时（sqlx）
+#   sqlite3       —— SQLite CLI，用于巡检 profiles/*.sqlite（WAL checkpoint、表结构排查）
+RUNTIME_PKGS=(
     nasm
     libsqlite3-0
     sqlite3
 )
 
-# Client-only packages (eframe GUI + rfd file dialog on Linux):
-#   libxcb-*         — X11 client library and extensions
-#   libxkbcommon*    — keyboard handling
-#   libgl1           — OpenGL runtime for eframe renderer
-#   libfontconfig1   — font discovery
-#   libfreetype6     — font rasteriser
-#   libgtk-3-0       — GTK3 runtime for rfd native file dialogs
-CLIENT_PKGS=(
-    libxcb1
-    libxcb-render0
-    libxcb-shape0
-    libxcb-xfixes0
-    libxkbcommon0
-    libxkbcommon-x11-0
-    libgl1
-    libfontconfig1
-    libfreetype6
-    libgtk-3-0
-)
-
 PKGS=("${COMMON_PKGS[@]}")
-[[ "$INSTALL_TEAMSERVER" -eq 1 ]] && PKGS+=("${TEAMSERVER_PKGS[@]}")
-[[ "$INSTALL_CLIENT"     -eq 1 ]] && PKGS+=("${CLIENT_PKGS[@]}")
+if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then
+    PKGS+=("${RUNTIME_PKGS[@]}")
+fi
 
-info "Updating package lists..."
+info "刷新包索引..."
 apt-get update -qq
 
-info "Installing packages: ${PKGS[*]}"
+info "安装: ${PKGS[*]}"
 apt-get install -y --no-install-recommends "${PKGS[@]}"
-ok "system packages installed"
+ok "系统包安装完成"
 
-# ── 2. uv + Python ────────────────────────────────────────────────────────────
+# ── 2. payload 构建工具链 ─────────────────────────────────────────────────────
 
-echo ""
-echo "--- uv + Python ---"
-
-if command -v uv &>/dev/null; then
-    ok "uv already present: $(uv --version)"
-else
-    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
-    ok "uv installed: $(uv --version)"
-fi
-
-uv python install 3.12
-
-# Resolve the lib directory for the uv-managed Python 3.12
-PYTHON_BIN="$(uv python find 3.12 2>/dev/null || uv python find)"
-PYTHON_LIB_DIR="$(realpath "$(dirname "$PYTHON_BIN")/../lib")"
-
-# Register with runtime dynamic linker (needed at run time)
-echo "$PYTHON_LIB_DIR" > /etc/ld.so.conf.d/uv-python.conf
-ldconfig
-ok "libpython registered with ldconfig: $PYTHON_LIB_DIR"
-
-# Create the linker symlink libpython3.12.so in /usr/lib/x86_64-linux-gnu so
-# lld can find it at build time. The system already ships libpython3.12.so.1.0
-# there; we just add the unversioned symlink that libpython3.12-dev would
-# normally provide. Using a relative target keeps this self-contained.
-if [[ ! -e /usr/lib/x86_64-linux-gnu/libpython3.12.so ]]; then
-    ln -sf libpython3.12.so.1.0 /usr/lib/x86_64-linux-gnu/libpython3.12.so
-    ok "linker symlink: /usr/lib/x86_64-linux-gnu/libpython3.12.so -> libpython3.12.so.1.0"
-else
-    ok "linker symlink already present: /usr/lib/x86_64-linux-gnu/libpython3.12.so"
-fi
-ldconfig
-
-# ── 3. Payload build toolchains (teamserver only) ─────────────────────────────
-
-if [[ "$INSTALL_TEAMSERVER" -eq 1 ]]; then
+if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then
     echo ""
-    echo "--- payload build toolchains ---"
-    # Run as the original (non-root) user if invoked via sudo, so file ownership
-    # matches the user who will run the teamserver.
+    echo "--- payload 构建工具链 ---"
+    # 通过 sudo 调用时用原用户身份执行，保证产物归属和执行 SmartLink 的用户一致
     TOOLCHAIN_SCRIPT="$SCRIPT_DIR/scripts/install-toolchains.sh"
     if [[ ! -f "$TOOLCHAIN_SCRIPT" ]]; then
-        fail "install-toolchains.sh not found at $TOOLCHAIN_SCRIPT"
+        fail "未找到 install-toolchains.sh: $TOOLCHAIN_SCRIPT"
         exit 1
     fi
     if [[ -n "${SUDO_USER:-}" ]]; then
@@ -188,12 +126,12 @@ if [[ "$INSTALL_TEAMSERVER" -eq 1 ]]; then
     fi
 fi
 
-# ── 4. Runtime directories ────────────────────────────────────────────────────
+# ── 3. 运行目录 ───────────────────────────────────────────────────────────────
 
 echo ""
-echo "--- runtime directories ---"
+echo "--- 运行目录 ---"
 
-# Create directories as the invoking user when possible
+# 尽可能把目录归属给实际使用 SmartLink 的用户
 OWNER="${SUDO_USER:-root}"
 
 create_dir() {
@@ -201,119 +139,98 @@ create_dir() {
     if [[ ! -d "$dir" ]]; then
         mkdir -p "$dir"
         chown "$OWNER":"$OWNER" "$dir"
-        ok "created $dir"
+        ok "已创建 $dir"
     else
-        ok "$dir already exists"
+        ok "$dir 已存在"
     fi
 }
 
-if [[ "$INSTALL_TEAMSERVER" -eq 1 ]]; then
-    create_dir "$SCRIPT_DIR/data"
-    create_dir "$SCRIPT_DIR/logs"
+if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then
+    create_dir "$SCRIPT_DIR/data"   # SQLite 库、配置快照
+    create_dir "$SCRIPT_DIR/logs"   # tracing 落盘日志（50MB 滚动，保留 20 份）
 fi
 
-if [[ "$INSTALL_CLIENT" -eq 1 ]]; then
-    create_dir "$SCRIPT_DIR/logs"
-fi
-
-# ── 5. Agent Rust toolchains (agents only) ────────────────────────────────────
+# ── 4. Agent Rust 交叉编译 target ─────────────────────────────────────────────
 
 if [[ "$INSTALL_AGENTS" -eq 1 ]]; then
     echo ""
-    echo "--- agent Rust cross-compile targets ---"
+    echo "--- agent Rust 交叉编译 target ---"
 
     if ! command -v rustup &>/dev/null; then
-        fail "rustup not found — install Rust first: https://rustup.rs"
+        fail "未找到 rustup —— 请先安装 Rust: https://rustup.rs"
         exit 1
     fi
 
-    # Phantom: statically-linked Linux binaries
-    info "Adding Rust target: x86_64-unknown-linux-musl (Phantom x64)"
-    if [[ -n "${SUDO_USER:-}" ]]; then
-        sudo -u "$SUDO_USER" rustup target add x86_64-unknown-linux-musl
-    else
-        rustup target add x86_64-unknown-linux-musl
-    fi
+    # 统一用原用户身份装 target，避免 root 与普通用户 toolchain 分裂
+    add_target() {
+        local target="$1"
+        info "添加 Rust target: $target"
+        if [[ -n "${SUDO_USER:-}" ]]; then
+            sudo -u "$SUDO_USER" rustup target add "$target"
+        else
+            rustup target add "$target"
+        fi
+    }
 
-    info "Adding Rust target: aarch64-unknown-linux-musl (Phantom arm64)"
-    if [[ -n "${SUDO_USER:-}" ]]; then
-        sudo -u "$SUDO_USER" rustup target add aarch64-unknown-linux-musl
-    else
-        rustup target add aarch64-unknown-linux-musl
-    fi
+    # Phantom：静态链接 Linux 二进制
+    add_target x86_64-unknown-linux-musl
+    add_target aarch64-unknown-linux-musl
 
-    # musl-tools provides musl-gcc wrapper needed by the musl targets
-    apt-get install -y --no-install-recommends musl-tools
+    # musl-tools 提供 musl-gcc 包装；gcc-aarch64-linux-gnu 提供 arm64 交叉链接器
+    apt-get install -y --no-install-recommends musl-tools gcc-aarch64-linux-gnu
 
-    # aarch64 cross-linker
-    apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+    # Specter：Windows PE（链接器来自 --teamserver 安装的 MinGW-w64）
+    add_target x86_64-pc-windows-gnu
 
-    # Specter: Windows PE binaries (uses MinGW linker from --teamserver)
-    info "Adding Rust target: x86_64-pc-windows-gnu (Specter x64)"
-    if [[ -n "${SUDO_USER:-}" ]]; then
-        sudo -u "$SUDO_USER" rustup target add x86_64-pc-windows-gnu
-    else
-        rustup target add x86_64-pc-windows-gnu
-    fi
+    ok "agent Rust target 安装完成"
 
-    ok "agent Rust targets installed"
-    warn "Specter requires MinGW-w64 linker — run --teamserver if not already done."
-
-    # cargo-nextest — faster test runner used by the QA loop
+    # cargo-nextest：更快的测试执行器，缺失时自动退回 cargo test
     if command -v cargo-nextest &>/dev/null; then
-        ok "cargo-nextest already installed"
+        ok "cargo-nextest 已存在"
     else
-        info "Installing cargo-nextest..."
+        info "安装 cargo-nextest..."
         NEXTEST_USER="${SUDO_USER:-root}"
         NEXTEST_CARGO_BIN="$(eval echo ~$NEXTEST_USER)/.cargo/bin"
         if curl -LsSf https://get.nexte.st/latest/linux | sudo -u "$NEXTEST_USER" tar zxf - -C "$NEXTEST_CARGO_BIN" 2>/dev/null; then
-            ok "cargo-nextest installed"
+            ok "cargo-nextest 安装完成"
         else
-            warn "cargo-nextest install failed — QA loop will fall back to cargo test"
+            warn "cargo-nextest 安装失败 —— 测试时退回 cargo test"
         fi
     fi
 fi
 
-# ── 6. Binary checks ──────────────────────────────────────────────────────────
+# ── 5. 产物检查 ───────────────────────────────────────────────────────────────
 
 echo ""
-echo "--- binaries ---"
+echo "--- 产物 ---"
 
-check_binary() {
-    local name="$1" path="$2"
-    if [[ -x "$path" ]]; then
-        ok "$name binary found at $path"
-    else
-        warn "$name binary not found at $path"
-        echo "       Build with: cargo build --release -p $name"
-    fi
-}
-
-[[ "$INSTALL_TEAMSERVER" -eq 1 ]] && check_binary "red-cell"        "$SCRIPT_DIR/target/release/red-cell"
-[[ "$INSTALL_CLIENT"     -eq 1 ]] && check_binary "red-cell-client" "$SCRIPT_DIR/target/release/red-cell-client"
-
-# ── 7. Summary ────────────────────────────────────────────────────────────────
-
-echo ""
-echo -e "${BOLD}=== Installation complete ===${NC}"
-echo ""
-
-if [[ "$INSTALL_TEAMSERVER" -eq 1 ]]; then
-    echo "Teamserver:"
-    echo "  ./target/release/red-cell --profile profiles/havoc.yaotl"
-    echo ""
+if [[ -x "$SCRIPT_DIR/target/release/master" ]]; then
+    ok "SmartLink 主程序: $SCRIPT_DIR/target/release/master"
+elif [[ -x "$SCRIPT_DIR/target/release/master.exe" ]]; then
+    ok "SmartLink 主程序: $SCRIPT_DIR/target/release/master.exe"
+else
+    warn "未找到主程序（target/release/master 或 master.exe）"
+    echo "       构建: cargo build --release"
+    echo "       打包后产物名为 SmartLink.exe"
 fi
 
-if [[ "$INSTALL_CLIENT" -eq 1 ]]; then
-    echo "Client:"
-    echo "  ./target/release/red-cell-client"
+# ── 6. 摘要 ───────────────────────────────────────────────────────────────────
+
+echo ""
+echo -e "${BOLD}=== 安装完成 ===${NC}"
+echo ""
+
+if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then
+    echo "运行:"
+    echo "  ./target/release/master --profile profiles/havoc.yaotl"
+    echo "  （打包版直接双击 SmartLink.exe；单进程内含 UI / 核心 / AI）"
     echo ""
 fi
 
 if [[ "$INSTALL_AGENTS" -eq 1 ]]; then
-    echo "Agent builds:"
-    echo "  Phantom:  cd phantom && cargo build --release --target x86_64-unknown-linux-musl"
-    echo "  Specter:  cd specter && cargo build --release --target x86_64-pc-windows-gnu"
-    echo "  Archon:   cd archon && make   (requires --teamserver for nasm + MinGW)"
+    echo "Agent 构建:"
+    echo "  Phantom:  cd agent/phantom && cargo build --release --target x86_64-unknown-linux-musl"
+    echo "  Specter:  pwsh -File agent/specter/build-msvc-static.ps1"
+    echo "  Archon:   cd agent/archon && make   （需要 --teamserver 提供的 nasm + MinGW）"
     echo ""
 fi

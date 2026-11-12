@@ -1,8 +1,8 @@
 //! Payload build manifest — metadata embedded in compiled agent binaries.
 //!
-//! The teamserver appends a manifest to every built payload so that
-//! `red-cell-cli payload inspect <file>` can extract build parameters
-//! without needing a server connection.
+//! The teamserver appends a manifest to every built payload so that build
+//! parameters can be recovered straight from the binary bytes, without a
+//! server connection.
 
 use serde::{Deserialize, Serialize};
 

@@ -3,7 +3,7 @@ lib/deploy.py — SSH/SCP deployment helpers for Linux and Windows targets.
 
 Uses the system `ssh` and `scp` binaries so no extra Python dependencies
 are needed. Both Linux and Windows targets are accessed via SSH
-(OpenSSH for Windows — see docs/win11-ssh-setup.md).
+(OpenSSH for Windows — see docs/setup.md §6).
 """
 
 from __future__ import annotations

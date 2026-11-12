@@ -59,8 +59,8 @@ pub(in crate::dispatch) async fn handle_checkin(
         // alerted when metadata is updated without replay protection.
         // Specter/Phantom agents are excluded: they carry a monotonic sequence number
         // (INIT_EXT_SEQ_PROTECTED) and their callbacks are validated by
-        // `common::callback_seq`.  See also `common/src/callback_seq.rs` and
-        // `docs/operator-security.md`.
+        // `common::callback_seq`.  See `common/src/callback_seq.rs`.
+
         if !registry.is_seq_protected(agent_id).await {
             warn!(
                 agent_id = format_args!("{agent_id:08X}"),

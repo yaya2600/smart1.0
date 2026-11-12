@@ -4,8 +4,7 @@
 //! 都能冒充 teamserver。这里改为：配置了 SHA-256 指纹时只接受该叶子证书，
 //! 未配置指纹时退回系统 CA 校验，不再存在“无条件信任”分支。
 //!
-//! 指纹格式与 `red-cell-cli --cert-fingerprint` 保持一致：64 位十六进制，
-//! 允许从 `openssl x509 -fingerprint -sha256` 复制的冒号与空白。
+//! 指纹格式为 64 位十六进制，允许从 `openssl x509 -fingerprint -sha256` 复制的冒号与空白。
 
 use std::sync::Arc;
 

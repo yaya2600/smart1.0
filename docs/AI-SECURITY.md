@@ -1,7 +1,12 @@
 # AI 子系统安全说明
 
+> **v2 状态说明（2026-11-12）**：本文成文于多进程 v1 时期。v2 已砍掉 MCP 整组
+> （`mcp/`、`mcp_stdio.rs`、`ai/tools/mcp_client.rs`）、REST/WS 接口面、RBAC 与
+> operator 概念、`client-cli`。文中涉及这些模块的章节仅保留作威胁模型参考，
+> 不再对应当前代码；AI 工具执行、确认流、预算、记忆、密钥管理的分析仍然有效。
+
 本文只描述**当前代码已经实现**的行为。所有结论都附 `文件:行号`，方便复核。
-规划稿（例如 `docs/AI-OPERATOR-PLAN.md`）里尚未落地的设计，本文不当作既有能力。
+v1 规划稿（已删，原文见 git 历史）里尚未落地的设计，本文不当作既有能力。
 
 覆盖范围：
 
@@ -12,7 +17,7 @@
 | HTTP 面 | `teamserver/src/api/mod.rs`、`teamserver/src/api/auth/authorization.rs` |
 | 预算 | `ai-core/src/budget.rs`、`ai-core/src/stop_reason.rs` |
 | 密钥与库 | `teamserver/src/main.rs`、`teamserver/src/database/crypto.rs` |
-| 外部集成 | `docs/AI-MCP.md`、`teamserver/src/mcp.rs` |
+| 外部集成 | 已砍（v2 无 MCP，见 D67） |
 | 操作员工件 | `client-cli/src/cli/audit.rs` |
 
 ---
@@ -72,7 +77,7 @@ AI 的工具面由内置工具表与外部 MCP 两部分组成，另有 deep 档
 pub const RISK_CRITICAL: &str = "critical";
 ```
 
-全仓库没有第二档。规划文档 `docs/AI-OPERATOR-PLAN.md:334` 写的 read / confirm / danger 三档、以及"输入目标标识二次确认"，**在当前实现里不存在**。本文按实现描述：命中危险片段即标 `critical` 并挂起等一次确认令牌。
+全仓库没有第二档。v1 规划稿（已删）写的 read / confirm / danger 三档、以及"输入目标标识二次确认"，**在当前实现里不存在**。本文按实现描述：命中危险片段即标 `critical` 并挂起等一次确认令牌。
 
 ### 2.2 危险片段表不是安全边界
 
@@ -325,7 +330,7 @@ red-cell-cli log list [--operator X] [--action X] [--agent ID]
 鉴权与 `/api/v1` 相同：`x-api-key` / `Bearer` / `x-session-token`。
 审计里的操作者是密钥对应账号，不会被记成 `ai`。
 内置工具只有三个：`agent_exec` / `file_transfer` / `run_task`；资源 `agents://list`、`ai://runs/{runId}`。
-细节以 `docs/AI-MCP.md` 为准。
+v2 已整体砍除 MCP（D67），本节仅作历史记录。
 
 ### 8.3 外部 MCP 客户端限制
 
@@ -356,7 +361,7 @@ red-cell-cli log list [--operator X] [--action X] [--agent ID]
 
 | 规划 | 实现 |
 | --- | --- |
-| `docs/AI-OPERATOR-PLAN.md:334` 三档 read/confirm/danger | 只有 `critical` 一档 + 一次性令牌（`confirm.rs:29`） |
+| v1 规划稿（已删）三档 read/confirm/danger | 只有 `critical` 一档 + 一次性令牌（`confirm.rs:29`） |
 | 规划中的"输入目标标识二次确认" | 未实现；确认粒度是一次调用 |
 | `AI-KNOWLEDGE-PLAN.md §15` 的 `ai.knowledge` 等开关 | 不存在，配置里没有这些字段 |
 

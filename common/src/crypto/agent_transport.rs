@@ -29,7 +29,7 @@
 //! design in the running session prevents this; the init message at offset zero is the
 //! only deliberate reset and is constrained to the handshake phase.
 //!
-//! See [`docs/operator-security.md`](../../../docs/operator-security.md) for
+//! See `docs/refactor/PLAN-V2-COMPLETE.md` §0 for
 //! deployment guidance.
 
 mod primitives;

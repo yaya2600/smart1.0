@@ -15,7 +15,7 @@
 |---|---|---|---|---|
 | Havoc C2 | 本仓库是 Havoc 的 Rust 重写；Demon agent 原样保留，Archon 由其 fork | GPL-3.0 | 是：`agent/demon/` 冻结副本、`agent/archon/` fork、`payloads/*.bin` 模板 | 兼容；版权与许可全文随仓库保留，明细见 `HAVOC_ATTRIBUTION.md` |
 | ToShell（iQingshan/Toshell） | AI 操作员的审批分级、结果外置、上下文预算、golden 评测参考 | MIT | 否，只读参考；未 vendor 任何文件 | 兼容（MIT → GPL-3.0-only 单向兼容）；无附加义务 |
-| Virga | 外部参考实现，当前方案不依赖 | MIT（据 `docs/AI-OPERATOR-PLAN.md:1899-1904`） | 否，暂不集成 | 兼容；当前零代码进入 |
+| Virga | 外部参考实现，当前方案不依赖 | MIT（据 v1 规划稿:1899-1904，原文已删，见 git 历史） | 否，暂不集成 | 兼容；当前零代码进入 |
 | Rust crates（400+ 构建依赖） | 编译期依赖 | 各自（MIT / Apache-2.0 / BSD / ISC / MPL 等） | 否，由 Cargo 从 crates.io 拉取，不 vendor | 见 §6 |
 
 ## 2. 本仓库许可证
@@ -47,23 +47,23 @@
 
 ## 4. 参考点清单（仅阅读，未复制）
 
-`docs/AI-OPERATOR-PLAN.md` 与 `docs/AI-KNOWLEDGE-PLAN.md` 引用的 ToShell 文件路径如下。
+`docs/AI-KNOWLEDGE-PLAN.md` 与 v1 规划稿（已删，原文见 git 历史）引用的 ToShell 文件路径如下。
 这些路径属于 ToShell 仓库，**本仓库内不存在同名文件**；列出它们只用于标注设计来源，便于复核。
 
-| ToShell 路径 | 本仓库引用处 | 参考内容 |
+| ToShell 路径 | v1 规划稿引用处（原文已删） | 参考内容 |
 |---|---|---|
-| `internal/server/mcp/registry_tools.go:11-13` | `docs/AI-OPERATOR-PLAN.md:83`、`:1891` | 工具风险分级（审批档位） |
-| `internal/server/ai/copilot.go:1031` | `docs/AI-OPERATOR-PLAN.md:83`、`:1892` | 大结果外置为句柄 |
-| `internal/server/ai/copilot.go:2227-2243` | `docs/AI-OPERATOR-PLAN.md:1892` | 结果分页读取 |
-| `internal/server/ai/copilot.go:2328-2330` | `docs/AI-OPERATOR-PLAN.md:1892` | 结果句柄解析 |
-| `configs/server.yaml.example:179-199` | `docs/AI-OPERATOR-PLAN.md:83`、`:1894` | 上下文预算配置样例 |
-| `internal/server/ai/context.go:82-111` | `docs/AI-OPERATOR-PLAN.md:534`、`:1894` | token 估算与 1.3 系数 |
-| `internal/server/ai/context.go:162-214` | `docs/AI-OPERATOR-PLAN.md:534` | usage 回填校准 |
-| `internal/server/ai/context.go:229-266` | `docs/AI-OPERATOR-PLAN.md:534` | 单次 run 的 token 统计 |
-| `internal/server/ai/context.go:313` | `docs/AI-OPERATOR-PLAN.md:534` | 可用上下文计算 |
-| `internal/server/ai/eval_golden_test.go` | `docs/AI-OPERATOR-PLAN.md:83`、`:1895` | golden 评测集结构 |
+| `internal/server/mcp/registry_tools.go:11-13` | `v1 规划稿:83`、`:1891` | 工具风险分级（审批档位） |
+| `internal/server/ai/copilot.go:1031` | `v1 规划稿:83`、`:1892` | 大结果外置为句柄 |
+| `internal/server/ai/copilot.go:2227-2243` | `v1 规划稿:1892` | 结果分页读取 |
+| `internal/server/ai/copilot.go:2328-2330` | `v1 规划稿:1892` | 结果句柄解析 |
+| `configs/server.yaml.example:179-199` | `v1 规划稿:83`、`:1894` | 上下文预算配置样例 |
+| `internal/server/ai/context.go:82-111` | `v1 规划稿:534`、`:1894` | token 估算与 1.3 系数 |
+| `internal/server/ai/context.go:162-214` | `v1 规划稿:534` | usage 回填校准 |
+| `internal/server/ai/context.go:229-266` | `v1 规划稿:534` | 单次 run 的 token 统计 |
+| `internal/server/ai/context.go:313` | `v1 规划稿:534` | 可用上下文计算 |
+| `internal/server/ai/eval_golden_test.go` | `v1 规划稿:83`、`:1895` | golden 评测集结构 |
 
-对应实现全部是 Rust 重写，不是逐行翻译。对照关系写在 `docs/AI-OPERATOR-PLAN.md` 各章节与
+对应实现全部是 Rust 重写，不是逐行翻译。对照关系写在 v1 规划稿各章节（原文见 git 历史）与
 `docs/AI-KNOWLEDGE-PLAN.md` 的模块表里。
 
 ## 5. 未复制声明
@@ -107,7 +107,7 @@ MIT 是宽松许可证，允许被并入更严格的许可证项目，并整体�
 |---|---|---|
 | Havoc C2 | https://github.com/HavocFramework/Havoc | GPL-3.0 |
 | ToShell | https://github.com/iQingshan/Toshell | MIT |
-| Virga | 未记录公开仓库地址；仅 `docs/AI-OPERATOR-PLAN.md:1899-1904` 给出名称、许可证与集成结论 | MIT |
+| Virga | 未记录公开仓库地址；仅 v1 规划稿:1899-1904（原文已删，见 git 历史）给出名称、许可证与集成结论 | MIT |
 | GNU GPL-3.0 全文 | https://www.gnu.org/licenses/gpl-3.0.html | GPL-3.0 |
 
 ## 9. 维护约定

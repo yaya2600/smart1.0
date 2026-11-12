@@ -1,398 +1,296 @@
-# Red Cell C2 — Manual Test Plan
+# SmartLink — 手动测试计划
 
-This document is the operator-driven validation checklist for Red Cell C2. Execute each
-numbered step in sequence, record the actual outcome, and mark each item **PASS** or
-**FAIL**. Every section is independent; you may run them in any order unless a dependency
-is noted.
+本文件是 SmartLink v2（单进程 `SmartLink.exe`）的操作员手动验收清单。按编号顺序执行，
+记录实际结果并标记 **PASS** / **FAIL**。除标注依赖的章节外，各章可独立执行。
 
----
-
-## Prerequisites
-
-| Item | Detail |
-|------|--------|
-| Teamserver profile | `profiles/havoc.yaotl` (or a custom `.yaotl`) |
-| Operator credentials | At least one Admin, one Operator, one Analyst account |
-| Test machines | Ubuntu Desktop (latest LTS) — `linux-test`; Windows 11 — `windows-test` |
-| Demon binary | Pre-compiled Demon `.exe` for the Windows target |
-| Phantom binary | `cargo build --release --target x86_64-unknown-linux-gnu` in `agent/phantom/` |
-| Python plugin | A minimal `.py` plugin that registers one custom command (see `§8`) |
-| Netstat / ss | Available on the teamserver host for port verification |
-| `red-cell-cli` | Built and on `PATH`; `RC_SERVER` / `RC_TOKEN` env vars set for Admin |
+UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，注意但不阻断）、红（error，失败）。
+核心层错误通过 IPC command 返回值 + 红 toast 呈现，不再有 HTTP 状态码这一层。
 
 ---
 
-## 1. Auth & RBAC
+## 前置条件
 
-> **Goal:** verify login flow, token lifetime, and role enforcement across all three roles.
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 1.1 | `red-cell-cli status` with no token | Exit code `3`; stderr JSON `{"ok":false,"error":"AUTH_FAILURE"}` | |
-| 1.2 | Login as **Admin** via `red-cell-cli`; store token | Exit code `0`; token returned in `data.token` | |
-| 1.3 | Login as **Operator** via `red-cell-cli`; store token | Exit code `0`; token returned | |
-| 1.4 | Login as **Analyst** via `red-cell-cli`; store token | Exit code `0`; token returned | |
-| 1.5 | Login with correct username, **wrong password** | Exit code `3`; `AUTH_FAILURE` error | |
-| 1.6 | Login with **non-existent** username | Exit code `3`; `AUTH_FAILURE` error (no user-enumeration hint) | |
-| 1.7 | Submit 6+ consecutive bad-password requests from the same IP within 60 s | Requests 6+ return HTTP 429 / exit code `3` with rate-limit message | |
-| 1.8 | As **Analyst**: `red-cell-cli agent list` | Exit code `0`; JSON array returned (read access) | |
-| 1.9 | As **Analyst**: `red-cell-cli listener create ...` | Exit code `3`; `PERMISSION_DENIED` — Analyst cannot manage listeners | |
-| 1.10 | As **Analyst**: `red-cell-cli agent exec <id> --cmd whoami` | Exit code `3`; `PERMISSION_DENIED` — Analyst cannot task agents | |
-| 1.11 | As **Operator**: `red-cell-cli listener create ...` | Exit code `0`; listener created (Operator has ManageListeners) | |
-| 1.12 | As **Operator**: `red-cell-cli operator create ...` | Exit code `3`; `PERMISSION_DENIED` — only Admin can manage operators | |
-| 1.13 | As **Admin**: `red-cell-cli operator create --username testuser --role Analyst` | Exit code `0`; operator appears in `operator list` | |
-| 1.14 | As **Admin**: `red-cell-cli operator delete testuser` | Exit code `0`; testuser absent from `operator list` | |
-| 1.15 | Use an **expired / revoked token** (stop + restart teamserver, re-check old token) | Exit code `3`; `AUTH_FAILURE` | |
-| 1.16 | WebSocket connection with valid Operator token | Client connects; event stream begins | |
-| 1.17 | WebSocket connection with invalid token | Connection rejected (HTTP 401 on upgrade) | |
+| 项 | 说明 |
+|---|---|
+| 构建产物 | `cargo build --release` 得到 `target/release/master.exe`（P7 打包后定名 `SmartLink.exe`） |
+| 配置文件 | `profiles/havoc.yaotl`（或自定义 `.yaotl`），TLS 证书由用户自备 |
+| 测试机 | Ubuntu Desktop（最新 LTS）记作 `linux-test`；Windows 11 记作 `windows-test` |
+| Demon 二进制 | Windows 目标预编译的 Demon `.exe` |
+| Phantom 二进制 | `agent/phantom/` 内 `cargo build --release --target x86_64-unknown-linux-musl` |
+| Specter 二进制 | `agent/specter/` 内 `pwsh -File build-msvc-static.ps1` |
+| 端口检查 | 主机侧可用 `ss` / `netstat` |
+| 账号 | 单机单用户，无登录、无角色，启动即用 |
 
 ---
 
-## 2. Listeners
+## 1. 监听器
 
-> **Goal:** full lifecycle for every listener type; port reachability; TLS.
+> 目标：HTTP 监听器全生命周期、TLS、端口占用。DNS / SMB / external 已砍，不在验收范围。
 
-### 2a. HTTP Listener
+### 1a. HTTP 监听器
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 2.1 | `listener create --name http-test --type Http --port 8080 --host 0.0.0.0` | Exit `0`; listener in `listener list` with status `Stopped` | |
-| 2.2 | `listener start http-test` | Exit `0`; status becomes `Online` | |
-| 2.3 | `ss -tlnp \| grep 8080` on teamserver host | Port 8080 is LISTEN | |
-| 2.4 | `curl -s http://localhost:8080/` | Returns HTTP response (any status acceptable; no connection refused) | |
-| 2.5 | `listener stop http-test` | Exit `0`; status becomes `Stopped` | |
-| 2.6 | `ss -tlnp \| grep 8080` after stop | Port 8080 no longer LISTEN | |
-| 2.7 | `listener delete http-test` | Exit `0`; listener absent from `listener list` | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 1.1 | 监听器页 → 新建，名称 `http-test`、类型 `Http`、端口 `8080`、绑定 `0.0.0.0` | 列表出现该监听器，状态 `Stopped` |
+| 1.2 | 启动 `http-test` | 状态变 `Online`，绿 toast |
+| 1.3 | 主机执行 `ss -tlnp \| grep 8080` | 8080 处于 LISTEN |
+| 1.4 | `curl -s http://localhost:8080/` | 有 HTTP 响应（任意状态码，不得 connection refused） |
+| 1.5 | 停止 `http-test` | 状态变 `Stopped` |
+| 1.6 | 停止后再查 `ss -tlnp \| grep 8080` | 8080 不再 LISTEN |
+| 1.7 | 删除 `http-test` | 列表不再出现该条目 |
 
-### 2b. HTTP Listener — TLS
+### 1b. HTTP 监听器 — TLS
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 2.8 | Create HTTP listener with TLS cert/key paths pointing to `profiles/havoc.tls.crt` and `profiles/havoc.tls.key` | Listener created | |
-| 2.9 | Start listener; `curl -sk https://localhost:<port>/` | Returns HTTP response; no TLS handshake error | |
-| 2.10 | `openssl s_client -connect localhost:<port> -showcerts` | Shows certificate CN matching the profile cert | |
-| 2.11 | Stop and delete TLS listener | Listener removed cleanly | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 1.8 | 新建 HTTP 监听器，TLS 证书/私钥指向 `profiles/havoc.tls.crt` 与 `profiles/havoc.tls.key` | 创建成功，状态 `Stopped` |
+| 1.9 | 启动后 `curl -sk https://localhost:<port>/` | 有 HTTP 响应，无 TLS 握手错误 |
+| 1.10 | `openssl s_client -connect localhost:<port> -showcerts` | 证书 CN 与 profile 证书一致 |
+| 1.11 | 停止并删除该监听器 | 端口释放，列表干净 |
 
-### 2c. DNS Listener
+### 1c. 重复与冲突
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 2.12 | `listener create --name dns-test --type Dns --port 5353 --host 0.0.0.0` | Exit `0`; status `Stopped` | |
-| 2.13 | `listener start dns-test` | Exit `0`; status `Online` | |
-| 2.14 | `ss -ulnp \| grep 5353` on teamserver host | UDP port 5353 is LISTEN | |
-| 2.15 | `listener stop dns-test` then `listener delete dns-test` | Clean removal | |
-
-### 2d. SMB Listener
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 2.16 | `listener create --name smb-test --type Smb --pipe red-cell-pipe` | Exit `0`; listener shows in list | |
-| 2.17 | `listener start smb-test` | Exit `0`; status `Online` | |
-| 2.18 | `listener stop smb-test` then `listener delete smb-test` | Clean removal | |
-
-### 2e. Duplicate / Conflict
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 2.19 | Create two HTTP listeners bound to the same port; start both | Second `start` returns an error; only one listener owns the port | |
-| 2.20 | Delete a listener while it is running | Listener is stopped then deleted; port released | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 1.12 | 两个 HTTP 监听器绑同一端口，先后启动 | 第二次启动报错（红 toast），端口只归第一个监听器 |
+| 1.13 | 运行中直接删除监听器 | 先停止后删除，端口释放 |
 
 ---
 
-## 3. Payload Generation
+## 2. Payload 生成
 
-> **Goal:** every format × architecture combination produces a valid output file.
+> 目标：每种架构 × 格式组合都产出合法文件。
 
-| # | Arch | Format | Step | Expected outcome | Result |
-|---|------|--------|------|-----------------|--------|
-| 3.1 | x64 | Exe | `payload build --listener http-test --arch x64 --format exe` | Exit `0`; job completes; downloaded file is a valid PE (`MZ` header) | |
-| 3.2 | x86 | Exe | same, `--arch x86 --format exe` | Valid 32-bit PE | |
-| 3.3 | x64 | Dll | `--arch x64 --format dll` | Valid PE DLL; `file` reports `DLL` | |
-| 3.4 | x86 | Dll | `--arch x86 --format dll` | Valid 32-bit PE DLL | |
-| 3.5 | x64 | Shellcode | `--arch x64 --format shellcode` | Exit `0`; binary blob; not a PE header | |
-| 3.6 | x86 | Shellcode | `--arch x86 --format shellcode` | Binary blob | |
-| 3.7 | x64 | StagedShellcode | `--arch x64 --format staged_shellcode` | Exit `0`; binary blob | |
-| 3.8 | x64 | RawShellcode | `--arch x64 --format raw_shellcode` | Exit `0`; binary blob (x64 only — no x86 DllLdr) | |
-| 3.9 | x86 | RawShellcode | `--arch x86 --format raw_shellcode` | **Error** returned; x86 raw shellcode is unsupported | |
-| 3.10 | — | Invalid arch | `--arch arm64 --format exe` | `BUILD_ERROR` or argument error; no file produced | |
-| 3.11 | — | Invalid format | `--arch x64 --format bogus` | `BUILD_ERROR` or argument error | |
-| 3.12 | — | List cached payloads | `payload list` | Returns JSON array; each entry has `id`, `arch`, `format`, `listener` | |
-| 3.13 | — | Download cached payload | `payload download <id> --out /tmp/test.exe` | File written; sha256 matches build artifact | |
-
----
-
-## 4. Agent Connection
-
-> **Goal:** Demon and Phantom agents check in and appear in the agent registry.
-
-### 4a. Linux — Phantom
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 4.1 | Start an HTTP listener on the teamserver (port 443 or 8080) | Listener `Online` | |
-| 4.2 | SCP Phantom binary to `linux-test` | File present on target | |
-| 4.3 | On `linux-test`: `./phantom --server <teamserver-ip>:<port>` | Process starts; no immediate crash | |
-| 4.4 | `red-cell-cli agent list` within 10 s | New agent entry with `os: Linux`; `hostname` matches target | |
-| 4.5 | `red-cell-cli agent show <id>` | Returns `arch`, `pid`, `user`, `internal_ip`, `external_ip`, `sleep`, `jitter` | |
-| 4.6 | Agent entry shows `last_seen` updated within sleep interval | `last_seen` ≤ `sleep + jitter` seconds ago | |
-
-### 4b. Windows — Demon
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 4.7 | SCP Demon `.exe` to `windows-test` | File present | |
-| 4.8 | On `windows-test`: execute the Demon `.exe` | Process starts | |
-| 4.9 | `red-cell-cli agent list` within 10 s | New agent entry with `os: Windows`; hostname matches | |
-| 4.10 | `red-cell-cli agent show <id>` | Returns correct OS / arch metadata | |
-| 4.11 | Teamserver logs show `agent_registered` event | `tracing` log line visible in teamserver stdout | |
-| 4.12 | Both Linux and Windows agents visible simultaneously | `agent list` shows two distinct agents | |
+| # | 架构 | 格式 | 步骤 | 预期结果 | 结果 |
+|---|------|------|------|---------|------|
+| 2.1 | x64 | Exe | Payload 页 → 选 `http-test` / x64 / Exe → 构建 | 任务完成；下载文件带 `MZ` 头 |
+| 2.2 | x86 | Exe | 同上，架构改 x86 | 合法 32 位 PE |
+| 2.3 | x64 | Dll | 格式改 Dll | 合法 PE DLL，`file` 识别为 DLL |
+| 2.4 | x86 | Dll | x86 + Dll | 合法 32 位 PE DLL |
+| 2.5 | x64 | Shellcode | 格式改 Shellcode | 构建成功；二进制块，无 PE 头 |
+| 2.6 | x86 | Shellcode | x86 + Shellcode | 二进制块 |
+| 2.7 | x64 | StagedShellcode | 格式改 StagedShellcode | 构建成功；二进制块 |
+| 2.8 | x64 | RawShellcode | 格式改 RawShellcode | 构建成功；二进制块（仅 x64 有 DllLdr） |
+| 2.9 | x86 | RawShellcode | x86 + RawShellcode | **报错**：x86 raw shellcode 不支持，不产出文件 |
+| 2.10 | — | 非法架构 | 架构填 `arm64` | 构建错误（红 toast），不产出文件 |
+| 2.11 | — | 非法格式 | 格式填 `bogus` | 构建错误或参数错误 |
+| 2.12 | — | 缓存列表 | 打开 Payload 列表 | 每条含 `id`、`arch`、`format`、`listener` |
+| 2.13 | — | 下载缓存件 | 选中 2.1 的产物下载到 `/tmp/test.exe` | 文件写入成功，sha256 与构建产物一致 |
 
 ---
 
-## 5. Command Dispatch
+## 3. Agent 上线
 
-> **Prerequisite:** at least one running agent from §4 (mix of Linux and Windows where noted).
+> 目标：Phantom 与 Demon（及 Specter）上线并出现在会话视图。
 
-### 5a. Shell Execution
+### 3a. Linux — Phantom
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.1 | `agent exec <linux-id> --cmd "id" --wait` | Output contains `uid=` | |
-| 5.2 | `agent exec <win-id> --cmd "whoami" --wait` | Output contains `DOMAIN\user` or `hostname\user` | |
-| 5.3 | `agent exec <id> --cmd "sleep 30" --wait --wait-timeout 5` | Exit code `5` (timeout) | |
-| 5.4 | `agent exec <id>` with empty `--cmd` | Error returned; no task queued | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 3.1 | 启动 HTTP 监听器（443 或 8080） | 监听器 `Online` |
+| 3.2 | 把 Phantom 二进制拷到 `linux-test` | 文件存在 |
+| 3.3 | 在 `linux-test` 执行 `./phantom --server <主机IP>:<端口>` | 进程启动，不立即崩溃 |
+| 3.4 | 10 秒内查看会话视图 | 出现新条目，`os: Linux`，hostname 与目标一致 |
+| 3.5 | 打开该会话详情 | 返回 `arch`、`pid`、`user`、`internal_ip`、`external_ip`、`sleep`、`jitter` |
+| 3.6 | 等待一个 sleep 周期 | `last_seen` 在 `sleep + jitter` 秒内刷新 |
 
-### 5b. Filesystem
+### 3b. Windows — Demon
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.5 | `agent exec <linux-id> --cmd "ls /tmp"` | Directory listing returned | |
-| 5.6 | `agent exec <win-id> --cmd "dir C:\\"` | Directory listing returned | |
-| 5.7 | `agent exec <linux-id> --cmd "cat /etc/hostname"` | Hostname printed | |
-| 5.8 | `agent exec <linux-id> --cmd "mkdir /tmp/rc-test && echo ok"` | `ok` returned; directory created | |
-
-### 5c. File Transfer — Upload
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.9 | Create `/tmp/upload-src.txt` (100 B) on operator host | File exists | |
-| 5.10 | `agent upload <linux-id> --src /tmp/upload-src.txt --dst /tmp/upload-dst.txt` | Exit `0`; no error | |
-| 5.11 | `agent exec <linux-id> --cmd "sha256sum /tmp/upload-dst.txt" --wait` | Hash matches local file | |
-| 5.12 | Upload a 10 MB binary to Windows agent | Exit `0`; file present on target | |
-
-### 5d. File Transfer — Download
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.13 | `agent download <linux-id> --src /etc/hostname --dst /tmp/dl-hostname.txt` | Exit `0`; file written locally | |
-| 5.14 | `sha256sum /tmp/dl-hostname.txt` matches `agent exec --cmd "sha256sum /etc/hostname"` | Hashes equal | |
-| 5.15 | Loot entry created automatically (see §7 for detail) | `loot list` shows the download | |
-| 5.16 | Download a 10 MB file from Windows agent | Completes without corruption | |
-
-### 5e. Screenshot
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.17 | `agent exec <win-id> --cmd "screenshot" --wait` | Exit `0`; output is a base64 PNG or a download path | |
-| 5.18 | Loot entry created for the screenshot | `loot list` shows type `screenshot` | |
-| 5.19 | Download loot item; open PNG | Valid PNG; shows desktop | |
-
-### 5f. Process List & Kill
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.20 | `agent exec <linux-id> --cmd "ps" --wait` | JSON array of running processes with `pid`, `name`, `user` | |
-| 5.21 | `agent exec <win-id> --cmd "ps" --wait` | Windows process list returned | |
-| 5.22 | Start `sleep 9999` on `linux-test`; record its PID | Process visible in process list | |
-| 5.23 | `agent exec <linux-id> --cmd "kill <pid>" --wait` | Exit `0`; `sleep 9999` no longer in process list | |
-| 5.24 | `agent kill <linux-id>` | Exit `0`; agent status becomes `dead`/absent in list after next heartbeat | |
-
-### 5g. Network
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.25 | `agent exec <linux-id> --cmd "netstat" --wait` | Returns active connections / listening ports | |
-| 5.26 | `agent exec <win-id> --cmd "netstat" --wait` | Returns active connections | |
-
-### 5h. Pivot Chain Dispatch
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.27 | Upload Demon EXE to `linux-test` via the Linux Phantom agent | File arrives on target | |
-| 5.28 | Execute Demon EXE on `linux-test` via Wine or an SMB pivot path | New Windows-protocol agent checks in via SMB listener | |
-| 5.29 | `agent exec <pivot-agent-id> --cmd "whoami"` routes through pivot | Output returned via the pivot chain | |
-
-### 5i. Kerberos Token Operations (Windows target only)
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.30 | `agent exec <win-id> --cmd "klist" --wait` | Returns Kerberos ticket list or `no tickets` | |
-| 5.31 | Pass-the-Ticket: import a `.kirbi` file via file upload then `kerberos ptt` command | Exit `0`; ticket visible in `klist` output | |
-| 5.32 | Purge Kerberos tickets: `kerberos purge` | Tickets cleared | |
-
-### 5j. Code Injection
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.33 | `agent exec <win-id> --cmd "inject --pid <notepad-pid> --shellcode <base64>"` | Injection returns `0` exit; shellcode runs in target PID | |
-| 5.34 | Injection into a non-existent PID | Error message; no crash on teamserver | |
-
-### 5k. AMSI / ETW 绕过（Specter hwbp）
-
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 5.35 | 用 `amsi_etw=hwbp` 构建 Specter，在该 agent 上执行 `execute-assembly` 加载一个会被 AMSI 拦截的测试程序集（如 `AmsiTest.dll` 或 EICAR 样本） | 回调日志出现 `[HwBpEngine] Amsi/Etw has been hooked & patched`；程序集正常输出结果，未被 AMSI 阻断 | |
-| 5.36 | 同一 agent 切换到 `amsi_etw=patch` 重新构建并复跑 5.35 的样本 | 行为与 5.35 一致（程序集正常输出），说明两种模式等价可用 | |
-| 5.37 | 构建 `amsi_etw=none` 的 Specter，执行任意 `execute-assembly`，用 Process Hacker 查看该线程的 Dr0/Dr7 | Dr0/Dr7 未被安装（值为 0 或保持系统默认），确认非 hwbp 模式不触碰硬件断点寄存器 | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 3.7 | 把 Demon `.exe` 拷到 `windows-test` | 文件存在 |
+| 3.8 | 在 `windows-test` 执行 Demon `.exe` | 进程启动 |
+| 3.9 | 10 秒内查看会话视图 | 出现新条目，`os: Windows`，hostname 一致 |
+| 3.10 | 打开该会话详情 | OS / 架构元数据正确 |
+| 3.11 | 查看日志页 | 出现 `agent_registered` 日志行 |
+| 3.12 | Linux 与 Windows 同时在线 | 会话视图同时显示两条，互不覆盖 |
 
 ---
 
-## 6. Events & Chat
+## 4. 命令下发
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 6.1 | Connect GUI client as Admin; monitor event stream | Events panel updates in real time | |
-| 6.2 | Start a listener while monitoring | `listener_started` event appears immediately in client | |
-| 6.3 | New agent checks in | `agent_registered` event appears; agent shows in sidebar | |
-| 6.4 | Send a chat message as Admin via GUI or `red-cell-cli session` | Message visible to all connected operators | |
-| 6.5 | Second operator (Operator role) connected simultaneously; Admin sends chat | Message visible to second operator's client | |
-| 6.6 | Second operator replies | Reply visible to Admin | |
-| 6.7 | `red-cell-cli log tail --watch` streams events | New events appear in stdout as they occur (Ctrl-C to stop) | |
-| 6.8 | Disconnect one client; send chat; reconnect | Reconnected client does **not** replay missed messages (no replay guarantee) | |
+> 前置：§3 至少一个在线 agent（标 Linux / Windows 的用例需对应目标）。
 
----
+### 4a. Shell 执行
 
-## 7. Loot & Audit
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.1 | 终端视图选 `<linux-id>`，执行 `id`，等待回显 | 输出含 `uid=` |
+| 4.2 | 终端视图选 `<win-id>`，执行 `whoami` | 输出含 `DOMAIN\user` 或 `hostname\user` |
+| 4.3 | 执行 `sleep 30`，等待超时设 5 秒 | 报超时（红 toast），不挂死界面 |
+| 4.4 | 命令留空直接提交 | 提示参数错误，不生成任务 |
 
-### 7a. Loot
+### 4b. 文件系统
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 7.1 | Download a file from any agent (see §5d) | `GET /api/v1/loot` returns entry with correct `agent_id`, `path`, `size` | |
-| 7.2 | Take a screenshot (see §5e) | Loot entry with `type: screenshot` created | |
-| 7.3 | `red-cell-cli` retrieves loot: `loot list` | JSON array; matches items 7.1 and 7.2 | |
-| 7.4 | `GET /api/v1/loot/<id>` | Returns full loot record | |
-| 7.5 | Download loot bytes: `GET /api/v1/loot/<id>/download` | Binary content; sha256 matches original file | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.5 | `<linux-id>` 执行 `ls /tmp` | 返回目录列表 |
+| 4.6 | `<win-id>` 执行 `dir C:\` | 返回目录列表 |
+| 4.7 | `<linux-id>` 执行 `cat /etc/hostname` | 打印主机名 |
+| 4.8 | `<linux-id>` 执行 `mkdir /tmp/rc-test && echo ok` | 返回 `ok`，目录已建 |
 
-### 7b. Audit Log
+### 4c. 文件上传
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 7.6 | Login as any operator | `GET /api/v1/audit` shows `login` entry with `operator`, `timestamp`, `result: success` | |
-| 7.7 | Failed login attempt | Audit entry with `result: failure` | |
-| 7.8 | Create a listener | Audit entry for `listener_create` with listener name and operator | |
-| 7.9 | Start a listener | Audit entry for `listener_start` | |
-| 7.10 | Stop a listener | Audit entry for `listener_stop` | |
-| 7.11 | Delete a listener | Audit entry for `listener_delete` | |
-| 7.12 | Queue an agent task | Audit entry for `agent_task` with command type | |
-| 7.13 | Download a file | Audit entry for `agent_download` | |
-| 7.14 | Create an operator | Audit entry for `operator_create` | |
-| 7.15 | Delete an operator | Audit entry for `operator_delete` | |
-| 7.16 | Filter by operator: `GET /api/v1/audit?operator=<name>` | Only entries for that operator returned | |
-| 7.17 | Filter by result: `GET /api/v1/audit?result_status=failure` | Only failed actions returned | |
-| 7.18 | Analyst reads audit log | `GET /api/v1/audit` succeeds (read access) | |
-| 7.19 | Unauthenticated request to audit log | HTTP 401 | |
-| 7.20 | `red-cell-cli log list` returns same entries | JSON matches REST endpoint | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.9 | 操作端建 `/tmp/upload-src.txt`（100 B） | 文件存在 |
+| 4.10 | 文件浏览器向 `<linux-id>` 上传到 `/tmp/upload-dst.txt` | 无错误，绿 toast |
+| 4.11 | `<linux-id>` 执行 `sha256sum /tmp/upload-dst.txt` | 与本地文件哈希一致 |
+| 4.12 | 向 Windows agent 上传 10 MB 二进制 | 上传完成，目标端文件存在 |
 
----
+### 4d. 文件下载
 
-## 8. Plugins & REST API
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.13 | 从 `<linux-id>` 下载 `/etc/hostname` 到 `/tmp/dl-hostname.txt` | 文件写入成功 |
+| 4.14 | 比对 `/tmp/dl-hostname.txt` 与 `<linux-id>` 上 `sha256sum /etc/hostname` | 哈希一致 |
+| 4.15 | 查看 Loot 表 | 自动出现本次下载记录（详见 §6） |
+| 4.16 | 从 Windows agent 下载 10 MB 文件 | 完成且无损坏 |
 
-### 8a. Python Plugin
+### 4e. 截屏
 
-> Create a minimal plugin file `test_plugin.py`:
->
-> ```python
-> def register(api):
->     api.register_command("ping-plugin", "Returns pong", lambda agent, args: "pong")
-> ```
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.17 | `<win-id>` 执行 `screenshot` | 成功；返回 base64 PNG 或落地路径 |
+| 4.18 | 查看 Loot 表 | 出现 `type: screenshot` 记录 |
+| 4.19 | 下载该 Loot 并打开 | 合法 PNG，显示桌面内容 |
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 8.1 | `red-cell-cli` or GUI: load plugin `test_plugin.py` | Plugin loaded without error | |
-| 8.2 | `red-cell-cli agent exec <id> --cmd "ping-plugin" --wait` | Output `pong` returned | |
-| 8.3 | Reload plugin after modifying the `register` function | Updated command behaviour reflected | |
-| 8.4 | Load a plugin with a syntax error | Error reported; other plugins / system unaffected | |
-| 8.5 | Unload plugin `test_plugin` | `ping-plugin` no longer available | |
+### 4f. 进程列表与结束进程
 
-### 8b. REST API — Core Endpoints
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.20 | `<linux-id>` 执行 `ps` | 返回进程列表，含 `pid`、`name`、`user` |
+| 4.21 | `<win-id>` 执行 `ps` | 返回 Windows 进程列表 |
+| 4.22 | 在 `linux-test` 起 `sleep 9999` 并记 PID | 进程列表可见 |
+| 4.23 | `<linux-id>` 执行 `kill <pid>` | 该进程从列表消失 |
+| 4.24 | 在会话视图终止 `<linux-id>` | 状态变 `dead` 或下个心跳后从列表移除 |
 
-| # | Endpoint | Method | Authenticated as | Expected outcome | Result |
-|---|----------|--------|-----------------|-----------------|--------|
-| 8.6 | `GET /api/v1/agents` | GET | Analyst | `200`; JSON array | |
-| 8.7 | `GET /api/v1/agents/<id>` | GET | Analyst | `200`; agent record | |
-| 8.8 | `POST /api/v1/agents/<id>/task` | POST | Operator | `200`; task queued | |
-| 8.9 | `POST /api/v1/agents/<id>/task` | POST | Analyst | `403` PERMISSION_DENIED | |
-| 8.10 | `DELETE /api/v1/agents/<id>` | DELETE | Operator | `200`; agent killed | |
-| 8.11 | `GET /api/v1/listeners` | GET | Analyst | `200`; listener array | |
-| 8.12 | `POST /api/v1/listeners` | POST | Operator | `201`; listener created | |
-| 8.13 | `POST /api/v1/listeners` | POST | Analyst | `403` | |
-| 8.14 | `GET /api/v1/payloads` | GET | Analyst | `200`; payload list | |
-| 8.15 | `POST /api/v1/payloads/build` | POST | Operator | `200`; build job started | |
-| 8.16 | `GET /api/v1/payloads/jobs/<job_id>` | GET | Operator | `200`; job status | |
-| 8.17 | `GET /api/v1/loot` | GET | Analyst | `200`; loot list | |
-| 8.18 | `GET /api/v1/audit` | GET | Analyst | `200`; audit page | |
-| 8.19 | `GET /api/v1/operators` | GET | Admin | `200`; operator list | |
-| 8.20 | `POST /api/v1/operators` | POST | Admin | `201`; operator created | |
-| 8.21 | `DELETE /api/v1/operators/<name>` | DELETE | Operator | `403` — Admin only | |
-| 8.22 | `GET /api/v1/credentials` | GET | Analyst | `200` | |
-| 8.23 | Any protected route, no auth header | GET | — | `401` | |
-| 8.24 | `GET /api/v1/webhooks/stats` | GET | Admin | `200`; webhook stats | |
+### 4g. 网络
 
----
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.25 | `<linux-id>` 执行 `netstat` | 返回连接与监听端口 |
+| 4.26 | `<win-id>` 执行 `netstat` | 返回连接列表 |
 
-## 9. Stability & Edge Cases
+### 4h. 跳板链
 
-| # | Step | Expected outcome | Result |
-|---|------|-----------------|--------|
-| 9.1 | Send malformed JSON to a REST endpoint | `400 Bad Request`; teamserver does not crash | |
-| 9.2 | Send malformed WebSocket message (random bytes) | Connection closed with error; other clients unaffected | |
-| 9.3 | Kill a running agent process mid-task | Teamserver marks agent `dead` after missed heartbeats; no panic | |
-| 9.4 | Restart teamserver with active agents in DB | Agents restored from DB on restart; operators can reconnect | |
-| 9.5 | Simultaneous connections from 5 operators | All receive events; no missed broadcasts | |
-| 9.6 | Upload a 0-byte file | Error returned; no crash | |
-| 9.7 | Attempt to start a listener that was deleted | `404 Not Found` or equivalent error | |
-| 9.8 | Create a payload with a listener that does not exist | `BUILD_ERROR`; no partial artifact written | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.27 | 经 Linux Phantom 把 Demon EXE 上传到 `linux-test` | 文件到达目标 |
+| 4.28 | 在同机经 HTTP / SOCKS 跳板启动 Demon | 新 Windows 协议 agent 经跳板回连成功 |
+| 4.29 | 对 `<pivot-agent-id>` 执行 `whoami` | 输出经跳板链返回 |
+
+### 4i. Kerberos 票据操作（仅 Windows 目标）
+
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.30 | `<win-id>` 执行 `klist` | 返回票据列表或 `no tickets` |
+| 4.31 | 上传 `.kirbi` 后执行 Pass-the-Ticket | 成功，`klist` 可见该票据 |
+| 4.32 | 执行票据清除（purge） | 票据被清空 |
+
+### 4j. 代码注入
+
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.33 | `<win-id>` 对 notepad 的 PID 注入测试 shellcode | 返回 0，shellcode 在目标进程内运行；对不存在的 PID 注入返回错误且核心不崩溃 |
+
+### 4k. AMSI / ETW 绕过（Specter hwbp）
+
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 4.34 | 用 `amsi_etw=hwbp` 构建 Specter，执行 `execute-assembly` 加载会被 AMSI 拦截的测试程序集 | 日志出现 `[HwBpEngine] Amsi/Etw has been hooked & patched`；程序集正常输出 |
+| 4.35 | 同一 agent 换 `amsi_etw=patch` 重建复跑 | 行为与 4.34 一致，两种模式等价 |
+| 4.36 | 构建 `amsi_etw=none` 的 Specter，执行 `execute-assembly`，用 Process Hacker 看线程 Dr0/Dr7 | Dr0/Dr7 未被安装，确认非 hwbp 模式不碰硬件断点寄存器 |
 
 ---
 
-## 10. Screen Stream Performance Acceptance
+## 5. 事件流
 
-> **Goal:** separate functional correctness from performance acceptance.
-> A VM without a GPU can prove that frames decode and the desktop is visible,
-> but it cannot prove the 30 fps target.
-
-| # | Environment | Step | Expected outcome | Result |
-|---|-------------|------|------------------|--------|
-| 10.1 | Any VM (no GPU / RDP virtual display) | Start `screen`, capture 10 s, decode the H.264 stream | Real desktop image, no black screen, no decoder error; frame rate is **not** a pass criterion | ✅ 1080×2284，首帧 55–60 ms（本轮另测 14 ms） |
-| 10.2 | VM / RDP | Watch agent log for `in_flight` and `dropped` | `in_flight=0`, `dropped=0`; no unbounded queue growth | ✅ dropped=0 / in_flight=0 |
-| 10.3 | Physical Windows host | Start `screen` at the native resolution and bitrate (reference: 1080×2284, 8 Mbps CBR, dynamic desktop) | `encode_fps >= 29`, `tick_ms` about 33 ms for at least 20 s | ✅ 29.87–30.75 fps / tick 32.5–33.5 ms |
-| 10.4 | Physical Windows host | Sample process CPU and private memory during 10.3 | CPU stays below 3 logical cores on the 12-thread reference host; private memory stable, no monotonic growth | ✅ 0.649 核 / specter −2.31 MB / master +0.11 MB / red-cell +2.08 MB |
-| 10.5 | Physical Windows host | Stop all motion, leave the desktop idle | `encode_fps` drops well below 30 fps (measured 6.7–7.8 fps); this is the intended power-saving behavior, not a failure | ✅ 实测 6.7–7.8 fps，符合静帧节能预期 |
-
-Reference measurement (2026-10-24, Windows host, RDP virtual display 1080×2284 @32 Hz,
-software H.264 encoder, 10 worker threads): `encode_fps 28.9–30.1`, `tick_ms 32.8–33.0`,
-`poll_ms 12.8–13.5`, `in_flight=0`, `dropped=0`, about 2.8 logical cores, 245 MB private memory.
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 5.1 | 打开事件面板 | 随核心 `broadcast<DomainEvent>` 实时刷新，无轮询延迟 |
+| 5.2 | 启动一个监听器 | 事件面板立即出现 `listener_started` |
+| 5.3 | 新 agent 上线 | 立即出现 `agent_registered`，会话视图同步新增 |
+| 5.4 | 打开日志页 tail | 新日志行实时追加（本地 `logs/` 文件，非跨端推送） |
+| 5.5 | 断开前端再重连 | 重连后不补发断线期间错过的历史事件（无重放保证） |
 
 ---
 
-## Pass / Fail Summary
+## 6. Loot 与审计
 
-After completing all sections, tally results below:
+### 6a. Loot
 
-| Section | Total | Pass | Fail | Notes |
-|---------|-------|------|------|-------|
-| 1. Auth & RBAC | 17 | | | |
-| 2. Listeners | 20 | | | |
-| 3. Payload Generation | 13 | | | |
-| 4. Agent Connection | 12 | | | |
-| 5. Command Dispatch | 33 | | | |
-| 6. Events & Chat | 8 | | | |
-| 7. Loot & Audit | 20 | | | |
-| 8. Plugins & REST API | 24 | | | |
-| 9. Stability & Edge Cases | 8 | | | |
-| **Total** | **155** | | | |
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 6.1 | 从任一 agent 下载文件（见 §4d） | Loot 表新增记录，`agent_id` / `path` / `size` 正确 |
+| 6.2 | 截屏一次（见 §4e） | Loot 表出现 `type: screenshot` |
+| 6.3 | 打开 Loot 列表 | 与 6.1、6.2 条目一致 |
+| 6.4 | 打开单条 Loot 详情 | 返回完整记录 |
+| 6.5 | 下载 Loot 原始字节 | 内容与源文件 sha256 一致 |
+
+### 6b. 审计
+
+> 单用户单机：不再记录登录、operator 增删、401、按 operator/REST 过滤。
+
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 6.6 | 新建监听器 | `audit` 表写入 `listener_create`，含监听器名与时间 |
+| 6.7 | 启动、停止该监听器 | 分别写入 `listener_start` / `listener_stop` |
+| 6.8 | 删除该监听器 | 写入 `listener_delete` |
+| 6.9 | 下发一次 agent 任务 | 写入 `agent_task`，含命令类型 |
+| 6.10 | 下载一次文件 | 写入 `agent_download` |
 
 ---
 
-*Last updated: 2026-10-26 — adds 5k Specter hwbp AMSI/ETW bypass cases; baseline covers Red Cell C2 Phase 2 feature set.*
+## 7. 稳定性与边界
+
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 7.1 | 用非法参数调 IPC command（缺字段 / 类型错） | 返回结构化错误，界面红 toast，核心不崩溃 |
+| 7.2 | 前端断开事件订阅后再触发事件 | `emit` 失败不 panic，其余功能正常 |
+| 7.3 | 任务执行中杀掉 agent 进程 | 心跳超时后标记 `dead`，无 panic |
+| 7.4 | 有在线 agent 时重启进程 | agent 记录从 SQLite 恢复，可继续下发 |
+| 7.5 | 重复启动第二个实例 | 单实例锁生效，第二个直接退出并提示 |
+| 7.6 | 上传 0 字节文件 | 返回错误，不崩溃 |
+| 7.7 | 启动一个已被删除的监听器 | 返回「不存在」错误 |
+| 7.8 | 用不存在的监听器构建 payload | 构建错误，不落半成品文件 |
+
+---
+
+## 8. 屏幕流性能验收
+
+> 目标：把功能正确性与性能验收分开。无 GPU 的虚拟机只能证明帧可解码、桌面可见，
+> 不能证明 30 fps 目标。
+
+| # | 环境 | 步骤 | 预期结果 | 结果 |
+|---|------|------|---------|------|
+| 8.1 | 任意 VM（无 GPU / RDP 虚拟显示） | 启动 `screen`，采集 10 秒并解码 H.264 | 真实桌面图像，无黑屏、无解码错误；帧率不作为通过标准 | ✅ 1080×2284，首帧 55–60 ms（另测 14 ms） |
+| 8.2 | VM / RDP | 观察 agent 日志中的 `in_flight` 与 `dropped` | `in_flight=0`、`dropped=0`，队列无无限增长 | ✅ dropped=0 / in_flight=0 |
+| 8.3 | 物理 Windows 主机 | 原生分辨率与码率启动 `screen`（参考 1080×2284、8 Mbps CBR、动态桌面），持续 20 秒 | `encode_fps >= 29`，`tick_ms` 约 33 ms | ✅ 29.87–30.75 fps / tick 32.5–33.5 ms |
+| 8.4 | 物理 Windows 主机 | 8.3 期间采样进程 CPU 与私有内存 | 12 线程参考机上 CPU 低于 3 逻辑核；内存稳定不单调增长 | ✅ 0.649 核 / specter −2.31 MB / master +0.11 MB / red-cell +2.08 MB |
+| 8.5 | 物理 Windows 主机 | 桌面静止不动 | `encode_fps` 明显低于 30（实测 6.7–7.8 fps），属静帧节能，不算失败 | ✅ 实测 6.7–7.8 fps |
+
+参考基线（2026-10-24，Windows 主机，RDP 虚拟显示 1080×2284 @32 Hz，软件 H.264 编码，
+10 工作线程）：`encode_fps 28.9–30.1`、`tick_ms 32.8–33.0`、`poll_ms 12.8–13.5`、
+`in_flight=0`、`dropped=0`，约 2.8 逻辑核、245 MB 私有内存。
+
+---
+
+## 通过 / 失败汇总
+
+| 章节 | 条数 | 通过 | 失败 | 备注 |
+|------|------|------|------|------|
+| 1. 监听器 | 13 | | | DNS / SMB / external 已砍 |
+| 2. Payload 生成 | 13 | | | |
+| 3. Agent 上线 | 12 | | | |
+| 4. 命令下发 | 36 | | | 含 4k AMSI/ETW |
+| 5. 事件流 | 5 | | | 不含聊天 |
+| 6. Loot 与审计 | 10 | | | 单用户，无登录/角色 |
+| 7. 稳定性 | 8 | | | |
+| 8. 屏幕流 | 5 | | | 带实测基线 |
+| **合计** | **102** | | | |
+
+---
+
+*Last updated: 2026-11-12 — 收敛到 v2 单进程口径：删 Auth/RBAC、DNS、SMB、Python 插件、
+REST/WebSocket、operator 审计与聊天；命令面改为 UI 视图 + IPC command。*

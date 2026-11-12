@@ -1,59 +1,42 @@
 # automatic-test/config-autotest/
 
-Harness configuration used by `loop.py --loop autotest`.  Pairs with
-`profiles/autotest.yaotl` (teamserver port `40156`, default listener port
-`19200`), kept separate from `automatic-test/config/` so the autotest loop
-cannot collide with manual `python3 test.py` runs against the regular
-test profile (`profiles/test.yaotl`, port `40056`).
+自动化回归用的 harness 配置。配合 `profiles/autotest.yaotl`（teamserver 端口
+`40156`，默认 listener 端口 `19200`）使用；与 `automatic-test/config/`
+（`profiles/test.yaotl`，端口 `40056`）分开，避免自动回归和人工验证互相抢端口。
 
-## First-time setup on a new machine
+## 首次准备
 
 ```bash
 cd automatic-test/config-autotest
 
-# 1. Copy the env.toml template and set callback_host to this dev-box's IP
+# 1. 复制 env.toml 模板，把 callback_host 填成本机对目标机可见的地址
 cp env.toml.example env.toml
-$EDITOR env.toml          # uncomment + fill in [server].callback_host
+$EDITOR env.toml          # 取消注释并填写 [server].callback_host
 
-# 2. Symlink targets.toml from the main harness config (same VMs)
+# 2. 目标机清单与主 harness 共用，直接软链
 ln -s ../config/targets.toml targets.toml
 ```
 
-`env.toml` and `targets.toml` are gitignored at this path, same as the
-parallel files under `automatic-test/config/`.
+`env.toml` 与 `targets.toml` 和 `automatic-test/config/` 下的同名文件一样被 gitignore。
 
-## Running the autotest loop
-
-```bash
-./loop.py --agent claude --loop autotest                 # 4h cadence
-./loop.py --agent claude --loop autotest --iterations 1  # one-shot
-```
-
-The loop:
-
-1. Compiles `red-cell` + `red-cell-cli` (skip if source unchanged).
-2. Kills any teamserver bound to `:40156`, starts a fresh one with
-   `profiles/autotest.yaotl`, polls until ready.
-3. SSHes into each target VM and `pkill`s any orphaned `agent-*` payloads
-   from a previous interrupted run.
-4. Dispatches the agent with `RC_AUTOTEST_BUILD_OK`,
-   `RC_AUTOTEST_BUILD_LOG`, and `RC_AUTOTEST_CONFIG_DIR` set so the agent
-   knows whether to run scenarios or troubleshoot a build failure.
-
-The teamserver is left running between iterations so operator-side
-inspection (`red-cell-cli agent list`, `red-cell-cli log list`) works
-between runs without re-bootstrapping.
-
-## Manual run
+## 跑一轮
 
 ```bash
 cd automatic-test
-python3 test.py --config-dir config-autotest --scenario all
+python test.py --config-dir config-autotest --scenario all
 ```
 
-This works as long as the autotest teamserver is running on `:40156`
-(the loop leaves it up; otherwise start it manually with
-`./target/release/red-cell --profile profiles/autotest.yaotl`).
+前置条件：autotest teamserver 已在 `:40156` 运行。手动起：
 
-The regular `python3 test.py --scenario all` still uses the default
-`automatic-test/config/` against `profiles/test.yaotl` on `:40056`.
+```bash
+./target/release/red-cell --profile profiles/autotest.yaotl
+```
+
+`python test.py --scenario all`（不带 `--config-dir`）仍走 `automatic-test/config/`
+对 `profiles/test.yaotl` 的 `:40056`。
+
+## 看结果
+
+- 运行产物与日志在 `automatic-test/runs/`、`automatic-test/test-results/`（均不入库）。
+- 人工复核看 master UI 的会话列表与命令输出，或直接读 teamserver 的 `logs/`。
+- 每次跑完按 `docs/test-plan.md` 的条目对结果打 PASS / FAIL。

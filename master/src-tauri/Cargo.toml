@@ -24,7 +24,7 @@ serde_json = "1"
 # 本地文件读写：上传把文件编码成 base64，下载把 base64 还原成字节。
 base64 = "0.22"
 # REST 代理：直连 teamserver。关闭默认特性、显式 rustls-tls，
-# 与 client-cli / teamserver / client 的 reqwest 声明保持一致。
+# 与 teamserver 的 reqwest 声明保持一致。
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 # 流式下载要异步写盘（tokio::fs）与刷新缓冲区（AsyncWriteExt）；
 # 屏幕回环代理还要 TCP 监听（net）、后台任务（rt）、select!（macros）与超时（time）。
@@ -49,9 +49,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # 不再明文写 connection.json / localStorage。
 # 只启用 v1 兼容接口与 Windows 原生存储，避免额外拉起 Linux Secret Service 依赖。
 keyring = { version = "4.2", default-features = false, features = ["v1", "windows-native-keyring-store"] }
-
-# AI 审批库：与 red-cell-cli / red-cell-mcp 共用同一份 JSONL 审批记录。
-
 
 [features]
 # 生产构建必须显式启用：tauri 的 custom-protocol 是“把 dist 嵌入二进制并以自定义协议加载”的开关。

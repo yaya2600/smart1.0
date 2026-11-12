@@ -1,12 +1,11 @@
-# Red Cell C2
+# SmartLink
 
-A Rust rewrite of the [Havoc C2 framework](https://github.com/HavocFramework/Havoc) —
-teamserver, operator GUI client, and AI-agent CLI client. The original Demon agent (C/ASM)
-is preserved as-is; full binary protocol compatibility is maintained.
+单进程、单用户、单二进制的 C2 + 远程桌面工作台。Rust 重写
+[Havoc C2 framework](https://github.com/HavocFramework/Havoc)，保留 Demon 二进制协议兼容，
+把 teamserver、UI、AI 副驾驶收进同一个 `SmartLink.exe`。
 
-> **This is a vibe-coded hobby project.** The entire codebase is written by AI agent
-> loops (Claude, Codex, Cursor) with human direction. It is not production-grade
-> software — use it for learning, experimentation, and authorized security testing only.
+> **This is a vibe-coded hobby project.** 代码由 AI agent 在人给方向的前提下编写，
+> 不是生产级软件。仅用于学习、实验和**已授权**的安全测试。
 
 ## Disclaimer
 
@@ -23,418 +22,132 @@ By using this software you agree to these terms.
 
 ---
 
-## Overview
+## 组件
 
-| Component | Language | Binary | Status |
+| 组件 | 语言 | 产物 | 说明 |
 |---|---|---|---|
-| **Teamserver** | Rust (Axum + Tokio) | `red-cell` | In development |
-| **Operator client** | Rust (egui) | `red-cell-client` | In development |
-| **AI-agent CLI client** | Rust | `red-cell-cli` | In development |
-| **Demon agent** | C + x86/x64 ASM | — | Frozen — `./agent/demon` |
-| **Archon agent** | C + x86/x64 ASM | — | In development — `./agent/archon` |
-| **Phantom agent** | Rust | — | In development — `./agent/phantom` |
-| **Specter agent** | Rust | — | In development — `./agent/specter` |
+| **SmartLink** | Rust + React/TS | `SmartLink.exe` | Tauri 2 WebView + `smartlink-core` + `smartlink-edge`，同进程、同 Tokio runtime |
+| **Demon** | C + x86/x64 ASM | payload | 原版 Havoc Demon，**冻结**，`agent/demon/` 不改一字 |
+| **Archon** | C + x86/x64 ASM | payload | Demon 分支，9 项增强，线路兼容 |
+| **Phantom** | Rust | Linux payload | Demon 兼容传输 + Linux 侧能力（cron/systemd、`/proc`、ptrace） |
+| **Specter** | Rust | Windows payload | Demon 全命令对齐，静态 CRT，单 exe 可落地 |
 
-See [HAVOC_ATTRIBUTION.md](HAVOC_ATTRIBUTION.md) for Havoc-derived files and licensing.
+Havoc 来源与许可见 [HAVOC_ATTRIBUTION.md](HAVOC_ATTRIBUTION.md)。
 
 ---
 
-## Architecture
+## 架构
 
-| Concern | Decision |
-|---|---|
-| Repo structure | Cargo workspace: `./teamserver`, `./client`, `./client-cli`, `./common` at repo root |
-| Binaries | `red-cell` (teamserver), `red-cell-client` (operator GUI), `red-cell-cli` (AI-agent CLI) |
-| Rust edition | 2024, latest stable |
-| Teamserver framework | Axum + Tokio |
-| Database | SQLite via sqlx — runtime `sqlx::query()` with `.bind()` |
-| Config format | HCL/YAOTL (same `.yaotl` profile format as Havoc) |
-| Operator protocol | JSON over WebSocket |
-| Agent protocol | Demon binary protocol — unchanged (0xDEADBEEF magic, AES-256-CTR, per-agent keys) |
-| Client UI | egui (pure Rust, immediate-mode) |
-| Plugin system | Python via PyO3 (client + teamserver) |
-| New features | RBAC, REST API, DNS listener, structured audit logging |
-| Agent builds | Demon/Archon: `mingw-w64` + `nasm`; Phantom: Linux Rust; Specter: Windows cross-compiled Rust |
-| Testing | Unit + integration + E2E automated harness (`automatic-test/`) + manual test plan (`docs/test-plan.md`) |
+v2 的三条不变量（违反任一条即回退到计划文档重新决策）：
+
+1. **一个进程、一个二进制**：UI、C2 业务、agent 传输共享同一地址空间，没有内嵌 teamserver，也没有旁路进程。
+2. **内部零 HTTP、零 WebSocket**：Tauri command 直接调 `Arc<Core>` 方法；前端只订阅 `app.emit` 事件。
+3. **单机单用户**：无登录页、无 operator 切换、无 RBAC、无团队审计、无限流。
+
+五层，依赖只能向下：
+
+| 层 | 位置 | 职责 |
+|---|---|---|
+| L5 界面 | `master/` + `master/src-tauri/` | React 四视图（会话 / 终端 / 文件 / 屏幕）、Tauri command 薄壳 |
+| L4 AI 编排 | `core/src/ai/` + `ai-core/` | provider 池、工具表、会话循环、知识库检索、危险动作确认 |
+| L3 C2 业务 | `core/src/{agents,dispatch,listeners,payload_builder,sockets,screen,jobs,audit}` | agent 登记、任务队列、命令分发、载荷构建、投屏 |
+| L2 基础设施 | `core/src/{database,logging,config,events,crypto}` | SQLite(WAL)、日志、配置、`broadcast` 事件总线、密钥 |
+| L1 传输 | `edge/` | HTTP(S) listener、Demon 编解码、ECDH 握手、UDP 媒体帧通道 |
+
+保留的 C2 特征：Demon 协议（`0xDEADBEEF` / AES-256-CTR / ECDH / 单调 CTR）、HTTP listener、
+`PayloadBuilder`（`mingw-w64` + `nasm`）、socket pivot、job 队列、多 agent 生命周期。
+
+屏幕通道：UDP 独立 lane，`UdpChannelMux` + FEC（K=8，M=1..4 自适应）+ NACK 可靠 lane +
+10 秒 keepalive；加密 AES-256-CTR，不做 AEAD。协议细节见
+[docs/SCREEN-STREAM-PROTOCOL.md](docs/SCREEN-STREAM-PROTOCOL.md)。
+
+详细的层间调用、模块归属、Tauri command 清单见
+[docs/refactor/ARCH-V2-RUSTDESK.md](docs/refactor/ARCH-V2-RUSTDESK.md)；删除清单与工期见
+[docs/refactor/PLAN-V2-COMPLETE.md](docs/refactor/PLAN-V2-COMPLETE.md)。
+
+### 仓库结构
+
+```
+smart1.0/
+├── core/                    # smartlink-core：L2-L4 业务与 AI
+├── edge/                    # smartlink-edge：listener / Demon 编解码 / UDP（v2 新建）
+├── master/                  # Tauri 2 壳 + React/TS 前端
+├── common/                  # 共享类型：协议、加密、配置
+├── ai-core/                 # provider 抽象与流式 token
+├── agent/{demon,archon,phantom,specter}/
+├── payloads/                # payload 模板
+├── profiles/                # .yaotl 配置与 TLS 证书
+├── skills/                  # AI 运行期读取的技能文档
+├── automatic-test/          # E2E 测试 harness（Python）
+├── docs/                    # 架构、计划、测试计划、协议
+└── scripts/                 # 工具链安装与测试机准备
+```
+
+> 迁移期说明：`client/`（egui）与 `client-cli/` 已删除；`teamserver/` 仍在树里，是 v1 的待迁代码，
+> 不再新增功能。迁移顺序与归属见 PLAN §P1–P8。
 
 ---
 
 ## Requirements
 
-### Development tools
-
-- **Rust** (2024 edition, latest stable) — [install](https://rustup.rs)
-- **Python 3.12** shared library — required for PyO3 embedding. Run `sudo ./install.sh`
-  to set up automatically, or install `libpython3.12-dev` manually.
-  See [docs/pyo3-embedding.md](docs/pyo3-embedding.md) for details.
-- **br** (beads_rust issue tracker):
-  ```bash
-  curl -fsSL "https://raw.githubusercontent.com/Dicklesworthstone/beads_rust/main/install.sh" | bash
-  ```
-
-### Agent loop tools (optional, for autonomous development)
-
-- **Claude Code CLI** — for Claude dev, QA, arch, quality, coverage, and feature loops
-- **Codex CLI** — for Codex dev loops
-- **Cursor Agent CLI** (`agent`) — for Cursor dev loops
+- **Rust** 2024 edition，最新 stable（`rust-version = 1.89`）
+- **Node.js + pnpm**（前端构建）
+- **WebView2**（Windows 运行 Tauri 必需，Win11 自带）
+- **Payload 工具链**：`mingw-w64` + `nasm`（Demon / Archon），Rust target（Phantom / Specter）
+- 系统依赖与工具链一键安装：`sudo ./install.sh`
 
 ---
 
-## Getting Started
-
-### CI Policy
-
-This repository does not use GitHub Actions or any other hosted CI.
-Builds, tests, linting, and end-to-end validation must run on the VM where the repo is
-checked out. If a GitHub Actions workflow is added, remove it instead of extending it.
-
-### First time on a new machine
+## Build
 
 ```bash
-git clone git@github.com:WoodenshoeNL/Red-Cell-C2.git
-cd Red-Cell-C2
-./setup.sh
+# 全量构建（默认成员，不含 Linux-only 的 phantom）
+cargo build
+
+# 前端
+cd master
+pnpm install
+pnpm build
 ```
 
-`setup.sh` checks required tools, enforces the correct `br` issue prefix, and builds the
-local beads DB from the committed JSONL. On the first run it also downloads the musl.cc
-MinGW-w64 cross-compilers into `data/` for Havoc-compatible payload builds.
+发布构建统一 `opt-level = "s"` + `lto = "thin"` + `strip = true`，产物优先体积。
 
-### Switching between machines
-
-Run `setup.sh` at the start of every session — it is idempotent and safe to run repeatedly:
+## Test
 
 ```bash
-./setup.sh
+# 单 crate 单测；Windows 必须单线程，否则测试线程耗尽会报 os error 193
+cargo test -p smartlink-core --lib -- --test-threads=1
+
+# 端到端：red-cell-cli → server → agent 的替代品是 automatic-test/
+python automatic-test/test.py --scenario all
 ```
 
-It will:
-1. Check required tools
-2. `git pull --ff-only` to fetch work committed on another VM
-3. Enforce `br issue_prefix = red-cell-c2`
-4. Download MinGW-w64 toolchains into `data/` when missing
-5. Rebuild the beads DB from the updated JSONL
-6. Warn about any `in_progress` tasks left running on another VM
-7. Print the agent loop commands for this machine
+不要执行 `cargo check --workspace`：显式 workspace 会绕过 `default-members`，强制编译
+Linux-only 的 `phantom` 而失败。用裸 `cargo check` 或按包 `-p`。
 
-### Build
+## Run
 
 ```bash
-cargo build --workspace
-cargo test --workspace
+cargo run -p master -- --profile profiles/havoc.yaotl
+# release 构建产物为 target/release/master.exe；
+# P7 打包后定名 SmartLink.exe（单文件、静态 CRT）
 ```
+
+日志落在 exe 同级 `logs/`，文件名 `smartlink-YYYYMMDDHHMMSS-PPPPP.NN.log`，
+单文件 50 MB 滚动，保留最近 20 个。
 
 ---
 
-## Agent Loop System
+## 文档
 
-All loops are driven by a single entry point:
-
-```bash
-./loop.sh [--service] --agent <agent> --loop <type> [options]
-```
-
-`loop.sh` is a thin wrapper around `loop.py`. Without `--service` it runs in the
-foreground. With `--service` it launches as a transient systemd user service that survives
-terminal close and oomd kill (see [Service mode](#service-mode) below).
-
-### Loop types
-
-| Loop | Role | Default cadence |
-|---|---|---|
-| `dev` | Claims beads tasks, implements them, then runs a lite QA pass | Continuous |
-| `qa` | Reviews recent commits, checks build health, files issues | Every 20 min |
-| `arch` | Deep full-codebase review: security, drift, test gaps, stubs | Every 120 min |
-| `quality` | Evaluates quality of existing tests | Every 30 min |
-| `coverage` | Finds untested public functions | Every 30 min |
-| `maintenance` | Disk, git, and process health checks | Every 60 min |
-| `feature` | Feature completeness + integration gap analysis per zone | 1 run (default) |
-
-### Agents
-
-| Agent | `--agent` value |
+| 文档 | 内容 |
 |---|---|
-| Claude Code | `claude` |
-| Codex | `codex` |
-| Cursor | `cursor` |
-
-### Common options
-
-```
---zone ZONE [ZONE ...]   Restrict to one or more zones (see Zone system below)
---iterations N           Max iterations before exit; 0 = run forever
---sleep N                Minutes to sleep between iterations
---jitter N               ±N minutes of random jitter on --sleep
---pre-sleep N            Sleep N minutes before the first run
---model MODEL            Claude model override (claude agent only)
---node-id ID             Override machine identifier used in commit tags
---dev-light              Dev loop only: skip the lite QA pass (original single-call behaviour)
---service                Run as a systemd user service (survives terminal close)
-```
-
-### Examples
-
-```bash
-# Development
-./loop.sh --agent claude --loop dev
-./loop.sh --agent claude --loop dev --zone client-cli
-./loop.sh --agent codex  --loop dev --zone teamserver
-./loop.sh --agent cursor --loop dev --zone client-cli client
-./loop.sh --agent claude --loop dev --dev-light          # skip lite QA
-
-# QA and review
-./loop.sh --agent claude --loop qa
-./loop.sh --agent claude --loop arch
-./loop.sh --agent claude --loop arch --zone teamserver
-./loop.sh --agent claude --loop quality --zone teamserver
-./loop.sh --agent claude --loop coverage --zone common
-
-# Feature completeness review (runs once and reports)
-./loop.sh --agent claude --loop feature --zone teamserver client-cli
-./loop.sh --agent claude --loop feature --zone teamserver phantom
-./loop.sh --agent claude --loop feature --zone teamserver  # single zone
-
-# Maintenance
-./loop.sh --loop maintenance
-
-# Run as background service
-./loop.sh --service --agent claude --loop dev --zone teamserver
-./loop.sh --service --agent claude --loop qa
-```
-
-### Loop descriptions
-
-#### `dev` — Development loop
-
-Claims the highest-priority unblocked task from the issue tracker, implements it, commits,
-pushes, and closes the issue. After each completed task it runs a **lite QA pass** — a
-second, read-only agent call that reviews the code quality of the changes just made and
-files follow-up issues. Use `--dev-light` to skip the lite QA and get the original
-single-agent-call behaviour.
-
-Logs: `logs/claude_dev.log`, `logs/codex_dev.log`, `logs/cursor_dev.log`
-
-#### `qa` — QA review loop
-
-Runs every 20 minutes. Reviews commits since the last QA checkpoint, runs `cargo check`
-and `cargo nextest`, verifies architecture compliance, and files beads issues for any
-problems found. Updates `AGENT_SCORECARD.md` with per-agent quality metrics. Does not
-write code.
-
-Log: `logs/claude_qa.log`
-
-#### `arch` — Architecture review loop
-
-Runs every 120 minutes. Reads the **entire codebase from scratch** — not just recent
-commits. Checks security, protocol correctness, error handling, architectural drift,
-test coverage blindspots, oversized files, and unimplemented stubs. Files beads issues
-for all findings. Updates `AGENT_SCORECARD.md`. Does not write code.
-
-Logs: `logs/claude_arch.log` + per-run `logs/claude_arch_YYYYMMDD_HHMMSS.log`
-
-#### `quality` — Test quality loop
-
-Reviews the quality of existing tests — are they testing the right things, covering error
-paths, and structured correctly? Files issues for weak or missing tests.
-
-Logs: `logs/claude_quality.log` + per-run timestamped log
-
-#### `coverage` — Test coverage loop
-
-Scans for public functions and types that have no test coverage at all. Files issues for
-each gap. Complementary to `quality` — `coverage` finds what's missing, `quality` reviews
-what's there.
-
-Logs: `logs/claude_coverage.log` + per-run timestamped log
-
-#### `feature` — Feature completeness loop
-
-Runs once by default (`--iterations 1`). Analyses one or more zones against the project
-spec (AGENTS.md) and beads issues to answer: *what was planned, what exists, and what's
-missing?* When multiple zones are given it also analyses integration gaps between them —
-interface contracts, missing glue, end-to-end flow breaks. Can flag problems with the spec
-or roadmap itself for human review. Files actionable beads issues for all gaps. Does not
-write code or run tests.
-
-Logs: `logs/claude_feature.log` + per-run timestamped log
-
-#### `maintenance` — Maintenance loop
-
-Runs every 60 minutes. Checks disk space, stale cargo processes, old git stashes, and
-orphaned worktrees. Cleans up build artifacts. Does not write code or file issues.
-
-Log: `logs/maintenance.log`
-
-### Service mode
-
-With `--service`, `loop.sh` launches `loop.py` as a transient systemd user service. This
-protects the loop from being killed when the terminal closes or when systemd-oomd reclaims
-memory under the terminal's cgroup.
-
-```bash
-# Start
-./loop.sh --service --agent claude --loop dev --zone teamserver
-
-# Monitor
-journalctl --user -u loop-claude-dev-teamserver -f
-
-# Stop
-systemctl --user stop loop-claude-dev-teamserver
-
-# List running loops
-systemctl --user list-units 'loop-*.service'
-```
-
-### Zone system
-
-Loops can be scoped to one or more zones so multiple agents can work in parallel without
-file conflicts. Each zone maps to a workspace crate or directory.
-
-| Zone | Paths |
-|---|---|
-| `teamserver` | `teamserver/` |
-| `client` | `client/` |
-| `client-cli` | `client-cli/` |
-| `common` | `common/` |
-| `archon` | `agent/archon/` |
-| `phantom` | `agent/phantom/` |
-| `specter` | `agent/specter/` |
-| `autotest` | `automatic-test/` |
-
-A dev agent in a zone is strictly prohibited from modifying files outside it. If work in
-another zone is needed, the agent creates a beads issue labelled `zone:<name>` for a
-future session.
-
-### Stopping a loop
-
-Create a `.stop` file in the repo root. Each loop checks for it before starting the next pass:
-
-```bash
-touch .stop          # stop local loops after the current pass
-rm .stop             # resume
-```
-
-To stop a remote agent (e.g. Codex running in the cloud):
-
-```bash
-touch .stop && git add .stop && git commit -m "chore: stop dev loop" && git push
-```
-
-### Typical multi-agent setup
-
-```bash
-# Two dev agents covering different zones
-./loop.sh --service --agent claude --loop dev --zone teamserver
-./loop.sh --service --agent codex  --loop dev --zone client-cli
-
-# QA and arch review (one of each is enough)
-./loop.sh --service --agent claude --loop qa
-./loop.sh --service --agent claude --loop arch
-
-# Feature completeness check on demand
-./loop.sh --agent claude --loop feature --zone teamserver client-cli
-```
-
-### Running on multiple VMs in parallel
-
-Dev loops are safe to run simultaneously across machines. Each loop claims a task by
-pushing a git commit immediately — if two agents select the same task at the same moment,
-the one whose push lands second detects the conflict, releases the claim, and picks a
-different task.
-
-Each agent identifies itself as `<node-id>-<agent>` in commit messages and log lines
-(e.g. `ubuntu-c2-dev01-a3kx-claude`), so it is always clear which machine did what. The
-node ID is auto-generated on first run and stored in `.node-id`.
-
-### Prompt files
-
-All prompts live in `prompts/`:
-
-| Prompt | Used by |
-|---|---|
-| `prompts/CLAUDE_DEV_PROMPT.md` | `dev` loop (Claude) |
-| `prompts/CODEX_PROMPT.md` | `dev` loop (Codex) |
-| `prompts/CURSOR_PROMPT.md` | `dev` loop (Cursor) |
-| `prompts/DEV_LITEQA_PROMPT.md` | lite QA pass after each dev task |
-| `prompts/CLAUDE_PROMPT.md` | `qa` loop |
-| `prompts/CLAUDE_ARCH_PROMPT.md` | `arch` loop |
-| `prompts/CLAUDE_TEST_PROMPT.md` | `quality` loop |
-| `prompts/CODEX_TEST_PROMPT.md` | `coverage` loop |
-| `prompts/CLAUDE_FEATURE_PROMPT.md` | `feature` loop |
-| `prompts/CLAUDE_AUTOTEST_PROMPT.md` | `autotest` loop |
-
----
-
-## Issue Tracker
-
-This project uses [beads_rust](https://github.com/Dicklesworthstone/beads_rust) (`br`)
-for issue tracking. Issues are stored in `.beads/issues.jsonl` and synced via git — no
-external service required.
-
-```bash
-br ready                    # show unblocked work
-br show <id>                # full issue details
-br list --status=open       # all open issues
-br search "keyword"         # full-text search
-
-br create \
-  --title="..." \
-  --description="..." \
-  --type=task \
-  --priority=2              # 0=critical, 1=high, 2=medium, 3=low, 4=backlog
-
-br update <id> --status=in_progress
-br close <id> --reason="done"
-```
-
-### Syncing across machines
-
-```bash
-br sync --flush-only
-git add .beads/issues.jsonl
-git commit -m "chore: sync issues"
-git push
-```
-
-On another machine, `./setup.sh` pulls and rebuilds the DB in one step.
-
----
-
-## Project Structure
-
-```
-Red-Cell-C2/
-├── teamserver/              # Axum-based C2 server (red-cell binary)
-├── client/                  # egui operator client (red-cell-client binary)
-├── client-cli/              # AI-agent CLI client (red-cell-cli binary)
-├── common/                  # Shared types: protocol, crypto, config
-├── agent/
-│   ├── demon/               # Original Havoc Demon — frozen, do not modify
-│   ├── archon/              # Fork of Demon — C/ASM, Phase 2a
-│   ├── phantom/             # Linux Rust agent — Phase 2b
-│   └── specter/             # Windows Rust agent — Phase 2c
-├── automatic-test/          # E2E test harness (Python)
-│   ├── test.py              # Main runner: --scenario all|01|02|...
-│   ├── config/              # env.toml (committed), targets.toml (gitignored)
-│   ├── scenarios/           # Per-scenario test scripts
-│   └── lib/                 # CLI wrapper, SSH helpers, poll helpers
-├── profiles/                # Teamserver profiles (.yaotl + TLS certs)
-├── docs/                    # Documentation and test plans
-├── prompts/                 # Agent loop prompt files
-├── logs/                    # Agent loop log output (gitignored)
-├── .beads/
-│   └── issues.jsonl         # Issue tracker — committed to git for sync
-├── loop.py                  # Unified agent loop runner
-├── loop.sh                  # Wrapper: foreground or --service mode
-├── AGENTS.md                # Agent instructions and architecture decisions
-├── AGENT_SCORECARD.md       # Per-agent quality metrics
-└── setup.sh                 # Session start / machine onboarding script
-```
-
----
+| [docs/refactor/PLAN-V2-COMPLETE.md](docs/refactor/PLAN-V2-COMPLETE.md) | v2 删除清单、决策 D1-D122、工期、验收 |
+| [docs/refactor/ARCH-V2-RUSTDESK.md](docs/refactor/ARCH-V2-RUSTDESK.md) | 五层架构、模块归属、Tauri 桥 |
+| [docs/test-plan.md](docs/test-plan.md) | 人工验收用例 |
+| [docs/setup.md](docs/setup.md) | 新机器初始化 |
+| [docs/SCREEN-STREAM-PROTOCOL.md](docs/SCREEN-STREAM-PROTOCOL.md) | 屏幕 UDP 协议 |
 
 ## Status
 
-This is a vibe-coded personal hobby project — built entirely by AI agent loops with
-human direction. It is not open for contributions. Feel free to follow along or use it
-as inspiration, but please do not open pull requests.
+个人项目，不接受 PR。可以围观、借鉴，但请勿直接用于未授权目标。

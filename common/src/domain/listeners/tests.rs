@@ -407,7 +407,7 @@ fn parse_kill_date_to_epoch_rejects_wrong_datetime_format() {
 
 #[test]
 fn listener_config_http_json_preserves_doh_fields() -> Result<(), Box<dyn std::error::Error>> {
-    // Matches red-cell-cli `listener create --config-json` envelope + autotest scenario 20 shape.
+    // Matches the `listener create --config-json` envelope + autotest scenario 20 shape.
     let j = r#"{"protocol":"http","config":{"name":"t","host_bind":"0.0.0.0","port_bind":19182,"host_rotation":"round-robin","secure":false,"hosts":["192.168.1.1"],"uris":["/"],"doh_domain":"c2.test.local","doh_provider":"cloudflare"}}"#;
     let c: ListenerConfig = serde_json::from_str(j)?;
     let ListenerConfig::Http(h) = c else {

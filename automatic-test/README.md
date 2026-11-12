@@ -1,8 +1,12 @@
 # Automated Test Harness
 
-The harness drives the full `red-cell-cli → teamserver → agent` flow against real
-target machines. All interaction goes through `red-cell-cli` (JSON output, stable
-exit codes) so AI agents can run it unattended and file bugs for failures.
+> **v2 状态（2026-11）**：`client-cli` 已随单进程收敛删除，本目录的驱动层（`lib/cli.py`、
+> `test.py`、`scenarios/`、`PROMPTS/`）仍按旧 CLI 编写，属 P6「测试重写」待改项，
+> 重写完成前不要依赖本目录跑通。测试口径以 `docs/test-plan.md` 为准。
+
+v1 时代本目录通过 `red-cell-cli`（JSON 输出、稳定退出码、零交互）驱动
+`teamserver → agent` 全链路，对着真实目标机无人值守跑并自动记失败。`client-cli` 删除后
+这条驱动链失效，重写方案见上方状态说明。
 
 ## Structure
 
@@ -67,10 +71,10 @@ live in `automatic-test/config/env.toml` (gitignored). `test.py` auto-seeds
 it from `env.toml.example` on first run, but `callback_host` must be set
 manually before scenarios that deploy agents to remote targets will pass.
 
-For Windows SSH setup, see `docs/win11-ssh-setup.md`.
+For test-machine SSH setup (Ubuntu / Windows 11), see `docs/setup.md` §6.
 
 ## Manual test plan
 
-A checklist-style test plan for operator-driven validation lives in
-`docs/test-plan.md`. It covers every layer: auth, listeners, payload generation,
-agent commands, events, loot, plugins, and the REST API.
+A checklist-style test plan for manual validation lives in `docs/test-plan.md`.
+It covers listeners, payload generation, agent check-in, command dispatch, events,
+loot / audit, stability limits, and screen-stream performance.

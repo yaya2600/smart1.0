@@ -1,15 +1,8 @@
-# Cargo configuration for Red-Cell-C2 — Windows (MSVC) native build
+# Cargo 配置 — Windows (MSVC) 原生构建
 #
-# PyO3: point at Python 3.15 dev install (include/ + libs/python315.lib present).
-# PYO3_PYTHON is set per-shell instead of here so the value can be overridden.
-#
-# The upstream repo targets Linux (systemd-oomd) + mingw cross-compile; on Windows
-# those [target.*] sections are inert and are removed.
+# 上游仓库面向 Linux（systemd-oomd）+ mingw 交叉编译；在 Windows 上那些 [target.*]
+# 配置段无效，已移除。
 
 [build]
-# 4 jobs: peak RSS stays manageable on 16GB machines.
+# 4 个任务：16GB 内存机器上峰值 RSS 仍可控。
 jobs = 4
-
-[env]
-PYO3_PYTHON = { value = "C:/Program Files/Python315/python.exe", force = false }
-PYO3_USE_ABI3_FORWARD_COMPATIBILITY = { value = "1", force = false }
