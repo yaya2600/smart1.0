@@ -3,7 +3,7 @@
 //! 结构与交互终端页共用同一套 panel 语言（panel-head + 舞台 + 底栏），
 //! 只有中间舞台从「滚动文本」换成「canvas 画面」。
 //!
-//! 数据链路：useScreenStream()（本机回环 WebSocket 代理）→ WebCodecs 解码
+//! 数据链路：useScreenStream()（定时拉取 /screen_frame 单帧）→ WebCodecs 解码
 //! → 本组件把每一帧 drawImage 到 canvas 后立刻 close() 释放显存。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -114,7 +114,7 @@ export function Screen({
   );
 
   // 当前选中项的在线状态与推流能力。离线/不支持的目标都不建流：否则会白开
-  // 本机代理和 WebSocket，20 秒后再弹一条「没有收到任何屏幕帧」，
+  // 拉帧定时器，20 秒后再弹一条「没有收到任何屏幕帧」，
   // 而 canvas 上仍留着旧画面。
   const selectedOption = options.find((option) => option.id === agentId);
   // 会话列表尚未拉到时不能假设目标支持推流，否则打开 Archon 会话的瞬间
@@ -129,8 +129,8 @@ export function Screen({
     useScreenStream(streamAgentId, onFrame);
 
   // 页面打开即让 agent 开始推流：agent 只在收到 2590 后才创建采集管道。
-  // 这里不等待 WebSocket 握手完成——两者独立，谁先成功都不影响最终出帧；
-  // 订阅端错过前几帧也没关系，编码器每 5 秒会补一个关键帧。
+  // 这里不等首帧到达——推流请求与拉帧定时器各自独立；
+  // 拉帧端错过前几帧也没关系，编码器每 5 秒会补一个关键帧。
   const toast = useToast();
   useEffect(() => {
     if (!agentId) return;

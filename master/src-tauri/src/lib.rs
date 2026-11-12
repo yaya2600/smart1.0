@@ -10,7 +10,7 @@
 mod api;
 mod local_fs;
 mod logging;
-mod screen_ws;
+mod screen;
 // 公开给 examples/ 里的联调探针复用，避免探针另写一份（可能退化的）TLS 配置。
 pub mod tls;
 
@@ -145,7 +145,7 @@ pub fn run() {
             api::save_build_script,
             api::api_download_to,
             api::api_download_stream,
-            screen_ws::screen_ws_open,
+            screen::screen_frame,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,

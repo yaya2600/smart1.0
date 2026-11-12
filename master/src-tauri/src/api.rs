@@ -294,7 +294,7 @@ fn apply_tls_policy(
 /// 未配置指纹时按系统 CA 校验证书链；配置指纹后只接受指定叶子证书。
 /// 客户端按 TLS 策略缓存：reqwest 的连接池挂在 Client 内部，复用客户端
 /// 才能避免每次轮询都重做 TCP + TLS 握手。
-fn build_client(config: &ServerConfig) -> Result<reqwest::Client, String> {
+pub(crate) fn build_client(config: &ServerConfig) -> Result<reqwest::Client, String> {
     let cache_key = tls_cache_key(config.cert_fingerprint.as_deref())?;
     if let Some(client) = cached_client(&SHARED_HTTP_CLIENT, &cache_key) {
         return Ok(client);
@@ -348,7 +348,9 @@ fn build_stream_client(config: &ServerConfig) -> Result<reqwest::Client, String>
 /// 只重试 [`reqwest::Error::is_connect`] 为真的错误：这类错误发生在
 /// TCP/TLS 握手阶段，请求体尚未发出，因此对 POST/PUT/DELETE 也安全，
 /// 不会造成重复执行。读响应体失败、超时等错误不重试，避免放大副作用。
-async fn send_with_connect_retry<F>(mut build: F) -> Result<reqwest::Response, reqwest::Error>
+pub(crate) async fn send_with_connect_retry<F>(
+    mut build: F,
+) -> Result<reqwest::Response, reqwest::Error>
 where
     F: FnMut() -> reqwest::RequestBuilder,
 {
@@ -463,7 +465,7 @@ fn summarize_health(body: &str) -> String {
 /// 顶层 Display 只有 `error sending request`，真正原因（证书链不受信任、
 /// 连接被重置、DNS 失败）都藏在 `source()` 链里；不复述链就会让用户
 /// 只看到一句无信息量的报错。
-fn describe_error_chain(error: &dyn Error) -> String {
+pub(crate) fn describe_error_chain(error: &dyn Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

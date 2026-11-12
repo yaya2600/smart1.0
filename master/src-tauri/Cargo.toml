@@ -27,18 +27,14 @@ base64 = "0.22"
 # 与 teamserver 的 reqwest 声明保持一致。
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 # 流式下载要异步写盘（tokio::fs）与刷新缓冲区（AsyncWriteExt）；
-# 屏幕回环代理还要 TCP 监听（net）、后台任务（rt）、select!（macros）与超时（time）。
+# 屏幕帧拉取的重试退避要异步睡眠（time）；命令本身跑在 tauri 的 runtime 里。
 # tauri 内部虽已带 tokio，但本 crate 直接使用其 API 时必须显式声明。
-tokio = { version = "1", features = ["fs", "io-util", "net", "rt", "macros", "time", "sync"] }
-# 屏幕回环代理：浏览器侧与 teamserver 侧各一条 WebSocket。
-# 0.26 的 rustls 连接器不接受自定义 ClientConfig，无法做证书指纹固定；
-# 0.28 的 Connector::Rustls(Arc<ClientConfig>) 才能把固定指纹的 ClientConfig 交给 WebSocket。
-tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
-# WebSocket 流上的 SinkExt/StreamExt。
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt", "macros", "time", "sync"] }
+# 流式响应的增量读取（StreamExt::next），用于下载进度上报。
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # TLS 证书指纹固定：SHA-256 摘要。
 sha2 = "0.10"
-# 与 tokio-tungstenite 共用同一版 rustls；ring 提供签名校验算法。
+# 证书指纹固定用 rustls 自建 ClientConfig；ring 提供签名校验算法。
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # 关键路径日志：落盘到 exe 同级 logs/，与其它 crate 使用同一套 tracing。
 tracing = "0.1"
