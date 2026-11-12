@@ -13,8 +13,9 @@
 //! - 任意真实新帧到达立即清零重开；
 //! - 连续 3 次编码失败或 100 次「成功但无输出」时熔断，等新帧重置。
 //!
-//! 与 rustdesk 的差异：Specter 只有 H.264，因此复送上限固定取 H.264
-//! 平衡档 60 帧，不做 AV1 / VP8 / VP9 分支。
+//! 复送帧数上限按编码后端分档：AMD/AMF 取 rustdesk `(H.264, Amf)` 的
+//! 平衡档 170 帧，其余路径保持 60 帧。Specter 只有 H.264，因此不做
+//! AV1 / VP8 / VP9 分支。
 
 use std::time::{Duration, Instant};
 
@@ -48,6 +49,13 @@ pub const MAX_REPEAT_NO_OUTPUTS: u32 = 100;
 /// 时返回 60）。补送 60 帧约 2 秒，足够覆盖接收端重建参考链。
 pub const H264_REPEAT_LIMIT: u32 = 60;
 
+/// AMD/AMF 硬件编码器的复送帧数上限，单位帧。
+///
+/// 出处：rustdesk `max_repeat_frames` 中 `(H264, Amf)` 的平衡档取值
+/// `(150, 150, 170, 110)` 第三项。AMD VCE 对重复画面更宽容、驱动内部
+/// 缓冲更深，4K 宽屏下 60 帧窗口不足以覆盖接收端重建参考链。
+pub const AMF_REPEAT_LIMIT: u32 = 170;
+
 /// 桌面静止时控制「上一帧要不要再送一次」的节拍与熔断状态。
 ///
 /// 只做状态判断，不持有纹理；纹理槽位由 `ScreenStreamer` 管理。
@@ -56,8 +64,10 @@ pub struct StaticRefreshPacer {
     last_encode: Instant,
     /// 当前复送窗口内已经成功产出码流的复送帧数。
     repeat_output_counter: u32,
-    /// 当前复送窗口允许的最大复送帧数；新帧到达时重置为 H.264 上限。
+    /// 当前复送窗口允许的最大复送帧数；新帧到达时重置为 `repeat_limit_cap`。
     repeat_output_limit: u32,
+    /// 当前编码器对应的复送上限；换编码器后由 `set_repeat_limit` 更新。
+    repeat_limit_cap: u32,
     /// 当前复送窗口内「编码成功但没有码流输出」的累计次数。
     repeat_no_outputs: u32,
     /// 连续编码失败次数；成功产出码流后清零。
@@ -69,10 +79,18 @@ pub struct StaticRefreshPacer {
 impl StaticRefreshPacer {
     /// 创建节拍器：所有窗口计数归零，编码基准取当前时刻。
     pub fn new() -> Self {
+        Self::with_repeat_limit(H264_REPEAT_LIMIT)
+    }
+
+    /// 按编码后端创建节拍器：AMD/AMF 传 [`AMF_REPEAT_LIMIT`]，其余传
+    /// [`H264_REPEAT_LIMIT`]。上限只影响单个复送窗口的额度，不影响
+    /// 30 fps 的频率门控。
+    pub fn with_repeat_limit(repeat_limit: u32) -> Self {
         Self {
             last_encode: Instant::now(),
             repeat_output_counter: 0,
-            repeat_output_limit: H264_REPEAT_LIMIT,
+            repeat_output_limit: repeat_limit,
+            repeat_limit_cap: repeat_limit,
             repeat_no_outputs: 0,
             repeat_failures: 0,
             source_ready: false,
@@ -85,7 +103,7 @@ impl StaticRefreshPacer {
     /// 熔断状态要等一次成功编码才会解除。
     pub fn on_new_frame(&mut self) {
         self.repeat_output_counter = 0;
-        self.repeat_output_limit = H264_REPEAT_LIMIT;
+        self.repeat_output_limit = self.repeat_limit_cap;
         self.repeat_no_outputs = 0;
         self.source_ready = false;
     }
@@ -160,8 +178,18 @@ impl StaticRefreshPacer {
     }
 
     /// 清空全部状态；会话恢复重建编码器后调用。
+    ///
+    /// 保留已配置的复送上限：重建后上限要跟着新编码器走，不能退回默认档。
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self::with_repeat_limit(self.repeat_limit_cap);
+    }
+
+    /// 更新当前编码器对应的复送上限。
+    ///
+    /// 只改上限不碰窗口计数：调用方必须在换编码器后紧跟一次 [`Self::reset`]，
+    /// 否则旧窗口的计数会按新上限继续累积。
+    pub fn set_repeat_limit(&mut self, repeat_limit: u32) {
+        self.repeat_limit_cap = repeat_limit;
     }
 
     /// 当前复送窗口内成功产出码流的帧数。
@@ -172,6 +200,11 @@ impl StaticRefreshPacer {
     /// 当前复送窗口的帧数上限。
     pub fn repeat_limit(&self) -> u32 {
         self.repeat_output_limit
+    }
+
+    /// 当前编码器配置的复送上限（窗口重置后仍然是这个值）。
+    pub fn repeat_limit_cap(&self) -> u32 {
+        self.repeat_limit_cap
     }
 }
 
@@ -312,5 +345,77 @@ mod tests {
         pacer.on_new_frame();
         pacer.on_frame_encoded(next, true);
         assert!(pacer.should_repeat(next + Duration::from_millis(100), SPF_40MS));
+    }
+
+    /// 默认档仍是 H.264 的 60 帧。
+    #[test]
+    fn default_repeat_limit_is_h264_tier() {
+        assert_eq!(StaticRefreshPacer::new().repeat_limit_cap(), H264_REPEAT_LIMIT);
+        assert_eq!(StaticRefreshPacer::new().repeat_limit(), H264_REPEAT_LIMIT);
+    }
+
+    /// 按后端传入 AMF 上限后，窗口与上限都必须跟着变。
+    #[test]
+    fn with_repeat_limit_uses_amf_tier() {
+        let pacer = StaticRefreshPacer::with_repeat_limit(AMF_REPEAT_LIMIT);
+        assert_eq!(pacer.repeat_limit_cap(), AMF_REPEAT_LIMIT);
+        assert_eq!(pacer.repeat_limit(), AMF_REPEAT_LIMIT);
+    }
+
+    /// 新帧只清零窗口计数，不能把 AMD 的 170 档退回 60。
+    #[test]
+    fn new_frame_keeps_configured_repeat_limit() {
+        let start = Instant::now();
+        let mut pacer = StaticRefreshPacer::with_repeat_limit(AMF_REPEAT_LIMIT);
+        pacer.on_new_frame();
+        pacer.on_frame_encoded(start, true);
+        assert_eq!(pacer.repeat_limit(), AMF_REPEAT_LIMIT);
+        // 复送满 60 帧后仍在窗口内，证明上限没有退回 H.264 档。
+        let mut now = start;
+        for index in 0..H264_REPEAT_LIMIT {
+            now += if index == 0 { Duration::from_millis(100) } else { SPF_40MS };
+            assert!(pacer.should_repeat(now, SPF_40MS), "第 {index} 次复送应放行");
+            pacer.on_repeat_no_output(now);
+        }
+        assert_eq!(pacer.repeat_limit(), AMF_REPEAT_LIMIT);
+    }
+
+    /// AMF 档要跑到第 170 帧才停。
+    #[test]
+    fn amf_tier_stops_after_170_repeats() {
+        let start = Instant::now();
+        let mut pacer = StaticRefreshPacer::with_repeat_limit(AMF_REPEAT_LIMIT);
+        pacer.on_new_frame();
+        pacer.on_frame_encoded(start, true);
+        let mut now = start;
+        for index in 0..AMF_REPEAT_LIMIT {
+            now += if index == 0 { Duration::from_millis(100) } else { SPF_40MS };
+            assert!(pacer.should_repeat(now, SPF_40MS), "第 {index} 次复送应放行");
+            pacer.on_repeat_output(now);
+        }
+        assert_eq!(pacer.repeat_outputs(), AMF_REPEAT_LIMIT);
+        assert!(!pacer.should_repeat(now + SPF_40MS, SPF_40MS));
+    }
+
+    /// reset 必须保留调用方设定的上限，只清窗口计数与就绪位。
+    #[test]
+    fn reset_preserves_configured_repeat_limit() {
+        let mut pacer = StaticRefreshPacer::with_repeat_limit(AMF_REPEAT_LIMIT);
+        pacer.reset();
+        assert_eq!(pacer.repeat_limit_cap(), AMF_REPEAT_LIMIT);
+        assert_eq!(pacer.repeat_limit(), AMF_REPEAT_LIMIT);
+        assert_eq!(pacer.repeat_outputs(), 0);
+        assert!(!pacer.should_repeat(Instant::now() + Duration::from_secs(5), SPF_40MS));
+    }
+
+    /// set_repeat_limit 只改上限；随后 reset 才会把窗口额度刷成新档。
+    #[test]
+    fn set_repeat_limit_then_reset_applies_new_tier() {
+        let mut pacer = StaticRefreshPacer::with_repeat_limit(H264_REPEAT_LIMIT);
+        pacer.set_repeat_limit(AMF_REPEAT_LIMIT);
+        assert_eq!(pacer.repeat_limit_cap(), AMF_REPEAT_LIMIT);
+        assert_eq!(pacer.repeat_limit(), H264_REPEAT_LIMIT);
+        pacer.reset();
+        assert_eq!(pacer.repeat_limit(), AMF_REPEAT_LIMIT);
     }
 }

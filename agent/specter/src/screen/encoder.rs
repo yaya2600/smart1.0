@@ -62,6 +62,21 @@ fn is_known_crashing_encoder(name: &str) -> bool {
     KNOWN_CRASHING_ENCODER_MARKERS.iter().any(|marker| name.contains(marker))
 }
 
+/// 判定编码器属于 AMD/AMF 后端时需要匹配的名称片段。
+///
+/// 驱动友好名没有统一格式：本机观测到 `AMDh264Encoder`，部分驱动会写成
+/// `AMF H.264 Encoder`。统一按大写片段匹配，避免大小写差异造成漏判。
+const AMF_ENCODER_MARKERS: &[&str] = &["AMD", "AMF"];
+
+/// 判断编码器名称是否属于 AMD/AMF 后端（忽略大小写）。
+///
+/// 只用于挑选静帧复送窗口：AMF 驱动需要更长的复送上限，其余后端沿用
+/// H.264 平衡档。名称里带厂商后缀（如 `AMDh264Encoder (MFT)`）也算命中。
+fn is_amf_encoder(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    AMF_ENCODER_MARKERS.iter().any(|marker| upper.contains(marker))
+}
+
 /// 屏幕编码器：硬件优先，软件兜底。
 pub enum ScreenEncoder {
     /// 硬件编码器（S6）：NV12 回读到 CPU 后进硬件 MFT。
@@ -134,6 +149,17 @@ impl ScreenEncoder {
     /// 当前是否走硬件路径。
     pub fn is_hardware(&self) -> bool {
         matches!(self, Self::Hardware(_))
+    }
+
+    /// 当前编码器是否属于 AMD/AMF 后端；软件编码器恒为 false。
+    ///
+    /// 静帧复送窗口按后端分档（AMF 170 帧、其余 60 帧），切换编码器后
+    /// 必须重新查询本方法，避免沿用上一后端的窗口额度。
+    pub fn is_amf(&self) -> bool {
+        match self {
+            Self::Hardware(encoder) => is_amf_encoder(encoder.encoder_name()),
+            Self::Software(_) => false,
+        }
     }
 
     /// 编码器上报的名称（硬件驱动名或软件 MFT 名）。
@@ -298,6 +324,18 @@ mod tests {
         for value in ["", "0", "false", "on", "yesplease"] {
             assert!(!parse_flag_value(value), "{value} 不应被判定为开启");
         }
+    }
+
+    /// AMD/AMF 后端按名称片段识别，其余厂商一律判为 false。
+    #[test]
+    fn amf_encoder_detection_matches_amd_and_amf_names() {
+        assert!(is_amf_encoder("AMDh264Encoder"));
+        assert!(is_amf_encoder("AMDh264Encoder (MFT)"));
+        assert!(is_amf_encoder("AMF H264 Encoder"));
+        assert!(is_amf_encoder("amd amf h264 encoder"));
+        assert!(!is_amf_encoder("Microsoft H264 Video Encoder MFT"));
+        assert!(!is_amf_encoder("NVIDIA H.264 Encoder MFT"));
+        assert!(!is_amf_encoder("Intel Quick Sync H264 Encoder MFT"));
     }
 
     /// 默认策略是「硬件优先」，因此崩溃名单必须为空：

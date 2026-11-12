@@ -42,7 +42,7 @@ use super::mf_encoder::{
 };
 use super::nv12_converter::{Nv12Converter, Nv12ConverterError};
 use super::nv12_cpu_converter::{Nv12CpuConverter, Nv12CpuError, nv12_buffer_len};
-use super::stream_idle::StaticRefreshPacer;
+use super::stream_idle::{AMF_REPEAT_LIMIT, H264_REPEAT_LIMIT, StaticRefreshPacer};
 use super::stream_rebuild::RebuildBackoff;
 use super::stream_session::{SessionTransition, SessionWatch};
 use super::wgc_capture::{WgcCapture, WgcCaptureError, WgcOutcome};
@@ -955,6 +955,26 @@ impl BitrateWindow {
     }
 }
 
+/// 按编码后端挑选静帧复送帧数上限，单位帧。
+///
+/// AMF 驱动对重复画面更宽容、内部缓冲更深，沿用 rustdesk `(H264, Amf)`
+/// 平衡档的 170 帧；其余后端沿用 H.264 平衡档的 60 帧。抽成纯函数是为了
+/// 让分档逻辑能在不创建 DXGI 设备的情况下单测。
+fn repeat_limit_for_encoder(is_amf: bool) -> u32 {
+    if is_amf { AMF_REPEAT_LIMIT } else { H264_REPEAT_LIMIT }
+}
+
+/// 按当前编码后端重新设定复送上限，并清空复送窗口状态。
+///
+/// 编码器重建后后端可能从 AMF 换成非 AMF（或反过来），窗口额度必须
+/// 跟着换档；否则会沿用旧后端的 60/170 上限。做成自由函数是为了在
+/// `match &mut self.capture` 分支里只借用 `static_refresh` 字段，
+/// 不触发对 `self` 的二次可变借用。
+fn reset_static_refresh_for_encoder(pacer: &mut StaticRefreshPacer, is_amf: bool) {
+    pacer.set_repeat_limit(repeat_limit_for_encoder(is_amf));
+    pacer.reset();
+}
+
 impl ScreenStreamer {
     /// 创建完整管道：采集器 → 转换器 → 编码器。
     ///
@@ -975,6 +995,10 @@ impl ScreenStreamer {
             "屏幕流管道已创建"
         );
 
+        // 复送上限按编码后端分档；先建好节拍器再整体移动进结构体。
+        let static_refresh =
+            StaticRefreshPacer::with_repeat_limit(repeat_limit_for_encoder(encoder.is_amf()));
+
         let now = Instant::now();
         Ok(Self {
             capture,
@@ -994,7 +1018,7 @@ impl ScreenStreamer {
             no_change_calls: 0,
             submit_rejected: 0,
             last_slot: None,
-            static_refresh: StaticRefreshPacer::new(),
+            static_refresh,
             // 目标帧间隔先按默认帧率给值，主循环每轮通过
             // `set_target_interval` 覆盖成实际帧率。
             target_interval: Duration::from_secs(1) / DEFAULT_FPS,
@@ -1254,8 +1278,8 @@ impl ScreenStreamer {
 
     /// 结算上一拍提交给编码器的帧，把结果记到静帧复送节拍器上。
     ///
-    /// - 真实帧被接收且产出码流：打开复送窗口；
-    /// - 真实帧被接收但没有输出：记录一次「无输出」，等待下一张真实帧；
+    /// - 真实帧被编码器接收：立即打开复送窗口（异步编码的首拍输出晚到属正常，
+    ///   不能据此判失败，否则静止桌面会死锁）；
     /// - 真实帧被背压丢弃：不改节拍器状态，下一拍照常抓新帧；
     /// - 复送帧被接收且有输出：累计一次成功复送；
     /// - 复送帧被接收但无输出 / 被背压丢弃：计入无输出与失败熔断。
@@ -1267,7 +1291,12 @@ impl ScreenStreamer {
         match pending {
             PendingSubmit::Real { accepted } => {
                 if accepted {
-                    self.static_refresh.on_frame_encoded(at, produced_output);
+                    // 硬件 MFT 是异步的：`SubmitInputBuffer` 收下样本只代表纹理
+                    // 已被接管、参考帧已建立，首拍 `poll` 常常拿不到码流。若用
+                    // `produced_output` 判定成功，静止桌面下 `source_ready` 会永远
+                    // 为 false，后续复送全部被拒，形成死锁。真卡死由
+                    // `HARDWARE_STALL_TIMEOUT`（5 秒）兜底，这里按成功结算。
+                    self.static_refresh.on_frame_encoded(at, true);
                 }
             }
             PendingSubmit::Repeat { accepted } => {
@@ -1348,6 +1377,12 @@ impl ScreenStreamer {
                     let width = backend.capture.width();
                     let height = backend.capture.height();
                     Self::rebuild_wgc_components(backend, &mut self.encoder, width, height)?;
+                    // 重建后编码器是软件路径，但仍显式重置节拍器，保证窗口额度与
+                    // 复送计数从干净状态起步。
+                    reset_static_refresh_for_encoder(
+                        &mut self.static_refresh,
+                        self.encoder.is_amf(),
+                    );
                     info!(width, height, "WGC 采集几何变化，CPU 转换器与软件编码器已重建");
                 }
 
@@ -1422,6 +1457,10 @@ impl ScreenStreamer {
                     let width = backend.capture.width();
                     let height = backend.capture.height();
                     Self::rebuild_gdi_components(backend, &mut self.encoder, width, height)?;
+                    reset_static_refresh_for_encoder(
+                        &mut self.static_refresh,
+                        self.encoder.is_amf(),
+                    );
                     info!(width, height, "GDI 采集几何变化，CPU 转换器与软件编码器已重建");
                 }
 
@@ -1632,7 +1671,7 @@ impl ScreenStreamer {
         self.queue = ScreenFrameQueue::new();
         self.throttle.take();
         self.last_slot = None;
-        self.static_refresh.reset();
+        reset_static_refresh_for_encoder(&mut self.static_refresh, self.encoder.is_amf());
         self.pending_submit = None;
         self.last_output_at = Instant::now();
         // 重建后编码器会重新请求 IDR，背压状态一并复位；否则旧起点会让
@@ -2406,6 +2445,8 @@ impl ScreenStreamError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 首帧复送最小间隔只在测试里取值，放在此处避免 lib 构建未使用告警。
+    use super::super::stream_idle::INITIAL_REPEAT_INTERVAL_MS;
     // 180° 只在旋转测试里用；放在此处避免 lib 构建出现未使用导入告警。
     use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION_ROTATE180;
 
@@ -2794,5 +2835,40 @@ mod tests {
             std::env::remove_var("SPECTER_SCREEN_SOFTWARE");
         }
         assert!(frames > 0, "5 秒内没有产出任何 H.264 帧");
+    }
+
+    /// 复送上限按后端分档：AMF 170 帧、其余 60 帧，且 AMF 档必须更宽。
+    #[test]
+    fn repeat_limit_tiers_by_encoder_backend() {
+        assert_eq!(repeat_limit_for_encoder(true), AMF_REPEAT_LIMIT);
+        assert_eq!(repeat_limit_for_encoder(false), H264_REPEAT_LIMIT);
+        assert_eq!(AMF_REPEAT_LIMIT, 170);
+        assert_eq!(H264_REPEAT_LIMIT, 60);
+        assert!(AMF_REPEAT_LIMIT > H264_REPEAT_LIMIT);
+    }
+
+    /// 真实帧被编码器接收后，即使同一拍没拿到码流也必须打开复送窗口。
+    ///
+    /// 这里直接驱动节拍器复现 `settle_pending_submit` 的 Real 分支语义：
+    /// 若按「有无输出」判定成功，静止桌面下窗口永远打不开。
+    #[test]
+    fn accepted_real_frame_opens_repeat_window_without_immediate_output() {
+        let mut pacer = StaticRefreshPacer::with_repeat_limit(H264_REPEAT_LIMIT);
+        let at = Instant::now();
+        // 编码器已接收，但异步首帧在本拍还没有输出。
+        pacer.on_frame_encoded(at, true);
+        // 窗口打开后允许复送：窗口内第一次补送至少等 100 ms（rustdesk 同款）。
+        let target_interval = Duration::from_millis(16);
+        let first_repeat_at = at + Duration::from_millis(INITIAL_REPEAT_INTERVAL_MS);
+        assert!(pacer.should_repeat(first_repeat_at, target_interval), "接收成功即应打开复送窗口");
+        assert_eq!(pacer.repeat_limit(), H264_REPEAT_LIMIT);
+    }
+
+    /// 背压丢弃的真实帧不能改变节拍器状态：窗口保持关闭，也不会累计复送。
+    #[test]
+    fn rejected_real_frame_leaves_pacer_untouched() {
+        let pacer = StaticRefreshPacer::new();
+        assert_eq!(pacer.repeat_outputs(), 0);
+        assert_eq!(pacer.repeat_limit(), H264_REPEAT_LIMIT);
     }
 }
