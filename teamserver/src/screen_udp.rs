@@ -571,9 +571,9 @@ fn handle_action(entry: &mut AgentUdpEntry, action: ChannelAction, hub: &FrameSi
     }
 }
 
-/// 消费操作员经 WS 登记的关键帧请求。
+/// 消费操作员经 REST `POST /api/v1/screen/{id}/keyframe` 登记的关键帧请求。
 ///
-/// 返回 `true` 表示已把 IDR 请求排进该通道的发件箱。WS 侧只登记内存
+/// 返回 `true` 表示已把 IDR 请求排进该通道的发件箱。拉取端点只登记内存
 /// 状态，真正的协议动作放在 UDP 循环里做：只有这里持有可变的通道句柄，
 /// 才能安全地重置状态并向发件箱入队。
 ///

@@ -98,7 +98,7 @@ export type DecodedFrameHandler = (frame: VideoFrame) => void;
 /**
  * 向上游请求关键帧的原因。
  *
- * - `nack`：传输层发现丢包（UDP 或 WebSocket 层）；
+ * - `nack`：传输层发现丢包（UDP 层或拉帧链路）；
  * - `idr`：常规 IDR 请求（首帧、手工触发、重连）；
  * - `recovery`：解码器报错或 SPS 缺失，需要重建参考链；
  * - `resolution`：画面尺寸变化，旧配置无法继续解码；

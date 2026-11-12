@@ -113,11 +113,11 @@ sudo tc qdisc del dev <if> root
 
 ### 4.1 开启屏幕流
 
-teamserver 的屏幕流由屏幕订阅触发（`GET /ws/screen/{agent_id}`，
-见 `teamserver/src/websocket/screen.rs`）。操作方式二选一：
+teamserver 的屏幕帧落在每 agent 的快照槽里（`teamserver/src/frame_sink.rs`），
+master 按节拍拉取 `GET /api/v1/screen/{id}/frame`。操作方式二选一：
 
 - **推荐**：在 master UI 中打开该 agent 的屏幕页面，保持页面打开直到验收结束。
-- 或按团队现有流程建立等价的屏幕订阅。
+- 或用脚本按同样节拍直接拉取该端点（需要 profile 里的 `x-api-key`）。
 
 确认 agent id（十六进制，可带 `0x` 前缀），并让目标桌面持续有画面变化。
 
@@ -213,7 +213,7 @@ python automatic-test/screen_udp_acceptance.py parse `
 | --- | --- | --- |
 | 退出码 2，提示日志不存在 | 路径错误或 profile 未启用文件日志 | 用 `--teamserver-log` 显式指定；检查 profile 的 `Logging.File` |
 | 退出码 2，提示 profile 不存在 | `--profile` 相对路径不在当前目录或仓库根目录 | 传绝对路径，或从仓库根目录运行 |
-| 快照数为 0 | agent id 不匹配、日志级别过高、屏幕流未开启 | 确认 agent id；把日志调到 INFO/DEBUG；确认屏幕订阅已建立 |
+| 快照数为 0 | agent id 不匹配、日志级别过高、屏幕流未开启 | 确认 agent id；把日志调到 INFO/DEBUG；确认拉取端点在持续取帧 |
 | 平均帧率 < 20 fps | 桌面静止导致编码器降帧；或链路带宽不足 | 让画面持续变化；检查码率与网络损伤是否符合预期 |
 | 丢帧率 > 5% | 丢包超出 FEC 恢复能力，或队列拥塞 | 检查 netem/clumsy 是否为 3%；查看 `fec_recoveries`、`nacks_sent`、`retransmits_sent` |
 | 出现 PeerDead | 心跳超时，链路中断或对端退出 | 检查 agent 是否存活、UDP 端口是否被防火墙拦截；清理损伤后重跑 |

@@ -39,7 +39,7 @@ AI 以命令执行为主、读屏为低频逃生通道，所有变更类动作�
                                                                         │ 反分片 + FEC 解码
                                                                         │ → 现有帧通道（容量 2）
                                                                         v
-                                                              /ws/screen/{agent_id}
+                                                              GET /api/v1/screen/{id}/frame
                                                                         │
                                                                         v
                                                             master（WebCodecs 解码 + 画布）
@@ -77,7 +77,7 @@ AI 以命令执行为主、读屏为低频逃生通道，所有变更类动作�
 | UDP 收发 | 新增 | 同左 | **共用** |
 | 剪贴板 | `OpenClipboard` + `CF_UNICODETEXT`（新） | X11 selection（新） | 2610 协议编解码共用 |
 | teamserver UDP 监听 | — | — | **共用** |
-| 帧通道 / WS 端点 | — | — | **共用**（已有） |
+| 帧通道 / 拉取端点 | — | — | **共用**（已有） |
 | master 解码 + 输入采集 | — | — | **共用** |
 | AI 策略 / 审计 / 预算 | — | — | **共用** |
 

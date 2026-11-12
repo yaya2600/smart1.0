@@ -1,6 +1,6 @@
 # 实时屏幕流协议设计（阶段 1a）
 
-> 状态：**S1–S11 已实现并完成端到端验收（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/ws/screen/{agent_id}` 端点 + master 本机回环代理与 WebCodecs 解码上屏 + agent 侧 2590 推流与失效退避 + WTS 会话状态看门狗）。2026-10-24 实测 1080×2284 / 29.87–30.75 fps / dropped=0，会话断开恢复后自动重建采集管线；详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md)**  **M1 新增：UDP 数据面已落地**（2590 载荷 UDP 端点扩展、UDP 数据报 / FEC / NACK / 保活、teamserver UDP 监听与端口公告，契约见 §10–§12；common 协议层与 teamserver 侧已完成，Specter 发端已合入，待 E2E 联调验证）。
+> 状态：**S1–S11 已实现并完成端到端验收（帧头编解码 + 分片重组 + 发送队列/关键帧节流 + DXGI 主屏采集 + GPU 内 BGRA→NV12 + MF 硬件 H.264 编码 + MF 软件 MFT 兜底 + teamserver 独立帧通道 + `/api/v1/screen/{id}/frame` 拉取端点 + master 33 ms 拉帧循环与 WebCodecs 解码上屏 + agent 侧 2590 推流与失效退避 + WTS 会话状态看门狗）。2026-10-24 实测 1080×2284 / 29.87–30.75 fps / dropped=0，会话断开恢复后自动重建采集管线；详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md)**  **M1 新增：UDP 数据面已落地**（2590 载荷 UDP 端点扩展、UDP 数据报 / FEC / NACK / 保活、teamserver UDP 监听与端口公告，契约见 §10–§12；common 协议层与 teamserver 侧已完成，Specter 发端已合入，待 E2E 联调验证）。
 > 关联：`docs/SCREEN-ENCODER-RESEARCH.md`（编码器与零拷贝实测）、`docs/ROADMAP-v0.2.md` 5.x
 > 本文只定义「编码后的码流怎么从 agent 送到 master 并解码上屏」，不重复编码器选型。
 
@@ -38,7 +38,7 @@ teamserver（red-cell，独立进程，不改协议）
         |
         v
 master（Tauri WebView2）
-   独立 WebSocket 端点 /ws/screen/{agent_id}，二进制帧直推
+   33 ms 轮询 GET /api/v1/screen/{id}/frame，取最新一帧
 ```
 
 **明确不做的两件事：**
@@ -55,7 +55,7 @@ master（Tauri WebView2）
 | 编码开销 | `AgentResponse` 事件把二进制 base64 进 JSON（`dispatch/response.rs:440/460/481`） | 体积 +33%，每帧 80 KiB 变成约 107 KiB，还要 JSON 解析 |
 | 语义 | EventBus 是「事件广播」 | 视频需要「只保留最新、满了丢最旧」的背压语义，EventBus 不提供 |
 
-结论：屏幕帧走**独立通道**——teamserver 内一个容量 2 的有界队列 + 一个专用 WS 端点。
+结论：屏幕帧走**独立通道**——teamserver 内每 agent 一个「最新帧」快照槽 + 三个 REST 拉取端点。
 
 ---
 
@@ -160,42 +160,35 @@ teamserver: 2590 handler -> [队列 2] -> WS 推送  满则丢最旧帧
 ## 5. teamserver 端点
 
 ```text
-GET /ws/screen/{agent_id}        （agent_id 为十六进制，可带 0x 前缀）
+GET  /api/v1/screen/{id}/meta       → 流参数 + 快照槽统计（JSON）
+GET  /api/v1/screen/{id}/frame      → 最新帧二进制 `[1 字节 flags][Annex-B]`；尚无帧返回 204
+POST /api/v1/screen/{id}/keyframe   → 请求编码器尽快产出一个关键帧
 ```
 
-**认证放在连接后的首帧，不放 Header、不放 URL。** WebView2 的
-`new WebSocket(url)` 无法附加自定义请求头；把 token 拼进 URL 又会进入
-代理/服务端访问日志。因此协议约定：
+`id` 为 agent id 的十六进制串（可带 `0x` 前缀），与其余 `/api/v1` 接口口径一致。
 
-```text
-client -> server（连接后 5 秒内）: {"type":"auth","token":"<operator token>"}
-                               或 {"type":"auth","api_key":"<profile 里的 API key>"}
-server -> client:                {"type":"meta", ...}
-```
+**鉴权走 `x-api-key`。** 三个端点挂在 `/api/v1` 下，和 agent / loot 接口共用同一套
+中间件。master 是 Tauri 进程，由 Rust 侧持有 profile 里的 API key，浏览器永远看不到
+凭证。原先 WS 端点需要「首帧 JSON 认证」是因为 WebView2 的 `new WebSocket()` 加不了
+自定义头——改拉取后这个限制随 WS 一起消失。
 
-两种凭证二选一：`token` 走操作员登录会话（与 REST 同一套），`api_key`
-走 profile `Api` 块的静态 key。master 用后者——它本来就是通过 Tauri
-Rust 侧拿 API key 访问 teamserver 的 REST，不必再让用户输一次操作员密码；
-而且首帧由 Rust 回环代理发出，浏览器侧完全不接触凭证。
-超过 5 秒未认证或 token 无效，服务端发一条 `{"type":"error",...}` 文本帧后
-以关闭码 `4401` 断开；首帧不是 `auth` 则以 `4402`（协议错误）断开。
+**拉取模型。** teamserver 侧只有一个快照槽（`teamserver/src/frame_sink.rs`），
+每个 agent 保留最新一帧完整画面。master 每 33 ms 拉一次；没有新帧时重复拿到同一份
+`Arc` 快照，代价只是一次本机 HTTP 往返。消费端慢或暂停只会看到旧帧，不会积压延迟。
+没有订阅、没有连接状态、没有断开清理。
 
-消息格式：
+响应头（诊断用，前端不依赖）：
 
-| 方向 | 类型 | 内容 |
-|---|---|---|
-| client -> server | 文本（首帧） | `{"type":"auth","token":"<operator token>"}` 或 `{"type":"auth","api_key":"<API key>"}`，5 秒超时 |
-| server -> client | 文本（认证后首条） | `{"type":"meta","protocol":1,"codec":"h264","format":"annexb","frame_prefix_bytes":1,"keyframe_flag":true}` |
-| server -> client | 二进制 | `[1 字节标志][Annex-B 访问单元]`，bit0=1 表示关键帧，其余位保留为 0 |
-| client -> server | 文本 | `{"type":"request_keyframe"}`（阶段 1a 空操作，反向控制通道阶段 2 才接通） |
-| client -> server | 文本 | `{"type":"close"}`，主动释放订阅 |
+| 头 | 含义 |
+|---|---|
+| `content-type` | 固定 `application/octet-stream` |
+| `x-screen-frame-seq` | 帧序号（十进制），抓包时对齐「哪帧丢了」 |
+| `x-screen-capture-ts-us` | 采集时刻（QPC 微秒，非墙钟） |
 
-- meta 里的 `width`/`height` 暂不提供：当前帧通道只承载码流，不改动 2590
-  上行帧头；分辨率由解码器从 SPS 里读。`protocol` 用于后续协议升级识别。
-- 二进制消息**不做 base64**，直接 WS binary frame；每帧只多 1 字节。
-- 客户端断开后 teamserver 立即停止投递并从订阅表移除。
-- 同一 agent 允许多个订阅者（多开窗口），但每帧只编码/解析一次，广播给所有订阅者。
-- 端点挂在根路由，不经过 `/api/v1` 的 `x-api-key` 中间件（浏览器 WS 发不出该头）。
+- 帧体**不做 base64**，直接二进制；每帧只多 1 字节 flags。
+- flags 的 bit0=1 表示关键帧，其余位保留为 0。
+- `keyframe` 请求体可省略；`{"reason":"render-freeze"}` 这类字段只写日志。
+- 帧不写 SQLite、不发 `LootNew`、不进审计日志。
 
 ---
 
@@ -249,15 +242,15 @@ WebView2 自带 H.264 硬解码。优先级：
 | T3.6 | 新 `frame_seq` 到来而旧帧未完成 | 丢弃旧帧，`dropped_frames` 计数 +1，开始新帧 |
 | T3.7 | 同一 `frame_seq` 但 `fragment_total` 变化 | 丢弃并报错，不得混组 |
 
-### T4 独立帧通道与端点（T4.1–T4.5 已实现）
+### T4 快照槽与拉取端点（T4.1–T4.5 已实现）
 
 | 编号 | 用例 | 断言 |
 |---|---|---|
 | T4.1 | 2590 回调路由 | 进入帧通道，**不写 SQLite loot 表**，不广播 `LootNew`/`AgentResponse` |
-| T4.2 | 队列满 | 丢最旧帧，`dropped_frames` 递增，最新帧仍可取出 |
-| T4.3 | 无订阅者时 | 帧被丢弃且计数（避免无人观看时空转占用内存） |
-| T4.4 | WS 鉴权 | 无 token / 错 token / 首帧非 auth -> 关闭码 4401（或 4402），不建立订阅 |
-| T4.5 | 断开清理 | 客户端断开后订阅表条目消失，不再投递 |
+| T4.2 | 新帧覆盖 | 快照槽只保留最新一帧，`stored_frames` 递增，拉到的永远是最近一帧 |
+| T4.3 | 无人拉取 | 帧照常写入快照槽，不做广播与唤醒；拉取端来取即拿最新帧 |
+| T4.4 | 鉴权 | 缺 `x-api-key` 或 key 错误返回 401，与其他 `/api/v1` 接口一致 |
+| T4.5 | 无连接状态 | 拉取是无状态请求，没有订阅表与断开清理；`forget_agent` 只清快照槽 |
 
 ### T5 回归
 
@@ -280,8 +273,8 @@ WebView2 自带 H.264 硬解码。优先级：
 | S6 | MF 硬件 H.264 编码器（异步 MFT + `ICodecAPI` 低延迟）— **已实现**：`agent/specter/src/screen/mf_encoder.rs`；3440x1440 / AMDh264Encoder / Annex-B，首段含 SPS+PPS+IDR；**2026-11-11 复测修正**：合成画面 QVS=0/10 约 25.7 fps、QVS=100 约 14.7 fps（旧记录 30.0 fps 来自非代表性桌面画面） | 约 1150 行（含注释与测试） | S5 |
 | S7 | 软件 MFT 兜底 — **已实现**：`agent/specter/src/screen/mf_software_encoder.rs`（同步 MFT + NV12 CPU 回读）+ `encoder.rs`（`ScreenEncoder` 自动降级）；本机 3440x1440 实测回读 5.48 ms/帧，首段 SPS+PPS+IDR 齐全，ffmpeg 解码画质正常 | 约 900 行（含注释与测试） | S6 |
 | S8 | teamserver 2590 handler + 帧通道 + T4 — **已实现**：`teamserver/src/screen_stream.rs`（容量 2 广播环 + 无订阅者丢弃计数）+ `teamserver/src/dispatch/screen_stream.rs`（只进通道，不写库不发事件） | 约 380 行（含注释与测试） | S1 |
-| S9 | `/ws/screen/{agent_id}` 端点 — **已实现**：`teamserver/src/websocket/screen.rs`（首帧 JSON 认证 + meta + 1 字节标志前缀的二进制帧 + 断开清理） | 约 330 行（含注释与测试） | S8 |
-| S10 | master 侧 WebCodecs 解码 + 渲染 — **已实现**：`master/src-tauri/src/screen_ws.rs`（本机回环 WS 代理，注入 api_key 认证）+ `master/src/lib/screenDecoder.ts`（SPS 解析 codec 字符串 + VideoDecoder）+ `master/src/lib/useScreenStream.ts` + `master/src/pages/Screen.tsx`（canvas 上屏与指标） | 约 700 行（含注释与测试） | S9 |
+| S9 | 拉取端点 — **已实现（P4）**：`teamserver/src/api/screen.rs`（meta / frame / keyframe；二进制帧带 1 字节 flags 前缀；鉴权复用 `/api/v1` 的 `x-api-key` 中间件）+ `teamserver/src/frame_sink.rs`（每 agent 最新帧快照槽） | 约 330 行（含注释与测试） | S8 |
+| S10 | master 侧拉帧 + WebCodecs 解码 + 渲染 — **已实现（P4）**：`master/src-tauri/src/screen.rs`（`screen_frame` 命令，Rust 侧注入 api_key 直连 teamserver）+ `master/src/lib/screenDecoder.ts`（SPS 解析 codec 字符串 + VideoDecoder）+ `master/src/lib/useScreenStream.ts`（33 ms 串行拉帧）+ `master/src/pages/Screen.tsx`（canvas 上屏与指标） | 约 700 行（含注释与测试） | S9 |
 | S11 | 端到端联调 + 延迟/丢帧实测报告 — **已完成（2026-10-24）**：`agent/specter/src/agent/screen_bridge.rs`（2590 start/stop 与推流节拍）+ `agent/specter/src/screen/stream.rs`（采集→编码单步管道、`ACCESS_LOST` 退避、会话恢复自动重建）+ `stream_session.rs`（WTS 会话看门狗）+ `stream_idle.rs`（静帧复用）+ `stream_rebuild.rs`（2/4/8/16/30 秒退避）。609 单测通过；实测 1080×2284 / 29.87–30.75 fps / `dropped=0` / `in_flight=0`，会话 `Disc → Active` 后自动恢复出帧，详见 [TODO-S11-SCREEN-E2E.md](TODO-S11-SCREEN-E2E.md) | 约 400 行（新增）+ 实测 | S1-S10 |
 
 ### S6 实测结论（2026-10-23，本机 RX 580 + 3440x1440）
@@ -384,48 +377,39 @@ WebView2 自带 H.264 硬解码。优先级：
 4. 公网高 RTT 下的吞吐与首帧时间。
 5. axum 默认 2 MB body limit 在更高分辨率/更高码率关键帧下是否够。3440x1440 @ 8 Mbps 首段实测 124 KB，当前无风险；后续若上调码率或改 4K 高刷需复核。
 
-### S9 实现结论（2026-10-23）
+### S9/S10 拉取改造结论（P4）
 
-- 代码：`teamserver/src/websocket/screen.rs`；接线：`teamserver/src/websocket/mod.rs`、
-  `teamserver/src/app/router.rs`；测试：`teamserver/src/websocket/tests/screen.rs`。
-- 首帧 JSON 认证：WebView2 的 `new WebSocket()` 不能带自定义头，token 放 Header 这条
-  路走不通；放 URL 会进访问日志。首帧认证复用 `AuthService` 会话，和 REST 登录同一套
-  token，登录一次全站通用。
-- 帧格式 `[1 字节标志][Annex-B]`：前端可直接用 `flags & 1` 构造 WebCodecs 的
-  `EncodedVideoChunk.type`（`key` / `delta`），不需要解析 NAL。
-- 关闭码：`4401` 未认证/会话过期，`4402` 首帧协议错误；先发 `{"type":"error",...}`
-  文本帧再关闭，方便前端显示原因。
-- `request_keyframe` 在阶段 1a 是空操作：反向控制通道（master -> teamserver -> agent）
-  要到阶段 2 才建立，现在收到只记 debug 日志。
-- 测试覆盖 T4.4（缺失/未知 token、首帧非 auth、非法 agent id）与 T4.5（断开/主动 close
-  后订阅数归零），并验证路由未被 `/api/v1` 的 `x-api-key` 中间件拦截。
+**端点。** 原 `/ws/screen/{agent_id}` 已被三个 REST 端点取代（`teamserver/src/api/screen.rs`）：
+`GET /api/v1/screen/{id}/meta`、`GET /api/v1/screen/{id}/frame`、
+`POST /api/v1/screen/{id}/keyframe`。鉴权改用 `/api/v1` 共用的 `x-api-key` 中间件，
+master 由 Rust 侧持钥，浏览器不接触凭证。
 
-### S10 实现结论（2026-10-23）
+**帧格式没变。** 仍是 `[1 字节 flags][Annex-B]`；前端直接用 `flags & 1` 构造 WebCodecs
+的 `EncodedVideoChunk.type`（`key` / `delta`），解码逻辑零改动。
 
-**为什么要多一层本机回环代理。** WebView2 的 `new WebSocket()` 既不能加自定义
-请求头（API key 传不进去），也不能关闭证书校验（teamserver 是自签证书），
-浏览器直连 `wss://` 必然握手失败。master 因此在 `127.0.0.1:0` 上开一个
-**一次性** WebSocket 端口：浏览器连明文 `ws://127.0.0.1:{port}/`，Rust 侧负责
-TLS、首帧 `api_key` 认证和双向搬运。端口在第一次 accept 后立刻 `drop(listener)`，
-10 秒无人连接即放弃，不常驻、不占固定端口。码流仍是二进制帧，不 base64、
-也不走「每帧一个 Tauri 事件」（事件要 JSON 序列化，1080p 30fps 会把主线程压垮）。
+**为什么砍掉 WS 和本机回环代理。** 原来是：浏览器 WS 加不了自定义头、也关不掉证书
+校验（teamserver 自签），所以 master 在 `127.0.0.1:0` 开一次性 WS 端口做 TLS 与认证
+中转。单机单用户后这套「回环代理 + 首帧认证 + 订阅表 + 断开清理」全是纯开销：
+master 的 Rust 侧本来就能直接发带 `x-api-key` 的请求。改拉取后 master 少一个 WS
+端口和 `tokio-tungstenite` 依赖，teamserver 少一张订阅表、广播唤醒和 4401/4402
+关闭码分支。
 
-**codec 字符串必须从 SPS 解析，不能写死。** S7 实测两条路径的 profile 不同：
-AMD 硬件编码器是 High（`avc1.64xxxx`），MF 软件 MFT 是 Main（`avc1.4dxxxx`）。
-写死任何一个都会让另一条路径的 `VideoDecoder.configure` 抛 `NotSupportedError`。
-`buildAvcCodecString()` 找第一个 SPS NAL，用 `avc1.PPCCLL` 规则拼串；找不到就
-继续等下一个关键帧。
+**背压语义。** 快照槽只保留最新一帧：消费端慢只会看到旧帧，不会积压延迟；没人看时
+也没有广播与唤醒，空闲开销为零。代价是同一帧可能被重复拉取，33 ms 间隔下就是一次
+本机回环 HTTP，实测可忽略。
 
-**解码器出错后的恢复路径**：`VideoDecoder` 一旦进入出错状态就只能丢弃重建。
-`ScreenDecoder` 在 error 回调里清空自身引用，下一个关键帧到达时重新
-`configure`，不需要用户手动点重连。
+**渲染。** 每帧 `drawImage` 到 canvas 后必须 `frame.close()`，否则几秒内就会把解码
+队列和显存撑爆。canvas 只在分辨率变化时改 `width/height`，避免每帧重排闪烁。
 
-**渲染**：每帧 `drawImage` 到 canvas 后必须 `frame.close()`，否则几秒内就会把
-解码队列和显存撑爆。canvas 只在分辨率变化时改 `width/height`，避免每帧重排闪烁。
+**codec 字符串仍从 SPS 解析。** 硬件路径是 High（`avc1.64xxxx`）、软件 MFT 是 Main
+（`avc1.4dxxxx`），写死任何一个都会让另一条路径的 `configure` 抛
+`NotSupportedError`。
 
-**已知限制（留给 S11）**：`request_keyframe` 在阶段 1a 仍是空操作，弱网丢关键帧
-后只能等编码器下一个 GOP（当前 600 帧 ≈ 20 秒）；端到端延迟与丢帧率没有实测数据。
-
+**关键帧请求已接通。** `POST /keyframe` 只往 `FrameSink` 登记标志，真正的协议动作在
+UDP 循环里做（`teamserver/src/screen_udp.rs` `consume_operator_idr_request`）：
+只有那里持有可变通道句柄，才能重置状态并发 `send_idr_request`。登记时 agent 可能还
+没有 UDP 通道，请求会留在槽里等通道建立（最长一个 TTL），`forget_agent` 或 TTL
+到期会清除。
 
 ---
 
