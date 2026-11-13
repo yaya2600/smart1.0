@@ -19,6 +19,8 @@ pub mod exec;
 pub mod kill;
 /// `listener_control`：启动或停止监听器。
 pub mod listener;
+/// memory_search / memory_write：长期记忆读写。
+pub mod memory;
 /// 工具层与核心之间的单进程命令通道。
 pub mod runtime;
 /// screen_read：低频单帧读屏（缩放 + JPEG 压缩）。
