@@ -84,7 +84,6 @@ async fn get_profile_includes_listener_summaries() {
         sockets,
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),
-        corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),
     });
 

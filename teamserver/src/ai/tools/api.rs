@@ -79,7 +79,6 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "transfer.clear",
     "transfer.delete",
     "debug.server_logs",
-    "debug.corpus_keys",
     "profile",
     "ai.status",
     "ai.run",

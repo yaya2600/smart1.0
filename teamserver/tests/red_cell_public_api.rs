@@ -52,7 +52,6 @@ async fn build_state(profile: Profile) -> TeamserverState {
         sockets,
         shutdown: ShutdownController::new(),
         started_at: std::time::Instant::now(),
-        corpus_dir: None,
         upload_sessions: red_cell::UploadSessionStore::new(),
     }
 }

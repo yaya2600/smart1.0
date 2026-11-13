@@ -212,7 +212,6 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         sockets,
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),
-        corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),
     });
 

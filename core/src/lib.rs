@@ -11,7 +11,6 @@
 pub mod agent_events;
 pub mod agent_liveness;
 pub mod agents;
-pub mod corpus_capture;
 pub mod database;
 pub mod demon;
 pub mod dispatch;
@@ -25,7 +24,6 @@ pub mod shutdown;
 pub mod sockets;
 
 pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, PivotInfo, QueuedJob};
-pub use corpus_capture::CorpusCapture;
 pub use database::{
     AgentRepository, AgentResponseRecord, Database, DbMasterKey, EcdhRepository,
     ListenerRepository, LootRecord, LootRepository, TeamserverError, TransferRepository,

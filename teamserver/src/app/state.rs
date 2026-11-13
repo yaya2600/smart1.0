@@ -1,6 +1,5 @@
 //! Application state container and Axum [`FromRef`] extractors.
 
-use std::path::PathBuf;
 use std::time::Instant;
 
 use axum::extract::FromRef;
@@ -38,11 +37,6 @@ pub struct TeamserverState {
     pub shutdown: ShutdownController,
     /// Instant at which the teamserver was started, used to compute uptime.
     pub started_at: Instant,
-    /// Root corpus directory set by `--capture-corpus`.
-    ///
-    /// `None` in normal operation.  When `Some`, the `/debug/corpus-keys`
-    /// endpoint is active and every HTTP listener writes packet corpus files.
-    pub corpus_dir: Option<PathBuf>,
     /// 流式上传会话表：接收 HTTP 分块并按队列水位入队。
     pub upload_sessions: UploadSessionStore,
 }

@@ -25,7 +25,6 @@ pub(crate) enum DemonHttpDisposition {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProcessedDemonResponse {
-    pub(crate) agent_id: u32,
     pub(crate) payload: Vec<u8>,
     pub(crate) http_disposition: DemonHttpDisposition,
 }
@@ -92,7 +91,6 @@ pub(crate) async fn process_demon_transport(
             let agent_id = init.agent.agent_id;
             registry.record_packet_ring_exchange(agent_id, body, response.as_slice(), None).await;
             Ok(ProcessedDemonResponse {
-                agent_id,
                 payload: response,
                 http_disposition: DemonHttpDisposition::Ok,
             })
@@ -118,7 +116,6 @@ pub(crate) async fn process_demon_transport(
             let agent_id = init.agent.agent_id;
             registry.record_packet_ring_exchange(agent_id, body, response.as_slice(), None).await;
             Ok(ProcessedDemonResponse {
-                agent_id,
                 payload: response,
                 http_disposition: DemonHttpDisposition::Ok,
             })
@@ -136,11 +133,7 @@ pub(crate) async fn process_demon_transport(
                 registry
                     .record_packet_ring_exchange(header.agent_id, body, payload.as_slice(), None)
                     .await;
-                Ok(ProcessedDemonResponse {
-                    agent_id: header.agent_id,
-                    payload,
-                    http_disposition: DemonHttpDisposition::Ok,
-                })
+                Ok(ProcessedDemonResponse { payload, http_disposition: DemonHttpDisposition::Ok })
             } else {
                 broadcast_teamserver_warning(
                     events,
@@ -150,7 +143,6 @@ pub(crate) async fn process_demon_transport(
                     ),
                 );
                 Ok(ProcessedDemonResponse {
-                    agent_id: header.agent_id,
                     payload: Vec::new(),
                     http_disposition: DemonHttpDisposition::Fake404,
                 })
@@ -170,11 +162,7 @@ pub(crate) async fn process_demon_transport(
             registry
                 .record_packet_ring_exchange(header.agent_id, body, payload.as_slice(), None)
                 .await;
-            Ok(ProcessedDemonResponse {
-                agent_id: header.agent_id,
-                payload,
-                http_disposition: DemonHttpDisposition::Ok,
-            })
+            Ok(ProcessedDemonResponse { payload, http_disposition: DemonHttpDisposition::Ok })
         }
         Err(DemonParserError::Registry(TeamserverError::AgentNotFound { agent_id })) => {
             broadcast_teamserver_warning(
@@ -184,7 +172,6 @@ pub(crate) async fn process_demon_transport(
                 ),
             );
             Ok(ProcessedDemonResponse {
-                agent_id,
                 payload: Vec::new(),
                 http_disposition: DemonHttpDisposition::Fake404,
             })
@@ -197,7 +184,6 @@ pub(crate) async fn process_demon_transport(
                 ),
             );
             Ok(ProcessedDemonResponse {
-                agent_id,
                 payload: Vec::new(),
                 http_disposition: DemonHttpDisposition::Fake404,
             })
@@ -210,7 +196,6 @@ pub(crate) async fn process_demon_transport(
                 ),
             );
             Ok(ProcessedDemonResponse {
-                agent_id,
                 payload: Vec::new(),
                 http_disposition: DemonHttpDisposition::Fake404,
             })

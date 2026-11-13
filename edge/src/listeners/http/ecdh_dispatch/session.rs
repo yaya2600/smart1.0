@@ -203,10 +203,5 @@ pub(crate) async fn process_ecdh_session(
         ListenerManagerError::InvalidConfig { message: msg }
     })?;
 
-    Ok(EcdhResponse {
-        payload: sealed,
-        agent_id,
-        session_key: *session_key,
-        listener_secret_bytes: None,
-    })
+    Ok(EcdhResponse { payload: sealed, agent_id })
 }

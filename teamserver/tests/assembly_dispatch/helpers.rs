@@ -172,7 +172,6 @@ pub(super) async fn start_server()
         sockets,
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),
-        corpus_dir: None,
         upload_sessions: red_cell::UploadSessionStore::new(),
     };
 

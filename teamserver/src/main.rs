@@ -58,13 +58,6 @@ struct Cli {
     /// Enable debug-level logging.
     #[arg(long, default_value_t = false)]
     debug: bool,
-    /// Enable wire-corpus capture.  Every agent HTTP request and response is
-    /// written to `<DIR>/<agent_type>/<agent_id>/` in the CorpusPacketMeta
-    /// format (see `common/src/corpus.rs`).  Session keys are exported to
-    /// `session.keys.json`.  Requires `--capture-corpus` to be set on the
-    /// Python test harness as well for the directories to match.
-    #[arg(long, value_name = "DIR")]
-    capture_corpus: Option<PathBuf>,
     /// 屏幕流 UDP 绑定地址，形如 `0.0.0.0:2601`。
     ///
     /// 优先级：本参数 > 环境变量 `SCREEN_UDP_BIND` > 默认 `0.0.0.0:2601`。
@@ -233,16 +226,6 @@ async fn main() -> Result<()> {
         listeners = listeners.with_max_pivot_chain_depth(depth);
     }
 
-    // Wire corpus capture when --capture-corpus is set.
-    let corpus_dir = cli.capture_corpus.as_ref().map(|p| {
-        let resolved = p.canonicalize().unwrap_or_else(|_| p.clone());
-        info!(dir = %resolved.display(), "wire corpus capture enabled");
-        resolved
-    });
-    if let Some(ref dir) = corpus_dir {
-        listeners = listeners.with_corpus_dir(dir.clone());
-    }
-
     // The Demon payload toolchain (MinGW + NASM) is optional at startup: a host
     // without it can still operate listeners and sessions; only payload
     // generation returns `ToolchainUnavailable` until the toolchain is installed.
@@ -290,7 +273,6 @@ async fn main() -> Result<()> {
         payload_builder,
         shutdown: shutdown.clone(),
         started_at: std::time::Instant::now(),
-        corpus_dir,
         upload_sessions: UploadSessionStore::new(),
     };
     {

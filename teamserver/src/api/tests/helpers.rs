@@ -56,7 +56,6 @@ pub(super) async fn test_router_from_database(database: Database) -> (Router, Ag
             sockets,
             shutdown: crate::ShutdownController::new(),
             started_at: std::time::Instant::now(),
-            corpus_dir: None,
             upload_sessions: crate::UploadSessionStore::new(),
         }),
         agent_registry,
@@ -100,7 +99,6 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
         sockets,
         shutdown: crate::ShutdownController::new(),
         started_at: std::time::Instant::now(),
-        corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),
     })
 }
@@ -231,7 +229,6 @@ pub(super) async fn test_router_with_ai_database() -> (Router, Database) {
             sockets,
             shutdown: crate::ShutdownController::new(),
             started_at: std::time::Instant::now(),
-            corpus_dir: None,
             upload_sessions: crate::UploadSessionStore::new(),
         }),
         database,

@@ -335,8 +335,8 @@ impl EcdhRepository {
     /// Return the decrypted session key for the most recent ECDH session belonging
     /// to `agent_id`, or `None` if no session exists for that agent.
     ///
-    /// Used by `GET /debug/corpus-keys` to retrieve the real GCM session key for
-    /// ECDH agents (whose AES-CTR key slot is intentionally zeroed in the registry).
+    /// Used by the media/screen-stream path to retrieve the real GCM session key
+    /// for ECDH agents (whose AES-CTR key slot is intentionally zeroed in the registry).
     pub async fn get_session_key_by_agent_id(
         &self,
         agent_id: u32,

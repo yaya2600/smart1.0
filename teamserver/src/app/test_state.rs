@@ -41,7 +41,6 @@ pub(crate) async fn build_test_state() -> TeamserverState {
         sockets,
         shutdown: ShutdownController::new(),
         started_at: Instant::now(),
-        corpus_dir: None,
         upload_sessions: UploadSessionStore::new(),
     }
 }

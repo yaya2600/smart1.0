@@ -286,7 +286,7 @@ AI 保留并加强：多 provider 池、工具直调、流式 token、会话记�
 | `preflight.rs` | 282 | `core/src/preflight.rs`（≤200） |
 | `shutdown.rs` | 348 | `core/src/shutdown.rs` |
 | `session_ws.rs` | — | **删** |
-| `metrics.rs` / `rate_limiter.rs` / `mcp_stdio.rs` / `corpus_capture.rs` | — | **删**（`corpus_capture` 降级为 dev/test feature） |
+| `metrics.rs` / `rate_limiter.rs` / `mcp_stdio.rs` / `corpus_capture.rs` | — | **删** |
 
 ---
 

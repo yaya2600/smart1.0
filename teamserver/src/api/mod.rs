@@ -11,7 +11,6 @@
 pub mod agents;
 pub mod ai;
 pub mod auth;
-mod debug;
 mod docs;
 pub mod errors;
 mod health;
@@ -119,7 +118,6 @@ pub fn api_routes(_api: ApiRuntime) -> Router<TeamserverState> {
         .route("/payloads/{id}/download", get(payload::download_payload))
         .route("/payload-cache", post(payload::flush_payload_cache))
         .route("/debug/server-logs", get(server_logs::get_server_logs))
-        .route("/debug/corpus-keys", get(debug::get_corpus_keys))
         .route("/health", get(health::get_health))
         .route("/profile", get(profile::get_profile))
         .route("/screen/{id}/meta", get(screen::get_screen_meta))

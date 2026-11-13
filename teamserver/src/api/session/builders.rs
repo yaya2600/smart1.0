@@ -721,11 +721,6 @@ pub(super) fn build_session_rest_request(
                 .body(Body::empty())
                 .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?)
         }
-        "debug.corpus_keys" => Ok(HttpRequest::builder()
-            .method("GET")
-            .uri("/debug/corpus-keys")
-            .body(Body::empty())
-            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
         "profile" => Ok(HttpRequest::builder()
             .method("GET")
             .uri("/profile")

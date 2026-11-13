@@ -7,9 +7,23 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::api::{ReadApiAccess, parse_api_agent_id};
 use crate::app::TeamserverState;
-use crate::corpus_capture::bytes_to_hex;
 
 use super::AgentApiError;
+
+/// 把原始传输字节编码成小写十六进制，供调试 packet-ring 接口返回。
+///
+/// 原实现位于已删除的 corpus_capture 模块；此处内联以保留 packet-ring 的调试能力。
+/// 向 String 做 write! 不会失败，因此忽略返回值。
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // 写入 String 的格式化永不出错；忽略返回值以避免 unwrap。
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
 
 /// Query parameters for `GET /agents/{id}/debug/packet-ring`.
 #[derive(Debug, Deserialize, IntoParams)]

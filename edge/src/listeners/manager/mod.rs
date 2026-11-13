@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -145,12 +144,6 @@ pub struct ListenerManager {
     /// Sourced from `TeamserverConfig.max_pivot_chain_depth`; defaults to
     /// [`smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH`] when absent.
     pub(super) max_pivot_chain_depth: usize,
-    /// Root corpus directory for packet capture.
-    ///
-    /// `None` in normal operation.  When `Some`, each spawned HTTP listener
-    /// creates a [`CorpusCapture`] for its specific agent type so that legacy
-    /// (Demon) and new-protocol (Archon) traffic land in separate subdirectories.
-    pub(super) corpus_dir: Option<PathBuf>,
 }
 
 impl ListenerManager {
@@ -216,7 +209,6 @@ impl ListenerManager {
             demon_init_secrets: None,
             demon_allow_legacy_ctr: false,
             max_pivot_chain_depth: smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-            corpus_dir: None,
         }
     }
 
@@ -307,17 +299,6 @@ impl ListenerManager {
     #[must_use]
     pub fn with_demon_allow_legacy_ctr(mut self, allow: bool) -> Self {
         self.demon_allow_legacy_ctr = allow;
-        self
-    }
-
-    /// Enable corpus capture mode for all HTTP listeners spawned by this manager.
-    ///
-    /// When set, each spawned HTTP listener creates a [`CorpusCapture`] rooted
-    /// at `dir`, using the appropriate agent type for its protocol mode.  The
-    /// `/debug/corpus-keys` REST endpoint becomes active.
-    #[must_use]
-    pub fn with_corpus_dir(mut self, dir: PathBuf) -> Self {
-        self.corpus_dir = Some(dir);
         self
     }
 

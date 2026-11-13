@@ -9,7 +9,6 @@ pub mod agents;
 pub mod ai;
 pub mod api;
 pub mod app;
-pub mod corpus_capture;
 pub mod database;
 pub mod demon;
 pub mod dispatch;
@@ -61,7 +60,6 @@ pub const UPLOAD_MEMFILE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// 单次 GET_JOB 最多派发的 job 数（定义已搬到 core，保留同名出口）。
 pub use smartlink_core::MAX_JOBS_PER_DISPATCH;
 
-pub use corpus_capture::CorpusCapture;
 pub use dispatch::{CommandDispatchError, CommandDispatcher};
 pub use events::{EventBus, EventReceiver};
 pub use frame_sink::{FrameSink, FrameSinkStats};

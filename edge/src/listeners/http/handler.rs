@@ -9,11 +9,8 @@ use axum::response::Response;
 use red_cell_common::HttpListenerConfig;
 use tracing::{debug, warn};
 
-use red_cell_common::corpus::{CorpusPacketDir, CorpusSessionKeys};
-
 use crate::listeners::ListenerManagerError;
 use smartlink_core::MAX_AGENT_MESSAGE_LEN;
-use smartlink_core::corpus_capture::bytes_to_hex;
 
 use super::HttpListenerState;
 use super::body::{collect_body_with_magic_precheck_and_lease, is_valid_callback_request};
@@ -94,21 +91,6 @@ pub(super) async fn http_listener_handler(
                     .registry
                     .record_packet_ring_exchange(agent_id, body.as_ref(), &ecdh_resp.payload, None)
                     .await;
-                // Write corpus RX + TX and session keys for ECDH agents.
-                if let Some(corpus) = &state.corpus_capture {
-                    corpus.record_packet(agent_id, CorpusPacketDir::Rx, body.as_ref(), None).await;
-                    corpus
-                        .record_packet(agent_id, CorpusPacketDir::Tx, &ecdh_resp.payload, None)
-                        .await;
-                    let listener_secret_hex =
-                        ecdh_resp.listener_secret_bytes.as_ref().map(|b| bytes_to_hex(b));
-                    let keys = CorpusSessionKeys::new_gcm(
-                        bytes_to_hex(&ecdh_resp.session_key),
-                        format!("0x{agent_id:08x}"),
-                        listener_secret_hex,
-                    );
-                    corpus.write_session_keys_once(agent_id, keys).await;
-                }
                 return if ecdh_resp.payload.is_empty() {
                     state.callback_empty_response()
                 } else {
@@ -131,11 +113,6 @@ pub(super) async fn http_listener_handler(
         }
     }
 
-    // Snapshot the encrypted request bytes after the ECDH early-return so we
-    // only clone for packets that reach the Demon transport path.
-    let corpus_rx_snapshot: Option<axum::body::Bytes> =
-        state.corpus_capture.as_ref().map(|_| body.clone());
-
     match process_demon_transport(
         &state.config.name,
         &state.registry,
@@ -151,26 +128,6 @@ pub(super) async fn http_listener_handler(
             state.fake_404_response()
         }
         Ok(response) => {
-            // Write corpus RX + TX and session keys when capture is active.
-            if let (Some(corpus), Some(rx_bytes)) = (&state.corpus_capture, corpus_rx_snapshot) {
-                let agent_id = response.agent_id;
-                corpus.record_packet(agent_id, CorpusPacketDir::Rx, rx_bytes.as_ref(), None).await;
-                corpus.record_packet(agent_id, CorpusPacketDir::Tx, &response.payload, None).await;
-
-                // Write session keys the first time we see this agent.
-                if let Ok(enc) = state.registry.encryption(agent_id).await {
-                    let is_legacy = state.registry.legacy_ctr(agent_id).await.unwrap_or(true);
-                    let keys = CorpusSessionKeys::new(
-                        bytes_to_hex(enc.aes_key.as_slice()),
-                        bytes_to_hex(enc.aes_iv.as_slice()),
-                        !is_legacy,
-                        0,
-                        format!("0x{agent_id:08x}"),
-                    );
-                    corpus.write_session_keys_once(agent_id, keys).await;
-                }
-            }
-
             if response.payload.is_empty() {
                 state.callback_empty_response()
             } else {
@@ -367,185 +324,3 @@ pub(super) const DEFAULT_FAKE_404_BODY: &str =
     "<html><head><title>404 Not Found</title></head><body>404 Not Found</body></html>";
 const DEFAULT_HTTP_METHOD: &str = "POST";
 const HEADER_VALIDATION_IGNORES: [&str; 2] = ["connection", "accept-encoding"];
-
-#[cfg(test)]
-mod tests {
-    use std::net::SocketAddr;
-    use std::sync::Arc;
-
-    use axum::Router;
-    use axum::body::Body;
-    use axum::extract::ConnectInfo;
-    use axum::http::{Request, StatusCode};
-    use axum::routing::any;
-    use red_cell_common::HttpListenerConfig;
-    use red_cell_common::corpus::CorpusAgentType;
-    use red_cell_common::crypto::ecdh::{ListenerKeypair, build_registration_packet};
-    use serde_json::Value;
-    use tempfile::TempDir;
-    use tower::ServiceExt as _;
-
-    use crate::listeners::http::test_helpers::build_ecdh_metadata;
-    use smartlink_core::AgentRegistry;
-    use smartlink_core::CorpusCapture;
-    use smartlink_core::Database;
-    use smartlink_core::DemonInitSecretConfig;
-    use smartlink_core::ShutdownController;
-    use smartlink_core::SocketRelayManager;
-    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
-    use smartlink_core::dispatch::DownloadTracker;
-    use smartlink_core::events::EventBus;
-
-    fn ecdh_reg_metadata(agent_id: u32) -> Vec<u8> {
-        build_ecdh_metadata(
-            agent_id,
-            "wkstn-test",
-            "10.0.0.1",
-            4242,
-            4243,
-            0,
-            INIT_EXT_MONOTONIC_CTR,
-        )
-    }
-
-    fn ecdh_listener_config() -> HttpListenerConfig {
-        HttpListenerConfig {
-            name: "test-handler-corpus".to_owned(),
-            kill_date: None,
-            working_hours: None,
-            hosts: vec!["127.0.0.1".to_owned()],
-            host_bind: "127.0.0.1".to_owned(),
-            host_rotation: "round-robin".to_owned(),
-            port_bind: 0,
-            port_conn: None,
-            method: Some("POST".to_owned()),
-            behind_redirector: false,
-            trusted_proxy_peers: Vec::new(),
-            user_agent: None,
-            headers: Vec::new(),
-            uris: vec!["/".to_owned()],
-            host_header: None,
-            secure: false,
-            cert: None,
-            response: None,
-            proxy: None,
-            ja3_randomize: None,
-            doh_domain: None,
-            doh_provider: None,
-            legacy_mode: false,
-            suppress_opsec_warnings: true,
-        }
-    }
-
-    async fn build_state_with_corpus(
-        keypair: ListenerKeypair,
-        corpus: CorpusCapture,
-    ) -> Arc<super::super::HttpListenerState> {
-        let db = Database::connect_in_memory().await.expect("db");
-        let registry = AgentRegistry::new(db.clone());
-        let events = EventBus::default();
-        let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-        let downloads = DownloadTracker::new(16 * 1024 * 1024);
-        let config = ecdh_listener_config();
-        Arc::new(
-            super::super::HttpListenerState::build(
-                &config,
-                registry,
-                events,
-                db,
-                sockets,
-                downloads,
-                ShutdownController::new(),
-                DemonInitSecretConfig::None,
-                8,
-                false,
-                Some(keypair),
-                Some(corpus),
-            )
-            .expect("HttpListenerState::build"),
-        )
-    }
-
-    /// Fires a valid ECDH registration packet through `http_listener_handler` end-to-end
-    /// and verifies that the handler's `if let Some(corpus) = &state.corpus_capture` branch
-    /// writes the expected RX, TX, and session.keys.json corpus files.
-    ///
-    /// This test closes the gap identified in red-cell-c2-17iz4: the existing
-    /// `ecdh_handled_path_writes_corpus_files` test called `CorpusCapture` methods directly
-    /// without routing through the handler, leaving the handler's corpus conditional
-    /// untested and able to regress silently.
-    #[tokio::test]
-    async fn handler_ecdh_corpus_write_path_is_exercised_end_to_end() {
-        let keypair = ListenerKeypair::generate().expect("keypair");
-        let tmp = TempDir::new().expect("tempdir");
-        let corpus = CorpusCapture::new(tmp.path().to_path_buf(), CorpusAgentType::Archon);
-        let agent_id: u32 = 0xFE_ED_CA_FE;
-
-        let state = build_state_with_corpus(keypair.clone(), corpus).await;
-        let router = Router::new().fallback(any(super::http_listener_handler)).with_state(state);
-
-        let metadata = ecdh_reg_metadata(agent_id);
-        let (packet, _session_key) = build_registration_packet(&keypair.public_bytes, &metadata)
-            .expect("build registration packet");
-
-        let peer = SocketAddr::from(([198, 51, 100, 1], 12345));
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/")
-                    .extension(ConnectInfo(peer))
-                    .body(Body::from(packet))
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-
-        assert_eq!(
-            response.status(),
-            StatusCode::OK,
-            "handler must return 200 for a valid ECDH registration"
-        );
-
-        let agent_dir = tmp.path().join("archon").join(format!("{agent_id:08x}"));
-        assert!(
-            agent_dir.join("0000.bin").exists(),
-            "handler must write RX corpus packet (0000.bin)"
-        );
-        assert!(
-            agent_dir.join("0000.meta.json").exists(),
-            "handler must write RX corpus meta (0000.meta.json)"
-        );
-        assert!(
-            agent_dir.join("0001.bin").exists(),
-            "handler must write TX corpus packet (0001.bin)"
-        );
-        assert!(
-            agent_dir.join("0001.meta.json").exists(),
-            "handler must write TX corpus meta (0001.meta.json)"
-        );
-        assert!(
-            agent_dir.join("session.keys.json").exists(),
-            "handler must write session.keys.json"
-        );
-
-        let keys_json =
-            std::fs::read_to_string(agent_dir.join("session.keys.json")).expect("read keys");
-        let parsed: Value = serde_json::from_str(&keys_json).expect("valid JSON");
-        assert_eq!(
-            parsed["encryption_scheme"].as_str().expect("encryption_scheme"),
-            "aes-256-gcm",
-            "handler corpus must record aes-256-gcm for ECDH agents"
-        );
-        assert_eq!(
-            parsed["agent_id_hex"].as_str().expect("agent_id_hex"),
-            format!("0x{agent_id:08x}"),
-            "session.keys.json must embed the correct agent_id"
-        );
-        assert!(
-            parsed["aes_iv_hex"].is_null(),
-            "GCM sessions must have null aes_iv_hex (nonce is per-packet)"
-        );
-        assert!(parsed["monotonic_ctr"].is_null(), "GCM sessions must have null monotonic_ctr");
-    }
-}
