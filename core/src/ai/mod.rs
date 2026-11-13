@@ -6,6 +6,7 @@
 
 pub mod chat_store;
 pub mod confirm;
+pub mod context_bridge;
 pub mod kb;
 pub mod knowledge;
 pub mod memory;
