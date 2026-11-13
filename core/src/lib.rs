@@ -16,6 +16,7 @@ pub mod database;
 pub mod demon;
 pub mod events;
 pub mod frame_sink;
+pub mod image_format;
 pub mod logging;
 pub mod payload_builder;
 pub mod platform;
@@ -31,6 +32,18 @@ pub use database::{
 pub use events::{EventBus, EventReceiver};
 pub use frame_sink::{FrameSink, FrameSinkStats};
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};
+
+/// 单次 agent 下载允许的最大字节数（512 MiB）。
+///
+/// 下载 tracker 以它为默认上限；超过即拒绝继续写入，避免磁盘被写满。
+pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// 单次 GET_JOB 最多派发的 job 数。
+///
+/// 大文件上传会在队列里留下成百上千个 MemFile 分块。若沿用「一次 drain 全部」
+/// 的行为，teamserver 会先构造一个与文件同样大的响应，直接 OOM。
+/// 限制为 8 个（约 32 MiB 明文）既保证吞吐，又把单次响应控制在安全范围。
+pub const MAX_JOBS_PER_DISPATCH: usize = 8;
 
 /// SmartLink 单进程核心状态容器。
 ///

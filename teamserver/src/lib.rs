@@ -49,8 +49,8 @@ pub use demon::{
     DemonCallbackPackage, DemonInitSecretConfig, DemonPacketParser, DemonParserError,
     ParsedDemonInit, ParsedDemonPacket, build_init_ack, build_reconnect_ack,
 };
-/// Default maximum bytes allowed for a single agent download.
-pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// 单次 agent 下载上限（定义已搬到 core，保留同名出口供 teamserver 内部引用）。
+pub use smartlink_core::DEFAULT_MAX_DOWNLOAD_BYTES;
 
 /// Maximum bytes for a single agent↔teamserver message in either direction.
 ///
@@ -71,12 +71,8 @@ pub const MAX_AGENT_MESSAGE_LEN: usize = 100 * 1024 * 1024; // 100 MiB
 /// 取 4 MiB 的权衡：足够摊薄每块的协议开销，又让队列水位控制保持灵敏。
 pub const UPLOAD_MEMFILE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
-/// 单次 GET_JOB 最多派发的 job 数。
-///
-/// 大文件上传会在队列里留下成百上千个 MemFile 分块。若沿用「一次 drain 全部」
-/// 的行为，teamserver 会先构造一个与文件同样大的响应，直接 OOM。
-/// 限制为 8 个（约 32 MiB 明文）既保证吞吐，又把单次响应控制在安全范围。
-pub const MAX_JOBS_PER_DISPATCH: usize = 8;
+/// 单次 GET_JOB 最多派发的 job 数（定义已搬到 core，保留同名出口）。
+pub use smartlink_core::MAX_JOBS_PER_DISPATCH;
 
 pub use corpus_capture::CorpusCapture;
 pub use dispatch::{CommandDispatchError, CommandDispatcher};
