@@ -14,9 +14,9 @@ use red_cell::{
     DEFAULT_DEGRADED_THRESHOLD, DEFAULT_MAX_REGISTERED_AGENTS, DEFAULT_PROBE_SECS,
     DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_SCREEN_UDP_PORT, DEFAULT_WRITE_QUEUE_CAPACITY, Database,
     DatabaseBackupScheduler, DatabaseHealthMonitor, DbMasterKey, EventBus, ListenerManager,
-    ListenerManagerError, NormalizedMakeService, OperatorConnectionManager, PayloadBuildError,
-    PayloadBuilderService, RegistryScreenKeys, ScreenUdpServer, SocketRelayManager,
-    TeamserverState, UploadSessionStore, WriteQueue, build_router, spawn_agent_liveness_monitor,
+    ListenerManagerError, OperatorConnectionManager, PayloadBuildError, PayloadBuilderService,
+    RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState, UploadSessionStore,
+    WriteQueue, build_router, spawn_agent_liveness_monitor,
 };
 use red_cell_common::config::{Profile, ProfileValidationError};
 use red_cell_common::tls::{
@@ -360,8 +360,12 @@ async fn main() -> Result<()> {
 
     info!("starting teamserver on https://{bind_addr}");
 
-    let make_svc =
-        NormalizedMakeService::new(router.into_make_service_with_connect_info::<SocketAddr>());
+    // 尾斜杠归一化必须发生在路由匹配之前：对每条连接生成出来的 Router
+    // 套一层 NormalizePath。内层 MakeService 仍负责注入 ConnectInfo，
+    // 各 handler 提取客户端地址的行为保持不变。
+    let make_svc = tower::ServiceBuilder::new()
+        .map_response(normalize_trailing_slash)
+        .service(router.into_make_service_with_connect_info::<SocketAddr>());
 
     axum_server::bind_rustls(bind_addr, tls_config)
         .handle(handle)
@@ -375,6 +379,14 @@ async fn main() -> Result<()> {
         .context("shutdown coordinator failed")?;
 
     Ok(())
+}
+
+/// 给每条连接生成出来的服务包一层尾斜杠归一化。
+///
+/// 归一化必须发生在路由匹配之前，因此挂在 MakeService 的响应上，
+/// 而不是放进 Router 内部。
+fn normalize_trailing_slash<S>(service: S) -> tower_http::normalize_path::NormalizePath<S> {
+    tower_http::normalize_path::NormalizePath::trim_trailing_slash(service)
 }
 
 /// Run a CLI subcommand and return.
@@ -730,4 +742,40 @@ fn profile_listener_names(profile: &Profile) -> Vec<String> {
     let mut names = Vec::new();
     names.extend(profile.listeners.http.iter().map(|listener| listener.name.clone()));
     names
+}
+
+#[cfg(test)]
+mod tests {
+    //! 生产装配回归：确认 MakeService 的响应包裹层在路由匹配前剥掉尾斜杠。
+
+    use std::net::SocketAddr;
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::routing::get;
+    use tower::{Service, ServiceExt};
+
+    use crate::normalize_trailing_slash;
+
+    /// /test/ 必须被归一化成 /test 后命中路由。
+    #[tokio::test]
+    async fn make_service_normalizes_trailing_slash_before_routing() {
+        let router = Router::new().route("/test", get(|| async { "ok" }));
+        let mut make = tower::ServiceBuilder::new()
+            .map_response(normalize_trailing_slash)
+            .service(router.into_make_service_with_connect_info::<SocketAddr>());
+
+        let addr = SocketAddr::from(([127, 0, 0, 1], 4242));
+        let service = make.call(addr).await.expect("make service should build");
+
+        let response = service
+            .oneshot(
+                Request::builder().uri("/test/").body(Body::empty()).expect("request should build"),
+            )
+            .await
+            .expect("service should respond");
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
 }

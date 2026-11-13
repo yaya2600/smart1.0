@@ -17,7 +17,6 @@ pub mod events;
 pub mod frame_sink;
 mod image_format;
 pub mod listeners;
-pub mod normalize;
 pub mod payload_builder;
 pub mod rbac;
 pub mod screen_udp;
@@ -71,7 +70,6 @@ pub use listeners::{
     ListenerSummary, action_from_mark, listener_config_from_operator, listener_error_event,
     listener_event_for_action, listener_removed_event, operator_requests_start,
 };
-pub use normalize::NormalizedMakeService;
 pub use payload_builder::{
     BuildProgress, PayloadArtifact, PayloadBuildError, PayloadBuilderService, PayloadCache,
 };

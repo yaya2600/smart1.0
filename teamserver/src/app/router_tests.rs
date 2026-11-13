@@ -137,9 +137,8 @@ async fn havoc_prefix_is_routed_not_404() {
     );
 }
 
-/// Verify that `/havoc/` (with trailing slash) routes correctly when
-/// `NormalizePathLayer` is applied as an outer tower service wrapper,
-/// matching the production `main.rs` setup via `NormalizedMakeService`.
+/// 校验 `/havoc/`（带尾斜杠）能正确路由：`NormalizePathLayer` 作为外层 tower 服务
+/// 包装时，归一化发生在路由匹配之前，与生产 `main.rs` 的装配方式一致。
 #[tokio::test]
 async fn havoc_trailing_slash_routed_with_normalize_path_layer() {
     use tower::{Layer, ServiceExt as _};

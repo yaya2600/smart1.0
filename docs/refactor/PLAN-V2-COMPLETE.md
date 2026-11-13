@@ -103,7 +103,7 @@
 | D10 | 砍 DNS listener（UDP 53） | Archon DoH 走 443 到 HTTP listener，无 UDP DNS 客户端 |
 | D11 | 砍 SMB listener（named pipe） | 单用户外网不用；内网横向靠 socket pivot |
 | D12 | `agent_events.rs` 保留并改写，不整删 | 8 处生产调用（`dispatch/{output,process,pivot,checkin/handler}.rs`、`listeners/http/{dispatch,ecdh_dispatch/registration}.rs`、`agent_liveness/sweep.rs`）；返回值 `OperatorMessage` → `DomainEvent`，保留 4 个构造器 |
-| D13 | 砍 `normalize.rs`（169） | 唯一生产调用 `main.rs:451` 给 operator router 套 `into_make_service_with_connect_info`，router 随 api/ws 砍 |
+| D13 | 砍 `normalize.rs`（169）——**✅ 已完成** | 改为 `tower_http::normalize_path::NormalizePath` 组合，尾斜杠归一化行为保留（`main.rs` 有回归测试）；`normalize-path` feature 因此必须留 |
 | D14 | 砍 AI `tools/api.rs` 的 REST 形态（211） | 改写成 `CoreCommand` 枚举直调 `Arc<Core>`（见 D68） |
 | D15 | 砍 AI `tools/mcp_client.rs`（920） | 单用户内置 AI 不接外部 MCP server |
 | D16 | 砍 `listeners/{external,opsec,summary,events,rate_limiters}.rs`（1,120） | external 转发 / opsec 警告 / WS 响应形状 / 事件 action / 单用户限流 |
@@ -312,8 +312,10 @@ pub struct Core {
 
 | 处置 | 依赖 |
 |---|---|
-| **删** | `pyo3`、`argon2`、`metrics`、`metrics-exporter-prometheus`、`utoipa`、`utoipa-swagger-ui`、`interprocess`、`sha3`、`hmac`、`rcgen`、`x509-parser`、`aws-lc-rs`、`tokio-tungstenite`、`keyring`、`opentelemetry*`、`tower-http` 的 `normalize-path` |
+| **删** | `pyo3`、`argon2`、`metrics`、`metrics-exporter-prometheus`、`utoipa`、`utoipa-swagger-ui`、`interprocess`、`sha3`、`hmac`、`rcgen`、`x509-parser`、`aws-lc-rs`、`tokio-tungstenite`、`keyring`、`opentelemetry*` |
 | **留** | `axum`、`tokio`、`sqlx`、`rustls`+`ring`、`aes`+`ctr`+`aes-gcm`、`image`、`clap`、`zeroize`、`serde`、`tracing`、`reqwest`（仅 core 内 AI provider）、`base64` |
+
+**例外**：`tower-http` 的 `normalize-path` **必须保留** —— 它是尾斜杠兼容的唯一实现（master UI 与 agent 都会踩），删掉 feature 等于放弃这项兼容。
 
 `reqwest` 不能再出现在 `master/src-tauri`：AI 出网在 core 内完成。删依赖前逐文件 `rg`，`utoipa` 的 `ToSchema` derive 必须同步清掉。
 
