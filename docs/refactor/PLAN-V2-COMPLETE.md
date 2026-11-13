@@ -159,7 +159,7 @@
 | D66 | **文档二轮清理与同步** | 见 D86 + D111 |
 | D67 | **砍 MCP 整组（1,916）**：`mcp/`（886）+ `mcp_stdio.rs`（110）+ `ai/tools/mcp_client.rs`（920） | `ai/agent_loop.rs:332`、`ai/tools/mod.rs:548/727` 三处调用；`lib.rs:21`、`main.rs:125/471`、`common/config/ai.rs McpServerConfig` 一并删，`rg -n mcp teamserver/src common/src` 必须为零 |
 | D68 | **AI 去 REST 化（不砍功能）**：`ai/session.rs`(73) 删；`ai/tools/api.rs`(211) 改 `CoreCommand` 枚举直调 `Arc<Core>` | 最大隐藏耦合；改造面 ≈600 行（`agent_loop.rs` / `ai/mod.rs:63` / 6 处测试 / `run.rs:38,1941,2356,2748,3267` / `tools/exec.rs` 形参） |
-| D69 | **`teamserver/tests` 精确删 15 文件 / 5,464** | external_listener_pipeline 959 / smb_listener 630 / database_audit 656 / api_key_auth 568 / auth_audit_trail 501 / service_bridge 430 / red_cell_public_api 360 / webhook_delivery 328 / database_operators 162 / session_ws_limits 131 / smb_lifecycle 120 / external_lifecycle 103 / dns_lifecycle 96 / dns_listener_pipeline 24 / e2e_operator_agent_session 16 |
+| D69 | ✅ **已完成**：`teamserver/tests` 已删 15 个多用户/外部监听冗余测试（5,464 行） | 保留 `red_cell_public_api.rs`（139）与 `e2e_operator_agent_session/`（369）：前者钉 crate 根导出装配、REST 发现、agent 列表、`/havoc` 单用户快照；后者钉 operator↔mock agent 往返。实测 58 文件 / 23,881 非空行 |
 | D70 | **`automatic-test` 精确处置（24,902 → 19,000–21,000）** | 删 `lib/cli.py` 468 / `lib/session.py` 221 / `tests/test_session.py` 406 / `tests/test_cli_payload.py` 213 / `scenarios/11_loot_audit` 379 / `12_rbac` 321 / `20_agent_doh_dns` 458 + `test.py` 的 CLI 与 40056 装配段；deploy / config / screen_udp_acceptance 全留（capture 已随 D59 删除） |
 | D71 | **砍 master 连接面 1,159**：`connectionForm.ts` 83 + test 96 / `connectionInfo.ts` 49 / `useServerStatus.ts` 226→≈60 / `Settings.tsx` 396 / `About.tsx` 326 / `App.tsx` 4 函数 / `apiClient.ts:463-473 login()` | 单进程后无服务器地址/token/证书可填；`TlsCertDialog` 保留；`apiClient.ts` 保留但 fetch 改 `invoke()` |
 | D72 | **`master/src-tauri/src/api.rs` 1,204 → ≤400** | 改成 14 个 Tauri command 薄壳（参数解包 + `core.xxx().await` + 序列化）；master 侧 `reqwest` 用法全删 |
@@ -295,7 +295,7 @@ pub struct Core {
 
 | 树 | 现有 | 处置 | 存活 |
 |---|---:|---|---:|
-| `teamserver/tests` | 33,059 | 删 15 文件 / 5,464（D69） | ≈26,300 |
+| `teamserver/tests` | 33,059 | 删 15 文件 / 5,464（D69 ✅） | 23,881 |
 | `client/` | 25,484 | 整树删 | 0 |
 | `client-cli/` | 19,891 | 整树删 | 0 |
 | `common/src` | 22,534 | 删 operator/input/config/ws_hmac ≈4,470 | ≈18,060 |
