@@ -6,6 +6,7 @@
 
 pub mod chat_store;
 pub mod knowledge;
+pub mod memory;
 pub mod provider;
 pub mod run_store;
 pub mod state_machine;
@@ -19,6 +20,10 @@ pub use chat_store::{
 pub use knowledge::{
     DistillResult, KnowledgeEntry, KnowledgeKind, KnowledgeStore, MAX_INJECTED_KNOWLEDGE,
     NewKnowledge,
+};
+pub use memory::{
+    MemoryEntry, MemoryKind, MemoryScope, MemorySource, MemoryStore, MemoryTrust,
+    MemoryWriteOutcome, MergeHint, NewMemory,
 };
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run_store::{PendingRecord, RunEventRecord, RunRecord, RunStore};
