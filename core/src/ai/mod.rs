@@ -9,6 +9,7 @@ pub mod knowledge;
 pub mod memory;
 pub mod provider;
 pub mod run_store;
+pub mod skill;
 pub mod state_machine;
 pub mod stop_reason;
 pub mod time;
@@ -27,6 +28,10 @@ pub use memory::{
 };
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use run_store::{PendingRecord, RunEventRecord, RunRecord, RunStore};
+pub use skill::{
+    InvalidSkill, MAX_INJECTED_SKILLS, SkillListing, SkillMeta, SkillRegistry, SkillRisk,
+    SkillSummary,
+};
 pub use state_machine::{RunStatus, TransitionError, transition};
 pub use stop_reason::StopReason;
 pub use types::{ToolContent, ToolDefinition, ToolError, ToolOutcome, content_to_json};
