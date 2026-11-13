@@ -5,6 +5,7 @@
 //! 工具执行层后续按 `CoreCommand` 直调核心，不再过任何内部 REST/WebSocket 通道。
 
 pub mod chat_store;
+pub mod confirm;
 pub mod kb;
 pub mod knowledge;
 pub mod memory;
@@ -21,6 +22,7 @@ pub mod types;
 pub use chat_store::{
     ChatSessionStore, MAX_PERSISTED_SESSIONS, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES,
 };
+pub use confirm::{RiskAssessment, assess};
 pub use knowledge::{
     DistillResult, KnowledgeEntry, KnowledgeKind, KnowledgeStore, MAX_INJECTED_KNOWLEDGE,
     NewKnowledge,
