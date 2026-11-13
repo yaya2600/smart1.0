@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use red_cell_common::HttpListenerConfig;
 use tracing::{debug, warn};
 
@@ -16,9 +16,7 @@ use smartlink_core::MAX_AGENT_MESSAGE_LEN;
 use smartlink_core::corpus_capture::bytes_to_hex;
 
 use super::HttpListenerState;
-use super::body::{
-    allow_demon_init_for_ip, collect_body_with_magic_precheck_and_lease, is_valid_callback_request,
-};
+use super::body::{collect_body_with_magic_precheck_and_lease, is_valid_callback_request};
 use super::dispatch::{DemonHttpDisposition, process_demon_transport};
 use super::ecdh_dispatch::{EcdhOutcome, process_ecdh_packet};
 use super::proxy::extract_external_ip;
@@ -85,7 +83,6 @@ pub(super) async fn http_listener_handler(
             &state.database,
             &state.events,
             &state.dispatcher,
-            &state.ecdh_registration_rate_limiter,
             body.as_ref(),
             external_ip,
         )
@@ -121,11 +118,6 @@ pub(super) async fn http_listener_handler(
             Ok(EcdhOutcome::NotEcdh) => {
                 // Not an ECDH packet — fall through to Archon handler below.
             }
-            Ok(EcdhOutcome::RateLimited) => {
-                // The helper already emitted a structured WARN; returning a
-                // fake 404 here avoids a second log line per rejected packet.
-                return state.fake_404_response();
-            }
             Ok(EcdhOutcome::HandledReject) => {
                 // Packet was positively identified as an ECDH registration but
                 // rejected (replay or DB error). Must not fall through to the
@@ -139,18 +131,6 @@ pub(super) async fn http_listener_handler(
         }
     }
 
-    if !allow_demon_init_for_ip(
-        &state.config.name,
-        &state.demon_init_rate_limiter,
-        external_ip,
-        body.as_ref(),
-        state.config.legacy_mode,
-    )
-    .await
-    {
-        return state.fake_404_response();
-    }
-
     // Snapshot the encrypted request bytes after the ECDH early-return so we
     // only clone for packets that reach the Demon transport path.
     let corpus_rx_snapshot: Option<axum::body::Bytes> =
@@ -162,17 +142,11 @@ pub(super) async fn http_listener_handler(
         &state.parser,
         &state.events,
         &state.dispatcher,
-        &state.unknown_callback_probe_warning_limiter,
-        &state.reconnect_probe_rate_limiter,
-        &state.demon_init_rate_limiter,
         &body,
         external_ip.to_string(),
     )
     .await
     {
-        Ok(response) if response.http_disposition == DemonHttpDisposition::TooManyRequests => {
-            StatusCode::TOO_MANY_REQUESTS.into_response()
-        }
         Ok(response) if response.http_disposition == DemonHttpDisposition::Fake404 => {
             state.fake_404_response()
         }
@@ -412,10 +386,6 @@ mod tests {
     use tower::ServiceExt as _;
 
     use crate::listeners::http::test_helpers::build_ecdh_metadata;
-    use crate::listeners::{
-        DemonInitRateLimiter, EcdhRegistrationRateLimiter, ReconnectProbeRateLimiter,
-        UnknownCallbackProbeWarningLimiter,
-    };
     use smartlink_core::AgentRegistry;
     use smartlink_core::CorpusCapture;
     use smartlink_core::Database;
@@ -485,10 +455,6 @@ mod tests {
                 db,
                 sockets,
                 downloads,
-                DemonInitRateLimiter::new(),
-                UnknownCallbackProbeWarningLimiter::new(),
-                ReconnectProbeRateLimiter::new(),
-                EcdhRegistrationRateLimiter::new(),
                 ShutdownController::new(),
                 DemonInitSecretConfig::None,
                 8,

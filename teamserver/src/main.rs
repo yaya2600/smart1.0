@@ -292,7 +292,6 @@ async fn main() -> Result<()> {
         started_at: std::time::Instant::now(),
         corpus_dir,
         upload_sessions: UploadSessionStore::new(),
-        session_ws_max_message_size: None,
     };
     {
         // 启动屏幕流 UDP 监听：agent 推流与 NACK/IDR 反馈都走这条独立 socket，
@@ -732,6 +731,3 @@ fn profile_listener_names(profile: &Profile) -> Vec<String> {
     names.extend(profile.listeners.http.iter().map(|listener| listener.name.clone()));
     names
 }
-
-#[cfg(test)]
-mod main_tests;

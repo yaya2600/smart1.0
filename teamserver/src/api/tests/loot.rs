@@ -214,7 +214,6 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
         started_at: std::time::Instant::now(),
         corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),
-        session_ws_max_message_size: None,
     });
 
     let response = app

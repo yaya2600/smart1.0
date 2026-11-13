@@ -45,12 +45,6 @@ pub struct TeamserverState {
     pub corpus_dir: Option<PathBuf>,
     /// 流式上传会话表：接收 HTTP 分块并按队列水位入队。
     pub upload_sessions: UploadSessionStore,
-    /// Override for the session WebSocket max message size (bytes).
-    ///
-    /// `None` uses the production default (`MAX_AGENT_MESSAGE_LEN`).
-    /// Tests set a small value to verify frame-size rejection without
-    /// allocating 100+ MiB.
-    pub session_ws_max_message_size: Option<usize>,
 }
 
 impl FromRef<TeamserverState> for ApiRuntime {

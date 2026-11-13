@@ -42,7 +42,6 @@ pub use auth::{
     ListenerManagementApiAccess, ReadApiAccess, TaskAgentApiAccess,
 };
 pub use errors::{ApiErrorBody, ApiErrorDetail, json_error_response};
-pub(crate) use session::session_api_dispatch_line;
 
 const API_VERSION: &str = "v1";
 const API_PREFIX: &str = "/api/v1";
@@ -119,7 +118,6 @@ pub fn api_routes(_api: ApiRuntime) -> Router<TeamserverState> {
         .route("/payloads/{id}", delete(payload::delete_payload))
         .route("/payloads/{id}/download", get(payload::download_payload))
         .route("/payload-cache", post(payload::flush_payload_cache))
-        .route("/ws", get(crate::session_ws::session_ws_handler))
         .route("/debug/server-logs", get(server_logs::get_server_logs))
         .route("/debug/corpus-keys", get(debug::get_corpus_keys))
         .route("/health", get(health::get_health))

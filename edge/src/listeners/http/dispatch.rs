@@ -1,13 +1,6 @@
 //! Demon transport processing: init, reconnect, and callback dispatch.
 
-use std::net::IpAddr;
-
-use tracing::debug;
-
-use crate::listeners::{
-    DemonInitRateLimiter, ListenerManagerError, MAX_RECONNECT_PROBES_PER_AGENT,
-    RECONNECT_PROBE_WINDOW_DURATION, ReconnectProbeRateLimiter, UnknownCallbackProbeWarningLimiter,
-};
+use crate::listeners::ListenerManagerError;
 use smartlink_core::AgentRegistry;
 use smartlink_core::DemonCallbackPackage;
 use smartlink_core::DemonPacketParser;
@@ -28,7 +21,6 @@ use smartlink_core::sockets::AgentSocketSnapshot;
 pub(crate) enum DemonHttpDisposition {
     Ok,
     Fake404,
-    TooManyRequests,
 }
 
 #[derive(Clone, Debug)]
@@ -77,9 +69,6 @@ pub(crate) async fn process_demon_transport(
     parser: &DemonPacketParser,
     events: &EventBus,
     dispatcher: &CommandDispatcher,
-    unknown_callback_probe_warning_limiter: &UnknownCallbackProbeWarningLimiter,
-    reconnect_probe_rate_limiter: &ReconnectProbeRateLimiter,
-    demon_init_rate_limiter: &DemonInitRateLimiter,
     body: &[u8],
     external_ip: String,
 ) -> Result<ProcessedDemonResponse, ListenerManagerError> {
@@ -138,23 +127,6 @@ pub(crate) async fn process_demon_transport(
             let agent_known = registry.get(header.agent_id).await.is_some();
 
             if agent_known {
-                if !reconnect_probe_rate_limiter.allow(header.agent_id).await {
-                    broadcast_teamserver_warning(
-                        events,
-                        format!(
-                            "[listener={listener_name}] agent={:08X} reconnect probe rate limit exceeded (max {max} probes per {secs}s window, from {external_ip})",
-                            header.agent_id,
-                            max = MAX_RECONNECT_PROBES_PER_AGENT,
-                            secs = RECONNECT_PROBE_WINDOW_DURATION.as_secs(),
-                        ),
-                    );
-                    return Ok(ProcessedDemonResponse {
-                        agent_id: header.agent_id,
-                        payload: Vec::new(),
-                        http_disposition: DemonHttpDisposition::TooManyRequests,
-                    });
-                }
-
                 let payload =
                     build_reconnect_ack(registry, header.agent_id).await.map_err(|error| {
                         ListenerManagerError::InvalidConfig {
@@ -170,39 +142,13 @@ pub(crate) async fn process_demon_transport(
                     http_disposition: DemonHttpDisposition::Ok,
                 })
             } else {
-                let ip: IpAddr =
-                    external_ip.parse().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-                if !demon_init_rate_limiter.allow(ip).await {
-                    broadcast_teamserver_warning(
-                        events,
-                        format!(
-                            "[listener={listener_name}] agent={:08X} unknown reconnect rejected (per-IP rate limit) from {external_ip}",
-                            header.agent_id
-                        ),
-                    );
-                    return Ok(ProcessedDemonResponse {
-                        agent_id: header.agent_id,
-                        payload: Vec::new(),
-                        http_disposition: DemonHttpDisposition::Fake404,
-                    });
-                }
-
-                if unknown_callback_probe_warning_limiter.allow(listener_name, &external_ip).await {
-                    broadcast_teamserver_warning(
-                        events,
-                        format!(
-                            "[listener={listener_name}] agent={:08X} unknown reconnect probe from {external_ip}",
-                            header.agent_id
-                        ),
-                    );
-                } else {
-                    debug!(
-                        listener = listener_name,
-                        agent_id = format_args!("{:08X}", header.agent_id),
-                        external_ip,
-                        "suppressing unknown reconnect probe warning after per-source limit"
-                    );
-                }
+                broadcast_teamserver_warning(
+                    events,
+                    format!(
+                        "[listener={listener_name}] agent={:08X} unknown reconnect probe from {external_ip}",
+                        header.agent_id
+                    ),
+                );
                 Ok(ProcessedDemonResponse {
                     agent_id: header.agent_id,
                     payload: Vec::new(),
@@ -231,21 +177,12 @@ pub(crate) async fn process_demon_transport(
             })
         }
         Err(DemonParserError::Registry(TeamserverError::AgentNotFound { agent_id })) => {
-            if unknown_callback_probe_warning_limiter.allow(listener_name, &external_ip).await {
-                broadcast_teamserver_warning(
-                    events,
-                    format!(
-                        "[listener={listener_name}] agent={agent_id:08X} callback probe (agent not registered) from {external_ip}"
-                    ),
-                );
-            } else {
-                debug!(
-                    listener = listener_name,
-                    agent_id = format_args!("{:08X}", agent_id),
-                    external_ip,
-                    "suppressing unknown callback probe warning after per-source limit"
-                );
-            }
+            broadcast_teamserver_warning(
+                events,
+                format!(
+                    "[listener={listener_name}] agent={agent_id:08X} callback probe (agent not registered) from {external_ip}"
+                ),
+            );
             Ok(ProcessedDemonResponse {
                 agent_id,
                 payload: Vec::new(),

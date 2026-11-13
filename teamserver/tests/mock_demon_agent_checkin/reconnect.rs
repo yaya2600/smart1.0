@@ -350,10 +350,8 @@ async fn reconnect_probe_interleaved_with_callbacks_preserves_sync()
 #[tokio::test]
 async fn rapid_reconnect_callback_cycles_no_counter_drift() -> Result<(), Box<dyn std::error::Error>>
 {
-    let mut harness = spawn_server_with_http_listener_custom("edge-http-rapid-cycles", |lm| {
-        lm.with_reconnect_probe_limit(100)
-    })
-    .await?;
+    let mut harness =
+        spawn_server_with_http_listener_custom("edge-http-rapid-cycles", |lm| lm).await?;
     let listener_port = harness.listener_port;
 
     let agent_id = 0xCAFE_0003_u32;

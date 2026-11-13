@@ -21,7 +21,6 @@ pub mod normalize;
 pub mod payload_builder;
 pub mod rbac;
 pub mod screen_udp;
-mod session_ws;
 pub mod shutdown;
 pub mod sockets;
 pub mod websocket;
@@ -69,9 +68,8 @@ pub use events::{EventBus, EventReceiver};
 pub use frame_sink::{FrameSink, FrameSinkStats};
 pub use listeners::{
     ListenerEventAction, ListenerManager, ListenerManagerError, ListenerMarkRequest,
-    ListenerSummary, MAX_DEMON_INIT_ATTEMPTS_PER_IP, action_from_mark,
-    listener_config_from_operator, listener_error_event, listener_event_for_action,
-    listener_removed_event, operator_requests_start,
+    ListenerSummary, action_from_mark, listener_config_from_operator, listener_error_event,
+    listener_event_for_action, listener_removed_event, operator_requests_start,
 };
 pub use normalize::NormalizedMakeService;
 pub use payload_builder::{

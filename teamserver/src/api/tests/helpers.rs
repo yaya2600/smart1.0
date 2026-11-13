@@ -58,7 +58,6 @@ pub(super) async fn test_router_from_database(database: Database) -> (Router, Ag
             started_at: std::time::Instant::now(),
             corpus_dir: None,
             upload_sessions: crate::UploadSessionStore::new(),
-            session_ws_max_message_size: None,
         }),
         agent_registry,
     )
@@ -103,7 +102,6 @@ pub(super) async fn build_router_from_profile(profile: Profile, database: Databa
         started_at: std::time::Instant::now(),
         corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),
-        session_ws_max_message_size: None,
     })
 }
 
@@ -235,7 +233,6 @@ pub(super) async fn test_router_with_ai_database() -> (Router, Database) {
             started_at: std::time::Instant::now(),
             corpus_dir: None,
             upload_sessions: crate::UploadSessionStore::new(),
-            session_ws_max_message_size: None,
         }),
         database,
     )

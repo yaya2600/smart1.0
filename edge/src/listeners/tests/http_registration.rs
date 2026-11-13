@@ -1,4 +1,3 @@
-use super::super::MAX_DEMON_INIT_ATTEMPTS_PER_IP;
 use super::*;
 use axum::http::StatusCode;
 use red_cell_common::crypto::decrypt_agent_data;
@@ -116,45 +115,5 @@ async fn http_listener_trusts_forwarded_ip_from_trusted_redirector()
     assert_eq!(stored.external_ip, "198.51.100.24");
 
     manager.stop("edge-http-redirector").await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn http_listener_rate_limits_demon_init_per_source_ip()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
-        .with_demon_allow_legacy_ctr(true);
-    let port = available_port()?;
-
-    manager.create(http_listener("edge-http-init-limit", port)).await?;
-    manager.start("edge-http-init-limit").await?;
-    wait_for_listener(port, false).await?;
-
-    let client = Client::new();
-    for attempt in 0..MAX_DEMON_INIT_ATTEMPTS_PER_IP {
-        let agent_id = 0x1000_0000 + attempt;
-        let response = client
-            .post(format!("http://127.0.0.1:{port}/"))
-            .body(valid_demon_init_body(agent_id, test_key(0x41), test_iv(0x24)))
-            .send()
-            .await?;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(registry.get(agent_id).await.is_some());
-    }
-
-    let blocked_agent_id = 0x1000_00FF;
-    let blocked = client
-        .post(format!("http://127.0.0.1:{port}/"))
-        .body(valid_demon_init_body(blocked_agent_id, test_key(0x41), test_iv(0x24)))
-        .send()
-        .await?;
-    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
-    assert!(registry.get(blocked_agent_id).await.is_none());
-
-    manager.stop("edge-http-init-limit").await?;
     Ok(())
 }

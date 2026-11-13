@@ -3,8 +3,7 @@
 //! [`ListenerManager`] is the single entry point operators and the profile-sync
 //! machinery use to create, update, start, stop, delete, and list listeners.
 //! It owns the persisted-listener repository, the in-memory `active_handles`
-//! map, the set of shared rate limiters applied to every listener runtime, and
-//! the live `RustlsConfig` / cert-watcher handles backing HTTPS hot-reload.
+//! map, and the live `RustlsConfig` / cert-watcher handles backing HTTPS hot-reload.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -25,10 +24,6 @@ use tracing::{instrument, warn};
 use zeroize::Zeroizing;
 
 use super::config::profile_listener_configs;
-use super::rate_limiters::{
-    DemonInitRateLimiter, EcdhRegistrationRateLimiter, ReconnectProbeRateLimiter,
-    UnknownCallbackProbeWarningLimiter,
-};
 use super::summary::ListenerSummary;
 use crate::api_error::json_error_response;
 use smartlink_core::AgentRegistry;
@@ -114,10 +109,6 @@ pub struct ListenerManager {
     pub(super) events: EventBus,
     pub(super) sockets: SocketRelayManager,
     pub(super) downloads: DownloadTracker,
-    pub(super) demon_init_rate_limiter: DemonInitRateLimiter,
-    pub(super) unknown_callback_probe_warning_limiter: UnknownCallbackProbeWarningLimiter,
-    pub(super) reconnect_probe_rate_limiter: ReconnectProbeRateLimiter,
-    pub(super) ecdh_registration_rate_limiter: EcdhRegistrationRateLimiter,
     pub(super) shutdown: ShutdownController,
     pub(super) active_handles: Arc<RwLock<BTreeMap<String, JoinHandle<()>>>>,
     pub(super) operations: Arc<Mutex<()>>,
@@ -217,10 +208,6 @@ impl ListenerManager {
             events,
             sockets,
             downloads,
-            demon_init_rate_limiter: DemonInitRateLimiter::new(),
-            unknown_callback_probe_warning_limiter: UnknownCallbackProbeWarningLimiter::new(),
-            reconnect_probe_rate_limiter: ReconnectProbeRateLimiter::new(),
-            ecdh_registration_rate_limiter: EcdhRegistrationRateLimiter::new(),
             shutdown: ShutdownController::new(),
             active_handles: Arc::new(RwLock::new(BTreeMap::new())),
             operations: Arc::new(Mutex::new(())),
@@ -320,17 +307,6 @@ impl ListenerManager {
     #[must_use]
     pub fn with_demon_allow_legacy_ctr(mut self, allow: bool) -> Self {
         self.demon_allow_legacy_ctr = allow;
-        self
-    }
-
-    /// Override the maximum number of reconnect probes allowed per agent per window.
-    ///
-    /// The default is [`super::rate_limiters::MAX_RECONNECT_PROBES_PER_AGENT`] (10).
-    /// Integration tests that send many rapid reconnect probes can raise this to
-    /// avoid hitting the rate limiter.
-    #[must_use]
-    pub fn with_reconnect_probe_limit(mut self, max_probes: u32) -> Self {
-        self.reconnect_probe_rate_limiter = ReconnectProbeRateLimiter::with_max_probes(max_probes);
         self
     }
 

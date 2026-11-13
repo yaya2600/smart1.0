@@ -120,28 +120,17 @@ pub async fn spawn_test_server(profile: Profile) -> Result<TestServer, Box<dyn s
 }
 
 /// Like [`spawn_test_server`], but applies `customize` to the [`ListenerManager`]
-/// before it is cloned into the router state.  Useful for overriding rate-limit
-/// thresholds in integration tests.
+/// before it is cloned into the router state. 用于在集成测试里覆盖 listener 配置。
 pub async fn spawn_test_server_custom(
     profile: Profile,
     customize: impl FnOnce(ListenerManager) -> ListenerManager,
 ) -> Result<TestServer, Box<dyn std::error::Error>> {
-    spawn_test_server_inner(profile, customize, None).await
-}
-
-/// Like [`spawn_test_server`], but overrides the session WebSocket max message
-/// size.  Used to test frame-size rejection without allocating 100+ MiB.
-pub async fn spawn_test_server_with_ws_limit(
-    profile: Profile,
-    ws_max_message_size: usize,
-) -> Result<TestServer, Box<dyn std::error::Error>> {
-    spawn_test_server_inner(profile, |lm| lm, Some(ws_max_message_size)).await
+    spawn_test_server_inner(profile, customize).await
 }
 
 async fn spawn_test_server_inner(
     profile: Profile,
     customize: impl FnOnce(ListenerManager) -> ListenerManager,
-    ws_max_message_size: Option<usize>,
 ) -> Result<TestServer, Box<dyn std::error::Error>> {
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
@@ -164,9 +153,7 @@ async fn spawn_test_server_inner(
         sockets: sockets.clone(),
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),
-        metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
-        session_ws_max_message_size: ws_max_message_size,
         upload_sessions: red_cell::UploadSessionStore::new(),
     };
 

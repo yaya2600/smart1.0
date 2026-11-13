@@ -86,7 +86,6 @@ async fn get_profile_includes_listener_summaries() {
         started_at: std::time::Instant::now(),
         corpus_dir: None,
         upload_sessions: crate::UploadSessionStore::new(),
-        session_ws_max_message_size: None,
     });
 
     let response = app

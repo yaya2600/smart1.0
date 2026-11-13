@@ -1,7 +1,6 @@
 mod http_body_precheck;
 mod http_callbacks;
 mod http_proxy_headers;
-mod http_rate_limiting;
 mod http_registration;
 mod http_request_matching;
 mod http_response_headers;
@@ -12,10 +11,7 @@ mod lifecycle_http;
 use std::net::TcpListener as StdTcpListener;
 use std::time::Duration;
 
-use super::{
-    DemonInitRateLimiter, ListenerManager, ListenerManagerError, ListenerStatus, ListenerSummary,
-    ReconnectProbeRateLimiter, UnknownCallbackProbeWarningLimiter,
-};
+use super::{ListenerManager, ListenerManagerError, ListenerStatus, ListenerSummary};
 use red_cell_common::AgentEncryptionInfo;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, encrypt_agent_data};
 use red_cell_common::demon::{DemonCommand, DemonEnvelope};

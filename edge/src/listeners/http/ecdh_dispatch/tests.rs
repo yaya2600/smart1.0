@@ -1,22 +1,20 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use red_cell_common::crypto::ecdh::{ECDH_REG_MIN_LEN, ListenerKeypair, build_registration_packet};
+use red_cell_common::crypto::ecdh::{ListenerKeypair, build_registration_packet};
 use red_cell_common::demon::{ArchonEnvelope, DemonCommand};
 use sqlx::Row;
 
-use crate::listeners::{MAX_DEMON_INIT_ATTEMPTS_PER_IP, MAX_ECDH_REGISTRATIONS_PER_IP};
 use smartlink_core::AgentRegistry;
 use smartlink_core::database::{Database, DbMasterKey, EcdhRepository};
 use smartlink_core::dispatch::CommandDispatcher;
 use smartlink_core::events::EventBus;
 
-use super::classify::{allow_ecdh_registration_for_ip, process_ecdh_packet};
+use super::classify::process_ecdh_packet;
 use super::parse::parse_seq_num_prefix;
 use super::registration::process_ecdh_registration;
 use super::session::{EcdhSessionContext, process_ecdh_session};
 use super::types::EcdhOutcome;
-use crate::listeners::EcdhRegistrationRateLimiter;
 use crate::listeners::http::test_helpers::build_ecdh_metadata;
 
 async fn test_ecdh_db() -> (Database, EcdhRepository) {
@@ -28,40 +26,42 @@ async fn test_ecdh_db() -> (Database, EcdhRepository) {
 
 /// Build the fixed scaffolding shared by the `process_ecdh_packet`
 /// integration tests: an in-memory database, registry, event bus,
-/// dispatcher, listener keypair, and a fresh ECDH registration limiter.
-async fn ecdh_test_fixture() -> (
-    Database,
-    AgentRegistry,
-    EventBus,
-    CommandDispatcher,
-    ListenerKeypair,
-    EcdhRegistrationRateLimiter,
-) {
+/// dispatcher, and listener keypair.
+async fn ecdh_test_fixture()
+-> (Database, AgentRegistry, EventBus, CommandDispatcher, ListenerKeypair) {
     let db = Database::connect_in_memory().await.expect("db");
     let registry = AgentRegistry::new(db.clone());
     let events = EventBus::default();
     let dispatcher = CommandDispatcher::new();
     let keypair = ListenerKeypair::generate().expect("keypair");
-    let limiter = EcdhRegistrationRateLimiter::new();
-    (db, registry, events, dispatcher, keypair, limiter)
+    (db, registry, events, dispatcher, keypair)
 }
 
-/// Length-adequate but cryptographically invalid registration body —
-/// `open_registration_packet` will fail on the AEAD tag check.  The
-/// body still crosses the `ECDH_REG_MIN_LEN` threshold so the limiter
-/// must treat the attempt as a registration.
-fn invalid_registration_body() -> Vec<u8> {
-    vec![0xAB; ECDH_REG_MIN_LEN]
-}
-
-/// Cryptographically valid registration body built against `keypair` but
-/// carrying metadata that will fail `parse_ecdh_agent_metadata`.  The
-/// limiter must fire before metadata parsing begins.
+/// 用 `keypair` 构造的密码学有效注册包，但其元数据无法通过
+/// `parse_ecdh_agent_metadata`，用于覆盖“解密成功但元数据非法”的路径。
 fn valid_registration_body(keypair: &ListenerKeypair) -> Vec<u8> {
     let (packet, _session_key) =
         build_registration_packet(&keypair.public_bytes, b"unused-metadata")
             .expect("build ECDH registration packet");
     packet
+}
+
+/// 监听器没有密钥对时，注册形状的包必须归类为“非 ECDH”，
+/// 交回 Demon 传输路径处理，且不能报错。
+#[tokio::test]
+async fn process_ecdh_packet_without_keypair_falls_through_to_demon() {
+    let (db, registry, events, dispatcher, _keypair) = ecdh_test_fixture().await;
+    let body = vec![0x11_u8; 64];
+    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 200));
+
+    let result =
+        process_ecdh_packet("test-listener", None, &registry, &db, &events, &dispatcher, &body, ip)
+            .await;
+
+    assert!(
+        matches!(result, Ok(EcdhOutcome::NotEcdh)),
+        "missing keypair must fall through to Demon transport; got: {result:?}"
+    );
 }
 
 async fn query_last_seen(db: &Database, conn_id: &[u8; 16]) -> i64 {
@@ -149,318 +149,6 @@ fn parse_seq_num_prefix_too_short_fails() {
     assert!(parse_seq_num_prefix(&[]).is_err());
 }
 
-// ── ECDH registration rate limiter ────────────────────────────────────
-
-/// `allow_ecdh_registration_for_ip` must reject a source IP once it has
-/// used up its per-IP budget in the current window.
-#[tokio::test]
-async fn allow_ecdh_registration_for_ip_blocks_after_budget_exhausted() {
-    let limiter = EcdhRegistrationRateLimiter::new();
-    let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
-
-    for _ in 0..MAX_ECDH_REGISTRATIONS_PER_IP {
-        assert!(
-            allow_ecdh_registration_for_ip("test-listener", &limiter, ip).await,
-            "attempts under the budget must be allowed"
-        );
-    }
-
-    assert!(
-        !allow_ecdh_registration_for_ip("test-listener", &limiter, ip).await,
-        "budget-exceeding attempt must be rejected"
-    );
-
-    // A different IP must still be allowed — budget is per-IP.
-    let other_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 8));
-    assert!(
-        allow_ecdh_registration_for_ip("test-listener", &limiter, other_ip).await,
-        "a second IP must have its own budget"
-    );
-}
-
-/// Invalid ECDH registration bodies (garbage bytes of length ≥
-/// `ECDH_REG_MIN_LEN`) must consume the per-IP budget so that
-/// garbage-packet spam cannot bypass the limiter and still trigger
-/// the X25519 + AES-GCM work the helper exists to prevent.
-#[tokio::test]
-async fn process_ecdh_packet_rate_limits_invalid_registrations() {
-    let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42));
-    let body = invalid_registration_body();
-
-    // Send MAX invalid registrations — each returns NotEcdh (crypto fails)
-    // but each consumes one budget slot.
-    for _ in 0..MAX_ECDH_REGISTRATIONS_PER_IP {
-        let result = process_ecdh_packet(
-            "test-listener",
-            Some(&keypair),
-            &registry,
-            &db,
-            &events,
-            &dispatcher,
-            &limiter,
-            &body,
-            ip,
-        )
-        .await;
-        assert!(
-            matches!(result, Ok(EcdhOutcome::NotEcdh)),
-            "invalid body must decrypt-fail but not trigger rate limiter yet; got: {result:?}"
-        );
-    }
-
-    // The next attempt from the same IP must be rejected.
-    let blocked = process_ecdh_packet(
-        "test-listener",
-        Some(&keypair),
-        &registry,
-        &db,
-        &events,
-        &dispatcher,
-        &limiter,
-        &body,
-        ip,
-    )
-    .await;
-    assert!(
-        matches!(blocked, Ok(EcdhOutcome::RateLimited)),
-        "invalid registration must be rate-limited after budget exhaustion; got: {blocked:?}"
-    );
-}
-
-/// Valid ECDH registration bodies (cryptographically correct packets
-/// against the listener keypair, but carrying unparseable metadata)
-/// must also consume budget and be rejected once the limit is hit.
-/// This guards the expensive X25519 + AES-GCM path from unbounded
-/// abuse by a source that happens to know the listener's public key.
-#[tokio::test]
-async fn process_ecdh_packet_rate_limits_valid_registrations() {
-    let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 43));
-
-    for _ in 0..MAX_ECDH_REGISTRATIONS_PER_IP {
-        // Each iteration builds a fresh packet with a new ephemeral pubkey
-        // so the server cannot dedupe by shape.
-        let body = valid_registration_body(&keypair);
-        let _ = process_ecdh_packet(
-            "test-listener",
-            Some(&keypair),
-            &registry,
-            &db,
-            &events,
-            &dispatcher,
-            &limiter,
-            &body,
-            ip,
-        )
-        .await;
-    }
-
-    // The (MAX + 1)th valid registration attempt from the same IP must be
-    // rejected by the limiter, regardless of body validity.
-    let body = valid_registration_body(&keypair);
-    let blocked = process_ecdh_packet(
-        "test-listener",
-        Some(&keypair),
-        &registry,
-        &db,
-        &events,
-        &dispatcher,
-        &limiter,
-        &body,
-        ip,
-    )
-    .await;
-    assert!(
-        matches!(blocked, Ok(EcdhOutcome::RateLimited)),
-        "valid registration must be rate-limited after budget exhaustion; got: {blocked:?}"
-    );
-
-    // A different IP is still allowed — budget is per-IP.
-    let other_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 44));
-    let body = valid_registration_body(&keypair);
-    let other_result = process_ecdh_packet(
-        "test-listener",
-        Some(&keypair),
-        &registry,
-        &db,
-        &events,
-        &dispatcher,
-        &limiter,
-        &body,
-        other_ip,
-    )
-    .await;
-    assert!(
-        !matches!(other_result, Ok(EcdhOutcome::RateLimited)),
-        "a fresh IP must not be rate-limited; got: {other_result:?}"
-    );
-}
-
-/// Bodies shorter than `ECDH_REG_MIN_LEN` are not registration
-/// candidates and must not consume the limiter's budget — otherwise
-/// an attacker could exhaust it with tiny garbage packets.
-#[tokio::test]
-async fn process_ecdh_packet_short_body_does_not_consume_budget() {
-    let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 45));
-    let short = vec![0xCDu8; ECDH_REG_MIN_LEN - 1];
-
-    // Send many short bodies — they fall through (NotEcdh) without
-    // consuming budget.
-    for _ in 0..(MAX_ECDH_REGISTRATIONS_PER_IP * 2) {
-        let result = process_ecdh_packet(
-            "test-listener",
-            Some(&keypair),
-            &registry,
-            &db,
-            &events,
-            &dispatcher,
-            &limiter,
-            &short,
-            ip,
-        )
-        .await;
-        assert!(
-            matches!(result, Ok(EcdhOutcome::NotEcdh)),
-            "short body must fall through to Archon path; got: {result:?}"
-        );
-    }
-
-    // The IP must still have a full budget available for real attempts.
-    assert_eq!(
-        limiter.tracked_ip_count().await,
-        0,
-        "short bodies must not register an entry in the limiter"
-    );
-}
-
-/// ECDH session packets (first 16 bytes match a known `connection_id`)
-/// must not consume the registration budget — legitimate agents keep
-/// calling back with session packets and would otherwise DoS themselves.
-#[tokio::test]
-async fn process_ecdh_packet_session_does_not_consume_budget() {
-    let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 46));
-
-    // Store an ECDH session so the session-lookup path fires first.
-    let conn_id = red_cell_common::crypto::ecdh::ConnectionId::generate().expect("conn_id");
-    let session_key = [0u8; 32];
-    db.ecdh().store_session(&conn_id, 1, &session_key).await.expect("store");
-
-    // Body: [connection_id: 16] | [nonce: 12] | [ciphertext: 1] | [bad tag: 16]
-    let mut body = Vec::with_capacity(16 + 12 + 1 + 16);
-    body.extend_from_slice(&conn_id.0);
-    body.extend_from_slice(&[0u8; 12]);
-    body.push(0xAB);
-    body.extend_from_slice(&[0u8; 16]);
-
-    // The session path is taken (matched connection_id) and returns Err
-    // on AEAD failure — but the registration limiter is never touched.
-    for _ in 0..(MAX_ECDH_REGISTRATIONS_PER_IP * 2) {
-        let _ = process_ecdh_packet(
-            "test-listener",
-            Some(&keypair),
-            &registry,
-            &db,
-            &events,
-            &dispatcher,
-            &limiter,
-            &body,
-            ip,
-        )
-        .await;
-    }
-
-    assert_eq!(
-        limiter.tracked_ip_count().await,
-        0,
-        "session packets must never register an entry in the registration limiter"
-    );
-}
-
-/// Listeners without a keypair (mis-configured non-legacy listeners)
-/// cannot handle ECDH registrations at all, so registration-shaped
-/// bodies must fall through to Archon without consuming budget.
-#[tokio::test]
-async fn process_ecdh_packet_no_keypair_does_not_consume_budget() {
-    let (db, registry, events, dispatcher, _keypair, limiter) = ecdh_test_fixture().await;
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 47));
-    let body = invalid_registration_body();
-
-    for _ in 0..(MAX_ECDH_REGISTRATIONS_PER_IP * 2) {
-        let result = process_ecdh_packet(
-            "test-listener",
-            None,
-            &registry,
-            &db,
-            &events,
-            &dispatcher,
-            &limiter,
-            &body,
-            ip,
-        )
-        .await;
-        assert!(
-            matches!(result, Ok(EcdhOutcome::NotEcdh)),
-            "no-keypair must fall through to Archon; got: {result:?}"
-        );
-    }
-
-    assert_eq!(limiter.tracked_ip_count().await, 0, "no-keypair path must not touch the limiter");
-}
-
-/// Archon INIT/callback packets are large enough to pass the ECDH_REG_MIN_LEN
-/// threshold but must NOT consume the ECDH registration budget. The
-/// ArchonEnvelope size-field validation reliably distinguishes them from ECDH
-/// registration packets (whose first 4 bytes are random X25519 key material).
-///
-/// Regression test: stale Archon agents from previous runs would exhaust the
-/// per-IP ECDH budget, blocking the new Archon agent's DEMON_INIT.
-#[tokio::test]
-async fn process_ecdh_packet_archon_body_does_not_consume_budget() {
-    let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
-    let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 48));
-
-    let cmd = u32::from(DemonCommand::DemonInit);
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&cmd.to_be_bytes());
-    payload.extend_from_slice(&0u32.to_be_bytes()); // request_id
-    payload.extend_from_slice(&[0xAA; 80]); // simulated key + encrypted metadata
-
-    let body =
-        ArchonEnvelope::new(0x1234_5678, 0xCAFE_BABE, payload).expect("archon envelope").to_bytes();
-    assert!(
-        body.len() >= ECDH_REG_MIN_LEN,
-        "Archon body must be large enough to cross the ECDH threshold"
-    );
-
-    for _ in 0..(MAX_ECDH_REGISTRATIONS_PER_IP * 2) {
-        let result = process_ecdh_packet(
-            "test-listener",
-            Some(&keypair),
-            &registry,
-            &db,
-            &events,
-            &dispatcher,
-            &limiter,
-            &body,
-            ip,
-        )
-        .await;
-        assert!(
-            matches!(result, Ok(EcdhOutcome::NotEcdh)),
-            "Archon body must fall through to Demon transport; got: {result:?}"
-        );
-    }
-
-    assert_eq!(
-        limiter.tracked_ip_count().await,
-        0,
-        "Archon packets must not register an entry in the ECDH registration limiter"
-    );
-}
-
 // ── ECDH registration seq_protected persistence ─────────────────────
 
 fn build_ecdh_init_metadata(agent_id: u32, ext_flags: u32) -> Vec<u8> {
@@ -477,14 +165,12 @@ fn build_ecdh_init_metadata(agent_id: u32, ext_flags: u32) -> Vec<u8> {
 async fn ecdh_registration_persists_seq_protected_flag() {
     use smartlink_core::demon::{INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED};
 
-    let (db, registry, events, _dispatcher, keypair, _limiter) = ecdh_test_fixture().await;
+    let (db, registry, events, _dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xFEED_BEEF;
     let metadata =
         build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR | INIT_EXT_SEQ_PROTECTED);
     let (packet, _session_key) =
         build_registration_packet(&keypair.public_bytes, &metadata).expect("build packet");
-
-    let limiter = EcdhRegistrationRateLimiter::new();
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99));
     let dispatcher = CommandDispatcher::new();
     let resp = process_ecdh_packet(
@@ -494,7 +180,6 @@ async fn ecdh_registration_persists_seq_protected_flag() {
         &db,
         &events,
         &dispatcher,
-        &limiter,
         &packet,
         ip,
     )
@@ -524,13 +209,11 @@ async fn ecdh_registration_persists_seq_protected_flag() {
 async fn ecdh_registration_without_seq_protected_flag_defaults_false() {
     use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
-    let (db, registry, events, _dispatcher, keypair, _limiter) = ecdh_test_fixture().await;
+    let (db, registry, events, _dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0FF_EE01;
     let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
     let (packet, _session_key) =
         build_registration_packet(&keypair.public_bytes, &metadata).expect("build packet");
-
-    let limiter = EcdhRegistrationRateLimiter::new();
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 100));
     let dispatcher = CommandDispatcher::new();
     process_ecdh_packet(
@@ -540,7 +223,6 @@ async fn ecdh_registration_without_seq_protected_flag_defaults_false() {
         &db,
         &events,
         &dispatcher,
-        &limiter,
         &packet,
         ip,
     )
@@ -580,7 +262,7 @@ async fn count_ecdh_sessions_for_agent(db: &Database, agent_id: u32) -> i64 {
 async fn duplicate_registration_updates_agent_and_prunes_old_session() {
     use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
-    let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
+    let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_0001;
     let session_key = [0x42u8; 32];
     let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
@@ -650,7 +332,7 @@ async fn duplicate_registration_updates_agent_and_prunes_old_session() {
 async fn reg_replay_within_window_rejected() {
     use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
-    let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
+    let (db, registry, events, dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_CAFE;
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 101));
     let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
@@ -665,7 +347,6 @@ async fn reg_replay_within_window_rejected() {
         &db,
         &events,
         &dispatcher,
-        &limiter,
         &packet,
         ip,
     )
@@ -684,7 +365,6 @@ async fn reg_replay_within_window_rejected() {
         &db,
         &events,
         &dispatcher,
-        &limiter,
         &packet,
         ip,
     )
@@ -701,7 +381,7 @@ async fn reg_replay_within_window_rejected() {
 /// of falling through to the Archon path without replay protection.
 #[tokio::test]
 async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
-    let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
+    let (db, registry, events, dispatcher, keypair) = ecdh_test_fixture().await;
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77));
 
     // Build a cryptographically valid packet so it passes AEAD + timestamp
@@ -721,7 +401,6 @@ async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
         &db,
         &events,
         &dispatcher,
-        &limiter,
         &body,
         ip,
     )
@@ -740,7 +419,7 @@ async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
 async fn successful_registration_commits_agent_and_session() {
     use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
-    let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
+    let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_0002;
     let session_key = [0x43u8; 32];
     let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
@@ -780,7 +459,7 @@ async fn successful_registration_commits_agent_and_session() {
 async fn ecdh_registration_response_carries_agent_id_and_session_key() {
     use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
-    let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
+    let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0_DE_00_01;
     let session_key = [0x77u8; 32];
     let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
@@ -822,7 +501,7 @@ async fn ecdh_handled_path_writes_corpus_files() {
     use smartlink_core::corpus_capture::{CorpusCapture, bytes_to_hex};
     use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
-    let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
+    let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0_DE_00_02;
     let session_key = [0xABu8; 32];
     let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
@@ -1139,18 +818,4 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
         .unwrap_or_else(|| panic!("空轮询必须取走排队任务，实际响应: {:?}", message.packages));
     assert_eq!(delivered.payload, payload, "ECDH 传输下任务负载必须原样返回");
     assert!(registry.queued_jobs(agent_id).await.expect("queued").is_empty(), "任务应已出队");
-}
-
-/// ECDH 注册预算不得低于 Demon INIT 预算。
-///
-/// 两个限流器串在同一条注册链路上：先过 Demon INIT 限流，才走到 ECDH 注册。
-/// 若后者更小，NAT 出口后的正常 agent 会在前一步放行、后一步被拒；实测
-/// 5 次/分钟时两个 Phantom 的重试就能打满预算，场景 11 因此失败。
-#[test]
-fn ecdh_registration_budget_covers_demon_init_budget() {
-    assert!(
-        MAX_ECDH_REGISTRATIONS_PER_IP >= MAX_DEMON_INIT_ATTEMPTS_PER_IP,
-        "ECDH 注册预算 {MAX_ECDH_REGISTRATIONS_PER_IP} 小于 Demon INIT 预算 \
-         {MAX_DEMON_INIT_ATTEMPTS_PER_IP}，NAT 出口下会误伤正常 agent"
-    );
 }

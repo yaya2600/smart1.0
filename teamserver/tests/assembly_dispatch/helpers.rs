@@ -172,9 +172,7 @@ pub(super) async fn start_server()
         sockets,
         shutdown: red_cell::ShutdownController::new(),
         started_at: std::time::Instant::now(),
-        metrics: red_cell::metrics::standalone_metrics_handle(),
         corpus_dir: None,
-        session_ws_max_message_size: None,
         upload_sessions: red_cell::UploadSessionStore::new(),
     };
 
