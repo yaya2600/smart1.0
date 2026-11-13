@@ -274,5 +274,4 @@ mod tests {
         let (_ok, _fail) = queue.flush(&db).await;
         assert!(queue.is_empty().await);
     }
-
 }

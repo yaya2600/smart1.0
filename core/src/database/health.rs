@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use red_cell_common::operator::{DatabaseStatusInfo, EventCode, Message, MessageHead, OperatorMessage};
+use red_cell_common::operator::{
+    DatabaseStatusInfo, EventCode, Message, MessageHead, OperatorMessage,
+};
 use tracing::{debug, info, warn};
 
 use super::write_queue::WriteQueue;
@@ -240,7 +242,10 @@ mod tests {
 
     use red_cell_common::operator::OperatorMessage;
 
-    use super::{DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DatabaseHealthMonitor};
+    use super::{
+        DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
+        DatabaseHealthMonitor,
+    };
     use crate::database::write_queue::{DeferredWrite, WriteQueue};
     use crate::database::{Database, TeamserverError};
     use crate::events::EventBus;
