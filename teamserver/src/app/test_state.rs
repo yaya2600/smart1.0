@@ -41,7 +41,6 @@ pub(crate) async fn build_test_state() -> TeamserverState {
         sockets,
         shutdown: ShutdownController::new(),
         started_at: Instant::now(),
-        metrics: crate::metrics::standalone_metrics_handle(),
         corpus_dir: None,
         upload_sessions: UploadSessionStore::new(),
         session_ws_max_message_size: None,

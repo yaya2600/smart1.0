@@ -127,7 +127,6 @@ pub fn api_routes(_api: ApiRuntime) -> Router<TeamserverState> {
         .route("/screen/{id}/meta", get(screen::get_screen_meta))
         .route("/screen/{id}/frame", get(screen::get_screen_frame))
         .route("/screen/{id}/keyframe", post(screen::request_screen_keyframe))
-        .route("/metrics", get(crate::metrics::get_metrics))
         .layer(DefaultBodyLimit::max(MAX_AGENT_MESSAGE_LEN));
 
     // 路由不再做鉴权；`_api` 保留参数是为了让调用点与测试夹具零改动。

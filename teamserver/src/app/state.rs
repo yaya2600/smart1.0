@@ -7,9 +7,8 @@ use axum::extract::FromRef;
 use red_cell_common::config::Profile;
 
 use crate::{
-    AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, MetricsHandle,
-    OperatorConnectionManager, PayloadBuilderService, ShutdownController, SocketRelayManager,
-    UploadSessionStore,
+    AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, OperatorConnectionManager,
+    PayloadBuilderService, ShutdownController, SocketRelayManager, UploadSessionStore,
 };
 
 /// Shared state injected into Axum routes and middleware.
@@ -39,8 +38,6 @@ pub struct TeamserverState {
     pub shutdown: ShutdownController,
     /// Instant at which the teamserver was started, used to compute uptime.
     pub started_at: Instant,
-    /// Prometheus metrics exporter handle.
-    pub metrics: MetricsHandle,
     /// Root corpus directory set by `--capture-corpus`.
     ///
     /// `None` in normal operation.  When `Some`, the `/debug/corpus-keys`
@@ -107,11 +104,5 @@ impl FromRef<TeamserverState> for SocketRelayManager {
 impl FromRef<TeamserverState> for ShutdownController {
     fn from_ref(input: &TeamserverState) -> Self {
         input.shutdown.clone()
-    }
-}
-
-impl FromRef<TeamserverState> for MetricsHandle {
-    fn from_ref(input: &TeamserverState) -> Self {
-        input.metrics.clone()
     }
 }

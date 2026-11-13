@@ -648,7 +648,6 @@ async fn duplicate_registration_updates_agent_and_prunes_old_session() {
 /// would record a different fingerprint and allow the replay through).
 #[tokio::test]
 async fn reg_replay_within_window_rejected() {
-    use metrics_exporter_prometheus::PrometheusBuilder;
     use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
@@ -657,11 +656,6 @@ async fn reg_replay_within_window_rejected() {
     let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
     let (packet, _session_key) =
         build_registration_packet(&keypair.public_bytes, &metadata).expect("build packet");
-
-    // Install a thread-local Prometheus recorder so counter! calls are captured.
-    let recorder = PrometheusBuilder::new().build_recorder();
-    let handle = recorder.handle();
-    let _recorder_guard = metrics::set_default_local_recorder(&recorder);
 
     // First call: valid registration — fingerprint recorded, agent registered.
     let first = process_ecdh_packet(
@@ -700,43 +694,19 @@ async fn reg_replay_within_window_rejected() {
         matches!(second, EcdhOutcome::HandledReject),
         "replayed packet must be rejected with HandledReject (not NotEcdh); got: {second:?}"
     );
-
-    // Verify the SOC-observable replay-rejected counter was incremented.
-    let rendered = handle.render();
-    let expected_line = r#"red_cell_ecdh_replays_rejected_total{listener="test-listener"} 1"#;
-    assert!(
-        rendered.contains(expected_line),
-        "counter value must be 1 after one replay rejection;\nexpected line: {expected_line}\ngot:\n{rendered}"
-    );
 }
 
 /// When `try_record_reg_fingerprint` cannot reach the database (pool closed),
 /// `process_ecdh_packet` must fail closed — returning `HandledReject` instead
-/// of falling through to the Archon path without replay protection.  A
-/// sustained non-zero rate on the
-/// `red_cell_ecdh_replay_db_errors_total` counter signals DB instability.
-///
-/// This test also asserts that `red_cell_ecdh_replay_db_errors_total` is
-/// actually incremented so a future regression that silently removes the
-/// `inc_ecdh_replay_db_errors` call does not go undetected.
+/// of falling through to the Archon path without replay protection.
 #[tokio::test]
 async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
-    use metrics_exporter_prometheus::PrometheusBuilder;
-
     let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77));
 
     // Build a cryptographically valid packet so it passes AEAD + timestamp
     // checks and reaches the replay-fingerprint DB call.
     let body = valid_registration_body(&keypair);
-
-    // Install a thread-local Prometheus recorder so counter! calls inside
-    // process_ecdh_packet are captured without racing against other tests.
-    // #[tokio::test] uses the current_thread executor, so all polls of the
-    // future below happen on this same thread and see the same thread-local.
-    let recorder = PrometheusBuilder::new().build_recorder();
-    let handle = recorder.handle();
-    let _recorder_guard = metrics::set_default_local_recorder(&recorder);
 
     // Drop the replay table so the fingerprint insert fails while session lookups still succeed.
     sqlx::query("DROP TABLE ts_ecdh_reg_nonces")
@@ -760,25 +730,6 @@ async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
     assert!(
         matches!(result, Ok(EcdhOutcome::HandledReject)),
         "DB error during replay guard must return HandledReject (fail-closed, not NotEcdh); got: {result:?}"
-    );
-
-    // Verify the SOC-observable counter was actually incremented.
-    let rendered = handle.render();
-    assert!(
-        rendered.contains("red_cell_ecdh_replay_db_errors_total"),
-        "counter red_cell_ecdh_replay_db_errors_total must appear in metrics output;\n\
-         got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains(r#"red_cell_ecdh_replay_db_errors_total{listener="test-listener"}"#),
-        "counter must be labelled listener=\"test-listener\";\ngot:\n{rendered}"
-    );
-    // The exact Prometheus text line is:
-    //   red_cell_ecdh_replay_db_errors_total{listener="test-listener"} 1
-    let expected_line = r#"red_cell_ecdh_replay_db_errors_total{listener="test-listener"} 1"#;
-    assert!(
-        rendered.contains(expected_line),
-        "counter value must be 1 after one DB-error rejection;\nexpected line: {expected_line}\ngot:\n{rendered}"
     );
 }
 

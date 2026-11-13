@@ -276,8 +276,6 @@ async fn main() -> Result<()> {
         events.clone(),
         &profile,
     );
-    let metrics_handle = red_cell::install_prometheus_recorder()
-        .map_err(|error| anyhow!("failed to install prometheus metrics: {error}"))?;
     let state = TeamserverState {
         profile: profile.clone(),
         profile_path: profile_path.display().to_string(),
@@ -292,7 +290,6 @@ async fn main() -> Result<()> {
         payload_builder,
         shutdown: shutdown.clone(),
         started_at: std::time::Instant::now(),
-        metrics: metrics_handle,
         corpus_dir,
         upload_sessions: UploadSessionStore::new(),
         session_ws_max_message_size: None,

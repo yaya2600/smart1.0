@@ -17,7 +17,6 @@ pub mod events;
 pub mod frame_sink;
 mod image_format;
 pub mod listeners;
-pub mod metrics;
 pub mod normalize;
 pub mod payload_builder;
 pub mod rbac;
@@ -74,7 +73,6 @@ pub use listeners::{
     listener_config_from_operator, listener_error_event, listener_event_for_action,
     listener_removed_event, operator_requests_start,
 };
-pub use metrics::{MetricsHandle, MetricsInitError, install_prometheus_recorder};
 pub use normalize::NormalizedMakeService;
 pub use payload_builder::{
     BuildProgress, PayloadArtifact, PayloadBuildError, PayloadBuilderService, PayloadCache,

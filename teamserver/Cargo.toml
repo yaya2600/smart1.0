@@ -19,8 +19,6 @@ hmac = "0.12"
 http-body-util = "0.1"
 # 读屏解码 / 裁剪 / 缩放在 teamserver 侧完成；只需 PNG(解码) / BMP(解码) / JPEG(编码)。
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
-metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.16", default-features = false }
 opentelemetry = { version = "0.28", optional = true }
 opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"], optional = true }
 opentelemetry-otlp = { version = "0.28", default-features = false, features = ["grpc-tonic", "trace"], optional = true }

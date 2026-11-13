@@ -42,36 +42,38 @@ RustDesk 客户端的关键特征，v2 直接照搬：
 
 ---
 
-## 2. 五层架构
+## 2. 五层架构（依赖只允许向下）
 
 ```
 ┌───────────────────────────────────────────────────────────────────┐
-│ L5 界面        master/ + master/src-tauri/                        │
-│    Tauri command ──► core.method()        （直接 Rust 调用）       │
+│ L4 界面        master/ + master/src-tauri/                        │
+│    Tauri command ──► edge / core 方法      （直接 Rust 调用）      │
 │    app.emit      ◄── EventBus.subscribe() （broadcast 订阅）       │
 ├───────────────────────────────────────────────────────────────────┤
-│ L4 AI 编排     core/src/ai/ + ai-core/                            │
-│    provider 池 / 工具表 / 会话循环 / KB 检索 / 确认流              │
+│ L3 传输        edge/                                              │
+│    HTTP(S) listener / Demon 编解码 / ECDH 握手 / UDP 帧通道        │
+│    只做协议翻译：外部字节 ↔ Core 调用，不做业务判定                │
 ├───────────────────────────────────────────────────────────────────┤
-│ L3 C2 业务     core/src/{agents,dispatch,listeners,payload_builder,│
+│ L2 C2 业务     core/src/{ai,agents,dispatch,payload_builder,       │
 │                sockets,screen,kb,jobs,audit}                      │
-│    登记 / 任务队列 / 命令分发 / 构建 / 投屏 / 知识库               │
+│    AI 编排 / 登记 / 任务队列 / 命令分发 / 构建 / 投屏 / 知识库      │
 ├───────────────────────────────────────────────────────────────────┤
-│ L2 基础设施    core/src/{database,logging,config,events,crypto}    │
+│ L1 基础设施    core/src/{database,logging,config,events,crypto}    │
 │    SQLite(WAL) / 日志 / 配置 / 事件总线 / 密钥                     │
 ├───────────────────────────────────────────────────────────────────┤
-│ L1 传输        edge/                                              │
-│    HTTP(S) listener / Demon 编解码 / ECDH 握手 / UDP 帧通道        │
+│ L0 基础        common/ + ai-core/                                  │
+│    协议常量 / 领域模型 / 加密原语 / provider 抽象（无 IO）          │
 └───────────────────────────────────────────────────────────────────┘
 ```
 
 **依赖铁律**（编译期靠 crate 边界强制，运行期靠 review）：
 
-- L5 只能调 L4/L3/L2，不能直连数据库、不能持有 agent 句柄。
-- L4 只能调 L3/L2，不能 import `master`，不能读 socket。
-- L3 只能调 L2，不能反向调 L4/L5。
-- L2 只依赖标准库 + `sqlx` + `tokio` + `serde`，不向上调用。
-- L1 可以把外部请求翻译成 `Core` 调用，**不能**做业务判定，**不能**碰 UI。
+- 依赖方向唯一：`master → edge → core → common`，箭头单向，禁止反向。
+- L4 只调 L3 暴露的接口，不直连数据库、不持有 agent 句柄。
+- L3 只调 L2，不 import `master`，不读 UI，不做业务判定。
+- L2 只调 L1 / L0，不能反向依赖 `edge`。
+- L1 只依赖标准库 + `sqlx` + `tokio` + `serde` 与 L0，不向上调用。
+- L0 无 IO，不依赖任何上层 crate。
 - 跨层共享只允许两种形态：`Core` 的 `pub` 方法，或 `DomainEvent` 枚举。
 
 ---
@@ -97,7 +99,6 @@ smart1.0/
 │       ├── crypto.rs           # Demon ECDH / AES-CTR 封装；Phantom/Specter 走 common
 │       ├── agents/             # AgentRegistry + liveness
 │       ├── dispatch/           # CommandDispatcher + JobQueue + normalize
-│       ├── listeners/          # 只 HTTP/HTTPS：http/ + manager + config
 │       ├── payload_builder/    # mingw/nasm 构建流水
 │       ├── sockets/            # SocketRelayManager（pivot/socks）
 │       ├── screen/             # stream + udp + image_format + FrameSink
@@ -105,10 +106,10 @@ smart1.0/
 │       ├── audit.rs            # 单用户本地审计表（不对外）
 │       └── ai/                 # provider/ tools/ run.rs memory.rs knowledge.rs
 │                               #   skill.rs confirm.rs（保留 skills/ 目录）
-├── edge/                       # L1：package smartlink-edge
+├── edge/                       # L3：package smartlink-edge
 │   └── src/
-│       ├── lib.rs              # pub async fn run(core: Arc<Core>, bind: SocketAddr)
-│       ├── http.rs             # Axum router：仅 /havoc 回连路径
+│       ├── lib.rs              # 公开面：listeners / demon / api_error
+│       ├── listeners/          # HTTP/HTTPS listener：http/ + manager + config
 │       ├── demon.rs            # Demon 帧解析 / INIT / ACK
 │       └── udp_screen.rs       # 屏幕 UDP 通道（mux + FEC + NACK）
 ├── master/
@@ -260,7 +261,7 @@ AI 保留并加强：多 provider 池、工具直调、流式 token、会话记�
 | `dispatch/` | 28,971 | `core/src/dispatch/` |
 | `ai/` | 24,932 | `core/src/ai/`（→16,000–16,500） |
 | `api/` | 20,839 | **删**（REST 面整体消失） |
-| `listeners/` | 15,111 | `core/src/listeners/`（删 ≈9,448，留 ≈5,663） |
+| `listeners/` | 15,111 | `edge/src/listeners/`（删 ≈9,448，留 ≈5,663） |
 | `payload_builder/` | 10,526 | `core/src/payload_builder/` |
 | `websocket/` | 8,594 | **删**（`screen.rs` 312 删，`FrameSink` 保留在 core） |
 | `database/` | 6,922 | `core/src/database/`（删 1,330） |

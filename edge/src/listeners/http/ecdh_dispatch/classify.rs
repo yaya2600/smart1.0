@@ -194,7 +194,6 @@ pub(crate) async fn process_ecdh_packet(
                 client_ip = %external_ip,
                 "ECDH registration rejected: duplicate ephemeral pubkey/nonce (replay within window)"
             );
-            crate::metrics::inc_ecdh_replays_rejected(listener_name);
             return Ok(EcdhOutcome::HandledReject);
         }
         Err(e) => {
@@ -207,7 +206,6 @@ pub(crate) async fn process_ecdh_packet(
                 error = %e,
                 "ECDH replay fingerprint DB check failed — rejecting registration (fail-closed)"
             );
-            crate::metrics::inc_ecdh_replay_db_errors(listener_name);
             return Ok(EcdhOutcome::HandledReject);
         }
     }

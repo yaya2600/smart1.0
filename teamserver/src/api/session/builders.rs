@@ -731,11 +731,6 @@ pub(super) fn build_session_rest_request(
             .uri("/profile")
             .body(Body::empty())
             .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
-        "metrics" => Ok(HttpRequest::builder()
-            .method("GET")
-            .uri("/metrics")
-            .body(Body::empty())
-            .map_err(|e| SessionBuildError::InvalidBody(e.to_string()))?),
         "ai.status" => Ok(HttpRequest::builder()
             .method("GET")
             .uri("/ai/status")

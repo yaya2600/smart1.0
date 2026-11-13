@@ -81,7 +81,6 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "debug.server_logs",
     "debug.corpus_keys",
     "profile",
-    "metrics",
     "ai.status",
     "ai.run",
     "ai.knowledge_list",
