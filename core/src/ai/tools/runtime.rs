@@ -1,0 +1,284 @@
+//! 工具层与核心之间的单进程命令通道。
+//!
+//! 原 teamserver 让 AI 工具通过 `SessionApi` 走一遍进程内 REST：把命令名和
+//! JSON 参数塞进路由，再由会话分发器解析回 `Core`。单进程架构下这条路径没有
+//! 对端——既没有鉴权需求，也没有网络边界，只剩一层字符串解析和一次完整的
+//! JSON 往返。
+//!
+//! 这里把命令定义成带类型字段的枚举：调用方写 `CoreCommand::AgentExec { .. }`，
+//! 字段是否齐全在编译期就能发现；核心实现只做一次 match，不再解析命令名。
+//! 二进制结果（loot 原图、下载分块）不进 JSON，走单独的 [`CoreDispatch::read_loot`]，
+//! 避免 base64 往返带来的额外内存拷贝。
+//!
+//! 应答 JSON 的字段形状与旧 REST 的 `data` 保持一致（`task_id` / `output` /
+//! `exit_code`、`OSVersion`、`request_id`、`items`），这样工具层的解析逻辑可以
+//! 原样保留，行为差异为零。
+
+use std::future::Future;
+use std::pin::Pin;
+
+use serde_json::Value;
+
+use super::super::types::ToolError;
+
+/// 核心命令的异步返回盒子。
+///
+/// `dyn CoreDispatch` 要能被 [`crate::ai::tools::ToolContext`] 以 trait object 持有，
+/// 而原生 `async fn` 在 trait 里不是 dyn 兼容的；这里统一装箱，换掉
+/// `async-trait` 依赖。
+pub type DispatchFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// 工具层向核心发起的一条命令。
+///
+/// 只列当前已迁入工具实际用到的命令；搬一个工具补一组变体，避免先写一张
+/// 与实现脱节的空表。全部字段都是单用户本地调用所需的业务参数，不含身份。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreCommand {
+    /// 给 agent 派发一条命令或抓屏任务。
+    AgentExec {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 已按 shell / script 包装好的命令行，或抓屏关键字。
+        command: String,
+        /// Demon 命令 ID；普通命令不指定，抓屏固定 2510。
+        command_id: Option<u32>,
+        /// true 表示同步等输出；false 只负责入队。
+        wait: bool,
+        /// 等待输出秒数；`wait=false` 时核心只用于占位。
+        timeout_secs: u64,
+    },
+    /// 查询 agent 详情（当前只取 OSVersion 用于猜 shell）。
+    AgentShow {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+    },
+    /// 查询任务分配到的 request_id。
+    AgentTaskStatus {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 派发时返回的 task_id。
+        task_id: String,
+    },
+    /// 按类型分页列出 loot。
+    LootList {
+        /// loot 类型，例如 `screenshot`。
+        kind: String,
+        /// 归属 agent 的 8 位大写十六进制 ID。
+        agent_id: String,
+        /// 单页条数上限。
+        limit: u32,
+    },
+}
+
+/// 核心命令通道。
+///
+/// `Core` 在 P3 落地后实现本 trait：`dispatch` 内直接 match 命令并访问
+/// registry / 数据库 / 任务队列，`read_loot` 直接读 loot 存储。单测用
+/// `ScriptedCore` 脚本化应答，不碰真实数据库。
+pub trait CoreDispatch: Send + Sync {
+    /// 执行一条命令，成功返回业务 JSON。
+    fn dispatch<'a>(&'a self, command: CoreCommand)
+    -> DispatchFuture<'a, Result<Value, ToolError>>;
+
+    /// 读取 loot 原始字节。
+    ///
+    /// 单列一个方法而不是塞进 [`CoreCommand`]：截图与下载动辄数 MiB，
+    /// 走 JSON 必然 base64 编码，既多一次膨胀，也把二进制塞进字符串树。
+    fn read_loot<'a>(&'a self, loot_id: i64) -> DispatchFuture<'a, Result<Vec<u8>, ToolError>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// 脚本化核心替身：记录收到的命令，按预设回放应答。
+    ///
+    /// 它不碰数据库、不发网络请求，用来验证工具层只负责把业务参数
+    /// 原样装进 [`CoreCommand`]，不偷偷改写字段。
+    struct ScriptedCore {
+        /// 按调用顺序记录收到的命令。
+        seen: Mutex<Vec<CoreCommand>>,
+        /// 按调用顺序记录读取过的 loot ID。
+        loot_reads: Mutex<Vec<i64>>,
+        /// `dispatch` 固定返回的应答。
+        reply: Value,
+        /// `read_loot` 固定返回的原始字节。
+        loot: Vec<u8>,
+    }
+
+    impl ScriptedCore {
+        /// 构造一个回放固定应答的替身。
+        fn new(reply: Value, loot: Vec<u8>) -> Self {
+            Self { seen: Mutex::new(Vec::new()), loot_reads: Mutex::new(Vec::new()), reply, loot }
+        }
+
+        /// 取走已记录的命令，供断言使用。
+        fn take_seen(&self) -> Vec<CoreCommand> {
+            std::mem::take(&mut *self.seen.lock().expect("命令记录锁未中毒"))
+        }
+
+        /// 取走已记录的 loot ID。
+        fn take_loot_reads(&self) -> Vec<i64> {
+            std::mem::take(&mut *self.loot_reads.lock().expect("loot 记录锁未中毒"))
+        }
+    }
+
+    impl CoreDispatch for ScriptedCore {
+        fn dispatch<'a>(
+            &'a self,
+            command: CoreCommand,
+        ) -> DispatchFuture<'a, Result<Value, ToolError>> {
+            self.seen.lock().expect("命令记录锁未中毒").push(command);
+            let reply = self.reply.clone();
+            Box::pin(async move { Ok(reply) })
+        }
+
+        fn read_loot<'a>(&'a self, loot_id: i64) -> DispatchFuture<'a, Result<Vec<u8>, ToolError>> {
+            self.loot_reads.lock().expect("loot 记录锁未中毒").push(loot_id);
+            let loot = self.loot.clone();
+            Box::pin(async move { Ok(loot) })
+        }
+    }
+
+    /// 永远失败的核心替身：验证错误码与说明原样穿透到工具层。
+    struct FailingCore;
+
+    impl CoreDispatch for FailingCore {
+        fn dispatch<'a>(
+            &'a self,
+            _command: CoreCommand,
+        ) -> DispatchFuture<'a, Result<Value, ToolError>> {
+            Box::pin(async { Err(ToolError::new("API_ERROR", "核心拒绝执行")) })
+        }
+
+        fn read_loot<'a>(
+            &'a self,
+            _loot_id: i64,
+        ) -> DispatchFuture<'a, Result<Vec<u8>, ToolError>> {
+            Box::pin(async { Err(ToolError::not_found("loot 不存在")) })
+        }
+    }
+
+    /// 四种命令都必须把字段原样送进核心，不丢参数、不改类型。
+    #[tokio::test]
+    async fn dispatch_forwards_every_command_verbatim() {
+        let core = ScriptedCore::new(json!({ "ok": true }), Vec::new());
+
+        core.dispatch(CoreCommand::AgentExec {
+            agent_id: "06CD91F6".to_owned(),
+            command: "whoami".to_owned(),
+            command_id: Some(2510),
+            wait: true,
+            timeout_secs: 60,
+        })
+        .await
+        .expect("执行命令");
+        core.dispatch(CoreCommand::AgentShow { agent_id: "06CD91F6".to_owned() })
+            .await
+            .expect("查询 agent");
+        core.dispatch(CoreCommand::AgentTaskStatus {
+            agent_id: "06CD91F6".to_owned(),
+            task_id: "task-1".to_owned(),
+        })
+        .await
+        .expect("查询任务");
+        core.dispatch(CoreCommand::LootList {
+            kind: "screenshot".to_owned(),
+            agent_id: "06CD91F6".to_owned(),
+            limit: 50,
+        })
+        .await
+        .expect("列出 loot");
+
+        let seen = core.take_seen();
+        assert_eq!(
+            seen,
+            vec![
+                CoreCommand::AgentExec {
+                    agent_id: "06CD91F6".to_owned(),
+                    command: "whoami".to_owned(),
+                    command_id: Some(2510),
+                    wait: true,
+                    timeout_secs: 60,
+                },
+                CoreCommand::AgentShow { agent_id: "06CD91F6".to_owned() },
+                CoreCommand::AgentTaskStatus {
+                    agent_id: "06CD91F6".to_owned(),
+                    task_id: "task-1".to_owned(),
+                },
+                CoreCommand::LootList {
+                    kind: "screenshot".to_owned(),
+                    agent_id: "06CD91F6".to_owned(),
+                    limit: 50,
+                },
+            ]
+        );
+    }
+
+    /// 应答 JSON 原样返回，供工具层按旧 REST `data` 形状解析。
+    #[tokio::test]
+    async fn dispatch_returns_reply_unchanged() {
+        let reply = json!({ "task_id": "task-1", "output": "root", "exit_code": 0 });
+        let core = ScriptedCore::new(reply.clone(), Vec::new());
+
+        let got = core
+            .dispatch(CoreCommand::AgentShow { agent_id: "06CD91F6".to_owned() })
+            .await
+            .expect("查询 agent");
+
+        assert_eq!(got, reply);
+    }
+
+    /// loot 走独立方法，返回原始字节，不做 base64 或 JSON 包装。
+    #[tokio::test]
+    async fn read_loot_returns_raw_bytes() {
+        let png_magic = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let core = ScriptedCore::new(json!({}), png_magic.clone());
+
+        let got = core.read_loot(42).await.expect("读取 loot");
+
+        assert_eq!(got, png_magic);
+        assert_eq!(core.take_loot_reads(), vec![42]);
+    }
+
+    /// 失败必须原样带出错误码和中文说明，不能被替换成通用错误。
+    #[tokio::test]
+    async fn failures_keep_code_and_message() {
+        let core = FailingCore;
+
+        let dispatch_error = core
+            .dispatch(CoreCommand::AgentShow { agent_id: "00000000".to_owned() })
+            .await
+            .expect_err("应失败");
+        assert_eq!(dispatch_error.code, "API_ERROR");
+        assert_eq!(dispatch_error.message, "核心拒绝执行");
+
+        let loot_error = core.read_loot(7).await.expect_err("应失败");
+        assert_eq!(loot_error.code, "NOT_FOUND");
+        assert_eq!(loot_error.message, "loot 不存在");
+    }
+
+    /// [`crate::ai::tools::ToolContext`] 需要按 trait object 持有通道，这里锁定 dyn 可用性。
+    #[tokio::test]
+    async fn dispatch_works_as_trait_object() {
+        let core = ScriptedCore::new(json!({ "ok": true }), b"raw".to_vec());
+        let channel: &dyn CoreDispatch = &core;
+
+        let reply = channel
+            .dispatch(CoreCommand::LootList {
+                kind: "screenshot".to_owned(),
+                agent_id: "06CD91F6".to_owned(),
+                limit: 1,
+            })
+            .await
+            .expect("执行命令");
+        let bytes = channel.read_loot(9).await.expect("读取 loot");
+
+        assert_eq!(reply, json!({ "ok": true }));
+        assert_eq!(bytes, b"raw");
+    }
+}

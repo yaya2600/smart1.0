@@ -10,6 +10,9 @@
 use serde_json::{Value, json};
 
 use super::types::{ToolDefinition, ToolError};
+
+/// 工具层与核心之间的单进程命令通道。
+pub mod runtime;
 /// 工具名：执行命令或抓屏。
 pub const TOOL_AGENT_EXEC: &str = "agent_exec";
 /// 工具名：上传或下载文件。
