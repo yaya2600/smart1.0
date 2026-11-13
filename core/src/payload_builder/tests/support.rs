@@ -7,7 +7,7 @@
 //! real compile pipeline was never exercised there.
 //!
 //! These helpers copy a native stub binary — compiled once by
-//! `teamserver/build.rs` into `PAYLOAD_BUILDER_STUB` — to whatever path a test
+//! `core/build.rs` into `PAYLOAD_BUILDER_STUB` — to whatever path a test
 //! wants, and write a sidecar file (`<path>.env`) next to it that tells the
 //! stub what to do. The stub reads its own sidecar on start-up, so:
 //!
@@ -137,7 +137,7 @@ impl StubBehaviour {
     }
 }
 
-/// The stub binary compiled by `teamserver/build.rs`.
+/// The stub binary compiled by `core/build.rs`.
 const STUB_BIN: &str = env!("PAYLOAD_BUILDER_STUB");
 
 /// Windows will not `CreateProcess` a file without a recognised extension, so

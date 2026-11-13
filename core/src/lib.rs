@@ -1,7 +1,7 @@
 //! SmartLink 业务核心 crate。
 //!
 //! 本 crate 从原 teamserver 抽出，不含任何 HTTP/REST/WebSocket 层。
-//! 业务逻辑（DB、agent 注册表、listener 管理、AI 运行时）直接被 master Tauri command 调用。
+//! 业务逻辑（DB、agent 注册表、listener 管理、payload 构建、AI 运行时）直接被 master Tauri command 调用。
 //!
 //! 分层约定：本 crate 只允许向下依赖 `common` / `ai-core`；禁止依赖 master 或 Tauri。
 
@@ -11,6 +11,7 @@
 pub mod database;
 pub mod events;
 pub mod logging;
+pub mod payload_builder;
 
 pub use database::{
     AgentRepository, Database, DbMasterKey, EcdhRepository, ListenerRepository, LootRepository,

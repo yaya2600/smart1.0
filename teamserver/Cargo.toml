@@ -25,6 +25,8 @@ opentelemetry = { version = "0.28", optional = true }
 opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"], optional = true }
 opentelemetry-otlp = { version = "0.28", default-features = false, features = ["grpc-tonic", "trace"], optional = true }
 ai-core = { path = "../ai-core" }
+# 过渡期：payload 构建已迁入 core，teamserver 仅转发（P3 删除 teamserver 后移除）。
+smartlink-core = { path = "../core" }
 red-cell-common = { path = "../common" }
 rustls = { version = "0.23", default-features = false }
 rustls-pki-types = { version = "1", features = ["std"] }

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "SmartLink 业务核心：DB、agent 注册表、listener 管理、AI 运行时。单进程内嵌于 master。"
+description = "SmartLink 业务核心：DB、agent 注册表、listener 管理、payload 构建、AI 运行时。单进程内嵌于 master。"
 
 [lints]
 workspace = true
@@ -22,16 +22,20 @@ getrandom = { version = "0.3", features = ["std"] }
 zeroize = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# payload 缓存指纹 / manifest 摘要（SHA-256）。
+sha2 = "0.10"
 # 唯一持久化层：SQLite + WAL + 迁移。
 sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio-rustls", "macros", "migrate"] }
+# payload 构建在临时目录里落盘源码树与产物，构建结束自动清理。
+tempfile = "3.20"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "macros"] }
-tokio = { version = "1.45", features = ["fs", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+# io-util：payload 构建要按行读子进程 stdout/stderr。
+tokio = { version = "1.45", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json", "registry"] }
 
-
 [dev-dependencies]
-tempfile = "3.20"
-
+# payload_builder 测试需要在进程级临时改写环境变量（构建环境探测），用完自动还原。
+temp-env = "0.3"

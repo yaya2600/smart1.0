@@ -29,13 +29,13 @@ use env::{
     clear_inherited_rust_agent_bake_env, pinned_cert_pem_for_rust_listener, rust_agent_env_vars,
 };
 
-pub(crate) use script::{build_script_filename, render_phantom_build_script};
+pub use script::{build_script_filename, render_phantom_build_script};
 
 /// 为 Rust Agent 构建生成完整环境变量集合（含 TLS 证书读取）。
 ///
 /// 对外只暴露这一个入口：证书路径的异步读取与纯函数式的环境变量拼装
 /// 必须成对调用，否则调用方容易漏掉证书，导致产物缺少证书固定。
-pub(crate) async fn rust_agent_build_env(
+pub async fn rust_agent_build_env(
     listener: &ListenerConfig,
     env_prefix: &str,
     demon: &DemonConfig,

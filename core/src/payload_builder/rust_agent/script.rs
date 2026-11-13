@@ -35,7 +35,7 @@ pub(crate) fn shell_single_quote(value: &str) -> String {
 /// * `env_vars` —— 已按编译顺序排好的 `PHANTOM_*` 环境变量。
 /// * `ecdh_enabled` —— false 时追加提示：legacy/非 HTTP 监听器没有 ECDH 公钥，
 ///   产物仍可回连，但缺少 ECDH 会话保护。
-pub(crate) fn render_phantom_build_script(
+pub fn render_phantom_build_script(
     listener_name: &str,
     env_vars: &[(String, String)],
     ecdh_enabled: bool,
@@ -100,7 +100,7 @@ pub(crate) fn render_phantom_build_script(
 ///
 /// 监听器名允许包含空格、斜杠等字符，直接拼进 `Content-Disposition`
 /// 会造成响应头注入或非法文件名，因此这里做白名单过滤。
-pub(crate) fn build_script_filename(listener_name: &str) -> String {
+pub fn build_script_filename(listener_name: &str) -> String {
     const MAX_NAME_CHARS: usize = 48;
     let mut safe: String = listener_name
         .chars()

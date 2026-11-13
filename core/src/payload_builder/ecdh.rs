@@ -13,7 +13,7 @@ use crate::database::Database;
 /// HTTP listeners do not support ECDH and return `None`.
 ///
 /// Logs a debug message on success and an error message on failure.
-pub(crate) async fn ecdh_pub_key_for_archon_build(
+pub async fn ecdh_pub_key_for_archon_build(
     agent_type: &str,
     listener_config: &ListenerConfig,
     listener_name: &str,
