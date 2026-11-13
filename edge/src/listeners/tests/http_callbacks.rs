@@ -1,11 +1,11 @@
 use super::*;
-use crate::Job;
 use axum::http::StatusCode;
 use red_cell_common::crypto::{
     ctr_blocks_for_len, decrypt_agent_data, decrypt_agent_data_at_offset,
 };
 use red_cell_common::demon::{DemonCommand, DemonMessage};
 use red_cell_common::operator::OperatorMessage;
+use smartlink_core::Job;
 
 #[tokio::test]
 async fn http_listener_serializes_all_queued_jobs_for_get_job()

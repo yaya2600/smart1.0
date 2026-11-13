@@ -11,10 +11,10 @@ use red_cell_common::demon::{
 use tokio::time::{Instant, timeout};
 use tracing::{debug, warn};
 
-use crate::database::EcdhRepository;
 use crate::listeners::{
     DEMON_INIT_WINDOW_DURATION, DemonInitRateLimiter, MAX_DEMON_INIT_ATTEMPTS_PER_IP,
 };
+use smartlink_core::database::EcdhRepository;
 
 pub(crate) const MINIMUM_DEMON_CALLBACK_BYTES: usize = DemonHeader::SERIALIZED_LEN + 8;
 
@@ -25,7 +25,7 @@ pub(crate) const MINIMUM_DEMON_CALLBACK_BYTES: usize = DemonHeader::SERIALIZED_L
 /// Archon frame length (`4 + size` with `size` from the first four bytes) is
 /// used as a streaming cap whenever it is at least this many bytes, so garbage
 /// that claims a short frame cannot drive buffering up to the global agent
-/// message cap (`crate::MAX_AGENT_MESSAGE_LEN`).
+/// message cap (`smartlink_core::MAX_AGENT_MESSAGE_LEN`).
 pub(crate) const NONLEGACY_PRECHECK_HEADER_LEN: usize = ArchonHeader::SERIALIZED_LEN; // 12
 
 /// Pre-auth buffer ceiling for unauthenticated non-legacy (ECDH-shaped) traffic.
@@ -68,14 +68,15 @@ const BODY_TRANSFER_TIMEOUT_FLOOR: Duration = Duration::from_secs(120);
 
 /// 整包期限上限：单个请求最多占用读协程 30 分钟。
 ///
-/// 必须小于 [`crate::agents::TRANSFER_LEASE_MAX_AGE`]，否则正常大包读到末尾时
+/// 必须小于 [`smartlink_core::agents::TRANSFER_LEASE_MAX_AGE`]，否则正常大包读到末尾时
 /// 租约已被判定过期，活性巡检可能在中途清掉会话。
 const BODY_TRANSFER_TIMEOUT_CEILING: Duration = Duration::from_secs(30 * 60);
 
 // 编译期保证：整包读取期限必须短于租约最长有效期，否则正常大包读到一半就会
 // 被巡检判定为过期，反而清掉仍在使用的会话。
 const _: () = assert!(
-    BODY_TRANSFER_TIMEOUT_CEILING.as_secs() < crate::agents::TRANSFER_LEASE_MAX_AGE.as_secs()
+    BODY_TRANSFER_TIMEOUT_CEILING.as_secs()
+        < smartlink_core::agents::TRANSFER_LEASE_MAX_AGE.as_secs()
 );
 
 /// 按最大可能包体估算整包读取期限：包越大允许越久，但始终落在上下限之间。
@@ -124,7 +125,7 @@ pub(crate) struct CollectedBody {
     /// 完整请求体。
     pub(crate) bytes: Bytes,
     /// 已知 ECDH 会话的大包传输租约；调用方必须持有到请求处理结束。
-    pub(crate) transfer_lease: Option<crate::agents::TransferLease>,
+    pub(crate) transfer_lease: Option<smartlink_core::agents::TransferLease>,
 }
 
 #[cfg(test)]
@@ -146,7 +147,7 @@ pub(crate) async fn collect_body_with_magic_precheck_and_lease(
     max_len: usize,
     legacy_mode: bool,
     ecdh_db: Option<&EcdhRepository>,
-    registry: &crate::AgentRegistry,
+    registry: &smartlink_core::AgentRegistry,
 ) -> Option<CollectedBody> {
     collect_body_inner(body, max_len, legacy_mode, ecdh_db, Some(registry)).await
 }
@@ -156,7 +157,7 @@ async fn collect_body_inner(
     max_len: usize,
     legacy_mode: bool,
     ecdh_db: Option<&EcdhRepository>,
-    registry: Option<&crate::AgentRegistry>,
+    registry: Option<&smartlink_core::AgentRegistry>,
 ) -> Option<CollectedBody> {
     collect_body_with_limits(
         body,
@@ -178,7 +179,7 @@ async fn collect_body_with_limits(
     max_len: usize,
     legacy_mode: bool,
     ecdh_db: Option<&EcdhRepository>,
-    registry: Option<&crate::AgentRegistry>,
+    registry: Option<&smartlink_core::AgentRegistry>,
     idle_timeout: Duration,
     total_timeout: Duration,
 ) -> Option<CollectedBody> {
@@ -192,7 +193,7 @@ async fn collect_body_with_limits(
     let mut magic_checked = false;
     let mut effective_max = max_len;
     // 已知 ECDH 会话的大包传输租约；函数返回后由调用方继续持有。
-    let mut transfer_lease: Option<crate::agents::TransferLease> = None;
+    let mut transfer_lease: Option<smartlink_core::agents::TransferLease> = None;
 
     // 整包期限从开始读取计时：空闲超时只拦“完全没数据”，慢速滴灌要靠它兜底。
     let deadline = Instant::now() + total_timeout;
@@ -462,8 +463,8 @@ mod tests {
     use red_cell_common::demon::{ArchonEnvelope, DemonCommand, DemonEnvelope};
 
     use super::*;
-    use crate::MAX_AGENT_MESSAGE_LEN;
     use crate::listeners::{DemonInitRateLimiter, MAX_DEMON_INIT_ATTEMPTS_PER_IP};
+    use smartlink_core::MAX_AGENT_MESSAGE_LEN;
 
     /// Build a minimal DEMON_INIT payload (command_id + request_id + 1 extra byte).
     fn demon_init_payload() -> Vec<u8> {
@@ -846,8 +847,8 @@ mod tests {
     /// when an `EcdhRepository` is provided and the session exists in the DB.
     #[tokio::test]
     async fn large_ecdh_session_body_passes_precheck_when_session_exists() {
-        use crate::Database;
         use red_cell_common::crypto::ecdh::ConnectionId;
+        use smartlink_core::Database;
 
         let db = Database::connect_in_memory().await.expect("in-memory db");
         let ecdh_repo = db.ecdh();
@@ -882,8 +883,9 @@ mod tests {
     /// 已知 ECDH 会话的大包在预检阶段必须申请活性租约，覆盖整个上传窗口。
     #[tokio::test]
     async fn large_ecdh_session_body_acquires_transfer_lease() {
-        use crate::{AgentRegistry, Database};
         use red_cell_common::crypto::ecdh::ConnectionId;
+        use smartlink_core::AgentRegistry;
+        use smartlink_core::Database;
 
         let db = Database::connect_in_memory().await.expect("in-memory db");
         let ecdh_repo = db.ecdh();
@@ -918,7 +920,7 @@ mod tests {
     /// rejected at the pre-auth 4 MiB cap even when an EcdhRepository is provided.
     #[tokio::test]
     async fn large_ecdh_body_rejected_when_session_unknown() {
-        use crate::Database;
+        use smartlink_core::Database;
 
         let db = Database::connect_in_memory().await.expect("in-memory db");
         let ecdh_repo = db.ecdh();
@@ -948,8 +950,8 @@ mod tests {
     /// screenshot with a valid session connection_id passes the precheck.
     #[tokio::test]
     async fn screenshot_sized_ecdh_session_body_passes_precheck() {
-        use crate::Database;
         use red_cell_common::crypto::ecdh::ConnectionId;
+        use smartlink_core::Database;
 
         let db = Database::connect_in_memory().await.expect("in-memory db");
         let ecdh_repo = db.ecdh();

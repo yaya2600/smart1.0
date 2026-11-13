@@ -1201,7 +1201,7 @@ async fn listener_manager_with_max_concurrent_downloads_per_agent_stores_limit()
 /// least the per-download cap) on the embedded `DownloadTracker`.
 #[tokio::test]
 async fn listener_manager_with_max_aggregate_download_bytes_stores_limit() {
-    use crate::DEFAULT_MAX_DOWNLOAD_BYTES;
+    use smartlink_core::DEFAULT_MAX_DOWNLOAD_BYTES;
     let mgr = manager().await.expect("manager must build");
 
     // A cap well above the per-download limit must be stored as-is.
@@ -1218,7 +1218,7 @@ async fn listener_manager_with_max_aggregate_download_bytes_stores_limit() {
 /// each dispatcher created when a listener is spawned.
 #[tokio::test]
 async fn listener_manager_with_max_pivot_chain_depth_stores_depth() {
-    use crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
+    use smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
     let mgr = manager().await.expect("manager must build");
     assert_eq!(
         mgr.max_pivot_chain_depth, DEFAULT_MAX_PIVOT_CHAIN_DEPTH,

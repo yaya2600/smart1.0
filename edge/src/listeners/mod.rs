@@ -53,7 +53,7 @@ pub(crate) use config::profile_listener_configs;
 pub(crate) use manager::spawn_managed_listener_task;
 
 #[cfg(test)]
-use crate::ListenerStatus;
+use smartlink_core::database::ListenerStatus;
 
 #[cfg(test)]
 pub(crate) use events::operator_protocol_name;
@@ -69,4 +69,4 @@ pub(crate) use rate_limiters::{
 };
 
 #[cfg(test)]
-use crate::MAX_AGENT_MESSAGE_LEN;
+use smartlink_core::MAX_AGENT_MESSAGE_LEN;

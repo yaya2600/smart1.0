@@ -5,11 +5,11 @@ use red_cell_common::crypto::ecdh::{ECDH_REG_MIN_LEN, ListenerKeypair, build_reg
 use red_cell_common::demon::{ArchonEnvelope, DemonCommand};
 use sqlx::Row;
 
-use crate::AgentRegistry;
-use crate::database::{Database, DbMasterKey, EcdhRepository};
-use crate::dispatch::CommandDispatcher;
-use crate::events::EventBus;
 use crate::listeners::{MAX_DEMON_INIT_ATTEMPTS_PER_IP, MAX_ECDH_REGISTRATIONS_PER_IP};
+use smartlink_core::AgentRegistry;
+use smartlink_core::database::{Database, DbMasterKey, EcdhRepository};
+use smartlink_core::dispatch::CommandDispatcher;
+use smartlink_core::events::EventBus;
 
 use super::classify::{allow_ecdh_registration_for_ip, process_ecdh_packet};
 use super::parse::parse_seq_num_prefix;
@@ -475,7 +475,7 @@ fn build_ecdh_init_metadata(agent_id: u32, ext_flags: u32) -> Vec<u8> {
 /// the correct state.
 #[tokio::test]
 async fn ecdh_registration_persists_seq_protected_flag() {
-    use crate::demon::{INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED};
+    use smartlink_core::demon::{INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED};
 
     let (db, registry, events, _dispatcher, keypair, _limiter) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xFEED_BEEF;
@@ -522,7 +522,7 @@ async fn ecdh_registration_persists_seq_protected_flag() {
 /// `INIT_EXT_SEQ_PROTECTED` must leave `seq_protected = false`.
 #[tokio::test]
 async fn ecdh_registration_without_seq_protected_flag_defaults_false() {
-    use crate::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, keypair, _limiter) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0FF_EE01;
@@ -578,7 +578,7 @@ async fn count_ecdh_sessions_for_agent(db: &Database, agent_id: u32) -> i64 {
 /// 3. 注册表中仍然只有这一条 agent 记录。
 #[tokio::test]
 async fn duplicate_registration_updates_agent_and_prunes_old_session() {
-    use crate::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_0001;
@@ -648,8 +648,8 @@ async fn duplicate_registration_updates_agent_and_prunes_old_session() {
 /// would record a different fingerprint and allow the replay through).
 #[tokio::test]
 async fn reg_replay_within_window_rejected() {
-    use crate::demon::INIT_EXT_MONOTONIC_CTR;
     use metrics_exporter_prometheus::PrometheusBuilder;
+    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, dispatcher, keypair, limiter) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_CAFE;
@@ -787,7 +787,7 @@ async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
 /// `process_ecdh_registration` helper.
 #[tokio::test]
 async fn successful_registration_commits_agent_and_session() {
-    use crate::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_0002;
@@ -827,7 +827,7 @@ async fn successful_registration_commits_agent_and_session() {
 /// an extra registry lookup.
 #[tokio::test]
 async fn ecdh_registration_response_carries_agent_id_and_session_key() {
-    use crate::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0_DE_00_01;
@@ -868,8 +868,8 @@ async fn ecdh_handled_path_writes_corpus_files() {
     use red_cell_common::corpus::{CorpusAgentType, CorpusPacketDir, CorpusSessionKeys};
     use tempfile::TempDir;
 
-    use crate::corpus_capture::{CorpusCapture, bytes_to_hex};
-    use crate::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::corpus_capture::{CorpusCapture, bytes_to_hex};
+    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, _keypair, _limiter) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0_DE_00_02;
@@ -1126,8 +1126,8 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
     use red_cell_common::crypto::ecdh::{open_session_response, seal_session_packet};
     use red_cell_common::demon::DemonMessage;
 
-    use crate::Job;
-    use crate::SocketRelayManager;
+    use smartlink_core::Job;
+    use smartlink_core::SocketRelayManager;
 
     let (db, repo) = test_ecdh_db().await;
     let conn_id = red_cell_common::crypto::ecdh::ConnectionId::generate().expect("conn_id");

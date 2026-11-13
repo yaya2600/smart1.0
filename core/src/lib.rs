@@ -43,6 +43,16 @@ pub use sockets::SocketRelayManager;
 /// 下载 tracker 以它为默认上限；超过即拒绝继续写入，避免磁盘被写满。
 pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
+/// 单条 agent↔teamserver 消息的字节上限：100 MiB。
+///
+/// 同时作用于两处：
+/// - HTTP listener 的请求体上限（agent → teamserver）；
+/// - 操作台 WebSocket 的分块上限（teamserver → operator）。
+///
+/// 取值理由：Demon 风格截图是不压缩的 24 位 BMP，宽屏多显示器虚拟桌面下单张
+/// 就可能超过 50 MiB；此前的 30 MiB 上限会在派发前丢掉合法截图回调，操作员
+/// 因此看不到对应的 loot 记录。
+pub const MAX_AGENT_MESSAGE_LEN: usize = 100 * 1024 * 1024;
 /// 单次 GET_JOB 最多派发的 job 数。
 ///
 /// 大文件上传会在队列里留下成百上千个 MemFile 分块。若沿用「一次 drain 全部」

@@ -6,7 +6,7 @@ use red_cell_common::operator::{
     OperatorMessage,
 };
 
-use crate::ListenerStatus;
+use smartlink_core::database::ListenerStatus;
 
 use super::{ListenerManagerError, ListenerSummary};
 

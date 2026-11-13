@@ -1,6 +1,6 @@
 //! Shared sliding-window rate-limiter primitives.
 //!
-//! Both [`crate::listeners`] and [`crate::websocket`] maintain per-IP attempt
+//! Both [`crate::listeners`] and the operator WebSocket layer maintain per-IP attempt
 //! windows that share identical eviction and expiry logic.  This module
 //! centralises those operations so a fix or policy change applies uniformly
 //! to all callers.

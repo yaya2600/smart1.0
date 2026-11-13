@@ -20,7 +20,6 @@ pub mod listeners;
 pub mod metrics;
 pub mod normalize;
 pub mod payload_builder;
-pub(crate) mod rate_limiter;
 pub mod rbac;
 pub mod screen_udp;
 mod session_ws;
@@ -52,17 +51,8 @@ pub use demon::{
 /// 单次 agent 下载上限（定义已搬到 core，保留同名出口供 teamserver 内部引用）。
 pub use smartlink_core::DEFAULT_MAX_DOWNLOAD_BYTES;
 
-/// Maximum bytes for a single agent↔teamserver message in either direction.
-///
-/// Applied as:
-/// - the HTTP body limit in [`listeners`] (agent → teamserver)
-/// - the WebSocket chunk size in [`websocket`] (teamserver → operator console)
-///
-/// Set large enough for Demon-style **uncompressed 24-bit BMP screenshots** on
-/// wide multi-monitor virtual desktops (payloads can exceed 50 MiB). The former
-/// 30 MiB cap caused valid screenshot callbacks to be rejected before dispatch,
-/// so operators never saw matching loot rows.
-pub const MAX_AGENT_MESSAGE_LEN: usize = 100 * 1024 * 1024; // 100 MiB
+/// 单条 agent↔teamserver 消息的字节上限（定义已搬到 core，保留同名出口供 teamserver 内部引用）。
+pub use smartlink_core::MAX_AGENT_MESSAGE_LEN;
 
 /// 单个 MemFile 上传分块大小：4 MiB。
 ///

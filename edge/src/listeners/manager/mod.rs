@@ -30,11 +30,18 @@ use super::rate_limiters::{
     UnknownCallbackProbeWarningLimiter,
 };
 use super::summary::ListenerSummary;
-use crate::{
-    AgentRegistry, DEFAULT_MAX_DOWNLOAD_BYTES, Database, DemonInitSecretConfig, ListenerRepository,
-    ListenerStatus, ShutdownController, SocketRelayManager, TeamserverError,
-    dispatch::DownloadTracker, events::EventBus, json_error_response,
-};
+use crate::api_error::json_error_response;
+use smartlink_core::AgentRegistry;
+use smartlink_core::DEFAULT_MAX_DOWNLOAD_BYTES;
+use smartlink_core::Database;
+use smartlink_core::DemonInitSecretConfig;
+use smartlink_core::ListenerRepository;
+use smartlink_core::ShutdownController;
+use smartlink_core::SocketRelayManager;
+use smartlink_core::TeamserverError;
+use smartlink_core::database::ListenerStatus;
+use smartlink_core::dispatch::DownloadTracker;
+use smartlink_core::events::EventBus;
 
 mod lifecycle;
 #[cfg(test)]
@@ -145,7 +152,7 @@ pub struct ListenerManager {
     /// Maximum pivot-chain dispatch nesting depth passed to all dispatchers.
     ///
     /// Sourced from `TeamserverConfig.max_pivot_chain_depth`; defaults to
-    /// [`crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH`] when absent.
+    /// [`smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH`] when absent.
     pub(super) max_pivot_chain_depth: usize,
     /// Root corpus directory for packet capture.
     ///
@@ -221,7 +228,7 @@ impl ListenerManager {
             watcher_handles: Arc::new(RwLock::new(HashMap::new())),
             demon_init_secrets: None,
             demon_allow_legacy_ctr: false,
-            max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
+            max_pivot_chain_depth: smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
             corpus_dir: None,
         }
     }

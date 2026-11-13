@@ -16,7 +16,8 @@ use super::config::{
     EXTRA_WORKING_HOURS, insert_optional_extra_string,
 };
 use super::events::{operator_protocol_name, operator_status};
-use crate::{PersistedListener, PersistedListenerState};
+use smartlink_core::database::PersistedListener;
+use smartlink_core::database::PersistedListenerState;
 
 /// Runtime state for a configured listener.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

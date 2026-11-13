@@ -6,11 +6,13 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
-use crate::AgentRegistry;
-use crate::database::ecdh::EcdhRepository;
-use crate::events::broadcast_teamserver_line;
 use crate::listeners::ListenerManagerError;
-use crate::{CommandDispatcher, DemonCallbackPackage, EventBus};
+use smartlink_core::AgentRegistry;
+use smartlink_core::DemonCallbackPackage;
+use smartlink_core::EventBus;
+use smartlink_core::database::ecdh::EcdhRepository;
+use smartlink_core::dispatch::CommandDispatcher;
+use smartlink_core::events::broadcast_teamserver_line;
 
 use super::parse::{parse_ecdh_session_payload, parse_seq_num_prefix};
 use super::types::EcdhResponse;
@@ -172,9 +174,9 @@ pub(crate) async fn process_ecdh_session(
     // 早期实现固定用小端，Archon 的 FS_UPLOAD 等命令因此解析失败
     //（实测报 unknown DemonFilesystemCommand value: 50331648 = 0x03000000）。
     let endian = if registry.payload_is_big_endian(agent_id).await {
-        crate::dispatch::PayloadEndian::Be
+        smartlink_core::dispatch::PayloadEndian::Be
     } else {
-        crate::dispatch::PayloadEndian::Le
+        smartlink_core::dispatch::PayloadEndian::Le
     };
     let response_bytes = match dispatcher.dispatch_packages(agent_id, &packages, endian).await {
         Ok(bytes) => bytes,

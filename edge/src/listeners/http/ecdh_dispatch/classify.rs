@@ -14,7 +14,10 @@ use crate::listeners::{
     ECDH_REGISTRATION_WINDOW_DURATION, EcdhRegistrationRateLimiter, ListenerManagerError,
     MAX_ECDH_REGISTRATIONS_PER_IP,
 };
-use crate::{AgentRegistry, CommandDispatcher, Database, events::EventBus};
+use smartlink_core::AgentRegistry;
+use smartlink_core::Database;
+use smartlink_core::dispatch::CommandDispatcher;
+use smartlink_core::events::EventBus;
 
 use super::registration::process_ecdh_registration;
 use super::session::{EcdhSessionContext, process_ecdh_session};

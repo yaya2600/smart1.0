@@ -72,10 +72,7 @@ fn loads_profile_from_file() {
 #[test]
 fn loads_all_embedded_profile_fixtures_from_disk() {
     let temp_dir = tempfile::TempDir::new().expect("temporary directory should be created");
-    let fixtures = [
-        ("havoc.yaotl", HAVOC_PROFILE),
-        ("http.yaotl", HTTP_PROFILE),
-    ];
+    let fixtures = [("havoc.yaotl", HAVOC_PROFILE), ("http.yaotl", HTTP_PROFILE)];
 
     for (name, fixture) in fixtures {
         let path = temp_dir.path().join(name);
