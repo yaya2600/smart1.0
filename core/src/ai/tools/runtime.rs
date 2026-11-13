@@ -71,6 +71,22 @@ pub enum CoreCommand {
         /// 单页条数上限。
         limit: u32,
     },
+    /// 向 agent 上传文件。
+    AgentUpload {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// agent 侧的目标路径。
+        remote_path: String,
+        /// 文件内容的 base64 编码；wire 协议本就按 base64 传输，这里保持原样。
+        content_base64: String,
+    },
+    /// 从 agent 下载文件。
+    AgentDownload {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// agent 侧的源路径。
+        remote_path: String,
+    },
 }
 
 /// 核心命令通道。
