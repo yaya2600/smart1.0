@@ -4,6 +4,7 @@
 //! provider 客户端、run 状态机、会话与 run 持久化、停止原因与工具结果类型。
 //! 工具执行层后续按 `CoreCommand` 直调核心，不再过任何内部 REST/WebSocket 通道。
 
+pub mod agent_loop;
 pub mod chat_store;
 pub mod confirm;
 pub mod context_bridge;
@@ -12,6 +13,7 @@ pub mod knowledge;
 pub mod memory;
 pub mod provider;
 pub mod results;
+pub mod run;
 pub mod run_store;
 pub mod skill;
 pub mod state_machine;
