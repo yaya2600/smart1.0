@@ -7,7 +7,9 @@ use tracing::warn;
 use red_cell_common::config::Profile;
 use time::OffsetDateTime;
 
-use crate::{AgentRegistry, EventBus, SocketRelayManager};
+use crate::agents::AgentRegistry;
+use crate::events::EventBus;
+use crate::sockets::SocketRelayManager;
 
 use super::config::AgentLivenessConfig;
 use super::sweep::sweep_dead_agents_at;

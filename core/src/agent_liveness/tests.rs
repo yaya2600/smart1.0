@@ -9,7 +9,10 @@ use zeroize::Zeroizing;
 use super::config::AgentLivenessConfig;
 use super::monitor::{AgentLivenessMonitor, spawn_agent_liveness_monitor};
 use super::sweep::{collect_stale_agents, mark_stale_agent_if_unchanged, sweep_dead_agents_at};
-use crate::{AgentRegistry, Database, EventBus, SocketRelayManager, TeamserverError};
+use crate::agents::AgentRegistry;
+use crate::database::{Database, TeamserverError};
+use crate::events::EventBus;
+use crate::sockets::SocketRelayManager;
 
 fn sample_agent(agent_id: u32) -> red_cell_common::AgentRecord {
     red_cell_common::AgentRecord {

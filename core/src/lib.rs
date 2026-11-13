@@ -8,6 +8,8 @@
 // 测试允许 unwrap 断言；生产代码仍由 workspace lint 禁止。
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+pub mod agent_events;
+pub mod agent_liveness;
 pub mod agents;
 pub mod corpus_capture;
 pub mod database;

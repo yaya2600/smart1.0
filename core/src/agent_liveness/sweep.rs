@@ -4,9 +4,11 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
-use crate::{
-    AgentRegistry, EventBus, SocketRelayManager, TeamserverError, agent_events::agent_mark_event,
-};
+use crate::agent_events::agent_mark_event;
+use crate::agents::AgentRegistry;
+use crate::database::TeamserverError;
+use crate::events::EventBus;
+use crate::sockets::SocketRelayManager;
 
 use super::config::{AgentLivenessConfig, StaleAgent};
 
