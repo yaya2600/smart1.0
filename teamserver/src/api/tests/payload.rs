@@ -3,7 +3,6 @@ use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use tower::ServiceExt;
 
-
 use crate::Database;
 use crate::api::payload::{
     cli_format_to_havoc, normalize_agent_type, validate_agent_format_combination,
@@ -41,12 +40,7 @@ async fn list_payloads_returns_empty_initially() {
     let app = test_router().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/payloads")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/payloads").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -76,16 +70,10 @@ async fn list_payloads_returns_completed_builds() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _) = test_router_from_database(database)
-    .await;
+    let (app, _) = test_router_from_database(database).await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/payloads")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/payloads").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -121,16 +109,10 @@ async fn list_payloads_excludes_pending_builds() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _) = test_router_from_database(database)
-    .await;
+    let (app, _) = test_router_from_database(database).await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/payloads")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/payloads").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -269,8 +251,7 @@ async fn get_payload_job_returns_status_for_pending_job() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _) = test_router_from_database(database)
-    .await;
+    let (app, _) = test_router_from_database(database).await;
 
     let response = app
         .oneshot(
@@ -310,15 +291,11 @@ async fn get_payload_job_returns_payload_id_for_done_job() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _) = test_router_from_database(database)
-    .await;
+    let (app, _) = test_router_from_database(database).await;
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/payloads/jobs/job-done")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/payloads/jobs/job-done").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -352,15 +329,11 @@ async fn get_payload_job_returns_error_for_failed_job() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _) = test_router_from_database(database)
-    .await;
+    let (app, _) = test_router_from_database(database).await;
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/payloads/jobs/job-err")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/payloads/jobs/job-err").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -395,8 +368,7 @@ async fn download_payload_returns_artifact_bytes() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _) = test_router_from_database(database)
-    .await;
+    let (app, _) = test_router_from_database(database).await;
 
     let response = app
         .oneshot(
@@ -447,8 +419,7 @@ async fn download_payload_returns_not_found_for_pending_build() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _) = test_router_from_database(database)
-    .await;
+    let (app, _) = test_router_from_database(database).await;
 
     let response = app
         .oneshot(
@@ -505,8 +476,7 @@ async fn download_payload_returns_gone_for_stale_build() {
     };
     database.payload_builds().create(&record).await.expect("create");
 
-    let (app, _) = test_router_from_database(database)
-    .await;
+    let (app, _) = test_router_from_database(database).await;
 
     let response = app
         .oneshot(
@@ -546,8 +516,7 @@ async fn update_listener_invalidates_done_payload_builds() {
     };
     database.payload_builds().create(&done_record).await.expect("create build record");
 
-    let (app, _) = test_router_from_database(database.clone())
-    .await;
+    let (app, _) = test_router_from_database(database.clone()).await;
 
     // Create the listener first so the update endpoint has something to mutate.
     let _ = app
@@ -603,8 +572,7 @@ async fn identical_listener_put_preserves_done_payload_builds() {
     };
     database.payload_builds().create(&done_record).await.expect("create build record");
 
-    let (app, _) = test_router_from_database(database.clone())
-    .await;
+    let (app, _) = test_router_from_database(database.clone()).await;
 
     // 同一份 JSON 先 POST 建监听器、再原样 PUT，才能保证两次配置逐字段一致。
     // 若分别调用 http_listener_json_auto 会各取一个随机空闲端口，PUT 必然判定为变更。
@@ -750,8 +718,7 @@ async fn payload_build_accepts_all_valid_agent_types() {
     // The listener doesn't exist so we expect 404 (listener_not_found), not a
     // 400 agent-validation error.  That proves the agent value passed validation.
     for agent in &["demon", "archon", "phantom", "specter"] {
-        let app =
-            test_router().await;
+        let app = test_router().await;
         let body =
             serde_json::json!({"listener":"nonexistent","arch":"x64","format":"exe","agent": agent})
                 .to_string();
@@ -785,8 +752,7 @@ async fn payload_build_rejects_unsupported_agent_format_combination() {
     for (agent, format) in
         &[("phantom", "dll"), ("phantom", "bin"), ("specter", "dll"), ("specter", "bin")]
     {
-        let app =
-            test_router().await;
+        let app = test_router().await;
         let body =
             serde_json::json!({"listener":"nonexistent","arch":"x64","format": format,"agent": agent})
                 .to_string();
@@ -848,8 +814,7 @@ async fn payload_build_agent_type_reaches_job_record() {
     for (agent_in, agent_out) in
         &[("demon", "Demon"), ("archon", "Archon"), ("phantom", "Phantom"), ("specter", "Specter")]
     {
-        let app =
-            test_router().await;
+        let app = test_router().await;
 
         // First create a listener so the build request passes the listener-lookup
         // check and a job record is actually created.
@@ -1159,8 +1124,7 @@ fn done_payload_record(id: &str) -> crate::PayloadBuildRecord {
 async fn delete_payload_removes_record_and_disappears_from_list() {
     let database = Database::connect_in_memory().await.expect("database");
     database.payload_builds().create(&done_payload_record("delete-me")).await.expect("create");
-    let (app, _) = test_router_from_database(database.clone())
-    .await;
+    let (app, _) = test_router_from_database(database.clone()).await;
 
     let response = app
         .clone()
@@ -1181,12 +1145,7 @@ async fn delete_payload_removes_record_and_disappears_from_list() {
     );
 
     let list_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/payloads")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/payloads").body(Body::empty()).expect("request"))
         .await
         .expect("response");
     assert_eq!(list_response.status(), StatusCode::OK);
@@ -1220,10 +1179,7 @@ async fn payload_capabilities_reports_host_build_support() {
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/payloads/capabilities")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/payloads/capabilities").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -1311,12 +1267,7 @@ async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
     // 列表里应出现导入记录，并带有可识别的 Phantom / ELF 元数据。
     let list_response = app
         .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/payloads")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/payloads").body(Body::empty()).expect("request"))
         .await
         .expect("response");
     assert_eq!(list_response.status(), StatusCode::OK);
@@ -1362,12 +1313,7 @@ async fn import_payload_stores_downloads_and_deletes_phantom_elf() {
     assert_eq!(delete_response.status(), StatusCode::NO_CONTENT);
 
     let list_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/payloads")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/payloads").body(Body::empty()).expect("request"))
         .await
         .expect("response");
     let list = read_json(list_response).await;

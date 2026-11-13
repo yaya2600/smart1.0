@@ -42,10 +42,7 @@ async fn create_http_listener_preserves_doh_fields_on_get() {
     let response = app
         .clone()
         .oneshot(
-            Request::builder()
-                .uri("/listeners/doh-http")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/listeners/doh-http").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -83,10 +80,8 @@ async fn create_listener_rejects_duplicate_name() {
 async fn create_listener_rejects_empty_name() {
     let app = test_router().await;
 
-    let response = app
-        .oneshot(create_listener_request(&http_listener_json_auto("")))
-        .await
-        .expect("response");
+    let response =
+        app.oneshot(create_listener_request(&http_listener_json_auto(""))).await.expect("response");
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = read_json(response).await;
@@ -107,12 +102,7 @@ async fn get_listener_returns_summary_for_existing_listener() {
     assert_eq!(create_response.status(), StatusCode::CREATED);
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/listeners/pivot")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/listeners/pivot").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -129,10 +119,7 @@ async fn get_listener_returns_not_found_for_missing_listener() {
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/listeners/nonexistent")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/listeners/nonexistent").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -247,12 +234,7 @@ async fn delete_listener_removes_persisted_entry() {
     assert_eq!(delete_response.status(), StatusCode::NO_CONTENT);
 
     let get_response = app
-        .oneshot(
-            Request::builder()
-                .uri("/listeners/pivot")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/listeners/pivot").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -603,12 +585,7 @@ async fn list_listeners_returns_empty_array_initially() {
     let app = test_router().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/listeners")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/listeners").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -636,12 +613,7 @@ async fn list_listeners_returns_created_listeners() {
     assert_eq!(create_response.status(), StatusCode::CREATED);
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/listeners")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/listeners").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -676,10 +648,7 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
     let response = app
         .clone()
         .oneshot(
-            Request::builder()
-                .uri("/listeners/roundtrip")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/listeners/roundtrip").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -690,12 +659,7 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
     // 3. List
     let response = app
         .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/listeners")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/listeners").body(Body::empty()).expect("request"))
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::OK);
@@ -771,10 +735,7 @@ async fn listener_rest_api_round_trip_create_get_list_update_start_stop_delete()
     // Verify deletion
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/listeners/roundtrip")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/listeners/roundtrip").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");

@@ -1,6 +1,9 @@
 //! Shared test harness and payload builders for assembly dispatch tests.
 
-use red_cell::{AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, OperatorConnectionManager, PayloadBuilderService, SocketRelayManager, TeamserverState, build_router};
+use red_cell::{
+    AgentRegistry, ApiRuntime, Database, EventBus, ListenerManager, OperatorConnectionManager,
+    PayloadBuilderService, SocketRelayManager, TeamserverState, build_router,
+};
 use red_cell_common::config::Profile;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, ctr_blocks_for_len};
 use tokio::net::TcpListener;

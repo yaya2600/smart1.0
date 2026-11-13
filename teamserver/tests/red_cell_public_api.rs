@@ -150,8 +150,9 @@ async fn websocket_snapshot_reports_local_operator_via_build_router() {
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
 
     // 单机单用户：连接建立后无需登录，首帧即操作员快照。
-    let operators =
-        common::read_operator_snapshot(&mut socket).await.expect("should receive operator snapshot");
+    let operators = common::read_operator_snapshot(&mut socket)
+        .await
+        .expect("should receive operator snapshot");
     assert_eq!(operators.len(), 1, "single-user server should expose exactly one operator");
     assert_eq!(operators[0].username, "local");
 }

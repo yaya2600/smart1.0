@@ -10,8 +10,7 @@ use super::helpers::*;
 
 #[tokio::test]
 async fn jobs_endpoint_lists_queued_jobs_with_filters() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.insert(sample_agent(0xABCD_EF01)).await.expect("agent should insert");
 
@@ -64,8 +63,7 @@ async fn jobs_endpoint_lists_queued_jobs_with_filters() {
 
 #[tokio::test]
 async fn get_job_returns_specific_queued_job() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     let response = app
@@ -85,12 +83,7 @@ async fn get_job_returns_specific_queued_job() {
     assert_eq!(response.status(), StatusCode::ACCEPTED);
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/jobs/DEADBEEF/2A")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/jobs/DEADBEEF/2A").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -117,19 +110,13 @@ fn sample_job(command: u32, request_id: u32, operator: &str) -> Job {
 
 #[tokio::test]
 async fn list_jobs_returns_enqueued_jobs() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(10, 0x100, "Neo")).await.expect("enqueue");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(20, 0x200, "Neo")).await.expect("enqueue");
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/jobs")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/jobs").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -151,18 +138,12 @@ async fn list_jobs_returns_enqueued_jobs() {
 
 #[tokio::test]
 async fn get_job_returns_specific_enqueued_job() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(42, 0xABC, "Neo")).await.expect("enqueue");
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/jobs/DEADBEEF/ABC")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/jobs/DEADBEEF/ABC").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -178,17 +159,11 @@ async fn get_job_returns_specific_enqueued_job() {
 
 #[tokio::test]
 async fn get_job_returns_not_found_for_unknown_job() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/jobs/DEADBEEF/999")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/jobs/DEADBEEF/999").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -199,8 +174,7 @@ async fn get_job_returns_not_found_for_unknown_job() {
 
 #[tokio::test]
 async fn list_jobs_returns_empty_after_dequeue() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(10, 0x100, "Neo")).await.expect("enqueue");
 
@@ -209,12 +183,7 @@ async fn list_jobs_returns_empty_after_dequeue() {
     assert_eq!(drained.len(), 1);
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/jobs")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/jobs").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -226,8 +195,7 @@ async fn list_jobs_returns_empty_after_dequeue() {
 
 #[tokio::test]
 async fn list_jobs_filters_by_agent_id() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("insert agent 1");
     registry.insert(sample_agent(0xABCD_EF01)).await.expect("insert agent 2");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(10, 0x100, "Neo")).await.expect("enqueue");
@@ -235,10 +203,7 @@ async fn list_jobs_filters_by_agent_id() {
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/jobs?agent_id=ABCDEF01")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/jobs?agent_id=ABCDEF01").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -253,17 +218,13 @@ async fn list_jobs_filters_by_agent_id() {
 
 #[tokio::test]
 async fn get_job_accepts_0x_prefixed_agent_id() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
     registry.enqueue_job(0xDEAD_BEEF, sample_job(7, 0x42, "Neo")).await.expect("enqueue");
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/jobs/0xDEADBEEF/0x42")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/jobs/0xDEADBEEF/0x42").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");

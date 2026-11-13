@@ -95,7 +95,8 @@ mod tests {
     /// 测试构造器必须保留给定身份。
     #[test]
     fn from_identity_for_test_preserves_identity() {
-        let guard = ApiPermissionGuard::<CanRead>::from_identity_for_test(ApiIdentity::local_admin());
+        let guard =
+            ApiPermissionGuard::<CanRead>::from_identity_for_test(ApiIdentity::local_admin());
         assert_eq!(guard.key_id, "local");
     }
 }

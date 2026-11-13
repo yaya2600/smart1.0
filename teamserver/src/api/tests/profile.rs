@@ -2,8 +2,6 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-
-
 use super::helpers::{read_json, test_router};
 
 #[tokio::test]
@@ -11,12 +9,7 @@ async fn get_profile_returns_redacted_profile() {
     let app = test_router().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/profile")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/profile").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -33,7 +26,10 @@ async fn get_profile_includes_listener_summaries() {
     use crate::api::api_routes;
     use crate::api::auth::ApiRuntime;
     use crate::app::TeamserverState;
-    use crate::{AgentRegistry, Database, EventBus, ListenerManager, OperatorConnectionManager, SocketRelayManager};
+    use crate::{
+        AgentRegistry, Database, EventBus, ListenerManager, OperatorConnectionManager,
+        SocketRelayManager,
+    };
     use red_cell_common::config::Profile;
 
     let profile = Profile::parse(
@@ -95,12 +91,7 @@ async fn get_profile_includes_listener_summaries() {
     });
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/profile")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/profile").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 

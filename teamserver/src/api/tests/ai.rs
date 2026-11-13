@@ -10,12 +10,7 @@ async fn ai_status_reports_disabled_without_config() {
     let app = test_router().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/ai/status")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/ai/status").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -54,12 +49,7 @@ async fn get_missing_run_returns_404() {
     let app = test_router().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/ai/runs/not-a-run")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/ai/runs/not-a-run").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -94,12 +84,7 @@ async fn ai_skills_lists_registry_shape() {
     let app = test_router().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/ai/skills")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/ai/skills").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 

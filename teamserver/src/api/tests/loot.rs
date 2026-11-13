@@ -4,12 +4,14 @@ use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use tower::ServiceExt;
 
-
 use crate::api::api_routes;
 use crate::api::auth::ApiRuntime;
 use crate::api::loot::{CredentialQuery, LootQuery};
 use crate::app::TeamserverState;
-use crate::{AgentRegistry, Database, EventBus, ListenerManager, LootRecord, OperatorConnectionManager, SocketRelayManager};
+use crate::{
+    AgentRegistry, Database, EventBus, ListenerManager, LootRecord, OperatorConnectionManager,
+    SocketRelayManager,
+};
 
 use super::helpers::*;
 
@@ -42,8 +44,7 @@ async fn loot_endpoint_lists_filtered_records() {
         .await
         .expect("loot should insert");
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     let response = router
         .oneshot(
@@ -87,8 +88,7 @@ async fn credentials_endpoint_lists_filtered_records() {
         .await
         .expect("loot should insert");
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     let response = router
         .clone()
@@ -134,8 +134,7 @@ async fn get_credential_returns_specific_record_and_not_found_error() {
         .await
         .expect("loot should insert");
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     let response = router
         .clone()
@@ -158,10 +157,7 @@ async fn get_credential_returns_specific_record_and_not_found_error() {
 
     let response = router
         .oneshot(
-            Request::builder()
-                .uri("/credentials/999999")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/credentials/999999").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -246,12 +242,7 @@ async fn get_loot_returns_stored_bytes_and_not_found_error() {
     assert_eq!(bytes.as_ref(), [1, 2, 3, 4]);
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/loot/999999")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/loot/999999").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -285,8 +276,7 @@ async fn credentials_pagination_returns_correct_slices() {
             .expect("loot should insert");
     }
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     // First page: offset=0, limit=2
     let response = router
@@ -345,8 +335,7 @@ async fn credentials_pagination_returns_correct_slices() {
 
 #[tokio::test]
 async fn get_credential_with_invalid_id_returns_bad_request() {
-    let (router, _) = test_router_with_registry()
-            .await;
+    let (router, _) = test_router_with_registry().await;
 
     let response = router
         .oneshot(
@@ -384,8 +373,7 @@ async fn get_credential_returns_not_found_for_non_credential_loot() {
         .await
         .expect("loot should insert");
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     let response = router
         .oneshot(
@@ -423,16 +411,10 @@ async fn credentials_default_pagination_applies_when_no_params() {
         .await
         .expect("loot should insert");
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     let response = router
-        .oneshot(
-            Request::builder()
-                .uri("/credentials")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/credentials").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -469,17 +451,13 @@ async fn loot_pagination_returns_correct_slices() {
             .expect("loot should insert");
     }
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     // First page: offset=0, limit=3
     let response = router
         .clone()
         .oneshot(
-            Request::builder()
-                .uri("/loot?limit=3&offset=0")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/loot?limit=3&offset=0").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -494,10 +472,7 @@ async fn loot_pagination_returns_correct_slices() {
     // Second page: offset=3, limit=3 — only 2 items left
     let response = router
         .oneshot(
-            Request::builder()
-                .uri("/loot?limit=3&offset=3")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/loot?limit=3&offset=3").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -512,16 +487,10 @@ async fn loot_pagination_returns_correct_slices() {
 
 #[tokio::test]
 async fn get_loot_with_invalid_id_returns_bad_request() {
-    let (router, _) = test_router_with_registry()
-            .await;
+    let (router, _) = test_router_with_registry().await;
 
     let response = router
-        .oneshot(
-            Request::builder()
-                .uri("/loot/not-a-number")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/loot/not-a-number").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -551,8 +520,7 @@ async fn get_loot_returns_conflict_when_data_is_missing() {
         .await
         .expect("loot should insert");
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     let response = router
         .oneshot(
@@ -590,16 +558,10 @@ async fn loot_default_pagination_applies_when_no_params() {
         .await
         .expect("loot should insert");
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     let response = router
-        .oneshot(
-            Request::builder()
-                .uri("/loot")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/loot").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -651,16 +613,10 @@ async fn credentials_endpoint_excludes_non_credential_loot() {
         .await
         .expect("download should insert");
 
-    let (router, _) = test_router_from_database(database)
-    .await;
+    let (router, _) = test_router_from_database(database).await;
 
     let response = router
-        .oneshot(
-            Request::builder()
-                .uri("/credentials")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/credentials").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -673,8 +629,7 @@ async fn credentials_endpoint_excludes_non_credential_loot() {
 
 #[tokio::test]
 async fn post_credentials_ingests_from_external_tooling() {
-    let (router, _) = test_router_with_registry()
-            .await;
+    let (router, _) = test_router_with_registry().await;
 
     let payload = serde_json::json!({
         "name": "RED-CELL-WINDOW\\smbprobe",

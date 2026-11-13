@@ -10,8 +10,15 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
-use super::super::filesystem::{download_complete_event, download_progress_event, parse_file_chunk, parse_file_close, parse_file_open_header, persist_download};
-use super::super::{AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker, agent_response_event, broadcast_and_persist_agent_response, loot_context, loot_new_event, persist_credentials_from_output};
+use super::super::filesystem::{
+    download_complete_event, download_progress_event, parse_file_chunk, parse_file_close,
+    parse_file_open_header, persist_download,
+};
+use super::super::{
+    AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
+    agent_response_event, broadcast_and_persist_agent_response, loot_context, loot_new_event,
+    persist_credentials_from_output,
+};
 use crate::{AgentRegistry, Database, EventBus};
 
 pub(in crate::dispatch) async fn handle_beacon_output(
@@ -155,12 +162,10 @@ pub(in crate::dispatch) async fn handle_beacon_output(
                         "Started",
                     )?);
                 }
-                Err(
-                    CommandDispatchError::DownloadConcurrentLimitExceeded {
-                        max_concurrent,
-                        ..
-                    },
-                ) => {
+                Err(CommandDispatchError::DownloadConcurrentLimitExceeded {
+                    max_concurrent,
+                    ..
+                }) => {
                     let msg = format!(
                         "download rejected: concurrent limit exceeded \
                          (file=0x{file_id:08x}, path={remote_path}, limit={max_concurrent})"

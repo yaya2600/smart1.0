@@ -1,10 +1,10 @@
 //! OpenAPI / Swagger documentation setup and API root endpoint.
 
+use super::{API_PREFIX, API_VERSION, DOCS_PATH, OPENAPI_PATH};
 use axum::Json;
 use red_cell_common::ListenerConfig;
 use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
-use super::{API_PREFIX, API_VERSION, DOCS_PATH, OPENAPI_PATH};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub(super) struct ApiInfoResponse {

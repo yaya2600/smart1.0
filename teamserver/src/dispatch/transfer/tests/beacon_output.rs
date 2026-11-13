@@ -167,7 +167,7 @@ async fn beacon_output_callback_persists_credential_loot() -> Result<(), Box<dyn
     payload.extend_from_slice(&length_prefixed(output_text.as_bytes()));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -212,7 +212,7 @@ async fn beacon_output_utf8_broadcasts_and_persists() -> Result<(), Box<dyn std:
     payload.extend_from_slice(&length_prefixed(&utf16_data));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -257,7 +257,7 @@ async fn beacon_output_oem_broadcasts_and_persists() -> Result<(), Box<dyn std::
     payload.extend_from_slice(&length_prefixed(&utf16_data));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -299,7 +299,7 @@ async fn beacon_output_utf8_persists_credential_loot() -> Result<(), Box<dyn std
     payload.extend_from_slice(&length_prefixed(&utf16_data));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -345,7 +345,7 @@ async fn beacon_output_oem_persists_credential_loot() -> Result<(), Box<dyn std:
     payload.extend_from_slice(&length_prefixed(&utf16_data));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -389,7 +389,7 @@ async fn beacon_error_message_broadcasts_error_kind() -> Result<(), Box<dyn std:
     payload.extend_from_slice(&length_prefixed(error_text.as_bytes()));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -437,7 +437,7 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
     // --- Step 1: File open ---
     let payload = file_open_payload(file_id, expected_size, r"C:\exfil\data.txt");
     handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -463,7 +463,7 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
     // --- Step 2: FileWrite (chunk A) ---
     let payload = file_write_payload(file_id, chunk_a);
     handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -479,7 +479,7 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
     // --- Step 3: FileWrite (chunk B) ---
     let payload = file_write_payload(file_id, chunk_b);
     handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -493,7 +493,7 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
     // --- Step 4: FileClose ---
     let payload = file_close_payload(file_id);
     handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -556,7 +556,7 @@ async fn beacon_file_write_without_open_returns_error() -> Result<(), Box<dyn st
     // FileWrite without a preceding File open — download was not started.
     let payload = file_write_payload(file_id, b"orphan chunk");
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await;
 
@@ -590,7 +590,7 @@ async fn beacon_file_open_truncated_header_returns_error() {
     payload.extend_from_slice(&length_prefixed(&[0x00, 0x00, 0x00, 0x01]));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await;
 
@@ -623,7 +623,7 @@ async fn beacon_output_empty_string_skips_broadcast_and_persist()
     payload.extend_from_slice(&length_prefixed(b""));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -662,7 +662,7 @@ async fn beacon_output_utf8_empty_skips_broadcast_and_persist()
     payload.extend_from_slice(&length_prefixed(b""));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -699,7 +699,7 @@ async fn beacon_output_oem_empty_skips_broadcast_and_persist()
     payload.extend_from_slice(&length_prefixed(b""));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -736,7 +736,7 @@ async fn beacon_error_message_empty_skips_broadcast_and_persist()
     payload.extend_from_slice(&length_prefixed(b""));
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await?;
 
@@ -773,7 +773,7 @@ async fn beacon_output_callback_invalid_callback_type_returns_error()
     let payload = le32(invalid_callback).to_vec();
 
     let result = handle_beacon_output_callback(
-        &registry, &database, &events, &downloads,  agent_id, request_id, &payload,
+        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
     )
     .await;
 

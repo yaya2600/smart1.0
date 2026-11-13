@@ -11,15 +11,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::PayloadBuildRecord;
 use crate::app::TeamserverState;
 use crate::listeners::ListenerManagerError;
 use crate::payload_builder::ecdh::ecdh_pub_key_for_archon_build;
-use crate::PayloadBuildRecord;
 
-use super::{
-    AdminApiAccess, ApiErrorBody, ReadApiAccess, json_error_response,
-    now_rfc3339,
-};
+use super::{AdminApiAccess, ApiErrorBody, ReadApiAccess, json_error_response, now_rfc3339};
 
 // ── 载荷导入常量 ──────────────────────────────────────────────────────────────
 
@@ -467,7 +464,6 @@ pub(super) async fn submit_payload_build(
                 {
                     tracing::warn!(build_id = %build_job_id, error = %e, "failed to update payload build status to done");
                 }
-
             }
             Err(err) => {
                 if let Err(e) = db
@@ -486,7 +482,6 @@ pub(super) async fn submit_payload_build(
                 {
                     tracing::warn!(build_id = %build_job_id, error = %e, "failed to update payload build status to error");
                 }
-
             }
         }
     });
@@ -835,9 +830,7 @@ pub(super) async fn delete_payload(
     };
 
     match state.database.payload_builds().delete(&id).await {
-        Ok(true) => {
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => {
             // get_summary 与 delete 之间存在并发删除窗口；按幂等语义返回 404。
             json_error_response(

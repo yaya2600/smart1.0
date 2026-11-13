@@ -1,8 +1,8 @@
 use red_cell_common::operator::{FlatInfo, Message};
 
+use crate::EventBus;
 use crate::websocket::command_enc::flat_info_string;
 use crate::websocket::events::chat_message_event;
-use crate::EventBus;
 
 /// 操作员聊天消息处理：广播到事件总线，供所有在线操作员界面显示。
 ///

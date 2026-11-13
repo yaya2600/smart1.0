@@ -9,16 +9,10 @@ use super::helpers::{read_json, test_router_with_ai_database};
 /// 绑定数据库后，空记忆库应返回 200 与空数组，而不是 503。
 #[tokio::test]
 async fn list_memory_returns_empty_entries() {
-    let (app, _database) =
-        test_router_with_ai_database().await;
+    let (app, _database) = test_router_with_ai_database().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/ai/memory")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/ai/memory").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -33,8 +27,7 @@ async fn list_memory_returns_empty_entries() {
 /// 一旦被当成 id 解析，`Path<i64>` 会直接 400。
 #[tokio::test]
 async fn memory_write_list_export_delete_round_trip() {
-    let (app, _database) =
-        test_router_with_ai_database().await;
+    let (app, _database) = test_router_with_ai_database().await;
 
     let created = app
         .clone()
@@ -111,15 +104,11 @@ async fn memory_write_list_export_delete_round_trip() {
 /// 未知作用域必须 400 `invalid_scope`，不能悄悄退化成 engagement。
 #[tokio::test]
 async fn unknown_scope_is_rejected() {
-    let (app, _database) =
-        test_router_with_ai_database().await;
+    let (app, _database) = test_router_with_ai_database().await;
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/ai/memory?scope=bogus")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/ai/memory?scope=bogus").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -132,15 +121,11 @@ async fn unknown_scope_is_rejected() {
 /// run / agent 作用域缺 scope_key 时必须 400，避免串到别的 run 或 agent。
 #[tokio::test]
 async fn run_scope_without_key_is_rejected() {
-    let (app, _database) =
-        test_router_with_ai_database().await;
+    let (app, _database) = test_router_with_ai_database().await;
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/ai/memory?scope=run")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/ai/memory?scope=run").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -153,8 +138,7 @@ async fn run_scope_without_key_is_rejected() {
 /// `global` 是 v2 新增作用域：缺省键固定为 `default`，与 `engagement` 互不串数据。
 #[tokio::test]
 async fn global_scope_is_isolated_from_engagement() {
-    let (app, _database) =
-        test_router_with_ai_database().await;
+    let (app, _database) = test_router_with_ai_database().await;
 
     let created = app
         .clone()
@@ -178,10 +162,7 @@ async fn global_scope_is_isolated_from_engagement() {
     let global_list = app
         .clone()
         .oneshot(
-            Request::builder()
-                .uri("/ai/memory?scope=global")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/ai/memory?scope=global").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -213,8 +194,7 @@ async fn global_scope_is_isolated_from_engagement() {
 /// 文档里的 `session` / `project` 别名必须在 API 层落到 `run` / `engagement`。
 #[tokio::test]
 async fn scope_aliases_resolve_to_canonical_names() {
-    let (app, _database) =
-        test_router_with_ai_database().await;
+    let (app, _database) = test_router_with_ai_database().await;
 
     let project = app
         .clone()
@@ -256,8 +236,7 @@ async fn scope_aliases_resolve_to_canonical_names() {
 /// 顺带证明静态路由 `/ai/memory/history` 不会被 `/ai/memory/{id}` 吞掉。
 #[tokio::test]
 async fn memory_history_exposes_superseded_versions() {
-    let (app, _database) =
-        test_router_with_ai_database().await;
+    let (app, _database) = test_router_with_ai_database().await;
 
     let mut ids = Vec::new();
     for content in ["A1 常驻 10.0.0.10", "A1 迁移到 10.0.0.20"] {
@@ -320,8 +299,7 @@ async fn memory_history_exposes_superseded_versions() {
 /// 历史链接口缺少 title 时要给 400，而不是回退成整表导出。
 #[tokio::test]
 async fn memory_history_requires_title() {
-    let (app, _database) =
-        test_router_with_ai_database().await;
+    let (app, _database) = test_router_with_ai_database().await;
 
     let response = app
         .oneshot(

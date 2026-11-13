@@ -56,10 +56,7 @@ pub mod ecdh {
                     error = %err,
                     "failed to load ECDH keypair for agent build — refusing to build without ECDH"
                 );
-                Err(format!(
-                    "failed to load ECDH keypair for listener '{}': {err}",
-                    listener_name
-                ))
+                Err(format!("failed to load ECDH keypair for listener '{}': {err}", listener_name))
             }
         }
     }

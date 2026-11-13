@@ -9,7 +9,10 @@ use red_cell_common::operator::OperatorMessage;
 use thiserror::Error;
 use tracing::debug;
 
-use crate::{AgentRegistry, Database, EventBus, ListenerManager, PayloadBuilderService, ShutdownController, SocketRelayManager};
+use crate::{
+    AgentRegistry, Database, EventBus, ListenerManager, PayloadBuilderService, ShutdownController,
+    SocketRelayManager,
+};
 
 mod agents;
 mod chat;
@@ -43,28 +46,17 @@ pub(super) async fn dispatch_operator_command<S>(
 
     match message {
         OperatorMessage::ListenerNew(message) => {
-            listeners::handle_listener_new(
-                &listeners, &events, &database, session, message,
-            )
-            .await;
+            listeners::handle_listener_new(&listeners, &events, &database, session, message).await;
         }
         OperatorMessage::ListenerEdit(message) => {
-            listeners::handle_listener_edit(
-                &listeners, &events, &database, session, message,
-            )
-            .await;
+            listeners::handle_listener_edit(&listeners, &events, &database, session, message).await;
         }
         OperatorMessage::ListenerRemove(message) => {
-            listeners::handle_listener_remove(
-                &listeners, &events, &database, session, message,
-            )
-            .await;
+            listeners::handle_listener_remove(&listeners, &events, &database, session, message)
+                .await;
         }
         OperatorMessage::ListenerMark(message) => {
-            listeners::handle_listener_mark(
-                &listeners, &events, &database, session, message,
-            )
-            .await;
+            listeners::handle_listener_mark(&listeners, &events, &database, session, message).await;
         }
         OperatorMessage::AgentTask(message) => {
             agents::handle_agent_task_message(

@@ -341,7 +341,6 @@ async fn download_close_nonzero_reason_emits_removed_and_discards_loot() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_open_payload(file_id, 1024, remote_path),
@@ -358,7 +357,6 @@ async fn download_close_nonzero_reason_emits_removed_and_discards_loot() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_write_payload(file_id, b"partial-data"),
@@ -376,7 +374,6 @@ async fn download_close_nonzero_reason_emits_removed_and_discards_loot() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_close_payload(file_id, 1),
@@ -426,7 +423,6 @@ async fn download_unsupported_mode_returns_invalid_callback_payload() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_invalid_mode_payload(0x99, 42),
@@ -474,7 +470,6 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_open_payload(file_id, expected_size, remote_path),
@@ -500,7 +495,6 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_write_payload(file_id, chunk_data),
@@ -528,7 +522,6 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_close_payload(file_id, 0),
@@ -700,7 +693,6 @@ async fn download_completion_is_persisted_for_rest_polling() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_open_payload(file_id, expected_size, remote_path),
@@ -712,7 +704,6 @@ async fn download_completion_is_persisted_for_rest_polling() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_write_payload(file_id, chunk_data),
@@ -724,7 +715,6 @@ async fn download_completion_is_persisted_for_rest_polling() {
         &db,
         &events,
         &downloads,
-
         agent_id,
         request_id,
         &build_download_close_payload(file_id, 0),

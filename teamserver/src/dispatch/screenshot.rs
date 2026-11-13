@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::image_format::ImageFormat;
-use crate::{AgentRegistry, Database, EventBus, LootRecord,};
+use crate::{AgentRegistry, Database, EventBus, LootRecord};
 
 use super::{
     AgentResponseEntry, CallbackParser, CommandDispatchError, agent_response_event_with_extra,
@@ -142,7 +142,6 @@ pub(super) async fn handle_screenshot_callback(
         request_id,
         &context,
     )?);
-
 
     // 终态行单独落库：下面那条广播带整张图（Base64 约 20 MB），既不该进数据库，
     // 也不该被 CLI 的 `agent output` 轮询拉到；这里补一条紧凑终态（仅文件名 + LootID），
@@ -289,10 +288,9 @@ mod tests {
         let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         let payload = success_payload(&png);
 
-        let result = handle_screenshot_callback(
-            &registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload,
-        )
-        .await;
+        let result =
+            handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
+                .await;
         assert!(result.is_ok());
         assert_eq!(result.expect("unwrap"), None);
 
@@ -342,10 +340,9 @@ mod tests {
         let bmp = vec![b'B', b'M', 0x36, 0x00, 0x0C, 0x00, 0x00, 0x00];
         let payload = success_payload(&bmp);
 
-        let result = handle_screenshot_callback(
-            &registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload,
-        )
-        .await;
+        let result =
+            handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
+                .await;
         assert!(result.is_ok());
 
         let loot_records = db.loot().list_for_agent(AGENT_ID).await.expect("loot query");
@@ -365,10 +362,9 @@ mod tests {
 
         let payload = failure_payload();
 
-        let result = handle_screenshot_callback(
-            &registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload,
-        )
-        .await;
+        let result =
+            handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
+                .await;
         assert!(result.is_ok());
         assert_eq!(result.expect("unwrap"), None);
 
@@ -405,10 +401,9 @@ mod tests {
         let code: u32 = 0x0000_0057; // ERROR_INVALID_PARAMETER
         let payload = failure_payload_with(reason, code);
 
-        let result = handle_screenshot_callback(
-            &registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload,
-        )
-        .await;
+        let result =
+            handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
+                .await;
         assert!(result.is_ok());
         assert_eq!(result.expect("unwrap"), None);
 
@@ -442,10 +437,9 @@ mod tests {
 
         let payload = empty_bytes_payload();
 
-        let result = handle_screenshot_callback(
-            &registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload,
-        )
-        .await;
+        let result =
+            handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
+                .await;
         assert!(result.is_ok());
         assert_eq!(result.expect("unwrap"), None);
 
@@ -472,7 +466,7 @@ mod tests {
         let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         let payload = success_payload(&png);
 
-        handle_screenshot_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
+        handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("screenshot callback");
 
@@ -503,7 +497,7 @@ mod tests {
 
         let payload = failure_payload();
 
-        handle_screenshot_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
+        handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("screenshot callback");
 
@@ -527,8 +521,7 @@ mod tests {
 
         // Empty payload — cannot even read the success u32.
         let result =
-            handle_screenshot_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &[])
-                .await;
+            handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &[]).await;
         assert!(result.is_err());
     }
 
@@ -540,10 +533,9 @@ mod tests {
         // success=1 but no subsequent length-prefixed bytes.
         let payload = 1_u32.to_le_bytes().to_vec();
 
-        let result = handle_screenshot_callback(
-            &registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload,
-        )
-        .await;
+        let result =
+            handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
+                .await;
         assert!(result.is_err());
 
         // No loot should be stored.
@@ -561,10 +553,9 @@ mod tests {
         // Oldest Demon builds only send the 4-byte success=0 word.
         let payload = 0_u32.to_le_bytes().to_vec();
 
-        let result = handle_screenshot_callback(
-            &registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload,
-        )
-        .await;
+        let result =
+            handle_screenshot_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
+                .await;
         assert!(result.is_ok());
         assert_eq!(result.expect("unwrap"), None);
 

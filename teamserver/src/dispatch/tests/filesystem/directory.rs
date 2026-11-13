@@ -11,8 +11,7 @@ async fn builtin_filesystem_dir_list_only_broadcasts_paths()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0010, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Dir));
@@ -55,8 +54,7 @@ async fn builtin_filesystem_dir_normal_mode_broadcasts_formatted_listing()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0011, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Dir));
@@ -115,8 +113,7 @@ async fn builtin_filesystem_dir_explorer_mode_broadcasts_base64_json()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0012, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Dir));
@@ -170,8 +167,7 @@ async fn builtin_filesystem_dir_failure_broadcasts_not_found()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0013, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     // Dir with success=false — no items follow
     let mut payload = Vec::new();

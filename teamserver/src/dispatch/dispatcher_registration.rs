@@ -1,8 +1,8 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BuiltinHandlerDependencies, CommandDispatcher, EventBus,
-    SocketRelayManager, checkin, output, process,
+    AgentRegistry, BuiltinHandlerDependencies, CommandDispatcher, EventBus, SocketRelayManager,
+    checkin, output, process,
 };
 use crate::Database;
 
@@ -75,7 +75,8 @@ impl CommandDispatcher {
                 move |agent_id, request_id, _| {
                     let registry = get_job_registry.clone();
                     Box::pin(async move {
-                        super::dispatcher_runtime::handle_get_job(&registry, agent_id, request_id).await
+                        super::dispatcher_runtime::handle_get_job(&registry, agent_id, request_id)
+                            .await
                     })
                 },
             );
@@ -91,14 +92,7 @@ impl CommandDispatcher {
                 let events = checkin_events.clone();
                 let database = checkin_database.clone();
                 Box::pin(async move {
-                    checkin::handle_checkin(
-                        &registry,
-                        &events,
-                        &database,
-                        agent_id,
-                        &payload,
-                    )
-                    .await
+                    checkin::handle_checkin(&registry, &events, &database, agent_id, &payload).await
                 })
             },
         );
@@ -160,12 +154,7 @@ impl CommandDispatcher {
                 let events = exit_events.clone();
                 Box::pin(async move {
                     output::handle_exit_callback(
-                        &registry,
-                        &sockets,
-                        &events,
-                        agent_id,
-                        request_id,
-                        &payload,
+                        &registry, &sockets, &events, agent_id, request_id, &payload,
                     )
                     .await
                 })
@@ -183,12 +172,7 @@ impl CommandDispatcher {
                 let events = kill_date_events.clone();
                 Box::pin(async move {
                     output::handle_kill_date_callback(
-                        &registry,
-                        &sockets,
-                        &events,
-                        agent_id,
-                        request_id,
-                        &payload,
+                        &registry, &sockets, &events, agent_id, request_id, &payload,
                     )
                     .await
                 })

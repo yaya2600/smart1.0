@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use serde_json::Value;
 
-use crate::{AgentRegistry, Database, EventBus,};
+use crate::{AgentRegistry, Database, EventBus};
 
 use super::{CallbackParser, CommandDispatchError, DownloadTracker};
 
@@ -201,7 +201,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_open_payload(file_id, 256, remote_path),
@@ -216,7 +215,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &small_chunk),
@@ -232,7 +230,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &overflow_chunk),
@@ -255,7 +252,6 @@ mod tests {
             Some("Error"),
             "limit event must be Error type"
         );
-
     }
 
     #[tokio::test]
@@ -272,7 +268,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_open_payload(file_id, 64, remote_path),
@@ -287,7 +282,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &chunk),
@@ -300,7 +294,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &chunk),
@@ -332,7 +325,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_open_payload(file_id, 128, remote_path),
@@ -347,7 +339,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &full_chunk),
@@ -361,7 +352,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &[0xEE]),
@@ -394,7 +384,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_open_payload(file_id, 1024, remote_path),
@@ -409,7 +398,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &huge_chunk),
@@ -443,7 +431,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_open_payload(file_id, 128, remote_path),
@@ -457,7 +444,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &chunk),
@@ -473,7 +459,6 @@ mod tests {
             &db,
             &events,
             &downloads,
-
             agent_id,
             request_id,
             &build_download_write_payload(file_id, &[0x22]),

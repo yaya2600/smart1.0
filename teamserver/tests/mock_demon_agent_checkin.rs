@@ -17,12 +17,12 @@ mod common;
 #[path = "mock_demon_agent_checkin/helpers.rs"]
 mod helpers;
 
-#[path = "mock_demon_agent_checkin/malformed.rs"]
-mod malformed;
 #[path = "mock_demon_agent_checkin/init.rs"]
 mod init;
 #[path = "mock_demon_agent_checkin/legacy_ctr.rs"]
 mod legacy_ctr;
+#[path = "mock_demon_agent_checkin/malformed.rs"]
+mod malformed;
 #[path = "mock_demon_agent_checkin/reconnect.rs"]
 mod reconnect;
 #[path = "mock_demon_agent_checkin/seq_protection.rs"]

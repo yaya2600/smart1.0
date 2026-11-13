@@ -16,7 +16,6 @@ async fn builtin_beacon_file_callbacks_surface_over_limit_as_error_event()
         events,
         database.clone(),
         sockets,
-
         4,
     );
 
@@ -61,7 +60,6 @@ async fn builtin_beacon_file_callbacks_surface_over_limit_as_error_event()
     let msg = error_message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
     assert!(msg.contains("limit exceeded"), "error message should mention limit exceeded: {msg}");
 
-
     // No loot must have been persisted.
     assert!(database.loot().list_for_agent(0xABCD_EF41).await?.is_empty());
 
@@ -93,7 +91,6 @@ async fn builtin_filesystem_download_handler_surfaces_concurrent_limit_as_error_
         events,
         database.clone(),
         sockets,
-
         tracker,
         DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         false,
@@ -144,7 +141,6 @@ async fn builtin_filesystem_download_handler_surfaces_concurrent_limit_as_error_
     let msg = error_message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
     assert!(msg.contains("limit exceeded"), "error message should mention limit exceeded: {msg}");
 
-
     // No loot persisted (neither download completed).
     assert!(database.loot().list_for_agent(0xABCD_EF70).await?.is_empty());
     Ok(())
@@ -165,7 +161,6 @@ async fn builtin_beacon_file_callbacks_surface_concurrent_limit_as_error_event()
         events,
         database.clone(),
         sockets,
-
         tracker,
         DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         false,
@@ -218,7 +213,6 @@ async fn builtin_beacon_file_callbacks_surface_concurrent_limit_as_error_event()
     let msg = error_message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
     assert!(msg.contains("limit exceeded"), "error message should mention limit exceeded: {msg}");
 
-
     // No loot persisted (neither download completed).
     assert!(database.loot().list_for_agent(0xABCD_EF71).await?.is_empty());
     Ok(())
@@ -238,7 +232,6 @@ async fn with_builtin_handlers_and_max_download_bytes_happy_path()
         events,
         database.clone(),
         sockets,
-
         512,
     );
 
@@ -308,7 +301,6 @@ async fn with_builtin_handlers_and_max_download_bytes_ceiling_exceeded()
         events,
         database.clone(),
         sockets,
-
         8,
     );
 
@@ -375,7 +367,6 @@ async fn with_builtin_handlers_and_max_download_bytes_zero_ceiling()
         events,
         database.clone(),
         sockets,
-
         0,
     );
 

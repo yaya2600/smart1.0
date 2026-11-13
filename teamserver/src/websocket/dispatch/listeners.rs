@@ -5,8 +5,8 @@ use red_cell_common::operator::{ListenerInfo, ListenerMarkInfo, Message, NameInf
 
 use crate::{
     Database, EventBus, ListenerEventAction, ListenerManager, action_from_mark,
-    listener_config_from_operator, listener_error_event,
-    listener_event_for_action, listener_removed_event, operator_requests_start,
+    listener_config_from_operator, listener_error_event, listener_event_for_action,
+    listener_removed_event, operator_requests_start,
 };
 
 pub(super) async fn handle_listener_new(

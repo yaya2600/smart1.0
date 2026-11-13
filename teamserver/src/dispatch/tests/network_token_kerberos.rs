@@ -20,8 +20,7 @@ async fn builtin_kerberos_klist_handler_formats_ticket_output()
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonKerberosCommand::Klist));
@@ -82,7 +81,6 @@ async fn builtin_net_and_transfer_handlers_format_operator_output()
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -152,7 +150,6 @@ async fn net_sessions_two_rows_produces_formatted_table() -> Result<(), Box<dyn 
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -203,7 +200,6 @@ async fn net_share_one_row_contains_name_and_path() -> Result<(), Box<dyn std::e
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -247,7 +243,6 @@ async fn net_logons_lists_each_username() -> Result<(), Box<dyn std::error::Erro
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -290,7 +285,6 @@ async fn net_group_two_rows_contains_both_names() -> Result<(), Box<dyn std::err
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -332,7 +326,6 @@ async fn net_localgroup_two_rows_contains_both_names() -> Result<(), Box<dyn std
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -374,7 +367,6 @@ async fn net_domain_nonempty_reports_domain_name() -> Result<(), Box<dyn std::er
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -410,7 +402,6 @@ async fn net_domain_empty_reports_not_joined() -> Result<(), Box<dyn std::error:
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -446,7 +437,6 @@ async fn net_computer_broadcasts_computer_list() -> Result<(), Box<dyn std::erro
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 
@@ -495,7 +485,6 @@ async fn net_dclist_broadcasts_dc_list() -> Result<(), Box<dyn std::error::Error
         events.clone(),
         database,
         sockets,
-
     );
     let mut receiver = events.subscribe();
 

@@ -5,7 +5,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::{AgentRegistry, Database, EventBus, LootRecord,};
+use crate::{AgentRegistry, Database, EventBus, LootRecord};
 
 use super::{
     CallbackParser, CommandDispatchError, agent_response_event_with_extra, insert_loot_record,
@@ -79,7 +79,6 @@ pub(super) async fn handle_harvest_callback(
         .await?;
 
         events.broadcast(loot_new_event(&record, cmd_id, request_id, &context)?);
-
 
         stored += 1;
     }
@@ -203,7 +202,7 @@ mod tests {
             b"-----BEGIN OPENSSH PRIVATE KEY-----\ndata\n-----END OPENSSH PRIVATE KEY-----",
         )]);
 
-        handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
+        handle_harvest_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("handler must succeed");
 
@@ -244,7 +243,7 @@ mod tests {
             ("credentials", "/root/.aws/credentials", creds_data),
         ]);
 
-        handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
+        handle_harvest_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("handler must succeed");
 
@@ -271,7 +270,7 @@ mod tests {
 
         let payload = make_payload(&[]);
 
-        handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
+        handle_harvest_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("handler must succeed");
 
@@ -297,7 +296,7 @@ mod tests {
             ("shadow", "/etc/shadow", b"root:x:0:0:root:/root:/bin/bash"),
         ]);
 
-        handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &payload)
+        handle_harvest_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &payload)
             .await
             .expect("handler must succeed");
 
@@ -327,8 +326,7 @@ mod tests {
 
         // Less than 4 bytes — cannot read entry_count.
         let result =
-            handle_harvest_callback(&registry, &db, &events,  AGENT_ID, REQUEST_ID, &[1, 2])
-                .await;
+            handle_harvest_callback(&registry, &db, &events, AGENT_ID, REQUEST_ID, &[1, 2]).await;
         assert!(result.is_err());
     }
 

@@ -60,7 +60,6 @@ pub(super) async fn get_server_logs(
 ) -> Json<ServerLogsResponse> {
     let limit = query.lines.unwrap_or(DEFAULT_LINES).min(MAX_LINES) as usize;
 
-
     let all_logs = state.events.recent_teamserver_logs();
 
     let entries: Vec<ServerLogEntry> = all_logs

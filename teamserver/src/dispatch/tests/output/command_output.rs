@@ -36,7 +36,7 @@ async fn command_output_happy_path_broadcasts_and_persists() {
     let payload = output_payload(text);
 
     let result = handle_command_output_callback(
-        &registry, &database, &events,  AGENT_ID, REQUEST_ID, &payload,
+        &registry, &database, &events, AGENT_ID, REQUEST_ID, &payload,
     )
     .await;
     assert!(result.is_ok());
@@ -76,7 +76,7 @@ async fn command_output_empty_output_broadcasts_and_persists_with_synthetic_task
     let payload = output_payload("");
 
     let result = handle_command_output_callback(
-        &registry, &database, &events,  AGENT_ID, REQUEST_ID, &payload,
+        &registry, &database, &events, AGENT_ID, REQUEST_ID, &payload,
     )
     .await;
     assert!(result.is_ok());
@@ -101,7 +101,7 @@ async fn command_output_truncated_payload_returns_error() {
     let payload: Vec<u8> = Vec::new();
 
     let result = handle_command_output_callback(
-        &registry, &database, &events,  AGENT_ID, REQUEST_ID, &payload,
+        &registry, &database, &events, AGENT_ID, REQUEST_ID, &payload,
     )
     .await;
     let err = result.expect_err("truncated payload must fail");
@@ -118,7 +118,7 @@ async fn command_output_stores_exit_code_from_extended_payload() {
     let payload = output_payload_with_exit_code(text, 42);
 
     let result = handle_command_output_callback(
-        &registry, &database, &events,  AGENT_ID, REQUEST_ID, &payload,
+        &registry, &database, &events, AGENT_ID, REQUEST_ID, &payload,
     )
     .await;
     assert!(result.is_ok());
@@ -139,7 +139,7 @@ async fn command_output_without_exit_code_stores_no_exit_code_in_extra() {
     let payload = output_payload(text);
 
     let result = handle_command_output_callback(
-        &registry, &database, &events,  AGENT_ID, REQUEST_ID, &payload,
+        &registry, &database, &events, AGENT_ID, REQUEST_ID, &payload,
     )
     .await;
     assert!(result.is_ok());

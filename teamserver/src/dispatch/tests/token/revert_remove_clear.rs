@@ -11,8 +11,7 @@ async fn token_revert_callback_success_and_failure() -> Result<(), Box<dyn std::
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Revert));
@@ -47,8 +46,7 @@ async fn token_remove_callback_success_and_failure() -> Result<(), Box<dyn std::
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Remove));
@@ -85,8 +83,7 @@ async fn token_clear_callback_broadcasts_success() -> Result<(), Box<dyn std::er
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Clear));
@@ -109,8 +106,7 @@ async fn token_revert_success_emits_good_failure_emits_error()
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Revert));
@@ -152,8 +148,7 @@ async fn token_remove_success_emits_good_failure_emits_error()
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Remove));

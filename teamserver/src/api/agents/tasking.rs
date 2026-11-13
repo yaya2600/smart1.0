@@ -106,9 +106,7 @@ async fn queue_kill_task(
     )
     .await
     {
-        Ok(queued_jobs) => {
-            Ok((task_id, queued_jobs))
-        }
+        Ok(queued_jobs) => Ok((task_id, queued_jobs)),
         Err(error) => {
             broadcast_teamserver_warning(
                 &state.events,
@@ -186,9 +184,7 @@ pub(crate) async fn queue_agent_task(
     )
     .await
     {
-        Ok(queued_jobs) => {
-            queued_jobs
-        }
+        Ok(queued_jobs) => queued_jobs,
         Err(error) => {
             broadcast_teamserver_warning(
                 &state.events,

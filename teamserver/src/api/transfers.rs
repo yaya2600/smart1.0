@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::{IntoParams, ToSchema};
 
+use crate::TeamserverError;
 use crate::app::TeamserverState;
 use crate::database::{TransferFilter, TransferRecord, TransferStatus};
-use crate::TeamserverError;
 
 use super::{AdminApiAccess, ReadApiAccess, json_error_response};
 
@@ -218,11 +218,8 @@ pub(super) async fn list_transfers(
     let repo = state.database.transfers();
     // 单用户部署没有可见性过滤，total 直接取数据库计数，分页下推给 SQL。
     let total = repo.count(&base_filter).await? as usize;
-    let filter = TransferFilter {
-        limit: Some(limit as i64),
-        offset: Some(offset as i64),
-        ..base_filter
-    };
+    let filter =
+        TransferFilter { limit: Some(limit as i64), offset: Some(offset as i64), ..base_filter };
     let rows = repo.list(&filter).await?;
     let items = rows.into_iter().map(transfer_summary).collect();
     Ok(Json(TransferPage { total, limit, offset, items }))

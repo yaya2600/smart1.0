@@ -177,15 +177,7 @@ async fn spawn_test_server_inner(
         let _ = axum::serve(tcp, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .await;
     });
-    Ok(TestServer {
-        addr,
-        profile,
-        listeners,
-        agent_registry: registry,
-        database,
-        events,
-        sockets,
-    })
+    Ok(TestServer { addr, profile, listeners, agent_registry: registry, database, events, sockets })
 }
 
 /// 单机单用户模型下没有登录流程：连接建立后服务端立即推送快照。

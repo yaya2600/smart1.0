@@ -11,7 +11,7 @@ async fn pivot_connect_callback_failure_broadcasts_error_event()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
     let parent_id = 0x1234_5678;
     let parent_key = test_key(0xAA);
     let parent_iv = test_iv(0xBB);
@@ -59,7 +59,7 @@ async fn pivot_disconnect_callback_failure_broadcasts_error_event()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
     let parent_id = 0xABCD_1234_u32;
     let child_id = 0x5678_EF01_u32;
     let parent_key = test_key(0xCC);
@@ -110,7 +110,7 @@ async fn pivot_connect_failure_unknown_error_code_omits_name()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
     let parent_id = 0x8182_8384;
     let parent_key = test_key(0x81);
     let parent_iv = test_iv(0x82);
@@ -151,7 +151,7 @@ async fn pivot_command_callback_unknown_inner_agent_returns_error()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
 
     let parent_id = 0xAAAA_BBBB;
     let parent_key = test_key(0x11);
@@ -187,7 +187,7 @@ async fn pivot_command_callback_truncated_inner_payload_returns_error()
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
 
     let parent_id = 0xBBCC_DDEE;
     let parent_key = test_key(0x33);
@@ -218,7 +218,7 @@ async fn pivot_connect_callback_non_init_inner_returns_invalid_callback()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
 
     let parent_id = 0xD1D2_D3D4;
     let parent_key = test_key(0xD1);
@@ -293,7 +293,7 @@ async fn pivot_command_callback_non_callback_inner_returns_invalid_callback()
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets, );
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
 
     let parent_id = 0xF1F2_F3F4;
     let parent_key = test_key(0xF1);

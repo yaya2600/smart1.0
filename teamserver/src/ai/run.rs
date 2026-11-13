@@ -25,10 +25,16 @@ use crate::ai::agent_loop::{LoopConfig, LoopOutcome, run_loop};
 use crate::ai::chat_store::{ChatSessionStore, MAX_SESSION_MESSAGES};
 use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
 use crate::ai::context_bridge;
-use crate::ai::knowledge::{self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge};
-use crate::ai::memory::{MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory};
+use crate::ai::knowledge::{
+    self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
+};
+use crate::ai::memory::{
+    MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory,
+};
 use crate::ai::provider::{ProviderCapabilities, ProviderClient, ProviderConfig, ProviderKind};
-use crate::ai::run_store::{PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus};
+use crate::ai::run_store::{
+    PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus,
+};
 use crate::ai::session::SessionApi;
 use crate::ai::skill::{self, MAX_INJECTED_SKILLS, SkillListing, SkillRegistry};
 pub use crate::ai::state_machine::RunStatus;

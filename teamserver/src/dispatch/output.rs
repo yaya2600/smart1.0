@@ -6,9 +6,7 @@ use red_cell_common::demon::{
 
 use crate::agent_events::agent_mark_event;
 use crate::events::broadcast_teamserver_warning;
-use crate::{
-    AgentRegistry, Database, EventBus,SocketRelayManager, TeamserverError,
-};
+use crate::{AgentRegistry, Database, EventBus, SocketRelayManager, TeamserverError};
 
 use super::checkin::decode_working_hours;
 use super::process::format_memory_protect;

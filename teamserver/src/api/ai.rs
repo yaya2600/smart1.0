@@ -130,7 +130,8 @@ pub(crate) async fn start_run(
     // 测试或未注入 ConnectInfo 的调用方没有真实来源 IP，仅影响审计字段。
     let client_ip = connect_info
         .map_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)), |Extension(ConnectInfo(addr))| addr);
-    let session = SessionApi::new(api_routes(state.api.clone()).with_state(state.clone()), client_ip);
+    let session =
+        SessionApi::new(api_routes(state.api.clone()).with_state(state.clone()), client_ip);
     // 预算档位解析放在 handler 里：非法档位要返回 400，而不是落到通用内部错误。
     let tier = if body.deep == Some(true) {
         Some(BudgetTier::Deep)
@@ -364,7 +365,8 @@ pub(crate) async fn resume_run(
 ) -> Response {
     let client_ip = connect_info
         .map_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)), |Extension(ConnectInfo(addr))| addr);
-    let session = SessionApi::new(api_routes(state.api.clone()).with_state(state.clone()), client_ip);
+    let session =
+        SessionApi::new(api_routes(state.api.clone()).with_state(state.clone()), client_ip);
     match state.api.ai_runtime().resume(&run_id, &access.key_id, access.role, session).await {
         Ok(snapshot) => Json(snapshot).into_response(),
         Err(error) => ai_error_response(error),

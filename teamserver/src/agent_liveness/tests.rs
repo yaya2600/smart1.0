@@ -136,12 +136,8 @@ async fn spawn_agent_liveness_monitor_marks_stale_agents_dead_and_emits_side_eff
     })?;
     let mut receiver = events.subscribe();
 
-    let monitor = spawn_agent_liveness_monitor(
-        registry.clone(),
-        sockets.clone(),
-        events.clone(),
-        &profile,
-    );
+    let monitor =
+        spawn_agent_liveness_monitor(registry.clone(), sockets.clone(), events.clone(), &profile);
 
     let event = timeout(Duration::from_secs(1), receiver.recv()).await.map_err(|_| {
         TeamserverError::InvalidPersistedValue {
@@ -497,8 +493,7 @@ async fn sweep_toctou_guard_skips_agents_that_check_in_during_mark_phase()
     agent.last_call_in = "2026-03-10T10:00:14Z".to_owned();
     registry.update_agent(agent.clone()).await?;
 
-    let marked =
-        mark_stale_agent_if_unchanged(&registry, &events, &stale_agents[0]).await?;
+    let marked = mark_stale_agent_if_unchanged(&registry, &events, &stale_agents[0]).await?;
 
     assert!(!marked);
     let stored = registry
@@ -570,8 +565,7 @@ async fn sweep_toctou_guard_skips_agent_already_marked_dead_before_mark_phase()
     // emitted by mark_stale_agent_if_unchanged itself.
     let mut receiver = events.subscribe();
 
-    let marked =
-        mark_stale_agent_if_unchanged(&registry, &events, &stale_agents[0]).await?;
+    let marked = mark_stale_agent_if_unchanged(&registry, &events, &stale_agents[0]).await?;
 
     // The guard must detect active=false and bail out without double-marking.
     assert!(!marked);

@@ -153,7 +153,6 @@ impl AgentRegistry {
         legacy_ctr: bool,
         seq_protected: bool,
     ) -> Result<(), TeamserverError> {
-
         let entry = self
             .entry(agent.agent_id)
             .await

@@ -22,17 +22,11 @@ fn sample_job(command: u32, request_id: u32, operator: &str) -> Job {
 
 #[tokio::test]
 async fn list_agents_returns_registered_entries() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/agents")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/agents").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -48,19 +42,13 @@ async fn list_agents_includes_dead_agents() {
     // Dead agents must remain visible in GET /agents so operators can use the
     // endpoint for forensics and inventory.  If someone mistakenly switches the
     // implementation to list_active() this test will fail.
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
 
     registry.insert(sample_agent(0xDEAD_C0DE)).await.expect("agent should insert");
     registry.mark_dead(0xDEAD_C0DE, "killed by test").await.expect("mark_dead should succeed");
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/agents")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/agents").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -84,17 +72,11 @@ async fn list_agents_includes_dead_agents() {
 
 #[tokio::test]
 async fn get_agent_omits_transport_crypto_material() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/agents/DEADBEEF")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/agents/DEADBEEF").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -106,16 +88,10 @@ async fn get_agent_omits_transport_crypto_material() {
 
 #[tokio::test]
 async fn get_agent_returns_not_found_for_unknown_agent() {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/agents/DEADBEEF")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/agents/DEADBEEF").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -126,8 +102,7 @@ async fn get_agent_returns_not_found_for_unknown_agent() {
 
 #[tokio::test]
 async fn queue_agent_task_enqueues_job() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     let response = app
@@ -158,8 +133,7 @@ async fn queue_agent_task_enqueues_job() {
 
 #[tokio::test]
 async fn queue_agent_task_returns_not_found_for_unknown_agent() {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let response = app
         .oneshot(
@@ -182,8 +156,7 @@ async fn queue_agent_task_returns_not_found_for_unknown_agent() {
 
 #[tokio::test]
 async fn queue_agent_task_returns_429_when_queue_is_full() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     // Fill the queue to capacity.
@@ -220,8 +193,7 @@ async fn queue_agent_task_returns_429_when_queue_is_full() {
 #[tokio::test]
 async fn queue_agent_task_queue_full_returns_too_many_requests() {
     let database = Database::connect_in_memory().await.expect("database");
-    let (app, registry) = test_router_from_database(database.clone())
-    .await;
+    let (app, registry) = test_router_from_database(database.clone()).await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     // Fill the queue to capacity.
@@ -251,8 +223,7 @@ async fn queue_agent_task_queue_full_returns_too_many_requests() {
 
 #[tokio::test]
 async fn delete_agent_queues_kill_job() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     let response = app
@@ -278,8 +249,7 @@ async fn delete_agent_queues_kill_job() {
 
 #[tokio::test]
 async fn delete_agent_returns_not_found_for_unknown_agent() {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let response = app
         .oneshot(
@@ -299,8 +269,7 @@ async fn delete_agent_returns_not_found_for_unknown_agent() {
 
 #[tokio::test]
 async fn delete_agent_force_deregisters_immediately() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     let response = app
@@ -323,8 +292,7 @@ async fn delete_agent_force_deregisters_immediately() {
 
 #[tokio::test]
 async fn delete_agent_deregister_only_skips_kill_task() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("agent should insert");
 
     let response = app
@@ -347,8 +315,7 @@ async fn delete_agent_deregister_only_skips_kill_task() {
 
 #[tokio::test]
 async fn delete_agent_deregister_only_returns_not_found_for_unknown_agent() {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let response = app
         .oneshot(
@@ -369,17 +336,11 @@ async fn delete_agent_deregister_only_returns_not_found_for_unknown_agent() {
 /// Sends a GET request to `/agents/{id}` with the given malformed ID and asserts
 /// a 400 Bad Request with error code `"invalid_agent_task"`.
 async fn assert_get_agent_bad_request(malformed_id: &str) {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let uri = format!("/agents/{malformed_id}");
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri(&uri)
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri(&uri).body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -401,16 +362,10 @@ async fn get_agent_rejects_non_hex_id() {
 #[tokio::test]
 async fn get_agent_returns_not_found_for_short_hex_id() {
     // "DEAD" is valid hex (parses as 0x0000DEAD) but no agent has that ID.
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri("/agents/DEAD")
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri("/agents/DEAD").body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -426,17 +381,12 @@ async fn get_agent_rejects_too_long_id() {
 
 /// Sends a DELETE request to `/agents/{id}` with a malformed ID and asserts 400.
 async fn assert_delete_agent_bad_request(malformed_id: &str) {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let uri = format!("/agents/{malformed_id}");
     let response = app
         .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(&uri)
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().method("DELETE").uri(&uri).body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -463,8 +413,7 @@ async fn delete_agent_rejects_too_long_id() {
 
 /// Sends a POST request to `/agents/{id}/task` with a malformed ID and asserts 400.
 async fn assert_queue_task_bad_request(malformed_id: &str) {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let uri = format!("/agents/{malformed_id}/task");
     let response = app
@@ -501,8 +450,7 @@ async fn queue_task_returns_error_for_short_hex_id() {
     // "DEAD" is valid hex (parses as 0x0000DEAD) but the canonical 8-char form
     // "0000DEAD" differs from the body DemonID "DEAD", triggering a 400
     // mismatch error. Either 400 or 404 is acceptable — not 500.
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
 
     let response = app
         .oneshot(
@@ -592,18 +540,14 @@ fn parse_api_agent_id_rejects_overflow() {
 #[tokio::test]
 async fn get_agent_output_returns_empty_page_for_agent_with_no_output() {
     let database = Database::connect_in_memory().await.expect("database");
-    let (app, registry) = test_router_from_database(database)
-    .await;
+    let (app, registry) = test_router_from_database(database).await;
 
     let agent = sample_agent(0xDEAD_0001);
     registry.insert(agent).await.expect("insert");
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/agents/DEAD0001/output")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/agents/DEAD0001/output").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -619,8 +563,7 @@ async fn get_agent_output_returns_persisted_responses() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0002u32;
 
-    let (app, registry) = test_router_from_database(database.clone())
-    .await;
+    let (app, registry) = test_router_from_database(database.clone()).await;
 
     // Register agent via registry (persists to DB for FK constraint).
     registry.insert(sample_agent(agent_id)).await.expect("insert");
@@ -644,10 +587,7 @@ async fn get_agent_output_returns_persisted_responses() {
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/agents/DEAD0002/output")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/agents/DEAD0002/output").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -665,8 +605,7 @@ async fn get_agent_output_since_cursor_filters_older_entries() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0003u32;
 
-    let (app, registry) = test_router_from_database(database.clone())
-    .await;
+    let (app, registry) = test_router_from_database(database.clone()).await;
 
     registry.insert(sample_agent(agent_id)).await.expect("insert");
 
@@ -724,8 +663,7 @@ async fn get_agent_output_surfaces_exit_code_from_extra() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0004u32;
 
-    let (app, registry) = test_router_from_database(database.clone())
-    .await;
+    let (app, registry) = test_router_from_database(database.clone()).await;
     registry.insert(sample_agent(agent_id)).await.expect("insert");
 
     let record = crate::database::AgentResponseRecord {
@@ -746,10 +684,7 @@ async fn get_agent_output_surfaces_exit_code_from_extra() {
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/agents/DEAD0004/output")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/agents/DEAD0004/output").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -766,8 +701,7 @@ async fn get_agent_output_omits_exit_code_when_absent() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0005u32;
 
-    let (app, registry) = test_router_from_database(database.clone())
-    .await;
+    let (app, registry) = test_router_from_database(database.clone()).await;
     registry.insert(sample_agent(agent_id)).await.expect("insert");
 
     let record = crate::database::AgentResponseRecord {
@@ -788,10 +722,7 @@ async fn get_agent_output_omits_exit_code_when_absent() {
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/agents/DEAD0005/output")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/agents/DEAD0005/output").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -809,10 +740,7 @@ async fn get_agent_output_returns_404_for_unknown_agent() {
 
     let response = app
         .oneshot(
-            Request::builder()
-                .uri("/agents/FFFFFFFF/output")
-                .body(Body::empty())
-                .expect("request"),
+            Request::builder().uri("/agents/FFFFFFFF/output").body(Body::empty()).expect("request"),
         )
         .await
         .expect("response");
@@ -824,8 +752,7 @@ async fn get_agent_output_returns_404_for_unknown_agent() {
 
 #[tokio::test]
 async fn get_agent_task_status_reports_queued_job() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     let agent_id = 0xDEAD_00F0u32;
     registry.insert(sample_agent(agent_id)).await.expect("insert");
     let job = sample_job(0x100, 0x2A, "op");
@@ -833,12 +760,7 @@ async fn get_agent_task_status_reports_queued_job() {
 
     let uri = format!("/agents/DEAD00F0/task-status?task_id={}", job.task_id);
     let response = app
-        .oneshot(
-            Request::builder()
-                .uri(&uri)
-                .body(Body::empty())
-                .expect("request"),
-        )
+        .oneshot(Request::builder().uri(&uri).body(Body::empty()).expect("request"))
         .await
         .expect("response");
 
@@ -852,8 +774,7 @@ async fn get_agent_task_status_reports_queued_job() {
 
 #[tokio::test]
 async fn get_agent_task_status_rejects_empty_task_id_query() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_00F1u32)).await.expect("insert");
 
     let response = app
@@ -873,8 +794,7 @@ async fn get_agent_task_status_rejects_empty_task_id_query() {
 
 #[tokio::test]
 async fn agent_upload_queues_task_for_existing_agent() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
 
     let agent_id = 0xDEAD_0010u32;
     registry.insert(sample_agent(agent_id)).await.expect("insert");
@@ -924,8 +844,7 @@ async fn agent_upload_returns_404_for_unknown_agent() {
 
 #[tokio::test]
 async fn agent_upload_accepts_body_larger_than_2mb() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
 
     let agent_id = 0xDEAD_0011u32;
     registry.insert(sample_agent(agent_id)).await.expect("insert");
@@ -962,8 +881,7 @@ async fn agent_upload_accepts_body_larger_than_2mb() {
 
 #[tokio::test]
 async fn agent_download_queues_task_for_existing_agent() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
 
     let agent_id = 0xDEAD_0020u32;
     registry.insert(sample_agent(agent_id)).await.expect("insert");

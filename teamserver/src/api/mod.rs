@@ -32,8 +32,8 @@ use time::format_description::well_known::Rfc3339;
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::app::TeamserverState;
 use crate::MAX_AGENT_MESSAGE_LEN;
+use crate::app::TeamserverState;
 
 // Re-export public types that were previously defined in this module,
 // preserving the `crate::api::X` and `super::X` import paths.

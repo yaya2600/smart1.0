@@ -15,7 +15,12 @@ use tracing::warn;
 use crate::{AgentRegistry, Database, EventBus, LootRecord};
 
 use super::super::transfer::byte_count;
-use super::super::{AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker, LootContext, agent_response_event_with_extra, enrich_loot_context_with_request_id, insert_loot_record, loot_context, loot_new_event, metadata_with_context, persist_agent_response_record};
+use super::super::{
+    AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
+    LootContext, agent_response_event_with_extra, enrich_loot_context_with_request_id,
+    insert_loot_record, loot_context, loot_new_event, metadata_with_context,
+    persist_agent_response_record,
+};
 use super::emit_fs_response;
 
 pub(super) async fn handle_download(
@@ -66,12 +71,10 @@ pub(super) async fn handle_download(
                         "Started",
                     )?);
                 }
-                Err(
-                    CommandDispatchError::DownloadConcurrentLimitExceeded {
-                        max_concurrent,
-                        ..
-                    },
-                ) => {
+                Err(CommandDispatchError::DownloadConcurrentLimitExceeded {
+                    max_concurrent,
+                    ..
+                }) => {
                     let msg = format!(
                         "download rejected: concurrent limit exceeded \
                          (file=0x{file_id:08x}, path={remote_path}, limit={max_concurrent})"

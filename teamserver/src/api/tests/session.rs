@@ -4,8 +4,7 @@ use serde_json::Value;
 
 use crate::Database;
 use crate::api::session::{
-    SESSION_MAX_RESPONSE_BODY, session_api_dispatch_line,
-    session_ws_envelope_response,
+    SESSION_MAX_RESPONSE_BODY, session_api_dispatch_line, session_ws_envelope_response,
 };
 use crate::database::AgentResponseRecord;
 
@@ -13,8 +12,7 @@ use super::helpers::*;
 
 #[tokio::test]
 async fn session_dispatch_status_returns_health_payload() {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
     let value = serde_json::json!({"cmd": "status"});
     let line = session_api_dispatch_line(
         &app,
@@ -40,8 +38,7 @@ async fn session_dispatch_status_returns_health_payload() {
 
 #[tokio::test]
 async fn session_dispatch_unknown_command_returns_envelope() {
-    let (app, _) = test_router_with_registry()
-            .await;
+    let (app, _) = test_router_with_registry().await;
     let value = serde_json::json!({"cmd": "nosuch"});
     let line = session_api_dispatch_line(
         &app,
@@ -158,8 +155,7 @@ async fn session_envelope_error_response_not_affected_by_size_limit() {
 
 #[tokio::test]
 async fn session_agent_exec_without_wait_returns_task_submission() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_BEEF)).await.expect("insert agent");
 
     let value = serde_json::json!({
@@ -187,8 +183,7 @@ async fn session_agent_exec_wait_returns_output_when_available() {
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0010u32;
 
-    let (app, registry) = test_router_from_database(database.clone())
-    .await;
+    let (app, registry) = test_router_from_database(database.clone()).await;
     registry.insert(sample_agent(agent_id)).await.expect("insert agent");
 
     // Spawn a background task that inserts the output after a brief delay,
@@ -249,8 +244,7 @@ async fn session_agent_exec_wait_returns_output_when_available() {
 
 #[tokio::test]
 async fn session_agent_exec_wait_times_out_when_no_output() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_0011)).await.expect("insert agent");
 
     let value = serde_json::json!({
@@ -276,8 +270,7 @@ async fn session_agent_exec_wait_times_out_when_no_output() {
 
 #[tokio::test]
 async fn session_agent_exec_wait_false_behaves_like_no_wait() {
-    let (app, registry) = test_router_with_registry()
-            .await;
+    let (app, registry) = test_router_with_registry().await;
     registry.insert(sample_agent(0xDEAD_0012)).await.expect("insert agent");
 
     let value = serde_json::json!({
@@ -305,8 +298,7 @@ async fn session_agent_exec_wait_ignores_stale_output_with_colliding_request_id(
     let database = Database::connect_in_memory().await.expect("database");
     let agent_id = 0xDEAD_0020u32;
 
-    let (app, registry) = test_router_from_database(database.clone())
-    .await;
+    let (app, registry) = test_router_from_database(database.clone()).await;
     registry.insert(sample_agent(agent_id)).await.expect("insert agent");
 
     // Pre-insert a stale output row with a placeholder request_id.

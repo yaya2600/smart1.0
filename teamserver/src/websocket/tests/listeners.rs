@@ -20,11 +20,7 @@ async fn websocket_listener_commands_broadcast_and_persist_state() {
     let _ = read_operator_snapshot(&mut observer).await;
 
     sender
-        .send_text(listener_new_message(
-            "local",
-            sample_listener_info("alpha", "Online", 0),
-            false,
-        ))
+        .send_text(listener_new_message("local", sample_listener_info("alpha", "Online", 0), false))
         .await;
 
     let created = read_operator_message(&mut observer).await;

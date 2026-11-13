@@ -193,12 +193,8 @@ pub(super) async fn delete_listener(
     Path(name): Path<String>,
 ) -> Result<StatusCode, ListenerManagerError> {
     match state.listeners.delete(&name).await {
-        Ok(()) => {
-            Ok(StatusCode::NO_CONTENT)
-        }
-        Err(error) => {
-            Err(error)
-        }
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(error) => Err(error),
     }
 }
 
@@ -337,7 +333,6 @@ pub(super) async fn reload_listener_tls_cert(
             return Err(error);
         }
     }
-
 
     Ok(StatusCode::NO_CONTENT)
 }

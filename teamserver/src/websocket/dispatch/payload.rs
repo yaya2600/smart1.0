@@ -3,10 +3,12 @@
 //! The build itself runs in a background task so the operator WebSocket loop
 //! is not blocked while the compiler runs.
 
-use red_cell_common::operator::{BuildPayloadRequestInfo, Message};
 use crate::payload_builder::ecdh::ecdh_pub_key_for_archon_build;
-use crate::websocket::events::{build_payload_message_event, build_payload_response_event, format_diagnostic};
+use crate::websocket::events::{
+    build_payload_message_event, build_payload_response_event, format_diagnostic,
+};
 use crate::{Database, EventBus, ListenerManager, PayloadBuildError, PayloadBuilderService};
+use red_cell_common::operator::{BuildPayloadRequestInfo, Message};
 
 pub(super) async fn handle_build_payload_request(
     listeners: &ListenerManager,
@@ -69,9 +71,7 @@ pub(super) async fn handle_build_payload_request(
                 events.broadcast(build_payload_message_event(&actor, "Error", &error.to_string()));
 
                 if let PayloadBuildError::CommandFailed {
-                    ref diagnostics,
-                    ref stderr_tail,
-                    ..
+                    ref diagnostics, ref stderr_tail, ..
                 } = error
                 {
                     for diag in diagnostics {

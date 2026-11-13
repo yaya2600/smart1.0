@@ -9,9 +9,19 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use clap::{Parser, Subcommand};
-use red_cell::{AgentLivenessMonitor, AgentRegistry, ApiRuntime, DEFAULT_BACKUP_INTERVAL_SECS, DEFAULT_DEGRADED_THRESHOLD, DEFAULT_MAX_REGISTERED_AGENTS, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_SCREEN_UDP_PORT, DEFAULT_WRITE_QUEUE_CAPACITY, Database, DatabaseBackupScheduler, DatabaseHealthMonitor, DbMasterKey, EventBus, ListenerManager, ListenerManagerError, NormalizedMakeService, OperatorConnectionManager, PayloadBuildError, PayloadBuilderService, RegistryScreenKeys, ScreenUdpServer, SocketRelayManager, TeamserverState, UploadSessionStore, WriteQueue, build_router, spawn_agent_liveness_monitor};
+use red_cell::{
+    AgentLivenessMonitor, AgentRegistry, ApiRuntime, DEFAULT_BACKUP_INTERVAL_SECS,
+    DEFAULT_DEGRADED_THRESHOLD, DEFAULT_MAX_REGISTERED_AGENTS, DEFAULT_PROBE_SECS,
+    DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_SCREEN_UDP_PORT, DEFAULT_WRITE_QUEUE_CAPACITY, Database,
+    DatabaseBackupScheduler, DatabaseHealthMonitor, DbMasterKey, EventBus, ListenerManager,
+    ListenerManagerError, NormalizedMakeService, OperatorConnectionManager, PayloadBuildError,
+    PayloadBuilderService, RegistryScreenKeys, ScreenUdpServer, SocketRelayManager,
+    TeamserverState, UploadSessionStore, WriteQueue, build_router, spawn_agent_liveness_monitor,
+};
 use red_cell_common::config::{Profile, ProfileValidationError};
-use red_cell_common::tls::{TlsKeyAlgorithm, install_default_crypto_provider, resolve_or_persist_tls_identity};
+use red_cell_common::tls::{
+    TlsKeyAlgorithm, install_default_crypto_provider, resolve_or_persist_tls_identity,
+};
 use rustls_pki_types::pem::PemObject;
 use tokio::net::lookup_host;
 use tracing::{info, instrument, warn};

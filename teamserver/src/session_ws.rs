@@ -40,11 +40,7 @@ pub(crate) async fn session_ws_handler(
     })
 }
 
-async fn run_session_socket(
-    mut socket: WebSocket,
-    state: TeamserverState,
-    client_ip: SocketAddr,
-) {
+async fn run_session_socket(mut socket: WebSocket, state: TeamserverState, client_ip: SocketAddr) {
     let app = api_routes(state.api.clone()).with_state(state);
 
     loop {

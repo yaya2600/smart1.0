@@ -4,7 +4,9 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
-use crate::{AgentRegistry, EventBus, SocketRelayManager, TeamserverError, agent_events::agent_mark_event};
+use crate::{
+    AgentRegistry, EventBus, SocketRelayManager, TeamserverError, agent_events::agent_mark_event,
+};
 
 use super::config::{AgentLivenessConfig, StaleAgent};
 
@@ -55,7 +57,6 @@ pub(super) async fn mark_stale_agent_if_unchanged(
     if let Some(agent) = registry.get(stale_agent.agent_id).await {
         events.broadcast(agent_mark_event(&agent));
     }
-
 
     Ok(true)
 }

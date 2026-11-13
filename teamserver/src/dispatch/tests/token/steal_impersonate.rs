@@ -11,8 +11,7 @@ async fn token_steal_callback_broadcasts_success_event() -> Result<(), Box<dyn s
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Steal));
@@ -42,8 +41,7 @@ async fn token_impersonate_success_emits_good_response() -> Result<(), Box<dyn s
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Impersonate));
@@ -71,8 +69,7 @@ async fn token_impersonate_failure_emits_error_response() -> Result<(), Box<dyn 
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database, sockets, );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Impersonate));

@@ -1,8 +1,8 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus,assembly, network,
-    output, process, token, transfer,
+    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus, assembly, network, output,
+    process, token, transfer,
 };
 use crate::Database;
 
@@ -138,12 +138,7 @@ impl CommandDispatcher {
                 let events = command_output_events.clone();
                 Box::pin(async move {
                     output::handle_command_output_callback(
-                        &registry,
-                        &database,
-                        &events,
-                        agent_id,
-                        request_id,
-                        &payload,
+                        &registry, &database, &events, agent_id, request_id, &payload,
                     )
                     .await
                 })
@@ -181,13 +176,7 @@ impl CommandDispatcher {
                 let downloads = beacon_downloads.clone();
                 Box::pin(async move {
                     transfer::handle_beacon_output_callback(
-                        &registry,
-                        &database,
-                        &events,
-                        &downloads,
-                        agent_id,
-                        request_id,
-                        &payload,
+                        &registry, &database, &events, &downloads, agent_id, request_id, &payload,
                     )
                     .await
                 })

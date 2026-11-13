@@ -66,7 +66,6 @@ pub(super) async fn get_profile(
 ) -> Json<ProfileResponse> {
     let profile = &state.profile;
 
-
     let http_listeners: Vec<ProfileHttpListenerEntry> = profile
         .listeners
         .http

@@ -170,7 +170,6 @@ pub(crate) async fn upload_init(
     let transfer_id = state.database.transfers().create(&record).await?;
     state.upload_sessions.set_transfer_id(&view.upload_id, Some(transfer_id)).await?;
 
-
     Ok(Json(UploadInitResponse {
         upload_id: view.upload_id,
         chunk_size: view.chunk_size,
@@ -266,7 +265,6 @@ pub(crate) async fn upload_commit(
 
     // 后台泵异步入队；HTTP 立即返回 202，避免大文件把请求拖到超时。
     spawn_upload_pump(state.clone(), upload_id.clone());
-
 
     Ok((
         StatusCode::ACCEPTED,

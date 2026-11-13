@@ -8,16 +8,23 @@
 // 测试允许 unwrap 断言；生产代码仍由 workspace lint 禁止。
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+pub mod corpus_capture;
 pub mod database;
 pub mod events;
+pub mod frame_sink;
 pub mod logging;
 pub mod payload_builder;
+pub mod platform;
+pub mod shutdown;
 
+pub use corpus_capture::CorpusCapture;
 pub use database::{
     AgentRepository, Database, DbMasterKey, EcdhRepository, ListenerRepository, LootRepository,
     TeamserverError, TransferRepository,
 };
 pub use events::{EventBus, EventReceiver};
+pub use frame_sink::{FrameSink, FrameSinkStats};
+pub use shutdown::{ActiveCallbackGuard, ShutdownController};
 
 /// SmartLink 单进程核心状态容器。
 ///

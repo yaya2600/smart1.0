@@ -9,7 +9,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::{AgentRegistry, Database, EventBus, LootRecord,};
+use crate::{AgentRegistry, Database, EventBus, LootRecord};
 
 use super::CommandDispatchError;
 

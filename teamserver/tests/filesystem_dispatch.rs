@@ -659,10 +659,7 @@ async fn download_flow_emits_progress_loot_and_complete_events()
         !complete_msg.info.extra.contains_key("MiscData2"),
         "download-complete must not inline file content (MiscData2)"
     );
-    assert!(
-        complete_msg.info.output.is_empty(),
-        "download-complete must not carry body text"
-    );
+    assert!(complete_msg.info.output.is_empty(), "download-complete must not carry body text");
     assert_eq!(
         complete_msg.info.extra.get("SizeBytes").and_then(|v| v.as_str()),
         Some(expected_size.to_string().as_str()),
@@ -691,10 +688,8 @@ async fn download_flow_emits_progress_loot_and_complete_events()
         "loot record must keep the remote path"
     );
     assert_eq!(record.data, None, "文件本体已落盘，BLOB 列应为空");
-    let stored_path = record
-        .storage_path
-        .as_deref()
-        .expect("download loot must be spooled to disk");
+    let stored_path =
+        record.storage_path.as_deref().expect("download loot must be spooled to disk");
     assert_eq!(
         std::fs::read(stored_path)?,
         file_data,

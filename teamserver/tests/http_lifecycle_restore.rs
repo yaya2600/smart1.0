@@ -43,8 +43,8 @@ async fn restore_running_restarts_persisted_running_listeners()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let restored =
+        ListenerManager::new(database, registry, events, sockets).with_demon_allow_legacy_ctr(true);
 
     // Release the port reservation so restore_running() can bind it.
     drop(guard);
@@ -86,8 +86,8 @@ async fn restore_running_with_port_in_use_transitions_to_error_state()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let restored =
+        ListenerManager::new(database, registry, events, sockets).with_demon_allow_legacy_ctr(true);
 
     let result = restored.restore_running().await;
     assert!(result.is_err(), "restore_running must propagate the bind failure");
@@ -140,8 +140,8 @@ async fn restore_running_continues_past_failed_listener() -> Result<(), Box<dyn 
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let restored =
+        ListenerManager::new(database, registry, events, sockets).with_demon_allow_legacy_ctr(true);
 
     let result = restored.restore_running().await;
     assert!(result.is_err(), "restore_running must return an error when a listener cannot rebind");
@@ -198,8 +198,8 @@ async fn restore_running_transitions_all_failing_listeners_to_error()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let restored = ListenerManager::new(database, registry, events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let restored =
+        ListenerManager::new(database, registry, events, sockets).with_demon_allow_legacy_ctr(true);
 
     let result = restored.restore_running().await;
     assert!(

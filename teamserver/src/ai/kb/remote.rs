@@ -16,7 +16,6 @@
 
 use std::collections::BTreeMap;
 
-
 /// 命名空间前缀：`remote-fs:<agent_id>`。
 ///
 /// 方案文档写作 `remote:<agent_id>`；库内 `source_kind()` 用 `remote-fs` 前缀

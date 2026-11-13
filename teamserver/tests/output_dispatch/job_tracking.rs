@@ -472,12 +472,7 @@ async fn job_died_broadcasts_info_event() -> Result<(), Box<dyn std::error::Erro
         Some("Info"),
         "job-died event must be Type=Info"
     );
-    let died_text = died_msg
-        .info
-        .extra
-        .get("Message")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let died_text = died_msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
     assert!(
         died_text.contains("exited naturally"),
         "job-died message must describe natural exit, got {died_text:?}"
