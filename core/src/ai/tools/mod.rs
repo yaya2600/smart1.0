@@ -21,6 +21,8 @@ pub mod kill;
 pub mod listener;
 /// 工具层与核心之间的单进程命令通道。
 pub mod runtime;
+/// screen_read：低频单帧读屏（缩放 + JPEG 压缩）。
+pub mod screen;
 pub mod transfer;
 /// 本机工作区：跑命令、读写与精确编辑文件。
 pub mod workspace;
@@ -661,7 +663,6 @@ impl<'a> Args<'a> {
     /// 可选浮点数，带上下界。
     ///
     /// 拒绝 NaN / ±Inf：这类值会让后续尺寸、缩放计算失真，必须在入口挡掉。
-    #[allow(dead_code)] // 读屏工具迁入后由缩放参数使用；先保留实现与校验。
     pub(crate) fn optional_f64(
         &self,
         key: &str,
