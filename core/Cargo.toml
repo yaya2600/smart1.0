@@ -43,11 +43,11 @@ tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "proce
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json", "registry"] }
+# 知识库文档 ID 与测试临时目录名（v4 随机 UUID）。
+uuid = { version = "1.18", features = ["v4"] }
 
 [dev-dependencies]
 # payload_builder 测试需要在进程级临时改写环境变量（构建环境探测），用完自动还原。
 temp-env = "0.3"
-# agents 测试用随机 agent id / 会话 id，避免固定值互相干扰。
-uuid = { version = "1.18", features = ["v4"] }
 # dispatch 测试用 anyhow::Result 简化错误传播。
 anyhow = "1"

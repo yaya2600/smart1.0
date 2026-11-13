@@ -5,6 +5,7 @@
 //! 工具执行层后续按 `CoreCommand` 直调核心，不再过任何内部 REST/WebSocket 通道。
 
 pub mod chat_store;
+pub mod kb;
 pub mod knowledge;
 pub mod memory;
 pub mod provider;

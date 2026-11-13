@@ -1,0 +1,39 @@
+//! 知识库（M5）：独立 SQLite 文件的索引与检索。
+//!
+//! 与团队库（`ts_*` 表）物理隔离：知识库落在 `knowledge.db`，只存代码/文档
+//! 切片，不存会话、审计和凭据。模块划分：
+//! - [`schema`]：表结构与版本迁移（`PRAGMA user_version`）；
+//! - [`store`]：文件路径解析、连接池打开、权限收紧；
+//! - [`index`]：扫描、增量判定、切片与入库；
+//! - [`map`]：repo map 渲染与 token 预算截断；
+//! - [`status`]：新鲜度与失败清单的只读视图；
+//! - [`search`]：关键词 / 符号 / 向量三路召回与 RRF 融合检索。
+//!
+//! 设计依据：`docs/AI-KNOWLEDGE-PLAN.md` §4-§5 与 §10。
+
+pub mod citation;
+pub mod index;
+pub mod map;
+pub mod schema;
+pub mod search;
+pub mod status;
+pub mod store;
+pub mod symbols;
+
+pub use citation::{CITATION_PREFIX, CitationTarget, citation, resolve_citation};
+pub use index::{
+    ChangeKind, FileChange, IgnoreRules, IndexFailure, IndexSummary, ScanPlan, SkippedEntry,
+    index_source, load_gitignore, scan_source,
+};
+pub use map::{
+    MapEntry, REPO_MAP_DEFAULT_TOKENS, REPO_MAP_MAX_SYMBOLS_PER_FILE, RepoMap, build_repo_map,
+    render_repo_map,
+};
+pub use schema::{AppliedSchema, KNOWLEDGE_SCHEMA_VERSION, KnowledgeError};
+pub use search::{
+    DEFAULT_TOP_K, KnowledgeSearchRequest, KnowledgeSearchResponse, MAX_RESULT_TOKENS, MAX_TOP_K,
+    SearchFilters, SearchResultItem, embed_text, search, store_embeddings,
+};
+pub use status::{FailureView, KnowledgeStatus, knowledge_status};
+pub use store::{KnowledgeStore, default_database_path};
+pub use symbols::{Symbol, SymbolKind, enclosing_symbol, extract_symbols};
