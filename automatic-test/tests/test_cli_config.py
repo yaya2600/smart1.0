@@ -33,12 +33,9 @@ def _minimal_harness_env(*, command_output: int = 30) -> dict:
             "command_output": command_output,
             "agent_disconnect": 30,
             "screenshot_loot": 30,
-            "loot_entry": 30,
             "max_cli_subprocess_secs": 120,
         },
         "listeners": {
-            "dns_port": 15353,
-            "dns_domain": "c2.test.local",
             "linux_port": 19081,
             "windows_port": 19082,
             "payload_build_port": 19080,
@@ -47,9 +44,6 @@ def _minimal_harness_env(*, command_output: int = 30) -> dict:
             "interop_lin_port": 19092,
             "stress_demon_port": 19093,
             "stress_phantom_port": 19094,
-            "rbac_admin_port": 19098,
-            "rbac_viewer_port": 19099,
-            "smb_pipe": "redcell-c2",
         },
         "agents": {"available": ["demon"]},
     }

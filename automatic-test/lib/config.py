@@ -58,7 +58,6 @@ class TimeoutsConfig:
     command_output: float
     agent_disconnect: float
     screenshot_loot: float
-    loot_entry: float
     max_cli_subprocess_secs: float
     #: After ``listener start``, wait up to this many seconds for TCP (HTTP lifecycle).
     listener_startup: float
@@ -70,8 +69,6 @@ class TimeoutsConfig:
     scp_transfer: float
     #: Scenario 14: deadline for *all* concurrent agents to check in.
     stress_concurrent_checkin: float
-    #: Default timeout for :meth:`Session.send` / :meth:`Session.send_batch` readline waits.
-    session_send: float = 30.0
     resilience_reconnect: float | None = None
     resilience_kill_date: float | None = None
     working_hours_probe: float | None = None
@@ -87,14 +84,12 @@ def timeouts_for_unit_tests() -> TimeoutsConfig:
         command_output=30.0,
         agent_disconnect=30.0,
         screenshot_loot=30.0,
-        loot_entry=30.0,
-        max_cli_subprocess_secs=120.0,
+            max_cli_subprocess_secs=120.0,
         listener_startup=5.0,
         poll_interval=2.0,
         ssh_connect=10.0,
         scp_transfer=60.0,
         stress_concurrent_checkin=45.0,
-        session_send=30.0,
         resilience_reconnect=None,
         resilience_kill_date=None,
         working_hours_probe=None,
@@ -104,8 +99,6 @@ def timeouts_for_unit_tests() -> TimeoutsConfig:
 
 @dataclass
 class ListenersConfig:
-    dns_port: int
-    dns_domain: str
     linux_port: int
     windows_port: int
     payload_build_port: int
@@ -114,9 +107,6 @@ class ListenersConfig:
     interop_lin_port: int
     stress_demon_port: int
     stress_phantom_port: int
-    rbac_admin_port: int
-    rbac_viewer_port: int
-    smb_pipe: str
 
 
 @dataclass
@@ -135,12 +125,6 @@ class TeamserverSectionConfig:
     cpu_limit_pct: float | None = None
     rss_limit_mb: float | None = None
     log_file: str | None = None
-
-
-@dataclass
-class AnalystOperatorConfig:
-    username: str
-    api_key: str
 
 
 @dataclass
@@ -178,7 +162,6 @@ class EnvConfig:
     listeners: ListenersConfig
     agents: AgentsConfig
     teamserver: TeamserverSectionConfig | None = None
-    analyst_operator: AnalystOperatorConfig | None = None
     archon: ArchonSectionConfig | None = None
     linux: LinuxEnvSectionConfig | None = None
     kerberos: KerberosSectionConfig | None = None
@@ -217,7 +200,6 @@ _ALLOWED_ENV_ROOT = frozenset({
     "listeners",
     "agents",
     "teamserver",
-    "analyst_operator",
     "archon",
     "linux",
     "kerberos",
@@ -232,22 +214,18 @@ _ALLOWED_TIMEOUTS_KEYS = frozenset({
     "command_output_secs",
     "agent_disconnect",
     "screenshot_loot",
-    "loot_entry",
     "max_cli_subprocess_secs",
     "listener_startup_secs",
     "poll_interval_secs",
     "ssh_connect_secs",
     "scp_transfer_secs",
     "stress_concurrent_checkin_secs",
-    "session_send_secs",
     "resilience_reconnect",
     "resilience_kill_date",
     "working_hours_probe",
     "inter_scenario_drain_secs",
 })
 _ALLOWED_LISTENERS_KEYS = frozenset({
-    "dns_port",
-    "dns_domain",
     "linux_port",
     "windows_port",
     # Demon 分支专用监听端口；缺省时场景回退到 19083。
@@ -258,9 +236,6 @@ _ALLOWED_LISTENERS_KEYS = frozenset({
     "interop_lin_port",
     "stress_demon_port",
     "stress_phantom_port",
-    "rbac_admin_port",
-    "rbac_viewer_port",
-    "smb_pipe",
 })
 _ALLOWED_AGENTS_KEYS = frozenset({"available"})
 _ALLOWED_TEAMSERVER_KEYS = frozenset({
@@ -272,7 +247,6 @@ _ALLOWED_TEAMSERVER_KEYS = frozenset({
     "rss_limit_mb",
     "log_file",
 })
-_ALLOWED_ANALYST_KEYS = frozenset({"username", "api_key"})
 _ALLOWED_ARCHON_KEYS = frozenset({"extensions"})
 _ALLOWED_LINUX_ENV_KEYS = frozenset({"display"})
 _ALLOWED_KERBEROS_KEYS = frozenset({
@@ -287,7 +261,6 @@ _ALLOWED_KERBEROS_KEYS = frozenset({
 _REQUIRED_TIMEOUTS_CORE = (
     "agent_disconnect",
     "screenshot_loot",
-    "loot_entry",
     "max_cli_subprocess_secs",
 )
 
@@ -476,9 +449,6 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
         tr["stress_concurrent_checkin"] = _optional_timeout_default(
             to_t, "stress_concurrent_checkin_secs", 45.0, "[timeouts]", errors
         )
-        tr["session_send"] = _optional_timeout_default(
-            to_t, "session_send_secs", 30.0, "[timeouts]", errors
-        )
         for opt in ("resilience_reconnect", "resilience_kill_date", "working_hours_probe"):
             if opt in to_t and to_t[opt] is not None:
                 tr[opt] = _require_positive_number(to_t[opt], f"[timeouts].{opt}", errors)
@@ -493,8 +463,6 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
     li_t = _require_table(raw, "listeners", errors)
     if li_t is not None:
         _unknown_keys(li_t, _ALLOWED_LISTENERS_KEYS, "[listeners]", errors)
-        dns_port = _require_int(li_t.get("dns_port"), "[listeners].dns_port", errors)
-        dns_domain = _non_empty_str(li_t.get("dns_domain"), "[listeners].dns_domain", errors)
         linux_port = _require_int(li_t.get("linux_port"), "[listeners].linux_port", errors)
         windows_port = _require_int(li_t.get("windows_port"), "[listeners].windows_port", errors)
         if "windows_demon_port" in li_t:
@@ -517,17 +485,10 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
         stress_phantom_port = _require_int(
             li_t.get("stress_phantom_port"), "[listeners].stress_phantom_port", errors
         )
-        rbac_admin_port = _require_int(
-            li_t.get("rbac_admin_port"), "[listeners].rbac_admin_port", errors
-        )
-        rbac_viewer_port = _require_int(
-            li_t.get("rbac_viewer_port"), "[listeners].rbac_viewer_port", errors
-        )
-        smb_pipe = _non_empty_str(li_t.get("smb_pipe"), "[listeners].smb_pipe", errors)
     else:
-        dns_port = dns_domain = linux_port = windows_port = None  # type: ignore[assignment]
+        linux_port = windows_port = None  # type: ignore[assignment]
         payload_build_port = protocol_probe_port = interop_win_port = None  # type: ignore[assignment]
-        interop_lin_port = stress_demon_port = stress_phantom_port = rbac_admin_port = rbac_viewer_port = smb_pipe = None  # type: ignore[assignment]
+        interop_lin_port = stress_demon_port = stress_phantom_port = None  # type: ignore[assignment]
 
     ag_t = _require_table(raw, "agents", errors)
     if ag_t is not None:
@@ -567,20 +528,6 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
             )
         else:
             errors.append(f"[teamserver] must be a table or empty, got {type(ts).__name__}")
-
-    analyst_obj: AnalystOperatorConfig | None = None
-    if "analyst_operator" in raw:
-        ao = raw["analyst_operator"]
-        if isinstance(ao, dict):
-            _unknown_keys(ao, _ALLOWED_ANALYST_KEYS, "[analyst_operator]", errors)
-            au = _non_empty_str(ao.get("username"), "[analyst_operator].username", errors)
-            ak = ao.get("api_key", "")
-            if not isinstance(ak, str):
-                errors.append(f"[analyst_operator].api_key: expected string, got {type(ak).__name__}")
-            elif au is not None:
-                analyst_obj = AnalystOperatorConfig(username=au, api_key=ak)
-        else:
-            errors.append(f"[analyst_operator] must be a table, got {type(ao).__name__}")
 
     archon_obj: ArchonSectionConfig | None = None
     if "archon" in raw:
@@ -682,7 +629,6 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
     assert url is not None and op_user is not None and api_key is not None
     assert tr.get("agent_checkin") is not None and tr.get("command_output") is not None
     assert available_list is not None
-    assert dns_port is not None and smb_pipe is not None
 
     return EnvConfig(
         server=ServerConfig(url=url, rest_url=rest_url, cert_fingerprint=cert_fingerprint, callback_host=callback_host),
@@ -692,22 +638,18 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
             command_output=tr["command_output"],  # type: ignore[arg-type]
             agent_disconnect=tr["agent_disconnect"],  # type: ignore[arg-type]
             screenshot_loot=tr["screenshot_loot"],  # type: ignore[arg-type]
-            loot_entry=tr["loot_entry"],  # type: ignore[arg-type]
             max_cli_subprocess_secs=tr["max_cli_subprocess_secs"],  # type: ignore[arg-type]
             listener_startup=tr["listener_startup"],  # type: ignore[arg-type]
             poll_interval=tr["poll_interval"],  # type: ignore[arg-type]
             ssh_connect=tr["ssh_connect"],  # type: ignore[arg-type]
             scp_transfer=tr["scp_transfer"],  # type: ignore[arg-type]
             stress_concurrent_checkin=tr["stress_concurrent_checkin"],  # type: ignore[arg-type]
-            session_send=tr["session_send"],  # type: ignore[arg-type]
             resilience_reconnect=tr.get("resilience_reconnect"),
             resilience_kill_date=tr.get("resilience_kill_date"),
             working_hours_probe=tr.get("working_hours_probe"),
             inter_scenario_drain_secs=tr["inter_scenario_drain_secs"],  # type: ignore[arg-type]
         ),
         listeners=ListenersConfig(
-            dns_port=dns_port,
-            dns_domain=dns_domain,  # type: ignore[arg-type]
             linux_port=linux_port,  # type: ignore[arg-type]
             windows_port=windows_port,  # type: ignore[arg-type]
             payload_build_port=payload_build_port,  # type: ignore[arg-type]
@@ -716,13 +658,9 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
             interop_lin_port=interop_lin_port,  # type: ignore[arg-type]
             stress_demon_port=stress_demon_port,  # type: ignore[arg-type]
             stress_phantom_port=stress_phantom_port,  # type: ignore[arg-type]
-            rbac_admin_port=rbac_admin_port,  # type: ignore[arg-type]
-            rbac_viewer_port=rbac_viewer_port,  # type: ignore[arg-type]
-            smb_pipe=smb_pipe,  # type: ignore[arg-type]
         ),
         agents=AgentsConfig(available=available_list),
         teamserver=teamserver_obj,
-        analyst_operator=analyst_obj,
         archon=archon_obj,
         linux=linux_env_obj,
         kerberos=kerberos_obj,
@@ -945,14 +883,12 @@ def timeouts_to_env_dict(t: TimeoutsConfig) -> dict[str, Any]:
         "command_output_secs": t.command_output,
         "agent_disconnect": t.agent_disconnect,
         "screenshot_loot": t.screenshot_loot,
-        "loot_entry": t.loot_entry,
         "max_cli_subprocess_secs": t.max_cli_subprocess_secs,
         "listener_startup_secs": t.listener_startup,
         "poll_interval_secs": t.poll_interval,
         "ssh_connect_secs": t.ssh_connect,
         "scp_transfer_secs": t.scp_transfer,
         "stress_concurrent_checkin_secs": t.stress_concurrent_checkin,
-        "session_send_secs": t.session_send,
     }
     if t.resilience_reconnect is not None:
         out["resilience_reconnect"] = t.resilience_reconnect

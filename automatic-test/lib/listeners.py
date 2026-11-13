@@ -142,7 +142,7 @@ def collect_env_listener_bind_ports(env: dict) -> frozenset[int]:
     """Return TCP ports declared under ``[listeners]`` in env.toml (autotest range).
 
     Used for pre-flight logging and optional matching; integer fields only
-    (``smb_pipe`` and similar strings are ignored).
+    (non-port string values are ignored).
     """
     raw = env.get("listeners")
     if not isinstance(raw, dict):

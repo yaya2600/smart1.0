@@ -89,11 +89,9 @@ class TestEnvListenerBindPorts(unittest.TestCase):
             "listeners": {
                 "linux_port": 19181,
                 "windows_port": 19182,
-                "dns_port": 15354,
-                "smb_pipe": "redcell",
             }
         }
-        self.assertEqual(collect_env_listener_bind_ports(env), frozenset({19181, 19182, 15354}))
+        self.assertEqual(collect_env_listener_bind_ports(env), frozenset({19181, 19182}))
 
     def test_missing_stanza(self) -> None:
         self.assertEqual(collect_env_listener_bind_ports({}), frozenset())

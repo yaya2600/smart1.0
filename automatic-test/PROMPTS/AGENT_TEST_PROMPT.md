@@ -18,8 +18,8 @@ if [ -f .stop ]; then echo "STOP signal detected. Exiting."; exit 0; fi
 
 ```bash
 git pull --rebase
-cargo check --workspace
-cargo build --release --workspace
+cargo check
+cargo build --release
 ```
 
 If the build is broken, file a P1 bug and stop — do not run tests against
@@ -76,7 +76,7 @@ cd automatic-test
 python3 test.py --scenario all 2>&1 | tee /tmp/rc-test-results.txt
 
 # Or run specific scenarios
-python3 test.py --scenario 01 02 03
+python3 test.py --scenario 02 03 04
 ```
 
 ---

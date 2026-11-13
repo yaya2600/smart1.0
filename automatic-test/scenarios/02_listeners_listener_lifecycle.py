@@ -1,14 +1,14 @@
 """
 Scenario 02_listeners: Listener lifecycle
 
-Create, start, stop, and delete HTTP/DNS/SMB listeners.
+Create, start, stop, and delete an HTTP listener. DNS/SMB listener types were
+removed from the product (single-user single-host v2), so only HTTP is covered.
 
 Tests:
 - Create HTTP listener → appears in listener list
-- Start listener → status becomes 'running', TCP port is open (HTTP only)
+- Start listener → status becomes 'running', TCP port is open
 - Stop listener → status becomes 'stopped'
 - Delete listener → no longer in list
-- Repeat for DNS and SMB listener types
 - Duplicate name rejected with exit code 1
 """
 
@@ -84,7 +84,7 @@ def _lifecycle_test(
         f"list shows status {row['status']!r} after start, expected 'running'"
     )
 
-    # Optional TCP connectivity check (HTTP only; DNS is UDP, SMB uses named pipes)
+    # Optional TCP connectivity check (只有 HTTP 监听器有 TCP 端口)
     if check_port is not None:
         wait_for_port(host, check_port, timeout=port_wait_timeout)
 
@@ -144,13 +144,10 @@ def run(ctx):
     # Unique suffix per run to avoid collisions with existing or parallel runs.
     uid = _short_id()
     http_name = f"test-http-{uid}"
-    dns_name = f"test-dns-{uid}"
-    smb_name = f"test-smb-{uid}"
 
     # 使用 env.toml 中已放行的端口；原来的 18080 不在阿里云安全组
     # 50000-50019 范围内，外部 TCP 探测会误判监听器没有启动。
     http_port = int(ctx.env.get("listeners", {}).get("protocol_probe_port", 50013))
-    dns_port = int(ctx.env.get("listeners", {}).get("dns_port", 15353))
 
     # Track created-but-not-yet-deleted listeners for cleanup on failure.
     active = []
@@ -167,28 +164,6 @@ def run(ctx):
         )
         active.remove(http_name)
         print("  [HTTP] passed")
-
-        # ── DNS listener ──────────────────────────────────────────────────────
-        print(f"  [DNS] {dns_name}")
-        active.append(dns_name)
-        _lifecycle_test(
-            cli, host, dns_name, "dns",
-            create_kwargs={"port": dns_port, "domain": "c2.test.local"},
-            check_port=None,  # DNS is UDP; TCP port check is not meaningful
-        )
-        active.remove(dns_name)
-        print("  [DNS] passed")
-
-        # ── SMB listener ──────────────────────────────────────────────────────
-        print(f"  [SMB] {smb_name}")
-        active.append(smb_name)
-        _lifecycle_test(
-            cli, host, smb_name, "smb",
-            create_kwargs={"pipe_name": f"redcell-{uid}"},
-            check_port=None,  # SMB uses named pipes, not TCP ports
-        )
-        active.remove(smb_name)
-        print("  [SMB] passed")
 
     except Exception:
         # Best-effort cleanup of any listeners left in a partial state.

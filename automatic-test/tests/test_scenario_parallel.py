@@ -29,30 +29,27 @@ class TestPlanBackgroundTrack(unittest.TestCase):
         self.harness = _load_harness()
 
     def test_serial_when_jobs_is_one(self) -> None:
-        self.assertEqual(self.harness.plan_background_track(_sel("01", "04"), 1), [])
+        self.assertEqual(self.harness.plan_background_track(_sel("13", "04"), 1), [])
 
-    def test_operator_only_scenario_can_run_beside_deploy(self) -> None:
-        planned = self.harness.plan_background_track(_sel("01", "04"), 2)
-        self.assertEqual([sid for sid, _ in planned], ["01"])
-
-    def test_rbac_conflict_stays_serial(self) -> None:
-        # 01 和 12 都会改 operator 表，不能并行。
-        self.assertEqual(self.harness.plan_background_track(_sel("01", "12"), 2), [])
+    def test_background_candidate_can_run_beside_deploy(self) -> None:
+        # 13 只抢 protocol_probe_port，04 走 Linux 靶机 + payload 构建，互不相交。
+        planned = self.harness.plan_background_track(_sel("13", "04"), 2)
+        self.assertEqual([sid for sid, _ in planned], ["13"])
 
     def test_protocol_probe_port_conflict_stays_serial(self) -> None:
         # 02 和 13 抢同一个 protocol_probe_port。
         self.assertEqual(self.harness.plan_background_track(_sel("13", "02"), 2), [])
 
     def test_full_run_has_no_safe_background_track(self) -> None:
-        # 全量跑时 01 撞 12、13 撞 02，任何并行都是冲突，必须全部串行。
+        # 全量跑时 13 与 02 抢 protocol_probe_port，唯一的后台候选也会冲突，必须全部串行。
         all_ids = tuple(sorted(self.harness.SCENARIO_RESOURCES))
         self.assertEqual(self.harness.plan_background_track(_sel(*all_ids), 2), [])
 
     def test_unknown_scenario_forces_serial(self) -> None:
-        self.assertEqual(self.harness.plan_background_track(_sel("01", "99"), 2), [])
+        self.assertEqual(self.harness.plan_background_track(_sel("13", "99"), 2), [])
 
     def test_background_track_limited_to_jobs_minus_one(self) -> None:
-        planned = self.harness.plan_background_track(_sel("01", "13"), 2)
+        planned = self.harness.plan_background_track(_sel("13", "04"), 2)
         self.assertEqual(len(planned), 1)
 
 

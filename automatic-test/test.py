@@ -7,7 +7,7 @@ target machines (Linux and/or Windows).
 
 Usage:
     python3 test.py --scenario all
-    python3 test.py --scenario 01 02 04
+    python3 test.py --scenario 02 04 13
     python3 test.py --scenario all --target linux
     python3 test.py --dry-run
 
@@ -347,68 +347,19 @@ def check_ssh_targets(
 # ── Unit tests ───────────────────────────────────────────────────────────────
 
 TESTS_DIR = Path(__file__).parent / "tests"
-REPO_ROOT = Path(__file__).resolve().parent.parent
-REPO_TESTS_DIR = REPO_ROOT / "tests"
-REPO_TEST_PATTERN = "test_*.py"
-
-
-class _ModuleImportFailure(unittest.TestCase):
-    """Proxy test case that records a module import error as a test failure.
-
-    This mirrors how ``unittest.TestLoader`` handles import failures during
-    discovery, ensuring that a broken repo-root test file surfaces as a failed
-    test rather than an unhandled exception that aborts the harness.
-    """
-
-    def __init__(self, module_name: str, exc: BaseException) -> None:
-        super().__init__("runTest")
-        self._module_name = module_name
-        self._exc = exc
-
-    def runTest(self) -> None:  # noqa: N802
-        raise self._exc
-
-    def __str__(self) -> str:
-        return f"LoadTestsFromModule ({self._module_name})"
-
-
-def _load_repo_root_test_suite(loader: unittest.TestLoader) -> unittest.TestSuite:
-    """Load repo-root ``tests/test_*.py`` modules into a single test suite.
-
-    Import failures are caught and converted into failing ``TestCase`` entries
-    so that the unit-test preflight returns a normal failed result instead of
-    raising out of ``run_unit_tests()``.
-    """
-    suite = unittest.TestSuite()
-
-    for path in sorted(REPO_TESTS_DIR.glob(REPO_TEST_PATTERN)):
-        try:
-            spec = importlib.util.spec_from_file_location(path.stem, path)
-            if spec is None or spec.loader is None:
-                raise ImportError(f"could not load test module from {path}")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[path.stem] = module
-            spec.loader.exec_module(module)
-            suite.addTests(loader.loadTestsFromModule(module))
-        except Exception as exc:
-            sys.modules.pop(path.stem, None)
-            suite.addTest(_ModuleImportFailure(path.stem, exc))
-
-    return suite
 
 
 def run_unit_tests() -> bool:
-    """Discover and run unit tests under autotest and repo-root ``tests/``.
+    """Discover and run unit tests under ``automatic-test/tests``.
 
     Returns ``True`` if all tests passed, ``False`` otherwise.
     """
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
     suite.addTests(loader.discover(start_dir=str(TESTS_DIR), pattern="test_*.py"))
-    suite.addTests(_load_repo_root_test_suite(loader))
 
     print(f"\n{'─' * 60}")
-    print("  Unit tests (automatic-test/tests + repo-root tests/)")
+    print("  Unit tests (automatic-test/tests)")
     print(f"{'─' * 60}")
 
     runner = unittest.TextTestRunner(verbosity=2, stream=sys.stdout)
@@ -457,24 +408,17 @@ def _scenario_windows_required(path: Path) -> bool:
 # 每个场景占用的共享资源。两条轨道只有“资源集合完全不相交”才允许同时运行；
 # 未登记的场景一律当作独占（宁可不并行，也不能让两个场景抢同一个靶机或端口）。
 SCENARIO_RESOURCES: dict[str, frozenset[str]] = {
-    # 01 只创建/删除临时 operator，不建 listener、不碰靶机。
-    "01": frozenset({"rbac:operators"}),
     # 02/13 抢占 protocol_probe_port，双跑会报 Address already in use。
-    "02": frozenset({"listener:protocol_probe", "listener:dns"}),
+    "02": frozenset({"listener:protocol_probe"}),
     "13": frozenset({"listener:protocol_probe"}),
-    # 03/12 都要走载荷构建器，12 另有独立 listener 与 operator。
+    # 03 走载荷构建器。
     "03": frozenset({"listener:payload_build", "build:payload"}),
-    "12": frozenset({"listener:rbac", "build:payload", "rbac:operators"}),
-    # 04/06/07/08/11/14/15/19/21/22/23/24 都会碰 Linux 靶机。
+    # 04/06/07/08/14/19/21/22/23/24 都会碰 Linux 靶机。
     "04": frozenset({"target:linux", "listener:linux", "build:payload"}),
     "06": frozenset({"target:linux", "target:windows", "build:payload"}),
     "07": frozenset({"target:linux", "target:windows", "build:payload"}),
     "08": frozenset({"target:linux", "target:windows", "listener:linux", "build:payload"}),
-    "11": frozenset(
-        {"target:linux", "target:windows", "listener:linux", "listener:windows", "build:payload"}
-    ),
     "14": frozenset({"target:linux", "listener:stress", "build:payload"}),
-    "15": frozenset({"target:linux", "listener:dns", "build:payload"}),
     "19": frozenset(
         {"target:linux", "target:windows", "listener:linux", "listener:windows", "build:payload"}
     ),
@@ -482,19 +426,15 @@ SCENARIO_RESOURCES: dict[str, frozenset[str]] = {
     "22": frozenset({"target:linux", "listener:linux", "build:payload"}),
     "23": frozenset({"target:linux", "listener:linux", "build:payload"}),
     "24": frozenset({"target:linux", "listener:linux", "build:payload"}),
-    # 05/09/10/17/20 会碰 Windows 靶机。
+    # 05/09/17 会碰 Windows 靶机。
     "05": frozenset({"target:windows", "listener:windows", "build:payload"}),
     "09": frozenset({"target:windows", "listener:windows", "build:payload"}),
-    "10": frozenset({"target:windows", "listener:windows", "build:payload"}),
     "17": frozenset({"target:windows", "listener:windows", "build:payload"}),
-    "20": frozenset({"target:windows", "listener:dns", "build:payload"}),
-    # 18 只复用已有 agent 走 session 管道，但会被 14/19/21-24 的 pkill 打断。
-    "18": frozenset({"target:linux"}),
 }
 
 # 允许放到后台轨道的候选场景：只读 teamserver 状态、不部署 agent、不碰载荷缓存。
 # 即便登记在这里，也必须先通过“与其它所有场景资源不相交”的检查。
-PARALLEL_BACKGROUND_CANDIDATES: frozenset[str] = frozenset({"01", "13"})
+PARALLEL_BACKGROUND_CANDIDATES: frozenset[str] = frozenset({"13"})
 
 
 def plan_background_track(
@@ -1064,7 +1004,7 @@ def main():
     parser = argparse.ArgumentParser(description="Red Cell C2 automated test harness")
     parser.add_argument(
         "--scenario", nargs="+", default=["all"],
-        help="Scenario IDs to run (e.g. 01 04) or 'all'",
+        help="Scenario IDs to run (e.g. 02 04) or 'all'",
     )
     parser.add_argument(
         "--target", choices=["linux", "windows", "both"], default="both",

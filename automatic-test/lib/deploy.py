@@ -9,7 +9,6 @@ are needed. Both Linux and Windows targets are accessed via SSH
 from __future__ import annotations
 
 import base64
-import re
 import hashlib
 import logging
 import shlex
@@ -126,7 +125,6 @@ def _run_ssh_cli_with_retry(
     *,
     timeout: int | None,
     tool: str = "ssh",
-    raise_on_exhausted_transient: bool = True,
 ) -> subprocess.CompletedProcess:
     """Run ``ssh`` or ``scp`` with retries on transient connection failures.
 
@@ -139,16 +137,12 @@ def _run_ssh_cli_with_retry(
         host: Target hostname for logging and error messages.
         timeout: Subprocess timeout, or None for no limit.
         tool: ``\"ssh\"`` or ``\"scp\"`` — used in log lines and :class:`DeployError` text.
-        raise_on_exhausted_transient: If False, return the last failed
-            :class:`~subprocess.CompletedProcess` when all attempts exhaust on a
-            transient error (used by :func:`named_pipe_exists`).
 
     Returns:
         The completed process (exit code 0 on success).
 
     Raises:
-        DeployError: After all retries are exhausted on a transient failure
-            (when ``raise_on_exhausted_transient`` is True), or
+        DeployError: After all retries are exhausted on a transient failure, or
             :class:`subprocess.TimeoutExpired` from :func:`subprocess.run`
             (not retried).
     """
@@ -180,8 +174,6 @@ def _run_ssh_cli_with_retry(
             time.sleep(_SSH_RETRY_BACKOFF_SEC)
             continue
         if transient and attempt == _SSH_MAX_ATTEMPTS:
-            if not raise_on_exhausted_transient:
-                return result
             exhausted_label = "SSH" if tool == "ssh" else "SCP"
             raise DeployError(
                 f"{exhausted_label} to {host} failed after {_SSH_MAX_ATTEMPTS} attempts: "
@@ -286,178 +278,6 @@ def preflight_ssh(target: TargetConfig) -> None:
             f"target {target.host} not reachable via SSH — "
             "check targets.toml and network"
         )
-
-
-def preflight_dns(target: TargetConfig, domain: str, expected_ip: str) -> None:
-    """Check that ``domain`` resolves to ``expected_ip`` on the target machine.
-
-    On Linux targets, runs a ``python3`` one-liner via SSH.  On Windows targets
-    (detected by ``work_dir`` containing backslashes), runs a PowerShell
-    ``[System.Net.Dns]::GetHostAddresses()`` probe instead — Windows does not
-    ship Python by default and the Microsoft Store stub causes misleading errors.
-
-    DNS listener scenarios (15, 20) require the C2 domain to resolve to the
-    teamserver IP on the target's resolver before the agent can check in.
-    If the setup is missing the agent silently fails to connect and the scenario
-    times out with no indication of the root cause.
-
-    Args:
-        target:      SSH target to probe DNS resolution from.
-        domain:      C2 domain to resolve (e.g. ``"c2.test.local"``).
-        expected_ip: Teamserver IP the domain must map to.
-
-    Raises:
-        ScenarioSkipped: if resolution fails or returns an unexpected address,
-            with an actionable message describing the required hosts-file
-            entry.
-    """
-    is_windows = target.platform == "windows"
-    if is_windows:
-        escaped = domain.replace("'", "''")
-        probe = (
-            "powershell -NoProfile -Command \""
-            f"([System.Net.Dns]::GetHostAddresses('{escaped}') "
-            "| Where-Object { $_.AddressFamily -eq 'InterNetwork' } "
-            "| Select-Object -First 1).IPAddressToString\""
-        )
-    else:
-        probe = (
-            "python3 -c 'import socket,sys; print(socket.gethostbyname(sys.argv[1]))' "
-            + shlex.quote(domain)
-        )
-    result = _run_ssh_cli_with_retry(
-        _ssh_args(target) + [probe],
-        target.host,
-        timeout=15,
-        tool="ssh",
-    )
-    hosts_hint = (
-        r"C:\Windows\System32\drivers\etc\hosts"
-        if is_windows
-        else "/etc/hosts"
-    )
-    if result.returncode != 0:
-        raise ScenarioSkipped(
-            f"DNS for {domain!r} on {target.host} could not be resolved "
-            f"(probe failed: {result.stderr.strip()}); "
-            f"add entry to {hosts_hint}: '{expected_ip}  {domain}'"
-        )
-    actual_ip = result.stdout.strip()
-    if actual_ip != expected_ip:
-        raise ScenarioSkipped(
-            f"DNS for {domain!r} on {target.host} resolves to {actual_ip!r} "
-            f"not {expected_ip!r}; "
-            f"add entry to {hosts_hint}: '{expected_ip}  {domain}'"
-        )
-
-
-def inject_hosts_entry(target: TargetConfig, domain: str, ip: str) -> None:
-    """Ensure the hosts file on *target* maps *domain* to *ip*.
-
-    Idempotent — a no-op if the exact ``"ip  domain"`` line is already
-    present.
-
-    On Linux targets, uses ``sudo tee -a`` so the SSH user does not need
-    write permission on ``/etc/hosts``; the account must have passwordless
-    sudo.
-
-    On Windows targets (detected by ``work_dir`` containing backslashes),
-    uses PowerShell to idempotently append to
-    ``C:\\Windows\\System32\\drivers\\etc\\hosts``.  The SSH user must have
-    Administrator privileges.
-
-    DNS scenarios (15, 20) call this before :func:`preflight_dns` so the
-    harness injects the required entry automatically rather than requiring
-    manual host configuration on the test VM.
-
-    Args:
-        target: SSH target to modify (Linux or Windows).
-        domain: Hostname to add (e.g. ``"c2.test.local"``).
-        ip:     IP address to map it to (e.g. ``"192.168.213.157"``).
-
-    Raises:
-        DeployError: if the SSH command exits non-zero.
-    """
-    entry = f"{ip}  {domain}"
-    is_windows = target.platform == "windows"
-    if target.host in _globally_unreachable_hosts:
-        return
-    if is_windows:
-        hosts_path = r"C:\Windows\System32\drivers\etc\hosts"
-        # 精确行已存在则直接退出；否则先删掉同一域名的所有旧映射再追加。
-        # 只追加不清理会让旧条目（例如上一轮联测的 VPS IP）继续排在前面，
-        # Windows 解析器取第一条，导致新映射永远不生效（场景 20 曾因此被跳过）。
-        script = (
-            f"$h = {_quote_powershell(hosts_path)}; "
-            f"$d = {_quote_powershell(domain)}; "
-            f"$e = {_quote_powershell(entry)}; "
-            "if (Select-String -Path $h -SimpleMatch $e -Quiet) { exit 0 }; "
-            r"$pat = '^\s*[^\s#]+\s+' + [regex]::Escape($d) + '(\s|$)'; "
-            "$keep = @(Get-Content -LiteralPath $h | "
-            "Where-Object { $_ -notmatch $pat }); "
-            "$keep += $e; "
-            "Set-Content -LiteralPath $h -Value $keep -Encoding Ascii"
-        )
-        cmd = f"powershell -NoProfile -Command \"{script}\""
-    else:
-        # Linux 分支同样先删同一域名的旧行（sed -i）再追加，语义与 Windows 对齐。
-        domain_re = re.escape(domain)
-        cmd = (
-            f"(sudo grep -qxF {shlex.quote(entry)} /etc/hosts && exit 0); "
-            "sudo sed -i -E "
-            f"'/^[[:space:]]*[^[:space:]#]+[[:space:]]+{domain_re}([[:space:]]|$)/d' "
-            "/etc/hosts && "
-            f"echo {shlex.quote(entry)} | sudo tee -a /etc/hosts > /dev/null"
-        )
-    result = _run_ssh_cli_with_retry(
-        _ssh_args(target) + [cmd],
-        target.host,
-        timeout=15,
-        tool="ssh",
-    )
-    hosts_file = hosts_path if is_windows else "/etc/hosts"
-    if result.returncode != 0:
-        raise DeployError(
-            f"inject_hosts_entry: failed to add '{entry}' to {hosts_file} on "
-            f"{target.host} — exit {result.returncode}: {result.stderr.strip()}"
-        )
-    logger.debug("inject_hosts_entry: '%s' ensured on %s", entry, target.host)
-
-
-def named_pipe_exists(target: TargetConfig, pipe_name: str, ssh_timeout: int = 25) -> bool:
-    """Return True if the named pipe exists on the Windows target (``Test-Path`` on ``\\\\.\\pipe\\``).
-
-    Uses SSH + PowerShell (``Test-Path -LiteralPath``) so the probe runs on the
-    same machine the agent will use. Used as a pre-flight after starting an SMB
-    listener so bind failures surface before deploy/checkin timeouts.
-
-    Args:
-        target:       Windows SSH target.
-        pipe_name:    Pipe name suffix (same as listener config, under ``\\\\.\\pipe\\``).
-        ssh_timeout:  Per-attempt SSH subprocess timeout in seconds.
-
-    Returns:
-        True if PowerShell reports the path exists; False on SSH failure,
-        non-zero exit, or stdout other than ``True``.
-    """
-    if target.host in _globally_unreachable_hosts:
-        return False
-    safe = pipe_name.replace("'", "''")
-    pipe_path = f"\\\\.\\pipe\\{safe}"
-    remote_cmd = (
-        'powershell -NoProfile -Command '
-        f'"Test-Path -LiteralPath \'{pipe_path}\'"'
-    )
-    result = _run_ssh_cli_with_retry(
-        _ssh_args(target) + [remote_cmd],
-        target.host,
-        timeout=ssh_timeout,
-        tool="ssh",
-        raise_on_exhausted_transient=False,
-    )
-    if result.returncode != 0:
-        return False
-    return result.stdout.strip().lower() == "true"
 
 
 def run_remote(target: TargetConfig, command: str, timeout: int | None = None) -> str:

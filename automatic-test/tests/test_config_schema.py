@@ -39,12 +39,9 @@ def _minimal_valid_env() -> dict:
             "command_output": 30,
             "agent_disconnect": 30,
             "screenshot_loot": 30,
-            "loot_entry": 30,
             "max_cli_subprocess_secs": 120,
         },
         "listeners": {
-            "dns_port": 15353,
-            "dns_domain": "c2.test.local",
             "linux_port": 19081,
             "windows_port": 19082,
             "payload_build_port": 19080,
@@ -53,9 +50,6 @@ def _minimal_valid_env() -> dict:
             "interop_lin_port": 19092,
             "stress_demon_port": 19093,
             "stress_phantom_port": 19094,
-            "rbac_admin_port": 19098,
-            "rbac_viewer_port": 19099,
-            "smb_pipe": "redcell-c2",
         },
         "agents": {"available": ["demon"]},
     }
@@ -156,14 +150,6 @@ class TestValidateEnvDict(unittest.TestCase):
         with self.assertRaises(ConfigError) as ctx:
             validate_env_dict(raw)
         self.assertIn("api_key", str(ctx.exception))
-
-    def test_analyst_operator_empty_api_key_allowed(self) -> None:
-        raw = _minimal_valid_env()
-        raw["analyst_operator"] = {"username": "analyst", "api_key": ""}
-        validate_env_dict(raw)
-        cfg = parse_env_config(raw)
-        assert cfg.analyst_operator is not None
-        self.assertEqual(cfg.analyst_operator.api_key, "")
 
     def test_committed_env_toml_loads(self) -> None:
         path = Path(__file__).parent.parent / "config" / "env.toml"
@@ -360,12 +346,9 @@ agent_checkin = 60
 command_output = 30
 agent_disconnect = 30
 screenshot_loot = 30
-loot_entry = 30
 max_cli_subprocess_secs = 120
 
 [listeners]
-dns_port = 15353
-dns_domain = "c2.test.local"
 linux_port = 19081
 windows_port = 19082
 payload_build_port = 19080
@@ -374,9 +357,6 @@ interop_win_port = 19091
 interop_lin_port = 19092
 stress_demon_port = 19093
 stress_phantom_port = 19094
-rbac_admin_port = 19098
-rbac_viewer_port = 19099
-smb_pipe = "redcell-c2"
 
 [agents]
 available = ["demon"]
@@ -413,12 +393,9 @@ agent_checkin = 60
 command_output = 30
 agent_disconnect = 30
 screenshot_loot = 30
-loot_entry = 30
 max_cli_subprocess_secs = 120
 
 [listeners]
-dns_port = 15353
-dns_domain = "c2.test.local"
 linux_port = 19081
 windows_port = 19082
 payload_build_port = 19080
@@ -427,9 +404,6 @@ interop_win_port = 19091
 interop_lin_port = 19092
 stress_demon_port = 19093
 stress_phantom_port = 19094
-rbac_admin_port = 19098
-rbac_viewer_port = 19099
-smb_pipe = "redcell-c2"
 
 [agents]
 available = ["demon"]

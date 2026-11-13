@@ -85,6 +85,7 @@ agent/phantom/dist/
 profiles/*.bak
 
 automatic-test/runs/
+automatic-test/test-results/
 
 # Archon 的 CMake 本地构建目录（开发用，产物不入库）
 /agent/archon/Build/
