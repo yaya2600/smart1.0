@@ -10,6 +10,7 @@
 
 pub mod agent_events;
 pub mod agent_liveness;
+pub mod agent_tasks;
 pub mod agents;
 pub mod ai;
 pub mod database;
@@ -25,8 +26,22 @@ pub mod preflight;
 pub mod screen_udp;
 pub mod shutdown;
 pub mod sockets;
+pub mod upload_session;
 
+pub use agent_liveness::{AgentLivenessMonitor, spawn_agent_liveness_monitor};
+pub use agent_tasks::{
+    AgentCommandError, build_jobs, build_memfile_chunk_job, build_upload_final_job,
+    build_upload_jobs, execute_agent_task, handle_agent_remove, parse_agent_id,
+};
 pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, PivotInfo, QueuedJob};
+pub use ai::run::AiRuntime;
+pub use database::backup::{DEFAULT_BACKUP_INTERVAL_SECS, DatabaseBackupScheduler};
+pub use database::health::{
+    DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
+    DatabaseHealthMonitor,
+};
+pub use database::listeners::ListenerStatus;
+pub use database::write_queue::{DEFAULT_WRITE_QUEUE_CAPACITY, WriteQueue};
 pub use database::{
     AgentRepository, AgentResponseRecord, Database, DbMasterKey, EcdhRepository,
     ListenerRepository, LootRecord, LootRepository, TeamserverError, TransferRepository,
@@ -37,6 +52,8 @@ pub use demon::{
 };
 pub use events::{EventBus, EventReceiver};
 pub use frame_sink::{FrameSink, FrameSinkStats};
+pub use logging::{LoggingGuard, LoggingInitError, init_tracing};
+pub use payload_builder::{PayloadBuildError, PayloadBuilderService};
 pub use preflight::{PreflightError, run as run_preflight};
 pub use screen_udp::{
     DEFAULT_SCREEN_UDP_PORT, RegistryScreenKeys, SCREEN_UDP_MAX_TRACKED_AGENTS,
@@ -45,6 +62,11 @@ pub use screen_udp::{
 };
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};
 pub use sockets::SocketRelayManager;
+pub use upload_session::{
+    MAX_ACTIVE_UPLOAD_SESSIONS, MAX_UPLOAD_BYTES, MAX_UPLOAD_TEMP_BYTES,
+    UPLOAD_QUEUE_LOW_WATERMARK, UploadPumpContext, UploadSessionError, UploadSessionSnapshot,
+    UploadSessionState, UploadSessionStore, UploadSessionView, spawn_upload_pump,
+};
 
 /// 单次 agent 下载允许的最大字节数（512 MiB）。
 ///
@@ -73,21 +95,3 @@ pub const MAX_JOBS_PER_DISPATCH: usize = 8;
 /// 大文件上传不一次性塞进单个 job（会同时撑爆请求体、堆内存和 agent 内存），
 /// 而是按这个粒度切块入队。取 4 MiB 的权衡：足够摊薄协议开销，又让队列水位控制保持灵敏。
 pub const UPLOAD_MEMFILE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
-
-/// SmartLink 单进程核心状态容器。
-///
-/// P1 骨架阶段占位；P3 会填入 cfg / db / bus / agents / jobs / listeners / screen / kb / ai /
-/// payloads / shutdown（见 docs/refactor/PLAN-V2-COMPLETE.md §2.3）。
-#[derive(Debug, Default)]
-pub struct Core {
-    /// 占位字段，保证结构体可构造；P3 替换为真实字段。
-    _private: (),
-}
-
-impl Core {
-    /// 创建一个空核心。P1 骨架占位。
-    #[must_use]
-    pub fn new() -> Self {
-        Self { _private: () }
-    }
-}
