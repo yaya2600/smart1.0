@@ -13,6 +13,8 @@ use super::types::{ToolDefinition, ToolError};
 
 /// `agent_exec`：命令、脚本、截图。
 pub mod exec;
+/// `agent_kill`：注销 agent。
+pub mod kill;
 /// 工具层与核心之间的单进程命令通道。
 pub mod runtime;
 pub mod transfer;

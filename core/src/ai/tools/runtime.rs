@@ -87,6 +87,40 @@ pub enum CoreCommand {
         /// agent 侧的源路径。
         remote_path: String,
     },
+    /// 列出全部 agent 记录，供需要判断在线状态的工具做一次前置查询。
+    ///
+    /// 应答是旧 REST `GET /agents` 的数组形状：每项含 `AgentID`（十进制数字）
+    /// 与 `Active`（布尔）。只有 `agent_kill` 用它区分在线与离线。
+    AgentList,
+    /// 注销 agent。
+    AgentKill {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 注销语义，决定是否下发终止命令、是否立即删记录。
+        mode: AgentKillMode,
+    },
+}
+
+/// agent 注销模式，对应旧 `DELETE /agents/{id}` 的三种 query 形态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentKillMode {
+    /// 只下发终止命令，等 agent 自己退出；记录由 agent 下次回连时移除。
+    Graceful,
+    /// 下发终止命令后立即删除服务端记录，不等 agent 回应。
+    Force,
+    /// 不下发命令，只删服务端记录；离线 agent 收尸专用。
+    Deregister,
+}
+
+impl AgentKillMode {
+    /// 转成旧 REST query 使用的模式字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Graceful => "graceful",
+            Self::Force => "force",
+            Self::Deregister => "deregister",
+        }
+    }
 }
 
 /// 核心命令通道。
