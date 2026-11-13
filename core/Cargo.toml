@@ -20,6 +20,8 @@ aes-gcm = "0.10"
 base64 = "0.22"
 getrandom = { version = "0.3", features = ["std"] }
 zeroize = "1"
+# Demon 解析器做密钥/序号一致性比较时必须常数时间，禁止短路比较。
+subtle = "2.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # payload 缓存指纹 / manifest 摘要（SHA-256）。

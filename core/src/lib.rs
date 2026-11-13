@@ -11,6 +11,7 @@
 pub mod agents;
 pub mod corpus_capture;
 pub mod database;
+pub mod demon;
 pub mod events;
 pub mod frame_sink;
 pub mod logging;

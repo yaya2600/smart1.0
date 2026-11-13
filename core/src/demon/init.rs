@@ -21,7 +21,7 @@ use super::{
     DemonInitSecretConfig, DemonParserError, INIT_EXT_ARCHON_BODY_BE, INIT_EXT_MONOTONIC_CTR,
     INIT_EXT_SEQ_PROTECTED,
 };
-use crate::dispatch::util::{basename, os_version_label, process_arch_label, windows_arch_label};
+use crate::platform::{basename, os_version_label, process_arch_label, windows_arch_label};
 
 /// Parse a DEMON_INIT payload into an `AgentRecord` and extension flags.
 ///
@@ -268,7 +268,7 @@ pub(crate) fn parse_init_agent(
 /// differs from [`parse_init_agent`] which reads key/IV first then decrypts.
 ///
 /// Returns `(agent_record, legacy_ctr, seq_protected)`.
-pub(crate) fn parse_ecdh_agent_metadata(
+pub fn parse_ecdh_agent_metadata(
     metadata: &[u8],
     external_ip: &str,
     now: OffsetDateTime,

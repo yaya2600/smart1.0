@@ -1,7 +1,7 @@
-use crate::dispatch::util::{os_version_label, windows_version_label};
+use crate::platform::{os_version_label, windows_version_label};
 
 const SERVER: u32 = 2; // any value != VER_NT_WORKSTATION (1)
-const WS: u32 = crate::dispatch::util::VER_NT_WORKSTATION;
+const WS: u32 = crate::platform::VER_NT_WORKSTATION;
 
 #[test]
 fn windows_version_label_win11() {
