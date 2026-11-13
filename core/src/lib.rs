@@ -18,6 +18,7 @@ pub mod logging;
 pub mod payload_builder;
 pub mod platform;
 pub mod shutdown;
+pub mod sockets;
 
 pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, PivotInfo, QueuedJob};
 pub use corpus_capture::CorpusCapture;
