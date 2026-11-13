@@ -15,6 +15,8 @@ use super::types::{ToolDefinition, ToolError};
 pub mod exec;
 /// `agent_kill`：注销 agent。
 pub mod kill;
+/// `listener_control`：启动或停止监听器。
+pub mod listener;
 /// 工具层与核心之间的单进程命令通道。
 pub mod runtime;
 pub mod transfer;

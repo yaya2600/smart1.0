@@ -99,6 +99,32 @@ pub enum CoreCommand {
         /// 注销语义，决定是否下发终止命令、是否立即删记录。
         mode: AgentKillMode,
     },
+    /// 启停一个已配置的监听器。
+    ListenerControl {
+        /// 监听器名称，取 profile 里的定义。
+        name: String,
+        /// 启动或停止。
+        action: ListenerAction,
+    },
+}
+
+/// 监听器动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenerAction {
+    /// 启动：绑定端口并开始接收回连。
+    Start,
+    /// 停止：关闭监听套接字，已建立的会话不受影响。
+    Stop,
+}
+
+impl ListenerAction {
+    /// 转成旧 REST 命令名后缀使用的动作字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+        }
+    }
 }
 
 /// agent 注销模式，对应旧 `DELETE /agents/{id}` 的三种 query 形态。
