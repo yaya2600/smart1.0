@@ -22,6 +22,8 @@ pub mod listener;
 /// 工具层与核心之间的单进程命令通道。
 pub mod runtime;
 pub mod transfer;
+/// 本机工作区：跑命令、读写与精确编辑文件。
+pub mod workspace;
 /// 工具名：执行命令或抓屏。
 pub const TOOL_AGENT_EXEC: &str = "agent_exec";
 /// 工具名：上传或下载文件。
@@ -592,7 +594,6 @@ pub(crate) struct Args<'a> {
     value: &'a Value,
 }
 
-#[allow(dead_code)] // 工具子模块（exec/transfer/kill…）尚未迁入，取值面先整体保留。
 impl<'a> Args<'a> {
     /// 包装一份原始参数。
     pub(crate) fn new(value: &'a Value) -> Self {
@@ -660,6 +661,7 @@ impl<'a> Args<'a> {
     /// 可选浮点数，带上下界。
     ///
     /// 拒绝 NaN / ±Inf：这类值会让后续尺寸、缩放计算失真，必须在入口挡掉。
+    #[allow(dead_code)] // 读屏工具迁入后由缩放参数使用；先保留实现与校验。
     pub(crate) fn optional_f64(
         &self,
         key: &str,
@@ -700,7 +702,6 @@ impl<'a> Args<'a> {
 ///
 /// 数字按十进制解释；字符串纯数字按十进制，带 `0x` 前缀或含 a-f 的按十六进制。
 /// `agent_list` 返回的 `AgentID` 就是十进制数字，原样回传即可。
-#[allow(dead_code)] // 待 exec/transfer/kill 迁入后由 Args::agent_id 调用。
 pub(crate) fn coerce_agent_id(value: &Value) -> Result<String, ToolError> {
     match value {
         Value::Number(number) => {
@@ -719,7 +720,6 @@ pub(crate) fn coerce_agent_id(value: &Value) -> Result<String, ToolError> {
 ///
 /// 纯数字按十进制处理（与 [`coerce_agent_id`] 一致）；含 a-f 或加 `0x` 前缀
 /// 时按十六进制处理。8 位纯数字若要按十六进制解释，必须显式写 `0x` 前缀。
-#[allow(dead_code)] // 同上：子模块迁入前先保留归一化实现与单测。
 pub(crate) fn normalize_agent_id(raw: &str) -> Result<String, ToolError> {
     let trimmed = raw.trim();
     let has_hex_prefix = trimmed.starts_with("0x") || trimmed.starts_with("0X");
