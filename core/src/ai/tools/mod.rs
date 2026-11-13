@@ -9,7 +9,8 @@
 
 use serde_json::{Value, json};
 
-use super::types::{ToolDefinition, ToolError};
+use self::runtime::CoreDispatch;
+use super::types::{ToolDefinition, ToolError, ToolOutcome};
 
 /// `teamserver_api`：内部会话命令通用通道。
 pub mod api;
@@ -608,6 +609,58 @@ impl<'a> ToolContext<'a> {
         self
     }
 }
+/// 按工具名分发一次工具调用。
+///
+/// 单用户形态下不再有角色门禁：宿主机 shell 与文件读写在同一个信任域内，
+/// 与 GUI 本机操作等价。唯一的硬限制是读屏配额——读屏是低频动作，
+/// 配额防止模型陷入「截一帧 → 看不清 → 再截一帧」的循环。
+pub async fn call(
+    core: &dyn CoreDispatch,
+    context: &ToolContext<'_>,
+    name: &str,
+    args: &Value,
+) -> Result<ToolOutcome, ToolError> {
+    // 读屏预算在参数校验之前占用：一次注定失败的尝试同样算一次读屏行为。
+    if name == TOOL_SCREEN_READ {
+        take_screen_budget(context)?;
+    }
+
+    match name {
+        TOOL_AGENT_EXEC => exec::run(core, args).await,
+        TOOL_FILE_TRANSFER => transfer::run(core, args).await,
+        TOOL_AGENT_KILL => kill::run(core, args).await,
+        TOOL_LISTENER_CONTROL => listener::run(core, args).await,
+        TOOL_TEAMSERVER_API => api::run(core, args).await,
+        TOOL_WORKSPACE_SHELL => workspace::run_shell(args).await,
+        TOOL_WORKSPACE_READ => workspace::run_read(args).await,
+        TOOL_WORKSPACE_WRITE => workspace::run_write(args).await,
+        TOOL_WORKSPACE_EDIT => workspace::run_edit(args).await,
+        TOOL_RESULT_READ => super::results::run_read(args, context.result_page_bytes),
+        TOOL_SCREEN_READ => screen::run(core, args, context.vision).await,
+        TOOL_MEMORY_SEARCH => memory::run_search(context, args).await,
+        TOOL_MEMORY_WRITE => memory::run_write(context, args).await,
+        TOOL_KNOWLEDGE_SEARCH => knowledge::run(context, args).await,
+        other => Err(ToolError::invalid(format!("未知工具 `{other}`"))),
+    }
+}
+
+/// 占用一次 `screen_read` 配额；超出上限时回退计数并报错。
+fn take_screen_budget(context: &ToolContext<'_>) -> Result<(), ToolError> {
+    use std::sync::atomic::Ordering;
+    let used = context.screen_reads.fetch_add(1, Ordering::Relaxed);
+    if used >= MAX_SCREEN_READ_PER_RUN {
+        // 超限后回退计数，避免后续统计虚高。
+        context.screen_reads.fetch_sub(1, Ordering::Relaxed);
+        return Err(ToolError::new(
+            "SCREEN_READ_BUDGET_EXCEEDED",
+            format!(
+                "本 run 的 `{TOOL_SCREEN_READ}` 已达上限 {MAX_SCREEN_READ_PER_RUN} 次；读屏是低频动作，请改用 `{TOOL_AGENT_EXEC}` 取 stdout 或 `screenshot` 命令"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// 工具参数读取器。
 ///
 /// 只做「类型 + 必填 + 范围」三件事；业务语义留给各工具自己校验。
@@ -795,6 +848,22 @@ mod tests {
         let value = json!({ "agent": "114135542" });
         let args = Args::new(&value);
         assert_eq!(args.agent_id().expect("十进制字符串"), "06CD91F6");
+    }
+
+    /// 第 21 次读屏必须被预算拦下，且超限不会把计数继续抬高。
+    #[test]
+    fn screen_budget_rejects_after_limit() {
+        let context = ToolContext::new("tester", 4096);
+        for _ in 0..MAX_SCREEN_READ_PER_RUN {
+            take_screen_budget(&context).expect("上限内应放行");
+        }
+        let error = take_screen_budget(&context).expect_err("第 21 次应被拒绝");
+        assert_eq!(error.code, "SCREEN_READ_BUDGET_EXCEEDED");
+        // 超限分支回退了计数，所以仍停在上限值，而不是 21。
+        assert_eq!(
+            context.screen_reads.load(std::sync::atomic::Ordering::Relaxed),
+            MAX_SCREEN_READ_PER_RUN
+        );
     }
 
     /// 默认上下文保留视觉能力（单测直调），可用构造器显式关闭。
