@@ -102,7 +102,7 @@ impl AgentRegistry {
 
     /// Encrypt a plaintext payload for an agent without changing registry state.
     #[instrument(skip(self, plaintext), fields(agent_id = format_args!("0x{:08X}", agent_id), len = plaintext.len()))]
-    pub(crate) async fn encrypt_for_agent_without_advancing(
+    pub async fn encrypt_for_agent_without_advancing(
         &self,
         agent_id: u32,
         plaintext: &[u8],
@@ -137,7 +137,7 @@ impl AgentRegistry {
     /// garbage payload from an attacker cannot permanently desync the keystream offset.
     /// Call [`AgentRegistry::advance_ctr_for_agent`] after successful validation.
     #[instrument(skip(self, ciphertext), fields(agent_id = format_args!("0x{:08X}", agent_id), len = ciphertext.len()))]
-    pub(crate) async fn decrypt_from_agent_without_advancing(
+    pub async fn decrypt_from_agent_without_advancing(
         &self,
         agent_id: u32,
         ciphertext: &[u8],
@@ -155,7 +155,7 @@ impl AgentRegistry {
     /// Called after [`AgentRegistry::decrypt_from_agent_without_advancing`] succeeds and the
     /// decrypted payload has been validated, so that a failed parse cannot desync the offset.
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id), byte_len))]
-    pub(crate) async fn advance_ctr_for_agent(
+    pub async fn advance_ctr_for_agent(
         &self,
         agent_id: u32,
         byte_len: usize,

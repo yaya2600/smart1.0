@@ -51,7 +51,7 @@ impl AgentRegistry {
     ///
     /// Demon and Archon agents are not seq-protected (returns `false`).
     /// Returns `false` also when the agent is not registered.
-    pub(crate) async fn is_seq_protected(&self, agent_id: u32) -> bool {
+    pub async fn is_seq_protected(&self, agent_id: u32) -> bool {
         match self.entry(agent_id).await {
             Some(entry) => entry.seq_protected.load(Ordering::Relaxed),
             None => false,
@@ -72,9 +72,8 @@ impl AgentRegistry {
     /// a TOCTOU window where concurrent callbacks with the same seq both pass the
     /// check. This method is retained only for unit tests that exercise the
     /// validation logic in isolation.
-    #[cfg(test)]
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id), incoming_seq))]
-    pub(crate) async fn check_callback_seq(
+    pub async fn check_callback_seq(
         &self,
         agent_id: u32,
         incoming_seq: u64,
@@ -91,9 +90,8 @@ impl AgentRegistry {
     /// Production callers must use [`AgentRegistry::check_and_advance_callback_seq`]
     /// so that validation and advance happen under a single lock acquisition.
     /// This method is retained for unit tests.
-    #[cfg(test)]
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id), new_seq))]
-    pub(crate) async fn advance_last_seen_seq(
+    pub async fn advance_last_seen_seq(
         &self,
         agent_id: u32,
         new_seq: u64,
@@ -134,7 +132,7 @@ impl AgentRegistry {
     /// a failed packet, so burning the slot on an authenticated-but-unparseable
     /// payload is the correct choice.
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id), incoming_seq))]
-    pub(crate) async fn check_and_advance_callback_seq(
+    pub async fn check_and_advance_callback_seq(
         &self,
         agent_id: u32,
         incoming_seq: u64,
@@ -276,8 +274,7 @@ impl AgentRegistry {
     /// Return the current in-memory replay attempt counter for `agent_id`.
     ///
     /// Retained for unit tests that verify the counter is reset correctly.
-    #[cfg(test)]
-    pub(crate) async fn replay_attempt_count(&self, agent_id: u32) -> Option<u32> {
+    pub async fn replay_attempt_count(&self, agent_id: u32) -> Option<u32> {
         let entry = self.entry(agent_id).await?;
         Some(*entry.replay_attempt_count.lock().await)
     }
@@ -285,12 +282,7 @@ impl AgentRegistry {
     /// Manually set the in-memory `lockout_until` instant for `agent_id`.
     ///
     /// Used by tests to fast-forward past the lockout window without sleeping.
-    #[cfg(test)]
-    pub(crate) async fn set_lockout_until(
-        &self,
-        agent_id: u32,
-        instant: Option<std::time::Instant>,
-    ) {
+    pub async fn set_lockout_until(&self, agent_id: u32, instant: Option<std::time::Instant>) {
         if let Some(entry) = self.entry(agent_id).await {
             *entry.lockout_until.lock().await = instant;
         }
@@ -303,9 +295,8 @@ impl AgentRegistry {
     /// is retained as a test helper that flips the flag on an already-registered agent.
     /// Unlike the registration paths it performs two non-atomic writes (DB then memory)
     /// with no write-queue fallback, so it must not be used from production code.
-    #[cfg(test)]
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id), seq_protected))]
-    pub(crate) async fn set_seq_protected(
+    pub async fn set_seq_protected(
         &self,
         agent_id: u32,
         seq_protected: bool,

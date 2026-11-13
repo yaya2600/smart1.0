@@ -5,13 +5,13 @@ use std::collections::VecDeque;
 use crate::AgentRegistry;
 
 /// Upper bound on how many frames are retained per agent (RX and TX combined).
-pub(crate) const PACKET_RING_MAX_FRAMES: usize = 256;
+pub const PACKET_RING_MAX_FRAMES: usize = 256;
 /// Maximum number of raw bytes stored per frame (excess is truncated for memory safety).
-pub(crate) const PACKET_RING_MAX_FRAME_BYTES: usize = 256 * 1024;
+pub const PACKET_RING_MAX_FRAME_BYTES: usize = 256 * 1024;
 
 /// Wire direction for a captured frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PacketRingDirection {
+pub enum PacketRingDirection {
     /// Agent → teamserver (request body).
     Rx,
     /// Teamserver → agent (response body).
@@ -19,7 +19,7 @@ pub(crate) enum PacketRingDirection {
 }
 
 impl PacketRingDirection {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Rx => "rx",
             Self::Tx => "tx",
@@ -28,15 +28,15 @@ impl PacketRingDirection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PacketRingCapturedFrame {
-    pub(crate) direction: PacketRingDirection,
-    pub(crate) seq: Option<u64>,
-    pub(crate) bytes: Vec<u8>,
+pub struct PacketRingCapturedFrame {
+    pub direction: PacketRingDirection,
+    pub seq: Option<u64>,
+    pub bytes: Vec<u8>,
 }
 
 /// FIFO-bounded ring of captured frames (combined RX/TX; evicts oldest entries).
 #[derive(Debug)]
-pub(crate) struct PacketRingBuffer {
+pub struct PacketRingBuffer {
     frames: VecDeque<PacketRingCapturedFrame>,
 }
 
@@ -47,16 +47,16 @@ impl Default for PacketRingBuffer {
 }
 
 impl PacketRingBuffer {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self { frames: VecDeque::new() }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.frames.clear();
     }
 
     /// Append one frame; drops the oldest entries when over [`PACKET_RING_MAX_FRAMES`].
-    pub(crate) fn push(&mut self, direction: PacketRingDirection, seq: Option<u64>, bytes: &[u8]) {
+    pub fn push(&mut self, direction: PacketRingDirection, seq: Option<u64>, bytes: &[u8]) {
         let take = bytes.len().min(PACKET_RING_MAX_FRAME_BYTES);
         let bytes = bytes[..take].to_vec();
         self.frames.push_back(PacketRingCapturedFrame { direction, seq, bytes });
@@ -66,7 +66,7 @@ impl PacketRingBuffer {
     }
 
     /// Last `n` RX and last `n` TX frames, merged in chronological order (oldest first).
-    pub(crate) fn snapshot_last_n_per_direction(&self, n: u8) -> Vec<PacketRingCapturedFrame> {
+    pub fn snapshot_last_n_per_direction(&self, n: u8) -> Vec<PacketRingCapturedFrame> {
         let n = usize::from(n);
         if n == 0 || self.frames.is_empty() {
             return Vec::new();
@@ -103,7 +103,7 @@ impl AgentRegistry {
     /// Append one RX and one TX snapshot after a completed Demon/Archon transport round-trip
     /// (HTTP body bytes and response payload as seen on the wire).
     #[inline]
-    pub(crate) async fn record_packet_ring_exchange(
+    pub async fn record_packet_ring_exchange(
         &self,
         agent_id: u32,
         rx: &[u8],
@@ -119,11 +119,7 @@ impl AgentRegistry {
     }
 
     /// Return up to the last `n` RX and `n` TX frames (merged in time order) for the packet-ring debug endpoint.
-    pub(crate) async fn packet_ring_snapshot(
-        &self,
-        agent_id: u32,
-        n: u8,
-    ) -> Vec<PacketRingCapturedFrame> {
+    pub async fn packet_ring_snapshot(&self, agent_id: u32, n: u8) -> Vec<PacketRingCapturedFrame> {
         let Some(entry) = self.entry(agent_id).await else {
             return Vec::new();
         };

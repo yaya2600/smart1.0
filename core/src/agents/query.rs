@@ -17,7 +17,7 @@ use super::{AgentEntry, AgentRegistry};
 /// - Phantom 是 Linux Rust Agent；
 /// - Specter 是 Windows Rust Agent。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AgentKind {
+pub enum AgentKind {
     /// 原版 Havoc Demon：只认 0xDEADBEEF、legacy CTR，没有卸载命令。
     Demon,
     /// Demon 的 C/ASM 分支：首次回连后带 archon_magic。
@@ -30,7 +30,7 @@ pub(crate) enum AgentKind {
 
 impl AgentKind {
     /// 转成 REST/前端使用的固定字符串。
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Demon => "Demon",
             Self::Archon => "Archon",
@@ -132,9 +132,7 @@ impl AgentRegistry {
     /// 这条查询专门服务 REST 会话列表：界面需要家族字段决定「卸载」按钮
     /// 走 3010 还是走「结束会话 + 移除记录」，不能再靠进程名猜。
     #[instrument(skip(self))]
-    pub(crate) async fn list_with_listeners_and_kind(
-        &self,
-    ) -> Vec<(AgentRecord, String, AgentKind)> {
+    pub async fn list_with_listeners_and_kind(&self) -> Vec<(AgentRecord, String, AgentKind)> {
         let entries = self.entries.read().await;
         let handles: Vec<_> = entries.values().cloned().collect();
         drop(entries);
@@ -155,7 +153,7 @@ impl AgentRegistry {
 
     /// Return the inferred family for a single agent.
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
-    pub(crate) async fn agent_kind(&self, agent_id: u32) -> Option<AgentKind> {
+    pub async fn agent_kind(&self, agent_id: u32) -> Option<AgentKind> {
         let entry = self.entry(agent_id).await?;
         let info = entry.info.read().await;
         let legacy_ctr = entry.legacy_ctr.load(Ordering::Relaxed);
@@ -172,7 +170,7 @@ impl AgentRegistry {
     /// 2. `archon_magic` 非空 ⇒ Archon（ECDH 注册时写入 `Some(0)` 作家族
     ///    标记），大端；
     /// 3. 其余 ⇒ Phantom/Specter 等 Rust agent，小端。
-    pub(crate) async fn payload_is_big_endian(&self, agent_id: u32) -> bool {
+    pub async fn payload_is_big_endian(&self, agent_id: u32) -> bool {
         let Some(entry) = self.entry(agent_id).await else {
             // 未知 agent 由后续解析报错处理，这里沿用历史默认（大端）。
             return true;

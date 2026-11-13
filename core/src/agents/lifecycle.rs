@@ -133,7 +133,6 @@ impl AgentRegistry {
                 },
             )),
         );
-        self.update_active_agent_gauge(&entries).await;
         Ok(())
     }
 

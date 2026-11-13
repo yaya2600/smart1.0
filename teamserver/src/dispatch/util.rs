@@ -182,6 +182,8 @@ impl<'a> CallbackParser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 发行版编码器在 common 里，平台标签解析在 core 里；测试直接引用来源 crate。
+    use red_cell_common::linux_distro;
 
     #[test]
     fn basename_empty_string() {

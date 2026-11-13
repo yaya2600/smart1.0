@@ -8,6 +8,7 @@
 // 测试允许 unwrap 断言；生产代码仍由 workspace lint 禁止。
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+pub mod agents;
 pub mod corpus_capture;
 pub mod database;
 pub mod events;
@@ -17,6 +18,7 @@ pub mod payload_builder;
 pub mod platform;
 pub mod shutdown;
 
+pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, PivotInfo, QueuedJob};
 pub use corpus_capture::CorpusCapture;
 pub use database::{
     AgentRepository, Database, DbMasterKey, EcdhRepository, ListenerRepository, LootRepository,

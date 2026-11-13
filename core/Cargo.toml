@@ -39,3 +39,5 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json",
 [dev-dependencies]
 # payload_builder 测试需要在进程级临时改写环境变量（构建环境探测），用完自动还原。
 temp-env = "0.3"
+# agents 测试用随机 agent id / 会话 id，避免固定值互相干扰。
+uuid = { version = "1.18", features = ["v4"] }

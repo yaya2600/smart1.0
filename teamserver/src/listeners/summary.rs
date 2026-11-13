@@ -8,7 +8,6 @@
 use red_cell_common::operator::ListenerInfo;
 use red_cell_common::{ListenerConfig, ListenerProtocol};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::config::{
     EXTRA_BEHIND_REDIRECTOR, EXTRA_CERT_PATH, EXTRA_DOH_DOMAIN, EXTRA_DOH_PROVIDER,
@@ -20,7 +19,7 @@ use super::events::{operator_protocol_name, operator_status};
 use crate::{PersistedListener, PersistedListenerState};
 
 /// Runtime state for a configured listener.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenerSummary {
     /// Unique listener name.
     pub name: String,
@@ -185,7 +184,7 @@ impl ListenerSummary {
 }
 
 /// Request body used by REST listener mark operations.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ListenerMarkRequest {
     /// Requested mark value such as `start` or `stop`.
     pub mark: String,

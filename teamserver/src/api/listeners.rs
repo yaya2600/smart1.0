@@ -31,7 +31,7 @@ pub struct TlsCertReloadRequest {
     tag = "listeners",
     security(("api_key" = [])),
     responses(
-        (status = 200, description = "List persisted listeners", body = [ListenerSummary]),
+        (status = 200, description = "List persisted listeners"),
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
         (status = 429, description = "Rate limit exceeded", body = ApiErrorBody)
@@ -52,7 +52,7 @@ pub(super) async fn list_listeners(
     security(("api_key" = [])),
     request_body = ListenerConfig,
     responses(
-        (status = 201, description = "Listener created", body = ListenerSummary),
+        (status = 201, description = "Listener created"),
         (status = 400, description = "Invalid listener configuration", body = ApiErrorBody),
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
@@ -92,7 +92,7 @@ fn validate_listener_config_fields(config: &ListenerConfig) -> Result<(), Listen
     security(("api_key" = [])),
     params(("name" = String, Path, description = "Listener name")),
     responses(
-        (status = 200, description = "Listener details", body = ListenerSummary),
+        (status = 200, description = "Listener details"),
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
         (status = 404, description = "Listener not found", body = ApiErrorBody)
@@ -115,7 +115,7 @@ pub(super) async fn get_listener(
     params(("name" = String, Path, description = "Listener name")),
     request_body = ListenerConfig,
     responses(
-        (status = 200, description = "Listener updated", body = ListenerSummary),
+        (status = 200, description = "Listener updated"),
         (status = 400, description = "Invalid listener configuration", body = ApiErrorBody),
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
@@ -206,7 +206,7 @@ pub(super) async fn delete_listener(
     security(("api_key" = [])),
     params(("name" = String, Path, description = "Listener name")),
     responses(
-        (status = 200, description = "Listener started", body = ListenerSummary),
+        (status = 200, description = "Listener started"),
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
         (status = 404, description = "Listener not found", body = ApiErrorBody),
@@ -235,7 +235,7 @@ pub(super) async fn start_listener(
     security(("api_key" = [])),
     params(("name" = String, Path, description = "Listener name")),
     responses(
-        (status = 200, description = "Listener stopped", body = ListenerSummary),
+        (status = 200, description = "Listener stopped"),
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),
         (status = 404, description = "Listener not found", body = ApiErrorBody),
@@ -264,7 +264,7 @@ pub(super) async fn stop_listener(
     params(("name" = String, Path, description = "Listener name")),
     request_body = ListenerMarkRequest,
     responses(
-        (status = 200, description = "Listener marked", body = ListenerSummary),
+        (status = 200, description = "Listener marked"),
         (status = 400, description = "Unsupported mark request", body = ApiErrorBody),
         (status = 401, description = "Missing or invalid API key", body = ApiErrorBody),
         (status = 403, description = "API key role lacks permission", body = ApiErrorBody),

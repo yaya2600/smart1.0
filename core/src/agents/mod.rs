@@ -14,7 +14,7 @@ pub use jobs::{Job, JobContext, QueuedJob};
 pub use pivot::PivotInfo;
 use pivot::encode_pivot_job_payload;
 pub use state::TransferLease;
-pub(crate) use state::{TRANSFER_LEASE_MAX_AGE, TransferLeaseTable};
+pub use state::{TRANSFER_LEASE_MAX_AGE, TransferLeaseTable};
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::future::Future;
@@ -229,7 +229,7 @@ impl AgentRegistry {
     /// - `threshold == 0` would make K=0 behave identically to K=1 (confusing edge case)
     /// - `duration_secs == 0` would make every lockout expire immediately, silently
     ///   disabling the replay-lockout mechanism entirely
-    pub(crate) fn set_replay_lockout_params(&mut self, threshold: u32, duration_secs: u64) {
+    pub fn set_replay_lockout_params(&mut self, threshold: u32, duration_secs: u64) {
         if threshold == 0 {
             warn!("ReplayLockoutThreshold=0 is invalid (minimum 1); ignoring");
             return;
@@ -344,32 +344,6 @@ impl AgentRegistry {
         }
 
         result
-    }
-
-    /// Count active agents and update the Prometheus gauge.
-    ///
-    /// Accepts a read-locked reference to avoid re-acquiring the lock when the
-    /// caller already holds it (e.g. after [`insert_full`]).
-    async fn update_active_agent_gauge(
-        &self,
-        entries: &std::collections::HashMap<u32, Arc<AgentEntry>>,
-    ) {
-        let mut active = 0u64;
-        for handle in entries.values() {
-            if handle.info.read().await.active {
-                active += 1;
-            }
-        }
-        crate::metrics::set_agents_active(active);
-    }
-
-    /// Re-count active agents from scratch and update the gauge.
-    ///
-    /// Used when the caller does not hold the entries lock (e.g. after
-    /// [`mark_dead`]).
-    async fn refresh_active_agent_gauge(&self) {
-        let entries = self.entries.read().await;
-        self.update_active_agent_gauge(&entries).await;
     }
 
     async fn build_pivot_job(

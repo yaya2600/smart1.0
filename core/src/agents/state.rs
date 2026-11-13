@@ -23,13 +23,13 @@ use crate::database::{DatabaseHealthState, DeferredWrite, TeamserverError, Write
 ///
 /// 必须大于 HTTP 请求体的整包读取上限（30 分钟），否则正常的大包读取到一半
 /// 就失去租约保护，巡检可能清掉仍在使用的 ECDH 会话。
-pub(crate) const TRANSFER_LEASE_MAX_AGE: Duration = Duration::from_secs(45 * 60);
+pub const TRANSFER_LEASE_MAX_AGE: Duration = Duration::from_secs(45 * 60);
 
 /// 代理 ID → 该代理所有未释放租约的开始时刻。
 ///
 /// 每个元素对应一次未释放的 [`TransferLease`]。用时刻列表而不是单纯计数，
 /// 是为了能精确剔除“挂起过久”的那一个，同时保留同一代理上仍然健康的并发租约。
-pub(crate) type TransferLeaseTable = HashMap<u32, Vec<Instant>>;
+pub type TransferLeaseTable = HashMap<u32, Vec<Instant>>;
 
 /// 入站大包传输租约。
 ///
@@ -80,7 +80,7 @@ impl AgentRegistry {
     /// 以指定开始时刻登记租约；仅测试使用，用来模拟“已经挂起很久”的请求。
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn begin_transfer_at(&self, agent_id: u32, started_at: Instant) -> TransferLease {
+    pub fn begin_transfer_at(&self, agent_id: u32, started_at: Instant) -> TransferLease {
         self.record_transfer_start(agent_id, started_at)
     }
 
@@ -203,7 +203,6 @@ impl AgentRegistry {
 
         self.clear_links_for_agent(agent_id).await?;
         self.purge_request_contexts(agent_id).await;
-        self.refresh_active_agent_gauge().await;
         Ok(())
     }
 

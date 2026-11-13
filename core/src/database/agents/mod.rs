@@ -429,7 +429,6 @@ impl AgentRepository {
     ///
     /// Production code paths persist `seq_protected` atomically via [`Self::create_full`]
     /// and [`Self::reregister_full`]; this stand-alone update is retained as a test helper.
-    #[cfg(test)]
     pub async fn set_seq_protected(
         &self,
         agent_id: u32,
