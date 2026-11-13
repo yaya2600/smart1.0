@@ -15,6 +15,10 @@ workspace = true
 red-cell-common = { path = "../common" }
 # AI 纯逻辑层（provider / prompt / 解析）。
 ai-core = { path = "../ai-core" }
+# AI provider 的流式 HTTP 客户端；rustls+ring 静态 TLS，不引入 OpenSSL。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# 消费 reqwest 的字节流（StreamExt::next）。
+futures-util = "0.3"
 # 列级密钥加密（agent 会话密钥落库保护）。
 aes-gcm = "0.10"
 base64 = "0.22"
@@ -33,7 +37,7 @@ tempfile = "3.20"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "macros"] }
 # io-util：payload 构建要按行读子进程 stdout/stderr。
-tokio = { version = "1.45", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json", "registry"] }

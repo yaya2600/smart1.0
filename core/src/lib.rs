@@ -11,6 +11,7 @@
 pub mod agent_events;
 pub mod agent_liveness;
 pub mod agents;
+pub mod ai;
 pub mod database;
 pub mod demon;
 pub mod dispatch;
