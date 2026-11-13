@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "master/src-tauri",
+    "app",
     "common",
     "ai-core",
     "core",
@@ -15,6 +16,7 @@ resolver = "3"
 # 同理，禁止 `cargo check --workspace`（显式 workspace 会绕过 default-members）。
 default-members = [
     "master/src-tauri",
+    "app",
     "common",
     "ai-core",
     "core",

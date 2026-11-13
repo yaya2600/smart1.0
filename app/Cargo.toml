@@ -1,0 +1,33 @@
+[package]
+name = "smartlink-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink 单进程装配层：把 core 业务与 edge 传输装配成唯一的 Core 状态，供 master UI 直接调用，不经过任何网络协议。"
+
+[lints]
+workspace = true
+
+[dependencies]
+# 领域模型与 profile 配置（core / edge 的公共底座）。
+red-cell-common = { path = "../common" }
+# 业务核心：数据库、agent 注册表、payload、AI 运行时。
+smartlink-core = { path = "../core" }
+# 传输层：HTTP listener 与 Demon 协议翻译。
+smartlink-edge = { path = "../edge" }
+# 命令派发结果统一用 JSON Value 交给 UI。
+serde_json = "1.0"
+# 库代码错误一律 thiserror，禁止 anyhow。
+thiserror = "2.0"
+# 装配阶段需要 async 数据库连接、异步 listener 同步与后台任务。
+tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+# 关键路径日志与 core 共用 tracing facade。
+tracing = "0.1"
+# 主密钥文件读取后立即擦除明文缓冲区。
+zeroize = "1"
+
+[dev-dependencies]
+# 测试里允许 unwrap 断言，生产代码仍由 workspace lint 禁止。
+tokio = { version = "1.45", features = ["full"] }

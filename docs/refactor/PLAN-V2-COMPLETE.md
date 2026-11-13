@@ -18,8 +18,8 @@
 | **直接删除** | **≈18.4 万**：teamserver/src −9.5 万、client + client-cli −4.5 万、master −0.5 万、common −0.3 万、测试网 −1.8 万、脚手架与文档 −1.8 万 |
 | **净减** | **≈17.2 万**（删除 18.4 万，新写 core/edge/master 胶水 ≈1.2 万） |
 | **存活** | **≈10.6 万**：core ≈4.8 万（L2+L3+L4+AI）/ edge ≈1.0 万 / master ≈2.8 万 / common ≈1.9 万 / ai-core ≈0.2 万 |
-| **加密/压缩** | Demon 传输 AES-256-CTR 冻结；Phantom/Specter AES-256-GCM + ECDH；屏幕 UDP AES-256-CTR 无 AEAD；TLS 用 rustls+ring，证书用户自备；FEC **K=8, M=1..4**；截图 png/bmp/jpeg 原样入库；**不做** HTTP gzip、DB 加密、服务端截图转码 |
-| **新结构** | 5 个 crate：`smartlink-core` / `smartlink-edge` / `master` / `common` / `ai-core` |
+| **加密/压缩** | Demon 传输 AES-256-CTR 冻结；Phantom/Specter AES-256-GCM + ECDH；屏幕 UDP AES-256-CTR 无 AEAD；TLS 用 rustls + aws-lc-rs（`common/src/tls.rs` 已 `install_default_crypto_provider`，不改），证书用户自备；FEC **K=8, M=1..4**；截图 png/bmp/jpeg 原样入库；**不做** HTTP gzip、DB 加密、服务端截图转码 |
+| **新结构** | 6 个 crate：`smartlink-app`（单进程装配）/ `smartlink-core` / `smartlink-edge` / `master` / `common` / `ai-core` |
 | **工期** | **17–22 工作日**（单人全职）；P0 已完成 |
 
 ### 0.1 v1.2 行数勘误（实测留档，防复发）
@@ -234,6 +234,7 @@
 ### 2.2 crate 布局
 
 ```
+app/           package smartlink-app   单进程装配层：Core 唯一实例，无网络协议
 core/          package smartlink-core   L2+L3+L4，唯一业务门面
 edge/          package smartlink-edge   L1，HTTP listener + agent codec
 master/        Tauri 2 壳 + React UI    L5
@@ -242,27 +243,34 @@ common/        协议、加密、领域模型      L0
 agent/         demon(冻结) / archon / phantom / specter
 ```
 
-`master/src-tauri` 只是 `core` 的薄壳：14 个 command、事件桥、单实例锁、窗口生命周期。
+`master/src-tauri` 只是 `smartlink-app` 的薄壳：Tauri command、事件桥、单实例锁、窗口生命周期。
+`app` 只做装配：把 `core` 的业务组件与 `edge` 的 HTTP listener 拼成一个 `Core`，不实现业务、不依赖 `master`。
 
 ### 2.3 单例门面
 
 ```rust
 pub struct Core {
-    pub cfg: Arc<ProfileConfig>,        // 启动时加载的 profile，只读
-    pub db: SqlitePool,                 // 唯一连接池，WAL
-    pub bus: EventBus,                  // broadcast<DomainEvent>，唯一 fan-out
-    pub agents: AgentRegistry,          // 在线 agent 表 + 每 agent 任务队列
-    pub jobs: JobQueue,                 // 下载/上传/构建等长任务
-    pub listeners: ListenerManager,     // 只含 HTTP/HTTPS
-    pub screen: FrameSink,              // 屏幕帧汇聚，供 Tauri channel 拉取
-    pub kb: KnowledgeBase,              // 本地 markdown 索引
-    pub ai: AiRuntime,                  // provider 池 + 工具表 + 会话
-    pub payloads: PayloadBuilder,       // Demon/Archon/Phantom/Specter 构建
-    pub shutdown: CancellationToken,    // 统一退出信号
+    pub cfg: Arc<Profile>,                 // 已校验 profile，只读
+    pub db: Database,                      // 唯一 SQLite 连接池（WAL）
+    pub bus: EventBus,                     // 唯一事件 fan-out
+    pub agents: AgentRegistry,             // 在线 agent 表 + job 队列 + 生命周期
+    pub sockets: SocketRelayManager,       // socket 中继 / pivot 链路
+    pub listeners: ListenerManager,        // 只含 HTTP/HTTPS
+    pub screen: &'static FrameSink,        // 全局唯一屏幕帧槽，Tauri channel 按需拉取
+    pub ai: AiRuntime,                     // provider 池 + 工具表 + 会话 + 记忆/KB
+    pub payloads: PayloadBuilderService,   // Demon/Archon/Phantom/Specter 构建
+    pub shutdown: ShutdownController,      // 统一退出信号
+    pub drain_timeout: Duration,           // 关机等待回调排空上限
+    // 以下为后台任务守卫，必须由 Core 持有到进程退出：
+    _liveness: AgentLivenessMonitor,
+    _db_health: DatabaseHealthMonitor,
+    _db_backup: Option<DatabaseBackupScheduler>,
+    _logging: LoggingGuard,
 }
 ```
 
-`Arc<Core>` 由 `main` 创建一次，Tauri `manage`、AI 工具表、listener 回调共享同一份。
+没有 `jobs` 独立结构（job 队列在 `AgentRegistry` 内）与独立 `kb`（知识库归 `AiRuntime` 持有）。
+`Arc<Core>` 由 `app::Core::boot` 创建一次，Tauri `manage`、AI 工具表、listener 回调共享同一份。
 
 ### 2.4 事件流
 

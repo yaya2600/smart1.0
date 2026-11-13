@@ -2968,6 +2968,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "smartlink-app",
  "tauri",
  "tauri-build",
  "tokio",
@@ -5001,6 +5002,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "smartlink-app"
+version = "0.1.0"
+dependencies = [
+ "red-cell-common",
+ "serde_json",
+ "smartlink-core",
+ "smartlink-edge",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
