@@ -32,7 +32,8 @@ pub use database::{
     ListenerRepository, LootRecord, LootRepository, TeamserverError, TransferRepository,
 };
 pub use demon::{
-    DemonCallbackPackage, DemonInitSecretConfig, DemonPacketParser, ParsedDemonPacket,
+    DemonCallbackPackage, DemonInitSecretConfig, DemonPacketParser, DemonParserError,
+    ParsedDemonPacket,
 };
 pub use events::{EventBus, EventReceiver};
 pub use frame_sink::{FrameSink, FrameSinkStats};

@@ -47,6 +47,8 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json",
 uuid = { version = "1.18", features = ["v4"] }
 
 [dev-dependencies]
+# 集成测试要构造确定性的 ECDH 注册包（固定临时私钥），该构造器由 test-utils 特性提供。
+red-cell-common = { path = "../common", features = ["test-utils"] }
 # payload_builder 测试需要在进程级临时改写环境变量（构建环境探测），用完自动还原。
 temp-env = "0.3"
 # dispatch 测试用 anyhow::Result 简化错误传播。
