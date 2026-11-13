@@ -40,8 +40,11 @@ pub enum CoreCommand {
         agent_id: String,
         /// 已按 shell / script 包装好的命令行，或抓屏关键字。
         command: String,
-        /// Demon 命令 ID；普通命令不指定，抓屏固定 2510。
-        command_id: Option<u32>,
+        /// Demon 命令 ID 的十进制字符串；`None` 表示普通命令（4112 / proc_create）。
+        ///
+        /// 保留字符串形态而不是整数：wire 格式本就按十进制字符串下发，
+        /// 与 `common::demon` 里的命令 ID 常量同源，避免多一次解析与类型漂移。
+        command_id: Option<String>,
         /// true 表示同步等输出；false 只负责入队。
         wait: bool,
         /// 等待输出秒数；`wait=false` 时核心只用于占位。
@@ -171,7 +174,7 @@ mod tests {
         core.dispatch(CoreCommand::AgentExec {
             agent_id: "06CD91F6".to_owned(),
             command: "whoami".to_owned(),
-            command_id: Some(2510),
+            command_id: Some("2510".to_owned()),
             wait: true,
             timeout_secs: 60,
         })
@@ -201,7 +204,7 @@ mod tests {
                 CoreCommand::AgentExec {
                     agent_id: "06CD91F6".to_owned(),
                     command: "whoami".to_owned(),
-                    command_id: Some(2510),
+                    command_id: Some("2510".to_owned()),
                     wait: true,
                     timeout_secs: 60,
                 },

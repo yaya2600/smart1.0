@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 use super::types::{ToolDefinition, ToolError};
 
+/// `agent_exec`：命令、脚本、截图。
+pub mod exec;
 /// 工具层与核心之间的单进程命令通道。
 pub mod runtime;
 /// 工具名：执行命令或抓屏。
