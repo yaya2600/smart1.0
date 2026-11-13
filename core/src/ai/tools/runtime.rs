@@ -32,7 +32,7 @@ pub type DispatchFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///
 /// 只列当前已迁入工具实际用到的命令；搬一个工具补一组变体，避免先写一张
 /// 与实现脱节的空表。全部字段都是单用户本地调用所需的业务参数，不含身份。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CoreCommand {
     /// 给 agent 派发一条命令或抓屏任务。
     AgentExec {
@@ -105,6 +105,21 @@ pub enum CoreCommand {
         name: String,
         /// 启动或停止。
         action: ListenerAction,
+    },
+    /// 通用会话命令：命令名 + 已归一化的 JSON 参数。
+    ///
+    /// 白名单近 50 条（监听器、载荷、loot、凭据、任务等低频动作），逐条建
+    /// 强类型变体既写不完，也没有编译期收益——字段终归来自模型给的 JSON。
+    /// 因此只留这一条受控通道：命令名先由工具层白名单过滤，核心侧按命令名
+    /// match 到对应业务函数。
+    ///
+    /// 参数里可能含浮点数，故 `CoreCommand` 不再派发 `Eq`；比较语义只需要
+    /// `PartialEq`，测试与工具层均未把它当映射键使用。
+    SessionCommand {
+        /// 会话命令名，例如 `listener.create`。
+        command: String,
+        /// 命令参数对象；无参命令为空对象。
+        params: Value,
     },
 }
 

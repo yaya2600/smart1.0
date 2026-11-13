@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 use super::types::{ToolDefinition, ToolError};
 
+/// `teamserver_api`：内部会话命令通用通道。
+pub mod api;
 /// `agent_exec`：命令、脚本、截图。
 pub mod exec;
 /// `agent_kill`：注销 agent。
@@ -205,7 +207,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_TEAMSERVER_API.to_owned(),
-            description: "调用 teamserver 会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.groups{id}、agent.set_groups{id,groups}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.access{name}、listener.set_access{name,...}、listener.reload_tls{name}；operator.list、operator.create{...}、operator.delete{username}、operator.set_role{username,role}、operator.show_agent_groups{username}、operator.set_agent_groups{username,groups}、operator.whoami、operator.active、operator.logout{username}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；session_activity.list；transfer.list、transfer.clear、transfer.delete{id}；debug.server_logs、profile、ai.status、ai.run{run_id}、ai.knowledge_list、ai.knowledge_insert、ai.knowledge_delete{id}、ai.distill{session_id}。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。".to_owned(),
+            description: "调用 teamserver 会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.groups{id}、agent.set_groups{id,groups}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.access{name}、listener.set_access{name,...}、listener.reload_tls{name}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；transfer.list、transfer.clear、transfer.delete{id}；debug.server_logs、profile。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -225,7 +227,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_WORKSPACE_SHELL.to_owned(),
-            description: "在 teamserver 所在机器执行 shell 命令（sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。".to_owned(),
+            description: "在 teamserver 所在机器执行 shell 命令（Windows 用 PowerShell，Linux/macOS 用 sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
