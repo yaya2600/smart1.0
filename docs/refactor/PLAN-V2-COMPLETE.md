@@ -61,7 +61,7 @@
 | `profileTypes.ts` | 直接删 | 先改 `About.tsx`（326）再删 |
 | `SCREEN-ENCODER-RESEARCH.md` | 删 | **保留**（39,437 B），是 v2 屏幕编码的唯一依据 |
 | `tests/wire-corpus/` | 一起删 | **保留 5 个金样**，只删 `tests/wire-corpus-capture/`（881 文件 / 5,730） |
-| `teamserver/examples/` | 删 3 留 1 | **只删 `teamserver_api.py`（13）**，三个 KB 验收基线全留 |
+| `teamserver/examples/` | 删 3 留 1 | **删 `teamserver_api.py` 与 `kb_doc_acceptance.rs`（随 D36）**，留 `kb_acceptance.rs` / `kb_eval.rs` |
 | `scripts/` | 留 2 个 | **留 3 个**：`install-toolchains.sh` / `verify-screen-stream.ps1` / `setup-win11-test-vm.ps1` |
 | `listeners/` | 删 10,825 留 4,500 | 删 ≈9,448，留 ≈5,663（http + manager + mod/config） |
 | `ai/` | → 19,446 | → **16,000–16,500** |
@@ -126,7 +126,7 @@
 | D33 | **砍 master Operators 页 + 4 lib + 3 组件 + `ChangeRoleDialog`（1,434）** | 角色管理无对象 |
 | D34 | **砍 master Audit 页 + 4 lib + 3 组件（1,504）** | 审计整树已砍 |
 | D35 | **`common/src/operator/` 裁 ≈1,800 并改名 `common/src/domain/events.rs`** | 保留 `Message`/`MessageHead`/`EventCode`/`AgentTaskInfo`/`ListenerInfo`/`CompilerDiagnostic`/`BuildPayloadRequestInfo`；删 `operators.rs`(60)、`misc.rs` 的 Login 段、`messages/operator.rs`(135) 及 Login/RBAC/Chat 枚举臂 |
-| D36 | **砍 `ai/kb/import/` 解析器（3,237）：docx/pdf/zip_reader/inflate/parse** | KB 只认 markdown/文本；`search.rs:21` 依赖 `import::citation`，先把 `CITATION_PREFIX`/`citation()`/`resolve_citation()` 移到 `kb/citation.rs` |
+| D36 | 砍 `ai/kb/import/` 解析器 —— **✅ 已完成（实删 ≈4,200）** | 全组删除：`pdf` 812 / `mod` 719 / `parse` 576 / `docx` 459 / `inflate` 416 / `zip_reader` 301 + `examples/kb_doc_acceptance.rs` 697；`CITATION_PREFIX`/`citation()`/`resolve_citation()` 已迁到 `kb/citation.rs`，`search.rs` 改 `use super::citation::citation` |
 | D37 | 截图保留 png + bmp + jpeg 三 feature | D26 落地；不做服务端转码 |
 | D38 | **砍 v1 开发脚手架 12,000**：`loop.py` 2,852 / `loop.sh` 80 / `prompts/` 2,873 / `AGENT_SCORECARD.md` 5,453 / `setup.sh` 247 / `disable-reboot.sh` 41 / `logrotate-setup.sh` 66 / `oomd-setup.sh` 73 | **`skills/`（146）保留**（`ai/skill.rs:22/170-189` 运行期读取）；**`install.sh`（264）保留**（装 agent 交叉编译工具链） |
 | D39 | **砍 `teamserver/src/service/`（2,750）** | REST 业务桥接层，只有自身测试引用 |
@@ -138,7 +138,7 @@
 | D45 | **只砍 `master/src-tauri/src/tls.rs`（440）** | **修正 D45 原议**：`TlsCertDialog.tsx`(143) + `tlsCert.ts`(49) + test(29) **保留**，仍被 `Listeners.tsx` 使用；`tls.rs` 在 P4 后执行 |
 | D46 | **先改 `About.tsx`（326）再删 `lib/profileTypes.ts`（94）** | 该文件是唯一消费方；顺序反了会断编译 |
 | D47 | **重写 `automatic-test/`**：删 CLI / session / 40056 装配 | 详见 D70 |
-| D48 | **砍 `ai/kb/remote.rs`（658）+ `remote_store.rs`（460）** | 唯一消费方 `api/kb` 已砍；`kb/mod.rs` re-export 同步删 |
+| D48 | 砍 `ai/kb/remote.rs` + `remote_store.rs` —— **✅ 已完成** | 唯一消费方 `api/kb` 已砍；`kb/mod.rs` 的 `pub mod` 与 re-export 同步删 |
 | D49 | **砍 master 侧 Cargo 依赖**：`reqwest` / `tokio-tungstenite` / `futures-util` / `sha2` / `rustls` / `keyring` | 全为 REST/WS 代理与凭据存储；`base64` 留给 `local_fs.rs` |
 | D50 | **砍 `common/src/input/`（2,067）** | 零外部引用，v1 operator 命令行解析器 |
 | D51 | **砍 `pic/`（3 文件 / 293 KB）** | 无构建/文档/代码引用 |
@@ -146,7 +146,7 @@
 | D53 | 并入 D43 执行，补 `.gitignore` | 同一目标，不重复计数 |
 | D54 | **砍 5 篇过期文档**：`operator-security` 11,570 / `security-audit-2026-10-28` 21,734 / `AI-STATUS-2026-10-26` 14,268 / `AI-CLAW-CODE-ANALYSIS` 13,410 / `AI-M0-MCP-HOST-VERIFICATION` 8,585 | **修正**：`SCREEN-ENCODER-RESEARCH.md`(39,437 B) **保留**，是 v2 屏幕编码唯一依据 |
 | D55 | **砍根 `tests/` 4 个 Python 脚本（≈550）** | 测的是 v1 `loop.py`；`tests/wire-corpus/` 5 金样保留 |
-| D56 | **`teamserver/examples/` 只删 `teamserver_api.py`（13）** | **修正**：`kb_acceptance` 238 / `kb_doc_acceptance` 697 / `kb_eval` 821 是 KB 验收基线，保留 |
+| D56 | **`teamserver/examples/` 删 `teamserver_api.py` 与 `kb_doc_acceptance.rs`** | **再修正**：`kb_doc_acceptance` 是文档导入唯一消费方，随 D36 一起删；`kb_acceptance` / `kb_eval` 保留 |
 | D57 | **砍 `profiles/{http_smb,webhook_example,anvil}.yaotl`** | SMB/webhook 已砍；anvil 是上游示例，无引用 |
 | D58 | **砍 `metrics.rs`（185）+ 依赖 + 6 处调用点** | `agents/mod.rs:375`、`ecdh_dispatch/classify.rs:194/207`、`dispatch/download.rs:304`、`dispatcher_runtime.rs:28/31`、`api/mod.rs:156` |
 | D59 | 砍 `corpus_capture.rs`（328）——**✅ 已完成** | `bytes_to_hex` 内联进 `api/agents/debug.rs`；HTTP 抓包写盘、`--capture-corpus`、`/debug/corpus-keys`、Python 侧 `lib/capture.py` 全部删除 |
@@ -164,7 +164,7 @@
 | D71 | **砍 master 连接面 1,159**：`connectionForm.ts` 83 + test 96 / `connectionInfo.ts` 49 / `useServerStatus.ts` 226→≈60 / `Settings.tsx` 396 / `About.tsx` 326 / `App.tsx` 4 函数 / `apiClient.ts:463-473 login()` | 单进程后无服务器地址/token/证书可填；`TlsCertDialog` 保留；`apiClient.ts` 保留但 fetch 改 `invoke()` |
 | D72 | **`master/src-tauri/src/api.rs` 1,204 → ≤400** | 改成 14 个 Tauri command 薄壳（参数解包 + `core.xxx().await` + 序列化）；master 侧 `reqwest` 用法全删 |
 | D73 | **前端 v1 REST 面重写 ≈−1,100**：`aiChatStore` 709 / `aiRun` 412 / `aiChatState` 339 / `sessionActions` 517 / `fileTransfer` 390 / `useScreenStream` 454 | 全是「拼 URL + 轮询 + 解 envelope」；直连 command + `listen('agent:event')` 后一半分支消失 |
-| D74 | **`teamserver/examples/` 只删 `teamserver_api.py`** | 修正 D56 |
+| D74 | **`teamserver/examples/` 删 `teamserver_api.py` + `kb_doc_acceptance.rs`** | 修正 D56；两者均已删除 |
 | D75 | **`skills/`（5 个 SKILL.md / 146）保留；`prompts/` 删** | 修正 D38/D62 |
 | D76 | **`.beads/` 出库（6 文件）**：`issues.jsonl` 3,067 + config/metadata/qa_checkpoint/test_scan_index/.gitignore | 单用户不背多 agent 问题库；`.br_history/` 本地删；`AGENTS.md` 去 Beads 章节；git 历史保留 |
 | D77 | **`stub.exe` 出库** | 已跟踪的预编译桩；`.gitignore` 补 `teamserver/build-fixtures/*.exe` |
@@ -172,7 +172,7 @@
 | D79 | **`logging/` 1,084 → ≈700** | 删 otel 导出段，留 `tracing` + 滚动文件 + 50 MB FIFO |
 | D80 | **`payload_builder/tests/` 4,219 → ≈1,500** | 留 Demon 构建验收（PE patch / config 注入 / 架构选择），删 Rust agent 重复编译快照 |
 | D81 | **`listeners/tests/` 6,584 → ≈2,000** | 只留 HTTP 生命周期（http_lifecycle 965 + http_listener_pipeline 833 + load_and_chaos 728 的 HTTP 段） |
-| D82 | **砍 KB 远端索引 1,118**：`remote.rs` 658 + `remote_store.rs` 460 | 唯一消费方 `api/kb` 已砍；本地 markdown KB 全链保留 |
+| D82 | 砍 KB 远端索引 —— **✅ 已完成** | `remote.rs` 579 非空行 + `remote_store.rs` 460 全删；本地代码索引与检索链保留 |
 | D83 | **AI 测试段压缩 ≈1,000**：`ai/run.rs` 3,559 压 30% / `ai/memory.rs` 1,960 压 20% | 只压 mock provider 逐 token 断言，状态机/stop_reason/确认流/记忆写入全留 |
 | D84 | **`dispatch/` 测试 22,385 → 4,000** | 生产 6,586 不动；按能力各留 1 主路径 + 1 失败路径；与 §3.1「测试 ≈9,000」统一口径：先归位内联 `#[cfg(test)]` 再统计 |
 | D85 | **`common` 再砍 340**：`config/api.rs` 97 + `config/teamserver.rs` 243 | `ApiConfig`/`ServiceConfig`/`WebHookConfig`/`ApiKeyConfig`/`DiscordWebHookConfig`/`OperatorsConfig`/`OperatorRole` 全随多用户面死 |
@@ -200,7 +200,7 @@
 | D107 | **`payloads/` 保留** | `payload_builder/demon.rs:410/425/444`、`payload_builder/mod.rs:263/551`、`payload_builder/tests/mod.rs:28` 引用 `templates/MainStager.c`、`MainSvc.c`；**删了 payload 构建就断** |
 | D108 | **`docs/ubuntu-test-setup.md` 先并入 `setup.md` 再删源文件** | 避免丢 VM 安装步骤 |
 | D109 | **`profiles/{anvil,http_smb,webhook_example}.yaotl` 删** | 并入 D57 |
-| D110 | **KB 导入死链 2,766 行清理** | `kb/import` 删后 `kb/index.rs`/`schema.rs` 里的 docx/pdf 分支与示例同步删 |
+| D110 | KB 导入死链清理 —— **✅ 已完成** | `index.rs` 本无 docx/pdf 分支；`schema.rs` 的 `kb_import_quarantine` 建表、回退与两条断言随 D36 删除 |
 | D111 | **`README.md`(329) / `AGENTS.md`(314) / `CLAUDE.md`(102) 同步** | 架构表删 client/client-cli/PyO3/RBAC/operator/DNS/SMB/external；Zone 收敛 6 个；删 Beads 章节 |
 | D112 | **KB `index-map` 2,281 行压缩** | 大表改成生成式映射，保留字段与查询语义 |
 | D113 | **`master/src-tauri/src/tls.rs`（440）删** | 必须在 P4 之后；`TlsCertDialog` 走 `Listeners.tsx`，不经此文件 |

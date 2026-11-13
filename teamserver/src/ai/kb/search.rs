@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tracing::warn;
 
-use super::import::citation;
+use super::citation::citation;
 use super::schema::KnowledgeError;
 
 /// RRF 平滑常数：60 是原论文的默认值，压低头部排名的绝对优势。
