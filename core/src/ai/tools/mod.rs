@@ -17,6 +17,8 @@ pub mod api;
 pub mod exec;
 /// `agent_kill`：注销 agent。
 pub mod kill;
+/// `knowledge_search`：本地知识库混合检索（关键词 + 符号 + 向量）。
+pub mod knowledge;
 /// `listener_control`：启动或停止监听器。
 pub mod listener;
 /// memory_search / memory_write：长期记忆读写。
@@ -551,6 +553,10 @@ pub struct ToolContext<'a> {
     ///
     /// 用借用而不是克隆：工具层不拥有存储，只借用调用方持有的句柄。
     pub memory: Option<&'a super::memory::MemoryStore>,
+    /// 绑定给本 run 的知识库；`None` 表示没接上，工具报 `KNOWLEDGE_UNAVAILABLE`。
+    ///
+    /// 与记忆库一样用借用：知识库句柄由调用方持有，工具层只做只读检索。
+    pub knowledge: Option<&'a crate::ai::kb::store::KnowledgeStore>,
     /// 调用方注入的 run_id，作为 `run` 作用域的默认键。
     ///
     /// 模型通常不关心 run_id，让它自己拼只会拼错；由调用方注入更可靠。
@@ -566,6 +572,7 @@ impl<'a> ToolContext<'a> {
             screen_reads: std::sync::atomic::AtomicUsize::new(0),
             vision: true,
             memory: None,
+            knowledge: None,
             run_id: "",
         }
     }
@@ -587,6 +594,17 @@ impl<'a> ToolContext<'a> {
     ) -> Self {
         self.memory = memory;
         self.run_id = run_id;
+        self
+    }
+
+    /// 绑定本次 run 使用的知识库，返回自身便于链式构造。
+    ///
+    /// 传 `None` 表示本次 run 没有知识库可用，检索工具会明确报错而不是返回空结果。
+    pub fn with_knowledge(
+        mut self,
+        knowledge: Option<&'a crate::ai::kb::store::KnowledgeStore>,
+    ) -> Self {
+        self.knowledge = knowledge;
         self
     }
 }
