@@ -10,6 +10,7 @@
 
 pub mod database;
 pub mod events;
+pub mod logging;
 
 pub use database::{
     AgentRepository, Database, DbMasterKey, EcdhRepository, ListenerRepository, LootRepository,
