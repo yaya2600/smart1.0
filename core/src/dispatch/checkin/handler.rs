@@ -13,7 +13,7 @@ use super::parse::parse_checkin_metadata;
 /// Parses and validates the payload, updates the agent registry, broadcasts an
 /// "Alive" event, and notifies any loaded Python plugins.
 /// Returns `Ok(None)` — checkin callbacks carry no response payload.
-pub(in crate::dispatch) async fn handle_checkin(
+pub async fn handle_checkin(
     registry: &AgentRegistry,
     events: &EventBus,
     _database: &Database,

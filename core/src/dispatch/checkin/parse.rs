@@ -11,7 +11,7 @@ use super::{
 ///
 /// Returns `None` when `raw` is zero (no restriction) and `Some(i32)` otherwise,
 /// preserving the high bit exactly as transmitted in the protocol.
-pub(in crate::dispatch) fn decode_working_hours(raw: u32) -> Option<i32> {
+pub fn decode_working_hours(raw: u32) -> Option<i32> {
     // Preserve the 32-bit protocol bitmask exactly, including the high bit.
     (raw != 0).then_some(i32::from_be_bytes(raw.to_be_bytes()))
 }

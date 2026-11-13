@@ -303,7 +303,7 @@ async fn persist_download_outcome(
     .await
 }
 
-pub(in crate::dispatch) fn parse_file_open_header(
+pub fn parse_file_open_header(
     command_id: u32,
     bytes: &[u8],
 ) -> Result<(u32, u64, String), CommandDispatchError> {
@@ -329,7 +329,7 @@ pub(in crate::dispatch) fn parse_file_open_header(
     Ok((file_id, expected_size, path))
 }
 
-pub(in crate::dispatch) fn parse_file_chunk(
+pub fn parse_file_chunk(
     command_id: u32,
     bytes: &[u8],
 ) -> Result<(u32, Vec<u8>), CommandDispatchError> {
@@ -348,10 +348,7 @@ pub(in crate::dispatch) fn parse_file_chunk(
     Ok((file_id, bytes[4..].to_vec()))
 }
 
-pub(in crate::dispatch) fn parse_file_close(
-    command_id: u32,
-    bytes: &[u8],
-) -> Result<u32, CommandDispatchError> {
+pub fn parse_file_close(command_id: u32, bytes: &[u8]) -> Result<u32, CommandDispatchError> {
     if bytes.len() < 4 {
         return Err(CommandDispatchError::InvalidCallbackPayload {
             command_id,
@@ -371,7 +368,7 @@ pub(in crate::dispatch) fn parse_file_close(
 ///
 /// 只移动文件、不复制内容：同一卷内用 `rename`，跨卷时退化为
 /// 复制 + 删除。这样 GB 级下载不会在落库阶段再吃一份内存/磁盘。
-pub(in crate::dispatch) async fn persist_download(
+pub async fn persist_download(
     database: &Database,
     agent_id: u32,
     file_id: u32,
@@ -417,7 +414,7 @@ pub(in crate::dispatch) async fn persist_download(
 /// 把暂存文件移动到 loot 目录，返回最终绝对路径。
 ///
 /// 文件名冲突时追加序号，避免同名下载互相覆盖。
-pub(in crate::dispatch) async fn take_over_spool_file(
+pub async fn take_over_spool_file(
     database: &Database,
     agent_id: u32,
     file_id: u32,
@@ -488,7 +485,7 @@ fn sanitize_storage_name(name: &str) -> String {
     if trimmed.is_empty() { "download.bin".to_owned() } else { trimmed }
 }
 
-pub(in crate::dispatch) fn download_progress_event(
+pub fn download_progress_event(
     agent_id: u32,
     command_id: u32,
     request_id: u32,
@@ -521,7 +518,7 @@ pub(in crate::dispatch) fn download_progress_event(
     )
 }
 
-pub(in crate::dispatch) fn download_complete_event(
+pub fn download_complete_event(
     agent_id: u32,
     command_id: u32,
     request_id: u32,

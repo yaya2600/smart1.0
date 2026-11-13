@@ -14,6 +14,7 @@ pub mod agents;
 pub mod corpus_capture;
 pub mod database;
 pub mod demon;
+pub mod dispatch;
 pub mod events;
 pub mod frame_sink;
 pub mod image_format;
@@ -26,12 +27,16 @@ pub mod sockets;
 pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, PivotInfo, QueuedJob};
 pub use corpus_capture::CorpusCapture;
 pub use database::{
-    AgentRepository, Database, DbMasterKey, EcdhRepository, ListenerRepository, LootRepository,
-    TeamserverError, TransferRepository,
+    AgentRepository, AgentResponseRecord, Database, DbMasterKey, EcdhRepository,
+    ListenerRepository, LootRecord, LootRepository, TeamserverError, TransferRepository,
+};
+pub use demon::{
+    DemonCallbackPackage, DemonInitSecretConfig, DemonPacketParser, ParsedDemonPacket,
 };
 pub use events::{EventBus, EventReceiver};
 pub use frame_sink::{FrameSink, FrameSinkStats};
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};
+pub use sockets::SocketRelayManager;
 
 /// 单次 agent 下载允许的最大字节数（512 MiB）。
 ///

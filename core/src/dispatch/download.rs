@@ -10,8 +10,8 @@ use tokio::sync::RwLock;
 
 use super::CommandDispatchError;
 
-/// Multiplier applied to the per-download cap to compute the aggregate disk cap.
-pub(super) const DOWNLOAD_TRACKER_AGGREGATE_CAP_MULTIPLIER: usize = 4;
+/// 由单次下载上限推导全局限额时使用的倍数（4 倍）。
+pub const DOWNLOAD_TRACKER_AGGREGATE_CAP_MULTIPLIER: usize = 4;
 
 /// 落盘临时文件名序号：同一毫秒内并发打开下载时保证路径唯一。
 static SPOOL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -26,13 +26,13 @@ pub(super) const MAX_CONCURRENT_DOWNLOADS_PER_AGENT: usize = 32;
 
 /// Tracks in-flight file downloads buffered in memory until completion.
 #[derive(Clone, Debug)]
-pub(crate) struct DownloadTracker {
+pub struct DownloadTracker {
     /// 单个下载允许的最大字节数；超过即拒绝，避免目标机异常回传无限数据。
-    pub(in crate::dispatch) max_download_bytes: usize,
+    pub max_download_bytes: usize,
     /// 所有并发下载合计允许的最大字节数。
-    pub(in crate::dispatch) max_total_download_bytes: usize,
+    pub max_total_download_bytes: usize,
     /// 每个 agent 同时进行的下载数上限。
-    pub(in crate::dispatch) max_concurrent_downloads_per_agent: usize,
+    pub max_concurrent_downloads_per_agent: usize,
     /// 下载内容落盘目录；下载完成后由 `persist_download` 移入 loot 存储。
     spool_dir: PathBuf,
     inner: Arc<RwLock<DownloadTrackerState>>,
@@ -54,30 +54,30 @@ struct TrackedDownload {
 /// 内容直接写进 `spool_path`，内存里只保留元数据；
 /// 这样 GB 级下载不会因为一次 `Vec<u8>` 扩容而撑爆 teamserver。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::dispatch) struct DownloadState {
+pub struct DownloadState {
     /// 触发本次下载的请求 id。
-    pub(in crate::dispatch) request_id: u32,
+    pub request_id: u32,
     /// 目标机上的原始路径。
-    pub(in crate::dispatch) remote_path: String,
+    pub remote_path: String,
     /// agent 在 open 包里声明的文件大小；可能为 0（未知）。
-    pub(in crate::dispatch) expected_size: u64,
+    pub expected_size: u64,
     /// 已写入暂存文件的字节数。
-    pub(in crate::dispatch) received_bytes: u64,
+    pub received_bytes: u64,
     /// 暂存文件绝对路径；完成时由 `persist_download` 接管。
-    pub(in crate::dispatch) spool_path: PathBuf,
+    pub spool_path: PathBuf,
     /// 开始时间（UTC RFC 3339）。
-    pub(in crate::dispatch) started_at: String,
+    pub started_at: String,
 }
 
 impl DownloadTracker {
-    pub(crate) fn new(max_download_bytes: usize) -> Self {
+    pub fn new(max_download_bytes: usize) -> Self {
         let max_total_download_bytes = max_download_bytes
             .saturating_mul(DOWNLOAD_TRACKER_AGGREGATE_CAP_MULTIPLIER)
             .max(max_download_bytes);
         Self::with_limits(max_download_bytes, max_total_download_bytes)
     }
 
-    pub(crate) fn from_max_download_bytes(max_download_bytes: u64) -> Self {
+    pub fn from_max_download_bytes(max_download_bytes: u64) -> Self {
         let max_download_bytes = match usize::try_from(max_download_bytes) {
             Ok(value) => value,
             Err(_) => usize::MAX,
@@ -85,10 +85,7 @@ impl DownloadTracker {
         Self::new(max_download_bytes)
     }
 
-    pub(in crate::dispatch) fn with_limits(
-        max_download_bytes: usize,
-        max_total_download_bytes: usize,
-    ) -> Self {
+    pub fn with_limits(max_download_bytes: usize, max_total_download_bytes: usize) -> Self {
         Self {
             max_download_bytes,
             max_total_download_bytes: max_total_download_bytes.max(max_download_bytes),
@@ -110,19 +107,17 @@ impl DownloadTracker {
     }
 
     /// Return the per-download in-memory cap used by this tracker.
-    pub(in crate::dispatch) fn max_download_bytes(&self) -> usize {
+    pub fn max_download_bytes(&self) -> usize {
         self.max_download_bytes
     }
 
     /// Return the aggregate in-memory cap across all active downloads.
-    #[cfg(test)]
-    pub(crate) fn max_total_download_bytes(&self) -> usize {
+    pub fn max_total_download_bytes(&self) -> usize {
         self.max_total_download_bytes
     }
 
     /// Return the per-agent concurrent download limit.
-    #[cfg(test)]
-    pub(crate) fn max_concurrent_downloads_per_agent(&self) -> usize {
+    pub fn max_concurrent_downloads_per_agent(&self) -> usize {
         self.max_concurrent_downloads_per_agent
     }
 
@@ -130,7 +125,7 @@ impl DownloadTracker {
     ///
     /// Must be called before any downloads are tracked.
     #[must_use]
-    pub(crate) fn with_max_concurrent_per_agent(mut self, limit: usize) -> Self {
+    pub fn with_max_concurrent_per_agent(mut self, limit: usize) -> Self {
         self.max_concurrent_downloads_per_agent = limit;
         self
     }
@@ -141,7 +136,7 @@ impl DownloadTracker {
     /// download can always make progress up to its per-download limit.
     /// Must be called before any downloads are tracked.
     #[must_use]
-    pub(crate) fn with_max_aggregate_bytes(mut self, limit: usize) -> Self {
+    pub fn with_max_aggregate_bytes(mut self, limit: usize) -> Self {
         self.max_total_download_bytes = limit.max(self.max_download_bytes);
         self
     }
@@ -301,7 +296,6 @@ impl DownloadTracker {
                 message: format!("write spool file {}: {error}", spool_path.display()),
             });
         }
-        crate::metrics::add_download_bytes(chunk.len() as u64);
         Ok(updated)
     }
 
@@ -310,7 +304,7 @@ impl DownloadTracker {
         self.remove_locked(&mut tracker, agent_id, file_id)
     }
 
-    pub(crate) async fn drain_agent(&self, agent_id: u32) -> usize {
+    pub async fn drain_agent(&self, agent_id: u32) -> usize {
         let mut tracker = self.inner.write().await;
         let file_ids = tracker
             .downloads

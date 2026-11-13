@@ -21,7 +21,7 @@ use super::super::{
 };
 use crate::{AgentRegistry, Database, EventBus};
 
-pub(in crate::dispatch) async fn handle_beacon_output(
+pub async fn handle_beacon_output(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,

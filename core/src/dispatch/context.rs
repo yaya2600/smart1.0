@@ -3,7 +3,7 @@ use crate::{AgentRegistry, Database, DemonInitSecretConfig, EventBus, SocketRela
 use super::download::DownloadTracker;
 
 /// Default maximum pivot-chain dispatch depth used when no profile override is present.
-pub(crate) const DEFAULT_MAX_PIVOT_CHAIN_DEPTH: usize = 10;
+pub const DEFAULT_MAX_PIVOT_CHAIN_DEPTH: usize = 10;
 
 pub(super) const DOTNET_INFO_PATCHED: u32 = 0x1;
 pub(super) const DOTNET_INFO_NET_VERSION: u32 = 0x2;
@@ -37,8 +37,9 @@ pub(super) struct BuiltinDispatchContext<'a> {
     pub(super) init_secret_config: DemonInitSecretConfig,
 }
 
+/// 构建内置命令处理器所需的依赖集合（注册表、事件总线、数据库、socket 中继、下载追踪器及 pivot 限制）。
 #[derive(Clone)]
-pub(super) struct BuiltinHandlerDependencies {
+pub struct BuiltinHandlerDependencies {
     pub(super) registry: AgentRegistry,
     pub(super) events: EventBus,
     pub(super) database: Database,

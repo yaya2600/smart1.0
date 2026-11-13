@@ -17,31 +17,31 @@ use super::CommandDispatchError;
 
 /// Context captured from the task queue for enriching loot and response records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::dispatch) struct LootContext {
-    pub(in crate::dispatch) operator: String,
-    pub(in crate::dispatch) command_line: String,
-    pub(in crate::dispatch) task_id: String,
-    pub(in crate::dispatch) queued_at: String,
+pub struct LootContext {
+    pub operator: String,
+    pub command_line: String,
+    pub task_id: String,
+    pub queued_at: String,
 }
 
 /// A single credential extracted from command output.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::dispatch) struct CredentialCapture {
-    pub(in crate::dispatch) label: String,
-    pub(in crate::dispatch) content: String,
-    pub(in crate::dispatch) pattern: &'static str,
+pub struct CredentialCapture {
+    pub label: String,
+    pub content: String,
+    pub pattern: &'static str,
 }
 
 /// Collects all fields needed to persist and broadcast an agent response record.
 #[derive(Clone, Debug)]
-pub(in crate::dispatch) struct AgentResponseEntry {
-    pub(in crate::dispatch) agent_id: u32,
-    pub(in crate::dispatch) command_id: u32,
-    pub(in crate::dispatch) request_id: u32,
-    pub(in crate::dispatch) kind: String,
-    pub(in crate::dispatch) message: String,
-    pub(in crate::dispatch) extra: BTreeMap<String, Value>,
-    pub(in crate::dispatch) output: String,
+pub struct AgentResponseEntry {
+    pub agent_id: u32,
+    pub command_id: u32,
+    pub request_id: u32,
+    pub kind: String,
+    pub message: String,
+    pub extra: BTreeMap<String, Value>,
+    pub output: String,
 }
 
 // ── Loot helpers ──────────────────────────────────────────────────────────────
@@ -51,10 +51,7 @@ pub(in crate::dispatch) struct AgentResponseEntry {
 /// from the wire.  REST clients submit `TaskID` as the same hex string as this
 /// id (`next_task_id`), so synthesizing `{:08X}` preserves `agent exec --wait`
 /// and loot correlation.
-pub(in crate::dispatch) fn enrich_loot_context_with_request_id(
-    context: &LootContext,
-    request_id: u32,
-) -> LootContext {
+pub fn enrich_loot_context_with_request_id(context: &LootContext, request_id: u32) -> LootContext {
     let mut out = context.clone();
     if out.task_id.is_empty() {
         out.task_id = format!("{request_id:08X}");
@@ -62,11 +59,7 @@ pub(in crate::dispatch) fn enrich_loot_context_with_request_id(
     out
 }
 
-pub(in crate::dispatch) async fn loot_context(
-    registry: &AgentRegistry,
-    agent_id: u32,
-    request_id: u32,
-) -> LootContext {
+pub async fn loot_context(registry: &AgentRegistry, agent_id: u32, request_id: u32) -> LootContext {
     registry
         .request_context(agent_id, request_id)
         .await
@@ -79,7 +72,7 @@ pub(in crate::dispatch) async fn loot_context(
         .unwrap_or_default()
 }
 
-pub(in crate::dispatch) async fn insert_loot_record(
+pub async fn insert_loot_record(
     database: &Database,
     loot: LootRecord,
 ) -> Result<LootRecord, CommandDispatchError> {
@@ -87,7 +80,7 @@ pub(in crate::dispatch) async fn insert_loot_record(
     Ok(LootRecord { id: Some(id), ..loot })
 }
 
-pub(in crate::dispatch) async fn persist_agent_response_record(
+pub async fn persist_agent_response_record(
     database: &Database,
     response: &AgentResponseEntry,
     context: &LootContext,
@@ -120,7 +113,7 @@ pub(in crate::dispatch) async fn persist_agent_response_record(
     Ok(())
 }
 
-pub(in crate::dispatch) async fn broadcast_and_persist_agent_response(
+pub async fn broadcast_and_persist_agent_response(
     database: &Database,
     events: &EventBus,
     response: AgentResponseEntry,
@@ -141,7 +134,7 @@ pub(in crate::dispatch) async fn broadcast_and_persist_agent_response(
     Ok(())
 }
 
-pub(in crate::dispatch) fn loot_new_event(
+pub fn loot_new_event(
     loot: &LootRecord,
     command_id: u32,
     request_id: u32,
@@ -183,7 +176,7 @@ pub(in crate::dispatch) fn loot_new_event(
     )
 }
 
-pub(in crate::dispatch) fn metadata_with_context(
+pub fn metadata_with_context(
     entries: impl IntoIterator<Item = (String, Value)>,
     context: &LootContext,
     request_id: u32,
@@ -209,7 +202,7 @@ pub(in crate::dispatch) fn metadata_with_context(
     Value::Object(metadata)
 }
 
-pub(in crate::dispatch) fn broadcast_credential_event(
+pub fn broadcast_credential_event(
     events: &EventBus,
     agent_id: u32,
     credential: &CredentialCapture,
@@ -249,7 +242,7 @@ pub(in crate::dispatch) fn broadcast_credential_event(
 
 // ── Credential extraction ─────────────────────────────────────────────────────
 
-pub(in crate::dispatch) fn extract_credentials(output: &str) -> Vec<CredentialCapture> {
+pub fn extract_credentials(output: &str) -> Vec<CredentialCapture> {
     let mut captures = Vec::new();
     let mut current_block = Vec::new();
 
@@ -333,7 +326,7 @@ pub(in crate::dispatch) fn extract_credentials(output: &str) -> Vec<CredentialCa
     deduped
 }
 
-pub(in crate::dispatch) fn looks_like_credential_line(line: &str) -> bool {
+pub fn looks_like_credential_line(line: &str) -> bool {
     let separators = [":", "="];
     separators.iter().any(|separator| {
         line.split_once(separator).is_some_and(|(key, value)| {
@@ -350,7 +343,7 @@ pub(in crate::dispatch) fn looks_like_credential_line(line: &str) -> bool {
     })
 }
 
-pub(in crate::dispatch) fn looks_like_inline_secret(line: &str) -> bool {
+pub fn looks_like_inline_secret(line: &str) -> bool {
     let bytes = line.as_bytes();
     let looks_like_windows_drive_path = bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
@@ -377,7 +370,7 @@ pub(in crate::dispatch) fn looks_like_inline_secret(line: &str) -> bool {
     })
 }
 
-pub(in crate::dispatch) fn looks_like_pwdump_hash(line: &str) -> bool {
+pub fn looks_like_pwdump_hash(line: &str) -> bool {
     let parts = line.split(':').collect::<Vec<_>>();
     parts.len() >= 6
         && parts[0].chars().all(|char| char.is_ascii_graphic())
@@ -387,7 +380,7 @@ pub(in crate::dispatch) fn looks_like_pwdump_hash(line: &str) -> bool {
         && parts[3].chars().all(|char| char.is_ascii_hexdigit())
 }
 
-pub(in crate::dispatch) async fn persist_credentials_from_output(
+pub async fn persist_credentials_from_output(
     database: &Database,
     events: &EventBus,
     agent_id: u32,
@@ -430,7 +423,7 @@ pub(in crate::dispatch) async fn persist_credentials_from_output(
 
 // ── Agent response event builders ─────────────────────────────────────────────
 
-pub(in crate::dispatch) fn agent_response_event(
+pub fn agent_response_event(
     agent_id: u32,
     command_id: u32,
     request_id: u32,
@@ -450,7 +443,7 @@ pub(in crate::dispatch) fn agent_response_event(
     )
 }
 
-pub(in crate::dispatch) fn agent_response_event_with_extra(
+pub fn agent_response_event_with_extra(
     agent_id: u32,
     command_id: u32,
     request_id: u32,
@@ -471,7 +464,7 @@ pub(in crate::dispatch) fn agent_response_event_with_extra(
     )
 }
 
-pub(in crate::dispatch) fn agent_response_event_with_extra_and_context(
+pub fn agent_response_event_with_extra_and_context(
     agent_id: u32,
     command_id: u32,
     request_id: u32,
@@ -502,7 +495,7 @@ pub(in crate::dispatch) fn agent_response_event_with_extra_and_context(
     }))
 }
 
-pub(in crate::dispatch) fn agent_response_extra(
+pub fn agent_response_extra(
     mut extra: BTreeMap<String, Value>,
     request_id: u32,
     kind: &str,
@@ -526,11 +519,11 @@ pub(in crate::dispatch) fn agent_response_extra(
 
 // ── Small helpers ─────────────────────────────────────────────────────────────
 
-pub(in crate::dispatch) fn non_empty_option(value: &str) -> Option<String> {
+pub fn non_empty_option(value: &str) -> Option<String> {
     if value.is_empty() { None } else { Some(value.to_owned()) }
 }
 
-pub(in crate::dispatch) fn parse_optional_kill_date(
+pub fn parse_optional_kill_date(
     raw: u64,
     command_id: u32,
     field: &'static str,
@@ -546,11 +539,11 @@ pub(in crate::dispatch) fn parse_optional_kill_date(
     Ok(Some(parsed))
 }
 
-pub(in crate::dispatch) fn bool_string(value: bool) -> &'static str {
+pub fn bool_string(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
-pub(in crate::dispatch) fn job_type_name(job_type: u32) -> &'static str {
+pub fn job_type_name(job_type: u32) -> &'static str {
     match job_type {
         1 => "Thread",
         2 => "Process",
@@ -559,7 +552,7 @@ pub(in crate::dispatch) fn job_type_name(job_type: u32) -> &'static str {
     }
 }
 
-pub(in crate::dispatch) fn job_state_name(state: u32) -> &'static str {
+pub fn job_state_name(state: u32) -> &'static str {
     match state {
         1 => "Running",
         2 => "Suspended",

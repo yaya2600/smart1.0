@@ -43,3 +43,5 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json",
 temp-env = "0.3"
 # agents 测试用随机 agent id / 会话 id，避免固定值互相干扰。
 uuid = { version = "1.18", features = ["v4"] }
+# dispatch 测试用 anyhow::Result 简化错误传播。
+anyhow = "1"

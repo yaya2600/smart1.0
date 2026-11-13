@@ -21,17 +21,13 @@ impl CommandDispatcher {
             return Err(CommandDispatchError::UnknownCommand { agent_id, command_id, request_id });
         };
 
-        let cmd_label = format!("0x{command_id:04X}");
-        crate::metrics::inc_callbacks_total(&cmd_label);
-        let start = std::time::Instant::now();
         let result = handler(agent_id, request_id, payload.to_vec()).await;
-        crate::metrics::observe_callback_latency(&cmd_label, start.elapsed().as_secs_f64());
         result
     }
 
     /// Dispatch multiple parsed callback packages and concatenate any response packages.
     #[tracing::instrument(skip(self, packages), fields(agent_id = format_args!("0x{:08X}", agent_id), package_count = packages.len()))]
-    pub(crate) async fn dispatch_packages(
+    pub async fn dispatch_packages(
         &self,
         agent_id: u32,
         packages: &[DemonCallbackPackage],
@@ -40,7 +36,7 @@ impl CommandDispatcher {
         super::PAYLOAD_ENDIAN.scope(endian, self.collect_response_bytes(agent_id, packages)).await
     }
 
-    pub(in crate::dispatch) async fn collect_response_bytes(
+    pub async fn collect_response_bytes(
         &self,
         agent_id: u32,
         packages: &[DemonCallbackPackage],
@@ -70,7 +66,7 @@ impl CommandDispatcher {
     }
 }
 
-pub(in crate::dispatch) async fn handle_get_job(
+pub async fn handle_get_job(
     registry: &AgentRegistry,
     agent_id: u32,
     request_id: u32,

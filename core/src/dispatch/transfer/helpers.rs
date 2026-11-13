@@ -17,7 +17,7 @@ pub(super) fn transfer_state_name(state: u32) -> &'static str {
     }
 }
 
-pub(in crate::dispatch) fn byte_count(size: u64) -> String {
+pub fn byte_count(size: u64) -> String {
     const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
     let mut value = size as f64;
     let mut unit = 0usize;

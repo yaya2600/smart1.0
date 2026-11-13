@@ -35,14 +35,14 @@ mod screenshot;
 mod socket;
 mod token;
 mod transfer;
-pub(crate) mod util;
+pub mod util;
 
 pub use error::CommandDispatchError;
 
 // `DownloadTracker` is also used from `listeners/`, so it needs crate-level visibility.
-pub(crate) use download::DownloadTracker;
+pub use download::DownloadTracker;
 
-pub(crate) use context::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
+pub use context::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
 
 // Flatten the context types and constants into this module's namespace so submodules
 // can reach them via `super::Foo`.  None of these are used directly within mod.rs itself —
@@ -58,7 +58,7 @@ use context::{
 // reach them via `super::Foo`.  These imports are not used directly within mod.rs
 // itself — they exist to flatten the namespace for child modules.
 #[allow(unused_imports)]
-use download::{DOWNLOAD_TRACKER_AGGREGATE_CAP_MULTIPLIER, DownloadState};
+pub use download::{DOWNLOAD_TRACKER_AGGREGATE_CAP_MULTIPLIER, DownloadState};
 #[allow(unused_imports)]
 use response::{
     AgentResponseEntry, CredentialCapture, LootContext, agent_response_event,
@@ -78,7 +78,7 @@ use util::{CallbackParser, win32_error_code_name};
 /// Demon (legacy Havoc C/ASM) encodes u32/u64 fields as big-endian.
 /// Phantom and Specter (Rust agents) encode as little-endian.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PayloadEndian {
+pub enum PayloadEndian {
     Le,
     Be,
 }
@@ -95,7 +95,7 @@ type Handler = dyn Fn(u32, u32, Vec<u8>) -> HandlerFuture + Send + Sync + 'stati
 #[derive(Clone)]
 pub struct CommandDispatcher {
     handlers: Arc<HashMap<u32, Arc<Handler>>>,
-    pub(in crate::dispatch) downloads: DownloadTracker,
+    pub downloads: DownloadTracker,
 }
 
 impl std::fmt::Debug for CommandDispatcher {

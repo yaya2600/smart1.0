@@ -9,7 +9,7 @@ use crate::Database;
 impl CommandDispatcher {
     /// Register handlers for process/injection commands: Proc, PsImport, ProcPpidSpoof,
     /// InjectShellcode, InjectDll, SpawnDll.
-    pub(in crate::dispatch) fn register_process_handlers(
+    pub fn register_process_handlers(
         &mut self,
         registry: AgentRegistry,
         events: EventBus,
@@ -120,7 +120,7 @@ impl CommandDispatcher {
 
     /// Register handlers for output/text-result commands: Output, Error, BeaconOutput, Token,
     /// InlineExecute, AssemblyInlineExecute, AssemblyListVersions, Job, Net, Config.
-    pub(in crate::dispatch) fn register_output_handlers(
+    pub fn register_output_handlers(
         &mut self,
         registry: AgentRegistry,
         events: EventBus,

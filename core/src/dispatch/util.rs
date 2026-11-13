@@ -1,13 +1,13 @@
 //! Dispatch 专用工具：通用平台标签已搬入 `smartlink-core::platform`。
 //! 本文件只保留 dispatch 内部使用的 Win32 错误码表与回调字节解析器。
 
-pub(crate) use smartlink_core::platform::*;
+pub use crate::platform::*;
 
 /// Map a Win32 error code to its symbolic constant name.
 ///
 /// Returns `None` for codes not in the table; callers should fall back to the
 /// numeric hex representation in that case.
-pub(in crate::dispatch) fn win32_error_code_name(code: u32) -> Option<&'static str> {
+pub fn win32_error_code_name(code: u32) -> Option<&'static str> {
     match code {
         // Generic system error codes
         2 => Some("ERROR_FILE_NOT_FOUND"),
@@ -34,25 +34,22 @@ pub(in crate::dispatch) fn win32_error_code_name(code: u32) -> Option<&'static s
 /// Reads length-prefixed blobs and fixed-width integers from a byte slice,
 /// generating typed `CommandDispatchError::InvalidCallbackPayload` errors on
 /// any truncation or encoding failure.
-pub(in crate::dispatch) struct CallbackParser<'a> {
+pub struct CallbackParser<'a> {
     bytes: &'a [u8],
     offset: usize,
     command_id: u32,
 }
 
 impl<'a> CallbackParser<'a> {
-    pub(in crate::dispatch) fn new(bytes: &'a [u8], command_id: u32) -> Self {
+    pub fn new(bytes: &'a [u8], command_id: u32) -> Self {
         Self { bytes, offset: 0, command_id }
     }
 
-    pub(in crate::dispatch) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.offset == self.bytes.len()
     }
 
-    pub(in crate::dispatch) fn read_u32(
-        &mut self,
-        context: &'static str,
-    ) -> Result<u32, super::CommandDispatchError> {
+    pub fn read_u32(&mut self, context: &'static str) -> Result<u32, super::CommandDispatchError> {
         let remaining = self.bytes.len().saturating_sub(self.offset);
         if remaining < 4 {
             return Err(super::CommandDispatchError::InvalidCallbackPayload {
@@ -76,10 +73,7 @@ impl<'a> CallbackParser<'a> {
         Ok(value)
     }
 
-    pub(in crate::dispatch) fn read_u64(
-        &mut self,
-        context: &'static str,
-    ) -> Result<u64, super::CommandDispatchError> {
+    pub fn read_u64(&mut self, context: &'static str) -> Result<u64, super::CommandDispatchError> {
         let remaining = self.bytes.len().saturating_sub(self.offset);
         if remaining < 8 {
             return Err(super::CommandDispatchError::InvalidCallbackPayload {
@@ -103,14 +97,14 @@ impl<'a> CallbackParser<'a> {
         Ok(value)
     }
 
-    pub(in crate::dispatch) fn read_bool(
+    pub fn read_bool(
         &mut self,
         context: &'static str,
     ) -> Result<bool, super::CommandDispatchError> {
         Ok(self.read_u32(context)? != 0)
     }
 
-    pub(in crate::dispatch) fn read_bytes(
+    pub fn read_bytes(
         &mut self,
         context: &'static str,
     ) -> Result<Vec<u8>, super::CommandDispatchError> {
@@ -133,7 +127,7 @@ impl<'a> CallbackParser<'a> {
         Ok(value)
     }
 
-    pub(in crate::dispatch) fn read_fixed_bytes(
+    pub fn read_fixed_bytes(
         &mut self,
         len: usize,
         context: &'static str,
@@ -151,7 +145,7 @@ impl<'a> CallbackParser<'a> {
         Ok(value)
     }
 
-    pub(in crate::dispatch) fn read_utf16(
+    pub fn read_utf16(
         &mut self,
         context: &'static str,
     ) -> Result<String, super::CommandDispatchError> {
@@ -170,7 +164,7 @@ impl<'a> CallbackParser<'a> {
         Ok(String::from_utf16_lossy(&words).trim_end_matches('\0').to_owned())
     }
 
-    pub(in crate::dispatch) fn read_string(
+    pub fn read_string(
         &mut self,
         context: &'static str,
     ) -> Result<String, super::CommandDispatchError> {

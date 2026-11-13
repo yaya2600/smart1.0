@@ -19,7 +19,7 @@ impl CommandDispatcher {
     }
 
     #[must_use]
-    pub(in crate::dispatch) fn with_max_download_bytes(max_download_bytes: usize) -> Self {
+    pub fn with_max_download_bytes(max_download_bytes: usize) -> Self {
         Self {
             handlers: Arc::new(HashMap::new()),
             downloads: DownloadTracker::new(max_download_bytes),
@@ -65,7 +65,7 @@ impl CommandDispatcher {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn with_builtin_handlers_and_downloads(
+    pub fn with_builtin_handlers_and_downloads(
         registry: AgentRegistry,
         events: EventBus,
         database: Database,

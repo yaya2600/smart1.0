@@ -14,7 +14,7 @@ impl CommandDispatcher {
     /// - process/injection
     /// - output/text-result
     /// - I/O and network (filesystem, transfer, sockets, pivot)
-    pub(in crate::dispatch) fn register_builtin_handlers(
+    pub fn register_builtin_handlers(
         &mut self,
         dependencies: BuiltinHandlerDependencies,
         include_get_job: bool,

@@ -21,7 +21,7 @@ mod upload;
 
 // Re-exports for sibling dispatch submodules (e.g. `transfer`) that already
 // reference these helpers as `super::filesystem::X`.
-pub(in crate::dispatch) use download::{
+pub use download::{
     download_complete_event, download_progress_event, parse_file_chunk, parse_file_close,
     parse_file_open_header, persist_download,
 };

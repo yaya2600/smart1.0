@@ -11,7 +11,7 @@ impl CommandDispatcher {
     /// Register handlers for I/O commands: Fs, Screenshot, Harvest, Transfer, Kerberos,
     /// MemFile, PackageDropped.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::dispatch) fn register_io_handlers(
+    pub fn register_io_handlers(
         &mut self,
         registry: AgentRegistry,
         events: EventBus,

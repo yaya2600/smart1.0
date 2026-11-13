@@ -11,7 +11,7 @@ use red_cell_common::demon::DemonCommand;
 use super::super::{CallbackParser, CommandDispatchError, agent_response_event};
 use crate::EventBus;
 
-pub(in crate::dispatch) async fn handle_mem_file_callback(
+pub async fn handle_mem_file_callback(
     events: &EventBus,
     agent_id: u32,
     request_id: u32,
@@ -35,7 +35,7 @@ pub(in crate::dispatch) async fn handle_mem_file_callback(
     Ok(None)
 }
 
-pub(in crate::dispatch) async fn handle_package_dropped_callback(
+pub async fn handle_package_dropped_callback(
     events: &EventBus,
     agent_id: u32,
     request_id: u32,
