@@ -1,0 +1,977 @@
+//! SmartLink 屏幕流的服务端 UDP 入口（M1/U3），运行在单进程 master 内。
+//!
+//! 职责边界：
+//! - 只负责「收包 → 按 agent 路由到通道 → 把还原出的整帧投进 [`FrameSink`]」；
+//! - 不碰 H.264、不碰渲染，也不做 RBAC —— 消费方直接从 [`FrameSink`] 按需拉取最新一帧；
+//! - 协议状态机全部在 `red_cell_common::screen` 里，agent 与 master 共用同一份实现，
+//!   避免两侧对包头、FEC 参数、重组规则的理解分叉。
+//!
+//! 线程模型：单任务事件循环。所有 agent 共用一个 socket，每拍推进各自通道后最多
+//! 睡眠 `1 ms ..= 1 s`：既不会忙等，也不会错过 30 ms 的 FEC 解码时限。
+//!
+//! 设计文档：`docs/PLAN-SMARTLINK-V1.md`。
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::Duration;
+
+use red_cell_common::demon::{ScreenFrame, ScreenFrameFlags};
+use red_cell_common::screen::channel::{
+    ChannelAction, SCREEN_IDR_REQUEST_BACKOFF_US, SCREEN_IDR_REQUEST_MAX_ATTEMPTS, ScreenChannel,
+};
+use red_cell_common::screen::crypto::SCREEN_KEY_LEN;
+use red_cell_common::screen::transport::{
+    SCREEN_TRANSPORT_MAX_WAIT_US, SCREEN_UDP_RECV_BUFFER_LEN, ScreenClock, next_wait_us, poll_cycle,
+};
+use red_cell_common::screen::udp_header::ScreenUdpHeader;
+use tokio::net::UdpSocket;
+use tracing::{debug, info, warn};
+
+use crate::agents::AgentRegistry;
+use crate::database::Database;
+use crate::frame_sink::FrameSink;
+use crate::shutdown::ShutdownController;
+
+/// 屏幕流 UDP 监听端口默认值。
+///
+/// 与 HTTP(S) 监听端口错开，防火墙只需要额外放行一条 UDP 规则。
+pub const DEFAULT_SCREEN_UDP_PORT: u16 = 2601;
+
+/// 屏幕流 UDP 端点公告快照，供 `/api/v1/health` 原样转给 master。
+///
+/// 字段含义见 [`screen_udp_endpoint`] 的说明：master 拿到这份快照后，
+/// 用 `host`（可能为空串）+ `port` 拼出推流地址。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenUdpEndpoint {
+    /// 屏幕流 UDP 端口；绑定端口配 0 时这里是系统分配的真实端口。
+    pub port: u16,
+    /// 对外公告主机；空串表示 master 复用当前 HTTP(S) 连接的主机名。
+    pub host: String,
+}
+
+/// 进程级端点公告：一个 teamserver 进程只跑一条屏幕流 UDP 监听，
+/// 因此端点信息是进程级配置，不需要在每个 `TeamserverState` 构造点重复填写。
+struct ScreenUdpAdvertisement {
+    /// 当前公告端口（原子读写：启动时配置值，绑定成功后可能被真实端口覆盖）。
+    port: AtomicU16,
+    /// 对外公告主机，构造后不再变化；空串语义见 [`ScreenUdpEndpoint::host`]。
+    host: String,
+}
+
+/// 端点公告的进程级单例；`OnceLock` 保证并发初始化只成功一次。
+static SCREEN_UDP_ADVERTISEMENT: OnceLock<ScreenUdpAdvertisement> = OnceLock::new();
+
+/// 登记屏幕流 UDP 端点公告（启动时调用一次）。
+///
+/// 重复调用会被忽略：进程内以第一次登记的配置为准，避免运行期被
+/// 其它调用方意外改写。端口配 0 时先记 0，绑定成功后再用
+/// [`set_screen_udp_advertised_port`] 回写真实端口。
+pub fn init_screen_udp_advertisement(port: u16, host: String) {
+    // 忽略 `set` 的返回值是有意为之：重复初始化不视为错误。
+    let _ =
+        SCREEN_UDP_ADVERTISEMENT.set(ScreenUdpAdvertisement { port: AtomicU16::new(port), host });
+}
+
+/// 绑定成功后回写真实监听端口（仅在启动时配置了 0 端口时才有实际差异）。
+///
+/// 未初始化时静默忽略：单元测试等不启动 UDP 的模式
+/// 不需要先登记公告。
+pub fn set_screen_udp_advertised_port(port: u16) {
+    if let Some(advertisement) = SCREEN_UDP_ADVERTISEMENT.get() {
+        advertisement.port.store(port, Ordering::Relaxed);
+    }
+}
+
+/// 读取当前屏幕流 UDP 端点公告。
+///
+/// 未初始化时返回默认端口 + 空主机，与改造前「固定 2601、不公告主机」等价，
+/// 保证旧客户端拿到的语义不变。
+#[must_use]
+pub fn screen_udp_endpoint() -> ScreenUdpEndpoint {
+    match SCREEN_UDP_ADVERTISEMENT.get() {
+        Some(advertisement) => ScreenUdpEndpoint {
+            port: advertisement.port.load(Ordering::Relaxed),
+            host: advertisement.host.clone(),
+        },
+        None => ScreenUdpEndpoint { port: DEFAULT_SCREEN_UDP_PORT, host: String::new() },
+    }
+}
+
+/// 同时跟踪的 agent 数量上限。
+///
+/// 个人/小队规模远用不到这么多；设上限只为了避免异常流量把 `HashMap`
+/// 撑爆内存。超过上限后新 agent 的包直接丢弃并记日志，已有通道不受影响。
+pub const SCREEN_UDP_MAX_TRACKED_AGENTS: usize = 256;
+
+/// 通道空闲多久后释放，单位微秒（60 秒）。
+///
+/// 心跳间隔是 10 秒、判死阈值是 30 秒，再给 3 个心跳周期的余量：
+/// 一个真正下线的 agent 一分钟后就会让出槽位，重新上线时重新建通道即可。
+const SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US: u64 = 60_000_000;
+
+/// 会话密钥来源。
+///
+/// 抽成 trait 是为了让单元测试可以注入固定密钥，不必起数据库和 agent 注册表。
+///
+/// 返回 `impl Future + Send` 而不是直接写 `async fn`，是为了避开
+/// `async_fn_in_trait` 对 auto trait 边界的推断限制：调用方拿到的 future
+/// 明确带 `Send`，可以安全地跨 `tokio::spawn` 的 await 点。
+pub trait ScreenSessionKeySource: Send + Sync {
+    /// 取指定 agent 的 32 字节会话密钥；拿不到就返回 `None`。
+    fn session_key(&self, agent_id: u32) -> impl Future<Output = Option<Vec<u8>>> + Send;
+}
+
+/// 屏幕 UDP 事件循环使用的单调时钟。
+///
+/// 生产路径永远走 [`ScreenClock`]（基于 `Instant`）。抽成 trait 只是为了让
+/// 集成测试能注入可手动推进的时钟，从而在毫秒级跑完「静默 30 秒判死」这类
+/// 场景，而不必真的等待。该接口不改变任何协议行为。
+#[doc(hidden)]
+pub trait ScreenUdpClock: Send + Sync {
+    /// 读取当前单调微秒数；只要求同一进程内单调不减。
+    fn now_us(&self) -> u64;
+}
+
+impl ScreenUdpClock for ScreenClock {
+    fn now_us(&self) -> u64 {
+        // 显式标注类型，避免与 trait 方法同名造成递归调用。
+        ScreenClock::now_us(self)
+    }
+}
+
+/// 生产环境的密钥来源：先查 ECDH 会话表，再回退到 agent 注册表里的 AES key。
+#[derive(Clone)]
+pub struct RegistryScreenKeys {
+    /// 数据库句柄，用来读 `ts_ecdh_sessions` 里的会话密钥。
+    database: Database,
+    /// agent 注册表句柄，用来读握手阶段写入的 AES key。
+    registry: AgentRegistry,
+}
+
+impl RegistryScreenKeys {
+    /// 用运行时已有的两个句柄构造密钥源。
+    #[must_use]
+    pub fn new(database: Database, registry: AgentRegistry) -> Self {
+        Self { database, registry }
+    }
+
+    /// 解析密钥：ECDH 优先，注册表回退。
+    async fn resolve(&self, agent_id: u32) -> Option<Vec<u8>> {
+        match self.database.ecdh().get_session_key_by_agent_id(agent_id).await {
+            // ECDH 会话密钥就是 Demon 主会话真正使用的密钥，优先级最高。
+            Ok(Some(key)) => return Some(key.to_vec()),
+            Ok(None) => {}
+            Err(error) => {
+                debug!(%agent_id, %error, "screen udp ecdh session key lookup failed");
+            }
+        }
+
+        // 不走 ECDH 的旧握手只会把 AES key 写进注册表，这里做兼容回退。
+        match self.registry.encryption(agent_id).await {
+            Ok(info) => {
+                let key = info.aes_key.to_vec();
+                if key.len() == SCREEN_KEY_LEN {
+                    Some(key)
+                } else {
+                    // 长度不对就不要硬用：HKDF 会拒绝非 32 字节输入，
+                    // 提前在这里挡掉能给出更准确的日志。
+                    warn!(
+                        agent_id,
+                        expected = SCREEN_KEY_LEN,
+                        actual = key.len(),
+                        "screen udp session key has unexpected length"
+                    );
+                    None
+                }
+            }
+            Err(error) => {
+                debug!(%agent_id, %error, "screen udp agent encryption lookup failed");
+                None
+            }
+        }
+    }
+}
+
+impl ScreenSessionKeySource for RegistryScreenKeys {
+    // 刻意不写成 sync fn：trait 里的 sync fn 不保证 future 带 Send，	okio::spawn 那边会编译不过。
+    #[allow(clippy::manual_async_fn)]
+    fn session_key(&self, agent_id: u32) -> impl Future<Output = Option<Vec<u8>>> + Send {
+        async move { self.resolve(agent_id).await }
+    }
+}
+
+/// 一个 agent 的 UDP 会话状态。
+struct AgentUdpEntry {
+    /// 该 agent 的屏幕通道状态机：解密、FEC、重组、NACK、保活全在里面。
+    channel: ScreenChannel,
+    /// 最近一次收到该 agent 数据报的源地址；回发 NACK / IDR / 重传都发往这里。
+    peer: SocketAddr,
+    /// 最近一次收到该 agent 任何数据报的本地单调时刻，单位微秒。
+    last_seen_us: u64,
+    /// 已经成功发出的 IDR 请求次数；到上限后交给上层降码率，本层不再追问。
+    idr_attempts: u32,
+    /// 下一次允许发 IDR 请求的时刻，单位微秒；`0` 表示没有退避。
+    idr_backoff_until_us: u64,
+}
+
+/// 屏幕流 UDP 服务。
+pub struct ScreenUdpServer<S> {
+    /// 所有 agent 共用的监听 socket。
+    socket: UdpSocket,
+    /// 会话密钥来源。
+    keys: S,
+    /// 优雅停机协调器。
+    shutdown: ShutdownController,
+    /// 测试可注入时钟；`None` 表示使用生产默认的 [`ScreenClock`]。
+    clock: Option<Box<dyn ScreenUdpClock>>,
+}
+
+/// 判断一次 `recv_from` 失败是否属于可恢复的瞬时网络错误。
+///
+/// Windows 上向一个已经关闭的 UDP 端口发包后，内核会把回程 ICMP 端口不可达
+/// 转成下一次 `recv_from` 的 `WSAECONNRESET (10054)`（Rust 映射为
+/// [`io::ErrorKind::ConnectionReset`]）。这不代表本地 socket 损坏，只是「对端
+/// 暂时没了」：agent 正常停流、重启或短暂掉线都会触发。若按致命错误处理，
+/// 服务所有 agent 的整条 UDP 中继会永久退出，屏幕流只能退回 2590 TCP 回调，
+/// 实测吞吐从数十 fps 掉到约 1 fps（2026-11 真机联测的周期性空窗即由此触发）。
+///
+/// 同类瞬时错误一并忽略：
+/// - [`io::ErrorKind::ConnectionRefused`]：Linux 上 ICMP 端口不可达的等价映射；
+/// - [`io::ErrorKind::ConnectionAborted`]：Windows 上部分 ICMP 错误的映射；
+/// - [`io::ErrorKind::HostUnreachable`] / [`io::ErrorKind::NetworkUnreachable`]：
+///   对端网络短暂不可达。
+///
+/// 其余错误（权限不足、参数非法等）仍然按致命处理：继续循环只会空转刷日志，
+/// 交给 `main.rs` 的重启循环接手。
+fn is_recoverable_recv_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkUnreachable
+    )
+}
+
+impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
+    /// 绑定 UDP 地址并构造服务。
+    ///
+    /// 只做 `bind`，不启动循环；调用方拿到实例后自行 `run().await`，
+    /// 需要的话可以在 `bind` 之后读 `local_addr` 处理端口 0 的测试场景。
+    pub async fn bind(addr: SocketAddr, keys: S, shutdown: ShutdownController) -> io::Result<Self> {
+        let socket = UdpSocket::bind(addr).await?;
+        Ok(Self { socket, keys, shutdown, clock: None })
+    }
+
+    /// 绑定 UDP 地址并注入测试时钟；生产代码请使用 [`Self::bind`]。
+    ///
+    /// 只有集成测试会调用这里：把时钟换成可手动推进的实现后，保活判死、
+    /// 空闲槽位回收等依赖时间的行为可以在毫秒级验证。除时钟来源外，
+    /// 与 [`Self::bind`] 完全等价。
+    #[doc(hidden)]
+    pub async fn bind_with_clock(
+        addr: SocketAddr,
+        keys: S,
+        shutdown: ShutdownController,
+        clock: Box<dyn ScreenUdpClock>,
+    ) -> io::Result<Self> {
+        let mut server = Self::bind(addr, keys, shutdown).await?;
+        server.clock = Some(clock);
+        Ok(server)
+    }
+
+    /// 返回实际绑定的本地地址（只读，不触碰协议逻辑）。
+    ///
+    /// 调用方在端口配 0 时靠这里拿到系统分配的真实端口，再回写端点公告；
+    /// 绑定后立即读取 socket，不需要等 `run()` 启动。
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    /// 进入事件循环，直到停机通知到达或 socket 出现不可恢复错误。
+    pub async fn run(self) -> io::Result<()> {
+        let Self { socket, keys, shutdown, clock } = self;
+        // 生产路径没有注入时钟，这里回落到基于 `Instant` 的默认实现。
+        let clock: Box<dyn ScreenUdpClock> = clock.unwrap_or_else(|| Box::new(ScreenClock::new()));
+        let hub = FrameSink::global();
+        let mut entries: HashMap<u32, AgentUdpEntry> = HashMap::new();
+        // 收包缓冲复用一块定长数组：单个数据报上限 1218 字节，2048 足够。
+        let mut buffer = [0u8; SCREEN_UDP_RECV_BUFFER_LEN];
+
+        match socket.local_addr() {
+            Ok(local) => info!(%local, "screen udp server listening"),
+            Err(error) => warn!(%error, "screen udp server bound but local_addr unavailable"),
+        }
+
+        loop {
+            // 停机优先：避免关闭过程里还去处理新包。
+            if shutdown.is_shutting_down() {
+                info!("screen udp server stopping: shutdown already initiated");
+                return Ok(());
+            }
+
+            let now_us = clock.now_us();
+
+            // 先释放空闲通道，再推进状态机，保证本轮 `next_wait_us` 不包含死连接。
+            prune_idle_entries(&mut entries, hub, now_us);
+
+            // 每拍推进所有通道：先 poll（产 NACK / 心跳 / 超时事件），
+            // 再发发件箱，处理事件与操作员请求——两者都可能再生成待发包
+            // （IDR），最后统一抽干发件箱。
+            for entry in entries.values_mut() {
+                let agent_id = entry.channel.agent_id();
+                let cycle = poll_cycle(&mut entry.channel, now_us);
+                send_datagrams(&socket, entry.peer, agent_id, cycle.outgoing).await;
+                for action in cycle.actions {
+                    handle_action(entry, action, hub, now_us);
+                }
+                // 操作员请求排在自动事件之后、最后一次 poll_outgoing 之前：
+                // 这样同一拍就能把新入队的 IDR 数据报发出去。
+                // 返回值只表示本拍是否新入队了一个 IDR 数据报，循环里不做分支；
+                let _idr_queued = consume_operator_idr_request(entry, hub, now_us);
+                let outgoing = entry.channel.poll_outgoing();
+                send_datagrams(&socket, entry.peer, agent_id, outgoing).await;
+            }
+
+            let wait_us = entries
+                .values()
+                .map(|entry| next_wait_us(&entry.channel, now_us))
+                .min()
+                .unwrap_or(SCREEN_TRANSPORT_MAX_WAIT_US);
+
+            tokio::select! {
+                // 停机分支放最前：`biased` 保证它每轮都被优先检查。
+                biased;
+                () = shutdown.notified() => {
+                    info!("screen udp server reached shutdown; stopping");
+                    return Ok(());
+                }
+                received = socket.recv_from(&mut buffer) => {
+                    match received {
+                        Ok((len, peer)) => {
+                            // 收包后重新取时刻：`now_us` 上面那份可能已经过期。
+                            let now_us = clock.now_us();
+                            handle_datagram(&mut entries, &keys, hub, &buffer[..len], peer, now_us)
+                                .await;
+                        }
+                        // 信号打断不是错误，回到循环顶部继续。
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        // 对端关停或网络抖动带来的瞬时错误只丢弃这一拍：让整条
+                        // UDP 中继退出会把所有 agent 永久压回慢速 TCP 回调。
+                        Err(error) if is_recoverable_recv_error(&error) => {
+                            debug!(%error, "screen udp recv transient error; continuing");
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                () = tokio::time::sleep(Duration::from_micros(wait_us)) => {}
+            }
+        }
+    }
+}
+
+/// 把一批数据报依次发给同一个对端。
+///
+/// 发送失败只记日志：UDP 本来就不保证送达，重传由通道的 NACK / IDR 机制负责，
+/// 在这里返回错误会中断整条服务。
+async fn send_datagrams(
+    socket: &UdpSocket,
+    peer: SocketAddr,
+    agent_id: u32,
+    datagrams: Vec<Vec<u8>>,
+) {
+    for datagram in datagrams {
+        if let Err(error) = socket.send_to(&datagram, peer).await {
+            warn!(%agent_id, %peer, %error, "screen udp send failed");
+        }
+    }
+}
+
+/// 释放 `SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US` 内没有任何来包的通道。
+fn prune_idle_entries(entries: &mut HashMap<u32, AgentUdpEntry>, hub: &FrameSink, now_us: u64) {
+    let expired: Vec<u32> = entries
+        .iter()
+        .filter(|(_, entry)| {
+            now_us.saturating_sub(entry.last_seen_us) >= SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US
+        })
+        .map(|(agent_id, _)| *agent_id)
+        .collect();
+
+    for agent_id in expired {
+        entries.remove(&agent_id);
+        // 同步清掉 hub 里的帧序号状态，避免该 agent 重新上线时
+        // 新流的 `frame_seq` 被旧的高水位判成陈旧帧。
+        hub.forget_agent(agent_id);
+        info!(agent_id, "screen udp session released after idle timeout");
+    }
+}
+
+/// 处理一个入站数据报：解析包头 → 找到/新建通道 → 派发事件。
+///
+/// 检查顺序固定为「解析 → 已有通道 → 表满 → 取密钥」：表满时不去打数据库，
+/// 避免攻击者用随机 agent_id 放大查询。
+async fn handle_datagram<S: ScreenSessionKeySource>(
+    entries: &mut HashMap<u32, AgentUdpEntry>,
+    keys: &S,
+    hub: &FrameSink,
+    datagram: &[u8],
+    peer: SocketAddr,
+    now_us: u64,
+) {
+    // 包头是明文（`agent_id` / 分片信息必须在解密前就能读到），
+    // 解析失败说明包本身不合法，直接丢。
+    let (header, _payload) = match ScreenUdpHeader::parse(datagram) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            debug!(%peer, %error, "screen udp datagram rejected at header parse");
+            return;
+        }
+    };
+    let agent_id = header.agent_id;
+
+    if let Some(entry) = entries.get_mut(&agent_id) {
+        // 公网环境下源端口可能变化（NAT 重绑定），以最新地址为准。
+        entry.peer = peer;
+        entry.last_seen_us = now_us;
+        let actions = entry.channel.on_datagram(datagram, now_us);
+        for action in actions {
+            handle_action(entry, action, hub, now_us);
+        }
+        return;
+    }
+
+    if entries.len() >= SCREEN_UDP_MAX_TRACKED_AGENTS {
+        warn!(
+            %agent_id,
+            %peer,
+            max = SCREEN_UDP_MAX_TRACKED_AGENTS,
+            "screen udp agent table full; datagram dropped"
+        );
+        return;
+    }
+
+    let Some(session_key) = keys.session_key(agent_id).await else {
+        debug!(%agent_id, %peer, "screen udp session key unavailable; datagram dropped");
+        return;
+    };
+
+    let mut entry = match ScreenChannel::new(agent_id, &session_key, now_us) {
+        Ok(channel) => AgentUdpEntry {
+            channel,
+            peer,
+            last_seen_us: now_us,
+            idr_attempts: 0,
+            idr_backoff_until_us: 0,
+        },
+        Err(error) => {
+            warn!(%agent_id, %peer, %error, "screen udp channel creation failed");
+            return;
+        }
+    };
+
+    info!(%agent_id, %peer, "screen udp channel established");
+    // 新流从 `frame_seq = 0` 开始，hub 侧必须丢掉上一轮的高水位记录。
+    hub.reset(agent_id);
+
+    let actions = entry.channel.on_datagram(datagram, now_us);
+    for action in actions {
+        handle_action(&mut entry, action, hub, now_us);
+    }
+    entries.insert(agent_id, entry);
+}
+
+/// 处理通道状态机产出的单个事件。
+fn handle_action(entry: &mut AgentUdpEntry, action: ChannelAction, hub: &FrameSink, now_us: u64) {
+    let agent_id = entry.channel.agent_id();
+    match action {
+        ChannelAction::Frame { frame_seq, is_idr, bytes } => {
+            // UDP 头里没有采集时间戳（见 PLAN-SMARTLINK-V1 的已知限制），
+            // 这里只能填 0；端到端延迟统计要等协议头扩展后才能补齐。
+            let frame = ScreenFrame {
+                frame_seq,
+                capture_ts_us: 0,
+                flags: if is_idr {
+                    ScreenFrameFlags::keyframe()
+                } else {
+                    ScreenFrameFlags::default()
+                },
+                // 通道已经完成 FEC + 分片重组，交给 hub 的是完整一帧。
+                fragment_index: 0,
+                fragment_total: 1,
+                payload: bytes,
+            };
+            hub.ingest(agent_id, frame);
+            // 画面已经恢复，IDR 请求的节流状态可以清零。
+            entry.idr_attempts = 0;
+            entry.idr_backoff_until_us = 0;
+        }
+        ChannelAction::FrameDropped { frame_seq, missing } => {
+            warn!(%agent_id, frame_seq, missing, "screen frame dropped; considering IDR request");
+
+            // 节流：还在 200 ms 退避窗口内，或已经连续追问 3 次，
+            // 都不再发新请求——继续追问只会在链路上堆过期包。
+            if now_us < entry.idr_backoff_until_us
+                || entry.idr_attempts >= SCREEN_IDR_REQUEST_MAX_ATTEMPTS
+            {
+                debug!(
+                    %agent_id,
+                    frame_seq,
+                    attempts = entry.idr_attempts,
+                    "screen idr request suppressed by backoff or attempt limit"
+                );
+                return;
+            }
+
+            // 关键一步：`send_idr_request` 以「下一帧序号」为目标并做同帧去重，
+            // 而 teamserver 从不 `send_frame`，`next_send_seq` 恒为 0。
+            // 不先 reset，第二次以后永远返回 false，画面就再也恢复不了。
+            entry.channel.reset(now_us);
+            match entry.channel.send_idr_request(now_us) {
+                Ok(true) => {
+                    entry.idr_attempts = entry.idr_attempts.saturating_add(1);
+                    entry.idr_backoff_until_us =
+                        now_us.saturating_add(SCREEN_IDR_REQUEST_BACKOFF_US);
+                    info!(
+                        %agent_id,
+                        frame_seq,
+                        attempts = entry.idr_attempts,
+                        "screen idr request queued"
+                    );
+                }
+                Ok(false) => {
+                    debug!(%agent_id, frame_seq, "screen idr request refused by channel state");
+                }
+                Err(error) => {
+                    warn!(%agent_id, %frame_seq, %error, "screen idr request failed");
+                }
+            }
+        }
+        ChannelAction::IdrRequested { suggested_seq } => {
+            // 对端要求关键帧：teamserver 只是转发方，真正的编码侧收到
+            // 这条日志后要保证下一帧是 IDR。
+            info!(%agent_id, suggested_seq, "peer requested an idr keyframe");
+        }
+        ChannelAction::PeerDead => {
+            warn!(%agent_id, "screen udp peer considered dead; channel reset");
+            // 清掉旧流状态：对端重启后从 0 开始，保留旧状态只会全判陈旧。
+            entry.channel.reset(now_us);
+            entry.idr_attempts = 0;
+            entry.idr_backoff_until_us = 0;
+            hub.reset(agent_id);
+        }
+        ChannelAction::ProtocolError { error } => {
+            // 可恢复错误：记日志但不终止会话，靠 NACK / IDR 自愈。
+            warn!(%agent_id, ?error, "screen udp protocol error");
+        }
+    }
+}
+
+/// 消费操作员经 REST `POST /api/v1/screen/{id}/keyframe` 登记的关键帧请求。
+///
+/// 返回 `true` 表示已把 IDR 请求排进该通道的发件箱。拉取端点只登记内存
+/// 状态，真正的协议动作放在 UDP 循环里做：只有这里持有可变的通道句柄，
+/// 才能安全地重置状态并向发件箱入队。
+///
+/// 边界语义：登记请求时该 agent 可能还没有 UDP 通道，请求会留在
+/// [`FrameSink`] 里等通道建立后的下一拍被取走（最长
+/// `SCREEN_KEYFRAME_REQUEST_TTL_US`）；`forget_agent` 或 TTL 到期会清除。
+#[must_use]
+fn consume_operator_idr_request(entry: &mut AgentUdpEntry, hub: &FrameSink, now_us: u64) -> bool {
+    let agent_id = entry.channel.agent_id();
+    if !hub.take_keyframe_request(agent_id) {
+        return false;
+    }
+
+    // 与丢帧恢复路径同样的坑：`send_idr_request` 以「下一帧序号」为目标
+    // 并做同帧去重，而 teamserver 从不 `send_frame`，`next_send_seq` 恒
+    // 为 0。不先 reset，第二次操作员请求起就永远返回 false。
+    // 重置会清空在途分片与发件箱：操作员主动要新关键帧，旧内容被 IDR
+    // 取代是预期行为，且此刻本拍的自动 outgoing 已经发完。
+    entry.channel.reset(now_us);
+    match entry.channel.send_idr_request(now_us) {
+        Ok(true) => {
+            // 操作员显式请求代表人工意图，重置自动恢复的追问计数，
+            // 让后续丢帧仍可重新走满一轮退避；通道自身的 200 ms 退避
+            // 仍是最终闸门。
+            entry.idr_attempts = 0;
+            entry.idr_backoff_until_us = 0;
+            info!(%agent_id, "operator idr request queued");
+            true
+        }
+        Ok(false) => {
+            debug!(%agent_id, "operator idr request refused by channel state");
+            false
+        }
+        Err(error) => {
+            warn!(%agent_id, %error, "operator idr request failed");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use red_cell_common::screen::reassembly::{
+        SCREEN_FRAME_DECODE_DEADLINE_US, SCREEN_FRAME_DROP_TIMEOUT_US,
+    };
+    use red_cell_common::screen::udp_header::ScreenUdpDatagramType;
+
+    /// 测试 agent 编号，取一个不会和「表满」测试里的 1..=256 撞上的值。
+    const AGENT_ID: u32 = 0x0042_7A11;
+
+    /// 通道起点，取非零值避免「初值 0 恰好通过」。
+    const T0_US: u64 = 1_000_000;
+
+    /// 32 字节测试密钥；不追求随机性，只要是 32 字节就能派生屏幕子密钥。
+    const TEST_KEY: [u8; 32] = [0x5A; 32];
+
+    /// P 帧测试载荷长度，单位字节。2048 字节对应 RS(11,2) 的 13 个分片。
+    const P_FRAME_LEN: usize = 2_048;
+
+    /// 固定映射的密钥源。
+    struct FixedKeys(HashMap<u32, Vec<u8>>);
+
+    impl ScreenSessionKeySource for FixedKeys {
+        fn session_key(&self, agent_id: u32) -> impl Future<Output = Option<Vec<u8>>> + Send {
+            let key = self.0.get(&agent_id).cloned();
+            async move { key }
+        }
+    }
+
+    /// 对端地址；同一测试内固定不变。
+    fn peer() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 51_000))
+    }
+
+    /// 构造只包含一个 agent 的密钥源。
+    fn keys_for(agent_id: u32, key: &[u8]) -> FixedKeys {
+        let mut map = HashMap::new();
+        map.insert(agent_id, key.to_vec());
+        FixedKeys(map)
+    }
+
+    /// 用发送端通道编码一帧，取走全部分片数据报。
+    fn p_frame_datagrams(agent_id: u32, payload: &[u8], now_us: u64) -> Vec<Vec<u8>> {
+        let mut sender = ScreenChannel::new(agent_id, &TEST_KEY, now_us).unwrap();
+        sender.send_frame(payload, false, now_us).unwrap();
+        sender.poll_outgoing()
+    }
+
+    /// 读数据报头里的类型字段。
+    fn datagram_type(datagram: &[u8]) -> ScreenUdpDatagramType {
+        let (header, _) = ScreenUdpHeader::parse(datagram).unwrap();
+        header.datagram_type
+    }
+
+    /// 构造一个只用于测试的通道条目。
+    fn new_entry(agent_id: u32, now_us: u64) -> AgentUdpEntry {
+        AgentUdpEntry {
+            channel: ScreenChannel::new(agent_id, &TEST_KEY, now_us).unwrap(),
+            peer: peer(),
+            last_seen_us: now_us,
+            idr_attempts: 0,
+            idr_backoff_until_us: 0,
+        }
+    }
+
+    /// 生成可重复的测试载荷。
+    fn test_payload(len: usize) -> Vec<u8> {
+        (0..len).map(|index| u8::try_from(index % 251).unwrap()).collect()
+    }
+
+    /// Windows 上对端关停 UDP 后，`recv_from` 会返回 `WSAECONNRESET`；
+    /// 这类错误必须判定为可恢复，否则整条 UDP 中继会退出、全员退回 TCP 回调。
+    #[test]
+    fn connection_reset_is_recoverable() {
+        // Windows 的 10054（对端端口已关）映射。
+        assert!(is_recoverable_recv_error(&io::Error::from(io::ErrorKind::ConnectionReset)));
+        // Linux 上 ICMP 端口不可达的等价映射。
+        assert!(is_recoverable_recv_error(&io::Error::from(io::ErrorKind::ConnectionRefused)));
+        // 网络短暂不可达。
+        assert!(is_recoverable_recv_error(&io::Error::from(io::ErrorKind::HostUnreachable)));
+        // 真正的本地故障仍然致命，不能被静默吞掉。
+        assert!(!is_recoverable_recv_error(&io::Error::from(io::ErrorKind::PermissionDenied)));
+        assert!(!is_recoverable_recv_error(&io::Error::from(io::ErrorKind::InvalidInput)));
+    }
+
+    #[tokio::test]
+    async fn p_frame_datagrams_land_in_sink() {
+        let payload = test_payload(P_FRAME_LEN);
+        let datagrams = p_frame_datagrams(AGENT_ID, &payload, T0_US);
+        assert_eq!(datagrams.len(), 13, "2048 字节 P 帧应切成 RS(11,2) 的 13 片");
+
+        let hub = FrameSink::new();
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let mut entries = HashMap::new();
+
+        for datagram in &datagrams {
+            handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
+        }
+
+        assert_eq!(entries.len(), 1, "首次收到该 agent 的数据报后应建立通道");
+        // 帧槽是拉取式：重组完成后最新一帧直接可读，不需要订阅者。
+        let received = hub.latest(AGENT_ID).expect("P 帧应写入快照槽");
+        assert_eq!(received.frame_seq, 0);
+        assert_eq!(received.payload, payload);
+        assert!(!received.flags.is_keyframe(), "P 帧不能带关键帧标志");
+        assert_eq!(received.fragment_index, 0);
+        assert_eq!(received.fragment_total, 1);
+    }
+
+    #[tokio::test]
+    async fn idr_frame_sets_keyframe_flag_in_sink() {
+        let payload = test_payload(104);
+        let mut sender = ScreenChannel::new(AGENT_ID, &TEST_KEY, T0_US).unwrap();
+        sender.send_frame(&payload, true, T0_US).unwrap();
+        let datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 125, "I 帧应使用 RS(104,21) 的 125 片");
+
+        let hub = FrameSink::new();
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let mut entries = HashMap::new();
+
+        for datagram in &datagrams {
+            handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
+        }
+
+        let received = hub.latest(AGENT_ID).expect("IDR 帧应写入快照槽");
+        assert!(received.flags.is_keyframe(), "IDR 帧必须带关键帧标志");
+        assert_eq!(received.payload, payload);
+    }
+
+    #[tokio::test]
+    async fn agent_table_full_rejects_new_agent() {
+        let mut entries = HashMap::new();
+        for index in 0..SCREEN_UDP_MAX_TRACKED_AGENTS {
+            let agent_id = u32::try_from(index + 1).unwrap();
+            entries.insert(agent_id, new_entry(agent_id, T0_US));
+        }
+        assert_eq!(entries.len(), SCREEN_UDP_MAX_TRACKED_AGENTS);
+
+        let newcomer = AGENT_ID;
+        assert!(!entries.contains_key(&newcomer));
+        let datagrams = p_frame_datagrams(newcomer, &test_payload(256), T0_US);
+        let keys = keys_for(newcomer, &TEST_KEY);
+        let hub = FrameSink::new();
+
+        handle_datagram(&mut entries, &keys, &hub, &datagrams[0], peer(), T0_US).await;
+
+        assert_eq!(entries.len(), SCREEN_UDP_MAX_TRACKED_AGENTS, "表满时不能扩容");
+        assert!(!entries.contains_key(&newcomer), "表满时新 agent 必须被拒");
+    }
+
+    #[tokio::test]
+    async fn missing_session_key_drops_datagram_without_panic() {
+        let keys = FixedKeys(HashMap::new());
+        let hub = FrameSink::new();
+        let mut entries = HashMap::new();
+        let datagrams = p_frame_datagrams(AGENT_ID, &test_payload(64), T0_US);
+
+        for datagram in &datagrams {
+            handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
+        }
+
+        assert!(entries.is_empty(), "没有密钥时不应建立通道");
+    }
+
+    #[test]
+    fn idr_requests_respect_backoff_and_attempt_limit() {
+        let hub = FrameSink::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+
+        // 第一次丢帧：立即发一次 IDR。
+        handle_action(
+            &mut entry,
+            ChannelAction::FrameDropped { frame_seq: 3, missing: 2 },
+            &hub,
+            T0_US,
+        );
+        let first = entry.channel.poll_outgoing();
+        assert_eq!(first.len(), 1, "首次丢帧应产生一条 IDR 请求");
+        assert_eq!(datagram_type(&first[0]), ScreenUdpDatagramType::IdrRequest);
+        assert_eq!(entry.idr_attempts, 1);
+
+        // 退避窗口内再丢一帧：不追问。
+        handle_action(
+            &mut entry,
+            ChannelAction::FrameDropped { frame_seq: 4, missing: 1 },
+            &hub,
+            T0_US + 1_000,
+        );
+        assert!(entry.channel.poll_outgoing().is_empty(), "200 ms 退避窗口内不得追问");
+        assert_eq!(entry.idr_attempts, 1);
+
+        // 退避结束后再丢一帧：允许第二次追问。
+        let after_backoff = T0_US + SCREEN_IDR_REQUEST_BACKOFF_US + 1;
+        handle_action(
+            &mut entry,
+            ChannelAction::FrameDropped { frame_seq: 5, missing: 1 },
+            &hub,
+            after_backoff,
+        );
+        let second = entry.channel.poll_outgoing();
+        assert_eq!(second.len(), 1, "退避结束后应允许再次追问");
+        assert_eq!(datagram_type(&second[0]), ScreenUdpDatagramType::IdrRequest);
+        assert_eq!(entry.idr_attempts, 2);
+    }
+
+    #[test]
+    fn recovered_frame_clears_idr_attempts() {
+        let hub = FrameSink::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+        entry.idr_attempts = 2;
+        entry.idr_backoff_until_us = T0_US + SCREEN_IDR_REQUEST_BACKOFF_US;
+
+        handle_action(
+            &mut entry,
+            ChannelAction::Frame { frame_seq: 9, is_idr: false, bytes: test_payload(32) },
+            &hub,
+            T0_US,
+        );
+
+        assert_eq!(entry.idr_attempts, 0, "收到有效帧后应清零追问计数");
+        assert_eq!(entry.idr_backoff_until_us, 0, "收到有效帧后应解除退避");
+    }
+
+    #[tokio::test]
+    async fn dropped_frame_triggers_idr_request() {
+        let payload = test_payload(P_FRAME_LEN);
+        let mut datagrams = p_frame_datagrams(AGENT_ID, &payload, T0_US);
+
+        // 丢掉 frag_idx 10..=12：11 个数据片里缺 1 片、2 个校验片全丢，
+        // 剩下 10 片不足以还原 11 个数据片，FEC 救不回来。
+        datagrams.retain(|datagram| {
+            let (header, _) = ScreenUdpHeader::parse(datagram).unwrap();
+            header.frag_idx < 10
+        });
+        assert_eq!(datagrams.len(), 10);
+
+        let hub = FrameSink::new();
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let mut entries = HashMap::new();
+        for datagram in &datagrams {
+            handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
+        }
+
+        let entry = entries.get_mut(&AGENT_ID).unwrap();
+
+        // 30 ms：FEC 解码失败，只应产生 NACK，不应报丢帧。
+        let deadline_cycle =
+            poll_cycle(&mut entry.channel, T0_US + SCREEN_FRAME_DECODE_DEADLINE_US);
+        assert!(
+            !deadline_cycle
+                .actions
+                .iter()
+                .any(|action| matches!(action, ChannelAction::FrameDropped { .. })),
+            "解码时限到点只发 NACK，200 ms 前不判丢帧"
+        );
+
+        // 200 ms：仍然缺片，报丢帧。
+        let drop_at = T0_US + SCREEN_FRAME_DROP_TIMEOUT_US;
+        let drop_cycle = poll_cycle(&mut entry.channel, drop_at);
+        let dropped_seq = drop_cycle
+            .actions
+            .iter()
+            .find_map(|action| match action {
+                ChannelAction::FrameDropped { frame_seq, .. } => Some(*frame_seq),
+                _ => None,
+            })
+            .expect("200 ms 后必须报丢帧");
+        assert_eq!(dropped_seq, 0);
+
+        for action in drop_cycle.actions {
+            handle_action(entry, action, &hub, drop_at);
+        }
+
+        let outgoing = entry.channel.poll_outgoing();
+        assert!(
+            outgoing
+                .iter()
+                .any(|datagram| datagram_type(datagram) == ScreenUdpDatagramType::IdrRequest),
+            "丢帧后必须向对端请求关键帧"
+        );
+        assert_eq!(entry.idr_attempts, 1);
+    }
+
+    #[test]
+    fn silent_peer_reports_dead_after_timeout() {
+        let hub = FrameSink::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+
+        let cycle = poll_cycle(&mut entry.channel, T0_US + 30_000_001);
+        assert!(
+            cycle.actions.iter().any(|action| matches!(action, ChannelAction::PeerDead)),
+            "30 秒静默后必须报对端死亡"
+        );
+
+        handle_action(&mut entry, ChannelAction::PeerDead, &hub, T0_US + 30_000_001);
+        assert_eq!(entry.idr_attempts, 0, "判死后应重置追问计数");
+        assert_eq!(entry.idr_backoff_until_us, 0, "判死后应解除退避");
+    }
+
+    #[test]
+    fn idle_entries_are_pruned() {
+        let hub = FrameSink::new();
+        let mut entries = HashMap::new();
+        let alive = AGENT_ID;
+        let stale = AGENT_ID + 1;
+        entries.insert(alive, new_entry(alive, T0_US + SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US));
+        entries.insert(stale, new_entry(stale, T0_US));
+
+        prune_idle_entries(&mut entries, &hub, T0_US + SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US);
+
+        assert!(entries.contains_key(&alive), "仍在活跃窗口内的通道不能释放");
+        assert!(!entries.contains_key(&stale), "超时通道必须释放");
+    }
+
+    /// 操作员登记的关键帧请求由 UDP 循环取走，并真正排出一个 IDR 数据报。
+    #[test]
+    fn operator_keyframe_request_is_forwarded_as_idr_request() {
+        let hub = FrameSink::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+
+        // 未登记时不能凭空发请求。
+        assert!(!consume_operator_idr_request(&mut entry, &hub, T0_US));
+        assert!(entry.channel.poll_outgoing().is_empty());
+
+        hub.request_keyframe(AGENT_ID);
+        assert!(
+            consume_operator_idr_request(&mut entry, &hub, T0_US),
+            "登记后应把 IDR 请求排进发件箱"
+        );
+        let outgoing = entry.channel.poll_outgoing();
+        assert_eq!(outgoing.len(), 1, "一次操作员请求只应产生一个 IDR 数据报");
+        assert_eq!(datagram_type(&outgoing[0]), ScreenUdpDatagramType::IdrRequest);
+
+        // 同一请求已被消费，下一拍不能重复发。
+        assert!(!consume_operator_idr_request(&mut entry, &hub, T0_US));
+        assert!(entry.channel.poll_outgoing().is_empty());
+    }
+
+    /// 操作员请求不受自动丢帧恢复的次数上限与退避窗口限制。
+    #[test]
+    fn operator_keyframe_request_bypasses_auto_recovery_throttle() {
+        let hub = FrameSink::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+        entry.idr_attempts = SCREEN_IDR_REQUEST_MAX_ATTEMPTS;
+        entry.idr_backoff_until_us = T0_US + SCREEN_IDR_REQUEST_BACKOFF_US;
+
+        hub.request_keyframe(AGENT_ID);
+        assert!(
+            consume_operator_idr_request(&mut entry, &hub, T0_US),
+            "操作员显式请求应绕过自动恢复的节流"
+        );
+        let outgoing = entry.channel.poll_outgoing();
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(datagram_type(&outgoing[0]), ScreenUdpDatagramType::IdrRequest);
+        assert_eq!(entry.idr_attempts, 0, "操作员请求后应重置自动追问计数");
+        assert_eq!(entry.idr_backoff_until_us, 0, "操作员请求后应解除自动退避");
+    }
+}
