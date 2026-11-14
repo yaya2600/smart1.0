@@ -1,27 +1,29 @@
-//! fileTransfer 的单元测试：锁定历史解析、远端路径匹配与传输回执语义。
+//! fileTransfer 的单元测试：锁定历史解析、路径工具与传输回执语义。
 //!
-//! 这些行为都无法靠类型检查发现：
-//! - 上传/下载完成事件只有 `message`、`output` 为空，复用终端等待函数会误超时；
-//! - teamserver 的 loot 路径过滤是子串匹配，`a.txt.bak` 会被误当成 `a.txt`；
-//! - 历史记录里一条脏数据不应清空整张表。
+//! 这些行为类型检查发现不了：
+//! - 上传/下载完成事件只有 `message`、`output` 为空，误用终端等待函数会超时；
+//! - 历史记录里一条脏数据不应清空整张表；
+//! - 事件流里混入其它任务的回执时必须忽略。
 //!
 //! 运行：node --experimental-strip-types --test src/lib/fileTransfer.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { AgentGateway } from "./agentApi.ts";
-import type { AgentOutputEntry } from "./agentTypes.ts";
-import { AgentTaskTimeoutError } from "./sessionActions.ts";
 import {
   TRANSFER_HISTORY_LIMIT,
+  TransferTimeoutError,
   appendTransferRecord,
   awaitTransferWith,
   classifyTransferEntry,
+  clearTransferHistory,
   defaultRemotePath,
+  extractEventEntries,
+  loadTransferHistory,
   parseTransferHistory,
   remoteBasename,
-  selectLootForRemote,
-  type LootItem,
+  saveTransferHistory,
+  type TransferEntryLike,
+  type TransferEventSource,
   type TransferRecord,
 } from "./fileTransfer.ts";
 
@@ -41,57 +43,39 @@ function record(id: string, overrides: Partial<TransferRecord> = {}): TransferRe
   };
 }
 
-/** 构造一条 agent 输出，默认是上传完成事件（message-only）。 */
-function outputEntry(overrides: Partial<AgentOutputEntry> = {}): AgentOutputEntry {
+/** 构造一条 agent 回执，默认是上传完成事件（message-only）。 */
+function outputEntry(overrides: Partial<TransferEntryLike> = {}): TransferEntryLike {
   return {
-    id: 1,
     task_id: "T-1",
-    command_id: 12,
-    request_id: 1,
     response_type: "INFO",
     message: "",
     output: "",
-    command_line: null,
-    operator: "tester",
-    received_at: "2026-10-22T00:00:00Z",
-    exit_code: null,
     ...overrides,
   };
 }
 
-/** 构造一条 loot 记录。 */
-function lootItem(id: number, filePath: string | null, name = "a.txt"): LootItem {
-  return {
-    id,
-    agent_id: "524E5843",
-    kind: "download",
-    name,
-    file_path: filePath,
-    size_bytes: 12,
-    captured_at: "2026-10-22T00:00:00Z",
-    has_data: true,
-    operator: "tester",
-    command_line: null,
-    task_id: "T-1",
-    metadata: null,
-  };
-}
-
 /**
- * 假 gateway：按队列返回输出页，队列耗尽后返回空页。
- * 这样超时场景不会因为 JSON.parse("") 提前失败。
+ * 假事件源：记录订阅回调，测试用 `push` 主动投递事件。
+ *
+ * 不触碰 Tauri / window，保证本文件能在 node 下直接跑。
  */
-function fakeGateway(pages: unknown[]): { gateway: AgentGateway; calls: string[] } {
-  const calls: string[] = [];
-  const gateway: AgentGateway = {
-    async send(method, path) {
-      calls.push(`${method} ${path}`);
-      const next = pages.shift();
-      if (next === undefined) return JSON.stringify({ total: 0, entries: [] });
-      return typeof next === "string" ? next : JSON.stringify(next);
+function fakeSource() {
+  let handler: ((payload: unknown) => void) | null = null;
+  const source: TransferEventSource = {
+    subscribe(next) {
+      handler = next;
+      return () => {
+        handler = null;
+      };
     },
   };
-  return { gateway, calls };
+  return {
+    source,
+    /** 向当前订阅者投递一条事件；未订阅时丢弃。 */
+    push(payload: unknown) {
+      handler?.(payload);
+    },
+  };
 }
 
 /** 内存存储：验证读写与清理行为，不依赖浏览器。 */
@@ -153,59 +137,38 @@ test("appendTransferRecord 新记录在前、同 id 去重、超限截断", () =
   assert.equal(many[0].id, `r-${TRANSFER_HISTORY_LIMIT + 4}`);
 });
 
-test("历史读写：空存储读到空表，写入后可读回", async () => {
+test("历史读写：空存储读到空表，写入后可读回，清空后归零", () => {
   const storage = memoryStorage();
-  const { loadTransferHistory, saveTransferHistory, clearTransferHistory } = await import(
-    "./fileTransfer.ts"
-  );
   assert.deepEqual(loadTransferHistory(storage), []);
-  saveTransferHistory([record("a")], storage);
-  assert.deepEqual(loadTransferHistory(storage).map((item) => item.id), ["a"]);
+  saveTransferHistory([record("h-1")], storage);
+  assert.deepEqual(loadTransferHistory(storage).map((item) => item.id), ["h-1"]);
   clearTransferHistory(storage);
   assert.deepEqual(loadTransferHistory(storage), []);
 });
 
-test("remoteBasename 兼容 Windows / POSIX / 末尾分隔符", () => {
-  assert.equal(remoteBasename("C:\\Windows\\System32\\cmd.exe"), "cmd.exe");
+test("remoteBasename 兼容 Windows、POSIX 与 UNC 路径", () => {
+  assert.equal(remoteBasename("C:\\tmp\\a.txt"), "a.txt");
+  assert.equal(remoteBasename("C:\\tmp\\dir\\"), "dir");
   assert.equal(remoteBasename("/var/log/syslog"), "syslog");
-  assert.equal(remoteBasename("C:\\Windows\\"), "Windows");
+  assert.equal(remoteBasename("\\\\server\\share\\b.bin"), "b.bin");
   assert.equal(remoteBasename("/"), "");
-  assert.equal(remoteBasename("   "), "");
-  assert.equal(remoteBasename("a.txt"), "a.txt");
+  assert.equal(remoteBasename(""), "");
 });
 
-test("defaultRemotePath 按系统选择根目录", () => {
-  assert.equal(defaultRemotePath("Windows 11 23H2 x64"), "C:\\");
-  assert.equal(defaultRemotePath("Ubuntu 22.04 LTS"), "/");
+test("defaultRemotePath 按操作系统给出根目录", () => {
+  assert.equal(defaultRemotePath("windows"), "C:\\");
+  assert.equal(defaultRemotePath("linux"), "/");
+  assert.equal(defaultRemotePath("macOS"), "/");
 });
 
-test("selectLootForRemote 只接受规范化后完全相等的路径", () => {
-  const items = [
-    lootItem(9, "C:\\tmp\\a.txt.bak"),
-    lootItem(8, "C:\\tmp\\A.TXT"),
-    lootItem(7, "C:\\tmp\\a.txt"),
-  ];
-  // 大小写与分隔符归一后命中，且保留服务端「新在前」的顺序
-  assert.equal(selectLootForRemote(items, "c:/tmp/a.txt")?.id, 8);
-  // 子串近似不算命中
-  assert.equal(selectLootForRemote([lootItem(1, "C:\\tmp\\a.txt.bak")], "C:\\tmp\\a.txt"), null);
-  // null 路径不参与匹配
-  assert.equal(selectLootForRemote([lootItem(1, null)], "C:\\tmp\\a.txt"), null);
-  // POSIX 路径大小写敏感
-  assert.equal(selectLootForRemote([lootItem(1, "/tmp/A.txt")], "/tmp/a.txt"), null);
-  // Windows 扩展长度前缀与普通盘符路径指向同一文件
-  assert.equal(
-    selectLootForRemote([lootItem(6, "\\\\?\\C:\\tmp\\a.txt")], "C:\\tmp\\a.txt")?.id,
-    6,
-  );
-  // UNC 扩展前缀归一为普通 UNC 路径
-  assert.equal(
-    selectLootForRemote(
-      [lootItem(5, "\\\\?\\UNC\\server\\share\\a.txt")],
-      "\\\\server\\share\\a.txt",
-    )?.id,
-    5,
-  );
+test("extractEventEntries 拆开包装层并归一化 taskId", () => {
+  const entries = extractEventEntries({
+    type: "agent:event",
+    payload: [{ taskId: "T-9", responseType: "GOOD", message: "ok" }],
+  });
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].task_id, "T-9");
+  assert.equal(entries[0].response_type, "GOOD");
 });
 
 test("classifyTransferEntry 识别 message-only 的上传完成", () => {
@@ -260,105 +223,49 @@ test("classifyTransferEntry 忽略与传输无关的输出", () => {
 });
 
 test("awaitTransferWith 用 message-only 回执判定上传成功", async () => {
-  const { gateway } = fakeGateway([
-    {
-      total: 1,
-      entries: [
-        outputEntry({
-          id: 11,
-          task_id: "T-1",
-          response_type: "INFO",
-          message: "Uploaded file: C:\\tmp\\a.txt (12 bytes)",
-        }),
-      ],
-    },
-  ]);
-  const outcome = await awaitTransferWith(gateway, "524E5843", "T-1", "upload", {
-    since: 10,
-    timeoutMs: 5_000,
-    pollIntervalMs: 1,
+  const { source, push } = fakeSource();
+  const pending = awaitTransferWith(source, "T-1", "upload", { timeoutMs: 5_000 });
+  push({
+    task_id: "T-1",
+    response_type: "INFO",
+    message: "Uploaded file: C:\\tmp\\a.txt (12 bytes)",
   });
+  const outcome = await pending;
   assert.equal(outcome.entries.length, 1);
   assert.match(outcome.message, /Uploaded file:/);
 });
 
 test("awaitTransferWith 跳过进度，等到 Finished 才返回", async () => {
-  const { gateway, calls } = fakeGateway([
-    {
-      total: 1,
-      entries: [
-        outputEntry({
-          id: 11,
-          task_id: "T-1",
-          message: "Started download of file: C:\\tmp\\a.txt [0/12]",
-        }),
-      ],
-    },
-    {
-      total: 1,
-      entries: [
-        outputEntry({
-          id: 12,
-          task_id: "T-1",
-          response_type: "GOOD",
-          message: "Finished download of file: C:\\tmp\\a.txt",
-        }),
-      ],
-    },
-  ]);
-  const outcome = await awaitTransferWith(gateway, "524E5843", "T-1", "download", {
-    since: 10,
-    timeoutMs: 5_000,
-    pollIntervalMs: 1,
+  const { source, push } = fakeSource();
+  const pending = awaitTransferWith(source, "T-1", "download", { timeoutMs: 5_000 });
+  push({ task_id: "T-1", message: "Started download of file: C:\\tmp\\a.txt [0/12]" });
+  push({
+    task_id: "T-1",
+    response_type: "GOOD",
+    message: "Finished download of file: C:\\tmp\\a.txt",
   });
+  const outcome = await pending;
   assert.equal(outcome.entries.length, 2);
   assert.match(outcome.message, /Finished download/);
-  assert.equal(calls.length, 2);
-  assert.match(calls[0], /since=10/);
-  assert.match(calls[1], /since=11/);
 });
 
 test("awaitTransferWith 忽略其它任务 id 的回执", async () => {
-  const { gateway } = fakeGateway([
-    {
-      total: 1,
-      entries: [
-        outputEntry({
-          id: 11,
-          task_id: "OTHER",
-          message: "Uploaded file: C:\\tmp\\other.txt (1 bytes)",
-        }),
-      ],
-    },
-    {
-      total: 1,
-      entries: [
-        outputEntry({
-          id: 12,
-          task_id: "T-1",
-          message: "Uploaded file: C:\\tmp\\a.txt (12 bytes)",
-        }),
-      ],
-    },
-  ]);
-  const outcome = await awaitTransferWith(gateway, "524E5843", "T-1", "upload", {
-    since: 10,
-    timeoutMs: 5_000,
-    pollIntervalMs: 1,
-  });
+  const { source, push } = fakeSource();
+  const pending = awaitTransferWith(source, "T-1", "upload", { timeoutMs: 5_000 });
+  push({ id: 11, task_id: "OTHER", message: "Uploaded file: C:\\tmp\\other.txt (1 bytes)" });
+  push({ id: 12, task_id: "T-1", message: "Uploaded file: C:\\tmp\\a.txt (12 bytes)" });
+  const outcome = await pending;
   assert.equal(outcome.entries.length, 1);
   assert.equal(outcome.entries[0].id, 12);
 });
 
-test("awaitTransferWith 无回执时抛 AgentTaskTimeoutError", async () => {
-  const { gateway } = fakeGateway([]);
+test("awaitTransferWith 无回执时抛 TransferTimeoutError", async () => {
+  const { source } = fakeSource();
   let clock = 0;
   await assert.rejects(
     () =>
-      awaitTransferWith(gateway, "524E5843", "T-1", "download", {
-        since: 10,
+      awaitTransferWith(source, "T-1", "download", {
         timeoutMs: 3_000,
-        pollIntervalMs: 1_000,
         now: () => {
           const current = clock;
           clock += 1_000;
@@ -368,10 +275,9 @@ test("awaitTransferWith 无回执时抛 AgentTaskTimeoutError", async () => {
       }),
     (error: unknown) => {
       // TypeScript 对 assert.ok 不做类型收窄，这里显式判断后再读字段。
-      if (!(error instanceof AgentTaskTimeoutError)) return false;
+      if (!(error instanceof TransferTimeoutError)) return false;
       assert.equal(error.timeoutMs, 3_000);
       return true;
     },
   );
 });
-

@@ -1,0 +1,123 @@
+// 监听器表格区：表头 + 数据行 + 空态。
+// 只做渲染，不持有写操作状态；启停与重试都通过 props 回传给页面层。
+// 空态与表格互斥显示，复用首页 .table-wrap.is-empty 的卡片样式。
+import { IconInbox, IconRadar, IconWarning } from "../../components/icons";
+import { ListenerRow } from "../../components/ListenerRow";
+import type { ListenerActionKind } from "../../lib/listenerActions";
+import type { ApiListenerSummary } from "../../lib/listenerTypes";
+
+/** 状态筛选：all=全部、running=运行中、inactive=未运行（含 Created/Stopped/Error）。 */
+export type StatusFilter = "all" | "running" | "inactive";
+
+/** 表头列定义：顺序必须与 ListenerRow 的 <td> 顺序严格一致。 */
+const HEADER_COLUMNS: { className: string; label: string }[] = [
+  { className: "col-name", label: "监听器" },
+  { className: "col-proto", label: "协议" },
+  { className: "col-bind", label: "绑定地址" },
+  { className: "col-target", label: "回连目标" },
+  { className: "col-status", label: "状态" },
+  { className: "col-params", label: "运行参数" },
+  { className: "col-actions", label: "操作" },
+];
+
+/** 表格区入参。 */
+export interface ListenerTableProps {
+  /** 当前页要渲染的监听器 */
+  listeners: ApiListenerSummary[];
+  /** 当前筛选后可见总数（空态判定与统计用） */
+  totalVisible: number;
+  /** 首屏是否仍在加载 */
+  loading: boolean;
+  /** 是否从未成功加载过且当前失败 */
+  errorOnly: boolean;
+  /** 刷新错误文本；无错误为 null */
+  error: string | null;
+  /** 当前筛选条件，决定空态文案 */
+  filter: StatusFilter;
+  /** 刷新请求进行中，禁用重试按钮 */
+  refreshing: boolean;
+  /** 按监听器名记录的行内操作状态 */
+  pendingActions: Record<string, ListenerActionKind | undefined>;
+  /** 启动监听器 */
+  onStart: (name: string) => void;
+  /** 停止监听器 */
+  onStop: (name: string) => void;
+  /** 首次加载失败后的重试 */
+  onRetry: () => void;
+}
+
+export function ListenerTable({
+  listeners,
+  totalVisible,
+  loading,
+  errorOnly,
+  error,
+  filter,
+  refreshing,
+  pendingActions,
+  onStart,
+  onStop,
+  onRetry,
+}: ListenerTableProps) {
+  // 空态判定：筛选后没有数据，或首屏仍在加载
+  const isEmpty = totalVisible === 0;
+
+  /** 空态正文：加载中 / 加载失败 / 筛选无结果 / 确实没有监听器。 */
+  const emptyText = errorOnly
+    ? error
+    : loading
+      ? "正在从 Core 读取真实配置。"
+      : filter === "all"
+        ? "当前没有已配置的监听器。"
+        : "切换筛选条件查看其他监听器。";
+
+  return (
+    <div className={isEmpty ? "table-wrap is-empty" : "table-wrap"}>
+      <table className="session-table listener-table">
+        <thead>
+          <tr>
+            {HEADER_COLUMNS.map((column) => (
+              <th key={column.className} className={column.className}>
+                {column.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {listeners.map((listener) => (
+            <ListenerRow
+              key={listener.name}
+              listener={listener}
+              pending={pendingActions[listener.name]}
+              onStart={onStart}
+              onStop={onStop}
+            />
+          ))}
+        </tbody>
+      </table>
+
+      {/* 空态：加载中 / 加载失败 / 无监听器 / 筛选无结果 */}
+      <div className="empty">
+        <div className="empty-icon">
+          {errorOnly ? (
+            <IconWarning className="i-20" />
+          ) : loading ? (
+            <IconRadar className="i-20" />
+          ) : (
+            <IconInbox className="i-20" />
+          )}
+        </div>
+        <h3>
+          {errorOnly ? "无法加载监听器" : loading ? "正在加载监听器…" : "没有匹配的监听器"}
+        </h3>
+        <p>{emptyText}</p>
+        {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
+        {errorOnly ? (
+          <button type="button" className="btn btn-soft" onClick={onRetry} disabled={refreshing}>
+            重试
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}

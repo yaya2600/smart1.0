@@ -1,0 +1,202 @@
+//! Tauri command 桥（v2 单进程版）。
+//!
+//! v2 把 teamserver 与 master 合成一个进程：前端不再有 REST、不再有 WebSocket。
+//! 所有数据都经 Tauri `invoke` 直调 Rust 侧的 `Arc<Core>`，事件经 `listen` 单向推送。
+//! 因此本模块是前端唯一合法的「数据通道」，页面里禁止出现 fetch / XHR / WebSocket。
+//!
+//! 参数命名约定：Rust 侧 `#[tauri::command]` 默认识别 camelCase 键，
+//! 所以前端传出的每个字段都必须是 camelCase（例如 `agentId`、`pageSize`、`timeoutSecs`）。
+
+/** Tauri invoke 的签名别名：命令名 + 单层参数对象。 */
+type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+
+/** 惰性缓存的 invoke 实现，避免在没有 Tauri 运行时的环境里顶层就崩掉。 */
+let cachedInvoke: TauriInvoke | undefined;
+
+/**
+ * 探测 Tauri 运行时内部对象是否已注入。
+ *
+ * 不能只判断 invoke 是不是函数：`@tauri-apps/api` 的 invoke 只是
+ * `window.__TAURI_INTERNALS__.invoke(...)` 的包装，函数本身在普通浏览器里也存在，
+ * 只有真正执行时才因为内部对象缺失抛出难懂的 TypeError。先探测再调用，
+ * 可以把「环境缺失」暴露成一句可读错误。
+ */
+function hasTauriRuntime(): boolean {
+  const internals = (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  return Boolean(internals);
+}
+
+/**
+ * 全部可用命令名。新增命令必须同时改这里与 `master/src-tauri/src/commands/`，
+ * 两边名字不一致时只会得到一句 "command not found"，排查成本很高。
+ */
+export const CMD = {
+  /** 会话列表（分页）。 */
+  agentList: "agent_list",
+  /** 单个会话详情。 */
+  agentShow: "agent_show",
+  /** 下发一条命令并等待/轮询输出。 */
+  agentExec: "agent_exec",
+  /** 终止会话或任务。 */
+  agentKill: "agent_kill",
+  /** 向 agent 上传文件。 */
+  agentUpload: "agent_upload",
+  /** 从 agent 下载文件。 */
+  agentDownload: "agent_download",
+  /** 列本地目录（文件视图左栏）。 */
+  localFsList: "local_fs_list",
+  /** 读本地文件（文件视图预览 / 上传源）。 */
+  localFsRead: "local_fs_read",
+  /** 写本地文件（下载落盘）。 */
+  localFsWrite: "local_fs_write",
+  /** 取本地文件元信息（大小 / 修改时间）。 */
+  localFsStat: "local_fs_stat",
+  /** listener 列表。 */
+  listenerList: "listener_list",
+  /** 新建 listener。 */
+  listenerCreate: "listener_create",
+  /** 启停 listener。 */
+  listenerToggle: "listener_toggle",
+  /** 构建 payload。 */
+  payloadBuild: "payload_build",
+  /** payload 列表。 */
+  payloadList: "payload_list",
+  /** 取一帧屏幕画面（FrameSink 按需取帧）。 */
+  screenFrame: "screen_frame",
+  /** 发起一次 AI 对话（流式 token 走 ai:token 事件）。 */
+  aiRun: "ai_run",
+  /** 取消进行中的 AI 对话。 */
+  aiCancel: "ai_cancel",
+} as const;
+
+/** 命令名联合类型，便于在包装函数上做编译期校验。 */
+export type CommandName = (typeof CMD)[keyof typeof CMD];
+
+/**
+ * 统一调用入口：前端所有数据都从这里进。
+ *
+ * @param command 命令名，取值见 `CMD`
+ * @param params 单层参数对象，键名一律 camelCase
+ */
+export async function call<T>(command: CommandName, params?: Record<string, unknown>): Promise<T> {
+  if (!hasTauriRuntime()) {
+    // 明确报出根因，而不是让底层库抛 "Cannot read properties of undefined"。
+    throw new Error("Tauri runtime 不可用：请在 SmartLink 窗口内运行，而不是浏览器标签页");
+  }
+  if (cachedInvoke === undefined) {
+    const mod = (await import("@tauri-apps/api/core")) as { invoke?: TauriInvoke };
+    if (typeof mod.invoke !== "function") {
+      throw new Error("Tauri runtime 不可用：@tauri-apps/api/core 未导出 invoke");
+    }
+    cachedInvoke = mod.invoke;
+  }
+  return cachedInvoke<T>(command, params);
+}
+
+/**
+ * 带超时的 Promise 竞赛：超时即拒绝，避免界面永久转圈。
+ * 屏幕取帧、会话轮询这类「可能永远不返回」的调用都必须包一层。
+ */
+export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`调用超时（${timeoutMs} ms）`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** 会话列表。参数按旧 REST 的 query 语义平铺（分页 + 过滤）。 */
+export function agentList<T = unknown>(params?: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.agentList, params);
+}
+
+/** 会话详情。 */
+export function agentShow<T = unknown>(agentId: string): Promise<T> {
+  return call<T>(CMD.agentShow, { agentId });
+}
+
+/** 下发命令。`timeoutSecs` 缺省由 Rust 侧按 30 秒兜底。 */
+export function agentExec<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.agentExec, params);
+}
+
+/** 终止会话或任务。 */
+export function agentKill<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.agentKill, params);
+}
+
+/** 向 agent 上传文件。 */
+export function agentUpload<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.agentUpload, params);
+}
+
+/** 从 agent 下载文件。 */
+export function agentDownload<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.agentDownload, params);
+}
+
+/** 列本地目录。`path` 省略时取应用可写目录。 */
+export function localFsList<T = unknown>(path?: string): Promise<T> {
+  return call<T>(CMD.localFsList, path === undefined ? undefined : { path });
+}
+
+/** 读本地文件（base64）。 */
+export function localFsRead<T = unknown>(path: string): Promise<T> {
+  return call<T>(CMD.localFsRead, { path });
+}
+
+/** 写本地文件（base64）。 */
+export function localFsWrite<T = unknown>(path: string, base64: string): Promise<T> {
+  return call<T>(CMD.localFsWrite, { path, base64 });
+}
+
+/** 取本地文件元信息。 */
+export function localFsStat<T = unknown>(path: string): Promise<T> {
+  return call<T>(CMD.localFsStat, { path });
+}
+
+/** listener 列表。 */
+export function listenerList<T = unknown>(params?: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.listenerList, params);
+}
+
+/** 新建 listener。 */
+export function listenerCreate<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.listenerCreate, params);
+}
+
+/** 启停 listener。`active` 为 true 表示启动。 */
+export function listenerToggle<T = unknown>(listenerId: string, active: boolean): Promise<T> {
+  return call<T>(CMD.listenerToggle, { listenerId, active });
+}
+
+/** 构建 payload。 */
+export function payloadBuild<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.payloadBuild, params);
+}
+
+/** payload 列表。 */
+export function payloadList<T = unknown>(params?: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.payloadList, params);
+}
+
+/** 取一帧屏幕画面。 */
+export function screenFrame<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.screenFrame, params);
+}
+
+/** 发起 AI 对话。流式 token 走 `ai:token` 事件。 */
+export function aiRun<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.aiRun, params);
+}
+
+/** 取消进行中的 AI 对话。 */
+export function aiCancel<T = unknown>(runId?: string): Promise<T> {
+  return call<T>(CMD.aiCancel, runId === undefined ? undefined : { runId });
+}

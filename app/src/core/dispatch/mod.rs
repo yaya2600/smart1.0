@@ -1,0 +1,173 @@
+//! 单进程命令分发：`CoreCommand` 到 `Core` 业务方法的唯一入口。
+//!
+//! 原架构里 AI 工具通过 `SessionApi` 走一遍进程内 REST，再由会话分发器把
+//! 命令名和 JSON 参数解析回来。单进程化之后这条链路没有对端，这里直接
+//! `match` 枚举，调用 `Core` 上的方法，返回旧 REST `data` 字段的形状。
+//!
+//! 分文件按业务域切：agent、上传会话、文件传输、listener、payload、loot、
+//! job、杂项。每个文件只依赖 `Core` 的公开字段与对应仓储，不反向调用 UI。
+
+mod agents;
+mod jobs;
+mod listeners;
+mod loot;
+mod misc;
+mod payload;
+mod transfer;
+mod uploads;
+
+use std::time::Duration;
+
+use serde_json::Value;
+use smartlink_core::ai::tools::runtime::{CoreCommand, CoreDispatch, DispatchFuture};
+use smartlink_core::ai::types::ToolError;
+
+use super::Core;
+
+/// 同步等待 agent 输出时的轮询间隔。
+///
+/// 与 agent 默认回连节奏（500ms）对齐：再快只是空转，再慢会让短命令
+/// 的端到端延迟明显变长。
+const EXEC_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// `agent_exec` 未显式给超时时的等待秒数。
+const EXEC_DEFAULT_TIMEOUT_SECS: u64 = 30;
+
+/// `agent_exec` 允许的最长等待秒数。
+///
+/// 上限存在的意义是防止模型把单次工具调用拖成十分钟：超过这个时间的
+/// 任务应该改走「入队 + 轮询 task_status」。
+const EXEC_MAX_TIMEOUT_SECS: u64 = 300;
+
+/// 分页命令未指定 limit 时的默认条数。
+const DEFAULT_PAGE_LIMIT: u32 = 50;
+
+/// 分页命令允许的最大条数，防止一次拉爆内存。
+const MAX_PAGE_LIMIT: u32 = 200;
+
+/// `agent.packet_ring` 未指定帧数时的默认值。
+const DEFAULT_RING_FRAMES: usize = 5;
+
+/// `agent.packet_ring` 允许的最大帧数。
+const MAX_RING_FRAMES: usize = 20;
+
+/// `debug.server_logs` 默认返回的日志行数。
+const DEFAULT_LOG_LINES: usize = 200;
+
+/// `debug.server_logs` 允许的最大行数。
+const MAX_LOG_LINES: usize = 10_000;
+
+/// payload 导入允许的最大文件字节数（64 MiB）。
+const PAYLOAD_IMPORT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 数据库健康探测的超时时间。
+///
+/// SQLite 本地读写正常在毫秒级；超过 500ms 视为降级，避免 `status`
+/// 被一个卡死的连接拖住。
+const DB_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// 单机单用户场景下所有审计字段统一使用的操作者标识。
+const LOCAL_ACTOR: &str = "local";
+
+impl CoreDispatch for Core {
+    fn dispatch<'a>(
+        &'a self,
+        command: CoreCommand,
+    ) -> DispatchFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            match command {
+                CoreCommand::AgentExec { agent_id, command, command_id, wait, timeout_secs } => {
+                    agents::exec(
+                        self,
+                        &agent_id,
+                        &command,
+                        command_id.as_deref(),
+                        wait,
+                        timeout_secs,
+                    )
+                    .await
+                }
+                CoreCommand::AgentShow { agent_id } => agents::show(self, &agent_id).await,
+                CoreCommand::AgentTaskStatus { agent_id, task_id } => {
+                    agents::task_status(self, &agent_id, &task_id).await
+                }
+                CoreCommand::LootList { kind, agent_id, limit } => {
+                    loot::list_for_tool(self, &kind, &agent_id, limit).await
+                }
+                CoreCommand::AgentUpload { agent_id, remote_path, content_base64 } => {
+                    transfer::agent_upload(self, &agent_id, &remote_path, &content_base64).await
+                }
+                CoreCommand::AgentDownload { agent_id, remote_path } => {
+                    transfer::agent_download(self, &agent_id, &remote_path).await
+                }
+                CoreCommand::AgentList => agents::list(self).await,
+                CoreCommand::AgentKill { agent_id, mode } => {
+                    agents::kill(self, &agent_id, mode).await
+                }
+                CoreCommand::ListenerControl { name, action } => {
+                    listeners::control(self, &name, action).await
+                }
+                CoreCommand::SessionCommand { command, params } => {
+                    session(self, &command, &params).await
+                }
+            }
+        })
+    }
+
+    fn read_loot<'a>(&'a self, id: i64) -> DispatchFuture<'a, Result<Vec<u8>, ToolError>> {
+        Box::pin(async move {
+            let record = self
+                .db
+                .loot()
+                .get(id)
+                .await
+                .map_err(|error| {
+                    ToolError::api("DB_ERROR", format!("读取 loot 记录失败：{error}"))
+                })?
+                .ok_or_else(|| ToolError::not_found(format!("loot {id} 不存在")))?;
+
+            // 大文件落盘时只带 storage_path；小文件才内联在 data 里。
+            if let Some(path) = record.storage_path.as_deref().filter(|path| !path.is_empty()) {
+                return tokio::fs::read(path).await.map_err(|error| {
+                    ToolError::api(
+                        "LOOT_READ_FAILED",
+                        format!("读取 loot 文件 {path} 失败：{error}"),
+                    )
+                });
+            }
+
+            record
+                .data
+                .ok_or_else(|| ToolError::api("LOOT_EMPTY", format!("loot {id} 没有可读取的内容")))
+        })
+    }
+}
+
+/// 通用会话命令通道。
+///
+/// 命令名与参数已经过工具层白名单过滤，这里只负责按名字落到具体业务函数。
+/// 尚未迁入的命令统一返回 `NOT_IMPLEMENTED`，禁止使用 `todo!()` 让进程 panic。
+async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, ToolError> {
+    // 按业务域串行匹配：命中即返回；全部未命中说明该命令还没迁进来。
+    // 顺序固定为 agent → job → 杂项 → loot → listener → 传输 → payload → 上传：
+    // 前面的域命令名更常用，先命中能少走几次字符串比较。
+    if let Some(result) = jobs::handle(core, command, params).await {
+        return result;
+    }
+    if let Some(result) = misc::handle(core, command, params).await {
+        return result;
+    }
+    if let Some(result) = loot::handle(core, command, params).await {
+        return result;
+    }
+    if let Some(result) = listeners::handle(core, command, params).await {
+        return result;
+    }
+    if let Some(result) = payload::handle(core, command, params).await {
+        return result;
+    }
+    if let Some(result) = uploads::handle(core, command, params).await {
+        return result;
+    }
+    Err(ToolError::api("NOT_IMPLEMENTED", format!("会话命令 `{command}` 尚未迁入单进程分发层")))
+}

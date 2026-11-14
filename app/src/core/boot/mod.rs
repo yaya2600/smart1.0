@@ -1,0 +1,226 @@
+//! 单进程启动装配：把 profile 装配成唯一的「Core」。
+//!
+//! 这里是原 teamserver 「main.rs」装配序列的单进程版本：保留数据库、agent 注册表、
+//! listener、payload 构建、AI 运行时、屏幕 UDP 中继与日志守卫；去掉 axum / TLS 服务端 /
+//! REST 路由 / operator 连接管理 / 信号处理。调用方（master）负责在 Tokio 运行时内调用
+//! 「Core::boot」，并在退出时调用「Core::shutdown」。
+//!
+//! 本模块只保留公开类型与装配编排，具体步骤按职责拆到同级子模块：
+//! - `config`：profile 读取/校验与日志初始化；
+//! - `paths`：数据库路径推导与主密钥文件；
+//! - `database`：SQLite 连接、健康监控与备份调度；
+//! - `runtime`：agent 注册表、listener 管理器与 payload 构建服务；
+//! - `screen`：屏幕流 UDP 中继的启动与退避重启；
+//! - `listeners`：把 profile 中新建的 listener 拉起来。
+
+mod config;
+mod database;
+mod listeners;
+mod paths;
+mod runtime;
+mod screen;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use red_cell_common::config::{ProfileError, ProfileValidationError};
+use red_cell_common::tls::install_default_crypto_provider;
+use smartlink_core::agent_liveness::spawn_agent_liveness_monitor;
+use smartlink_core::ai::run::AiRuntime;
+use smartlink_core::database::TeamserverError;
+use smartlink_core::events::EventBus;
+use smartlink_core::frame_sink::FrameSink;
+use smartlink_core::logging::LoggingInitError;
+use smartlink_core::payload_builder::PayloadBuildError;
+use smartlink_core::preflight::PreflightError;
+use smartlink_core::sockets::SocketRelayManager;
+use smartlink_core::upload_session::UploadSessionStore;
+use smartlink_edge::listeners::ListenerManagerError;
+use tracing::info;
+
+use super::Core;
+
+/// 未显式指定时使用的 profile 路径（相对进程工作目录）。
+pub const DEFAULT_PROFILE_PATH: &str = "profiles/havoc.yaotl";
+
+/// 未配置时等待回调排空的默认时长（秒）。
+const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 30;
+
+/// 启动参数：只保留单进程运行真正需要的四项。
+#[derive(Debug, Clone)]
+pub struct BootOptions {
+    /// YAOTL profile 路径；必填。
+    pub profile_path: PathBuf,
+    /// 显式指定的 SQLite 路径；为空时按 profile 路径换扩展名推导。
+    pub database_path: Option<PathBuf>,
+    /// 是否开启 debug 级别日志（跳过 JSON，输出可读格式）。
+    pub debug: bool,
+    /// 屏幕流 UDP 绑定地址覆盖值，形如 「0.0.0.0:2601」。
+    pub screen_udp_bind: Option<String>,
+    /// 屏幕流 UDP 对外公告主机覆盖值；空串表示复用当前连接主机名。
+    pub screen_udp_advertise_host: Option<String>,
+}
+
+impl Default for BootOptions {
+    fn default() -> Self {
+        Self {
+            profile_path: PathBuf::from(DEFAULT_PROFILE_PATH),
+            database_path: None,
+            debug: false,
+            screen_udp_bind: None,
+            screen_udp_advertise_host: None,
+        }
+    }
+}
+
+impl BootOptions {
+    /// 以指定 profile 路径构造默认选项。
+    #[must_use]
+    pub fn new(profile_path: impl Into<PathBuf>) -> Self {
+        Self { profile_path: profile_path.into(), ..Self::default() }
+    }
+}
+
+/// 启动失败原因。
+///
+/// 每个变体都保留底层错误源，方便 UI 直接展示「哪一步坏了」，
+/// 而不是只给一句「启动失败」。
+#[derive(Debug, thiserror::Error)]
+pub enum BootError {
+    /// profile 文件读取或 HCL 解析失败。
+    #[error("读取 profile 失败: {0}")]
+    Profile(#[from] ProfileError),
+    /// profile 语义校验失败（端口冲突、字段缺失、互斥项同时设置等）。
+    #[error("profile 校验失败: {0}")]
+    ProfileInvalid(#[from] ProfileValidationError),
+    /// 日志子系统初始化失败（目录不可写、全局 subscriber 已存在等）。
+    #[error("初始化日志失败: {0}")]
+    Logging(#[from] LoggingInitError),
+    /// 主密钥文件读取/创建/长度校验失败。
+    #[error("数据库主密钥处理失败（{path}）: {message}")]
+    MasterKey {
+        /// 出问题的密钥文件路径。
+        path: String,
+        /// 具体原因（权限不对、长度不对、RNG 不可用等）。
+        message: String,
+    },
+    /// 启动前环境自检失败（磁盘空间、目录权限、残留锁文件等）。
+    #[error("启动前自检失败: {0}")]
+    Preflight(#[from] PreflightError),
+    /// 打开 SQLite 数据库失败。
+    #[error("打开数据库失败: {0}")]
+    Database(#[source] TeamserverError),
+    /// 加载 agent 注册表失败。
+    #[error("加载 agent 注册表失败: {0}")]
+    AgentRegistry(#[source] TeamserverError),
+    /// listener 同步/恢复/启动失败。
+    #[error("listener 初始化失败: {0}")]
+    Listener(#[from] ListenerManagerError),
+    /// payload 构建服务校验失败（工具链缺失时不算失败，只降级）。
+    #[error("payload 构建服务初始化失败: {0}")]
+    Payload(#[source] PayloadBuildError),
+    /// AI 运行时初始化失败（provider 配置非法、OS RNG 不可用等）。
+    #[error("AI 运行时初始化失败: {0}")]
+    Ai(#[source] TeamserverError),
+}
+
+/// 完成全部装配并返回可用的核心状态。
+///
+/// 必须在 Tokio 运行时内调用：数据库、listener、AI 与屏幕 UDP 中继都会
+/// 在当前 runtime 上 spawn 后台任务。
+pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
+    // 第一步：profile → 日志。日志必须先起来，后面每一步的告警才留得下现场。
+    let loaded = config::load(&options)?;
+    let profile_path = loaded.profile_path;
+    let profile = loaded.profile;
+    let logging = loaded.logging;
+
+    // 第二步：推导数据库路径、加载主密钥、跑启动前自检并打开 SQLite。
+    let database_path = paths::resolve_database_path(&profile_path, options.database_path.as_ref());
+    let master_key = paths::load_or_create_master_key(&database_path)?;
+    let database = database::open(&profile, &database_path, master_key).await?;
+
+    // 第三步：加载 agent 注册表，建立进程内事件总线。
+    let mut agents = runtime::load_agents(&database, &profile).await?;
+    let bus = EventBus::default();
+
+    // 降级写入队列：数据库熔断打开时业务写入先进队列，恢复后自动回放。
+    let (write_queue, db_health) = database::start_health_monitor(&profile, &database, &bus);
+    agents.set_degraded_mode_support(db_health.health_state().clone(), write_queue);
+    agents.apply_replay_lockout_config(
+        profile.teamserver.replay_lockout_threshold,
+        profile.teamserver.replay_lockout_duration_secs,
+    );
+
+    let db_backup = database::start_backup_scheduler(&profile, &database);
+
+    // 第四步：socket 中继 → listener 管理器 → payload 构建服务。
+    let sockets = SocketRelayManager::new(agents.clone(), bus.clone());
+    let listeners = runtime::build_listeners(&profile, &database, &agents, &bus, &sockets);
+
+    // Demon payload 工具链（MinGW + NASM）是可选依赖：没装工具链的机器
+    // 仍可正常跑 listener 和会话，只是 payload 生成返回「工具链不可用」。
+    let payloads = runtime::build_payloads(&profile)?;
+
+    let shutdown = listeners.shutdown_controller();
+
+    // 第五步：listener 按 profile 同步、恢复并启动新条目。
+    listeners.sync_profile(&profile).await?;
+    listeners.restore_running().await?;
+    listeners::start_new_profile_listeners(&listeners, &profile).await?;
+
+    install_default_crypto_provider();
+
+    // 第六步：心跳存活监控、AI 运行时、屏幕 UDP 中继。
+    let liveness =
+        spawn_agent_liveness_monitor(agents.clone(), sockets.clone(), bus.clone(), &profile);
+
+    let ai = AiRuntime::from_profile(&profile).map_err(BootError::Ai)?.with_database(&database);
+
+    // 屏幕流 UDP：agent 推流与 NACK/IDR 反馈走独立 socket，
+    // 与 HTTP listener 分离，避免大帧抢占控制消息的带宽预算。
+    screen::spawn_screen_udp(
+        &database,
+        &agents,
+        &shutdown,
+        options.screen_udp_bind.as_deref(),
+        options.screen_udp_advertise_host.as_deref(),
+    );
+
+    // 第七步：上传会话表与关机排空预算。
+    let uploads = UploadSessionStore::new();
+    let drain_timeout = Duration::from_secs(
+        profile.teamserver.drain_timeout_secs.unwrap_or(DEFAULT_DRAIN_TIMEOUT_SECS),
+    );
+
+    info!(
+        profile = %profile_path.display(),
+        database = %database_path.display(),
+        drain_timeout_secs = drain_timeout.as_secs(),
+        "SmartLink 单进程核心已启动（无 HTTP 控制面，无 operator 登录）"
+    );
+
+    Ok(Core {
+        cfg: Arc::new(profile),
+        db: database,
+        bus,
+        agents,
+        sockets,
+        listeners,
+        screen: FrameSink::global(),
+        ai,
+        payloads,
+        shutdown,
+        drain_timeout,
+        uploads,
+        started_at: std::time::Instant::now(),
+        profile_path: profile_path.display().to_string(),
+        _liveness: liveness,
+        _db_health: db_health,
+        _db_backup: db_backup,
+        _logging: logging,
+    })
+}

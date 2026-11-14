@@ -1,0 +1,346 @@
+//! listener 控制与会话命令。
+//!
+//! 本文件覆盖旧 REST 的 listener 一族命令：列表、详情、创建、增删改、启停、
+//! 标记和 TLS 证书热加载。单进程化之后没有 HTTP 路由，命令名与 JSON 参数形状
+//! 保持不变，返回体直接是旧 `ListenerSummary` 的序列化结果，前端与 AI 工具
+//! 不必为同一份数据记两套字段。
+//!
+//! `control()` 服务 `CoreCommand::ListenerControl`，实现保持原样；`handle()`
+//! 服务 `CoreCommand::SessionCommand` 里的 `listener.*` 分支。
+//!
+//! 命令与后端方法的对应关系（全部集中在 `ListenerManager`）：
+//! `list` → `list()`、`show` → `summary()`、`create` → `create()`、
+//! `start`/`stop` → `start()`/`stop()`、`update` → `update()`、
+//! `delete` → `delete()`、`reload_tls` → `reload_tls_cert()`。
+
+use red_cell_common::ListenerConfig;
+use serde_json::{Value, json};
+use smartlink_core::ai::tools::runtime::ListenerAction;
+use smartlink_core::ai::types::ToolError;
+use smartlink_core::now_rfc3339;
+
+use super::Core;
+
+/// `mark` 命令里代表「上线 / 启动」的第一个别名；旧前端两套叫法都在用。
+const MARK_START: &str = "start";
+/// `mark` 命令里代表「上线 / 启动」的第二个别名。
+const MARK_ONLINE: &str = "online";
+/// `mark` 命令里代表「下线 / 停止」的第一个别名。
+const MARK_STOP: &str = "stop";
+/// `mark` 命令里代表「下线 / 停止」的第二个别名。
+const MARK_OFFLINE: &str = "offline";
+
+/// listener 后端调用失败的统一错误码，与 `control()` 的口径保持一致。
+const LISTENER_ERROR_CODE: &str = "LISTENER_ERROR";
+/// JSON 序列化失败的错误码；前端按此码区分「后端失败」和「回包编码失败」。
+const SERIALIZE_FAILED_CODE: &str = "SERIALIZE_FAILED";
+/// 命令在当前形态下没有后端实现时使用的错误码。
+const NOT_SUPPORTED_CODE: &str = "NOT_SUPPORTED";
+
+/// 无正文命令（delete / reload_tls）的确认标记。
+///
+/// 旧 REST 用 204 表示成功；会话命令必须返回 JSON，这里回显一个显式布尔值，
+/// 调用方不必再判断 HTTP 状态码。
+const DONE: bool = true;
+
+/// `listener.*` 会话命令的统一分发入口；命令名不匹配时返回 `None`。
+///
+/// `Some(Err(..))` 表示命令命中但执行失败（参数错误也算失败），调用方只需
+/// 区分「没这条命令」与「命令失败」两种状态，不用再猜第三态。
+pub(super) async fn handle(
+    core: &Core,
+    command: &str,
+    params: &Value,
+) -> Option<Result<Value, ToolError>> {
+    // 单一出口：命中任何分支都返回 `Some`，未命中的命令落到最后的 `_` 分支。
+    let out = match command {
+        // 列出全部已持久化的 listener，返回裸数组，对齐旧 `GET /listeners`。
+        "listener.list" => list(core).await,
+        // 单个 listener 详情，对齐旧 `GET /listeners/{name}`。
+        "listener.show" => show(core, params).await,
+        // 新建 listener，参数就是完整的 `ListenerConfig`。
+        "listener.create" => create(core, params).await,
+        // 启停复用 `control()`，保证命令通道与 `ListenerControl` 行为完全一致。
+        "listener.start" => start_stop(core, params, ListenerAction::Start).await,
+        "listener.stop" => start_stop(core, params, ListenerAction::Stop).await,
+        // 整体替换配置，对齐旧 `PUT /listeners/{name}`。
+        "listener.update" => update(core, params).await,
+        // 删除，对齐旧 `DELETE /listeners/{name}`（旧版返回 204 无正文）。
+        "listener.delete" => delete(core, params).await,
+        // mark 是 start / stop 的别名层，旧前端用 online / offline 的叫法。
+        "listener.mark" => mark(core, params).await,
+        // 访问控制已在 v2 删除（没有 operator / RBAC），保留命令名只为给出明确错误。
+        "listener.access" | "listener.set_access" => removed_access(command, params),
+        // TLS 证书热加载，对齐旧 `POST /listeners/{name}/tls-cert`。
+        "listener.reload_tls" => reload_tls(core, params).await,
+        // 不认识的命令交回上层，继续匹配其它业务模块。
+        _ => return None,
+    };
+    Some(out)
+}
+
+/// 读取必填字符串参数；缺失或类型不符时直接报参数错误。
+fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+    // 只接受 JSON 字符串；数字、布尔值和 null 都按缺参处理，不做隐式转换。
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid(format!("缺少字符串参数 `{key}`")))
+}
+
+/// 读取必填的 `name` 参数，并做 trim 与空串校验。
+///
+/// 旧 REST 的 `{name}` 是路径段，不可能为空；会话命令走 JSON，调用方可能传
+/// 空串或纯空格，这里统一在入口拦掉，避免把空名传进仓储层再报难懂的错误。
+fn param_name(params: &Value) -> Result<&str, ToolError> {
+    let name = param_str(params, "name")?.trim();
+    if name.is_empty() {
+        return Err(ToolError::invalid("listener 名称不能为空"));
+    }
+    Ok(name)
+}
+
+/// 把后端结构序列化成 JSON。
+///
+/// `what` 只用于错误消息，让「列表失败」和「摘要失败」在日志里能区分开。
+fn serialize<S: serde::Serialize>(value: &S, what: &str) -> Result<Value, ToolError> {
+    // 走 `to_value` 与旧 REST 的 serde 输出一致，字段名和可选字段的取舍由类型自身决定。
+    serde_json::to_value(value).map_err(|error| {
+        ToolError::api(SERIALIZE_FAILED_CODE, format!("序列化 {what} 失败：{error}"))
+    })
+}
+
+/// 包装 `ListenerManagerError`：统一错误码，消息带上动作和 listener 名。
+///
+/// 列表这类没有单个对象的调用传 `None`，消息里就不出现反引号包裹的名字。
+fn manager_error(action: &str, name: Option<&str>, error: impl std::fmt::Display) -> ToolError {
+    // 错误码固定在 `LISTENER_ERROR`，与 `control()` 和旧 REST 的 4xx/5xx 映射口径一致。
+    let detail = match name {
+        Some(name) => format!("{action} listener `{name}` 失败：{error}"),
+        None => format!("{action} listener 失败：{error}"),
+    };
+    ToolError::api(LISTENER_ERROR_CODE, detail)
+}
+
+/// 从会话参数里还原完整的 `ListenerConfig`。
+///
+/// 会话层把 listener 名放在顶层 `name`，而配置自己的 `name` 在 `config.name`
+/// 里；反序列化前摘掉顶层这个键，只留下相邻标签所需的 `protocol` 与 `config`，
+/// 避免额外字段干扰解析。
+fn config_from_params(params: &Value) -> Result<ListenerConfig, ToolError> {
+    let mut value = params.clone();
+    if let Some(object) = value.as_object_mut() {
+        object.remove("name");
+    }
+    // 顶层 `name` 只用于定位路径；`ListenerConfig` 的字段名在 `config.name` 里。
+    serde_json::from_value(value)
+        .map_err(|error| ToolError::invalid(format!("listener 配置非法：{error}")))
+}
+
+/// 列出全部 listener；返回裸数组，与旧 `GET /listeners` 的 `Vec<ListenerSummary>` 同形。
+async fn list(core: &Core) -> Result<Value, ToolError> {
+    // 元素是 `ListenerSummary`，含运行态 `state` 与持久化 `config`，由 manager 统一拼装。
+    let summaries =
+        core.listeners.list().await.map_err(|error| manager_error("列出", None, error))?;
+    serialize(&summaries, "listener 列表")
+}
+
+/// 查询单个 listener 摘要；名字不存在时由仓储层给出 `ListenerNotFound`。
+async fn show(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    // 与列表元素同形的摘要；不存在时 manager 返回 `ListenerNotFound`。
+    let name = param_name(params)?;
+    let summary = core
+        .listeners
+        .summary(name)
+        .await
+        .map_err(|error| manager_error("查询", Some(name), error))?;
+    serialize(&summary, "listener 摘要")
+}
+
+/// 创建 listener：参数即完整 `ListenerConfig`，成功后返回新摘要。
+async fn create(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    // 协议标签由 `ListenerConfig` 的 serde 属性决定，这里不做二次解释。
+    // 反序列化失败按参数错误返回，避免把 serde 的内部细节当成后端故障。
+    let config: ListenerConfig = serde_json::from_value(params.clone())
+        .map_err(|error| ToolError::invalid(format!("listener 配置非法：{error}")))?;
+
+    // 旧 REST 在写库前先卡名称：空名会让摘要、删除、启停全部失去锚点。
+    if config.name().trim().is_empty() {
+        return Err(ToolError::invalid("listener 名称不能为空"));
+    }
+
+    // 先取出名字再移动配置，错误消息里仍然能带上具体 listener。
+    let name = config.name().to_owned();
+    let summary = core
+        .listeners
+        .create(config)
+        .await
+        .map_err(|error| manager_error("创建", Some(&name), error))?;
+    serialize(&summary, "listener 摘要")
+}
+
+/// `listener.start` / `listener.stop` 的共用实现。
+///
+/// 返回体与 `control()` 完全一致，前端可直接拿返回值刷新对应行。
+async fn start_stop(
+    core: &Core,
+    params: &Value,
+    action: ListenerAction,
+) -> Result<Value, ToolError> {
+    let name = param_name(params)?;
+    // 启停逻辑只保留在 `control()` 一处，避免两条入口将来改出差异。
+    control(core, name, action).await
+}
+
+/// 整体替换 listener 配置，并在配置真的变化时把旧的 payload 构建记录标成过期。
+async fn update(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let name = param_name(params)?;
+    let config = config_from_params(params)?;
+
+    // 旧 REST 要求路径上的名字与配置里的名字一致，这里同样拒绝隐式改名。
+    if config.name() != name {
+        return Err(ToolError::invalid(format!(
+            "listener 配置名 `{}` 必须与参数 `name` `{name}` 一致",
+            config.name()
+        )));
+    }
+
+    // 更新语义是整份替换而不是字段合并；缺字段在反序列化阶段就会被拒绝。
+    // 先取旧配置做快照：原样重提（或只改空白）不能把可下载的产物误标为过期。
+    let old_config = core.listeners.summary(name).await.ok().map(|summary| summary.config);
+
+    let summary = core
+        .listeners
+        .update(config)
+        .await
+        .map_err(|error| manager_error("更新", Some(name), error))?;
+
+    if old_config.as_ref() != Some(&summary.config) {
+        // 失效失败不阻断更新本身：最多留下一个旧产物，listener 配置已经生效。
+        match core
+            .db
+            .payload_builds()
+            .invalidate_done_builds_for_listener(&summary.name, &now_rfc3339())
+            .await
+        {
+            // 没有 done 记录时无事可做，不必打日志刷屏。
+            Ok(0) => {}
+            Ok(count) => tracing::info!(
+                listener = %summary.name,
+                invalidated = count,
+                "listener 配置变更后已把旧的 payload 构建记录标成过期"
+            ),
+            Err(error) => tracing::warn!(
+                listener = %summary.name,
+                error = %error,
+                "listener 配置变更后标记旧的 payload 构建记录失败"
+            ),
+        }
+    }
+
+    serialize(&summary, "listener 摘要")
+}
+
+/// 删除 listener；运行中的会先被停止（由 `ListenerManager` 内部处理）。
+async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let name = param_name(params)?;
+    // 删除前 manager 会先停掉运行中的监听器；不存在时返回 `ListenerNotFound`。
+    core.listeners.delete(name).await.map_err(|error| manager_error("删除", Some(name), error))?;
+    // 旧 REST 返回 204 无正文；这里回显被删对象，便于前端直接更新本地列表。
+    Ok(json!({ "name": name, "deleted": DONE }))
+}
+
+/// `listener.mark` 的别名层：`start|online` 走启动，`stop|offline` 走停止。
+async fn mark(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    // 先取名字再解析 mark：两个必填参数都缺时先报 `name`，与旧会话层一致。
+    let name = param_name(params)?;
+    let mark = params
+        .get("mark")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid("缺少字符串参数 `mark`"))?
+        .trim();
+
+    // 旧 REST 的 mark 匹配不区分大小写，这里保持同一口径。
+    let action = if mark.eq_ignore_ascii_case(MARK_START) || mark.eq_ignore_ascii_case(MARK_ONLINE)
+    {
+        ListenerAction::Start
+    } else if mark.eq_ignore_ascii_case(MARK_STOP) || mark.eq_ignore_ascii_case(MARK_OFFLINE) {
+        ListenerAction::Stop
+    } else {
+        return Err(ToolError::invalid(format!(
+            "不支持的 mark `{mark}`；只能是 start/online/stop/offline"
+        )));
+    };
+
+    control(core, name, action).await
+}
+
+/// `listener.access` / `listener.set_access` 在 v2 没有后端实现。
+///
+/// v1 的 `ts_listener_allowed_operators` 表已由 `drop_operator_tables` 迁移删除，
+/// 单机单用户形态也没有 operator / RBAC 概念；这两个命令名只是留在 AI 白名单里
+/// （`core/src/ai/tools/api.rs`）。这里明确回 NOT_SUPPORTED，避免模型误以为成功。
+fn removed_access(command: &str, params: &Value) -> Result<Value, ToolError> {
+    // 旧会话层先校验路径参数 `name` 再发 REST；这里保持同样的失败顺序，
+    // 缺名时返回参数错误，而不是把问题掩盖成「功能已废除」。
+    let name = param_name(params)?;
+    Err(ToolError::api(
+        NOT_SUPPORTED_CODE,
+        format!(
+            "{command} 在 v2 已废除（listener `{name}`）：单机单用户没有 operator / RBAC，listener 不区分访问者"
+        ),
+    ))
+}
+
+/// 热加载运行中 HTTPS listener 的证书；旧 REST 走 `POST /listeners/{name}/tls-cert`。
+///
+/// `ListenerManager` 要求证书链与私钥同时给出，这里把两个 PEM 原样传下去，
+/// 校验（解析、配对、过期检查）都在传输层完成。
+async fn reload_tls(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let name = param_name(params)?;
+    let cert_pem = param_str(params, "cert_pem")?;
+    let key_pem = param_str(params, "key_pem")?;
+
+    // 证书和私钥都按 UTF-8 字节透传，解析、配对和过期校验由传输层完成。
+    core.listeners
+        .reload_tls_cert(name, cert_pem.as_bytes(), key_pem.as_bytes())
+        .await
+        .map_err(|error| manager_error("热加载 TLS 证书", Some(name), error))?;
+
+    // 占位说明：以上三个参数都是必填，缺任何一个在 `param_str` 处就会返回
+    // `INVALID_ARGS`，不会走到传输层。
+    Ok(json!({ "name": name, "reloaded": DONE }))
+}
+
+/// 启动或停止指定 listener，返回操作后的持久化摘要。
+///
+/// 返回体直接序列化 `ListenerSummary`（name / protocol / state / config），
+/// 与 `listener.list` 的元素同形，前端和 AI 都不必记两套字段。
+pub(super) async fn control(
+    core: &Core,
+    name: &str,
+    action: ListenerAction,
+) -> Result<Value, ToolError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ToolError::invalid("listener 名称不能为空"));
+    }
+
+    let result = match action {
+        // 启动会绑定端口并派生 accept 循环，失败原因以 ListenerManagerError 原样透出。
+        ListenerAction::Start => core.listeners.start(name).await,
+        // 停止只关监听套接字，已建立的回连会话保持不动。
+        ListenerAction::Stop => core.listeners.stop(name).await,
+    };
+
+    let summary = result.map_err(|error| {
+        ToolError::api(
+            "LISTENER_ERROR",
+            format!("{} listener `{name}` 失败：{error}", action.as_str()),
+        )
+    })?;
+
+    serde_json::to_value(&summary).map_err(|error| {
+        ToolError::api("SERIALIZE_FAILED", format!("序列化 listener 摘要失败：{error}"))
+    })
+}

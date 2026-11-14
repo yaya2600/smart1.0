@@ -1,4 +1,4 @@
-// AI 对话面板的数据契约：字段与 teamserver `/api/v1/ai/*` 的 JSON 一一对应。
+// AI 对话面板的数据契约：字段与 Rust 侧 AI 命令返回的 JSON 一一对应。
 //
 // 事件是串行增量，前端只做「按 seq 去重 + 顺序应用」，不推断模型意图；
 // 最终文本以 done 事件里的 output 为准，避免流式增量丢字。
@@ -67,7 +67,7 @@ export interface PendingView {
 }
 
 /**
- * 需要人工处置的工具调用；崩溃恢复后由 `GET /ai/runs/{id}/tool-calls` 返回。
+ * 需要人工处置的工具调用；崩溃恢复后由 `ai_run` 的 tool_calls 动作返回。
  *
  * `unknown` 表示“可能已执行但没回填”，重试前必须由操作员判断副作用。
  */
@@ -138,7 +138,7 @@ export type RunEvent =
       snapshot: RunSnapshot;
     };
 
-/** 一次 run 的快照；`GET /api/v1/ai/runs/{id}` 的响应。 */
+/** 一次 run 的快照；`ai_run` 的 get 动作返回的结构。 */
 export interface RunSnapshot {
   /** run ID。 */
   run_id: string;
@@ -175,7 +175,7 @@ export interface RunSnapshot {
   events: RunEvent[];
 }
 
-/** `/api/v1/ai/status` 里的单个供应商。 */
+/** AI 状态响应里的单个供应商。 */
 export interface AiProvider {
   /** 供应商稳定 ID，启动 run 时原样回传。 */
   id: string;
@@ -191,7 +191,7 @@ export interface AiProvider {
   available: boolean;
 }
 
-/** AI 可用性与供应商目录；`GET /api/v1/ai/status` 的响应。 */
+/** AI 可用性与供应商目录；`ai_run` 的 status 动作响应。 */
 export interface AiStatus {
   /** 至少一个供应商可用时为 true。 */
   available: boolean;

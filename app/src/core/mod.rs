@@ -5,6 +5,7 @@
 //! `Arc<Core>`，不再持有任何 HTTP 客户端，也不存在第二份状态副本。
 
 mod boot;
+mod dispatch;
 
 pub use boot::{BootError, BootOptions};
 
@@ -24,6 +25,7 @@ use smartlink_core::logging::LoggingGuard;
 use smartlink_core::payload_builder::PayloadBuilderService;
 use smartlink_core::shutdown::ShutdownController;
 use smartlink_core::sockets::SocketRelayManager;
+use smartlink_core::upload_session::UploadSessionStore;
 use smartlink_edge::listeners::ListenerManager;
 use tracing::warn;
 
@@ -54,8 +56,14 @@ pub struct Core {
     pub payloads: PayloadBuilderService,
     /// 关机协调器，listener 与回调共用同一个实例。
     pub shutdown: ShutdownController,
+    /// 进程启动时刻，用于 `status` 返回运行时长。
+    pub started_at: std::time::Instant,
+    /// 启动时使用的 profile 路径（原样字符串，供 `profile` 命令回显）。
+    pub profile_path: String,
     /// 关机时等待回调排空的最长时间。
     pub drain_timeout: Duration,
+    /// 流式上传会话表：分块接收、入队与取消都在进程内完成。
+    pub uploads: UploadSessionStore,
     /// agent 心跳存活监控。Drop 时自动 abort 后台任务，必须由 Core 持有。
     pub(crate) _liveness: AgentLivenessMonitor,
     /// 数据库健康监控（熔断与降级写入）。Drop 时自动停止。

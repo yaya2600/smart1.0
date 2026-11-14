@@ -1,0 +1,67 @@
+//! Tauri 事件桥（v2 单进程版）。
+//!
+//! Rust 侧的推送路径有两条，都走 `app.emit`：
+//! - `core.bus`（`broadcast<DomainEvent>`）→ 事件名 `agent:event`
+//! - `core.ai` 的流式 token → 事件名 `ai:token`
+//!
+//! 前端只订阅这两个名字，不再有 WebSocket / SSE / EventSource。
+
+/** 取消订阅函数，调用后立即停止接收该事件。 */
+export type Unlisten = () => void;
+
+/** 会话域事件的事件名：状态跃迁、任务结果、loot 变化都从这里来。 */
+export const AGENT_EVENT = "agent:event";
+
+/** AI 流式 token 的事件名。 */
+export const AI_TOKEN_EVENT = "ai:token";
+
+/** Tauri listen 的签名别名：事件名 + 回调。 */
+type TauriListen = <T>(
+  event: string,
+  handler: (event: { payload: T }) => void,
+) => Promise<Unlisten>;
+
+/** 惰性缓存的 listen 实现，避免 node 单测 / 浏览器预览环境顶层崩掉。 */
+let cachedListen: TauriListen | undefined;
+
+/**
+ * 惰性取得 Tauri listen。
+ *
+ * 与 commands.ts 同样的原因：`@tauri-apps/api/event` 在非 Tauri 环境里
+ * 静态导入会直接抛错，因此在真正订阅时才动态加载。
+ */
+async function resolveListen(): Promise<TauriListen> {
+  if (cachedListen !== undefined) return cachedListen;
+  const mod = (await import("@tauri-apps/api/event")) as { listen?: TauriListen };
+  if (typeof mod.listen !== "function") {
+    throw new Error("Tauri runtime 不可用：@tauri-apps/api/event 未导出 listen");
+  }
+  cachedListen = mod.listen;
+  return cachedListen;
+}
+
+/**
+ * 订阅会话域事件。
+ *
+ * @param handler 收到事件时回调，payload 由 Rust 侧的 `DomainEvent` 序列化而来
+ * @returns 取消订阅函数
+ */
+export async function onAgentEvent<T = unknown>(
+  handler: (payload: T) => void,
+): Promise<Unlisten> {
+  const listen = await resolveListen();
+  return listen<T>(AGENT_EVENT, (event) => handler(event.payload));
+}
+
+/**
+ * 订阅 AI 流式 token。
+ *
+ * @param handler 收到一个 token 片段时回调
+ * @returns 取消订阅函数
+ */
+export async function onAiToken<T = unknown>(
+  handler: (payload: T) => void,
+): Promise<Unlisten> {
+  const listen = await resolveListen();
+  return listen<T>(AI_TOKEN_EVENT, (event) => handler(event.payload));
+}

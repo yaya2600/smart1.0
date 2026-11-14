@@ -115,3 +115,6 @@ profiles/_bak/
 
 # 本地临时工具目录（日志、一次性脚本），不入库
 .tools/
+
+# 本机 cargo check 输出快照（一次性排查用，不入库）
+/.a3-check.log

@@ -1,11 +1,11 @@
 // 脚本仓库的本地数据层。
 //
-// 为什么存在本机：teamserver 目前没有任何脚本相关 REST 接口
+// 为什么存在本机：服务端目前没有任何脚本相关接口
 // （v1 规划稿已删，结论：不做通用 Python 执行），
-// 所以脚本正文与目录只能保存在浏览器侧 localStorage。
+// 因此脚本正文与目录保存在本机文件快照，localStorage 只做镜像。
 // 页面必须显式标注「保存在本机」，不能让人误以为脚本已同步到服务端。
 //
-// 下发执行则走真实链路：taskAgent → teamserver → agent，不经过本模块。
+// 下发执行走 agent_exec（lib/commands.ts 的 agentExec），不经过本模块。
 import type { SessionRecord } from "./sessionTypes";
 
 /** 脚本语言；当前只支持 Windows agent，因为 taskAgent 固定包装 cmd.exe。 */

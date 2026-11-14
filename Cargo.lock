@@ -5008,7 +5008,9 @@ dependencies = [
 name = "smartlink-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "red-cell-common",
+ "serde",
  "serde_json",
  "smartlink-core",
  "smartlink-edge",

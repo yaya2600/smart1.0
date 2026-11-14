@@ -13,6 +13,7 @@ pub mod agent_liveness;
 pub mod agent_tasks;
 pub mod agents;
 pub mod ai;
+pub mod clock;
 pub mod database;
 pub mod demon;
 pub mod dispatch;
@@ -35,6 +36,7 @@ pub use agent_tasks::{
 };
 pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, PivotInfo, QueuedJob};
 pub use ai::run::AiRuntime;
+pub use clock::{next_task_id, now_rfc3339};
 pub use database::backup::{DEFAULT_BACKUP_INTERVAL_SECS, DatabaseBackupScheduler};
 pub use database::health::{
     DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,

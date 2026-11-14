@@ -11,12 +11,16 @@ description = "SmartLink 单进程装配层：把 core 业务与 edge 传输装�
 workspace = true
 
 [dependencies]
+# 上传内容与远端路径的 base64 编解码（与 Demon 传输格式同源）。
+base64 = "0.22"
 # 领域模型与 profile 配置（core / edge 的公共底座）。
 red-cell-common = { path = "../common" }
 # 业务核心：数据库、agent 注册表、payload、AI 运行时。
 smartlink-core = { path = "../core" }
 # 传输层：HTTP listener 与 Demon 协议翻译。
 smartlink-edge = { path = "../edge" }
+# 命令参数与应答结构序列化。
+serde = { version = "1.0", features = ["derive"] }
 # 命令派发结果统一用 JSON Value 交给 UI。
 serde_json = "1.0"
 # 库代码错误一律 thiserror，禁止 anyhow。

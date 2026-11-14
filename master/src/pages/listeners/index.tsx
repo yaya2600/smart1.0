@@ -1,0 +1,221 @@
+// 监听管理页（v2）：列表 / 状态筛选 / 分页 / 新建 / 启动 / 停止。
+//
+// 数据与写操作全部走 Tauri command（见 lib/commands.ts）：
+// - listener_list   → useListeners（首屏拉取 + 周期刷新）
+// - listener_create → listenerActions.createListener
+// - listener_toggle → listenerActions.startListener / stopListener
+// 编辑、删除、证书热加载在 v2 还没有对应 command，按钮在 ListenerRow 里显式禁用。
+// 表格与空态拆到 ListenerTable.tsx，本文件只保留页面编排。
+import { useEffect, useMemo, useState } from "react";
+import { IconRadar } from "../../components/icons";
+import { ListenerDialog } from "../../components/ListenerDialog";
+import { Pager } from "../../components/Pager";
+import { useToast } from "../../components/ui/toast";
+import {
+  createListener,
+  listenerErrorMessage,
+  startListener,
+  stopListener,
+  type ListenerActionKind,
+  type ListenerCreateInput,
+} from "../../lib/listenerActions";
+import { formatClock, isListenerRunning } from "../../lib/listenerFormat";
+import { useClientPager } from "../../lib/useClientPager";
+import { useListeners } from "../../lib/useListeners";
+import { ListenerTable, type StatusFilter } from "./ListenerTable";
+
+/** 页签定义：顺序即界面按钮顺序。 */
+const STATUS_TABS: { key: StatusFilter; label: string }[] = [
+  { key: "all", label: "全部监听器" },
+  { key: "running", label: "运行中" },
+  { key: "inactive", label: "未运行" },
+];
+
+export function Listeners() {
+  const { listeners, loading, refreshing, error, lastUpdated, refresh, upsertListener } =
+    useListeners();
+  // 全局 Toast：成功/进展/失败三色提示
+  const toast = useToast();
+  // 当前状态筛选
+  const [filter, setFilter] = useState<StatusFilter>("all");
+  // 新建弹窗开关
+  const [createOpen, setCreateOpen] = useState(false);
+  // 创建请求进行中：禁用弹窗提交与关闭
+  const [creating, setCreating] = useState(false);
+  // 按监听器名记录行内写操作，防止同一行并发点击
+  const [pendingActions, setPendingActions] = useState<
+    Record<string, ListenerActionKind | undefined>
+  >({});
+
+  // 页签计数：运行中与未运行互斥，全部为两者之和
+  const counts = useMemo(() => {
+    const running = listeners.filter(isListenerRunning).length;
+    return { all: listeners.length, running, inactive: listeners.length - running };
+  }, [listeners]);
+
+  // 可见监听器：按状态筛选后的结果
+  const visible = useMemo(() => {
+    if (filter === "running") return listeners.filter(isListenerRunning);
+    if (filter === "inactive") return listeners.filter((listener) => !isListenerRunning(listener));
+    return listeners;
+  }, [filter, listeners]);
+
+  // 客户端分页：分页条统一放在表格后面的面板脚里
+  const pager = useClientPager(visible);
+  const resetPage = pager.reset;
+
+  // 切换状态页签后回到第一页
+  useEffect(() => {
+    resetPage();
+  }, [filter, resetPage]);
+
+  // 只有「已有成功数据、本次刷新失败」时才显示顶部告警条
+  const showAlert = error !== null && listeners.length > 0;
+  // 从未成功过且当前失败：空态直接展示错误原因
+  const errorOnly = error !== null && listeners.length === 0;
+
+  /** 标记或清除某监听器的行内操作状态。 */
+  const markPending = (name: string, action: ListenerActionKind | undefined) => {
+    setPendingActions((previous) => ({ ...previous, [name]: action }));
+  };
+
+  /** 新建监听器：成功后插入新行并立刻刷新整表。 */
+  const handleCreate = async (input: ListenerCreateInput) => {
+    setCreating(true);
+    try {
+      const created = await createListener(input);
+      upsertListener(created);
+      setCreateOpen(false);
+      toast(`监听器 ${created.name} 已创建，请手动启动`, "success");
+      void refresh();
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  /** 启动监听器：先用响应摘要就地更新，再异步刷新整表。 */
+  const handleStart = async (name: string) => {
+    if (pendingActions[name] !== undefined) return;
+    markPending(name, "start");
+    try {
+      const updated = await startListener(name);
+      upsertListener(updated);
+      toast(`监听器 ${name} 已启动`, "success");
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      markPending(name, undefined);
+      void refresh();
+    }
+  };
+
+  /** 停止监听器：运行中的监听器停止后端口会被释放。 */
+  const handleStop = async (name: string) => {
+    if (pendingActions[name] !== undefined) return;
+    markPending(name, "stop");
+    try {
+      const updated = await stopListener(name);
+      upsertListener(updated);
+      toast(`监听器 ${name} 已停止`, "success");
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      markPending(name, undefined);
+      void refresh();
+    }
+  };
+
+  return (
+    <section className="panel listener-panel" aria-label="监听管理">
+      {/* 面板头：标题 + 状态页签 + 新建按钮 */}
+      <div className="panel-head">
+        <div className="panel-title-group">
+          <span className="panel-title">
+            <IconRadar className="i-14" /> 监听管理
+          </span>
+          <div className="segmented" role="tablist" aria-label="按运行状态筛选">
+            {STATUS_TABS.map((tab) => (
+              <button
+                key={tab.key}
+                className={filter === tab.key ? "seg is-active" : "seg"}
+                role="tab"
+                aria-selected={filter === tab.key}
+                onClick={() => setFilter(tab.key)}
+              >
+                {tab.label}
+                <span className="seg-count">{counts[tab.key]}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="panel-actions">
+          <span className="listener-sync">最后同步 {formatClock(lastUpdated)}</span>
+          <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+            新建监听器
+          </button>
+        </div>
+      </div>
+
+      {/* 刷新失败但仍有旧数据：顶部提示，表格继续展示上次成功结果 */}
+      {showAlert ? (
+        <div className="listener-alert" role="alert">
+          <span>刷新失败，显示上次成功数据：{error}</span>
+        </div>
+      ) : null}
+
+      <ListenerTable
+        listeners={pager.slice}
+        totalVisible={visible.length}
+        loading={loading}
+        errorOnly={errorOnly}
+        error={error}
+        filter={filter}
+        refreshing={refreshing}
+        pendingActions={pendingActions}
+        onStart={(name) => void handleStart(name)}
+        onStop={(name) => void handleStop(name)}
+        onRetry={() => void refresh()}
+      />
+
+      {/* 面板脚：汇总数 + 状态图例 + 最后同步 */}
+      <footer className="panel-foot">
+        <span>
+          {loading
+            ? "正在读取监听器…"
+            : `显示 ${visible.length} 个监听器 · 共 ${listeners.length} 个`}
+        </span>
+        <div className="foot-meta">
+          <span className="legend-item is-active">
+            <i className="legend-dot" aria-hidden="true" />
+            运行中 {counts.running}
+          </span>
+          <span className="legend-item is-sleep">
+            <i className="legend-dot is-sleep" aria-hidden="true" />
+            未运行 {counts.inactive}
+          </span>
+          <span className="foot-sep" aria-hidden="true" />
+          <span>最后同步 {formatClock(lastUpdated)}</span>
+          <Pager
+            total={visible.length}
+            limit={pager.limit}
+            offset={pager.offset}
+            disabled={refreshing}
+            onOffsetChange={pager.setOffset}
+            onLimitChange={pager.setLimit}
+          />
+        </div>
+      </footer>
+
+      {/* 新建弹窗：v2 只保留创建入口 */}
+      {createOpen ? (
+        <ListenerDialog
+          submitting={creating}
+          onClose={() => setCreateOpen(false)}
+          onSubmit={(input) => void handleCreate(input)}
+        />
+      ) : null}
+    </section>
+  );
+}
