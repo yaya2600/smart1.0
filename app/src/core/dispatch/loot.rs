@@ -17,7 +17,7 @@ use super::{Core, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT};
 ///
 /// 单进程下凭据不单独建表，靠这个标记从 loot 里分流；
 /// 比较时统一忽略大小写，兼容历史写入的大小写不一致。
-const CREDENTIAL_KIND: &str = "credential";
+pub(super) const CREDENTIAL_KIND: &str = "credential";
 
 /// `loot.list` / `loot.show` / `loot.download` 的分发入口。
 ///
@@ -36,6 +36,8 @@ pub(super) async fn handle(
         // 只在查询侧固定 kind，写入路径仍走 loot 落库。
         "credential.list" => list_credentials(core, params).await,
         "credential.show" => show_credential(core, params).await,
+        // 外部工具回灌：写入前先补一条合成 agent，再落 loot。
+        "credential.create" => super::credentials::create(core, params).await,
         _ => return None,
     };
     Some(out)

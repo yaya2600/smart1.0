@@ -459,3 +459,25 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 6. 每完成一步跑裸 `cargo check` + 对应 `--lib` 单测，绿了再继续。
 
 > 本文件与 `ARCH-V2-RUSTDESK.md` 同为开工依据：本文件管「删什么、什么时候删」，ARCH 管「装成什么样」。
+
+### 11.1 进度日志（按提交顺序追加）
+
+- P1 完成：`core/`（database / logging / listeners / payload_builder / agents / ai / screen）与 `edge/` 骨架已就位，裸 `cargo check` 通过。
+- P2 完成：`api/` `websocket/` `auth/` `rbac/` `service/` `webhook/` `plugins/` `mcp/` `metrics` `rate_limiter` `session_ws` `client/` `client-cli/` 已从 workspace 摘除，teamserver 移出 workspace。
+- P3 进行中：
+  - 已建 `smartlink-app`（`app/`）：`Core::boot` 装配数据库、监听器、屏幕 UDP、AI 运行时、健康监控、备份调度与日志。
+  - 已建 `app/src/core/dispatch/`：agent / job / misc / loot / listener / transfer / payload / upload / credential 九个域，命令面与 `core/src/ai/tools/api.rs` 白名单对齐。
+  - `credential.create` 已补齐：合成 agent（`0x524E5843`）+ `kind = "credential"` 的 loot 写入，单测覆盖参数校验、metadata 合并与内存库落库。
+  - **下一步（P3 收口，master 薄壳）**：见 11.2 子项 3a–3g。
+
+### 11.2 P3 收口子项（master/src-tauri 重写，一个会话只做一个子项）
+
+- **3a `lib.rs` 启动序列**：单实例锁 → 解析 `BootOptions`（`--profile` 参数 → `SMARTLINK_PROFILE` 环境变量 → 默认 `profiles/havoc.yaotl`）→ `tauri::async_runtime::block_on(Core::boot(..))` → `manage(Arc<Core>)`；删除 master 自己的 `logging::init()`（`Core::boot` 已初始化全局 subscriber，重复会返回 `BootError::Logging`）；`.build(ctx)` + `app.run(|_, event| ..)` 监听 `Exit` 并 `block_on(core.shutdown())`。
+- **3b `commands/` 按域拆分**：`agents.rs` / `files.rs` / `listeners.rs` / `payloads.rs` / `screen.rs` / `ai.rs`，每个 ≤300 非空行；签名统一 `State<'_, Arc<Core>>`，禁止 `FromRef`。
+- **3c 事件桥**：`core.bus.subscribe()` → `app.emit("core:event", json)`；`TeamserverLog` 另发 `core:log`。注意事件体是 `red_cell_common::operator::OperatorMessage`，全仓无 `DomainEvent`。
+- **3d `api.rs` 退役**：现 55 KB 的 v1 REST 代理删除；`dedupe_path` / `sanitize_download_name` 若仍被 `local_fs` 使用，先下移到本地模块。
+- **3e `screen.rs` 直读**：`core.screen.latest()` → `tauri::ipc::Response`，无帧返回空 `Vec<u8>`。
+- **3f `Cargo.toml` 瘦身**：删 `reqwest` / `futures-util` / `sha2` / `rustls` / `keyring`。
+- **3g `tls.rs`**：留到 P4 再删，P3 不碰。
+
+每完成一个子项：裸 `cargo check`（或 `-p smartlink-master`）+ 对应单测 → 提交 → push。
