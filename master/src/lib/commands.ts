@@ -63,6 +63,8 @@ export const CMD = {
   payloadList: "payload_list",
   /** 取一帧屏幕画面（FrameSink 按需取帧）。 */
   screenFrame: "screen_frame",
+  /** 请求该 agent 立刻出关键帧（参考链断裂后恢复用）。 */
+  screenKeyframe: "screen_keyframe",
   /** 发起一次 AI 对话（流式 token 走 ai:token 事件）。 */
   aiRun: "ai_run",
   /** 取消进行中的 AI 对话。 */
@@ -189,6 +191,11 @@ export function payloadList<T = unknown>(params?: Record<string, unknown>): Prom
 /** 取一帧屏幕画面。 */
 export function screenFrame<T = unknown>(params: Record<string, unknown>): Promise<T> {
   return call<T>(CMD.screenFrame, params);
+}
+
+/** 请求关键帧：只登记请求，agent 下一拍出 IDR，调用后继续按节拍拉帧。 */
+export function screenKeyframe<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.screenKeyframe, params);
 }
 
 /** 发起 AI 对话。流式 token 走 `ai:token` 事件。 */

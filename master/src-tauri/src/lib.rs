@@ -13,7 +13,6 @@ mod api;
 // P3 3b：按业务域拆分的单进程命令层（直调 Arc<Core>，不走 REST）。
 mod commands;
 mod local_fs;
-mod screen;
 // 公开给 examples/ 里的联调探针复用，避免探针另写一份（可能退化的）TLS 配置。
 pub mod tls;
 
@@ -225,7 +224,6 @@ pub fn run() {
             api::save_build_script,
             api::api_download_to,
             api::api_download_stream,
-            screen::screen_frame,
             // 3b-1：agent 域与文件传输域改走 CoreCommand 直调。
             commands::agents::agent_list,
             commands::agents::agent_show,
@@ -240,6 +238,9 @@ pub fn run() {
             // 3b-3：payload 域改走会话命令直调。
             commands::payloads::payload_build,
             commands::payloads::payload_list,
+            // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
+            commands::screen::screen_frame,
+            commands::screen::screen_keyframe,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,
