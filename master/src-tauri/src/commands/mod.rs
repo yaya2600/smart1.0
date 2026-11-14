@@ -10,6 +10,7 @@
 //! - 每个文件 ≤300 非空行，一个文件一个业务域。
 
 pub mod agents;
+pub mod ai;
 pub mod files;
 pub mod listeners;
 pub mod payloads;

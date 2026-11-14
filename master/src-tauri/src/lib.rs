@@ -241,6 +241,9 @@ pub fn run() {
             // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
             commands::screen::screen_frame,
             commands::screen::screen_keyframe,
+            // 3b-5：AI run 改走 AiRuntime 直调，流式 token 走 ai:token 事件。
+            commands::ai::ai_run,
+            commands::ai::ai_cancel,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,
