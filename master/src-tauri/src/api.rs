@@ -6,14 +6,14 @@
 //! 无法校验证书链。由 Rust 侧 reqwest 发出请求可以同时绕开这两个限制，
 //! 且不需要改动 teamserver 一行代码。
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::fs_util::{dedupe_path, sanitize_download_name};
+use crate::fs_util::{resolve_download_dir, save_bytes_to_dir};
 use crate::tls;
 
 /// HTTP 请求超时，单位毫秒。取 10 秒：足以覆盖同机 REST 查询，
@@ -641,9 +641,6 @@ pub async fn api_request(
 
 // ── 二进制下载 ────────────────────────────────────────────────────────────────
 
-/// 系统下载目录不可用时的兜底子目录名，创建在进程当前目录下。
-const DOWNLOAD_FALLBACK_DIR: &str = "downloads";
-
 /// 下载代理：GET 二进制接口，把响应体保存到系统下载目录，返回落盘绝对路径。
 ///
 /// 为什么不复用 `api_get`：`api_get` 按 UTF-8 文本读取响应体，载荷是可执行文件，
@@ -676,62 +673,10 @@ pub async fn api_download(
         .await
         .map_err(|error| format!("failed to read body from {url}: {error}"))?;
 
-    // 优先系统下载目录；取不到时退回当前目录下的 downloads/。
-    let dir = match app.path().download_dir() {
-        Ok(dir) => dir,
-        Err(_) => std::env::current_dir()
-            .map_err(|error| format!("failed to resolve current dir: {error}"))?
-            .join(DOWNLOAD_FALLBACK_DIR),
-    };
-    if !dir.exists() {
-        std::fs::create_dir_all(&dir)
-            .map_err(|error| format!("failed to create {}: {error}", dir.display()))?;
-    }
+    // 目录解析与创建统一在 fs_util，与构建脚本导出共用同一套兜底规则。
+    let dir = resolve_download_dir(&app)?;
     let target = save_bytes_to_dir(&dir, &filename, &bytes)?;
     Ok(target.display().to_string())
-}
-
-/// 落盘导出的构建脚本文本，返回最终绝对路径。
-///
-/// 脚本含初始化密钥，只写系统下载目录（不可用时退到 downloads/），
-/// 不接受前端传入任意目录，避免被参数诱导覆盖系统文件。
-#[tauri::command]
-pub async fn save_build_script(
-    app: AppHandle,
-    filename: String,
-    content: String,
-) -> Result<String, String> {
-    let dir = match app.path().download_dir() {
-        Ok(dir) => dir,
-        Err(_) => std::env::current_dir()
-            .map_err(|error| format!("failed to resolve current dir: {error}"))?
-            .join(DOWNLOAD_FALLBACK_DIR),
-    };
-    if !dir.exists() {
-        std::fs::create_dir_all(&dir)
-            .map_err(|error| format!("failed to create {}: {error}", dir.display()))?;
-    }
-    let target = save_bytes_to_dir(&dir, &filename, content.as_bytes())?;
-    Ok(target.display().to_string())
-}
-
-/// 把一段二进制写入指定目录，返回最终落盘路径。
-///
-/// 统一在这里做三件事：确认目录存在、清洗文件名、同名文件追加序号。
-/// `api_download`（系统下载目录）与 `api_download_to`（用户选定目录）共用，
-/// 避免两处落盘规则出现分歧。
-pub(crate) fn save_bytes_to_dir(
-    dir: &Path,
-    filename: &str,
-    bytes: &[u8],
-) -> Result<PathBuf, String> {
-    if !dir.is_dir() {
-        return Err(format!("目标目录不存在或不是目录：{}", dir.display()));
-    }
-    let target = dedupe_path(dir, &sanitize_download_name(filename))?;
-    std::fs::write(&target, bytes)
-        .map_err(|error| format!("failed to write {}: {error}", target.display()))?;
-    Ok(target)
 }
 
 /// 下载代理（指定目录）：把二进制接口的响应体保存到用户选定的本地目录。

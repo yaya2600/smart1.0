@@ -1,13 +1,12 @@
-//! payload 文件域命令：外部导入、删除、构建脚本导出与产物下载。
+//! payload 文件域命令：外部导入、删除、构建脚本导出/落盘与产物下载。
 //!
 //! 上游 dispatch 的 `payload.download` 沿用旧会话协议，返回
 //! `{ encoding: "base64", data }` 信封而不是二进制流；本层负责在进程内
 //! 解信封、落盘，再把最终绝对路径交给前端。这样前端不必再走一次 HTTP
 //! 下载，也不会把整个产物在 WebView 里转成字符串。
 //!
-//! 落盘规则与 `api.rs` 共用 [`crate::api::save_bytes_to_dir`]：文件名清洗、
-//! 同名追加序号、目录必须已存在。下载目录优先系统下载目录，取不到时退到
-//! 当前目录下的 `downloads/`。
+//! 下载目录解析、文件名清洗、同名追加序号统一由 [`crate::fs_util`] 提供：
+//! 优先系统下载目录，取不到时退到当前目录下的 `downloads/`。
 
 use std::sync::Arc;
 
@@ -15,7 +14,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value};
 use smartlink_app::Core;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
+
+use crate::fs_util::{resolve_download_dir, save_bytes_to_dir};
 
 use super::{dispatcher, session_command, to_command_error};
 
@@ -27,9 +28,6 @@ const SESSION_PAYLOAD_DELETE: &str = "payload.delete";
 const SESSION_PAYLOAD_BUILD_SCRIPT: &str = "payload.build_script";
 /// 会话命令名：读取产物内容（base64 信封）。
 const SESSION_PAYLOAD_DOWNLOAD: &str = "payload.download";
-
-/// 系统下载目录不可用时的兜底子目录名；与 `api.rs` 的同名常量保持一致。
-const DOWNLOAD_FALLBACK_DIR: &str = "downloads";
 
 /// 下载信封要求的编码标记；其它编码说明上游协议变了，不能静默当 base64 解。
 const ENCODING_BASE64: &str = "base64";
@@ -69,8 +67,8 @@ pub async fn payload_delete(state: State<'_, Arc<Core>>, id: String) -> Result<V
 
 /// 导出构建脚本，返回 `{ script, filename }`。
 ///
-/// 脚本含初始化密钥，写盘由前端决定路径（用户主动点「保存」）；
-/// 本层只负责把内容取回来，不做落盘。
+/// 脚本含初始化密钥，本层只负责把内容取回来；落盘交给
+/// [`payload_save_build_script`]，目录固定在下载目录，不接受前端指定。
 #[tauri::command]
 pub async fn payload_build_script(
     state: State<'_, Arc<Core>>,
@@ -81,6 +79,26 @@ pub async fn payload_build_script(
         .dispatch(session_command(SESSION_PAYLOAD_BUILD_SCRIPT, listener_params(listener)))
         .await
         .map_err(to_command_error)
+}
+
+/// 把导出的构建脚本写入本机下载目录，返回最终绝对路径。
+///
+/// 为什么单独成命令：脚本含初始化密钥，落盘位置必须由 Rust 侧固定；
+/// 前端只给文件名与正文，无法诱导命令写到任意目录。
+#[tauri::command]
+pub fn payload_save_build_script(
+    app: AppHandle,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    let dir = resolve_download_dir(&app)?;
+    let target = save_bytes_to_dir(&dir, &filename, content.as_bytes())?;
+    tracing::info!(
+        size_bytes = content.len(),
+        path = %target.display(),
+        "构建脚本已保存到本地"
+    );
+    Ok(target.display().to_string())
 }
 
 /// 下载产物：解 base64 信封 → 落盘 → 返回绝对路径。
@@ -117,23 +135,10 @@ pub async fn payload_download(
         return Err("PAYLOAD_DOWNLOAD_FAILED: 产物内容为空".to_owned());
     }
 
-    // 优先系统下载目录；取不到时退回当前目录下的 downloads/。
-    let dir = match app.path().download_dir() {
-        Ok(dir) => dir,
-        Err(_) => std::env::current_dir()
-            .map_err(|error| format!("failed to resolve current dir: {error}"))?
-            .join(DOWNLOAD_FALLBACK_DIR),
-    };
-    if !dir.exists() {
-        std::fs::create_dir_all(&dir)
-            .map_err(|error| format!("failed to create {}: {error}", dir.display()))?;
-    }
-
-    let filename = name
-        .map(|raw| raw.trim().to_owned())
-        .filter(|trimmed| !trimmed.is_empty())
-        .unwrap_or_else(|| DEFAULT_DOWNLOAD_NAME.to_owned());
-    let target = crate::api::save_bytes_to_dir(&dir, &filename, &bytes)?;
+    // 目录解析与创建统一在 fs_util，避免与构建脚本导出给出不同答案。
+    let dir = resolve_download_dir(&app)?;
+    let filename = resolve_download_name(name);
+    let target = save_bytes_to_dir(&dir, &filename, &bytes)?;
     tracing::info!(
         payload_id = %id,
         size_bytes = bytes.len(),
@@ -141,6 +146,13 @@ pub async fn payload_download(
         "产物已下载到本地"
     );
     Ok(target.display().to_string())
+}
+
+/// 前端没给名字或只给空白时回落固定名，避免用空字符串做落盘名。
+fn resolve_download_name(name: Option<String>) -> String {
+    name.map(|raw| raw.trim().to_owned())
+        .filter(|trimmed| !trimmed.is_empty())
+        .unwrap_or_else(|| DEFAULT_DOWNLOAD_NAME.to_owned())
 }
 
 /// 折出 `payload.import` 的参数对象。
@@ -194,6 +206,14 @@ mod tests {
         let params =
             import_params("edge".to_owned(), "AAAA".to_owned(), Some(" phantom ".to_owned()));
         assert_eq!(params.get("name").and_then(Value::as_str), Some("phantom"));
+    }
+
+    /// 空名字与纯空白都要回落到固定名，否则会写出没有扩展名的空文件名。
+    #[test]
+    fn resolve_download_name_falls_back() {
+        assert_eq!(resolve_download_name(None), DEFAULT_DOWNLOAD_NAME);
+        assert_eq!(resolve_download_name(Some("   ".to_owned())), DEFAULT_DOWNLOAD_NAME);
+        assert_eq!(resolve_download_name(Some(" a.bin ".to_owned())), "a.bin");
     }
 
     /// 下载与删除共用同一个 id 参数结构。

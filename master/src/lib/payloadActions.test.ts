@@ -14,6 +14,7 @@ import {
   getPayloadCapabilities,
   getPhantomBuildScript,
   importPayload,
+  saveBuildScript,
   submitPayloadBuild,
   type PayloadGateway,
 } from "./payloadActions.ts";
@@ -28,6 +29,8 @@ interface FakeGateway {
   importCalls: Record<string, unknown>[];
   /** payloadBuildScript 收到的监听器名 */
   scriptCalls: string[];
+  /** payloadSaveBuildScript 收到的落盘参数 */
+  saveCalls: { filename: string; content: string }[];
 }
 
 /** 造一个假网关；返回值由用例按需覆盖。 */
@@ -35,10 +38,12 @@ function makeFakeGateway(): FakeGateway {
   const buildCalls: Record<string, unknown>[] = [];
   const importCalls: Record<string, unknown>[] = [];
   const scriptCalls: string[] = [];
+  const saveCalls: { filename: string; content: string }[] = [];
   return {
     buildCalls,
     importCalls,
     scriptCalls,
+    saveCalls,
     gateway: {
       list: async () => [],
       build: async (params) => {
@@ -57,6 +62,10 @@ function makeFakeGateway(): FakeGateway {
       },
       remove: async () => null,
       download: async () => "/tmp/phantom.elf",
+      saveBuildScript: async (filename, content) => {
+        saveCalls.push({ filename, content });
+        return "/tmp/" + filename;
+      },
     },
   };
 }
@@ -140,6 +149,13 @@ test("getPhantomBuildScript 只取信封中的 script 正文", async () => {
   const script = await getPhantomBuildScript("default", fake.gateway);
   assert.equal(script, "#!/bin/sh\n");
   assert.deepEqual(fake.scriptCalls, ["default"]);
+});
+
+test("saveBuildScript 透传文件名与正文并返回落盘路径", async () => {
+  const fake = makeFakeGateway();
+  const path = await saveBuildScript("build-phantom.sh", "#!/bin/sh\n", fake.gateway);
+  assert.equal(path, "/tmp/build-phantom.sh");
+  assert.deepEqual(fake.saveCalls, [{ filename: "build-phantom.sh", content: "#!/bin/sh\n" }]);
 });
 
 test("getPhantomBuildScript 对空脚本抛错", async () => {

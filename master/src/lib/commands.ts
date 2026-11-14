@@ -91,6 +91,8 @@ export const CMD = {
   payloadDownload: "payload_download",
   /** 生成 Phantom 的 Linux 构建脚本。 */
   payloadBuildScript: "payload_build_script",
+  /** 把构建脚本写入本机下载目录，返回绝对路径。 */
+  payloadSaveBuildScript: "payload_save_build_script",
   /** 列出等待人工确认的 AI run（导航栏红点）。 */
   aiPending: "ai_pending",
 } as const;
@@ -285,6 +287,11 @@ export function payloadDownload<T = string>(id: string, name?: string): Promise<
 /** 生成 Phantom 构建脚本，返回 `{ script, filename }`。 */
 export function payloadBuildScript<T = unknown>(listener: string): Promise<T> {
   return call<T>(CMD.payloadBuildScript, { listener });
+}
+
+/** 保存 Phantom 构建脚本到下载目录。 */
+export function payloadSaveBuildScript<T = string>(filename: string, content: string): Promise<T> {
+  return call<T>(CMD.payloadSaveBuildScript, { filename, content });
 }
 
 /** 列出等待人工确认的 AI run。 */

@@ -15,6 +15,7 @@ import {
   payloadImport,
   payloadJob,
   payloadList,
+  payloadSaveBuildScript,
   withTimeout,
 } from "./commands.ts";
 import { httpStatusMessage, parseHttpError } from "./apiError.ts";
@@ -65,6 +66,8 @@ export interface PayloadGateway {
   buildScript(listener: string): Promise<unknown>;
   /** 删除一条构建记录与产物。 */
   remove(id: string): Promise<unknown>;
+  /** 保存构建脚本到下载目录；返回落盘绝对路径。 */
+  saveBuildScript(filename: string, content: string): Promise<string>;
   /** 下载产物到系统下载目录；返回落盘绝对路径。 */
   download(id: string, name?: string): Promise<string>;
 }
@@ -79,6 +82,7 @@ const defaultGateway: PayloadGateway = {
   buildScript: (listener) => payloadBuildScript(listener),
   remove: (id) => payloadDelete(id),
   download: (id, name) => payloadDownload(id, name),
+  saveBuildScript: (filename, content) => payloadSaveBuildScript(filename, content),
 };
 
 /**
@@ -230,6 +234,25 @@ export async function getPhantomBuildScript(
     throw new Error("构建脚本接口未返回内容");
   }
   return response.script;
+}
+
+/**
+ * 把 Phantom 构建脚本写入本机下载目录。
+ *
+ * 脚本含初始化密钥，因此目录由 Rust 侧固定为用户下载目录，
+ * 前端只传文件名与正文，不接受任意路径。
+ *
+ * @param filename 落盘文件名（由 `getPhantomBuildScript` 返回）
+ * @param content 脚本正文
+ * @param gateway 命令入口，测试可注入假实现
+ * @returns 落盘后的绝对路径
+ */
+export async function saveBuildScript(
+  filename: string,
+  content: string,
+  gateway: PayloadGateway = defaultGateway,
+): Promise<string> {
+  return withTimeout(gateway.saveBuildScript(filename, content), ACTION_TIMEOUT_MS);
 }
 
 /**

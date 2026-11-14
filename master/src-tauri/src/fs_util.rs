@@ -1,11 +1,14 @@
-//! 下载落盘的公共工具：文件名清洗与同名去重。
+//! 下载落盘的公共工具：目录解析、文件名清洗、同名去重与实际写入。
 //!
-//! 为什么单独成模块：HTTP 下载代理（`api.rs`）与文件传输页的本地写入
-//! （`local_fs.rs`）都要把外部给的文件名变成可安全落盘的路径，两处规则必须
-//! 完全一致，否则同一份文件经不同入口会得到不同的名字。这里只做纯字符串与
-//! 路径计算：不碰 HTTP、不碰 Tauri，便于脱离界面单独测试。
+//! 为什么单独成模块：载荷产物下载、构建脚本导出与文件传输页的本地写入
+//! 都要把外部给的名字变成可安全落盘的路径，规则必须完全一致，否则同一份
+//! 文件经不同入口会得到不同的名字。字符串与路径计算部分是纯逻辑，不碰
+//! HTTP，便于脱离界面单独测试；只有 [`resolve_download_dir`] 需要读取
+//! Tauri 的下载目录配置。
 
 use std::path::{Path, PathBuf};
+
+use tauri::{AppHandle, Manager};
 
 /// 文件名最大保留长度（字符数）。过长会让 Windows 路径超限，截断即可。
 const MAX_FILE_NAME_CHARS: usize = 120;
@@ -63,6 +66,50 @@ pub(crate) fn dedupe_path(dir: &Path, file_name: &str) -> Result<PathBuf, String
     Err(format!("too many files with the same name in {}", dir.display()))
 }
 
+// ── 落盘目录与写入 ──────────────────────────────────────────────────────────
+
+/// 系统下载目录不可用时的兜底子目录名，创建在进程当前目录下。
+pub(crate) const DOWNLOAD_FALLBACK_DIR: &str = "downloads";
+
+/// 解析下载落盘目录：优先系统下载目录，取不到时退回进程当前目录下的
+/// `downloads/`，并确保目录存在。
+///
+/// 为什么每次调用都重新解析而不是缓存：用户可能在系统设置里改了下载位置；
+/// 缓存旧路径会让之后导出的文件写进已经不存在或不该写的目录。
+pub(crate) fn resolve_download_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = match app.path().download_dir() {
+        Ok(dir) => dir,
+        Err(_) => std::env::current_dir()
+            .map_err(|error| format!("failed to resolve current dir: {error}"))?
+            .join(DOWNLOAD_FALLBACK_DIR),
+    };
+    // 系统下载目录可能被用户删掉，`downloads/` 首次使用时也不存在。
+    if !dir.exists() {
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("failed to create {}: {error}", dir.display()))?;
+    }
+    Ok(dir)
+}
+
+/// 把一段字节写入指定目录，返回最终落盘路径。
+///
+/// 统一在这里做三件事：确认目录存在、清洗文件名、同名文件追加序号。
+/// 所有调用方都经过 [`sanitize_download_name`] 与 [`dedupe_path`]，
+/// 服务端给的名字带路径分隔符也写不到别的目录，同名文件也不会被覆盖。
+pub(crate) fn save_bytes_to_dir(
+    dir: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    if !dir.is_dir() {
+        return Err(format!("目标目录不存在或不是目录：{}", dir.display()));
+    }
+    let target = dedupe_path(dir, &sanitize_download_name(filename))?;
+    std::fs::write(&target, bytes)
+        .map_err(|error| format!("failed to write {}: {error}", target.display()))?;
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +154,32 @@ mod tests {
         assert_eq!(free, dir.join("b.bin"));
 
         std::fs::remove_dir_all(&dir).expect("清理临时目录失败");
+    }
+
+    /// 落盘会做文件名清洗；同名文件已存在时追加序号，返回路径即最终写入位置。
+    #[test]
+    fn save_bytes_writes_and_dedupes() {
+        let dir = unique_temp_dir();
+        std::fs::create_dir_all(&dir).expect("创建临时目录失败");
+
+        let first = save_bytes_to_dir(&dir, "a.bin", b"one").expect("首次落盘失败");
+        assert_eq!(first.file_name().and_then(|name| name.to_str()), Some("a.bin"));
+        assert_eq!(std::fs::read(&first).expect("读取落盘文件失败"), b"one");
+
+        // 同名第二次落盘必须另起序号，不能覆盖第一次的文件。
+        let second = save_bytes_to_dir(&dir, "a.bin", b"two").expect("同名落盘失败");
+        assert_eq!(second.file_name().and_then(|name| name.to_str()), Some("a (1).bin"));
+        assert_eq!(std::fs::read(&second).expect("读取落盘文件失败"), b"two");
+
+        std::fs::remove_dir_all(&dir).expect("清理临时目录失败");
+    }
+
+    /// 目录不存在时必须立即报错，不能静默创建一个意料之外的路径。
+    #[test]
+    fn save_bytes_rejects_missing_dir() {
+        let missing = unique_temp_dir().join("does-not-exist");
+        let error = save_bytes_to_dir(&missing, "a.bin", b"x").expect_err("缺目录时应报错");
+        assert!(error.contains("不存在"), "错误信息应说明目录不存在：{error}");
     }
 
     /// 生成本次测试独占的临时目录，避免并行测试互相踩到同名文件。

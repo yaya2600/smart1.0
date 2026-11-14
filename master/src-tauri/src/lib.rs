@@ -223,7 +223,6 @@ pub fn run() {
             api::api_get_base64,
             api::api_request,
             api::api_download,
-            api::save_build_script,
             api::api_download_to,
             // 3b-1：agent 域与文件传输域改走 CoreCommand 直调。
             commands::agents::agent_list,
@@ -251,6 +250,7 @@ pub fn run() {
             commands::payload_files::payload_delete,
             commands::payload_files::payload_download,
             commands::payload_files::payload_build_script,
+            commands::payload_files::payload_save_build_script,
             // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
             commands::screen::screen_frame,
             commands::screen::screen_keyframe,
