@@ -468,7 +468,8 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
   - 已建 `smartlink-app`（`app/`）：`Core::boot` 装配数据库、监听器、屏幕 UDP、AI 运行时、健康监控、备份调度与日志。
   - 已建 `app/src/core/dispatch/`：agent / job / misc / loot / listener / transfer / payload / upload / credential 九个域，命令面与 `core/src/ai/tools/api.rs` 白名单对齐。
   - `credential.create` 已补齐：合成 agent（`0x524E5843`）+ `kind = "credential"` 的 loot 写入，单测覆盖参数校验、metadata 合并与内存库落库。
-  - **下一步（P3 收口，master 薄壳）**：见 11.2 子项 3a–3g。
+  - **3a 完成（本会话）**：`master/src-tauri/src/lib.rs` 改为单进程启动序列：单实例锁 → profile 解析（`--profile` / `-p` / `--profile=` → `SMARTLINK_PROFILE` → 默认路径）→ `block_on(Core::boot)` → `manage(Arc<Core>)`；删除 master 本地 `logging` 模块（`Core::boot` 已初始化全局 subscriber）；应用初始化失败与 `RunEvent::Exit` 均调用 `block_on(core.shutdown())`。旧 `api` command 暂留到 3b/3d 迁移。`cargo check -p master`、`cargo clippy -p master --all-targets`、`cargo test -p master --lib` 全绿（19 passed / 2 ignored）。
+  - **下一步**：3b `commands/` 按域拆分。
 
 ### 11.2 P3 收口子项（master/src-tauri 重写，一个会话只做一个子项）
 

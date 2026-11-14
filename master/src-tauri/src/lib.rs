@@ -1,18 +1,24 @@
-//! 主进程运行时：组装 Tauri Builder（窗口/命令/插件）。
+//! 主进程运行时：装配单进程 `Core`、创建 Tauri 窗口并进入事件循环。
 //!
-//! M0 阶段只有窗口三键（前端经 @tauri-apps/api/window 调用）；
-//! M2 起新增 `api` 模块，提供 teamserver REST 代理命令与连接配置托管。
+//! v2 只有一份状态：`smartlink_app::Core`。启动时先按 profile 完成全部业务装配
+//! （数据库、agent 注册表、listener、AI、屏幕 UDP 中继与日志），再把 `Arc<Core>`
+//! 交给 Tauri 管理；命令层只读这份状态，不再存在 teamserver 进程或 REST 代理。
 //!
 //! 窗口为什么用代码创建而不写在 `tauri.conf.json` 的 `app.windows`：
 //! 自动化端到端验证需要给 WebView2 注入 `--remote-debugging-port`，
 //! 而该参数只能经 `WebviewWindowBuilder::additional_browser_args` 传入
 //! （`tauri.conf.json` 没有对应字段），由 config 自动创建的窗口拿不到它。
+
 mod api;
 mod local_fs;
-mod logging;
 mod screen;
 // 公开给 examples/ 里的联调探针复用，避免探针另写一份（可能退化的）TLS 配置。
 pub mod tls;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use smartlink_app::{BootOptions, Core};
 
 /// 环境变量名：自定义 WebView2 附加浏览器参数。
 ///
@@ -35,6 +41,18 @@ const WEBVIEW2_DEFAULT_ARGS: &str =
 
 /// 主窗口标签：前端 `getCurrentWindow()` 与窗口三键命令都按这个标签找窗口。
 const MAIN_WINDOW_LABEL: &str = "main";
+
+/// 环境变量名：命令行未给 `--profile` 时从这里读取 profile 路径。
+const ENV_PROFILE: &str = "SMARTLINK_PROFILE";
+
+/// 命令行参数：`--profile <路径>`。
+const ARG_PROFILE: &str = "--profile";
+
+/// 命令行缩写：`-p <路径>`。
+const ARG_PROFILE_SHORT: &str = "-p";
+
+/// 命令行等号写法：`--profile=<路径>` 的前缀。
+const ARG_PROFILE_PREFIX: &str = "--profile=";
 
 /// 拼出本次启动要用的 WebView2 附加参数；不需要注入时返回 None。
 ///
@@ -90,6 +108,52 @@ fn spawn_instance_focus_thread<R: tauri::Runtime>(
     });
 }
 
+/// 从命令行参数与候选环境变量解析 profile 路径。
+///
+/// 优先级与产品约定一致：`--profile` / `-p` 参数 > `SMARTLINK_PROFILE`
+/// 环境变量 > 内置默认路径。空字符串（含纯空白）视为未设置，继续往下找，
+/// 避免 shell 里误传空值把启动直接打断。
+fn resolve_profile_path_from<I, S>(args: I, env_profile: Option<&str>) -> PathBuf
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let mut args = args.into_iter().map(Into::into);
+    while let Some(arg) = args.next() {
+        // 支持「--profile 路径」与「--profile=路径」两种写法，短参数同理。
+        if arg == ARG_PROFILE || arg == ARG_PROFILE_SHORT {
+            if let Some(value) = args.next() {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    return PathBuf::from(trimmed);
+                }
+            }
+        } else if let Some(value) = arg.strip_prefix(ARG_PROFILE_PREFIX) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+
+    if let Some(value) = env_profile {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+
+    // 默认值与 `BootOptions::default()` 共用同一个常量来源，防止两处漂移。
+    BootOptions::default().profile_path
+}
+
+/// 读取真实进程环境并解析 profile 路径。
+fn resolve_profile_path() -> PathBuf {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let env_profile = std::env::var(ENV_PROFILE).ok();
+    resolve_profile_path_from(args, env_profile.as_deref())
+}
+
 /// 创建主窗口。
 ///
 /// 尺寸与行为必须与 `tauri.conf.json` 里原先的窗口定义保持一致：
@@ -117,20 +181,34 @@ fn build_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Res
 /// 启动 Tauri 运行时并进入事件循环，由 main.rs 调用。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 日志先于 Tauri 初始化：窗口创建失败也要能在 logs/ 里留下原因。
-    logging::init();
-
-    // 单例保护：两个实例会同时读写 connection.json，后启动的实例
-    // 会把先启动实例刚保存的配置覆盖掉，用户表现为「配置又被吃了」。
+    // 单例保护：两个实例会同时打开同一个 SQLite 与同一批 listener，
+    // 后启动的实例会抢端口并覆盖运行期状态，必须只留一个。
     // 拿不到锁说明已有实例：连一下它的唤醒端口，让现有窗口置前，然后退出。
     let Some(instance_listener) = acquire_single_instance() else {
         signal_running_instance();
-        tracing::warn!("master 已在运行，已请求现有窗口置前，本次启动退出");
+        eprintln!("SmartLink 已在运行，已请求现有窗口置前，本次启动退出");
         return;
     };
 
-    let runtime = tauri::Builder::default()
+    // Core::boot 必须在 Tokio 运行时内调用：数据库、listener、AI 与屏幕
+    // UDP 中继都会在当前 runtime 上 spawn 后台任务。日志也在 boot 内部初始化，
+    // 这里不能再调用一次，否则全局 subscriber 重复注册会直接启动失败。
+    let options = BootOptions { profile_path: resolve_profile_path(), ..BootOptions::default() };
+    let core = match tauri::async_runtime::block_on(Core::boot(options)) {
+        Ok(core) => Arc::new(core),
+        Err(error) => {
+            // 日志可能尚未就绪（例如日志目录不可写），只能用 stderr 兜底。
+            eprintln!("SmartLink 启动失败：{error}");
+            std::process::exit(1);
+        }
+    };
+
+    // 事件循环退出时要再拿到一次 Core；manage 会移走原引用。
+    let shutdown_core = Arc::clone(&core);
+
+    let builder = tauri::Builder::default()
         .manage(api::ConnectionState::default())
+        .manage(core)
         .invoke_handler(tauri::generate_handler![
             api::save_connection,
             api::get_connection,
@@ -165,11 +243,58 @@ pub fn run() {
             build_main_window(app.handle())?;
             Ok(())
         })
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!());
 
-    // 事件循环退出即启动失败：不让 panic 带走日志，明确记录后返回稳定退出码。
-    if let Err(error) = runtime {
-        tracing::error!(%error, "Tauri 运行时启动失败");
-        std::process::exit(1);
+    let app = match builder {
+        Ok(app) => app,
+        Err(error) => {
+            // 应用没起来就先把已经启动的 listener 与数据库收干净。
+            eprintln!("Tauri 应用初始化失败：{error}");
+            tauri::async_runtime::block_on(shutdown_core.shutdown());
+            std::process::exit(1);
+        }
+    };
+
+    app.run(move |_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            // 进程退出前停 listener、排空回调，再关闭数据库连接池。
+            tauri::async_runtime::block_on(shutdown_core.shutdown());
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 命令行参数优先级高于环境变量。
+    #[test]
+    fn profile_arg_wins_over_env() {
+        let path = resolve_profile_path_from(
+            ["--profile", "profiles/arg.yaotl"],
+            Some("profiles/env.yaotl"),
+        );
+        assert_eq!(path, PathBuf::from("profiles/arg.yaotl"));
+    }
+
+    /// 支持 `--profile=路径` 的等号写法。
+    #[test]
+    fn profile_equals_form_is_parsed() {
+        let path = resolve_profile_path_from(["--profile=profiles/eq.yaotl"], None);
+        assert_eq!(path, PathBuf::from("profiles/eq.yaotl"));
+    }
+
+    /// 没有参数时回落到环境变量。
+    #[test]
+    fn env_used_when_arg_absent() {
+        let path = resolve_profile_path_from(Vec::<String>::new(), Some("profiles/env.yaotl"));
+        assert_eq!(path, PathBuf::from("profiles/env.yaotl"));
+    }
+
+    /// 参数与环境变量都为空或空白时使用内置默认路径。
+    #[test]
+    fn default_used_when_nothing_provided() {
+        let path = resolve_profile_path_from(["--profile", "   "], Some(""));
+        assert_eq!(path, BootOptions::default().profile_path);
     }
 }
