@@ -37,6 +37,10 @@ export const CMD = {
   agentShow: "agent_show",
   /** 下发一条命令并等待/轮询输出。 */
   agentExec: "agent_exec",
+  /** 下发完整任务体（不改写字段，截图/文件/上传下载走这里）。 */
+  agentTask: "agent_task",
+  /** 按游标读取 agent 输出。 */
+  agentOutput: "agent_output",
   /** 终止会话或任务。 */
   agentKill: "agent_kill",
   /** 向 agent 上传文件。 */
@@ -126,6 +130,16 @@ export function agentShow<T = unknown>(agentId: string): Promise<T> {
 /** 下发命令。`timeoutSecs` 缺省由 Rust 侧按 30 秒兜底。 */
 export function agentExec<T = unknown>(params: Record<string, unknown>): Promise<T> {
   return call<T>(CMD.agentExec, params);
+}
+
+/** 下发完整任务体。参数名用 `body`，值必须是一个 JSON 对象（`object` 以兼容各类具名请求体）。 */
+export function agentTask<T = unknown>(body: object): Promise<T> {
+  return call<T>(CMD.agentTask, { body });
+}
+
+/** 按游标读取 agent 输出；`since` 省略时全量读取。 */
+export function agentOutput<T = unknown>(id: string, since?: number): Promise<T> {
+  return call<T>(CMD.agentOutput, since === undefined ? { id } : { id, since });
 }
 
 /** 终止会话或任务。 */

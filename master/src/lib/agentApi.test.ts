@@ -1,16 +1,16 @@
-//! agentApi 的单元测试：锁定「请求路径 / 请求体组装」两件事。
+//! agentApi 的单元测试：锁定「任务体组装 / 游标传递」两件事。
 //!
 //! 为什么必须测：字段名拼错（如漏了大驼峰 CommandLine）、漏发必填 key、
-//! 或 Args 载荷格式不对，teamserver 都会直接 4xx，而这类错误 tsc 查不出来。
+//! 或 Args 载荷格式不对，后端 `agent_task` 都会直接拒绝，而这类错误 tsc 查不出来。
 //!
-//! 做法：所有网络动作走可注入的 AgentGateway，测试注入假 gateway
+//! 做法：所有动作走可注入的 AgentGateway，测试注入假 gateway
 //! 记录调用并返回预置响应，不触碰 invoke（node 环境下没有 Tauri）。
 //!
-//! 另一层保障：期望值不是拍脑袋写的，而是与 Rust 参考实现
-//! client-cli/src/commands/agent/exec.rs 逐字段对齐，并用真实 teamserver
-//! 验证过能返回 202（见 git log 说明）。
+//! v2 起不再有 REST：gateway 只有 task / output / kill / show 四个方法，
+//! 因此测试断言的是「调用哪个方法 + 命令体 + 游标」，而不是 HTTP 方法/路径。
 //!
-//! 运行：npm test
+//! 另一层保障：期望值不是拍脑袋写的，而是与 Rust 侧任务构造逐字段对齐。
+//!
 //! 执行：node --experimental-strip-types --test src/lib/agentApi.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -19,33 +19,51 @@ import { fetchAgentOutputWith, taskAgentWith, type AgentGateway } from "./agentA
 
 /** 假 gateway 的一次调用记录。 */
 interface GatewayCall {
-  method: string;
-  path: string;
-  /** 反序列化后的请求体（GET 无请求体时为 undefined）。 */
-  body: unknown;
+  /** 调用的 gateway 方法名。 */
+  kind: "task" | "output" | "kill" | "show";
+  /** 目标 agent id。 */
+  agentId: string;
+  /** task 调用传入的完整任务体。 */
+  body?: unknown;
+  /** output 调用传入的游标（undefined 表示未传）。 */
+  since?: number;
 }
 
 /** 构造带调用记录的假 gateway：按队列返回预置响应（对象自动 JSON 序列化）。 */
 function fakeGateway(responses: unknown[]): { gateway: AgentGateway; calls: GatewayCall[] } {
   const calls: GatewayCall[] = [];
+  const next = (): unknown => {
+    const value = responses.shift();
+    // 假值也原样返回，避免把 undefined 当成「无响应」误判
+    return value === undefined ? "" : value;
+  };
   const gateway: AgentGateway = {
-    async send(method, path, body) {
-      calls.push({ method, path, body: body ? JSON.parse(body) : undefined });
-      const next = responses.shift();
-      if (next === undefined) return "";
-      return typeof next === "string" ? next : JSON.stringify(next);
+    async task(agentId, body) {
+      calls.push({ kind: "task", agentId, body });
+      return next() as never;
+    },
+    async output(agentId, since) {
+      calls.push({ kind: "output", agentId, since });
+      return next() as never;
+    },
+    async kill(agentId) {
+      calls.push({ kind: "kill", agentId });
+      return next() as never;
+    },
+    async show(agentId) {
+      calls.push({ kind: "show", agentId });
+      return next() as never;
     },
   };
   return { gateway, calls };
 }
 
 /**
- * 计算 `base64("/c whoami")`，与 Rust 侧 common/src/demon/commands.rs 的
- * format_proc_create_args 对同一输入必须产出同一字符串。
+ * 计算 `base64("/c whoami")`，与 Rust 侧同一输入必须产出同一字符串。
  */
 const EXPECTED_WHOAMI_B64 = "L2Mgd2hvYW1p";
 
-test("taskAgentWith 下发 POST 到 /task，请求体用大驼峰字段", async () => {
+test("taskAgentWith 走 gateway.task，请求体用大驼峰字段", async () => {
   const { gateway, calls } = fakeGateway([
     { agent_id: "A1B2C3D4", task_id: "t-1", queued_jobs: 1 },
   ]);
@@ -57,11 +75,11 @@ test("taskAgentWith 下发 POST 到 /task，请求体用大驼峰字段", async 
   assert.equal(result.queued_jobs, 1);
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].method, "POST");
-  assert.equal(calls[0].path, "/api/v1/agents/a1b2c3d4/task");
+  assert.equal(calls[0].kind, "task");
+  assert.equal(calls[0].agentId, "a1b2c3d4");
   // 字段名必须与 Rust AgentTaskInfo 的 serde rename 完全一致。
   // TaskID / CommandLine / DemonID / CommandID 四个 key 缺一不可
-  // （服务端未标 serde default，缺 key 会 422 并点名缺失字段）；
+  // （服务端未标 serde default，缺 key 会被拒绝并点名缺失字段）；
   // CommandID 必须是十进制数字串（4112 = CommandProc 0x1010）。
   assert.deepEqual(calls[0].body, {
     TaskID: "",
@@ -73,7 +91,7 @@ test("taskAgentWith 下发 POST 到 /task，请求体用大驼峰字段", async 
   });
 });
 
-test("taskAgentWith 的 Args 与 Rust format_proc_create_args 逐字节一致", async () => {
+test("taskAgentWith 的 Args 五段式逐字节正确", async () => {
   const { gateway, calls } = fakeGateway([{ agent_id: "X", task_id: "t", queued_jobs: 1 }]);
   await taskAgentWith(gateway, "deadbeef", "whoami");
   const args = (calls[0].body as { Args: string }).Args;
@@ -119,41 +137,43 @@ test("taskAgentWith 对非 ASCII 命令行也能编码（UTF-8 → base64）", a
   assert.equal(decoded, "/c echo 你好");
 });
 
-test("taskAgentWith 把路径中的 agent id 做 URL 编码（防注入）", async () => {
-  const { gateway, calls } = fakeGateway([{ agent_id: "X", task_id: "t", queued_jobs: 1 }]);
-  await taskAgentWith(gateway, "0x1f/../../admin", "whoami");
-  // 斜杠必须被编码，否则会变成另一条路径
-  assert.equal(calls[0].path.includes("../"), false);
-  assert.match(calls[0].path, /^\/api\/v1\/agents\/0x1f%2F\.\.%2F\.\.%2Fadmin\/task$/);
-});
-
-test("taskAgentWith 透传服务端错误（不吞异常）", async () => {
+test("taskAgentWith 透传后端错误（不吞异常）", async () => {
   const gateway: AgentGateway = {
-    async send() {
-      throw new Error("404 agent not found");
+    task: async () => {
+      throw new Error("NOT_FOUND: agent DEADBEEF 不存在");
+    },
+    output: async () => {
+      throw new Error("unused");
+    },
+    kill: async () => {
+      throw new Error("unused");
+    },
+    show: async () => {
+      throw new Error("unused");
     },
   };
-  await assert.rejects(() => taskAgentWith(gateway, "deadbeef", "whoami"), /404/);
+  await assert.rejects(() => taskAgentWith(gateway, "deadbeef", "whoami"), /NOT_FOUND/);
 });
 
-test("fetchAgentOutputWith 不带 since 时不附加查询串", async () => {
+test("fetchAgentOutputWith 不带 since 时游标为 undefined", async () => {
   const { gateway, calls } = fakeGateway([{ total: 0, entries: [] }]);
   const page = await fetchAgentOutputWith(gateway, "a1b2c3d4");
   assert.equal(page.total, 0);
-  assert.equal(calls[0].method, "GET");
-  assert.equal(calls[0].path, "/api/v1/agents/a1b2c3d4/output");
-  // GET 不应带请求体
-  assert.equal(calls[0].body, undefined);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].kind, "output");
+  assert.equal(calls[0].agentId, "a1b2c3d4");
+  // 省略 since 时不传值，后端据此全量返回
+  assert.equal(calls[0].since, undefined);
 });
 
-test("fetchAgentOutputWith with since=0 still passes the query parameter", async () => {
+test("fetchAgentOutputWith 对 since=0 原样传递（0 是合法游标）", async () => {
   const { gateway, calls } = fakeGateway([{ total: 0, entries: [] }]);
   await fetchAgentOutputWith(gateway, "a1b2c3d4", 0);
-  // 0 is a valid cursor and must not be dropped (the service accepts strictly-greater-than-0)
-  assert.equal(calls[0].path, "/api/v1/agents/a1b2c3d4/output?since=0");
+  // 0 不能被当成「未传」丢掉，否则增量游标会从错误的起点开始
+  assert.equal(calls[0].since, 0);
 });
 
-test("fetchAgentOutputWith 按行号严格大于游标传参", async () => {
+test("fetchAgentOutputWith 按行号严格大于游标传参并解析条目", async () => {
   const { gateway, calls } = fakeGateway([
     {
       total: 2,
@@ -175,7 +195,7 @@ test("fetchAgentOutputWith 按行号严格大于游标传参", async () => {
     },
   ]);
   const page = await fetchAgentOutputWith(gateway, "a1b2c3d4", 42);
-  assert.equal(calls[0].path, "/api/v1/agents/a1b2c3d4/output?since=42");
+  assert.equal(calls[0].since, 42);
   assert.equal(page.entries.length, 1);
   assert.equal(page.entries[0].id, 43);
   assert.equal(page.entries[0].output, "lab\\\\user");

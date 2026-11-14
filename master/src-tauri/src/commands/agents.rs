@@ -17,6 +17,15 @@ use super::{dispatcher, to_command_error};
 /// 会话命令名：把完整任务体原样入队（保留 Command / SubCommand / Arguments）。
 const SESSION_AGENT_TASK: &str = "agent.task";
 
+/// 会话命令名：按游标读取 agent 已落库的输出。
+const SESSION_AGENT_OUTPUT: &str = "agent.output";
+
+/// `agent.output` 的 agent 标识参数名。
+const OUTPUT_KEY_ID: &str = "id";
+
+/// `agent.output` 的增量游标参数名；缺省表示从头全量读取。
+const OUTPUT_KEY_SINCE: &str = "since";
+
 /// 任务体字段：agent 的 8 位大写十六进制 ID。
 const TASK_KEY_DEMON_ID: &str = "DemonID";
 /// 任务体字段：Demon 命令 ID 的十进制字符串。
@@ -133,6 +142,43 @@ pub async fn agent_exec(
         timeout_secs: timeout_secs.unwrap_or(0),
     };
     dispatch.dispatch(command).await.map_err(to_command_error)
+}
+
+/// 下发完整任务体。
+///
+/// 与 `agent_exec` 的区别：这里不推导、不裁剪任何字段，调用方给什么就入队
+/// 什么。截图、上传下载、文件浏览这类只带 `CommandID` 或额外扩展键的任务
+/// 必须走这条命令，否则会被 `agent_exec` 误判成 shell 命令行。
+#[tauri::command]
+pub async fn agent_task(state: State<'_, Arc<Core>>, body: Value) -> Result<Value, String> {
+    if !body.is_object() {
+        return Err(to_command_error(ToolError::invalid("agent_task 的 body 必须是 JSON 对象")));
+    }
+    let command =
+        CoreCommand::SessionCommand { command: SESSION_AGENT_TASK.to_owned(), params: body };
+    dispatcher(state.inner()).dispatch(command).await.map_err(to_command_error)
+}
+
+/// 按游标读取 agent 输出。
+///
+/// `since` 只取行号大于该值的条目；不传表示全量读取。返回结构与旧 REST
+/// 的 `{ total, entries }` 一致，前端轮询逻辑无需改动。
+#[tauri::command]
+pub async fn agent_output(
+    state: State<'_, Arc<Core>>,
+    id: String,
+    since: Option<i64>,
+) -> Result<Value, String> {
+    let mut params = Map::new();
+    params.insert(OUTPUT_KEY_ID.to_owned(), Value::String(id));
+    if let Some(since) = since {
+        params.insert(OUTPUT_KEY_SINCE.to_owned(), Value::Number(since.into()));
+    }
+    let command = CoreCommand::SessionCommand {
+        command: SESSION_AGENT_OUTPUT.to_owned(),
+        params: Value::Object(params),
+    };
+    dispatcher(state.inner()).dispatch(command).await.map_err(to_command_error)
 }
 
 /// 解析注销模式：显式 `mode` 优先，其次 `force`，都没有时优雅终止。

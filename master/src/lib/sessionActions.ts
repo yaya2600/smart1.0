@@ -1,25 +1,25 @@
 //! 会话详情抽屉的真实数据动作。
 //!
 //! 这一层只做三件事：
-//! 1. 把 teamserver 的 REST 接口封装成可注入 gateway 的纯函数，便于单测；
+//! 1. 把 Tauri command 封装成可注入 gateway 的纯函数，便于单测；
 //! 2. 把 agent 返回的文本表格解析成结构化行，供弹窗渲染；
 //! 3. 统一「下发任务 → 轮询输出 → 超时」的等待语义，避免每个弹窗各写一套。
 //!
-//! 数据来源（证据）：
-//! - 任务：`POST /api/v1/agents/{id}/task`（teamserver/src/api/agents/tasking.rs）
-//! - 输出：`GET /api/v1/agents/{id}/output?since=...`（teamserver/src/api/agents/read.rs）
-//! - 结束：`DELETE /api/v1/agents/{id}`（teamserver/src/api/agents/lifecycle.rs）
+//! 数据来源（v2 单进程版，经 Tauri command 直调）：
+//! - 任务：`agent_task`（app/src/core/dispatch/agents.rs）
+//! - 输出：`agent_output`（按 `since` 游标增量读取）
+//! - 结束：`agent_kill`（graceful / force / deregister 三种语义）
 import {
   defaultAgentGateway,
   fetchAgentOutputWith,
   sendAgentTaskWith,
   type AgentGateway,
 } from "./agentApi.ts";
-import type { AgentOutputEntry, AgentTaskRequest } from "./agentTypes.ts";
-import { httpStatusMessage, parseHttpError } from "./apiError.ts";
+import type { AgentKillResult, AgentOutputEntry, AgentTaskRequest } from "./agentTypes.ts";
+import { isAgentNotFound, parseHttpError } from "./apiError.ts";
 
-/** teamserver agent 接口前缀。 */
-const AGENTS_PATH = "/api/v1/agents";
+/** 结束会话的返回体类型来自统一领域类型，避免两处定义漂移。 */
+export type { AgentKillResult };
 
 /** 任务输出轮询间隔，单位毫秒；与交互终端保持一致。 */
 export const TASK_POLL_INTERVAL_MS = 1500;
@@ -116,18 +116,6 @@ export interface DirectoryListing {
   path: string | null;
   /** 目录项；空数组表示目录为空。 */
   entries: DirectoryEntry[];
-}
-
-/** 结束会话接口的响应体；两种模式字段不同，因此都设为可选。 */
-export interface AgentKillResult {
-  /** agent id，8 位大写十六进制。 */
-  agent_id: string;
-  /** 优雅退出时返回的任务 id。 */
-  task_id?: string;
-  /** 优雅退出时实际入队的作业数。 */
-  queued_jobs?: number;
-  /** 强制结束或只注销时返回 true。 */
-  deregistered?: boolean;
 }
 
 /** 等待任务输出的可调参数；测试通过 now/sleep 注入假时钟，避免真实等待。 */
@@ -506,14 +494,8 @@ export async function killAgentWith(
   agentId: string,
   force: boolean,
 ): Promise<AgentKillResult> {
-  const suffix = force ? "?force=true" : "";
-  const path = `${AGENTS_PATH}/${encodeURIComponent(agentId)}${suffix}`;
-  const text = await gateway.send("DELETE", path);
-  if (!text.trim()) {
-    // 204 之类空响应：返回一个最小结果，调用方仍可提示成功。
-    return { agent_id: agentId.toUpperCase() };
-  }
-  return JSON.parse(text) as AgentKillResult;
+  // v2 用显式语义替代旧的 ?force 查询参数：true=立即移除，false=等待自退。
+  return gateway.kill(agentId, force ? "force" : "graceful");
 }
 
 /** 生产环境封装：结束会话。 */
@@ -530,9 +512,8 @@ export function describeAgentTaskError(error: unknown): string {
   if (error instanceof AgentTaskTimeoutError) {
     return `等待 ${error.timeoutMs / MS_PER_SECOND} 秒仍未收到 agent 回应。会话可能处于休眠，或当前 agent 未实现该命令。`;
   }
-  const detail = parseHttpError(error);
-  if (detail.code === "agent_not_found") {
+  if (isAgentNotFound(error)) {
     return "Agent 已离线或不存在，请刷新会话列表后重试。";
   }
-  return httpStatusMessage(detail.status) ?? detail.message;
+  return parseHttpError(error).message;
 }

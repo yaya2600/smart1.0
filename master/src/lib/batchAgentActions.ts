@@ -1,28 +1,25 @@
 //! 批量会话操作的纯逻辑层。
 //!
-//! 为什么单独成模块：teamserver 只提供单会话的
-//! `DELETE /api/v1/agents/{id}`（见 teamserver/src/api/agents/tasking.rs:26-79），
-//! 没有批量端点。批量删除必须由前端循环调用单接口，因此这里负责三件容易出错的事：
-//! 1. 按模式拼出正确的查询参数（force / deregister_only）；
-//! 2. 用有限并发跑完一批，避免 60 多个请求同时打满 teamserver；
+//! 为什么单独成模块：v2 单进程版只有单条 Tauri 命令 `agent_kill`，
+//! 没有批量端点。批量处理必须由前端循环调用单条命令，因此这里负责三件容易出错的事：
+//! 1. 把三种模式（graceful / force / deregister）原样交给命令层；
+//! 2. 用有限并发跑完一批，避免几十个命令同时打到 core；
 //! 3. 把逐条结果汇总成可展示的成功/失败数字，失败项交给界面保留以便重试。
 //!
-//! 数据来源（证据）：`teamserver/src/api/agents/tasking.rs`
-//! - 不带参数：下发 kill 任务，返回 202，等 agent 自己退出；
-//! - `?force=true`：下发 kill 后立即从注册表移除；
-//! - `?deregister_only=true`：不下发命令，只删服务端记录。
+//! 语义来源（证据）：master/src-tauri/src/commands/agents.rs 的 `agent_kill`
+//! - `graceful`：下发 kill 任务，等 agent 自己退出；
+//! - `force`：下发 kill 后立即从注册表移除；
+//! - `deregister`：不下发命令，只删服务端记录。
 
 import type { AgentGateway } from "./agentApi.ts";
-import { httpStatusMessage, parseHttpError } from "./apiError.ts";
+import type { AgentKillMode } from "./agentTypes.ts";
+import { isAgentNotFound, parseHttpError } from "./apiError.ts";
 
-/** 批量处理模式：与 teamserver 的三种 DELETE 语义一一对应。 */
-export type BatchDeleteMode = "graceful" | "force" | "deregister";
+/** 批量处理模式：与 `agent_kill` 的三种 mode 一一对应。 */
+export type BatchDeleteMode = AgentKillMode;
 
-/** 默认并发数：4 路足够快，又不会把 teamserver 的连接池打满。 */
+/** 默认并发数：4 路足够快，又不会把 core 的任务队列一次性塞满。 */
 export const DEFAULT_BATCH_CONCURRENCY = 4;
-
-/** teamserver agent 接口前缀。 */
-const AGENTS_PATH = "/api/v1/agents";
 
 /** 单条错误文案最大字符数：弹窗/Toast 只展示一行，避免整段 JSON 撑破布局。 */
 const ERROR_MESSAGE_MAX_CHARS = 120;
@@ -61,25 +58,12 @@ export const BATCH_MODE_ACTION_LABEL: Record<BatchDeleteMode, string> = {
   deregister: "删除记录",
 };
 
-/**
- * 拼出单条会话的删除路径。
- *
- * 参数名必须与服务端完全一致（下划线），否则 serde 会忽略并把请求当成普通结束。
- */
-export function batchDeletePath(agentId: string, mode: BatchDeleteMode): string {
-  const base = `${AGENTS_PATH}/${encodeURIComponent(agentId)}`;
-  if (mode === "force") return `${base}?force=true`;
-  if (mode === "deregister") return `${base}?deregister_only=true`;
-  return base;
-}
-
 /** 把底层异常转成一句可读中文；未知错误保留原文而不是吞掉。 */
 export function describeBatchFailure(error: unknown): string {
-  const detail = parseHttpError(error);
-  if (detail.code === "agent_not_found") {
+  if (isAgentNotFound(error)) {
     return "会话不存在或已经被移除";
   }
-  const text = httpStatusMessage(detail.status) ?? detail.message;
+  const text = parseHttpError(error).message;
   const normalized = text.replace(/\s+/g, " ").trim();
   if (normalized === "") return "未知错误";
   return normalized.length > ERROR_MESSAGE_MAX_CHARS
@@ -88,12 +72,12 @@ export function describeBatchFailure(error: unknown): string {
 }
 
 /**
- * 对一批会话执行删除（可注入 gateway，便于单测）。
+ * 对一批会话执行结束/删除（可注入 gateway，便于单测）。
  *
- * 去重：同一个 id 只请求一次。否则第二条请求会因记录已删而报 404，
+ * 去重：同一个 id 只请求一次。否则第二条请求会因记录已删而报 NOT_FOUND，
  * 把一次成功操作污染成「部分失败」。
  *
- * @param gateway 网络实现
+ * @param gateway 通道实现
  * @param agentIds 会话 id 列表，允许重复
  * @param mode 处理模式
  * @param concurrency 并发上限；小于 1 时按 1 处理
@@ -124,7 +108,7 @@ export async function batchDeleteAgentsWith(
       if (index >= total) return;
       const agentId = uniqueIds[index];
       try {
-        await gateway.send("DELETE", batchDeletePath(agentId, mode));
+        await gateway.kill(agentId, mode);
         results[index] = { agentId, ok: true, message: null };
       } catch (error) {
         results[index] = { agentId, ok: false, message: describeBatchFailure(error) };
@@ -138,7 +122,7 @@ export async function batchDeleteAgentsWith(
   return results;
 }
 
-/** 生产环境封装：使用默认 gateway 对一批会话执行删除。 */
+/** 生产环境封装：使用默认 gateway 对一批会话执行结束/删除。 */
 export function batchDeleteAgents(
   agentIds: readonly string[],
   mode: BatchDeleteMode,

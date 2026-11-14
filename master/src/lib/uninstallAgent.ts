@@ -16,9 +16,9 @@
 //! 任务会一直排在队列里，等 Agent 下次回连才可能执行。
 import type { AgentKind, SessionRecord, SessionStatus } from "./sessionTypes.ts";
 import type { AgentGateway } from "./agentApi.ts";
-import { defaultAgentGateway, sendAgentTaskWith } from "./agentApi.ts";
+import { defaultAgentGateway } from "./agentApi.ts";
 import type { AgentTaskQueued, AgentTaskRequest } from "./agentTypes.ts";
-import { parseHttpError } from "./apiError.ts";
+import { isAgentNotFound } from "./apiError.ts";
 
 /** 卸载命令 id：`DemonCommand::CommandUninstall` = 3010。 */
 export const UNINSTALL_COMMAND_ID = "3010";
@@ -49,9 +49,6 @@ const UNINSTALL_PAYLOAD_BYTES = 8;
 
 /** 单个 u32 的字节数；用于计算第二个字段的写入偏移。 */
 const U32_BYTES = 4;
-
-/** teamserver agent 接口前缀。 */
-const AGENTS_PATH = "/api/v1/agents";
 
 /** Demon 退出确认的默认等待时长，单位毫秒。 */
 export const DEMON_EXIT_TIMEOUT_MS = 10_000;
@@ -236,7 +233,7 @@ export function uninstallAgentWith(
   flags: number = DEFAULT_UNINSTALL_FLAGS,
   delaySeconds: number = DEFAULT_UNINSTALL_DELAY_SECONDS,
 ): Promise<AgentTaskQueued> {
-  return sendAgentTaskWith(gateway, agentId, buildUninstallTask(agentId, flags, delaySeconds));
+  return gateway.task(agentId, buildUninstallTask(agentId, flags, delaySeconds));
 }
 
 /**
@@ -254,11 +251,10 @@ export async function uninstallDemonWith(
   agentId: string,
   options: DemonUninstallOptions = {},
 ): Promise<void> {
-  const path = `${AGENTS_PATH}/${encodeURIComponent(agentId)}`;
-  // 202 = CommandExit(92) 已入队；Agent 在下一次回连时消费。
-  await gateway.send("DELETE", path);
+  // graceful = 下发 CommandExit(92)；Agent 在下一次回连时消费。
+  await gateway.kill(agentId, "graceful");
 
-  const exited = await waitForDemonExit(gateway, path, options);
+  const exited = await waitForDemonExit(gateway, agentId, options);
   if (!exited) {
     const seconds = Math.round(
       (options.timeoutMs ?? DEMON_EXIT_TIMEOUT_MS) / 1000,
@@ -269,10 +265,11 @@ export async function uninstallDemonWith(
   }
 
   try {
-    await gateway.send("DELETE", `${path}?deregister_only=true`);
+    // deregister = 只删服务端记录，不再给 Agent 下发任何命令。
+    await gateway.kill(agentId, "deregister");
   } catch (error) {
-    // 404：Agent 退出时记录已被别处移除，对卸载而言等同于成功。
-    if (parseHttpError(error).status !== 404) throw error;
+    // 记录已被别处移除：对卸载而言等同于成功。
+    if (!isAgentNotFound(error)) throw error;
   }
 }
 
@@ -283,7 +280,7 @@ export async function uninstallDemonWith(
  */
 async function waitForDemonExit(
   gateway: AgentGateway,
-  path: string,
+  agentId: string,
   options: DemonUninstallOptions,
 ): Promise<boolean> {
   const timeoutMs = Math.max(0, options.timeoutMs ?? DEMON_EXIT_TIMEOUT_MS);
@@ -293,12 +290,11 @@ async function waitForDemonExit(
 
   for (;;) {
     try {
-      const text = await gateway.send("GET", path);
-      const record = JSON.parse(text) as { Active?: boolean };
+      const record = await gateway.show(agentId);
       if (record.Active === false) return true;
     } catch (error) {
       // 记录已经被移除：没有进程会再回连，视为退出完成。
-      if (parseHttpError(error).status === 404) return true;
+      if (isAgentNotFound(error)) return true;
       // 其他错误（网络抖动、代理重启）继续重试，直到超时。
     }
     if (Date.now() >= deadline) return false;

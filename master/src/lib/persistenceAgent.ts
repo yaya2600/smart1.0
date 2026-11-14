@@ -11,7 +11,7 @@
 //! `target/...` 构建目录；`cargo clean` 后构建目录会消失，自启也就失效。
 import type { SessionRecord } from "./sessionTypes.ts";
 import type { AgentGateway } from "./agentApi.ts";
-import { defaultAgentGateway, sendAgentTaskWith } from "./agentApi.ts";
+import { defaultAgentGateway } from "./agentApi.ts";
 import type { AgentTaskQueued, AgentTaskRequest } from "./agentTypes.ts";
 
 /** Phantom 持久化命令 id：`DemonCommand::CommandPersist` = 3000。 */
@@ -127,7 +127,8 @@ export function setBootPersistenceWith(
   install: boolean,
   command: string = PHANTOM_BOOT_COMMAND,
 ): Promise<AgentTaskQueued> {
-  return sendAgentTaskWith(gateway, agentId, buildPersistTask(agentId, install, command));
+  // 命令体由 buildPersistTask 组装，gateway 只负责投递。
+  return gateway.task(agentId, buildPersistTask(agentId, install, command));
 }
 
 /** 生产环境封装：向一个 Phantom 会话下发开机自启/取消自启命令。 */

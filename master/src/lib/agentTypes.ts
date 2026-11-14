@@ -1,11 +1,12 @@
 //! 交互终端与 agent 操作的领域类型（前端侧）。
 //!
-//! 字段名与 teamserver REST 响应严格一致：
-//! - `AgentTaskQueuedResponse` 见 teamserver/src/api/agents/mod.rs:33
-//! - `AgentOutputPage` / `AgentOutputEntry` 见 teamserver/src/api/agents/read.rs:135/166
-//! - `AgentTaskInfo` 请求体字段见 common/src/operator/agents.rs:104（大驼峰）
+//! 字段名与 Rust 侧 serde 契约严格一致（v2 单进程版经 Tauri command 直调）：
+//! - `AgentTaskQueued` / `AgentOutputPage` / `AgentOutputEntry` 对应
+//!   `app/src/core/dispatch/agents.rs` 的返回值；
+//! - `AgentTaskRequest` 的字段名对应 `common/src/operator/agents.rs`（大驼峰）；
+//! - `AgentKillResult` 对应 `app/src/core/dispatch/agents.rs::kill` 的三种返回形态。
 
-/** `POST /agents/{id}/task` 的 202 响应体。 */
+/** 下发任务后的排队结果（Tauri command `agent_task` 的返回值）。 */
 export interface AgentTaskQueued {
   /** Agent id，8 位大写十六进制（如 `A1B2C3D4`）。 */
   agent_id: string;
@@ -15,7 +16,7 @@ export interface AgentTaskQueued {
   queued_jobs: number;
 }
 
-/** `GET /agents/{id}/output` 返回的单条输出。 */
+/** 单条 agent 输出（Tauri command `agent_output` 的条目）。 */
 export interface AgentOutputEntry {
   /** 数据库行号，用作轮询游标（严格大于该值的行才会返回）。 */
   id: number;
@@ -41,7 +42,7 @@ export interface AgentOutputEntry {
   exit_code: number | null;
 }
 
-/** `GET /agents/{id}/output` 的分页响应体。 */
+/** 按游标读取 agent 输出的分页结果。 */
 export interface AgentOutputPage {
   /** 本次返回的条目数。 */
   total: number;
@@ -50,7 +51,7 @@ export interface AgentOutputPage {
 }
 
 /**
- * `POST /agents/{id}/task` 的请求体：与 Rust `AgentTaskInfo` 一一对应。
+ * 下发任务的请求体：与 Rust `AgentTaskInfo` 一一对应。
  *
  * 字段是否必填由 Rust 侧 serde 属性决定（common/src/operator/agents.rs:104）。
  * `TaskID` / `CommandLine` / `DemonID` / `CommandID` 四个字段没有
@@ -111,4 +112,47 @@ export interface AgentTaskRequest {
   TaskMessage?: string;
   /** 命令名（`shell` / `ls` / `download` 等）；参考实现不下发，留作扩展。 */
   Command?: string;
+}
+
+/** 结束会话的三种语义，与 Rust 命令 `agent_kill` 的 `mode` 参数一致。 */
+export type AgentKillMode =
+  /** 优雅结束：下发 CommandExit(92)，等 agent 自己退出，记录保留。 */
+  | "graceful"
+  /** 强制结束：下发后立即从注册表移除，队列随之丢弃。 */
+  | "force"
+  /** 只删服务端记录，不给 agent 下发任何命令。 */
+  | "deregister";
+
+/**
+ * 结束会话的返回体。
+ *
+ * 三种模式返回字段不同，因此全部设为可选：
+ * - graceful：agent_id + mode + task_id + queued_jobs；
+ * - force：在 graceful 基础上多一个 removed=true；
+ * - deregister：agent_id + mode + removed=true。
+ */
+export interface AgentKillResult {
+  /** agent id，8 位大写十六进制。 */
+  agent_id: string;
+  /** 实际执行的结束语义。 */
+  mode?: AgentKillMode;
+  /** 优雅/强制结束后下发的任务 id。 */
+  task_id?: string;
+  /** 实际入队的作业条数。 */
+  queued_jobs?: number;
+  /** true=服务端记录已被移除。 */
+  removed?: boolean;
+}
+
+/**
+ * 单个会话详情（Rust `AgentRecord` 的透传）。
+ *
+ * 字段全集见 `common/src/domain/agents.rs`，前端只强约束 `Active`：
+ * 卸载流程用它判断 agent 是否已停止回调，其余字段保持原样供调试展示。
+ */
+export interface AgentShowRecord {
+  /** true=agent 仍在回调；false=已休眠或已退出。 */
+  Active?: boolean;
+  /** 其余 AgentRecord 字段原样透传，前端不做二次建模。 */
+  [key: string]: unknown;
 }

@@ -1,15 +1,17 @@
-//! sessionActions 的单元测试：锁定请求体、文本表格解析与轮询语义。
+//! sessionActions 的单元测试：锁定任务体、文本表格解析与轮询语义。
 //!
-//! 这些行为都无法靠类型检查发现：字段名拼错会让 teamserver 直接 4xx，
+//! 这些行为都无法靠类型检查发现：字段名拼错会让后端拒绝任务，
 //! 列偏移算错会把目录大小当成文件名，轮询过早返回则会把命令回显当结果。
 //! 因此每个关键分支都用假 gateway + 假时钟固定下来。
+//!
+//! v2 起没有 REST：假 gateway 只记录 task / output / kill / show 四类调用。
 //!
 //! 运行：node --experimental-strip-types --test src/lib/sessionActions.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { AgentGateway } from "./agentApi.ts";
-import type { AgentOutputEntry } from "./agentTypes.ts";
+import type { AgentKillMode, AgentOutputEntry } from "./agentTypes.ts";
 import {
   AgentTaskTimeoutError,
   awaitTaskOutputWith,
@@ -25,23 +27,44 @@ import {
 
 /** 假 gateway 的一次调用记录。 */
 interface GatewayCall {
-  method: string;
-  path: string;
-  body: unknown;
+  /** 调用的 gateway 方法名 */
+  kind: "task" | "output" | "kill" | "show";
+  /** 目标会话 id */
+  agentId: string;
+  /** task 调用传入的任务体 */
+  body?: unknown;
+  /** output 调用传入的游标（undefined 表示未传） */
+  since?: number;
+  /** kill 调用传入的结束模式 */
+  mode?: AgentKillMode;
 }
 
-/** 构造带调用记录的假 gateway；响应按队列消费，对象自动序列化。 */
+/** 构造带调用记录的假 gateway；响应按队列消费。 */
 function fakeGateway(responses: unknown[]): {
   gateway: AgentGateway;
   calls: GatewayCall[];
 } {
   const calls: GatewayCall[] = [];
+  const next = (): unknown => {
+    const value = responses.shift();
+    return value === undefined ? "" : value;
+  };
   const gateway: AgentGateway = {
-    async send(method, path, body) {
-      calls.push({ method, path, body: body ? JSON.parse(body) : undefined });
-      const next = responses.shift();
-      if (next === undefined) return "";
-      return typeof next === "string" ? next : JSON.stringify(next);
+    async task(agentId, body) {
+      calls.push({ kind: "task", agentId, body });
+      return next() as never;
+    },
+    async output(agentId, since) {
+      calls.push({ kind: "output", agentId, since });
+      return next() as never;
+    },
+    async kill(agentId, mode) {
+      calls.push({ kind: "kill", agentId, mode });
+      return next() as never;
+    },
+    async show(agentId) {
+      calls.push({ kind: "show", agentId });
+      return next() as never;
     },
   };
   return { gateway, calls };
@@ -65,13 +88,13 @@ function outputEntry(overrides: Partial<AgentOutputEntry>): AgentOutputEntry {
   };
 }
 
-/** 进程表的一行：名称列固定 36 字符，与 teamserver 输出对齐。 */
+/** 进程表的一行：名称列固定 36 字符，与服务端输出对齐。 */
 function processLine(name: string, rest: string): string {
   return `${name.padEnd(36)}${rest}`;
 }
 
 /**
- * 目录表的一行：严格按 teamserver directory.rs 的格式串拼装。
+ * 目录表的一行：严格按服务端 directory 输出格式拼装。
  * 格式为 `modified:<17}    {type:<5}  {size:<12}   {name}`。
  */
 function directoryLine(modified: string, typeText: string, sizeText: string, name: string): string {
@@ -271,26 +294,27 @@ test("runProcessListWith 走完基线游标 → 下发 → 轮询 → 解析全�
 
   assert.equal(rows.length, 1);
   assert.equal(rows[0].name, "specter.exe");
-  assert.equal(calls[0].path, "/api/v1/agents/9a14d431/output");
-  assert.equal(calls[1].method, "POST");
-  assert.equal(calls[1].path, "/api/v1/agents/9a14d431/task");
+  // 调用序列：基线输出（不带游标）→ 下发任务 → 用基线游标轮询 → 用新游标收口
+  assert.equal(calls[0].kind, "output");
+  assert.equal(calls[0].agentId, "9a14d431");
+  assert.equal(calls[0].since, undefined);
+  assert.equal(calls[1].kind, "task");
+  assert.equal(calls[1].agentId, "9a14d431");
   assert.equal((calls[1].body as { CommandID: string }).CommandID, "12");
+  assert.equal(calls[2].kind, "output");
+  assert.equal(calls[2].since, 0);
+  assert.equal(calls[3].kind, "output");
+  assert.equal(calls[3].since, 7);
 });
 
-test("killAgentWith 强制结束使用 ?force=true，普通结束不带参数", async () => {
-  const forced = fakeGateway([{ agent_id: "9A14D431", deregistered: true }]);
+test("killAgentWith 走 agent_kill，force 与 graceful 用不同 mode", async () => {
+  const forced = fakeGateway([{ agent_id: "9A14D431", mode: "force", removed: true }]);
   await killAgentWith(forced.gateway, "9a14d431", true);
-  assert.equal(forced.calls[0].method, "DELETE");
-  assert.equal(forced.calls[0].path, "/api/v1/agents/9a14d431?force=true");
+  assert.deepEqual(forced.calls, [{ kind: "kill", agentId: "9a14d431", mode: "force" }]);
 
-  const graceful = fakeGateway([{ agent_id: "9A14D431", task_id: "T-KILL", queued_jobs: 1 }]);
+  const graceful = fakeGateway([
+    { agent_id: "9A14D431", mode: "graceful", task_id: "T-KILL", queued_jobs: 1 },
+  ]);
   await killAgentWith(graceful.gateway, "9a14d431", false);
-  assert.equal(graceful.calls[0].path, "/api/v1/agents/9a14d431");
-});
-
-test("killAgentWith 兼容空响应体", async () => {
-  const { gateway } = fakeGateway([""]);
-  assert.deepEqual(await killAgentWith(gateway, "9a14d431", true), {
-    agent_id: "9A14D431",
-  });
+  assert.deepEqual(graceful.calls, [{ kind: "kill", agentId: "9a14d431", mode: "graceful" }]);
 });

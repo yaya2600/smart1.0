@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { toSessionRecord, type ApiAgentInfo } from "./sessionMapper.ts";
+import { toSessionRecord, toSessionRecordsFromTriples, type ApiAgentInfo } from "./sessionMapper.ts";
 
 /** 构造一条完整 API agent 记录，只覆盖用例关心的字段。 */
 function agent(overrides: Partial<ApiAgentInfo> = {}): ApiAgentInfo {
@@ -89,4 +89,57 @@ test("Linux 内核 patch 号不按 Windows build 重复追加", () => {
     Date.parse("2026-10-25T00:00:05Z"),
   );
   assert.equal(row.os, "Linux 6.8.3");
+});
+
+test("三元组转会话记录：listener 与家族落位", () => {
+  const rows = toSessionRecordsFromTriples(
+    [[agent({ AgentID: 0x0012ab34, Listener: "http-c2", AgentType: "Specter" }), "http-c2", "Specter"]],
+    Date.parse("2026-10-25T00:00:05Z"),
+  );
+  assert.equal(rows.length, 1);
+  const row = rows[0];
+  assert.equal(row.id, "0012ab34");
+  assert.equal(row.listener, "http-c2");
+  assert.equal(row.agent, "Specter");
+  assert.equal(row.status, "active");
+});
+
+test("三元组转会话记录：坏项逐条丢弃", () => {
+  const rows = toSessionRecordsFromTriples(
+    [
+      "x",
+      null,
+      {},
+      [agent()],
+      ["x", "http-c2", "Demon"],
+      [agent({ AgentID: 0x00000002 }), "http-c2", "Demon"],
+    ],
+    Date.parse("2026-10-25T00:00:05Z"),
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "00000002");
+});
+
+test("三元组转会话记录：第二三项覆盖记录体内旧值", () => {
+  const rows = toSessionRecordsFromTriples(
+    [
+      [
+        agent({
+          ProcessName: "phantom",
+          ProcessPath: "/tmp/phantom",
+          OSVersion: "Unknown",
+          OSBuild: 0,
+          Listener: "旧值",
+          AgentType: "Demon",
+        }),
+        "new-listener",
+        "Phantom",
+      ],
+    ],
+    Date.parse("2026-10-25T00:00:05Z"),
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].listener, "new-listener");
+  assert.equal(rows[0].agent, "Phantom");
+  assert.equal(rows[0].os, "Linux");
 });

@@ -13,7 +13,7 @@
 //!   M1/U3 契约要求 master 从 teamserver 健康检查拿
 //!   `screen_udp_port` / `screen_udp_host`，不在 UI 里硬编码端口。
 import type { AgentGateway } from "./agentApi.ts";
-import { defaultAgentGateway, sendAgentTaskWith } from "./agentApi.ts";
+import { defaultAgentGateway } from "./agentApi.ts";
 import type { AgentTaskQueued, AgentTaskRequest } from "./agentTypes.ts";
 
 /**
@@ -235,7 +235,8 @@ export function setScreenStreamWith(
   start: boolean,
   endpoint?: ScreenUdpEndpoint,
 ): Promise<AgentTaskQueued> {
-  return sendAgentTaskWith(gateway, agentId, buildScreenStreamTask(agentId, start, endpoint));
+  // 命令体由 buildScreenStreamTask 组装，gateway 只负责投递。
+  return gateway.task(agentId, buildScreenStreamTask(agentId, start, endpoint));
 }
 
 /** 生产环境封装：启动推流，可携带 teamserver 通告的 UDP 端点。 */

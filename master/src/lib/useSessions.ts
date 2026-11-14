@@ -1,4 +1,4 @@
-//! 会话数据源 hook：从 teamserver 拉取真实 agent 记录。
+//! 会话数据源 hook：经 Tauri command 拉取真实 agent 记录。
 //!
 //! 行为约定：
 //! - 首次挂载立即拉一次；之后按 REFRESH_INTERVAL_MS 周期刷新，让「最后心跳」
@@ -7,8 +7,8 @@
 //!   从未成功过则保持空列表，绝不注入演示数据。
 //! - 页面隐藏时暂停轮询，回到前台再恢复，避免无谓请求。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGetJson, withTimeout } from "./apiClient";
-import { toSessionRecords, type ApiAgentInfo } from "./sessionMapper";
+import { agentList, withTimeout } from "./commands";
+import { toSessionRecordsFromTriples } from "./sessionMapper";
 import type { SessionRecord } from "./sessionTypes";
 
 /** 轮询间隔，单位毫秒。取 3000：agent 默认 2 秒心跳，3 秒刷新足够跟上。 */
@@ -16,9 +16,6 @@ const REFRESH_INTERVAL_MS = 3000;
 
 /** 拉取超时，单位毫秒。取 8000：与 Rust 侧 10 秒上限留出余量。 */
 const REQUEST_TIMEOUT_MS = 8000;
-
-/** teamserver agent 列表接口路径。 */
-const AGENTS_PATH = "/api/v1/agents";
 
 export interface UseSessionsResult {
   /** 当前展示的真实会话列表；请求失败且从未成功时为空数组 */
@@ -44,11 +41,12 @@ export function useSessions(): UseSessionsResult {
 
   const fetchOnce = useCallback(async () => {
     try {
-      const agents = await withTimeout(apiGetJson<ApiAgentInfo[]>(AGENTS_PATH), REQUEST_TIMEOUT_MS);
+      // agent_list 返回 [AgentRecord, listener, kind] 三元组数组。
+      const agents = await withTimeout(agentList<unknown[]>(), REQUEST_TIMEOUT_MS);
       if (disposedRef.current) return;
       // 用收到数据的时刻统一计算「最后心跳」差值，保证同一行内多个时间字段一致。
       const now = Date.now();
-      setSessions(toSessionRecords(agents, now));
+      setSessions(toSessionRecordsFromTriples(agents, now));
       setError(null);
       setLastSyncedAt(now);
     } catch (err) {

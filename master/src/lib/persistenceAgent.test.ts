@@ -1,4 +1,4 @@
-//! persistenceAgent 的单元测试：锁定 3000 的载荷字节与请求路径。
+//! persistenceAgent 的单元测试：锁定 3000 的载荷字节与任务通道。
 //!
 //! 3000 的字段顺序一旦写错，Agent 会把 method 当 op、把长度前缀当命令，
 //! 只会在运行期表现为「unknown persist method」或解析失败，因此用固定
@@ -9,6 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { AgentGateway } from "./agentApi.ts";
+import type { AgentTaskRequest } from "./agentTypes.ts";
 import {
   PERSIST_COMMAND_ID,
   PHANTOM_BOOT_COMMAND,
@@ -24,21 +25,30 @@ import {
 
 /** 一次 gateway 调用记录。 */
 interface GatewayCall {
-  /** HTTP 方法。 */
-  method: string;
-  /** 请求路径。 */
-  path: string;
-  /** 反序列化后的请求体。 */
-  body: Record<string, unknown> | undefined;
+  /** 调用的是哪个通道方法。 */
+  kind: "task" | "output" | "kill" | "show";
+  /** 目标 agent id，保持调用方原始大小写。 */
+  agentId: string;
+  /** kind=task 时的任务体。 */
+  body?: AgentTaskRequest;
 }
 
-/** 假 gateway：只记录请求并返回 202 等价体。 */
+/** 假 gateway：只记录 task 调用并返回固定的入队结果。 */
 function fakeGateway(): { gateway: AgentGateway; calls: GatewayCall[] } {
   const calls: GatewayCall[] = [];
   const gateway: AgentGateway = {
-    async send(method, path, body) {
-      calls.push({ method, path, body: body ? JSON.parse(body) : undefined });
-      return JSON.stringify({ agent_id: "4A49A879", task_id: "00000001", queued_jobs: 1 });
+    async task(agentId, body) {
+      calls.push({ kind: "task", agentId, body });
+      return { agent_id: "4A49A879", task_id: "00000001", queued_jobs: 1 };
+    },
+    async output() {
+      throw new Error("persistenceAgent 不应调用 output");
+    },
+    async kill() {
+      throw new Error("persistenceAgent 不应调用 kill");
+    },
+    async show() {
+      throw new Error("persistenceAgent 不应调用 show");
     },
   };
   return { gateway, calls };
@@ -76,14 +86,14 @@ test("任务体字段完整，CommandID 固定 3000", () => {
   assert.match(body.CommandLine ?? "", /install phantom boot persistence/);
 });
 
-test("下发到 /agents/{id}/task 且使用 POST", async () => {
+test("下发任务走 task 通道且字段完整", async () => {
   const { gateway, calls } = fakeGateway();
   const queued = await setBootPersistenceWith(gateway, "4a49a879", true);
   assert.equal(queued.queued_jobs, 1);
   assert.equal(calls.length, 1);
   const call = calls[0]!;
-  assert.equal(call.method, "POST");
-  assert.equal(call.path, "/api/v1/agents/4a49a879/task");
+  assert.equal(call.kind, "task");
+  assert.equal(call.agentId, "4a49a879");
   assert.deepEqual(Object.keys(call.body ?? {}).sort(), [
     "CommandID",
     "CommandLine",

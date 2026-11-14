@@ -229,6 +229,8 @@ pub fn run() {
             commands::agents::agent_list,
             commands::agents::agent_show,
             commands::agents::agent_exec,
+            commands::agents::agent_task,
+            commands::agents::agent_output,
             commands::agents::agent_kill,
             commands::files::agent_upload,
             commands::files::agent_download,

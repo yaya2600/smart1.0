@@ -1,12 +1,15 @@
-//! teamserver agent 记录 → 首页会话记录的映射层。
+//! agent 记录 → 首页会话记录的映射层（v2 单进程版）。
 //!
-//! 数据来源（证据）：`GET /api/v1/agents` 响应，字段定义见
-//! teamserver/src/api/agents/read.rs 的 `ApiAgentInfo`（serde 已 rename）。
+//! 数据来源（证据）：Tauri command `agent_list`。返回裸数组，每个元素是
+//! `[AgentRecord, listener_name, agent_kind]` 三元组：
+//! - `AgentRecord` 字段全集见 common/src/domain/agents.rs；
+//! - `listener_name` 由 core 侧 join 得到，不在记录体内；
+//! - `agent_kind` 是 Demon / Archon / Phantom / Specter 之一。
 //! 目标结构：src/lib/sessionTypes.ts 的 `SessionRecord`，字段与原型
 //! pic/index.html 的 data-* 属性同名，因此映射后可直接复用原有渲染与筛选逻辑。
 import type { AgentKind, SessionRecord, SessionStatus } from "./sessionTypes";
 
-/** teamserver `GET /api/v1/agents` 的单条记录。 */
+/** `agent_list` 里 agent 记录体的结构（三元组的第一项）。 */
 export interface ApiAgentInfo {
   AgentID: number;
   Active: boolean;
@@ -38,9 +41,9 @@ export interface ApiAgentInfo {
   /**
    * 会话所属 Agent 家族：Demon / Archon / Phantom / Specter。
    *
-   * 由 teamserver 依据 Archon magic、ECDH 传输标志与可执行文件路径推断，
-   * 比进程名可靠（Archon 注入 notepad 时进程名是 notepad.exe）。
-   * 旧版 teamserver 不返回该字段，映射层会回退到按进程名推断。
+   * v2 不放在记录体里，而是三元组的第三项；本字段仅用于把
+   * `toSessionRecordsFromTriples` 合成后的临时对象接入同一套映射逻辑。
+   * 缺失时回退到按进程名推断。
    */
   AgentType?: string;
 }
@@ -198,4 +201,36 @@ export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): 
 /** 批量转换，保持 teamserver 返回的原始顺序。 */
 export function toSessionRecords(agents: ApiAgentInfo[], now: number = Date.now()): SessionRecord[] {
   return agents.map((agent) => toSessionRecord(agent, now));
+}
+
+/**
+ * 把 `agent_list` 的三元组数组转成会话记录。
+ *
+ * `agent_list` 返回裸数组，元素形如 `[AgentRecord, listener, kind]`。
+ * 这里先做形状校验，再把 listener / agent kind 合进记录的临时副本，
+ * 复用 `toSessionRecord` 的全部展示逻辑；形状不符的坏项直接丢弃，
+ * 避免一条脏数据让整个列表渲染失败。
+ *
+ * @param items `agent_list` 的原始返回值（未知形状，逐项校验）
+ * @param now 统一的心跳基准时刻，默认 `Date.now`
+ * @returns 按原顺序排列的会话记录
+ */
+export function toSessionRecordsFromTriples(
+  items: unknown[],
+  now: number = Date.now(),
+): SessionRecord[] {
+  const records: ApiAgentInfo[] = [];
+  for (const item of items) {
+    if (!Array.isArray(item) || item.length < 2) continue;
+    const record = item[0];
+    if (typeof record !== "object" || record === null) continue;
+    const listener = typeof item[1] === "string" ? item[1] : "";
+    const agentType = typeof item[2] === "string" ? item[2] : undefined;
+    records.push({
+      ...(record as ApiAgentInfo),
+      Listener: listener,
+      AgentType: agentType,
+    });
+  }
+  return toSessionRecords(records, now);
 }
