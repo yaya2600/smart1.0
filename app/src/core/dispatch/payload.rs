@@ -144,6 +144,9 @@ pub(super) async fn handle(
         "payload.capabilities" => Ok(capabilities()),
         "payload.build_script" => build_script(core, params).await,
         "payload.job" => job(core, params).await,
+        // 工具白名单里同时存在点号与连字符两种写法，历史调用方各用一半，
+        // 这里一并认下，避免同一个动作出现两条失败路径。
+        "payload_cache.flush" | "payload-cache.flush" => flush_cache(core).await,
         _ => return None,
     };
     Some(out)
@@ -184,8 +187,8 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let sleep = params.get("sleep").and_then(Value::as_u64);
     let amsi_etw = param_opt_str(params, "amsi_etw");
     // 校验顺序与旧实现一致：格式 → agent → 组合 → 架构 → AMSI/ETW。
-    let havoc_format = cli_format_to_havoc(format).map_err(|m| ToolError::invalid(m))?;
-    let agent_type = normalize_agent_type(agent).map_err(|m| ToolError::invalid(m))?;
+    let havoc_format = cli_format_to_havoc(format).map_err(ToolError::invalid)?;
+    let agent_type = normalize_agent_type(agent).map_err(ToolError::invalid)?;
     // Phantom / Specter 是 Rust agent，构建流水线只产出 exe。
     if matches!(agent_type, "Phantom" | "Specter") && format != "exe" {
         return Err(ToolError::invalid(format!(
@@ -488,4 +491,15 @@ async fn build_script(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let filename = build_script_filename(listener);
     info!(%listener, ecdh = ecdh.is_some(), env_count = env_vars.len(), "已导出 Phantom 构建脚本");
     Ok(json!({ "script": script, "filename": filename }))
+}
+
+/// 清空构建缓存目录，返回删除的文件条数。
+///
+/// 缓存是纯派生数据：清空后下一次构建会重新编译，不影响已入库的载荷记录。
+async fn flush_cache(core: &Core) -> Result<Value, ToolError> {
+    let flushed = core.payloads.cache().flush().await.map_err(|error| {
+        ToolError::api("PAYLOAD_CACHE_FLUSH_FAILED", format!("清空 payload 缓存失败：{error}"))
+    })?;
+    info!(flushed, "payload 缓存已清空");
+    Ok(json!({ "flushed": flushed }))
 }

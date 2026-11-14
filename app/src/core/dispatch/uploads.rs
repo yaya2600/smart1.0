@@ -230,29 +230,28 @@ async fn status(core: &Core, params: &Value) -> Result<Value, ToolError> {
     }
 
     let mut view = core.uploads.view(&upload_id).await.map_err(map_upload_error)?;
-    if view.state == "running" {
-        if let Some(task_id) = view.task_id.as_deref().filter(|id| !id.is_empty()) {
-            if let Some(record) = core
-                .db
-                .transfers()
-                .get_by_task_id(task_id)
-                .await
-                .map_err(|error| ToolError::api("UPLOAD_STATUS_FAILED", error.to_string()))?
-            {
-                match record.status.as_str() {
-                    "success" => {
-                        core.uploads.mark_completed(&upload_id).await;
-                        view.state = "completed".to_owned();
-                    }
-                    "failed" => {
-                        let reason = record.error.as_deref().unwrap_or("上传失败");
-                        core.uploads.mark_failed(&upload_id, reason).await;
-                        view.state = "failed".to_owned();
-                        view.error = record.error;
-                    }
-                    _ => {}
-                }
+    // 会话仍在 running 时，按 task_id 回查传输表，确认后台任务是否已经落定。
+    if view.state == "running"
+        && let Some(task_id) = view.task_id.as_deref().filter(|id| !id.is_empty())
+        && let Some(record) = core
+            .db
+            .transfers()
+            .get_by_task_id(task_id)
+            .await
+            .map_err(|error| ToolError::api("UPLOAD_STATUS_FAILED", error.to_string()))?
+    {
+        match record.status.as_str() {
+            "success" => {
+                core.uploads.mark_completed(&upload_id).await;
+                view.state = "completed".to_owned();
             }
+            "failed" => {
+                let reason = record.error.as_deref().unwrap_or("上传失败");
+                core.uploads.mark_failed(&upload_id, reason).await;
+                view.state = "failed".to_owned();
+                view.error = record.error;
+            }
+            _ => {}
         }
     }
 

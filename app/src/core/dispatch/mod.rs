@@ -151,6 +151,9 @@ async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, To
     // 按业务域串行匹配：命中即返回；全部未命中说明该命令还没迁进来。
     // 顺序固定为 agent → job → 杂项 → loot → listener → 传输 → payload → 上传：
     // 前面的域命令名更常用，先命中能少走几次字符串比较。
+    if let Some(result) = agents::handle(core, command, params).await {
+        return result;
+    }
     if let Some(result) = jobs::handle(core, command, params).await {
         return result;
     }
@@ -161,6 +164,9 @@ async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, To
         return result;
     }
     if let Some(result) = listeners::handle(core, command, params).await {
+        return result;
+    }
+    if let Some(result) = transfer::handle(core, command, params).await {
         return result;
     }
     if let Some(result) = payload::handle(core, command, params).await {

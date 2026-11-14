@@ -11,10 +11,11 @@ use red_cell_common::demon::DemonCommand;
 use red_cell_common::operator::{AgentTaskInfo, EventCode, Message, MessageHead};
 use serde_json::{Value, json};
 use smartlink_core::ai::types::ToolError;
+use smartlink_core::database::{TransferFilter, TransferRecord, TransferStatus};
 use smartlink_core::{execute_agent_task, next_task_id, now_rfc3339, parse_agent_id};
-use tracing::info;
+use tracing::{info, warn};
 
-use super::{Core, LOCAL_ACTOR};
+use super::{Core, DEFAULT_PAGE_LIMIT, LOCAL_ACTOR, MAX_PAGE_LIMIT};
 
 /// 文件系统上传子命令。
 ///
@@ -33,6 +34,15 @@ const UPLOAD_ARGUMENT_SEPARATOR: char = ';';
 
 /// agent 任务入队失败时返回给 AI 工具的错误码。
 const AGENT_TASK_FAILED: &str = "AGENT_TASK_FAILED";
+
+/// 文件传输记录读取失败时返回给 AI 工具的错误码。
+const TRANSFER_READ_FAILED: &str = "TRANSFER_READ_FAILED";
+
+/// 传输记录删除失败时返回给 AI 工具的错误码。
+const TRANSFER_DELETE_FAILED: &str = "TRANSFER_DELETE_FAILED";
+
+/// 清空传输历史失败时返回给 AI 工具的错误码。
+const TRANSFER_CLEAR_FAILED: &str = "TRANSFER_CLEAR_FAILED";
 
 /// 写进 `demon_id` 的十六进制宽度。
 ///
@@ -144,4 +154,184 @@ pub(super) async fn agent_download(
     );
 
     Ok(json!({ "task_id": task_id }))
+}
+
+/// 会话命令入口：传输历史列表、清空、删除。
+pub(super) async fn handle(
+    core: &Core,
+    command: &str,
+    params: &Value,
+) -> Option<Result<Value, ToolError>> {
+    let out = match command {
+        "transfer.list" => list(core, params).await,
+        "transfer.clear" => clear(core).await,
+        "transfer.delete" => delete(core, params).await,
+        _ => return None,
+    };
+    Some(out)
+}
+
+/// 读取可选字符串参数；缺省或类型不符时视为「不过滤」。
+fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params.get(key).and_then(Value::as_str)
+}
+
+/// 读取可选整数参数（同时接受 JSON 数字与数字字符串）。
+fn param_opt_u32(params: &Value, key: &str) -> Option<u32> {
+    let value = params.get(key)?;
+    if let Some(number) = value.as_u64() {
+        return u32::try_from(number).ok();
+    }
+    value.as_str().and_then(|text| text.trim().parse::<u32>().ok())
+}
+
+/// 十六进制 `u32` 解析：允许可选 `0x` 前缀，空串与非法字符返回 `None`。
+fn parse_hex_u32(value: &str) -> Option<u32> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let digits =
+        trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// 按旧 `TransferQuery` 的口径分页列出传输历史。
+///
+/// `total` 用不带分页的同一组过滤条件单独计数，前端据此算总页数；
+/// 分页下推给 SQL，不把整表拉到内存再切片。
+async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let agent_id = param_opt_str(params, "agent_id")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|raw| {
+            parse_hex_u32(raw)
+                .ok_or_else(|| ToolError::invalid(format!("agent id `{raw}` 不是合法十六进制")))
+        })
+        .transpose()?;
+
+    // 方向只认两个数据库值；拼错时明确报参数错误，而不是静默返回空列表。
+    let direction = param_opt_str(params, "direction")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|raw| match raw {
+            "upload" | "download" => Ok(raw.to_owned()),
+            other => Err(ToolError::invalid(format!(
+                "direction `{other}` 不合法，只允许 upload / download"
+            ))),
+        })
+        .transpose()?;
+
+    // 状态取值与 `TransferStatus::as_str()` 对齐，避免两处各写一份字符串。
+    let status = param_opt_str(params, "status")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|raw| {
+            let allowed = [
+                TransferStatus::Pending.as_str(),
+                TransferStatus::Running.as_str(),
+                TransferStatus::Success.as_str(),
+                TransferStatus::Failed.as_str(),
+                TransferStatus::Cancelled.as_str(),
+            ];
+            if allowed.contains(&raw) {
+                Ok(raw.to_owned())
+            } else {
+                Err(ToolError::invalid(format!(
+                    "status `{raw}` 不合法，只允许 {}",
+                    allowed.join(" / ")
+                )))
+            }
+        })
+        .transpose()?;
+
+    let limit =
+        param_opt_u32(params, "limit").unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT);
+    let offset = param_opt_u32(params, "offset").unwrap_or(0);
+
+    // 先构造不带分页的过滤条件，计数与分页查询共用，避免两处条件漂移。
+    let base = TransferFilter { agent_id, direction, status, limit: None, offset: None };
+    let repo = core.db.transfers();
+    let total = repo.count(&base).await.map_err(|error| {
+        ToolError::api(TRANSFER_READ_FAILED, format!("统计传输历史失败：{error}"))
+    })?;
+    let filter =
+        TransferFilter { limit: Some(i64::from(limit)), offset: Some(i64::from(offset)), ..base };
+    let rows = repo.list(&filter).await.map_err(|error| {
+        ToolError::api(TRANSFER_READ_FAILED, format!("读取传输历史失败：{error}"))
+    })?;
+
+    let items: Vec<Value> = rows.into_iter().map(summarize).collect();
+    Ok(json!({ "total": total, "limit": limit, "offset": offset, "items": items }))
+}
+
+/// 把一条传输记录压成旧 `TransferSummary` 形状。
+fn summarize(record: TransferRecord) -> Value {
+    json!({
+        // 主键在库里一定存在；`unwrap_or_default()` 只是让类型收敛成 i64。
+        "id": record.id.unwrap_or_default(),
+        // agent id 统一 8 位大写十六进制，与 agent 列表、任务回显一致。
+        "agent_id": format!("{:08X}", record.agent_id),
+        "direction": record.direction,
+        "local_path": record.local_path,
+        "remote_path": record.remote_path,
+        "size_bytes": record.size_bytes,
+        "transferred_bytes": record.transferred_bytes,
+        "status": record.status,
+        "error": record.error,
+        "task_id": record.task_id,
+        "operator": record.operator,
+        "created_at": record.created_at,
+        "finished_at": record.finished_at,
+    })
+}
+
+/// 清空全部传输历史，返回删除条数。
+async fn clear(core: &Core) -> Result<Value, ToolError> {
+    let deleted = core.db.transfers().clear().await.map_err(|error| {
+        ToolError::api(TRANSFER_CLEAR_FAILED, format!("清空传输历史失败：{error}"))
+    })?;
+    info!(deleted, "传输历史已清空");
+    Ok(json!({ "deleted": deleted }))
+}
+
+/// 删除单条传输历史。
+///
+/// 旧 REST 成功时返回 204 无正文；单进程通道统一返回 JSON，
+/// 让 AI 工具不必为一条命令单独处理「空 body」分支。
+async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let id = parse_transfer_id(params)?;
+    let repo = core.db.transfers();
+    if repo
+        .get(id)
+        .await
+        .map_err(|error| {
+            ToolError::api(TRANSFER_READ_FAILED, format!("读取传输记录 {id} 失败：{error}"))
+        })?
+        .is_none()
+    {
+        return Err(ToolError::not_found(format!("传输记录 {id} 不存在")));
+    }
+    let deleted = repo.delete(id).await.map_err(|error| {
+        ToolError::api(TRANSFER_DELETE_FAILED, format!("删除传输记录 {id} 失败：{error}"))
+    })?;
+    if !deleted {
+        // 查到又被并发删掉：按「不存在」回报，避免返回成功造成误解。
+        warn!(id, "传输记录在删除时已不存在");
+        return Err(ToolError::not_found(format!("传输记录 {id} 不存在")));
+    }
+    info!(id, "传输记录已删除");
+    Ok(json!({ "deleted": id }))
+}
+
+/// 解析 `transfer.delete` 的 `id`：数字与数字字符串都接受。
+fn parse_transfer_id(params: &Value) -> Result<i64, ToolError> {
+    let value = params.get("id").ok_or_else(|| ToolError::invalid("缺少参数 `id`"))?;
+    if let Some(number) = value.as_i64() {
+        return Ok(number);
+    }
+    value
+        .as_str()
+        .and_then(|text| text.trim().parse::<i64>().ok())
+        .ok_or_else(|| ToolError::invalid("参数 `id` 必须是整数"))
 }
