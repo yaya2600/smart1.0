@@ -60,8 +60,9 @@ export function remoteBasename(path: string): string {
 /**
  * agent 回执的最小形状。
  *
- * 为什么不用 `AgentOutputEntry`：v2 的 `agent:event` 是 DomainEvent 序列化结果，
- * 前端还没有稳定的类型定义；这里只声明判定真正会读到的字段，
+ * 为什么不用 `AgentOutputEntry`：v2 的 `agent:event` 由 Rust 侧事件桥把 `OperatorMessage`
+ * 整理后发出；`AgentResponse` 拍平成 `task_id` / `response_type` / `message` / `output`，
+ * 其余消息保留 `{ Head, Body }` 信封。这里只声明判定真正会读到的字段，
  * 其余字段一律忽略。字段全部可选，缺省按空串处理。
  */
 export interface TransferEntryLike {
@@ -102,8 +103,8 @@ const EVENT_CONTAINER_KEYS = ["entries", "payload", "event", "data"] as const;
 /**
  * 从任意事件 payload 中提取回执条目。
  *
- * `agent:event` 的实际形状在全仓还没有统一定义，可能是一层包装
- * `{ type, payload }`、`{ event }`、裸回执对象、或它们的数组。
+ * `agent:event` 的载荷有两种：`AgentResponse` 拍平后的回执对象，
+ * 以及其它消息的 `{ Head, Body }` 信封；也可能出现它们的数组。
  * 这里逐层拆包并把数组摊平，遇到不认识的结构返回空数组而不是抛错，
  * 保证事件流里混入无关事件时不会打断传输等待。
  */

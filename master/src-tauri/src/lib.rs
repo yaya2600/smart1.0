@@ -12,6 +12,8 @@
 mod api;
 // P3 3b：按业务域拆分的单进程命令层（直调 Arc<Core>，不走 REST）。
 mod commands;
+// P3 3c：core.bus → 前端 `agent:event` 的事件桥。
+mod events;
 mod local_fs;
 // 公开给 examples/ 里的联调探针复用，避免探针另写一份（可能退化的）TLS 配置。
 pub mod tls;
@@ -261,6 +263,10 @@ pub fn run() {
             }
             // 窗口在此创建：走到这里时 Runtime 已就绪，可以安全建窗口。
             build_main_window(app.handle())?;
+            // 3c 事件桥：把 core.bus 的操作员事件推成前端 `agent:event`。
+            // 文件上传 / 下载与目录列表都靠这条通道收回执。
+            let core = app.state::<Arc<Core>>().inner().clone();
+            events::spawn_event_bridge(app.handle().clone(), core);
             Ok(())
         })
         .build(tauri::generate_context!());

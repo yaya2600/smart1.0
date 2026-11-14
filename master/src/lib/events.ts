@@ -1,7 +1,8 @@
 //! Tauri 事件桥（v2 单进程版）。
 //!
 //! Rust 侧的推送路径有两条，都走 `app.emit`：
-//! - `core.bus`（`broadcast<DomainEvent>`）→ 事件名 `agent:event`
+//! - `core.bus`（`broadcast<OperatorMessage>`）→ 事件名 `agent:event`
+//!   （`AgentResponse` 已拍平成 `task_id` / `response_type` 等字段，其余保留 Havoc 信封）
 //! - `core.ai` 的流式 token → 事件名 `ai:token`
 //!
 //! 前端只订阅这两个名字，不再有 WebSocket / SSE / EventSource。
