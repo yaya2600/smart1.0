@@ -1,8 +1,22 @@
-// 载荷写操作：列表、提交构建、轮询任务、下载产物。
+// 载荷写操作：列表、提交构建、轮询任务、能力探测、导入、构建脚本、删除与下载。
 //
-// 与 listenerActions 同一分层：只负责把界面输入翻译成 REST 请求，
-// 并把 Rust 代理层抛出的 HTTP 错误翻译成可读中文，不持有 React 状态。
-import { apiDownload, apiGet, apiGetJson, apiSendJson, withTimeout } from "./apiClient.ts";
+// v2 是单进程单用户：没有 REST、没有 HTTP，所有调用都经 `commands.ts` 的
+// Tauri 包装直调 Rust 侧 `Arc<Core>`。本模块只负责参数组装、超时与错误文案，
+// 不持有 React 状态，也不在这里做业务判定（core 侧是唯一权威）。
+//
+// 参数命名：Tauri 前端形参一律 camelCase（`amsiEtw` / `artifactBase64`），
+// Rust 命令层负责折回 dispatch 认识的 snake_case。
+import {
+  payloadBuild,
+  payloadBuildScript,
+  payloadCapabilities,
+  payloadDelete,
+  payloadDownload,
+  payloadImport,
+  payloadJob,
+  payloadList,
+  withTimeout,
+} from "./commands.ts";
 import { httpStatusMessage, parseHttpError } from "./apiError.ts";
 import type {
   ApiPayloadCapabilities,
@@ -13,44 +27,81 @@ import type {
   PayloadImportResult,
 } from "./payloadTypes.ts";
 
-/** 载荷集合接口路径。 */
-const PAYLOADS_PATH = "/api/v1/payloads";
-
-/** 列表 / 任务轮询超时，单位毫秒。 */
+/** 列表 / 任务轮询 / 能力探测超时，单位毫秒。 */
 const QUERY_TIMEOUT_MS = 8_000;
 
-/** 提交构建超时，单位毫秒；略大于 Rust 侧 10 秒，让 Rust 的错误先返回。 */
+/** 构建、导入、删除超时，单位毫秒；略大于 Rust 侧 10 秒，让 Rust 的错误先返回。 */
 const ACTION_TIMEOUT_MS = 12_000;
 
-/** 下载超时，单位毫秒。产物可能有几十 MB，给足时间。 */
+/** 下载超时，单位毫秒。产物可能有几十 MB，且包含 base64 解码与落盘。 */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 /**
  * 前端允许导入的最大产物字节数（32 MiB）。
  *
- * 服务端上限是 64 MiB，但请求要经 Tauri 代理且 base64 会膨胀约 1.34 倍，
- * 代理侧总超时只有 10 秒；32 MiB 给常见 Phantom 产物留足余量，
- * 也避免用户在网络上传到一半才失败。
+ * core 侧上限是 64 MiB，但 base64 会膨胀约 1.34 倍，且命令调用要整体超时；
+ * 32 MiB 给常见 Phantom 产物留足余量，也避免用户传到一半才失败。
  */
 export const IMPORT_MAX_BYTES = 32 * 1024 * 1024;
 
-/** 拉取已构建载荷列表；响应必须是数组。 */
-export async function listPayloads(): Promise<ApiPayloadSummary[]> {
-  const data = await withTimeout(
-    apiGetJson<ApiPayloadSummary[]>(PAYLOADS_PATH),
-    QUERY_TIMEOUT_MS,
-  );
+/**
+ * 载荷命令入口集合。
+ *
+ * 默认实现直调 `commands.ts` 的 Tauri 包装；测试注入假实现，
+ * 这样参数组装可以在没有 Tauri 运行时的 node 环境里断言。
+ */
+export interface PayloadGateway {
+  /** 已构建载荷列表；返回裸数组。 */
+  list(): Promise<unknown>;
+  /** 提交构建任务；返回 `{ job_id }`。 */
+  build(params: Record<string, unknown>): Promise<unknown>;
+  /** 查询单个构建任务状态。 */
+  job(jobId: string): Promise<unknown>;
+  /** 探测本机构建能力；返回 `{ phantom_buildable, platform }`。 */
+  capabilities(): Promise<unknown>;
+  /** 导入外部构建机产出的产物。 */
+  import(params: Record<string, unknown>): Promise<unknown>;
+  /** 导出 Phantom 构建脚本；返回 `{ script, filename }`。 */
+  buildScript(listener: string): Promise<unknown>;
+  /** 删除一条构建记录与产物。 */
+  remove(id: string): Promise<unknown>;
+  /** 下载产物到系统下载目录；返回落盘绝对路径。 */
+  download(id: string, name?: string): Promise<string>;
+}
+
+/** 默认网关：Tauri 直调。 */
+const defaultGateway: PayloadGateway = {
+  list: () => payloadList(),
+  build: (params) => payloadBuild(params),
+  job: (jobId) => payloadJob(jobId),
+  capabilities: () => payloadCapabilities(),
+  import: (params) => payloadImport(params),
+  buildScript: (listener) => payloadBuildScript(listener),
+  remove: (id) => payloadDelete(id),
+  download: (id, name) => payloadDownload(id, name),
+};
+
+/**
+ * 拉取已构建载荷列表。
+ *
+ * @param gateway 命令入口，测试可注入假实现
+ * @returns 载荷摘要数组；空数组表示本机还没有成功构建
+ */
+export async function listPayloads(
+  gateway: PayloadGateway = defaultGateway,
+): Promise<ApiPayloadSummary[]> {
+  const data = await withTimeout(gateway.list(), QUERY_TIMEOUT_MS);
   if (!Array.isArray(data)) {
     throw new Error("载荷接口返回格式异常：期望数组");
   }
-  return data;
+  return data as ApiPayloadSummary[];
 }
 
 /**
- * 组装构建请求体。
+ * 组装构建请求体（dispatch 层形态）。
  *
- * 可选字段为空时不发送，交给 teamserver 用 profile 默认值；
- * 显式发送 `undefined` 会被 JSON.stringify 丢掉，但保留分支更易读。
+ * 可选字段为空时不发送，交给 core 用 profile 默认值；
+ * 这里刻意保留 snake_case 的 `amsi_etw`，`payloadFormat.test.ts` 已锁定该输出。
  */
 export function buildPayloadBody(input: PayloadBuildInput): Record<string, unknown> {
   const body: Record<string, unknown> = {
@@ -67,34 +118,62 @@ export function buildPayloadBody(input: PayloadBuildInput): Record<string, unkno
 /**
  * 提交构建任务。
  *
- * teamserver 返回 202 + `{ job_id }`，真正编译在后台任务里进行，
- * 因此这里只拿到任务 ID，进度由 `getPayloadJob` 轮询。
+ * core 返回 `{ job_id }`，真正编译在后台任务里进行，进度由 `getPayloadJob` 轮询。
+ *
+ * @param input 表单值
+ * @param gateway 命令入口，测试可注入假实现
+ * @returns 构建任务号
  */
-export async function submitPayloadBuild(input: PayloadBuildInput): Promise<string> {
-  const response = await withTimeout(
-    apiSendJson<{ job_id?: unknown }>("POST", `${PAYLOADS_PATH}/build`, buildPayloadBody(input)),
+export async function submitPayloadBuild(
+  input: PayloadBuildInput,
+  gateway: PayloadGateway = defaultGateway,
+): Promise<string> {
+  const body = buildPayloadBody(input);
+  // dispatch 只认 snake_case 的 `amsi_etw`；Tauri 形参必须是 camelCase。
+  if (body.amsi_etw !== undefined) {
+    body.amsiEtw = body.amsi_etw;
+    delete body.amsi_etw;
+  }
+  const response = (await withTimeout(
+    gateway.build(body),
     ACTION_TIMEOUT_MS,
-  );
+  )) as { job_id?: unknown } | null;
   if (!response || typeof response.job_id !== "string" || response.job_id.length === 0) {
     throw new Error("构建接口未返回 job_id");
   }
   return response.job_id;
 }
 
-/** 查询单个构建任务状态。 */
-export async function getPayloadJob(jobId: string): Promise<ApiPayloadJobStatus> {
-  return withTimeout(
-    apiGetJson<ApiPayloadJobStatus>(`${PAYLOADS_PATH}/jobs/${encodeURIComponent(jobId)}`),
+/**
+ * 查询单个构建任务状态。
+ *
+ * @param jobId 提交构建时拿到的任务号
+ * @param gateway 命令入口，测试可注入假实现
+ * @returns `{ job_id, status, agent_type, payload_id, size_bytes, error }`
+ */
+export async function getPayloadJob(
+  jobId: string,
+  gateway: PayloadGateway = defaultGateway,
+): Promise<ApiPayloadJobStatus> {
+  return (await withTimeout(
+    gateway.job(jobId),
     QUERY_TIMEOUT_MS,
-  );
+  )) as ApiPayloadJobStatus;
 }
 
-/** 查询当前 teamserver 主机支持的构建能力。 */
-export async function getPayloadCapabilities(): Promise<ApiPayloadCapabilities> {
-  const data = await withTimeout(
-    apiGetJson<ApiPayloadCapabilities>(`${PAYLOADS_PATH}/capabilities`),
+/**
+ * 查询当前主机支持的构建能力。
+ *
+ * @param gateway 命令入口，测试可注入假实现
+ * @returns `{ phantom_buildable, platform }`
+ */
+export async function getPayloadCapabilities(
+  gateway: PayloadGateway = defaultGateway,
+): Promise<ApiPayloadCapabilities> {
+  const data = (await withTimeout(
+    gateway.capabilities(),
     QUERY_TIMEOUT_MS,
-  );
+  )) as ApiPayloadCapabilities | null;
   if (typeof data?.phantom_buildable !== "boolean") {
     throw new Error("构建能力接口返回格式异常：缺少 phantom_buildable");
   }
@@ -102,19 +181,27 @@ export async function getPayloadCapabilities(): Promise<ApiPayloadCapabilities> 
 }
 
 /**
- * 导入在外部构建机（例如 10.10.10.7）编译好的 Phantom ELF。
+ * 导入在外部构建机（例如 Linux 编译机）编译好的 Phantom ELF。
  *
- * 只登记元数据与产物，不在本机编译；监听器名用于归属和权限校验。
+ * 只登记元数据与产物，不在本机编译；监听器名用于归属与展示。
+ *
+ * @param input 监听器、文件名与 base64 产物
+ * @param gateway 命令入口，测试可注入假实现
+ * @returns `{ payload_id, name, size_bytes }`
  */
-export async function importPayload(input: PayloadImportInput): Promise<PayloadImportResult> {
-  const response = await withTimeout(
-    apiSendJson<PayloadImportResult>("POST", `${PAYLOADS_PATH}/import`, {
+export async function importPayload(
+  input: PayloadImportInput,
+  gateway: PayloadGateway = defaultGateway,
+): Promise<PayloadImportResult> {
+  const response = (await withTimeout(
+    gateway.import({
       listener: input.listener,
       name: input.name,
-      artifact_base64: input.artifact_base64,
+      // Tauri 形参是 camelCase；命令层再折回 dispatch 的 `artifact_base64`。
+      artifactBase64: input.artifact_base64,
     }),
     ACTION_TIMEOUT_MS,
-  );
+  )) as PayloadImportResult | null;
   if (!response || typeof response.payload_id !== "string" || response.payload_id.length === 0) {
     throw new Error("导入接口未返回 payload_id");
   }
@@ -124,85 +211,86 @@ export async function importPayload(input: PayloadImportInput): Promise<PayloadI
 /**
  * 导出 Phantom 的 Linux 构建脚本（纯文本）。
  *
- * 方案 B：正式 teamserver 仍在本机，Linux 机器只负责编译。脚本由服务端按
- * 监听器配置生成，内含回连地址、ECDH 公钥与初始化密钥，因此只应落到本机
- * 下载目录，拷到构建机后 chmod 600 并在构建完成后删除。
+ * 脚本含回连地址、ECDH 公钥与初始化密钥，因此只应落到本机下载目录，
+ * 拷到构建机后 chmod 600，并在构建完成后删除。
+ *
+ * @param listener 监听器名
+ * @param gateway 命令入口，测试可注入假实现
+ * @returns 脚本正文
  */
-export async function getPhantomBuildScript(listener: string): Promise<string> {
-  return withTimeout(
-    apiGet(`${PAYLOADS_PATH}/build-script?listener=${encodeURIComponent(listener)}`),
+export async function getPhantomBuildScript(
+  listener: string,
+  gateway: PayloadGateway = defaultGateway,
+): Promise<string> {
+  const response = (await withTimeout(
+    gateway.buildScript(listener),
     QUERY_TIMEOUT_MS,
-  );
+  )) as { script?: unknown; filename?: unknown } | null;
+  if (!response || typeof response.script !== "string" || response.script.length === 0) {
+    throw new Error("构建脚本接口未返回内容");
+  }
+  return response.script;
 }
 
-/** 删除 teamserver 上的一条载荷构建记录及其产物；成功返回空响应。 */
-export async function deletePayload(id: string): Promise<void> {
-  await withTimeout(
-    apiSendJson<null>("DELETE", `${PAYLOADS_PATH}/${encodeURIComponent(id)}`),
-    ACTION_TIMEOUT_MS,
-  );
+/**
+ * 删除一条载荷构建记录及其产物。
+ *
+ * @param id 载荷 ID
+ * @param gateway 命令入口，测试可注入假实现
+ */
+export async function deletePayload(
+  id: string,
+  gateway: PayloadGateway = defaultGateway,
+): Promise<void> {
+  await withTimeout(gateway.remove(id), ACTION_TIMEOUT_MS);
 }
 
-/** 下载产物到系统下载目录，返回落盘绝对路径。 */
-export async function downloadPayload(payload: { id: string; name: string }): Promise<string> {
+/**
+ * 下载产物到系统下载目录。
+ *
+ * 落盘在 Rust 命令层完成（解 base64 信封 → 写文件），前端只拿绝对路径。
+ *
+ * @param payload 载荷记录；只用 id 与 name
+ * @param gateway 命令入口，测试可注入假实现
+ * @returns 落盘后的绝对路径
+ */
+export async function downloadPayload(
+  payload: { id: string; name: string },
+  gateway: PayloadGateway = defaultGateway,
+): Promise<string> {
   return withTimeout(
-    apiDownload(
-      `${PAYLOADS_PATH}/${encodeURIComponent(payload.id)}/download`,
-      payload.name,
-    ),
+    gateway.download(payload.id, payload.name),
     DOWNLOAD_TIMEOUT_MS,
   );
 }
 
 /** 错误码 → 中文说明；没有匹配时使用服务端原文。 */
 const ERROR_LABELS: Record<string, string> = {
-  listener_not_found: "监听器不存在，可能已被删除",
-  invalid_format: "输出格式无效",
-  invalid_agent_type: "Agent 类型无效",
-  unsupported_agent_format: "该 Agent 不支持所选输出格式",
-  invalid_arch: "目标架构无效",
-  invalid_amsi_etw: "AMSI/ETW 模式无效",
-  payload_not_found: "载荷不存在，可能已被清理",
-  payload_not_ready: "载荷尚未构建完成",
-  payload_stale: "监听器配置已变更，旧载荷已失效，请重新构建",
-  job_not_found: "构建任务不存在",
-  payload_list_failed: "读取载荷列表失败",
-  payload_build_create_failed: "创建构建任务失败",
-  payload_download_failed: "下载载荷失败",
-  payload_delete_failed: "删除载荷失败",
-  invalid_artifact_encoding: "产物内容不是合法的 base64",
-  empty_artifact: "产物文件为空",
-  artifact_too_large: "产物超过导入大小上限",
-  invalid_artifact_format: "产物不是 ELF 文件，Phantom 只能导入 Linux ELF",
-  invalid_artifact_arch: "产物不是 x86-64 ELF，Phantom 只支持 x64",
-  invalid_payload_name: "文件名必须以 phantom 开头",
-  payload_import_failed: "导入载荷失败",
-  payload_import_listener_lookup_failed: "读取监听器失败，无法确认产物归属",
-  unsupported_listener: "该监听器不支持 Phantom 构建",
-  build_script_failed: "生成构建脚本失败",
-  build_script_listener_lookup_failed: "读取监听器失败，无法生成构建脚本",
-  ecdh_keypair_load_failed: "读取监听器 ECDH 密钥失败",
+  INVALID_ARGS: "载荷参数无效",
+  NOT_FOUND: "载荷或构建任务不存在，可能已被清理",
+  PAYLOAD_LIST_FAILED: "读取载荷列表失败",
+  PAYLOAD_JOB_FETCH_FAILED: "读取构建任务状态失败",
+  PAYLOAD_BUILD_LISTENER_LOOKUP_FAILED: "读取监听器失败，无法提交构建",
+  PAYLOAD_BUILD_CREATE_FAILED: "创建构建任务失败",
+  ECDH_KEYPAIR_LOAD_FAILED: "读取监听器 ECDH 密钥失败",
+  PAYLOAD_IMPORT_FAILED: "导入载荷失败",
+  PAYLOAD_IMPORT_LISTENER_LOOKUP_FAILED: "读取监听器失败，无法确认产物归属",
+  PAYLOAD_DOWNLOAD_FAILED: "下载载荷失败",
+  PAYLOAD_STALE: "监听器配置已变更，旧载荷已失效，请重新构建",
+  PAYLOAD_DELETE_FAILED: "删除载荷失败",
+  PAYLOAD_BUILD_SCRIPT_LISTENER_LOOKUP_FAILED: "读取监听器失败，无法生成构建脚本",
+  UNSUPPORTED_LISTENER: "该监听器不支持 Phantom 构建",
+  BUILD_SCRIPT_FAILED: "生成构建脚本失败",
+  PAYLOAD_TOO_LARGE: "产物超过导入大小上限",
 };
 
 /** 需要附带服务端原文的错误码：具体原因对排查有价值。 */
-const DETAILED_CODES = new Set([
-  "invalid_format",
-  "invalid_agent_type",
-  "unsupported_agent_format",
-  "invalid_arch",
-  "invalid_amsi_etw",
-  "payload_stale",
-  "invalid_artifact_encoding",
-  "artifact_too_large",
-  "invalid_artifact_format",
-  "invalid_artifact_arch",
-  "invalid_payload_name",
-]);
+const DETAILED_CODES = new Set(["INVALID_ARGS", "PAYLOAD_TOO_LARGE"]);
 
-/** 把任意写操作错误转成适合 Toast 展示的一行中文。 */
+/** 把任意载荷操作错误转成适合 Toast 展示的一行中文。 */
 export function payloadErrorMessage(error: unknown): string {
   const detail = parseHttpError(error);
-  // 401/403/429 统一走 apiError 里的通用文案，避免每个页面各写一份
+  // 历史错误文本里可能仍带 HTTP 状态；v2 直调恒为 null，这里只做兼容。
   const statusLabel = httpStatusMessage(detail.status);
   if (statusLabel !== null) return statusLabel;
   const label = detail.code ? ERROR_LABELS[detail.code] : undefined;

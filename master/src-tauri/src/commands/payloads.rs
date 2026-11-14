@@ -1,9 +1,11 @@
-//! payload 域命令：构建提交与列表。
+//! payload 域命令：构建提交、已构建列表、任务查询与能力探测。
 //!
 //! 前端契约来自 `master/src/lib/commands.ts`：
 //! - `payload_build` 透传构建参数（`listener` / `arch` / `format` / `agent` /
 //!   `sleep` / `amsiEtw`）；
-//! - `payload_list` 无参数。
+//! - `payload_list` 无参数；
+//! - `payload_job` 按 `jobId` 查询构建任务状态；
+//! - `payload_capabilities` 无参数，返回本机可构建的平台。
 //!
 //! `smartlink-app` 的 `payload.build` 只认 snake_case 键（`amsi_etw`），
 //! 所以本层负责把 Tauri 的 camelCase 形参重新组装成 dispatch 参数；
@@ -13,15 +15,18 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use smartlink_app::Core;
-use smartlink_core::ai::tools::runtime::CoreCommand;
 use tauri::State;
 
-use super::{dispatcher, to_command_error};
+use super::{dispatcher, session_command, to_command_error};
 
 /// 会话命令名：提交 payload 构建任务。
 const SESSION_PAYLOAD_BUILD: &str = "payload.build";
 /// 会话命令名：列出已构建完成的 payload。
 const SESSION_PAYLOAD_LIST: &str = "payload.list";
+/// 会话命令名：按任务号查询构建状态。
+const SESSION_PAYLOAD_JOB: &str = "payload.job";
+/// 会话命令名：探测当前平台可构建的 agent 类型。
+const SESSION_PAYLOAD_CAPABILITIES: &str = "payload.capabilities";
 
 /// 提交构建任务。
 ///
@@ -57,9 +62,29 @@ pub async fn payload_list(state: State<'_, Arc<Core>>) -> Result<Value, String> 
         .map_err(to_command_error)
 }
 
-/// 组装一条会话命令；参数统一放在 JSON 对象里。
-fn session_command(name: &str, params: Map<String, Value>) -> CoreCommand {
-    CoreCommand::SessionCommand { command: name.to_owned(), params: Value::Object(params) }
+/// 查询一次构建任务的状态。
+///
+/// 返回 `{ job_id, status, agent_type, payload_id, size_bytes, error }`；
+/// `payload_id` 只在任务完成时非空，前端据此判断是否已经可以下载。
+#[tauri::command]
+pub async fn payload_job(state: State<'_, Arc<Core>>, job_id: String) -> Result<Value, String> {
+    let dispatch = dispatcher(state.inner());
+    dispatch
+        .dispatch(session_command(SESSION_PAYLOAD_JOB, job_params(job_id)))
+        .await
+        .map_err(to_command_error)
+}
+
+/// 探测当前构建能力：`{ phantom_buildable, platform }`。
+///
+/// Phantom 只能在 Linux 上交叉构建，前端用它决定是否需要禁用该选项。
+#[tauri::command]
+pub async fn payload_capabilities(state: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let dispatch = dispatcher(state.inner());
+    dispatch
+        .dispatch(session_command(SESSION_PAYLOAD_CAPABILITIES, Map::new()))
+        .await
+        .map_err(to_command_error)
 }
 
 /// 把命令形参折成 dispatch 层要求的 snake_case 参数对象。
@@ -87,6 +112,16 @@ fn build_params(
     if let Some(amsi_etw) = amsi_etw {
         params.insert("amsi_etw".to_owned(), Value::String(amsi_etw));
     }
+    params
+}
+
+/// 折出 `payload.job` 的参数对象。
+///
+/// 任务号是必填字符串；空串不在这里拦截，core 会按「找不到任务」返回
+/// `NOT_FOUND`，与旧 REST 的 404 语义一致。
+fn job_params(job_id: String) -> Map<String, Value> {
+    let mut params = Map::new();
+    params.insert("job_id".to_owned(), Value::String(job_id));
     params
 }
 
@@ -122,5 +157,14 @@ mod tests {
         // dispatch 层读的是 `amsi_etw`，这里必须完成 camelCase → snake_case 归一。
         assert_eq!(params.get("amsi_etw").and_then(Value::as_str), Some("patch"));
         assert!(!params.contains_key("amsiEtw"));
+    }
+
+    /// 任务号必填，且只能用 dispatch 认识的 `job_id` 键名。
+    #[test]
+    fn job_params_require_job_id() {
+        let params = job_params("job-42".to_owned());
+        assert_eq!(params.get("job_id").and_then(Value::as_str), Some("job-42"));
+        assert!(!params.contains_key("jobId"));
+        assert_eq!(params.len(), 1);
     }
 }

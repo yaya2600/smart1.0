@@ -241,12 +241,24 @@ pub fn run() {
             // 3b-3：payload 域改走会话命令直调。
             commands::payloads::payload_build,
             commands::payloads::payload_list,
+            // 3d-3b：凭据 / 载荷文件 / 构建任务 / 能力探测直调。
+            commands::credentials::credential_list,
+            commands::credentials::credential_show,
+            commands::credentials::credential_create,
+            commands::payloads::payload_job,
+            commands::payloads::payload_capabilities,
+            commands::payload_files::payload_import,
+            commands::payload_files::payload_delete,
+            commands::payload_files::payload_download,
+            commands::payload_files::payload_build_script,
             // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
             commands::screen::screen_frame,
             commands::screen::screen_keyframe,
             // 3b-5：AI run 改走 AiRuntime 直调，流式 token 走 ai:token 事件。
             commands::ai::ai_run,
             commands::ai::ai_cancel,
+            // 3d-3b：导航栏红点改走 AiRuntime::pending_for 直读。
+            commands::ai::ai_pending,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,

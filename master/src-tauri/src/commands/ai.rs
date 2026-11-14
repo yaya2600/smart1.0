@@ -1,4 +1,4 @@
-//! AI 命令层（P3 · 3b-5）：`ai_run` / `ai_cancel` 直调进程内 `AiRuntime`。
+//! AI 命令层（P3 · 3b-5 / 3d-3b）：`ai_run` / `ai_cancel` / `ai_pending` 直调进程内 `AiRuntime`。
 //!
 //! 前端契约（唯一来源 `master/src/lib/ai/runApi.ts`）把 8 个动作压在一个命令里：
 //! 没有 `action` 字段时表示「启动对话」，其余动作由顶层 `action` 分派。
@@ -81,6 +81,16 @@ pub async fn ai_cancel(state: State<'_, Arc<Core>>, run_id: String) -> Result<Va
     }
     let snapshot = state.ai.cancel(&run_id, SINGLE_OPERATOR).await.map_err(ai_command_error)?;
     snapshot_value(snapshot)
+}
+
+/// 列出需要人工确认的挂起 run（导航栏红点用）。
+///
+/// 只返回摘要：runId、标题、待审批动作数与创建时间，完整快照仍走 `ai_run` 的
+/// `get` 动作。单机单用户下 operator 固定为 [`SINGLE_OPERATOR`]。
+#[tauri::command]
+pub async fn ai_pending(state: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let runs = state.ai.pending_for(SINGLE_OPERATOR).await.map_err(ai_command_error)?;
+    Ok(json!({ "runs": runs }))
 }
 
 /// 启动一次 run，并在拿到 runId 后挂上 token 桥。

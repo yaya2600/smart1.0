@@ -1,36 +1,31 @@
 // 侧栏导航徽章的计数数据源。
 //
+// v2 是单进程单用户：前端没有 REST、没有 HTTP，三个计数全部经 Tauri `invoke`
+// 直调 Rust 侧 `Arc<Core>`（见 `commands.ts`）。
+//
 // 设计要点：
-// - 载荷、凭据、AI 待审批三个计数来自 teamserver 的真实 REST 接口；
+// - 载荷、凭据、AI 待审批三个计数来自进程内 core；
 // - 会话图谱徽章直接复用 useServerStatus 已经拿到的 agent 总数，不重复请求；
 // - 脚本仓库只存在本机 localStorage，读本机即可，并跟随脚本变更事件刷新；
-// - 每 15 秒轮询一次：三个接口合计 12 次/分钟，远低于 profile 的 120 次/分钟限流；
+// - 每 15 秒轮询一次：三个命令合计 12 次/分钟，开销只在本进程内；
 // - 页面隐藏时暂停轮询，回到前台立即补一次；
-// - 任一接口失败都保留上一次成功值，不把 0 当成真实结果。
+// - 任一命令失败都保留上一次成功值，不把 0 当成真实结果。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGetJson, withTimeout } from "./apiClient";
-import type { ApiCredentialPage } from "./credentialTypes";
-import { buildNavCounts, type NavCounts } from "./navCounts";
-import type { ApiPayloadSummary } from "./payloadTypes";
-import { SCRIPT_CHANGED_EVENT, loadScripts } from "./scriptLibrary";
-import type { ServerStatus } from "./useServerStatus";
+import { aiPending, credentialList, payloadList, withTimeout } from "./commands.ts";
+import { buildNavCounts, type NavCounts } from "./navCounts.ts";
+import { SCRIPT_CHANGED_EVENT, loadScripts } from "./scriptLibrary.ts";
+import type { ServerStatus } from "./useServerStatus.ts";
 
 /** 轮询间隔，单位毫秒。 */
 const REFRESH_INTERVAL_MS = 15_000;
 
-/** 单次请求超时，单位毫秒。与 Rust 侧 10 秒上限留出余量。 */
+/** 单次命令超时，单位毫秒。与 Rust 侧 10 秒上限留出余量。 */
 const REQUEST_TIMEOUT_MS = 8_000;
 
-/** 载荷列表路径：返回数组，条数即徽章数字。 */
-const PAYLOADS_PATH = "/api/v1/payloads";
+/** 凭据徽章只需总数，limit=1 把搬运量压到最小。 */
+const CREDENTIAL_TOTAL_LIMIT = 1;
 
-/** 凭据分页路径：limit=1 只取 total，不搬运正文。 */
-const CREDENTIALS_PATH = "/api/v1/credentials?limit=1";
-
-/** AI 待审批列表路径：返回 { runs: [...] }，数组长度即徽章数字。 */
-const AI_PENDING_PATH = "/api/v1/ai/pending";
-
-/** 首屏快照：接口值未知，本机脚本立即读取。 */
+/** 首屏快照：命令值未知，本机脚本立即读取。 */
 function initialCounts(): NavCounts {
   return buildNavCounts({
     payloads: null,
@@ -44,48 +39,51 @@ function initialCounts(): NavCounts {
 /**
  * 侧栏徽章数据源 hook。
  *
- * @param status useServerStatus 的当前快照；只在已连接时发请求
+ * @param status useServerStatus 的当前快照；只在已连接时发命令
  * @returns 合并后的计数快照
  */
 export function useNavCounts(status: ServerStatus): NavCounts {
   const [counts, setCounts] = useState<NavCounts>(initialCounts);
   // 组件卸载后禁止再写 state
   const mountedRef = useRef(true);
-  // 防止轮询与手动补拉叠在一起发出重复请求
+  // 防止轮询与手动补拉叠在一起发出重复命令
   const inFlightRef = useRef(false);
 
-  /** 拉取三个分页/列表接口，任一失败只影响自身字段。 */
+  /** 拉取三个计数，任一失败只影响自身字段。 */
   const fetchOnce = useCallback(async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     try {
       const [payloadResult, credentialResult, pendingResult] = await Promise.allSettled([
-        withTimeout(apiGetJson<ApiPayloadSummary[]>(PAYLOADS_PATH), REQUEST_TIMEOUT_MS),
-        withTimeout(apiGetJson<ApiCredentialPage>(CREDENTIALS_PATH), REQUEST_TIMEOUT_MS),
-        withTimeout(apiGetJson<{ runs?: unknown[] }>(AI_PENDING_PATH), REQUEST_TIMEOUT_MS),
+        withTimeout(payloadList(), REQUEST_TIMEOUT_MS),
+        withTimeout(credentialList({ limit: CREDENTIAL_TOTAL_LIMIT }), REQUEST_TIMEOUT_MS),
+        withTimeout(aiPending(), REQUEST_TIMEOUT_MS),
       ]);
       if (!mountedRef.current) return;
       setCounts((previous) => {
-        // 载荷接口必须返回数组；异常返回视为本次失败，保留旧值
+        // `payload_list` 返回裸数组；异常返回视为本次失败，保留旧值
         const payloads =
           payloadResult.status === "fulfilled" && Array.isArray(payloadResult.value)
             ? payloadResult.value.length
             : previous.payload;
+        // `credential_list` 返回 { items, total }；只认数字型的 total
+        const credentialPage = credentialResult.status === "fulfilled" ? credentialResult.value : null;
         const credentials =
-          credentialResult.status === "fulfilled" &&
-          typeof credentialResult.value.total === "number"
-            ? credentialResult.value.total
+          credentialPage !== null &&
+          typeof (credentialPage as { total?: unknown }).total === "number"
+            ? (credentialPage as { total: number }).total
             : previous.credential;
-        // 待审批接口返回 { runs: [...] }；结构异常视为本次失败，保留旧值
-        const aiPending =
-          pendingResult.status === "fulfilled" && Array.isArray(pendingResult.value.runs)
-            ? pendingResult.value.runs.length
+        // `ai_pending` 返回 { runs: [...] }；结构异常视为本次失败，保留旧值
+        const pending = pendingResult.status === "fulfilled" ? pendingResult.value : null;
+        const aiPendingCount =
+          pending !== null && Array.isArray((pending as { runs?: unknown }).runs)
+            ? ((pending as { runs: unknown[] }).runs.length)
             : previous.aiPending;
         return {
           ...previous,
           payload: payloads,
           credential: credentials,
-          aiPending: aiPending,
+          aiPending: aiPendingCount,
         };
       });
     } finally {
@@ -161,4 +159,3 @@ export function useNavCounts(status: ServerStatus): NavCounts {
 
   return counts;
 }
-

@@ -73,6 +73,26 @@ export const CMD = {
   aiRun: "ai_run",
   /** 取消进行中的 AI 对话。 */
   aiCancel: "ai_cancel",
+  /** 凭证分页列表（名称 / 操作员过滤 + 分页）。 */
+  credentialList: "credential_list",
+  /** 单条凭证详情。 */
+  credentialShow: "credential_show",
+  /** 外部回灌一条凭证（工具链导入）。 */
+  credentialCreate: "credential_create",
+  /** 查询一次构建任务的状态。 */
+  payloadJob: "payload_job",
+  /** 探测本机可构建的 agent 类型。 */
+  payloadCapabilities: "payload_capabilities",
+  /** 导入外部构建机产出的载荷（base64 文本）。 */
+  payloadImport: "payload_import",
+  /** 删除载荷记录与产物。 */
+  payloadDelete: "payload_delete",
+  /** 下载产物：Rust 内部落盘，返回绝对路径。 */
+  payloadDownload: "payload_download",
+  /** 生成 Phantom 的 Linux 构建脚本。 */
+  payloadBuildScript: "payload_build_script",
+  /** 列出等待人工确认的 AI run（导航栏红点）。 */
+  aiPending: "ai_pending",
 } as const;
 
 /** 命令名联合类型，便于在包装函数上做编译期校验。 */
@@ -220,4 +240,54 @@ export function aiRun<T = unknown>(params: Record<string, unknown>): Promise<T> 
 /** 取消进行中的 AI 对话。 */
 export function aiCancel<T = unknown>(runId?: string): Promise<T> {
   return call<T>(CMD.aiCancel, runId === undefined ? undefined : { runId });
+}
+
+/** 凭证分页列表。空白过滤串由调用方先 trim，不落键。 */
+export function credentialList<T = unknown>(params?: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.credentialList, params);
+}
+
+/** 单条凭证详情。 */
+export function credentialShow<T = unknown>(id: number): Promise<T> {
+  return call<T>(CMD.credentialShow, { id });
+}
+
+/** 外部回灌一条凭证；可选字段缺省时不落键。 */
+export function credentialCreate<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.credentialCreate, params);
+}
+
+/** 查询一次构建任务的状态。 */
+export function payloadJob<T = unknown>(jobId: string): Promise<T> {
+  return call<T>(CMD.payloadJob, { jobId });
+}
+
+/** 探测本机可构建的 agent 类型。无参数。 */
+export function payloadCapabilities<T = unknown>(): Promise<T> {
+  return call<T>(CMD.payloadCapabilities);
+}
+
+/** 导入外部构建机产出的载荷（base64 文本）。 */
+export function payloadImport<T = unknown>(params: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.payloadImport, params);
+}
+
+/** 删除载荷记录与产物。 */
+export function payloadDelete<T = unknown>(id: string): Promise<T> {
+  return call<T>(CMD.payloadDelete, { id });
+}
+
+/** 下载产物：Rust 内部落盘，返回落盘绝对路径。 */
+export function payloadDownload<T = string>(id: string, name?: string): Promise<T> {
+  return call<T>(CMD.payloadDownload, name === undefined ? { id } : { id, name });
+}
+
+/** 生成 Phantom 构建脚本，返回 `{ script, filename }`。 */
+export function payloadBuildScript<T = unknown>(listener: string): Promise<T> {
+  return call<T>(CMD.payloadBuildScript, { listener });
+}
+
+/** 列出等待人工确认的 AI run。 */
+export function aiPending<T = unknown>(): Promise<T> {
+  return call<T>(CMD.aiPending);
 }

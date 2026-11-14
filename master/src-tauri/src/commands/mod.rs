@@ -11,15 +11,18 @@
 
 pub mod agents;
 pub mod ai;
+pub mod credentials;
 pub mod files;
 pub mod listeners;
+pub mod payload_files;
 pub mod payloads;
 pub mod screen;
 
 use std::sync::Arc;
 
+use serde_json::{Map, Value};
 use smartlink_app::Core;
-use smartlink_core::ai::tools::runtime::CoreDispatch;
+use smartlink_core::ai::tools::runtime::{CoreCommand, CoreDispatch};
 use smartlink_core::ai::types::ToolError;
 
 /// 把 Tauri 管理的 `Arc<Core>` 提升成命令层使用的 trait object。
@@ -31,6 +34,14 @@ pub(super) fn dispatcher(core: &Arc<Core>) -> Arc<dyn CoreDispatch> {
     // 会被推断成 &Arc<dyn CoreDispatch>，类型对不上。
     let handle: Arc<Core> = Arc::clone(core);
     handle
+}
+
+/// 组装一条会话命令；参数统一放在 JSON 对象里。
+///
+/// 放在公共位置是因为 payload 域与凭据域都要用同一种信封；各业务模块不再
+/// 各自实现一份，避免参数结构出现细微差异。
+pub(super) fn session_command(name: &str, params: Map<String, Value>) -> CoreCommand {
+    CoreCommand::SessionCommand { command: name.to_owned(), params: Value::Object(params) }
 }
 
 /// `ToolError` → 前端可读字符串（形如 `INVALID_ARGS: 缺少 agentId`）。
