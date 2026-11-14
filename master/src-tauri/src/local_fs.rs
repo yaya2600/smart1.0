@@ -17,7 +17,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::api::{dedupe_path, sanitize_download_name};
+use crate::fs_util::{dedupe_path, sanitize_download_name};
 
 /// 单次上传读取上限：32 MiB。
 ///

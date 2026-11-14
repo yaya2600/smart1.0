@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::fs_util::{dedupe_path, sanitize_download_name};
 use crate::tls;
 
 /// HTTP 请求超时，单位毫秒。取 10 秒：足以覆盖同机 REST 查询，
@@ -828,65 +829,6 @@ pub async fn api_request(
 
 /// 系统下载目录不可用时的兜底子目录名，创建在进程当前目录下。
 const DOWNLOAD_FALLBACK_DIR: &str = "downloads";
-
-/// 文件名最大保留长度（字符数）。过长会让 Windows 路径超限，截断即可。
-const MAX_FILE_NAME_CHARS: usize = 120;
-
-/// 同名文件最多尝试的重命名次数；超过后直接报错，避免死循环。
-const MAX_DEDUPE_ATTEMPTS: u32 = 100;
-
-/// 清洗服务端给的文件名，得到可安全落盘的名字。
-///
-/// 规则：路径分隔符与 Windows 非法字符替换成下划线，控制字符替换成下划线，
-/// 去掉首尾的点与空格，按字符截断到上限；清洗后为空时回落到 `payload.bin`。
-/// 服务端返回的 name 来自构建记录，不能直接拼路径（可能是 `../x`）。
-pub(crate) fn sanitize_download_name(raw: &str) -> String {
-    let mut cleaned = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        let mapped = match ch {
-            // Windows 文件名非法字符统一替换，避免落盘失败或目录穿越
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        };
-        cleaned.push(mapped);
-    }
-    let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
-    if cleaned.is_empty() {
-        return "payload.bin".to_string();
-    }
-    // 按字符截断，避免把 UTF-8 多字节序列切断
-    let truncated: String = cleaned.chars().take(MAX_FILE_NAME_CHARS).collect();
-    if truncated.is_empty() { "payload.bin".to_string() } else { truncated }
-}
-
-/// 在目录内为文件名找一个不冲突的落盘路径：`name.ext` → `name (1).ext`。
-///
-/// 返回第一个不存在的候选路径；同名文件超过上限时报错而不是覆盖用户文件。
-pub(crate) fn dedupe_path(
-    dir: &std::path::Path,
-    file_name: &str,
-) -> Result<std::path::PathBuf, String> {
-    let candidate = dir.join(file_name);
-    if !candidate.exists() {
-        return Ok(candidate);
-    }
-    let path = std::path::Path::new(file_name);
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("payload");
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-    for index in 1..=MAX_DEDUPE_ATTEMPTS {
-        let next_name = if ext.is_empty() {
-            format!("{stem} ({index})")
-        } else {
-            format!("{stem} ({index}).{ext}")
-        };
-        let next = dir.join(next_name);
-        if !next.exists() {
-            return Ok(next);
-        }
-    }
-    Err(format!("too many files with the same name in {}", dir.display()))
-}
 
 /// 下载代理：GET 二进制接口，把响应体保存到系统下载目录，返回落盘绝对路径。
 ///

@@ -14,6 +14,8 @@ mod api;
 mod commands;
 // P3 3c：core.bus → 前端 `agent:event` 的事件桥。
 mod events;
+// 下载落盘工具：文件名清洗与同名去重，被 api / local_fs 共用。
+mod fs_util;
 mod local_fs;
 // 公开给 examples/ 里的联调探针复用，避免探针另写一份（可能退化的）TLS 配置。
 pub mod tls;
