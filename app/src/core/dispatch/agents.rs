@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use red_cell_common::demon::{COMMAND_PROC_CREATE_ID, DemonCommand, format_proc_create_args};
 use red_cell_common::operator::{AgentTaskInfo, EventCode, FlatInfo, Message, MessageHead};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use smartlink_core::ai::tools::runtime::AgentKillMode;
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::{
@@ -497,6 +497,7 @@ pub(super) async fn handle(
     params: &Value,
 ) -> Option<Result<Value, ToolError>> {
     let out = match command {
+        "agent.task" => task(core, params).await,
         "agent.output" => output(core, params).await,
         "agent.packet_ring" => packet_ring(core, params).await,
         // 分组 / 访问控制在 v2 已整体废除，但命令名仍在工具白名单里，
@@ -505,6 +506,109 @@ pub(super) async fn handle(
         _ => return None,
     };
     Some(out)
+}
+
+/// `agent.task` 的参数包装键。
+///
+/// 推荐直接传任务体；历史上也有调用方多包一层 `{"task": {...}}`，
+/// 解析时两种形态都接受，避免同一语义出现两套命令名。
+const TASK_INFO_FIELD: &str = "task";
+
+/// 任务体里参与归一化的四个标量字段名。
+///
+/// 与 `AgentTaskInfo` 的 serde 重命名保持一致；集中成常量，避免
+/// 「先补默认值再反序列化」这一段里散落字符串字面量。
+const TASK_ID_KEY: &str = "TaskID";
+const COMMAND_LINE_KEY: &str = "CommandLine";
+const DEMON_ID_KEY: &str = "DemonID";
+const COMMAND_ID_KEY: &str = "CommandID";
+
+/// 解析 `agent.task` 的任务体。
+///
+/// 前端固定把四个标量写成字符串，但脚本化调用常用 JSON 数字；这里先把
+/// 标量归一成字符串、补齐 `TaskID` / `CommandLine` 的缺省值，最后才反序
+/// 列化。这样缺 `DemonID` / `CommandID` 时会得到指名道姓的错误，而不是
+/// serde 的 `missing field` 内部报错。空 `TaskID` 由服务端补号（与旧
+/// REST 的 `next_task_id()` 行为一致）。
+fn parse_task_info(params: &Value) -> Result<AgentTaskInfo, ToolError> {
+    let body = params.get(TASK_INFO_FIELD).filter(|value| value.is_object()).unwrap_or(params);
+    let source =
+        body.as_object().ok_or_else(|| ToolError::invalid("agent.task 参数必须是 JSON 对象"))?;
+
+    let mut normalized = source.clone();
+    // 两个可缺省字段：`TaskID` 由服务端补号，`CommandLine` 允许为空串。
+    normalize_task_scalar(&mut normalized, TASK_ID_KEY, "");
+    normalize_task_scalar(&mut normalized, COMMAND_LINE_KEY, "");
+    // 两个必填字段：先归一成字符串，再按空白校验。
+    normalize_task_scalar(&mut normalized, DEMON_ID_KEY, "");
+    normalize_task_scalar(&mut normalized, COMMAND_ID_KEY, "");
+
+    let demon_id = normalized.get(DEMON_ID_KEY).and_then(Value::as_str).unwrap_or_default();
+    if demon_id.trim().is_empty() {
+        return Err(ToolError::invalid("agent.task 缺少 DemonID"));
+    }
+    let command_id = normalized.get(COMMAND_ID_KEY).and_then(Value::as_str).unwrap_or_default();
+    if command_id.trim().is_empty() {
+        return Err(ToolError::invalid("agent.task 缺少 CommandID"));
+    }
+
+    let mut info: AgentTaskInfo = serde_json::from_value(Value::Object(normalized))
+        .map_err(|error| ToolError::invalid(format!("agent.task 参数不合法：{error}")))?;
+    if info.task_id.trim().is_empty() {
+        info.task_id = next_task_id();
+    }
+
+    Ok(info)
+}
+
+/// 把任务体里的单个标量字段归一成字符串。
+///
+/// - 字符串：原样保留；
+/// - JSON 数字 / 布尔：转成对应文本（脚本调用常把 `CommandID` 写成 `15`）；
+/// - 缺失 / null：填入 `default`；
+/// - 对象 / 数组：原样留下，交给 serde 报类型错误，避免静默吞掉坏参数。
+fn normalize_task_scalar(object: &mut Map<String, Value>, key: &str, default: &str) {
+    match object.get(key) {
+        Some(Value::String(_)) => {}
+        Some(Value::Number(number)) => {
+            object.insert(key.to_owned(), Value::String(number.to_string()));
+        }
+        Some(Value::Bool(flag)) => {
+            object.insert(key.to_owned(), Value::String(flag.to_string()));
+        }
+        Some(Value::Null) | None => {
+            object.insert(key.to_owned(), Value::String(default.to_owned()));
+        }
+        Some(_) => {}
+    }
+}
+
+/// 会话命令 `agent.task`：把前端构造的完整任务体直接入队。
+///
+/// 文件浏览、进程列表这类命令需要保留 `Command` / `SubCommand` /
+/// `Arguments` 三段；`CoreCommand::AgentExec` 只带命令行字符串，会把这三段
+/// 丢掉，因此单独开一条通道原样透传 `AgentTaskInfo`。
+async fn task(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let info = parse_task_info(params)?;
+    let agent_id = parse_agent_or_invalid(&info.demon_id)?;
+    let agent_hex = demon_id_hex(agent_id);
+    let task_id = info.task_id.clone();
+    let command_id = info.command_id.clone();
+
+    let queued_jobs = enqueue_task(core, info).await?;
+    info!(
+        agent_id = %agent_hex,
+        task_id = %task_id,
+        command_id = %command_id,
+        queued_jobs,
+        "agent task 已入队"
+    );
+
+    Ok(json!({
+        "agent_id": agent_hex,
+        "task_id": task_id,
+        "queued_jobs": queued_jobs
+    }))
 }
 
 /// 读取 agent 的 `id` 参数并解析成注册表键。
@@ -631,4 +735,66 @@ fn removed_groups(command: &str, params: &Value) -> Result<Value, ToolError> {
         NOT_SUPPORTED_CODE,
         format!("{command} 在 v2 已废除（agent {agent_hex}）：单机单用户没有分组 / RBAC"),
     ))
+}
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::parse_task_info;
+
+    /// 平铺任务体：空 `TaskID` 补号，三段式字段原样保留。
+    #[test]
+    fn task_body_is_parsed_and_task_id_filled() {
+        let info = parse_task_info(&json!({
+            "TaskID": "",
+            "CommandID": "15",
+            "CommandLine": "ls .",
+            "DemonID": "0000002A",
+            "Command": "fs",
+            "SubCommand": "dir",
+            "Arguments": ".;false;false;false"
+        }))
+        .unwrap();
+
+        assert_eq!(info.command_id, "15");
+        assert_eq!(info.command.as_deref(), Some("fs"));
+        assert_eq!(info.sub_command.as_deref(), Some("dir"));
+        assert_eq!(info.arguments.as_deref(), Some(".;false;false;false"));
+        assert_eq!(info.task_id.len(), 8, "TaskID 应补成 8 位十六进制");
+    }
+
+    /// 缺关键字段时在入队前就报参数错误。
+    #[test]
+    fn task_body_requires_demon_and_command_id() {
+        let error = parse_task_info(&json!({ "CommandID": "15" })).unwrap_err();
+        assert!(error.to_string().contains("DemonID"));
+
+        let error = parse_task_info(&json!({ "DemonID": "0000002A" })).unwrap_err();
+        assert!(error.to_string().contains("CommandID"));
+    }
+
+    /// 脚本调用常把 `DemonID` / `CommandID` 写成数字，归一后应正常解析。
+    #[test]
+    fn numeric_scalar_fields_are_coerced() {
+        let info = parse_task_info(&json!({ "DemonID": 42, "CommandID": 4112 })).unwrap();
+        assert_eq!(info.demon_id, "42");
+        assert_eq!(info.command_id, "4112");
+        assert_eq!(info.command_line, "");
+    }
+
+    /// 历史包裹形态 `{"task": {...}}` 也接受。
+    #[test]
+    fn nested_task_object_is_accepted() {
+        let info = parse_task_info(&json!({
+            "task": {
+                "CommandID": "2510",
+                "DemonID": "2A",
+                "CommandLine": "screenshot"
+            }
+        }))
+        .unwrap();
+
+        assert_eq!(info.command_id, "2510");
+        assert_eq!(info.demon_id, "2A");
+    }
 }
