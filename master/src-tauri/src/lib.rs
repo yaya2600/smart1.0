@@ -237,6 +237,9 @@ pub fn run() {
             commands::listeners::listener_list,
             commands::listeners::listener_create,
             commands::listeners::listener_toggle,
+            // 3b-3：payload 域改走会话命令直调。
+            commands::payloads::payload_build,
+            commands::payloads::payload_list,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,
