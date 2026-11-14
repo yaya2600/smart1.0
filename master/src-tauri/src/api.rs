@@ -5,18 +5,12 @@
 //! 直接 fetch 会被预检请求拦截；此外 teamserver 使用自签 TLS 证书，浏览器
 //! 无法校验证书链。由 Rust 侧 reqwest 发出请求可以同时绕开这两个限制，
 //! 且不需要改动 teamserver 一行代码。
-use std::collections::HashMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::RwLock;
 use std::time::Duration;
 
-use futures_util::StreamExt;
-use tokio::io::AsyncWriteExt;
-
 use serde::{Deserialize, Serialize};
-use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::fs_util::{dedupe_path, sanitize_download_name};
@@ -42,9 +36,6 @@ const CONNECT_RETRY_BACKOFF_MS: u64 = 250;
 
 /// 前端事件名：连接配置变化时广播，供状态栏与首页即时刷新。
 const EVENT_CONNECTION_CHANGED: &str = "connection-changed";
-
-/// 前端事件名：流式下载进度广播，载荷为 [`DownloadProgress`]。
-const EVENT_DOWNLOAD_PROGRESS: &str = "download-progress";
 
 /// master 连接到 teamserver 所需的配置，由设置页写入并跨会话保留。
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -209,11 +200,6 @@ pub(crate) fn load_persisted_connection(app: &AppHandle) -> Option<ServerConfig>
 #[derive(Default)]
 pub struct ConnectionState {
     config: RwLock<Option<ServerConfig>>,
-    /// 正在进行的 SSE 连接：stream_id → 取消标志。
-    ///
-    /// 前端切换会话或停止阅读时必须能主动断开，否则旧连接会一直占用
-    /// 到 run 终态；这里用原子标志让读取循环在下一个数据块处退出。
-    streams: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 impl ConnectionState {
@@ -238,9 +224,6 @@ impl ConnectionState {
 /// 缓存键是 TLS 策略（系统 CA 或固定指纹），设置页改指纹后会重建客户端，
 /// 不会继续复用旧 TLS 配置的连接池。
 static SHARED_HTTP_CLIENT: RwLock<Option<(String, reqwest::Client)>> = RwLock::new(None);
-
-/// 进程级共享的流式传输客户端（不带总超时）。
-static SHARED_STREAM_CLIENT: RwLock<Option<(String, reqwest::Client)>> = RwLock::new(None);
 
 /// 把可选的证书指纹换算成客户端缓存键。
 ///
@@ -319,31 +302,6 @@ pub(crate) fn build_client(config: &ServerConfig) -> Result<reqwest::Client, Str
     Ok(store_client(&SHARED_HTTP_CLIENT, cache_key, client))
 }
 
-/// 构造「大文件传输」专用 HTTP 客户端：不带总超时。
-///
-/// 为什么必须单独一个 client：`Client::timeout` 覆盖的是整个请求生命周期
-/// （含读完响应体），不只是建立连接。一个 2 GB 文件在局域网上要传 3 分钟，
-/// 挂在 10 秒总超时下面必然被截断。文件传输只受磁盘与网络制约，
-/// 不该被一个为「快速失败」设计的超时掐死。
-fn build_stream_client(config: &ServerConfig) -> Result<reqwest::Client, String> {
-    let cache_key = tls_cache_key(config.cert_fingerprint.as_deref())?;
-    if let Some(client) = cached_client(&SHARED_STREAM_CLIENT, &cache_key) {
-        return Ok(client);
-    }
-
-    let builder = reqwest::Client::builder()
-        // 与 build_client 同理：大文件传输也必须直连 teamserver，
-        // 不能落到系统代理上，否则会被代理节点限速或中断。
-        .no_proxy()
-        .pool_idle_timeout(Duration::from_secs(90))
-        .tcp_keepalive(Duration::from_secs(30))
-        .pool_max_idle_per_host(8);
-    let client = apply_tls_policy(builder, config.cert_fingerprint.as_deref())?
-        .build()
-        .map_err(|error| format!("failed to build stream http client: {error}"))?;
-    Ok(store_client(&SHARED_STREAM_CLIENT, cache_key, client))
-}
-
 /// 在「连接级失败」时重试一次，其它错误原样返回。
 ///
 /// 只重试 [`reqwest::Error::is_connect`] 为真的错误：这类错误发生在
@@ -370,28 +328,6 @@ where
             }
         }
     }
-}
-
-/// 流式下载进度事件载荷，字段名转 camelCase 以匹配 TypeScript 习惯。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DownloadProgress {
-    /// 本次下载的前端任务标识，用于把事件路由到对应界面行。
-    pub task_id: String,
-    /// 已写入本地磁盘的字节数。
-    pub received_bytes: u64,
-    /// 文件总字节数；服务端未给 Content-Length 时为 0。
-    pub total_bytes: u64,
-    /// 完成百分比（0..=100）；总大小未知时固定为 0。
-    pub percent: u8,
-    /// 最终落盘的绝对路径；仅在 `done` 为 true 时出现。
-    pub saved_path: Option<String>,
-    /// 失败原因；仅在 `failed` 为 true 时出现。
-    pub error: Option<String>,
-    /// true=传输成功结束。
-    pub done: bool,
-    /// true=传输失败结束。
-    pub failed: bool,
 }
 
 /// 保存连接配置（去掉首尾空白与结尾斜杠），并广播连接变化事件。
@@ -615,128 +551,6 @@ pub async fn api_get(state: State<'_, ConnectionState>, path: String) -> Result<
     Ok(body)
 }
 
-/// SSE 代理：把 teamserver 的事件流逐帧推给前端。
-///
-/// `path` 形如 `/api/v1/ai/runs/{id}/events?after=12`；调用方负责在重连时
-/// 带上最后收到的序号。每帧以原始 SSE 文本（`event:` / `id:` / `data:` 行）
-/// 通过 Tauri Channel 发送，前端只解析 `data:` 的 JSON，避免在 Rust 侧
-/// 重复定义整套事件类型。
-///
-/// `stream_id` 用于取消：同一 ID 再次订阅会先停掉旧连接；页面卸载或切换
-/// 会话时调用 [`api_sse_cancel`] 立即释放。连接正常结束（run 终态）时
-/// 命令返回 `Ok(())`，异常断开返回可读错误，由前端决定是否按序号续传。
-#[tauri::command]
-pub async fn api_sse(
-    state: State<'_, ConnectionState>,
-    path: String,
-    stream_id: String,
-    on_event: Channel<String>,
-) -> Result<(), String> {
-    let Some(config) = state.snapshot() else {
-        return Err("teamserver connection is not configured".to_string());
-    };
-    let url = format!("{}{}", config.base_url, path);
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut streams = state.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // 同一 stream_id 的旧连接先停下来，避免一个会话叠多条流。
-        if let Some(previous) = streams.insert(stream_id.clone(), Arc::clone(&cancel)) {
-            previous.store(true, Ordering::SeqCst);
-        }
-    }
-
-    let result = stream_sse(&config, &url, &cancel, &on_event).await;
-
-    // 只有映射仍指向本次连接时才移除，防止误删后来者的取消标志。
-    let mut streams = state.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if streams.get(&stream_id).is_some_and(|current| Arc::ptr_eq(current, &cancel)) {
-        streams.remove(&stream_id);
-    }
-    result
-}
-
-/// 取消一条 SSE 连接；不存在时视为已经结束。
-#[tauri::command]
-pub async fn api_sse_cancel(
-    state: State<'_, ConnectionState>,
-    stream_id: String,
-) -> Result<(), String> {
-    let mut streams = state.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(cancel) = streams.remove(&stream_id) {
-        cancel.store(true, Ordering::SeqCst);
-    }
-    Ok(())
-}
-
-/// 读取 SSE 响应并按空行切帧。
-///
-/// 用字节缓冲而不是先转字符串：一个 UTF-8 汉字可能跨两个网络块，
-/// 逐块 `from_utf8_lossy` 会把中间状态替换成 `�`，最终 JSON 解析失败。
-/// 找到帧边界后再整体解码即可保证字符完整。
-async fn stream_sse(
-    config: &ServerConfig,
-    url: &str,
-    cancel: &AtomicBool,
-    on_event: &Channel<String>,
-) -> Result<(), String> {
-    let client = build_stream_client(config)?;
-    let response = send_with_connect_retry(|| {
-        client.get(url).header("x-api-key", &config.api_key).header("accept", "text/event-stream")
-    })
-    .await
-    .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
-    }
-
-    let mut stream = response.bytes_stream();
-    let mut buffer: Vec<u8> = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        if cancel.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let bytes = chunk.map_err(|error| format!("failed to read {url}: {error}"))?;
-        buffer.extend_from_slice(&bytes);
-        // 一帧以空行结束：标准是 CRLF CRLF，个别代理会改写成 LF LF。
-        while let Some(text) = take_sse_frame(&mut buffer) {
-            // 注释帧（心跳）没有 data，前端不需要看到。
-            if text.trim().is_empty() || text.starts_with(':') {
-                continue;
-            }
-            on_event.send(text).map_err(|error| format!("failed to forward SSE frame: {error}"))?;
-        }
-    }
-    Ok(())
-}
-
-/// 帧分隔符，优先匹配更长的 CRLF 形式。
-///
-/// 必须先试 `\r\n\r\n`：只按 `\n\n` 找时，CRLF 流里相邻两行的 `\n` 与
-/// `\r\n` 不会拼成 `\n\n`，但混用换行的代理会给出 `\n\n`，两种都要认。
-const SSE_FRAME_SEPARATORS: [&[u8]; 2] = [b"\r\n\r\n", b"\n\n"];
-
-/// 从缓冲区头部切出一帧；没有完整帧时返回 `None` 且不动缓冲区。
-///
-/// 只有找到分隔符后才整体解码，避免多字节字符被网络分块切断。
-/// 切出的文本统一成 `\n` 换行，调用方只关心 `event:` / `data:` 行。
-fn take_sse_frame(buffer: &mut Vec<u8>) -> Option<String> {
-    let (position, width) = SSE_FRAME_SEPARATORS
-        .iter()
-        .filter_map(|separator| {
-            buffer
-                .windows(separator.len())
-                .position(|window| window == *separator)
-                .map(|position| (position, separator.len()))
-        })
-        .min_by_key(|(position, _)| *position)?;
-    let frame: Vec<u8> = buffer.drain(..position + width).collect();
-    // `str::lines` 本身会去掉行尾的 `\r`，这里再按 `\n` 拼回去即可。
-    let text = String::from_utf8_lossy(&frame);
-    Some(text.lines().collect::<Vec<_>>().join("\n"))
-}
-
 /// 二进制 GET 代理：读取截图等二进制资源并返回 base64 文本。
 ///
 /// 与 [`api_get`] 的区别：这里取 `bytes()` 而不是 `text()`，避免 UTF-8
@@ -952,284 +766,4 @@ pub async fn api_download_to(
         .map_err(|error| format!("failed to read body from {url}: {error}"))?;
     let target = save_bytes_to_dir(Path::new(dir.trim()), &filename, &bytes)?;
     Ok(target.display().to_string())
-}
-
-/// 流式下载：逐块读响应体、逐块写盘，并按块广播进度事件。
-///
-/// 与 `api_download_to` 的关键差异：
-/// - 不把响应体攒成一个 `Vec`，收到一块就写一块，内存占用恒定在
-///   `DOWNLOAD_CHUNK_BYTES` 量级，与文件大小无关；
-/// - 不带总超时（见 `build_stream_client`），大文件不会被 10 秒墙截断；
-/// - 每写一块就 `emit` 一次 [`EVENT_DOWNLOAD_PROGRESS`]，前端可画进度条；
-/// - `task_id` 由前端生成并回传，用于把事件路由到对应的传输行。
-///
-/// 落盘规则与 `save_bytes_to_dir` 保持一致：目录必须存在、文件名清洗、
-/// 同名追加序号，绝不覆盖已有文件。
-#[tauri::command]
-pub async fn api_download_stream(
-    app: AppHandle,
-    state: State<'_, ConnectionState>,
-    task_id: String,
-    path: String,
-    dir: String,
-    filename: String,
-) -> Result<String, String> {
-    let Some(config) = state.snapshot() else {
-        return Err("teamserver connection is not configured".to_string());
-    };
-    let url = format!("{}{}", config.base_url, path);
-    let target_dir = Path::new(dir.trim());
-
-    // 先确定落盘路径再发请求：路径不可写时应立刻失败，
-    // 而不是等整个文件传完才发现写不进去。
-    let target = dedupe_path(target_dir, &sanitize_download_name(&filename))?;
-    if !target_dir.is_dir() {
-        return Err(format!("目标目录不存在或不是目录：{}", target_dir.display()));
-    }
-
-    let response = match build_stream_client(&config)?
-        .get(&url)
-        .header("x-api-key", &config.api_key)
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => {
-            let message = format!("request {url} failed: {}", describe_error_chain(&error));
-            emit_progress(
-                &app,
-                DownloadProgress {
-                    task_id: task_id.clone(),
-                    received_bytes: 0,
-                    total_bytes: 0,
-                    percent: 0,
-                    saved_path: None,
-                    error: Some(message.clone()),
-                    done: false,
-                    failed: true,
-                },
-            );
-            return Err(message);
-        }
-    };
-
-    let status = response.status();
-    if !status.is_success() {
-        // 失败响应体是 JSON 错误说明，转成文本拼进错误信息，供前端解析。
-        let body = response.text().await.unwrap_or_default();
-        let message = format!("{url} returned HTTP {}: {body}", status.as_u16());
-        emit_progress(
-            &app,
-            DownloadProgress {
-                task_id: task_id.clone(),
-                received_bytes: 0,
-                total_bytes: 0,
-                percent: 0,
-                saved_path: None,
-                error: Some(message.clone()),
-                done: false,
-                failed: true,
-            },
-        );
-        return Err(message);
-    }
-
-    // 服务端流式回放时不总知道长度，拿不到就按 0 处理（前端显示「未知大小」）。
-    let total_bytes = response.content_length().unwrap_or(0);
-
-    let mut file = match tokio::fs::File::create(&target).await {
-        Ok(file) => file,
-        Err(error) => {
-            let message = format!("failed to create {}: {error}", target.display());
-            emit_progress(
-                &app,
-                DownloadProgress {
-                    task_id: task_id.clone(),
-                    received_bytes: 0,
-                    total_bytes,
-                    percent: 0,
-                    saved_path: None,
-                    error: Some(message.clone()),
-                    done: false,
-                    failed: true,
-                },
-            );
-            return Err(message);
-        }
-    };
-
-    let mut response = response;
-    let mut received_bytes: u64 = 0;
-    let mut last_percent: u8 = 0;
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                if let Err(error) = file.write_all(&chunk).await {
-                    let message = format!("failed to write {}: {error}", target.display());
-                    // 落盘失败时清掉半成品，避免留下一个看似完整的损坏文件。
-                    drop(file);
-                    let _ = tokio::fs::remove_file(&target).await;
-                    emit_progress(
-                        &app,
-                        DownloadProgress {
-                            task_id: task_id.clone(),
-                            received_bytes,
-                            total_bytes,
-                            percent: last_percent,
-                            saved_path: None,
-                            error: Some(message.clone()),
-                            done: false,
-                            failed: true,
-                        },
-                    );
-                    return Err(message);
-                }
-                received_bytes = received_bytes.saturating_add(chunk.len() as u64);
-                // 只在百分比变化时广播：64 KiB 一块对一个 4 GB 文件会发 6 万次事件，
-                // 前端不需要那么高的刷新频率，按百分比节流即可。
-                // 总大小未知（无 Content-Length）时百分比恒为 0，由前端显示「未知大小」。
-                let percent = total_bytes
-                    .checked_div(1)
-                    .and_then(|_| {
-                        received_bytes
-                            .saturating_mul(100)
-                            .checked_div(total_bytes)
-                            .and_then(|value| u8::try_from(value).ok())
-                    })
-                    .unwrap_or(0);
-                if percent != last_percent || chunk.is_empty() {
-                    last_percent = percent;
-                    emit_progress(
-                        &app,
-                        DownloadProgress {
-                            task_id: task_id.clone(),
-                            received_bytes,
-                            total_bytes,
-                            percent,
-                            saved_path: None,
-                            error: None,
-                            done: false,
-                            failed: false,
-                        },
-                    );
-                }
-            }
-            Ok(None) => break,
-            Err(error) => {
-                let message = format!("failed to read body from {url}: {error}");
-                drop(file);
-                let _ = tokio::fs::remove_file(&target).await;
-                emit_progress(
-                    &app,
-                    DownloadProgress {
-                        task_id: task_id.clone(),
-                        received_bytes,
-                        total_bytes,
-                        percent: last_percent,
-                        saved_path: None,
-                        error: Some(message.clone()),
-                        done: false,
-                        failed: true,
-                    },
-                );
-                return Err(message);
-            }
-        }
-    }
-
-    // 确保数据真正落到磁盘，而不是留在写缓存里等进程退出。
-    if let Err(error) = file.flush().await {
-        let message = format!("failed to flush {}: {error}", target.display());
-        drop(file);
-        let _ = tokio::fs::remove_file(&target).await;
-        emit_progress(
-            &app,
-            DownloadProgress {
-                task_id: task_id.clone(),
-                received_bytes,
-                total_bytes,
-                percent: last_percent,
-                saved_path: None,
-                error: Some(message.clone()),
-                done: false,
-                failed: true,
-            },
-        );
-        return Err(message);
-    }
-    drop(file);
-
-    let saved = target.display().to_string();
-    emit_progress(
-        &app,
-        DownloadProgress {
-            task_id: task_id.clone(),
-            received_bytes,
-            total_bytes,
-            // 总大小未知时（无 Content-Length）也按 100 收尾：字节已经全部落盘。
-            percent: 100,
-            saved_path: Some(saved.clone()),
-            error: None,
-            done: true,
-            failed: false,
-        },
-    );
-    Ok(saved)
-}
-
-/// 广播一次下载进度；监听端不存在时静默忽略（窗口已关闭属正常场景）。
-///
-/// `task_id` 已内嵌在 `progress` 里，不需要额外参数。
-fn emit_progress(app: &AppHandle, progress: DownloadProgress) {
-    let _ = app.emit(EVENT_DOWNLOAD_PROGRESS, progress);
-}
-
-#[cfg(test)]
-mod sse_frame_tests {
-    use super::take_sse_frame;
-
-    /// 两帧连在一起时按出现顺序逐帧切出，切完缓冲区为空。
-    #[test]
-    fn splits_consecutive_crlf_frames() {
-        let mut buffer = b"id: 1\r\ndata: a\r\n\r\nid: 2\r\ndata: b\r\n\r\n".to_vec();
-        assert_eq!(take_sse_frame(&mut buffer).as_deref(), Some("id: 1\ndata: a\n"));
-        assert_eq!(take_sse_frame(&mut buffer).as_deref(), Some("id: 2\ndata: b\n"));
-        assert!(take_sse_frame(&mut buffer).is_none());
-        assert!(buffer.is_empty());
-    }
-
-    /// LF 换行的流同样要能切帧（部分代理会改写换行）。
-    #[test]
-    fn splits_lf_frames() {
-        let mut buffer = b"data: x\n\n".to_vec();
-        assert_eq!(take_sse_frame(&mut buffer).as_deref(), Some("data: x\n"));
-    }
-
-    /// 只有半个帧时返回 None，且不消费缓冲区。
-    #[test]
-    fn keeps_partial_frame() {
-        let mut buffer = b"data: x\r\n".to_vec();
-        assert!(take_sse_frame(&mut buffer).is_none());
-        assert_eq!(buffer, b"data: x\r\n");
-    }
-
-    /// 多字节字符被网络块从中间切断时不能出现替换字符。
-    #[test]
-    fn multibyte_split_across_chunks_is_intact() {
-        let mut buffer = Vec::new();
-        let payload = "data: 中文\r\n\r\n".as_bytes();
-        // 第 8 个字节落在“中”的 UTF-8 序列中间，模拟分块切断。
-        buffer.extend_from_slice(&payload[..8]);
-        assert!(take_sse_frame(&mut buffer).is_none());
-        buffer.extend_from_slice(&payload[8..]);
-        assert_eq!(take_sse_frame(&mut buffer).as_deref(), Some("data: 中文\n"));
-    }
-
-    /// 心跳帧原样返回，由调用方按 `:` 前缀丢弃。
-    #[test]
-    fn returns_heartbeat_frame() {
-        let mut buffer = b": ping\r\n\r\n".to_vec();
-        let frame = take_sse_frame(&mut buffer).expect("heartbeat frame");
-        assert!(frame.starts_with(':'));
-    }
 }

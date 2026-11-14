@@ -459,75 +459,12 @@ export async function localWriteBase64(
 ): Promise<string> {
   return tauriInvoke<string>("local_write_base64", { dir, filename, content });
 }
-// ── 流式传输（大文件） ────────────────────────────────────────────────────────
+
+// ── 分块上传（大文件） ────────────────────────────────────────────────────────
 //
-// 为什么要有这一组：早先的上传走「整份文件 base64 进一个 JSON」，
-// 下载走「整个响应体读进内存再写盘」，两者都受 32 MiB 上限与 10 秒超时约束。
-// 现在服务端已提供分块上传会话（upload/init → chunk* → commit → status），
-// Rust 侧已提供逐块写盘的流式下载，前端只差把这套窄接口封成顺手函数。
-
-/** Rust 侧 `DownloadProgress` 事件的载荷（serde camelCase）。 */
-export interface DownloadProgress {
-  /** 前端生成的下载任务标识，用于把事件路由到对应传输行。 */
-  taskId: string;
-  /** 已写入本地磁盘的字节数。 */
-  receivedBytes: number;
-  /** 文件总字节数；服务端未给 Content-Length 时为 0。 */
-  totalBytes: number;
-  /** 完成百分比（0..=100）；总大小未知时恒为 0。 */
-  percent: number;
-  /** 最终落盘绝对路径；仅在 `done` 为 true 时出现。 */
-  savedPath: string | null;
-  /** 失败原因；仅在 `failed` 为 true 时出现。 */
-  error: string | null;
-  /** true = 传输成功结束。 */
-  done: boolean;
-  /** true = 传输失败结束。 */
-  failed: boolean;
-}
-
-/**
- * 流式下载：Rust 侧逐块读响应体、逐块写盘，并按百分比广播进度。
- *
- * 返回值是命令的 Promise，但**真正的完成信号来自 `download-progress` 事件**
- * （`done: true` 时带 `savedPath`）。之所以这样设计：下载可能持续数分钟，
- * 不能靠一次 invoke 的返回驱动界面进度；调用方应改用
- * {@link downloadWithProgress} 一并拿到落盘路径。
- *
- * @param taskId 前端生成的唯一任务 id
- * @param path 接口路径，形如 `/api/v1/loot/{id}`
- * @param dir 目标本地目录
- * @param filename 建议文件名
- */
-export async function apiDownloadStream(
-  taskId: string,
-  path: string,
-  dir: string,
-  filename: string,
-): Promise<string> {
-  return tauriInvoke<string>("api_download_stream", { taskId, path, dir, filename });
-}
-
-/** 下载进度回调的取消订阅函数。 */
-export type Unsubscribe = () => void;
-
-/**
- * 订阅 `download-progress` 事件，返回取消订阅函数。
- *
- * 放在 apiClient 里而不是页面里：Files 页与后续其它页面都要用，
- * 且事件名必须与 Rust 侧 `EVENT_DOWNLOAD_PROGRESS` 常量保持一致。
- */
-export async function onDownloadProgress(
-  handler: (progress: DownloadProgress) => void,
-): Promise<Unsubscribe> {
-  if (!hasTauriRuntime()) {
-    throw new Error("Tauri runtime 不可用：请在 Tauri 窗口内运行，而非普通浏览器标签页");
-  }
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<DownloadProgress>("download-progress", (event) => {
-    handler(event.payload);
-  });
-}
+// 为什么要有这一组：早先的上传走「整份文件 base64 进一个 JSON」，受 32 MiB
+// 上限约束。现在服务端提供分块上传会话（upload/init → chunk* → commit →
+// status），前端把这套窄接口封成顺手函数即可。
 
 /** `POST /agents/{id}/upload/init` 响应。 */
 export interface UploadInitResult {
