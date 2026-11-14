@@ -469,7 +469,8 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
   - 已建 `app/src/core/dispatch/`：agent / job / misc / loot / listener / transfer / payload / upload / credential 九个域，命令面与 `core/src/ai/tools/api.rs` 白名单对齐。
   - `credential.create` 已补齐：合成 agent（`0x524E5843`）+ `kind = "credential"` 的 loot 写入，单测覆盖参数校验、metadata 合并与内存库落库。
   - **3a 完成（本会话）**：`master/src-tauri/src/lib.rs` 改为单进程启动序列：单实例锁 → profile 解析（`--profile` / `-p` / `--profile=` → `SMARTLINK_PROFILE` → 默认路径）→ `block_on(Core::boot)` → `manage(Arc<Core>)`；删除 master 本地 `logging` 模块（`Core::boot` 已初始化全局 subscriber）；应用初始化失败与 `RunEvent::Exit` 均调用 `block_on(core.shutdown())`。旧 `api` command 暂留到 3b/3d 迁移。`cargo check -p master`、`cargo clippy -p master --all-targets`、`cargo test -p master --lib` 全绿（19 passed / 2 ignored）。
-  - **下一步**：3b `commands/` 按域拆分。
+  - **3b-1 完成（本会话）**：新增 `master/src-tauri/src/commands/{mod,agents,files}.rs`（按域拆分，单文件 ≤300 非空行）。`mod.rs` 提供 `dispatcher(&Arc<Core>) -> Arc<dyn CoreDispatch>` 与 `to_command_error`；`agents.rs` 迁入 `agent_list` / `agent_show` / `agent_exec` / `agent_kill`（`mode` 优先、其次 `force`、默认 graceful；扩展键存在时走 `agent.task` 会话命令），`files.rs` 迁入 `agent_upload` / `agent_download`。6 个命令已注册进 `lib.rs` 的 `generate_handler!`，指令层经 `CoreCommand` 直调 `Core`，内部零 HTTP。旧 `api::*` / `screen::*` / `local_fs::*` 暂留到 3d。`parse_kill_mode` 补 4 条单测；`cargo check -p master --lib`、`cargo clippy -p master --all-targets`、`cargo test -p master --lib` 全绿（23 passed / 2 ignored）。
+  - **下一步**：3b-2 `commands/listeners.rs`（`listener.list` / `listener.create` / `listener.start|stop` 三条会话命令）。
 
 ### 11.2 P3 收口子项（master/src-tauri 重写，一个会话只做一个子项）
 

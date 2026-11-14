@@ -20,6 +20,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # 单进程装配层：master 直接持有 Arc<Core>，不再有 teamserver HTTP 客户端。
 smartlink-app = { path = "../../app" }
+# 命令层直接构造 CoreCommand 并调用 CoreDispatch；ToolError 也来自本 crate。
+# 只依赖其公开 API，不反向引用 app 的内部模块。
+smartlink-core = { path = "../../core" }
 tauri = { version = "2", features = ["devtools"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
