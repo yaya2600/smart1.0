@@ -69,6 +69,12 @@ export const CMD = {
   screenFrame: "screen_frame",
   /** 请求该 agent 立刻出关键帧（参考链断裂后恢复用）。 */
   screenKeyframe: "screen_keyframe",
+  /** loot 分页列表（截图 / 文件等抓取结果）。 */
+  lootList: "loot_list",
+  /** 单条 loot 的 base64 正文（预览用）。 */
+  lootGetBase64: "loot_get_base64",
+  /** 把单条 loot 落盘到下载目录，返回绝对路径。 */
+  lootSaveToDownload: "loot_save_to_download",
   /** 发起一次 AI 对话（流式 token 走 ai:token 事件）。 */
   aiRun: "ai_run",
   /** 取消进行中的 AI 对话。 */
@@ -232,6 +238,21 @@ export function screenFrame<T = unknown>(params: Record<string, unknown>): Promi
 /** 请求关键帧：只登记请求，agent 下一拍出 IDR，调用后继续按节拍拉帧。 */
 export function screenKeyframe<T = unknown>(params: Record<string, unknown>): Promise<T> {
   return call<T>(CMD.screenKeyframe, params);
+}
+
+/** loot 分页列表。kind / agentId 为空白串时由 Rust 侧丢弃。 */
+export function lootList<T = unknown>(params?: Record<string, unknown>): Promise<T> {
+  return call<T>(CMD.lootList, params);
+}
+
+/** 读取单条 loot 的 base64 正文。 */
+export function lootGetBase64<T = string>(id: number): Promise<T> {
+  return call<T>(CMD.lootGetBase64, { id });
+}
+
+/** 保存单条 loot 到系统下载目录，返回绝对路径。 */
+export function lootSaveToDownload<T = string>(id: number, filename?: string): Promise<T> {
+  return call<T>(CMD.lootSaveToDownload, filename === undefined ? { id } : { id, filename });
 }
 
 /** 发起 AI 对话。流式 token 走 `ai:token` 事件。 */

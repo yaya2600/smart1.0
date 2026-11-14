@@ -251,6 +251,10 @@ pub fn run() {
             commands::payload_files::payload_download,
             commands::payload_files::payload_build_script,
             commands::payload_files::payload_save_build_script,
+            // 3d-3d：截图 loot 改走会话命令直调（列表 / 取图 / 落盘）。
+            commands::loot::loot_list,
+            commands::loot::loot_get_base64,
+            commands::loot::loot_save_to_download,
             // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
             commands::screen::screen_frame,
             commands::screen::screen_keyframe,

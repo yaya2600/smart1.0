@@ -1,8 +1,8 @@
 //! 屏幕流 hook：拉取式帧搬运 + WebCodecs 解码。
 //!
-//! 为什么不让浏览器直连 teamserver：
-//! 1. teamserver 没有 CORS 响应头，浏览器 fetch 会被预检拦截；
-//! 2. teamserver 用自签证书，浏览器无法通过证书校验。
+//! 为什么不让浏览器直连服务端：
+//! 1. 服务端没有 CORS 响应头，浏览器 fetch 会被预检拦截；
+//! 2. 服务端用自签证书，浏览器无法通过证书校验。
 //! 因此由 master（Rust）里的 `screen_frame` 命令代为取帧，前端只处理字节。
 //!
 //! 传输模型（P4 起）：**拉取**，不是推流。前端每 33ms 调一次
@@ -10,9 +10,10 @@
 //! 好处是消费端慢只会看到旧帧，不会积压延迟；没人看的时候链路完全静默。
 //!
 //! 帧格式：`[1 字节 flags][H.264 Annex-B 负载]`，flags 的 bit0 = 关键帧。
-//! 帧长与标志位从 `/api/v1/screen/{id}/meta` 取，取不到就用默认值。
+//! 单机部署下帧头长度与标志位固定，不再向服务端拉 meta 参数。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGetJson, apiSendJson, tauriInvoke } from "./apiClient";
+import { tauriInvoke } from "./apiClient";
+import { screenKeyframe } from "./commands";
 import { ScreenDecoder } from "./screenDecoder";
 import type { DecodeAcceleration, KeyframeRequestReason } from "./screenDecoder";
 import { ScreenRenderGate } from "./screenRenderGate";
@@ -20,15 +21,15 @@ import { ScreenRenderGate } from "./screenRenderGate";
 /** 屏幕流连接状态。 */
 export type ScreenStreamStatus =
   | "idle" // 未选择 agent
-  | "connecting" // 正在拉取参数 / 等待第一帧
+  | "connecting" // 等待第一帧
   | "streaming" // 已解出至少一帧
   | "error" // 失败，error 字段是原因
   | "closed"; // 流已结束（拉取模型下不再出现，保留给既有调用方）
 
-/** 帧首字节里表示关键帧的位（与 teamserver SCREEN_FRAME_KEYFRAME_FLAG 一致）。 */
+/** 帧首字节里表示关键帧的位（与 Rust 侧 screen 模块的线上帧格式一致）。 */
 const KEYFRAME_FLAG_MASK = 0x01;
 
-/** 帧头默认字节数：当前固定 1 字节。meta 里会下发实际值，这里只是兜底。 */
+/** 帧头字节数：线上帧固定 1 字节，解析时直接跳过。 */
 const DEFAULT_FRAME_PREFIX_BYTES = 1;
 
 /** 首帧超时，单位毫秒。超时说明 agent 没有推流（多半是会话休眠或编码器未启动）。 */
@@ -48,23 +49,6 @@ const POLL_INTERVAL_ERROR_MS = 1000;
 
 /** 连续多少次空帧后进入降频。10 次 ≈ 330ms，足够覆盖一次正常出帧间隔。 */
 const IDLE_BACKOFF_AFTER = 10;
-
-/** 每收到多少帧刷新一次 meta。150 帧 ≈ 5 秒，用来跟随服务端参数变化。 */
-const META_REFRESH_EVERY = 150;
-
-/** `/api/v1/screen/{id}/meta` 的响应结构（只关心用得到的字段）。 */
-interface ScreenMeta {
-  /** 码流编码格式，当前固定 `h264`。 */
-  codec?: string;
-  /** 封装格式，当前固定 `annexb`。 */
-  format?: string;
-  /** 每帧前缀字节数。 */
-  frame_prefix_bytes?: number;
-  /** 关键帧标志位掩码。 */
-  keyframe_flag?: number;
-  /** 快照槽里是否已有完整帧。 */
-  has_frame?: boolean;
-}
 
 /** 屏幕流实时统计。 */
 export interface ScreenStats {
@@ -107,12 +91,12 @@ export interface UseScreenStreamResult {
   codec: string | null;
   /** 实时统计。 */
   stats: ScreenStats;
-  /** 重连：停掉当前轮询并重新走一遍参数拉取。 */
+  /** 重连：停掉当前轮询，重新请求关键帧并恢复拉取。 */
   restart: () => void;
   /**
    * 主动向上游请求一个关键帧（IDR）。
    *
-   * @param reason 请求原因，默认 `idr`；会随请求体发给 teamserver
+   * @param reason 仅前端语义保留：丢包、花屏、冻结恢复的原因不进入命令层，`screen_keyframe` 只接受 `agentId`。
    */
   requestKeyframe: (reason?: KeyframeRequestReason) => void;
 }
@@ -162,12 +146,11 @@ export function useScreenStream(
   });
 
   /** 页面手动请求关键帧；默认 `idr`，用于丢包/花屏后的手工恢复。 */
-  const requestKeyframe = useCallback((reason: KeyframeRequestReason = "idr") => {
+  const requestKeyframe = useCallback((_reason: KeyframeRequestReason = "idr") => {
     if (!agentId) return;
     // 失败只影响「尽快恢复画面」的时延，不改变当前状态；由下一帧自然恢复。
-    void apiSendJson("POST", `/api/v1/screen/${encodeURIComponent(agentId)}/keyframe`, {
-      reason,
-    }).catch(() => {});
+    // 原因只保留在前端语义：`screen_keyframe` 命令只接受 agentId。
+    void screenKeyframe({ agentId }).catch(() => {});
   }, [agentId]);
 
   useEffect(() => {
@@ -192,8 +175,9 @@ export function useScreenStream(
 
     // 统计用的可变累加器：高频写入，不走 React 状态
     const startedAt = performance.now();
-    let framePrefixBytes = DEFAULT_FRAME_PREFIX_BYTES;
-    let keyframeFlagMask = KEYFRAME_FLAG_MASK;
+    // 帧头长度与关键帧掩码在单机部署里固定，不再随 meta 变化。
+    const framePrefixBytes = DEFAULT_FRAME_PREFIX_BYTES;
+    const keyframeFlagMask = KEYFRAME_FLAG_MASK;
     let totalFrames = 0;
     let totalBytes = 0;
     let windowFrames = 0;
@@ -229,29 +213,9 @@ export function useScreenStream(
       windowBytes = 0;
     };
 
-    /** 请求 teamserver 尽快产出一个关键帧；失败静默，不影响主链路。 */
-    const sendKeyframeRequest = (reason: KeyframeRequestReason) => {
-      void apiSendJson("POST", `/api/v1/screen/${encodeURIComponent(agentId)}/keyframe`, {
-        reason,
-      }).catch(() => {});
-    };
-
-    /** 刷新 meta：帧头长度与关键帧掩码以服务端下发为准。 */
-    const refreshMeta = async () => {
-      try {
-        const meta = await apiGetJson<ScreenMeta>(
-          `/api/v1/screen/${encodeURIComponent(agentId)}/meta`,
-        );
-        if (disposed) return;
-        if (typeof meta.frame_prefix_bytes === "number" && meta.frame_prefix_bytes >= 1) {
-          framePrefixBytes = meta.frame_prefix_bytes;
-        }
-        if (typeof meta.keyframe_flag === "number" && meta.keyframe_flag > 0) {
-          keyframeFlagMask = meta.keyframe_flag;
-        }
-      } catch {
-        // 参数拿不到就用默认值继续：帧格式在单机部署里是固定的。
-      }
+    /** 请求 Rust 侧登记一次关键帧；失败静默，不影响主链路。 */
+    const sendKeyframeRequest = (_reason: KeyframeRequestReason) => {
+      void screenKeyframe({ agentId }).catch(() => {});
     };
 
     /** 解码器实例：**必须**在轮询开始前建好，否则首帧到达时无处投递被丢弃。 */
@@ -394,13 +358,10 @@ export function useScreenStream(
     }, FIRST_FRAME_TIMEOUT_MS);
 
     void (async () => {
-      // 先取一次参数并请求关键帧；两者失败都不致命，拉帧循环照跑。
-      await refreshMeta();
-      if (disposed) return;
+      // 先请求关键帧；失败不致命，拉帧循环照跑。
       sendKeyframeRequest("idr");
 
       let emptyStreak = 0;
-      let receivedFrames = 0;
 
       const tick = async () => {
         if (disposed) return;
@@ -418,7 +379,7 @@ export function useScreenStream(
         }
         if (disposed) return;
 
-        // 空字节 = teamserver 204：快照槽里还没有完整帧。
+        // 空字节 = 快照槽里还没有完整帧。
         if (!bytes || bytes.byteLength === 0) {
           emptyStreak += 1;
           const interval =
@@ -428,13 +389,7 @@ export function useScreenStream(
         }
 
         emptyStreak = 0;
-        receivedFrames += 1;
         handleFrame(bytes);
-
-        // 定期跟随服务端参数；不计入统计，失败自动回落默认值。
-        if (receivedFrames % META_REFRESH_EVERY === 0) {
-          void refreshMeta();
-        }
         schedule(POLL_INTERVAL_MS, () => void tick());
       };
 

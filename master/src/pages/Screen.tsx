@@ -3,7 +3,7 @@
 //! 结构与交互终端页共用同一套 panel 语言（panel-head + 舞台 + 底栏），
 //! 只有中间舞台从「滚动文本」换成「canvas 画面」。
 //!
-//! 数据链路：useScreenStream()（定时拉取 /screen_frame 单帧）→ WebCodecs 解码
+//! 数据链路：useScreenStream()（定时拉取 screen_frame 单帧）→ WebCodecs 解码
 //! → 本组件把每一帧 drawImage 到 canvas 后立刻 close() 释放显存。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -16,7 +16,7 @@ import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
 import { pickScreenTarget } from "../lib/screenTarget";
 import { screenStreamUnavailableReason, supportsScreenStream } from "../lib/screenCapability";
 import { taskAgent } from "../lib/agentApi";
-import { apiDownload, apiGetBase64, apiGetJson } from "../lib/apiClient";
+import { lootGetBase64, lootList, lootSaveToDownload } from "../lib/commands";
 import {
   SNAPSHOT_POLL_INTERVAL_MS,
   SNAPSHOT_TIMEOUT_MS,
@@ -48,7 +48,7 @@ const STATUS_LABEL: Record<ScreenStreamStatus, { text: string; tone: string }> =
  * 屏幕监控页。
  *
  * @param initialAgentId 从会话抽屉带入的目标 agent id；为空时自动选第一个会话
- * @param screenUdpEndpoint teamserver 通告的屏幕流 UDP 端点；缺失时 agent 回落旧行为
+ * @param screenUdpEndpoint 健康检查通告的屏幕流 UDP 端点（screen_udp_port / screen_udp_host）；缺失时 agent 回落旧行为
  */
 export function Screen({
   initialAgentId,
@@ -140,7 +140,7 @@ export function Screen({
     // StrictMode 会先 setup → cleanup → setup。第二轮 setup 先撤销上一轮
     // 清理排队的 stop，否则 agent 会收到「start、start、stop」而刚出画面就断流。
     screenStreamStopGuard.cancel(agentId);
-    // 端点来自 teamserver 健康检查（screen_udp_port / screen_udp_host）；
+    // 端点来自健康检查（screen_udp_port / screen_udp_host）；
     // 取不到时传 undefined，保持单字节旧载荷，绝不因缺端点阻断推流。
     startScreenStream(agentId, screenUdpEndpoint).catch((reason: unknown) => {
       if (cancelled) return;
@@ -206,29 +206,37 @@ export function Screen({
     : "请选择目标会话";
 
   /**
-   * 下发 2510 并等待 teamserver 写库。
+   * 下发 2510 并等待 loot 里出现新记录。
    *
    * 基线 id 在任务下发前读取，只接受比基线更新的记录，避免把上一次截图
-   * 当成这次的结果。服务端按 id 倒序返回，这里仍取最大值，不依赖排序。
+   * 当成这次的结果。列表按 id 倒序返回，这里仍取最大值，不依赖排序。
    */
   const captureSnapshot = useCallback(async () => {
     if (!agentId || !targetKnown || targetOffline || captureBusyRef.current) return;
     captureBusyRef.current = true;
     setCapturing(true);
     setCaptureError(null);
-    const listPath = `/api/v1/loot?kind=screenshot&agent_id=${encodeURIComponent(agentId)}&limit=1`;
     try {
-      const baselinePage = await apiGetJson<{ items?: LootListItem[] }>(listPath);
+      // 基线列表：只取一条，用当前最大 id 作为新旧分界。
+      const baselinePage = await lootList<{ items?: LootListItem[] }>({
+        kind: "screenshot",
+        agentId,
+        limit: 1,
+      });
       const baselineId = baselinePage.items?.[0]?.id ?? 0;
       await taskAgent(agentId, "screenshot", "screenshot");
 
       const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
       while (Date.now() < deadline) {
         await sleep(SNAPSHOT_POLL_INTERVAL_MS);
-        const page = await apiGetJson<{ items?: LootListItem[] }>(listPath);
+        const page = await lootList<{ items?: LootListItem[] }>({
+          kind: "screenshot",
+          agentId,
+          limit: 1,
+        });
         const fresh = pickNewestNewLoot(page.items ?? [], baselineId);
         if (!fresh) continue;
-        const base64 = await apiGetBase64(`/api/v1/loot/${fresh.id}`);
+        const base64 = await lootGetBase64(fresh.id);
         const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
         const url = URL.createObjectURL(
           new Blob([bytes], { type: imageMimeFromBase64(base64) }),
@@ -252,7 +260,7 @@ export function Screen({
   const saveSnapshot = useCallback(
     async (shot: SnapshotState) => {
       try {
-        const path = await apiDownload(`/api/v1/loot/${shot.id}`, shot.name);
+        const path = await lootSaveToDownload(shot.id, shot.name);
         toast(`截图已保存：${path}`, "success");
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -326,7 +334,7 @@ export function Screen({
             className="btn btn-ghost"
             disabled={targetBlocked || status !== "streaming"}
             onClick={() => requestKeyframe()}
-            title="请求 agent 立即补一个关键帧（IDR）；阶段 1a teamserver 暂为空操作"
+            title="请求 agent 立即补一个关键帧（IDR）；命令只登记请求，由屏幕 UDP 循环下一拍发出"
           >
             请求关键帧
           </button>
