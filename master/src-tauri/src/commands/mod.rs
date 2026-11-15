@@ -11,7 +11,6 @@
 
 pub mod agents;
 pub mod ai;
-pub mod credentials;
 pub mod files;
 pub mod knowledge;
 pub mod listeners;
@@ -41,7 +40,7 @@ pub(super) fn dispatcher(core: &Arc<Core>) -> Arc<dyn CoreDispatch> {
 
 /// 组装一条会话命令；参数统一放在 JSON 对象里。
 ///
-/// 放在公共位置是因为 payload 域与凭据域都要用同一种信封；各业务模块不再
+/// 放在公共位置是因为 payload / server / loot 域都要用同一种信封；各业务模块不再
 /// 各自实现一份，避免参数结构出现细微差异。
 pub(super) fn session_command(name: &str, params: Map<String, Value>) -> CoreCommand {
     CoreCommand::SessionCommand { command: name.to_owned(), params: Value::Object(params) }

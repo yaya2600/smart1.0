@@ -227,10 +227,7 @@ pub fn run() {
             // 3b-3：payload 域改走会话命令直调。
             commands::payloads::payload_build,
             commands::payloads::payload_list,
-            // 3d-3b：凭据 / 载荷文件 / 构建任务 / 能力探测直调。
-            commands::credentials::credential_list,
-            commands::credentials::credential_show,
-            commands::credentials::credential_create,
+            // 3d-3b：载荷文件 / 构建任务 / 能力探测直调。
             commands::payloads::payload_job,
             commands::payloads::payload_capabilities,
             commands::payload_files::payload_import,
