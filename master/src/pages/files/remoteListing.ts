@@ -43,7 +43,10 @@ const DIR_NAME_START = 43;
 const LIST_WAIT_SLICE_MS = 50;
 
 /** 完成标记：`Directory of ...` 存在时，文本出现文件/目录计数行即认为输出结束。 */
-const LIST_DONE_PATTERN = /^\d+\s+(File\(s\)|Folders?\(s\))/m;
+const LIST_DONE_PATTERN = /^\s*\d+\s+(File\(s\)|Folders?\(s\))/m;
+
+/** core 对目录查询的显式完成文案；fs dir 不产生 EXIT，靠它收口。 */
+const LIST_DONE_MESSAGES = ["Directory listing completed", "No file or folder was found"] as const;
 
 /** agent id 在协议里必须大写；会话列表里保存的是小写。 */
 function demonId(agentId: string): string {
@@ -168,7 +171,11 @@ export async function awaitFileListWith(
         return;
       }
       const joined = chunks.join("\n");
-      if (type.includes("EXIT") || LIST_DONE_PATTERN.test(joined)) {
+      if (
+        type.includes("EXIT") ||
+        LIST_DONE_PATTERN.test(joined) ||
+        LIST_DONE_MESSAGES.some((marker) => (entry.message ?? "").includes(marker))
+      ) {
         finished = true;
         return;
       }

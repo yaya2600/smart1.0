@@ -11,23 +11,50 @@ const PROGRESS_SEARCH_DEPTH = 4;
 /** 进度百分比上限，防止异常事件把进度条画到容器外。 */
 const MAX_PERCENT = 100;
 
-/** 已接收字节数的候选键名：camelCase 与 snake_case 都可能出现。 */
-const RECEIVED_KEYS = ["receivedBytes", "received_bytes", "transferredBytes", "transferred_bytes"] as const;
+/**
+ * 已接收字节数的候选键名。
+ *
+ * 前四个是本地约定的 camelCase / snake_case；`CurrentSize` 是 Demon 传输
+ * 协议的原始字段名（见 `core/src/dispatch/filesystem/download.rs` 的进度
+ * 事件），Rust 侧以字符串数字写入，`readNumber` 负责归一。
+ */
+const RECEIVED_KEYS = [
+  "receivedBytes",
+  "received_bytes",
+  "transferredBytes",
+  "transferred_bytes",
+  "CurrentSize",
+] as const;
 
-/** 总字节数的候选键名。 */
-const TOTAL_KEYS = ["totalBytes", "total_bytes", "sizeBytes", "size_bytes"] as const;
+/**
+ * 总字节数的候选键名。
+ *
+ * `ExpectedSize` 是进度事件的协议字段，`SizeBytes` 只出现在完成事件里；
+ * 两者都能让进度条在最后一条事件上落到 100%。
+ */
+const TOTAL_KEYS = ["totalBytes", "total_bytes", "sizeBytes", "size_bytes", "ExpectedSize", "SizeBytes"] as const;
 
 /** 显式百分比的候选键名：有就优先于自行计算。 */
 const PERCENT_KEYS = ["percent", "progress"] as const;
 
-/** 文件名字段的候选键名。 */
-const LABEL_KEYS = ["fileName", "file_name", "label", "name"] as const;
+/** 文件名字段的候选键名；`FileName` 是下载进度事件的协议字段。 */
+const LABEL_KEYS = ["fileName", "file_name", "FileName", "label", "name"] as const;
 
-/** 从任意对象里读第一个有限数字字段；没有时返回 null。 */
+/**
+ * 从任意对象里读第一个有限数字字段；没有时返回 null。
+ *
+ * 同时接受数字与「纯数字字符串」：协议侧的 `CurrentSize` / `ExpectedSize`
+ * 以 JSON 字符串下发（避免 64 位整数在 JS 侧丢精度），只认 number 会让
+ * 进度条永远停在 0。空串、空白串与非数字文本一律视为缺失。
+ */
 export function readNumber(source: Record<string, unknown>, keys: readonly string[]): number | null {
   for (const key of keys) {
     const value = source[key];
     if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
   }
   return null;
 }

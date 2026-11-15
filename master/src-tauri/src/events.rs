@@ -49,7 +49,9 @@ fn extra_string(extra: &BTreeMap<String, Value>, key: &str) -> String {
 /// `AgentResponse` 拍平；其余消息原样序列化成 Havoc 信封。
 pub(crate) fn bus_event_payload(message: &OperatorMessage) -> Value {
     if let OperatorMessage::AgentResponse(message) = message {
-        return json!({
+        // 先拍平前端等回执要用的四个字段；`task_id` / `response_type` 等
+        // 小写键是判定入口，后续合并协议字段时不能被覆盖。
+        let mut payload = json!({
             "type": AGENT_RESPONSE_TYPE,
             "task_id": extra_string(&message.info.extra, EXTRA_TASK_ID_KEY),
             "response_type": extra_string(&message.info.extra, EXTRA_TYPE_KEY),
@@ -58,6 +60,18 @@ pub(crate) fn bus_event_payload(message: &OperatorMessage) -> Value {
             "demon_id": &message.info.demon_id,
             "command_id": &message.info.command_id,
         });
+
+        // 文件传输的进度与完成字段（`FileName` / `CurrentSize` /
+        // `ExpectedSize` / `SizeBytes` / `FileID` / `MiscType` / `State`）
+        // 全部装在 `message.info.extra` 里，上面那次拍平没有带上它们。
+        // 这里把 extra 的顶层键原样并入载荷；同名键保留已拍平的小写值，
+        // 避免协议字段把 `task_id` 这类判定入口改写成别的形状。
+        if let Value::Object(map) = &mut payload {
+            for (key, value) in &message.info.extra {
+                map.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        return payload;
     }
     serde_json::to_value(message).unwrap_or_else(|error| {
         // 序列化失败只可能是协议类型自身的实现有缺陷；丢弃这一条事件，
@@ -118,6 +132,12 @@ mod tests {
         extra.insert("TaskID".to_owned(), json!("T-1"));
         extra.insert("Type".to_owned(), json!("INFO"));
         extra.insert("Message".to_owned(), json!("传输中"));
+        // 下载进度 / 完成的协议字段：前端按这几个名字读进度与文件名。
+        extra.insert("MiscType".to_owned(), json!("download-progress"));
+        extra.insert("FileID".to_owned(), json!("9"));
+        extra.insert("FileName".to_owned(), json!("hostname"));
+        extra.insert("CurrentSize".to_owned(), json!("4"));
+        extra.insert("ExpectedSize".to_owned(), json!("7"));
         let message = OperatorMessage::AgentResponse(Message {
             head: head(EventCode::Session),
             info: AgentResponseInfo {
@@ -136,6 +156,12 @@ mod tests {
         assert_eq!(payload["response_type"], json!("INFO"));
         assert_eq!(payload["message"], json!("传输中"));
         assert_eq!(payload["output"], json!("aGVsbG8="));
+        // `extra` 的顶层键必须出现在载荷顶层，前端 progress 归一化只看这一层。
+        assert_eq!(payload["MiscType"], json!("download-progress"));
+        assert_eq!(payload["FileID"], json!("9"));
+        assert_eq!(payload["FileName"], json!("hostname"));
+        assert_eq!(payload["CurrentSize"], json!("4"));
+        assert_eq!(payload["ExpectedSize"], json!("7"));
     }
 
     /// 缺失的扩展字段归一成空串，前端按「无任务 id」忽略即可。

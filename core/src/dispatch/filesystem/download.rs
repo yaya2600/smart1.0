@@ -17,7 +17,7 @@ use crate::{AgentRegistry, Database, EventBus, LootRecord};
 use super::super::transfer::byte_count;
 use super::super::{
     AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
-    LootContext, agent_response_event_with_extra, enrich_loot_context_with_request_id,
+    LootContext, agent_response_event_with_extra_and_context, enrich_loot_context_with_request_id,
     insert_loot_record, loot_context, loot_new_event, metadata_with_context,
     persist_agent_response_record,
 };
@@ -69,6 +69,7 @@ pub(super) async fn handle_download(
                         0,
                         expected_size,
                         "Started",
+                        &context,
                     )?);
                 }
                 Err(CommandDispatchError::DownloadConcurrentLimitExceeded {
@@ -115,6 +116,7 @@ pub(super) async fn handle_download(
                         state.received_bytes,
                         state.expected_size,
                         "InProgress",
+                        &context,
                     )?);
                 }
                 Err(
@@ -199,6 +201,7 @@ pub(super) async fn handle_download(
                         state.request_id,
                         file_id,
                         &state,
+                        &context,
                     )?);
                 } else {
                     // 取消同样要落终态，否则前端会把它当成进度事件一直等下去。
@@ -230,6 +233,7 @@ pub(super) async fn handle_download(
                         state.received_bytes,
                         state.expected_size,
                         "Removed",
+                        &context,
                     )?);
                 }
             }
@@ -494,13 +498,14 @@ pub fn download_progress_event(
     current_size: u64,
     expected_size: u64,
     state: &str,
+    context: &LootContext,
 ) -> Result<red_cell_common::operator::OperatorMessage, CommandDispatchError> {
     let message = format!(
         "{state} download of file: {remote_path} [{}/{}]",
         byte_count(current_size),
         byte_count(expected_size)
     );
-    agent_response_event_with_extra(
+    agent_response_event_with_extra_and_context(
         agent_id,
         command_id,
         request_id,
@@ -515,6 +520,7 @@ pub fn download_progress_event(
             ("State".to_owned(), Value::String(state.to_owned())),
         ]),
         String::new(),
+        Some(context),
     )
 }
 
@@ -524,10 +530,11 @@ pub fn download_complete_event(
     request_id: u32,
     file_id: u32,
     state: &DownloadState,
+    context: &LootContext,
 ) -> Result<red_cell_common::operator::OperatorMessage, CommandDispatchError> {
     // 只广播定位信息，文件本体已落盘；把整份文件 base64 塞进事件会让
     // WebSocket 帧随文件线性膨胀，大文件必然打爆前端与网络。
-    agent_response_event_with_extra(
+    agent_response_event_with_extra_and_context(
         agent_id,
         command_id,
         request_id,
@@ -540,5 +547,6 @@ pub fn download_complete_event(
             ("SizeBytes".to_owned(), Value::String(state.received_bytes.to_string())),
         ]),
         String::new(),
+        Some(context),
     )
 }

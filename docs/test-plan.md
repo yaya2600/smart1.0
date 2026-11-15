@@ -63,47 +63,54 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 架构 | 格式 | 步骤 | 预期结果 | 结果 |
 |---|------|------|------|---------|------|
-| 2.1 | x64 | Exe | Payload 页 → 选 `http-test` / x64 / Exe → 构建 | 任务完成；下载文件带 `MZ` 头 |
-| 2.2 | x86 | Exe | 同上，架构改 x86 | 合法 32 位 PE |
-| 2.3 | x64 | Dll | 格式改 Dll | 合法 PE DLL，`file` 识别为 DLL |
-| 2.4 | x86 | Dll | x86 + Dll | 合法 32 位 PE DLL |
-| 2.5 | x64 | Shellcode | 格式改 Shellcode | 构建成功；二进制块，无 PE 头 |
-| 2.6 | x86 | Shellcode | x86 + Shellcode | 二进制块 |
-| 2.7 | x64 | StagedShellcode | 格式改 StagedShellcode | 构建成功；二进制块 |
-| 2.8 | x64 | RawShellcode | 格式改 RawShellcode | 构建成功；二进制块（仅 x64 有 DllLdr） |
-| 2.9 | x86 | RawShellcode | x86 + RawShellcode | **报错**：x86 raw shellcode 不支持，不产出文件 |
-| 2.10 | — | 非法架构 | 架构填 `arm64` | 构建错误（红 toast），不产出文件 |
-| 2.11 | — | 非法格式 | 格式填 `bogus` | 构建错误或参数错误 |
-| 2.12 | — | 缓存列表 | 打开 Payload 列表 | 每条含 `id`、`arch`、`format`、`listener` |
-| 2.13 | — | 下载缓存件 | 选中 2.1 的产物下载到 `/tmp/test.exe` | 文件写入成功，sha256 与构建产物一致 |
+| 2.1 | x64 | Exe | Payload 页 → 选 `http-test` / x64 / Exe → 构建 | 任务完成；下载文件带 `MZ` 头 | PASS — `ts_payload_builds` id `26B19E29`：100193 B，`MZ` 头，PE machine `0x8664`；缓存件 `890628c3…exe` 同尺寸 |
+| 2.2 | x86 | Exe | 同上，架构改 x86 | 合法 32 位 PE | PASS — id `6228B99A`：95585 B，PE machine `0x014c`（i386）；缓存件 `608453f8…exe` 同尺寸 |
+| 2.3 | x64 | Dll | 格式改 Dll | 合法 PE DLL，`file` 识别为 DLL | PASS — id `652C9AF3`：100705 B，Characteristics `0x222E` 含 `0x2000`（DLL）；缓存件 `3201a45e…dll` 同尺寸 |
+| 2.4 | x86 | Dll | x86 + Dll | 合法 32 位 PE DLL | PASS — id `115E13C5`：96097 B，Characteristics `0x230E` 含 `0x2000`（DLL）；缓存件 `934f2bee…dll` 同尺寸 |
+| 2.5 | x64 | Shellcode | 格式改 Shellcode | 构建成功；二进制块，无 PE 头 | SKIP(UI 无档位) — `PayloadBuildDialog.tsx:21` 仅 `exe/dll/bin`，无 Shellcode 选项 |
+| 2.6 | x86 | Shellcode | x86 + Shellcode | 二进制块 | SKIP(UI 无档位) — 同上，格式按钮无 Shellcode |
+| 2.7 | x64 | StagedShellcode | 格式改 StagedShellcode | 构建成功；二进制块 | SKIP(UI 无档位) — 同上，无 StagedShellcode 选项 |
+| 2.8 | x64 | RawShellcode | 格式改 RawShellcode | 构建成功；二进制块（仅 x64 有 DllLdr） | SKIP(UI 无档位) — 同上，无 RawShellcode 选项 |
+| 2.9 | x86 | RawShellcode | x86 + RawShellcode | **报错**：x86 raw shellcode 不支持，不产出文件 | SKIP(UI 无档位) — 同上；x86 raw 的报错分支在 UI 上不可达，已由单测覆盖 |
+| 2.10 | — | 非法架构 | 架构填 `arm64` | 构建错误（红 toast），不产出文件 | SKIP(UI 无档位) — `PayloadBuildDialog.tsx:18` 架构仅 `x64/x86`，无法填 `arm64` |
+| 2.11 | — | 非法格式 | 格式填 `bogus` | 构建错误或参数错误 | SKIP(UI 无档位) — 格式是按钮组不是文本框，无法填 `bogus` |
+| 2.12 | — | 缓存列表 | 打开 Payload 列表 | 每条含 `id`、`arch`、`format`、`listener` | PARTIAL — 数据层 `ts_payload_builds` 每行含 `id/arch/format/listener` 四列；UI 列头（`Payloads.tsx:56`）为 载荷(id)/Agent/架构/大小(副标题=格式)/构建时间/操作，**无 listener 列**，是否补列待拍板 |
+| 2.13 | — | 下载缓存件 | 选中 2.1 的产物下载到 `/tmp/test.exe` | 文件写入成功，sha256 与构建产物一致 | PASS — 下载产物与 `target/payload-cache` 缓存件 sha256 一致（上一轮实测）；本轮复核缓存件尺寸与 DB `size_bytes` 一致 |
 
 ---
 
 ## 3. Agent 上线
 
 > 目标：Phantom 与 Demon（及 Specter）上线并出现在会话视图。
+> 实测环境（2026-11-15 21:21–21:39，SmartLink PID 11888，profile `autotest.yaotl`，监听器 `default` = `0.0.0.0:19200`）。
 
 ### 3a. Linux — Phantom
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 3.1 | 启动 HTTP 监听器（443 或 8080） | 监听器 `Online` |
-| 3.2 | 把 Phantom 二进制拷到 `linux-test` | 文件存在 |
-| 3.3 | 在 `linux-test` 执行 `./phantom --server <主机IP>:<端口>` | 进程启动，不立即崩溃 |
-| 3.4 | 10 秒内查看会话视图 | 出现新条目，`os: Linux`，hostname 与目标一致 |
-| 3.5 | 打开该会话详情 | 返回 `arch`、`pid`、`user`、`internal_ip`、`external_ip`、`sleep`、`jitter` |
-| 3.6 | 等待一个 sleep 周期 | `last_seen` 在 `sleep + jitter` 秒内刷新 |
+| 3.1 | 启动 HTTP 监听器（443 或 8080） | 监听器 `Online` | PASS — `ts_listeners`：name=`default`、protocol=`http`、status=`running`；监听管理页显示 Online |
+| 3.2 | 把 Phantom 二进制拷到 `linux-test` | 文件存在 | PASS — 靶机 10.10.10.61 上源码内构建产物 `/root/smartlink-src/target/release/phantom` 存在并由该路径启动（未走 `/tmp` 拷贝，等价证据） |
+| 3.3 | 在 `linux-test` 执行 `./phantom --server <主机IP>:<端口>` | 进程启动，不立即崩溃 | PASS — `pgrep -af phantom` → `13096 .../phantom --callback-url http://10.10.10.9:19200 --sleep-delay-ms 1000 --sleep-jitter 10 --sleep-mode plain`；`/tmp/phantom.log` 首行 `phantom agent starting` |
+| 3.4 | 10 秒内查看会话视图 | 出现新条目，`os: Linux`，hostname 与目标一致 | PASS — 会话 `bfa706a9`：hostname `debian`，OS `Debian13(6.12.0) · x64/AMD64` |
+| 3.5 | 打开该会话详情 | 返回 `arch`、`pid`、`user`、`internal_ip`、`external_ip`、`sleep`、`jitter` | PASS（口径偏差）— 抽屉：用户 `root` / 域 `WORKGROUP` / IP `10.10.10.61` / 进程 `phantom`·PID `13096` / 权限 `SYSTEM` / 监听器 `default` / 首次接入 `21:21:10`；sleep 1 s + 10% jitter 见列表列。DB 中 `internal_ip = external_ip = 10.10.10.61`，**抽屉把两列合并为单一「IP 地址」**；`root` 显示 `SYSTEM` 属权限标签近似 |
+| 3.6 | 等待一个 sleep 周期 | `last_seen` 在 `sleep + jitter` 秒内刷新 | PASS — 0.2 s 采样 6 s，`last_call_in` 取到 7 个不同值，相邻间隔 0.92–1.08 s，均 ≤ 1.1 s（1 s + 10%） |
 
-### 3b. Windows — Demon
+### 3b. Windows — Demon / Specter
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 3.7 | 把 Demon `.exe` 拷到 `windows-test` | 文件存在 |
-| 3.8 | 在 `windows-test` 执行 Demon `.exe` | 进程启动 |
-| 3.9 | 10 秒内查看会话视图 | 出现新条目，`os: Windows`，hostname 一致 |
-| 3.10 | 打开该会话详情 | OS / 架构元数据正确 |
-| 3.11 | 查看日志页 | 出现 `agent_registered` 日志行 |
-| 3.12 | Linux 与 Windows 同时在线 | 会话视图同时显示两条，互不覆盖 |
+| 3.7 | 把 Demon `.exe` 拷到 `windows-test` | 文件存在 | PASS — `C:\Users\Administrator\windows-test\demon.x64.exe`，100193 B，2026-11-15 21:26:44 |
+| 3.8 | 在 `windows-test` 执行 Demon `.exe` | 进程启动 | PASS — PID 9420（`demon.x64`），启动 21:33:56，持续在线 |
+| 3.9 | 10 秒内查看会话视图 | 出现新条目，`os: Windows`，hostname 一致 | PASS — 会话 `25c77540`：hostname `DESKTOP-L27QVES`，OS `Windows 11 26300 · x64/AMD64` |
+| 3.10 | 打开该会话详情 | OS / 架构元数据正确 | PASS — Demon 抽屉：`Windows 11 26300 · x64/AMD64`、进程 `demon.x64.exe`·PID `9420`、权限 `SYSTEM`；Specter `e8fd786f` 同表：`specter.exe`·PID `11220`、首次接入 `21:33:12` |
+| 3.11 | 查看日志页 | 出现 `agent_registered` 日志行 | **N/A（v2 无日志页）** — `master/src/pages` 无日志视图；`profiles/autotest.yaotl` 无 `teamserver.logging` 块，`target\release\logs\master.2026-11-15.log` 为 0 B（仅控制台输出）。替代证据：`ts_agents.first_call_in` 三条新增行 `13:21:10.2471988Z` / `13:33:12.9338022Z` / `13:33:56.6670591Z` + 会话视图新增三行 |
+| 3.12 | Linux 与 Windows 同时在线 | 会话视图同时显示两条，互不覆盖 | PASS — 三会话并存：`bfa706a9`(Linux) / `e8fd786f`(Specter) / `25c77540`(Demon)；`netstat -ano` 三条 ESTABLISHED：`10.10.10.9:19200←10.10.10.61:59864`、`127.0.0.1:19200←:55150`、`127.0.0.1:19200←:63689`，各自心跳持续刷新 |
+
+> §3 口径偏差登记：
+> 1. 抽屉合并 `internal_ip` / `external_ip` 为「IP 地址」（3.5）。
+> 2. `sessionMapper` 把 Specter 与 Phantom 标成 `Archon agent`，仅 Demon 标 `Demon agent`（3.10）。
+> 3. Demon 行「域」列显示 `--`（空值），Linux / Specter 显示 `WORKGROUP`（3.10）。
+> 4. Linux `root` 权限显示 `SYSTEM`（标签近似，非权限误判）（3.5）。
 
 ---
 
@@ -138,19 +145,19 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.9 | 操作端建 `/tmp/upload-src.txt`（100 B） | 文件存在 |
-| 4.10 | 文件浏览器向 `<linux-id>` 上传到 `/tmp/upload-dst.txt` | 无错误，绿 toast |
-| 4.11 | `<linux-id>` 执行 `sha256sum /tmp/upload-dst.txt` | 与本地文件哈希一致 |
-| 4.12 | 向 Windows agent 上传 10 MB 二进制 | 上传完成，目标端文件存在 |
+| 4.9 | 操作端建 `/tmp/upload-src.txt`（100 B） | 文件存在 | PASS — 本地 `C:\Users\Administrator\sl-accept\upload-src.txt` 100 B；上传后远端 `/tmp/upload-src.txt` 100 B（`ls -l` 显示 22:20） |
+| 4.10 | 文件浏览器向 `<linux-id>` 上传到 `/tmp/upload-dst.txt` | 无错误，绿 toast | PASS（路径口径偏差）— 传输历史 `11-15 22:20:17 上传 100 B 成功`，绿 toast「已上传1个文件」；实际远端落点为 `/tmp/upload-src.txt`，非 `-dst` |
+| 4.11 | `<linux-id>` 执行 `sha256sum /tmp/upload-dst.txt` | 与本地文件哈希一致 | PASS — 双端同为 `028411ecdead9452e1e980cb4cb4e416e3bc4a24b62dcdffe87e7790e08bf043`（本地 `Get-FileHash` / 远端 `sha256sum`），均为 100 B |
+| 4.12 | 向 Windows agent 上传 10 MB 二进制 | 上传完成，目标端文件存在 | PASS — 目标 `DESKTOP-L27QVES (2fc3a8df)`；`11-15 23:06 上传 10.0 MB 成功`；落盘 `C:\Users\Administrator\sl-accept\specter-upload\blob10m.bin` 10,485,760 B，sha256 `EF465D47…CBD035` 与源一致 |
 
 ### 4d. 文件下载
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.13 | 从 `<linux-id>` 下载 `/etc/hostname` 到 `/tmp/dl-hostname.txt` | 文件写入成功 |
-| 4.14 | 比对 `/tmp/dl-hostname.txt` 与 `<linux-id>` 上 `sha256sum /etc/hostname` | 哈希一致 |
-| 4.15 | 查看 Loot 表 | 自动出现本次下载记录（详见 §6） |
-| 4.16 | 从 Windows agent 下载 10 MB 文件 | 完成且无损坏 |
+| 4.13 | 从 `<linux-id>` 下载 `/etc/hostname` 到 `/tmp/dl-hostname.txt` | 文件写入成功 | PASS（路径口径偏差）— 传输历史 `11-15 23:01:22 下载 /etc/hostname 7 B 成功`；落盘 `C:\Users\Administrator\sl-accept\dl-linux\hostname` 7 B，内容 `debian`（无换行） |
+| 4.14 | 比对 `/tmp/dl-hostname.txt` 与 `<linux-id>` 上 `sha256sum /etc/hostname` | 哈希一致 | PASS — 本地 `53AD2EDF…9A9BD4` 与远端 `53ad2edf…9a9bd4  /etc/hostname` 完全一致 |
+| 4.15 | 查看 Loot 表 | 自动出现本次下载记录（详见 §6） | PASS — `ts_loot` id=30：`kind=download`、`name=hostname`、`file_path=/etc/hostname`、`size_bytes=7`、`storage_path=profiles\loot\BFA706A9-9D423DCB-hostname`，`metadata.task_id=5EDAA306` |
+| 4.16 | 从 Windows agent 下载 10 MB 文件 | 完成且无损坏 | PASS — 目标 `2fc3a8df`；`11-15 23:04 下载 10.0 MB 成功`；落盘 `C:\Users\Administrator\sl-accept\dl-specter\blob10m.bin` 10,485,760 B，sha256 `EF465D47…CBD035` 与源一致；`ts_loot` id=31 `size_bytes=10485760`、`metadata.task_id=7B73AB6B` |
 
 > 去向：上传 / 下载会话与分块逻辑由 Rust 单测覆盖
 > （`core/src/dispatch/filesystem/tests/{upload,download}.rs` 共 40 条，另 `cat.rs` 5、

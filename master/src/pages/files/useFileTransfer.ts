@@ -8,7 +8,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { localFsRead, localFsStat, localFsWrite } from "../../lib/commands.ts";
+import {
+  localFsRead,
+  localFsStat,
+  localFsWrite,
+  lootGetBase64,
+  lootList,
+} from "../../lib/commands.ts";
 import {
   awaitTransferWith,
   describeTransferError,
@@ -19,6 +25,7 @@ import { useToast } from "../../components/ui/toast.tsx";
 import { nextTransferId } from "./format.ts";
 import { joinRemotePath } from "./remoteListing.ts";
 import { findProgressRecord, toProgress, statSizeOf } from "./transferProgress.ts";
+import { waitForLootForTask } from "./downloadLoot.ts";
 import { useTransferHistory } from "./useTransferHistory.ts";
 import {
   agentEventSource,
@@ -30,6 +37,14 @@ import type { LocalEntry, RemoteEntry, TransferProgress } from "./types.ts";
 
 /** 上传进度百分比满值：串行上传按「已完成文件数 / 总数」推进到该值。 */
 const UPLOAD_PERCENT_FULL = 100;
+
+/**
+ * 按任务 id 反查 loot 时的单页条数。
+ *
+ * 一个会话通常只有个位数到几十条下载记录；50 条能覆盖最近的下载，
+ * 同时避免把整张 loot 表拉进 WebView。
+ */
+const DOWNLOAD_LOOT_PAGE_LIMIT = 50;
 
 /** 本地读盘返回的最小形状：文件名与 base64 内容。 */
 interface LocalFilePayloadLike {
@@ -231,8 +246,31 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
       } finally {
         activeTaskRef.current = "";
       }
-      const base64 = extractDownloadBase64(result);
-      if (base64 === null) throw new Error(`下载 ${entry.name} 已完成，但没有返回文件内容`);
+      // 优先吃命令直接回传的 base64；v2 的 `agent_download` 只返回 task_id，
+      // 文件正文由 core 写进 loot 表，需要按任务 id 反查后再取正文。
+      let base64 = extractDownloadBase64(result);
+      // 字节数只认真实传输的字节：命令直回 base64 时无从得知大小，
+      // 远端目录项的 size 是人类可读文本（如 "1.5K"），不能直接当字节数。
+      let sizeBytes: number | null = null;
+      if (base64 === null) {
+        const loot = await waitForLootForTask(
+          () =>
+            lootList<{ items?: unknown[] }>({
+              kind: "download",
+              agentId: active.agentId,
+              limit: DOWNLOAD_LOOT_PAGE_LIMIT,
+            }),
+          taskId,
+        );
+        if (loot === null) {
+          throw new Error(`下载 ${entry.name} 已完成，但 loot 里没有任务 ${taskId} 的记录`);
+        }
+        base64 = await lootGetBase64(loot.id);
+        sizeBytes = loot.sizeBytes;
+      }
+      if (typeof base64 !== "string" || base64.length === 0) {
+        throw new Error(`下载 ${entry.name} 已完成，但没有取到文件内容`);
+      }
       const localPath = joinRemotePath(active.localDir, entry.name);
       await localFsWrite(localPath, base64);
       pushRecord({
@@ -241,8 +279,7 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
         direction: "download",
         localPath,
         remotePath,
-        // 大小降级为 0：下载命令没有回传字节数，本地 stat 又要多一次命令。
-        sizeBytes: 0,
+        sizeBytes,
         status: "success",
         error: null,
         agentId: active.agentId,

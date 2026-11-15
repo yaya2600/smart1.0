@@ -16,7 +16,8 @@ use super::super::filesystem::{
 };
 use super::super::{
     AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
-    agent_response_event, broadcast_and_persist_agent_response, loot_context, loot_new_event,
+    agent_response_event, broadcast_and_persist_agent_response,
+    enrich_loot_context_with_request_id, loot_context, loot_new_event,
     persist_credentials_from_output,
 };
 use crate::{AgentRegistry, Database, EventBus};
@@ -32,7 +33,12 @@ pub async fn handle_beacon_output(
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     let mut parser = CallbackParser::new(payload, u32::from(DemonCommand::BeaconOutput));
     let callback = parser.read_u32("beacon callback type")?;
-    let context = loot_context(registry, agent_id, request_id).await;
+    // task_id 不能为空：完成/进度事件靠它和前端任务对上号，队列条目被回收时
+    // 用 request_id 的十六进制兜底（与 next_task_id 的格式一致）。
+    let context = enrich_loot_context_with_request_id(
+        &loot_context(registry, agent_id, request_id).await,
+        request_id,
+    );
 
     match DemonCallback::try_from(callback).map_err(|error| {
         CommandDispatchError::InvalidCallbackPayload {
@@ -160,6 +166,7 @@ pub async fn handle_beacon_output(
                         0,
                         expected_size,
                         "Started",
+                        &context,
                     )?);
                 }
                 Err(CommandDispatchError::DownloadConcurrentLimitExceeded {
@@ -203,6 +210,7 @@ pub async fn handle_beacon_output(
                         state.received_bytes,
                         state.expected_size,
                         "InProgress",
+                        &context,
                     )?);
                 }
                 Err(
@@ -278,6 +286,7 @@ pub async fn handle_beacon_output(
                     state.request_id,
                     file_id,
                     &state,
+                    &context,
                 )?);
             }
         }

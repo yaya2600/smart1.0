@@ -48,13 +48,13 @@ export const CMD = {
   /** 从 agent 下载文件。 */
   agentDownload: "agent_download",
   /** 列本地目录（文件视图左栏）。 */
-  localFsList: "local_fs_list",
+  localFsList: "local_list",
   /** 读本地文件（文件视图预览 / 上传源）。 */
-  localFsRead: "local_fs_read",
+  localFsRead: "local_read_base64",
   /** 写本地文件（下载落盘）。 */
-  localFsWrite: "local_fs_write",
+  localFsWrite: "local_write_base64",
   /** 取本地文件元信息（大小 / 修改时间）。 */
-  localFsStat: "local_fs_stat",
+  localFsStat: "local_file_stat",
   /** listener 列表。 */
   listenerList: "listener_list",
   /** 新建 listener。 */
@@ -201,9 +201,15 @@ export function localFsRead<T = unknown>(path: string): Promise<T> {
   return call<T>(CMD.localFsRead, { path });
 }
 
-/** 写本地文件（base64）。 */
+/** 写本地文件（base64）。参数是完整目标路径，内部拆成 Rust 侧要的「目录 + 文件名」。 */
 export function localFsWrite<T = unknown>(path: string, base64: string): Promise<T> {
-  return call<T>(CMD.localFsWrite, { path, base64 });
+  // Rust 侧 `local_write_base64` 接收 dir / filename / content 三段；
+  // 这里兼容反斜杠与正斜杠，只有文件名时回落到当前目录。
+  const trimmed = path.trim();
+  const separator = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  const dir = separator >= 0 ? (trimmed.slice(0, separator) || trimmed.slice(0, 1)) : ".";
+  const filename = separator >= 0 ? trimmed.slice(separator + 1) : trimmed;
+  return call<T>(CMD.localFsWrite, { dir, filename, content: base64 });
 }
 
 /** 取本地文件元信息。 */

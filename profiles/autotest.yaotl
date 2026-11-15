@@ -58,6 +58,7 @@ Listeners {
         HostRotation = "round-robin"
         PortBind     = 19200
         PortConn     = 19200
+        LegacyMode   = true
         Secure       = false
     }
 }

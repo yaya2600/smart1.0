@@ -607,6 +607,7 @@ fn download_progress_event_produces_correct_structure() {
         512,
         2048,
         "InProgress",
+        &LootContext { task_id: "00000010".to_owned(), ..LootContext::default() },
     )
     .expect("should build event");
 
@@ -623,6 +624,8 @@ fn download_progress_event_produces_correct_structure() {
     assert_eq!(msg.info.extra.get("CurrentSize").and_then(|v| v.as_str()), Some("512"),);
     assert_eq!(msg.info.extra.get("ExpectedSize").and_then(|v| v.as_str()), Some("2048"),);
     assert_eq!(msg.info.extra.get("State").and_then(|v| v.as_str()), Some("InProgress"),);
+    // 前端按 TaskID 把进度事件挂到对应任务上；缺了它界面只能一直转圈。
+    assert_eq!(msg.info.extra.get("TaskID").and_then(|v| v.as_str()), Some("00000010"),);
 
     // Message should contain the path and state
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -641,6 +644,7 @@ fn download_progress_event_started_shows_zero_current() {
         0,
         1024,
         "Started",
+        &LootContext::default(),
     )
     .expect("should build event");
 
@@ -662,6 +666,7 @@ fn download_progress_event_removed_state() {
         100,
         500,
         "Removed",
+        &LootContext::default(),
     )
     .expect("should build event");
 
@@ -747,9 +752,15 @@ fn download_complete_event_encodes_data_and_path() {
         started_at: "2026-03-17T12:00:00Z".to_owned(),
     };
 
-    let event =
-        download_complete_event(0xBBBB, u32::from(DemonCommand::CommandFs), 0x10, 0x55, &state)
-            .expect("should build event");
+    let event = download_complete_event(
+        0xBBBB,
+        u32::from(DemonCommand::CommandFs),
+        0x10,
+        0x55,
+        &state,
+        &LootContext { task_id: "00000010".to_owned(), ..LootContext::default() },
+    )
+    .expect("should build event");
 
     let OperatorMessage::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
@@ -774,6 +785,8 @@ fn download_complete_event_encodes_data_and_path() {
     // Kind should be "Good"
     let kind = msg.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");
     assert_eq!(kind, "Good");
+    // 完成事件同样必须带 TaskID，否则前端等不到终态。
+    assert_eq!(msg.info.extra.get("TaskID").and_then(|v| v.as_str()), Some("00000010"),);
 }
 
 #[test]
@@ -787,9 +800,15 @@ fn download_complete_event_empty_data() {
         started_at: "2026-03-17T00:00:00Z".to_owned(),
     };
 
-    let event =
-        download_complete_event(0x01, u32::from(DemonCommand::CommandFs), 0x01, 0x01, &state)
-            .expect("should build event");
+    let event = download_complete_event(
+        0x01,
+        u32::from(DemonCommand::CommandFs),
+        0x01,
+        0x01,
+        &state,
+        &LootContext::default(),
+    )
+    .expect("should build event");
 
     let OperatorMessage::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse");
