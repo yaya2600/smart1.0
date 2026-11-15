@@ -44,6 +44,10 @@ export interface ListenerCreateInput {
   portBind: string;
   /** HTTP 回连主机，多个用逗号分隔 */
   callbackHost: string;
+  /** HTTPS 证书 PEM 文件路径；与 keyPath 同时留空时使用运行时自签证书 */
+  certPath?: string;
+  /** HTTPS 私钥 PEM 文件路径；必须与 certPath 同时填写或同时留空 */
+  keyPath?: string;
 }
 
 /** 写请求超时，单位毫秒。略大于 Rust 侧 10 秒，让 Rust 的错误先返回。 */
@@ -94,27 +98,45 @@ export function buildListenerPayload(
   const name = input.name.trim();
   const protocol = input.protocol;
   const port = Number(input.portBind);
+  // 证书路径只对 HTTPS 有意义：两项都填才透传给 Core，其余情况一律走自签。
+  const certPath = (input.certPath ?? "").trim();
+  const keyPath = (input.keyPath ?? "").trim();
+  const hasCustomCert = protocol === "https" && certPath !== "" && keyPath !== "";
+
+  const config: Record<string, unknown> = {
+    ...base,
+    name,
+    hosts: parseCallbackHosts(input.callbackHost),
+    host_bind: input.hostBind.trim(),
+    // 轮询策略表单未暴露：编辑时沿用原值，新建时用 Core 默认值。
+    host_rotation: base?.host_rotation ?? DEFAULT_HOST_ROTATION,
+    port_bind: port,
+    port_conn: port,
+    behind_redirector: base?.behind_redirector ?? false,
+    headers: base?.headers ?? [],
+    uris: base?.uris ?? [],
+    secure: protocol === "https",
+    legacy_mode: base?.legacy_mode ?? true,
+    suppress_opsec_warnings: base?.suppress_opsec_warnings ?? false,
+  };
+
+  // 必须显式删除：上面的 `...base` 会把旧 cert 原样带回，
+  // 否则「从 HTTPS 改回 HTTP」或「清空证书路径」都无法真正摆脱旧证书。
+  if (hasCustomCert) {
+    config.cert = { cert: certPath, key: keyPath };
+  } else {
+    delete config.cert;
+  }
 
   // HTTP 与 HTTPS 共用 Core 的 http 协议，secure 决定是否启用 TLS。
-  return {
-    protocol: "http",
-    config: {
-      ...base,
-      name,
-      hosts: parseCallbackHosts(input.callbackHost),
-      host_bind: input.hostBind.trim(),
-      // 轮询策略表单未暴露：编辑时沿用原值，新建时用 Core 默认值。
-      host_rotation: base?.host_rotation ?? DEFAULT_HOST_ROTATION,
-      port_bind: port,
-      port_conn: port,
-      behind_redirector: base?.behind_redirector ?? false,
-      headers: base?.headers ?? [],
-      uris: base?.uris ?? [],
-      secure: protocol === "https",
-      legacy_mode: base?.legacy_mode ?? true,
-      suppress_opsec_warnings: base?.suppress_opsec_warnings ?? false,
-    },
-  };
+  return { protocol: "http", config };
+}
+
+/** 从运行时配置的 cert 对象里读一个 PEM 路径；结构不符或旧服务端缺省时返回空串。 */
+function readTlsPath(value: unknown, field: "cert" | "key"): string {
+  if (typeof value !== "object" || value === null) return "";
+  const raw = (value as Record<string, unknown>)[field];
+  return typeof raw === "string" ? raw.trim() : "";
 }
 
 /**
@@ -143,6 +165,9 @@ export function listenerToCreateInput(listener: ApiListenerSummary): ListenerCre
         : DEFAULT_HOST_BIND,
     portBind: port,
     callbackHost: hosts,
+    // 旧配置没有 cert 字段，回填空串即可让表单走自签分支。
+    certPath: readTlsPath(config.cert, "cert"),
+    keyPath: readTlsPath(config.cert, "key"),
   };
 }
 

@@ -13,6 +13,14 @@ export interface ApiListenerState {
   last_error: string | null;
 }
 
+/** HTTPS 监听器使用的 PEM 证书与私钥文件路径。 */
+export interface ApiListenerTlsPaths {
+  /** PEM 证书文件路径 */
+  cert?: string;
+  /** PEM 私钥文件路径 */
+  key?: string;
+}
+
 /** 监听器配置的内层字段：缺失时前端显示占位符。 */
 export interface ApiListenerRuntimeConfig {
   /** 监听器名（与顶层 name 一致） */
@@ -35,6 +43,8 @@ export interface ApiListenerRuntimeConfig {
   uris?: string[];
   /** HTTP：是否启用 TLS */
   secure?: boolean;
+  /** HTTP：TLS 证书与私钥路径；缺省时由 Core 生成运行时自签证书 */
+  cert?: ApiListenerTlsPaths | null;
   /** HTTP：是否兼容旧版协议 */
   legacy_mode?: boolean;
   /** HTTP：是否抑制 OPSEC 警告 */

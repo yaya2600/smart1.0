@@ -3,6 +3,9 @@
 // 当前产品只保留 HTTP 一种监听器传输；HTTPS 与 HTTP 都提交 Core 的 http 配置，
 // 由 secure 字段决定是否启用 TLS。
 //
+// HTTPS 可选填 PEM 证书 / 私钥文件路径（P19）：两项都填才透传给 Core，
+// 都留空时由 Core 生成运行时自签证书（该证书指纹每次启动都会变化）。
+//
 // 编辑模式（P18b-2）由父级传入 initial 回填当前配置；名称只读，因为
 // listener_update 要求内层 config.name 与目标名一致，不允许隐式改名。
 import { useEffect, useState, type FormEvent } from "react";
@@ -11,7 +14,7 @@ import type { ListenerCreateInput, ListenerProtocolChoice } from "../../lib/list
 import { TextField } from "./TextField";
 
 /** 表单字段键；用于错误定位与输入时清除错误。 */
-type FieldKey = "name" | "host" | "port";
+type FieldKey = "name" | "host" | "port" | "cert" | "key";
 
 /** 字段错误集合；没有错误的字段不出现。 */
 type FieldErrors = Partial<Record<FieldKey, string>>;
@@ -75,6 +78,10 @@ export function ListenerDialog({
   const [portBind, setPortBind] = useState(initial?.portBind ?? DEFAULT_PORTS.https);
   // 回连主机
   const [callbackHost, setCallbackHost] = useState(initial?.callbackHost ?? DEFAULT_CALLBACK_HOST);
+  // HTTPS 证书 PEM 文件路径；空串表示使用运行时自签证书
+  const [certPath, setCertPath] = useState(initial?.certPath ?? "");
+  // HTTPS 私钥 PEM 文件路径；必须与证书路径同时填写或同时留空
+  const [keyPath, setKeyPath] = useState(initial?.keyPath ?? "");
   // 字段错误
   const [errors, setErrors] = useState<FieldErrors>({});
 
@@ -117,6 +124,16 @@ export function ListenerDialog({
     if (!/^\d+$/.test(portText) || portNumber < MIN_PORT || portNumber > MAX_PORT) {
       next.port = "端口需为 1–65535 之间的整数";
     }
+    // 证书与私钥由 rustls 成对加载，只填一半必然启动失败，这里提前拦住。
+    if (protocol === "https") {
+      const certFilled = certPath.trim() !== "";
+      const keyFilled = keyPath.trim() !== "";
+      if (certFilled !== keyFilled) {
+        const message = "证书与私钥路径需同时填写，或同时留空使用自签证书";
+        next.cert = message;
+        next.key = message;
+      }
+    }
     setErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -131,6 +148,8 @@ export function ListenerDialog({
       hostBind: hostBind.trim(),
       portBind: portBind.trim(),
       callbackHost: callbackHost.trim(),
+      certPath: certPath.trim(),
+      keyPath: keyPath.trim(),
     });
   };
 
@@ -233,6 +252,36 @@ export function ListenerDialog({
             />
           </div>
 
+          {protocol === "https" ? (
+            <div className="field-row">
+              <TextField
+                id="listenerCertPath"
+                label="证书路径"
+                mono
+                value={certPath}
+                placeholder="C:\\certs\\listener.crt"
+                hint="PEM 文件路径；两项都留空时由 Core 生成运行时自签证书（指纹每次启动会变化）。"
+                error={errors.cert}
+                onChange={(next) => {
+                  setCertPath(next);
+                  clearError("cert");
+                }}
+              />
+              <TextField
+                id="listenerKeyPath"
+                label="私钥路径"
+                mono
+                value={keyPath}
+                placeholder="C:\\certs\\listener.key"
+                error={errors.key}
+                onChange={(next) => {
+                  setKeyPath(next);
+                  clearError("key");
+                }}
+              />
+            </div>
+          ) : null}
+
           <TextField
             id="listenerCallbackHost"
             label="回连主机"
@@ -244,7 +293,7 @@ export function ListenerDialog({
           />
 
           <p className="form-note">
-            HTTP/HTTPS 监听器启动后才会绑定端口；HTTPS 未提供证书时由 Core 生成自签名证书。
+            HTTP/HTTPS 监听器启动后才会绑定端口；HTTPS 指定证书后 Core 每 30 秒检查文件变更并热加载，未提供时生成运行时自签名证书。
           </p>
 
           <div className="dialog-foot">
