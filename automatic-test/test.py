@@ -465,8 +465,12 @@ def plan_background_track(
     return background
 
 
-#: 单 exe 黑盒场景的默认可执行文件候选：相对仓库根目录依次列 release 与 debug。
+#: 单 exe 黑盒场景的默认可执行文件候选：P7 起 cargo bin 目标名为 SmartLink，
+#: 正式产物是 SmartLink.exe；后两项兼容更名前的 master.exe 旧产物。
+#: 候选顺序只在修改时间完全相同时生效（排在前面的 release 优先）。
 APP_EXE_CANDIDATES: tuple[tuple[str, ...], ...] = (
+    ("target", "release", "SmartLink.exe"),
+    ("target", "debug", "SmartLink.exe"),
     ("target", "release", "master.exe"),
     ("target", "debug", "master.exe"),
 )
@@ -939,7 +943,8 @@ def main():
     parser.add_argument(
         "--app-path", type=Path, default=None,
         help="Path to SmartLink executable (default: newest of "
-             "target/release/master.exe and target/debug/master.exe by mtime)",
+             "target/release/SmartLink.exe, target/debug/SmartLink.exe, and "
+             "the legacy master.exe names by mtime)",
     )
     parser.add_argument(
         "--app-profile", type=Path, default=None,

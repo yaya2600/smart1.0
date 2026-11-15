@@ -6,7 +6,7 @@
     scripts\start-vite.ps1
 .NOTES
     Tauri debug 构建只认 tauri.conf.json 的 devUrl（http://localhost:1420），
-    不加载 frontendDist，所以必须先起本服务再启动 master.exe。
+    不加载 frontendDist，所以必须先起本服务再启动 SmartLink.exe。
     日志写到 master\logs\vite-YYYYMMDD.log。
 #>
 

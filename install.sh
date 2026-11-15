@@ -204,14 +204,14 @@ fi
 echo ""
 echo "--- 产物 ---"
 
-if [[ -x "$SCRIPT_DIR/target/release/master" ]]; then
-    ok "SmartLink 主程序: $SCRIPT_DIR/target/release/master"
-elif [[ -x "$SCRIPT_DIR/target/release/master.exe" ]]; then
-    ok "SmartLink 主程序: $SCRIPT_DIR/target/release/master.exe"
+if [[ -x "$SCRIPT_DIR/target/release/SmartLink" ]]; then
+    ok "SmartLink 主程序: $SCRIPT_DIR/target/release/SmartLink"
+elif [[ -x "$SCRIPT_DIR/target/release/SmartLink.exe" ]]; then
+    ok "SmartLink 主程序: $SCRIPT_DIR/target/release/SmartLink.exe"
 else
-    warn "未找到主程序（target/release/master 或 master.exe）"
+    warn "未找到主程序（target/release/SmartLink 或 SmartLink.exe）"
     echo "       构建: cargo build --release"
-    echo "       打包后产物名为 SmartLink.exe"
+    echo "       cargo bin 目标名即 SmartLink，无需事后改名"
 fi
 
 # ── 6. 摘要 ───────────────────────────────────────────────────────────────────
@@ -222,7 +222,7 @@ echo ""
 
 if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then
     echo "运行:"
-    echo "  ./target/release/master --profile profiles/havoc.yaotl"
+    echo "  ./target/release/SmartLink --profile profiles/havoc.yaotl"
     echo "  （打包版直接双击 SmartLink.exe；单进程内含 UI / 核心 / AI）"
     echo ""
 fi

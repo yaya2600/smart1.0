@@ -12,7 +12,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | 项 | 说明 |
 |---|---|
-| 构建产物 | `cargo build --release` 得到 `target/release/master.exe`（P7 打包后定名 `SmartLink.exe`） |
+| 构建产物 | `cargo build --release` 得到 `target/release/SmartLink.exe`（cargo bin 目标名即 SmartLink） |
 | 配置文件 | `profiles/havoc.yaotl`（或自定义 `.yaotl`），TLS 证书由用户自备 |
 | 测试机 | Ubuntu Desktop（最新 LTS）记作 `linux-test`；Windows 11 记作 `windows-test` |
 | Demon 二进制 | Windows 目标预编译的 Demon `.exe` |

@@ -3,7 +3,7 @@ lib/app_boot.py 的单元测试。
 
 覆盖 profile 文本解析（端口 / Logging）、Logging 注入、日志文件筛选、回连
 计数解析、端口占用探测与进程回收。全部用例只碰本机临时目录和临时进程，
-不依赖正在运行的 master.exe。
+不依赖正在运行的 SmartLink.exe。
 """
 
 from __future__ import annotations

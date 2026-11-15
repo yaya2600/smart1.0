@@ -129,8 +129,8 @@ Linux-only 的 `phantom` 而失败。用裸 `cargo check` 或按包 `-p`。
 
 ```bash
 cargo run -p master -- --profile profiles/havoc.yaotl
-# release 构建产物为 target/release/master.exe；
-# P7 打包后定名 SmartLink.exe（单文件、静态 CRT）
+# cargo bin 目标名为 SmartLink，release 构建产物为 target/release/SmartLink.exe
+# （单文件、静态 CRT；Windows 打包版文件名相同）
 ```
 
 日志落在 exe 同级 `logs/`，文件名 `smartlink-YYYYMMDDHHMMSS-PPPPP.NN.log`，

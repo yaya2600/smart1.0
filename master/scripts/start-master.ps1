@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    一键启动 master UI：确保 vite dev server 就绪，然后启动 master.exe。
+    一键启动 master UI：确保 vite dev server 就绪，然后启动 SmartLink.exe。
 .SYNTAX
     scripts\start-master.ps1
 .NOTES
@@ -24,7 +24,7 @@ $MasterRoot  = Split-Path -Parent $ScriptRoot
 $WorkspaceRoot = Split-Path -Parent $MasterRoot
 $VitePort    = 1420
 $ViteTask    = "SmartLink-Vite-1420"
-$MasterExe   = Join-Path $WorkspaceRoot "target\debug\master.exe"
+$MasterExe   = Join-Path $WorkspaceRoot "target\debug\SmartLink.exe"
 $LogDir      = Join-Path $MasterRoot "logs"
 $LogFile     = Join-Path $LogDir ("start-master-{0}.log" -f (Get-Date -Format "yyyyMMddHHmmss"))
 
@@ -72,26 +72,26 @@ if (Test-PortReady -Port $VitePort) {
     Log ("vite ready on port {0}" -f $VitePort)
 }
 
-# ---------- 步骤 2：启动 master.exe ----------
+# ---------- 步骤 2：启动 SmartLink.exe ----------
 if (-not (Test-Path -LiteralPath $MasterExe)) {
-    Log ("FATAL: master.exe not found: {0}" -f $MasterExe)
+    Log ("FATAL: SmartLink.exe not found: {0}" -f $MasterExe)
     exit 1
 }
 $existing = Get-Process -Name "master" -ErrorAction SilentlyContinue
 if ($existing) {
-    Log ("master.exe already running (pid {0}), done" -f ($existing.Id -join ","))
+    Log ("SmartLink.exe already running (pid {0}), done" -f ($existing.Id -join ","))
     exit 0
 }
-# master.exe 也必须由独立计划任务触发：实测本机上由计划任务拉起的脚本
+# SmartLink.exe 也必须由独立计划任务触发：实测本机上由计划任务拉起的脚本
 # 再用 Start-Process 派生的孙进程会随父进程树一起被清理（表现为起不来）。
 $MasterTask = "SmartLink-Master-WebView"
 if (-not (Test-Path -LiteralPath $MasterExe)) {
-    Log ("FATAL: master.exe not found: {0}" -f $MasterExe)
+    Log ("FATAL: SmartLink.exe not found: {0}" -f $MasterExe)
     exit 1
 }
 $existing = Get-Process -Name "master" -ErrorAction SilentlyContinue
 if ($existing) {
-    Log ("master.exe already running (pid {0}), done" -f ($existing.Id -join ","))
+    Log ("SmartLink.exe already running (pid {0}), done" -f ($existing.Id -join ","))
     exit 0
 }
 $mt = Get-ScheduledTask -TaskName $MasterTask -ErrorAction SilentlyContinue
@@ -108,10 +108,10 @@ while ((Get-Date) -lt $deadline) {
     if (Get-Process -Name "master" -ErrorAction SilentlyContinue) { $up = $true; break }
 }
 if (-not $up) {
-    Log "FATAL: master.exe did not start within 30s"
+    Log "FATAL: SmartLink.exe did not start within 30s"
     exit 1
 }
 $m = Get-Process -Name "master" -ErrorAction SilentlyContinue
-Log ("master.exe running (pid {0})" -f ($m.Id -join ","))
+Log ("SmartLink.exe running (pid {0})" -f ($m.Id -join ","))
 Log "DONE: master UI is up"
 exit 0

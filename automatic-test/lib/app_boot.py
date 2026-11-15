@@ -1,7 +1,7 @@
 """
 lib/app_boot.py — 单 exe 黑盒启动夹具。
 
-P6d 之后仓库只产出一个 master.exe：Tauri 壳、业务 core 与传输 edge 同进程，
+P6d 之后仓库只产出一个 SmartLink.exe：Tauri 壳、业务 core 与传输 edge 同进程，
 没有独立 teamserver 进程，也没有 REST / WebSocket 控制面。端到端验证因此只能
 黑盒地做三件事：
 

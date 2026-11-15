@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 description = "SmartLink master UI（Tauri 2 桌面客户端）"
 
+# 产品只产出一个二进制：cargo 目标名固定为 SmartLink，构建后直接得到 SmartLink.exe。
+# 包名保留 master（库名 master_lib），避免改动 workspace 内既有的依赖与文档引用。
+[[bin]]
+name = "SmartLink"
+path = "src/main.rs"
+
 [lib]
 # 独立 lib 名，避免与 bin 目标同名冲突（Windows 链接器限制）
 name = "master_lib"
