@@ -17,7 +17,13 @@ mod imp {
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     /// 互斥量名称。改名前请确认不会与 Archon/Phantom 冲突。
+    #[cfg(not(test))]
     const MUTEX_NAME: &str = "Local\\SmartLink-Specter";
+
+    /// 单测专用互斥量名称：与产品实例隔离，避免本机正在运行的
+    /// specter.exe 占住产品名导致单测误报 AlreadyRunning。
+    #[cfg(test)]
+    const MUTEX_NAME: &str = "Local\\SmartLink-Specter-Test";
 
     /// 获取单例锁失败的原因。
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

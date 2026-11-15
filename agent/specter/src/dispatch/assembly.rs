@@ -481,12 +481,9 @@ pub(super) fn handle_assembly_inline_execute(
         })
         .collect();
 
-    // If there's captured output, send it as a standard output callback
+    // 有捕获输出时，追加一条标准 CommandOutput 回调。
     if !result.output.is_empty() {
-        let mut out = Vec::new();
-        write_u32_le(&mut out, 0x00); // CALLBACK_OUTPUT
-        write_bytes_le(&mut out, &result.output);
-        responses.push(Response::new(DemonCommand::CommandOutput, out));
+        responses.push(assembly_output_response(&result.output));
     }
 
     if responses.len() == 1 {
@@ -496,6 +493,19 @@ pub(super) fn handle_assembly_inline_execute(
     } else {
         DispatchResult::MultiRespond(responses)
     }
+}
+
+/// 把 .NET 程序集捕获的 stdout 包装成 `CommandOutput` 回调。
+///
+/// 线格式与 Havoc Demon 的 `PackageAddBytes` 完全一致：
+/// `[u32 LE 长度][原始字节]`。core 端 `CallbackParser::read_string`
+/// 先读长度再取正文；只有正文之后还存在剩余字节时，才会把余下 4 字节
+/// 当作 i32 退出码。程序集执行没有进程退出码，因此这里不追加尾字段，
+/// 避免把输出长度误读成 ExitCode。
+pub(super) fn assembly_output_response(output: &[u8]) -> Response {
+    let mut out = Vec::new();
+    write_bytes_le(&mut out, output);
+    Response::new(DemonCommand::CommandOutput, out)
 }
 
 /// Build a `CommandAssemblyInlineExecute` FAILED response.

@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use tracing::{error, info, warn};
 
 use crate::config::AmsiEtwMode;
+use crate::dispatch::write_utf16le;
 use crate::hwbp::HwbpSession;
 
 use super::appdomain::{
@@ -285,6 +286,17 @@ pub(super) fn execute(
     }
 }
 
+/// 构造 `DOTNET_INFO_NET_VERSION` 回调。
+///
+/// 线格式：`[u32 LE 长度][UTF-16LE 字符串 + NUL]`。服务端
+/// `CallbackParser::read_utf16` 先读长度再解码，缺长度前缀会把版本串
+/// 的第一个 UTF-16 单元当成长度，解析必然错位。
+pub(super) fn net_version_callback(net_version: &str) -> DotnetCallback {
+    let mut payload = Vec::new();
+    write_utf16le(&mut payload, net_version);
+    DotnetCallback { info_id: DOTNET_INFO_NET_VERSION, payload }
+}
+
 /// 安装 AMSI / ETW 硬件断点，成功时补一条 `DOTNET_INFO_PATCHED` 回调。
 ///
 /// 失败只记录警告并返回 `None`：绕过是增强项，不该让程序集执行失败。
@@ -328,11 +340,9 @@ unsafe fn execute_inner(
         }
     };
 
-    // Report the .NET version to the teamserver.
-    callbacks.push(DotnetCallback {
-        info_id: DOTNET_INFO_NET_VERSION,
-        payload: net_version.encode_utf16().flat_map(|c| c.to_le_bytes()).collect(),
-    });
+    // 上报 CLR 版本：payload 必须是 `[u32 LE 长度][UTF-16LE 字符串]`，
+    // 与服务端 `CallbackParser::read_utf16` 的读取顺序一致。
+    callbacks.push(net_version_callback(net_version));
 
     // Store oleaut32 API in session so Drop can call SafeArrayDestroy.
     session.ole = Some(ole);
@@ -452,4 +462,32 @@ unsafe fn execute_inner(
     }
 
     DotnetResult { callbacks, output }
+}
+
+// ─── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 版本回调必须带 u32 LE 长度前缀，且正文可按 UTF-16LE 解回原串。
+    #[test]
+    fn net_version_callback_prepends_length_prefix() {
+        let callback = net_version_callback("v4.0.30319");
+        assert_eq!(callback.info_id, DOTNET_INFO_NET_VERSION);
+        assert!(callback.payload.len() >= 4);
+        let declared = u32::from_le_bytes(callback.payload[0..4].try_into().expect("4 bytes"));
+        assert_eq!(declared as usize, callback.payload.len() - 4);
+        let text = crate::dispatch::decode_utf16le_null(&callback.payload[4..]);
+        assert_eq!(text, "v4.0.30319");
+    }
+
+    /// 声明长度必须是 UTF-16 字节数（含结尾 NUL），不是字符数。
+    #[test]
+    fn net_version_callback_length_counts_utf16_bytes() {
+        let callback = net_version_callback("v4");
+        // "v4" = 2 个 UTF-16 单元，加上 NUL = 3 个单元 = 6 字节。
+        assert_eq!(callback.payload.len(), 4 + 6);
+        assert_eq!(&callback.payload[0..4], &6u32.to_le_bytes());
+    }
 }

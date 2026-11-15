@@ -5,8 +5,8 @@ use super::assert_error_response;
 use red_cell_common::demon::{DemonCommand, DemonPackage};
 
 use super::super::assembly::{
-    handle_assembly_inline_execute, handle_assembly_list_versions, handle_inline_execute,
-    handle_job, handle_ps_import,
+    assembly_output_response, handle_assembly_inline_execute, handle_assembly_list_versions,
+    handle_inline_execute, handle_job, handle_ps_import,
 };
 use super::super::{DispatchResult, MemFile, MemFileStore, PsScriptStore, dispatch};
 use super::le_u32_pair;
@@ -770,4 +770,16 @@ fn dispatch_routes_command_assembly_inline_execute() {
     );
     // Short payload → returns error response.
     assert!(matches!(result, DispatchResult::Respond(_)));
+}
+
+// ── CommandOutput 载荷布局 ──────────────────────────────────────────────
+
+#[test]
+fn assembly_output_callback_uses_single_length_prefix() {
+    let response = assembly_output_response(b"hello");
+    assert_eq!(response.command_id, u32::from(DemonCommand::CommandOutput));
+    // 线格式：[u32 LE 长度][正文]，不得再前置 CALLBACK_OUTPUT 之类标记。
+    assert_eq!(response.payload.len(), 4 + 5);
+    assert_eq!(&response.payload[0..4], &5u32.to_le_bytes());
+    assert_eq!(&response.payload[4..], b"hello");
 }
