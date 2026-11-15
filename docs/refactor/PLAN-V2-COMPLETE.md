@@ -408,7 +408,7 @@ agent/demon ──▶ 冻结，不参与 workspace 构建
 | 格式与 lint | `cargo fmt --all`；`cargo clippy -p <crate> --all-targets` |
 | 编译 | 裸 `cargo check` 或 `cargo check -p <crate>`；**禁 `--workspace`** |
 | 单测 | `cargo test -p <crate> --lib -- --test-threads=1` |
-| 集成 | `cargo test -p teamserver --test <name> -- --test-threads=1` |
+| 集成 | `cargo test -p <crate> --test <name> -- --test-threads=1`（`crate` 取 `app` / `core` / `edge`；`teamserver` 已于 P2 移出 workspace，`-p teamserver` 跑不起来） |
 | E2E | 单 exe 启动 → agent checkin → 执行命令 → 上传/下载 → 屏幕 UDP → AI 工具直调 |
 | 静态检查 | `rg` 确认被删模块零引用；`rg -n "40056\|50000\|red-cell-cli\|pyo3\|smb\|dns"` 只剩文档说明 |
 
@@ -500,7 +500,9 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
   - **5b 完成（本会话）**：前端连接客户端退役。删 `lib/connectionForm.ts` 与 `lib/connectionForm.test.ts`；`apiClient.ts` 由 373 行缩到 162 行，删 `ServerConnection` / `DEFAULT_BASE_URL` / `DEFAULT_CONNECTION` / `CONNECTION_STORAGE_KEY` / `loadConnection` / `hasStoredConnection` / `fetchConnection` / `saveConnection` / `applyConnection` / `probeConnection` / `fetchServerFingerprint` / `AUTO_PINNED_FINGERPRINT_KEY` / `ensureConnectionFingerprint` / `ConnectionBootstrapResult`，只留 Tauri invoke 惰性解析、超时封装与本地文件读写；`main.tsx` 删启动期连接同步（fetch → ensure → apply → save → sessionStorage）整段，直接渲染 `StrictMode + ToastProvider + App`；`App.tsx` 删 `connection` state、`useToast`、启动同步 effect、自动固定指纹提示 effect、`connection-changed` 监听，`StatusBar` 签名收敛为 `{ status }` 并去掉地址段；`lib/connectionInfo.ts` 只留 `formatUptime`（`parseEndpoint` / `EndpointInfo` / `DEFAULT_PORTS` 随地址段一起删）。6 文件变更，21 插入 / 610 删除（净减 589 行）。`rg` 复核 15 个旧符号在 `master/src` 零残留。质量门：`cargo fmt --all -- --check`、`cargo check -p master --lib`、裸 `cargo check`、`cargo test -p master --lib -- --test-threads=1`（62 passed / 2 ignored）、`tsc --noEmit` 0 错误、`node --experimental-strip-types --test "src/lib/*.test.ts"`（238 passed；connectionForm 10 条用例随文件删除）全绿。
   - **5c 完成（本会话）**：Rust 连接层退役。删除 `master/src-tauri/src/api.rs`（457 行）与 `tls.rs`（479 行）；`lib.rs` 摘除 `mod api;`、`pub mod tls;`、`.manage(api::ConnectionState::default())`、`save_connection` / `get_connection` / `probe_connection` / `fetch_server_fingerprint` 四条注册，以及 `setup` 中恢复落盘连接配置的整段；`Cargo.toml` 删 `reqwest` / `sha2` / `rustls` / `keyring`，`tokio` 特性由 `rt` / `macros` / `sync` 收窄为 `sync`，同时删除仅供已删 `examples/e2e_probe.rs` 使用的 `[dev-dependencies]`。`api.rs` / `tls.rs` 合计 936 行随文件删除；`reqwest` / `sha2` / `rustls` / `keyring` 删前逐个 `rg` 核实仅被这两个文件消费。5 文件变更，50 插入 / 1640 删除。质量门：`cargo fmt --all -- --check`、`cargo check -p master --lib`、裸 `cargo check`、`cargo clippy -p master --all-targets`（master 零警告）、`cargo test -p master --lib -- --test-threads=1`（55 passed / 0 failed / 0 ignored；原 `tls.rs` 7 条测试随文件删除，其中 2 条 ignored）全绿；`probe_connection|fetch_server_fingerprint|get_connection|save_connection|load_persisted_connection|ConnectionState|mod api|mod tls|keyring|reqwest` 在 `master`（排除 target / node_modules）零命中。
   - **5d 完成（本会话）**：Rust 凭据命令层清理。删除 `master/src-tauri/src/commands/credentials.rs`（239 行，含 5 条单测）；`commands/mod.rs` 摘 `pub mod credentials;` 并把 `session_command` 注释改为「payload / server / loot 域」；`lib.rs` 删 `credential_list` / `credential_show` / `credential_create` 三条注册；`index.css` 删「凭证仓库」与「会话图谱」两个孤儿样式块、`.rule-pill`、`.search-box.is-compact` 及三段响应式 media query 中的残留规则，共 138 行。删前核实：前端 TS/TSX 对 `credential-*` / `graph-*` 类名与三个命令零引用；AI 工具面 `core/src/ai/tools/*` → `CoreCommand` → `app/src/core/dispatch/{loot,credentials}.rs` 的 `credential.list|show|create` 仍保留，不受影响。质量门：`cargo fmt --all -- --check`、`cargo check -p master --lib`、裸 `cargo check`、`cargo clippy -p master --all-targets`（master 零警告）、`cargo test -p master --lib -- --test-threads=1`（50 passed / 0 failed / 0 ignored；凭证模块 5 条单测随文件删除，55→50 属预期）、`tsc --noEmit` 0 错误、前端 238 测试全过；`credential_list|credential_show|credential_create` 与 `credential-|graph-` 在 `master/src` 零命中，CSS 大括号 1272/1272 平衡。
-  - **下一步**：P5 全部收口，进入 P6 测试网重建。开工前先把 §8 「集成」行里的 `teamserver` 改成 `app` / `core`（`teamserver` 已于 P2 移出 workspace），再按 §8 E2E 六项逐项补测；单会话仍按一个逻辑模块推进。
+  - **P6a 完成（本会话）**：§8「集成」行改为 `cargo test -p <crate> --test <name> -- --test-threads=1`（`teamserver` 已移出 workspace）；新增 §11.5 P6 拆解，附五个 crate 实测测试存量与 `teamserver/tests/` 45 个失效文件的处置口径。
+  - **下一步**：P6a 已收口（§8 集成行已改、§11.5 已立）。进入 P6b：先补 `app/src/core/dispatch/` 纯函数测试，再用 `Database::connect_in_memory()` 造可测 `Core` 覆盖 `session()` 各域分支；单会话一个域，≤300 非空行。
+
 ### 11.2 P3 收口子项（master/src-tauri 重写，一个会话只做一个子项）
 
 - **3a `lib.rs` 启动序列**：单实例锁 → 解析 `BootOptions`（`--profile` 参数 → `SMARTLINK_PROFILE` 环境变量 → 默认 `profiles/havoc.yaotl`）→ `tauri::async_runtime::block_on(Core::boot(..))` → `manage(Arc<Core>)`；删除 master 自己的 `logging::init()`（`Core::boot` 已初始化全局 subscriber，重复会返回 `BootError::Logging`）；`.build(ctx)` + `app.run(|_, event| ..)` 监听 `Exit` 并 `block_on(core.shutdown())`。
@@ -528,3 +530,25 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 4. **5d 残留清理与质量门（已完成）**：删 `master/src-tauri/src/commands/credentials.rs` 与三条 `credential_*` 注册（前端已无调用方，AI 工具面走 `CoreDispatch` 不受影响）；`index.css` 清掉凭证仓库 / 会话图谱孤儿样式与残留响应式规则。质量门七项全绿（master 单测 50、前端 238），`credential_list|credential_show|credential_create` 与 `credential-|graph-` 在 `master/src` 零残留。
 
 每完成一个子项：质量门全绿 → 提交 → push。
+
+### 11.5 P6 拆解（测试网重建，一个会话一个子项）
+
+**摸底结论（2026-11-15 实测）**：
+
+| crate | 测试条数 | `.rs` 文件 | 备注 |
+|---|---:|---:|---|
+| `common` | 670 | 85 | 协议 / 编解码 / 工具，覆盖最厚 |
+| `core` | 2104 | 305 | 业务与 AI，覆盖厚 |
+| `edge` | 163 | 32 | 传输层，覆盖中等 |
+| `app` | 18 | 20 | **只有 `core/boot/tests.rs` 的纯函数测试；`core/dispatch/` 十个域零测试** |
+| `master/src-tauri` | 50 | 19 | 薄壳命令层 |
+
+`teamserver/tests/` 45 个集成测试文件仍在磁盘上（`output_dispatch_command.rs` 52 KB、`socks5_relay.rs` 51 KB、`token_dispatch.rs` 47 KB 等），但 `teamserver` 已在 P2 移出 workspace，**既不编译也不运行**，必须先分类再决定搬或废。
+
+1. **P6a 文档对齐（本项）**：§8 集成行从 `-p teamserver` 改为 `-p <crate>`；新增本节，把 P6 拆成可独立收口的五个子项。
+2. **P6b dispatch 层测试（优先，缺口最大）**：`app/src/core/dispatch/` 十个域（`agents` `credentials` `jobs` `listeners` `loot` `misc` `mod` `payload` `transfer` `uploads`）零测试。顺序：先纯函数（`param_opt_str` / `param_opt_u32` / `parse_hex_u32` / listener `toggle` 映射 / payload 参数折叠 → `misc` 的 `NOT_IMPLEMENTED` 兜底）→ 再用 `Database::connect_in_memory()`（`core/src/database/mod.rs:106`）造可测 `Core`，补 `session()` 各域命中分支。**不得**往已瘦身的 `master/src-tauri/src/lib.rs` 加内容。
+3. **P6c 集成测试搬迁**：逐个读 `teamserver/tests/*.rs` 的 `use` 语句，只搬仅依赖 `common` / `core` / `edge` 的（候选：`database_*.rs`、`ecdh_conformance.rs`、`malformed_demon_packets.rs`、`monotonic_ctr_checkin.rs`、`wire_replay.rs`、`c_agent_replay.rs`），落到对应 crate 的 `tests/`；依赖 `teamserver::*` 的直接判废，逐条记进本节结论。
+4. **P6d `automatic-test/` 审计**：`rg -n "40056|50000|red-cell-cli|pyo3|smb|dns"`，清掉 REST / 多端口 / 旁路进程假设，入口收敛到单 `SmartLink.exe` + agent 回连口；`test.py` / `lib/deploy.py` / `lib/config.py` / `screen_udp_acceptance.py` 逐个过。
+5. **P6e E2E 六项**：单 exe 启动 → agent checkin → 执行命令 → 上传 / 下载 → 屏幕 UDP → AI 工具直调。六项全过才允许进 P7。
+
+每完成一个子项：质量门全绿（`cargo fmt --all -- --check`、裸 `cargo check`、对应 crate 单测 `--test-threads=1`）→ 提交 → push。
