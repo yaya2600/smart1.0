@@ -17,6 +17,7 @@ pub mod dotnet;
 pub mod download;
 pub mod ecdh;
 pub mod error;
+pub mod file_log;
 pub mod hwbp;
 pub mod job;
 pub mod kerberos;

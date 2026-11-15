@@ -15,7 +15,7 @@ use specter::{SpecterAgent, SpecterConfig};
 // non-paged-pool TCP send-buffer quota (WSAENOBUFS / os error 10055).
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_max_level(log_level_from_env()).init();
+    init_logging();
 
     info!("specter agent starting");
 
@@ -70,5 +70,45 @@ fn log_level_from_env() -> tracing::Level {
         "debug" => tracing::Level::DEBUG,
         "trace" => tracing::Level::TRACE,
         _ => tracing::Level::INFO,
+    }
+}
+
+/// 初始化日志：stdout + exe 同级 `logs/` 文件双路输出。
+///
+/// 现场由 C2 拉起载荷时没有控制台，只靠 stdout 等于没有日志。这里把同一
+/// 批记录同时写进文件；目录建不出来（只读介质、权限不足）时降级为纯
+/// stdout，只打一条 WARN，不能让日志初始化失败把载荷本身拦下来。
+fn init_logging() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let level = tracing::level_filters::LevelFilter::from_level(log_level_from_env());
+    // 时间戳用本机时区：和日志文件名里的本地时间一致，现场对时间线不用换算出错。
+    let timer = tracing_subscriber::fmt::time::LocalTime::rfc_3339();
+    let console_layer = tracing_subscriber::fmt::layer().with_ansi(true).with_timer(timer.clone());
+
+    let file_log = match specter::file_log::FileLog::from_current_exe() {
+        Ok(log) => log,
+        Err(error) => {
+            tracing_subscriber::fmt().with_max_level(level).init();
+            tracing::warn!(%error, "文件日志初始化失败，仅输出到 stdout");
+            return;
+        }
+    };
+
+    let directory = file_log.directory().to_path_buf();
+    // 文件里不写 ANSI 转义序列，否则 grep / 记事本里全是乱码。
+    let file_layer =
+        tracing_subscriber::fmt::layer().with_ansi(false).with_timer(timer).with_writer(file_log);
+
+    let initialized = tracing_subscriber::registry()
+        .with(level)
+        .with(console_layer)
+        .with(file_layer)
+        .try_init()
+        .is_ok();
+
+    if initialized {
+        info!(directory = %directory.display(), "文件日志已启用");
     }
 }
