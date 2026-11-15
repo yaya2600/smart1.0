@@ -1,6 +1,6 @@
 // AI 知识库页面：搜索、按类型筛选、查看与删除已确认入库的知识。
 //
-// 数据全部来自 teamserver `/api/v1/ai/knowledge`；本页不调用模型、不生成内容。
+// 数据全部来自 Tauri command 直调 AiRuntime；本页不调用模型、不生成内容。
 // 入库入口在 AI 对话页的「蒸馏本会话」：蒸馏只返回候选，必须人工勾选确认。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconInbox, IconSearch, IconTrash, IconWarning } from "../components/icons";

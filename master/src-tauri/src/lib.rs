@@ -255,6 +255,11 @@ pub fn run() {
             commands::loot::loot_list,
             commands::loot::loot_get_base64,
             commands::loot::loot_save_to_download,
+            // 3d-3e-1：知识库改走 AiRuntime 直调（列表 / 蒸馏 / 入库 / 删除）。
+            commands::knowledge::knowledge_list,
+            commands::knowledge::knowledge_distill,
+            commands::knowledge::knowledge_save,
+            commands::knowledge::knowledge_delete,
             // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
             commands::screen::screen_frame,
             commands::screen::screen_keyframe,

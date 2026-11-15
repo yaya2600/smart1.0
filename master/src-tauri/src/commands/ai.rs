@@ -29,16 +29,18 @@ use tauri::State;
 
 use super::dispatcher;
 use params::{
-    ai_command_error, optional_text, parse_resolution, parse_scope, pick_str, pick_u64,
-    request_json, required_run_id, snapshot_value, tool_call_views,
+    optional_text, parse_resolution, parse_scope, pick_str, pick_u64, request_json,
+    required_run_id, snapshot_value, tool_call_views,
 };
+// 知识库命令也要用同一套错误映射；params 仍是私有模块，只向上暴露这一个函数。
+pub(crate) use params::ai_command_error;
 use token_bridge::spawn_token_bridge;
 
 /// 单机单用户模式下所有 run 的唯一操作员标识。
 ///
 /// v2 没有登录与 RBAC，`AiRuntime` 仍要求 operator 做归属校验；
 /// 固定成常量后，确认、取消、恢复三条路径天然属于同一个人。
-const SINGLE_OPERATOR: &str = "local";
+pub(crate) const SINGLE_OPERATOR: &str = "local";
 
 /// 动作名：读取 AI 可用性与供应商目录。
 const ACTION_STATUS: &str = "status";

@@ -13,6 +13,7 @@ pub mod agents;
 pub mod ai;
 pub mod credentials;
 pub mod files;
+pub mod knowledge;
 pub mod listeners;
 pub mod loot;
 pub mod payload_files;

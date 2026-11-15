@@ -101,6 +101,14 @@ export const CMD = {
   payloadSaveBuildScript: "payload_save_build_script",
   /** 列出等待人工确认的 AI run（导航栏红点）。 */
   aiPending: "ai_pending",
+  /** 知识库分页列表（关键词过滤 + 条数上限）。 */
+  knowledgeList: "knowledge_list",
+  /** 蒸馏一个会话，返回待确认的候选条目（不写库）。 */
+  knowledgeDistill: "knowledge_distill",
+  /** 批量写入候选条目，返回入库后的完整条目。 */
+  knowledgeSave: "knowledge_save",
+  /** 删除一条知识，返回是否真的删掉。 */
+  knowledgeDelete: "knowledge_delete",
 } as const;
 
 /** 命令名联合类型，便于在包装函数上做编译期校验。 */
@@ -318,4 +326,34 @@ export function payloadSaveBuildScript<T = string>(filename: string, content: st
 /** 列出等待人工确认的 AI run。 */
 export function aiPending<T = unknown>(): Promise<T> {
   return call<T>(CMD.aiPending);
+}
+
+/** 知识库分页列表；query 为空串时由 Rust 侧丢弃，按更新时间倒序。 */
+export function knowledgeList<T = unknown>(query?: string, limit?: number): Promise<T> {
+  const params: Record<string, unknown> = {};
+  if (query !== undefined) params.query = query;
+  if (limit !== undefined) params.limit = limit;
+  return call<T>(CMD.knowledgeList, params);
+}
+
+/** 蒸馏一个会话，返回候选条目；provider / model 缺省时由核心层选默认值。 */
+export function knowledgeDistill<T = unknown>(
+  sessionId: string,
+  provider?: string,
+  model?: string,
+): Promise<T> {
+  return call<T>(CMD.knowledgeDistill, { sessionId, provider, model });
+}
+
+/** 批量写入候选条目；sessionId 为 null 表示人工整理，不挂来源会话。 */
+export function knowledgeSave<T = unknown>(
+  sessionId: string | null,
+  entries: readonly unknown[],
+): Promise<T> {
+  return call<T>(CMD.knowledgeSave, { sessionId, entries });
+}
+
+/** 删除一条知识；返回是否真的删掉了一条记录。 */
+export function knowledgeDelete<T = boolean>(id: number): Promise<T> {
+  return call<T>(CMD.knowledgeDelete, { id });
 }

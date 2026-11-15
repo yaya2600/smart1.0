@@ -85,7 +85,7 @@ pub(super) fn parse_resolution(resolution: Option<&str>) -> Result<bool, String>
 ///
 /// 前端 `isRunGoneError` 只按小写 needle（`404` / `not_found` / `run not found`）
 /// 判断「run 已不存在」，所以这里必须带稳定英文码，不能只交中文正文。
-pub(super) fn ai_command_error(error: AiRunError) -> String {
+pub(crate) fn ai_command_error(error: AiRunError) -> String {
     match error {
         AiRunError::Disabled(reason) => format!("AI_DISABLED: AI 不可用：{reason}"),
         AiRunError::UnknownProvider(id) => format!("AI_UNKNOWN_PROVIDER: 未知供应商：{id}"),
