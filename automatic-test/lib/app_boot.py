@@ -289,6 +289,45 @@ def inject_logging_block(
     return text[: open_index + 1] + block + text[open_index + 1 :]
 
 
+def inject_listener_legacy_mode(text: str) -> str:
+    """在 ``Listeners.Http`` 块开头插入 ``LegacyMode = true``，返回新文本。
+
+    Demon 与 Archon 的 HTTP 信封头字段顺序不同：Demon 是
+    ``size|magic|agent_id``，Archon 是 ``size|agent_id|magic``。Specter 走
+    Demon 兼容回连路径，listener 必须显式打开 LegacyMode；否则 master 会按
+    Archon 头解析，把 magic（0xDEADBEEF）当成 agent_id，解密后的 metadata
+    对不上，checkin 被当成坏包并回 404。
+
+    已经写了 LegacyMode 时原样返回：重复键会让 yaotl 解析失败，而本函数的
+    语义是“确保打开”，不是“只能调用一次”。
+    """
+    listeners_body = _block_body(text, "Listeners")
+    if listeners_body is None:
+        raise ValueError("profile 缺少 Listeners 块，无法注入 LegacyMode")
+    http_body = _block_body(listeners_body, "Http")
+    if http_body is None:
+        raise ValueError("profile 缺少 Listeners.Http 块，无法注入 LegacyMode")
+    if re.search(
+        r"(?<![A-Za-z0-9_])LegacyMode\s*=", _mask_comments_and_strings(http_body)
+    ):
+        return text
+
+    masked = _mask_comments_and_strings(text)
+    listeners_match = re.search(_BLOCK_HEADER_TEMPLATE.format(name="Listeners"), masked)
+    if listeners_match is None:
+        raise ValueError("profile 的 Listeners 块头无法定位")
+    http_match = re.search(
+        _BLOCK_HEADER_TEMPLATE.format(name="Http"), masked[listeners_match.start() :]
+    )
+    if http_match is None:
+        raise ValueError("profile 的 Listeners.Http 块头无法定位")
+    open_index = masked.find("{", listeners_match.start() + http_match.start())
+    if open_index < 0:
+        raise ValueError("profile 的 Listeners.Http 块头没有左花括号")
+    # 缩进与 Http 块内其它字段保持一致，避免生成难以阅读的临时 profile。
+    return text[: open_index + 1] + "\n        LegacyMode = true\n" + text[open_index + 1 :]
+
+
 def port_in_use(port: int, host: str = "127.0.0.1") -> bool:
     """用 bind 探测端口是否已被占用。
 
