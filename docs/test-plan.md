@@ -120,6 +120,11 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 4.3 | 执行 `sleep 30`，等待超时设 5 秒 | 报超时（红 toast），不挂死界面 |
 | 4.4 | 命令留空直接提交 | 提示参数错误，不生成任务 |
 
+> 去向：命令构造、任务状态机、超时与空参校验由 Rust 单测覆盖
+> （`app/src/core/dispatch/*.rs` 10 个文件共 83 条：agents 4 / credentials 7 / jobs 9 /
+> listeners 11 / loot 10 / misc 4 / mod 7 / payload 13 / transfer 9 / uploads 9）。
+> 本章只验 UI → IPC → agent 的真实链路。
+
 ### 4b. 文件系统
 
 | # | 步骤 | 预期结果 | 结果 |
@@ -146,6 +151,11 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 4.14 | 比对 `/tmp/dl-hostname.txt` 与 `<linux-id>` 上 `sha256sum /etc/hostname` | 哈希一致 |
 | 4.15 | 查看 Loot 表 | 自动出现本次下载记录（详见 §6） |
 | 4.16 | 从 Windows agent 下载 10 MB 文件 | 完成且无损坏 |
+
+> 去向：上传 / 下载会话与分块逻辑由 Rust 单测覆盖
+> （`core/src/dispatch/filesystem/tests/{upload,download}.rs` 共 40 条，另 `cat.rs` 5、
+> `directory.rs` 32；`core/src/upload_session.rs` 10 条；`core/src/database/transfers.rs` 4 条）。
+> 手工项只保留端到端哈希校验与 Loot 落库（§4c / §4d / §6）。
 
 ### 4e. 截屏
 
@@ -274,6 +284,29 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 10 工作线程）：`encode_fps 28.9–30.1`、`tick_ms 32.8–33.0`、`poll_ms 12.8–13.5`、
 `in_flight=0`、`dropped=0`，约 2.8 逻辑核、245 MB 私有内存。
 
+> 去向：UDP 分片、FEC、NACK 与日志解析已有自动验收脚本
+> `automatic-test/screen_udp_acceptance.py`（`parse` / `run` 两个子命令，退出码 0 / 1 / 2），
+> 负责日志侧判定；真实取帧、桌面可见性与帧率仍按本章手工项执行。
+
+---
+
+## 9. AI 助手与工具直调
+
+> 目标：供应商 / 模型选择、流式输出、工具直调核心、危险动作确认、知识库检索。
+> 工具层逻辑已有 Rust 单测（`core/src/ai/tools/*.rs` 共 59 条），本章只验 UI 与真实链路。
+
+| # | 步骤 | 预期结果 | 结果 |
+|---|------|---------|------|
+| 9.1 | AI 对话页顶栏选择供应商与模型 | 选择写回内存仓库，切页再回来仍是同一项；profile 未配时提示无可用项 | |
+| 9.2 | 输入「列出所有在线 agent」并发送 | 回复以流式 token 逐步出现，结束后落成一条完整消息；不重复发请求 | |
+| 9.3 | 对在线 agent 下达「执行 whoami」 | 工具 `agent_exec` 直调核心，终端视图出现同一任务与回显；回复引用任务 ID | |
+| 9.4 | 下达「结束 PID <n>」等危险动作 | 弹危险动作确认框，仅「确认一次」「拒绝执行」两个选择；拒绝后不下发 | |
+| 9.5 | 确认后重放同一批次 | 确认令牌一次性，旧令牌失效；界面提示确认失败，核心不执行 | |
+| 9.6 | run 进行中点「停止」 | 当前 run 停止并回到空闲；已产生的工具结果保留 | |
+| 9.7 | Knowledge 页检索一个已知文档关键词 | 返回命中块与来源；AI 侧 `knowledge_search` 结果同源 | |
+| 9.8 | 对在线 agent 下达「截一张屏」 | 返回图片或落地路径；Loot 出现 `screenshot` 记录（接 §4e） | |
+| 9.9 | 让 AI 发起一次文件传输 | 工具 `file_transfer` 复用文件浏览器同一会话，进度与 §4c / §4d 一致 | |
+
 ---
 
 ## 通过 / 失败汇总
@@ -288,7 +321,8 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 6. Loot 与审计 | 10 | | | 单用户，无登录/角色 |
 | 7. 稳定性 | 8 | | | |
 | 8. 屏幕流 | 5 | | | 带实测基线 |
-| **合计** | **102** | | | |
+| 9. AI 助手 | 9 | | | 工具单测见 core/src/ai/tools/ |
+| **合计** | **111** | | | |
 
 ---
 
