@@ -215,9 +215,10 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.34 | 用 `amsi_etw=hwbp` 构建 Specter，执行 `execute-assembly` 加载会被 AMSI 拦截的测试程序集 | 日志出现 `[HwBpEngine] Amsi/Etw has been hooked & patched`；程序集正常输出 | PASS — hwbp 修复版 hex `78BD275F` 实测：`Using CLR Version: v4.0.30319`（P12 已修，长度前缀正常）、`[HwBpEngine] Amsi/Etw has been hooked & patched`（P21 已修，CONTEXT 16 字节对齐，`GetThreadContext` 无 998）、`Finished executing assembly.`、输出 `AMSI_TEST_OK` 正确（P13 已修）；事件计数 998=0 / PATCHED=8 / AMSI_TEST_OK=4。P14（文件日志）仍待做 |
+| 4.34 | 用 `amsi_etw=hwbp` 构建 Specter，执行 `execute-assembly` 加载会被 AMSI 拦截的测试程序集 | 日志出现 `[HwBpEngine] Amsi/Etw has been hooked & patched`；程序集正常输出 | PASS — hwbp 修复版 hex `78BD275F` 实测：`Using CLR Version: v4.0.30319`（P12 已修，长度前缀正常）、`[HwBpEngine] Amsi/Etw has been hooked & patched`（P21 已修，CONTEXT 16 字节对齐，`GetThreadContext` 无 998）、`Finished executing assembly.`、输出 `AMSI_TEST_OK` 正确（P13 已修）；事件计数 998=0 / PATCHED=8 / AMSI_TEST_OK=4。P14 文件日志单列 4.37 验收 |
 | 4.35 | 同一 agent 换 `amsi_etw=patch` 重建复跑 | 行为与 4.34 一致，两种模式等价 | PASS — patch 修复版 hex `88E05C7F` 实测：CLR 版本 / `Finished executing assembly.` / `AMSI_TEST_OK` 输出全正常；patch 模式不产生 `PATCHED` 帧属预期，与 4.34 等价 |
 | 4.36 | 构建 `amsi_etw=none` 的 Specter，执行 `execute-assembly`，用 Process Hacker 看线程 Dr0/Dr7 | Dr0/Dr7 未被安装，确认非 hwbp 模式不碰硬件断点寄存器 | PASS — `--amsi-etw none` 构建（21 B），执行 assembly 后 Process Hacker 查看 Dr0/Dr7 均为 0，未安装硬件断点 |
+| 4.37 | 启动 Specter 后检查 exe 同级 `logs/` 目录与日志内容 | 文件名符合 `<进程名>-YYYYMMDDHHMMSS-PPPPP.NN.log`；50 MB 滚动、`01..=20` FIFO 覆盖；目录不可写时降级 stdout 且不崩溃；INFO 能复盘完整请求路径 | PASS — hwbp 版 PID 14200 产出 `logs/specter-20261116070910-14200.01.log`（`PPPPP`=5 位 PID，`NN`=01），时间戳为本地时区 `+08:00`；内容含 `文件日志已启用` / `agent initialized agent_id=0x5F278311` / `agent ready` / `sending DEMON_INIT` / `DEMON_INIT handshake complete (monotonic CTR) ctr_offset=1` / `AMSI/ETW 硬件断点模式` / 每秒 `dispatching command command=CommandNoJob request_id=0`；单测 `file_log` 7 个全绿，其中 `rotation_happens_at_limit_and_wraps_after_twenty` 用 4 字节上限写满 `01..=20` 后第 21 条回卷覆盖 `01`，`unavailable_directory_reports_error_instead_of_panicking` 验证 `logs` 名被普通文件占用时返回 `Err` 不 panic |
 
 ---
 
@@ -330,15 +331,15 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 1. 监听器 | 13 | 8 | 0 | 2 PARTIAL（1.8 TLS 载荷无 Cert/Key、1.10 运行时自签）；3 BLOCKED（1.7/1.11/1.13 无删除命令）— P18/P19/P20 |
 | 2. Payload 生成 | 13 | 5 | 0 | 7 SKIP（UI 无 Shellcode / RawShellcode 档位，2.5–2.11）；1 PARTIAL（2.12 无 listener 列） |
 | 3. Agent 上线 | 12 | 11 | 0 | 1 N/A（3.11 v2 无日志页） |
-| 4. 命令下发 | 36 | 33 | 0 | 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；4.34/4.35 已转 PASS（P12/P13/P21 修复），P14 文件日志待做 |
+| 4. 命令下发 | 37 | 34 | 0 | 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；4.34/4.35 已转 PASS（P12/P13/P21 修复），4.37 新增 P14 文件日志验收 PASS |
 | 5. 事件流 | 5 | 2 | 0 | 3 N/A（无独立事件面板 / 无日志页） |
 | 6. Loot 与审计 | 10 | 5 | 0 | 5 N/A（6.6–6.10 审计已砍，DB 无 audit 表） |
 | 7. 稳定性 | 8 | 8 | 0 | 7.6 挂 P10 |
 | 8. 屏幕流 | 5 | 5 | 0 | 带实测基线，见 §8 |
 | 9. AI 助手 | 9 | 0 | 0 | 9 BLOCKED：`ai_run status` → available:false / providers:[]，未配 provider |
-| **合计** | **111** | **77** | **0** | 其余 7 SKIP / 9 N/A / 3 PARTIAL / 15 BLOCKED；无 FAIL |
+| **合计** | **112** | **78** | **0** | 其余 7 SKIP / 9 N/A / 3 PARTIAL / 15 BLOCKED；无 FAIL |
 
 ---
 
-*Last updated: 2026-11-16 — 第十轮手工验收：§1 监听器 13 条全量实测（8 PASS / 2 PARTIAL / 3 BLOCKED），§4 命令 36 条（31 PASS / 2 PARTIAL / 3 BLOCKED），§5 / §6 / §7 / §9 按 v2 口径判定；新增 P18–P20（监听器无删除命令 / TLS 只走运行时自签 / stop 不断已接受连接）。 本轮续修：4.34/4.35 转 PASS（P12 `NET_VERSION` 长度前缀、P13 assembly 输出单层前缀、P21 hwbp `CONTEXT` 16 字节对齐），通过数 75→77、PARTIAL 5→3。
+*Last updated: 2026-11-16 — 第十轮手工验收：§1 监听器 13 条全量实测（8 PASS / 2 PARTIAL / 3 BLOCKED），§4 命令 36 条（31 PASS / 2 PARTIAL / 3 BLOCKED），§5 / §6 / §7 / §9 按 v2 口径判定；新增 P18–P20（监听器无删除命令 / TLS 只走运行时自签 / stop 不断已接受连接）。 本轮续修：4.34/4.35 转 PASS（P12 `NET_VERSION` 长度前缀、P13 assembly 输出单层前缀、P21 hwbp `CONTEXT` 16 字节对齐），通过数 75→77、PARTIAL 5→3。 本轮再续修：新增 4.37 P14 文件日志验收（自写 `SizeRotatingWriter`：50 MB 滚动 / `01..=20` FIFO / exe 同级 `logs/` / 目录不可写降级 / 本地时区时间戳；单测 7 个），通过数 77→78、条数 111→112；3 PARTIAL 仍为 1.8 / 1.10（P19）与 2.12（payload 列表缺 listener 列），与 P14 无关。
 口径仍为 v2 单进程：删 Auth/RBAC、DNS、SMB、Python 插件、REST/WebSocket、operator 审计与聊天；命令面为 UI 视图 + IPC command。*
