@@ -264,6 +264,27 @@ mod imp {
         fn RemoveVectoredExceptionHandler(handle: *mut c_void) -> u32;
     }
 
+    /// Windows `CONTEXT` 必须放在 16 字节对齐的缓冲区里。
+    ///
+    /// `windows-sys` 0.59 的 `CONTEXT` 只标了 `#[repr(C)]`，内部的 `M128A`
+    /// 也没有继承 C 头文件里的 `DECLSPEC_ALIGN(16)`，所以 Rust 侧
+    /// `align_of::<CONTEXT>()` 只有 8。把这种栈变量直接传给
+    /// `GetThreadContext` 会返回 `ERROR_NOACCESS`（998），硬件断点因此装不上。
+    /// 这里包一层显式 16 字节对齐的容器，保证内核看到合法指针。
+    #[repr(C, align(16))]
+    pub(super) struct AlignedContext {
+        /// 真正的线程上下文；只通过 `GetThreadContext` / `SetThreadContext` 读写。
+        pub(super) context: CONTEXT,
+    }
+
+    impl AlignedContext {
+        /// 全零初始化；调用方随后按需设置 `ContextFlags` 与 Dr 寄存器。
+        pub(super) fn zeroed() -> Self {
+            // SAFETY: CONTEXT 是 POD，全零是合法状态。
+            Self { context: unsafe { zeroed() } }
+        }
+    }
+
     /// Windows 侧会话状态。
     pub(super) struct WindowsHwbpSession {
         /// `AddVectoredExceptionHandler` 返回的句柄。
@@ -342,12 +363,13 @@ mod imp {
         }
 
         // SAFETY: GetCurrentThread 返回伪句柄，GetThreadContext /
-        // SetThreadContext 接受它；CONTEXT 是 POD，零初始化后只使用调试寄存器。
+        // SetThreadContext 接受它；缓冲区来自 AlignedContext，满足 16 字节对齐。
         unsafe {
             let thread = GetCurrentThread();
-            let mut context: CONTEXT = zeroed();
+            let mut holder = AlignedContext::zeroed();
+            let context = &mut holder.context;
             context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
-            if GetThreadContext(thread, &mut context) == FALSE {
+            if GetThreadContext(thread, context) == FALSE {
                 let error = GetLastError();
                 RemoveVectoredExceptionHandler(veh_handle);
                 release_global_state();
@@ -375,7 +397,7 @@ mod imp {
             context.Dr1 = etw as u64;
             context.Dr7 = dr7;
             context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
-            if SetThreadContext(thread, &context) == FALSE {
+            if SetThreadContext(thread, context) == FALSE {
                 let error = GetLastError();
                 RemoveVectoredExceptionHandler(veh_handle);
                 release_global_state();
@@ -403,16 +425,17 @@ mod imp {
         // SAFETY: 与 install 在同一线程调用；恢复的是 install 保存的原值。
         let context_result = unsafe {
             let thread = GetCurrentThread();
-            let mut context: CONTEXT = zeroed();
+            let mut holder = AlignedContext::zeroed();
+            let context = &mut holder.context;
             context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
-            if GetThreadContext(thread, &mut context) == FALSE {
+            if GetThreadContext(thread, context) == FALSE {
                 Err(HwbpError::GetThreadContext(GetLastError()))
             } else {
                 context.Dr0 = session.saved_dr0;
                 context.Dr1 = session.saved_dr1;
                 context.Dr7 = session.saved_dr7;
                 context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
-                if SetThreadContext(thread, &context) == FALSE {
+                if SetThreadContext(thread, context) == FALSE {
                     Err(HwbpError::SetThreadContext(GetLastError()))
                 } else {
                     Ok(())
@@ -506,6 +529,32 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P21 回归：`windows-sys` 的 `CONTEXT` 只有 8 字节对齐，直接放进栈变量
+    /// 会让 `GetThreadContext` 返回 `ERROR_NOACCESS`（998）。这里验证包装体
+    /// 满足 16 字节对齐，并且内核真的接受这个指针。
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn aligned_context_buffer_is_accepted_by_get_thread_context() {
+        use windows_sys::Win32::Foundation::FALSE;
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            CONTEXT_DEBUG_REGISTERS_AMD64, GetThreadContext,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentThread;
+
+        assert_eq!(
+            std::mem::align_of::<imp::AlignedContext>(),
+            16,
+            "CONTEXT 缓冲区必须 16 字节对齐，否则 GetThreadContext 返回 998"
+        );
+
+        let mut holder = imp::AlignedContext::zeroed();
+        holder.context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
+        // SAFETY: 只读取当前线程的调试寄存器，不修改任何状态。
+        let accepted = unsafe { GetThreadContext(GetCurrentThread(), &mut holder.context) };
+        assert_ne!(accepted, FALSE, "对齐后的缓冲区必须被 GetThreadContext 接受");
+    }
 
     #[test]
     fn dr7_enable_sets_execute_breakpoints_for_dr0_and_dr1() {
