@@ -2961,7 +2961,6 @@ name = "master"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "futures-util",
  "keyring",
  "red-cell-common",
  "reqwest 0.12.28",
@@ -2975,8 +2974,6 @@ dependencies = [
  "tauri-build",
  "tokio",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
 ]
 
 [[package]]

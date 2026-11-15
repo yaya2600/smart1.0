@@ -31,23 +31,19 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 本地文件读写：上传把文件编码成 base64，下载把 base64 还原成字节。
 base64 = "0.22"
-# REST 代理：直连 teamserver。关闭默认特性、显式 rustls-tls，
-# 与 teamserver 的 reqwest 声明保持一致。
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-# 流式下载要异步写盘（tokio::fs）与刷新缓冲区（AsyncWriteExt）；
-# 屏幕帧拉取的重试退避要异步睡眠（time）；命令本身跑在 tauri 的 runtime 里。
-# tauri 内部虽已带 tokio，但本 crate 直接使用其 API 时必须显式声明。
-tokio = { version = "1", features = ["fs", "io-util", "rt", "macros", "time", "sync"] }
-# 流式响应的增量读取（StreamExt::next），用于下载进度上报。
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# 明文 HTTP 探测：连接页用 GET /api/v1/health 判断可达性；
+# 固定指纹路径把自建 rustls ClientConfig 交给它。
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# 异步运行时原语：tauri 的 runtime 已带 tokio，本 crate 直接用到的
+# 只有 spawn_blocking（rt）、#[tokio::test]（macros）与 broadcast 错误类型（sync）。
+tokio = { version = "1", features = ["rt", "macros", "sync"] }
 # TLS 证书指纹固定：SHA-256 摘要。
 sha2 = "0.10"
 # 证书指纹固定用 rustls 自建 ClientConfig；ring 提供签名校验算法。
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-# 关键路径日志：落盘到 exe 同级 logs/，与其它 crate 使用同一套 tracing。
+# 关键路径日志：统一走 tracing facade；subscriber 与落盘 appender 由
+# Core::boot 初始化，master 不再自带日志栈。
 tracing = "0.1"
-tracing-appender = "0.2"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # 系统凭据库：teamserver API key 存 Windows Credential Manager，
 # 不再明文写 connection.json / localStorage。
