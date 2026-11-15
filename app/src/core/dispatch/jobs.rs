@@ -183,3 +183,137 @@ async fn show(core: &Core, params: &Value) -> Result<Value, ToolError> {
             ))
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use smartlink_core::agents::{Job, QueuedJob};
+
+    use super::{
+        contains_filter, normalize_agent_filter, normalize_request_filter,
+        optional_contains_filter, param_opt_str, param_opt_u32, parse_hex_u32, summarize,
+    };
+
+    /// 构造字段齐全的排队任务；`operator` 由用例决定空串还是本地操作者。
+    fn sample_queued_job(operator: &str) -> QueuedJob {
+        QueuedJob {
+            agent_id: 0x2A,
+            job: Job {
+                command: 15,
+                request_id: 0x2A,
+                payload: vec![0xDE, 0xAD, 0xBE, 0xEF],
+                command_line: "ls .".to_owned(),
+                task_id: "0000002A".to_owned(),
+                created_at: "2026-11-15T00:00:00Z".to_owned(),
+                operator: operator.to_owned(),
+            },
+        }
+    }
+
+    /// 十六进制解析接受空白、大小写前缀与省略前缀的写法。
+    #[test]
+    fn parse_hex_u32_accepts_prefix_and_whitespace() {
+        assert_eq!(parse_hex_u32(" 0x2a "), Some(0x2A));
+        assert_eq!(parse_hex_u32("0X0000002A"), Some(0x2A));
+        assert_eq!(parse_hex_u32("0000002a"), Some(0x2A));
+    }
+
+    /// 空串、只有前缀、非法字符与 u32 溢出都必须返回 `None`。
+    #[test]
+    fn parse_hex_u32_rejects_blank_bad_and_overflow() {
+        for raw in ["", "   ", "0x", "0X", "0x0x2A", "12g", "100000000"] {
+            assert_eq!(parse_hex_u32(raw), None, "`{raw}` 不应被解析成 u32");
+        }
+    }
+
+    /// 可选字符串参数只接受 JSON 字符串，缺省与类型不符都视为不过滤。
+    #[test]
+    fn param_opt_str_accepts_only_json_strings() {
+        let params = json!({ "text": "abc", "number": 7 });
+        assert_eq!(param_opt_str(&params, "text"), Some("abc"));
+        assert_eq!(param_opt_str(&params, "number"), None);
+        assert_eq!(param_opt_str(&params, "absent"), None);
+    }
+
+    /// 整数参数同时接受 JSON 数字与数字字符串，并拒绝负数、浮点与溢出。
+    #[test]
+    fn param_opt_u32_accepts_numbers_and_decimal_strings() {
+        let params = json!({
+            "number": 42,
+            "text": " 42 ",
+            "negative": -1,
+            "float": 1.5,
+            "overflow_number": 4_294_967_296_u64,
+            "overflow_text": "4294967296"
+        });
+
+        assert_eq!(param_opt_u32(&params, "number"), Some(42));
+        assert_eq!(param_opt_u32(&params, "text"), Some(42));
+        assert_eq!(param_opt_u32(&params, "negative"), None);
+        assert_eq!(param_opt_u32(&params, "float"), None);
+        assert_eq!(param_opt_u32(&params, "overflow_number"), None);
+        assert_eq!(param_opt_u32(&params, "overflow_text"), None);
+        assert_eq!(param_opt_u32(&params, "absent"), None);
+    }
+
+    /// agent 过滤值统一成八位大写，非法值带原始输入报参数错误。
+    #[test]
+    fn normalize_agent_filter_formats_eight_digits() {
+        assert!(normalize_agent_filter(None).unwrap().is_none());
+        assert_eq!(normalize_agent_filter(Some("2a")).unwrap().as_deref(), Some("0000002A"));
+
+        let error = normalize_agent_filter(Some("nope")).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("nope"));
+    }
+
+    /// request 过滤值使用无前导零的大写十六进制。
+    #[test]
+    fn normalize_request_filter_strips_leading_zeroes() {
+        assert!(normalize_request_filter(None).unwrap().is_none());
+        assert_eq!(normalize_request_filter(Some("0x0000002A")).unwrap().as_deref(), Some("2A"));
+        assert_eq!(normalize_request_filter(Some("00000000")).unwrap().as_deref(), Some("0"));
+
+        let error = normalize_request_filter(Some("xyz")).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("xyz"));
+    }
+
+    /// 必选子串过滤：没有过滤器就放行，有过滤器才要求命中。
+    #[test]
+    fn contains_filter_handles_absent_present_and_empty_needle() {
+        assert!(contains_filter("", None));
+        assert!(contains_filter("abc", Some("b")));
+        assert!(contains_filter("abc", Some("")));
+        assert!(!contains_filter("abc", Some("z")));
+    }
+
+    /// 可选项过滤：字段缺失与过滤器同时为空才放行，显式过滤器不算命中。
+    #[test]
+    fn optional_contains_filter_distinguishes_missing_field() {
+        assert!(optional_contains_filter(None, None));
+        assert!(optional_contains_filter(Some("abc"), None));
+        assert!(!optional_contains_filter(None, Some("")));
+        assert!(!optional_contains_filter(None, Some("a")));
+        assert!(optional_contains_filter(Some("abc"), Some("a")));
+        assert!(!optional_contains_filter(Some("abc"), Some("z")));
+    }
+
+    /// 摘要字段与旧 REST 形状一致：agent 八位、request 无前导零、空 operator 折成 null。
+    #[test]
+    fn summarize_matches_legacy_job_summary() {
+        let summary = summarize(&sample_queued_job(""));
+
+        assert_eq!(summary["agent_id"], json!("0000002A"));
+        assert_eq!(summary["command_id"], json!(15));
+        assert_eq!(summary["request_id"], json!("2A"));
+        assert_eq!(summary["task_id"], json!("0000002A"));
+        assert_eq!(summary["command_line"], json!("ls ."));
+        assert_eq!(summary["created_at"], json!("2026-11-15T00:00:00Z"));
+        assert_eq!(summary["operator"], Value::Null);
+        assert_eq!(summary["payload_size"], json!(4));
+
+        let named = summarize(&sample_queued_job("local"));
+        assert_eq!(named["operator"], json!("local"));
+    }
+}
