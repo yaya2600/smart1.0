@@ -464,7 +464,7 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 
 - P1 完成：`core/`（database / logging / listeners / payload_builder / agents / ai / screen）与 `edge/` 骨架已就位，裸 `cargo check` 通过。
 - P2 完成：`api/` `websocket/` `auth/` `rbac/` `service/` `webhook/` `plugins/` `mcp/` `metrics` `rate_limiter` `session_ws` `client/` `client-cli/` 已从 workspace 摘除，teamserver 移出 workspace。
-- P3 进行中：
+- P3 完成（3g 移交 P5）：
   - 已建 `smartlink-app`（`app/`）：`Core::boot` 装配数据库、监听器、屏幕 UDP、AI 运行时、健康监控、备份调度与日志。
   - 已建 `app/src/core/dispatch/`：agent / job / misc / loot / listener / transfer / payload / upload / credential 九个域，命令面与 `core/src/ai/tools/api.rs` 白名单对齐。
   - `credential.create` 已补齐：合成 agent（`0x524E5843`）+ `kind = "credential"` 的 loot 写入，单测覆盖参数校验、metadata 合并与内存库落库。
@@ -492,7 +492,9 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 
   - **3f 完成（本会话）**：`Cargo.toml` 瘦身，按真实消费方逐个核实后再删。删除 `futures-util`（全 crate 零引用，唯一用途是已退役的流式下载）、`tracing-appender` 与 `tracing-subscriber`（master 的日志栈已在 3a 交给 `Core::boot`，本 crate 只用 `tracing` facade）；`reqwest` 特性由 `["json","rustls-tls","stream"]` 收窄为 `["rustls-tls"]`（现有调用只有 `GET /api/v1/health` + `response.text()`，全 crate 无 `.json()` / `.bytes_stream()`）；`tokio` 特性由 `["fs","io-util","rt","macros","time","sync"]` 收窄为 `["rt","macros","sync"]`（只用到 `spawn_blocking`、`#[tokio::test]` 与 `broadcast` 错误类型）。保留 `sha2` / `rustls`（`tls.rs` 指纹固定，3g 留到 P4）、`keyring`（`api.rs` 凭据库）、`base64`（`loot.rs` / `payload_files.rs` / `local_fs.rs`）、`reqwest`（`build_client` / `probe_connection`）。`Cargo.lock` 仅从 master 依赖表移除三项，相关包本身仍被其它 crate 使用。质量门：`cargo fmt --all -- --check`、`cargo check -p master --lib`（零警告）、裸 `cargo check`、`cargo clippy -p master --all-targets`（master 零警告；common/core/edge 既有警告不计）、`cargo test -p master --lib -- --test-threads=1`（62 passed / 2 ignored）、`tsc --noEmit` 0 错误、`node --experimental-strip-types --test "src/lib/*.test.ts"`（262 passed）全绿。
 
-  - **下一步**：P3 的 3a–3f 全部完成，只剩 3g `tls.rs` 按计划留到 P4，P3 不碰。进 P4 前先按 §11.2 验收项 + `docs/test-plan.md` 手工计划复核；`probe_connection` 仍请求 `GET /api/v1/health`，单进程后该路径由谁提供属已知待观察项，随 P4 一并收口。
+  - **P4 完成（本会话）**：屏幕 / AI / KB 三条链路已在 P3 尾部落地，本阶段只做逐项验收与文档收口，未新增 Rust / TS 代码。屏幕：`commands/screen.rs` 的 `screen_frame` 直读 `core.screen.latest(id)`，返回 `[flags][Annex-B]`，无帧返回空数组（对应旧 204）；`screen_keyframe` 只登记 IDR 请求，不等待网络。AI：`commands/ai.rs` 的 `ai_run`（start/get/confirm/deny/resume/tool_calls/tool_call_resolve/status）、`ai_cancel`、`ai_pending` 全部直调 `state.ai`；文本增量由 `commands/ai/token_bridge.rs` 转成 `ai:token` 事件；工具面 `core/src/ai/tools/{api,exec,kill,knowledge,listener,transfer}.rs` 经 `CoreCommand` → `CoreDispatch` 直调 Core，零 HTTP。KB：`commands/knowledge.rs` 4 条命令直调 `AiRuntime`。质量门：`cargo fmt --all -- --check`、`cargo check -p master --lib`、裸 `cargo check`、`cargo test -p master --lib -- --test-threads=1`（62 passed / 2 ignored）、`node node_modules/typescript/bin/tsc --noEmit` 0 错误、`node --experimental-strip-types --test "src/lib/*.test.ts"`（262 passed）全绿。运行时验收（真机屏幕预览、AI 工具直调）按 `docs/test-plan.md` 手工项在 P7 E2E 复核。
+
+  - **下一步**：P4 代码面已收口；3g `tls.rs` 与 `api.rs` 绑定（`api.rs` 引用 `tls::{normalize_fingerprint, build_pinned_client_config, fetch_server_fingerprint}`），单独删 `tls.rs` 会断链路，按包整体移交 P5 连接面退役。P5 顺序见 §11.4。
 
 ### 11.2 P3 收口子项（master/src-tauri 重写，一个会话只做一个子项）
 
@@ -502,6 +504,22 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 - **3d `api.rs` 退役（已完成）**：3d-1 已完成（工具函数下移到 `fs_util.rs`）；3d-2 已删除无消费方的 SSE / 流式下载；3d-3a 已完成 agent 通道 REST → Tauri 直调；3d-3b 已完成 credential / payload / 导航计数直调；3d-3c 已完成构建脚本落盘统一（`save_bytes_to_dir` / `resolve_download_dir` 迁入 `fs_util.rs`、`save_build_script` 已删）并清掉前端无引用的分块上传段；3d-3d 已完成屏幕截图 loot 与流参数直调（新增 `commands/loot.rs`，`Screen.tsx` / `useScreenStream.ts` 去 REST）；3d-3e-1 已完成知识库直调（新增 `commands/knowledge.rs`，`knowledgeApi.ts` 去 REST）；3d-3e-2 已完成 health / profile 直调（新增 `commands/server.rs`，`useServerStatus.ts` / `About.tsx` 去 REST）；3d-3e-3 已完成通用 REST 代理退役（删除 `api_get` / `api_get_base64` / `api_request`，前端同步删除通用代理函数）；3d-4 已完成清 `api_download*`，`api.rs` 退役收口；3f 已完成 `Cargo.toml` 瘦身；单次 ≤300 非空行。
 - **3e `screen.rs` 直读**：`core.screen.latest()` → `tauri::ipc::Response`，无帧返回空 `Vec<u8>`。
 - **3f `Cargo.toml` 瘦身（已完成，见 §11.1）**：删 `futures-util` / `tracing-appender` / `tracing-subscriber`；`reqwest` 只留 `rustls-tls`，`tokio` 只留 `rt` / `macros` / `sync`；`sha2` / `rustls` / `keyring` / `base64` / `reqwest` 有真实消费方，保留。
-- **3g `tls.rs`**：留到 P4 再删，P3 不碰。
+- **3g `tls.rs`（移交 P5）**：与 `api.rs` 同包退役，单独删会断指纹固定与探测链路；P5 连接面收口时一起删。
 
 每完成一个子项：裸 `cargo check`（或 `-p smartlink-master`）+ 对应单测 → 提交 → push。
+
+### 11.3 P4 收口子项（屏幕 / AI / KB 验收）
+
+- **4a 屏幕拉取**：`commands/screen.rs`（127 非空行）提供 `screen_frame` / `screen_keyframe`；`screen_frame` 同步读 `FrameSink`，返回 `[1 字节 flags][Annex-B 负载]`，无帧返回空 `Vec<u8>`；`screen_keyframe` 只把 IDR 请求登记进待处理表。前端 `useScreenStream.ts` 按节拍拉 `screen_frame`，`screenStreamCommand.ts` 管停止与关键帧，`Screen.tsx` 走 WebCodecs 解码；单测 5 条（id 解析 4 + 线上帧布局 1）。
+- **4b AI 直调**：`commands/ai.rs`（182 非空行）+ `params.rs` + `token_bridge.rs`；`ai_run` 用顶层 `action` 分流 8 个动作，`ai_cancel` / `ai_pending` 独立命令；全部直调 `state.ai` 的 `AiRuntime`，文本增量经 `ai:token` 事件推送。工具面 `core/src/ai/tools/` 经 `CoreCommand` → `CoreDispatch` 直调，命令名先过白名单，无 REST。
+- **4c KB 收敛**：`commands/knowledge.rs`（112 非空行）提供 `knowledge_list` / `knowledge_distill` / `knowledge_save` / `knowledge_delete`，直调 `AiRuntime`；`knowledgeApi.ts` 去 REST；`Knowledge.tsx` 与蒸馏对话框只走命令与事件。
+- **4d 判据**：`cargo test -p master --lib -- --test-threads=1` 62 passed / 2 ignored；`tsc --noEmit` 0 错误；`node --test "src/lib/*.test.ts"` 262 passed。真机屏幕预览与 AI 工具直调的运行时手工项并入 `docs/test-plan.md`，随 P7 E2E 验收。
+
+### 11.4 P5 拆解（前端收敛与连接面退役）
+
+1. **5a 页面与导航**：删 `pages/Credentials.tsx`、`pages/Graph.tsx`、`pages/Settings.tsx`、`pages/About.tsx`；`App.tsx` 删 `/credentials`、`/graph`、`/settings`、`/about` 路由与对应 `ROUTE_BY_KEY` / `KEY_BY_ROUTE` 项；`Sidebar.tsx` 删「系统设置」入口。删除页面前先 `rg` 确认零引用。
+2. **5b 连接客户端**：删 `lib/connectionForm.ts` 与其测试；`apiClient.ts` 删连接段（load/apply/fetch/probe/fingerprint、`bootstrapConnection`、`AUTO_PINNED_FINGERPRINT_KEY`）；`App.tsx` 删连接 effect 与 `connection-changed` 监听。
+3. **5c Rust 连接层**：删 `master/src-tauri/src/api.rs` 与 `tls.rs`；`lib.rs` 删 `mod api;` / `pub mod tls;` 与 `get_connection` / `save_connection` / `probe_connection` / `fetch_server_fingerprint` 四条注册；`Cargo.toml` 删 `reqwest` / `sha2` / `rustls` / `keyring`（删前逐个 `rg` 核实仅被 api.rs / tls.rs 使用）。
+4. **5d 质量门**：`cargo fmt --all -- --check`、`cargo check -p master --lib`、裸 `cargo check`、`cargo clippy -p master --all-targets`、`cargo test -p master --lib -- --test-threads=1`、`node node_modules/typescript/bin/tsc --noEmit`、`node --experimental-strip-types --test "src/lib/*.test.ts"`；`rg` 确认 `probe_connection|fetch_server_fingerprint|get_connection|save_connection` 零残留。
+
+每完成一个子项：质量门全绿 → 提交 → push。
