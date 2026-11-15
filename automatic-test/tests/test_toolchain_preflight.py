@@ -40,7 +40,7 @@ class TestPayloadScenarioIds(unittest.TestCase):
 
     def test_scenario_with_payload_build_and_fetch_is_included(self):
         (self.scenarios_dir / "04_something.py").write_text(
-            "from lib.cli import payload_build_and_fetch\n", encoding="utf-8"
+            "# payload_build_and_fetch placeholder\n", encoding="utf-8"
         )
         result = _payload_scenario_ids(self.scenarios_dir)
         self.assertIn("04", result)
@@ -86,7 +86,7 @@ class TestCheckToolchain(unittest.TestCase):
 
     def _write_payload_scenario(self, sid: str) -> None:
         (self.scenarios_dir / f"{sid}_payload.py").write_text(
-            "from lib.cli import payload_build_and_fetch\n", encoding="utf-8"
+            "# payload_build_and_fetch placeholder\n", encoding="utf-8"
         )
 
     def _write_non_payload_scenario(self, sid: str) -> None:
@@ -158,7 +158,7 @@ class TestCheckOpensslPreflight(unittest.TestCase):
 
     def _write_payload_scenario(self, sid: str) -> None:
         self.scenarios_dir.joinpath(f"{sid}_payload.py").write_text(
-            "from lib.cli import payload_build_and_fetch\n", encoding="utf-8"
+            "# payload_build_and_fetch placeholder\n", encoding="utf-8"
         )
 
     def test_returns_true_when_openssl_probe_finds_it(self) -> None:

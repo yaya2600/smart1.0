@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-test.py — Red Cell C2 automated end-to-end test harness.
+test.py — SmartLink v2 automated end-to-end test harness.
 
-Uses red-cell-cli to drive the full teamserver → agent flow against real
-target machines (Linux and/or Windows).
+Python 保留黑盒可观测面：起停单二进制、等待 agent 回连、解析日志与端口、
+部署靶机载荷。命令面（执行 / 上传下载 / 屏幕取帧 / AI 工具直调）由 Rust
+集成测试覆盖，见 docs/refactor/PLAN-V2-COMPLETE.md §11.5 4.5。
 
 Usage:
     python3 test.py --scenario all
@@ -24,7 +25,6 @@ import importlib
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -40,12 +40,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from lib import ScenarioSkipped
-from lib.cli import CliConfig, CliError, status as cli_status
 from lib.config import (
     ConfigError,
     load_env,
     load_targets,
-    make_cli_config_from_parsed,
     parse_env_config,
     TimeoutsConfig,
     timeouts_to_env_dict,
@@ -53,7 +51,7 @@ from lib.config import (
 from lib.deploy import TargetConfig, WFP_RESTART_THRESHOLD, cleanup_windows_harness_work_dir, configure_deploy_timeouts, disable_wer, disable_windows_firewall, drain_werfault, reboot_windows_vm, sweep_leftover_agent_processes, wfp_preflight_cleanup
 from lib.teamserver_monitor import configure_teamserver_ssh_connect_timeout
 from lib.wait import configure_wait_defaults
-from lib.openssl_probe import find_openssl, run_openssl
+from lib.openssl_probe import find_openssl
 from lib.failure_diagnostics import (
     build_failure_diagnostic_report,
     create_run_dir,
@@ -470,7 +468,6 @@ def plan_background_track(
 
 @dataclass
 class RunContext:
-    cli: CliConfig
     linux: TargetConfig | None
     windows: TargetConfig | None
     windows2: TargetConfig | None
@@ -487,36 +484,6 @@ class RunContext:
     #: Mixed scenarios (no WINDOWS_REQUIRED) use this to skip Windows-agent passes only,
     #: preserving Linux-agent pass coverage.
     windows_degraded: bool = False
-
-
-_RATE_LIMIT_EXIT_CODE = 6
-_RATE_LIMIT_DEFAULT_WAIT_SECS = 60
-_RATE_LIMIT_MAX_WAITS = 3
-
-
-def _parse_retry_after(exc: CliError) -> int:
-    """Extract Retry-After seconds from a rate-limit CliError message."""
-    m = re.search(r"retry after Some\((\d+)\)", str(exc))
-    if m:
-        return int(m.group(1))
-    return _RATE_LIMIT_DEFAULT_WAIT_SECS
-
-
-def _wait_out_rate_limit(cli_cfg: CliConfig) -> None:
-    """If the server is rate-limiting us, sleep until the window resets."""
-    for attempt in range(_RATE_LIMIT_MAX_WAITS):
-        try:
-            cli_status(cli_cfg)
-            return
-        except CliError as exc:
-            if exc.exit_code != _RATE_LIMIT_EXIT_CODE:
-                return
-            wait = _parse_retry_after(exc)
-            print(
-                f"  [RATE LIMIT] waiting {wait}s before next scenario "
-                f"(attempt {attempt + 1}/{_RATE_LIMIT_MAX_WAITS})..."
-            )
-            time.sleep(wait)
 
 
 class _TeeTextIO:
@@ -780,69 +747,6 @@ def run_scenario(
         elapsed = time.monotonic() - start
         print(f"{label}  ~ SKIPPED ({elapsed:.1f}s): {exc}")
         return "skipped", None
-    except CliError as exc:
-        if exc.exit_code != _RATE_LIMIT_EXIT_CODE:
-            elapsed = time.monotonic() - start
-            print(f"{label}  ✗ FAILED ({elapsed:.1f}s): {exc}")
-            title = getattr(mod, "DESCRIPTION", path.stem)
-            text = build_failure_diagnostic_report(
-                ctx,
-                scenario_id,
-                title,
-                exc,
-                log_lines=100,
-                **_failure_diag_kwargs(ctx, capture),
-            )
-            print(text, end="")
-            report_path = write_scenario_failure_file(
-                run_dir, scenario_id, text
-            )
-            print(f"  Diagnostic report written to: {report_path}")
-            diag_path = _write_diag_bundle(ctx, run_dir, scenario_id, capture)
-            if diag_path:
-                print(f"  Diagnostic bundle written to: {diag_path}")
-            return "failed", report_path
-        wait = _parse_retry_after(exc)
-        elapsed = time.monotonic() - start
-        print(
-            f"{label}  [RATE LIMIT] hit during scenario ({elapsed:.1f}s), "
-            f"waiting {wait}s and retrying once..."
-        )
-        time.sleep(wait)
-        _wait_out_rate_limit(ctx.cli)
-        start = time.monotonic()
-        capture_retry = _ScenarioStreamCapture(prefix=label or None)
-        try:
-            with capture_retry:
-                mod.run(ctx)
-            elapsed = time.monotonic() - start
-            print(f"{label}  ✓ PASSED on retry ({elapsed:.1f}s)")
-            return "passed", None
-        except ScenarioSkipped as exc2:
-            elapsed = time.monotonic() - start
-            print(f"{label}  ~ SKIPPED on retry ({elapsed:.1f}s): {exc2}")
-            return "skipped", None
-        except Exception as exc2:
-            elapsed = time.monotonic() - start
-            print(f"{label}  ✗ FAILED on retry ({elapsed:.1f}s): {exc2}")
-            title = getattr(mod, "DESCRIPTION", path.stem)
-            text = build_failure_diagnostic_report(
-                ctx,
-                scenario_id,
-                title,
-                exc2,
-                log_lines=100,
-                **_failure_diag_kwargs(ctx, capture_retry),
-            )
-            print(text, end="")
-            report_path = write_scenario_failure_file(
-                run_dir, scenario_id, text
-            )
-            print(f"  Diagnostic report written to: {report_path}")
-            diag_path = _write_diag_bundle(ctx, run_dir, scenario_id, capture_retry)
-            if diag_path:
-                print(f"  Diagnostic bundle written to: {diag_path}")
-            return "failed", report_path
     except Exception as exc:
         elapsed = time.monotonic() - start
         print(f"{label}  ✗ FAILED ({elapsed:.1f}s): {exc}")
@@ -864,50 +768,6 @@ def run_scenario(
         if diag_path:
             print(f"  Diagnostic bundle written to: {diag_path}")
         return "failed", report_path
-
-
-# ── Cert fingerprint auto-derive ─────────────────────────────────────────────
-
-def _auto_derive_cert_fingerprint(cli_cfg: CliConfig) -> CliConfig:
-    """Return a copy of *cli_cfg* with cert_fingerprint set from the server.
-
-    When cert_fingerprint is not in env.toml, derive it via openssl so
-    self-signed teamserver certs work without hardcoding machine-specific
-    values.  Silently returns the original config if derivation fails (e.g.
-    server not running yet, no openssl reachable — lib.openssl_probe probes
-    PATH first and then the usual Windows install dirs).
-    """
-    from dataclasses import replace
-    from urllib.parse import urlparse
-
-    server = cli_cfg.server
-    parsed = urlparse(server)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or (443 if parsed.scheme in ("https", "wss") else 80)
-
-    try:
-        result = run_openssl(
-            ["s_client", "-connect", f"{host}:{port}"],
-            input=b"",
-            capture_output=True,
-            timeout=5,
-        )
-        fp_result = run_openssl(
-            ["x509", "-noout", "-fingerprint", "-sha256"],
-            input=result.stdout,
-            capture_output=True,
-            timeout=5,
-        )
-        fp_line = fp_result.stdout.decode().strip()
-        # Expected: "SHA256 Fingerprint=XX:XX:..."
-        if "=" in fp_line:
-            fp = fp_line.split("=", 1)[1].replace(":", "").lower()
-            if len(fp) == 64:
-                return replace(cli_cfg, cert_fingerprint=fp)
-    except Exception:
-        pass
-
-    return cli_cfg
 
 
 _RUN_LOCK_PATH = Path(__file__).parent / ".autotest.lock"
@@ -1072,35 +932,13 @@ def main():
         scp_transfer_secs=tmo.scp_transfer,
         default_remote_cmd_secs=tmo.command_output,
     )
-    configure_wait_defaults(
-        poll_interval_secs=tmo.poll_interval,
-        default_agent_checkin_secs=tmo.agent_checkin,
-    )
+    configure_wait_defaults(poll_interval_secs=tmo.poll_interval)
     configure_teamserver_ssh_connect_timeout(tmo.ssh_connect)
 
     base_timeouts = env.get("timeouts")
     if not isinstance(base_timeouts, dict):
         base_timeouts = {}
     env = {**env, "timeouts": {**base_timeouts, **timeouts_to_env_dict(tmo)}}
-
-    cli_cfg = make_cli_config_from_parsed(env_cfg, env)
-
-    # Auto-discover CLI binary in target/release/ when not already on PATH.
-    if not shutil.which(cli_cfg.binary):
-        repo_root = Path(__file__).resolve().parent.parent
-        candidate = repo_root / "target" / "release" / cli_cfg.binary
-        # Windows 的 cargo 产物带 .exe，Path.is_file() 不会自动补扩展名，
-        # 否则会误报 BINARY_NOT_FOUND 并把场景判为失败。
-        if not candidate.is_file() and os.name == "nt":
-            candidate = candidate.with_name(candidate.name + ".exe")
-        if candidate.is_file():
-            cli_cfg.binary = str(candidate)
-
-    # When no cert_fingerprint is configured, auto-derive it from the server's
-    # TLS certificate so self-signed certs work without hardcoding machine-
-    # specific values in env.toml.
-    if cli_cfg.cert_fingerprint is None:
-        cli_cfg = _auto_derive_cert_fingerprint(cli_cfg)
 
     # Apply --target filter before constructing TargetConfig objects so that
     # an intentionally-incomplete stanza for the disabled target does not
@@ -1113,7 +951,6 @@ def main():
     windows2_target = make_target(targets_raw["windows2"]) if (use_windows and "windows2" in targets_raw) else None
 
     ctx = RunContext(
-        cli=cli_cfg,
         linux=linux_target,
         windows=windows_target,
         windows2=windows2_target,
@@ -1139,7 +976,7 @@ def main():
                 sys.exit(1)
             selected.append((sid, all_scenarios[sid]))
 
-    print(f"\nRed Cell C2 — automated test harness")
+    print(f"\nSmartLink v2 — automated test harness")
     print(f"Server:   {env['server']['url']}")
     print(f"Linux:    {linux_target.host if linux_target else 'disabled'}")
     print(f"Windows:  {windows_target.host if windows_target else 'disabled'}")
@@ -1311,108 +1148,6 @@ def main():
                         " repeated measurements — continuing (not treated as critical)."
                     )
 
-    # Pre-flight: clean up leftover listeners from prior runs.  Listeners
-    # persisted in the teamserver's SQLite DB may still be bound to ports
-    # that new scenarios need, causing cascading "Address already in use"
-    # failures.  Stop and delete everything except the profile's default
-    # listener.
-    if not ctx.dry_run:
-        from lib.cli import CliError, listener_delete, listener_list, listener_stop
-        from lib.listeners import collect_env_listener_bind_ports, resolve_listener_row_status
-
-        print(f"\n{'─' * 60}")
-        print("  Listener cleanup (leftover from prior runs)")
-        print(f"{'─' * 60}")
-        autotest_bind_ports = collect_env_listener_bind_ports(env)
-        if autotest_bind_ports:
-            ports_txt = ", ".join(str(p) for p in sorted(autotest_bind_ports))
-            print(f"  (env.toml [listeners] ports: {ports_txt})")
-        try:
-            for round_idx in range(1, 4):
-                try:
-                    existing = listener_list(cli_cfg)
-                except CliError as exc:
-                    print(f"  ✗ listener list failed: {exc}")
-                    break
-                if not isinstance(existing, list):
-                    print(
-                        f"  ✗ listener list returned {type(existing).__name__!r}, expected a list"
-                    )
-                    break
-                to_clean = [lsnr for lsnr in existing if lsnr.get("name") != "default"]
-                if not to_clean:
-                    if round_idx == 1:
-                        print("  (no non-default listeners — OK)")
-                    break
-                print(
-                    f"  Pass {round_idx}/3: removing {len(to_clean)} non-default "
-                    "listener(s) (SQLite may restore Running listeners from prior runs)"
-                )
-                for lsnr in to_clean:
-                    name = lsnr.get("name", "")
-                    if not name:
-                        continue
-                    st = resolve_listener_row_status(lsnr)
-                    # Always stop before delete: stop is idempotent, and a missing/flat
-                    # `status` field would otherwise skip stop while the OS socket stays bound.
-                    try:
-                        listener_stop(cli_cfg, name)
-                    except CliError as exc:
-                        print(f"  ✗ listener_stop({name!r}) failed: {exc}")
-                    try:
-                        listener_delete(cli_cfg, name)
-                        detail = f" (list status={st!r})" if st else " (list status missing — still deleted)"
-                        print(f"  ✓ cleaned up: {name}{detail}")
-                    except CliError as exc:
-                        print(f"  ✗ listener_delete({name!r}) failed: {exc}")
-            # Final check so cascading port-in-use is visible in the log
-            try:
-                final = listener_list(cli_cfg)
-            except CliError as exc:
-                print(f"  ✗ final listener list failed: {exc}")
-            else:
-                if isinstance(final, list):
-                    leftover = [r for r in final if r.get("name") != "default"]
-                    if leftover:
-                        names = ", ".join(repr(x.get("name", "?")) for x in leftover)
-                        hint = ""
-                        if autotest_bind_ports:
-                            hint = (
-                                " If bind errors persist, stop the teamserver, remove its SQLite "
-                                "file for this profile, or clear listeners via the operator UI."
-                            )
-                        print(
-                            f"  ✗ non-default listener(s) still present after cleanup: {names}.{hint}"
-                        )
-        except Exception as exc:
-            print(f"  ✗ unexpected error during cleanup: {exc}")
-
-    # Pre-flight: prune stale agents from prior aborted runs.  Without this,
-    # sc12 and sc18 accumulated 400+ dead agents (red-cell-c2-r3csv), causing
-    # agent-list pagination noise and skewing scenario pass/fail detection.
-    if not ctx.dry_run:
-        from lib.cli import CliError, agent_prune
-
-        print(f"\n{'─' * 60}")
-        print("  Agent prune (stale/dead agents from prior runs)")
-        print(f"{'─' * 60}")
-        try:
-            result = agent_prune(cli_cfg, dead=True)
-            pruned = result.get("pruned", 0)
-            total_matched = result.get("total_matched", 0)
-            failed = result.get("failed", 0)
-            if total_matched == 0:
-                print("  (no dead agents — OK)")
-            else:
-                status = f"  ✓ pruned {pruned}/{total_matched} dead agent(s)"
-                if failed:
-                    status += f" ({failed} failed to deregister)"
-                print(status)
-        except CliError as exc:
-            print(f"  ✗ agent prune failed (non-fatal): {exc}")
-        except Exception as exc:
-            print(f"  ✗ unexpected error during agent prune (non-fatal): {exc}")
-
     if not ctx.dry_run:
         print(f"\n{'─' * 60}")
         print("  Windows work-dir cleanup (stale harness payloads)")
@@ -1447,14 +1182,6 @@ def main():
     automatic_test_root = Path(__file__).resolve().parent
     run_dir = create_run_dir(automatic_test_root)
     print(f"Run dir:  {run_dir}")
-
-    # 载荷缓存必须在本轮第一次构建之前 flush：场景内的 flush 点位于 Rust agent
-    # 构建前，若同场景先 Phantom 后 Specter，就会把 Phantom 刚编译好的产物删掉，
-    # 下一场景只能重新冷编译（实测每轮多花约 100 秒）。
-    if not ctx.dry_run:
-        from lib.cli import flush_payload_cache_once
-
-        flush_payload_cache_once(cli_cfg)
 
     _windows_required = {path: _scenario_windows_required(path) for _, path in selected}
 

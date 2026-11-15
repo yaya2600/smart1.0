@@ -9,8 +9,6 @@ import socket
 import time
 from typing import Callable, TypeVar
 
-from lib.cli import CliConfig, agent_list
-
 T = TypeVar("T")
 
 
@@ -24,19 +22,13 @@ class ScenarioFailed(Exception):
 
 # Set by :func:`configure_wait_defaults` from ``config/env.toml`` ``[timeouts]``.
 _POLL_INTERVAL_SECS = 2.0
-_DEFAULT_AGENT_CHECKIN_SECS = 60
 
 
-def configure_wait_defaults(
-    *,
-    poll_interval_secs: float,
-    default_agent_checkin_secs: float,
-) -> None:
-    """Apply harness poll / check-in defaults (call once from ``test.py`` main)."""
+def configure_wait_defaults(*, poll_interval_secs: float) -> None:
+    """Apply the harness poll interval (call once from ``test.py`` main)."""
 
-    global _POLL_INTERVAL_SECS, _DEFAULT_AGENT_CHECKIN_SECS
+    global _POLL_INTERVAL_SECS
     _POLL_INTERVAL_SECS = float(poll_interval_secs)
-    _DEFAULT_AGENT_CHECKIN_SECS = max(1, int(default_agent_checkin_secs))
 
 
 def wait_for_port(host: str, port: int, timeout: float = 10.0, interval: float = 0.2) -> None:
@@ -111,58 +103,3 @@ def poll(
 
 # Backwards-compatible name used in some docs / issue descriptions.
 poll_until = poll
-
-
-def wait_for_agent(
-    cfg: CliConfig,
-    timeout: int | None = None,
-    pre_existing_ids: set[str] | None = None,
-    periodic_interval: float | None = None,
-    periodic_callback: Callable[[], None] | None = None,
-) -> dict:
-    """Wait until a *new* agent appears in the agent list.
-
-    If *pre_existing_ids* is given, agents whose ``id`` is in that set are
-    ignored — this prevents ghost records left by earlier scenarios (e.g.
-    scenario 13's synthetic handshake) from being mistaken for a fresh
-    checkin.  Returns the first new agent's dict.
-    """
-    if timeout is None:
-        timeout = _DEFAULT_AGENT_CHECKIN_SECS
-    _skip: set[str] = pre_existing_ids or set()
-
-    def get_agents():
-        return agent_list(cfg)
-
-    agents = poll(
-        fn=get_agents,
-        predicate=lambda agents: any(a["id"] not in _skip for a in agents),
-        timeout=timeout,
-        description="agent checkin",
-        backoff=1.5,
-        max_interval=10.0,
-        jitter=0.2,
-        periodic_interval=periodic_interval,
-        periodic_callback=periodic_callback,
-    )
-    return next(a for a in agents if a["id"] not in _skip)
-
-
-def wait_for_agent_id(cfg: CliConfig, agent_id: str, timeout: int | None = None) -> dict:
-    """Wait until a specific agent ID appears in the agent list."""
-    if timeout is None:
-        timeout = _DEFAULT_AGENT_CHECKIN_SECS
-
-    def get_agents():
-        return agent_list(cfg)
-
-    agents = poll(
-        fn=get_agents,
-        predicate=lambda agents: any(a.get("id") == agent_id for a in agents),
-        timeout=timeout,
-        description=f"agent {agent_id} checkin",
-        backoff=1.5,
-        max_interval=10.0,
-        jitter=0.2,
-    )
-    return next(a for a in agents if a.get("id") == agent_id)

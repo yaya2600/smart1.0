@@ -1,9 +1,12 @@
 """
-Helpers for loading harness config into `red-cell-cli` wrapper objects.
+Helpers for loading the SmartLink v2 harness config.
 
 ``env.toml`` and ``targets.toml`` are validated at load time against the
 dataclass schemas below so typos and wrong types fail fast with a clear
 :class:`ConfigError` instead of mid-scenario :class:`KeyError` tracebacks.
+
+v2 没有外部 CLI：这里只产出纯数据（超时、目标机、Kerberos 段），
+不再构造 ``CliConfig`` 包装对象。
 """
 
 from __future__ import annotations
@@ -13,8 +16,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import tomllib
 from typing import Any, Iterable
-
-from .cli import CliConfig
 
 
 # ── Schema (stdlib dataclasses, no external deps) ───────────────────────────
@@ -842,37 +843,6 @@ def load_targets(path: Path) -> dict[str, Any]:
     return raw
 
 
-# ── CLI config ──────────────────────────────────────────────────────────────
-
-
-def _resolve_cli_server(env: dict[str, Any]) -> str:
-    server = env.get("server", {})
-    if isinstance(server, dict) and server.get("rest_url"):
-        return str(server["rest_url"])
-
-    raw = ""
-    if isinstance(server, dict):
-        raw = str(server.get("url", ""))
-    if raw.startswith("wss://"):
-        return "https://" + raw[len("wss://") :]
-    if raw.startswith("ws://"):
-        return "http://" + raw[len("ws://") :]
-    return raw
-
-
-def _resolve_api_key(env: dict[str, Any]) -> str:
-    operator = env.get("operator", {})
-    if not isinstance(operator, dict):
-        raise KeyError("config/env.toml: [operator] must be a table")
-    api_key = operator.get("api_key", "")
-    if api_key:
-        return str(api_key)
-    raise KeyError(
-        "config/env.toml is missing operator.api_key; "
-        "the autotest harness uses static REST API keys, not operator passwords"
-    )
-
-
 def timeouts_to_env_dict(t: TimeoutsConfig) -> dict[str, Any]:
     """Flatten :class:`TimeoutsConfig` into ``env.toml``-style keys for ``ctx.env['timeouts']``."""
 
@@ -898,24 +868,3 @@ def timeouts_to_env_dict(t: TimeoutsConfig) -> dict[str, Any]:
         out["working_hours_probe"] = t.working_hours_probe
     out["inter_scenario_drain_secs"] = t.inter_scenario_drain_secs
     return out
-
-
-def make_cli_config_from_parsed(cfg: EnvConfig, env: dict[str, Any]) -> CliConfig:
-    """Build :class:`CliConfig` from an already-parsed :class:`EnvConfig` (avoids double-parse)."""
-    t = cfg.timeouts
-    return CliConfig(
-        server=_resolve_cli_server(env),
-        token=_resolve_api_key(env),
-        timeout=int(t.command_output),
-        max_subprocess_secs=int(t.max_cli_subprocess_secs),
-        cert_fingerprint=cfg.server.cert_fingerprint,
-    )
-
-
-def make_cli_config(env: dict[str, Any]) -> CliConfig:
-    """Build the CLI wrapper config from env.toml.
-
-    Call :func:`validate_env_dict` on the dict first when loading from disk
-    (``load_env`` does this automatically).
-    """
-    return make_cli_config_from_parsed(parse_env_config(env), env)

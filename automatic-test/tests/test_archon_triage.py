@@ -7,11 +7,11 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from lib.cli import CliConfig
 
 
 class TestFormatArchonCheckinTimeoutDiagnostics(unittest.TestCase):
@@ -20,12 +20,7 @@ class TestFormatArchonCheckinTimeoutDiagnostics(unittest.TestCase):
 
         ctx = MagicMock()
         ctx.env = {"server": {"callback_host": "10.0.0.5"}}
-        ctx.cli = CliConfig(
-            server="https://10.0.0.5:40056",
-            token="t",
-            timeout=30,
-            max_subprocess_secs=60,
-        )
+        ctx.cli = None
         target = MagicMock()
         exc = TimeoutError("Timed out after 60s waiting for agent checkin")
 
@@ -111,12 +106,9 @@ class TestLogArchonEcdhPrelude(unittest.TestCase):
 
         ctx = MagicMock()
         ctx.env = {}
-        ctx.cli = CliConfig(
-            server="https://192.168.1.1:40056",
-            token="t",
-            timeout=30,
-            max_subprocess_secs=60,
-        )
+        # v2 没有 CLI 客户端；这里用最小对象提供 teamserver 主机名，
+        # 仅用于验证 prelude 的诊断输出，不引入已清退的 CliConfig。
+        ctx.cli = SimpleNamespace(server="https://192.168.1.1:40056")
         out: list[str] = []
 
         def _print(*args: object, **kwargs: object) -> None:
