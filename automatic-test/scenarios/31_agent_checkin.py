@@ -10,7 +10,9 @@ profile 的 listener → 拉起 Specter → 等 listener 上出现 ESTABLISHED �
 - 应用提前退出 / listener 或日志超时 / 90 秒内没有 ESTABLISHED /
   ts_agents 一直没有新增行 / Specter 提前退出 → 失败，并附两侧日志尾部
   与退出码；
-- ESTABLISHED 出现 **且** ts_agents 行数 ≥ 1 → 通过。
+- ESTABLISHED 出现 **且** ts_agents 行数 ≥ 1 → 通过；
+- 配了 [app] 资源上限时，CPU / RSS 峰值超限 → 失败（未配上限，或主机
+  不是回环又没给 SSH 凭据时只记录不判定）。
 
 为什么两个都要：ESTABLISHED 只证明 TCP 三握完成，listener 仍可能因为头
 布局或密钥不对，解包失败后回一个 fake 404，连接照样是 ESTABLISHED；只有
@@ -27,6 +29,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from lib import ScenarioSkipped
@@ -51,6 +54,12 @@ from lib.app_boot import (
     stop_process,
     wait_for_log_line,
     wait_for_port_or_exit,
+)
+from lib.app_resource_monitor import (
+    AppResourceMonitor,
+    assert_resource_limits,
+    format_samples_for_output,
+    load_app_monitor_settings,
 )
 from lib.wait import ScenarioFailed
 
@@ -191,8 +200,12 @@ def run(ctx) -> None:
     since = time.time()
     app_stdout = run_dir / _APP_STDOUT_NAME
     agent_stdout = run_dir / _AGENT_STDOUT_NAME
+    # 场景拉起的是本机 exe；配置里的 [app] / [teamserver] host 可能指向远端，
+    # 这里强制回环口径，保证监控线程按 PID 直接采本机进程。
+    settings = replace(load_app_monitor_settings(ctx.env), host="127.0.0.1")
     app_proc = None
     agent_proc = None
+    monitor = None
     try:
         _kill_stale_specter()
         with app_stdout.open("w", encoding="utf-8", newline="\n") as stdout_file:
@@ -202,6 +215,10 @@ def run(ctx) -> None:
                 cwd=run_dir,
                 stdout=stdout_file,
             )
+            # 采样线程随 exe 一起开跑，覆盖冷启动峰值。
+            monitor = AppResourceMonitor(settings, pid=app_proc.pid)
+            monitor.configure()
+            monitor.start()
             wait_for_port_or_exit(
                 app_proc, "127.0.0.1", listener_port, timeout=boot_timeout
             )
@@ -212,6 +229,7 @@ def run(ctx) -> None:
             since=since,
             timeout=boot_timeout + _LOG_GRACE_SECS,
         )
+        monitor.take_edge_sample("checkin_start")
 
         callback_url = build_callback_url("127.0.0.1", listener_port)
         command = build_specter_command(specter_exe, callback_url)
@@ -252,9 +270,22 @@ def run(ctx) -> None:
             timeout=max(deadline - time.monotonic(), _MIN_AGENT_ROW_TIMEOUT_SECS),
             counter=_count_rows,
         )
+        monitor.take_edge_sample("checkin_end")
+        if monitor.mode == "disabled":
+            resource_note = f"资源监控已关闭（{monitor.disable_reason}）"
+        else:
+            resource_note = f"资源 {format_samples_for_output(monitor.samples)}"
+            limit_errors = assert_resource_limits(
+                settings,
+                monitor.max_cpu,
+                monitor.max_rss_kb,
+                bool(monitor.samples),
+            )
+            if limit_errors:
+                raise ScenarioFailed("；".join(limit_errors))
         print(
             f"  listener {listener_port} 上 ESTABLISHED={established}，"
-            f"ts_agents 行数={agent_rows}"
+            f"ts_agents 行数={agent_rows}，{resource_note}"
         )
     except Exception as exc:
         raise ScenarioFailed(
@@ -268,6 +299,8 @@ def run(ctx) -> None:
             )
         ) from exc
     finally:
+        if monitor is not None:
+            monitor.stop()
         if agent_proc is not None:
             stop_process(agent_proc)
         if app_proc is not None:

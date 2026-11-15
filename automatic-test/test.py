@@ -48,7 +48,7 @@ from lib.config import (
     timeouts_to_env_dict,
 )
 from lib.deploy import TargetConfig, WFP_RESTART_THRESHOLD, cleanup_windows_harness_work_dir, configure_deploy_timeouts, disable_wer, disable_windows_firewall, drain_werfault, reboot_windows_vm, sweep_leftover_agent_processes, wfp_preflight_cleanup
-from lib.teamserver_monitor import configure_teamserver_ssh_connect_timeout
+from lib.app_resource_monitor import configure_ssh_connect_timeout
 from lib.wait import configure_wait_defaults
 from lib.openssl_probe import find_openssl
 from lib.failure_diagnostics import (
@@ -980,7 +980,7 @@ def main():
         default_remote_cmd_secs=tmo.command_output,
     )
     configure_wait_defaults(poll_interval_secs=tmo.poll_interval)
-    configure_teamserver_ssh_connect_timeout(tmo.ssh_connect)
+    configure_ssh_connect_timeout(tmo.ssh_connect)
 
     base_timeouts = env.get("timeouts")
     if not isinstance(base_timeouts, dict):

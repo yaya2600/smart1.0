@@ -192,6 +192,48 @@ class TestValidateEnvDict(unittest.TestCase):
         self.assertEqual(cfg.kerberos.expected_groups, ["Domain Users"])
 
 
+    def test_app_section_optional(self) -> None:
+        cfg = parse_env_config(_minimal_valid_env())
+        self.assertIsNone(cfg.app)
+
+    def test_app_section_parsed(self) -> None:
+        raw = _minimal_valid_env()
+        raw["app"] = {
+            "host": "127.0.0.1",
+            "image_name": "SmartLink.exe",
+            "ssh_user": "ops",
+            "ssh_port": 2222,
+            "ssh_key": "/home/ops/.ssh/id_ed25519",
+            "cpu_limit_pct": 70,
+            "rss_limit_mb": 4096,
+            "log_file": "/tmp/smartlink.log",
+        }
+        cfg = parse_env_config(raw)
+        assert cfg.app is not None
+        self.assertEqual(cfg.app.host, "127.0.0.1")
+        self.assertEqual(cfg.app.image_name, "SmartLink.exe")
+        self.assertEqual(cfg.app.ssh_user, "ops")
+        self.assertEqual(cfg.app.ssh_port, 2222)
+        self.assertEqual(cfg.app.ssh_key, "/home/ops/.ssh/id_ed25519")
+        self.assertEqual(cfg.app.cpu_limit_pct, 70.0)
+        self.assertEqual(cfg.app.rss_limit_mb, 4096.0)
+        self.assertEqual(cfg.app.log_file, "/tmp/smartlink.log")
+
+    def test_app_unknown_key(self) -> None:
+        raw = _minimal_valid_env()
+        raw["app"] = {"imagename": "SmartLink.exe"}
+        with self.assertRaises(ConfigError) as ctx:
+            validate_env_dict(raw)
+        self.assertIn("[app]", str(ctx.exception))
+        self.assertIn("imagename", str(ctx.exception))
+
+    def test_app_ssh_port_must_be_int(self) -> None:
+        raw = _minimal_valid_env()
+        raw["app"] = {"ssh_port": "22"}
+        with self.assertRaises(ConfigError) as ctx:
+            validate_env_dict(raw)
+        self.assertIn("[app].ssh_port", str(ctx.exception))
+
 class TestValidateTargetsDict(unittest.TestCase):
     def test_minimal_valid(self) -> None:
         validate_targets_dict(_minimal_valid_targets())

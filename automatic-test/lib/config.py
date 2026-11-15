@@ -129,6 +129,25 @@ class TeamserverSectionConfig:
 
 
 @dataclass
+class AppSectionConfig:
+    """可选 ``[app]`` 段：单 exe 的资源监控与可执行文件名覆盖。
+
+    全部字段可省略；缺省值由 :mod:`lib.app_resource_monitor` 的
+    ``load_app_monitor_settings`` 在读取时补齐。
+    """
+
+    host: str | None = None
+    #: 进程映像名；P7 更名时只改这里或 ``[app].image_name``。
+    image_name: str | None = None
+    ssh_user: str | None = None
+    ssh_port: int | None = None
+    ssh_key: str | None = None
+    cpu_limit_pct: float | None = None
+    rss_limit_mb: float | None = None
+    log_file: str | None = None
+
+
+@dataclass
 class ArchonSectionConfig:
     extensions: list[dict[str, Any]] = field(default_factory=list)
 
@@ -163,6 +182,8 @@ class EnvConfig:
     listeners: ListenersConfig
     agents: AgentsConfig
     teamserver: TeamserverSectionConfig | None = None
+    # 单 exe 资源监控段；[teamserver] 只作旧配置的兼容回退，[app] 优先。
+    app: AppSectionConfig | None = None
     archon: ArchonSectionConfig | None = None
     linux: LinuxEnvSectionConfig | None = None
     kerberos: KerberosSectionConfig | None = None
@@ -201,6 +222,7 @@ _ALLOWED_ENV_ROOT = frozenset({
     "listeners",
     "agents",
     "teamserver",
+    "app",
     "archon",
     "linux",
     "kerberos",
@@ -241,6 +263,16 @@ _ALLOWED_LISTENERS_KEYS = frozenset({
 _ALLOWED_AGENTS_KEYS = frozenset({"available"})
 _ALLOWED_TEAMSERVER_KEYS = frozenset({
     "host",
+    "ssh_user",
+    "ssh_port",
+    "ssh_key",
+    "cpu_limit_pct",
+    "rss_limit_mb",
+    "log_file",
+})
+_ALLOWED_APP_KEYS = frozenset({
+    "host",
+    "image_name",
     "ssh_user",
     "ssh_port",
     "ssh_key",
@@ -530,6 +562,39 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
         else:
             errors.append(f"[teamserver] must be a table or empty, got {type(ts).__name__}")
 
+    # [app] 是新口径（单 exe 资源监控）；[teamserver] 段仍原样解析，供旧配置回退。
+    app_obj: AppSectionConfig | None = None
+    if "app" in raw:
+        app_t = raw["app"]
+        if app_t is None or (isinstance(app_t, dict) and len(app_t) == 0):
+            app_obj = AppSectionConfig()
+        elif isinstance(app_t, dict):
+            _unknown_keys(app_t, _ALLOWED_APP_KEYS, "[app]", errors)
+            app_ssh_port_raw = app_t.get("ssh_port")
+            app_ssh_port = (
+                _require_int(app_ssh_port_raw, "[app].ssh_port", errors)
+                if app_ssh_port_raw is not None
+                else None
+            )
+            app_cpu_raw = app_t.get("cpu_limit_pct")
+            app_rss_raw = app_t.get("rss_limit_mb")
+            app_obj = AppSectionConfig(
+                host=_optional_str(app_t.get("host"), "[app].host", errors),
+                image_name=_optional_str(app_t.get("image_name"), "[app].image_name", errors),
+                ssh_user=_optional_str(app_t.get("ssh_user"), "[app].ssh_user", errors),
+                ssh_port=app_ssh_port,
+                ssh_key=_optional_str(app_t.get("ssh_key"), "[app].ssh_key", errors),
+                cpu_limit_pct=_require_positive_number(app_cpu_raw, "[app].cpu_limit_pct", errors)
+                if app_cpu_raw is not None
+                else None,
+                rss_limit_mb=_require_positive_number(app_rss_raw, "[app].rss_limit_mb", errors)
+                if app_rss_raw is not None and app_rss_raw != ""
+                else None,
+                log_file=_optional_str(app_t.get("log_file"), "[app].log_file", errors),
+            )
+        else:
+            errors.append(f"[app] must be a table or empty, got {type(app_t).__name__}")
+
     archon_obj: ArchonSectionConfig | None = None
     if "archon" in raw:
         ar = raw["archon"]
@@ -662,6 +727,7 @@ def parse_env_config(raw: dict[str, Any]) -> EnvConfig:
         ),
         agents=AgentsConfig(available=available_list),
         teamserver=teamserver_obj,
+        app=app_obj,
         archon=archon_obj,
         linux=linux_env_obj,
         kerberos=kerberos_obj,
