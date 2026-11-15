@@ -21,8 +21,8 @@ use tokio::time::{Instant, sleep};
 use tracing::{info, warn};
 
 use super::{
-    Core, DEFAULT_RING_FRAMES, EXEC_DEFAULT_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS,
-    EXEC_POLL_INTERVAL, LOCAL_ACTOR, MAX_RING_FRAMES,
+    Core, DEFAULT_RING_FRAMES, EXEC_POLL_INTERVAL, LOCAL_ACTOR, MAX_RING_FRAMES,
+    normalize_exec_timeout,
 };
 
 /// 写进 `demon_id` 的十六进制宽度。
@@ -308,9 +308,9 @@ pub(super) async fn exec(
         return Ok(json!({ "task_id": task_id, "queued_jobs": queued_jobs }));
     }
 
-    // 容错区间固定为 [默认, 上限]：0 或过大的值都不该让一次工具调用
-    // 瞬间超时或拖成十分钟。
-    let timeout_secs = timeout_secs.clamp(EXEC_DEFAULT_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS);
+    // 0 表示调用方没给超时，回落到默认 30 秒；显式值按 [1, 300] 秒夹紧，
+    // 既保证短命令不会被抬到 30 秒，也避免一次工具调用拖成十分钟。
+    let timeout_secs = normalize_exec_timeout(timeout_secs);
     // 应答行可能只带 request_id；`next_task_id` 恰好是 8 位十六进制，
     // 能无损还原成数值，解析不了就只按 task_id 匹配。
     let request_id = u32::from_str_radix(&task_id, 16).ok();

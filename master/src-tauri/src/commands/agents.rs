@@ -138,7 +138,7 @@ pub async fn agent_exec(
         command,
         command_id,
         wait: wait.unwrap_or(false),
-        // 0 交给 core 归一：它会 clamp 到 [30, 300] 秒。
+        // 0 表示未指定，core 回落到默认 30 秒；显式值按 [1, 300] 秒归一。
         timeout_secs: timeout_secs.unwrap_or(0),
     };
     dispatch.dispatch(command).await.map_err(to_command_error)

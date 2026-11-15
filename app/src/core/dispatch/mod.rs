@@ -40,6 +40,13 @@ const EXEC_DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// 任务应该改走「入队 + 轮询 task_status」。
 const EXEC_MAX_TIMEOUT_SECS: u64 = 300;
 
+/// `agent_exec` 允许的最短等待秒数。
+///
+/// 显式传入 1–29 秒时按用户意图执行，不再抬到默认值：`whoami`、心跳探测
+/// 这类短命令本来就该秒级返回，统一抬到 30 秒只会把一次工具调用拖长。
+/// 1 秒已覆盖一次完整的「入队 → 回连 → 取回」周期。
+const EXEC_MIN_TIMEOUT_SECS: u64 = 1;
+
 /// 分页命令未指定 limit 时的默认条数。
 const DEFAULT_PAGE_LIMIT: u32 = 50;
 
@@ -69,6 +76,18 @@ const DB_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// 单机单用户场景下所有审计字段统一使用的操作者标识。
 const LOCAL_ACTOR: &str = "local";
+
+/// 把调用方给的等待秒数归一成 `[EXEC_MIN_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS]`。
+///
+/// `0` 是「未指定」的哨兵值，回落到 `EXEC_DEFAULT_TIMEOUT_SECS`；其余显式值
+/// 按上下限夹紧。拆成纯函数是为了让边界用例不依赖 Tokio 与数据库。
+pub(crate) fn normalize_exec_timeout(requested: u64) -> u64 {
+    if requested == 0 {
+        EXEC_DEFAULT_TIMEOUT_SECS
+    } else {
+        requested.clamp(EXEC_MIN_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS)
+    }
+}
 
 impl CoreDispatch for Core {
     fn dispatch<'a>(
@@ -190,6 +209,7 @@ mod tests {
     fn dispatch_constants_match_documented_values() {
         assert_eq!(EXEC_POLL_INTERVAL, Duration::from_millis(500));
         assert_eq!(EXEC_DEFAULT_TIMEOUT_SECS, 30);
+        assert_eq!(EXEC_MIN_TIMEOUT_SECS, 1);
         assert_eq!(EXEC_MAX_TIMEOUT_SECS, 300);
         assert_eq!(DEFAULT_PAGE_LIMIT, 50);
         assert_eq!(MAX_PAGE_LIMIT, 200);
@@ -209,6 +229,7 @@ mod tests {
     #[test]
     fn dispatch_limits_keep_default_below_maximum() {
         let strict_pairs = [
+            ("agent_exec 下限与默认值", EXEC_MIN_TIMEOUT_SECS, EXEC_DEFAULT_TIMEOUT_SECS),
             ("agent_exec 超时", EXEC_DEFAULT_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS),
             ("分页条数", DEFAULT_PAGE_LIMIT as u64, MAX_PAGE_LIMIT as u64),
             ("封包环帧数", DEFAULT_RING_FRAMES as u64, MAX_RING_FRAMES as u64),
@@ -223,6 +244,27 @@ mod tests {
             log_default <= log_maximum,
             "日志行数：默认值 {log_default} 应不大于上限 {log_maximum}"
         );
+    }
+
+    /// `agent_exec` 超时归一：0 走默认值，显式值按 `[1, 300]` 秒夹紧。
+    ///
+    /// 这条用例覆盖的正是 P17 的语义：小于 30 的显式超时必须原样生效，
+    /// 不能被旧实现抬到默认值。
+    #[test]
+    fn normalize_exec_timeout_covers_boundaries() {
+        let cases = [
+            (0_u64, EXEC_DEFAULT_TIMEOUT_SECS, "0 表示未指定"),
+            (1, 1, "下限原样保留"),
+            (5, 5, "短命令秒级等待"),
+            (29, 29, "低于默认值但合法的显式值"),
+            (30, EXEC_DEFAULT_TIMEOUT_SECS, "等于默认值"),
+            (300, EXEC_MAX_TIMEOUT_SECS, "上限原样保留"),
+            (301, EXEC_MAX_TIMEOUT_SECS, "超过上限夹紧"),
+            (u64::MAX, EXEC_MAX_TIMEOUT_SECS, "极大值夹紧"),
+        ];
+        for (requested, expected, label) in cases {
+            assert_eq!(normalize_exec_timeout(requested), expected, "{label}: 输入 {requested}");
+        }
     }
 
     // 以下用例走 `Core::new_for_test()` 的内存装配，验证 `session()` 的
