@@ -16,7 +16,7 @@ import {
   listenerUpdate,
   withTimeout,
 } from "./commands";
-import type { ApiListenerSummary } from "./listenerTypes";
+import type { ApiListenerRuntimeConfig, ApiListenerSummary } from "./listenerTypes";
 
 /**
  * 行内写操作种类，用于按钮防连点与文案切换。
@@ -25,8 +25,9 @@ import type { ApiListenerSummary } from "./listenerTypes";
  * - stop：停止监听器
  * - delete：删除监听器（先自动停止，再删库）
  * - reload：热加载 HTTPS 证书
+ * - update：保存编辑后的配置（运行中的监听器由 Core 停止→替换→重启）
  */
-export type ListenerActionKind = "start" | "stop" | "delete" | "reload";
+export type ListenerActionKind = "start" | "stop" | "delete" | "reload" | "update";
 
 /** 新建监听器时可选的协议档位；HTTP 与 HTTPS 最终都映射到 Core 的 http。 */
 export type ListenerProtocolChoice = "https" | "http";
@@ -54,6 +55,15 @@ const DEFAULT_CALLBACK_HOST = "127.0.0.1";
 /** 主机轮询策略缺省值：与 Core 现有 default 监听器保持一致。 */
 const DEFAULT_HOST_ROTATION = "round-robin";
 
+/** 编辑回填时的监听地址缺省值：所有网卡。 */
+const DEFAULT_HOST_BIND = "0.0.0.0";
+
+/** 编辑回填时的 HTTPS 默认端口，单位：端口号。 */
+const DEFAULT_HTTPS_PORT = 443;
+
+/** 编辑回填时的 HTTP 默认端口，单位：端口号。 */
+const DEFAULT_HTTP_PORT = 8080;
+
 /** 错误响应中常见的稳定错误码。 */
 export interface ListenerErrorDetail {
   /** 机器可读错误码；无法解析时为 null */
@@ -71,28 +81,68 @@ function parseCallbackHosts(value: string): string[] {
   return hosts.length > 0 ? hosts : [DEFAULT_CALLBACK_HOST];
 }
 
-/** 把表单输入组装成 Core 的监听器配置体（协议外壳 + 内层 config）。 */
-export function buildListenerPayload(input: ListenerCreateInput): Record<string, unknown> {
+/**
+ * 把表单输入组装成 Core 的监听器配置体（协议外壳 + 内层 config）。
+ *
+ * `base` 只在编辑模式传入：先铺原配置保留表单未暴露的字段（URI 列表、附加响应头、
+ * 重定向器标记等），再用表单值覆盖可编辑项，避免一次保存把原配置抹成默认值。
+ */
+export function buildListenerPayload(
+  input: ListenerCreateInput,
+  base?: ApiListenerRuntimeConfig,
+): Record<string, unknown> {
   const name = input.name.trim();
   const protocol = input.protocol;
+  const port = Number(input.portBind);
 
   // HTTP 与 HTTPS 共用 Core 的 http 协议，secure 决定是否启用 TLS。
   return {
     protocol: "http",
     config: {
+      ...base,
       name,
       hosts: parseCallbackHosts(input.callbackHost),
       host_bind: input.hostBind.trim(),
-      host_rotation: DEFAULT_HOST_ROTATION,
-      port_bind: Number(input.portBind),
-      port_conn: Number(input.portBind),
-      behind_redirector: false,
-      headers: [],
-      uris: [],
+      // 轮询策略表单未暴露：编辑时沿用原值，新建时用 Core 默认值。
+      host_rotation: base?.host_rotation ?? DEFAULT_HOST_ROTATION,
+      port_bind: port,
+      port_conn: port,
+      behind_redirector: base?.behind_redirector ?? false,
+      headers: base?.headers ?? [],
+      uris: base?.uris ?? [],
       secure: protocol === "https",
-      legacy_mode: true,
-      suppress_opsec_warnings: false,
+      legacy_mode: base?.legacy_mode ?? true,
+      suppress_opsec_warnings: base?.suppress_opsec_warnings ?? false,
     },
+  };
+}
+
+/**
+ * 把 Core 的监听器摘要还原成表单初值，供编辑弹窗回填。
+ *
+ * 只取表单能编辑的字段；缺失字段回落到新建时的默认值，保证弹窗一定能渲染。
+ * 协议档位由 secure 反推，名称直接沿用原值（编辑时只读）。
+ */
+export function listenerToCreateInput(listener: ApiListenerSummary): ListenerCreateInput {
+  const config = listener.config?.config ?? {};
+  const hosts =
+    Array.isArray(config.hosts) && config.hosts.length > 0
+      ? config.hosts.join(",")
+      : DEFAULT_CALLBACK_HOST;
+  const protocol: ListenerProtocolChoice = config.secure === true ? "https" : "http";
+  const port =
+    typeof config.port_bind === "number"
+      ? String(config.port_bind)
+      : String(protocol === "https" ? DEFAULT_HTTPS_PORT : DEFAULT_HTTP_PORT);
+  return {
+    name: listener.name,
+    protocol,
+    hostBind:
+      typeof config.host_bind === "string" && config.host_bind.trim()
+        ? config.host_bind
+        : DEFAULT_HOST_BIND,
+    portBind: port,
+    callbackHost: hosts,
   };
 }
 

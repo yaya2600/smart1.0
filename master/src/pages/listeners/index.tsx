@@ -1,13 +1,13 @@
-// 监听管理页（v2）：列表 / 状态筛选 / 分页 / 新建 / 启动 / 停止 / 删除 / 证书热加载。
+// 监听管理页（v2）：列表 / 状态筛选 / 分页 / 新建 / 编辑 / 启动 / 停止 / 删除 / 证书热加载。
 //
 // 数据与写操作全部走 Tauri command（见 lib/commands.ts）：
 // - listener_list       → useListeners（首屏拉取 + 周期刷新）
 // - listener_create     → listenerActions.createListener
 // - listener_toggle     → listenerActions.startListener / stopListener
+// - listener_update     → listenerActions.updateListener（编辑弹窗保存）
 // - listener_delete     → listenerActions.deleteListener（运行中的由 Core 先停止）
 // - listener_reload_tls → listenerActions.reloadListenerTls（仅运行中的 HTTPS）
-// 编辑界面（listener_update）留到 P18b-2，按钮在 ListenerRow 里保持禁用。
-// 表格与空态拆到 ListenerTable.tsx，本文件只保留页面编排。
+// 五个写命令与一个读命令全部接线；表格与空态拆到 ListenerTable.tsx，本文件只保留页面编排。
 import { useEffect, useMemo, useState } from "react";
 import { DeleteListenerDialog } from "../../components/DeleteListenerDialog";
 import { IconRadar } from "../../components/icons";
@@ -16,12 +16,15 @@ import { Pager } from "../../components/Pager";
 import { TlsCertDialog } from "../../components/TlsCertDialog";
 import { useToast } from "../../components/ui/toast";
 import {
+  buildListenerPayload,
   createListener,
   deleteListener,
   listenerErrorMessage,
+  listenerToCreateInput,
   reloadListenerTls,
   startListener,
   stopListener,
+  updateListener,
   type ListenerActionKind,
   type ListenerCreateInput,
 } from "../../lib/listenerActions";
@@ -69,6 +72,10 @@ export function Listeners() {
   const [deleting, setDeleting] = useState(false);
   // 证书提交进行中：禁用弹窗提交与关闭
   const [reloading, setReloading] = useState(false);
+  // 编辑弹窗的目标监听器；null 表示弹窗关闭
+  const [editTarget, setEditTarget] = useState<ApiListenerSummary | null>(null);
+  // 编辑保存进行中：禁用弹窗提交与关闭
+  const [editing, setEditing] = useState(false);
 
   // 页签计数：运行中与未运行互斥，全部为两者之和
   const counts = useMemo(() => {
@@ -160,6 +167,11 @@ export function Listeners() {
     setTlsTarget(listener);
   };
 
+  /** 打开编辑弹窗：初始值由当前摘要反填，名称在弹窗里只读。 */
+  const openEdit = (listener: ApiListenerSummary) => {
+    setEditTarget(listener);
+  };
+
   /** 确认删除：Core 会先停止运行中的监听器，再做永久删除。 */
   const handleDelete = async () => {
     const target = deleteTarget;
@@ -196,6 +208,29 @@ export function Listeners() {
       toast(listenerErrorMessage(err), "error");
     } finally {
       setReloading(false);
+      markPending(target.name, undefined);
+    }
+  };
+
+  /** 保存编辑：用原配置铺底，只覆盖表单暴露的字段；运行中的监听器由 Core 停→换→启。 */
+  const handleUpdate = async (input: ListenerCreateInput) => {
+    const target = editTarget;
+    if (!target || editing) return;
+    setEditing(true);
+    markPending(target.name, "update");
+    try {
+      const updated = await updateListener(
+        target.name,
+        buildListenerPayload(input, target.config?.config),
+      );
+      upsertListener(updated);
+      toast(`监听器 ${target.name} 配置已保存`, "success");
+      setEditTarget(null);
+      void refresh();
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      setEditing(false);
       markPending(target.name, undefined);
     }
   };
@@ -249,6 +284,7 @@ export function Listeners() {
         pendingActions={pendingActions}
         onStart={(name) => void handleStart(name)}
         onStop={(name) => void handleStop(name)}
+        onEdit={openEdit}
         onDelete={openDelete}
         onReloadTls={openReloadTls}
         onRetry={() => void refresh()}
@@ -283,12 +319,24 @@ export function Listeners() {
         </div>
       </footer>
 
-      {/* 新建弹窗：v2 只保留创建入口 */}
+      {/* 新建弹窗：创建后处于未启动状态 */}
       {createOpen ? (
         <ListenerDialog
           submitting={creating}
           onClose={() => setCreateOpen(false)}
           onSubmit={(input) => void handleCreate(input)}
+        />
+      ) : null}
+
+      {/* 编辑弹窗：回填当前配置，保存时整体替换（运行中的由 Core 停→换→启） */}
+      {editTarget ? (
+        <ListenerDialog
+          key={editTarget.name}
+          mode="edit"
+          initial={listenerToCreateInput(editTarget)}
+          submitting={editing}
+          onClose={() => setEditTarget(null)}
+          onSubmit={(input) => void handleUpdate(input)}
         />
       ) : null}
 

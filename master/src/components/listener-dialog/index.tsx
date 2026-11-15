@@ -1,10 +1,10 @@
-// 新建监听器弹窗（v2 只保留 create 模式）。
+// 监听器配置弹窗：新建（mode="create"）与编辑（mode="edit"）共用同一套表单。
 //
 // 当前产品只保留 HTTP 一种监听器传输；HTTPS 与 HTTP 都提交 Core 的 http 配置，
 // 由 secure 字段决定是否启用 TLS。
 //
-// v2 的编辑模式尚未接线（P18b-2）：listener_update 命令已就绪，但弹窗还没有
-// mode=edit 与初始值回填，本轮只负责首次创建。
+// 编辑模式（P18b-2）由父级传入 initial 回填当前配置；名称只读，因为
+// listener_update 要求内层 config.name 与目标名一致，不允许隐式改名。
 import { useEffect, useState, type FormEvent } from "react";
 import { IconClose, IconRadar } from "../icons";
 import type { ListenerCreateInput, ListenerProtocolChoice } from "../../lib/listenerActions";
@@ -38,9 +38,16 @@ const DEFAULT_HOST_BIND = "0.0.0.0";
 /** 默认回连主机：本机回环，适合单机验证环境。 */
 const DEFAULT_CALLBACK_HOST = "127.0.0.1";
 
+/** 弹窗模式：create=新建，edit=编辑已有监听器（P18b-2）。 */
+export type ListenerDialogMode = "create" | "edit";
+
 /** 弹窗入参。 */
 export interface ListenerDialogProps {
-  /** 父级创建请求是否进行中；true 时禁用提交与关闭 */
+  /** 弹窗模式；缺省为 create */
+  mode?: ListenerDialogMode;
+  /** 编辑模式的初始值；create 模式忽略 */
+  initial?: ListenerCreateInput;
+  /** 父级创建 / 保存请求是否进行中；true 时禁用提交与关闭 */
   submitting: boolean;
   /** 关闭弹窗 */
   onClose: () => void;
@@ -48,18 +55,26 @@ export interface ListenerDialogProps {
   onSubmit: (input: ListenerCreateInput) => void;
 }
 
-/** 新建监听器弹窗。父级只在打开时挂载，关闭即销毁并重置表单。 */
-export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialogProps) {
+/** 监听器配置弹窗。父级只在打开时挂载（编辑模式按目标名挂 key），关闭即销毁并重置表单。 */
+export function ListenerDialog({
+  mode = "create",
+  initial,
+  submitting,
+  onClose,
+  onSubmit,
+}: ListenerDialogProps) {
+  // 编辑模式：名称只读，标题与按钮文案切换
+  const isEdit = mode === "edit";
   // 名称
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initial?.name ?? "");
   // 当前协议档位；默认 HTTPS，与旧界面一致
-  const [protocol, setProtocol] = useState<ListenerProtocolChoice>("https");
+  const [protocol, setProtocol] = useState<ListenerProtocolChoice>(initial?.protocol ?? "https");
   // 本地绑定地址
-  const [hostBind, setHostBind] = useState(DEFAULT_HOST_BIND);
+  const [hostBind, setHostBind] = useState(initial?.hostBind ?? DEFAULT_HOST_BIND);
   // 本地绑定端口
-  const [portBind, setPortBind] = useState(DEFAULT_PORTS.https);
+  const [portBind, setPortBind] = useState(initial?.portBind ?? DEFAULT_PORTS.https);
   // 回连主机
-  const [callbackHost, setCallbackHost] = useState(DEFAULT_CALLBACK_HOST);
+  const [callbackHost, setCallbackHost] = useState(initial?.callbackHost ?? DEFAULT_CALLBACK_HOST);
   // 字段错误
   const [errors, setErrors] = useState<FieldErrors>({});
 
@@ -134,14 +149,18 @@ export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialog
               <IconRadar className="i-16" />
             </span>
             <div>
-              <h2 id="listenerDialogTitle">新建监听器</h2>
-              <p>创建后处于未启动状态，需在列表中手动启动。</p>
+              <h2 id="listenerDialogTitle">{isEdit ? "编辑监听器" : "新建监听器"}</h2>
+              <p>
+                {isEdit
+                  ? "保存后由 Core 整体替换配置；运行中的监听器会先停止再按新配置重启。"
+                  : "创建后处于未启动状态，需在列表中手动启动。"}
+              </p>
             </div>
           </div>
           <button
             type="button"
             className="icon-btn"
-            aria-label="关闭新建监听器"
+            aria-label={isEdit ? "关闭编辑监听器" : "关闭新建监听器"}
             onClick={onClose}
             disabled={submitting}
           >
@@ -154,9 +173,11 @@ export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialog
             id="listenerName"
             label="名称"
             required
-            autoFocus
+            autoFocus={!isEdit}
+            readOnly={isEdit}
             value={name}
             placeholder="例如：https-lab-03"
+            hint={isEdit ? "编辑时不能改名；需要换名请新建监听器再删除旧的。" : undefined}
             error={errors.name}
             onChange={(next) => {
               setName(next);
@@ -231,7 +252,13 @@ export function ListenerDialog({ submitting, onClose, onSubmit }: ListenerDialog
               取消
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting ? "创建中…" : "创建监听器"}
+              {submitting
+                ? isEdit
+                  ? "保存中…"
+                  : "创建中…"
+                : isEdit
+                  ? "保存配置"
+                  : "创建监听器"}
             </button>
           </div>
         </form>

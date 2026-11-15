@@ -3,9 +3,9 @@
 //
 // 行内写操作对应 Tauri command：
 // - 启动 / 停止 → listener_toggle
+// - 编辑        → listener_update（弹窗由页面层打开，保存时整体替换配置）
 // - 删除        → listener_delete（运行中的会先停止）
 // - 证书        → listener_reload_tls（只对运行中的 HTTPS 监听器开放）
-// 编辑仍待 listener_update 的界面接线（P18b-2），本轮保持禁用并用 title 说明。
 import {
   bindAddress,
   bindTransport,
@@ -35,20 +35,20 @@ export interface ListenerRowProps {
   onStart: (name: string) => void;
   /** 停止监听器 */
   onStop: (name: string) => void;
+  /** 打开编辑弹窗 */
+  onEdit: (listener: ApiListenerSummary) => void;
   /** 打开删除确认弹窗 */
   onDelete: (listener: ApiListenerSummary) => void;
   /** 打开证书热加载弹窗 */
   onReloadTls: (listener: ApiListenerSummary) => void;
 }
 
-/** 编辑按钮的提示：能力缺口写清楚，避免被当成点击失效。 */
-const EDIT_HINT = "当前版本暂不支持编辑监听器配置（待 P18b-2 接入 listener_update）";
-
 export function ListenerRow({
   listener,
   pending,
   onStart,
   onStop,
+  onEdit,
   onDelete,
   onReloadTls,
 }: ListenerRowProps) {
@@ -124,9 +124,14 @@ export function ListenerRow({
                 ? "启动中…"
                 : "启动"}
           </button>
-          {/* 编辑：界面接线留到 P18b-2，按钮保持禁用 */}
-          <button type="button" className="row-action" disabled title={EDIT_HINT}>
-            编辑
+          {/* 编辑：打开弹窗，保存时走 listener_update（运行中的由 Core 停→换→启） */}
+          <button
+            type="button"
+            className="row-action"
+            disabled={busy}
+            onClick={() => onEdit(listener)}
+          >
+            {pending === "update" ? "保存中…" : "编辑"}
           </button>
           {/* 证书：仅运行中的 HTTPS 监听器可热加载 */}
           <button
