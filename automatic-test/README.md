@@ -30,7 +30,6 @@ automatic-test/
     agent_checkin.py          # 等待 agent 回连
     app_boot.py               # 单 exe 启停与 profile 注入
     app_resource_monitor.py   # 单 exe CPU / RSS 采样
-    archon_triage.py          # Archon 失败诊断提示
     config.py                 # env.toml / targets.toml schema 校验
     deploy.py                 # SSH / SCP helpers（Linux + Windows）
     failure_diagnostics.py    # 失败时收集日志与端口快照
