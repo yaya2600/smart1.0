@@ -36,9 +36,9 @@ pub async fn build_init_ack(
 /// If an agent implementation incorrectly advances its counter by one block after receiving
 /// the reconnect ACK (mirroring the init-ACK handling), its next outbound message will be
 /// encrypted at `offset + 1` while the server will attempt to decrypt it at `offset`,
-/// causing a permanent session desync.  The end-to-end test
-/// `reconnect_then_subsequent_callback_remains_synchronised` in
-/// `teamserver/tests/mock_demon_agent_checkin.rs` exercises this contract explicitly.
+/// causing a permanent session desync. 该契约原由 teamserver 集成测试
+/// `reconnect_then_subsequent_callback_remains_synchronised` 显式覆盖；该测试已随 P6c
+/// 清退，后续应在 `core/tests/` 按 `CallbackParser` + `AgentRegistry` 重建同口径用例。
 pub async fn build_reconnect_ack(
     registry: &crate::AgentRegistry,
     agent_id: u32,

@@ -1,7 +1,10 @@
-//! Protocol compatibility: Specter `DEMON_INIT` with versioned listener `InitSecrets`.
+//! 协议兼容性测试：Specter 的 `DEMON_INIT` 与版本化 listener `InitSecrets` 对齐。
+//!
+//! 用例在 `smartlink-core` 的内存库上直接驱动 `DemonPacketParser`，验证版本化密钥
+//! 派生后写回 agent 记录的 AES key / IV 与 agent 侧推导结果逐字节一致。
 
-use red_cell::{AgentRegistry, Database, DemonPacketParser, ParsedDemonPacket};
 use red_cell_common::crypto::{derive_session_keys_for_version, generate_agent_crypto_material};
+use smartlink_core::{AgentRegistry, Database, DemonPacketParser, ParsedDemonPacket};
 use specter::protocol::{AgentMetadata, build_init_packet};
 
 fn sample_metadata() -> AgentMetadata {
@@ -55,7 +58,7 @@ async fn versioned_demon_init_parses_and_derives_matching_session_keys() {
     let parsed = parser
         .parse(&packet, "10.0.0.1")
         .await
-        .expect("teamserver parser accepts versioned Specter init");
+        .expect("core parser accepts versioned Specter init");
 
     let ParsedDemonPacket::Init(init) = parsed else {
         panic!("expected Init, got {parsed:?}");

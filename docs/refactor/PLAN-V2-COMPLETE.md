@@ -52,7 +52,7 @@
 | 项 | v1.3 写法 | v1.4 定为 |
 |---|---|---|
 | 删除量 / 净减 / 工期 | 16.3 万 / 15.6 万 / 16–21 d | **18.4 万 / 17.2 万 / 17–22 d** |
-| `teamserver/tests` | 33,059 → 8,000 | **33,059 → ≈26,300**（只删已砍功能的用例，C2 回归网全留） |
+| `teamserver/tests` | 33,059 → 8,000 | **33,059 → 0**（P6c 判废整树；可搬迁部分已落 `core/tests/`） |
 | FEC | 固定 M=2 | **K=8, M=1..4**（按丢包自适应，编码路径仍是同一份） |
 | `database/` 删除量 | 1,230 | **1,330** |
 | `common` operator 面 | 整删 2,601 | **裁 ≈1,800 并改名 `domain/events.rs`**（保留 `Message`/`MessageHead`/`EventCode`/`AgentTaskInfo`/`ListenerInfo`/`CompilerDiagnostic`/`BuildPayloadRequestInfo`） |
@@ -214,6 +214,7 @@
 | D121 | **`.config/nextest.toml` + `master/src-tauri/examples/e2e_probe.rs` + `master/src/data` 删** | 统一测试口径，去掉第三套测试配置 |
 | D122 | **master `Credentials` 整组 13 文件 + `Graph` 整组 6 文件删** | 单用户无凭证库/图谱视图；只改 `App.tsx` 路由 / `Sidebar.tsx` / `navCounts.ts` / `icons.tsx` |
 | D123 | **`operator-security` / `win11-ssh-setup` / `ubuntu-test-setup` / `AI-OPERATOR-PLAN` 出库** | `operator-security` 的审计/限流结论随 RBAC 一起废弃；后两篇的 SSH + Xvfb 步骤并入 `docs/setup.md` §6；`AI-OPERATOR-PLAN` 原文留在 git 历史 |
+| D124 | ✅ **已完成**：`teamserver/tests` 整树清退（58 文件 / 23,881 非空行，P6c） | 13 文件已落 `core/tests/`（commit `fbe9338`）；其余因 v2 无 operator WS / REST / 外部监听通道判废。两个 Rust agent 的 dev-dependency 同时断开 `red-cell` |
 
 ---
 
@@ -303,7 +304,7 @@ pub struct Core {
 
 | 树 | 现有 | 处置 | 存活 |
 |---|---:|---|---:|
-| `teamserver/tests` | 33,059 | 删 15 文件 / 5,464（D69 ✅） | 23,881 |
+| `teamserver/tests` | 33,059 | 删 15 文件 / 5,464（D69 ✅）；P6c 整树清退（D124 ✅） | 0 |
 | `client/` | 25,484 | 整树删 | 0 |
 | `client-cli/` | 19,891 | 整树删 | 0 |
 | `common/src` | 22,534 | 删 operator/input/config/ws_hmac ≈4,470 | ≈18,060 |
@@ -506,7 +507,8 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
   - **P6b-3 完成（本会话）**：`app/src/core/dispatch/payload.rs` 484→596 非空行，新增 13 条纯函数单测，覆盖 `cli_format_to_havoc` 三个短名映射与大小写 / 带空白 / 未知后缀回显、`normalize_agent_type` 大小写不敏感与未知值小写回显、`sanitize_filename` 白名单保留、路径分隔符 / 引号 / 冒号 / 分号 / 控制字符替换、首尾空白裁剪、128 字符截断、纯点文件名清空与非 ASCII 落成下划线、`to_u64` / `usize_to_u64` / `i64_from_u64` 越界饱和、`param_str` 只收字符串且点名缺键、`param_opt_str` 忽略缺失 / null / 数字、`capabilities` 平台标识。质量门：`cargo test -p smartlink-app --lib -- --test-threads=1` 59 passed（P6b-2 的 46 + 新 13），`cargo fmt --all -- --check`、裸 `cargo check`、`cargo clippy -p smartlink-app --all-targets`（app 零警告）全绿。
   - **P6b-4 完成（本会话）**：`app/src/core/dispatch/` 四个文件补齐纯函数与常量测试，新增 26 条用例（59 → 85 passed）。`listeners.rs` 467 非空行：抽出 `normalize_name` 供 `param_name` 与 `control` 共用（空名统一报 `INVALID_ARGS`），新增 `parse_mark` 收敛 start/online/stop/offline 四个别名并让未知值回显原文，错误码改用 `LISTENER_ERROR_CODE` / `SERIALIZE_FAILED_CODE` / `NOT_SUPPORTED_CODE` 常量；11 条测试覆盖名字归一化、mark 全别名、未知 mark、manager 错误拼装、`config_from_params` 丢弃顶层 name 与非法配置、已下线 access 命令、回包序列化失败上下文、常量口径。`uploads.rs` 386 非空行：9 条测试覆盖 `param_str` 只收字符串、`param_u64` 拒绝负数/浮点/字符串/布尔、`param_opt_str` 静默降级、`agent_id_param` 的十六进制与前缀/空白解析及非法值回显、`UploadSessionError` 十个变体的错误码与阈值文案（含 IO 单独成码）。`misc.rs` 192 非空行：把 `lines` 解析内联块抽成 `parse_log_lines`，4 条测试覆盖缺省/null 默认值、0 抬到 1、超限夹紧、负数/浮点/字符串/布尔/数组拒绝，以及 `SINGLE_USER_ACTIVE_OPERATORS` / `STATUS_OK` / `STATUS_DEGRADED` 旧契约。`mod.rs` 200 非空行：2 条测试钉死 12 个分派常量取值与默认值/上限序关系。质量门：`cargo test -p smartlink-app --lib -- --test-threads=1` 85 passed、`cargo fmt --all -- --check`、裸 `cargo check`、`cargo clippy -p smartlink-app --all-targets`（app 零警告）全绿。
   - **P6b-5 完成（本会话）**：给 `Core` 加测试装配入口并覆盖 `session()` 命中分支。`core/src/logging/config.rs`、`core/src/agent_liveness/monitor.rs`、`core/src/database/health.rs` 各加一个 `#[doc(hidden)]` + `#[must_use]` 的 `idle_for_test()`：分别是空 `WorkerGuard`、`shutdown: None` + 永久 pending 任务、pending 句柄 + 空健康状态，单测期间不落盘、不扫 agent 表、不探库；`app/src/core/mod.rs` 新增 `#[cfg(test)] impl Core::new_for_test()`，内部按 boot 的生产顺序装配：最小 HCL profile（`profiles/test.yaotl`，`127.0.0.1:50000` + `Demon {}`）→ `Database::connect_in_memory()` → `AgentRegistry::load_with_max_registered_agents(..)` → `EventBus` / `SocketRelayManager` → 只构造不启动的 `ListenerManager` → `FrameSink::global()` / `AiRuntime::disabled()` / `PayloadBuilderService::unavailable(..)`，最后挂三个空转监控与空日志守卫。`app/src/core/dispatch/mod.rs` 新增 5 条 `#[tokio::test]`：`session_status_reports_empty_runtime`（空运行时的 agent / listener 计数、`database=ok`、空 `subsystem_errors`）、`session_profile_echoes_minimal_fixture`（路径 / host / port / 空 http listener / demon 五键）、`session_server_logs_handles_empty_ring_and_bad_lines`（空环 + `lines:-1` 报 `INVALID_ARGS` 且点名 `lines`）、`session_paged_lists_return_empty_envelope`（`job.list` / `loot.list` 的空信封与默认分页）、`session_unknown_command_reports_not_implemented`（未知命令回 `NOT_IMPLEMENTED` 并回显命令名）。质量门：`cargo test -p smartlink-app --lib -- --test-threads=1` 85 → 90 passed，`cargo fmt --all -- --check`、裸 `cargo check`、`cargo clippy -p smartlink-app --all-targets`（app 零警告）全绿；`cargo clippy -p smartlink-core --all-targets` 零 error，新构造器未引新告警（`database/health.rs:272-274` 三条 `assertions_on_constants` 属既有测试告警）。
-  - **下一步**：P6c：`teamserver/tests/` 45 个失效文件搬迁/处置。
+  - **P6c 完成（本会话）**：`teamserver/tests/` 整树清退（58 文件 = 40 入口 + 18 辅助，23,881 非空行）。判据：`teamserver` 已在 P2 移出 workspace，测试既不编译也不运行，且 v2 无 operator WS / REST 面；全链路用例所依赖的通道已不存在。可搬部分已于 commit `fbe9338` 落到 `core/tests/`（`callback_framing` / `wire_replay` / `ecdh_conformance` / `ctr_offset_persistence` / `ecdh_transport_reload` / `database*` / `fixture_builder_validation` + `common/mod.rs`）。同时断开两个 Rust agent 对 teamserver 的 dev-dependency：`agent/{specter,phantom}/Cargo.toml` 删 `red-cell` / `axum` / `futures-util` / `serde_json` / `tokio-tungstenite`，删 `tests/init_callback_flow.rs`（operator WS 全链路），`tests/versioned_init_secret.rs` 改挂 `smartlink_core`。质量门：`cargo test -p specter --no-run` 通过；`cargo test -p specter -- --test-threads=1` 7 e2e + 1 versioned + 1 doctest 全绿；`cargo metadata --no-deps` 已无 `red-cell`；phantom 因 `x11-dl` 仅 Linux 可编译，Windows 只做 `cargo metadata` 静态核对，实跑随 Linux 验收。
+  - **下一步**：P6d：`automatic-test/` 审计（清 REST / 多端口 / 旁路进程假设，入口收敛到单 `SmartLink.exe` + agent 回连口）。
 
 ### 11.2 P3 收口子项（master/src-tauri 重写，一个会话只做一个子项）
 
@@ -548,11 +550,15 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 | `app` | 18 | 20 | **只有 `core/boot/tests.rs` 的纯函数测试；`core/dispatch/` 十个域零测试** |
 | `master/src-tauri` | 50 | 19 | 薄壳命令层 |
 
-`teamserver/tests/` 45 个集成测试文件仍在磁盘上（`output_dispatch_command.rs` 52 KB、`socks5_relay.rs` 51 KB、`token_dispatch.rs` 47 KB 等），但 `teamserver` 已在 P2 移出 workspace，**既不编译也不运行**，必须先分类再决定搬或废。
+`teamserver/tests/` 实测 **58 个文件 = 40 个顶层入口 + 18 个辅助文件**（`common/mod.rs` 27,197 B、`listener_helpers/`、`assembly_dispatch/`×4、`mock_demon_agent_checkin/`×6、`e2e_operator_agent_session/`×2、`output_dispatch/`×4），合计 23,881 非空行。`teamserver` 已在 P2 移出 workspace，**既不编译也不运行**；P6c 已按 `use` 实测分类后整树清退（见 §11.1）。
 
 1. **P6a 文档对齐（本项）**：§8 集成行从 `-p teamserver` 改为 `-p <crate>`；新增本节，把 P6 拆成可独立收口的五个子项。
 2. **P6b dispatch 层测试（优先，缺口最大）**：`app/src/core/dispatch/` 十个域（`agents` `credentials` `jobs` `listeners` `loot` `misc` `mod` `payload` `transfer` `uploads`）零测试。顺序：先纯函数（`param_opt_str` / `param_opt_u32` / `parse_hex_u32` / listener `toggle` 映射 / payload 参数折叠 → `misc` 的 `NOT_IMPLEMENTED` 兜底）→ 再用 `Database::connect_in_memory()`（`core/src/database/mod.rs:106`）造可测 `Core`，补 `session()` 各域命中分支。**不得**往已瘦身的 `master/src-tauri/src/lib.rs` 加内容。
-3. **P6c 集成测试搬迁**：逐个读 `teamserver/tests/*.rs` 的 `use` 语句，只搬仅依赖 `common` / `core` / `edge` 的（候选：`database_*.rs`、`ecdh_conformance.rs`、`malformed_demon_packets.rs`、`monotonic_ctr_checkin.rs`、`wire_replay.rs`、`c_agent_replay.rs`），落到对应 crate 的 `tests/`；依赖 `teamserver::*` 的直接判废，逐条记进本节结论。
+3. **P6c 集成测试搬迁（✅ 已完成）**：58 个文件按 `use` 实测分三组处理：
+   - **已搬迁（commit `fbe9338`，13 文件）**：`callback_framing` / `wire_replay` / `ecdh_conformance` / `ctr_offset_persistence` / `ecdh_transport_reload` / `database*`（5）/ `fixture_builder_validation` + `common/mod.rs` → `core/tests/`。
+   - **判废（直接 `use red_cell::*`，v2 无对应通道）**：`agent_deletion_cleanup` / `agent_liveness_timeout` / `havoc_compatibility` / `http_lifecycle*`（5）/ `http_listener_pipeline` / `load_and_chaos` / `malformed_demon_packets` / `monotonic_ctr_checkin` / `pivot_dispatch` / `red_cell_public_api` / `socks5_relay`。
+   - **判废（`mod common;` 拉 teamserver harness，或 operator WS + reqwest 全链路）**：`assembly_dispatch` / `mock_demon_agent_checkin` / `output_dispatch_basic` / `archon_magic_rejection` / `output_dispatch_command`（52 KB）/ `output_dispatch_config`（51 KB）/ `output_dispatch_harvest` / `token_dispatch`（47 KB）/ `process_dispatch`（45 KB）/ `filesystem_dispatch` / `screenshot_dispatch` / `net_dispatch` / `e2e_operator_agent_session` / `c_agent_replay`（依赖 `teamserver/build.rs` 注入的 `DEMON_C_HARNESS_BIN` 与 `tests/wire-corpus/`）。
+   - **留存价值记账**：上述 payload 构造函数（`command_error_win32_payload` / `command_error_token_payload` / `sleep_payload` / `TOKEN_*` 十个子命令常量 / `dir_payload` 的 `le_utf16` / `le_bytes` 布局）与 C harness 语料，后续可在 `core` 按 `CallbackParser` 单测重建。
 4. **P6d `automatic-test/` 审计**：`rg -n "40056|50000|red-cell-cli|pyo3|smb|dns"`，清掉 REST / 多端口 / 旁路进程假设，入口收敛到单 `SmartLink.exe` + agent 回连口；`test.py` / `lib/deploy.py` / `lib/config.py` / `screen_udp_acceptance.py` 逐个过。
 5. **P6e E2E 六项**：单 exe 启动 → agent checkin → 执行命令 → 上传 / 下载 → 屏幕 UDP → AI 工具直调。六项全过才允许进 P7。
 

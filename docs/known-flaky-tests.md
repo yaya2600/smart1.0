@@ -7,6 +7,10 @@ check here. If the test is listed, the flakiness is a known infrastructure issue
 This file covers *intermittent* failures. For *persistent* failures (always broken), see
 `docs/known-failures.md`.
 
+> **2026-11-15 注**：`teamserver/tests/` 已随 P6c 整树清退，`.cargo/nextest.toml` 已随 D121 删除。
+> 下文涉及 `teamserver/tests/*` 的条目仅作历史记录；当前测试一律用
+> `cargo test -p <crate> --test <name> -- --test-threads=1`（Windows 必须单线程）。
+
 ---
 
 ## How to check before diagnosing
@@ -19,7 +23,7 @@ grep -i "<test_name_keyword>" docs/known-flaky-tests.md
 If it does: re-run the test 2–3 times in isolation before concluding it is your fault.
 
 ```bash
-cargo nextest run -p red-cell --test <test_file> <test_name> --no-capture
+cargo test -p <crate> --test <test_file> <test_name> -- --test-threads=1 --nocapture
 ```
 
 If it passes in isolation but fails in the full suite, it is a resource-conflict flake —
@@ -45,9 +49,9 @@ sections with `test-threads = 1`).
 
 | nextest group | Tests covered | Reason |
 |---------------|--------------|--------|
-| `net_dispatch` | `teamserver/tests/net_dispatch*.rs` | Bind to listener ports |
+| `net_dispatch`（已清退） | `teamserver/tests/net_dispatch*.rs`（P6c 删除） | Bind to listener ports |
 | `output_dispatch` binary | `output_dispatch` binary tests | Bind to fixed ports |
-| `http_listener_pipeline` | `teamserver/tests/http_listener_pipeline.rs` | Axum listener on a fixed port |
+| `http_listener_pipeline`（已清退） | `teamserver/tests/http_listener_pipeline.rs`（P6c 删除） | Axum listener on a fixed port |
 
 ---
 
@@ -58,7 +62,7 @@ same process.
 
 ### `rapid_reconnect_callback_cycles`
 
-**File**: `teamserver/tests/` (rate-limiter tests)
+**File**: `teamserver/tests/`（已随 P6c 清退；条目仅作历史记录，rate limiter 已随 v2 删除）
 
 **Symptom**: Fails when the per-agent reconnect rate limiter from a previous test leaks into
 this test's window, causing it to be rate-limited before the expected reconnect cycle completes.
@@ -85,7 +89,7 @@ the timeout in the test — file an issue to replace the `sleep` with a proper p
 
 ### lld SIGBUS during linking
 
-**Tests**: `mock_demon_agent_checkin`, `load_and_chaos`
+**Tests**: `mock_demon_agent_checkin`, `load_and_chaos`（均已随 P6c 清退；条目仅作历史记录）
 
 **Symptom**: `rust-lld` crashes with SIGBUS during the link phase after a full workspace
 build has exhausted RAM. Non-deterministic — only occurs under memory pressure.

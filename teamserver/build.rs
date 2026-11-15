@@ -2,8 +2,8 @@
 /// reduced-cost Argon2 parameters instead of the OWASP-recommended ones.
 ///
 /// This makes `#[cfg(any(test, fast_argon2))]` work for both unit tests
-/// (which already have `cfg(test)`) and integration test binaries in
-/// `teamserver/tests/` (which compile the library without `cfg(test)`).
+/// (which already have `cfg(test)`) and integration test binaries under
+/// `tests/` (which compile the library without `cfg(test)`).
 ///
 /// Release builds (`cargo build --release`, `PROFILE=release`) are
 /// unaffected and always use the full m=65536,t=3,p=4 OWASP parameters.

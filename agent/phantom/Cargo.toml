@@ -42,15 +42,15 @@ x11-dl = "2"
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-axum = { version = "0.8.8", features = ["ws"] }
-scopeguard = "1"
-tokio = { version = "1", features = ["test-util"] }
-futures-util = "0.3"
+# 传输层单测需要自签证书（rcgen）与 TLS 服务端握手（tokio-rustls）。
 rcgen = "0.13"
 rustls = { version = "0.23", features = ["ring"] }
 tokio-rustls = "0.26"
-red-cell = { path = "../../teamserver", features = ["test-helpers"] }
-red-cell-common = { path = "../../common" }
-serde_json = "1.0"
+# persist 单测用作用域守卫保证环境变量回滚。
+scopeguard = "1"
+# filesystem / persist 单测需要临时目录。
 tempfile = "3"
-tokio-tungstenite = "0.26"
+tokio = { version = "1", features = ["test-util"] }
+# 集成测试在内存库上直接跑 core 的 DEMON_INIT 解析链路（版本化 InitSecrets）。
+smartlink-core = { path = "../../core" }
+red-cell-common = { path = "../../common" }

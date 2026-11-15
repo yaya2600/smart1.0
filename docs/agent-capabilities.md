@@ -80,8 +80,9 @@ teamserver:
 | CHECKIN (cmd 100) registration    | ✅    | ✅     | ✅      | ✅      |
 | GET_JOB (cmd 1) poll loop         | ✅    | ✅     | ✅      | ✅      |
 
-See `teamserver/src/protocol/` for the full specification and
-`teamserver/tests/` for integration tests that agents must pass.
+See `teamserver/src/protocol/` for the full specification（该树仅作 v1 参考，v2 协议实现在
+`common/src/demon/` 与 `core/src/demon/`）；agent 兼容性由 `agent/*/tests/` 与
+`core/tests/callback_framing.rs` / `core/tests/wire_replay.rs` 覆盖。
 
 ---
 

@@ -1,11 +1,11 @@
-//! Protocol compatibility: Phantom `DEMON_INIT` with versioned listener secrets.
+//! 协议兼容性测试：Phantom 的 `DEMON_INIT` 与版本化 listener 密钥对齐。
+//!
+//! 用例在 `smartlink-core` 的内存库上直接驱动 `DemonPacketParser`，验证版本化密钥
+//! 派生后写回 agent 记录的 AES key / IV 与 agent 侧推导结果逐字节一致。
 
 use phantom::protocol::{AgentMetadata, build_init_packet};
-use red_cell::AgentRegistry;
-use red_cell::Database;
-use red_cell::DemonPacketParser;
-use red_cell::ParsedDemonPacket;
 use red_cell_common::crypto::{derive_session_keys_for_version, generate_agent_crypto_material};
+use smartlink_core::{AgentRegistry, Database, DemonPacketParser, ParsedDemonPacket};
 
 fn sample_metadata() -> AgentMetadata {
     AgentMetadata {
@@ -58,7 +58,7 @@ async fn versioned_demon_init_parses_and_derives_matching_session_keys() {
     let parsed = parser
         .parse(&packet, "10.0.0.1")
         .await
-        .expect("teamserver parser accepts versioned Phantom init");
+        .expect("core parser accepts versioned Phantom init");
 
     let ParsedDemonPacket::Init(init) = parsed else {
         panic!("expected Init, got {parsed:?}");
