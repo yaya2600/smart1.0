@@ -7,10 +7,6 @@
 export interface NavCounts {
   /** 已构建载荷数；null 表示尚未成功获取 */
   payload: number | null;
-  /** 凭据总数；null 表示尚未成功获取 */
-  credential: number | null;
-  /** 会话图谱徽章：teamserver 记录的 agent 总数 */
-  graph: number;
   /** 本机脚本仓库条数 */
   scripts: number;
   /** AI 待审批 run 数；null 表示尚未成功获取，0 表示当前没有待审批 */
@@ -21,10 +17,6 @@ export interface NavCounts {
 export interface NavCountSeed {
   /** 载荷条数；null 表示该接口未成功 */
   payloads: number | null;
-  /** 凭据总数；null 表示该接口未成功 */
-  credentials: number | null;
-  /** 健康检查返回的 agent 总数 */
-  agentsTotal: number;
   /** 本机脚本条数 */
   scripts: number;
   /** AI 待审批 run 数；null 表示该接口未成功 */
@@ -43,8 +35,6 @@ export interface NavCountSeed {
 export function buildNavCounts(seed: NavCountSeed): NavCounts {
   return {
     payload: seed.payloads,
-    credential: seed.credentials,
-    graph: seed.agentsTotal,
     scripts: seed.scripts,
     aiPending: seed.aiPending,
   };

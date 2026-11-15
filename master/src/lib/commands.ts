@@ -79,12 +79,6 @@ export const CMD = {
   aiRun: "ai_run",
   /** 取消进行中的 AI 对话。 */
   aiCancel: "ai_cancel",
-  /** 凭证分页列表（名称 / 操作员过滤 + 分页）。 */
-  credentialList: "credential_list",
-  /** 单条凭证详情。 */
-  credentialShow: "credential_show",
-  /** 外部回灌一条凭证（工具链导入）。 */
-  credentialCreate: "credential_create",
   /** 查询一次构建任务的状态。 */
   payloadJob: "payload_job",
   /** 探测本机可构建的 agent 类型。 */
@@ -275,21 +269,6 @@ export function aiRun<T = unknown>(params: Record<string, unknown>): Promise<T> 
 /** 取消进行中的 AI 对话。 */
 export function aiCancel<T = unknown>(runId?: string): Promise<T> {
   return call<T>(CMD.aiCancel, runId === undefined ? undefined : { runId });
-}
-
-/** 凭证分页列表。空白过滤串由调用方先 trim，不落键。 */
-export function credentialList<T = unknown>(params?: Record<string, unknown>): Promise<T> {
-  return call<T>(CMD.credentialList, params);
-}
-
-/** 单条凭证详情。 */
-export function credentialShow<T = unknown>(id: number): Promise<T> {
-  return call<T>(CMD.credentialShow, { id });
-}
-
-/** 外部回灌一条凭证；可选字段缺省时不落键。 */
-export function credentialCreate<T = unknown>(params: Record<string, unknown>): Promise<T> {
-  return call<T>(CMD.credentialCreate, params);
 }
 
 /** 查询一次构建任务的状态。 */

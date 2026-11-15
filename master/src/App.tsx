@@ -14,12 +14,8 @@ import { Files } from "./pages/Files";
 import { Screen } from "./pages/Screen";
 import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
-import { Credentials } from "./pages/Credentials";
 import { AiChat } from "./pages/AiChat";
 import { Knowledge } from "./pages/Knowledge";
-import { Settings } from "./pages/Settings";
-import { About } from "./pages/About";
-import { Graph } from "./pages/Graph";
 import { Scripts } from "./pages/Scripts";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
@@ -42,18 +38,14 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 侧边导航路由键 → HashRouter 路径 的映射（8 个主导航 + 2 个底部项）。 */
+/** 侧边导航路由键 → HashRouter 路径 的映射（6 个主导航）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
   listener: "/listeners",
   payload: "/payloads",
-  credential: "/credentials",
-  graph: "/graph",
   aiChat: "/ai-chat",
   knowledge: "/knowledge",
   scripts: "/scripts",
-  settings: "/settings",
-  about: "/about",
 };
 
 /** HashRouter 路径 → 导航键 的反查表，用于侧栏高亮回填。 */
@@ -149,7 +141,6 @@ function AppShell() {
   const [filesAgentId, setFilesAgentId] = useState<string>("");
   // 屏幕监控页的目标 agent id：从抽屉「屏幕监控」带入；空串表示未指定
   const [screenAgentId, setScreenAgentId] = useState<string>("");
-  // 当前连接配置：设置页保存后由 setConnection 更新，侧栏与状态栏订阅同一份值
   const [connection, setConnection] = useState<ServerConnection>(loadConnection);
   // 全局提示：启动自检固定证书指纹后给用户一次可见反馈
   const toast = useToast();
@@ -161,7 +152,7 @@ function AppShell() {
     () => normalizeScreenUdpEndpoint(status.screenUdpPort, status.screenUdpHost),
     [status.screenUdpPort, status.screenUdpHost],
   );
-  // 侧栏徽章：载荷/凭据/审计来自真实接口，图谱来自健康检查，脚本来自本机
+  // 侧栏徽章：载荷与 AI 待审批来自进程内命令，脚本来自本机
   const navCounts = useNavCounts(status);
 
   // 启动时把连接配置同步给 Rust 侧。
@@ -340,25 +331,11 @@ function AppShell() {
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               <Route path="/payloads" element={<Payloads />} />
-              <Route path="/credentials" element={<Credentials />} />
-              <Route path="/graph" element={<Graph />} />
               {/* AI 对话：自然语言驱动 teamserver 自带 AI，危险动作在此确认 */}
               <Route path="/ai-chat" element={<AiChat />} />
               {/* 知识库：会话蒸馏候选经人工确认后入库的长期经验 */}
               <Route path="/knowledge" element={<Knowledge />} />
               <Route path="/scripts" element={<Scripts />} />
-              <Route
-                path="/settings"
-                element={
-                  <Settings
-                    connection={connection}
-                    status={status}
-                    onSaved={setConnection}
-                    onRefreshStatus={status.refresh}
-                  />
-                }
-              />
-              <Route path="/about" element={<About status={status} connection={connection} />} />
             </Routes>
           </div>
         </main>

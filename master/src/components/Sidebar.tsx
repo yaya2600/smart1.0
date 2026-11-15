@@ -1,4 +1,4 @@
-// 侧边导航：8 个主导航 + 底部设置/关于/收起 + 本机身份卡片。
+// 侧边导航：6 个主导航 + 底部收起导航 + 本机身份卡片。
 // 逐段对照 pic/index.html 原型 aside.sidebar（原型 body 第 49-106 行）复刻。
 // 数据来源：原「团队服务器 HTTPS / 主机 / 运行中」信息卡已按要求整块移除；
 // 徽章与运行时长取 useServerStatus 的真实探测结果，不再沿用原型里的演示计数。
@@ -6,13 +6,9 @@ import {
   IconChevrons,
   IconCode,
   IconDownload,
-  IconGraph,
   IconGrid,
   IconInbox,
-  IconInfo,
-  IconKey,
   IconRadar,
-  IconSliders,
   IconTerminal,
 } from "./icons";
 import { formatUptime } from "../lib/connectionInfo";
@@ -29,22 +25,14 @@ interface NavEntry {
   icon: typeof IconGrid;
 }
 
-/** 8 个主导航项：顺序即界面按钮顺序；徽章值在组件内按实时状态计算。 */
+/** 6 个主导航项：顺序即界面按钮顺序；徽章值在组件内按实时状态计算。 */
 const PRIMARY_NAV: NavEntry[] = [
   { key: "overview", label: "会话总览", icon: IconGrid },
   { key: "listener", label: "监听管理", icon: IconRadar },
   { key: "payload", label: "载荷生成", icon: IconDownload },
-  { key: "credential", label: "凭据管理", icon: IconKey },
-  { key: "graph", label: "会话图谱", icon: IconGraph },
   { key: "aiChat", label: "AI 对话", icon: IconTerminal },
   { key: "knowledge", label: "知识库", icon: IconInbox },
   { key: "scripts", label: "脚本仓库", icon: IconCode },
-];
-
-/** 底部导航项：系统设置 / 关于系统 + 收起导航开关。 */
-const BOTTOM_NAV: NavEntry[] = [
-  { key: "settings", label: "系统设置", icon: IconSliders },
-  { key: "about", label: "关于系统", icon: IconInfo },
 ];
 
 /**
@@ -55,7 +43,7 @@ const BOTTOM_NAV: NavEntry[] = [
  *
  * @param key 导航键
  * @param status teamserver 健康快照
- * @param counts 载荷/凭据/图谱/脚本的合并计数
+ * @param counts 载荷 / AI 待审批 / 脚本的合并计数
  */
 function navBadge(key: string, status: ServerStatus, counts: NavCounts): string | undefined {
   if (status.connected !== true) return undefined;
@@ -73,14 +61,7 @@ function navBadge(key: string, status: ServerStatus, counts: NavCounts): string 
       // 载荷生成徽章 = 已构建产物数（GET /api/v1/payloads 数组长度）
       value = counts.payload;
       break;
-    case "credential":
-      // 凭据管理徽章 = 凭据总数（分页接口的 total）
-      value = counts.credential;
-      break;
-    case "graph":
-      // 会话图谱徽章 = agent 总数，与健康检查同源，不额外请求
-      value = counts.graph;
-      break;
+
     case "scripts":
       // 脚本仓库徽章 = 本机 localStorage 中的脚本条数
       value = counts.scripts;
@@ -105,7 +86,7 @@ function navBadge(key: string, status: ServerStatus, counts: NavCounts): string 
  * @param onCloseMobile 关闭窄屏浮层
  * @param status teamserver 实时状态（徽章、运行状态、运行时长）
  * @param connection 当前连接配置（信息卡地址与协议）
- * @param navCounts 载荷/凭据/图谱/脚本的合并计数（来自真实 REST 与本机脚本库）
+ * @param navCounts 载荷 / AI 待审批 / 脚本的合并计数（来自进程内命令与本机脚本库）
  */
 export function Sidebar({
   activeKey,
@@ -165,9 +146,8 @@ export function Sidebar({
       {/* 主导航 */}
       <nav className="nav">{PRIMARY_NAV.map(renderItem)}</nav>
 
-      {/* 底部：设置/关于/收起 */}
+      {/* 底部：收起导航 */}
       <div className="sidebar-bottom">
-        {BOTTOM_NAV.map(renderItem)}
         <button
           className="nav-item nav-collapse"
           id="sidebarToggle"
