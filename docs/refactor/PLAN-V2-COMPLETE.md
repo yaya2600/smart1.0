@@ -623,7 +623,7 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 
 ### 11.4 第十轮手工验收偏差台账（2026-11-16）
 
-按 `docs/test-plan.md` 全量手工跑一轮（Windows 本机 + 靶机 `10.10.10.61`），112 条完成回填：**通过 78 / 失败 0**，其余 7 SKIP / 9 N/A / 3 PARTIAL / 15 BLOCKED。本节 P10–P20 沿用本轮验收顺序编号，不重排 §11.1 的 P1–P8 阶段编号。
+按 `docs/test-plan.md` 全量手工跑一轮（Windows 本机 + 靶机 `10.10.10.61`），113 条完成回填：**通过 79 / 失败 0**，其余 7 SKIP / 9 N/A / 3 PARTIAL / 15 BLOCKED。本节 P10–P20 沿用本轮验收顺序编号，不重排 §11.1 的 P1–P8 阶段编号。
 
 **审计砍除复核（D18 / D29 / D32 / D34）**：四项均已按计划执行——v2 运行库无 `audit` 表，`master` 无 Audit 页，`teamserver/src/audit/` 与 `webhook/` 已随 P2 出库。`docs/test-plan.md` §6.6–6.10 五条按 N/A 记账，不是漏测。
 
@@ -638,10 +638,10 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 | P14 | Specter 无文件日志，只写 stdout | `agent/specter/src/main.rs`；新增 `agent/specter/src/file_log.rs` | 已解决 | 已修（提交 `be4145a`）：自写 `SizeRotatingWriter`（不引 `tracing-appender`，因其只按时间滚动、无 50 MB 上限）——50 MB 滚动、`01..=20` FIFO 覆盖、落 exe 同级 `logs/`、目录不可写降级纯 stdout 且绝不 panic；`main.rs` 改 `registry()` 双 layer（console 带 ANSI / file 不带 ANSI）+ `LocalTime::rfc_3339()` 本地时区；`Cargo.toml` 加 `local-time` feature；单测 7 个全绿；实测 `logs/specter-20261116070910-14200.01.log` 可复盘 DEMON_INIT / dispatch / AMSI 硬件断点全链路 |
 | P15 | graceful kill 后 `Active=false`、进程已退出，但 `LastSeen=None`，未回填最后心跳 | §4 kill 用例 | 会话列表时间列失真 | 停机分支补写一次 `LastSeen=now` |
 | P16 | Phantom 包子 shell 被 SIGHUP 带走 | `automatic-test/scenarios/32`、`33` 启动串待核对 | 长驻子进程随 agent 退出 | 启动串改用 `setsid` / `nohup`，P8 复测 |
-| P17 | `agent_exec` 的 `timeoutSecs` 被 clamp 到最小 30 s | `app/src/core/dispatch/agents.rs:313`、`master/src-tauri/src/commands/agents.rs:141-142`；实测设 5 s 实际 30.42 s，`completed:false` | 短命令等待被放大 6 倍 | 下限降到 1 s，或按命令类型区分下限 |
+| P17 | `agent_exec` 的 `timeoutSecs` 被 clamp 到最小 30 s | `app/src/core/dispatch/agents.rs:313`、`master/src-tauri/src/commands/agents.rs:141-142`；实测设 5 s 实际 30.42 s，`completed:false` | 已解决 | 已修（提交 `ed86cf4`）：新增常量 `EXEC_MIN_TIMEOUT_SECS = 1` 与纯函数 `normalize_exec_timeout()`（`0` → 默认 30 s，其余按 `[1, 300]` 秒夹紧），`agents.rs` 改调该函数；单测 `normalize_exec_timeout_covers_boundaries` 覆盖 0 / 1 / 5 / 29 / 30 / 300 / 301 / `u64::MAX` 八个边界；实机 Demon hex `1856458E`，14 s 静默命令 + `timeoutSecs:5` 墙钟 **5.09 s**（`completed:false`），`timeoutSecs:1` 墙钟 **1.03 s**，`whoami` 3.05 s 正常回显 |
 | P18 | 无 `listener_delete` / `listener_update` / `listener_reload_tls` Tauri command | `master/src/lib/listenerActions.ts:8` 明写界面禁用；后端 `app/src/core/dispatch/listeners.rs:69` 已有 `listener.delete` 未暴露；DB 残留 `http-test` / `dup-test` / `https-test` | §1.7 / 1.11 / 1.13 BLOCKED | P8 决定是否暴露后端命令并补 UI；残留行先手工清理 |
 | P19 | `secure:true` 监听器永远用运行时自签证书，每次启动重新生成；UI 载荷无 Cert/Key | `master/src/lib/listenerActions.ts:60-84`；实测 CN=127.0.0.1，两次指纹 `3485b6f8…` 与 `e39048ed…` 不同，到期 2027-01-22；profile 证书未接入 | TLS 指纹不稳定，客户端无法固定 | 监听器表单补证书路径并透传到 core |
 | P20 | `listener.stop` 只关监听 socket，已接受连接不断开 | 实测停止后仍有 `10.10.10.9:8080 ← 10.10.10.10:59300 ESTABLISHED (pid 11852)` | 端口可重绑，旧连接成为孤儿 | stop 时遍历并关闭该 listener 下所有会话 |
 | P21 | hwbp 模式 `PATCHED` 帧缺失；根因是 `CONTEXT` 栈缓冲区未 16 字节对齐，`GetThreadContext` 返回 `ERROR_NOACCESS`（998），`install_hwbp()` 只 WARN 不中断 | `agent/specter/src/hwbp.rs`；实测 stdout `error=GetThreadContext failed (last_error=998)`；独立探针验证 align=8 失败 / align=16 成功；`windows-sys 0.59` 的 `M128A` 缺 `DECLSPEC_ALIGN(16)` | hwbp 绕过实际不生效，4.34 的 PATCHED 判定无法通过 | 已修：新增 `#[repr(C, align(16))] AlignedContext`，`install()` / `restore()` 改用对齐缓冲区，单测 `aligned_context_buffer_is_accepted_by_get_thread_context`；实测 hex `78BD275F` 出现 `[HwBpEngine] Amsi/Etw has been hooked & patched`，无 998 |
 
-P12 / P13 / P14 / P21 均已实修并实机实测通过（见上）；P17 影响超时语义，P18–P20 影响监听器生命周期 UI，均留 P8 出库前排序处理。
+P12 / P13 / P14 / P17 / P21 均已实修并实机实测通过（见上）；P18–P20 影响监听器生命周期 UI，留 P8 出库前排序处理。
