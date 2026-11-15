@@ -82,10 +82,11 @@ class TestSshDeployScenarioIds(unittest.TestCase):
         self.assertIsInstance(result, frozenset)
 
     def test_defaults_to_real_scenarios_dir(self):
-        """传入真实 scenarios 目录时不得抛异常；v2 已无 SSH 部署场景，结果应为空集。"""
+        """传入真实 scenarios 目录时不得抛异常；已登记的 SSH 场景必须全部命中。"""
         result = _ssh_deploy_scenario_ids(Path(__file__).parent.parent / "scenarios")
-        # 4.2 清退后，真实目录里不再保留任何调用 lib.deploy 的场景。
-        self.assertEqual(result, frozenset())
+        # 当前真实目录里通过 SSH 操作靶机的只有 32 / 33（Linux Phantom 回连）；
+        # 新增 SSH 场景时这里必须同步，强迫改动者确认 preflight 口径。
+        self.assertEqual(result, frozenset({"32", "33"}))
 
 
 class TestCheckSshTargets(unittest.TestCase):

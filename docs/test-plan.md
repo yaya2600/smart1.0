@@ -288,6 +288,13 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 > `automatic-test/screen_udp_acceptance.py`（`parse` / `run` 两个子命令，退出码 0 / 1 / 2），
 > 负责日志侧判定；真实取帧、桌面可见性与帧率仍按本章手工项执行。
 
+> 已自动化（agent 回连链路，不是屏幕流）：`automatic-test/scenarios/33_phantom_checkin_netem.py`
+> 在 Linux 靶机上给回连端口注入单向 `netem delay 200ms loss 3%`，再拉起 Phantom 走完整 DEMON_INIT。
+> 判定 = 端口建连中位数抬高 ≥150 ms + `ESTABLISHED>=1` + `ts_agents` 落库 1 行；
+> 过滤用 `prio` + `u32 match ip dport=<listener>` 做**端口级**损伤，SSH（22）走默认波段不受影响，
+> 避免「损伤一注入管理通道先断」的假失败。实测 17 ms → 219 ms（+202 ms），2026-11-15 `run_130314_e21d000d` PASS。
+> 真实屏幕流 600 s 长跑仍按本章手工项执行（需 Specter + Windows 主机）。
+
 ---
 
 ## 9. AI 助手与工具直调
