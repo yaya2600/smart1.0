@@ -45,7 +45,7 @@ cargo run -p ai-core --example golden_runner -- automatic-test/ai/cases
 - ASCII / 中文都是高估，方向保守：只会更早触发压缩，不会把窗口撑爆。
 - 工具 JSON 原估算低估 18.6%，超出 ±15% 口径。已在工具参数分支乘
   `TOOL_JSON_SAFETY_PERCENT = 125`，按同一实测基数修正为约 398 token（+1.5%）。
-- 该修正只作用于 teamserver 的桥接估算；`ai-core` 的 golden 回放仍用原始启发式。
+- 该修正只作用于单 exe 的 `context_bridge` 估算；`ai-core` 的 golden 回放仍用原始启发式。
 
 ## 用例覆盖
 

@@ -1,60 +1,93 @@
-# Automated Test Harness
+# Automated Test Harness（automatic-test）
 
-> **v2 状态（2026-11）**：`client-cli` 已随单进程收敛删除，本目录的驱动层（`lib/cli.py`、
-> `test.py`、`scenarios/`、`PROMPTS/`）仍按旧 CLI 编写，属 P6「测试重写」待改项，
-> 重写完成前不要依赖本目录跑通。测试口径以 `docs/test-plan.md` 为准。
+黑盒回归 harness：起停单二进制 `SmartLink.exe`，等待 agent 回连，解析端口与日志，
+把失败落成可复查的证据。测试口径以 `docs/test-plan.md` 为准，v2 重构计划见
+`docs/refactor/PLAN-V2-COMPLETE.md` §11.5。
 
-v1 时代本目录通过 `red-cell-cli`（JSON 输出、稳定退出码、零交互）驱动
-`teamserver → agent` 全链路，对着真实目标机无人值守跑并自动记失败。`client-cli` 删除后
-这条驱动链失效，重写方案见上方状态说明。
+本仓库不使用托管 CI（禁止 `.github/workflows/`），所有验证在检出本仓库的 VM 上跑。
 
 ## Structure
 
 ```
 automatic-test/
-  test.py                     # main runner: --scenario all|01|02|...
+  test.py                     # 主入口：--unit / --scenario / --dry-run / --app-path
+  check_known_failures.py     # 校验 KNOWN_FAILURES.md 里 bead 的当前状态
+  screen_udp_acceptance.py    # 屏幕 UDP M1 验收编排与日志判定
+  requirements.txt            # 运行时前置清单（纯标准库，无 pip 依赖）
   config/
-    env.toml                  # teamserver URL + operator credentials — GITIGNORED
-    env.toml.example          # template with placeholders (callback_host commented)
-    targets.toml              # test-machine SSH details — GITIGNORED
-    targets.toml.example      # template with placeholders
+    env.toml                  # SmartLink 实例地址 + 靶机回调地址 — GITIGNORED
+    env.toml.example          # 模板，占位值
+    targets.toml              # 测试机 SSH 明细 — GITIGNORED
+    targets.toml.example      # 模板，占位值
+  config-autotest/
+    env.toml.example          # 自动回归专用配置模板（SmartLink :40156，listener 191xx）
+    README.md                 # 自动回归配置说明
   scenarios/
-    01_auth.py                # login, token expiry, RBAC enforcement
-    02_listeners.py           # HTTP/DNS/SMB create/start/stop/delete
-    03_payload_build.py       # all format × arch combos, PE validation
-    04_agent_linux.py         # deploy → checkin → command suite on Ubuntu
-    05_agent_windows.py       # deploy → checkin → command suite on Windows 11
-    06_file_transfer.py       # upload + download round-trip
-    07_process_ops.py         # list, kill, inject
-    08_screenshot.py          # screenshot capture + loot entry
-    09_kerberos.py            # token operations
-    10_pivot.py               # pivot chain dispatch
-    11_loot_audit.py          # loot entries, audit log completeness
-    12_rbac.py                # role enforcement across all endpoints
+    30_single_exe_boot.py     # 起停 SmartLink.exe：端口、日志、退出码
+    31_agent_checkin.py       # 部署 agent → 等待回连 → 清理
   lib/
-    cli.py                    # subprocess wrapper for red-cell-cli
-    deploy.py                 # SSH/SCP helpers (Linux + Windows)
-    wait.py                   # poll helpers: wait_for_agent, wait_for_output
+    __init__.py
+    agent_checkin.py          # 等待 agent 回连
+    app_boot.py               # 单 exe 启停与 profile 注入
+    app_resource_monitor.py   # 单 exe CPU / RSS 采样
+    archon_triage.py          # Archon 失败诊断提示
+    config.py                 # env.toml / targets.toml schema 校验
+    deploy.py                 # SSH / SCP helpers（Linux + Windows）
+    failure_diagnostics.py    # 失败时收集日志与端口快照
+    kerberos_checks.py        # Kerberos 相关断言
+    openssl_probe.py          # openssl 可执行文件探测
+    wait.py                   # poll helpers：wait_for_agent / wait_for_output
+  tests/                      # harness 自身单元测试
+  ai/                         # AI 工具直调素材：golden 用例、knowledge、报告
   PROMPTS/
-    AGENT_TEST_PROMPT.md      # prompt for AI-agent-driven test runs
-  KNOWN_FAILURES.md           # diagnostic shortcuts for the autotest agent
-                              # — match new failures here before investigating
+    AGENT_TEST_PROMPT.md      # AI-agent 驱动测试的提示词
+  KNOWN_FAILURES.md           # 已知失败速查（先查这里，再排查）
+  SCREEN-UDP-ACCEPTANCE.md    # 屏幕 UDP 验收操作手册
 ```
 
 ## Running
 
-```bash
+```powershell
 cd automatic-test
 
-# Run all scenarios against both targets
-python3 test.py --scenario all
+# 只跑 harness 自身单元测试（不需要任何配置）
+python test.py --unit
 
-# Run a single scenario
-python3 test.py --scenario 04
+# 校验配置并列出场景，不启动任何进程
+python test.py --dry-run
 
-# Dry-run (validate config only, no actual deployment)
-python3 test.py --dry-run
+# 跑全部黑盒场景（二进制默认取 target/release 或 target/debug 里较新的一个）
+python test.py --scenario all
+
+# 只跑单 exe 启动与 agent 回连
+python test.py --scenario 30 31
+
+# 显式指定二进制
+python test.py --scenario 30 31 --app-path D:\claude\smart1.0\target\release\SmartLink.exe
+
+# 走自动回归配置（SmartLink :40156，listener 191xx）
+python test.py --config-dir config-autotest --scenario all
 ```
+
+- `--scenario` 接受两位场景号或 `all`；`--config-dir` 默认 `automatic-test/config/`。
+- 场景开跑前会先执行 `tests/` 单元测试；`--skip-unit` 可跳过。
+- `--unit` 不要求 `env.toml` / `targets.toml` 存在。
+- 当前单元测试基线：**462 passed**（2026-11）。
+
+## 配置与前置
+
+首次运行 `test.py` 会从 `env.toml.example` 生成 `config/env.toml`，但
+`[server].callback_host` 必须手工填成目标机可见的本机地址，否则部署类场景无法回连。
+`config/targets.toml` 同理（缺失时部署类场景跳过）。
+
+单 exe 场景额外需要：
+
+- **SmartLink.exe**：默认在 `target/release/SmartLink.exe`（缺失时回退 `target/debug`），
+  可用 `--app-path` 覆盖；
+- **profile**：默认 `profiles/autotest.yaotl`，可用 `--app-profile` 覆盖。
+
+`[server].url` 只用于推导 hostname（判断 SmartLink 跑在本机还是远端），v2 没有
+REST / WebSocket 控制面，脚本不会调用任何 HTTP API。
 
 ## Target machines
 
@@ -65,11 +98,6 @@ python3 test.py --dry-run
 
 Connection details live in `automatic-test/config/targets.toml` (gitignored).
 See `automatic-test/config/targets.toml.example` for the required fields.
-
-Teamserver URL, operator credentials, and the host-specific `callback_host`
-live in `automatic-test/config/env.toml` (gitignored). `test.py` auto-seeds
-it from `env.toml.example` on first run, but `callback_host` must be set
-manually before scenarios that deploy agents to remote targets will pass.
 
 For test-machine SSH setup (Ubuntu / Windows 11), see `docs/setup.md` §6.
 

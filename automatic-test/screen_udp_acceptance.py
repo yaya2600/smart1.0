@@ -3,16 +3,16 @@
 screen_udp_acceptance.py — SmartLink 屏幕 UDP M1 验收编排与日志判定。
 
 职责边界：
-- run 只负责编排与判定：提示操作员注入网络损伤、轮询 teamserver 日志、
-  调用 parse 逻辑产出 stats.json / stats.md。不注入网络损伤，不启停 teamserver，
-  也不向 teamserver 控制台自动发命令。
-- parse 只读取已有 teamserver 日志，抽取 ChannelStats 与 channel 相关事件。
+- run 只负责编排与判定：提示操作员注入网络损伤、轮询 SmartLink 日志、
+  调用 parse 逻辑产出 stats.json / stats.md。不注入网络损伤，不启停 SmartLink，
+  也不向 SmartLink 控制台自动发命令。
+- parse 只读取已有 SmartLink 日志，抽取 ChannelStats 与 channel 相关事件。
 
 用法示例：
     python automatic-test/screen_udp_acceptance.py run \
-        --agent-id 42 --duration 600 --teamserver-log logs/teamserver.log
+        --agent-id 42 --duration 600 --teamserver-log logs/SmartLink-20261115-101500-12345.01.log
     python automatic-test/screen_udp_acceptance.py parse \
-        --teamserver-log logs/teamserver.log --agent-id 42
+        --teamserver-log logs/SmartLink-20261115-101500-12345.01.log --agent-id 42
 
 退出码：
     0 = PASS（验收达标）
@@ -410,7 +410,7 @@ def estimate_fps(
     """估算平均帧率。
 
     优先用多条 ChannelStats 的 frames_delivered 累计量做差分；
-    没有可用差分时退回 hub 每 5 秒打印的 fps 均值。
+    没有可用差分时退回 hub 级 `screen stream stats` 的 fps 均值。
     """
     timed = [snapshot for snapshot in channel if snapshot.timestamp is not None]
     total_dt = 0.0
@@ -689,7 +689,7 @@ def source_label(source: object) -> str:
     mapping = {
         "channel_delta": "ChannelStats 累计量差分",
         "channel": "ChannelStats 累计值",
-        "hub": "hub 每 5 秒 fps 均值",
+        "hub": "hub 级 fps 均值",
         "hub_proxy": "hub 代理近似值",
         "unavailable": "不可用",
     }
@@ -707,7 +707,7 @@ def render_markdown(result: dict[str, object]) -> str:
     lines += ["| 项 | 值 |", "| --- | --- |"]
     lines.append(f"| 生成时间 | `{escape_markdown(meta.get('generated_at'))}` |")
     lines.append(f"| 模式 | `{escape_markdown(meta.get('mode'))}` |")
-    lines.append(f"| teamserver 日志 | `{escape_markdown(meta.get('teamserver_log'))}` |")
+    lines.append(f"| SmartLink 日志 | `{escape_markdown(meta.get('teamserver_log'))}` |")
     agent = meta.get("agent_id") or "（未过滤，统计全部 agent）"
     lines.append(f"| agent id | `{escape_markdown(agent)}` |")
     if meta.get("profile"):
@@ -863,9 +863,9 @@ def render_markdown(result: dict[str, object]) -> str:
         "## 读表说明",
         "",
         "- `ChannelStats` 全部为会话内累计值，`frames_delivered` 含 FEC 救回的帧。",
-        "- hub 的 `screen stream stats` 每 5 秒打印一次，字段为 "
+        "- 若日志包含 hub 级 `screen stream stats`，字段为 "
         "`sent` / `dropped_no_subscriber` / `dropped_lagged` / `malformed` / `fps`。",
-        "- 当前 teamserver 若未打印完整 `ChannelStats`，FEC/NACK/重传/IDR 指标会显示为不可用；"
+        "- 若日志未包含完整 `ChannelStats`，FEC/NACK/重传/IDR 指标会显示为不可用；"
         "此时帧率/丢帧率来自 hub 统计，报告中已标注来源。",
         "- 桌面静止时编码器会主动降帧（见 `docs/test-plan.md` 10.5），"
         "验收应在持续画面变化场景下进行。",
@@ -926,23 +926,23 @@ def resolve_profile(value: str) -> Path | None:
 
 
 def resolve_teamserver_log(value: str | None) -> Path:
-    """解析 teamserver 日志路径；未显式指定时在 logs/ 下找最新的 *.log。"""
+    """解析 SmartLink 日志路径；未显式指定时在 logs/ 下找最新的 *.log。"""
     if value:
         path = Path(value).expanduser()
         candidates = [path] if path.is_absolute() else [Path.cwd() / path, REPO_ROOT / path]
         for candidate in candidates:
             if candidate.is_file():
                 return candidate.resolve()
-        raise FileNotFoundError(f"teamserver 日志不存在：{value}")
+        raise FileNotFoundError(f"SmartLink 日志不存在：{value}")
 
-    search_roots = [REPO_ROOT / "logs", REPO_ROOT / "teamserver" / "logs"]
+    search_roots = [REPO_ROOT / "logs"]
     candidates: list[Path] = []
     for root in search_roots:
         if root.is_dir():
             candidates.extend(path for path in root.rglob("*.log") if path.is_file())
     if not candidates:
         raise FileNotFoundError(
-            "未指定 --teamserver-log，且在仓库 logs/ 下没有找到 *.log；"
+            "未指定 --teamserver-log，且在 exe 同级 logs/ 下没有找到 *.log；"
             "请在 profile 里启用 Logging.File，或用 --teamserver-log 显式指定"
         )
     return max(candidates, key=lambda path: path.stat().st_mtime).resolve()
@@ -984,7 +984,7 @@ def print_netem_instructions(iface: str | None) -> tuple[str, str | None, str | 
         return system, chosen, replace_command
     if system == "Windows":
         logger.info("检测到 Windows DUT，请用 clumsy 配置网络损伤：")
-        logger.info("  1) 选择承载 teamserver/agent 流量的网卡（屏幕 UDP 默认端口 2601）；")
+        logger.info("  1) 选择承载 SmartLink/agent 流量的网卡（屏幕 UDP 默认端口 2601）；")
         logger.info("  2) 延迟 200ms（若双向同时注入，每方向 100ms，合计约 200ms RTT）；")
         logger.info("  3) 丢包 3%；")
         logger.info("  4) 启动 clumsy，并用抓包或 tcping 确认规则已生效。")
@@ -1065,7 +1065,7 @@ def cmd_parse(args: argparse.Namespace) -> int:
         logger.error("%s", error)
         return 2
 
-    logger.info("读取 teamserver 日志：%s", log_path)
+    logger.info("读取 SmartLink 日志：%s", log_path)
     try:
         text = log_path.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
@@ -1110,7 +1110,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     profile_path = resolve_profile(args.profile)
     if profile_path is None:
         logger.error(
-            "找不到 teamserver profile：%s（相对路径会同时尝试当前目录与仓库根目录）",
+            "找不到 SmartLink profile：%s（相对路径会同时尝试当前目录与仓库根目录）",
             args.profile,
         )
         return 2
@@ -1121,7 +1121,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     except FileNotFoundError as error:
         logger.error("%s", error)
         return 2
-    logger.info("监听 teamserver 日志：%s", log_path)
+    logger.info("监听 SmartLink 日志：%s", log_path)
 
     system, iface, command = print_netem_instructions(args.iface)
 
@@ -1136,7 +1136,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             return 2
 
     logger.info("-" * 64)
-    logger.info("请在 teamserver 控制台对目标 agent 执行屏幕流开启：")
+    logger.info("请在 SmartLink UI 中打开该 agent 的屏幕页：")
     if args.agent_id:
         logger.info("  目标 agent id：%s", args.agent_id)
     else:
@@ -1226,17 +1226,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     parse_parser = subparsers.add_parser(
         "parse",
-        help="从已有 teamserver 日志抽取屏幕流统计并判定",
+        help="从已有 SmartLink 日志抽取屏幕流统计并判定",
         description="只读已有日志，产出 stats.json 与 stats.md，不启停任何进程。",
         epilog=(
             "示例：python automatic-test/screen_udp_acceptance.py parse "
-            "--teamserver-log logs/teamserver.log --agent-id 42"
+            "--teamserver-log logs/SmartLink-20261115-101500-12345.01.log --agent-id 42"
         ),
     )
     parse_parser.add_argument(
         "--teamserver-log",
         required=True,
-        help="teamserver 日志文件路径（JSON tracing 或 pretty 文本均可）",
+        help="SmartLink 日志文件路径（JSON tracing 或 pretty 文本均可）",
     )
     parse_parser.add_argument(
         "--agent-id",
@@ -1259,13 +1259,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
         epilog=(
             "示例：python automatic-test/screen_udp_acceptance.py run "
-            "--agent-id 42 --duration 600 --teamserver-log logs/teamserver.log"
+            "--agent-id 42 --duration 600 --teamserver-log logs/SmartLink-20261115-101500-12345.01.log"
         ),
     )
     run_parser.add_argument(
         "--profile",
         default="profiles/havoc.yaotl",
-        help="teamserver profile 路径，默认 profiles/havoc.yaotl",
+        help="SmartLink profile 路径，默认 profiles/havoc.yaotl",
     )
     run_parser.add_argument(
         "--agent-id",
@@ -1290,7 +1290,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     run_parser.add_argument(
         "--teamserver-log",
         default=None,
-        help="teamserver 日志文件路径；不指定则在仓库 logs/ 下找最新的 *.log",
+        help="SmartLink 日志文件路径；不指定则在 logs/ 下找最新的 *.log",
     )
     run_parser.add_argument(
         "--out",

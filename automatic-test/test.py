@@ -12,7 +12,7 @@ Usage:
     python3 test.py --dry-run
 
 Config:
-    config/env.toml      — teamserver URL + credentials
+    config/env.toml      — SmartLink 实例地址（url 仅用于 hostname 判定）+ 靶机回调地址
     config/targets.toml  — test machine SSH details (gitignored)
 """
 
@@ -253,7 +253,7 @@ def check_toolchain(selected_ids: set[str], scenarios_dir: Path | None = None,
 def check_openssl_preflight() -> bool:
     """探测 openssl 并在缺失时打印可操作的安装提示。
 
-    openssl 提供 scenario 13 的 AES-256-CTR 加解密与证书指纹推导，缺了应让
+    openssl 提供 scenario 13 的 AES-256-CTR 加解密（证书指纹推导当前无消费方），缺了应让
     该场景明确跳过，而不是抛 FileNotFoundError 记成 ERROR，也不该阻断其他
     场景 —— 因此返回 False 不代表 run 必须中止，仅作信息提示。
     """
@@ -898,7 +898,7 @@ def _acquire_run_lock() -> None:
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser(description="Red Cell C2 automated test harness")
+    parser = argparse.ArgumentParser(description="SmartLink v2 automated test harness")
     parser.add_argument(
         "--scenario", nargs="+", default=["all"],
         help="Scenario IDs to run (e.g. 02 04) or 'all'",

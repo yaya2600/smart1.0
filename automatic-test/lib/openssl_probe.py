@@ -6,8 +6,7 @@ autotest 有两处依赖外部 ``openssl`` 二进制：
 
 1. ``scenarios/13_protocol_compliance.py`` 用 ``openssl enc -aes-256-ctr``
    做 AES-256-CTR 加解密，构造 Demon 协议报文；
-2. ``test.py`` 用 ``openssl s_client`` / ``openssl x509`` 从 teamserver
-   自签证书推导 cert_fingerprint。
+2. ``cert_fingerprint`` 推导（v2 当前无消费方，仅保留探测能力）。
 
 原实现直接写死 ``"openssl"`` 字样调用 ``subprocess.run``。在 Windows 开发机上
 openssl 通常只随 Git for Windows 附带（``C:/Program Files/Git/usr/bin``），

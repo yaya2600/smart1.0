@@ -22,7 +22,7 @@ __all__ = [
 
 
 def _teamserver_host_from_cli(cli: Any) -> str | None:
-    """Return hostname from *cli.server* (``https://host:port``) or None."""
+    """Return hostname from *cli.server* (SmartLink instance URL, ``https://host:port``) or None."""
     raw = getattr(cli, "server", None) or ""
     if not raw:
         return None
@@ -47,18 +47,18 @@ def log_archon_ecdh_prelude(ctx: Any, listener_name: str, port: int) -> None:
     else:
         print(
             "  [archon][ecdh] WARNING: server.callback_host is not set in env.toml — "
-            "the teamserver may bake 127.0.0.1 into the payload. Use [server].callback_host "
-            "with the address the *Windows* agent uses to reach this teamserver."
+            "SmartLink may bake 127.0.0.1 into the payload. Use [server].callback_host "
+            "with the address the *Windows* agent uses to reach this host."
         )
     th = _teamserver_host_from_cli(ctx.cli) if hasattr(ctx, "cli") and ctx.cli else None
     if th:
         print(
-            f"  [archon][ecdh] teamserver (operator) URL host={th!r} — ensure routing/firewall allows "
+            f"  [archon][ecdh] SmartLink (operator) URL host={th!r} — ensure routing/firewall allows "
             f"outbound {cb or th}:{port} from the Windows VM to the C2 (see Test-NetConnection on failure)."
         )
     print(
         "  [archon][ecdh] registration replay window is 300s; large clock skew between Windows and "
-        "the teamserver fails ECDH open (see teamserver WARN: timestamp outside replay window)."
+        "SmartLink fails ECDH open (see SmartLink WARN: timestamp outside replay window)."
     )
 
 
@@ -448,7 +448,7 @@ def format_archon_checkin_timeout_diagnostics(
             f"(callback_host or operator host)"
         )
     else:
-        lines.append("Could not determine callback/teamserver host for connectivity hints.")
+        lines.append("Could not determine callback/SmartLink host for connectivity hints.")
 
     try:
         from lib.deploy import run_remote

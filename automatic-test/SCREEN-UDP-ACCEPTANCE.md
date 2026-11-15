@@ -7,7 +7,7 @@
 ## 1. 目的与验收标准
 
 M1 验收目标：在 **200ms RTT + 3% 丢包** 的链路条件下，1080p30 屏幕流连续推流
-**10 分钟**，teamserver 与 agent 不崩溃、通道不被判死，且统计指标合理。
+**10 分钟**，SmartLink 与 agent 不崩溃、通道不被判死，且统计指标合理。
 
 脚本内置阈值（模块级常量，见 `screen_udp_acceptance.py` 顶部）：
 
@@ -34,20 +34,20 @@ M1 验收目标：在 **200ms RTT + 3% 丢包** 的链路条件下，1080p30 屏
 
 ## 2. 前置条件
 
-1. teamserver 已构建并运行（`red-cell` 二进制），profile 默认
-   `profiles/havoc.yaotl`，可用 `--profile` 指定其他路径。
-2. target agent 已上线，并且能在 teamserver 的 agent 列表里看到其 agent id。
-3. teamserver 开启 INFO 级别日志，并建议**显式指定日志文件**：
+1. SmartLink 已构建并运行（`cargo build --release` 产出 `target/release/SmartLink.exe`），
+   profile 默认 `profiles/havoc.yaotl`，可用 `--profile` 指定其他路径；
+   二进制不在默认位置时用 `--app-path` 覆盖。
+2. target agent 已上线，并且能在 SmartLink 的 agent 列表里看到其 agent id。
+3. SmartLink 开启 INFO 级别日志，并建议**显式指定日志文件**：
 
    ```powershell
    python automatic-test/screen_udp_acceptance.py run `
      --agent-id <ID> `
      --duration 600 `
-     --teamserver-log <teamserver 日志路径>
+     --teamserver-log <SmartLink 日志路径>
    ```
 
-   不指定 `--teamserver-log` 时，脚本会在仓库 `logs/` 与 `teamserver/logs/`
-   下递归查找最新的 `*.log`。若 profile 未启用 `Logging.File`，可能找不到日志，
+   不指定 `--teamserver-log` 时，脚本会在 exe 同级 `logs/` 下查找最新的 `SmartLink-*.log`。若 profile 未启用 `Logging.File`，可能找不到日志，
    此时脚本以退出码 2 结束。
 
 4. 屏幕 UDP 收端默认监听 **2601** 端口（`--screen-udp-bind` 或环境变量
@@ -98,14 +98,14 @@ sudo tc qdisc del dev <if> root
 ### 3.2 Windows（clumsy）
 
 1. 以管理员身份启动 clumsy。
-2. 选择承载 teamserver/agent 流量的网卡（屏幕 UDP 默认端口 2601）。
+2. 选择承载 SmartLink/agent 流量的网卡（屏幕 UDP 默认端口 2601）。
 3. 勾选 **Lag**，延迟填 `200ms`；如果同时勾选双向注入，则每方向填 `100ms`，
    合计约 200ms RTT。
 4. 勾选 **Drop**，丢包率填 `3%`。
 5. 点击 **Start**，用 `ping` / `tcping` / 抓包确认延迟与丢包确实生效。
 6. 验收结束后点击 **Stop**，关闭 clumsy。
 
-> 网络损伤只应作用在 DUT（teamserver 或 agent 所在主机）上，不要误伤办公网。
+> 网络损伤只应作用在 DUT（SmartLink 或 agent 所在主机）上，不要误伤办公网。
 
 ---
 
@@ -113,11 +113,10 @@ sudo tc qdisc del dev <if> root
 
 ### 4.1 开启屏幕流
 
-teamserver 的屏幕帧落在每 agent 的快照槽里（`teamserver/src/frame_sink.rs`），
-master 按节拍拉取 `GET /api/v1/screen/{id}/frame`。操作方式二选一：
+屏幕帧落在每 agent 的快照槽里（`core/src/frame_sink.rs`），单 exe 内的 Tauri
+四视图直接读取 `FrameSink` 取帧，没有 HTTP 端点：
 
-- **推荐**：在 master UI 中打开该 agent 的屏幕页面，保持页面打开直到验收结束。
-- 或用脚本按同样节拍直接拉取该端点（需要 profile 里的 `x-api-key`）。
+- 在 SmartLink UI 中打开该 agent 的屏幕页面，保持页面打开直到验收结束。
 
 确认 agent id（十六进制，可带 `0x` 前缀），并让目标桌面持续有画面变化。
 
@@ -130,7 +129,7 @@ python automatic-test/screen_udp_acceptance.py run `
   --width 1920 `
   --height 1080 `
   --fps 30 `
-  --teamserver-log <teamserver 日志路径>
+  --teamserver-log <SmartLink 日志路径>
 ```
 
 脚本会：
@@ -182,8 +181,8 @@ python automatic-test/screen_udp_acceptance.py parse `
 关键判读：
 
 - 摘要里的指标是**会话内累计值**，`frames_delivered` 已包含 FEC 救回的帧。
-- 若「通道快照（ChannelStats）」为 0，说明当前 teamserver 只打印了 hub 级
-  `screen stream stats`（每 5 秒一行），FEC/NACK/重传/IDR 指标不可用，
+- 若「通道快照（ChannelStats）」为 0，且日志里只有 hub 级
+  `screen stream stats`，FEC/NACK/重传/IDR 指标不可用，
   帧率与丢帧率来自 hub 代理，报告会给出警告。
 - `drop_rate` 的 `hub_proxy` 值只用于兜底，不能替代通道层真实丢帧率；
   正式验收应确认存在 ChannelStats 快照。
@@ -224,15 +223,15 @@ python automatic-test/screen_udp_acceptance.py parse `
 
 ## 8. 职责边界与已知限制
 
-- `run` **只做编排与判定**：不注入网络损伤、不启停 teamserver、不自动向
-  teamserver 发命令。网络损伤与屏幕流开启由操作员完成。
+- `run` **只做编排与判定**：不注入网络损伤、不启停 SmartLink、不自动向
+  SmartLink 发命令。网络损伤与屏幕流开启由操作员完成。
 - `run` 只统计启动之后新增的日志；如需覆盖历史，用 `parse`。
 - 解析器兼容三种日志形态：
   1. JSON tracing（字段在 `fields` 下或顶层）；
   2. pretty 文本（`时间 级别 target: 消息 key=value ...`）；
   3. Rust Debug 形式 `ChannelStats { ... }`。
-- 当前 teamserver 每 5 秒打印 hub 级 `screen stream stats`
-  （`teamserver/src/screen_stream.rs`）；完整 `ChannelStats` 逐字段日志落地后，
+- 若出现 hub 级 `screen stream stats`（实现位于 `core/src/screen_udp.rs`）；
+  完整 `ChannelStats` 逐字段日志落地后，
   脚本无需修改即可自动使用通道层指标。
 - 仅使用 Python 标准库（argparse/json/logging/re/subprocess/time 等），
   无第三方依赖。
