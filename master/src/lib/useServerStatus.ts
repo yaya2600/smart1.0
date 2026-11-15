@@ -1,12 +1,12 @@
-//! 服务端运行状态数据源：读取 teamserver 的健康检查接口，
+//! 进程运行状态数据源：经 Tauri 直调通道读取进程自检快照，
 //! 给侧栏信息卡、导航徽章与底部状态栏提供真实数字。
 //!
 //! 行为约定：
 //! - 首次挂载立即探测一次，之后按 REFRESH_INTERVAL_MS 周期刷新；
-//! - `/api/v1/health` 是连接判定的唯一依据：成功即「已连接」，失败即「未连接」；
+//! - dispatch 层 `status` 命令是连接判定的唯一依据：成功即「已连接」，失败即「未连接」；
 //! - 页面隐藏时暂停轮询，回到前台立即补一次，避免后台无谓请求。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGetJson, withTimeout } from "./apiClient";
+import { serverHealth, withTimeout } from "./commands";
 import type { ApiHealth, ApiSubsystemError } from "./sessionMapper";
 
 /** 轮询间隔，单位毫秒。取 8000：单接口约 8 次/分钟，开销可忽略。 */
@@ -25,9 +25,6 @@ const REQUEST_TIMEOUT_MS = 8_000;
  */
 const OFFLINE_AFTER_FAILURES = 2;
 
-/** 健康检查路径：连接判定与 agent/监听器计数的主来源。 */
-const HEALTH_PATH = "/api/v1/health";
-
 /** 界面直接消费的服务端状态快照。 */
 export interface ServerStatus {
   /** 连接状态：null=尚未探测，true=健康检查成功，false=最近一次探测失败 */
@@ -42,7 +39,7 @@ export interface ServerStatus {
   listenersRunning: number;
   /** 监听器总数（运行 + 停止） */
   listenersTotal: number;
-  /** teamserver 运行时长，单位秒 */
+  /** 进程运行时长，单位秒 */
   uptimeSecs: number;
   /** 数据库健康状态文案，正常为 ok */
   database: string;
@@ -50,9 +47,9 @@ export interface ServerStatus {
   healthStatus: string;
   /** 健康快照里采集失败的子系统；全部正常时为空数组 */
   subsystemErrors: ApiSubsystemError[];
-  /** teamserver 屏幕流 UDP 通告端口；null 表示未通告或旧版服务端 */
+  /** 屏幕流 UDP 通告端口；null 表示未通告 */
   screenUdpPort: number | null;
-  /** teamserver 屏幕流 UDP 通告主机；null 表示未通告 */
+  /** 屏幕流 UDP 通告主机；null 表示未通告 */
   screenUdpHost: string | null;
   /** 最近一次探测失败原因；null 表示正常 */
   error: string | null;
@@ -99,13 +96,10 @@ export function useServerStatus(): ServerStatusHandle {
   const fetchOnce = useCallback(async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
-    // 计时只覆盖健康检查，得到的是「界面到 teamserver」的真实往返延迟
+    // 计时只覆盖这次直调，得到的是「页面到 Rust 进程」的真实调度延迟
     const startedAt = performance.now();
     try {
-      const health = await withTimeout(
-        apiGetJson<ApiHealth>(HEALTH_PATH),
-        REQUEST_TIMEOUT_MS,
-      );
+      const health = await withTimeout(serverHealth<ApiHealth>(), REQUEST_TIMEOUT_MS);
       const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
       if (!mountedRef.current) return;
       // 一次成功即可清零：抖动过后不该继续累计历史失败
@@ -128,7 +122,7 @@ export function useServerStatus(): ServerStatusHandle {
         error: null,
       }));
 
-      // 监听器总数/运行数已由 /health 的 listeners.running + stopped 给出，
+      // 监听器总数/运行数已由 status 快照的 listeners.running + stopped 给出，
       // 这里不再重复请求 /listeners：每轮少一次往返。
     } catch (err) {
       if (!mountedRef.current) return;

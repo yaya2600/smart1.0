@@ -19,6 +19,7 @@ pub mod loot;
 pub mod payload_files;
 pub mod payloads;
 pub mod screen;
+pub mod server;
 
 use std::sync::Arc;
 

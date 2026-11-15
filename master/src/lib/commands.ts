@@ -109,6 +109,10 @@ export const CMD = {
   knowledgeSave: "knowledge_save",
   /** 删除一条知识，返回是否真的删掉。 */
   knowledgeDelete: "knowledge_delete",
+  /** 进程运行状态快照（原 /api/v1/health）。 */
+  serverHealth: "server_health",
+  /** 生效中的 profile 只读快照（原 /api/v1/profile）。 */
+  serverProfile: "server_profile",
 } as const;
 
 /** 命令名联合类型，便于在包装函数上做编译期校验。 */
@@ -356,4 +360,14 @@ export function knowledgeSave<T = unknown>(
 /** 删除一条知识；返回是否真的删掉了一条记录。 */
 export function knowledgeDelete<T = boolean>(id: number): Promise<T> {
   return call<T>(CMD.knowledgeDelete, { id });
+}
+
+/** 进程运行状态快照（原 /api/v1/health）。无参数。 */
+export function serverHealth<T = unknown>(): Promise<T> {
+  return call<T>(CMD.serverHealth);
+}
+
+/** 生效中的 profile 只读快照（原 /api/v1/profile）。无参数。 */
+export function serverProfile<T = unknown>(): Promise<T> {
+  return call<T>(CMD.serverProfile);
 }

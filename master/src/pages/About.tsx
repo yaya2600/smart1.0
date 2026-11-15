@@ -4,44 +4,41 @@
 // 不轮询、不提供刷新按钮，避免无意义的重复往返。
 import { useEffect, useState } from "react";
 import { IconInfo, IconShield, IconWarning } from "../components/icons";
-import { apiGetJson, type ServerConnection } from "../lib/apiClient";
+import type { ServerConnection } from "../lib/apiClient";
+import { serverProfile } from "../lib/commands";
 import { httpStatusMessage, parseHttpError } from "../lib/apiError";
 import { formatUptime, parseEndpoint } from "../lib/connectionInfo";
 import type { ApiProfileResponse } from "../lib/profileTypes";
 import { APP_DISPLAY_VERSION } from "../lib/version";
 import type { ServerStatus } from "../lib/useServerStatus";
 
-/** teamserver 的 profile 只读接口路径。 */
-const PROFILE_PATH = "/api/v1/profile";
-
 /** profile 区块的加载状态：只有 ready 才渲染明细。 */
 type ProfileState = "loading" | "ready" | "error";
 
 /**
  * 进行中的 profile 请求：StrictMode 在开发环境会把 effect 执行两次，
- * 去重后同一地址只发一次请求。只在请求未结束时复用。
+ * 去重后只发一次直调。只在请求未结束时复用。
  */
-let inFlightProfile: { url: string; promise: Promise<ApiProfileResponse> } | null = null;
+let inFlightProfile: Promise<ApiProfileResponse> | null = null;
 
 /**
- * 发起一次 profile 读取；同一地址已有请求在飞时直接复用。
+ * 发起一次 profile 读取；已有请求在飞时直接复用。
  *
- * @param baseUrl 当前生效的连接地址，用于区分不同 teamserver
  * @returns profile 响应
  */
-function requestProfileOnce(baseUrl: string): Promise<ApiProfileResponse> {
-  if (inFlightProfile && inFlightProfile.url === baseUrl) {
-    return inFlightProfile.promise;
+function requestProfileOnce(): Promise<ApiProfileResponse> {
+  if (inFlightProfile) {
+    return inFlightProfile;
   }
-  const promise = apiGetJson<ApiProfileResponse>(PROFILE_PATH);
-  inFlightProfile = { url: baseUrl, promise };
+  const promise = serverProfile<ApiProfileResponse>();
+  inFlightProfile = promise;
   // 请求结束后释放，下一次进入关于页仍会重新读取（保证数据不过期）
   void promise.then(
     () => {
-      if (inFlightProfile?.promise === promise) inFlightProfile = null;
+      if (inFlightProfile === promise) inFlightProfile = null;
     },
     () => {
-      if (inFlightProfile?.promise === promise) inFlightProfile = null;
+      if (inFlightProfile === promise) inFlightProfile = null;
     },
   );
   return promise;
@@ -79,13 +76,13 @@ export function About({ status, connection }: AboutProps) {
   const [profileError, setProfileError] = useState<string | null>(null);
 
   useEffect(() => {
-    // 切换连接后，旧请求的返回结果必须丢弃
+    // 组件卸载或重新挂载后，旧请求的返回结果必须丢弃
     let cancelled = false;
     setProfile(null);
     setProfileError(null);
     setProfileState("loading");
 
-    requestProfileOnce(connection.baseUrl).then(
+    requestProfileOnce().then(
       (data) => {
         if (cancelled) return;
         setProfile(data);
@@ -102,7 +99,7 @@ export function About({ status, connection }: AboutProps) {
     return () => {
       cancelled = true;
     };
-  }, [connection.baseUrl]);
+  }, []);
 
   // 端点信息与侧栏、状态栏共用同一套解析逻辑
   const endpoint = parseEndpoint(connection.baseUrl);
@@ -115,7 +112,7 @@ export function About({ status, connection }: AboutProps) {
   const latencyText =
     online && status.latencyMs !== null ? `${status.latencyMs} ms` : NO_VALUE;
   const uptimeText = online ? formatUptime(status.uptimeSecs) : NO_VALUE;
-  // 数据库与健康检查状态由 teamserver 提供；失败探测后保留上一次快照，
+  // 数据库与健康检查状态由进程自检快照提供；失败探测后保留上一次快照，
   // 但「未连接」时仍用占位符，避免把旧值当成当前状态。
   const databaseText = online && status.database ? status.database : NO_VALUE;
   const healthText = online && status.healthStatus ? status.healthStatus : NO_VALUE;
@@ -143,7 +140,7 @@ export function About({ status, connection }: AboutProps) {
           <section className="settings-card">
             <div className="settings-card-head">
               <h3>运行概况</h3>
-              <p>版本来自前端常量，其余数字全部取自 teamserver 的 /api/v1/health 实时探测。</p>
+              <p>版本来自前端常量，其余数字全部取自进程自检命令的实时探测。</p>
             </div>
 
             <dl className="settings-facts">
@@ -200,7 +197,7 @@ export function About({ status, connection }: AboutProps) {
           {/* 右卡：profile 摘要 */}
           <section className="settings-card">
             <div className="settings-card-head">
-              <h3>Teamserver 配置</h3>
+              <h3>Profile 配置</h3>
               <p>只读快照，只在进入本页时读取一次，没有刷新按钮。</p>
             </div>
 

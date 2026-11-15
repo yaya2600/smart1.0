@@ -1,8 +1,9 @@
-// 关于页使用的 profile 接口类型。
+// 关于页使用的 profile 快照类型。
 //
-// 对应 teamserver `GET /api/v1/profile`（证据：teamserver/src/api/profile.rs:42-48）。
-// 单用户模式下没有 RBAC：身份固定为本地管理员，接口不再返回操作员、API Key
-// 与 Webhook 字段。本页只在进入关于页时请求一次，绝不轮询。
+// 字段由 `commands/server.rs::server_profile` 直调 dispatch 层 `profile` 生成
+// （证据：core/src/ai/tools/runtime 的会话命令实现）。
+// 单用户模式下没有 RBAC：身份固定为本地管理员，快照不再返回操作员、API Key
+// 与 Webhook 字段。本页只在进入关于页时读取一次，绝不轮询。
 
 /** profile 中的 HTTP/HTTPS 监听器摘要。 */
 export interface ApiProfileHttpListener {
