@@ -343,3 +343,180 @@ fn metadata_string_field(metadata: Option<&Value>, key: &str) -> Option<String> 
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use smartlink_core::database::LootRecord;
+
+    use super::{
+        credential_summary, loot_context_fields, metadata_string_field, normalize_timestamp_filter,
+        param_opt_str, param_opt_u32, parse_hex_u32, parse_loot_id, summarize,
+    };
+
+    /// 构造字段齐全的凭据记录；用例只改自己关心的字段。
+    fn sample_loot_record() -> LootRecord {
+        LootRecord {
+            id: Some(11),
+            agent_id: 0x2A,
+            kind: "credential".to_owned(),
+            name: "CORP\\jdoe".to_owned(),
+            file_path: Some("C:/Windows/Temp/lsass.dmp".to_owned()),
+            size_bytes: Some(6),
+            captured_at: "2026-11-15T00:00:00Z".to_owned(),
+            data: Some(b"secret".to_vec()),
+            storage_path: None,
+            metadata: Some(json!({
+                "operator": "local",
+                "command_line": "lsass",
+                "task_id": "0000002A",
+                "pattern": "password",
+            })),
+        }
+    }
+
+    /// 时间过滤只做去空白与空串折叠，不做时区归一。
+    #[test]
+    fn normalize_timestamp_filter_trims_and_drops_blank() {
+        assert!(normalize_timestamp_filter(None).is_none());
+        assert!(normalize_timestamp_filter(Some("")).is_none());
+        assert!(normalize_timestamp_filter(Some("   ")).is_none());
+        assert_eq!(
+            normalize_timestamp_filter(Some(" 2026-11-15T00:00:00Z ")),
+            Some("2026-11-15T00:00:00Z".to_owned())
+        );
+    }
+
+    /// 数字与数字字符串都接受，负数保留符号。
+    #[test]
+    fn parse_loot_id_accepts_numbers_and_numeric_strings() {
+        assert_eq!(parse_loot_id(&json!({ "id": 11 })).unwrap(), 11);
+        assert_eq!(parse_loot_id(&json!({ "id": " 11 " })).unwrap(), 11);
+        assert_eq!(parse_loot_id(&json!({ "id": -3 })).unwrap(), -3);
+    }
+
+    /// 缺键、浮点、布尔、null 与纯文本都按参数错误拒绝。
+    #[test]
+    fn parse_loot_id_rejects_missing_and_non_integer_values() {
+        for params in [
+            json!({}),
+            json!({ "id": 1.5 }),
+            json!({ "id": true }),
+            json!({ "id": null }),
+            json!({ "id": "abc" }),
+            json!({ "id": "3.0" }),
+        ] {
+            let error = parse_loot_id(&params).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+        }
+        assert!(parse_loot_id(&json!({})).unwrap_err().message.contains("`id`"));
+    }
+
+    /// 非凭据 kind 不进凭据视图；kind 比较忽略大小写。
+    #[test]
+    fn credential_summary_filters_by_kind_case_insensitively() {
+        let mut record = sample_loot_record();
+        record.kind = "screenshot".to_owned();
+        assert!(credential_summary(&record).is_none());
+
+        record.kind = "CREDENTIAL".to_owned();
+        assert!(credential_summary(&record).is_some());
+    }
+
+    /// 凭据摘要摊平 metadata 里的归属字段，内联正文按 UTF-8 还原。
+    #[test]
+    fn credential_summary_flattens_context_and_content() {
+        let summary = credential_summary(&sample_loot_record()).unwrap();
+        assert_eq!(summary["id"], json!(11));
+        assert_eq!(summary["agent_id"], json!("0000002A"));
+        assert_eq!(summary["name"], json!("CORP\\jdoe"));
+        assert_eq!(summary["captured_at"], json!("2026-11-15T00:00:00Z"));
+        assert_eq!(summary["operator"], json!("local"));
+        assert_eq!(summary["command_line"], json!("lsass"));
+        assert_eq!(summary["task_id"], json!("0000002A"));
+        assert_eq!(summary["pattern"], json!("password"));
+        assert_eq!(summary["content"], json!("secret"));
+        assert_eq!(summary["metadata"]["operator"], json!("local"));
+    }
+
+    /// 落盘型凭据不回正文，列表不把大块内容拖进模型上下文。
+    #[test]
+    fn credential_summary_omits_content_for_disk_backed_record() {
+        let mut record = sample_loot_record();
+        record.data = None;
+        record.storage_path = Some("C:/loot/11.bin".to_owned());
+        let summary = credential_summary(&record).unwrap();
+        assert_eq!(summary["content"], Value::Null);
+        assert_eq!(summary["id"], json!(11));
+    }
+
+    /// metadata 缺失、非对象或字段类型不符时，归属字段一律折成 None。
+    #[test]
+    fn loot_context_fields_ignores_wrong_types() {
+        assert_eq!(loot_context_fields(None), (None, None, None));
+        assert_eq!(loot_context_fields(Some(&json!([1, 2]))), (None, None, None));
+
+        let mixed = json!({ "operator": 7, "command_line": "cmd", "task_id": null });
+        let (operator, command_line, task_id) = loot_context_fields(Some(&mixed));
+        assert!(operator.is_none());
+        assert_eq!(command_line.as_deref(), Some("cmd"));
+        assert!(task_id.is_none());
+    }
+
+    /// 单字段读取只认字符串；缺键或类型不符都返回 None。
+    #[test]
+    fn metadata_string_field_returns_none_for_absent_or_non_string() {
+        assert!(metadata_string_field(None, "pattern").is_none());
+        assert!(metadata_string_field(Some(&json!([1, 2])), "pattern").is_none());
+        assert!(metadata_string_field(Some(&json!({})), "pattern").is_none());
+        assert!(metadata_string_field(Some(&json!({ "pattern": 5 })), "pattern").is_none());
+        assert_eq!(
+            metadata_string_field(Some(&json!({ "pattern": "p" })), "pattern").as_deref(),
+            Some("p")
+        );
+    }
+
+    /// 摘要不内联原始字节，只回两个布尔，并把 metadata 里的 task_id 摊到顶层。
+    #[test]
+    fn summarize_exposes_data_flags_and_flattens_task_id() {
+        let mut record = sample_loot_record();
+
+        // 内联数据：两份布尔都为 true。
+        let summary = summarize(&record);
+        assert_eq!(summary["id"], json!(11));
+        assert_eq!(summary["agent_id"], json!("0000002A"));
+        assert_eq!(summary["kind"], json!("credential"));
+        assert_eq!(summary["file_path"], json!("C:/Windows/Temp/lsass.dmp"));
+        assert_eq!(summary["size_bytes"], json!(6));
+        assert_eq!(summary["task_id"], json!("0000002A"));
+        assert_eq!(summary["has_data"], json!(true));
+        assert_eq!(summary["has_inline_data"], json!(true));
+        assert_eq!(summary["metadata"]["pattern"], json!("password"));
+
+        // 落盘型：data 为空但 storage_path 有值，只算「有正文」。
+        record.data = None;
+        record.storage_path = Some("C:/loot/11.bin".to_owned());
+        let disk = summarize(&record);
+        assert_eq!(disk["has_data"], json!(true));
+        assert_eq!(disk["has_inline_data"], json!(false));
+        assert_eq!(disk["storage_path"], json!("C:/loot/11.bin"));
+
+        // 两者都空且没有 metadata：has_data 为 false，task_id 折成 null。
+        record.storage_path = None;
+        record.metadata = None;
+        let empty = summarize(&record);
+        assert_eq!(empty["has_data"], json!(false));
+        assert_eq!(empty["task_id"], Value::Null);
+    }
+
+    /// 本文件的参数解析副本与 jobs 侧同口径，防止两处实现漂移。
+    #[test]
+    fn param_helpers_share_job_side_semantics() {
+        assert_eq!(parse_hex_u32(" 0x2a "), Some(0x2A));
+        assert_eq!(parse_hex_u32("0x"), None);
+        assert_eq!(param_opt_str(&json!({ "k": "v" }), "k"), Some("v"));
+        assert_eq!(param_opt_str(&json!({ "k": 1 }), "k"), None);
+        assert_eq!(param_opt_u32(&json!({ "k": " 42 " }), "k"), Some(42));
+        assert_eq!(param_opt_u32(&json!({ "k": -1 }), "k"), None);
+    }
+}

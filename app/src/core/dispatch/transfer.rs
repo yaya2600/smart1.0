@@ -196,6 +196,49 @@ fn parse_hex_u32(value: &str) -> Option<u32> {
     u32::from_str_radix(digits, 16).ok()
 }
 
+/// 校验传输方向过滤值：只接受 `upload` / `download`，空串与缺省视为不过滤。
+///
+/// 拼错时明确报参数错误，而不是静默返回空列表——后者会让调用方以为
+/// 「这段时间没有传输」，把真实问题掩盖成「没数据」。
+fn normalize_direction_filter(raw: Option<&str>) -> Result<Option<String>, ToolError> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| match value {
+            "upload" | "download" => Ok(value.to_owned()),
+            other => Err(ToolError::invalid(format!(
+                "direction `{other}` 不合法，只允许 upload / download"
+            ))),
+        })
+        .transpose()
+}
+
+/// 校验传输状态过滤值：取值必须与 [`TransferStatus::as_str`] 完全一致。
+///
+/// 允许值从枚举现取，避免这里再抄一份字符串后与数据库层漂移；
+/// 大小写也按存储值严格匹配，`Success` 不算合法输入。
+fn normalize_status_filter(raw: Option<&str>) -> Result<Option<String>, ToolError> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let allowed = [
+                TransferStatus::Pending.as_str(),
+                TransferStatus::Running.as_str(),
+                TransferStatus::Success.as_str(),
+                TransferStatus::Failed.as_str(),
+                TransferStatus::Cancelled.as_str(),
+            ];
+            if allowed.contains(&value) {
+                Ok(value.to_owned())
+            } else {
+                Err(ToolError::invalid(format!(
+                    "status `{value}` 不合法，只允许 {}",
+                    allowed.join(" / ")
+                )))
+            }
+        })
+        .transpose()
+}
+
 /// 按旧 `TransferQuery` 的口径分页列出传输历史。
 ///
 /// `total` 用不带分页的同一组过滤条件单独计数，前端据此算总页数；
@@ -211,39 +254,10 @@ async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
         .transpose()?;
 
     // 方向只认两个数据库值；拼错时明确报参数错误，而不是静默返回空列表。
-    let direction = param_opt_str(params, "direction")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|raw| match raw {
-            "upload" | "download" => Ok(raw.to_owned()),
-            other => Err(ToolError::invalid(format!(
-                "direction `{other}` 不合法，只允许 upload / download"
-            ))),
-        })
-        .transpose()?;
+    let direction = normalize_direction_filter(param_opt_str(params, "direction"))?;
 
     // 状态取值与 `TransferStatus::as_str()` 对齐，避免两处各写一份字符串。
-    let status = param_opt_str(params, "status")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|raw| {
-            let allowed = [
-                TransferStatus::Pending.as_str(),
-                TransferStatus::Running.as_str(),
-                TransferStatus::Success.as_str(),
-                TransferStatus::Failed.as_str(),
-                TransferStatus::Cancelled.as_str(),
-            ];
-            if allowed.contains(&raw) {
-                Ok(raw.to_owned())
-            } else {
-                Err(ToolError::invalid(format!(
-                    "status `{raw}` 不合法，只允许 {}",
-                    allowed.join(" / ")
-                )))
-            }
-        })
-        .transpose()?;
+    let status = normalize_status_filter(param_opt_str(params, "status"))?;
 
     let limit =
         param_opt_u32(params, "limit").unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT);
@@ -334,4 +348,143 @@ fn parse_transfer_id(params: &Value) -> Result<i64, ToolError> {
         .as_str()
         .and_then(|text| text.trim().parse::<i64>().ok())
         .ok_or_else(|| ToolError::invalid("参数 `id` 必须是整数"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use smartlink_core::database::{TransferRecord, TransferStatus};
+
+    use super::{
+        normalize_direction_filter, normalize_status_filter, param_opt_str, param_opt_u32,
+        parse_hex_u32, parse_transfer_id, summarize,
+    };
+
+    /// 构造字段齐全的传输记录；用例只改自己关心的字段。
+    fn sample_transfer_record() -> TransferRecord {
+        TransferRecord {
+            id: Some(7),
+            agent_id: 0x2A,
+            direction: "upload".to_owned(),
+            local_path: "C:/tmp/a.txt".to_owned(),
+            remote_path: "C:/Windows/Temp/a.txt".to_owned(),
+            size_bytes: Some(1024),
+            transferred_bytes: 512,
+            status: "running".to_owned(),
+            error: None,
+            task_id: Some("0000002A".to_owned()),
+            operator: Some("local".to_owned()),
+            created_at: "2026-11-15T00:00:00Z".to_owned(),
+            finished_at: None,
+        }
+    }
+
+    /// 数字与数字字符串都接受，负数保留符号。
+    #[test]
+    fn parse_transfer_id_accepts_numbers_and_numeric_strings() {
+        assert_eq!(parse_transfer_id(&json!({ "id": 42 })).unwrap(), 42);
+        assert_eq!(parse_transfer_id(&json!({ "id": " 42 " })).unwrap(), 42);
+        assert_eq!(parse_transfer_id(&json!({ "id": -3 })).unwrap(), -3);
+    }
+
+    /// 缺键、浮点、布尔、null 与纯文本都按参数错误拒绝。
+    #[test]
+    fn parse_transfer_id_rejects_missing_and_non_integer_values() {
+        for params in [
+            json!({}),
+            json!({ "id": 1.5 }),
+            json!({ "id": true }),
+            json!({ "id": null }),
+            json!({ "id": "abc" }),
+            json!({ "id": "3.0" }),
+        ] {
+            let error = parse_transfer_id(&params).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+        }
+        assert!(parse_transfer_id(&json!({})).unwrap_err().message.contains("`id`"));
+    }
+
+    /// 方向过滤：缺省与空白视为不过滤，已知值去掉首尾空白后透传。
+    #[test]
+    fn normalize_direction_filter_accepts_known_values_and_blank() {
+        assert!(normalize_direction_filter(None).unwrap().is_none());
+        assert!(normalize_direction_filter(Some("   ")).unwrap().is_none());
+        assert_eq!(normalize_direction_filter(Some("upload")).unwrap(), Some("upload".to_owned()));
+        assert_eq!(
+            normalize_direction_filter(Some(" download ")).unwrap(),
+            Some("download".to_owned())
+        );
+    }
+
+    /// 未知方向必须报错并带上原值，不能静默返回空列表。
+    #[test]
+    fn normalize_direction_filter_rejects_unknown_value() {
+        let error = normalize_direction_filter(Some("sideways")).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("sideways"));
+    }
+
+    /// 五个数据库状态值全部放行；大小写必须与存储值一致。
+    #[test]
+    fn normalize_status_filter_accepts_every_documented_status() {
+        for status in [
+            TransferStatus::Pending,
+            TransferStatus::Running,
+            TransferStatus::Success,
+            TransferStatus::Failed,
+            TransferStatus::Cancelled,
+        ] {
+            let normalized = normalize_status_filter(Some(status.as_str())).unwrap();
+            assert_eq!(normalized.as_deref(), Some(status.as_str()));
+        }
+        assert!(normalize_status_filter(Some("  ")).unwrap().is_none());
+        assert!(normalize_status_filter(Some("Success")).is_err());
+    }
+
+    /// 未知状态报错，且提示里列出全部允许值。
+    #[test]
+    fn normalize_status_filter_rejects_unknown_value() {
+        let error = normalize_status_filter(Some("done")).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("done"));
+        assert!(error.message.contains("cancelled"));
+    }
+
+    /// 摘要保持旧 `TransferSummary` 形状；可选字段缺失折成 null。
+    #[test]
+    fn summarize_matches_legacy_transfer_summary() {
+        let summary = summarize(sample_transfer_record());
+        assert_eq!(summary["id"], json!(7));
+        assert_eq!(summary["agent_id"], json!("0000002A"));
+        assert_eq!(summary["direction"], json!("upload"));
+        assert_eq!(summary["local_path"], json!("C:/tmp/a.txt"));
+        assert_eq!(summary["remote_path"], json!("C:/Windows/Temp/a.txt"));
+        assert_eq!(summary["size_bytes"], json!(1024));
+        assert_eq!(summary["transferred_bytes"], json!(512));
+        assert_eq!(summary["status"], json!("running"));
+        assert_eq!(summary["error"], Value::Null);
+        assert_eq!(summary["task_id"], json!("0000002A"));
+        assert_eq!(summary["operator"], json!("local"));
+        assert_eq!(summary["created_at"], json!("2026-11-15T00:00:00Z"));
+        assert_eq!(summary["finished_at"], Value::Null);
+    }
+
+    /// 未落库记录的主键折成 0，避免 JSON 里出现 null 让前端多写分支。
+    #[test]
+    fn summarize_defaults_missing_id_to_zero() {
+        let mut record = sample_transfer_record();
+        record.id = None;
+        assert_eq!(summarize(record)["id"], json!(0));
+    }
+
+    /// 本文件的参数解析副本与 jobs 侧同口径，防止两处实现漂移。
+    #[test]
+    fn param_helpers_share_job_side_semantics() {
+        assert_eq!(parse_hex_u32(" 0x2a "), Some(0x2A));
+        assert_eq!(parse_hex_u32("0x"), None);
+        assert_eq!(param_opt_str(&json!({ "k": "v" }), "k"), Some("v"));
+        assert_eq!(param_opt_str(&json!({ "k": 1 }), "k"), None);
+        assert_eq!(param_opt_u32(&json!({ "k": " 42 " }), "k"), Some(42));
+        assert_eq!(param_opt_u32(&json!({ "k": -1 }), "k"), None);
+    }
 }
