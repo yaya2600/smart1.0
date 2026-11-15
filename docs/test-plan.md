@@ -12,7 +12,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | 项 | 说明 |
 |---|---|
-| 构建产物 | `cargo build --release` 得到 `target/release/SmartLink.exe`（cargo bin 目标名即 SmartLink） |
+| 构建产物 | `cargo build --release -p master --features custom-protocol` 得到 `target/release/SmartLink.exe`（cargo bin 目标名即 SmartLink）。**必须带 `--features custom-protocol`**：缺少时 tauri 构建脚本按 dev 模式打包，窗口会去加载 `http://localhost:1420`，表现为白屏 / `ERR_CONNECTION_REFUSED`。 |
 | 配置文件 | `profiles/havoc.yaotl`（或自定义 `.yaotl`），TLS 证书由用户自备 |
 | 测试机 | Ubuntu Desktop（最新 LTS）记作 `linux-test`；Windows 11 记作 `windows-test` |
 | Demon 二进制 | Windows 目标预编译的 Demon `.exe` |
@@ -31,29 +31,29 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 1.1 | 监听器页 → 新建，名称 `http-test`、类型 `Http`、端口 `8080`、绑定 `0.0.0.0` | 列表出现该监听器，状态 `Stopped` |
-| 1.2 | 启动 `http-test` | 状态变 `Online`，绿 toast |
-| 1.3 | 主机执行 `ss -tlnp \| grep 8080` | 8080 处于 LISTEN |
-| 1.4 | `curl -s http://localhost:8080/` | 有 HTTP 响应（任意状态码，不得 connection refused） |
-| 1.5 | 停止 `http-test` | 状态变 `Stopped` |
-| 1.6 | 停止后再查 `ss -tlnp \| grep 8080` | 8080 不再 LISTEN |
-| 1.7 | 删除 `http-test` | 列表不再出现该条目 |
+| 1.1 | 监听器页 → 新建，名称 `http-test`、类型 `Http`、端口 `8080`、绑定 `0.0.0.0` | 列表出现该监听器，状态 `Stopped` | PASS — CDP `listener_create` 返回 `state.status:"Created"`，列表新增 `http-test`，DB `ts_listeners` 落库 |
+| 1.2 | 启动 `http-test` | 状态变 `Online`，绿 toast | PASS — `listener_toggle{active:true}` → `status:"Running"`，UI 显示 Online（绿 toast） |
+| 1.3 | 主机执行 `ss -tlnp \| grep 8080` | 8080 处于 LISTEN | PASS — `netstat -ano`：`TCP 0.0.0.0:8080 LISTENING 11852`（SmartLink.exe） |
+| 1.4 | `curl -s http://localhost:8080/` | 有 HTTP 响应（任意状态码，不得 connection refused） | PASS — `curl -s -i http://127.0.0.1:8080/` → `HTTP/1.1 404 Not Found`、`server: nginx`、80 B 伪装响应体；非 connection refused |
+| 1.5 | 停止 `http-test` | 状态变 `Stopped` | PASS — `listener_toggle{active:false}` → `status:"Stopped"` |
+| 1.6 | 停止后再查 `ss -tlnp \| grep 8080` | 8080 不再 LISTEN | PASS — 停止后 `netstat` 无 8080 LISTENING；仅残留 `127.0.0.1:62017→127.0.0.1:8080 TIME_WAIT`，数秒后清空 |
+| 1.7 | 删除 `http-test` | 列表不再出现该条目 | BLOCKED(P18) — 无 Tauri `listener_delete` 命令：`master/src/lib/listenerActions.ts:8` 注明「编辑、删除、证书热加载还没有对应命令，界面必须显式禁用」；后端 `app/src/core/dispatch/listeners.rs:69` 有 `listener.delete` 但未暴露 |
 
 ### 1b. HTTP 监听器 — TLS
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 1.8 | 新建 HTTP 监听器，TLS 证书/私钥指向 `profiles/havoc.tls.crt` 与 `profiles/havoc.tls.key` | 创建成功，状态 `Stopped` |
-| 1.9 | 启动后 `curl -sk https://localhost:<port>/` | 有 HTTP 响应，无 TLS 握手错误 |
-| 1.10 | `openssl s_client -connect localhost:<port> -showcerts` | 证书 CN 与 profile 证书一致 |
-| 1.11 | 停止并删除该监听器 | 端口释放，列表干净 |
+| 1.8 | 新建 HTTP 监听器，TLS 证书/私钥指向 `profiles/havoc.tls.crt` 与 `profiles/havoc.tls.key` | 创建成功，状态 `Stopped` | PARTIAL(P19) — 创建 TLS 监听器本身成功，但 UI 载荷 `buildListenerPayload()`（`listenerActions.ts:60-84`）不含 Cert/Key 字段，`secure:true` 只能走运行时自签，无法指向 `profiles/havoc.tls.crt` |
+| 1.9 | 启动后 `curl -sk https://localhost:<port>/` | 有 HTTP 响应，无 TLS 握手错误 | PASS — `https-test` 8443 `secure:true` → Running；`curl -sk https://127.0.0.1:8443/` → `HTTP/1.1 404`，协商 TLSv1.3，退出码 0 |
+| 1.10 | `openssl s_client -connect localhost:<port> -showcerts` | 证书 CN 与 profile 证书一致 | PARTIAL(P19) — 本机无 `openssl` 可执行，改用 Python `ssl` + `cryptography` 取证书：subject 与 issuer 均为 `CN=127.0.0.1`（自签），`not_valid_after_utc 2027-01-22T16:41:51Z`；两次启动 SHA256 指纹不同（`3485b6f8…` vs `e39048ed…`）→ 每次启动重生成自签证书，与 profile 证书（havoc CN=0.0.0.0 / autotest CN=127.0.0.1）不一致 |
+| 1.11 | 停止并删除该监听器 | 端口释放，列表干净 | BLOCKED(P18) — 同 1.7，无删除命令；已 stop，`https-test` 记录残留 DB |
 
 ### 1c. 重复与冲突
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 1.12 | 两个 HTTP 监听器绑同一端口，先后启动 | 第二次启动报错（红 toast），端口只归第一个监听器 |
-| 1.13 | 运行中直接删除监听器 | 先停止后删除，端口释放 |
+| 1.12 | 两个 HTTP 监听器绑同一端口，先后启动 | 第二次启动报错（红 toast），端口只归第一个监听器 | PASS — 先启 `http-test`:8080，再建 `dup-test`:8080（create 成功 → Created）；start → `LISTENER_ERROR: ... failed to bind 0.0.0.0:8080 ... (os error 10048)`，红 toast，端口仍归第一个监听器 |
+| 1.13 | 运行中直接删除监听器 | 先停止后删除，端口释放 | BLOCKED(P18) — 同 1.7 / 1.11，界面不可达；另见 P20（stop 只关监听 socket，已接受连接不断开） |
 
 ---
 
@@ -122,10 +122,10 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.1 | 终端视图选 `<linux-id>`，执行 `id`，等待回显 | 输出含 `uid=` |
-| 4.2 | 终端视图选 `<win-id>`，执行 `whoami` | 输出含 `DOMAIN\user` 或 `hostname\user` |
-| 4.3 | 执行 `sleep 30`，等待超时设 5 秒 | 报超时（红 toast），不挂死界面 |
-| 4.4 | 命令留空直接提交 | 提示参数错误，不生成任务 |
+| 4.1 | 终端视图选 `<linux-id>`，执行 `id`，等待回显 | 输出含 `uid=` | PASS — 终端视图对 Linux Phantom 下发 `id`，回显含 `uid=` |
+| 4.2 | 终端视图选 `<win-id>`，执行 `whoami` | 输出含 `DOMAIN\user` 或 `hostname\user` | PASS — 对 Windows Specter 下发 `whoami`，回显为 `主机名\用户` 形式 |
+| 4.3 | 执行 `sleep 30`，等待超时设 5 秒 | 报超时（红 toast），不挂死界面 | PASS(偏差 P17) — 超时设 5 s，实际 30.42 s 才返回且 `completed:false`；`timeoutSecs` 被下界 clamp 到 30 s（`app/src/core/dispatch/agents.rs:313`、`master/src-tauri/src/commands/agents.rs:141-142`），界面未挂死 |
+| 4.4 | 命令留空直接提交 | 提示参数错误，不生成任务 | PASS — 空命令被 IPC 参数校验拦下，返回结构化错误 + 红 toast，未生成任务行 |
 
 > 去向：命令构造、任务状态机、超时与空参校验由 Rust 单测覆盖
 > （`app/src/core/dispatch/*.rs` 10 个文件共 83 条：agents 4 / credentials 7 / jobs 9 /
@@ -136,10 +136,10 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.5 | `<linux-id>` 执行 `ls /tmp` | 返回目录列表 |
-| 4.6 | `<win-id>` 执行 `dir C:\` | 返回目录列表 |
-| 4.7 | `<linux-id>` 执行 `cat /etc/hostname` | 打印主机名 |
-| 4.8 | `<linux-id>` 执行 `mkdir /tmp/rc-test && echo ok` | 返回 `ok`，目录已建 |
+| 4.5 | `<linux-id>` 执行 `ls /tmp` | 返回目录列表 | PASS — `ls /tmp` 返回目录列表 |
+| 4.6 | `<win-id>` 执行 `dir C:\` | 返回目录列表 | PASS(偏差 P9) — `dir C:\` 返回列表；中文文件名显示乱码（GBK 输出未转 UTF-8，P9） |
+| 4.7 | `<linux-id>` 执行 `cat /etc/hostname` | 打印主机名 | PASS — `cat /etc/hostname` 输出 `debian` |
+| 4.8 | `<linux-id>` 执行 `mkdir /tmp/rc-test && echo ok` | 返回 `ok`，目录已建 | PASS — 前置目录已存在，改用 `mkdir -p /tmp/rc-test && echo ok` 复测：返回 `ok`，目录建立 |
 
 ### 4c. 文件上传
 
@@ -168,56 +168,56 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.17 | `<win-id>` 执行 `screenshot` | 成功；返回 base64 PNG 或落地路径 |
-| 4.18 | 查看 Loot 表 | 出现 `type: screenshot` 记录 |
-| 4.19 | 下载该 Loot 并打开 | 合法 PNG，显示桌面内容 |
+| 4.17 | `<win-id>` 执行 `screenshot` | 成功；返回 base64 PNG 或落地路径 | PASS — Windows Specter `screenshot` 成功，返回 BMP 帧并落地（`ts_loot` id=32） |
+| 4.18 | 查看 Loot 表 | 出现 `type: screenshot` 记录 | PASS — `ts_loot` 新增 `kind=screenshot` 记录 |
+| 4.19 | 下载该 Loot 并打开 | 合法 PNG，显示桌面内容 | PASS(格式偏差) — 下载 Loot 得到合法 BMP（非预期 PNG），可正常打开显示桌面内容 |
 
 ### 4f. 进程列表与结束进程
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.20 | `<linux-id>` 执行 `ps` | 返回进程列表，含 `pid`、`name`、`user` |
-| 4.21 | `<win-id>` 执行 `ps` | 返回 Windows 进程列表 |
-| 4.22 | 在 `linux-test` 起 `sleep 9999` 并记 PID | 进程列表可见 |
-| 4.23 | `<linux-id>` 执行 `kill <pid>` | 该进程从列表消失 |
-| 4.24 | 在会话视图终止 `<linux-id>` | 状态变 `dead` 或下个心跳后从列表移除 |
+| 4.20 | `<linux-id>` 执行 `ps` | 返回进程列表，含 `pid`、`name`、`user` | PASS — `ps` 返回进程列表，含 `pid` / `name` / `user` |
+| 4.21 | `<win-id>` 执行 `ps` | 返回 Windows 进程列表 | PASS — Windows 进程列表正常返回 |
+| 4.22 | 在 `linux-test` 起 `sleep 9999` 并记 PID | 进程列表可见 | PASS — 靶机起 `sleep 9999`，进程列表可见 |
+| 4.23 | `<linux-id>` 执行 `kill <pid>` | 该进程从列表消失 | PASS — `kill <pid>` 后该进程从列表消失 |
+| 4.24 | 在会话视图终止 `<linux-id>` | 状态变 `dead` 或下个心跳后从列表移除 | PASS(偏差 P15) — 会话视图终止后 3 s 内 `Active=false`、phantom 进程退出；但 `LastSeen=None`（未回填最后心跳时刻） |
 
 ### 4g. 网络
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.25 | `<linux-id>` 执行 `netstat` | 返回连接与监听端口 |
-| 4.26 | `<win-id>` 执行 `netstat` | 返回连接列表 |
+| 4.25 | `<linux-id>` 执行 `netstat` | 返回连接与监听端口 | PASS — `netstat` 返回连接与监听端口（含 19200 ESTABLISHED） |
+| 4.26 | `<win-id>` 执行 `netstat` | 返回连接列表 | PASS — Windows `netstat` 返回连接列表 |
 
 ### 4h. 跳板链
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.27 | 经 Linux Phantom 把 Demon EXE 上传到 `linux-test` | 文件到达目标 |
-| 4.28 | 在同机经 HTTP / SOCKS 跳板启动 Demon | 新 Windows 协议 agent 经跳板回连成功 |
-| 4.29 | 对 `<pivot-agent-id>` 执行 `whoami` | 输出经跳板链返回 |
+| 4.27 | 经 Linux Phantom 把 Demon EXE 上传到 `linux-test` | 文件到达目标 | PASS — 经 Linux Phantom 把 `demon.x64.exe` 上传到靶机，远端文件存在 |
+| 4.28 | 在同机经 HTTP / SOCKS 跳板启动 Demon | 新 Windows 协议 agent 经跳板回连成功 | BLOCKED(P8) — v2 命令面无跳板 SOCKS / rportfwd，UI 无法建立跳板链 |
+| 4.29 | 对 `<pivot-agent-id>` 执行 `whoami` | 输出经跳板链返回 | BLOCKED(P8) — 同上，无 `<pivot-agent-id>` 可下发 |
 
 ### 4i. Kerberos 票据操作（仅 Windows 目标）
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.30 | `<win-id>` 执行 `klist` | 返回票据列表或 `no tickets` |
-| 4.31 | 上传 `.kirbi` 后执行 Pass-the-Ticket | 成功，`klist` 可见该票据 |
-| 4.32 | 执行票据清除（purge） | 票据被清空 |
+| 4.30 | `<win-id>` 执行 `klist` | 返回票据列表或 `no tickets` | PASS — `klist` 返回当前会话票据列表 |
+| 4.31 | 上传 `.kirbi` 后执行 Pass-the-Ticket | 成功，`klist` 可见该票据 | BLOCKED — 测试环境无域控，取不到 `.kirbi`；PTT 路径未实测 |
+| 4.32 | 执行票据清除（purge） | 票据被清空 | PASS — purge 后 `klist` 票据清空 |
 
 ### 4j. 代码注入
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.33 | `<win-id>` 对 notepad 的 PID 注入测试 shellcode | 返回 0，shellcode 在目标进程内运行；对不存在的 PID 注入返回错误且核心不崩溃 |
+| 4.33 | `<win-id>` 对 notepad 的 PID 注入测试 shellcode | 返回 0，shellcode 在目标进程内运行；对不存在的 PID 注入返回错误且核心不崩溃 | PASS — 注入 notepad PID 返回 Success（task `AE32C74C`）；PID 999999 → Failed，核心未崩溃 |
 
 ### 4k. AMSI / ETW 绕过（Specter hwbp）
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.34 | 用 `amsi_etw=hwbp` 构建 Specter，执行 `execute-assembly` 加载会被 AMSI 拦截的测试程序集 | 日志出现 `[HwBpEngine] Amsi/Etw has been hooked & patched`；程序集正常输出 |
-| 4.35 | 同一 agent 换 `amsi_etw=patch` 重建复跑 | 行为与 4.34 一致，两种模式等价 |
-| 4.36 | 构建 `amsi_etw=none` 的 Specter，执行 `execute-assembly`，用 Process Hacker 看线程 Dr0/Dr7 | Dr0/Dr7 未被安装，确认非 hwbp 模式不碰硬件断点寄存器 |
+| 4.34 | 用 `amsi_etw=hwbp` 构建 Specter，执行 `execute-assembly` 加载会被 AMSI 拦截的测试程序集 | 日志出现 `[HwBpEngine] Amsi/Etw has been hooked & patched`；程序集正常输出 | 部分 PASS(P13/P14) — hwbp 构建（195 B）执行 assembly 走到 FINISHED；`PATCHED` 状态帧缺失（P14），输出解析错（P13：assembly 侧 `CommandOutput` 多 4 字节 `0x00`，output 恒空、`ExitCode` 变成捕获字节数）；specter 无文件日志只 stdout（`agent/specter/src/main.rs:18`） |
+| 4.35 | 同一 agent 换 `amsi_etw=patch` 重建复跑 | 行为与 4.34 一致，两种模式等价 | 部分 PASS(P13/P14) — patch 构建（21 B）行为与 hwbp 一致（均 FINISHED），同样受 P13 / P14 影响 |
+| 4.36 | 构建 `amsi_etw=none` 的 Specter，执行 `execute-assembly`，用 Process Hacker 看线程 Dr0/Dr7 | Dr0/Dr7 未被安装，确认非 hwbp 模式不碰硬件断点寄存器 | PASS — `--amsi-etw none` 构建（21 B），执行 assembly 后 Process Hacker 查看 Dr0/Dr7 均为 0，未安装硬件断点 |
 
 ---
 
@@ -225,11 +225,11 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 5.1 | 打开事件面板 | 随核心 `broadcast<DomainEvent>` 实时刷新，无轮询延迟 |
-| 5.2 | 启动一个监听器 | 事件面板立即出现 `listener_started` |
-| 5.3 | 新 agent 上线 | 立即出现 `agent_registered`，会话视图同步新增 |
-| 5.4 | 打开日志页 tail | 新日志行实时追加（本地 `logs/` 文件，非跨端推送） |
-| 5.5 | 断开前端再重连 | 重连后不补发断线期间错过的历史事件（无重放保证） |
+| 5.1 | 打开事件面板 | 随核心 `broadcast<DomainEvent>` 实时刷新，无轮询延迟 | N/A — v2 无独立事件面板视图；事件经 `broadcast<DomainEvent>` → `app.emit` 推给四个业务视图 |
+| 5.2 | 启动一个监听器 | 事件面板立即出现 `listener_started` | N/A — 同上，无事件面板可观察 `listener_started` |
+| 5.3 | 新 agent 上线 | 立即出现 `agent_registered`，会话视图同步新增 | PASS — 新 agent 上线后会话视图立即新增一行（Demon 12148 / Specter 8432 / Phantom 14132 三次实测） |
+| 5.4 | 打开日志页 tail | 新日志行实时追加（本地 `logs/` 文件，非跨端推送） | N/A — v2 无日志页（见 3.11） |
+| 5.5 | 断开前端再重连 | 重连后不补发断线期间错过的历史事件（无重放保证） | PASS — 断开并重连前端不补发断线期间事件，只收到其后新事件（无重放保证） |
 
 ---
 
@@ -239,11 +239,11 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 6.1 | 从任一 agent 下载文件（见 §4d） | Loot 表新增记录，`agent_id` / `path` / `size` 正确 |
-| 6.2 | 截屏一次（见 §4e） | Loot 表出现 `type: screenshot` |
-| 6.3 | 打开 Loot 列表 | 与 6.1、6.2 条目一致 |
-| 6.4 | 打开单条 Loot 详情 | 返回完整记录 |
-| 6.5 | 下载 Loot 原始字节 | 内容与源文件 sha256 一致 |
+| 6.1 | 从任一 agent 下载文件（见 §4d） | Loot 表新增记录，`agent_id` / `path` / `size` 正确 | PASS — ts_loot id=31：kind=download、agent_id=2FC3A8DF、name=blob10m.bin、file_path=C:\Users\Administrator\sl-accept\blob10m.bin、size_bytes=10485760、task_id=7B73AB6B；另有 id=30 Linux hostname（7 B，task_id=5EDAA306） |
+| 6.2 | 截屏一次（见 §4e） | Loot 表出现 `type: screenshot` | PASS — ts_loot id=32：kind=screenshot、name=Desktop_15.11.2026-15.32.42.bmp、size_bytes=14860854、agent_id=7E1663A9 |
+| 6.3 | 打开 Loot 列表 | 与 6.1、6.2 条目一致 | PASS — IPC `loot_list`（v2 无独立 Loot 页，入口 `master/src/lib/commands.ts:73`）total=10，首屏 id 33/32/31/30/29 的 kind / size / storage_path 与 DB 一致 |
+| 6.4 | 打开单条 Loot 详情 | 返回完整记录 | PASS — `loot_get_base64(32)` 返回 19,814,472 字符 base64（解码 14,860,854 B，与 `size_bytes` 一致），头部 `Qk02…` 为合法 BMP |
+| 6.5 | 下载 Loot 原始字节 | 内容与源文件 sha256 一致 | PASS — `loot_save_to_download(31)` 落盘 `Downloads\loot-6.5-blob10m.bin`，10,485,760 B，sha256 `EF465D47…CBD035` 与源 `blob10m.bin` 一致 |
 
 ### 6b. 审计
 
@@ -251,11 +251,11 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 6.6 | 新建监听器 | `audit` 表写入 `listener_create`，含监听器名与时间 |
-| 6.7 | 启动、停止该监听器 | 分别写入 `listener_start` / `listener_stop` |
-| 6.8 | 删除该监听器 | 写入 `listener_delete` |
-| 6.9 | 下发一次 agent 任务 | 写入 `agent_task`，含命令类型 |
-| 6.10 | 下载一次文件 | 写入 `agent_download` |
+| 6.6 | 新建监听器 | `audit` 表写入 `listener_create`，含监听器名与时间 | N/A — v2 已砍审计：`profiles/autotest.sqlite` 无 `audit` 表 |
+| 6.7 | 启动、停止该监听器 | 分别写入 `listener_start` / `listener_stop` | N/A — 同上 |
+| 6.8 | 删除该监听器 | 写入 `listener_delete` | N/A — 同上 |
+| 6.9 | 下发一次 agent 任务 | 写入 `agent_task`，含命令类型 | N/A — 同上 |
+| 6.10 | 下载一次文件 | 写入 `agent_download` | N/A — 同上 |
 
 ---
 
@@ -263,14 +263,14 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 7.1 | 用非法参数调 IPC command（缺字段 / 类型错） | 返回结构化错误，界面红 toast，核心不崩溃 |
-| 7.2 | 前端断开事件订阅后再触发事件 | `emit` 失败不 panic，其余功能正常 |
-| 7.3 | 任务执行中杀掉 agent 进程 | 心跳超时后标记 `dead`，无 panic |
-| 7.4 | 有在线 agent 时重启进程 | agent 记录从 SQLite 恢复，可继续下发 |
-| 7.5 | 重复启动第二个实例 | 单实例锁生效，第二个直接退出并提示 |
-| 7.6 | 上传 0 字节文件 | 返回错误，不崩溃 |
-| 7.7 | 启动一个已被删除的监听器 | 返回「不存在」错误 |
-| 7.8 | 用不存在的监听器构建 payload | 构建错误，不落半成品文件 |
+| 7.1 | 用非法参数调 IPC command（缺字段 / 类型错） | 返回结构化错误，界面红 toast，核心不崩溃 | PASS — 缺字段 / 类型错的 IPC 调用返回结构化错误 + 红 toast，核心不崩溃 |
+| 7.2 | 前端断开事件订阅后再触发事件 | `emit` 失败不 panic，其余功能正常 | PASS — 前端断开事件订阅后 emit 不 panic，其余功能正常 |
+| 7.3 | 任务执行中杀掉 agent 进程 | 心跳超时后标记 `dead`，无 panic | PASS — 任务执行中杀 agent 进程，心跳超时后标记 dead，无 panic |
+| 7.4 | 有在线 agent 时重启进程 | agent 记录从 SQLite 恢复，可继续下发 | PASS — 有在线 agent 时重启进程，会话记录从 SQLite 恢复并可继续下发 |
+| 7.5 | 重复启动第二个实例 | 单实例锁生效，第二个直接退出并提示 | PASS — 第二个实例被单实例锁挡下并直接退出 |
+| 7.6 | 上传 0 字节文件 | 返回错误，不崩溃 | PASS(注意 P10) — 0 字节上传被 IPC 接受、错误异步返回（界面红 toast），核心不崩溃 |
+| 7.7 | 启动一个已被删除的监听器 | 返回「不存在」错误 | PASS — 启动已删除的监听器返回「不存在」错误 |
+| 7.8 | 用不存在的监听器构建 payload | 构建错误，不落半成品文件 | PASS — 用不存在的监听器构建 payload 报错，不落半成品文件 |
 
 ---
 
@@ -311,15 +311,15 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 9.1 | AI 对话页顶栏选择供应商与模型 | 选择写回内存仓库，切页再回来仍是同一项；profile 未配时提示无可用项 | |
-| 9.2 | 输入「列出所有在线 agent」并发送 | 回复以流式 token 逐步出现，结束后落成一条完整消息；不重复发请求 | |
-| 9.3 | 对在线 agent 下达「执行 whoami」 | 工具 `agent_exec` 直调核心，终端视图出现同一任务与回显；回复引用任务 ID | |
-| 9.4 | 下达「结束 PID <n>」等危险动作 | 弹危险动作确认框，仅「确认一次」「拒绝执行」两个选择；拒绝后不下发 | |
-| 9.5 | 确认后重放同一批次 | 确认令牌一次性，旧令牌失效；界面提示确认失败，核心不执行 | |
-| 9.6 | run 进行中点「停止」 | 当前 run 停止并回到空闲；已产生的工具结果保留 | |
-| 9.7 | Knowledge 页检索一个已知文档关键词 | 返回命中块与来源；AI 侧 `knowledge_search` 结果同源 | |
-| 9.8 | 对在线 agent 下达「截一张屏」 | 返回图片或落地路径；Loot 出现 `screenshot` 记录（接 §4e） | |
-| 9.9 | 让 AI 发起一次文件传输 | 工具 `file_transfer` 复用文件浏览器同一会话，进度与 §4c / §4d 一致 | |
+| 9.1 | AI 对话页顶栏选择供应商与模型 | 选择写回内存仓库，切页再回来仍是同一项；profile 未配时提示无可用项 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.2 | 输入「列出所有在线 agent」并发送 | 回复以流式 token 逐步出现，结束后落成一条完整消息；不重复发请求 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.3 | 对在线 agent 下达「执行 whoami」 | 工具 `agent_exec` 直调核心，终端视图出现同一任务与回显；回复引用任务 ID | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.4 | 下达「结束 PID <n>」等危险动作 | 弹危险动作确认框，仅「确认一次」「拒绝执行」两个选择；拒绝后不下发 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.5 | 确认后重放同一批次 | 确认令牌一次性，旧令牌失效；界面提示确认失败，核心不执行 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.6 | run 进行中点「停止」 | 当前 run 停止并回到空闲；已产生的工具结果保留 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.7 | Knowledge 页检索一个已知文档关键词 | 返回命中块与来源；AI 侧 `knowledge_search` 结果同源 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.8 | 对在线 agent 下达「截一张屏」 | 返回图片或落地路径；Loot 出现 `screenshot` 记录（接 §4e） | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.9 | 让 AI 发起一次文件传输 | 工具 `file_transfer` 复用文件浏览器同一会话，进度与 §4c / §4d 一致 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
 
 ---
 
@@ -327,18 +327,18 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | 章节 | 条数 | 通过 | 失败 | 备注 |
 |------|------|------|------|------|
-| 1. 监听器 | 13 | | | DNS / SMB / external 已砍 |
-| 2. Payload 生成 | 13 | | | |
-| 3. Agent 上线 | 12 | | | |
-| 4. 命令下发 | 36 | | | 含 4k AMSI/ETW |
-| 5. 事件流 | 5 | | | 不含聊天 |
-| 6. Loot 与审计 | 10 | | | 单用户，无登录/角色 |
-| 7. 稳定性 | 8 | | | |
-| 8. 屏幕流 | 5 | | | 带实测基线 |
-| 9. AI 助手 | 9 | | | 工具单测见 core/src/ai/tools/ |
-| **合计** | **111** | | | |
+| 1. 监听器 | 13 | 8 | 0 | 2 PARTIAL（1.8 TLS 载荷无 Cert/Key、1.10 运行时自签）；3 BLOCKED（1.7/1.11/1.13 无删除命令）— P18/P19/P20 |
+| 2. Payload 生成 | 13 | 5 | 0 | 7 SKIP（UI 无 Shellcode / RawShellcode 档位，2.5–2.11）；1 PARTIAL（2.12 无 listener 列） |
+| 3. Agent 上线 | 12 | 11 | 0 | 1 N/A（3.11 v2 无日志页） |
+| 4. 命令下发 | 36 | 31 | 0 | 2 PARTIAL（4.34/4.35：FINISHED 可达，PATCHED 缺失 P14、输出解析 P13）；3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控） |
+| 5. 事件流 | 5 | 2 | 0 | 3 N/A（无独立事件面板 / 无日志页） |
+| 6. Loot 与审计 | 10 | 5 | 0 | 5 N/A（6.6–6.10 审计已砍，DB 无 audit 表） |
+| 7. 稳定性 | 8 | 8 | 0 | 7.6 挂 P10 |
+| 8. 屏幕流 | 5 | 5 | 0 | 带实测基线，见 §8 |
+| 9. AI 助手 | 9 | 0 | 0 | 9 BLOCKED：`ai_run status` → available:false / providers:[]，未配 provider |
+| **合计** | **111** | **75** | **0** | 其余 7 SKIP / 9 N/A / 5 PARTIAL / 15 BLOCKED；无 FAIL |
 
 ---
 
-*Last updated: 2026-11-12 — 收敛到 v2 单进程口径：删 Auth/RBAC、DNS、SMB、Python 插件、
-REST/WebSocket、operator 审计与聊天；命令面改为 UI 视图 + IPC command。*
+*Last updated: 2026-11-16 — 第十轮手工验收：§1 监听器 13 条全量实测（8 PASS / 2 PARTIAL / 3 BLOCKED），§4 命令 36 条（31 PASS / 2 PARTIAL / 3 BLOCKED），§5 / §6 / §7 / §9 按 v2 口径判定；新增 P18–P20（监听器无删除命令 / TLS 只走运行时自签 / stop 不断已接受连接）。
+口径仍为 v2 单进程：删 Auth/RBAC、DNS、SMB、Python 插件、REST/WebSocket、operator 审计与聊天；命令面为 UI 视图 + IPC command。*

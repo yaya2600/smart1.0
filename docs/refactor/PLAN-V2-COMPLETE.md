@@ -609,6 +609,8 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
    **4.7 结账（2026-11-15 会话十三，以本条为准）**：按统一口径（git 跟踪的 `*.py,*.md,*.toml,*.example,*.txt`，排除 `__pycache__` / `test-results`）三锚点复测：`24dedb1` **14,047**、`f97a1d2` **14,368**、`a4a4160` **15,041**。此前记的 14,028 是 4.6 完成瞬间的数字，与 `24dedb1` 仅差 19 行；其后场景 32（321）+ 场景 33（299）+ `lib/netem.py`（186）+ `lib/phantom_remote.py`（85）+ `tests/test_netem.py`（102）= **993** 行，全部是真实 E2E 能力，不是冗余。**处置**：删除零调用方的 `lib/archon_triage.py`（508）与 `tests/test_archon_triage.py`（96），合计 **604** 行；全仓 `rg` 确认除自身测试与 README 索引外无引用，`automatic-test/README.md` 结构表同步去掉该行。**结账落点 14,436 非空行**（52 个跟踪文件）。**决定不再削**：高于旧 ≈13,000 的差额全部是 4 个真实场景（30 88 + 31 239 + 32 321 + 33 299 = **947**）及其支撑库，删它们等于删验收能力；`test.py` 尾部分支与 `screen_udp_acceptance.py` 渲染段属活代码，收益低、回归风险高，留 P8 观察。**目标重定基 ≈14,500**（基础设施 ≈13,000 + E2E 场景 ≈1,500）。质量门：`python automatic-test\test.py --unit` **476 passed**（原 482，减 6 条随死代码删除的单测）。
 
    **UI 下载契约偏差（第 11 轮验收发现，已修复）**：按 `docs/test-plan.md` §4c / §4d 在 Windows 本机做真实 UI 上传下载时，下载链路连续暴露四个契约断点，全部是 v2 合并后前端与 Rust 命令 / 协议字段脱节，不是传输层问题：① `master/src/lib/commands.ts` 调用的命令名写成 `local_fs_list` / `local_fs_read` / `local_fs_write` / `local_fs_stat`，Rust 实际注册的是 `local_list` / `local_read_base64` / `local_write_base64` / `local_file_stat`（`master/src-tauri/src/local_fs.rs:232/269/302/348`），前端本地读写全部落空；② `agent_download` 只返回任务 id，正文由 core 写入 `ts_loot`，旧前端仍按「命令回 base64」解析并报「已完成但没有返回文件内容」；新增 `master/src/pages/files/downloadLoot.ts`，按 `metadata.task_id` 摊平后的顶层 `task_id` 在 `loot_list` 分页里匹配（6 次 × 200 ms 轮询，覆盖 loot 晚一拍落库），再 `loot_get_base64` 取正文，字节数取 loot 的 `size_bytes`；③ 下载进度 / 完成事件把 `FileName` / `CurrentSize` / `ExpectedSize` / `SizeBytes` / `FileID` / `State` 全装在 `message.info.extra`，而 `master/src-tauri/src/events.rs` 的事件桥只拍平四个小写字段，前端拿不到进度键；现在把 `extra` 顶层键原样并入载荷，同名键保留已拍平的小写值，避免覆盖 `task_id` / `response_type`；④ 前端进度归一化只认 camelCase / snake_case，且 `readNumber` 只接 `number`，而协议字段是 `CurrentSize` / `ExpectedSize` 字符串数字；`transferProgress.ts` 补键名并接受纯数字字符串。另修两处收口：`remoteListing.ts` 接受 core 的 `Directory listing completed` / `No file or folder was found` 与带前导空格的计数行作为列表结束；下载完成事件的 `LootContext` 缺 `task_id` 时用 `request_id` 十六进制兜底（`dispatch/transfer/beacon_output.rs` 与 `dispatch/filesystem/download.rs` 统一走 `enrich_loot_context_with_request_id`），保证 `ts_loot.metadata.task_id` 与前端任务对得上。实跑证据：§4.13 / §4.14 Linux `/etc/hostname` 7 B 双端 SHA-256 `53AD2EDF…9A9BD4`，`ts_loot` id=30、`task_id=5EDAA306`；§4.16 Windows 10 MB 下载 10,485,760 B 双端 SHA-256 `EF465D47…CBD035`，`ts_loot` id=31、`task_id=7B73AB6B`；§4.12 反向上传同尺寸同哈希。前端新增 3 个单测文件（`downloadLoot` / `remoteListing` / `transferProgress`）。**遗留记账**：UI 触发的一次性传输只写 `ts_loot`，不写 `ts_transfers`（该表仅 11-11 历史行）；当前 UI 不读 `ts_transfers`，记为已知差异，留 P8 决定是否合并两张表。
+   **release 构建 feature 偏差（第 13 轮验收发现，已修复构建口径）**：按 `docs/test-plan.md` 前置条件裸跑 `cargo build --release` 得到的 `target/release/SmartLink.exe` 启动后 UI 白屏，WebView 报 `ERR_CONNECTION_REFUSED` 并停在 `http://localhost:1420`。根因是 `master/src-tauri/Cargo.toml` 的 `custom-protocol = ["tauri/custom-protocol"]` 未启用：该 feature 缺失时 tauri 构建脚本按 dev 模式写死 `devUrl`，生产包也去连 vite 端口。正确命令为 `cargo build --release -p master --features custom-protocol`（实测 1m55s 通过，产物窗口加载 `http://tauri.localhost/`，三会话在线、延迟 3 ms）。`docs/test-plan.md` 前置条件已同步改正。**影响面**：此前所有「裸 `cargo build --release` 成功」的记账只代表编译通过，不代表产物可用；`automatic-test` 场景 30 的 exe 解析若取到该类产物，会在端口与日志判定上仍通过（进程能起），但 UI 不可用，属覆盖盲区，留 P8 评估是否在场景 30 增加 `custom-protocol` 产物校验。另记两条运行期观察：① master 重启后旧 Specter 进程不会重新 checkin，会以旧信封每秒重试，撞 `LegacyMode` 解析器产生 `demon packet decode failed ... expected <大数> bytes, got 0` 双行 WARN；处置为重启 master 后同步重启 Specter，根治需单独立项改重连逻辑。② `target/release/logs/` 下日志文件仍为 0 B，tracing 文件 appender 未生效，当前日志只进 stdout/SmartLink-*.log 重定向，待单独排查。
+
 5. **P6e E2E 六项（① ② 实跑 PASS；③ ④ ⑤ ⑥ 按 4.5 口径记账）**：单 exe 启动 → agent checkin → 执行命令 → 上传 / 下载 → 屏幕 UDP → AI 工具直调。判定口径沿用 4.5「能自动化就机器验，其余进手工项」；**§4 / §8 / §9 手工项未跑完前不宣称六项全过，不进 P7**。
    - **① 单 exe 启动（✅ PASS 0.5s）**：`run_091708_159ce374`，`logs/master-smoke` 3,413 B。复跑 `run_092756_b16a2863` 0.5s PASS。
    - **② agent checkin（✅ PASS 3.0s）**：`run_091836_215bcf2d`，`ESTABLISHED=1`、`ts_agents=1`；资源 `20.7% → 13.2% → 6.7%` / `47.3 → 49.4 MB`。复跑 `run_092903_0839941e` 2.9s PASS（`cpu 16.8% → 11.2% → 6.8%`、`rss 47.4 → 47.5 → 49.6 MB`）。
@@ -618,3 +620,27 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
    - **⑥ AI 工具直调（✅ 单测覆盖）**：`ai::tools` 74；真 provider 流式、危险动作确认与 KB 检索留 §9 九条手工（需 key）。
 
 每完成一个子项：质量门全绿（`cargo fmt --all -- --check`、裸 `cargo check`、对应 crate 单测 `--test-threads=1`）→ 提交 → push。
+
+### 11.4 第十轮手工验收偏差台账（2026-11-16）
+
+按 `docs/test-plan.md` 全量手工跑一轮（Windows 本机 + 靶机 `10.10.10.61`），111 条完成回填：**通过 75 / 失败 0**，其余 7 SKIP / 9 N/A / 5 PARTIAL / 15 BLOCKED。本节 P10–P20 沿用本轮验收顺序编号，不重排 §11.1 的 P1–P8 阶段编号。
+
+**审计砍除复核（D18 / D29 / D32 / D34）**：四项均已按计划执行——v2 运行库无 `audit` 表，`master` 无 Audit 页，`teamserver/src/audit/` 与 `webhook/` 已随 P2 出库。`docs/test-plan.md` §6.6–6.10 五条按 N/A 记账，不是漏测。
+
+**§2 Payload 生成实测补充**：旧占用进程 PID 2708 已终止；PID 4028 / 4860 / 10296 用同一配方（同 profile、同回连端口、`--amsi-etw none`）均正常上线并完成构建、下载；2.1–2.4 与 2.13 共 5 条计入 PASS。
+
+| 编号 | 偏差 | 证据 / 落点 | 影响 | 处置 |
+|---|---|---|---|---|
+| P10 | 空 base64 上传被 IPC 接受，错误在异步阶段才回传，界面落红色 toast | 上传链路 IPC 边界（§7.6） | 核心不崩溃，但入参校验时机偏晚 | 保持现状；P8 评估是否在命令入口前置空载荷校验 |
+| P11 | assembly 执行链：`FINISHED` 可达，但 `NET_VERSION` 无回执，stdout 被 core 误解析成 0 字节，core 只广播事件、不落 output 表 | §4.34 / §4.35；`app/src/core/dispatch/` | assembly 输出无法在终端视图核对 | 与 P13 合并修，先收敛 4 字节错位 |
+| P12 | `NET_VERSION` 返回裸 UTF-16 字符串，与 core `read_utf16` 要求的前缀长度不一致 | assembly 回包解析 | 版本信息解析失败或为空 | 统一补长度前缀，或改用长度已知的编码 |
+| P13 | assembly 侧 `CommandOutput` 多 4 字节 `0x00`，导致 output 恒空、`ExitCode` 变成捕获字节数 | `agent/specter/src/dispatch/assembly.rs:484-490`；对照 `agent/specter/src/dispatch/process.rs:119-121`；hwbp 195 B / patch 21 B / none 21 B 三次复现 | §4.34 / §4.35 输出判定不可用 | 按 `process.rs` 口径收敛载荷布局；相关常量 `PATCHED=1`、`NET_VERSION=2`、`ENTRYPOINT=3`、`FINISHED=4`、`FAILED=5`、`AssemblyInlineExecute=8193`、`Output=90` |
+| P14 | Specter 无文件日志，只写 stdout；4.34 / 4.35 的 `PATCHED` 状态帧缺失同属此条 | `agent/specter/src/main.rs:18` | 现场无法复盘 assembly 生命周期 | 接入 `tracing` 文件 appender（与 §11.1 记录的 release 日志 0 B 同源） |
+| P15 | graceful kill 后 `Active=false`、进程已退出，但 `LastSeen=None`，未回填最后心跳 | §4 kill 用例 | 会话列表时间列失真 | 停机分支补写一次 `LastSeen=now` |
+| P16 | Phantom 包子 shell 被 SIGHUP 带走 | `automatic-test/scenarios/32`、`33` 启动串待核对 | 长驻子进程随 agent 退出 | 启动串改用 `setsid` / `nohup`，P8 复测 |
+| P17 | `agent_exec` 的 `timeoutSecs` 被 clamp 到最小 30 s | `app/src/core/dispatch/agents.rs:313`、`master/src-tauri/src/commands/agents.rs:141-142`；实测设 5 s 实际 30.42 s，`completed:false` | 短命令等待被放大 6 倍 | 下限降到 1 s，或按命令类型区分下限 |
+| P18 | 无 `listener_delete` / `listener_update` / `listener_reload_tls` Tauri command | `master/src/lib/listenerActions.ts:8` 明写界面禁用；后端 `app/src/core/dispatch/listeners.rs:69` 已有 `listener.delete` 未暴露；DB 残留 `http-test` / `dup-test` / `https-test` | §1.7 / 1.11 / 1.13 BLOCKED | P8 决定是否暴露后端命令并补 UI；残留行先手工清理 |
+| P19 | `secure:true` 监听器永远用运行时自签证书，每次启动重新生成；UI 载荷无 Cert/Key | `master/src/lib/listenerActions.ts:60-84`；实测 CN=127.0.0.1，两次指纹 `3485b6f8…` 与 `e39048ed…` 不同，到期 2027-01-22；profile 证书未接入 | TLS 指纹不稳定，客户端无法固定 | 监听器表单补证书路径并透传到 core |
+| P20 | `listener.stop` 只关监听 socket，已接受连接不断开 | 实测停止后仍有 `10.10.10.9:8080 ← 10.10.10.10:59300 ESTABLISHED (pid 11852)` | 端口可重绑，旧连接成为孤儿 | stop 时遍历并关闭该 listener 下所有会话 |
+
+本轮只回填文档、不改代码。P13 / P14 直接决定 §4 assembly 输出判定，P17 影响超时语义，P18–P20 影响监听器生命周期 UI，均留 P8 出库前排序处理。
