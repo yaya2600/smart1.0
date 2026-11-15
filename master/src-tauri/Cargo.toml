@@ -31,24 +31,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 本地文件读写：上传把文件编码成 base64，下载把 base64 还原成字节。
 base64 = "0.22"
-# 明文 HTTP 探测：连接页用 GET /api/v1/health 判断可达性；
-# 固定指纹路径把自建 rustls ClientConfig 交给它。
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-# 异步运行时原语：tauri 的 runtime 已带 tokio，本 crate 直接用到的
-# 只有 spawn_blocking（rt）、#[tokio::test]（macros）与 broadcast 错误类型（sync）。
-tokio = { version = "1", features = ["rt", "macros", "sync"] }
-# TLS 证书指纹固定：SHA-256 摘要。
-sha2 = "0.10"
-# 证书指纹固定用 rustls 自建 ClientConfig；ring 提供签名校验算法。
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# 异步运行时原语：tauri 的 runtime 已带 tokio，本 crate 只用到 broadcast 错误类型（sync）。
+tokio = { version = "1", features = ["sync"] }
 # 关键路径日志：统一走 tracing facade；subscriber 与落盘 appender 由
 # Core::boot 初始化，master 不再自带日志栈。
 tracing = "0.1"
-
-# 系统凭据库：teamserver API key 存 Windows Credential Manager，
-# 不再明文写 connection.json / localStorage。
-# 只启用 v1 兼容接口与 Windows 原生存储，避免额外拉起 Linux Secret Service 依赖。
-keyring = { version = "4.2", default-features = false, features = ["v1", "windows-native-keyring-store"] }
 
 [features]
 # 生产构建必须显式启用：tauri 的 custom-protocol 是“把 dist 嵌入二进制并以自定义协议加载”的开关。
@@ -56,6 +43,3 @@ keyring = { version = "4.2", default-features = false, features = ["v1", "window
 # （http://localhost:1420），本地没有 vite 进程时就是 ERR_CONNECTION_REFUSED 白屏。
 custom-protocol = ["tauri/custom-protocol"]
 
-[dev-dependencies]
-# 仅 example/e2e_probe 使用：example 需要自己的 async runtime 入口。
-tokio = { version = "1", features = ["full"] }

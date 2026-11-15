@@ -9,16 +9,13 @@
 //! 而该参数只能经 `WebviewWindowBuilder::additional_browser_args` 传入
 //! （`tauri.conf.json` 没有对应字段），由 config 自动创建的窗口拿不到它。
 
-mod api;
 // P3 3b：按业务域拆分的单进程命令层（直调 Arc<Core>，不走 REST）。
 mod commands;
 // P3 3c：core.bus → 前端 `agent:event` 的事件桥。
 mod events;
-// 下载落盘工具：文件名清洗与同名去重，被 api / local_fs 共用。
+// 下载落盘工具：文件名清洗与同名去重，被 local_fs 与命令层共用。
 mod fs_util;
 mod local_fs;
-// 公开给 examples/ 里的联调探针复用，避免探针另写一份（可能退化的）TLS 配置。
-pub mod tls;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -212,13 +209,8 @@ pub fn run() {
     let shutdown_core = Arc::clone(&core);
 
     let builder = tauri::Builder::default()
-        .manage(api::ConnectionState::default())
         .manage(core)
         .invoke_handler(tauri::generate_handler![
-            api::save_connection,
-            api::get_connection,
-            api::probe_connection,
-            api::fetch_server_fingerprint,
             // 3b-1：agent 域与文件传输域改走 CoreCommand 直调。
             commands::agents::agent_list,
             commands::agents::agent_show,
@@ -275,12 +267,7 @@ pub fn run() {
         .setup(move |app| {
             // 单例唤醒线程：后启动的实例连入即把已有窗口提到前台。
             spawn_instance_focus_thread(app.handle().clone(), instance_listener);
-            // 先恢复落盘的连接配置：WebView 的 localStorage 会随 profile
-            // 更换而清空，磁盘文件才是跨 profile 的权威来源。
             use tauri::Manager;
-            if let Some(saved) = api::load_persisted_connection(app.handle()) {
-                app.state::<api::ConnectionState>().replace(saved);
-            }
             // 窗口在此创建：走到这里时 Runtime 已就绪，可以安全建窗口。
             build_main_window(app.handle())?;
             // 3c 事件桥：把 core.bus 的操作员事件推成前端 `agent:event`。
