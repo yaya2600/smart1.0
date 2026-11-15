@@ -19,16 +19,6 @@ import { Knowledge } from "./pages/Knowledge";
 import { Scripts } from "./pages/Scripts";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
-import { useToast } from "./components/ui/toast";
-import {
-  AUTO_PINNED_FINGERPRINT_KEY,
-  applyConnection,
-  fetchConnection,
-  loadConnection,
-  saveConnection,
-} from "./lib/apiClient";
-import type { ServerConnection } from "./lib/apiClient";
-import { parseEndpoint } from "./lib/connectionInfo";
 import { useServerStatus } from "./lib/useServerStatus";
 import { useNavCounts } from "./lib/useNavCounts";
 import { APP_DISPLAY_VERSION } from "./lib/version";
@@ -67,19 +57,11 @@ function loadCollapsed(): boolean {
 }
 
 /**
- * 全局状态栏：左侧「已连接 + teamserver 地址 + 实测延迟」，右侧版本号。
- * Agent / 监听 / 操作员 / 运行时长已按要求移除。
+ * 全局状态栏：左侧「连接状态 + 实测延迟」，右侧版本号。
+ * v2 为单进程单二进制，不再展示 teamserver 地址：健康检查直接打到进程内的 Core。
  * 位于 .app 最外层底部，高度 30px（原型 CSS .statusbar）。
  */
-function StatusBar({
-  status,
-  connection,
-}: {
-  status: ServerStatus;
-  connection: ServerConnection;
-}) {
-  // 连接地址解析：主机、端口、协议
-  const endpoint = parseEndpoint(connection.baseUrl);
+function StatusBar({ status }: { status: ServerStatus }) {
   // 健康检查是否成功；null 表示首轮探测尚未返回
   const online = status.connected === true;
   const pending = status.connected === null;
@@ -100,11 +82,6 @@ function StatusBar({
         <span className={onlineClass}>
           <span className="dot" aria-hidden="true" />
           <span className="status-conn">{connectionText}</span>
-        </span>
-        <span className="status-sep" aria-hidden="true" />
-        <span className="mono">
-          {endpoint.host}
-          {endpoint.port ? `:${endpoint.port}` : ""}
         </span>
         <span className="status-sep" aria-hidden="true" />
         <span>
@@ -141,9 +118,6 @@ function AppShell() {
   const [filesAgentId, setFilesAgentId] = useState<string>("");
   // 屏幕监控页的目标 agent id：从抽屉「屏幕监控」带入；空串表示未指定
   const [screenAgentId, setScreenAgentId] = useState<string>("");
-  const [connection, setConnection] = useState<ServerConnection>(loadConnection);
-  // 全局提示：启动自检固定证书指纹后给用户一次可见反馈
-  const toast = useToast();
   // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
   const status = useServerStatus();
   // 屏幕流 UDP 端点：从健康检查的 screen_udp_port / screen_udp_host 归一化。
@@ -154,91 +128,6 @@ function AppShell() {
   );
   // 侧栏徽章：载荷与 AI 待审批来自进程内命令，脚本来自本机
   const navCounts = useNavCounts(status);
-
-  // 启动时把连接配置同步给 Rust 侧。
-  //
-  // 顺序很重要：localStorage 属于 WebView profile，换 profile 或重装
-  // WebView2 后会被清空；此时若直接写入前端默认值，会把 Rust 从
-  // connection.json 恢复出来的真实配置覆盖掉，用户就会看到又连回了
-  // 127.0.0.1。所以先判断 localStorage 是否有值，没有就先取 Rust 的
-  // 持久化配置，再补写回 localStorage。
-  useEffect(() => {
-    void (async () => {
-      try {
-        // 磁盘配置是权威来源：先取 Rust 侧读到的 connection.json，
-        // 避免换 WebView profile 后 localStorage 里的旧默认值反过来
-        // 覆盖掉用户真正保存的 VPS 地址。
-        const saved = await fetchConnection();
-        if (saved) {
-          saveConnection(saved);
-          setConnection(saved);
-          await applyConnection(saved);
-          return;
-        }
-      } catch {
-        // 浏览器预览没有 Tauri 运行时：回落到 localStorage / 默认配置
-      }
-      await applyConnection(connection).catch(() => {
-        // 浏览器预览没有 Tauri 运行时：忽略，状态栏会给出未连接提示
-      });
-    })();
-    // 只在首次挂载执行：后续变更由设置页显式调用 applyConnection
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // 启动自检若自动固定过自签证书指纹，提示一次并清除标记。
-  // 这是首次连接自签 teamserver 的安全决策：指纹取自本次 TLS 握手，
-  // 用户之后可在设置页清空指纹退回系统 CA 校验。
-  useEffect(() => {
-    let pinned: string | null = null;
-    try {
-      pinned = window.sessionStorage.getItem(AUTO_PINNED_FINGERPRINT_KEY);
-      if (pinned) {
-        window.sessionStorage.removeItem(AUTO_PINNED_FINGERPRINT_KEY);
-      }
-    } catch {
-      // sessionStorage 不可用时静默：不显示提示，但连接本身不受影响
-    }
-    if (pinned) {
-      toast(`已自动读取并固定服务器证书指纹：${pinned}`, "info");
-    }
-    // 只在挂载时执行一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // 订阅 Rust 侧连接变化：任何调用 save_connection 的地方都会广播，
-  // 这里统一回填 state，避免侧栏信息卡与状态栏继续显示旧地址。
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const { listen } = await import("@tauri-apps/api/event");
-        const stop = await listen<{
-          base_url: string;
-          api_key: string;
-          cert_fingerprint?: string | null;
-        }>("connection-changed", (event) => {
-          setConnection({
-            baseUrl: event.payload.base_url,
-            apiKey: event.payload.api_key,
-            certFingerprint: event.payload.cert_fingerprint ?? "",
-          });
-        });
-        if (cancelled) {
-          stop();
-        } else {
-          unlisten = stop;
-        }
-      } catch {
-        // 非 Tauri 环境没有事件系统：设置页仍通过 onSaved 直接更新 state
-      }
-    })();
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, []);
 
   // 收起态持久化（与原型 setItem 时机一致：切换时立即写）
   useEffect(() => {
@@ -340,7 +229,7 @@ function AppShell() {
           </div>
         </main>
       </div>
-      <StatusBar status={status} connection={connection} />
+      <StatusBar status={status} />
       {/* 详情抽屉挂在 .app 内、状态栏之后 */}
       <SessionDrawer
         row={drawerRow}
