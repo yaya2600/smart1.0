@@ -88,16 +88,25 @@ fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
         .ok_or_else(|| ToolError::invalid(format!("缺少字符串参数 `{key}`")))
 }
 
+/// 归一化 listener 名称：去掉首尾空白，空串直接报参数错误。
+///
+/// `param_name` 与 `control()` 共用这一口径：前者来自 JSON 的 `name` 字段，
+/// 后者来自 `CoreCommand::ListenerControl` 的结构化参数，两条入口都必须
+/// 拒绝空名，否则仓储层会出现无法定位的 listener 记录。
+fn normalize_name(raw: &str) -> Result<&str, ToolError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(ToolError::invalid("listener 名称不能为空"));
+    }
+    Ok(name)
+}
+
 /// 读取必填的 `name` 参数，并做 trim 与空串校验。
 ///
 /// 旧 REST 的 `{name}` 是路径段，不可能为空；会话命令走 JSON，调用方可能传
 /// 空串或纯空格，这里统一在入口拦掉，避免把空名传进仓储层再报难懂的错误。
 fn param_name(params: &Value) -> Result<&str, ToolError> {
-    let name = param_str(params, "name")?.trim();
-    if name.is_empty() {
-        return Err(ToolError::invalid("listener 名称不能为空"));
-    }
-    Ok(name)
+    normalize_name(param_str(params, "name")?)
 }
 
 /// 把后端结构序列化成 JSON。
@@ -254,25 +263,22 @@ async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
 async fn mark(core: &Core, params: &Value) -> Result<Value, ToolError> {
     // 先取名字再解析 mark：两个必填参数都缺时先报 `name`，与旧会话层一致。
     let name = param_name(params)?;
-    let mark = params
-        .get("mark")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::invalid("缺少字符串参数 `mark`"))?
-        .trim();
+    control(core, name, parse_mark(param_str(params, "mark")?)?).await
+}
 
-    // 旧 REST 的 mark 匹配不区分大小写，这里保持同一口径。
-    let action = if mark.eq_ignore_ascii_case(MARK_START) || mark.eq_ignore_ascii_case(MARK_ONLINE)
-    {
-        ListenerAction::Start
+/// 把 `mark` 的四个别名解析成启停动作。
+///
+/// 旧 REST 的 mark 匹配不区分大小写，`online` / `offline` 是旧前端对
+/// `start` / `stop` 的叫法；两条路径最终都落到同一个 `control()`。
+fn parse_mark(raw: &str) -> Result<ListenerAction, ToolError> {
+    let mark = raw.trim();
+    if mark.eq_ignore_ascii_case(MARK_START) || mark.eq_ignore_ascii_case(MARK_ONLINE) {
+        Ok(ListenerAction::Start)
     } else if mark.eq_ignore_ascii_case(MARK_STOP) || mark.eq_ignore_ascii_case(MARK_OFFLINE) {
-        ListenerAction::Stop
+        Ok(ListenerAction::Stop)
     } else {
-        return Err(ToolError::invalid(format!(
-            "不支持的 mark `{mark}`；只能是 start/online/stop/offline"
-        )));
-    };
-
-    control(core, name, action).await
+        Err(ToolError::invalid(format!("不支持的 mark `{mark}`；只能是 start/online/stop/offline")))
+    }
 }
 
 /// `listener.access` / `listener.set_access` 在 v2 没有后端实现。
@@ -321,10 +327,8 @@ pub(super) async fn control(
     name: &str,
     action: ListenerAction,
 ) -> Result<Value, ToolError> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(ToolError::invalid("listener 名称不能为空"));
-    }
+    // 与 `param_name` 共用同一归一化口径，命令通道与工具通道不会出现分歧。
+    let name = normalize_name(name)?;
 
     let result = match action {
         // 启动会绑定端口并派生 accept 循环，失败原因以 ListenerManagerError 原样透出。
@@ -335,12 +339,186 @@ pub(super) async fn control(
 
     let summary = result.map_err(|error| {
         ToolError::api(
-            "LISTENER_ERROR",
+            LISTENER_ERROR_CODE,
             format!("{} listener `{name}` 失败：{error}", action.as_str()),
         )
     })?;
 
     serde_json::to_value(&summary).map_err(|error| {
-        ToolError::api("SERIALIZE_FAILED", format!("序列化 listener 摘要失败：{error}"))
+        ToolError::api(SERIALIZE_FAILED_CODE, format!("序列化 listener 摘要失败：{error}"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use red_cell_common::ListenerProtocol;
+
+    /// 序列化失败的测试替身：`Serialize` 一被调用就返回错误。
+    ///
+    /// 用自定义类型而不是 NaN 之类的边界值，是为了让「回包编码失败」这条
+    /// 分支的触发条件显式可读，不依赖 serde_json 对特殊浮点的处理细节。
+    struct BrokenValue;
+
+    impl serde::Serialize for BrokenValue {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(<S::Error as serde::ser::Error>::custom("故意失败"))
+        }
+    }
+
+    /// 最小合法 listener 参数；测试里按需替换字段。
+    fn http_config_params() -> Value {
+        json!({
+            "name": "alpha",
+            "protocol": "http",
+            "config": {
+                "name": "alpha",
+                "hosts": ["10.0.0.5"],
+                "host_bind": "0.0.0.0",
+                "host_rotation": "random",
+                "port_bind": 8080,
+                "port_conn": 443,
+                "secure": false,
+            },
+        })
+    }
+
+    /// 必填字符串参数只接受 JSON 字符串；缺键与类型不符都报 INVALID_ARGS 并点名键。
+    #[test]
+    fn param_str_accepts_only_strings() {
+        let params = json!({ "name": " alpha ", "port": 8080, "empty": null });
+        assert_eq!(param_str(&params, "name").unwrap(), " alpha ");
+        for key in ["port", "empty", "missing"] {
+            let error = param_str(&params, key).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert!(error.message.contains(key), "{error:?}");
+        }
+    }
+
+    /// `param_name` 走共享归一化：去首尾空白、拒空串、缺键按参数错误。
+    #[test]
+    fn param_name_trims_and_rejects_blank_names() {
+        assert_eq!(param_name(&json!({ "name": "  alpha  " })).unwrap(), "alpha");
+
+        for raw in ["", "   ", "\t\n"] {
+            let error = param_name(&json!({ "name": raw })).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert_eq!(error.message, "listener 名称不能为空");
+        }
+
+        let error = param_name(&json!({})).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("`name`"), "{error:?}");
+    }
+
+    /// `control()` 与 `param_name` 共用同一个归一化函数，口径不会漂移。
+    #[test]
+    fn normalize_name_is_shared_by_control_and_param_name() {
+        assert_eq!(normalize_name("  alpha  ").unwrap(), "alpha");
+        let error = normalize_name(" \t ").unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(error.message, "listener 名称不能为空");
+    }
+
+    /// mark 的四个别名都要被识别，匹配不区分大小写且容忍首尾空白。
+    #[test]
+    fn parse_mark_maps_all_aliases() {
+        for raw in ["start", "START", " Online ", "online"] {
+            assert_eq!(parse_mark(raw).unwrap(), ListenerAction::Start, "{raw:?}");
+        }
+        for raw in ["stop", "STOP", " offline ", "Offline"] {
+            assert_eq!(parse_mark(raw).unwrap(), ListenerAction::Stop, "{raw:?}");
+        }
+    }
+
+    /// 未知 mark 报 INVALID_ARGS；消息回显 trim 后的原值并列出四个合法值。
+    #[test]
+    fn parse_mark_rejects_unknown_values() {
+        for raw in ["pause", "  pause  ", ""] {
+            let error = parse_mark(raw).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert!(error.message.contains("不支持的 mark"), "{error:?}");
+            assert!(error.message.contains("start/online/stop/offline"), "{error:?}");
+        }
+
+        // 空白先被裁掉再回显，避免消息里出现一长串空格造成误读。
+        let error = parse_mark("  pause  ").unwrap_err();
+        assert!(error.message.contains("`pause`"), "{error:?}");
+    }
+
+    /// 后端错误包装统一用 LISTENER_ERROR；有名字时消息里带反引号包裹的名字。
+    #[test]
+    fn manager_error_includes_action_and_optional_name() {
+        let named = manager_error("启动", Some("alpha"), "端口被占用");
+        assert_eq!(named.code, LISTENER_ERROR_CODE);
+        assert_eq!(named.message, "启动 listener `alpha` 失败：端口被占用");
+
+        let unnamed = manager_error("列出", None, "数据库不可用");
+        assert_eq!(unnamed.code, LISTENER_ERROR_CODE);
+        assert_eq!(unnamed.message, "列出 listener 失败：数据库不可用");
+    }
+
+    /// 配置还原只认 `protocol` + `config`：顶层 `name` 会被摘掉，不参与反序列化。
+    #[test]
+    fn config_from_params_drops_toplevel_name() {
+        let config = config_from_params(&http_config_params()).unwrap();
+        assert_eq!(config.name(), "alpha");
+        assert_eq!(config.protocol(), ListenerProtocol::Http);
+    }
+
+    /// 未知协议与缺必填字段都归为参数错误，消息统一带 `listener 配置非法` 前缀。
+    #[test]
+    fn config_from_params_rejects_invalid_configs() {
+        let unknown_protocol = json!({ "protocol": "tcp", "config": { "name": "alpha" } });
+        let missing_field = json!({
+            "protocol": "http",
+            "config": {
+                "name": "alpha",
+                "host_rotation": "random",
+                "port_bind": 8080,
+            },
+        });
+
+        for params in [unknown_protocol, missing_field] {
+            let error = config_from_params(&params).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert!(error.message.starts_with("listener 配置非法："), "{error:?}");
+        }
+    }
+
+    /// 已废除的访问控制命令先校验名字，再回 NOT_SUPPORTED 并说明原因。
+    #[test]
+    fn removed_access_validates_name_then_reports_not_supported() {
+        let error = removed_access("listener.access", &json!({ "name": "  alpha  " })).unwrap_err();
+        assert_eq!(error.code, NOT_SUPPORTED_CODE);
+        assert!(error.message.contains("listener.access"), "{error:?}");
+        assert!(error.message.contains("listener `alpha`"), "{error:?}");
+        assert!(error.message.contains("RBAC"), "{error:?}");
+
+        let missing = removed_access("listener.set_access", &json!({})).unwrap_err();
+        assert_eq!(missing.code, "INVALID_ARGS");
+        assert!(missing.message.contains("`name`"), "{missing:?}");
+    }
+
+    /// 正常值序列化成对应 JSON；编码失败统一回 SERIALIZE_FAILED 并点名对象。
+    #[test]
+    fn serialize_reports_failures_with_context() {
+        assert_eq!(serialize(&"ok", "测试值").unwrap(), json!("ok"));
+
+        let error = serialize(&BrokenValue, "测试值").unwrap_err();
+        assert_eq!(error.code, SERIALIZE_FAILED_CODE);
+        assert!(error.message.contains("序列化 测试值 失败"), "{error:?}");
+    }
+
+    /// 常量取值与 mark 别名表保持一一对应，改名时测试会先报警。
+    #[test]
+    fn constants_match_documented_values() {
+        assert_eq!(MARK_START, "start");
+        assert_eq!(MARK_ONLINE, "online");
+        assert_eq!(MARK_STOP, "stop");
+        assert_eq!(MARK_OFFLINE, "offline");
+        assert_eq!(LISTENER_ERROR_CODE, "LISTENER_ERROR");
+        assert_eq!(SERIALIZE_FAILED_CODE, "SERIALIZE_FAILED");
+        assert_eq!(NOT_SUPPORTED_CODE, "NOT_SUPPORTED");
+    }
 }

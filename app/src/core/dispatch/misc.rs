@@ -132,22 +132,29 @@ fn profile(core: &Core) -> Result<Value, ToolError> {
     }))
 }
 
+/// 解析 `lines` 参数：缺省/null 取默认值，非负整数夹紧到 `[1, MAX_LOG_LINES]`。
+///
+/// 0 会被抬到 1：调用方显式要 0 行没有意义，返回一条也比空数组更容易排障。
+fn parse_log_lines(params: &Value) -> Result<usize, ToolError> {
+    match params.get("lines") {
+        // 缺省与显式 null 都走默认值，避免前端传空对象时被当成 0 行。
+        None | Some(Value::Null) => Ok(DEFAULT_LOG_LINES),
+        Some(Value::Number(number)) => {
+            let raw = number.as_u64().ok_or_else(|| ToolError::invalid("lines 必须是非负整数"))?;
+            // 上限夹紧到 MAX_LOG_LINES：一次拉一万行已经够排障，
+            // 再多只会把 UI 卡住。
+            Ok((raw as usize).clamp(1, MAX_LOG_LINES))
+        }
+        Some(_) => Err(ToolError::invalid("lines 必须是非负整数")),
+    }
+}
+
 /// 取服务端日志环的尾部，等价于旧 `GET /api/v1/debug/server-logs`。
 ///
 /// 环形缓冲只保留最近若干条，这里按时间正序返回最后 `lines` 条：
 /// 前端日志面板从下往上滚，正序更符合阅读习惯。
 fn server_logs(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let limit = match params.get("lines") {
-        // 缺省与显式 null 都走默认值，避免前端传空对象时被当成 0 行。
-        None | Some(Value::Null) => DEFAULT_LOG_LINES,
-        Some(Value::Number(number)) => {
-            let raw = number.as_u64().ok_or_else(|| ToolError::invalid("lines 必须是非负整数"))?;
-            // 上限夹紧到 MAX_LOG_LINES：一次拉一万行已经够排障，
-            // 再多只会把 UI 卡住。
-            (raw as usize).clamp(1, MAX_LOG_LINES)
-        }
-        Some(_) => return Err(ToolError::invalid("lines 必须是非负整数")),
-    };
+    let limit = parse_log_lines(params)?;
 
     let entries: Vec<Value> = core
         .bus
@@ -168,4 +175,42 @@ fn server_logs(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let count = tail.len();
 
     Ok(json!({ "logs": tail, "count": count }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 缺省与 null 走默认行数：前端传空对象时不能变成 0 行。
+    #[test]
+    fn parse_log_lines_defaults_for_missing_and_null() {
+        assert_eq!(parse_log_lines(&json!({})).unwrap(), DEFAULT_LOG_LINES);
+        assert_eq!(parse_log_lines(&json!({ "lines": null })).unwrap(), DEFAULT_LOG_LINES);
+    }
+
+    /// 合法整数原样透传，0 抬到 1，超限夹到上限。
+    #[test]
+    fn parse_log_lines_clamps_valid_integers() {
+        assert_eq!(parse_log_lines(&json!({ "lines": 42 })).unwrap(), 42);
+        assert_eq!(parse_log_lines(&json!({ "lines": 0 })).unwrap(), 1);
+        assert_eq!(parse_log_lines(&json!({ "lines": MAX_LOG_LINES + 1 })).unwrap(), MAX_LOG_LINES);
+    }
+
+    /// 负数、浮点、字符串、布尔、数组一律按参数错误处理。
+    #[test]
+    fn parse_log_lines_rejects_non_integer_values() {
+        for value in [json!(-1), json!(1.5), json!("100"), json!(true), json!([100])] {
+            let error = parse_log_lines(&json!({ "lines": value })).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert_eq!(error.message, "lines 必须是非负整数");
+        }
+    }
+
+    /// 状态字段与单用户降级值保持旧响应口径，改名时测试先报警。
+    #[test]
+    fn status_constants_match_legacy_contract() {
+        assert_eq!(SINGLE_USER_ACTIVE_OPERATORS, 0);
+        assert_eq!(STATUS_OK, "ok");
+        assert_eq!(STATUS_DEGRADED, "degraded");
+    }
 }

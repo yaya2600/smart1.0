@@ -178,3 +178,48 @@ async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, To
     }
     Err(ToolError::api("NOT_IMPLEMENTED", format!("会话命令 `{command}` 尚未迁入单进程分发层")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 分派常量的取值与文档口径一致；改名或改单位时这里先失败。
+    #[test]
+    fn dispatch_constants_match_documented_values() {
+        assert_eq!(EXEC_POLL_INTERVAL, Duration::from_millis(500));
+        assert_eq!(EXEC_DEFAULT_TIMEOUT_SECS, 30);
+        assert_eq!(EXEC_MAX_TIMEOUT_SECS, 300);
+        assert_eq!(DEFAULT_PAGE_LIMIT, 50);
+        assert_eq!(MAX_PAGE_LIMIT, 200);
+        assert_eq!(DEFAULT_RING_FRAMES, 5);
+        assert_eq!(MAX_RING_FRAMES, 20);
+        assert_eq!(DEFAULT_LOG_LINES, 200);
+        assert_eq!(MAX_LOG_LINES, 10_000);
+        assert_eq!(PAYLOAD_IMPORT_MAX_BYTES, 64 * 1024 * 1024);
+        assert_eq!(DB_PROBE_TIMEOUT, Duration::from_millis(500));
+        assert_eq!(LOCAL_ACTOR, "local");
+    }
+
+    /// 默认值与上限的序关系是夹紧逻辑的前提，单独钉死防止误调。
+    ///
+    /// 断言放在循环里而不是逐条 `assert!`：clippy 会把纯常量比较判成
+    /// `assertions_on_constants`，走循环变量还能在失败时带上是谁越界。
+    #[test]
+    fn dispatch_limits_keep_default_below_maximum() {
+        let strict_pairs = [
+            ("agent_exec 超时", EXEC_DEFAULT_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS),
+            ("分页条数", DEFAULT_PAGE_LIMIT as u64, MAX_PAGE_LIMIT as u64),
+            ("封包环帧数", DEFAULT_RING_FRAMES as u64, MAX_RING_FRAMES as u64),
+        ];
+        for (label, default, maximum) in strict_pairs {
+            assert!(default < maximum, "{label}: 默认值 {default} 应小于上限 {maximum}");
+        }
+
+        // 日志行数允许默认值等于上限，单独按「不大于」检查。
+        let (log_default, log_maximum) = (DEFAULT_LOG_LINES as u64, MAX_LOG_LINES as u64);
+        assert!(
+            log_default <= log_maximum,
+            "日志行数：默认值 {log_default} 应不大于上限 {log_maximum}"
+        );
+    }
+}

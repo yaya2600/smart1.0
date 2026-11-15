@@ -297,3 +297,137 @@ async fn cancel(core: &Core, params: &Value) -> Result<Value, ToolError> {
     info!(upload_id = %upload_id, "上传会话已取消");
     Ok(json!({ "cancelled": true }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 参数读取只认字符串：数字、布尔、null 都必须落到统一的缺参错误。
+    #[test]
+    fn param_str_accepts_only_strings() {
+        let params = json!({ "name": "alpha" });
+        assert_eq!(param_str(&params, "name").unwrap(), "alpha");
+
+        for value in [json!(42), json!(true), json!(null), json!(["alpha"])] {
+            let params = json!({ "name": value });
+            let error = param_str(&params, "name").unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert!(error.message.contains("缺少字符串参数 `name`"), "{error:?}");
+        }
+
+        let error = param_str(&json!({}), "name").unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+    }
+
+    /// 整数参数只认 u64：负数、浮点、字符串、布尔全部拒绝。
+    #[test]
+    fn param_u64_accepts_only_unsigned_integers() {
+        assert_eq!(param_u64(&json!({ "size_bytes": 42 }), "size_bytes").unwrap(), 42);
+
+        for value in [json!(-1), json!(1.5), json!("42"), json!(true), json!(null)] {
+            let params = json!({ "size_bytes": value });
+            let error = param_u64(&params, "size_bytes").unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert!(error.message.contains("缺少整数参数 `size_bytes`"), "{error:?}");
+        }
+    }
+
+    /// 可选参数缺省或类型不符时静默降级为 None，不中断主流程。
+    #[test]
+    fn param_opt_str_returns_none_for_missing_or_non_string() {
+        assert_eq!(
+            param_opt_str(&json!({ "local_path": "C:/tmp/a.bin" }), "local_path"),
+            Some("C:/tmp/a.bin")
+        );
+        assert_eq!(param_opt_str(&json!({}), "local_path"), None);
+        assert_eq!(param_opt_str(&json!({ "local_path": 1 }), "local_path"), None);
+        assert_eq!(param_opt_str(&json!({ "local_path": null }), "local_path"), None);
+    }
+
+    /// 上传命令沿用旧 REST 的路径参数，十六进制解析与全局 agent id 口径一致。
+    #[test]
+    fn agent_id_param_parses_hex_with_optional_prefix() {
+        assert_eq!(agent_id_param(&json!({ "id": "2A" })).unwrap(), 42);
+        assert_eq!(agent_id_param(&json!({ "id": " 0x2a " })).unwrap(), 42);
+        // 不带前缀的纯数字同样按十六进制解释：`42` 是 0x42，而不是十进制 42。
+        assert_eq!(agent_id_param(&json!({ "id": "42" })).unwrap(), 66);
+    }
+
+    /// 非法 agent id 必须回带原始值与解析错误，方便调用方定位参数来源。
+    #[test]
+    fn agent_id_param_rejects_invalid_values() {
+        for raw in ["", "   ", "zz", "0x"] {
+            let error = agent_id_param(&json!({ "id": raw })).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert!(error.message.contains("agent id"), "{error:?}");
+            assert!(error.message.contains(raw), "{error:?}");
+            assert!(error.message.contains("无效"), "{error:?}");
+        }
+    }
+
+    /// 不存在与越权两类错误保留专用错误码，前端据此区分提示文案。
+    #[test]
+    fn map_upload_error_keeps_not_found_and_forbidden_codes() {
+        let not_found = map_upload_error(UploadSessionError::NotFound);
+        assert_eq!(not_found.code, "NOT_FOUND");
+        assert_eq!(not_found.message, "上传会话不存在或已过期");
+
+        let forbidden = map_upload_error(UploadSessionError::Forbidden);
+        assert_eq!(forbidden.code, "FORBIDDEN");
+        assert_eq!(forbidden.message, "上传会话属于其他操作员");
+
+        let not_receiving = map_upload_error(UploadSessionError::NotReceiving);
+        assert_eq!(not_receiving.code, "NOT_RECEIVING");
+        assert_eq!(not_receiving.message, "上传会话当前不接受分块");
+    }
+
+    /// 偏移、溢出、未收齐等分块级错误统一落到 INVALID_ARGS，并带具体数字。
+    #[test]
+    fn map_upload_error_reports_block_progress_values() {
+        let mismatch =
+            map_upload_error(UploadSessionError::OffsetMismatch { expected: 4096, actual: 1024 });
+        assert_eq!(mismatch.code, "INVALID_ARGS");
+        assert_eq!(mismatch.message, "分块偏移不连续：期望 4096，实际 1024");
+
+        let overflow = map_upload_error(UploadSessionError::ChunkOverflow);
+        assert_eq!(overflow.code, "INVALID_ARGS");
+        assert_eq!(overflow.message, "分块超出声明的文件大小");
+
+        let incomplete =
+            map_upload_error(UploadSessionError::Incomplete { received: 10, total: 100 });
+        assert_eq!(incomplete.code, "INVALID_ARGS");
+        assert_eq!(incomplete.message, "上传未完成：已收到 10 / 100 字节");
+    }
+
+    /// 大小、会话数、配额三类上限错误都要把阈值写进文案。
+    #[test]
+    fn map_upload_error_reports_limit_thresholds() {
+        let too_large = map_upload_error(UploadSessionError::TooLarge { size: 2048, limit: 1024 });
+        assert_eq!(too_large.code, "INVALID_ARGS");
+        assert_eq!(too_large.message, "文件大小 2048 字节超过单次上传上限 1024 字节");
+
+        let too_many = map_upload_error(UploadSessionError::TooManySessions { limit: 8 });
+        assert_eq!(too_many.code, "INVALID_ARGS");
+        assert_eq!(too_many.message, "上传会话数已达上限 8 个");
+
+        let quota = map_upload_error(UploadSessionError::QuotaExceeded {
+            used: 1024,
+            requested: 512,
+            limit: 2048,
+        });
+        assert_eq!(quota.code, "INVALID_ARGS");
+        assert_eq!(
+            quota.message,
+            "上传临时空间不足：已用 1024 字节，本次需要 512 字节，上限 2048 字节"
+        );
+    }
+
+    /// 本地 IO 错误单独成码，避免被误判为参数问题。
+    #[test]
+    fn map_upload_error_wraps_io_errors() {
+        let error = map_upload_error(UploadSessionError::Io(std::io::Error::other("磁盘满")));
+        assert_eq!(error.code, "IO_ERROR");
+        assert!(error.message.contains("上传临时文件读写失败"), "{error:?}");
+        assert!(error.message.contains("磁盘满"), "{error:?}");
+    }
+}
