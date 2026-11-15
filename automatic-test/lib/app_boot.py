@@ -1,0 +1,541 @@
+"""
+lib/app_boot.py — 单 exe 黑盒启动夹具。
+
+P6d 之后仓库只产出一个 master.exe：Tauri 壳、业务 core 与传输 edge 同进程，
+没有独立 teamserver 进程，也没有 REST / WebSocket 控制面。端到端验证因此只能
+黑盒地做三件事：
+
+1. 用临时 profile 启动 exe（日志落进本次 run 目录，不污染仓库的 profiles/）；
+2. 等 listener 端口打开、等日志里的启动成功行出现；
+3. 回收进程并确认端口释放。
+
+本模块只依赖标准库，便于在没有 GUI 会话的机器上直接单测。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .wait import ScenarioFailed, TimeoutError
+
+# 单实例锁端口，出处 master/src-tauri/src/lib.rs 的 SINGLE_INSTANCE_PORT。
+# 进程存活期间该端口保持监听；探测一律用 bind 而不是 connect，bind 失败就说明
+# 确实有进程占着，不会把连得上但服务没就绪误判成可用。
+SINGLE_INSTANCE_PORT = 50199
+
+# 等待端口与日志的轮询间隔（秒）。0.1 秒让失败用例尽快收敛，也不会打满 CPU。
+_PORT_POLL_INTERVAL_SECS = 0.1
+
+# 停止进程的总预算（秒）：先 terminate，超过这个时间再 kill。
+_STOP_TIMEOUT_SECS = 20.0
+
+# 等待端口释放的上限（秒）：进程退出后端口通常立刻可用，这里只做兜底。
+_PORT_RELEASE_TIMEOUT_SECS = 10.0
+
+# 日志文件 mtime 容差（秒）。Windows 文件时间戳精度、以及先建文件后写首行的
+# 时序都可能让新日志 mtime 略早于记录的启动时刻，留 1 秒避免漏检。
+_MTIME_SLACK_SECS = 1.0
+
+# HCL 块头：标识符后面跟左花括号。前面不能接标识符字符，避免匹配到
+# HttpListener 这类更长名字的尾巴。
+_BLOCK_HEADER_TEMPLATE = r"(?<![A-Za-z0-9_]){name}\s*\{{"
+
+
+def _mask_comments_and_strings(text: str) -> str:
+    """把注释与字符串内容替换成空格，保持字符位置不变。
+
+    为什么要遮罩：profile 里可能出现 ``# Teamserver {`` 之类的注释，也可能在
+    字符串里出现花括号；直接正则匹配会误判块边界。遮罩后花括号只可能来自真正
+    的结构，而字符索引仍可直接用于切原文（长度不变）。
+    """
+    masked = list(text)
+    in_string = False
+    in_comment = False
+    escaped = False
+    for index, char in enumerate(text):
+        if in_comment:
+            # 注释到行尾结束；换行本身保留，避免改变行结构。
+            if char == "\n":
+                in_comment = False
+            else:
+                masked[index] = " "
+            continue
+        if escaped:
+            # 字符串内的转义字符连同被转义的内容一起遮掉。
+            masked[index] = " "
+            escaped = False
+            continue
+        if in_string:
+            if char == "\\":
+                masked[index] = " "
+                escaped = True
+                continue
+            if char == '"':
+                in_string = False
+                # 引号本身保留，方便定位字段值边界。
+                continue
+            if char == "\n":
+                # HCL 字符串不跨行；遇到未闭合引号时按行末复位，
+                # 避免一个笔误吞掉后面整个文件的块结构。
+                in_string = False
+                continue
+            masked[index] = " "
+            continue
+        if char == "#":
+            in_comment = True
+            masked[index] = " "
+            continue
+        if char == "/" and index + 1 < len(text) and text[index + 1] == "/":
+            # yaotl 同时接受 C++ 风格行注释，这里一并遮掉。
+            in_comment = True
+            masked[index] = " "
+            continue
+        if char == '"':
+            in_string = True
+            continue
+        # 其余字符（含花括号、标识符）原样保留。
+    return "".join(masked)
+
+
+def _strip_line_comment(line: str) -> str:
+    """去掉一行末尾的 ``#`` 注释；引号内的 ``#`` 不算注释起点。"""
+    in_string = False
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and in_string:
+            escaped = True
+            continue
+        if char == '"':
+            in_string = not in_string
+            continue
+        if char == "#" and not in_string:
+            return line[:index]
+    return line
+
+
+def _block_body(text: str, name: str) -> str | None:
+    """返回最外层 ``name { ... }`` 花括号内部的文本；找不到返回 None。
+
+    只认“标识符形式的 name + 左花括号”，并跳过注释与字符串里的同名文本。
+    匹配到开括号后用计数找配对的右花括号，嵌套块也一并包含在返回值里。
+    """
+    masked = _mask_comments_and_strings(text)
+    pattern = re.compile(_BLOCK_HEADER_TEMPLATE.format(name=re.escape(name)))
+    match = pattern.search(masked)
+    if match is None:
+        return None
+    open_index = masked.find("{", match.start())
+    if open_index < 0:
+        return None
+    depth = 0
+    for index in range(open_index, len(masked)):
+        char = masked[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_index + 1 : index]
+    # 右花括号缺失说明 profile 被截断，交给上层按“缺块”处理。
+    return None
+
+
+def _assignment_lines(body: str) -> list[str]:
+    """把块体按行切开、去掉行内注释并过滤空行。
+
+    行内注释里也可能出现 ``=``，先剥注释再判断，避免把注释当成赋值。
+    """
+    lines: list[str] = []
+    for raw in body.splitlines():
+        stripped = _strip_line_comment(raw).strip()
+        if stripped:
+            lines.append(stripped)
+    return lines
+
+
+def _assignment_value(body: str, key: str) -> str | None:
+    """取 ``key = value`` 中的 value 原始文本（去掉行尾逗号与成对引号）。
+
+    键允许写成裸标识符或双引号字符串；找不到返回 None。
+    """
+    pattern = re.compile(
+        rf'^(?:"{re.escape(key)}"|{re.escape(key)})\s*=\s*(?P<value>.+)$'
+    )
+    for line in _assignment_lines(body):
+        match = pattern.match(line)
+        if match is None:
+            continue
+        value = match.group("value").strip()
+        if value.endswith(","):
+            value = value[:-1].strip()
+        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            return value[1:-1]
+        return value
+    return None
+
+
+def _int_value(body: str, key: str) -> int | None:
+    """把 ``key`` 的赋值解析成十进制整数；缺失或非法返回 None。"""
+    raw = _assignment_value(body, key)
+    if raw is None:
+        return None
+    try:
+        return int(raw, 10)
+    except ValueError:
+        return None
+
+
+def _string_value(body: str, key: str) -> str | None:
+    """把 ``key`` 的赋值解析成字符串；值没加引号时按原样返回。"""
+    return _assignment_value(body, key)
+
+
+def parse_profile_listener_port(text: str) -> int:
+    """从 profile 文本里读 ``Listeners.Http.PortBind``。
+
+    只认这一段嵌套块：Listeners → Http → PortBind。任何一层缺失、值不是
+    正整数都抛 ValueError，让场景带着明确原因跳过或失败，而不是连错端口。
+    """
+    listeners = _block_body(text, "Listeners")
+    if listeners is None:
+        raise ValueError("profile 缺少 Listeners 块")
+    http = _block_body(listeners, "Http")
+    if http is None:
+        raise ValueError("profile 缺少 Listeners.Http 块")
+    port = _int_value(http, "PortBind")
+    if port is None:
+        raise ValueError("profile 缺少 Listeners.Http.PortBind，或值不是整数")
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Listeners.Http.PortBind 不是合法端口: {port}")
+    return port
+
+
+def parse_profile_logging(text: str) -> tuple[str, str, str] | None:
+    """读 ``Teamserver.Logging`` 的 (Directory, Prefix, Rotation)。
+
+    整块缺失返回 None；块存在但缺 Directory / Prefix 抛 ValueError。
+    Rotation 在 Rust 侧是可选项（缺省 Never），这里同样缺省成 "Never"。
+    """
+    teamserver = _block_body(text, "Teamserver")
+    if teamserver is None:
+        return None
+    logging_body = _block_body(teamserver, "Logging")
+    if logging_body is None:
+        return None
+    directory = _string_value(logging_body, "Directory")
+    prefix = _string_value(logging_body, "Prefix")
+    if directory is None:
+        raise ValueError("Teamserver.Logging 缺少 Directory")
+    if prefix is None:
+        raise ValueError("Teamserver.Logging 缺少 Prefix")
+    rotation = _string_value(logging_body, "Rotation") or "Never"
+    return directory, prefix, rotation
+
+def _hcl_string(value: str) -> str:
+    """把 Python 字符串转成 HCL 双引号字面量（转义反斜杠与双引号）。"""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def inject_logging_block(
+    text: str, directory: str, prefix: str, *, level: str = "info"
+) -> str:
+    """在 ``Teamserver {`` 开头插入 Logging 块，返回新文本。
+
+    为什么要插在 Teamserver 里而不是文件尾：Rust 侧把 Logging 解析成
+    Teamserver 的子结构，放到顶层不会被读到。已经存在 Logging 块时抛
+    ValueError（避免写出重复块让解析器报错）；没有 Teamserver 块同样抛错。
+
+    Directory 统一转成正斜杠：profile 会被 Rust 的路径解析器读取，反斜杠在
+    字符串里需要转义，写正斜杠可以少一层转义错误。
+    """
+    teamserver_body = _block_body(text, "Teamserver")
+    if teamserver_body is None:
+        raise ValueError("profile 缺少 Teamserver 块，无法注入 Logging")
+    if _block_body(teamserver_body, "Logging") is not None:
+        raise ValueError("profile 已存在 Teamserver.Logging，拒绝重复注入")
+
+    masked = _mask_comments_and_strings(text)
+    match = re.search(_BLOCK_HEADER_TEMPLATE.format(name="Teamserver"), masked)
+    if match is None:
+        # 理论上与上面的 _block_body 结果一致，保留兜底分支让错误信息更直白。
+        raise ValueError("profile 的 Teamserver 块头无法定位")
+    open_index = masked.find("{", match.start())
+    if open_index < 0:
+        raise ValueError("profile 的 Teamserver 块头没有左花括号")
+
+    directory_posix = Path(directory).as_posix()
+    block = (
+        "\n"
+        "    Logging {\n"
+        f"        Level = {_hcl_string(level)}\n"
+        '        Format = "Pretty"\n'
+        "        File {\n"
+        f"            Directory = {_hcl_string(directory_posix)}\n"
+        f"            Prefix = {_hcl_string(prefix)}\n"
+        '            Rotation = "Never"\n'
+        "        }\n"
+        "    }\n"
+    )
+    return text[: open_index + 1] + block + text[open_index + 1 :]
+
+
+def port_in_use(port: int, host: str = "127.0.0.1") -> bool:
+    """用 bind 探测端口是否已被占用。
+
+    不加 SO_REUSEADDR：该选项允许绑定到仍处于 TIME_WAIT 的端口，会让“刚退出
+    但还没释放”的进程被误判成已释放。bind 失败即视为占用。
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind((host, port))
+    except OSError:
+        return True
+    else:
+        return False
+    finally:
+        probe.close()
+
+
+def start_app(
+    exe_path,
+    profile_path,
+    *,
+    cwd=None,
+    stdout=None,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.Popen:
+    """启动单 exe，返回 Popen。
+
+    环境变量里必须删掉 RUST_LOG 与 SMARTLINK_PROFILE：前者会盖过 profile 的
+    Logging.Level，后者会让 --profile 以外的路径生效，两者都会让“临时
+    profile”的假设失效。Windows 上追加 CREATE_NO_WINDOW，避免每次测试弹黑框。
+
+    ``stdout`` 传文件对象时 stderr 一并重定向到同一个文件，方便失败时看崩溃
+    输出；不传则两者都丢弃，避免管道写满把子进程卡死。
+    """
+    exe = Path(exe_path).resolve()
+    profile = Path(profile_path).resolve()
+    env = dict(os.environ)
+    env.pop("RUST_LOG", None)
+    env.pop("SMARTLINK_PROFILE", None)
+    if extra_env:
+        env.update({key: str(value) for key, value in extra_env.items()})
+
+    creationflags = 0
+    if sys.platform == "win32":
+        # 隐藏控制台窗口；测试由 harness 后台拉起，不需要用户看见。
+        creationflags = subprocess.CREATE_NO_WINDOW
+
+    workdir = Path(cwd).resolve() if cwd is not None else exe.parent
+    target_stdout = stdout if stdout is not None else subprocess.DEVNULL
+    target_stderr = subprocess.STDOUT if stdout is not None else subprocess.DEVNULL
+    return subprocess.Popen(
+        [str(exe), "--profile", str(profile)],
+        cwd=str(workdir),
+        env=env,
+        stdout=target_stdout,
+        stderr=target_stderr,
+        creationflags=creationflags,
+    )
+
+def find_new_log_files(directory, prefix: str, since: float) -> list[Path]:
+    """列出本次运行之后产生的日志文件，按 mtime 升序。
+
+    条件：文件名以 ``prefix`` 开头、mtime 不早于 ``since`` 减去 1 秒容差。
+    容差用于抵消文件系统时间戳精度与“先建文件后写首行”的时序差。
+    """
+    base = Path(directory)
+    if not base.is_dir():
+        return []
+    threshold = since - _MTIME_SLACK_SECS
+    found: list[Path] = []
+    for entry in base.glob(f"{prefix}*"):
+        if not entry.is_file():
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            # 文件刚被轮转删除，跳过即可，不影响其余候选。
+            continue
+        if mtime >= threshold:
+            found.append(entry)
+    found.sort(key=lambda path: path.stat().st_mtime)
+    return found
+
+
+def wait_for_log_line(
+    directory,
+    prefix: str,
+    needle: str,
+    *,
+    since: float,
+    timeout: float,
+    interval: float = _PORT_POLL_INTERVAL_SECS,
+) -> Path:
+    """轮询本次运行的新日志，直到某行包含 ``needle``，返回命中的文件路径。
+
+    只扫描 ``since`` 之后出现的文件，历史日志里的同名行不会被误认成这次启动。
+    超时抛 TimeoutError，消息里列出扫过的文件名，方便判断是“没写日志”还是
+    “日志写到了别处”。启动阶段的日志文件很小，每次整读的代价可以接受。
+    """
+    deadline = time.monotonic() + timeout
+    last_candidates: list[Path] = []
+    while True:
+        last_candidates = find_new_log_files(directory, prefix, since)
+        for path in last_candidates:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                # 轮转或写入中的短暂不可读，下一轮再试。
+                continue
+            if needle in text:
+                return path
+        if time.monotonic() >= deadline:
+            names = ", ".join(path.name for path in last_candidates) or "(无新日志)"
+            raise TimeoutError(
+                f"{timeout:.1f}s 内未在 {directory} 的日志里找到 {needle!r}；"
+                f"已扫描: {names}"
+            )
+        time.sleep(interval)
+
+
+def wait_for_port_or_exit(
+    proc: subprocess.Popen,
+    host: str,
+    port: int,
+    *,
+    timeout: float,
+    interval: float = _PORT_POLL_INTERVAL_SECS,
+) -> None:
+    """进程存活期间轮询端口，直到可建立 TCP 连接。
+
+    两个失败分支分别报清楚：进程提前退出（带退出码）说明启动即崩；端口在
+    预算内没打开说明卡在配置或 listener 初始化。两者都抛 ScenarioFailed，
+    避免场景把崩溃误当成单纯的超时。
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        returncode = proc.poll()
+        if returncode is not None:
+            raise ScenarioFailed(f"应用启动后提前退出，退出码 {returncode}")
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.settimeout(1.0)
+            probe.connect((host, port))
+            return
+        except OSError:
+            time.sleep(interval)
+        finally:
+            probe.close()
+    raise ScenarioFailed(f"{timeout:.1f}s 内端口 {host}:{port} 未打开")
+
+
+def count_established_from_netstat(output: str, port: int) -> int:
+    """统计 ``netstat -ano`` 输出里连到指定本地端口的 ESTABLISHED 行数。
+
+    只认 TCP 行：UDP 没有 ESTABLISHED 状态，混进来会虚高。本地地址字段形如
+    ``127.0.0.1:19200``，用后缀匹配而不是按冒号切分，避免 IPv6 地址干扰。
+    """
+    total = 0
+    suffix = f":{port}"
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        if fields[0].upper() != "TCP":
+            continue
+        if not fields[3].upper().startswith("ESTABLISHED"):
+            continue
+        if not fields[1].endswith(suffix):
+            continue
+        total += 1
+    return total
+
+
+def count_established_from_ss(output: str, port: int) -> int:
+    """统计 ``ss -tan`` 输出里本地端口匹配的 ESTAB / ESTABLISHED 行数。"""
+    total = 0
+    suffix = f":{port}"
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        if fields[0].upper() not in ("ESTAB", "ESTABLISHED"):
+            continue
+        if not fields[3].endswith(suffix):
+            continue
+        total += 1
+    return total
+
+
+def count_established(port: int, *, timeout: float = 10.0) -> int:
+    """跑一次系统命令统计到本地端口的已建立 TCP 连接数。
+
+    Windows 用 ``netstat -ano -p tcp``，其它平台用 ``ss -tan``。命令失败或
+    超时直接抛 ScenarioFailed —— 统计不准会让“回连成功”的断言变成假绿。
+    """
+    if sys.platform == "win32":
+        command = ["netstat", "-ano", "-p", "tcp"]
+        parser = count_established_from_netstat
+    else:
+        command = ["ss", "-tan"]
+        parser = count_established_from_ss
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ScenarioFailed(f"执行 {' '.join(command)} 失败: {exc}") from exc
+    if completed.returncode != 0:
+        raise ScenarioFailed(
+            f"{' '.join(command)} 退出码 {completed.returncode}: "
+            f"{completed.stderr.strip()}"
+        )
+    return parser(completed.stdout, port)
+
+
+def stop_process(
+    proc: subprocess.Popen,
+    *,
+    ports=(),
+    timeout: float = _STOP_TIMEOUT_SECS,
+) -> int | None:
+    """先 terminate 再 kill，最后等端口释放；返回进程退出码。
+
+    terminate 之后给足时间让 Tauri 壳自己收尾（注销托盘、关 listener），超时
+    再 kill。端口释放单独等，因为 Windows 上进程对象先退出、socket 句柄后
+    关闭，立刻探测会误报“仍被占用”。端口在本函数预算内没释放时抛
+    TimeoutError，交给上层当失败处理。
+    """
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=timeout)
+    returncode = proc.poll()
+    for port in ports:
+        deadline = time.monotonic() + _PORT_RELEASE_TIMEOUT_SECS
+        while port_in_use(port):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"进程已退出但端口 {port} 在 "
+                    f"{_PORT_RELEASE_TIMEOUT_SECS:.0f}s 内未释放"
+                )
+            time.sleep(_PORT_POLL_INTERVAL_SECS)
+    return returncode

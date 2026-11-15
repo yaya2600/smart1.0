@@ -465,6 +465,40 @@ def plan_background_track(
     return background
 
 
+#: 单 exe 黑盒场景的默认可执行文件候选：相对仓库根目录依次列 release 与 debug。
+APP_EXE_CANDIDATES: tuple[tuple[str, ...], ...] = (
+    ("target", "release", "master.exe"),
+    ("target", "debug", "master.exe"),
+)
+
+
+def resolve_app_exe(repo_root: Path) -> Path | None:
+    """在 release / debug 产物里挑最后修改时间最新的可执行文件。
+
+    不能按固定顺序取第一个存在的文件：release 产物可能长期没有重建，
+    比源码和 debug 产物都旧，黑盒场景会启动过期 exe 并误报端口未监听。
+    因此按修改时间比较；两个文件时间完全相同时取候选顺序靠前的 release。
+    """
+    existing = [
+        candidate
+        for candidate in (repo_root.joinpath(*parts) for parts in APP_EXE_CANDIDATES)
+        if candidate.is_file()
+    ]
+    if not existing:
+        return None
+    return max(existing, key=lambda path: path.stat().st_mtime_ns)
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    """单 exe 黑盒场景的应用入口：可执行文件与 profile 路径。"""
+
+    #: 待启动的 SmartLink 可执行文件（release / debug 中修改时间最新的产物）。
+    exe_path: Path
+    #: 写入临时日志配置时读取的源 profile 文件。
+    profile_path: Path
+
+
 @dataclass
 class RunContext:
     linux: TargetConfig | None
@@ -483,6 +517,10 @@ class RunContext:
     #: Mixed scenarios (no WINDOWS_REQUIRED) use this to skip Windows-agent passes only,
     #: preserving Linux-agent pass coverage.
     windows_degraded: bool = False
+    #: 单 exe 黑盒场景的应用入口；未配置时为 None，场景应跳过。
+    app: AppConfig | None = None
+    #: 本次运行的产物目录；由 main() 在创建之后回填。
+    run_dir: Path | None = None
 
 
 class _TeeTextIO:
@@ -899,6 +937,16 @@ def main():
         help="Path to config directory",
     )
     parser.add_argument(
+        "--app-path", type=Path, default=None,
+        help="Path to SmartLink executable (default: newest of "
+             "target/release/master.exe and target/debug/master.exe by mtime)",
+    )
+    parser.add_argument(
+        "--app-profile", type=Path, default=None,
+        help="Path to source profile for single-exe scenarios "
+             "(default: profiles/autotest.yaotl)",
+    )
+    parser.add_argument(
         "--allow-vm-reboot",
         action="store_true",
         help="Allow the harness to reboot the Windows target when the WFP pool "
@@ -957,6 +1005,25 @@ def main():
         timeouts=tmo,
         dry_run=args.dry_run,
     )
+
+    # 单 exe 黑盒场景入口：在 release / debug 产物里取最后修改时间最新的那个。
+    repo_root = Path(__file__).resolve().parent.parent
+    app_exe = args.app_path or resolve_app_exe(repo_root)
+    app_profile = args.app_profile
+    if app_profile is None:
+        app_profile = repo_root / "profiles" / "autotest.yaotl"
+    if (
+        app_exe is not None
+        and Path(app_exe).is_file()
+        and Path(app_profile).is_file()
+    ):
+        app_config = AppConfig(exe_path=Path(app_exe), profile_path=Path(app_profile))
+        ctx = replace(ctx, app=app_config)
+        ctx.env["app"] = {
+            "exe": str(app_config.exe_path),
+            "profile": str(app_config.profile_path),
+            "log_file": "",
+        }
 
     all_scenarios = discover_scenarios()
     if not all_scenarios:
@@ -1181,6 +1248,7 @@ def main():
     automatic_test_root = Path(__file__).resolve().parent
     run_dir = create_run_dir(automatic_test_root)
     print(f"Run dir:  {run_dir}")
+    ctx.run_dir = run_dir
 
     _windows_required = {path: _scenario_windows_required(path) for _, path in selected}
 
