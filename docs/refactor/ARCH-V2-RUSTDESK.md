@@ -101,7 +101,8 @@ smart1.0/
 │       ├── dispatch/           # CommandDispatcher + JobQueue + normalize
 │       ├── payload_builder/    # mingw/nasm 构建流水
 │       ├── sockets/            # SocketRelayManager（pivot/socks）
-│       ├── screen/             # stream + udp + image_format + FrameSink
+│       ├── screen_udp.rs       # 屏幕 UDP 通道（FEC + NACK reliable lane）
+│       ├── frame_sink.rs       # 每路最新关键帧 + 单调序号（UI 直读）
 │       ├── kb/                 # 本地 markdown 索引
 │       ├── audit.rs            # 单用户本地审计表（不对外）
 │       └── ai/                 # provider/ tools/ run.rs memory.rs knowledge.rs
@@ -110,8 +111,7 @@ smart1.0/
 │   └── src/
 │       ├── lib.rs              # 公开面：listeners / demon / api_error
 │       ├── listeners/          # HTTP/HTTPS listener：http/ + manager + config
-│       ├── demon.rs            # Demon 帧解析 / INIT / ACK
-│       └── udp_screen.rs       # 屏幕 UDP 通道（mux + FEC + NACK）
+│       └── demon.rs            # Demon 帧解析 / INIT / ACK
 ├── master/
 │   ├── src/                    # React/TS：sessions / terminal / files / screens + Knowledge
 │   └── src-tauri/
@@ -208,7 +208,7 @@ AI token → AiRuntime 内部 broadcast
 | 项 | 定案 |
 |---|---|
 | 汇聚点 | `core.screen: FrameSink`，只保留每路最新关键帧 + 单调序号 |
-| 传输 | `edge/udp_screen.rs`：UdpChannelMux，独立 unreliable lane + NACK reliable lane |
+| 传输 | `core/src/screen_udp.rs`（`ScreenUdpServer`）：FEC 数据 lane + NACK reliable lane |
 | FEC | **K=8, M=1..4** 自适应（按丢包率抬 M），编解码路径唯一 |
 | 加密 | 屏幕 UDP 用 AES-256-CTR，**不加 AEAD**（帧自带序号与长度校验） |
 | 保活 | 10 s keepalive 帧 |
