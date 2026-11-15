@@ -496,6 +496,8 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 
   - **下一步**：P4 代码面已收口；3g `tls.rs` 与 `api.rs` 绑定（`api.rs` 引用 `tls::{normalize_fingerprint, build_pinned_client_config, fetch_server_fingerprint}`），单独删 `tls.rs` 会断链路，按包整体移交 P5 连接面退役。P5 顺序见 §11.4。
 
+  - **5a 完成（本会话）**：前端四页与孤儿模块一次收口，共删 16 个文件（`pages/{Credentials,Graph,Settings,About}.tsx`；`components/{CredentialRow,CredentialDetailDialog,CredentialImportDialog,TlsCertDialog}.tsx`；`lib/{graphLayout(.test),profileTypes,credentialActions(.test),credentialTypes,credentialFormat,useCredentials}.ts`），22 个文件变更、净减 3007 行。`App.tsx` 路由收敛为 6 项并删四条 `<Route>`；`Sidebar.tsx` 主导航 6 项、底部只留收起开关；`navCounts` 收敛为 `{payload,scripts,aiPending}`（`NavCountSeed` 同步删 `credentials` / `agentsTotal`），`useNavCounts` 轮询由三路降为两路，`commands.ts` 删三个凭据包装与 `CMD` 项（Rust 侧 `credential_*` 命令暂留，随 5c 一并评估）。质量门：`cargo fmt --all -- --check`、`cargo check -p master --lib`、裸 `cargo check`、`cargo test -p master --lib -- --test-threads=1`（62 passed / 2 ignored）、`tsc --noEmit` 0 错误、`node --experimental-strip-types --test "src/lib/*.test.ts"`（248 passed；graphLayout 用例随文件删除）全绿。
+
 ### 11.2 P3 收口子项（master/src-tauri 重写，一个会话只做一个子项）
 
 - **3a `lib.rs` 启动序列**：单实例锁 → 解析 `BootOptions`（`--profile` 参数 → `SMARTLINK_PROFILE` 环境变量 → 默认 `profiles/havoc.yaotl`）→ `tauri::async_runtime::block_on(Core::boot(..))` → `manage(Arc<Core>)`；删除 master 自己的 `logging::init()`（`Core::boot` 已初始化全局 subscriber，重复会返回 `BootError::Logging`）；`.build(ctx)` + `app.run(|_, event| ..)` 监听 `Exit` 并 `block_on(core.shutdown())`。
@@ -517,7 +519,7 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 
 ### 11.4 P5 拆解（前端收敛与连接面退役）
 
-1. **5a 页面与导航**：删 `pages/Credentials.tsx`、`pages/Graph.tsx`、`pages/Settings.tsx`、`pages/About.tsx`；`App.tsx` 删 `/credentials`、`/graph`、`/settings`、`/about` 路由与对应 `ROUTE_BY_KEY` / `KEY_BY_ROUTE` 项；`Sidebar.tsx` 删「系统设置」入口。删除页面前先 `rg` 确认零引用。
+1. **5a 页面与导航（已完成）**：删 `pages/Credentials.tsx`、`pages/Graph.tsx`、`pages/Settings.tsx`、`pages/About.tsx`；连带删除只被这些页面引用的 `components/{CredentialRow,CredentialDetailDialog,CredentialImportDialog,TlsCertDialog}.tsx` 与 `lib/{graphLayout(.test),profileTypes,credentialActions(.test),credentialTypes,credentialFormat,useCredentials}.ts`；`App.tsx` 删四条路由与对应 `ROUTE_BY_KEY` 项；`Sidebar.tsx` 删「凭据管理」「会话图谱」「系统设置」「关于系统」入口；`navCounts` / `useNavCounts` / `commands.ts` 同步收敛。删除前逐项 `rg` 确认零引用。
 2. **5b 连接客户端**：删 `lib/connectionForm.ts` 与其测试；`apiClient.ts` 删连接段（load/apply/fetch/probe/fingerprint、`bootstrapConnection`、`AUTO_PINNED_FINGERPRINT_KEY`）；`App.tsx` 删连接 effect 与 `connection-changed` 监听。
 3. **5c Rust 连接层**：删 `master/src-tauri/src/api.rs` 与 `tls.rs`；`lib.rs` 删 `mod api;` / `pub mod tls;` 与 `get_connection` / `save_connection` / `probe_connection` / `fetch_server_fingerprint` 四条注册；`Cargo.toml` 删 `reqwest` / `sha2` / `rustls` / `keyring`（删前逐个 `rg` 核实仅被 api.rs / tls.rs 使用）。
 4. **5d 质量门**：`cargo fmt --all -- --check`、`cargo check -p master --lib`、裸 `cargo check`、`cargo clippy -p master --all-targets`、`cargo test -p master --lib -- --test-threads=1`、`node node_modules/typescript/bin/tsc --noEmit`、`node --experimental-strip-types --test "src/lib/*.test.ts"`；`rg` 确认 `probe_connection|fetch_server_fingerprint|get_connection|save_connection` 零残留。
