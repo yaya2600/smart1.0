@@ -2,17 +2,14 @@
 //!
 //! v2 起 master 与 core 同进程：会话、终端、文件、屏幕、AI 全部经
 //! Tauri command 直调 `Arc<Core>`，本模块不再提供通用 REST 代理。
-//! 这里只保留设置页需要的连接配置托管、连通性探测与证书指纹读取，
-//! 以及文件传输页仍依赖的二进制下载（下一子项 3d-4 收口）。
+//! 这里只保留设置页需要的连接配置托管、连通性探测与证书指纹读取。
 use std::error::Error;
-use std::path::Path;
 use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::fs_util::{resolve_download_dir, save_bytes_to_dir};
 use crate::tls;
 
 /// HTTP 请求超时，单位毫秒。取 10 秒：足以覆盖同机 REST 查询，
@@ -34,21 +31,6 @@ pub struct ServerConfig {
     /// `None` 或空串表示按系统 CA 校验；配置后只信任该指纹对应的证书。
     #[serde(default)]
     pub cert_fingerprint: Option<String>,
-}
-
-impl ServerConfig {
-    /// 开箱即用的默认连接。
-    ///
-    /// 取值必须与前端 `apiClient.ts` 的 `DEFAULT_CONNECTION` 完全一致：
-    /// 本地 teamserver 默认监听 `https://127.0.0.1:50000`，
-    /// profile `profiles/havoc.yaotl` 的 `Api` 块示例 key 为 `changeme-api-key`。
-    pub fn default_connection() -> Self {
-        Self {
-            base_url: "https://127.0.0.1:50000".to_string(),
-            api_key: "changeme-api-key".to_string(),
-            cert_fingerprint: None,
-        }
-    }
 }
 
 /// 连接配置落盘文件名：放在应用数据目录，不走 WebView 的 localStorage。
@@ -188,14 +170,6 @@ pub struct ConnectionState {
 }
 
 impl ConnectionState {
-    /// 读取当前配置的副本；未配置时回落到默认连接。    ///    /// 为什么默认就有值：前端首屏就会请求 `/api/v1/agents`，若这里返回 None，    /// 所有请求都会以 "connection is not configured" 失败，界面只能永远展示    /// 演示数据。预置一份与前端 DEFAULT_CONNECTION 一致的初始值做到开箱即用；    /// 用户在设置页保存后由 `replace` 覆盖为用户配置。
-    pub(crate) fn snapshot(&self) -> Option<ServerConfig> {
-        // 锁 poisoned 只会发生在临界区内 panic；这里临界区仅一次 clone，
-        // 故以 unwrap_or_else 恢复出可用值而不是传播 panic。
-        let guard = self.config.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-        Some(guard.clone().unwrap_or_else(ServerConfig::default_connection))
-    }
-
     /// 覆盖当前配置，返回写入后的副本。
     pub(crate) fn replace(&self, config: ServerConfig) -> ServerConfig {
         let mut guard = self.config.write().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -480,77 +454,4 @@ pub async fn get_connection(
         return Ok(Some(state.replace(saved)));
     }
     Ok(None)
-}
-
-// ── 二进制下载 ────────────────────────────────────────────────────────────────
-
-/// 下载代理：GET 二进制接口，把响应体保存到系统下载目录，返回落盘绝对路径。
-///
-/// 载荷是可执行文件，按 UTF-8 文本读取会破坏字节；这里直接取 `bytes()` 原样写盘。
-#[tauri::command]
-pub async fn api_download(
-    app: AppHandle,
-    state: State<'_, ConnectionState>,
-    path: String,
-    filename: String,
-) -> Result<String, String> {
-    let Some(config) = state.snapshot() else {
-        return Err("teamserver connection is not configured".to_string());
-    };
-    let url = format!("{}{}", config.base_url, path);
-    let response = build_client(&config)?
-        .get(&url)
-        .header("x-api-key", &config.api_key)
-        .send()
-        .await
-        .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
-    let status = response.status();
-    if !status.is_success() {
-        // 失败响应体是 JSON 错误说明，转成文本拼进错误信息，供前端解析。
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| format!("failed to read body from {url}: {error}"))?;
-
-    // 目录解析与创建统一在 fs_util，与构建脚本导出共用同一套兜底规则。
-    let dir = resolve_download_dir(&app)?;
-    let target = save_bytes_to_dir(&dir, &filename, &bytes)?;
-    Ok(target.display().to_string())
-}
-
-/// 下载代理（指定目录）：把二进制接口的响应体保存到用户选定的本地目录。
-///
-/// 与 `api_download` 的唯一区别是落盘位置：文件传输页的左栏可能停在任意目录，
-/// 下载必须落在用户当前浏览的位置，而不是系统下载目录。
-#[tauri::command]
-pub async fn api_download_to(
-    state: State<'_, ConnectionState>,
-    path: String,
-    dir: String,
-    filename: String,
-) -> Result<String, String> {
-    let Some(config) = state.snapshot() else {
-        return Err("teamserver connection is not configured".to_string());
-    };
-    let url = format!("{}{}", config.base_url, path);
-    let response = build_client(&config)?
-        .get(&url)
-        .header("x-api-key", &config.api_key)
-        .send()
-        .await
-        .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| format!("failed to read body from {url}: {error}"))?;
-    let target = save_bytes_to_dir(Path::new(dir.trim()), &filename, &bytes)?;
-    Ok(target.display().to_string())
 }

@@ -219,8 +219,6 @@ pub fn run() {
             api::get_connection,
             api::probe_connection,
             api::fetch_server_fingerprint,
-            api::api_download,
-            api::api_download_to,
             // 3b-1：agent 域与文件传输域改走 CoreCommand 直调。
             commands::agents::agent_list,
             commands::agents::agent_show,
