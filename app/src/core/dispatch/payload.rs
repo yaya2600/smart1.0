@@ -503,3 +503,128 @@ async fn flush_cache(core: &Core) -> Result<Value, ToolError> {
     info!(flushed, "payload 缓存已清空");
     Ok(json!({ "flushed": flushed }))
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 三种 CLI 短名严格映射到 Havoc 构建器的长名。
+    #[test]
+    fn cli_format_to_havoc_maps_known_short_names() {
+        assert_eq!(cli_format_to_havoc("exe").unwrap(), "Windows Exe");
+        assert_eq!(cli_format_to_havoc("dll").unwrap(), "Windows Dll");
+        assert_eq!(cli_format_to_havoc("bin").unwrap(), "Windows Shellcode");
+    }
+
+    /// 大小写变体、带空白与未知后缀都算参数错误，并在消息里回显原值。
+    #[test]
+    fn cli_format_to_havoc_rejects_unknown_values() {
+        for raw in ["EXE", "exe ", "sh", "elf"] {
+            let error = cli_format_to_havoc(raw).unwrap_err();
+            assert!(error.contains(raw), "错误消息应回显原值 {raw:?}: {error}");
+            assert!(error.contains("expected exe, dll, or bin"), "{error}");
+        }
+    }
+
+    /// agent 名大小写不敏感，统一归一化成 PascalCase。
+    #[test]
+    fn normalize_agent_type_is_case_insensitive() {
+        assert_eq!(normalize_agent_type("demon").unwrap(), "Demon");
+        assert_eq!(normalize_agent_type("DEMON").unwrap(), "Demon");
+        assert_eq!(normalize_agent_type("Archon").unwrap(), "Archon");
+        assert_eq!(normalize_agent_type("phantom").unwrap(), "Phantom");
+        assert_eq!(normalize_agent_type("SPECTER").unwrap(), "Specter");
+    }
+
+    /// 未知 agent 报错时统一用小写值，避免同一输入出现两种写法。
+    #[test]
+    fn normalize_agent_type_rejects_unknown_values() {
+        let error = normalize_agent_type("Ghost").unwrap_err();
+        assert!(error.contains("'ghost'"), "{error}");
+        assert!(error.contains("expected demon, archon, phantom, or specter"), "{error}");
+    }
+
+    /// 白名单内的字符原样保留，空格、括号与常见符号不会被清洗掉。
+    #[test]
+    fn sanitize_filename_keeps_whitelisted_chars() {
+        let raw = "report_01 (final) [v2].bin";
+        assert_eq!(sanitize_filename(raw), raw);
+        let symbols = "a+b#c%d~e!f$g@h^i&j'k,l=m";
+        assert_eq!(sanitize_filename(symbols), symbols);
+    }
+
+    /// 路径分隔符、引号、冒号、分号与控制字符一律替换成下划线。
+    #[test]
+    fn sanitize_filename_replaces_dangerous_characters() {
+        assert_eq!(sanitize_filename("..\\..\\evil.exe"), ".._.._evil.exe");
+        assert_eq!(sanitize_filename("a/b:c\"d;e"), "a_b_c_d_e");
+        assert_eq!(sanitize_filename("line\nbreak\ttab"), "line_break_tab");
+    }
+
+    /// 先裁剪首尾空白，再按字符截断；超出上限的部分直接丢弃。
+    #[test]
+    fn sanitize_filename_trims_and_caps_length() {
+        assert_eq!(sanitize_filename("   payload.exe   "), "payload.exe");
+        let long = "a".repeat(MAX_FILENAME_LEN + 72);
+        let cleaned = sanitize_filename(&long);
+        assert_eq!(cleaned.chars().count(), MAX_FILENAME_LEN);
+        assert!(cleaned.chars().all(|ch| ch == 'a'));
+    }
+
+    /// 纯点文件名（"." / ".."）在文件系统里有特殊含义，清洗后直接清空。
+    #[test]
+    fn sanitize_filename_drops_dot_only_names() {
+        for raw in [".", "..", "...."] {
+            assert!(sanitize_filename(raw).is_empty(), "{raw:?} 应被清空");
+        }
+    }
+
+    /// 非 ASCII 字符落成下划线，避免跨平台文件名编码歧义。
+    #[test]
+    fn sanitize_filename_replaces_non_ascii() {
+        assert_eq!(sanitize_filename("载荷.exe"), "__.exe");
+    }
+
+    /// 数值转换在越界时饱和，任何输入都不 panic。
+    #[test]
+    fn numeric_helpers_saturate_instead_of_panicking() {
+        assert_eq!(to_u64(0), 0);
+        assert_eq!(to_u64(42), 42);
+        assert_eq!(to_u64(-1), u64::MAX);
+        assert_eq!(i64_from_u64(0), 0);
+        assert_eq!(i64_from_u64(i64::MAX as u64), i64::MAX);
+        assert_eq!(i64_from_u64(u64::MAX), i64::MAX);
+        assert_eq!(usize_to_u64(42), 42);
+        assert_eq!(usize_to_u64(usize::MAX), usize::MAX as u64);
+    }
+
+    /// 必填参数只接受字符串；缺键与非字符串都报 INVALID_ARGS 并点名键。
+    #[test]
+    fn param_str_requires_a_string_value() {
+        let params = json!({ "id": 7, "name": "  payload  " });
+        assert_eq!(param_str(&params, "name").unwrap(), "  payload  ");
+        for key in ["id", "missing"] {
+            let error = param_str(&params, key).unwrap_err();
+            assert_eq!(error.code, "INVALID_ARGS");
+            assert!(error.message.contains(key), "{error:?}");
+        }
+    }
+
+    /// 可选参数只在字段存在且为字符串时返回值。
+    #[test]
+    fn param_opt_str_ignores_missing_and_non_string_values() {
+        let params = json!({ "agent": "phantom", "sleep": 5, "empty": null });
+        assert_eq!(param_opt_str(&params, "agent"), Some("phantom"));
+        assert_eq!(param_opt_str(&params, "sleep"), None);
+        assert_eq!(param_opt_str(&params, "empty"), None);
+        assert_eq!(param_opt_str(&params, "missing"), None);
+    }
+
+    /// 能力查询返回当前平台标识，可构建标志只由宿主决定。
+    #[test]
+    fn capabilities_reports_current_platform() {
+        let caps = capabilities();
+        assert_eq!(caps["platform"], json!(std::env::consts::OS));
+        assert!(caps["phantom_buildable"].is_boolean());
+    }
+}
