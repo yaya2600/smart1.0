@@ -1,14 +1,17 @@
 // 监听器表格单行：7 列字段全部来自 Core 的 listener_list 返回值。
 // 与首页会话行共用 .session-row 的行高、悬停、窄屏卡片规则，保证两页视觉一致。
 //
-// v2 只开放了 listener_create 与 listener_toggle 两个写命令，编辑、删除、
-// 证书热加载还没有对应 command，所以这三个按钮保留占位但恒为禁用态，
-// 并用中文 title 说明原因，避免用户误以为点击无反应是缺陷。
+// 行内写操作对应 Tauri command：
+// - 启动 / 停止 → listener_toggle
+// - 删除        → listener_delete（运行中的会先停止）
+// - 证书        → listener_reload_tls（只对运行中的 HTTPS 监听器开放）
+// 编辑仍待 listener_update 的界面接线（P18b-2），本轮保持禁用并用 title 说明。
 import {
   bindAddress,
   bindTransport,
   exposureLabel,
   isListenerRunning,
+  isListenerTls,
   listenerStatus,
   protocolClass,
   protocolDetail,
@@ -22,7 +25,7 @@ import {
 import type { ListenerActionKind } from "../lib/listenerActions";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 
-/** 单行入参：监听器摘要 + 行内启停回调。 */
+/** 单行入参：监听器摘要 + 行内写操作回调。 */
 export interface ListenerRowProps {
   /** Core 返回的监听器摘要 */
   listener: ApiListenerSummary;
@@ -32,12 +35,23 @@ export interface ListenerRowProps {
   onStart: (name: string) => void;
   /** 停止监听器 */
   onStop: (name: string) => void;
+  /** 打开删除确认弹窗 */
+  onDelete: (listener: ApiListenerSummary) => void;
+  /** 打开证书热加载弹窗 */
+  onReloadTls: (listener: ApiListenerSummary) => void;
 }
 
-/** 未实现按钮的统一提示：强调是版本能力缺口，不是权限或状态问题。 */
-const UNSUPPORTED_HINT = "当前版本暂不支持该操作";
+/** 编辑按钮的提示：能力缺口写清楚，避免被当成点击失效。 */
+const EDIT_HINT = "当前版本暂不支持编辑监听器配置（待 P18b-2 接入 listener_update）";
 
-export function ListenerRow({ listener, pending, onStart, onStop }: ListenerRowProps) {
+export function ListenerRow({
+  listener,
+  pending,
+  onStart,
+  onStop,
+  onDelete,
+  onReloadTls,
+}: ListenerRowProps) {
   const status = listenerStatus(listener);
   // 真实错误单独着色；无错误时保持普通辅助文本
   const hasError = Boolean(listener.state?.last_error?.trim());
@@ -47,6 +61,15 @@ export function ListenerRow({ listener, pending, onStart, onStop }: ListenerRowP
   const running = isListenerRunning(listener);
   // 同一行任一操作进行中时，所有按钮都禁用，避免并发写同一监听器
   const busy = pending !== undefined;
+  // 证书热加载的前置条件：运行中 + HTTPS；两项都不满足时按钮禁用
+  const tls = isListenerTls(listener);
+  const certDisabled = busy || !running || !tls;
+  // 禁用原因要具体：未运行与明文 HTTP 是两种不同的限制
+  const certHint = !running
+    ? "只有运行中的 HTTPS 监听器才能热加载证书"
+    : !tls
+      ? "明文 HTTP 监听器没有证书可换"
+      : "热加载服务器证书，只影响后续握手";
 
   return (
     <tr
@@ -101,17 +124,28 @@ export function ListenerRow({ listener, pending, onStart, onStop }: ListenerRowP
                 ? "启动中…"
                 : "启动"}
           </button>
-          {/* 编辑：v2 没有 listener_update 命令，按钮常驻禁用 */}
-          <button type="button" className="row-action" disabled title={UNSUPPORTED_HINT}>
+          {/* 编辑：界面接线留到 P18b-2，按钮保持禁用 */}
+          <button type="button" className="row-action" disabled title={EDIT_HINT}>
             编辑
           </button>
-          {/* 证书热加载：v2 没有 listener_reload_tls 命令，按钮常驻禁用 */}
-          <button type="button" className="row-action" disabled title={UNSUPPORTED_HINT}>
-            证书
+          {/* 证书：仅运行中的 HTTPS 监听器可热加载 */}
+          <button
+            type="button"
+            className="row-action"
+            disabled={certDisabled}
+            title={certHint}
+            onClick={() => onReloadTls(listener)}
+          >
+            {pending === "reload" ? "应用中…" : "证书"}
           </button>
-          {/* 删除：v2 没有 listener_delete 命令，按钮常驻禁用 */}
-          <button type="button" className="row-action is-danger" disabled title={UNSUPPORTED_HINT}>
-            删除
+          {/* 删除：二次确认后由页面层调用 listener_delete */}
+          <button
+            type="button"
+            className="row-action is-danger"
+            disabled={busy}
+            onClick={() => onDelete(listener)}
+          >
+            {pending === "delete" ? "删除中…" : "删除"}
           </button>
         </div>
       </td>

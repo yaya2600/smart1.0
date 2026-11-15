@@ -60,7 +60,7 @@ export function DeleteListenerDialog({
             </span>
             <div>
               <h2 id="deleteListenerTitle">删除监听器？</h2>
-              <p>将从 teamserver 永久移除该监听器配置，操作不可撤销。</p>
+              <p>将从 SmartLink 永久移除该监听器配置，操作不可撤销。</p>
             </div>
           </div>
           <button
@@ -80,7 +80,7 @@ export function DeleteListenerDialog({
           <span className={`listener-status ${status.className}`}>{status.label}</span>
         </div>
         <p className="kill-warning" id="deleteListenerWarning">
-          若监听器正在运行，teamserver 会先停止监听端口，再删除配置。正在使用该监听器的
+          若监听器正在运行，SmartLink 会先停止监听端口，再删除配置。正在使用该监听器的
           payload 将无法继续回连。
         </p>
 

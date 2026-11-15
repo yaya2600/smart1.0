@@ -1,25 +1,32 @@
-// 监听管理页（v2）：列表 / 状态筛选 / 分页 / 新建 / 启动 / 停止。
+// 监听管理页（v2）：列表 / 状态筛选 / 分页 / 新建 / 启动 / 停止 / 删除 / 证书热加载。
 //
 // 数据与写操作全部走 Tauri command（见 lib/commands.ts）：
-// - listener_list   → useListeners（首屏拉取 + 周期刷新）
-// - listener_create → listenerActions.createListener
-// - listener_toggle → listenerActions.startListener / stopListener
-// 编辑、删除、证书热加载在 v2 还没有对应 command，按钮在 ListenerRow 里显式禁用。
+// - listener_list       → useListeners（首屏拉取 + 周期刷新）
+// - listener_create     → listenerActions.createListener
+// - listener_toggle     → listenerActions.startListener / stopListener
+// - listener_delete     → listenerActions.deleteListener（运行中的由 Core 先停止）
+// - listener_reload_tls → listenerActions.reloadListenerTls（仅运行中的 HTTPS）
+// 编辑界面（listener_update）留到 P18b-2，按钮在 ListenerRow 里保持禁用。
 // 表格与空态拆到 ListenerTable.tsx，本文件只保留页面编排。
 import { useEffect, useMemo, useState } from "react";
+import { DeleteListenerDialog } from "../../components/DeleteListenerDialog";
 import { IconRadar } from "../../components/icons";
 import { ListenerDialog } from "../../components/ListenerDialog";
 import { Pager } from "../../components/Pager";
+import { TlsCertDialog } from "../../components/TlsCertDialog";
 import { useToast } from "../../components/ui/toast";
 import {
   createListener,
+  deleteListener,
   listenerErrorMessage,
+  reloadListenerTls,
   startListener,
   stopListener,
   type ListenerActionKind,
   type ListenerCreateInput,
 } from "../../lib/listenerActions";
 import { formatClock, isListenerRunning } from "../../lib/listenerFormat";
+import type { ApiListenerSummary } from "../../lib/listenerTypes";
 import { useClientPager } from "../../lib/useClientPager";
 import { useListeners } from "../../lib/useListeners";
 import { ListenerTable, type StatusFilter } from "./ListenerTable";
@@ -32,8 +39,16 @@ const STATUS_TABS: { key: StatusFilter; label: string }[] = [
 ];
 
 export function Listeners() {
-  const { listeners, loading, refreshing, error, lastUpdated, refresh, upsertListener } =
-    useListeners();
+  const {
+    listeners,
+    loading,
+    refreshing,
+    error,
+    lastUpdated,
+    refresh,
+    upsertListener,
+    removeListener,
+  } = useListeners();
   // 全局 Toast：成功/进展/失败三色提示
   const toast = useToast();
   // 当前状态筛选
@@ -46,6 +61,14 @@ export function Listeners() {
   const [pendingActions, setPendingActions] = useState<
     Record<string, ListenerActionKind | undefined>
   >({});
+  // 删除确认弹窗的目标监听器；null 表示弹窗关闭
+  const [deleteTarget, setDeleteTarget] = useState<ApiListenerSummary | null>(null);
+  // 证书热加载弹窗的目标监听器；null 表示弹窗关闭
+  const [tlsTarget, setTlsTarget] = useState<ApiListenerSummary | null>(null);
+  // 删除请求进行中：禁用确认按钮，避免重复提交
+  const [deleting, setDeleting] = useState(false);
+  // 证书提交进行中：禁用弹窗提交与关闭
+  const [reloading, setReloading] = useState(false);
 
   // 页签计数：运行中与未运行互斥，全部为两者之和
   const counts = useMemo(() => {
@@ -127,6 +150,56 @@ export function Listeners() {
     }
   };
 
+  /** 打开删除确认弹窗。 */
+  const openDelete = (listener: ApiListenerSummary) => {
+    setDeleteTarget(listener);
+  };
+
+  /** 打开证书热加载弹窗。 */
+  const openReloadTls = (listener: ApiListenerSummary) => {
+    setTlsTarget(listener);
+  };
+
+  /** 确认删除：Core 会先停止运行中的监听器，再做永久删除。 */
+  const handleDelete = async () => {
+    const target = deleteTarget;
+    if (!target || deleting) return;
+    setDeleting(true);
+    markPending(target.name, "delete");
+    try {
+      const result = await deleteListener(target.name);
+      // 立即从列表移除，避免等待下一轮轮询
+      removeListener(result.name);
+      toast(`监听器 ${result.name} 已删除`, "success");
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      markPending(target.name, undefined);
+      setDeleting(false);
+      setDeleteTarget(null);
+      void refresh();
+    }
+  };
+
+  /** 提交证书：热加载只影响后续握手，已建立的 agent 连接不变。 */
+  const handleReloadTls = async (certPem: string, keyPem: string) => {
+    const target = tlsTarget;
+    if (!target || reloading) return;
+    setReloading(true);
+    markPending(target.name, "reload");
+    try {
+      const result = await reloadListenerTls(target.name, certPem, keyPem);
+      toast(`监听器 ${result.name} 证书已热加载`, "success");
+      setTlsTarget(null);
+      void refresh();
+    } catch (err) {
+      toast(listenerErrorMessage(err), "error");
+    } finally {
+      setReloading(false);
+      markPending(target.name, undefined);
+    }
+  };
+
   return (
     <section className="panel listener-panel" aria-label="监听管理">
       {/* 面板头：标题 + 状态页签 + 新建按钮 */}
@@ -176,6 +249,8 @@ export function Listeners() {
         pendingActions={pendingActions}
         onStart={(name) => void handleStart(name)}
         onStop={(name) => void handleStop(name)}
+        onDelete={openDelete}
+        onReloadTls={openReloadTls}
         onRetry={() => void refresh()}
       />
 
@@ -214,6 +289,26 @@ export function Listeners() {
           submitting={creating}
           onClose={() => setCreateOpen(false)}
           onSubmit={(input) => void handleCreate(input)}
+        />
+      ) : null}
+
+      {/* 删除确认：写操作不可撤销，必须二次确认 */}
+      {deleteTarget ? (
+        <DeleteListenerDialog
+          listener={deleteTarget}
+          deleting={deleting}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={() => void handleDelete()}
+        />
+      ) : null}
+
+      {/* 证书热加载：只对运行中的 HTTPS 监听器开放 */}
+      {tlsTarget ? (
+        <TlsCertDialog
+          listener={tlsTarget}
+          submitting={reloading}
+          onClose={() => setTlsTarget(null)}
+          onSubmit={(certPem, keyPem) => void handleReloadTls(certPem, keyPem)}
         />
       ) : null}
     </section>

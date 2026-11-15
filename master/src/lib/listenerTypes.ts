@@ -1,4 +1,4 @@
-// 监听器接口类型：与 teamserver `GET /api/v1/listeners` 的 JSON 形状一一对应。
+// 监听器接口类型：与 Core 的 listener_list 返回形状一一对应。
 // 当前只保留 HTTP 一种监听器协议，内层 config 仍采用可选字段的宽松结构，
 // 便于兼容旧服务端以及后续字段扩展。
 

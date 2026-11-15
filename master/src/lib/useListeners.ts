@@ -87,7 +87,7 @@ export function useListeners(): UseListenersResult {
     setLastUpdated(Date.now());
   }, []);
 
-  // 删除接口当前未开放；保留该方法给后续接入 listener_delete 时使用。
+  // 删除成功后立即从列表移除，避免界面短暂显示已不存在的监听器。
   const removeListener = useCallback((name: string) => {
     setListeners((previous) => previous.filter((item) => item.name !== name));
     setLastUpdated(Date.now());

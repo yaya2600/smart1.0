@@ -1,7 +1,7 @@
 // TLS 证书热加载的前端校验。
 //
-// 只做格式层面的快速检查，真正的解析、公钥匹配与有效期校验由 teamserver
-// （POST /api/v1/listeners/{name}/tls-cert）完成，错误会以 400 返回。
+// 只做格式层面的快速检查，真正的解析、公钥匹配与有效期校验由 Rust 传输层
+// （listener_reload_tls）完成，失败时返回 listener_tls_cert_error。
 // 前端提前拦截明显缺段的粘贴内容，避免把整段表单发给服务端再报错。
 
 /** 证书 PEM 必须包含的起始行。 */

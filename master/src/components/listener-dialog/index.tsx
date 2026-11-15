@@ -3,8 +3,8 @@
 // 当前产品只保留 HTTP 一种监听器传输；HTTPS 与 HTTP 都提交 Core 的 http 配置，
 // 由 secure 字段决定是否启用 TLS。
 //
-// v2 没有 listener_update 命令，原编辑模式已下线：名称不可改、协议不可改这类
-// 编辑期约束随之消失，弹窗只负责首次创建。若后续补上更新命令，再加回 mode=edit。
+// v2 的编辑模式尚未接线（P18b-2）：listener_update 命令已就绪，但弹窗还没有
+// mode=edit 与初始值回填，本轮只负责首次创建。
 import { useEffect, useState, type FormEvent } from "react";
 import { IconClose, IconRadar } from "../icons";
 import type { ListenerCreateInput, ListenerProtocolChoice } from "../../lib/listenerActions";

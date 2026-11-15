@@ -12,6 +12,16 @@ export function isListenerRunning(listener: ApiListenerSummary): boolean {
   return (listener.state?.status ?? "").toLowerCase() === "running";
 }
 
+/**
+ * 是否为 HTTPS（TLS）监听器。
+ *
+ * 只看配置里的 secure 标记：证书热加载命令 listener_reload_tls 只对
+ * 运行中的 HTTPS 监听器开放，明文 HTTP 监听器提交证书会被 Core 拒绝。
+ */
+export function isListenerTls(listener: ApiListenerSummary): boolean {
+  return listener.protocol.toLowerCase() === "http" && runtimeConfig(listener).secure === true;
+}
+
 /** 状态展示文案与样式类。 */
 export function listenerStatus(listener: ApiListenerSummary): { label: string; className: string } {
   switch ((listener.state?.status ?? "").toLowerCase()) {

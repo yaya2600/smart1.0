@@ -1,5 +1,5 @@
 // 监听器表格区：表头 + 数据行 + 空态。
-// 只做渲染，不持有写操作状态；启停与重试都通过 props 回传给页面层。
+// 只做渲染，不持有写操作状态；启停、删除、证书热加载与重试都通过 props 回传给页面层。
 // 空态与表格互斥显示，复用首页 .table-wrap.is-empty 的卡片样式。
 import { IconInbox, IconRadar, IconWarning } from "../../components/icons";
 import { ListenerRow } from "../../components/ListenerRow";
@@ -42,6 +42,10 @@ export interface ListenerTableProps {
   onStart: (name: string) => void;
   /** 停止监听器 */
   onStop: (name: string) => void;
+  /** 打开删除确认弹窗 */
+  onDelete: (listener: ApiListenerSummary) => void;
+  /** 打开证书热加载弹窗 */
+  onReloadTls: (listener: ApiListenerSummary) => void;
   /** 首次加载失败后的重试 */
   onRetry: () => void;
 }
@@ -57,6 +61,8 @@ export function ListenerTable({
   pendingActions,
   onStart,
   onStop,
+  onDelete,
+  onReloadTls,
   onRetry,
 }: ListenerTableProps) {
   // 空态判定：筛选后没有数据，或首屏仍在加载
@@ -91,6 +97,8 @@ export function ListenerTable({
               pending={pendingActions[listener.name]}
               onStart={onStart}
               onStop={onStop}
+              onDelete={onDelete}
+              onReloadTls={onReloadTls}
             />
           ))}
         </tbody>

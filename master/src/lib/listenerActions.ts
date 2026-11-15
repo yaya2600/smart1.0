@@ -18,8 +18,15 @@ import {
 } from "./commands";
 import type { ApiListenerSummary } from "./listenerTypes";
 
-/** 行内写操作种类：启动、停止互斥，用于按钮防连点与文案切换。 */
-export type ListenerActionKind = "start" | "stop";
+/**
+ * 行内写操作种类，用于按钮防连点与文案切换。
+ *
+ * - start：启动监听器
+ * - stop：停止监听器
+ * - delete：删除监听器（先自动停止，再删库）
+ * - reload：热加载 HTTPS 证书
+ */
+export type ListenerActionKind = "start" | "stop" | "delete" | "reload";
 
 /** 新建监听器时可选的协议档位；HTTP 与 HTTPS 最终都映射到 Core 的 http。 */
 export type ListenerProtocolChoice = "https" | "http";
@@ -201,6 +208,7 @@ const ERROR_LABELS: Record<string, string> = {
   listener_not_found: "监听器不存在，可能已被删除",
   listener_already_running: "监听器已经在运行",
   listener_not_running: "监听器当前未运行",
+  listener_not_tls: "该监听器不是运行中的 HTTPS 监听器",
   listener_invalid_config: "监听器配置无效",
   listener_start_failed: "监听器启动失败",
   listener_duplicate_endpoint: "该端点已被其他监听器占用",
