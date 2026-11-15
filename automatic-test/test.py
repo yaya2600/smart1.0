@@ -8,7 +8,6 @@ Python 保留黑盒可观测面：起停单二进制、等待 agent 回连、解
 
 Usage:
     python3 test.py --scenario all
-    python3 test.py --scenario 02 04 13
     python3 test.py --scenario all --target linux
     python3 test.py --dry-run
 

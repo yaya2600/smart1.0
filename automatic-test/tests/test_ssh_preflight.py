@@ -82,11 +82,10 @@ class TestSshDeployScenarioIds(unittest.TestCase):
         self.assertIsInstance(result, frozenset)
 
     def test_defaults_to_real_scenarios_dir(self):
-        """_ssh_deploy_scenario_ids with no arg must include real deploy scenarios."""
+        """传入真实 scenarios 目录时不得抛异常；v2 已无 SSH 部署场景，结果应为空集。"""
         result = _ssh_deploy_scenario_ids(Path(__file__).parent.parent / "scenarios")
-        # The known deploy scenarios must all be present.
-        for expected in ("04", "05", "06", "07", "08", "09", "14", "17", "19", "21", "22", "23", "24"):
-            self.assertIn(expected, result, f"scenario {expected} should be in deploy set")
+        # 4.2 清退后，真实目录里不再保留任何调用 lib.deploy 的场景。
+        self.assertEqual(result, frozenset())
 
 
 class TestCheckSshTargets(unittest.TestCase):
