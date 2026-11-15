@@ -1,4 +1,4 @@
-// 载荷接口类型：与 teamserver `GET /api/v1/payloads` 及构建接口的 JSON 形状一一对应。
+// 载荷接口类型：与 `payload_list` / `payload_build` / `payload_job` 命令的返回结构一一对应。
 // 字段命名保持 snake_case，与 Rust 侧 serde 序列化结果一致，避免多一层转换。
 
 /** 目标 CPU 架构；teamserver 只接受这两个值。 */
@@ -7,10 +7,10 @@ export type PayloadArch = "x64" | "x86";
 /** 输出文件格式。Phantom 在 Linux 构建机产出 ELF；其余 agent 只产出 exe / dll / bin。 */
 export type PayloadFormat = "exe" | "dll" | "bin" | "elf";
 
-/** 可构建的 agent 类型；小写形式即 `POST /payloads/build` 的 agent 字段。 */
+/** 可构建的 agent 类型；小写形式即 `payload_build` 的 agent 字段。 */
 export type PayloadAgent = "demon" | "archon" | "phantom" | "specter";
 
-/** `GET /api/v1/payloads` 的单条记录，只包含构建成功的载荷。 */
+/** `payload_list` 的单条记录，只包含构建成功的载荷。 */
 export interface ApiPayloadSummary {
   /** 构建记录 ID，下载接口按它取产物 */
   id: string;
@@ -26,7 +26,7 @@ export interface ApiPayloadSummary {
   size_bytes: number | null;
 }
 
-/** `GET /api/v1/payloads/jobs/{job_id}` 的响应。 */
+/** `payload_job` 的响应。 */
 export interface ApiPayloadJobStatus {
   /** 构建任务 ID */
   job_id: string;
@@ -44,7 +44,7 @@ export interface ApiPayloadJobStatus {
   export_name?: string | null;
 }
 
-/** `GET /api/v1/payloads/capabilities` 的响应：当前 teamserver 主机能构建什么。 */
+/** `payload_capabilities` 的响应：当前主机能构建什么。 */
 export interface ApiPayloadCapabilities {
   /** Phantom 是否能在当前 teamserver 主机上构建；Windows 主机为 false */
   phantom_buildable: boolean;
@@ -78,7 +78,7 @@ export interface PayloadImportInput {
   artifact_base64: string;
 }
 
-/** `POST /api/v1/payloads/import` 的响应。 */
+/** `payload_import` 的返回结构。 */
 export interface PayloadImportResult {
   /** 导入后的载荷 ID，可直接用于下载与删除 */
   payload_id: string;

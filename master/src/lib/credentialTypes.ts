@@ -1,4 +1,4 @@
-// 凭证仓库类型定义：字段与 teamserver `GET /api/v1/credentials` 一一对应。
+// 凭证仓库类型定义：字段与 `credential_list` / `credential_show` 命令的返回结构一一对应。
 // 后端返回的 content 是明文，界面必须默认脱敏，只有用户主动点击后才展示。
 
 /** 凭证列表与详情共用的一条记录。 */
@@ -67,7 +67,7 @@ export interface CredentialImportInput {
   domain: string;
 }
 
-/** `POST /api/v1/credentials` 的 201 响应。 */
+/** `credential_create` 成功后的返回结构。 */
 export interface ApiCreatedCredential {
   /** 新记录主键 */
   id: number;

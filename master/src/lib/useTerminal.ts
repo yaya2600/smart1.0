@@ -1,9 +1,9 @@
 //! 交互终端 hook：向 agent 下发命令并按游标增量拉取输出。
 //!
-//! 设计取舍：不用 WebSocket 而用「POST 下发 + GET 轮询」。理由：
-//! - teamserver 侧 agent 响应已落 SQLite，`since` 游标能保证只取新增行，无重复；
+//! 设计取舍：不用 WebSocket 而用「下发任务 + 游标轮询」。理由：
+//! - agent 响应已由 core 落 SQLite，`since` 游标能保证只取新增行，无重复；
 //! - 前端没有长连接也能拿到完整历史（游标归零全量重放），刷新页面不丢上下文；
-//! - Rust 侧 `api_request` 只代理 REST，不代理 WS；WS 代理留待后续里程碑。
+//! - v2 起 `agent_task` / `agent_output` 命令直调 `Arc<Core>`，进程内不需要 WS 通道。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchAgentOutput, taskAgent, type AgentTaskKind } from "./agentApi";
 import type { AgentOutputEntry } from "./agentTypes";

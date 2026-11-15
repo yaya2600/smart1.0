@@ -1,10 +1,8 @@
-//! teamserver REST 客户端（前端侧）。
+//! 前端侧的 Tauri command 桥接层。
 //!
-//! 为什么统一走 Tauri command 而不是浏览器 fetch：
-//! teamserver 没有任何 CORS 响应头，浏览器 fetch 会在预检阶段被拦截；
-//! teamserver 使用自签 TLS 证书，浏览器也无法通过证书校验。
-//! 由 Rust 侧 `api_get` 命令发出请求可同时绕开这两个限制，
-//! 详见 master/src-tauri/src/api.rs 的模块注释。
+//! v2 起 master 与 core 同进程，会话、终端、文件、屏幕、AI 全部由
+//! Tauri command 直调 `Arc<Core>`；这里只保留连接配置保存、连通性探测
+//! 与本地文件读写这些薄封装，不再有通用 REST 代理。
 // Tauri command 桥接函数。
 //
 // 刻意不做顶层静态解构：`@tauri-apps/api/core` 在没有 Tauri runtime 的环境
@@ -163,7 +161,7 @@ export function saveConnection(connection: ServerConnection): void {
   }
 }
 
-/** 把连接配置同步到 Rust 侧托管状态，供 api_get 使用。 */
+/** 把连接配置交给 Rust 侧托管，供设置页探测与连接状态判断使用。 */
 export async function applyConnection(connection: ServerConnection): Promise<void> {
   await tauriInvoke("save_connection", {
     config: {
@@ -272,66 +270,11 @@ export async function ensureConnectionFingerprint(
   return { connection: pinned, autoPinnedFingerprint: probe.suggestedFingerprint };
 }
 
-/** 经 Rust 代理请求 teamserver 的 GET 接口，返回原始 JSON 文本。 */
-export async function apiGet(path: string): Promise<string> {
-  return tauriInvoke<string>("api_get", { path });
-}
-
-/** 请求 teamserver 的 GET 接口并解析为 JSON。 */
-export async function apiGetJson<T>(path: string): Promise<T> {
-  const text = await apiGet(path);
-  return JSON.parse(text) as T;
-}
-
-/**
- * 请求 teamserver 的二进制 GET 接口，返回 base64 文本。
- *
- * 截图预览需要在渲染进程里构造 Blob；`api_get` 会把响应当 UTF-8 文本解析，
- * 直接用于 BMP/PNG 会破坏字节。base64 是 Tauri IPC 能可靠承载二进制的方式。
- */
-export async function apiGetBase64(path: string): Promise<string> {
-  return tauriInvoke<string>("api_get_base64", { path });
-}
-
-/**
- * 经 Rust 代理向 teamserver 发送写入类请求（POST / PUT / DELETE）。
- *
- * @param method HTTP 方法，仅接受 POST、PUT、DELETE；Rust 侧另有白名单校验。
- * @param path 接口路径，形如 `/api/v1/agents`。
- * @param body 可选 JSON 对象，缺失时不带请求体（如 DELETE）。
- * @returns 原始响应文本（2xx）；非 2xx 时 Rust 侧返回 Err，这里原样抛出。
- */
-export async function apiSend(
-  method: "POST" | "PUT" | "DELETE",
-  path: string,
-  body?: unknown,
-): Promise<string> {
-  return tauriInvoke<string>("api_request", {
-    method,
-    path,
-    body: body === undefined ? null : JSON.stringify(body),
-  });
-}
-
-/** 发送写入类请求并解析响应 JSON。 */
-export async function apiSendJson<T>(
-  method: "POST" | "PUT" | "DELETE",
-  path: string,
-  body?: unknown,
-): Promise<T> {
-  const text = await apiSend(method, path, body);
-  // 空响应体（例如部分 DELETE 返回 204）时按 Null 处理，避免 JSON.parse 抛错。
-  if (typeof text !== "string" || !text.trim()) {
-    return null as T;
-  }
-  return JSON.parse(text) as T;
-}
-
 /**
  * 经 Rust 代理下载二进制接口，落盘到系统下载目录。
  *
- * 与 `api_get` 的区别：响应体按原始字节读取并写文件，不做 UTF-8 文本转换，
- * 否则可执行文件会被破坏。返回 Rust 侧报告的落盘绝对路径。
+ * 响应体按原始字节读取并写文件，不做 UTF-8 文本转换，否则可执行文件会被破坏。
+ * 返回 Rust 侧报告的落盘绝对路径。
  *
  * @param path 接口路径，形如 `/api/v1/payloads/{id}/download`
  * @param filename 建议文件名；Rust 侧会清洗非法字符并处理同名冲突

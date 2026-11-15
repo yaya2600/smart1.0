@@ -1,10 +1,9 @@
-//! master 与 teamserver 之间的 REST 代理层。
+//! 连接配置与连通性探测。
 //!
-//! 为什么要在 Rust 侧代理而不是前端 fetch：
-//! teamserver 未开启任何 CORS（全仓库检索 `cors|CorsLayer` 零命中），浏览器
-//! 直接 fetch 会被预检请求拦截；此外 teamserver 使用自签 TLS 证书，浏览器
-//! 无法校验证书链。由 Rust 侧 reqwest 发出请求可以同时绕开这两个限制，
-//! 且不需要改动 teamserver 一行代码。
+//! v2 起 master 与 core 同进程：会话、终端、文件、屏幕、AI 全部经
+//! Tauri command 直调 `Arc<Core>`，本模块不再提供通用 REST 代理。
+//! 这里只保留设置页需要的连接配置托管、连通性探测与证书指纹读取，
+//! 以及文件传输页仍依赖的二进制下载（下一子项 3d-4 收口）。
 use std::error::Error;
 use std::path::Path;
 use std::sync::RwLock;
@@ -19,20 +18,6 @@ use crate::tls;
 /// HTTP 请求超时，单位毫秒。取 10 秒：足以覆盖同机 REST 查询，
 /// 又能在 teamserver 未启动时快速失败，不让界面长时间转圈。
 const HTTP_TIMEOUT_MS: u64 = 10_000;
-
-/// 连接级失败时的总尝试次数（含第一次）。
-///
-/// 实测依据：本机到 aly.113344.xyz:50000 的新建 TCP 连接约 40% 概率首个
-/// SYN 被拖慢 1-3 秒、约 10% 直接失败；同一时刻 ICMP 20ms 零丢包，且到
-/// 局域网网关 20/20 次握手都在 26ms 内完成，说明本机协议栈正常，问题在
-/// 运营商/路由器的新建连接路径上。连接池把「每次请求赌一次握手」降到
-/// 「池连接失效时才握手」，再补一次重试即可吸收绝大多数抖动。
-const CONNECT_RETRY_ATTEMPTS: u32 = 2;
-
-/// 两次尝试之间的等待，单位毫秒。
-///
-/// 250ms 用于让上一个 SYN 的重传窗口错开，又不至于明显拖长用户等待。
-const CONNECT_RETRY_BACKOFF_MS: u64 = 250;
 
 /// 前端事件名：连接配置变化时广播，供状态栏与首页即时刷新。
 const EVENT_CONNECTION_CHANGED: &str = "connection-changed";
@@ -302,34 +287,6 @@ pub(crate) fn build_client(config: &ServerConfig) -> Result<reqwest::Client, Str
     Ok(store_client(&SHARED_HTTP_CLIENT, cache_key, client))
 }
 
-/// 在「连接级失败」时重试一次，其它错误原样返回。
-///
-/// 只重试 [`reqwest::Error::is_connect`] 为真的错误：这类错误发生在
-/// TCP/TLS 握手阶段，请求体尚未发出，因此对 POST/PUT/DELETE 也安全，
-/// 不会造成重复执行。读响应体失败、超时等错误不重试，避免放大副作用。
-pub(crate) async fn send_with_connect_retry<F>(
-    mut build: F,
-) -> Result<reqwest::Response, reqwest::Error>
-where
-    F: FnMut() -> reqwest::RequestBuilder,
-{
-    let mut attempt: u32 = 0;
-    loop {
-        attempt += 1;
-        match build().send().await {
-            Ok(response) => return Ok(response),
-            Err(error) => {
-                // 还有重试机会，且该错误发生在握手阶段（请求体未发出）时才重试。
-                if attempt < CONNECT_RETRY_ATTEMPTS && error.is_connect() {
-                    tokio::time::sleep(Duration::from_millis(CONNECT_RETRY_BACKOFF_MS)).await;
-                    continue;
-                }
-                return Err(error);
-            }
-        }
-    }
-}
-
 /// 保存连接配置（去掉首尾空白与结尾斜杠），并广播连接变化事件。
 #[tauri::command]
 pub async fn save_connection(
@@ -525,126 +482,11 @@ pub async fn get_connection(
     Ok(None)
 }
 
-/// 通用 GET 代理：`path` 形如 `/api/v1/agents`。
-///
-/// 直接返回响应体文本，由前端按各自结构解析，避免此层反向依赖
-/// teamserver 的全部响应类型。非 2xx 统一转成 Err，让前端走进错误分支。
-#[tauri::command]
-pub async fn api_get(state: State<'_, ConnectionState>, path: String) -> Result<String, String> {
-    let Some(config) = state.snapshot() else {
-        return Err("teamserver connection is not configured".to_string());
-    };
-    let url = format!("{}{}", config.base_url, path);
-    let client = build_client(&config)?;
-    let response =
-        send_with_connect_retry(|| client.get(&url).header("x-api-key", &config.api_key))
-            .await
-            .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| format!("failed to read body from {url}: {error}"))?;
-    if !status.is_success() {
-        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
-    }
-    Ok(body)
-}
-
-/// 二进制 GET 代理：读取截图等二进制资源并返回 base64 文本。
-///
-/// 与 [`api_get`] 的区别：这里取 `bytes()` 而不是 `text()`，避免 UTF-8
-/// 解码破坏 PNG/BMP 字节。base64 是 Tauri IPC 能可靠承载二进制的方式。
-#[tauri::command]
-pub async fn api_get_base64(
-    state: State<'_, ConnectionState>,
-    path: String,
-) -> Result<String, String> {
-    use base64::Engine as _;
-
-    let Some(config) = state.snapshot() else {
-        return Err("teamserver connection is not configured".to_string());
-    };
-    let url = format!("{}{}", config.base_url, path);
-    let client = build_client(&config)?;
-    let response =
-        send_with_connect_retry(|| client.get(&url).header("x-api-key", &config.api_key))
-            .await
-            .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| format!("failed to read body from {url}: {error}"))?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
-}
-
-/// 通用 JSON 请求代理：`method` 为 HTTP 方法，`path` 形如 `/api/v1/agents`。
-///
-/// `body` 为可选 JSON 文本；`None` 时发送不带请求体的请求（例如 DELETE）。
-/// 与 [`api_get`] 相同的约定：直接返回响应体文本，非 2xx 统一转成 Err。
-///
-/// 之所以单独拆出而不是让前端传 method 字符串：Rust 侧用强类型的
-/// [`reqwest::Method`]，非法方法在编译期就被拒，也避免前端误传 TRACE
-/// 之类 teamserver 未实现的方法。
-#[tauri::command]
-pub async fn api_request(
-    state: State<'_, ConnectionState>,
-    method: String,
-    path: String,
-    body: Option<String>,
-) -> Result<String, String> {
-    let Some(config) = state.snapshot() else {
-        return Err("teamserver connection is not configured".to_string());
-    };
-    let url = format!("{}{}", config.base_url, path);
-
-    // 只放行 master 实际用到的方法，其余一律拒绝，避免成为任意方法的开放代理。
-    let request_method = match method.trim().to_ascii_uppercase().as_str() {
-        "POST" => reqwest::Method::POST,
-        "PUT" => reqwest::Method::PUT,
-        "DELETE" => reqwest::Method::DELETE,
-        other => {
-            return Err(format!(
-                "unsupported http method `{other}` for {url}: expected POST, PUT or DELETE"
-            ));
-        }
-    };
-
-    // 每次重试都要重新构造请求：RequestBuilder 在 send 时被消费。
-    // body 按引用读取并在重试时 clone，避免第一次尝试后内容被移走。
-    let client = build_client(&config)?;
-    let response = send_with_connect_retry(|| {
-        let mut request =
-            client.request(request_method.clone(), &url).header("x-api-key", &config.api_key);
-        if let Some(payload) = &body {
-            request = request.header("content-type", "application/json").body(payload.clone());
-        }
-        request
-    })
-    .await
-    .map_err(|error| format!("request {url} failed: {}", describe_error_chain(&error)))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| format!("failed to read body from {url}: {error}"))?;
-    if !status.is_success() {
-        return Err(format!("{url} returned HTTP {}: {body}", status.as_u16()));
-    }
-    Ok(body)
-}
-
 // ── 二进制下载 ────────────────────────────────────────────────────────────────
 
 /// 下载代理：GET 二进制接口，把响应体保存到系统下载目录，返回落盘绝对路径。
 ///
-/// 为什么不复用 `api_get`：`api_get` 按 UTF-8 文本读取响应体，载荷是可执行文件，
-/// 文本转换会破坏字节。这里直接取 `bytes()` 原样写盘。
+/// 载荷是可执行文件，按 UTF-8 文本读取会破坏字节；这里直接取 `bytes()` 原样写盘。
 #[tauri::command]
 pub async fn api_download(
     app: AppHandle,

@@ -2,7 +2,7 @@
 //
 // 设计要点：
 // - 「测试连接」走独立 Rust 命令 `probe_connection`，不改变当前生效配置；
-// - 「保存并重连」先写 Rust 托管状态（api_get 立即生效），再写 localStorage；
+// - 「保存并重连」先写 Rust 托管状态（连接状态与探测立即按新配置走），再写 localStorage；
 // - 所有校验规则抽在 lib/connectionForm.ts，页面只负责展示。
 import { useState, type FormEvent } from "react";
 import { IconCheck, IconShield, IconSliders, IconWarning } from "../components/icons";
@@ -139,7 +139,7 @@ export function Settings({ connection, status, onSaved, onRefreshStatus }: Setti
     if (!input) return;
     setSaving(true);
     try {
-      // 先写 Rust：下一次 api_get 立即使用新地址与 key
+      // 先写 Rust：连接状态与探测立即使用新地址与 key
       await applyConnection(input);
       // 再写 localStorage：下次启动时前端仍能读到这份配置
       saveConnection(input);

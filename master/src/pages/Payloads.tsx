@@ -1,6 +1,6 @@
 // 载荷管理页：真实构建列表 + 新建构建 + 任务进度 + 下载。
-// 数据来自 teamserver `GET /api/v1/payloads`；构建走 `POST /payloads/build`，
-// 进度轮询 `GET /payloads/jobs/{job_id}`，产物走 `GET /payloads/{id}/download`。
+// 数据来自 `payload_list`；构建走 `payload_build`，
+// 进度轮询 `payload_job`，产物走 `payload_download`。
 // 视觉沿用首页会话面板：同一张白色卡片、44px 表头/行高、同一套筛选与空态样式。
 import { useEffect, useMemo, useState } from "react";
 import { IconDownload, IconInbox, IconRadar, IconWarning } from "../components/icons";
