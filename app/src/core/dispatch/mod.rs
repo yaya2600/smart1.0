@@ -183,6 +183,8 @@ async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, To
 mod tests {
     use super::*;
 
+    use serde_json::json;
+
     /// 分派常量的取值与文档口径一致；改名或改单位时这里先失败。
     #[test]
     fn dispatch_constants_match_documented_values() {
@@ -221,5 +223,88 @@ mod tests {
             log_default <= log_maximum,
             "日志行数：默认值 {log_default} 应不大于上限 {log_maximum}"
         );
+    }
+
+    // 以下用例走 `Core::new_for_test()` 的内存装配，验证 `session()` 的
+    // 命中分支确实落到了各业务域，而不是全部掉进 `NOT_IMPLEMENTED`。
+
+    /// `status` 在空运行时给出全零快照，数据库探测必须通过。
+    #[tokio::test]
+    async fn session_status_reports_empty_runtime() {
+        let core = Core::new_for_test().await;
+        let value = session(&core, "status", &json!({})).await.expect("status 必须成功");
+
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["active_operators"], 0);
+        assert_eq!(value["agents"]["active"], 0);
+        assert_eq!(value["agents"]["total"], 0);
+        assert_eq!(value["listeners"]["running"], 0);
+        assert_eq!(value["listeners"]["stopped"], 0);
+        assert_eq!(value["database"], "ok");
+        assert_eq!(value["subsystem_errors"], json!([]));
+        assert!(value["uptime_secs"].is_number(), "uptime_secs 必须是数字");
+        assert!(value["screen_udp_port"].is_number(), "screen_udp_port 必须是数字");
+        assert!(value["screen_udp_host"].is_string(), "screen_udp_host 必须是字符串");
+    }
+
+    /// `profile` 原样回显装配时使用的最小 profile，不泄露未配置的可选项。
+    #[tokio::test]
+    async fn session_profile_echoes_minimal_fixture() {
+        let core = Core::new_for_test().await;
+        let value = session(&core, "profile", &json!({})).await.expect("profile 必须成功");
+
+        assert_eq!(value["path"], "profiles/test.yaotl");
+        assert_eq!(value["host"], "127.0.0.1");
+        assert_eq!(value["port"], 50_000);
+        assert_eq!(value["listeners"]["http"], json!([]));
+        // Demon 块留空，字段仍必须存在（值为 null 也算存在），前端按 key 读取。
+        for key in ["sleep", "jitter", "indirect_syscall", "stack_duplication", "sleep_technique"] {
+            assert!(value["demon"].get(key).is_some(), "demon 缺少字段 {key}");
+        }
+    }
+
+    /// 空事件总线上的日志环返回空数组；非法 `lines` 必须报参数错误。
+    #[tokio::test]
+    async fn session_server_logs_handles_empty_ring_and_bad_lines() {
+        let core = Core::new_for_test().await;
+        let value =
+            session(&core, "debug.server_logs", &json!({})).await.expect("空日志环也必须成功");
+
+        assert_eq!(value["logs"], json!([]));
+        assert_eq!(value["count"], 0);
+
+        let error = session(&core, "debug.server_logs", &json!({ "lines": -1 }))
+            .await
+            .expect_err("负数行数必须被拒绝");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("lines"), "错误说明必须点名字段：{}", error.message);
+    }
+
+    /// 分页列表在空库上返回统一信封：默认 limit=50、offset=0、items 为空。
+    #[tokio::test]
+    async fn session_paged_lists_return_empty_envelope() {
+        let core = Core::new_for_test().await;
+
+        for command in ["job.list", "loot.list"] {
+            let value = session(&core, command, &json!({}))
+                .await
+                .unwrap_or_else(|error| panic!("{command} 必须成功：{error:?}"));
+
+            assert_eq!(value["total"], 0, "{command} 空库总数必须为 0");
+            assert_eq!(value["limit"], DEFAULT_PAGE_LIMIT, "{command} 应使用默认分页大小");
+            assert_eq!(value["offset"], 0, "{command} 默认偏移必须为 0");
+            assert_eq!(value["items"], json!([]), "{command} 空库条目必须为空数组");
+        }
+    }
+
+    /// 未知命令必须给出可诊断的 `NOT_IMPLEMENTED`，而不是 panic 或空成功。
+    #[tokio::test]
+    async fn session_unknown_command_reports_not_implemented() {
+        let core = Core::new_for_test().await;
+        let command = "definitely.not.a.command";
+        let error = session(&core, command, &json!({})).await.expect_err("未知命令必须返回错误");
+
+        assert_eq!(error.code, "NOT_IMPLEMENTED");
+        assert!(error.message.contains(command), "错误说明必须带命令名：{}", error.message);
     }
 }

@@ -16,6 +16,18 @@ pub struct LoggingGuard {
     pub(super) _file_guard: Option<WorkerGuard>,
 }
 
+impl LoggingGuard {
+    /// 构造一个不持有文件日志守卫的实例，仅供单测装配使用。
+    ///
+    /// 单测不落盘，也就不需要后台刷盘线程；生产路径必须走 `init()`，
+    /// 那里才会设置真正的 `WorkerGuard`。
+    #[doc(hidden)]
+    #[must_use]
+    pub fn idle_for_test() -> Self {
+        Self { _file_guard: None }
+    }
+}
+
 /// 从 profile 与环境变量解析出的最终日志配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ResolvedLoggingConfig {

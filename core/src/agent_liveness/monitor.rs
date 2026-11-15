@@ -30,6 +30,18 @@ impl Drop for AgentLivenessMonitor {
     }
 }
 
+impl AgentLivenessMonitor {
+    /// 构造一个空转监控，仅供单测装配使用。
+    ///
+    /// 任务体是永久 pending：不会扫 agent 表，也不会在测试期间产生副作用；
+    /// `Drop` 仍会 abort 它，因此不会泄漏到运行时之外。
+    #[doc(hidden)]
+    #[must_use]
+    pub fn idle_for_test() -> Self {
+        Self { shutdown: None, task: tokio::spawn(std::future::pending::<()>()) }
+    }
+}
+
 /// Start a background task that marks stale agents dead and cleans up relay state.
 #[must_use]
 pub fn spawn_agent_liveness_monitor(

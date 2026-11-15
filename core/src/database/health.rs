@@ -76,6 +76,21 @@ pub struct DatabaseHealthMonitor {
 }
 
 impl DatabaseHealthMonitor {
+    /// 构造一个空转健康监控，仅供单测装配使用。
+    ///
+    /// 不接数据库、不发事件；`handle` 指向永久 pending 任务，
+    /// 运行时退出时随之销毁，不会影响测试断言。
+    #[doc(hidden)]
+    #[must_use]
+    pub fn idle_for_test() -> Self {
+        Self {
+            handle: tokio::spawn(std::future::pending::<()>()),
+            state: DatabaseHealthState::new(),
+        }
+    }
+}
+
+impl DatabaseHealthMonitor {
     /// Spawn the health-monitor background task.
     ///
     /// * `probe_timeout`   — maximum time to wait for each probe query.

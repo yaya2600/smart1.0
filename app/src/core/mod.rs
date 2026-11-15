@@ -95,3 +95,79 @@ impl Core {
         self.db.close().await;
     }
 }
+
+/// 单测装配使用的关机排空预算（秒）。
+///
+/// 与 `boot` 模块的默认值保持一致，测试里不需要为了这个数字去读 profile。
+#[cfg(test)]
+const TEST_DRAIN_TIMEOUT_SECS: u64 = 30;
+
+/// 单测装配使用的 profile 路径回显值。
+///
+/// `profile` 命令会把它原样返回，测试按这个固定字符串断言。
+#[cfg(test)]
+const TEST_PROFILE_PATH: &str = "profiles/test.yaotl";
+
+#[cfg(test)]
+use smartlink_core::agents::DEFAULT_MAX_REGISTERED_AGENTS;
+
+#[cfg(test)]
+impl Core {
+    /// 仅供单进程分发层测试的内存装配。
+    ///
+    /// 和 [`Core::boot`] 的区别只在「不起副作用」：数据库是 `:memory:`，
+    /// listener 只构造不启动，屏幕 UDP、心跳监控、备份调度、日志刷盘线程
+    /// 一律不拉起。这样测试可以在毫秒级拿到一个可调用的 `Core`。
+    pub(crate) async fn new_for_test() -> Self {
+        // 最小 profile：分发层只读 Teamserver 主机/端口与 Demon 展示字段，
+        // 其余块留空，靠 `Profile` 的默认值补齐。
+        let profile = Profile::parse(
+            r#"
+Teamserver {
+    Host = "127.0.0.1"
+    Port = 50000
+}
+Demon {}
+"#,
+        )
+        .expect("测试 profile 必须能被 HCL 解析");
+        profile.validate().expect("测试 profile 必须通过语义校验");
+
+        // 单连接内存库：`:memory:` 的每个连接都是独立库，必须保持单连接。
+        let db = Database::connect_in_memory().await.expect("内存数据库必须能打开");
+        let agents = AgentRegistry::load_with_max_registered_agents(
+            db.clone(),
+            DEFAULT_MAX_REGISTERED_AGENTS,
+        )
+        .await
+        .expect("空库加载 agent 注册表必须成功");
+
+        let bus = EventBus::default();
+        let sockets = SocketRelayManager::new(agents.clone(), bus.clone());
+        let listeners =
+            ListenerManager::new(db.clone(), agents.clone(), bus.clone(), sockets.clone());
+        let shutdown = listeners.shutdown_controller();
+
+        Self {
+            cfg: Arc::new(profile),
+            db,
+            bus,
+            agents,
+            sockets,
+            listeners,
+            screen: FrameSink::global(),
+            ai: AiRuntime::disabled(),
+            payloads: PayloadBuilderService::unavailable("测试装配不构建 payload"),
+            shutdown,
+            drain_timeout: Duration::from_secs(TEST_DRAIN_TIMEOUT_SECS),
+            uploads: UploadSessionStore::new(),
+            started_at: std::time::Instant::now(),
+            profile_path: TEST_PROFILE_PATH.to_owned(),
+            // 两个监控器都只持有一个永不完成的占位任务，Drop 时自动 abort。
+            _liveness: AgentLivenessMonitor::idle_for_test(),
+            _db_health: DatabaseHealthMonitor::idle_for_test(),
+            _db_backup: None,
+            _logging: LoggingGuard::idle_for_test(),
+        }
+    }
+}
