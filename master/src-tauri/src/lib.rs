@@ -224,6 +224,9 @@ pub fn run() {
             commands::listeners::listener_list,
             commands::listeners::listener_create,
             commands::listeners::listener_toggle,
+            commands::listeners::listener_update,
+            commands::listeners::listener_delete,
+            commands::listeners::listener_reload_tls,
             // 3b-3：payload 域改走会话命令直调。
             commands::payloads::payload_build,
             commands::payloads::payload_list,

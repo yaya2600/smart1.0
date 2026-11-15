@@ -1,13 +1,21 @@
-// 监听器写操作：新建与启停。
+// 监听器写操作：新建、启停、改配置、删除、证书热加载。
 //
 // v2 单进程后不再有 REST：所有写操作都经 Tauri command（见 lib/commands.ts）
-// 直调 Rust 侧 Core。当前只开放三个命令：
-// - listener_list   读列表（由 useListeners 调用）
-// - listener_create 新建
-// - listener_toggle 启动 / 停止
-// 编辑、删除、证书热加载还没有对应命令，界面必须显式禁用（见 ListenerRow），
-// 不能偷偷保留旧 REST 调用。
-import { listenerCreate, listenerToggle, withTimeout } from "./commands";
+// 直调 Rust 侧 Core。当前开放的六个命令：
+// - listener_list       读列表（由 useListeners 调用）
+// - listener_create     新建
+// - listener_toggle     启动 / 停止
+// - listener_update     整体替换配置
+// - listener_delete     删除（运行中的先停）
+// - listener_reload_tls 热加载 HTTPS 证书
+import {
+  listenerCreate,
+  listenerDelete,
+  listenerReloadTls,
+  listenerToggle,
+  listenerUpdate,
+  withTimeout,
+} from "./commands";
 import type { ApiListenerSummary } from "./listenerTypes";
 
 /** 行内写操作种类：启动、停止互斥，用于按钮防连点与文案切换。 */
@@ -108,6 +116,54 @@ export async function startListener(name: string): Promise<ApiListenerSummary> {
 /** 停止监听器；成功返回更新后的摘要。 */
 export async function stopListener(name: string): Promise<ApiListenerSummary> {
   return withTimeout(listenerToggle<ApiListenerSummary>(name, false), ACTION_TIMEOUT_MS);
+}
+
+/**
+ * 整体替换监听器配置；成功返回更新后的摘要。
+ *
+ * `config` 与新建时同形（`{ protocol, config: {...} }`），内层 `config.name`
+ * 必须与 `name` 一致，否则 Core 会拒绝隐式改名。
+ */
+export async function updateListener(
+  name: string,
+  config: Record<string, unknown>,
+): Promise<ApiListenerSummary> {
+  return withTimeout(listenerUpdate<ApiListenerSummary>(name, config), ACTION_TIMEOUT_MS);
+}
+
+/** 删除结果：后端回显被删对象，便于前端直接从列表移除。 */
+export interface ListenerDeleteResult {
+  /** 被删除的监听器名 */
+  name: string;
+  /** 固定为 true；后端只在删除成功时返回 */
+  deleted: boolean;
+}
+
+/** 删除监听器；运行中的会先被停止，再删库。 */
+export async function deleteListener(name: string): Promise<ListenerDeleteResult> {
+  return withTimeout(listenerDelete<ListenerDeleteResult>(name), ACTION_TIMEOUT_MS);
+}
+
+/** 证书热加载结果：后端回显 listener 名与完成标记。 */
+export interface ListenerReloadTlsResult {
+  /** 目标监听器名 */
+  name: string;
+  /** 固定为 true；后端只在热加载成功时返回 */
+  reloaded: boolean;
+}
+
+/**
+ * 热加载运行中 HTTPS 监听器的证书。
+ *
+ * 证书链与私钥都以 PEM 文本传入；解析、配对与过期校验由 Rust 传输层完成，
+ * 失败时返回 `listener_tls_cert_error`。
+ */
+export async function reloadListenerTls(
+  name: string,
+  certPem: string,
+  keyPem: string,
+): Promise<ListenerReloadTlsResult> {
+  return withTimeout(listenerReloadTls<ListenerReloadTlsResult>(name, certPem, keyPem), ACTION_TIMEOUT_MS);
 }
 
 /**

@@ -61,6 +61,12 @@ export const CMD = {
   listenerCreate: "listener_create",
   /** 启停 listener。 */
   listenerToggle: "listener_toggle",
+  /** 整体替换 listener 配置。 */
+  listenerUpdate: "listener_update",
+  /** 删除 listener（运行中的会先被停止）。 */
+  listenerDelete: "listener_delete",
+  /** 热加载运行中 HTTPS listener 的证书链与私钥。 */
+  listenerReloadTls: "listener_reload_tls",
   /** 构建 payload。 */
   payloadBuild: "payload_build",
   /** payload 列表。 */
@@ -230,6 +236,28 @@ export function listenerCreate<T = unknown>(params: Record<string, unknown>): Pr
 /** 启停 listener。`active` 为 true 表示启动。 */
 export function listenerToggle<T = unknown>(listenerId: string, active: boolean): Promise<T> {
   return call<T>(CMD.listenerToggle, { listenerId, active });
+}
+
+/** 整体替换 listener 配置。`config` 形如 `{ protocol, config: {...} }`。 */
+export function listenerUpdate<T = unknown>(
+  listenerId: string,
+  config: Record<string, unknown>,
+): Promise<T> {
+  return call<T>(CMD.listenerUpdate, { listenerId, config });
+}
+
+/** 删除 listener。 */
+export function listenerDelete<T = unknown>(listenerId: string): Promise<T> {
+  return call<T>(CMD.listenerDelete, { listenerId });
+}
+
+/** 热加载运行中 HTTPS listener 的证书；PEM 文本按原样传入。 */
+export function listenerReloadTls<T = unknown>(
+  listenerId: string,
+  certPem: string,
+  keyPem: string,
+): Promise<T> {
+  return call<T>(CMD.listenerReloadTls, { listenerId, certPem, keyPem });
 }
 
 /** 构建 payload。 */
