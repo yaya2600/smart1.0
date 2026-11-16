@@ -270,10 +270,13 @@ def run(ctx) -> None:
 
         # 整组重定向 + exec：后台子 shell 不能持有 SSH 通道的 stdout/stderr，
         # 否则 sshd 要等 Phantom 退出才关信道，run_remote 会误报超时。
+        # setsid 让 Phantom 自建会话并脱离 sshd 的会话/进程组：SSH 断开或 agent
+        # 退出时的 SIGHUP 不再顺带打死它拉起的子 shell（P16）。非交互 shell 的
+        # 后台子 shell 不是进程组组长，setsid 不会二次 fork，$! 仍等于 Phantom PID。
         # exec 让子 shell 直接被 Phantom 顶替，$! 就是这个 Phantom 的 PID。
         start_command = (
             f"( mkdir -p {_REMOTE_DIR} && cd {_REMOTE_DIR} && "
-            f"exec env RUST_LOG=info nohup {_PHANTOM_BIN} --callback-url {callback_url} "
+            f"exec setsid env RUST_LOG=info nohup {_PHANTOM_BIN} --callback-url {callback_url} "
             f"--sleep-delay-ms {_SLEEP_DELAY_MS} --sleep-jitter {_SLEEP_JITTER} ) "
             f"> {_REMOTE_LOG} 2>&1 < /dev/null & echo {_PID_MARKER}$!"
         )
