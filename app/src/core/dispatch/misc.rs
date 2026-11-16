@@ -1,4 +1,4 @@
-//! 进程级杂项命令：运行状态、profile 回显、服务端日志尾巴。
+//! 进程级杂项命令：运行状态、profile 回显、路径快照、服务端日志尾巴。
 //!
 //! 旧架构里这三条分别是 `GET /api/v1/health`、`GET /api/v1/profile`、
 //! `GET /api/v1/debug/server-logs`。它们只读进程自身状态，不碰 agent 回连
@@ -36,6 +36,7 @@ pub(super) async fn handle(
     match command {
         "status" => Some(status(core).await),
         "profile" => Some(profile(core)),
+        "paths" => Some(paths(core)),
         "debug.server_logs" => Some(server_logs(core, params)),
         _ => None,
     }
@@ -130,6 +131,35 @@ fn profile(core: &Core) -> Result<Value, ToolError> {
             "sleep_technique": &profile.demon.sleep_technique,
         },
     }))
+}
+
+/// 进程路径与存储快照，供系统信息页只读展示。
+///
+/// 字段全部来自启动期装配与进程自身目录推导；任何一项取不到都回落成 null，
+/// 前端显示占位符，不把「未知」谎报成 0 字节或空字符串。
+fn paths(core: &Core) -> Result<Value, ToolError> {
+    // 数据库文件可能还没落盘（首次启动紧接打开连接、或测试用内存库），
+    // 此时返回 null 让前端显示占位符。
+    let database_size_bytes = database_file_size(&core.database_path);
+    // 抓取结果目录与数据库同卷，供排障时直接定位产物。
+    let loot_dir = core.db.loot_dir();
+    // 日志目录与 `init_tracing` 共用同一处推导：exe 同级 `logs/`。
+    let logs_dir = smartlink_core::logging::default_log_directory();
+
+    Ok(json!({
+        "profile_path": &core.profile_path,
+        "database_path": &core.database_path,
+        "database_size_bytes": database_size_bytes,
+        "loot_dir": loot_dir.display().to_string(),
+        "logs_dir": logs_dir.ok().map(|dir| dir.display().to_string()),
+    }))
+}
+
+/// 读取数据库文件大小（字节）。
+///
+/// 文件不存在或不可读时返回 `None`；调用方据此展示占位符而不是 0。
+fn database_file_size(path: &str) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|meta| meta.len())
 }
 
 /// 解析 `lines` 参数：缺省/null 取默认值，非负整数夹紧到 `[1, MAX_LOG_LINES]`。

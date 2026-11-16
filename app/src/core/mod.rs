@@ -60,6 +60,11 @@ pub struct Core {
     pub started_at: std::time::Instant,
     /// 启动时使用的 profile 路径（原样字符串，供 `profile` 命令回显）。
     pub profile_path: String,
+    /// 启动时解析出的 SQLite 文件路径（原样字符串，供 `paths` 命令回显）。
+    ///
+    /// 与 `profile_path` 同源：默认由 profile 路径换扩展名得到，也可由
+    /// `BootOptions.database_path` 覆盖。运行期只读，用于系统信息页展示。
+    pub database_path: String,
     /// 关机时等待回调排空的最长时间。
     pub drain_timeout: Duration,
     /// 流式上传会话表：分块接收、入队与取消都在进程内完成。
@@ -107,6 +112,12 @@ const TEST_DRAIN_TIMEOUT_SECS: u64 = 30;
 /// `profile` 命令会把它原样返回，测试按这个固定字符串断言。
 #[cfg(test)]
 const TEST_PROFILE_PATH: &str = "profiles/test.yaotl";
+
+/// 单测装配使用的数据库路径回显值。
+///
+/// 测试装配用的是内存库，没有真实文件；这里只钉住 `paths` 命令的回显口径。
+#[cfg(test)]
+const TEST_DATABASE_PATH: &str = "data/test.sqlite";
 
 #[cfg(test)]
 use smartlink_core::agents::DEFAULT_MAX_REGISTERED_AGENTS;
@@ -163,6 +174,7 @@ Demon {}
             uploads: UploadSessionStore::new(),
             started_at: std::time::Instant::now(),
             profile_path: TEST_PROFILE_PATH.to_owned(),
+            database_path: TEST_DATABASE_PATH.to_owned(),
             // 两个监控器都只持有一个永不完成的占位任务，Drop 时自动 abort。
             _liveness: AgentLivenessMonitor::idle_for_test(),
             _db_health: DatabaseHealthMonitor::idle_for_test(),

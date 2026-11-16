@@ -218,6 +218,7 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
         uploads,
         started_at: std::time::Instant::now(),
         profile_path: profile_path.display().to_string(),
+        database_path: database_path.display().to_string(),
         _liveness: liveness,
         _db_health: db_health,
         _db_backup: db_backup,

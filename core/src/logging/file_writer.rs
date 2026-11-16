@@ -146,8 +146,11 @@ impl Inner {
     }
 }
 
-/// 默认日志目录：exe 所在目录下的 `logs/`；exe 路径取不到时退当前目录。
-pub(super) fn default_log_directory() -> io::Result<PathBuf> {
+/// 返回默认日志目录：可执行文件同级的 `logs/`。
+///
+/// `init_tracing` 与系统信息页共用这一处推导，避免两处各写一份路径算法后走样；
+/// 取不到 exe 路径时退化到当前工作目录（与旧行为一致）。
+pub fn default_log_directory() -> io::Result<PathBuf> {
     let base = match std::env::current_exe() {
         Ok(exe) => exe
             .parent()

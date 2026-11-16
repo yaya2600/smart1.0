@@ -256,6 +256,7 @@ pub fn run() {
             // 3d-3e-2：运行状态与 profile 改走 CoreDispatch 直调（原 /api/v1/health、/api/v1/profile）。
             commands::server::server_health,
             commands::server::server_profile,
+            commands::server::server_paths,
             // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
             commands::screen::screen_frame,
             commands::screen::screen_keyframe,

@@ -309,6 +309,28 @@ mod tests {
         }
     }
 
+    /// `paths` 回显装配期的 profile / 数据库路径，并给出同卷抓取目录。
+    ///
+    /// 测试装配用的是内存库，磁盘上没有对应文件，所以字节数必须是 `null`
+    /// 而不是 0：前端据此显示占位符，避免把「未知」当成「空库」。
+    #[tokio::test]
+    async fn session_paths_returns_fixture_and_null_size() {
+        let core = Core::new_for_test().await;
+        let value = session(&core, "paths", &json!({})).await.expect("paths 必须成功");
+
+        assert_eq!(value["profile_path"], "profiles/test.yaotl");
+        assert_eq!(value["database_path"], "data/test.sqlite");
+        assert_eq!(value["database_size_bytes"], Value::Null, "测试库不落盘，字节数必须是 null");
+        // 抓取目录与数据库同卷，测试装配下仍指向 `.../loot`。
+        let loot_dir = value["loot_dir"].as_str().expect("loot_dir 必须是字符串");
+        assert!(loot_dir.ends_with("loot"), "抓取目录应以 loot 结尾：{loot_dir}");
+        // 日志目录依赖可执行文件位置；取不到时允许为 null，但取到必须是字符串。
+        assert!(
+            value["logs_dir"].is_string() || value["logs_dir"].is_null(),
+            "logs_dir 只能是字符串或 null：{}",
+            value["logs_dir"]
+        );
+    }
     /// 空事件总线上的日志环返回空数组；非法 `lines` 必须报参数错误。
     #[tokio::test]
     async fn session_server_logs_handles_empty_ring_and_bad_lines() {

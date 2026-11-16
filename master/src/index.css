@@ -2731,3 +2731,16 @@ svg { display: block; }
   .jobs-table th.col-operator, .jobs-table td.col-operator,
   .jobs-table th.col-size, .jobs-table td.col-size { display: none; }
 }
+
+/* 系统信息：左侧固定标签列 + 右侧等宽路径值；长路径允许折行不溢出。 */
+.system-body { padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 18px; }
+.system-group { display: flex; flex-direction: column; gap: 8px; }
+.system-heading { margin: 0; font-size: 11px; font-weight: 650; letter-spacing: .08em; color: var(--text-3); }
+.system-group .info-grid { grid-template-columns: 120px minmax(0, 1fr); gap: 10px 16px; }
+.system-value { font-size: 11.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.system-note { margin: 0; font-size: 11px; line-height: 1.6; color: var(--text-3); }
+
+@media (max-width: 760px) {
+  /* 窄屏：标签与值各占一行，长路径不被挤成竖排单字 */
+  .system-group .info-grid { grid-template-columns: minmax(0, 1fr); }
+}
