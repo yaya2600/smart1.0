@@ -75,13 +75,13 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 2.2 | x86 | Exe | 同上，架构改 x86 | 合法 32 位 PE | PASS — id `6228B99A`：95585 B，PE machine `0x014c`（i386）；缓存件 `608453f8…exe` 同尺寸 |
 | 2.3 | x64 | Dll | 格式改 Dll | 合法 PE DLL，`file` 识别为 DLL | PASS — id `652C9AF3`：100705 B，Characteristics `0x222E` 含 `0x2000`（DLL）；缓存件 `3201a45e…dll` 同尺寸 |
 | 2.4 | x86 | Dll | x86 + Dll | 合法 32 位 PE DLL | PASS — id `115E13C5`：96097 B，Characteristics `0x230E` 含 `0x2000`（DLL）；缓存件 `934f2bee…dll` 同尺寸 |
-| 2.5 | x64 | Shellcode | 格式改 Shellcode | 构建成功；二进制块，无 PE 头 | SKIP(UI 无档位) — `PayloadBuildDialog.tsx:21` 仅 `exe/dll/bin`，无 Shellcode 选项 |
-| 2.6 | x86 | Shellcode | x86 + Shellcode | 二进制块 | SKIP(UI 无档位) — 同上，格式按钮无 Shellcode |
-| 2.7 | x64 | StagedShellcode | 格式改 StagedShellcode | 构建成功；二进制块 | SKIP(UI 无档位) — 同上，无 StagedShellcode 选项 |
-| 2.8 | x64 | RawShellcode | 格式改 RawShellcode | 构建成功；二进制块（仅 x64 有 DllLdr） | SKIP(UI 无档位) — 同上，无 RawShellcode 选项 |
-| 2.9 | x86 | RawShellcode | x86 + RawShellcode | **报错**：x86 raw shellcode 不支持，不产出文件 | SKIP(UI 无档位) — 同上；x86 raw 的报错分支在 UI 上不可达，已由单测覆盖 |
-| 2.10 | — | 非法架构 | 架构填 `arm64` | 构建错误（红 toast），不产出文件 | SKIP(UI 无档位) — `PayloadBuildDialog.tsx:18` 架构仅 `x64/x86`，无法填 `arm64` |
-| 2.11 | — | 非法格式 | 格式填 `bogus` | 构建错误或参数错误 | SKIP(UI 无档位) — 格式是按钮组不是文本框，无法填 `bogus` |
+| 2.5 | x64 | Shellcode | 格式改 Shellcode | 构建成功；二进制块，无 PE 头 | PASS — job `6F9E2A01`：`demon.x64.bin` **102246 B**，头 `56 48 89 e6 48 83 e4 f0…`（无 MZ 头），sha256 `b632cd9630945bf29ee2cc6374d8b67fcd7487124e3ad3ff7586017d6396996d`；UI 的 `bin` 档等价 Windows Shellcode（`PayloadBuildDialog.tsx:21` 仅 exe/dll/bin 三档） |
+| 2.6 | x86 | Shellcode | x86 + Shellcode | 二进制块 | PASS — job `5D600754`：**97126 B**，头 `56 89 e6 83 e4 f0…`，sha256 `9cc4d1e668ba2314ae6921914a0a5b24bc024bdd7252be401c819d8d1ab3f2a3` |
+| 2.7 | x64 | StagedShellcode | 格式改 StagedShellcode | 构建成功；二进制块 | SKIP — `cli_format_to_havoc` 仅映射 exe/dll/bin（`app/src/core/dispatch/payload.rs:89`），命令面无 StagedShellcode 入口；核心逻辑由 `core/src/payload_builder/tests/build/shellcode_formats.rs` 单测覆盖（staged 走 stager 模板） |
+| 2.8 | x64 | RawShellcode | 格式改 RawShellcode | 构建成功；二进制块（仅 x64 有 DllLdr） | SKIP — 同上，命令面无 RawShellcode 入口；core 单测覆盖 raw 前置 DllLdr `55 48` |
+| 2.9 | x86 | RawShellcode | x86 + RawShellcode | **报错**：x86 raw shellcode 不支持，不产出文件 | SKIP — 同上，命令面无入口；x86 raw 拒绝分支由 core 单测覆盖 |
+| 2.10 | — | 非法架构 | 架构填 `arm64` | 构建错误（红 toast），不产出文件 | PASS — 命令面报错原文 `INVALID_ARGS: unsupported architecture 'arm64': expected x64 or x86`，不产出文件 |
+| 2.11 | — | 非法格式 | 格式填 `bogus` | 构建错误或参数错误 | PASS — 报错原文 `INVALID_ARGS: unsupported format 'bogus': expected exe, dll, or bin`，不产出文件 |
 | 2.12 | — | 缓存列表 | 打开 Payload 列表 | 每条含 `id`、`arch`、`format`、`listener` | PASS — `payload_list` 每项已含 `listener`（实测 37 条、6 个不同监听器、缺失 0）；UI 表头新增「监听器」列（`Payloads.tsx:60`、`PayloadRow.tsx:64`），首行 `demon.x86.dll` 显示 `default` |
 | 2.13 | — | 下载缓存件 | 选中 2.1 的产物下载到 `/tmp/test.exe` | 文件写入成功，sha256 与构建产物一致 | PASS — 下载产物与 `target/payload-cache` 缓存件 sha256 一致（上一轮实测）；本轮复核缓存件尺寸与 DB `size_bytes` 一致 |
 
@@ -202,15 +202,15 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
 | 4.27 | 经 Linux Phantom 把 Demon EXE 上传到 `linux-test` | 文件到达目标 | PASS — 经 Linux Phantom 把 `demon.x64.exe` 上传到靶机，远端文件存在 |
-| 4.28 | 在同机经 HTTP / SOCKS 跳板启动 Demon | 新 Windows 协议 agent 经跳板回连成功 | BLOCKED(P8) — v2 命令面无跳板 SOCKS / rportfwd，UI 无法建立跳板链 |
-| 4.29 | 对 `<pivot-agent-id>` 执行 `whoami` | 输出经跳板链返回 | BLOCKED(P8) — 同上，无 `<pivot-agent-id>` 可下发 |
+| 4.28 | 在同机经 HTTP / SOCKS 跳板启动 Demon | 新 Windows 协议 agent 经跳板回连成功 | BLOCKED — v2 已有 `agent_task` 级 SOCKS 中继面（`socks add/list/kill` 实测通，`socks add Params=not-a-port` 报 `invalid SOCKS5 port`；经 `127.0.0.1:1080` 探测拿到 `10.10.10.61:22` 的 `SSH-2.0-OpenSSH_10.0p2` banner），但 `master/src` 无 SOCKS UI 入口；SOCKS 监听硬绑 `127.0.0.1`（`core/src/sockets/mod.rs:98`），跳板机不可达；靶机已装 wine64（`/usr/lib/wine/wine64`，`wine-10.0`），仍须新建 listener（hosts=10.10.10.9）+ 重建带 proxy 的 payload + SSH `-R` 隧道才能实跑，超出本用例原步骤 |
+| 4.29 | 对 `<pivot-agent-id>` 执行 `whoami` | 输出经跳板链返回 | BLOCKED — 同上，4.28 未成链，无 `<pivot-agent-id>` 可下发 |
 
 ### 4i. Kerberos 票据操作（仅 Windows 目标）
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
 | 4.30 | `<win-id>` 执行 `klist` | 返回票据列表或 `no tickets` | PASS — `klist` 返回当前会话票据列表 |
-| 4.31 | 上传 `.kirbi` 后执行 Pass-the-Ticket | 成功，`klist` 可见该票据 | BLOCKED — 测试环境无域控，取不到 `.kirbi`；PTT 路径未实测 |
+| 4.31 | 上传 `.kirbi` 后执行 Pass-the-Ticket | 成功，`klist` 可见该票据 | BLOCKED — 测试环境无域控，取不到 `.kirbi`；靶机无 AD 环境，PTT 路径未实测（`klist` / purge 两条已 PASS） |
 | 4.32 | 执行票据清除（purge） | 票据被清空 | PASS — purge 后 `klist` 票据清空 |
 
 ### 4j. 代码注入
@@ -345,7 +345,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 章节 | 条数 | 通过 | 失败 | 备注 |
 |------|------|------|------|------|
 | 1. 监听器 | 16 | 16 | 0 | 无 PARTIAL / 无 BLOCKED — P18/P19 已修（`e45cc0d` 暴露 listener_create/update/delete，`2d3560e` 行内删除+证书热加载，`ab189d8` 证书路径）；1.7/1.8/1.10/1.11/1.13 均 CDP 实测 PASS，1.14–1.16（P20）已 PASS |
-| 2. Payload 生成 | 13 | 6 | 0 | 7 SKIP（UI 无 Shellcode / RawShellcode 档位，2.5–2.11）；2.12 已补 listener 列并转 PASS |
+| 2. Payload 生成 | 13 | 10 | 0 | 3 SKIP（2.7–2.9 命令面无 StagedShellcode / RawShellcode 档位，核心逻辑由 core 单测 `shellcode_formats` 覆盖）；2.5/2.6/2.10/2.11 已实测转 PASS；2.12 已补 listener 列 |
 | 3. Agent 上线 | 12 | 11 | 0 | 1 N/A（3.11 v2 无日志页） |
 | 4. 命令下发 | 38 | 35 | 0 | 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；4.34/4.35 已转 PASS（P12/P13/P21 修复），4.37 新增 P14 文件日志验收 PASS，4.38 新增 P17 超时下限验收 PASS |
 | 5. 事件流 | 5 | 2 | 0 | 3 N/A（无独立事件面板 / 无日志页） |
@@ -353,7 +353,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 7. 稳定性 | 8 | 8 | 0 | 7.6 挂 P10 |
 | 8. 屏幕流 | 5 | 5 | 0 | 带实测基线，见 §8 |
 | 9. AI 助手 | 9 | 9 | 0 | 9.8 已 PASS（靶机补 `Xvfb :99` + Phantom 重编译，AI run `62665f6f` → loot 37）；9.7 已按 P24 转 PASS；9.9 带 `ts_transfers` 未记录偏差 |
-| **合计** | **116** | **97** | **0** | 其余 7 SKIP / 9 N/A / 0 PARTIAL / 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；0 FAIL |
+| **合计** | **116** | **101** | **0** | 其余 3 SKIP / 9 N/A / 0 PARTIAL / 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；0 FAIL |
 
 ---
 
@@ -366,3 +366,5 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 
 *Last updated: 2026-11-16 — 第十一轮：§9 AI 助手 9 条实机验收（provider `Local Gateway` @ `http://47.109.103.59:8788/v1`，模型 4 个；key 只放环境变量 `RC_AI_KEY_LOCAL`）。结果 **7 PASS / 1 PARTIAL / 1 FAIL**：9.2 `d2198352` 流式 204 事件；9.3 `29be505f` `whoami` → root / task `6C41FF08`；9.4 `788c4d8b` 拒绝危险动作；9.5 `c1eec79f` + `7dd81714` 令牌一次性与篡改；9.6 `051f9e4a` 取消后 0 续调；9.9 `2f2dc040` 下载 `/etc/hostname` → loot 35 / 7 B。PARTIAL 9.7：知识库双轨（P24）。9.8 首轮 FAIL：靶机仅 GDM greeter 无图形会话，截图 120 s TIMEOUT 后模型烧完预算（P25 已修，本轮环境补齐后转 PASS）。P24 已修：`knowledge_search` 混合索引 0 命中回落主库 `ts_ai_knowledge`（来源 `session-knowledge`，单测 `falls_back_to_session_knowledge`），9.7 转 PASS。汇总 116 条：97 PASS / 0 FAIL / 0 PARTIAL / 3 BLOCKED / 7 SKIP / 9 N/A。第十二轮（9.8 转 PASS）：靶机装 `xvfb` 并以 `Xvfb :99 -screen 0 1280x800x24 -nolisten tcp` 起会话，Phantom 用仓库同源 `screenshot.rs`（md5 `b3b2e8d84d82388b96ac212015ce0966`）重编译后 `env -u DISPLAY` 启动，`display_candidates()` 命中 `:99`；AI 路由 run `62665f6f-a84f-4f03-a2e0-8821dbe789fb`（`deepseek-v4-pro`）单次 `agent_exec{command:"screenshot",timeout:120}` → `loot_id=37`、4,680 B、`image/png`、8.2 s `completed`（input 19,767 / output 219 / cached 9,728）；直调对照 task `2EA65002` → loot 36、1280×800，纯黑为无窗口管理器空桌面。对照 run `6bcb28dc`（`deepseek-v4.1-flash`）7 次工具调用从不调 `screenshot`、自行 `xwd` 抓图后烧完预算，说明该链路需明确指令与更强模型。 P25 已修（本会话）：`TOOL_ERROR_CODE_TIMEOUT` 命中即终止本轮，`LoopError::ToolTimeout` / `StopReason::ToolTimeout` / `"tool_timeout"` 全链打通；单测 `tool_timeout_stops_the_round`，core ai 235 passed、smartlink-app 97 passed；9.8 已在环境补齐后转 PASS（loot 37）。*
+
+*Last updated: 2026-11-16 — 第十三轮：§2 剩余 4 条实测转 PASS、§4 跳板口径重判。2.5 x64 Shellcode 产物 102,246 B、头 `56 48 89 e6…`、sha256 `b632cd96…6996d`；2.6 x86 Shellcode 97,126 B、头 `56 89 e6 83 e4 f0…`、sha256 `9cc4d1e6…bf2a3`；2.10 `arm64` 报 `unsupported architecture`、2.11 `bogus` 报 `unsupported format`，均不产文件。SOCKS 中继端到端实测：`agent_task`（DemonID `0x37917891`，CommandID `2540`）`socks add Params=1080` → `ok:true task_id:SOCKS2`，`Get-NetTCPConnection` 见 `127.0.0.1:1080 Listen OwningProcess=4076`；握手 `0500` + CONNECT 回包 `050000010a0a0a3d0016`（10.10.10.61:22），收到 `SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4`；`socks kill Params=1080` → `task_id:SOCKS3`，复查端口 CLOSED；`socks add Params=not-a-port` → `AGENT_TASK_FAILED: invalid SOCKS5 port`。入口：`app/src/core/dispatch/agents.rs:538`、`core/src/agent_tasks/agents.rs:92`、`core/src/sockets/mod.rs:98`。另发现 v2 具备 `rportfwd` 命令面（`core/src/agent_tasks/command_enc/payload.rs:258`，参数 `bind_ip;bind_port;forward_ip;forward_port`；phantom 实现在 `agent/phantom/src/command/network.rs:130`，Teamserver / Local 两模式），但无 UI 入口。靶机为验证 4.28 安装了 `wine64`（`wine-10.0`，Debian 10.0~repack-6），`/usr/bin/wine` 不存在，仅 `/usr/lib/wine/wine64`。汇总 116 条：101 PASS / 0 FAIL / 0 PARTIAL / 3 BLOCKED / 3 SKIP / 9 N/A。*
