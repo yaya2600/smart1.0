@@ -2609,3 +2609,80 @@ svg { display: block; }
   .events-table .col-kind { display: none; }
   .events-foot-family { display: none; }
 }
+
+/* ===== 抓取结果页（loot 浏览 / 预览 / 另存） =====
+   组件：pages/Loot.tsx + pages/loot/LootTable.tsx + pages/loot/LootDrawer.tsx
+   面板沿用 .panel / .panel-head / .panel-foot / .table-wrap；这里补列宽、行态、类型徽章与预览。 */
+/* 两个搜索框并排时各收窄到 200px，给页签与刷新按钮留出同一行空间 */
+.loot-panel .search-box.is-compact { width: 200px; }
+/* 列宽必须带 .loot-table 前缀，否则会被通用 .session-table th.col-id 规则覆盖 */
+.loot-table { font-size: 12.5px; }
+.loot-table th.col-id, .loot-table td.col-id { width: 7%; }
+.loot-table th.col-agent, .loot-table td.col-agent { width: 12%; }
+.loot-table th.col-kind, .loot-table td.col-kind { width: 10%; }
+.loot-table th.col-name, .loot-table td.col-name { width: 30%; }
+.loot-table th.col-size, .loot-table td.col-size { width: 9%; }
+.loot-table th.col-time, .loot-table td.col-time { width: 18%; }
+.loot-table th.col-data, .loot-table td.col-data { width: 14%; }
+/* 数据行：整行可点开抽屉，单元格统一省略避免长路径撑破表格 */
+.loot-row { cursor: pointer; }
+.loot-row td {
+  height: 38px; padding: 0 12px; border-bottom: 1px solid var(--line);
+  color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: background .12s;
+}
+.loot-row:hover td { background: var(--surface-2); }
+.loot-row.is-open td { background: var(--accent-soft); }
+.loot-row .col-id { color: var(--text-3); }
+.loot-row .col-agent { color: var(--text-2); }
+.loot-row .col-name { color: var(--text); }
+.loot-row .col-time { color: var(--text-3); font-size: 11.5px; }
+/* 类型徽章：按 kindClass 白名单落在既有 token 上，未知类型统一走灰色 */
+.loot-kind {
+  display: inline-flex; align-items: center; height: 19px; padding: 0 7px;
+  border-radius: 999px; font-size: 10px; font-weight: 600; white-space: nowrap;
+}
+.loot-kind.is-screenshot { background: var(--accent-soft); color: var(--accent-strong); }
+.loot-kind.is-download { background: var(--green-soft); color: var(--green); }
+.loot-kind.is-credential { background: var(--amber-soft); color: var(--amber); }
+.loot-kind.is-hash { background: var(--red-soft); color: var(--red); }
+.loot-kind.is-keylog { background: var(--amber-soft); color: var(--amber); }
+.loot-kind.is-log { background: var(--surface-3); color: var(--text-2); }
+.loot-kind.is-note, .loot-kind.is-text, .loot-kind.is-clipboard { background: var(--surface-3); color: var(--text-2); }
+.loot-kind.is-other { background: var(--surface-3); color: var(--text-3); }
+/* 正文标记：有内联数据或已落盘正文时提示可预览，否则显示占位横线 */
+.loot-data-flag { font-size: 10.5px; font-weight: 600; color: var(--green); }
+.loot-data-flag.is-none { font-weight: 400; color: var(--text-3); }
+/* 详情抽屉：比会话抽屉宽一点，图片预览才有足够横向空间 */
+.loot-drawer { width: 520px; }
+.loot-drawer .drawer-title-line h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 图片预览：限宽限高并居中，大截图不撑破抽屉 */
+.loot-preview-image {
+  display: block; max-width: 100%; max-height: 360px; margin: 0 auto;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2);
+  object-fit: contain;
+}
+/* 文本预览：最多 320px 高，内部滚动；保留换行但允许长串断行 */
+.loot-preview-text {
+  margin: 0; padding: 10px 12px; max-height: 320px; overflow: auto;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm);
+  font-size: 11.5px; line-height: 1.6; color: var(--text);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* 十六进制预览保留定宽列，横向滚动比强行折行更容易对齐 */
+.loot-preview-hex { white-space: pre; overflow-wrap: normal; }
+/* 预览提示：加载中 / 截断 / 空正文共用，失败时切红色 */
+.loot-preview-hint { margin: 8px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--text-3); overflow-wrap: anywhere; }
+.loot-preview-hint.is-error { color: var(--red); }
+
+@media (max-width: 760px) {
+  /* 窄屏：两个搜索框各占一行，刷新按钮跟随其后 */
+  .loot-panel .search-box.is-compact { width: 100%; }
+  /* 窄屏隐藏 Agent / 大小 / 正文三列，把宽度让给名称与时间 */
+  .loot-table .col-agent, .loot-table .col-size, .loot-table .col-data { display: none; }
+  .loot-table th.col-id, .loot-table td.col-id { width: 12%; }
+  .loot-table th.col-kind, .loot-table td.col-kind { width: 18%; }
+  .loot-table th.col-name, .loot-table td.col-name { width: 38%; }
+  .loot-table th.col-time, .loot-table td.col-time { width: 32%; }
+  .loot-drawer { width: 100%; }
+}

@@ -714,3 +714,21 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **质量门**：`cargo clippy`（本轮文件 0 告警）、`cargo fmt --all --check` OK、`cargo check` OK、`cargo test -p smartlink-app --lib -- --test-threads=1` **97 passed**、`tsc --noEmit` OK、`vite build` OK、`node --experimental-strip-types --test src/lib/payloadActions.test.ts` **9 passed**、`cargo build -p master --features custom-protocol` 成功（`target/debug/SmartLink.exe` 49,493,504 B）。
 - **测试计划**：2.7 / 2.8 / 2.9 由 SKIP 转 PASS，新增 2.14（staged x86 回归）、2.11 错误文案同步，§2 由 13 条扩到 14 条，汇总 116 → **117 条 / 109 PASS / 0 SKIP / 5 N/A / 3 BLOCKED / 0 FAIL**。
 - **遗留**：无。Phantom 在 Linux 构建机产出 ELF 的口径未变（`elf` 档只在列表侧保留）。
+
+### 11.11 第十八轮 · Loot / 抓取结果浏览页（2026-11-16）
+
+- **新增文件**：`master/src/pages/Loot.tsx`（193 非空行）、`master/src/pages/loot/lootView.ts`（98）、`pages/loot/LootTable.tsx`（87）、`pages/loot/LootDrawer.tsx`（221）、`pages/loot/decode.ts`（89）、`pages/loot/decode.test.ts`（51）、`master/src/lib/lootApi.ts`（300，满额，禁再加）、`master/src/lib/lootApi.test.ts`（150）。全部只走 Tauri command（`loot_list` / `loot_get_base64` / `loot_save_to_download`），无 fetch / XHR / WebSocket。
+- **改动**：`master/src/components/Sidebar.tsx:41` 增加第 9 项「抓取结果」；`master/src/App.tsx:22` import、`:44` `ROUTE_BY_KEY.loot = "/loot"`、`:239` `<Route path="/loot" element={<Loot />} />`；`master/src/index.css` 追加 `.loot-*` 一组样式（现 2571 非空行）。
+- **服务端契约**：`loot_list` 只认 4 个参数 `kind` / `agentId` / `limit` / `offset`。`buildListParams`（`pages/loot/lootView.ts:63`）显式丢弃 `name` / `file_path` / `since` / `until`，不把前端筛选伪装成服务端过滤。`filterLootByName`（`lootView.ts:89`）是**本页前端过滤**（`name` 或 `filePath` 小写包含），页脚命中数只统计当前页，翻页后重新计算——这是口径，不是缺陷。
+- **空页回退**：`master/src/pages/Loot.tsx:86` 判定 `items.length === 0 && offset > 0 && total > 0`，自动跳最后一页，避免删/筛后停在越界空页。
+- **预览三路**：图片走 `URL.createObjectURL`（`pages/loot/LootDrawer.tsx:103`），卸载时 `revokeObjectURL`（`:128`），不泄漏 blob；文本走 `textPreview`，上限 4096 B（`lib/lootApi.ts:21`，截断提示文案在 `:211`）；其余走 `hexPreview`，上限 512 B（`lootApi.ts:24`，提示文案在 `:218`，原文「二进制内容，按十六进制预览（最多前 512 字节）。」）。
+- **焦点与关闭**：抽屉打开后 `closeBtn.current?.focus()`（`LootDrawer.tsx:66`），`Escape` keydown 关闭（`:72`），`.drawer-scrim` onClick 关闭（`:152`）——三条独立路径都实测生效。
+- **另存**：抽屉「另存到下载」调 `lootSaveToDownload(item.id, lootFileName(item))`（`LootDrawer.tsx:136`），失败走红色 toast（`:140`）。
+- **分页结构澄清**：`.panel-foot` 里的「50」不是按钮，是 `<select aria-label="每页条数">`（`components/Pager.tsx:51-65`，选项来自 `PAGE_SIZE_OPTIONS = [20, 50, 100]`）；`handleLimitChange` 顺带 `onOffsetChange(0)`（`Pager.tsx:41-44`），切页大小自动回第一页。
+- **实测数据（全部 PASS，PID 12516，`--profile profiles/autotest.yaotl`）**：列表 14 行，脚注 `共 14 条 · 本页 14 条` / `第 1 / 1 页 · 共 14 条`；页签 `全部`14 / `截图`6 / `文件下载`6 / `凭据`2；行样例 `37 / 373E4CC5 / 截图 / Desktop_16.11.2026-03.43.56.png / 4.6 KB / 2026-11-16 11:43:56 / 可预览`、`35 / CE9ADB33 / 文件下载 / hostname / 7 B`；抽屉 id 37 图片 `blob:http://tauri.localhost/…` 尺寸 `1280×800`；id 35 `pre.loot-preview-text` 内容 `debian\n`（无截断提示）；id 34 凭据体 `User=0`；id 31 hex 32 行 / 2495 字符，首行 `00000000  9b da 6f 00 …`；焦点落在 `aria-label="关闭抓取结果详情"`；Esc 与点遮罩均使抽屉 `display:none`。
+- **另存实测**：toast `data-tone="success"`、图标色 `rgb(111,216,168)`、文案 `已保存到 C:\Users\Administrator\Downloads\hostname`，落盘 7 B，sha256 `53AD2EDFC7474C3122E601B9F23FCA705EAE85B405C7C52B9B53D400618A9BD4` 与源 `profiles\loot\CE9ADB33-0598E01D-hostname` 一致；再点一次生成 `hostname (1)`，同名不覆盖。
+- **过滤实测**：Agent 输入 `CE9ADB33` → 2 行、`共 2 条 · 本页 2 条`；名称输入 `hostname` → 1 行、`命中 1 条`（只过滤本页）。
+- **分页实测**：切 50 → `select.value="50"`、行数仍 14、`pager-info` 仍 `第 1 / 1 页 · 共 14 条`（14 < 50，符合预期）；切回 20 同样 14 行。刷新按钮点击后成功 toast `正在刷新抓取结果`，disabled 期间文案 `加载中…`。
+- **质量门**：`tsc --noEmit` exit 0；`vite build` 218 modules → `index-Bi5xXQJe.js` 506.78 kB（3 条既有 import 提示，非新增）；前端 `node --experimental-strip-types --test src/lib/lootApi.test.ts` **10 passed**、`src/pages/loot/decode.test.ts` **9 passed**；`cargo fmt --all -- --check` OK；`cargo clippy` 0 新告警；裸 `cargo check` OK；`cargo test -p smartlink-app --lib -- --test-threads=1` **97 passed**；`cargo build -p master --features custom-protocol` → `target/debug/SmartLink.exe` 49,498,112 B。
+- **测试计划**：6.3 由「无独立页，走 IPC」改写为 `/loot` 页面口径，**不新增条目**；6.4 / 6.5 各追加一句 UI 抽屉同链路复测。汇总维持 **117 条 / 109 PASS / 0 SKIP / 5 N/A / 3 BLOCKED / 0 FAIL**；`Last updated` 同步本轮。
+- **遗留**：无。
