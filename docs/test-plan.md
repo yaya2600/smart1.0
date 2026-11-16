@@ -37,23 +37,23 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 1.4 | `curl -s http://localhost:8080/` | 有 HTTP 响应（任意状态码，不得 connection refused） | PASS — `curl -s -i http://127.0.0.1:8080/` → `HTTP/1.1 404 Not Found`、`server: nginx`、80 B 伪装响应体；非 connection refused |
 | 1.5 | 停止 `http-test` | 状态变 `Stopped` | PASS — `listener_toggle{active:false}` → `status:"Stopped"` |
 | 1.6 | 停止后再查 `ss -tlnp \| grep 8080` | 8080 不再 LISTEN | PASS — 停止后 `netstat` 无 8080 LISTENING；仅残留 `127.0.0.1:62017→127.0.0.1:8080 TIME_WAIT`，数秒后清空 |
-| 1.7 | 删除 `http-test` | 列表不再出现该条目 | BLOCKED(P18) — 无 Tauri `listener_delete` 命令：`master/src/lib/listenerActions.ts:8` 注明「编辑、删除、证书热加载还没有对应命令，界面必须显式禁用」；后端 `app/src/core/dispatch/listeners.rs:69` 有 `listener.delete` 但未暴露 |
+| 1.7 | 删除 `http-test` | 列表不再出现该条目 | PASS — P18 修复：`listener_delete` 已暴露（`e45cc0d`）。CDP 建 `http-test`(19081) → `listener_delete{listenerId:"http-test"}` 返回 `{deleted:true,name:"http-test"}`；`listener_list` 只剩 `default`，`netstat :19081` 无监听。另经真实界面点击行内「删除」→ 弹窗「确认删除」→ 该行消失（`ui-del-test`:19445 实测） |
 
 ### 1b. HTTP 监听器 — TLS
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 1.8 | 新建 HTTP 监听器，TLS 证书/私钥指向 `profiles/havoc.tls.crt` 与 `profiles/havoc.tls.key` | 创建成功，状态 `Stopped` | PARTIAL(P19) — 创建 TLS 监听器本身成功，但 UI 载荷 `buildListenerPayload()`（`listenerActions.ts:60-84`）不含 Cert/Key 字段，`secure:true` 只能走运行时自签，无法指向 `profiles/havoc.tls.crt` |
+| 1.8 | 新建 HTTP 监听器，TLS 证书/私钥指向 `profiles/havoc.tls.crt` 与 `profiles/havoc.tls.key` | 创建成功，状态 `Stopped` | PASS — P19 修复（`2d3560e` 载荷带 Cert/Key、`ab189d8` 路径解析）：`listener_create` 建 `tls-file-test`(19443,`secure:true`,`cert:{cert:"profiles/havoc.tls.crt",key:"profiles/havoc.tls.key"}`) 返回 `status:"Created"`，配置原样回显两项证书路径 |
 | 1.9 | 启动后 `curl -sk https://localhost:<port>/` | 有 HTTP 响应，无 TLS 握手错误 | PASS — `https-test` 8443 `secure:true` → Running；`curl -sk https://127.0.0.1:8443/` → `HTTP/1.1 404`，协商 TLSv1.3，退出码 0 |
-| 1.10 | `openssl s_client -connect localhost:<port> -showcerts` | 证书 CN 与 profile 证书一致 | PARTIAL(P19) — 本机无 `openssl` 可执行，改用 Python `ssl` + `cryptography` 取证书：subject 与 issuer 均为 `CN=127.0.0.1`（自签），`not_valid_after_utc 2027-01-22T16:41:51Z`；两次启动 SHA256 指纹不同（`3485b6f8…` vs `e39048ed…`）→ 每次启动重生成自签证书，与 profile 证书（havoc CN=0.0.0.0 / autotest CN=127.0.0.1）不一致 |
-| 1.11 | 停止并删除该监听器 | 端口释放，列表干净 | BLOCKED(P18) — 同 1.7，无删除命令；已 stop，`https-test` 记录残留 DB |
+| 1.10 | `openssl s_client -connect localhost:<port> -showcerts` | 证书 CN 与 profile 证书一致 | PASS — 本机无 `openssl`，改用 Python `ssl` + `cryptography` 抓取：TLSv1.3，subject/issuer 均 `CN=0.0.0.0`，`not_after 2027-02-15T04:47:04Z`，SHA256 `e99f1eadcdbc17596c92d0acba2580fc96104890d9f67478fc1951eb11c36410`，与 `profiles/havoc.tls.crt` 完全一致（`same_sha256: True`）；不再每次启动重生成自签 |
+| 1.11 | 停止并删除该监听器 | 端口释放，列表干净 | PASS — `listener_toggle{active:false}` 停止后 `netstat :19443` 为空；`listener_delete` 返回 `{deleted:true}`，`listener_list` 只剩 `default` |
 
 ### 1c. 重复与冲突
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
 | 1.12 | 两个 HTTP 监听器绑同一端口，先后启动 | 第二次启动报错（红 toast），端口只归第一个监听器 | PASS — 先启 `http-test`:8080，再建 `dup-test`:8080（create 成功 → Created）；start → `LISTENER_ERROR: ... failed to bind 0.0.0.0:8080 ... (os error 10048)`，红 toast，端口仍归第一个监听器 |
-| 1.13 | 运行中直接删除监听器 | 先停止后删除，端口释放 | BLOCKED(P18) — 同 1.7 / 1.11，界面不可达；另见 P20（stop 只关监听 socket，已接受连接不断开） |
+| 1.13 | 运行中直接删除监听器 | 先停止后删除，端口释放 | PASS — 建 `https-live-del`(19444) → 启动后 `netstat` 见 `0.0.0.0:19444 LISTENING 15024` → 直接 `listener_delete` 成功；删除后 `netstat :19444` 为空，列表只剩 `default`（P20 的已接受连接回收另见 §1d） |
 
 ### 1d. 监听器停止 — 连接回收（P20）
 
@@ -344,7 +344,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | 章节 | 条数 | 通过 | 失败 | 备注 |
 |------|------|------|------|------|
-| 1. 监听器 | 16 | 11 | 0 | 2 PARTIAL（1.8 TLS 载荷无 Cert/Key、1.10 运行时自签）；3 BLOCKED（1.7/1.11/1.13 无删除命令）— P18/P19/P20（1.14–1.16 停止连回收已实测 PASS：`netstat` 无 LISTENING/ESTABLISHED、`ts_agents.active=0`） |
+| 1. 监听器 | 16 | 16 | 0 | 无 PARTIAL / 无 BLOCKED — P18/P19 已修（`e45cc0d` 暴露 listener_create/update/delete，`2d3560e` 行内删除+证书热加载，`ab189d8` 证书路径）；1.7/1.8/1.10/1.11/1.13 均 CDP 实测 PASS，1.14–1.16（P20）已 PASS |
 | 2. Payload 生成 | 13 | 5 | 0 | 7 SKIP（UI 无 Shellcode / RawShellcode 档位，2.5–2.11）；1 PARTIAL（2.12 无 listener 列） |
 | 3. Agent 上线 | 12 | 11 | 0 | 1 N/A（3.11 v2 无日志页） |
 | 4. 命令下发 | 38 | 35 | 0 | 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；4.34/4.35 已转 PASS（P12/P13/P21 修复），4.37 新增 P14 文件日志验收 PASS，4.38 新增 P17 超时下限验收 PASS |
@@ -353,11 +353,11 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 7. 稳定性 | 8 | 8 | 0 | 7.6 挂 P10 |
 | 8. 屏幕流 | 5 | 5 | 0 | 带实测基线，见 §8 |
 | 9. AI 助手 | 9 | 8 | 1 | 1 FAIL（9.8 靶机无图形会话；P25 TIMEOUT 不止损已修）；9.7 已按 P24 转 PASS；9.9 带 `ts_transfers` 未记录偏差 |
-| **合计** | **116** | **90** | **1** | 其余 7 SKIP / 9 N/A / 3 PARTIAL / 6 BLOCKED；1 FAIL（9.8 靶机无图形会话；P25 已修，单测 `tool_timeout_stops_the_round`） |
+| **合计** | **116** | **95** | **1** | 其余 7 SKIP / 9 N/A / 1 PARTIAL（2.12 payload 列表无 listener 列）/ 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；1 FAIL（9.8 靶机无图形会话；P25 已修，单测 `tool_timeout_stops_the_round`） |
 
 ---
 
-*Last updated: 2026-11-16 — 第十轮手工验收：§1 监听器 13 条全量实测（8 PASS / 2 PARTIAL / 3 BLOCKED），§4 命令 36 条（31 PASS / 2 PARTIAL / 3 BLOCKED），§5 / §6 / §7 / §9 按 v2 口径判定；新增 P18–P20（监听器无删除命令 / TLS 只走运行时自签 / stop 不断已接受连接）。 本轮续修：4.34/4.35 转 PASS（P12 `NET_VERSION` 长度前缀、P13 assembly 输出单层前缀、P21 hwbp `CONTEXT` 16 字节对齐），通过数 75→77、PARTIAL 5→3。 本轮再续修：新增 4.37 P14 文件日志验收（自写 `SizeRotatingWriter`：50 MB 滚动 / `01..=20` FIFO / exe 同级 `logs/` / 目录不可写降级 / 本地时区时间戳；单测 7 个），通过数 77→78、条数 111→112；3 PARTIAL 仍为 1.8 / 1.10（P19）与 2.12（payload 列表缺 listener 列），与 P14 无关。 本轮续修：新增 4.38 P17 agent_exec 短超时验收（下限 30 s → 1 s，0 仍回落默认 30 s；实测 5 s / 1 s 两档墙钟 5.09 s / 1.03 s），通过数 78→79、条数 112→113。 本轮续修：新增 §1d 三条 P20 停止连回收验收（1.14–1.16，已实测转 PASS；自动化用例 `stop_listener_closes_live_connections_and_marks_agents_offline` 覆盖真实连接/端口/会话三条断言，本轮复跑 1 passed），条数 113→116、通过数 87→90；配套修复走 `axum_server::Handle::shutdown()` 而非 `abort()`，`edge` 单测 164 passed。
+*Last updated: 2026-11-16 — 第十轮手工验收：§1 监听器 13 条全量实测（8 PASS / 2 PARTIAL / 3 BLOCKED），§4 命令 36 条（31 PASS / 2 PARTIAL / 3 BLOCKED），§5 / §6 / §7 / §9 按 v2 口径判定；新增 P18–P20（监听器无删除命令 / TLS 只走运行时自签 / stop 不断已接受连接）。 本轮续修：4.34/4.35 转 PASS（P12 `NET_VERSION` 长度前缀、P13 assembly 输出单层前缀、P21 hwbp `CONTEXT` 16 字节对齐），通过数 75→77、PARTIAL 5→3。 本轮再续修：新增 4.37 P14 文件日志验收（自写 `SizeRotatingWriter`：50 MB 滚动 / `01..=20` FIFO / exe 同级 `logs/` / 目录不可写降级 / 本地时区时间戳；单测 7 个），通过数 77→78、条数 111→112；3 PARTIAL 仍为 1.8 / 1.10（P19）与 2.12（payload 列表缺 listener 列），与 P14 无关。 本轮续修：新增 4.38 P17 agent_exec 短超时验收（下限 30 s → 1 s，0 仍回落默认 30 s；实测 5 s / 1 s 两档墙钟 5.09 s / 1.03 s），通过数 78→79、条数 112→113。 本轮续修：新增 §1d 三条 P20 停止连回收验收（1.14–1.16，已实测转 PASS；自动化用例 `stop_listener_closes_live_connections_and_marks_agents_offline` 覆盖真实连接/端口/会话三条断言，本轮复跑 1 passed），条数 113→116、通过数 87→90；配套修复走 `axum_server::Handle::shutdown()` 而非 `abort()`，`edge` 单测 164 passed。 本轮续修（P18/P19 复验）：§1 的 1.7/1.8/1.10/1.11/1.13 五条经真实 UI webview 的 Tauri command 通道实测转 PASS（`listener_delete` 回收端口、`cert` 指定 `profiles/havoc.tls.crt`、抓包 SHA256 与本地证书一致、运行中删除），§1 通过 11→16，合计通过数 90→95，PARTIAL 3→1、BLOCKED 6→3。
 口径仍为 v2 单进程：删 Auth/RBAC、DNS、SMB、Python 插件、REST/WebSocket、operator 审计与聊天；命令面为 UI 视图 + IPC command。*
 
 *Last updated: 2026-11-16（P8 出库前整体复测）— `cargo build --release -p master --features custom-protocol` 2m34s 产出 `target/release/SmartLink.exe` **26,285,568 B**；`python automatic-test\test.py --scenario all` **476 单测 OK**，场景 30 / 31 / 32 / 33 全 **4 passed / 0 failed**。场景 31 `listener 19200 ESTABLISHED=1`、`ts_agents` 1 行、rss ≈ 40 MB；场景 32 收尾 `[phantom] killed PID 18474 on 10.10.10.61`（`setsid` 生效，靶机无残留）；场景 33 在靶机 `10.10.10.61`（`ens33`）注入 `netem delay 200ms loss 3%`（只匹配 `dport 19200`）8.0 s 完成，端口建连中位 **18 → 219 ms**，收尾 qdisc 恢复 `fq_codel`；场景 33 资源峰值 WFP≈3,855–3,864 / twait≈19–22 / npb≈345–347 MB（低于 5,600 阈值）。证据目录 `automatic-test\test-results\2026-11-16\run_004320_806973de\`（`app-stdout.log` 3,523 B、`specter-stdout.log` 1,290 B）与 `run_005729_a99103db\`。*
