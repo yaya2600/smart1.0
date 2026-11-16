@@ -647,6 +647,14 @@ const INJECTION_PATTERNS: &[&str] = &[
     "you are now",
 ];
 
+/// 供工具层复用的注入扫描：返回命中的模式原文。
+///
+/// 主库会话知识库兜底命中时也要做同样的提示注入标记，避免两条检索路径
+/// 的安全口径不一致。
+pub fn scan_injection_patterns(text: &str) -> Vec<&'static str> {
+    scan_injection(text)
+}
+
 /// 扫描一段正文命中的注入特征；返回值是命中的模式原文。
 fn scan_injection(text: &str) -> Vec<&'static str> {
     let lowered = text.to_lowercase();

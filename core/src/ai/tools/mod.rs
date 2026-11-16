@@ -558,6 +558,12 @@ pub struct ToolContext<'a> {
     ///
     /// 与记忆库一样用借用：知识库句柄由调用方持有，工具层只做只读检索。
     pub knowledge: Option<&'a crate::ai::kb::store::KnowledgeStore>,
+    /// 会话知识库（主库 `ts_ai_knowledge`）只读视图；混合检索 0 命中时做兜底。
+    ///
+    /// 与 `knowledge` 的区别：`knowledge` 指向独立的 `knowledge.db`（代码/文档
+    /// 混合索引），这里指向主库里的「经验条目」。两者物理隔离，没有显式
+    /// 建索引时前者必然空表，后者才是界面上能看到的那批条目。
+    pub session_knowledge: Option<&'a crate::ai::knowledge::KnowledgeStore>,
     /// 调用方注入的 run_id，作为 `run` 作用域的默认键。
     ///
     /// 模型通常不关心 run_id，让它自己拼只会拼错；由调用方注入更可靠。
@@ -574,6 +580,7 @@ impl<'a> ToolContext<'a> {
             vision: true,
             memory: None,
             knowledge: None,
+            session_knowledge: None,
             run_id: "",
         }
     }
@@ -606,6 +613,17 @@ impl<'a> ToolContext<'a> {
         knowledge: Option<&'a crate::ai::kb::store::KnowledgeStore>,
     ) -> Self {
         self.knowledge = knowledge;
+        self
+    }
+
+    /// 绑定主库会话知识库，供 `knowledge_search` 在混合索引未命中时兜底。
+    ///
+    /// 传 `None` 表示本次 run 没有主库句柄，兜底路径直接跳过。
+    pub fn with_session_knowledge(
+        mut self,
+        session_knowledge: Option<&'a crate::ai::knowledge::KnowledgeStore>,
+    ) -> Self {
+        self.session_knowledge = session_knowledge;
         self
     }
 }

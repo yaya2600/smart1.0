@@ -9,9 +9,11 @@
 use serde_json::{Value, json};
 
 use crate::ai::kb::search::{
-    DEFAULT_TOP_K, KnowledgeSearchRequest, MAX_RESULT_TOKENS, MAX_TOP_K, SearchFilters, search,
+    DEFAULT_TOP_K, KnowledgeSearchRequest, KnowledgeSearchResponse, MAX_RESULT_TOKENS, MAX_TOP_K,
+    SearchFilters, SearchResultItem, scan_injection_patterns, search,
 };
 use crate::ai::kb::store::KnowledgeStore;
+use crate::ai::knowledge::KnowledgeEntry;
 
 use super::super::types::{ToolContent, ToolError, ToolOutcome};
 use super::{Args, ToolContext};
@@ -37,6 +39,12 @@ pub const MAX_QUERY_CHARS: usize = 512;
 pub const MAX_FILTER_LANGS: usize = 8;
 /// 路径前缀最大字符数：512。
 pub const MAX_PATH_PREFIX_CHARS: usize = 512;
+/// 兜底结果里的来源 ID：标明这批命中来自主库 `ts_ai_knowledge`，不是文件索引。
+pub const SESSION_SOURCE_ID: &str = "session-knowledge";
+/// 粗略 token 换算：4 个字符按 1 token 估算。
+///
+/// 中文实际更密，这里只用来防止一次把整库塞进上下文，不追求精确分词。
+const CHARS_PER_TOKEN: usize = 4;
 
 /// 执行一次知识库检索。
 ///
@@ -68,9 +76,46 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome,
         max_tokens,
         filters,
     };
-    let response = search(store.pool(), &request)
+    let mut response = search(store.pool(), &request)
         .await
         .map_err(|error| ToolError::new(CODE_REJECTED, format!("知识库检索失败：{error}")))?;
+
+    // 独立知识库没有建过索引时必然 0 命中；这时回落到主库会话知识库，
+    // 否则界面里能看到的知识条目对模型完全不可见（P24）。
+    if response.results.is_empty()
+        && let Some(session) = context.session_knowledge
+    {
+        match session.search(&request.query, top_k).await {
+            Ok(entries) if !entries.is_empty() => {
+                let (results, truncated) = session_items(&entries, max_tokens);
+                let mut injection_warnings = Vec::new();
+                let mut seen_patterns = std::collections::HashSet::new();
+                for item in &results {
+                    for pattern in scan_injection_patterns(&item.text) {
+                        if seen_patterns.insert(pattern) {
+                            injection_warnings.push(pattern.to_owned());
+                        }
+                    }
+                }
+                tracing::info!(
+                    hits = results.len(),
+                    truncated,
+                    "混合知识库无命中，改用主库会话知识库"
+                );
+                response = KnowledgeSearchResponse {
+                    results,
+                    // 主库条目没有「索引时间」概念，留空比借用文件索引时间更诚实。
+                    indexed_at: None,
+                    truncated,
+                    injection_warnings,
+                };
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "主库会话知识库检索失败，本次返回空结果");
+            }
+        }
+    }
 
     let block = render_block(&response.results);
     Ok(ToolOutcome {
@@ -196,6 +241,40 @@ fn read_filters(args: &Value) -> Result<SearchFilters, ToolError> {
     Ok(SearchFilters { lang, path_prefix })
 }
 
+/// 把主库知识条目映射成检索结果项，并按 token 预算裁剪。
+///
+/// 主库条目没有文件路径与行号概念：`path` 用标题占位，`ordinal` 用主键，
+/// `citation` 用 `knowledge:<id>` 形式，便于模型引用时回指界面里的条目。
+fn session_items(entries: &[KnowledgeEntry], max_tokens: usize) -> (Vec<SearchResultItem>, bool) {
+    let budget_chars = max_tokens.saturating_mul(CHARS_PER_TOKEN);
+    let mut used_chars = 0usize;
+    let mut truncated = false;
+    let mut results = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let content_chars = entry.content.chars().count();
+        if used_chars.saturating_add(content_chars) > budget_chars {
+            truncated = true;
+            break;
+        }
+        used_chars = used_chars.saturating_add(content_chars);
+        // 可信度是 0-95 的启发式整数，这里归一成 0.0-0.95 的分数，
+        // 只用于同一次检索内排序，跨查询不可比。
+        let score = entry.confidence.clamp(0, 100) as f64 / 100.0;
+        results.push(SearchResultItem {
+            citation: format!("knowledge:{}", entry.id),
+            score,
+            path: entry.title.clone(),
+            ordinal: entry.id,
+            symbol: None,
+            start_line: None,
+            end_line: None,
+            text: entry.content.clone(),
+            source_id: SESSION_SOURCE_ID.to_owned(),
+        });
+    }
+    (results, truncated)
+}
+
 /// 渲染 `<retrieved>` 块；无命中时给出明确空结果提示。
 fn render_block(results: &[crate::ai::kb::search::SearchResultItem]) -> String {
     if results.is_empty() {
@@ -227,6 +306,9 @@ fn escape_attribute(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试里需要显式写主库类型名，避免生产代码出现未使用的导入。
+    use crate::ai::knowledge::KnowledgeStore as SessionKnowledgeStore;
 
     /// 建一个临时知识库并写入一条来源、文档与切片。
     async fn fixture(text: &str) -> (tempfile::TempDir, KnowledgeStore) {
@@ -302,6 +384,43 @@ mod tests {
             ToolContent::Text(text) => {
                 assert!(text.contains("<retrieved"));
                 assert!(text.contains("whoami"));
+            }
+            _ => panic!("应当返回文本块"),
+        }
+    }
+
+    /// 独立知识库空表时必须回落到主库会话知识库，并标明来源。
+    #[tokio::test]
+    async fn falls_back_to_session_knowledge() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let kb_store =
+            KnowledgeStore::open(dir.path().join("knowledge.db")).await.expect("打开空知识库");
+        let database =
+            crate::database::Database::connect_in_memory().await.expect("内存数据库应可用");
+        let session = SessionKnowledgeStore::new(database.pool().clone());
+        session
+            .insert_manual(
+                None,
+                &[crate::ai::knowledge::NewKnowledge {
+                    kind: "fact".to_owned(),
+                    title: "探针知识".to_owned(),
+                    content: "NOT_IMPLEMENTED 是本次回落验证用的关键词".to_owned(),
+                    tags: "probe".to_owned(),
+                }],
+                "tester",
+            )
+            .await
+            .expect("写入会话知识库");
+        let context = ToolContext::new("tester", 8192)
+            .with_knowledge(Some(&kb_store))
+            .with_session_knowledge(Some(&session));
+        let outcome =
+            run(&context, &json!({ "query": "NOT_IMPLEMENTED" })).await.expect("检索成功");
+        assert_eq!(outcome.structured["count"], 1, "应回落到会话知识库并命中");
+        assert_eq!(outcome.structured["results"][0]["source_id"], SESSION_SOURCE_ID);
+        match &outcome.content[0] {
+            ToolContent::Text(text) => {
+                assert!(text.contains("NOT_IMPLEMENTED"), "正文应包含条目内容");
             }
             _ => panic!("应当返回文本块"),
         }

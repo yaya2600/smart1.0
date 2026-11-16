@@ -2755,6 +2755,8 @@ async fn drive(
         memory: memory_store,
         // 新知识库句柄：`knowledge_search` 工具用它做混合检索。
         knowledge: knowledge_base,
+        // 主库会话知识库：混合检索 0 命中时用于兜底。
+        session_knowledge: knowledge_store.clone(),
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(
