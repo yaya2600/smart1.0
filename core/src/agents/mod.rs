@@ -27,6 +27,8 @@ use std::time::Instant;
 use red_cell_common::AgentRecord;
 use red_cell_common::callback_seq::{REPLAY_LOCKOUT_DURATION_SECS, REPLAY_LOCKOUT_THRESHOLD};
 use red_cell_common::demon::DemonCommand;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::sync::{Mutex, RwLock};
 use tracing::error;
 use tracing::{info, instrument, warn};
@@ -399,12 +401,56 @@ impl AgentRegistry {
         agent_id: u32,
         reason: &str,
     ) -> Result<(), TeamserverError> {
-        self.repository.set_status(agent_id, false, reason).await?;
         let entry =
             self.entry(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?;
+
+        // 停机前先快照：后面持久化失败要据此回滚内存，避免内存与 SQLite 分裂。
+        let (prev_active, prev_last_call_in, prev_reason) = {
+            let info = entry.info.read().await;
+            (info.active, info.last_call_in.clone(), info.reason.clone())
+        };
+
+        // 只有在线的代理才把“最后一次回连时间”定格到当下。
+        // 已经离线的代理（重复清理、pivot 父节点连带下线）保持旧时间不变，
+        // 否则陈年死会话会被刷出一个假的回连时间。
+        let ended_at = if prev_active {
+            match OffsetDateTime::now_utc().format(&Rfc3339) {
+                Ok(timestamp) => Some(timestamp),
+                Err(err) => {
+                    // 系统时钟异常时不要写入空串污染时间列，退回旧值并留下日志。
+                    warn!(agent_id = format_args!("0x{agent_id:08X}"), error = %err, "格式化停机时间失败，保留原有 last_call_in");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let persisted = match ended_at.as_deref() {
+            Some(timestamp) => {
+                self.repository
+                    .set_status_with_last_call_in(agent_id, false, reason, timestamp)
+                    .await
+            }
+            None => self.repository.set_status(agent_id, false, reason).await,
+        };
+
+        if let Err(err) = persisted {
+            // 写库失败：内存回滚到快照，调用方看到的仍是旧状态。
+            let mut info = entry.info.write().await;
+            info.active = prev_active;
+            info.last_call_in = prev_last_call_in;
+            info.reason = prev_reason;
+            drop(info);
+            return Err(err);
+        }
+
         let mut info = entry.info.write().await;
         info.active = false;
         info.reason = reason.to_owned();
+        if let Some(timestamp) = ended_at {
+            info.last_call_in = timestamp;
+        }
         drop(info);
         self.run_cleanup_hooks(agent_id).await;
         Ok(())

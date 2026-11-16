@@ -3,6 +3,9 @@ use std::time::{Duration, Instant};
 
 use super::super::{AgentRegistry, TRANSFER_LEASE_MAX_AGE};
 use super::{sample_agent, test_database};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
 use crate::database::TeamserverError;
 
 #[tokio::test]
@@ -381,5 +384,98 @@ async fn stale_lease_does_not_hide_fresh_concurrent_lease() -> Result<(), Teamse
 
     drop(fresh);
     assert!(!registry.has_active_transfer(agent_id));
+    Ok(())
+}
+
+// ── P15 停机回填 last_call_in ──────────────────────────────────
+
+#[tokio::test]
+async fn mark_dead_backfills_last_call_in_for_online_agent() -> Result<(), TeamserverError> {
+    let database = test_database().await?;
+    let registry = AgentRegistry::new(database.clone());
+    let agent = sample_agent(0x1000_00D0);
+    registry.insert(agent.clone()).await?;
+
+    registry.mark_dead(agent.agent_id, "connection lost").await?;
+
+    let stored = registry
+        .get(agent.agent_id)
+        .await
+        .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
+    assert!(!stored.active);
+    assert_eq!(stored.reason, "connection lost");
+    assert!(!stored.last_call_in.is_empty(), "停机时必须回填 last_call_in");
+    let stored_at =
+        OffsetDateTime::parse(&stored.last_call_in, &Rfc3339).expect("回填时间必须符合 RFC3339");
+    let previous_at = OffsetDateTime::parse(&agent.last_call_in, &Rfc3339)
+        .expect("样例代理自带的回连时间必须合法");
+    assert!(stored_at >= previous_at, "回填时间不能早于原有回连时间");
+
+    // 重启（重新 load）后仍要保留，否则前端时间列又会退回 --:--:--。
+    let reloaded = AgentRegistry::load(database).await?;
+    let restored = reloaded
+        .get(agent.agent_id)
+        .await
+        .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
+    assert_eq!(restored.last_call_in, stored.last_call_in);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn mark_dead_keeps_last_call_in_for_already_inactive_agent() -> Result<(), TeamserverError> {
+    let database = test_database().await?;
+    let registry = AgentRegistry::new(database.clone());
+    let mut agent = sample_agent(0x1000_00D1);
+    // 预置为已离线：模拟重复清理或 pivot 父节点连带下线。
+    agent.active = false;
+    agent.reason = "previous failure".to_owned();
+    agent.last_call_in = "2026-03-09T18:46:00Z".to_owned();
+    registry.insert(agent.clone()).await?;
+
+    registry.mark_dead(agent.agent_id, "pivot parent disconnected").await?;
+
+    let stored = registry
+        .get(agent.agent_id)
+        .await
+        .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
+    assert!(!stored.active);
+    assert_eq!(stored.reason, "pivot parent disconnected");
+    assert_eq!(
+        stored.last_call_in, "2026-03-09T18:46:00Z",
+        "已离线代理不能被重复清理刷出新的回连时间"
+    );
+
+    let persisted = database
+        .agents()
+        .get(agent.agent_id)
+        .await?
+        .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
+    assert_eq!(persisted.last_call_in, "2026-03-09T18:46:00Z");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn mark_dead_rolls_back_memory_when_persistence_fails() -> Result<(), TeamserverError> {
+    let database = test_database().await?;
+    let registry = AgentRegistry::new(database.clone());
+    let agent = sample_agent(0x1000_00D2);
+    registry.insert(agent.clone()).await?;
+
+    // 关闭连接池，强制后续写库失败。
+    database.close().await;
+
+    let result = registry.mark_dead(agent.agent_id, "connection lost").await;
+    assert!(result.is_err(), "数据库关闭后 mark_dead 必须失败");
+
+    let stored = registry
+        .get(agent.agent_id)
+        .await
+        .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
+    assert!(stored.active, "持久化失败必须回滚内存中的 active");
+    assert!(stored.reason.is_empty(), "持久化失败必须回滚内存中的 reason");
+    assert_eq!(stored.last_call_in, agent.last_call_in, "持久化失败必须回滚 last_call_in");
+
     Ok(())
 }

@@ -309,6 +309,34 @@ impl AgentRepository {
         Ok(())
     }
 
+    /// 更新代理的在线状态、原因与最后一次回连时间。
+    ///
+    /// 与 [`Self::set_status`] 的差别是一次性写入 `last_call_in`，
+    /// 供停机路径在会话结束的瞬间定格回连时间，避免前端时间列显示空值。
+    pub async fn set_status_with_last_call_in(
+        &self,
+        agent_id: u32,
+        active: bool,
+        reason: &str,
+        last_call_in: &str,
+    ) -> Result<(), TeamserverError> {
+        let result = sqlx::query(
+            "UPDATE ts_agents SET active = ?, reason = ?, last_call_in = ? WHERE agent_id = ?",
+        )
+        .bind(super::bool_to_i64(active))
+        .bind(reason)
+        .bind(last_call_in)
+        .bind(i64::from(agent_id))
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(TeamserverError::AgentNotFound { agent_id });
+        }
+
+        Ok(())
+    }
+
     /// Delete an agent row.
     pub async fn delete(&self, agent_id: u32) -> Result<(), TeamserverError> {
         sqlx::query("DELETE FROM ts_agents WHERE agent_id = ?")

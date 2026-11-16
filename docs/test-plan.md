@@ -188,7 +188,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 4.21 | `<win-id>` 执行 `ps` | 返回 Windows 进程列表 | PASS — Windows 进程列表正常返回 |
 | 4.22 | 在 `linux-test` 起 `sleep 9999` 并记 PID | 进程列表可见 | PASS — 靶机起 `sleep 9999`，进程列表可见 |
 | 4.23 | `<linux-id>` 执行 `kill <pid>` | 该进程从列表消失 | PASS — `kill <pid>` 后该进程从列表消失 |
-| 4.24 | 在会话视图终止 `<linux-id>` | 状态变 `dead` 或下个心跳后从列表移除 | PASS(偏差 P15) — 会话视图终止后 3 s 内 `Active=false`、phantom 进程退出；但 `LastSeen=None`（未回填最后心跳时刻） |
+| 4.24 | 在会话视图终止 `<linux-id>` | 状态变 `dead` 或下个心跳后从列表移除 | PASS — 会话视图终止后 3 s 内 `Active=false`、phantom 进程退出；P15 已修，停机时回填 `last_call_in`：实测 phantom（`9c77e325`）被 sweep 以 `agent timed out after 3 seconds without callback` 判定停机，数据库 `last_call_in=2026-11-16T00:31:10.0920792Z`，会话列表「最后心跳」显示 `08:31:10` 而非 `--:--:--` |
 
 ### 4g. 网络
 
