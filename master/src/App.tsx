@@ -18,6 +18,7 @@ import { AiChat } from "./pages/AiChat";
 import { Knowledge } from "./pages/Knowledge";
 import { Scripts } from "./pages/Scripts";
 import { Logs } from "./pages/Logs";
+import { Events } from "./pages/Events";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
 import { useServerStatus } from "./lib/useServerStatus";
@@ -29,7 +30,7 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 侧边导航路由键 → HashRouter 路径 的映射（7 个主导航）。 */
+/** 侧边导航路由键 → HashRouter 路径 的映射（8 个主导航）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
   listener: "/listeners",
@@ -38,6 +39,7 @@ const ROUTE_BY_KEY: Record<string, string> = {
   knowledge: "/knowledge",
   scripts: "/scripts",
   logs: "/logs",
+  events: "/events",
 };
 
 /** HashRouter 路径 → 导航键 的反查表，用于侧栏高亮回填。 */
@@ -229,6 +231,8 @@ function AppShell() {
               <Route path="/scripts" element={<Scripts />} />
               {/* 运行日志：读取 exe 同级 logs/ 下的 tracing 日志 */}
               <Route path="/logs" element={<Logs />} />
+              {/* 事件流：订阅 agent:event 实时展示监听器 / 会话 / 服务端事件 */}
+              <Route path="/events" element={<Events />} />
             </Routes>
           </div>
         </main>

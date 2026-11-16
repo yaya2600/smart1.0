@@ -14,12 +14,16 @@
 //! `delete` → `delete()`、`reload_tls` → `reload_tls_cert()`。
 
 use red_cell_common::ListenerConfig;
+use red_cell_common::operator::OperatorMessage;
 use serde_json::{Value, json};
 use smartlink_core::ai::tools::runtime::ListenerAction;
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::now_rfc3339;
+use smartlink_edge::listeners::{
+    ListenerEventAction, listener_event_for_action, listener_removed_event,
+};
 
-use super::Core;
+use super::{Core, LOCAL_ACTOR};
 
 /// `mark` 命令里代表「上线 / 启动」的第一个别名；旧前端两套叫法都在用。
 const MARK_START: &str = "start";
@@ -166,6 +170,16 @@ async fn show(core: &Core, params: &Value) -> Result<Value, ToolError> {
     serialize(&summary, "listener 摘要")
 }
 
+/// 把 listener 生命周期事件广播到进程内总线，供事件流页等订阅者实时展示。
+///
+/// 广播是旁路观察：没有订阅者（窗口未打开）或订阅落后都不影响命令本身，
+/// 已经生效的 listener 变更不能被 UI 状态拖累。返回的接收者数量只用于
+/// 调试日志诊断，调用点不依赖它。
+fn broadcast_listener(core: &Core, message: OperatorMessage) {
+    let receivers = core.bus.broadcast(message);
+    tracing::debug!(receivers, "listener 生命周期事件已广播");
+}
+
 /// 创建 listener：参数即完整 `ListenerConfig`，成功后返回新摘要。
 async fn create(core: &Core, params: &Value) -> Result<Value, ToolError> {
     // 协议标签由 `ListenerConfig` 的 serde 属性决定，这里不做二次解释。
@@ -185,6 +199,11 @@ async fn create(core: &Core, params: &Value) -> Result<Value, ToolError> {
         .create(config)
         .await
         .map_err(|error| manager_error("创建", Some(&name), error))?;
+    // 建好即登记生命周期事件，事件流页与会话面板都能立刻看到新监听器。
+    broadcast_listener(
+        core,
+        listener_event_for_action(LOCAL_ACTOR, &summary, ListenerEventAction::Created),
+    );
     serialize(&summary, "listener 摘要")
 }
 
@@ -247,6 +266,11 @@ async fn update(core: &Core, params: &Value) -> Result<Value, ToolError> {
         }
     }
 
+    // 配置已落库；广播放在旧产物失效之后，事件里带的是最终生效的摘要。
+    broadcast_listener(
+        core,
+        listener_event_for_action(LOCAL_ACTOR, &summary, ListenerEventAction::Updated),
+    );
     serialize(&summary, "listener 摘要")
 }
 
@@ -255,6 +279,8 @@ async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
     // 删除前 manager 会先停掉运行中的监听器；不存在时返回 `ListenerNotFound`。
     core.listeners.delete(name).await.map_err(|error| manager_error("删除", Some(name), error))?;
+    // 删除成功后再广播，避免「事件已发、删除却失败」的假象。
+    broadcast_listener(core, listener_removed_event(LOCAL_ACTOR, name));
     // 旧 REST 返回 204 无正文；这里回显被删对象，便于前端直接更新本地列表。
     Ok(json!({ "name": name, "deleted": DONE }))
 }
@@ -343,6 +369,14 @@ pub(super) async fn control(
             format!("{} listener `{name}` 失败：{error}", action.as_str()),
         )
     })?;
+
+    // 启停成功才广播：失败由命令错误返回给调用方，不伪装成状态变更。
+    // 启动与停止在线上格式里都是 ListenerMark，靠 mark 文本区分。
+    let event_action = match action {
+        ListenerAction::Start => ListenerEventAction::Started,
+        ListenerAction::Stop => ListenerEventAction::Stopped,
+    };
+    broadcast_listener(core, listener_event_for_action(LOCAL_ACTOR, &summary, event_action));
 
     serde_json::to_value(&summary).map_err(|error| {
         ToolError::api(SERIALIZE_FAILED_CODE, format!("序列化 listener 摘要失败：{error}"))

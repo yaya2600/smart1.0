@@ -700,10 +700,12 @@ svg { display: block; }
 @media (max-width: 760px) {
   .content { display: flex; flex-direction: column; overflow-y: auto; gap: 14px; padding: 16px 14px 14px; }
   .sessions { flex: none; }
-  .table-wrap { overflow: visible; }
-  .session-table { display: block; height: auto; }
-  .session-table thead { display: none; }
-  .session-table tbody { display: block; }
+  /* 窄屏卡片化只针对首页会话表：事件 / 日志 / 文件 / 监听器页仍保留
+     .table-wrap 自己的滚动与表头，否则事件流无法贴底，「跳到最新」也会失效。 */
+  .sessions .table-wrap { overflow: visible; }
+  .sessions .session-table { display: block; height: auto; }
+  .sessions .session-table thead { display: none; }
+  .sessions .session-table tbody { display: block; }
   .session-row { display: grid !important; grid-template-columns: 1fr 1fr; gap: 9px 14px; padding: 13px 15px; border-bottom: 1px solid var(--line); }
   .session-row:last-child { border-bottom: 0; }
   .session-row td { display: block; width: 100%; height: auto; padding: 0; border: 0; }
@@ -2521,4 +2523,86 @@ svg { display: block; }
   .logs-file-select { max-width: 100%; width: 100%; }
   .logs-panel .search-box.is-compact { width: 100%; }
   .logs-foot-file { max-width: 180px; }
+}
+/* ===== 事件流页（agent:event 实时订阅） =====
+   组件：pages/Events.tsx + pages/events/EventTable.tsx
+   面板本体沿用 .panel / .panel-head / .panel-foot / .table-wrap；
+   这里补事件表列宽、族与级别徽章、展开详情和「跳到最新」浮层。 */
+/* 面板头：与运行日志同一节奏，页签优先，搜索与按钮靠右 */
+.events-panel .panel-head { gap: 10px; }
+.events-panel .panel-title-group { gap: 10px; }
+.events-panel .search-box.is-compact { width: 200px; }
+/* 订阅失败提示：沿用琥珀告警，不新增颜色 token */
+.events-alert {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 8px 18px; background: #fff8e8; border-bottom: 1px solid #f2e0bb;
+  font-size: 11px; color: #8a5c07; overflow-wrap: anywhere;
+}
+/* 表格容器：作为「跳到最新」浮层的定位父级 */
+.events-wrap { position: relative; }
+/* 列宽：摘要吃掉剩余宽度，时间与级别保持可读的最小值 */
+.events-table { font-size: 12.5px; }
+.events-table th.col-time, .events-table td.col-time { width: 9.5%; }
+.events-table th.col-family, .events-table td.col-family { width: 9%; }
+.events-table th.col-kind, .events-table td.col-kind { width: 15%; }
+.events-table th.col-level, .events-table td.col-level { width: 8%; }
+/* 数据行：整行可点，展开详情挂在下一行 */
+.events-row { cursor: pointer; }
+.events-row td {
+  height: 36px; padding: 0 12px; border-bottom: 1px solid var(--line);
+  color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: background .12s;
+}
+.events-row:hover td { background: var(--surface-2); }
+.events-row.is-open td { background: var(--surface-2); }
+/* 级别只染左缘条与摘要文字，不给整行铺底色，长列表不闪 */
+.events-row td:first-child { border-left: 2px solid transparent; }
+.events-row.is-warn td:first-child { border-left-color: var(--amber); }
+.events-row.is-error td:first-child { border-left-color: var(--red); }
+.events-row.is-warn .col-summary { color: var(--amber); }
+.events-row.is-error .col-summary { color: var(--red); }
+.events-row .col-time { color: var(--text-3); font-size: 11.5px; }
+.events-row .col-kind { color: var(--text); }
+.events-row .col-summary { color: var(--text); }
+/* 族徽章：四族各用一套既有 token，不写颜色字面量 */
+.events-family {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 7px;
+  border-radius: 999px; font-size: 10px; font-weight: 600; white-space: nowrap;
+}
+.events-family.is-session { background: var(--accent-soft); color: var(--accent-strong); }
+.events-family.is-listener { background: var(--green-soft); color: var(--green); }
+.events-family.is-teamserver { background: var(--amber-soft); color: var(--amber); }
+.events-family.is-other { background: var(--surface-3); color: var(--text-2); }
+/* 级别徽章：等宽小字，颜色与行级一致 */
+.events-level {
+  font-family: var(--mono); font-size: 10px; font-weight: 600;
+  letter-spacing: .03em; white-space: nowrap;
+}
+.events-level.is-info { color: var(--green); }
+.events-level.is-warn { color: var(--amber); }
+.events-level.is-error { color: var(--red); }
+/* 展开详情：原始 JSON，保留换行与缩进，超高时内部滚动 */
+.events-detail-row td { padding: 0 12px 10px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.events-detail-row pre {
+  margin: 0; padding: 10px 12px; max-height: 320px; overflow: auto;
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm);
+  font-size: 11.5px; line-height: 1.55; color: var(--text-2);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* 跳到最新：与运行日志同规格，贴右下角 */
+.events-jump {
+  position: absolute; right: 16px; bottom: 12px; z-index: 5;
+  height: 28px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 999px;
+  background: var(--accent); color: #fff; font-size: 11px; font-weight: 600;
+  box-shadow: var(--shadow-2);
+}
+.events-jump:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
+/* 页脚当前页签名：超长时截断 */
+.events-foot-family { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 760px) {
+  /* 窄屏：搜索独占一行，类型列让位给摘要 */
+  .events-panel .search-box.is-compact { width: 100%; }
+  .events-table .col-kind { display: none; }
+  .events-foot-family { display: none; }
 }
