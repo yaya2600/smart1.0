@@ -20,6 +20,7 @@ import { Scripts } from "./pages/Scripts";
 import { Logs } from "./pages/Logs";
 import { Events } from "./pages/Events";
 import { Loot } from "./pages/Loot";
+import { Jobs } from "./pages/Jobs";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
 import { useServerStatus } from "./lib/useServerStatus";
@@ -31,7 +32,7 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 侧边导航路由键 → HashRouter 路径 的映射（9 个主导航）。 */
+/** 侧边导航路由键 → HashRouter 路径 的映射（10 个主导航）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
   listener: "/listeners",
@@ -42,6 +43,7 @@ const ROUTE_BY_KEY: Record<string, string> = {
   logs: "/logs",
   events: "/events",
   loot: "/loot",
+  jobs: "/jobs",
 };
 
 /** HashRouter 路径 → 导航键 的反查表，用于侧栏高亮回填。 */
@@ -237,6 +239,7 @@ function AppShell() {
               <Route path="/events" element={<Events />} />
               {/* 抓取结果：浏览 agent 上传的截图 / 文件 / 凭据，支持预览与另存 */}
               <Route path="/loot" element={<Loot />} />
+              <Route path="/jobs" element={<Jobs />} />
             </Routes>
           </div>
         </main>
