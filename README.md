@@ -83,15 +83,16 @@ smart1.0/
 └── scripts/                 # 工具链安装与测试机准备
 ```
 
-> 迁移期说明：`client/`（egui）与 `client-cli/` 已删除；`teamserver/` 仍在树里，是 v1 的待迁代码，
-> 不再新增功能。迁移顺序与归属见 PLAN §P1–P8。
+> 迁移期说明：`client/`（egui）与 `client-cli/` 已删除；`teamserver/` 已移出 Cargo workspace
+> （不在 `members` 内，不再参与构建与测试），仅作为 v1 归档参考保留，不再新增功能。
+> 迁移顺序与归属见 PLAN §P1–P8。
 
 ---
 
 ## Requirements
 
 - **Rust** 2024 edition，最新 stable（`rust-version = 1.89`）
-- **Node.js + pnpm**（前端构建）
+- **Node.js**（前端构建；包管理器用 pnpm，本机没有 pnpm 时按 Build 一节的 node 直调写法）
 - **WebView2**（Windows 运行 Tauri 必需，Win11 自带）
 - **Payload 工具链**：`mingw-w64` + `nasm`（Demon / Archon），Rust target（Phantom / Specter）
 - 系统依赖与工具链一键安装：`sudo ./install.sh`
@@ -108,6 +109,10 @@ cargo build
 cd master
 pnpm install
 pnpm build
+
+# 没有 pnpm / npx 的环境用 node 直调本地依赖（产物一致）
+node node_modules/typescript/bin/tsc
+node node_modules/vite/bin/vite.js build
 ```
 
 发布构建统一 `opt-level = "s"` + `lto = "thin"` + `strip = true`，产物优先体积。

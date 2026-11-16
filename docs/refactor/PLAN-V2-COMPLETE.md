@@ -354,7 +354,7 @@ pub struct Core {
 | **P5** | 前端收敛：删 Operators/Audit/Credentials/Graph/连接面，四视图跑活数据 | UI 无死链、无 40056 | 2 |
 | **P6** | 测试网重建：teamserver/tests、dispatch 测试、automatic-test | 全绿，E2E 六项通过 | 3 |
 | **P7** | 打包验收：体积、端口、冷启动、崩溃恢复 | §9 验收表全过 | 1 |
-| **P8** | 文档与出库：docs/AGENTS/README/scripts/.beads/gen | 提交并推送 | 1 |
+| **P8** | 文档与出库：docs/AGENTS/README/scripts/.beads/gen | 提交并推送 | 已完成 |
 
 P1 与 P6 可交叉（测试随模块搬），P5 可在 P3 后并行。
 
@@ -732,3 +732,23 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **质量门**：`tsc --noEmit` exit 0；`vite build` 218 modules → `index-Bi5xXQJe.js` 506.78 kB（3 条既有 import 提示，非新增）；前端 `node --experimental-strip-types --test src/lib/lootApi.test.ts` **10 passed**、`src/pages/loot/decode.test.ts` **9 passed**；`cargo fmt --all -- --check` OK；`cargo clippy` 0 新告警；裸 `cargo check` OK；`cargo test -p smartlink-app --lib -- --test-threads=1` **97 passed**；`cargo build -p master --features custom-protocol` → `target/debug/SmartLink.exe` 49,498,112 B。
 - **测试计划**：6.3 由「无独立页，走 IPC」改写为 `/loot` 页面口径，**不新增条目**；6.4 / 6.5 各追加一句 UI 抽屉同链路复测。汇总维持 **117 条 / 109 PASS / 0 SKIP / 5 N/A / 3 BLOCKED / 0 FAIL**；`Last updated` 同步本轮。
 - **遗留**：无。
+
+### 11.12 第十九轮 · A1–A6 收口与 v2-p8 出库（2026-11-16）
+
+- **范围**：用户指令「A都做」= A1–A6 全做，逐项独立提交，执行顺序 A1 → A2 → A3 → A5 → A6 → A4（A4 为文档与出库收尾）。全部代码已提交，最新 HEAD `3d74109`，tag `v2-p8`。
+- **A1 `e1d3e9f` 上传空白载荷**：`master/src-tauri/src/commands/files.rs` +39/-2，上传命令在落盘前拒绝空串与纯空白 base64 载荷，避免生成 0 字节脏文件；补对应单测。
+- **A2 `9d83104` Loot 批量操作**：17 文件 / +808 行。新增 `app/src/core/dispatch/loot_ops.rs`（178）、`core/src/database/loot_ops.rs`（255）、`master/src-tauri/src/commands/loot_ops.rs`（189）、`master/src/lib/lootActions.ts`（97）、`master/src/pages/loot/LootBulkBar.tsx`（50）、`LootDeleteDialog.tsx`（95）、`lootCsv.ts`（76）+ `lootCsv.test.ts`；`master/src/pages/Loot.tsx` 扩到 342 行。跨页选择、批量删除（二次确认）、批量另存、CSV 导出四条链路，全部只走 Tauri command。
+- **A3 `5ebd884` 作业中心页**：9 文件 / +808 行。`master/src-tauri/src/commands/jobs.rs`（156）、`master/src/lib/jobsApi.ts`（168）+ `jobsApi.test.ts`（128）、`master/src/pages/Jobs.tsx`（281）；侧栏新增「作业中心」入口，队列查询走 `job.list` 会话命令，支持 agent / 状态筛选与分页。
+- **A5 `98ff9ae` 系统信息页**：14 文件 / +411 行。`app/src/core/dispatch/misc.rs` 增 `paths` 分发、`master/src-tauri/src/commands/server.rs` 增 `server_paths`、`master/src/lib/systemInfoApi.ts`（67）+ 测试（79）、`master/src/pages/SystemInfo.tsx`（123）；`core/src/logging/file_writer.rs` 对外暴露日志目录。页面只读展示版本、profile 路径、数据库路径、日志目录与数据库占用，无写操作。
+- **A6 `3d74109` Specter 会话失效自动重注册**：新增 `agent/specter/src/agent/session_recovery.rs`（127 非空行，`SESSION_FAILURE_STREAK_LIMIT=3` / `RECOVERY_BACKOFF_START_MS=400` / `RECOVERY_BACKOFF_MAX_MS=8_000`；`reset_session_state()` 清 `ecdh_session`、`ctr_offset=0`、`callback_seq=1`；`register_with_retry()` 无限重试、每轮查 kill date、按 `listener_pub_key` 分流 ECDH / `DEMON_INIT`、成功后补 AMSI/ETW、失败指数退避封顶 8 s）；新增 `edge/src/listeners/http/ecdh_dispatch/tests_stale_session.rs`（98 非空行，3 单测：短包 `HandledReject` / 长包 `HandledReject` / Archon 信封 `NotEcdh`）；改 `classify.rs`（193 行，新增 `stale_session_candidate`）、`agent/specter/src/agent/{mod.rs,legacy_loop.rs,ecdh_loop.rs}`（删 legacy 5 次上限退出路径，两条循环统一 `failure_streak` 计数）。
+- **A6 根因链（五条）**：
+  1. Specter ECDH 无重注册：`ecdh_checkin_and_get_job()` 失败只 `warn + continue`，`ecdh_session` 永不清空；master 重启后 `ts_ecdh_sessions` 重建，旧 `connection_id` 查不到。
+  2. 服务端 `classify.rs`：`lookup_session` 返 `Ok(None)` 只打 debug 继续走注册分支；`ArchonEnvelope::from_bytes` 失败且 `open_registration_packet` 失败时返回 `NotEcdh`。
+  3. `NotEcdh` 落到 `handler.rs:88/100/103` 三分支，把 16 B `connection_id` + AES-GCM 密文当 Demon 包解析，报 `expected <大数> bytes, got 0`。
+  4. legacy 路径同洞：`checkin()` / `get_job()` 失败只 continue，`INIT_HANDSHAKE_MAX_ATTEMPTS=5` 耗尽后 `run()` 直接 `return Err` 退出进程。
+  5. Phantom 同类问题未修：`agent/phantom/.../run_loop.rs::init_handshake_with_retry` 仍是有限重试，需后续单开一轮。
+- **遗留**：Phantom 会话恢复（同上第 5 条）未纳入本轮；`teamserver/` 目录仍保留归档（已不在 workspace `members`，不参与构建与测试）。
+- **A4 文档与出库**：`README.md` 迁移期说明改为「已移出 Cargo workspace、仅归档参考」，前端构建补 node 直调备选（`node node_modules/typescript/bin/tsc` + `node node_modules/vite/bin/vite.js build`）；`docs/setup.md` 同步构建口径并把「teamserver profile」改为「profile」；清退仓库脏文件 `$null`、`patch_p12.py`、`backup/`（含 4 个 `.bak` 与若干 `patch_*.py`），`git status` 干净；打 tag `v2-p8`。
+- **质量门（A6 实测）**：`cargo fmt` OK；裸 `cargo check` OK（3.55 s）；`cargo clippy -p specter -p smartlink-edge` 无新增告警；`cargo test -p specter --lib -- --test-threads=1` **696 passed / 0 failed / 2 ignored**；`cargo test -p smartlink-edge --lib -- --test-threads=1` **167 passed / 0 failed**；`pwsh -File agent\specter\build-msvc-static.ps1` OK，`specter.exe` **4,917,248 B**。
+- **E2E（本轮复跑）**：`python automatic-test\test.py --scenario 30 31 32 33` → 单测 **476 OK**（34.6 s），场景 **4 passed / 0 failed**：30 单 exe 启动 0.7 s；31 Specter 回连 3.6 s（`listener 19200 ESTABLISHED=1`、`ts_agents=1`、rss 47–49 MB）；32 Phantom 回连 4.3 s（`ts_agents=2`，收尾 `killed PID 23564 on 10.10.10.61`）；33 netem `delay 200ms loss 3%` 7.9 s，建连中位 18 → 219 ms，收尾 qdisc 恢复 `fq_codel`。证据目录 `automatic-test\test-results\2026-11-16\run_095635_025e7def\`（`run_summary.json` 636 B、`app-stdout.log` 3,867 B、`specter-stdout.log` 1,352 B）。
+- **测试计划**：汇总维持 **117 条 / 109 PASS / 0 SKIP / 5 N/A / 3 BLOCKED / 0 FAIL**；本轮只复跑 E2E，不新增条目。

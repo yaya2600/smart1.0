@@ -22,13 +22,15 @@ sudo ./install.sh --agents
 git clone <repo> && cd smart1.0
 cargo build
 cd master && pnpm install && pnpm build
+# 没有 pnpm 的环境（产物一致，node 直调本地依赖）：
+# cd master && node node_modules/typescript/bin/tsc && node node_modules/vite/bin/vite.js build
 ```
 
 首次构建约 5–10 分钟（400+ 依赖）；`target/` 会涨到数 GB，磁盘紧张时 `cargo clean`。
 
 ## 3. 配置
 
-- teamserver profile 在 `profiles/*.yaotl`，TLS 证书用户自备，放在 profile 指定路径。
+- profile 在 `profiles/*.yaotl`（v2 单进程，不再有独立 teamserver 进程），TLS 证书用户自备，放在 profile 指定路径。
 - 运行目录：`data/`（SQLite / 下载缓存）、`logs/`（滚动日志），首次启动自动创建。
 - 不提供默认账号：v2 没有登录，也没有 operator 概念。
 
