@@ -86,12 +86,22 @@ async fn listener_summary(
 }
 
 /// CLI 短格式名映射到 Havoc 构建器长名。
+///
+/// 五种档位：`exe` / `dll` 是常规 PE；`bin` 是带 PE 加载头的 shellcode；
+/// `staged` 是先落地再拉取后续 shellcode 的 stager 可执行文件；
+/// `raw` 是裸 shellcode（x64 才有 DllLdr 前置块）。长名写错会被 core 拒绝。
 fn cli_format_to_havoc(format: &str) -> Result<&'static str, String> {
     match format {
         "exe" => Ok("Windows Exe"),
         "dll" => Ok("Windows Dll"),
         "bin" => Ok("Windows Shellcode"),
-        other => Err(format!("unsupported format '{other}': expected exe, dll, or bin")),
+        // 兼容完整写法，UI 只发短名，命令行/脚本可直接用完整写法
+        "staged" | "staged-shellcode" => Ok("Windows Shellcode Staged"),
+        // 裸 shellcode 没有自带入口，需外部加载器注入
+        "raw" | "raw-shellcode" => Ok("Windows Raw Shellcode"),
+        other => {
+            Err(format!("unsupported format '{other}': expected exe, dll, bin, staged, or raw"))
+        }
     }
 }
 
@@ -509,12 +519,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// 三种 CLI 短名严格映射到 Havoc 构建器的长名。
+    /// 五种 CLI 短名（含完整写法别名）严格映射到 Havoc 构建器的长名。
     #[test]
     fn cli_format_to_havoc_maps_known_short_names() {
         assert_eq!(cli_format_to_havoc("exe").unwrap(), "Windows Exe");
         assert_eq!(cli_format_to_havoc("dll").unwrap(), "Windows Dll");
         assert_eq!(cli_format_to_havoc("bin").unwrap(), "Windows Shellcode");
+        // stager 与裸 shellcode 的短名 / 完整名都必须落到 core 认识的长名
+        assert_eq!(cli_format_to_havoc("staged").unwrap(), "Windows Shellcode Staged");
+        assert_eq!(cli_format_to_havoc("staged-shellcode").unwrap(), "Windows Shellcode Staged");
+        assert_eq!(cli_format_to_havoc("raw").unwrap(), "Windows Raw Shellcode");
+        assert_eq!(cli_format_to_havoc("raw-shellcode").unwrap(), "Windows Raw Shellcode");
     }
 
     /// 大小写变体、带空白与未知后缀都算参数错误，并在消息里回显原值。
@@ -523,7 +538,7 @@ mod tests {
         for raw in ["EXE", "exe ", "sh", "elf"] {
             let error = cli_format_to_havoc(raw).unwrap_err();
             assert!(error.contains(raw), "错误消息应回显原值 {raw:?}: {error}");
-            assert!(error.contains("expected exe, dll, or bin"), "{error}");
+            assert!(error.contains("expected exe, dll, bin, staged, or raw"), "{error}");
         }
     }
 

@@ -1417,6 +1417,9 @@ svg { display: block; }
 .field select:disabled { color: var(--text-3); background: var(--surface-3); }
 .proto-group.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .proto-group.is-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* 五档格式按钮（exe / dll / bin / staged / raw）：三列两行，
+   弹窗里格式区仅约 200px 宽，五列会把 STAGED 这类长标签挤爆。 */
+.proto-group.is-five { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .proto-btn:disabled { cursor: default; opacity: .5; }
 .field-row.payload-choice-row { grid-template-columns: 1fr 1fr; }
 /* 等分两列：同一排两个字段各占一半（如「休眠秒数 / AMSI-ETW」）。

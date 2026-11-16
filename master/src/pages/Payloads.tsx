@@ -43,6 +43,9 @@ import { Pager } from "../components/Pager";
 /** 格式筛选：all=全部，其余按产物格式过滤。 */
 type FormatFilter = "all" | PayloadFormat;
 
+/** 可筛选的产物格式；必须与 FORMAT_TABS 的非 all 项保持一致。 */
+const FORMAT_KEYS: PayloadFormat[] = ["exe", "dll", "bin", "elf", "staged", "raw"];
+
 /** 页签定义：顺序即界面按钮顺序。 */
 const FORMAT_TABS: { key: FormatFilter; label: string }[] = [
   { key: "all", label: "全部载荷" },
@@ -50,7 +53,24 @@ const FORMAT_TABS: { key: FormatFilter; label: string }[] = [
   { key: "dll", label: "DLL" },
   { key: "bin", label: "BIN" },
   { key: "elf", label: "ELF" },
+  { key: "staged", label: "STAGED" },
+  { key: "raw", label: "RAW" },
 ];
+
+/**
+ * 下载兜底文件名使用的扩展名。
+ *
+ * stager 产物是可执行文件（.exe），裸 shellcode 是二进制块（.bin）；
+ * 服务端返回的真实文件名优先，这里只在缺名时兜底。
+ */
+const FORMAT_EXTENSION: Record<PayloadFormat, string> = {
+  exe: "exe",
+  dll: "dll",
+  bin: "bin",
+  elf: "elf",
+  staged: "exe",
+  raw: "bin",
+};
 
 /** 表头列定义：顺序必须与 PayloadRow 的 <td> 顺序严格一致。 */
 const HEADER_COLUMNS: { className: string; label: string }[] = [
@@ -117,13 +137,15 @@ export function Payloads() {
   // 每秒刷新一次的时钟，仅用于任务卡片的等待时长
   const [clock, setClock] = useState(() => Date.now());
 
-  // 页签计数：按格式分类
-  const counts = useMemo(() => {
-    const exe = payloads.filter((item) => item.format === "exe").length;
-    const dll = payloads.filter((item) => item.format === "dll").length;
-    const bin = payloads.filter((item) => item.format === "bin").length;
-    const elf = payloads.filter((item) => item.format === "elf").length;
-    return { all: payloads.length, exe, dll, bin, elf };
+  // 页签计数：先按格式铺零，再归并实际数据；未知/历史长名不计入任何页签
+  const counts = useMemo<Record<FormatFilter, number>>(() => {
+    const result = { all: payloads.length } as Record<FormatFilter, number>;
+    for (const key of FORMAT_KEYS) result[key] = 0;
+    for (const item of payloads) {
+      const key = FORMAT_KEYS.find((candidate) => candidate === item.format);
+      if (key !== undefined) result[key] += 1;
+    }
+    return result;
   }, [payloads]);
 
   // 可见载荷：按格式筛选后的结果
@@ -321,7 +343,7 @@ export function Payloads() {
     if (!job || !payloadId) return;
     await handleDownload({
       id: payloadId,
-      name: `${job.agent}.${job.arch}.${job.format}`,
+      name: `${job.agent}.${job.arch}.${FORMAT_EXTENSION[job.format]}`,
     });
   };
 

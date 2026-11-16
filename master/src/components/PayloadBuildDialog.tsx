@@ -17,8 +17,12 @@ import type {
 /** 架构档位；顺序即按钮顺序。 */
 const ARCH_OPTIONS: PayloadArch[] = ["x64", "x86"];
 
-/** 输出格式档位；顺序即按钮顺序。 */
-const FORMAT_OPTIONS: PayloadFormat[] = ["exe", "dll", "bin"];
+/**
+ * 输出格式档位；顺序即按钮顺序。
+ *
+ * 后两档只对 Demon / Archon 开放：`staged` 是 stager，`raw` 是裸 shellcode。
+ */
+const FORMAT_OPTIONS: PayloadFormat[] = ["exe", "dll", "bin", "staged", "raw"];
 
 /** AMSI/ETW 下拉项；空值表示沿用 profile 默认。 */
 const AMSI_OPTIONS: { value: "" | "hwbp" | "patch" | "none"; label: string }[] = [
@@ -93,6 +97,12 @@ export function PayloadBuildDialog({
     setArch("x64");
     setFormat("exe");
   }, [isRustAgent]);
+
+  // x86 没有 DllLdr 前置块，core 会直接拒绝 raw；切换架构时自动退回 exe，
+  // 避免用户提交一个必然失败的任务（core 仍是最终判定的权威）。
+  useEffect(() => {
+    if (arch === "x86" && format === "raw") setFormat("exe");
+  }, [arch, format]);
 
   // Esc 关闭；提交中不响应，避免请求悬空
   useEffect(() => {
@@ -251,10 +261,25 @@ export function PayloadBuildDialog({
             </div>
             <div className="field">
               <span className="field-label">输出格式</span>
-              <div className="proto-group is-three" role="group" aria-label="输出格式">
+              <div className="proto-group is-five" role="group" aria-label="输出格式">
                 {FORMAT_OPTIONS.map((value) => {
                   const active = value === format;
-                  const disabled = isRustAgent && value !== "exe";
+                  // Rust agent 只产出 exe；非 Rust agent 在 x86 下不能选裸 shellcode
+                  const disabled =
+                    isRustAgent && value !== "exe"
+                      ? true
+                      : value === "raw" && arch === "x86";
+                  // 禁用原因写进 title，鼠标悬停能看到为什么点不动
+                  const title =
+                    isRustAgent && value !== "exe"
+                      ? "Rust agent 只产出 64 位 exe"
+                      : value === "raw" && arch === "x86"
+                        ? "Raw Shellcode 仅支持 x64"
+                        : value === "staged"
+                          ? "分阶段载荷：先落地 stager，再从监听器拉取后续 shellcode"
+                          : value === "raw"
+                            ? "裸 shellcode：需外部加载器注入，仅 x64"
+                            : undefined;
                   return (
                     <button
                       key={value}
@@ -262,6 +287,7 @@ export function PayloadBuildDialog({
                       className={active ? "proto-btn is-active" : "proto-btn"}
                       aria-pressed={active}
                       disabled={disabled}
+                      title={title}
                       onClick={() => setFormat(value)}
                     >
                       {value.toUpperCase()}
@@ -318,7 +344,7 @@ export function PayloadBuildDialog({
             {phantomBuildable
               ? isRustAgent
                 ? "Phantom / Specter 是 Rust agent，只产出 64 位 exe，架构与格式已锁定。"
-                : "Demon / Archon 由 C/ASM 交叉编译，支持 x64 / x86 与 exe / dll / bin。"
+                : "Demon / Archon 由 C/ASM 交叉编译，支持 x64 / x86 与 exe / dll / bin / staged / raw；raw 仅 x64。"
               : "当前 teamserver 不是 Linux 主机，Phantom 需要在 Linux 构建机（如 10.10.10.7）生成后导入。"}
           </p>
 
