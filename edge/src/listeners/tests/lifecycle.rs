@@ -943,3 +943,96 @@ async fn listener_manager_with_max_pivot_chain_depth_stores_depth() {
         "builder must override the pivot chain depth"
     );
 }
+
+// ── P20：停止监听器必须断开已建立连接并释放端口 ──────────────────────────
+
+/// 回归用例：`stop` 必须通过 `axum_server::Handle::shutdown()` 关停传输面。
+///
+/// `JoinHandle::abort()` 只能取消外层 accept 循环，axum-server 为每条连接单独
+/// spawn 的任务不会被取消，旧实现会留下仍持有 socket 的孤儿连接（端口一直
+/// ESTABLISHED）。本用例建立一条真实连接后停止监听器，断言：
+/// 1. 控制句柄与运行时句柄都从管理表清空；
+/// 2. 已建立连接被服务端关闭（读返回 0 或错误）；
+/// 3. 端口已释放（再次 connect 失败）；
+/// 4. 归属该监听器的会话被标记为离线。
+#[tokio::test]
+async fn stop_listener_closes_live_connections_and_marks_agents_offline()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::AsyncReadExt;
+
+    let database = Database::connect_in_memory().await?;
+    let registry = AgentRegistry::new(database.clone());
+    let events = EventBus::default();
+    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
+        .with_demon_allow_legacy_ctr(true);
+
+    // 绑定一个归属该监听器的会话，用于验证停止后会被立即摘除。
+    let agent_id: u32 = 0x0BAD_F00D;
+    registry
+        .insert_with_listener(
+            sample_agent_info(agent_id, test_key(0x51), test_iv(0x61)),
+            "leak-check",
+        )
+        .await?;
+
+    let port = create_and_start_http(&manager, "leak-check").await?;
+
+    // 等待 accept 循环就绪：启动返回与真正可连接之间有一个很窄的窗口。
+    let mut live_stream = None;
+    for _ in 0..50 {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(stream) => {
+                live_stream = Some(stream);
+                break;
+            }
+            Err(_) => sleep(Duration::from_millis(20)).await,
+        }
+    }
+    let mut live_stream = live_stream.expect("listener must accept a TCP connection");
+
+    // 等 axum-server 把这条连接计入控制句柄，证明连接任务已经 spawn 出来。
+    let mut observed_connection = false;
+    for _ in 0..50 {
+        let count = match manager.server_handles.read().await.get("leak-check") {
+            Some(handle) => handle.connection_count(),
+            None => 0,
+        };
+        if count > 0 {
+            observed_connection = true;
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(observed_connection, "server handle must observe the live connection before stop");
+
+    manager.stop("leak-check").await?;
+
+    assert!(
+        !manager.server_handles.read().await.contains_key("leak-check"),
+        "server handle must be removed after stop",
+    );
+    assert!(
+        !manager.active_handles.read().await.contains_key("leak-check"),
+        "runtime handle must be removed after stop",
+    );
+
+    // 服务端关闭连接后，读取要么得到 EOF(0)，要么得到 reset 错误。
+    let mut scratch = [0u8; 1];
+    let closed =
+        match tokio::time::timeout(Duration::from_secs(2), live_stream.read(&mut scratch)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => true,
+            Ok(Ok(_)) => false,
+            Err(_) => false,
+        };
+    assert!(closed, "established connection must be closed after listener stop");
+
+    // 端口必须已释放；监听 socket 还在时这里会连接成功。
+    let reconnect = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+    assert!(reconnect.is_err(), "listener port must be released after stop");
+
+    let agent = registry.get(agent_id).await.expect("agent must remain registered");
+    assert!(!agent.active, "agents bound to the stopped listener must be marked offline");
+
+    Ok(())
+}

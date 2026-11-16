@@ -110,6 +110,13 @@ pub struct ListenerManager {
     pub(super) downloads: DownloadTracker,
     pub(super) shutdown: ShutdownController,
     pub(super) active_handles: Arc<RwLock<BTreeMap<String, JoinHandle<()>>>>,
+    /// 运行中监听器的 axum-server 控制句柄，按监听器名索引。
+    ///
+    /// axum-server 为每条已接受的连接单独 `tokio::spawn` 一个任务；只 abort 外层
+    /// accept 任务时这些连接任务会变成孤儿并继续持有 socket。停止监听器必须先调用
+    /// `Handle::shutdown()`，由句柄通知内部任务释放连接，端口才会真正断开。
+    pub(super) server_handles:
+        Arc<RwLock<HashMap<String, axum_server::Handle<std::net::SocketAddr>>>>,
     pub(super) operations: Arc<Mutex<()>>,
     /// Live `RustlsConfig` handles for running HTTPS listeners, keyed by listener name.
     ///
@@ -203,6 +210,7 @@ impl ListenerManager {
             downloads,
             shutdown: ShutdownController::new(),
             active_handles: Arc::new(RwLock::new(BTreeMap::new())),
+            server_handles: Arc::new(RwLock::new(HashMap::new())),
             operations: Arc::new(Mutex::new(())),
             tls_configs: Arc::new(RwLock::new(HashMap::new())),
             watcher_handles: Arc::new(RwLock::new(HashMap::new())),
@@ -568,15 +576,7 @@ impl ListenerManager {
         name: &str,
     ) -> Result<(), ListenerManagerError> {
         if let Some(handle) = self.active_handles.write().await.remove(name) {
-            handle.abort();
-            if let Err(error) = handle.await {
-                if error.is_panic() {
-                    tracing::warn!(
-                        listener = name,
-                        "listener task panicked during profile cleanup: {error}"
-                    );
-                }
-            }
+            self.shutdown_runtime(name, handle).await;
         }
 
         self.repository().delete(name).await?;

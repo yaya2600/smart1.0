@@ -180,6 +180,18 @@ impl HttpListenerState {
 
 // ── Spawn / TLS ───────────────────────────────────────────────────────────────
 
+/// 一条已绑定端口的 HTTP/HTTPS 监听器产物。
+///
+/// `server_handle` 是 axum-server 的控制句柄：axum-server 为每条连接单独 `tokio::spawn`
+/// 一个任务，外部 `JoinHandle::abort()` 只能杀掉 accept 循环，杀不掉这些连接任务，
+/// 因此停止监听器时必须先通过该句柄通知内部所有任务退出，socket 才会真正关闭。
+pub(super) struct HttpListenerRuntime {
+    /// 传给 `axum_server::Server::handle` 的控制句柄，键空间是 `std::net::SocketAddr`。
+    pub(super) server_handle: axum_server::Handle<std::net::SocketAddr>,
+    /// 真正执行 accept 循环的 future，由 manager 包进 Tokio 任务。
+    pub(super) runtime: ListenerRuntimeFuture,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn spawn_http_listener_runtime(
     config: &HttpListenerConfig,
@@ -194,7 +206,7 @@ pub(super) async fn spawn_http_listener_runtime(
     allow_legacy_ctr: bool,
     tls_configs: Arc<RwLock<HashMap<String, RustlsConfig>>>,
     watcher_handles: Arc<RwLock<HashMap<String, JoinHandle<()>>>>,
-) -> Result<ListenerRuntimeFuture, ListenerManagerError> {
+) -> Result<HttpListenerRuntime, ListenerManagerError> {
     // For non-legacy listeners, load (or generate) the ECDH keypair so Phantom/Specter
     // agents can use the new-protocol encrypted transport.
     let listener_keypair = if !config.legacy_mode {
@@ -240,6 +252,8 @@ pub(super) async fn spawn_http_listener_runtime(
         name: config.name.clone(),
         message: format!("failed to convert bound socket {address} into std listener: {error}"),
     })?;
+    // 控制句柄在分支之前创建，两个分支都要把它挂到 server 上并交回 manager。
+    let server_handle: axum_server::Handle<std::net::SocketAddr> = axum_server::Handle::new();
     let router = Router::new().fallback(any(http_listener_handler)).with_state(state.clone());
 
     if config.secure {
@@ -260,35 +274,41 @@ pub(super) async fn spawn_http_listener_runtime(
             watcher_handles.write().await.insert(config.name.clone(), handle);
         }
 
-        let server = axum_server::from_tcp_rustls(std_listener, tls_config).map_err(|error| {
-            ListenerManagerError::StartFailed {
+        let server = axum_server::from_tcp_rustls(std_listener, tls_config)
+            .map_err(|error| ListenerManagerError::StartFailed {
                 name: config.name.clone(),
                 message: format!("failed to start HTTPS listener on {address}: {error}"),
-            }
-        })?;
+            })?
+            .handle(server_handle.clone());
 
         let listener_name = state.config.name.clone();
-        Ok(Box::pin(async move {
-            server
-                .serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                .await
-                .map_err(|error| format!("https listener `{listener_name}` exited: {error}"))
-        }))
+        Ok(HttpListenerRuntime {
+            server_handle,
+            runtime: Box::pin(async move {
+                server
+                    .serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                    .await
+                    .map_err(|error| format!("https listener `{listener_name}` exited: {error}"))
+            }),
+        })
     } else {
-        let server = axum_server::from_tcp(std_listener).map_err(|error| {
-            ListenerManagerError::StartFailed {
+        let server = axum_server::from_tcp(std_listener)
+            .map_err(|error| ListenerManagerError::StartFailed {
                 name: config.name.clone(),
                 message: format!("failed to start HTTP listener on {address}: {error}"),
-            }
-        })?;
+            })?
+            .handle(server_handle.clone());
 
         let listener_name = state.config.name.clone();
-        Ok(Box::pin(async move {
-            server
-                .serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                .await
-                .map_err(|error| format!("http listener `{listener_name}` exited: {error}"))
-        }))
+        Ok(HttpListenerRuntime {
+            server_handle,
+            runtime: Box::pin(async move {
+                server
+                    .serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                    .await
+                    .map_err(|error| format!("http listener `{listener_name}` exited: {error}"))
+            }),
+        })
     }
 }
 
