@@ -487,16 +487,54 @@ pub(super) async fn kill(
     }
 }
 
-/// 会话命令入口：agent 输出、封包环、已废除的分组命令。
+/// `agent.exec` 的命令行参数名。
+const EXEC_COMMAND_PARAM: &str = "command";
+
+/// `agent.exec` 的命令 ID 参数名；缺省时由 [`exec`] 回落到 `CommandProc/create`。
+const EXEC_COMMAND_ID_PARAM: &str = "command_id";
+
+/// `agent.exec` 的同步等待开关参数名；缺省 false，只入队不等待。
+const EXEC_WAIT_PARAM: &str = "wait";
+
+/// `agent.exec` 的等待超时参数名，单位秒；缺省 0 由 [`exec`] 回落默认值。
+const EXEC_TIMEOUT_PARAM: &str = "timeout_secs";
+
+/// `agent.task_status` 的任务号参数名。
+const TASK_ID_PARAM: &str = "task_id";
+
+/// `agent.kill` 的终止模式参数名。
+const KILL_MODE_PARAM: &str = "mode";
+
+/// `agent.kill` 的布尔快捷参数名；仅在 `mode` 缺省或空串时生效。
+const KILL_FORCE_PARAM: &str = "force";
+
+/// 终止模式字符串：只下发终止命令，等 agent 自己退出。
+const KILL_MODE_GRACEFUL: &str = "graceful";
+
+/// 终止模式字符串：下发终止命令后立即删除服务端记录。
+const KILL_MODE_FORCE: &str = "force";
+
+/// 终止模式字符串：不下发命令，只删服务端记录。
+const KILL_MODE_DEREGISTER: &str = "deregister";
+
+/// 会话命令入口：agent 执行、详情、任务状态、列表、注销、输出、封包环，
+/// 以及已废除的分组命令。
 ///
 /// `dispatch/mod.rs` 的 `session()` 按业务域串行调用各模块的 `handle()`；
 /// 返回 `None` 表示命令不属于本域，交回上一层继续匹配。
+/// 这里的命令名与 `core/src/ai/tools/api.rs` 的 `ALLOWED_COMMANDS` 一一对应：
+/// 白名单承诺可调的命令必须在分发层有实现，否则模型会反复重试到预算耗尽。
 pub(super) async fn handle(
     core: &Core,
     command: &str,
     params: &Value,
 ) -> Option<Result<Value, ToolError>> {
     let out = match command {
+        "agent.list" => list(core).await,
+        "agent.show" => show_by_param(core, params).await,
+        "agent.exec" => exec_by_param(core, params).await,
+        "agent.task_status" => task_status_by_param(core, params).await,
+        "agent.kill" => kill_by_param(core, params).await,
         "agent.task" => task(core, params).await,
         "agent.output" => output(core, params).await,
         "agent.packet_ring" => packet_ring(core, params).await,
@@ -506,6 +544,90 @@ pub(super) async fn handle(
         _ => return None,
     };
     Some(out)
+}
+
+/// `agent.show` 的参数包装：把 `id` 归一成 8 位十六进制后交给 [`show`]。
+async fn show_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    show(core, &demon_id_hex(param_agent_id(params)?)).await
+}
+
+/// `agent.exec` 的参数包装。
+///
+/// 参数形状：`{id, command, command_id?, wait?, timeout_secs?}`。
+/// `wait` 缺省 false（只入队）；`timeout_secs` 缺省 0，由 [`exec`] 回落
+/// 到默认 30 秒并按 [1, 300] 秒夹紧。
+async fn exec_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let agent_hex = demon_id_hex(param_agent_id(params)?);
+    let command = param_required_str(params, EXEC_COMMAND_PARAM)?;
+    let command_id = param_opt_str(params, EXEC_COMMAND_ID_PARAM);
+    let wait = param_opt_bool(params, EXEC_WAIT_PARAM).unwrap_or(false);
+    let timeout_secs = param_opt_u64(params, EXEC_TIMEOUT_PARAM).unwrap_or(0);
+    exec(core, &agent_hex, command, command_id, wait, timeout_secs).await
+}
+
+/// `agent.task_status` 的参数包装：`{id, task_id}`。
+async fn task_status_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let agent_hex = demon_id_hex(param_agent_id(params)?);
+    let task_id = param_required_str(params, TASK_ID_PARAM)?;
+    task_status(core, &agent_hex, task_id).await
+}
+
+/// `agent.kill` 的参数包装：`{id, mode?, force?}`。
+async fn kill_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let agent_hex = demon_id_hex(param_agent_id(params)?);
+    let mode = parse_kill_mode(
+        param_opt_str(params, KILL_MODE_PARAM),
+        param_opt_bool(params, KILL_FORCE_PARAM),
+    )?;
+    kill(core, &agent_hex, mode).await
+}
+
+/// 解析终止模式，语义与 Tauri 薄壳 `parse_kill_mode` 保持一致。
+///
+/// 显式 `mode` 优先且大小写不敏感；空串 / 缺省时看 `force`；两者都没有
+/// 按 graceful 处理。未知取值直接报参数错误，避免静默降级成更危险的动作。
+fn parse_kill_mode(mode: Option<&str>, force: Option<bool>) -> Result<AgentKillMode, ToolError> {
+    let Some(mode) = mode.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(if force.unwrap_or(false) {
+            AgentKillMode::Force
+        } else {
+            AgentKillMode::Graceful
+        });
+    };
+    match mode.to_ascii_lowercase().as_str() {
+        KILL_MODE_GRACEFUL => Ok(AgentKillMode::Graceful),
+        KILL_MODE_FORCE => Ok(AgentKillMode::Force),
+        KILL_MODE_DEREGISTER => Ok(AgentKillMode::Deregister),
+        _ => Err(ToolError::invalid(format!(
+            "agent.kill 不认识的 mode：{mode}（可用 graceful / force / deregister）"
+        ))),
+    }
+}
+
+/// 读取必填字符串参数；缺省或类型不符时给出带参数名的错误。
+fn param_required_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid(format!("缺少字符串参数 `{key}`")))
+}
+
+/// 读取可选字符串参数；缺省或类型不符时视为未提供。
+fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params.get(key).and_then(Value::as_str)
+}
+
+/// 读取可选布尔参数（JSON 布尔与 `"true"` / `"false"` 字符串都接受）。
+fn param_opt_bool(params: &Value, key: &str) -> Option<bool> {
+    let value = params.get(key)?;
+    if let Some(flag) = value.as_bool() {
+        return Some(flag);
+    }
+    value.as_str().and_then(|text| match text.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    })
 }
 
 /// `agent.task` 的参数包装键。
@@ -740,7 +862,7 @@ fn removed_groups(command: &str, params: &Value) -> Result<Value, ToolError> {
 mod tests {
     use serde_json::json;
 
-    use super::parse_task_info;
+    use super::{parse_kill_mode, parse_task_info};
 
     /// 平铺任务体：空 `TaskID` 补号，三段式字段原样保留。
     #[test]
@@ -796,5 +918,36 @@ mod tests {
 
         assert_eq!(info.command_id, "2510");
         assert_eq!(info.demon_id, "2A");
+    }
+
+    /// `agent.kill` 的 mode 解析：显式值优先，空串 / 缺省回落 `force` 开关。
+    ///
+    /// 与 Tauri 薄壳 `master/src-tauri/src/commands/agents.rs` 的旧实现保持
+    /// 同语义，避免同一条命令在两个入口得到不同的终止强度。
+    #[test]
+    fn kill_mode_prefers_explicit_value() {
+        let cases = [
+            (Some("graceful"), Some(true), "graceful", "显式值优先于 force"),
+            (Some("FORCE"), None, "force", "大小写不敏感"),
+            (Some(" Deregister "), None, "deregister", "两侧空白被去掉"),
+            (None, Some(true), "force", "缺省 mode 看 force"),
+            (Some(""), Some(true), "force", "空串等价于缺省"),
+            (None, None, "graceful", "两者都没有按 graceful"),
+            (None, Some(false), "graceful", "force=false 不升级"),
+        ];
+
+        for (mode, force, expected, label) in cases {
+            let resolved = parse_kill_mode(mode, force)
+                .unwrap_or_else(|error| panic!("{label}：意外报错 {error:?}"));
+            assert_eq!(resolved.as_str(), expected, "{label}");
+        }
+    }
+
+    /// 不认识的 mode 必须当场报参数错误，不能静默降级成更危险的动作。
+    #[test]
+    fn kill_mode_rejects_unknown_value() {
+        let error = parse_kill_mode(Some("nuke"), None).expect_err("未知 mode 必须报错");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("nuke"), "错误说明必须带原值：{}", error.message);
     }
 }

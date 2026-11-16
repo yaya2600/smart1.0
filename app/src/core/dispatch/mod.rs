@@ -349,4 +349,54 @@ mod tests {
         assert_eq!(error.code, "NOT_IMPLEMENTED");
         assert!(error.message.contains(command), "错误说明必须带命令名：{}", error.message);
     }
+
+    /// `agent.list` 是白名单命令，必须落到 agents 域。
+    ///
+    /// 修这个用例之前它回 `NOT_IMPLEMENTED`，模型会反复重试直到
+    /// 累计预算打满，也就是旧 run 报 `budget_exhausted` 的真实原因。
+    #[tokio::test]
+    async fn session_agent_list_reaches_agents_domain() {
+        let core = Core::new_for_test().await;
+        let value = session(&core, "agent.list", &json!({}))
+            .await
+            .expect("agent.list 必须成功而不是 NOT_IMPLEMENTED");
+
+        assert!(value.is_array(), "agent.list 必须返回裸数组，实际：{value}");
+        assert_eq!(value.as_array().map(Vec::len), Some(0), "空运行时没有在线 agent");
+    }
+
+    /// `agent.show` 对不存在的 agent 报 `NOT_FOUND`，说明真的进了业务层。
+    #[tokio::test]
+    async fn session_agent_show_reports_not_found() {
+        let core = Core::new_for_test().await;
+        let error = session(&core, "agent.show", &json!({ "id": "00000001" }))
+            .await
+            .expect_err("不存在的 agent 必须报错");
+
+        assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    /// `agent.exec` 缺 `command` 时报参数错误，而不是未实现。
+    #[tokio::test]
+    async fn session_agent_exec_requires_command() {
+        let core = Core::new_for_test().await;
+        let error = session(&core, "agent.exec", &json!({ "id": "00000001" }))
+            .await
+            .expect_err("缺 command 必须报错");
+
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("command"), "错误说明必须点名字段：{}", error.message);
+    }
+
+    /// `agent.download` 缺 `remote_path` 时报参数错误，而不是未实现。
+    #[tokio::test]
+    async fn session_agent_download_requires_remote_path() {
+        let core = Core::new_for_test().await;
+        let error = session(&core, "agent.download", &json!({ "id": "00000001" }))
+            .await
+            .expect_err("缺 remote_path 必须报错");
+
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("remote_path"), "错误说明必须点名字段：{}", error.message);
+    }
 }

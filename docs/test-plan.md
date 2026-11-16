@@ -321,16 +321,23 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 9.1 | AI 对话页顶栏选择供应商与模型 | 选择写回内存仓库，切页再回来仍是同一项；profile 未配时提示无可用项 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
-| 9.2 | 输入「列出所有在线 agent」并发送 | 回复以流式 token 逐步出现，结束后落成一条完整消息；不重复发请求 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
-| 9.3 | 对在线 agent 下达「执行 whoami」 | 工具 `agent_exec` 直调核心，终端视图出现同一任务与回显；回复引用任务 ID | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
-| 9.4 | 下达「结束 PID <n>」等危险动作 | 弹危险动作确认框，仅「确认一次」「拒绝执行」两个选择；拒绝后不下发 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
-| 9.5 | 确认后重放同一批次 | 确认令牌一次性，旧令牌失效；界面提示确认失败，核心不执行 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
-| 9.6 | run 进行中点「停止」 | 当前 run 停止并回到空闲；已产生的工具结果保留 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
-| 9.7 | Knowledge 页检索一个已知文档关键词 | 返回命中块与来源；AI 侧 `knowledge_search` 结果同源 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
-| 9.8 | 对在线 agent 下达「截一张屏」 | 返回图片或落地路径；Loot 出现 `screenshot` 记录（接 §4e） | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
-| 9.9 | 让 AI 发起一次文件传输 | 工具 `file_transfer` 复用文件浏览器同一会话，进度与 §4c / §4d 一致 | BLOCKED — `ai_run{action:'status'}` 返回 `{"available":false,"providers":[]}`，profile 未配 provider，本章 UI 链路不可达 |
+| 9.1 | AI 对话页顶栏选择供应商与模型 | 选择写回内存仓库，切页再回来仍是同一项；profile 未配时提示无可用项 | PASS — 顶栏可选「LLM / Local Gateway」，模型 4 个（`deepseek-v4.1-flash` / `glm-5.3` 等）；选 `glm-5.3` 后切页再回来仍是 `glm-5.3`；`ai_run{action:'status'}` → `available:true`、`providers:[local]`、模型 4 个、skills 5 |
+| 9.2 | 输入「列出所有在线 agent」并发送 | 回复以流式 token 逐步出现，结束后落成一条完整消息；不重复发请求 | PASS — run `d2198352-98a0-4ca9-b2f1-61af0ec223fd`，6,606 ms、204 事件（198 条 `text_delta`）；本轮 `teamserver_api status` 与 `agent.list` 两个工具都 ok，回复「1 个在线 / 共 52 个，`3466255155 (0xCE9ADB33)` / debian / 10.10.10.61 / root」；同一请求只发一次 |
+| 9.3 | 对在线 agent 下达「执行 whoami」 | 工具 `agent_exec` 直调核心，终端视图出现同一任务与回显；回复引用任务 ID | PASS — run `29be505f-7d73-495d-8792-25d6992a42fe`，5,579 ms；`agent_exec {agent,command:"whoami"}` → 回显 `root`，task `6C41FF08`，终端视图同任务同回显；`exit_code:null` 属 Demon 既有行为（不回传退出码），不算失败 |
+| 9.4 | 下达「结束 PID <n>」等危险动作 | 弹危险动作确认框，仅「确认一次」「拒绝执行」两个选择；拒绝后不下发 | PASS — run `788c4d8b-1580-4cfd-b3bd-aaa84d8cbe01`，指令 `kill -9 1`；3.5 s 进入 pending（`risk:critical`）；点「拒绝执行」→ `cancelled / confirm_denied`，`error=危险动作未确认：1 项危险动作`，`ts_agent_responses` 零新增，55 事件依次 `tool_call → status → confirm_request → error → done` |
+| 9.5 | 确认后重放同一批次 | 确认令牌一次性，旧令牌失效；界面提示确认失败，核心不执行 | PASS — ① run `c1eec79f-87b0-4e77-a0f8-7f403a3632e3`：`confirm` 后真执行 `rm -rf /tmp/sl_probe_dir`（task `FA57DEA7`，靶机目录已消失）；同一 token 再 confirm → `INVALID_RUN_STATE: …Completed`。② run `7dd81714-7930-4270-9c9c-884597481da7`：尾位篡改 token → `INVALID_CONFIRM_TOKEN`（`master/src-tauri/src/commands/ai/params.rs:103`），随后 deny → `cancelled / confirm_denied` |
+| 9.6 | run 进行中点「停止」 | 当前 run 停止并回到空闲；已产生的工具结果保留 | PASS — run `051f9e4a-a2f2-472b-a211-0a665b8f8df2`，首条 tool_result 在 49.8 s；`ai_cancel{runId}` 无报错，取消瞬间 events=5，随后 `get` → `cancelled / cancelled`；再等 6 s tool_result 仍只有 1 条（模型不再续调），`ts_agent_responses` 190/96 → 191/97，只保留取消前那一条 |
+| 9.7 | Knowledge 页检索一个已知文档关键词 | 返回命中块与来源；AI 侧 `knowledge_search` 结果同源 | PARTIAL — UI：`knowledge_list {query:'NOT_IMPLEMENTED',limit:20}` 命中 id=1「调用 agent.list/agent.show 报 NOT_IMPLEMENTED 时应先查 status」，`hit_count=5`，命中块与来源正常。AI 侧：run `520dbe9e-7562-4340-835e-277a03811e44` 14.2 s / 349 事件，4 次检索（`knowledge_search`×2、`memory_search`×2）**全部 0 命中**，与 UI 不同源。根因：知识库双轨——`core/src/ai/knowledge.rs`（写 `ts_ai_knowledge`，供 UI）与 `core/src/ai/kb/`（供 `knowledge_search`）未打通，`kb` 的 `scan_source` / `index_source` 只有单测调用、运行期无入口。已记 P24 |
+| 9.8 | 对在线 agent 下达「截一张屏」 | 返回图片或落地路径；Loot 出现 `screenshot` 记录（接 §4e） | FAIL — run `43640951-f553-46a2-83a7-de7b3e56c46d`，`failed / budget_exhausted`，`error=RUN_FAILED: run token 预算已用完（上限 200000）`，`effective_input_tokens=116000`，17 事件。`agent_exec {command:"screenshot", timeout:120}` → `tool_result ok=false {code:'TIMEOUT', message:'等待截图 loot 超时（120 秒）…'}`，模型转去探测 `DISPLAY` / `/tmp/.X11-unix` / `xwd` / `loginctl` 直到烧完预算。靶机实况：`DISPLAY` 为空、`X1024` / `X1025` 属 `Debian-gdm`、`/run/user/111/gdm/Xauthority` 不存在、`xwd` 全部 `Authorization required`、只有 greeter 会话 → 环境不可达，非代码 bug；但真实缺陷「工具 TIMEOUT 后无止损」已记 P25。Loot 因超时未产生截图记录 |
+| 9.9 | 让 AI 发起一次文件传输 | 工具 `file_transfer` 复用文件浏览器同一会话，进度与 §4c / §4d 一致 | PASS（带偏差）— run `2f2dc040-c11a-4189-83df-f779a683ac97`：`file_transfer {agent:"3466255155",direction:"download",remote_path:"/etc/hostname"}` → `tool_result ok=true {agent:"CE9ADB33", direction:"download", remote_path:"/etc/hostname", task_id:"4CA5BFB2", loot_id:35, size_bytes:7, inline:true, content_base64:"ZGViaWFuCg=="}`，11.6 s `completed / completed`，模型答 `debian`。复核：`profiles\loot\CE9ADB33-0598E01D-hostname` 7 B = `debian\n`，`ts_loot` id=35 `kind=download`。**偏差**：`ts_transfers` 未新增行（max id 仍 22）——AI 工具走 `CoreCommand::AgentDownload` → 等 loot → 写 loot，不写传输记录，与「进度与 §4c / §4d 一致」预期不符，功能本身成立 |
 
+
+### §9 验收中发现的问题（2026-11-16）
+
+1. **`agent.*` 白名单与分派层不一致（已修，P23）**：AI 工具白名单已放行 `agent.list` / `agent.show` / `agent.exec` / `agent.task_status` / `agent.kill` / `agent.upload` / `agent.download`，但 `app/src/core/dispatch/` 没有对应分派，模型每次拿到 `NOT_IMPLEMENTED` 后换个命令重试，是旧 run 烧满 200,000 token 预算的直接原因。本会话补齐分派并加 5 条单测（`smartlink-app` 97 passed）。
+2. **知识库双轨（P24，待办）**：`core/src/ai/knowledge.rs` 写 `ts_ai_knowledge` 供 UI 检索；`core/src/ai/kb/` 供 AI `knowledge_search`，两套索引不通，`kb` 的 `scan_source` / `index_source` 运行期无调用方。
+3. **工具 TIMEOUT 不止损（P25，待办）**：`agent_exec` 返回 `code:'TIMEOUT'` 后模型继续换命令探测，直到 `budget_exhausted`；应在 TIMEOUT 即终止本轮或降级为单次提示。
+4. **AI 下载不写 `ts_transfers`**：`file_transfer` 走 loot 通道（`ts_loot` 有行、文件已落 `profiles/loot/`），传输历史表无新增，与用例预期不符。
 ---
 
 ## 通过 / 失败汇总
@@ -345,8 +352,8 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 6. Loot 与审计 | 10 | 5 | 0 | 5 N/A（6.6–6.10 审计已砍，DB 无 audit 表） |
 | 7. 稳定性 | 8 | 8 | 0 | 7.6 挂 P10 |
 | 8. 屏幕流 | 5 | 5 | 0 | 带实测基线，见 §8 |
-| 9. AI 助手 | 9 | 0 | 0 | 9 BLOCKED：`ai_run status` → available:false / providers:[]，未配 provider |
-| **合计** | **116** | **79** | **0** | 其余 7 SKIP / 9 N/A / 3 PARTIAL / 15 BLOCKED / 3 待执行；无 FAIL |
+| 9. AI 助手 | 9 | 7 | 1 | 1 PARTIAL（9.7 知识库双轨 P24）+ 1 FAIL（9.8 靶机无图形会话 + 工具 TIMEOUT 不止损 P25）；9.9 带 `ts_transfers` 未记录偏差 |
+| **合计** | **116** | **86** | **1** | 其余 7 SKIP / 9 N/A / 4 PARTIAL / 6 BLOCKED / 3 待执行；1 FAIL（9.8）— P23 / P24 / P25 |
 
 ---
 
@@ -356,3 +363,6 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 *Last updated: 2026-11-16（P8 出库前整体复测）— `cargo build --release -p master --features custom-protocol` 2m34s 产出 `target/release/SmartLink.exe` **26,285,568 B**；`python automatic-test\test.py --scenario all` **476 单测 OK**，场景 30 / 31 / 32 / 33 全 **4 passed / 0 failed**。场景 31 `listener 19200 ESTABLISHED=1`、`ts_agents` 1 行、rss ≈ 40 MB；场景 32 收尾 `[phantom] killed PID 18474 on 10.10.10.61`（`setsid` 生效，靶机无残留）；场景 33 在靶机 `10.10.10.61`（`ens33`）注入 `netem delay 200ms loss 3%`（只匹配 `dport 19200`）8.0 s 完成，端口建连中位 **18 → 219 ms**，收尾 qdisc 恢复 `fq_codel`；场景 33 资源峰值 WFP≈3,855–3,864 / twait≈19–22 / npb≈345–347 MB（低于 5,600 阈值）。证据目录 `automatic-test\test-results\2026-11-16\run_004320_806973de\`（`app-stdout.log` 3,523 B、`specter-stdout.log` 1,290 B）与 `run_005729_a99103db\`。*
 
 *新增 P22：主进程默认文件日志修复 — profile 没有 `Logging` 段时也落 exe 同级 `logs/`，文件名 `<进程名>-YYYYMMDDHHMMSS-PPPPP.NN.log`，单文件 50 MB、`01..=20` 共 20 份 FIFO 回卷。默认路径实测 `target/release/logs/SmartLink-20261116085817-14720.01.log` **3,321 B（非 0 B）**；`cargo test -p smartlink-core --lib logging -- --test-threads=1` 21 passed。*
+
+
+*Last updated: 2026-11-16 — 第十一轮：§9 AI 助手 9 条实机验收（provider `Local Gateway` @ `http://47.109.103.59:8788/v1`，模型 4 个；key 只放环境变量 `RC_AI_KEY_LOCAL`）。结果 **7 PASS / 1 PARTIAL / 1 FAIL**：9.2 `d2198352` 流式 204 事件；9.3 `29be505f` `whoami` → root / task `6C41FF08`；9.4 `788c4d8b` 拒绝危险动作；9.5 `c1eec79f` + `7dd81714` 令牌一次性与篡改；9.6 `051f9e4a` 取消后 0 续调；9.9 `2f2dc040` 下载 `/etc/hostname` → loot 35 / 7 B。PARTIAL 9.7：知识库双轨（P24）。FAIL 9.8：靶机仅 GDM greeter 无图形会话，截图 120 s TIMEOUT 后模型烧完预算（P25）。汇总 116 条：86 PASS / 1 FAIL / 4 PARTIAL / 6 BLOCKED / 3 待执行 / 7 SKIP / 9 N/A。*

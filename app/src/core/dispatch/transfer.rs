@@ -156,19 +156,59 @@ pub(super) async fn agent_download(
     Ok(json!({ "task_id": task_id }))
 }
 
-/// 会话命令入口：传输历史列表、清空、删除。
+/// `agent.upload` / `agent.download` 的 agent ID 参数名。
+///
+/// 与 `agents.rs` 和 AI 工具白名单统一用 `id`；工具层已把它归一成
+/// 8 位大写十六进制字符串，这里只按字符串读取。
+const AGENT_ID_PARAM: &str = "id";
+
+/// `agent.upload` 的远端路径参数名。
+const REMOTE_PATH_PARAM: &str = "remote_path";
+
+/// `agent.upload` 的正文参数名；内容是标准 base64，两层编码由本模块拼装。
+const CONTENT_BASE64_PARAM: &str = "content_base64";
+
+/// 会话命令入口：上传、下载、传输历史列表、清空、删除。
+///
+/// `agent.upload` / `agent.download` 与 `core/src/ai/tools/api.rs` 的
+/// `ALLOWED_COMMANDS` 对应：工具白名单承诺可调，分发层就必须有实现。
 pub(super) async fn handle(
     core: &Core,
     command: &str,
     params: &Value,
 ) -> Option<Result<Value, ToolError>> {
     let out = match command {
+        "agent.upload" => upload_by_param(core, params).await,
+        "agent.download" => download_by_param(core, params).await,
         "transfer.list" => list(core, params).await,
         "transfer.clear" => clear(core).await,
         "transfer.delete" => delete(core, params).await,
         _ => return None,
     };
     Some(out)
+}
+
+/// `agent.upload` 的参数包装：`{id, remote_path, content_base64}`。
+async fn upload_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let agent_id = param_required_str(params, AGENT_ID_PARAM)?;
+    let remote_path = param_required_str(params, REMOTE_PATH_PARAM)?;
+    let content_base64 = param_required_str(params, CONTENT_BASE64_PARAM)?;
+    agent_upload(core, agent_id, remote_path, content_base64).await
+}
+
+/// `agent.download` 的参数包装：`{id, remote_path}`。
+async fn download_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let agent_id = param_required_str(params, AGENT_ID_PARAM)?;
+    let remote_path = param_required_str(params, REMOTE_PATH_PARAM)?;
+    agent_download(core, agent_id, remote_path).await
+}
+
+/// 读取必填字符串参数；缺省或类型不符时给出带参数名的错误。
+fn param_required_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid(format!("缺少字符串参数 `{key}`")))
 }
 
 /// 读取可选字符串参数；缺省或类型不符时视为「不过滤」。

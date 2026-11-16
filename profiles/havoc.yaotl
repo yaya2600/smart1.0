@@ -67,3 +67,28 @@ Demon {
         Spawn32 = "C:\\Windows\\SysWOW64\\notepad.exe"
     }
 }
+
+# 内置 AI 供应商：本机 OpenAI 兼容网关。
+# 密钥只放环境变量 RC_AI_KEY_LOCAL，禁止写进 profile：
+#   setx RC_AI_KEY_LOCAL "<key>"
+Ai {
+    Required = false
+    DefaultProvider = "local"
+
+    Providers = [
+        {
+            Id           = "local"
+            Label        = "Local Gateway"
+            Kind         = "openai"
+            BaseUrl      = "http://47.109.103.59:8788/v1"
+            ApiKeyEnv    = "RC_AI_KEY_LOCAL"
+            Models       = ["deepseek-v4.1-flash", "glm-5.3", "kimi-k3.1-pro", "deepseek-v4-pro"]
+            DefaultModel = "deepseek-v4.1-flash"
+            MaxTokens    = 8192
+        }
+    ]
+
+    MaxToolRounds = 40
+    RunTimeoutSec = 1800
+    AutoDistill   = true
+}
