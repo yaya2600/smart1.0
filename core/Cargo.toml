@@ -37,11 +37,10 @@ sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio-rustls", "macro
 # payload 构建在临时目录里落盘源码树与产物，构建结束自动清理。
 tempfile = "3.20"
 thiserror = "2.0"
-time = { version = "0.3", features = ["formatting", "macros"] }
+time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
 # io-util：payload 构建要按行读子进程 stdout/stderr。
 tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
-tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json", "registry"] }
 # 知识库文档 ID 与测试临时目录名（v4 随机 UUID）。
 uuid = { version = "1.18", features = ["v4"] }

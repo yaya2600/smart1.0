@@ -5,9 +5,24 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, registry};
 
 use super::config::{
-    LoggingGuard, LoggingInitError, ResolvedLoggingConfig, resolve_logging_config,
+    LoggingGuard, LoggingInitError, ResolvedFileLoggingConfig, ResolvedLoggingConfig,
+    resolve_logging_config,
 };
-use super::rotation::file_writer;
+use super::file_writer::{MAX_FILE_BYTES, SizeRollingWriter};
+
+/// 按解析结果打开文件日志写入器。
+///
+/// 目录与文件分两步报错：目录建不出来时错误信息直接指向目录（部署侧多半是权限问题），
+/// 目录可用但文件打不开时指向具体目录，由日志系统继续报底层 IO 原因。
+fn open_file_writer(
+    file: &ResolvedFileLoggingConfig,
+) -> Result<SizeRollingWriter, LoggingInitError> {
+    std::fs::create_dir_all(&file.directory).map_err(|source| {
+        LoggingInitError::CreateLogDirectory { path: file.directory.clone(), source }
+    })?;
+    SizeRollingWriter::new(&file.directory, &file.prefix, MAX_FILE_BYTES)
+        .map_err(|source| LoggingInitError::OpenLogFile { path: file.directory.clone(), source })
+}
 
 /// 初始化全局 `tracing` 订阅器。
 ///
@@ -16,7 +31,8 @@ use super::rotation::file_writer;
 /// - `Json`：单行结构化日志，便于 grep 与外部采集；
 /// - 带 `file` 时在上述控制台输出之外，再追加一路写文件的 subscriber layer。
 ///
-/// 返回的 [`LoggingGuard`] 必须活到进程结束：文件 layer 的后台线程由它托管。
+/// 文件日志默认开启（见 [`super::config::resolve_logging_config`]），
+/// 单文件 50 MB、`01..=20` 循环覆盖，路径固定在 exe 同级 `logs/`。
 pub fn init_tracing(
     profile: Option<&Profile>,
     debug_logging: bool,
@@ -37,7 +53,7 @@ pub fn init_tracing(
     };
 
     match (format, file) {
-        // 纯控制台 + 人类可读：调试默认路径。
+        // 纯控制台 + 人类可读：只有调用方显式要求不落盘时才会走到这里。
         (LogFormat::Pretty, None) => {
             registry()
                 .with(filter)
@@ -47,9 +63,9 @@ pub fn init_tracing(
                 .try_init()
                 .map_err(init_err)?;
 
-            Ok(LoggingGuard { _file_guard: None })
+            Ok(LoggingGuard)
         }
-        // 纯控制台 + JSON：服务部署默认路径。
+        // 纯控制台 + JSON：同上，保底分支。
         (LogFormat::Json, None) => {
             registry()
                 .with(filter)
@@ -57,11 +73,11 @@ pub fn init_tracing(
                 .try_init()
                 .map_err(init_err)?;
 
-            Ok(LoggingGuard { _file_guard: None })
+            Ok(LoggingGuard)
         }
         // 控制台 + 文件，同为人类可读格式；文件侧关闭 ANSI 颜色转义。
         (LogFormat::Pretty, Some(file)) => {
-            let (writer, guard) = file_writer(&file)?;
+            let writer = open_file_writer(&file)?;
             registry()
                 .with(filter)
                 .with(
@@ -71,11 +87,11 @@ pub fn init_tracing(
                 .try_init()
                 .map_err(init_err)?;
 
-            Ok(LoggingGuard { _file_guard: Some(guard) })
+            Ok(LoggingGuard)
         }
         // 控制台 + 文件，同为 JSON；两路字段结构完全一致，便于按 trace 串联。
         (LogFormat::Json, Some(file)) => {
-            let (writer, guard) = file_writer(&file)?;
+            let writer = open_file_writer(&file)?;
             registry()
                 .with(filter)
                 .with(fmt::layer().json().with_target(false))
@@ -83,7 +99,7 @@ pub fn init_tracing(
                 .try_init()
                 .map_err(init_err)?;
 
-            Ok(LoggingGuard { _file_guard: Some(guard) })
+            Ok(LoggingGuard)
         }
     }
 }

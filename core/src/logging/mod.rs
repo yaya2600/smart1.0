@@ -1,6 +1,6 @@
 mod config;
+mod file_writer;
 mod init;
-mod rotation;
 
 #[allow(unused_imports)]
 pub use config::{LoggingGuard, LoggingInitError};
@@ -12,11 +12,10 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use red_cell_common::config::{LogFormat, LogRotation, Profile, escape_hcl_string};
+    use red_cell_common::config::{LogFormat, Profile, escape_hcl_string};
     use tempfile::TempDir;
 
     use super::config::resolve_logging_config_with_override;
-    use super::rotation::map_rotation;
     use super::{LoggingInitError, init_tracing};
 
     const SUBPROCESS_TEST_ENV: &str = "RED_CELL_LOGGING_TEST_CASE";
@@ -280,7 +279,9 @@ mod tests {
 
         assert_eq!(resolved.filter_directive, "debug");
         assert_eq!(resolved.format, LogFormat::Pretty);
-        assert_eq!(resolved.file, None);
+        let file = resolved.file.expect("默认必须解析出文件日志配置");
+        assert!(file.directory.ends_with("logs"), "默认目录应落在 logs/ 下");
+        assert!(!file.prefix.is_empty(), "默认文件名前缀不能为空");
     }
 
     #[test]
@@ -289,7 +290,9 @@ mod tests {
 
         assert_eq!(resolved.filter_directive, "info");
         assert_eq!(resolved.format, LogFormat::Json);
-        assert_eq!(resolved.file, None);
+        let file = resolved.file.expect("默认必须解析出文件日志配置");
+        assert!(file.directory.ends_with("logs"), "默认目录应落在 logs/ 下");
+        assert!(!file.prefix.is_empty(), "默认文件名前缀不能为空");
     }
 
     #[test]
@@ -328,7 +331,6 @@ mod tests {
         let file = resolved.file.expect("file logging should be resolved");
         assert_eq!(file.directory, PathBuf::from("logs"));
         assert_eq!(file.prefix, "teamserver.log");
-        assert_eq!(file.rotation, LogRotation::Hourly);
     }
 
     #[test]
@@ -398,7 +400,9 @@ mod tests {
 
         assert_eq!(resolved.filter_directive, "trace");
         assert_eq!(resolved.format, LogFormat::Json);
-        assert_eq!(resolved.file, None);
+        let file = resolved.file.expect("默认必须解析出文件日志配置");
+        assert!(file.directory.ends_with("logs"), "默认目录应落在 logs/ 下");
+        assert!(!file.prefix.is_empty(), "默认文件名前缀不能为空");
     }
 
     #[test]
@@ -481,73 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn file_rotation_defaults_to_daily_when_omitted() {
-        let profile = parse_profile(
-            r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-              Logging {
-                Level = "info"
-                Format = "Json"
-                File {
-                  Directory = "logs"
-                  Prefix = "teamserver.log"
-                }
-              }
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-        );
-
-        let resolved = resolve_logging_config_with_override(Some(&profile), false, None);
-
-        let file = resolved.file.expect("file logging should be resolved");
-        assert_eq!(file.rotation, LogRotation::Daily);
-    }
-
-    #[test]
-    fn file_rotation_preserves_minutely_when_configured() {
-        let profile = parse_profile(
-            r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-              Logging {
-                Level = "info"
-                Format = "Json"
-                File {
-                  Directory = "logs"
-                  Prefix = "teamserver.log"
-                  Rotation = "Minutely"
-                }
-              }
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-        );
-
-        let resolved = resolve_logging_config_with_override(Some(&profile), false, None);
-
-        let file = resolved.file.expect("file logging should be resolved");
-        assert_eq!(file.rotation, LogRotation::Minutely);
-    }
-
-    #[test]
     fn init_tracing_returns_initialize_subscriber_error_on_double_init() {
         let output = run_init_tracing_subprocess("double_init", &[]);
 
@@ -556,29 +493,6 @@ mod tests {
             "subprocess should succeed, stdout: {}, stderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn map_rotation_maps_never_to_appender_never() {
-        assert_eq!(map_rotation(LogRotation::Never), tracing_appender::rolling::Rotation::NEVER);
-    }
-
-    #[test]
-    fn map_rotation_maps_hourly_to_appender_hourly() {
-        assert_eq!(map_rotation(LogRotation::Hourly), tracing_appender::rolling::Rotation::HOURLY);
-    }
-
-    #[test]
-    fn map_rotation_maps_daily_to_appender_daily() {
-        assert_eq!(map_rotation(LogRotation::Daily), tracing_appender::rolling::Rotation::DAILY);
-    }
-
-    #[test]
-    fn map_rotation_maps_minutely_to_appender_minutely() {
-        assert_eq!(
-            map_rotation(LogRotation::Minutely),
-            tracing_appender::rolling::Rotation::MINUTELY
         );
     }
 

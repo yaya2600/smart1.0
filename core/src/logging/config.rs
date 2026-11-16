@@ -1,30 +1,28 @@
 use std::env;
 use std::path::PathBuf;
 
-use red_cell_common::config::{LogFormat, LogRotation, Profile};
+use red_cell_common::config::{LogFormat, Profile};
 use thiserror::Error;
-use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
+
+use super::file_writer::{LOG_DIR_NAME, default_log_directory, default_log_prefix};
 
 /// 日志初始化后必须持有的守卫对象。
 ///
-/// 文件日志通过 `tracing_appender` 的后台线程异步刷盘，守卫一旦被 drop，
-/// 后台线程会停止并丢失未写入的日志；因此调用方必须把它活到进程退出。
-#[derive(Debug)]
-pub struct LoggingGuard {
-    /// 文件日志的后台刷盘守卫；仅在启用文件输出时为 `Some`。
-    pub(super) _file_guard: Option<WorkerGuard>,
-}
+/// 文件日志现在是同步写入（每条记录直接写文件），没有后台刷盘线程，
+/// 守卫本身不再托管资源；保留类型是为了让调用方把「日志已初始化」
+/// 挂在一个必须活到进程退出的值上，将来换成异步 writer 也不用改签名。
+#[derive(Debug, Default)]
+pub struct LoggingGuard;
 
 impl LoggingGuard {
-    /// 构造一个不持有文件日志守卫的实例，仅供单测装配使用。
+    /// 构造一个空守卫，仅供单测装配使用。
     ///
-    /// 单测不落盘，也就不需要后台刷盘线程；生产路径必须走 `init()`，
-    /// 那里才会设置真正的 `WorkerGuard`。
+    /// 单测不落盘，也就不需要真实日志后端；生产路径必须走 `init_tracing()`。
     #[doc(hidden)]
     #[must_use]
     pub fn idle_for_test() -> Self {
-        Self { _file_guard: None }
+        Self
     }
 }
 
@@ -35,19 +33,20 @@ pub(super) struct ResolvedLoggingConfig {
     pub(super) filter_directive: String,
     /// 控制台与文件共用的输出格式。
     pub(super) format: LogFormat,
-    /// 文件输出配置；`None` 表示只写控制台。
+    /// 文件输出配置；`None` 表示只写控制台（当前解析结果恒为 `Some`）。
     pub(super) file: Option<ResolvedFileLoggingConfig>,
 }
 
 /// 文件日志的解析结果。
+///
+/// 出库版的命名、滚动粒度和保留数量都写死在 [`super::file_writer`] 里：
+/// 单文件 50 MB、`01..=20` 循环覆盖，不再读取 profile 的时间滚动字段。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ResolvedFileLoggingConfig {
     /// 日志目录绝对或相对路径。
     pub(super) directory: PathBuf,
-    /// 日志文件名前缀。
+    /// 日志文件名前缀，最终文件名形如 `<prefix>.NN.log`。
     pub(super) prefix: String,
-    /// 文件滚动周期。
-    pub(super) rotation: LogRotation,
 }
 
 /// 日志初始化过程中可能出现的错误。
@@ -65,6 +64,14 @@ pub enum LoggingInitError {
     #[error("failed to create log directory `{path}`: {source}")]
     CreateLogDirectory {
         /// 创建失败的目录路径。
+        path: PathBuf,
+        /// 底层 IO 错误。
+        source: std::io::Error,
+    },
+    /// 日志文件打开失败（目录可用但文件被占用、磁盘只读等）。
+    #[error("failed to open log file under `{path}`: {source}")]
+    OpenLogFile {
+        /// 日志文件所在目录。
         path: PathBuf,
         /// 底层 IO 错误。
         source: std::io::Error,
@@ -104,13 +111,18 @@ pub(super) fn resolve_logging_config_with_override(
     } else {
         LogFormat::Json
     });
-    let file = profile_logging.and_then(|logging| {
-        logging.file.as_ref().map(|file| ResolvedFileLoggingConfig {
+    let file = match profile_logging.and_then(|logging| logging.file.as_ref()) {
+        Some(file) => ResolvedFileLoggingConfig {
             directory: PathBuf::from(&file.directory),
             prefix: file.prefix.clone(),
-            rotation: file.rotation.unwrap_or(LogRotation::Daily),
-        })
-    });
+        },
+        None => ResolvedFileLoggingConfig {
+            // profile 没写 `Logging.File` 时也要落盘：出库版通常没有控制台，
+            // 现场只能靠 exe 同级 `logs/` 复盘，默认路径由写入器统一给出。
+            directory: default_log_directory().unwrap_or_else(|_| PathBuf::from(LOG_DIR_NAME)),
+            prefix: default_log_prefix(),
+        },
+    };
 
-    ResolvedLoggingConfig { filter_directive, format, file }
+    ResolvedLoggingConfig { filter_directive, format, file: Some(file) }
 }
