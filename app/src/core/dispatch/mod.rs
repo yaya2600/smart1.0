@@ -12,6 +12,7 @@ mod credentials;
 mod jobs;
 mod listeners;
 mod loot;
+mod loot_ops;
 mod misc;
 mod payload;
 mod transfer;
@@ -181,6 +182,9 @@ async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, To
         return result;
     }
     if let Some(result) = loot::handle(core, command, params).await {
+        return result;
+    }
+    if let Some(result) = loot_ops::handle(core, command, params).await {
         return result;
     }
     if let Some(result) = listeners::handle(core, command, params).await {

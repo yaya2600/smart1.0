@@ -208,7 +208,7 @@ pub(super) fn append_loot_filters(builder: &mut QueryBuilder<'_, Sqlite>, filter
 }
 
 #[derive(Debug, FromRow)]
-struct LootRow {
+pub(super) struct LootRow {
     id: i64,
     agent_id: i64,
     kind: String,

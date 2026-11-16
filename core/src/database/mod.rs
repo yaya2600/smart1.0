@@ -18,6 +18,7 @@ pub mod jobs;
 pub mod links;
 pub mod listeners;
 pub mod loot;
+pub mod loot_ops;
 pub mod transfers;
 pub mod write_queue;
 
@@ -39,6 +40,7 @@ pub use listeners::{
     ListenerRepository, ListenerStatus, PersistedListener, PersistedListenerState,
 };
 pub use loot::{LootFilter, LootRecord, LootRepository};
+pub use loot_ops::LootOrder;
 pub use transfers::{
     TransferDirection, TransferFilter, TransferRecord, TransferRepository, TransferStatus,
 };

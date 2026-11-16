@@ -1,8 +1,8 @@
-// 抓取结果页的常量与纯函数：页签、列定义、本页过滤、命令参数、错误文案。
+// 抓取结果页的常量与纯函数：页签、排序、列定义、本页过滤、命令参数、错误文案。
 //
-// 服务端只接受 kind / agentId / limit / offset 四个键（见 lib/lootApi.ts 的
-// normalizeLootQuery 说明），所以 name 关键字只能在本页做前端过滤，
-// 其余筛选（类型页签、Agent、分页）都交给 `loot_list`。
+// 服务端只接受 kind / agentId / limit / offset / order 几个键（见 lib/lootApi.ts
+// 的 normalizeLootQuery 说明），所以 name 关键字只能在本页做前端过滤，
+// 其余筛选（类型页签、Agent、排序、分页）都交给 loot_query_ordered。
 
 import {
   DEFAULT_LOOT_PAGE_SIZE,
@@ -16,7 +16,7 @@ export const DEFAULT_PAGE_SIZE = DEFAULT_LOOT_PAGE_SIZE;
 /** 页签键：空串表示不过滤 kind，直接对应服务端参数。 */
 export type LootTabKey = "" | "screenshot" | "download" | "credential";
 
-/** 页签定义：顺序即按钮顺序，key 原样发给 loot_list。 */
+/** 页签定义：顺序即按钮顺序，key 原样发给列表命令。 */
 export const LOOT_TABS: { key: LootTabKey; label: string }[] = [
   { key: "", label: "全部" },
   { key: "screenshot", label: "截图" },
@@ -24,8 +24,19 @@ export const LOOT_TABS: { key: LootTabKey; label: string }[] = [
   { key: "credential", label: "凭据" },
 ];
 
+/** 排序键：与 lib/lootActions.ts 的 LootOrderKey 同值，避免两处定义漂移。 */
+export type LootOrderKey = "id_desc" | "captured_desc" | "captured_asc";
+
+/** 排序下拉选项：顺序即界面顺序，key 原样发给 loot_query_ordered。 */
+export const LOOT_ORDER_OPTIONS: { key: LootOrderKey; label: string }[] = [
+  { key: "id_desc", label: "最新入库" },
+  { key: "captured_desc", label: "抓取时间↓" },
+  { key: "captured_asc", label: "抓取时间↑" },
+];
+
 /** 表头列定义：顺序必须与 LootTable 行内 <td> 顺序一致。 */
 export const LOOT_COLUMNS: { className: string; label: string }[] = [
+  { className: "col-select", label: "" },
   { className: "col-id", label: "ID" },
   { className: "col-agent", label: "Agent" },
   { className: "col-kind", label: "类型" },
@@ -33,6 +44,7 @@ export const LOOT_COLUMNS: { className: string; label: string }[] = [
   { className: "col-size", label: "大小" },
   { className: "col-time", label: "抓取时间" },
   { className: "col-data", label: "正文" },
+  { className: "col-actions", label: "操作" },
 ];
 
 /** 已知 kind 集合：只有这些值允许直接拼进 class，其余统一归到 other。 */

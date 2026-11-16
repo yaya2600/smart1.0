@@ -83,8 +83,11 @@ fn normalize_timestamp_filter(value: Option<&str>) -> Option<String> {
     value.map(str::trim).filter(|value| !value.is_empty()).map(ToOwned::to_owned)
 }
 
-/// 按旧 `LootQuery` 的口径分页列出 loot。
-async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
+/// 把工具参数折成 [`LootFilter`]。
+///
+/// `loot.list` 与 `loot.query` 共用同一套字段语义：文本字段一律子串包含，
+/// `agent_id` 走十六进制解析，时间字段按 UTC 字符串比较。
+pub(super) fn build_loot_filter(params: &Value) -> Result<LootFilter, ToolError> {
     let agent_filter = param_opt_str(params, "agent_id")
         .map(|raw| {
             parse_hex_u32(raw)
@@ -93,7 +96,7 @@ async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
         .transpose()?;
 
     // 旧 REST 的每个文本过滤都是「子串包含」而非精确匹配，保持原样。
-    let filter = LootFilter {
+    Ok(LootFilter {
         kind_contains: param_opt_str(params, "kind").map(ToOwned::to_owned),
         agent_id: agent_filter,
         name_contains: param_opt_str(params, "name").map(ToOwned::to_owned),
@@ -103,12 +106,22 @@ async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
         since: normalize_timestamp_filter(param_opt_str(params, "since")),
         until: normalize_timestamp_filter(param_opt_str(params, "until")),
         ..LootFilter::default()
-    };
+    })
+}
 
+/// 读取分页参数：缺省取首页默认条数，超上限一律夹紧。
+pub(super) fn page_window(params: &Value) -> (u32, u32) {
     // limit 未给时取默认值；给了也夹到上限，防止一次拉爆内存。
     let limit =
         param_opt_u32(params, "limit").unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT);
     let offset = param_opt_u32(params, "offset").unwrap_or(0);
+    (limit, offset)
+}
+
+/// 按旧 `LootQuery` 的口径分页列出 loot。
+async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let filter = build_loot_filter(params)?;
+    let (limit, offset) = page_window(params);
 
     let repository = core.db.loot();
     let total = repository
@@ -152,7 +165,7 @@ async fn read(core: &Core, params: &Value) -> Result<Value, ToolError> {
 ///
 /// 原始字节绝不进 JSON：一次下载动辄几十 MB，内联会让模型上下文直接爆掉。
 /// 需要正文时由 `CoreDispatch::read_loot` 按 id 单独取。
-fn summarize(record: &LootRecord) -> Value {
+pub(super) fn summarize(record: &LootRecord) -> Value {
     // download 产物把 task_id 存在 metadata 里；工具层按顶层 task_id 找本轮结果，
     // 所以这里额外摊平一份，省得调用方每次自己钻进 metadata。
     let task_id = record.metadata.as_ref().and_then(|metadata| metadata.get("task_id")).cloned();
@@ -281,7 +294,7 @@ async fn show_credential(core: &Core, params: &Value) -> Result<Value, ToolError
 }
 
 /// 解析 `credential.show` 的 `id`：数字与数字字符串都接受。
-fn parse_loot_id(params: &Value) -> Result<i64, ToolError> {
+pub(super) fn parse_loot_id(params: &Value) -> Result<i64, ToolError> {
     let value = params.get("id").ok_or_else(|| ToolError::invalid("缺少参数 `id`"))?;
     value
         .as_i64()

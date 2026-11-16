@@ -24,7 +24,7 @@ use super::{dispatcher, session_command, to_command_error};
 /// 会话命令名：分页列出 loot。
 const SESSION_LOOT_LIST: &str = "loot.list";
 /// 会话命令名：读取单条 loot 正文（base64 信封）。
-const SESSION_LOOT_SHOW: &str = "loot.show";
+pub(super) const SESSION_LOOT_SHOW: &str = "loot.show";
 
 /// 信封印记；上游改了编码方式时必须显式报错，不能把非 base64 当 base64 解。
 const ENCODING_BASE64: &str = "base64";
@@ -116,7 +116,7 @@ pub async fn loot_save_to_download(
 ///
 /// 文本过滤先 trim：空白串视为未指定，不落键。判断放在命令层是因为
 /// dispatch 的 `param_opt_str` 只认 `as_str`，空串会被照单全收。
-fn list_params(
+pub(super) fn list_params(
     kind: Option<String>,
     agent_id: Option<String>,
     limit: Option<u32>,
@@ -140,7 +140,7 @@ fn list_params(
 
 /// 折出 `id` 参数：用 JSON 数字传递，dispatch 同时接受数字与数字字符串，
 /// 这里选更严格的一侧，避免命令层放宽后前端悄悄传错类型。
-fn id_params(id: i64) -> Map<String, Value> {
+pub(super) fn id_params(id: i64) -> Map<String, Value> {
     let mut params = Map::new();
     params.insert("id".to_owned(), Value::from(id));
     params
@@ -154,7 +154,11 @@ fn trim_filter(value: Option<String>) -> Option<String> {
 /// 从 base64 信封里取正文；编码不符或字段缺失时按给定错误码报错。
 ///
 /// `label` 只用于错误文案（例如 `loot 42`），不参与判定。
-fn read_base64(envelope: &Value, error_code: &str, label: &str) -> Result<String, String> {
+pub(super) fn read_base64(
+    envelope: &Value,
+    error_code: &str,
+    label: &str,
+) -> Result<String, String> {
     let encoding = envelope.get("encoding").and_then(Value::as_str);
     if encoding != Some(ENCODING_BASE64) {
         return Err(format!(
@@ -169,7 +173,7 @@ fn read_base64(envelope: &Value, error_code: &str, label: &str) -> Result<String
 }
 
 /// 前端没给名字或只给空白时回落固定名，避免用空字符串做落盘名。
-fn resolve_save_name(name: Option<String>) -> String {
+pub(super) fn resolve_save_name(name: Option<String>) -> String {
     name.map(|raw| raw.trim().to_owned())
         .filter(|trimmed| !trimmed.is_empty())
         .unwrap_or_else(|| DEFAULT_SAVE_NAME.to_owned())

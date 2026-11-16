@@ -16,6 +16,7 @@ pub mod knowledge;
 pub mod listeners;
 pub mod logs;
 pub mod loot;
+pub mod loot_ops;
 pub mod payload_files;
 pub mod payloads;
 pub mod screen;

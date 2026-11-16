@@ -2617,13 +2617,29 @@ svg { display: block; }
 .loot-panel .search-box.is-compact { width: 200px; }
 /* 列宽必须带 .loot-table 前缀，否则会被通用 .session-table th.col-id 规则覆盖 */
 .loot-table { font-size: 12.5px; }
-.loot-table th.col-id, .loot-table td.col-id { width: 7%; }
-.loot-table th.col-agent, .loot-table td.col-agent { width: 12%; }
-.loot-table th.col-kind, .loot-table td.col-kind { width: 10%; }
-.loot-table th.col-name, .loot-table td.col-name { width: 30%; }
-.loot-table th.col-size, .loot-table td.col-size { width: 9%; }
-.loot-table th.col-time, .loot-table td.col-time { width: 18%; }
-.loot-table th.col-data, .loot-table td.col-data { width: 14%; }
+/* 九列宽度合计 98%：勾选与操作各占窄带，名称列保留主要空间 */
+.loot-table th.col-select, .loot-table td.col-select { width: 4%; }
+.loot-table th.col-id, .loot-table td.col-id { width: 6%; }
+.loot-table th.col-agent, .loot-table td.col-agent { width: 10%; }
+.loot-table th.col-kind, .loot-table td.col-kind { width: 8%; }
+.loot-table th.col-name, .loot-table td.col-name { width: 26%; }
+.loot-table th.col-size, .loot-table td.col-size { width: 7%; }
+.loot-table th.col-time, .loot-table td.col-time { width: 15%; }
+.loot-table th.col-data, .loot-table td.col-data { width: 10%; }
+.loot-table th.col-actions, .loot-table td.col-actions { width: 12%; }
+/* 面板头右侧工具组：排序下拉 + 两个搜索框 + 刷新按钮同一行，窄屏自动换行 */
+.loot-panel .panel-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* 排序下拉：与 .btn 同高，避免面板头一行高度参差 */
+.loot-order {
+  height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  background: var(--surface); color: var(--text-2); font-size: 11.5px; cursor: pointer;
+}
+.loot-order:hover { border-color: var(--accent-line); color: var(--text); }
+.loot-order:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 操作列：两个图标按钮右对齐；列宽只有 12%，按钮压到 28px */
+.loot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.loot-actions .row-action { min-width: 28px; padding: 0 4px; }
+.loot-row .col-actions { padding: 0 8px; }
 /* 数据行：整行可点开抽屉，单元格统一省略避免长路径撑破表格 */
 .loot-row { cursor: pointer; }
 .loot-row td {
@@ -2633,6 +2649,9 @@ svg { display: block; }
 }
 .loot-row:hover td { background: var(--surface-2); }
 .loot-row.is-open td { background: var(--accent-soft); }
+/* 批量选中态：浅品牌底 + 复选框列左侧细条，与抽屉打开的 is-open 并存时仍可辨认 */
+.loot-row.is-picked td { background: var(--accent-soft); }
+.loot-row.is-picked .col-select { box-shadow: inset 2px 0 0 var(--accent); }
 .loot-row .col-id { color: var(--text-3); }
 .loot-row .col-agent { color: var(--text-2); }
 .loot-row .col-name { color: var(--text); }
@@ -2678,11 +2697,12 @@ svg { display: block; }
 @media (max-width: 760px) {
   /* 窄屏：两个搜索框各占一行，刷新按钮跟随其后 */
   .loot-panel .search-box.is-compact { width: 100%; }
-  /* 窄屏隐藏 Agent / 大小 / 正文三列，把宽度让给名称与时间 */
+  /* 窄屏隐藏勾选 / 操作 / Agent / 大小 / 正文五列，把宽度让给名称与时间 */
+  .loot-table .col-select, .loot-table .col-actions,
   .loot-table .col-agent, .loot-table .col-size, .loot-table .col-data { display: none; }
-  .loot-table th.col-id, .loot-table td.col-id { width: 12%; }
-  .loot-table th.col-kind, .loot-table td.col-kind { width: 18%; }
-  .loot-table th.col-name, .loot-table td.col-name { width: 38%; }
-  .loot-table th.col-time, .loot-table td.col-time { width: 32%; }
+  .loot-table th.col-id, .loot-table td.col-id { width: 10%; }
+  .loot-table th.col-kind, .loot-table td.col-kind { width: 16%; }
+  .loot-table th.col-name, .loot-table td.col-name { width: 44%; }
+  .loot-table th.col-time, .loot-table td.col-time { width: 30%; }
   .loot-drawer { width: 100%; }
 }
