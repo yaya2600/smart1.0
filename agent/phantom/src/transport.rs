@@ -25,6 +25,13 @@ const DEFAULT_HTTPS_PORT: u16 = 443;
 /// URL 未显式写端口时的 HTTP 默认端口。
 const DEFAULT_HTTP_PORT: u16 = 80;
 
+/// 单次回调请求（心跳 / 取任务 / 注册）的整体超时。
+///
+/// 不设超时时，master 停机而 TCP 半开（SYN 无响应、或响应卡在中途）会让
+/// 心跳永久挂起，主循环既拿不到错误也累计不了失败次数，恢复链路形同虚设。
+/// 取 10 s：远大于正常内网 RTT，又短于场景 34 的恢复预算（90 s）。
+const CALLBACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Returns true if `error` is a pre-connect failure — the packet never left the client.
 ///
 /// Covers: ECONNREFUSED, DNS resolution failures, TCP connect timeouts (blackholed
@@ -216,6 +223,7 @@ impl HttpTransport {
         let mut builder = reqwest::Client::builder()
             .user_agent(&config.user_agent)
             .pool_max_idle_per_host(0)
+            .timeout(CALLBACK_REQUEST_TIMEOUT)
             .dns_resolver(Arc::new(SyncDnsResolver));
 
         if let Some(pem) = &config.pinned_cert_pem {
@@ -463,6 +471,14 @@ mod tests {
         assert_eq!(transport.cached_ip(), Some(ip));
         transport.invalidate_resolved();
         assert_eq!(transport.cached_ip(), None);
+    }
+
+    #[test]
+    fn callback_requests_have_a_bounded_timeout() {
+        // 常量本身是唯一可断言的出口：reqwest 不暴露 client 的 timeout 配置。
+        // 这里同时验证 transport 能在该配置下正常构建。
+        assert_eq!(super::CALLBACK_REQUEST_TIMEOUT, std::time::Duration::from_secs(10));
+        HttpTransport::new(&PhantomConfig::default()).expect("build");
     }
     #[test]
     fn transport_rejects_invalid_pinned_cert_pem() {

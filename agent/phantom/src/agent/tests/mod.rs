@@ -1,5 +1,6 @@
 mod construction;
 mod metadata;
+mod registration;
 mod sleep;
 mod transport;
 

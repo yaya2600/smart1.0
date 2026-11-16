@@ -4,6 +4,7 @@ mod builder;
 mod job_queue;
 mod metadata;
 mod run_loop;
+mod session_recovery;
 mod transport;
 
 #[cfg(test)]
