@@ -171,6 +171,7 @@ async fn list(core: &Core) -> Result<Value, ToolError> {
         .map(|record| {
             json!({
                 "id": record.id, "name": record.name, "arch": record.arch, "format": record.format,
+                "listener": record.listener,
                 "built_at": record.created_at, "size_bytes": record.size_bytes.map(to_u64),
             })
         })

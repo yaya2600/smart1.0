@@ -1341,13 +1341,14 @@ svg { display: block; }
   .file-toolbar > .btn:last-child { order: 3; margin-left: auto; }
 }
 /* ── 载荷管理：真实构建列表 + 构建任务 ─────────────────────── */
-/* 六列宽度合计 100%，与 PayloadRow 的 td 顺序一一对应 */
-.payload-table th.col-payload { width: 30%; }
-.payload-table th.col-agent { width: 13%; }
-.payload-table th.col-arch { width: 10%; }
-.payload-table th.col-size { width: 10%; }
-.payload-table th.col-built { width: 22%; }
-.payload-table th.col-actions { width: 15%; }
+/* 七列宽度合计 100%，与 PayloadRow 的 td 顺序一一对应 */
+.payload-table th.col-payload { width: 28%; }
+.payload-table th.col-agent { width: 12%; }
+.payload-table th.col-arch { width: 8%; }
+.payload-table th.col-listener { width: 13%; }
+.payload-table th.col-size { width: 9%; }
+.payload-table th.col-built { width: 17%; }
+.payload-table th.col-actions { width: 13%; }
 /* 行本身不可点击，去掉会话行的手型光标 */
 .payload-row { cursor: default; }
 .payload-panel .panel-actions { display: flex; align-items: center; gap: 10px; }
@@ -1423,27 +1424,30 @@ svg { display: block; }
 /* 载荷表格响应式：先隐藏次要列，760px 以下走 .session-row 卡片规则 */
 @media (max-width: 1120px) {
   .payload-table .col-arch { display: none; }
-  .payload-table th.col-payload { width: 34%; }
-  .payload-table th.col-agent { width: 15%; }
-  .payload-table th.col-size { width: 12%; }
-  .payload-table th.col-built { width: 24%; }
-  .payload-table th.col-actions { width: 15%; }
+  .payload-table th.col-payload { width: 32%; }
+  .payload-table th.col-agent { width: 14%; }
+  .payload-table th.col-listener { width: 15%; }
+  .payload-table th.col-size { width: 10%; }
+  .payload-table th.col-built { width: 17%; }
+  .payload-table th.col-actions { width: 12%; }
 }
 @media (max-width: 980px) {
   .payload-table .col-size { display: none; }
   .payload-table th.col-payload { width: 38%; }
-  .payload-table th.col-agent { width: 17%; }
-  .payload-table th.col-built { width: 28%; }
-  .payload-table th.col-actions { width: 17%; }
+  .payload-table th.col-agent { width: 16%; }
+  .payload-table th.col-listener { width: 18%; }
+  .payload-table th.col-built { width: 16%; }
+  .payload-table th.col-actions { width: 12%; }
 }
 @media (max-width: 760px) {
   .payload-row .col-payload { order: 1; grid-column: 1 / -1; }
   .payload-row .col-agent { order: 2; }
   .payload-row .col-arch { order: 3; }
-  .payload-row .col-size { order: 4; }
-  .payload-row .col-built { order: 5; }
-  .payload-row .col-actions { order: 6; grid-column: 1 / -1; }
-  .payload-table .col-arch, .payload-table .col-size { display: block; }
+  .payload-row .col-listener { order: 4; }
+  .payload-row .col-size { order: 5; }
+  .payload-row .col-built { order: 6; }
+  .payload-row .col-actions { order: 7; grid-column: 1 / -1; }
+  .payload-table .col-arch, .payload-table .col-listener, .payload-table .col-size { display: block; }
   .payload-panel .panel-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; }
   .payload-alert { padding: 8px 13px; }
   .payload-job { margin: 10px 13px 0; grid-template-columns: 1fr; }

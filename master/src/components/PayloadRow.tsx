@@ -1,4 +1,4 @@
-// 载荷表格单行：6 列字段全部来自 teamserver `/api/v1/payloads`。
+// 载荷表格单行：7 列字段全部来自 teamserver `/api/v1/payloads`。
 // 与首页会话行、监听器行共用 .session-row 的 44px 行高、悬停与窄屏卡片规则。
 import { IconDownload, IconTrash } from "./icons";
 import {
@@ -60,6 +60,11 @@ export function PayloadRow({
       <td className="col-arch" data-label="架构">
         <div className="cell-primary mono">{payload.arch || "—"}</div>
         <div className="cell-secondary">{archLabel(payload.arch)}</div>
+      </td>
+      <td className="col-listener" data-label="监听器">
+        <div className="cell-primary mono" title={payload.listener}>
+          {payload.listener || "—"}
+        </div>
       </td>
       <td className="col-size" data-label="大小">
         <div className="cell-primary mono">{formatBytes(payload.size_bytes)}</div>

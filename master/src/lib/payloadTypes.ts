@@ -20,6 +20,8 @@ export interface ApiPayloadSummary {
   arch: string;
   /** 文件格式：exe / dll / bin / elf */
   format: string;
+  /** 载荷内嵌的回连监听器名；列表用它区分同名 agent 的不同回连口 */
+  listener: string;
   /** RFC 3339 构建时间 */
   built_at: string;
   /** 产物字节数；历史记录可能为空 */

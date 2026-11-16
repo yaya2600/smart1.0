@@ -82,7 +82,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 2.9 | x86 | RawShellcode | x86 + RawShellcode | **报错**：x86 raw shellcode 不支持，不产出文件 | SKIP(UI 无档位) — 同上；x86 raw 的报错分支在 UI 上不可达，已由单测覆盖 |
 | 2.10 | — | 非法架构 | 架构填 `arm64` | 构建错误（红 toast），不产出文件 | SKIP(UI 无档位) — `PayloadBuildDialog.tsx:18` 架构仅 `x64/x86`，无法填 `arm64` |
 | 2.11 | — | 非法格式 | 格式填 `bogus` | 构建错误或参数错误 | SKIP(UI 无档位) — 格式是按钮组不是文本框，无法填 `bogus` |
-| 2.12 | — | 缓存列表 | 打开 Payload 列表 | 每条含 `id`、`arch`、`format`、`listener` | PARTIAL — 数据层 `ts_payload_builds` 每行含 `id/arch/format/listener` 四列；UI 列头（`Payloads.tsx:56`）为 载荷(id)/Agent/架构/大小(副标题=格式)/构建时间/操作，**无 listener 列**，是否补列待拍板 |
+| 2.12 | — | 缓存列表 | 打开 Payload 列表 | 每条含 `id`、`arch`、`format`、`listener` | PASS — `payload_list` 每项已含 `listener`（实测 37 条、6 个不同监听器、缺失 0）；UI 表头新增「监听器」列（`Payloads.tsx:60`、`PayloadRow.tsx:64`），首行 `demon.x86.dll` 显示 `default` |
 | 2.13 | — | 下载缓存件 | 选中 2.1 的产物下载到 `/tmp/test.exe` | 文件写入成功，sha256 与构建产物一致 | PASS — 下载产物与 `target/payload-cache` 缓存件 sha256 一致（上一轮实测）；本轮复核缓存件尺寸与 DB `size_bytes` 一致 |
 
 ---
@@ -345,7 +345,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 章节 | 条数 | 通过 | 失败 | 备注 |
 |------|------|------|------|------|
 | 1. 监听器 | 16 | 16 | 0 | 无 PARTIAL / 无 BLOCKED — P18/P19 已修（`e45cc0d` 暴露 listener_create/update/delete，`2d3560e` 行内删除+证书热加载，`ab189d8` 证书路径）；1.7/1.8/1.10/1.11/1.13 均 CDP 实测 PASS，1.14–1.16（P20）已 PASS |
-| 2. Payload 生成 | 13 | 5 | 0 | 7 SKIP（UI 无 Shellcode / RawShellcode 档位，2.5–2.11）；1 PARTIAL（2.12 无 listener 列） |
+| 2. Payload 生成 | 13 | 6 | 0 | 7 SKIP（UI 无 Shellcode / RawShellcode 档位，2.5–2.11）；2.12 已补 listener 列并转 PASS |
 | 3. Agent 上线 | 12 | 11 | 0 | 1 N/A（3.11 v2 无日志页） |
 | 4. 命令下发 | 38 | 35 | 0 | 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；4.34/4.35 已转 PASS（P12/P13/P21 修复），4.37 新增 P14 文件日志验收 PASS，4.38 新增 P17 超时下限验收 PASS |
 | 5. 事件流 | 5 | 2 | 0 | 3 N/A（无独立事件面板 / 无日志页） |
@@ -353,11 +353,11 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 7. 稳定性 | 8 | 8 | 0 | 7.6 挂 P10 |
 | 8. 屏幕流 | 5 | 5 | 0 | 带实测基线，见 §8 |
 | 9. AI 助手 | 9 | 8 | 1 | 1 FAIL（9.8 靶机无图形会话；P25 TIMEOUT 不止损已修）；9.7 已按 P24 转 PASS；9.9 带 `ts_transfers` 未记录偏差 |
-| **合计** | **116** | **95** | **1** | 其余 7 SKIP / 9 N/A / 1 PARTIAL（2.12 payload 列表无 listener 列）/ 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；1 FAIL（9.8 靶机无图形会话；P25 已修，单测 `tool_timeout_stops_the_round`） |
+| **合计** | **116** | **96** | **1** | 其余 7 SKIP / 9 N/A / 0 PARTIAL / 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；1 FAIL（9.8 靶机无图形会话；P25 已修，单测 `tool_timeout_stops_the_round`） |
 
 ---
 
-*Last updated: 2026-11-16 — 第十轮手工验收：§1 监听器 13 条全量实测（8 PASS / 2 PARTIAL / 3 BLOCKED），§4 命令 36 条（31 PASS / 2 PARTIAL / 3 BLOCKED），§5 / §6 / §7 / §9 按 v2 口径判定；新增 P18–P20（监听器无删除命令 / TLS 只走运行时自签 / stop 不断已接受连接）。 本轮续修：4.34/4.35 转 PASS（P12 `NET_VERSION` 长度前缀、P13 assembly 输出单层前缀、P21 hwbp `CONTEXT` 16 字节对齐），通过数 75→77、PARTIAL 5→3。 本轮再续修：新增 4.37 P14 文件日志验收（自写 `SizeRotatingWriter`：50 MB 滚动 / `01..=20` FIFO / exe 同级 `logs/` / 目录不可写降级 / 本地时区时间戳；单测 7 个），通过数 77→78、条数 111→112；3 PARTIAL 仍为 1.8 / 1.10（P19）与 2.12（payload 列表缺 listener 列），与 P14 无关。 本轮续修：新增 4.38 P17 agent_exec 短超时验收（下限 30 s → 1 s，0 仍回落默认 30 s；实测 5 s / 1 s 两档墙钟 5.09 s / 1.03 s），通过数 78→79、条数 112→113。 本轮续修：新增 §1d 三条 P20 停止连回收验收（1.14–1.16，已实测转 PASS；自动化用例 `stop_listener_closes_live_connections_and_marks_agents_offline` 覆盖真实连接/端口/会话三条断言，本轮复跑 1 passed），条数 113→116、通过数 87→90；配套修复走 `axum_server::Handle::shutdown()` 而非 `abort()`，`edge` 单测 164 passed。 本轮续修（P18/P19 复验）：§1 的 1.7/1.8/1.10/1.11/1.13 五条经真实 UI webview 的 Tauri command 通道实测转 PASS（`listener_delete` 回收端口、`cert` 指定 `profiles/havoc.tls.crt`、抓包 SHA256 与本地证书一致、运行中删除），§1 通过 11→16，合计通过数 90→95，PARTIAL 3→1、BLOCKED 6→3。
+*Last updated: 2026-11-16 — 第十轮手工验收：§1 监听器 13 条全量实测（8 PASS / 2 PARTIAL / 3 BLOCKED），§4 命令 36 条（31 PASS / 2 PARTIAL / 3 BLOCKED），§5 / §6 / §7 / §9 按 v2 口径判定；新增 P18–P20（监听器无删除命令 / TLS 只走运行时自签 / stop 不断已接受连接）。 本轮续修：4.34/4.35 转 PASS（P12 `NET_VERSION` 长度前缀、P13 assembly 输出单层前缀、P21 hwbp `CONTEXT` 16 字节对齐），通过数 75→77、PARTIAL 5→3。 本轮再续修：新增 4.37 P14 文件日志验收（自写 `SizeRotatingWriter`：50 MB 滚动 / `01..=20` FIFO / exe 同级 `logs/` / 目录不可写降级 / 本地时区时间戳；单测 7 个），通过数 77→78、条数 111→112；3 PARTIAL 仍为 1.8 / 1.10（P19）与 2.12（payload 列表缺 listener 列），与 P14 无关。 本轮续修：新增 4.38 P17 agent_exec 短超时验收（下限 30 s → 1 s，0 仍回落默认 30 s；实测 5 s / 1 s 两档墙钟 5.09 s / 1.03 s），通过数 78→79、条数 112→113。 本轮续修：新增 §1d 三条 P20 停止连回收验收（1.14–1.16，已实测转 PASS；自动化用例 `stop_listener_closes_live_connections_and_marks_agents_offline` 覆盖真实连接/端口/会话三条断言，本轮复跑 1 passed），条数 113→116、通过数 87→90；配套修复走 `axum_server::Handle::shutdown()` 而非 `abort()`，`edge` 单测 164 passed。 本轮续修（P18/P19 复验）：§1 的 1.7/1.8/1.10/1.11/1.13 五条经真实 UI webview 的 Tauri command 通道实测转 PASS（`listener_delete` 回收端口、`cert` 指定 `profiles/havoc.tls.crt`、抓包 SHA256 与本地证书一致、运行中删除），§1 通过 11→16，合计通过数 90→95，PARTIAL 3→1、BLOCKED 6→3。 本轮再续修（2.12 payload 列表补 listener 列）：`payload.rs` 的 `list()` 补输出 `listener`，`payloadTypes.ts` / `Payloads.tsx` / `PayloadRow.tsx` / `index.css` 同步新增「监听器」列（含 1120 / 980 / 760 三档响应式列宽与卡片顺序）；重建 `SmartLink.exe` 后 CDP 实测表头 7 列为 载荷/Agent/架构/监听器/大小/构建时间/操作，首行 listener=`default`，37 条记录覆盖 6 个监听器且缺失 0；§2 通过 5→6，合计通过数 95→96，PARTIAL 1→0。
 口径仍为 v2 单进程：删 Auth/RBAC、DNS、SMB、Python 插件、REST/WebSocket、operator 审计与聊天；命令面为 UI 视图 + IPC command。*
 
 *Last updated: 2026-11-16（P8 出库前整体复测）— `cargo build --release -p master --features custom-protocol` 2m34s 产出 `target/release/SmartLink.exe` **26,285,568 B**；`python automatic-test\test.py --scenario all` **476 单测 OK**，场景 30 / 31 / 32 / 33 全 **4 passed / 0 failed**。场景 31 `listener 19200 ESTABLISHED=1`、`ts_agents` 1 行、rss ≈ 40 MB；场景 32 收尾 `[phantom] killed PID 18474 on 10.10.10.61`（`setsid` 生效，靶机无残留）；场景 33 在靶机 `10.10.10.61`（`ens33`）注入 `netem delay 200ms loss 3%`（只匹配 `dport 19200`）8.0 s 完成，端口建连中位 **18 → 219 ms**，收尾 qdisc 恢复 `fq_codel`；场景 33 资源峰值 WFP≈3,855–3,864 / twait≈19–22 / npb≈345–347 MB（低于 5,600 阈值）。证据目录 `automatic-test\test-results\2026-11-16\run_004320_806973de\`（`app-stdout.log` 3,523 B、`specter-stdout.log` 1,290 B）与 `run_005729_a99103db\`。*

@@ -57,6 +57,7 @@ const HEADER_COLUMNS: { className: string; label: string }[] = [
   { className: "col-payload", label: "载荷" },
   { className: "col-agent", label: "Agent" },
   { className: "col-arch", label: "架构" },
+  { className: "col-listener", label: "监听器" },
   { className: "col-size", label: "大小" },
   { className: "col-built", label: "构建时间" },
   { className: "col-actions", label: "操作" },

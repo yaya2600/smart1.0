@@ -52,7 +52,7 @@ pub async fn payload_build(
 }
 
 /// 列出构建完成的 payload，返回裸数组（每项含 id / name / arch / format /
-/// built_at / size_bytes），与旧 REST 的 `PayloadSummary` 同形。
+/// listener / built_at / size_bytes），与旧 REST 的 `PayloadSummary` 同形。
 #[tauri::command]
 pub async fn payload_list(state: State<'_, Arc<Core>>) -> Result<Value, String> {
     let dispatch = dispatcher(state.inner());
