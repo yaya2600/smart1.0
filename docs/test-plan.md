@@ -59,9 +59,9 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 1.14 | 启动 HTTP 监听器（如 `8080`），并建立一条长连接（`curl` 挂住或 agent 回连） | 连接处于 `ESTABLISHED` | 待执行（本机手工） |
-| 1.15 | 停止该监听器，随即查 `netstat -ano \| findstr :8080`（Windows）/ `ss -tnp \| grep :8080`（Linux） | 无 `LISTENING`，原连接不再 `ESTABLISHED`（允许残留 `TIME_WAIT`） | 待执行（本机手工）；自动化用例 `stop_listener_closes_live_connections_and_marks_agents_offline` 已断言连接读 EOF + 端口重连失败 |
-| 1.16 | 打开会话列表 | 该监听器下的会话变为 `inactive`（`active=false`） | 待执行（本机手工）；同一用例已断言 `agent.active == false` |
+| 1.14 | 启动 HTTP 监听器（如 `8080`），并建立一条长连接（`curl` 挂住或 agent 回连） | 连接处于 `ESTABLISHED` | PASS — `p20-check`（18080）启动后 Python 保持长连接（本地端口 64954），`netstat -ano \| findstr :18080` 见 `LISTENING`(pid 3452) 与双向 `ESTABLISHED`；响应 `HTTP/1.1 404`（legacy 伪装 nginx）。`default`(19200) 亦见 phantom（10.10.10.61:33266）与 demon（127.0.0.1:58521）两条 `ESTABLISHED` |
+| 1.15 | 停止该监听器，随即查 `netstat -ano \| findstr :8080`（Windows）/ `ss -tnp \| grep :8080`（Linux） | 无 `LISTENING`，原连接不再 `ESTABLISHED`（允许残留 `TIME_WAIT`） | PASS — 停止 `p20-check` 后 800 ms 仅 `FIN_WAIT_2` / `CLOSE_WAIT`，无 `LISTENING` / `ESTABLISHED`；停止 `default` 后仅 `TIME_WAIT`，无 `LISTENING` / `ESTABLISHED` |
+| 1.16 | 打开会话列表 | 该监听器下的会话变为 `inactive`（`active=false`） | PASS — 停止 `default` 后 `ts_agents` 中 `demon.x64.exe` 与 `phantom` 两条 `active=0`，reason 为 listener default stopped；UI 显示「暂无在线会话，历史会话 51 条已隐藏」。重启 `default` 后 8 s 内两条自动回连 `active=1` |
 
 ---
 
