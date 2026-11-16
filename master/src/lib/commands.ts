@@ -410,9 +410,13 @@ export function socksList<T = unknown>(agentId: string): Promise<T> {
   return call<T>(CMD.socksList, { agentId });
 }
 
-/** 启动 SOCKS5 监听器；监听地址由核心层固定为 127.0.0.1。 */
-export function socksAdd<T = unknown>(agentId: string, port: string): Promise<T> {
-  return call<T>(CMD.socksAdd, { agentId, port });
+/** 启动 SOCKS5 监听器；bindAddr 缺省时由 Rust 侧绑 127.0.0.1。 */
+export function socksAdd<T = unknown>(
+  agentId: string,
+  port: string,
+  bindAddr?: string,
+): Promise<T> {
+  return call<T>(CMD.socksAdd, { agentId, port, bindAddr });
 }
 
 /** 关闭单个 SOCKS5 监听器；port 传字符串，与 Rust 侧同口径。 */

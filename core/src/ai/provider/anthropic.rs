@@ -112,29 +112,29 @@ fn build_body(
             crate::ai::types::ChatRole::User => "user",
             crate::ai::types::ChatRole::Assistant => "assistant",
         };
-        let content: Vec<Value> = message
-            .blocks
-            .iter()
-            .filter_map(|block| match block {
-                MessageBlock::Text(text) => Some(json!({ "type": "text", "text": text })),
-                MessageBlock::ToolUse { id, name, input } => Some(json!({
+        // 逐块转换成 Anthropic 线格式；空内容的消息整条跳过（见下方 continue）。
+        let mut content: Vec<Value> = Vec::with_capacity(message.blocks.len());
+        for block in &message.blocks {
+            let value = match block {
+                MessageBlock::Text(text) => json!({ "type": "text", "text": text }),
+                MessageBlock::ToolUse { id, name, input } => json!({
                     "type": "tool_use",
                     "id": id,
                     "name": name,
                     "input": input,
-                })),
-                MessageBlock::ToolResult { tool_use_id, content, is_error, images } => {
+                }),
+                MessageBlock::ToolResult { tool_use_id, content: text, is_error, images } => {
                     if images.is_empty() {
                         // 无图片时保持字符串形式，避免多包一层数组。
-                        Some(json!({
+                        json!({
                             "type": "tool_result",
                             "tool_use_id": tool_use_id,
-                            "content": content,
+                            "content": text,
                             "is_error": is_error,
-                        }))
+                        })
                     } else {
                         // Anthropic 的 tool_result.content 支持块数组：文本 + base64 图片。
-                        let mut blocks = vec![json!({ "type": "text", "text": content })];
+                        let mut blocks = vec![json!({ "type": "text", "text": text })];
                         for image in images {
                             blocks.push(json!({
                                 "type": "image",
@@ -145,16 +145,17 @@ fn build_body(
                                 }
                             }));
                         }
-                        Some(json!({
+                        json!({
                             "type": "tool_result",
                             "tool_use_id": tool_use_id,
                             "content": blocks,
                             "is_error": is_error,
-                        }))
+                        })
                     }
                 }
-            })
-            .collect();
+            };
+            content.push(value);
+        }
         if content.is_empty() {
             continue;
         }
@@ -255,18 +256,18 @@ impl Accumulator {
                             .unwrap_or_default()
                             .to_owned();
                         // 非流式形状会直接带完整 input；流式这里通常是 {}。
-                        if let Some(input) = block.get("input") {
-                            if input.as_object().is_some_and(|object| !object.is_empty()) {
-                                entry.arguments = input.to_string();
-                            }
+                        if let Some(input) = block.get("input")
+                            && input.as_object().is_some_and(|object| !object.is_empty())
+                        {
+                            entry.arguments = input.to_string();
                         }
                     }
                     "text" => {
-                        if let Some(text) = block.get("text").and_then(Value::as_str) {
-                            if !text.is_empty() {
-                                self.text.push_str(text);
-                                on_text(text);
-                            }
+                        if let Some(text) = block.get("text").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            self.text.push_str(text);
+                            on_text(text);
                         }
                     }
                     _ => {}
@@ -279,11 +280,11 @@ impl Accumulator {
                 };
                 match delta.get("type").and_then(Value::as_str).unwrap_or_default() {
                     "text_delta" => {
-                        if let Some(text) = delta.get("text").and_then(Value::as_str) {
-                            if !text.is_empty() {
-                                self.text.push_str(text);
-                                on_text(text);
-                            }
+                        if let Some(text) = delta.get("text").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            self.text.push_str(text);
+                            on_text(text);
                         }
                     }
                     "input_json_delta" => {
@@ -302,10 +303,10 @@ impl Accumulator {
                 {
                     self.stop_reason = Some(reason.to_owned());
                 }
-                if let Some(usage) = value.get("usage") {
-                    if let Some(output) = usage.get("output_tokens").and_then(Value::as_u64) {
-                        self.usage.output_tokens = output as u32;
-                    }
+                if let Some(usage) = value.get("usage")
+                    && let Some(output) = usage.get("output_tokens").and_then(Value::as_u64)
+                {
+                    self.usage.output_tokens = output as u32;
                 }
             }
             _ => {}

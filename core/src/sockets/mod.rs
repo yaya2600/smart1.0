@@ -23,6 +23,12 @@ use types::{
     SOCKS_REPLY_GENERAL_FAILURE, SOCKS_REPLY_SUCCEEDED, SocksServerHandle, parse_port,
 };
 
+/// SOCKS5 监听器默认绑定地址：仅回环。
+///
+/// SOCKS5 中继按设计不带认证，默认只让本机客户端使用；需要经跳板暴露时由调用方
+/// 显式传入 `0.0.0.0` 等地址，并由操作者自行承担暴露面。
+const DEFAULT_SOCKS_BIND: &str = "127.0.0.1";
+
 /// Teamserver-owned SOCKS5 listeners and pending reverse-proxy client sockets.
 #[derive(Clone, Debug)]
 pub struct SocketRelayManager {
@@ -94,14 +100,39 @@ impl SocketRelayManager {
         removed
     }
 
-    /// Start a SOCKS5 listener for an agent.
+    /// Start a SOCKS5 listener bound to loopback (127.0.0.1).
+    ///
+    /// 保留原始签名：默认只绑回环，避免把无认证的 SOCKS5 直接暴露到外部网络。
+    /// 需要显式指定网卡（例如经跳板访问目标内网）时调用
+    /// [`Self::add_socks_server_on`]。
     pub async fn add_socks_server(
         &self,
         agent_id: u32,
         port: &str,
     ) -> Result<String, SocketRelayError> {
+        self.add_socks_server_on(agent_id, None, port).await
+    }
+
+    /// Start a SOCKS5 listener on a caller-supplied bind address.
+    ///
+    /// `bind` 为 `None` 或空串时退回 [`DEFAULT_SOCKS_BIND`]（127.0.0.1）。
+    /// 绑定地址的语法校验交给内核：非法地址会被 `TcpListener::bind` 拒绝并
+    /// 映射成 [`SocketRelayError::BindFailed`]，命令层只负责 IPv4 形态的前置校验。
+    ///
+    /// 监听器仍以端口号作为 agent 内的唯一键，因此同一 agent 同一端口只能有一个
+    /// 监听器（换绑定地址需要先 kill 再 add）。
+    pub async fn add_socks_server_on(
+        &self,
+        agent_id: u32,
+        bind: Option<&str>,
+        port: &str,
+    ) -> Result<String, SocketRelayError> {
         let port = parse_port(port)?;
-        let bind_addr = format!("127.0.0.1:{port}");
+        let bind = match bind.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(value) => value,
+            None => DEFAULT_SOCKS_BIND,
+        };
+        let bind_addr = format!("{bind}:{port}");
         let listener =
             TcpListener::bind(&bind_addr).await.map_err(|error| SocketRelayError::BindFailed {
                 bind_addr: bind_addr.clone(),

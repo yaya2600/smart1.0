@@ -226,12 +226,11 @@ impl ScreenFrameReassembler {
         }
 
         // 新帧打断旧帧：旧帧未收齐，按丢帧处理，然后开始新帧。
-        if let Some(active) = self.active.as_ref() {
-            if frame.frame_seq > active.frame_seq {
-                if let Some(dropped) = self.active.take() {
-                    self.abandon(dropped, "new_frame");
-                }
-            }
+        // 先只读地判断是否需要打断，避免与 take() 的可变借用冲突。
+        let interrupts_active =
+            self.active.as_ref().is_some_and(|active| frame.frame_seq > active.frame_seq);
+        if interrupts_active && let Some(dropped) = self.active.take() {
+            self.abandon(dropped, "new_frame");
         }
 
         // 同一帧继续组装；否则用当前分片新建组装状态。

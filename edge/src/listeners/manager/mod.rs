@@ -390,16 +390,15 @@ impl ListenerManager {
         // listener（active_handles 为空）。此时停止会得到 ListenerNotRunning；该状态在配置
         // 替换语义下等价于「已经不在运行」，按幂等 no-op 处理，避免启动同步直接失败退出。
         let stale_running = existing.state.status == ListenerStatus::Running;
-        if stale_running {
-            if let Err(error) = self.stop_locked(config.name()).await {
-                if !matches!(error, ListenerManagerError::ListenerNotRunning { .. }) {
-                    return Err(error);
-                }
-                tracing::info!(
-                    listener = config.name(),
-                    "listener marked running in database has no live runtime; treating as stopped"
-                );
+        if stale_running && let Err(error) = self.stop_locked(config.name()).await {
+            // 只有「运行时本就不存在」可以吞掉，其余错误照旧上抛。
+            if !matches!(error, ListenerManagerError::ListenerNotRunning { .. }) {
+                return Err(error);
             }
+            tracing::info!(
+                listener = config.name(),
+                "listener marked running in database has no live runtime; treating as stopped"
+            );
         }
 
         repository.update(&config).await?;

@@ -59,8 +59,8 @@ function makeGateway(calls: RelayCall[]): SocketRelayGateway {
       calls.push({ kind: "socksList", args: [agentId] });
       return [];
     },
-    async socksAdd(agentId, port) {
-      calls.push({ kind: "socksAdd", args: [agentId, port] });
+    async socksAdd(agentId, port, bindAddr) {
+      calls.push({ kind: "socksAdd", args: [agentId, port, bindAddr] });
       return { message: "ok", port: Number(port) };
     },
     async socksKill(agentId, port) {
@@ -152,7 +152,7 @@ test("8 个注入版函数按签名顺序透传参数", async () => {
   const gateway = makeGateway(calls);
 
   await socksListWith(gateway, "0000001A");
-  await socksAddWith(gateway, "0000001A", "1080");
+  await socksAddWith(gateway, "0000001A", "1080", "0.0.0.0");
   await socksKillWith(gateway, "0000001A", "1080");
   await socksClearWith(gateway, "0000001A");
   await rportfwdListWith(gateway, "0000001A");
@@ -162,7 +162,7 @@ test("8 个注入版函数按签名顺序透传参数", async () => {
 
   assert.deepEqual(calls, [
     { kind: "socksList", args: ["0000001A"] },
-    { kind: "socksAdd", args: ["0000001A", "1080"] },
+    { kind: "socksAdd", args: ["0000001A", "1080", "0.0.0.0"] },
     { kind: "socksKill", args: ["0000001A", "1080"] },
     { kind: "socksClear", args: ["0000001A"] },
     { kind: "rportfwdList", args: ["0000001A"] },
@@ -170,4 +170,13 @@ test("8 个注入版函数按签名顺序透传参数", async () => {
     { kind: "rportfwdRemove", args: ["0000001A", 26] },
     { kind: "rportfwdClear", args: ["0000001A"] },
   ]);
+});
+
+test("socksAddWith 不传 bindAddr 时原样透传 undefined", async () => {
+  const calls: RelayCall[] = [];
+  const gateway = makeGateway(calls);
+
+  await socksAddWith(gateway, "0000001A", "1080");
+
+  assert.deepEqual(calls, [{ kind: "socksAdd", args: ["0000001A", "1080", undefined] }]);
 });

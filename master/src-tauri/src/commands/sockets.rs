@@ -2,8 +2,8 @@
 //!
 //! 对应测试计划 4.28 / 4.29。两类操作走的是两条完全不同的链路：
 //!
-//! - **SOCKS5**：监听器由本进程自己起（`SocketRelayManager` 绑定
-//!   `127.0.0.1:<port>`），`core` 在入队前就把 `socks add/list/kill/clear`
+//! - **SOCKS5**：监听器由本进程自己起（`SocketRelayManager` 默认绑定
+//!   `127.0.0.1:<port>`，可由调用方指定网卡，如 `0.0.0.0`），`core` 在入队前就把 `socks add/list/kill/clear`
 //!   拦下来直接处理（见 `agent_tasks::agents::handle_teamserver_socket_task`），
 //!   所以这里**直调 `state.sockets`**，不能走 `agent.task`，否则任务会在
 //!   agent 侧被当成不支持的命令。
@@ -30,6 +30,12 @@ const SOCKET_COMMAND_ID: u32 = 2540;
 
 /// 入队时使用的会话命令名，与前端 `agentTask` 走同一条通道。
 const AGENT_TASK_COMMAND: &str = "agent.task";
+
+/// SOCKS5 监听器的默认绑定地址：仅回环。
+///
+/// SOCKS5 中继不带认证，默认只允许本机使用；需要经跳板对外开放时，操作者必须
+/// 显式选择地址并自行评估暴露面。
+const DEFAULT_SOCKS_BIND: &str = "127.0.0.1";
 
 /// 端口下界。0 只在 core 内部用于「让内核挑端口」的测试路径，UI 传 0 无意义。
 const PORT_MIN: u16 = 1;
@@ -58,24 +64,33 @@ pub async fn socks_list(state: State<'_, Arc<Core>>, agent_id: String) -> Result
     Ok(Value::Array(rows))
 }
 
-/// 在 master 本机 `127.0.0.1:<port>` 上启动一个 SOCKS5 监听器。
+/// 在 master 本机指定地址上启动一个 SOCKS5 监听器。
 ///
-/// 绑定地址由 `core` 固定为 loopback（不支持对外暴露），这里不再接收地址参数。
+/// `bind_addr` 缺省或为空白时绑定 `127.0.0.1`；传入 `0.0.0.0` 等非回环地址会
+/// 把无认证的 SOCKS5 暴露到对应网卡，调用方需自行确认暴露面。地址必须是合法
+/// IPv4 点分十进制，端口必须是 1..=65535。
 #[tauri::command]
 pub async fn socks_add(
     state: State<'_, Arc<Core>>,
     agent_id: String,
     port: String,
+    bind_addr: Option<String>,
 ) -> Result<Value, String> {
     let id = parse_agent_id(&agent_id)?;
     let parsed = parse_port(&port)?;
+    let bind = resolve_socks_bind(bind_addr)?;
     let message = state
         .sockets
-        .add_socks_server(id, &parsed.to_string())
+        .add_socks_server_on(id, Some(&bind), &parsed.to_string())
         .await
         .map_err(|error| error.to_string())?;
-    tracing::info!(agent_id = format_args!("{id:08X}"), port = parsed, "SOCKS5 监听器已启动");
-    Ok(json!({ "message": message, "port": parsed }))
+    tracing::info!(
+        agent_id = format_args!("{id:08X}"),
+        port = parsed,
+        bind_addr = %bind,
+        "SOCKS5 监听器已启动"
+    );
+    Ok(json!({ "message": message, "port": parsed, "bindAddr": bind }))
 }
 
 /// 关闭该 agent 的单个 SOCKS5 监听器。
@@ -193,6 +208,14 @@ async fn enqueue_socket_task(
     Ok(result)
 }
 
+/// 归一 SOCKS5 监听地址：缺省或空白落到默认回环，其余按 IPv4 校验。
+fn resolve_socks_bind(bind_addr: Option<String>) -> Result<String, String> {
+    match bind_addr {
+        Some(value) if !value.trim().is_empty() => parse_ipv4(&value),
+        _ => Ok(DEFAULT_SOCKS_BIND.to_string()),
+    }
+}
+
 /// 校验并规范化 IPv4 点分十进制地址。
 ///
 /// 逐段用 `u8` 解析：负数、超过 255、空段都会失败；返回原文本（去首尾空白），
@@ -231,6 +254,21 @@ fn parse_port(input: &str) -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 监听地址缺省/空白回落到 127.0.0.1，显式地址原样保留。
+    #[test]
+    fn socks_bind_defaults_to_loopback() {
+        assert_eq!(resolve_socks_bind(None).expect("缺省应回落默认地址"), "127.0.0.1");
+        assert_eq!(
+            resolve_socks_bind(Some("   ".to_string())).expect("空白应回落默认地址"),
+            "127.0.0.1"
+        );
+        assert_eq!(
+            resolve_socks_bind(Some(" 0.0.0.0 ".to_string())).expect("显式地址应被接受"),
+            "0.0.0.0"
+        );
+        assert!(resolve_socks_bind(Some("10.10.10".to_string())).is_err());
+    }
 
     /// 合法 IPv4 原样返回（允许首尾空白）。
     #[test]

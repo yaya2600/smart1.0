@@ -127,23 +127,23 @@ pub(super) async fn handle_socket_callback(
             }
 
             let data = parser.read_bytes("socket read data")?;
-            if socket_type == u32::from(DemonSocketType::ReverseProxy) {
-                if let Err(error) = sockets.write_client_data(agent_id, socket_id, &data).await {
-                    warn!(
-                        agent_id = format_args!("{agent_id:08X}"),
-                        socket_id = format_args!("{socket_id:08X}"),
-                        %error,
-                        "failed to deliver reverse proxy data to SOCKS client"
-                    );
-                    events.broadcast(agent_response_event(
-                        agent_id,
-                        u32::from(DemonCommand::CommandSocket),
-                        request_id,
-                        "Error",
-                        &format!("Failed to deliver socks data for {socket_id}: {error}"),
-                        None,
-                    )?);
-                }
+            if socket_type == u32::from(DemonSocketType::ReverseProxy)
+                && let Err(error) = sockets.write_client_data(agent_id, socket_id, &data).await
+            {
+                warn!(
+                    agent_id = format_args!("{agent_id:08X}"),
+                    socket_id = format_args!("{socket_id:08X}"),
+                    %error,
+                    "failed to deliver reverse proxy data to SOCKS client"
+                );
+                events.broadcast(agent_response_event(
+                    agent_id,
+                    u32::from(DemonCommand::CommandSocket),
+                    request_id,
+                    "Error",
+                    &format!("Failed to deliver socks data for {socket_id}: {error}"),
+                    None,
+                )?);
             }
         }
         DemonSocketCommand::Write => {
@@ -165,15 +165,15 @@ pub(super) async fn handle_socket_callback(
         DemonSocketCommand::Close => {
             let socket_id = parser.read_u32("socket close socket id")?;
             let socket_type = parser.read_u32("socket close type")?;
-            if socket_type == u32::from(DemonSocketType::ReverseProxy) {
-                if let Err(error) = sockets.close_client(agent_id, socket_id).await {
-                    warn!(
-                        agent_id = format_args!("{agent_id:08X}"),
-                        socket_id = format_args!("{socket_id:08X}"),
-                        %error,
-                        "failed to close SOCKS client on socket close callback"
-                    );
-                }
+            if socket_type == u32::from(DemonSocketType::ReverseProxy)
+                && let Err(error) = sockets.close_client(agent_id, socket_id).await
+            {
+                warn!(
+                    agent_id = format_args!("{agent_id:08X}"),
+                    socket_id = format_args!("{socket_id:08X}"),
+                    %error,
+                    "failed to close SOCKS client on socket close callback"
+                );
             }
         }
         DemonSocketCommand::Connect => {

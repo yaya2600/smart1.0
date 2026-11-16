@@ -449,23 +449,23 @@ impl PayloadBuilderService {
             )?)
         };
 
-        if let Some(ref key) = cache_key {
-            if let Some(cached) = self.inner.cache.get(key).await {
-                progress(BuildProgress {
-                    level: "Info".to_owned(),
-                    message: "cache hit — returning cached artifact".to_owned(),
-                });
-                let file_name =
-                    format!("{agent_name}{}{}", architecture.suffix(), format.file_extension());
-                return Ok(PayloadArtifact {
-                    bytes: cached,
-                    file_name,
-                    format: request.format.clone(),
-                    // 能进缓存的只有非 Archon 产物和 Archon 的 EXE/Shellcode 类
-                    // 格式（DLL/反射 DLL 已在上方排除），它们都不需要导出名。
-                    export_name: None,
-                });
-            }
+        if let Some(ref key) = cache_key
+            && let Some(cached) = self.inner.cache.get(key).await
+        {
+            progress(BuildProgress {
+                level: "Info".to_owned(),
+                message: "cache hit — returning cached artifact".to_owned(),
+            });
+            let file_name =
+                format!("{agent_name}{}{}", architecture.suffix(), format.file_extension());
+            return Ok(PayloadArtifact {
+                bytes: cached,
+                file_name,
+                format: request.format.clone(),
+                // 能进缓存的只有非 Archon 产物和 Archon 的 EXE/Shellcode 类
+                // 格式（DLL/反射 DLL 已在上方排除），它们都不需要导出名。
+                export_name: None,
+            });
         }
 
         progress(BuildProgress { level: "Info".to_owned(), message: "starting build".to_owned() });

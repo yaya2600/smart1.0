@@ -160,24 +160,24 @@ impl PayloadBuilderService {
         // 团队服务由计划任务或服务宿主启动时，PATH 往往不含 profile 中配置的
         // 工具链目录；这里显式把 Compiler64 所在目录前置到子进程 PATH，
         // 否则会出现 “failed to find tool gcc.exe” 这类与 agent 代码无关的失败。
-        if target_triple.contains("windows-gnu") {
-            if let Some(bin_dir) = self.inner.toolchain.compiler_x64.parent() {
-                let mut search_paths = vec![bin_dir.to_path_buf()];
-                if let Some(existing) = std::env::var_os("PATH") {
-                    search_paths.extend(std::env::split_paths(&existing));
+        if target_triple.contains("windows-gnu")
+            && let Some(bin_dir) = self.inner.toolchain.compiler_x64.parent()
+        {
+            let mut search_paths = vec![bin_dir.to_path_buf()];
+            if let Some(existing) = std::env::var_os("PATH") {
+                search_paths.extend(std::env::split_paths(&existing));
+            }
+            match std::env::join_paths(search_paths) {
+                Ok(joined) => {
+                    cmd.env("PATH", joined);
                 }
-                match std::env::join_paths(search_paths) {
-                    Ok(joined) => {
-                        cmd.env("PATH", joined);
-                    }
-                    Err(err) => {
-                        progress(BuildProgress {
-                            level: "Warning".to_owned(),
-                            message: format!(
-                                "failed to prepend MinGW toolchain directory to PATH: {err}"
-                            ),
-                        });
-                    }
+                Err(err) => {
+                    progress(BuildProgress {
+                        level: "Warning".to_owned(),
+                        message: format!(
+                            "failed to prepend MinGW toolchain directory to PATH: {err}"
+                        ),
+                    });
                 }
             }
         }

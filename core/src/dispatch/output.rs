@@ -31,11 +31,11 @@ pub(super) async fn handle_command_output_callback(
     // the length-prefixed output string.  Original Havoc demons do not send
     // this field, so we read it only when bytes remain in the payload.
     let mut extra = BTreeMap::new();
-    if !parser.is_empty() {
-        if let Ok(raw) = parser.read_u32("command exit code") {
-            #[allow(clippy::cast_possible_wrap)]
-            extra.insert("ExitCode".to_owned(), serde_json::Value::Number((raw as i32).into()));
-        }
+    if !parser.is_empty()
+        && let Ok(raw) = parser.read_u32("command exit code")
+    {
+        #[allow(clippy::cast_possible_wrap)]
+        extra.insert("ExitCode".to_owned(), serde_json::Value::Number((raw as i32).into()));
     }
     let context = loot_context(registry, agent_id, request_id).await;
     // Empty body is normal for some tasks (`kill`, etc.).  `broadcast_and_persist_agent_response`

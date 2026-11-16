@@ -2,11 +2,10 @@ use tokio::net::TcpStream;
 
 use super::super::{sample_agent, test_manager};
 
-/// The SOCKS5 server must bind exclusively to the loopback interface (`127.0.0.1`) and must
-/// not advertise itself on any external or wildcard address (`0.0.0.0`).
+/// 默认调用路径必须只绑回环（`127.0.0.1`），不得出现在通配地址（`0.0.0.0`）上。
 ///
-/// The SOCKS5 relay uses `NO_AUTH` by design, so loopback-only binding is the sole access
-/// control layer for this tunnel.
+/// 该路径是 UI 与演示脚本的默认行为：SOCKS5 中继不带认证，回环绑定是默认的访问
+/// 控制层。显式指定网卡需走 `add_socks_server_on`，由操作者自行承担暴露面。
 #[tokio::test]
 async fn socks5_server_binds_to_localhost_only() -> std::io::Result<()> {
     let (_database, registry, manager) =
@@ -59,5 +58,31 @@ async fn socks5_server_binds_to_localhost_only() -> std::io::Result<()> {
         std::io::Error::other(format!("loopback connection to 127.0.0.1:{bound_port} failed: {e}"))
     })?;
 
+    Ok(())
+}
+
+/// 显式传入绑定地址时必须按调用方给的地址绑定，而不是回落到回环。
+///
+/// 用端口 0 让内核挑空闲端口，避免与本机既有监听冲突；结束时清空监听器。
+#[tokio::test]
+async fn socks5_server_honours_explicit_bind_address() -> std::io::Result<()> {
+    let (_database, registry, manager) =
+        test_manager().await.map_err(|e| std::io::Error::other(e.to_string()))?;
+    registry
+        .insert(sample_agent(0xDEAD_BEEF))
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    let message = manager
+        .add_socks_server_on(0xDEAD_BEEF, Some("0.0.0.0"), "0")
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    assert!(message.contains("0.0.0.0:"), "显式绑定必须回显请求的地址，got: {message}");
+
+    manager
+        .clear_socks_servers(0xDEAD_BEEF)
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(())
 }

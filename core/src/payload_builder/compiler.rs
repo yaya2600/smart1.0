@@ -216,13 +216,13 @@ pub fn parse_compiler_diagnostic(line: &str) -> Option<CompilerDiagnostic> {
 /// the pattern is matched, or `(message, None)` otherwise.
 fn extract_gcc_flag(message: &str) -> (String, Option<String>) {
     let trimmed = message.trim();
-    if trimmed.ends_with(']') {
-        if let Some(bracket_start) = trimmed.rfind('[') {
-            let flag = &trimmed[bracket_start + 1..trimmed.len() - 1];
-            if flag.starts_with('-') {
-                let msg = trimmed[..bracket_start].trim().to_owned();
-                return (msg, Some(flag.to_owned()));
-            }
+    if trimmed.ends_with(']')
+        && let Some(bracket_start) = trimmed.rfind('[')
+    {
+        let flag = &trimmed[bracket_start + 1..trimmed.len() - 1];
+        if flag.starts_with('-') {
+            let msg = trimmed[..bracket_start].trim().to_owned();
+            return (msg, Some(flag.to_owned()));
         }
     }
     (trimmed.to_owned(), None)

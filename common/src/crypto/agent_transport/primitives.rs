@@ -122,7 +122,7 @@ fn has_short_repeating_pattern(data: &[u8]) -> bool {
     }
 
     for pattern_len in [1, 2, 4, 8] {
-        if data.len() < pattern_len * 2 || data.len() % pattern_len != 0 {
+        if data.len() < pattern_len * 2 || !data.len().is_multiple_of(pattern_len) {
             continue;
         }
         let pattern = &data[..pattern_len];

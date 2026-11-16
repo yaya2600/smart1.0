@@ -174,14 +174,15 @@ impl Profile {
                 }
             }
 
-            if let Some(doh) = &listener.doh_domain {
-                if !doh.trim().is_empty() && !is_valid_fqdn(doh.trim()) {
-                    errors.push(format!(
-                        "Listeners.Http \"{}\" DoHDomain `{}` is not a valid FQDN",
-                        listener.name,
-                        doh.trim()
-                    ));
-                }
+            if let Some(doh) = &listener.doh_domain
+                && !doh.trim().is_empty()
+                && !is_valid_fqdn(doh.trim())
+            {
+                errors.push(format!(
+                    "Listeners.Http \"{}\" DoHDomain `{}` is not a valid FQDN",
+                    listener.name,
+                    doh.trim()
+                ));
             }
         }
 

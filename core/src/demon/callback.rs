@@ -136,7 +136,11 @@ pub(crate) fn read_length_prefixed_utf16_be(
         return Err(DemonParserError::InvalidInit("utf16 field length must be even"));
     }
 
-    let words: Vec<u16> =
-        raw.chunks_exact(2).map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]])).collect();
+    let words: Vec<u16> = raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect();
     Ok(String::from_utf16_lossy(&words).trim_end_matches('\0').to_owned())
 }

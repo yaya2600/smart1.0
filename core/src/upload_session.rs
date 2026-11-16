@@ -457,10 +457,10 @@ impl UploadSessionStore {
                 None => None,
             }
         };
-        if let Some(path) = temp_path {
-            if let Err(error) = tokio::fs::remove_file(&path).await {
-                warn!(path = %path.display(), %error, "删除上传临时文件失败");
-            }
+        if let Some(path) = temp_path
+            && let Err(error) = tokio::fs::remove_file(&path).await
+        {
+            warn!(path = %path.display(), %error, "删除上传临时文件失败");
         }
     }
 
@@ -546,23 +546,23 @@ pub fn spawn_upload_pump(ctx: UploadPumpContext, upload_id: String) {
         if let Err(error) = run_upload_pump(&ctx, &upload_id).await {
             tracing::error!(upload_id = %upload_id, %error, "上传入队泵失败");
             ctx.sessions.mark_failed(&upload_id, &error).await;
-            if let Ok(snapshot) = ctx.sessions.snapshot(&upload_id).await {
-                if let Some(transfer_id) = snapshot.transfer_id {
-                    let finished_at = now_rfc3339();
-                    if let Err(db_error) = ctx
-                        .database
-                        .transfers()
-                        .update_status(
-                            transfer_id,
-                            TransferStatus::Failed,
-                            Some(&error),
-                            None,
-                            Some(&finished_at),
-                        )
-                        .await
-                    {
-                        warn!(%db_error, "写入上传失败状态失败");
-                    }
+            if let Ok(snapshot) = ctx.sessions.snapshot(&upload_id).await
+                && let Some(transfer_id) = snapshot.transfer_id
+            {
+                let finished_at = now_rfc3339();
+                if let Err(db_error) = ctx
+                    .database
+                    .transfers()
+                    .update_status(
+                        transfer_id,
+                        TransferStatus::Failed,
+                        Some(&error),
+                        None,
+                        Some(&finished_at),
+                    )
+                    .await
+                {
+                    warn!(%db_error, "写入上传失败状态失败");
                 }
             }
         }

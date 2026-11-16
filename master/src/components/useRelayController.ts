@@ -4,6 +4,7 @@
 // 也便于后续把 SOCKS5 / rportfwd 两条链路的差异继续细化。
 import { useEffect, useState } from "react";
 import {
+  DEFAULT_SOCKS_BIND,
   parsePort,
   socketErrorText,
   type PortFwdRow,
@@ -16,7 +17,7 @@ import {
   RPORT_BUSY_PREFIX,
   SOCKS_BUSY_PREFIX,
   validateRportfwd,
-  validateSocksPort,
+  validateSocks,
   type RelayFieldErrors,
   type RportfwdFormValues,
 } from "../lib/socketRelayForm";
@@ -34,6 +35,10 @@ export interface RelayController {
   tab: RelayTab;
   /** 切换页签并清掉上一页的校验残留 */
   switchTab: (next: RelayTab) => void;
+  /** SOCKS5 监听地址输入，默认 127.0.0.1 */
+  socksBindAddr: string;
+  /** 修改 SOCKS5 监听地址输入 */
+  setSocksBindAddr: (value: string) => void;
   /** SOCKS5 端口输入 */
   socksPort: string;
   /** 修改 SOCKS5 端口输入 */
@@ -84,6 +89,8 @@ export function useRelayController(
 
   // 当前页签
   const [tab, setTab] = useState<RelayTab>("socks");
+  // SOCKS5 监听地址输入：默认只绑回环，用户可显式改成 0.0.0.0。
+  const [socksBindAddr, setSocksBindAddr] = useState(DEFAULT_SOCKS_BIND);
   // SOCKS5 端口输入
   const [socksPort, setSocksPort] = useState("");
   // rportfwd 四个网络参数，绑定地址给一个可用的默认值
@@ -151,20 +158,21 @@ export function useRelayController(
   const changeRport = (field: keyof RportfwdFormValues, value: string) =>
     setRport((prev) => ({ ...prev, [field]: value }));
 
-  // SOCKS5 提交：本地校验通过后直接调命令。
+  // SOCKS5 提交：地址与端口一次校验，通过后直接调命令。
   async function submitSocks() {
-    const check = validateSocksPort(socksPort);
+    const check = validateSocks({ bindAddr: socksBindAddr, port: socksPort });
     if (hasFieldErrors(check)) {
       setErrors(check);
       return;
     }
     const parsed = parsePort(socksPort);
     if (!parsed.ok) return; // 校验已通过，理论不可达
+    const bind = socksBindAddr.trim();
     setErrors({});
     setBusy(true);
     try {
-      await gateway.socksAdd(agentId, String(parsed.value));
-      show(`SOCKS5 监听已启动：127.0.0.1:${parsed.value}`, "success");
+      await gateway.socksAdd(agentId, String(parsed.value), bind);
+      show(`SOCKS5 监听已启动：${bind}:${parsed.value}`, "success");
       setSocksPort("");
       refresh();
     } catch (reason: unknown) {
@@ -228,7 +236,7 @@ export function useRelayController(
     setBusyKey(key);
     try {
       await gateway.socksKill(agentId, String(row.port));
-      show(`已关闭 SOCKS5 监听：${row.localAddr}:${row.port}`, "success");
+      show(`已关闭 SOCKS5 监听：${row.localAddr}`, "success");
       refresh();
     } catch (reason: unknown) {
       show(socketErrorText(reason), "error");
@@ -286,6 +294,8 @@ export function useRelayController(
   return {
     tab,
     switchTab,
+    socksBindAddr,
+    setSocksBindAddr,
     socksPort,
     setSocksPort,
     rport,

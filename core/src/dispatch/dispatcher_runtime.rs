@@ -21,8 +21,7 @@ impl CommandDispatcher {
             return Err(CommandDispatchError::UnknownCommand { agent_id, command_id, request_id });
         };
 
-        let result = handler(agent_id, request_id, payload.to_vec()).await;
-        result
+        handler(agent_id, request_id, payload.to_vec()).await
     }
 
     /// Dispatch multiple parsed callback packages and concatenate any response packages.

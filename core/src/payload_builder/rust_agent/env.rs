@@ -129,10 +129,10 @@ pub(super) fn rust_agent_env_vars(
 
     // AMSI/ETW 绕过只对 Windows agent（Specter）有意义。Phantom 跑在 Linux 上，
     // 没有 AMSI/ETW 可绕过，因此不注入，避免生成一条永远不会被读取的配置。
-    if env_prefix == "SPECTER" {
-        if let Some(mode) = demon.amsi_etw_patching.as_deref() {
-            env_vars.push((format!("{env_prefix}_AMSI_ETW"), amsi_etw_mode_value(mode).to_owned()));
-        }
+    if env_prefix == "SPECTER"
+        && let Some(mode) = demon.amsi_etw_patching.as_deref()
+    {
+        env_vars.push((format!("{env_prefix}_AMSI_ETW"), amsi_etw_mode_value(mode).to_owned()));
     }
 
     let ListenerConfig::Http(http) = listener;

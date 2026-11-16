@@ -328,11 +328,11 @@ impl AgentRegistry {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<(), TeamserverError>>,
     {
-        if self.is_degraded() {
-            if let Some(ref wq) = self.write_queue {
-                wq.enqueue(deferred).await;
-                return Ok(());
-            }
+        if self.is_degraded()
+            && let Some(ref wq) = self.write_queue
+        {
+            wq.enqueue(deferred).await;
+            return Ok(());
         }
 
         let result = persist().await;

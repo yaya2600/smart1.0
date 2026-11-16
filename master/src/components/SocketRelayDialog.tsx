@@ -1,7 +1,7 @@
 // 中继弹窗：SOCKS5 本地监听 + 反向端口转发（rportfwd）。
 //
 // 两条链路的差异与 Rust `commands/sockets.rs` 保持一致：
-// - SOCKS5 监听器由 master 进程自己绑在 127.0.0.1，新增 / 关闭即时生效；
+// - SOCKS5 监听器由 master 进程自己绑定（默认 127.0.0.1），新增 / 关闭即时生效；
 // - rportfwd 真正在 agent 侧执行，下发后等 agent 回包，列表读服务端账本。
 //
 // 所有数据都走 Tauri command，界面里不出现 fetch / XHR / WebSocket。
@@ -108,6 +108,9 @@ export function SocketRelayDialog({
 
             {relay.tab === "socks" ? (
               <SocksRelayPanel
+                bindAddr={relay.socksBindAddr}
+                onBindAddrChange={relay.setSocksBindAddr}
+                bindAddrError={relay.errors.socksBindAddr}
                 port={relay.socksPort}
                 onPortChange={relay.setSocksPort}
                 portError={relay.errors.socksPort}

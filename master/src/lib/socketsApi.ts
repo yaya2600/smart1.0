@@ -2,7 +2,8 @@
 //!
 //! 两类操作在 Rust 侧走两条不同链路，前端只需调用对应命令：
 //!
-//! - **SOCKS5**：监听器由 master 进程自己起在 `127.0.0.1:<port>`，
+//! - **SOCKS5**：监听器由 master 进程自己起在 `<绑定地址>:<port>`（默认
+//!   `127.0.0.1`，可显式指定网卡），
 //!   `socks_*` 命令直调 `SocketRelayManager`，不经过 agent 任务队列。
 //! - **反向端口转发（rportfwd）**：真正的转发发生在 agent 上，`rportfwd_*`
 //!   命令会把 CommandID=2540 的 `agent.task` 入队；本文件只做参数校验、
@@ -27,15 +28,18 @@ const IPV4_SEGMENTS = 4;
 /** 单个 IPv4 段的字符数上限（`255` 为 3 位）。 */
 const IPV4_SEGMENT_MAX_CHARS = 3;
 
-/** SOCKS5 监听地址固定 loopback；同时用于表单下方说明。 */
+/** SOCKS5 监听器的默认绑定地址：仅回环。 */
+export const DEFAULT_SOCKS_BIND = "127.0.0.1";
+
+/** SOCKS5 监听地址说明：默认回环，允许显式对外开放。 */
 export const SOCKS_BIND_HINT =
-  "监听地址固定为 127.0.0.1，只有 master 本机能连；需要从外部访问请使用反向端口转发。";
+  "默认绑定 127.0.0.1，只有 master 本机能连；填 0.0.0.0 可让跳板 / 外部工具连入，请注意 SOCKS5 不带认证。";
 
 /** SOCKS5 监听器一行展示数据；字段名与 Rust `socks_list` 返回一致。 */
 export interface SocksServerRow {
   /** 已监听的本地端口。 */
   port: number;
-  /** 本地绑定地址，当前恒为 `127.0.0.1`。 */
+  /** 本地绑定地址，形如 `127.0.0.1:1080` 或 `0.0.0.0:1080`。 */
   localAddr: string;
 }
 
@@ -154,8 +158,12 @@ export function buildRportfwdRemoveTask(agentId: string, socketId: number): Demo
 export interface SocketRelayGateway {
   /** 列出该 agent 的 SOCKS5 监听器；未知 agent 返回空数组。 */
   socksList(agentId: string): Promise<SocksServerRow[]>;
-  /** 在 master 本机启动 SOCKS5 监听器。 */
-  socksAdd(agentId: string, port: string): Promise<{ message: string; port: number }>;
+  /** 在 master 本机启动 SOCKS5 监听器；`bindAddr` 缺省时绑 127.0.0.1。 */
+  socksAdd(
+    agentId: string,
+    port: string,
+    bindAddr?: string,
+  ): Promise<{ message: string; port: number }>;
   /** 关闭单个 SOCKS5 监听器。 */
   socksKill(agentId: string, port: string): Promise<{ message: string }>;
   /** 关闭该 agent 的全部 SOCKS5 监听器。 */
@@ -182,9 +190,9 @@ export const defaultSocketRelayGateway: SocketRelayGateway = {
     const { socksList } = await import("./commands");
     return socksList<SocksServerRow[]>(agentId);
   },
-  async socksAdd(agentId, port) {
+  async socksAdd(agentId, port, bindAddr) {
     const { socksAdd } = await import("./commands");
-    return socksAdd<{ message: string; port: number }>(agentId, port);
+    return socksAdd<{ message: string; port: number }>(agentId, port, bindAddr);
   },
   async socksKill(agentId, port) {
     const { socksKill } = await import("./commands");
@@ -222,8 +230,9 @@ export function socksAddWith(
   gateway: SocketRelayGateway,
   agentId: string,
   port: string,
+  bindAddr?: string,
 ): Promise<{ message: string; port: number }> {
-  return gateway.socksAdd(agentId, port);
+  return gateway.socksAdd(agentId, port, bindAddr);
 }
 
 /** 注入版：关闭单个 SOCKS5 监听器。 */

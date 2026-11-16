@@ -263,27 +263,27 @@ impl Accumulator {
             return Ok(());
         };
 
-        if let Some(content) = delta.get("content").and_then(Value::as_str) {
-            if !content.is_empty() {
-                self.text.push_str(content);
-                on_text(content);
-            }
+        if let Some(content) = delta.get("content").and_then(Value::as_str)
+            && !content.is_empty()
+        {
+            self.text.push_str(content);
+            on_text(content);
         }
 
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for call in tool_calls {
                 let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
                 let entry = self.calls.entry(index).or_default();
-                if let Some(id) = call.get("id").and_then(Value::as_str) {
-                    if !id.is_empty() {
-                        entry.id = id.to_owned();
-                    }
+                if let Some(id) = call.get("id").and_then(Value::as_str)
+                    && !id.is_empty()
+                {
+                    entry.id = id.to_owned();
                 }
                 if let Some(function) = call.get("function") {
-                    if let Some(name) = function.get("name").and_then(Value::as_str) {
-                        if !name.is_empty() {
-                            entry.name = name.to_owned();
-                        }
+                    if let Some(name) = function.get("name").and_then(Value::as_str)
+                        && !name.is_empty()
+                    {
+                        entry.name = name.to_owned();
                     }
                     if let Some(arguments) = function.get("arguments").and_then(Value::as_str) {
                         entry.arguments.push_str(arguments);

@@ -489,6 +489,8 @@ fn sanitize_storage_name(name: &str) -> String {
     if trimmed.is_empty() { "download.bin".to_owned() } else { trimmed }
 }
 
+// 9 个参数全是事件协议字段，拆成结构体只会在 6 个调用点堆样板代码，故保留平铺签名。
+#[allow(clippy::too_many_arguments)]
 pub fn download_progress_event(
     agent_id: u32,
     command_id: u32,

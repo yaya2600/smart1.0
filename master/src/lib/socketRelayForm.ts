@@ -19,6 +19,8 @@ export const RPORT_BUSY_PREFIX = "rport:";
 
 /** 单个字段的错误文案；对应字段为空表示通过。 */
 export interface RelayFieldErrors {
+  /** SOCKS5 本地监听地址错误 */
+  socksBindAddr?: string;
   /** SOCKS5 本地监听端口错误 */
   socksPort?: string;
   /** rportfwd 绑定地址错误 */
@@ -43,7 +45,24 @@ export interface RportfwdFormValues {
   forwardPort: string;
 }
 
-/** 校验 SOCKS5 端口；通过时返回空对象。 */
+/** SOCKS5 表单的两个字符串字段。 */
+export interface SocksFormValues {
+  /** master 侧监听地址，点分十进制 IPv4 */
+  bindAddr: string;
+  /** master 侧监听端口 */
+  port: string;
+}
+
+/** 校验 SOCKS5 监听地址 + 端口；通过时返回空对象。 */
+export function validateSocks(values: SocksFormValues): RelayFieldErrors {
+  const errors: RelayFieldErrors = {};
+  const parsed = parsePort(values.port);
+  if (!isIpv4(values.bindAddr)) errors.socksBindAddr = "监听地址必须是点分十进制 IPv4";
+  if (!parsed.ok) errors.socksPort = parsed.error;
+  return errors;
+}
+
+/** 只校验 SOCKS5 端口；保留给仅编辑端口的调用点。 */
 export function validateSocksPort(input: string): RelayFieldErrors {
   const parsed = parsePort(input);
   return parsed.ok ? {} : { socksPort: parsed.error };

@@ -85,6 +85,23 @@ pub async fn handle_agent_remove(
     Ok(())
 }
 
+/// 解析 `socks add` 的参数：兼容裸端口与 `绑定地址:端口` 两种写法。
+///
+/// 用最后一个 `:` 切分：前半段为空或全为数字时，整串仍按端口处理（旧用法与
+/// 形如 `:1080` 的误写都会落到端口解析错误）；否则前半段作为绑定地址返回。
+/// 当前不支持 IPv6 字面量（例如 `[::]:1080`），需要时再扩展。
+fn parse_socks_add_params(raw: &str) -> (Option<&str>, &str) {
+    let raw = raw.trim();
+    match raw.rsplit_once(':') {
+        Some((bind, port))
+            if !bind.is_empty() && !bind.chars().all(|value| value.is_ascii_digit()) =>
+        {
+            (Some(bind), port)
+        }
+        _ => (None, raw),
+    }
+}
+
 /// 分派 teamserver 侧（不需要 agent 参与）的 socket 中继子命令。
 ///
 /// 仅当命令号是 `CommandSocket` 且子命令命中 socks 四类操作时返回 `Some(回显文本)`；
@@ -100,14 +117,12 @@ async fn handle_teamserver_socket_task(
 
     let (_, command) = socket_command(info)?;
     let result = match command.as_str() {
-        "socks add" => Some(
-            sockets
-                .add_socks_server(
-                    agent_id,
-                    &required_string(info, &["Params", "Arguments"], "Params")?,
-                )
-                .await?,
-        ),
+        "socks add" => {
+            // 支持两种参数形态：裸端口 `1080`，或 `<绑定地址>:<端口>`（如 `0.0.0.0:1080`）。
+            let raw_params = required_string(info, &["Params", "Arguments"], "Params")?;
+            let (bind, port) = parse_socks_add_params(&raw_params);
+            Some(sockets.add_socks_server_on(agent_id, bind, port).await?)
+        }
         "socks list" => Some(sockets.list_socks_servers(agent_id).await),
         "socks kill" => Some(
             sockets

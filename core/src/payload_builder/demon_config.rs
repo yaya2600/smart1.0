@@ -70,24 +70,25 @@ pub(crate) fn merged_request_config(
         config.insert("JobExecution".to_owned(), Value::String(mode_str.to_owned()));
     }
     // ARC-05: StompDll — Archon-only optional victim DLL name.
-    if agent_name == "archon" && !config.contains_key("StompDll") {
-        if let Some(stomp_dll) = &defaults.stomp_dll {
-            config.insert("StompDll".to_owned(), Value::String(stomp_dll.clone()));
-        }
+    if agent_name == "archon"
+        && !config.contains_key("StompDll")
+        && let Some(stomp_dll) = &defaults.stomp_dll
+    {
+        config.insert("StompDll".to_owned(), Value::String(stomp_dll.clone()));
     }
     if let Some(injection) = &defaults.injection {
         let entry =
             config.entry("Injection".to_owned()).or_insert_with(|| Value::Object(Map::new()));
         if let Value::Object(map) = entry {
-            if !map.contains_key("Spawn64") {
-                if let Some(spawn64) = &injection.spawn64 {
-                    map.insert("Spawn64".to_owned(), Value::String(spawn64.clone()));
-                }
+            if !map.contains_key("Spawn64")
+                && let Some(spawn64) = &injection.spawn64
+            {
+                map.insert("Spawn64".to_owned(), Value::String(spawn64.clone()));
             }
-            if !map.contains_key("Spawn32") {
-                if let Some(spawn32) = &injection.spawn32 {
-                    map.insert("Spawn32".to_owned(), Value::String(spawn32.clone()));
-                }
+            if !map.contains_key("Spawn32")
+                && let Some(spawn32) = &injection.spawn32
+            {
+                map.insert("Spawn32".to_owned(), Value::String(spawn32.clone()));
             }
         }
     }
@@ -142,10 +143,10 @@ pub(crate) fn validate_rust_agent_amsi_etw(
 }
 
 fn insert_default_string(config: &mut Map<String, Value>, key: &str, value: Option<String>) {
-    if !config.contains_key(key) {
-        if let Some(value) = value {
-            config.insert(key.to_owned(), Value::String(value));
-        }
+    if !config.contains_key(key)
+        && let Some(value) = value
+    {
+        config.insert(key.to_owned(), Value::String(value));
     }
 }
 

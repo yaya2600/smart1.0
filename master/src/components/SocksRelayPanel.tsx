@@ -1,13 +1,20 @@
-// SOCKS5 面板：本地监听端口表单 + 当前监听器列表。
+// SOCKS5 面板：监听地址 / 端口表单 + 当前监听器列表。
 //
-// SOCKS5 监听器由 master 进程绑定在 127.0.0.1，新增 / 关闭即时生效，
-// 因此这里只负责收集端口、展示服务端账本，不做任何网络连接。
-import type { SocksServerRow } from "../lib/socketsApi";
+// SOCKS5 监听器由 master 进程自己绑定，默认 127.0.0.1，也可显式填 0.0.0.0
+// 对外开放；新增 / 关闭即时生效，因此这里只收集参数、展示服务端账本，
+// 不做任何网络连接。
+import { SOCKS_BIND_HINT, type SocksServerRow } from "../lib/socketsApi";
 import { SOCKS_BUSY_PREFIX } from "../lib/socketRelayForm";
 import { RelayListShell } from "./RelayListShell";
 
 /** SOCKS5 面板入参。 */
 export interface SocksRelayPanelProps {
+  /** 监听地址输入框当前值 */
+  bindAddr: string;
+  /** 监听地址输入变化 */
+  onBindAddrChange: (value: string) => void;
+  /** 监听地址字段错误文案 */
+  bindAddrError?: string;
   /** 端口输入框当前值 */
   port: string;
   /** 端口输入变化 */
@@ -36,6 +43,9 @@ export interface SocksRelayPanelProps {
 
 /** SOCKS5 表单与监听器列表。 */
 export function SocksRelayPanel({
+  bindAddr,
+  onBindAddrChange,
+  bindAddrError,
   port,
   onPortChange,
   portError,
@@ -52,6 +62,19 @@ export function SocksRelayPanel({
   return (
     <>
       <div className="field">
+        <label htmlFor="relaySocksBind">监听地址</label>
+        <input
+          id="relaySocksBind"
+          className={bindAddrError ? "is-invalid" : undefined}
+          placeholder="127.0.0.1"
+          value={bindAddr}
+          onChange={(event) => onBindAddrChange(event.target.value)}
+        />
+        <p className={bindAddrError ? "field-error is-visible" : "field-error"}>
+          {bindAddrError ?? ""}
+        </p>
+      </div>
+      <div className="field">
         <label htmlFor="relaySocksPort">本地端口</label>
         <input
           id="relaySocksPort"
@@ -65,10 +88,7 @@ export function SocksRelayPanel({
           {portError ?? ""}
         </p>
       </div>
-      <p className="form-note">
-        监听地址固定为 127.0.0.1，只有 master 本机能连；浏览器 / 工具把 SOCKS5
-        代理指向该端口即可走到目标内网。
-      </p>
+      <p className="form-note">{SOCKS_BIND_HINT}</p>
 
       <RelayListShell
         title="当前 SOCKS5 监听"

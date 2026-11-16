@@ -352,8 +352,8 @@ pub struct Core {
 | **P3** | 单进程接线：`Arc<Core>` 装配、14 个 Tauri command、`DomainEvent` 桥 | `SmartLink.exe` 起得来，能列 agent | 3 |
 | **P4** | 屏幕 `FrameSink`→channel；AI `CoreCommand` 直调；KB 收敛 | 屏幕预览与 AI 工具直调通过 | 3 |
 | **P5** | 前端收敛：删 Operators/Audit/Credentials/Graph/连接面，四视图跑活数据 | UI 无死链、无 40056 | 2 |
-| **P6** | 测试网重建：teamserver/tests、dispatch 测试、automatic-test | 全绿，E2E 六项通过 | 3 |
-| **P7** | 打包验收：体积、端口、冷启动、崩溃恢复 | §9 验收表全过 | 1 |
+| **P6** | 测试网重建：teamserver/tests、dispatch 测试、automatic-test | 全绿，E2E 六项通过 | 3（已完成） |
+| **P7** | 打包验收：体积、端口、冷启动、崩溃恢复 | §9 验收表全过 | 1（已完成） |
 | **P8** | 文档与出库：docs/AGENTS/README/scripts/.beads/gen | 提交并推送 | 已完成 |
 
 P1 与 P6 可交叉（测试随模块搬），P5 可在 P3 后并行。
@@ -594,7 +594,7 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
    - **判废（直接 `use red_cell::*`，v2 无对应通道）**：`agent_deletion_cleanup` / `agent_liveness_timeout` / `havoc_compatibility` / `http_lifecycle*`（5）/ `http_listener_pipeline` / `load_and_chaos` / `malformed_demon_packets` / `monotonic_ctr_checkin` / `pivot_dispatch` / `red_cell_public_api` / `socks5_relay`。
    - **判废（`mod common;` 拉 teamserver harness，或 operator WS + reqwest 全链路）**：`assembly_dispatch` / `mock_demon_agent_checkin` / `output_dispatch_basic` / `archon_magic_rejection` / `output_dispatch_command`（52 KB）/ `output_dispatch_config`（51 KB）/ `output_dispatch_harvest` / `token_dispatch`（47 KB）/ `process_dispatch`（45 KB）/ `filesystem_dispatch` / `screenshot_dispatch` / `net_dispatch` / `e2e_operator_agent_session` / `c_agent_replay`（依赖 `teamserver/build.rs` 注入的 `DEMON_C_HARNESS_BIN` 与 `tests/wire-corpus/`）。
    - **留存价值记账**：上述 payload 构造函数（`command_error_win32_payload` / `command_error_token_payload` / `sleep_payload` / `TOKEN_*` 十个子命令常量 / `dir_payload` 的 `le_utf16` / `le_bytes` 布局）与 C harness 语料，后续可在 `core` 按 `CallbackParser` 单测重建。
-4. **P6d `automatic-test/` 审计（进行中）**：`rg -n "40056|50000|red-cell-cli|pyo3|smb|dns"`，清掉 REST / 多端口 / 旁路进程假设，入口收敛到单 `SmartLink.exe` + agent 回连口；`test.py` / `lib/deploy.py` / `lib/config.py` / `screen_udp_acceptance.py` 逐个过。
+4. **P6d `automatic-test/` 审计（✅ 已完成，实跑记录见 §11.13 / §11.14）**：`rg -n "40056|50000|red-cell-cli|pyo3|smb|dns"`，清掉 REST / 多端口 / 旁路进程假设，入口收敛到单 `SmartLink.exe` + agent 回连口；`test.py` / `lib/deploy.py` / `lib/config.py` / `screen_udp_acceptance.py` 逐个过。
 
    **4.0 驱动策略决策（2026-11-15 实测后拍板）**：v2 没有外部控制通道。`lib/cli.py` 包装的 `red-cell-cli` 已随 `client-cli/` 消失，`test.py` 启动时的 `shutil.which("red-cell-cli")` 检查使整套场景**一行都跑不起来**。三条候选：
 
@@ -769,3 +769,17 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **P8 后验收**：`run_105807_605a3a5b` 场景 30 PASSED 0.5 s；用其 `profile.yaotl` 手工冷启动（`Start-Process` + 100 ms 轮询 `Get-NetTCPConnection`）：`19200` 就绪 **0.7186 s**、`50199` 就绪 **0.7167 s**，监听面 `0.0.0.0:19200` + `127.0.0.1:50199`，OwningProcess 均为 SmartLink（pid 6112）；`Stop-Process -Force` 后 2 s 两个端口监听数归 0。`target/release/SmartLink.exe` = **26,651,648 B（24.68 MB）**，LastWriteTime 14:07:20（本轮只改 agent，未重建壳）。
 - **质量门**：`cargo fmt --all -- --check` OK；`cargo clippy -p phantom --all-targets` 靶机 exit 0，`session_recovery.rs` / `registration.rs` 零告警（唯一一条 `assertions_on_constants` 已改为局部变量断言）；裸 `cargo check` OK；靶机单测 293 passed。
 - **测试计划**：§3 新增 3.13「master 重启后 Phantom 自动重注册」（证据取 `session appears dead` / `registration complete`），条数 12 → 13；汇总 **117 → 118 条 / 109 → 110 PASS**，维持 0 SKIP / 5 N/A / 0 PARTIAL / 3 BLOCKED / 0 FAIL。3 BLOCKED 仍为 4.28 / 4.29（SOCKS 硬绑 `127.0.0.1`，`core/src/sockets/mod.rs:98`）与 4.31（无域控取不到 `.kirbi`）；5 N/A 仍为 6.6–6.10（v2 已砍 audit 表），架构性 N/A 不得转 PASS。
+
+### 11.14 第二十一轮 · SOCKS5 可指定绑定地址 + clippy 整理（2026-11-17）
+
+- **范围**：解除 §11.13 遗留的 4.28 / 4.29 硬阻塞——SOCKS5 监听器原先固定 `127.0.0.1`，跳板机侧无法连入；顺带把若干嵌套 `if` 折叠成 let-chain（纯结构整理，行为不变）。本轮不改协议、不改 agent。
+- **`core/src/sockets/mod.rs`**：新增 `DEFAULT_SOCKS_BIND = "127.0.0.1"`（无认证中继默认只绑回环）与 `add_socks_server_on(agent_id, bind: Option<&str>, port)`；原 `add_socks_server` 保留原签名转调新方法（传 `None` 即回环），既有调用零改动。`bind` 为 `None` 或空白时回落默认值，地址语法交给 `TcpListener::bind`，失败映射为 `SocketRelayError::BindFailed`。监听器仍以端口作为 agent 内唯一键，换绑定地址需先 kill 再 add。
+- **`core/src/agent_tasks/agents.rs`**：`socks add` 的 `Params` 兼容两种写法——裸端口 `1080`，或 `<绑定地址>:<端口>`（如 `0.0.0.0:1080`）。新增 `parse_socks_add_params` 用最后一个 `:` 切分，前半段为纯数字或空时整串按端口处理（旧用法不破），当前不支持 IPv6 字面量。
+- **`master/src-tauri/src/commands/sockets.rs`**：`socks_add` 新增可选参数 `bind_addr`；新增 `resolve_socks_bind` 做 IPv4 点分十进制前置校验并复用同一 `DEFAULT_SOCKS_BIND` 常量；日志补 `bind_addr` 字段；命令文档改为「默认回环，可显式选择网卡」。
+- **`core/src/dispatch/socket.rs`**：`ReverseProxy` 的 `Write` / `Close` 回调由嵌套 `if` 折叠为 let-chain，失败路径仍是原有的 `warn` 日志 + `agent_response_event(..., "Error", ...)` 广播，**行为不变**。
+- **前端**：`socketsApi.ts` 的 `socksAdd` 增加可选 `bindAddr` 与默认常量，`SOCKS_BIND_HINT` 改为说明「0.0.0.0 会暴露无认证 SOCKS5」；`socketRelayForm.ts` 新增 `SocksFormValues` 与 `validateSocks`（地址 + 端口一起校验）；`SocksRelayPanel.tsx` 增加监听地址输入框；`useRelayController.ts` / `SocketRelayDialog.tsx` / `commands.ts` 同步签名；`socketsApi.test.ts` 补绑定地址用例。
+- **其余 20 个文件**：`common/src/config/profile.rs`、`common/src/crypto/agent_transport/primitives.rs`、`common/src/demon/screen_*`、`core/src/ai/provider/*`、`core/src/payload_builder/*`、`core/src/upload_session.rs`、`edge/src/listeners/manager/mod.rs`、`core/src/dispatch/{output,util,dispatcher_runtime,filesystem/download}.rs`、`core/src/demon/callback.rs`、`core/src/agents/mod.rs` 为 clippy let-chain 折叠与 `cargo fmt` 格式化，无行为变更。
+- **质量门**：`cargo fmt --all -- --check` OK；`tsc --noEmit`（master 内）0 错误；裸 `cargo check` OK；`cargo test -p master --lib -- --test-threads=1` **69 passed**；`cargo test -p smartlink-core --lib sockets -- --test-threads=1` **67 passed**；`cargo clippy -p smartlink-core -p smartlink-edge -p red-cell-common -p master --all-targets` 退出码 0，仅既有测试告警，本轮改动文件无新增告警。全 workspace clippy 仍会命中 `agent/specter` 的 64 条既有告警（`src/spoof.rs:484/496` 等），不属本轮范围。
+- **P6 / P7 补记依据**：`automatic-test` 场景 30–34 在 §11.13 的 `run_105548_f42dc238` 中 5 passed / 0 failed；测试计划 118 条 / 110 PASS / 5 N/A / 3 BLOCKED / 0 FAIL；`target/release/SmartLink.exe` 24.68 MB，冷启动 `19200` / `50199` 双端口 0.7167–0.7186 s 就绪，`Stop-Process` 后 2 s 监听归零。据此 §4 表 P6、P7 标「已完成」。
+- **BLOCKED 口径收窄**：4.28 / 4.29 的阻塞原因由「SOCKS 监听硬绑 `127.0.0.1`」改为「缺跳板机拓扑」——代码侧已支持指定绑定地址，剩余只是测试环境没有可用跳板；4.31 仍为无域控取不到 `.kirbi`。三条均为环境限制，不是代码缺陷，也不得转 PASS。
+- **磁盘事故记账**：本轮 clippy 曾因 D 盘 0 字节中断（`os error 112`，非代码问题）；清理 `target/debug/incremental`（30.32 GB）后重跑通过。`target/` 当前总计约 252 GB，后续大改前先看剩余空间。

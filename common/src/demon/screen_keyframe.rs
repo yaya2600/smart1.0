@@ -93,10 +93,10 @@ impl ScreenKeyframeThrottle {
             ScreenKeyframeCause::PeriodicFallback => self.fallback_interval_us,
             ScreenKeyframeCause::FrameLoss => self.loss_interval_us,
         };
-        if let Some(last) = self.last_request_us {
-            if now_us.saturating_sub(last) < interval_us {
-                return false;
-            }
+        if let Some(last) = self.last_request_us
+            && now_us.saturating_sub(last) < interval_us
+        {
+            return false;
         }
 
         self.pending = true;

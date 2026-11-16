@@ -782,11 +782,11 @@ impl RunHandle {
         let approved = loop {
             {
                 let mut state = self.state.lock().await;
-                if let Some(pending) = state.pending.as_mut() {
-                    if let Some(decision) = pending.decision.take() {
-                        state.pending = None;
-                        break decision;
-                    }
+                if let Some(pending) = state.pending.as_mut()
+                    && let Some(decision) = pending.decision.take()
+                {
+                    state.pending = None;
+                    break decision;
                 }
             }
             if self.is_cancelled() {
@@ -817,10 +817,10 @@ impl RunHandle {
             self.to_record(&state)
         };
         self.save_record(record).await;
-        if let Some(store) = self.store.as_ref() {
-            if let Err(error) = store.clear_pending(&run_id).await {
-                warn!(%run_id, %error, "清除待确认批次失败");
-            }
+        if let Some(store) = self.store.as_ref()
+            && let Err(error) = store.clear_pending(&run_id).await
+        {
+            warn!(%run_id, %error, "清除待确认批次失败");
         }
         self.emit(RunEventBody::Status { status: target }).await;
         approved
@@ -2658,10 +2658,10 @@ fn prune_runs(runs: &mut HashMap<String, Arc<RunHandle>>) {
         }
         runs.remove(&run_id);
     }
-    if runs.len() >= MAX_RETAINED_RUNS {
-        if let Some((run_id, _)) = oldest {
-            runs.remove(&run_id);
-        }
+    if runs.len() >= MAX_RETAINED_RUNS
+        && let Some((run_id, _)) = oldest
+    {
+        runs.remove(&run_id);
     }
 }
 
@@ -3067,10 +3067,11 @@ async fn remember_session(
 
     let key = (operator.to_owned(), session_id);
     let mut map = sessions.write().await;
-    if map.len() >= MAX_RETAINED_SESSIONS && !map.contains_key(&key) {
-        if let Some(oldest) = map.keys().next().cloned() {
-            map.remove(&oldest);
-        }
+    if map.len() >= MAX_RETAINED_SESSIONS
+        && !map.contains_key(&key)
+        && let Some(oldest) = map.keys().next().cloned()
+    {
+        map.remove(&oldest);
     }
     map.insert(key, trimmed);
 }
