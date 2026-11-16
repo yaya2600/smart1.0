@@ -32,6 +32,7 @@ mod legacy_loop;
 mod pivot_bridge;
 mod screen_bridge;
 mod screen_udp;
+mod session_recovery;
 mod working_hours;
 
 /// Running state of a Specter agent session.

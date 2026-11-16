@@ -30,10 +30,16 @@ fn hex_prefix(bytes: &[u8]) -> String {
 /// First tries to classify as a session packet (connection_id lookup), then as
 /// a registration packet. Returns [`EcdhOutcome::NotEcdh`] when the body is not
 /// a valid ECDH packet (caller should fall through to the Archon handler).
-/// Returns [`EcdhOutcome::HandledReject`] when the packet is positively
-/// identified as an ECDH registration but rejected by the replay guard
-/// (duplicate fingerprint or DB error); the caller must short-circuit with a
-/// fake 404 and MUST NOT fall through to the Archon path.
+/// Returns [`EcdhOutcome::HandledReject`] in two cases that must short-circuit
+/// with a fake 404 instead of falling through to the Archon path:
+///
+/// 1. the packet is positively identified as an ECDH registration but rejected
+///    by the replay guard (duplicate fingerprint or DB error);
+/// 2. the first 16 bytes were treated as a `connection_id` candidate but no
+///    session exists for it **and** the body cannot be parsed as a registration
+///    packet either — i.e. a packet addressed to a session that the server has
+///    already dropped (typical after a master restart). Parsing it as a Demon
+///    packet only produces a misleading `expected N bytes, got 0` error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn process_ecdh_packet(
     listener_name: &str,
@@ -46,6 +52,11 @@ pub(crate) async fn process_ecdh_packet(
     external_ip: IpAddr,
 ) -> Result<EcdhOutcome, ListenerManagerError> {
     let ecdh_db = database.ecdh();
+
+    // 前 16 字节曾被当作连接 ID 候选、但在会话表里查不到。注册包同样会
+    // 产生候选（前 16 字节是随机 X25519 材料），所以这里只记录事实，
+    // 是否按「过期会话」拒绝要等注册解析也失败之后再定。
+    let mut stale_session_candidate = false;
 
     // Try session first: look up the first 16 bytes as a connection_id.
     if let Some(candidate_id) = extract_connection_id_candidate(body) {
@@ -65,6 +76,7 @@ pub(crate) async fn process_ecdh_packet(
             Ok(None) => {
                 // 连接 ID 候选未命中会话：可能是注册包（前 16 字节是随机
                 // 密钥材料），也可能是会话刚被清理。保留 debug 以便事后区分。
+                stale_session_candidate = true;
                 debug!(
                     candidate_id = %hex_prefix(&candidate_id),
                     body_len = body.len(),
@@ -92,6 +104,18 @@ pub(crate) async fn process_ecdh_packet(
     };
 
     if body.len() < ECDH_REG_MIN_LEN {
+        // 长度不足以构成注册包，但前 16 字节已被当成连接 ID 候选：这是发往
+        // 已不存在会话的短控制包。落到 Archon/Demon 通道只会报出误导性的
+        // `invalid Demon packet size`，因此直接按过期会话拒绝。
+        if stale_session_candidate {
+            warn!(
+                listener = listener_name,
+                client_ip = %external_ip,
+                body_len = body.len(),
+                "ECDH packet for unknown session (too short to be a registration) — rejecting"
+            );
+            return Ok(EcdhOutcome::HandledReject);
+        }
         return Ok(EcdhOutcome::NotEcdh);
     }
 
@@ -121,6 +145,13 @@ pub(crate) async fn process_ecdh_packet(
                 );
             } else {
                 debug!(listener = listener_name, error = %e, "ECDH registration packet open failed");
+            }
+            // 注册解析失败，同时前 16 字节命中过连接 ID 候选：这是发往已不
+            // 存在会话的 ECDH 包（master 重启后最常见）。Archon 信封在这之前
+            // 已被排除，落到 Demon 通道只会把 AES-GCM 密文当包头解析并报
+            // `expected N bytes, got 0`，所以在这里按过期会话拒绝。
+            if stale_session_candidate {
+                return Ok(EcdhOutcome::HandledReject);
             }
             return Ok(EcdhOutcome::NotEcdh);
         }

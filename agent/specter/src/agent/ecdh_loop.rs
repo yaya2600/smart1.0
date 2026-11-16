@@ -95,6 +95,9 @@ impl SpecterAgent {
 
     /// Main ECDH run loop (used instead of `run` when listener_pub_key is set).
     pub(super) async fn run_ecdh_loop(&mut self) -> Result<(), SpecterError> {
+        // 连续发送/解析失败计数：达到阈值即判定服务端已丢弃本会话（典型场景是
+        // master 重启后 `ts_ecdh_sessions` 被重建），清空本地会话并重新注册。
+        let mut failure_streak: u32 = 0;
         loop {
             if self.reached_kill_date() {
                 info!(
@@ -113,13 +116,24 @@ impl SpecterAgent {
             self.sleep_with_stream(delay, ScreenTransport::Ecdh).await;
 
             let message = match self.ecdh_checkin_and_get_job().await {
-                Ok(m) => m,
+                Ok(m) => {
+                    failure_streak = 0;
+                    m
+                }
                 Err(e) => {
+                    failure_streak += 1;
                     warn!(
                         agent_id = format_args!("0x{:08X}", self.agent_id),
+                        failure_streak,
                         error = %e,
                         "ecdh checkin failed, will retry"
                     );
+                    // 旧会话在服务端已不存在时，任何重试都会以同样的错误失败；
+                    // 只有重新注册才能拿到新的 connection_id 与新 seq 起点。
+                    if Self::session_failure_limit_reached(failure_streak) {
+                        self.recover_session().await;
+                        failure_streak = 0;
+                    }
                     continue;
                 }
             };

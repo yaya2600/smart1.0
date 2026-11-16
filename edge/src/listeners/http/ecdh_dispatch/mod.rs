@@ -19,3 +19,6 @@ pub(crate) use types::EcdhOutcome;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_stale_session;
