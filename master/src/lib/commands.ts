@@ -127,6 +127,10 @@ export const CMD = {
   rportfwdRemove: "rportfwd_remove",
   /** 下发 rportfwd clear（参数 agentId）。 */
   rportfwdClear: "rportfwd_clear",
+  /** 列出 exe 同级 logs/ 下的 .log 文件（无参数）。 */
+  logsList: "logs_list",
+  /** 从字节偏移增量读取一个日志文件（参数 fileName / offset / maxBytes）。 */
+  logsTail: "logs_tail",
   /** 生效中的 profile 只读快照（原 /api/v1/profile）。 */
   serverProfile: "server_profile",
 } as const;
@@ -445,4 +449,17 @@ export function rportfwdRemove<T = unknown>(agentId: string, socketId: number): 
 /** 下发 rportfwd clear；agent 侧清空全部转发。 */
 export function rportfwdClear<T = unknown>(agentId: string): Promise<T> {
   return call<T>(CMD.rportfwdClear, { agentId });
+}
+/** 列出 exe 同级 logs/ 下的日志文件；目录不存在时返回空数组。 */
+export function logsList<T = unknown>(): Promise<T> {
+  return call<T>(CMD.logsList);
+}
+
+/** 增量读取日志；maxBytes 省略时由后端用 256 KiB 默认值。 */
+export function logsTail<T = unknown>(
+  fileName: string,
+  offset: number,
+  maxBytes?: number,
+): Promise<T> {
+  return call<T>(CMD.logsTail, { fileName, offset, maxBytes });
 }

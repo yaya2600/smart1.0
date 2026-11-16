@@ -267,6 +267,9 @@ pub fn run() {
             commands::sockets::rportfwd_add,
             commands::sockets::rportfwd_remove,
             commands::sockets::rportfwd_clear,
+            // 3b-7：运行日志页只读 exe 同级 logs/，按字节偏移增量读取。
+            commands::logs::logs_list,
+            commands::logs::logs_tail,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,

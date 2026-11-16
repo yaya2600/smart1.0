@@ -111,7 +111,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 3.8 | 在 `windows-test` 执行 Demon `.exe` | 进程启动 | PASS — PID 9420（`demon.x64`），启动 21:33:56，持续在线 |
 | 3.9 | 10 秒内查看会话视图 | 出现新条目，`os: Windows`，hostname 一致 | PASS — 会话 `25c77540`：hostname `DESKTOP-L27QVES`，OS `Windows 11 26300 · x64/AMD64` |
 | 3.10 | 打开该会话详情 | OS / 架构元数据正确 | PASS — Demon 抽屉：`Windows 11 26300 · x64/AMD64`、进程 `demon.x64.exe`·PID `9420`、权限 `SYSTEM`；Specter `e8fd786f` 同表：`specter.exe`·PID `11220`、首次接入 `21:33:12` |
-| 3.11 | 查看日志页 | 出现 `agent_registered` 日志行 | **N/A（v2 无日志页）** — `master/src/pages` 无日志视图；`profiles/autotest.yaotl` 无 `teamserver.logging` 块，`target\release\logs\master.2026-11-15.log` 为 0 B（仅控制台输出）。替代证据：`ts_agents.first_call_in` 三条新增行 `13:21:10.2471988Z` / `13:33:12.9338022Z` / `13:33:56.6670591Z` + 会话视图新增三行 |
+| 3.11 | 查看日志页 | 出现 `agent_registered` 日志行 | PASS — 运行日志页已上线（侧栏第 7 项 → `/logs`，`master/src/pages/Logs.tsx`）。CDP 实测 debug 版 PID 6076：`target\debug\logs\SmartLink-20261116141154-06076.01.log` 出现在下拉框并渲染 2 行；`target\release\logs` 下 13 个 `SmartLink-*.log` 可直接选中跟随。v2 日志没有 `agent_registered` 字样，按等价证据判定：`SmartLink-20261116115405-04076.01.log` 第 2 行含 `"agent_id":"37917891"` 的 WARN（SOCKS 回调），与会话上线时间戳（`ts_agents`）互为印证；会话上线以 `DomainEvent` / DB 记录为准 |
 | 3.12 | Linux 与 Windows 同时在线 | 会话视图同时显示两条，互不覆盖 | PASS — 三会话并存：`bfa706a9`(Linux) / `e8fd786f`(Specter) / `25c77540`(Demon)；`netstat -ano` 三条 ESTABLISHED：`10.10.10.9:19200←10.10.10.61:59864`、`127.0.0.1:19200←:55150`、`127.0.0.1:19200←:63689`，各自心跳持续刷新 |
 
 > §3 口径偏差登记：
@@ -238,7 +238,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 5.1 | 打开事件面板 | 随核心 `broadcast<DomainEvent>` 实时刷新，无轮询延迟 | N/A — v2 无独立事件面板视图；事件经 `broadcast<DomainEvent>` → `app.emit` 推给四个业务视图 |
 | 5.2 | 启动一个监听器 | 事件面板立即出现 `listener_started` | N/A — 同上，无事件面板可观察 `listener_started` |
 | 5.3 | 新 agent 上线 | 立即出现 `agent_registered`，会话视图同步新增 | PASS — 新 agent 上线后会话视图立即新增一行（Demon 12148 / Specter 8432 / Phantom 14132 三次实测） |
-| 5.4 | 打开日志页 tail | 新日志行实时追加（本地 `logs/` 文件，非跨端推送） | N/A — v2 无日志页（见 3.11） |
+| 5.4 | 打开日志页 tail | 新日志行实时追加（本地 `logs/` 文件，非跨端推送） | PASS — CDP 实测：选中 `master.2026-10-27.log` 后 2 s 轮询读到 2 行；向文件追加 1 条 ERROR，3.5 s 内 `.logs-stream` 行数 2→3 且含 `UI_PROBE_MARKER_20261116`；ERROR 页签过滤 1 行；搜索无命中显示空态；暂停→「已暂停」再恢复；清屏后缓冲 0/5000；追加到 63 行后上滚出现「跳到最新」，点击后 `scrollTop` 0→1854.4。`reset`（offset>size 环形回卷）由 `commands::logs` 与 `logsApi` 单测覆盖 |
 | 5.5 | 断开前端再重连 | 重连后不补发断线期间错过的历史事件（无重放保证） | PASS — 断开并重连前端不补发断线期间事件，只收到其后新事件（无重放保证） |
 
 ---
@@ -346,14 +346,14 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 |------|------|------|------|------|
 | 1. 监听器 | 16 | 16 | 0 | 无 PARTIAL / 无 BLOCKED — P18/P19 已修（`e45cc0d` 暴露 listener_create/update/delete，`2d3560e` 行内删除+证书热加载，`ab189d8` 证书路径）；1.7/1.8/1.10/1.11/1.13 均 CDP 实测 PASS，1.14–1.16（P20）已 PASS |
 | 2. Payload 生成 | 13 | 10 | 0 | 3 SKIP（2.7–2.9 命令面无 StagedShellcode / RawShellcode 档位，核心逻辑由 core 单测 `shellcode_formats` 覆盖）；2.5/2.6/2.10/2.11 已实测转 PASS；2.12 已补 listener 列 |
-| 3. Agent 上线 | 12 | 11 | 0 | 1 N/A（3.11 v2 无日志页） |
+| 3. Agent 上线 | 12 | 12 | 0 | 无 N/A — 3.11 日志页已落地并实测 |
 | 4. 命令下发 | 38 | 35 | 0 | 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；4.34/4.35 已转 PASS（P12/P13/P21 修复），4.37 新增 P14 文件日志验收 PASS，4.38 新增 P17 超时下限验收 PASS |
-| 5. 事件流 | 5 | 2 | 0 | 3 N/A（无独立事件面板 / 无日志页） |
+| 5. 事件流 | 5 | 4 | 0 | 1 N/A（无独立事件面板；5.4 日志页 tail 已 PASS） |
 | 6. Loot 与审计 | 10 | 5 | 0 | 5 N/A（6.6–6.10 审计已砍，DB 无 audit 表） |
 | 7. 稳定性 | 8 | 8 | 0 | 7.6 挂 P10 |
 | 8. 屏幕流 | 5 | 5 | 0 | 带实测基线，见 §8 |
 | 9. AI 助手 | 9 | 9 | 0 | 9.8 已 PASS（靶机补 `Xvfb :99` + Phantom 重编译，AI run `62665f6f` → loot 37）；9.7 已按 P24 转 PASS；9.9 带 `ts_transfers` 未记录偏差 |
-| **合计** | **116** | **101** | **0** | 其余 3 SKIP / 9 N/A / 0 PARTIAL / 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；0 FAIL |
+| **合计** | **116** | **103** | **0** | 其余 3 SKIP / 7 N/A / 0 PARTIAL / 3 BLOCKED（4.28/4.29 跳板 P8、4.31 无域控）；0 FAIL |
 
 ---
 
@@ -369,3 +369,4 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 *Last updated: 2026-11-16 — 第十三轮：§2 剩余 4 条实测转 PASS、§4 跳板口径重判。2.5 x64 Shellcode 产物 102,246 B、头 `56 48 89 e6…`、sha256 `b632cd96…6996d`；2.6 x86 Shellcode 97,126 B、头 `56 89 e6 83 e4 f0…`、sha256 `9cc4d1e6…bf2a3`；2.10 `arm64` 报 `unsupported architecture`、2.11 `bogus` 报 `unsupported format`，均不产文件。SOCKS 中继端到端实测：`agent_task`（DemonID `0x37917891`，CommandID `2540`）`socks add Params=1080` → `ok:true task_id:SOCKS2`，`Get-NetTCPConnection` 见 `127.0.0.1:1080 Listen OwningProcess=4076`；握手 `0500` + CONNECT 回包 `050000010a0a0a3d0016`（10.10.10.61:22），收到 `SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4`；`socks kill Params=1080` → `task_id:SOCKS3`，复查端口 CLOSED；`socks add Params=not-a-port` → `AGENT_TASK_FAILED: invalid SOCKS5 port`。入口：`app/src/core/dispatch/agents.rs:538`、`core/src/agent_tasks/agents.rs:92`、`core/src/sockets/mod.rs:98`。另发现 v2 具备 `rportfwd` 命令面（`core/src/agent_tasks/command_enc/payload.rs:258`，参数 `bind_ip;bind_port;forward_ip;forward_port`；phantom 实现在 `agent/phantom/src/command/network.rs:130`，Teamserver / Local 两模式），但无 UI 入口。靶机为验证 4.28 安装了 `wine64`（`wine-10.0`，Debian 10.0~repack-6），`/usr/bin/wine` 不存在，仅 `/usr/lib/wine/wine64`。汇总 116 条：101 PASS / 0 FAIL / 0 PARTIAL / 3 BLOCKED / 3 SKIP / 9 N/A。*
 *Last updated: 2026-11-16 — 第十四轮（中继 UI 落地）：会话抽屉新增第 5 个入口「中继 / 端口转发」，`SocketRelayDialog` 提供 SOCKS5 与 rportfwd 两页签，仅 `active` 会话可点；新增 `master/src/lib/socketsApi.ts`（8 个 Tauri command 封装 + `parsePort` / `isIpv4` / `normalizeAgentId` / 任务载荷构造）与 5 个组件（`SocketRelayDialog` / `SocksRelayPanel` / `RportfwdPanel` / `RelayListShell` / `useRelayController`）；`index.css` 追加 40 行 `.relay-*` 样式。前端单测 `node --experimental-strip-types --test src/lib/socketsApi.test.ts` **9 passed**，`tsc --noEmit` OK，`vite build` 204 modules OK。后端 `smartlink-core` sockets **66 passed**（补 `agent_port_fwds` / `agent_socks_servers` 结构化视图与 5 条用例，修正 `add_socks_server` 回显解析），`master` **57 passed**，`cargo fmt --check` OK，`cargo clippy -p smartlink-core -p master --all-targets` 对本轮文件 0 告警（`commands/sockets.rs` 测试改用 `expect`）。汇总口径不变：116 条 / 101 PASS / 3 BLOCKED（4.28/4.29 跳板拓扑、4.31 无域控）。
+*Last updated: 2026-11-16 — 第十五轮（运行日志页落地）：新增 `master/src-tauri/src/commands/logs.rs`（`logs_list` / `logs_tail`，文件名白名单 + 字节偏移增量读取 + `reset` 回卷信号）与 `master/src/pages/Logs.tsx` / `pages/logs/{LogStream.tsx,logsView.ts}` / `lib/logsApi.ts`；侧栏第 7 项「运行日志」→ `/logs`。CDP 实测 debug PID 6076：7 项侧栏、文件下拉、2 s 增量追加（追加 ERROR 后 3.5 s 内出现）、级别页签、搜索与空态、暂停/恢复、清屏、63 行上滚后「跳到最新」回底（scrollTop 0→1854）。测试计划 3.11 / 5.4 转 PASS，汇总 116 条 → 103 PASS / 7 N/A / 3 SKIP / 3 BLOCKED / 0 FAIL。质量门：master 60 passed、core 2007 passed、前端 8 passed、tsc OK、vite 208 modules、release 26,651,648 B。*

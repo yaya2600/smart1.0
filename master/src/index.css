@@ -2461,3 +2461,64 @@ svg { display: block; }
   .relay-dialog { width: 100%; }
   .relay-table-wrap { max-height: 26vh; }
 }
+/* ===== 运行日志页（logs_list / logs_tail 增量跟随） =====
+   组件：pages/Logs.tsx + pages/logs/LogStream.tsx
+   面板本体沿用 .panel / .panel-head / .panel-foot；这里只补流视图、空态与选择控件。 */
+/* 面板头在窄屏要优先保住文件选择与搜索，比审计页再紧一点 */
+.logs-panel .panel-head { gap: 10px; }
+.logs-panel .panel-title-group { gap: 10px; }
+/* 文件下拉：与审计页筛选框同规格，过长文件名靠截断而不是撑宽面板 */
+.logs-file-select {
+  max-width: 260px; height: 32px; padding: 0 26px 0 9px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  background: var(--surface); font-size: 11.5px; color: var(--text-2);
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.logs-file-select:focus { outline: 0; border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px rgba(31, 111, 217, .10); }
+/* 搜索框固定宽一点，避免和下拉、两个按钮挤成两行 */
+.logs-panel .search-box.is-compact { width: 190px; }
+/* 读取失败提示：沿用监听管理的琥珀告警配色，不新增颜色 token */
+.logs-alert {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 8px 18px; background: #fff8e8; border-bottom: 1px solid #f2e0bb;
+  font-size: 11px; color: #8a5c07; overflow-wrap: anywhere;
+}
+/* 流视图容器：占满剩余高度并作为「跳到最新」的定位父级 */
+.logs-body { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+/* 日志正文：等宽、可换行（JSON 行很长，横向滚动比换行更难读） */
+.logs-stream {
+  margin: 0; height: 100%; padding: 10px 16px; overflow: auto;
+  font-size: 12px; line-height: 1.6; color: var(--text);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* 逐行着色：级别只影响文字颜色，不做背景块，避免长日志闪烁 */
+.log-line.is-info { color: var(--text); }
+.log-line.is-warn { color: var(--amber); }
+.log-line.is-error { color: var(--red); }
+.log-line.is-debug,
+.log-line.is-trace,
+.log-line.is-other { color: var(--text-3); }
+/* 空态：无文件 / 筛选无结果共用，结构与 .empty 对齐但常显 */
+.logs-empty {
+  height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 5px; padding: 26px; text-align: center;
+}
+.logs-empty h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.logs-empty p { margin: 0; font-size: 11.5px; color: var(--text-3); }
+/* 跳到最新：贴右下角的小号主按钮，只在上滚暂停跟随时出现 */
+.logs-jump {
+  position: absolute; right: 16px; bottom: 12px; z-index: 5;
+  height: 28px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 999px;
+  background: var(--accent); color: #fff; font-size: 11px; font-weight: 600;
+  box-shadow: var(--shadow-2);
+}
+.logs-jump:hover { background: var(--accent-strong); border-color: var(--accent-strong); }
+/* 页脚文件名：超长时截断，hover 由 title 补全 */
+.logs-foot-file { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 760px) {
+  /* 窄屏：文件选择与搜索各占一行，避免按钮被挤出可视区 */
+  .logs-file-select { max-width: 100%; width: 100%; }
+  .logs-panel .search-box.is-compact { width: 100%; }
+  .logs-foot-file { max-width: 180px; }
+}

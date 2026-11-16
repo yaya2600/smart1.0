@@ -14,6 +14,7 @@ pub mod ai;
 pub mod files;
 pub mod knowledge;
 pub mod listeners;
+pub mod logs;
 pub mod loot;
 pub mod payload_files;
 pub mod payloads;
