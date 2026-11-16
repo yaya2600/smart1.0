@@ -24,8 +24,8 @@ use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::runtime::CoreDispatch;
 use crate::ai::tools::{self, ToolContext};
 use crate::ai::types::{
-    AssistantTurn, ChatMessage, MessageBlock, ToolCall, ToolContent, ToolImage, ToolOutcome,
-    content_to_json,
+    AssistantTurn, ChatMessage, MessageBlock, TOOL_ERROR_CODE_TIMEOUT, ToolCall, ToolContent,
+    ToolImage, ToolOutcome, content_to_json,
 };
 use crate::ai::{context_bridge, results};
 
@@ -152,6 +152,14 @@ pub enum LoopError {
     /// provider 调用失败。
     #[error("模型调用失败：{0}")]
     Provider(#[from] ProviderError),
+    /// 工具等待结果超时：本轮立即终止，避免模型换个命令继续空等烧预算。
+    #[error("工具调用超时：{tool}（{message}）")]
+    ToolTimeout {
+        /// 触发超时的工具名。
+        tool: String,
+        /// 工具给出的中文超时说明。
+        message: String,
+    },
 }
 
 impl LoopError {
@@ -171,6 +179,7 @@ impl LoopError {
             | Self::ContextBudgetExceeded { .. }
             | Self::CostBudgetExceeded { .. } => StopReason::BudgetExhausted,
             Self::Provider(_) => StopReason::ProviderError,
+            Self::ToolTimeout { .. } => StopReason::ToolTimeout,
         }
     }
 
@@ -358,6 +367,9 @@ pub async fn run_loop(
 
         // 汇总本轮所有工具结果，作为“是否带来新证据”的签名。
         let mut round_evidence = String::new();
+        // 本轮首个工具超时记在这里：批次内剩余工具照常执行完，
+        // 保证每个 tool_use 都有对应的 tool_result，界面不会留下悬挂调用。
+        let mut round_timeout: Option<(String, String)> = None;
         for call in &turn.tool_calls {
             if handle.is_cancelled() {
                 return Err(LoopError::Cancelled);
@@ -445,6 +457,11 @@ pub async fn run_loop(
                 }
                 Err(error) => {
                     debug!(tool = %call.name, code = %error.code, "工具调用失败");
+                    // TIMEOUT 不是可重试的普通失败：等待类工具（截图、loot）超时
+                    // 说明目标侧根本没有在出结果，先记下来，本轮收尾时终止。
+                    if error.code == TOOL_ERROR_CODE_TIMEOUT && round_timeout.is_none() {
+                        round_timeout = Some((call.name.clone(), error.message.clone()));
+                    }
                     let payload = json!({ "code": error.code, "message": error.message });
                     round_evidence.push_str(&payload.to_string());
                     // 明确失败可以重试；先落库，后续同参数调用会回到 Fresh。
@@ -453,6 +470,13 @@ pub async fn run_loop(
                     messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
                 }
             }
+        }
+
+        // 本批次已全部回填 tool_result（界面没有悬挂调用），此时再终止本轮：
+        // 超时说明目标侧不出结果，重试只会继续烧预算。
+        if let Some((tool, message)) = round_timeout {
+            warn!(%tool, %message, "工具等待超时，终止本轮");
+            return Err(LoopError::ToolTimeout { tool, message });
         }
 
         // 只换命令、结果没变同样算原地打转：连续多轮结果相同就停。
@@ -704,6 +728,27 @@ mod tests {
         }
     }
 
+    /// 测试用核心分发器：所有调用都返回 TIMEOUT，模拟目标侧一直不出结果。
+    struct TimeoutCore;
+
+    impl CoreDispatch for TimeoutCore {
+        fn dispatch<'a>(
+            &'a self,
+            _command: CoreCommand,
+        ) -> DispatchFuture<'a, Result<Value, ToolError>> {
+            Box::pin(async move {
+                Err(ToolError::timeout("等待 agent 返回结果超时（1 秒）"))
+            })
+        }
+
+        fn read_loot<'a>(
+            &'a self,
+            _loot_id: i64,
+        ) -> DispatchFuture<'a, Result<Vec<u8>, ToolError>> {
+            Box::pin(async move { Err(ToolError::timeout("等待 loot 拉取超时（1 秒）")) })
+        }
+    }
+
     /// mock provider 端到端：模型发起工具调用 → 服务端执行 → 结果回填 →
     /// 模型给出最终答复。这条路径不联网，覆盖 copilot 主循环的核心分支。
     #[tokio::test]
@@ -744,6 +789,53 @@ mod tests {
         });
         assert!(filled, "工具结果没有回填到对话历史");
         assert!(messages.len() >= 4, "历史应包含用户、工具调用、工具结果与最终答复");
+    }
+
+    /// 工具等待超时必须终止本轮，不能换命令继续空转。
+    ///
+    /// mock 脚本只给一轮工具调用：若实现错误地进入第二轮，脚本耗尽会返回
+    /// `ProviderError::Empty`，断言就会以 `Provider` 而不是 `ToolTimeout` 失败，
+    /// 天然证明「超时后没有再去调用模型」。
+    #[tokio::test]
+    async fn tool_timeout_stops_the_round() {
+        let provider = ProviderClient::new_mock(vec![MockTurn::tool(
+            "teamserver_api",
+            "call-1",
+            json!({ "command": "agent.list" }),
+            30,
+            8,
+        )]);
+        let handle = RunHandle::for_test("run-tool-timeout", "test-key");
+        let mut messages = vec![ChatMessage::user_text("列出全部 agent")];
+        let config = LoopConfig { run_id: "run-tool-timeout".to_owned(), ..LoopConfig::default() };
+
+        let error = run_loop(
+            &provider,
+            "mock-model",
+            &TimeoutCore,
+            "你是测试助手",
+            &mut messages,
+            &config,
+            false,
+            None,
+            &handle,
+            &[0_u8; 32],
+            "test-key",
+        )
+        .await
+        .expect_err("工具超时应终止本轮");
+
+        assert!(matches!(error, LoopError::ToolTimeout { .. }), "期望 ToolTimeout，实际 {error:?}");
+        assert_eq!(error.stop_reason(), StopReason::ToolTimeout);
+        assert!(error.operator_message().contains("agent"));
+        // tool_result 必须已经回填，否则下一轮请求或界面会留下悬挂的 tool_use。
+        let filled = messages.iter().any(|message| {
+            message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, MessageBlock::ToolResult { is_error: true, .. }))
+        });
+        assert!(filled, "超时的工具调用没有回填 tool_result");
     }
 
     /// 累计用量越过上限时必须立刻停止。

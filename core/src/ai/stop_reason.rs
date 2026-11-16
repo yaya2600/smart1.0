@@ -30,6 +30,11 @@ pub enum StopReason {
     /// 与 `MaxTokens` 的区别：`MaxTokens` 是历史编码，只为已落库的旧 run 保留解析能力；
     /// 新 run 的预算类停止统一使用本变体。
     BudgetExhausted,
+    /// 工具等待结果超时（截图、loot 拉取这类需要目标侧回包的调用）。
+    ///
+    /// 与普通工具失败的区别：普通失败可以换参数重试；超时说明目标侧根本没有
+    /// 在出结果，模型继续换命令只会把预算烧在注定失败的等待上，因此本轮直接终止。
+    ToolTimeout,
 }
 
 impl StopReason {
@@ -46,6 +51,7 @@ impl StopReason {
             Self::Cancelled => "cancelled",
             Self::ConfirmDenied => "confirm_denied",
             Self::BudgetExhausted => "budget_exhausted",
+            Self::ToolTimeout => "tool_timeout",
         }
     }
 
@@ -62,6 +68,7 @@ impl StopReason {
             "cancelled" => Some(Self::Cancelled),
             "confirm_denied" => Some(Self::ConfirmDenied),
             "budget_exhausted" => Some(Self::BudgetExhausted),
+            "tool_timeout" => Some(Self::ToolTimeout),
             _ => None,
         }
     }
@@ -76,6 +83,8 @@ impl StopReason {
                 | Self::MaxWallclock
                 | Self::LoopDetected
                 | Self::BudgetExhausted
+                // 超时同样是护栏：它拦下的是“换个命令继续等”的空转。
+                | Self::ToolTimeout
         )
     }
 }
@@ -97,12 +106,15 @@ mod tests {
             StopReason::Cancelled,
             StopReason::ConfirmDenied,
             StopReason::BudgetExhausted,
+            StopReason::ToolTimeout,
         ];
         let mut codes: Vec<&str> = all.iter().map(|reason| reason.as_str()).collect();
         codes.sort_unstable();
         codes.dedup();
         assert_eq!(codes.len(), all.len());
         assert!(StopReason::MaxTokens.is_guard_hit());
+        assert!(StopReason::ToolTimeout.is_guard_hit());
+        assert_eq!(StopReason::parse("tool_timeout"), Some(StopReason::ToolTimeout));
         assert!(!StopReason::Completed.is_guard_hit());
     }
 }

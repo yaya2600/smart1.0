@@ -18,6 +18,12 @@ pub struct ToolDefinition {
     pub input_schema: Value,
 }
 
+/// 工具等待结果超时的稳定错误码。
+///
+/// 上层据此判断这次失败是否值得重试：超时说明目标侧没有在出结果，
+/// 换命令重试只会继续烧预算，需要直接终止本轮。
+pub const TOOL_ERROR_CODE_TIMEOUT: &str = "TIMEOUT";
+
 /// 工具调用失败。
 ///
 /// `code` 是稳定的机器可读错误码（`INVALID_ARGS`、`NOT_FOUND`、`API_ERROR`…），
@@ -53,7 +59,7 @@ impl ToolError {
 
     /// 等待结果超时。
     pub fn timeout(message: impl Into<String>) -> Self {
-        Self::new("TIMEOUT", message)
+        Self::new(TOOL_ERROR_CODE_TIMEOUT, message)
     }
 }
 
