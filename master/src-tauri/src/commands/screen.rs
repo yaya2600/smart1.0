@@ -25,7 +25,7 @@ use tauri::ipc::Response;
 /// 真实 id 是 32 位十六进制；上限放到 64 位，一是给将来更宽的 id 留余量，
 /// 二是挡住超长字符串把命令参数撑大。位数上限不能替代解析校验：
 /// 超过 8 位的十六进制数会溢出 `u32`，必须在解析处单独报错。
-const AGENT_ID_MAX_DIGITS: usize = 64;
+pub(super) const AGENT_ID_MAX_DIGITS: usize = 64;
 
 /// 从进程内快照槽拉取指定 agent 的最新完整帧。
 ///
@@ -75,7 +75,7 @@ fn encode_wire_frame(flags: u8, payload: &[u8]) -> Vec<u8> {
 /// 为什么要白名单校验：snapshot 槽的键是 `u32`，而字符串直接来自前端。
 /// 只放十六进制字符可以彻底排除 `../`、`?`、`#` 这类怪输入，
 /// 也避免解析器接受 `+`、`-`、空白等不属于 id 的字符。
-fn parse_agent_id(agent_id: &str) -> Result<u32, String> {
+pub(super) fn parse_agent_id(agent_id: &str) -> Result<u32, String> {
     let trimmed = agent_id.trim();
     let digits =
         trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);

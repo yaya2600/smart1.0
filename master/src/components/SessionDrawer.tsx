@@ -23,12 +23,14 @@ import {
 import { KillSessionDialog } from "./KillSessionDialog";
 import { UninstallSessionDialog } from "./UninstallSessionDialog";
 import { ProcessListDialog } from "./ProcessListDialog";
+import { SocketRelayDialog } from "./SocketRelayDialog";
 import {
   IconClose,
   IconFolder,
   IconList,
   IconMonitor,
   IconPower,
+  IconRadar,
   IconTerminal,
   IconWarning,
 } from "./icons";
@@ -39,6 +41,7 @@ type DrawerDialog =
   | { kind: "process" }
   | { kind: "kill" }
   | { kind: "uninstall" }
+  | { kind: "relay" }
   | null;
 
 /**
@@ -288,6 +291,16 @@ export function SessionDrawer({
                 <IconPower className="i-14" />
                 开机自启
               </button>
+              {/* 第五个入口独占一行：SOCKS5 监听与反向端口转发都在这个弹窗里 */}
+              <button
+                className="action-btn action-btn-wide"
+                onClick={() => setDialog({ kind: "relay" })}
+                disabled={!isActive}
+                title={isActive ? "SOCKS5 中继与反向端口转发" : "会话休眠中，等待下次回连后再操作"}
+              >
+                <IconRadar className="i-14" />
+                中继 / 端口转发
+              </button>
             </div>
             {!isActive ? (
               <p className="action-note">会话休眠中，文件与进程操作需等待 Agent 下次回连。</p>
@@ -359,6 +372,13 @@ export function SessionDrawer({
           uninstalling={uninstalling}
           onClose={() => setDialog(null)}
           onConfirm={handleUninstall}
+        />
+      ) : null}
+      {dialog?.kind === "relay" ? (
+        <SocketRelayDialog
+          agentId={row.id}
+          host={row.host}
+          onClose={() => setDialog(null)}
         />
       ) : null}
     </div>

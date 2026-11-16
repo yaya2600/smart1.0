@@ -2421,3 +2421,43 @@ svg { display: block; }
   .distill-list { max-height: 40vh; }
   .knowledge-scroll { padding: 12px; }
 }
+/* ===== 中继弹窗（SOCKS5 / 反向端口转发） =====
+   组件：SocketRelayDialog / RelayListShell / SocksRelayPanel / RportfwdPanel
+   默认 .dialog 只有 476px，四字段两列会挤，这里单独放宽到 720px。 */
+.relay-dialog { width: 720px; }
+/* 页签与下方表单之间留一点呼吸，其余沿用 .segmented / .seg */
+.relay-tabs { margin-bottom: 2px; }
+/* 命令整体错误文案 */
+.relay-error { margin-top: 10px; }
+/* 列表区：标题行 + 三态正文 */
+.relay-list { margin-top: 14px; }
+.relay-list-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 8px;
+}
+.relay-list-title { font-size: 11px; font-weight: 600; color: var(--text-2); }
+/* 加载中 / 空态 / 加载失败共用一块占位 */
+.relay-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: 26px 16px; border: 1px dashed var(--line-strong); border-radius: var(--r-sm);
+  background: var(--surface-2); font-size: 11.5px; color: var(--text-3);
+  text-align: center; overflow-wrap: anywhere;
+}
+.relay-empty.is-error { color: var(--red); border-color: rgba(220, 38, 38, .35); background: #fffafa; }
+/* 中继表比任务表更紧凑：40vh 压到 30vh，行高 44 → 36 */
+.relay-table-wrap { max-height: 30vh; }
+.relay-table { font-size: 12px; }
+.relay-table th { height: 34px; padding: 0 12px; }
+.relay-table td { height: 36px; padding: 0 12px; }
+.col-relay-main { width: 34%; }
+.col-relay-action { width: 108px; text-align: right; }
+.relay-table th.col-relay-action { text-align: right; }
+/* 行内操作按钮比常规 .btn 小一号，避免撑高表格行 */
+.relay-row-btn { height: 28px; padding: 0 10px; font-size: 11px; }
+/* 抽屉里第五个入口独占一行，2 列网格不会留空格 */
+.action-btn-wide { grid-column: 1 / -1; }
+
+@media (max-width: 760px) {
+  .relay-dialog { width: 100%; }
+  .relay-table-wrap { max-height: 26vh; }
+}

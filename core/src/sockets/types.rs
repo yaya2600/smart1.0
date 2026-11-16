@@ -219,3 +219,31 @@ pub(super) fn parse_port(port: &str) -> Result<u16, SocketRelayError> {
 pub(super) fn io_error(error: TeamserverError) -> io::Error {
     io::Error::other(error.to_string())
 }
+
+// ── Structured operator views ───────────────────────────────────────────────
+
+/// 反向端口转发（rportfwd）的单条结构化视图。
+///
+/// 与 [`AgentSocketSnapshot::port_fwds`] 的纯字符串形式相比，本结构保留
+/// socket ID，供前端在“移除单条”时回传给 agent。字段由
+/// [`super::SocketRelayManager::agent_port_fwds`] 填充。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortFwdView {
+    /// agent 侧分配的 socket 标识（移除时按十六进制回传）。
+    pub socket_id: u32,
+    /// 人类可读的转发描述，例如 `"127.0.0.1:8080 -> 10.0.0.1:80"`。
+    pub display: String,
+}
+
+/// SOCKS5 中继监听器的单条结构化视图。
+///
+/// 与 [`AgentSocketSnapshot::socks_svr`] 的字符串形式相比，本结构把端口
+/// 拆成数值，前端无需再解析字符串。字段由
+/// [`super::SocketRelayManager::agent_socks_servers`] 填充。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SocksServerView {
+    /// 监听端口（当前实现固定绑定 127.0.0.1）。
+    pub port: u16,
+    /// 完整监听地址，例如 `"127.0.0.1:1080"`。
+    pub local_addr: String,
+}

@@ -17,7 +17,7 @@ use tracing::warn;
 use crate::{AgentRegistry, EventBus};
 
 use cleanup::{close_agent_state, spawn_stale_agent_sweeper};
-pub use types::{AgentSocketSnapshot, SocketRelayError};
+pub use types::{AgentSocketSnapshot, PortFwdView, SocketRelayError, SocksServerView};
 use types::{
     AgentSocketState, MAX_RELAY_LISTENERS, PortFwdEntry, RelayStateSweeper,
     SOCKS_REPLY_GENERAL_FAILURE, SOCKS_REPLY_SUCCEEDED, SocksServerHandle, parse_port,
@@ -359,6 +359,53 @@ impl SocketRelayManager {
         let socks_cli = agent_state.clients.values().map(format_socks_client).collect();
 
         AgentSocketSnapshot { port_fwds, socks_svr, socks_cli }
+    }
+
+    /// 返回某 agent 当前所有反向端口转发的结构化视图（按 socket ID 升序）。
+    ///
+    /// 前端需要 socket ID 才能移除单条转发，而 [`Self::agent_socket_snapshot`]
+    /// 只给拼好的字符串；本方法补上 ID。未知 agent 返回空列表。
+    pub async fn agent_port_fwds(&self, agent_id: u32) -> Vec<PortFwdView> {
+        let state = self.state.read().await;
+        let Some(agent_state) = state.get(&agent_id) else {
+            return Vec::new();
+        };
+        // BTreeMap 本身按 key 有序，直接遍历即可得到稳定的展示顺序。
+        agent_state
+            .port_fwds
+            .iter()
+            .map(|(socket_id, entry)| PortFwdView {
+                socket_id: *socket_id,
+                display: entry.display.clone(),
+            })
+            .collect()
+    }
+
+    /// 返回某 agent 当前所有 SOCKS5 监听器的结构化视图（按端口升序）。
+    ///
+    /// 端口从监听地址字符串里解析；解析失败的条目跳过并记 warn，
+    /// 避免一条脏数据让整个列表查询失败。未知 agent 返回空列表。
+    pub async fn agent_socks_servers(&self, agent_id: u32) -> Vec<SocksServerView> {
+        let state = self.state.read().await;
+        let Some(agent_state) = state.get(&agent_id) else {
+            return Vec::new();
+        };
+        agent_state
+            .servers
+            .values()
+            .filter_map(|server| match server.port() {
+                Ok(port) => Some(SocksServerView { port, local_addr: server.local_addr.clone() }),
+                Err(error) => {
+                    warn!(
+                        agent_id = format_args!("{agent_id:08X}"),
+                        local_addr = %server.local_addr,
+                        %error,
+                        "agent_socks_servers: 解析监听端口失败，已跳过该条目"
+                    );
+                    None
+                }
+            })
+            .collect()
     }
 }
 

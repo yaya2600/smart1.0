@@ -258,6 +258,15 @@ pub fn run() {
             commands::ai::ai_cancel,
             // 3d-3b：导航栏红点改走 AiRuntime::pending_for 直读。
             commands::ai::ai_pending,
+            // 3b-6：SOCKS5 中继（直调 SocketRelayManager）与反向端口转发（CommandID 2540）。
+            commands::sockets::socks_list,
+            commands::sockets::socks_add,
+            commands::sockets::socks_kill,
+            commands::sockets::socks_clear,
+            commands::sockets::rportfwd_list,
+            commands::sockets::rportfwd_add,
+            commands::sockets::rportfwd_remove,
+            commands::sockets::rportfwd_clear,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,

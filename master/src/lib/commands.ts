@@ -111,6 +111,22 @@ export const CMD = {
   knowledgeDelete: "knowledge_delete",
   /** 进程运行状态快照（原 /api/v1/health）。 */
   serverHealth: "server_health",
+  /** 列出某个 agent 的 SOCKS5 监听器（参数 agentId）。 */
+  socksList: "socks_list",
+  /** 在 master 本机 127.0.0.1 上启动 SOCKS5 监听器（参数 agentId / port）。 */
+  socksAdd: "socks_add",
+  /** 关闭单个 SOCKS5 监听器（参数 agentId / port）。 */
+  socksKill: "socks_kill",
+  /** 关闭该 agent 的全部 SOCKS5 监听器（参数 agentId）。 */
+  socksClear: "socks_clear",
+  /** 列出某个 agent 的反向端口转发记录（参数 agentId）。 */
+  rportfwdList: "rportfwd_list",
+  /** 下发 rportfwd add（参数 agentId / bindIp / bindPort / forwardIp / forwardPort）。 */
+  rportfwdAdd: "rportfwd_add",
+  /** 下发 rportfwd remove（参数 agentId / socketId，socketId 为数字）。 */
+  rportfwdRemove: "rportfwd_remove",
+  /** 下发 rportfwd clear（参数 agentId）。 */
+  rportfwdClear: "rportfwd_clear",
   /** 生效中的 profile 只读快照（原 /api/v1/profile）。 */
   serverProfile: "server_profile",
 } as const;
@@ -383,4 +399,50 @@ export function serverHealth<T = unknown>(): Promise<T> {
 /** 生效中的 profile 只读快照（原 /api/v1/profile）。无参数。 */
 export function serverProfile<T = unknown>(): Promise<T> {
   return call<T>(CMD.serverProfile);
+}
+
+/** 列出某个 agent 的 SOCKS5 监听器；未知 agent 返回空数组。 */
+export function socksList<T = unknown>(agentId: string): Promise<T> {
+  return call<T>(CMD.socksList, { agentId });
+}
+
+/** 启动 SOCKS5 监听器；监听地址由核心层固定为 127.0.0.1。 */
+export function socksAdd<T = unknown>(agentId: string, port: string): Promise<T> {
+  return call<T>(CMD.socksAdd, { agentId, port });
+}
+
+/** 关闭单个 SOCKS5 监听器；port 传字符串，与 Rust 侧同口径。 */
+export function socksKill<T = unknown>(agentId: string, port: string): Promise<T> {
+  return call<T>(CMD.socksKill, { agentId, port });
+}
+
+/** 关闭该 agent 的全部 SOCKS5 监听器。 */
+export function socksClear<T = unknown>(agentId: string): Promise<T> {
+  return call<T>(CMD.socksClear, { agentId });
+}
+
+/** 列出该 agent 的反向端口转发；返回 [{ socketId, display }]。 */
+export function rportfwdList<T = unknown>(agentId: string): Promise<T> {
+  return call<T>(CMD.rportfwdList, { agentId });
+}
+
+/** 下发 rportfwd add；四个网络参数全部用字符串，避免前端做多余转换。 */
+export function rportfwdAdd<T = unknown>(
+  agentId: string,
+  bindIp: string,
+  bindPort: string,
+  forwardIp: string,
+  forwardPort: string,
+): Promise<T> {
+  return call<T>(CMD.rportfwdAdd, { agentId, bindIp, bindPort, forwardIp, forwardPort });
+}
+
+/** 下发 rportfwd remove；socketId 与 rportfwd_list 返回的数字一致。 */
+export function rportfwdRemove<T = unknown>(agentId: string, socketId: number): Promise<T> {
+  return call<T>(CMD.rportfwdRemove, { agentId, socketId });
+}
+
+/** 下发 rportfwd clear；agent 侧清空全部转发。 */
+export function rportfwdClear<T = unknown>(agentId: string): Promise<T> {
+  return call<T>(CMD.rportfwdClear, { agentId });
 }

@@ -19,6 +19,7 @@ pub mod payload_files;
 pub mod payloads;
 pub mod screen;
 pub mod server;
+pub mod sockets;
 
 use std::sync::Arc;
 
