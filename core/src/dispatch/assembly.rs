@@ -52,11 +52,11 @@ pub(super) async fn handle_inline_execute_callback(
 
     let (kind, message, output_text) = match callback_type {
         BOF_CALLBACK_OUTPUT => {
-            let output = parser.read_string("bof output")?;
+            let output = parser.read_oem_string("bof output")?;
             ("Good", format!("Received BOF Output [{} bytes]:", output.len()), Some(output))
         }
         BOF_CALLBACK_ERROR => {
-            let output = parser.read_string("bof error output")?;
+            let output = parser.read_oem_string("bof error output")?;
             ("Error", format!("Received BOF Error Output [{} bytes]:", output.len()), Some(output))
         }
         BOF_EXCEPTION => {

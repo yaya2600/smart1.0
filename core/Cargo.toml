@@ -28,6 +28,8 @@ zeroize = "1"
 subtle = "2.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Windows OEM 代码页输出转 UTF-8：Demon/Specter 按原始字节回传进程输出，中文 Windows 上是 GBK。
+encoding_rs = "0.8"
 # 读屏工具解码 PNG/BMP 并编码 JPEG。
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 # payload 缓存指纹 / manifest 摘要（SHA-256）。

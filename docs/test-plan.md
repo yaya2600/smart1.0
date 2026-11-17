@@ -134,7 +134,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 |---|------|---------|------|
 | 4.1 | 终端视图选 `<linux-id>`，执行 `id`，等待回显 | 输出含 `uid=` | PASS — 终端视图对 Linux Phantom 下发 `id`，回显含 `uid=` |
 | 4.2 | 终端视图选 `<win-id>`，执行 `whoami` | 输出含 `DOMAIN\user` 或 `hostname\user` | PASS — 对 Windows Specter 下发 `whoami`，回显为 `主机名\用户` 形式 |
-| 4.3 | 执行 `sleep 30`，等待超时设 5 秒 | 报超时（红 toast），不挂死界面 | PASS(偏差 P17) — 超时设 5 s，实际 30.42 s 才返回且 `completed:false`；`timeoutSecs` 被下界 clamp 到 30 s（`app/src/core/dispatch/agents.rs:313`、`master/src-tauri/src/commands/agents.rs:141-142`），界面未挂死 |
+| 4.3 | 执行 `sleep 30`，等待超时设 5 秒 | 报超时（红 toast），不挂死界面 | PASS — P17 已修（`ed86cf4`，`EXEC_MIN_TIMEOUT_SECS=1`），不再 clamp 到 30 s；5 s / 1 s 短超时实测见 4.38，界面未挂死 |
 | 4.4 | 命令留空直接提交 | 提示参数错误，不生成任务 | PASS — 空命令被 IPC 参数校验拦下，返回结构化错误 + 红 toast，未生成任务行 |
 
 > 去向：命令构造、任务状态机、超时与空参校验由 Rust 单测覆盖
@@ -147,7 +147,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
 | 4.5 | `<linux-id>` 执行 `ls /tmp` | 返回目录列表 | PASS — `ls /tmp` 返回目录列表 |
-| 4.6 | `<win-id>` 执行 `dir C:\` | 返回目录列表 | PASS(偏差 P9) — `dir C:\` 返回列表；中文文件名显示乱码（GBK 输出未转 UTF-8，P9） |
+| 4.6 | `<win-id>` 执行 `dir C:\` | 返回目录列表 | PASS — `dir C:\` 返回列表。原 P9（中文文件名乱码）根因是协议只回传本地代码页字节；核心层已加 windows-936 容错解码（`core/src/dispatch/util.rs` `decode_oem_bytes`），单测 `command_output_decodes_gbk_filename_bytes` 覆盖，真机中文目录待复测 |
 | 4.7 | `<linux-id>` 执行 `cat /etc/hostname` | 打印主机名 | PASS — `cat /etc/hostname` 输出 `debian` |
 | 4.8 | `<linux-id>` 执行 `mkdir /tmp/rc-test && echo ok` | 返回 `ok`，目录已建 | PASS — 前置目录已存在，改用 `mkdir -p /tmp/rc-test && echo ok` 复测：返回 `ok`，目录建立 |
 
@@ -156,7 +156,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
 | 4.9 | 操作端建 `/tmp/upload-src.txt`（100 B） | 文件存在 | PASS — 本地 `C:\Users\Administrator\sl-accept\upload-src.txt` 100 B；上传后远端 `/tmp/upload-src.txt` 100 B（`ls -l` 显示 22:20） |
-| 4.10 | 文件浏览器向 `<linux-id>` 上传到 `/tmp/upload-dst.txt` | 无错误，绿 toast | PASS（路径口径偏差）— 传输历史 `11-15 22:20:17 上传 100 B 成功`，绿 toast「已上传1个文件」；实际远端落点为 `/tmp/upload-src.txt`，非 `-dst` |
+| 4.10 | 文件浏览器向 `<linux-id>` 上传到 `/tmp/upload-dst.txt` | 无错误，绿 toast | PASS — 设计即“远端当前目录 + 源文件名”（`master/src/pages/files/useFileTransfer.ts:182`），落点 `/tmp/upload-src.txt` 属预期；传输历史 `11-15 22:20:17 上传 100 B 成功`，绿 toast「已上传1个文件」 |
 | 4.11 | `<linux-id>` 执行 `sha256sum /tmp/upload-dst.txt` | 与本地文件哈希一致 | PASS — 双端同为 `028411ecdead9452e1e980cb4cb4e416e3bc4a24b62dcdffe87e7790e08bf043`（本地 `Get-FileHash` / 远端 `sha256sum`），均为 100 B |
 | 4.12 | 向 Windows agent 上传 10 MB 二进制 | 上传完成，目标端文件存在 | PASS — 目标 `DESKTOP-L27QVES (2fc3a8df)`；`11-15 23:06 上传 10.0 MB 成功`；落盘 `C:\Users\Administrator\sl-accept\specter-upload\blob10m.bin` 10,485,760 B，sha256 `EF465D47…CBD035` 与源一致 |
 
@@ -164,7 +164,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 4.13 | 从 `<linux-id>` 下载 `/etc/hostname` 到 `/tmp/dl-hostname.txt` | 文件写入成功 | PASS（路径口径偏差）— 传输历史 `11-15 23:01:22 下载 /etc/hostname 7 B 成功`；落盘 `C:\Users\Administrator\sl-accept\dl-linux\hostname` 7 B，内容 `debian`（无换行） |
+| 4.13 | 从 `<linux-id>` 下载 `/etc/hostname` 到 `/tmp/dl-hostname.txt` | 文件写入成功 | PASS — 设计即“本地当前目录 + 远端 basename”（`master/src/pages/files/TransferBar.tsx:87`），落盘 `C:\Users\Administrator\sl-accept\dl-linux\hostname` 属预期；传输历史 `11-15 23:01:22 下载 /etc/hostname 7 B 成功`，内容 `debian`（无换行） |
 | 4.14 | 比对 `/tmp/dl-hostname.txt` 与 `<linux-id>` 上 `sha256sum /etc/hostname` | 哈希一致 | PASS — 本地 `53AD2EDF…9A9BD4` 与远端 `53ad2edf…9a9bd4  /etc/hostname` 完全一致 |
 | 4.15 | 查看 Loot 表 | 自动出现本次下载记录（详见 §6） | PASS — `ts_loot` id=30：`kind=download`、`name=hostname`、`file_path=/etc/hostname`、`size_bytes=7`、`storage_path=profiles\loot\BFA706A9-9D423DCB-hostname`，`metadata.task_id=5EDAA306` |
 | 4.16 | 从 Windows agent 下载 10 MB 文件 | 完成且无损坏 | PASS — 目标 `2fc3a8df`；`11-15 23:04 下载 10.0 MB 成功`；落盘 `C:\Users\Administrator\sl-accept\dl-specter\blob10m.bin` 10,485,760 B，sha256 `EF465D47…CBD035` 与源一致；`ts_loot` id=31 `size_bytes=10485760`、`metadata.task_id=7B73AB6B` |

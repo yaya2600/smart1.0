@@ -29,6 +29,34 @@ pub fn win32_error_code_name(code: u32) -> Option<&'static str> {
     }
 }
 
+/// Windows 中文系统默认 OEM 代码页（代码页 936）的 WHATWG 编码标签。
+///
+/// Demon/Specter 的进程输出按原始字节回传，不做代码页转换（见
+/// `agent/demon/src/core/Jobs.c` 的 `PackageAddBytes` 调用）。中文 Windows 上
+/// `dir`、`whoami` 等命令的 stdout 是 GBK 字节，核心层若不按 OEM 代码页解码
+/// 就会得到一串 U+FFFD。`gbk` 是 encoding_rs 对代码页 936 的规范标签
+/// （`windows-936` 不在 WHATWG 标签表里）。其他区域代码页（如 437/932）
+/// 后续再做成可配置项。
+const WINDOWS_OEM_CHARSET: &str = "gbk";
+
+/// 把 agent 回传的输出字节解码为 UTF-8 字符串。
+///
+/// 先做严格 UTF-8 解码：Phantom（Linux/macOS）以及 agent 自带的 UTF-8 分支
+/// 完全不受影响；失败时按 [`WINDOWS_OEM_CHARSET`] 解码，覆盖中文 Windows 的
+/// GBK 输出。极端情况下仍有坏字节时用替换符兜底，保证回调不会因编码失败中断。
+pub fn decode_oem_bytes(raw: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(raw) {
+        return text.to_owned();
+    }
+    let Some(encoding) = encoding_rs::Encoding::for_label(WINDOWS_OEM_CHARSET.as_bytes()) else {
+        // 标签由 encoding_rs 内置表解析，查不到属于编译期配置错误；退化为损失解码。
+        return String::from_utf8_lossy(raw).into_owned();
+    };
+    // 返回值第三项 `had_errors` 为真说明混入了无法映射的字节，解码结果已用替换符兜底，可直接使用；
+    // 第二项是实际命中的编码（此处即 windows-936），无需再判断。
+    let (decoded, _encoding, _had_errors) = encoding.decode(raw);
+    decoded.into_owned()
+}
 /// Binary payload parser for Demon callback packets.
 ///
 /// Reads length-prefixed blobs and fixed-width integers from a byte slice,
@@ -173,6 +201,17 @@ impl<'a> CallbackParser<'a> {
         let raw = self.read_bytes(context)?;
         Ok(String::from_utf8_lossy(&raw).trim_end_matches('\0').to_owned())
     }
+    /// 读取长度前缀的输出字节，并按 Windows OEM 代码页容错解码。
+    ///
+    /// 用于进程输出、BOF 输出这类由 agent 原样回传本地代码页字节的通道；
+    /// 协议里明确声明为 UTF-16LE 的文本请用 [`Self::read_utf16`]。
+    pub fn read_oem_string(
+        &mut self,
+        context: &'static str,
+    ) -> Result<String, super::CommandDispatchError> {
+        let raw = self.read_bytes(context)?;
+        Ok(decode_oem_bytes(&raw).trim_end_matches('\0').to_owned())
+    }
 }
 
 #[cfg(test)]
@@ -180,6 +219,30 @@ mod tests {
     use super::*;
     // 发行版编码器在 common 里，平台标签解析在 core 里；测试直接引用来源 crate。
     use red_cell_common::linux_distro;
+    // ── decode_oem_bytes ────────────────────────────────────────────
+
+    /// "中文.txt" 在中文 Windows（代码页 936）下的 GBK 字节。
+    const GBK_ZHONGWEN_TXT: &[u8] = &[0xD6, 0xD0, 0xCE, 0xC4, b'.', b't', b'x', b't'];
+
+    #[test]
+    fn decode_oem_bytes_keeps_valid_utf8() {
+        // UTF-8 中文必须原样通过，Phantom 等 UTF-8 agent 不受影响。
+        assert_eq!(decode_oem_bytes("中文.txt".as_bytes()), "中文.txt");
+        assert_eq!(decode_oem_bytes(b""), "");
+    }
+
+    #[test]
+    fn decode_oem_bytes_decodes_gbk() {
+        assert_eq!(decode_oem_bytes(GBK_ZHONGWEN_TXT), "中文.txt");
+    }
+
+    #[test]
+    fn decode_oem_bytes_replaces_undecodable_bytes() {
+        // 0xFF 在 GBK 与 UTF-8 里都非法；必须返回替换符而不是 panic。
+        let text = decode_oem_bytes(&[0xFF, 0xFF]);
+        assert!(!text.is_empty());
+        assert!(text.chars().all(|ch| ch == '\u{FFFD}'), "got {text:?}");
+    }
 
     #[test]
     fn basename_empty_string() {

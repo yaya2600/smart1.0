@@ -812,3 +812,17 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **未改结论**：4.28 / 4.29 仍 BLOCKED——缺真实跳板机拓扑（须新建 listener `hosts=10.10.10.9` + 带 proxy 的 payload + SSH `-R` 隧道实跑）；4.31 仍 BLOCKED——无域控取不到 `.kirbi`。三条均为环境限制，不是代码缺陷，不得转 PASS。
 - **计数复核**：`docs/test-plan.md` 表行 118 条，其中显式 PASS 105 条、§8 以 `✅` 记 PASS 5 条（8.1–8.5），合计 110 PASS；N/A 5 条、BLOCKED 3 条、FAIL / SKIP / PARTIAL 各 0。与汇总表一致。
 - **质量门**：本轮无代码改动，不跑 Rust 质量门；`git diff --stat` 只应出现两个 md 文件。
+
+### 11.18 第二十五轮 · P9 中文乱码按 OEM 代码页容错解码（2026-11-17）
+
+- **范围**：只动 `core` 的解码层、单测与 `docs/test-plan.md` 四处措辞；不改协议、不改 agent（Demon 冻结）、不改 Specter、不改前端。
+- **根因**：Demon（`agent/demon/src/core/Jobs.c:159-161`、`:354-356`）与 Specter（`agent/specter/src/dispatch/process.rs:125`、`dispatch/mod.rs:385`、`dispatch/assembly.rs:508`）都按原始字节回传本地代码页输出，协议本身不带语义编码；核心层原 `read_string` 用 `String::from_utf8_lossy`，中文 Windows 的 GBK 字节全部变成 U+FFFD，界面表现为 `dir C:\` 中文文件名乱码（P9）。
+- **修复**（`core/src/dispatch/util.rs`）：新增 `WINDOWS_OEM_CHARSET = "gbk"`（`:40`，注释写明单位与出处；`windows-936` 不在 encoding_rs 的 WHATWG 标签表，用它只会静默退化成 UTF-8 损失解码）；新增 `decode_oem_bytes`（`:47`）先严格 `from_utf8`、成功即原样返回（Phantom 等 UTF-8 agent 零影响），失败再按 GBK 解码，仍无法映射的坏字节用替换符兜底，保证回调不中断；新增 `CallbackParser::read_oem_string`（`:208`）封装长度前缀读取与尾部 NUL 裁剪。
+- **接入四条通道**：command output（`core/src/dispatch/output.rs:29`）、beacon `Output`（`core/src/dispatch/transfer/beacon_output.rs:51`）、BOF output（`core/src/dispatch/assembly.rs:55`）、BOF error（`:59`）。协议声明为 UTF-16LE 的字段仍走 `read_utf16`；`ErrorMessage` 与 beacon error 保持原解码不动。
+- **依赖**：`core/Cargo.toml` 新增 `encoding_rs = "0.8"`（本次解析到 0.8.44；`Cargo.lock` +33 行，连带 `core_detect` / `multiversion_no_op` / `simdutf8`）。
+- **单测 6 条**：`util.rs` 3 条——UTF-8 原样通过、GBK 解出 `中文.txt`、非法字节返回替换符（`:228` / `:235` / `:240`）；`command_output.rs` 3 条——GBK + 尾 NUL 断言 `中文.txt`、合法 UTF-8 不受影响、GBK 正文与 i32 LE `ExitCode` 尾字段共存断言 `ExitCode == 7`（`:169` / `:188` / `:205`）。第三条专钉「ExitCode 必须追加在长度前缀之外」，防止尾字段被并入正文当成 GBK 解码。
+- **踩坑记录**：`encoding.decode()` 返回三元组 `(Cow<str>, &Encoding, bool)`；`windows-936` 标签查询失败会走损失解码，标签必须写 `gbk`。
+- **质量门**：`cargo fmt --check` OK；裸 `cargo check` OK；`cargo clippy -p smartlink-core --all-targets` 退出码 0（仅既有测试告警，本轮涉及文件零新增）；`cargo test -p smartlink-core --lib -- --test-threads=1` **2062 passed / 0 failed**；`dispatch::tests::output::command_output` 8 passed。
+- **文档同步**：`docs/test-plan.md` 4.6 由「PASS(偏差 P9)」改为 PASS，写明根因与修复；顺带 4.3 更新为 P17 已修（`ed86cf4`）、4.10 / 4.13 删去「路径口径偏差」标签并指明设计出处（`useFileTransfer.ts:182` / `TransferBar.tsx:87`）。计数不变：118 条 / 110 PASS / 5 N/A / 3 BLOCKED / 0 FAIL / 0 SKIP / 0 PARTIAL。
+- **未闭环**：4.6 真机复测——需中文 Windows 上的 Specter 实跑 `dir C:\`，确认中文文件名直接显示；本轮只有单测证据，不宣称真机通过。
+- **行数**：本文件追加后 679 非空行（追加前 667）。

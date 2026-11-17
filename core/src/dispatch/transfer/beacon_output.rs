@@ -48,7 +48,7 @@ pub async fn handle_beacon_output(
         }
     })? {
         DemonCallback::Output => {
-            let output = parser.read_string("beacon output text")?;
+            let output = parser.read_oem_string("beacon output text")?;
             if !output.is_empty() {
                 broadcast_and_persist_agent_response(
                     database,

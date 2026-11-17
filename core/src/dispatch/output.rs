@@ -26,7 +26,7 @@ pub(super) async fn handle_command_output_callback(
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     let mut parser = CallbackParser::new(payload, u32::from(DemonCommand::CommandOutput));
-    let output = parser.read_string("command output text")?;
+    let output = parser.read_oem_string("command output text")?;
     // The Red Cell Specter agent appends a trailing i32 (LE) exit code after
     // the length-prefixed output string.  Original Havoc demons do not send
     // this field, so we read it only when bytes remain in the payload.
