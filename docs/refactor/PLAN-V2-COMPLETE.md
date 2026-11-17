@@ -859,3 +859,23 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **质量门**：本轮无代码改动，`git diff --stat` 只应出现两个 md 文件；补跑 `python automatic-test\test.py --unit` **486 passed** 作为基线回归。
 - **清理**：SmartLink 进程、Demon 进程与靶机 `/tmp/http_proxy.py` 在验收后停止；`.tools/demon.x64.exe`、`.tools/pivot.*` 均 gitignored，保留作复现材料。
 
+### 11.21 第二十八轮 · 4.31 Kerberos PTT 本机实测转 PASS（2026-11-17）
+
+- **范围**：只做验收与文档记账；零 Rust 代码改动、零协议改动、零 agent 改动（Demon 冻结，Specter 未重建）。
+- **环境**：靶机 `10.10.10.61`（Debian 13）装 Samba AD DC，域名 `dc1.smart.lab`、realm `SMART.LAB`；本机为 Specter 侧（agent `B1F4DAC7`，十进制 `2985614023`）。Profile `.tools/krb.yaotl` 与库 `.tools/krb.sqlite` 均 gitignored。
+- **票据准备**：靶机 `kinit Administrator` 后用 `ktutil` / `secretsdump` 等价路径导出 `.tools/administrator.kirbi`，**1507 B**，sha256 `770455E798A1F91B1BB32266C88C101297D1453758F47FCFF4EB79AD09742CA9`（本轮复核一致）。
+- **ptt 证据链**：UI 发 `kerberos` 命令，`Command="ptt"`、`CommandID="2550"`、`Luid="0xa69d5"`、`Ticket=<base64 .kirbi>`。回执经 `agent:event`：`{"Message":"Successfully imported the Kerberos ticket","RequestID":"E7C50FAB","Type":"Good","command_id":"2550","demon_id":"B1F4DAC7","response_type":"Good","type":"AgentResponse"}`。同批 `kerberos -klist` 请求为 `{Command:"klist", Argument1:"/all"}`，task `6921C511`。
+- **klist 权限限制（P26）**：agent 侧 `kerberos -klist` 10 个会话全部 `Cached tickets: 0`，其中含 `Administrator / DESKTOP-L27QVES / LogonId 0:0xa69d5`。原生 `klist -li 0xa69d5` 经 `agent_exec`（task `01876275`，`command_id 90`，DB 有行）回 `错误调用 API LsaCallAuthenticationPackage (ShowTickets 子状态): 1314` / `klist 失败，原因为 0xc0000061/-1073741727: 客户端没有所需的特权`。1314 = `ERROR_PRIVILEGE_NOT_HELD`：跨会话枚举票据缓存需 SeTcbPrivilege，Specter 进程未持有。**结论：agent 视角看不到不等于票据未导入，4.31 验收须配合 SYSTEM 侧 `klist`；要给 agent 自验能力属行为变更，未做。**
+- **SYSTEM 侧复核（决定性证据）**：`schtasks /ru SYSTEM` 建临时计划任务（`chcp 65001` 包裹），以 `0:0x3e7` 身份执行 `klist -li 0xa69d5`：
+  - `Current LogonId is 0:0x3e7` / `Targeted LogonId is 0:0xa69d5` / `Cached Tickets: (1)`；
+  - `#0> Client: Administrator @ SMART.LAB`、`Server: krbtgt/SMART.LAB @ SMART.LAB`；
+  - `KerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96`、`Session Key Type: AES-256-CTS-HMAC-SHA1-96`；
+  - `Ticket Flags 0x81c20000 -> reserved invalid renewable initial 0x20000`；
+  - `Start 2026-11-17 15:53:43` / `End 2026-11-18 1:53:43` / `Renew 2026-11-18 15:53:43`（local）；
+  - `Cache Flags: 0x1 -> PRIMARY`。
+  说明票据确实落进目标登录会话，PTT 真成功。探针计划任务 `SmartLinkKlistProbe` 已删除。
+- **回执落库偏差（P27，新）**：`core/src/dispatch/kerberos.rs:10` 的 `handle_kerberos_callback` 六处只 `events.broadcast(agent_response_event(...))`，未走 `core/src/dispatch/response.rs:116` 的 `broadcast_and_persist_agent_response`；`.tools/krb.sqlite` 的 `ts_agent_responses` 只有 4 行且全部来自 `agent_exec`（command_id 90），ptt / klist 回执（`E7C50FAB` / `6921C511`）没有落库。后果：`agent_output` 游标轮询拿不到这两类回执（只有 `agent:event` 能看到），且该文件没有任何 `tracing` 调用，INFO 日志也复盘不到。修复方向 = 改走持久化广播 + 补 INFO 日志，**属行为变更，本轮按约束未改，待用户确认后另开一轮**。
+- **文档同步**：`docs/test-plan.md` 的 4.31 由 BLOCKED 改 PASS；§9 追加第 5、6 条（P26 / P27）；§4 汇总 `37 → 38`，总表 `112 → 113 PASS`、`1 → 0 BLOCKED`，条数仍 118；文末追加第二十八轮脚注。
+- **质量门**：`cargo fmt --all -- --check` 退出 0；裸 `cargo check` 退出 0（0.54 s 增量）；`cargo clippy -p smartlink-core -p master --all-targets` 退出 0（11 条均为既有测试告警，本轮零代码改动）；`python automatic-test\test.py --unit` **486 passed / 0 failed**（35.35 s）；`git diff --stat` 仅两个 md 文件。
+- **清理**：SmartLink / Specter 进程已停（`Get-Process -Id 13652,7520` 为空）；`C:\Users\Administrator\klist_sys*.txt` 临时文件已删；`.tools/administrator.kirbi`、`.tools/krb.*`、`.tools/db_probe*.py` 均 gitignored，保留作复现材料。
+- **行数**：本文件追加后 726 非空行（追加前 707，本轮追加 19 行）。
