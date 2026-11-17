@@ -804,3 +804,11 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **编码原语**：`write_u32` / `write_u64` 小端、`write_len_prefixed_bytes` 空/非空、`encode_utf16` 终止符（含 `"中"` → `[0x2D,0x4E,0,0]`）。
 - **质量门**：`cargo fmt --all -- --check` OK；裸 `cargo check` OK；`cargo clippy -p smartlink-core -p smartlink-edge -p red-cell-common -p master --all-targets` 退出码 0（仅既有测试告警，本次文件无新增）；`cargo test -p smartlink-core --lib command_enc -- --test-threads=1` **91 passed**；`cargo test -p smartlink-core --lib dispatch -- --test-threads=1` **839 passed**。
 - **记账同步**：上一轮 §P6c「留存价值记账」列出的 payload 布局项已在 `46bdb5e` 重建，C harness 语料不再需要为这些字节布局单独保留。
+
+### 11.17 第二十四轮 · 测试计划 4.28 / 4.29 阻塞口径同步（2026-11-17）
+
+- **范围**：只改文档，零代码改动。`docs/test-plan.md` 的 4.28 / 4.29 两行把「剩余阻塞为 SOCKS 监听硬绑 `127.0.0.1`（`core/src/sockets/mod.rs:98`），跳板机不可达」改为「剩余阻塞为缺跳板机拓扑」，与 §11.14 的结论对齐。
+- **依据**（`b888a48`）：`core/src/sockets/mod.rs` 的 `add_socks_server` 保留回环默认（现位于 `:108`），新增 `add_socks_server_on(agent_id, bind, port)` 接收显式绑定地址；`core/src/agent_tasks/agents.rs` 的 `parse_socks_add_params` 兼容裸端口与 `<绑定地址>:<端口>`；`master/src-tauri/src/commands/sockets.rs` 的 `socks_add` 增加 `bind_addr`；前端中继面板已有「监听地址」输入框。
+- **未改结论**：4.28 / 4.29 仍 BLOCKED——缺真实跳板机拓扑（须新建 listener `hosts=10.10.10.9` + 带 proxy 的 payload + SSH `-R` 隧道实跑）；4.31 仍 BLOCKED——无域控取不到 `.kirbi`。三条均为环境限制，不是代码缺陷，不得转 PASS。
+- **计数复核**：`docs/test-plan.md` 表行 118 条，其中显式 PASS 105 条、§8 以 `✅` 记 PASS 5 条（8.1–8.5），合计 110 PASS；N/A 5 条、BLOCKED 3 条、FAIL / SKIP / PARTIAL 各 0。与汇总表一致。
+- **质量门**：本轮无代码改动，不跑 Rust 质量门；`git diff --stat` 只应出现两个 md 文件。
