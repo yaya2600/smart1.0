@@ -843,3 +843,19 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - 两次跑完 19200 / 50199 / 9333 均无残留监听，无 SmartLink 进程。
 - **质量门**：`cargo fmt --all -- --check` OK；裸 `cargo check` OK；`cargo clippy -p master --all-targets` 退出码 0；`cargo test -p master --lib -- --test-threads=1` **69 passed**；`python automatic-test\test.py --unit` **486 passed / 0 failed**（其中 `test_app_boot` 31 条）。
 - **行数**：本文件追加后 694 非空行（追加前 679）。
+
+### 11.20 第二十七轮 · 4.28 / 4.29 跳板链 E2E 转 PASS（2026-11-17）
+
+- **范围**：只跑验收 + 改文档，零 Rust 代码改动、零协议改动、零 agent 改动（Demon 冻结）。
+- **拓扑**：本机 `demon.x64.exe` → WinHTTP named proxy `10.10.10.61:18180`（靶机上的 python3 CONNECT 转发器）→ listener `10.10.10.9:19300`。Profile `.tools/pivot.yaotl`（gitignored）：`Listeners.Http` 的 `Hosts=["10.10.10.9"]`、`HostBind="0.0.0.0"`、`PortBind=19300`、`PortConn=19300`、`LegacyMode=true`，`Proxy{Host="10.10.10.61" Port=18180}`；`Demon.AllowLegacyCtr=true` + `Demon.Injection` 块（缺 `Injection` 时构建直接报 `Injection is undefined`）。
+- **构建**：`payload_build{listener:"default",arch:"x64",format:"exe",agent:"demon"}` → job `BAEE4FCE` done，`size_bytes=100195`；`payload_download` 落盘后 sha256 `e8485d2b0b4ce8ec32605b76e48169ad640b846bc7843ad148fe6b5fec8c6999`，与 `target/payload-cache/f04b371ce103c4d98668b0a1f9fada5ab67fefb9183a74de50ba4022f703f40b.exe` 的内容 hash 一致（缓存文件名不是内容 hash，比对必须算内容）。
+- **链路证据**：启动 Demon（本机 pid）后 `netstat` 双向对照——
+  - 客户端：`TCP 10.10.10.9:58060 → 10.10.10.61:18180 ESTABLISHED`（Demon 进程）；
+  - 服务端：`TCP 10.10.10.9:19300 ← 10.10.10.61:35386 ESTABLISHED`（SmartLink 进程）。
+  服务端只看到跳板地址 `10.10.10.61`，说明 `TransportHttp.c` 的 `WinHttpOpen(WINHTTP_ACCESS_TYPE_NAMED_PROXY, …)` 生效，且没有私网 bypass。
+- **注册与命令**：`.tools/pivot.sqlite` 的 `ts_agents` 新增 `agent_id=1614861898`（十六进制 `0x6040D64A`）、`hostname=DESKTOP-L27QVES`、`username=Administrator`、`listener_name=default`、`active=1`；`target/release/logs/SmartLink-20261117154351-11672.01.log` 同步 `agent registered in LEGACY CTR mode … agent_id 0x6040D64A`。`agent_exec{agentId:"6040D64A",command:"whoami",wait:true}` → `completed:true`、`task_id:"832842BC"`、`output:"desktop-l27qves\\administrator"`、`queued_jobs:1`。
+- **两个调用面坑位**（写进文档避免下轮重踩）：`agent_exec` 的 `agent_id` 只接受十六进制字符串（传十进制报 `INVALID_ARGS: agent_id 不合法`，传整数报 `invalid type: integer`）；`payload_build.format` 只认 `exe/dll/bin/staged/raw`，不认 UI 标签。
+- **结论**：`docs/test-plan.md` 的 4.28 / 4.29 由 BLOCKED 改 PASS，§4 汇总 `35 → 37`，总表 `110 → 112 PASS`、`3 → 1 BLOCKED`（仅剩 4.31 无域控），条数仍 118。
+- **质量门**：本轮无代码改动，`git diff --stat` 只应出现两个 md 文件；补跑 `python automatic-test\test.py --unit` **486 passed** 作为基线回归。
+- **清理**：SmartLink 进程、Demon 进程与靶机 `/tmp/http_proxy.py` 在验收后停止；`.tools/demon.x64.exe`、`.tools/pivot.*` 均 gitignored，保留作复现材料。
+
