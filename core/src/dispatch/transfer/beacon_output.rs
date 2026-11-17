@@ -11,8 +11,9 @@ use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
 use super::super::filesystem::{
-    download_complete_event, download_progress_event, parse_file_chunk, parse_file_close,
-    parse_file_open_header, persist_download,
+    download_complete_event, download_progress_event, fail_transfer_terminal,
+    insert_transfer_start, parse_file_chunk, parse_file_close, parse_file_open_header,
+    persist_download,
 };
 use super::super::{
     AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
@@ -151,12 +152,22 @@ pub async fn handle_beacon_output(
                         expected_size,
                         received_bytes: 0,
                         spool_path: PathBuf::new(),
-                        started_at,
+                        started_at: started_at.clone(),
                     },
                 )
                 .await
             {
                 Ok(()) => {
+                    // 补一条传输历史起始行；失败只告警，不影响下载本身。
+                    insert_transfer_start(
+                        database,
+                        agent_id,
+                        &remote_path,
+                        expected_size,
+                        &started_at,
+                        &context,
+                    )
+                    .await;
                     events.broadcast(download_progress_event(
                         agent_id,
                         u32::from(DemonCommand::BeaconOutput),
@@ -240,6 +251,8 @@ pub async fn handle_beacon_output(
                         max_download_bytes,
                         "download rejected: download size limit exceeded"
                     );
+                    // 会话已被 tracker 移除，之后不会再有 close 回调，必须在这里收尾。
+                    fail_transfer_terminal(database, &context.task_id, &msg).await;
                     events.broadcast(agent_response_event(
                         agent_id,
                         u32::from(DemonCommand::BeaconOutput),
@@ -249,7 +262,10 @@ pub async fn handle_beacon_output(
                         None,
                     )?);
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    fail_transfer_terminal(database, &context.task_id, &error.to_string()).await;
+                    return Err(error);
+                }
             }
         }
         DemonCallback::FileClose => {
@@ -257,7 +273,19 @@ pub async fn handle_beacon_output(
             let file_id = parse_file_close(u32::from(DemonCommand::BeaconOutput), &bytes)?;
             if let Some(state) = downloads.finish(agent_id, file_id).await {
                 let record =
-                    persist_download(database, agent_id, file_id, &state, &context).await?;
+                    match persist_download(database, agent_id, file_id, &state, &context).await {
+                        Ok(record) => record,
+                        Err(error) => {
+                            // 落盘失败也要收尾，否则历史行永远停在 running。
+                            fail_transfer_terminal(
+                                database,
+                                &context.task_id,
+                                &format!("persist download failed: {error}"),
+                            )
+                            .await;
+                            return Err(error);
+                        }
+                    };
                 events.broadcast(loot_new_event(
                     &record,
                     u32::from(DemonCommand::BeaconOutput),

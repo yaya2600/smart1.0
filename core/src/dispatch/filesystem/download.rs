@@ -18,7 +18,7 @@ use super::super::transfer::byte_count;
 use super::super::{
     AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
     LootContext, agent_response_event_with_extra_and_context, enrich_loot_context_with_request_id,
-    insert_loot_record, loot_context, loot_new_event, metadata_with_context,
+    insert_loot_record, loot_context, loot_new_event, metadata_with_context, non_empty_option,
     persist_agent_response_record,
 };
 use super::emit_fs_response;
@@ -54,12 +54,22 @@ pub(super) async fn handle_download(
                         received_bytes: 0,
                         // 真实路径由 DownloadTracker::start 生成，这里只放占位值。
                         spool_path: std::path::PathBuf::new(),
-                        started_at,
+                        started_at: started_at.clone(),
                     },
                 )
                 .await
             {
                 Ok(()) => {
+                    // 补一条传输历史起始行；失败只告警，不影响下载本身。
+                    insert_transfer_start(
+                        database,
+                        agent_id,
+                        &remote_path,
+                        expected_size,
+                        &started_at,
+                        &context,
+                    )
+                    .await;
                     events.broadcast(download_progress_event(
                         agent_id,
                         u32::from(DemonCommand::CommandFs),
@@ -146,6 +156,8 @@ pub(super) async fn handle_download(
                         max_download_bytes,
                         "download rejected: download size limit exceeded"
                     );
+                    // 会话已被 tracker 移除，之后不会再有 close 回调，必须在这里收尾。
+                    fail_transfer_terminal(database, &context.task_id, &msg).await;
                     emit_fs_response(
                         registry,
                         database,
@@ -159,7 +171,10 @@ pub(super) async fn handle_download(
                     )
                     .await?;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    fail_transfer_terminal(database, &context.task_id, &error.to_string()).await;
+                    return Err(error);
+                }
             }
         }
         2 => {
@@ -167,7 +182,20 @@ pub(super) async fn handle_download(
             if let Some(state) = downloads.finish(agent_id, file_id).await {
                 if reason == 0 {
                     let record =
-                        persist_download(database, agent_id, file_id, &state, &context).await?;
+                        match persist_download(database, agent_id, file_id, &state, &context).await
+                        {
+                            Ok(record) => record,
+                            Err(error) => {
+                                // 落盘失败也要收尾，否则历史行永远停在 running。
+                                fail_transfer_terminal(
+                                    database,
+                                    &context.task_id,
+                                    &format!("persist download failed: {error}"),
+                                )
+                                .await;
+                                return Err(error);
+                            }
+                        };
                     // 完成回执必须落库：master 文件页轮询的是 REST
                     // GET /agents/{id}/output，只广播 WebSocket 会让界面一直等到超时。
                     persist_download_outcome(
@@ -246,6 +274,75 @@ pub(super) async fn handle_download(
         }
     }
     Ok(())
+}
+
+/// 在下载会话开启时补一条 `ts_transfers` 起始行。
+///
+/// 上传路径在提交任务时就建了 pending 行；下载路径此前只广播进度、只在 close 时
+/// 尝试更新终态，`update_status_by_task` 因此永远匹配不到行，前端与 AI 的文件
+/// 历史里看不到任何下载。这里按 task id 去重，open 回调重放时不会重复插入。
+/// 历史属于辅助数据，写失败只告警，不阻断下载本身。
+pub async fn insert_transfer_start(
+    database: &Database,
+    agent_id: u32,
+    remote_path: &str,
+    expected_size: u64,
+    created_at: &str,
+    context: &LootContext,
+) {
+    if context.task_id.is_empty() {
+        return;
+    }
+    match database.transfers().get_by_task_id(&context.task_id).await {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
+        Err(error) => {
+            warn!(task_id = %context.task_id, %error, "failed to check transfer history");
+            return;
+        }
+    }
+    let record = crate::database::TransferRecord {
+        id: None,
+        agent_id,
+        direction: crate::database::TransferDirection::Download.as_str().to_owned(),
+        local_path: String::new(),
+        remote_path: remote_path.to_owned(),
+        size_bytes: i64::try_from(expected_size).ok(),
+        transferred_bytes: 0,
+        status: crate::database::TransferStatus::Running.as_str().to_owned(),
+        error: None,
+        task_id: Some(context.task_id.clone()),
+        operator: non_empty_option(&context.operator),
+        created_at: created_at.to_owned(),
+        finished_at: None,
+    };
+    if let Err(error) = database.transfers().create(&record).await {
+        warn!(task_id = %context.task_id, %error, "failed to insert transfer history");
+    }
+}
+
+/// 把下载传输历史按 task id 标为失败终态。
+///
+/// 下载会话在超限或写盘失败时已被 tracker 移除，之后不会再有 close 回调；
+/// 不在这里收尾，这一行会永远停在 running。
+pub async fn fail_transfer_terminal(database: &Database, task_id: &str, error: &str) {
+    if task_id.is_empty() {
+        return;
+    }
+    let finished_at = OffsetDateTime::now_utc().format(&Rfc3339).ok();
+    if let Err(update_error) = database
+        .transfers()
+        .update_status_by_task(
+            task_id,
+            crate::database::TransferStatus::Failed,
+            Some(error),
+            None,
+            finished_at.as_deref(),
+        )
+        .await
+    {
+        warn!(task_id, %update_error, "failed to mark transfer history as failed");
+    }
 }
 
 /// 按 task id 更新传输历史的终态。

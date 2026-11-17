@@ -22,8 +22,9 @@ mod upload;
 // Re-exports for sibling dispatch submodules (e.g. `transfer`) that already
 // reference these helpers as `super::filesystem::X`.
 pub use download::{
-    download_complete_event, download_progress_event, parse_file_chunk, parse_file_close,
-    parse_file_open_header, persist_download,
+    download_complete_event, download_progress_event, fail_transfer_terminal,
+    insert_transfer_start, parse_file_chunk, parse_file_close, parse_file_open_header,
+    persist_download,
 };
 
 /// 把一条文件系统操作结果写入 SQLite 并广播给 WebSocket 订阅者。

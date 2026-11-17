@@ -9,6 +9,7 @@ use tokio::time::{Duration, timeout};
 
 use crate::AgentRegistry;
 use crate::Database;
+use crate::EventBus;
 use crate::dispatch::{DownloadState, DownloadTracker, LootContext};
 
 use super::super::CommandDispatchError;
@@ -975,4 +976,176 @@ async fn take_over_spool_file_appends_sequence_on_name_collision() {
     assert_ne!(first, second, "同名落盘不得覆盖前一个文件");
     assert_eq!(tokio::fs::read(&first).await.expect("read first"), b"abc");
     assert_eq!(tokio::fs::read(&second).await.expect("read second"), b"abc");
+}
+
+// --- 传输历史：下载路径必须写入 ts_transfers ---
+
+/// 下载 open → write → close(0) 之后，`ts_transfers` 必须恰好有一行并收在 success。
+///
+/// 修复前下载路径只广播进度、不插历史行，close 时的
+/// `update_status_by_task` 匹配不到任何行，前端文件历史与 AI `file_transfer`
+/// 都看不到下载记录。
+#[tokio::test]
+async fn download_history_records_single_row_and_success_terminal() {
+    let (registry, db, events, downloads) = dir_test_deps().await;
+    registry.insert(stub_agent(0xFB01)).await.expect("insert agent");
+    let mut rx = events.subscribe();
+    let agent_id = 0xFB01;
+    let file_id = 0x51;
+    let request_id = 0xE1;
+    let remote_path = "C:\\Users\\admin\\history.bin";
+    let chunk = b"history-download";
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        request_id,
+        &build_download_open_payload(file_id, chunk.len() as u64, remote_path),
+    )
+    .await
+    .expect("open should succeed");
+    let _ = timeout(Duration::from_millis(50), rx.recv()).await.expect("Started event");
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        request_id,
+        &build_download_write_payload(file_id, chunk),
+    )
+    .await
+    .expect("write should succeed");
+    let _ = timeout(Duration::from_millis(50), rx.recv()).await.expect("InProgress event");
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        request_id,
+        &build_download_close_payload(file_id, 0),
+    )
+    .await
+    .expect("close should succeed");
+    // close 依次广播 loot-new 与 download-complete，两条都要排掉。
+    let _ = timeout(Duration::from_millis(50), rx.recv()).await.expect("loot-new event");
+    let _ = timeout(Duration::from_millis(50), rx.recv()).await.expect("download-complete event");
+
+    let rows = db
+        .transfers()
+        .list(&crate::database::TransferFilter { agent_id: Some(agent_id), ..Default::default() })
+        .await
+        .expect("list transfers");
+    assert_eq!(rows.len(), 1, "下载路径必须恰好写入一条传输历史");
+    let row = &rows[0];
+    assert_eq!(row.direction, "download");
+    assert_eq!(row.status, "success");
+    assert_eq!(row.remote_path, remote_path);
+    assert_eq!(row.task_id.as_deref(), Some("000000E1"));
+    assert_eq!(row.size_bytes, Some(chunk.len() as i64));
+    assert_eq!(row.transferred_bytes, chunk.len() as i64);
+    assert!(row.finished_at.is_some(), "成功终态必须写 finished_at");
+}
+
+/// 超限触发 tracker 丢弃会话时，历史行必须就地收成 failed。
+///
+/// 会话被移除后不会再有 close 回调，不在超限分支收尾这一行会永远停在 running。
+#[tokio::test]
+async fn download_history_marks_failed_when_size_limit_drops_session() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let registry = AgentRegistry::new(db.clone());
+    let events = EventBus::default();
+    let downloads = DownloadTracker::new(16);
+    registry.insert(stub_agent(0xFB02)).await.expect("insert agent");
+    let agent_id = 0xFB02;
+    let file_id = 0x52;
+    let request_id = 0xE2;
+    let remote_path = "C:\\Temp\\too-big.bin";
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        request_id,
+        &build_download_open_payload(file_id, 64, remote_path),
+    )
+    .await
+    .expect("open should succeed");
+
+    // 32 字节超过 16 字节的单下载上限；超限走事件上报，不向上抛错。
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        request_id,
+        &build_download_write_payload(file_id, &[0xAB; 32]),
+    )
+    .await
+    .expect("size-limit rejection is reported as an event");
+
+    let rows = db
+        .transfers()
+        .list(&crate::database::TransferFilter { agent_id: Some(agent_id), ..Default::default() })
+        .await
+        .expect("list transfers");
+    assert_eq!(rows.len(), 1, "超限也要保留这一条历史并收成终态");
+    let row = &rows[0];
+    assert_eq!(row.status, "failed");
+    let error = row.error.as_deref().unwrap_or_default();
+    assert!(error.contains("size limit exceeded"), "错误信息应说明超限原因：{error}");
+    assert!(row.finished_at.is_some(), "失败终态必须写 finished_at");
+}
+
+/// 同一个 task id 连续收到两次 open（回调重放）时，历史仍只有一行。
+#[tokio::test]
+async fn download_history_deduplicates_replayed_open() {
+    let (registry, db, events, downloads) = dir_test_deps().await;
+    registry.insert(stub_agent(0xFB03)).await.expect("insert agent");
+    let mut rx = events.subscribe();
+    let agent_id = 0xFB03;
+    let request_id = 0xE3;
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        request_id,
+        &build_download_open_payload(0x61, 4, "C:\\Temp\\first.bin"),
+    )
+    .await
+    .expect("first open should succeed");
+    let _ = timeout(Duration::from_millis(50), rx.recv()).await.expect("Started event");
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        request_id,
+        &build_download_open_payload(0x62, 8, "C:\\Temp\\replay.bin"),
+    )
+    .await
+    .expect("replayed open should succeed");
+    let _ = timeout(Duration::from_millis(50), rx.recv()).await.expect("Started event");
+
+    let rows = db
+        .transfers()
+        .list(&crate::database::TransferFilter { agent_id: Some(agent_id), ..Default::default() })
+        .await
+        .expect("list transfers");
+    assert_eq!(rows.len(), 1, "同 task id 重放 open 不应插入第二条历史");
+    assert_eq!(rows[0].remote_path, "C:\\Temp\\first.bin");
 }
