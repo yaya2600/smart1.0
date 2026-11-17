@@ -14,12 +14,15 @@ P6d 之后仓库只产出一个 SmartLink.exe：Tauri 壳、业务 core 与传�
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
 import re
 import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 from .wait import ScenarioFailed, TimeoutError
@@ -28,6 +31,42 @@ from .wait import ScenarioFailed, TimeoutError
 # 进程存活期间该端口保持监听；探测一律用 bind 而不是 connect，bind 失败就说明
 # 确实有进程占着，不会把连得上但服务没就绪误判成可用。
 SINGLE_INSTANCE_PORT = 50199
+
+# WebView2 调试端口：与 master/src-tauri/src/lib.rs 的 DEBUG_PORT 保持一致。
+# debug 构建会自动注入该端口；release 构建不带调试入口，需经环境变量显式开启。
+WEBVIEW_DEBUG_PORT = 9333
+
+# 环境变量名：自定义 WebView2 附加浏览器参数（出处 master/src-tauri/src/lib.rs）。
+ENV_WEBVIEW2_EXTRA_ARGS = "SMARTLINK_WEBVIEW_EXTRA_ARGS"
+
+# wry 0.55.1 的默认附加参数（出处 master/src-tauri/src/lib.rs 的同名常量）。
+# 一旦自行传 additional_browser_args，wry 的默认值会被整体覆盖，必须原样带上。
+WEBVIEW2_DEFAULT_ARGS = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+
+# CDP（Chrome DevTools Protocol）目标列表接口。WebView2 与 Chrome 一致，
+# GET /json 返回当前所有调试目标，主页面条目的 type 为 "page"。
+_CDP_TARGETS_PATH = "/json"
+
+# CDP 单次请求超时（秒）：端口没开时连接会立刻被拒，这里只兜底半开连接。
+_CDP_REQUEST_TIMEOUT_SECS = 2.0
+
+# CDP 轮询间隔与总预算（秒）：窗口创建后 WebView2 才开始监听调试端口，
+# 且首帧先停在 about:blank，必须轮询到真正的页面地址。
+_CDP_POLL_INTERVAL_SECS = 0.25
+_CDP_TIMEOUT_SECS = 20.0
+
+# 首帧占位地址：WebView2 初始化时页面暂时是 about:blank，不能当成加载结果。
+_BLANK_PAGE_URL = "about:blank"
+
+# devUrl 判别标记：取自 master/src-tauri/tauri.conf.json 的 devUrl 端口。
+DEV_URL_HOST_MARKER = "localhost:1420"
+
+# custom-protocol 判别标记：Windows 上 Tauri 2 用 http://tauri.localhost/ 加载内嵌资源。
+CUSTOM_PROTOCOL_HOST_MARKER = "tauri.localhost"
+
+# 不走系统代理：调试端口在本机回环地址，而本仓构建常设 HTTP_PROXY，
+# 走代理会把探测请求发给代理进程，造成“端口没开”的假失败。
+_CDP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 # 等待端口与日志的轮询间隔（秒）。0.1 秒让失败用例尽快收敛，也不会打满 CPU。
 _PORT_POLL_INTERVAL_SECS = 0.1
@@ -343,6 +382,119 @@ def port_in_use(port: int, host: str = "127.0.0.1") -> bool:
         return False
     finally:
         probe.close()
+
+
+def webview_debug_env(port: int = WEBVIEW_DEBUG_PORT) -> dict[str, str]:
+    """返回开启 WebView2 调试端口所需的额外环境变量。
+
+    release 构建默认不带调试入口；注入这个环境变量后，master 的
+    ``webview2_extra_args()`` 会把它原样交给 wry。因此必须连带 wry 的默认
+    参数一起给出，否则 WebView2 会恢复右键迷你菜单与 SmartScreen 弹窗。
+    """
+    return {
+        ENV_WEBVIEW2_EXTRA_ARGS: (
+            f"{WEBVIEW2_DEFAULT_ARGS} --remote-debugging-port={port}"
+        )
+    }
+
+
+def extract_page_url(targets: object) -> str | None:
+    """从 CDP ``/json`` 的目标数组里取第一个页面的 URL。
+
+    只认 ``type == "page"``：WebView2 还会列出 worker / iframe 目标，取错
+    类型会拿到空 URL 或插件页，导致后面的构建判别失效。
+    """
+    if not isinstance(targets, list):
+        return None
+    for target in targets:
+        if not isinstance(target, dict):
+            continue
+        if target.get("type") != "page":
+            continue
+        url = target.get("url")
+        if isinstance(url, str) and url:
+            return url
+    return None
+
+
+def read_webview_url(
+    port: int = WEBVIEW_DEBUG_PORT,
+    *,
+    timeout: float = _CDP_TIMEOUT_SECS,
+    interval: float = _CDP_POLL_INTERVAL_SECS,
+) -> str:
+    """轮询 CDP，返回主页面最终加载的 URL。
+
+    跳过 ``about:blank``：那是 WebView2 的初始占位页，此时导航还没发生。
+    预算内拿不到非空页面地址时抛 ScenarioFailed —— 调用方据此决定是判失败
+    还是按“无桌面会话”跳过，但绝不能当成通过。
+    """
+    deadline = time.monotonic() + timeout
+    last_reason = "调试端口未响应"
+    endpoint = f"http://127.0.0.1:{port}{_CDP_TARGETS_PATH}"
+    while time.monotonic() < deadline:
+        # 单次请求不能吃掉全部预算：半开连接会一直等到 socket 超时，
+        # 取剩余预算与单次上限的较小值，才能保证整体按 timeout 收口。
+        remaining = max(deadline - time.monotonic(), 0.0)
+        request_timeout = min(_CDP_REQUEST_TIMEOUT_SECS, remaining)
+        if request_timeout <= 0:
+            break
+        try:
+            with _CDP_OPENER.open(endpoint, timeout=request_timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            # 连接被拒 / 响应不完整 / JSON 未写完都归到这里，下一轮重试。
+            last_reason = f"{type(exc).__name__}: {exc}"
+            time.sleep(interval)
+            continue
+        page_url = extract_page_url(payload)
+        if page_url and page_url != _BLANK_PAGE_URL:
+            return page_url
+        last_reason = f"页面仍停在 {page_url or '空地址'}"
+        time.sleep(interval)
+    raise ScenarioFailed(
+        f"{timeout:.1f}s 内没从 WebView2 调试端口 {port} 读到页面地址（{last_reason}）"
+    )
+
+
+def classify_webview_url(url: str) -> str:
+    """把页面 URL 归类为 ``devurl`` / ``custom-protocol`` / ``unknown``。
+
+    返回分类名而不是布尔值：失败文案才能区分“release 缺 feature”和“页面
+    根本不是预期的那两种”，免得把环境问题误报成构建问题。
+    """
+    lowered = url.lower()
+    if DEV_URL_HOST_MARKER in lowered:
+        return "devurl"
+    if CUSTOM_PROTOCOL_HOST_MARKER in lowered:
+        return "custom-protocol"
+    return "unknown"
+
+
+def assert_custom_protocol_url(url: str) -> None:
+    """断言页面由 custom-protocol 加载，而不是 tauri.conf.json 的 devUrl。
+
+    release 构建缺少 ``custom-protocol`` feature 时照样能编译、进程也能起，
+    只是窗口去连 ``http://localhost:1420``；本机没有 vite 时就是白屏。
+    资源被压缩内嵌后静态字符串无法判别，只能靠运行期 URL 做这条断言。
+    """
+    kind = classify_webview_url(url)
+    if kind == "devurl":
+        raise ScenarioFailed(
+            f"产物以 devUrl 加载页面（{url}）：release 构建缺少 custom-protocol "
+            "feature。用 `cargo build --release -p master --features custom-protocol` 重建"
+        )
+    if kind == "unknown":
+        raise ScenarioFailed(f"无法识别的 WebView2 页面地址（{url}）")
+
+
+def is_release_build(exe_path) -> bool:
+    """按 cargo 输出布局判断 exe 是不是 release 构建。
+
+    测试只从 ``target/release`` 或 ``target/debug`` 取产物，用父目录名判别
+    足够稳。dev 构建按设计加载 devUrl，不参与 custom-protocol 断言。
+    """
+    return Path(exe_path).parent.name.lower() == "release"
 
 
 def start_app(

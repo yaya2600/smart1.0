@@ -18,14 +18,20 @@ from pathlib import Path
 from lib import ScenarioSkipped
 from lib.app_boot import (
     SINGLE_INSTANCE_PORT,
+    WEBVIEW_DEBUG_PORT,
+    assert_custom_protocol_url,
     inject_logging_block,
+    is_release_build,
     parse_profile_listener_port,
     port_in_use,
+    read_webview_url,
     start_app,
     stop_process,
     wait_for_log_line,
     wait_for_port_or_exit,
+    webview_debug_env,
 )
+from lib.wait import ScenarioFailed
 
 DESCRIPTION = "单 exe 启动与回收"
 
@@ -86,6 +92,7 @@ def run(ctx) -> None:
                 temp_profile,
                 cwd=run_dir,
                 stdout=stdout_file,
+                extra_env=webview_debug_env(),
             )
             wait_for_port_or_exit(
                 proc, "127.0.0.1", listener_port, timeout=boot_timeout
@@ -97,6 +104,21 @@ def run(ctx) -> None:
             since=since,
             timeout=boot_timeout + _LOG_GRACE_SECS,
         )
+
+        # release 产物必须由内嵌资源加载。缺 custom-protocol 的构建同样能起进程、
+        # 照样监听端口、日志也正常，只有窗口去连 devUrl 并白屏；这条运行期 URL
+        # 断言是唯一能把它抓出来的检查。debug 构建按设计加载 devUrl，跳过。
+        if is_release_build(ctx.app.exe_path):
+            try:
+                page_url = read_webview_url(WEBVIEW_DEBUG_PORT)
+            except ScenarioFailed as exc:
+                raise ScenarioSkipped(
+                    f"WebView2 调试端口不可用，跳过 custom-protocol 校验: {exc}"
+                ) from exc
+            assert_custom_protocol_url(page_url)
+            print(f"  WebView2 页面: {page_url}")
+        else:
+            print("  调试产物按设计加载 devUrl，跳过 custom-protocol 校验")
     finally:
         if proc is not None:
             stop_process(proc, ports=(listener_port, SINGLE_INSTANCE_PORT))

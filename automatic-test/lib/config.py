@@ -273,6 +273,10 @@ _ALLOWED_TEAMSERVER_KEYS = frozenset({
 _ALLOWED_APP_KEYS = frozenset({
     "host",
     "image_name",
+    # 下面两键由 test.py 在场景开跑前按命令行注入（不在 env.toml 里写）。
+    # 当前校验先于注入执行，放行它们只是防后人调整顺序后被误判为未知键。
+    "exe",
+    "profile",
     "ssh_user",
     "ssh_port",
     "ssh_key",

@@ -219,6 +219,13 @@ class TestValidateEnvDict(unittest.TestCase):
         self.assertEqual(cfg.app.rss_limit_mb, 4096.0)
         self.assertEqual(cfg.app.log_file, "/tmp/smartlink.log")
 
+    def test_app_injected_runtime_keys_are_accepted(self) -> None:
+        # test.py 会在场景开跑前往 app 段注入 exe/profile（命令行覆盖）。
+        # 校验一旦被调到注入之后，这两个键不应被当成未知键。
+        raw = _minimal_valid_env()
+        raw["app"] = {"exe": "target/release/SmartLink.exe", "profile": "p.yaotl"}
+        validate_env_dict(raw)
+
     def test_app_unknown_key(self) -> None:
         raw = _minimal_valid_env()
         raw["app"] = {"imagename": "SmartLink.exe"}

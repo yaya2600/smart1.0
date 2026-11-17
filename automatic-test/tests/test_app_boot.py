@@ -21,13 +21,18 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib import wait as wait_mod
 from lib.app_boot import (
+    assert_custom_protocol_url,
+    classify_webview_url,
     count_established_from_netstat,
     count_established_from_ss,
+    extract_page_url,
     find_new_log_files,
     inject_logging_block,
+    is_release_build,
     parse_profile_listener_port,
     parse_profile_logging,
     port_in_use,
+    read_webview_url,
     stop_process,
     wait_for_log_line,
     wait_for_port_or_exit,
@@ -219,6 +224,70 @@ class TestProcessHelpers(unittest.TestCase):
         returncode = stop_process(proc, timeout=5.0)
         self.assertIsNotNone(returncode)
         self.assertIsNotNone(proc.poll())
+
+
+class TestWebviewUrlProbe(unittest.TestCase):
+    """覆盖 custom-protocol 运行期判别的纯函数与超时路径。
+
+    这些用例不发真实导航：CDP 目标列表用固定 JSON 样例，超时用例只连一个
+    刚被释放的本机端口，确认 0.5 秒预算内抛 ScenarioFailed 而不是静默返回。
+    """
+
+    # WebView2 /json 的典型形态：worker 在前，page 在后。
+    CDP_TARGETS = [
+        {"type": "worker", "url": "http://tauri.localhost/assets/worker.js"},
+        {"type": "page", "url": "http://tauri.localhost/"},
+    ]
+
+    def test_extract_page_url_skips_non_page_targets(self) -> None:
+        self.assertEqual(
+            extract_page_url(self.CDP_TARGETS), "http://tauri.localhost/"
+        )
+
+    def test_extract_page_url_rejects_non_list_payload(self) -> None:
+        self.assertIsNone(extract_page_url({"type": "page"}))
+        self.assertIsNone(extract_page_url(None))
+
+    def test_extract_page_url_returns_none_without_page(self) -> None:
+        self.assertIsNone(extract_page_url([{"type": "worker", "url": "x"}]))
+        self.assertIsNone(extract_page_url([{"type": "page", "url": ""}]))
+
+    def test_classify_webview_url_names_each_kind(self) -> None:
+        self.assertEqual(classify_webview_url("http://localhost:1420/"), "devurl")
+        self.assertEqual(
+            classify_webview_url("http://tauri.localhost/"), "custom-protocol"
+        )
+        self.assertEqual(classify_webview_url("https://example.com/"), "unknown")
+
+    def test_assert_custom_protocol_url_rejects_devurl(self) -> None:
+        with self.assertRaises(ScenarioFailed) as ctx:
+            assert_custom_protocol_url("http://localhost:1420/")
+        # 失败文案必须点出根因，便于照抄重建命令。
+        self.assertIn("custom-protocol", str(ctx.exception))
+
+    def test_assert_custom_protocol_url_accepts_embedded_resource(self) -> None:
+        assert_custom_protocol_url("http://tauri.localhost/")
+        assert_custom_protocol_url("http://tauri.localhost/index.html")
+
+    def test_assert_custom_protocol_url_rejects_unknown_url(self) -> None:
+        with self.assertRaises(ScenarioFailed):
+            assert_custom_protocol_url("https://example.com/")
+
+    def test_read_webview_url_times_out_without_listener(self) -> None:
+        # 先绑再释放，拿到一个本机“几乎肯定没人监听”的端口号。
+        srv, port = _bind_listening_port()
+        srv.close()
+        started = time.monotonic()
+        with self.assertRaises(ScenarioFailed) as ctx:
+            read_webview_url(port, timeout=0.5, interval=0.05)
+        self.assertIn(str(port), str(ctx.exception))
+        # 预算不能被无限突破：留 1 秒余量吸收调度抖动。
+        self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_is_release_build_reads_parent_dir_name(self) -> None:
+        self.assertTrue(is_release_build("target/release/SmartLink.exe"))
+        self.assertFalse(is_release_build("target/debug/SmartLink.exe"))
+        self.assertTrue(is_release_build("TARGET/RELEASE/SmartLink.exe"))
 
 
 if __name__ == "__main__":

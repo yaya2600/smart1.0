@@ -826,3 +826,20 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **文档同步**：`docs/test-plan.md` 4.6 由「PASS(偏差 P9)」改为 PASS，写明根因与修复；顺带 4.3 更新为 P17 已修（`ed86cf4`）、4.10 / 4.13 删去「路径口径偏差」标签并指明设计出处（`useFileTransfer.ts:182` / `TransferBar.tsx:87`）。计数不变：118 条 / 110 PASS / 5 N/A / 3 BLOCKED / 0 FAIL / 0 SKIP / 0 PARTIAL。
 - **真机复测（同日闭环）**：本机就是 test-plan 4.12 记录的 Specter 靶机（DESKTOP-L27QVES，中文 Windows 11 build 26300），无需另找机器。链路：`cargo build`（debug，14:03）→ `SmartLink.exe --profile profiles/autotest.yaotl`（19200 / 50199 监听，WebView2 CDP 9333）→ `specter.exe --callback-url http://127.0.0.1:19200 --sleep-delay-ms 1000 --sleep-jitter 0`（agent `5aaebaa9` 落库 active=1）→ 造 `C:\smartlink-gbk-test\中文.txt`（21 字节）→ `agent_exec`（`cmd /c chcp 936 >nul & dir C:\smartlink-gbk-test`，wait=true）。回显 `中文.txt` 显示正常，`Received Output [301 bytes]`、exit_code 0；对照 `chcp` 回 `活动代码页: 936`、`dir /b` 回 `中文.txt`。P9 真机闭环，4.6 已去掉「待复测」。测试目录 `C:\smartlink-gbk-test`（单文件 `中文.txt`）因本机删除策略限制留在盘上，可作复现样本。
 - **行数**：本文件追加后 679 非空行（追加前 667）。
+
+### 11.19 第二十六轮 · 场景 30 增加 custom-protocol 运行期校验（2026-11-17）
+
+- **范围**：只动 `automatic-test` harness 与本文档；不改 Rust 业务代码、不改协议、不改 agent（Demon 冻结）。
+- **根因**：`master/src-tauri/Cargo.toml:47-50` 的 `custom-protocol` 是可选 feature，缺它照样编译通过、进程也能起、`19200` / `50199` 照常监听、日志里也有 `SmartLink 单进程核心已启动`，只有 WebView2 窗口去连 `tauri.conf.json:8` 的 `devUrl`（`http://localhost:1420`），本机没有 vite 就是白屏。原场景 30 只验证端口与日志，抓不到这个缺陷。
+- **判别口径**：资源被压缩内嵌进 exe，静态字符串无法判别（实测二进制里搜不到 `tauri.localhost`）。唯一可行口径是运行期 URL：经 `SMARTLINK_WEBVIEW_EXTRA_ARGS` 打开 WebView2 调试端口 9333，用 CDP `GET /json` 取 `type=="page"` 的 `url`。
+- **`automatic-test/lib/app_boot.py`**（+152 行）：新增常量 `WEBVIEW_DEBUG_PORT=9333`、`ENV_WEBVIEW2_EXTRA_ARGS`、`WEBVIEW2_DEFAULT_ARGS`（wry 0.55.1 三项默认参数；自行传参会整体覆盖，必须原样带上）、`_CDP_TARGETS_PATH`、`_CDP_REQUEST_TIMEOUT_SECS=2.0`、`_CDP_POLL_INTERVAL_SECS=0.25`、`_CDP_TIMEOUT_SECS=20.0`、`_BLANK_PAGE_URL`、`DEV_URL_HOST_MARKER`、`CUSTOM_PROTOCOL_HOST_MARKER`、`_CDP_OPENER`（`ProxyHandler({})` 绕过 `HTTP_PROXY`，避免把本机回环探测发给代理造成假失败）。新增函数 `webview_debug_env` / `extract_page_url` / `read_webview_url` / `classify_webview_url` / `assert_custom_protocol_url` / `is_release_build`。`read_webview_url` 每轮取「剩余预算与单次上限的较小值」作 socket 超时，半开连接不会吃掉整体预算；`about:blank` 视为未导航继续轮询，预算耗尽抛 `ScenarioFailed`。
+- **`automatic-test/scenarios/30_single_exe_boot.py`**（+22 行）：启动时注入 `extra_env=webview_debug_env()`；日志断言之后分叉——`is_release_build(exe_path)` 为真则 `read_webview_url` → `assert_custom_protocol_url` 并打印页面 URL；CDP 读不到按 `ScenarioSkipped` 处理（无桌面会话或端口被封），不假绿；debug 产物按设计加载 devUrl，打印跳过原因。
+- **`automatic-test/lib/config.py`**（+4 行）：`_ALLOWED_APP_KEYS` 放行 `exe` / `profile` 两个运行期注入键，附注释说明「校验先于注入，放行只是防后人调整顺序时被误判未知键」。
+- **`automatic-test/tests/test_ssh_preflight.py`**（断言 + 注释）：真实目录的 SSH 场景指纹由 `{"32","33"}` 更新为 `{"32","33","34"}`——场景 34（Phantom 重注册）引入后未同步，`--unit` 一直红着，本轮顺手收掉。
+- **单测 +9 条**：`tests/test_app_boot.py` 新增 `TestWebviewUrlProbe` 8 条——page 目标筛选（worker 在前）、非 list / 无 page / 空 url 返回 `None`、三类 URL 分类、devUrl 拒绝且文案含 `custom-protocol`、内嵌资源放行、unknown 拒绝、无监听端口 0.5 s 超时且文案含端口号、`is_release_build` 大小写不敏感；`tests/test_config_schema.py` 新增 `test_app_injected_runtime_keys_are_accepted` 1 条。
+- **实跑对照（同一个场景 30，只换 exe）**：
+  - 旧 release（`2026-11-16 19:55`，26,658,816 B）：CDP 读到 `http://localhost:1420/` → **FAIL**，报「产物以 devUrl 加载页面…缺少 custom-protocol feature」。
+  - `cargo build --release -p master --features custom-protocol` 重建（2m50s，`2026-11-17 15:30`，27,023,872 B）：CDP 读到 `http://tauri.localhost/` → **PASSED (0.8s)**。
+  - 两次跑完 19200 / 50199 / 9333 均无残留监听，无 SmartLink 进程。
+- **质量门**：`cargo fmt --all -- --check` OK；裸 `cargo check` OK；`cargo clippy -p master --all-targets` 退出码 0；`cargo test -p master --lib -- --test-threads=1` **69 passed**；`python automatic-test\test.py --unit` **486 passed / 0 failed**（其中 `test_app_boot` 31 条）。
+- **行数**：本文件追加后 694 非空行（追加前 679）。
