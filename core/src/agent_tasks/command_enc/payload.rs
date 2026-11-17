@@ -455,6 +455,8 @@ fn kerberos_subcommand(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use red_cell_common::operator::AgentTaskInfo;
 
     fn task_info(command: Option<&str>, sub_command: Option<&str>) -> AgentTaskInfo {
@@ -581,5 +583,505 @@ mod tests {
             AgentCommandError::UnsupportedKerberosSubcommand { subcommand }
             if subcommand == "bogus"
         ));
+    }
+    // ── 字节布局断言辅助 ─────────────────────────────────────────────────────
+    //
+    // 下面四个函数是独立于生产代码的“参照实现”：只按协议定义拼字节，
+    // 不复用 payload.rs / helpers.rs 的写函数，避免测试与实现同错。
+
+    fn le32(value: u32) -> Vec<u8> {
+        value.to_le_bytes().to_vec()
+    }
+
+    fn utf16z(value: &str) -> Vec<u8> {
+        let mut bytes: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        // Demon 侧按 C 字符串读取，长度字段包含结尾两个零字节。
+        bytes.extend_from_slice(&[0, 0]);
+        bytes
+    }
+
+    fn len_prefixed(value: &[u8]) -> Vec<u8> {
+        let mut bytes = (value.len() as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(value);
+        bytes
+    }
+
+    fn cat(parts: &[Vec<u8>]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    fn b64(value: impl AsRef<[u8]>) -> String {
+        BASE64_STANDARD.encode(value)
+    }
+
+    fn with_extras(pairs: &[(&str, &str)]) -> AgentTaskInfo {
+        let mut info = AgentTaskInfo::default();
+        for (key, value) in pairs {
+            info.extra.insert((*key).to_owned(), serde_json::Value::String((*value).to_owned()));
+        }
+        info
+    }
+
+    fn fs_task(sub_command: &str, arguments: &str) -> AgentTaskInfo {
+        AgentTaskInfo {
+            sub_command: Some(sub_command.to_owned()),
+            arguments: Some(arguments.to_owned()),
+            ..AgentTaskInfo::default()
+        }
+    }
+
+    fn proc_task(sub_command: &str, arguments: &str) -> AgentTaskInfo {
+        AgentTaskInfo {
+            sub_command: Some(sub_command.to_owned()),
+            arguments: Some(arguments.to_owned()),
+            ..AgentTaskInfo::default()
+        }
+    }
+
+    fn token_task(sub_command: &str, arguments: Option<&str>) -> AgentTaskInfo {
+        AgentTaskInfo {
+            sub_command: Some(sub_command.to_owned()),
+            arguments: arguments.map(str::to_owned),
+            ..AgentTaskInfo::default()
+        }
+    }
+
+    fn socket_task(command: &str, pairs: &[(&str, &str)]) -> AgentTaskInfo {
+        let mut info = with_extras(pairs);
+        info.command = Some(command.to_owned());
+        info
+    }
+
+    fn kerberos_task(command: &str, pairs: &[(&str, &str)]) -> AgentTaskInfo {
+        let mut info = with_extras(pairs);
+        info.command = Some(command.to_owned());
+        info
+    }
+
+    // ── 进程列表 ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn proc_list_payload_defaults_to_zero() {
+        // 缺省不是“进程管理器发起的枚举”，第一个 u32 为 0。
+        let payload = encode_proc_list_payload(&task_info(None, None));
+        assert_eq!(payload, le32(0));
+    }
+
+    #[test]
+    fn proc_list_payload_sets_from_process_manager_flag() {
+        let info = with_extras(&[("FromProcessManager", "true")]);
+        assert_eq!(encode_proc_list_payload(&info), le32(1));
+
+        // 字符串 "0" 与数字 0 都应归零。
+        let info = with_extras(&[("FromProcessManager", "0")]);
+        assert_eq!(encode_proc_list_payload(&info), le32(0));
+    }
+
+    // ── 文件系统 ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn fs_cd_payload_encodes_path_as_utf16le_with_terminator() {
+        // 纯 ASCII 小样本用字面量钉死布局：长度字段是“字节数”且包含结尾 0x0000。
+        let payload = encode_fs_payload(&fs_task("cd", "abc")).expect("cd payload");
+        assert_eq!(
+            payload,
+            vec![
+                4, 0, 0, 0, // 子命令 Cd
+                8, 0, 0, 0, // UTF-16LE 字节长度：3 个字符 × 2 + 终止符 2
+                0x61, 0, // 'a'
+                0x62, 0, // 'b'
+                0x63, 0, // 'c'
+                0, 0, // 终止符
+            ]
+        );
+    }
+
+    #[test]
+    fn fs_dir_payload_encodes_eight_field_layout() {
+        // Arguments 固定 8 段：路径;递归;子目录;显示隐藏;过滤开关;通配;输出路径;附加过滤
+        let args = r"C:\Windows;1;0;1;0;*.dll;D:\dump;skip";
+        let payload = encode_fs_payload(&fs_task("dir", args)).expect("dir payload");
+        let expected = cat(&[
+            le32(1),
+            le32(0),
+            len_prefixed(&utf16z(r"C:\Windows")),
+            le32(1),
+            le32(0),
+            le32(1),
+            le32(0),
+            len_prefixed(&utf16z("*.dll")),
+            len_prefixed(&utf16z(r"D:\dump")),
+            len_prefixed(&utf16z("skip")),
+        ]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn fs_dir_rejects_wrong_segment_count() {
+        let err = encode_fs_payload(&fs_task("dir", "only;three;parts")).expect_err("must reject");
+        assert!(matches!(err, AgentCommandError::MissingField { field: "Arguments" }));
+    }
+
+    #[test]
+    fn fs_download_and_cat_share_base64_utf16_path_layout() {
+        let path = r"C:\中文.txt";
+        let encoded = b64(path);
+        let expected = cat(&[le32(2), len_prefixed(&utf16z(path))]);
+        assert_eq!(encode_fs_payload(&fs_task("download", &encoded)).expect("download"), expected);
+
+        let expected = cat(&[le32(10), len_prefixed(&utf16z(path))]);
+        assert_eq!(encode_fs_payload(&fs_task("cat", &encoded)).expect("cat"), expected);
+    }
+
+    #[test]
+    fn fs_cd_remove_mkdir_encode_plain_path() {
+        // 这三个子命令的 Arguments 是明文路径，不做 base64。
+        for (subcommand, id) in [("cd", 4u32), ("remove", 5), ("mkdir", 6)] {
+            let payload =
+                encode_fs_payload(&fs_task(subcommand, r"C:\tmp")).expect("plain path payload");
+            assert_eq!(payload, cat(&[le32(id), len_prefixed(&utf16z(r"C:\tmp"))]));
+        }
+    }
+
+    #[test]
+    fn fs_copy_and_move_encode_two_base64_paths() {
+        let from = r"C:\from.txt";
+        let to = r"D:\to.txt";
+        let args = format!("{};{}", b64(from), b64(to));
+        let expected_tail = cat(&[len_prefixed(&utf16z(from)), len_prefixed(&utf16z(to))]);
+
+        let expected = cat(&[le32(7), expected_tail.clone()]);
+        assert_eq!(encode_fs_payload(&fs_task("copy", &args)).expect("copy"), expected);
+
+        let expected = cat(&[le32(8), expected_tail]);
+        assert_eq!(encode_fs_payload(&fs_task("move", &args)).expect("move"), expected);
+    }
+
+    #[test]
+    fn fs_upload_encodes_remote_path_and_memfile_id() {
+        // 上传的 Arguments 是“远端路径;文件内容”，编码器只取第一段；
+        // 文件内容另走分块任务，这里断言载荷尾部是 MemFileId。
+        let remote = r"C:\remote.bin";
+        let args = format!("{};{}", b64(remote), b64("ignored"));
+        // 上传分支先解析子命令，必须显式给 upload，否则会先报 MissingField{SubCommand}。
+        let mut info = with_extras(&[("MemFileId", "42")]);
+        info.sub_command = Some("upload".to_owned());
+        info.arguments = Some(args);
+
+        let payload = encode_fs_payload(&info).expect("upload payload");
+        assert_eq!(payload, cat(&[le32(3), len_prefixed(&utf16z(remote)), le32(42)]));
+    }
+
+    #[test]
+    fn fs_getpwd_payload_is_subcommand_only() {
+        let payload = encode_fs_payload(&fs_task("pwd", "")).expect("pwd payload");
+        assert_eq!(payload, le32(9));
+    }
+
+    // ── 进程操作 ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn proc_kill_and_modules_encode_pid() {
+        for (subcommand, id) in [("kill", 7u32), ("modules", 2)] {
+            let payload =
+                encode_proc_command_payload(&proc_task(subcommand, "4242")).expect("pid payload");
+            assert_eq!(payload, cat(&[le32(id), le32(4242)]));
+        }
+    }
+
+    #[test]
+    fn proc_create_encodes_state_program_args_and_flags() {
+        // 第 4 段是明文程序名，只有第 5 段参数列表走 base64。
+        let args = format!("1;true;0;cmd.exe;{}", b64("/c whoami"));
+        let payload = encode_proc_command_payload(&proc_task("create", &args)).expect("create");
+        let expected = cat(&[
+            le32(4),
+            le32(1),
+            len_prefixed(&utf16z("cmd.exe")),
+            len_prefixed(&utf16z("/c whoami")),
+            le32(0),
+            le32(1),
+        ]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn proc_create_empty_program_uses_zero_length_not_terminator() {
+        // 空程序名必须写 0 长度，Demon 才会把 Process 置空；
+        // 若误写成 encode_utf16("") 的 [0x00,0x00]，长度会变成 2。
+        let args = "0;0;0;;";
+        let payload = encode_proc_command_payload(&proc_task("create", args)).expect("create");
+        let expected = cat(&[le32(4), le32(0), le32(0), le32(2), vec![0, 0], le32(0), le32(0)]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn proc_grep_encodes_utf16_pattern() {
+        let payload = encode_proc_command_payload(&proc_task("grep", "lsass")).expect("grep");
+        assert_eq!(payload, cat(&[le32(3), len_prefixed(&utf16z("lsass"))]));
+    }
+
+    #[test]
+    fn proc_memory_encodes_pid_and_protection_flag() {
+        // PAGE_EXECUTE_READWRITE = 0x40，见 WinNT.h 内存保护常量。
+        let payload =
+            encode_proc_command_payload(&proc_task("memory", "4242 PAGE_EXECUTE_READWRITE"))
+                .expect("memory");
+        assert_eq!(payload, cat(&[le32(6), le32(4242), le32(0x40)]));
+    }
+    // ── 令牌操作 ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn token_impersonate_and_remove_encode_token_id() {
+        for (subcommand, id) in [("impersonate", 1u32), ("remove", 8)] {
+            let payload =
+                encode_token_payload(&token_task(subcommand, Some("7"))).expect("token id");
+            assert_eq!(payload, cat(&[le32(id), le32(7)]));
+        }
+    }
+
+    #[test]
+    fn token_steal_encodes_pid_and_hex_handle() {
+        let payload =
+            encode_token_payload(&token_task("steal", Some("4242;0x1A2B"))).expect("steal payload");
+        assert_eq!(payload, cat(&[le32(2), le32(4242), le32(0x1A2B)]));
+    }
+
+    #[test]
+    fn token_stateless_subcommands_are_subcommand_only() {
+        // 这五个子命令只带一个 u32 子命令号，后面没有参数段。
+        for (subcommand, id) in
+            [("list", 3u32), ("getuid", 6), ("revert", 7), ("clear", 9), ("find", 10)]
+        {
+            let payload =
+                encode_token_payload(&token_task(subcommand, None)).expect("stateless token");
+            assert_eq!(payload, le32(id));
+        }
+    }
+
+    #[test]
+    fn token_privs_list_sets_list_flag() {
+        // privs-list 走“列表”分支：子命令 4，后跟标志 1，不带特权名。
+        let payload = encode_token_payload(&token_task("privs-list", None)).expect("privs list");
+        assert_eq!(payload, cat(&[le32(4), le32(1)]));
+
+        // 数字别名 "4" 同样按列表处理。
+        let payload = encode_token_payload(&token_task("4", None)).expect("numeric alias");
+        assert_eq!(payload, cat(&[le32(4), le32(1)]));
+    }
+
+    #[test]
+    fn token_privs_get_writes_raw_utf8_privilege_name() {
+        // 现状钉死：privs-get 的特权名是原始 UTF-8，不是 UTF-16。
+        // Demon 侧按单字节字符串读取这一段，改成 UTF-16 会破坏协议兼容。
+        let name = "SeDebugPrivilege";
+        let payload =
+            encode_token_payload(&token_task("privs-get", Some(name))).expect("privs get");
+        assert_eq!(payload, cat(&[le32(4), le32(0), len_prefixed(name.as_bytes())]));
+    }
+
+    #[test]
+    fn token_make_encodes_utf16_credentials_and_logon_type() {
+        let args = format!("{};{};{};2", b64("CONTOSO"), b64("alice"), b64("P@ssw0rd"));
+        let payload = encode_token_payload(&token_task("make", Some(&args))).expect("make");
+        let expected = cat(&[
+            le32(5),
+            len_prefixed(&utf16z("CONTOSO")),
+            len_prefixed(&utf16z("alice")),
+            len_prefixed(&utf16z("P@ssw0rd")),
+            le32(2),
+        ]);
+        assert_eq!(payload, expected);
+    }
+
+    // ── 套接字 / 反向端口转发 ────────────────────────────────────────────────
+
+    #[test]
+    fn socket_rportfwd_add_encodes_both_endpoints() {
+        // Params 固定四段：监听地址;监听端口;回连地址;回连端口
+        let info = socket_task("rportfwd add", &[("Params", "127.0.0.1;4444;10.0.0.5;5555")]);
+        let payload = encode_socket_payload(&info).expect("rportfwd add");
+        let expected = cat(&[
+            le32(0),
+            le32(0x0100_007F), // 127.0.0.1 按地址字节序打包
+            le32(4444),
+            le32(0x0500_000A), // 10.0.0.5
+            le32(5555),
+        ]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn socket_rportfwd_remove_encodes_hex_socket_id() {
+        let info = socket_task("rportfwd remove", &[("Params", "0x1A2B")]);
+        let payload = encode_socket_payload(&info).expect("rportfwd remove");
+        assert_eq!(payload, cat(&[le32(4), le32(0x1A2B)]));
+    }
+
+    #[test]
+    fn socket_list_and_clear_are_subcommand_only() {
+        let payload =
+            encode_socket_payload(&socket_task("rportfwd list", &[])).expect("rportfwd list");
+        assert_eq!(payload, le32(2));
+
+        let payload =
+            encode_socket_payload(&socket_task("rportfwd clear", &[])).expect("rportfwd clear");
+        assert_eq!(payload, le32(3));
+    }
+
+    #[test]
+    fn socket_socks_aliases_all_map_to_socks_proxy_add() {
+        // 四个 socks 别名在解析层都归一到 SOCKS 代理新增（0x05），
+        // 并保留归一化后的原字符串，交由上层分流。
+        for alias in ["socks add", "socks list", "socks kill", "socks clear"] {
+            let (command, normalized) =
+                socket_command(&task_info(Some(alias), None)).expect("socks alias parses");
+            assert_eq!(command, 5);
+            assert_eq!(normalized, alias);
+        }
+    }
+
+    #[test]
+    fn encode_socket_payload_rejects_socks_aliases() {
+        // 现状钉死：socks 四个别名由 agents.rs 的 handle_teamserver_socket_task
+        // 提前拦截，不会流到编码器；编码器本身只认反向端口转发。
+        let info = socket_task("socks add", &[("Params", "127.0.0.1;1080")]);
+        let err = encode_socket_payload(&info).expect_err("socks must be rejected here");
+        assert!(matches!(
+            err,
+            AgentCommandError::UnsupportedSocketSubcommand { subcommand }
+            if subcommand == "socks add"
+        ));
+    }
+
+    // ── Kerberos ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn kerberos_luid_is_subcommand_only() {
+        let payload = encode_kerberos_payload(&kerberos_task("luid", &[])).expect("kerberos luid");
+        assert_eq!(payload, le32(0));
+    }
+
+    #[test]
+    fn kerberos_klist_all_uses_zero_luid_flag() {
+        let info = kerberos_task("klist", &[("Argument1", "/all")]);
+        let payload = encode_kerberos_payload(&info).expect("klist all");
+        assert_eq!(payload, cat(&[le32(1), le32(0)]));
+    }
+
+    #[test]
+    fn kerberos_klist_luid_appends_luid() {
+        let info = kerberos_task("klist", &[("Argument1", "/luid"), ("Argument2", "0x1234")]);
+        let payload = encode_kerberos_payload(&info).expect("klist luid");
+        assert_eq!(payload, cat(&[le32(1), le32(1), le32(0x1234)]));
+    }
+
+    #[test]
+    fn kerberos_purge_encodes_luid() {
+        let info = kerberos_task("purge", &[("Argument", "0x00010002")]);
+        let payload = encode_kerberos_payload(&info).expect("purge");
+        assert_eq!(payload, cat(&[le32(2), le32(0x0001_0002)]));
+    }
+
+    #[test]
+    fn kerberos_ptt_encodes_ticket_and_luid() {
+        let ticket: &[u8] = b"\x76\x82\x01\x00kirbi";
+        let ticket_b64 = b64(ticket);
+        let info = kerberos_task("ptt", &[("Ticket", &ticket_b64), ("Luid", "0x99")]);
+        let payload = encode_kerberos_payload(&info).expect("ptt");
+        assert_eq!(payload, cat(&[le32(3), len_prefixed(ticket), le32(0x99)]));
+    }
+
+    // ── Shellcode 注入 ──────────────────────────────────────────────────────
+
+    #[test]
+    fn inject_shellcode_inject_encodes_pid() {
+        let shellcode: &[u8] = b"\x90\x90\xc3";
+        let argument: &[u8] = b"\x01\x02";
+        let binary_b64 = b64(shellcode);
+        let argument_b64 = b64(argument);
+        let info = with_extras(&[
+            ("Way", "inject"),
+            ("Technique", "createremotethread"),
+            ("Arch", "x64"),
+            ("Binary", &binary_b64),
+            ("Argument", &argument_b64),
+            ("PID", "4242"),
+        ]);
+        let payload = encode_inject_shellcode_payload(&info).expect("inject shellcode");
+        let expected = cat(&[
+            le32(1),
+            le32(1),
+            le32(1),
+            len_prefixed(shellcode),
+            len_prefixed(argument),
+            le32(4242),
+        ]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn inject_shellcode_spawn_omits_pid() {
+        let shellcode: &[u8] = b"\xcc";
+        let binary_b64 = b64(shellcode);
+        let info = with_extras(&[
+            ("Way", "spawn"),
+            ("Technique", "default"),
+            ("Arch", "x86"),
+            ("Binary", &binary_b64),
+        ]);
+        let payload = encode_inject_shellcode_payload(&info).expect("spawn shellcode");
+        // Spawn 分支不写 PID；Argument 缺省为空，长度字段为 0。
+        let expected = cat(&[le32(0), le32(0), le32(0), len_prefixed(shellcode), le32(0)]);
+        assert_eq!(payload, expected);
+    }
+
+    // ── DLL 注入 ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn inject_dll_defaults_technique_to_zero() {
+        let loader: &[u8] = b"MZ-loader";
+        let binary: &[u8] = b"MZ-payload";
+        let loader_b64 = b64(loader);
+        let binary_b64 = b64(binary);
+        let info =
+            with_extras(&[("PID", "4242"), ("DllLoader", &loader_b64), ("Binary", &binary_b64)]);
+        let payload = encode_inject_dll_payload(&info).expect("inject dll");
+        let expected =
+            cat(&[le32(0), le32(4242), len_prefixed(loader), len_prefixed(binary), le32(0)]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn inject_dll_honours_explicit_technique_and_arguments() {
+        let loader_b64 = b64(b"loader");
+        let binary_b64 = b64(b"payload");
+        let argument_b64 = b64(b"--flag");
+        let info = with_extras(&[
+            ("Technique", "2"),
+            ("PID", "7"),
+            ("Loader", &loader_b64),
+            ("Binary", &binary_b64),
+            ("Arguments", &argument_b64),
+        ]);
+        let payload = encode_inject_dll_payload(&info).expect("inject dll");
+        let expected = cat(&[
+            le32(2),
+            le32(7),
+            len_prefixed(b"loader"),
+            len_prefixed(b"payload"),
+            len_prefixed(b"--flag"),
+        ]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn spawn_dll_omits_technique_and_pid() {
+        let loader_b64 = b64(b"loader");
+        let binary_b64 = b64(b"payload");
+        let info = with_extras(&[("DllLoader", &loader_b64), ("Binary", &binary_b64)]);
+        let payload = encode_spawn_dll_payload(&info).expect("spawn dll");
+        let expected = cat(&[len_prefixed(b"loader"), len_prefixed(b"payload"), le32(0)]);
+        assert_eq!(payload, expected);
     }
 }

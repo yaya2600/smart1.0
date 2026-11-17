@@ -340,4 +340,38 @@ mod tests {
         let err = ipv4_to_u32("256.0.0.1").unwrap_err();
         assert!(matches!(err, AgentCommandError::InvalidNumericField { .. }));
     }
+    // ── 二进制写入辅助 ───────────────────────────────────────────────────────
+
+    #[test]
+    fn write_u32_is_little_endian() {
+        let mut buffer = Vec::new();
+        write_u32(&mut buffer, 0x1234_5678);
+        assert_eq!(buffer, vec![0x78, 0x56, 0x34, 0x12]);
+    }
+
+    #[test]
+    fn write_u64_is_little_endian() {
+        let mut buffer = Vec::new();
+        write_u64(&mut buffer, 0x0102_0304_0506_0708);
+        assert_eq!(buffer, vec![0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
+    }
+
+    #[test]
+    fn write_len_prefixed_bytes_writes_length_prefix() {
+        let mut buffer = Vec::new();
+        write_len_prefixed_bytes(&mut buffer, b"").expect("empty payload writes");
+        assert_eq!(buffer, vec![0, 0, 0, 0]);
+
+        let mut buffer = Vec::new();
+        write_len_prefixed_bytes(&mut buffer, b"ab").expect("two-byte payload writes");
+        assert_eq!(buffer, vec![2, 0, 0, 0, b'a', b'b']);
+    }
+
+    #[test]
+    fn encode_utf16_pairs_codes_and_appends_terminator() {
+        // ASCII 与 CJK 都按 UTF-16LE 逐码元展开，末尾补两个零字节。
+        assert_eq!(encode_utf16("ab"), vec![0x61, 0, 0x62, 0, 0, 0]);
+        assert_eq!(encode_utf16("中"), vec![0x2D, 0x4E, 0, 0]);
+        assert_eq!(encode_utf16(""), vec![0, 0]);
+    }
 }
