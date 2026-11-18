@@ -653,3 +653,171 @@ master 侧消费：
 | `SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US` | 60 秒 | 通道空闲多久后释放（心跳 10 s、判死 30 s，再留 3 个周期余量） |
 
 ---
+
+## 13. 输入通道（2600）
+
+> 「看画面」走 2590 / UDP（§1–§12），「操作画面」走 **TCP 命令通道 2600**
+> （`DemonCommand::CommandInput`，定义见 `common/src/demon/commands.rs`）。
+> 两条通道互不复用：码流永远单向下行，键鼠永远走命令通道上行。
+
+### 13.1 为什么不塞进屏幕码流
+
+`common/src/screen/channel.rs:275-276` 明确写着：一个 `ScreenChannel` 对应一条
+「agent ↔ 观看端」的单向推流会话，反向控制走 TCP 注入通道，不经过本结构。
+
+UDP 侧同样走不通：`common/src/screen/udp_header.rs:114-143` 只认
+`Data / Nack / IdrRequest / KeepAlive` 四种类型，未知类型 `from_wire` 直接返回
+`None`；而且 `core/src/screen_udp.rs:531` 与 `:591` 注明 `next_send_seq` 恒 0，
+在同类型下新增多包会复用 AES-CTR keystream。结论：输入不碰 UDP，全部走 2600。
+
+### 13.2 线上格式
+
+所有多字节整数一律**大端（big-endian）**，与 UDP 数据报头、剪贴板长度字段保持一致：
+
+```text
+[seq u32][count u8][events...]
+```
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `seq` | `u32` | 批次序号，发送端自增；只用于日志与调试，不参与重放去重 |
+| `count` | `u8` | 本批事件条数，取值 1..=32 |
+| `events` | 变长 | 按出现顺序排列的事件体，布局见 13.3 |
+
+批次头固定 5 字节（`INPUT_BATCH_HEADER_LEN`）。单批上限 32 条
+（`INPUT_BATCH_MAX_EVENTS`），超过时发送端必须拆批，接收端整批拒绝。
+
+### 13.3 事件表
+
+| tag | 名称 | 事件体字节 | 取值约束 |
+|---|---|---|---|
+| `1` | `mouse_move_abs` | `[x u16][y u16]` | 归一化坐标 0..=65535；Windows 直接对应 `MOUSEEVENTF_ABSOLUTE` 的取值范围 |
+| `2` | `mouse_button` | `[btn u8][down u8]` | `btn` 1..=5（见 13.4）；`down` 只能 0 / 1 |
+| `3` | `wheel` | `[delta i16]` | 单位 120（Windows `WHEEL_DELTA`）；正数=向上 / 向前 |
+| `4` | `key` | `[vk u16][down u8]` | `vk` 不能为 0；`down` 只能 0 / 1 |
+| `5` | `text` | `[len u16][utf8]` | `len` 是 UTF-8 字节数，1..=65535；空串不合法 |
+| `6` | `mouse_move_rel` | `[dx i16][dy i16]` | **可选扩展**（M4-I1 相对指针模式），单位像素；v1 文档原始事件表里没有它 |
+
+> `tag 6` 是扩展项：旧接收端读到未知标签会整批拒绝，所以发送端只有在双方都
+> 声明支持时才应使用。当前 master 前端只发 1–5，绝对移动仍是主路径。
+
+文本长度上限写死 65535 字节（`INPUT_TEXT_MAX_BYTES`），主因是线上 `len` 是
+`u16`。发送端按**码点**切分（`splitTextEvents`），不会把多字节字符从中间截断。
+
+### 13.4 鼠标键与滚轮：协议 / X11 / Win32 三表对照
+
+协议统一用一套编号，两个 agent 各自换算：
+
+| 语义 | 协议 `btn` | X11 按钮号（Phantom） | Win32 标志（Specter） |
+|---|---|---|---|
+| 左键 | `1` | `1` | `MOUSEEVENTF_LEFTDOWN` / `LEFTUP` |
+| 右键 | `2` | `3` | `MOUSEEVENTF_RIGHTDOWN` / `RIGHTUP` |
+| 中键 | `3` | `2` | `MOUSEEVENTF_MIDDLEDOWN` / `MIDDLEUP` |
+| 侧键 X1 | `4` | `8` | `MOUSEEVENTF_XDOWN` / `XUP`，`mouseData = XBUTTON1(1)` |
+| 侧键 X2 | `5` | `9` | `MOUSEEVENTF_XDOWN` / `XUP`，`mouseData = XBUTTON2(2)` |
+
+X11 与协议只有左键编号相同（都是 1），中键与右键正好相反，必须显式转换；
+Phantom 在 `agent/phantom/src/command/input.rs` 的 `x11_button()` 里做这件事。
+
+滚轮同理：
+
+- Windows：`MOUSEEVENTF_WHEEL`，`mouseData` 直接写 `delta`，负数按二进制补码
+  传入（`-120` → `0xFFFFFF88`），系统按 `WHEEL_DELTA = 120` 解释。
+- X11：折算成「格」，正数按按钮 `4`（上）、负数按按钮 `5`（下），每格一次
+  「按下 + 抬起」。一格起步、单事件最多 20 格（`MAX_WHEEL_STEPS`），
+  避免一条 i16 极值在目标桌面刷出上百个事件。
+
+坐标换算：Windows 用 `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` 原样吃
+0..65535；Phantom 读 `XDisplayWidth / XDisplayHeight`，按 `value * (extent - 1) / 65535`
+落到像素，让 65535 恰好吃满最后一个像素。
+
+### 13.5 回执语义
+
+**成功不回执。** 输入按 16 ms 合批下发，最高约 62.5 批/秒；每批都回一条
+callback 会把 agent 控制通道刷满，操作反而变卡。
+
+- core 侧 handler（`core/src/dispatch/screen_input.rs`）恒返回 `Ok(None)`：
+  空回执记 `debug`，非空回执记 `warn` 并附长度。这样不会让
+  `dispatcher_runtime` 每批刷 `UnknownCommand`。
+- Specter 成功走 `DispatchResult::Ignore`；解码失败、`SendInput` 注入条数不符
+  才回错误文本（例如桌面被锁或 UIPI 拦截）。
+- Phantom 成功只写 `debug`；解码失败或 XTest 注入失败回 `PendingCallback::Error`，
+  让前端能提示用户，而不是静默丢事件。
+
+### 13.6 前端节奏与「不粘键」约定
+
+`master/src/lib/useScreenInput.ts` 的三条硬约束：
+
+1. **合批 + 串行**：`INPUT_FLUSH_INTERVAL_MS = 16` 内的同类事件合一批，
+   超过 32 条由 `chunkInputEvents` 拆批，逐批 `await`，绝不并发下发——
+   并发会让目标端收到乱序的按下 / 抬起，表现为粘键。
+2. **不粘键**：ESC、`window.blur`、`document.visibilityState === "hidden"`、
+   切换目标 agent、关闭控制、组件卸载，都会调用 `releaseAllBatches()`。
+   释放不是单批：按键多于 32 个时按 32 条拆成多批，全部串行发完。
+   换目标时还会把旧目标上仍按着的键在**旧 agentId** 上释放。
+3. **不阻塞页面**：单批失败只回调 toast，并按 `INPUT_ERROR_THROTTLE_MS = 2000`
+   节流，不停流、不抛异常。
+
+键盘范围：控制态下整页键盘都属于目标机（绑在 `window` 上），只有画布内的
+鼠标事件绑在 canvas 上。输入法组合期间（`compositionstart` 到
+`compositionend`）不发送逐键事件，上屏时整段走 `text` 事件，中文 / 日文都
+走这条路径。右键菜单在控制态被 `preventDefault()` 让位给目标机。
+
+### 13.7 下发字段与校验
+
+core 在 `core/src/agent_tasks/command_enc/mod.rs` 的 `encode_input_payload()`
+（`:260`）里拦下 2600，先于 `raw_task_payload()`：
+
+| 字段 | 说明 |
+|---|---|
+| `InputBatchBase64` | 首选字段名（`:36`） |
+| `PayloadBase64` | 兼容别名（`:43`），给既有 `agentExec` 调用方复用 |
+
+优先级：`InputBatchBase64` 存在时忽略 `PayloadBase64`。取到后 base64 解码，
+再交给 `common::input::decode` 做**严格校验**：批次头长度、`count` 与实际事件数
+是否一致、标签是否已定义、鼠标键编号、布尔字节、坐标 / 相对位移范围、
+文本 UTF-8 与长度、尾部多余字节。任一不合法直接拒绝下发，不静默丢字段。
+
+### 13.8 日志约定
+
+| 位置 | 级别 | 内容 |
+|---|---|---|
+| core 下发 | `debug!` | `seq` / 事件数 / 字节数。62.5 Hz 的 INFO 会刷爆日志 |
+| core 回执 | 空 `debug` / 非空 `warn` | 非空回执附长度 |
+| Specter 收到 | `debug!` | `seq` / 事件数 |
+| Specter 注入 | `debug!` | 展开后的 `INPUT` 条数 |
+| Phantom 收到 / 注入 | `debug!` / `warn!` | 成功的 display、失败原因 |
+| Tauri 命令 / 页面 | `info` | 会话级：开始控制、停止控制、切换目标 |
+
+排查口径：开 INFO 能看到「谁在什么时候接管了哪台机器」，开 DEBUG 才能看到
+逐批输入；生产默认 INFO 不会因为鼠标移动把日志写爆。
+
+### 13.9 实现位置速查
+
+| 层 | 文件 |
+|---|---|
+| 协议编解码（Rust） | `common/src/input/codec.rs`、`common/src/input/batch.rs`、`common/src/input/state.rs`、`common/src/input/keymap.rs` |
+| core 下发校验 | `core/src/agent_tasks/command_enc/mod.rs:36`、`:105`、`:260` |
+| core 回执 handler | `core/src/dispatch/screen_input.rs`（注册于 `core/src/dispatch/dispatcher_registration_io.rs`） |
+| Specter 注入 | `agent/specter/src/dispatch/input.rs`（`SendInput`） |
+| Phantom 注入 | `agent/phantom/src/command/input.rs` + `input/display.rs` + `input_text.rs` + `input_text/keysym.rs`（XTest） |
+| Tauri 透传 | `master/src/lib/agentApi.ts` 的 `sendScreenInput()`（复用 `agentExec`，`wait: false`） |
+| 前端编码 | `master/src/lib/screenInput.ts` |
+| 前端键表 / 记账 | `master/src/lib/screenInputKeys.ts` |
+| 前端按键意图 | `master/src/lib/screenInputIntent.ts` |
+| 前端采集 / 发送 | `master/src/lib/useScreenInput.ts` |
+| 页面控制态 | `master/src/pages/Screen.tsx` + `master/src/pages/screen/*` |
+
+### 13.10 平台边界
+
+- **Specter（Windows）**：`SendInput` 全量支持；按 64 条 `INPUT` 分片提交
+  （`SEND_INPUT_CHUNK_EVENTS`），保住批内顺序。UIPI 拦截（目标窗口权限更高）
+  时 `SendInput` 返回条数不足，会走错误回执。
+- **Phantom（Linux / X11）**：XTest 只对 X11 会话生效。Wayland 原生窗口收不到
+  注入事件（跑在 XWayland 里的应用仍可用），与 `screenshot.rs` 的 X11 截屏
+  限制一致，UI 侧在能力判定时提示。
+- **Archon / Demon**：不支持 2600；前端按家族隐藏「接管键鼠」开关。
+  能力判定在 `master/src/lib/screenCapability.ts`，`supportsScreenInput` 与
+  `supportsScreenStream` **分开判定**——Phantom 没有 2590 推流但有 2600 注入。
+
+---

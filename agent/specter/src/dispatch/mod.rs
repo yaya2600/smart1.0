@@ -33,6 +33,7 @@ mod config;
 mod filesystem;
 mod harvest;
 mod inject;
+mod input;
 mod kerberos;
 mod network;
 mod persist;
@@ -461,6 +462,7 @@ pub fn dispatch(
         DemonCommand::CommandAssemblyListVersions => assembly::handle_assembly_list_versions(),
         DemonCommand::CommandHarvest => harvest::handle_harvest(),
         DemonCommand::CommandScreenshot => screenshot::handle_screenshot(),
+        DemonCommand::CommandInput => input::handle_input(&package.payload),
         DemonCommand::CommandPackageDropped => filesystem::handle_package_dropped(
             &package.payload,
             package.request_id,

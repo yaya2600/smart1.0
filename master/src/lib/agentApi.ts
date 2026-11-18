@@ -226,3 +226,40 @@ export function fetchAgentOutput(
 ): Promise<AgentOutputPage> {
   return fetchAgentOutputWith(defaultAgentGateway, agentId, since);
 }
+
+/**
+ * 输入注入通道的命令号：`DemonCommand::CommandInput` = 2600。
+ * 与 `common/src/demon/commands.rs` 的 `COMMAND_INPUT_ID` 一致。
+ */
+export const COMMAND_INPUT_ID = "2600";
+
+/**
+ * 向指定 agent 下发一批已编码的 2600 输入事件。
+ *
+ * 复用 `agent_exec` 的扩展路径（`commandId` + `payloadBase64`），
+ * 不新增 Tauri 命令：Master 侧只是把 base64 原样塞进任务体，
+ * 由 core 的 `command_enc` 校验批次长度与事件条数后入队。
+ *
+ * 为什么不是 `agent_task`：`agent_exec` 已经做了「有扩展键才走会话命令」
+ * 的分流，且允许空 `command`；走它可以让输入通道与屏幕流保持同一入口。
+ *
+ * @param agentId 目标 agent id（8 位十六进制，大小写均可）
+ * @param batchBase64 `encodeInputBatch` 产出的整批字节的 base64
+ * @returns 入队结果（任务 id 与实际作业条数）
+ */
+export async function sendScreenInput(
+  agentId: string,
+  batchBase64: string,
+): Promise<AgentTaskQueued> {
+  // commands 模块在真正 invoke 时才加载 `@tauri-apps/api/core`，
+  // node 单测环境没有 Tauri 运行时，因此必须函数体内动态 import。
+  const { agentExec } = await import("./commands");
+  return agentExec<AgentTaskQueued>({
+    agentId,
+    // 命令行只用于日志与任务列表展示，agent 侧按 CommandID 分派
+    command: "screen-input",
+    commandId: COMMAND_INPUT_ID,
+    payloadBase64: batchBase64,
+    wait: false,
+  });
+}

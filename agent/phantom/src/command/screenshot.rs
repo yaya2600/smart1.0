@@ -58,7 +58,7 @@ pub(super) async fn execute_screenshot(
 /// well-known Xvfb socket values are probed instead so the agent can
 /// capture the desktop even without DISPLAY propagation in the launch
 /// environment.
-fn display_candidates() -> Vec<String> {
+pub(super) fn display_candidates() -> Vec<String> {
     let env_display = std::env::var("DISPLAY").unwrap_or_default();
     if !env_display.is_empty() {
         return vec![env_display];

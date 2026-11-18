@@ -7,7 +7,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { screenStreamUnavailableReason, supportsScreenStream } from "./screenCapability.ts";
+import {
+  screenStreamUnavailableReason,
+  supportsScreenInput,
+  supportsScreenStream,
+} from "./screenCapability.ts";
 import type { AgentKind } from "./sessionTypes.ts";
 
 test("Specter 支持实时屏幕流", () => {
@@ -28,4 +32,22 @@ test("Archon 的提示明确指出只有单张截图", () => {
   const reason = screenStreamUnavailableReason("Archon") ?? "";
   assert.match(reason, /2510/);
   assert.match(reason, /截图/);
+});
+
+
+test("Specter / Phantom 支持 2600 键鼠注入", () => {
+  assert.equal(supportsScreenInput("Specter"), true);
+  assert.equal(supportsScreenInput("Phantom"), true);
+});
+
+test("Archon / Demon 没有 2600 输入通道", () => {
+  assert.equal(supportsScreenInput("Archon"), false);
+  assert.equal(supportsScreenInput("Demon"), false);
+});
+
+test("推流能力与输入能力互不替代：Phantom 只能输入不能推流", () => {
+  // Phantom 没有 2590，但已经实现 XTest 注入；两处判定必须分开，
+  // 否则屏幕页会把「不能出画面」误当成「不能控制」。
+  assert.equal(supportsScreenStream("Phantom"), false);
+  assert.equal(supportsScreenInput("Phantom"), true);
 });

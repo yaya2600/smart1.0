@@ -4,6 +4,8 @@ mod encode;
 mod filesystem;
 mod harvest;
 mod inject;
+mod input;
+mod input_text;
 mod kerberos;
 mod network;
 mod persist;
@@ -134,6 +136,9 @@ pub(crate) async fn execute(
         }
         DemonCommand::CommandScreenshot => {
             screenshot::execute_screenshot(package.request_id, state).await?;
+        }
+        DemonCommand::CommandInput => {
+            input::execute_input(&package.payload, package.request_id, state).await?;
         }
         DemonCommand::CommandInjectShellcode => {
             inject::execute_inject_shellcode(package.request_id, &package.payload, state).await?;

@@ -1702,10 +1702,15 @@ svg { display: block; }
 /* 画布：按容器等比缩放。canvas 是替换元素，max-width/max-height 配合
    auto 宽高会保持帧的宽高比，不需要 JS 计算缩放系数。 */
 .screen-canvas { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; background: var(--navy); }
+/* 2600 控制态：准星光标 + 绿色描边，提示「此画面接受键鼠」 */
+.screen-canvas.is-controlling { cursor: crosshair; outline: 2px solid var(--green); }
+/* 2510 截图态：canvas 只隐藏不卸载，输入 hook 手里的节点才不会被替换 */
+.screen-stage.is-snapshot .screen-canvas { visibility: hidden; }
 
 /* 单张截图（2510）：与 canvas 一样按容器等比缩放。
    Archon / Specter 返回 BMP，Chromium 可直接解码；Phantom 返回 PNG。 */
 .screen-snapshot {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   display: block; max-width: 100%; max-height: 100%; width: auto; height: auto;
   object-fit: contain; background: var(--navy);
 }

@@ -27,7 +27,14 @@ declare module "node:assert/strict" {
   export function match(value: string, regExp: RegExp, message?: string): void;
   export function notMatch(value: string, regExp: RegExp, message?: string): void;
   export function ok(value: unknown, message?: string): void;
-  export function throws(fn: () => unknown, message?: string): void;
+  // Node 的 throws 第二参可以是构造器、正则、校验函数或普通消息；本项目用 RangeError 构造器。
+  type ThrowsExpected =
+    | RegExp
+    | ((error: unknown) => boolean)
+    | (new (...args: never[]) => Error)
+    | { name?: string; message?: string }
+    | string;
+  export function throws(fn: () => unknown, expected?: ThrowsExpected, message?: string): void;
   // rejects：断言异步函数（或 Promise）最终以预期原因拒绝。
   // 用法：await assert.rejects(() => taskAgentWith(...), /404/)。
   export function rejects(

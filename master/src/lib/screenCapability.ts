@@ -41,3 +41,21 @@ export function screenStreamUnavailableReason(agent: AgentKind): string | null {
   if (supportsScreenStream(agent)) return null;
   return UNSUPPORTED_REASON[agent];
 }
+
+/**
+ * 支持 2600 键鼠注入的家族。
+ *
+ * Specter 走 Win32 SendInput，Phantom 走 X11 XTest；Demon / Archon 基座
+ * 没有实现该命令。这一判定与 2590 推流能力彼此独立：输入通道只要求
+ * 目标在线，不要求它能出实时画面（Phantom 目前只有 2510 截图）。
+ */
+const SCREEN_INPUT_AGENTS: readonly AgentKind[] = ["Specter", "Phantom"];
+
+/**
+ * 判断该家族能否接收 2600 键鼠事件。
+ *
+ * @param agent 会话记录里的家族字段
+ */
+export function supportsScreenInput(agent: AgentKind): boolean {
+  return SCREEN_INPUT_AGENTS.includes(agent);
+}
