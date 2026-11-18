@@ -89,6 +89,9 @@ pub enum AgentCommandError {
         "unsupported command id {command_id}: not a recognized Demon command and no raw payload provided"
     )]
     UnsupportedCommandId { command_id: u32 },
+    /// 2600 输入批次不符合协议（标签、事件数、坐标或文本长度越界）。
+    #[error("invalid input batch: {message}")]
+    InvalidInputBatch { message: String },
     /// 不支持的进程架构。
     #[error("unsupported process architecture `{arch}`")]
     UnsupportedArchitecture { arch: String },

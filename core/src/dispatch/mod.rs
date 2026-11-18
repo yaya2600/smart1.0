@@ -30,6 +30,7 @@ mod output;
 mod pivot;
 mod process;
 mod response;
+mod screen_input;
 mod screen_stream;
 mod screenshot;
 mod socket;

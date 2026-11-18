@@ -3,7 +3,7 @@ use red_cell_common::demon::DemonCommand;
 use super::{
     AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DemonInitSecretConfig,
     DownloadTracker, EventBus, SocketRelayManager, filesystem, harvest, kerberos, pivot,
-    screen_stream, screenshot, socket, transfer,
+    screen_input, screen_stream, screenshot, socket, transfer,
 };
 use crate::Database;
 
@@ -72,6 +72,16 @@ impl CommandDispatcher {
                         &hub, agent_id, request_id, &payload,
                     )
                     .await
+                })
+            },
+        );
+
+        // 2600 输入注入：agent 回执只做记录，不写库、不发 EventBus。
+        self.register_handler(
+            u32::from(DemonCommand::CommandInput),
+            move |agent_id, request_id, payload| {
+                Box::pin(async move {
+                    screen_input::handle_screen_input_callback(agent_id, request_id, &payload).await
                 })
             },
         );

@@ -18,6 +18,7 @@ pub use helpers::{encode_utf16, random_u32, write_len_prefixed_bytes, write_u32,
 // Re-export subcommand parsers used by sibling modules (dispatch/agents).
 pub use payload::{filesystem_subcommand, socket_command};
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
+use red_cell_common::input;
 use red_cell_common::operator::FlatInfo;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -25,6 +26,21 @@ use tracing::debug;
 
 use super::AgentCommandError;
 use crate::Job;
+
+// ── 2600 输入批次 ───────────────────────────────────────────────────────────
+
+/// 2600 输入批次的专用 base64 字段名。
+///
+/// 前端先把 `common::input::encode(&InputBatch)` 的二进制结果整体做 base64，
+/// 再放进这个字段；core 解码后必须重新走一遍 `decode` 校验才允许下发。
+const INPUT_BATCH_FIELD: &str = "InputBatchBase64";
+
+/// 通用原始载荷字段名的兼容别名。
+///
+/// 早期调用方（含 AI 工具直调 `agent.task`）习惯用 `PayloadBase64`，
+/// 这里保留同名入口，但 2600 仍只接受 base64，不接受 `Payload` 文本字段：
+/// 输入批次是二进制，按 UTF-8 字符串传会把事件标签改坏。
+const INPUT_BATCH_FIELD_ALIAS: &str = "PayloadBase64";
 
 // ── Job builders ────────────────────────────────────────────────────────────
 
@@ -82,6 +98,12 @@ fn task_payload(
 ) -> Result<Vec<u8>, AgentCommandError> {
     if is_exit_command(info) {
         return Ok(exit_method(info).to_be_bytes().to_vec());
+    }
+
+    // 2600 输入批次必须先过协议校验再下发；不能交给通用原始载荷旁路，
+    // 否则坏批次会原样送到 agent，只在注入侧失败，日志里也定位不到。
+    if command == u32::from(DemonCommand::CommandInput) {
+        return encode_input_payload(info);
     }
 
     if let Some(payload) = raw_task_payload(info)? {
@@ -227,6 +249,39 @@ fn raw_task_payload(
     Ok(flat_info_string_from_extra(&info.extra, &["Payload"]).map(|payload| payload.into_bytes()))
 }
 
+/// 编码 2600（`CommandInput`）载荷。
+///
+/// 输入批次是二进制结构，不能用 `Payload` 文本字段承载。这里只认两个
+/// base64 字段（专用名 + 兼容别名），解码后再用 `common::input::decode`
+/// 做一次严格校验：标签未知、事件数超限、坐标/文本越界都会在 core 侧被拒，
+/// 不会把坏批次发给 agent。
+///
+/// 校验与下发共用同一份字节，不做二次编码，避免无意义的内存拷贝。
+fn encode_input_payload(
+    info: &red_cell_common::operator::AgentTaskInfo,
+) -> Result<Vec<u8>, AgentCommandError> {
+    let (field, encoded) = [INPUT_BATCH_FIELD, INPUT_BATCH_FIELD_ALIAS]
+        .into_iter()
+        .find_map(|field| {
+            flat_info_string_from_extra(&info.extra, &[field]).map(|value| (field, value))
+        })
+        .ok_or(AgentCommandError::MissingField { field: INPUT_BATCH_FIELD })?;
+
+    let payload = decode_base64_field(field, &encoded)?;
+    let batch = input::decode(&payload)
+        .map_err(|error| AgentCommandError::InvalidInputBatch { message: error.to_string() })?;
+
+    // 高频路径：每批一条 debug；INFO 会话日志由 Tauri 命令侧在启用控制时记录。
+    debug!(
+        seq = batch.seq,
+        events = batch.events.len(),
+        bytes = payload.len(),
+        "dispatching 2600 input batch"
+    );
+
+    Ok(payload)
+}
+
 pub fn required_string(
     info: &red_cell_common::operator::AgentTaskInfo,
     keys: &[&str],
@@ -337,7 +392,11 @@ fn extra_bool(info: &red_cell_common::operator::AgentTaskInfo, keys: &[&str]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    use red_cell_common::input::{InputBatch, InputEvent, encode as encode_input_batch};
     use red_cell_common::operator::{AgentTaskInfo, MAX_AGENT_NOTE_LEN};
+    use serde_json::Value;
 
     fn note_task(note: String) -> AgentTaskInfo {
         AgentTaskInfo {
@@ -410,5 +469,92 @@ mod tests {
         let extracted =
             note_from_task(&info).expect("non-note commands should not trigger validation");
         assert_eq!(extracted, None);
+    }
+
+    // ── 2600 输入批次 ──────────────────────────────────────────────────────
+
+    /// Windows 虚拟键码：字母 A（0x41）。测试只需要一个合法的非零键码。
+    const VK_A: u16 = 0x41;
+
+    /// 构造一条 2600 任务；`extra` 直接对应前端塞入的扁平字段。
+    fn input_task(extra: BTreeMap<String, Value>) -> AgentTaskInfo {
+        AgentTaskInfo {
+            task_id: "1".to_owned(),
+            command_id: u32::from(DemonCommand::CommandInput).to_string(),
+            extra,
+            ..AgentTaskInfo::default()
+        }
+    }
+
+    /// 把测试批次编码成指定 base64 字段。
+    fn input_extra_field(field: &str, batch: &InputBatch) -> BTreeMap<String, Value> {
+        let bytes = encode_input_batch(batch).expect("test batch should encode");
+        BTreeMap::from([(field.to_owned(), Value::String(BASE64_STANDARD.encode(bytes)))])
+    }
+
+    #[test]
+    fn input_task_payload_accepts_valid_batch() {
+        let batch = InputBatch::new(
+            7,
+            vec![
+                InputEvent::key(VK_A, true).expect("key down should be valid"),
+                InputEvent::key(VK_A, false).expect("key up should be valid"),
+            ],
+        );
+        let info = input_task(input_extra_field("InputBatchBase64", &batch));
+
+        let job = build_job(&info).expect("valid input batch should build a job");
+        assert_eq!(job.command, u32::from(DemonCommand::CommandInput));
+        assert_eq!(
+            red_cell_common::input::decode(&job.payload).expect("payload should decode"),
+            batch
+        );
+    }
+
+    #[test]
+    fn input_task_payload_accepts_payload_base64_alias() {
+        let batch =
+            InputBatch::new(8, vec![InputEvent::text("hi").expect("text event should be valid")]);
+        let info = input_task(input_extra_field("PayloadBase64", &batch));
+
+        let job = build_job(&info).expect("PayloadBase64 alias should be accepted");
+        assert_eq!(
+            red_cell_common::input::decode(&job.payload).expect("payload should decode"),
+            batch
+        );
+    }
+
+    #[test]
+    fn input_task_payload_rejects_missing_batch() {
+        let info = input_task(BTreeMap::new());
+
+        let err = build_job(&info).expect_err("missing batch should be rejected");
+        assert!(matches!(err, AgentCommandError::MissingField { field: "InputBatchBase64" }));
+    }
+
+    #[test]
+    fn input_task_payload_rejects_invalid_base64() {
+        let info = input_task(BTreeMap::from([(
+            "InputBatchBase64".to_owned(),
+            Value::String("not-base64!!".to_owned()),
+        )]));
+
+        let err = build_job(&info).expect_err("bad base64 should be rejected");
+        assert!(matches!(
+            err,
+            AgentCommandError::InvalidBase64Field { field, .. } if field == "InputBatchBase64"
+        ));
+    }
+
+    #[test]
+    fn input_task_payload_rejects_malformed_batch() {
+        // 3 字节：只有半截批次头，`decode` 必须在长度检查处拒绝。
+        let info = input_task(BTreeMap::from([(
+            "InputBatchBase64".to_owned(),
+            Value::String(BASE64_STANDARD.encode([0u8, 0, 0])),
+        )]));
+
+        let err = build_job(&info).expect_err("truncated batch should be rejected");
+        assert!(matches!(err, AgentCommandError::InvalidInputBatch { .. }));
     }
 }

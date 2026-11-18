@@ -879,3 +879,21 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **质量门**：`cargo fmt --all -- --check` 退出 0；裸 `cargo check` 退出 0（0.54 s 增量）；`cargo clippy -p smartlink-core -p master --all-targets` 退出 0（11 条均为既有测试告警，本轮零代码改动）；`python automatic-test\test.py --unit` **486 passed / 0 failed**（35.35 s）；`git diff --stat` 仅两个 md 文件。
 - **清理**：SmartLink / Specter 进程已停（`Get-Process -Id 13652,7520` 为空）；`C:\Users\Administrator\klist_sys*.txt` 临时文件已删；`.tools/administrator.kirbi`、`.tools/krb.*`、`.tools/db_probe*.py` 均 gitignored，保留作复现材料。
 - **行数**：本文件追加后 726 非空行（追加前 707，本轮追加 19 行）。
+
+### 11.22 第二十九轮 · 屏幕控制（输入注入 2600）立项（2026-11-18）
+
+- **工单**：屏幕视图能控制远端鼠标键盘。范围只到 Specter（Windows `SendInput`）与 Phantom（Linux XTest），Archon / Demon 不做；Demon 冻结只读。
+- **已有资产**：`common/src/input/` 的 `codec` / `batch` / `state` / `keymap` 与命令号 `CommandInput = 2600`（`common/src/demon/commands.rs:158`）已完成，`cargo test -p red-cell-common --lib input` 52 条全绿；但全仓**零消费方**：core 无专用编码分支、无回调 handler，两个 Rust agent 无注入实现，前端无事件绑定。
+- **通道决策**：输入走 TCP 命令通道 2600，不塞 UDP 屏幕码流。依据 `common/src/screen/channel.rs:275-276`：「一个 `ScreenChannel` 对应一条『agent ↔ 观看端』的单向推流会话；反向控制走 TCP 注入通道，不经过本结构。」UDP 侧也走不通：`common/src/screen/udp_header.rs:114-143` 只有 `Data/Nack/IdrRequest/KeepAlive` 四种类型，未知类型 `from_wire` 返回 `None`；且 `core/src/screen_udp.rs:531`、`:591` 注明 `next_send_seq` 恒 0，新增同类型多包会复用 AES-CTR keystream。
+- **子项 1（本轮）core 下发链路**：
+  - `task_payload()` 在 `raw_task_payload()` 之前拦下 2600，新增 `encode_input_payload()`：只接受 `InputBatchBase64`（兼容 `PayloadBase64`），base64 解码后必须经 `common::input::decode` 严格校验（标签、事件数、坐标、文本长度），非法批次直接拒绝，不再静默下发；
+  - 下发日志用 `debug!`（记录 seq / 事件数 / 字节数）；62.5 Hz 的 INFO 会刷爆日志，会话级 INFO 留给子项 4 的 Tauri 命令；
+  - `core/src/dispatch/screen_input.rs` 注册 2600 回调：空回执记 `debug`，非空回执记 `warn` 并附长度，返回值恒 `Ok(None)`，避免 `dispatcher_runtime` 每批刷 `UnknownCommand`；
+  - 单测覆盖：合法批次编码、缺字段拒绝、坏 base64 拒绝、坏批次拒绝、`PayloadBase64` 别名、handler 空/非空回执。
+- **子项 2** Specter：`agent/specter/src/dispatch/input.rs` + `SendInput`，`Cargo.toml` 补 `Win32_UI_Input_KeyboardAndMouse`；绝对坐标按 0..65535 映射到虚拟桌面。
+- **子项 3** Phantom：`agent/phantom/src/command/input.rs`，`x11-dl 2.21` 已导出 `xtest::XTestFakeMotionEvent/ButtonEvent/KeyEvent`，无需 dlopen；按 `InputEvent` 逐条注入。
+- **子项 4** Tauri + 前端：新增 `screen_input` 命令做参数校验与 INFO 会话日志；`Screen.tsx` 捕获鼠标/键盘，8–16 ms 合批，坐标归一化到 0..65535，控制开关 + ESC/失焦/切页立即 `InputTracker::release_all()`。
+- **子项 5** 文档：`docs/SCREEN-STREAM-PROTOCOL.md` 补「输入通道（2600）」节（字段名、回执语义、限频）；`docs/test-plan.md` 加验收条目。
+- **验收口径**：Specter 靶机屏幕视图内移动鼠标、点击、滚轮、键入 ASCII 与中文（`Text` 事件）均生效；断开/失焦后无粘键；对应包 `cargo test` 全绿。
+
+- **本轮落地（2026-11-18）**：子项 1 完成。改动 `core/src/agent_tasks/command_enc/mod.rs`（`encode_input_payload` + 5 条单测）、`core/src/agent_tasks/mod.rs`（`InvalidInputBatch`）、`core/src/dispatch/screen_input.rs`（2600 回执 handler + 2 条单测），并在 `core/src/dispatch/dispatcher_registration_io.rs` 注册。质量门：裸 `cargo check` 通过；`cargo fmt --all -- --check` 通过；`cargo clippy -p smartlink-core -p master --all-targets` 仅存量 11 条告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2069 passed**（基线 2062 + 7）。子项 2–5 未开工。
