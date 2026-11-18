@@ -1,13 +1,53 @@
+use std::collections::BTreeMap;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use red_cell_common::demon::{DemonCommand, DemonKerberosCommand};
 use time::OffsetDateTime;
+use tracing::info;
 
-use crate::EventBus;
+use crate::{AgentRegistry, Database, EventBus};
 
-use super::{CallbackParser, CommandDispatchError, agent_response_event};
+use super::{
+    AgentResponseEntry, CallbackParser, CommandDispatchError, broadcast_and_persist_agent_response,
+    loot_context,
+};
+
+/// Kerberos 回执统一走「先落库、再广播」的持久化通道。
+///
+/// 原先六个返回点（Luid 成功/失败、Klist 成功/失败、Purge、Ptt）只调 `broadcast`，
+/// 前端刷新或 `agent_output` 游标轮询就再也拿不到这一行。收拢到这里之后
+/// `ts_agent_responses` 与事件流保持一致，INFO 日志也能按 agent / request 复盘。
+async fn persist_kerberos_response(
+    registry: &AgentRegistry,
+    database: &Database,
+    events: &EventBus,
+    agent_id: u32,
+    request_id: u32,
+    kind: &str,
+    message: &str,
+    output: Option<String>,
+) -> Result<(), CommandDispatchError> {
+    // 任务队列里可能已经没有这条请求的上下文了；`loot_context` 会退回空上下文，
+    // `broadcast_and_persist_agent_response` 再用 request_id 补齐 TaskID。
+    let context = loot_context(registry, agent_id, request_id).await;
+    let output = output.unwrap_or_default();
+    info!(agent_id, request_id, kind, output_bytes = output.len(), "kerberos 回执落库并广播");
+    let response = AgentResponseEntry {
+        agent_id,
+        command_id: u32::from(DemonCommand::CommandKerberos),
+        request_id,
+        kind: kind.to_owned(),
+        message: message.to_owned(),
+        extra: BTreeMap::new(),
+        output,
+    };
+    broadcast_and_persist_agent_response(database, events, response, &context).await
+}
 
 pub(super) async fn handle_kerberos_callback(
+    registry: &AgentRegistry,
+    database: &Database,
     events: &EventBus,
     agent_id: u32,
     request_id: u32,
@@ -25,51 +65,57 @@ pub(super) async fn handle_kerberos_callback(
         DemonKerberosCommand::Luid => {
             let success = parser.read_u32("kerberos luid success")?;
             if success == 0 {
-                events.broadcast(agent_response_event(
+                persist_kerberos_response(
+                    registry,
+                    database,
+                    events,
                     agent_id,
-                    u32::from(DemonCommand::CommandKerberos),
                     request_id,
                     "Error",
                     "Failed to obtain the current logon ID",
                     None,
-                )?);
+                )
+                .await?;
                 return Ok(None);
             }
 
             let high = parser.read_u32("kerberos luid high part")?;
             let low = parser.read_u32("kerberos luid low part")?;
-            events.broadcast(agent_response_event(
-                agent_id,
-                u32::from(DemonCommand::CommandKerberos),
-                request_id,
-                "Good",
-                &format!("Current LogonId: {high:x}:0x{low:x}"),
-                None,
-            )?);
+            let message = format!("Current LogonId: {high:x}:0x{low:x}");
+            persist_kerberos_response(
+                registry, database, events, agent_id, request_id, "Good", &message, None,
+            )
+            .await?;
         }
         DemonKerberosCommand::Klist => {
             let success = parser.read_u32("kerberos klist success")?;
             if success == 0 {
-                events.broadcast(agent_response_event(
+                persist_kerberos_response(
+                    registry,
+                    database,
+                    events,
                     agent_id,
-                    u32::from(DemonCommand::CommandKerberos),
                     request_id,
                     "Error",
                     "Failed to list all kerberos tickets",
                     None,
-                )?);
+                )
+                .await?;
                 return Ok(None);
             }
 
             let output = format_kerberos_klist(&mut parser)?;
-            events.broadcast(agent_response_event(
+            persist_kerberos_response(
+                registry,
+                database,
+                events,
                 agent_id,
-                u32::from(DemonCommand::CommandKerberos),
                 request_id,
                 "Info",
                 "Kerberos tickets:",
                 Some(output),
-            )?);
+            )
+            .await?;
         }
         DemonKerberosCommand::Purge => {
             let success = parser.read_u32("kerberos purge success")?;
@@ -78,14 +124,10 @@ pub(super) async fn handle_kerberos_callback(
             } else {
                 ("Error", "Failed to purge the kerberos ticket")
             };
-            events.broadcast(agent_response_event(
-                agent_id,
-                u32::from(DemonCommand::CommandKerberos),
-                request_id,
-                kind,
-                message,
-                None,
-            )?);
+            persist_kerberos_response(
+                registry, database, events, agent_id, request_id, kind, message, None,
+            )
+            .await?;
         }
         DemonKerberosCommand::Ptt => {
             let success = parser.read_u32("kerberos ptt success")?;
@@ -94,20 +136,15 @@ pub(super) async fn handle_kerberos_callback(
             } else {
                 ("Error", "Failed to import the kerberos ticket")
             };
-            events.broadcast(agent_response_event(
-                agent_id,
-                u32::from(DemonCommand::CommandKerberos),
-                request_id,
-                kind,
-                message,
-                None,
-            )?);
+            persist_kerberos_response(
+                registry, database, events, agent_id, request_id, kind, message, None,
+            )
+            .await?;
         }
     }
 
     Ok(None)
 }
-
 /// Maximum number of sessions or tickets we accept from a single agent payload.
 /// Protects against malicious payloads that set counts to `u32::MAX` to burn CPU.
 pub(super) const MAX_KERBEROS_LIST_ITEMS: u32 = 10_000;

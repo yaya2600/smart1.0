@@ -821,3 +821,119 @@ core 在 `core/src/agent_tasks/command_enc/mod.rs` 的 `encode_input_payload()`
   `supportsScreenStream` **分开判定**——Phantom 没有 2590 推流但有 2600 注入。
 
 ---
+## 14. 剪切板通道（2610）
+
+### 14.1 定位
+
+2610 = `DemonCommand::CommandClipboard`，屏幕页在拿到目标会话后直接下发的
+一次性请求。它**不走 UDP 屏幕 lane**，也不与 2590 推流绑定：目标只要在线，
+即使家族只能出 2510 单张截图（Phantom），也能读写剪切板。
+
+已实现家族：
+
+| 家族 | 实现 | 说明 |
+| --- | --- | --- |
+| Specter（Windows） | Win32 剪贴板 API（`OpenClipboard` / `GetClipboardData` / `SetClipboardData`） | 全量支持 |
+| Phantom（Linux） | X11 `CLIPBOARD` 选区 | 仅 X11 / XWayland |
+| Archon / Demon | 无 | 前端按家族隐藏入口 |
+
+### 14.2 线上布局
+
+请求与响应共用同一个固定头：
+
+```
+[tag u8][len u32 BE][utf8 正文 len 字节]
+```
+
+- `tag`：请求里是操作码，响应里是状态码；
+- `len`：正文的 UTF-8 字节数，**不是字符数**；
+- 固定头 5 字节，正文可以为空（`Get` 请求、空剪切板回执）；
+- 单次正文上限 `CLIPBOARD_MAX_BYTES = 256 * 1024` 字节，超限在发送端
+  直接拒绝，不占用一次往返。
+
+常量与实现同源：
+
+| 侧 | 文件 |
+| --- | --- |
+| Rust 协议定义 | `common/src/clipboard/codec.rs` |
+| Rust 单测 | `common/src/clipboard/tests.rs` |
+| 前端编解码 | `master/src/lib/clipboardCodec.ts` |
+| 前端单测 | `master/src/lib/clipboardCodec.test.ts` |
+
+### 14.3 请求操作码
+
+| 值 | 名称 | 正文 | 含义 |
+| --- | --- | --- | --- |
+| `0` | `Get` | 必须为空 | 读取目标机器当前剪切板文本 |
+| `1` | `Set` | 目标文本 | 把正文写入目标机器剪切板 |
+
+`Get` 携带非空正文属于协议错误：core 在 `encode_clipboard_payload()` 里
+用 `decode_request` 复核时直接拒绝，返回
+`AgentCommandError::InvalidClipboardRequest`，不会下发到 agent。前端
+`encodeClipboardRequest()` 同样会在本地抛 `RangeError`。
+
+### 14.4 响应状态码
+
+| 值 | 名称 | 回执 `kind` | 回执 `message` |
+| --- | --- | --- | --- |
+| `0` | `Ok` | `Good` | 剪切板操作成功 |
+| `1` | `UnsupportedPlatform` | `Info` | 当前平台不支持剪切板 |
+| `2` | `TooLarge` | `Error` | 文本超过 256 KiB 上限 |
+| `3` | `Failed` | `Error` | 剪切板操作失败 |
+
+`kind` 决定前端 Toast 语气：`Good` → 绿、`Info` → 黄、`Error` → 红。
+`output` 字段统一放 `response.text`：成功时是读到的正文，失败时是 agent
+给出的具体原因（例如 X11 打开 display 失败的错误串）。
+
+### 14.5 下发路径
+
+```
+Screen.tsx
+  → useClipboardPanel → useScreenClipboard.run()
+  → sendClipboard(agentId, "get" | "set", text)
+  → agentExec({ commandId: "2610", payloadBase64, wait: false })
+  → Tauri agent_exec → CoreCommand::SessionCommand
+  → core command_enc::encode_clipboard_payload()
+       · 读 ClipboardBase64，缺失时回落到别名 PayloadBase64
+       · base64 解码 → clipboard::decode_request() 严格复核
+       · 通过后原样下发同一份字节（不二次编码）
+  → agent 分派 CommandClipboard → 平台实现
+```
+
+字段名：专用键 `ClipboardBase64`，兼容别名 `PayloadBase64`（Tauri 的
+`agent_exec` 目前写的是后者）。两者只能出现一个；都缺失时报
+`MissingField { field: "ClipboardBase64" }`。
+
+### 14.6 平台边界
+
+- **Specter**：`OpenClipboard` 可能被其他进程短暂占用，实现里带重试；
+  写文本使用 `CF_UNICODETEXT`，写入后立刻 `CloseClipboard`。
+- **Phantom**：只在存在 `DISPLAY` 且能连上 X server 时工作。没有
+  `DISPLAY` 直接回 `UnsupportedPlatform`，不做 `:0` / `:99` 猜测。
+- **Phantom 的 Set 只保持 30 秒**：X11 剪切板是「选区所有权」模型，
+  agent 写入后必须自己继续扮演 owner 并响应 `SelectionRequest`；
+  实现里保留 30 秒（`SET_HOLD_SECONDS = 30`），超时后内容可能被清空。
+  需要长期保存的内容请让操作员在本机粘贴一次。
+- **Wayland 原生会话**：读不到也写不进系统剪切板（XWayland 下的应用
+  仍可用）。前端按家族显示入口，真正的平台判定以 agent 回执为准。
+- 只支持纯文本。图片、文件列表、富文本一概不解析。
+
+### 14.7 回执与前端呈现
+
+- core 的 `core/src/dispatch/clipboard.rs::handle_clipboard_callback`
+  解码回执后调用 `broadcast_and_persist_agent_response`，**先写
+  `ts_agent_responses` 再广播**，因此刷新页面或用游标重拉仍能拿到。
+- 前端轮询模型与 2510 截图一致：先读一次 `agent_output` 取最后一行 id
+  作为 baseline，再下发，然后每 1 秒拉一次，只认
+  `command_id === 2610 && id > baseline` 的最新一条，总时限 15 秒。
+- 页面不回读原始字节：状态已经由 core 翻成 `response_type` 与中文
+  `message`，`decodeClipboardResponse()` 仅用于单测和故障排查。
+- 面板里的字节计数用 `TextEncoder` 按 UTF-8 计算，与协议上限同口径。
+
+### 14.8 不在 v1 范围
+
+**文件复制粘贴不做。** 2610 只承载文本。文件传输继续走既有的 4.10
+（上传）/ 9.9（下载）文件通道，由操作员显式选择路径；不实现
+「复制文件 → 目标粘贴」这类隐式文件搬运。
+
+---

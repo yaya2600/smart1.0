@@ -29,6 +29,7 @@ pub(crate) use wire::{
 pub(crate) use wire::{write_ptr_be, write_utf16le_be};
 
 mod assembly;
+mod clipboard;
 mod config;
 mod filesystem;
 mod harvest;
@@ -463,6 +464,7 @@ pub fn dispatch(
         DemonCommand::CommandHarvest => harvest::handle_harvest(),
         DemonCommand::CommandScreenshot => screenshot::handle_screenshot(),
         DemonCommand::CommandInput => input::handle_input(&package.payload),
+        DemonCommand::CommandClipboard => clipboard::handle_clipboard(&package.payload),
         DemonCommand::CommandPackageDropped => filesystem::handle_package_dropped(
             &package.payload,
             package.request_id,

@@ -92,6 +92,9 @@ pub enum AgentCommandError {
     /// 2600 输入批次不符合协议（标签、事件数、坐标或文本长度越界）。
     #[error("invalid input batch: {message}")]
     InvalidInputBatch { message: String },
+    /// 2610 剪切板请求不符合协议（未知 op、Get 携带文本、长度越界等）。
+    #[error("invalid clipboard request: {message}")]
+    InvalidClipboardRequest { message: String },
     /// 不支持的进程架构。
     #[error("unsupported process architecture `{arch}`")]
     UnsupportedArchitecture { arch: String },

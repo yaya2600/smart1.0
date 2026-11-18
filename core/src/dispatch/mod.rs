@@ -14,6 +14,7 @@ use crate::{
 
 mod assembly;
 mod checkin;
+mod clipboard;
 mod context;
 mod dispatcher;
 mod dispatcher_registration;

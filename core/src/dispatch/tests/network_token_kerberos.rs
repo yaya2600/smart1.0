@@ -17,6 +17,8 @@ async fn builtin_kerberos_klist_handler_formats_ticket_output()
 -> Result<(), Box<dyn std::error::Error>> {
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
+    // 回执落库要求 ts_agents 先有对应行，否则 ts_agent_responses 外键失败。
+    registry.insert(sample_agent_info(0x0102_0304, test_key(0x12), test_iv(0x34))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());

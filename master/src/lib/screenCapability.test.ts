@@ -8,7 +8,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  clipboardUnavailableReason,
   screenStreamUnavailableReason,
+  supportsClipboard,
   supportsScreenInput,
   supportsScreenStream,
 } from "./screenCapability.ts";
@@ -50,4 +52,23 @@ test("推流能力与输入能力互不替代：Phantom 只能输入不能推流
   // 否则屏幕页会把「不能出画面」误当成「不能控制」。
   assert.equal(supportsScreenStream("Phantom"), false);
   assert.equal(supportsScreenInput("Phantom"), true);
+});
+test("Specter / Phantom 支持 2610 剪切板", () => {
+  assert.equal(supportsClipboard("Specter"), true);
+  assert.equal(supportsClipboard("Phantom"), true);
+  assert.equal(clipboardUnavailableReason("Specter"), null);
+  assert.equal(clipboardUnavailableReason("Phantom"), null);
+});
+
+test("Archon / Demon 没有 2610，且提示文案非空", () => {
+  const unsupported: AgentKind[] = ["Archon", "Demon"];
+  for (const agent of unsupported) {
+    assert.equal(supportsClipboard(agent), false, `${agent} 不应被判定为支持 2610`);
+    assert.ok((clipboardUnavailableReason(agent) ?? "").length > 0, `${agent} 缺少提示文案`);
+  }
+});
+
+test("剪切板能力与推流能力独立：Phantom 能读写剪切板但不能推流", () => {
+  assert.equal(supportsScreenStream("Phantom"), false);
+  assert.equal(supportsClipboard("Phantom"), true);
 });

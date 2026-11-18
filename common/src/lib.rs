@@ -2,6 +2,7 @@
 
 pub mod agent_protocol;
 pub mod callback_seq;
+pub mod clipboard;
 #[cfg(feature = "config")]
 pub mod config;
 #[cfg(feature = "corpus")]

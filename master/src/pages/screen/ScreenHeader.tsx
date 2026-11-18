@@ -18,6 +18,8 @@ export interface ScreenHeaderOption {
   streamable: boolean;
   /** 是否支持 2600 键鼠注入；false 时不显示「可控制」。 */
   controllable: boolean;
+  /** 是否支持 2610 剪切板；false 时不显示「可剪切板」。 */
+  clipboard: boolean;
 }
 
 /** 头部入参；动作全部以回调形式注入。 */
@@ -42,6 +44,10 @@ export interface ScreenHeaderProps {
   targetOffline: boolean;
   /** 目标是否同时满足「在线 + 家族支持 2600」。 */
   targetCanControl: boolean;
+  /** 目标是否同时满足「在线 + 家族支持 2610」。 */
+  canClipboard: boolean;
+  /** 是否正在等待 2610 回执。 */
+  clipboardBusy: boolean;
   /** 当前目标是否被离线/不支持/未同步任一条件拦下。 */
   targetBlocked: boolean;
   /** 屏幕流状态，用于禁用「请求关键帧」。 */
@@ -56,6 +62,10 @@ export interface ScreenHeaderProps {
   onSave: () => void;
   /** 开启 / 停止键鼠接管。 */
   onToggleControl: () => void;
+  /** 读取目标剪切板。 */
+  onReadClipboard: () => void;
+  /** 展开写剪切板面板。 */
+  onOpenClipboard: () => void;
   /** 请求 agent 补一个关键帧。 */
   onKeyframe: () => void;
   /** 重建屏幕流。 */
@@ -79,6 +89,8 @@ export function ScreenHeader({
   targetKnown,
   targetOffline,
   targetCanControl,
+  canClipboard,
+  clipboardBusy,
   targetBlocked,
   status,
   onSelectAgent,
@@ -86,6 +98,8 @@ export function ScreenHeader({
   onCapture,
   onSave,
   onToggleControl,
+  onReadClipboard,
+  onOpenClipboard,
   onKeyframe,
   onRestart,
 }: ScreenHeaderProps) {
@@ -111,6 +125,7 @@ export function ScreenHeader({
                 {option.label} ({option.id}){option.active ? "" : " · 离线"}
                 {option.streamable ? "" : " · 仅单张截图"}
                 {option.controllable ? " · 可控制" : ""}
+                {option.clipboard ? " · 可剪切板" : ""}
               </option>
             ))}
           </select>
@@ -139,6 +154,32 @@ export function ScreenHeader({
           title="下发 2510 单张截图；需要目标有图形桌面（X11 / Wayland / Xvfb）"
         >
           {capturing ? "抓取中…" : "抓取截图"}
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={!canClipboard || clipboardBusy}
+          onClick={onReadClipboard}
+          title={
+            canClipboard
+              ? "下发 2610 Get，读取目标当前纯文本剪切板"
+              : "仅 Specter / Phantom 支持 2610，且目标必须在线"
+          }
+        >
+          {clipboardBusy ? "读取中…" : "读剪切板"}
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={!canClipboard || clipboardBusy}
+          onClick={onOpenClipboard}
+          title={
+            canClipboard
+              ? "下发 2610 Set；Linux 仅 X11 会话可写，且只保持 30 秒"
+              : "仅 Specter / Phantom 支持 2610，且目标必须在线"
+          }
+        >
+          写剪切板
         </button>
         {hasSnapshot ? (
           <button

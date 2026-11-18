@@ -18,6 +18,7 @@ import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
 import { pickScreenTarget } from "../lib/screenTarget";
 import {
   screenStreamUnavailableReason,
+  supportsClipboard,
   supportsScreenInput,
   supportsScreenStream,
 } from "../lib/screenCapability";
@@ -26,6 +27,8 @@ import type { ScreenStreamStatus } from "../lib/useScreenStream";
 import { useScreenInput } from "../lib/useScreenInput";
 import { useScreenSnapshot } from "../lib/useScreenSnapshot";
 import { ScreenHeader } from "./screen/ScreenHeader";
+import { ScreenClipboardPanel } from "./screen/ScreenClipboardPanel";
+import { useClipboardPanel } from "./screen/useClipboardPanel";
 import { ScreenStage } from "./screen/ScreenStage";
 import { ScreenFooter } from "./screen/ScreenFooter";
 
@@ -99,6 +102,8 @@ export function Screen({
         streamable: supportsScreenStream(row.agent),
         // 2600 只有 Specter / Phantom 实现了注入；与推流能力分开判定
         controllable: supportsScreenInput(row.agent),
+        // 2610 同样只有 Specter / Phantom 实现；Demon / Archon 会丢弃该命令
+        clipboard: supportsClipboard(row.agent),
         // 保留家族用于提示文案（例如「Archon 仅支持 2510 截图」）
         agent: row.agent,
       })),
@@ -118,6 +123,8 @@ export function Screen({
   const streamAgentId = targetBlocked ? "" : agentId;
   // 控制态不要求能出实时画面（Phantom 目前只有 2510），只要求家族实现了 2600。
   const targetCanControl = Boolean(selectedOption && selectedOption.active && selectedOption.controllable);
+  // 剪切板与键鼠注入同门槛：家族支持 + 目标在线；不需要目标能出实时画面。
+  const targetCanClipboard = Boolean(selectedOption && selectedOption.active && selectedOption.clipboard);
 
   const { status, error, codec, decodeAcceleration, stats, restart, requestKeyframe } =
     useScreenStream(streamAgentId, onFrame);
@@ -138,6 +145,15 @@ export function Screen({
     targetKnown,
     targetOffline,
     onCaptureStart: handleCaptureStart,
+    toast,
+  });
+
+  // 剪切板面板：展开状态、下发 hook 与两个入口回调都收在 useClipboardPanel 里。
+  const clipboard = useClipboardPanel({
+    agentId,
+    targetKnown,
+    targetOffline,
+    canClipboard: targetCanClipboard,
     toast,
   });
 
@@ -251,6 +267,10 @@ export function Screen({
         targetKnown={targetKnown}
         targetOffline={targetOffline}
         targetCanControl={targetCanControl}
+        canClipboard={targetCanClipboard}
+        clipboardBusy={clipboard.busy}
+        onReadClipboard={clipboard.handleRead}
+        onOpenClipboard={() => clipboard.setOpen(true)}
         targetBlocked={targetBlocked}
         status={status}
         onSelectAgent={(id) => {
@@ -266,6 +286,8 @@ export function Screen({
         onKeyframe={requestKeyframe}
         onRestart={restart}
       />
+
+      <ScreenClipboardPanel {...clipboard.panelProps} />
 
       <ScreenStage
         canvasRef={canvasRef}

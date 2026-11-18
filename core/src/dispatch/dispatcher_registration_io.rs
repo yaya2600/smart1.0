@@ -2,7 +2,7 @@ use red_cell_common::demon::DemonCommand;
 
 use super::{
     AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DemonInitSecretConfig,
-    DownloadTracker, EventBus, SocketRelayManager, filesystem, harvest, kerberos, pivot,
+    DownloadTracker, EventBus, SocketRelayManager, clipboard, filesystem, harvest, kerberos, pivot,
     screen_input, screen_stream, screenshot, socket, transfer,
 };
 use crate::Database;
@@ -86,6 +86,25 @@ impl CommandDispatcher {
             },
         );
 
+        // 2610 剪切板：回执要落库，前端刷新后仍能看到读到的文本或失败原因。
+        let clipboard_registry = registry.clone();
+        let clipboard_events = events.clone();
+        let clipboard_database = database.clone();
+        self.register_handler(
+            u32::from(DemonCommand::CommandClipboard),
+            move |agent_id, request_id, payload| {
+                let registry = clipboard_registry.clone();
+                let database = clipboard_database.clone();
+                let events = clipboard_events.clone();
+                Box::pin(async move {
+                    clipboard::handle_clipboard_callback(
+                        &registry, &database, &events, agent_id, request_id, &payload,
+                    )
+                    .await
+                })
+            },
+        );
+
         let harvest_registry = registry.clone();
         let harvest_events = events.clone();
         let harvest_database = database.clone();
@@ -120,14 +139,21 @@ impl CommandDispatcher {
             },
         );
 
+        // Kerberos：回执要落库（P27），因此需要 registry 取任务上下文、database 写记录。
+        let kerberos_registry = registry.clone();
         let kerberos_events = events.clone();
+        let kerberos_database = database.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandKerberos),
             move |agent_id, request_id, payload| {
+                let registry = kerberos_registry.clone();
+                let database = kerberos_database.clone();
                 let events = kerberos_events.clone();
                 Box::pin(async move {
-                    kerberos::handle_kerberos_callback(&events, agent_id, request_id, &payload)
-                        .await
+                    kerberos::handle_kerberos_callback(
+                        &registry, &database, &events, agent_id, request_id, &payload,
+                    )
+                    .await
                 })
             },
         );

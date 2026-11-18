@@ -59,3 +59,42 @@ const SCREEN_INPUT_AGENTS: readonly AgentKind[] = ["Specter", "Phantom"];
 export function supportsScreenInput(agent: AgentKind): boolean {
   return SCREEN_INPUT_AGENTS.includes(agent);
 }
+/**
+ * 支持 2610 剪切板读写的家族。
+ *
+ * Specter 走 Win32 剪贴板 API（打开 → 读/写 → 关闭），Phantom 走 X11
+ * （`CLIPBOARD` 选区，自己扮演 selection owner 30 秒）。Demon / Archon 基座
+ * 没有实现该命令，下发只会被当成未知命令丢弃。
+ */
+const CLIPBOARD_AGENTS: readonly AgentKind[] = ["Specter", "Phantom"];
+
+/** 各家族不支持 2610 时的原因；支持者不需要原因，返回 null。 */
+const CLIPBOARD_UNSUPPORTED_REASON: Record<AgentKind, string> = {
+  Specter: "",
+  Phantom: "",
+  Archon: "Archon 未实现 2610 剪切板命令",
+  Demon: "Demon 未实现 2610 剪切板命令",
+};
+
+/**
+ * 判断该家族能否接收 2610 剪切板请求。
+ *
+ * @param agent 会话记录里的家族字段
+ */
+export function supportsClipboard(agent: AgentKind): boolean {
+  return CLIPBOARD_AGENTS.includes(agent);
+}
+
+/**
+ * 返回不能操作剪切板时展示给操作员的中文原因。
+ *
+ * 注意平台限制与家族判定是两件事：Phantom 家族支持 2610，但在 Wayland
+ * 原生会话或没有 `DISPLAY` 的环境里，agent 会回 `UNSUPPORTED_PLATFORM`，
+ * 此时原因在回执里，不在本函数里。
+ *
+ * @returns 家族支持时返回 null；不支持时返回可直接放进 title 的原因
+ */
+export function clipboardUnavailableReason(agent: AgentKind): string | null {
+  if (supportsClipboard(agent)) return null;
+  return CLIPBOARD_UNSUPPORTED_REASON[agent];
+}

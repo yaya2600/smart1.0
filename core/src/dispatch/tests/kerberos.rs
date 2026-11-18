@@ -13,12 +13,12 @@ use red_cell_common::operator::OperatorMessage;
 // ── Byte-builder helpers for CallbackParser inputs ──
 
 /// Append a u32 as little-endian bytes.
-fn push_u32(buf: &mut Vec<u8>, v: u32) {
+pub(super) fn push_u32(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_le_bytes());
 }
 
 /// Append a length-prefixed UTF-16LE string (the wire format read_utf16 expects).
-fn push_utf16(buf: &mut Vec<u8>, s: &str) {
+pub(super) fn push_utf16(buf: &mut Vec<u8>, s: &str) {
     let utf16: Vec<u16> = s.encode_utf16().collect();
     let byte_len = (utf16.len() * 2) as u32;
     push_u32(buf, byte_len);
@@ -28,14 +28,14 @@ fn push_utf16(buf: &mut Vec<u8>, s: &str) {
 }
 
 /// Append a length-prefixed raw byte blob (the wire format read_bytes expects).
-fn push_bytes(buf: &mut Vec<u8>, data: &[u8]) {
+pub(super) fn push_bytes(buf: &mut Vec<u8>, data: &[u8]) {
     push_u32(buf, data.len() as u32);
     buf.extend_from_slice(data);
 }
 
 /// Build one session's fixed fields (before tickets) into `buf`.
 #[allow(clippy::too_many_arguments)]
-fn push_session_header(
+pub(super) fn push_session_header(
     buf: &mut Vec<u8>,
     username: &str,
     domain: &str,
@@ -70,7 +70,7 @@ fn push_session_header(
 
 /// Build one ticket entry into `buf`.
 #[allow(clippy::too_many_arguments)]
-fn push_ticket(
+pub(super) fn push_ticket(
     buf: &mut Vec<u8>,
     client_name: &str,
     client_realm: &str,
@@ -613,7 +613,7 @@ const AGENT_ID: u32 = 0xCAFE_BABE;
 const REQUEST_ID: u32 = 42;
 
 /// Build a payload for handle_kerberos_callback with the given subcommand and body.
-fn build_kerberos_payload(subcommand: DemonKerberosCommand, body: &[u8]) -> Vec<u8> {
+pub(super) fn build_kerberos_payload(subcommand: DemonKerberosCommand, body: &[u8]) -> Vec<u8> {
     let mut buf = Vec::new();
     push_u32(&mut buf, u32::from(subcommand));
     buf.extend_from_slice(body);
@@ -623,6 +623,8 @@ fn build_kerberos_payload(subcommand: DemonKerberosCommand, body: &[u8]) -> Vec<
 #[tokio::test]
 async fn handle_kerberos_luid_success_formats_hex_output() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
@@ -631,7 +633,9 @@ async fn handle_kerberos_luid_success_formats_hex_output() {
     push_u32(&mut body, 0xCD); // low
     let payload = build_kerberos_payload(DemonKerberosCommand::Luid, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -657,13 +661,17 @@ async fn handle_kerberos_luid_success_formats_hex_output() {
 #[tokio::test]
 async fn handle_kerberos_luid_failure_broadcasts_error() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
     push_u32(&mut body, 0); // success = 0
     let payload = build_kerberos_payload(DemonKerberosCommand::Luid, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -682,13 +690,17 @@ async fn handle_kerberos_luid_failure_broadcasts_error() {
 #[tokio::test]
 async fn handle_kerberos_purge_success_broadcasts_good() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
     push_u32(&mut body, 1); // success = 1
     let payload = build_kerberos_payload(DemonKerberosCommand::Purge, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -714,13 +726,17 @@ async fn handle_kerberos_purge_success_broadcasts_good() {
 #[tokio::test]
 async fn handle_kerberos_purge_failure_broadcasts_error() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
     push_u32(&mut body, 0); // success = 0
     let payload = build_kerberos_payload(DemonKerberosCommand::Purge, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -739,13 +755,17 @@ async fn handle_kerberos_purge_failure_broadcasts_error() {
 #[tokio::test]
 async fn handle_kerberos_ptt_success_broadcasts_good() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
     push_u32(&mut body, 1); // success = 1
     let payload = build_kerberos_payload(DemonKerberosCommand::Ptt, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -771,13 +791,17 @@ async fn handle_kerberos_ptt_success_broadcasts_good() {
 #[tokio::test]
 async fn handle_kerberos_ptt_failure_broadcasts_error() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
     push_u32(&mut body, 0); // success = 0
     let payload = build_kerberos_payload(DemonKerberosCommand::Ptt, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -796,6 +820,8 @@ async fn handle_kerberos_ptt_failure_broadcasts_error() {
 #[tokio::test]
 async fn handle_kerberos_klist_success_broadcasts_info_with_output() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
@@ -837,7 +863,9 @@ async fn handle_kerberos_klist_success_broadcasts_info_with_output() {
     );
     let payload = build_kerberos_payload(DemonKerberosCommand::Klist, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -874,13 +902,17 @@ async fn handle_kerberos_klist_success_broadcasts_info_with_output() {
 #[tokio::test]
 async fn handle_kerberos_klist_failure_broadcasts_error() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
     push_u32(&mut body, 0); // success = 0
     let payload = build_kerberos_payload(DemonKerberosCommand::Klist, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -909,6 +941,8 @@ async fn handle_kerberos_klist_failure_broadcasts_error() {
 #[tokio::test]
 async fn handle_kerberos_klist_empty_sessions_broadcasts_stable_output() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
     let mut receiver = events.subscribe();
 
     let mut body = Vec::new();
@@ -916,7 +950,9 @@ async fn handle_kerberos_klist_empty_sessions_broadcasts_stable_output() {
     push_u32(&mut body, 0); // session_count = 0
     let payload = build_kerberos_payload(DemonKerberosCommand::Klist, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(matches!(result, Ok(None)));
 
     let msg = receiver.recv().await.expect("should receive broadcast");
@@ -945,12 +981,16 @@ async fn handle_kerberos_klist_empty_sessions_broadcasts_stable_output() {
 #[tokio::test]
 async fn handle_kerberos_invalid_subcommand_returns_error() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
 
     let mut payload = Vec::new();
     push_u32(&mut payload, 0xFF); // invalid subcommand
     push_u32(&mut payload, 1); // some body data
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(result.is_err(), "invalid subcommand should return Err");
     match result.expect_err("expected Err") {
         CommandDispatchError::InvalidCallbackPayload { command_id, .. } => {
@@ -967,23 +1007,31 @@ async fn handle_kerberos_invalid_subcommand_returns_error() {
 #[tokio::test]
 async fn handle_kerberos_empty_payload_returns_error() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
 
     let payload: Vec<u8> = Vec::new();
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(result.is_err(), "empty payload should fail to read subcommand");
 }
 
 #[tokio::test]
 async fn handle_kerberos_klist_truncated_body_returns_error() {
     let events = EventBus::new(8);
+    let (database, registry) = super::common::test_db_registry().await;
+    super::common::seed_agent(&registry, AGENT_ID).await;
 
     let mut body = Vec::new();
     push_u32(&mut body, 1); // success = 1
     // No session count follows — truncated
     let payload = build_kerberos_payload(DemonKerberosCommand::Klist, &body);
 
-    let result = handle_kerberos_callback(&events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result =
+        handle_kerberos_callback(&registry, &database, &events, AGENT_ID, REQUEST_ID, &payload)
+            .await;
     assert!(result.is_err(), "truncated klist body should return error");
 }
 

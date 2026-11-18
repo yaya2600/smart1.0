@@ -3,6 +3,9 @@
 mod helpers;
 mod payload;
 
+#[cfg(test)]
+mod clipboard_tests;
+
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
@@ -17,6 +20,7 @@ use payload::{
 pub use helpers::{encode_utf16, random_u32, write_len_prefixed_bytes, write_u32, write_u64};
 // Re-export subcommand parsers used by sibling modules (dispatch/agents).
 pub use payload::{filesystem_subcommand, socket_command};
+use red_cell_common::clipboard;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use red_cell_common::input;
 use red_cell_common::operator::FlatInfo;
@@ -41,6 +45,17 @@ const INPUT_BATCH_FIELD: &str = "InputBatchBase64";
 /// 这里保留同名入口，但 2600 仍只接受 base64，不接受 `Payload` 文本字段：
 /// 输入批次是二进制，按 UTF-8 字符串传会把事件标签改坏。
 const INPUT_BATCH_FIELD_ALIAS: &str = "PayloadBase64";
+
+// ── 2610 剪切板请求 ────────────────────────────────────────────────────────
+
+/// 2610 剪切板请求的专用 base64 字段名。
+///
+/// 前端把 `common::clipboard::encode_request(&ClipboardRequest)` 的字节整体
+/// 做 base64 后放进这个字段；core 解码后用 `decode_request` 复核一遍再下发。
+const CLIPBOARD_REQUEST_FIELD: &str = "ClipboardBase64";
+
+/// 通用原始载荷字段名，作为 2610 请求的兼容别名（与 2600 的约定一致）。
+const CLIPBOARD_REQUEST_FIELD_ALIAS: &str = "PayloadBase64";
 
 // ── Job builders ────────────────────────────────────────────────────────────
 
@@ -104,6 +119,12 @@ fn task_payload(
     // 否则坏批次会原样送到 agent，只在注入侧失败，日志里也定位不到。
     if command == u32::from(DemonCommand::CommandInput) {
         return encode_input_payload(info);
+    }
+
+    // 2610 剪切板请求同样先过协议校验：未知 op、Get 携带文本、长度越界
+    // 都必须在 core 侧拦下，不能交给下面的原始载荷旁路原样下发。
+    if command == u32::from(DemonCommand::CommandClipboard) {
+        return encode_clipboard_payload(info);
     }
 
     if let Some(payload) = raw_task_payload(info)? {
@@ -277,6 +298,40 @@ fn encode_input_payload(
         events = batch.events.len(),
         bytes = payload.len(),
         "dispatching 2600 input batch"
+    );
+
+    Ok(payload)
+}
+
+/// 编码 2610（`CommandClipboard`）载荷。
+///
+/// 与 2600 相同：只认 base64 字段（专用名 + 兼容别名），解码后用
+/// `common::clipboard::decode_request` 做一次严格校验，校验通过就原样下发
+/// 同一份字节，不做二次编码。
+///
+/// 这一步把「协议错误」留在 core：未知 op、`Get` 带文本、声明长度与实际
+/// 字节数不符都会映射成 [`AgentCommandError::InvalidClipboardRequest`]，
+/// 前端能立刻看到原因，而不是等 agent 返回一个笼统的失败。
+fn encode_clipboard_payload(
+    info: &red_cell_common::operator::AgentTaskInfo,
+) -> Result<Vec<u8>, AgentCommandError> {
+    let (field, encoded) = [CLIPBOARD_REQUEST_FIELD, CLIPBOARD_REQUEST_FIELD_ALIAS]
+        .into_iter()
+        .find_map(|field| {
+            flat_info_string_from_extra(&info.extra, &[field]).map(|value| (field, value))
+        })
+        .ok_or(AgentCommandError::MissingField { field: CLIPBOARD_REQUEST_FIELD })?;
+
+    let payload = decode_base64_field(field, &encoded)?;
+    let request = clipboard::decode_request(&payload).map_err(|error| {
+        AgentCommandError::InvalidClipboardRequest { message: error.to_string() }
+    })?;
+
+    debug!(
+        op = ?request.op,
+        text_bytes = request.text.len(),
+        bytes = payload.len(),
+        "dispatching 2610 clipboard request"
     );
 
     Ok(payload)

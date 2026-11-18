@@ -263,3 +263,48 @@ export async function sendScreenInput(
     wait: false,
   });
 }
+
+/**
+ * 剪切板通道的命令号：`DemonCommand::CommandClipboard` = 2610。
+ * 与 `common/src/clipboard/codec.rs` 的操作码表同源。
+ */
+export const CLIPBOARD_COMMAND_ID = "2610";
+
+/**
+ * 向指定 agent 下发一次 2610 剪切板操作。
+ *
+ * 与 2600 输入通道共用 `agent_exec` 的扩展路径：命令体不是命令行，而是
+ * `[op u8][len u32 BE][utf8]` 原始字节的 base64。core 的 `command_enc`
+ * 会解码并严格复核后再入队，前端不做二次校验之外的裁剪。
+ *
+ * 回执不进本函数的返回值：结果按游标从 `agent_output` 里取，
+ * 由 `pickClipboardResponse` + 页面轮询拼装（见 useScreenClipboard）。
+ *
+ * @param agentId 目标 agent id（8 位十六进制）
+ * @param op `get` 读取目标剪切板，`set` 写入目标剪切板
+ * @param text `set` 的目标文本；`get` 必须省略或传空串
+ * @returns 入队结果（任务 id 与实际作业条数）
+ * @throws RangeError 文本超过 256 KiB，或 `get` 携带了文本
+ */
+export async function sendClipboard(
+  agentId: string,
+  op: "get" | "set",
+  text = "",
+): Promise<AgentTaskQueued> {
+  // 三个模块都按需加载：单测环境没有 Tauri 运行时，静态 import 会把
+  // `@tauri-apps/api/core` 一起拖进 node 进程。
+  const { agentExec } = await import("./commands");
+  const { base64FromBytes } = await import("./screenInput");
+  const { encodeClipboardRequest, CLIPBOARD_OP_GET, CLIPBOARD_OP_SET } = await import(
+    "./clipboardCodec"
+  );
+  const bytes = encodeClipboardRequest(op === "get" ? CLIPBOARD_OP_GET : CLIPBOARD_OP_SET, text);
+  return agentExec<AgentTaskQueued>({
+    agentId,
+    // 命令行只用于任务列表展示，agent 侧按 CommandID 分派
+    command: op === "get" ? "clipboard-get" : "clipboard-set",
+    commandId: CLIPBOARD_COMMAND_ID,
+    payloadBase64: base64FromBytes(bytes),
+    wait: false,
+  });
+}

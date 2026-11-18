@@ -1741,12 +1741,33 @@ svg { display: block; }
 }
 .screen-foot .mono { color: var(--text); font-variant-numeric: tabular-nums; }
 .screen-foot-weak { color: var(--text-3); }
+/* 剪切板面板：夹在头部与舞台之间，只占内容高度，不抢画面空间。 */
+.screen-clipboard { flex: none; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--surface); }
+.screen-clipboard-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.screen-clipboard-title { font-size: 12px; font-weight: 600; color: var(--navy); }
+.screen-clipboard-count { font-size: 10px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.screen-clipboard-count.is-over { color: var(--red-strong); }
+.screen-clipboard-input {
+  width: 100%; min-height: 64px; margin-top: 6px; padding: 8px 10px; resize: vertical;
+  font-family: inherit; font-size: 12px; color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2);
+}
+.screen-clipboard-input:disabled { opacity: .6; }
+.screen-clipboard-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.screen-clipboard-actions .btn { height: 28px; padding: 0 10px; font-size: 11px; }
+.screen-clipboard-hint { flex: 1 1 auto; min-width: 0; font-size: 10.5px; color: var(--text-3); }
+.screen-clipboard-error { margin-top: 6px; font-size: 11px; color: var(--red-strong); }
+.screen-clipboard-result { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); }
+.screen-clipboard-result-meta { font-size: 10px; color: var(--text-3); }
+.screen-clipboard-result-message { margin-top: 2px; font-size: 11px; color: var(--text); }
+.screen-clipboard-result-text { margin: 6px 0 0; max-height: 120px; overflow: auto; font-size: 11px; white-space: pre-wrap; color: var(--text); }
 
 /* 窄屏：头部内边距收紧，错误浮层留安全边距（与 .term-* 断点对齐） */
 @media (max-width: 760px) {
   .screen-panel .panel-head { padding: 12px 13px; }
   .screen-panel .panel-actions { width: 100%; }
   .screen-foot { padding: 8px 13px; gap: 8px; }
+  .screen-clipboard { padding: 10px 13px; }
 }
 /* ==== 屏幕监控（S10）结束 ====*/
 

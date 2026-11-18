@@ -303,6 +303,9 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 8.8 | Specter 靶机 | 在目标记事本里键入 ASCII，再切中文输入法键入中文 | ASCII 逐字出现；中文整段经 `Text` 事件落到输入框，无乱码、无吞字 | ⬜ |
 | 8.9 | Phantom 靶机（X11） | 同样做移动/点击/键入；再在 Wayland 原生会话试一次 | X11 下全部生效；Wayland 下只提示不注入，不报异常、不锁死页面 | ⬜ |
 | 8.10 | Specter + Phantom | 控制态按住若干键，然后分别按 ESC / 切标签页 / 窗口失焦 / 切换目标 / 关闭控制 | 目标端 `xev` 或记事本无残留按下状态（无粘键） | ⬜ |
+| 8.11 | Specter / Phantom 靶机（在线） | 屏幕视图 → 顶栏下拉选中该会话 → 点「读剪切板」 | 面板展开并显示目标当前剪贴板纯文本；Toast 绿；回执 `command_id=2610`、`kind=Good`、`message=剪切板操作成功`，`output` 即正文 | ⬜ |
+| 8.12 | Specter / Phantom 靶机 | 面板 textarea 输入文本 → 点「写剪切板」→ 到目标端 Ctrl+V；再用 256 KiB+ 文本重试 | 目标端粘贴出完全一致的文本；成功回执 `kind=Good`；超 256 KiB 时前端直接拦截并提示，不发送 2610 命令 | ⬜ |
+| 8.13 | Phantom 靶机（Wayland 原生或无 `DISPLAY`） | 点「读剪切板」/「写剪切板」 | agent 回 `UNSUPPORTED_PLATFORM`；Toast 黄；回执 `kind=Info`、`message=当前平台不支持剪切板`；页面不报异常、不锁死 | ⬜ |
 
 参考基线（2026-10-24，Windows 主机，RDP 虚拟显示 1080×2284 @32 Hz，软件 H.264 编码，
 10 工作线程）：`encode_fps 28.9–30.1`、`tick_ms 32.8–33.0`、`poll_ms 12.8–13.5`、
@@ -346,7 +349,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 3. **工具 TIMEOUT 已止损（P25，已修）**：原缺陷为 `agent_exec` 返回 `code:'TIMEOUT` 后模型继续换命令探测直至 `budget_exhausted`；现由 `TOOL_ERROR_CODE_TIMEOUT` 识别超时，本批次 tool_result 回填完毕后抛 `LoopError::ToolTimeout` 终止本轮（`stop_reason=tool_timeout`，`is_guard_hit=true`），单测 `tool_timeout_stops_the_round`。
 4. **AI 下载不写 `ts_transfers`（已修，`961f1cf`）**：`file_transfer` 当时走 loot 通道（`ts_loot` 有行、文件已落 `profiles/loot/`），传输历史表无新增。现已由下载 open 回调补插起始行、close / 失败分支写终态。
 5. **P26 — `kerberos -klist` 非 SYSTEM 会话读不到票据缓存（已记录，非代码缺陷）**：Specter 在 Administrator 会话下执行 `kerberos -klist` 恒返回 `Cached tickets: 0`（task `6921C511`，10 个会话全 0，含 `LogonId 0:0xa69d5`）；原生 `klist -li 0xa69d5` 经 `agent_exec` 报 `错误调用 API LsaCallAuthenticationPackage (ShowTickets 子状态): 1314` / `klist 失败，原因为 0xc0000061/-1073741727: 客户端没有所需的特权`（task `01876275`）。1314 = `ERROR_PRIVILEGE_NOT_HELD`：跨会话查票据缓存需 SeTcbPrivilege，Specter 进程未持有。结论：agent 视角看不到不等于票据未导入，验收须配合 SYSTEM 侧 `klist`；如需 agent 自验，后续单独评估提权或受限查询路径（行为变更，本轮未做）。
-6. **P27 — Kerberos 回执不落 `ts_agent_responses` 且无 INFO 日志（已记录，未改）**：`core/src/dispatch/kerberos.rs:10` 的 `handle_kerberos_callback` 六处只调 `events.broadcast(agent_response_event(...))`，不走 `core/src/dispatch/response.rs:116` 的 `broadcast_and_persist_agent_response`，因此 ptt / klist 回执（task `E7C50FAB` / `6921C511`）只出现在 `agent:event` 通道，`agent_output` 游标轮询与 `ts_agent_responses` 都看不到（DB 内该表仅 `agent_exec` 的 4 行）；该文件也没有任何 `tracing` 调用，INFO 日志复盘不到回执路径。修复方向：改走 `broadcast_and_persist_agent_response` 并补 INFO 日志——属行为变更，需用户确认后另开一轮。
+6. **P27 — Kerberos 回执不落 `ts_agent_responses` 且无 INFO 日志（已记录，未改）**：`core/src/dispatch/kerberos.rs:10` 的 `handle_kerberos_callback` 六处只调 `events.broadcast(agent_response_event(...))`，不走 `core/src/dispatch/response.rs:116` 的 `broadcast_and_persist_agent_response`，因此 ptt / klist 回执（task `E7C50FAB` / `6921C511`）只出现在 `agent:event` 通道，`agent_output` 游标轮询与 `ts_agent_responses` 都看不到（DB 内该表仅 `agent_exec` 的 4 行）；该文件也没有任何 `tracing` 调用，INFO 日志复盘不到回执路径。已修（第三十轮）：六个返回点（Luid 成功/失败、Klist 成功/失败、Purge、Ptt）全部改走 `broadcast_and_persist_agent_response` 并补 INFO 日志；`core/src/dispatch/tests/kerberos_persist.rs` 直接查 `ts_agent_responses` 验证回执已落库。
 ---
 
 ## 通过 / 失败汇总
@@ -356,7 +359,7 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 1. 监听器 | 16 | 16 | 0 | 无 PARTIAL / 无 BLOCKED — P18/P19 已修（`e45cc0d` 暴露 listener_create/update/delete，`2d3560e` 行内删除+证书热加载，`ab189d8` 证书路径）；1.7/1.8/1.10/1.11/1.13 均 CDP 实测 PASS，1.14–1.16（P20）已 PASS |
 | 2. Payload 生成 | 14 | 14 | 0 | 无 SKIP — 2.7–2.9 命令面 + UI 入口实测转 PASS（staged x64 / raw x64 / raw x86 拒绝），2.14 新增 staged x86 回归；2.5/2.6/2.10/2.11 沿用；2.12 已补 listener 列 |
 | 3. Agent 上线 | 13 | 13 | 0 | 无 N/A — 3.11 日志页已落地并实测；3.13 为 Phantom 会话恢复（`session appears dead` → 自动重注册） |
-| 4. 命令下发 | 38 | 38 | 0 | 4.31 已建 KDC 转 PASS；4.28/4.29 跳板 P8 已真链 E2E 转 PASS；4.34/4.35 已转 PASS（P12/P13/P21 修复），4.37 新增 P14 文件日志验收 PASS，4.38 新增 P17 超时下限验收 PASS；P26 klist 权限限制 / P27 kerberos 回执不落库 已记录在案 |
+| 4. 命令下发 | 38 | 38 | 0 | 4.31 已建 KDC 转 PASS；4.28/4.29 跳板 P8 已真链 E2E 转 PASS；4.34/4.35 已转 PASS（P12/P13/P21 修复），4.37 新增 P14 文件日志验收 PASS，4.38 新增 P17 超时下限验收 PASS；P26 klist 权限限制 已记录 / P27 kerberos 回执不落库已修（第三十轮） |
 | 5. 事件流 | 5 | 5 | 0 | 无 N/A — 5.1 / 5.2 事件流页已落地并 CDP 实测；5.3–5.5 沿用既有实测 |
 | 6. Loot 与审计 | 10 | 5 | 0 | 5 N/A（6.6–6.10 审计已砍，DB 无 audit 表） |
 | 7. 稳定性 | 8 | 8 | 0 | 7.6 挂 P10 |
@@ -393,3 +396,5 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 *Last updated: 2026-11-17 — 第二十七轮（4.28 / 4.29 跳板链 E2E 转 PASS）：拓扑 = 本机 Demon.exe → WinHTTP named proxy `10.10.10.61:18180`（python3 CONNECT 转发）→ listener `10.10.10.9:19300`（`Hosts=["10.10.10.9"]`，Profile `LegacyMode=true`）。构建 job `BAEE4FCE`（Demon x64 / exe / listener `default`）产出 100,195 B，下载件 sha256 `e8485d2b0b4ce8ec32605b76e48169ad640b846bc7843ad148fe6b5fec8c6999`，与 `target/payload-cache/f04b371ce103c4d98668b0a1f9fada5ab67fefb9183a74de50ba4022f703f40b.exe` 内容一致。`netstat` 双向对照：客户端 `10.10.10.9:58060 → 10.10.10.61:18180 ESTABLISHED`，服务端 `10.10.10.9:19300 ← 10.10.10.61:35386 ESTABLISHED`，服务端只看到跳板地址，证明链路确实经过代理。`ts_agents` 新增 `1614861898`（`0x6040D64A` / DESKTOP-L27QVES / default / active=1）；`agent_exec` 的 `whoami` 回 `desktop-l27qves\administrator`（task `832842BC`）。条数与结论：118 条 / 112 PASS / 0 SKIP / 5 N/A / 0 PARTIAL / 1 BLOCKED（仅 4.31 无域控）/ 0 FAIL。*
 
 *Last updated: 2026-11-17 — 第二十八轮（4.31 Kerberos PTT 本机实测转 PASS）：靶机 `10.10.10.61` 建 Debian 13 + Samba AD DC `dc1.smart.lab`（realm `SMART.LAB`），`kinit Administrator` 后导出 `.tools/administrator.kirbi`（1507 B，sha256 `770455E798A1F91B1BB32266C88C101297D1453758F47FCFF4EB79AD09742CA9`）。`kerberos -ptt`（DemonID `B1F4DAC7` / CommandID `2550` / Luid `0xa69d5`）经 `agent:event` 回 `{"Message":"Successfully imported the Kerberos ticket","Type":"Good","response_type":"Good"}`（task `E7C50FAB`）；同 agent `kerberos -klist`（task `6921C511`）10 个会话全 `Cached tickets: 0`，原生 `klist -li 0xa69d5`（task `01876275`，经 `agent_exec`，DB 有行）报 1314 / `0xC0000061`（客户端没有所需的特权）。以 SYSTEM 计划任务复核 `klist -li 0xa69d5`（`chcp 65001`）看到 `Current LogonId 0:0x3e7` / `Targeted LogonId 0:0xa69d5` / `Cached Tickets: (1)` / `Client: Administrator @ SMART.LAB` / `Server: krbtgt/SMART.LAB @ SMART.LAB` / `KerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96` / `Ticket Flags 0x81c20000` / `Start 2026-11-17 15:53:43` / `End 2026-11-18 1:53:43` / `Renew 2026-11-18 15:53:43` / `Cache Flags: 0x1 -> PRIMARY`，票据确已进目标会话，PTT 真成功；探针任务 `SmartLinkKlistProbe` 已删。新增 P26（agent 侧 klist 受 SeTcbPrivilege 限制恒 0，非代码缺陷）/ P27（`core/src/dispatch/kerberos.rs` 回执只 broadcast 不落 `ts_agent_responses`，且文件无 `tracing` 日志；修复属行为变更，待确认）。条数与结论：118 条 / 113 PASS / 0 SKIP / 5 N/A / 0 PARTIAL / 0 BLOCKED / 0 FAIL。*
+
+*Last updated: 2026-11-18 — 第三十轮（剪切板 2610）：§8 追加 8.11–8.13 三条待手工验收（读 / 写 / 无 DISPLAY 平台边界），汇总口径暂不计入待测项，实测后再并表。*

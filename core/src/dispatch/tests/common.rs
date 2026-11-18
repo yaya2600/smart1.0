@@ -15,6 +15,18 @@ pub(super) async fn test_db_registry() -> (Database, AgentRegistry) {
     (database, registry)
 }
 
+/// 向注册表登记一个测试 agent，让 `ts_agent_responses` 的外键有对应行。
+///
+/// 回执类 handler 现在是「先写 `ts_agent_responses` 再广播」，而该表的
+/// `agent_id` 外键指向 `ts_agents.agent_id`。只建空库不登记 agent 会触发
+/// `FOREIGN KEY constraint failed`，所以回执类用例在调用 handler 前必须先 seed。
+pub(super) async fn seed_agent(registry: &AgentRegistry, agent_id: u32) {
+    registry
+        .insert(sample_agent_info(agent_id, test_key(b'K'), test_iv(b'I')))
+        .await
+        .expect("测试 agent 登记应成功");
+}
+
 // ---------------------------------------------------------------------------
 // Primitive payload helpers
 // ---------------------------------------------------------------------------
