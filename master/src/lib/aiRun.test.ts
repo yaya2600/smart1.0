@@ -450,6 +450,41 @@ test("终态之后的迟到事件被丢弃", () => {
   assert.equal(getConversations()[0]?.turns[0]?.state.text, "");
 });
 
+// 后端收尾顺序固定为 Status{completed} → Done{output}：状态先落终态，
+// 紧随其后的 done 仍必须放行并写盘，否则界面只剩流式中途的半截文本。
+test("终态之后到达的 done 仍写入最终文本", () => {
+  setConversations([makeConversation("run_1")]);
+  handleAgentPayload({ run_id: "run_1", seq: 1, type: "status", status: "completed" });
+  handleAgentPayload({
+    run_id: "run_1",
+    seq: 2,
+    type: "done",
+    status: "completed",
+    output: "收到。",
+    stop_reason: "completed",
+  });
+  const state = getConversations()[0]?.turns[0]?.state;
+  assert.equal(state?.status, "completed");
+  assert.equal(state?.output, "收到。");
+  assert.equal(state?.text, "收到。");
+});
+
+// 失败轮次同理：Status{failed} 之后的 error 要能补上可读原因。
+test("终态之后到达的 error 仍写入错误信息", () => {
+  setConversations([makeConversation("run_1")]);
+  handleAgentPayload({ run_id: "run_1", seq: 1, type: "status", status: "failed" });
+  handleAgentPayload({
+    run_id: "run_1",
+    seq: 2,
+    type: "error",
+    code: "provider_error",
+    message: "上游超时",
+  });
+  const state = getConversations()[0]?.turns[0]?.state;
+  assert.equal(state?.status, "failed");
+  assert.equal(state?.error, "上游超时");
+});
+
 // agent:event 是完整 run 事件，不需要二次包装，直接按类型归并。
 test("agent:event 载荷按原样转成 run 事件", () => {
   setConversations([makeConversation("run_1")]);

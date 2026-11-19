@@ -64,14 +64,23 @@ function locateTurn(runId: string): { conversationId: string; turnId: string } |
 /**
  * 应用一条 run 事件。
  *
- * 终态之后的迟到事件直接丢弃，避免界面从「已完成」倒回「执行中」；
+ * 终态之后的迟到增量直接丢弃，避免界面从「已完成」倒回「执行中」；
+ * 但 `done` / `error` 必须放行：后端结束顺序固定为
+ * `Status{completed}` → `Done{output}`，状态先落终态，如果把紧随其后的
+ * `done` 一并拦掉，最终全文就永远写不进来，界面只剩流式中途的半截文本。
+ *
+ * 重复与乱序由 `applyRunEvents` 的 seq 去重兜住，且 `done` / `error` 只会
+ * 把状态写成终态、不会倒回活跃态，因此放行收尾事件没有回退风险。
+ *
  * 落盘只在终态发生，流式增量只刷新界面。
  */
 export function dispatchRunEvent(runId: string, event: RunEvent): void {
   const place = locateTurn(runId);
   if (place === null) return;
   const current = findConversation(place.conversationId)?.turns.find((turn) => turn.id === place.turnId);
-  if (current === undefined || isTerminal(current.state.status)) return;
+  if (current === undefined) return;
+  // 终态后只放行携带最终结果的收尾事件；其它增量一律按迟到帧丢弃。
+  if (isTerminal(current.state.status) && event.type !== "done" && event.type !== "error") return;
 
   const nextState = applyRunEvents(current.state, [event]);
   updateTurn(

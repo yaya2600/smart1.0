@@ -81,8 +81,9 @@ Demon {
 }
 
 # 内置 AI 供应商：本机 OpenAI 兼容网关。
-# 密钥只放环境变量 RC_AI_KEY_LOCAL，禁止写进 profile：
+# 密钥优先取环境变量 RC_AI_KEY_LOCAL；为空时回退读取 ApiKeyFile：
 #   setx RC_AI_KEY_LOCAL "<key>"
+# 或把 key 写进 profiles/rc_ai_key.txt（该文件已被 .gitignore 忽略）。
 Ai {
     Required = false
     DefaultProvider = "local"
@@ -94,6 +95,7 @@ Ai {
             Kind         = "openai"
             BaseUrl      = "http://47.109.103.59:8788/v1"
             ApiKeyEnv    = "RC_AI_KEY_LOCAL"
+            ApiKeyFile   = "profiles/rc_ai_key.txt"
             Models       = ["deepseek-v4.1-flash", "glm-5.3", "kimi-k3.1-pro", "deepseek-v4-pro"]
             DefaultModel = "deepseek-v4.1-flash"
             MaxTokens    = 8192

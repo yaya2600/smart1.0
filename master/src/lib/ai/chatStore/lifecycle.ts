@@ -6,6 +6,7 @@
 import { getAiStatus } from "../runApi.ts";
 import { startAiEventBridge } from "./bridge.ts";
 import { describeError } from "./model.ts";
+import { revalidateRestoredTurns } from "./revalidate.ts";
 import { commit, getStarted, markStarted, setAiInfo, setStatusError, setStatusLoading } from "./state.ts";
 
 /** 状态刷新防重入标记；并发调用只保留第一次。 */
@@ -22,6 +23,9 @@ export async function refreshAiStatus(): Promise<void> {
   try {
     setAiInfo(await getAiStatus());
     setStatusError(null);
+    // 手动刷新同时核对一次历史轮次：本地缓存的「执行中」可能早已失效，
+    // 这一步让用户不必重启进程也能把卡住的发送按钮解出来。
+    void revalidateRestoredTurns();
   } catch (caught) {
     setStatusError(describeError(caught));
   } finally {
@@ -32,15 +36,19 @@ export async function refreshAiStatus(): Promise<void> {
 }
 
 /**
- * 首次挂载时初始化：建立事件桥并读一次模型状态。
+ * 首次挂载时初始化：建立事件桥、读一次模型状态、核对历史轮次。
  *
  * 事件桥先起：状态读取失败只影响下拉框，不能挡住 run 的增量推送。
+ * 核对必须每次都跑：本地持久化的 `running` 与后端真实状态可能早已分叉，
+ * 不核对就会把发送按钮永久锁死。
  */
 // 只初始化一次：标记置位后再调用直接返回，事件桥不会重复订阅。
-// 两个副作用都不 await，避免阻塞首屏；各自的错误在内部消化。
+// 三个副作用都不 await，避免阻塞首屏；各自的错误在内部消化。
 export function ensureAiChatStarted(): void {
   if (getStarted()) return;
   markStarted();
   void startAiEventBridge();
+  // 先核对历史轮次：后端可能早已把孤儿 run 收敛掉，本地仍是「执行中」。
+  void revalidateRestoredTurns();
   void refreshAiStatus();
 }

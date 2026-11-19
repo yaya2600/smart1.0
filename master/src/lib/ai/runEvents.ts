@@ -39,6 +39,24 @@ export const EMPTY_RUN_STATE: ChatRunState = {
 };
 
 /**
+ * 判断状态是否仍然占用运行时。
+ *
+ * 只有后端确实还在推进的状态才算「活跃」：排队、执行、待确认。
+ * `suspended` 专门排除在外 —— 它是进程重启后的中断态，后端已经不再跑，
+ * 用户既可以点「恢复执行」新建 run，也可以直接发下一条指令。
+ * 发送按钮、停止按钮、删除会话都按这个口径判断，不能直接拿 `!isTerminal`
+ * 顶替，否则一条挂起的旧轮次会把整个会话永久锁住。
+ */
+export function isLiveStatus(status: RunStatus): boolean {
+  return (
+    status === "queued" ||
+    status === "running" ||
+    status === "awaiting_approval" ||
+    status === "waiting_confirm"
+  );
+}
+
+/**
  * 判断状态是否已经结束。
  *
  * 终态不再接收增量事件；`completed` 是新版服务端的正常终态，旧版仍用

@@ -24,7 +24,7 @@ import {
   startNewAiConversation,
   subscribeAiChat,
 } from "../../../lib/aiChatStore";
-import { isTerminal, resolveModel, resolveProvider } from "../../../lib/aiRun";
+import { isLiveStatus, resolveModel, resolveProvider } from "../../../lib/aiRun";
 import { ChatBanners } from "./Banners.tsx";
 import { ChatComposer } from "./Composer.tsx";
 import { ConversationSidebar } from "./ConversationSidebar.tsx";
@@ -91,7 +91,7 @@ export function AiChat() {
   // 这样刷新页面恢复历史后仍能准确识别后台还在跑的那一轮。
   // 当前仍在执行的轮次：每个会话只允许一轮，避免对话上下文交叉。
   const activeTurn = useMemo(
-    () => turns.find((turn) => turn.runId !== null && !isTerminal(turn.state.status)) ?? null,
+    () => turns.find((turn) => turn.runId !== null && isLiveStatus(turn.state.status)) ?? null,
     [turns],
   );
 

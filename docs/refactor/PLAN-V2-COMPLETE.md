@@ -1057,3 +1057,13 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **诊断增强**：`report_startup_error` 把启动失败同时写 stderr 与 exe 同级 `SmartLink-startup-error.log`（带 Unix 时间戳）。release 版 `windows_subsystem = "windows"` 没有控制台，双击失败至少留下可查证据。
 - **验证（本轮实跑）**：`cargo fmt --check` 0；`cargo clippy -p master --all-targets -- -D warnings` 0；裸 `cargo check` 0；`cargo test -p master --lib -- --test-threads=1` **72 passed / 0 failed**；`cargo build -p master --features custom-protocol` 成功。`automatic-test/ui-smoke/launch.py` 拉起后跑 `ui-smoke-cdp.mjs`：**pass=20 fail=0 consoleIssues=0**（11 个侧栏页 + 会话抽屉 + 终端 / 文件 / 屏幕三页 + 4 条路由回归），窗口标题 `Smart C2 · 会话总览`、1440×900 正常渲染，文件日志 `SmartLink-20261119202851-10764.01.log` 落盘 4 117 字节，无 `SmartLink-startup-error.log`。
 - **遗留说明**：在 Windows 重建 exe 前必须先杀掉占用它的 `SmartLink.exe`，否则 cargo 报 os error 5（文件被锁）。新建库按 LF 校验和写入，与当前文件一致；仅「10-22 之前建库且从未重建」的旧库需要同法重算 checksum。
+
+### 11.31 第四十五轮 · AI 对话卡死与回复截断双故障修复（2026-11-19）
+
+- **现象**：AI 页面发消息后按钮一直转、无法再发；偶尔能结束但正文只显示半截（前端停在流式中途的片段，最终全文没落屏）。
+- **根因一：token 桥只推增量、不回推终态。** `master/src-tauri/src/commands/ai/token_bridge.rs` 的前端事件转发只覆盖流式 token，run 进入 completed / failed 后没有对应的终态事件，React 侧状态机永远停在 running，发送按钮保持禁用。
+  - 修法：桥接层补终态回推，按后端真实顺序把 `Status`、可选 `Error`、`Done{output}` 依次送到前端；通道关闭时补一次收尾，避免监听端悬挂。
+- **根因二：前端把终态后的 `Done` 当迟到帧吃掉。** `master/src/lib/ai/chatStore/bridge.ts` 的 `dispatchRunEvent` 在 `isTerminal(status)` 时直接 return。后端固定顺序是 `Status{completed}` → `Done{output}`，于是紧随终态到达的 `Done` 被丢弃，最终全文永远写不进 turn，界面只剩流式中途的半截文本。
+  - 修法：终态后只丢弃增量类事件（token / thinking 等），放行 `done` / `error`；乱序与重复仍由 `applyRunEvents` 的 seq 去重兜底，且这两个事件只会写终态、不会把状态倒回活跃态，无回退风险。
+- **配套**：`chatStore/lifecycle.ts`、`chatStore/state.ts`、`lib/ai/runEvents.ts`、`pages/ai/chat/index.tsx` 与新文件 `chatStore/revalidate.ts` 一并收敛状态流转与重放校验；`profiles/havoc.yaotl`、`profiles/autotest.yaotl` 增加 `ApiKeyFile = "profiles/rc_ai_key.txt"` 作为环境变量之后的回退（密钥文件已 gitignore，不入库）。
+- **验证（本轮实跑）**：`tsc --noEmit` 0；`node --experimental-strip-types --test master/src/lib/aiRun.test.ts` **30 passed / 0 failed**（含新增「终态之后到达的 done 仍写入最终文本」「终态之后到达的 error 仍写入错误信息」两条）；`vite build` 成功；`cargo build -p master --features custom-protocol` 成功。用 `automatic-test/ui-smoke/launch.py` 起壳后在 CDP 里发探针「你好，用一句话回复：收到」，**3 秒内 running → completed**，正文完整显示 `收到。`；后端日志 `AI run 完成 ... text_chars=10`，前端 localStorage 的 `bodyTail` 与后端字符数一致，无截断。

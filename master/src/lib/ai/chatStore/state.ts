@@ -6,7 +6,7 @@
 
 import type { AiStatus } from "../../aiRunTypes.ts";
 import type { AiConversation, ChatTurn } from "../chatState/types.ts";
-import { isTerminal } from "../runEvents.ts";
+import { isLiveStatus } from "../runEvents.ts";
 import { normalizeServerSessionId } from "../runNormalize.ts";
 import { createConversation, newLocalId } from "./model.ts";
 import { persistChat, readPersisted } from "./persist.ts";
@@ -134,9 +134,14 @@ export function activeConversation(): AiConversation | null {
   return findConversation(activeId) ?? conversations[0] ?? null;
 }
 
-/** 找到会话里仍在执行的轮次；每个会话最多一个。 */
+/**
+ * 找到会话里仍占用运行时的轮次；每个会话最多一个。
+ *
+ * 口径用 `isLiveStatus` 而不是「非终态」：挂起（suspended）的旧轮次后端已经不在跑，
+ * 不能因为它把发送按钮和删除入口永久锁死；等待确认仍然算活跃，必须先处置。
+ */
 export function activeTurnOf(conversation: AiConversation): ChatTurn | null {
-  return conversation.turns.find((turn) => turn.runId !== null && !isTerminal(turn.state.status)) ?? null;
+  return conversation.turns.find((turn) => turn.runId !== null && isLiveStatus(turn.state.status)) ?? null;
 }
 
 /** 会话是否有 run 在跑，或启动请求还没拿到 run id。 */

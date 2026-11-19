@@ -120,3 +120,6 @@ profiles/_bak/
 # 源码里的日志页目录不是运行日志；上面的 logs/ 规则会误伤，显式放行
 !master/src/pages/logs/
 !master/src/pages/logs/**
+
+# 本机 AI 网关密钥文件（profile 的 ApiKeyFile 回退读它），含凭据不入库
+profiles/rc_ai_key.txt
