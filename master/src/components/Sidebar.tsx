@@ -53,7 +53,7 @@ const PRIMARY_NAV: NavEntry[] = [
  * 计数为 null 表示对应接口尚未成功返回，同样不显示，绝不把「没拿到」显示成 0。
  *
  * @param key 导航键
- * @param status teamserver 健康快照
+ * @param status 本机 Core 健康快照
  * @param counts 载荷 / AI 待审批 / 脚本的合并计数
  */
 function navBadge(key: string, status: ServerStatus, counts: NavCounts): string | undefined {
@@ -61,7 +61,7 @@ function navBadge(key: string, status: ServerStatus, counts: NavCounts): string 
   let value: number | null;
   switch (key) {
     case "overview":
-      // 会话总览徽章 = teamserver 记录的 agent 总数（活跃 + 超时）
+      // 会话总览徽章 = 本机 Core 记录的 agent 总数（活跃 + 超时）
       value = status.agentsTotal;
       break;
     case "listener":
@@ -95,7 +95,7 @@ function navBadge(key: string, status: ServerStatus, counts: NavCounts): string 
  * @param onToggleCollapse 切换收起/展开
  * @param mobileOpen 窄屏浮层是否打开（820px 以下断点）
  * @param onCloseMobile 关闭窄屏浮层
- * @param status teamserver 实时状态（徽章、运行状态、运行时长）
+ * @param status 本机 Core 实时状态（徽章、运行状态、运行时长）
  * @param connection 当前连接配置（信息卡地址与协议）
  * @param navCounts 载荷 / AI 待审批 / 脚本的合并计数（来自进程内命令与本机脚本库）
  */
@@ -139,21 +139,13 @@ export function Sidebar({
       >
         <Icon className="i-18 nav-icon" />
         <span className="nav-text">{entry.label}</span>
-        {badge ? (
-          <span className="nav-badge">
-            {badge}
-          </span>
-        ) : null}
+        {badge ? <span className="nav-badge">{badge}</span> : null}
       </button>
     );
   };
 
   return (
-    <aside
-      className={mobileOpen ? "sidebar is-open" : "sidebar"}
-      id="sidebar"
-      aria-label="主导航"
-    >
+    <aside className={mobileOpen ? "sidebar is-open" : "sidebar"} id="sidebar" aria-label="主导航">
       {/* 主导航 */}
       <nav className="nav">{PRIMARY_NAV.map(renderItem)}</nav>
 
@@ -173,7 +165,7 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* 身份卡片：单机模式没有账号体系，右侧显示 teamserver 真实运行时长 */}
+      {/* 身份卡片：单机模式没有账号体系，右侧显示本机 Core 真实运行时长 */}
       <div className="operator">
         {/* 单机模式没有账号体系，头像用人物图标，不再写死无含义的字母 A */}
         <span className="avatar" aria-hidden="true">
@@ -183,11 +175,10 @@ export function Sidebar({
           <span className="operator-name">本地用户</span>
           <span className="operator-meta">单机模式</span>
         </div>
-        <span className="session-timer mono" title="teamserver 运行时长">
+        <span className="session-timer mono" title="本机 Core 运行时长">
           {online ? formatUptime(status.uptimeSecs) : "--:--:--"}
         </span>
       </div>
     </aside>
   );
 }
-

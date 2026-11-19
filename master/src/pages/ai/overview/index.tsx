@@ -61,10 +61,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
 
   // 在线会话数量：开关右侧的实时数字
   // 在线口径固定为 status === "active"，与页签计数里的在线 Tab 同源。
-  const onlineCount = useMemo(
-    () => sessions.filter((row) => row.status === "active").length,
-    [sessions],
-  );
+  const onlineCount = useMemo(() => sessions.filter((row) => row.status === "active").length, [sessions]);
 
   // 可见会话：筛选 + 排序后的结果
   // 筛选、搜索、排序一步到位；下游分页与批量都基于这个结果，不再各自过滤。
@@ -79,7 +76,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
 
   // 搜索 / 筛选 / 排序变化后回到第一页，避免停在旧页码看到空表
   useEffect(() => {
-  // 依赖里带上 resetPage 而不是省略，防止 hook 内部实现更换后闭包到旧函数。
+    // 依赖里带上 resetPage 而不是省略，防止 hook 内部实现更换后闭包到旧函数。
     resetPage();
   }, [filter, resetPage]);
 
@@ -89,25 +86,13 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   const visibleKeys = useMemo(() => paged.map((row) => row.id), [paged]);
   const selection = useBatchSelection(visibleKeys);
 
-  // 表头全选框引用：部分选中时显示 indeterminate（原生 checkbox 只能这样设置）
-  // indeterminate 是 DOM 属性而非 React 属性，只能拿引用手动设置。
-  const selectAllRef = useRef<HTMLInputElement>(null);
   // 全局 Toast：批量结果按成功 / 部分失败 / 全失败三色提示
   const showToast = useToast();
 
   // 表头全选态：当前页全部勾选才算全选，部分勾选显示为 indeterminate
   // 两个布尔值互斥：全选时不算部分选中，否则勾选框会同时呈现两种态。
-  const allVisibleSelected =
-    paged.length > 0 && paged.every((row) => selection.selected.has(row.id));
-  const someVisibleSelected =
-    !allVisibleSelected && paged.some((row) => selection.selected.has(row.id));
-
-  useEffect(() => {
-    if (selectAllRef.current) {
-  // 放在副作用里而不是渲染期，避免每次渲染都写 DOM 造成无谓重排。
-      selectAllRef.current.indeterminate = someVisibleSelected;
-    }
-  }, [someVisibleSelected]);
+  const allVisibleSelected = paged.length > 0 && paged.every((row) => selection.selected.has(row.id));
+  const someVisibleSelected = !allVisibleSelected && paged.some((row) => selection.selected.has(row.id));
 
   // 选中的真实会话；筛选变化后 hook 会自动剔除不可见项
   // 以会话 ID 反查真实行对象，选中集合只存 ID，数据刷新后仍能对上最新内容。
@@ -139,8 +124,8 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
 
   // Ctrl+K 聚焦搜索框（原型快捷键）
   useEffect(() => {
-  // Meta 键一并判断，兼容 macOS 上的 Command+K。
-  // 阻止默认行为，否则浏览器会抢走快捷键（例如聚焦地址栏）。
+    // Meta 键一并判断，兼容 macOS 上的 Command+K。
+    // 阻止默认行为，否则浏览器会抢走快捷键（例如聚焦地址栏）。
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === SEARCH_HOTKEY) {
         event.preventDefault();
@@ -240,8 +225,8 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
       <OverviewTable
         filter={filter}
         toggleSort={toggleSort}
-        selectAllRef={selectAllRef}
         allVisibleSelected={allVisibleSelected}
+        someVisibleSelected={someVisibleSelected}
         selection={selection}
         paged={paged}
         selectedId={selectedId}

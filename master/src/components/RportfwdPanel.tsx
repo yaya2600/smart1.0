@@ -3,13 +3,12 @@
 // 转发真正由 agent 执行：外部连到「绑定地址:绑定端口」，
 // agent 把流量转到「目标地址:目标端口」，列表读服务端账本。
 import type { PortFwdRow } from "../lib/socketsApi";
-import {
-  RPORT_BUSY_PREFIX,
-  type RelayFieldErrors,
-  type RportfwdFormValues,
-} from "../lib/socketRelayForm";
+import { Input } from "./ui/input";
+import { Button } from "./ui/button";
+import { RPORT_BUSY_PREFIX, type RelayFieldErrors, type RportfwdFormValues } from "../lib/socketRelayForm";
 import { IconTrash } from "./icons";
 import { RelayListShell } from "./RelayListShell";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./ui/table";
 
 /** 反向端口转发面板入参。 */
 export interface RportfwdPanelProps {
@@ -61,20 +60,18 @@ export function RportfwdPanel({
           <label htmlFor="relayBindIp">
             绑定地址<span className="req">agent 侧</span>
           </label>
-          <input
+          <Input
             id="relayBindIp"
             className={errors.bindIp ? "is-invalid" : undefined}
             placeholder="0.0.0.0"
             value={values.bindIp}
             onChange={(event) => onChange("bindIp", event.target.value)}
           />
-          <p className={errors.bindIp ? "field-error is-visible" : "field-error"}>
-            {errors.bindIp ?? ""}
-          </p>
+          <p className={errors.bindIp ? "field-error is-visible" : "field-error"}>{errors.bindIp ?? ""}</p>
         </div>
         <div className="field">
           <label htmlFor="relayBindPort">绑定端口</label>
-          <input
+          <Input
             id="relayBindPort"
             className={errors.bindPort ? "is-invalid" : undefined}
             inputMode="numeric"
@@ -90,7 +87,7 @@ export function RportfwdPanel({
       <div className="field-row is-even">
         <div className="field">
           <label htmlFor="relayForwardIp">目标地址</label>
-          <input
+          <Input
             id="relayForwardIp"
             className={errors.forwardIp ? "is-invalid" : undefined}
             placeholder="10.10.10.61"
@@ -103,7 +100,7 @@ export function RportfwdPanel({
         </div>
         <div className="field">
           <label htmlFor="relayForwardPort">目标端口</label>
-          <input
+          <Input
             id="relayForwardPort"
             className={errors.forwardPort ? "is-invalid" : undefined}
             inputMode="numeric"
@@ -133,27 +130,28 @@ export function RportfwdPanel({
         onRefresh={onRefresh}
       >
         <div className="task-table-wrap relay-table-wrap">
-          <table className="task-table relay-table">
-            <thead>
-              <tr>
-                <th className="col-relay-main">Socket</th>
-                <th>转发描述</th>
-                <th className="col-relay-action">操作</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table className="task-table relay-table">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="col-relay-main">Socket</TableHead>
+                <TableHead>转发描述</TableHead>
+                <TableHead className="col-relay-action">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {rows.map((row) => {
                 const key = `${RPORT_BUSY_PREFIX}${row.socketId}`;
                 return (
-                  <tr key={key}>
-                    <td className="mono">{row.socketId.toString(16)}</td>
-                    <td className="mono" title={row.display}>
+                  <TableRow key={key}>
+                    <TableCell className="mono">{row.socketId.toString(16)}</TableCell>
+                    <TableCell className="mono" title={row.display}>
                       {row.display}
-                    </td>
-                    <td className="col-relay-action">
-                      <button
+                    </TableCell>
+                    <TableCell className="col-relay-action">
+                      <Button
+                        variant="danger-soft"
+                        className="relay-row-btn"
                         type="button"
-                        className="btn btn-danger-soft relay-row-btn"
                         disabled={busyKey !== null}
                         onClick={() => onRemove(row)}
                       >
@@ -165,13 +163,13 @@ export function RportfwdPanel({
                             移除
                           </>
                         )}
-                      </button>
-                    </td>
-                  </tr>
+                      </Button>
+                    </TableCell>
+                  </TableRow>
                 );
               })}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       </RelayListShell>
     </>

@@ -1,4 +1,4 @@
-// 监听器字段 → 界面文案。所有取值都来自 teamserver 返回的真实配置，
+// 监听器字段 → 界面文案。所有取值都来自本机 Core 返回的真实配置，
 // 不在这里编造默认监听器或演示数据。
 import type { ApiListenerRuntimeConfig, ApiListenerSummary } from "./listenerTypes";
 

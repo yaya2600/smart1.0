@@ -70,9 +70,7 @@ function locateTurn(runId: string): { conversationId: string; turnId: string } |
 export function dispatchRunEvent(runId: string, event: RunEvent): void {
   const place = locateTurn(runId);
   if (place === null) return;
-  const current = findConversation(place.conversationId)?.turns.find(
-    (turn) => turn.id === place.turnId,
-  );
+  const current = findConversation(place.conversationId)?.turns.find((turn) => turn.id === place.turnId);
   if (current === undefined || isTerminal(current.state.status)) return;
 
   const nextState = applyRunEvents(current.state, [event]);

@@ -219,10 +219,7 @@ export class InputTracker {
  * @param seq 首个批次序号；后续批次依次 +1
  * @param tracker 按键记账（调用后已清空）
  */
-export function releaseAllBatches(
-  seq: number,
-  tracker: InputTracker,
-): { seq: number; bytes: Uint8Array }[] {
+export function releaseAllBatches(seq: number, tracker: InputTracker): { seq: number; bytes: Uint8Array }[] {
   const events = tracker.releaseAllEvents();
   if (events.length === 0) return [];
   const batches: { seq: number; bytes: Uint8Array }[] = [];

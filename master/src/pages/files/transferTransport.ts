@@ -6,11 +6,7 @@
 
 import { agentDownload, agentUpload } from "../../lib/commands.ts";
 import { onAgentEvent } from "../../lib/events.ts";
-import type {
-  TransferEventSource,
-  TransferTransport,
-  TransferUnlisten,
-} from "../../lib/fileTransfer.ts";
+import type { TransferEventSource, TransferTransport, TransferUnlisten } from "../../lib/fileTransfer.ts";
 
 /** 下载结果里可能承载 base64 文本的字段名，按优先级尝试。 */
 const DOWNLOAD_CONTENT_KEYS = ["content", "data", "base64", "contentBase64"] as const;

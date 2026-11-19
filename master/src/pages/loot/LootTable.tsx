@@ -5,12 +5,13 @@
 //
 // 选区口径：行首复选框负责批量选择，行本身负责打开详情抽屉，两者互不干扰；
 // Ctrl / Shift 多选规则由 useBatchSelection 提供，这里只把事件原样上交。
-import { useEffect, useRef } from "react";
 import { IconDownload, IconInbox, IconTrash } from "../../components/icons";
 import { formatBytes } from "../../lib/payloadFormat";
 import { formatDateTime } from "../../lib/timeFormat";
 import { kindLabel, type LootItem } from "../../lib/lootApi";
 import { LOOT_COLUMNS, canPreview, kindClass } from "./lootView";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
+import { Checkbox } from "../../components/ui/checkbox";
 
 /** 组件入参：全部来自 Loot 页的 state 与回调。 */
 export interface LootTableProps {
@@ -48,51 +49,39 @@ export function LootTable({
 }: LootTableProps) {
   // 空态与表格互斥，沿用 .table-wrap.is-empty 的现有规则
   const isEmpty = rows.length === 0;
-  // 表头复选框的 ref：原生 indeterminate 只能通过 DOM 属性设置
-  const headCheckRef = useRef<HTMLInputElement | null>(null);
   // 全选态：本页非空且所有行都被选中
   const allChecked = rows.length > 0 && selectedIds.size === rows.length;
   // 半选态：选了其中一部分，表头复选框画成横杠
   const someChecked = selectedIds.size > 0 && selectedIds.size < rows.length;
 
-  // 每次选区或行集变化后同步 indeterminate；React 没有对应 JSX 属性
-  useEffect(() => {
-    if (headCheckRef.current) {
-      headCheckRef.current.indeterminate = someChecked;
-    }
-  }, [someChecked]);
-
   return (
     <div className={isEmpty ? "table-wrap loot-wrap is-empty" : "table-wrap loot-wrap"}>
-      <table className="session-table loot-table">
-        <thead>
-          <tr>
+      <Table className="session-table loot-table">
+        <TableHeader>
+          <TableRow>
             {LOOT_COLUMNS.map((column) => {
               // 首列是批量全选框，需要绑定 ref 才能画半选态
               if (column.className === "col-select") {
                 return (
-                  <th key={column.className} className={column.className}>
-                    <input
-                      ref={headCheckRef}
-                      type="checkbox"
-                      className="row-check"
+                  <TableHead key={column.className} className={column.className}>
+                    <Checkbox
                       aria-label="全选当前页"
-                      checked={allChecked}
+                      checked={allChecked ? true : someChecked ? "indeterminate" : false}
                       disabled={isEmpty}
-                      onChange={onToggleAll}
+                      onCheckedChange={() => onToggleAll()}
                     />
-                  </th>
+                  </TableHead>
                 );
               }
               return (
-                <th key={column.className} className={column.className}>
+                <TableHead key={column.className} className={column.className}>
                   {column.label}
-                </th>
+                </TableHead>
               );
             })}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {rows.map((item) => {
             // 预览标记同时决定「正文」列文案，避免两处判断口径不一致
             const previewable = canPreview(item);
@@ -102,46 +91,39 @@ export function LootTable({
             if (item.id === selectedId) classes.push("is-open");
             if (picked) classes.push("is-picked");
             return (
-              <tr key={item.id} className={classes.join(" ")} onClick={() => onOpen(item)}>
-                <td className="col-select">
+              <TableRow key={item.id} className={classes.join(" ")} onClick={() => onOpen(item)}>
+                <TableCell className="col-select">
                   {/* 复选框必须 stopPropagation，否则会顺带打开详情抽屉 */}
-                  <input
-                    type="checkbox"
-                    className="row-check"
+                  <Checkbox
                     aria-label={`选择抓取结果 ${item.id}`}
                     checked={picked}
+                    // Ctrl / Shift 只能在 click 上读：onCheckedChange 拿不到原始事件。
                     onClick={(event) => {
-                      // 复选框的 change 事件不带修饰键，Ctrl / Shift 只能在 click 上读
                       event.stopPropagation();
                       onToggle(String(item.id), event.ctrlKey || event.metaKey, event.shiftKey);
                     }}
-                    onChange={() => {
-                      // 选中状态由 onClick 统一处理；保留受控空回调避免 React 报缺失 onChange
-                    }}
                   />
-                </td>
-                <td className="mono col-id">{item.id}</td>
-                <td className="mono col-agent" title={item.agentId}>
+                </TableCell>
+                <TableCell className="mono col-id">{item.id}</TableCell>
+                <TableCell className="mono col-agent" title={item.agentId}>
                   {item.agentId}
-                </td>
-                <td className="col-kind">
-                  <span className={`loot-kind is-${kindClass(item.kind)}`}>
-                    {kindLabel(item.kind)}
-                  </span>
-                </td>
-                <td className="col-name" title={item.filePath || item.name}>
+                </TableCell>
+                <TableCell className="col-kind">
+                  <span className={`loot-kind is-${kindClass(item.kind)}`}>{kindLabel(item.kind)}</span>
+                </TableCell>
+                <TableCell className="col-name" title={item.filePath || item.name}>
                   {item.name}
-                </td>
-                <td className="mono col-size">{formatBytes(item.sizeBytes)}</td>
-                <td className="mono col-time">{formatDateTime(item.capturedAt)}</td>
-                <td className="col-data">
+                </TableCell>
+                <TableCell className="mono col-size">{formatBytes(item.sizeBytes)}</TableCell>
+                <TableCell className="mono col-time">{formatDateTime(item.capturedAt)}</TableCell>
+                <TableCell className="col-data">
                   {previewable ? (
                     <span className="loot-data-flag">可预览</span>
                   ) : (
                     <span className="loot-data-flag is-none">—</span>
                   )}
-                </td>
-                <td className="col-actions">
+                </TableCell>
+                <TableCell className="col-actions">
                   <div className="loot-actions">
                     <button
                       type="button"
@@ -166,12 +148,12 @@ export function LootTable({
                       <IconTrash className="i-12" />
                     </button>
                   </div>
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             );
           })}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
 
       {/* 空态：加载中与请求完成后的文案分开，避免首屏误报「暂无」 */}
       <div className="empty loot-empty">

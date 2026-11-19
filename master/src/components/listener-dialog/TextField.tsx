@@ -1,6 +1,7 @@
 // 监听器表单的通用文本字段：统一 label、必填标记、错误提示与无障碍属性。
 // 从原 ListenerDialog.tsx 抽出，供新建弹窗复用；后续若加编辑模式也直接复用。
 import type { ChangeEvent } from "react";
+import { Input } from "../ui/input";
 
 /** 文本字段入参。 */
 export interface TextFieldProps {
@@ -58,7 +59,7 @@ export function TextField({
         {label}
         {required ? <span className="req">必填</span> : null}
       </label>
-      <input
+      <Input
         id={id}
         className={className}
         value={value}

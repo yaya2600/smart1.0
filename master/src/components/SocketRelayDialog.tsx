@@ -7,9 +7,17 @@
 // 所有数据都走 Tauri command，界面里不出现 fetch / XHR / WebSocket。
 // 状态与命令调用在 useRelayController，表单与列表在 SocksRelayPanel /
 // RportfwdPanel，本文件只负责弹出层布局。
-import { useEffect } from "react";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
 import { defaultSocketRelayGateway, type SocketRelayGateway } from "../lib/socketsApi";
-import { IconClose, IconRadar } from "./icons";
+import { IconRadar } from "./icons";
 import { RportfwdPanel } from "./RportfwdPanel";
 import { SocksRelayPanel } from "./SocksRelayPanel";
 import { useRelayController } from "./useRelayController";
@@ -36,47 +44,30 @@ export function SocketRelayDialog({
   // 弹窗的全部状态与动作
   const relay = useRelayController(agentId, gateway);
 
-  // Esc 关闭弹窗；请求在后台继续，结果由控制器里的 cancelled 标记丢弃。
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
       }}
     >
-      <div
-        className="dialog relay-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="relayTitle"
-        aria-busy={relay.busy}
-      >
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon accent" aria-hidden="true">
+      <DialogContent className="max-w-[720px]" aria-busy={relay.busy}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-surface-2 text-primary"
+              aria-hidden="true"
+            >
               <IconRadar className="i-16" />
             </span>
             <div>
-              <h2 id="relayTitle">中继 / 端口转发</h2>
-              <p>
-                <span className="mono">{agentId}</span> · {host} · SOCKS5 由本机监听，反向转发在
-                agent 侧执行
-              </p>
+              <DialogTitle>中继 / 端口转发</DialogTitle>
+              <DialogDescription>
+                <span className="mono">{agentId}</span> · {host} · SOCKS5 由本机监听，反向转发在 agent 侧执行
+              </DialogDescription>
             </div>
           </div>
-          <button type="button" className="icon-btn" aria-label="关闭中继弹窗" onClick={onClose}>
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
         <form
           onSubmit={(event) => {
@@ -85,7 +76,7 @@ export function SocketRelayDialog({
           }}
         >
           <div className="listener-form">
-            <div className="segmented relay-tabs" role="tablist" aria-label="中继类型">
+            <div className="segmented relay-tabs">
               <button
                 type="button"
                 role="tab"
@@ -148,16 +139,16 @@ export function SocketRelayDialog({
             ) : null}
           </div>
 
-          <div className="dialog-foot">
-            <button type="button" className="btn btn-soft" onClick={onClose}>
+          <DialogFooter>
+            <Button variant="soft" type="button" onClick={onClose}>
               关闭
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={relay.busy || relay.loading}>
+            </Button>
+            <Button variant="primary" type="submit" disabled={relay.busy || relay.loading}>
               {relay.busy ? "提交中…" : relay.tab === "socks" ? "启动监听" : "下发转发"}
-            </button>
-          </div>
+            </Button>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -29,12 +29,14 @@ interface KillCall {
 }
 
 /** 假 gateway：记录每次 kill，可注入延迟与失败规则。 */
-function fakeGateway(options: {
-  /** 单次命令耗时（毫秒），用于观察并发峰值 */
-  delayMs?: number;
-  /** 返回 true 表示该 id 调用失败 */
-  shouldFail?: (agentId: string) => boolean;
-} = {}): {
+function fakeGateway(
+  options: {
+    /** 单次命令耗时（毫秒），用于观察并发峰值 */
+    delayMs?: number;
+    /** 返回 true 表示该 id 调用失败 */
+    shouldFail?: (agentId: string) => boolean;
+  } = {},
+): {
   gateway: AgentGateway;
   calls: KillCall[];
   peakConcurrency: () => number;
@@ -92,8 +94,14 @@ test("重复 id 只请求一次，结果顺序与去重后的传入顺序一致"
     { agentId: "a", mode: "deregister" },
     { agentId: "b", mode: "deregister" },
   ]);
-  assert.deepEqual(results.map((item) => item.agentId), ["a", "b"]);
-  assert.equal(results.every((item) => item.ok), true);
+  assert.deepEqual(
+    results.map((item) => item.agentId),
+    ["a", "b"],
+  );
+  assert.equal(
+    results.every((item) => item.ok),
+    true,
+  );
 });
 
 test("并发峰值不超过配置上限", async () => {

@@ -4,8 +4,17 @@
 // .dialog-foot；卡片四角使用统一 .dialog 的 16px 圆角，窄屏下不溢出。
 // 两种模式差异必须在界面写清楚，避免操作员误以为「优雅结束」会立刻断开。
 import { useEffect, useState } from "react";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
 import type { SessionRecord } from "../lib/sessionTypes";
-import { IconClose, IconWarning } from "./icons";
+import { IconWarning } from "./icons";
 
 /** 结束会话确认弹窗入参。 */
 export interface KillSessionDialogProps {
@@ -33,15 +42,6 @@ export function KillSessionDialog({ row, killing, onClose, onConfirm }: KillSess
     if (!killing) setPendingForce(null);
   }, [killing]);
 
-  // Esc 关闭；请求进行中不允许关闭，避免结果丢失
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !killing) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [killing, onClose]);
-
   // 点击确认：先记录模式，再交给父级发起真实请求
   const confirm = (force: boolean) => {
     setPendingForce(force);
@@ -49,41 +49,27 @@ export function KillSessionDialog({ row, killing, onClose, onConfirm }: KillSess
   };
 
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !killing) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !killing) onClose();
       }}
     >
-      <div
-        className="dialog dialog-sm"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="killSessionTitle"
-        aria-describedby="killSessionWarning"
-        aria-busy={killing}
-      >
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon danger" aria-hidden="true">
+      <DialogContent className="max-w-[408px]" aria-busy={killing} showCloseButton={!killing}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-danger-soft text-danger"
+              aria-hidden="true"
+            >
               <IconWarning className="i-16" />
             </span>
             <div>
-              <h2 id="killSessionTitle">结束会话？</h2>
-              <p>将终止 Agent 或从 teamserver 移除该会话，操作不可撤销。</p>
+              <DialogTitle>结束会话？</DialogTitle>
+              <DialogDescription>将终止 Agent 或从本机 Core 移除该会话，操作不可撤销。</DialogDescription>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="关闭结束会话确认"
-            onClick={onClose}
-            disabled={killing}
-          >
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
         <div className="kill-target">
           <span className="mono">{row.id}</span>
@@ -100,7 +86,7 @@ export function KillSessionDialog({ row, killing, onClose, onConfirm }: KillSess
           </div>
           <div className="kill-mode">
             <strong>强制结束</strong>
-            <span>立即从 teamserver 注册表移除会话，不再等待 Agent 确认。</span>
+            <span>立即从本机 Core 的会话表移除，不再等待 Agent 确认。</span>
           </div>
         </div>
 
@@ -108,34 +94,18 @@ export function KillSessionDialog({ row, killing, onClose, onConfirm }: KillSess
           结束后，正在执行的任务与尚未取回的输出将无法继续访问；需要重新回连才能恢复会话。
         </p>
 
-        <div className="dialog-foot">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={onClose}
-            disabled={killing}
-            autoFocus
-          >
+        <DialogFooter>
+          <Button variant="ghost" type="button" onClick={onClose} disabled={killing} autoFocus>
             取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger-soft"
-            onClick={() => confirm(false)}
-            disabled={killing}
-          >
+          </Button>
+          <Button variant="danger-soft" type="button" onClick={() => confirm(false)} disabled={killing}>
             {killing && pendingForce === false ? "结束中…" : "优雅结束"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={() => confirm(true)}
-            disabled={killing}
-          >
+          </Button>
+          <Button variant="danger" type="button" onClick={() => confirm(true)} disabled={killing}>
             {killing && pendingForce === true ? "结束中…" : "强制结束"}
-          </button>
-        </div>
-      </div>
-    </div>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

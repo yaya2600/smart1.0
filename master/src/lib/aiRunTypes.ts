@@ -52,7 +52,7 @@ export interface PendingView {
   tool: string;
   /** 中文摘要，直接展示给操作员。 */
   summary: string;
-  /** 风险等级：teamserver 当前返回 `critical`。 */
+  /** 风险等级：本机 Core 当前返回 `critical`。 */
   risk: string;
   /** 一次性确认令牌。 */
   token: string;

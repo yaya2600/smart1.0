@@ -112,9 +112,7 @@ export function deleteAiConversation(conversationId: string): boolean {
     setConversations([replacement]);
     setActiveId(replacement.id);
   } else if (getActiveId() === conversationId) {
-    const next = [...getConversations()].sort(
-      (left, right) => right.createdAtMs - left.createdAtMs,
-    )[0];
+    const next = [...getConversations()].sort((left, right) => right.createdAtMs - left.createdAtMs)[0];
     setActiveId(next?.id ?? getConversations()[0].id);
   }
   commit();

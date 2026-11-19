@@ -3,6 +3,7 @@
 //! 横幅只负责提示与跳转，不改变 run 状态；停止与重开确认都调用仓库动作。
 
 import { IconWarning } from "../../../components/icons";
+import { Button } from "../../../components/ui/button";
 import type { AiConversationSummary } from "../../../lib/aiChatStore";
 import { dismissAiPending, stopActiveAiRun, switchAiConversation } from "../../../lib/aiChatStore";
 
@@ -59,13 +60,9 @@ export function ChatBanners(props: ChatBannersProps) {
         <div className="ai-chat-banner is-warn" role="alert">
           <IconWarning className="i-14" />
           <span>{otherPending.length} 个其他会话正在等待确认。</span>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => switchAiConversation(otherPending[0].id)}
-          >
+          <Button variant="soft" type="button" onClick={() => switchAiConversation(otherPending[0].id)}>
             切换过去
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -77,12 +74,12 @@ export function ChatBanners(props: ChatBannersProps) {
         <div className="ai-chat-banner is-error" role="alert">
           <IconWarning className="i-14" />
           <span>
-            运行时的 profile 里没有可用的 AI 供应商（Providers 或旧版单供应商）。
-            配好 ApiKeyEnv 后点「刷新状态」。
+            运行时的 profile 里没有可用的 AI 供应商（Providers 或旧版单供应商）。 配好 ApiKeyEnv
+            后点「刷新状态」。
           </span>
-          <button type="button" className="btn btn-soft" onClick={onRefresh} disabled={statusLoading}>
+          <Button variant="soft" type="button" onClick={onRefresh} disabled={statusLoading}>
             {statusLoading ? "重试中…" : "重试"}
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -102,9 +99,9 @@ export function ChatBanners(props: ChatBannersProps) {
         <div className="ai-chat-banner is-warn" role="alert">
           <IconWarning className="i-14" />
           <span>读取 AI 状态失败：{statusError}</span>
-          <button type="button" className="btn btn-soft" onClick={onRefresh} disabled={statusLoading}>
+          <Button variant="soft" type="button" onClick={onRefresh} disabled={statusLoading}>
             {statusLoading ? "重试中…" : "重试"}
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -118,17 +115,12 @@ export function ChatBanners(props: ChatBannersProps) {
         <div className="ai-chat-pending" role="alert">
           <IconWarning className="i-14" />
           <span>有一个危险动作仍在等待确认。</span>
-          <button type="button" className="btn btn-soft" onClick={() => dismissAiPending(null)}>
+          <Button variant="soft" type="button" onClick={() => dismissAiPending(null)}>
             重新打开确认
-          </button>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void stopActiveAiRun()}
-            disabled={stopping}
-          >
+          </Button>
+          <Button variant="soft" type="button" onClick={() => void stopActiveAiRun()} disabled={stopping}>
             {stopping ? "取消中…" : "取消本次"}
-          </button>
+          </Button>
         </div>
       ) : null}
     </>

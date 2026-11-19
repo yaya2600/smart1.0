@@ -91,9 +91,7 @@ const defaultGateway: PayloadGateway = {
  * @param gateway 命令入口，测试可注入假实现
  * @returns 载荷摘要数组；空数组表示本机还没有成功构建
  */
-export async function listPayloads(
-  gateway: PayloadGateway = defaultGateway,
-): Promise<ApiPayloadSummary[]> {
+export async function listPayloads(gateway: PayloadGateway = defaultGateway): Promise<ApiPayloadSummary[]> {
   const data = await withTimeout(gateway.list(), QUERY_TIMEOUT_MS);
   if (!Array.isArray(data)) {
     throw new Error("载荷接口返回格式异常：期望数组");
@@ -138,10 +136,7 @@ export async function submitPayloadBuild(
     body.amsiEtw = body.amsi_etw;
     delete body.amsi_etw;
   }
-  const response = (await withTimeout(
-    gateway.build(body),
-    ACTION_TIMEOUT_MS,
-  )) as { job_id?: unknown } | null;
+  const response = (await withTimeout(gateway.build(body), ACTION_TIMEOUT_MS)) as { job_id?: unknown } | null;
   if (!response || typeof response.job_id !== "string" || response.job_id.length === 0) {
     throw new Error("构建接口未返回 job_id");
   }
@@ -159,10 +154,7 @@ export async function getPayloadJob(
   jobId: string,
   gateway: PayloadGateway = defaultGateway,
 ): Promise<ApiPayloadJobStatus> {
-  return (await withTimeout(
-    gateway.job(jobId),
-    QUERY_TIMEOUT_MS,
-  )) as ApiPayloadJobStatus;
+  return (await withTimeout(gateway.job(jobId), QUERY_TIMEOUT_MS)) as ApiPayloadJobStatus;
 }
 
 /**
@@ -174,10 +166,7 @@ export async function getPayloadJob(
 export async function getPayloadCapabilities(
   gateway: PayloadGateway = defaultGateway,
 ): Promise<ApiPayloadCapabilities> {
-  const data = (await withTimeout(
-    gateway.capabilities(),
-    QUERY_TIMEOUT_MS,
-  )) as ApiPayloadCapabilities | null;
+  const data = (await withTimeout(gateway.capabilities(), QUERY_TIMEOUT_MS)) as ApiPayloadCapabilities | null;
   if (typeof data?.phantom_buildable !== "boolean") {
     throw new Error("构建能力接口返回格式异常：缺少 phantom_buildable");
   }
@@ -226,10 +215,10 @@ export async function getPhantomBuildScript(
   listener: string,
   gateway: PayloadGateway = defaultGateway,
 ): Promise<string> {
-  const response = (await withTimeout(
-    gateway.buildScript(listener),
-    QUERY_TIMEOUT_MS,
-  )) as { script?: unknown; filename?: unknown } | null;
+  const response = (await withTimeout(gateway.buildScript(listener), QUERY_TIMEOUT_MS)) as {
+    script?: unknown;
+    filename?: unknown;
+  } | null;
   if (!response || typeof response.script !== "string" || response.script.length === 0) {
     throw new Error("构建脚本接口未返回内容");
   }
@@ -261,10 +250,7 @@ export async function saveBuildScript(
  * @param id 载荷 ID
  * @param gateway 命令入口，测试可注入假实现
  */
-export async function deletePayload(
-  id: string,
-  gateway: PayloadGateway = defaultGateway,
-): Promise<void> {
+export async function deletePayload(id: string, gateway: PayloadGateway = defaultGateway): Promise<void> {
   await withTimeout(gateway.remove(id), ACTION_TIMEOUT_MS);
 }
 
@@ -281,10 +267,7 @@ export async function downloadPayload(
   payload: { id: string; name: string },
   gateway: PayloadGateway = defaultGateway,
 ): Promise<string> {
-  return withTimeout(
-    gateway.download(payload.id, payload.name),
-    DOWNLOAD_TIMEOUT_MS,
-  );
+  return withTimeout(gateway.download(payload.id, payload.name), DOWNLOAD_TIMEOUT_MS);
 }
 
 /** 错误码 → 中文说明；没有匹配时使用服务端原文。 */

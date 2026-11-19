@@ -5,8 +5,18 @@
 // - 前端只做 PEM 段结构校验，真正的解析、有效期与公私钥匹配由 Rust 传输层
 //   （smartlink-edge 的 listener_reload_tls）负责；
 // - 热加载只影响后续握手，已建立的 agent 连接不会中断，这一点必须在界面上讲清楚。
-import { useEffect, useState, type FormEvent } from "react";
-import { IconClose, IconLockSmall } from "./icons";
+import { useState, type FormEvent } from "react";
+import { Textarea } from "./ui/textarea";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
+import { IconLockSmall } from "./icons";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 import { validateTlsCert } from "../lib/tlsCert";
 
@@ -31,15 +41,6 @@ export function TlsCertDialog({ listener, submitting, onClose, onSubmit }: TlsCe
   // 首个校验错误；null 表示暂无错误
   const [error, setError] = useState<string | null>(null);
 
-  // Esc 关闭；提交中不允许关闭，避免结果丢失
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, submitting]);
-
   /** 提交前做一次本地结构校验，减少无意义的往返调用。 */
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -54,39 +55,27 @@ export function TlsCertDialog({ listener, submitting, onClose, onSubmit }: TlsCe
   };
 
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !submitting) onClose();
       }}
     >
-      <div
-        className="dialog tls-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="tlsCertTitle"
-      >
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon accent" aria-hidden="true">
+      <DialogContent className="max-w-[560px]" showCloseButton={!submitting}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-surface-2 text-primary"
+              aria-hidden="true"
+            >
               <IconLockSmall className="i-16" />
             </span>
             <div>
-              <h2 id="tlsCertTitle">热加载 TLS 证书</h2>
-              <p>证书只会替换后续握手的凭据，已建立的 agent 连接保持不动。</p>
+              <DialogTitle>热加载 TLS 证书</DialogTitle>
+              <DialogDescription>证书只会替换后续握手的凭据，已建立的 agent 连接保持不动。</DialogDescription>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="关闭证书弹窗"
-            onClick={onClose}
-            disabled={submitting}
-          >
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
         <form className="listener-form tls-form" onSubmit={handleSubmit} noValidate>
           <div className="kill-target">
@@ -98,7 +87,7 @@ export function TlsCertDialog({ listener, submitting, onClose, onSubmit }: TlsCe
 
           <div className="field">
             <label htmlFor="tlsCertPem">服务器证书 PEM</label>
-            <textarea
+            <Textarea
               id="tlsCertPem"
               className="mono"
               rows={7}
@@ -115,7 +104,7 @@ export function TlsCertDialog({ listener, submitting, onClose, onSubmit }: TlsCe
 
           <div className="field">
             <label htmlFor="tlsKeyPem">私钥 PEM</label>
-            <textarea
+            <Textarea
               id="tlsKeyPem"
               className="mono"
               rows={7}
@@ -136,20 +125,20 @@ export function TlsCertDialog({ listener, submitting, onClose, onSubmit }: TlsCe
           ) : null}
 
           <p className="form-note">
-            证书和私钥只保存在本次请求的内存里，提交成功后即从界面丢弃；应用进程
-            不会把它们写进 profile。请确保私钥与证书匹配，否则服务端会返回证书错误。
+            证书和私钥只保存在本次请求的内存里，提交成功后即从界面丢弃；应用进程 不会把它们写进
+            profile。请确保私钥与证书匹配，否则服务端会返回证书错误。
           </p>
 
-          <div className="dialog-foot">
-            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={submitting}>
+          <DialogFooter>
+            <Button variant="ghost" type="button" onClick={onClose} disabled={submitting}>
               取消
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
+            </Button>
+            <Button variant="primary" type="submit" disabled={submitting}>
               {submitting ? "应用中…" : "应用证书"}
-            </button>
-          </div>
+            </Button>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

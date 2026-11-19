@@ -17,7 +17,6 @@ const ARGS_INDENT_SPACES = 2;
 /** 摘要缺失时的兜底文案；语气必须提醒操作员谨慎，而不是中性的「无」。 */
 const MISSING_SUMMARY_TEXT = "服务端未提供摘要，请谨慎确认。";
 
-
 /** 把参数格式化成可读 JSON；循环引用等无法序列化的情况退回字符串。 */
 function formatArgs(args: unknown): string {
   try {

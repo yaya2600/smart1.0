@@ -94,12 +94,7 @@ function extractAgents(raw: unknown): RawAgentRecord[] {
 }
 
 /** 拼装展示用系统版本串；Phantom 直接标 Linux。 */
-function composeOsLabel(
-  agent: AgentKind,
-  version: string,
-  arch: string,
-  build: number | null,
-): string {
+function composeOsLabel(agent: AgentKind, version: string, arch: string, build: number | null): string {
   if (agent === "Phantom") return "Linux";
   const base = version.trim() || "Unknown";
   // Windows 的 build 号是补丁级别，追加在版本号后更利于判断

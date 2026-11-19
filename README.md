@@ -83,8 +83,8 @@ smart1.0/
 └── scripts/                 # 工具链安装与测试机准备
 ```
 
-> 迁移期说明：`client/`（egui）与 `client-cli/` 已删除；`teamserver/` 已移出 Cargo workspace
-> （不在 `members` 内，不再参与构建与测试），仅作为 v1 归档参考保留，不再新增功能。
+> 迁移期说明：`client/`（egui）与 `client-cli/` 已删除；`teamserver/` 已于 2026-11-19 整目录删除
+> （历史可从 git 记录取回，不再作为归档副本留在工作区，避免与 `core/migrations` 混淆）。
 > 迁移顺序与归属见 PLAN §P1–P8。
 
 ---

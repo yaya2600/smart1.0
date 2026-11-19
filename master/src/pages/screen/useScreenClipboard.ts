@@ -19,10 +19,7 @@ export const CLIPBOARD_POLL_INTERVAL_MS = 1000;
 export const CLIPBOARD_TIMEOUT_MS = 15_000;
 
 /** 页面 toast 的窄接口：四色语气与全局 ToastTone 对齐。 */
-export type ClipboardToast = (
-  message: string,
-  tone: "success" | "info" | "warn" | "error",
-) => void;
+export type ClipboardToast = (message: string, tone: "success" | "info" | "warn" | "error") => void;
 
 /** 归一化后的回执结果。 */
 export interface ClipboardResult {

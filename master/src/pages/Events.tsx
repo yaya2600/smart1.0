@@ -7,15 +7,12 @@
 // - 暂停时仍订阅，但只写 ref 缓冲，不 setRows；恢复时一次性补入，避免暂停期间反复重渲染；
 // - 用户上滚离开底部就停止跟随，点「跳到最新」恢复。
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 import { IconSearch, IconWarning } from "../components/icons";
 import { useToast } from "../components/ui/toast";
 import { onAgentEvent, type Unlisten } from "../lib/events";
-import {
-  MAX_EVENT_ROWS,
-  describeEvent,
-  trimEvents,
-  type EventRow,
-} from "../lib/eventFeed";
+import { MAX_EVENT_ROWS, describeEvent, trimEvents, type EventRow } from "../lib/eventFeed";
 import { EventTable } from "./events/EventTable";
 import {
   FAMILY_LABELS,
@@ -208,7 +205,7 @@ export function Events() {
         <div className="panel-actions">
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="搜索摘要 / 类型"
               aria-label="搜索事件摘要或类型"
@@ -217,12 +214,12 @@ export function Events() {
               onChange={(event) => setQuery(event.target.value)}
             />
           </div>
-          <button type="button" className="btn btn-soft" onClick={togglePaused}>
+          <Button variant="soft" type="button" onClick={togglePaused}>
             {paused ? "继续刷新" : "暂停显示"}
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={handleClear}>
+          </Button>
+          <Button variant="ghost" type="button" onClick={handleClear}>
             清空
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -248,17 +245,14 @@ export function Events() {
       {/* 面板脚：显示行数 / 过滤后行数 / 缓冲占用 / 暂停状态 */}
       <footer className="panel-foot">
         <span>
-          显示 {viewRows.length} 行 · 过滤后 {filtered.length} 行 · 缓冲{" "}
-          {rows.length}/{MAX_EVENT_ROWS} 条
+          显示 {viewRows.length} 行 · 过滤后 {filtered.length} 行 · 缓冲 {rows.length}/{MAX_EVENT_ROWS} 条
         </span>
         <div className="foot-meta">
           <span className="events-foot-family">
             当前页签 {family === "all" ? "全部" : FAMILY_LABELS[family]}
           </span>
           <span className="foot-sep" aria-hidden="true" />
-          <span>
-            {paused ? `已暂停 · 待补 ${bufferedCount} 条` : "实时订阅 agent:event"}
-          </span>
+          <span>{paused ? `已暂停 · 待补 ${bufferedCount} 条` : "实时订阅 agent:event"}</span>
         </div>
       </footer>
     </section>

@@ -9,7 +9,7 @@
 
 /** 事件族：与事件页页签一一对应。 */
 export type EventFamily =
-  /** 会话域：上线 / 下线 / 任务 / 回执 / 状态更新 / 重新注册 */ 
+  /** 会话域：上线 / 下线 / 任务 / 回执 / 状态更新 / 重新注册 */
   | "session"
   /** 监听器域：新增 / 编辑 / 移除 / 标记 / 错误 */
   | "listener"
@@ -162,9 +162,7 @@ function toDetail(value: unknown): string {
   } catch {
     text = "[无法序列化的载荷]";
   }
-  return text.length > MAX_DETAIL_CHARS
-    ? `${text.slice(0, MAX_DETAIL_CHARS)}…（已截断）`
-    : text;
+  return text.length > MAX_DETAIL_CHARS ? `${text.slice(0, MAX_DETAIL_CHARS)}…（已截断）` : text;
 }
 
 /** 会话域摘要：按子事件码挑选最有用的一两个字段。 */

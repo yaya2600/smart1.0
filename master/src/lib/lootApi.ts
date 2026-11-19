@@ -49,7 +49,18 @@ const IMAGE_KINDS: readonly string[] = ["screenshot"];
 
 /** 文本类扩展名：无 kind 提示时按名字判断。 */
 const TEXT_EXTENSIONS: readonly string[] = [
-  "txt", "log", "json", "csv", "xml", "yaml", "yml", "ini", "conf", "sh", "ps1", "py",
+  "txt",
+  "log",
+  "json",
+  "csv",
+  "xml",
+  "yaml",
+  "yml",
+  "ini",
+  "conf",
+  "sh",
+  "ps1",
+  "py",
 ];
 
 /** 图片类扩展名：用于决定是否走 `URL.createObjectURL` 预览。 */
@@ -218,9 +229,7 @@ function parseLootItem(raw: unknown): LootItem | null {
 export function parseLootPage(raw: unknown): LootPage {
   const record = asRecord(raw) ?? {};
   const rawItems = Array.isArray(record.items) ? record.items : [];
-  const items = rawItems
-    .map(parseLootItem)
-    .filter((item): item is LootItem => item !== null);
+  const items = rawItems.map(parseLootItem).filter((item): item is LootItem => item !== null);
   const limit = asInteger(record.limit);
   const offset = asInteger(record.offset);
   const total = asInteger(record.total);

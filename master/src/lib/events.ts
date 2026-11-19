@@ -17,10 +17,7 @@ export const AGENT_EVENT = "agent:event";
 export const AI_TOKEN_EVENT = "ai:token";
 
 /** Tauri listen 的签名别名：事件名 + 回调。 */
-type TauriListen = <T>(
-  event: string,
-  handler: (event: { payload: T }) => void,
-) => Promise<Unlisten>;
+type TauriListen = <T>(event: string, handler: (event: { payload: T }) => void) => Promise<Unlisten>;
 
 /** 惰性缓存的 listen 实现，避免 node 单测 / 浏览器预览环境顶层崩掉。 */
 let cachedListen: TauriListen | undefined;
@@ -47,9 +44,7 @@ async function resolveListen(): Promise<TauriListen> {
  * @param handler 收到事件时回调，payload 由 Rust 侧的 `DomainEvent` 序列化而来
  * @returns 取消订阅函数
  */
-export async function onAgentEvent<T = unknown>(
-  handler: (payload: T) => void,
-): Promise<Unlisten> {
+export async function onAgentEvent<T = unknown>(handler: (payload: T) => void): Promise<Unlisten> {
   const listen = await resolveListen();
   return listen<T>(AGENT_EVENT, (event) => handler(event.payload));
 }
@@ -60,9 +55,7 @@ export async function onAgentEvent<T = unknown>(
  * @param handler 收到一个 token 片段时回调
  * @returns 取消订阅函数
  */
-export async function onAiToken<T = unknown>(
-  handler: (payload: T) => void,
-): Promise<Unlisten> {
+export async function onAiToken<T = unknown>(handler: (payload: T) => void): Promise<Unlisten> {
   const listen = await resolveListen();
   return listen<T>(AI_TOKEN_EVENT, (event) => handler(event.payload));
 }

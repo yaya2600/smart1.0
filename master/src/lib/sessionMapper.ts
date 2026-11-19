@@ -56,7 +56,7 @@ export interface ApiSubsystemError {
   message: string;
 }
 
-/** teamserver `GET /api/v1/health` 的响应。 */
+/** 本机 Core 健康快照的响应结构。 */
 export interface ApiHealth {
   status: string;
   uptime_secs: number;
@@ -65,12 +65,12 @@ export interface ApiHealth {
   listeners: { running: number; stopped: number };
   database: string;
   /**
-   * 屏幕流 UDP 通告端口；旧版 teamserver 不返回该字段。
-   * 取值与 teamserver/src/screen_udp.rs 的 DEFAULT_SCREEN_UDP_PORT 对应。
+   * 屏幕流 UDP 通告端口；旧版服务端不返回该字段。
+   * 取值与 core/src/screen_udp.rs 的 DEFAULT_SCREEN_UDP_PORT 对应。
    */
   screen_udp_port?: number;
   /**
-   * 屏幕流 UDP 通告主机（IP 或域名）；旧版 teamserver 不返回该字段，
+   * 屏幕流 UDP 通告主机（IP 或域名）；旧版服务端不返回该字段，
    * 空串表示只通告端口、由 agent 回落到回调地址。
    */
   screen_udp_host?: string;
@@ -83,7 +83,7 @@ const ID_RADIX = 16;
 /** 短 ID 位数：agent ID 为 32 位无符号整数，8 位十六进制可完整表示。 */
 const SHORT_ID_LENGTH = 8;
 
-/** 把 32 位 agent 编号转成 8 位小写十六进制短 ID，与 teamserver 的编号宽度一致。 */
+/** 把 32 位 agent 编号转成 8 位小写十六进制短 ID，与本机 Core 的编号宽度一致。 */
 export function toShortId(agentId: number): string {
   return (agentId >>> 0).toString(ID_RADIX).padStart(SHORT_ID_LENGTH, "0");
 }
@@ -91,7 +91,7 @@ export function toShortId(agentId: number): string {
 /**
  * 把服务端家族字段转成界面类型。
  *
- * 优先使用 teamserver 的精确判定；字段缺失或值不认识时（旧版服务端、
+ * 优先使用本机 Core 的精确判定；字段缺失或值不认识时（旧版服务端、
  * 手工构造的测试数据）再按进程名回退，保证历史数据仍能上色。
  */
 export function toAgentKind(agentType: string | undefined, processName = ""): AgentKind {
@@ -115,16 +115,13 @@ export function toAgentKind(agentType: string | undefined, processName = ""): Ag
 /**
  * 生成界面展示用的系统版本串。
  *
- * 旧版 teamserver 对 Phantom 固定上报 `Unknown`（Windows 版本映射表不认识
+ * 旧版服务端对 Phantom 固定上报 `Unknown`（Windows 版本映射表不认识
  * Linux 内核号），这里按 Agent 家族/POSIX 路径兜底成 `Linux`。Linux 的
  * OSBuild 是内核 patch 号，已经包含在版本串里，不能再按 Windows build 追加。
  */
 export function toOsLabel(agent: ApiAgentInfo, kind: AgentKind): string {
   const version = agent.OSVersion?.trim() ?? "";
-  const isLinux =
-    kind === "Phantom" ||
-    agent.ProcessPath?.startsWith("/") ||
-    /^Linux|Ubuntu/i.test(version);
+  const isLinux = kind === "Phantom" || agent.ProcessPath?.startsWith("/") || /^Linux|Ubuntu/i.test(version);
   if ((version === "" || /^Unknown$/i.test(version)) && isLinux) return "Linux";
   const label = version || "Unknown";
   return !isLinux && agent.OSBuild > 0 ? `${label} ${agent.OSBuild}` : label;
@@ -162,7 +159,7 @@ export function toPermissionLabel(elevated: boolean): string {
 /**
  * agent 记录 → 会话记录。
  *
- * 说明：teamserver 没有「域名」独立字段时的回退、以及 OS 版本串的拼装，
+ * 说明：本机 Core 没有「域名」独立字段时的回退、以及 OS 版本串的拼装，
  * 都保持与首页原型相同的展示形态，保证 UI 观感不回退。
  */
 export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): SessionRecord {
@@ -198,7 +195,7 @@ export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): 
   };
 }
 
-/** 批量转换，保持 teamserver 返回的原始顺序。 */
+/** 批量转换，保持本机 Core 返回的原始顺序。 */
 export function toSessionRecords(agents: ApiAgentInfo[], now: number = Date.now()): SessionRecord[] {
   return agents.map((agent) => toSessionRecord(agent, now));
 }
@@ -215,10 +212,7 @@ export function toSessionRecords(agents: ApiAgentInfo[], now: number = Date.now(
  * @param now 统一的心跳基准时刻，默认 `Date.now`
  * @returns 按原顺序排列的会话记录
  */
-export function toSessionRecordsFromTriples(
-  items: unknown[],
-  now: number = Date.now(),
-): SessionRecord[] {
+export function toSessionRecordsFromTriples(items: unknown[], now: number = Date.now()): SessionRecord[] {
   const records: ApiAgentInfo[] = [];
   for (const item of items) {
     if (!Array.isArray(item) || item.length < 2) continue;

@@ -24,10 +24,7 @@ export {
   parseTransferHistory,
   saveTransferHistory,
 } from "../pages/files/transferHistory.ts";
-export type {
-  TransferHistoryStorage,
-  TransferRecord,
-} from "../pages/files/transferHistory.ts";
+export type { TransferHistoryStorage, TransferRecord } from "../pages/files/transferHistory.ts";
 export type { TransferDirection, TransferStatus } from "../pages/files/types.ts";
 
 /** 传输等待上限，单位毫秒。文件可能较大，给 2 分钟；超时明确报错。 */
@@ -115,12 +112,7 @@ export function extractEventEntries(payload: unknown): TransferEntryLike[] {
 
   const record = payload as Record<string, unknown>;
   // 形状 1：本身就是一条回执。
-  if (
-    "response_type" in record ||
-    "responseType" in record ||
-    "task_id" in record ||
-    "taskId" in record
-  ) {
+  if ("response_type" in record || "responseType" in record || "task_id" in record || "taskId" in record) {
     const entry = normalizeTransferEntry(record);
     if (entry !== null) return [entry];
   }
@@ -199,11 +191,7 @@ export interface TransferEventSource {
 /** 传输层注入点：生产环境包 `agentUpload` / `agentDownload`。 */
 export interface TransferTransport {
   /** 上传一个文件；返回底层命令的原始结果。 */
-  upload(params: {
-    agentId: string;
-    remotePath: string;
-    contentBase64: string;
-  }): Promise<unknown>;
+  upload(params: { agentId: string; remotePath: string; contentBase64: string }): Promise<unknown>;
   /** 下载一个文件；返回底层命令的原始结果。 */
   download(params: { agentId: string; remotePath: string }): Promise<unknown>;
 }

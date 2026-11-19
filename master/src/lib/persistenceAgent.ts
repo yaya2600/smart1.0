@@ -44,9 +44,7 @@ export type PhantomPersistMethod = typeof PHANTOM_PERSIST_METHOD_CRON;
  * 3000 只有 Phantom 实现；Demon / Archon / Specter 收到后会返回不支持。
  * 离线会话收不到任务，因此也必须排除。
  */
-export function canManageBootPersistence(
-  row: Pick<SessionRecord, "agent" | "status">,
-): boolean {
+export function canManageBootPersistence(row: Pick<SessionRecord, "agent" | "status">): boolean {
   return row.agent === "Phantom" && row.status === "active";
 }
 
@@ -81,11 +79,12 @@ export function buildPersistPayload(
   op: number = PHANTOM_PERSIST_OP_INSTALL,
   command: string = PHANTOM_BOOT_COMMAND,
 ): string {
-  const commandBytes = op === PHANTOM_PERSIST_OP_INSTALL
-    ? new TextEncoder().encode(command)
-    : new Uint8Array(0);
+  const commandBytes =
+    op === PHANTOM_PERSIST_OP_INSTALL ? new TextEncoder().encode(command) : new Uint8Array(0);
   const bytes = new Uint8Array(
-    U32_BYTES + U32_BYTES + (op === PHANTOM_PERSIST_OP_INSTALL ? LENGTH_PREFIX_BYTES + commandBytes.length : 0),
+    U32_BYTES +
+      U32_BYTES +
+      (op === PHANTOM_PERSIST_OP_INSTALL ? LENGTH_PREFIX_BYTES + commandBytes.length : 0),
   );
   const view = new DataView(bytes.buffer);
   view.setUint32(0, method, true);

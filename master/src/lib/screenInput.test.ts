@@ -70,10 +70,7 @@ test("多条事件共享一个批次头，事件顺序原样保留", () => {
     { kind: "key", vk: 0x41, down: false },
   ];
   const bytes = encodeInputBatch(0xffffffff, events);
-  assert.equal(
-    hex(bytes),
-    "ff ff ff ff 03 01 00 00 00 00 04 00 41 01 04 00 41 00",
-  );
+  assert.equal(hex(bytes), "ff ff ff ff 03 01 00 00 00 00 04 00 41 01 04 00 41 00");
 });
 
 test("空批次、超 32 条、非法序号一律抛 RangeError", () => {
@@ -86,10 +83,7 @@ test("空批次、超 32 条、非法序号一律抛 RangeError", () => {
   // 序号是 u32：-1、小数、2^32 都不合法
   assert.throws(() => encodeInputBatch(-1, [{ kind: "wheel", delta: 120 }]), RangeError);
   assert.throws(() => encodeInputBatch(1.5, [{ kind: "wheel", delta: 120 }]), RangeError);
-  assert.throws(
-    () => encodeInputBatch(0x100000000, [{ kind: "wheel", delta: 120 }]),
-    RangeError,
-  );
+  assert.throws(() => encodeInputBatch(0x100000000, [{ kind: "wheel", delta: 120 }]), RangeError);
 });
 
 test("空文本与超长文本都被拒绝", () => {

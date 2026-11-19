@@ -4,6 +4,8 @@
 //! `useFileTransfer`；组件本身不直接调用任何命令，便于单测替换数据源。
 
 import { useEffect, useMemo, useState } from "react";
+import { Button } from "../../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { useNavigate } from "react-router-dom";
 
 import { IconFolder } from "../../components/icons.tsx";
@@ -34,10 +36,7 @@ export function FileBrowser({ initialAgentId }: FileBrowserProps) {
     () => sessions.map((row) => ({ id: row.id, label: row.host, os: row.os })),
     [sessions],
   );
-  const remoteOs = useMemo(
-    () => sessions.find((row) => row.id === agentId)?.os ?? "",
-    [agentId, sessions],
-  );
+  const remoteOs = useMemo(() => sessions.find((row) => row.id === agentId)?.os ?? "", [agentId, sessions]);
 
   // 用户手动选过会话后不再自动纠正，避免下拉框被同步事件弹回去。
   useEffect(() => {
@@ -80,22 +79,28 @@ export function FileBrowser({ initialAgentId }: FileBrowserProps) {
           </span>
           <label className="term-agent-picker">
             <span className="term-agent-label">目标</span>
-            <select
-              className="term-select"
-              value={agentId}
-              onChange={(event) => {
+            <Select
+              value={agentId || undefined}
+              onValueChange={(value) => {
                 setAgentTouched(true);
-                setAgentId(event.target.value);
+                setAgentId(value);
               }}
               disabled={options.length === 0 || transfer.busy !== null}
             >
-              {options.length === 0 ? <option value="">无可用会话</option> : null}
-              {options.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label} ({option.id})
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                className="h-6 max-w-[240px] border-0 bg-transparent px-1 text-[11.5px]"
+                aria-label="选择目标会话"
+              >
+                <SelectValue placeholder="无可用会话" />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((option) => (
+                  <SelectItem key={option.id} value={option.id}>
+                    {option.label} ({option.id})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </label>
           {sessionsError ? (
             <span className="term-badge is-warn" title={sessionsError}>
@@ -104,9 +109,9 @@ export function FileBrowser({ initialAgentId }: FileBrowserProps) {
           ) : null}
         </div>
         <div className="panel-actions">
-          <button type="button" className="btn btn-soft" onClick={() => navigate("/")}>
+          <Button variant="soft" type="button" onClick={() => navigate("/")}>
             ← 返回会话
-          </button>
+          </Button>
         </div>
       </div>
 

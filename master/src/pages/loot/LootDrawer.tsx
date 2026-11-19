@@ -5,6 +5,7 @@
 // - 文本类（kind 或扩展名命中，或字节看起来像文本）：textPreview 截断预览；
 // - 其余：hexPreview 十六进制兜底，避免把二进制塞进 <pre> 撑爆布局。
 import { useEffect, useRef, useState } from "react";
+import { Button } from "../../components/ui/button";
 import { IconClose, IconDownload } from "../../components/icons";
 import { useToast } from "../../components/ui/toast";
 import { lootSaveToDownload, lootGetBase64 } from "../../lib/commands";
@@ -150,12 +151,7 @@ export function LootDrawer({ item, onClose }: LootDrawerProps) {
     <div className="overlay drawer-overlay is-open" aria-hidden="false">
       {/* 点击遮罩关闭 */}
       <div className="drawer-scrim" onClick={onClose} />
-      <aside
-        className="drawer loot-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="lootDrawerTitle"
-      >
+      <aside className="drawer loot-drawer" role="dialog" aria-modal="true" aria-labelledby="lootDrawerTitle">
         <header className="drawer-head">
           <div className="drawer-title-wrap">
             <div className="drawer-title-line">
@@ -171,9 +167,9 @@ export function LootDrawer({ item, onClose }: LootDrawerProps) {
               <span>抓取结果 #{item.id}</span>
             </p>
           </div>
-          <button className="icon-btn" ref={closeBtn} aria-label="关闭抓取结果详情" onClick={onClose}>
+          <Button variant="ghost" size="icon" ref={closeBtn} aria-label="关闭抓取结果详情" onClick={onClose}>
             <IconClose className="i-16" />
-          </button>
+          </Button>
         </header>
 
         <div className="drawer-body">
@@ -181,14 +177,38 @@ export function LootDrawer({ item, onClose }: LootDrawerProps) {
           <section className="drawer-section">
             <h3>抓取信息</h3>
             <dl className="info-grid">
-              <div><dt>ID</dt><dd className="mono">{item.id}</dd></div>
-              <div><dt>Agent</dt><dd className="mono">{item.agentId}</dd></div>
-              <div><dt>类型</dt><dd>{kindLabel(item.kind)}</dd></div>
-              <div><dt>大小</dt><dd className="mono">{formatBytes(item.sizeBytes)}</dd></div>
-              <div><dt>抓取时间</dt><dd className="mono">{formatDateTime(item.capturedAt)}</dd></div>
-              <div><dt>来源任务</dt><dd className="mono">{item.taskId ?? "—"}</dd></div>
-              <div><dt>文件路径</dt><dd className="mono">{item.filePath || "—"}</dd></div>
-              <div><dt>存储路径</dt><dd className="mono">{item.storagePath ?? "—"}</dd></div>
+              <div>
+                <dt>ID</dt>
+                <dd className="mono">{item.id}</dd>
+              </div>
+              <div>
+                <dt>Agent</dt>
+                <dd className="mono">{item.agentId}</dd>
+              </div>
+              <div>
+                <dt>类型</dt>
+                <dd>{kindLabel(item.kind)}</dd>
+              </div>
+              <div>
+                <dt>大小</dt>
+                <dd className="mono">{formatBytes(item.sizeBytes)}</dd>
+              </div>
+              <div>
+                <dt>抓取时间</dt>
+                <dd className="mono">{formatDateTime(item.capturedAt)}</dd>
+              </div>
+              <div>
+                <dt>来源任务</dt>
+                <dd className="mono">{item.taskId ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>文件路径</dt>
+                <dd className="mono">{item.filePath || "—"}</dd>
+              </div>
+              <div>
+                <dt>存储路径</dt>
+                <dd className="mono">{item.storagePath ?? "—"}</dd>
+              </div>
             </dl>
           </section>
 

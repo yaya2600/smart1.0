@@ -1,7 +1,7 @@
 // 输出游标与条目合并的纯函数。
 //
 // 交互终端与脚本仓库共用同一套「按游标增量拉取」模型：
-// teamserver 返回的条目 id 单调递增，界面只保留尾部一段。
+// 本机 Core 返回的条目 id 单调递增，界面只保留尾部一段。
 // 抽成纯函数的原因：合并与推进规则容易写错（重复追加、游标回退），
 // 在 node 里可以直接单测，不必启动 React 或 Tauri。
 import type { AgentOutputEntry } from "./agentTypes";
@@ -19,10 +19,7 @@ export const OUTPUT_ENTRY_LIMIT = 500;
  * @param entries 本批返回的条目
  * @returns 新的游标；本批为空时原样返回
  */
-export function nextCursor(
-  current: number | undefined,
-  entries: AgentOutputEntry[],
-): number | undefined {
+export function nextCursor(current: number | undefined, entries: AgentOutputEntry[]): number | undefined {
   let cursor = current;
   for (const entry of entries) {
     if (cursor === undefined || entry.id > cursor) {

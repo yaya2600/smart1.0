@@ -7,14 +7,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  LOOT_POLL_ATTEMPTS,
-  pickLootForTask,
-  waitForLootForTask,
-} from "./downloadLoot.ts";
+import { LOOT_POLL_ATTEMPTS, pickLootForTask, waitForLootForTask } from "./downloadLoot.ts";
 
 /** 一条最简 loot 记录；`undefined` 字段表示该记录没有这个键。 */
-function item(id: number, taskId: string | number | undefined, sizeBytes?: number | null): Record<string, unknown> {
+function item(
+  id: number,
+  taskId: string | number | undefined,
+  sizeBytes?: number | null,
+): Record<string, unknown> {
   return {
     id,
     kind: "download",
@@ -75,9 +75,14 @@ test("次数用尽返回 null，调用次数等于配置值", async () => {
 test("默认轮询次数是常量本身，避免调用方误传 0", async () => {
   assert.ok(LOOT_POLL_ATTEMPTS >= 1);
   let calls = 0;
-  await waitForLootForTask(async () => {
-    calls += 1;
-    return { items: [] };
-  }, "T-x", 0, 0);
+  await waitForLootForTask(
+    async () => {
+      calls += 1;
+      return { items: [] };
+    },
+    "T-x",
+    0,
+    0,
+  );
   assert.equal(calls, 1);
 });

@@ -3,11 +3,7 @@
 //! 落盘只保留「下次打开还能继续」所需的最小集合：会话 id、标题、轮次、
 //! 指令、run id、状态与文本。发送中/停止中等本机按钮状态不持久化。
 
-import {
-  AI_CHAT_CONVERSATION_LIMIT,
-  AI_CHAT_STORAGE_VERSION,
-  AI_CHAT_TURN_LIMIT,
-} from "./constants.ts";
+import { AI_CHAT_CONVERSATION_LIMIT, AI_CHAT_STORAGE_VERSION, AI_CHAT_TURN_LIMIT } from "./constants.ts";
 import { normalizeTitle, titleFromTurns } from "./title.ts";
 import type { AiConversation, ChatTurn, PersistedAiChat } from "./types.ts";
 
@@ -38,9 +34,7 @@ function sanitizeTurn(turn: ChatTurn): ChatTurn {
  * 右侧内容区空白。
  */
 export function serializeAiChat(activeId: string, conversations: AiConversation[]): string {
-  const kept = conversations.slice(
-    Math.max(0, conversations.length - AI_CHAT_CONVERSATION_LIMIT),
-  );
+  const kept = conversations.slice(Math.max(0, conversations.length - AI_CHAT_CONVERSATION_LIMIT));
   const sanitized = kept.map((conversation) => ({
     ...conversation,
     // 标题可能被用户清空：重新从指令推导，列表里不留空标题。

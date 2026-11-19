@@ -159,11 +159,7 @@ export interface SocketRelayGateway {
   /** 列出该 agent 的 SOCKS5 监听器；未知 agent 返回空数组。 */
   socksList(agentId: string): Promise<SocksServerRow[]>;
   /** 在 master 本机启动 SOCKS5 监听器；`bindAddr` 缺省时绑 127.0.0.1。 */
-  socksAdd(
-    agentId: string,
-    port: string,
-    bindAddr?: string,
-  ): Promise<{ message: string; port: number }>;
+  socksAdd(agentId: string, port: string, bindAddr?: string): Promise<{ message: string; port: number }>;
   /** 关闭单个 SOCKS5 监听器。 */
   socksKill(agentId: string, port: string): Promise<{ message: string }>;
   /** 关闭该 agent 的全部 SOCKS5 监听器。 */
@@ -245,18 +241,12 @@ export function socksKillWith(
 }
 
 /** 注入版：关闭全部 SOCKS5 监听器。 */
-export function socksClearWith(
-  gateway: SocketRelayGateway,
-  agentId: string,
-): Promise<{ message: string }> {
+export function socksClearWith(gateway: SocketRelayGateway, agentId: string): Promise<{ message: string }> {
   return gateway.socksClear(agentId);
 }
 
 /** 注入版：列出反向端口转发。 */
-export function rportfwdListWith(
-  gateway: SocketRelayGateway,
-  agentId: string,
-): Promise<PortFwdRow[]> {
+export function rportfwdListWith(gateway: SocketRelayGateway, agentId: string): Promise<PortFwdRow[]> {
   return gateway.rportfwdList(agentId);
 }
 

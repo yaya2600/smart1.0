@@ -28,6 +28,8 @@
 // 这是刻意的——写盘错误通常需要用户保留草稿重试，模态提示反而挡住正文。
 
 import { useEffect, useRef } from "react";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 import { IconCode, IconSearch } from "../components/icons";
 import { useToast } from "../components/ui/toast";
 import { isWindowsSession } from "../lib/scriptLibrary";
@@ -107,10 +109,7 @@ export function Scripts() {
    */
   const handleCopy = async () => {
     const ok = await run.copyOutput();
-    toast(
-      ok ? "输出已复制" : "复制失败：浏览器拒绝访问剪贴板",
-      ok ? "success" : "error",
-    );
+    toast(ok ? "输出已复制" : "复制失败：浏览器拒绝访问剪贴板", ok ? "success" : "error");
   };
 
   // 页脚统计的口径：
@@ -155,7 +154,7 @@ export function Scripts() {
         <div className="panel-actions">
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="搜索脚本名称或说明"
               aria-label="搜索脚本"
@@ -164,9 +163,9 @@ export function Scripts() {
               onChange={(event) => library.setQuery(event.target.value)}
             />
           </div>
-          <button type="button" className="btn btn-primary" onClick={library.startCreate}>
+          <Button variant="primary" type="button" onClick={library.startCreate}>
             新建脚本
-          </button>
+          </Button>
         </div>
       </div>
 

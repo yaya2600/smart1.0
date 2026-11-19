@@ -131,9 +131,7 @@ export function useScreenSnapshot({
         if (!fresh) continue;
         const base64 = await lootGetBase64(fresh.id);
         const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-        const url = URL.createObjectURL(
-          new Blob([bytes], { type: imageMimeFromBase64(base64) }),
-        );
+        const url = URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBase64(base64) }));
         setSnapshot({ id: fresh.id, name: fresh.name, url });
         toast(`已获取截图 ${fresh.name}`, "success");
         return;

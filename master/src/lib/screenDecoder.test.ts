@@ -77,8 +77,19 @@ test("SPS 字段截断时返回 null", () => {
 // 关键帧访问单元里 SPS 前面常有 AUD / SEI：必须继续往后找，不能提前放弃。
 test("SPS 前有其它 NAL 时仍能找到", () => {
   const data = bytes(
-    0x00, 0x00, 0x00, 0x01, 0x09, 0xf0, // AUD（NAL 类型 9）
-    0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x33, // SPS，level 51
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x09,
+    0xf0, // AUD（NAL 类型 9）
+    0x00,
+    0x00,
+    0x01,
+    0x67,
+    0x64,
+    0x00,
+    0x33, // SPS，level 51
   );
   assert.equal(buildAvcCodecString(data), "avc1.640033");
 });

@@ -33,12 +33,21 @@ test("游标只前进，空批次保持原值", () => {
 test("合并时按 id 去重，不修改入参", () => {
   const previous = [entry(1), entry(2)];
   const merged = mergeOutputEntries(previous, [entry(2), entry(3)]);
-  assert.deepEqual(merged.map((item) => item.id), [1, 2, 3]);
-  assert.deepEqual(previous.map((item) => item.id), [1, 2]);
+  assert.deepEqual(
+    merged.map((item) => item.id),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    previous.map((item) => item.id),
+    [1, 2],
+  );
 });
 
 test("超过上限时只保留尾部一段", () => {
   const previous = [entry(1), entry(2), entry(3)];
   const merged = mergeOutputEntries(previous, [entry(4)], 3);
-  assert.deepEqual(merged.map((item) => item.id), [2, 3, 4]);
+  assert.deepEqual(
+    merged.map((item) => item.id),
+    [2, 3, 4],
+  );
 });

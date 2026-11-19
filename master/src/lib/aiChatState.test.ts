@@ -34,10 +34,7 @@ function makeTurn(index: number, overrides: Partial<ChatTurn> = {}): ChatTurn {
 }
 
 /** 构造一个独立会话；每个会话保留自己的 session_id、草稿与模型选择。 */
-function makeConversation(
-  index: number,
-  overrides: Partial<AiConversation> = {},
-): AiConversation {
+function makeConversation(index: number, overrides: Partial<AiConversation> = {}): AiConversation {
   return {
     id: `conversation-${index}`,
     sessionId: `session-${index}`,
@@ -146,9 +143,8 @@ test("每个会话超过轮次上限时只保留最近的轮次", () => {
 });
 
 test("会话数超过上限时只保留最近的会话", () => {
-  const conversations = Array.from(
-    { length: AI_CHAT_CONVERSATION_LIMIT + 5 },
-    (_, index) => makeConversation(index),
+  const conversations = Array.from({ length: AI_CHAT_CONVERSATION_LIMIT + 5 }, (_, index) =>
+    makeConversation(index),
   );
   const raw = serializeAiChat("conversation-0", conversations);
   const restored = parseAiChat(raw);
@@ -208,5 +204,8 @@ test("单条轮次字段损坏时只丢弃该条", () => {
 
   const restored = parseAiChat(raw);
   if (restored === null) throw new Error("恢复结果不应为空");
-  assert.deepEqual(restored.conversations[0].turns.map((turn) => turn.id), ["turn-1"]);
+  assert.deepEqual(
+    restored.conversations[0].turns.map((turn) => turn.id),
+    ["turn-1"],
+  );
 });

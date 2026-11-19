@@ -2,7 +2,7 @@
 //!
 //! 这些类型只描述界面需要的字段，不包含任何演示数据。
 //! 字段名与 pic/index.html 原型的 data-* 属性保持同名，方便沿用原型样式。
-//! 真实数据由 lib/sessionMapper.ts 从 teamserver `GET /api/v1/agents` 映射得到。
+//! 真实数据由 lib/sessionMapper.ts 从本机 Core 的会话快照映射得到。
 
 /** 单个 Agent 家族类型：用于会话列配色与详情展示。 */
 export type AgentKind = "Demon" | "Archon" | "Phantom" | "Specter";
@@ -55,6 +55,6 @@ export interface SessionRecord {
   agent: AgentKind;
   /** 使用的监听器名 */
   listener: string;
-  /** 首次接入时间（teamserver 原始 RFC3339 字符串） */
+  /** 首次接入时间（本机 Core 原始 RFC3339 字符串） */
   firstSeen: string;
 }

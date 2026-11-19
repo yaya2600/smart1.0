@@ -10,6 +10,15 @@
 //   这样写入失败的错误仍然落在编辑器底栏，不会出现两套错误展示。
 
 import { IconTerminal } from "../../components/icons";
+import { Button } from "../../components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/dialog";
 import type { ScriptRecord } from "../../lib/scriptLibrary";
 
 /** 删除确认弹窗的输入。 */
@@ -34,27 +43,27 @@ export function DeleteScriptDialog({ target, saving, onCancel, onConfirm }: Dele
   // 无目标时整块不渲染，调用方不需要再包一层条件
   if (!target) return null;
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        // 只有点遮罩本身才关闭，点弹窗内部不触发。
-        // 用 mousedown 而不是 click：在弹窗内按下、拖到遮罩松开时不应关闭。
-        if (event.target === event.currentTarget) onCancel();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !saving) onCancel();
       }}
     >
-      <div className="dialog dialog-sm" role="dialog" aria-modal="true">
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon danger" aria-hidden="true">
+      <DialogContent className="max-w-[408px]" showCloseButton={!saving} aria-busy={saving}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-danger-soft text-danger"
+              aria-hidden="true"
+            >
               <IconTerminal className="i-16" />
             </span>
             <div>
-              <h2>删除脚本</h2>
-              <p>只从本机删除，不影响服务端与已下发的命令。</p>
+              <DialogTitle>删除脚本</DialogTitle>
+              <DialogDescription>只从本机删除，不影响服务端与已下发的命令。</DialogDescription>
             </div>
           </div>
-        </div>
+        </DialogHeader>
         {/* 目标信息：只显示名称，正文可能很长，不在这里预览 */}
         <div className="kill-target">
           <span className="cell-secondary">脚本</span>
@@ -62,16 +71,16 @@ export function DeleteScriptDialog({ target, saving, onCancel, onConfirm }: Dele
         </div>
         {/* 不可恢复提示：本机快照按时间保留，删除后没有回收站入口 */}
         <p className="kill-warning">删除后无法恢复；如需保留，请先复制正文另存。</p>
-        <div className="dialog-foot on-border">
-          <button type="button" className="btn btn-ghost" onClick={onCancel}>
+        <DialogFooter>
+          <Button variant="ghost" type="button" onClick={onCancel}>
             取消
-          </button>
+          </Button>
           {/* 确认：写入中禁用并改文案，和保存按钮保持同一套反馈 */}
-          <button type="button" className="btn btn-danger" disabled={saving} onClick={onConfirm}>
+          <Button variant="danger" type="button" disabled={saving} onClick={onConfirm}>
             {saving ? "删除中…" : "确认删除"}
-          </button>
-        </div>
-      </div>
-    </div>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

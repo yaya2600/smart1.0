@@ -4,12 +4,16 @@
 //! 视图保持纯渲染，便于与本地栏使用同一套表格样式。
 
 import type { FormEvent, MouseEvent } from "react";
+import { Input } from "../../components/ui/input";
+import { Button } from "../../components/ui/button";
 
 import { IconFile, IconFolder, IconWarning } from "../../components/icons.tsx";
 import { Pager } from "../../components/Pager.tsx";
 import { joinRemotePath, parentRemotePath } from "./remoteListing.ts";
 import type { RemoteEntry } from "./types.ts";
 import type { RemotePaneState } from "./useRemotePane.ts";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
+import { Checkbox } from "../../components/ui/checkbox";
 
 /** 远端栏入参：整份 hook 状态 + 当前会话 id。 */
 export interface RemotePaneProps {
@@ -20,7 +24,7 @@ export interface RemotePaneProps {
 }
 
 /** 复选框点击不触发整行的普通单击选择。 */
-function stopRowClick(event: MouseEvent<HTMLInputElement>): void {
+function stopRowClick(event: MouseEvent<HTMLButtonElement>): void {
   event.stopPropagation();
 }
 
@@ -73,16 +77,16 @@ export function RemotePane({ pane, agentId }: RemotePaneProps) {
       </header>
 
       <div className="files-toolbar">
-        <button
+        <Button
+          variant="soft"
           type="button"
-          className="btn btn-soft"
           onClick={() => load(parentRemotePath(listing?.path ?? pathInput))}
           disabled={!agentId || loading}
         >
           上级
-        </button>
+        </Button>
         <form className="files-path-form" onSubmit={handleSubmit}>
-          <input
+          <Input
             className="files-path-input mono"
             value={pathInput}
             onChange={(event) => setPathInput(event.target.value)}
@@ -90,9 +94,9 @@ export function RemotePane({ pane, agentId }: RemotePaneProps) {
             spellCheck={false}
             disabled={!agentId}
           />
-          <button type="submit" className="btn btn-soft" disabled={!agentId || loading}>
+          <Button variant="soft" type="submit" disabled={!agentId || loading}>
             前往
-          </button>
+          </Button>
         </form>
       </div>
 
@@ -100,9 +104,9 @@ export function RemotePane({ pane, agentId }: RemotePaneProps) {
         <div className="files-alert" role="alert">
           <IconWarning className="i-13" />
           <span>{error}</span>
-          <button type="button" className="btn btn-soft" onClick={reload}>
+          <Button variant="soft" type="button" onClick={reload}>
             重试
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -117,29 +121,24 @@ export function RemotePane({ pane, agentId }: RemotePaneProps) {
         ) : pageEntries.length === 0 ? (
           <div className="files-state">{error ? "目录读取失败" : "此目录为空"}</div>
         ) : (
-          <table className="files-table">
-            <thead>
-              <tr>
-                <th className="col-check">
-                  <input
-                    type="checkbox"
-                    className="files-check"
+          <Table className="files-table">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="col-check">
+                  <Checkbox
                     aria-label="全选远端文件"
-                    checked={allSelected}
-                    ref={(node) => {
-                      if (node) node.indeterminate = partiallySelected;
-                    }}
-                    onChange={toggleAll}
+                    checked={allSelected ? true : partiallySelected ? "indeterminate" : false}
+                    onCheckedChange={() => toggleAll()}
                   />
-                </th>
-                <th className="col-name">名称</th>
-                <th className="col-size">大小</th>
-                <th className="col-time">修改时间</th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+                <TableHead className="col-name">名称</TableHead>
+                <TableHead className="col-size">大小</TableHead>
+                <TableHead className="col-time">修改时间</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {pageEntries.map((entry: RemoteEntry) => (
-                <tr
+                <TableRow
                   key={entry.name}
                   className={[
                     "files-row",
@@ -152,28 +151,26 @@ export function RemotePane({ pane, agentId }: RemotePaneProps) {
                   onDoubleClick={() => openDirectory(entry)}
                   title={entry.name}
                 >
-                  <td className="col-check">
-                    <input
-                      type="checkbox"
-                      className="files-check"
+                  <TableCell className="col-check">
+                    <Checkbox
                       aria-label={`选择 ${entry.name}`}
                       checked={selected.has(entry.name)}
                       onClick={stopRowClick}
-                      onChange={() => toggleRow(entry)}
+                      onCheckedChange={() => toggleRow(entry)}
                     />
-                  </td>
-                  <td className="col-name">
+                  </TableCell>
+                  <TableCell className="col-name">
                     <span className="files-name">
                       {entry.isDir ? <IconFolder className="i-13" /> : <IconFile className="i-13" />}
                       <span className="files-name-text">{entry.name}</span>
                     </span>
-                  </td>
-                  <td className="col-size mono">{entry.isDir ? "—" : entry.size || "—"}</td>
-                  <td className="col-time mono">{entry.modified || "—"}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="col-size mono">{entry.isDir ? "—" : entry.size || "—"}</TableCell>
+                  <TableCell className="col-time mono">{entry.modified || "—"}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         )}
       </div>
 

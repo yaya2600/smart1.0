@@ -32,7 +32,14 @@ const RECEIVED_KEYS = [
  * `ExpectedSize` 是进度事件的协议字段，`SizeBytes` 只出现在完成事件里；
  * 两者都能让进度条在最后一条事件上落到 100%。
  */
-const TOTAL_KEYS = ["totalBytes", "total_bytes", "sizeBytes", "size_bytes", "ExpectedSize", "SizeBytes"] as const;
+const TOTAL_KEYS = [
+  "totalBytes",
+  "total_bytes",
+  "sizeBytes",
+  "size_bytes",
+  "ExpectedSize",
+  "SizeBytes",
+] as const;
 
 /** 显式百分比的候选键名：有就优先于自行计算。 */
 const PERCENT_KEYS = ["percent", "progress"] as const;

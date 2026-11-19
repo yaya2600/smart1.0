@@ -7,6 +7,7 @@ import { IconInbox } from "../../components/icons";
 import { formatClock } from "../../lib/listenerFormat";
 import type { EventRow } from "../../lib/eventFeed";
 import { FAMILY_LABELS } from "./eventView";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
 
 /** 表头列定义：顺序必须与行内 <td> 顺序一致。 */
 const HEADER_COLUMNS: { className: string; label: string }[] = [
@@ -56,56 +57,52 @@ export function EventTable({
       className={isEmpty ? "table-wrap events-wrap is-empty" : "table-wrap events-wrap"}
       onScroll={onScroll}
     >
-      <table className="session-table events-table">
-        <thead>
-          <tr>
+      <Table className="session-table events-table">
+        <TableHeader>
+          <TableRow>
             {HEADER_COLUMNS.map((column) => (
-              <th key={column.className} className={column.className}>
+              <TableHead key={column.className} className={column.className}>
                 {column.label}
-              </th>
+              </TableHead>
             ))}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {rows.map((row) => {
             const expanded = row.id === expandedId;
             return (
               <Fragment key={row.id}>
-                <tr
+                <TableRow
                   className={`events-row is-${row.level}${expanded ? " is-open" : ""}`}
                   aria-expanded={expanded}
                   onClick={() => onToggleRow(row.id)}
                 >
-                  <td className="mono col-time">{formatClock(row.at)}</td>
-                  <td className="col-family">
-                    <span className={`events-family is-${row.family}`}>
-                      {FAMILY_LABELS[row.family]}
-                    </span>
-                  </td>
-                  <td className="mono col-kind" title={row.kind}>
+                  <TableCell className="mono col-time">{formatClock(row.at)}</TableCell>
+                  <TableCell className="col-family">
+                    <span className={`events-family is-${row.family}`}>{FAMILY_LABELS[row.family]}</span>
+                  </TableCell>
+                  <TableCell className="mono col-kind" title={row.kind}>
                     {row.kind}
-                  </td>
-                  <td className="col-summary" title={row.summary}>
+                  </TableCell>
+                  <TableCell className="col-summary" title={row.summary}>
                     {row.summary}
-                  </td>
-                  <td className="col-level">
-                    <span className={`events-level is-${row.level}`}>
-                      {row.level.toUpperCase()}
-                    </span>
-                  </td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="col-level">
+                    <span className={`events-level is-${row.level}`}>{row.level.toUpperCase()}</span>
+                  </TableCell>
+                </TableRow>
                 {expanded ? (
-                  <tr className="events-detail-row">
-                    <td colSpan={HEADER_COLUMNS.length}>
+                  <TableRow className="events-detail-row">
+                    <TableCell colSpan={HEADER_COLUMNS.length}>
                       <pre className="mono">{row.detail}</pre>
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ) : null}
               </Fragment>
             );
           })}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
 
       {/* 空态：暂停时提示缓冲仍在继续，否则提示等待新事件 */}
       <div className="empty events-empty">

@@ -67,9 +67,7 @@ export function describeError(error: unknown): string {
 export function filterScripts(records: ScriptRecord[], query: string): ScriptQueryResult {
   const keyword = query.trim().toLowerCase();
   if (!keyword) return records;
-  return records.filter((record) =>
-    `${record.name}\n${record.description}`.toLowerCase().includes(keyword),
-  );
+  return records.filter((record) => `${record.name}\n${record.description}`.toLowerCase().includes(keyword));
 }
 
 /** 过滤结果的别名：写出来是为了让调用点读起来是「脚本数组」。 */

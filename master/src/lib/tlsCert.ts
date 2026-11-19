@@ -17,9 +17,7 @@ const KEY_END = /-----END (?:[A-Z]+ )?PRIVATE KEY-----/;
 const KEY_MARKER = "PRIVATE KEY";
 
 /** 校验结果：合法时 ok=true；失败时给出字段与中文原因。 */
-export type TlsCertValidation =
-  | { ok: true }
-  | { ok: false; field: "cert" | "key"; message: string };
+export type TlsCertValidation = { ok: true } | { ok: false; field: "cert" | "key"; message: string };
 
 /**
  * 校验证书与私钥 PEM 的基本结构。

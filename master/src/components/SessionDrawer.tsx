@@ -2,10 +2,11 @@
 // 逐段对照 pic/index.html 原型 overlay.drawer-overlay（原型 body 第 335-408 行）复刻。
 // 三段内容：连接信息 / 会话操作 / 危险操作。
 //
-// 所有数据都来自 teamserver：
+// 所有数据都来自本机 Core：
 // - 文件浏览、进程列表：下发真实 agent 任务并轮询输出
 // - 结束会话：DELETE /api/v1/agents/{id}
 import { useEffect, useRef, useState } from "react";
+import { Button } from "./ui/button";
 import { describeAgentTaskError, killAgent } from "../lib/sessionActions";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { supportsScreenStream } from "../lib/screenCapability";
@@ -37,12 +38,7 @@ import {
 import { useToast } from "./ui/toast";
 
 /** 抽屉内可打开的子弹窗；null 表示没有弹窗。 */
-type DrawerDialog =
-  | { kind: "process" }
-  | { kind: "kill" }
-  | { kind: "uninstall" }
-  | { kind: "relay" }
-  | null;
+type DrawerDialog = { kind: "process" } | { kind: "kill" } | { kind: "uninstall" } | { kind: "relay" } | null;
 
 /**
  * 会话详情抽屉。
@@ -118,10 +114,7 @@ export function SessionDrawer({
     setKilling(true);
     try {
       await killAgent(row.id, force);
-      show(
-        force ? "已强制结束会话" : "已下发结束命令，等待 Agent 退出",
-        "success",
-      );
+      show(force ? "已强制结束会话" : "已下发结束命令，等待 Agent 退出", "success");
       setDialog(null);
       onClose();
     } catch (error) {
@@ -162,18 +155,13 @@ export function SessionDrawer({
    *
    * 命令只负责把 `@reboot /usr/local/bin/phantom ...` 写入或移出当前用户
    * 的 crontab；成功入队不代表执行完成，Agent 的真实回包会出现在交互终端。
-   * 这里不重建会话，也不修改 teamserver 注册表。
+   * 这里不重建会话，也不修改本机 Core 的会话表。
    */
   const handleBootPersistence = async (install: boolean) => {
     setPersisting(true);
     try {
       await setBootPersistence(row.id, install);
-      show(
-        install
-          ? "已下发开机自启命令，重启后 Phantom 会自动回连"
-          : "已下发取消开机自启命令",
-        "success",
-      );
+      show(install ? "已下发开机自启命令，重启后 Phantom 会自动回连" : "已下发取消开机自启命令", "success");
     } catch (error) {
       show(`开机自启命令下发失败：${describeAgentTaskError(error)}`, "error");
     } finally {
@@ -201,9 +189,9 @@ export function SessionDrawer({
               <span>{row.agent} agent</span>
             </p>
           </div>
-          <button className="icon-btn" ref={closeBtn} aria-label="关闭会话详情" onClick={onClose}>
+          <Button variant="ghost" size="icon" ref={closeBtn} aria-label="关闭会话详情" onClick={onClose}>
             <IconClose className="i-16" />
-          </button>
+          </Button>
         </header>
 
         <div className="drawer-body">
@@ -211,17 +199,54 @@ export function SessionDrawer({
           <section className="drawer-section">
             <h3>连接信息</h3>
             <dl className="info-grid">
-              <div><dt>主机</dt><dd>{row.host}</dd></div>
-              <div><dt>用户</dt><dd>{row.user}</dd></div>
-              <div><dt>域</dt><dd>{row.domain}</dd></div>
-              <div><dt>IP 地址</dt><dd className="mono">{row.ip}</dd></div>
-              <div><dt>进程</dt><dd>{row.process}</dd></div>
-              <div><dt>PID</dt><dd className="mono">{row.pid}</dd></div>
-              <div><dt>操作系统</dt><dd>{row.os} · {row.arch}</dd></div>
-              <div><dt>权限</dt><dd>{row.perm}</dd></div>
-              <div><dt>监听器</dt><dd className="mono">{row.listener}</dd></div>
-              <div><dt>首次接入</dt><dd className="mono">{row.firstSeen}</dd></div>
-              <div><dt>最后心跳</dt><dd className="mono">{row.heartbeatLabel} · {row.exact}</dd></div>
+              <div>
+                <dt>主机</dt>
+                <dd>{row.host}</dd>
+              </div>
+              <div>
+                <dt>用户</dt>
+                <dd>{row.user}</dd>
+              </div>
+              <div>
+                <dt>域</dt>
+                <dd>{row.domain}</dd>
+              </div>
+              <div>
+                <dt>IP 地址</dt>
+                <dd className="mono">{row.ip}</dd>
+              </div>
+              <div>
+                <dt>进程</dt>
+                <dd>{row.process}</dd>
+              </div>
+              <div>
+                <dt>PID</dt>
+                <dd className="mono">{row.pid}</dd>
+              </div>
+              <div>
+                <dt>操作系统</dt>
+                <dd>
+                  {row.os} · {row.arch}
+                </dd>
+              </div>
+              <div>
+                <dt>权限</dt>
+                <dd>{row.perm}</dd>
+              </div>
+              <div>
+                <dt>监听器</dt>
+                <dd className="mono">{row.listener}</dd>
+              </div>
+              <div>
+                <dt>首次接入</dt>
+                <dd className="mono">{row.firstSeen}</dd>
+              </div>
+              <div>
+                <dt>最后心跳</dt>
+                <dd className="mono">
+                  {row.heartbeatLabel} · {row.exact}
+                </dd>
+              </div>
             </dl>
           </section>
 
@@ -283,10 +308,7 @@ export function SessionDrawer({
                 className="action-btn"
                 onClick={() => void handleBootPersistence(true)}
                 disabled={!canManageBootPersistence(row) || persisting}
-                title={
-                  bootPersistenceUnavailableReason(row) ??
-                  "写入 crontab 的 @reboot 行，重启后自动回连"
-                }
+                title={bootPersistenceUnavailableReason(row) ?? "写入 crontab 的 @reboot 行，重启后自动回连"}
               >
                 <IconPower className="i-14" />
                 开机自启
@@ -332,19 +354,15 @@ export function SessionDrawer({
               className="danger-btn"
               onClick={() => void handleBootPersistence(false)}
               disabled={!canManageBootPersistence(row) || persisting}
-              title={
-                bootPersistenceUnavailableReason(row) ??
-                "从当前用户 crontab 移除 Phantom 的 @reboot 行"
-              }
+              title={bootPersistenceUnavailableReason(row) ?? "从当前用户 crontab 移除 Phantom 的 @reboot 行"}
             >
               <IconPower className="i-14" />
               取消开机自启（Phantom）
             </button>
             <p className="danger-note">
-              Phantom 的自启写入当前用户 crontab 的 @reboot 行，取消后重启不会自动回连。
-              卸载 Specter 会清理注册表 Run 键、启动目录脚本与 PowerShell profile；
-              Phantom 清理 crontab / systemd / shell rc；Archon 无持久化；
-              Demon 只结束会话并移除记录，不删除宿主 exe。仅在线会话可用。
+              Phantom 的自启写入当前用户 crontab 的 @reboot 行，取消后重启不会自动回连。 卸载 Specter
+              会清理注册表 Run 键、启动目录脚本与 PowerShell profile； Phantom 清理 crontab / systemd / shell
+              rc；Archon 无持久化； Demon 只结束会话并移除记录，不删除宿主 exe。仅在线会话可用。
             </p>
           </section>
         </div>
@@ -352,11 +370,7 @@ export function SessionDrawer({
 
       {/* 子弹窗挂在抽屉同级：z-index 由 .modal-overlay 控制，始终盖在抽屉之上 */}
       {dialog?.kind === "process" ? (
-        <ProcessListDialog
-          agentId={row.id}
-          host={row.host}
-          onClose={() => setDialog(null)}
-        />
+        <ProcessListDialog agentId={row.id} host={row.host} onClose={() => setDialog(null)} />
       ) : null}
       {dialog?.kind === "kill" ? (
         <KillSessionDialog
@@ -375,11 +389,7 @@ export function SessionDrawer({
         />
       ) : null}
       {dialog?.kind === "relay" ? (
-        <SocketRelayDialog
-          agentId={row.id}
-          host={row.host}
-          onClose={() => setDialog(null)}
-        />
+        <SocketRelayDialog agentId={row.id} host={row.host} onClose={() => setDialog(null)} />
       ) : null}
     </div>
   );

@@ -6,21 +6,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { agentExec } from "../../lib/commands.ts";
-import {
-  describeTransferError,
-  defaultRemotePath,
-  TRANSFER_TIMEOUT_MS,
-} from "../../lib/fileTransfer.ts";
-import {
-  applySelectionClick,
-  pruneSelection,
-  toggleSelectAll,
-} from "../../lib/transferSelection.ts";
+import { describeTransferError, defaultRemotePath, TRANSFER_TIMEOUT_MS } from "../../lib/fileTransfer.ts";
+import { applySelectionClick, pruneSelection, toggleSelectAll } from "../../lib/transferSelection.ts";
 import { useClientPager } from "../../lib/useClientPager.ts";
-import {
-  awaitFileListWith,
-  buildFileListTask,
-} from "./remoteListing.ts";
+import { awaitFileListWith, buildFileListTask } from "./remoteListing.ts";
 import { agentEventSource, extractTaskId } from "./transferTransport.ts";
 import type { RemoteEntry, RemoteListing } from "./types.ts";
 import type { RowClickModifiers } from "./useLocalPane.ts";
@@ -173,7 +162,12 @@ export function useRemotePane({ agentId, remoteOs }: RemotePaneOptions): RemoteP
 
   // 翻页时剔除上一页的勾选：下载只认看得见的选中项。
   useEffect(() => {
-    setSelected((previous) => pruneSelection(previous, pageEntries.map((entry) => entry.name)));
+    setSelected((previous) =>
+      pruneSelection(
+        previous,
+        pageEntries.map((entry) => entry.name),
+      ),
+    );
     setAnchorKey(null);
   }, [pageEntries]);
 
@@ -210,7 +204,10 @@ export function useRemotePane({ agentId, remoteOs }: RemotePaneOptions): RemoteP
   );
 
   const toggleAll = useCallback(() => {
-    const result = toggleSelectAll(selected, pageEntries.map((entry) => entry.name));
+    const result = toggleSelectAll(
+      selected,
+      pageEntries.map((entry) => entry.name),
+    );
     setSelected(result.selected);
     setAnchorKey(result.anchorKey);
   }, [pageEntries, selected]);

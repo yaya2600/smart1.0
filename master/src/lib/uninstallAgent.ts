@@ -9,10 +9,10 @@
 //!   `[flags: u32][delay_seconds: u32]`；flags 位：1=清持久化、2=删自身、
 //!   4=回包后退出；delay 上限 60 秒。
 //! - Demon：源码冻结，没有 3010，也不能自删除。卸载 = 下发 `CommandExit`(92)
-//!   让注入线程退出，确认 Agent 已停止回调后移除 teamserver 记录；宿主 exe
+//!   让注入线程退出，确认 Agent 已停止回调后移除本机 Core 记录；宿主 exe
 //!   （例如 notepad.exe）原样保留。
 //!
-//! 离线/休眠会话收不到任务，界面必须禁用：teamserver 不检查 `active`，
+//! 离线/休眠会话收不到任务，界面必须禁用：本机 Core 不检查 `active`，
 //! 任务会一直排在队列里，等 Agent 下次回连才可能执行。
 import type { AgentKind, SessionRecord, SessionStatus } from "./sessionTypes.ts";
 import type { AgentGateway } from "./agentApi.ts";
@@ -34,9 +34,7 @@ export const UNINSTALL_FLAG_EXIT_AFTER = 1 << 2;
 
 /** 默认动作掩码：清持久化 + 删自身 + 回包后退出（与 Agent 侧默认值一致）。 */
 export const DEFAULT_UNINSTALL_FLAGS =
-  UNINSTALL_FLAG_REMOVE_PERSISTENCE |
-  UNINSTALL_FLAG_DELETE_SELF |
-  UNINSTALL_FLAG_EXIT_AFTER;
+  UNINSTALL_FLAG_REMOVE_PERSISTENCE | UNINSTALL_FLAG_DELETE_SELF | UNINSTALL_FLAG_EXIT_AFTER;
 
 /** 默认自删除延迟，单位秒；给回包留出网络与落库时间。 */
 export const DEFAULT_UNINSTALL_DELAY_SECONDS = 3;
@@ -121,7 +119,7 @@ export interface BatchUninstallSummary {
 /** 批量进度回调：done 为已完成条数，total 为总条数。 */
 export type BatchUninstallProgressHandler = (done: number, total: number) => void;
 
-/** 默认并发数：与批量结束会话保持一致，避免打满 teamserver 连接池。 */
+/** 默认并发数：与批量结束会话保持一致，避免打满本机 Core。 */
 export const DEFAULT_UNINSTALL_BATCH_CONCURRENCY = 4;
 
 /** 批量错误文案最大字符数：Toast 只展示一行。 */
@@ -156,16 +154,12 @@ export function uninstallModesFor(agent: AgentKind): readonly UninstallMode[] {
  * 四类家族都支持，唯一的门槛是「在线」：休眠会话收不到任务，
  * 下发只会得到一条永远不消费的队列记录。
  */
-export function canUninstallSession(
-  row: Pick<SessionRecord, "agent" | "status">,
-): boolean {
+export function canUninstallSession(row: Pick<SessionRecord, "agent" | "status">): boolean {
   return row.status === "active";
 }
 
 /** 不可卸载时的原因文案，直接用作按钮 title。 */
-export function uninstallUnavailableReason(
-  row: Pick<SessionRecord, "agent" | "status">,
-): string | null {
+export function uninstallUnavailableReason(row: Pick<SessionRecord, "agent" | "status">): string | null {
   if (row.status !== "active") return "会话休眠中，等待下次回连后再卸载";
   return null;
 }
@@ -256,12 +250,8 @@ export async function uninstallDemonWith(
 
   const exited = await waitForDemonExit(gateway, agentId, options);
   if (!exited) {
-    const seconds = Math.round(
-      (options.timeoutMs ?? DEMON_EXIT_TIMEOUT_MS) / 1000,
-    );
-    throw new Error(
-      `结束命令已下发，但 Agent 未在 ${seconds} 秒内回连退出；会话记录已保留，可稍后重试`,
-    );
+    const seconds = Math.round((options.timeoutMs ?? DEMON_EXIT_TIMEOUT_MS) / 1000);
+    throw new Error(`结束命令已下发，但 Agent 未在 ${seconds} 秒内回连退出；会话记录已保留，可稍后重试`);
   }
 
   try {
@@ -322,8 +312,7 @@ export async function uninstallTargetWith(
     await uninstallDemonWith(gateway, target.id, options);
     return;
   }
-  const flags =
-    target.agent === "Archon" ? DEFAULT_UNINSTALL_FLAGS : UNINSTALL_MODE_FLAGS[mode];
+  const flags = target.agent === "Archon" ? DEFAULT_UNINSTALL_FLAGS : UNINSTALL_MODE_FLAGS[mode];
   await uninstallAgentWith(gateway, target.id, flags, delaySeconds);
 }
 
@@ -445,10 +434,7 @@ export function summarizeBatchUninstallResults(
 }
 
 /** 生成批量 Toast 文案；跳过数量单独说明，避免操作员误以为漏发。 */
-export function batchUninstallMessage(
-  summary: BatchUninstallSummary,
-  skippedCount = 0,
-): string {
+export function batchUninstallMessage(summary: BatchUninstallSummary, skippedCount = 0): string {
   const skipped = skippedCount > 0 ? `，已跳过 ${skippedCount} 个休眠会话` : "";
   if (summary.total === 0) return `没有可卸载的在线会话${skipped}`;
   if (summary.failed === 0) {

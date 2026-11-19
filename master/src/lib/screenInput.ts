@@ -178,9 +178,7 @@ export function encodeInputBatch(seq: number, events: readonly InputEvent[]): Ui
         throw new RangeError("文本事件不能为空串");
       }
       if (size > INPUT_TEXT_MAX_BYTES) {
-        throw new RangeError(
-          `文本事件 ${String(size)} 字节超过上限 ${String(INPUT_TEXT_MAX_BYTES)}`,
-        );
+        throw new RangeError(`文本事件 ${String(size)} 字节超过上限 ${String(INPUT_TEXT_MAX_BYTES)}`);
       }
     }
     total += wireLength(event);

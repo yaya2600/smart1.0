@@ -4,6 +4,8 @@
 //! 这样本地栏可以在任何布局里复用，也便于后续做懒加载。
 
 import type { FormEvent, MouseEvent } from "react";
+import { Input } from "../../components/ui/input";
+import { Button } from "../../components/ui/button";
 
 import { IconFile, IconFolder, IconWarning } from "../../components/icons.tsx";
 import { Pager } from "../../components/Pager.tsx";
@@ -11,6 +13,8 @@ import { formatBytes } from "../../lib/payloadFormat.ts";
 import { formatLocalTime } from "./format.ts";
 import type { LocalEntry } from "./types.ts";
 import type { LocalPaneState } from "./useLocalPane.ts";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
+import { Checkbox } from "../../components/ui/checkbox";
 
 /** 本地栏入参：整份 hook 状态。 */
 export interface LocalPaneProps {
@@ -19,7 +23,7 @@ export interface LocalPaneProps {
 }
 
 /** 单选复选框的点击不应触发行的普通单击选择。 */
-function stopRowClick(event: MouseEvent<HTMLInputElement>): void {
+function stopRowClick(event: MouseEvent<HTMLButtonElement>): void {
   event.stopPropagation();
 }
 
@@ -65,27 +69,27 @@ export function LocalPane({ pane }: LocalPaneProps) {
       </header>
 
       <div className="files-toolbar">
-        <button
+        <Button
+          variant="soft"
           type="button"
-          className="btn btn-soft"
           onClick={() => {
             if (listing?.parent) load(listing.parent);
           }}
           disabled={!listing?.parent || loading}
         >
           上级
-        </button>
+        </Button>
         <form className="files-path-form" onSubmit={handleSubmit}>
-          <input
+          <Input
             className="files-path-input mono"
             value={pathInput}
             onChange={(event) => setPathInput(event.target.value)}
             aria-label="本地目录路径"
             spellCheck={false}
           />
-          <button type="submit" className="btn btn-soft" disabled={loading}>
+          <Button variant="soft" type="submit" disabled={loading}>
             前往
-          </button>
+          </Button>
         </form>
       </div>
 
@@ -93,9 +97,9 @@ export function LocalPane({ pane }: LocalPaneProps) {
         <div className="files-alert" role="alert">
           <IconWarning className="i-13" />
           <span>{error}</span>
-          <button type="button" className="btn btn-soft" onClick={reload}>
+          <Button variant="soft" type="button" onClick={reload}>
             重试
-          </button>
+          </Button>
         </div>
       ) : null}
 
@@ -108,29 +112,24 @@ export function LocalPane({ pane }: LocalPaneProps) {
         ) : pageEntries.length === 0 ? (
           <div className="files-state">{error ? "目录读取失败" : "此目录为空"}</div>
         ) : (
-          <table className="files-table">
-            <thead>
-              <tr>
-                <th className="col-check">
-                  <input
-                    type="checkbox"
-                    className="files-check"
+          <Table className="files-table">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="col-check">
+                  <Checkbox
                     aria-label="全选本地文件"
-                    checked={allSelected}
-                    ref={(node) => {
-                      if (node) node.indeterminate = partiallySelected;
-                    }}
-                    onChange={toggleAll}
+                    checked={allSelected ? true : partiallySelected ? "indeterminate" : false}
+                    onCheckedChange={() => toggleAll()}
                   />
-                </th>
-                <th className="col-name">名称</th>
-                <th className="col-size">大小</th>
-                <th className="col-time">修改时间</th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+                <TableHead className="col-name">名称</TableHead>
+                <TableHead className="col-size">大小</TableHead>
+                <TableHead className="col-time">修改时间</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {pageEntries.map((entry: LocalEntry) => (
-                <tr
+                <TableRow
                   key={entry.path}
                   className={[
                     "files-row",
@@ -145,28 +144,28 @@ export function LocalPane({ pane }: LocalPaneProps) {
                   }}
                   title={entry.path}
                 >
-                  <td className="col-check">
-                    <input
-                      type="checkbox"
-                      className="files-check"
+                  <TableCell className="col-check">
+                    <Checkbox
                       aria-label={`选择 ${entry.name}`}
                       checked={selected.has(entry.path)}
                       onClick={stopRowClick}
-                      onChange={() => toggleRow(entry)}
+                      onCheckedChange={() => toggleRow(entry)}
                     />
-                  </td>
-                  <td className="col-name">
+                  </TableCell>
+                  <TableCell className="col-name">
                     <span className="files-name">
                       {entry.isDir ? <IconFolder className="i-13" /> : <IconFile className="i-13" />}
                       <span className="files-name-text">{entry.name}</span>
                     </span>
-                  </td>
-                  <td className="col-size mono">{entry.isDir ? "—" : formatBytes(entry.size)}</td>
-                  <td className="col-time mono">{formatLocalTime(entry.modifiedMs)}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="col-size mono">
+                    {entry.isDir ? "—" : formatBytes(entry.size)}
+                  </TableCell>
+                  <TableCell className="col-time mono">{formatLocalTime(entry.modifiedMs)}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         )}
       </div>
 

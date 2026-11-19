@@ -7,6 +7,7 @@
 // 接口取不到的项一律显示占位符：数据库文件尚未落盘时字节数是 null，
 // 不能显示成「0 B」，否则排障时会把「未知」当成「空库」。
 import { useCallback, useEffect, useState } from "react";
+import { Button } from "../components/ui/button";
 import { IconInfo } from "../components/icons";
 import { useToast } from "../components/ui/toast";
 import { EMPTY_SYSTEM_INFO, systemInfo, type SystemInfo as SystemInfoSnapshot } from "../lib/systemInfoApi";
@@ -82,9 +83,9 @@ export function SystemInfo() {
           </span>
         </div>
         <div className="panel-actions">
-          <button type="button" className="btn btn-soft" onClick={handleRefresh} disabled={loading}>
+          <Button variant="soft" type="button" onClick={handleRefresh} disabled={loading}>
             {loading ? "读取中…" : "刷新"}
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -121,9 +122,7 @@ export function SystemInfo() {
           <dl className="info-grid">
             <InfoRow label="数据库大小" value={formatBytes(info.databaseSizeBytes)} />
           </dl>
-          <p className="system-note">
-            大小取自文件系统元数据；显示 {EMPTY_TEXT} 表示文件尚未落盘或不可读。
-          </p>
+          <p className="system-note">大小取自文件系统元数据；显示 {EMPTY_TEXT} 表示文件尚未落盘或不可读。</p>
         </section>
       </div>
 

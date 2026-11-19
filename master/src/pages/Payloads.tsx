@@ -3,6 +3,7 @@
 // 进度轮询 `payload_job`，产物走 `payload_download`。
 // 视觉沿用首页会话面板：同一张白色卡片、44px 表头/行高、同一套筛选与空态样式。
 import { useEffect, useMemo, useState } from "react";
+import { Button } from "../components/ui/button";
 import { IconDownload, IconInbox, IconRadar, IconWarning } from "../components/icons";
 import { DeletePayloadDialog } from "../components/DeletePayloadDialog";
 import { ExportBuildScriptDialog, buildScriptFilename } from "../components/ExportBuildScriptDialog";
@@ -20,11 +21,7 @@ import {
   saveBuildScript,
   submitPayloadBuild,
 } from "../lib/payloadActions";
-import {
-  AGENT_LABELS,
-  formatBytes,
-  jobStatusLabel,
-} from "../lib/payloadFormat";
+import { AGENT_LABELS, formatBytes, jobStatusLabel } from "../lib/payloadFormat";
 import type {
   ApiPayloadJobStatus,
   ApiPayloadSummary,
@@ -39,6 +36,7 @@ import { usePayloadCapabilities } from "../lib/usePayloadCapabilities";
 import { usePayloads } from "../lib/usePayloads";
 import { useClientPager } from "../lib/useClientPager";
 import { Pager } from "../components/Pager";
+import { Table, TableHeader, TableBody, TableRow, TableHead } from "../components/ui/table";
 
 /** 格式筛选：all=全部，其余按产物格式过滤。 */
 type FormatFilter = "all" | PayloadFormat;
@@ -88,7 +86,7 @@ const JOB_POLL_INTERVAL_MS = 2_500;
 
 /** 页面内跟踪的构建任务：提交时的参数 + 最近一次轮询结果。 */
 interface ActiveJob {
-  /** teamserver 分配的任务 ID */
+  /** 本机 Core 分配的任务 ID */
   id: string;
   /** 提交时选择的 agent 类型（用于文案，不依赖轮询结果） */
   agent: PayloadAgent;
@@ -106,7 +104,7 @@ interface ActiveJob {
 
 export function Payloads() {
   const { payloads, loading, refreshing, error, lastUpdated, refresh } = usePayloads();
-  // 当前 teamserver 的构建能力：Windows 主机上 Phantom 不可构建
+  // 当前主机的构建能力：Windows 主机上 Phantom 不可构建
   const capabilities = usePayloadCapabilities();
   // 构建弹窗需要监听器列表：只读，不在这里做写操作
   const { listeners } = useListeners();
@@ -255,11 +253,7 @@ export function Payloads() {
   };
 
   /** 导入外部构建的 Phantom ELF：成功后刷新列表，失败保留弹窗。 */
-  const handleImport = async (input: {
-    listener: string;
-    name: string;
-    artifactBase64: string;
-  }) => {
+  const handleImport = async (input: { listener: string; name: string; artifactBase64: string }) => {
     if (importing) return;
     setImporting(true);
     try {
@@ -269,10 +263,7 @@ export function Payloads() {
         artifact_base64: input.artifactBase64,
       });
       setImportOpen(false);
-      toast(
-        `已导入 ${result.name}（${formatBytes(result.size_bytes)}）`,
-        "success",
-      );
+      toast(`已导入 ${result.name}（${formatBytes(result.size_bytes)}）`, "success");
       await refresh();
     } catch (err) {
       // 弹窗保持打开：用户可以直接改文件名或路径后重试
@@ -348,10 +339,9 @@ export function Payloads() {
   };
 
   // 任务卡片文案与配色
-  const jobStatus = job === null ? null : job.status?.status ?? "pending";
+  const jobStatus = job === null ? null : (job.status?.status ?? "pending");
   const jobLabel = jobStatus === null ? null : jobStatusLabel(jobStatus);
-  const jobElapsedSeconds =
-    job === null ? 0 : Math.max(0, Math.floor((clock - job.submittedAt) / 1_000));
+  const jobElapsedSeconds = job === null ? 0 : Math.max(0, Math.floor((clock - job.submittedAt) / 1_000));
 
   return (
     <section className="panel payload-panel" aria-label="载荷管理">
@@ -370,34 +360,35 @@ export function Payloads() {
                 aria-selected={filter === tab.key}
                 onClick={() => setFilter(tab.key)}
               >
-                {tab.label}<span className="seg-count">{counts[tab.key]}</span>
+                {tab.label}
+                <span className="seg-count">{counts[tab.key]}</span>
               </button>
             ))}
           </div>
         </div>
         <div className="panel-actions">
           <span className="payload-sync">最后同步 {formatClock(lastUpdated)}</span>
-          <button
+          <Button
+            variant="soft"
             type="button"
-            className="btn btn-soft"
             onClick={() => setExportOpen(true)}
             disabled={listeners.length === 0}
             title={listeners.length === 0 ? "请先创建监听器" : undefined}
           >
             导出构建脚本
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="soft"
             type="button"
-            className="btn btn-soft"
             onClick={() => setImportOpen(true)}
             disabled={listeners.length === 0}
             title={listeners.length === 0 ? "请先创建监听器" : undefined}
           >
             导入载荷
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => setBuildOpen(true)}>
+          </Button>
+          <Button variant="primary" type="button" onClick={() => setBuildOpen(true)}>
             新建载荷
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -450,17 +441,17 @@ export function Payloads() {
 
       {/* 表格区：空态与表格互斥显示（复用首页 .table-wrap.is-empty 规则） */}
       <div className={isEmpty ? "table-wrap is-empty" : "table-wrap"}>
-        <table className="session-table payload-table">
-          <thead>
-            <tr>
+        <Table className="session-table payload-table">
+          <TableHeader>
+            <TableRow>
               {HEADER_COLUMNS.map((column) => (
-                <th key={column.className} className={column.className}>
+                <TableHead key={column.className} className={column.className}>
                   {column.label}
-                </th>
+                </TableHead>
               ))}
-            </tr>
-          </thead>
-          <tbody>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {paged.map((payload) => (
               <PayloadRow
                 key={payload.id}
@@ -471,8 +462,8 @@ export function Payloads() {
                 onDelete={(item: ApiPayloadSummary) => setDeleteTarget(item)}
               />
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
 
         {/* 空态：加载中 / 加载失败 / 无载荷 / 筛选无结果 */}
         <div className="empty">
@@ -485,39 +476,28 @@ export function Payloads() {
               <IconInbox className="i-20" />
             )}
           </div>
-          <h3>
-            {errorOnly ? "无法加载载荷" : loading ? "正在加载载荷…" : "没有匹配的载荷"}
-          </h3>
+          <h3>{errorOnly ? "无法加载载荷" : loading ? "正在加载载荷…" : "没有匹配的载荷"}</h3>
           <p>
             {errorOnly
               ? error
               : loading
-                ? "正在从 teamserver 读取构建记录。"
+                ? "正在从本机 Core 读取构建记录。"
                 : filter === "all"
-                  ? "teamserver 当前没有构建成功的载荷，点击「新建载荷」开始构建。"
+                  ? "本机 Core 当前没有构建成功的载荷，点击「新建载荷」开始构建。"
                   : "切换筛选条件查看其他格式的载荷。"}
           </p>
           {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
           {errorOnly ? (
-            <button
-              type="button"
-              className="btn btn-soft"
-              onClick={() => void refresh()}
-              disabled={refreshing}
-            >
+            <Button variant="soft" type="button" onClick={() => void refresh()} disabled={refreshing}>
               重试
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
 
       {/* 面板脚：汇总数 + 最后同步 */}
       <footer className="panel-foot">
-        <span>
-          {loading
-            ? "正在读取载荷…"
-            : `显示 ${visible.length} 个载荷 · 共 ${payloads.length} 个`}
-        </span>
+        <span>{loading ? "正在读取载荷…" : `显示 ${visible.length} 个载荷 · 共 ${payloads.length} 个`}</span>
         <div className="foot-meta">
           <span className="foot-sep" aria-hidden="true" />
           <span>最后同步 {formatClock(lastUpdated)}</span>

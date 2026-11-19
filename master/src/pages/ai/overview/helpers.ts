@@ -38,11 +38,7 @@ export function summarizeError(message: string): string {
  * 优先级与界面提示一致：进行中 > 失败 > 已有成功记录 > 空。
  */
 // 四种状态互斥，函数内部按优先级短路返回，调用方无需自己判断顺序。
-export function syncTextOf(
-  loading: boolean,
-  error: string | null,
-  lastSyncedAt: number | null,
-): string {
+export function syncTextOf(loading: boolean, error: string | null, lastSyncedAt: number | null): string {
   if (loading) return "正在同步…";
   if (error) return "同步失败";
   if (lastSyncedAt) return "最后同步 " + relativeSyncText(lastSyncedAt);

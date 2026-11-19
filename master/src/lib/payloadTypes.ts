@@ -1,7 +1,7 @@
 // 载荷接口类型：与 `payload_list` / `payload_build` / `payload_job` 命令的返回结构一一对应。
 // 字段命名保持 snake_case，与 Rust 侧 serde 序列化结果一致，避免多一层转换。
 
-/** 目标 CPU 架构；teamserver 只接受这两个值。 */
+/** 目标 CPU 架构；本机 Core 只接受这两个值。 */
 export type PayloadArch = "x64" | "x86";
 
 /**
@@ -55,9 +55,9 @@ export interface ApiPayloadJobStatus {
 
 /** `payload_capabilities` 的响应：当前主机能构建什么。 */
 export interface ApiPayloadCapabilities {
-  /** Phantom 是否能在当前 teamserver 主机上构建；Windows 主机为 false */
+  /** Phantom 是否能在本机 Core 所在主机上构建；Windows 主机为 false */
   phantom_buildable: boolean;
-  /** teamserver 所在操作系统标识，例如 windows / linux / macos */
+  /** 本机 Core 所在操作系统标识，例如 windows / linux / macos */
   platform: string;
 }
 

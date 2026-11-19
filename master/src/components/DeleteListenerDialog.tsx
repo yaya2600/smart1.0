@@ -2,8 +2,16 @@
 //
 // 视觉复用 pic/index.html 的 #killModal 结构与 .kill-target/.kill-warning 样式，
 // 卡片四角使用统一 .dialog 的 16px 圆角，窄屏下不溢出。
-import { useEffect } from "react";
-import { IconClose, IconWarning } from "./icons";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
+import { IconWarning } from "./icons";
 import { listenerStatus } from "../lib/listenerFormat";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 
@@ -20,59 +28,32 @@ export interface DeleteListenerDialogProps {
 }
 
 /** 删除监听器确认弹窗。 */
-export function DeleteListenerDialog({
-  listener,
-  deleting,
-  onClose,
-  onConfirm,
-}: DeleteListenerDialogProps) {
+export function DeleteListenerDialog({ listener, deleting, onClose, onConfirm }: DeleteListenerDialogProps) {
   // 当前状态胶囊：删除前明确告诉操作员是否会先停止运行中的监听器
   const status = listenerStatus(listener);
 
-  // Esc 关闭；请求进行中不允许关闭，避免结果丢失
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !deleting) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [deleting, onClose]);
-
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !deleting) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !deleting) onClose();
       }}
     >
-      <div
-        className="dialog dialog-sm"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="deleteListenerTitle"
-        aria-describedby="deleteListenerWarning"
-      >
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon danger" aria-hidden="true">
+      <DialogContent className="max-w-[408px]" showCloseButton={!deleting}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-danger-soft text-danger"
+              aria-hidden="true"
+            >
               <IconWarning className="i-16" />
             </span>
             <div>
-              <h2 id="deleteListenerTitle">删除监听器？</h2>
-              <p>将从 SmartLink 永久移除该监听器配置，操作不可撤销。</p>
+              <DialogTitle>删除监听器？</DialogTitle>
+              <DialogDescription>将从 SmartLink 永久移除该监听器配置，操作不可撤销。</DialogDescription>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="关闭删除确认"
-            onClick={onClose}
-            disabled={deleting}
-          >
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
         <div className="kill-target">
           <span className="cell-secondary">监听器</span>
@@ -80,30 +61,19 @@ export function DeleteListenerDialog({
           <span className={`listener-status ${status.className}`}>{status.label}</span>
         </div>
         <p className="kill-warning" id="deleteListenerWarning">
-          若监听器正在运行，SmartLink 会先停止监听端口，再删除配置。正在使用该监听器的
-          payload 将无法继续回连。
+          若监听器正在运行，SmartLink 会先停止监听端口，再删除配置。正在使用该监听器的 payload
+          将无法继续回连。
         </p>
 
-        <div className="dialog-foot">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={onClose}
-            disabled={deleting}
-            autoFocus
-          >
+        <DialogFooter>
+          <Button variant="ghost" type="button" onClick={onClose} disabled={deleting} autoFocus>
             取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={onConfirm}
-            disabled={deleting}
-          >
+          </Button>
+          <Button variant="danger" type="button" onClick={onConfirm} disabled={deleting}>
             {deleting ? "删除中…" : "确认删除"}
-          </button>
-        </div>
-      </div>
-    </div>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

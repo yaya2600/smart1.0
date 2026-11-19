@@ -3,12 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  MAX_EVENT_ROWS,
-  describeEvent,
-  trimEvents,
-  type EventRow,
-} from "./eventFeed.ts";
+import { MAX_EVENT_ROWS, describeEvent, trimEvents, type EventRow } from "./eventFeed.ts";
 
 /** 固定时间戳：便于断言 id 前缀，避免测试依赖真实时钟。 */
 const AT = 1_700_000_000_000;
@@ -100,9 +95,7 @@ test("服务端日志取 Text 字段，数据库降级为 warn", () => {
   assert.equal(log.level, "info");
   assert.equal(log.summary, "profile loaded");
 
-  const degraded = must(
-    envelope(0x10, 0x3, { Message: "连续 3 次失败", ConsecutiveFailures: 3 }),
-  );
+  const degraded = must(envelope(0x10, 0x3, { Message: "连续 3 次失败", ConsecutiveFailures: 3 }));
   assert.equal(degraded.kind, "DatabaseDegraded");
   assert.equal(degraded.level, "warn");
   assert.match(degraded.summary, /连续 3 次失败/);

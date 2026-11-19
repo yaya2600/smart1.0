@@ -1,6 +1,6 @@
 //! Tauri command 桥（v2 单进程版）。
 //!
-//! v2 把 teamserver 与 master 合成一个进程：前端不再有 REST、不再有 WebSocket。
+//! v2 把原来的服务端进程与 master 合成一个进程：前端不再有 REST、不再有 WebSocket。
 //! 所有数据都经 Tauri `invoke` 直调 Rust 侧的 `Arc<Core>`，事件经 `listen` 单向推送。
 //! 因此本模块是前端唯一合法的「数据通道」，页面里禁止出现 fetch / XHR / WebSocket。
 //!
@@ -233,7 +233,7 @@ export function localFsWrite<T = unknown>(path: string, base64: string): Promise
   // 这里兼容反斜杠与正斜杠，只有文件名时回落到当前目录。
   const trimmed = path.trim();
   const separator = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
-  const dir = separator >= 0 ? (trimmed.slice(0, separator) || trimmed.slice(0, 1)) : ".";
+  const dir = separator >= 0 ? trimmed.slice(0, separator) || trimmed.slice(0, 1) : ".";
   const filename = separator >= 0 ? trimmed.slice(separator + 1) : trimmed;
   return call<T>(CMD.localFsWrite, { dir, filename, content: base64 });
 }
@@ -259,10 +259,7 @@ export function listenerToggle<T = unknown>(listenerId: string, active: boolean)
 }
 
 /** 整体替换 listener 配置。`config` 形如 `{ protocol, config: {...} }`。 */
-export function listenerUpdate<T = unknown>(
-  listenerId: string,
-  config: Record<string, unknown>,
-): Promise<T> {
+export function listenerUpdate<T = unknown>(listenerId: string, config: Record<string, unknown>): Promise<T> {
   return call<T>(CMD.listenerUpdate, { listenerId, config });
 }
 
@@ -411,11 +408,7 @@ export function socksList<T = unknown>(agentId: string): Promise<T> {
 }
 
 /** 启动 SOCKS5 监听器；bindAddr 缺省时由 Rust 侧绑 127.0.0.1。 */
-export function socksAdd<T = unknown>(
-  agentId: string,
-  port: string,
-  bindAddr?: string,
-): Promise<T> {
+export function socksAdd<T = unknown>(agentId: string, port: string, bindAddr?: string): Promise<T> {
   return call<T>(CMD.socksAdd, { agentId, port, bindAddr });
 }
 
@@ -460,10 +453,6 @@ export function logsList<T = unknown>(): Promise<T> {
 }
 
 /** 增量读取日志；maxBytes 省略时由后端用 256 KiB 默认值。 */
-export function logsTail<T = unknown>(
-  fileName: string,
-  offset: number,
-  maxBytes?: number,
-): Promise<T> {
+export function logsTail<T = unknown>(fileName: string, offset: number, maxBytes?: number): Promise<T> {
   return call<T>(CMD.logsTail, { fileName, offset, maxBytes });
 }

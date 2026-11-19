@@ -67,7 +67,9 @@ export function Titlebar({ onToggleNav, navOpen }: { onToggleNav: () => void; na
           <div className="brand-line">
             <span className="brand-name" data-tauri-drag-region>
               <span data-tauri-drag-region>Smart</span>
-              <span className="brand-c2" data-tauri-drag-region>C2</span>
+              <span className="brand-c2" data-tauri-drag-region>
+                C2
+              </span>
             </span>
           </div>
         </div>

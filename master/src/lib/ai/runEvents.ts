@@ -15,20 +15,13 @@
 //! 本模块不抛异常：未知事件类型直接跳过，未知状态原样显示，工具结果解析失败
 //! 返回空串。这样单条脏数据不会拖垮整个会话视图。
 
-import type {
-  ChatRunState,
-  PendingView,
-  RunEvent,
-  RunSnapshot,
-  RunStatus,
-} from "../aiRunTypes.ts";
+import type { ChatRunState, PendingView, RunEvent, RunSnapshot, RunStatus } from "../aiRunTypes.ts";
 
 /** 工具摘要的最大字符数；超出后截断并加省略号，保证一行能放下。 */
 const SUMMARY_MAX_CHARS = 80;
 
 /** 事件窗口过期后的固定提示；保留在状态里让操作员知道中间可能缺事件。 */
-export const RESYNC_NOTICE =
-  "事件窗口已过期，已改用服务端快照同步；中间可能有事件未显示。";
+export const RESYNC_NOTICE = "事件窗口已过期，已改用服务端快照同步；中间可能有事件未显示。";
 
 /** 初始状态：尚无事件。 */
 export const EMPTY_RUN_STATE: ChatRunState = {
@@ -52,12 +45,7 @@ export const EMPTY_RUN_STATE: ChatRunState = {
  * `done`，两者都要收敛，否则历史会话会被误判为仍在执行。
  */
 export function isTerminal(status: RunStatus): boolean {
-  return (
-    status === "completed" ||
-    status === "done" ||
-    status === "failed" ||
-    status === "cancelled"
-  );
+  return status === "completed" || status === "done" || status === "failed" || status === "cancelled";
 }
 
 /**
@@ -156,9 +144,7 @@ export function applyRunEvents(
         break;
       case "tool_result":
         next.tools = next.tools.map((tool) =>
-          tool.call_id === event.call_id
-            ? { ...tool, ok: event.ok, content: event.content }
-            : tool,
+          tool.call_id === event.call_id ? { ...tool, ok: event.ok, content: event.content } : tool,
         );
         break;
       case "confirm_request":

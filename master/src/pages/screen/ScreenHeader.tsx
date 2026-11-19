@@ -4,6 +4,8 @@
 //! 算好后以布尔值传入，这里不重复推导，避免两处规则漂移。
 
 import type { ScreenStreamStatus } from "../../lib/useScreenStream";
+import { Button } from "../../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { IconMonitor } from "../../components/icons";
 
 /** 下拉框候选项：页面从会话列表映射而来。 */
@@ -111,24 +113,24 @@ export function ScreenHeader({
         </span>
         <label className="term-agent-picker">
           <span className="term-agent-label">目标</span>
-          <select
-            className="term-select"
-            value={agentId}
-            onChange={(event) => onSelectAgent(event.target.value)}
-            disabled={options.length === 0}
-          >
-            {agentId === "" ? (
-              <option value="">{options.length === 0 ? "无可用会话" : "请选择目标"}</option>
-            ) : null}
-            {options.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.label} ({option.id}){option.active ? "" : " · 离线"}
-                {option.streamable ? "" : " · 仅单张截图"}
-                {option.controllable ? " · 可控制" : ""}
-                {option.clipboard ? " · 可剪切板" : ""}
-              </option>
-            ))}
-          </select>
+          <Select value={agentId || undefined} onValueChange={onSelectAgent} disabled={options.length === 0}>
+            <SelectTrigger
+              className="h-6 max-w-[260px] border-0 bg-transparent px-1 text-[11.5px]"
+              aria-label="选择目标会话"
+            >
+              <SelectValue placeholder={options.length === 0 ? "无可用会话" : "请选择目标"} />
+            </SelectTrigger>
+            <SelectContent>
+              {options.map((option) => (
+                <SelectItem key={option.id} value={option.id}>
+                  {option.label} ({option.id}){option.active ? "" : " · 离线"}
+                  {option.streamable ? "" : " · 仅单张截图"}
+                  {option.controllable ? " · 可控制" : ""}
+                  {option.clipboard ? " · 可剪切板" : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </label>
         <span className={`screen-status ${tone.tone}`}>{tone.text}</span>
         {controlling ? (
@@ -143,21 +145,21 @@ export function ScreenHeader({
         ) : null}
       </div>
       <div className="panel-actions">
-        <button type="button" className="btn btn-ghost" onClick={onBack}>
+        <Button variant="ghost" type="button" onClick={onBack}>
           ← 返回会话
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="ghost"
           type="button"
-          className="btn btn-ghost"
           disabled={!agentId || !targetKnown || targetOffline || capturing}
           onClick={onCapture}
           title="下发 2510 单张截图；需要目标有图形桌面（X11 / Wayland / Xvfb）"
         >
           {capturing ? "抓取中…" : "抓取截图"}
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="ghost"
           type="button"
-          className="btn btn-ghost"
           disabled={!canClipboard || clipboardBusy}
           onClick={onReadClipboard}
           title={
@@ -167,10 +169,10 @@ export function ScreenHeader({
           }
         >
           {clipboardBusy ? "读取中…" : "读剪切板"}
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="ghost"
           type="button"
-          className="btn btn-ghost"
           disabled={!canClipboard || clipboardBusy}
           onClick={onOpenClipboard}
           title={
@@ -180,16 +182,11 @@ export function ScreenHeader({
           }
         >
           写剪切板
-        </button>
+        </Button>
         {hasSnapshot ? (
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={onSave}
-            title="保存原图到系统下载目录"
-          >
+          <Button variant="ghost" type="button" onClick={onSave} title="保存原图到系统下载目录">
             保存图片
-          </button>
+          </Button>
         ) : null}
         <button
           type="button"
@@ -206,23 +203,18 @@ export function ScreenHeader({
         >
           {controlling ? "停止控制" : "开启控制"}
         </button>
-        <button
+        <Button
+          variant="ghost"
           type="button"
-          className="btn btn-ghost"
           disabled={targetBlocked || status !== "streaming"}
           onClick={onKeyframe}
           title="请求 agent 立即补一个关键帧（IDR）；命令只登记请求，由屏幕 UDP 循环下一拍发出"
         >
           请求关键帧
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={!agentId || targetBlocked}
-          onClick={onRestart}
-        >
+        </Button>
+        <Button variant="ghost" type="button" disabled={!agentId || targetBlocked} onClick={onRestart}>
           重连
-        </button>
+        </Button>
       </div>
     </div>
   );

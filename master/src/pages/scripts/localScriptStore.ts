@@ -8,12 +8,7 @@
 // localStorage 仍保留一份镜像：useNavCounts 与页面徽章依赖 loadScripts() 同步取值，
 // 且镜像让页面在文件层暂时不可用时仍能展示上次成功的数据。
 
-import {
-  localFsList,
-  localFsRead,
-  localFsStat,
-  localFsWrite,
-} from "../../lib/commands";
+import { localFsList, localFsRead, localFsStat, localFsWrite } from "../../lib/commands";
 import { parseScripts, saveScripts, type ScriptRecord } from "../../lib/scriptLibrary";
 import {
   buildSnapshotFileName,
@@ -143,10 +138,7 @@ export async function loadScriptLibrary(): Promise<ScriptRecord[]> {
  * @param now 快照时刻，默认系统时间；测试可注入固定值
  * @throws 写入或校验失败时抛出中文错误
  */
-export async function saveScriptLibrary(
-  records: ScriptRecord[],
-  now: Date = new Date(),
-): Promise<void> {
+export async function saveScriptLibrary(records: ScriptRecord[], now: Date = new Date()): Promise<void> {
   let listing: LocalFsListing;
   try {
     listing = await localFsList<LocalFsListing>();

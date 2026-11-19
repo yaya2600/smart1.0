@@ -123,10 +123,7 @@ export function trimToLimit(lines: readonly string[], max: number): string[] {
  * 不能按字节偏移推行号：UTF-8 多字节字符与 CRLF 都可能跨块。
  * 这里只做「拼接 → 按 LF 切 → 最后一段回填 pending」。
  */
-export function splitChunk(
-  chunk: string,
-  pending: string,
-): { lines: string[]; pending: string } {
+export function splitChunk(chunk: string, pending: string): { lines: string[]; pending: string } {
   const combined = pending + chunk;
   if (combined.length === 0) {
     return { lines: [], pending: "" };

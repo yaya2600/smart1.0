@@ -1,18 +1,28 @@
 // 进程列表弹窗：真实下发 `ps` 命令并解析 agent 回包。
 //
-// 数据来源是 teamserver 的 `POST /agents/{id}/task` + `GET /agents/{id}/output`，
+// 数据来源是本机 Core 的任务下发与输出读取，
 // 不读取任何前端演示数据。等待期间显示明确的加载态；超过 20 秒没有回包时
 // 提示「agent 未响应」，让操作员区分「没有进程」和「命令没送达」。
 import { useEffect, useState } from "react";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
 import {
   describeAgentTaskError,
   runProcessList,
   TASK_TIMEOUT_MS,
   type ProcessRow,
 } from "../lib/sessionActions";
-import { IconClose, IconInbox, IconList, IconWarning } from "./icons";
+import { IconInbox, IconList, IconWarning } from "./icons";
 import { Pager } from "./Pager";
 import { useClientPager } from "../lib/useClientPager";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./ui/table";
 
 /** 超时秒数：只用于界面文案，避免在 JSX 里写魔数。 */
 const TASK_TIMEOUT_SECONDS = TASK_TIMEOUT_MS / 1000;
@@ -66,48 +76,32 @@ export function ProcessListDialog({ agentId, host, onClose }: ProcessListDialogP
     };
   }, [agentId, reloadToken]);
 
-  // Esc 关闭弹窗；加载中也可以关闭，后台请求会被 cancelled 标记丢弃。
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
       }}
     >
-      <div
-        className="dialog task-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="processListTitle"
-        aria-busy={loading}
-      >
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon accent" aria-hidden="true">
+      <DialogContent className="max-w-[720px]" aria-busy={loading}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-surface-2 text-primary"
+              aria-hidden="true"
+            >
               <IconList className="i-16" />
             </span>
             <div>
-              <h2 id="processListTitle">进程列表</h2>
-              <p>
+              <DialogTitle>进程列表</DialogTitle>
+              <DialogDescription>
                 <span className="mono">{agentId}</span> · {host} · 实时读取 agent 进程表
-              </p>
+              </DialogDescription>
             </div>
           </div>
-          <button type="button" className="icon-btn" aria-label="关闭进程列表" onClick={onClose}>
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
-        <div className="task-body">
+        <div className="flex min-h-[240px] flex-col gap-3">
           {loading ? (
             <div className="task-state" role="status">
               <span className="task-spinner" aria-hidden="true" />
@@ -121,13 +115,9 @@ export function ProcessListDialog({ agentId, host, onClose }: ProcessListDialogP
               </span>
               <h3>进程列表读取失败</h3>
               <p>{error}</p>
-              <button
-                type="button"
-                className="btn btn-soft"
-                onClick={() => setReloadToken((value) => value + 1)}
-              >
+              <Button variant="soft" type="button" onClick={() => setReloadToken((value) => value + 1)}>
                 重新读取
-              </button>
+              </Button>
             </div>
           ) : rows && rows.length === 0 ? (
             <div className="task-state">
@@ -139,41 +129,45 @@ export function ProcessListDialog({ agentId, host, onClose }: ProcessListDialogP
             </div>
           ) : (
             <div className="task-table-wrap">
-              <table className="task-table process-table">
-                <thead>
-                  <tr>
-                    <th className="col-name">名称</th>
-                    <th className="col-pid">PID</th>
-                    <th className="col-ppid">PPID</th>
-                    <th className="col-session">会话</th>
-                    <th className="col-arch">架构</th>
-                    <th className="col-threads">线程</th>
-                    <th className="col-user">用户</th>
-                  </tr>
-                </thead>
-                <tbody>
+              <Table className="task-table process-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="col-name">名称</TableHead>
+                    <TableHead className="col-pid">PID</TableHead>
+                    <TableHead className="col-ppid">PPID</TableHead>
+                    <TableHead className="col-session">会话</TableHead>
+                    <TableHead className="col-arch">架构</TableHead>
+                    <TableHead className="col-threads">线程</TableHead>
+                    <TableHead className="col-user">用户</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {pager.slice.map((row) => (
-                    <tr key={`${row.pid}-${row.name}`}>
-                      <td className="col-name mono" title={row.name}>{row.name}</td>
-                      <td className="col-pid mono">{row.pid}</td>
-                      <td className="col-ppid mono">{row.ppid}</td>
-                      <td className="col-session mono">{row.session}</td>
-                      <td className="col-arch">{row.arch || "—"}</td>
-                      <td className="col-threads mono">{row.threads}</td>
-                      <td className="col-user" title={row.user || undefined}>{row.user || "—"}</td>
-                    </tr>
+                    <TableRow key={`${row.pid}-${row.name}`}>
+                      <TableCell className="col-name mono" title={row.name}>
+                        {row.name}
+                      </TableCell>
+                      <TableCell className="col-pid mono">{row.pid}</TableCell>
+                      <TableCell className="col-ppid mono">{row.ppid}</TableCell>
+                      <TableCell className="col-session mono">{row.session}</TableCell>
+                      <TableCell className="col-arch">{row.arch || "—"}</TableCell>
+                      <TableCell className="col-threads mono">{row.threads}</TableCell>
+                      <TableCell className="col-user" title={row.user || undefined}>
+                        {row.user || "—"}
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
           )}
         </div>
 
-        <div className="dialog-foot task-foot">
-          <span className="task-foot-meta">
+        <DialogFooter>
+          <span className="min-w-0 break-words text-[10.5px] text-text-3">
             {loading ? "读取中…" : error ? "读取失败" : `共 ${rows?.length ?? 0} 个进程`}
           </span>
-          <div className="task-foot-end">
+          <div className="ml-auto flex items-center gap-2.5">
             <Pager
               total={rows?.length ?? 0}
               limit={pager.limit}
@@ -182,12 +176,12 @@ export function ProcessListDialog({ agentId, host, onClose }: ProcessListDialogP
               onOffsetChange={pager.setOffset}
               onLimitChange={pager.setLimit}
             />
-            <button type="button" className="btn btn-soft" onClick={onClose}>
+            <Button variant="soft" type="button" onClick={onClose}>
               关闭
-            </button>
+            </Button>
           </div>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

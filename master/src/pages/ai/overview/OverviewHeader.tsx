@@ -3,6 +3,7 @@
 // 只引类型：本组件不持有 state，setFilter 的写入函数由页面传入。
 // Dispatch<SetStateAction<T>> 与 useState 的 setter 完全同签名，页面可直接透传。
 import type { Dispatch, RefObject, SetStateAction } from "react";
+import { Input } from "../../../components/ui/input";
 import type { FilterState, OsTab } from "../../../lib/sessionFilter";
 import { IconSearch } from "../../../components/icons";
 import { FilterMenu } from "../../../components/SessionPanel";
@@ -46,7 +47,7 @@ export function OverviewHeader({
 }: OverviewHeaderProps) {
   // 根节点是单个 div，避免出现 Fragment 让上层布局伪类失效。
   return (
-  // 根节点分左右两栏：左侧页签组，右侧工具区，窄屏由 CSS 折行。
+    // 根节点分左右两栏：左侧页签组，右侧工具区，窄屏由 CSS 折行。
     <div className="panel-head">
       {/* 页签组包一层容器，便于后续加「全部会话」之类的前置按钮，
           目前只有系统页签，不额外渲染占位元素。
@@ -67,7 +68,8 @@ export function OverviewHeader({
               onClick={() => switchTab(tab.key)}
             >
               {/* 文案与计数之间不留空格，计数由 CSS 控制间距 */}
-              {tab.label}<span className="seg-count">{counts[tab.key]}</span>
+              {tab.label}
+              <span className="seg-count">{counts[tab.key]}</span>
             </button>
           ))}
         </div>
@@ -118,7 +120,7 @@ export function OverviewHeader({
         <div className="search-box">
           {/* 图标仅作视觉提示，不承担点击聚焦功能 */}
           <IconSearch className="i-14" />
-          <input
+          <Input
             ref={searchRef}
             type="search"
             // 占位文案说明可搜索的三个维度，与 sessionFilter 的匹配字段一致

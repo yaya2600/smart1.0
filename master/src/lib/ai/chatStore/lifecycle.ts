@@ -6,14 +6,7 @@
 import { getAiStatus } from "../runApi.ts";
 import { startAiEventBridge } from "./bridge.ts";
 import { describeError } from "./model.ts";
-import {
-  commit,
-  getStarted,
-  markStarted,
-  setAiInfo,
-  setStatusError,
-  setStatusLoading,
-} from "./state.ts";
+import { commit, getStarted, markStarted, setAiInfo, setStatusError, setStatusLoading } from "./state.ts";
 
 /** 状态刷新防重入标记；并发调用只保留第一次。 */
 let statusGuard = false;

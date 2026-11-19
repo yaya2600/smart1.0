@@ -4,8 +4,11 @@
 // 对外开放；新增 / 关闭即时生效，因此这里只收集参数、展示服务端账本，
 // 不做任何网络连接。
 import { SOCKS_BIND_HINT, type SocksServerRow } from "../lib/socketsApi";
+import { Input } from "./ui/input";
+import { Button } from "./ui/button";
 import { SOCKS_BUSY_PREFIX } from "../lib/socketRelayForm";
 import { RelayListShell } from "./RelayListShell";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./ui/table";
 
 /** SOCKS5 面板入参。 */
 export interface SocksRelayPanelProps {
@@ -63,20 +66,18 @@ export function SocksRelayPanel({
     <>
       <div className="field">
         <label htmlFor="relaySocksBind">监听地址</label>
-        <input
+        <Input
           id="relaySocksBind"
           className={bindAddrError ? "is-invalid" : undefined}
           placeholder="127.0.0.1"
           value={bindAddr}
           onChange={(event) => onBindAddrChange(event.target.value)}
         />
-        <p className={bindAddrError ? "field-error is-visible" : "field-error"}>
-          {bindAddrError ?? ""}
-        </p>
+        <p className={bindAddrError ? "field-error is-visible" : "field-error"}>{bindAddrError ?? ""}</p>
       </div>
       <div className="field">
         <label htmlFor="relaySocksPort">本地端口</label>
-        <input
+        <Input
           id="relaySocksPort"
           className={portError ? "is-invalid" : undefined}
           inputMode="numeric"
@@ -84,9 +85,7 @@ export function SocksRelayPanel({
           value={port}
           onChange={(event) => onPortChange(event.target.value)}
         />
-        <p className={portError ? "field-error is-visible" : "field-error"}>
-          {portError ?? ""}
-        </p>
+        <p className={portError ? "field-error is-visible" : "field-error"}>{portError ?? ""}</p>
       </div>
       <p className="form-note">{SOCKS_BIND_HINT}</p>
 
@@ -102,36 +101,37 @@ export function SocksRelayPanel({
         onRefresh={onRefresh}
       >
         <div className="task-table-wrap relay-table-wrap">
-          <table className="task-table relay-table">
-            <thead>
-              <tr>
-                <th className="col-relay-main">端口</th>
-                <th>监听地址</th>
-                <th className="col-relay-action">操作</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table className="task-table relay-table">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="col-relay-main">端口</TableHead>
+                <TableHead>监听地址</TableHead>
+                <TableHead className="col-relay-action">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {rows.map((row) => {
                 const key = `${SOCKS_BUSY_PREFIX}${row.port}`;
                 return (
-                  <tr key={key}>
-                    <td className="mono">{row.port}</td>
-                    <td className="mono">{row.localAddr}</td>
-                    <td className="col-relay-action">
-                      <button
+                  <TableRow key={key}>
+                    <TableCell className="mono">{row.port}</TableCell>
+                    <TableCell className="mono">{row.localAddr}</TableCell>
+                    <TableCell className="col-relay-action">
+                      <Button
+                        variant="danger-soft"
+                        className="relay-row-btn"
                         type="button"
-                        className="btn btn-danger-soft relay-row-btn"
                         disabled={busyKey !== null}
                         onClick={() => onKill(row)}
                       >
                         {busyKey === key ? "关闭中…" : "关闭"}
-                      </button>
-                    </td>
-                  </tr>
+                      </Button>
+                    </TableCell>
+                  </TableRow>
                 );
               })}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       </RelayListShell>
     </>

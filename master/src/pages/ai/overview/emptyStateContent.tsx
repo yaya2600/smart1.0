@@ -2,6 +2,7 @@
 // 返回纯数据（含 JSX 按钮），主组件只负责渲染，不再堆叠 if 分支。
 // 这里只生成纯数据与按钮节点，不引入任何状态或请求。
 import type { Dispatch, SetStateAction } from "react";
+import { Button } from "../../../components/ui/button";
 import type { FilterState } from "../../../lib/sessionFilter";
 import { INITIAL_FILTER } from "../../../lib/sessionFilter";
 import { IconInbox, IconWarning } from "../../../components/icons";
@@ -61,9 +62,9 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       detail: "请检查连接配置后重试：" + summarizeError(error),
       // 重试只重新拉取列表，不改变当前筛选条件。
       action: (
-        <button className="btn btn-soft" onClick={() => void refresh()}>
+        <Button variant="soft" onClick={() => void refresh()}>
           重试
-        </button>
+        </Button>
       ),
       foot: "同步失败",
       isError: true,
@@ -91,12 +92,13 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       detail: "当前没有 agent 在线，历史会话 " + sessionCount + " 条已隐藏。",
       // 关闭仅在线开关即可恢复全部历史会话，不修改搜索关键词。
       action: (
-        <button
-          className="btn btn-soft"
+        <Button
+          variant="soft"
+
           onClick={() => setFilter((prev) => ({ ...prev, onlineOnly: false }))}
         >
           显示历史会话
-        </button>
+        </Button>
       ),
       foot: "暂无在线会话",
       isError: false,
@@ -111,9 +113,9 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
     detail: "调整筛选条件或搜索关键词后重试。",
     // 清除筛选回到初始值，包括搜索词、在线开关与分页偏移。
     action: (
-      <button className="btn btn-soft" onClick={() => setFilter(INITIAL_FILTER)}>
+      <Button variant="soft" onClick={() => setFilter(INITIAL_FILTER)}>
         清除筛选
-      </button>
+      </Button>
     ),
     // 页脚沿用简短摘要，避免在空态里重复整段说明。
     foot: "没有匹配的会话",

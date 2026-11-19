@@ -66,10 +66,7 @@ export async function lootDelete(id: number): Promise<LootDeleteResult> {
  * `names` 与 `ids` 按下标对齐；缺省时由 Rust 侧按条目信息推导文件名。
  * 空选择直接回空结果，省掉一次 IPC 往返（命令本身也会短路）。
  */
-export async function lootSaveManyToDownload(
-  ids: number[],
-  names?: string[],
-): Promise<LootSaveManyResult> {
+export async function lootSaveManyToDownload(ids: number[], names?: string[]): Promise<LootSaveManyResult> {
   if (ids.length === 0) {
     return { saved: [], failed: [] };
   }
@@ -87,9 +84,7 @@ export async function lootSaveManyToDownload(
  * 命令读取的 camelCase（`agentId`）；`name/file_path/since/until` 服务端不收，
  * 这里直接丢弃，避免静默失效。order 为默认值时不下发，交给 core 兜底。
  */
-export async function lootListOrdered(
-  params: LootQuery & { order?: LootOrderKey },
-): Promise<unknown> {
+export async function lootListOrdered(params: LootQuery & { order?: LootOrderKey }): Promise<unknown> {
   const normalized = normalizeLootQuery({
     kind: params.kind,
     agentId: params.agentId,

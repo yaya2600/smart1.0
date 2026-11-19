@@ -14,6 +14,8 @@
 // - 有错误：浮层压住输出区中央，关闭后 error 输出行仍然保留。
 
 import { useEffect, useRef } from "react";
+import { Button } from "../../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { IconClose, IconWarning } from "../../components/icons";
 import { isWindowsSession } from "../../lib/scriptLibrary";
 import type { ScriptOutputKind, ScriptOutputLine, ScriptErrorView } from "./useScriptRun";
@@ -127,43 +129,35 @@ export function ScriptRunPanel({
       <div className="scripts-exec-bar">
         <label className="term-agent-picker">
           <span className="term-agent-label">目标</span>
-          <select
-            className="term-select"
-            value={agentId}
-            onChange={(event) => onSelectAgent(event.target.value)}
-            disabled={sessions.length === 0}
-          >
-            {sessions.length === 0 ? <option value="">无可用会话</option> : null}
-            {sessions.map((session) => (
-              <option key={session.id} value={session.id} disabled={!isWindowsSession(session)}>
-                {session.host} · {session.agent}
-                {isWindowsSession(session) ? "" : "（Linux，不可执行）"}
-              </option>
-            ))}
-          </select>
+          <Select value={agentId || undefined} onValueChange={onSelectAgent} disabled={sessions.length === 0}>
+            <SelectTrigger
+              className="h-6 max-w-[260px] border-0 bg-transparent px-1 text-[11.5px]"
+              aria-label="选择目标会话"
+            >
+              <SelectValue placeholder="无可用会话" />
+            </SelectTrigger>
+            <SelectContent>
+              {sessions.map((session) => (
+                <SelectItem key={session.id} value={session.id} disabled={!isWindowsSession(session)}>
+                  {session.host} · {session.agent}
+                  {isWindowsSession(session) ? "" : "（Linux，不可执行）"}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </label>
         {/* 执行：running 时文案变为「下发中…」，按钮同时被 canRun 禁用 */}
-        <button type="button" className="btn btn-primary" disabled={!canRun} onClick={onRun}>
+        <Button variant="primary" type="button" disabled={!canRun} onClick={onRun}>
           {running ? "下发中…" : "执行脚本"}
-        </button>
+        </Button>
         {/* 复制：没有输出时禁用；复制成功/失败的提示由页面壳负责 */}
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={outputs.length === 0}
-          onClick={onCopy}
-        >
+        <Button variant="ghost" type="button" disabled={outputs.length === 0} onClick={onCopy}>
           复制输出
-        </button>
+        </Button>
         {/* 清屏：输出和错误浮层一起清；目标选择保持不变 */}
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={outputs.length === 0 && !errorView}
-          onClick={onClear}
-        >
+        <Button variant="ghost" type="button" disabled={outputs.length === 0 && !errorView} onClick={onClear}>
           清屏
-        </button>
+        </Button>
         {/* 右侧提示：不可执行时优先说明原因，否则说明执行用的是当前编辑器内容 */}
         <span className="scripts-exec-hint">
           {target && !windowsTarget
@@ -204,12 +198,8 @@ export function ScriptRunPanel({
               <strong>脚本执行失败</strong>
               {errorView.status || errorView.code ? (
                 <div className="term-error-meta">
-                  {errorView.status ? (
-                    <span className="term-error-status">{errorView.status}</span>
-                  ) : null}
-                  {errorView.code ? (
-                    <span className="term-error-code">{errorView.code}</span>
-                  ) : null}
+                  {errorView.status ? <span className="term-error-status">{errorView.status}</span> : null}
+                  {errorView.code ? <span className="term-error-code">{errorView.code}</span> : null}
                 </div>
               ) : null}
               <p>{errorView.message}</p>

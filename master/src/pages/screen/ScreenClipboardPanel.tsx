@@ -5,6 +5,8 @@
 //! 操作员不用再去别处找正文。
 
 import { useEffect, useState } from "react";
+import { Textarea } from "../../components/ui/textarea";
+import { Button } from "../../components/ui/button";
 import { CLIPBOARD_MAX_BYTES } from "../../lib/clipboardCodec";
 import type { ClipboardResult } from "./useScreenClipboard";
 
@@ -71,7 +73,7 @@ export function ScreenClipboardPanel({
           {bytes} / {CLIPBOARD_MAX_BYTES} 字节
         </span>
       </div>
-      <textarea
+      <Textarea
         className="screen-clipboard-input"
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
@@ -81,20 +83,21 @@ export function ScreenClipboardPanel({
       />
       <div className="screen-clipboard-actions">
         <span className="screen-clipboard-hint">
-          {blockedReason ?? (overLimit ? "超过 256 KiB 上限，请删减后再写入" : "写入后立即下发 2610；回车不会换行提交")}
+          {blockedReason ??
+            (overLimit ? "超过 256 KiB 上限，请删减后再写入" : "写入后立即下发 2610；回车不会换行提交")}
         </span>
-        <button
+        <Button
+          variant="ghost"
           type="button"
-          className="btn btn-ghost"
           disabled={!canWrite}
           onClick={() => onWrite(draft)}
           title={blockedReason ?? (overLimit ? "超过 256 KiB 上限" : "下发 2610 Set 请求")}
         >
           {busy ? "写入中…" : "写入"}
-        </button>
-        <button type="button" className="btn btn-ghost" onClick={onClose}>
+        </Button>
+        <Button variant="ghost" type="button" onClick={onClose}>
           收起
-        </button>
+        </Button>
       </div>
       {error ? <div className="screen-clipboard-error">{error}</div> : null}
       {result ? (

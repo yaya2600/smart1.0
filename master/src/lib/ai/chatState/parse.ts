@@ -50,9 +50,7 @@ function readSelection(value: unknown): string | null {
  * 只接受有限非负数并向下取整，防止手改 JSON 写入 NaN / Infinity 后排序错乱。
  */
 function readTimestamp(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? Math.floor(value)
-    : fallback;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
 }
 
 /** 判断未知值是否是合法 run 状态；枚举外的值一律拒绝。 */
@@ -278,9 +276,7 @@ export function parseAiChat(raw: string | null): PersistedAiChat | null {
 
   // 按创建时间从旧到新排列；列表展示时再倒序，恢复后的顺序保持稳定。
   conversations.sort((left, right) => left.createdAtMs - right.createdAtMs);
-  const kept = conversations.slice(
-    Math.max(0, conversations.length - AI_CHAT_CONVERSATION_LIMIT),
-  );
+  const kept = conversations.slice(Math.max(0, conversations.length - AI_CHAT_CONVERSATION_LIMIT));
   // activeId 指向被裁掉的会话时回落到最后一条，保证选中项一定存在。
   const requestedActive = readString(source.activeId) ?? "";
   const activeId = kept.some((conversation) => conversation.id === requestedActive)

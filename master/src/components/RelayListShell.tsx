@@ -3,6 +3,7 @@
 // 两张表（SOCKS5 / rportfwd）只有表格列不同，外壳完全一致，
 // 因此抽成组件避免重复，也保证两个面板的交互口径不会漂移。
 import type { ReactNode } from "react";
+import { Button } from "./ui/button";
 import { IconWarning } from "./icons";
 
 /** 列表外壳入参。 */
@@ -50,9 +51,9 @@ export function RelayListShell({
       <div className="relay-empty is-error" role="alert">
         <IconWarning className="i-16" />
         <span>{listError}</span>
-        <button type="button" className="btn btn-soft" onClick={onRefresh}>
+        <Button variant="soft" type="button" onClick={onRefresh}>
           重新读取
-        </button>
+        </Button>
       </div>
     );
   } else if (count === 0) {
@@ -67,14 +68,15 @@ export function RelayListShell({
         <span className="relay-list-title">
           {title} · {count} 条
         </span>
-        <button
+        <Button
+          variant="danger-soft"
+          className="relay-row-btn"
           type="button"
-          className="btn btn-danger-soft relay-row-btn"
           disabled={clearDisabled}
           onClick={onClear}
         >
           {clearing ? "清理中…" : "全部关闭"}
-        </button>
+        </Button>
       </div>
       {body}
     </div>

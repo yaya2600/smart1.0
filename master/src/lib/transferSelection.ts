@@ -112,10 +112,7 @@ export function toggleSelectAll(
 }
 
 /** 从选区中剔除已不可见的行（目录刷新后调用），避免选中幽灵项。 */
-export function pruneSelection(
-  selected: ReadonlySet<string>,
-  visibleKeys: readonly string[],
-): Set<string> {
+export function pruneSelection(selected: ReadonlySet<string>, visibleKeys: readonly string[]): Set<string> {
   const visible = new Set(visibleKeys);
   const next = new Set<string>();
   for (const key of selected) {

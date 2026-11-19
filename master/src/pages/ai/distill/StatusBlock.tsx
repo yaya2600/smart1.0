@@ -9,6 +9,7 @@
 // 3. 空态不给「重试」按钮：同一份会话重试一次结果不会变，只会浪费一次模型调用。
 
 import { IconWarning } from "../../../components/icons";
+import { Button } from "../../../components/ui/button";
 import type { LoadPhase } from "../../../lib/ai/distill/types";
 
 /** 状态块入参。 */
@@ -41,9 +42,9 @@ export function DistillStatus(props: DistillStatusProps) {
       <div className="distill-state is-error" role="alert">
         <IconWarning className="i-18" />
         <p>{props.error}</p>
-        <button type="button" className="btn btn-soft" onClick={props.onRetry}>
+        <Button variant="soft" type="button" onClick={props.onRetry}>
           重试
-        </button>
+        </Button>
       </div>
     );
   }

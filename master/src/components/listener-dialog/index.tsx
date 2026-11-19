@@ -8,8 +8,17 @@
 //
 // 编辑模式（P18b-2）由父级传入 initial 回填当前配置；名称只读，因为
 // listener_update 要求内层 config.name 与目标名一致，不允许隐式改名。
-import { useEffect, useState, type FormEvent } from "react";
-import { IconClose, IconRadar } from "../icons";
+import { useState, type FormEvent } from "react";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../ui/dialog";
+import { IconRadar } from "../icons";
 import type { ListenerCreateInput, ListenerProtocolChoice } from "../../lib/listenerActions";
 import { TextField } from "./TextField";
 
@@ -85,15 +94,6 @@ export function ListenerDialog({
   // 字段错误
   const [errors, setErrors] = useState<FieldErrors>({});
 
-  // Esc 关闭；提交中不允许关闭，避免请求结果丢失
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, submitting]);
-
   /** 输入变化时清除该字段的旧错误。 */
   const clearError = (key: FieldKey) => {
     setErrors((previous) => {
@@ -154,38 +154,31 @@ export function ListenerDialog({
   };
 
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !submitting) onClose();
       }}
     >
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="listenerDialogTitle">
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon accent" aria-hidden="true">
+      <DialogContent className="max-w-[476px]" showCloseButton={!submitting} aria-busy={submitting}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-surface-2 text-primary"
+              aria-hidden="true"
+            >
               <IconRadar className="i-16" />
             </span>
             <div>
-              <h2 id="listenerDialogTitle">{isEdit ? "编辑监听器" : "新建监听器"}</h2>
-              <p>
+              <DialogTitle id="listenerDialogTitle">{isEdit ? "编辑监听器" : "新建监听器"}</DialogTitle>
+              <DialogDescription>
                 {isEdit
                   ? "保存后由 Core 整体替换配置；运行中的监听器会先停止再按新配置重启。"
                   : "创建后处于未启动状态，需在列表中手动启动。"}
-              </p>
+              </DialogDescription>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={isEdit ? "关闭编辑监听器" : "关闭新建监听器"}
-            onClick={onClose}
-            disabled={submitting}
-          >
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
         <form className="listener-form" onSubmit={handleSubmit} noValidate>
           <TextField
@@ -293,25 +286,20 @@ export function ListenerDialog({
           />
 
           <p className="form-note">
-            HTTP/HTTPS 监听器启动后才会绑定端口；HTTPS 指定证书后 Core 每 30 秒检查文件变更并热加载，未提供时生成运行时自签名证书。
+            HTTP/HTTPS 监听器启动后才会绑定端口；HTTPS 指定证书后 Core 每 30
+            秒检查文件变更并热加载，未提供时生成运行时自签名证书。
           </p>
 
-          <div className="dialog-foot">
-            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={submitting}>
+          <DialogFooter>
+            <Button variant="ghost" type="button" onClick={onClose} disabled={submitting}>
               取消
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting
-                ? isEdit
-                  ? "保存中…"
-                  : "创建中…"
-                : isEdit
-                  ? "保存配置"
-                  : "创建监听器"}
-            </button>
-          </div>
+            </Button>
+            <Button variant="primary" type="submit" disabled={submitting}>
+              {submitting ? (isEdit ? "保存中…" : "创建中…") : isEdit ? "保存配置" : "创建监听器"}
+            </Button>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

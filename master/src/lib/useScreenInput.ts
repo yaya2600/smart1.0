@@ -19,13 +19,7 @@ import {
   splitTextEvents,
   type InputEvent,
 } from "./screenInput";
-import {
-  InputTracker,
-  codeToVk,
-  normalizeCoord,
-  normalizeWheel,
-  releaseAllBatches,
-} from "./screenInputKeys";
+import { InputTracker, codeToVk, normalizeCoord, normalizeWheel, releaseAllBatches } from "./screenInputKeys";
 import { resolveKeyDown } from "./screenInputIntent";
 
 /** 合批窗口，单位毫秒。约一帧：既压住命令条数，又不让人感觉到延迟。 */
@@ -57,13 +51,7 @@ export interface ScreenInputParams {
  * 事件来源分两处：鼠标绑在 canvas 上（只有画面区域能点），键盘绑在 window 上
  * （控制态下整页键盘都属于目标机，包括 F 键与方向键）。
  */
-export function useScreenInput({
-  agentId,
-  enabled,
-  canvasRef,
-  onError,
-  onEscape,
-}: ScreenInputParams): void {
+export function useScreenInput({ agentId, enabled, canvasRef, onError, onEscape }: ScreenInputParams): void {
   // 按键记账：既是 DOM 去重，也是「全部抬起」的依据
   const trackerRef = useRef<InputTracker>(new InputTracker());
   // 批次序号；只用于日志与调试，按 u32 回绕
@@ -152,31 +140,34 @@ export function useScreenInput({
    * @param targetOverride 指定目标 agent；切换目标时用它把旧目标上的按键抬起，
    *                       缺省用当前 agentId
    */
-  const releaseAll = useCallback((targetOverride?: string) => {
-    const target = targetOverride ?? agentIdRef.current;
-    // 丢弃尚未发出的排队事件：释放之后不能再补发按下
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    queueRef.current = [];
-    if (!target) {
-      trackerRef.current.clear();
-      return;
-    }
-    const batches = releaseAllBatches(seqRef.current, trackerRef.current);
-    if (batches.length === 0) return;
-    const last = batches[batches.length - 1];
-    if (last !== undefined) seqRef.current = (last.seq + 1) >>> 0;
-    for (const batch of batches) {
-      const payload = base64FromBytes(batch.bytes);
-      chainRef.current = chainRef.current
-        .then(async () => {
-          await sendScreenInput(target, payload);
-        })
-        .catch(reportError);
-    }
-  }, [reportError]);
+  const releaseAll = useCallback(
+    (targetOverride?: string) => {
+      const target = targetOverride ?? agentIdRef.current;
+      // 丢弃尚未发出的排队事件：释放之后不能再补发按下
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      queueRef.current = [];
+      if (!target) {
+        trackerRef.current.clear();
+        return;
+      }
+      const batches = releaseAllBatches(seqRef.current, trackerRef.current);
+      if (batches.length === 0) return;
+      const last = batches[batches.length - 1];
+      if (last !== undefined) seqRef.current = (last.seq + 1) >>> 0;
+      for (const batch of batches) {
+        const payload = base64FromBytes(batch.bytes);
+        chainRef.current = chainRef.current
+          .then(async () => {
+            await sendScreenInput(target, payload);
+          })
+          .catch(reportError);
+      }
+    },
+    [reportError],
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;

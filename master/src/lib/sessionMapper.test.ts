@@ -1,4 +1,4 @@
-//! 会话映射单元测试：锁定 Windows/Linux 系统串拼装与旧版 teamserver 兜底。
+//! 会话映射单元测试：锁定 Windows/Linux 系统串拼装与旧版服务端兜底。
 //! 运行：node --experimental-strip-types --test src/lib/sessionMapper.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -46,7 +46,7 @@ test("Windows 版本串保留 build 号", () => {
   assert.equal(row.agent, "Specter");
 });
 
-test("旧版 teamserver 的 Unknown Phantom 兜底为 Linux", () => {
+test("旧版服务端的 Unknown Phantom 兜底为 Linux", () => {
   const row = toSessionRecord(
     agent({
       ProcessName: "phantom",
@@ -62,7 +62,7 @@ test("旧版 teamserver 的 Unknown Phantom 兜底为 Linux", () => {
   assert.equal(row.agent, "Phantom");
 });
 
-test("旧版 teamserver 缺 AgentType 时按进程名识别 Phantom", () => {
+test("旧版服务端缺 AgentType 时按进程名识别 Phantom", () => {
   const row = toSessionRecord(
     agent({
       ProcessName: "phantom-http-gnu",

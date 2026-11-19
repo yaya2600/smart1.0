@@ -2,9 +2,11 @@
 // 只做渲染，不持有写操作状态；启停、编辑、删除、证书热加载与重试都通过 props 回传给页面层。
 // 空态与表格互斥显示，复用首页 .table-wrap.is-empty 的卡片样式。
 import { IconInbox, IconRadar, IconWarning } from "../../components/icons";
+import { Button } from "../../components/ui/button";
 import { ListenerRow } from "../../components/ListenerRow";
 import type { ListenerActionKind } from "../../lib/listenerActions";
 import type { ApiListenerSummary } from "../../lib/listenerTypes";
+import { Table, TableHeader, TableBody, TableRow, TableHead } from "../../components/ui/table";
 
 /** 状态筛选：all=全部、running=运行中、inactive=未运行（含 Created/Stopped/Error）。 */
 export type StatusFilter = "all" | "running" | "inactive";
@@ -82,17 +84,17 @@ export function ListenerTable({
 
   return (
     <div className={isEmpty ? "table-wrap is-empty" : "table-wrap"}>
-      <table className="session-table listener-table">
-        <thead>
-          <tr>
+      <Table className="session-table listener-table">
+        <TableHeader>
+          <TableRow>
             {HEADER_COLUMNS.map((column) => (
-              <th key={column.className} className={column.className}>
+              <TableHead key={column.className} className={column.className}>
                 {column.label}
-              </th>
+              </TableHead>
             ))}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {listeners.map((listener) => (
             <ListenerRow
               key={listener.name}
@@ -105,8 +107,8 @@ export function ListenerTable({
               onReloadTls={onReloadTls}
             />
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
 
       {/* 空态：加载中 / 加载失败 / 无监听器 / 筛选无结果 */}
       <div className="empty">
@@ -119,15 +121,13 @@ export function ListenerTable({
             <IconInbox className="i-20" />
           )}
         </div>
-        <h3>
-          {errorOnly ? "无法加载监听器" : loading ? "正在加载监听器…" : "没有匹配的监听器"}
-        </h3>
+        <h3>{errorOnly ? "无法加载监听器" : loading ? "正在加载监听器…" : "没有匹配的监听器"}</h3>
         <p>{emptyText}</p>
         {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
         {errorOnly ? (
-          <button type="button" className="btn btn-soft" onClick={onRetry} disabled={refreshing}>
+          <Button variant="soft" type="button" onClick={onRetry} disabled={refreshing}>
             重试
-          </button>
+          </Button>
         ) : null}
       </div>
     </div>

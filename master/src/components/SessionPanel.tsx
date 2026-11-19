@@ -8,6 +8,8 @@ import { useEffect, useRef, useState } from "react";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { heartbeatGrade, permPillClass } from "../lib/sessionFilter";
 import { IconCheck, IconChevronDown } from "./icons";
+import { TableRow, TableCell } from "./ui/table";
+import { Checkbox } from "./ui/checkbox";
 
 /**
  * 筛选下拉菜单：点击组件外部即收起的通用下拉。
@@ -129,7 +131,7 @@ export function SessionRow({
   if (checked) classes.push("is-picked");
 
   return (
-    <tr
+    <TableRow
       className={classes.join(" ")}
       tabIndex={0}
       aria-label={`会话 ${row.id}，主机 ${row.host}，${row.status === "active" ? "活跃" : "休眠"}`}
@@ -155,59 +157,65 @@ export function SessionRow({
         }
       }}
     >
-      <td className="col-id" data-label="会话">
+      <TableCell className="col-id" data-label="会话">
         <div className="col-id-wrap">
-          <input
-            type="checkbox"
-            className="row-check"
+          <Checkbox
             checked={checked}
             aria-label={`选择会话 ${row.id}`}
-            onClick={(event) => event.stopPropagation()}
-            onChange={(event) => {
-              // 复选框天然是「切换」语义，按 Ctrl 单击处理；Shift 仍可扩展区间
-              onSelect(row.id, true, (event.nativeEvent as MouseEvent).shiftKey);
+            // 勾选语义在 click 上处理：Shift 是区间连选，只能从鼠标事件里读修饰键，
+            // onCheckedChange 拿不到原始事件；受控值仍由父级 checked 决定。
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelect(row.id, true, event.shiftKey);
             }}
+            // 行本身把 Space 当作「打开详情」，这里拦掉键盘冒泡，避免勾选时同时开抽屉。
+            onKeyDown={(event) => event.stopPropagation()}
           />
           <div className="col-id-body">
             <div className="cell-primary session-id">
-              <span className={row.status === "active" ? "status-dot" : "status-dot is-sleep"} aria-hidden="true" />
+              <span
+                className={row.status === "active" ? "status-dot" : "status-dot is-sleep"}
+                aria-hidden="true"
+              />
               <span className="mono">{row.id}</span>
             </div>
             <div className="cell-secondary">{row.agent} agent</div>
           </div>
         </div>
-      </td>
-      <td className="col-host" data-label="主机">
+      </TableCell>
+      <TableCell className="col-host" data-label="主机">
         <div className="cell-primary">{row.host}</div>
         <div className="cell-secondary mono">{row.domain}</div>
-      </td>
-      <td className="col-user" data-label="用户">
+      </TableCell>
+      <TableCell className="col-user" data-label="用户">
         <div className="cell-primary">{row.user}</div>
         <div className="cell-secondary">{accountKind(row.domain)}</div>
-      </td>
-      <td className="col-ip" data-label="IP 地址">
+      </TableCell>
+      <TableCell className="col-ip" data-label="IP 地址">
         <div className="cell-primary mono">{row.ip}</div>
         <div className="cell-secondary mono">{row.listener}</div>
-      </td>
-      <td className="col-process" data-label="进程 / PID">
+      </TableCell>
+      <TableCell className="col-process" data-label="进程 / PID">
         <div className="cell-primary">{row.process}</div>
         <div className="cell-secondary">PID {row.pid}</div>
-      </td>
-      <td className="col-os" data-label="操作系统">
+      </TableCell>
+      <TableCell className="col-os" data-label="操作系统">
         <div className="cell-primary">{row.os}</div>
         <div className="cell-secondary">{row.arch}</div>
-      </td>
-      <td className="col-perm" data-label="权限">
+      </TableCell>
+      <TableCell className="col-perm" data-label="权限">
         <span className={permPillClass(row.perm)}>{row.perm}</span>
-      </td>
-      <td className="col-sleep" data-label="睡眠 / 抖动">
+      </TableCell>
+      <TableCell className="col-sleep" data-label="睡眠 / 抖动">
         <div className="cell-primary mono">{row.sleep}s</div>
         <div className="cell-secondary">抖动 {row.jitter}%</div>
-      </td>
-      <td className="col-heartbeat" data-label="最后心跳">
-        <div className={`cell-primary heartbeat-ago is-${heartbeatGrade(row.heartbeat)}`}>{row.heartbeatLabel}</div>
+      </TableCell>
+      <TableCell className="col-heartbeat" data-label="最后心跳">
+        <div className={`cell-primary heartbeat-ago is-${heartbeatGrade(row.heartbeat)}`}>
+          {row.heartbeatLabel}
+        </div>
         <div className="cell-secondary mono">{row.exact}</div>
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   );
 }

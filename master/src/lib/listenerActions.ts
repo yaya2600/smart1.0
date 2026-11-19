@@ -148,9 +148,7 @@ function readTlsPath(value: unknown, field: "cert" | "key"): string {
 export function listenerToCreateInput(listener: ApiListenerSummary): ListenerCreateInput {
   const config = listener.config?.config ?? {};
   const hosts =
-    Array.isArray(config.hosts) && config.hosts.length > 0
-      ? config.hosts.join(",")
-      : DEFAULT_CALLBACK_HOST;
+    Array.isArray(config.hosts) && config.hosts.length > 0 ? config.hosts.join(",") : DEFAULT_CALLBACK_HOST;
   const protocol: ListenerProtocolChoice = config.secure === true ? "https" : "http";
   const port =
     typeof config.port_bind === "number"
@@ -160,9 +158,7 @@ export function listenerToCreateInput(listener: ApiListenerSummary): ListenerCre
     name: listener.name,
     protocol,
     hostBind:
-      typeof config.host_bind === "string" && config.host_bind.trim()
-        ? config.host_bind
-        : DEFAULT_HOST_BIND,
+      typeof config.host_bind === "string" && config.host_bind.trim() ? config.host_bind : DEFAULT_HOST_BIND,
     portBind: port,
     callbackHost: hosts,
     // 旧配置没有 cert 字段，回填空串即可让表单走自签分支。

@@ -126,27 +126,23 @@ export function Screen({
   // 剪切板与键鼠注入同门槛：家族支持 + 目标在线；不需要目标能出实时画面。
   const targetCanClipboard = Boolean(selectedOption && selectedOption.active && selectedOption.clipboard);
 
-  const { status, error, codec, decodeAcceleration, stats, restart, requestKeyframe } =
-    useScreenStream(streamAgentId, onFrame);
+  const { status, error, codec, decodeAcceleration, stats, restart, requestKeyframe } = useScreenStream(
+    streamAgentId,
+    onFrame,
+  );
 
   const toast = useToast();
 
   // 截图会盖住 canvas，抓图前必须先退出控制态，否则鼠标落在图片上发不出去。
   const handleCaptureStart = useCallback(() => setControlling(false), []);
-  const {
-    snapshot,
-    capturing,
-    captureError,
-    resetSnapshot,
-    captureSnapshot,
-    saveSnapshot,
-  } = useScreenSnapshot({
-    agentId,
-    targetKnown,
-    targetOffline,
-    onCaptureStart: handleCaptureStart,
-    toast,
-  });
+  const { snapshot, capturing, captureError, resetSnapshot, captureSnapshot, saveSnapshot } =
+    useScreenSnapshot({
+      agentId,
+      targetKnown,
+      targetOffline,
+      onCaptureStart: handleCaptureStart,
+      toast,
+    });
 
   // 剪切板面板：展开状态、下发 hook 与两个入口回调都收在 useClipboardPanel 里。
   const clipboard = useClipboardPanel({
@@ -306,12 +302,7 @@ export function Screen({
         onRestart={restart}
       />
 
-      <ScreenFooter
-        codec={codec}
-        decodeText={decodeText}
-        stats={stats}
-        firstFrameText={firstFrameText}
-      />
+      <ScreenFooter codec={codec} decodeText={decodeText} stats={stats} firstFrameText={firstFrameText} />
     </section>
   );
 }

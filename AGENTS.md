@@ -61,7 +61,7 @@ cargo test -p <crate> --lib -- --test-threads=1
 
 ## 代码规范（Rust 语境）
 
-1. 注释一律中文；注释量目标 ≥30%，禁止废话注释（删掉后读者更难理解才保留）。**当前实测未达标**（2026-11-19：462 个 `.rs` 平均 15.5%，402 个低于 30%；注释行不含中文的比例 core 52.0% / common 49.2% / edge 79.5%）——补齐是待办，不是既成事实，见 `docs/refactor/RULES-AUDIT-2026-11-19.md` F8/F9。
+1. 注释一律中文，讲清「为什么这样写」即可，不追求注释比例（原 ≥30% 指标作废）；禁止废话注释——删掉后读者更难理解才保留。
 2. 禁止魔数：除 0、1、-1 等边界值外，字面量必须定义为 `const` 并注释含义、单位、出处。
 3. enum 每个枚举值逐条中文注释，注明取值场景。
 4. pub 结构体字段必须有中文注释：用途、单位、生命周期。
@@ -74,7 +74,7 @@ cargo test -p <crate> --lib -- --test-threads=1
 ## UI 规范（master：Tauri 2 + React + TS）
 
 1. Toast 三色规约：info=绿（成功/进展）、warn=黄（注意不阻断）、error=红（失败）；禁止第 4 色；tone 与组件状态色是两个独立 token，不混用。
-2. 组件库现状：**shadcn/ui 从未引入**（`master/package.json` 零 `@radix-ui/*`、零 `lucide-react`，无 `components.json`；Tailwind 已装但工具类使用数为 0）。实际实现是 `master/src/index.css` 的设计 token + 自写 `od-*` 原语 + 自写无障碍组件。原「统一 shadcn/ui、禁止裸 HTML 控件」是 v1 规划里的待拍板建议，被误写成硬规矩。**待拍板**：A. 真引入 shadcn（全部页面控件重写）；B. 正式改成 token + 原语方案并删掉未使用的 Tailwind 依赖。详见 `docs/refactor/RULES-AUDIT-2026-11-19.md` F7。
+2. 统一 shadcn/ui：组件源码已落在 `master/src/components/ui/`（`components.json` + `master/.prettierrc.json` 一并入库），代码归仓库所有，可以随手改；页面只用这里的原语，禁止裸 HTML 控件直出样式，禁止再手写弹窗/表格。主题 token 仍在 `master/src/index.css` 集中定义。详见 `docs/refactor/RULES-AUDIT-2026-11-19.md` D1。
 3. 界面文案中文优先。
 4. 页面数据只来自 Tauri command 与 `app.emit` 事件，**禁止 fetch / XHR / WebSocket 客户端**。
 

@@ -3,13 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  filterLines,
-  formatBytes,
-  lineLevel,
-  splitChunk,
-  trimToLimit,
-} from "./logsApi.ts";
+import { filterLines, formatBytes, lineLevel, splitChunk, trimToLimit } from "./logsApi.ts";
 
 /** 一条 tracing JSON 日志行，字段顺序与真实输出一致。 */
 const JSON_INFO =

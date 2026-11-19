@@ -8,6 +8,7 @@
 
 import { knowledgeKindLabel } from "../../../lib/ai/distill/request";
 import type { DistillCandidate } from "../../../lib/ai/distill/types";
+import { Checkbox } from "../../../components/ui/checkbox";
 
 /** 标题为空时的占位文案；保留条目本身，让操作员知道这条不合格。 */
 const EMPTY_TITLE_PLACEHOLDER = "（无标题）";
@@ -39,12 +40,12 @@ export function CandidateList(props: CandidateListProps) {
     <>
       {/* 全选行：是否全选由父级算好传入，这里只负责展示与回调。 */}
       <div className="distill-head-row">
-        <label className="distill-check-all">
-          <input
-            type="checkbox"
+        <label className="inline-flex items-center gap-2 text-[11px] text-text-2">
+          <Checkbox
             checked={props.allSelected}
-            onChange={props.onToggleAll}
+            onCheckedChange={() => props.onToggleAll()}
             disabled={props.saving}
+            aria-label="全选候选"
           />
           <span>
             全选（已选 {props.selected.size} 条，其中可保存 {props.chosenCount} 条）
@@ -57,12 +58,12 @@ export function CandidateList(props: CandidateListProps) {
           // key 用标题+下标：标题可能重复，下标保证同一次渲染内唯一。
           <label className="distill-item" key={`${entry.title}-${index}`}>
             {/* 勾选框与卡片是同一层级的两个元素，点卡片任意位置都走 label 的默认行为。 */}
-            <input
-              className="distill-check"
-              type="checkbox"
+            <Checkbox
+              className="mt-0.5 flex-none"
               checked={props.selected.has(index)}
-              onChange={() => props.onToggleOne(index)}
+              onCheckedChange={() => props.onToggleOne(index)}
               disabled={props.saving}
+              aria-label={`选择候选 ${index + 1}`}
             />
             {/* 右侧正文区：类型徽标 + 标题一行，正文与标签各自成段。 */}
             <div className="distill-main">

@@ -96,7 +96,7 @@ test("parseTransferHistory 丢弃非法 JSON 与非数组", () => {
   assert.deepEqual(parseTransferHistory(null), []);
   assert.deepEqual(parseTransferHistory(""), []);
   assert.deepEqual(parseTransferHistory("{"), []);
-  assert.deepEqual(parseTransferHistory("{\"a\":1}"), []);
+  assert.deepEqual(parseTransferHistory('{"a":1}'), []);
 });
 
 test("parseTransferHistory 单条脏数据只丢该条", () => {
@@ -108,13 +108,14 @@ test("parseTransferHistory 单条脏数据只丢该条", () => {
     null,
   ]);
   const parsed = parseTransferHistory(raw);
-  assert.deepEqual(parsed.map((item) => item.id), ["ok-1"]);
+  assert.deepEqual(
+    parsed.map((item) => item.id),
+    ["ok-1"],
+  );
 });
 
 test("parseTransferHistory 保留 sizeBytes=null 与 error 文案", () => {
-  const raw = JSON.stringify([
-    record("failed-1", { status: "failed", sizeBytes: null, error: "权限不足" }),
-  ]);
+  const raw = JSON.stringify([record("failed-1", { status: "failed", sizeBytes: null, error: "权限不足" })]);
   const [parsed] = parseTransferHistory(raw);
   assert.equal(parsed.sizeBytes, null);
   assert.equal(parsed.error, "权限不足");
@@ -123,10 +124,16 @@ test("parseTransferHistory 保留 sizeBytes=null 与 error 文案", () => {
 test("appendTransferRecord 新记录在前、同 id 去重、超限截断", () => {
   const records = [record("a"), record("b")];
   const next = appendTransferRecord(records, record("c"));
-  assert.deepEqual(next.map((item) => item.id), ["c", "a", "b"]);
+  assert.deepEqual(
+    next.map((item) => item.id),
+    ["c", "a", "b"],
+  );
 
   const replaced = appendTransferRecord(next, record("a", { status: "failed" }));
-  assert.deepEqual(replaced.map((item) => item.id), ["a", "c", "b"]);
+  assert.deepEqual(
+    replaced.map((item) => item.id),
+    ["a", "c", "b"],
+  );
   assert.equal(replaced[0].status, "failed");
 
   let many: TransferRecord[] = [];
@@ -141,7 +148,10 @@ test("历史读写：空存储读到空表，写入后可读回，清空后归�
   const storage = memoryStorage();
   assert.deepEqual(loadTransferHistory(storage), []);
   saveTransferHistory([record("h-1")], storage);
-  assert.deepEqual(loadTransferHistory(storage).map((item) => item.id), ["h-1"]);
+  assert.deepEqual(
+    loadTransferHistory(storage).map((item) => item.id),
+    ["h-1"],
+  );
   clearTransferHistory(storage);
   assert.deepEqual(loadTransferHistory(storage), []);
 });
@@ -211,14 +221,8 @@ test("classifyTransferEntry 把 ERROR / EXIT 判为失败并给出原因", () =>
 });
 
 test("classifyTransferEntry 忽略与传输无关的输出", () => {
-  assert.equal(
-    classifyTransferEntry(outputEntry({ message: "some unrelated info" }), "upload"),
-    null,
-  );
-  assert.equal(
-    classifyTransferEntry(outputEntry({ message: "some unrelated info" }), "download"),
-    null,
-  );
+  assert.equal(classifyTransferEntry(outputEntry({ message: "some unrelated info" }), "upload"), null);
+  assert.equal(classifyTransferEntry(outputEntry({ message: "some unrelated info" }), "download"), null);
   assert.equal(classifyTransferEntry(outputEntry(), "upload"), null);
 });
 

@@ -136,11 +136,7 @@ export function activeConversation(): AiConversation | null {
 
 /** 找到会话里仍在执行的轮次；每个会话最多一个。 */
 export function activeTurnOf(conversation: AiConversation): ChatTurn | null {
-  return (
-    conversation.turns.find(
-      (turn) => turn.runId !== null && !isTerminal(turn.state.status),
-    ) ?? null
-  );
+  return conversation.turns.find((turn) => turn.runId !== null && !isTerminal(turn.state.status)) ?? null;
 }
 
 /** 会话是否有 run 在跑，或启动请求还没拿到 run id。 */

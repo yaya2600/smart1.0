@@ -109,9 +109,7 @@ export function encodeClipboardRequest(op: 0 | 1, text = ""): Uint8Array {
   }
   const body = new TextEncoder().encode(text);
   if (body.length > CLIPBOARD_MAX_BYTES) {
-    throw new RangeError(
-      `剪切板文本 ${body.length} 字节，超过 ${CLIPBOARD_MAX_BYTES} 字节上限`,
-    );
+    throw new RangeError(`剪切板文本 ${body.length} 字节，超过 ${CLIPBOARD_MAX_BYTES} 字节上限`);
   }
   const out = new Uint8Array(CLIPBOARD_HEADER_LEN + body.length);
   out[0] = op;
@@ -131,9 +129,7 @@ export function encodeClipboardRequest(op: 0 | 1, text = ""): Uint8Array {
  */
 export function decodeClipboardResponse(bytes: Uint8Array): ClipboardDecodedResponse {
   if (bytes.length < CLIPBOARD_HEADER_LEN) {
-    throw new RangeError(
-      `响应只有 ${bytes.length} 字节，少于固定头 ${CLIPBOARD_HEADER_LEN} 字节`,
-    );
+    throw new RangeError(`响应只有 ${bytes.length} 字节，少于固定头 ${CLIPBOARD_HEADER_LEN} 字节`);
   }
   const declared = readU32BE(bytes, 1);
   if (declared > CLIPBOARD_MAX_BYTES) {

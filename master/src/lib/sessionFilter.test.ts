@@ -51,7 +51,10 @@ const ROWS: SessionRecord[] = [
 test("默认筛选只显示在线会话", () => {
   assert.equal(INITIAL_FILTER.onlineOnly, true);
   const visible = selectSessions(ROWS, INITIAL_FILTER);
-  assert.deepEqual(visible.map((r) => r.id), ["0000000a", "0000000b"]);
+  assert.deepEqual(
+    visible.map((r) => r.id),
+    ["0000000a", "0000000b"],
+  );
 });
 
 test("关闭仅在线后历史会话重新出现", () => {

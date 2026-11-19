@@ -73,11 +73,7 @@ export function ScreenStage({
         height={720}
       />
       {snapshot ? (
-        <img
-          className="screen-snapshot"
-          src={snapshot.url}
-          alt={`${snapshot.name} 目标桌面截图`}
-        />
+        <img className="screen-snapshot" src={snapshot.url} alt={`${snapshot.name} 目标桌面截图`} />
       ) : null}
       {snapshot ? <div className="screen-snapshot-meta">2510 · {snapshot.name}</div> : null}
       {captureError && !snapshot ? (

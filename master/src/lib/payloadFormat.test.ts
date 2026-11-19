@@ -2,7 +2,7 @@
 //!
 //! 这些行为无法靠类型检查发现：字节单位换算错会让 1 MB 显示成 1000 KB，
 //! agent 前缀识别错会把 Specter 载荷标成 Demon，请求体多带一个 `sleep: undefined`
-//! 又会让 teamserver 的 serde 反序列化失败。
+//! 又会让本机 Core 的 serde 反序列化失败。
 //!
 //! 运行：node --experimental-strip-types --test src/lib/payloadFormat.test.ts
 import test from "node:test";

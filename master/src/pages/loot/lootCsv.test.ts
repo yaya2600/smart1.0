@@ -31,7 +31,10 @@ test("toLootCsv writes bom header and crlf", () => {
   assert.ok(csv.startsWith("\uFEFF"));
   const lines = csv.slice(1).split("\r\n");
   assert.equal(lines[0], "ID,Agent,类型,名称,大小(字节),抓取时间,原始路径,存储路径,任务");
-  assert.equal(lines[1], "7,0000002A,screenshot,Desktop.bmp,1024,2026-11-15T00:00:00Z,C:/Windows/Temp/Desktop.bmp,,");
+  assert.equal(
+    lines[1],
+    "7,0000002A,screenshot,Desktop.bmp,1024,2026-11-15T00:00:00Z,C:/Windows/Temp/Desktop.bmp,,",
+  );
   // 末尾保留一个空串：文本以换行结束
   assert.equal(lines[lines.length - 1], "");
 });

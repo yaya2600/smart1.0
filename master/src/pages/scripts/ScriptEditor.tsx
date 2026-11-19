@@ -14,6 +14,10 @@
 // 这样单测可以直接渲染它并传入假草稿，不需要启动整个页面。
 
 import type { ReactNode } from "react";
+import { Input } from "../../components/ui/input";
+import { Textarea } from "../../components/ui/textarea";
+import { Button } from "../../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { IconCheck, IconCode } from "../../components/icons";
 import {
   MAX_EXECUTION_COMMAND_CHARS,
@@ -94,9 +98,9 @@ export function ScriptEditor({
             </div>
             <h3>选择左侧脚本或新建一条</h3>
             <p>脚本正文只保存在本机文件中，不会同步到服务端。</p>
-            <button type="button" className="btn btn-soft" onClick={onCreate}>
+            <Button variant="soft" type="button" onClick={onCreate}>
               新建脚本
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -135,7 +139,7 @@ export function ScriptEditor({
             <label htmlFor="scriptName">
               脚本名称<span className="req">必填</span>
             </label>
-            <input
+            <Input
               id="scriptName"
               value={draft.name}
               placeholder="例如：主机信息采集"
@@ -145,22 +149,25 @@ export function ScriptEditor({
           </div>
           <div className="field">
             <label htmlFor="scriptLanguage">语言</label>
-            <select
-              id="scriptLanguage"
-              className="scripts-select"
+            <Select
               value={draft.language}
-              onChange={(event) => onUpdate({ language: event.target.value as ScriptLanguage })}
+              onValueChange={(value) => onUpdate({ language: value as ScriptLanguage })}
             >
-              <option value="powershell">PowerShell</option>
-              <option value="cmd">CMD</option>
-            </select>
+              <SelectTrigger id="scriptLanguage" aria-label="选择脚本语言">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="powershell">PowerShell</SelectItem>
+                <SelectItem value="cmd">CMD</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
         {/* 说明可留空：只用于列表展示与搜索，不进入执行命令 */}
         <div className="field">
           <label htmlFor="scriptDescription">说明</label>
-          <input
+          <Input
             id="scriptDescription"
             value={draft.description}
             placeholder="一句话说明用途，可留空"
@@ -174,7 +181,7 @@ export function ScriptEditor({
           <label htmlFor="scriptContent">
             正文<span className="req">必填</span>
           </label>
-          <textarea
+          <Textarea
             id="scriptContent"
             className="scripts-content"
             spellCheck={false}
@@ -183,8 +190,8 @@ export function ScriptEditor({
             onChange={(event) => onUpdate({ content: event.target.value })}
           />
           <p className="scripts-note">
-            PowerShell 会用 -EncodedCommand 下发；CMD 会按行用 &amp; 连接。
-            单条命令行上限 {MAX_EXECUTION_COMMAND_CHARS} 字符，超限会在下发前拦截。
+            PowerShell 会用 -EncodedCommand 下发；CMD 会按行用 &amp; 连接。 单条命令行上限{" "}
+            {MAX_EXECUTION_COMMAND_CHARS} 字符，超限会在下发前拦截。
           </p>
         </div>
       </div>
@@ -207,23 +214,19 @@ export function ScriptEditor({
           </span>
         )}
         {/* 放弃修改：没有脏标记时禁用，避免无意义的点击 */}
-        <button type="button" className="btn btn-ghost" disabled={!dirty} onClick={onDiscard}>
+        <Button variant="ghost" type="button" disabled={!dirty} onClick={onDiscard}>
           放弃修改
-        </button>
+        </Button>
         {/* 删除只对已保存记录开放；新建中的草稿直接放弃即可 */}
         {currentRecord ? (
-          <button
-            type="button"
-            className="btn btn-danger-soft"
-            onClick={() => onDelete(currentRecord)}
-          >
+          <Button variant="danger-soft" type="button" onClick={() => onDelete(currentRecord)}>
             删除
-          </button>
+          </Button>
         ) : null}
         {/* 保存：写入中显示进度文案，避免重复提交 */}
-        <button type="button" className="btn btn-primary" disabled={!canSave} onClick={onSave}>
+        <Button variant="primary" type="button" disabled={!canSave} onClick={onSave}>
           {saving ? "保存中…" : "保存到本机"}
-        </button>
+        </Button>
       </div>
     </div>
   );

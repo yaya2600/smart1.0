@@ -60,9 +60,7 @@ export function ScriptList({ scripts, visible, selectedId, creating, onSelect }:
             <IconInbox className="i-20" />
             <strong>{libraryEmpty ? "还没有脚本" : "没有匹配的脚本"}</strong>
             <p>
-              {libraryEmpty
-                ? "点击右上角「新建脚本」开始，内容只写入本机。"
-                : "换一个关键字，或清空搜索框。"}
+              {libraryEmpty ? "点击右上角「新建脚本」开始，内容只写入本机。" : "换一个关键字，或清空搜索框。"}
             </p>
           </div>
         ) : (
@@ -71,9 +69,7 @@ export function ScriptList({ scripts, visible, selectedId, creating, onSelect }:
               key={record.id}
               type="button"
               // 新建模式下不高亮任何一项，避免旧记录看起来仍被选中
-              className={
-                !creating && record.id === selectedId ? "scripts-item is-active" : "scripts-item"
-              }
+              className={!creating && record.id === selectedId ? "scripts-item is-active" : "scripts-item"}
               onClick={() => onSelect(record)}
             >
               <span className="scripts-item-name" title={record.name}>
@@ -84,9 +80,7 @@ export function ScriptList({ scripts, visible, selectedId, creating, onSelect }:
                 {LANGUAGE_LABEL[record.language]} · {formatDateTime(record.updatedAt)}
               </span>
               {/* 说明可留空：为空时不渲染第三行，列表项自然变矮 */}
-              {record.description ? (
-                <span className="scripts-item-desc">{record.description}</span>
-              ) : null}
+              {record.description ? <span className="scripts-item-desc">{record.description}</span> : null}
             </button>
           ))
         )}

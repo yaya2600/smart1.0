@@ -45,13 +45,19 @@ export function OverviewFooter({
   // 空态与有数据共用同一套页脚结构，只替换左侧汇总文案。
   // 分页条始终渲染：页码位置固定后，加载完成时不会出现高度跳动。
   return (
-// 空态时汇总数换成空态摘要，避免显示「显示 0 个 · 共 0 个」这种废话。
+    // 空态时汇总数换成空态摘要，避免显示「显示 0 个 · 共 0 个」这种废话。
     <footer className="panel-foot">
       <span>{isEmpty ? emptyFoot : footText(visibleCount, totalCount)}</span>
       <div className="foot-meta">
-{/* 图例固定两颗：颜色含义与表格行状态一一对应，不随筛选变化。 */}
-        <span className="legend-item is-active"><i className="legend-dot" aria-hidden="true" />活跃</span>
-        <span className="legend-item is-sleep"><i className="legend-dot is-sleep" aria-hidden="true" />休眠</span>
+        {/* 图例固定两颗：颜色含义与表格行状态一一对应，不随筛选变化。 */}
+        <span className="legend-item is-active">
+          <i className="legend-dot" aria-hidden="true" />
+          活跃
+        </span>
+        <span className="legend-item is-sleep">
+          <i className="legend-dot is-sleep" aria-hidden="true" />
+          休眠
+        </span>
         <span className="foot-sep" aria-hidden="true" />
         <span>{syncText}</span>
         <Pager

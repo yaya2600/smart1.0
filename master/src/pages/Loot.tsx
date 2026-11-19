@@ -8,6 +8,9 @@
 // - 选区按「当前可见行」维护，翻页或过滤后由 useBatchSelection 剔除幽灵项；
 // - 批量操作逐条执行后汇总成败，成功才清空选区，失败项留在选区里可重试。
 import { useState } from "react";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { IconKey, IconSearch } from "../components/icons";
 import { Pager } from "../components/Pager";
 import { useToast } from "../components/ui/toast";
@@ -128,9 +131,7 @@ export function Loot() {
     setBusy(true);
     try {
       const settled = await Promise.allSettled(ids.map((id) => lootDelete(id)));
-      const failures = settled.filter(
-        (entry): entry is PromiseRejectedResult => entry.status === "rejected",
-      );
+      const failures = settled.filter((entry): entry is PromiseRejectedResult => entry.status === "rejected");
       const okCount = ids.length - failures.length;
       if (failures.length === 0) {
         toast(`已删除 ${ids.length} 条抓取结果`, "success");
@@ -185,21 +186,21 @@ export function Loot() {
           </div>
         </div>
         <div className="panel-actions">
-          <select
-            className="loot-order"
-            aria-label="选择排序口径"
-            value={list.order}
-            onChange={(event) => handleOrderChange(event.target.value as LootOrderKey)}
-          >
-            {LOOT_ORDER_OPTIONS.map((option) => (
-              <option key={option.key} value={option.key}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+          <Select value={list.order} onValueChange={(value) => handleOrderChange(value as LootOrderKey)}>
+            <SelectTrigger className="h-[30px] text-[11.5px]" aria-label="选择排序口径">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {LOOT_ORDER_OPTIONS.map((option) => (
+                <SelectItem key={option.key} value={option.key}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="Agent ID"
               aria-label="按 Agent ID 过滤"
@@ -210,7 +211,7 @@ export function Loot() {
           </div>
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="名称 / 路径"
               aria-label="按名称或路径过滤本页"
@@ -219,23 +220,18 @@ export function Loot() {
               onChange={(event) => list.setQuery(event.target.value)}
             />
           </div>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={handleRefresh}
-            disabled={list.loading}
-          >
+          <Button variant="soft" type="button" onClick={handleRefresh} disabled={list.loading}>
             {list.loading ? "加载中…" : "刷新"}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="ghost"
             type="button"
-            className="btn btn-ghost"
             onClick={handleExport}
             disabled={exporting}
             title="把当前页导出为 CSV（含中文表头）"
           >
             {exporting ? "导出中…" : "导出 CSV"}
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -289,9 +285,7 @@ export function Loot() {
       </footer>
 
       {/* 详情抽屉：打开后才挂载，关闭即卸载并释放 object URL */}
-      {selected !== null ? (
-        <LootDrawer item={selected} onClose={() => setSelected(null)} />
-      ) : null}
+      {selected !== null ? <LootDrawer item={selected} onClose={() => setSelected(null)} /> : null}
 
       {/* 单条删除确认 */}
       <LootDeleteDialog

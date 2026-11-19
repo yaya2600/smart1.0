@@ -10,7 +10,7 @@
 //! - 只发 1 字节时 agent 回落到回调地址 + 默认端口（旧行为）；
 //! - 启动载荷可再带 UDP 端点：`[action][port_hi][port_lo]`，
 //!   末尾追加 `[host_len][host_utf8...]` 时 agent 使用显式主机。
-//!   M1/U3 契约要求 master 从 teamserver 健康检查拿
+//!   M1/U3 契约要求 master 从本机 Core 健康快照拿
 //!   `screen_udp_port` / `screen_udp_host`，不在 UI 里硬编码端口。
 import type { AgentGateway } from "./agentApi.ts";
 import { defaultAgentGateway } from "./agentApi.ts";
@@ -20,7 +20,7 @@ import type { AgentTaskQueued, AgentTaskRequest } from "./agentTypes.ts";
  * 屏幕流命令 id：`DemonCommand::CommandScreenStream` = 2590。
  *
  * 取值与 common/src/demon/commands.rs 的 `COMMAND_SCREEN_STREAM_ID` 一致；
- * 十进制字符串是 teamserver 要求的格式（非空数字串）。
+ * 十进制字符串是本机 Core 要求的格式（非空数字串）。
  */
 export const SCREEN_STREAM_COMMAND_ID = "2590";
 
@@ -75,7 +75,7 @@ const SCREEN_UDP_HOST_BYTES_OFFSET = 4;
 /**
  * 屏幕流 UDP 端点。
  *
- * teamserver 在 `GET /api/v1/health` 里通告自己的屏幕 UDP 监听地址；
+ * 本机 Core 在健康快照里通告自己的屏幕 UDP 监听地址；
  * master 把这份地址透传给 agent，agent 才能把视频包发到正确的端口。
  */
 export interface ScreenUdpEndpoint {
@@ -116,14 +116,11 @@ function portOnlyPayload(portHigh: number, portLow: number): Uint8Array {
  * - 端口 + 主机 → 3 字节之后再写 host_len 与 UTF-8 主机名。
  *
  * @param start true=启动推流，false=停止推流
- * @param endpoint teamserver 通告的 UDP 端点；缺失时保持旧行为
+ * @param endpoint 本机 Core 通告的 UDP 端点；缺失时保持旧行为
  * @returns 待 base64 编码的原始字节
  * @throws RangeError 端口不是 1..=65535 的整数
  */
-export function buildScreenStreamPayload(
-  start: boolean,
-  endpoint?: ScreenUdpEndpoint,
-): Uint8Array {
+export function buildScreenStreamPayload(start: boolean, endpoint?: ScreenUdpEndpoint): Uint8Array {
   if (!start) {
     return Uint8Array.of(SCREEN_STREAM_ACTION_STOP);
   }
@@ -132,11 +129,7 @@ export function buildScreenStreamPayload(
   }
 
   const port = endpoint.port;
-  if (
-    !Number.isInteger(port) ||
-    port < SCREEN_UDP_PORT_MIN ||
-    port > SCREEN_UDP_PORT_MAX
-  ) {
+  if (!Number.isInteger(port) || port < SCREEN_UDP_PORT_MIN || port > SCREEN_UDP_PORT_MAX) {
     throw new RangeError(
       `屏幕流 UDP 端口非法：${String(port)}，要求 ${SCREEN_UDP_PORT_MIN}..=${SCREEN_UDP_PORT_MAX} 的整数`,
     );
@@ -168,7 +161,7 @@ export function buildScreenStreamPayload(
 }
 
 /**
- * 把 teamserver 健康检查里的原始字段整理成可用端点。
+ * 把本机 Core 健康快照里的原始字段整理成可用端点。
  *
  * 取舍原则：端点是可选增强，任何异常都不能阻断推流。
  * - 端口缺失或非法 → undefined，调用方回落到单字节旧行为；
@@ -185,11 +178,7 @@ export function normalizeScreenUdpEndpoint(
   if (port === null || port === undefined) {
     return undefined;
   }
-  if (
-    !Number.isInteger(port) ||
-    port < SCREEN_UDP_PORT_MIN ||
-    port > SCREEN_UDP_PORT_MAX
-  ) {
+  if (!Number.isInteger(port) || port < SCREEN_UDP_PORT_MIN || port > SCREEN_UDP_PORT_MAX) {
     return undefined;
   }
   const trimmedHost = host?.trim() ?? "";
@@ -204,7 +193,7 @@ export function normalizeScreenUdpEndpoint(
  *
  * @param agentId agent id（8 位十六进制，可带 0x 前缀）
  * @param start true=启动推流，false=停止推流
- * @param endpoint teamserver 通告的 UDP 端点；缺失时发单字节旧载荷
+ * @param endpoint 本机 Core 通告的 UDP 端点；缺失时发单字节旧载荷
  */
 export function buildScreenStreamTask(
   agentId: string,
@@ -239,11 +228,8 @@ export function setScreenStreamWith(
   return gateway.task(agentId, buildScreenStreamTask(agentId, start, endpoint));
 }
 
-/** 生产环境封装：启动推流，可携带 teamserver 通告的 UDP 端点。 */
-export function startScreenStream(
-  agentId: string,
-  endpoint?: ScreenUdpEndpoint,
-): Promise<AgentTaskQueued> {
+/** 生产环境封装：启动推流，可携带本机 Core 通告的 UDP 端点。 */
+export function startScreenStream(agentId: string, endpoint?: ScreenUdpEndpoint): Promise<AgentTaskQueued> {
   return setScreenStreamWith(defaultAgentGateway, agentId, true, endpoint);
 }
 

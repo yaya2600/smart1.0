@@ -205,3 +205,17 @@ Get-ChildItem -Recurse -Filter *.rs -Path core\src | ForEach-Object {
   foreach ($l in $lines) { if ($l -notmatch '[\u4e00-\u9fff]') { $l } }
 } | Measure-Object
 ```
+
+## 决策落定（2026-11-19，第 38 棒）
+
+用户拍板，四项全部执行，不再列为待定：
+
+| 编号 | 结论 | 落地证据 |
+| --- | --- | --- |
+| D1 组件库 | 真引入 shadcn/ui | `master/components.json`；`master/src/components/ui/` 保留 9 个原语（button/checkbox/dialog/input/radio-group/select/table/textarea/toast）；删除 10 个 0 引用原语；全部表格/弹窗/表单改走原语 |
+| D2 `teamserver/` | 整目录删除 | `git rm -r teamserver`，171 个文件；前端文案里的 teamserver 统一改成「本机 Core」，`lib/eventFeed.ts` 的 `"teamserver"` family 与 `TeamserverLog` 事件码是代码契约，保留不改 |
+| D3 注释标准 | 改成「讲清即可」 | `AGENTS.md` 代码规范第 1 条已改，删除 ≥30% 比例要求 |
+| D4 死依赖 | 已删 | `master/package.json` 删 9 个 `@radix-ui/*`（`pnpm install` 输出 `Packages: -10`）；`edge/Cargo.toml` 删 10 个运行期 + 3 个 dev 零引用依赖 |
+
+原表（D1–D4）保留在上面，作为决策前的历史记录。
+

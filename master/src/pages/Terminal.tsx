@@ -5,6 +5,9 @@
 //! 数据流：useTerminal() 负责下发与游标轮询，本组件只做渲染与交互。
 //! agent 列表来自 useSessions()，与首页同源，避免两处各拉一次。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { useNavigate } from "react-router-dom";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
@@ -34,7 +37,7 @@ const QUICK_COMMANDS: { label: string; command: string }[] = [
 interface TerminalErrorView {
   /** HTTP 状态码文案，如 `HTTP 404`；非 HTTP 错误时为 null。 */
   status: string | null;
-  /** teamserver 返回的业务错误码，如 `agent_not_found`；无法解析时为 null。 */
+  /** 本机 Core 返回的业务错误码，如 `agent_not_found`；无法解析时为 null。 */
   code: string | null;
   /** 给用户看的主错误文案。 */
   message: string;
@@ -43,12 +46,12 @@ interface TerminalErrorView {
 /**
  * 解析终端请求错误，避免把整段 URL + JSON 原样塞进提示卡。
  *
- * teamserver 的典型错误形如：
+ * 本机 Core 的典型错误形如：
  * `https://.../output returned HTTP 404. {"error":{"code":"agent_not_found","message":"..."}}`
  * 解析失败时原样返回，保证任何错误都不会被吞掉。
  */
 function describeTerminalError(raw: string): TerminalErrorView {
-  // teamserver 目前用冒号（`HTTP 404:`），历史上也有句点写法，两种都兼容。
+  // 本机 Core 目前用冒号（`HTTP 404:`），历史上也有句点写法，两种都兼容。
   const httpMatch = raw.match(/returned HTTP (\d{3})[:.]\s*([\s\S]*)$/);
   if (!httpMatch) {
     return { status: null, code: null, message: raw };
@@ -222,46 +225,56 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
           </span>
           <label className="term-agent-picker">
             <span className="term-agent-label">目标</span>
-            <select
-              className="term-select"
-              value={agentId}
-              onChange={(event) => {
+            <Select
+              value={agentId || undefined}
+              onValueChange={(value) => {
                 setAgentTouched(true);
-                setAgentId(event.target.value);
+                setAgentId(value);
               }}
               disabled={options.length === 0}
             >
-              {options.length === 0 ? <option value="">无可用会话</option> : null}
-              {options.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label} ({option.id})
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                className="h-6 max-w-[240px] border-0 bg-transparent px-1 text-[11.5px]"
+                aria-label="选择目标会话"
+              >
+                <SelectValue placeholder="无可用会话" />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((option) => (
+                  <SelectItem key={option.id} value={option.id}>
+                    {option.label} ({option.id})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </label>
-          {sessionsError ? <span className="term-badge is-warn" title={sessionsError}>会话同步失败</span> : null}
+          {sessionsError ? (
+            <span className="term-badge is-warn" title={sessionsError}>
+              会话同步失败
+            </span>
+          ) : null}
         </div>
         <div className="panel-actions">
-          <button type="button" className="btn btn-ghost" onClick={() => navigate("/")}>
+          <Button variant="ghost" type="button" onClick={() => navigate("/")}>
             ← 返回会话
-          </button>
+          </Button>
           {QUICK_COMMANDS.map((item) => (
-            <button
+            <Button
+              variant="ghost"
               key={item.label}
               type="button"
-              className="btn btn-ghost"
               disabled={!canTask || pending}
               onClick={() => void run(item.command)}
             >
               {item.label}
-            </button>
+            </Button>
           ))}
-          <button type="button" className="btn btn-ghost" onClick={() => void onCopy()}>
+          <Button variant="ghost" type="button" onClick={() => void onCopy()}>
             复制
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={clear}>
+          </Button>
+          <Button variant="ghost" type="button" onClick={clear}>
             清屏
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -295,12 +308,8 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
               <strong>终端请求失败</strong>
               {errorView.status || errorView.code ? (
                 <div className="term-error-meta">
-                  {errorView.status ? (
-                    <span className="term-error-status">{errorView.status}</span>
-                  ) : null}
-                  {errorView.code ? (
-                    <span className="term-error-code">{errorView.code}</span>
-                  ) : null}
+                  {errorView.status ? <span className="term-error-status">{errorView.status}</span> : null}
+                  {errorView.code ? <span className="term-error-code">{errorView.code}</span> : null}
                 </div>
               ) : null}
               <p>{errorView.message}</p>
@@ -319,27 +328,25 @@ export function Terminal({ initialAgentId }: { initialAgentId?: string }) {
 
       <div className="term-foot">
         <span className="term-prompt mono">›</span>
-        <input
+        <Input
           ref={inputRef}
           className="term-input"
           value={input}
-          placeholder={
-            !agentId ? "请先选择会话" : "输入命令后回车，例如 whoami"
-          }
+          placeholder={!agentId ? "请先选择会话" : "输入命令后回车，例如 whoami"}
           disabled={!canTask}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={onInputKeyDown}
           spellCheck={false}
           autoComplete="off"
         />
-        <button
+        <Button
+          variant="primary"
           type="button"
-          className="btn btn-primary"
           disabled={!canTask || pending || !input.trim()}
           onClick={() => void submit()}
         >
           {pending ? "执行中…" : "执行"}
-        </button>
+        </Button>
       </div>
     </section>
   );

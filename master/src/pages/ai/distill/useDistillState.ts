@@ -16,12 +16,7 @@ import {
   loadDistillCandidates,
   saveSelectedKnowledge,
 } from "../../../lib/ai/distill/request";
-import {
-  allIndices,
-  chosenEntries,
-  toggleAllIndices,
-  toggleIndex,
-} from "../../../lib/ai/distill/selection";
+import { allIndices, chosenEntries, toggleAllIndices, toggleIndex } from "../../../lib/ai/distill/selection";
 import type { DistillCandidate, LoadPhase } from "../../../lib/ai/distill/types";
 
 /** 空选择文案：勾了但没一条能入库时给出明确原因，而不是让按钮无反应。 */

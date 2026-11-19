@@ -10,7 +10,7 @@
 export interface AgentTaskQueued {
   /** Agent id，8 位大写十六进制（如 `A1B2C3D4`）。 */
   agent_id: string;
-  /** teamserver 生成的任务 id（调用方不传 TaskID 时自动分配）。 */
+  /** 本机 Core 生成的任务 id（调用方不传 TaskID 时自动分配）。 */
   task_id: string;
   /** 实际入队的作业条数（ pivots 展开后可能大于 1）。 */
   queued_jobs: number;
@@ -62,7 +62,7 @@ export interface AgentOutputPage {
  * - `CommandLine`：不可为空，就是给 agent 执行的命令行。
  * - `DemonID`：不可为空，服务端会校验与路径参数一致，不一致返回 400。
  * - `CommandID`：**不可为空**，必须是非空十进制数字串，否则 400
- *   `invalid numeric command id`（teamserver/src/websocket/command_enc/mod.rs）。
+ *   `invalid numeric command id`（core/src/agent_tasks/command_enc/mod.rs）。
  *
  * 取值约定与 Rust 参考实现 client-cli/src/commands/agent/exec.rs 完全一致：
  * - 通用 shell 命令用 `4112`（`DemonCommand::CommandProc` = 0x1010 的十进制），
@@ -72,7 +72,7 @@ export interface AgentOutputPage {
 export interface AgentTaskRequest {
   /**
    * 任务 id；空串则由服务端自动分配。
-   * 解析在 teamserver/src/websocket/command_enc/mod.rs：
+   * 解析在 core/src/agent_tasks/command_enc/mod.rs：
    * `u32::from_str_radix(task_id, 16)`，即十六进制口径。
    */
   TaskID: string;
@@ -86,7 +86,7 @@ export interface AgentTaskRequest {
    * 原样透传给 agent 的二进制载荷（base64）。
    *
    * 只给「命令体不是命令行」的协议用，例如屏幕流 2590 的单字节动作位。
-   * teamserver 的 raw_task_payload 会优先取这个字段；不传时保持原有编码路径。
+   * 本机 Core 的 raw_task_payload 会优先取这个字段；不传时保持原有编码路径。
    */
   PayloadBase64?: string;
   /** 通用 shell 命令固定为 `create`；截图等命令省略。 */

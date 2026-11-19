@@ -106,12 +106,7 @@ export type DecodedFrameHandler = (frame: VideoFrame) => void;
  * - `render-freeze`：渲染层积压/冻结，主动丢弃 delta 帧后补关键帧。
  */
 export type KeyframeRequestReason =
-  | "nack"
-  | "idr"
-  | "recovery"
-  | "resolution"
-  | "codec-change"
-  | "render-freeze";
+  "nack" | "idr" | "recovery" | "resolution" | "codec-change" | "render-freeze";
 
 /** 关键帧请求回调签名；实现方负责把请求转成上游控制消息。 */
 export type KeyframeRequestHandler = (reason: KeyframeRequestReason) => void;
@@ -280,9 +275,7 @@ export class ScreenDecoder {
       decoder.configure({
         codec,
         optimizeForLatency: true,
-        hardwareAcceleration: preferHardware
-          ? ACCELERATION_PREFER_HARDWARE
-          : ACCELERATION_NO_PREFERENCE,
+        hardwareAcceleration: preferHardware ? ACCELERATION_PREFER_HARDWARE : ACCELERATION_NO_PREFERENCE,
       });
       return { decoder, generation };
     };

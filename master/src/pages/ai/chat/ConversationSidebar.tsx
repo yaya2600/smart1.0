@@ -5,11 +5,7 @@
 // 摘要类型只在这里用于列表渲染；增删改都通过仓库导出的动作函数执行，
 // 组件自身不持有会话副本，因此不存在两份数据不同步的问题。
 import type { AiConversationSummary } from "../../../lib/aiChatStore";
-import {
-  deleteAiConversation,
-  renameAiConversation,
-  switchAiConversation,
-} from "../../../lib/aiChatStore";
+import { deleteAiConversation, renameAiConversation, switchAiConversation } from "../../../lib/aiChatStore";
 import { conversationBadge, formatConversationTime } from "./format.ts";
 
 /** 侧栏入参。 */
@@ -96,23 +92,17 @@ export function ConversationSidebar(props: ConversationSidebarProps) {
                 title="重命名会话"
                 aria-label={`重命名会话 ${conversation.title}`}
               >
-                {/* 铅笔符号直接作为按钮内容，不引入图标字体 */}
-                ✎
+                {/* 铅笔符号直接作为按钮内容，不引入图标字体 */}✎
               </button>
               <button
                 type="button"
                 className="ai-chat-conversation-delete"
                 onClick={() => handleDelete(conversation)}
                 disabled={conversation.running || conversation.sending}
-                title={
-                  conversation.running || conversation.sending
-                    ? "执行中的会话不能删除"
-                    : "删除会话"
-                }
+                title={conversation.running || conversation.sending ? "执行中的会话不能删除" : "删除会话"}
                 aria-label={`删除会话 ${conversation.title}`}
               >
-                {/* 叉号按钮在执行中禁用，禁用原因写在 title 里 */}
-                ×
+                {/* 叉号按钮在执行中禁用，禁用原因写在 title 里 */}×
               </button>
             </div>
           );

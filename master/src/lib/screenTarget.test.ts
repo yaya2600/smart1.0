@@ -37,24 +37,15 @@ test("首次进入且带外部目标：优先使用外部目标", () => {
 });
 
 test("当前目标仍在线：不切换，避免轮询把画面切走", () => {
-  assert.equal(
-    pickScreenTarget(OPTIONS, { currentId: "bbbbbbbb", touched: false }),
-    null,
-  );
+  assert.equal(pickScreenTarget(OPTIONS, { currentId: "bbbbbbbb", touched: false }), null);
 });
 
 test("当前目标已离线：自动切到第一条在线会话", () => {
-  assert.equal(
-    pickScreenTarget(OPTIONS, { currentId: "aaaaaaaa", touched: false }),
-    "bbbbbbbb",
-  );
+  assert.equal(pickScreenTarget(OPTIONS, { currentId: "aaaaaaaa", touched: false }), "bbbbbbbb");
 });
 
 test("尚未选择：直接落到第一条在线会话，而不是列表第一条离线会话", () => {
-  assert.equal(
-    pickScreenTarget(OPTIONS, { currentId: "", touched: false }),
-    "bbbbbbbb",
-  );
+  assert.equal(pickScreenTarget(OPTIONS, { currentId: "", touched: false }), "bbbbbbbb");
 });
 
 test("全部离线且当前目标仍在列表：保留选择并让界面显示离线提示", () => {
@@ -62,18 +53,12 @@ test("全部离线且当前目标仍在列表：保留选择并让界面显示�
     { id: "aaaaaaaa", active: false },
     { id: "bbbbbbbb", active: false },
   ];
-  assert.equal(
-    pickScreenTarget(offline, { currentId: "bbbbbbbb", touched: false }),
-    null,
-  );
+  assert.equal(pickScreenTarget(offline, { currentId: "bbbbbbbb", touched: false }), null);
 });
 
 test("全部离线且当前目标不在列表：落到第一条便于查看", () => {
   const offline: ScreenTargetOption[] = [{ id: "aaaaaaaa", active: false }];
-  assert.equal(
-    pickScreenTarget(offline, { currentId: "zzzzzzzz", touched: false }),
-    "aaaaaaaa",
-  );
+  assert.equal(pickScreenTarget(offline, { currentId: "zzzzzzzz", touched: false }), "aaaaaaaa");
 });
 
 test("外部带入的目标已离线：下一轮自动让位给在线会话", () => {
@@ -113,13 +98,8 @@ test("当前目标是不支持推流的会话：保留选择，交给页面提�
 });
 
 test("只有不支持实时流的在线会话：仍选中该会话，供 2510 单张截图", () => {
-  const snapshotOnly: ScreenTargetOption[] = [
-    { id: "aaaaaaaa", active: true, streamable: false },
-  ];
-  assert.equal(
-    pickScreenTarget(snapshotOnly, { currentId: "", touched: false }),
-    "aaaaaaaa",
-  );
+  const snapshotOnly: ScreenTargetOption[] = [{ id: "aaaaaaaa", active: true, streamable: false }];
+  assert.equal(pickScreenTarget(snapshotOnly, { currentId: "", touched: false }), "aaaaaaaa");
 });
 
 test("同时存在可推流与仅截图会话：优先可推流", () => {

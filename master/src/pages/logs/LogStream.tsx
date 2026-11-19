@@ -47,12 +47,7 @@ export function LogStream({
           </p>
         </div>
       ) : (
-        <pre
-          ref={streamRef}
-          className="mono logs-stream"
-          aria-label="日志内容"
-          onScroll={onScroll}
-        >
+        <pre ref={streamRef} className="mono logs-stream" aria-label="日志内容" onScroll={onScroll}>
           {rows.map((row, index) => (
             <span key={index} className={`log-line is-${row.level.toLowerCase()}`}>
               {row.line}

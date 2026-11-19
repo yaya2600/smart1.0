@@ -132,9 +132,7 @@ export function parseJobPage(input: unknown): JobPage {
   }
   const record = input as Record<string, unknown>;
   const rawItems = Array.isArray(record.items) ? record.items : [];
-  const items = rawItems
-    .map(parseJobSummary)
-    .filter((item): item is JobSummary => item !== null);
+  const items = rawItems.map(parseJobSummary).filter((item): item is JobSummary => item !== null);
 
   const total = asInteger(record.total);
   const limit = asInteger(record.limit);

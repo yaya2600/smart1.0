@@ -24,6 +24,7 @@ import {
 } from "../lib/listenerFormat";
 import type { ListenerActionKind } from "../lib/listenerActions";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
+import { TableRow, TableCell } from "./ui/table";
 
 /** 单行入参：监听器摘要 + 行内写操作回调。 */
 export interface ListenerRowProps {
@@ -72,30 +73,34 @@ export function ListenerRow({
       : "热加载服务器证书，只影响后续握手";
 
   return (
-    <tr
+    <TableRow
       className="session-row listener-row"
       data-protocol={listener.protocol}
       data-status={listener.state?.status ?? ""}
     >
-      <td className="col-name" data-label="监听器">
+      <TableCell className="col-name" data-label="监听器">
         <div className="cell-primary">{listener.name}</div>
         <div className="cell-secondary">{exposureLabel(listener)}</div>
-      </td>
-      <td className="col-proto" data-label="协议">
+      </TableCell>
+      <TableCell className="col-proto" data-label="协议">
         <span className={`listener-proto ${protocolClass(listener.protocol)}`}>
           {protocolLabel(listener.protocol)}
         </span>
         <div className="cell-secondary">{protocolDetail(listener)}</div>
-      </td>
-      <td className="col-bind" data-label="绑定地址">
-        <div className="cell-primary mono" title={bind}>{bind}</div>
+      </TableCell>
+      <TableCell className="col-bind" data-label="绑定地址">
+        <div className="cell-primary mono" title={bind}>
+          {bind}
+        </div>
         <div className="cell-secondary">{bindTransport(listener)}</div>
-      </td>
-      <td className="col-target" data-label="回连目标">
-        <div className="cell-primary mono" title={target}>{target}</div>
+      </TableCell>
+      <TableCell className="col-target" data-label="回连目标">
+        <div className="cell-primary mono" title={target}>
+          {target}
+        </div>
         <div className="cell-secondary">{targetMeta(listener)}</div>
-      </td>
-      <td className="col-status" data-label="状态">
+      </TableCell>
+      <TableCell className="col-status" data-label="状态">
         <span className={`listener-status ${status.className}`}>{status.label}</span>
         <div
           className={hasError ? "cell-secondary listener-error" : "cell-secondary"}
@@ -103,12 +108,12 @@ export function ListenerRow({
         >
           {stateDetail(listener)}
         </div>
-      </td>
-      <td className="col-params" data-label="运行参数">
+      </TableCell>
+      <TableCell className="col-params" data-label="运行参数">
         <div className="cell-primary">{runtimeMode(listener)}</div>
         <div className="cell-secondary">{runtimeMeta(listener)}</div>
-      </td>
-      <td className="col-actions" data-label="操作">
+      </TableCell>
+      <TableCell className="col-actions" data-label="操作">
         <div className="row-actions listener-row-actions" aria-busy={busy}>
           <button
             type="button"
@@ -116,21 +121,10 @@ export function ListenerRow({
             disabled={busy}
             onClick={() => (running ? onStop(listener.name) : onStart(listener.name))}
           >
-            {running
-              ? pending === "stop"
-                ? "停止中…"
-                : "停止"
-              : pending === "start"
-                ? "启动中…"
-                : "启动"}
+            {running ? (pending === "stop" ? "停止中…" : "停止") : pending === "start" ? "启动中…" : "启动"}
           </button>
           {/* 编辑：打开弹窗，保存时走 listener_update（运行中的由 Core 停→换→启） */}
-          <button
-            type="button"
-            className="row-action"
-            disabled={busy}
-            onClick={() => onEdit(listener)}
-          >
+          <button type="button" className="row-action" disabled={busy} onClick={() => onEdit(listener)}>
             {pending === "update" ? "保存中…" : "编辑"}
           </button>
           {/* 证书：仅运行中的 HTTPS 监听器可热加载 */}
@@ -153,7 +147,7 @@ export function ListenerRow({
             {pending === "delete" ? "删除中…" : "删除"}
           </button>
         </div>
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   );
 }

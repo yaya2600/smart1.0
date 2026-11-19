@@ -41,11 +41,7 @@ export const FAMILY_LABELS: Record<EventFamily, string> = {
  * 关键词空串表示不过滤；比较前统一去空白并转小写。
  * 命中范围是摘要、类型名与族的中文名，够用且不会把 detail 里的长 JSON 拉进来。
  */
-export function filterEvents(
-  rows: EventRow[],
-  family: FamilyFilter,
-  query: string,
-): EventRow[] {
+export function filterEvents(rows: EventRow[], family: FamilyFilter, query: string): EventRow[] {
   const needle = query.trim().toLowerCase();
   return rows.filter((row) => {
     if (family !== "all" && row.family !== family) return false;

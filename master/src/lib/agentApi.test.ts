@@ -64,9 +64,7 @@ function fakeGateway(responses: unknown[]): { gateway: AgentGateway; calls: Gate
 const EXPECTED_WHOAMI_B64 = "L2Mgd2hvYW1p";
 
 test("taskAgentWith 走 gateway.task，请求体用大驼峰字段", async () => {
-  const { gateway, calls } = fakeGateway([
-    { agent_id: "A1B2C3D4", task_id: "t-1", queued_jobs: 1 },
-  ]);
+  const { gateway, calls } = fakeGateway([{ agent_id: "A1B2C3D4", task_id: "t-1", queued_jobs: 1 }]);
 
   const result = await taskAgentWith(gateway, "a1b2c3d4", "whoami");
 
@@ -131,9 +129,7 @@ test("taskAgentWith 对非 ASCII 命令行也能编码（UTF-8 → base64）", a
   await taskAgentWith(gateway, "deadbeef", "echo 你好");
   const parts = (calls[0].body as { Args: string }).Args.split(";");
   // atob 返回的是 latin1 二进制串而非 UTF-8 文本，正确解码要走 TextDecoder
-  const decoded = new TextDecoder().decode(
-    Uint8Array.from(atob(parts[4]), (c) => c.charCodeAt(0)),
-  );
+  const decoded = new TextDecoder().decode(Uint8Array.from(atob(parts[4]), (c) => c.charCodeAt(0)));
   assert.equal(decoded, "/c echo 你好");
 });
 

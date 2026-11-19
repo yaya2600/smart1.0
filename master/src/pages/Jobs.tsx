@@ -7,18 +7,15 @@
 // - 「刷新」沿用已应用条件重发，不读取编辑中的草稿；
 // - 分页与筛选共用同一份 effect，任何变化都从服务端重新取一页。
 import { useEffect, useState, type FormEvent } from "react";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 import { IconInbox, IconSearch, IconSliders } from "../components/icons";
 import { Pager } from "../components/Pager";
 import { useToast } from "../components/ui/toast";
-import {
-  DEFAULT_JOB_PAGE_SIZE,
-  jobList,
-  type JobPage,
-  type JobQuery,
-  type JobSummary,
-} from "../lib/jobsApi";
+import { DEFAULT_JOB_PAGE_SIZE, jobList, type JobPage, type JobQuery, type JobSummary } from "../lib/jobsApi";
 import { formatBytes } from "../lib/payloadFormat";
 import { formatDateTime } from "../lib/timeFormat";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../components/ui/table";
 
 /** 空值占位符：表格里不出现空白单元格。 */
 const EMPTY_TEXT = "—";
@@ -69,28 +66,28 @@ function draftToQuery(draft: FilterDraft): JobQuery {
 function JobRow({ item }: { item: JobSummary }) {
   const commandHex = `0x${item.commandId.toString(16).toUpperCase()}`;
   return (
-    <tr className="jobs-row">
-      <td className="mono jobs-hex col-agent" title={item.agentId}>
+    <TableRow className="jobs-row">
+      <TableCell className="mono jobs-hex col-agent" title={item.agentId}>
         {item.agentId}
-      </td>
-      <td className="mono col-command" title={`命令号 ${item.commandId}（${commandHex}）`}>
+      </TableCell>
+      <TableCell className="mono col-command" title={`命令号 ${item.commandId}（${commandHex}）`}>
         {item.commandId}
-      </td>
-      <td className="mono jobs-hex col-request" title={item.requestId}>
+      </TableCell>
+      <TableCell className="mono jobs-hex col-request" title={item.requestId}>
         {item.requestId}
-      </td>
-      <td className="col-task" title={item.taskId}>
+      </TableCell>
+      <TableCell className="col-task" title={item.taskId}>
         {item.taskId || EMPTY_TEXT}
-      </td>
-      <td className="col-line" title={item.commandLine}>
+      </TableCell>
+      <TableCell className="col-line" title={item.commandLine}>
         {item.commandLine || EMPTY_TEXT}
-      </td>
-      <td className="col-operator" title={item.operator ?? EMPTY_TEXT}>
+      </TableCell>
+      <TableCell className="col-operator" title={item.operator ?? EMPTY_TEXT}>
         {item.operator ?? EMPTY_TEXT}
-      </td>
-      <td className="mono col-size">{formatBytes(item.payloadSize)}</td>
-      <td className="mono col-time">{formatDateTime(item.createdAt)}</td>
-    </tr>
+      </TableCell>
+      <TableCell className="mono col-size">{formatBytes(item.payloadSize)}</TableCell>
+      <TableCell className="mono col-time">{formatDateTime(item.createdAt)}</TableCell>
+    </TableRow>
   );
 }
 
@@ -183,7 +180,7 @@ export function Jobs() {
         <form className="panel-actions" onSubmit={handleSubmit}>
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="Agent ID"
               aria-label="按 Agent ID 过滤"
@@ -194,7 +191,7 @@ export function Jobs() {
           </div>
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="request id"
               aria-label="按 request id 过滤"
@@ -205,7 +202,7 @@ export function Jobs() {
           </div>
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="任务号"
               aria-label="按任务号过滤"
@@ -216,7 +213,7 @@ export function Jobs() {
           </div>
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="命令行关键字"
               aria-label="按命令行关键字过滤"
@@ -225,15 +222,15 @@ export function Jobs() {
               onChange={(event) => setDraft({ ...draft, command: event.target.value })}
             />
           </div>
-          <button type="submit" className="btn btn-soft" disabled={loading}>
+          <Button variant="soft" type="submit" disabled={loading}>
             {loading ? "加载中…" : "查询"}
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={handleReset} disabled={loading}>
+          </Button>
+          <Button variant="ghost" type="button" onClick={handleReset} disabled={loading}>
             清空
-          </button>
-          <button type="button" className="btn btn-soft" onClick={handleRefresh} disabled={loading}>
+          </Button>
+          <Button variant="soft" type="button" onClick={handleRefresh} disabled={loading}>
             刷新
-          </button>
+          </Button>
         </form>
       </div>
 
@@ -246,25 +243,25 @@ export function Jobs() {
 
       {/* 表格与空态同容器：.table-wrap.is-empty 的既有规则依赖这一点 */}
       <div className={isEmpty ? "table-wrap jobs-wrap is-empty" : "table-wrap jobs-wrap"}>
-        <table className="session-table jobs-table">
-          <thead>
-            <tr>
-              <th className="col-agent">Agent</th>
-              <th className="col-command">命令号</th>
-              <th className="col-request">request</th>
-              <th className="col-task">任务号</th>
-              <th className="col-line">命令行</th>
-              <th className="col-operator">操作者</th>
-              <th className="col-size">载荷</th>
-              <th className="col-time">入队时间</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table className="session-table jobs-table">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="col-agent">Agent</TableHead>
+              <TableHead className="col-command">命令号</TableHead>
+              <TableHead className="col-request">request</TableHead>
+              <TableHead className="col-task">任务号</TableHead>
+              <TableHead className="col-line">命令行</TableHead>
+              <TableHead className="col-operator">操作者</TableHead>
+              <TableHead className="col-size">载荷</TableHead>
+              <TableHead className="col-time">入队时间</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {page.items.map((item) => (
               <JobRow key={`${item.agentId}-${item.requestId}`} item={item} />
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
 
         {/* 空态：区分首屏加载与确实没有排队任务 */}
         <div className="empty jobs-empty">

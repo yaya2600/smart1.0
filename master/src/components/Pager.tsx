@@ -2,7 +2,11 @@
 //
 // 放在 .panel-foot 右侧，保持与首页相同的 36px 面板脚高度。
 // 分页只改 offset，不直接发请求；数据 hook 监听 offset 变化后自动刷新。
-import type { ChangeEvent } from "react";
+//
+// 控件用 shadcn/ui：每页条数是 Select，翻页是 Button(size=sm)。
+// 视觉尺寸与旧 .pager-btn 一致，换成组件后不再需要单独维护这些样式。
+import { Button } from "./ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { PAGE_SIZE_OPTIONS } from "../lib/pagerMath.ts";
 
 /** 组件入参。 */
@@ -22,14 +26,7 @@ export interface PagerProps {
 }
 
 /** 分页条。 */
-export function Pager({
-  total,
-  limit,
-  offset,
-  disabled = false,
-  onOffsetChange,
-  onLimitChange,
-}: PagerProps) {
+export function Pager({ total, limit, offset, disabled = false, onOffsetChange, onLimitChange }: PagerProps) {
   // 至少保留 1 页，空结果时显示“第 1 / 1 页”。
   const pageCount = Math.max(1, Math.ceil(total / limit));
   const currentPage = Math.min(pageCount, Math.floor(offset / limit) + 1);
@@ -38,8 +35,8 @@ export function Pager({
   const atLast = currentPage >= pageCount;
 
   /** 每页条数切换：回到第一页，避免旧 offset 越界。 */
-  const handleLimitChange = (event: ChangeEvent<HTMLSelectElement>) => {
-    onLimitChange(Number(event.target.value));
+  const handleLimitChange = (value: string) => {
+    onLimitChange(Number(value));
     onOffsetChange(0);
   };
 
@@ -48,56 +45,60 @@ export function Pager({
       <span className="pager-info">
         第 {currentPage} / {pageCount} 页 · 共 {total} 条
       </span>
-      <label className="pager-size">
-        每页
-        <select
-          value={limit}
-          onChange={handleLimitChange}
-          disabled={disabled}
-          aria-label="每页条数"
-        >
-          {PAGE_SIZE_OPTIONS.map((size) => (
-            <option key={size} value={size}>
-              {size}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="pager-size">
+        <span>每页</span>
+        <Select value={String(limit)} onValueChange={handleLimitChange} disabled={disabled}>
+          <SelectTrigger className="h-7 w-[64px] text-[11.5px]" aria-label="每页条数">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {PAGE_SIZE_OPTIONS.map((size) => (
+              <SelectItem key={size} value={String(size)}>
+                {size}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       <div className="pager-buttons">
-        <button
+        <Button
           type="button"
-          className="pager-btn"
+          variant="ghost"
+          size="sm"
           disabled={disabled || atFirst}
           aria-label="第一页"
           onClick={() => onOffsetChange(0)}
         >
           «
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="pager-btn"
+          variant="ghost"
+          size="sm"
           disabled={disabled || atFirst}
           onClick={() => onOffsetChange(Math.max(0, offset - limit))}
         >
           上一页
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="pager-btn"
+          variant="ghost"
+          size="sm"
           disabled={disabled || atLast}
           onClick={() => onOffsetChange(offset + limit)}
         >
           下一页
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="pager-btn"
+          variant="ghost"
+          size="sm"
           disabled={disabled || atLast}
           aria-label="最后一页"
           onClick={() => onOffsetChange((pageCount - 1) * limit)}
         >
           »
-        </button>
+        </Button>
       </div>
     </div>
   );

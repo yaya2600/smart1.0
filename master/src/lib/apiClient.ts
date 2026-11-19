@@ -139,11 +139,7 @@ export async function localFileStat(path: string): Promise<LocalFileStat> {
  * @param offset 起始偏移，单位字节
  * @param length 本块长度，单位字节；不得超过 Rust 侧 `UPLOAD_CHUNK_BYTES`
  */
-export async function localReadChunk(
-  path: string,
-  offset: number,
-  length: number,
-): Promise<LocalFileChunk> {
+export async function localReadChunk(path: string, offset: number, length: number): Promise<LocalFileChunk> {
   return tauriInvoke<LocalFileChunk>("local_read_chunk", { path, offset, length });
 }
 
@@ -153,10 +149,6 @@ export async function localReadBase64(path: string): Promise<LocalFilePayload> {
 }
 
 /** 把 base64 内容写入本地目录，返回实际落盘路径。 */
-export async function localWriteBase64(
-  dir: string,
-  filename: string,
-  content: string,
-): Promise<string> {
+export async function localWriteBase64(dir: string, filename: string, content: string): Promise<string> {
   return tauriInvoke<string>("local_write_base64", { dir, filename, content });
 }

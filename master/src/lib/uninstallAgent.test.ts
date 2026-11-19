@@ -64,9 +64,10 @@ interface FakeResponse {
  * responder 返回 undefined 时使用各通道的默认成功响应；
  * 需要模拟「Agent 仍在线」或「记录已被移除」时在测试里显式返回。
  */
-function fakeGateway(
-  responder?: (call: GatewayCall) => FakeResponse | undefined,
-): { gateway: AgentGateway; calls: GatewayCall[] } {
+function fakeGateway(responder?: (call: GatewayCall) => FakeResponse | undefined): {
+  gateway: AgentGateway;
+  calls: GatewayCall[];
+} {
   const calls: GatewayCall[] = [];
 
   /** 统一跑一遍 responder，并把错误/返回值翻译成对应类型。 */
@@ -188,12 +189,7 @@ test("Specter 持久化模式发送 flags=1 的 3010", async () => {
 
 test("Archon 忽略持久化模式，始终按完整卸载下发 flags=7", async () => {
   const { gateway, calls } = fakeGateway();
-  await uninstallTargetWith(
-    gateway,
-    { id: "0012AB34", agent: "Archon", status: "active" },
-    "persistence",
-    0,
-  );
+  await uninstallTargetWith(gateway, { id: "0012AB34", agent: "Archon", status: "active" }, "persistence", 0);
   const body = calls[0]?.body ?? ({} as AgentTaskRequest);
   assert.equal(body.CommandID, "3010");
   assert.equal(body.PayloadBase64, "BwAAAAAAAAA=");
@@ -201,12 +197,7 @@ test("Archon 忽略持久化模式，始终按完整卸载下发 flags=7", async
 
 test("Phantom 完整卸载发送 flags=7 的 3010", async () => {
   const { gateway, calls } = fakeGateway();
-  await uninstallTargetWith(
-    gateway,
-    { id: "0012ab34", agent: "Phantom", status: "active" },
-    "full",
-    3,
-  );
+  await uninstallTargetWith(gateway, { id: "0012ab34", agent: "Phantom", status: "active" }, "full", 3);
   const body = calls[0]?.body ?? ({} as AgentTaskRequest);
   assert.equal(body.PayloadBase64, "BwAAAAMAAAA=");
 });
@@ -283,7 +274,10 @@ test("批量卸载混合家族：按 id 去重并按家族分派", async () => {
     results.map((item) => item.agentId),
     ["DEMON001", "SPEC0001", "ARCH0001"],
   );
-  assert.equal(results.every((item) => item.ok), true);
+  assert.equal(
+    results.every((item) => item.ok),
+    true,
+  );
   // Demon 3 次调用（kill / show / kill）+ Specter 1 次 task + Archon 1 次 task
   assert.equal(calls.length, 5);
   assert.equal(calls.filter((call) => call.kind === "task").length, 2);
@@ -298,14 +292,11 @@ test("批量卸载单条失败不中断其余会话", async () => {
     }
     return undefined;
   });
-  const results = await batchUninstallAgentsWith(
-    gateway,
-    [
-      { id: "A1", agent: "Specter", status: "active" },
-      { id: "FAIL", agent: "Phantom", status: "active" },
-      { id: "A2", agent: "Archon", status: "active" },
-    ],
-  );
+  const results = await batchUninstallAgentsWith(gateway, [
+    { id: "A1", agent: "Specter", status: "active" },
+    { id: "FAIL", agent: "Phantom", status: "active" },
+    { id: "A2", agent: "Archon", status: "active" },
+  ]);
   assert.equal(results.length, 3);
   assert.equal(results[0]?.ok, true);
   assert.equal(results[1]?.ok, false);
@@ -329,10 +320,7 @@ test("汇总按成功 / 部分失败 / 全失败给出三色语气", () => {
     ]).tone,
     "warn",
   );
-  assert.equal(
-    summarizeBatchUninstallResults([{ agentId: "A1", ok: false, message: "失败" }]).tone,
-    "error",
-  );
+  assert.equal(summarizeBatchUninstallResults([{ agentId: "A1", ok: false, message: "失败" }]).tone, "error");
 });
 
 test("批量文案区分成功、部分失败、全失败，并说明跳过数量", () => {

@@ -13,6 +13,7 @@
 
 import { useCallback } from "react";
 import { useToast } from "../../../components/ui/toast";
+import { Dialog, DialogContent } from "../../../components/ui/dialog";
 import type { AiDistillDialogProps } from "../../../lib/ai/distill/types";
 import { CandidateList } from "./CandidateList.tsx";
 import { DistillFoot, DistillHead } from "./DialogChrome.tsx";
@@ -45,14 +46,18 @@ export function AiDistillDialog({ sessionId, provider, model, onClose }: AiDisti
   const showList = state.phase === "ready" && state.candidates.length > 0;
 
   return (
-    // 外层 overlay 只负责遮罩与层级，点击遮罩不关闭：避免误触丢掉刚拿到的候选。
-    <div className="overlay modal-overlay is-open" role="presentation">
-      <div
-        className="dialog approval-dialog distill-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="aiDistillTitle"
-        aria-describedby="aiDistillDesc"
+    // 点击遮罩不关闭：避免误触丢掉刚拿到的候选；保存中连 Esc 也不响应。
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !state.saving) onClose();
+      }}
+    >
+      <DialogContent
+        className="max-w-[760px]"
+        showCloseButton={false}
+        aria-busy={state.saving}
+        onPointerDownOutside={(event) => event.preventDefault()}
       >
         {/* 顶栏只读展示模型与候选数，不参与状态流转。 */}
         <DistillHead
@@ -100,7 +105,7 @@ export function AiDistillDialog({ sessionId, provider, model, onClose }: AiDisti
           // 用 void 吞掉 Promise：保存失败已由状态机写进 saveError，这里不需要再处理。
           onSave={() => void state.save()}
         />
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

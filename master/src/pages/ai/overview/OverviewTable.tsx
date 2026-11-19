@@ -1,7 +1,6 @@
 // 首页会话表格：表头（含全选）、数据行、空态三块。
 // 表格与空态互斥显示，由父组件传入的 isEmpty 切换 table-wrap 的 is-empty 类。
 // 表格只负责把筛选结果排成 DOM，不读全局状态也不发请求。
-import type { RefObject } from "react";
 import type { SessionRecord } from "../../../lib/sessionTypes";
 import type { FilterState, SortKey } from "../../../lib/sessionFilter";
 import type { BatchSelection } from "../../../lib/useBatchSelection";
@@ -10,6 +9,8 @@ import { SessionRow } from "../../../components/SessionPanel";
 import { HEADER_COLUMNS } from "./constants";
 import { ariaSort } from "./helpers";
 import { EmptyStateBlock, type EmptyStateView } from "./EmptyState";
+import { Table, TableHeader, TableBody, TableRow, TableHead } from "../../../components/ui/table";
+import { Checkbox } from "../../../components/ui/checkbox";
 
 // 入参把排序、选择、分页和空态全部显式传入，便于独立测试。
 /** 表格组件入参。 */
@@ -18,10 +19,10 @@ export interface OverviewTableProps {
   filter: FilterState;
   /** 点击可排序列表头 */
   toggleSort: (key: SortKey) => void;
-  /** 表头全选框引用（部分选中时设置 indeterminate） */
-  selectAllRef: RefObject<HTMLInputElement>;
   /** 当前页是否已全部勾选 */
   allVisibleSelected: boolean;
+  /** 当前页是否只勾选了一部分（表头画半选态） */
+  someVisibleSelected: boolean;
   /** 批量选择状态与操作 */
   selection: BatchSelection;
   /** 当前页的数据行 */
@@ -47,8 +48,8 @@ const SORT_ICON_CLASS = "i-12 sort-ico";
 export function OverviewTable({
   filter,
   toggleSort,
-  selectAllRef,
   allVisibleSelected,
+  someVisibleSelected,
   selection,
   paged,
   selectedId,
@@ -64,12 +65,12 @@ export function OverviewTable({
   // 这样空态与有数据时滚动条宽度一致，避免切换时表头轻微抖动。
   return (
     <div className={isEmpty ? "table-wrap is-empty" : "table-wrap"} id="tableWrap">
-      <table className="session-table" id="sessionTable">
+      <Table className="session-table" id="sessionTable">
         {/* 列定义与排序键同源：新增列只改 constants.ts 一处。 */}
         {/* 静态列与可排序列在同一个循环里分支，列顺序完全由常量数组决定。 */}
         {/* 表头按 HEADER_COLUMNS 渲染：静态列只显示标题，可排序列带箭头。 */}
-        <thead>
-          <tr>
+        <TableHeader>
+          <TableRow>
             {/* 列 key 取列定义里的唯一标识，顺序调整时不会复用错 DOM 节点。 */}
             {/* 每一列都从同一份列定义生成，列宽与排序键不会各写一遍。 */}
             {HEADER_COLUMNS.map((col) => {
@@ -78,9 +79,9 @@ export function OverviewTable({
               // 静态列通常用于操作位或序号位，不产生 aria-sort 属性。
               if (col.kind === "static") {
                 return (
-                  <th key={col.cssClass} className={col.cssClass}>
+                  <TableHead key={col.cssClass} className={col.cssClass}>
                     {col.label}
-                  </th>
+                  </TableHead>
                 );
               }
               // 排序按钮抽成局部变量，第一列可以复用它而不重复写标记。
@@ -97,34 +98,31 @@ export function OverviewTable({
               // 第一列内嵌全选框：不新增表格列，避免固定列宽整体重算
               if (col.key === "id") {
                 return (
-                  <th key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
+                  <TableHead key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
                     <div className="th-id-wrap">
                       {/* 全选框只影响当前页，跨页选择由 selection 集合维护。 */}
-                      <input
-                        ref={selectAllRef}
-                        type="checkbox"
-                        className="row-check"
-                        checked={allVisibleSelected}
+                      <Checkbox
+                        checked={allVisibleSelected ? true : someVisibleSelected ? "indeterminate" : false}
                         aria-label="全选当前列表"
-                        onChange={selection.toggleAll}
+                        onCheckedChange={() => selection.toggleAll()}
                       />
                       {sortButton}
                     </div>
-                  </th>
+                  </TableHead>
                 );
               }
               // 其余可排序列只渲染按钮，列宽由 cssClass 控制。
               return (
-                <th key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
+                <TableHead key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
                   {sortButton}
-                </th>
+                </TableHead>
               );
             })}
-          </tr>
-        </thead>
+          </TableRow>
+        </TableHeader>
         {/* 行组件负责勾选与打开详情，表格本身不直接绑定业务动作。 */}
         {/* 表体只渲染当前页数据，分页与筛选都在上层完成。 */}
-        <tbody>
+        <TableBody>
           {/* 行 key 使用会话 id；分页切换时 React 能复用相同行的 DOM。 */}
           {/* 选中态由 selectedId 与选择集合共同决定，行组件不自行读取状态。 */}
           {paged.map((row) => (
@@ -137,8 +135,8 @@ export function OverviewTable({
               onSelect={selection.toggleRow}
             />
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
 
       {/* 空态块内部按四种状态各自渲染标题与说明，不在这里拼文案。 */}
       {/* 空态：加载中 / 连接失败 / 暂无会话 / 筛选无结果 */}

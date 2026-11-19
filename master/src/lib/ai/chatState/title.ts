@@ -11,13 +11,15 @@ import type { ChatTurn } from "./types.ts";
  * 空标题返回空串，由调用方决定回退文案。
  */
 export function normalizeTitle(value: string): string {
-  const line = value.split(/\r?\n/).map((part) => part.trim()).find(Boolean) ?? "";
+  const line =
+    value
+      .split(/\r?\n/)
+      .map((part) => part.trim())
+      .find(Boolean) ?? "";
   const compact = line.replace(/\s+/g, " ");
   if (!compact) return "";
   const chars = Array.from(compact);
-  return chars.length > AI_CHAT_TITLE_LIMIT
-    ? `${chars.slice(0, AI_CHAT_TITLE_LIMIT).join("")}…`
-    : compact;
+  return chars.length > AI_CHAT_TITLE_LIMIT ? `${chars.slice(0, AI_CHAT_TITLE_LIMIT).join("")}…` : compact;
 }
 
 /** 按首条指令生成会话标题；没有有效指令时返回「新会话」。 */

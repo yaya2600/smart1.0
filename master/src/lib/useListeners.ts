@@ -51,10 +51,7 @@ export function useListeners(): UseListenersResult {
     inFlightRef.current = true;
     setRefreshing(true);
     try {
-      const data = await withTimeout(
-        listenerList<ApiListenerSummary[]>(),
-        REQUEST_TIMEOUT_MS,
-      );
+      const data = await withTimeout(listenerList<ApiListenerSummary[]>(), REQUEST_TIMEOUT_MS);
       if (!Array.isArray(data)) {
         throw new Error("监听器列表返回格式异常：期望数组");
       }

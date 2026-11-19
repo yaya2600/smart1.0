@@ -9,6 +9,8 @@
 // 3. 关闭按钮的 title 明确写「不会保存」，降低误操作预期。
 
 import { IconClose, IconInbox } from "../../../components/icons";
+import { Button } from "../../../components/ui/button";
+import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog";
 
 /** 顶栏入参：标题固定，只有模型名与候选数随状态变化。 */
 export interface DistillHeadProps {
@@ -27,31 +29,35 @@ export function DistillHead(props: DistillHeadProps) {
   return (
     <>
       {/* 顶栏复用通用弹窗类名，保证图标、标题、关闭按钮与其他对话框视觉一致。 */}
-      <div className="dialog-head">
-        <div className="dialog-heading">
-          <span className="dialog-icon accent" aria-hidden="true">
+      <DialogHeader>
+        <div className="flex items-start gap-3">
+          <span
+            className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-surface-2 text-primary"
+            aria-hidden="true"
+          >
             <IconInbox className="i-18" />
           </span>
           <div>
             {/* 标题与说明的 id 供 aria-labelledby / aria-describedby 引用，改名要同步改弹窗外壳。 */}
-            <h2 id="aiDistillTitle">蒸馏本会话</h2>
-            <p id="aiDistillDesc">
+            <DialogTitle id="aiDistillTitle">蒸馏本会话</DialogTitle>
+            <DialogDescription id="aiDistillDesc">
               模型只提炼候选，不会自动写入。勾选要保留的条目后再点保存。
-            </p>
+            </DialogDescription>
           </div>
         </div>
         {/* 关闭按钮在保存中禁用：请求已经发出，此时关窗只会让操作员以为没保存成功。 */}
-        <button
+        <Button
+          variant="ghost"
+          size="icon"
           type="button"
-          className="icon-btn"
           aria-label="关闭蒸馏弹窗"
           title="关闭（不会保存）"
           onClick={props.onClose}
           disabled={props.saving}
         >
           <IconClose className="i-16" />
-        </button>
-      </div>
+        </Button>
+      </DialogHeader>
 
       {/* 元信息行：模型名可能为空（供应商默认），候选条数在加载阶段恒为 0。 */}
       <div className="distill-meta">
@@ -83,20 +89,20 @@ export interface DistillFootProps {
 export function DistillFoot(props: DistillFootProps) {
   return (
     // 底栏固定两键：取消不保存，保存只提交通过校验的条目。
-    <div className="dialog-foot">
+    <DialogFooter>
       {/* 取消与顶栏关闭等价，都会丢弃内存里的候选，不触发任何写库。 */}
-      <button type="button" className="btn btn-soft" onClick={props.onClose} disabled={props.saving}>
+      <Button variant="soft" type="button" onClick={props.onClose} disabled={props.saving}>
         取消
-      </button>
+      </Button>
       {/* 保存按钮的可点条件：不在保存中，且至少有一条可入库的候选。 */}
-      <button
+      <Button
+        variant="primary"
         type="button"
-        className="btn btn-primary"
         onClick={props.onSave}
         disabled={props.saving || props.chosenCount === 0}
       >
         {props.saving ? "保存中…" : `保存选中（${props.chosenCount} 条）`}
-      </button>
-    </div>
+      </Button>
+    </DialogFooter>
   );
 }

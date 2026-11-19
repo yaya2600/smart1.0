@@ -63,7 +63,7 @@ export function useNavCounts(status: ServerStatus): NavCounts {
         const pending = pendingResult.status === "fulfilled" ? pendingResult.value : null;
         const aiPendingCount =
           pending !== null && Array.isArray((pending as { runs?: unknown }).runs)
-            ? ((pending as { runs: unknown[] }).runs.length)
+            ? (pending as { runs: unknown[] }).runs.length
             : previous.aiPending;
         return {
           ...previous,

@@ -146,12 +146,15 @@ export function useScreenStream(
   });
 
   /** 页面手动请求关键帧；默认 `idr`，用于丢包/花屏后的手工恢复。 */
-  const requestKeyframe = useCallback((_reason: KeyframeRequestReason = "idr") => {
-    if (!agentId) return;
-    // 失败只影响「尽快恢复画面」的时延，不改变当前状态；由下一帧自然恢复。
-    // 原因只保留在前端语义：`screen_keyframe` 命令只接受 agentId。
-    void screenKeyframe({ agentId }).catch(() => {});
-  }, [agentId]);
+  const requestKeyframe = useCallback(
+    (_reason: KeyframeRequestReason = "idr") => {
+      if (!agentId) return;
+      // 失败只影响「尽快恢复画面」的时延，不改变当前状态；由下一帧自然恢复。
+      // 原因只保留在前端语义：`screen_keyframe` 命令只接受 agentId。
+      void screenKeyframe({ agentId }).catch(() => {});
+    },
+    [agentId],
+  );
 
   useEffect(() => {
     if (!agentId) {
@@ -328,9 +331,7 @@ export function useScreenStream(
         const nextCodec = decoder.codecString;
         setCodec((previous) => (previous === nextCodec ? previous : nextCodec));
         const nextAcceleration = decoder.decodeAcceleration;
-        setDecodeAcceleration((previous) =>
-          previous === nextAcceleration ? previous : nextAcceleration,
-        );
+        setDecodeAcceleration((previous) => (previous === nextAcceleration ? previous : nextAcceleration));
       }
 
       // decode 返回 false 表示未配置或提交失败：立即释放门控，
@@ -353,7 +354,9 @@ export function useScreenStream(
     // 首帧计时：从零开始，收到任何一帧（含无法解码的）都不算首帧。
     firstFrameTimer = setTimeout(() => {
       if (disposed || firstFrameMs !== null) return;
-      const detail = lastFetchError ? `最近一次拉取失败：${lastFetchError}` : "会话可能处于休眠，或目标编码器尚未启动";
+      const detail = lastFetchError
+        ? `最近一次拉取失败：${lastFetchError}`
+        : "会话可能处于休眠，或目标编码器尚未启动";
       fail(`20 秒内没有收到任何屏幕帧：${detail}`);
     }, FIRST_FRAME_TIMEOUT_MS);
 
@@ -382,8 +385,7 @@ export function useScreenStream(
         // 空字节 = 快照槽里还没有完整帧。
         if (!bytes || bytes.byteLength === 0) {
           emptyStreak += 1;
-          const interval =
-            emptyStreak >= IDLE_BACKOFF_AFTER ? POLL_INTERVAL_IDLE_MS : POLL_INTERVAL_MS;
+          const interval = emptyStreak >= IDLE_BACKOFF_AFTER ? POLL_INTERVAL_IDLE_MS : POLL_INTERVAL_MS;
           schedule(interval, () => void tick());
           return;
         }

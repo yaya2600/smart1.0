@@ -24,10 +24,7 @@ export function normalizeServerSessionId(value: unknown): string | null {
  * 优先使用会话里保存的选择；供应商被 profile 删除后回落到默认供应商，
  * 再回落到目录第一项。返回 null 表示服务端没有配置任何供应商。
  */
-export function resolveProvider(
-  status: AiStatus | null,
-  requestedId: string | null,
-): AiProvider | null {
+export function resolveProvider(status: AiStatus | null, requestedId: string | null): AiProvider | null {
   // 防御半初始化状态：providers 可能不存在，不能直接读 length。
   const providers = status?.providers ?? [];
   if (providers.length === 0) return null;
@@ -48,10 +45,7 @@ export function resolveProvider(
  * 会话保存的模型可能因 profile 调整而消失，因此同样做回退：
  * 指定模型 → 供应商默认模型 → 模型列表第一项。
  */
-export function resolveModel(
-  provider: AiProvider | null,
-  requestedModel: string | null,
-): string | null {
+export function resolveModel(provider: AiProvider | null, requestedModel: string | null): string | null {
   if (provider === null) return null;
   if (requestedModel && provider.models.includes(requestedModel)) return requestedModel;
   if (provider.models.includes(provider.default_model)) return provider.default_model;

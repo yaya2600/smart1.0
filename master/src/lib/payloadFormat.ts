@@ -46,7 +46,7 @@ export function formatBytes(bytes: number | null): string {
 /**
  * 从产物文件名识别 agent 类型。
  *
- * teamserver 的命名规则是 `{agent}{arch}.{ext}`，例如 `specter.x64.exe`。
+ * 本机 Core 的命名规则是 `{agent}{arch}.{ext}`，例如 `specter.x64.exe`。
  *
  * @param name 产物文件名
  * @returns 识别出的 agent；无法识别返回 null

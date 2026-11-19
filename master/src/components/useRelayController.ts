@@ -80,10 +80,7 @@ export interface RelayController {
 }
 
 /** 中继弹窗控制器。网关由调用方注入，默认值在弹窗组件里解析。 */
-export function useRelayController(
-  agentId: string,
-  gateway: SocketRelayGateway,
-): RelayController {
+export function useRelayController(agentId: string, gateway: SocketRelayGateway): RelayController {
   // Toast 通道：成功绿、失败红
   const show = useToast();
 
@@ -206,10 +203,7 @@ export function useRelayController(
         forwardIp,
         String(forwardPort.value),
       );
-      show(
-        `已下发反向端口转发：${bindIp}:${bindPort.value} → ${forwardIp}:${forwardPort.value}`,
-        "success",
-      );
+      show(`已下发反向端口转发：${bindIp}:${bindPort.value} → ${forwardIp}:${forwardPort.value}`, "success");
       setRport({ bindIp: DEFAULT_BIND_IP, bindPort: "", forwardIp: "", forwardPort: "" });
       refresh();
     } catch (reason: unknown) {

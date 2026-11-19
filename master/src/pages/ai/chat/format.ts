@@ -11,9 +11,7 @@ import { statusLabel } from "../../../lib/aiRun";
 // 固定 zh-CN 与 24 小时制，保证界面与日志的时间读法一致。
 export function formatTime(ms: number): string {
   const date = new Date(ms);
-  return Number.isNaN(date.getTime())
-    ? "--:--:--"
-    : date.toLocaleTimeString("zh-CN", { hour12: false });
+  return Number.isNaN(date.getTime()) ? "--:--:--" : date.toLocaleTimeString("zh-CN", { hour12: false });
 }
 
 /** 会话列表的短时间：同一天只显示时分，跨天补上日期。 */

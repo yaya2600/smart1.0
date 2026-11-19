@@ -107,9 +107,7 @@ export function parseTransferHistory(raw: string | null): TransferRecord[] {
       continue;
     }
     const sizeBytes =
-      typeof source.sizeBytes === "number" && Number.isFinite(source.sizeBytes)
-        ? source.sizeBytes
-        : null;
+      typeof source.sizeBytes === "number" && Number.isFinite(source.sizeBytes) ? source.sizeBytes : null;
     const error = readString(source.error);
     records.push({
       id,
@@ -127,14 +125,8 @@ export function parseTransferHistory(raw: string | null): TransferRecord[] {
 }
 
 /** 新记录插到最前面；同 id 去重；裁剪到上限。 */
-export function appendTransferRecord(
-  records: TransferRecord[],
-  record: TransferRecord,
-): TransferRecord[] {
-  return [record, ...records.filter((item) => item.id !== record.id)].slice(
-    0,
-    TRANSFER_HISTORY_LIMIT,
-  );
+export function appendTransferRecord(records: TransferRecord[], record: TransferRecord): TransferRecord[] {
+  return [record, ...records.filter((item) => item.id !== record.id)].slice(0, TRANSFER_HISTORY_LIMIT);
 }
 
 /** 读取历史；存储不可用或内容损坏时返回空数组。 */
@@ -163,9 +155,7 @@ export function saveTransferHistory(
 }
 
 /** 清空历史；存储不可用时静默忽略。 */
-export function clearTransferHistory(
-  storage: TransferHistoryStorage | null = defaultStorage(),
-): void {
+export function clearTransferHistory(storage: TransferHistoryStorage | null = defaultStorage()): void {
   if (storage === null) return;
   try {
     storage.removeItem(TRANSFER_HISTORY_KEY);

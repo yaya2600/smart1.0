@@ -3,12 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  DEFAULT_JOB_PAGE_SIZE,
-  MAX_JOB_PAGE_SIZE,
-  jobListArgs,
-  parseJobPage,
-} from "./jobsApi.ts";
+import { DEFAULT_JOB_PAGE_SIZE, MAX_JOB_PAGE_SIZE, jobListArgs, parseJobPage } from "./jobsApi.ts";
 
 /** 构造一条字段齐全的排队任务回执，测试里按需覆盖。 */
 function sampleSummary(overrides: Record<string, unknown> = {}): Record<string, unknown> {

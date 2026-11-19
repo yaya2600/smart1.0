@@ -9,6 +9,7 @@
 // - listener_reload_tls → listenerActions.reloadListenerTls（仅运行中的 HTTPS）
 // 五个写命令与一个读命令全部接线；表格与空态拆到 ListenerTable.tsx，本文件只保留页面编排。
 import { useEffect, useMemo, useState } from "react";
+import { Button } from "../../components/ui/button";
 import { DeleteListenerDialog } from "../../components/DeleteListenerDialog";
 import { IconRadar } from "../../components/icons";
 import { ListenerDialog } from "../../components/ListenerDialog";
@@ -42,16 +43,8 @@ const STATUS_TABS: { key: StatusFilter; label: string }[] = [
 ];
 
 export function Listeners() {
-  const {
-    listeners,
-    loading,
-    refreshing,
-    error,
-    lastUpdated,
-    refresh,
-    upsertListener,
-    removeListener,
-  } = useListeners();
+  const { listeners, loading, refreshing, error, lastUpdated, refresh, upsertListener, removeListener } =
+    useListeners();
   // 全局 Toast：成功/进展/失败三色提示
   const toast = useToast();
   // 当前状态筛选
@@ -61,9 +54,7 @@ export function Listeners() {
   // 创建请求进行中：禁用弹窗提交与关闭
   const [creating, setCreating] = useState(false);
   // 按监听器名记录行内写操作，防止同一行并发点击
-  const [pendingActions, setPendingActions] = useState<
-    Record<string, ListenerActionKind | undefined>
-  >({});
+  const [pendingActions, setPendingActions] = useState<Record<string, ListenerActionKind | undefined>>({});
   // 删除确认弹窗的目标监听器；null 表示弹窗关闭
   const [deleteTarget, setDeleteTarget] = useState<ApiListenerSummary | null>(null);
   // 证书热加载弹窗的目标监听器；null 表示弹窗关闭
@@ -219,10 +210,7 @@ export function Listeners() {
     setEditing(true);
     markPending(target.name, "update");
     try {
-      const updated = await updateListener(
-        target.name,
-        buildListenerPayload(input, target.config?.config),
-      );
+      const updated = await updateListener(target.name, buildListenerPayload(input, target.config?.config));
       upsertListener(updated);
       toast(`监听器 ${target.name} 配置已保存`, "success");
       setEditTarget(null);
@@ -260,9 +248,9 @@ export function Listeners() {
         </div>
         <div className="panel-actions">
           <span className="listener-sync">最后同步 {formatClock(lastUpdated)}</span>
-          <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" type="button" onClick={() => setCreateOpen(true)}>
             新建监听器
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -293,9 +281,7 @@ export function Listeners() {
       {/* 面板脚：汇总数 + 状态图例 + 最后同步 */}
       <footer className="panel-foot">
         <span>
-          {loading
-            ? "正在读取监听器…"
-            : `显示 ${visible.length} 个监听器 · 共 ${listeners.length} 个`}
+          {loading ? "正在读取监听器…" : `显示 ${visible.length} 个监听器 · 共 ${listeners.length} 个`}
         </span>
         <div className="foot-meta">
           <span className="legend-item is-active">

@@ -139,7 +139,12 @@ export async function taskAgentWith(
   // CommandID 必须是非空十进制数字串，否则后端拒绝该任务。
   const body: AgentTaskRequest =
     kind === "screenshot"
-      ? { TaskID: "", CommandID: COMMAND_SCREENSHOT_ID, CommandLine: commandLine, DemonID: agentId.toUpperCase() }
+      ? {
+          TaskID: "",
+          CommandID: COMMAND_SCREENSHOT_ID,
+          CommandLine: commandLine,
+          DemonID: agentId.toUpperCase(),
+        }
       : {
           TaskID: "",
           CommandID: COMMAND_PROC_CREATE_ID,
@@ -172,10 +177,7 @@ export async function sendAgentTaskWith(
 }
 
 /** 生产环境封装：下发任意 agent 任务。 */
-export function sendAgentTask(
-  agentId: string,
-  body: AgentTaskRequest,
-): Promise<AgentTaskQueued> {
+export function sendAgentTask(agentId: string, body: AgentTaskRequest): Promise<AgentTaskQueued> {
   return sendAgentTaskWith(defaultAgentGateway, agentId, body);
 }
 
@@ -220,10 +222,7 @@ export function taskAgent(
 }
 
 /** 生产环境封装：用默认 gateway 拉取 agent 输出。 */
-export function fetchAgentOutput(
-  agentId: string,
-  since?: number,
-): Promise<AgentOutputPage> {
+export function fetchAgentOutput(agentId: string, since?: number): Promise<AgentOutputPage> {
   return fetchAgentOutputWith(defaultAgentGateway, agentId, since);
 }
 
@@ -247,10 +246,7 @@ export const COMMAND_INPUT_ID = "2600";
  * @param batchBase64 `encodeInputBatch` 产出的整批字节的 base64
  * @returns 入队结果（任务 id 与实际作业条数）
  */
-export async function sendScreenInput(
-  agentId: string,
-  batchBase64: string,
-): Promise<AgentTaskQueued> {
+export async function sendScreenInput(agentId: string, batchBase64: string): Promise<AgentTaskQueued> {
   // commands 模块在真正 invoke 时才加载 `@tauri-apps/api/core`，
   // node 单测环境没有 Tauri 运行时，因此必须函数体内动态 import。
   const { agentExec } = await import("./commands");
@@ -286,18 +282,12 @@ export const CLIPBOARD_COMMAND_ID = "2610";
  * @returns 入队结果（任务 id 与实际作业条数）
  * @throws RangeError 文本超过 256 KiB，或 `get` 携带了文本
  */
-export async function sendClipboard(
-  agentId: string,
-  op: "get" | "set",
-  text = "",
-): Promise<AgentTaskQueued> {
+export async function sendClipboard(agentId: string, op: "get" | "set", text = ""): Promise<AgentTaskQueued> {
   // 三个模块都按需加载：单测环境没有 Tauri 运行时，静态 import 会把
   // `@tauri-apps/api/core` 一起拖进 node 进程。
   const { agentExec } = await import("./commands");
   const { base64FromBytes } = await import("./screenInput");
-  const { encodeClipboardRequest, CLIPBOARD_OP_GET, CLIPBOARD_OP_SET } = await import(
-    "./clipboardCodec"
-  );
+  const { encodeClipboardRequest, CLIPBOARD_OP_GET, CLIPBOARD_OP_SET } = await import("./clipboardCodec");
   const bytes = encodeClipboardRequest(op === "get" ? CLIPBOARD_OP_GET : CLIPBOARD_OP_SET, text);
   return agentExec<AgentTaskQueued>({
     agentId,

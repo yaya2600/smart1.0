@@ -66,14 +66,8 @@ export function useClientPager<T>(
 
   const safeOffset = clampOffset(total, limit, offset);
   const pageCount = pageCountOf(total, limit);
-  const page = Math.min(
-    pageCount,
-    Math.floor(safeOffset / (limit > 0 ? limit : 1)) + 1,
-  );
-  const slice = useMemo(
-    () => slicePage(items, limit, safeOffset),
-    [items, limit, safeOffset],
-  );
+  const page = Math.min(pageCount, Math.floor(safeOffset / (limit > 0 ? limit : 1)) + 1);
+  const slice = useMemo(() => slicePage(items, limit, safeOffset), [items, limit, safeOffset]);
 
   return { limit, offset: safeOffset, page, pageCount, slice, setOffset, setLimit, reset };
 }

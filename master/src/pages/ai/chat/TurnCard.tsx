@@ -6,6 +6,7 @@
 // 组件只依赖三个仓库动作和三个纯函数格式化工具，
 // 没有本地状态也没有副作用，纯展示。
 import { IconWarning } from "../../../components/icons";
+import { Button } from "../../../components/ui/button";
 import { clearResyncNotice, resumeSuspendedAiRun } from "../../../lib/aiChatStore";
 import type { ChatTurn } from "../../../lib/aiChatState";
 import { statusLabel, summarizeToolInput, toolResultText } from "../../../lib/aiRun";
@@ -25,8 +26,8 @@ export interface TurnCardProps {
 /** 单轮本体。 */
 // 入参用整对象接收而不是解构签名，便于后续加字段时调用方无需全改。
 export function TurnCard(props: TurnCardProps) {
-// 三者在渲染期都是只读：turn 是快照里的不可变副本，
-// activeId 用于定位仓库里的会话，resuming 决定按钮是否禁用。
+  // 三者在渲染期都是只读：turn 是快照里的不可变副本，
+  // activeId 用于定位仓库里的会话，resuming 决定按钮是否禁用。
   const { turn, activeId, resuming } = props;
 
   // 单根节点便于父级列表直接渲染，不需要 Fragment；
@@ -68,9 +69,7 @@ export function TurnCard(props: TurnCardProps) {
                   <summary>
                     {/* 名称缺失时给中文占位，避免出现空白标签 */}
                     <span className="ai-chat-tool-name">{tool.name || "工具"}</span>
-                    <span className="ai-chat-tool-arg">
-                      {summarizeToolInput(tool.name, tool.input)}
-                    </span>
+                    <span className="ai-chat-tool-arg">{summarizeToolInput(tool.name, tool.input)}</span>
                     <span
                       className={
                         tool.ok === null
@@ -110,9 +109,7 @@ export function TurnCard(props: TurnCardProps) {
           ) : null}
           {/* 传输错误只提示不重试，重试入口在输入区，由用户决定是否重发 */}
           {turn.transportError ? (
-            <p className="ai-chat-transport">
-              与运行时的请求暂时失败：{turn.transportError}
-            </p>
+            <p className="ai-chat-transport">与运行时的请求暂时失败：{turn.transportError}</p>
           ) : null}
 
           {/* 事件窗口过期只提示不阻塞；用户确认后清掉，避免每轮都刷屏。 */}
@@ -124,14 +121,10 @@ export function TurnCard(props: TurnCardProps) {
               <IconWarning className="i-14" />
               <span>{turn.state.resyncNotice}</span>
               {/* 清除动作按会话 + 轮次定位，避免误清其他会话的同类提示 */}
-              <button
-                type="button"
-                className="btn btn-soft"
-                onClick={() => clearResyncNotice(activeId, turn.id)}
-              >
+              <Button variant="soft" type="button" onClick={() => clearResyncNotice(activeId, turn.id)}>
                 {/* 按钮只做本地确认，不触发任何网络请求 */}
                 知道了
-              </button>
+              </Button>
             </div>
           ) : null}
 
@@ -144,14 +137,14 @@ export function TurnCard(props: TurnCardProps) {
                 这次执行已挂起（服务重启或中断）。恢复会新建一次 run，沿用原指令与会话，不重放旧工具调用。
               </span>
               {/* resume 期间按钮禁用，防止连点创建多个 run */}
-              <button
+              <Button
+                variant="soft"
                 type="button"
-                className="btn btn-soft"
                 onClick={() => void resumeSuspendedAiRun()}
                 disabled={resuming}
               >
                 {resuming ? "恢复中…" : "恢复执行"}
-              </button>
+              </Button>
             </div>
           ) : null}
         </div>

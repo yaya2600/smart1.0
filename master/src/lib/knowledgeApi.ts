@@ -85,10 +85,7 @@ export function knowledgeKindLabel(kind: string): string {
  * `query` 为空串时由 Rust 侧丢弃，列表按更新时间倒序；`limit` 上限由核心层夹取。
  * 命令直接返回 `KnowledgeEntry[]`，没有旧 REST 时代的信封层。
  */
-export function fetchKnowledge(
-  query = "",
-  limit = DEFAULT_KNOWLEDGE_LIMIT,
-): Promise<KnowledgeEntry[]> {
+export function fetchKnowledge(query = "", limit = DEFAULT_KNOWLEDGE_LIMIT): Promise<KnowledgeEntry[]> {
   return knowledgeList<KnowledgeEntry[]>(query.trim(), limit);
 }
 
@@ -97,19 +94,12 @@ export function fetchKnowledge(
  *
  * 这条路径不会写库；调用方必须让操作员勾选并确认后再调用 `saveKnowledge`。
  */
-export function distillSession(
-  sessionId: string,
-  provider?: string,
-  model?: string,
-): Promise<DistillResult> {
+export function distillSession(sessionId: string, provider?: string, model?: string): Promise<DistillResult> {
   return knowledgeDistill<DistillResult>(sessionId, provider, model);
 }
 
 /** 批量写入候选条目；同标题会更新原条目而不是新增，返回入库后的完整条目。 */
-export function saveKnowledge(
-  sessionId: string | null,
-  entries: NewKnowledge[],
-): Promise<KnowledgeEntry[]> {
+export function saveKnowledge(sessionId: string | null, entries: NewKnowledge[]): Promise<KnowledgeEntry[]> {
   return knowledgeSave<KnowledgeEntry[]>(sessionId, entries);
 }
 

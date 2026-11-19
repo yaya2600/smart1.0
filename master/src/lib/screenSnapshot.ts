@@ -1,8 +1,8 @@
 //! 2510 单张截图的 loot 轮询与格式判定。
 //!
-//! 截图任务本身是异步的：master 下发 2510 后，teamserver 要等 Agent 回传
+//! 截图任务本身是异步的：master 下发 2510 后，本机 Core 要等 Agent 回传
 //! 才会写入 loot。这里把「从 loot 列表里挑出本次新增的那一条」抽成纯函数，
-//! 便于在 node 环境单测轮询语义，不必启动 Tauri 或 teamserver。
+//! 便于在 node 环境单测轮询语义，不必启动 Tauri 或本机 Core。
 
 /** 截图轮询间隔，单位毫秒。1 秒足够快，也不会把 REST 接口打爆。 */
 export const SNAPSHOT_POLL_INTERVAL_MS = 1000;
@@ -35,10 +35,7 @@ export interface SnapshotState {
  * @param baselineId 下发任务前看到的最大 id；0 表示此前没有截图
  * @returns 新增项中 id 最大的一条；没有新增时返回 null
  */
-export function pickNewestNewLoot(
-  items: readonly LootListItem[],
-  baselineId: number,
-): LootListItem | null {
+export function pickNewestNewLoot(items: readonly LootListItem[], baselineId: number): LootListItem | null {
   let newest: LootListItem | null = null;
   for (const item of items) {
     if (item.id <= baselineId) continue;

@@ -7,6 +7,9 @@
 // - 文件被 20 份环形覆盖截断（reset = true）时清屏并从 0 重读；
 // - 缓冲上限 5000 行，丢头保尾；用户上滚时暂停自动跟随。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { IconList, IconSearch } from "../components/icons";
 import { useToast } from "../components/ui/toast";
 import { logsList, logsTail } from "../lib/commands";
@@ -162,10 +165,7 @@ export function Logs() {
   }, [fileName, paused, readOnce]);
 
   // 过滤后的行；级别与关键词都为空时就是整个缓冲。
-  const viewLines = useMemo(
-    () => filterLines(lines, { query, level }),
-    [lines, query, level],
-  );
+  const viewLines = useMemo(() => filterLines(lines, { query, level }), [lines, query, level]);
 
   // 预计算每行的级别，渲染时不再重复跑正则。
   const viewRows = useMemo<LogRow[]>(
@@ -248,22 +248,21 @@ export function Logs() {
           </div>
         </div>
         <div className="panel-actions">
-          <select
-            className="logs-file-select"
-            aria-label="选择日志文件"
-            value={fileName}
-            onChange={(event) => setFileName(event.target.value)}
-          >
-            {files.length === 0 ? <option value="">暂无日志文件</option> : null}
-            {files.map((entry) => (
-              <option key={entry.name} value={entry.name}>
-                {entry.name}
-              </option>
-            ))}
-          </select>
+          <Select value={fileName || undefined} onValueChange={setFileName}>
+            <SelectTrigger className="h-8 max-w-[260px] text-[11.5px]" aria-label="选择日志文件">
+              <SelectValue placeholder="暂无日志文件" />
+            </SelectTrigger>
+            <SelectContent>
+              {files.map((entry) => (
+                <SelectItem key={entry.name} value={entry.name}>
+                  {entry.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <div className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               type="search"
               placeholder="搜索日志内容"
               aria-label="搜索日志内容"
@@ -272,12 +271,12 @@ export function Logs() {
               onChange={(event) => setQuery(event.target.value)}
             />
           </div>
-          <button type="button" className="btn btn-soft" onClick={togglePaused}>
+          <Button variant="soft" type="button" onClick={togglePaused}>
             {paused ? "继续刷新" : "暂停刷新"}
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={handleClear}>
+          </Button>
+          <Button variant="ghost" type="button" onClick={handleClear}>
             清屏
-          </button>
+          </Button>
         </div>
       </div>
 

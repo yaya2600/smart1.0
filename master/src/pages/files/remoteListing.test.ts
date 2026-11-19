@@ -10,10 +10,7 @@ import { awaitFileListWith, parseDirectoryTable } from "./remoteListing.ts";
 import type { TransferEventSource } from "../../lib/fileTransfer.ts";
 
 /** core `directory.rs` 的统计行原文：15 个前导空格必须保留在样例里。 */
-const STATS_LINES = [
-  "               8 File(s)     169 B",
-  "               17 Folder(s)",
-];
+const STATS_LINES = ["               8 File(s)     169 B", "               17 Folder(s)"];
 
 /** 按 core 固定列宽拼一行，避免测试字符串自己错位。 */
 function dirLine(modified: string, type: string, size: string, name: string): string {

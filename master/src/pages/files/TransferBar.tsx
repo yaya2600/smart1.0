@@ -4,6 +4,7 @@
 //! 因为 `agent_upload` 没有对应的中止命令，按钮留着只会骗用户。
 
 import { IconDownload, IconUpload } from "../../components/icons.tsx";
+import { Button } from "../../components/ui/button";
 import { formatBytes } from "../../lib/payloadFormat.ts";
 import type { TransferDirection, TransferProgress } from "./types.ts";
 
@@ -43,14 +44,14 @@ export function TransferBar({
 }: TransferBarProps) {
   return (
     <div className="files-actions">
-      <button type="button" className="btn btn-primary" onClick={onUpload} disabled={!canUpload}>
+      <Button variant="primary" type="button" onClick={onUpload} disabled={!canUpload}>
         <IconUpload className="i-14" />
         {busy === "upload" ? "上传中…" : "上传 →"}
-      </button>
-      <button type="button" className="btn btn-soft" onClick={onDownload} disabled={!canDownload}>
+      </Button>
+      <Button variant="soft" type="button" onClick={onDownload} disabled={!canDownload}>
         <IconDownload className="i-14" />
         {busy === "download" ? "下载中…" : "← 下载"}
-      </button>
+      </Button>
 
       {/* 上传进度：按文件个数推进，旁边显示当前文件名 */}
       {busy === "upload" && uploadPercent !== null ? (

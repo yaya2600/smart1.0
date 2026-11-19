@@ -37,9 +37,4 @@ export const RUN_STATUSES: readonly RunStatus[] = [
 ];
 
 /** 已有终态的状态集合；用于判断占位轮次是否需要改成失败。 */
-export const TERMINAL_STATUSES: readonly RunStatus[] = [
-  "completed",
-  "done",
-  "failed",
-  "cancelled",
-];
+export const TERMINAL_STATUSES: readonly RunStatus[] = ["completed", "done", "failed", "cancelled"];

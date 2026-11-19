@@ -3,7 +3,7 @@
 //! 这类字段拼错 tsc 查不出来，只有 Rust 侧会以 INVALID_ARGS 回绝；
 //! 因此用假 gateway 断言实际发出的任务体，与真实联调结果对齐。
 //!
-//! 载荷契约（与 teamserver / agent 对齐）：
+//! 载荷契约（与本机 Core / agent 对齐）：
 //! - 1 字节：只有动作位，agent 用回调地址 + 默认端口（旧行为）；
 //! - 3 字节：动作位 + 大端 u16 端口；
 //! - 4 字节起：再追加 host_len 与 UTF-8 主机名。
@@ -76,10 +76,7 @@ function expectRangeError(fn: () => unknown, label: string): void {
   } catch (error) {
     caught = error;
   }
-  assert.ok(
-    caught instanceof RangeError,
-    `${label} 应抛 RangeError，实际：${String(caught)}`,
-  );
+  assert.ok(caught instanceof RangeError, `${label} 应抛 RangeError，实际：${String(caught)}`);
 }
 
 test("启动命令使用 2590 与单字节 0x01 载荷", () => {

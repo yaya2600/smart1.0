@@ -3,6 +3,8 @@
 // 数据全部来自 Tauri command 直调 AiRuntime；本页不调用模型、不生成内容。
 // 入库入口在 AI 对话页的「蒸馏本会话」：蒸馏只返回候选，必须人工勾选确认。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 import { IconInbox, IconSearch, IconTrash, IconWarning } from "../components/icons";
 import { useToast } from "../components/ui/toast";
 import { parseHttpError } from "../lib/apiError";
@@ -130,10 +132,7 @@ export function Knowledge() {
 
   // 类型过滤在前端完成；未知类型按事实显示，但筛选时仍按原始值比较。
   const visible = useMemo(
-    () =>
-      kind === ""
-        ? entries
-        : entries.filter((entry) => entry.kind.trim().toLowerCase() === kind),
+    () => (kind === "" ? entries : entries.filter((entry) => entry.kind.trim().toLowerCase() === kind)),
     [entries, kind],
   );
 
@@ -172,7 +171,7 @@ export function Knowledge() {
         <div className="panel-actions">
           <label className="search-box is-compact">
             <IconSearch className="i-14" />
-            <input
+            <Input
               value={draftQuery}
               placeholder="搜索标题、正文或标签"
               aria-label="搜索知识库"
@@ -188,11 +187,7 @@ export function Knowledge() {
             <button
               key={filter.value || "all"}
               type="button"
-              className={
-                kind === filter.value
-                  ? "knowledge-filter is-active"
-                  : "knowledge-filter"
-              }
+              className={kind === filter.value ? "knowledge-filter is-active" : "knowledge-filter"}
               aria-pressed={kind === filter.value}
               onClick={() => setKind(filter.value)}
             >
@@ -201,9 +196,7 @@ export function Knowledge() {
           ))}
         </div>
         <span className="knowledge-count">
-          {refreshing
-            ? "刷新中…"
-            : `共 ${entries.length} 条 · 显示 ${visible.length} 条`}
+          {refreshing ? "刷新中…" : `共 ${entries.length} 条 · 显示 ${visible.length} 条`}
         </span>
       </div>
 
@@ -226,9 +219,9 @@ export function Knowledge() {
             </span>
             <h3>知识库读取失败</h3>
             <p>{error}</p>
-            <button type="button" className="btn btn-soft" onClick={() => void load(query)}>
+            <Button variant="soft" type="button" onClick={() => void load(query)}>
               重试
-            </button>
+            </Button>
           </div>
         ) : visible.length === 0 ? (
           <div className="knowledge-empty">
@@ -281,9 +274,7 @@ export function Knowledge() {
                   <span title="被注入 AI 上下文的次数，不代表一定被模型采用">
                     引用 {entry.hit_count} 次 · 可信度 {entry.confidence}
                   </span>
-                  {entry.last_hit_at > 0 ? (
-                    <span>最近引用 {formatUpdated(entry.last_hit_at)}</span>
-                  ) : null}
+                  {entry.last_hit_at > 0 ? <span>最近引用 {formatUpdated(entry.last_hit_at)}</span> : null}
                   {entry.session_id ? (
                     <span className="mono" title={entry.session_id}>
                       来源会话 {shortSession(entry.session_id)}

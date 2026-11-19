@@ -6,11 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { localFsList } from "../../lib/commands.ts";
-import {
-  applySelectionClick,
-  pruneSelection,
-  toggleSelectAll,
-} from "../../lib/transferSelection.ts";
+import { applySelectionClick, pruneSelection, toggleSelectAll } from "../../lib/transferSelection.ts";
 import { useClientPager } from "../../lib/useClientPager.ts";
 import { describeLocalError } from "./format.ts";
 import type { LocalEntry, LocalListing } from "./types.ts";
@@ -112,7 +108,12 @@ export function useLocalPane(): LocalPaneState {
 
   // 分页后「可见行」只指当前页：翻页时剔除上一页的勾选，避免误传看不见的文件。
   useEffect(() => {
-    setSelected((previous) => pruneSelection(previous, pageEntries.map((entry) => entry.path)));
+    setSelected((previous) =>
+      pruneSelection(
+        previous,
+        pageEntries.map((entry) => entry.path),
+      ),
+    );
     setAnchorKey(null);
   }, [pageEntries]);
 
@@ -149,7 +150,10 @@ export function useLocalPane(): LocalPaneState {
   );
 
   const toggleAll = useCallback(() => {
-    const result = toggleSelectAll(selected, pageEntries.map((entry) => entry.path));
+    const result = toggleSelectAll(
+      selected,
+      pageEntries.map((entry) => entry.path),
+    );
     setSelected(result.selected);
     setAnchorKey(result.anchorKey);
   }, [pageEntries, selected]);

@@ -105,10 +105,7 @@ export interface ScriptRunController {
  * @param draft 编辑器草稿；只读，用于判断能否执行
  * @returns 目标选择、下发与输出状态
  */
-export function useScriptRun(
-  sessions: ScriptSessionTarget[],
-  draft: ScriptDraft,
-): ScriptRunController {
+export function useScriptRun(sessions: ScriptSessionTarget[], draft: ScriptDraft): ScriptRunController {
   // 目标会话 id；空串表示还没选或目标已离线
   const [agentId, setAgentId] = useState("");
   // 用户是否手动选过目标：选过之后自动选择逻辑不再覆盖
@@ -253,7 +250,10 @@ export function useScriptRun(
   // `[exit N]` 结束标记都保留，方便直接粘到工单或聊天里复现。
   /** 复制全部输出；失败返回 false 交给组件提示。 */
   const copyOutput = useCallback(async () => {
-    const text = outputs.map((line) => line.text).filter(Boolean).join("\n");
+    const text = outputs
+      .map((line) => line.text)
+      .filter(Boolean)
+      .join("\n");
     if (!text) return false;
     try {
       await navigator.clipboard.writeText(text);

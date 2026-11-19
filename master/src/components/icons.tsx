@@ -44,8 +44,20 @@ export function SvgBrandDefs() {
         </linearGradient>
         <symbol id="brandMark" viewBox="0 0 32 32">
           <rect x=".5" y=".5" width="31" height="31" rx="9.5" fill="url(#brandTile)" stroke="#d2dff6" />
-          <path d="M23.4 8.2H13.3C10.1 8.2 7.6 10.7 7.6 13.9v4.2c0 3.2 2.5 5.7 5.7 5.7h5.4c3.2 0 5.7-2.5 5.7-5.7v-4.7" fill="none" stroke="url(#brandInk)" strokeWidth="2.6" strokeLinecap="round" />
-          <path d="M16.4 17.2 25.2 9.6" fill="none" stroke="url(#brandInk)" strokeWidth="2.2" strokeLinecap="round" />
+          <path
+            d="M23.4 8.2H13.3C10.1 8.2 7.6 10.7 7.6 13.9v4.2c0 3.2 2.5 5.7 5.7 5.7h5.4c3.2 0 5.7-2.5 5.7-5.7v-4.7"
+            fill="none"
+            stroke="url(#brandInk)"
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+          <path
+            d="M16.4 17.2 25.2 9.6"
+            fill="none"
+            stroke="url(#brandInk)"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+          />
           <circle cx="16.4" cy="17.2" r="1.7" fill="url(#brandInk)" />
         </symbol>
       </defs>

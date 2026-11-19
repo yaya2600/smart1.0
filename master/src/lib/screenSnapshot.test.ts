@@ -4,11 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  imageMimeFromBase64,
-  pickNewestNewLoot,
-  type LootListItem,
-} from "./screenSnapshot.ts";
+import { imageMimeFromBase64, pickNewestNewLoot, type LootListItem } from "./screenSnapshot.ts";
 
 test("只返回基线之后新增的截图", () => {
   const items: LootListItem[] = [

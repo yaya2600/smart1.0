@@ -3,6 +3,8 @@
 //! 草稿写入模块仓库，切页或重启后仍在；发送与停止都委托给仓库动作。
 
 import type { KeyboardEvent } from "react";
+import { Textarea } from "../../../components/ui/textarea";
+import { Button } from "../../../components/ui/button";
 import { sendAiInstruction, setAiChatInput, stopActiveAiRun } from "../../../lib/aiChatStore";
 
 /** 输入区入参。 */
@@ -49,7 +51,7 @@ export function ChatComposer(props: ChatComposerProps) {
     >
       {/* 受控 textarea：值来自仓库草稿，每次输入都写回仓库并持久化， */}
       {/* 因此切页、切会话都不会丢草稿。 */}
-      <textarea
+      <Textarea
         className="ai-chat-input"
         value={input}
         onChange={(event) => setAiChatInput(event.target.value)}
@@ -69,21 +71,16 @@ export function ChatComposer(props: ChatComposerProps) {
         <span className="ai-chat-hint">Enter 发送 · Shift+Enter 换行</span>
         <div className="ai-chat-composer-actions">
           {running ? (
-            <button
-              type="button"
-              className="btn btn-soft"
-              onClick={() => void stopActiveAiRun()}
-              disabled={stopping}
-            >
+            <Button variant="soft" type="button" onClick={() => void stopActiveAiRun()} disabled={stopping}>
               {/* 停止请求在途时按钮保持禁用并换文案，给出明确反馈。 */}
               {stopping ? "停止中…" : "停止"}
-            </button>
+            </Button>
           ) : null}
           {/* 发送按钮跟随 canSend 禁用；发送在途时显示「发送中…」， */}
           {/* 防止重复提交产生两条并行指令。 */}
-          <button type="submit" className="btn btn-primary" disabled={!canSend}>
+          <Button variant="primary" type="submit" disabled={!canSend}>
             {sending ? "发送中…" : "发送"}
-          </button>
+          </Button>
         </div>
       </div>
     </form>

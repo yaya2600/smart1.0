@@ -16,6 +16,15 @@
 
 // 组件只依赖 aiRun 的命令封装，不直接接触任何 HTTP 细节。
 import { useEffect, useState } from "react";
+import { Button } from "../../../components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../../../components/ui/dialog";
 import { confirmAiRun, denyAiRun, describeInvokeError } from "../../../lib/aiRun";
 import type { PendingView, RunSnapshot } from "../../../lib/aiRunTypes";
 import { IconClose, IconWarning } from "../../../components/icons";
@@ -88,15 +97,7 @@ export function AiConfirmDialog({ runId, pending, onClose, onResolved }: AiConfi
   // 任一请求在途都视为忙：两个动作互斥，避免并发改动同一个 run 的状态。
   const busy = submitting || denying;
 
-  // 键盘监听与按钮关闭共用 busy 判定，避免请求结果丢失。
-  // Esc 关闭：只在没有请求在途时允许，防止请求结果无处落地。
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, busy]);
+  // Esc / 遮罩点击的关闭语义由 Radix Dialog 统一处理：onOpenChange 里再按 busy 拦一次。
 
   // 过期后自动关闭只是界面收尾，服务端已按取消处理，不会再执行动作。
   // 令牌过期后自动收尾：弹窗停留没有意义，3 秒后自行关闭让操作员重新下达指令。
@@ -151,40 +152,43 @@ export function AiConfirmDialog({ runId, pending, onClose, onResolved }: AiConfi
 
   // 弹窗外壳不负责业务判定，所有可执行性都由上面的 state 派生。
   return (
-    <div className="overlay modal-overlay is-open" role="presentation">
-      <div
-        className="dialog approval-dialog ai-confirm-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="aiConfirmTitle"
-        aria-describedby="aiConfirmDesc"
-      >
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !busy) onClose();
+      }}
+    >
+      <DialogContent className="max-w-[620px]" showCloseButton={false} aria-describedby="aiConfirmDesc">
         {/* 标题区同时提供关闭按钮；请求在途时关闭会被禁用。 */}
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon danger" aria-hidden="true">
-              <IconWarning className="i-18" />
-            </span>
-            <div>
-              <h2 id="aiConfirmTitle">
-                {batched ? `危险操作待确认（${count} 项）` : "危险操作待确认"}
-              </h2>
-              <p id="aiConfirmDesc">
-                AI 已暂停执行。核对下面的动作后点一次确认，整批一起执行。
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="关闭确认弹窗"
-            title="关闭（不会批准动作）"
-            onClick={onClose}
-            disabled={busy}
+        <DialogHeader className="flex flex-row items-start gap-3">
+          <span
+            className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-danger-soft text-danger"
+            aria-hidden="true"
           >
-            <IconClose className="i-16" />
-          </button>
-        </div>
+            <IconWarning className="i-18" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-3">
+              <DialogTitle id="aiConfirmTitle" className="mt-px text-[16px]">
+                {batched ? `危险操作待确认（${count} 项）` : "危险操作待确认"}
+              </DialogTitle>
+              <Button
+                variant="ghost"
+                size="icon"
+                type="button"
+                aria-label="关闭确认弹窗"
+                title="关闭（不会批准动作）"
+                onClick={onClose}
+                disabled={busy}
+              >
+                <IconClose className="i-16" />
+              </Button>
+            </div>
+            <DialogDescription id="aiConfirmDesc" className="mt-1 text-[11px]">
+              AI 已暂停执行。核对下面的动作后点一次确认，整批一起执行。
+            </DialogDescription>
+          </div>
+        </DialogHeader>
 
         {/* 安全提示始终显示，提醒关键词提醒不是安全边界。 */}
         <p className="approval-hint" role="note">
@@ -212,28 +216,18 @@ export function AiConfirmDialog({ runId, pending, onClose, onResolved }: AiConfi
         ) : null}
 
         {/* 底部三按钮：取消、整批拒绝、整批确认；后两者互斥。 */}
-        <div className="dialog-foot">
-          <button type="button" className="btn btn-soft" onClick={onClose} disabled={busy} autoFocus>
+        <DialogFooter>
+          <Button variant="soft" type="button" onClick={onClose} disabled={busy} autoFocus>
             取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => void handleDeny()}
-            disabled={!canDeny}
-          >
+          </Button>
+          <Button variant="soft" type="button" onClick={() => void handleDeny()} disabled={!canDeny}>
             {denying ? "拒绝中…" : "拒绝执行"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={() => void handleConfirm()}
-            disabled={!canConfirm}
-          >
+          </Button>
+          <Button variant="danger" type="button" onClick={() => void handleConfirm()} disabled={!canConfirm}>
             {submitting ? "确认中…" : batched ? `全部执行（${count} 项）` : "确认执行"}
-          </button>
-        </div>
-      </div>
-    </div>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

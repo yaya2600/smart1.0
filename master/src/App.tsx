@@ -221,21 +221,13 @@ function AppShell() {
             <Routes>
               <Route path="/" element={<Overview onOpenDrawer={setDrawerRow} />} />
               {/* 交互终端：从会话抽屉进入，侧栏无对应项（原型导航固定 9 项） */}
-              <Route
-                path="/terminal"
-                element={<Terminal initialAgentId={terminalAgentId} />}
-              />
+              <Route path="/terminal" element={<Terminal initialAgentId={terminalAgentId} />} />
               {/* 文件传输：本地 / 远端双栏 + 传输历史，从会话抽屉进入 */}
               <Route path="/files" element={<Files initialAgentId={filesAgentId} />} />
               {/* 屏幕监控：订阅 agent 的 H.264 实时桌面，从会话抽屉进入 */}
               <Route
                 path="/screen"
-                element={
-                  <Screen
-                    initialAgentId={screenAgentId}
-                    screenUdpEndpoint={screenUdpEndpoint}
-                  />
-                }
+                element={<Screen initialAgentId={screenAgentId} screenUdpEndpoint={screenUdpEndpoint} />}
               />
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />

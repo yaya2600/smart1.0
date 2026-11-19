@@ -38,8 +38,7 @@ export function parseHttpError(error: unknown): ApiErrorDetail {
       error?: { code?: unknown; message?: unknown };
     };
     const code = typeof parsed.error?.code === "string" ? parsed.error.code : null;
-    const message =
-      typeof parsed.error?.message === "string" ? parsed.error.message : bodyText;
+    const message = typeof parsed.error?.message === "string" ? parsed.error.message : bodyText;
     return { status, code, message };
   } catch {
     // 不是 JSON：再尝试 v2 的 `CODE: message` 形态。

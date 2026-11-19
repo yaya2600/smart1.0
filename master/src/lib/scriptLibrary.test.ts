@@ -28,7 +28,7 @@ function sample(overrides: Partial<ScriptRecord> = {}): ScriptRecord {
 test("parseScripts 对空值与损坏 JSON 返回空数组", () => {
   assert.deepEqual(parseScripts(null), []);
   assert.deepEqual(parseScripts("not json"), []);
-  assert.deepEqual(parseScripts("{\"a\":1}"), []);
+  assert.deepEqual(parseScripts('{"a":1}'), []);
 });
 
 test("parseScripts 丢弃结构不合法的记录并保留合法项", () => {
@@ -58,7 +58,10 @@ test("PowerShell 编码为 UTF-16LE base64", () => {
   const encoded = encodePowerShellCommand("AB");
   const binary = atob(encoded);
   assert.equal(binary.length, 4);
-  assert.deepEqual([...binary].map((char) => char.charCodeAt(0)), [65, 0, 66, 0]);
+  assert.deepEqual(
+    [...binary].map((char) => char.charCodeAt(0)),
+    [65, 0, 66, 0],
+  );
 });
 
 test("PowerShell 命令使用 EncodedCommand 前缀", () => {
@@ -69,9 +72,7 @@ test("PowerShell 命令使用 EncodedCommand 前缀", () => {
 });
 
 test("CMD 多行语句用 & 连接并忽略空行", () => {
-  const command = buildExecutionCommand(
-    sample({ language: "cmd", content: "whoami\n\n  hostname  \n" }),
-  );
+  const command = buildExecutionCommand(sample({ language: "cmd", content: "whoami\n\n  hostname  \n" }));
   assert.equal(command, "whoami & hostname");
 });
 test("Windows 家族会话允许执行，Phantom/Linux 会话被禁用", () => {

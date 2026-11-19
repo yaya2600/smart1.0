@@ -3,6 +3,8 @@
 //! 选择动作直接写回模块仓库，顶栏本身不持有状态，切页不会丢选择。
 
 import { IconTerminal } from "../../../components/icons";
+import { Button } from "../../../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../components/ui/select";
 import { setConversationModel, setConversationProvider } from "../../../lib/aiChatStore";
 import type { AiProvider } from "../../../lib/aiRunTypes";
 
@@ -74,48 +76,49 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
         <div className="ai-chat-selects">
           <label className="ai-chat-select-field">
             <span>LLM</span>
-            <select
-              className="ai-chat-select"
-              // 空字符串代表「未配置」；disabled 由目录长度与加载态共同决定。
-              // 不可用的供应商仍显示但禁用，避免用户以为它消失了。
-              value={provider?.id ?? ""}
-              onChange={(event) => setConversationProvider(event.target.value)}
+            {/* 空值代表「未配置」；Radix 不接受空字符串选项，改用 placeholder 表达。 */}
+            {/* 不可用的供应商仍列出但禁用，避免用户以为它消失了。 */}
+            <Select
+              value={provider?.id ?? undefined}
+              onValueChange={setConversationProvider}
               disabled={providers.length === 0 || statusLoading}
-              aria-label="选择 LLM 供应商"
             >
-              {providers.length === 0 ? <option value="">未配置</option> : null}
-              {providers.map((item) => (
-                <option
-                  key={item.id}
-                  value={item.id}
-                  disabled={!item.available && item.id !== provider?.id}
-                >
-                  {item.label || item.id}
-                  {item.available ? "" : "（缺少密钥）"}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger className="h-7 w-[150px] px-2 text-[11px]" aria-label="选择 LLM 供应商">
+                <SelectValue placeholder={providers.length === 0 ? "未配置" : "选择供应商"} />
+              </SelectTrigger>
+              <SelectContent>
+                {providers.map((item) => (
+                  <SelectItem
+                    key={item.id}
+                    value={item.id}
+                    disabled={!item.available && item.id !== provider?.id}
+                  >
+                    {item.label || item.id}
+                    {item.available ? "" : "（缺少密钥）"}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </label>
           <label className="ai-chat-select-field">
             <span>模型</span>
-            <select
-              className="ai-chat-select"
-              // 模型下拉只列当前供应商声明的名字；
-              // 供应商不可用时整体禁用，不给用户制造无效选择。
-              value={model ?? ""}
-              onChange={(event) => setConversationModel(event.target.value)}
+            {/* 模型下拉只列当前供应商声明的名字；供应商不可用时整体禁用。 */}
+            <Select
+              value={model ?? undefined}
+              onValueChange={setConversationModel}
               disabled={provider === null || !provider.available || provider.models.length === 0}
-              aria-label="选择模型"
             >
-              {provider === null || provider.models.length === 0 ? (
-                <option value="">无可用模型</option>
-              ) : null}
-              {provider?.models.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger className="h-7 w-[150px] px-2 text-[11px]" aria-label="选择模型">
+                <SelectValue placeholder="无可用模型" />
+              </SelectTrigger>
+              <SelectContent>
+                {provider?.models.map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </label>
         </div>
       </div>
@@ -124,18 +127,18 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
       {/* 三个动作都是「刷新/进入下一步」，不改变当前 run； */}
       {/* 因而执行中也不禁用刷新与新建。 */}
       <div className="panel-actions">
-        <button
+        <Button
+          variant="soft"
           type="button"
-          className="btn btn-soft"
           // 刷新只重读供应商目录与可用性，不触碰会话与 run。
           onClick={props.onRefresh}
           disabled={statusLoading}
         >
           {statusLoading ? "读取中…" : "刷新状态"}
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="soft"
           type="button"
-          className="btn btn-soft"
           onClick={props.onDistill}
           disabled={distillDisabled}
           title={distillTitle}
@@ -144,10 +147,10 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
           {/* 提示文案由上方的 distillTitle 计算，这里只负责挂到 DOM 上。 */}
           {/* 禁用原因写在 title 上：图标按钮没有文字时，悬停提示是唯一解释。 */}
           蒸馏本会话
-        </button>
-        <button type="button" className="btn btn-primary" onClick={props.onNewConversation}>
+        </Button>
+        <Button variant="primary" type="button" onClick={props.onNewConversation}>
           新会话
-        </button>
+        </Button>
       </div>
     </div>
   );

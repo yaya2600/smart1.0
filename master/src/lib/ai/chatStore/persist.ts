@@ -13,13 +13,7 @@ import {
 import type { AiConversation, PersistedAiChat } from "../chatState/types.ts";
 
 /** localStorage 配额不足时依次尝试的会话数上限。 */
-const PERSIST_CONVERSATION_FALLBACKS: readonly number[] = [
-  AI_CHAT_CONVERSATION_LIMIT,
-  10,
-  5,
-  2,
-  1,
-];
+const PERSIST_CONVERSATION_FALLBACKS: readonly number[] = [AI_CHAT_CONVERSATION_LIMIT, 10, 5, 2, 1];
 
 /** localStorage 配额不足时依次尝试的单会话轮次上限。 */
 const PERSIST_TURN_FALLBACKS: readonly number[] = [AI_CHAT_TURN_LIMIT, 20, 10, 5, 1, 0];
@@ -42,11 +36,7 @@ export function readPersisted(): PersistedAiChat | null {
 // 裁剪策略是「保活跃 + 保最新」：活跃会话即使创建得最早也必须留下，
 // 其余按创建时间升序取尾部，保证留下的总是最近那批。
 // 返回新数组，不修改入参，调用方可以继续安全持有旧引用。
-export function trimForLimit(
-  list: AiConversation[],
-  activeId: string,
-  max: number,
-): AiConversation[] {
+export function trimForLimit(list: AiConversation[], activeId: string, max: number): AiConversation[] {
   if (list.length <= max) return list;
   const sorted = [...list].sort((left, right) => left.createdAtMs - right.createdAtMs);
   const active = sorted.find((conversation) => conversation.id === activeId);

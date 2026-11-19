@@ -8,14 +8,7 @@
 //! 注意：本文件只依赖类型和纯函数，不导入 aiRun 的命令层，
 //! 否则命令层会在 window 桩安装之前完成模块求值。
 import { applyRunEvents, EMPTY_RUN_STATE } from "./runEvents.ts";
-import type {
-  AiProvider,
-  AiStatus,
-  ChatRunState,
-  RunEvent,
-  RunSnapshot,
-  RunStatus,
-} from "../aiRunTypes.ts";
+import type { AiProvider, AiStatus, ChatRunState, RunEvent, RunSnapshot, RunStatus } from "../aiRunTypes.ts";
 import type { AiConversation } from "./chatState/types.ts";
 
 /** 测试用固定时间戳，避免用例依赖系统时钟而出现跨秒抖动。 */

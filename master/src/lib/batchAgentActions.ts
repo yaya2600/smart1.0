@@ -130,13 +130,7 @@ export function batchDeleteAgents(
 ): Promise<BatchDeleteResult[]> {
   // 动态导入：单测只调用 With 版本，不触发 Tauri 依赖链。
   return import("./agentApi.ts").then(({ defaultAgentGateway }) =>
-    batchDeleteAgentsWith(
-      defaultAgentGateway,
-      agentIds,
-      mode,
-      DEFAULT_BATCH_CONCURRENCY,
-      onProgress,
-    ),
+    batchDeleteAgentsWith(defaultAgentGateway, agentIds, mode, DEFAULT_BATCH_CONCURRENCY, onProgress),
   );
 }
 
@@ -156,10 +150,7 @@ export function summarizeBatchResults(results: readonly BatchDeleteResult[]): Ba
 }
 
 /** 生成 Toast 文案：成功、部分失败、全失败三种口径必须能一眼区分。 */
-export function batchResultMessage(
-  mode: BatchDeleteMode,
-  summary: BatchDeleteSummary,
-): string {
+export function batchResultMessage(mode: BatchDeleteMode, summary: BatchDeleteSummary): string {
   const action = BATCH_MODE_ACTION_LABEL[mode];
   if (summary.total === 0) return "没有需要处理的会话";
   if (summary.failed === 0) return `${action}完成：${summary.succeeded} 个会话已处理`;

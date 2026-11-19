@@ -1,0 +1,77 @@
+// shadcn/ui Button：变体名与迁移前的 .btn-* 一一对应（primary/soft/ghost/danger/danger-soft），
+// 这样旧代码里 className="btn btn-danger" 能机械替换成 variant="danger" 而不改变观感。
+// 颜色全部来自 index.css 的语义 token（@theme inline 已把 --accent 等映射成 Tailwind 色）。
+import * as React from "react";
+import { Slot } from "@radix-ui/react-slot";
+import { cva, type VariantProps } from "class-variance-authority";
+import { cn } from "../../lib/utils";
+
+/** 按钮外观变体：语义与旧 .btn-* 类相同，新增 link 供纯文字链接型按钮使用。 */
+export const buttonVariants = cva(
+  [
+    "inline-flex shrink-0 items-center justify-center gap-[7px] whitespace-nowrap",
+    "rounded-sm border border-transparent text-[12.5px] font-semibold",
+    "transition-colors outline-none",
+    "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+    "disabled:pointer-events-none disabled:opacity-70",
+    "[&_svg]:pointer-events-none [&_svg]:shrink-0",
+  ].join(" "),
+  {
+    variants: {
+      variant: {
+        /** 主操作：品牌蓝实底（旧 btn-primary） */
+        default:
+          "bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(31,111,217,.24)] hover:bg-accent-strong hover:border-accent-strong",
+        /** 与 default 同义，保留旧类名口径，避免迁移时逐处判断 */
+        primary:
+          "bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(31,111,217,.24)] hover:bg-accent-strong hover:border-accent-strong",
+        /** 次级操作：白底描边（旧 btn-soft） */
+        soft: "border-line-strong bg-surface text-text-2 shadow-[var(--shadow-1)] hover:bg-surface-2 hover:text-text",
+        /** 轻量操作：透明底（旧 btn-ghost） */
+        ghost: "border-line bg-transparent text-text-2 hover:bg-surface-2 hover:text-text",
+        /** 破坏性操作：红底白字（旧 btn-danger） */
+        danger:
+          "border-danger bg-danger text-white hover:border-[var(--red-strong)] hover:bg-[var(--red-strong)]",
+        /** 破坏性弱化：白底红字（旧 btn-danger-soft） */
+        "danger-soft":
+          "border-[rgba(220,38,38,.38)] bg-surface text-[var(--red-strong)] hover:border-[var(--red-strong)] hover:bg-[rgba(220,38,38,.07)]",
+        /** 纯文字链接型 */
+        link: "border-0 bg-transparent text-primary underline-offset-4 hover:underline",
+      },
+      size: {
+        /** 默认 34px 高，与旧 .btn 一致 */
+        default: "h-[34px] px-[13px]",
+        /** 紧凑 28px，用于表格行内与工具条 */
+        sm: "h-7 px-2 text-[11.5px]",
+        /** 方形图标按钮 32px，与旧 .icon-btn 一致 */
+        icon: "size-8 p-0",
+        /** 更小的方形图标按钮 28px */
+        "icon-sm": "size-7 p-0",
+      },
+    },
+    defaultVariants: { variant: "default", size: "default" },
+  },
+);
+
+export interface ButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> {
+  /** true 时把样式下沉到唯一子元素（如 <a>），不额外包一层按钮。 */
+  asChild?: boolean;
+}
+
+/** 统一按钮：页面禁止再写裸 <button> 与 .btn-* 类。
+ * 用 forwardRef 暴露 DOM 引用——目录弹窗需要把焦点还给触发按钮。 */
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  { className, variant, size, asChild = false, ...props },
+  ref,
+) {
+  const Component = asChild ? Slot : "button";
+  return (
+    <Component
+      ref={ref}
+      data-slot="button"
+      className={cn(buttonVariants({ variant, size, className }))}
+      {...props}
+    />
+  );
+});

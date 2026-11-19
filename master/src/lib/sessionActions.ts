@@ -189,10 +189,7 @@ export function buildFileListTask(agentId: string, path: string): AgentTaskReque
  * 用途：下发任务前先记下游标，之后只轮询新产生的行，
  * 避免把历史输出（可能几百条）整段拉回来再过滤。
  */
-export async function latestOutputCursorWith(
-  gateway: AgentGateway,
-  agentId: string,
-): Promise<number> {
+export async function latestOutputCursorWith(gateway: AgentGateway, agentId: string): Promise<number> {
   const page = await fetchAgentOutputWith(gateway, agentId);
   let maxId = 0;
   for (const entry of page.entries) {
@@ -280,9 +277,7 @@ export async function runTaskAndAwaitWith(
 
 /** 从输出条目里提取正文；若 agent 明确返回错误，抛出可读错误。 */
 function extractText(entries: AgentOutputEntry[]): string {
-  const errorEntry = entries.find((entry) =>
-    entry.response_type.toUpperCase().includes("ERROR"),
-  );
+  const errorEntry = entries.find((entry) => entry.response_type.toUpperCase().includes("ERROR"));
   if (errorEntry) {
     const detail = errorEntry.output.trim() || errorEntry.message.trim();
     throw new Error(detail || "agent 返回错误");
@@ -294,10 +289,7 @@ function extractText(entries: AgentOutputEntry[]): string {
 }
 
 /** 生产环境：下发进程列表并返回解析后的行。 */
-export async function runProcessList(
-  agentId: string,
-  options?: AwaitTaskOptions,
-): Promise<ProcessRow[]> {
+export async function runProcessList(agentId: string, options?: AwaitTaskOptions): Promise<ProcessRow[]> {
   return runProcessListWith(defaultAgentGateway, agentId, options);
 }
 
@@ -307,12 +299,7 @@ export async function runProcessListWith(
   agentId: string,
   options?: AwaitTaskOptions,
 ): Promise<ProcessRow[]> {
-  const { entries } = await runTaskAndAwaitWith(
-    gateway,
-    agentId,
-    buildProcessListTask(agentId),
-    options,
-  );
+  const { entries } = await runTaskAndAwaitWith(gateway, agentId, buildProcessListTask(agentId), options);
   return parseProcessTable(extractText(entries));
 }
 
@@ -332,12 +319,7 @@ export async function runFileListWith(
   path: string,
   options?: AwaitTaskOptions,
 ): Promise<DirectoryListing> {
-  const { entries } = await runTaskAndAwaitWith(
-    gateway,
-    agentId,
-    buildFileListTask(agentId, path),
-    options,
-  );
+  const { entries } = await runTaskAndAwaitWith(gateway, agentId, buildFileListTask(agentId, path), options);
   return parseDirectoryTable(extractText(entries));
 }
 
@@ -390,9 +372,7 @@ function parseDirectoryLine(line: string): DirectoryEntry | null {
   // 修改时间必须形如 `07/15/2026  14:03`，否则不是目录项行。
   if (!/^\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}$/.test(modified)) return null;
 
-  const typeText = line
-    .slice(DIR_TYPE_START, DIR_TYPE_START + DIR_TYPE_WIDTH)
-    .trim();
+  const typeText = line.slice(DIR_TYPE_START, DIR_TYPE_START + DIR_TYPE_WIDTH).trim();
   const size = line.slice(DIR_SIZE_START, DIR_SIZE_START + DIR_SIZE_WIDTH).trim();
   const name = line.slice(DIR_NAME_START).trim();
   if (!name) return null;
@@ -403,7 +383,7 @@ function parseDirectoryLine(line: string): DirectoryEntry | null {
 /**
  * 解析 `CommandFs / Dir` 的文本列表。
  *
- * 服务端非 explorer 模式格式（teamserver/src/dispatch/filesystem/directory.rs）：
+ * 服务端非 explorer 模式格式（core/src/dispatch/filesystem/directory.rs）：
  * ```text
  *  Directory of C:\Windows
  *
@@ -470,10 +450,7 @@ export function parentRemotePath(path: string): string {
   if (/^[A-Za-z]:$/.test(normalized)) return `${normalized}\\`;
   if (normalized === "/") return "/";
 
-  const slashIndex = Math.max(
-    normalized.lastIndexOf("\\"),
-    normalized.lastIndexOf("/"),
-  );
+  const slashIndex = Math.max(normalized.lastIndexOf("\\"), normalized.lastIndexOf("/"));
   if (slashIndex < 0) return normalized;
   if (slashIndex === 0) return "/";
 

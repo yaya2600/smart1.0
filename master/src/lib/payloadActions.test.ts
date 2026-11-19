@@ -93,10 +93,7 @@ test("submitPayloadBuild 把 amsi_etw 折成 Tauri 形参 amsiEtw", async () => 
 
 test("submitPayloadBuild 未填可选字段时不发送该键", async () => {
   const fake = makeFakeGateway();
-  await submitPayloadBuild(
-    { listener: "default", arch: "x86", format: "exe", agent: "demon" },
-    fake.gateway,
-  );
+  await submitPayloadBuild({ listener: "default", arch: "x86", format: "exe", agent: "demon" }, fake.gateway);
   const sent = fake.buildCalls[0];
   assert.equal("sleep" in sent, false);
   assert.equal("amsiEtw" in sent, false);
@@ -108,10 +105,7 @@ test("submitPayloadBuild 对缺失 job_id 的返回抛错", async () => {
   fake.gateway.build = async () => ({});
   await assert.rejects(
     () =>
-      submitPayloadBuild(
-        { listener: "default", arch: "x64", format: "exe", agent: "demon" },
-        fake.gateway,
-      ),
+      submitPayloadBuild({ listener: "default", arch: "x64", format: "exe", agent: "demon" }, fake.gateway),
     /未返回 job_id/,
   );
 });
@@ -135,11 +129,7 @@ test("importPayload 对缺失 payload_id 的返回抛错", async () => {
   const fake = makeFakeGateway();
   fake.gateway.import = async () => ({ name: "phantom.elf" });
   await assert.rejects(
-    () =>
-      importPayload(
-        { listener: "default", name: "phantom.elf", artifact_base64: "AAEC" },
-        fake.gateway,
-      ),
+    () => importPayload({ listener: "default", name: "phantom.elf", artifact_base64: "AAEC" }, fake.gateway),
     /未返回 payload_id/,
   );
 });
@@ -161,10 +151,7 @@ test("saveBuildScript 透传文件名与正文并返回落盘路径", async () =
 test("getPhantomBuildScript 对空脚本抛错", async () => {
   const fake = makeFakeGateway();
   fake.gateway.buildScript = async () => ({ script: "", filename: "x.sh" });
-  await assert.rejects(
-    () => getPhantomBuildScript("default", fake.gateway),
-    /未返回内容/,
-  );
+  await assert.rejects(() => getPhantomBuildScript("default", fake.gateway), /未返回内容/);
 });
 
 test("getPayloadCapabilities 校验 phantom_buildable 为布尔值", async () => {
@@ -174,8 +161,5 @@ test("getPayloadCapabilities 校验 phantom_buildable 为布尔值", async () =>
   assert.equal(caps.platform, "linux");
 
   fake.gateway.capabilities = async () => ({ platform: "windows" });
-  await assert.rejects(
-    () => getPayloadCapabilities(fake.gateway),
-    /缺少 phantom_buildable/,
-  );
+  await assert.rejects(() => getPayloadCapabilities(fake.gateway), /缺少 phantom_buildable/);
 });

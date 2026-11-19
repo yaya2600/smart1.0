@@ -163,7 +163,10 @@ export async function awaitFileListWith(
     for (const entry of extractEventEntries(payload)) {
       if ((entry.task_id ?? "") !== taskId) continue;
       const type = (entry.response_type ?? "").toUpperCase();
-      const text = [entry.message ?? "", entry.output ?? ""].map((part) => part.trim()).filter(Boolean).join("\n");
+      const text = [entry.message ?? "", entry.output ?? ""]
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join("\n");
       if (text) chunks.push(text);
       if (type.includes("ERROR")) {
         failure = new Error(text || "agent 返回目录查询错误");

@@ -46,7 +46,7 @@ export const INITIAL_FILTER: FilterState = {
 /**
  * 判断一条会话属于哪个系统页签。
  *
- * 优先看 OS 文本（与原型一致）；旧版 teamserver 会把 Phantom 上报成
+ * 优先看 OS 文本（与原型一致）；旧版服务端会把 Phantom 上报成
  * `Unknown`，此时按 Agent 家族和可执行文件路径兜底：Phantom 是 Linux，
  * Demon/Archon/Specter 是 Windows。macOS 等未知系统返回 other。
  */

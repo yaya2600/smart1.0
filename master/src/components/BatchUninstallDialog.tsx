@@ -5,21 +5,27 @@
 // - 休眠会话会被跳过，弹窗要显示跳过的条数；
 // - 只在可卸载项大于 0 时允许执行，避免发一批注定失败的任务；
 // - 请求进行中显示 x / N 进度，不允许关闭，避免结果丢失。
-import { useEffect, useState } from "react";
-import type { AgentKind } from "../lib/sessionTypes";
+import { useState } from "react";
+import { Button } from "./ui/button";
 import {
-  DEFAULT_UNINSTALL_DELAY_SECONDS,
-  type UninstallMode,
-} from "../lib/uninstallAgent";
-import { IconClose, IconWarning } from "./icons";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
+import type { AgentKind } from "../lib/sessionTypes";
+import { DEFAULT_UNINSTALL_DELAY_SECONDS, type UninstallMode } from "../lib/uninstallAgent";
+import { IconWarning } from "./icons";
+import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
 /** 两种卸载模式的展示文案。 */
 const MODES: { mode: UninstallMode; label: string; detail: string }[] = [
   {
     mode: "persistence",
     label: "仅清持久化",
-    detail:
-      "只清理 Specter / Phantom 的自启项并保留进程；Archon 无持久化，仍按完整卸载执行。",
+    detail: "只清理 Specter / Phantom 的自启项并保留进程；Archon 无持久化，仍按完整卸载执行。",
   },
   {
     mode: "full",
@@ -32,8 +38,7 @@ const MODES: { mode: UninstallMode; label: string; detail: string }[] = [
 const MODE_WARNINGS: Record<UninstallMode, string> = {
   persistence:
     "只断掉自启，不结束当前进程；目标上的 exe 仍然保留。Demon 不受该模式影响，仍会结束并移除记录。",
-  full:
-    "Agent 回包后退出；若某台机器上清理失败，该 Agent 会保持运行，可在输出里查看失败项后重试。Demon 不删除宿主 exe。",
+  full: "Agent 回包后退出；若某台机器上清理失败，该 Agent 会保持运行，可在输出里查看失败项后重试。Demon 不删除宿主 exe。",
 };
 
 /** 批量卸载弹窗入参。 */
@@ -70,61 +75,36 @@ export function BatchUninstallDialog({
   // 默认完整卸载：入口的常见意图是彻底清理
   const [mode, setMode] = useState<UninstallMode>("full");
 
-  // Esc 关闭；请求进行中不允许中断
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !running) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, running]);
-
   // 进度条宽度：没有进度时按 0 处理，避免 NaN 写进 style
-  const percent = progress && progress.total > 0
-    ? Math.min(100, Math.round((progress.done / progress.total) * 100))
-    : 0;
+  const percent =
+    progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
 
   const hasDemon = families.includes("Demon");
   const hasArchon = families.includes("Archon");
-  const hasPersistenceModes =
-    families.includes("Specter") || families.includes("Phantom");
+  const hasPersistenceModes = families.includes("Specter") || families.includes("Phantom");
 
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !running) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !running) onClose();
       }}
     >
-      <div
-        className="dialog dialog-sm batch-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="batchUninstallTitle"
-        aria-describedby="batchUninstallWarning"
-        aria-busy={running}
-      >
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon danger" aria-hidden="true">
+      <DialogContent className="max-w-[460px]" aria-busy={running} showCloseButton={!running}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-danger-soft text-danger"
+              aria-hidden="true"
+            >
               <IconWarning className="i-16" />
             </span>
             <div>
-              <h2 id="batchUninstallTitle">批量卸载 Agent？</h2>
-              <p>对选中的在线会话按家族自动分派卸载方式，操作不可撤销。</p>
+              <DialogTitle>批量卸载 Agent？</DialogTitle>
+              <DialogDescription>对选中的在线会话按家族自动分派卸载方式，操作不可撤销。</DialogDescription>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="关闭批量卸载确认"
-            onClick={onClose}
-            disabled={running}
-          >
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
         <div className="kill-target">
           <span className="mono">已选 {selectedCount} 项</span>
@@ -133,43 +113,34 @@ export function BatchUninstallDialog({
         </div>
 
         {hasPersistenceModes ? (
-          <div className="batch-modes" role="radiogroup" aria-label="卸载方式">
-            {MODES.map((item) => {
-              const checked = item.mode === mode;
-              return (
-                <label
-                  key={item.mode}
-                  className={checked ? "batch-mode is-active" : "batch-mode"}
-                >
-                  <input
-                    type="radio"
-                    name="batch-uninstall-mode"
-                    value={item.mode}
-                    checked={checked}
-                    disabled={running}
-                    onChange={() => setMode(item.mode)}
-                  />
-                  <span className="batch-mode-body">
-                    <strong>{item.label}</strong>
-                    <span>{item.detail}</span>
-                  </span>
-                </label>
-              );
-            })}
-          </div>
+          <RadioGroup
+            className="batch-modes"
+            aria-label="卸载方式"
+            value={mode}
+            onValueChange={(value) => setMode(value as typeof mode)}
+            disabled={running}
+          >
+            {MODES.map((item) => (
+              <label key={item.mode} className={item.mode === mode ? "batch-mode is-active" : "batch-mode"}>
+                <RadioGroupItem value={item.mode} />
+                <span className="batch-mode-body">
+                  <strong>{item.label}</strong>
+                  <span>{item.detail}</span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
         ) : null}
 
         <p className="kill-warning" id="batchUninstallWarning">
           {hasPersistenceModes ? MODE_WARNINGS[mode] : ""}
           {hasDemon ? " Demon 会结束进程并移除服务端记录，不删除宿主 exe。" : ""}
           {hasArchon ? " Archon 没有内置持久化，按完整卸载处理。" : ""}
-          {skippedCount > 0
-            ? ` 已选中但会被跳过：${skippedCount} 个（休眠会话）。`
-            : ""}
+          {skippedCount > 0 ? ` 已选中但会被跳过：${skippedCount} 个（休眠会话）。` : ""}
         </p>
 
         {running && progress ? (
-          <div className="batch-progress" role="status" aria-live="polite">
+          <div className="batch-progress">
             <span className="batch-progress-text">
               正在执行 {progress.done} / {progress.total}
             </span>
@@ -179,24 +150,20 @@ export function BatchUninstallDialog({
           </div>
         ) : null}
 
-        <div className="dialog-foot">
-          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={running} autoFocus>
+        <DialogFooter>
+          <Button variant="ghost" type="button" onClick={onClose} disabled={running} autoFocus>
             取消
-          </button>
+          </Button>
           <button
             type="button"
             className={mode === "full" ? "btn btn-danger" : "btn btn-danger-soft"}
             onClick={() => onConfirm(mode)}
             disabled={running || readyCount === 0}
           >
-            {running
-              ? "执行中…"
-              : readyCount === 0
-                ? "没有可卸载的会话"
-                : `执行（${readyCount} 项）`}
+            {running ? "执行中…" : readyCount === 0 ? "没有可卸载的会话" : `执行（${readyCount} 项）`}
           </button>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -36,7 +36,6 @@ test("Archon 的提示明确指出只有单张截图", () => {
   assert.match(reason, /截图/);
 });
 
-
 test("Specter / Phantom 支持 2600 键鼠注入", () => {
   assert.equal(supportsScreenInput("Specter"), true);
   assert.equal(supportsScreenInput("Phantom"), true);

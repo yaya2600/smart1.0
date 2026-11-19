@@ -3,16 +3,22 @@
 // 视觉沿用 pic/index.html 的对话框（476px 卡片、分段按钮、底部操作条），
 // 与「新建监听器」保持同一套字段样式。
 import { useEffect, useState, type FormEvent } from "react";
-import { IconClose, IconDownload } from "./icons";
+import { Input } from "./ui/input";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { IconDownload } from "./icons";
 import { AGENT_LABELS, AGENT_ORDER } from "../lib/payloadFormat";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 import { isListenerRunning, listenerStatus } from "../lib/listenerFormat";
-import type {
-  PayloadAgent,
-  PayloadArch,
-  PayloadBuildInput,
-  PayloadFormat,
-} from "../lib/payloadTypes";
+import type { PayloadAgent, PayloadArch, PayloadBuildInput, PayloadFormat } from "../lib/payloadTypes";
 
 /** 架构档位；顺序即按钮顺序。 */
 const ARCH_OPTIONS: PayloadArch[] = ["x64", "x86"];
@@ -32,6 +38,9 @@ const AMSI_OPTIONS: { value: "" | "hwbp" | "patch" | "none"; label: string }[] =
   { value: "none", label: "关闭绕过（none）" },
 ];
 
+/** Radix Select 不允许用空字符串做选项值，这里用哨兵映射“跟随 profile”。 */
+const AMSI_FOLLOW_PROFILE = "__follow_profile__";
+
 /** 休眠秒数下限；0 会让 agent 不进入休眠，容易暴露。 */
 const SLEEP_MIN = 1;
 
@@ -47,7 +56,7 @@ export interface PayloadBuildDialogProps {
   listeners: ApiListenerSummary[];
   /** 父级提交请求是否进行中；true 时禁用提交与关闭 */
   submitting: boolean;
-  /** 当前 teamserver 主机能否构建 Phantom；false 时禁用 Phantom 选项 */
+  /** 本机 Core 所在主机能否构建 Phantom；false 时禁用 Phantom 选项 */
   phantomBuildable: boolean;
   /** 关闭弹窗 */
   onClose: () => void;
@@ -104,15 +113,6 @@ export function PayloadBuildDialog({
     if (arch === "x86" && format === "raw") setFormat("exe");
   }, [arch, format]);
 
-  // Esc 关闭；提交中不响应，避免请求悬空
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, submitting]);
-
   /** 提交前校验：监听器必选，休眠秒数必须是范围内的整数。 */
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -151,64 +151,61 @@ export function PayloadBuildDialog({
   };
 
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !submitting) onClose();
       }}
     >
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="payloadDialogTitle">
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon accent" aria-hidden="true">
+      <DialogContent className="max-w-[476px]" showCloseButton={!submitting} aria-busy={submitting}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-surface-2 text-primary"
+              aria-hidden="true"
+            >
               <IconDownload className="i-16" />
             </span>
             <div>
-              <h2 id="payloadDialogTitle">新建载荷</h2>
-              <p>构建在 teamserver 后台执行，完成后可在列表中下载。</p>
+              <DialogTitle id="payloadDialogTitle">新建载荷</DialogTitle>
+              <DialogDescription>构建在本机 Core 后台执行，完成后可在列表中下载。</DialogDescription>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="关闭新建载荷"
-            onClick={onClose}
-            disabled={submitting}
-          >
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
         <form className="listener-form" onSubmit={handleSubmit} noValidate>
           <div className="field">
             <label htmlFor="payloadListener">
               监听器<span className="req">必填</span>
             </label>
-            <select
-              id="payloadListener"
-              className={listenerError ? "is-invalid" : ""}
-              value={listener}
+            <Select
+              value={listener || undefined}
               disabled={listeners.length === 0}
-              aria-invalid={listenerError ? "true" : undefined}
-              onChange={(event) => {
-                setListener(event.target.value);
+              onValueChange={(value) => {
+                setListener(value);
                 setListenerError(null);
               }}
             >
-              {listeners.length === 0 ? <option value="">暂无监听器</option> : null}
-              {listeners.map((item) => (
-                <option key={item.name} value={item.name}>
-                  {item.name} · {item.protocol.toUpperCase()} · {listenerStatus(item).label}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                id="payloadListener"
+                aria-label="选择监听器"
+                aria-invalid={listenerError ? "true" : undefined}
+                className={listenerError ? "border-danger" : undefined}
+              >
+                <SelectValue placeholder={listeners.length === 0 ? "暂无监听器" : "请选择监听器"} />
+              </SelectTrigger>
+              <SelectContent>
+                {listeners.map((item) => (
+                  <SelectItem key={item.name} value={item.name}>
+                    {item.name} · {item.protocol.toUpperCase()} · {listenerStatus(item).label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {listeners.length === 0 ? (
               <p className="form-hint">请先在「监听管理」创建监听器，再回来构建载荷。</p>
             ) : null}
-            <p className={listenerError ? "field-error is-visible" : "field-error"}>
-              {listenerError ?? ""}
-            </p>
+            <p className={listenerError ? "field-error is-visible" : "field-error"}>{listenerError ?? ""}</p>
           </div>
 
           <div className="field">
@@ -216,7 +213,7 @@ export function PayloadBuildDialog({
             <div className="proto-group" role="group" aria-label="Agent 类型">
               {AGENT_ORDER.map((value) => {
                 const active = value === agent;
-                // Phantom 依赖 Linux 工具链；在 Windows teamserver 上提前禁用
+                // Phantom 依赖 Linux 工具链；在 Windows 主机上提前禁用
                 const disabled = value === "phantom" && !phantomBuildable;
                 return (
                   <button
@@ -225,9 +222,7 @@ export function PayloadBuildDialog({
                     className={active ? "proto-btn is-active" : "proto-btn"}
                     aria-pressed={active}
                     disabled={disabled}
-                    title={
-                      disabled ? "Phantom 需要在 Linux teamserver 上构建" : undefined
-                    }
+                    title={disabled ? "Phantom 需要在 Linux 主机上构建" : undefined}
                     onClick={() => setAgent(value)}
                   >
                     {AGENT_LABELS[value]}
@@ -265,10 +260,7 @@ export function PayloadBuildDialog({
                 {FORMAT_OPTIONS.map((value) => {
                   const active = value === format;
                   // Rust agent 只产出 exe；非 Rust agent 在 x86 下不能选裸 shellcode
-                  const disabled =
-                    isRustAgent && value !== "exe"
-                      ? true
-                      : value === "raw" && arch === "x86";
+                  const disabled = isRustAgent && value !== "exe" ? true : value === "raw" && arch === "x86";
                   // 禁用原因写进 title，鼠标悬停能看到为什么点不动
                   const title =
                     isRustAgent && value !== "exe"
@@ -301,7 +293,7 @@ export function PayloadBuildDialog({
           <div className="field-row is-even">
             <div className="field">
               <label htmlFor="payloadSleep">休眠秒数</label>
-              <input
+              <Input
                 id="payloadSleep"
                 className={sleepError ? "is-invalid" : ""}
                 value={sleep}
@@ -314,27 +306,31 @@ export function PayloadBuildDialog({
                   setSleepError(null);
                 }}
               />
-              <p className={sleepError ? "field-error is-visible" : "field-error"}>
-                {sleepError ?? ""}
-              </p>
+              <p className={sleepError ? "field-error is-visible" : "field-error"}>{sleepError ?? ""}</p>
             </div>
             <div className="field">
               <label htmlFor="payloadAmsi">AMSI / ETW</label>
-              <select
-                id="payloadAmsi"
-                value={amsi}
-                onChange={(event) => setAmsi(event.target.value as typeof amsi)}
+              <Select
+                value={amsi || AMSI_FOLLOW_PROFILE}
+                onValueChange={(value) =>
+                  setAmsi(value === AMSI_FOLLOW_PROFILE ? "" : (value as typeof amsi))
+                }
               >
-                {AMSI_OPTIONS.map((option) => (
-                  <option key={option.value || "default"} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger id="payloadAmsi" aria-label="选择 AMSI / ETW 绕过方式">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AMSI_OPTIONS.map((option) => (
+                    <SelectItem key={option.value || "default"} value={option.value || AMSI_FOLLOW_PROFILE}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               {agent === "specter" ? (
                 <p className="form-hint">
-                  Specter 的硬件断点是线程级的：每次 execute-assembly 在当前工作线程安装
-                  Dr0 / Dr1，执行结束即恢复；安装失败只记录警告，程序集继续执行。
+                  Specter 的硬件断点是线程级的：每次 execute-assembly 在当前工作线程安装 Dr0 /
+                  Dr1，执行结束即恢复；安装失败只记录警告，程序集继续执行。
                 </p>
               ) : null}
             </div>
@@ -345,23 +341,19 @@ export function PayloadBuildDialog({
               ? isRustAgent
                 ? "Phantom / Specter 是 Rust agent，只产出 64 位 exe，架构与格式已锁定。"
                 : "Demon / Archon 由 C/ASM 交叉编译，支持 x64 / x86 与 exe / dll / bin / staged / raw；raw 仅 x64。"
-              : "当前 teamserver 不是 Linux 主机，Phantom 需要在 Linux 构建机（如 10.10.10.7）生成后导入。"}
+              : "当前主机不是 Linux，Phantom 需要在 Linux 构建机（如 10.10.10.7）生成后导入。"}
           </p>
 
-          <div className="dialog-foot">
-            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={submitting}>
+          <DialogFooter>
+            <Button variant="ghost" type="button" onClick={onClose} disabled={submitting}>
               取消
-            </button>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={submitting || listeners.length === 0}
-            >
+            </Button>
+            <Button variant="primary" type="submit" disabled={submitting || listeners.length === 0}>
               {submitting ? "提交中…" : "开始构建"}
-            </button>
-          </div>
+            </Button>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -4,11 +4,7 @@
 // 的 normalizeLootQuery 说明），所以 name 关键字只能在本页做前端过滤，
 // 其余筛选（类型页签、Agent、排序、分页）都交给 loot_query_ordered。
 
-import {
-  DEFAULT_LOOT_PAGE_SIZE,
-  normalizeLootQuery,
-  type LootItem,
-} from "../../lib/lootApi";
+import { DEFAULT_LOOT_PAGE_SIZE, normalizeLootQuery, type LootItem } from "../../lib/lootApi";
 
 /** 默认每页条数：显式写 50，与 core 的默认分页保持一致。 */
 export const DEFAULT_PAGE_SIZE = DEFAULT_LOOT_PAGE_SIZE;

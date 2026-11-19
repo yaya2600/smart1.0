@@ -8,18 +8,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  localFsRead,
-  localFsStat,
-  localFsWrite,
-  lootGetBase64,
-  lootList,
-} from "../../lib/commands.ts";
-import {
-  awaitTransferWith,
-  describeTransferError,
-  type TransferDirection,
-} from "../../lib/fileTransfer.ts";
+import { localFsRead, localFsStat, localFsWrite, lootGetBase64, lootList } from "../../lib/commands.ts";
+import { awaitTransferWith, describeTransferError, type TransferDirection } from "../../lib/fileTransfer.ts";
 import { onAgentEvent } from "../../lib/events.ts";
 import { useToast } from "../../components/ui/toast.tsx";
 import { nextTransferId } from "./format.ts";
@@ -152,7 +142,13 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
 
   /** 传输失败也要落历史：用户需要看到失败原因，而不是只弹一次 toast。 */
   const recordFailure = useCallback(
-    (direction: TransferDirection, localPath: string, remotePath: string, sizeBytes: number | null, error: unknown) => {
+    (
+      direction: TransferDirection,
+      localPath: string,
+      remotePath: string,
+      sizeBytes: number | null,
+      error: unknown,
+    ) => {
       pushRecord({
         id: nextTransferId(),
         at: Date.now(),
@@ -217,7 +213,13 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
         try {
           await uploadOne(target, entry);
         } catch (error) {
-          recordFailure("upload", entry.path, joinRemotePath(target.remoteDir, entry.name), entry.size, error);
+          recordFailure(
+            "upload",
+            entry.path,
+            joinRemotePath(target.remoteDir, entry.name),
+            entry.size,
+            error,
+          );
           throw error;
         }
       }
@@ -300,7 +302,13 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
         try {
           await downloadOne(target, entry);
         } catch (error) {
-          recordFailure("download", joinRemotePath(target.localDir, entry.name), joinRemotePath(target.remoteDir, entry.name), null, error);
+          recordFailure(
+            "download",
+            joinRemotePath(target.localDir, entry.name),
+            joinRemotePath(target.remoteDir, entry.name),
+            null,
+            error,
+          );
           throw error;
         }
       }

@@ -1,15 +1,26 @@
-// 导入载荷弹窗：把在 Linux 构建机编译好的 Phantom ELF 登记到 teamserver。
+// 导入载荷弹窗：把在 Linux 构建机编译好的 Phantom ELF 登记到本机 Core。
 //
 // 视觉沿用 pic/index.html 的对话框卡片与字段样式，与「新建载荷」保持同一套间距。
 // 之所以用"路径输入 + 检查文件"而不是系统文件选择器：master 目前没有安装
 // tauri-plugin-dialog，新增依赖会扩大运行时权限，路径输入更可控。
-import { useEffect, useState, type FormEvent } from "react";
-import { IconClose, IconUpload, IconWarning } from "./icons";
+import { useState, type FormEvent } from "react";
+import { Input } from "./ui/input";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
+import { IconUpload, IconWarning } from "./icons";
 import { IMPORT_MAX_BYTES } from "../lib/payloadActions";
 import { formatBytes } from "../lib/payloadFormat";
 import { localFileStat, localReadBase64, type LocalFileStat } from "../lib/apiClient";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 import { isListenerRunning, listenerStatus } from "../lib/listenerFormat";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 /** 未指定文件名时的默认导入名；服务端要求以 phantom 开头。 */
 const DEFAULT_IMPORT_NAME = "phantom.x64.elf";
@@ -33,12 +44,7 @@ export interface ImportPayloadDialogProps {
 }
 
 /** 导入载荷弹窗。父级只在打开时挂载，关闭即销毁并重置表单。 */
-export function ImportPayloadDialog({
-  listeners,
-  importing,
-  onClose,
-  onSubmit,
-}: ImportPayloadDialogProps) {
+export function ImportPayloadDialog({ listeners, importing, onClose, onSubmit }: ImportPayloadDialogProps) {
   // 监听器：默认选第一个运行中的，否则选第一个
   const [listener, setListener] = useState(() => {
     const running = listeners.find(isListenerRunning);
@@ -54,15 +60,6 @@ export function ImportPayloadDialog({
   const [checking, setChecking] = useState(false);
   // 检查阶段错误（路径、大小、格式）
   const [checkError, setCheckError] = useState<string | null>(null);
-
-  // Esc 关闭；导入中不响应，避免请求悬空
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !importing) onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [importing, onClose]);
 
   /** 读取并校验本地产物；成功返回元信息，失败在弹窗内展示原因。 */
   const checkFile = async (): Promise<LocalFileStat | null> => {
@@ -80,9 +77,7 @@ export function ImportPayloadDialog({
         return null;
       }
       if (info.size > IMPORT_MAX_BYTES) {
-        setCheckError(
-          `文件 ${formatBytes(info.size)}，超过前端导入上限 ${formatBytes(IMPORT_MAX_BYTES)}`,
-        );
+        setCheckError(`文件 ${formatBytes(info.size)}，超过前端导入上限 ${formatBytes(IMPORT_MAX_BYTES)}`);
         return null;
       }
       setStat(info);
@@ -130,53 +125,51 @@ export function ImportPayloadDialog({
   };
 
   return (
-    <div
-      className="overlay modal-overlay is-open"
-      aria-hidden="false"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !importing) onClose();
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !importing) onClose();
       }}
     >
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="importPayloadTitle">
-        <div className="dialog-head">
-          <div className="dialog-heading">
-            <span className="dialog-icon accent" aria-hidden="true">
+      <DialogContent className="max-w-[476px]" showCloseButton={!importing} aria-busy={importing}>
+        <DialogHeader>
+          <div className="flex items-start gap-3">
+            <span
+              className="grid size-[34px] flex-none place-items-center rounded-[9px] bg-surface-2 text-primary"
+              aria-hidden="true"
+            >
               <IconUpload className="i-16" />
             </span>
             <div>
-              <h2 id="importPayloadTitle">导入载荷</h2>
-              <p>把 Linux 构建机编译好的 Phantom ELF 登记到 teamserver，不在本机编译。</p>
+              <DialogTitle id="importPayloadTitle">导入载荷</DialogTitle>
+              <DialogDescription>
+                把 Linux 构建机编译好的 Phantom ELF 登记到本机 Core，不在本机编译。
+              </DialogDescription>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="关闭导入载荷"
-            onClick={onClose}
-            disabled={importing}
-          >
-            <IconClose className="i-16" />
-          </button>
-        </div>
+        </DialogHeader>
 
         <form className="listener-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
           <div className="field">
             <label htmlFor="importPayloadListener">
               监听器<span className="req">必填</span>
             </label>
-            <select
-              id="importPayloadListener"
-              value={listener}
+            <Select
+              value={listener || undefined}
+              onValueChange={setListener}
               disabled={listeners.length === 0}
-              onChange={(event) => setListener(event.target.value)}
             >
-              {listeners.length === 0 ? <option value="">暂无监听器</option> : null}
-              {listeners.map((item) => (
-                <option key={item.name} value={item.name}>
-                  {item.name} · {item.protocol.toUpperCase()} · {listenerStatus(item).label}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger id="importPayloadListener" aria-label="选择监听器">
+                <SelectValue placeholder={listeners.length === 0 ? "暂无监听器" : "请选择监听器"} />
+              </SelectTrigger>
+              <SelectContent>
+                {listeners.map((item) => (
+                  <SelectItem key={item.name} value={item.name}>
+                    {item.name} · {item.protocol.toUpperCase()} · {listenerStatus(item).label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {listeners.length === 0 ? (
               <p className="form-hint">请先在「监听管理」创建监听器，再回来导入载荷。</p>
             ) : null}
@@ -202,7 +195,7 @@ export function ImportPayloadDialog({
               本地产物路径<span className="req">必填</span>
             </label>
             <div className="import-path-row">
-              <input
+              <Input
                 id="importPayloadPath"
                 className={checkError ? "is-invalid" : ""}
                 value={path}
@@ -215,28 +208,26 @@ export function ImportPayloadDialog({
                   setCheckError(null);
                 }}
               />
-              <button
+              <Button
+                variant="soft"
                 type="button"
-                className="btn btn-soft"
                 onClick={() => void checkFile()}
                 disabled={checking || importing}
               >
                 {checking ? "检查中…" : "检查文件"}
-              </button>
+              </Button>
             </div>
             {stat !== null ? (
               <p className="form-hint">
                 已确认：{stat.name} · {formatBytes(stat.size)}
               </p>
             ) : null}
-            <p className={checkError ? "field-error is-visible" : "field-error"}>
-              {checkError ?? ""}
-            </p>
+            <p className={checkError ? "field-error is-visible" : "field-error"}>{checkError ?? ""}</p>
           </div>
 
           <div className="field">
             <label htmlFor="importPayloadName">记录名称</label>
-            <input
+            <Input
               id="importPayloadName"
               value={name}
               autoComplete="off"
@@ -259,20 +250,20 @@ export function ImportPayloadDialog({
             </p>
           </div>
 
-          <div className="dialog-foot">
-            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={importing}>
+          <DialogFooter>
+            <Button variant="ghost" type="button" onClick={onClose} disabled={importing}>
               取消
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="primary"
               type="submit"
-              className="btn btn-primary"
               disabled={importing || checking || listeners.length === 0}
             >
               {importing ? "导入中…" : "导入载荷"}
-            </button>
-          </div>
+            </Button>
+          </DialogFooter>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

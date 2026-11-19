@@ -4,6 +4,7 @@
 // （会话条是「结束会话 / 卸载」，这里是「另存 / 删除」），因此单独成件，
 // 避免为了复用把会话专有文案写进通用组件。
 import { IconClose, IconDownload, IconTrash } from "../../components/icons";
+import { Button } from "../../components/ui/button";
 
 /** 工具条入参。 */
 export interface LootBulkBarProps {
@@ -20,13 +21,7 @@ export interface LootBulkBarProps {
 }
 
 /** 抓取结果批量操作工具条。 */
-export function LootBulkBar({
-  count,
-  busy,
-  onSaveAll,
-  onDeleteAll,
-  onClear,
-}: LootBulkBarProps) {
+export function LootBulkBar({ count, busy, onSaveAll, onDeleteAll, onClear }: LootBulkBarProps) {
   return (
     <div className="batch-bar" role="region" aria-label="抓取结果批量操作">
       <div className="batch-info">
@@ -34,18 +29,18 @@ export function LootBulkBar({
         <span className="batch-hint">Ctrl 单击多选，Shift 单击连选；也可勾选行首复选框</span>
       </div>
       <div className="batch-actions">
-        <button type="button" className="btn btn-ghost" onClick={onClear} disabled={busy}>
+        <Button variant="ghost" type="button" onClick={onClear} disabled={busy}>
           <IconClose className="i-12" />
           清除选择
-        </button>
-        <button type="button" className="btn btn-soft" onClick={onSaveAll} disabled={busy}>
+        </Button>
+        <Button variant="soft" type="button" onClick={onSaveAll} disabled={busy}>
           <IconDownload className="i-12" />
           {busy ? "处理中…" : "批量另存"}
-        </button>
-        <button type="button" className="btn btn-danger-soft" onClick={onDeleteAll} disabled={busy}>
+        </Button>
+        <Button variant="danger-soft" type="button" onClick={onDeleteAll} disabled={busy}>
           <IconTrash className="i-12" />
           批量删除…
-        </button>
+        </Button>
       </div>
     </div>
   );
