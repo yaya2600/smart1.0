@@ -14,6 +14,7 @@ import {
   IconRadar,
   IconSliders,
   IconTerminal,
+  IconUsers,
   IconWarning,
 } from "./icons";
 import { formatUptime } from "../lib/connectionInfo";
@@ -174,8 +175,9 @@ export function Sidebar({
 
       {/* 身份卡片：单机模式没有账号体系，右侧显示 teamserver 真实运行时长 */}
       <div className="operator">
+        {/* 单机模式没有账号体系，头像用人物图标，不再写死无含义的字母 A */}
         <span className="avatar" aria-hidden="true">
-          A
+          <IconUsers className="i-16" />
         </span>
         <div className="operator-text">
           <span className="operator-name">本地用户</span>

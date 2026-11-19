@@ -148,6 +148,16 @@ function AppShell() {
     }
   }, [collapsed]);
 
+  // 窄屏浮层打开时按 Esc 关闭：键盘用户可以退出抽屉，不必非要点遮罩
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileOpen]);
+
   // 关闭详情抽屉
   const closeDrawer = useCallback(() => setDrawerRow(null), []);
 
@@ -194,7 +204,7 @@ function AppShell() {
     <div className={collapsed ? "app is-collapsed" : "app"} id="app">
       {/* 内联 SVG 素材定义：品牌标记 symbol 必须挂载后才能被 <use> 引用 */}
       <SvgBrandDefs />
-      <Titlebar onToggleNav={() => setMobileOpen((prev) => !prev)} />
+      <Titlebar onToggleNav={() => setMobileOpen((prev) => !prev)} navOpen={mobileOpen} />
       <div className="shell">
         <Sidebar
           activeKey={activeKey}
@@ -259,7 +269,7 @@ function AppShell() {
       />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}
       {mobileOpen ? (
-        <div className="nav-scrim" style={{ display: "block" }} onClick={() => setMobileOpen(false)} />
+        <div className="nav-scrim" aria-hidden="true" onClick={() => setMobileOpen(false)} />
       ) : null}
     </div>
   );

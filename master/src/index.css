@@ -61,6 +61,14 @@ button { cursor: pointer; }
 svg { display: block; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
+/* 键盘焦点：统一 2px 品牌蓝描边，鼠标点击不出现（:focus-visible 只在键盘/读屏导航时命中）。
+ * 用 :where() 把选择器优先级降到 0，局部规则（.session-row / .term-input 的 offset）仍可覆盖；
+ * 输入框自带 accent 描边 + 光晕，优先级高于本条，保持原样。 */
+:where(button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* ============================================================
  * od-* 布局原语（自参考稿 od-layout 层原样移植）
  * 组件布局只允许组合这些原语，禁止页面内自创布局类。
@@ -607,19 +615,25 @@ svg { display: block; }
 .app.is-minimized .shell,
 .app.is-minimized .statusbar { display: none; }
 
+/* Toast 浮层：底色固定，只用左侧 3px 语气条 + 图标颜色区分轻重（三色规约：success/info 绿、warn 黄、error 红） */
 .toast {
   position: fixed; right: 20px; bottom: 44px; z-index: 140;
   display: flex; align-items: center; gap: 9px; max-width: min(390px, calc(100vw - 32px));
   padding: 10px 14px; background: #0f1c30; color: #f6faff; border-radius: 10px;
-  font-size: 12px; box-shadow: var(--shadow-pop);
+  font-size: 12px; box-shadow: inset 3px 0 0 var(--toast-tone, #6fd8a8), var(--shadow-pop);
   opacity: 0; transform: translateY(8px); pointer-events: none;
   transition: opacity .2s, transform .2s;
 }
 .toast.is-visible { opacity: 1; transform: none; }
-.toast-icon { color: #6fd8a8; flex: none; }
-.toast[data-tone="info"] .toast-icon { color: #8fc3ff; }
+/* 语气 → 颜色 token：图标与左侧描边共用 --toast-tone，避免两处各写一份色值 */
+.toast[data-tone="success"] { --toast-tone: #6fd8a8; }
+.toast[data-tone="info"] { --toast-tone: #6fd8a8; }
+.toast[data-tone="warn"] { --toast-tone: #f0c36a; }
+.toast[data-tone="error"] { --toast-tone: #ff8f8f; }
+.toast-icon { color: var(--toast-tone, #6fd8a8); flex: none; }
 
-.nav-scrim { position: fixed; inset: 52px 0 30px 0; z-index: 65; background: rgba(15, 28, 48, .24); }
+/* 默认隐藏：只有 820px 以下的浮层态才由媒体查询打开；宽屏残留打开态时不会挡住主内容 */
+.nav-scrim { position: fixed; inset: 52px 0 30px 0; z-index: 65; background: rgba(15, 28, 48, .24); display: none; }
 
 /* ============================================================
  * 响应式断点（1280/1120/1100/980/820/760/640/420px + 折叠态 + 矮屏 + 降级动效）
@@ -1062,12 +1076,6 @@ svg { display: block; }
 }
 .field textarea:focus { background: var(--surface); border-color: var(--accent); box-shadow: 0 0 0 3px rgba(31, 111, 217, .10); }
 .field textarea.is-invalid { border-color: var(--red); background: #fffafa; }
-
-/* Toast 三色规约：info/success 绿、warn 黄、error 红；禁止第 4 色 */
-.toast-icon { color: #6fd8a8; }
-.toast[data-tone="info"] .toast-icon { color: #6fd8a8; }
-.toast[data-tone="warn"] .toast-icon { color: #f0c36a; }
-.toast[data-tone="error"] .toast-icon { color: #ff8f8f; }
 
 @media (max-width: 760px) {
   .pager { margin-left: 0; width: 100%; flex-wrap: wrap; }

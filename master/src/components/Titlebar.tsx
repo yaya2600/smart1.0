@@ -29,9 +29,10 @@ async function currentWindow(): Promise<TauriWindow | null> {
 
 /**
  * 窄屏汉堡按钮：仅在 820px 以下断点由 CSS 显示（.nav-toggle 默认 display:none）。
- * @param onToggle 打开/收起侧边导航（窄屏为浮层抽屉）
+ * @param onToggleNav 打开/收起侧边导航（窄屏为浮层抽屉）
+ * @param navOpen 侧栏浮层当前是否展开；用于 aria-expanded / aria-label，读屏不能一直报「未展开」
  */
-export function Titlebar({ onToggleNav }: { onToggleNav: () => void }) {
+export function Titlebar({ onToggleNav, navOpen }: { onToggleNav: () => void; navOpen: boolean }) {
   // 最小化：交给系统处理
   const minimize = async () => {
     void (await currentWindow())?.minimize();
@@ -51,8 +52,8 @@ export function Titlebar({ onToggleNav }: { onToggleNav: () => void }) {
       <button
         className="nav-toggle"
         id="navToggle"
-        aria-label="打开导航"
-        aria-expanded={false}
+        aria-label={navOpen ? "关闭导航" : "打开导航"}
+        aria-expanded={navOpen}
         aria-controls="sidebar"
         onClick={onToggleNav}
       >
