@@ -1067,3 +1067,16 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - 修法：终态后只丢弃增量类事件（token / thinking 等），放行 `done` / `error`；乱序与重复仍由 `applyRunEvents` 的 seq 去重兜底，且这两个事件只会写终态、不会把状态倒回活跃态，无回退风险。
 - **配套**：`chatStore/lifecycle.ts`、`chatStore/state.ts`、`lib/ai/runEvents.ts`、`pages/ai/chat/index.tsx` 与新文件 `chatStore/revalidate.ts` 一并收敛状态流转与重放校验；`profiles/havoc.yaotl`、`profiles/autotest.yaotl` 增加 `ApiKeyFile = "profiles/rc_ai_key.txt"` 作为环境变量之后的回退（密钥文件已 gitignore，不入库）。
 - **验证（本轮实跑）**：`tsc --noEmit` 0；`node --experimental-strip-types --test master/src/lib/aiRun.test.ts` **30 passed / 0 failed**（含新增「终态之后到达的 done 仍写入最终文本」「终态之后到达的 error 仍写入错误信息」两条）；`vite build` 成功；`cargo build -p master --features custom-protocol` 成功。用 `automatic-test/ui-smoke/launch.py` 起壳后在 CDP 里发探针「你好，用一句话回复：收到」，**3 秒内 running → completed**，正文完整显示 `收到。`；后端日志 `AI run 完成 ... text_chars=10`，前端 localStorage 的 `bodyTail` 与后端字符数一致，无截断。
+
+### 11.32 第四十六轮 · 双击 exe 时 AI 供应商密钥读不到（2026-11-19）
+
+- **现象**：双击 `target\debug\SmartLink.exe` 后 AI 页面能打开、能发消息，但供应商一律不可用；日志只有一条 WARN：`供应商 local 密钥读取失败：读取凭证文件 profiles/rc_ai_key.txt 失败：系统找不到指定的路径。(os error 3)`。从仓库根用终端启动则正常。
+- **根因**：`AiRuntime::from_profile` 只把 `ApiKeyFile` 当裸路径交给 `std::fs::read_to_string`，相对路径按**进程当前工作目录**解析。双击时 cwd 是 `target\debug`，而 profile 在仓库根 `profiles\havoc.yaotl`，`profiles/rc_ai_key.txt` 自然落空；同时进程环境里也没有 `RC_AI_KEY_LOCAL`（它只存在 User 级环境），两条路同时断。
+- **修法**（`core/src/ai/run.rs`、`app/src/core/boot/mod.rs`）：
+  - `resolve_api_key` 增加 `base_dirs` 参数，新增 `credential_path_candidates` 生成候选：绝对路径与 `~/` 原样展开；相对路径先按 cwd（保持历史行为），再按传入的基准目录逐个拼接并去重。
+  - 新增 `AiRuntime::from_profile_with_base_dir(profile, profile_dir)`；旧 `from_profile` 转调并传 `None`，既有调用方与单测行为不变。
+  - `Core::boot` 把 `profile_path.parent()` 传下去，候选基准为 profile 目录及其上级：cover 仓库布局 `<根>/profiles/xxx.yaotl` + `<根>/profiles/rc_ai_key.txt`。
+  - 全部候选都不存在时，错误信息列出尝试过的路径，便于用户直接看出该把文件放哪。
+- **配套**：`profiles/rc_ai_key.txt` 已 gitignore 但本机缺文件；验收前从 User 级 `RC_AI_KEY_LOCAL` 静默写入该文件（不打印内容），保证双击且无环境变量时也能读到。
+- **验证（本轮实跑）**：`cargo fmt --all --check` 0；`cargo check -p smartlink-core`、`cargo check -p smartlink-app` 0；`cargo test -p smartlink-core --lib ai::run::tests -- --test-threads=1` **21 passed / 0 failed**（新增「相对路径按 profile 目录兜底」「绝对路径忽略基准目录」「无基准目录保持 cwd 行为」三条）；`cargo build -p master --features custom-protocol` 成功。按**双击等价条件**重启（cwd = `target\debug`、进程环境无 `RC_AI_KEY_LOCAL`）：新日志只剩 `AllowLegacyCtr` 弃用告警，**不再出现密钥读取失败**；CDP 探针发「你好，用一句话回复：收到」，**1.5 秒内 running → completed**，正文 `收到，请下达指令。`，`ISSUES []`。
+- **已知边界**：`base_dirs` 只覆盖 profile 目录与其上一级；profile 放在更深层且 `ApiKeyFile` 写成从更上层起算的相对路径时仍需改绝对路径。日志级别为 WARN 的部署不会打印 INFO 启动行，属既有配置，不在本轮范围。

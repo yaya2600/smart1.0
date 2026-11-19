@@ -1089,7 +1089,15 @@ impl RunHandle {
 ///
 /// 顺序固定：非空环境变量 → `ApiKeyFile`。返回值只包含密钥本身；所有
 /// 失败原因只提变量名与文件路径，绝不带出文件内容或密钥片段。
-fn resolve_api_key(env_name: &str, file: &str) -> Result<Option<String>, String> {
+///
+/// `base_dirs` 是相对 `ApiKeyFile` 的候选基准目录，按顺序追加在进程
+/// 工作目录之后：Windows 双击 exe 时工作目录是 exe 目录，而 profile 常
+/// 在仓库根，只按 cwd 解析会误判成「文件不存在」。
+fn resolve_api_key(
+    env_name: &str,
+    file: &str,
+    base_dirs: &[std::path::PathBuf],
+) -> Result<Option<String>, String> {
     let env_name = env_name.trim();
     if !env_name.is_empty()
         && let Ok(value) = std::env::var(env_name)
@@ -1104,13 +1112,25 @@ fn resolve_api_key(env_name: &str, file: &str) -> Result<Option<String>, String>
     if file.is_empty() {
         return Ok(None);
     }
-    let path = expand_home(file);
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|error| format!("读取凭证文件 `{}` 失败：{error}", path.display()))?;
-    match parse_credential_file(&raw) {
-        Some(key) => Ok(Some(key)),
-        None => Err(format!("凭证文件 `{}` 没有可用内容", path.display())),
+
+    // 命中第一个真实存在的候选；都不存在时只报尝试过的路径，不带文件内容。
+    let candidates = credential_path_candidates(file, base_dirs);
+    for path in &candidates {
+        if path.is_file() {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|error| format!("读取凭证文件 `{}` 失败：{error}", path.display()))?;
+            return match parse_credential_file(&raw) {
+                Some(key) => Ok(Some(key)),
+                None => Err(format!("凭证文件 `{}` 没有可用内容", path.display())),
+            };
+        }
     }
+    let tried = candidates
+        .iter()
+        .map(|path| format!("`{}`", path.display()))
+        .collect::<Vec<_>>()
+        .join("、");
+    Err(format!("读取凭证文件失败：以下路径都不存在：{tried}"))
 }
 
 /// 解析凭证文件内容。
@@ -1134,6 +1154,32 @@ fn parse_credential_file(raw: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// 生成 `ApiKeyFile` 的候选路径。
+///
+/// 绝对路径与 `~/` 开头的路径原样展开；相对路径先按进程工作目录（历史
+/// 行为，保持已有部署不变），再按调用方给的基准目录逐个拼接。候选按
+/// 顺序去重，避免 cwd 与基准目录相同导致重复尝试。
+fn credential_path_candidates(
+    file: &str,
+    base_dirs: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
+    use std::path::Path;
+
+    if Path::new(file).is_absolute() || file.starts_with("~/") || file.starts_with("~\\") {
+        return vec![expand_home(file)];
+    }
+
+    let mut candidates: Vec<std::path::PathBuf> = Vec::with_capacity(base_dirs.len() + 1);
+    candidates.push(std::path::PathBuf::from(file));
+    for base in base_dirs {
+        let candidate = base.join(file);
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
 }
 
 /// 展开路径开头的 `~`，Windows 用 `USERPROFILE`，其余用 `HOME`。
@@ -1391,9 +1437,40 @@ impl AiRuntime {
     ///
     /// 配置非法、供应商类型未知、RNG 不可用或必填密钥全部缺失时返回错误。
     pub fn from_profile(profile: &Profile) -> Result<Self, TeamserverError> {
+        Self::from_profile_with_base_dir(profile, None)
+    }
+
+    /// 按 profile 构造，并允许调用方给出相对 `ApiKeyFile` 的基准目录。
+    ///
+    /// 单进程启动时传 profile 文件所在目录：Windows 双击 exe 的工作目录
+    /// 是 exe 目录，profile 里的 `profiles/rc_ai_key.txt` 这类相对路径
+    /// 只有从 profile 目录或其上级才能找到。旧签名转调本方法并传 `None`，
+    /// 保持已有调用方（含单测）行为不变。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`Self::from_profile`] 相同。
+    pub fn from_profile_with_base_dir(
+        profile: &Profile,
+        profile_dir: Option<&std::path::Path>,
+    ) -> Result<Self, TeamserverError> {
         let Some(config) = profile.ai.clone() else {
             return Ok(Self::disabled());
         };
+
+        // 相对 ApiKeyFile 的候选基准目录：profile 目录在前，其上级目录在后。
+        // 当前仓库布局是 `<根>/profiles/xxx.yaotl` + `profiles/rc_ai_key.txt`，
+        // 两者都需要覆盖。
+        let mut base_dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(dir) = profile_dir {
+            base_dirs.push(dir.to_path_buf());
+            if let Some(parent) = dir.parent()
+                && !parent.as_os_str().is_empty()
+                && parent != dir
+            {
+                base_dirs.push(parent.to_path_buf());
+            }
+        }
 
         // 统一成“供应商规格”列表：旧版单块视为一个 ID 为 default 的供应商。
         let specs: Vec<AiProviderConfig> = if config.providers.is_empty() {
@@ -1428,7 +1505,7 @@ impl AiRuntime {
             // 密钥只从环境变量或凭证文件读取；两者都没有时该供应商保持
             // “已声明但不可用”，不影响其他供应商。
             let (client, unavailable_reason) =
-                match resolve_api_key(&spec.api_key_env, &spec.api_key_file) {
+                match resolve_api_key(&spec.api_key_env, &spec.api_key_file, &base_dirs) {
                     Ok(Some(api_key)) => {
                         let client = ProviderClient::new(ProviderConfig {
                             kind,
@@ -3309,13 +3386,13 @@ mod tests {
         let path_text = path.to_str().expect("临时路径应为 UTF-8").to_owned();
 
         temp_env::with_var_unset("RC_AI_TEST_FILE_KEY", || {
-            let key =
-                resolve_api_key("RC_AI_TEST_FILE_KEY", &path_text).expect("读取凭证文件应成功");
+            let key = resolve_api_key("RC_AI_TEST_FILE_KEY", &path_text, &[])
+                .expect("读取凭证文件应成功");
             assert_eq!(key.as_deref(), Some("sk-from-file"));
         });
         temp_env::with_var("RC_AI_TEST_FILE_KEY", Some("sk-from-env"), || {
-            let key =
-                resolve_api_key("RC_AI_TEST_FILE_KEY", &path_text).expect("环境变量路径应成功");
+            let key = resolve_api_key("RC_AI_TEST_FILE_KEY", &path_text, &[])
+                .expect("环境变量路径应成功");
             assert_eq!(key.as_deref(), Some("sk-from-env"));
         });
 
@@ -3326,10 +3403,55 @@ mod tests {
     #[test]
     fn missing_credential_file_reports_path_only() {
         let path = std::env::temp_dir().join("rc-ai-key-does-not-exist.txt");
-        let error = resolve_api_key("RC_AI_TEST_MISSING_KEY", path.to_str().unwrap())
+        let error = resolve_api_key("RC_AI_TEST_MISSING_KEY", path.to_str().unwrap(), &[])
             .expect_err("文件不存在应失败");
         assert!(error.contains("rc-ai-key-does-not-exist.txt"));
         assert!(!error.contains("sk-"));
+    }
+
+    /// 相对凭证路径在 cwd 找不到时，要能落到调用方给的 profile 目录。
+    ///
+    /// 复现场景：双击 exe 时 cwd 是 exe 目录，profile 在仓库根，
+    /// `ApiKeyFile = "profiles/rc_ai_key.txt"` 只有从仓库根才能命中。
+    #[test]
+    fn relative_credential_file_falls_back_to_profile_base_dir() {
+        let root = std::env::temp_dir().join(format!("rc-ai-base-{}", uuid::Uuid::new_v4()));
+        let key_dir = root.join("profiles");
+        std::fs::create_dir_all(&key_dir).expect("应能创建临时目录");
+        let key_path = key_dir.join("rc_ai_key.txt");
+        std::fs::write(&key_path, "sk-from-profile-dir\n").expect("应能写临时凭证文件");
+
+        temp_env::with_var_unset("RC_AI_TEST_BASE_KEY", || {
+            let key =
+                resolve_api_key("RC_AI_TEST_BASE_KEY", "profiles/rc_ai_key.txt", &[root.clone()])
+                    .expect("按基准目录应能读到凭证文件");
+            assert_eq!(key.as_deref(), Some("sk-from-profile-dir"));
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 绝对路径不受基准目录影响，仍然直接读取。
+    #[test]
+    fn absolute_credential_file_ignores_base_dirs() {
+        let path = std::env::temp_dir().join(format!("rc-ai-abs-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "sk-absolute\n").expect("应能写临时凭证文件");
+        let other = std::env::temp_dir().join("rc-ai-bogus-base");
+
+        temp_env::with_var_unset("RC_AI_TEST_ABS_KEY", || {
+            let key = resolve_api_key("RC_AI_TEST_ABS_KEY", path.to_str().unwrap(), &[other])
+                .expect("绝对路径应直接读取");
+            assert_eq!(key.as_deref(), Some("sk-absolute"));
+        });
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 基准目录为空时保持旧行为：相对路径仍按 cwd 解析。
+    #[test]
+    fn relative_credential_file_without_base_dir_keeps_cwd_behavior() {
+        let candidates = credential_path_candidates("profiles/rc_ai_key.txt", &[]);
+        assert_eq!(candidates, vec![std::path::PathBuf::from("profiles/rc_ai_key.txt")]);
     }
 
     /// 确认弹窗要显示目标与脱敏参数：敏感键替换、超长值截断。

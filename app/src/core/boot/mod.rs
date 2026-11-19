@@ -178,7 +178,11 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
     let liveness =
         spawn_agent_liveness_monitor(agents.clone(), sockets.clone(), bus.clone(), &profile);
 
-    let ai = AiRuntime::from_profile(&profile).map_err(BootError::Ai)?.with_database(&database);
+    // AI 供应商的 ApiKeyFile 允许写相对路径；这里把 profile 所在目录一并传下去，
+    // 否则双击 exe（cwd = exe 目录）时相对路径会解析到错误位置。
+    let ai = AiRuntime::from_profile_with_base_dir(&profile, profile_path.parent())
+        .map_err(BootError::Ai)?
+        .with_database(&database);
 
     // 屏幕流 UDP：agent 推流与 NACK/IDR 反馈走独立 socket，
     // 与 HTTP listener 分离，避免大帧抢占控制消息的带宽预算。
