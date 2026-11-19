@@ -301,8 +301,8 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | 8.6 | Specter 靶机（Windows） | 打开屏幕视图 → 接管键鼠 → 画布内移动鼠标 | 目标指针跟手移动、无抖动、无跳回 | ⬜ |
 | 8.7 | Specter 靶机 | 左/右/中键各点一次；滚轮上下各 5 格 | 目标端三键行为正确；滚轮方向与格数正确 | ⬜ |
 | 8.8 | Specter 靶机 | 在目标记事本里键入 ASCII，再切中文输入法键入中文 | ASCII 逐字出现；中文整段经 `Text` 事件落到输入框，无乱码、无吞字 | ⬜ |
-| 8.9 | Phantom 靶机（X11） | 同样做移动/点击/键入；再在 Wayland 原生会话试一次 | X11 下全部生效；Wayland 下只提示不注入，不报异常、不锁死页面 | ⬜ |
-| 8.10 | Specter + Phantom | 控制态按住若干键，然后分别按 ESC / 切标签页 / 窗口失焦 / 切换目标 / 关闭控制 | 目标端 `xev` 或记事本无残留按下状态（无粘键） | ⬜ |
+| 8.9 | Phantom 靶机（X11） | 同样做移动/点击/键入；再在 Wayland 原生会话试一次 | X11 下全部生效；Wayland 下只提示不注入，不报异常、不锁死页面 | ⬜ 仅 X11 层：`command/input/tests.rs::inject_motion_and_click_round_trip_on_x11` 在 Xvfb :99 下经 `input/display.rs::inject_batch` 真注入，指针落点与 `ButtonPress` 均被 X 服务器接收；UI 人工点击/键入与 Wayland 降级未做 |
+| 8.10 | Specter + Phantom | 控制态按住若干键，然后分别按 ESC / 切标签页 / 窗口失焦 / 切换目标 / 关闭控制 | 目标端 `xev` 或记事本无残留按下状态（无粘键） | ⬜ 仅部分：单次按下/抬起在 X11 上成对投递（同一条用例顺带断言）；多键按住后 ESC / 失焦 / 切页的释放与粘键检查未做 |
 | 8.11 | Specter / Phantom 靶机（在线） | 屏幕视图 → 顶栏下拉选中该会话 → 点「读剪切板」 | 面板展开并显示目标当前剪贴板纯文本；Toast 绿；回执 `command_id=2610`、`kind=Good`、`message=剪切板操作成功`，`output` 即正文 | ⬜ 仅 X11 层：`command/clipboard.rs::set_then_get_round_trip_on_x11` 在 Xvfb 下 Set→Get 回读一致；UI 人工点击未做 |
 | 8.12 | Specter / Phantom 靶机 | 面板 textarea 输入文本 → 点「写剪切板」→ 到目标端 Ctrl+V；再用 256 KiB+ 文本重试 | 目标端粘贴出完全一致的文本；成功回执 `kind=Good`；超 256 KiB 时前端直接拦截并提示，不发送 2610 命令 | ⬜ 仅 X11 层：同一用例覆盖含中文 / 换行 / 特殊字符的写入与回读；UI 人工粘贴与 256 KiB 拦截未做 |
 | 8.13 | Phantom 靶机（Wayland 原生或无 `DISPLAY`） | 点「读剪切板」/「写剪切板」 | agent 回 `UNSUPPORTED_PLATFORM`；Toast 黄；回执 `kind=Info`、`message=当前平台不支持剪切板`；页面不报异常、不锁死 | ⬜ 仅 agent 层：`get_without_display_reports_unsupported_platform` / `set_without_display_reports_unsupported_platform` 已过；UI Toast 未验 |
