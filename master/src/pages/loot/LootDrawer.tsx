@@ -148,7 +148,7 @@ export function LootDrawer({ item, onClose }: LootDrawerProps) {
   const truncated = preview !== null && preview.byteCount > DEFAULT_TEXT_PREVIEW_BYTES;
 
   return (
-    <div className="overlay drawer-overlay is-open" aria-hidden="false">
+    <div className="overlay is-open" aria-hidden="false">
       {/* 点击遮罩关闭 */}
       <div className="drawer-scrim" onClick={onClose} />
       <aside className="drawer loot-drawer" role="dialog" aria-modal="true" aria-labelledby="lootDrawerTitle">

@@ -242,7 +242,7 @@ export function Jobs() {
       ) : null}
 
       {/* 表格与空态同容器：.table-wrap.is-empty 的既有规则依赖这一点 */}
-      <div className={isEmpty ? "table-wrap jobs-wrap is-empty" : "table-wrap jobs-wrap"}>
+      <div className={isEmpty ? "table-wrap is-empty" : "table-wrap"}>
         <Table className="session-table jobs-table">
           <TableHeader>
             <TableRow>
@@ -264,7 +264,7 @@ export function Jobs() {
         </Table>
 
         {/* 空态：区分首屏加载与确实没有排队任务 */}
-        <div className="empty jobs-empty">
+        <div className="empty">
           <div className="empty-icon">
             <IconInbox className="i-20" />
           </div>

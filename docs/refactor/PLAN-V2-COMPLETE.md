@@ -336,6 +336,10 @@ pub struct Core {
 
 `ubuntu-test-setup` 与 `TODO-S11-SCREEN-E2E` 先并入 `setup.md` / `test-plan.md` 再删源文件。
 
+**状态（2026-11-19 复核，已完成）**：`docs/*.md` 现为 19 篇，与 §3.4「留 19 篇」清单逐项一致；
+上列 16 篇已全部删除（含 `.rev1` / `.rev2` 两个变体），`ubuntu-test-setup` 与 `TODO-S11-SCREEN-E2E`
+的要点已并入 `setup.md` / `test-plan.md`。本节无需再动。
+
 ### 3.5 本地垃圾（不入库，删前确认未被跟踪）
 
 `backups/` 224 MB、`.artifacts/` 118 MB、`.tmp/` 16 MB、`.cache/` 12 MB、`profiles/*.sqlite*` 224 MB、`master/node_modules` 687 MB、`master/{dist,logs,shots}`、`agent/phantom/dist` 7.5 MB、`teamserver/build-fixtures/*.pdb`、`automatic-test/{test-results,runs,__pycache__}`、`agent-callback/`、根 `__pycache__/`、`tmp_aschunks.pdb`、`master/src/index.css.m0.bak`。
@@ -666,7 +670,10 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 
 - **§2 Payload 四边形实测转 PASS**：2.5 x64 Shellcode（job `6F9E2A01`，102,246 B，无 MZ，sha256 `b632cd96…6996d`）、2.6 x86 Shellcode（job `5D600754`，97,126 B，sha256 `9cc4d1e6…bf2a3`）、2.10 `arm64` 与 2.11 `bogus` 均返回 `INVALID_ARGS` 且不产文件。2.7–2.9（StagedShellcode / RawShellcode）因命令面 `cli_format_to_havoc` 只映射 exe/dll/bin 而记 SKIP，核心逻辑由 `core/src/payload_builder/tests/build/shellcode_formats.rs` 覆盖。
 - **§4 SOCKS 中继端到端实测**：`agent_task`（DemonID `0x37917891`，CommandID `2540`）`socks add Params=1080` → `ok:true`，master 本机 `127.0.0.1:1080` 进入 Listen；经该 SOCKS 探测拿到靶机 `10.10.10.61:22` 的 `SSH-2.0-OpenSSH_10.0p2` banner；`socks kill` 后端口关闭；`socks add Params=not-a-port` 报 `AGENT_TASK_FAILED: invalid SOCKS5 port`。落点：`app/src/core/dispatch/agents.rs:538`、`core/src/agent_tasks/agents.rs:92`、`core/src/sockets/mod.rs:98`。
-- **新发现（未做，属新工单）**：v2 有 `rportfwd` 命令面（`core/src/agent_tasks/command_enc/payload.rs:258`，参数 `bind_ip;bind_port;forward_ip;forward_port`；phantom 实现 `agent/phantom/src/command/network.rs:130`）与 SOCKS 中继面，但 `master/src` 两侧都无 UI 入口；4.28 / 4.29 跳板链路因此仍记 BLOCKED（SOCKS 监听硬绑 `127.0.0.1`，跳板机不可达；靶机已装 wine64 `wine-10.0`，实跑还需新 listener + 带 proxy 的 payload + SSH `-R` 隧道）。
+- **新发现（UI 缺口已在下一轮 §11.7 补齐，此处保留原始记录）**：v2 有 `rportfwd` 命令面（`core/src/agent_tasks/command_enc/payload.rs:258`，参数 `bind_ip;bind_port;forward_ip;forward_port`；phantom 实现 `agent/phantom/src/command/network.rs:130`）与 SOCKS 中继面，但 `master/src` 两侧都无 UI 入口；4.28 / 4.29 跳板链路因此仍记 BLOCKED（SOCKS 监听硬绑 `127.0.0.1`，跳板机不可达；靶机已装 wine64 `wine-10.0`，实跑还需新 listener + 带 proxy 的 payload + SSH `-R` 隧道）。
+  → 后续：第十四轮新增 `master/src/components/SocketRelayDialog.tsx`（SOCKS / rportfwd 两页签）
+  与 `RportfwdPanel.tsx` / `SocksRelayPanel.tsx` / `lib/socketRelayForm.ts` / `lib/socketsApi.ts`，
+  「两侧都无 UI 入口」一句自本轮起不再成立；4.28 / 4.29 只剩网络拓扑阻塞。
 ### 11.7 第十四轮 · 中继 UI 落地（2026-11-16）
 
 上一轮记的「SOCKS / rportfwd 命令面无 UI 入口」已在本轮补齐，4.28 / 4.29 的阻塞原因收窄为纯网络拓扑。
@@ -940,7 +947,7 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **本轮 Linux 编译修复（2026-11-19）**：`command/input/display.rs` 给 `unsafe fn inject_on_display` 的调用点补 `unsafe {}` 与中文 SAFETY 注释（修 Linux 侧 `E0133`）；`command/input.rs` 删未用导入 `InputBatch` 并按 rustfmt 收成单行 `use`；`command/clipboard.rs` 删 `use super::encode::*;`；`clipboard/x11/read.rs` 删未用 `X_FALSE`；`clipboard/x11/serve.rs` 去掉 `XSelectionEvent` 赋值上多余的 `unsafe` 块，并把 `event.get_type()` 的 `match` 改成相等比较，消除 `non_upper_case_globals` 告警。
 - **输入注入真往返用例（2026-11-19）**：`agent/phantom/src/command/input/tests.rs` 新增 `inject_motion_and_click_round_trip_on_x11`（同步用例，持 `command::tests::DISPLAY_LOCK`；无 `DISPLAY` 时 `eprintln!` 跳过并 return）。构建全屏 `XCreateSimpleWindow` + `XSelectInput(ButtonPressMask|ButtonReleaseMask)`，`XMapWindow` / `XSync` 后全部经生产路径 `input/display.rs::inject_batch` 投递：`MouseMoveAbsolute{32768,32768}` 后用 `XQueryPointer` 断言像素坐标等于 `normalized_to_pixel(32768, 宽/高)`；左键按下后轮询 `XPending` / `XNextEvent`（`BUTTON_EVENT_TIMEOUT = 2s`、`BUTTON_EVENT_POLL = 10ms`）直到 `ButtonPress` 且 `button.window` 与 `button.button == X_BUTTON_LEFT` 同时匹配；抬起在断言后补发，避免断言失败留下粘键。**靶机实测（2026-11-19，`10.10.10.61`）**：`Xvfb :99 -screen 0 1024x768x24` 下 `DISPLAY=:99 cargo test -p phantom --lib input -- --test-threads=1` **13 passed**（含本用例），全量 `cargo test -p phantom --lib -- --test-threads=1` **308 passed / 0 failed**（基线 307）；`cargo fmt --all -- --check` 退出 0；`cargo clippy -p phantom --all-targets` 退出 0（告警全部落在 `transport.rs` / `screenshot.rs` 等存量代码，`input/tests.rs` 零告警）。`docs/test-plan.md` 8.9 / 8.10 仍为 ⬜，只补「仅 X11 层 / 仅部分」说明；Specter 侧 8.6–8.8 的 UI 人工验收本轮未做。
 - **UI 检查与优化（2026-11-19）**：只读审计 `master/src` 全量界面后只落 5 处低风险修复，零业务逻辑改动：① `components/ui/toast.tsx` 建立语气→图标映射（success=勾 / info=信息圈 / warn=感叹号 / error=叉），`error` 改 `role="alert" aria-live="assertive"`，其余保持 `status/polite`；② `index.css` 合并两份互相矛盾的 Toast 规则（删掉 `info=蓝` 那段死代码），底色固定 `#0f1c30`，改由 `--toast-tone` 一个变量同时驱动图标色与左侧 3px 语气条，弱提示与致命错误不再同权；③ 补全局 `:where(button,a[href],input,select,textarea,summary,[tabindex]):focus-visible` 2px 品牌蓝焦点环（`:where()` 优先级为 0，`.session-row` / `.term-input` / `.term-select` / `.loot-order` 的负 offset 仍可覆盖），填掉此前全站只有 4 处焦点规则、按钮与导航键盘不可见的缺口；④ `Titlebar` 增加 `navOpen` prop，`aria-expanded` 不再写死 `false`，`aria-label` 随开合切「打开导航 / 关闭导航」；⑤ `App` 的 `nav-scrim` 删掉内联 `display:block`（`.nav-scrim` 默认 `display:none`，只在 820px 媒体查询里打开，宽屏不再有残留遮罩可能），并新增 Esc 关闭窄屏浮层；⑥ 侧栏头像的写死字母 `A` 换成 `IconUsers`（单机无账号体系，字母无信息量）。质量门：`node --experimental-strip-types --test "src/lib/*.test.ts"` 329 passed / 0 failed；`tsc --noEmit` 退出 0；`vite build` 退出 0（2 条「模块既被动态导入又被静态导入」与 548 kB 主 chunk 体积提示均属既有告警，非本轮引入）。
-- **UI 待决（需用户拍板，未动手）**：① `master/package.json` 目前零 shadcn / 零 `@radix-ui` / 零 `lucide-react`，与 AGENTS.md「统一组件库 shadcn/ui，禁止裸 HTML 控件」硬冲突——要么真引进组件库（改动面覆盖全部页面），要么把规范改成「token 层 + `od-*` 原语」并同步文档；② `master/src/index.css` 2659 非空行，建议按域拆成 `master/src/styles/{tokens,layout,sessions,terminal,files,screen,payloads,ai,knowledge,logs}.css` 再用 `@import` 聚合（结构债，定点编辑不受 300 行口径约束）；③ 以下类名全仓无 CSS 定义（继承基础类样式，无害但可清）：`ai-confirm-dialog`、`drawer-overlay`、`events-empty`、`jobs-empty`、`jobs-wrap`、`loot-empty`、`loot-wrap`、`system-panel`。
+- **UI 待决（需用户拍板，未动手）**：① `master/package.json` 目前零 shadcn / 零 `@radix-ui` / 零 `lucide-react`，与 AGENTS.md「统一组件库 shadcn/ui，禁止裸 HTML 控件」硬冲突——要么真引进组件库（改动面覆盖全部页面），要么把规范改成「token 层 + `od-*` 原语」并同步文档；② `master/src/index.css` 2659 非空行，建议按域拆成 `master/src/styles/{tokens,layout,sessions,terminal,files,screen,payloads,ai,knowledge,logs}.css` 再用 `@import` 聚合（结构债，定点编辑不受 300 行口径约束）；③ 以下类名全仓无 CSS 定义（继承基础类样式，无害但可清）：`ai-confirm-dialog`、`drawer-overlay`、`events-empty`、`jobs-empty`、`jobs-wrap`、`loot-empty`、`loot-wrap`、`system-panel`。 → 已清：`ai-confirm-dialog` 在第三十八轮随 `AiConfirmDialog` 改写为 shadcn `Dialog` 消失；其余 7 个见 §11.25。
 - **规矩对账（2026-11-19）**：按 `AGENTS.md` 逐条机械核对，23 条硬规矩 **11 条真 / 12 条假或过时**，明细、证据行号与复现命令见 `docs/refactor/RULES-AUDIT-2026-11-19.md`。本轮只改文档与一个构建配置：`AGENTS.md` 的对外端口（补屏幕 UDP 2601）、Repo structure（补 `app/` / `agent/specter` / `agent/phantom`）、Binaries（补 `mainBinaryName`）、页面数（四视图 → 8 个页面）、FEC 参数（K=8/M=1..4 → RS(11,2)/(11,3)/(104,21)/(104,31)）、删除项（补 teamserver 未删、40 个迁移逐字节重复）、注释规矩（补实测 15.5% 与 core/common/edge 非中文注释占比 52.0%/49.2%/79.5%）、shadcn 规矩（改成现状 + 待拍板）、目录职责表（按真实结构重写）；`master/src-tauri/tauri.conf.json` 加 `"mainBinaryName": "SmartLink"`，避免打包产出 `SmartLink Master.exe`。待拍板：D1 组件库（真装 shadcn / 改文档并删 Tailwind）、D2 `teamserver/` 去留、D3 注释标准（补到 30% / 改规则）、D4 死依赖（`core` 的 reqwest，`edge` 的 reqwest/sqlx/tokio-tungstenite 均 0 引用，删前需本机 `cargo check`）。
 ### 11.24 第三十八轮 · shadcn/ui 真落地 + teamserver 目录删除 + 死依赖清理（2026-11-19）
 
@@ -953,3 +960,25 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **死依赖**：`master/package.json` 删 9 个 `@radix-ui/*`（`pnpm install` 输出 `Packages: -10`，含传递依赖剪枝）；`edge/Cargo.toml` 删运行期 10 个 + dev 3 个零引用依赖（aes-gcm / getrandom / rustls-pki-types / serde_urlencoded / sha2 / subtle / tokio-util / tower / tower-http / uuid；dev: tower / tokio-tungstenite / temp-env），`utoipa` 去 `uuid` feature。
 - **规矩同步**：`AGENTS.md` 代码规范第 1 条改为「注释讲清为何这样写即可，不追求比例」；UI 规范第 2 条改为「统一 shadcn/ui，源码在 `master/src/components/ui/`，可随手改」；`docs/refactor/RULES-AUDIT-2026-11-19.md` 追加 D1–D4 决策落定表。
 - **验证**：`pnpm exec tsc --noEmit` 退出 0；`prettier --write`、`vite build`、`cargo check`、`cargo fmt --check` 见本轮收尾记录。
+
+### 11.25 第三十九轮 · 文档失真修正 + 死类名清理（2026-11-19）
+
+- **范围**：只做「文档与代码对齐」和「零风险死代码清理」，不碰业务逻辑、不改事件契约、不新增依赖。
+- **PLAN 失真项 1（§11.6 第 669 行）**：原文写「`rportfwd` 与 SOCKS 中继面在 `master/src` 两侧都无 UI 入口」。
+  实际第十四轮（§11.7）已落地：`master/src/components/SocketRelayDialog.tsx:136` 起是 SOCKS / rportfwd 两个页签，
+  配套 `RportfwdPanel.tsx`、`SocksRelayPanel.tsx`、`lib/socketRelayForm.ts`（四字段校验）、`lib/socketsApi.ts`（8 个 command 封装）。
+  现在第 669 行标为「UI 缺口已在下一轮补齐」，并补一行后续说明；不删原始记录，保留时间线。
+- **PLAN 失真项 2（§3.4 第 335-337 行）**：原文只写「删 16 篇」的计划，没写结果。实测 `docs/*.md` 正好 19 篇，
+  与「留 19 篇」清单逐项一致，16 篇（含 `.rev1` / `.rev2`）已全部不存在。已在本节补「状态：已完成」。
+- **死注释**：`master/src/components/SessionDrawer.tsx:371` 原写「z-index 由 `.modal-overlay` 控制」，
+  但 `.modal-overlay` 已在第三十八轮随手写弹窗规则一起删除，全文 0 匹配。改为「统一走 shadcn Dialog 的 Portal + z-50 遮罩」。
+  同时第 2 行原注释引用原型的 `drawer-overlay` 类名，补一句说明该类名迁移后不再保留。
+- **死类名 7 个**：`drawer-overlay` / `events-empty` / `jobs-empty` / `jobs-wrap` / `loot-empty` / `loot-wrap` / `system-panel`
+  在 `master/src/index.css`（7888 行）里 0 处定义，实际样式全靠父类 `.overlay` / `.empty` / `.table-wrap` / `.panel` 承担，
+  属于纯噪音。逐个删除类名 token、保留父类：
+  `SessionDrawer.tsx:173`、`pages/loot/LootDrawer.tsx:151`（`overlay drawer-overlay is-open` → `overlay is-open`）、
+  `pages/Jobs.tsx:245,267`、`pages/loot/LootTable.tsx:58,159`、`pages/events/EventTable.tsx:108`、`pages/SystemInfo.tsx:77`。
+- **未动**：`docs/test-plan.md` 8.6–8.13 剩余 8 条仍为 ⬜，原因是必须真 Windows / Linux 靶机 + 人工点界面
+  （鼠标移动 / 三键滚轮 / 中文输入法 / 粘键 / 剪切板 UI 拦截 / Wayland 无 DISPLAY 的 Toast），本机只能验到协议层与 X11 层。
+- **验证**：`pnpm exec tsc --noEmit`、`pnpm build`、`node --experimental-strip-types --test "src/lib/*.test.ts"`、
+  `cargo check`、`cargo fmt --all -- --check` 见本轮收尾记录。

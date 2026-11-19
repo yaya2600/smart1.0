@@ -55,7 +55,7 @@ export function LootTable({
   const someChecked = selectedIds.size > 0 && selectedIds.size < rows.length;
 
   return (
-    <div className={isEmpty ? "table-wrap loot-wrap is-empty" : "table-wrap loot-wrap"}>
+    <div className={isEmpty ? "table-wrap is-empty" : "table-wrap"}>
       <Table className="session-table loot-table">
         <TableHeader>
           <TableRow>
@@ -156,7 +156,7 @@ export function LootTable({
       </Table>
 
       {/* 空态：加载中与请求完成后的文案分开，避免首屏误报「暂无」 */}
-      <div className="empty loot-empty">
+      <div className="empty">
         <div className="empty-icon">
           <IconInbox className="i-20" />
         </div>

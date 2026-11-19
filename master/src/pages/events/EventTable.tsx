@@ -105,7 +105,7 @@ export function EventTable({
       </Table>
 
       {/* 空态：暂停时提示缓冲仍在继续，否则提示等待新事件 */}
-      <div className="empty events-empty">
+      <div className="empty">
         <div className="empty-icon">
           <IconInbox className="i-20" />
         </div>

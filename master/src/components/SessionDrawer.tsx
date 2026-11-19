@@ -1,5 +1,6 @@
 // 会话详情抽屉：点击列表行后从右侧滑出。
-// 逐段对照 pic/index.html 原型 overlay.drawer-overlay（原型 body 第 335-408 行）复刻。
+// 逐段对照 pic/index.html 原型（原型 body 第 335-408 行）复刻；原型里的 drawer-overlay
+// 只是叠加在 .overlay 上的旧类名，迁移后样式全部由 .overlay / .overlay.is-open 承担，故不再保留。
 // 三段内容：连接信息 / 会话操作 / 危险操作。
 //
 // 所有数据都来自本机 Core：
@@ -170,7 +171,7 @@ export function SessionDrawer({
   };
 
   return (
-    <div className="overlay drawer-overlay is-open" aria-hidden="false">
+    <div className="overlay is-open" aria-hidden="false">
       {/* 点击遮罩关闭 */}
       <div className="drawer-scrim" onClick={onClose} />
       <aside className="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
@@ -368,7 +369,7 @@ export function SessionDrawer({
         </div>
       </aside>
 
-      {/* 子弹窗挂在抽屉同级：z-index 由 .modal-overlay 控制，始终盖在抽屉之上 */}
+      {/* 子弹窗挂在抽屉同级：统一走 shadcn Dialog 的 Portal + z-50 遮罩，始终盖在抽屉之上 */}
       {dialog?.kind === "process" ? (
         <ProcessListDialog agentId={row.id} host={row.host} onClose={() => setDialog(null)} />
       ) : null}

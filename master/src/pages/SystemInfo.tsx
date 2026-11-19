@@ -74,7 +74,7 @@ export function SystemInfo() {
   }, []);
 
   return (
-    <section className="panel system-panel" aria-label="系统信息">
+    <section className="panel" aria-label="系统信息">
       {/* 面板头：标题 + 刷新 */}
       <div className="panel-head">
         <div className="panel-title-group">
