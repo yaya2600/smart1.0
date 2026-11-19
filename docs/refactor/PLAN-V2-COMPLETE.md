@@ -1014,3 +1014,20 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   2. 新增 4 条路由回归：文件页停 2.5 s → 屏幕 → 监听 → 文件 → 再回屏幕；每一步都挂 `MutationObserver`，要求 2 s 内目标面板真的出现（`hit=true`），否则计 FAIL。
 - **验证（本轮实跑）**：`node --experimental-strip-types --test src/lib/transferSelection.test.ts` **17 passed / 0 failed**；`pnpm exec tsc --noEmit` 退出 0；`pnpm exec vite build` 成功（`dist/assets/index-DhA1V1oD.js`）；`cargo build -p master --features custom-protocol` 成功；`automatic-test/runs/ui-smoke/ui-smoke-cdp.mjs` **pass=20 fail=0 consoleIssues=0 退出码 0**，四条路由回归全部 `panel=true 命中=true`。重建前必须先杀掉占用 `SmartLink.exe` 的旧进程，否则 cargo 报 os error 5（文件被锁）。
 - **未动**：`docs/test-plan.md` 8.6–8.13 仍是 8 条 ⬜，需要真 Windows / Linux 靶机 + 人工点界面，本机无法替代。
+### 11.28 第四十二轮 · 清理工程垃圾（2026-11-19）
+
+- **前置核对**：先跑 `git ls-files`，`target` / `master/node_modules` / `master/dist` / `.tools` / `automatic-test/test-results` / `automatic-test/runs` 命中全部为 0 条，确认要删的都是本地产物，不会动到受控源码。
+- **删了什么**：
+  - `cargo clean`：移除 158 498 个文件、245.4 GiB，耗时 28.5 s，退出码 0。
+  - `.tools/`：7.9 MB，约 200 个一次性探针脚本（`p*.py` / `s9_*.js`）、3 个调试用 sqlite 及其 key、`administrator.kirbi`、`demon.x64.exe` 和零散日志。
+  - `automatic-test/test-results/`：39.1 MB。
+  - 4 个 `__pycache__`（仓库根 / lib / scenarios / tests）：0.1 MB。
+  - `.a3-check.log`、`automatic-test/ai/reports/golden-*.json`：小件调试残留。
+  - 冒烟收尾没退干净的 `automatic-test/runs/ui-smoke/stdout.log` 与被它占住文件的 python 进程（PID 3804）。
+- **刻意没删**：
+  - `profiles/*.sqlite`（`autotest.sqlite` 107 MB + `test.sqlite` 105 MB + `havoc.sqlite` 24 MB，合计约 236 MB）：冒烟脚本依赖库内 55 条会话，抽屉用例要求 `rows=20`，删掉会让回归不可复现。
+  - `master/node_modules`（154.6 MB）与 `master/dist`（0.8 MB）：删了下次要重新安装 / 构建，本轮没有收益。
+  - `automatic-test/config*/env.toml`、`targets.toml`：gitignored 的运行配置，删了冒烟起不来。
+- **回收结果**：D 盘可用 4.4 GB → 清理完成 233.6 GB；重建后 `target/` 11.2 GB、可用 225.7 GB；收尾复核 **242.3 GB 可用**。
+- **重建与回归**：`cargo build -p master --features custom-protocol` 成功，耗时 2 m 48 s，产出 `target/debug/SmartLink.exe` 47.9 MB；`automatic-test/runs/ui-smoke/ui-smoke-cdp.mjs` 跑出 **pass=20 fail=0 consoleIssues=0 退出码 0**，四条路由回归全部 `panel=true 命中=true`。重建前必须先杀掉占用 `SmartLink.exe` 的进程，否则 cargo 报 os error 5（文件被锁）。
+- **结论**：仓库只留源码 + 依赖 + 可复现测试资产，构建缓存与一次性探针全部清空；`git status` 为 clean，无源码改动需要提交。冒烟脚本仍在 gitignored 的 `automatic-test/runs/ui-smoke/`，是否挪到 `automatic-test/ui-smoke-cdp.mjs` 待用户定。
