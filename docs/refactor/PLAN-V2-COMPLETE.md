@@ -982,3 +982,16 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   （鼠标移动 / 三键滚轮 / 中文输入法 / 粘键 / 剪切板 UI 拦截 / Wayland 无 DISPLAY 的 Toast），本机只能验到协议层与 X11 层。
 - **验证**：`pnpm exec tsc --noEmit`、`pnpm build`、`node --experimental-strip-types --test "src/lib/*.test.ts"`、
   `cargo check`、`cargo fmt --all -- --check` 见本轮收尾记录。
+
+### 11.26 第四十轮 · 删真死 CSS 与孤立注释（2026-11-19）
+
+- **做法**：先用脚本把 `master/src/index.css` 里的 660 个类名逐个回扫 `master/src`、`automatic-test`、`index.html`、`src-tauri` 共 391 个文件，排除模板字符串前缀（如 `is-${x}`）后再判死。判定分两档：字面零引用，且没有任何动态拼接来源，才算真死。
+- **删除量**：
+  - 类名 112 个：103 个真死类名（操作员管理、审计日志/会话活动、设置页字段网格、文件面板工具条、`od-*` 布局原语等），另 9 个是 `od-*` 家族里连带的布局原语。
+  - CSS 规则 249 条（含选择器混合规则里只删死的那一段，保留仍在用的选择器）；剩余规则 1357 → 1108，类名 660 → 548。
+  - 文件体积 168752 → 142011 字节（−26741 B，−15.8%），行数 7888 → 6601。
+- **`@layer od-layout` 收尾**：参考稿的 `.od-stack` / `.od-row` / `.od-grid` / `.od-cell` / `.od-stat` 等布局原语正式页面从未使用，整族删除；该层只保留图标相关的三组——`.od-icon`（图标几何）、`.i-12..20`（尺寸档位）、`.svg-defs`（`<symbol>` 素材容器）。`components/icons.tsx` 是唯一使用点，未改。
+- **空壳与孤立注释**：删掉 2 个只剩注释和空行的 `@media (max-width: 760px)` 块，以及讲已删功能的孤立注释 20 余处（操作员五列表格、审计六列、活动五列、结果胶囊、审计抽屉、清理弹窗、设置页事实表、关于页告警清单等）。设置页只剩 `.settings-error` 一条仍在用（`TlsCertDialog.tsx:122`），保留并用一行注释说明用途。
+- **保留项**：`.operator-text` / `.operator-name` / `.operator-meta` 由 `components/Sidebar.tsx:174-176` 使用，未删；`is-*` 系列全部由动态前缀拼接，未删。
+- **验证**：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test "src/lib/*.test.ts"` **329 passed / 0 failed**；`pnpm exec vite build` 通过（CSS 产物 114.93 kB，仅既有 chunk >500 kB 提示）；`cargo fmt --all -- --check` 通过；裸 `cargo check` 通过。大括号配平 1156/1156。
+- **未动**：`docs/test-plan.md` 8.6–8.13 仍是 ⬜，全部需要真机靶场与人工点界面，本机无法替代。
