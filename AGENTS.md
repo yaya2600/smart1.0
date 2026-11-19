@@ -11,7 +11,7 @@ Rust 重写的 C2 平台。v2 把原 teamserver 与 master 合并为一个进程
 - **唯一开工依据**：`docs/refactor/PLAN-V2-COMPLETE.md`（v1.4，删什么 / 什么顺序 / 删多少）
   与 `docs/refactor/ARCH-V2-RUSTDESK.md`（装成什么样 / 谁调谁）。
 - **用户模型**：单机单用户。无登录页、无 operator、无 RBAC、无团队审计、无限流。
-- **对外端口**：只有 agent 回连口（HTTP，用户自备证书时 HTTPS）。DNS / SMB / external listener 已砍。
+- **对外端口**：两条。① agent 回连口（HTTP，用户自备证书时 HTTPS）；② 屏幕流 UDP，默认 `2601`（`core/src/screen_udp.rs:42`）。DNS / SMB / external listener 已砍。
 - **AI**：全留并加强。provider 池、工具直调 `Arc<Core>`、流式 token、KB 检索、危险动作确认。
 - **Agent**：Demon（冻结）/ Archon（C/ASM 分支）/ Phantom（Linux Rust）/ Specter（Windows Rust），协议不变。
 
@@ -31,18 +31,18 @@ Do not use GitHub Actions for this repository.
 | Concern | Decision |
 |---|---|
 | **进程模型** | 单进程单二进制：Tauri 壳 + core + edge 同进程；无 teamserver 独立进程、无 REST/WS 桥 |
-| **Repo structure** | Cargo workspace：`core/`（smartlink-core, L2+L3+L4）、`edge/`（smartlink-edge, L1）、`master/src-tauri`（L5 壳）、`common/`（L0）、`ai-core/`（L0 AI 原语）。Agent 源码 `agent/`，profile `profiles/`，测试 harness `automatic-test/`，文档 `docs/` |
-| **Binaries** | 只产出一个 `SmartLink.exe` |
+| **Repo structure** | Cargo workspace（`Cargo.toml` members）：`app/`（smartlink-app，v2 单进程装配层：读 profile、开库、起 listener、挂屏幕 UDP）、`core/`（smartlink-core, L2+L3+L4）、`edge/`（smartlink-edge, L1）、`master/src-tauri`（L5 壳）、`common/`（L0）、`ai-core/`（L0 AI 原语）、`agent/specter`、`agent/phantom`。Agent 源码 `agent/`，profile `profiles/`，测试 harness `automatic-test/`，文档 `docs/` |
+| **Binaries** | 只产出一个 `SmartLink.exe`（`master/src-tauri/Cargo.toml` 的 `[[bin]] name = "SmartLink"`；`tauri.conf.json` 另设 `mainBinaryName = "SmartLink"`，否则打包会按 `productName` 变成 `SmartLink Master.exe`） |
 | **Rust edition** | 2024，最新 stable |
 | **HTTP 框架** | Axum + Tokio（仅 edge 的 agent 回连路径） |
 | **Database** | SQLite via sqlx，WAL；运行期 `sqlx::query()` + 参数化 `.bind()`，动态过滤用 `QueryBuilder`；不用编译期 `sqlx::query!()` 宏 |
 | **Config format** | HCL/YAOTL（沿用 Havoc `.yaotl` profile） |
 | **Agent protocol** | Demon 二进制协议不变：`0xDEADBEEF` magic / AES-256-CTR / ECDH / 单调 CTR |
-| **Client UI** | Tauri 2 + React/TS，四视图（会话 / 终端 / 文件 / 屏幕）+ Knowledge |
+| **Client UI** | Tauri 2 + React/TS，八个页面（`master/src/pages/`）：ai（AI 对话）/ events（事件）/ files（文件）/ listeners（监听器）/ logs（日志）/ loot（战利品）/ screen（屏幕）/ scripts（脚本） |
 | **内部通道** | Tauri command 直调 `Arc<Core>`；事件走 `broadcast<DomainEvent>` → `app.emit` |
-| **屏幕通道** | 独立 UDP lane：`UdpChannelMux` + FEC(**K=8, M=1..4**) + NACK 可靠 lane + 10 s keepalive；AES-256-CTR 不加 AEAD；`FrameSink` 供 Tauri 按需取帧 |
+| **屏幕通道** | 独立 UDP lane（默认端口 `2601`）：`UdpChannelMux` + Reed-Solomon FEC（P 帧 RS(11,2)，激进 RS(11,3)；I 帧 RS(104,21)，激进 RS(104,31)，见 `common/src/screen/fec.rs:79/84/89/94`）+ NACK 可靠 lane + 10 s keepalive；AES-256-CTR 不加 AEAD；`FrameSink` 供 Tauri 按需取帧 |
 | **加密/压缩** | Demon AES-256-CTR 冻结；Phantom/Specter AES-256-GCM + ECDH；TLS 用 rustls+ring，证书用户自备；不做 HTTP gzip、DB 加密、服务端截图转码 |
-| **删除项** | `api/`、`websocket/`、`auth/`、`rbac/`、`service/`、`webhook/`、`plugins/`(PyO3)、`mcp/`、`metrics`、`rate_limiter`、`session_ws`、`client/`(egui)、`client-cli/`、`prompts/`、`loop.py`、`.beads/` |
+| **删除项** | 已删：`api/`、`websocket/`、`auth/`、`rbac/`、`service/`、`webhook/`、`plugins/`(PyO3)、`mcp/`、`metrics`、`rate_limiter`、`session_ws`、`client/`(egui)、`client-cli/`、`prompts/`、`loop.py`、`.beads/`。**未删**：`teamserver/`（171 个文件仍在磁盘，不在 workspace；`teamserver/migrations` 与 `core/migrations` 40 个文件逐字节相同），处置待拍板，见 `docs/refactor/RULES-AUDIT-2026-11-19.md` F2 |
 | **Agent builds** | Demon / Archon：`mingw-w64` + `nasm` 交叉编译。Phantom：`cargo build --target x86_64-unknown-linux-musl`（仅 Linux 可构建）。Specter：`pwsh -File agent\specter\build-msvc-static.ps1`（静态 CRT） |
 | **Testing** | 单测 + 集成（mock Demon）+ E2E harness（`automatic-test/test.py`）+ 手工测试计划（`docs/test-plan.md`） |
 
@@ -61,7 +61,7 @@ cargo test -p <crate> --lib -- --test-threads=1
 
 ## 代码规范（Rust 语境）
 
-1. 所有注释一律中文；注释量目标 ≥30%，禁止废话注释（删掉后读者更难理解才保留）。
+1. 注释一律中文；注释量目标 ≥30%，禁止废话注释（删掉后读者更难理解才保留）。**当前实测未达标**（2026-11-19：462 个 `.rs` 平均 15.5%，402 个低于 30%；注释行不含中文的比例 core 52.0% / common 49.2% / edge 79.5%）——补齐是待办，不是既成事实，见 `docs/refactor/RULES-AUDIT-2026-11-19.md` F8/F9。
 2. 禁止魔数：除 0、1、-1 等边界值外，字面量必须定义为 `const` 并注释含义、单位、出处。
 3. enum 每个枚举值逐条中文注释，注明取值场景。
 4. pub 结构体字段必须有中文注释：用途、单位、生命周期。
@@ -74,9 +74,9 @@ cargo test -p <crate> --lib -- --test-threads=1
 ## UI 规范（master：Tauri 2 + React + TS）
 
 1. Toast 三色规约：info=绿（成功/进展）、warn=黄（注意不阻断）、error=红（失败）；禁止第 4 色；tone 与组件状态色是两个独立 token，不混用。
-2. 统一组件库 shadcn/ui：禁止裸 HTML 控件直出样式；主题 token（含 Toast 三色）在 Tailwind 配置集中定义。
+2. 组件库现状：**shadcn/ui 从未引入**（`master/package.json` 零 `@radix-ui/*`、零 `lucide-react`，无 `components.json`；Tailwind 已装但工具类使用数为 0）。实际实现是 `master/src/index.css` 的设计 token + 自写 `od-*` 原语 + 自写无障碍组件。原「统一 shadcn/ui、禁止裸 HTML 控件」是 v1 规划里的待拍板建议，被误写成硬规矩。**待拍板**：A. 真引入 shadcn（全部页面控件重写）；B. 正式改成 token + 原语方案并删掉未使用的 Tailwind 依赖。详见 `docs/refactor/RULES-AUDIT-2026-11-19.md` F7。
 3. 界面文案中文优先。
-4. 四视图数据只来自 Tauri command 与 `app.emit` 事件，**禁止 fetch / XHR / WebSocket 客户端**。
+4. 页面数据只来自 Tauri command 与 `app.emit` 事件，**禁止 fetch / XHR / WebSocket 客户端**。
 
 ## 测试规范
 
@@ -93,11 +93,13 @@ cargo test -p <crate> --lib -- --test-threads=1
 
 | 路径 | 职责 |
 |---|---|
-| `core/src/{database,logging,config,events,crypto}` | L2 基础设施 |
-| `core/src/{agents,dispatch,listeners,payload_builder,sockets,screen,kb,jobs,audit}` | L3 C2 业务 |
+| `core/src/{database,logging}` + `core/src/{events.rs,clock.rs,platform.rs,preflight.rs,shutdown.rs}` | L2 基础设施（`config` / `crypto` 实际在 `common/src/config`、`common/src/crypto`） |
+| `core/src/{agents,agent_tasks,agent_liveness,demon,dispatch,payload_builder,sockets}` + `core/src/{agent_events.rs,screen_udp.rs,frame_sink.rs,upload_session.rs,image_format.rs}` | L3 C2 业务（屏幕 UDP 与帧汇也在 core） |
 | `core/src/ai/` | L4 AI 编排 |
-| `edge/src/{http,demon,udp_screen}.rs` | L1 传输，全仓唯一碰外部端口 |
-| `master/src-tauri/src/{commands,events,ai_events}.rs` | L5 薄壳 |
+| `app/src/{core/boot,core/dispatch}` | v2 单进程装配层：读 profile、开数据库、起 listener、注册派发 |
+| `edge/src/listeners/{http,manager,opsec.rs,tests}` + `edge/src/{lib.rs,api_error.rs}` | L1 传输，全仓唯一 bind 外部端口 |
+| `master/src-tauri/src/{commands,events.rs,lib.rs,main.rs,local_fs.rs,fs_util.rs}` | L5 薄壳 |
+| `master/src/{pages,components,lib}` | 前端（Tauri 2 + React/TS） |
 | `skills/` | AI 运行期读取的技能文档，**保留** |
 | `agent/demon/` | **冻结**，见下 |
 | `automatic-test/` | E2E harness，参与测试不参与构建 |
