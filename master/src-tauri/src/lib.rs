@@ -17,7 +17,8 @@ mod events;
 mod fs_util;
 mod local_fs;
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use smartlink_app::{BootOptions, Core};
@@ -55,6 +56,9 @@ const ARG_PROFILE_SHORT: &str = "-p";
 
 /// 命令行等号写法：`--profile=<路径>` 的前缀。
 const ARG_PROFILE_PREFIX: &str = "--profile=";
+
+/// 启动失败诊断文件名：写在 exe 同级目录，供 release 双击（无控制台）时排查。
+const STARTUP_ERROR_LOG_NAME: &str = "SmartLink-startup-error.log";
 
 /// 拼出本次启动要用的 WebView2 附加参数；不需要注入时返回 None。
 ///
@@ -149,11 +153,95 @@ where
     BootOptions::default().profile_path
 }
 
+/// 从可执行文件所在目录开始逐级向上查找默认 profile。
+///
+/// 双击 `target\debug\SmartLink.exe` 时，工作目录是 `target\debug`，仓库根目录的
+/// `profiles/` 不在当前工作目录下。这里从 exe 所在目录向上走，直到磁盘根目录，
+/// 找到第一个存在的 `<目录>/<相对路径>` 就返回。
+fn find_profile_upwards(start_dir: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut current = Some(start_dir);
+    while let Some(dir) = current {
+        let candidate = dir.join(relative);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        // 到磁盘根目录后 parent() 返回 None，循环自然结束。
+        current = dir.parent();
+    }
+    None
+}
+
+/// 解析默认 profile：当前工作目录优先，找不到再从 exe 目录向上兜底。
+///
+/// 显式传入的 `--profile` 或环境变量不会走到这里，因此优先级保持不变。
+fn locate_default_profile(
+    default_path: &Path,
+    current_dir: &Path,
+    exe_dir: Option<&Path>,
+) -> PathBuf {
+    // 当前工作目录能命中时保持旧行为：从仓库根目录启动仍然读仓库根的 profiles。
+    let from_current_dir = current_dir.join(default_path);
+    if from_current_dir.is_file() {
+        return from_current_dir;
+    }
+
+    // 双击 exe 时 cwd 通常是 exe 目录；从 exe 目录向上找仓库根的 profiles。
+    if let Some(exe_dir) = exe_dir
+        && let Some(found) = find_profile_upwards(exe_dir, default_path)
+    {
+        return found;
+    }
+
+    // 都没找到时保留原始默认值，让 Core::boot 报出原来的路径与错误。
+    default_path.to_path_buf()
+}
+
+/// 用调用方提供的目录与实际 exe 目录解析 profile 路径，便于单测不碰真实进程环境。
+fn resolve_profile_path_with(
+    args: impl IntoIterator<Item = String>,
+    env_profile: Option<&str>,
+    current_dir: &Path,
+    exe_dir: Option<&Path>,
+) -> PathBuf {
+    let resolved = resolve_profile_path_from(args, env_profile);
+    let default_path = BootOptions::default().profile_path;
+    if resolved != default_path {
+        return resolved;
+    }
+    locate_default_profile(&default_path, current_dir, exe_dir)
+}
+
 /// 读取真实进程环境并解析 profile 路径。
 fn resolve_profile_path() -> PathBuf {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env_profile = std::env::var(ENV_PROFILE).ok();
-    resolve_profile_path_from(args, env_profile.as_deref())
+    let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // current_exe 在正常安装/构建环境下必定成功；失败时不兜底，保留原默认路径。
+    let exe_dir =
+        std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf));
+    resolve_profile_path_with(args, env_profile.as_deref(), &current_dir, exe_dir.as_deref())
+}
+
+/// 记录启动失败：终端 stderr + exe 同级诊断文件。
+///
+/// release 版 `windows_subsystem = "windows"` 没有控制台，双击失败时用户只看得到
+/// 窗口闪一下。把错误追加到 exe 同级的固定文件，至少留下可排查的文字证据。
+fn report_startup_error(message: &str) {
+    eprintln!("{message}");
+
+    let log_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(std::env::temp_dir);
+    let log_path = log_dir.join(STARTUP_ERROR_LOG_NAME);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+        let _ = writeln!(file, "[unix={timestamp}] {message}");
+    }
 }
 
 /// 创建主窗口。
@@ -200,7 +288,7 @@ pub fn run() {
         Ok(core) => Arc::new(core),
         Err(error) => {
             // 日志可能尚未就绪（例如日志目录不可写），只能用 stderr 兜底。
-            eprintln!("SmartLink 启动失败：{error}");
+            report_startup_error(&format!("SmartLink 启动失败：{error}"));
             std::process::exit(1);
         }
     };
@@ -301,7 +389,7 @@ pub fn run() {
         Ok(app) => app,
         Err(error) => {
             // 应用没起来就先把已经启动的 listener 与数据库收干净。
-            eprintln!("Tauri 应用初始化失败：{error}");
+            report_startup_error(&format!("Tauri 应用初始化失败：{error}"));
             tauri::async_runtime::block_on(shutdown_core.shutdown());
             std::process::exit(1);
         }
@@ -348,5 +436,72 @@ mod tests {
     fn default_used_when_nothing_provided() {
         let path = resolve_profile_path_from(["--profile", "   "], Some(""));
         assert_eq!(path, BootOptions::default().profile_path);
+    }
+
+    /// 每个用例独立临时目录，避免残留目录让下一次断言误命中。
+    fn test_dir(name: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("smartlink-{name}-{}-{unique}", std::process::id()))
+    }
+
+    /// 默认 profile 在当前工作目录缺失时，能从 exe 目录向上找到仓库根的 profiles。
+    #[test]
+    fn default_profile_falls_back_to_exe_ancestor() {
+        let base = test_dir("fallback");
+        let exe_dir = base.join("target").join("debug");
+        let profile = base.join("profiles").join("havoc.yaotl");
+        std::fs::create_dir_all(&exe_dir).expect("创建测试 exe 目录失败");
+        std::fs::create_dir_all(profile.parent().expect("profile 必须有父目录"))
+            .expect("创建测试 profiles 目录失败");
+        std::fs::write(&profile, b"").expect("写入测试 profile 失败");
+
+        let default_path = PathBuf::from("profiles/havoc.yaotl");
+        let found = locate_default_profile(&default_path, &exe_dir, Some(&exe_dir));
+        assert_eq!(found, profile);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 当前工作目录有 profiles 时仍然优先，避免改变从仓库根启动的旧行为。
+    #[test]
+    fn current_dir_profile_wins_over_exe_ancestor() {
+        let base = test_dir("cwd-first");
+        let cwd = base.join("work");
+        let cwd_profile = cwd.join("profiles").join("havoc.yaotl");
+        let exe_dir = base.join("target").join("debug");
+        let exe_profile = base.join("profiles").join("havoc.yaotl");
+        std::fs::create_dir_all(cwd_profile.parent().expect("cwd profile 必须有父目录"))
+            .expect("创建 cwd profiles 目录失败");
+        std::fs::create_dir_all(&exe_dir).expect("创建测试 exe 目录失败");
+        std::fs::create_dir_all(exe_profile.parent().expect("exe profile 必须有父目录"))
+            .expect("创建 exe profiles 目录失败");
+        std::fs::write(&cwd_profile, b"").expect("写入 cwd profile 失败");
+        std::fs::write(&exe_profile, b"").expect("写入 exe profile 失败");
+
+        let found = locate_default_profile(Path::new("profiles/havoc.yaotl"), &cwd, Some(&exe_dir));
+        assert_eq!(found, cwd_profile);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 显式 --profile 不参与兜底，路径原样保留。
+    #[test]
+    fn explicit_profile_is_not_rewritten() {
+        let base = test_dir("explicit");
+        let exe_dir = base.join("target").join("debug");
+        std::fs::create_dir_all(&exe_dir).expect("创建测试 exe 目录失败");
+
+        let resolved = resolve_profile_path_with(
+            ["--profile".to_string(), "custom/my.yaotl".to_string()],
+            None,
+            &exe_dir,
+            Some(&exe_dir),
+        );
+        assert_eq!(resolved, PathBuf::from("custom/my.yaotl"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

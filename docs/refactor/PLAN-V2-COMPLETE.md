@@ -1042,3 +1042,18 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **可配置项**：`SMARTLINK_EXE`（默认 debug 优先、release 兜底）、`UI_SMOKE_PROFILE`（默认 `profiles/autotest.yaotl`）、`UI_SMOKE_CDP_PORT`、`UI_SMOKE_TIMEOUT`。
 - **验证（本轮实跑）**：`python -m py_compile` 退出 0；`node --check` 退出 0；按新路径起壳后跑 `node automatic-test/ui-smoke/ui-smoke-cdp.mjs`，**pass=20 fail=0 consoleIssues=0 退出码 0**：会话抽屉 `rows=20`，抽屉入口 文件 / 屏幕 均 disabled 且提示"会话休眠中，等待下次回连后再操作"，四条路由回归全部 `命中=true 用时=0ms`。收尾杀掉子进程后 `pid.txt` 由启动器自动删除，`python` / `SmartLink` 均无残留进程。
 - **同步**：`automatic-test/README.md` 的目录结构补了一行 `ui-smoke/`；`docs/refactor/PLAN-V2-COMPLETE.md` §11.27 / §11.28 里提到的旧路径属于历史记录，不回改。
+
+### 11.30 第四十四轮 · 双击启动失败的两根因（2026-11-19）
+
+- **现象**：直接双击 `target\debug\SmartLink.exe`（资源管理器启动）时窗口不出或进程秒退；从仓库根用终端启动则正常。
+- **根因一：默认 profile 相对路径落空。**
+  - 默认值是 `profiles/havoc.yaotl`，按当前工作目录解析；双击时 cwd 是 exe 所在目录 `target\debug`，仓库根的 `profiles/` 不在其下，`Core::boot` 读不到 profile 直接失败。
+  - 修法（`master/src-tauri/src/lib.rs`）：新增 `find_profile_upwards` / `locate_default_profile`。先保持旧行为（`cwd/profiles/havoc.yaotl` 存在就用它），不存在再从 exe 所在目录逐级向上找第一个命中的 profile；显式 `--profile` 与 `SMARTLINK_PROFILE` 完全不参与兜底。配套 3 个单测覆盖「向上兜底 / cwd 优先 / 显式路径不改写」。
+- **根因二：SQLite 迁移校验和与文件字节对不上（`VersionMismatch`）。**
+  - 算法：sqlx 0.8.6 的 `migration.rs` 对迁移文件**整文件字节**做 SHA-384；可逆迁移优先取 `.up.sql`。
+  - 时间线：`profiles/*.sqlite` 建于 2026-10-19（`core.autocrlf=true`，迁移 SQL 以 **CRLF** 落盘，checksum 是 CRLF 版本的）；`27cd3cf`（2026-10-22）加入 `.gitattributes`（`* text=auto eol=lf`）后工作区文件转成 **LF**，字节数变化 → 23/25 条迁移校验和不符。
+  - 证据：把当前文件转回 CRLF 后重算 SHA-384，与库内 23 条旧 checksum **逐条完全一致**，证明 SQL 内容从未被改，纯属行尾转换。
+  - 修法：`20261027110000_ai_knowledge.sql`、`20261110100000_ai_memory.sql` 两个残留 CRLF 归一为 LF；三个库（havoc / autotest / test）按当前 `.up.sql` 重算 SHA-384 回写 `_sqlx_migrations.checksum`——havoc 修 23 条、autotest 修 2 条、test 修 23 条，复查 0 条不符。**数据零丢失**；修前整库（含 -wal/-shm/.key）备份到仓库外 `D:\claude\SmartLink-db-backup-20261119-202614\`（236 MB）。
+- **诊断增强**：`report_startup_error` 把启动失败同时写 stderr 与 exe 同级 `SmartLink-startup-error.log`（带 Unix 时间戳）。release 版 `windows_subsystem = "windows"` 没有控制台，双击失败至少留下可查证据。
+- **验证（本轮实跑）**：`cargo fmt --check` 0；`cargo clippy -p master --all-targets -- -D warnings` 0；裸 `cargo check` 0；`cargo test -p master --lib -- --test-threads=1` **72 passed / 0 failed**；`cargo build -p master --features custom-protocol` 成功。`automatic-test/ui-smoke/launch.py` 拉起后跑 `ui-smoke-cdp.mjs`：**pass=20 fail=0 consoleIssues=0**（11 个侧栏页 + 会话抽屉 + 终端 / 文件 / 屏幕三页 + 4 条路由回归），窗口标题 `Smart C2 · 会话总览`、1440×900 正常渲染，文件日志 `SmartLink-20261119202851-10764.01.log` 落盘 4 117 字节，无 `SmartLink-startup-error.log`。
+- **遗留说明**：在 Windows 重建 exe 前必须先杀掉占用它的 `SmartLink.exe`，否则 cargo 报 os error 5（文件被锁）。新建库按 LF 校验和写入，与当前文件一致；仅「10-22 之前建库且从未重建」的旧库需要同法重算 checksum。
