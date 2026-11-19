@@ -13,6 +13,7 @@ automatic-test/
   test.py                     # 主入口：--unit / --scenario / --dry-run / --app-path
   check_known_failures.py     # 校验 KNOWN_FAILURES.md 里 bead 的当前状态
   screen_udp_acceptance.py    # 屏幕 UDP M1 验收编排与日志判定
+  ui-smoke/                   # 真点界面的 UI 冒烟：launch.py 起壳 + ui-smoke-cdp.mjs 点断言
   requirements.txt            # 运行时前置清单（纯标准库，无 pip 依赖）
   config/
     env.toml                  # SmartLink 实例地址 + 靶机回调地址 — GITIGNORED

@@ -1031,3 +1031,14 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **回收结果**：D 盘可用 4.4 GB → 清理完成 233.6 GB；重建后 `target/` 11.2 GB、可用 225.7 GB，收尾复核仍是 **225.7 GB 可用**（均为 GiB）。
 - **重建与回归**：`cargo build -p master --features custom-protocol` 成功，耗时 2 m 48 s，产出 `target/debug/SmartLink.exe` 47.9 MB；`automatic-test/runs/ui-smoke/ui-smoke-cdp.mjs` 跑出 **pass=20 fail=0 consoleIssues=0 退出码 0**，四条路由回归全部 `panel=true 命中=true`。重建前必须先杀掉占用 `SmartLink.exe` 的进程，否则 cargo 报 os error 5（文件被锁）。
 - **结论**：仓库只留源码 + 依赖 + 可复现测试资产，构建缓存与一次性探针全部清空；`git status` 为 clean，无源码改动需要提交。冒烟脚本仍在 gitignored 的 `automatic-test/runs/ui-smoke/`，是否挪到 `automatic-test/ui-smoke-cdp.mjs` 待用户定。
+### 11.29 第四十三轮 · UI 冒烟脚本入库（2026-11-19）
+
+- **起因**：上一轮清理时发现冒烟脚本只躺在 gitignored 的 `automatic-test/runs/ui-smoke/`，换机器或清缓存就丢，回归口径没法复现。
+- **落位**：新建 `automatic-test/ui-smoke/`，三个文件纳入版本库：
+  - `launch.py`：起壳器。仓库根从 `__file__` 反推（`parents[2]`），不再写死 `D:\claude\smart1.0`；运行产物 `stdout.log` / `pid.txt` 统一写 `automatic-test/runs/ui-smoke/`（已 gitignore），源码目录不落垃圾。
+  - `ui-smoke-cdp.mjs`：断言脚本。CDP 端口改读 `UI_SMOKE_CDP_PORT`（默认 9333），与 `launch.py` 共用同一个变量。
+  - `README.md`：跑法、环境变量、判定口径、常见坑（os error 5 / 端口占用 / 不要用 sleep 式启动）。
+- **顺手修掉孤儿进程**：旧 `launch.py` 起完进程就 `time.sleep(900)` 然后 python 自己退出，SmartLink 还活着——上一轮删 `stdout.log` 删不掉就是这个原因。新写法改成 `proc.wait()` 等子进程结束；Ctrl+C 与 `--timeout` 都会先 `terminate()` 子进程再退出，正常退出时删除 `pid.txt`。
+- **可配置项**：`SMARTLINK_EXE`（默认 debug 优先、release 兜底）、`UI_SMOKE_PROFILE`（默认 `profiles/autotest.yaotl`）、`UI_SMOKE_CDP_PORT`、`UI_SMOKE_TIMEOUT`。
+- **验证（本轮实跑）**：`python -m py_compile` 退出 0；`node --check` 退出 0；按新路径起壳后跑 `node automatic-test/ui-smoke/ui-smoke-cdp.mjs`，**pass=20 fail=0 consoleIssues=0 退出码 0**：会话抽屉 `rows=20`，抽屉入口 文件 / 屏幕 均 disabled 且提示"会话休眠中，等待下次回连后再操作"，四条路由回归全部 `命中=true 用时=0ms`。收尾杀掉子进程后 `pid.txt` 由启动器自动删除，`python` / `SmartLink` 均无残留进程。
+- **同步**：`automatic-test/README.md` 的目录结构补了一行 `ui-smoke/`；`docs/refactor/PLAN-V2-COMPLETE.md` §11.27 / §11.28 里提到的旧路径属于历史记录，不回改。
