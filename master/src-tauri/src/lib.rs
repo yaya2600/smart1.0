@@ -353,6 +353,9 @@ pub fn run() {
             commands::ai::ai_cancel,
             // 3d-3b：导航栏红点改走 AiRuntime::pending_for 直读。
             commands::ai::ai_pending,
+            // 4a：AI 供应商与密钥改由设置页写入本地 SQLite（明文）。
+            commands::ai_settings::ai_settings_get,
+            commands::ai_settings::ai_settings_set,
             // 3b-6：SOCKS5 中继（直调 SocketRelayManager）与反向端口转发（CommandID 2540）。
             commands::sockets::socks_list,
             commands::sockets::socks_add,

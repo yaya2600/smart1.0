@@ -3282,6 +3282,20 @@ svg {
 .field-row.is-even {
   grid-template-columns: 1fr 1fr;
 }
+/* 三等分字段行：token 预算与价格这类短数字输入并排，窄屏自动退回单列。 */
+.field-row.is-three {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+@media (max-width: 980px) {
+  .field-row.is-three {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@media (max-width: 640px) {
+  .field-row.is-three {
+    grid-template-columns: 1fr;
+  }
+}
 
 /* 载荷表格响应式：先隐藏次要列，760px 以下走 .session-row 卡片规则 */
 @media (max-width: 1120px) {

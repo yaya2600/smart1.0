@@ -11,6 +11,7 @@
 
 pub mod agents;
 pub mod ai;
+pub mod ai_settings;
 pub mod files;
 pub mod jobs;
 pub mod knowledge;

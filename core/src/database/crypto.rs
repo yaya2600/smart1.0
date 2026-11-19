@@ -19,6 +19,9 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 const NONCE_LEN: usize = 12;
+
+/// 主密钥十六进制文本的字符数：32 字节 × 每字节 2 个字符。
+const HEX_TEXT_LEN: usize = 64;
 /// Minimum encoded length: 12-byte nonce + 16-byte GCM tag (empty plaintext).
 const MIN_CIPHERTEXT_LEN: usize = NONCE_LEN + 16;
 
@@ -50,16 +53,29 @@ pub enum DbCryptoError {
     /// OS RNG was unavailable when generating a nonce.
     #[error("OS RNG unavailable: {0}")]
     Rng(#[from] getrandom::Error),
+    /// 主密钥十六进制文本长度不是 64。
+    #[error("invalid master key hex length: expected 64 chars, got {got}")]
+    InvalidHexLength {
+        /// 实际字符数。
+        got: usize,
+    },
+    /// 主密钥十六进制文本含非十六进制字符；index 是字节下标。
+    #[error("invalid master key hex digit at byte index {index}")]
+    InvalidHexDigit {
+        /// 出错的字节下标（每两个字符算一个字节）。
+        index: usize,
+    },
 }
 
-/// 256-bit master key used to protect per-row AES session keys in the database.
+/// 256 位数据库主密钥，用于加解密 `ts_agents` 里的 agent 会话密钥与 IV。
 ///
-/// The key is held only in process memory and must never be written into the
-/// SQLite database itself.  Typically it lives in a separate key file on disk
-/// (see `load_or_create_master_key` in `main.rs`) so that exfiltrating the DB
-/// file alone is not sufficient to read agent session keys.
+/// 存储位置：按用户明确要求，主密钥与业务数据同库明文保存在 `ts_settings`
+/// 表的 `db.master_key` 行（64 位小写十六进制）。代价是拿到 `.sqlite` 文件
+/// 即可解出全部 agent 会话密钥；这是刻意选择，不是遗漏加密。
+/// 旧版本曾把密钥放在数据库旁的 `<db>.key` 文件，启动时会自动并入数据库并
+/// 退役该文件。
 ///
-/// Key material is zeroed on drop via the inner [`Zeroizing`] wrapper.
+/// 密钥材料在析构时由内置的 [`Zeroizing`] 清零。
 pub struct DbMasterKey(Zeroizing<[u8; 32]>);
 
 impl std::fmt::Debug for DbMasterKey {
@@ -87,6 +103,38 @@ impl DbMasterKey {
     /// Raw key bytes, for writing to a key file.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+
+    /// 导出为 64 位小写十六进制文本，供写入 `ts_settings`。
+    #[must_use]
+    pub fn to_hex(&self) -> String {
+        use std::fmt::Write as _;
+
+        let mut out = String::with_capacity(HEX_TEXT_LEN);
+        for byte in self.0.iter() {
+            // `{:02x}` 固定两位小写，32 字节正好拼成 64 字符。
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
+    }
+
+    /// 从十六进制文本还原密钥；长度必须为 64，字符只允许 0-9a-fA-F。
+    ///
+    /// 按字节遍历：十六进制字符全是 ASCII，非 ASCII 输入会让字节长度不等于
+    /// 64，直接落进长度校验，不需要单独处理。
+    pub fn from_hex(text: &str) -> Result<Self, DbCryptoError> {
+        let raw = text.trim().as_bytes();
+        if raw.len() != HEX_TEXT_LEN {
+            return Err(DbCryptoError::InvalidHexLength { got: raw.len() });
+        }
+        let mut bytes = [0u8; 32];
+        for index in 0..32 {
+            let high = hex_digit(raw[index * 2]).ok_or(DbCryptoError::InvalidHexDigit { index })?;
+            let low =
+                hex_digit(raw[index * 2 + 1]).ok_or(DbCryptoError::InvalidHexDigit { index })?;
+            bytes[index] = (high << 4) | low;
+        }
+        Ok(Self(Zeroizing::new(bytes)))
     }
 
     /// Encrypt `plaintext` and return a base64-encoded opaque blob.
@@ -183,11 +231,41 @@ mod tests {
     }
 
     #[test]
+    fn hex_roundtrip_restores_key_material() {
+        let key = DbMasterKey::random().expect("rng");
+        let text = key.to_hex();
+        assert_eq!(text.len(), 64, "32 字节必须编码成 64 个字符");
+        assert!(text.chars().all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()));
+
+        let restored = DbMasterKey::from_hex(&text).expect("from_hex");
+        assert_eq!(restored.as_bytes(), key.as_bytes());
+    }
+
+    #[test]
+    fn from_hex_rejects_bad_length_and_digits() {
+        assert!(DbMasterKey::from_hex("00").is_err());
+        assert!(DbMasterKey::from_hex(&"0".repeat(63)).is_err());
+        assert!(DbMasterKey::from_hex(&"z".repeat(64)).is_err());
+        // 大小写混写是合法输入，避免用户手工粘贴时误判。
+        assert!(DbMasterKey::from_hex(&format!("{}{}", "A".repeat(32), "0".repeat(32))).is_ok());
+    }
+
+    #[test]
     fn debug_does_not_expose_key_material() {
         let key = DbMasterKey::random().expect("rng");
         let debug_str = format!("{key:?}");
         assert!(debug_str.contains("[redacted]"), "key must be redacted in Debug: {debug_str}");
         // Verify none of the actual key bytes appear as hex/base64 in the output.
         assert!(!debug_str.contains("DbMasterKey { key: [") || debug_str.contains("[redacted]"));
+    }
+}
+
+/// 单个十六进制字符（ASCII 字节）转数值；非法字符返回 `None`。
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }

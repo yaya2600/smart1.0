@@ -1080,3 +1080,20 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **配套**：`profiles/rc_ai_key.txt` 已 gitignore 但本机缺文件；验收前从 User 级 `RC_AI_KEY_LOCAL` 静默写入该文件（不打印内容），保证双击且无环境变量时也能读到。
 - **验证（本轮实跑）**：`cargo fmt --all --check` 0；`cargo check -p smartlink-core`、`cargo check -p smartlink-app` 0；`cargo test -p smartlink-core --lib ai::run::tests -- --test-threads=1` **21 passed / 0 failed**（新增「相对路径按 profile 目录兜底」「绝对路径忽略基准目录」「无基准目录保持 cwd 行为」三条）；`cargo build -p master --features custom-protocol` 成功。按**双击等价条件**重启（cwd = `target\debug`、进程环境无 `RC_AI_KEY_LOCAL`）：新日志只剩 `AllowLegacyCtr` 弃用告警，**不再出现密钥读取失败**；CDP 探针发「你好，用一句话回复：收到」，**1.5 秒内 running → completed**，正文 `收到，请下达指令。`，`ISSUES []`。
 - **已知边界**：`base_dirs` 只覆盖 profile 目录与其上一级；profile 放在更深层且 `ApiKeyFile` 写成从更上层起算的相对路径时仍需改绝对路径。日志级别为 WARN 的部署不会打印 INFO 启动行，属既有配置，不在本轮范围。
+
+### 11.33 第四十七轮 · 界面配置 AI 供应商与密钥 + 主密钥入库（2026-11-19）
+
+- **起因（用户明确要求）**：① 供应商与 API Key 要能在界面里直接配，不再只认 profile / 环境变量；② 数据库主密钥 `<db>.key` 不再单独落一个文件，直接写进 `.sqlite`；③ 密钥**明文保存即可**，不做 DPAPI、不做系统钥匙串、不做二次加密。
+- **新增持久层**：迁移 `core/migrations/20261119000000_ts_settings.sql` 建 `ts_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER)`；`core/src/database/settings.rs` 提供 `SettingsRepository`（通用 get/set + 主密钥 + 供应商 + 默认供应商 + 单条密钥）。键名固定为 `ai.providers_json`、`ai.default_provider`、`ai.secret.<provider_id>`、`db.master_key`。
+- **AI 供应商与密钥**：
+  - 后端新增 `master/src-tauri/src/commands/ai_settings.rs`：`ai_settings_get` 返回供应商列表、默认供应商与 `secretStatus{hasKey,tail4}`（只回末 4 位，永不整串回显）；`ai_settings_set` 落库后返回 `restartRequired=true`。`key` 传空串表示保持原值；`apiKeyEnv` / `apiKeyFile` 只读透传，前端必须原样回传。
+  - `app/src/core/boot/mod.rs` 新增 `apply_saved_ai_settings()`：开库后把 `ts_settings` 里的供应商覆盖到 profile 同名字段，并把明文密钥交 `AiRuntime::from_profile_with_base_dir`。
+  - `core/src/ai/run.rs` 的 `resolve_api_key` 优先级改为 **数据库 > 环境变量 > 密钥文件**。界面保存过的值始终最优先。
+  - 前端新增设置页 `master/src/pages/Settings.tsx` + `master/src/pages/settings/`，走 shadcn/ui 与现有 `.panel` / `.field` 样式；页面顶部有明文保存的风险提示，保存后提示重启生效。
+- **主密钥入库**：
+  - `Database::connect_with_persisted_master_key`：先用临时随机密钥开池跑迁移，从 `ts_settings.db.master_key` 取值（64 位十六进制）；没有则回退旧 `<db>.key` 文件内容，再没有就现场生成，选定后写回数据库，最后用真实密钥重开池。
+  - `MasterKeyOrigin::{Database, LegacyFile, Generated}` 三个来源逐值注释，启动日志按来源打 INFO；旧文件内容与库内一致则删除，不一致改名 `.key.bak` 并 WARN。
+  - **顺序变化**：`preflight::run` 与主密钥加解密往返自检从开库前**后移到开库之后**——必须先开库才知道真实主密钥；listener / TLS 校验仍在拿到连接后执行，失败照旧中止启动。
+- **代价（刻意取舍，写清楚不留幻想）**：拿到 `.sqlite` 文件就等于拿到全部 AI 密钥与数据库主密钥，没有任何额外屏障；不做操作系统级保护，也不做导出加密。这是单机单用户模型的直接结果，换来的是换机复制 profile 即用、排障时可直接查库。日志只打来源与“往返校验通过”，不打印密钥值。
+- **验证（本轮实跑）**：`cargo check -p master`、裸 `cargo check` 0；`cargo test -p smartlink-core --lib -- --test-threads=1` **2092 passed / 0 failed**，新增 2 条主密钥迁移用例（旧 `.key` → 入库且再次打开走 `Database`；全新库生成后复用）；`cargo fmt --all --check` 0；`cargo clippy` 无本轮新增告警；`tsc --noEmit` 0；`vite build` 成功；`cargo build -p master --features custom-protocol` 产出 `target/debug/SmartLink.exe`。真机启动 `profiles/havoc.yaotl`：`profiles/havoc.sqlite.key` 自动删除，`ts_settings` 出现 `db.master_key`，值与备份旧 key 文件逐字节一致（64 位十六进制）；INFO 日志出现 `数据库主密钥来自 ts_settings.db.master_key`、`主密钥加解密往返校验通过`、`listener 配置校验通过 count=1`，无 ERROR。
+- **已知边界**：`profiles/test.sqlite`、`profiles/autotest.sqlite` 尚未启动过，`.key` 仍在，首次各自启动时按同一路径自动迁移；本机 `RUST_LOG=warn` 会压掉上述 INFO，复验前先设 `RUST_LOG=info`，生产默认 INFO 不受影响。

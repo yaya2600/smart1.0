@@ -22,15 +22,16 @@ mod screen;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use red_cell_common::config::{ProfileError, ProfileValidationError};
+use red_cell_common::config::{AiConfig, Profile, ProfileError, ProfileValidationError};
 use red_cell_common::tls::install_default_crypto_provider;
 use smartlink_core::agent_liveness::spawn_agent_liveness_monitor;
 use smartlink_core::ai::run::AiRuntime;
-use smartlink_core::database::TeamserverError;
+use smartlink_core::database::{Database, TeamserverError};
 use smartlink_core::events::EventBus;
 use smartlink_core::frame_sink::FrameSink;
 use smartlink_core::logging::LoggingInitError;
@@ -99,10 +100,10 @@ pub enum BootError {
     /// 日志子系统初始化失败（目录不可写、全局 subscriber 已存在等）。
     #[error("初始化日志失败: {0}")]
     Logging(#[from] LoggingInitError),
-    /// 主密钥文件读取/创建/长度校验失败。
+    /// 主密钥处理失败：旧版密钥文件读取、数据库存取或长度校验出错。
     #[error("数据库主密钥处理失败（{path}）: {message}")]
     MasterKey {
-        /// 出问题的密钥文件路径。
+        /// 涉及的密钥来源路径（旧版 `.key` 文件或数据库文件）。
         path: String,
         /// 具体原因（权限不对、长度不对、RNG 不可用等）。
         message: String,
@@ -135,13 +136,18 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
     // 第一步：profile → 日志。日志必须先起来，后面每一步的告警才留得下现场。
     let loaded = config::load(&options)?;
     let profile_path = loaded.profile_path;
-    let profile = loaded.profile;
+    let mut profile = loaded.profile;
     let logging = loaded.logging;
 
-    // 第二步：推导数据库路径、加载主密钥、跑启动前自检并打开 SQLite。
+    // 第二步：推导数据库路径、解析（或初始化）主密钥、跑自检并打开 SQLite。
+    // 主密钥按用户要求明文存在数据库内，旧版 `<db>.key` 会在这一步迁移退役。
     let database_path = paths::resolve_database_path(&profile_path, options.database_path.as_ref());
-    let master_key = paths::load_or_create_master_key(&database_path)?;
-    let database = database::open(&profile, &database_path, master_key).await?;
+    let database = database::open(&profile, &database_path).await?;
+
+    // 界面里保存的 AI 供应商覆盖 profile 的同名字段：只动 providers 与
+    // default_provider，其余调优参数继续吃 profile。密钥同时取出，稍后交给
+    // AI 运行时按“供应商 ID → 明文”使用。
+    let ai_secrets = apply_saved_ai_settings(&database, &mut profile).await?;
 
     // 第三步：加载 agent 注册表，建立进程内事件总线。
     let mut agents = runtime::load_agents(&database, &profile).await?;
@@ -180,9 +186,10 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
 
     // AI 供应商的 ApiKeyFile 允许写相对路径；这里把 profile 所在目录一并传下去，
     // 否则双击 exe（cwd = exe 目录）时相对路径会解析到错误位置。
-    let ai = AiRuntime::from_profile_with_base_dir(&profile, profile_path.parent())
-        .map_err(BootError::Ai)?
-        .with_database(&database);
+    let ai =
+        AiRuntime::from_profile_with_base_dir(&profile, profile_path.parent(), Some(&ai_secrets))
+            .map_err(BootError::Ai)?
+            .with_database(&database);
 
     // 屏幕流 UDP：agent 推流与 NACK/IDR 反馈走独立 socket，
     // 与 HTTP listener 分离，避免大帧抢占控制消息的带宽预算。
@@ -228,4 +235,36 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
         _db_backup: db_backup,
         _logging: logging,
     })
+}
+
+/// 把设置表里保存的 AI 供应商合并进内存 profile，并返回“供应商 ID → 明文密钥”。
+///
+/// 合并规则：
+/// - 只有 `ai.providers_json` 存在时才覆盖，避免老用户的 profile 配置被空表清掉；
+/// - 仅覆盖 `providers` 与 `default_provider`，上下文档位等调优字段保留 profile 原值；
+/// - profile 完全没有 `Ai` 块时，用 `AiConfig::from_providers` 给一份默认配置；
+/// - 密钥按明文从 `ai.secret.*` 收集，返回值只交给 AI 运行时，不写日志。
+async fn apply_saved_ai_settings(
+    database: &Database,
+    profile: &mut Profile,
+) -> Result<HashMap<String, String>, BootError> {
+    let settings = database.settings();
+    let Some(providers) = settings.load_ai_providers().await.map_err(BootError::Database)? else {
+        // 界面从未保存过：完全沿用 profile，连密钥也不覆盖。
+        return Ok(HashMap::new());
+    };
+    let default_provider =
+        settings.load_ai_default_provider().await.map_err(BootError::Database)?.unwrap_or_default();
+
+    match profile.ai.as_mut() {
+        Some(ai) => {
+            ai.providers = providers;
+            ai.default_provider = default_provider;
+        }
+        None => {
+            profile.ai = Some(AiConfig::from_providers(providers, default_provider));
+        }
+    }
+
+    settings.load_ai_secrets().await.map_err(BootError::Database)
 }

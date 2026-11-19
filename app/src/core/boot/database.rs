@@ -13,23 +13,42 @@ use smartlink_core::database::health::{
     DatabaseHealthMonitor,
 };
 use smartlink_core::database::write_queue::{DEFAULT_WRITE_QUEUE_CAPACITY, WriteQueue};
-use smartlink_core::database::{Database, DbMasterKey};
+use smartlink_core::database::{Database, MasterKeyOrigin};
 use smartlink_core::events::EventBus;
 use smartlink_core::preflight;
 use tracing::info;
 
 use super::BootError;
 
-/// 跑启动前自检并打开数据库。
+/// 解析主密钥、迁移旧 `.key` 文件、跑自检并打开数据库。
 ///
-/// 自检必须先于连接：磁盘空间、目录权限、密钥格式有问题时应在动数据库文件之前失败。
-pub(super) async fn open(
-    profile: &Profile,
-    database_path: &Path,
-    master_key: DbMasterKey,
-) -> Result<Database, BootError> {
-    preflight::run(profile, &master_key, database_path)?;
-    Database::connect_with_master_key(database_path, master_key).await.map_err(BootError::Database)
+/// 顺序说明：主密钥现在存在数据库自己的 `ts_settings` 表里，必须先开一次库
+/// 才知道真实密钥，因此密钥往返自检只能放在开库之后；listener / TLS 校验
+/// 同样在拿到连接后执行，失败仍会让启动中止。
+pub(super) async fn open(profile: &Profile, database_path: &Path) -> Result<Database, BootError> {
+    // 旧版本可能留有 `<db>.key`；先读出来，交给核心层决定用库里的还是迁移它。
+    let legacy_key = super::paths::load_master_key_file(database_path)?;
+    let (database, origin) = Database::connect_with_persisted_master_key(database_path, legacy_key)
+        .await
+        .map_err(BootError::Database)?;
+
+    match origin {
+        MasterKeyOrigin::Database => {
+            info!("数据库主密钥来自 ts_settings.db.master_key");
+        }
+        MasterKeyOrigin::LegacyFile => {
+            info!("数据库主密钥已从旧 .key 文件迁移进 ts_settings.db.master_key");
+        }
+        MasterKeyOrigin::Generated => {
+            info!("数据库主密钥不存在，已生成新密钥并写入 ts_settings.db.master_key");
+        }
+    }
+
+    // 旧文件退役：内容一致删除，不一致改名留档（由 paths 负责告警）。
+    super::paths::retire_legacy_key_file(database_path, database.master_key())?;
+
+    preflight::run(profile, database.master_key(), database_path)?;
+    Ok(database)
 }
 
 /// 建立降级写入队列并启动数据库健康监控。

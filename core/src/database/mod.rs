@@ -19,12 +19,24 @@ pub mod links;
 pub mod listeners;
 pub mod loot;
 pub mod loot_ops;
+pub mod settings;
 pub mod transfers;
 pub mod write_queue;
 
 pub use agents::{AgentRepository, PersistedAgent};
 pub use backup::{DEFAULT_BACKUP_INTERVAL_SECS, DatabaseBackupScheduler};
 pub use crypto::DbMasterKey;
+
+/// 主密钥的来源，启动日志据此说明是否发生了迁移。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MasterKeyOrigin {
+    /// 数据库里已有 `db.master_key`，直接使用。
+    Database,
+    /// 数据库里没有，取自旧版本 `<db>.key` 文件并已写回数据库。
+    LegacyFile,
+    /// 数据库与旧文件都没有，现场生成并写入数据库。
+    Generated,
+}
 pub use ecdh::EcdhRepository;
 pub use error::TeamserverError;
 pub use health::{
@@ -41,6 +53,7 @@ pub use listeners::{
 };
 pub use loot::{LootFilter, LootRecord, LootRepository};
 pub use loot_ops::LootOrder;
+pub use settings::SettingsRepository;
 pub use transfers::{
     TransferDirection, TransferFilter, TransferRecord, TransferRepository, TransferStatus,
 };
@@ -89,6 +102,50 @@ impl Database {
         // 产物目录取数据库父目录：profiles/havoc.sqlite -> profiles/loot/。
         let data_dir = path.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
         Self::connect_with_options_and_key_in(options, master_key, data_dir).await
+    }
+
+    /// 读取或初始化数据库主密钥，然后返回正式连上的数据库。
+    ///
+    /// 启动顺序：先用临时随机密钥开池（顺带跑完迁移），从 `ts_settings`
+    /// 读 `db.master_key`；库里没有时依次回退旧 `<db>.key` 文件内容、
+    /// 现场生成新密钥，并把选定值写回数据库。之后关掉临时池，用真实
+    /// 主密钥重新打开。
+    ///
+    /// `legacy_file_key` 由调用方从旧密钥文件读出（没有就传 `None`）；
+    /// 旧文件的删除或改名由调用方在拿到 [`MasterKeyOrigin`] 后处理。
+    #[instrument(fields(path = %path.as_ref().display()), skip(legacy_file_key))]
+    pub async fn connect_with_persisted_master_key(
+        path: impl AsRef<Path>,
+        legacy_file_key: Option<DbMasterKey>,
+    ) -> Result<(Self, MasterKeyOrigin), TeamserverError> {
+        let path = path.as_ref();
+
+        // 第一阶段：临时密钥只为跑迁移与读写设置表，不承载任何业务。
+        let probe_key = DbMasterKey::random().map_err(TeamserverError::from)?;
+        let probe = Self::connect_with_master_key(path, probe_key).await?;
+        let settings = probe.settings();
+        let stored = settings.load_db_master_key().await?;
+
+        let (master_key, origin) = match stored {
+            Some(key) => (key, MasterKeyOrigin::Database),
+            None => match legacy_file_key {
+                Some(key) => {
+                    settings.save_db_master_key(&key).await?;
+                    (key, MasterKeyOrigin::LegacyFile)
+                }
+                None => {
+                    let key = DbMasterKey::random().map_err(TeamserverError::from)?;
+                    settings.save_db_master_key(&key).await?;
+                    (key, MasterKeyOrigin::Generated)
+                }
+            },
+        };
+
+        probe.close().await;
+
+        // 第二阶段：正式打开；迁移已跑过，这里只做连接。
+        let database = Self::connect_with_master_key(path, master_key).await?;
+        Ok((database, origin))
     }
 
     /// Open a SQLite database at `path` with a **random** ephemeral master key.
@@ -172,6 +229,12 @@ impl Database {
         Self::connect_with_options_and_key(options, key).await
     }
 
+    /// 借用当前数据库使用的主密钥（启动自检与旧密钥文件比对需要）。
+    #[must_use]
+    pub fn master_key(&self) -> &DbMasterKey {
+        &self.master_key
+    }
+
     /// Borrow the underlying SQLx connection pool.
     #[must_use]
     pub fn pool(&self) -> &SqlitePool {
@@ -222,6 +285,14 @@ impl Database {
     #[must_use]
     pub fn ecdh(&self) -> EcdhRepository {
         EcdhRepository::new(self.pool.clone(), Arc::clone(&self.master_key))
+    }
+
+    /// 打开通用键值设置仓储（界面配置的 AI 供应商与密钥）。
+    ///
+    /// 注意：密钥按用户要求明文落库，此仓储不需要主密钥。
+    #[must_use]
+    pub fn settings(&self) -> SettingsRepository {
+        SettingsRepository::new(self.pool.clone())
     }
 
     /// Close the SQLite pool and wait for all checked-out connections to return.
@@ -372,5 +443,64 @@ mod tests {
         // /proc is a read-only filesystem on Linux; SQLite cannot create files there.
         let result = Database::connect("/proc/fake_dir/test.sqlite").await;
         assert!(result.is_err(), "expected error for unwritable path");
+    }
+
+    // ── 主密钥落库（ts_settings.db.master_key）──────────────────────────
+
+    /// 首次启动带旧 `.key`：密钥并入数据库，来源标记为 `LegacyFile`。
+    #[tokio::test]
+    async fn persisted_master_key_migrates_from_legacy_file() {
+        use super::{DbMasterKey, MasterKeyOrigin};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("demo.sqlite");
+        let legacy = DbMasterKey::random().expect("rng");
+
+        let (database, origin) = Database::connect_with_persisted_master_key(
+            &path,
+            Some(DbMasterKey::from_bytes(*legacy.as_bytes())),
+        )
+        .await
+        .expect("first open");
+        assert_eq!(origin, MasterKeyOrigin::LegacyFile);
+        // 打开后用的必须是旧文件里的那把密钥，否则历史 agent 会话无法解密。
+        assert_eq!(database.master_key().as_bytes(), legacy.as_bytes());
+
+        // 库里必须真的存在明文主密钥行，这样删掉 .key 也不会丢密钥。
+        let stored = database
+            .settings()
+            .get(super::settings::KEY_DB_MASTER_KEY)
+            .await
+            .expect("read setting")
+            .expect("row exists");
+        assert_eq!(stored.len(), 64, "主密钥按 64 位十六进制落库");
+        assert_eq!(stored, legacy.to_hex());
+        drop(database);
+
+        // 第二次启动不再提供旧文件，仍应读回同一把密钥。
+        let (again, origin) =
+            Database::connect_with_persisted_master_key(&path, None).await.expect("second open");
+        assert_eq!(origin, MasterKeyOrigin::Database);
+        assert_eq!(again.master_key().as_bytes(), legacy.as_bytes());
+    }
+
+    /// 全新数据库：现场生成密钥并写入 `ts_settings`，来源标记为 `Generated`。
+    #[tokio::test]
+    async fn persisted_master_key_generates_and_reuses_for_fresh_database() {
+        use super::MasterKeyOrigin;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("fresh.sqlite");
+
+        let (first, origin) =
+            Database::connect_with_persisted_master_key(&path, None).await.expect("first open");
+        assert_eq!(origin, MasterKeyOrigin::Generated);
+        let first_key = *first.master_key().as_bytes();
+        drop(first);
+
+        let (second, origin) =
+            Database::connect_with_persisted_master_key(&path, None).await.expect("second open");
+        assert_eq!(origin, MasterKeyOrigin::Database);
+        assert_eq!(second.master_key().as_bytes(), &first_key);
     }
 }

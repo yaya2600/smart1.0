@@ -1085,16 +1085,18 @@ impl RunHandle {
     }
 }
 
-/// 从环境变量或凭证文件解析供应商密钥。
+/// 从环境变量、界面保存的密钥或凭证文件解析供应商密钥。
 ///
-/// 顺序固定：非空环境变量 → `ApiKeyFile`。返回值只包含密钥本身；所有
-/// 失败原因只提变量名与文件路径，绝不带出文件内容或密钥片段。
+/// 顺序固定：非空环境变量 → 界面保存的明文密钥 → `ApiKeyFile`。返回值只
+/// 包含密钥本身；所有失败原因只提变量名与文件路径，绝不带出文件内容或密钥
+/// 片段。
 ///
 /// `base_dirs` 是相对 `ApiKeyFile` 的候选基准目录，按顺序追加在进程
 /// 工作目录之后：Windows 双击 exe 时工作目录是 exe 目录，而 profile 常
 /// 在仓库根，只按 cwd 解析会误判成「文件不存在」。
 fn resolve_api_key(
     env_name: &str,
+    db_secret: Option<&str>,
     file: &str,
     base_dirs: &[std::path::PathBuf],
 ) -> Result<Option<String>, String> {
@@ -1105,6 +1107,14 @@ fn resolve_api_key(
         let value = value.trim();
         if !value.is_empty() {
             return Ok(Some(value.to_owned()));
+        }
+    }
+
+    // 设置页填过的密钥优先于凭证文件；覆盖顺序写死在这里，别在调用方重复。
+    if let Some(secret) = db_secret {
+        let secret = secret.trim();
+        if !secret.is_empty() {
+            return Ok(Some(secret.to_owned()));
         }
     }
 
@@ -1437,15 +1447,18 @@ impl AiRuntime {
     ///
     /// 配置非法、供应商类型未知、RNG 不可用或必填密钥全部缺失时返回错误。
     pub fn from_profile(profile: &Profile) -> Result<Self, TeamserverError> {
-        Self::from_profile_with_base_dir(profile, None)
+        Self::from_profile_with_base_dir(profile, None, None)
     }
 
-    /// 按 profile 构造，并允许调用方给出相对 `ApiKeyFile` 的基准目录。
+    /// 按 profile 构造，并允许调用方给出相对 `ApiKeyFile` 的基准目录与
+    /// 界面保存的密钥表。
     ///
     /// 单进程启动时传 profile 文件所在目录：Windows 双击 exe 的工作目录
     /// 是 exe 目录，profile 里的 `profiles/rc_ai_key.txt` 这类相对路径
-    /// 只有从 profile 目录或其上级才能找到。旧签名转调本方法并传 `None`，
-    /// 保持已有调用方（含单测）行为不变。
+    /// 只有从 profile 目录或其上级才能找到。`secret_override` 是
+    /// “供应商 ID → 明文密钥”的映射，来自设置表；命中时优先于凭证文件，
+    /// 但仍低于非空环境变量。旧签名转调本方法并传 `None`，保持已有调用方
+    /// （含单测）行为不变。
     ///
     /// # Errors
     ///
@@ -1453,6 +1466,7 @@ impl AiRuntime {
     pub fn from_profile_with_base_dir(
         profile: &Profile,
         profile_dir: Option<&std::path::Path>,
+        secret_override: Option<&HashMap<String, String>>,
     ) -> Result<Self, TeamserverError> {
         let Some(config) = profile.ai.clone() else {
             return Ok(Self::disabled());
@@ -1502,10 +1516,12 @@ impl AiRuntime {
             let kind = ProviderKind::parse(&spec.kind).map_err(|error| {
                 TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
             })?;
-            // 密钥只从环境变量或凭证文件读取；两者都没有时该供应商保持
-            // “已声明但不可用”，不影响其他供应商。
+            // 密钥来源顺序：环境变量 → 设置页明文密钥 → 凭证文件。三者都没有
+            // 时该供应商保持“已声明但不可用”，不影响其他供应商。
+            let db_secret = secret_override.and_then(|map| map.get(&id)).map(String::as_str);
             let (client, unavailable_reason) =
-                match resolve_api_key(&spec.api_key_env, &spec.api_key_file, &base_dirs) {
+                match resolve_api_key(&spec.api_key_env, db_secret, &spec.api_key_file, &base_dirs)
+                {
                     Ok(Some(api_key)) => {
                         let client = ProviderClient::new(ProviderConfig {
                             kind,
@@ -3386,14 +3402,42 @@ mod tests {
         let path_text = path.to_str().expect("临时路径应为 UTF-8").to_owned();
 
         temp_env::with_var_unset("RC_AI_TEST_FILE_KEY", || {
-            let key = resolve_api_key("RC_AI_TEST_FILE_KEY", &path_text, &[])
+            let key = resolve_api_key("RC_AI_TEST_FILE_KEY", None, &path_text, &[])
                 .expect("读取凭证文件应成功");
             assert_eq!(key.as_deref(), Some("sk-from-file"));
         });
         temp_env::with_var("RC_AI_TEST_FILE_KEY", Some("sk-from-env"), || {
-            let key = resolve_api_key("RC_AI_TEST_FILE_KEY", &path_text, &[])
+            let key = resolve_api_key("RC_AI_TEST_FILE_KEY", None, &path_text, &[])
                 .expect("环境变量路径应成功");
             assert_eq!(key.as_deref(), Some("sk-from-env"));
+        });
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 设置页保存的明文密钥优先于凭证文件，但仍低于非空环境变量。
+    #[test]
+    fn db_secret_overrides_file_but_not_env() {
+        let path = std::env::temp_dir().join(format!("rc-ai-key-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "sk-from-file\n").expect("应能写临时凭证文件");
+        let path_text = path.to_str().expect("临时路径应为 UTF-8").to_owned();
+
+        temp_env::with_var_unset("RC_AI_TEST_DB_KEY", || {
+            let key = resolve_api_key("RC_AI_TEST_DB_KEY", Some("sk-from-db"), &path_text, &[])
+                .expect("设置页密钥应生效");
+            assert_eq!(key.as_deref(), Some("sk-from-db"));
+        });
+        temp_env::with_var("RC_AI_TEST_DB_KEY", Some("sk-from-env"), || {
+            let key = resolve_api_key("RC_AI_TEST_DB_KEY", Some("sk-from-db"), &path_text, &[])
+                .expect("环境变量应优先");
+            assert_eq!(key.as_deref(), Some("sk-from-env"));
+        });
+
+        // 空白密钥等同未配置，继续回落到凭证文件。
+        temp_env::with_var_unset("RC_AI_TEST_DB_KEY", || {
+            let key = resolve_api_key("RC_AI_TEST_DB_KEY", Some("   "), &path_text, &[])
+                .expect("空白密钥应回落到文件");
+            assert_eq!(key.as_deref(), Some("sk-from-file"));
         });
 
         let _ = std::fs::remove_file(&path);
@@ -3403,7 +3447,7 @@ mod tests {
     #[test]
     fn missing_credential_file_reports_path_only() {
         let path = std::env::temp_dir().join("rc-ai-key-does-not-exist.txt");
-        let error = resolve_api_key("RC_AI_TEST_MISSING_KEY", path.to_str().unwrap(), &[])
+        let error = resolve_api_key("RC_AI_TEST_MISSING_KEY", None, path.to_str().unwrap(), &[])
             .expect_err("文件不存在应失败");
         assert!(error.contains("rc-ai-key-does-not-exist.txt"));
         assert!(!error.contains("sk-"));
@@ -3422,9 +3466,13 @@ mod tests {
         std::fs::write(&key_path, "sk-from-profile-dir\n").expect("应能写临时凭证文件");
 
         temp_env::with_var_unset("RC_AI_TEST_BASE_KEY", || {
-            let key =
-                resolve_api_key("RC_AI_TEST_BASE_KEY", "profiles/rc_ai_key.txt", &[root.clone()])
-                    .expect("按基准目录应能读到凭证文件");
+            let key = resolve_api_key(
+                "RC_AI_TEST_BASE_KEY",
+                None,
+                "profiles/rc_ai_key.txt",
+                &[root.clone()],
+            )
+            .expect("按基准目录应能读到凭证文件");
             assert_eq!(key.as_deref(), Some("sk-from-profile-dir"));
         });
 
@@ -3439,7 +3487,7 @@ mod tests {
         let other = std::env::temp_dir().join("rc-ai-bogus-base");
 
         temp_env::with_var_unset("RC_AI_TEST_ABS_KEY", || {
-            let key = resolve_api_key("RC_AI_TEST_ABS_KEY", path.to_str().unwrap(), &[other])
+            let key = resolve_api_key("RC_AI_TEST_ABS_KEY", None, path.to_str().unwrap(), &[other])
                 .expect("绝对路径应直接读取");
             assert_eq!(key.as_deref(), Some("sk-absolute"));
         });

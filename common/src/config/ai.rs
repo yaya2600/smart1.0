@@ -1,6 +1,6 @@
 //! 内置 AI 的 profile 配置。
 //!
-//! 约定：密钥**不落盘**。`ApiKeyEnv` 指向一个环境变量名，teamserver 启动时
+//! 约定：密钥**加密后落库**，明文只在进程内存里出现，日志与界面都不回显。`ApiKeyEnv` 仍指向一个环境变量名，teamserver 启动时
 //! 读取该变量；`Required = true` 时至少要有一个供应商可用，避免线上出现
 //! “看起来配了 AI、实际每次调用都 401”的静默故障。
 //!
@@ -10,12 +10,12 @@
 //!
 //! 只要 `Providers` 非空就按新版处理，旧字段完全忽略。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// 一个可选供应商的配置。
 ///
 /// 只描述“怎么连、能用哪些模型”，真正的密钥仍由环境变量提供。
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AiProviderConfig {
     /// 供应商稳定 ID，界面和 API 都用它引用；必填且全局唯一。
     #[serde(rename = "Id", alias = "id", default)]
@@ -71,7 +71,7 @@ pub struct AiProviderConfig {
 }
 
 /// 内置 AI 配置。
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AiConfig {
     /// 是否强制要求至少一个可用供应商；true 时全部缺 key 会阻止启动。
     #[serde(rename = "Required", alias = "required", default)]
@@ -251,4 +251,40 @@ fn default_remote_index_enabled() -> bool {
 /// 默认单 agent 远端索引条目上限：20 万条（与 `REMOTE_MAX_ENTRIES` 对齐）。
 fn default_remote_index_max_entries() -> usize {
     200_000
+}
+
+impl AiConfig {
+    /// 用界面保存的供应商列表拼出一份完整配置。
+    ///
+    /// 界面只维护“供应商 + 默认供应商”这两件事，其余调优字段（上下文档位、
+    /// 单轮轮次、费用闸门等）全部落回默认值；profile 里已经有 `Ai` 块时，
+    /// 调用方应只覆盖 `providers` 与 `default_provider`，不要走这里整块重建。
+    #[must_use]
+    pub fn from_providers(providers: Vec<AiProviderConfig>, default_provider_id: String) -> Self {
+        Self {
+            // 界面保存后必须能重启成功：是否“至少一个可用”交给运行期判断，
+            // 这里不再设成 true，否则一次填错 key 就会把程序锁在启动失败上。
+            required: false,
+            provider: default_provider(),
+            base_url: String::new(),
+            model: String::new(),
+            api_key_env: default_api_key_env(),
+            api_key_file: String::new(),
+            default_provider: default_provider_id,
+            providers,
+            max_tokens: default_max_tokens(),
+            max_tool_rounds: default_max_tool_rounds(),
+            run_timeout_sec: default_run_timeout_sec(),
+            auto_distill: default_auto_distill(),
+            context_tier: default_context_tier(),
+            max_context_tokens: default_max_context_tokens(),
+            max_run_cost_usd: None,
+            max_run_tokens: default_max_run_tokens(),
+            context_keep_messages: default_context_keep_messages(),
+            inline_limit_bytes: default_inline_limit_bytes(),
+            result_page_bytes: default_result_page_bytes(),
+            remote_index_enabled: default_remote_index_enabled(),
+            remote_index_max_entries: default_remote_index_max_entries(),
+        }
+    }
 }
