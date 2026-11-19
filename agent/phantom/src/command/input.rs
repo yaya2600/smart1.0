@@ -16,9 +16,7 @@
 //! 的应用仍可用）。限制与 `screenshot.rs` 的 X11 截屏一致，UI 侧会在会话类型
 //! 不支持时给出提示。
 
-use red_cell_common::input::{
-    INPUT_COORD_MAX, INPUT_WHEEL_DELTA_UNIT, InputBatch, MouseButton, decode,
-};
+use red_cell_common::input::{INPUT_COORD_MAX, INPUT_WHEEL_DELTA_UNIT, MouseButton, decode};
 
 use crate::error::PhantomError;
 

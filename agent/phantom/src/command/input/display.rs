@@ -23,7 +23,10 @@ pub(super) fn inject_batch(batch: &InputBatch) -> Result<(), String> {
     let mut last_error = String::from("没有可用的 X11 display");
 
     for candidate in display_candidates() {
-        match inject_on_display(&xlib, &xtest, &candidate, batch) {
+        // SAFETY: X11 句柄在 inject_on_display 内部打开并关闭，裸指针不逃逸出该函数；
+        // 这里只把批次做只读借用传进去。
+        let outcome = unsafe { inject_on_display(&xlib, &xtest, &candidate, batch) };
+        match outcome {
             Ok(()) => {
                 tracing::debug!(
                     display = candidate.as_str(),

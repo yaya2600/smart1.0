@@ -10,7 +10,7 @@ use x11_dl::xlib::{AnyPropertyType, Atom, CurrentTime, Display, SelectionNotify,
 
 use super::{
     CLIPBOARD_SELECTION, FORMAT_BITS_U8, GET_TIMEOUT, POLL_INTERVAL, PROP_MAX_UNITS, PROPERTY_ATOM,
-    UTF8_STRING_ATOM, X_FALSE, X_TRUE, intern,
+    UTF8_STRING_ATOM, X_TRUE, intern,
 };
 
 /// 读取当前 CLIPBOARD 选区里的纯文本。

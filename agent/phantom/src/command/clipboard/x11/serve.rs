@@ -113,13 +113,15 @@ fn serve_selection(text: &str, ready: &Sender<ClipboardResponse>) {
             while (xlib.XPending)(display) > 0 {
                 let mut event: XEvent = std::mem::zeroed();
                 (xlib.XNextEvent)(display, &mut event);
-                match event.get_type() {
+                // 用相等比较而不是 match 模式：x11-dl 的这两个常量名是驼峰，
+                // 放进模式位会触发 non_upper_case_globals 告警。
+                let event_type = event.get_type();
+                if event_type == SelectionClear {
                     // 别的程序拿走了选区：立即退出，不再占着连接。
-                    SelectionClear => break 'serve,
-                    SelectionRequest => {
-                        answer_request(&xlib, display, &event, utf8, targets, text.as_bytes())
-                    }
-                    _ => {}
+                    break 'serve;
+                }
+                if event_type == SelectionRequest {
+                    answer_request(&xlib, display, &event, utf8, targets, text.as_bytes());
                 }
             }
             std::thread::sleep(POLL_INTERVAL);
@@ -186,20 +188,18 @@ unsafe fn answer_request(
 
     // SAFETY: XEvent 联合体全零合法，随后只写 selection 成员。
     let mut notify: XEvent = unsafe { std::mem::zeroed() };
-    // SAFETY: 写 union 成员需要 unsafe；结构体各字段来自原事件。
-    unsafe {
-        notify.selection = XSelectionEvent {
-            type_: SelectionNotify,
-            serial: 0,
-            send_event: X_TRUE,
-            display,
-            requestor: request.requestor,
-            selection: request.selection,
-            target: request.target,
-            property: if handled { property } else { 0 },
-            time: request.time,
-        };
-    }
+    // 写 union 成员本身是安全操作（读才需要 unsafe）；结构体各字段来自原事件。
+    notify.selection = XSelectionEvent {
+        type_: SelectionNotify,
+        serial: 0,
+        send_event: X_TRUE,
+        display,
+        requestor: request.requestor,
+        selection: request.selection,
+        target: request.target,
+        property: if handled { property } else { 0 },
+        time: request.time,
+    };
     // SAFETY: notify 是本栈帧上的有效事件对象。
     unsafe {
         (xlib.XSendEvent)(display, request.requestor, X_FALSE, 0, &mut notify);

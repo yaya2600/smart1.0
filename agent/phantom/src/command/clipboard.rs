@@ -26,7 +26,6 @@ use red_cell_common::demon::DemonCommand;
 use crate::error::PhantomError;
 
 use super::PhantomState;
-use super::encode::*;
 use super::types::PendingCallback;
 
 mod x11;
@@ -195,5 +194,31 @@ mod tests {
         assert_eq!(*request_id, 12);
         let response = decode_response(payload).expect("解码响应");
         assert_eq!(response.status, ClipboardStatus::UnsupportedPlatform);
+    }
+
+    /// 真实 X11 往返：`Set` 写入后立刻 `Get`，应读回同一段文本。
+    ///
+    /// 只有在设置了 `DISPLAY` 且能连上 X 服务器时才真正执行；无桌面会话的
+    /// 机器（例如纯 CI 容器）会直接跳过并打印一行说明，不把环境缺失算成失败。
+    /// 触发方式：`Xvfb :99 & DISPLAY=:99 cargo test -p phantom --lib -- --test-threads=1`。
+    #[tokio::test]
+    async fn set_then_get_round_trip_on_x11() {
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("跳过 X11 剪切板往返测试：未设置 DISPLAY");
+            return;
+        }
+
+        // 与「无 DISPLAY」用例互斥：同一进程里不能一边删 DISPLAY 一边读写。
+        let _lock = crate::command::tests::DISPLAY_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let text = "smartlink 剪切板往返 <>&\"' 换行\n第二行";
+        let set = super::x11::apply(&ClipboardRequest::set(text.to_owned()));
+        assert_eq!(set.status, ClipboardStatus::Ok, "Set 失败: {:?}", set.text);
+
+        let got = super::x11::apply(&ClipboardRequest::get());
+        assert_eq!(got.status, ClipboardStatus::Ok, "Get 失败: {:?}", got.text);
+        assert_eq!(got.text, text);
     }
 }
