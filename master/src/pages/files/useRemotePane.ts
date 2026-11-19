@@ -12,6 +12,9 @@ import { useClientPager } from "../../lib/useClientPager.ts";
 import { awaitFileListWith, buildFileListTask } from "./remoteListing.ts";
 import { agentEventSource, extractTaskId } from "./transferTransport.ts";
 import type { RemoteEntry, RemoteListing } from "./types.ts";
+
+/** 空目录常量：列表尚未读取成功时复用同一引用（原因见 useLocalPane 同名常量）。 */
+const EMPTY_REMOTE_ENTRIES: RemoteEntry[] = [];
 import type { RowClickModifiers } from "./useLocalPane.ts";
 
 /** 目录命令在 Rust 侧的等待上限（秒）；与事件等待的 2 分钟保持同量级。 */
@@ -149,10 +152,12 @@ export function useRemotePane({ agentId, remoteOs }: RemotePaneOptions): RemoteP
     };
   }, [agentId, requestedPath, sequence]);
 
-  const entries = listing?.entries ?? [];
+  // 同 useLocalPane：未加载完成时复用同一个空数组，避免 `slice` 引用漂移
+  // 把依赖它的 effect 变成每次渲染都执行（PLAN §11.27）。
+  const entries = listing?.entries ?? EMPTY_REMOTE_ENTRIES;
   const pager = useClientPager(entries);
   const pageEntries = pager.slice;
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [anchorKey, setAnchorKey] = useState<string | null>(null);
 
   // 切换目录后回到第一页，避免停留在旧目录第 N 页看到空表。

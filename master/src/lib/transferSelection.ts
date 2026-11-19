@@ -111,9 +111,26 @@ export function toggleSelectAll(
   return { selected: new Set(visibleKeys), anchorKey: visibleKeys[0] ?? null };
 }
 
-/** 从选区中剔除已不可见的行（目录刷新后调用），避免选中幽灵项。 */
-export function pruneSelection(selected: ReadonlySet<string>, visibleKeys: readonly string[]): Set<string> {
+/**
+ * 从选区中剔除已不可见的行（目录刷新后调用），避免选中幽灵项。
+ *
+ * 一条硬规则：**没有剔除任何行时必须返回原来的集合引用**。
+ * 调用方普遍把返回值直接写回 React state；若每次都新建 Set，即使内容完全
+ * 相同也会触发一次重渲染，再叠加「渲染 → effect 回写 state → 再渲染」就会
+ * 形成自激循环。文件页曾因此在没有在线会话时把 React 调度器整个占死：
+ * 地址栏能变、页面一个节点都不更新（详见 docs/refactor/PLAN-V2-COMPLETE.md §11.27）。
+ */
+export function pruneSelection(
+  selected: ReadonlySet<string>,
+  visibleKeys: readonly string[],
+): ReadonlySet<string> {
   const visible = new Set(visibleKeys);
+  // 第一遍只数「不可见项」；全可见就直接复用原集合，连一次分配都省掉。
+  let stale = 0;
+  for (const key of selected) {
+    if (!visible.has(key)) stale += 1;
+  }
+  if (stale === 0) return selected;
   const next = new Set<string>();
   for (const key of selected) {
     if (visible.has(key)) {

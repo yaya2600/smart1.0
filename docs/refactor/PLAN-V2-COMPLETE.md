@@ -995,3 +995,22 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **保留项**：`.operator-text` / `.operator-name` / `.operator-meta` 由 `components/Sidebar.tsx:174-176` 使用，未删；`is-*` 系列全部由动态前缀拼接，未删。
 - **验证**：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test "src/lib/*.test.ts"` **329 passed / 0 failed**；`pnpm exec vite build` 通过（CSS 产物 114.93 kB，仅既有 chunk >500 kB 提示）；`cargo fmt --all -- --check` 通过；裸 `cargo check` 通过。大括号配平 1156/1156。
 - **未动**：`docs/test-plan.md` 8.6–8.13 仍是 ⬜，全部需要真机靶场与人工点界面，本机无法替代。
+
+### 11.27 第四十一轮 · 修文件页自激渲染冻结全站（2026-11-19）
+
+- **现象**：进过「文件传输」页再点侧栏「屏幕监控」，地址栏已经变成 `#/screen`，正文却一直停在文件传输的界面上；点其它导航同样不动，刷新后才恢复。冷启动直接开 `/screen` 不复现——必须先挂载过文件页。
+- **根因（已定位到行）**：渲染自激循环，三步扣死。
+  1. `master/src/lib/transferSelection.ts::pruneSelection` 无条件 `new Set(selected)`，哪怕一行都没被剔除也返回新引用。
+  2. `master/src/pages/files/useLocalPane.ts` / `useRemotePane.ts` 里 `const entries = listing?.entries ?? []`：列表还没加载时，每次渲染都新造一个空数组。
+  3. 空数组进 `useClientPager` 的 `slice` 后仍每次是新引用 → 依赖 `pageEntries` 的 `useEffect` 每次渲染都执行 → `setSelected(新 Set)` → 再渲染。形成闭环。
+  后果不是普通的「多渲染几次」，而是调度器被持续喂满：实测骨架屏态下 `pendingLanes=768 / expiredLanes=768`，回调节点一直非空却排不上执行，主线程忙到路由切换不生效。
+- **修法（4 个源文件 + 1 个测试文件）**：
+  - `transferSelection.ts`：`pruneSelection` 先数将被剔除的条数，为 0 时**原样返回入参**（同引用）；返回类型收窄为 `ReadonlySet<string>`，并在函数顶部用中文注释写明「为什么必须保持引用稳定」。
+  - `useBatchSelection.ts`：`useState<Set<string>>` → `useState<ReadonlySet<string>>`，跟随新返回类型。
+  - `useLocalPane.ts` / `useRemotePane.ts`：各加一个模块级常量 `EMPTY_LOCAL_ENTRIES` / `EMPTY_REMOTE_ENTRIES`（空数组只造一次），`?? []` 改成 `?? 常量`；`selected` 状态类型改 `ReadonlySet`。
+  - `transferSelection.test.ts`：新增 2 例——「无需剔除时返回原引用（`===`）」「需要剔除时返回新集合且不修改入参」。
+- **冒烟脚本去假通过**：`automatic-test/runs/ui-smoke/ui-smoke-cdp.mjs` 原来只判 `bodyChars > 100` 就算页面正常，正被「文件传输」的残留内容骗过。现在改成两层：
+  1. 文件 / 屏幕页必须各自命中 `.files-panel` / `.screen-panel`，且 `hash` 对得上、无 vite 错误浮层。
+  2. 新增 4 条路由回归：文件页停 2.5 s → 屏幕 → 监听 → 文件 → 再回屏幕；每一步都挂 `MutationObserver`，要求 2 s 内目标面板真的出现（`hit=true`），否则计 FAIL。
+- **验证（本轮实跑）**：`node --experimental-strip-types --test src/lib/transferSelection.test.ts` **17 passed / 0 failed**；`pnpm exec tsc --noEmit` 退出 0；`pnpm exec vite build` 成功（`dist/assets/index-DhA1V1oD.js`）；`cargo build -p master --features custom-protocol` 成功；`automatic-test/runs/ui-smoke/ui-smoke-cdp.mjs` **pass=20 fail=0 consoleIssues=0 退出码 0**，四条路由回归全部 `panel=true 命中=true`。重建前必须先杀掉占用 `SmartLink.exe` 的旧进程，否则 cargo 报 os error 5（文件被锁）。
+- **未动**：`docs/test-plan.md` 8.6–8.13 仍是 8 条 ⬜，需要真 Windows / Linux 靶机 + 人工点界面，本机无法替代。

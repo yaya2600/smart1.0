@@ -28,7 +28,7 @@ export interface BatchSelection {
  * @param visibleKeys 当前表格可见行的 id 顺序；Shift 区间选依赖它
  */
 export function useBatchSelection(visibleKeys: readonly string[]): BatchSelection {
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   // 锚点放在 ref：点击事件里同步读取，不需要为了它额外触发一次渲染。
   const anchorRef = useRef<string | null>(null);
 

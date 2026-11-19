@@ -11,6 +11,13 @@ import { useClientPager } from "../../lib/useClientPager.ts";
 import { describeLocalError } from "./format.ts";
 import type { LocalEntry, LocalListing } from "./types.ts";
 
+/**
+ * 空目录常量：列表尚未读取成功时复用同一引用。
+ * 每次渲染新建 `[]` 会让下游 `useClientPager` 的切片失去记忆，
+ * 依赖切片的 effect 随之每次渲染都执行（PLAN §11.27）。
+ */
+const EMPTY_LOCAL_ENTRIES: LocalEntry[] = [];
+
 /** 行点击需要的最小按键上下文；React 事件对象可直接传入。 */
 export interface RowClickModifiers {
   /** 是否按住 Ctrl（Windows / Linux 多选）。 */
@@ -95,10 +102,13 @@ export function useLocalPane(): LocalPaneState {
     };
   }, [requestedPath, sequence]);
 
-  const entries = listing?.entries ?? [];
+  // 未加载完成时必须复用同一个空数组：若每次渲染都新建 `[]`，分页 hook 的
+  // `slice` 每次都换引用，下面依赖 `pageEntries` 的 effect 就会每次渲染都跑，
+  // 再配合 state 回写形成无限重渲染（PLAN §11.27）。
+  const entries = listing?.entries ?? EMPTY_LOCAL_ENTRIES;
   const pager = useClientPager(entries);
   const pageEntries = pager.slice;
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [anchorKey, setAnchorKey] = useState<string | null>(null);
 
   // 切换目录后回到第一页，避免停留在旧目录的第 N 页看到空表。

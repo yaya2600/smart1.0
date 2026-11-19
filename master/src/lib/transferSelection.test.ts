@@ -207,6 +207,22 @@ test("目录刷新后 pruneSelection 剔除不可见行", () => {
   assert.deepEqual([...pruned], ["a"]);
 });
 
+test("pruneSelection 在无需剔除时返回原集合引用（防自激重渲染）", () => {
+  const selected = new Set(["a", "b"]);
+  const pruned = pruneSelection(selected, KEYS);
+  // 引用必须相同：调用方把它写回 React state，新建对象会触发无意义重渲染，
+  // 文件页曾因此陷入 effect 自激循环（PLAN §11.27）。
+  assert.equal(pruned, selected);
+});
+
+test("pruneSelection 剔除后返回新集合，不影响入参", () => {
+  const selected = new Set(["a", "gone"]);
+  const pruned = pruneSelection(selected, KEYS);
+  assert.notEqual(pruned, selected);
+  // 入参保持原样，纯函数不改调用方的旧状态。
+  assert.deepEqual([...selected], ["a", "gone"]);
+});
+
 test("selectableKeys 把目录排到文件之后，目录不参与实际传输", () => {
   const entries = [
     { key: "dir1", isDir: true },
