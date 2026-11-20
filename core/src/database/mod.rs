@@ -110,7 +110,12 @@ impl Database {
         let options =
             SqliteConnectOptions::new().filename(path).create_if_missing(true).foreign_keys(true);
         // 产物目录取数据库父目录：profiles/havoc.sqlite -> profiles/loot/。
-        let data_dir = path.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+        // 必须转成绝对路径：命令行传进来的 profile 路径通常是相对的（profiles/xxx.yaotl），
+        // 若原样落进 ts_loot.storage_path，换个工作目录启动就找不到文件了。
+        let data_dir = path
+            .parent()
+            .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+            .unwrap_or_else(std::env::temp_dir);
         Self::connect_with_options_and_key_in(options, master_key, data_dir).await
     }
 

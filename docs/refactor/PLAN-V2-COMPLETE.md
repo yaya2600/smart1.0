@@ -1354,3 +1354,25 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **回归红线**：`autotest.sqlite` 里 55 条会话一条不删；抽屉 `rows=20` 不变。
 - **质量门**：`cargo fmt` 无 diff；`cargo check`（裸）通过；`cargo clippy -p smartlink-core -p smartlink-app --all-targets` 对改动文件零告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2111 passed / 0 failed**（55.75 s）；`cargo test -p smartlink-app --lib -- --test-threads=1` **101 passed / 0 failed**。
 - **下一步（需用户操作，不在本轮自动执行）**：先关掉 `SmartLink.exe`，再跑 `python scripts/db_slim.py` 看统计，确认后 `python scripts/db_slim.py --apply`（脚本会先在 `profiles/` 留一份 `VACUUM INTO` 备份）。新采集从下一次运行起就全部落盘，不需要再跑脚本。
+### 11.46 第六十轮 · 旧库全量瘦身执行与验证（2026-11-20）
+
+- **工单（用户原话）**：「旧库清理，没有生产数据」——授权直接清理历史 profile 库，按测试数据处置，不再保守留库。
+- **执行**：停掉 `SmartLink.exe`，运行 `python scripts/db_slim.py --apply`；每库先 `VACUUM INTO` 备份，再把 `ts_loot.data` / `ts_payload_builds.artifact` 搬到 `profiles/loot/`、`profiles/artifacts/`，最后 `VACUUM`。
+
+| 库 | 前 | 后 | 出库（载荷 / 采集） |
+| --- | --- | --- | --- |
+| autotest.sqlite | 107.5 MB | 1.5 MB | 39 / 8 |
+| havoc.sqlite | 24.2 MB | 288 KB | 1 / 0 |
+| phantom-test.sqlite | 4.7 MB | 560 KB | 1 / 1 |
+| test.sqlite | 104.6 MB | 4.7 MB | 15 / 0 |
+| 合计 | 241.0 MB | 约 7.0 MB | 56 / 9 |
+
+- **会话红线**：`ts_agents` 复核 autotest 55 / test 52 / phantom-test 2 / havoc 0，一条未删。4 库 `PRAGMA integrity_check` 全部 `ok`，`ts_loot.data` 与 `ts_payload_builds.artifact` 全为 NULL。
+- **孤儿行**：autotest `ts_loot` id=26（`m1-upload-remote.txt`）的 `storage_path` 指向已不存在的相对路径，文件无法找回，整行删除；另 5 条相对路径（id 29/30/35）改写为绝对路径。复核 13 条采集路径全部存在。
+- **代码修复**：`core/src/database/mod.rs` 的 `connect_with_master_key` 对 `data_dir` 做 `canonicalize`（失败回退原路径），避免用相对 profile 路径启动时把相对路径写进 `storage_path`，换工作目录后找不到文件。
+- **备份**：4 个 `.bak-*`（合计 230.1 MiB）在复核全绿后删除；用户已明确无生产数据，保留备份只会继续占盘。`git ls-files profiles` 只有 5 个 `.yaotl`，库、密钥、备份都不在索引内。
+- **.gitignore**：补 `profiles/artifacts/`（构建产物，本轮 37 文件 146.3 MB）与 `profiles/*.sqlite.bak*`（旧库备份），防止下一次 `git add -A` 把大文件带进仓库。
+- **质量门**：`cargo fmt --all -- --check` 无 diff；`cargo check -p smartlink-core` 通过；`cargo clippy -p smartlink-core --lib` 零告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2111 passed / 0 failed**（55.31 s）。
+- **启动验证**：清掉外部继承的 `RUST_LOG=warn` 后重启，日志完整出现「数据库主密钥来自 ts_settings.db.master_key」「主密钥加解密往返校验通过」「listener 配置校验通过」「SmartLink 启动（单机单用户模式）」「screen udp server listening」「知识库已打开」。第一次重启只有 WARN 行是环境变量压低了日志级别，不是启动失败。
+- **下一步**：无。后续采集默认全量落盘，库保持在个位数 MB。
+

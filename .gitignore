@@ -105,6 +105,11 @@ automatic-test/ai/knowledge/reports/*.json
 profiles/loot/
 profiles/_bak/
 
+# 载荷构建产物（构建机生成，单文件可达数十 MB，不入库）
+profiles/artifacts/
+# 旧库瘦身备份（VACUUM INTO 生成，含历史会话与密钥材料，不入库）
+profiles/*.sqlite.bak*
+
 # 本机交叉编译缓存（swagger-ui 压缩包 / 目标机 libpython），不入库
 .cache/
 
