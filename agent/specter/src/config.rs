@@ -165,7 +165,7 @@ impl SpecterConfig {
             "  --working-hours MASK     Working-hours bitmask advertised in init\n",
             "  --doh-domain DOMAIN      C2 authoritative domain for DoH fallback\n",
             "  --doh-provider NAME      DoH resolver: cloudflare (default) or google\n",
-            "  --amsi-etw MODE          AMSI/ETW bypass: patch or none (default none)\n",
+            "  --amsi-etw MODE          AMSI/ETW bypass: patch, hwbp or none (default none)\n",
             "  --screen-udp-host HOST   Screen UDP relay host (default: callback host)\n",
             "  --screen-udp-port N      Screen UDP relay port (0 = unset, default 2601)\n",
             "  -h, --help               Show this help text\n\n",
@@ -633,6 +633,8 @@ mod tests {
         assert!(usage.contains("--callback-url"));
         assert!(usage.contains("SPECTER_CALLBACK_URL"));
         assert!(usage.contains("--doh-domain"));
+        // hwbp 是 Specter 专有模式，帮助文本必须列出来，否则用户以为只能 patch/none。
+        assert!(usage.contains("hwbp"));
         assert!(usage.contains("SPECTER_DOH_DOMAIN"));
     }
 
