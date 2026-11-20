@@ -112,13 +112,31 @@ target/x86_64-unknown-linux-gnu/release/phantom
 
 ### 截图、屏幕控制与剪切板的运行前提
 
-截图依赖 X11（`libX11.so.6`，运行期 `dlopen`），作用在 `DISPLAY` 指向的会话上；
-屏幕控制（`command 2600`）与剪切板（`command 2610`）同样优先走 X11 / XWayland。
-纯 Wayland 原生会话没有 X 服务器，因此按下述规则处理：
+**截图（`command 2510`）先 Wayland、后 X11。** 纯 Wayland 原生会话优先走 GNOME Shell
+直连；这条链路失败才回落 X11 与系统截图工具。完整顺序是
+Wayland → 原生 X11 → `scrot` → `import` → `grim` → `gnome-screenshot`。
 
-- **截图**：仍然需要 X 服务器（真实桌面、Xvfb，或 XWayland 里有 X 客户端）。
-  纯 Wayland 原生会话下没有 X11 截图后端，只能靠系统截图工具兜底
-  （`scrot` / `import` / `grim` / `gnome-screenshot`）。
+- **Wayland 原生（GNOME Shell）**：只对 GNOME 桌面成立，链路是
+  1. 扫 `/run/user/<uid>/`，要求同时存在 `wayland-0` 与 `bus`；`loginctl` 可用时
+     再要求 `Type=wayland` + `Active=yes`，精简容器里退化为「socket 存在即活跃」；
+  2. root 进程以会话 uid 重新执行自身（`/proc/self/exe --phantom-wayland-screenshot
+     <uid> <bus> <out>`），在子进程内部 `setgroups/setgid/setuid` 降权——dbus-daemon /
+     dbus-broker 只接受总线属主 uid 的 EXTERNAL 认证；
+  3. 会话内 `RequestName("org.gnome.Screenshot")` 抢注该总线名。GNOME Shell 的
+     `DBusSenderChecker` 白名单里就有这个名字，校验方式是「调用者 unique name ==
+     白名单名字的当前 owner」；
+  4. 调 `org.gnome.Shell.Screenshot.Screenshot(true, false, "/tmp/xxx.png")`，
+     由合成器直接写出真实桌面 PNG，agent 读回字节。
+  这条路不经过 `xdg-desktop-portal`，不会弹授权框；会话里已经存在的 portal 弹窗
+  会被一并截进画面。KDE / Sway 等合成器没有 `org.gnome.Shell.Screenshot`，会失败后
+  回落 X11 / `grim` / `gnome-screenshot`。
+- **X11**：`libX11.so.6` 运行期 `dlopen`，作用在 `DISPLAY` 指向的会话；
+  `scrot` / ImageMagick `import` 作为子进程兜底。
+- **Xvfb 陷阱**：纯 Wayland 桌面上如果常驻 Xvfb `:99`，X11 链路会「成功」返回一张
+  **全黑图**（Xvfb 根窗口本来就是黑的）。Wayland 优先就是为了避开这种假成功。
+  确定不用 X11 时，部署阶段不要起 Xvfb，或者把 `DISPLAY` 清空；Wayland 链路失败后
+  仍会回落 X11，残留 Xvfb 时表现是黑图而不是明确报错——排查时先看日志里有没有
+  `screenshot captured via GNOME Shell Wayland`。
 - **屏幕控制（2600）**：先走 XTest；失败后自动回落到 `/dev/uinput` 虚拟键盘 + 鼠标。
   回落由内核 libinput 投递，不依赖图形协议，所以纯 Wayland 原生会话也能注入。
   后端选择只看「这一批 XTest 有没有成功」，**不看** `XDG_SESSION_TYPE` / `DISPLAY`：
@@ -136,10 +154,22 @@ target/x86_64-unknown-linux-gnu/release/phantom
   靶场可给 Xvfb 加 `-noreset` 或保留一个建过窗口的客户端。
 - 归一化坐标按满量程映射到 `宽-1` / `高-1`，反算回像素会差 ±1 px，属设计内。
 
-实测（2026-11-20，10.10.10.61 / Debian 13 / Xvfb `:99` 1024x768）：截图返回合法 PNG
-（3919 B，loot `kind=screenshot`）；`command 2600` 的 `move_abs`、鼠标按下抬起、键盘、
-文本、滚轮全部被靶机侧窗口收到。uinput 回落路径的实测记录见
-`docs/refactor/PLAN-V2-COMPLETE.md` §11.38。
+实测（2026-11-20，10.10.10.61 / Debian 13 / GNOME 48 / 纯 Wayland 原生会话，
+session 1124 / uid 1000 / 用户 `yy`）：以 root 直接调用 helper
+
+```bash
+/tmp/phantom-wl-test --phantom-wayland-screenshot 1000 /run/user/1000/bus /tmp/wl_out.png
+# exit_code = 0
+# -rw-rw-r-- 1 yy yy 506688 11月20日 14:52 /tmp/wl_out.png
+```
+
+PNG 为 1280×800、8 bit、RGBA（colortype=6），平均亮度 16.4、标准差 21.0、
+4 bit 量化后 68 种颜色；肉眼可见顶栏时间「11月20日 14:52」、搜索框、
+底部 dock（Firefox / 文件 / 终端 / 设置等）与鼠标指针，确认是真实桌面而非黑屏。
+X11 基线（Xvfb `:99` 1024x768）同时复测：截图返回合法 PNG（3919 B，loot
+`kind=screenshot`）；`command 2600` 的 `move_abs`、鼠标按下抬起、键盘、文本、滚轮
+全部被靶机侧窗口收到。uinput 回落路径与 Wayland 截图细节见
+`docs/refactor/PLAN-V2-COMPLETE.md` §11.38 / §11.39。
 
 ## Usage
 

@@ -1,6 +1,7 @@
 //! Linux task execution for the Phantom agent.
 
 mod clipboard;
+mod dbus_session;
 mod encode;
 mod filesystem;
 mod harvest;
@@ -17,9 +18,18 @@ mod state;
 mod sysinfo;
 mod types;
 mod uninstall;
+mod wayland_screenshot;
 
 // Public API: items used by `agent.rs` and other crate modules.
 pub(crate) use types::{DownloadTransferState, PendingCallback, PhantomState};
+
+/// 隐藏子命令入口：把 `--phantom-wayland-screenshot` 交给 Wayland 截图模块。
+///
+/// 返回 `None` 表示不是本次调用，主程序继续按 agent 启动；
+/// 返回 `Some(退出码)` 表示截图任务已结束，主程序应立即退出。
+pub(crate) fn run_wayland_screenshot_helper() -> Option<i32> {
+    wayland_screenshot::run_helper_from_args()
+}
 
 // Items brought into scope for the inline `#[cfg(test)] mod tests`, which
 // accesses them via `super::`.  Scoped to test builds so the bindings do not

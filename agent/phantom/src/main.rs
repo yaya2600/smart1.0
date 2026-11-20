@@ -11,6 +11,12 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Wayland 截图子进程：在初始化日志、解析配置之前就地完成并退出。
+    // 这里必须早于 `PhantomConfig::from_sources`，因为子进程只带四个位置参数。
+    if let Some(code) = phantom::run_wayland_screenshot_helper() {
+        std::process::exit(code);
+    }
+
     tracing_subscriber::fmt().with_max_level(log_level_from_env()).init();
 
     let config = PhantomConfig::from_sources(std::env::args_os(), std::env::vars_os())?;

@@ -1227,4 +1227,42 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - `/dev/uinput` 需要 root 或 `input` 组可写；普通用户会话要装 udev 规则或加组。
   - 键盘按物理 QWERTY 键位映射，**非 ASCII 文本无法注入**（XTest 路径可以走 keysym，uinput 路径只能打 ASCII）。
   - 非 Linux 主机交叉编译 Phantom 时目标写 `x86_64-unknown-linux-gnu.2.17`（§11.37 的 glibc 下限约定），uinput 代码本身只依赖 `libc` 的 ioctl，不引入新的动态库依赖。
-  - Wayland 原生会话的**截图**仍不支持（本轮只做输入注入），截图仍走 X11 / Xvfb / grim 之外的现有链路。
+  - Wayland 原生会话的**截图**已在第五十三轮补齐（见 §11.39）；输入注入与截图两条链路互不依赖。
+
+### 11.39 第五十三轮 · Phantom 2510 Wayland 原生截图兜底（2026-11-20）
+
+- **起因**：§11.37 把 Phantom 从 musl 静态改成 glibc 动态后，2510 在 X11 / Xvfb 上恢复，但纯 Wayland 原生会话（Debian 13 / GNOME 48，靶机 `10.10.10.61`，session 1124 / uid 1000 / 用户 `yy`）仍然只能命中常驻 Xvfb `:99`，拿回一张 1024×768 全黑图。用户要求「做 Wayland 截图兜底」。
+- **方案（Method 0，先于 X11）**：`capture_screenshot()` 的链路改为 Wayland 原生 → 原生 X11 → `scrot` → `import` → `grim` → `gnome-screenshot`。Wayland 这一步走 GNOME Shell 的 D-Bus 截屏接口，四步：
+  1. 扫 `/run/user/<uid>/`，要求 `wayland-0` 与 `bus` 同时存在；`loginctl` 可用时再要求 `Type=wayland` + `Active=yes`，精简容器里退化为 socket 存在即活跃；
+  2. root 进程以会话 uid 重新执行自身：`/proc/self/exe --phantom-wayland-screenshot <uid> <bus> <out>`；
+  3. 子进程内抢注总线名 `org.gnome.Screenshot`。GNOME Shell 的 `DBusSenderChecker` 白名单包含该名字，校验规则是「调用者 unique name == 白名单名字的当前 owner」，因此先 `RequestName(..., 0)` 成为 owner 即可通过；
+  4. 调 `org.gnome.Shell.Screenshot.Screenshot(true, false, "/tmp/xxx.png")`，由合成器直接写出真实桌面 PNG，父进程读回字节做 PNG 魔数校验。
+  这条路不经过 `xdg-desktop-portal`，不触发授权框，也不依赖 `grim` / `gnome-screenshot` 是否安装。
+- **代码改动**：
+  - **新增** `agent/phantom/src/command/wayland_screenshot.rs`（445 非空行，4 个单测）：`detect_session()`、`capture()`、`run_helper_from_args()`、`capture_in_session()`、`drop_privileges_to()`、`runtime_candidates()`、`loginctl_wayland_uids()`、`session_is_active_wayland()`、`resolve_gid()`、`temp_output_path()`；helper 参数固定为 `--phantom-wayland-screenshot <uid> <bus> <out>`，超时 15 s、50 ms 轮询，输出落 `/tmp`（root 父进程与会话用户都可写）并用唯一文件名，失败路径清理临时文件。
+  - **新增** `agent/phantom/src/command/dbus_session.rs`（605 非空行，9 个单测）：纯 `std::os::unix::net::UnixStream` 实现的最小 D-Bus 客户端，不引入新依赖。负责 `Hello` 握手、`RequestName`、`Screenshot` 方法调用、读取并解析 `METHOD_RETURN` / `ERROR`。固定头 16 字节、字段数组 `a(yv)` 8 字节对齐、字符串 `u32 len + bytes + NUL`、body 对齐都在模块头写清。
+  - **修改** `agent/phantom/src/command/screenshot.rs`：`capture_screenshot()` 最前面加 Method 0，`spawn_blocking(detect_session)` + `spawn_blocking(capture)`，失败只 `debug!` 后回落，不影响原有 X11 基线；末尾错误文案补 `gnome-shell Wayland`。
+  - **修改** `agent/phantom/src/command/mod.rs` / `lib.rs` / `main.rs`：挂载两个新模块并导出 `run_wayland_screenshot_helper()`；`main.rs` 在 `-h/--help` 判断之后、`tracing_subscriber` 初始化之前处理 helper 参数并 `std::process::exit(code)`，避免 helper 模式被日志初始化或参数校验干扰。
+  - **文档**：`agent/phantom/README.md`「截图、屏幕控制与剪切板的运行前提」重写，写清 Wayland 四步、只对 GNOME 成立、Xvfb 黑图陷阱、2600 与 2610 的现有前提，并贴本轮实测数据。
+- **有意的行数例外**：`dbus_session.rs` 605 非空行、`wayland_screenshot.rs` 445 非空行，超出「单会话 ≤300 行」的 guidance。理由是两者各自是单一职责：前者只做 D-Bus 线格式与连接（拆开会让固定头、字段对齐、字符串编码常量散落），后者只做「发现会话 → 降权 → 抓图 → 读回」（拆开会让 uid / 总线 / 临时文件生命周期断开）；两个文件都有模块头说明与单测覆盖，已在提交信息注明。
+- **两个 bug 的根因（本轮实测发现并修掉）**：
+  1. **降权时机错了**：最初在 `Command::pre_exec` 里 `setgroups/setgid/setuid`，再 exec 自身。二进制一旦放在 root-only 目录（如 `/root/`），降权后 exec 直接失败——「能不能读二进制」和「能不能用会话总线」是两件事。改为父进程以原身份 exec，子进程进入 `capture_in_session()` 后、连总线之前调 `drop_privileges_to(uid)`：`geteuid()==0 && uid!=0` 时依次 `setgroups(0,null) → setgid → setuid`，带 `SAFETY:` 注释；非 root 且 uid 与会话不符时直接报错，不冒用别人的总线身份。
+  2. **D-Bus 头字段 PATH 签名写成 `s`**：dbus-broker 会校验变体签名，`PATH` 必须是 OBJECT_PATH（`o`）。写成 `s` 时 broker 直接断开连接，表现为 `读总线消息头失败: failed to fill whole buffer`，很容易误判成帧解析 bug。新增 `push_object_path_field()` 写 `[code, 1, b'o', 0]`，`build_method_call()` 改用它；单测改为按字段数组对齐计算 padding，断言 `message.len() % 8 == 0` 且首字段是 `[FIELD_PATH, 1, b'o', 0]`。
+- **靶机实测（2026-11-20，10.10.10.61 / Debian 13 / GNOME 48 / 纯 Wayland）**：
+  1. **root 直接连会话总线被拒**：`/run/user/1000/bus` 对 root 返回 `The connection is closed (18)`，证实「必须降权到会话 uid」不是可选项。
+  2. **helper 直调出图**（root 执行，触发子进程内部降权）：
+     ```bash
+     /tmp/phantom-wl-test --phantom-wayland-screenshot 1000 /run/user/1000/bus /tmp/wl_out.png
+     # exit_code = 0
+     # -rw-rw-r-- 1 yy yy 506688 11月20日 14:52 /tmp/wl_out.png
+     ```
+  3. **PNG 统计**（纯 stdlib 解码）：`1280x800`、bitdepth 8、colortype 6、`mean_lum=16.4`、`stddev=21.0`、`min=0`、`max=253`、4 bit 量化 68 色、采样 20079 像素；肉眼确认顶栏时间「11月20日 14:52」、搜索框、底部 dock 与鼠标指针，是真实桌面而非黑屏。
+  4. **画面里的 portal 弹窗**：截图正中有一个已存在的「允许应用程序获取截屏吗？」对话框，是此前 portal / grim 尝试留下的桌面状态；本链路不经过 portal，不要把它算成本链路的必然行为。
+  5. **Xvfb 共存事实**：靶机仍常驻 Xvfb `:99`。Wayland 优先保证了不落到黑图；若 Wayland 失败，回落 X11 会拿到黑图而不是报错，排查时先看日志有没有 `screenshot captured via GNOME Shell Wayland`。
+- **质量门**：`cargo fmt --all -- --check` 通过；`cargo zigbuild -p phantom --target x86_64-unknown-linux-gnu --tests` 0 warning 0 error。clippy 仍不可用（本机无 `x86_64-linux-gnu-gcc/ar`，`aws-lc-sys` 的 `.S` 汇编在 zig 0.17.1 下失败），质量门以 fmt + zigbuild + 靶机实测为准。
+- **已知边界**：
+  - 只支持 GNOME Shell；KDE / Sway / Hyprland 没有 `org.gnome.Shell.Screenshot`，会失败后回落 X11 / `grim` / `gnome-screenshot`。
+  - 需要 `/run/user/<uid>/` 下同时有 `wayland-0` 与 `bus`；无 systemd-logind 的精简环境依赖 socket 存在判定。
+  - 只走 D-Bus unix socket（`unix:path=`），不支持 TCP 总线或自定义地址。
+  - helper 以会话 uid 运行，产物属主是该用户；临时文件落 `/tmp`，用完即删。
+  - 本轮验证到 helper 直调出图；2510 从会话下发 → loot 入库 → 界面预览的整链未重跑，作为下一步回归项。

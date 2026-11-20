@@ -14,6 +14,8 @@ use super::types::PendingCallback;
 /// Handle `CommandScreenshot` (ID 2510): capture the Linux desktop.
 ///
 /// Tries several capture methods in order of preference:
+/// 0. GNOME Shell Wayland 原生直连（`org.gnome.Screenshot` 名字代理，见
+///    [`super::wayland_screenshot`]）——纯 Wayland 会话下唯一能拿到真实桌面的链路
 /// 1. Native X11 via `XOpenDisplay` + `XGetImage` (no subprocess, fastest)
 /// 2. `scrot -o -` (X11 subprocess)
 /// 3. `import -window root png:-` (ImageMagick, X11 subprocess)
@@ -72,6 +74,7 @@ pub(super) fn display_candidates() -> Vec<String> {
 /// Attempt to capture a screenshot using available Linux tools.
 ///
 /// Tries methods in priority order:
+/// 0. GNOME Shell Wayland 原生直连（会话里有 `wayland-0` 时优先）
 /// 1. Native X11 via `XOpenDisplay` + `XGetImage` (no subprocess, fastest)
 /// 2. `scrot -o -` (X11 subprocess)
 /// 3. `import -window root png:-` (ImageMagick, X11 subprocess)
@@ -86,6 +89,26 @@ pub(super) fn display_candidates() -> Vec<String> {
 /// Returns the raw PNG image bytes on success.
 async fn capture_screenshot() -> Result<Vec<u8>, PhantomError> {
     let displays = display_candidates();
+
+    // Method 0: Wayland 原生会话。必须先于 X11：纯 Wayland 桌面上常驻的
+    // Xvfb（`:99` 之类）会让 X11 链路「成功」返回一张全黑图，只有合成器
+    // 自己画出来的才是真实桌面。检测/截图都是阻塞调用，放阻塞线程里跑。
+    let wayland_session =
+        tokio::task::spawn_blocking(super::wayland_screenshot::detect_session).await.ok().flatten();
+    if let Some(session) = wayland_session {
+        let uid = session.uid;
+        match tokio::task::spawn_blocking(move || super::wayland_screenshot::capture(&session))
+            .await
+        {
+            Ok(Ok(bytes)) => {
+                tracing::debug!(uid, "screenshot captured via GNOME Shell Wayland");
+                return Ok(bytes);
+            }
+            // 失败不致命：X11 / grim / gnome-screenshot 仍是有效后备。
+            Ok(Err(error)) => tracing::debug!(%error, "Wayland screenshot failed, falling back"),
+            Err(error) => tracing::debug!(%error, "Wayland screenshot task failed, falling back"),
+        }
+    }
 
     // Method 1: native X11 (sync FFI — run in blocking thread to avoid stalling executor).
     // capture_x11_native internally iterates the same display candidate list.
@@ -170,7 +193,7 @@ async fn capture_screenshot() -> Result<Vec<u8>, PhantomError> {
     let _ = fs::remove_file(tmp_path);
 
     Err(PhantomError::Screenshot(
-        "no screenshot tool available (tried native X11, scrot, import, grim, gnome-screenshot)"
+        "no screenshot method available (tried gnome-shell Wayland, native X11, scrot, import, grim, gnome-screenshot)"
             .to_owned(),
     ))
 }
