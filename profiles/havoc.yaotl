@@ -9,29 +9,6 @@ Teamserver {
     }
 }
 
-Operators {
-    user "5pider" {
-        Password = "password1234"
-    }
-
-    user "Neo" {
-        Password = "password1234"
-    }
-}
-
-Api {
-    RateLimitPerMinute = 120
-
-    key "test-operator" {
-        Value = "changeme-api-key"
-    }
-
-    key "test-analyst" {
-        Value = "changeme-analyst-key"
-        Role  = "Analyst"
-    }
-}
-
 Listeners {
     Http {
         Name         = "default"
@@ -50,6 +27,16 @@ Demon {
     Jitter = 15
 
     TrustXForwardedFor = false
+
+    # AMSI / ETW 绕过默认档位。一个键同时管两者，不是二选一：
+    #   hwbp  = 硬件断点：执行 execute-assembly 的线程装 Dr0 拦 AMSI、Dr1 拦 ETW，
+    #           本次执行结束立刻撤掉；不动代码页，最隐蔽，装不上会直接报错。
+    #   patch = 内存补丁：把 amsi.dll / ntdll!EtwEventWrite 的入口改成直接返回；
+    #           改一次长期有效，但代码页被改，内存扫描能看见。
+    #   none  = 不绕过；程序集一加载就被 Defender 查杀。
+    # 不写这一键时 Specter 视为 none（Archon 缺省才是 patch），
+    # 所以这里显式写死，避免「跟随 profile 默认」其实是裸奔。
+    AmsiEtw = "hwbp"
 
     # 固定 InitSecret：不设置时监听器每次启动随机生成，导致之前构建的
     # 载荷握手解密失败（decrypted agent id does not match header）。

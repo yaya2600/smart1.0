@@ -129,8 +129,56 @@ fn profile(core: &Core) -> Result<Value, ToolError> {
             "indirect_syscall": profile.demon.indirect_syscall,
             "stack_duplication": profile.demon.stack_duplication,
             "sleep_technique": &profile.demon.sleep_technique,
+            // AMSI/ETW 默认档位：原样回显 profile 里写的字符串。
+            // 没写就是 null，界面据此显示「未配置（等于关闭绕过）」；这里故意
+            // 不做归一化，是为了让拼写错误在界面上看得见，而不是被悄悄当成 none。
+            "amsi_etw": &profile.demon.amsi_etw_patching,
+            // 注入默认落点：`execute-assembly` 等需要 fork-and-run 时拉起的进程。
+            "injection": {
+                "spawn64": profile.demon.injection.as_ref().and_then(|cfg| cfg.spawn64.as_deref()),
+                "spawn32": profile.demon.injection.as_ref().and_then(|cfg| cfg.spawn32.as_deref()),
+            },
         },
+        // AI 供应商摘要：只报「连哪儿、能用哪些模型」，密钥与密钥文件内容一概不回显。
+        "ai": ai_summary(profile.ai.as_ref()),
     }))
+}
+
+/// 把 profile 的 `Ai` 段压成界面可用的摘要。
+///
+/// 只回显供应商 ID / 显示名 / 协议 / 根地址 / 模型清单，**不读也不回传**
+/// `ApiKeyEnv` 指向的值与 `ApiKeyFile` 的内容：系统信息页是只读快照，
+/// 不该成为一条读取密钥的旁路。
+fn ai_summary(ai: Option<&red_cell_common::config::AiConfig>) -> Value {
+    // 未配置 `Ai` 段：明确告诉前端「没有内置 AI」，不丢一个空对象让界面自己猜。
+    let Some(ai) = ai else {
+        return json!({ "configured": false });
+    };
+    let providers: Vec<Value> = ai
+        .providers
+        .iter()
+        .map(|provider| {
+            json!({
+                "id": &provider.id,
+                // `Label` 留空时回落成 `Id`，与界面其它地方的显示规则保持一致。
+                "label": if provider.label.trim().is_empty() {
+                    &provider.id
+                } else {
+                    &provider.label
+                },
+                "kind": &provider.kind,
+                "base_url": &provider.base_url,
+                "models": &provider.models,
+                "default_model": &provider.default_model,
+            })
+        })
+        .collect();
+    json!({
+        "configured": true,
+        "required": ai.required,
+        "default_provider": &ai.default_provider,
+        "providers": providers,
+    })
 }
 
 /// 进程路径与存储快照，供系统信息页只读展示。

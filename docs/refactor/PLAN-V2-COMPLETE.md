@@ -1473,3 +1473,16 @@ test result: ok · 29.87s
 - **质量门**：`cargo fmt --all -- --check` 通过；`cargo check -p specter` 通过；`cargo test -p specter --lib -- --test-threads=1` **706 passed / 0 failed / 3 ignored**；`cargo clippy -p specter --lib` 本轮改动文件无新增告警（仓库原有 28 条历史告警未动）。
 - **未做真机验证**：`hwbp` 安装/恢复路径需要真实 Windows + Defender 环境跑一次 execute-assembly 才能看到 AMSI 日志与断点命中；单测只覆盖寄存器位运算与上下文关槽逻辑。
 - **下一步**：无阻塞。真机验证时开 INFO 日志跑一次 execute-assembly，确认 `dotnet: AMSI/ETW 硬件断点已安装` 且执行结束后没有残留单步异常。
+
+### 11.51 第六十六轮 · profile 回显补全 + 系统信息页可见（2026-11-20）
+
+- **工单（用户原话）**：「AMSI / ETW 只能选一个吗？解释下几个选项差别？说人话。profile是什么内容我也看不见呢？是不是要做个界面来设置profile？」
+- **落地三件事**：
+  1. profile 回显补全：`app/src/core/dispatch/misc.rs` 的 `profile()` 现在额外返回 `demon.amsi_etw`、`demon.injection{spawn64,spawn32}` 与顶层 `ai` 摘要（只给供应商 ID / 名称 / 类型 / 基址 / 模型列表 / 默认模型，**不回密钥**；未配置时 `{"configured": false}`）。
+  2. 系统信息页可视化：`master/src/pages/SystemInfo.tsx` 新增「Profile 摘要」卡片，直接显示 AMSI/ETW 档位（附一句人话解释）、休眠/抖动、x64/x86 注入落点、AI 供应商数量与默认供应商；面板头加「打开 profile 目录」按钮（新命令 `server_reveal_profile`，只开目录不打开文件、不 `wait`）。未知档位原样回显并提示「实际按 none 处理」——因为 `core/src/payload_builder/config_values.rs` 的 `amsi_patch_value()` 对未识别字符串落 `_ => 0`，拼错不会报错。
+  3. profile 本身补一条显式默认：`profiles/havoc.yaotl` 的 `Demon` 块写明 `AmsiEtw = "hwbp"` 并配 8 行中文注释说清三档差别；顺手删掉 v2 已废弃的 `Operators{}` 与 `Api{}` 两块。
+- **为什么必须写显式默认**：`core/src/payload_builder/demon_config.rs:52-56` 里 Specter 的 AMSI 值直接取 profile 原值；profile 没写就不注入 `SPECTER_AMSI_ETW`，`agent/specter/src/config.rs:406-411` 兜底成 `None`。也就是说用户在构建弹窗里选「跟随 profile 默认」= 完全没绕过，而界面上看不出来。现在默认 `hwbp`。
+- **前端配套**：`master/src/lib/systemInfoApi.ts` 新增 `ProfileSummary` 类型与 `parseProfileSummary()` / `profileSummary()` / `revealProfile()`，字段逐层做类型收敛，`amsi_etw` 保留原字符串不归一化；`systemInfoApi.test.ts` 新增 5 条单测（摊平各段 / 段落缺失回落 null / 未知档位原样保留 / Ai 段缺失 / 非对象输入）。
+- **没做通用 HCL 编辑器**：profile 是纯文本（HCL/YAOTL），记事本就能改，改完重启生效。界面上做任意节点增删等于把校验责任搬进前端；长期做法是「文本可改 + 界面只读摘要 + 一键开目录」。
+- **质量门**：裸 `cargo check` 0 错；`cargo fmt --check` 无输出；`cargo clippy` 仅 specter 既有告警；`node node_modules\typescript\bin\tsc --noEmit`（cwd=master）通过；`node --experimental-strip-types --test src/lib/systemInfoApi.test.ts` **11 passed**；`cargo test -p smartlink-app --lib -- --test-threads=1` **101 passed**。
+- **下一步**：无阻塞。真机看效果时打开「系统信息」页，确认摘要与 `profiles\havoc.yaotl` 一致；要改档位直接编辑文本后重启 SmartLink。

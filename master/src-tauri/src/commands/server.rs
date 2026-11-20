@@ -59,6 +59,51 @@ pub async fn server_paths(state: State<'_, Arc<Core>>) -> Result<Value, String> 
     dispatch.dispatch(command).await.map_err(to_command_error)
 }
 
+/// 在系统文件管理器里打开 profile 所在目录。
+///
+/// 前端不传参数：目录由启动期装配的 `Core.profile_path` 推导，因此不存在
+/// 「前端指定任意路径 → 本机打开」的旁路。失败只回报一句中文，不把
+/// `std::io::Error` 的英文细节抛给界面。
+#[tauri::command]
+pub async fn server_reveal_profile(state: State<'_, Arc<Core>>) -> Result<(), String> {
+    let directory = profile_directory(&state.inner().profile_path);
+    open_directory(&directory)
+}
+
+/// 由 profile 路径推导出「所在目录」。
+///
+/// 启动期装配可能保留相对路径原样字符串，而文件管理器按自己的当前目录解析，
+/// 直接丢过去会定位失败，所以这里先按进程当前目录补成绝对路径。
+fn profile_directory(path: &str) -> std::path::PathBuf {
+    let raw = std::path::Path::new(path);
+    let absolute = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        // 取不到当前目录属于极端环境问题，退回原始路径，让下一层报出可读错误。
+        std::env::current_dir().map_or_else(|_| raw.to_path_buf(), |dir| dir.join(raw))
+    };
+    absolute.parent().map_or_else(|| absolute.clone(), std::path::Path::to_path_buf)
+}
+
+/// 用系统自带入口打开目录，不额外引第三方 opener 插件。
+///
+/// Windows 用 `explorer`，macOS 用 `open`，其余 Unix 用 `xdg-open`；
+/// `explorer` 打开目录成功时退出码仍是 1，所以只 `spawn` 不 `wait`。
+fn open_directory(directory: &std::path::Path) -> Result<(), String> {
+    let program = if cfg!(target_os = "windows") {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(directory)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开目录 {}：{error}", directory.display()))
+}
+
 /// 三条自检命令共用的会话命令名，仅用于单测固定与 dispatch 层的契约。
 #[cfg(test)]
 fn command_names() -> [&'static str; 3] {

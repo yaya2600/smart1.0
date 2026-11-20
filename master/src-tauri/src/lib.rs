@@ -343,6 +343,8 @@ pub fn run() {
             commands::server::server_health,
             commands::server::server_profile,
             commands::server::server_paths,
+            // 系统信息页：用系统文件管理器打开 profile 所在目录。
+            commands::server::server_reveal_profile,
             // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
             commands::screen::screen_frame,
             commands::screen::screen_keyframe,
