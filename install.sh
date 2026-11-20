@@ -172,12 +172,11 @@ if [[ "$INSTALL_AGENTS" -eq 1 ]]; then
         fi
     }
 
-    # Phantom：静态链接 Linux 二进制
-    add_target x86_64-unknown-linux-musl
-    add_target aarch64-unknown-linux-musl
+    # Phantom：动态链接 glibc 的 Linux 二进制（截图 / 屏幕控制需要 dlopen，不能用 musl 静态）
+    add_target x86_64-unknown-linux-gnu
 
-    # musl-tools 提供 musl-gcc 包装；gcc-aarch64-linux-gnu 提供 arm64 交叉链接器
-    apt-get install -y --no-install-recommends musl-tools gcc-aarch64-linux-gnu
+    # 截图与屏幕控制的编译期依赖：X11 头文件
+    apt-get install -y --no-install-recommends pkg-config libx11-dev libxext-dev
 
     # Specter：Windows PE（链接器来自 --teamserver 安装的 MinGW-w64）
     add_target x86_64-pc-windows-gnu
@@ -229,7 +228,7 @@ fi
 
 if [[ "$INSTALL_AGENTS" -eq 1 ]]; then
     echo "Agent 构建:"
-    echo "  Phantom:  cd agent/phantom && cargo build --release --target x86_64-unknown-linux-musl"
+    echo "  Phantom:  cd agent/phantom && cargo build --release --target x86_64-unknown-linux-gnu"
     echo "  Specter:  pwsh -File agent/specter/build-msvc-static.ps1"
     echo "  Archon:   cd agent/archon && make   （需要 --teamserver 提供的 nasm + MinGW）"
     echo ""

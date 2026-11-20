@@ -18,7 +18,7 @@ sudo ./install.sh --teamserver   # installs nasm + MinGW (needed for Archon)
 |---------|----------|---------------|------------------|
 | Demon   | C / ASM  | Windows x64   | nasm, MinGW-w64 cross-compiler (installed by `--teamserver`) |
 | Archon  | C / ASM  | Windows x64   | nasm, MinGW-w64 cross-compiler (same as Demon) |
-| Phantom | Rust     | Linux (musl)  | Rust + `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` targets |
+| Phantom | Rust     | Linux (glibc) | Rust + `x86_64-unknown-linux-gnu` target（非 Linux 主机另需 zig） |
 | Specter | Rust     | Windows x64   | Rust + `x86_64-pc-windows-gnu` target + MinGW-w64 linker |
 
 ---
@@ -53,16 +53,18 @@ make clean    # remove build artefacts
 
 ---
 
-## Phantom (Rust — Linux, musl)
+## Phantom (Rust — Linux, glibc)
 
-Phantom targets hardened Linux environments and compiles to statically-linked
-musl binaries for maximum portability.
+Phantom 动态链接 glibc（最低 2.17）。**不用 musl 静态目标**：截图（x11-dl）
+和屏幕控制（XTest）依赖运行期 `dlopen` 打开 `libX11.so.6` / `libXtst.so.6`，
+musl 静态 ELF 没有动态加载器，`dlopen` 必然失败。
 
 ### Requirements
 
 - **Rust** (stable toolchain)
-- Rust targets: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`
-- **musl-gcc** wrapper: `musl-tools` package on Ubuntu
+- Rust target: `x86_64-unknown-linux-gnu`
+- **X11 头文件**：`libx11-dev` / `libxext-dev`（编译期需要）
+- 非 Linux 主机：**zig**（`pip install ziglang`，或从 ziglang.org 下载并加入 PATH）
 
 ### Install
 
@@ -73,26 +75,24 @@ sudo ./install.sh --agents
 Or manually:
 
 ```bash
-# Install musl libc wrapper
-sudo apt-get install -y musl-tools
+# X11 头文件（截图 / 屏幕控制编译期依赖）
+sudo apt-get install -y pkg-config libx11-dev libxext-dev
 
-# Add Rust targets
-rustup target add x86_64-unknown-linux-musl
-rustup target add aarch64-unknown-linux-musl
+# Add Rust target
+rustup target add x86_64-unknown-linux-gnu
 ```
 
-For aarch64 cross-compilation you also need the cross-linker:
-
-```bash
-sudo apt-get install -y gcc-aarch64-linux-gnu
-```
+非 Linux 主机上，SmartLink 会用 zig 交叉链接到 glibc 2.17（`cargo zigbuild`），
+不需要 Linux 构建机。
 
 ### Build Phantom
 
 ```bash
 cd phantom
-cargo build --release --target x86_64-unknown-linux-musl
-cargo build --release --target aarch64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-gnu
+
+# 或者在 Windows / macOS 上交叉编译（需要 zig 在 PATH 中）：
+cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17
 ```
 
 ---

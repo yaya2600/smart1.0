@@ -43,8 +43,11 @@ use thiserror::Error;
 /// 等 Linux 内核接口，无法用运行时分支绕开）。构建路径分两种：
 /// - Linux 主机：直接调用系统 cargo 编译（目标 `x86_64-unknown-linux-gnu`）；
 /// - Windows / macOS 主机：用 zig 当交叉链接器
-///   （`cargo zigbuild --target x86_64-unknown-linux-musl`）产出静态 ELF，
-///   目标机不需要任何运行库。
+///   （`cargo zigbuild --target x86_64-unknown-linux-gnu.2.17`）产出动态 ELF，
+///   依赖目标机 glibc ≥ 2.17。
+///
+/// 这里不用 musl 静态目标：musl 静态可执行文件没有动态加载器，Phantom 的
+/// 截图与控制依赖 `dlopen` 打开 libX11 / libXtst，静态版必然失败。
 ///
 /// 因此非 Linux 主机只有在能找到 zig 时才具备构建条件。
 /// 能力查询接口与真正的构建入口必须共用这一判断，否则界面会显示可用、
@@ -58,7 +61,7 @@ pub fn phantom_build_supported_on_current_host() -> bool {
 /// 查找顺序：`ZIG` 环境变量指向的文件 → PATH 里的 `zig` / `zig.exe`。
 /// 找不到时返回 `None`，由调用方决定降级或报错。
 /// zig 在这里只承担“链接器 + libc 提供者”的角色：Rust 侧仍由 rustc 编译，
-/// 由 zig 把它和 musl 静态库链接成 Linux ELF。
+/// 由 zig 把它与 glibc 交叉链接成 Linux 动态 ELF（glibc 下限 2.17）。
 pub fn zig_executable_path() -> Option<PathBuf> {
     /// 允许用户显式指定 zig 路径的环境变量名。
     const ZIG_PATH_ENV: &str = "ZIG";
@@ -88,13 +91,40 @@ fn resolve_zig_path(env_value: Option<&OsStr>, search_path: Option<&OsStr>) -> O
 
 /// 纯函数：按构建主机类型选择 Phantom 的目标三元组。
 ///
-/// - Linux 主机：`x86_64-unknown-linux-gnu`，直接用系统 cargo，产物与历史一致；
-/// - 其它主机：`x86_64-unknown-linux-musl`，配合 zig 静态链接，
-///   避免目标机 glibc 版本不匹配。
+/// - Linux 主机：`x86_64-unknown-linux-gnu`，直接用系统 cargo 编译；
+/// - 其它主机：`x86_64-unknown-linux-gnu.2.17`，由 zig 交叉链接到 glibc。
+///
+/// 为什么不再用 musl 静态目标：Phantom 的截图（`x11-dl`）和屏幕控制
+/// （XTest）都靠运行时 `dlopen` 打开 `libX11.so.6` / `libXtst.so.6`，
+/// 而 musl 静态链接的可执行文件没有动态加载器，`dlopen` 必然失败——
+/// 表现为日志里的 `no screenshot tool available`，屏幕控制则完全静默无效。
+/// glibc 目标自带 `ld-linux`，`dlopen` 正常工作；`.2.17` 是 cargo-zigbuild
+/// 的 glibc 下限标记，产物最高只要求 GLIBC_2.17（CentOS 7 / Debian 8
+/// 及以上均可运行），兼容面足够。
 ///
 /// 传入布尔值而不是直接读 `cfg!`，是为了让两条分支都能被单测覆盖。
 fn phantom_target_triple(host_is_linux: bool) -> &'static str {
-    if host_is_linux { "x86_64-unknown-linux-gnu" } else { "x86_64-unknown-linux-musl" }
+    if host_is_linux { "x86_64-unknown-linux-gnu" } else { PHANTOM_ZIG_GLIBC_TARGET }
+}
+
+/// 非 Linux 主机用 zig 交叉编译 Phantom 时传给 cargo-zigbuild 的目标。
+///
+/// 后缀 `.2.17` 是 cargo-zigbuild 的 glibc 版本语法：只影响链接参数，
+/// 产物目录仍是不带后缀的 `x86_64-unknown-linux-gnu`，见
+/// [`cargo_artifact_triple`]。
+const PHANTOM_ZIG_GLIBC_TARGET: &str = "x86_64-unknown-linux-gnu.2.17";
+
+/// 纯函数：把 cargo-zigbuild 的带 glibc 后缀目标还原成 cargo 实际使用的
+/// 产物目录名。
+///
+/// `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17` 的输出落在
+/// `target/x86_64-unknown-linux-gnu/release/`；后缀只作用于链接器参数。
+/// 拼接产物路径时若不剥掉 `.x.y`，读文件会直接报 not found。
+fn cargo_artifact_triple(target_triple: &str) -> &str {
+    match target_triple.find("-gnu.") {
+        Some(position) => &target_triple[..position + "-gnu".len()],
+        None => target_triple,
+    }
 }
 
 /// Incremental console output emitted while building a Demon payload.
@@ -393,8 +423,9 @@ impl PayloadBuilderService {
                     merged_request_config(&request.config, "phantom", &self.inner.default_demon)?;
                 let demon = demon_config_for_rust_agent_build(&merged, &self.inner.default_demon)?;
                 // Phantom 目标平台固定 x86_64 Linux，但链接方式按构建主机区分：
-                // Linux 主机沿用 glibc 目标（与既有产物一致）；其它主机用 musl
-                // 静态链接，避免目标机 glibc 版本不匹配导致无法启动。
+                // Linux 主机直接用系统 cargo 编译 glibc 目标；其它主机用 zig
+                // 交叉链接到 glibc 2.17 动态 ELF（不用 musl 静态版，否则 dlopen
+                // 失效，截图与屏幕控制全部不可用）。
                 let phantom_target = phantom_target_triple(cfg!(target_os = "linux"));
                 return self
                     .build_rust_agent(

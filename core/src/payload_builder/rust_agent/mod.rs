@@ -87,8 +87,10 @@ impl PayloadBuilderService {
             });
         }
 
-        // 非 Linux 主机上 Phantom 走 `cargo zigbuild`：由 zig 提供 musl 静态
-        // libc 与链接器，产出不依赖目标机运行库的 ELF。
+        // 非 Linux 主机上 Phantom 走 `cargo zigbuild`：由 zig 提供 glibc
+        // 交叉链接（默认 glibc 2.17 下限）。这里必须用动态链接目标而不是
+        // musl 静态目标，否则 Phantom 的 x11-dl 无法 dlopen libX11/libXtst，
+        // 截图与屏幕控制都会失效。
         let cross_link_via_zig = agent_name == "phantom" && !cfg!(target_os = "linux");
 
         // Derive the environment variable prefix from the agent name
@@ -275,8 +277,11 @@ impl PayloadBuilderService {
             format!("{agent_name}{file_extension}")
         };
         let ws_root = workspace_root()?;
+        // cargo-zigbuild 的 glibc 后缀（如 `.2.17`）只作用于链接参数，
+        // 产物仍落在去掉后缀的 target 目录；直接拼 target_triple 会读不到文件。
+        let artifact_triple = super::cargo_artifact_triple(target_triple);
         let artifact_path =
-            ws_root.join("target").join(target_triple).join("release").join(&binary_name);
+            ws_root.join("target").join(artifact_triple).join("release").join(&binary_name);
 
         let mut bytes = tokio::fs::read(&artifact_path).await.map_err(|err| {
             PayloadBuildError::Io(std::io::Error::new(

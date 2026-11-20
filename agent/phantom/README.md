@@ -19,44 +19,43 @@ Phantom uses the same Demon wire framing as the original Havoc agent:
 ### Prerequisites
 
 ```bash
-rustup target add x86_64-unknown-linux-musl
-sudo apt-get install musl-tools musl-dev pkg-config libx11-dev libxext-dev
+rustup target add x86_64-unknown-linux-gnu
+sudo apt-get install pkg-config libx11-dev libxext-dev
 ```
 
-`musl-tools` 提供 musl-gcc 包装器；`libx11-dev` / `libxext-dev` 是截图功能
-（x11-dl 运行期 dlopen libX11.so）需要的 X11 头文件。
+`libx11-dev` / `libxext-dev` 是截图与屏幕控制功能需要的 X11 头文件；
+运行期仍由 `x11-dl` 通过 `dlopen` 打开 `libX11.so.6` / `libXtst.so.6`。
 
-### Release build (statically linked, x86_64 Linux)
+### Release build (dynamically linked against glibc, x86_64 Linux)
 
 ```bash
-cargo build --release -p phantom --target x86_64-unknown-linux-musl -j 8
+cargo build --release -p phantom --target x86_64-unknown-linux-gnu -j 8
 ```
 
 产物路径：
 
 ```
-target/x86_64-unknown-linux-musl/release/phantom
+target/x86_64-unknown-linux-gnu/release/phantom
 ```
 
-### Why musl instead of gnu
+### 为什么用 glibc 动态链接，而不是 musl 静态链接
 
-`x86_64-unknown-linux-gnu` 产物动态链接 glibc，换一台 glibc 版本更老的机器
-（例如 Ubuntu 18.04 的 glibc 2.27）就可能起不来。`x86_64-unknown-linux-musl`
-产物是纯静态，`ldd` 输出 `statically linked`，丢到任何 x86_64 Linux 上都能跑，
-目标机不需要装任何运行库。对植入程序来说"一台机器编译、到处运行"比省几 MB 更重要。
+早期版本用 `x86_64-unknown-linux-musl` 产出静态 ELF，好处是"一台机器编译、
+到处运行"，目标机不需要任何运行库。**但这个方案对 Phantom 是错的**：
 
-实测验证（2026-10-23，Kali 7.1.5 虚拟机，rustc 1.99.1）：
+- Phantom 的截图（`x11-dl`）和屏幕控制（XTest）都在运行期用 `dlopen`
+  打开 `libX11.so.6` / `libXtst.so.6`；
+- musl 静态链接的可执行文件没有动态加载器（`ld-linux`），`dlopen` 必然失败；
+- 实测现象：日志里反复出现
+  `WARN screenshot capture failed error=no screenshot tool available
+  (tried native X11, scrot, import, grim, gnome-screenshot)`，
+  屏幕控制则完全静默无效。
 
-```
-$ file target/x86_64-unknown-linux-musl/release/phantom
-ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked
+改成 `x86_64-unknown-linux-gnu` 动态链接后，产物自带 `PT_INTERP`
+（`/lib64/ld-linux-x86-64.so.2`），`dlopen` 正常工作，截图与屏幕控制都恢复。
 
-$ ldd target/x86_64-unknown-linux-musl/release/phantom
-        statically linked
-```
-
-产物 7863728 字节（约 7.5 MiB），未 strip；保留调试符号便于崩溃定位，
-分发前需要缩体积可自行 `strip`。
+代价是要求目标机 glibc 版本足够新。为兼容老系统，交叉编译时用 zig 把
+glibc 下限压到 2.17（CentOS 7 / Debian 8 及以上均可运行）。
 
 ### 非 Linux 主机：用 zig 交叉编译（不需要 Linux 机器）
 
@@ -73,32 +72,32 @@ Phantom 依赖 Linux 专有内核接口，而且这些依赖全部出现在**编
 
 但这并不意味着必须有 Linux 机器。只要把 `--target` 指到 Linux，
 `cfg(target_os = "linux")` 分支就会正常参与编译；缺的只是一个能产出
-Linux ELF 的链接器。zig 自带的 `zig cc` 可以直接充当这个链接器，
-并且自带 musl 静态 libc：
+Linux ELF 的链接器。zig 自带的 `zig cc` 可以直接充当这个链接器：
 
 ```powershell
 # 一次性准备
-rustup target add x86_64-unknown-linux-musl
+rustup target add x86_64-unknown-linux-gnu
 pip install ziglang                      # 或从 ziglang.org 解压，把 zig 加入 PATH
 setx ZIG "C:\Program Files\Python315\Lib\site-packages\ziglang\zig.exe"
 
 # 每次构建
-cargo zigbuild --release -p phantom --target x86_64-unknown-linux-musl -j 8
+cargo zigbuild --release -p phantom --target x86_64-unknown-linux-gnu.2.17 -j 8
 ```
 
-产物路径不变：
+产物路径（注意 cargo-zigbuild 的 `.2.17` 后缀只作用于链接参数，
+产物目录不带后缀）：
 
 ```
-target/x86_64-unknown-linux-musl/release/phantom
+target/x86_64-unknown-linux-gnu/release/phantom
 ```
 
-实测（2026-11-20，Windows 11 + rustc 1.99.1 + zig 0.17.1）：43 秒完成，
-产物 4,360,024 字节，`ELF64 x86-64`，无 `PT_INTERP` 段（纯静态），
-拷到任意 x86_64 Linux 直接可执行。
+实测（2026-11-20，Windows 11 + rustc 1.99.1 + zig 0.17.1）：44 秒完成，
+产物 4,542,888 字节，`ELF64 x86-64`，`PT_INTERP` 存在（动态链接），
+最高只依赖 `GLIBC_2.17`，`dlopen` 可用，截图与屏幕控制正常。
 
 `ZIG` 环境变量或 PATH 中的 zig 会被 SmartLink 的载荷生成器自动识别：
-命中时界面里的 Phantom 构建会走 `cargo zigbuild` + musl 目标，
-不再提示“只能由 Linux teamserver 构建”。
+命中时界面里的 Phantom 构建会走 `cargo zigbuild` + glibc 2.17 目标，
+不再提示"只能由 Linux teamserver 构建"。
 
 注意 workspace `Cargo.toml` 的 `default-members` 故意排除 phantom，
 所以要用 `-p phantom`，不能用 `--workspace`。
@@ -106,10 +105,26 @@ target/x86_64-unknown-linux-musl/release/phantom
 ### Build notes
 
 - 首次全量构建约 5 分钟（8 核并行，400+ 依赖从零编译）。
-- 编译日志里的 `libc::time_t` deprecation warning 来自 musl 1.2.0 的 64 位
-  time_t 迁移，不影响功能。
+- 用 zig 交叉编译时，日志里的 `libc::time_t` deprecation warning 来自目标
+  glibc 头文件，不影响功能。
 - crates.io 索引在国内网络下极慢时，换清华 sparse 镜像：
   `registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"`
+
+### 截图与屏幕控制的运行前提
+
+两个功能都依赖 X11（`libX11.so.6` / `libXtst.so.6`，运行期 `dlopen`），并且都作用在
+`DISPLAY` 指向的那个会话上：
+
+- 目标机必须有 X 服务器：真实桌面，或 Xvfb 这类虚拟屏。纯 Wayland 原生窗口收不到
+  XTest 注入（跑在 XWayland 里的应用仍然可用）。
+- **至少要有一个常驻 X 客户端**。Xvfb 上既没有窗口也没有客户端连接时，注入后的指针
+  会被 X 服务器的 reset 语义拉回屏幕中心，看起来像「屏幕控制没生效」；真实桌面天然满足
+  这一点，靶场里可以给 Xvfb 加 `-noreset`，或保留一个建过窗口的客户端。
+- 归一化坐标是按满量程映射到 `宽-1` / `高-1` 的，反算回像素会差 ±1 px，属设计内。
+
+实测（2026-11-20，10.10.10.61 / Debian 13 / Xvfb `:99` 1024x768）：截图返回合法 PNG
+（3919 B，loot `kind=screenshot`）；`command 2600` 的 `move_abs`、鼠标按下抬起、键盘、
+文本、滚轮全部被靶机侧窗口收到。
 
 ## Usage
 

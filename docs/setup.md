@@ -31,13 +31,17 @@ cd master && pnpm install && pnpm build
 **Phantom（Linux agent）在非 Linux 主机上编译**：不需要 Linux 构建机，用 zig 做交叉链接器即可。
 
 ```bash
-rustup target add x86_64-unknown-linux-musl
+rustup target add x86_64-unknown-linux-gnu
 pip install ziglang          # 或从 ziglang.org 下载后把 zig 加入 PATH
 export ZIG=/path/to/zig      # Windows：setx ZIG "C:\...\zig.exe"
-cargo zigbuild --release -p phantom --target x86_64-unknown-linux-musl -j 8
+cargo zigbuild --release -p phantom --target x86_64-unknown-linux-gnu.2.17 -j 8
 ```
 
-产物是静态 ELF，目标机不需要 glibc / musl 运行库。SmartLink 的载荷生成器会自动识别 `ZIG` 环境变量或 PATH 里的 zig。
+产物是动态链接的 ELF，最高只要求目标机 glibc ≥ 2.17。**必须用动态链接目标，不能用 musl 静态目标**：
+Phantom 的截图（x11-dl）和屏幕控制（XTest）靠运行期 `dlopen` 打开 `libX11.so.6` / `libXtst.so.6`，
+musl 静态 ELF 没有动态加载器，`dlopen` 会失败，表现为「抓不到截图 / 控制无反应」。
+拼接产物路径时注意 `target/x86_64-unknown-linux-gnu/release/phantom`（不带 `.2.17` 后缀）。
+SmartLink 的载荷生成器会自动识别 `ZIG` 环境变量或 PATH 里的 zig。
 
 ## 3. 配置
 

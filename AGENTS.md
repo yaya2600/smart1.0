@@ -43,7 +43,7 @@ Do not use GitHub Actions for this repository.
 | **屏幕通道** | 独立 UDP lane（默认端口 `2601`）：`UdpChannelMux` + Reed-Solomon FEC（P 帧 RS(11,2)，激进 RS(11,3)；I 帧 RS(104,21)，激进 RS(104,31)，见 `common/src/screen/fec.rs:79/84/89/94`）+ NACK 可靠 lane + 10 s keepalive；AES-256-CTR 不加 AEAD；`FrameSink` 供 Tauri 按需取帧 |
 | **加密/压缩** | Demon AES-256-CTR 冻结；Phantom/Specter AES-256-GCM + ECDH；TLS 用 rustls+ring，证书用户自备；不做 HTTP gzip、DB 加密、服务端截图转码 |
 | **删除项** | 已删：`api/`、`websocket/`、`auth/`、`rbac/`、`service/`、`webhook/`、`plugins/`(PyO3)、`mcp/`、`metrics`、`rate_limiter`、`session_ws`、`client/`(egui)、`client-cli/`、`prompts/`、`loop.py`、`.beads/`。**未删**：`teamserver/`（171 个文件仍在磁盘，不在 workspace；`teamserver/migrations` 与 `core/migrations` 40 个文件逐字节相同），处置待拍板，见 `docs/refactor/RULES-AUDIT-2026-11-19.md` F2 |
-| **Agent builds** | Demon / Archon：`mingw-w64` + `nasm` 交叉编译。Phantom：`cargo build --target x86_64-unknown-linux-musl`（仅 Linux 可构建）。Specter：`pwsh -File agent\specter\build-msvc-static.ps1`（静态 CRT） |
+| **Agent builds** | Demon / Archon：`mingw-w64` + `nasm` 交叉编译。Phantom：`x86_64-unknown-linux-gnu` 动态 ELF（Linux 本机构建；Windows/macOS 用 `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17`；**不用 musl 静态**，否则 dlopen 失效导致截图/屏幕控制不可用）。Specter：`pwsh -File agent\specter\build-msvc-static.ps1`（静态 CRT） |
 | **Testing** | 单测 + 集成（mock Demon）+ E2E harness（`automatic-test/test.py`）+ 手工测试计划（`docs/test-plan.md`） |
 
 ## Build & Tests
@@ -123,9 +123,11 @@ Profile 放 `./profiles/`（`.yaotl` + TLS 证书）。启动用 `--profile prof
 # Demon / Archon（C/ASM，交叉编译到 Windows）
 cd agent/archon && make
 
-# Phantom（Rust，仅 Linux 可构建）
+# Phantom（Rust，x86_64 Linux 动态 ELF）
 cd agent/phantom
-cargo build --release -p phantom --target x86_64-unknown-linux-musl
+cargo build --release -p phantom --target x86_64-unknown-linux-gnu
+# Windows/macOS 交叉编译（需 zig 在 PATH）：
+# cargo zigbuild --release -p phantom --target x86_64-unknown-linux-gnu.2.17
 
 # Specter（Rust，Windows 本机构建）
 cd agent/specter

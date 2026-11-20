@@ -12,7 +12,7 @@ members = [
 resolver = "3"
 
 # phantom 是纯 Linux agent（ptrace / X11 / getuid / UnixStream 系统调用），在 Windows 主机上
-# 编译不过，所以不进 default-members；需要它时显式 `-p phantom` 并指定 musl target。
+# 编译不过，所以不进 default-members；需要它时显式 `-p phantom` 并指定 x86_64-unknown-linux-gnu target。
 # 同理，禁止 `cargo check --workspace`（显式 workspace 会绕过 default-members）。
 default-members = [
     "master/src-tauri",

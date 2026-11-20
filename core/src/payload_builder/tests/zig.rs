@@ -18,8 +18,23 @@ fn phantom_target_uses_gnu_on_linux_host() {
 }
 
 #[test]
-fn phantom_target_uses_musl_on_non_linux_host() {
-    assert_eq!(phantom_target_triple(false), "x86_64-unknown-linux-musl");
+fn phantom_target_uses_glibc_zig_on_non_linux_host() {
+    // 非 Linux 主机走 zig 交叉链接的 glibc 目标；不能用 musl 静态目标，
+    // 否则 dlopen 不可用，X11 截图与屏幕控制全部失效。
+    assert_eq!(phantom_target_triple(false), "x86_64-unknown-linux-gnu.2.17");
+}
+
+#[test]
+fn cargo_artifact_triple_strips_glibc_suffix() {
+    // cargo-zigbuild 的 `.2.17` 只作用于链接参数，产物目录不带后缀。
+    assert_eq!(cargo_artifact_triple("x86_64-unknown-linux-gnu.2.17"), "x86_64-unknown-linux-gnu");
+}
+
+#[test]
+fn cargo_artifact_triple_keeps_plain_targets() {
+    // 不带 glibc 后缀的目标（含 musl）原样返回，避免误改正常路径。
+    assert_eq!(cargo_artifact_triple("x86_64-unknown-linux-musl"), "x86_64-unknown-linux-musl");
+    assert_eq!(cargo_artifact_triple("x86_64-unknown-linux-gnu"), "x86_64-unknown-linux-gnu");
 }
 
 #[test]

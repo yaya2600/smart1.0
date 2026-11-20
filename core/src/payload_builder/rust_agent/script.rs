@@ -15,10 +15,13 @@ pub(crate) const DEFAULT_BUILD_SCRIPT_NAME: &str = "phantom-build.sh";
 const DEFAULT_REPO_PATH: &str = "$HOME/smart1.0";
 
 /// 脚本里使用的 Rust 目标三元组，必须与团队现有的 Phantom 构建命令一致。
-const PHANTOM_TARGET_TRIPLE: &str = "x86_64-unknown-linux-musl";
+///
+/// 用 glibc 动态目标而不是 musl 静态目标：Phantom 的截图与控制依赖运行时
+/// `dlopen` 打开 libX11 / libXtst，musl 静态 ELF 没有动态加载器，会直接失效。
+const PHANTOM_TARGET_TRIPLE: &str = "x86_64-unknown-linux-gnu";
 
 /// 构建产物相对仓库根目录的路径。
-const PHANTOM_ARTIFACT_RELATIVE: &str = "target/x86_64-unknown-linux-musl/release/phantom";
+const PHANTOM_ARTIFACT_RELATIVE: &str = "target/x86_64-unknown-linux-gnu/release/phantom";
 
 /// 把任意文本转成可安全嵌入 bash 单引号字面量的形式。
 ///
@@ -140,7 +143,7 @@ mod tests {
         assert!(script.contains("export PHANTOM_CALLBACK_URL='http://10.0.0.1:8080'"));
         assert!(script.contains("export PHANTOM_INIT_SECRET='se'\\''cret'"));
         assert!(
-            script.contains("cargo build --release -p phantom --target x86_64-unknown-linux-musl")
+            script.contains("cargo build --release -p phantom --target x86_64-unknown-linux-gnu")
         );
         assert!(!script.contains("未注入 ECDH 公钥"));
     }

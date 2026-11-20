@@ -1153,3 +1153,29 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - 测试：`core/src/payload_builder/tests/zig.rs` 6 条（目标三元组两路、ZIG 优先、PATH 兜底、缺失返回 None、ZIG 指向不存在文件时回落）。`cargo test -p smartlink-core --lib payload_builder -- --test-threads=1` 318 passed；`cargo fmt --check` / `cargo clippy -p smartlink-core --lib` / 裸 `cargo check` 全绿。
   - 运行期参数（server 地址、sleep / jitter）是编译期注入的，改这些需要重编；换目标机、换回连地址只要重新生成载荷，不需要重装工具链。
 
+### 11.37 第五十一轮 · Phantom 截图 / 屏幕控制：musl 静态改 glibc 动态（2026-11-20）
+
+- **起因（用户报告）**：「Phantom 抓取截图有问题？可以做屏幕控制吗？」代码链路本身是通的，问题出在构建产物形态。
+- **根因（实证）**：靶机 `10.10.10.61` 上，界面生成并投递的 `phantom-zig` 是 musl 静态 ELF（`statically linked`）。musl 静态可执行文件**没有动态加载器**，而 Phantom 的截图（`x11-dl`）与屏幕控制（XTest）都在运行期 `dlopen` 打开 `libX11.so.6` / `libXtst.so.6`，因此 `dlopen` 必然失败：
+  - 日志证据：`WARN screenshot capture failed error=no screenshot tool available (tried native X11, scrot, import, grim, gnome-screenshot)`（`/tmp/rc-test/out.log` 连续两次）。
+  - 靶机上 `scrot / import / grim / gnome-screenshot / xdotool` 全都没有，2–5 级回退全灭。
+  - X11 环境本身正常：Xvfb `:99`（1024x768x24）在跑，`libX11.so.6` / `libXtst.so.6` 俱在，python ctypes 直调 `:99` 可正常出图。
+  - 屏幕控制同理：`common` 输入编解码 / `command 2600 InputBatchBase64` / `useScreenInput.ts` / `Screen.tsx` / `agentApi.ts` / phantom `input.rs` 全链已接通，但 musl 版打不开 `libXtst`，控制静默无效。
+- **决策**：Phantom 一律产出 **glibc 动态 ELF**（`x86_64-unknown-linux-gnu`），非 Linux 主机用 `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17` 把 glibc 下限压到 2.17。不使用 musl 静态目标。
+- **代码改动**：
+  - `core/src/payload_builder/mod.rs`：新增 `const PHANTOM_ZIG_GLIBC_TARGET = "x86_64-unknown-linux-gnu.2.17"`；`phantom_target_triple(false)` 返回它；新增纯函数 `cargo_artifact_triple()` 剥掉 `-gnu.x.y` 后缀（cargo-zigbuild 的后缀只作用于链接参数，产物目录不带后缀，直接拼会 `not found`）。
+  - `core/src/payload_builder/rust_agent/mod.rs`：产物路径改用 `cargo_artifact_triple(target_triple)`。
+  - `core/src/payload_builder/rust_agent/script.rs`：导出构建脚本目标改 `x86_64-unknown-linux-gnu`，产物相对路径同步。
+  - `master/src/components/PayloadBuildDialog.tsx`：禁用提示与表单说明改为「Linux 主机 / Windows·macOS 需 zig 交叉编译」，并修正「Rust agent 只产出 64 位 exe」的失真表述（Phantom 产 ELF）。
+- **文档同步**：`agent/phantom/README.md`（重写 Build 段，新增「为什么用 glibc 而不是 musl」）、`docs/setup.md`、`docs/agent-toolchain-setup.md`、`AGENTS.md`、`install.sh`、`Cargo.toml` 注释。
+- **实测（本会话）**：`cargo zigbuild --release -p phantom --target x86_64-unknown-linux-gnu.2.17` 44 秒完成，产物 `target/x86_64-unknown-linux-gnu/release/phantom` 4,542,888 字节，`PT_INTERP=/lib64/ld-linux-x86-64.so.2`，最高依赖 `GLIBC_2.17`，动态链接（`dlopen` 可用）。
+- **已知边界**：目标机需 glibc ≥ 2.17（CentOS 7 / Debian 8 及以上）；更老的发行版不再支持，这是换取 X11 截图/控制能力的必要代价。aarch64 Phantom 构建不在本轮范围。
+- **靶机端到端实测（2026-11-20，10.10.10.61 / Debian 13 / Xvfb `:99` 1024x768x24，agent_id `0x8BECAD95`，PID 82922）**：
+  - 截图 ✅：`command 2510` → task `83C605BA` → `loot_list` id 1 `kind="screenshot"` 3919 B → `loot_get_base64` 5228 B，头部 `iVBORw0KGgo`，合法 PNG；日志零 WARN（musl 版的 `no screenshot tool available` 消失）。
+  - 屏幕控制 ✅：`command 2600` 三个批次全部生效，证据来自靶机上自建 X11 窗口（`/tmp/rc-test/win.py`，python3 + ctypes 建窗、取焦、回显事件）的窗口侧事件：
+    - seq=1 `move_abs` 归一化 (12812,12817) → `MotionNotify at=(199,150)`，随后 6 次 1 秒采样稳定停在 (199,150)。
+    - seq=2 `key A down/up` + 左键 down → `KeyPress keycode=38` / `KeyRelease keycode=38` / `ButtonPress button=1 at=(199,150)`。
+    - seq=3 `move_abs(700,500)` + 左键 down/up + text `"hi"` + 滚轮上 → `MotionNotify at=(699,500)`、`ButtonPress button=1`、`ButtonRelease button=1 state=0x100`、`KeyPress keycode=43`（h）、`KeyPress keycode=31`（i）、`ButtonPress button=4`、`ButtonRelease button=4 state=0x800`。
+  - 环境前提（踩坑记录）：Xvfb 上必须有一个常驻 X 客户端。没有任何窗口/连接时，注入后的指针会被 X 服务器 reset 语义拉回屏幕中心 (512,384)，表现为「控制没生效」；起一个 `XCreateSimpleWindow` 窗口并 `XSetInputFocus` 后指针稳定、事件全部送达。真实桌面天然满足，靶场需 `-noreset` 或保留一个客户端。已写入 `agent/phantom/README.md` 的「截图与屏幕控制的运行前提」。
+  - 坐标量化：归一化满量程映射到 `宽-1`/`高-1`，反算回像素差 ±1 px（700 → 699、500 → 500），属设计内，不影响可用性。
+  - 注意：`command 2600` 成功路径按设计不回 callback（`agent/phantom/src/command/input.rs` 注释已说明），因此 `job_list` 看不到 2600，验证只能看靶机侧状态。
