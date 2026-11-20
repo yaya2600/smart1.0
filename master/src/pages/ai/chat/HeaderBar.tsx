@@ -1,6 +1,7 @@
 //! 对话页顶栏：当前会话标题、供应商与模型选择，以及刷新/蒸馏/新建入口。
 //!
 //! 选择动作直接写回模块仓库，顶栏本身不持有状态，切页不会丢选择。
+//! 布局沿用全局 .panel-head（标题组在左、动作在右），组件内只补间距与尺寸。
 
 import { IconTerminal } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
@@ -40,41 +41,33 @@ export interface ChatHeaderBarProps {
 // 组件不持有选择状态：下拉框的值直接来自仓库快照，
 // onChange 也只调用仓库动作，切页后选择自然保留。
 export function ChatHeaderBar(props: ChatHeaderBarProps) {
-  // 只解构渲染直接要用的字段，其余判定在下方按语义算，避免模板里堆条件。
   const { title, providers, provider, model, statusLoading } = props;
 
-  // 蒸馏按钮的禁用原因同时写进 title，鼠标悬停即可看到。
   // 蒸馏需要同时满足：知识库已绑定、当前没有 run 在执行、会话里已有内容。
   // 三者缺一都会让蒸馏请求没有意义，所以统一在这里判定。
-  // 蒸馏是只读操作，但仍要求当前没有在途 run：否则摘要会漏掉后半段输出。
   const distillDisabled = !props.hasKnowledge || props.running || !props.hasTurns;
-  // 悬停提示按「未绑定知识库 → 执行中」的优先序取值，只解释第一个原因。
-  // 两个条件都满足时返回 undefined，按钮可用，不需要额外提示。
+  // 悬停提示只解释第一个不满足的原因，可用时保持 undefined。
   const distillTitle = !props.hasKnowledge
-    ? "teamserver 未绑定知识库"
+    ? "未绑定知识库"
     : props.running
       ? "当前指令执行中，结束后再蒸馏"
       : undefined;
 
-  // 顶栏只占一行：左标题、中选择器、右动作，窄屏时标题先被压缩。
-  // 选择器宽度由 ai-chat-select 固定，供应商名字长短不影响整行布局。
   return (
-    // 顶部结构沿用面板规范：左侧标题与选择器，右侧动作按钮。
+    // .panel-head 负责左右分栏与底部分隔线；这里只补动作区间距。
     <div className="panel-head">
-      {/* 标题为空时仍渲染占位容器，保证左侧宽度稳定，不随会话切换跳动。 */}
-      {/* 标题组可能很长：标题本身用单行省略，完整内容放进 title 提示。 */}
-      <div className="panel-title-group">
-        <span className="panel-title">
+      {/* 标题组可能很长：标题本身单行省略，完整内容放进 title 提示。 */}
+      <div className="panel-title-group min-w-0">
+        <span className="panel-title shrink-0">
           <IconTerminal className="i-14" /> AI 对话
         </span>
-        <span className="ai-chat-current-title" title={title}>
+        <span className="max-w-[220px] truncate text-[11.5px] font-semibold text-text-2" title={title}>
           {title}
         </span>
-        {/* 供应商下拉列出全部目录项，不可用的标记为缺少密钥但仍可见。 */}
-        {/* 模型下拉只列当前供应商的模型，切换供应商时整组选项会重建。 */}
-        {/* 两个下拉框紧邻展示，供应商变化会立即触发模型回落。 */}
-        <div className="ai-chat-selects">
-          <label className="ai-chat-select-field">
+
+        {/* 供应商与模型紧邻展示：供应商变化会立即触发模型回落。 */}
+        <div className="flex items-center gap-2.5">
+          <label className="flex items-center gap-1.5 text-[10.5px] font-semibold text-text-3">
             <span>LLM</span>
             {/* 空值代表「未配置」；Radix 不接受空字符串选项，改用 placeholder 表达。 */}
             {/* 不可用的供应商仍列出但禁用，避免用户以为它消失了。 */}
@@ -100,7 +93,8 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
               </SelectContent>
             </Select>
           </label>
-          <label className="ai-chat-select-field">
+
+          <label className="flex items-center gap-1.5 text-[10.5px] font-semibold text-text-3">
             <span>模型</span>
             {/* 模型下拉只列当前供应商声明的名字；供应商不可用时整体禁用。 */}
             <Select
@@ -122,33 +116,25 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
           </label>
         </div>
       </div>
-      {/* 刷新与新建在执行中也保持可用：它们不改变当前 run 的状态机。 */}
-      {/* 只有蒸馏受执行状态限制，因为摘要必须读到完整的轮次内容。 */}
-      {/* 三个动作都是「刷新/进入下一步」，不改变当前 run； */}
-      {/* 因而执行中也不禁用刷新与新建。 */}
-      <div className="panel-actions">
-        <Button
-          variant="soft"
-          type="button"
-          // 刷新只重读供应商目录与可用性，不触碰会话与 run。
-          onClick={props.onRefresh}
-          disabled={statusLoading}
-        >
+
+      {/* 刷新与新建在执行中也保持可用：它们不改变当前 run 的状态机。
+          只有蒸馏受执行状态限制，因为摘要必须读到完整的轮次内容。
+          三个动作统一 sm 尺寸，避免顶栏按钮比正文更抢眼。 */}
+      <div className="flex items-center gap-2.5">
+        <Button variant="soft" size="sm" type="button" onClick={props.onRefresh} disabled={statusLoading}>
           {statusLoading ? "读取中…" : "刷新状态"}
         </Button>
         <Button
           variant="soft"
+          size="sm"
           type="button"
           onClick={props.onDistill}
           disabled={distillDisabled}
           title={distillTitle}
         >
-          {/* 悬停提示只在本按钮禁用时出现，可用状态下 title 为空。 */}
-          {/* 提示文案由上方的 distillTitle 计算，这里只负责挂到 DOM 上。 */}
-          {/* 禁用原因写在 title 上：图标按钮没有文字时，悬停提示是唯一解释。 */}
           蒸馏本会话
         </Button>
-        <Button variant="primary" type="button" onClick={props.onNewConversation}>
+        <Button variant="primary" size="sm" type="button" onClick={props.onNewConversation}>
           新会话
         </Button>
       </div>

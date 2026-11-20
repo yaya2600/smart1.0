@@ -1110,3 +1110,18 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **系统提示与确认话术**：`run.rs` 开头改为「SmartLink 单机单用户控制台的内置助手，当前用户就是本机操作者（`operator` 恒为 `local`）」；规则 7 指向 `smartlink_api` 并给出 `listener.list/create`、`payload.build`+`payload.job`、`loot.list`/`loot.query`、`loot.delete`、`status`、`paths` 示例；`describe_target` 的 shell 目标改为「本机」/「本机 {cwd}」；蒸馏提示与转录里的「操作员」统一为「用户」；`confirm.rs` 摘要改「核心命令」，`API_DANGEROUS_COMMANDS` 删 `listener.set_access`、加 `loot.delete`。
 - **验证（本轮实跑）**：`cargo fmt --all` 通过（`--check` 0）；裸 `cargo check` 0；`cargo clippy` 无本轮新增告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2095 passed / 0 failed**。新增断言：`loot.query` 放行、`loot.delete` 必须确认、已删命令组被拒（7 条命令）。
 - **已知边界**：`automatic-test/ai/knowledge/*` 里 `teamserver/src/...` 是历史索引路径，本轮不动；`master/src/lib/eventFeed.ts` 的 `"teamserver"` 事件族是前端事件名，保持；crate 类型 `TeamserverError` 未改名。
+
+### 11.35 第四十九轮 · AI 聊天界面重做（shadcn/ui 化）（2026-11-20）
+
+- **起因（用户明确要求）**：「AI 的界面也很简陋」，要按 shadcn/ui 完全改写、删掉用不到的控件、注释讲清、死依赖删干净。范围锁定在 `master/src/pages/ai/chat/` 七个文件与 `index.css` 的 `ai-chat-*` 整段；`core/`、`lib/aiChatStore.ts` 的数据形状、`lib/aiRun` 纯函数、`AiConfirmDialog` / `AiDistillDialog` 的逻辑一律不动。
+- **样式层**：删除 `master/src/index.css` 第 4936–5468 行（533 行）的 `/* ── AI 对话面板 */` 整段，含两段 `@media (max-width:900px / 760px)` 收尾。删除前核对该区间 84 个选择器全部以 `.ai-chat-` 开头，区间外 `ai-chat-` 零引用；删除后 `master/src` 里只剩 `TurnCard.tsx` 注释中的一处历史说明。所有外观改用 `@theme inline` 的语义 token（`surface / surface-2 / surface-3`、`line / line-strong`、`text / text-2 / text-3`、`primary / accent-soft / accent-line`、`success / warning / danger`），不再新增 CSS 类。
+- **组件层**：
+  - `format.ts`：新增 `ConversationBadgeTone` 与 `CONVERSATION_BADGE_CLASS`，把徽标色调从「类名拼接」改成「token 映射」；`conversationBadge` 修掉旧版 `is-running` 没有对应样式的问题，`statusTone()` 穷举全部 `RunStatus`。
+  - `ConversationSidebar.tsx`：`window.prompt` / `window.confirm` 全部换成 shadcn `Dialog` + `Input`（Radix 负责焦点陷阱、Esc、遮罩与滚动锁，组件不再手写键盘监听）；重命名预填当前标题、空串禁用保存、未修改不落库；删除弹窗写明「记录无法恢复」并用 `danger` 主按钮；行内按钮改 `Button size="icon-sm" variant="ghost"`，默认透明、悬停/聚焦显形；`running || sending` 的会话连删除弹窗都不打开。
+  - `HeaderBar.tsx`：修掉「teamserver 未绑定知识库」的过期文案；标题 `truncate max-w-[220px]`；三个动作统一 `size="sm"`；选择器与动作区改 Tailwind 间距，保留 `panel-head / panel-title / panel-title-group` 这三个全局可复用类。
+  - `Composer.tsx`：`Textarea rows={3}` + `min-h-[76px] max-h-[200px] resize-y`；底栏左提示右按钮；停止 `soft size="sm"`、发送 `primary size="sm"`；顶部分隔线只由本组件画一次。
+  - `Banners.tsx`：抽 `BANNER_BASE / BANNER_WARN / BANNER_ERROR` 三个常量，五条横幅顺序不变（其他会话待确认 → 无供应商 → 缺密钥 → 读取失败 → 待确认入口），全部 `role="alert"` + `IconWarning` + `soft size="sm"`；容器 `empty:hidden`，无横幅时零高度。
+  - `TurnCard.tsx`：全 Tailwind 重排；用户气泡靠右、助手气泡靠左，宽度上限 `min(720px/760px, 88%)`；状态胶囊改为圆角小标签；工具调用用 `<details>` 折叠，summary 内是状态圆点 + `font-mono` 工具名 + 参数省略 + `IconChevronDown` 翻转；输出 `<pre>` 限高 240px 内部滚动；错误与传输错误分别用 `danger` 与 `text-3` 区分。
+  - `index.tsx`：外层只留 `.panel`，内部改成「顶栏 → 左侧栏 + 右主区（横幅 / 消息流 / 输入区）」；消息流 `min-h-0 flex-1 overflow-y-auto`，贴底阈值与三个 effect 逻辑原样保留；空态换成引导卡片（运行位置 / 能做什么 / 危险动作确认），不放任何会触发真实调用的快捷按钮。
+- **验证（本轮实跑）**：`node node_modules/typescript/bin/tsc --noEmit` 0；`node node_modules/vite/bin/vite.js build` 成功（CSS 产物 109.42 kB / gzip 19.85 kB，较删除前缩小）；`prettier --write` 已跑过 `pages/ai/chat/*`，格式化后复跑 `tsc` 仍 0。`lib/aiRun.test.ts` 未改动。
+- **已知边界**：`index.css` 仍有历史 `@media` 断点按桌面宽度写死，侧栏 220px 在 <900px 时会被压缩但不折行；本轮不做移动端抽屉式侧栏。项目没有 `card / badge / scroll-area / tooltip` 等 shadcn 组件，相关视觉用 Tailwind 手搓，未新增任何 npm 依赖。
