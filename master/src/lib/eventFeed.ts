@@ -13,8 +13,6 @@ export type EventFamily =
   | "session"
   /** 监听器域：新增 / 编辑 / 移除 / 标记 / 错误 */
   | "listener"
-  /** 服务端域：运行日志 / profile / 数据库升降级 */
-  | "teamserver"
   /** 其余家族：凭据、聊天、载荷构建、服务注册、操作员管理等 */
   | "other";
 
@@ -61,7 +59,8 @@ const EVENT_GATE = 0x5;
 const EVENT_HOST_FILE = 0x6;
 const EVENT_SESSION = 0x7;
 const EVENT_SERVICE = 0x9;
-const EVENT_TEAMSERVER = 0x10;
+// 服务端运行事件码：仅用于归入「其他」并生成摘要，不再单列页签。
+const EVENT_CORE_SERVICE = 0x10;
 const EVENT_OPERATOR_MANAGEMENT = 0x11;
 
 /** 会话子事件码（SessionCode）。 */
@@ -78,12 +77,6 @@ const LISTENER_EDIT = 0x2;
 const LISTENER_REMOVE = 0x3;
 const LISTENER_MARK = 0x4;
 const LISTENER_ERROR = 0x5;
-
-/** 服务端子事件码（TeamserverCode）。 */
-const TEAMSERVER_LOG = 0x1;
-const TEAMSERVER_PROFILE = 0x2;
-const TEAMSERVER_DB_DEGRADED = 0x3;
-const TEAMSERVER_DB_RECOVERED = 0x4;
 
 /** 子事件码 → 类型名；未登记的子码在摘要里显示十六进制原值。 */
 const SESSION_KIND: Record<number, string> = {
@@ -104,14 +97,6 @@ const LISTENER_KIND: Record<number, string> = {
   [LISTENER_ERROR]: "ListenerError",
 };
 
-/** 服务端子码 → 类型名。 */
-const TEAMSERVER_KIND: Record<number, string> = {
-  [TEAMSERVER_LOG]: "TeamserverLog",
-  [TEAMSERVER_PROFILE]: "TeamserverProfile",
-  [TEAMSERVER_DB_DEGRADED]: "DatabaseDegraded",
-  [TEAMSERVER_DB_RECOVERED]: "DatabaseRecovered",
-};
-
 /** 顶层事件码 → 中文家族名，用于「其它」家族的摘要。 */
 const EVENT_LABEL: Record<number, string> = {
   [EVENT_INIT_CONNECTION]: "连接初始化",
@@ -120,6 +105,7 @@ const EVENT_LABEL: Record<number, string> = {
   [EVENT_GATE]: "载荷构建",
   [EVENT_HOST_FILE]: "主机文件",
   [EVENT_SERVICE]: "服务注册",
+  [EVENT_CORE_SERVICE]: "核心服务",
   [EVENT_OPERATOR_MANAGEMENT]: "操作员管理",
 };
 
@@ -216,21 +202,6 @@ function listenerSummary(subEvent: number, info: Record<string, unknown>): strin
   }
 }
 
-/** 服务端域摘要。 */
-function teamserverSummary(subEvent: number, info: Record<string, unknown>): string {
-  switch (subEvent) {
-    case TEAMSERVER_LOG:
-      return str(info.Text) || "服务端日志";
-    case TEAMSERVER_PROFILE:
-      return "服务端 profile 已更新";
-    case TEAMSERVER_DB_DEGRADED:
-      return `数据库降级：${str(info.Message) || "连续健康检查失败"}`;
-    case TEAMSERVER_DB_RECOVERED:
-      return `数据库已恢复${str(info.Message) ? `：${str(info.Message)}` : ""}`;
-    default:
-      return `服务端事件 0x${subEvent.toString(16)}`;
-  }
-}
 
 /** 其它家族摘要：尽量取载荷里最像「一句话」的字段。 */
 function otherSummary(event: number, subEvent: number, info: Record<string, unknown>): string {
@@ -304,11 +275,6 @@ export function describeEvent(payload: unknown, at: number = Date.now()): EventR
     kind = LISTENER_KIND[subEvent] ?? kind;
     level = subEvent === LISTENER_ERROR ? "error" : "info";
     summary = listenerSummary(subEvent, info);
-  } else if (event === EVENT_TEAMSERVER) {
-    family = "teamserver";
-    kind = TEAMSERVER_KIND[subEvent] ?? kind;
-    level = subEvent === TEAMSERVER_DB_DEGRADED ? "warn" : "info";
-    summary = teamserverSummary(subEvent, info);
   } else {
     summary = otherSummary(event, subEvent, info);
   }

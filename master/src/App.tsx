@@ -26,7 +26,6 @@ import type { SessionRecord } from "./lib/sessionTypes";
 import { useServerStatus } from "./lib/useServerStatus";
 import { useNavCounts } from "./lib/useNavCounts";
 import { APP_DISPLAY_VERSION } from "./lib/version";
-import type { ServerStatus } from "./lib/useServerStatus";
 import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
@@ -65,37 +64,13 @@ function loadCollapsed(): boolean {
 }
 
 /**
- * 全局状态栏：左侧「连接状态 + 实测延迟」，右侧版本号。
- * v2 为单进程单二进制，不再展示 teamserver 地址：健康检查直接打到进程内的 Core。
+ * 全局状态栏：只显示版本号。
+ * 单进程单二进制没有对外连接概念，界面不再展示「已连接 / 延迟」。
  * 位于 .app 最外层底部，高度 30px（原型 CSS .statusbar）。
  */
-function StatusBar({ status }: { status: ServerStatus }) {
-  // 健康检查是否成功；null 表示首轮探测尚未返回
-  const online = status.connected === true;
-  const pending = status.connected === null;
-  // 连接状态文案：探测中不谎报「已连接」
-  const connectionText = pending ? "连接中…" : online ? "已连接" : "未连接";
-  // 延迟只在健康检查成功时才有意义，失败时显示占位符
-  const latencyText = status.latencyMs === null ? "--" : `${status.latencyMs} ms`;
-  // 状态灯样式：探测中为黄色，成功为绿色，失败为红色
-  const onlineClass = pending
-    ? "status-online is-pending"
-    : online
-      ? "status-online"
-      : "status-online is-offline";
-
+function StatusBar() {
   return (
     <footer className="statusbar">
-      <div className="status-left">
-        <span className={onlineClass}>
-          <span className="dot" aria-hidden="true" />
-          <span className="status-conn">{connectionText}</span>
-        </span>
-        <span className="status-sep" aria-hidden="true" />
-        <span>
-          延迟 <span className="mono status-good">{latencyText}</span>
-        </span>
-      </div>
       <div className="status-right">
         <span className="mono">{APP_DISPLAY_VERSION}</span>
       </div>
@@ -126,7 +101,7 @@ function AppShell() {
   const [filesAgentId, setFilesAgentId] = useState<string>("");
   // 屏幕监控页的目标 agent id：从抽屉「屏幕监控」带入；空串表示未指定
   const [screenAgentId, setScreenAgentId] = useState<string>("");
-  // teamserver 实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
+  // 核心服务实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
   const status = useServerStatus();
   // 屏幕流 UDP 端点：从健康检查的 screen_udp_port / screen_udp_host 归一化。
   // 必须 useMemo：Screen 的启动 effect 以该对象为依赖，每次渲染新建对象会重复下发 2590。
@@ -247,7 +222,7 @@ function AppShell() {
           </div>
         </main>
       </div>
-      <StatusBar status={status} />
+      <StatusBar />
       {/* 详情抽屉挂在 .app 内、状态栏之后 */}
       <SessionDrawer
         row={drawerRow}

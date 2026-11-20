@@ -19,8 +19,6 @@ export interface UsePayloadsResult {
   refreshing: boolean;
   /** 最近一次错误信息；null 表示当前状态正常 */
   error: string | null;
-  /** 最近一次成功拉取的时刻（毫秒时间戳）；从未成功为 null */
-  lastUpdated: number | null;
   /** 手动触发一次刷新 */
   refresh: () => Promise<void>;
 }
@@ -31,7 +29,6 @@ export function usePayloads(): UsePayloadsResult {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   // 组件卸载后禁止再写 state，避免 React 警告与无意义重渲染
   const mountedRef = useRef(true);
   // 防止轮询与手动刷新叠在一起发出重复请求
@@ -46,7 +43,6 @@ export function usePayloads(): UsePayloadsResult {
       if (!mountedRef.current) return;
       setPayloads(data);
       setError(null);
-      setLastUpdated(Date.now());
     } catch (err) {
       if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -96,5 +92,5 @@ export function usePayloads(): UsePayloadsResult {
     };
   }, [fetchOnce]);
 
-  return { payloads, loading, refreshing, error, lastUpdated, refresh: fetchOnce };
+  return { payloads, loading, refreshing, error, refresh: fetchOnce };
 }

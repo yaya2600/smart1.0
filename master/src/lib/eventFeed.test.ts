@@ -88,16 +88,16 @@ test("会话上线摘要包含主机名、内网地址与用户名", () => {
   assert.match(row.summary, /administrator/);
 });
 
-test("服务端日志取 Text 字段，数据库降级为 warn", () => {
+test("服务端运行事件归入 other，摘要取 Text / Message 字段", () => {
   const log = must(envelope(0x10, 0x1, { Text: "profile loaded" }));
-  assert.equal(log.family, "teamserver");
-  assert.equal(log.kind, "TeamserverLog");
+  assert.equal(log.family, "other");
+  assert.equal(log.kind, "Event0x10");
   assert.equal(log.level, "info");
-  assert.equal(log.summary, "profile loaded");
+  assert.match(log.summary, /profile loaded/);
 
   const degraded = must(envelope(0x10, 0x3, { Message: "连续 3 次失败", ConsecutiveFailures: 3 }));
-  assert.equal(degraded.kind, "DatabaseDegraded");
-  assert.equal(degraded.level, "warn");
+  assert.equal(degraded.family, "other");
+  assert.equal(degraded.level, "info");
   assert.match(degraded.summary, /连续 3 次失败/);
 });
 

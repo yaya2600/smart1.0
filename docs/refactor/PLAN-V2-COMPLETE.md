@@ -1297,3 +1297,13 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **章节重编号**：插入「2. Python 测试环境（可选）」后，原 2..6 顺延为 3..7；`install.sh` 非空行 193 → 239（仍低于 300 上限）。
 - **`scripts/README.md`（新增）**：记录三个脚本的调用者 / 触发时机 / 前置条件，并写清为什么这里不放 Python——三个脚本各自贴着运行环境（Linux 裸机准备 / Windows 本机配置 / 手工验收采样），用 Python 重写会形成「装 Python 之前先要 Python」；跨机器编排留在 `automatic-test/`。
 - **验证**：本机无 `bash` 命令，改用 Git 自带的 `C:\Program Files\Git\usr\bin\bash.exe` 执行 `-n install.sh` 通过（exit 0）；`install.sh --help` 与 `install.sh --bogus` 实跑输出正确（exit 0 / exit 1）。未执行真实 apt 安装。
+
+### 11.42 第五十六轮 · 界面五类删除（载荷导入/导出脚本、最后同步、本地用户卡、teamserver 事件族、状态栏连接与延迟）（2026-11-20）
+
+- **工单（用户原话）**：「载荷管理的导出构建脚本和导入载荷 两项都去掉。所有界面里的最后同步相关项目都去掉。界面 的本地用户的哪项都去掉。teamserver 相关的项目都应该去掉，主界面的已连接 和延迟 项目都应该去掉」。纯前端删除，作用域 `master/src`，不动 Rust。
+- **载荷管理**：`pages/Payloads.tsx` 删「导出构建脚本」「导入载荷」两个按钮、两个弹窗挂载与两个 handler，只留「新建载荷」；`lib/payloadActions.ts` 删 `importPayload` / `getPhantomBuildScript` / `saveBuildScript` 及 gateway 三项；`lib/commands.ts` 删对应命令与导出；`lib/payloadTypes.ts` 删 `PayloadImportInput` / `PayloadImportResult`；`git rm components/ExportBuildScriptDialog.tsx`、`components/ImportPayloadDialog.tsx`。
+- **最后同步**：`lib/usePayloads.ts` 删 `lastUpdated`；`lib/useListeners.ts` 删 `lastUpdated` 与三处 setter；`lib/useSessions.ts` 删 `lastSyncedAt`；消费侧 `pages/listeners/index.tsx` 删面板头/脚两处「最后同步」；AI 首页概览 `pages/ai/overview/{index,OverviewFooter,helpers}.tsx` 删 `syncText` 通路与 `formatRelative` 依赖，`emptyStateContent.tsx` 文案由「同步/连接 teamserver」改为「加载/读取会话」。轮询节奏保持不变，只是不再显示时间。
+- **本地用户卡**：`components/Sidebar.tsx` 删整块 `.operator` 卡（头像 / 单机模式 / 运行时长），连带 `IconUsers`、`formatUptime`、`online` 变量；`src/index.css` 删 `.operator` / `.avatar` / `.operator-text` / `.operator-name` / `.operator-meta` / `.session-timer` 及三处媒体查询覆写。
+- **teamserver 事件族**：`lib/eventFeed.ts` 的 `EventFamily` 去掉 `"teamserver"`，`EVENT_TEAMSERVER` 改名 `EVENT_CORE_SERVICE = 0x10`，删四条 teamserver 事件常量与 `teamserverSummary()`；`pages/events/eventView.ts` 删「服务端」页签；`pages/logs/EventPanel.tsx` 页签计数去掉 `teamserver`。后端仍可能发 0x10，归入「其他」并生成摘要，事件不丢（`eventFeed.test.ts` 已按此断言改写）。
+- **状态栏**：`App.tsx` 的 `StatusBar` 去掉 props，只渲染版本号；`lib/useServerStatus.ts` 删 `latencyMs`（字段 / 计算 / 写入 / 清空），`connected` 保留给导航徽章；`index.css` 删 `.status-left` / `.status-sep` / `.status-online*` / `.status-conn` / `.status-good` 死样式，保留 `.statusbar` / `.status-right`。
+- **质量门**：`.\node_modules\.bin\tsc.cmd --noEmit` 0 错误；`.\node_modules\.bin\vite.cmd build` 成功；`node --experimental-strip-types --test src/lib/payloadActions.test.ts src/lib/eventFeed.test.ts` 13/13 通过；`index.css` 残留扫描 `operator|status-left|status-sep|status-online|status-conn|status-good|session-timer|.avatar` 零命中。

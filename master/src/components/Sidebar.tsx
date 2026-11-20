@@ -1,7 +1,6 @@
-// 侧边导航：10 个主导航 + 底部收起导航 + 本机身份卡片。
+// 侧边导航：10 个主导航 + 底部收起导航。
 // 逐段对照 pic/index.html 原型 aside.sidebar（原型 body 第 49-106 行）复刻。
-// 数据来源：原「团队服务器 HTTPS / 主机 / 运行中」信息卡已按要求整块移除；
-// 徽章与运行时长取 useServerStatus 的真实探测结果，不再沿用原型里的演示计数。
+// 徽章数字取 useServerStatus 的真实探测结果，不再沿用原型里的演示计数。
 import {
   IconChevrons,
   IconCode,
@@ -14,9 +13,7 @@ import {
   IconRadar,
   IconShield,
   IconTerminal,
-  IconUsers,
 } from "./icons";
-import { formatUptime } from "../lib/connectionInfo";
 import type { NavCounts } from "../lib/navCounts";
 import type { ServerStatus } from "../lib/useServerStatus";
 
@@ -93,8 +90,7 @@ function navBadge(key: string, status: ServerStatus, counts: NavCounts): string 
  * @param onToggleCollapse 切换收起/展开
  * @param mobileOpen 窄屏浮层是否打开（820px 以下断点）
  * @param onCloseMobile 关闭窄屏浮层
- * @param status 本机 Core 实时状态（徽章、运行状态、运行时长）
- * @param connection 当前连接配置（信息卡地址与协议）
+ * @param status 本机 Core 实时状态（仅用于导航徽章）
  * @param navCounts 载荷 / AI 待审批 / 脚本的合并计数（来自进程内命令与本机脚本库）
  */
 export function Sidebar({
@@ -116,8 +112,6 @@ export function Sidebar({
   status: ServerStatus;
   navCounts: NavCounts;
 }) {
-  // 健康检查是否成功；null 表示首轮探测尚未返回
-  const online = status.connected === true;
 
   // 渲染单个导航按钮
   const renderItem = (entry: NavEntry) => {
@@ -163,20 +157,6 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* 身份卡片：单机模式没有账号体系，右侧显示本机 Core 真实运行时长 */}
-      <div className="operator">
-        {/* 单机模式没有账号体系，头像用人物图标，不再写死无含义的字母 A */}
-        <span className="avatar" aria-hidden="true">
-          <IconUsers className="i-16" />
-        </span>
-        <div className="operator-text">
-          <span className="operator-name">本地用户</span>
-          <span className="operator-meta">单机模式</span>
-        </div>
-        <span className="session-timer mono" title="本机 Core 运行时长">
-          {online ? formatUptime(status.uptimeSecs) : "--:--:--"}
-        </span>
-      </div>
     </aside>
   );
 }

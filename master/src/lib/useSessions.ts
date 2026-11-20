@@ -24,8 +24,6 @@ export interface UseSessionsResult {
   error: string | null;
   /** 首轮请求是否仍在进行；用于区分「加载中」与「确实没有会话」 */
   loading: boolean;
-  /** 最近一次成功同步的本地时间戳，单位毫秒；null 表示从未成功 */
-  lastSyncedAt: number | null;
   /** 手动触发一次刷新（页脚刷新按钮用） */
   refresh: () => Promise<void>;
 }
@@ -35,7 +33,6 @@ export function useSessions(): UseSessionsResult {
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   // 组件卸载后不再写状态，避免开发模式 StrictMode 双挂载时产生过期更新。
   const disposedRef = useRef(false);
 
@@ -48,7 +45,6 @@ export function useSessions(): UseSessionsResult {
       const now = Date.now();
       setSessions(toSessionRecordsFromTriples(agents, now));
       setError(null);
-      setLastSyncedAt(now);
     } catch (err) {
       if (disposedRef.current) return;
       // 失败时只记录错误，保留上一次成功的数据；没有成功过就继续显示空列表。
@@ -96,5 +92,5 @@ export function useSessions(): UseSessionsResult {
     };
   }, [fetchOnce]);
 
-  return { sessions, error, loading, lastSyncedAt, refresh: fetchOnce };
+  return { sessions, error, loading, refresh: fetchOnce };
 }

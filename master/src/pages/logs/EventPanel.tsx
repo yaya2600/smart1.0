@@ -113,7 +113,6 @@ export function EventPanel() {
       all: rows.length,
       session: 0,
       listener: 0,
-      teamserver: 0,
       other: 0,
     };
     for (const row of rows) counts[row.family] += 1;

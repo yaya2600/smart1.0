@@ -6,8 +6,6 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "../components/ui/button";
 import { IconDownload, IconInbox, IconRadar, IconWarning } from "../components/icons";
 import { DeletePayloadDialog } from "../components/DeletePayloadDialog";
-import { ExportBuildScriptDialog, buildScriptFilename } from "../components/ExportBuildScriptDialog";
-import { ImportPayloadDialog } from "../components/ImportPayloadDialog";
 import { PayloadBuildDialog } from "../components/PayloadBuildDialog";
 import { PayloadRow } from "../components/PayloadRow";
 import { useToast } from "../components/ui/toast";
@@ -15,10 +13,7 @@ import {
   deletePayload,
   downloadPayload,
   getPayloadJob,
-  getPhantomBuildScript,
-  importPayload,
   payloadErrorMessage,
-  saveBuildScript,
   submitPayloadBuild,
 } from "../lib/payloadActions";
 import { AGENT_LABELS, formatBytes, jobStatusLabel } from "../lib/payloadFormat";
@@ -30,7 +25,6 @@ import type {
   PayloadBuildInput,
   PayloadFormat,
 } from "../lib/payloadTypes";
-import { formatClock } from "../lib/listenerFormat";
 import { useListeners } from "../lib/useListeners";
 import { usePayloadCapabilities } from "../lib/usePayloadCapabilities";
 import { usePayloads } from "../lib/usePayloads";
@@ -103,7 +97,7 @@ interface ActiveJob {
 }
 
 export function Payloads() {
-  const { payloads, loading, refreshing, error, lastUpdated, refresh } = usePayloads();
+  const { payloads, loading, refreshing, error, refresh } = usePayloads();
   // 当前主机的构建能力：Windows 主机上 Phantom 不可构建
   const capabilities = usePayloadCapabilities();
   // 构建弹窗需要监听器列表：只读，不在这里做写操作
@@ -114,14 +108,6 @@ export function Payloads() {
   const [filter, setFilter] = useState<FormatFilter>("all");
   // 新建弹窗开关
   const [buildOpen, setBuildOpen] = useState(false);
-  // 导入弹窗开关（在外部 Linux 构建机编译的 Phantom 产物）
-  const [importOpen, setImportOpen] = useState(false);
-  // 导入请求进行中：禁用弹窗提交与关闭
-  const [importing, setImporting] = useState(false);
-  // 导出构建脚本弹窗开关
-  const [exportOpen, setExportOpen] = useState(false);
-  // 导出构建脚本进行中：禁用弹窗提交与关闭
-  const [exporting, setExporting] = useState(false);
   // 提交请求进行中：禁用弹窗提交与关闭
   const [submitting, setSubmitting] = useState(false);
   // 当前跟踪的构建任务；null 表示没有进行中/待查看的任务
@@ -252,51 +238,6 @@ export function Payloads() {
     }
   };
 
-  /** 导入外部构建的 Phantom ELF：成功后刷新列表，失败保留弹窗。 */
-  const handleImport = async (input: { listener: string; name: string; artifactBase64: string }) => {
-    if (importing) return;
-    setImporting(true);
-    try {
-      const result = await importPayload({
-        listener: input.listener,
-        name: input.name,
-        artifact_base64: input.artifactBase64,
-      });
-      setImportOpen(false);
-      toast(`已导入 ${result.name}（${formatBytes(result.size_bytes)}）`, "success");
-      await refresh();
-    } catch (err) {
-      // 弹窗保持打开：用户可以直接改文件名或路径后重试
-      toast(payloadErrorMessage(err), "error");
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  /**
-   * 导出 Phantom 构建脚本：服务端按监听器生成文本，Rust 侧落盘到下载目录。
-   *
-   * 脚本含初始化密钥，所以不在前端拼接或展示全文，只提示最终绝对路径；
-   * 落盘失败或服务端拒绝时保留弹窗，用户可换监听器后重试。
-   */
-  const handleExportScript = async (listener: string) => {
-    if (exporting) return;
-    setExporting(true);
-    try {
-      const script = await getPhantomBuildScript(listener);
-      if (!script.includes("cargo build --release -p phantom")) {
-        throw new Error("服务端返回的内容不是 Phantom 构建脚本");
-      }
-      const saved = await saveBuildScript(buildScriptFilename(listener), script);
-      setExportOpen(false);
-      toast(`构建脚本已保存到 ${saved}`, "success");
-    } catch (err) {
-      toast(payloadErrorMessage(err), "error");
-    } finally {
-      setExporting(false);
-    }
-  };
-
   /** 下载产物：Rust 侧落盘到系统下载目录并返回绝对路径。 */
   const handleDownload = async (payload: { id: string; name: string }) => {
     if (downloadingId !== null) return;
@@ -367,25 +308,6 @@ export function Payloads() {
           </div>
         </div>
         <div className="panel-actions">
-          <span className="payload-sync">最后同步 {formatClock(lastUpdated)}</span>
-          <Button
-            variant="soft"
-            type="button"
-            onClick={() => setExportOpen(true)}
-            disabled={listeners.length === 0}
-            title={listeners.length === 0 ? "请先创建监听器" : undefined}
-          >
-            导出构建脚本
-          </Button>
-          <Button
-            variant="soft"
-            type="button"
-            onClick={() => setImportOpen(true)}
-            disabled={listeners.length === 0}
-            title={listeners.length === 0 ? "请先创建监听器" : undefined}
-          >
-            导入载荷
-          </Button>
           <Button variant="primary" type="button" onClick={() => setBuildOpen(true)}>
             新建载荷
           </Button>
@@ -495,12 +417,10 @@ export function Payloads() {
         </div>
       </div>
 
-      {/* 面板脚：汇总数 + 最后同步 */}
+      {/* 面板脚：汇总数 + 分页 */}
       <footer className="panel-foot">
         <span>{loading ? "正在读取载荷…" : `显示 ${visible.length} 个载荷 · 共 ${payloads.length} 个`}</span>
         <div className="foot-meta">
-          <span className="foot-sep" aria-hidden="true" />
-          <span>最后同步 {formatClock(lastUpdated)}</span>
           <Pager
             total={visible.length}
             limit={pager.limit}
@@ -520,28 +440,6 @@ export function Payloads() {
             if (deletingId === null) setDeleteTarget(null);
           }}
           onConfirm={() => void handleDeleteConfirm()}
-        />
-      ) : null}
-
-      {exportOpen ? (
-        <ExportBuildScriptDialog
-          listeners={listeners}
-          exporting={exporting}
-          onClose={() => {
-            if (!exporting) setExportOpen(false);
-          }}
-          onSubmit={(listener) => void handleExportScript(listener)}
-        />
-      ) : null}
-
-      {importOpen ? (
-        <ImportPayloadDialog
-          listeners={listeners}
-          importing={importing}
-          onClose={() => {
-            if (!importing) setImportOpen(false);
-          }}
-          onSubmit={(input) => void handleImport(input)}
         />
       ) : null}
 

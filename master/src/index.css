@@ -425,57 +425,6 @@ svg {
   flex-direction: column;
   gap: 2px;
 }
-.operator {
-  margin-top: 10px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
-}
-.avatar {
-  width: 31px;
-  height: 31px;
-  border-radius: 50%;
-  flex: none;
-  display: grid;
-  place-items: center;
-  background: var(--navy);
-  color: #fff;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-}
-.operator-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  flex: 1;
-}
-.operator-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-}
-.operator-meta {
-  font-size: 9.5px;
-  color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.session-timer {
-  flex: none;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--green);
-  background: var(--green-soft);
-  border-radius: 5px;
-  padding: 2px 5px;
-}
 
 /* ── main content ─────────────────────────────────────────────── */
 .main {
@@ -1242,7 +1191,6 @@ svg {
   color: var(--text-3);
   z-index: 20;
 }
-.status-left,
 .status-right {
   display: flex;
   align-items: center;
@@ -1250,44 +1198,10 @@ svg {
   min-width: 0;
   white-space: nowrap;
 }
-.status-left > span,
 .status-right > span {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-.status-sep {
-  width: 1px;
-  height: 10px;
-  background: var(--line);
-}
-.status-online .dot {
-  width: 6px;
-  height: 6px;
-}
-.status-online.is-offline .dot {
-  background: var(--red);
-}
-.status-conn {
-  color: #0f7a55;
-  font-weight: 600;
-}
-.status-online.is-offline .status-conn {
-  color: var(--red);
-}
-.status-online.is-pending .dot {
-  background: var(--amber);
-}
-.status-online.is-pending .status-conn {
-  color: #a96300;
-}
-.status-good {
-  color: #0f7a55;
-  font-weight: 600;
-}
-
-.status-left .od-icon {
-  color: #5d8a76;
 }
 
 /* ── overlays：抽屉 / 对话框 ─────────────────────────────────── */
@@ -1861,16 +1775,6 @@ svg {
   .sidebar-bottom .nav-item {
     justify-content: center;
   }
-  .operator {
-    justify-content: center;
-    padding: 7px;
-    border: 0;
-    background: transparent;
-  }
-  .operator-text,
-  .session-timer {
-    display: none;
-  }
   .content {
     padding: 22px 26px 16px;
   }
@@ -1947,18 +1851,6 @@ svg {
   }
   .sidebar-bottom .nav-item {
     justify-content: flex-start;
-  }
-  .operator {
-    justify-content: flex-start;
-    padding: 9px 10px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-  }
-  .operator-text {
-    display: flex;
-  }
-  .session-timer {
-    display: inline-flex;
   }
   .content {
     padding: 18px 18px 14px;
@@ -2159,16 +2051,6 @@ svg {
   }
   .app.is-collapsed .sidebar-bottom .nav-item {
     justify-content: center;
-  }
-  .app.is-collapsed .operator {
-    justify-content: center;
-    padding: 7px;
-    border: 0;
-    background: transparent;
-  }
-  .app.is-collapsed .operator-text,
-  .app.is-collapsed .session-timer {
-    display: none;
   }
 }
 @media (max-height: 740px) {
@@ -5615,7 +5497,7 @@ svg {
 .events-row .col-summary {
   color: var(--text);
 }
-/* 族徽章：四族各用一套既有 token，不写颜色字面量 */
+/* 族徽章：三族各用一套既有 token，不写颜色字面量 */
 .events-family {
   display: inline-flex;
   align-items: center;
@@ -5633,10 +5515,6 @@ svg {
 .events-family.is-listener {
   background: var(--green-soft);
   color: var(--green);
-}
-.events-family.is-teamserver {
-  background: var(--amber-soft);
-  color: var(--amber);
 }
 .events-family.is-other {
   background: var(--surface-3);

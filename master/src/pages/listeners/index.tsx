@@ -29,7 +29,7 @@ import {
   type ListenerActionKind,
   type ListenerCreateInput,
 } from "../../lib/listenerActions";
-import { formatClock, isListenerRunning } from "../../lib/listenerFormat";
+import { isListenerRunning } from "../../lib/listenerFormat";
 import type { ApiListenerSummary } from "../../lib/listenerTypes";
 import { useClientPager } from "../../lib/useClientPager";
 import { useListeners } from "../../lib/useListeners";
@@ -43,7 +43,7 @@ const STATUS_TABS: { key: StatusFilter; label: string }[] = [
 ];
 
 export function Listeners() {
-  const { listeners, loading, refreshing, error, lastUpdated, refresh, upsertListener, removeListener } =
+  const { listeners, loading, refreshing, error, refresh, upsertListener, removeListener } =
     useListeners();
   // 全局 Toast：成功/进展/失败三色提示
   const toast = useToast();
@@ -247,7 +247,6 @@ export function Listeners() {
           </div>
         </div>
         <div className="panel-actions">
-          <span className="listener-sync">最后同步 {formatClock(lastUpdated)}</span>
           <Button variant="primary" type="button" onClick={() => setCreateOpen(true)}>
             新建监听器
           </Button>
@@ -278,7 +277,6 @@ export function Listeners() {
         onRetry={() => void refresh()}
       />
 
-      {/* 面板脚：汇总数 + 状态图例 + 最后同步 */}
       <footer className="panel-foot">
         <span>
           {loading ? "正在读取监听器…" : `显示 ${visible.length} 个监听器 · 共 ${listeners.length} 个`}
@@ -293,7 +291,6 @@ export function Listeners() {
             未运行 {counts.inactive}
           </span>
           <span className="foot-sep" aria-hidden="true" />
-          <span>最后同步 {formatClock(lastUpdated)}</span>
           <Pager
             total={visible.length}
             limit={pager.limit}

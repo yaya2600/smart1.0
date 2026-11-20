@@ -1,9 +1,9 @@
 //! 进程运行状态数据源：经 Tauri 直调通道读取进程自检快照，
-//! 给侧栏信息卡、导航徽章与底部状态栏提供真实数字。
+//! 只给导航徽章提供真实数字。
 //!
 //! 行为约定：
 //! - 首次挂载立即探测一次，之后按 REFRESH_INTERVAL_MS 周期刷新；
-//! - dispatch 层 `status` 命令是连接判定的唯一依据：成功即「已连接」，失败即「未连接」；
+//! - dispatch 层 `status` 命令是连接判定的唯一依据：成功即健康，失败即异常；
 //! - 页面隐藏时暂停轮询，回到前台立即补一次，避免后台无谓请求。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { serverHealth, withTimeout } from "./commands";
@@ -16,7 +16,7 @@ const REFRESH_INTERVAL_MS = 8_000;
 const REQUEST_TIMEOUT_MS = 8_000;
 
 /**
- * 连续失败达到该次数才判定「未连接」。
+ * 连续失败达到该次数才标记为异常。
  *
  * 为什么不是 1：VPS 只有 2 核，编译、SQLite 热备份、审计清理都会让单次
  * 健康检查短暂超过 8 秒。旧逻辑一次超时就翻红，用户感知成「频繁掉线」，
@@ -29,8 +29,6 @@ const OFFLINE_AFTER_FAILURES = 2;
 export interface ServerStatus {
   /** 连接状态：null=尚未探测，true=健康检查成功，false=最近一次探测失败 */
   connected: boolean | null;
-  /** 最近一次健康检查往返耗时，单位毫秒；未连接为 null */
-  latencyMs: number | null;
   /** 活跃 agent 数（最近心跳未超时） */
   agentsActive: number;
   /** agent 总数（活跃 + 已超时） */
@@ -66,10 +64,9 @@ export interface ServerStatusHandle extends ServerStatus {
   refresh: () => void;
 }
 
-/** 首屏默认值：全部为 0 / null，界面在首次探测返回前显示「连接中」。 */
+/** 首屏默认值：全部为 0 / null，界面在首次探测返回前显示空值。 */
 const INITIAL_STATUS: ServerStatus = {
   connected: null,
-  latencyMs: null,
   agentsActive: 0,
   agentsTotal: 0,
   listenersRunning: 0,
@@ -88,7 +85,7 @@ export function useServerStatus(): ServerStatusHandle {
   const [status, setStatus] = useState<ServerStatus>(INITIAL_STATUS);
   // 组件卸载后禁止再写 state，避免 React 警告与无意义重渲染
   const mountedRef = useRef(true);
-  // 连续失败次数：达到 OFFLINE_AFTER_FAILURES 才把界面翻成「未连接」
+  // 连续失败次数：达到 OFFLINE_AFTER_FAILURES 才把状态标记为异常
   const failureStreakRef = useRef(0);
   // 防重入：手动 refresh 与 8 秒定时轮询可能重叠，叠加请求会放大服务端压力
   const inFlightRef = useRef(false);
@@ -96,18 +93,15 @@ export function useServerStatus(): ServerStatusHandle {
   const fetchOnce = useCallback(async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
-    // 计时只覆盖这次直调，得到的是「页面到 Rust 进程」的真实调度延迟
-    const startedAt = performance.now();
+    // 直调本机 Rust 进程，全链路都是进程内调度
     try {
       const health = await withTimeout(serverHealth<ApiHealth>(), REQUEST_TIMEOUT_MS);
-      const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
       if (!mountedRef.current) return;
       // 一次成功即可清零：抖动过后不该继续累计历史失败
       failureStreakRef.current = 0;
       setStatus((prev) => ({
         ...prev,
         connected: true,
-        latencyMs,
         agentsActive: health.agents.active,
         agentsTotal: health.agents.total,
         listenersRunning: health.listeners.running,
@@ -128,13 +122,13 @@ export function useServerStatus(): ServerStatusHandle {
       if (!mountedRef.current) return;
       failureStreakRef.current += 1;
       if (failureStreakRef.current < OFFLINE_AFTER_FAILURES) {
-        // 首次失败按瞬时抖动处理：保留上一轮的「已连接」与延迟数字，
+        // 首次失败按瞬时抖动处理：保留上一轮的健康快照，
         // 也不写 error，避免界面闪一下红色告警后下一轮又恢复。
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
-      // 连续失败才翻红；同时清空延迟，避免显示上一轮的过期毫秒数
-      setStatus((prev) => ({ ...prev, connected: false, latencyMs: null, error: message }));
+      // 连续失败才标记异常
+      setStatus((prev) => ({ ...prev, connected: false, error: message }));
     } finally {
       // 无论成功、失败还是提前 return，都要释放重入锁
       inFlightRef.current = false;

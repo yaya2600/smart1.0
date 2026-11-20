@@ -1,4 +1,4 @@
-// 首页面板脚：汇总数 + 状态图例 + 最后同步时间 + 分页条。
+// 首页面板脚：汇总数 + 状态图例 + 分页条。
 // 独立成文件后，表格与页脚各自只关心自己的入参，避免主组件继续膨胀。
 import { Pager } from "../../../components/Pager";
 import { footText } from "./helpers";
@@ -13,8 +13,6 @@ export interface OverviewFooterProps {
   visibleCount: number;
   /** 会话总数 */
   totalCount: number;
-  /** 最后同步文案（加载中 / 失败 / 相对时间） */
-  syncText: string;
   /** 分页状态与操作 */
   pager: {
     /** 每页条数 */
@@ -31,14 +29,12 @@ export interface OverviewFooterProps {
 }
 
 /** 渲染面板脚。 */
-// 页脚不持有任何状态：分页与同步文案都由父级传入，
-// 这样表格刷新时页脚只跟着重渲染，不会产生额外请求。
+// 页脚不持有任何状态：分页状态全部由父级传入。
 export function OverviewFooter({
   isEmpty,
   emptyFoot,
   visibleCount,
   totalCount,
-  syncText,
   pager,
   loading,
 }: OverviewFooterProps) {
@@ -59,7 +55,6 @@ export function OverviewFooter({
           休眠
         </span>
         <span className="foot-sep" aria-hidden="true" />
-        <span>{syncText}</span>
         <Pager
           total={visibleCount}
           limit={pager.limit}

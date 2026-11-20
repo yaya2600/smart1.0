@@ -41,15 +41,15 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
   // 解构一次，后续分支只读局部变量，避免反复访问 input。
   const { loading, error, sessionCount, onlineCount, onlineOnly, refresh, setFilter } = input;
 
-  // 首轮加载没有旧数据可展示，空态先告诉用户正在连接。
+  // 首轮加载没有旧数据可展示，空态先告诉用户正在读取。
   if (loading) {
     return {
       icon: <IconInbox className={EMPTY_ICON_CLASS} />,
       // 加载态不提供操作按钮，避免用户在数据未到时误触。
-      title: "正在连接 teamserver",
+      title: "正在读取会话",
       detail: "正在读取真实会话数据，请稍候。",
       action: null,
-      foot: "正在同步…",
+      foot: "加载中…",
       isError: false,
     };
   }
@@ -59,14 +59,14 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       icon: <IconWarning className={EMPTY_ICON_CLASS} />,
       // 错误态使用警示图标，并保留可执行的重试按钮。
       title: "无法加载会话",
-      detail: "请检查连接配置后重试：" + summarizeError(error),
+      detail: "请稍后重试：" + summarizeError(error),
       // 重试只重新拉取列表，不改变当前筛选条件。
       action: (
         <Button variant="soft" onClick={() => void refresh()}>
           重试
         </Button>
       ),
-      foot: "同步失败",
+      foot: "加载失败",
       isError: true,
     };
   }

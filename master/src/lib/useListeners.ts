@@ -24,8 +24,6 @@ export interface UseListenersResult {
   refreshing: boolean;
   /** 最近一次错误信息；null 表示当前状态正常 */
   error: string | null;
-  /** 最近一次成功拉取的时刻（毫秒时间戳）；从未成功为 null */
-  lastUpdated: number | null;
   /** 手动触发一次刷新 */
   refresh: () => Promise<void>;
   /** 用写操作返回的真实摘要替换同名项；不存在时追加到末尾 */
@@ -40,7 +38,6 @@ export function useListeners(): UseListenersResult {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   // 组件卸载后禁止再写 state，避免 React 警告与无意义重渲染
   const mountedRef = useRef(true);
   // 防止轮询与手动刷新叠在一起发出重复调用
@@ -58,7 +55,6 @@ export function useListeners(): UseListenersResult {
       if (!mountedRef.current) return;
       setListeners(data);
       setError(null);
-      setLastUpdated(Date.now());
     } catch (err) {
       if (!mountedRef.current) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -81,13 +77,11 @@ export function useListeners(): UseListenersResult {
       next[index] = listener;
       return next;
     });
-    setLastUpdated(Date.now());
   }, []);
 
   // 删除成功后立即从列表移除，避免界面短暂显示已不存在的监听器。
   const removeListener = useCallback((name: string) => {
     setListeners((previous) => previous.filter((item) => item.name !== name));
-    setLastUpdated(Date.now());
   }, []);
 
   useEffect(() => {
@@ -132,7 +126,6 @@ export function useListeners(): UseListenersResult {
     loading,
     refreshing,
     error,
-    lastUpdated,
     refresh: fetchOnce,
     upsertListener,
     removeListener,

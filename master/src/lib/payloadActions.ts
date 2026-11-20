@@ -1,21 +1,17 @@
-// 载荷写操作：列表、提交构建、轮询任务、能力探测、导入、构建脚本、删除与下载。
+// 载荷写操作：列表、提交构建、轮询任务、能力探测、删除与下载。
 //
 // v2 是单进程单用户：没有 REST、没有 HTTP，所有调用都经 `commands.ts` 的
 // Tauri 包装直调 Rust 侧 `Arc<Core>`。本模块只负责参数组装、超时与错误文案，
 // 不持有 React 状态，也不在这里做业务判定（core 侧是唯一权威）。
 //
-// 参数命名：Tauri 前端形参一律 camelCase（`amsiEtw` / `artifactBase64`），
-// Rust 命令层负责折回 dispatch 认识的 snake_case。
+// 参数命名：Tauri 前端形参一律 camelCase（例如 `amsiEtw`），Rust 命令层负责折回 dispatch 认识的 snake_case。
 import {
   payloadBuild,
-  payloadBuildScript,
   payloadCapabilities,
   payloadDelete,
   payloadDownload,
-  payloadImport,
   payloadJob,
   payloadList,
-  payloadSaveBuildScript,
   withTimeout,
 } from "./commands.ts";
 import { httpStatusMessage, parseHttpError } from "./apiError.ts";
@@ -24,26 +20,16 @@ import type {
   ApiPayloadJobStatus,
   ApiPayloadSummary,
   PayloadBuildInput,
-  PayloadImportInput,
-  PayloadImportResult,
 } from "./payloadTypes.ts";
 
 /** 列表 / 任务轮询 / 能力探测超时，单位毫秒。 */
 const QUERY_TIMEOUT_MS = 8_000;
 
-/** 构建、导入、删除超时，单位毫秒；略大于 Rust 侧 10 秒，让 Rust 的错误先返回。 */
+/** 构建、删除超时，单位毫秒；略大于 Rust 侧 10 秒，让 Rust 的错误先返回。 */
 const ACTION_TIMEOUT_MS = 12_000;
 
 /** 下载超时，单位毫秒。产物可能有几十 MB，且包含 base64 解码与落盘。 */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
-
-/**
- * 前端允许导入的最大产物字节数（32 MiB）。
- *
- * core 侧上限是 64 MiB，但 base64 会膨胀约 1.34 倍，且命令调用要整体超时；
- * 32 MiB 给常见 Phantom 产物留足余量，也避免用户传到一半才失败。
- */
-export const IMPORT_MAX_BYTES = 32 * 1024 * 1024;
 
 /**
  * 载荷命令入口集合。
@@ -60,14 +46,8 @@ export interface PayloadGateway {
   job(jobId: string): Promise<unknown>;
   /** 探测本机构建能力；返回 `{ phantom_buildable, platform }`。 */
   capabilities(): Promise<unknown>;
-  /** 导入外部构建机产出的产物。 */
-  import(params: Record<string, unknown>): Promise<unknown>;
-  /** 导出 Phantom 构建脚本；返回 `{ script, filename }`。 */
-  buildScript(listener: string): Promise<unknown>;
   /** 删除一条构建记录与产物。 */
   remove(id: string): Promise<unknown>;
-  /** 保存构建脚本到下载目录；返回落盘绝对路径。 */
-  saveBuildScript(filename: string, content: string): Promise<string>;
   /** 下载产物到系统下载目录；返回落盘绝对路径。 */
   download(id: string, name?: string): Promise<string>;
 }
@@ -78,11 +58,8 @@ const defaultGateway: PayloadGateway = {
   build: (params) => payloadBuild(params),
   job: (jobId) => payloadJob(jobId),
   capabilities: () => payloadCapabilities(),
-  import: (params) => payloadImport(params),
-  buildScript: (listener) => payloadBuildScript(listener),
   remove: (id) => payloadDelete(id),
   download: (id, name) => payloadDownload(id, name),
-  saveBuildScript: (filename, content) => payloadSaveBuildScript(filename, content),
 };
 
 /**
@@ -174,77 +151,6 @@ export async function getPayloadCapabilities(
 }
 
 /**
- * 导入在外部构建机（例如 Linux 编译机）编译好的 Phantom ELF。
- *
- * 只登记元数据与产物，不在本机编译；监听器名用于归属与展示。
- *
- * @param input 监听器、文件名与 base64 产物
- * @param gateway 命令入口，测试可注入假实现
- * @returns `{ payload_id, name, size_bytes }`
- */
-export async function importPayload(
-  input: PayloadImportInput,
-  gateway: PayloadGateway = defaultGateway,
-): Promise<PayloadImportResult> {
-  const response = (await withTimeout(
-    gateway.import({
-      listener: input.listener,
-      name: input.name,
-      // Tauri 形参是 camelCase；命令层再折回 dispatch 的 `artifact_base64`。
-      artifactBase64: input.artifact_base64,
-    }),
-    ACTION_TIMEOUT_MS,
-  )) as PayloadImportResult | null;
-  if (!response || typeof response.payload_id !== "string" || response.payload_id.length === 0) {
-    throw new Error("导入接口未返回 payload_id");
-  }
-  return response;
-}
-
-/**
- * 导出 Phantom 的 Linux 构建脚本（纯文本）。
- *
- * 脚本含回连地址、ECDH 公钥与初始化密钥，因此只应落到本机下载目录，
- * 拷到构建机后 chmod 600，并在构建完成后删除。
- *
- * @param listener 监听器名
- * @param gateway 命令入口，测试可注入假实现
- * @returns 脚本正文
- */
-export async function getPhantomBuildScript(
-  listener: string,
-  gateway: PayloadGateway = defaultGateway,
-): Promise<string> {
-  const response = (await withTimeout(gateway.buildScript(listener), QUERY_TIMEOUT_MS)) as {
-    script?: unknown;
-    filename?: unknown;
-  } | null;
-  if (!response || typeof response.script !== "string" || response.script.length === 0) {
-    throw new Error("构建脚本接口未返回内容");
-  }
-  return response.script;
-}
-
-/**
- * 把 Phantom 构建脚本写入本机下载目录。
- *
- * 脚本含初始化密钥，因此目录由 Rust 侧固定为用户下载目录，
- * 前端只传文件名与正文，不接受任意路径。
- *
- * @param filename 落盘文件名（由 `getPhantomBuildScript` 返回）
- * @param content 脚本正文
- * @param gateway 命令入口，测试可注入假实现
- * @returns 落盘后的绝对路径
- */
-export async function saveBuildScript(
-  filename: string,
-  content: string,
-  gateway: PayloadGateway = defaultGateway,
-): Promise<string> {
-  return withTimeout(gateway.saveBuildScript(filename, content), ACTION_TIMEOUT_MS);
-}
-
-/**
  * 删除一条载荷构建记录及其产物。
  *
  * @param id 载荷 ID
@@ -279,19 +185,14 @@ const ERROR_LABELS: Record<string, string> = {
   PAYLOAD_BUILD_LISTENER_LOOKUP_FAILED: "读取监听器失败，无法提交构建",
   PAYLOAD_BUILD_CREATE_FAILED: "创建构建任务失败",
   ECDH_KEYPAIR_LOAD_FAILED: "读取监听器 ECDH 密钥失败",
-  PAYLOAD_IMPORT_FAILED: "导入载荷失败",
-  PAYLOAD_IMPORT_LISTENER_LOOKUP_FAILED: "读取监听器失败，无法确认产物归属",
   PAYLOAD_DOWNLOAD_FAILED: "下载载荷失败",
   PAYLOAD_STALE: "监听器配置已变更，旧载荷已失效，请重新构建",
   PAYLOAD_DELETE_FAILED: "删除载荷失败",
-  PAYLOAD_BUILD_SCRIPT_LISTENER_LOOKUP_FAILED: "读取监听器失败，无法生成构建脚本",
   UNSUPPORTED_LISTENER: "该监听器不支持 Phantom 构建",
-  BUILD_SCRIPT_FAILED: "生成构建脚本失败",
-  PAYLOAD_TOO_LARGE: "产物超过导入大小上限",
 };
 
 /** 需要附带服务端原文的错误码：具体原因对排查有价值。 */
-const DETAILED_CODES = new Set(["INVALID_ARGS", "PAYLOAD_TOO_LARGE"]);
+const DETAILED_CODES = new Set(["INVALID_ARGS"]);
 
 /** 把任意载荷操作错误转成适合 Toast 展示的一行中文。 */
 export function payloadErrorMessage(error: unknown): string {

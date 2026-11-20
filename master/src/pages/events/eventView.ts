@@ -19,7 +19,6 @@ export const FAMILY_TABS: { key: FamilyFilter; label: string }[] = [
   { key: "all", label: "全部" },
   { key: "session", label: "会话" },
   { key: "listener", label: "监听器" },
-  { key: "teamserver", label: "服务端" },
   { key: "other", label: "其他" },
 ];
 
@@ -29,8 +28,6 @@ export const FAMILY_LABELS: Record<EventFamily, string> = {
   session: "会话",
   /** 监听器域：增删改、标记、错误 */
   listener: "监听器",
-  /** 服务端域：日志、profile、数据库状态 */
-  teamserver: "服务端",
   /** 其余家族 */
   other: "其他",
 };

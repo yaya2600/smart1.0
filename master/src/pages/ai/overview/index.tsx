@@ -24,7 +24,6 @@ import { BatchUninstallDialog } from "../../../components/BatchUninstallDialog";
 import { canUninstallSession } from "../../../lib/uninstallAgent";
 import type { BatchDeleteMode } from "../../../lib/batchAgentActions";
 import { LISTENER_OPTIONS_BASE } from "./constants";
-import { syncTextOf } from "./helpers";
 import { OverviewHeader } from "./OverviewHeader";
 import { OverviewTable } from "./OverviewTable";
 import { OverviewFooter } from "./OverviewFooter";
@@ -45,9 +44,8 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   // 当前选中会话 ID（行高亮）
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // 真实会话数据：来自会话数据源，失败时只显示错误空态
-  // 数据源返回值语义：sessions 是最近一次成功快照，error 非空时仍保留旧快照，
-  // lastSyncedAt 只用于面板脚的「上次同步」文案。
-  const { sessions, error, loading, lastSyncedAt, refresh } = useSessions();
+  // 数据源返回值语义：sessions 是最近一次成功快照，error 非空时仍保留旧快照。
+  const { sessions, error, loading, refresh } = useSessions();
   // 搜索框 DOM 引用：Ctrl+K 聚焦用
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -190,10 +188,6 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
     onOpenDrawer(row);
   };
 
-  // 面板脚同步文案：加载中 / 失败 / 相对时间 / 尚未同步
-  // 文案优先级：加载中 > 失败 > 相对时间 > 尚未同步。
-  const syncText = syncTextOf(loading, error, lastSyncedAt);
-
   // 结构自上而下：头部 → 条件批量条 → 表格 → 面板脚 → 两个条件弹窗。
   // 条件块都用三元而非 &&，避免 0 或空串被当作可渲染节点。
   return (
@@ -236,13 +230,12 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         isEmpty={isEmpty}
       />
 
-      {/* 面板脚同时承担分页与同步文案：isEmpty 时切换为空态脚注 */}
+      {/* 面板脚承担分页：isEmpty 时切换为空态脚注 */}
       <OverviewFooter
         isEmpty={isEmpty}
         emptyFoot={emptyState.foot}
         visibleCount={visible.length}
         totalCount={sessions.length}
-        syncText={syncText}
         pager={pager}
         loading={loading}
       />

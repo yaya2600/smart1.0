@@ -77,22 +77,3 @@ export interface PayloadBuildInput {
   amsi_etw?: "hwbp" | "patch" | "none";
 }
 
-/** 导入 Phantom 产物时的请求体；导入只接受 ELF。 */
-export interface PayloadImportInput {
-  /** 生成该产物所用的监听器名；决定界面权限与展示归属 */
-  listener: string;
-  /** 产物文件名，必须以 phantom 开头，服务端据此识别 agent 类型 */
-  name: string;
-  /** 原始 ELF 文件的 base64 文本 */
-  artifact_base64: string;
-}
-
-/** `payload_import` 的返回结构。 */
-export interface PayloadImportResult {
-  /** 导入后的载荷 ID，可直接用于下载与删除 */
-  payload_id: string;
-  /** 服务端清洗后的最终文件名 */
-  name: string;
-  /** 产物字节数 */
-  size_bytes: number;
-}
