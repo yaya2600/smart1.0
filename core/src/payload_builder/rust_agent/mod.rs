@@ -17,7 +17,7 @@ use red_cell_common::operator::CompilerDiagnostic;
 use super::cache::{CacheKey, source_fingerprint};
 use super::{
     BuildProgress, MAX_STDERR_TAIL_LINES, PayloadArtifact, PayloadBuildError,
-    PayloadBuilderService, append_manifest, build_manifest,
+    PayloadBuilderService, append_manifest, build_manifest, cargo_zigbuild_available,
     phantom_build_supported_on_current_host, workspace_root, zig_executable_path,
 };
 
@@ -81,17 +81,25 @@ impl PayloadBuilderService {
         // 编译，Windows / macOS 主机则靠 zig 交叉链接（cargo-zigbuild）。
         // 找不到 zig 时提前给出可操作的提示，而不是让 cargo 抛出一串与
         // 真实原因无关的依赖编译错误。
-        if agent_name == "phantom" && !phantom_build_supported_on_current_host() {
-            return Err(PayloadBuildError::ToolchainUnavailable {
-                message: "Phantom 交叉编译需要 zig：请安装 zig（例如 pip install ziglang），把 zig 加入 PATH 或设置 ZIG 环境变量后重试".to_owned(),
-            });
-        }
-
         // 非 Linux 主机上 Phantom 走 `cargo zigbuild`：由 zig 提供 glibc
         // 交叉链接（默认 glibc 2.17 下限）。这里必须用动态链接目标而不是
         // musl 静态目标，否则 Phantom 的 x11-dl 无法 dlopen libX11/libXtst，
         // 截图与屏幕控制都会失效。
         let cross_link_via_zig = agent_name == "phantom" && !cfg!(target_os = "linux");
+
+        if cross_link_via_zig && !phantom_build_supported_on_current_host() {
+            return Err(PayloadBuildError::ToolchainUnavailable {
+                message: "Phantom 交叉编译需要 zig：请执行 pip install ziglang，再把 zig 加入 PATH 或设置 ZIG 环境变量；设置完成后直接重试即可，不需要重启本程序".to_owned(),
+            });
+        }
+
+        // zig 就绪但 cargo-zigbuild 没装时，cargo 只会报 "no such command:
+        // zigbuild"，离真正原因（缺子命令）太远。这里提前拦下，直接说明要装哪个。
+        if cross_link_via_zig && !cargo_zigbuild_available() {
+            return Err(PayloadBuildError::ToolchainUnavailable {
+                message: "Phantom 交叉编译需要 cargo-zigbuild 子命令：请执行 cargo install cargo-zigbuild 后重试".to_owned(),
+            });
+        }
 
         // Derive the environment variable prefix from the agent name
         // (e.g. "phantom" → "PHANTOM", "specter" → "SPECTER").

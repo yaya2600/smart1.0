@@ -1421,3 +1421,39 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **新增自检命令**：`python scripts/db_slim.py --verify`，只读核对每库「记录数 / done 数 / 有路径 / 文件在 / 缺失 / 大小不符 / 孤儿 / 内联 BLOB / 目录字节」。实测：autotest 20/20、havoc 1/1、phantom-test 1/1、test 31 行中 15 条 done；合计 53 行、37 条有路径、37 个文件在、缺失 0、孤儿 0。`db_slim.py` 的抽 BLOB 目标目录也改为按库函数 `artifacts_dir_for()`。
 - **质量门**：`cargo fmt --all -- --check` 通过；裸 `cargo check` 通过；`cargo clippy -p smartlink-core -p smartlink-app --lib` 无告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2113 passed**；`cargo test -p smartlink-app --lib -- --test-threads=1` **101 passed**。
 - **下一步**：无。以后新建库自动使用自己的子目录；启动清扫会兜住异常退出留下的孤儿文件，`--verify` 可随时复查。
+
+### 11.49 第六十四轮 · 「未找到 zig」误报修复 + 前端打开载荷弹窗时重查构建能力（2026-11-20）
+
+- **工单（用户原话）**：界面「新建载荷」报「未找到 zig，无法在本机交叉编译 Phantom……或改在 Linux 构建机上生成后导入」，用户要求**本机直接出载荷**，不接受推给 Linux 构建机。
+- **真正的原因不是没装 zig**，而是找不到它：Windows 进程的环境变量是**程序启动那一瞬间拍下的快照**，用户后来用 setx 或「系统属性」写进注册表的用户级变量，已经在运行的进程读不到。旧代码只查 `ZIG` 和进程 `PATH` 两个地方，于是明明装着 zig 也报「没找到」。
+- **本机实况（复核过）**：
+
+| 项 | 值 |
+| --- | --- |
+| zig 实体 | `C:\Program Files\Python315\Lib\site-packages\ziglang\zig.exe`（存在，0.17.1） |
+| 本进程 `ZIG` | 空 |
+| `where.exe zig` | 找不到 |
+| 用户级 `ZIG`（注册表 HKCU\Environment） | 已设，指向上面的路径 |
+| cargo-zigbuild | `C:\Users\Administrator\.cargo\bin\cargo-zigbuild.exe` v0.24.1 |
+
+- **修复（Rust）**：`core/src/payload_builder/mod.rs` 的 `zig_executable_path()` 改成三级查找：① 进程 `ZIG`；② 进程 `PATH` 里逐个目录找 `zig.exe`；③（Windows）读 `HKCU\Environment` 的 `ZIG`，再从用户级 `Path` 补一遍。注册表值支持 `%VAR%` 展开（认不出的变量原样保留），路径里有空格也能正确取到。查找结果只在本次构建内使用，**装好 zig 直接重试即可，不用重启程序**。
+- **顺带修的两处体验**：
+  - `core/src/payload_builder/rust_agent/mod.rs`：把「缺 zig」和「缺 cargo-zigbuild」拆成两条不同的报错，不再让人以为两者是同一件事；文案改成「装好后直接重试，不需要重启本程序」。
+  - 前端 `master/src/lib/usePayloadCapabilities.ts` 从只返回能力快照改成 `{ capabilities, refresh }`；`master/src/pages/Payloads.tsx` 点「新建载荷」时先 `refreshCapabilities()` 再开弹窗；`master/src/components/PayloadBuildDialog.tsx` 两处灰置/报错文案改成人话，删掉「去 Linux 构建机」的建议。因为 `app/src/core/dispatch/payload.rs` 的 `payload.capabilities` 也走同一个 `phantom_build_supported_on_current_host()`，这一改同时把「Phantom 选项是灰的」也修好了。
+- **单测**：`core/src/payload_builder/tests/zig.rs` 追加 5 个 Windows 用例，覆盖注册表输出解析（值含空格、大小写不敏感）和 `%VAR%` 展开（含未知变量保留原样、嵌套多次展开）。
+- **真机端到端（不是模拟）**：临时用例走完整链路 `profiles/phantom-test.yaotl` → `Profile::parse` → `PayloadBuilderService::from_profile` → `build_payload("Phantom")`，实测输出：
+
+```
+zig = Some("C:\\Program Files\\Python315\\Lib\\site-packages\\ziglang\\zig.exe")
+supported = true
+[Info] building phantom (x86_64-unknown-linux-gnu.2.17)
+[Info] phantom binary [4614552 bytes]
+[Good] payload generated
+ARTIFACT 4614898 bytes, name=phantom
+test result: ok · 29.87s
+```
+
+即：Windows 本机直接产出 4,614,898 字节的动态链接 ELF（Phantom 载荷），耗时 29.87 秒，不再出现「未找到 zig」。临时用例文件已删除。
+- **质量门**：`cargo fmt --all -- --check` 无 diff；裸 `cargo check` 0 错；`cargo clippy -p smartlink-core -- -D warnings` 干净；`cargo test -p smartlink-core --lib payload_builder::tests::zig -- --test-threads=1` **13 passed**；`cd master; pnpm build` 通过（3.59 s，仅既有 chunk 体积 warning）；`cargo build --release -p master` 通过，`target\release\SmartLink.exe` 27,526,144 字节（2026-11-20 21:43:52）。
+- **如实说明**：`cargo clippy -p smartlink-core --all-targets` 仍报 13 处告警，全部是仓库里原本就有的（如「`mod tests` 声明之后还有函数」、「建议用 `chunks_exact`」之类），本轮一行没碰，不混进这次提交去改。
+- **下一步**：无阻塞。以后换机器只要 zig 在进程 `ZIG`、进程 `PATH` 或用户级环境变量三处之一，就能本机构建 Phantom；Linux 构建机这条路保留但不再必需。

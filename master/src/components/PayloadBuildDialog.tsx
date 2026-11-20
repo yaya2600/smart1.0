@@ -223,7 +223,7 @@ export function PayloadBuildDialog({
                     aria-pressed={active}
                     disabled={disabled}
                     title={
-                      disabled ? "Phantom 需要在 Linux 主机上构建，或在 Windows/macOS 上安装 zig 交叉编译" : undefined
+                      disabled ? "Phantom 交叉编译需要 zig 与 cargo-zigbuild；装好后重新打开本弹窗即可" : undefined
                     }
                     onClick={() => setAgent(value)}
                   >
@@ -343,7 +343,7 @@ export function PayloadBuildDialog({
               ? isRustAgent
                 ? "Phantom / Specter 是 Rust agent，只产出 64 位二进制（Specter 为 Windows 可执行文件，Phantom 为 Linux ELF），架构与格式已锁定。"
                 : "Demon / Archon 由 C/ASM 交叉编译，支持 x64 / x86 与 exe / dll / bin / staged / raw；raw 仅 x64。"
-              : "未找到 zig，无法在本机交叉编译 Phantom。请安装 zig 并加入 PATH（或设置 ZIG 指向 zig 可执行文件），或改在 Linux 构建机上生成后导入。"}
+              : "未找到 zig，暂时不能构建 Phantom。执行 pip install ziglang 后重新打开本弹窗即可；若 zig 已装好，请确认 ZIG 环境变量指向 zig.exe。"}
           </p>
 
           <DialogFooter>

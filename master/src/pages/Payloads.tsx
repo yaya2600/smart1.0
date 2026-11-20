@@ -98,8 +98,8 @@ interface ActiveJob {
 
 export function Payloads() {
   const { payloads, loading, refreshing, error, refresh } = usePayloads();
-  // 当前主机的构建能力：Windows 主机上 Phantom 不可构建
-  const capabilities = usePayloadCapabilities();
+  // 当前主机的构建能力：Windows 主机上 Phantom 不可构建；打开弹窗时重查一次
+  const { capabilities, refresh: refreshCapabilities } = usePayloadCapabilities();
   // 构建弹窗需要监听器列表：只读，不在这里做写操作
   const { listeners } = useListeners();
   const toast = useToast();
@@ -308,7 +308,15 @@ export function Payloads() {
           </div>
         </div>
         <div className="panel-actions">
-          <Button variant="primary" type="button" onClick={() => setBuildOpen(true)}>
+          <Button
+            variant="primary"
+            type="button"
+            onClick={() => {
+              // 重查一次能力：用户可能刚装好 zig，不必重启程序
+              refreshCapabilities();
+              setBuildOpen(true);
+            }}
+          >
             新建载荷
           </Button>
         </div>

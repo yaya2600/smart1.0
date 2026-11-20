@@ -22,8 +22,9 @@ use demon_config::{
 use formats::{Architecture, OutputFormat};
 pub use toolchain::ToolchainVersion;
 use toolchain::{
-    GCC_MIN_VERSION, NASM_MIN_VERSION, Toolchain, parse_gcc_version, parse_nasm_version,
-    resolve_executable, run_version_command, verify_tool_version_with,
+    GCC_MIN_VERSION, NASM_MIN_VERSION, Toolchain, find_in_path_or_common_locations,
+    parse_gcc_version, parse_nasm_version, resolve_executable, run_version_command,
+    verify_tool_version_with,
 };
 
 use std::ffi::OsStr;
@@ -58,7 +59,15 @@ pub fn phantom_build_supported_on_current_host() -> bool {
 
 /// 定位 zig 可执行文件，供非 Linux 主机的 Phantom 交叉编译使用。
 ///
-/// 查找顺序：`ZIG` 环境变量指向的文件 → PATH 里的 `zig` / `zig.exe`。
+/// 查找顺序：
+/// 1. `ZIG` 环境变量指向的文件；
+/// 2. 进程 PATH 里的 `zig` / `zig.exe`；
+/// 3. （仅 Windows）用户级环境变量 `HKCU\Environment` 的 `ZIG`，再看其 `Path`。
+///
+/// 第 3 步不能省：进程的环境变量块是启动那一瞬间的快照，从资源管理器启动
+/// 的程序看不到之后才写入的用户级变量。少了它就会出现「zig 装好了、命令行
+/// 里 echo 也有值，程序仍报未找到 zig」这种自相矛盾的现象。
+///
 /// 找不到时返回 `None`，由调用方决定降级或报错。
 /// zig 在这里只承担“链接器 + libc 提供者”的角色：Rust 侧仍由 rustc 编译，
 /// 由 zig 把它与 glibc 交叉链接成 Linux 动态 ELF（glibc 下限 2.17）。
@@ -66,7 +75,130 @@ pub fn zig_executable_path() -> Option<PathBuf> {
     /// 允许用户显式指定 zig 路径的环境变量名。
     const ZIG_PATH_ENV: &str = "ZIG";
 
-    resolve_zig_path(std::env::var_os(ZIG_PATH_ENV).as_deref(), std::env::var_os("PATH").as_deref())
+    if let Some(found) = resolve_zig_path(
+        std::env::var_os(ZIG_PATH_ENV).as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    ) {
+        return Some(found);
+    }
+
+    #[cfg(windows)]
+    if let Some(found) = windows_user_env_zig() {
+        return Some(found);
+    }
+
+    None
+}
+
+/// `cargo zigbuild` 子命令是否可用，即 `cargo-zigbuild` 是否已安装。
+///
+/// Phantom 在非 Linux 主机上的构建命令是 `cargo zigbuild`：zig 提供 libc 与
+/// 链接器，`cargo-zigbuild` 负责把它接进 cargo。缺任何一个都产不出动态 ELF，
+/// 所以两者分开检查、分开报错，用户才知道该补哪一个。
+pub fn cargo_zigbuild_available() -> bool {
+    find_in_path_or_common_locations("cargo-zigbuild").is_some()
+}
+
+/// 从 Windows 用户级环境变量（注册表 `HKCU\Environment`）里找 zig。
+///
+/// 只作为进程环境块的后备来源：先看 `ZIG`，再看用户 `Path`。
+/// 两条都读不到时返回 `None`。
+#[cfg(windows)]
+fn windows_user_env_zig() -> Option<PathBuf> {
+    if let Some(raw) = windows_user_env_value("ZIG") {
+        let candidate = PathBuf::from(expand_windows_percent_vars(&raw));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    let user_path = windows_user_env_value("Path")?;
+    let expanded = expand_windows_percent_vars(&user_path);
+    resolve_zig_path(None, Some(OsStr::new(&expanded)))
+}
+
+/// 读取 `HKCU\Environment` 下单个变量的值。
+///
+/// 用系统自带的 `reg query`，不引入注册表 crate：只有在进程环境块里找不到
+/// zig 时才调一次，开销可忽略，也避免为一个后备分支新增平台依赖。
+#[cfg(windows)]
+fn windows_user_env_value(name: &str) -> Option<String> {
+    let output = std::process::Command::new("reg")
+        .args(["query", "HKCU\\Environment", "/v", name])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // reg 输出的标题部分按系统代码页编码，变量值本身（路径）是 ASCII；
+    // 有损解码足够用，也不会因为个别中文标题字节而整段失败。
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_reg_query_value(&text, name)
+}
+
+/// 纯函数：从 `reg query` 的输出里取出指定变量名的值。
+///
+/// 输出形如（变量名与类型标记之间是制表符或空格）：
+/// ```text
+/// HKEY_CURRENT_USER\Environment
+///     ZIG    REG_SZ    C:\Program Files\Python315\Lib\site-packages\ziglang\zig.exe
+/// ```
+/// 变量名按 Windows 规则大小写不敏感；值部分允许含空格，所以不能用
+/// `split_whitespace` 拼接，而是按类型标记的位置整段截取。
+#[cfg(windows)]
+fn parse_reg_query_value(output: &str, name: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim_start();
+        let mut tokens = trimmed.split_whitespace();
+        let Some(first) = tokens.next() else {
+            continue;
+        };
+        if !first.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let Some(kind) = tokens.next() else {
+            continue;
+        };
+        // 类型标记一定是 REG_SZ / REG_EXPAND_SZ 这类；不是就当没匹配上。
+        if !kind.starts_with("REG_") {
+            continue;
+        }
+        let value_start = trimmed.find(kind)? + kind.len();
+        return Some(trimmed[value_start..].trim().to_owned());
+    }
+    None
+}
+
+/// 展开 Windows 风格路径里的 `%VAR%`。
+///
+/// 用户环境变量常写成 `%USERPROFILE%\...` 这种形式（注册表里类型为
+/// `REG_EXPAND_SZ`）。未知变量原样保留，避免把路径越改越错。
+#[cfg(windows)]
+fn expand_windows_percent_vars(raw: &str) -> String {
+    let mut expanded = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        expanded.push_str(&rest[..start]);
+        let after_percent = &rest[start + 1..];
+        let Some(end) = after_percent.find('%') else {
+            // 落单的 % 不是变量引用，原样保留。
+            expanded.push('%');
+            expanded.push_str(after_percent);
+            return expanded;
+        };
+        let variable_name = &after_percent[..end];
+        match std::env::var(variable_name) {
+            Ok(value) => expanded.push_str(&value),
+            Err(_) => {
+                expanded.push('%');
+                expanded.push_str(variable_name);
+                expanded.push('%');
+            }
+        }
+        rest = &after_percent[end + 1..];
+    }
+    expanded.push_str(rest);
+    expanded
 }
 
 /// 纯函数：把「环境变量值 + PATH 内容」解析成 zig 可执行文件路径。
