@@ -1307,3 +1307,17 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **teamserver 事件族**：`lib/eventFeed.ts` 的 `EventFamily` 去掉 `"teamserver"`，`EVENT_TEAMSERVER` 改名 `EVENT_CORE_SERVICE = 0x10`，删四条 teamserver 事件常量与 `teamserverSummary()`；`pages/events/eventView.ts` 删「服务端」页签；`pages/logs/EventPanel.tsx` 页签计数去掉 `teamserver`。后端仍可能发 0x10，归入「其他」并生成摘要，事件不丢（`eventFeed.test.ts` 已按此断言改写）。
 - **状态栏**：`App.tsx` 的 `StatusBar` 去掉 props，只渲染版本号；`lib/useServerStatus.ts` 删 `latencyMs`（字段 / 计算 / 写入 / 清空），`connected` 保留给导航徽章；`index.css` 删 `.status-left` / `.status-sep` / `.status-online*` / `.status-conn` / `.status-good` 死样式，保留 `.statusbar` / `.status-right`。
 - **质量门**：`.\node_modules\.bin\tsc.cmd --noEmit` 0 错误；`.\node_modules\.bin\vite.cmd build` 成功；`node --experimental-strip-types --test src/lib/payloadActions.test.ts src/lib/eventFeed.test.ts` 13/13 通过；`index.css` 残留扫描 `operator|status-left|status-sep|status-online|status-conn|status-good|session-timer|.avatar` 零命中。
+
+### 11.43 第五十七轮 · 三处面板头改为单行（2026-11-20）
+
+- **工单（用户原话）**：「界面里这些地方都要做成一行」——截图三处：抓取结果（排序下拉独占一行）、日志文件（暂停刷新 / 清屏掉到第二行）、事件流（暂停显示 / 清空掉到第二行）。纯前端，作用域 `master/src`，不动 Rust。
+- **两处下拉定宽**：`pages/Loot.tsx` 排序下拉 `SelectTrigger` 加 `w-[120px] shrink-0`；`pages/logs/LogPanel.tsx` 日志文件下拉 `max-w-[260px]` 改为 `w-[210px]`。否则触发器宽度随内容变化，头部宽度不可预测。
+- **`index.css` 新增面板头单行段（插在「系统信息」段前）**：
+  - `.loot-panel` / `.logs-panel-body` / `.events-panel` 的 `.panel-head` 与 `.panel-title-group` 改 `flex-wrap: nowrap`，标题与页签保持定宽不折行。
+  - 关键修复：日志 / 事件两个 `.panel-actions` 此前**没有 flex 声明**，下拉与搜索框（均为 flex 块级）各占一行，这是按钮掉到第二排的真因；现统一补 `display:flex; align-items:center; justify-content:flex-end; gap:10px; flex:1 1 auto; min-width:0; flex-wrap:nowrap`。
+  - 搜索框弹性 `flex:1 1 120px; min-width:84px; max-width:320px`（抓取结果两个并排框上限 220px），宽屏不再拉成长条，窄屏优先让宽。
+  - 日志文件名 `SmartLink-20261120153057-1224.log` 会把触发器撑成三行高，补 `overflow:hidden` 与触发器内 `span` 的 `min-width:0 / text-overflow:ellipsis / white-space:nowrap`，改为省略号。
+  - 按钮加 `flex:none`，避免中文被压断。
+  - `@media (max-width: 1140px)` 恢复 `wrap`、搜索框整行、日志下拉整行。断点理由写进注释：侧栏 244 + 内容内边距 52，1100px 窗口下日志页「标题 + 5 页签」396px 已放不下，单行最低需求约 810px。
+- **验证**：`tsc --noEmit` exit 0；`vite build` 成功；headless Chrome 在真实 CSS 下量化（假侧栏 244px + 内容 padding 22/26）：1400px / 1160px 窗口三个面板头的子元素 top 全一致（单行），1141px 走 wrap 分支（断点生效）；1400px 截图目视确认三行皆单行对齐、日志文件名已省略。
+- **踩坑记录**：headless Chrome 不带唯一 `--user-data-dir` 时 `--window-size` 被钳到 764 宽，量到的是断点内的换行形态，曾造成两次假失败。

@@ -5848,6 +5848,106 @@ svg {
   }
 }
 
+/* ===== 面板头单行（抓取结果 / 日志文件 / 事件流） =====
+   三处工具组（下拉 + 搜索 + 按钮）内容多，通用规则会把它们折成两排甚至三排。
+   做法：面板头禁止换行；标题与页签保持原宽；工具组吃掉剩余宽度；
+   搜索框改为可收缩的弹性宽度（内部 input 已是 flex:1 + min-width:0），
+   并设上限避免宽屏下拉成一条长条；按钮不收缩，防止中文被压断。
+   日志文件下拉允许收缩到 150px，长文件名交给触发器自带的 truncate 省略。
+   窄屏还原见本段末尾的 1140px 覆写。 */
+.loot-panel .panel-head,
+.logs-panel-body .panel-head,
+.events-panel .panel-head {
+  flex-wrap: nowrap;
+}
+/* 标题与页签是定宽内容，被压窄只会让页签文字折断 */
+.loot-panel .panel-title-group,
+.logs-panel-body .panel-title-group,
+.events-panel .panel-title-group {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+/* 日志 / 事件两个工具组此前没有 flex 声明，子元素（下拉、搜索框都是块级 flex）
+   会各占一行，这里补成与抓取结果同一套横向排布 */
+.loot-panel .panel-actions,
+.logs-panel-body .panel-actions,
+.events-panel .panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex: 1 1 auto;
+  /* 允许工具组被压到比内容更窄，多出来的宽度由搜索框让出 */
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+/* 搜索框：可伸可缩，下限 84px 仍能看见放大镜和几个字，上限 320px 防止宽屏拉成条 */
+.loot-panel .panel-actions .search-box,
+.logs-panel-body .panel-actions .search-box,
+.events-panel .panel-actions .search-box {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 84px;
+  max-width: 320px;
+}
+/* 抓取结果的两个搜索框并排，上限再收紧一点，和原来 200px 的观感对齐 */
+.loot-panel .panel-actions .search-box {
+  max-width: 220px;
+}
+/* 下拉触发器：抓取结果按 120px 固定；日志文件按 210px 起步，空间不够时可缩到 150px */
+.loot-panel .panel-actions [data-slot="select-trigger"] {
+  flex: none;
+  width: 120px;
+}
+.logs-panel-body .panel-actions [data-slot="select-trigger"] {
+  flex: 0 1 auto;
+  width: 210px;
+  min-width: 150px;
+  /* 日志文件名动辄 30 多个字符，不省略就会把触发器撑成三行高 */
+  overflow: hidden;
+}
+.logs-panel-body .panel-actions [data-slot="select-trigger"] span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 按钮不参与收缩，避免中文按钮文字被压断 */
+.loot-panel .panel-actions > button:not([data-slot="select-trigger"]),
+.logs-panel-body .panel-actions > button:not([data-slot="select-trigger"]),
+.events-panel .panel-actions > button:not([data-slot="select-trigger"]) {
+  flex: none;
+}
+
+@media (max-width: 1140px) {
+  /* 断点定在 1140 而非更小的值：侧栏 244px + 内容内边距 52px 吃掉近 300px，
+     1100px 窗口下工具组只剩约 800px，而日志页“标题+5 个页签”单独就要 396px，
+     单行最低需求约 810px，再窄必定溢出。低于 1140px 恢复换行，搜索框独占一行。 */
+  .loot-panel .panel-head,
+  .logs-panel-body .panel-head,
+  .events-panel .panel-head {
+    flex-wrap: wrap;
+  }
+  .loot-panel .panel-actions,
+  .logs-panel-body .panel-actions,
+  .events-panel .panel-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .loot-panel .panel-actions .search-box,
+  .logs-panel-body .panel-actions .search-box,
+  .events-panel .panel-actions .search-box {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: none;
+  }
+  .logs-panel-body .panel-actions [data-slot="select-trigger"] {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+}
+
 /* 系统信息：左侧固定标签列 + 右侧等宽路径值；长路径允许折行不溢出。 */
 .system-body {
   padding: 14px 16px 18px;

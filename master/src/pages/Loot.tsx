@@ -187,7 +187,7 @@ export function Loot() {
         </div>
         <div className="panel-actions">
           <Select value={list.order} onValueChange={(value) => handleOrderChange(value as LootOrderKey)}>
-            <SelectTrigger className="h-[30px] text-[11.5px]" aria-label="选择排序口径">
+            <SelectTrigger className="h-[30px] w-[120px] shrink-0 text-[11.5px]" aria-label="选择排序口径">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
