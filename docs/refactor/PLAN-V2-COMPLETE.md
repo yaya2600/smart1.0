@@ -1288,3 +1288,12 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - `.events-alert` 类保留：`Loot.tsx:251`、`Settings.tsx:185`、`SystemInfo.tsx:94` 仍在用。
 - **质量门**：`node node_modules/typescript/bin/tsc --noEmit` 0 错误；`node node_modules/vite/bin/vite.js build` 成功；前端单测 327 passed / 0 failed；裸 `cargo check` 通过；`cargo fmt --all -- --check` 通过。本机无 npm / npx，前端命令一律走 Codex 自带 `node.exe`。
 - **测试计划同步**：`docs/test-plan.md` §5 标题改为「运行日志 · 事件流」并注明入口；6.2 补注截图页签已移除但记录仍落库；6.3 页签口径改为两档；末尾追加本轮 Last updated。
+
+### 11.41 第五十五轮 · install.sh 增加可选 Python 测试环境（2026-11-20）
+
+- **工单（用户原话）**：「可以添加支持吗？」——承接上一轮「脚本仓库为什么没有 Python」。结论：`scripts/` 保持 bash / PowerShell 不掺 Python，改成给 `install.sh` 加一个可选开关，需要时才装。
+- **改动**：`install.sh` 新增 `--python`（对应 `INSTALL_PYTHON` 变量），切换后安装 `python3` / `python3-venv` / `openssh-client` / `openssl`，并打印检测到的 Python 版本，低于 3.11 时告警（`automatic-test/requirements.txt` 依赖标准库 `tomllib`，3.11 才进标准库）。
+- **默认行为不变**：不带参数仍是「运行环境 + agent 工具链」，Python 不参与这个默认值，避免在最小化 Debian 上多装一套解释器。`--python` 可单独使用。
+- **章节重编号**：插入「2. Python 测试环境（可选）」后，原 2..6 顺延为 3..7；`install.sh` 非空行 193 → 239（仍低于 300 上限）。
+- **`scripts/README.md`（新增）**：记录三个脚本的调用者 / 触发时机 / 前置条件，并写清为什么这里不放 Python——三个脚本各自贴着运行环境（Linux 裸机准备 / Windows 本机配置 / 手工验收采样），用 Python 重写会形成「装 Python 之前先要 Python」；跨机器编排留在 `automatic-test/`。
+- **验证**：本机无 `bash` 命令，改用 Git 自带的 `C:\Program Files\Git\usr\bin\bash.exe` 执行 `-n install.sh` 通过（exit 0）；`install.sh --help` 与 `install.sh --bogus` 实跑输出正确（exit 0 / exit 1）。未执行真实 apt 安装。

@@ -7,9 +7,10 @@
 # 必须以 root 或 sudo 运行。
 #
 # 用法：
-#   sudo ./install.sh                  # 全装（运行环境 + agent 工具链）
+#   sudo ./install.sh                  # 全装运行环境 + agent 工具链（Python 默认不装）
 #   sudo ./install.sh --teamserver     # 只装运行环境与 payload 构建链
 #   sudo ./install.sh --agents         # 只装 Rust 交叉编译 target
+#   sudo ./install.sh --python         # 只装测试环境（Python 3 + ssh / openssl；默认不装）
 
 set -euo pipefail
 
@@ -25,28 +26,34 @@ info() { echo -e "${BOLD}[--]${NC}    $*"; }
 
 INSTALL_RUNTIME=0
 INSTALL_AGENTS=0
+# 可选的 Python 测试环境：默认不装。最小化 Debian 自带没有 python3，
+# 且 install.sh 自身不依赖 Python，只有显式 --python 时才拉取。
+INSTALL_PYTHON=0
 
 for arg in "$@"; do
     case "$arg" in
         --teamserver) INSTALL_RUNTIME=1 ;;
         --agents)     INSTALL_AGENTS=1 ;;
+        --python)     INSTALL_PYTHON=1 ;;
         --help|-h)
-            echo "用法: sudo $0 [--teamserver] [--agents]"
-            echo "  （不带参数 = 全装）"
+            echo "用法: sudo $0 [--teamserver] [--agents] [--python]"
+            echo "  （不带参数 = 全装运行环境 + agent 工具链；Python 需显式指定）"
             echo "  --teamserver  运行环境 + payload 构建链（nasm / MinGW / SQLite）"
             echo "  --agents      Rust 交叉编译 target（Phantom / Specter）"
+            echo "  --python      Python 3.11+ 与 ssh / openssl（automatic-test 跑测用）"
             exit 0
             ;;
         *)
             fail "未知参数: $arg"
-            echo "用法: sudo $0 [--teamserver] [--agents]"
+            echo "用法: sudo $0 [--teamserver] [--agents] [--python]"
             exit 1
             ;;
     esac
 done
 
-# 无参数时全装
-if [[ "$INSTALL_RUNTIME" -eq 0 && "$INSTALL_AGENTS" -eq 0 ]]; then
+# 无参数时全装运行环境 + agent 工具链。
+# Python 不参与这个默认值：它是可选的测试依赖，只在 --python 显式指定时安装。
+if [[ "$INSTALL_RUNTIME" -eq 0 && "$INSTALL_AGENTS" -eq 0 && "$INSTALL_PYTHON" -eq 0 ]]; then
     INSTALL_RUNTIME=1
     INSTALL_AGENTS=1
 fi
@@ -71,6 +78,7 @@ echo -e "${BOLD}=== SmartLink 安装器（单进程单用户） ===${NC}"
 WHAT_INSTALLING=()
 if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then WHAT_INSTALLING+=("runtime"); fi
 if [[ "$INSTALL_AGENTS"  -eq 1 ]]; then WHAT_INSTALLING+=("agent toolchains"); fi
+if [[ "$INSTALL_PYTHON"  -eq 1 ]]; then WHAT_INSTALLING+=("python"); fi
 info "安装内容: $(IFS='+'; echo "${WHAT_INSTALLING[*]}")"
 echo ""
 
@@ -108,7 +116,43 @@ info "安装: ${PKGS[*]}"
 apt-get install -y --no-install-recommends "${PKGS[@]}"
 ok "系统包安装完成"
 
-# ── 2. payload 构建工具链 ─────────────────────────────────────────────────────
+# ── 2. Python 测试环境（可选） ────────────────────────────────────────────────
+#
+# automatic-test/ 只用 Python 标准库，但 tomllib 从 3.11 才进标准库，所以要卡版本。
+# install.sh 自身不依赖 Python，这一段只在显式 --python 时执行。
+
+if [[ "$INSTALL_PYTHON" -eq 1 ]]; then
+    echo ""
+    echo "--- Python 测试环境 ---"
+
+    # python3          —— 测试台解释器（标准库即可，不装任何 pip 包）
+    # python3-venv     —— 需要隔离环境时用，不影响系统 Python
+    # openssh-client   —— 测试台用 ssh / scp 把 payload 部署到靶机
+    # openssl          —— scenario 13 的 AES-256-CTR 与证书指纹计算
+    TEST_ENV_PKGS=(
+        python3
+        python3-venv
+        openssh-client
+        openssl
+    )
+
+    info "安装: ${TEST_ENV_PKGS[*]}"
+    apt-get install -y --no-install-recommends "${TEST_ENV_PKGS[@]}"
+    ok "Python 安装完成"
+
+    # automatic-test/requirements.txt 要求 >= 3.11（tomllib），低于该版本直接告警
+    PY_VER="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "0.0")"
+    PY_MAJOR="${PY_VER%%.*}"
+    PY_MINOR="${PY_VER##*.}"
+    if [[ "$PY_MAJOR" -lt 3 || ( "$PY_MAJOR" -eq 3 && "$PY_MINOR" -lt 11 ) ]]; then
+        warn "检测到 Python $PY_VER —— automatic-test 需要 3.11+（标准库 tomllib）"
+        warn "Ubuntu 22.04 自带 3.10；请升级到 24.04，或用 deadsnakes PPA 单独装新版"
+    else
+        ok "Python $PY_VER（满足 >= 3.11）"
+    fi
+fi
+
+# ── 3. payload 构建工具链 ─────────────────────────────────────────────────────
 
 if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then
     echo ""
@@ -126,7 +170,7 @@ if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then
     fi
 fi
 
-# ── 3. 运行目录 ───────────────────────────────────────────────────────────────
+# ── 4. 运行目录 ───────────────────────────────────────────────────────────────
 
 echo ""
 echo "--- 运行目录 ---"
@@ -150,7 +194,7 @@ if [[ "$INSTALL_RUNTIME" -eq 1 ]]; then
     create_dir "$SCRIPT_DIR/logs"   # tracing 落盘日志（50MB 滚动，保留 20 份）
 fi
 
-# ── 4. Agent Rust 交叉编译 target ─────────────────────────────────────────────
+# ── 5. Agent Rust 交叉编译 target ─────────────────────────────────────────────
 
 if [[ "$INSTALL_AGENTS" -eq 1 ]]; then
     echo ""
@@ -198,7 +242,7 @@ if [[ "$INSTALL_AGENTS" -eq 1 ]]; then
     fi
 fi
 
-# ── 5. 产物检查 ───────────────────────────────────────────────────────────────
+# ── 6. 产物检查 ───────────────────────────────────────────────────────────────
 
 echo ""
 echo "--- 产物 ---"
@@ -213,7 +257,7 @@ else
     echo "       cargo bin 目标名即 SmartLink，无需事后改名"
 fi
 
-# ── 6. 摘要 ───────────────────────────────────────────────────────────────────
+# ── 7. 摘要 ───────────────────────────────────────────────────────────────────
 
 echo ""
 echo -e "${BOLD}=== 安装完成 ===${NC}"
@@ -231,5 +275,13 @@ if [[ "$INSTALL_AGENTS" -eq 1 ]]; then
     echo "  Phantom:  cd agent/phantom && cargo build --release --target x86_64-unknown-linux-gnu"
     echo "  Specter:  pwsh -File agent/specter/build-msvc-static.ps1"
     echo "  Archon:   cd agent/archon && make   （需要 --teamserver 提供的 nasm + MinGW）"
+    echo ""
+fi
+
+if [[ "$INSTALL_PYTHON" -eq 1 ]]; then
+    echo "端到端测试（automatic-test）:"
+    echo "  cp automatic-test/config/env.toml.example automatic-test/config/env.toml"
+    echo "  python3 automatic-test/test.py --scenario all"
+    echo "  （只用标准库，需要 Python 3.11+；被测程序为仓库根的 SmartLink.exe）"
     echo ""
 fi

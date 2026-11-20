@@ -16,6 +16,14 @@ sudo ./install.sh
 sudo ./install.sh --agents
 ```
 
+这台机器如果还要直接跑端到端测试台（`automatic-test/`，只用 Python 标准库），加 `--python`：
+
+```bash
+sudo ./install.sh --python   # python3(>=3.11) + python3-venv + openssh-client + openssl
+```
+
+Python 默认不装：`install.sh` 自身不依赖它，最小化 Debian 也没有 python3。
+
 ## 2. 构建
 
 ```bash
