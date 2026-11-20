@@ -73,7 +73,7 @@ const AUTO_SUCCESS_DISTILL_SYSTEM_PROMPT: &str = "\
 你是知识蒸馏器，把一次已经成功的运维/安全操作回合提炼成可复用的长期知识。\n\
 只输出 JSON 数组，不要 markdown 代码块，不要任何解释。每项字段：\n\
 kind（fact=事实、procedure=可复现步骤、lesson=经验教训、environment=环境信息）、\n\
-title（6-80 字，必须能让未来的操作员一眼看懂主题）、\n\
+title（6-80 字，必须能让未来的用户一眼看懂主题）、\n\
 content（30-1500 字，写清具体命令、路径与结果）、tags（逗号分隔，可为空）。\n\
 要求：\n\
 1. 只记录本轮明确出现且可验证的事实与步骤，不推测、不补全。\n\
@@ -2649,8 +2649,8 @@ fn describe_target(tool: &str, args: &Value) -> String {
     if let Some(name) = args.get("name").and_then(Value::as_str) {
         return format!("监听器 {name}");
     }
-    // teamserver 通用通道：目标是接口命令名。
-    if tool == crate::ai::tools::TOOL_TEAMSERVER_API
+    // SmartLink 通用通道：目标是接口命令名。
+    if tool == crate::ai::tools::TOOL_SMARTLINK_API
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
         return format!("接口 {command}");
@@ -2660,7 +2660,7 @@ fn describe_target(tool: &str, args: &Value) -> String {
         return args
             .get("cwd")
             .and_then(Value::as_str)
-            .map_or_else(|| "teamserver 本机".to_owned(), |cwd| format!("teamserver 本机 {cwd}"));
+            .map_or_else(|| "本机".to_owned(), |cwd| format!("本机 {cwd}"));
     }
     if let Some(command) = args.get("command").and_then(Value::as_str) {
         return command.chars().take(60).collect();
@@ -3092,7 +3092,7 @@ fn render_transcript(messages: &[ChatMessage], max_chars: usize) -> String {
     let mut text = String::new();
     for message in messages {
         let role = match message.role {
-            ChatRole::User => "操作员",
+            ChatRole::User => "用户",
             ChatRole::Assistant => "助手",
         };
         text.push_str(&format!("[{role}]\n"));
@@ -3264,7 +3264,7 @@ fn normalize_agent_value(value: &Value) -> Option<Value> {
 
 /// 组装 system prompt，并把当前 agent 列表注入上下文。
 ///
-/// 返回值第二项是服务端根据实时列表算出的强制注销计划：只有操作员明确
+/// 返回值第二项是服务端根据实时列表算出的强制注销计划：只有用户明确
 /// 要求清理非活跃会话时才存在。模型首轮漏调用工具时用它兜底。
 async fn build_system_prompt(
     core: &dyn CoreDispatch,
@@ -3292,7 +3292,7 @@ async fn build_system_prompt(
                 .filter_map(|call| call.input.get("agent").map(Value::to_string))
                 .collect();
             format!(
-                "\n本轮强制计划：操作员已经明确要求清理全部非活跃会话。下列 {} 个 agent 的 `Active` 为 false，必须全部注销：\n{}\n请在本轮一次性发出 {} 个 `agent_kill` 调用，`mode` 固定为 `deregister`；不要反问，不要只回复文字。\n",
+                "\n本轮强制计划：用户已经明确要求清理全部非活跃会话。下列 {} 个 agent 的 `Active` 为 false，必须全部注销：\n{}\n请在本轮一次性发出 {} 个 `agent_kill` 调用，`mode` 固定为 `deregister`；不要反问，不要只回复文字。\n",
                 calls.len(),
                 ids.join("\n"),
                 calls.len()
@@ -3302,8 +3302,8 @@ async fn build_system_prompt(
     };
 
     let prompt = format!(
-        "你是 SmartLink teamserver 内置的作战助手，服务于操作员 `{operator}`。\n\
-         你可以操作 teamserver 的全部功能：agent、监听器、载荷、loot、凭据、操作员、任务和 agent 分组。也可以直接在 teamserver 所在机器上读写代码、运行编译和测试，并安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等）。\n\
+        "你是 SmartLink 单机单用户控制台的内置助手，当前用户就是本机操作者（`{operator}` 恒为 `local`）。\n\
+         你可以操作 SmartLink 的全部功能：agent、监听器、载荷、loot、凭据和任务。也可以直接在运行 SmartLink 的本机上读写代码、运行编译和测试，并安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等）。\n\
          当前工作区根目录：`{workspace}`（`workspace_read_file` / `workspace_write_file` / `workspace_edit_file` 只能访问该目录内的文件）。源码通常在它的子目录里（例如 `src/`）；路径不确定时先用 `workspace_shell` 执行 `ls`、`find` 或 `pwd` 确认，不要臆测。\n\
          规则：\n\
          1. 需要真实执行时调用工具，绝不编造命令输出、文件内容或 agent 状态。\n\
@@ -3311,8 +3311,8 @@ async fn build_system_prompt(
          3. 删除、格式化、关机、停服务、杀进程、清日志、注销 agent、停止监听器会触发人工确认；调用前先用一句话说明要做什么。\n\
          4. 需要看界面时调用 `screen_read`：它自带缩放与 region 裁剪，单 run 最多 20 次；只有取原图才用 agent_exec 的 `screenshot` 命令。读屏是低频动作，只有任务明确要求看屏幕时才用，日常核对结果一律看 stdout。\n\
          5. 注销 agent 时按列表里的 `Active` 选 mode：`Active: false`（离线）必须用 `deregister`，它只删除服务端记录；`Active: true` 用 `graceful` 下发终止命令；只有在线且要求立刻从列表消失时才用 `force`。离线 agent 收不到终止命令，用 graceful 记录不会消失。\n\
-         6. 只要操作员给出明确动作（执行、上传、下载、截图、注销、清理、启动、停止），本轮必须直接调用工具；禁止只回复“我可以帮你……”，禁止反问，禁止让操作员再给一遍 agent ID。只有目标完全无法从当前列表推断时，才允许追问一次。\n\
-         7. 执行命令、传文件、注销 agent、启停监听器优先用专用工具。其余任何 teamserver 功能都用 `teamserver_api`：`command` 填会话命令名，`args` 填该命令自己的参数对象。例如列出监听器用 `listener.list`，新建监听器用 `listener.create`，构建载荷用 `payload.build` 后轮询 `payload.job`，查 loot 用 `loot.list` / `loot.show`，管理操作员用 `operator.*`，改 agent 分组用 `agent.set_groups`。不要因为“工具里没看到”就回答做不到。轮询异步任务（如 `payload.job`）时每次调用间隔 3-5 秒、最多 20 次；过程轮不要输出“继续轮询”“仍在运行”这类过渡语。\n\
+         6. 只要用户给出明确动作（执行、上传、下载、截图、注销、清理、启动、停止），本轮必须直接调用工具；禁止只回复“我可以帮你……”，禁止反问，禁止让用户再给一遍 agent ID。只有目标完全无法从当前列表推断时，才允许追问一次。\n\
+         7. 执行命令、传文件、注销 agent、启停监听器优先用专用工具。其余任何核心功能都用 `smartlink_api`：`command` 填会话命令名，`args` 填该命令自己的参数对象。例如列出监听器用 `listener.list`，新建监听器用 `listener.create`，构建载荷用 `payload.build` 后轮询 `payload.job`，查 loot 用 `loot.list` / `loot.query`，删抓取结果用 `loot.delete`，看服务状态用 `status`，查路径用 `paths`。不要因为“工具里没看到”就回答做不到。轮询异步任务（如 `payload.job`）时每次调用间隔 3-5 秒、最多 20 次；过程轮不要输出“继续轮询”“仍在运行”这类过渡语。\n\
          8. 批量指令要在同一条回复里一次性发完全部调用；界面会合并成一次确认。\n\
          9. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
          10. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\
@@ -3527,19 +3527,16 @@ mod tests {
         assert!(content.contains("已截断"), "超长内容必须标注截断");
     }
 
-    /// teamserver 通用通道的目标是接口命令名，本机 shell 标明执行位置。
+    /// SmartLink 通用通道的目标是接口命令名，本机 shell 标明执行位置。
     #[test]
     fn pending_item_target_covers_api_and_shell() {
         let api_args = json!({ "command": "agent.kill", "args": { "agent": 1 } });
         assert_eq!(
-            describe_target(crate::ai::tools::TOOL_TEAMSERVER_API, &api_args),
+            describe_target(crate::ai::tools::TOOL_SMARTLINK_API, &api_args),
             "接口 agent.kill"
         );
         let shell_args = json!({ "command": "apt install -y x" });
-        assert_eq!(
-            describe_target(crate::ai::tools::TOOL_WORKSPACE_SHELL, &shell_args),
-            "teamserver 本机"
-        );
+        assert_eq!(describe_target(crate::ai::tools::TOOL_WORKSPACE_SHELL, &shell_args), "本机");
     }
     /// 只有发生过工具调用的回合才值得自动蒸馏；纯聊天必须跳过。
     #[test]

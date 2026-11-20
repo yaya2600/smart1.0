@@ -538,8 +538,8 @@ pub(super) async fn handle(
         "agent.task" => task(core, params).await,
         "agent.output" => output(core, params).await,
         "agent.packet_ring" => packet_ring(core, params).await,
-        // 分组 / 访问控制在 v2 已整体废除，但命令名仍在工具白名单里，
-        // 命中后必须给出明确错误，而不是落到 `NOT_IMPLEMENTED` 让人以为只是没搬完。
+        // 分组 / 访问控制在 v2 已整体废除；旧调用仍可能带这两个命令名，
+        // 这里显式报错，避免落到 `NOT_IMPLEMENTED` 让人以为只是没搬完。
         "agent.groups" | "agent.set_groups" => removed_groups(command, params),
         _ => return None,
     };

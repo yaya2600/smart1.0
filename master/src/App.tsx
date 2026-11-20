@@ -234,7 +234,7 @@ function AppShell() {
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               <Route path="/payloads" element={<Payloads />} />
-              {/* AI 对话：自然语言驱动 teamserver 自带 AI，危险动作在此确认 */}
+              {/* AI 对话：自然语言驱动 SmartLink 内置 AI，危险动作在此确认 */}
               <Route path="/ai-chat" element={<AiChat />} />
               {/* 知识库：会话蒸馏候选经人工确认后入库的长期经验 */}
               <Route path="/knowledge" element={<Knowledge />} />

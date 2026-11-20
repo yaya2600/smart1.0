@@ -3,7 +3,7 @@ name: smartlink-incident
 description: 事件响应与取证顺序：先保证据再处置，时间线、哈希、审计留痕
 version: 1.0.0
 applies_to: [all]
-tools: [agent_exec, file_transfer, result_read, teamserver_api, workspace_write]
+tools: [agent_exec, file_transfer, result_read, smartlink_api, workspace_write]
 risk: read
 max_context_tokens: 800
 ---

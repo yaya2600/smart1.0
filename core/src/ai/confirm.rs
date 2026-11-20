@@ -16,8 +16,8 @@ use subtle::ConstantTimeEq;
 use crate::ai::time::now_secs;
 
 use crate::ai::tools::{
-    TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL, TOOL_MEMORY_WRITE,
-    TOOL_TEAMSERVER_API, TOOL_WORKSPACE_SHELL,
+    TOOL_AGENT_EXEC, TOOL_AGENT_KILL, TOOL_LISTENER_CONTROL, TOOL_MEMORY_WRITE, TOOL_SMARTLINK_API,
+    TOOL_WORKSPACE_SHELL,
     kill::{MODE_DEREGISTER, MODE_FORCE},
 };
 
@@ -48,8 +48,8 @@ pub struct RiskAssessment {
 ///
 /// 全部按小写子串匹配，只用于减少手滑，不是安全边界：`rm -r -f`、
 /// `find -delete`、`shutil.rmtree()` 以及变量拼接都能绕过。命中只代表
-/// 需要提醒操作员核对，未命中不代表命令安全；真正的约束来自发起者角色、
-/// 进程权限、审计记录和部署隔离。
+/// 需要提醒用户核对，未命中不代表命令安全；真正的约束来自本机进程权限、
+/// 审计记录和部署隔离。
 const DANGEROUS_PATTERNS: &[(&str, &str)] = &[
     ("rm -rf", "递归强制删除"),
     ("rm -fr", "递归强制删除"),
@@ -99,19 +99,19 @@ const DANGEROUS_PATTERNS: &[(&str, &str)] = &[
     (":(){", "fork 炸弹"),
 ];
 
-/// 通过 [`TOOL_TEAMSERVER_API`] 调用时必须人工确认的命令。
+/// 通过 [`TOOL_SMARTLINK_API`] 调用时必须人工确认的命令。
 ///
-/// 只列「不可逆」或「改变访问控制 / 启动后台任务」的命令；查询类命令
+/// 只列「不可逆」或「改变运行状态 / 启动后台任务」的命令；查询类命令
 /// （所有 `*.list`、`*.show`、`*.download`、`status`）直接放行。
 const API_DANGEROUS_COMMANDS: &[(&str, &str)] = &[
     ("agent.kill", "注销 agent"),
     ("listener.stop", "停止监听器"),
     ("listener.delete", "删除监听器"),
-    ("listener.set_access", "修改监听器访问控制"),
     ("payload.build", "启动载荷构建任务"),
     ("payload.delete", "删除已构建的载荷"),
     ("payload_cache.flush", "清空载荷缓存"),
     ("payload-cache.flush", "清空载荷缓存"),
+    ("loot.delete", "删除抓取结果"),
 ];
 
 /// 会话命令名：在 agent 上执行命令。
@@ -156,7 +156,7 @@ pub fn assess(tool: &str, args: &Value) -> Option<RiskAssessment> {
             }
         }
         TOOL_AGENT_EXEC => assess_command(args),
-        TOOL_TEAMSERVER_API => assess_api(args),
+        TOOL_SMARTLINK_API => assess_api(args),
         // 本机 shell 与 agent 命令共用同一套危险命令判据。
         TOOL_WORKSPACE_SHELL => assess_command(args),
         // 记忆写入会把内容长期保留，并在之后每一轮注入上下文。只有 `global`
@@ -185,7 +185,7 @@ fn memory_write_is_global(args: &Value) -> bool {
         .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("global"))
 }
 
-/// 检查一次 `teamserver_api` 调用。
+/// 检查一次 `smartlink_api` 调用。
 ///
 /// `agent.exec` 复用命令文本检查（命中的危险模式与直接调用 `agent_exec`
 /// 共用批准键）；其余命令按命令名判断，注销还按 mode 细分。
@@ -199,7 +199,7 @@ fn assess_api(args: &Value) -> Option<RiskAssessment> {
 
     let (_, label) = API_DANGEROUS_COMMANDS.iter().find(|(name, _)| *name == command)?;
 
-    let mut key = format!("teamserver_api:{command}");
+    let mut key = format!("smartlink_api:{command}");
     let mut detail = String::new();
 
     // deregister 只删记录，force 会立刻断开连接；两者不能共用一个批准。
@@ -216,7 +216,7 @@ fn assess_api(args: &Value) -> Option<RiskAssessment> {
 
     Some(RiskAssessment {
         risk: RISK_CRITICAL,
-        summary: format!("{label}：teamserver 命令 `{command}`{detail}"),
+        summary: format!("{label}：核心命令 `{command}`{detail}"),
         key,
     })
 }
@@ -528,43 +528,52 @@ mod tests {
 
     /// 通用通道：查询放行；注销 / 构建载荷 / 危险命令必须确认。
     #[test]
-    fn teamserver_api_risk_is_assessed() {
-        assert!(assess(TOOL_TEAMSERVER_API, &json!({"command": "listener.list"})).is_none());
+    fn smartlink_api_risk_is_assessed() {
+        assert!(assess(TOOL_SMARTLINK_API, &json!({"command": "listener.list"})).is_none());
         assert!(
-            assess(TOOL_TEAMSERVER_API, &json!({"command": "agent.list", "args": {"limit": 10}}))
+            assess(TOOL_SMARTLINK_API, &json!({"command": "agent.list", "args": {"limit": 10}}))
                 .is_none()
         );
 
         let kill = assess(
-            TOOL_TEAMSERVER_API,
+            TOOL_SMARTLINK_API,
             &json!({"command": "agent.kill", "args": {"id": "00000001", "mode": "deregister"}}),
         )
         .expect("注销需要确认");
-        assert_eq!(kill.key, "teamserver_api:agent.kill:deregister");
+        assert_eq!(kill.key, "smartlink_api:agent.kill:deregister");
 
         let force = assess(
-            TOOL_TEAMSERVER_API,
+            TOOL_SMARTLINK_API,
             &json!({"command": "agent.kill", "args": {"id": "00000001", "mode": "force"}}),
         )
         .expect("强制注销需要确认");
         assert_ne!(force.key, kill.key, "不同 mode 不能共用批准");
 
         assert!(
-            assess(TOOL_TEAMSERVER_API, &json!({"command": "payload.build", "args": {}})).is_some()
+            assess(TOOL_SMARTLINK_API, &json!({"command": "payload.build", "args": {}})).is_some()
         );
         assert!(
             assess(
-                TOOL_TEAMSERVER_API,
+                TOOL_SMARTLINK_API,
                 &json!({"command": "agent.exec", "args": {"id": "1", "command": "rm -rf /tmp/x"}})
             )
             .is_some()
         );
         assert!(
             assess(
-                TOOL_TEAMSERVER_API,
+                TOOL_SMARTLINK_API,
                 &json!({"command": "agent.exec", "args": {"id": "1", "command": "id"}})
             )
             .is_none()
+        );
+
+        // 删除抓取结果不可逆，必须确认；查询类继续保持放行。
+        let delete =
+            assess(TOOL_SMARTLINK_API, &json!({"command": "loot.delete", "args": {"id": "7"}}))
+                .expect("删除 loot 需要确认");
+        assert_eq!(delete.key, "smartlink_api:loot.delete");
+        assert!(
+            assess(TOOL_SMARTLINK_API, &json!({"command": "loot.query", "args": {}})).is_none()
         );
     }
 

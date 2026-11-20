@@ -1,8 +1,7 @@
-//! `teamserver_api`：内部会话命令的通用通道。
+//! `smartlink_api`：内部会话命令的通用通道。
 //!
 //! 其余工具只覆盖高频动作（执行命令、传文件、注销 agent、启停监听器）；
-//! 本工具把低频命令面交给模型：监听器管理、载荷构建、loot、凭据、任务和
-//! agent 分组都能直接操作。
+//! 本工具把低频命令面交给模型：监听器管理、载荷构建、loot、凭据和任务。
 //!
 //! 单进程形态下不再有 REST 中间件：参数归一化后打包成
 //! [`CoreCommand::SessionCommand`]，由核心按命令名分发。命令名先过白名单，
@@ -16,26 +15,26 @@ use super::{Args, coerce_agent_id};
 
 /// 允许调用的会话命令白名单。
 ///
-/// 单用户形态下已删除三类命令：`operator.*`（无 RBAC 与登录）、
-/// `session_activity.*`（无多会话活动流）、`ai.*`（AI 自身的存储走核心
-/// 内部接口，不需要绕一圈命令通道）。不在表里的命令直接拒绝，
-/// 避免模型猜测未实现或内部专用的命令。
+/// 单用户形态下已删除：`operator.*`（无 RBAC 与登录）、`session_activity.*`
+/// （无多会话活动流）、`ai.*`（AI 自身存储走核心内部接口）、`agent.groups` /
+/// `agent.set_groups`（无分组）、`listener.access` / `listener.set_access`
+/// （无访问控制）。不在表里的命令直接拒绝，避免模型猜测未实现或内部专用的命令。
 pub const ALLOWED_COMMANDS: &[&str] = &[
     // 服务状态与配置
     "status",
     "profile",
     "debug.server_logs",
+    "paths",
     // agent 生命周期与命令
     "agent.list",
     "agent.show",
     "agent.exec",
     "agent.output",
+    "agent.task",
     "agent.task_status",
     "agent.kill",
     "agent.upload",
     "agent.download",
-    "agent.groups",
-    "agent.set_groups",
     "agent.packet_ring",
     "agent.upload_init",
     "agent.upload_chunk",
@@ -51,8 +50,6 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "listener.stop",
     "listener.delete",
     "listener.mark",
-    "listener.access",
-    "listener.set_access",
     "listener.reload_tls",
     // 载荷构建
     "payload.list",
@@ -70,6 +67,8 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "loot.list",
     "loot.show",
     "loot.download",
+    "loot.query",
+    "loot.delete",
     "credential.list",
     "credential.create",
     "credential.show",
@@ -150,6 +149,7 @@ fn normalize_params(
         "credential.show"
             | "loot.show"
             | "loot.download"
+            | "loot.delete"
             | "payload.download"
             | "payload.delete"
             | "transfer.delete"
@@ -293,12 +293,20 @@ mod tests {
         assert!(core.take_seen().is_empty());
     }
 
-    /// 已删除的三类命令不能再被调用。
+    /// 已删除的命令（RBAC、会话活动流、AI 自管理、agent 分组、监听器访问控制）不能再被调用。
     #[tokio::test]
     async fn removed_command_groups_are_rejected() {
         let core = ScriptedCore::new(Vec::new());
 
-        for command in ["operator.list", "session_activity.list", "ai.status"] {
+        for command in [
+            "operator.list",
+            "session_activity.list",
+            "ai.status",
+            "agent.groups",
+            "agent.set_groups",
+            "listener.access",
+            "listener.set_access",
+        ] {
             let error = run(&core, &json!({ "command": command })).await.expect_err("命令应已删除");
             assert_eq!(error.code, "INVALID_ARGS");
         }
@@ -318,13 +326,26 @@ mod tests {
         assert!(core.take_seen().is_empty());
     }
 
-    /// 下载类命令的数字 id 要变成字符串。
+    /// 按对象 ID 操作的命令，数字 id 要变成字符串（核心按字符串解析）。
     #[test]
-    fn download_ids_become_strings() {
+    fn object_ids_become_strings() {
+        for command in ["loot.show", "loot.download", "loot.delete", "credential.show"] {
+            let mut params = Map::new();
+            params.insert(ARG_ID.to_owned(), json!(42));
+            let normalized = normalize_params(command, params).expect("归一化");
+            assert_eq!(normalized.get(ARG_ID), Some(&json!("42")), "命令 {command}");
+        }
+    }
+
+    /// loot.query 不带 id，参数原样透传。
+    #[test]
+    fn loot_query_keeps_params() {
         let mut params = Map::new();
-        params.insert(ARG_ID.to_owned(), json!(42));
-        let normalized = normalize_params("loot.show", params).expect("归一化");
-        assert_eq!(normalized.get(ARG_ID), Some(&json!("42")));
+        params.insert("order".to_owned(), json!("captured_desc"));
+        params.insert("limit".to_owned(), json!(20));
+        let normalized = normalize_params("loot.query", params).expect("归一化");
+        assert_eq!(normalized.get("order"), Some(&json!("captured_desc")));
+        assert_eq!(normalized.get("limit"), Some(&json!(20)));
     }
 
     /// 白名单必须覆盖全部命令且没有重复项。

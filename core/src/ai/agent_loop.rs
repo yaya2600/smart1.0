@@ -754,7 +754,7 @@ mod tests {
     #[tokio::test]
     async fn mock_provider_completes_tool_round_trip() {
         let provider = ProviderClient::new_mock(vec![
-            MockTurn::tool("teamserver_api", "call-1", json!({ "command": "agent.list" }), 30, 8),
+            MockTurn::tool("smartlink_api", "call-1", json!({ "command": "agent.list" }), 30, 8),
             MockTurn::text("已列出全部 agent", 20, 5),
         ]);
         let handle = RunHandle::for_test("run-mock-loop", "test-key");
@@ -799,7 +799,7 @@ mod tests {
     #[tokio::test]
     async fn tool_timeout_stops_the_round() {
         let provider = ProviderClient::new_mock(vec![MockTurn::tool(
-            "teamserver_api",
+            "smartlink_api",
             "call-1",
             json!({ "command": "agent.list" }),
             30,
@@ -899,7 +899,7 @@ mod tests {
             tools::TOOL_FILE_TRANSFER,
             tools::TOOL_AGENT_KILL,
             tools::TOOL_LISTENER_CONTROL,
-            tools::TOOL_TEAMSERVER_API,
+            tools::TOOL_SMARTLINK_API,
             tools::TOOL_MEMORY_WRITE,
         ] {
             assert!(!is_deep_read_only_tool(name), "{name} 不应放行");

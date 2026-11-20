@@ -116,7 +116,7 @@ fn summarize(dropped: &[ChatMessage], max_chars: usize) -> Option<String> {
     lines.push(format!("- Scope: 已压缩 {} 条较早消息，原文可通过结果句柄回读", dropped.len()));
     for message in dropped {
         let role = match message.role {
-            ChatRole::User => "操作员",
+            ChatRole::User => "用户",
             ChatRole::Assistant => "助手",
         };
         for block in &message.blocks {

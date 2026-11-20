@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use self::runtime::CoreDispatch;
 use super::types::{ToolDefinition, ToolError, ToolOutcome};
 
-/// `teamserver_api`：内部会话命令通用通道。
+/// `smartlink_api`：SmartLink 会话命令通用通道。
 pub mod api;
 /// `agent_exec`：命令、脚本、截图。
 pub mod exec;
@@ -40,7 +40,7 @@ pub const TOOL_AGENT_KILL: &str = "agent_kill";
 /// 工具名：启停监听器。
 pub const TOOL_LISTENER_CONTROL: &str = "listener_control";
 /// 工具名：teamserver 会话命令通用通道。
-pub const TOOL_TEAMSERVER_API: &str = "teamserver_api";
+pub const TOOL_SMARTLINK_API: &str = "smartlink_api";
 /// 工具名：本机 shell 命令。
 pub const TOOL_WORKSPACE_SHELL: &str = "workspace_shell";
 /// 工具名：读取工作区文件。
@@ -133,7 +133,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_FILE_TRANSFER.to_owned(),
-            description: "在 agent 与本机之间传文件。direction=upload 时从 local_path 或 content_base64 取内容；direction=download 时把远端文件落到 local_path，未指定则小于阈值时内联返回。带 local_path 时读写的是 teamserver 本机文件，需要 admin 角色。".to_owned(),
+            description: "在 agent 与本机之间传文件。direction=upload 时从 local_path 或 content_base64 取内容；direction=download 时把远端文件落到 local_path，未指定则小于阈值时内联返回。带 local_path 时读写的是运行 SmartLink 的本机文件。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -153,7 +153,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     },
                     "local_path": {
                         "type": "string",
-                        "description": "teamserver 本机路径；upload 时是源文件，download 时是落盘位置。指定后按宿主机文件读写处理，需要 admin 角色"
+                        "description": "本机路径（运行 SmartLink 的这台机器）；upload 时是源文件，download 时是落盘位置"
                     },
                     "content_base64": {
                         "type": "string",
@@ -215,8 +215,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            name: TOOL_TEAMSERVER_API.to_owned(),
-            description: "调用 teamserver 会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.groups{id}、agent.set_groups{id,groups}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.access{name}、listener.set_access{name,...}、listener.reload_tls{name}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；transfer.list、transfer.clear、transfer.delete{id}；debug.server_logs、profile。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。".to_owned(),
+            name: TOOL_SMARTLINK_API.to_owned(),
+            description: "调用 SmartLink 核心的会话命令，覆盖执行/传输之外的全部功能（AI 自身 run 的启停与事件流除外）。command 必须是白名单命令，args 用该命令自己的参数名。命令一览：status、paths、profile、debug.server_logs；agent.list、agent.show{id}、agent.exec{id,command,command_id?}、agent.output{id,since?}、agent.task{task:{DemonID,CommandID,TaskID?,CommandLine?}}、agent.task_status{id,task_id}、agent.kill{id,mode=graceful|force|deregister}、agent.upload{id,...}、agent.download{id,...}、agent.packet_ring{id}、agent.upload_init{id,remote_path,size_bytes}、agent.upload_chunk{id,upload_id,offset,data}、agent.upload_commit{id,upload_id}、agent.upload_status{id,upload_id}、agent.upload_cancel{id,upload_id}；listener.list、listener.show{name}、listener.create{完整 ListenerConfig}、listener.update{name,...}、listener.start{name}、listener.stop{name}、listener.delete{name}、listener.mark{name,mark}、listener.reload_tls{name}；payload.list、payload.build{listener,arch=x64|x86,format=exe|dll|bin,agent=demon|archon|phantom|specter,sleep?,amsi_etw?}、payload.job{job_id}、payload.download{id}、payload.capabilities、payload.import、payload.build_script、payload.delete{id}、payload_cache.flush；loot.list、loot.show{id}、loot.download{id}、loot.query{order=id_desc|captured_desc|captured_asc,过滤参数同 loot.list,limit?,offset?}、loot.delete{id}；credential.list、credential.create、credential.show{id}；job.list、job.show{agent_id,request_id}；transfer.list、transfer.clear、transfer.delete{id}。agent 的 id 用十六进制字符串，列表里的十进制 AgentID 也会按数值自动转换。loot/payload 下载返回 base64 信封，大对象先落盘再读取。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -236,7 +236,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_WORKSPACE_SHELL.to_owned(),
-            description: "在 teamserver 所在机器执行 shell 命令（Windows 用 PowerShell，Linux/macOS 用 sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。".to_owned(),
+            description: "在运行 SmartLink 的本机执行 shell 命令（Windows 用 PowerShell，Linux/macOS 用 sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -438,7 +438,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_MEMORY_WRITE.to_owned(),
-            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有操作员确认过的内容才可标 trusted；只有 global 作用域写入会进入所有项目的后续对话，需要人工确认；其余作用域自动放行。".to_owned(),
+            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有用户确认过的内容才可标 trusted；只有 global 作用域写入会进入所有项目的后续对话，需要人工确认；其余作用域自动放行。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -518,7 +518,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                             "path_prefix": {
                                 "type": "string",
                                 "maxLength": MAX_KNOWLEDGE_PATH_PREFIX_CHARS,
-                                "description": "相对路径前缀过滤，例如 teamserver/src/ai/"
+                                "description": "相对路径前缀过滤，例如 core/src/ai/"
                             }
                         }
                     }
@@ -648,7 +648,7 @@ pub async fn call(
         TOOL_FILE_TRANSFER => transfer::run(core, args).await,
         TOOL_AGENT_KILL => kill::run(core, args).await,
         TOOL_LISTENER_CONTROL => listener::run(core, args).await,
-        TOOL_TEAMSERVER_API => api::run(core, args).await,
+        TOOL_SMARTLINK_API => api::run(core, args).await,
         TOOL_WORKSPACE_SHELL => workspace::run_shell(args).await,
         TOOL_WORKSPACE_READ => workspace::run_read(args).await,
         TOOL_WORKSPACE_WRITE => workspace::run_write(args).await,

@@ -1097,3 +1097,16 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **代价（刻意取舍，写清楚不留幻想）**：拿到 `.sqlite` 文件就等于拿到全部 AI 密钥与数据库主密钥，没有任何额外屏障；不做操作系统级保护，也不做导出加密。这是单机单用户模型的直接结果，换来的是换机复制 profile 即用、排障时可直接查库。日志只打来源与“往返校验通过”，不打印密钥值。
 - **验证（本轮实跑）**：`cargo check -p master`、裸 `cargo check` 0；`cargo test -p smartlink-core --lib -- --test-threads=1` **2092 passed / 0 failed**，新增 2 条主密钥迁移用例（旧 `.key` → 入库且再次打开走 `Database`；全新库生成后复用）；`cargo fmt --all --check` 0；`cargo clippy` 无本轮新增告警；`tsc --noEmit` 0；`vite build` 成功；`cargo build -p master --features custom-protocol` 产出 `target/debug/SmartLink.exe`。真机启动 `profiles/havoc.yaotl`：`profiles/havoc.sqlite.key` 自动删除，`ts_settings` 出现 `db.master_key`，值与备份旧 key 文件逐字节一致（64 位十六进制）；INFO 日志出现 `数据库主密钥来自 ts_settings.db.master_key`、`主密钥加解密往返校验通过`、`listener 配置校验通过 count=1`，无 ERROR。
 - **已知边界**：`profiles/test.sqlite`、`profiles/autotest.sqlite` 尚未启动过，`.key` 仍在，首次各自启动时按同一路径自动迁移；本机 `RUST_LOG=warn` 会压掉上述 INFO，复验前先设 `RUST_LOG=info`，生产默认 INFO 不受影响。
+
+### 11.34 第四十八轮 · AI 命令面与系统提示对齐单进程形态（2026-11-20）
+
+- **起因（用户明确要求）**：teamserver 已经并进单进程，但 AI 侧仍叫 `teamserver_api`、白名单里还留着分组与 listener 访问控制的命令；模型照着旧提示说话（「操作员」「admin 角色」「访问控制」），不知道 v2 已经没有这些概念。本轮只改工具面与提示词，AI 聊天界面留到下一轮。
+- **工具改名**：`teamserver_api` → `smartlink_api` 全仓替换（`core/src/ai/tools/{mod.rs,api.rs}`、`core/src/ai/{run.rs,confirm.rs,agent_loop.rs}`、`skills/smartlink-{triage,incident}/SKILL.md`、`automatic-test/ai/cases/golden.jsonl` 22 处、`app/src/core/dispatch/agents.rs` 注释、`master/src/App.tsx` 注释）。常量 `TOOL_TEAMSERVER_API` → `TOOL_SMARTLINK_API`，批准键前缀改为 `smartlink_api:`。`git grep teamserver_api` 已归零。
+- **白名单对齐真实 dispatch**：
+  - 删除 `agent.groups`、`agent.set_groups`（v2 已废除，`app/src/core/dispatch/agents.rs` 保留显式报错）、`listener.access`、`listener.set_access`。
+  - 新增 `paths`（本机路径展示）、`agent.task`（下发任务）、`loot.query`（按 `id_desc/captured_desc/captured_asc` 排序）、`loot.delete`（删除抓取结果，进危险动作确认表）。
+  - `normalize_params` 对 `loot.delete` 的 id 同样做字符串归一，避免模型传数字导致下游匹配失败。
+  - 工具 description 重写：删掉 groups / access / operator 段落，补 `paths`、`agent.task{task:{...}}`、`loot.query`、`loot.delete`；`file_transfer`、`workspace_shell` 的「admin 角色」改为「运行 SmartLink 的本机」。
+- **系统提示与确认话术**：`run.rs` 开头改为「SmartLink 单机单用户控制台的内置助手，当前用户就是本机操作者（`operator` 恒为 `local`）」；规则 7 指向 `smartlink_api` 并给出 `listener.list/create`、`payload.build`+`payload.job`、`loot.list`/`loot.query`、`loot.delete`、`status`、`paths` 示例；`describe_target` 的 shell 目标改为「本机」/「本机 {cwd}」；蒸馏提示与转录里的「操作员」统一为「用户」；`confirm.rs` 摘要改「核心命令」，`API_DANGEROUS_COMMANDS` 删 `listener.set_access`、加 `loot.delete`。
+- **验证（本轮实跑）**：`cargo fmt --all` 通过（`--check` 0）；裸 `cargo check` 0；`cargo clippy` 无本轮新增告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2095 passed / 0 failed**。新增断言：`loot.query` 放行、`loot.delete` 必须确认、已删命令组被拒（7 条命令）。
+- **已知边界**：`automatic-test/ai/knowledge/*` 里 `teamserver/src/...` 是历史索引路径，本轮不动；`master/src/lib/eventFeed.ts` 的 `"teamserver"` 事件族是前端事件名，保持；crate 类型 `TeamserverError` 未改名。
