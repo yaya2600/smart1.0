@@ -1179,3 +1179,52 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - 环境前提（踩坑记录）：Xvfb 上必须有一个常驻 X 客户端。没有任何窗口/连接时，注入后的指针会被 X 服务器 reset 语义拉回屏幕中心 (512,384)，表现为「控制没生效」；起一个 `XCreateSimpleWindow` 窗口并 `XSetInputFocus` 后指针稳定、事件全部送达。真实桌面天然满足，靶场需 `-noreset` 或保留一个客户端。已写入 `agent/phantom/README.md` 的「截图与屏幕控制的运行前提」。
   - 坐标量化：归一化满量程映射到 `宽-1`/`高-1`，反算回像素差 ±1 px（700 → 699、500 → 500），属设计内，不影响可用性。
   - 注意：`command 2600` 成功路径按设计不回 callback（`agent/phantom/src/command/input.rs` 注释已说明），因此 `job_list` 看不到 2600，验证只能看靶机侧状态。
+
+### 11.38 第五十二轮 · Phantom 2600 增加 uinput 兜底（Wayland 原生会话）（2026-11-20）
+
+- **起因（用户报告）**：「Wayland 原生场景的兜底也做了吧」。§11.37 修完 musl→glibc 之后，2600 只走 XTest，纯 Wayland 会话（没有 X 服务器、也没有 XWayland 的根窗口）依然注入不进去。
+- **方案（T2）**：`CommandInput`（ID 2600）注入分两级，**先 XTest、失败再回落 `/dev/uinput`**。刻意**不**按 `XDG_SESSION_TYPE` / `DISPLAY` 预选后端：XWayland 下 XTest 照样可用，先试一次比读环境变量猜更准；纯 Wayland 下 XTest 会立刻失败，回落代价只有一次 `dlopen` + `XOpenDisplay`。会话类型只写日志，不参与决策。两边都失败时合并成 `"XTest 失败: {a}; uinput 失败: {b}"` 报给前端。
+- **代码改动**：
+  - **新增** `agent/phantom/src/command/input/uinput.rs`（813 非空行）：`/dev/uinput` 打开、`UI_DEV_SETUP` / `UI_ABS_SETUP` / `UI_DEV_CREATE` / `UI_DEV_DESTROY` 四个 ioctl（常量出处 `linux/uinput.h`）、虚拟设备 `phantom-remote`（BUS_USB，VID `0x1209` / PID `0x0001`）、`OnceLock<Mutex<Option<UinputDevice>>>` 单例、`create` / `declare_capabilities` / `register_device` / `write_events` / `Drop`，以及协议批次 → `input_event` 数组的编码 `encode_batch` / `encode_text` / `vk_to_keycode` / `char_to_keycode`；鼠标绝对坐标走 `ABS_X/ABS_Y` 满量程 `0..=65535`，与协议归一化坐标直接对齐，无需再换算。滚轮格数复用父模块 `wheel_steps`。
+  - **修改** `agent/phantom/src/command/input.rs`（211 非空行）：`mod uinput;`；`fn inject_batch()` 变成两级调度（XTest → uinput，合并错误）；新增 `current_session_type()` + 纯函数 `session_type_from()`（`wayland` / `x11` / `unknown`），成功与失败日志都带 `session_type`；模块头文档写清 T2 的取舍与「XTest 中途失败会被 uinput 重放一遍，移动/按键重放基本幂等，宁可重复不可丢」的理由。
+  - **修改** `agent/phantom/src/command/input/tests.rs`（422 非空行）：原 5 组 X11 / 纯逻辑用例不变，新增 7 组断言（键位映射全覆盖与别名、编码布局逐条对齐、文本编码、特殊键、滚轮、非 ASCII 拒绝、绝对坐标直透），再加 2 条默认 `#[ignore]` 的真机冒烟。
+- **有意的行数例外**：`uinput.rs` 一次写完 813 非空行，超出「单会话 ≤300 行」的 guidance。理由是它就是一个单一职责的文件（唯一职责 = 内核 uinput 设备与事件编码），拆成多个文件只会把 ioctl 常量、结构体布局与编码逻辑拆散，反而更难核对；已在提交信息与本条注明。
+- **单测与文档同步**：
+  - `agent/phantom/README.md`「截图 / 屏幕控制 / 剪切板的前提」重写：截图仍只支持 X11（Wayland 原生截图不在本轮）；2600 先 XTest 后 uinput；不看环境变量选后端；合并错误文案；`/dev/uinput` 需要 root 或 `input` 组；键盘按物理 QWERTY 映射、非 ASCII 文本不支持；鼠标绝对坐标满量程直透；实测 ±1 px；指向本节。
+  - `master/src/lib/screenCapability.ts` / `.test.ts`：能力说明注释改为「Phantom 先 XTest、失败回落 `/dev/uinput`，纯 Wayland 也能注入」。
+- **质量门**：`cargo fmt --all -- --check` 通过；`cargo zigbuild -p phantom --target x86_64-unknown-linux-gnu --tests` 0 warning 0 error（约 4 s）。clippy 本机跑不了：没有 `x86_64-linux-gnu-gcc` / `ar`，cargo-zigbuild 会把目标 triple 交给 zig，而 zig 0.17.1 不认 cargo 的 triple 形式，`aws-lc-sys` 的汇编源（`.S`）直接失败；本机也不是 Linux，C 依赖无法本地编。质量门以 `cargo fmt` + zigbuild + 靶机实测为准。
+- **靶机实测（2026-11-20，10.10.10.61 / Debian 13 / 内核 6.12.113 / root / Xvfb `:99` 1024x768x24 常驻）**：
+  1. **X11 基线不受影响**：`DISPLAY=:99 ./phantom-tests --test-threads=1 input`
+     ```
+     test result: ok. 20 passed; 0 failed; 2 ignored; 0 measured; 295 filtered out; finished in 0.04s
+     ```
+     其中 `inject_motion_and_click_round_trip_on_x11` 是真实 XTest 指针移动 + `ButtonPress` 往返。
+  2. **uinput 设备层冒烟 + evtest 实收**：`live_uinput_injects_key_events`，`PHANTOM_UINPUT_HOLD_SECS=6` 时第一轮注入创建设备、保持 6 秒供 `evtest` 挂载、第二轮再注入；`evtest /dev/input/event6` 抓到
+     ```
+     Event: time 1795154754.740756, type 1 (EV_KEY), code 30 (KEY_A), value 1
+     Event: time 1795154754.740756, -------------- SYN_REPORT ------------
+     Event: time 1795154754.740946, type 1 (EV_KEY), code 30 (KEY_A), value 0
+     Event: time 1795154754.740946, -------------- SYN_REPORT ------------
+     ```
+     （`KEY_A` 按下 / 抬起各一条，中间是 `SYN_REPORT`；设备节点由脚本按 `phantom-remote` 名字在 `/sys/class/input/event*/device/name` 里自动定位。）
+  3. **生产调度层兜底（纯 Wayland 模拟）**：`live_fallback_without_x11_still_injects` 调的是父模块 `inject_batch`（先 XTest、失败再 uinput），测试内部把 `DISPLAY` 指到不存在的 `:4295`，强制 XTest 必然失败。结果：
+     ```
+     found poll=2 dev=/dev/input/event6
+     test command::input::tests::live_fallback_without_x11_still_injects ... ok
+     test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 316 filtered out; finished in 6.11s
+     ```
+     `evtest` 同一设备实收
+     ```
+     Event: time 1795154986.539271, type 1 (EV_KEY), code 30 (KEY_A), value 1
+     Event: time 1795154986.539271, -------------- SYN_REPORT ------------
+     Event: time 1795154986.539477, type 1 (EV_KEY), code 30 (KEY_A), value 0
+     Event: time 1795154986.539477, -------------- SYN_REPORT ------------
+     ```
+     即「XTest 失败 → 自动回落 uinput → 内核真的把按键投递出来」整链成立，不只是 uinput 内部函数能跑。
+  - **踩坑记录（本轮实测发现，已写进测试注释）**：最初用 `env -u DISPLAY` 模拟纯 Wayland，测试「通过」但根本没创建设备——因为 `screenshot::display_candidates()` 在 `DISPLAY` 缺失时会回退探测 `:0` / `:99` / `:1`，靶机上常驻的 Xvfb 正好在 `:99`，XTest 意外成功，兜底分支一次都没走到。改为显式给死编号 `:4295` 后才真正压到 uinput 路径。结论：验证兜底必须让 XTest「确定失败」，不能只靠「没有 DISPLAY」。
+- **已知边界**：
+  - 内核 ≥ 4.5（依赖 `UI_DEV_SETUP`；更老的内核只有 `UI_SET_EVBIT` 老接口，本轮不做兼容）。
+  - `/dev/uinput` 需要 root 或 `input` 组可写；普通用户会话要装 udev 规则或加组。
+  - 键盘按物理 QWERTY 键位映射，**非 ASCII 文本无法注入**（XTest 路径可以走 keysym，uinput 路径只能打 ASCII）。
+  - 非 Linux 主机交叉编译 Phantom 时目标写 `x86_64-unknown-linux-gnu.2.17`（§11.37 的 glibc 下限约定），uinput 代码本身只依赖 `libc` 的 ioctl，不引入新的动态库依赖。
+  - Wayland 原生会话的**截图**仍不支持（本轮只做输入注入），截图仍走 X11 / Xvfb / grim 之外的现有链路。
