@@ -413,20 +413,78 @@ impl PayloadBuildRepository {
         Ok(result.rows_affected() > 0)
     }
 
+    /// 查找本库中相同 SHA-256、且仍然落在磁盘上的产物路径，用于构建产物去重。
+    ///
+    /// 只在本库内复用：`profiles/artifacts` 是多个 profile 共用的目录，
+    /// 跨库共享同一个文件后，「删掉一条记录」就无法判断文件是否还有别人在用。
+    pub async fn artifact_path_by_sha(
+        &self,
+        artifact_sha256: &str,
+    ) -> Result<Option<String>, TeamserverError> {
+        let path = sqlx::query_scalar::<_, String>(
+            "SELECT artifact_path FROM ts_payload_builds \
+             WHERE artifact_sha256 = ? AND artifact_path IS NOT NULL AND status = 'done' \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(artifact_sha256)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(path)
+    }
+
+    /// 统计本库中还有多少条记录指向同一个产物文件。
+    ///
+    /// 删除记录或裁剪产物前用它判断文件是否被别的构建行共用：
+    /// 共用时只删行，文件留给还在引用它的记录。
+    pub async fn count_artifact_path_refs(
+        &self,
+        artifact_path: &str,
+    ) -> Result<i64, TeamserverError> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM ts_payload_builds WHERE artifact_path = ?",
+        )
+        .bind(artifact_path)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count)
+    }
+
     /// 计算产物保留策略：哪些 `done` 记录整行删除、哪些 `stale` 记录只删文件。
     ///
-    /// `keep` 是保留的 `done` 记录条数；按创建时间倒序，超出部分进 `expired`。
+    /// 保留条件同时受「份数」和「总字节」两条上限约束，任一条超了就从未尾开始删：
+    /// 份数管不住体积（一次构建 20 MB 上下，20 份就是 400 MB），字节管不住份数
+    /// （小产物可以留很多份）。体积按不同路径累计，同一文件被多条记录引用时只算一次。
     pub async fn plan_artifact_prune(
         &self,
         keep: i64,
+        max_bytes: i64,
     ) -> Result<ArtifactPrunePlan, TeamserverError> {
-        let expired = sqlx::query_as::<_, (String, Option<String>)>(
-            "SELECT id, artifact_path FROM ts_payload_builds WHERE status = 'done' \
-             ORDER BY created_at DESC LIMIT -1 OFFSET ?",
+        let rows = sqlx::query_as::<_, (String, Option<String>, i64)>(
+            "SELECT id, artifact_path, COALESCE(size_bytes, 0) FROM ts_payload_builds \
+             WHERE status = 'done' ORDER BY created_at DESC",
         )
-        .bind(keep)
         .fetch_all(&self.pool)
         .await?;
+
+        let mut expired = Vec::new();
+        let mut kept_paths = std::collections::HashSet::new();
+        let mut kept_rows = 0_i64;
+        let mut kept_bytes = 0_i64;
+        for (id, path, size_bytes) in rows {
+            // 同一路径只计一次体积，避免去重后多条记录重复吃掉预算。
+            let unique_cost = match path.as_deref() {
+                Some(path) if kept_paths.insert(path.to_owned()) => size_bytes.max(0),
+                _ => 0,
+            };
+            // 份数和字节都还有余量才保留；先用 `saturating_add` 防止超大值溢出。
+            if kept_rows < keep && kept_bytes.saturating_add(unique_cost) <= max_bytes {
+                kept_rows += 1;
+                kept_bytes += unique_cost;
+            } else {
+                expired.push((id, path));
+            }
+        }
+
         let stale = sqlx::query_as::<_, (String, String)>(
             "SELECT id, artifact_path FROM ts_payload_builds \
              WHERE status = 'stale' AND artifact_path IS NOT NULL",

@@ -9,7 +9,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
 use smartlink_core::PayloadBuilderService;
 use smartlink_core::ai::types::ToolError;
-use smartlink_core::database::{Database, PayloadBuildRecord};
+use smartlink_core::database::{
+    ArtifactStore, Database, PayloadBuildRecord, PayloadBuildRepository,
+};
 use smartlink_core::payload_builder::PayloadBuildError;
 use smartlink_core::payload_builder::ecdh::ecdh_pub_key_for_archon_build;
 use smartlink_core::payload_builder::phantom_build_supported_on_current_host;
@@ -46,6 +48,11 @@ const SAFE_FILENAME_CHARS: &[char] = &[
 ///
 /// 20 份足够覆盖「最近构建的几个版本 + 回滚一两次」，再往前翻旧产物没有实际意义。
 const PAYLOAD_ARTIFACT_KEEP: i64 = 20;
+/// `done` 状态载荷在磁盘上占用的总字节上限（按 profile 计）；超过后从最旧的删起。
+///
+/// 份数上限只能约束「留几次构建」，约束不了体积：一个 Specter 产物就有 20 MB 上下，
+/// 20 份能到 400 MB。字节上限是给这种大产物兜底的第二道闸。
+const PAYLOAD_ARTIFACT_MAX_BYTES: i64 = 256 * 1024 * 1024;
 
 /// 读取必填字符串参数；缺失时给出统一的参数错误。
 fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
@@ -303,7 +310,7 @@ async fn run_build(
         Ok(artifact) => {
             let size = i64_from_u64(usize_to_u64(artifact.bytes.len()));
             // 产物先落盘，再把路径与摘要写库：数据库不再保存几十 MB 的 BLOB。
-            match db.artifact_store().store(&task_id, &artifact.file_name, &artifact.bytes).await {
+            match store_artifact(&db, &task_id, &artifact.file_name, &artifact.bytes).await {
                 Ok((path, sha256)) => {
                     if let Err(error) = builds
                         .mark_done_with_artifact(
@@ -365,23 +372,48 @@ async fn run_build(
     }
 }
 
+/// 产物落盘入口：本库已有相同内容且文件仍在磁盘上时直接复用，不再写第二份。
+///
+/// 只在本库内复用（原因见 `artifact_path_by_sha`）；文件被人手工删掉时照常重写。
+/// 复用失败（查库出错）不阻断构建，退回普通落盘。
+async fn store_artifact(
+    db: &Database,
+    build_id: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> std::io::Result<(String, String)> {
+    let digest = smartlink_core::database::artifacts::sha256_hex(bytes);
+    match db.payload_builds().artifact_path_by_sha(&digest).await {
+        Ok(Some(path)) => {
+            if tokio::fs::metadata(&path).await.is_ok() {
+                return Ok((path, digest));
+            }
+        }
+        Ok(None) => {}
+        Err(error) => warn!(%error, "查询重复载荷产物失败，按普通落盘处理"),
+    }
+    db.artifact_store().store(build_id, file_name, bytes).await
+}
+
 /// 产物保留策略：`done` 只留最近 `PAYLOAD_ARTIFACT_KEEP` 份，超出的删文件并删行；
 /// `stale` 只删文件、保留记录行（界面仍要能解释「这个产物为什么失效」）。
 async fn prune_payload_artifacts(db: &Database) {
     let builds = db.payload_builds();
-    let plan = match builds.plan_artifact_prune(PAYLOAD_ARTIFACT_KEEP).await {
-        Ok(plan) => plan,
-        Err(error) => {
-            warn!(%error, "计算载荷产物保留策略失败");
-            return;
-        }
-    };
+    let plan =
+        match builds.plan_artifact_prune(PAYLOAD_ARTIFACT_KEEP, PAYLOAD_ARTIFACT_MAX_BYTES).await {
+            Ok(plan) => plan,
+            Err(error) => {
+                warn!(%error, "计算载荷产物保留策略失败");
+                return;
+            }
+        };
     let store = db.artifact_store();
     let now = now_rfc3339();
     // 超出保留数的 done 记录：文件与行一起删，避免只删一半。
+    // 文件若被同库别的构建行共用（内容去重），只删行，把文件留给还在用的记录。
     for (id, path) in plan.expired {
         if let Some(path) = path {
-            store.remove(&path).await;
+            remove_artifact_file_if_unshared(&builds, &store, &path).await;
         }
         if let Err(error) = builds.delete(&id).await {
             warn!(%id, %error, "删除过期载荷记录失败");
@@ -389,10 +421,25 @@ async fn prune_payload_artifacts(db: &Database) {
     }
     // stale 记录只删文件：行保留，路径置空，避免下次重复选中。
     for (id, path) in plan.stale {
-        store.remove(&path).await;
+        remove_artifact_file_if_unshared(&builds, &store, &path).await;
         if let Err(error) = builds.clear_artifact_storage(&id, &now).await {
             warn!(%id, %error, "清理失效载荷产物路径失败");
         }
+    }
+}
+
+/// 只在本库没有任何别的构建行引用时删除产物文件。
+///
+/// 查引用失败按「还有人用」处理：宁可留下一个几十 MB 的文件，也不要删掉别人还在用的产物。
+async fn remove_artifact_file_if_unshared(
+    builds: &PayloadBuildRepository,
+    store: &ArtifactStore,
+    path: &str,
+) {
+    match builds.count_artifact_path_refs(path).await {
+        Ok(refs) if refs <= 1 => store.remove(path).await,
+        Ok(_) => {}
+        Err(error) => warn!(%path, %error, "统计载荷产物引用失败，保留文件"),
     }
 }
 
@@ -469,10 +516,9 @@ async fn import(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let payload_id = next_task_id();
     let now = now_rfc3339();
     // 导入的 ELF 同样先落盘；数据库只留路径与摘要。
-    let (artifact_path, artifact_sha256) =
-        core.db.artifact_store().store(&payload_id, &name, &artifact).await.map_err(|e| {
-            ToolError::api("PAYLOAD_IMPORT_FAILED", format!("产物写入磁盘失败：{e}"))
-        })?;
+    let (artifact_path, artifact_sha256) = store_artifact(&core.db, &payload_id, &name, &artifact)
+        .await
+        .map_err(|e| ToolError::api("PAYLOAD_IMPORT_FAILED", format!("产物写入磁盘失败：{e}")))?;
     let record = PayloadBuildRecord {
         id: payload_id.clone(),
         status: "done".to_owned(),
@@ -571,8 +617,13 @@ async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
     };
     match core.db.payload_builds().delete(id).await {
         Ok(true) => {
+            // 行删掉后再看文件：同内容被别的构建行复用时只删行，不动共用文件。
             if let Some(path) = path {
-                core.db.artifact_store().remove(&path).await;
+                match core.db.payload_builds().count_artifact_path_refs(&path).await {
+                    Ok(0) => core.db.artifact_store().remove(&path).await,
+                    Ok(_) => {}
+                    Err(error) => warn!(%path, %error, "统计载荷产物引用失败，保留文件"),
+                }
             }
             Ok(json!({ "deleted": true }))
         }

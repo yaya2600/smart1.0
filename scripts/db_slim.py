@@ -12,7 +12,8 @@ profiles/*.sqlite 动辄上百 MB，备份和打开都变慢。
 ------------
 1. 把库里还留着的 BLOB 抽到磁盘（profiles/artifacts、profiles/loot），
    库里只留路径与 SHA-256。
-2. status = done 的载荷构建只保留最近 20 条，更旧的连磁盘文件一起删。
+2. status = done 的载荷构建只保留最近 20 条、且总字节不超过 256 MiB，
+   更旧的连磁盘文件一起删；同内容重复产物只留一份文件。
 3. status = stale 的构建只删文件、保留记录行（界面还要解释为什么失效）。
 4. 最后 VACUUM，把空闲页真正还给磁盘。
 
@@ -47,6 +48,9 @@ LOOT_DIR = PROFILES_DIR / "loot"
 # 采集内容一律落盘，不再按大小阈值分流。
 # 与 app/src/core/dispatch/payload.rs 的 PAYLOAD_ARTIFACT_KEEP 保持一致。
 PAYLOAD_ARTIFACT_KEEP = 20
+# 单个库 done 产物的总字节上限（256 MiB），与 Rust 侧 PAYLOAD_ARTIFACT_MAX_BYTES 一致。
+# 只限份数不管体积时，20 个 20 MB 的 Specter 产物就是 400 MB，所以再加一道字节闸。
+PAYLOAD_ARTIFACT_MAX_BYTES = 256 * 1024 * 1024
 
 # SHA-256 只用于核对文件内容，不参与路径推导。
 HEX_DIGEST_LEN = 16
@@ -209,6 +213,8 @@ def extract_payload_artifacts(conn: sqlite3.Connection) -> tuple[int, int]:
     ).fetchall()
     extracted = 0
     freed = 0
+    # 本库已落盘的摘要 -> 路径：同内容只写一份，其余行指向同一个文件。
+    stored: dict[str, str] = {}
     for row in rows:
         build_id = str(row["id"])
         blob = row["artifact"]
@@ -219,9 +225,16 @@ def extract_payload_artifacts(conn: sqlite3.Connection) -> tuple[int, int]:
                 "UPDATE ts_payload_builds SET artifact = NULL WHERE id = ?", (build_id,)
             )
             continue
-        destination = ARTIFACTS_DIR / (safe_name(build_id) + extension_for(row["name"], row["format"]))
-        write_atomic(destination, blob)
         digest = hashlib.sha256(blob).hexdigest()
+        reused = stored.get(digest)
+        if reused and Path(reused).is_file():
+            destination = Path(reused)
+        else:
+            destination = ARTIFACTS_DIR / (
+                safe_name(build_id) + extension_for(row["name"], row["format"])
+            )
+            write_atomic(destination, blob)
+            stored[digest] = str(destination)
         conn.execute(
             "UPDATE ts_payload_builds "
             "SET artifact = NULL, artifact_path = ?, artifact_sha256 = ? WHERE id = ?",
@@ -261,7 +274,7 @@ def extract_loot(conn: sqlite3.Connection) -> tuple[int, int]:
 
 
 def prune_payload_builds(conn: sqlite3.Connection) -> tuple[int, int]:
-    """done 只留最近 N 条；stale 只删文件。返回 (删行数, 删文件数)。"""
+    """done 只留最近 N 条且总量不超上限；stale 只删文件。返回 (删行数, 删文件数)。"""
     cols = columns(conn, "ts_payload_builds")
     if not cols:
         return 0, 0
@@ -269,17 +282,41 @@ def prune_payload_builds(conn: sqlite3.Connection) -> tuple[int, int]:
     deleted_rows = 0
     deleted_files = 0
 
-    # done：按创建时间倒序保留最近 KEEP 条，其余整行删除。
+    # done：按创建时间倒序，份数与总字节都还有余量才保留；同一路径只计一次体积，
+    # 否则去重后多条记录指向同一文件会把预算重复扣掉。
     rows = conn.execute(
-        "SELECT id, artifact_path FROM ts_payload_builds "
+        "SELECT id, artifact_path, COALESCE(size_bytes, 0) AS size_bytes FROM ts_payload_builds "
         "WHERE status = 'done' ORDER BY created_at DESC, id DESC"
     ).fetchall()
-    for row in rows[PAYLOAD_ARTIFACT_KEEP:]:
+    expired: list[sqlite3.Row] = []
+    kept_paths: set[str] = set()
+    kept_rows = 0
+    kept_bytes = 0
+    for row in rows:
         path = row["artifact_path"]
-        if path:
-            deleted_files += remove_file(path)
+        if path and path not in kept_paths:
+            kept_paths.add(path)
+            unique_cost = max(int(row["size_bytes"] or 0), 0)
+        else:
+            unique_cost = 0
+        if kept_rows < PAYLOAD_ARTIFACT_KEEP and kept_bytes + unique_cost <= PAYLOAD_ARTIFACT_MAX_BYTES:
+            kept_rows += 1
+            kept_bytes += unique_cost
+        else:
+            expired.append(row)
+
+    for row in expired:
         conn.execute("DELETE FROM ts_payload_builds WHERE id = ?", (row["id"],))
         deleted_rows += 1
+        path = row["artifact_path"]
+        if not path:
+            continue
+        # 删行后再看引用：别的构建行还在指同一个文件时只删行，不动文件。
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM ts_payload_builds WHERE artifact_path = ?", (path,)
+        ).fetchone()[0]
+        if remaining == 0:
+            deleted_files += remove_file(path)
 
     # stale：文件删掉，记录行保留，路径与 BLOB 置空。
     stale_rows = conn.execute(
@@ -287,12 +324,17 @@ def prune_payload_builds(conn: sqlite3.Connection) -> tuple[int, int]:
         "WHERE status = 'stale' AND artifact_path IS NOT NULL"
     ).fetchall()
     for row in stale_rows:
-        deleted_files += remove_file(row["artifact_path"])
         conn.execute(
             "UPDATE ts_payload_builds "
             "SET artifact = NULL, artifact_path = NULL WHERE id = ?",
             (row["id"],),
         )
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM ts_payload_builds WHERE artifact_path = ?",
+            (row["artifact_path"],),
+        ).fetchone()[0]
+        if remaining == 0:
+            deleted_files += remove_file(row["artifact_path"])
 
     conn.commit()
     return deleted_rows, deleted_files

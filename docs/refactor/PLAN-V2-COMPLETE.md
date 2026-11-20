@@ -1376,3 +1376,28 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **启动验证**：清掉外部继承的 `RUST_LOG=warn` 后重启，日志完整出现「数据库主密钥来自 ts_settings.db.master_key」「主密钥加解密往返校验通过」「listener 配置校验通过」「SmartLink 启动（单机单用户模式）」「screen udp server listening」「知识库已打开」。第一次重启只有 WARN 行是环境变量压低了日志级别，不是启动失败。
 - **下一步**：无。后续采集默认全量落盘，库保持在个位数 MB。
 
+### 11.47 第六十二轮 · 采集全清 + 载荷产物去重与双上限（2026-11-20）
+
+- **工单（用户原话）**：「采集到的文件全部删除。构建出来的载荷只有一个？为什么会有146.3 MB？」——先回应用户「为什么」，再顺手把「历史构建把同一份产物存了多遍」这个根因修掉。
+- **采集全清复核**：`autotest` / `havoc` / `phantom-test` / `test` 四库 `ts_loot` 行数全部为 0；`profiles/loot/` 0 文件 0 字节。用户此前已确认无生产数据，采集文件按工单直接删除，不再保留备份。
+
+| 库 | `ts_payload_builds` done | error | `ts_loot` | 库体积 |
+| --- | --- | --- | --- | --- |
+| autotest.sqlite | 20 | 0 | 0 | 1.50 MB |
+| havoc.sqlite | 1 | 0 | 0 | 0.28 MB |
+| phantom-test.sqlite | 1 | 0 | 0 | 0.55 MB |
+| test.sqlite | 15 | 16 | 0 | 4.71 MB |
+| 合计 | 37 | 16 | 0 | 约 7.0 MB |
+
+- **146.3 MB 的构成**：`profiles/artifacts/` 清理前 37 个文件 / 146,261,895 字节，对应 37 条 `done` 构建记录（test 库另有 16 条 `error` 记录，本来就没有产物）。不是「只有一个载荷」，而是四个 profile 库累计 37 次成功构建；最大的一份是 Specter 产物 21,876,059 字节，在 test 库里被原样存了 4 份。
+- **纠正 11.46 的说法**：上一轮记的「37 文件 146.3 MB」当时被当成可能含孤儿文件，实际逐条核对是 **0 孤儿、0 缺失**——37 个文件全部有记录引用。真正的问题是**重复**：26 个唯一内容被写成了 37 份，白占 **70,744,855 字节（约 70.7 MB）**。重复明细：test 库 Specter `c53a5c5f…` ×4（每份 21,876,059 B，浪费 65.6 MB）、autotest ×2（每份 4,415,323 B，浪费 4.4 MB）、其余 autotest ×3 / test ×5 / test ×2 为约 100 KB 的小产物。
+- **已执行的历史清理**：把 11 条重复行的 `artifact_path` 改指同库内保留（最新）的那一份，再删除 11 个不再被引用的文件，释放 70,744,855 字节。清理后 `profiles/artifacts/` 为 26 个文件 / 75,517,040 字节；37 条 `done` 记录逐条按 SHA-256 复核，**0 缺失、0 摘要不符**。
+- **根因修复（Rust）**：
+  - `core/src/database/jobs/payload_builds.rs` 新增 `artifact_path_by_sha`（本库内按摘要找可复用路径）与 `count_artifact_path_refs`（统计同一路径被几条记录引用）。
+  - `app/src/core/dispatch/payload.rs` 新增 `store_artifact`：构建与导入落盘前先算 SHA-256，本库已有同内容且文件仍在磁盘上就直接复用路径；文件被手工删掉时照常重写；查库失败退回普通落盘，不阻断构建。
+  - 删除路径统一走 `remove_artifact_file_if_unshared`：先数引用，`<= 1` 才删文件；查库失败按「还有人用」保留文件。
+- **保留策略改成双上限**：`plan_artifact_prune(keep, max_bytes)` 同时受「份数 20」和「总字节 256 MiB（按 profile 计）」约束，任一条超了就从最旧的删。理由：份数管不住体积（一份 Specter 就有 20 MB，20 份能到 400 MB），字节管不住份数（小产物可以多留几份）；体积按不同路径累计，同一文件被多条记录引用时只算一次。
+- **为什么不做跨库共享**：`profiles/artifacts/` 是四个库共用的目录，若跨库共用一个文件，删掉某个库的一条记录时无法判断文件还被谁引用，容易出现「删 A 库记录把 B 库产物删了」。因此去重只在本库内做，跨库允许各存一份。
+- **脚本同步**：`scripts/db_slim.py` 增加同一套 `PAYLOAD_ARTIFACT_MAX_BYTES = 256 MiB` 与按 SHA 复用落盘逻辑；裁剪同样先删行、再数引用、0 才删文件；文件头保留策略说明改为「20 份 + 256 MiB + 同内容只留一份」。
+- **质量门**：`cargo fmt --all -- --check` 无 diff；裸 `cargo check` 通过；`cargo clippy -p smartlink-core -p smartlink-app --lib` 零告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2111 passed / 0 failed**（55.75 s），`cargo test -p smartlink-app --lib -- --test-threads=1` **101 passed / 0 failed**（0.39 s）。
+- **下一步**：产物与采集都已经出库并落在 `.gitignore` 覆盖的目录里；后续构建同内容不再重复占盘，单库产物上限 256 MiB。往后再出现体积异常，先看 `profiles/artifacts/` 的文件数与 SHA 是否重复。
