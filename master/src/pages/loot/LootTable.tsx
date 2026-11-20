@@ -164,7 +164,7 @@ export function LootTable({
         <p>
           {loading
             ? "正在向 core 读取 loot 索引，稍候即可浏览。"
-            : "Agent 回传的截图、下载文件与凭据会按抓取时间列在这里。"}
+            : "Agent 回传的下载文件与凭据会按抓取时间列在这里。"}
         </p>
       </div>
     </div>

@@ -1,4 +1,4 @@
-// 抓取结果页：按类型 / Agent / 排序分页浏览 loot，支持详情预览、单条与批量另存、删除与 CSV 导出。
+// 抓取结果页：只看「文件下载 / 凭据」两类 loot，支持详情预览、单条与批量另存、删除与 CSV 导出。
 //
 // 数据只走 Tauri 命令：只读列表在 lib/commands.ts，写操作与排序查询在 lib/lootActions.ts；
 // 取数状态机在 ./loot/useLootQuery.ts，页面里没有 fetch / XHR / WebSocket。

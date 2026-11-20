@@ -334,8 +334,6 @@ pub fn run() {
             commands::loot_ops::loot_delete,
             commands::loot_ops::loot_save_many_to_download,
             commands::loot_ops::loot_query_ordered,
-            // 3d-3f：作业中心查询待执行队列。
-            commands::jobs::job_list,
             // 3d-3e-1：知识库改走 AiRuntime 直调（列表 / 蒸馏 / 入库 / 删除）。
             commands::knowledge::knowledge_list,
             commands::knowledge::knowledge_distill,

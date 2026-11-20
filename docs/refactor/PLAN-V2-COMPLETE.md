@@ -1266,3 +1266,25 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - 只走 D-Bus unix socket（`unix:path=`），不支持 TCP 总线或自定义地址。
   - helper 以会话 uid 运行，产物属主是该用户；临时文件落 `/tmp`，用完即删。
   - 本轮验证到 helper 直调出图；2510 从会话下发 → loot 入库 → 界面预览的整链未重跑，作为下一步回归项。
+
+### 11.40 第五十四轮 · 三页收敛：抓取结果 / 事件流 / 作业中心（2026-11-20）
+
+- **工单（用户原话）**：「抓取结果只要凭据和文件，事件流并入运行日志。作业中心砍掉，要怪只能怪你不说人话，导致我听不懂」。据此拆成三件事，不改题：`/loot` 收窄、`/events` 并入 `/logs`、`/jobs` 整页删除。
+- **① 抓取结果只留两类**：
+  - `master/src/pages/loot/lootView.ts`：`LootTabKey` 收窄为 `"download" | "credential"`，`LOOT_TABS` 只剩两项。
+  - `master/src/pages/loot/useLootQuery.ts:100`：默认值改为 `"download"`；调用处直接传 `kind`（原 `kind === "" ? undefined : kind` 与收窄后的类型冲突，tsc 已报并修正）。
+  - `master/src/pages/loot/LootTable.tsx:167`：空态文案改为「Agent 回传的下载文件与凭据会按抓取时间列在这里。」
+  - **不设「全部」页签的原因（偏差说明）**：服务端 `loot_list` 的 `kind` 是子串匹配，单个值表达不了「文件 + 凭据」的并集；传空串等于不过滤，会把历史 `screenshot` 记录一起带出来，与工单「只要凭据和文件」相反。因此用两档显式页签，比「全部」更贴合要求。
+  - `KNOWN_KINDS` 里保留 `screenshot` 仅用于徽章配色（历史记录可能仍有该 kind）；`LootDrawer.tsx` 的图片预览保留（非截图类图片文件同样走这条）。
+- **② 事件流并入运行日志**：
+  - 新建 `master/src/pages/logs/LogPanel.tsx`（300 非空行）与 `master/src/pages/logs/EventPanel.tsx`（244 非空行），把原 `Logs.tsx` / `Events.tsx` 的正文整体搬入，只改函数名与相对导入。
+  - `master/src/pages/Logs.tsx` 重写为 48 非空行薄壳：一个 `segmented` 两页签（运行日志 / 事件流），默认「运行日志」，按页签挂载对应面板。
+  - 删除 `master/src/pages/Events.tsx`；`pages/events/`（`EventTable.tsx`、`eventView.ts`）与 `pages/logs/`（`LogStream.tsx`、`logsView.ts`）保留，供两个面板复用。
+  - `Sidebar.tsx` 一级菜单 12 → 10 项（删 `events`、`jobs`）；`App.tsx` 删 `events` / `jobs` 两条路由与对应 import。
+- **③ 作业中心整页删除**：
+  - 删文件：`master/src/pages/Jobs.tsx`、`master/src/lib/jobsApi.ts`、`master/src/lib/jobsApi.test.ts`、`master/src-tauri/src/commands/jobs.rs`。
+  - 删引用：`commands/mod.rs` 的 `pub mod jobs;`、`lib.rs` 的 `commands::jobs::job_list` 注册与注释、`index.css` 整段 `.jobs-*`（含两个媒体查询）、`automatic-test/ui-smoke/ui-smoke-cdp.mjs` 的 NAV 两行（12 → 9 项，注释同步）。
+  - **保留**：`app/src/core/dispatch/jobs.rs` 与 core 的 `job.list` / `job.show` 能力，AI 工具白名单仍在使用；本次只砍界面，不动能力。
+  - `.events-alert` 类保留：`Loot.tsx:251`、`Settings.tsx:185`、`SystemInfo.tsx:94` 仍在用。
+- **质量门**：`node node_modules/typescript/bin/tsc --noEmit` 0 错误；`node node_modules/vite/bin/vite.js build` 成功；前端单测 327 passed / 0 failed；裸 `cargo check` 通过；`cargo fmt --all -- --check` 通过。本机无 npm / npx，前端命令一律走 Codex 自带 `node.exe`。
+- **测试计划同步**：`docs/test-plan.md` §5 标题改为「运行日志 · 事件流」并注明入口；6.2 补注截图页签已移除但记录仍落库；6.3 页签口径改为两档；末尾追加本轮 Last updated。

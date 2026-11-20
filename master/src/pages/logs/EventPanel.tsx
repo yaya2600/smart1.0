@@ -1,4 +1,4 @@
-// 事件流页：订阅 `agent:event`，把监听器 / 会话 / 服务端事件实时排进表格。
+// 事件流面板：由 pages/Logs.tsx 薄壳的「事件流」页签切进来，订阅 `agent:event` 实时排表。
 //
 // 数据只走 Tauri 事件桥（lib/events.ts 的 onAgentEvent），页面里没有 fetch / XHR / WebSocket。
 // 行为约定：
@@ -7,13 +7,13 @@
 // - 暂停时仍订阅，但只写 ref 缓冲，不 setRows；恢复时一次性补入，避免暂停期间反复重渲染；
 // - 用户上滚离开底部就停止跟随，点「跳到最新」恢复。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Input } from "../components/ui/input";
-import { Button } from "../components/ui/button";
-import { IconSearch, IconWarning } from "../components/icons";
-import { useToast } from "../components/ui/toast";
-import { onAgentEvent, type Unlisten } from "../lib/events";
-import { MAX_EVENT_ROWS, describeEvent, trimEvents, type EventRow } from "../lib/eventFeed";
-import { EventTable } from "./events/EventTable";
+import { Input } from "../../components/ui/input";
+import { Button } from "../../components/ui/button";
+import { IconSearch, IconWarning } from "../../components/icons";
+import { useToast } from "../../components/ui/toast";
+import { onAgentEvent, type Unlisten } from "../../lib/events";
+import { MAX_EVENT_ROWS, describeEvent, trimEvents, type EventRow } from "../../lib/eventFeed";
+import { EventTable } from "../events/EventTable";
 import {
   FAMILY_LABELS,
   FAMILY_TABS,
@@ -22,12 +22,12 @@ import {
   filterEvents,
   visibleEvents,
   type FamilyFilter,
-} from "./events/eventView";
+} from "../events/eventView";
 
 /** 暂停期间刷新「待补条数」的间隔（毫秒）：只更新页脚计数，不碰表格。 */
 const PAUSED_COUNT_SYNC_MS = 1000;
 
-export function Events() {
+export function EventPanel() {
   // 已入缓冲的事件行
   const [rows, setRows] = useState<EventRow[]>([]);
   // 关键词过滤
@@ -180,7 +180,7 @@ export function Events() {
   };
 
   return (
-    <section className="panel events-panel" aria-label="事件流">
+    <div className="events-panel" aria-label="事件流">
       {/* 面板头：标题 + 族页签 + 搜索 + 暂停 / 清空 */}
       <div className="panel-head">
         <div className="panel-title-group">
@@ -255,6 +255,6 @@ export function Events() {
           <span>{paused ? `已暂停 · 待补 ${bufferedCount} 条` : "实时订阅 agent:event"}</span>
         </div>
       </footer>
-    </section>
+    </div>
   );
 }

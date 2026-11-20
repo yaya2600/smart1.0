@@ -18,9 +18,7 @@ import { AiChat } from "./pages/AiChat";
 import { Knowledge } from "./pages/Knowledge";
 import { Scripts } from "./pages/Scripts";
 import { Logs } from "./pages/Logs";
-import { Events } from "./pages/Events";
 import { Loot } from "./pages/Loot";
-import { Jobs } from "./pages/Jobs";
 import { SystemInfo } from "./pages/SystemInfo";
 import { Settings } from "./pages/Settings";
 import { SessionDrawer } from "./components/SessionDrawer";
@@ -34,7 +32,7 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 侧边导航路由键 → HashRouter 路径 的映射（12 个主导航）。 */
+/** 侧边导航路由键 → HashRouter 路径 的映射（10 个主导航）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
   listener: "/listeners",
@@ -43,9 +41,7 @@ const ROUTE_BY_KEY: Record<string, string> = {
   knowledge: "/knowledge",
   scripts: "/scripts",
   logs: "/logs",
-  events: "/events",
   loot: "/loot",
-  jobs: "/jobs",
   settings: "/settings",
   system: "/system",
 };
@@ -239,13 +235,10 @@ function AppShell() {
               {/* 知识库：会话蒸馏候选经人工确认后入库的长期经验 */}
               <Route path="/knowledge" element={<Knowledge />} />
               <Route path="/scripts" element={<Scripts />} />
-              {/* 运行日志：读取 exe 同级 logs/ 下的 tracing 日志 */}
+              {/* 运行日志：薄壳页，日志文件与事件流两个页签 */}
               <Route path="/logs" element={<Logs />} />
-              {/* 事件流：订阅 agent:event 实时展示监听器 / 会话 / 服务端事件 */}
-              <Route path="/events" element={<Events />} />
-              {/* 抓取结果：浏览 agent 上传的截图 / 文件 / 凭据，支持预览与另存 */}
+              {/* 抓取结果：浏览 agent 上传的文件 / 凭据，支持预览与另存 */}
               <Route path="/loot" element={<Loot />} />
-              <Route path="/jobs" element={<Jobs />} />
               {/* AI 设置：界面里直接配置供应商与 API 密钥（明文存本机 SQLite） */}
               <Route path="/settings" element={<Settings />} />
               {/* 系统信息：版本、profile / 数据库 / 日志路径与数据库占用 */}

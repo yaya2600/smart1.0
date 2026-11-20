@@ -9,13 +9,17 @@ import { DEFAULT_LOOT_PAGE_SIZE, normalizeLootQuery, type LootItem } from "../..
 /** 默认每页条数：显式写 50，与 core 的默认分页保持一致。 */
 export const DEFAULT_PAGE_SIZE = DEFAULT_LOOT_PAGE_SIZE;
 
-/** 页签键：空串表示不过滤 kind，直接对应服务端参数。 */
-export type LootTabKey = "" | "screenshot" | "download" | "credential";
+/**
+ * 页签键：只有「文件下载」和「凭据」两档，值原样发给服务端 kind 参数。
+ *
+ * 为什么不设「全部」：服务端 kind 过滤是子串匹配（core/src/database/loot.rs
+ * 的 kind_contains），单个 kind 值表达不了「文件 + 凭据」的并集；硬塞空串
+ * 又会把截图一起带出来。所以页面固定落在其中一档，用两档切换代替三档加全部。
+ */
+export type LootTabKey = "download" | "credential";
 
 /** 页签定义：顺序即按钮顺序，key 原样发给列表命令。 */
 export const LOOT_TABS: { key: LootTabKey; label: string }[] = [
-  { key: "", label: "全部" },
-  { key: "screenshot", label: "截图" },
   { key: "download", label: "文件下载" },
   { key: "credential", label: "凭据" },
 ];

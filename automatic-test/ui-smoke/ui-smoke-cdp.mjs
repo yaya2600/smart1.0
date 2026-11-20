@@ -58,7 +58,7 @@ const snapshot = async label => {
 let pass = 0, fail = 0;
 const results = [];
 
-// 侧栏 11 项：优先点真实 <a href="#/...">，匹配不到再退回改 location.hash。
+// 侧栏 9 项（AI 设置页不在此冒烟列表）：优先点真实 <a href="#/...">，匹配不到再退回改 location.hash。
 const NAV = [
   ["会话总览", "/"],
   ["监听管理", "/listeners"],
@@ -67,9 +67,7 @@ const NAV = [
   ["知识库", "/knowledge"],
   ["脚本仓库", "/scripts"],
   ["运行日志", "/logs"],
-  ["事件流", "/events"],
   ["抓取结果", "/loot"],
-  ["作业中心", "/jobs"],
   ["系统信息", "/system"],
 ];
 

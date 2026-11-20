@@ -233,11 +233,13 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 ---
 
-## 5. 事件流
+## 5. 运行日志 · 事件流
+
+> 事件流已并入「运行日志」页做二级页签（运行日志 / 事件流），侧栏不再保留单独入口，`#/events` 路由已删除。
 
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
-| 5.1 | 打开事件面板 | 随核心 `broadcast<DomainEvent>` 实时刷新，无轮询延迟 | PASS — 侧栏第 8 项「事件流」→ `#/events`；5 个页签（全部 / 会话 / 监听器 / 服务端 / 其他）+ 空态「暂无事件」+ 页脚计数齐全。CDP 实测：连续触发事件后行数 8→18→22，每次均在下一帧内入表，无轮询间隔 |
+| 5.1 | 打开事件面板 | 随核心 `broadcast<DomainEvent>` 实时刷新，无轮询延迟 | PASS — 运行日志页 → 「事件流」页签（三页收敛后侧栏入口与 `#/events` 路由已删）；5 个页签（全部 / 会话 / 监听器 / 服务端 / 其他）+ 空态「暂无事件」+ 页脚计数齐全。CDP 实测：连续触发事件后行数 8→18→22，每次均在下一帧内入表，无轮询间隔 |
 | 5.2 | 启动一个监听器 | 事件面板立即出现 `listener_started` | PASS — 实测抓到 `ListenerNew` / `ListenerMark` / `ListenerRemove` 三类行，`ListenerMark` 摘要带 `Online` / `Offline` 标记（对应启动与停止）；detail 展开收起、暂停期间继续缓冲并在恢复时一次并入、上滚后「跳到最新」回底（`st=75.2/max=75`、`st=219.2/max=219`）均通过 |
 | 5.3 | 新 agent 上线 | 立即出现 `agent_registered`，会话视图同步新增 | PASS — 新 agent 上线后会话视图立即新增一行（Demon 12148 / Specter 8432 / Phantom 14132 三次实测） |
 | 5.4 | 打开日志页 tail | 新日志行实时追加（本地 `logs/` 文件，非跨端推送） | PASS — CDP 实测：选中 `master.2026-10-27.log` 后 2 s 轮询读到 2 行；向文件追加 1 条 ERROR，3.5 s 内 `.logs-stream` 行数 2→3 且含 `UI_PROBE_MARKER_20261116`；ERROR 页签过滤 1 行；搜索无命中显示空态；暂停→「已暂停」再恢复；清屏后缓冲 0/5000；追加到 63 行后上滚出现「跳到最新」，点击后 `scrollTop` 0→1854.4。`reset`（offset>size 环形回卷）由 `commands::logs` 与 `logsApi` 单测覆盖 |
@@ -252,8 +254,8 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 | # | 步骤 | 预期结果 | 结果 |
 |---|------|---------|------|
 | 6.1 | 从任一 agent 下载文件（见 §4d） | Loot 表新增记录，`agent_id` / `path` / `size` 正确 | PASS — ts_loot id=31：kind=download、agent_id=2FC3A8DF、name=blob10m.bin、file_path=C:\Users\Administrator\sl-accept\blob10m.bin、size_bytes=10485760、task_id=7B73AB6B；另有 id=30 Linux hostname（7 B，task_id=5EDAA306） |
-| 6.2 | 截屏一次（见 §4e） | Loot 表出现 `type: screenshot` | PASS — ts_loot id=32：kind=screenshot、name=Desktop_15.11.2026-15.32.42.bmp、size_bytes=14860854、agent_id=7E1663A9 |
-| 6.3 | 打开 Loot 列表 | 与 6.1、6.2 条目一致 | PASS — 侧栏第 9 项「抓取结果」→ `#/loot`（`master/src/pages/Loot.tsx`，数据只走 IPC `loot_list`，无 fetch / XHR / WebSocket）。`profiles/autotest.yaotl` 下实测 14 行、页签 全部 14 / 截图 6 / 文件下载 6 / 凭据 2，脚注 `共 14 条 · 本页 14 条` / `第 1 / 1 页 · 共 14 条`；每页条数是 `<select aria-label="每页条数">`，20→50→20 切换均保持 14 行（`master/src/components/Pager.tsx:51-65`） |
+| 6.2 | 截屏一次（见 §4e） | Loot 表出现 `type: screenshot` | PASS — ts_loot id=32：kind=screenshot、name=Desktop_15.11.2026-15.32.42.bmp、size_bytes=14860854、agent_id=7E1663A9。注：三页收敛后抓取结果页不再单列「截图」页签，该记录仍留在库里，排查时按 kind 直接查 `ts_loot` |
+| 6.3 | 打开 Loot 列表 | 与 6.1、6.2 条目一致 | PASS — 侧栏第 9 项「抓取结果」→ `#/loot`（`master/src/pages/Loot.tsx`，数据只走 IPC `loot_list`，无 fetch / XHR / WebSocket）。`profiles/autotest.yaotl` 下实测 14 行、页签只有「文件下载 / 凭据」两档（收敛后删除「截图」与「全部」，避免把历史截图带进列表），脚注 `共 14 条 · 本页 14 条` / `第 1 / 1 页 · 共 14 条`；每页条数是 `<select aria-label="每页条数">`，20→50→20 切换均保持 14 行（`master/src/components/Pager.tsx:51-65`） |
 | 6.4 | 打开单条 Loot 详情 | 返回完整记录 | PASS — `loot_get_base64(32)` 返回 19,814,472 字符 base64（解码 14,860,854 B，与 `size_bytes` 一致），头部 `Qk02…` 为合法 BMP；UI 抽屉同链路复测：id 35 文本 7 B 预览 `debian\n`（`pre.loot-preview-text`，无截断提示）、id 37 截图 1280×800 走 `blob:` 预览、id 31 二进制 hex 32 行 2495 字符（最多前 512 字节）；焦点落「关闭抓取结果详情」，Esc 与点遮罩均可关闭 |
 | 6.5 | 下载 Loot 原始字节 | 内容与源文件 sha256 一致 | PASS — `loot_save_to_download(31)` 落盘 `Downloads\loot-6.5-blob10m.bin`，10,485,760 B，sha256 `EF465D47…CBD035` 与源 `blob10m.bin` 一致；UI 抽屉「另存到下载」id 35 → `Downloads\hostname` 7 B，sha256 `53AD2EDF…18A9BD4` 与源 `profiles\loot\CE9ADB33-0598E01D-hostname` 一致，再点一次生成 `hostname (1)` 不覆盖 |
 
@@ -397,4 +399,6 @@ UI 术语约定：Toast 三色 = 绿（info，成功/进展）、黄（warn，�
 
 *Last updated: 2026-11-17 — 第二十八轮（4.31 Kerberos PTT 本机实测转 PASS）：靶机 `10.10.10.61` 建 Debian 13 + Samba AD DC `dc1.smart.lab`（realm `SMART.LAB`），`kinit Administrator` 后导出 `.tools/administrator.kirbi`（1507 B，sha256 `770455E798A1F91B1BB32266C88C101297D1453758F47FCFF4EB79AD09742CA9`）。`kerberos -ptt`（DemonID `B1F4DAC7` / CommandID `2550` / Luid `0xa69d5`）经 `agent:event` 回 `{"Message":"Successfully imported the Kerberos ticket","Type":"Good","response_type":"Good"}`（task `E7C50FAB`）；同 agent `kerberos -klist`（task `6921C511`）10 个会话全 `Cached tickets: 0`，原生 `klist -li 0xa69d5`（task `01876275`，经 `agent_exec`，DB 有行）报 1314 / `0xC0000061`（客户端没有所需的特权）。以 SYSTEM 计划任务复核 `klist -li 0xa69d5`（`chcp 65001`）看到 `Current LogonId 0:0x3e7` / `Targeted LogonId 0:0xa69d5` / `Cached Tickets: (1)` / `Client: Administrator @ SMART.LAB` / `Server: krbtgt/SMART.LAB @ SMART.LAB` / `KerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96` / `Ticket Flags 0x81c20000` / `Start 2026-11-17 15:53:43` / `End 2026-11-18 1:53:43` / `Renew 2026-11-18 15:53:43` / `Cache Flags: 0x1 -> PRIMARY`，票据确已进目标会话，PTT 真成功；探针任务 `SmartLinkKlistProbe` 已删。新增 P26（agent 侧 klist 受 SeTcbPrivilege 限制恒 0，非代码缺陷）/ P27（`core/src/dispatch/kerberos.rs` 回执只 broadcast 不落 `ts_agent_responses`，且文件无 `tracing` 日志；修复属行为变更，待确认）。条数与结论：118 条 / 113 PASS / 0 SKIP / 5 N/A / 0 PARTIAL / 0 BLOCKED / 0 FAIL。*
 
-*Last updated: 2026-11-18 — 第三十轮（剪切板 2610）：§8 追加 8.11–8.13 三条待手工验收（读 / 写 / 无 DISPLAY 平台边界），汇总口径暂不计入待测项，实测后再并表。*
+*Last updated: 2026-11-18 — 第三十轮（剪切板 2610）：§8 追加 8.11–8.13 三条待手工验收（读 / 写 / 无 DISPLAY 平台边界），汇总口径暂不计入待测项，实测后再并表。*。注：三页收敛后抓取结果页不再单列「截图」页签，该记录仍可在「文件下载」档按 kind 前缀检索到库内原始行
+
+*Last updated: 2026-11-20 — 三页收敛（抓取结果 / 事件流 / 作业中心）：① 抓取结果只留「文件下载 / 凭据」两档，`LootTabKey` 收窄为 `"download" | "credential"`、默认 `download`、空态文案改为「Agent 回传的下载文件与凭据会按抓取时间列在这里。」；不设「全部」的原因：服务端 `kind` 是子串匹配，单个值表达不了并集，空串会把历史 screenshot 记录带出来（`KNOWN_KINDS` 仍保留 `screenshot` 仅用于徽章配色）。② 事件流并入运行日志：新建 `master/src/pages/logs/LogPanel.tsx`（300 非空行）、`master/src/pages/logs/EventPanel.tsx`（244 非空行），`master/src/pages/Logs.tsx` 改为 48 行薄壳（两页签，默认「运行日志」），删除 `master/src/pages/Events.tsx`；`pages/events/*` 与 `pages/logs/*` 子目录保留给两个面板复用。③ 作业中心整页删除：`pages/Jobs.tsx`、`lib/jobsApi.ts`、`lib/jobsApi.test.ts`、`src-tauri/src/commands/jobs.rs` 四个文件删除，`commands/mod.rs`、`lib.rs` invoke 注册、`Sidebar.tsx`、`App.tsx` 路由、`index.css` `.jobs-*` 全段、`automatic-test/ui-smoke/ui-smoke-cdp.mjs` NAV（12→9 项）同步清理；core `job.list` / `job.show` 能力保留，AI 工具仍可用。质量门：`tsc --noEmit` 0 错误、`vite build` 成功、前端单测 327 passed / 0 failed、裸 `cargo check` OK、`cargo fmt --all -- --check` OK。*

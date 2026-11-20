@@ -63,7 +63,8 @@ export function useLootQuery(): LootQueryState {
   const [total, setTotal] = useState(0);
   const [limit, setLimit] = useState(DEFAULT_PAGE_SIZE);
   const [offset, setOffset] = useState(0);
-  const [kind, setKind] = useState<LootTabKey>("");
+  // 默认落在「文件下载」：抓取结果只保留文件与凭据两档，进门先看文件。
+  const [kind, setKind] = useState<LootTabKey>("download");
   const [order, setOrder] = useState<LootOrderKey>(DEFAULT_LOOT_ORDER);
   const [agentInput, setAgentInput] = useState("");
   const [agentFilter, setAgentFilter] = useState("");
@@ -96,7 +97,7 @@ export function useLootQuery(): LootQueryState {
     const run = async () => {
       try {
         const raw = await lootListOrdered({
-          kind: kind === "" ? undefined : kind,
+          kind,
           agentId: agentFilter === "" ? undefined : agentFilter,
           limit,
           offset,

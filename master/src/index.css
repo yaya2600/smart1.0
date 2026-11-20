@@ -5390,8 +5390,17 @@ svg {
   }
 }
 /* ===== 运行日志页（logs_list / logs_tail 增量跟随） =====
-   组件：pages/Logs.tsx + pages/logs/LogStream.tsx
+   组件：pages/Logs.tsx（薄壳，切「运行日志 / 事件流」）+ pages/logs/LogPanel.tsx + pages/logs/LogStream.tsx
    面板本体沿用 .panel / .panel-head / .panel-foot；这里只补流视图、空态与选择控件。 */
+/* 薄壳里的两个子面板：占满剩余高度，内部自己滚动 */
+.logs-panel-body,
+.events-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 /* 面板头在窄屏要优先保住文件选择与搜索，比审计页再紧一点 */
 .logs-panel .panel-head {
   gap: 10px;
@@ -5510,10 +5519,9 @@ svg {
     max-width: 180px;
   }
 }
-/* ===== 事件流页（agent:event 实时订阅） =====
-   组件：pages/Events.tsx + pages/events/EventTable.tsx
-   面板本体沿用 .panel / .panel-head / .panel-foot / .table-wrap；
-   这里补事件表列宽、族与级别徽章、展开详情和「跳到最新」浮层。 */
+/* ===== 事件流视图（agent:event 实时订阅） =====
+   组件：pages/logs/EventPanel.tsx + pages/events/EventTable.tsx，由运行日志页签切进来；
+   外层面板 .panel 由 pages/Logs.tsx 提供，这里补事件表列宽、族与级别徽章、展开详情和「跳到最新」浮层。 */
 /* 面板头：与运行日志同一节奏，页签优先，搜索与按钮靠右 */
 .events-panel .panel-head {
   gap: 10px;
@@ -5959,82 +5967,6 @@ svg {
   }
   .loot-drawer {
     width: 100%;
-  }
-}
-
-/* 作业中心：列宽按「身份 / 命令 / 文本 / 度量 / 时间」分档，窄屏隐藏次要列。 */
-.jobs-panel .search-box.is-compact {
-  width: 150px;
-}
-.jobs-panel .panel-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.jobs-table {
-  font-size: 12.5px;
-}
-.jobs-table th.col-agent,
-.jobs-table td.col-agent {
-  width: 10%;
-}
-.jobs-table th.col-command,
-.jobs-table td.col-command {
-  width: 8%;
-}
-.jobs-table th.col-request,
-.jobs-table td.col-request {
-  width: 8%;
-}
-.jobs-table th.col-task,
-.jobs-table td.col-task {
-  width: 14%;
-}
-.jobs-table th.col-line,
-.jobs-table td.col-line {
-  width: 26%;
-}
-.jobs-table th.col-operator,
-.jobs-table td.col-operator {
-  width: 10%;
-}
-.jobs-table th.col-size,
-.jobs-table td.col-size {
-  width: 8%;
-}
-.jobs-table th.col-time,
-.jobs-table td.col-time {
-  width: 16%;
-}
-.jobs-row td {
-  height: 38px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.jobs-hex {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-}
-
-@media (max-width: 1100px) {
-  .jobs-panel .search-box.is-compact {
-    width: 120px;
-  }
-}
-@media (max-width: 760px) {
-  .jobs-panel .search-box.is-compact {
-    width: 100%;
-  }
-  .jobs-table th.col-request,
-  .jobs-table td.col-request,
-  .jobs-table th.col-operator,
-  .jobs-table td.col-operator,
-  .jobs-table th.col-size,
-  .jobs-table td.col-size {
-    display: none;
   }
 }
 
