@@ -1,0 +1,96 @@
+# profiles/phantom-test.yaotl — Phantom 专用回连配置（靶机 10.10.10.61 实测用）。
+#
+# 用途：在 Windows 上验证「界面生成 Phantom 载荷 → 靶机运行 → 回连上线」这条链路。
+# 与 profiles/autotest.yaotl / test.yaotl 分开，避免端口和数据库互相踩。
+#
+# 关键点：
+#   1. Http 监听器开 LegacyMode + Secure=false，Phantom 走 Demon 兼容传输（AES-256-CTR）；
+#   2. Demon.AllowLegacyCtr = true 必须保留，否则 teamserver 会静默拒绝 Demon DEMON_INIT；
+#   3. Hosts 写本机对外网卡地址（靶机能访问到的那个），HostBind 才是 0.0.0.0；
+#   4. 数据库由 profile 路径推导为 profiles/phantom-test.sqlite（已被 .gitignore 忽略）。
+
+Teamserver {
+    Host = "127.0.0.1"
+    Port = 40156
+
+    # 工具链不写死交叉目录：留空后按 PATH -> SMARTLINK_MINGW_BIN -> 平台常见目录自动解析。
+}
+
+Operators {
+    user "test-operator" {
+        Password = "changeme"
+    }
+
+    user "test-analyst" {
+        Password = "changeme-analyst"
+    }
+}
+
+Api {
+    RateLimitPerMinute = 600
+
+    key "test-operator" {
+        Value = "changeme-api-key"
+    }
+
+    key "test-analyst" {
+        Value = "changeme-analyst-key"
+        Role  = "Analyst"
+    }
+}
+
+Listeners {
+    Http {
+        Name         = "default"
+        Hosts        = ["10.10.10.9"]
+        HostBind     = "0.0.0.0"
+        HostRotation = "round-robin"
+        PortBind     = 19200
+        PortConn     = 19200
+        LegacyMode   = true
+        Secure       = false
+    }
+}
+
+Demon {
+    Sleep = 1
+    Jitter = 0
+
+    TrustXForwardedFor = false
+
+    # 冻结版 Demon 不协商 INIT_EXT_MONOTONIC_CTR，会落回 legacy CTR；
+    # 不开这个开关，teamserver 会静默拒绝每一次 Demon DEMON_INIT。
+    AllowLegacyCtr = true
+
+    Injection {
+        Spawn64 = "C:\\Windows\\System32\\notepad.exe"
+        Spawn32 = "C:\\Windows\\SysWOW64\\notepad.exe"
+    }
+}
+
+# 内置 AI 供应商：本机 OpenAI 兼容网关。
+# 密钥优先取环境变量 RC_AI_KEY_LOCAL；为空时回退读取 ApiKeyFile：
+#   setx RC_AI_KEY_LOCAL "<key>"
+# 或把 key 写进 profiles/rc_ai_key.txt（该文件已被 .gitignore 忽略）。
+Ai {
+    Required = false
+    DefaultProvider = "local"
+
+    Providers = [
+        {
+            Id           = "local"
+            Label        = "Local Gateway"
+            Kind         = "openai"
+            BaseUrl      = "http://47.109.103.59:8788/v1"
+            ApiKeyEnv    = "RC_AI_KEY_LOCAL"
+            ApiKeyFile   = "profiles/rc_ai_key.txt"
+            Models       = ["deepseek-v4.1-flash", "glm-5.3", "kimi-k3.1-pro", "deepseek-v4-pro"]
+            DefaultModel = "deepseek-v4.1-flash"
+            MaxTokens    = 8192
+        }
+    ]
+
+    MaxToolRounds = 40
+    RunTimeoutSec = 1800
+    AutoDistill   = true
+}

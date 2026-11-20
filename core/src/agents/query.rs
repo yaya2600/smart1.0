@@ -40,27 +40,45 @@ impl AgentKind {
     }
 }
 
+/// 只凭可执行文件路径区分两个 Rust Agent 家族。
+///
+/// Phantom 只编译到 Linux，`current_exe()` 一定以 `/` 开头；
+/// Specter 只编译到 Windows，路径带盘符或反斜杠。
+fn rust_agent_kind(process_path: &str) -> AgentKind {
+    if process_path.starts_with('/') { AgentKind::Phantom } else { AgentKind::Specter }
+}
+
 /// 根据记录里的静态字段和注册表里的传输标志推断 Agent 家族。
 ///
 /// 判定顺序很重要：
 /// 1. `archon_magic` 是 Archon 首次回连时写入的，最可靠，必须先判；
 /// 2. ECDH 只有 Rust Agent 使用，再按可执行文件路径区分 Linux/Windows；
-/// 3. 其余按 legacy CTR 区分：Demon 每次重置 IV，Archon 使用单调 CTR。
-fn classify_agent(info: &AgentRecord, legacy_ctr: bool, ecdh_transport: bool) -> AgentKind {
+/// 3. 没有 ECDH 时不能只看 legacy CTR：Archon 与「以 Demon 兼容传输运行的
+///    Phantom」都会以单调 CTR（`legacy_ctr == false`）注册。实测
+///    `profiles/phantom-test.yaotl`（`LegacyMode` + `AllowLegacyCtr`）下
+///    Phantom 不建立 `ts_ecdh_sessions` 记录，只按 CTR 判定会把 Linux 上的
+///    Phantom 误标成 Archon，界面因此显示错误的家族并选错卸载方式。
+///    由于 Archon 只能编译到 Windows，这里再用路径区分一次；
+/// 4. 剩下 legacy CTR 的才是 Demon（每次重置 IV）。
+pub(super) fn classify_agent(
+    info: &AgentRecord,
+    legacy_ctr: bool,
+    ecdh_transport: bool,
+) -> AgentKind {
     if info.archon_magic.is_some() {
         return AgentKind::Archon;
     }
     if ecdh_transport {
-        // Phantom 运行在 Linux 上，current_exe() 一定是 `/...`；
-        // Specter 运行在 Windows 上，路径带盘符或反斜杠。
+        return rust_agent_kind(&info.process_path);
+    }
+    if !legacy_ctr {
+        // 单调 CTR + Linux 绝对路径只可能是 Phantom；Windows 路径保持
+        // 原有判定（Archon 是 Windows-only 的 C/ASM 分支）。
         return if info.process_path.starts_with('/') {
             AgentKind::Phantom
         } else {
-            AgentKind::Specter
+            AgentKind::Archon
         };
-    }
-    if !legacy_ctr {
-        return AgentKind::Archon;
     }
     AgentKind::Demon
 }
