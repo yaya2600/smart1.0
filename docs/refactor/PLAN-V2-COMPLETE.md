@@ -1321,3 +1321,22 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - `@media (max-width: 1140px)` 恢复 `wrap`、搜索框整行、日志下拉整行。断点理由写进注释：侧栏 244 + 内容内边距 52，1100px 窗口下日志页「标题 + 5 页签」396px 已放不下，单行最低需求约 810px。
 - **验证**：`tsc --noEmit` exit 0；`vite build` 成功；headless Chrome 在真实 CSS 下量化（假侧栏 244px + 内容 padding 22/26）：1400px / 1160px 窗口三个面板头的子元素 top 全一致（单行），1141px 走 wrap 分支（断点生效）；1400px 截图目视确认三行皆单行对齐、日志文件名已省略。
 - **踩坑记录**：headless Chrome 不带唯一 `--user-data-dir` 时 `--window-size` 被钳到 764 宽，量到的是断点内的换行形态，曾造成两次假失败。
+
+### 11.44 第五十八轮 · 数据库体积治本：载荷产物与采集大对象出库（2026-11-20）
+
+- **工单（用户原话）**：「数据库为什么有那么大？」「你觉得该怎么做？我不懂？我想要长期长期治本的做法？」——要求说清根因、给出长期方案，并且本轮就落地，不接受只解释不改代码。
+- **实测（`scripts/db_slim.py` 统计模式，只读不改）**：4 个 profile 库合计 **241.0 MB**，预计可回收 **233.4 MB**。构成：载荷 BLOB 166.1 MB / 56 条（autotest 49.1 MB/39 条、test 91.9 MB/15 条、havoc 20.9 MB/1 条、phantom-test 4.2 MB/1 条）；采集 BLOB 56.7 MB / 8 条（全在 autotest）；空闲页 autotest 16 KB、havoc 3.0 MB、test 7.5 MB。根因两条：(a) 构建产物（exe/dll）和抓取到的文件被当成原始二进制整块写进 SQLite 行；(b) SQLite 删行只把页标记成空闲，文件不会自己缩小。
+- **治本五层（本轮全部落地）**：
+  1. **载荷产物出库**：产物写 `profiles/artifacts/<构建id><扩展名>`，库内只存 `artifact_path` + `artifact_sha256`，旧 `artifact` 列保留但写 NULL（不 DROP，兼容旧代码与旧库）。落盘走 `tempfile::NamedTempFile` + `persist()`，先写临时文件再原子改名，写一半崩掉不会留下半个 exe。
+  2. **构建历史保留策略**：`done` 只留最近 20 条（`PAYLOAD_ARTIFACT_KEEP = 20`），超出的删盘 + 删行；`stale` 只删盘、**保留行**（`stale` 是「产物丢了但构建记录还该在」的语义，不能一起删）。
+  3. **采集大对象外溢**：单条超过 1 MiB（`LOOT_INLINE_MAX_BYTES = 1_048_576`）写 `profiles/loot/<纳秒>-<uuid>.bin`，行内 `storage_path` 填路径、`data` 置 NULL。写盘失败保留内联，宁可库大一点也不丢采集。`filesystem/download.rs` 自己已经落盘的记录会按 `storage_path.is_some()` 跳过，不会二次搬运。
+  4. **启动期自动 VACUUM**：碎片率 `freelist_count / page_count > 0.25` 且 `page_count >= 2048`（`VACUUM_FREELIST_RATIO` / `VACUUM_MIN_PAGES`）才执行，避免小库每次启动都白跑一遍全量重写；失败只 `warn!`，不阻断启动（VACUUM 需要额外磁盘空间，磁盘满时会失败，不能因此起不来）。
+  5. **一次性瘦身脚本** `scripts/db_slim.py`：纯标准库 sqlite3，零依赖；默认只统计，`--apply` 才动手，动手前先 `VACUUM INTO` 生成备份，再依次「补列 → 产物出库 → 采集外溢 → 裁剪构建历史 → VACUUM」。
+- **新增文件**：
+  - `core/migrations/20261120000000_payload_artifact_path.sql`：`ts_payload_builds` 增加 `artifact_path TEXT` 与 `artifact_sha256 TEXT`。
+  - `core/src/database/artifacts.rs`：`ArtifactStore`（`new/dir/path_for/store/read/remove` + `sha256_hex`）；`path_for` 只接受已知扩展名，防止构建 id 里带路径分隔符逃出产物目录；含 2 个单测。
+  - `scripts/db_slim.py`：常量与 Rust 侧 `LOOT_INLINE_MAX_BYTES` / `PAYLOAD_ARTIFACT_KEEP` 对齐并写了注释，改一边必须改另一边。
+- **改动文件**：`core/src/database/mod.rs`（`artifacts_dir()` / `artifact_store()` / `loot_dir()` / `vacuum_if_fragmented()`）、`core/src/database/error.rs`（`Io` 变体）、`core/src/database/jobs/payload_builds.rs`（新字段 + `mark_done_with_artifact` / `clear_artifact_blob` / `clear_artifact_storage` / `plan_artifact_prune`）、`core/src/dispatch/response.rs`（`spill_loot_bytes` + 1 MiB 阈值）、`app/src/core/dispatch/payload.rs`（构建完成即出库 + 构建后裁剪 + 下载按 sha256 校验 + 删除时连盘一起删）、`app/src/core/boot/database.rs`（`preflight::run` 之后调用 `vacuum_if_fragmented()`）。
+- **回归红线**：`autotest.sqlite` 里 55 条会话一条不删；抽屉 `rows=20` 不变；`stale` 只清二进制块、保留记录行。
+- **质量门**：`cargo check -p smartlink-core` / `-p smartlink-app` 通过；`cargo clippy -p smartlink-core -p smartlink-app` 零告警；`cargo fmt --check` 无 diff；`cargo test -p smartlink-core --lib -- --test-threads=1` **2110 passed / 0 failed**（55.63 s）；`db_slim.py` 统计模式输出如上表。
+- **下一步（需用户确认，不在本轮自动执行）**：关掉 `SmartLink.exe` 后运行 `python scripts/db_slim.py --apply`。脚本会先在 `profiles/` 留一份 `VACUUM INTO` 备份，确认无误后再手工删备份。

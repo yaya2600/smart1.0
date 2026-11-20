@@ -8,6 +8,8 @@ use red_cell_common::operator::{
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tracing::warn;
+use uuid::Uuid;
 
 use crate::{AgentRegistry, Database, EventBus, LootRecord};
 
@@ -72,10 +74,52 @@ pub async fn loot_context(registry: &AgentRegistry, agent_id: u32, request_id: u
         .unwrap_or_default()
 }
 
+/// 内联 BLOB 上限（字节）。超过此值的采集内容写到 `<数据库目录>/loot/`，
+/// 数据库只保留路径，避免截图与下载把库撑到几百 MB。
+const LOOT_INLINE_MAX_BYTES: usize = 1_048_576;
+
+/// 把超大采集内容写盘，返回文件绝对路径。
+///
+/// 返回 `None` 表示写盘失败：调用方此时保留内联数据，
+/// 采集结果不能因为磁盘问题整条丢掉。
+async fn spill_loot_bytes(database: &Database, data: &[u8]) -> Option<String> {
+    let dir = database.loot_dir();
+    if let Err(error) = tokio::fs::create_dir_all(&dir).await {
+        warn!(dir = %dir.display(), %error, "创建 loot 目录失败，本次采集保留内联存储");
+        return None;
+    }
+    // 纳秒时间戳 + 随机 UUID：同一毫秒内多路采集也不会互相覆盖。
+    let file_name =
+        format!("{}-{}.bin", OffsetDateTime::now_utc().unix_timestamp_nanos(), Uuid::new_v4());
+    let path = dir.join(file_name);
+    match tokio::fs::write(&path, data).await {
+        Ok(()) => Some(path.to_string_lossy().into_owned()),
+        Err(error) => {
+            warn!(path = %path.display(), %error, "loot 写盘失败，本次采集保留内联存储");
+            None
+        }
+    }
+}
+
 pub async fn insert_loot_record(
     database: &Database,
-    loot: LootRecord,
+    mut loot: LootRecord,
 ) -> Result<LootRecord, CommandDispatchError> {
+    // 下载链路已经自己落过盘（storage_path 有值），这里不要再重复处理。
+    if loot.storage_path.is_none() {
+        let should_spill =
+            loot.data.as_ref().is_some_and(|data| data.len() > LOOT_INLINE_MAX_BYTES);
+        if should_spill {
+            let data = loot.data.as_ref().expect("should_spill 已确认 data 存在");
+            let size = data.len();
+            if let Some(path) = spill_loot_bytes(database, data).await {
+                // 大小未知时补上，界面与导出逻辑都依赖这一列。
+                loot.size_bytes.get_or_insert(i64::try_from(size).unwrap_or(i64::MAX));
+                loot.storage_path = Some(path);
+                loot.data = None;
+            }
+        }
+    }
     let id = database.loot().create(&loot).await?;
     Ok(LootRecord { id: Some(id), ..loot })
 }

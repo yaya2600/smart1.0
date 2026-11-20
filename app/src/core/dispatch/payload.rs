@@ -2,6 +2,7 @@
 //!
 //! 覆盖旧 REST 的 payload 端点：构建、列表、导入、下载、删除、能力查询、
 //! Phantom 构建脚本与构建任务状态。构建任务走后台 tokio 落库，工具链缺失时写进记录，绝不 panic。
+//! 产物落盘、库内只留路径与 SHA-256：SQLite 文件只随记录条数增长，不随产物大小增长。
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -41,6 +42,10 @@ const SAFE_FILENAME_CHARS: &[char] = &[
     '.', '_', '-', ' ', '(', ')', '[', ']', ',', '=', '&', '\'', '+', '#', '%', '~', '!', '$', '@',
     '^',
 ];
+/// `done` 状态载荷在磁盘上保留的最大份数；更早的构建产物连文件带记录一起删掉。
+///
+/// 20 份足够覆盖「最近构建的几个版本 + 回滚一两次」，再往前翻旧产物没有实际意义。
+const PAYLOAD_ARTIFACT_KEEP: i64 = 20;
 
 /// 读取必填字符串参数；缺失时给出统一的参数错误。
 fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
@@ -231,6 +236,9 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
         agent_type: agent_type.to_owned(),
         sleep_secs: sleep.map(i64_from_u64),
         artifact: None,
+        // 待构建记录还没有产物，路径与摘要都为空。
+        artifact_path: None,
+        artifact_sha256: None,
         size_bytes: None,
         error: None,
         export_name: None,
@@ -294,20 +302,45 @@ async fn run_build(
     match payloads.build_payload(&listener_config, &request, ecdh, |_| {}).await {
         Ok(artifact) => {
             let size = i64_from_u64(usize_to_u64(artifact.bytes.len()));
-            if let Err(error) = builds
-                .update_status(
-                    &task_id,
-                    "done",
-                    Some(&artifact.file_name),
-                    Some(&artifact.bytes),
-                    Some(size),
-                    None,
-                    artifact.export_name.as_deref(),
-                    &now_rfc3339(),
-                )
-                .await
-            {
-                warn!(job_id = %task_id, %error, "构建状态更新为 done 失败");
+            // 产物先落盘，再把路径与摘要写库：数据库不再保存几十 MB 的 BLOB。
+            match db.artifact_store().store(&task_id, &artifact.file_name, &artifact.bytes).await {
+                Ok((path, sha256)) => {
+                    if let Err(error) = builds
+                        .mark_done_with_artifact(
+                            &task_id,
+                            &artifact.file_name,
+                            &path,
+                            &sha256,
+                            size,
+                            artifact.export_name.as_deref(),
+                            &now_rfc3339(),
+                        )
+                        .await
+                    {
+                        warn!(job_id = %task_id, %error, "构建状态更新为 done 失败");
+                    }
+                    // 保留策略在落库之后执行；这里失败只影响磁盘占用，不影响本次构建结果。
+                    prune_payload_artifacts(&db).await;
+                }
+                Err(error) => {
+                    // 落盘失败必须显式写成 error，不能让界面一直停在 running。
+                    let message = format!("产物写入磁盘失败：{error}");
+                    if let Err(inner) = builds
+                        .update_status(
+                            &task_id,
+                            "error",
+                            None,
+                            None,
+                            None,
+                            Some(&message),
+                            None,
+                            &now_rfc3339(),
+                        )
+                        .await
+                    {
+                        warn!(job_id = %task_id, %inner, "构建状态更新为 error 失败");
+                    }
+                }
             }
         }
         // 工具链缺失 / 编译失败都在这里收敛成字符串，交给界面展示。
@@ -328,6 +361,37 @@ async fn run_build(
             {
                 warn!(job_id = %task_id, %inner, "构建状态更新为 error 失败");
             }
+        }
+    }
+}
+
+/// 产物保留策略：`done` 只留最近 `PAYLOAD_ARTIFACT_KEEP` 份，超出的删文件并删行；
+/// `stale` 只删文件、保留记录行（界面仍要能解释「这个产物为什么失效」）。
+async fn prune_payload_artifacts(db: &Database) {
+    let builds = db.payload_builds();
+    let plan = match builds.plan_artifact_prune(PAYLOAD_ARTIFACT_KEEP).await {
+        Ok(plan) => plan,
+        Err(error) => {
+            warn!(%error, "计算载荷产物保留策略失败");
+            return;
+        }
+    };
+    let store = db.artifact_store();
+    let now = now_rfc3339();
+    // 超出保留数的 done 记录：文件与行一起删，避免只删一半。
+    for (id, path) in plan.expired {
+        if let Some(path) = path {
+            store.remove(&path).await;
+        }
+        if let Err(error) = builds.delete(&id).await {
+            warn!(%id, %error, "删除过期载荷记录失败");
+        }
+    }
+    // stale 记录只删文件：行保留，路径置空，避免下次重复选中。
+    for (id, path) in plan.stale {
+        store.remove(&path).await;
+        if let Err(error) = builds.clear_artifact_storage(&id, &now).await {
+            warn!(%id, %error, "清理失效载荷产物路径失败");
         }
     }
 }
@@ -404,6 +468,11 @@ async fn import(core: &Core, params: &Value) -> Result<Value, ToolError> {
     }
     let payload_id = next_task_id();
     let now = now_rfc3339();
+    // 导入的 ELF 同样先落盘；数据库只留路径与摘要。
+    let (artifact_path, artifact_sha256) =
+        core.db.artifact_store().store(&payload_id, &name, &artifact).await.map_err(|e| {
+            ToolError::api("PAYLOAD_IMPORT_FAILED", format!("产物写入磁盘失败：{e}"))
+        })?;
     let record = PayloadBuildRecord {
         id: payload_id.clone(),
         status: "done".to_owned(),
@@ -413,7 +482,10 @@ async fn import(core: &Core, params: &Value) -> Result<Value, ToolError> {
         listener: listener.to_owned(),
         agent_type: PHANTOM_IMPORT_AGENT.to_owned(),
         sleep_secs: None,
-        artifact: Some(artifact),
+        // 产物已落盘，数据库只留路径与摘要；`artifact` 列显式置空。
+        artifact: None,
+        artifact_path: Some(artifact_path),
+        artifact_sha256: Some(artifact_sha256),
         size_bytes: Some(i64_from_u64(size_bytes)),
         error: None,
         export_name: None,
@@ -429,18 +501,49 @@ async fn import(core: &Core, params: &Value) -> Result<Value, ToolError> {
     Ok(json!({ "payload_id": payload_id, "name": name, "size_bytes": size_bytes }))
 }
 
-/// 下载产物：按旧会话协议约定返回 base64 信封。
+/// 下载产物：优先读磁盘，旧库里只有内联 BLOB 的记录回退到 BLOB。
 async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let id = param_str(params, "id")?;
     match core.db.payload_builds().get(id).await {
-        Ok(Some(mut record)) if record.status == "done" && record.artifact.is_some() => {
-            // 守卫已确认 artifact 存在；用 take() 避免 unwrap。
-            let Some(bytes) = record.artifact.take() else {
-                return Err(ToolError::api(
-                    "PAYLOAD_DOWNLOAD_FAILED",
-                    "artifact unexpectedly missing",
-                ));
+        Ok(Some(mut record))
+            if record.status == "done"
+                && (record.artifact_path.is_some() || record.artifact.is_some()) =>
+        {
+            let store = core.db.artifact_store();
+            let path = record.artifact_path.clone();
+            // 新记录只读磁盘；尚未瘦身的旧记录才回退到内联 BLOB。
+            let bytes = match path.as_deref() {
+                Some(path) => match store.read(path).await {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        record.artifact.take().ok_or_else(|| {
+                            ToolError::api(
+                                "PAYLOAD_DOWNLOAD_FAILED",
+                                format!("payload artifact file is missing: {path}"),
+                            )
+                        })?
+                    }
+                    Err(error) => {
+                        return Err(ToolError::api(
+                            "PAYLOAD_DOWNLOAD_FAILED",
+                            format!("failed to read payload artifact '{path}': {error}"),
+                        ));
+                    }
+                },
+                None => record.artifact.take().unwrap_or_default(),
             };
+            // 有摘要就校验：读到截断或篡改的文件时不把坏产物交给用户。
+            if let Some(expected) = record.artifact_sha256.as_deref() {
+                let actual = smartlink_core::database::artifacts::sha256_hex(&bytes);
+                if actual != expected {
+                    return Err(ToolError::api(
+                        "PAYLOAD_ARTIFACT_CORRUPT",
+                        format!(
+                            "payload artifact digest mismatch: expected {expected}, got {actual}"
+                        ),
+                    ));
+                }
+            }
             Ok(json!({ "encoding": "base64", "data": BASE64.encode(bytes) }))
         }
         Ok(Some(record)) if record.status == "stale" => Err(ToolError::api(
@@ -460,15 +563,20 @@ async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
 /// 删除构建记录与产物；旧 REST 返回 204，这里用 `{"deleted":true}` 表达。
 async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let id = param_str(params, "id")?;
-    // 先取摘要确认存在，再删除；不存在时按幂等语义返回 404。
-    match core.db.payload_builds().get_summary(id).await {
-        Ok(Some(_)) => {}
+    // 先只取磁盘路径（不读 BLOB），删行成功后再删文件，避免留下孤儿行。
+    let path = match core.db.payload_builds().artifact_path_for(id).await {
+        Ok(Some(path)) => path,
         Ok(None) => return Err(ToolError::not_found(format!("payload '{id}' not found"))),
         Err(error) => return Err(ToolError::api("PAYLOAD_DELETE_FAILED", error.to_string())),
-    }
+    };
     match core.db.payload_builds().delete(id).await {
-        Ok(true) => Ok(json!({ "deleted": true })),
-        // get_summary 与 delete 之间可能被并发删除，保持幂等 404。
+        Ok(true) => {
+            if let Some(path) = path {
+                core.db.artifact_store().remove(&path).await;
+            }
+            Ok(json!({ "deleted": true }))
+        }
+        // 查询与删除之间可能被并发删除，保持幂等 404。
         Ok(false) => Err(ToolError::not_found(format!("payload '{id}' not found"))),
         Err(error) => Err(ToolError::api("PAYLOAD_DELETE_FAILED", error.to_string())),
     }

@@ -90,6 +90,9 @@ pub enum TeamserverError {
     /// Returned when the OS random-number generator is unavailable.
     #[error("OS RNG unavailable: {0}")]
     Rng(#[from] getrandom::Error),
+    /// 载荷产物落盘 / 读取 / 删除时的文件系统错误。
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
     /// General-purpose internal error with a human-readable message.
     #[error("internal error: {0}")]
     Internal(String),

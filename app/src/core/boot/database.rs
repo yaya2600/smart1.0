@@ -48,6 +48,11 @@ pub(super) async fn open(profile: &Profile, database_path: &Path) -> Result<Data
     super::paths::retire_legacy_key_file(database_path, database.master_key())?;
 
     preflight::run(profile, database.master_key(), database_path)?;
+
+    // 上次运行删掉的产物与清空的 BLOB 只会变成空闲页，文件不会自动缩小。
+    // 这里按碎片率决定是否整库重写一次，避免库体积越用越大。
+    database.vacuum_if_fragmented().await;
+
     Ok(database)
 }
 

@@ -9,6 +9,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tracing::instrument;
 
 pub mod agents;
+pub mod artifacts;
 pub mod backup;
 pub mod crypto;
 pub mod ecdh;
@@ -24,6 +25,7 @@ pub mod transfers;
 pub mod write_queue;
 
 pub use agents::{AgentRepository, PersistedAgent};
+pub use artifacts::ArtifactStore;
 pub use backup::{DEFAULT_BACKUP_INTERVAL_SECS, DatabaseBackupScheduler};
 pub use crypto::DbMasterKey;
 
@@ -74,6 +76,14 @@ const DB_MAX_CONNECTIONS: u32 = 8;
 /// WAL 下写者互斥：第二个写者在 busy_timeout 内自动重试，而不是立刻返回
 /// `SQLITE_BUSY`。取 5 秒，覆盖一次普通事务的持锁时长，又不至于让请求卡死。
 const DB_BUSY_TIMEOUT_SECS: u64 = 5;
+
+/// 空闲页占比阈值（0..1）。删除数据后 SQLite 只把页面标成空闲，文件不会自动缩小；
+/// 空闲页超过该比例时启动期跑一次 `VACUUM` 把空间还给磁盘。
+/// 取 0.25 是经验值：再低会让每次启动都重写整个库，收益不抵 IO 成本。
+const VACUUM_FREELIST_RATIO: f64 = 0.25;
+
+/// 触发 VACUUM 的最小页数。几页的小库即使一半是空闲页也没必要整库重写。
+const VACUUM_MIN_PAGES: i64 = 2048;
 
 /// Connection pool and repository factory for the teamserver database.
 #[derive(Clone, Debug)]
@@ -208,6 +218,20 @@ impl Database {
         Ok(Self { pool, master_key: Arc::new(master_key), data_dir })
     }
 
+    /// 载荷产物目录：`<数据库目录>/artifacts`。
+    ///
+    /// 构建产物与下载内容分开放：前者可随时按保留策略删除，后者属于作战数据。
+    #[must_use]
+    pub fn artifacts_dir(&self) -> PathBuf {
+        self.data_dir.join("artifacts")
+    }
+
+    /// 载荷产物的磁盘仓储（原子写 + SHA-256）。
+    #[must_use]
+    pub fn artifact_store(&self) -> ArtifactStore {
+        ArtifactStore::new(&self.data_dir)
+    }
+
     /// 下载产物目录：`<数据库目录>/loot`。
     ///
     /// 该目录与数据库同卷，`persist_download` 可以先用 `rename` 接管暂存文件；
@@ -239,6 +263,42 @@ impl Database {
     #[must_use]
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// 库文件碎片过多时执行一次 `VACUUM`，把被删数据占用的空间还给磁盘。
+    ///
+    /// 只在启动期调用：`VACUUM` 会重写整个文件并持有写锁，运行期做会打断业务。
+    /// 任何一步失败都只告警不阻断启动——体积优化不能变成可用性风险。
+    pub async fn vacuum_if_fragmented(&self) {
+        let freelist: i64 =
+            match sqlx::query_scalar("PRAGMA freelist_count").fetch_one(&self.pool).await {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(%error, "读取 freelist_count 失败，跳过启动 VACUUM");
+                    return;
+                }
+            };
+        let page_count: i64 =
+            match sqlx::query_scalar("PRAGMA page_count").fetch_one(&self.pool).await {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(%error, "读取 page_count 失败，跳过启动 VACUUM");
+                    return;
+                }
+            };
+        // page_count 理论上不会为 0（至少有一个 schema 页），这里仍然防一手除零。
+        if page_count <= 0 || page_count < VACUUM_MIN_PAGES {
+            return;
+        }
+        let ratio = freelist as f64 / page_count as f64;
+        if ratio <= VACUUM_FREELIST_RATIO {
+            return;
+        }
+        tracing::info!(freelist, page_count, ratio, "数据库空闲页占比过高，启动期执行 VACUUM");
+        match sqlx::query("VACUUM").execute(&self.pool).await {
+            Ok(_) => tracing::info!("启动期 VACUUM 完成"),
+            Err(error) => tracing::warn!(%error, "启动期 VACUUM 失败，继续启动"),
+        }
     }
 
     /// Access agent/session persistence methods.

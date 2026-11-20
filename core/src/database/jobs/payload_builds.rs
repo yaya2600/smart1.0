@@ -24,7 +24,14 @@ pub struct PayloadBuildRecord {
     /// Optional sleep interval in seconds.
     pub sleep_secs: Option<i64>,
     /// Compiled payload bytes (populated when status is `"done"`).
+    ///
+    /// 新构建一律为 `None`：产物已改为落盘，路径写在 `artifact_path`。
+    /// 该列只用于兼容旧库，等待一次性瘦身脚本搬走后置空。
     pub artifact: Option<Vec<u8>>,
+    /// 产物在磁盘上的绝对路径；与 `artifact` 二选一。
+    pub artifact_path: Option<String>,
+    /// 产物字节的 SHA-256 十六进制摘要，用于校验落盘文件未被截断或篡改。
+    pub artifact_sha256: Option<String>,
     /// Artifact size in bytes.
     pub size_bytes: Option<i64>,
     /// Error message (populated when status is `"error"`).
@@ -50,6 +57,8 @@ struct PayloadBuildRow {
     agent_type: String,
     sleep_secs: Option<i64>,
     artifact: Option<Vec<u8>>,
+    artifact_path: Option<String>,
+    artifact_sha256: Option<String>,
     size_bytes: Option<i64>,
     error: Option<String>,
     export_name: Option<String>,
@@ -69,6 +78,8 @@ impl From<PayloadBuildRow> for PayloadBuildRecord {
             agent_type: row.agent_type,
             sleep_secs: row.sleep_secs,
             artifact: row.artifact,
+            artifact_path: row.artifact_path,
+            artifact_sha256: row.artifact_sha256,
             size_bytes: row.size_bytes,
             error: row.error,
             export_name: row.export_name,
@@ -155,6 +166,15 @@ pub struct PayloadBuildRepository {
     pool: SqlitePool,
 }
 
+/// 产物保留策略的执行清单。
+#[derive(Clone, Debug, Default)]
+pub struct ArtifactPrunePlan {
+    /// 超出保留数量的 `done` 记录：`(构建 id, 产物路径)`，行与文件都要删。
+    pub expired: Vec<(String, Option<String>)>,
+    /// 已失效的 `stale` 记录：`(构建 id, 产物路径)`，只删文件、保留行。
+    pub stale: Vec<(String, String)>,
+}
+
 impl PayloadBuildRepository {
     /// Create a new payload build repository from a shared pool.
     #[must_use]
@@ -168,8 +188,9 @@ impl PayloadBuildRepository {
             r#"
             INSERT INTO ts_payload_builds (
                 id, status, name, arch, format, listener, agent_type, sleep_secs,
-                artifact, size_bytes, error, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                artifact, artifact_path, artifact_sha256, size_bytes, error,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&record.id)
@@ -181,6 +202,8 @@ impl PayloadBuildRepository {
         .bind(&record.agent_type)
         .bind(record.sleep_secs)
         .bind(&record.artifact)
+        .bind(&record.artifact_path)
+        .bind(&record.artifact_sha256)
         .bind(record.size_bytes)
         .bind(&record.error)
         .bind(&record.created_at)
@@ -295,6 +318,124 @@ impl PayloadBuildRepository {
         .await?;
         Ok(result.rows_affected() > 0)
     }
+    /// 只取产物的磁盘路径，避免为了删文件把旧库里几十 MB 的 BLOB 读进内存。
+    ///
+    /// 外层 `None` 表示记录不存在；内层 `None` 表示记录存在但产物尚未落盘
+    /// （待构建、构建失败，或旧库里只有内联 BLOB）。
+    pub async fn artifact_path_for(
+        &self,
+        id: &str,
+    ) -> Result<Option<Option<String>>, TeamserverError> {
+        let path: Option<Option<String>> =
+            sqlx::query_scalar("SELECT artifact_path FROM ts_payload_builds WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(path)
+    }
+
+    /// 构建完成后写入产物元数据：只存路径与 SHA-256，`artifact` 列显式置空。
+    ///
+    /// 不复用 `update_status`：那条语句会把 BLOB 写回库，正是体积失控的来源。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mark_done_with_artifact(
+        &self,
+        id: &str,
+        name: &str,
+        artifact_path: &str,
+        artifact_sha256: &str,
+        size_bytes: i64,
+        export_name: Option<&str>,
+        updated_at: &str,
+    ) -> Result<bool, TeamserverError> {
+        let result = sqlx::query(
+            r#"
+            UPDATE ts_payload_builds
+            SET status = 'done',
+                name = ?,
+                artifact = NULL,
+                artifact_path = ?,
+                artifact_sha256 = ?,
+                size_bytes = ?,
+                error = NULL,
+                export_name = COALESCE(?, export_name),
+                updated_at = ?
+            WHERE id = ?
+            "#,
+        )
+        .bind(name)
+        .bind(artifact_path)
+        .bind(artifact_sha256)
+        .bind(size_bytes)
+        .bind(export_name)
+        .bind(updated_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// 把旧库里内联的 `artifact` BLOB 置空，保留其余元数据。
+    ///
+    /// 供一次性瘦身脚本使用；幂等，重复调用无副作用。
+    pub async fn clear_artifact_blob(
+        &self,
+        id: &str,
+        updated_at: &str,
+    ) -> Result<bool, TeamserverError> {
+        let result = sqlx::query(
+            "UPDATE ts_payload_builds SET artifact = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(updated_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// 清掉失效产物的落盘位置：文件已由调用方删除，这里把路径与内联 BLOB 一并置空。
+    ///
+    /// 记录行保留（`stale` 语义要留给界面解释），但不该再指向任何文件；
+    /// 置空后 `plan_artifact_prune` 也不会再次选中它。
+    pub async fn clear_artifact_storage(
+        &self,
+        id: &str,
+        updated_at: &str,
+    ) -> Result<bool, TeamserverError> {
+        let result = sqlx::query(
+            "UPDATE ts_payload_builds \
+             SET artifact = NULL, artifact_path = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(updated_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// 计算产物保留策略：哪些 `done` 记录整行删除、哪些 `stale` 记录只删文件。
+    ///
+    /// `keep` 是保留的 `done` 记录条数；按创建时间倒序，超出部分进 `expired`。
+    pub async fn plan_artifact_prune(
+        &self,
+        keep: i64,
+    ) -> Result<ArtifactPrunePlan, TeamserverError> {
+        let expired = sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT id, artifact_path FROM ts_payload_builds WHERE status = 'done' \
+             ORDER BY created_at DESC LIMIT -1 OFFSET ?",
+        )
+        .bind(keep)
+        .fetch_all(&self.pool)
+        .await?;
+        let stale = sqlx::query_as::<_, (String, String)>(
+            "SELECT id, artifact_path FROM ts_payload_builds \
+             WHERE status = 'stale' AND artifact_path IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ArtifactPrunePlan { expired, stale })
+    }
+
     /// 删除一条载荷构建记录（含同行保存的 artifact 产物）。
     ///
     /// 幂等：记录已不存在时返回 `false`，由 API 层转换成 404。
