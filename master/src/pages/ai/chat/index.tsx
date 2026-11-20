@@ -83,6 +83,9 @@ export function AiChat() {
   // 蒸馏弹窗开关；弹窗只在打开时挂载，关闭即卸载并丢弃内部候选。
   const [distillOpen, setDistillOpen] = useState(false);
 
+  // 窄屏会话抽屉开关。宽屏（>= lg）侧栏常驻，该状态不参与渲染。
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
   // 消息流容器与「是否贴底」标记；纯视图状态，切页后重置无影响。
   const streamRef = useRef<HTMLDivElement>(null);
   // 默认认为用户在看最新消息；一旦主动上翻就置 false，
@@ -103,6 +106,33 @@ export function AiChat() {
     const element = streamRef.current;
     if (element) element.scrollTop = element.scrollHeight;
   }, [activeId]);
+
+  // 抽屉只负责「挑会话」：选中后立即收起，避免遮罩继续挡住消息流。
+  // 宽屏下抽屉根本不渲染，这里置 false 没有副作用。
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [activeId]);
+
+  // 视口跨过 lg 断点时收起抽屉：宽屏本来就常驻侧栏，
+  // 再缩回窄屏时不应该自动弹出上次遗留的抽屉。断点与 Tailwind 的 lg 一致。
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 1024px)");
+    const handleChange = () => {
+      if (media.matches) setSidebarOpen(false);
+    };
+    media.addEventListener("change", handleChange);
+    return () => media.removeEventListener("change", handleChange);
+  }, []);
+
+  // Esc 关闭抽屉：只在打开时挂监听，关闭即卸载，不做常驻全局监听。
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [sidebarOpen]);
 
   // 判定口径是「有 runId 且状态未终结」，不看 sending 布尔值，
   // 这样刷新页面恢复历史后仍能准确识别后台还在跑的那一轮。
@@ -163,13 +193,12 @@ export function AiChat() {
       {/* 顶部栏只读快照：标题、供应商、模型、可用性都由仓库提供。 */}
       <ChatHeaderBar
         title={title}
-        providers={providers}
-        provider={provider}
-        model={model}
         statusLoading={statusLoading}
         hasKnowledge={aiInfo?.knowledge === true}
         hasTurns={turns.length > 0}
         running={activeTurn !== null}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((open) => !open)}
         onRefresh={() => void refreshAiStatus()}
         onDistill={() => setDistillOpen(true)}
         onNewConversation={startNewAiConversation}
@@ -178,8 +207,9 @@ export function AiChat() {
       {/* 主体左右分栏：侧栏固定 220px，主区占满剩余宽度。
           min-h-0 是滚动容器的前提，缺了它子元素会把面板撑高。 */}
       <div className="flex min-h-0 flex-1">
-        {/* 左侧会话列表：切换只改 activeId，不影响任何正在执行的轮次。 */}
-        <ConversationSidebar conversations={conversations} activeId={activeId} />
+        {/* 左侧会话列表：切换只改 activeId，不影响任何正在执行的轮次。
+            窄屏（< lg）隐藏，改由下面的抽屉承载；断点与顶栏开关保持一致。 */}
+        <ConversationSidebar conversations={conversations} activeId={activeId} className="hidden lg:flex" />
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* 横幅汇总需要用户知道的状态；没有异常时整块不占高度。 */}
@@ -248,9 +278,33 @@ export function AiChat() {
             stopping={stopping}
             running={activeTurn !== null}
             canSend={canSend}
+            providers={providers}
+            provider={provider}
+            model={model}
+            statusLoading={statusLoading}
           />
         </div>
       </div>
+
+      {/* 窄屏会话抽屉：只在 < lg 且用户主动打开时渲染。
+          遮罩点击与 Esc 都收起；点会话由 onAfterSwitch 收起。
+          不做 focus trap —— 抽屉里没有必须完成的表单，保持轻量。 */}
+      {sidebarOpen ? (
+        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="会话列表">
+          <div
+            className="absolute inset-0 bg-[rgba(13,27,47,.32)]"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
+          />
+          <ConversationSidebar
+            conversations={conversations}
+            activeId={activeId}
+            className="absolute inset-y-0 left-0 z-50 w-[280px] max-w-[85vw] border-r border-line bg-surface-2 shadow-pop"
+            onAfterSwitch={() => setSidebarOpen(false)}
+            onClose={() => setSidebarOpen(false)}
+          />
+        </div>
+      ) : null}
 
       {/* 确认弹窗需要 runId 才能回传结果，三者缺一就不渲染。
           关闭只做本地 dismiss，不向服务端发任何放弃信号。 */}

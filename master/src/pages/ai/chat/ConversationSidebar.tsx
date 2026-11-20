@@ -17,6 +17,7 @@ import {
 } from "../../../components/ui/dialog";
 import { Input } from "../../../components/ui/input";
 import type { AiConversationSummary } from "../../../lib/aiChatStore";
+import { cn } from "../../../lib/utils";
 import { deleteAiConversation, renameAiConversation, switchAiConversation } from "../../../lib/aiChatStore";
 import { CONVERSATION_BADGE_CLASS, conversationBadge, formatConversationTime } from "./format.ts";
 
@@ -26,6 +27,12 @@ export interface ConversationSidebarProps {
   conversations: AiConversationSummary[];
   /** 当前选中的会话 id。 */
   activeId: string;
+  /** 追加类名：常驻侧栏用它做断点隐藏，抽屉用它改成绝对定位与更宽尺寸。 */
+  className?: string;
+  /** 切换会话后的回调：抽屉用它自动收起，常驻侧栏不传。 */
+  onAfterSwitch?: () => void;
+  /** 传入后头部右侧显示关闭按钮：抽屉用它收起，常驻侧栏不传。 */
+  onClose?: () => void;
 }
 
 /** 侧栏本体。 */
@@ -76,14 +83,28 @@ export function ConversationSidebar(props: ConversationSidebarProps) {
   return (
     // 侧栏固定宽度、独立滚动：主区再长也不会把它挤出视口。
     <aside
-      className="flex w-[220px] shrink-0 flex-col border-r border-line bg-surface-2"
+      className={cn("flex w-[220px] shrink-0 flex-col border-r border-line bg-surface-2", props.className)}
       aria-label="会话列表"
     >
       {/* 头部固定不滚动；计数直接取列表长度，不额外维护派生状态。 */}
       <div className="flex items-center justify-between border-b border-line px-3 py-2">
         <span className="text-[11px] font-semibold tracking-wide text-text-2">会话</span>
-        <span className="rounded-full bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] text-text-3">
-          {conversations.length}
+        <span className="flex items-center gap-1">
+          <span className="rounded-full bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] text-text-3">
+            {conversations.length}
+          </span>
+          {/* 抽屉形态才有关闭按钮；常驻侧栏没有「关掉」的概念。 */}
+          {props.onClose ? (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={props.onClose}
+              aria-label="关闭会话列表"
+            >
+              <IconClose className="i-12" />
+            </Button>
+          ) : null}
         </span>
       </div>
 
@@ -110,7 +131,11 @@ export function ConversationSidebar(props: ConversationSidebarProps) {
               <button
                 type="button"
                 className="min-w-0 flex-1 px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => switchAiConversation(conversation.id)}
+                onClick={() => {
+                  switchAiConversation(conversation.id);
+                  // 抽屉形态下点完就收起；常驻侧栏没有回调，行为不变。
+                  props.onAfterSwitch?.();
+                }}
                 title={conversation.title}
               >
                 <span

@@ -1,12 +1,21 @@
-//! 底部输入区：草稿、Enter 发送、Shift+Enter 换行与停止按钮。
+//! 底部输入区：草稿、Enter 发送、停止按钮，以及 Codex 式的供应商/模型 pill。
 //!
 //! 草稿写入模块仓库，切页或重启后仍在；发送与停止都委托给仓库动作。
 //! 组件不碰 invoke，也不自己判断「能不能发」——权限口径只保留在父级一处。
+//! 供应商与模型选择从顶栏搬到这里：紧贴输入框，发送前一眼能看到当前组合。
 
 import type { KeyboardEvent } from "react";
 import { Button } from "../../../components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../components/ui/select";
 import { Textarea } from "../../../components/ui/textarea";
-import { sendAiInstruction, setAiChatInput, stopActiveAiRun } from "../../../lib/aiChatStore";
+import {
+  sendAiInstruction,
+  setAiChatInput,
+  setConversationModel,
+  setConversationProvider,
+  stopActiveAiRun,
+} from "../../../lib/aiChatStore";
+import type { AiProvider } from "../../../lib/aiRunTypes";
 
 /** 输入区入参。 */
 export interface ChatComposerProps {
@@ -20,13 +29,27 @@ export interface ChatComposerProps {
   running: boolean;
   /** 当前是否允许发送；供应商、模型和输入都满足条件。 */
   canSend: boolean;
+  /** 供应商目录；空数组表示 profile 还没配。 */
+  providers: AiProvider[];
+  /** 当前生效的供应商；null 表示无可用项。 */
+  provider: AiProvider | null;
+  /** 当前生效的模型；null 表示无可用项。 */
+  model: string | null;
+  /** 状态读取是否在途；读取期间禁用两个 pill，避免选到过期列表。 */
+  statusLoading: boolean;
 }
+
+/** pill 触发按钮的公共外观：圆角胶囊、单行、比正文更小的字号。 */
+// 用 tailwind-merge 覆盖 SelectTrigger 默认的 h-9 / w-full / 直角，
+// 视觉上像 Codex 输入框底部的模型标签，而不是表单下拉框。
+const PILL_TRIGGER_CLASS =
+  "h-6 w-auto max-w-[170px] gap-1 rounded-full border-line bg-surface px-2.5 text-[11px] shadow-none";
 
 /** 输入区本体。 */
 // `canSend` 由父级根据供应商、模型、输入与运行状态算好，
 // 这里只负责渲染与转发事件，按钮禁用逻辑因此只有一处。
 export function ChatComposer(props: ChatComposerProps) {
-  const { input, sending, stopping, running, canSend } = props;
+  const { input, sending, stopping, running, canSend, providers, provider, model, statusLoading } = props;
 
   // Enter 发送、Shift+Enter 换行；是否真正发出由仓库再判定一次。
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -64,9 +87,54 @@ export function ChatComposer(props: ChatComposerProps) {
         aria-label="AI 指令输入框"
       />
 
-      {/* 底栏：左快捷键提示、右动作按钮；只有 run 进行中才出现停止按钮。 */}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[10.5px] text-text-3">Enter 发送 · Shift+Enter 换行</span>
+      {/* 底栏：左模型选择与快捷键提示、右动作按钮；只有 run 进行中才出现停止按钮。 */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {/* 供应商 pill：不可用项仍列出但禁用，避免用户以为它消失了。 */}
+          <Select
+            value={provider?.id ?? undefined}
+            onValueChange={setConversationProvider}
+            disabled={providers.length === 0 || statusLoading}
+          >
+            <SelectTrigger className={PILL_TRIGGER_CLASS} aria-label="选择 LLM 供应商">
+              <SelectValue placeholder={providers.length === 0 ? "未配置供应商" : "选择供应商"} />
+            </SelectTrigger>
+            <SelectContent>
+              {providers.map((item) => (
+                <SelectItem
+                  key={item.id}
+                  value={item.id}
+                  disabled={!item.available && item.id !== provider?.id}
+                >
+                  {item.label || item.id}
+                  {item.available ? "" : "（缺少密钥）"}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          {/* 模型 pill：只列当前供应商声明的名字；供应商不可用时整体禁用。 */}
+          <Select
+            value={model ?? undefined}
+            onValueChange={setConversationModel}
+            disabled={provider === null || !provider.available || provider.models.length === 0}
+          >
+            <SelectTrigger className={PILL_TRIGGER_CLASS} aria-label="选择模型">
+              <SelectValue placeholder="无可用模型" />
+            </SelectTrigger>
+            <SelectContent>
+              {provider?.models.map((name) => (
+                <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          {/* 快捷键提示在窄屏隐藏，把宽度留给两个 pill。 */}
+          <span className="hidden text-[10.5px] text-text-3 sm:inline">Enter 发送 · Shift+Enter 换行</span>
+        </div>
+
         <div className="flex items-center gap-2">
           {running ? (
             <Button

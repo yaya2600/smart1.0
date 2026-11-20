@@ -1125,3 +1125,21 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - `index.tsx`：外层只留 `.panel`，内部改成「顶栏 → 左侧栏 + 右主区（横幅 / 消息流 / 输入区）」；消息流 `min-h-0 flex-1 overflow-y-auto`，贴底阈值与三个 effect 逻辑原样保留；空态换成引导卡片（运行位置 / 能做什么 / 危险动作确认），不放任何会触发真实调用的快捷按钮。
 - **验证（本轮实跑）**：`node node_modules/typescript/bin/tsc --noEmit` 0；`node node_modules/vite/bin/vite.js build` 成功（CSS 产物 109.42 kB / gzip 19.85 kB，较删除前缩小）；`prettier --write` 已跑过 `pages/ai/chat/*`，格式化后复跑 `tsc` 仍 0。`lib/aiRun.test.ts` 未改动。
 - **已知边界**：`index.css` 仍有历史 `@media` 断点按桌面宽度写死，侧栏 220px 在 <900px 时会被压缩但不折行；本轮不做移动端抽屉式侧栏。项目没有 `card / badge / scroll-area / tooltip` 等 shadcn 组件，相关视觉用 Tailwind 手搓，未新增任何 npm 依赖。
+### 11.36 第五十轮 · AI 聊天界面第二轮（抽屉侧栏 / 一键复制 / Codex 式模型选择器）（2026-11-20）
+
+- **起因（用户明确要求）**：「窄屏抽屉侧栏、消息一键复制，模型选择器做到下面，想 codex 那样做」。三项都在 `master/src/pages/ai/chat/` 内完成，`core/`、`lib/aiChatStore.ts`、`lib/aiRun*`、两个弹窗与 `format.ts` 不动，未新增 npm 依赖。
+- **抽屉侧栏**：
+  - `ConversationSidebar.tsx` 增加三个可选入参：`className`（追加类名，用 `cn()` 走 tailwind-merge 覆盖宽度/边框）、`onAfterSwitch`（切换会话后的回调）、`onClose`（传入时头部右侧出现关闭按钮）。常驻侧栏不传后两者，行为与之前完全一致。
+  - `index.tsx` 新增 `sidebarOpen` 视图状态。宽度 ≥ 1024px（Tailwind `lg`）时侧栏常驻；窄屏隐藏，改由顶栏汉堡按钮打开：遮罩 `fixed inset-0 z-40`、面板 `absolute inset-y-0 left-0 w-[280px] max-w-[85vw] z-50`，宽度 280px 并给 85vw 上限，窄手机也不至于遮满全屏。
+  - 收起路径四条：点遮罩、点头部关闭按钮、点任意会话（`onAfterSwitch`）、Esc。另有两条自动收起：`activeId` 变化时、视口跨过 `lg` 断点时（`matchMedia` 监听，宽屏本来就常驻，避免缩回窄屏时弹回上次遗留的抽屉）。
+  - 抽屉不做焦点陷阱：里面没有必须完成的表单，保持轻量与代码量；Esc 与遮罩点击已覆盖键盘与鼠标两种退出方式。
+- **消息一键复制**：
+  - `TurnCard.tsx` 新增内部 `CopyButton` 与 `writeClipboardText()`。优先 `navigator.clipboard.writeText`；不可用或被拒时退回 `textarea + document.execCommand("copy")`，避免 Tauri WebView2 旧版本上按钮变成死路。
+  - 用户指令始终可复制；助手回答只在 `state.text` 非空时出现按钮，不复制工具调用摘要（那部分有独立折叠区，拼进剪贴板会污染「复制这段回答」的预期）。
+  - 显隐规则：桌面端悬停整条消息或键盘聚焦时出现，`max-lg` 强制常显，触屏用户不依赖 hover。成功/失败分别给绿/红 Toast，不静默吞错。
+- **Codex 式底部模型选择器**：
+  - `HeaderBar.tsx` 瘦身为「标题 + 抽屉开关 + 刷新/蒸馏/新建」，删掉供应商/模型两个 Select 与相关 import。
+  - `Composer.tsx` 底栏左侧改为两个胶囊 pill（`h-6 rounded-full px-2.5 text-[11px] max-w-[170px]`），依次为供应商与模型；不可用供应商仍列出但禁用并标注「（缺少密钥）」，供应商不可用时模型整体禁用；快捷键提示在窄屏隐藏，把宽度让给 pill。
+  - 底栏用 `flex-wrap`：窄屏下 pill 与发送按钮分两行，不互相挤压。
+- **验证（本轮实跑）**：`prettier --write src/pages/ai/chat/*` 通过；`tsc --noEmit` 0；`vite build` 成功（index js 717.39 kB / gzip 236.85 kB，CSS 110.06 kB / gzip 19.99 kB）。`lib/aiRun.test.ts`、`aiChatState.test.ts` 未改动。
+- **已知边界**：断点固定 1024px，与 Tailwind `lg` 一致；抽屉打开期间不锁 `body` 滚动（消息流在遮罩后面，滚轮仍可能带动它），如需严格锁滚动再补；复制只覆盖指令与回答正文，不含工具输出；未做复制成功后的图标短暂变勾，Toast 已足够反馈。

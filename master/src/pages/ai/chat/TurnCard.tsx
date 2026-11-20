@@ -1,15 +1,17 @@
 //! 单条对话轮次：用户指令、助手过程、工具轨迹与异常提示。
 //!
 //! 每个轮次只能读自己的状态；恢复与清除提示直接调用仓库动作，
-//! 组件不再维护任何本地副本。
+//! 组件不再维护任何本地副本。复制按钮只读快照文本，不写仓库。
 //!
 //! 样式全部走 Tailwind 语义 token（surface / line / text / warning / danger），
 //! 不再依赖 index.css 里的 `.ai-chat-*` 选择器。
 
-// 组件只依赖三个仓库动作和三个纯函数格式化工具，
-// 没有本地状态也没有副作用，纯展示。
+// 组件只依赖仓库动作、纯函数格式化工具与 Toast，
+// 本地状态仅用于弹窗式反馈，不参与业务状态。
+import { Copy } from "lucide-react";
 import { IconChevronDown, IconWarning } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
+import { useToast } from "../../../components/ui/toast";
 import { clearResyncNotice, resumeSuspendedAiRun } from "../../../lib/aiChatStore";
 import type { ChatTurn } from "../../../lib/aiChatState";
 import type { RunStatus } from "../../../lib/aiRunTypes";
@@ -58,6 +60,75 @@ const TOOL_STATE = {
   error: { dot: "bg-danger", tag: "bg-danger-soft text-danger-strong", label: "失败" },
 } as const;
 
+/** 复制按钮的显隐规则。 */
+// 桌面端悬停整条消息才显形，避免每轮都多两个按钮；
+// 键盘聚焦与窄屏（< lg）强制显示，保证触屏用户不靠 hover 也能点到。
+const COPY_BUTTON_CLASS =
+  "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 max-lg:opacity-100";
+
+/** 把文本写入系统剪贴板；返回是否成功，由调用方决定提示文案。 */
+// 优先用异步 Clipboard API（Tauri 的 tauri.localhost 属于安全上下文）；
+// WebView2 旧版本或权限被拒时退回 textarea + execCommand，避免按钮变成死路。
+async function writeClipboardText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 继续走下面的兜底路径，不在这里提示，避免同一次点击弹两条错误。
+  }
+
+  const helper = document.createElement("textarea");
+  helper.value = text;
+  helper.setAttribute("readonly", "");
+  // 固定在视口外并隐藏，避免页面因插入临时节点产生滚动或闪烁。
+  helper.style.position = "fixed";
+  helper.style.top = "0";
+  helper.style.left = "-9999px";
+  document.body.appendChild(helper);
+  helper.select();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch {
+    copied = false;
+  } finally {
+    document.body.removeChild(helper);
+  }
+  return copied;
+}
+
+/** 单条消息的复制按钮：复制失败时给红色 Toast，不静默吞错。 */
+function CopyButton(props: { text: string; label: string }) {
+  const toast = useToast();
+
+  // 只复制用户能读到的正文：工具调用摘要有独立的折叠区，
+  // 拼进剪贴板会污染「复制这段回答」的预期。
+  const handleCopy = async () => {
+    const copied = await writeClipboardText(props.text);
+    if (copied) {
+      toast("已复制", "success");
+    } else {
+      toast("复制失败：剪贴板不可用", "error");
+    }
+  };
+
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      type="button"
+      className={`${COPY_BUTTON_CLASS} shrink-0`}
+      onClick={() => void handleCopy()}
+      title={props.label}
+      aria-label={props.label}
+    >
+      <Copy className="size-3.5" aria-hidden="true" />
+    </Button>
+  );
+}
+
 /** 单轮本体。 */
 // 入参用整对象接收而不是解构签名，便于后续加字段时调用方无需全改。
 export function TurnCard(props: TurnCardProps) {
@@ -65,20 +136,26 @@ export function TurnCard(props: TurnCardProps) {
   // activeId 用于定位仓库里的会话，resuming 决定按钮是否禁用。
   const { turn, activeId, resuming } = props;
 
+  // 助手正文是复制按钮的唯一内容来源；空正文不渲染按钮，
+  // 避免「复制了一个空字符串」这种没有反馈价值的操作。
+  const assistantText = turn.state.text;
+
   // 一轮 = 用户气泡 + 助手气泡上下两段，不含外层滚动容器。
   return (
     <div className="space-y-2">
       {/* 用户指令原样回显，不做 Markdown 渲染，避免指令里的标记被误解。 */}
-      <div className="flex justify-end">
+      <div className="group flex items-start justify-end gap-1">
         {/* 指令在发送时已落盘，这里只读快照，恢复历史后内容不变。 */}
         <div className="max-w-[min(720px,88%)] whitespace-pre-wrap break-words rounded-md rounded-br-sm border border-accent-line bg-accent-soft px-3 py-2 text-[12px] leading-relaxed text-navy">
           {turn.instruction}
         </div>
+        {/* 用户消息常量存在，复制入口始终可用。 */}
+        <CopyButton text={turn.instruction} label="复制这条指令" />
       </div>
 
       <div className="flex">
         {/* 助手气泡内的顺序固定：状态头 → 工具轨迹 → 正文 → 错误 → 提示条。 */}
-        <div className="max-w-[min(760px,94%)] rounded-md rounded-bl-sm border border-line bg-surface-2 px-3.5 py-3 shadow-[var(--shadow-1)]">
+        <div className="group max-w-[min(760px,94%)] rounded-md rounded-bl-sm border border-line bg-surface-2 px-3.5 py-3 shadow-[var(--shadow-1)]">
           <div className="flex items-center gap-2">
             {/* 状态颜色由状态值映射，文案走 statusLabel 统一映射。 */}
             <span
@@ -88,6 +165,12 @@ export function TurnCard(props: TurnCardProps) {
             </span>
             {/* 时间取轮次开始时刻而非当前时刻，流式输出期间保持不变。 */}
             <span className="text-[10px] text-text-3">{formatTime(turn.startedAtMs)}</span>
+            {/* 复制按钮靠右，与状态头同一行，不额外占一行高度。 */}
+            {assistantText.trim().length > 0 ? (
+              <div className="ml-auto flex items-center">
+                <CopyButton text={assistantText} label="复制这条回答" />
+              </div>
+            ) : null}
           </div>
 
           {/* 工具轨迹按调用顺序展示；ok 为 null 表示仍在执行。
