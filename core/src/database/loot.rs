@@ -1,5 +1,7 @@
 //! Loot CRUD repository.
 
+use std::path::{Path, PathBuf};
+
 use serde_json::Value;
 use sqlx::{FromRow, QueryBuilder, Row, Sqlite, SqlitePool};
 
@@ -33,7 +35,10 @@ pub struct LootRecord {
 /// CRUD operations for persisted loot.
 #[derive(Clone, Debug)]
 pub struct LootRepository {
+    /// 共享连接池。
     pool: SqlitePool,
+    /// 采集产物目录（`<数据库目录>/loot`）；删除记录时用来校验落盘路径。
+    loot_dir: PathBuf,
 }
 
 /// Filter criteria for paginated loot queries pushed down to SQL.
@@ -66,10 +71,12 @@ pub struct LootFilter {
 }
 
 impl LootRepository {
-    /// Create a new loot repository from a shared pool.
+    /// 用共享连接池和采集产物目录创建仓储。
+    ///
+    /// `loot_dir` 只用于删除记录时清理落盘文件，读写逻辑不依赖它。
     #[must_use]
-    pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+    pub fn new(pool: SqlitePool, loot_dir: PathBuf) -> Self {
+        Self { pool, loot_dir }
     }
 
     /// Insert a loot record and return its generated primary key.
@@ -156,9 +163,40 @@ impl LootRepository {
         Ok(row.get::<i64, _>(0))
     }
 
-    /// Delete a loot record by id.
+    /// 删除一条采集记录，并尽量清理它的落盘文件。
+    ///
+    /// 先读出 `storage_path` 再删行：行一删路径就取不到了。
+    /// 文件清理是附赠动作，失败只告警，不影响删除结果；
+    /// 只删产物目录内的路径，旧版本或手工导入的路径宁可留孤儿也不误删。
     pub async fn delete(&self, id: i64) -> Result<(), TeamserverError> {
+        let storage_path: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT storage_path FROM ts_loot WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+
         sqlx::query("DELETE FROM ts_loot WHERE id = ?").bind(id).execute(&self.pool).await?;
+
+        if let Some(raw) = storage_path {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let path = Path::new(trimmed);
+                if path.starts_with(&self.loot_dir) {
+                    match tokio::fs::remove_file(path).await {
+                        Ok(()) => tracing::info!(path = trimmed, "已删除采集产物文件"),
+                        // 文件早已被清理是常态，不当作错误刷日志。
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            tracing::warn!(path = trimmed, %error, "删除采集产物文件失败")
+                        }
+                    }
+                } else {
+                    tracing::warn!(path = trimmed, "存储路径不在采集产物目录内，仅删除数据库记录");
+                }
+            }
+        }
 
         Ok(())
     }
@@ -401,6 +439,32 @@ mod tests {
         assert!(repo.get(id).await.expect("get").is_some());
         repo.delete(id).await.expect("delete");
         assert!(repo.get(id).await.expect("get").is_none());
+    }
+
+    #[tokio::test]
+    async fn loot_delete_removes_storage_file() {
+        let db = Database::connect_in_memory().await.expect("db");
+        seed_agents(&db, &[1]).await;
+        let repo = db.loot();
+
+        // 在产物目录里造一个真实文件，记录只存路径。
+        let loot_dir = db.loot_dir();
+        tokio::fs::create_dir_all(&loot_dir).await.expect("mkdir");
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = loot_dir.join(format!("delete-me-{unique}.bin"));
+        tokio::fs::write(&path, b"payload").await.expect("write");
+
+        let mut record = sample_loot(1, "hash", "file-backed");
+        record.storage_path = Some(path.to_string_lossy().into_owned());
+        let id = repo.create(&record).await.expect("create");
+        assert!(path.exists(), "文件应在删除前存在");
+
+        repo.delete(id).await.expect("delete");
+        assert!(repo.get(id).await.expect("get").is_none());
+        assert!(!path.exists(), "删除记录时应一并清理落盘文件");
     }
 
     #[tokio::test]

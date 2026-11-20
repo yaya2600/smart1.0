@@ -72,10 +72,14 @@ async fn builtin_command_output_handler_captures_credentials_and_broadcasts_loot
     let loot = database.loot().list_for_agent(0xABCD_EE01).await?;
     assert_eq!(loot.len(), 1);
     assert!(loot.iter().all(|entry| entry.kind == "credential"));
-    assert!(loot.iter().any(|entry| {
-        entry.data.as_deref()
-            == Some(b"Username : alice\nPassword : Sup3rSecret!\nDomain   : LAB".as_slice())
-    }));
+    // 采集内容一律落盘：库里只留路径，内容要能从磁盘读回来。
+    let entry = &loot[0];
+    assert!(entry.data.is_none(), "抓取内容不应再内联进库");
+    let storage_path =
+        entry.storage_path.as_deref().ok_or_else(|| "凭据应落盘并记录路径".to_owned())?;
+    let stored = tokio::fs::read(storage_path).await?;
+    assert_eq!(stored, b"Username : alice\nPassword : Sup3rSecret!\nDomain   : LAB");
+    tokio::fs::remove_file(storage_path).await?;
     assert!(loot.iter().all(|entry| {
         entry.metadata.as_ref().and_then(|value| value.get("operator"))
             == Some(&Value::String("operator".to_owned()))
@@ -293,7 +297,12 @@ async fn builtin_screenshot_handler_persists_loot_and_broadcasts_misc_fields()
     let loot = database.loot().list_for_agent(0xABCD_EF01).await?;
     assert_eq!(loot.len(), 1);
     assert_eq!(loot[0].kind, "screenshot");
-    assert_eq!(loot[0].data.as_deref(), Some(png.as_slice()));
+    // 截图也走落盘：库里只留路径，内容要能从磁盘读回来。
+    assert!(loot[0].data.is_none(), "截图不应再内联进库");
+    let storage_path =
+        loot[0].storage_path.as_deref().ok_or_else(|| "截图应落盘并记录路径".to_owned())?;
+    assert_eq!(tokio::fs::read(storage_path).await?, png);
+    tokio::fs::remove_file(storage_path).await?;
 
     let loot_event = receiver.recv().await.ok_or_else(|| "loot event missing".to_owned())?;
     let event = receiver.recv().await.ok_or_else(|| "screenshot response missing".to_owned())?;

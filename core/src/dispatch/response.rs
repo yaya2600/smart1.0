@@ -74,11 +74,10 @@ pub async fn loot_context(registry: &AgentRegistry, agent_id: u32, request_id: u
         .unwrap_or_default()
 }
 
-/// 内联 BLOB 上限（字节）。超过此值的采集内容写到 `<数据库目录>/loot/`，
-/// 数据库只保留路径，避免截图与下载把库撑到几百 MB。
-const LOOT_INLINE_MAX_BYTES: usize = 1_048_576;
-
-/// 把超大采集内容写盘，返回文件绝对路径。
+/// 把采集内容写到 `<数据库目录>/loot/`，返回文件绝对路径。
+///
+/// 策略：抓取内容一律落盘，数据库只保留路径。截图、下载、凭据、脚本采集
+/// 都不再以 BLOB 形式进库，避免库文件被历史采集撑到几百 MB。
 ///
 /// 返回 `None` 表示写盘失败：调用方此时保留内联数据，
 /// 采集结果不能因为磁盘问题整条丢掉。
@@ -106,9 +105,9 @@ pub async fn insert_loot_record(
     mut loot: LootRecord,
 ) -> Result<LootRecord, CommandDispatchError> {
     // 下载链路已经自己落过盘（storage_path 有值），这里不要再重复处理。
+    // 其余抓取内容一律落盘；空数据不写 0 字节文件，直接保持 data = None。
     if loot.storage_path.is_none() {
-        let should_spill =
-            loot.data.as_ref().is_some_and(|data| data.len() > LOOT_INLINE_MAX_BYTES);
+        let should_spill = loot.data.as_ref().is_some_and(|data| !data.is_empty());
         if should_spill {
             let data = loot.data.as_ref().expect("should_spill 已确认 data 存在");
             let size = data.len();

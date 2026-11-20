@@ -44,8 +44,7 @@ ARTIFACTS_DIR = PROFILES_DIR / "artifacts"
 # 采集内容落盘目录，与 Rust 侧 Database::loot_dir 保持一致。
 LOOT_DIR = PROFILES_DIR / "loot"
 
-# 与 core/src/dispatch/response.rs 的 LOOT_INLINE_MAX_BYTES 保持一致。
-LOOT_INLINE_MAX_BYTES = 1_048_576
+# 采集内容一律落盘，不再按大小阈值分流。
 # 与 app/src/core/dispatch/payload.rs 的 PAYLOAD_ARTIFACT_KEEP 保持一致。
 PAYLOAD_ARTIFACT_KEEP = 20
 
@@ -111,11 +110,12 @@ def summarize(conn: sqlite3.Connection, path: Path) -> dict:
     loot_bytes = 0
     loot_spillable = 0
     if "data" in loot_cols:
+        # 有 data、又没有 storage_path 的行都要搬盘，历史小文件也不例外。
         row = conn.execute(
             "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0), "
-            "COALESCE(SUM(CASE WHEN LENGTH(data) > ? THEN LENGTH(data) ELSE 0 END), 0) "
-            "FROM ts_loot WHERE data IS NOT NULL",
-            (LOOT_INLINE_MAX_BYTES,),
+            "COALESCE(SUM(CASE WHEN storage_path IS NULL OR storage_path = '' "
+            "THEN LENGTH(data) ELSE 0 END), 0) "
+            "FROM ts_loot WHERE data IS NOT NULL"
         ).fetchone()
         loot_rows, loot_bytes, loot_spillable = int(row[0]), int(row[1]), int(row[2])
 
@@ -233,15 +233,13 @@ def extract_payload_artifacts(conn: sqlite3.Connection) -> tuple[int, int]:
 
 
 def extract_loot(conn: sqlite3.Connection) -> tuple[int, int]:
-    """把超过内联上限的采集内容写盘并置空。返回 (抽取条数, 释放字节)。"""
+    """把全部采集内容写盘并置空。返回 (抽取条数, 释放字节)。"""
     cols = columns(conn, "ts_loot")
     if "data" not in cols:
         return 0, 0
     rows = conn.execute(
         "SELECT id, data FROM ts_loot "
-        "WHERE data IS NOT NULL AND LENGTH(data) > ? "
-        "AND (storage_path IS NULL OR storage_path = '')",
-        (LOOT_INLINE_MAX_BYTES,),
+        "WHERE data IS NOT NULL AND (storage_path IS NULL OR storage_path = '')"
     ).fetchall()
     extracted = 0
     freed = 0

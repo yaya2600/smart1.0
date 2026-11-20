@@ -178,6 +178,15 @@ mod tests {
         buf.extend_from_slice(data);
     }
 
+    /// 清理本用例落盘的文件，避免反复跑测试把临时目录越堆越大。
+    async fn cleanup_loot(db: &Database, agent_id: u32) {
+        for record in db.loot().list_for_agent(agent_id).await.expect("loot query") {
+            if let Some(path) = record.storage_path {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+        }
+    }
+
     fn make_payload(entries: &[(&str, &str, &[u8])]) -> Vec<u8> {
         let mut buf = Vec::new();
         push_u32_le(&mut buf, entries.len() as u32);
@@ -226,6 +235,7 @@ mod tests {
         assert_eq!(loot.len(), 1);
         assert_eq!(loot[0].kind, "ssh_key");
         assert_eq!(loot[0].file_path.as_deref(), Some("/home/user/.ssh/id_rsa"));
+        cleanup_loot(&db, AGENT_ID).await;
     }
 
     // ── Multiple entries each produce a loot-new event ─────────────────────
@@ -259,6 +269,7 @@ mod tests {
 
         let loot = db.loot().list_for_agent(AGENT_ID).await.expect("query");
         assert_eq!(loot.len(), 2);
+        cleanup_loot(&db, AGENT_ID).await;
     }
 
     // ── Empty payload (zero entries) broadcasts Info event, no loot stored ─
@@ -316,6 +327,7 @@ mod tests {
         let loot = db.loot().list_for_agent(AGENT_ID).await.expect("query");
         assert_eq!(loot.len(), 1);
         assert_eq!(loot[0].kind, "shadow");
+        cleanup_loot(&db, AGENT_ID).await;
     }
 
     // ── Truncated payload returns an error ─────────────────────────────────

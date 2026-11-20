@@ -326,7 +326,7 @@ impl Database {
     }
 
     pub fn loot(&self) -> LootRepository {
-        LootRepository::new(self.pool.clone())
+        LootRepository::new(self.pool.clone(), self.loot_dir())
     }
 
     /// Access persisted agent-response history methods.

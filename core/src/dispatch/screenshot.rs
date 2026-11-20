@@ -327,7 +327,11 @@ mod tests {
         assert_eq!(loot_records.len(), 1);
         assert_eq!(loot_records[0].kind, "screenshot");
         assert_eq!(loot_records[0].agent_id, AGENT_ID);
-        assert_eq!(loot_records[0].data.as_deref(), Some(png.as_slice()));
+        // 截图同样落盘：库里只留路径，内容要能从磁盘读回来。
+        assert!(loot_records[0].data.is_none(), "截图不应再内联进库");
+        let storage_path = loot_records[0].storage_path.clone().expect("截图应落盘并记录路径");
+        assert_eq!(tokio::fs::read(&storage_path).await.expect("读回截图"), png);
+        tokio::fs::remove_file(&storage_path).await.expect("清理截图文件");
         assert_eq!(loot_records[0].name, misc_data2);
     }
 
@@ -352,6 +356,10 @@ mod tests {
             "expected Desktop_*.bmp filename, got {}",
             loot_records[0].name
         );
+        // 截图落盘后要顺手清掉临时文件，避免反复跑测试堆积垃圾。
+        if let Some(path) = loot_records[0].storage_path.clone() {
+            tokio::fs::remove_file(path).await.expect("清理截图文件");
+        }
     }
 
     /// Failure path (success=0): broadcasts error with reason and code, stores no loot.

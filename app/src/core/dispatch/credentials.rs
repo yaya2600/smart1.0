@@ -60,17 +60,17 @@ async fn ingest(db: &Database, params: &Value) -> Result<Value, ToolError> {
     let record = build_import_credential(params)?;
     ensure_import_agent(db).await?;
 
-    let id = db
-        .loot()
-        .create(&record)
+    // 走统一的写入入口：采集内容一律落盘，库里只留路径；写盘失败时
+    // 该入口会自动回退成内联存储，不会因为磁盘问题丢掉导入的凭据。
+    let stored = smartlink_core::dispatch::insert_loot_record(db, record)
         .await
         .map_err(|error| ToolError::api("DB_ERROR", format!("写入凭据失败：{error}")))?;
 
     Ok(json!({
-        "id": id,
+        "id": stored.id,
         "agent_id": format!("{IMPORT_AGENT_ID:08X}"),
-        "name": record.name,
-        "captured_at": record.captured_at,
+        "name": stored.name,
+        "captured_at": stored.captured_at,
     }))
 }
 
@@ -337,11 +337,21 @@ mod tests {
         let records = db.loot().query_filtered(&filter, 10, 0).await.unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].agent_id, IMPORT_AGENT_ID);
-        assert_eq!(records[0].data.as_deref(), Some("P@ssw0rd".as_bytes()));
+        // 导入的凭据同样落盘：库里只留路径，内容要能从磁盘读回来。
+        assert!(records[0].data.is_none(), "凭据不应再内联进库");
+        let first_path = records[0].storage_path.clone().expect("凭据应落盘并记录路径");
+        assert_eq!(tokio::fs::read(&first_path).await.unwrap(), b"P@ssw0rd");
 
         // 第二次写入不应再创建合成 agent。
         ingest(&db, &base_params()).await.unwrap();
         assert!(db.agents().exists(IMPORT_AGENT_ID).await.unwrap());
         assert_eq!(db.loot().count_filtered(&filter).await.unwrap(), 2);
+
+        // 收尾：把两次落盘的文件删掉，不给临时目录留垃圾。
+        for record in db.loot().query_filtered(&filter, 10, 0).await.unwrap() {
+            if let Some(path) = record.storage_path {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+        }
     }
 }

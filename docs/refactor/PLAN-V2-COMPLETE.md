@@ -1340,3 +1340,17 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **回归红线**：`autotest.sqlite` 里 55 条会话一条不删；抽屉 `rows=20` 不变；`stale` 只清二进制块、保留记录行。
 - **质量门**：`cargo check -p smartlink-core` / `-p smartlink-app` 通过；`cargo clippy -p smartlink-core -p smartlink-app` 零告警；`cargo fmt --check` 无 diff；`cargo test -p smartlink-core --lib -- --test-threads=1` **2110 passed / 0 failed**（55.63 s）；`db_slim.py` 统计模式输出如上表。
 - **下一步（需用户确认，不在本轮自动执行）**：关掉 `SmartLink.exe` 后运行 `python scripts/db_slim.py --apply`。脚本会先在 `profiles/` 留一份 `VACUUM INTO` 备份，确认无误后再手工删备份。
+
+### 11.45 第五十九轮 · 抓取结果全量落盘，库里只留路径（2026-11-20）
+
+- **工单（用户原话）**：「**抓取文件都搬出去**　库里只存路径」——上一轮只把超过 1 MiB 的采集外溢到磁盘，用户要求不分大小，抓到的文件一律不进库。
+- **改法一条**：`insert_loot_record()` 去掉阈值判定，只要 `data` 非空就写盘；写盘成功后行内 `data` 置 NULL、`storage_path` 填绝对路径、`size_bytes` 缺失时补上。空数据不写 0 字节文件，直接保持 `data = NULL`，避免用一堆空文件换一堆空行。
+- **失败回退不变**：目录创建或写盘失败只 `warn!` 并保留内联，采集结果不会因为磁盘问题整条丢掉。
+- **删除连带清盘**：`LootRepository::delete()` 先查 `storage_path`，删行之后把文件一起删掉；路径不在 `loot_dir` 内的不动手（只 `warn!`），防止历史脏数据把删除变成任意文件删除。文件已被手工删掉（`NotFound`）视为正常。
+- **导入凭据不再走后门**：`app/src/core/dispatch/credentials.rs` 的 `ingest()` 原来直接 `db.loot().create()`，绕过了落盘逻辑；现在改走 `smartlink_core::dispatch::insert_loot_record`（该函数从 `dispatch` 模块对外 `pub use`），保证「库里只留路径」对所有写入方一致。
+- **旧库搬运**：`scripts/db_slim.py` 同步改为「`data IS NOT NULL` 且 `storage_path` 为空」全量搬运，不再按 1 MiB 判断；统计列 `loot_spillable` 同口径。
+- **改动文件**：`core/src/dispatch/response.rs`（删 `LOOT_INLINE_MAX_BYTES`、守门改全量、函数文档改写）、`core/src/dispatch/mod.rs`（`pub use response::insert_loot_record`）、`core/src/database/loot.rs`（`loot_dir` 字段 + `delete()` 连盘删 + 新测试 `loot_delete_removes_storage_file`）、`core/src/database/mod.rs`（`loot()` 传 `loot_dir`）、`app/src/core/dispatch/credentials.rs`（导入改走统一入口）、`scripts/db_slim.py`。
+- **测试同步**：`core/src/dispatch/tests/output/loot.rs`（凭据 / 截图两条用例改为断言 `data` 为空 + 读盘比对 + 删文件）、`core/src/dispatch/screenshot.rs`（PNG 用例同上，BMP 用例补清理）、`core/src/dispatch/harvest.rs`（三个用例补 `cleanup_loot`，跑完删临时文件）、`app/src/core/dispatch/credentials.rs`（导入用例改为断言落盘 + 收尾清文件）。
+- **回归红线**：`autotest.sqlite` 里 55 条会话一条不删；抽屉 `rows=20` 不变。
+- **质量门**：`cargo fmt` 无 diff；`cargo check`（裸）通过；`cargo clippy -p smartlink-core -p smartlink-app --all-targets` 对改动文件零告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2111 passed / 0 failed**（55.75 s）；`cargo test -p smartlink-app --lib -- --test-threads=1` **101 passed / 0 failed**。
+- **下一步（需用户操作，不在本轮自动执行）**：先关掉 `SmartLink.exe`，再跑 `python scripts/db_slim.py` 看统计，确认后 `python scripts/db_slim.py --apply`（脚本会先在 `profiles/` 留一份 `VACUUM INTO` 备份）。新采集从下一次运行起就全部落盘，不需要再跑脚本。
