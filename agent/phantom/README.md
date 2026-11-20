@@ -58,9 +58,10 @@ $ ldd target/x86_64-unknown-linux-musl/release/phantom
 产物 7863728 字节（约 7.5 MiB），未 strip；保留调试符号便于崩溃定位，
 分发前需要缩体积可自行 `strip`。
 
-### Cannot build on Windows / macOS
+### 非 Linux 主机：用 zig 交叉编译（不需要 Linux 机器）
 
-Phantom 依赖 Linux 专有内核接口，Windows / macOS 本机编译必然失败：
+Phantom 依赖 Linux 专有内核接口，而且这些依赖全部出现在**编译期**，
+不能用运行时分支绕开。直接在本机 `cargo build` 必然失败：
 
 - `libc::dlopen` / `libc::RTLD_LAZY` / `libc::dlsym` —— `command/inject/dlopen.rs`
 - `/proc/sys/kernel/yama/ptrace_scope` —— `command/inject/ptrace.rs`
@@ -70,7 +71,35 @@ Phantom 依赖 Linux 专有内核接口，Windows / macOS 本机编译必然失�
 
 在 Windows 本机实测报 `error[E0425]: cannot find function 'dlopen' in crate 'libc'`。
 
-解决办法：找一台 Linux 机器（实体机、虚拟机、容器均可）编译，把产物拷回。
+但这并不意味着必须有 Linux 机器。只要把 `--target` 指到 Linux，
+`cfg(target_os = "linux")` 分支就会正常参与编译；缺的只是一个能产出
+Linux ELF 的链接器。zig 自带的 `zig cc` 可以直接充当这个链接器，
+并且自带 musl 静态 libc：
+
+```powershell
+# 一次性准备
+rustup target add x86_64-unknown-linux-musl
+pip install ziglang                      # 或从 ziglang.org 解压，把 zig 加入 PATH
+setx ZIG "C:\Program Files\Python315\Lib\site-packages\ziglang\zig.exe"
+
+# 每次构建
+cargo zigbuild --release -p phantom --target x86_64-unknown-linux-musl -j 8
+```
+
+产物路径不变：
+
+```
+target/x86_64-unknown-linux-musl/release/phantom
+```
+
+实测（2026-11-20，Windows 11 + rustc 1.99.1 + zig 0.17.1）：43 秒完成，
+产物 4,360,024 字节，`ELF64 x86-64`，无 `PT_INTERP` 段（纯静态），
+拷到任意 x86_64 Linux 直接可执行。
+
+`ZIG` 环境变量或 PATH 中的 zig 会被 SmartLink 的载荷生成器自动识别：
+命中时界面里的 Phantom 构建会走 `cargo zigbuild` + musl 目标，
+不再提示“只能由 Linux teamserver 构建”。
+
 注意 workspace `Cargo.toml` 的 `default-members` 故意排除 phantom，
 所以要用 `-p phantom`，不能用 `--workspace`。
 

@@ -16,6 +16,7 @@ mod constructor;
 mod pe;
 mod support;
 mod util;
+mod zig;
 
 // ── Shared test helpers ──────────────────────────────────────────────────
 

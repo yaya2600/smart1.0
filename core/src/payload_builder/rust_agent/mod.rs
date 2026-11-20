@@ -18,7 +18,7 @@ use super::cache::{CacheKey, source_fingerprint};
 use super::{
     BuildProgress, MAX_STDERR_TAIL_LINES, PayloadArtifact, PayloadBuildError,
     PayloadBuilderService, append_manifest, build_manifest,
-    phantom_build_supported_on_current_host, workspace_root,
+    phantom_build_supported_on_current_host, workspace_root, zig_executable_path,
 };
 
 mod env;
@@ -77,14 +77,19 @@ impl PayloadBuilderService {
             });
         }
 
-        // Phantom 依赖 Linux 内核接口（ptrace / procfs / X11）与 glibc，
-        // 非 Linux 主机没有对应的原生工具链。这里提前给出可操作的提示，
-        // 而不是让 cargo 抛出一串与真实原因无关的依赖编译错误。
+        // Phantom 的产物固定是 x86_64 Linux ELF：Linux 主机直接用系统 cargo
+        // 编译，Windows / macOS 主机则靠 zig 交叉链接（cargo-zigbuild）。
+        // 找不到 zig 时提前给出可操作的提示，而不是让 cargo 抛出一串与
+        // 真实原因无关的依赖编译错误。
         if agent_name == "phantom" && !phantom_build_supported_on_current_host() {
             return Err(PayloadBuildError::ToolchainUnavailable {
-                message: "Phantom 是 Linux agent，只能由 Linux teamserver 直接构建；请把 teamserver 部署到 Linux，或在 Linux 构建机（如 10.10.10.7）上生成后导入载荷".to_owned(),
+                message: "Phantom 交叉编译需要 zig：请安装 zig（例如 pip install ziglang），把 zig 加入 PATH 或设置 ZIG 环境变量后重试".to_owned(),
             });
         }
+
+        // 非 Linux 主机上 Phantom 走 `cargo zigbuild`：由 zig 提供 musl 静态
+        // libc 与链接器，产出不依赖目标机运行库的 ELF。
+        let cross_link_via_zig = agent_name == "phantom" && !cfg!(target_os = "linux");
 
         // Derive the environment variable prefix from the agent name
         // (e.g. "phantom" → "PHANTOM", "specter" → "SPECTER").
@@ -135,13 +140,36 @@ impl PayloadBuilderService {
         });
 
         let mut cmd = Command::new("cargo");
-        cmd.arg("build")
+        cmd.arg(if cross_link_via_zig { "zigbuild" } else { "build" })
             .arg("--release")
             .arg("--target")
             .arg(target_triple)
             .current_dir(source_root)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
+        // cargo-zigbuild 需要在自己的 PATH 里找到 zig。子进程不一定继承到用户
+        // 手工加到 shell 的目录，因此这里显式把 zig 所在目录前置。
+        if cross_link_via_zig
+            && let Some(zig_binary) = zig_executable_path()
+            && let Some(zig_directory) = zig_binary.parent()
+        {
+            let mut search_paths = vec![zig_directory.to_path_buf()];
+            if let Some(existing) = std::env::var_os("PATH") {
+                search_paths.extend(std::env::split_paths(&existing));
+            }
+            match std::env::join_paths(search_paths) {
+                Ok(joined) => {
+                    cmd.env("PATH", joined);
+                }
+                Err(err) => {
+                    progress(BuildProgress {
+                        level: "Warning".to_owned(),
+                        message: format!("failed to prepend zig directory to PATH: {err}"),
+                    });
+                }
+            }
+        }
 
         // `option_env!` / `parse_compile_env` in Phantom/Specter read rustc's
         // environment.  Cargo forwards the parent process env; any stray
@@ -231,7 +259,10 @@ impl PayloadBuilderService {
             };
 
             return Err(PayloadBuildError::CommandFailed {
-                command: format!("cargo build --release --target {target_triple}"),
+                command: format!(
+                    "cargo {} --release --target {target_triple}",
+                    if cross_link_via_zig { "zigbuild" } else { "build" }
+                ),
                 diagnostics,
                 stderr_tail,
             });

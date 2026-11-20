@@ -1143,3 +1143,11 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   - 底栏用 `flex-wrap`：窄屏下 pill 与发送按钮分两行，不互相挤压。
 - **验证（本轮实跑）**：`prettier --write src/pages/ai/chat/*` 通过；`tsc --noEmit` 0；`vite build` 成功（index js 717.39 kB / gzip 236.85 kB，CSS 110.06 kB / gzip 19.99 kB）。`lib/aiRun.test.ts`、`aiChatState.test.ts` 未改动。
 - **已知边界**：断点固定 1024px，与 Tailwind `lg` 一致；抽屉打开期间不锁 `body` 滚动（消息流在遮罩后面，滚轮仍可能带动它），如需严格锁滚动再补；复制只覆盖指令与回答正文，不含工具输出；未做复制成功后的图标短暂变勾，Toast 已足够反馈。
+
+- **Phantom 非 Linux 主机交叉编译（本会话）**：解决「没有 Linux 构建机能否产出 Phantom」的问题。结论：可以，本机 zig 交叉编译，不需要 WSL / Docker / 远程 Linux。
+  - 实测：`cargo zigbuild --release -p phantom --target x86_64-unknown-linux-musl -j 8` 43.91 秒完成，产物 4,360,024 字节，ELF64 / x86_64 / 无 PT_INTERP（纯静态）。
+  - `core/src/payload_builder/mod.rs`：`phantom_build_supported_on_current_host()` 改为 `cfg!(target_os = "linux") || zig_executable_path().is_some()`；新增 `zig_executable_path()` 与纯函数 `resolve_zig_path()`（`ZIG` 环境变量优先，其次 PATH 里的 `zig` / `zig.exe`）；新增纯函数 `phantom_target_triple(host_is_linux)`（Linux → gnu，其它 → musl）。
+  - `core/src/payload_builder/rust_agent/mod.rs`：非 Linux 主机上的 Phantom 构建改用 `cargo zigbuild`，并把 zig 所在目录前置到子进程 PATH；缺 zig 时返回可操作的 `ToolchainUnavailable` 文案。
+  - 测试：`core/src/payload_builder/tests/zig.rs` 6 条（目标三元组两路、ZIG 优先、PATH 兜底、缺失返回 None、ZIG 指向不存在文件时回落）。`cargo test -p smartlink-core --lib payload_builder -- --test-threads=1` 318 passed；`cargo fmt --check` / `cargo clippy -p smartlink-core --lib` / 裸 `cargo check` 全绿。
+  - 运行期参数（server 地址、sleep / jitter）是编译期注入的，改这些需要重编；换目标机、换回连地址只要重新生成载荷，不需要重装工具链。
+

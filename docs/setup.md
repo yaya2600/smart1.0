@@ -28,6 +28,17 @@ cd master && pnpm install && pnpm build
 
 首次构建约 5–10 分钟（400+ 依赖）；`target/` 会涨到数 GB，磁盘紧张时 `cargo clean`。
 
+**Phantom（Linux agent）在非 Linux 主机上编译**：不需要 Linux 构建机，用 zig 做交叉链接器即可。
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+pip install ziglang          # 或从 ziglang.org 下载后把 zig 加入 PATH
+export ZIG=/path/to/zig      # Windows：setx ZIG "C:\...\zig.exe"
+cargo zigbuild --release -p phantom --target x86_64-unknown-linux-musl -j 8
+```
+
+产物是静态 ELF，目标机不需要 glibc / musl 运行库。SmartLink 的载荷生成器会自动识别 `ZIG` 环境变量或 PATH 里的 zig。
+
 ## 3. 配置
 
 - profile 在 `profiles/*.yaotl`（v2 单进程，不再有独立 teamserver 进程），TLS 证书用户自备，放在 profile 指定路径。

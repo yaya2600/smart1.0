@@ -26,6 +26,7 @@ use toolchain::{
     resolve_executable, run_version_command, verify_tool_version_with,
 };
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -38,12 +39,62 @@ use thiserror::Error;
 
 /// 当前 teamserver 主机是否具备 Phantom 的构建条件。
 ///
-/// Phantom 依赖 Linux 内核接口（ptrace / procfs / X11）和 glibc 链接环境，
-/// 只有 Linux 主机具备原生构建条件；Windows / macOS 没有对应工具链。
+/// Phantom 的产物固定是 x86_64 Linux 可执行文件（依赖 ptrace / procfs / X11
+/// 等 Linux 内核接口，无法用运行时分支绕开）。构建路径分两种：
+/// - Linux 主机：直接调用系统 cargo 编译（目标 `x86_64-unknown-linux-gnu`）；
+/// - Windows / macOS 主机：用 zig 当交叉链接器
+///   （`cargo zigbuild --target x86_64-unknown-linux-musl`）产出静态 ELF，
+///   目标机不需要任何运行库。
+///
+/// 因此非 Linux 主机只有在能找到 zig 时才具备构建条件。
 /// 能力查询接口与真正的构建入口必须共用这一判断，否则界面会显示可用、
 /// 提交后才报错。
 pub fn phantom_build_supported_on_current_host() -> bool {
-    cfg!(target_os = "linux")
+    cfg!(target_os = "linux") || zig_executable_path().is_some()
+}
+
+/// 定位 zig 可执行文件，供非 Linux 主机的 Phantom 交叉编译使用。
+///
+/// 查找顺序：`ZIG` 环境变量指向的文件 → PATH 里的 `zig` / `zig.exe`。
+/// 找不到时返回 `None`，由调用方决定降级或报错。
+/// zig 在这里只承担“链接器 + libc 提供者”的角色：Rust 侧仍由 rustc 编译，
+/// 由 zig 把它和 musl 静态库链接成 Linux ELF。
+pub fn zig_executable_path() -> Option<PathBuf> {
+    /// 允许用户显式指定 zig 路径的环境变量名。
+    const ZIG_PATH_ENV: &str = "ZIG";
+
+    resolve_zig_path(std::env::var_os(ZIG_PATH_ENV).as_deref(), std::env::var_os("PATH").as_deref())
+}
+
+/// 纯函数：把「环境变量值 + PATH 内容」解析成 zig 可执行文件路径。
+///
+/// 抽成纯函数是为了让测试可以注入假路径，而不是改动进程级环境变量
+/// （测试并行跑时会互相覆盖 `ZIG` / `PATH`）。
+/// 规则与 [`zig_executable_path`] 一致：`ZIG` 指向的文件优先，其次按 PATH 顺序查找。
+fn resolve_zig_path(env_value: Option<&OsStr>, search_path: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(raw) = env_value {
+        let candidate = PathBuf::from(raw);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    // Windows 下可执行文件带 .exe 后缀，其余平台不带。
+    let executable_name = if cfg!(windows) { "zig.exe" } else { "zig" };
+    std::env::split_paths(search_path?)
+        .map(|directory| directory.join(executable_name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// 纯函数：按构建主机类型选择 Phantom 的目标三元组。
+///
+/// - Linux 主机：`x86_64-unknown-linux-gnu`，直接用系统 cargo，产物与历史一致；
+/// - 其它主机：`x86_64-unknown-linux-musl`，配合 zig 静态链接，
+///   避免目标机 glibc 版本不匹配。
+///
+/// 传入布尔值而不是直接读 `cfg!`，是为了让两条分支都能被单测覆盖。
+fn phantom_target_triple(host_is_linux: bool) -> &'static str {
+    if host_is_linux { "x86_64-unknown-linux-gnu" } else { "x86_64-unknown-linux-musl" }
 }
 
 /// Incremental console output emitted while building a Demon payload.
@@ -341,12 +392,16 @@ impl PayloadBuilderService {
                 let merged =
                     merged_request_config(&request.config, "phantom", &self.inner.default_demon)?;
                 let demon = demon_config_for_rust_agent_build(&merged, &self.inner.default_demon)?;
+                // Phantom 目标平台固定 x86_64 Linux，但链接方式按构建主机区分：
+                // Linux 主机沿用 glibc 目标（与既有产物一致）；其它主机用 musl
+                // 静态链接，避免目标机 glibc 版本不匹配导致无法启动。
+                let phantom_target = phantom_target_triple(cfg!(target_os = "linux"));
                 return self
                     .build_rust_agent(
                         listener,
                         "phantom",
                         &self.inner.phantom_source_root,
-                        "x86_64-unknown-linux-gnu",
+                        phantom_target,
                         "",
                         ecdh_pub_key,
                         &demon,
