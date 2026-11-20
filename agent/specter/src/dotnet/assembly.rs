@@ -7,11 +7,11 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 use crate::config::AmsiEtwMode;
 use crate::dispatch::write_utf16le;
-use crate::hwbp::HwbpSession;
+use crate::hwbp::{HwbpError, HwbpSession};
 
 use super::appdomain::{
     create_appdomain, invoke_entry_point, load_assembly_into_domain, resolve_entry_point,
@@ -299,24 +299,25 @@ pub(super) fn net_version_callback(net_version: &str) -> DotnetCallback {
 
 /// 安装 AMSI / ETW 硬件断点，成功时补一条 `DOTNET_INFO_PATCHED` 回调。
 ///
-/// 失败只记录警告并返回 `None`：绕过是增强项，不该让程序集执行失败。
+/// `hwbp` 模式要求断点必须装上：装不上就说明程序集将在 AMSI 未被绕过的
+/// 情况下运行，大概率被查杀，却还会返回一份“执行完成”的假结果。所以这里
+/// 与 Archon 保持一致——安装失败直接让本次 execute-assembly 失败。
+///
+/// `amsi.dll` 不存在（例如机器上没装 Defender）不算失败：
+/// [`HwbpSession::install`] 会只装 ETW 断点并正常返回。
 /// 非 `hwbp` 模式直接返回 `None`，完全不碰调试寄存器。
-fn install_hwbp(mode: AmsiEtwMode, callbacks: &mut Vec<DotnetCallback>) -> Option<HwbpSession> {
+fn install_hwbp(
+    mode: AmsiEtwMode,
+    callbacks: &mut Vec<DotnetCallback>,
+) -> Result<Option<HwbpSession>, HwbpError> {
     if mode != AmsiEtwMode::Hwbp {
-        return None;
+        return Ok(None);
     }
-    match HwbpSession::install() {
-        Ok(session) => {
-            let targets = session.target_count();
-            info!(targets, "dotnet: AMSI/ETW 硬件断点已安装");
-            callbacks.push(DotnetCallback { info_id: DOTNET_INFO_PATCHED, payload: Vec::new() });
-            Some(session)
-        }
-        Err(error) => {
-            warn!(%error, "dotnet: AMSI/ETW 硬件断点安装失败，程序集继续执行");
-            None
-        }
-    }
+    let session = HwbpSession::install()?;
+    let targets = session.target_count();
+    info!(targets, "dotnet: AMSI/ETW 硬件断点已安装");
+    callbacks.push(DotnetCallback { info_id: DOTNET_INFO_PATCHED, payload: Vec::new() });
+    Ok(Some(session))
 }
 
 unsafe fn execute_inner(
@@ -425,7 +426,15 @@ unsafe fn execute_inner(
 
     // 放在 stdout 重定向之后、Invoke_3 之前：程序集运行期间的 AMSI 扫描与
     // ETW 事件都会被 VEH 截获，执行结束立刻恢复，避免泄漏到线程池其它任务。
-    let mut hwbp = install_hwbp(amsi_etw, &mut callbacks);
+    // 安装失败不再“记个警告继续跑”：那样等于带着没被绕过的 AMSI 执行程序集，
+    // 结果必然是被查杀后再回报一份假成功。
+    let mut hwbp = match install_hwbp(amsi_etw, &mut callbacks) {
+        Ok(session) => session,
+        Err(error) => {
+            error!(%error, "dotnet: AMSI/ETW 硬件断点安装失败，终止程序集执行");
+            return fail_result(&format!("AMSI/ETW hwbp install failed: {error}"));
+        }
+    };
 
     // ── 15: _MethodInfo::Invoke_3 ─────────────────────────────────────────────
 
@@ -433,10 +442,12 @@ unsafe fn execute_inner(
     let hr = invoke_entry_point(session.method_info, obj, session.method_args);
 
     // 先恢复调试寄存器再读输出：读管道期间不应该还挂着断点。
+    // 恢复失败时 hwbp 内部会保留 VEH 与 Dr 状态（见 hwbp::restore），
+    // 本次输出仍然有效，但这条线程会残留断点，必须留下 error 级日志。
     if let Some(ref mut installed) = hwbp
         && let Err(error) = installed.restore()
     {
-        warn!(%error, "dotnet: 恢复 hwbp 调试寄存器失败");
+        error!(%error, "dotnet: 恢复 hwbp 调试寄存器失败，本线程保留 VEH 兜住残留断点");
     }
     drop(hwbp);
 

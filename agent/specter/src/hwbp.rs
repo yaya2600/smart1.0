@@ -25,9 +25,13 @@
 //! 修改 `Rip` / `Rsp` 并返回 `EXCEPTION_CONTINUE_EXECUTION`，不需要在
 //! 异常上下文里再次调用 `NtSetContextThread`。语义相同，异常路径更短。
 //!
+//! 失败策略也与 Archon 对齐：`hwbp` 模式下断点装不上就终止本次
+//! execute-assembly（见 `dotnet::assembly::install_hwbp`），不降级继续执行。
+//!
 //! 非 Windows 构建（Linux CI 交叉编译）下全部是 no-op，返回 0 个目标。
 
 use thiserror::Error;
+use tracing::error;
 
 /// Windows `STATUS_SINGLE_STEP`：硬件断点命中时内核报告的异常码。
 pub const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
@@ -140,6 +144,33 @@ pub fn dr7_is_enabled(dr7: u64, slot: usize) -> bool {
     dr7 & (1_u64 << (slot * DR7_ENABLE_BITS_PER_SLOT)) != 0
 }
 
+/// 清理上一次同线程会话遗留在调试寄存器里的本模块断点。
+///
+/// 入参是刚读到的 Dr0 / Dr1 / Dr7，以及旧会话发布的两个目标地址
+/// （0 表示没有残留会话）。返回值是应当作为“安装前状态”保存的三元组：
+/// 地址与旧目标一致、且该槽位仍处于启用状态的槽位会被清零并关闭启用位，
+/// 其余位原样保留。
+///
+/// 不这样做的话，残留断点会被当成用户原有的调试状态；本次会话恢复时
+/// 再把它写回，断点就永久留在这条线程上了。
+pub fn sanitize_saved_debug_registers(
+    mut dr0: u64,
+    mut dr1: u64,
+    mut dr7: u64,
+    leaked_amsi: usize,
+    leaked_etw: usize,
+) -> (u64, u64, u64) {
+    if leaked_amsi != 0 && dr0 == leaked_amsi as u64 && dr7_is_enabled(dr7, SLOT_AMSI) {
+        dr0 = 0;
+        dr7 = dr7_disable(dr7, SLOT_AMSI);
+    }
+    if leaked_etw != 0 && dr1 == leaked_etw as u64 && dr7_is_enabled(dr7, SLOT_ETW) {
+        dr1 = 0;
+        dr7 = dr7_disable(dr7, SLOT_ETW);
+    }
+    (dr0, dr1, dr7)
+}
+
 /// 根据异常码与异常地址判断应由哪个目标处理。
 ///
 /// 只接受单步异常，且地址必须精确命中已解析的 AMSI / ETW 入口。其它异常
@@ -203,6 +234,9 @@ impl HwbpSession {
     }
 
     /// 清除调试寄存器并注销 VEH。可重复调用。
+    ///
+    /// 返回 `Err` 表示调试寄存器没写回去：此时 VEH 与保存值仍然保留，
+    /// 残留断点继续被处理器接管，可以再次调用本方法重试。
     pub fn restore(&mut self) -> Result<(), HwbpError> {
         #[cfg(windows)]
         {
@@ -218,8 +252,12 @@ impl HwbpSession {
 
 impl Drop for HwbpSession {
     fn drop(&mut self) {
-        // 清理失败无处上报；显式 restore 的调用方负责记录错误。
-        let _ = self.restore();
+        // 显式 restore 的调用方负责记录业务错误；这里再做一次兜底。
+        // 兜底也失败就必须留日志：会话随即丢弃，VEH 会一直留到进程退出，
+        // 但残留断点仍被它接管，比默默放手后崩进程安全。
+        if let Err(error) = self.restore() {
+            error!(%error, "hwbp: 会话释放时恢复调试寄存器失败，保留 VEH 兜住残留断点");
+        }
     }
 }
 
@@ -243,7 +281,8 @@ mod imp {
     use super::{
         AMSI_STUB_RETURN, ARG5_STACK_OFFSET, DR7_SLOT_COUNT, ETW_STUB_RETURN,
         EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, HwbpError, HwbpTarget, SLOT_AMSI,
-        SLOT_ETW, STACK_POP_BYTES, dr7_disable, dr7_enable, should_handle,
+        SLOT_ETW, STACK_POP_BYTES, dr7_disable, dr7_enable, sanitize_saved_debug_registers,
+        should_handle,
     };
 
     /// 把 VEH 插到调用链最前面，优先于其它异常处理器看到断点。
@@ -349,6 +388,11 @@ mod imp {
             return Err(HwbpError::NoTargets);
         }
 
+        // 上一次同线程会话如果恢复失败，这两个原子不会被清空。先读出旧值：
+        // 下面用它识别 Dr 里残留的本模块断点，避免把残留当成“安装前状态”。
+        let leaked_amsi = AMSI_TARGET.load(Ordering::SeqCst);
+        let leaked_etw = ETW_TARGET.load(Ordering::SeqCst);
+
         AMSI_TARGET.store(amsi, Ordering::SeqCst);
         ETW_TARGET.store(etw, Ordering::SeqCst);
         ACTIVE_SESSIONS.fetch_add(1, Ordering::SeqCst);
@@ -376,9 +420,15 @@ mod imp {
                 return Err(HwbpError::GetThreadContext(error));
             }
 
-            let saved_dr0 = context.Dr0;
-            let saved_dr1 = context.Dr1;
-            let saved_dr7 = context.Dr7;
+            // 上一次同线程会话 restore 失败会把这几个寄存器留在原地；
+            // 先剔除本模块自己的残留，再当作“安装前状态”保存。
+            let (saved_dr0, saved_dr1, saved_dr7) = sanitize_saved_debug_registers(
+                context.Dr0,
+                context.Dr1,
+                context.Dr7,
+                leaked_amsi,
+                leaked_etw,
+            );
             let mut dr7 = saved_dr7;
             // 只清空本模块会用到的两个槽位，保留 Dr2 / Dr3 的外部配置。
             for slot in [SLOT_AMSI, SLOT_ETW] {
@@ -417,6 +467,11 @@ mod imp {
     }
 
     /// 恢复原始 Dr 寄存器并注销 VEH。
+    ///
+    /// 顺序不能反：只有调试寄存器成功写回，才注销 VEH。写回失败说明
+    /// Dr0 / Dr1 还挂着执行断点，此时注销 VEH 会让下一次命中目标函数变成
+    /// 无人接管的单步异常，植入体当场崩溃。因此失败时保留句柄、保留
+    /// `active` 与保存值：调用方可以重试，残留断点也仍被处理器兜住。
     pub(super) fn restore(session: &mut WindowsHwbpSession) -> Result<(), HwbpError> {
         if !session.active {
             return Ok(());
@@ -443,6 +498,10 @@ mod imp {
             }
         };
 
+        // 写回失败：VEH 与 active 原样保留。Drop 里还会再兜底试一次，
+        // 在此之前残留断点仍由已注册的处理器接管，不会产生裸异常。
+        context_result?;
+
         // SAFETY: 句柄由 AddVectoredExceptionHandler 返回，只注销一次。
         unsafe {
             if !session.veh_handle.is_null() {
@@ -452,7 +511,7 @@ mod imp {
         }
         session.active = false;
         release_global_state();
-        context_result
+        Ok(())
     }
 
     /// 会话释放时递减计数；最后一个会话清空目标地址。
@@ -461,6 +520,23 @@ mod imp {
             ACTIVE_SESSIONS.store(0, Ordering::SeqCst);
             AMSI_TARGET.store(0, Ordering::SeqCst);
             ETW_TARGET.store(0, Ordering::SeqCst);
+        }
+    }
+
+    /// 在异常上下文里关掉指定目标对应的 Dr 槽位。
+    ///
+    /// 只在处理器判定无法安全模拟本次调用时使用：先关断点，再让异常继续
+    /// 传播，避免同一条指令反复触发单步。改动会随上下文传给后续处理器，
+    /// 由它们决定是否恢复执行。
+    pub(super) fn disable_slot_in_context(context: *mut CONTEXT, target: HwbpTarget) {
+        let slot = match target {
+            // AMSI 固定在 Dr0，ETW 固定在 Dr1。
+            HwbpTarget::Amsi => SLOT_AMSI,
+            HwbpTarget::Etw => SLOT_ETW,
+        };
+        // SAFETY: 调用方保证 context 非空，且来自 VEH 提供的合法 CONTEXT。
+        unsafe {
+            (*context).Dr7 = dr7_disable((*context).Dr7, slot);
         }
     }
 
@@ -497,11 +573,15 @@ mod imp {
 
         let rsp = (*context).Rsp as usize;
         if rsp == 0 {
+            // 上下文不完整，无法安全模拟返回。先关掉这个槽位再交给后续
+            // 处理器：否则同一条指令会反复触发单步，把进程拖死在异常里。
+            disable_slot_in_context(context, target);
             return EXCEPTION_CONTINUE_SEARCH;
         }
         // SAFETY: 硬件断点只在目标函数入口命中，此时 Rsp 指向合法返回地址。
         let return_address = unsafe { *(rsp as *const u64) };
         if return_address == 0 {
+            disable_slot_in_context(context, target);
             return EXCEPTION_CONTINUE_SEARCH;
         }
 
@@ -587,6 +667,53 @@ mod tests {
         assert_eq!(dr7_enable(0x1234, DR7_SLOT_COUNT), 0x1234);
         assert_eq!(dr7_disable(0x1234, DR7_SLOT_COUNT), 0x1234);
         assert!(!dr7_is_enabled(0xFFFF, DR7_SLOT_COUNT));
+    }
+
+    /// 残留清理只动“地址匹配且仍启用”的槽位，其它位一律保留。
+    #[test]
+    fn sanitize_saved_debug_registers_clears_only_matching_leftover_slots() {
+        let amsi = 0x7FFA_0000_1000_usize;
+        let etw = 0x7FFA_0000_2000_usize;
+        // 槽位 0 残留本模块的 AMSI 断点；槽位 1 是外部（例如真实调试器）
+        // 留下的另一个地址，必须原样保留。
+        let dr7 = dr7_enable(dr7_enable(0, SLOT_AMSI), SLOT_ETW);
+        let (dr0, dr1, after) = sanitize_saved_debug_registers(amsi as u64, 0x1234, dr7, amsi, etw);
+        assert_eq!(dr0, 0, "残留的 AMSI 地址必须清零");
+        assert_eq!(dr1, 0x1234, "不属于本模块的 Dr1 必须保留");
+        assert!(!dr7_is_enabled(after, SLOT_AMSI));
+        assert!(dr7_is_enabled(after, SLOT_ETW), "外部槽位不能被关闭");
+    }
+
+    /// 没有残留会话（原子为 0）时，读到的调试寄存器必须一个字都不改。
+    #[test]
+    fn sanitize_saved_debug_registers_keeps_state_without_leak() {
+        let dr7 = dr7_enable(dr7_enable(0, SLOT_AMSI), SLOT_ETW);
+        assert_eq!(
+            sanitize_saved_debug_registers(0x1111, 0x2222, dr7, 0, 0),
+            (0x1111, 0x2222, dr7)
+        );
+    }
+
+    /// 地址相同但槽位没启用，说明不是本模块装的断点，不能动。
+    #[test]
+    fn sanitize_saved_debug_registers_ignores_disabled_slots() {
+        let amsi = 0x7FFA_0000_1000_usize;
+        let dr7 = dr7_disable(0, SLOT_AMSI);
+        assert_eq!(
+            sanitize_saved_debug_registers(amsi as u64, 0, dr7, amsi, 0),
+            (amsi as u64, 0, dr7)
+        );
+    }
+
+    /// 异常上下文里关槽位只能影响指定目标，另一个目标保持启用。
+    #[cfg(windows)]
+    #[test]
+    fn disable_slot_in_context_clears_only_requested_slot() {
+        let mut holder = imp::AlignedContext::zeroed();
+        holder.context.Dr7 = dr7_enable(dr7_enable(0, SLOT_AMSI), SLOT_ETW);
+        imp::disable_slot_in_context(&mut holder.context, HwbpTarget::Amsi);
+        assert!(!dr7_is_enabled(holder.context.Dr7, SLOT_AMSI));
+        assert!(dr7_is_enabled(holder.context.Dr7, SLOT_ETW));
     }
 
     #[test]

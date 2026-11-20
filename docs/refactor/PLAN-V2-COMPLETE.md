@@ -1457,3 +1457,19 @@ test result: ok · 29.87s
 - **质量门**：`cargo fmt --all -- --check` 无 diff；裸 `cargo check` 0 错；`cargo clippy -p smartlink-core -- -D warnings` 干净；`cargo test -p smartlink-core --lib payload_builder::tests::zig -- --test-threads=1` **13 passed**；`cd master; pnpm build` 通过（3.59 s，仅既有 chunk 体积 warning）；`cargo build --release -p master` 通过，`target\release\SmartLink.exe` 27,526,144 字节（2026-11-20 21:43:52）。
 - **如实说明**：`cargo clippy -p smartlink-core --all-targets` 仍报 13 处告警，全部是仓库里原本就有的（如「`mod tests` 声明之后还有函数」、「建议用 `chunks_exact`」之类），本轮一行没碰，不混进这次提交去改。
 - **下一步**：无阻塞。以后换机器只要 zig 在进程 `ZIG`、进程 `PATH` 或用户级环境变量三处之一，就能本机构建 Phantom；Linux 构建机这条路保留但不再必需。
+
+### 11.50 第六十五轮 · Specter HWBP 恢复/降级修复（2026-11-20）
+
+- **工单（用户原话）**：「Specter 的硬件断点是线程级的：每次 execute-assembly 在当前工作线程安装 Dr0 / Dr1，执行结束即恢复；安装失败只记录警告，程序集继续执行。这个要处理吗？」
+- **结论分两半**：
+  1. **「线程级」不是缺陷，不用改。** x86-64 的 Dr0–Dr3 本来就是每个线程各自一套的调试寄存器，一个线程装、同一个线程撤，是硬件断点的标准用法；跨线程共享反而是错的。
+  2. **「安装失败只记警告」是缺陷，已改。** 断点装不上说明 AMSI 没被绕过，程序集大概率当场被查杀，旧代码却继续执行并回报「执行完成」——这是假成功。
+- **本次改动（`agent/specter/src/hwbp.rs` + `agent/specter/src/dotnet/assembly.rs`，共约 130 行）**：
+  - **安装失败改为阻断**：`install_hwbp` 返回 `Result<Option<HwbpSession>, HwbpError>`；`hwbp` 模式装不上直接 `fail_result("AMSI/ETW hwbp install failed: ...")` 结束本次 execute-assembly，与 Archon 行为一致。`amsi.dll` 不存在（没装 Defender）不算失败，只装 ETW 继续。
+  - **恢复失败不再拆掉兜底**：`HwbpSession::restore` 里 `SetThreadContext` 写回失败时在注销 VEH **之前** 返回 `Err`；`veh_handle` / `active` / 保存值全部保留，可以重试。`Drop` 会再试一次并打 `error!`。旧代码写回失败仍注销 VEH，断点留在 Dr0/Dr1 上却没人处理单步异常，下一次 AMSI/ETW 调用会让植入体直接崩。
+  - **残留断点清理**：新增纯函数 `sanitize_saved_debug_registers`。上一次同线程会话恢复失败会留下 Dr 值，下一次 install 会把它误当「用户原有状态」保存、恢复时原样写回，断点就永久挂在线程上。现在只要「地址等于旧会话目标 + 该槽位仍启用」就清零并关启用位，不碰 Dr2/Dr3 和外部调试器留下的其它槽位。
+  - **VEH 兜底关槽位**：`rsp == 0` 或返回地址为 0、无法安全模拟返回时，先 `disable_slot_in_context` 关掉对应槽位再 `CONTINUE_SEARCH`，避免同一条指令反复触发单步把线程拖死在异常里。
+- **新增单测 4 个**（`agent/specter/src/hwbp.rs`）：`sanitize_saved_debug_registers_clears_only_matching_leftover_slots`、`sanitize_saved_debug_registers_keeps_state_without_leak`、`sanitize_saved_debug_registers_ignores_disabled_slots`、`disable_slot_in_context_clears_only_requested_slot`（仅 Windows）。
+- **质量门**：`cargo fmt --all -- --check` 通过；`cargo check -p specter` 通过；`cargo test -p specter --lib -- --test-threads=1` **706 passed / 0 failed / 3 ignored**；`cargo clippy -p specter --lib` 本轮改动文件无新增告警（仓库原有 28 条历史告警未动）。
+- **未做真机验证**：`hwbp` 安装/恢复路径需要真实 Windows + Defender 环境跑一次 execute-assembly 才能看到 AMSI 日志与断点命中；单测只覆盖寄存器位运算与上下文关槽逻辑。
+- **下一步**：无阻塞。真机验证时开 INFO 日志跑一次 execute-assembly，确认 `dotnet: AMSI/ETW 硬件断点已安装` 且执行结束后没有残留单步异常。
