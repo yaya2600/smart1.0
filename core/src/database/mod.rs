@@ -20,6 +20,7 @@ pub mod links;
 pub mod listeners;
 pub mod loot;
 pub mod loot_ops;
+pub(crate) mod schema_repair;
 pub mod settings;
 pub mod transfers;
 pub mod write_queue;
@@ -249,6 +250,9 @@ impl Database {
         let pool =
             SqlitePoolOptions::new().max_connections(max_connections).connect_with(options).await?;
         MIGRATOR.run(&pool).await?;
+        // 迁移只看版本号：若某列曾被外部脚本提前加过、版本号却没记录，
+        // 迁移会因 duplicate column 直接失败。补列改由这里的幂等检查兜底。
+        schema_repair::run(&pool).await?;
         Ok(Self {
             pool,
             master_key: Arc::new(master_key),

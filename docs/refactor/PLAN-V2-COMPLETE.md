@@ -1333,7 +1333,8 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
   4. **启动期自动 VACUUM**：碎片率 `freelist_count / page_count > 0.25` 且 `page_count >= 2048`（`VACUUM_FREELIST_RATIO` / `VACUUM_MIN_PAGES`）才执行，避免小库每次启动都白跑一遍全量重写；失败只 `warn!`，不阻断启动（VACUUM 需要额外磁盘空间，磁盘满时会失败，不能因此起不来）。
   5. **一次性瘦身脚本** `scripts/db_slim.py`：纯标准库 sqlite3，零依赖；默认只统计，`--apply` 才动手，动手前先 `VACUUM INTO` 生成备份，再依次「补列 → 产物出库 → 采集外溢 → 裁剪构建历史 → VACUUM」。
 - **新增文件**：
-  - `core/migrations/20261120000000_payload_artifact_path.sql`：`ts_payload_builds` 增加 `artifact_path TEXT` 与 `artifact_sha256 TEXT`。
+  - ~~`core/migrations/20261120000000_payload_artifact_path.sql`~~（**已移除**）：原计划用迁移给 `ts_payload_builds` 加 `artifact_path TEXT` / `artifact_sha256 TEXT`。release 首次启动实测报 `duplicate column name: artifact_path`：四个 profile 库的列已被 `scripts/db_slim.py` 提前加过，`_sqlx_migrations` 却没记录版本，迁移重跑就撞列。
+  - `core/src/database/schema_repair.rs`（**替代上面那条迁移**）：启动期幂等补列，`PRAGMA table_info` 查缺再 `ALTER TABLE ADD COLUMN`，已有列跳过；由 `core/src/database/mod.rs` 在 `MIGRATOR.run()` 之后调用，含 2 个单测（重复执行幂等 / 丢列后能恢复）。补列不占迁移版本，外部脚本提前加列也不会再把程序挡在启动阶段。
   - `core/src/database/artifacts.rs`：`ArtifactStore`（`new/dir/path_for/store/read/remove` + `sha256_hex`）；`path_for` 只接受已知扩展名，防止构建 id 里带路径分隔符逃出产物目录；含 2 个单测。
   - `scripts/db_slim.py`：常量与 Rust 侧 `LOOT_INLINE_MAX_BYTES` / `PAYLOAD_ARTIFACT_KEEP` 对齐并写了注释，改一边必须改另一边。
 - **改动文件**：`core/src/database/mod.rs`（`artifacts_dir()` / `artifact_store()` / `loot_dir()` / `vacuum_if_fragmented()`）、`core/src/database/error.rs`（`Io` 变体）、`core/src/database/jobs/payload_builds.rs`（新字段 + `mark_done_with_artifact` / `clear_artifact_blob` / `clear_artifact_storage` / `plan_artifact_prune`）、`core/src/dispatch/response.rs`（`spill_loot_bytes` + 1 MiB 阈值）、`app/src/core/dispatch/payload.rs`（构建完成即出库 + 构建后裁剪 + 下载按 sha256 校验 + 删除时连盘一起删）、`app/src/core/boot/database.rs`（`preflight::run` 之后调用 `vacuum_if_fragmented()`）。
