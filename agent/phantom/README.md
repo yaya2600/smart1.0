@@ -110,21 +110,36 @@ target/x86_64-unknown-linux-gnu/release/phantom
 - crates.io 索引在国内网络下极慢时，换清华 sparse 镜像：
   `registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"`
 
-### 截图与屏幕控制的运行前提
+### 截图、屏幕控制与剪切板的运行前提
 
-两个功能都依赖 X11（`libX11.so.6` / `libXtst.so.6`，运行期 `dlopen`），并且都作用在
-`DISPLAY` 指向的那个会话上：
+截图依赖 X11（`libX11.so.6`，运行期 `dlopen`），作用在 `DISPLAY` 指向的会话上；
+屏幕控制（`command 2600`）与剪切板（`command 2610`）同样优先走 X11 / XWayland。
+纯 Wayland 原生会话没有 X 服务器，因此按下述规则处理：
 
-- 目标机必须有 X 服务器：真实桌面，或 Xvfb 这类虚拟屏。纯 Wayland 原生窗口收不到
-  XTest 注入（跑在 XWayland 里的应用仍然可用）。
-- **至少要有一个常驻 X 客户端**。Xvfb 上既没有窗口也没有客户端连接时，注入后的指针
-  会被 X 服务器的 reset 语义拉回屏幕中心，看起来像「屏幕控制没生效」；真实桌面天然满足
-  这一点，靶场里可以给 Xvfb 加 `-noreset`，或保留一个建过窗口的客户端。
-- 归一化坐标是按满量程映射到 `宽-1` / `高-1` 的，反算回像素会差 ±1 px，属设计内。
+- **截图**：仍然需要 X 服务器（真实桌面、Xvfb，或 XWayland 里有 X 客户端）。
+  纯 Wayland 原生会话下没有 X11 截图后端，只能靠系统截图工具兜底
+  （`scrot` / `import` / `grim` / `gnome-screenshot`）。
+- **屏幕控制（2600）**：先走 XTest；失败后自动回落到 `/dev/uinput` 虚拟键盘 + 鼠标。
+  回落由内核 libinput 投递，不依赖图形协议，所以纯 Wayland 原生会话也能注入。
+  后端选择只看「这一批 XTest 有没有成功」，**不看** `XDG_SESSION_TYPE` / `DISPLAY`：
+  XWayland 会话下 XTest 通常可用，先试一次比读环境变量猜更准。
+  两边都失败时报 `XTest 失败: ...; uinput 失败: ...`，前端会显示合并原因。
+- **uinput 权限**：`/dev/uinput` 默认只有 root 可写。普通用户需要加入 `input` 组
+  并由 udev 放开权限（常见发行版默认已有 `input` 组规则），或用 `setcap` 授权；
+  打不开时错误原样回传，不静默丢事件。
+- **uinput 文本**：按物理 QWERTY 键位映射（字母、数字、Shift 符号、回车/空格/
+  Tab/退格/方向键/F1–F12 等），非 ASCII 文本（中文等）无法注入，会明确报错。
+- **uinput 指针**：绝对坐标直接透传协议的 0..=65535 归一化量程，不需要查询分辨率；
+  虚拟设备与真实鼠标并列，指针会跟随内核最后投递的位置，现场排查时注意这一点。
+- **X11 前提不变**：目标机要有 X 服务器；Xvfb 上必须有常驻 X 客户端，否则注入后
+  指针会被 reset 语义拉回屏幕中心，看起来像「控制没生效」——真实桌面天然满足，
+  靶场可给 Xvfb 加 `-noreset` 或保留一个建过窗口的客户端。
+- 归一化坐标按满量程映射到 `宽-1` / `高-1`，反算回像素会差 ±1 px，属设计内。
 
 实测（2026-11-20，10.10.10.61 / Debian 13 / Xvfb `:99` 1024x768）：截图返回合法 PNG
 （3919 B，loot `kind=screenshot`）；`command 2600` 的 `move_abs`、鼠标按下抬起、键盘、
-文本、滚轮全部被靶机侧窗口收到。
+文本、滚轮全部被靶机侧窗口收到。uinput 回落路径的实测记录见
+`docs/refactor/PLAN-V2-COMPLETE.md` §11.38。
 
 ## Usage
 

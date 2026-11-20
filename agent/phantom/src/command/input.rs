@@ -10,13 +10,25 @@
 //! 日志、不产生 callback；只有解码失败或注入失败才回 `PendingCallback::Error`，
 //! 让前端能提示用户，而不是静默丢事件。
 //!
-//! # 平台限制
+//! # 平台限制与兜底
 //!
-//! XTest 只对 X11 会话生效：Wayland 原生窗口收不到注入事件（跑在 XWayland 里
-//! 的应用仍可用）。限制与 `screenshot.rs` 的 X11 截屏一致，UI 侧会在会话类型
-//! 不支持时给出提示。
+//! XTest 只对 X11 会话生效：跑在 XWayland 里的窗口能收到，纯 Wayland 原生
+//! 会话没有 X 服务器，`XOpenDisplay` 必然失败。因此注入分两级：
+//!
+//! 1. 先走 XTest（见 `display` 模块）；
+//! 2. XTest 失败时回落 `/dev/uinput` 虚拟输入设备（见 `uinput` 模块），由内核
+//!    libinput 直接投递给当前焦点窗口，不依赖图形协议。
+//!
+//! 后端选择只看「这一批 XTest 有没有成功」，**不看** `XDG_SESSION_TYPE`：
+//! XWayland 会话下 XTest 通常可用，先试一次比读环境变量猜更准，也能避免环境
+//! 变量缺失时误判。两边都失败时合并原因报 `XTest 失败: ...; uinput 失败: ...`。
+//!
+//! uinput 需要 `/dev/uinput` 可写（root 或 `input` 组），并且按物理 QWERTY
+//! 键位映射，非 ASCII 文本无法注入；细节见 `uinput` 模块头部说明。
 
-use red_cell_common::input::{INPUT_COORD_MAX, INPUT_WHEEL_DELTA_UNIT, MouseButton, decode};
+use red_cell_common::input::{
+    INPUT_COORD_MAX, INPUT_WHEEL_DELTA_UNIT, InputBatch, MouseButton, decode,
+};
 
 use crate::error::PhantomError;
 
@@ -24,8 +36,9 @@ use super::PhantomState;
 use super::types::PendingCallback;
 
 mod display;
+mod uinput;
 
-use self::display::inject_batch;
+use self::display::inject_batch as inject_batch_x11;
 
 /// XTest 事件的时间戳占位值：0 表示「立即生效」，由 X 服务器打进当前时间。
 const X_CURRENT_TIME: u64 = 0;
@@ -94,10 +107,23 @@ pub(super) async fn execute_input(
 
     match injected {
         Ok(Ok(())) => {
-            tracing::debug!(request_id, seq, event_count, "输入批次注入成功");
+            tracing::debug!(
+                request_id,
+                seq,
+                event_count,
+                session_type = current_session_type(),
+                "输入批次注入成功"
+            );
         }
         Ok(Err(error)) => {
-            tracing::warn!(request_id, seq, event_count, %error, "输入批次注入失败");
+            tracing::warn!(
+                request_id,
+                seq,
+                event_count,
+                session_type = current_session_type(),
+                %error,
+                "输入批次注入失败"
+            );
             state.queue_callback(PendingCallback::Error {
                 request_id,
                 text: format!("输入注入失败: {error}"),
@@ -115,6 +141,61 @@ pub(super) async fn execute_input(
     Ok(())
 }
 
+/// 会话类型：Wayland 原生。仅用于日志与错误文案，不参与后端选择。
+const SESSION_WAYLAND: &str = "wayland";
+
+/// 会话类型：X11（含 XWayland）。
+const SESSION_X11: &str = "x11";
+
+/// 会话类型：两个环境变量都不可用，无法判断。
+const SESSION_UNKNOWN: &str = "unknown";
+
+/// 注入一整批事件：先 XTest，失败再回落 uinput。
+///
+/// 不按 `XDG_SESSION_TYPE` / `DISPLAY` 预先选后端：XWayland 会话下 XTest 依然
+/// 可用，先试一次比读环境变量猜更可靠；纯 Wayland 下 XTest 会立刻失败，回落
+/// 的代价只有一次 dlopen + `XOpenDisplay`。
+///
+/// 注意：XTest 若在批次中途失败，已经生效的前几条事件会被 uinput 重放一遍。
+/// 移动与按键重放基本幂等，宁可重复也不能丢——否则「按了一半」的键会卡在
+/// 目标机上。
+fn inject_batch(batch: &InputBatch) -> Result<(), String> {
+    match inject_batch_x11(batch) {
+        Ok(()) => Ok(()),
+        Err(x11_error) => {
+            tracing::debug!(%x11_error, "XTest 注入失败，回落到 uinput");
+            uinput::inject_batch(batch).map_err(|uinput_error| {
+                format!("XTest 失败: {x11_error}; uinput 失败: {uinput_error}")
+            })
+        }
+    }
+}
+
+/// 当前会话类型，只用于日志和错误文案。
+///
+/// 优先信任 `XDG_SESSION_TYPE`；它缺失时（容器、SSH 转发、精简桌面）再用
+/// `WAYLAND_DISPLAY` / `DISPLAY` 是否存在兜底。
+fn current_session_type() -> &'static str {
+    session_type_from(|key| std::env::var(key).ok())
+}
+
+/// [`current_session_type`] 的纯函数版本：环境读取由调用方注入，便于单测。
+fn session_type_from(lookup: impl Fn(&str) -> Option<String>) -> &'static str {
+    match lookup("XDG_SESSION_TYPE").as_deref() {
+        Some("wayland") => SESSION_WAYLAND,
+        Some("x11") => SESSION_X11,
+        Some(_) => SESSION_UNKNOWN,
+        None => {
+            if lookup("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty()) {
+                SESSION_WAYLAND
+            } else if lookup("DISPLAY").is_some_and(|value| !value.is_empty()) {
+                SESSION_X11
+            } else {
+                SESSION_UNKNOWN
+            }
+        }
+    }
+}
 /// 把协议的 0..=65535 归一化坐标换算成 X11 像素坐标。
 ///
 /// 乘数取 `extent - 1`：归一化最大值 65535 恰好吃满最后一个像素，0 落在第一个

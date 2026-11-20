@@ -45,7 +45,8 @@ export function screenStreamUnavailableReason(agent: AgentKind): string | null {
 /**
  * 支持 2600 键鼠注入的家族。
  *
- * Specter 走 Win32 SendInput，Phantom 走 X11 XTest；Demon / Archon 基座
+ * Specter 走 Win32 SendInput；Phantom 先走 X11 XTest，失败回落 `/dev/uinput`
+ * （纯 Wayland 原生会话没有 X 服务器），因此纯 Wayland 桌面也能注入。Demon / Archon 基座
  * 没有实现该命令。这一判定与 2590 推流能力彼此独立：输入通道只要求
  * 目标在线，不要求它能出实时画面（Phantom 目前只有 2510 截图）。
  */

@@ -47,7 +47,7 @@ test("Archon / Demon 没有 2600 输入通道", () => {
 });
 
 test("推流能力与输入能力互不替代：Phantom 只能输入不能推流", () => {
-  // Phantom 没有 2590，但已经实现 XTest 注入；两处判定必须分开，
+  // Phantom 没有 2590，但已经实现 XTest + uinput 注入；两处判定必须分开，
   // 否则屏幕页会把「不能出画面」误当成「不能控制」。
   assert.equal(supportsScreenStream("Phantom"), false);
   assert.equal(supportsScreenInput("Phantom"), true);
