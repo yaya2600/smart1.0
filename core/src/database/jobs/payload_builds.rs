@@ -249,12 +249,16 @@ impl PayloadBuildRepository {
         Ok(row.map(Into::into))
     }
 
-    /// List all build records as summaries (no artifact), ordered by creation time descending.
+    /// 列出界面可见的构建记录，按创建时间倒序。
+    ///
+    /// 只返回 `status = 'done'` 的记录：失败（`error`）与失效（`stale`）的行
+    /// 没有可下载的产物，列出来只会让用户看到「有记录、点开没文件」。
+    /// 失败原因仍保留在库里，需要排查时直接查表，不必占用列表位。
     pub async fn list_summaries(&self) -> Result<Vec<PayloadBuildSummary>, TeamserverError> {
         const QUERY: &str = "\
             SELECT id, status, name, arch, format, listener, agent_type, sleep_secs, \
                    size_bytes, error, export_name, created_at, updated_at \
-            FROM ts_payload_builds ORDER BY created_at DESC";
+            FROM ts_payload_builds WHERE status = 'done' ORDER BY created_at DESC";
         let rows = sqlx::query_as::<_, PayloadBuildSummaryRow>(QUERY).fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(Into::into).collect())
     }
@@ -413,9 +417,33 @@ impl PayloadBuildRepository {
         Ok(result.rows_affected() > 0)
     }
 
+    /// 记录「产物文件已丢失」：把记录标成失败并清空路径，界面不再展示坏载荷。
+    ///
+    /// 只在用户点下载、且磁盘文件与内联 BLOB 都拿不到产物时调用。
+    /// 启动阶段不主动改状态：外置盘暂时未挂载时，整批记录会被误判成损坏。
+    pub async fn mark_artifact_lost(
+        &self,
+        id: &str,
+        error: &str,
+        updated_at: &str,
+    ) -> Result<bool, TeamserverError> {
+        let result = sqlx::query(
+            "UPDATE ts_payload_builds \
+             SET status = 'error', error = ?, artifact = NULL, artifact_path = NULL, \
+                 updated_at = ? \
+             WHERE id = ?",
+        )
+        .bind(error)
+        .bind(updated_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// 查找本库中相同 SHA-256、且仍然落在磁盘上的产物路径，用于构建产物去重。
     ///
-    /// 只在本库内复用：`profiles/artifacts` 是多个 profile 共用的目录，
+    /// 只在本库内复用：产物按库分目录存放（`artifacts/<库名>/`），
     /// 跨库共享同一个文件后，「删掉一条记录」就无法判断文件是否还有别人在用。
     pub async fn artifact_path_by_sha(
         &self,
@@ -430,6 +458,19 @@ impl PayloadBuildRepository {
         .fetch_optional(&self.pool)
         .await?;
         Ok(path)
+    }
+
+    /// 取本库所有记录里的产物路径（不过滤状态），供启动清扫做「记录 ↔ 文件」对账。
+    ///
+    /// 返回去重后的绝对路径字符串；空路径（`stale` 记录清空后）自动跳过。
+    pub async fn all_artifact_paths(&self) -> Result<Vec<String>, TeamserverError> {
+        let paths = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT artifact_path FROM ts_payload_builds \
+             WHERE artifact_path IS NOT NULL AND artifact_path <> ''",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(paths)
     }
 
     /// 统计本库中还有多少条记录指向同一个产物文件。

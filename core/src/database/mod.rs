@@ -93,6 +93,11 @@ pub struct Database {
     master_key: Arc<DbMasterKey>,
     /// 数据库所在目录；下载产物等大文件统一落在该目录下，便于整体备份/迁移。
     data_dir: PathBuf,
+    /// 本库专属的产物子目录名，取自数据库文件名（不含扩展名）。
+    ///
+    /// 多个 profile 库共用同一个数据目录时，各自写到 `artifacts/<库名>/`；
+    /// 库与目录一一对应，清理时才能判断哪些文件确实没人引用。
+    artifact_namespace: String,
 }
 
 impl Database {
@@ -109,14 +114,22 @@ impl Database {
         let path = path.as_ref();
         let options =
             SqliteConnectOptions::new().filename(path).create_if_missing(true).foreign_keys(true);
-        // 产物目录取数据库父目录：profiles/havoc.sqlite -> profiles/loot/。
+        // 数据目录取数据库父目录：profiles/havoc.sqlite -> profiles/。
         // 必须转成绝对路径：命令行传进来的 profile 路径通常是相对的（profiles/xxx.yaotl），
-        // 若原样落进 ts_loot.storage_path，换个工作目录启动就找不到文件了。
+        // 若原样落进路径字段，换个工作目录启动就找不到文件了。
         let data_dir = path
             .parent()
             .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
             .unwrap_or_else(std::env::temp_dir);
-        Self::connect_with_options_and_key_in(options, master_key, data_dir).await
+        // 库名取文件主干：havoc.sqlite -> havoc。主干为空或非 UTF-8 时退回 `memory`，
+        // 保证产物目录名永远可用，不会因为奇怪的 profile 文件名而写失败。
+        let artifact_namespace = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| "memory".to_owned(), str::to_owned);
+        Self::connect_with_options_and_key_in(options, master_key, data_dir, artifact_namespace)
+            .await
     }
 
     /// 读取或初始化数据库主密钥，然后返回正式连上的数据库。
@@ -182,7 +195,8 @@ impl Database {
         let options = SqliteConnectOptions::new().filename(":memory:").foreign_keys(true);
         // `:memory:` 的每个连接都是一个独立数据库，多连接会看到不同的库，
         // 因此内存库强制单连接；文件库才使用共享池上限。
-        Self::connect_with_pool_limit(options, key, std::env::temp_dir(), 1).await
+        // 内存库没有磁盘身份，固定用 `memory` 作为产物命名空间（只影响诊断路径）。
+        Self::connect_with_pool_limit(options, key, std::env::temp_dir(), "memory", 1).await
     }
 
     /// Build a database pool from fully-specified SQLite connection options and master key.
@@ -191,17 +205,31 @@ impl Database {
         options: SqliteConnectOptions,
         master_key: DbMasterKey,
     ) -> Result<Self, TeamserverError> {
-        Self::connect_with_options_and_key_in(options, master_key, std::env::temp_dir()).await
+        Self::connect_with_options_and_key_in(
+            options,
+            master_key,
+            std::env::temp_dir(),
+            "memory".to_owned(),
+        )
+        .await
     }
 
-    /// 与 [`Self::connect_with_options_and_key`] 相同，但显式指定产物目录。
+    /// 与 [`Self::connect_with_options_and_key`] 相同，但显式指定数据目录与产物命名空间。
     #[instrument(skip(options, master_key))]
     pub async fn connect_with_options_and_key_in(
         options: SqliteConnectOptions,
         master_key: DbMasterKey,
         data_dir: PathBuf,
+        artifact_namespace: String,
     ) -> Result<Self, TeamserverError> {
-        Self::connect_with_pool_limit(options, master_key, data_dir, DB_MAX_CONNECTIONS).await
+        Self::connect_with_pool_limit(
+            options,
+            master_key,
+            data_dir,
+            &artifact_namespace,
+            DB_MAX_CONNECTIONS,
+        )
+        .await
     }
 
     /// 按指定连接上限建立池；内存库传入 1，文件库传入 [`DB_MAX_CONNECTIONS`]。
@@ -209,6 +237,7 @@ impl Database {
         options: SqliteConnectOptions,
         master_key: DbMasterKey,
         data_dir: PathBuf,
+        artifact_namespace: &str,
         max_connections: u32,
     ) -> Result<Self, TeamserverError> {
         // WAL mode enables concurrent readers, is required by `VACUUM INTO` hot
@@ -220,21 +249,33 @@ impl Database {
         let pool =
             SqlitePoolOptions::new().max_connections(max_connections).connect_with(options).await?;
         MIGRATOR.run(&pool).await?;
-        Ok(Self { pool, master_key: Arc::new(master_key), data_dir })
+        Ok(Self {
+            pool,
+            master_key: Arc::new(master_key),
+            data_dir,
+            artifact_namespace: artifact_namespace.to_owned(),
+        })
     }
 
-    /// 载荷产物目录：`<数据库目录>/artifacts`。
+    /// 本库的载荷产物目录：`<数据目录>/artifacts/<库名>`。
     ///
     /// 构建产物与下载内容分开放：前者可随时按保留策略删除，后者属于作战数据。
+    /// 按库分目录是为了让「记录」和「文件」能一一对账，避免多库共用目录时互相拖累。
     #[must_use]
     pub fn artifacts_dir(&self) -> PathBuf {
-        self.data_dir.join("artifacts")
+        self.data_dir.join("artifacts").join(&self.artifact_namespace)
     }
 
     /// 载荷产物的磁盘仓储（原子写 + SHA-256）。
     #[must_use]
     pub fn artifact_store(&self) -> ArtifactStore {
-        ArtifactStore::new(&self.data_dir)
+        ArtifactStore::new(&self.data_dir, &self.artifact_namespace)
+    }
+
+    /// 本库的产物命名空间（子目录名），供启动清扫与数据库自检使用。
+    #[must_use]
+    pub fn artifact_namespace(&self) -> &str {
+        &self.artifact_namespace
     }
 
     /// 下载产物目录：`<数据库目录>/loot`。

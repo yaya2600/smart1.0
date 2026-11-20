@@ -187,9 +187,9 @@ async fn list(core: &Core) -> Result<Value, ToolError> {
         .list_summaries()
         .await
         .map_err(|e| ToolError::api("PAYLOAD_LIST_FAILED", e.to_string()))?;
+    // 仓储层已只返回 `done`，这里不再二次过滤，避免两处口径漂移。
     let items: Vec<Value> = records
         .into_iter()
-        .filter(|record| record.status == "done")
         .map(|record| {
             json!({
                 "id": record.id, "name": record.name, "arch": record.arch, "format": record.format,
@@ -562,12 +562,23 @@ async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
                 Some(path) => match store.read(path).await {
                     Ok(bytes) => bytes,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        record.artifact.take().ok_or_else(|| {
-                            ToolError::api(
-                                "PAYLOAD_DOWNLOAD_FAILED",
-                                format!("payload artifact file is missing: {path}"),
-                            )
-                        })?
+                        // 旧记录可能还有内联 BLOB；没有就说明产物真的丢了。
+                        match record.artifact.take() {
+                            Some(bytes) => bytes,
+                            None => {
+                                let message = format!("payload artifact file is missing: {path}");
+                                // 顺手把记录降级：否则它会一直以「可下载」的样子留在列表里。
+                                if let Err(mark_error) = core
+                                    .db
+                                    .payload_builds()
+                                    .mark_artifact_lost(id, &message, &now_rfc3339())
+                                    .await
+                                {
+                                    warn!(payload_id = %id, %mark_error, "标记载荷产物丢失失败");
+                                }
+                                return Err(ToolError::api("PAYLOAD_DOWNLOAD_FAILED", message));
+                            }
+                        }
                     }
                     Err(error) => {
                         return Err(ToolError::api(

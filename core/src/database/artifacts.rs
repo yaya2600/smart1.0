@@ -1,9 +1,14 @@
 //! 载荷产物的磁盘存储。
 //!
 //! 产物不再作为 BLOB 写进 `ts_payload_builds`，而是落到
-//! `<数据目录>/artifacts/<构建 id><扩展名>`；数据库只保留路径与 SHA-256。
+//! `<数据目录>/artifacts/<库名>/<构建 id><扩展名>`；数据库只保留路径与 SHA-256。
 //! 这样 SQLite 文件体积只随「记录条数」增长，不随产物大小增长，
 //! 备份、VACUUM、页面读取都不会再搬运几十 MB 的二进制块。
+//!
+//! 每个库独占一个子目录：多个 profile 共用一个目录时，删除一条记录无法判断
+//! 文件是否还被别的库引用，清理只能保守，时间一长必然出现「库里有记录、
+//! 盘上没有文件」或反向的孤儿文件。按库隔离后，本目录只服务本库，
+//! 启动清扫可以放心删掉没有任何记录引用的文件。
 
 use std::path::{Path, PathBuf};
 
@@ -20,10 +25,12 @@ pub struct ArtifactStore {
 }
 
 impl ArtifactStore {
-    /// 以数据库目录为根创建仓储；目录本身在首次写入时才创建。
+    /// 以数据库目录与库名为根创建仓储：`<数据目录>/artifacts/<库名>/`。
+    ///
+    /// 目录本身在首次写入时才创建，没构建过载荷的库不会留下空目录。
     #[must_use]
-    pub fn new(data_dir: &Path) -> Self {
-        Self { dir: data_dir.join(ARTIFACTS_SUBDIR) }
+    pub fn new(data_dir: &Path, namespace: &str) -> Self {
+        Self { dir: data_dir.join(ARTIFACTS_SUBDIR).join(namespace) }
     }
 
     /// 产物目录路径（日志与诊断用）。
@@ -105,7 +112,7 @@ mod tests {
     #[tokio::test]
     async fn store_writes_file_and_reports_digest() {
         let dir = std::env::temp_dir().join(format!("artifact-store-{}", std::process::id()));
-        let store = ArtifactStore::new(&dir);
+        let store = ArtifactStore::new(&dir, "test");
         let bytes = b"payload-bytes";
         let (path, digest) = store.store("build-1", "demon.x64.exe", bytes).await.expect("store");
         assert!(std::path::Path::new(&path).exists(), "产物文件必须落盘");
@@ -118,8 +125,13 @@ mod tests {
 
     #[test]
     fn path_keeps_only_extension_from_display_name() {
-        let store = ArtifactStore::new(std::path::Path::new("/tmp/data"));
+        let store = ArtifactStore::new(std::path::Path::new("/tmp/data"), "havoc");
         let path = store.path_for("abc", "../../evil.dll");
         assert_eq!(path.file_name().and_then(|value| value.to_str()), Some("abc.dll"));
+        assert!(
+            path.ends_with(std::path::Path::new("artifacts").join("havoc").join("abc.dll")),
+            "产物必须落在本库独占的子目录里: {}",
+            path.display()
+        );
     }
 }

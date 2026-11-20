@@ -17,7 +17,12 @@ export type PayloadFormat = "exe" | "dll" | "bin" | "elf" | "staged" | "raw";
 /** 可构建的 agent 类型；小写形式即 `payload_build` 的 agent 字段。 */
 export type PayloadAgent = "demon" | "archon" | "phantom" | "specter";
 
-/** `payload_list` 的单条记录，只包含构建成功的载荷。 */
+/**
+ * `payload_list` 的单条记录。
+ *
+ * 只包含构建成功（`done`）且产物文件仍在磁盘上的载荷；失败与失效记录不会下发，
+ * 避免界面出现「列表里有、点下载却没有文件」的条目。
+ */
 export interface ApiPayloadSummary {
   /** 构建记录 ID，下载接口按它取产物 */
   id: string;

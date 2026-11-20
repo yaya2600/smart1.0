@@ -10,8 +10,8 @@ profiles/*.sqlite 动辄上百 MB，备份和打开都变慢。
 
 脚本做四件事
 ------------
-1. 把库里还留着的 BLOB 抽到磁盘（profiles/artifacts、profiles/loot），
-   库里只留路径与 SHA-256。
+1. 把库里还留着的 BLOB 抽到磁盘（载荷进 profiles/artifacts/<库名>/，
+   采集进 profiles/loot/），库里只留路径与 SHA-256。
 2. status = done 的载荷构建只保留最近 20 条、且总字节不超过 256 MiB，
    更旧的连磁盘文件一起删；同内容重复产物只留一份文件。
 3. status = stale 的构建只删文件、保留记录行（界面还要解释为什么失效）。
@@ -21,6 +21,7 @@ profiles/*.sqlite 动辄上百 MB，备份和打开都变慢。
 ----
     python scripts/db_slim.py            # 只统计，不改任何文件
     python scripts/db_slim.py --apply    # 每个库先 VACUUM INTO 备份，再执行
+    python scripts/db_slim.py --verify    # 核对「库里的记录」与「目录里的文件」
 
 执行前请关闭 SmartLink.exe：VACUUM 需要独占写锁，程序开着会直接失败。
 """
@@ -40,8 +41,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # 所有 profile 数据库都放在这里。
 PROFILES_DIR = ROOT / "profiles"
-# 载荷产物落盘目录，与 Rust 侧 ArtifactStore 保持一致。
-ARTIFACTS_DIR = PROFILES_DIR / "artifacts"
+# 载荷产物落盘根目录；实际文件在 <根>/<库名>/ 下，与 Rust 侧
+# Database::artifacts_dir 的「一个库一个子目录」保持一致。
+ARTIFACTS_ROOT = PROFILES_DIR / "artifacts"
 # 采集内容落盘目录，与 Rust 侧 Database::loot_dir 保持一致。
 LOOT_DIR = PROFILES_DIR / "loot"
 
@@ -168,6 +170,11 @@ def ensure_columns(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def artifacts_dir_for(db_name: str) -> Path:
+    """返回某个库专属的产物目录：库与目录 1:1，避免互相删到对方的文件。"""
+    return ARTIFACTS_ROOT / db_name
+
+
 def safe_name(value: str) -> str:
     """把构建 id 压成安全的文件名片段，不允许路径分隔符。"""
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", value)
@@ -202,8 +209,8 @@ def backup_database(conn: sqlite3.Connection, path: Path) -> Path:
     return destination
 
 
-def extract_payload_artifacts(conn: sqlite3.Connection) -> tuple[int, int]:
-    """把载荷 BLOB 写盘并置空。返回 (抽取条数, 释放字节)。"""
+def extract_payload_artifacts(conn: sqlite3.Connection, db_name: str) -> tuple[int, int]:
+    """把载荷 BLOB 写进本库专属目录并置空。返回 (抽取条数, 释放字节)。"""
     cols = columns(conn, "ts_payload_builds")
     if "artifact" not in cols:
         return 0, 0
@@ -230,7 +237,7 @@ def extract_payload_artifacts(conn: sqlite3.Connection) -> tuple[int, int]:
         if reused and Path(reused).is_file():
             destination = Path(reused)
         else:
-            destination = ARTIFACTS_DIR / (
+            destination = artifacts_dir_for(db_name) / (
                 safe_name(build_id) + extension_for(row["name"], row["format"])
             )
             write_atomic(destination, blob)
@@ -352,6 +359,88 @@ def remove_file(path: str) -> int:
         return 0
 
 
+def verify_database(path: Path) -> dict:
+    """核对一个库：记录数、可下载数、文件在不在、有没有孤儿文件。
+
+    只读连接，不改库也不动文件。返回的字典供 main 汇总。
+    """
+    result = {
+        "name": path.name,
+        "rows": 0,
+        "done": 0,
+        "with_path": 0,
+        "present": 0,
+        "missing": [],
+        "size_bad": [],
+        "inline": 0,
+        "orphans": [],
+        "dir_bytes": 0,
+    }
+    conn = connect_readonly(path)
+    try:
+        cols = columns(conn, "ts_payload_builds")
+        if not cols:
+            return result
+        result["rows"] = int(conn.execute("SELECT COUNT(*) FROM ts_payload_builds").fetchone()[0])
+        result["done"] = int(
+            conn.execute("SELECT COUNT(*) FROM ts_payload_builds WHERE status = 'done'").fetchone()[0]
+        )
+        if "artifact" in cols:
+            result["inline"] = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM ts_payload_builds WHERE artifact IS NOT NULL"
+                ).fetchone()[0]
+            )
+        if "artifact_path" not in cols:
+            return result
+        rows = conn.execute(
+            "SELECT id, artifact_path, size_bytes FROM ts_payload_builds "
+            "WHERE artifact_path IS NOT NULL AND artifact_path <> ''"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    result["with_path"] = len(rows)
+    referenced = set()
+    for row in rows:
+        file_path = Path(row["artifact_path"])
+        # Windows 路径大小写不敏感，统一小写比较，防止同一个文件被当成孤儿。
+        referenced.add(str(file_path).lower())
+        if not file_path.is_file():
+            result["missing"].append(row["artifact_path"])
+            continue
+        result["present"] += 1
+        size = row["size_bytes"]
+        if size is not None and file_path.stat().st_size != int(size):
+            result["size_bad"].append(row["artifact_path"])
+
+    directory = artifacts_dir_for(path.stem)
+    if directory.is_dir():
+        for item in directory.iterdir():
+            if not item.is_file():
+                continue
+            result["dir_bytes"] += item.stat().st_size
+            if str(item).lower() not in referenced:
+                result["orphans"].append(item.name)
+    return result
+
+
+def print_verify(result: dict) -> None:
+    print(
+        f"  {result['name']:<22} 记录 {result['rows']:>3} / done {result['done']:>3}"
+        f" / 有路径 {result['with_path']:>3} / 文件在 {result['present']:>3}"
+        f" / 缺失 {len(result['missing']):>2} / 大小不符 {len(result['size_bad']):>2}"
+        f" / 孤儿 {len(result['orphans']):>2} / 内联BLOB {result['inline']:>2}"
+        f" / 目录 {human(result['dir_bytes'])}"
+    )
+    for name in result["missing"][:5]:
+        print(f"      ! 缺失: {name}")
+    for name in result["size_bad"][:5]:
+        print(f"      ! 大小不符: {name}")
+    for name in result["orphans"][:5]:
+        print(f"      ! 孤儿: {name}")
+
+
 def apply_database(path: Path) -> None:
     """对一个库执行完整瘦身流程。"""
     before = path.stat().st_size
@@ -361,7 +450,7 @@ def apply_database(path: Path) -> None:
         backup = backup_database(conn, path)
         print(f"  备份 -> {backup.name} ({human(backup.stat().st_size)})")
 
-        extracted, payload_freed = extract_payload_artifacts(conn)
+        extracted, payload_freed = extract_payload_artifacts(conn, path.stem)
         print(f"  载荷 BLOB 出库 {extracted} 条，{human(payload_freed)}")
         loot_extracted, loot_freed = extract_loot(conn)
         print(f"  采集 BLOB 出库 {loot_extracted} 条，{human(loot_freed)}")
@@ -385,6 +474,11 @@ def main() -> int:
         action="store_true",
         help="实际执行：备份、抽 BLOB 落盘、清理过期构建、VACUUM",
     )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="只核对库记录与产物目录是否一致（记录数 / 缺失 / 孤儿）",
+    )
     args = parser.parse_args()
 
     if not PROFILES_DIR.is_dir():
@@ -394,6 +488,27 @@ def main() -> int:
     databases = sorted(PROFILES_DIR.glob("*.sqlite"))
     if not databases:
         print(f"{PROFILES_DIR} 下没有 .sqlite 文件")
+        return 0
+
+    if args.verify:
+        print(f"核对模式（只读）：{len(databases)} 个数据库")
+        total_rows = total_path = total_present = total_missing = total_orphans = 0
+        for path in databases:
+            try:
+                result = verify_database(path)
+            except sqlite3.Error as error:
+                print(f"  {path.name}: 读取失败：{error}")
+                continue
+            print_verify(result)
+            total_rows += result["rows"]
+            total_path += result["with_path"]
+            total_present += result["present"]
+            total_missing += len(result["missing"])
+            total_orphans += len(result["orphans"])
+        print(
+            f"合计：记录 {total_rows} 条 / 有路径 {total_path} 条"
+            f" / 文件在 {total_present} 个 / 缺失 {total_missing} 个 / 孤儿 {total_orphans} 个"
+        )
         return 0
 
     print(f"{'执行模式' if args.apply else '统计模式（不改文件）'}：{len(databases)} 个数据库")

@@ -230,17 +230,27 @@ async fn list_summaries_returns_metadata_ordered_by_created_at_desc() {
     let mut b1 = stub_payload_build("ls-001");
     b1.created_at = "2026-03-27T01:00:00Z".to_owned();
     b1.name = "first".to_owned();
+    b1.status = "done".to_owned();
     let mut b2 = stub_payload_build("ls-002");
     b2.created_at = "2026-03-27T02:00:00Z".to_owned();
     b2.name = "second".to_owned();
+    b2.status = "done".to_owned();
     let mut b3 = stub_payload_build("ls-003");
     b3.created_at = "2026-03-27T03:00:00Z".to_owned();
     b3.name = "third".to_owned();
+    b3.status = "done".to_owned();
+    // 失败记录没有可下载产物，列表里必须看不见。
+    let mut failed = stub_payload_build("ls-004");
+    failed.created_at = "2026-03-27T04:00:00Z".to_owned();
+    failed.name = "failed".to_owned();
+    failed.status = "error".to_owned();
     repo.create(&b1).await.expect("create");
     repo.create(&b2).await.expect("create");
     repo.create(&b3).await.expect("create");
+    repo.create(&failed).await.expect("create");
     let summaries = repo.list_summaries().await.expect("list");
     assert_eq!(summaries.len(), 3);
+    assert!(summaries.iter().all(|item| item.status == "done"));
     assert_eq!(summaries[0].id, "ls-003");
     assert_eq!(summaries[1].id, "ls-002");
     assert_eq!(summaries[2].id, "ls-001");
@@ -250,6 +260,51 @@ async fn list_summaries_returns_metadata_ordered_by_created_at_desc() {
 async fn list_summaries_empty_table_returns_empty_vec() {
     let db = Database::connect_in_memory().await.expect("db");
     assert!(db.payload_builds().list_summaries().await.expect("list").is_empty());
+}
+
+#[tokio::test]
+async fn all_artifact_paths_skips_empty_and_dedupes() {
+    let db = Database::connect_in_memory().await.expect("db");
+    let repo = db.payload_builds();
+    // 两条记录指向同一文件：对账时只应返回一个路径。
+    let mut first = stub_payload_build("path-001");
+    first.status = "done".to_owned();
+    first.artifact_path = Some("/tmp/artifacts/memory/build-a.exe".to_owned());
+    let mut second = stub_payload_build("path-002");
+    second.status = "stale".to_owned();
+    second.artifact_path = Some("/tmp/artifacts/memory/build-a.exe".to_owned());
+    // 失效后清空路径的记录不该出现在结果里。
+    let third = stub_payload_build("path-003");
+    repo.create(&first).await.expect("create");
+    repo.create(&second).await.expect("create");
+    repo.create(&third).await.expect("create");
+
+    let paths = repo.all_artifact_paths().await.expect("paths");
+    assert_eq!(paths, vec!["/tmp/artifacts/memory/build-a.exe".to_owned()]);
+}
+
+#[tokio::test]
+async fn mark_artifact_lost_marks_error_and_clears_path() {
+    let db = Database::connect_in_memory().await.expect("db");
+    let repo = db.payload_builds();
+    let mut record = stub_payload_build("lost-001");
+    record.status = "done".to_owned();
+    record.artifact_path = Some("/tmp/artifacts/memory/gone.exe".to_owned());
+    record.size_bytes = Some(4);
+    repo.create(&record).await.expect("create");
+
+    let changed = repo
+        .mark_artifact_lost("lost-001", "artifact file is missing", "2026-03-27T05:00:00Z")
+        .await
+        .expect("mark");
+    assert!(changed);
+
+    let stored = repo.get("lost-001").await.expect("get").expect("exists");
+    assert_eq!(stored.status, "error");
+    assert_eq!(stored.error.as_deref(), Some("artifact file is missing"));
+    assert!(stored.artifact_path.is_none());
+    // 降级后不应再出现在可下载列表里。
+    assert!(repo.list_summaries().await.expect("list").is_empty());
 }
 
 #[tokio::test]

@@ -104,6 +104,7 @@ automatic-test/ai/knowledge/reports/*.json
 # autotest 运行时 loot 目录与旧库备份（含密钥材料，不入库）
 profiles/loot/
 profiles/_bak/
+profiles/db-backup-*/
 
 # 载荷构建产物（构建机生成，单文件可达数十 MB，不入库）
 profiles/artifacts/

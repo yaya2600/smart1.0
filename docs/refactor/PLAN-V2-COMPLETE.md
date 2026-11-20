@@ -1401,3 +1401,22 @@ P12 / P13 / P14 / P15 / P17 / P21 均已实修并实机实测通过（见上）�
 - **脚本同步**：`scripts/db_slim.py` 增加同一套 `PAYLOAD_ARTIFACT_MAX_BYTES = 256 MiB` 与按 SHA 复用落盘逻辑；裁剪同样先删行、再数引用、0 才删文件；文件头保留策略说明改为「20 份 + 256 MiB + 同内容只留一份」。
 - **质量门**：`cargo fmt --all -- --check` 无 diff；裸 `cargo check` 通过；`cargo clippy -p smartlink-core -p smartlink-app --lib` 零告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2111 passed / 0 failed**（55.75 s），`cargo test -p smartlink-app --lib -- --test-threads=1` **101 passed / 0 failed**（0.39 s）。
 - **下一步**：产物与采集都已经出库并落在 `.gitignore` 覆盖的目录里；后续构建同内容不再重复占盘，单库产物上限 256 MiB。往后再出现体积异常，先看 `profiles/artifacts/` 的文件数与 SHA 是否重复。
+
+### 11.48 第六十三轮 · 产物按库分目录 + 启动清扫孤儿 + 只列可下载记录（2026-11-20）
+
+- **工单（用户原话）**：「关键每个库里的记录和文件夹里内容不一致？怎么办？」——要求长期治本，且说人话。
+- **不一致的三个原因**：
+  1. `test.sqlite` 有 16 条 `status='error'` 的失败构建，本来就没有产物；旧列表只按行展示，用户看到记录却下载不到文件。
+  2. `stale` / 失败记录按设计保留行、清空路径，这是历史数据，不是新产生的错。
+  3. 四个库共用一个 `profiles/artifacts/` 根目录，删某库记录时无法判断文件还归谁，跨库对账天然对不上。
+- **代码改动**：
+  - `core/src/database/mod.rs`：`Database` 记住 `artifact_namespace`（库文件名去掉 `.sqlite`），`artifacts_dir()` 变成 `<数据目录>/artifacts/<库名>/`，并新增 `artifact_namespace()`。`connect_*` 系列透传命名空间。
+  - `core/src/database/artifacts.rs`：`ArtifactStore::new(data_dir, namespace)`，落盘目录与库 1:1。
+  - `core/src/database/jobs/payload_builds.rs`：`list_summaries()` 只返回 `status='done'`；新增 `all_artifact_paths()`（DISTINCT、跳过空路径）与 `mark_artifact_lost()`（发现文件真丢了就把记录降级为 `error` 并清空路径）。
+  - `app/src/core/boot/database.rs`：启动时 `sweep_orphan_artifacts()` 只扫本库子目录的直接子文件，删掉没有任何记录引用的孤儿；查库或读目录失败整体跳过，删除失败逐条 WARN，真删了才 INFO 报数量与字节。
+  - `app/src/core/dispatch/payload.rs`：列表去掉重复过滤；下载时文件缺失且无内联 BLOB，先 `mark_artifact_lost` 再报错，坏记录不再长期挂在界面上。
+  - `master/src/lib/payloadTypes.ts`：摘要注释明确「只包含构建成功且产物仍在磁盘的载荷」。
+- **存量迁移（已执行）**：停掉 `SmartLink.exe`（PID 15300），四个库先复制备份到 `profiles/db-backup-20261120-205227/`；37 条引用、26 个唯一文件全部复制进 `profiles/artifacts/<库名>/`，逐条校验大小与 SHA-256 后回写绝对路径，最后才删根目录原件。迁移后：引用 37 条、文件 26 个、总字节 **75,517,040**（与迁移前一致）、根目录残留 0、缺失 0、摘要不符 0。
+- **新增自检命令**：`python scripts/db_slim.py --verify`，只读核对每库「记录数 / done 数 / 有路径 / 文件在 / 缺失 / 大小不符 / 孤儿 / 内联 BLOB / 目录字节」。实测：autotest 20/20、havoc 1/1、phantom-test 1/1、test 31 行中 15 条 done；合计 53 行、37 条有路径、37 个文件在、缺失 0、孤儿 0。`db_slim.py` 的抽 BLOB 目标目录也改为按库函数 `artifacts_dir_for()`。
+- **质量门**：`cargo fmt --all -- --check` 通过；裸 `cargo check` 通过；`cargo clippy -p smartlink-core -p smartlink-app --lib` 无告警；`cargo test -p smartlink-core --lib -- --test-threads=1` **2113 passed**；`cargo test -p smartlink-app --lib -- --test-threads=1` **101 passed**。
+- **下一步**：无。以后新建库自动使用自己的子目录；启动清扫会兜住异常退出留下的孤儿文件，`--verify` 可随时复查。
