@@ -8,6 +8,9 @@
 //! On non-Windows targets the loader returns an error immediately — BOF
 //! execution is only meaningful on a Windows host.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use tracing::warn;
 
 #[cfg(windows)]
@@ -19,7 +22,8 @@ use crate::bof_context::BOF_OUTPUT_TLS;
 pub use crate::bof_context::{
     BOF_CALLBACK_ERROR, BOF_CALLBACK_OUTPUT, BOF_COULD_NOT_RUN, BOF_EXCEPTION, BOF_RAN_OK,
     BOF_SYMBOL_NOT_FOUND, BofCallback, BofContext, BofOutputQueue, BofResult, DataParser,
-    clear_bof_context, new_bof_output_queue, set_bof_context,
+    bof_stop_requested, clear_bof_context, clear_bof_stop_flag, new_bof_output_queue,
+    set_bof_context, set_bof_stop_flag,
 };
 
 // ─── VEH for BOF crash diagnostics (Windows) ──────────────────────────────
@@ -446,7 +450,13 @@ pub fn coffee_execute(
     let mut missing_symbols: Vec<String> = Vec::new();
 
     for (&sym_idx_key, sym_name) in &external_symbols {
-        if sym_name.starts_with("__imp_Beacon") || sym_name.starts_with("__imp_toWideChar") {
+        // `__imp_Sl*` 是本项目自己的桥接导出（如 SlJobStopRequested），
+        // 名字不以 Beacon 开头，必须走同一张函数指针表，否则会掉进下面的
+        // 通用 DLL 导入分支，最终被记为 missing symbol。
+        if sym_name.starts_with("__imp_Beacon")
+            || sym_name.starts_with("__imp_toWideChar")
+            || sym_name.starts_with("__imp_Sl")
+        {
             // Beacon API — resolve to a real implementation.
             if let Some(func_addr) = resolve_beacon_api(sym_name) {
                 let slot_index = fun_map.len();
@@ -861,6 +871,8 @@ struct BofThreadArgs {
     request_id: u32,
     /// Spawn/token context to install on the new thread before BOF execution.
     spawn_ctx: BofContext,
+    /// 停止标志：与 JobStore 共享同一个 Arc，BOF 调 SlJobStopRequested 轮询。
+    stop_flag: Arc<AtomicBool>,
 }
 
 /// Thread entry point for threaded BOF execution.
@@ -877,7 +889,9 @@ unsafe extern "system" fn bof_thread_entry(param: *mut std::ffi::c_void) -> u32 
     // Install spawn context on this thread so Beacon API callbacks
     // (BeaconGetSpawnTo, BeaconSpawnTemporaryProcess) see the configured paths.
     set_bof_context(&args.spawn_ctx);
+    set_bof_stop_flag(&args.stop_flag);
     let result = coffee_execute(&args.function_name, &args.object_data, &args.arg_data, false);
+    clear_bof_stop_flag();
     clear_bof_context();
 
     // Stamp the originating request ID on every callback so the teamserver can
@@ -921,6 +935,7 @@ pub fn coffee_execute_threaded(
     output_queue: BofOutputQueue,
     request_id: u32,
     spawn_ctx: BofContext,
+    stop_flag: Arc<AtomicBool>,
 ) -> Option<*mut core::ffi::c_void> {
     let args = Box::new(BofThreadArgs {
         function_name,
@@ -929,6 +944,7 @@ pub fn coffee_execute_threaded(
         output_queue,
         request_id,
         spawn_ctx,
+        stop_flag,
     });
     let param = Box::into_raw(args).cast::<std::ffi::c_void>();
 
@@ -966,6 +982,7 @@ pub fn coffee_execute_threaded(
     _output_queue: BofOutputQueue,
     _request_id: u32,
     _spawn_ctx: BofContext,
+    _stop_flag: Arc<AtomicBool>,
 ) -> Option<*mut core::ffi::c_void> {
     warn!("Threaded BOF execution is only supported on Windows");
     None

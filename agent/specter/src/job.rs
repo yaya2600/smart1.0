@@ -5,6 +5,8 @@
 //! `CommandJob` (21).
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // ─── Constants matching Havoc's Jobs.h ──────────────────────────────────────
 
@@ -36,6 +38,12 @@ pub struct Job {
     /// The original operator request ID, preserved so that
     /// `DEMON_COMMAND_JOB_DIED` callbacks can close the originating task.
     pub request_id: u32,
+    /// 停止标志：只有线程化 BOF 会挂上。
+    ///
+    /// `kill` / `request_stop` 把它置 `true`，BOF 通过 `SlJobStopRequested`
+    /// 轮询到后自行返回，避免 `TerminateThread` 硬杀导致的句柄与内存泄漏。
+    /// 进程类任务（spawn / track）为 `None`。
+    pub stop_flag: Option<Arc<AtomicBool>>,
     /// Platform-native handle (HANDLE on Windows).
     #[cfg(windows)]
     pub handle: *mut core::ffi::c_void,
@@ -74,8 +82,17 @@ impl JobStore {
     pub fn add(&mut self, job_type: u32, handle: *mut core::ffi::c_void, request_id: u32) -> u32 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        self.jobs
-            .insert(id, Job { job_id: id, job_type, state: JOB_STATE_RUNNING, request_id, handle });
+        self.jobs.insert(
+            id,
+            Job {
+                job_id: id,
+                job_type,
+                state: JOB_STATE_RUNNING,
+                request_id,
+                handle,
+                stop_flag: None,
+            },
+        );
         id
     }
 
@@ -84,9 +101,42 @@ impl JobStore {
     pub fn add(&mut self, job_type: u32, handle: u64, request_id: u32) -> u32 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        self.jobs
-            .insert(id, Job { job_id: id, job_type, state: JOB_STATE_RUNNING, request_id, handle });
+        self.jobs.insert(
+            id,
+            Job {
+                job_id: id,
+                job_type,
+                state: JOB_STATE_RUNNING,
+                request_id,
+                handle,
+                stop_flag: None,
+            },
+        );
         id
+    }
+
+    /// 给已注册的 BOF 线程挂上停止标志。
+    ///
+    /// 单独一个方法而不是改 `add()` 的签名：`add()` 被二十多个测试直接调用，
+    /// 而停止标志只有线程化 BOF 需要。
+    pub fn set_stop_flag(&mut self, job_id: u32, flag: Arc<AtomicBool>) {
+        if let Some(job) = self.jobs.get_mut(&job_id) {
+            job.stop_flag = Some(flag);
+        }
+    }
+
+    /// 请求 BOF 线程自行退出：只置标志，不强杀。
+    ///
+    /// 返回 `true` 表示标志已置位；任务不存在或不是线程化 BOF 时返回 `false`。
+    pub fn request_stop(&mut self, job_id: u32) -> bool {
+        let Some(job) = self.jobs.get_mut(&job_id) else { return false };
+        match &job.stop_flag {
+            Some(flag) => {
+                flag.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Return an iterator over all tracked jobs.
@@ -141,6 +191,13 @@ impl JobStore {
     #[allow(unsafe_code)]
     pub fn kill(&mut self, job_id: u32) -> bool {
         let Some(job) = self.jobs.remove(&job_id) else { return false };
+
+        // 先置停止标志、再走强杀兜底：TerminateThread 不执行任何清理代码，
+        // BOF 持有的句柄和映射内存都会泄漏。标志给了它在安全点自行返回的
+        // 机会，强杀只作为最后手段。
+        if let Some(flag) = &job.stop_flag {
+            flag.store(true, Ordering::SeqCst);
+        }
 
         #[cfg(windows)]
         {
@@ -403,5 +460,53 @@ mod tests {
         // instead by checking that reap clears all three).
         store.reap_dead();
         assert_eq!(store.list().count(), 0);
+    }
+
+    // ── 停止标志（BOF 协作式退出）────────────────────────────────────
+
+    /// 把共享的停止标志从 `false` 改成 `true`，返回 `true`。
+    #[test]
+    fn set_stop_flag_then_request_stop_sets_atomic() {
+        let mut store = JobStore::new();
+        let id = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+        let flag = Arc::new(AtomicBool::new(false));
+        store.set_stop_flag(id, flag.clone());
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(store.request_stop(id));
+        assert!(flag.load(Ordering::SeqCst));
+    }
+
+    /// 给不存在的任务挂标志是静默 no-op，不能 panic。
+    #[test]
+    fn set_stop_flag_unknown_job_is_noop() {
+        let mut store = JobStore::new();
+        store.set_stop_flag(999, Arc::new(AtomicBool::new(false)));
+        assert_eq!(store.list().count(), 0);
+    }
+
+    /// 不存在的任务请求停止返回 `false`。
+    #[test]
+    fn request_stop_unknown_returns_false() {
+        let mut store = JobStore::new();
+        assert!(!store.request_stop(999));
+    }
+
+    /// 进程类任务没有停止标志，请求停止返回 `false`（不支持协作式退出）。
+    #[test]
+    fn request_stop_without_flag_returns_false() {
+        let mut store = JobStore::new();
+        let id = store.add(JOB_TYPE_PROCESS, std::ptr::null_mut(), 0);
+        assert!(!store.request_stop(id));
+    }
+
+    /// `kill` 在强杀前先置停止标志，给 BOF 自行退出的机会。
+    #[test]
+    fn kill_sets_stop_flag_before_terminating() {
+        let mut store = JobStore::new();
+        let id = store.add(JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
+        let flag = Arc::new(AtomicBool::new(false));
+        store.set_stop_flag(id, flag.clone());
+        assert!(store.kill(id));
+        assert!(flag.load(Ordering::SeqCst), "kill 必须先置停止标志");
     }
 }

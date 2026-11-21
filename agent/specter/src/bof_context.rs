@@ -3,6 +3,7 @@
 //! Extracted from `coffeeldr.rs`.  All public types and constants remain
 //! re-exported from `coffeeldr` so existing callers need no changes.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 // ─── BOF output queue ─────────────────────────────────────────────────────
@@ -114,4 +115,43 @@ pub fn set_bof_context(ctx: &BofContext) {
 /// Remove the [`BofContext`] from the current thread.
 pub fn clear_bof_context() {
     BOF_CONTEXT_TLS.with(|cell| cell.set(std::ptr::null()));
+}
+
+// ─── BOF 停止标志（线程局部） ─────────────────────────────────────────────
+
+// 指向「当前 BOF 线程」的停止标志。由 `JobStore` 在注册线程化任务时交出，
+// BOF 线程入口安装、执行结束前清除；同步执行的 BOF 从不安装，因此
+// `SlJobStopRequested()` 恒返回 0，老 BOF 行为不变。
+std::thread_local! {
+    pub(crate) static BOF_STOP_FLAG_TLS: std::cell::Cell<*const AtomicBool> =
+        const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// 为当前线程安装停止标志。
+///
+/// 这里只保存裸指针、不做引用计数，调用方必须保证标志的生命周期覆盖整段
+/// BOF 执行：`coffee_execute_threaded` 把 `Arc<AtomicBool>` 放进线程参数，
+/// 线程参数比 BOF 执行活得更久，所以指针在清除前始终有效。
+pub fn set_bof_stop_flag(flag: &AtomicBool) {
+    BOF_STOP_FLAG_TLS.with(|cell| cell.set(flag as *const AtomicBool));
+}
+
+/// 清除当前线程的停止标志。
+pub fn clear_bof_stop_flag() {
+    BOF_STOP_FLAG_TLS.with(|cell| cell.set(std::ptr::null()));
+}
+
+/// 操作员是否已请求停止当前 BOF 线程。
+///
+/// 没有安装标志（同步 BOF、非 BOF 线程）时返回 `false`，让 BOF 一直跑到
+/// 自然结束。
+#[allow(unsafe_code)]
+pub fn bof_stop_requested() -> bool {
+    let ptr = BOF_STOP_FLAG_TLS.with(|cell| cell.get());
+    if ptr.is_null() {
+        return false;
+    }
+    // SAFETY: 指针由 set_bof_stop_flag 安装，调用方保证其在清除前有效；
+    // 对 AtomicBool 的并发读取本身是安全的。
+    unsafe { (*ptr).load(Ordering::SeqCst) }
 }

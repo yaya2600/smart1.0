@@ -10,7 +10,7 @@ use crate::beacon_api::{
     beacon_data_parse, beacon_data_short, beacon_get_spawn_to, beacon_inject_process,
     beacon_inject_temporary_process, beacon_is_admin, beacon_output, beacon_revert_token,
     beacon_spawn_temporary_process, beacon_use_token, bof_beacon_printf, resolve_beacon_api,
-    to_wide_char,
+    sl_job_stop_requested, to_wide_char,
 };
 use crate::bof_context::{BOF_CONTEXT_TLS, BOF_OUTPUT_TLS};
 
@@ -59,6 +59,7 @@ fn threaded_non_windows_stub_returns_none() {
         new_bof_output_queue(),
         42,
         BofContext { spawn64: None, spawn32: None },
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     );
     assert!(result.is_none());
 }
@@ -636,12 +637,56 @@ fn resolve_beacon_api_known_symbols() {
     assert!(resolve_beacon_api("__imp_BeaconUseToken").is_some());
     assert!(resolve_beacon_api("__imp_BeaconRevertToken").is_some());
     assert!(resolve_beacon_api("__imp_toWideChar").is_some());
+    // 本项目桥接导出：名字不以 Beacon 开头，但走同一张函数指针表。
+    assert!(resolve_beacon_api("__imp_SlJobStopRequested").is_some());
 }
 
 #[test]
 fn resolve_beacon_api_unknown_returns_none() {
     assert!(resolve_beacon_api("__imp_BeaconInformation").is_none());
     assert!(resolve_beacon_api("not_a_beacon_api").is_none());
+    // 没有 `__imp_` 前缀的名字一律拒绝：链接器生成的重定位名必带该前缀，
+    // 放行裸名会让未知符号被误判成已实现。
+    assert!(resolve_beacon_api("SlJobStopRequested").is_none());
+}
+
+// ── BOF 停止标志 / SlJobStopRequested 测试 ────────────────────────────
+
+#[test]
+fn bof_stop_requested_is_false_by_default() {
+    clear_bof_stop_flag();
+    assert!(!bof_stop_requested());
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn bof_stop_flag_roundtrip() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let flag = AtomicBool::new(false);
+    set_bof_stop_flag(&flag);
+    assert!(!bof_stop_requested());
+    flag.store(true, Ordering::SeqCst);
+    assert!(bof_stop_requested());
+    clear_bof_stop_flag();
+    assert!(!bof_stop_requested());
+    // 清除后即使原标志仍为 true，也不应再被读到（指针已置空）。
+    flag.store(true, Ordering::SeqCst);
+    assert!(!bof_stop_requested());
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn sl_job_stop_requested_maps_flag_to_int() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    clear_bof_stop_flag();
+    // SAFETY: 纯函数调用，无指针参数。
+    assert_eq!(unsafe { sl_job_stop_requested() }, 0);
+    let flag = AtomicBool::new(true);
+    set_bof_stop_flag(&flag);
+    assert_eq!(unsafe { sl_job_stop_requested() }, 1);
+    flag.store(false, Ordering::SeqCst);
+    assert_eq!(unsafe { sl_job_stop_requested() }, 0);
+    clear_bof_stop_flag();
 }
 
 #[test]
@@ -663,6 +708,7 @@ fn resolve_beacon_api_returns_distinct_addresses() {
         "__imp_BeaconUseToken",
         "__imp_BeaconRevertToken",
         "__imp_toWideChar",
+        "__imp_SlJobStopRequested",
     ]
     .iter()
     .map(|s| resolve_beacon_api(s).expect("known"))

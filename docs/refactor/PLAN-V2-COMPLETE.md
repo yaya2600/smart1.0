@@ -1552,18 +1552,20 @@ test result: ok · 29.87s
 - **范围界定（必须先说清）**：BOF 是 Windows COFF 目标文件，只有 Specter（Windows，Rust 加载器 `agent/specter/src/coffeeldr.rs`）能加载。Phantom 是 Linux ELF，**没有 COFF 加载器，搬不了**。因此「都搬」= Windows 侧全搬；Linux 侧保留 Rust 实现。将来若 Linux 也要可插拔，只能另做 `.so`（dlopen）插件模型，那不是 BOF。
 - **前置能力（已具备，无需新建）**：`dispatch/assembly.rs:157` 线程化 BOF、`bof_context.rs:15` 输出队列、`CommandJob = 21` 任务管理。
 - **必须新增的桥接导出（`agent/specter/src/beacon_api.rs`）**——BOF 摸不到 agent 的 socket，所有传输动作必须经导出函数转发：
-  - `SlTransportSend(chan_id: u32, buf: *const u8, len: u32) -> i32`
-  - `SlTransportRecv(chan_id: u32, buf: *mut u8, max: u32, timeout_ms: u32) -> i32`
-  - `SlTcpOpen(host: *const u8, port: u16) -> i64` / `SlTcpSend` / `SlTcpRecv` / `SlTcpClose`（SOCKS、文件走 TCP 时用）
-  - `SlJobStopRequested(job_id: u32) -> i32`（线程 BOF 的退出轮询，替代无限循环）
-  - `SlEmitChunk(kind: u32, seq: u32, buf: *const u8, len: u32)`（大块输出分片，避免堵住主循环）
+  - `SlJobStopRequested(void) -> i32`（线程 BOF 的退出轮询，替代无限循环）。**零参数**：BOF 不知道自己挂在哪个 job_id 上，改成「线程局部保存当前 BOF 线程的停止标志指针」，导出函数只回答「我这个线程该不该停」。同步执行的 BOF 没装标志 → 恒返回 0，老 BOF 行为不变。
+  - `SlEmitChunk(kind: u32, seq: u32, buf: *const u8, len: u32)`（大块输出分片，避免堵住主循环）——**子项 2 随 2610 剪贴板一起交付**。
+  - `SlTcpOpen(host: *const u8, port: u16) -> i64` / `SlTcpSend` / `SlTcpRecv` / `SlTcpClose`——**子项 5 随 SOCKS / 端口转发一起交付**。
+  - `SlTransportSend(chan_id: u32, buf: *const u8, len: u32) -> i32` / `SlTransportRecv(chan_id: u32, buf: *mut u8, max: u32, timeout_ms: u32) -> i32`——**子项 6 随文件传输的真 KCP 流一起交付**。没有真实传输层先导出等于给假货，BOF 调用会静默失败，所以不放本轮。
 - **数据面选型（本轮结论）**：
   - 屏幕 2590：**继续走现有 UDP 2601**（FEC + NACK 已就绪），不换。
-  - 控制 2600：走 UDP，但必须加**可靠有序小层**（seq + ack + 小窗口重传）。鼠标移动可「最新覆盖」，按键按下 / 抬起 / 鼠标按键必须不丢、不乱序。
-  - 文件 2530 / 2560：**不塞现有视频 lane**。两条路：① 走 TCP（最省事，RustDesk 就这么做）；② 若要「一个 UDP 口全包」，上 QUIC（`quinn`），文件走可靠 stream，屏幕走 QUIC datagram + 现有 FEC，控制走可靠 stream。手写 UDP 重传等于重造 QUIC，不做。
+  - 控制 2600 与文件 2530 / 2560：**同一套 KCP 栈，两条独立 stream**。KCP 是纯 ARQ 算法库（约 2k 行），只做「可靠 + 有序 + 重传」，不碰加密和握手，正好盖在现有 `UdpChannelMux` 上；QUIC（`quinn`）自带 TLS 1.3 / 连接迁移 / 拥塞控制，接进来要换掉大半 UDP 代码，不划算。
+  - **KCP 必须给上限**：窗口（`sndwnd` / `rcvwnd`）+ 每 tick 发送上限。KCP 自己不控带宽，丢包多时会疯狂重传，不给上限会把屏幕流带宽吃光。
+  - 三条 lane 复用同一 UDP socket：包首 1 字节 `channel kind`，`0x01` = 屏幕帧（走原 FEC），`0x02` = KCP（文件 + 控制）；`conv` 由 session id 派生，防串流。
+  - 控制 stream 语义：鼠标移动允许「最新覆盖」；按键按下 / 抬起 / 鼠标按键必须不丢、不乱序。
+  - 起步参数：tick 10 ms，`nodelay=1, interval=10, resend=2, nc=1`，`sndwnd` / `rcvwnd` = 128。
   - SOCKS 2520 / socket 2540：参照 `123ojp/CobaltStrike-Socks5-BOF` 的分工——SOCKS5 握手解析放服务端 `Core`，agent 侧 BOF 只做 `connect` + 字节搬运，C 代码量最小。
 - **迁移顺序（每个子项单独一轮，≤300 行）**：
-  1. 桥接导出 + job 取消标志（地基，所有后续依赖）
+  1. 桥接导出 + job 取消标志（地基，所有后续依赖）— **已完成**
   2. 2610 剪贴板（最小，参照 `jakobfriedl/clipboard-monitor-bof`，先验证异步链）
   3. 2510 截图（参照 `CodeXTF2/ScreenshotBOF`，一次性形态最成熟）
   4. 2600 输入（参照 `jakobfriedl/keelog-bof` 的事件循环骨架）
@@ -1574,5 +1576,12 @@ test result: ok · 29.87s
   - 每个 BOF 需独立 C 工程与构建脚本。当前仓库只有 `agent/specter/csrc/bof_printf.c`，没有 BOF 构建目录，需新增 `agent/specter/bofs/<name>/` + `build-bof.ps1`。
   - BOF 崩溃只带走 BOF 线程，不带走 agent；但必须靠 `SlJobStopRequested` 保证可退出。
   - 2590 若真搬 BOF，FEC / 节奏控制仍留在 agent，BOF 只产原始帧。
-- **本轮产出**：仅落地本计划条目，不动代码。
-- **下一步**：先做子项 1（桥接导出 + job 取消），再按顺序推进。
+- **子项 1 完成记录（2026-11-21）**：
+  - `agent/specter/src/bof_context.rs`：新增线程局部停止标志（`Cell<*const AtomicBool>`），线程入口装、退出卸。
+  - `agent/specter/src/job.rs`：`Job` 加 `stop_flag: Option<Arc<AtomicBool>>` 字段与 `set_stop_flag` / `request_stop`；`kill()` 先置 `stop_flag=true` 再 `TerminateThread` 兜底（强杀不执行清理，句柄 / 映射会泄漏，标志是唯一能让 BOF 自己退出的路径）。
+  - `agent/specter/src/beacon_api.rs`：新增导出 `sl_job_stop_requested`（零参数）。
+  - `agent/specter/src/coffeeldr.rs`：`BofThreadArgs` 加 `stop_flag`；`coffee_execute_threaded` 加第 7 参；`__imp_` 符号解析加 `starts_with("__imp_Sl")` 判断，否则 `__imp_SlJobStopRequested` 会掉进通用分支去找 DLL 并进 `missing_symbols`。
+  - `agent/specter/src/dispatch/assembly.rs`：`:157` 建 `Arc<AtomicBool>` → 传给线程 → `job_store.set_stop_flag`。
+  - 新增 `agent/specter/bofs/README.md`、`agent/specter/bofs/build-bof.ps1`（BOF 构建骨架，后续每支 BOF 一个子目录）。
+  - **验证**：`cargo fmt --check` clean；裸 `cargo check` 通过；`cargo clippy -p specter` exit 0（27 条历史 warning，非本轮文件）；`cargo test -p specter --lib -- --test-threads=1` **721 passed / 0 failed / 3 ignored**（基线 713，+8 条新测试）。
+- **下一步**：子项 2 = 2610 剪贴板 BOF（参照 `jakobfriedl/clipboard-monitor-bof`），同时补 `SlEmitChunk` 分片导出。

@@ -565,6 +565,19 @@ pub(crate) unsafe extern "C" fn beacon_revert_token() {
 #[allow(dead_code, unsafe_code)]
 pub(crate) unsafe extern "C" fn beacon_revert_token() {}
 
+/// `int32_t SlJobStopRequested(void)`
+///
+/// 本项目自己的桥接导出：长循环类 BOF（输入监听、剪贴板监听）在每一轮循环
+/// 调它，返回 1 表示操作员已请求停止，BOF 应保存现场后返回。
+///
+/// 之所以是零参数：BOF 运行时并不知道自己挂在哪个 job_id 上，用线程局部
+/// 停止标志判断「当前正在跑的 BOF 线程」才自洽。同步执行的 BOF 没有安装
+/// 标志，恒返回 0，老 BOF 行为不变。
+#[allow(dead_code, unsafe_code)]
+pub(crate) unsafe extern "C" fn sl_job_stop_requested() -> i32 {
+    if crate::bof_context::bof_stop_requested() { 1 } else { 0 }
+}
+
 /// Resolve a `__imp_Beacon*` or `__imp_toWideChar` symbol name to the
 /// corresponding Beacon API function pointer, or `None` if the name is not
 /// a known Beacon API.
@@ -592,6 +605,8 @@ pub(crate) fn resolve_beacon_api(sym_name: &str) -> Option<u64> {
         "BeaconIsAdmin" => beacon_is_admin as *const () as u64,
         "BeaconUseToken" => beacon_use_token as *const () as u64,
         "BeaconRevertToken" => beacon_revert_token as *const () as u64,
+        // 本项目桥接导出：名字不以 Beacon 开头，走同一张函数指针表分发
+        "SlJobStopRequested" => sl_job_stop_requested as *const () as u64,
         // Utility APIs
         "toWideChar" => to_wide_char as *const () as u64,
         _ => {

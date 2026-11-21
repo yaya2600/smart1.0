@@ -154,6 +154,8 @@ pub(super) fn handle_inline_execute(
     // through to synchronous execution.
     #[cfg(windows)]
     if threaded {
+        // 停止标志由任务线程与 JobStore 共享，BOF 用 SlJobStopRequested 轮询。
+        let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         match coffeeldr::coffee_execute_threaded(
             function_name.clone(),
             bof_data.clone(),
@@ -161,9 +163,11 @@ pub(super) fn handle_inline_execute(
             bof_output_queue.clone(),
             request_id,
             bof_ctx.clone(),
+            stop_flag.clone(),
         ) {
             Some(handle) => {
                 let job_id = job_store.add(JOB_TYPE_THREAD, handle, request_id);
+                job_store.set_stop_flag(job_id, stop_flag);
                 info!(job_id, function = %function_name, "BOF thread started and registered");
                 mem_files.remove(&bof_file_id);
                 mem_files.remove(&params_file_id);
