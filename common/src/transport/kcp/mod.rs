@@ -1,0 +1,79 @@
+//! KCP 可靠传输的纯状态机实现。
+//!
+//! KCP 只解决「可靠 + 有序 + 重传」，不做加密与握手：握手沿用 Demon 现有
+//! ECDH / INIT 流程，加密沿用会话密钥。本模块先落地段头编解码与参数表，
+//! ARQ 引擎（发送 / 接收队列、超时重传、单拍推进）随后按子模块接入。
+//!
+//! 参数取 PLAN 11.55 的起步值：tick 10 ms，窗口 128。KCP 自身不控带宽，
+//! 丢包时会持续重传，因此调用方必须每 tick 设发送上限，否则会把同一
+//! socket 上的屏幕流挤掉。
+
+pub mod segment;
+
+pub use segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment, KcpSegmentError};
+
+#[cfg(test)]
+mod tests;
+
+/// 单个 KCP 数据报的 MTU 上限，单位字节。
+///
+/// 取值 1200：与屏幕 lane 的载荷上限一致，复用同一 socket 时两者都躲开
+/// PPPoE（1492）与隧道封装的路径 MTU 陷阱。这个 MTU 含通道标识与段头。
+pub const KCP_MTU_BYTES: usize = 1200;
+
+/// 单段能携带的最大用户数据，单位字节。
+///
+/// 由 MTU 减掉通道标识和段头得到：1200 - 1 - 24 = 1175。
+pub const KCP_MSS_BYTES: usize =
+    KCP_MTU_BYTES - super::TRANSPORT_LANE_TAG_LEN - KCP_SEGMENT_HEADER_LEN;
+
+/// 默认发送窗口，单位段。
+pub const KCP_SND_WND: u16 = 128;
+
+/// 默认接收窗口，单位段。
+pub const KCP_RCV_WND: u16 = 128;
+
+/// 状态机推进间隔，单位毫秒。
+///
+/// 10 ms 是 PLAN 11.55 的起步值：比 KCP 参考实现的 100 ms 激进，换来
+/// 屏幕上更低的控制延迟；文件传输靠窗口与每 tick 上限控流量。
+pub const KCP_TICK_INTERVAL_MS: u32 = 10;
+
+/// nodelay 起步值：1 = 关闭延迟 ACK 的等待，收到数据立即回 ACK。
+pub const KCP_DEFAULT_NODELAY: u8 = 1;
+
+/// interval 起步值：内部 flush 的最小间隔，单位毫秒。
+pub const KCP_DEFAULT_INTERVAL_MS: u32 = 10;
+
+/// resend 起步值：快速重传阈值（跳过多少个包就重传），0 表示关闭。
+pub const KCP_DEFAULT_RESEND: u32 = 2;
+
+/// nc 起步值：1 = 关闭拥塞窗口，改用固定窗口加每 tick 上限控带宽。
+pub const KCP_DEFAULT_NC: u8 = 1;
+
+/// conv 被哈希成 0 时的替身值。
+///
+/// conv = 0 在日志与抓包里和「未初始化」无法区分，统一映射成 1。
+pub const KCP_CONV_FALLBACK: u32 = 1;
+
+/// 由会话标识派生 KCP 连接号 conv。
+///
+/// 收发两侧必须算出同一个值，否则对端会把包当成别的连接丢掉。这里用
+/// 域分隔的 SHA-256 取前 4 字节小端：会话标识变化即换连接号，避免上一轮
+/// 会话的重传包串进新会话。空标识也返回确定值。
+pub fn derive_conv(session_id: &[u8]) -> u32 {
+    /// 域分隔前缀：防止同一份会话标识在别的哈希用途里撞出相同结果。
+    const DOMAIN: &[u8] = b"smartlink-kcp-conv-v1";
+
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(DOMAIN);
+    hasher.update(session_id);
+    let digest = hasher.finalize();
+
+    let mut first_four = [0u8; 4];
+    first_four.copy_from_slice(&digest[..4]);
+    let conv = u32::from_le_bytes(first_four);
+    if conv == 0 { KCP_CONV_FALLBACK } else { conv }
+}

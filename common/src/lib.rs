@@ -21,6 +21,7 @@ pub mod payload_manifest;
 pub mod screen;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod transport;
 
 // 领域模型只在服务端编译；agent 侧用 default-features = false 关掉这些模块，
 // 避免把 HCL 配置解析、证书签发（aws-lc）等只在 teamserver 用到的代码链进载荷。

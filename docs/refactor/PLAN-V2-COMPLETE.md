@@ -1686,3 +1686,15 @@ test result: ok · 29.87s
 - **偏差**：无。四个文件 UTF-8 无 BOM + LF 已核验（`crlf 0 / bom False`）。
 - **遗留**：仍是「登记完，没接线」——Specter `bofs/` 只有 `clipboard / input / rportfwd / screenshot`，2530 / 2560 / 2590 / 2600 没有发射点；`assembly.rs` 继续丢弃这四种；真机 10.10.10.61 未验；入队复位 `BofChunkTracker` 未做（闭包局部变量，需先给分片表一个共享句柄）。
 - **下一步**：子项 6 = 2530 / 2560 走真 KCP（规格见 11.55：单 socket 首字节 `0x01` 屏幕帧 / `0x02` KCP、`conv` 由 session id 派生、tick 10 ms、窗口 128、每 tick 发送上限、`SlTransportSend` / `SlTransportRecv` 桥接；Cargo 无 kcp 依赖，手写 ARQ 约 2k 行，**必须先再拆子项**）；子项 7 = 2590 屏幕流 BOF（最高风险，最后做）。
+
+### 11.59 第七十四轮 · transport lane mux + KCP 段头/参数表（2026-11-21）
+
+- **工单（用户原话）**：「接 clipboard/screenshot 的 include、core 下发 InlineExecute、扩 bof_chunks、真机验证、32 位 COM + UI/AI persis。」本轮只做子项 6 的第一步：把「一条 UDP socket 上按首字节分 lane」和「KCP 段头编解码 + 参数表」落成代码并进仓库；不碰 ARQ、不碰 `screen_udp.rs` 存量收发、不碰 Specter。
+- **新增 `common/src/transport/mod.rs`（非空 12 行）**：lane 标识 `TRANSPORT_LANE_SCREEN = 0x01` / `TRANSPORT_LANE_KCP = 0x02`、`TRANSPORT_LANE_TAG_LEN = 1`、`const fn is_known_lane()`。只放纯数据与常量，不开 socket，遵守 `common/src/screen/mod.rs` 的分层口径。
+- **新增 `common/src/transport/kcp/mod.rs`（非空 40 行）**：MTU 1200；MSS = `KCP_MTU_BYTES - TRANSPORT_LANE_TAG_LEN - KCP_SEGMENT_HEADER_LEN` = 1175；收发窗口 128；tick 10 ms；nodelay / interval / resend / nc 起步值；`KCP_CONV_FALLBACK = 1`；`derive_conv(session_id)` = 域分隔 `smartlink-kcp-conv-v1` + SHA-256 取前 4 字节小端，0 映射成 1。`sha2` 在 `common/Cargo.toml` 本来就是非 optional，agent 侧 `default-features = false` 也能用，不引入任何 feature-gated 模块。
+- **新增 `common/src/transport/kcp/segment.rs`（非空 140 行）**：24 字节小端段头（conv u32 / cmd u8 / frg u8 / wnd u16 / ts u32 / sn u32 / una u32 / len u32）后直接跟载荷。`KcpCommand` 四值 81/82/83/84 逐条中文注释；`KcpSegment::encode` 超 MSS 报错而不是截断，长度用 `u32::try_from` 不用 `as`；`KcpSegment::decode` 依次校验头长、命令字、声明长度 ≤ MSS、声明长度 ≤ 剩余字节，载荷切片只覆盖 `len`，尾部原样留给调用方；`KcpSegmentError` 四分支带 `Display` 与 `Error`。
+- **新增 `common/src/transport/kcp/tests.rs`（非空 93 行），`kcp/mod.rs` 里挂 `#[cfg(test)] mod tests;`**：9 条单测——编解码往返、留尾、TooShort、UnknownCommand、TruncatedPayload、PayloadTooLarge 且报错时不写出半个段、MSS+标识+段头==MTU 且 MSS 锁 1175、`derive_conv` 稳定/易变/空标识非零、lane 标识互异且未定义值返回 false。
+- **注册**：`common/src/lib.rs` 在 `pub mod screen;` 之后加 `pub mod transport;`，无 feature 门槛（agent 与 server 共用）。
+- **质量门**：`cargo check -p red-cell-common --all-features` 与 `--no-default-features` 均 0 error（后者证明 agent 侧不依赖服务端特性）；`cargo fmt --check` clean；`cargo clippy -p red-cell-common --all-targets` 只剩仓库原有告警（`config/tests/profile.rs:6` 未用导入等），`transport::kcp` 0 告警；`cargo test -p red-cell-common --lib -- --test-threads=1 transport` **9 passed / 0 failed**（整个 lib 83 passed）。
+- **偏差**：`kcp/mod.rs` / `segment.rs` / `tests.rs` 先用 `copy con` 落盘成 GBK+CRLF，已跑 `conv.py` + `fix.py`，五个改动文件核验 `crlf 0 / bom False`。
+- **下一步**：子项 6 第二步 = ARQ 引擎（`snd_queue` / `snd_buf` / `rcv_buf`、`send` / `recv` / `update(now_ms)` / `input` / `flush`，RTO srtt/rttvar 与快速重传），必须再拆 2–3 轮，单轮 ≤300 非空行；之后才是每 tick 发送上限、`screen_udp.rs` mux 接线（先跑现有屏幕测试基线）、conv 接入、`SlTransportSend` / `SlTransportRecv` 桥接。
