@@ -83,9 +83,68 @@ fn webview2_extra_args() -> Option<String> {
 /// TCP 端口随进程销毁自动释放，逻辑更简单，也不会污染用户目录。
 const SINGLE_INSTANCE_PORT: u16 = 50199;
 
+/// 单例端口被占用时，bind 重试次数。
+///
+/// 上一次进程刚退出时端口可能还在 TIME_WAIT，立刻 bind 会失败；
+/// 短暂重试几次可以避免把「刚关闭又双击」误判成「已有实例在跑」。
+const SINGLE_INSTANCE_ACQUIRE_ATTEMPTS: u32 = 10;
+
+/// 单例端口 bind 重试间隔（毫秒）。
+const SINGLE_INSTANCE_RETRY_DELAY_MS: u64 = 200;
+
+/// 窗口置前的轮询次数：窗口是 `.setup()` 里用代码创建的，
+/// 唤醒线程可能比窗口更早拿到连线，必须等窗口出现。
+const FOCUS_RETRY_ATTEMPTS: u32 = 100;
+
+/// 窗口置前的轮询间隔（毫秒），配合上面的次数约等于最多等 10 秒。
+const FOCUS_RETRY_DELAY_MS: u64 = 100;
+
+/// 取得单例锁的结果。
+enum SingleInstance {
+    /// 本进程拿到了锁，里面是待 accept 的监听器。
+    Acquired(std::net::TcpListener),
+    /// 已有 SmartLink 实例在运行（唤醒信号已发出）。
+    AlreadyRunning,
+    /// 端口被其他程序占用：既 bind 不上，也连不通。
+    PortBusy,
+}
+
 /// 尝试取得单例锁；已有实例在运行时返回 None。
-fn acquire_single_instance() -> Option<std::net::TcpListener> {
-    std::net::TcpListener::bind(("127.0.0.1", SINGLE_INSTANCE_PORT)).ok()
+///
+/// bind 失败不一定是「已有实例」：也可能是别的程序占着这个端口。
+/// 用 TCP 连接区分两种情况，避免把「端口冲突」误报成「已在运行」。
+fn acquire_single_instance() -> SingleInstance {
+    let address = ("127.0.0.1", SINGLE_INSTANCE_PORT);
+    for attempt in 0..SINGLE_INSTANCE_ACQUIRE_ATTEMPTS {
+        match std::net::TcpListener::bind(address) {
+            Ok(listener) => return SingleInstance::Acquired(listener),
+            Err(_) => {
+                // 能连上说明这个端口确实有进程在监听，按「已有实例」处理。
+                if std::net::TcpStream::connect(address).is_ok() {
+                    return SingleInstance::AlreadyRunning;
+                }
+                if attempt + 1 < SINGLE_INSTANCE_ACQUIRE_ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        SINGLE_INSTANCE_RETRY_DELAY_MS,
+                    ));
+                }
+            }
+        }
+    }
+    SingleInstance::PortBusy
+}
+
+/// 弹窗告知用户启动结果。
+///
+/// release 版是 `windows_subsystem = "windows"`，没有控制台；只写 `eprintln`
+/// 用户看不到任何东西。之前第二次双击就是「闪一下就没了」，看不出是已在运行。
+fn show_startup_notice(title: &str, body: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Info)
+        .set_title(title)
+        .set_description(body)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 /// 通知已在运行的实例把主窗口提到前台（尽力而为，失败不影响退出）。
@@ -102,16 +161,28 @@ fn spawn_instance_focus_thread<R: tauri::Runtime>(
     listener: std::net::TcpListener,
 ) {
     std::thread::spawn(move || {
-        use tauri::Manager;
         for _ in listener.incoming() {
-            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                // 最小化时先还原，否则 set_focus 只会在任务栏闪一下。
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            focus_main_window(&app);
         }
     });
+}
+
+/// 把主窗口提到前台；窗口尚未创建时短暂重试。
+///
+/// 唤醒线程在 `.setup()` 里就可能收到第二次启动的连线，而主窗口是随后才
+/// 用代码创建的。以前拿到 None 就直接放弃，表现成「双击第二次毫无反应」。
+fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    for _ in 0..FOCUS_RETRY_ATTEMPTS {
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+            // 最小化时先还原，否则 set_focus 只会在任务栏闪一下。
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(FOCUS_RETRY_DELAY_MS));
+    }
 }
 
 /// 从命令行参数与候选环境变量解析 profile 路径。
@@ -273,11 +344,29 @@ fn build_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Res
 pub fn run() {
     // 单例保护：两个实例会同时打开同一个 SQLite 与同一批 listener，
     // 后启动的实例会抢端口并覆盖运行期状态，必须只留一个。
-    // 拿不到锁说明已有实例：连一下它的唤醒端口，让现有窗口置前，然后退出。
-    let Some(instance_listener) = acquire_single_instance() else {
-        signal_running_instance();
-        eprintln!("SmartLink 已在运行，已请求现有窗口置前，本次启动退出");
-        return;
+    // 任何「启动不了」的分支都要给用户可见提示，不能静默 return。
+    let instance_listener = match acquire_single_instance() {
+        SingleInstance::Acquired(listener) => listener,
+        SingleInstance::AlreadyRunning => {
+            signal_running_instance();
+            show_startup_notice(
+                "SmartLink 已在运行",
+                "已经有一个 SmartLink 窗口在运行，本次启动已把那个窗口提到前台。\n\n如果看不到窗口，请在任务栏里找到它；也可以先结束 SmartLink 进程再重新启动。",
+            );
+            return;
+        }
+        SingleInstance::PortBusy => {
+            report_startup_error(&format!(
+                "本地单例端口 {SINGLE_INSTANCE_PORT} 被其他程序占用，无法区分是否已有实例"
+            ));
+            show_startup_notice(
+                "SmartLink 无法启动",
+                &format!(
+                    "本地端口 {SINGLE_INSTANCE_PORT} 被其他程序占用。\n\n请关闭占用该端口的程序后重试。"
+                ),
+            );
+            std::process::exit(1);
+        }
     };
 
     // Core::boot 必须在 Tokio 运行时内调用：数据库、listener、AI 与屏幕
@@ -375,11 +464,12 @@ pub fn run() {
             local_fs::local_write_base64,
         ])
         .setup(move |app| {
-            // 单例唤醒线程：后启动的实例连入即把已有窗口提到前台。
-            spawn_instance_focus_thread(app.handle().clone(), instance_listener);
             use tauri::Manager;
             // 窗口在此创建：走到这里时 Runtime 已就绪，可以安全建窗口。
             build_main_window(app.handle())?;
+            // 单例唤醒线程放在建窗之后：线程一启动就可能在 accept 上阻塞，
+            // 先建窗可以让第一次唤醒直接命中窗口，不必走重试分支。
+            spawn_instance_focus_thread(app.handle().clone(), instance_listener);
             // 3c 事件桥：把 core.bus 的操作员事件推成前端 `agent:event`。
             // 文件上传 / 下载与目录列表都靠这条通道收回执。
             let core = app.state::<Arc<Core>>().inner().clone();

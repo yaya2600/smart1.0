@@ -33,6 +33,7 @@ const DEFAULT_MAX_TOKENS: u32 = 8192;
 const KEY_TAIL_CHARS: usize = 4;
 
 /// 一条待保存的供应商：非秘密配置 + 界面本次输入的新密钥。
+#[derive(Debug)]
 struct SubmittedProvider {
     /// 要落库的供应商配置（不含密钥）。
     config: AiProviderConfig,
