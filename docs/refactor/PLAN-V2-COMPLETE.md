@@ -1527,3 +1527,21 @@ test result: ok · 29.87s
 - **迁移提示**：旧版在靶机上装过 SYSTEM 计划任务的，任务名还是 `RedCellC2`；新版卸载只认 `RedCellC2System`，那台机器需要手工执行一次 `schtasks /delete /tn RedCellC2 /f`。
 - **质量门**：`cargo fmt --check` 无输出；`cargo check` 0 错；`cargo check -p master -p smartlink-app -p smartlink-core -p smartlink-edge` 通过；`cargo test -p specter --lib -- --test-threads=1` **711 passed / 0 failed / 3 ignored**；`cargo clippy -p specter` 仅既有告警（无 error）。
 - **下一步**：真机（管理员）在 10.10.10.61 依次装七种 → 重启 / 重新登录确认拉起 → 跑一次 `uninstall` 看七项都报 removed → 再跑一次应七项全报 not found；同时核对任务计划程序里 `RedCellC2` 与 `RedCellC2System` 两条并存。
+
+### 11.54 第六十九轮 · Specter COM 劫持改嵌 stub DLL（2026-11-21）
+
+- **工单（用户原话）**：「就用载荷生成的dll可以吗？」→ 用户要的是「不用额外编译、载荷自己就是 DLL」。
+- **结论**：载荷 exe 不能当 DLL 用。`InprocServer32` 只加载 DLL 并调用 `DllGetClassObject`；Specter 产物是 `[[bin]]`，导出表里没有这个符号，系统直接拒绝。所以默认形态改成「极薄 stub DLL + ini 指向载荷」。
+- **新增 crate**：`agent/specter/com-stub`（`crate-type = ["cdylib"]`，workspace `members` + `default-members` 已加）。源码 `agent/specter/com-stub/src/lib.rs`，只做两件事：① `DllGetClassObject` 第一次被调用时读同目录 `com_stub.ini` 第一条命令行，`CreateProcessW` 拉起载荷；② 把 `DllGetClassObject` 转发给 HKLM 下同一 CLSID 的系统原实现（`MruPidlList`），组件功能不退化。
+- **为什么不在 `DllMain` 里启动**：加载器锁未释放，`CreateProcessW` 可能死锁（新进程加载 DLL 要等同一把锁）。用 `Once` 保证一个宿主进程只拉一次。
+- **新增资源**：`agent/specter/assets/com_stub.dll`（226,304 字节，静态 CRT），由 `persist.rs` 的 `include_bytes!` 嵌入 Specter，安装时释放到 `%LOCALAPPDATA%\RedCellC2\com_stub.dll`。资产说明见 `agent/specter/assets/README.md`。
+- **`agent/specter/src/dispatch/persist.rs`**：
+  - 删 `COM_SCRIPTLET_CLASS_ID` / `SCROBJ_DLL_RELATIVE_PATH` / `escape_js_string` / `com_scriptlet_contents` / `path_to_file_url`；`SPECTER_COM_SCRIPTLET_FILE_NAME` 仅保留给卸载清历史残留。
+  - 新增 `COM_STUB_DLL_BYTES` / `COM_STUB_DLL_FILE_NAME` / `COM_STUB_INI_FILE_NAME`；`PersistPaths` 加 `com_stub_dll`、`com_stub_ini` 两个字段。
+  - `persist_com_hijack_impl` 改为写 DLL 字节 + ini + 记录，注册表写 `InprocServer32=<dll 绝对路径>` 与 `ThreadingModel=Both`，不再写 `ScriptletURL`；安装前先清旧键保证幂等。
+  - ini 第一条命令必须是载荷**绝对路径**（`com_stub_ini_contents` 校验），相对路径直接报 `absolute payload path`。
+- **测试**（`agent/specter/src/dispatch/tests/persist.rs` / `uninstall.rs`）：3 条旧 scriptlet 测试换成 4 条新测试 —— 安装写出 dll（长度 == 嵌入字节数）与 ini、拒绝相对路径、卸载删 dll + ini + 历史 sct、空库卸载幂等报 `not found`；卸载测试同步传绝对路径。`cargo test -p specter --lib -- --test-threads=1` **713 passed / 0 failed / 3 ignored**。
+- **质量门**：`cargo fmt --check` clean；`cargo clippy -p specter -p specter-com-stub` exit 0（27 条历史 warning，非本轮引入）。
+- **已知旁支（未做）**：只注册 HKCU，32 位 `Wow6432Node` 未覆盖；`master/src/lib/persistenceAgent.ts` 的 `canManageBootPersistence` 对 Specter 仍返回 false，暂无可视界面入口；AI 侧 `persist` 工具未接；真机 10.10.10.61 未验证。
+- **下一步**：接界面/AI 工具入口 → 真机装一次 COM 劫持，确认 Explorer 拉起载荷且被劫持组件功能正常 → 补 32 位注册分支。
+

@@ -4597,6 +4597,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "specter-com-stub"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"

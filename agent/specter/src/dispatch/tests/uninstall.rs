@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use red_cell_common::demon::{DemonCommand, DemonPackage, PhantomPersistOp};
 
 use super::super::persist::{
-    SPECTER_COM_SCRIPTLET_FILE_NAME, SPECTER_PERSIST_MARKER, SPECTER_RUN_VALUE_NAME,
-    SPECTER_STARTUP_FILE_NAME, ScheduledTaskScope, TestPersistGuard, persist_com_hijack,
-    persist_powershell_profile, persist_registry_run_key, persist_scheduled_task, persist_service,
-    persist_startup_folder,
+    COM_STUB_DLL_FILE_NAME, COM_STUB_INI_FILE_NAME, SPECTER_COM_SCRIPTLET_FILE_NAME,
+    SPECTER_PERSIST_MARKER, SPECTER_RUN_VALUE_NAME, SPECTER_STARTUP_FILE_NAME, ScheduledTaskScope,
+    TestPersistGuard, persist_com_hijack, persist_powershell_profile, persist_registry_run_key,
+    persist_scheduled_task, persist_service, persist_startup_folder,
 };
 use super::super::uninstall::{
     DEFAULT_DELETE_DELAY_SECONDS, DEFAULT_UNINSTALL_FLAGS, FLAG_DELETE_SELF, FLAG_EXIT_AFTER,
@@ -124,7 +124,9 @@ fn uninstall_removes_all_mechanisms_and_exits_after_response() {
     persist_scheduled_task(install, "C:\\Windows\\Temp\\RedCellC2.exe", ScheduledTaskScope::System)
         .expect("install SYSTEM scheduled task");
     persist_service(install, "C:\\Users\\Public\\RedCellC2.exe").expect("install service");
-    persist_com_hijack(install, "cmd.exe /c whoami").expect("install COM hijack");
+    // stub 要求绝对路径：Explorer 的工作目录不可控。
+    persist_com_hijack(install, r"C:\Windows\System32\cmd.exe /c whoami")
+        .expect("install COM hijack");
 
     let result = dispatch_uninstall(uninstall_payload(
         FLAG_REMOVE_PERSISTENCE | FLAG_DELETE_SELF | FLAG_EXIT_AFTER,
@@ -163,8 +165,17 @@ fn uninstall_removes_all_mechanisms_and_exits_after_response() {
     assert!(!persist_dir.join("service.stub").exists(), "service stub should be removed");
     assert!(!persist_dir.join("com_hijack.stub").exists(), "COM hijack stub should be removed");
     assert!(
+        !persist_dir.join("com").join(COM_STUB_DLL_FILE_NAME).exists(),
+        "COM stub dll should be removed"
+    );
+    assert!(
+        !persist_dir.join("com").join(COM_STUB_INI_FILE_NAME).exists(),
+        "COM stub ini should be removed"
+    );
+    // 老机器上的 .sct 残留也必须在卸载时清掉。
+    assert!(
         !persist_dir.join("com").join(SPECTER_COM_SCRIPTLET_FILE_NAME).exists(),
-        "COM scriptlet should be removed"
+        "legacy COM scriptlet should be removed"
     );
 
     let _ = std::fs::remove_dir_all(&persist_dir);

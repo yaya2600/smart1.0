@@ -8,6 +8,7 @@ members = [
     "edge",
     "agent/specter",
     "agent/phantom",
+    "agent/specter/com-stub",
 ]
 resolver = "3"
 
@@ -22,6 +23,7 @@ default-members = [
     "core",
     "edge",
     "agent/specter",
+    "agent/specter/com-stub",
 ]
 
 [workspace.package]

@@ -1,0 +1,31 @@
+[package]
+name = "specter-com-stub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "COM 劫持用的极薄 in-proc 服务器：拉起 Specter 载荷，并把接口转发给系统原本的实现"
+
+[lib]
+name = "specter_com_stub"
+crate-type = ["cdylib"]
+
+[lints.rust]
+# 与 specter 同策略：Win32 FFI 必须 unsafe，所以把 workspace 的 forbid 改成 deny，
+# 允许在文件头集中 allow 一次并逐处写 SAFETY 注释。
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
