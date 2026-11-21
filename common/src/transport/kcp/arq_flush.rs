@@ -35,7 +35,7 @@ const KCP_RTT_SAMPLE_FLOOR_MS: u32 = 1;
 /// 克隆。单段上限 [`super::KCP_MSS_BYTES`]，克隆开销可以忽略。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KcpOutbound {
-    /// 段头。`wnd` 先填 0：接收方向的窗口通告还没落地，等第三刀接上。
+    /// 段头。`wnd` 填本端当前接收窗口剩余容量，供对端做发送闸门。
     pub segment: KcpSegment,
     /// 段载荷，长度不超过 [`super::KCP_MSS_BYTES`]。
     pub payload: Vec<u8>,
@@ -98,7 +98,8 @@ impl KcpSender {
         let conv = self.conv;
         let una = self.snd_una;
         let base_rto = self.rto.rto;
-        let window_end = una.saturating_add(u32::from(self.window));
+        let window_end = una.saturating_add(u32::from(self.effective_window()));
+        let local_wnd = self.local_rcv_wnd;
 
         // 一、快速重传：跳过计数已到阈值的段立刻补发。
         for index in 0..self.buf.len() {
@@ -113,7 +114,7 @@ impl KcpSender {
             entry.xmit = entry.xmit.saturating_add(1);
             entry.ts = now_ms;
             entry.resend_ts = now_ms.saturating_add(entry.rto);
-            out.push(build_outbound(entry, conv, una, now_ms));
+            out.push(build_outbound(entry, conv, una, local_wnd, now_ms));
         }
 
         // 二、超时重传：到点仍未确认的段按退避倍数放宽下一次超时。
@@ -129,7 +130,7 @@ impl KcpSender {
             entry.rto = entry.rto.saturating_mul(KCP_RTO_BACKOFF_MULT).min(KCP_RTO_MAX_MS);
             entry.ts = now_ms;
             entry.resend_ts = now_ms.saturating_add(entry.rto);
-            out.push(build_outbound(entry, conv, una, now_ms));
+            out.push(build_outbound(entry, conv, una, local_wnd, now_ms));
         }
 
         // 三、首次发送：只发窗口内的段。窗口外的段等 ACK 把 `snd_una` 推
@@ -150,7 +151,14 @@ impl KcpSender {
             entry.ts = now_ms;
             entry.resend_ts = now_ms.saturating_add(entry.rto);
             self.snd_nxt = self.snd_nxt.max(entry.sn.saturating_add(1));
-            out.push(build_outbound(entry, conv, una, now_ms));
+            out.push(build_outbound(entry, conv, una, local_wnd, now_ms));
+        }
+
+        // 四、窗口探测：对端窗口为 0 且还有数据发不出去时，按间隔要一次通告。
+        if out.is_empty()
+            && let Some(probe) = self.window_probe(now_ms)
+        {
+            out.push(probe);
         }
 
         out
@@ -171,13 +179,19 @@ impl KcpSender {
 }
 
 /// 按段表里的当前状态拼一个待发送项。
-fn build_outbound(entry: &KcpSendEntry, conv: u32, una: u32, ts: u32) -> KcpOutbound {
+fn build_outbound(
+    entry: &KcpSendEntry,
+    conv: u32,
+    una: u32,
+    local_wnd: u16,
+    ts: u32,
+) -> KcpOutbound {
     KcpOutbound {
         segment: KcpSegment {
             conv,
             cmd: KcpCommand::Push,
             frg: entry.frg,
-            wnd: 0,
+            wnd: local_wnd,
             ts,
             sn: entry.sn,
             una,

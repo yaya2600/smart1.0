@@ -11,6 +11,10 @@
 pub mod arq;
 // 发送侧收尾（ACK / 重传 / 每 tick 发送）单独成文件，避免 arq.rs 越过 300 行。
 mod arq_flush;
+// 接收侧（乱序缓存 / 消息重组 / 窗口通告）同样拆文件，避免单文件越过 300 行。
+mod arq_recv;
+// 窗口通告与窗口探测单独成文件：两个窗口方向相反，混在一处最容易写反。
+mod arq_window;
 pub mod segment;
 
 pub use arq::{
@@ -18,12 +22,18 @@ pub use arq::{
     KcpRto, KcpSendEntry, KcpSendState, KcpSender,
 };
 pub use arq_flush::{KCP_MAX_SEGMENTS_PER_TICK, KCP_RTO_BACKOFF_MULT, KcpOutbound};
+pub use arq_recv::{KcpRecvBuffer, KcpRecvEntry, KcpRecvOutcome};
+pub use arq_window::KCP_WND_PROBE_INTERVAL_MS;
 pub use segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment, KcpSegmentError};
 
 #[cfg(test)]
 mod arq_flush_tests;
 #[cfg(test)]
+mod arq_recv_tests;
+#[cfg(test)]
 mod arq_tests;
+#[cfg(test)]
+mod arq_window_tests;
 #[cfg(test)]
 mod tests;
 

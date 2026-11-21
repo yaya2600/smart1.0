@@ -1728,3 +1728,40 @@ test result: ok · 29.87s
 - **偏差**：`arq_flush.rs` 没用 `copy con` 灌 GBK，改用 `[System.IO.File]::WriteAllText` 直写 UTF-8（先跑中文探针确认工具链不丢字），两个新文件核验 `crlf 0 / bom False`。原 `copy con` 会话内容为空，已丢弃。
 - **遗留**：接收方向（`rcv_buf` / `recv()` / 乱序缓存 / `wnd` 通告）未做，因此 `KcpOutbound.segment.wnd` 恒为 0，对端暂时不能按窗口限流；对端窗口为 0 时也没有 `WindowAsk` 探测；`snd_nxt` 只前进不回收，`in_flight()` 仍按 `next_sn - snd_una` 算。
 - **下一步**：子项 6 第三刀 = 接收侧 `rcv_buf` / `recv()` / 乱序缓存 / 窗口通告，并回填 `KcpOutbound.segment.wnd`；之后才是 `screen_udp.rs` mux 接线（先跑现有屏幕测试基线）、conv 接入、`SlTransportSend` / `SlTransportRecv` 桥接。
+
+### 11.62 第七十七轮 · KCP ARQ 接收侧：乱序缓存 + 消息重组 + 窗口通告（2026-11-21）
+
+- **工单（用户原话）**：「继续做不要停」——延续子项 6，本轮做 ARQ 接收侧第三刀：乱序缓存、连续推进、消息重组、窗口通告；不碰 `screen_udp.rs` 存量收发、不碰 Specter。
+- **新增 `common/src/transport/kcp/arq_recv.rs`（非空 154 行）**：
+  - `KcpRecvEntry { sn, frg, payload }`：缓存中的一段，队列内按序号升序。
+  - `KcpRecvBuffer { conv, rcv_nxt, next_msg_sn, window, buf }`：`rcv_nxt` 是下一个期望序号，`next_msg_sn` 是下一条完整消息的首段序号。
+  - `input(&seg, payload) -> KcpRecvOutcome`：只收 `Push`；`sn < rcv_nxt` 或缓存里已有同号 → `Duplicate`；`sn - rcv_nxt >= window` → `OutOfWindow`（窗口外的段永远等不到空洞，收下只会占内存）；按序号插入后从插入点向后推进连续区，补一个洞能把后面攒着的一串段一起变成连续数据。
+  - `recv() -> Option<Vec<u8>>`：队头必须等于 `next_msg_sn`，否则不能重组——否则首段丢失时会把后半条消息当成完整消息交出去。重组要求序号逐段 +1、`frg` 逐段 -1，直到 `frg == 0`；任何一项对不上返回 `None`，等缺口补齐。
+  - `recv_wnd() -> u16`：`window - buf.len()`，供 `wnd` 回填与 `WindowSize` 通告。
+  - `build_ack(out_una, ts)`：`cmd = Ack`、`sn = rcv_nxt - 1`（saturing，空缓存时取 0，对端 `next_sn == 0` 会直接忽略）、`wnd = recv_wnd()`。
+- **新增 `common/src/transport/kcp/arq_recv_tests.rs`（非空 147 行），14 条单测**：顺序接收推进 `rcv_nxt`、乱序缓存不提前交付、补洞后越过缓存尾、`rcv_nxt` 以下重复丢弃、缓存内同号不覆盖、窗口外拒收、三段消息按 `frg` 重组、缺尾段返回 `None`、队头是中段时不拼出半条消息（补首段后仍能拼回）、`recv_wnd` 随缓存收缩与归还、ACK 段字段、空缓存 ACK 钳到 0、非 `Push` 忽略、`KcpSender` 输出直通 `KcpRecvBuffer` 的往返测试（`2 * MSS + 17` 字节原样取回）。
+- **注册**：`kcp/mod.rs` 加私有 `mod arq_recv;`、`pub use arq_recv::{KcpRecvBuffer, KcpRecvEntry, KcpRecvOutcome};`、`#[cfg(test)] mod arq_recv_tests;`，原有 `arq` / `arq_flush` / `segment` 导出未动。
+- **质量门**：`cargo check -p red-cell-common --all-features` 与 `--no-default-features` 均 0 error；`cargo fmt -p red-cell-common` 后 `--check` clean；`cargo clippy -p red-cell-common --all-targets` 对 `transport::kcp` 0 告警（仅剩仓库原有 5 处历史告警：`config/tests/profile.rs:6`、`crypto/agent_transport/tests.rs:887`、`screen/transport.rs:143`、`payload_manifest.rs:232`、`tests/lint_inheritance.rs:56`）；`cargo test -p red-cell-common --lib -- --test-threads=1 arq` **40 passed / 0 failed**（12 + 14 + 14），`transport` 过滤 **123 passed / 0 failed**（基线 95 + 14 + 14）。三个文件核验 `crlf 0 / bom False`。
+- **偏差**：无。
+- **遗留**：`KcpOutbound.segment.wnd` 仍恒为 0——发送侧还没有「对端通告窗口」字段，需要从收到的段 / `WindowSize` 里取 `wnd` 存进 `KcpSender`，才能回填每条 Push 段；`WindowAsk` 探测（对端窗口为 0 时主动要通告）未做；接收缓存上限只靠窗口段数约束（128 段 ≈ 146 KiB），没有消息级字节上限；分片重组假设 `frg` 从「片数 - 1」递减到 0（当前发送侧满足）。
+- **下一步**：第四刀 = 发送侧接入对端窗口通告（`peer_wnd` 字段 + `input_ack` / `WindowSize` 更新 + `update()` 回填 `segment.wnd`）；随后是 `screen_udp.rs` mux 接线（首字节 `0x01` 走 18 字节头 / `0x02` 剥首字节交 KCP，先跑现有屏幕测试基线）、conv 接入、`SlTransportSend` / `SlTransportRecv` 桥接。
+
+### 11.63 第七十八轮 · KCP 对端窗口通告 + 窗口探测 + 段头 wnd 回填（2026-11-21）
+
+- **工单（用户原话）**：「继续做不要停」——延续子项 6，本轮做 ARQ 发送侧第四刀：把「对端通告窗口」和「本端接收窗口」拆成两个字段分别维护，回填每个出站段头的 `wnd`，并在对端窗口压到 0 时按间隔发窗口探测。仍不碰 `screen_udp.rs` 存量收发、不碰 Specter。
+- **新增 `common/src/transport/kcp/arq_window.rs`（非空 83 行）**：
+  - 文件头写清两个窗口为什么必须分开：`peer_wnd` 是对端段头通告的接收容量，决定本端还能在途多少段；`local_rcv_wnd` 是本端接收缓存剩余容量，决定本端发出的每个段头写多少。把对端窗口直接抄进自己段头，链路一忙双方会把窗口互相压到 0，谁都不敢再发。
+  - `KCP_WND_PROBE_INTERVAL_MS = 200`：窗口探测最小间隔，10 ms tick 下最多每 20 拍一发；太短会白刷包，太长会多等一拍。
+  - `KcpSender::apply_peer_wnd(wnd)` 原样记录不截断（截断留给 `effective_window`，日志复盘要看对端真实容量）；`set_local_rcv_wnd(wnd)` 供调用方每 tick 从接收缓冲同步；`effective_window() = window.min(peer_wnd)`。
+  - `observe_peer_segment(&KcpSegment)`：每个段头都带 `wnd`，Push / Ack / WindowAsk 都能顺手刷新；`input_ack_wnd(ack_sn, peer_wnd, now)` 先刷新再走累计确认。
+  - `window_probe(now) -> Option<KcpOutbound>`：仅当「对端窗口为 0 + 队列非空 + 距上次探测 ≥ 200 ms」三条同时成立才产出；探测段 `cmd = WindowAsk`、`frg = 0`、`sn = una = snd_una`（不推进序号）、`wnd = local_rcv_wnd`、空载荷。
+  - `pub(crate) const fn default_local_rcv_wnd() -> u16 = KCP_RCV_WND`：新建发送侧时的初值。
+- **新增 `common/src/transport/kcp/arq_window_tests.rs`（非空 116 行），9 条单测**：默认双向窗口初始值、出站段头回填本端窗口、对端窗口 0 时只出探测不出数据、探测按 200 ms 节流、队列空或对端有余量时不探测、探测段字段逐项核对、`WindowSize` 恢复后排队段重新放出、`input_ack_wnd` 同时推进闸门与 `snd_una`、`effective_window` 取小。
+- **改动 `common/src/transport/kcp/arq.rs`（非空 200 行）**：`KcpSender` 新增 `peer_wnd` / `local_rcv_wnd` / `last_wnd_probe_ms: Option<u32>` 三个 pub 字段（逐条中文注释）；`new()` 初值取 `KCP_RCV_WND` / `default_local_rcv_wnd()` / `None`；`available_window()` 改用 `effective_window()`——对端通告 0 时直接返回 0，调用方暂停灌数据。
+- **改动 `common/src/transport/kcp/arq_flush.rs`（非空 185 行）**：`update()` 的首次发送闸门 `window_end` 从本端窗口改为 `effective_window()`；缓存 `local_wnd` 传给 `build_outbound`，段头 `wnd` 由 0 改为本端真实窗口；末尾新增第四段——本 tick 没有数据/重传可发且 `window_probe(now)` 命中时，把探测段推入输出。
+- **改动 `common/src/transport/kcp/mod.rs`（非空 84 行）**：加私有 `mod arq_window;`、`pub use arq_window::KCP_WND_PROBE_INTERVAL_MS;`、`#[cfg(test)] mod arq_window_tests;`。
+- **改动 `common/src/transport/kcp/arq_flush_tests.rs`**：原断言 `out[0].segment.wnd == 0` 改为 `== KCP_RCV_WND`，断言语义从「占位」变「真实通告」。
+- **质量门**：`cargo check -p red-cell-common --all-features` 与 `--no-default-features` 均 0 error；`cargo fmt -p red-cell-common` + `--check` clean；`cargo clippy -p red-cell-common --all-targets` 对 `transport::kcp` 0 告警（本轮两条 `collapsible_if` 用 let-chain 消掉；仅剩仓库原有 5 处历史告警：`config/tests/profile.rs:6`、`crypto/agent_transport/tests.rs:887`、`screen/transport.rs:143`、`payload_manifest.rs:232`、`tests/lint_inheritance.rs:56`）；`cargo test -p red-cell-common --lib -- --test-threads=1 arq` **49 passed / 0 failed**（12 + 14 + 14 + 9），`transport` 过滤 **132 passed / 0 failed**。全部改动文件核验 `crlf 0 / bom False`。
+- **偏差**：本轮提交把上一轮（11.62）的 `arq_recv.rs` / `arq_recv_tests.rs` 一起带入，因为 11.62 只写了 PLAN 没提交；commit message 同时覆盖接收侧与窗口通告两刀。
+- **遗留**：`WindowSize` 段只按「段头带 `wnd`」处理，还没有专门的 `WindowSize` 发送时机（对端要等下一个 Push / Ack 才能拿到新窗口，探测包只解决对端窗口为 0 的情况）；窗口探测不重传、不校验回执，丢一个探测就再等 200 ms；`KcpSender` 与 `KcpRecvBuffer` 仍是两套独立状态，调用方要自己把段分发到两侧（`on_datagram` 语义缺失）；接收缓存只有段数上限（128 段 ≈ 146 KiB），没有消息级字节上限。
+- **下一步**：第五刀 = 会话装配层 `KcpSession`（`send(bytes, now)` / `on_datagram(&[u8], now) -> Vec<Vec<u8>>` / `recv() -> Option<Vec<u8>>` / `tick(now)`，每 tick 从接收缓冲同步 `recv_wnd()`、从到达段同步 `peer_wnd`、用 `build_ack` 出 ACK）；之后才是 `screen_udp.rs` mux 接线（首字节 `0x01` 走 18 字节屏幕头/FEC、`0x02` 剥首字节交 KCP，先跑现有屏幕测试基线）、`conv` 由 `derive_conv(session_id)` 接入、Specter `beacon_api.rs` 的 `SlTransportSend` / `SlTransportRecv` 桥接。

@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use super::{KCP_DEFAULT_RESEND, KCP_MSS_BYTES, KCP_SND_WND};
+use super::{KCP_DEFAULT_RESEND, KCP_MSS_BYTES, KCP_RCV_WND, KCP_SND_WND};
 
 /// 重传超时下限，单位毫秒。
 ///
@@ -138,6 +138,12 @@ pub struct KcpSender {
     pub snd_nxt: u32,
     /// 发送窗口，单位段。
     pub window: u16,
+    /// 对端通告的接收窗口，单位段；0 表示对端暂时收不下新数据。
+    pub peer_wnd: u16,
+    /// 本端接收缓存剩余容量，单位段；每个发出的段头都用它回填 `wnd`。
+    pub local_rcv_wnd: u16,
+    /// 最近一次发窗口探测的时刻，单位毫秒；`None` 表示还没探测过。
+    pub last_wnd_probe_ms: Option<u32>,
     /// 待确认队列，按序号升序排列，队头对应 `snd_una`。
     pub buf: VecDeque<KcpSendEntry>,
     /// RTT 估计与当前重传超时。
@@ -153,6 +159,9 @@ impl KcpSender {
             snd_una: 0,
             snd_nxt: 0,
             window: KCP_SND_WND,
+            peer_wnd: KCP_RCV_WND,
+            local_rcv_wnd: Self::default_local_rcv_wnd(),
+            last_wnd_probe_ms: None,
             buf: VecDeque::new(),
             rto: KcpRto::new(),
         }
@@ -164,9 +173,12 @@ impl KcpSender {
     }
 
     /// 还能再入队多少段；窗口满载时返回 0。
+    ///
+    /// 按本端窗口与对端通告取小后的有效窗口计算：对端通告 0 时这里返回 0，
+    /// 调用方应当暂停灌数据，等窗口探测拿回新通告再继续。
     pub fn available_window(&self) -> usize {
         let in_flight = usize::try_from(self.in_flight()).unwrap_or(usize::MAX);
-        usize::from(self.window).saturating_sub(in_flight)
+        usize::from(self.effective_window()).saturating_sub(in_flight)
     }
 
     /// 把用户字节按 [`KCP_MSS_BYTES`] 切片入队，返回实际接受的字节数。

@@ -1,6 +1,7 @@
 //! `arq_flush.rs` 的单测：ACK 推进、快速重传、超时退避、每 tick 上限。
 
 use super::KCP_MSS_BYTES;
+use super::KCP_RCV_WND;
 use super::arq::{KCP_RTO_MAX_MS, KcpSendState, KcpSender};
 use super::arq_flush::{KCP_MAX_SEGMENTS_PER_TICK, KCP_RTO_BACKOFF_MULT};
 use super::segment::KcpCommand;
@@ -23,7 +24,7 @@ fn update_sends_window_segments_and_advances_snd_nxt() {
     assert_eq!(sender.snd_nxt, 3);
     assert_eq!(out[0].segment.conv, 7);
     assert_eq!(out[0].segment.cmd, KcpCommand::Push);
-    assert_eq!(out[0].segment.wnd, 0);
+    assert_eq!(out[0].segment.wnd, KCP_RCV_WND);
     assert_eq!(out[0].segment.sn, 0);
     assert_eq!(out[0].payload.len(), KCP_MSS_BYTES);
     // 三段一次写入，frg 从 2 递减到 0。
