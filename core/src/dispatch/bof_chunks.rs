@@ -29,6 +29,29 @@ pub(super) const SL_CHUNK_KIND_CLIPBOARD: u32 = 2610;
 /// （`[success u32 LE][len u32 LE][BMP]`），重组后直接复用原生解码器。
 pub(super) const SL_CHUNK_KIND_SCREENSHOT: u32 = 2510;
 
+/// 分片种类：2530 文件传输。
+///
+/// 与命令号对齐，为「文件传输走真 KCP」预留：真实数据由 `SlTransportSend/Recv`
+/// 承载，不走 BOF 分片；登记后接收端不会把它当未知种类静默丢弃。
+pub(super) const SL_CHUNK_KIND_TRANSFER: u32 = 2530;
+
+/// 分片种类：2560 memfile（内存文件）。
+///
+/// 与 2530 同理：大块数据最终走 KCP，这里只登记种类，避免与 2610 剪贴板串流。
+pub(super) const SL_CHUNK_KIND_MEMFILE: u32 = 2560;
+
+/// 分片种类：2590 屏幕流。
+///
+/// 屏幕流实际走独立 UDP 端口 2601（`core/src/screen_udp.rs`，FEC + NACK），
+/// 不产生 BOF 分片；登记只防未来误用把整帧塞进回调通道。
+pub(super) const SL_CHUNK_KIND_SCREEN_STREAM: u32 = 2590;
+
+/// 分片种类：2600 模拟输入。
+///
+/// 输入成功静默、失败单条 `BeaconOutput`，协议上不走 `SlEmitChunk`；
+/// 登记只为让「未知种类」告警保持唯一口径。
+pub(super) const SL_CHUNK_KIND_INPUT: u32 = 2600;
+
 /// 分片最长等待时间：超过即认为该请求已失败或 agent 掉线。
 const BOF_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -41,6 +64,12 @@ const MAX_PENDING_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// 双 4K 屏约 50 MiB。超过这个尺寸请改走屏幕流（2590），不要用一次性截图。
 const MAX_PENDING_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
 
+/// 屏幕流种类的累计上限（仅登记用）。
+///
+/// 数值与截图档位一致：I 帧压缩后仍可能到几十 MiB，万一有人误用分片通道
+/// 也不该比截图更早被拒。正常路径下该种类不会产生分片（见 `screen_udp`）。
+const MAX_PENDING_SCREEN_STREAM_BYTES: usize = 64 * 1024 * 1024;
+
 /// 单个请求允许的最大分片数：`total` 由 agent 给出，不能直接拿来分配。
 const MAX_CHUNKS_PER_REQUEST: u32 = 4096;
 
@@ -50,7 +79,14 @@ const MAX_CHUNKS_PER_REQUEST: u32 = 4096;
 /// 会稳定超限、永远凑不齐；其余种类维持原限制，防止 agent 撑爆内存。
 fn max_pending_bytes(kind: u32) -> usize {
     match kind {
+        // 截图与屏幕流都是整帧位图，单独放宽到 64 MiB。
         SL_CHUNK_KIND_SCREENSHOT => MAX_PENDING_SCREENSHOT_BYTES,
+        SL_CHUNK_KIND_SCREEN_STREAM => MAX_PENDING_SCREEN_STREAM_BYTES,
+        // 文件传输 / memfile 的真实通道是 KCP；若出现分片形态，单次回调
+        // 也不该超过 memfile 的 4 MiB 分块，沿用文本档位即可。
+        SL_CHUNK_KIND_TRANSFER | SL_CHUNK_KIND_MEMFILE => MAX_PENDING_CHUNK_BYTES,
+        // 剪贴板、输入以及任何未登记种类维持文本档位。
+        SL_CHUNK_KIND_CLIPBOARD | SL_CHUNK_KIND_INPUT => MAX_PENDING_CHUNK_BYTES,
         _ => MAX_PENDING_CHUNK_BYTES,
     }
 }
@@ -315,116 +351,4 @@ impl BofChunkTracker {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn frame(kind: u32, seq: u32, total: u32, data: &[u8]) -> ChunkFrame {
-        ChunkFrame { kind, seq, total, data: data.to_vec() }
-    }
-
-    #[test]
-    fn out_of_order_chunks_are_assembled_by_seq() {
-        let tracker = BofChunkTracker::new();
-        let kind = SL_CHUNK_KIND_CLIPBOARD;
-        assert!(tracker.push(1, 2, frame(kind, 2, 3, b"ef")).is_none());
-        assert!(tracker.push(1, 2, frame(kind, 0, 3, b"ab")).is_none());
-        let assembled = tracker.push(1, 2, frame(kind, 1, 3, b"cd"));
-        assert_eq!(assembled.as_deref(), Some(&b"abcdef"[..]));
-    }
-
-    #[test]
-    fn duplicate_seq_keeps_first_copy() {
-        let tracker = BofChunkTracker::new();
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, b"aa")).is_none());
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, b"zz")).is_none());
-        let assembled = tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 1, 2, b"bb"));
-        assert_eq!(assembled.as_deref(), Some(&b"aabb"[..]));
-    }
-
-    #[test]
-    fn pending_chunks_expire_after_timeout() {
-        let tracker = BofChunkTracker::new();
-        let start = Instant::now();
-        assert!(
-            tracker.push_at(start, 1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, b"aa")).is_none()
-        );
-        let late = start + BOF_CHUNK_TIMEOUT + Duration::from_secs(1);
-        // 第一片已超时被清掉，第二片只能重新开一个未完成的请求。
-        assert!(tracker.push_at(late, 1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 1, 2, b"bb")).is_none());
-    }
-
-    #[test]
-    fn oversized_request_is_rejected() {
-        let tracker = BofChunkTracker::new();
-        let huge = vec![0u8; MAX_PENDING_CHUNK_BYTES];
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 3, &huge)).is_none());
-        // 再加 1 字节就会超过上限，整个请求被丢弃。
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 1, 3, b"x")).is_none());
-        // 旧的已清空，最后一片单独到达也凑不齐。
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 2, 3, b"y")).is_none());
-    }
-
-    #[test]
-    fn screenshot_kind_uses_larger_byte_budget() {
-        let tracker = BofChunkTracker::new();
-        // 5 MiB：已超过文本类 4 MiB 上限，但远小于截图 64 MiB 上限；
-        // 一张 1080p 24 位 BMP 约 6 MiB，必须能过。
-        let big = vec![0xA5u8; MAX_PENDING_CHUNK_BYTES + 1024 * 1024];
-
-        let assembled = tracker.push(1, 2, frame(SL_CHUNK_KIND_SCREENSHOT, 0, 1, &big));
-        assert_eq!(assembled.as_deref(), Some(&big[..]));
-
-        // 同一份字节按剪贴板种类送：超过 4 MiB，整个请求被丢，返回 None。
-        assert!(tracker.push(3, 4, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, &big)).is_none());
-    }
-
-    #[test]
-    fn total_mismatch_restarts_request() {
-        let tracker = BofChunkTracker::new();
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, b"aa")).is_none());
-        // 总数变化：旧分片作废，本片也不当完成处理。
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 1, 3, b"bb")).is_none());
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 2, 3, b"cc")).is_none());
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 3, b"aa")).is_some());
-    }
-
-    #[test]
-    fn discard_request_reports_dropped_bytes() {
-        let tracker = BofChunkTracker::new();
-        assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, b"aaaa")).is_none());
-        assert_eq!(tracker.discard_request(1, 2), 4);
-        assert_eq!(tracker.discard_request(1, 2), 0);
-    }
-
-    #[test]
-    fn parse_chunk_reads_little_endian_header() {
-        let data = b"hello";
-        let mut payload = Vec::new();
-        payload.extend_from_slice(&SL_CALLBACK_CHUNK.to_le_bytes());
-        payload.extend_from_slice(&SL_CHUNK_KIND_CLIPBOARD.to_le_bytes());
-        payload.extend_from_slice(&1u32.to_le_bytes());
-        payload.extend_from_slice(&2u32.to_le_bytes());
-        payload.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        payload.extend_from_slice(data);
-
-        let parsed = parse_chunk(&payload, 20).expect("分片应能解析");
-        assert_eq!(parsed.kind, SL_CHUNK_KIND_CLIPBOARD);
-        assert_eq!(parsed.seq, 1);
-        assert_eq!(parsed.total, 2);
-        assert_eq!(parsed.data, data);
-    }
-
-    #[test]
-    fn parse_chunk_rejects_truncated_and_bad_length() {
-        let err = parse_chunk(&[0x53, 0, 0, 0], 20).unwrap_err();
-        assert!(matches!(err, CommandDispatchError::InvalidCallbackPayload { .. }));
-
-        let mut payload = Vec::new();
-        payload.extend_from_slice(&SL_CALLBACK_CHUNK.to_le_bytes());
-        payload.extend_from_slice(&SL_CHUNK_KIND_CLIPBOARD.to_le_bytes());
-        payload.extend_from_slice(&0u32.to_le_bytes());
-        payload.extend_from_slice(&1u32.to_le_bytes());
-        payload.extend_from_slice(&9u32.to_le_bytes()); // 声明 9 字节却没带数据
-        assert!(parse_chunk(&payload, 20).is_err());
-    }
-}
+mod chunk_tests;

@@ -74,6 +74,9 @@ async fn handle_chunk_callback(
                 .await?;
         }
         other => {
+            // 2530 / 2560 / 2590 / 2600 已在 `bof_chunks` 登记，但本端还没有对应
+            // handler：文件传输走 KCP、屏幕流走 UDP 2601、输入走 BeaconOutput，
+            // 都不经过分片通道，这里继续按未知种类丢弃。
             // 未知种类说明 agent 与本端版本不一致；整包丢弃，不让它污染别的命令。
             warn!(agent_id, request_id, kind = other, "未知 BOF 分片种类，整包丢弃");
         }

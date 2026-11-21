@@ -1668,3 +1668,21 @@ test result: ok · 29.87s
 - **偏差**：`command_enc/mod.rs` 由 519 → 523 非空行（已超 300 口径，属历史欠账，本轮只加 4 行，未拆文件）；`bof.rs` 初稿含一处常量名笔误（`BOF_FUNCTION_NAME_ALIAS`）与一条随机 id 断言，已修掉。
 - **遗留**：入队复位 `BofChunkTracker` 未做——它是 `core/src/dispatch/dispatcher_registration_commands.rs:132` 的闭包局部变量，`execute_agent_task` 拿不到，需先给分片表一个共享句柄；`bof_chunks.rs` 仍只登记 2610 / 2510，2530 / 2560 / 2590 / 2600 待扩；真机 10.10.10.61 未验。
 - **下一步**：① 扩 `core/src/dispatch/bof_chunks.rs` 的 kind 常量与 `max_pending_bytes` 分支（2530 / 2560 / 2590 / 2600）；② 子项 6 = 2530 / 2560 走真 KCP（规格见 11.55：单 socket 首字节 `0x01` 屏幕帧 / `0x02` KCP、`conv` 由 session id 派生、tick 10 ms、窗口 128、每 tick 发送上限、`SlTransportSend` / `SlTransportRecv` 桥接，Cargo 无 kcp 依赖，手写 ARQ，不引 quinn）；③ 子项 7 = 2590 屏幕流 BOF。
+
+### 11.58 第七十三轮 · 登记 2530 / 2560 / 2590 / 2600 分片种类 + 拆分片测试模块（2026-11-21）
+
+- **工单（用户原话）**：「接 clipboard/screenshot 的 include、core 下发 InlineExecute、扩 bof_chunks、真机验证、32 位 COM + UI/AI persis。」本轮只做第三件：把 2530 / 2560 / 2590 / 2600 四种分片 kind 登记进 `bof_chunks`，并给 `max_pending_bytes` 写明分档；不含 handler 接线。
+- **常量登记**（`core/src/dispatch/bof_chunks.rs`）：在 `SL_CHUNK_KIND_SCREENSHOT = 2510` 之后追加四个 `pub(super) const`，每个带中文注释：
+  - `SL_CHUNK_KIND_TRANSFER = 2530`（文件传输，为真 KCP 预留）
+  - `SL_CHUNK_KIND_MEMFILE = 2560`（memfile，同上）
+  - `SL_CHUNK_KIND_SCREEN_STREAM = 2590`（实际走 UDP 2601，仅登记）
+  - `SL_CHUNK_KIND_INPUT = 2600`（成功静默 / 失败 BeaconOutput，仅登记）
+- **预算分档**：新增 `MAX_PENDING_SCREEN_STREAM_BYTES = 64 MiB`；`max_pending_bytes()` 从二元分支改为显式分档：截图 / 屏幕流 → 64 MiB；transfer / memfile / clipboard / input → 4 MiB；`_` → 4 MiB 兜底。
+- **为什么先登记不接 handler**：`parse_chunk` 不校验 kind 白名单，任意 kind 都能进 tracker。登记常量的实际收益是让 `max_pending_bytes` 分档有据可依，且 handler 落地时不用再改一次转发列表。`assembly.rs` 的 `other =>` 分支仍整包丢弃这四种，注释写明原因（2530/2560 待 KCP、2590 走 UDP、2600 走 BeaconOutput）。
+- **测试模块拆分**：`bof_chunks.rs` 尾部原 `#[cfg(test)] mod tests { … }` 移到新文件 `core/src/dispatch/bof_chunks/chunk_tests.rs`（171 行），主文件回落到 300 行口径内（非空 251 行）。原 9 条测试整体迁移、去一级缩进。
+- **新增 5 条单测**：`transfer_kind_uses_default_budget` / `memfile_kind_uses_default_budget` / `screen_stream_kind_uses_screenshot_budget` / `input_kind_assembles_single_chunk` / `registered_kinds_are_distinct`（防复制粘贴写重）。
+- **转发**：`core/src/dispatch/mod.rs` 的私有 `use bof_chunks::{…}` 列表补上四个新常量，加 `#[allow(unused_imports)]` 与注释（当前没有引用点，等 handler 直接可用）。
+- **验证**：`cargo fmt` 改写后 `cargo fmt --check` clean；`cargo clippy -p smartlink-core --all-targets` 对本轮文件 0 warning（加 `-D warnings` 会撞历史 13 条测试告警，仓库策略是裸 clippy，不追加 `-D warnings`）；裸 `cargo check` 通过；`cargo test -p smartlink-core --lib -- --test-threads=1 bof` **31 passed / 0 failed**；全量 `cargo test -p smartlink-core --lib -- --test-threads=1` **2141 passed / 0 failed**（基线 2136 + 5）。
+- **偏差**：无。四个文件 UTF-8 无 BOM + LF 已核验（`crlf 0 / bom False`）。
+- **遗留**：仍是「登记完，没接线」——Specter `bofs/` 只有 `clipboard / input / rportfwd / screenshot`，2530 / 2560 / 2590 / 2600 没有发射点；`assembly.rs` 继续丢弃这四种；真机 10.10.10.61 未验；入队复位 `BofChunkTracker` 未做（闭包局部变量，需先给分片表一个共享句柄）。
+- **下一步**：子项 6 = 2530 / 2560 走真 KCP（规格见 11.55：单 socket 首字节 `0x01` 屏幕帧 / `0x02` KCP、`conv` 由 session id 派生、tick 10 ms、窗口 128、每 tick 发送上限、`SlTransportSend` / `SlTransportRecv` 桥接；Cargo 无 kcp 依赖，手写 ARQ 约 2k 行，**必须先再拆子项**）；子项 7 = 2590 屏幕流 BOF（最高风险，最后做）。
