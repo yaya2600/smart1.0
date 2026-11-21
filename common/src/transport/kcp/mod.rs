@@ -9,14 +9,19 @@
 //! socket 上的屏幕流挤掉。
 
 pub mod arq;
+// 发送侧收尾（ACK / 重传 / 每 tick 发送）单独成文件，避免 arq.rs 越过 300 行。
+mod arq_flush;
 pub mod segment;
 
 pub use arq::{
     KCP_DEAD_LINK_MULT, KCP_FAST_RESEND_SKIP, KCP_RTO_DEF_MS, KCP_RTO_MAX_MS, KCP_RTO_MIN_MS,
     KcpRto, KcpSendEntry, KcpSendState, KcpSender,
 };
+pub use arq_flush::{KCP_MAX_SEGMENTS_PER_TICK, KCP_RTO_BACKOFF_MULT, KcpOutbound};
 pub use segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment, KcpSegmentError};
 
+#[cfg(test)]
+mod arq_flush_tests;
 #[cfg(test)]
 mod arq_tests;
 #[cfg(test)]

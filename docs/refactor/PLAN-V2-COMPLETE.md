@@ -1712,3 +1712,19 @@ test result: ok · 29.87s
 - **质量门**：`cargo check -p red-cell-common --all-features` 与 `--no-default-features` 均 0 error；`cargo fmt --check` clean；`cargo clippy -p red-cell-common --all-targets` 仅剩仓库原有告警（`crypto/agent_transport/tests.rs:887` 未用 `HTTP_PROFILE`），`transport::kcp::arq` 0 告警；`cargo test -p red-cell-common --lib -- --test-threads=1 arq` **12 passed**，`transport` 过滤 **95 passed / 0 failed**。
 - **偏差**：`pub use` 顺序由 `cargo fmt` 重排（arq 排在 segment 之前），无功能影响。
 - **下一步**：子项 6 第二刀 = ACK 处理 + 快速重传 + 超时扫描 + `update(now_ms)` 产出待发段；第三刀 = 接收队列 / `recv()` / 窗口通告 / `KCP_MAX_SEGMENTS_PER_TICK`；之后才是 `screen_udp.rs` mux 接线（先跑屏幕测试基线）与 `SlTransportSend` / `SlTransportRecv` 桥接。
+
+### 11.61 第七十六轮 · KCP ARQ ACK 处理 + 快速/超时重传 + 每 tick 发送上限（2026-11-21）
+
+- **工单（用户原话）**：「继续做不要停」——延续子项 6，本轮做 ARQ 发送侧第二刀：ACK 推进、快速重传、超时退避、每 tick 发送预算；不碰接收方向、不碰 `screen_udp.rs`、不碰 Specter。
+- **新增 `common/src/transport/kcp/arq_flush.rs`（非空 136 行）**，用独立的 `impl KcpSender` 块挂到 `arq.rs` 的类型上，第一刀的任何签名都没改：
+  - 常量：`KCP_MAX_SEGMENTS_PER_TICK = 64`（KCP lane 与屏幕流共用同一个 socket，一次 flush 不能把 128 段全塞进去）、`KCP_RTO_BACKOFF_MULT = 2`、私有 `KCP_RTT_SAMPLE_FLOOR_MS = 1`（同一 tick 内收发时差为 0 会把 `srtt` 压成 0）。
+  - `KcpOutbound { segment: KcpSegment, payload: Vec<u8> }`：出队时克隆载荷。理由写在注释里——调用方要拿它调 `KcpSegment::encode`，借用 `buf` 期间取不出其中的 `Vec<u8>`；单段上限 1175 字节，克隆代价可忽略。`wnd` 暂填 0，等第三刀窗口通告落地。
+  - `input_ack(ack_sn, now_ms)`：累计确认语义。`sn <= ack_sn` 标 `Acked`，并且只在 `xmit == 1` 时采样 RTT（Karn 规则：重传过的段分不清哪次到达）；`sn > ack_sn` 的 `Sent` 段 `fast_ack += 1`，达到 `KCP_FAST_RESEND_SKIP` 转 `Lost` 并记 `resend_ts = now_ms`；陈旧 ACK 直接 return（重复计数会把正常段误判丢包）；越界 ACK 按 `next_sn - 1` 截断；最后只回收队头连续的 `Acked`，乱序空洞留在队列里。
+  - `update(now_ms) -> Vec<KcpOutbound>`：三段扫描，优先级 `Lost`（快速重传）→ `Sent` 且 `now_ms >= resend_ts`（超时，`rto *= 2` 并夹 `KCP_RTO_MAX_MS`）→ `Queued` 且 `sn < snd_una + window`（首次发送，`xmit = 1`、`rto` 取当前估计、推进 `snd_nxt`）。每段扫描都受 `KCP_MAX_SEGMENTS_PER_TICK` 截断，被截断的段保持原状态留到下一个 tick。
+  - `is_dead_link(now_ms)`：只看队头且 `xmit > 0`，比较 `now_ms - ts > rto * 20`。逐段判断会互相打架，死链按整条连接处理。
+- **新增 `common/src/transport/kcp/arq_flush_tests.rs`（非空 152 行），14 条单测**：窗口内首发并推进 `snd_nxt`、窗口外按住不发、累计 ACK 回收队头、越界 ACK 截断、陈旧 ACK 忽略、乱序 ACK 留空洞、重复跳过触发快速重传、`Lost` 段先于新段重发、超时重传且 RTO 翻倍、退避夹上限、每 tick 上限拆批（128 段拆成 64 + 64）、首样本 RTT 更新（40 → srtt 40 / rttvar 20 / rto 120）、重传段不采样 RTT、死链门限按 `rto * 20`。
+- **注册**：`kcp/mod.rs` 加私有 `mod arq_flush;`、`pub use arq_flush::{KCP_MAX_SEGMENTS_PER_TICK, KCP_RTO_BACKOFF_MULT, KcpOutbound};`、`#[cfg(test)] mod arq_flush_tests;`。
+- **质量门**：`cargo check -p red-cell-common --all-features` 与 `--no-default-features` 均 0 error；`cargo fmt -p red-cell-common` 后 `--check` clean；`cargo clippy -p red-cell-common --all-targets` 对 `transport::kcp` 0 告警（只剩仓库原有的 `lint_inheritance` `needless_borrow` 一条测试告警）；`cargo test -p red-cell-common --lib -- --test-threads=1 arq` **26 passed / 0 failed**（12 + 14），`transport` 过滤 **109 passed / 0 failed**（基线 95 + 14）。
+- **偏差**：`arq_flush.rs` 没用 `copy con` 灌 GBK，改用 `[System.IO.File]::WriteAllText` 直写 UTF-8（先跑中文探针确认工具链不丢字），两个新文件核验 `crlf 0 / bom False`。原 `copy con` 会话内容为空，已丢弃。
+- **遗留**：接收方向（`rcv_buf` / `recv()` / 乱序缓存 / `wnd` 通告）未做，因此 `KcpOutbound.segment.wnd` 恒为 0，对端暂时不能按窗口限流；对端窗口为 0 时也没有 `WindowAsk` 探测；`snd_nxt` 只前进不回收，`in_flight()` 仍按 `next_sn - snd_una` 算。
+- **下一步**：子项 6 第三刀 = 接收侧 `rcv_buf` / `recv()` / 乱序缓存 / 窗口通告，并回填 `KcpOutbound.segment.wnd`；之后才是 `screen_udp.rs` mux 接线（先跑现有屏幕测试基线）、conv 接入、`SlTransportSend` / `SlTransportRecv` 桥接。
