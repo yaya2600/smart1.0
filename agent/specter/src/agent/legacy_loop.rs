@@ -215,7 +215,12 @@ impl SpecterAgent {
                     continue;
                 }
 
-                let result = dispatch::dispatch(
+                // 屏幕 UDP 通道上的 KCP 会话（只有 Windows 建链后才有）。
+                #[cfg(windows)]
+                let transport = self.screen_udp.as_ref().and_then(|udp| udp.kcp_session());
+                #[cfg(not(windows))]
+                let transport = None;
+                let result = dispatch::dispatch_with_transport(
                     package,
                     &mut self.config,
                     &mut self.token_vault,
@@ -224,6 +229,7 @@ impl SpecterAgent {
                     &mut self.job_store,
                     &mut self.ps_scripts,
                     &self.bof_output_queue,
+                    transport,
                 );
                 if self.handle_dispatch_result(package.request_id, result).await {
                     // Exit requested — terminate.

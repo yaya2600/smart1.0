@@ -680,6 +680,10 @@ pub(crate) fn resolve_beacon_api(sym_name: &str) -> Option<u64> {
         "SlTcpRecv" => crate::bof_net::sl_tcp_recv as *const () as u64,
         "SlTcpShutdown" => crate::bof_net::sl_tcp_shutdown as *const () as u64,
         "SlTcpClose" => crate::bof_net::sl_tcp_close as *const () as u64,
+        // 子项 6 新增：BOF 复用的 KCP lane 收发（走 2590 屏幕 UDP socket）。
+        // 无会话或参数非法时返回负数，与 SlTcp* 的错误约定一致。
+        "SlTransportSend" => crate::bof_transport::sl_transport_send as *const () as u64,
+        "SlTransportRecv" => crate::bof_transport::sl_transport_recv as *const () as u64,
         // Utility APIs
         "toWideChar" => to_wide_char as *const () as u64,
         _ => {

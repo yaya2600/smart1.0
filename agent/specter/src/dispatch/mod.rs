@@ -47,8 +47,10 @@ mod uninstall;
 
 use std::collections::HashMap;
 use std::io::Write as _;
+use std::sync::{Arc, Mutex};
 
 use red_cell_common::demon::{DemonCallback, DemonCommand, DemonPackage};
+use red_cell_common::transport::kcp::KcpSession;
 use tracing::{info, warn};
 
 use crate::coffeeldr::BofOutputQueue;
@@ -401,6 +403,7 @@ fn error_output_response(text: &str) -> DispatchResult {
 ///
 /// The [`DispatchResult`] must be transmitted back to the server using the
 /// `request_id` from the original package.
+/// 兼容入口：不带 KCP 传输会话的派发（测试与旧调用点使用）。
 pub fn dispatch(
     package: &DemonPackage,
     config: &mut SpecterConfig,
@@ -410,6 +413,37 @@ pub fn dispatch(
     job_store: &mut JobStore,
     ps_scripts: &mut PsScriptStore,
     bof_output_queue: &BofOutputQueue,
+) -> DispatchResult {
+    dispatch_with_transport(
+        package,
+        config,
+        token_vault,
+        downloads,
+        mem_files,
+        job_store,
+        ps_scripts,
+        bof_output_queue,
+        None,
+    )
+}
+
+/// 携带 KCP 传输会话的派发。
+///
+/// `CommandInlineExecute` 会把该会话交给 BOF 线程，供 `SlTransportSend/Recv`
+/// 复用 2590 屏幕 UDP 通道；其它命令忽略它。
+// 参数与 8 参 `dispatch` 基线对齐，只多一个 transport；拆成结构体会让所有
+// 既有调用点跟着改，收益不抵成本，因此显式放开该 lint。
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_with_transport(
+    package: &DemonPackage,
+    config: &mut SpecterConfig,
+    token_vault: &mut TokenVault,
+    downloads: &mut DownloadTracker,
+    mem_files: &mut MemFileStore,
+    job_store: &mut JobStore,
+    ps_scripts: &mut PsScriptStore,
+    bof_output_queue: &BofOutputQueue,
+    transport: Option<Arc<Mutex<KcpSession>>>,
 ) -> DispatchResult {
     let cmd = match DemonCommand::try_from(package.command_id) {
         Ok(c) => c,
@@ -453,6 +487,7 @@ pub fn dispatch(
             mem_files,
             job_store,
             bof_output_queue,
+            transport.clone(),
         ),
         DemonCommand::CommandJob => assembly::handle_job(&package.payload, job_store),
         DemonCommand::CommandPsImport => {

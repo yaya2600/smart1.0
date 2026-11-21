@@ -27,6 +27,7 @@ fn inline_execute_short_payload_returns_could_not_run() {
         &mut HashMap::new(),
         &mut JobStore::new(),
         &crate::coffeeldr::new_bof_output_queue(),
+        None,
     );
     let DispatchResult::Respond(resp) = result else {
         panic!("expected Respond");
@@ -59,6 +60,7 @@ fn inline_execute_missing_memfile_returns_could_not_run() {
         &mut HashMap::new(),
         &mut JobStore::new(),
         &crate::coffeeldr::new_bof_output_queue(),
+        None,
     );
     let DispatchResult::Respond(resp) = result else {
         panic!("expected Respond");
@@ -89,6 +91,7 @@ fn inline_execute_incomplete_memfile_returns_could_not_run() {
         &mut mem_files,
         &mut JobStore::new(),
         &crate::coffeeldr::new_bof_output_queue(),
+        None,
     );
     let DispatchResult::Respond(resp) = result else {
         panic!("expected Respond");
@@ -121,6 +124,7 @@ fn inline_execute_with_valid_memfiles_attempts_execution() {
         &mut mem_files,
         &mut JobStore::new(),
         &crate::coffeeldr::new_bof_output_queue(),
+        None,
     );
     // Should get some kind of response (BOF_COULD_NOT_RUN on invalid COFF)
     match result {

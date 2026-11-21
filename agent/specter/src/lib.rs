@@ -9,6 +9,7 @@ pub mod agent;
 pub mod beacon_api;
 pub mod bof_context;
 pub mod bof_net;
+pub mod bof_transport;
 pub mod bypass;
 pub mod coffeeldr;
 pub mod config;

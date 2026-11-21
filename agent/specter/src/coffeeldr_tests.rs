@@ -60,6 +60,7 @@ fn threaded_non_windows_stub_returns_none() {
         42,
         BofContext { spawn64: None, spawn32: None },
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
     );
     assert!(result.is_none());
 }

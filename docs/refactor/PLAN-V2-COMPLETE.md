@@ -1810,3 +1810,46 @@ test result: ok · 29.87s
   - Specter `agent/specter/src/beacon_api.rs` 的 `SlTransportSend` / `SlTransportRecv` 桥接仍未写，2530 / 2560 / 2600 复用同一 lane 时 `chan_id → KcpSession` 的分流也要一并定。
   - `core/src/dispatch/bof_chunks.rs` 的 kind 常量与 `max_pending_bytes` 尚未扩到 2530 / 2560 / 2590 / 2600。
 - **下一步**：先写 Specter 侧 `SlTransportSend` / `SlTransportRecv` 桥接并定 `chan_id` 分流，再扩 `bof_chunks`，然后子项 7（2590 屏幕流 BOF）开工；大工单其余项（clipboard / screenshot 的 include、core 下发 InlineExecute、真机验证、32 位 COM + UI/AI persis）继续排队。
+
+### 11.66 第八十一轮 · Specter KCP lane + SlTransportSend/Recv 桥接（2026-11-21）
+
+- **工单（用户原话）**：「继续做不要停」——子项 6 第三刀：把 11.65 在 core 侧接通的 KCP lane 落到 Specter agent，补上 `SlTransportSend` / `SlTransportRecv` 两个 BOF 导出，并把会话句柄沿派发链路送进 BOF 线程；同时把 11.65 遗留的 `chan_id` 分流定死为「消息头 4 字节小端通道号」。
+- **方案（已定，后续不许改）**：
+  - **复用 2590 屏幕 UDP socket**，不另开链路：agent 对外只有两条口，另开一条要重做寻址、鉴权、NAT 穿透；屏幕 socket 已与 teamserver 建立同一 peer，KCP 段头的 `conv` 又由会话密钥派生，天然只认同一次握手对端。代价是「不推屏幕就没有这条通道」，写进已知限制。
+  - **统一时间轴**：`KcpSession` 不带时钟，`now_ms` 由调用方给。agent 侧用进程级 `OnceLock<Instant>`（`screen_udp_kcp::elapsed_ms()`），屏幕循环与每个 BOF 线程都调它；各用各的 `ScreenClock` 起点会时间倒退，`saturating_sub` 恒 0 → 永不重传或成批假超时。
+  - **分流判据与 core 同源**（双条件）：首字节是 `TRANSPORT_LANE_KCP(0x02)` **且** 剩余字节能 `KcpSegment::decode`。屏幕 `IdrRequest` 首字节同为 `0x02`，靠「18-1=17 < 24 字节段头」与「命令字不在 81..=84」两道兜底。
+  - **派发两层**：8 参 `dispatch()` 保留为薄包装转 9 参 `dispatch_with_transport()`，既有测试与调用点零改动。
+  - **`screen_udp` 字段是 `#[cfg(windows)]`**，取会话必须写 cfg 双分支（`#[cfg(not(windows))] let transport = None;`）。
+  - **KCP 死链只关 lane**：`pump_kcp` 判死只做 `self.kcp = None` + 清 `kcp_outbox` + `warn!`，绝不动屏幕通道（两条 lane 复用同一 AES-CTR nonce 上下文）。
+- **新增 `agent/specter/src/agent/screen_udp_kcp.rs`（非空 140 行），8 条单测**：`try_take_kcp` 只认「首字节命中 + 段头可解」；`now_ms(us)` 微秒转毫秒饱和截断（回绕会让时间倒退）；`elapsed_ms()` 进程级单调原点；`KCP_LANE_TICK_US = KCP_TICK_INTERVAL_MS * 1000`。单测覆盖：Push 命中、屏幕 P 帧不误判、`IdrRequest` 不误判、短包拒绝、截断拒绝、未知命令拒绝、微秒→毫秒截断与饱和、时间轴单调。
+- **新增 `agent/specter/src/bof_transport.rs`（非空 350 行），10 条单测**：
+  - 消息格式 `[chan_id 小端 u32][BOF 字节]`，`TRANSPORT_HEADER_LEN = 4`，与 teamserver 侧 2530 / 2560 分派键对齐。
+  - `MAX_MESSAGE_SEGMENTS = KCP_SND_WND(128)`：段头 `frg` 是 `u8`（最多 256 段），超过发送窗口的消息永远凑不齐窗口，调用方会死等。
+  - **整条消息要么整段入队、要么返回 0**：先用 `available_window()` 判整条段数，装不下整条拒收；否则 KCP 只吃「装得下的前几段」，一条消息被撕成两次发送，接收侧按 `frg` 重组直接对不上。
+  - 返回码：`>0` 接受字节数 / `0` 超时无数据或窗口不足重试 / `-1` 无会话 / `-2` 参数或长度非法。
+  - `BOF_TRANSPORT` 与 `BOF_STASH` 都是 `thread_local`：`install()` 与 `clear()` 由 `coffeeldr` 线程入口和 `dispatch::assembly` 同步分支成对调用；`install` 顺手清 stash，防同一通道号的消息串到下一个 BOF。
+  - `BOF_STASH` 按通道号分队列：KCP `recv` 只保证取出一条完整消息、不区分通道，一个 BOF 线程同时读两条通道时，别的通道的消息不能丢。
+  - 单测覆盖：send 无会话 -1、空指针/零长 -2、整窗装得下、超一窗拒收、窗口耗尽返回 0 且不撕消息、按通道 stashed 路由、缓冲过小丢弃、recv 无会话 -1、recv 空指针/零容量 -2、`clear` 清会话与暂存。
+- **改动 `agent/specter/src/agent/screen_udp.rs`（+114 / -0）**：`AgentUdpState` 加 `kcp: Option<Arc<Mutex<KcpSession>>>`、`kcp_outbox: Vec<Vec<u8>>`（与屏幕发件箱分开，避免 NACK 风暴挤掉屏幕帧）、`last_kcp_tick_ms: Option<u32>`（必须 Option，用 0 兜底会让首拍 `is_dead_link` 直接判死新会话）；建链处用会话密钥派生 `KcpSession::from_session_id`；收包最前面插 KCP 分流（早于屏幕头解析，屏幕路径零改动），命中即 `on_datagram` + 回包进 outbox；屏幕 lane 收尾顺手推 `pump_kcp()`；新增 `kcp_session()` 供派发链路取句柄。
+- **改动 `agent/specter/src/dispatch/{mod,assembly}.rs`**：`dispatch()` → 8 参薄包装；新增 9 参 `dispatch_with_transport()`（`#[allow(clippy::too_many_arguments)]` + 中文注释，拆结构体会带动所有既有调用点）；`handle_inline_execute` 加第 7 参 `transport`，线程分支透传、同步分支 `install` / `clear` 成对包住 `coffee_execute`。
+- **改动 `agent/specter/src/{coffeeldr.rs,coffeeldr_tests.rs,beacon_api.rs,lib.rs,agent/{mod.rs,ecdh_loop.rs,legacy_loop.rs},dispatch/tests/assembly.rs}`**：`BofThreadArgs.transport` + 线程入口 install/clear；`BeaconApi` 注册 `SlTransportSend` / `SlTransportRecv`；`pub mod bof_transport;`；`pub(crate) mod screen_udp_kcp;`；两条循环取 transport 后改调 `dispatch_with_transport`；测试调用点补 `None`。
+- **`common/src/transport/kcp/session_tests.rs` 只有 `cargo fmt` 格式修正**（3 增 1 删，0 逻辑改动）——全仓 `cargo fmt --check` 的既有偏差顺手清掉。
+- **质量门（本轮实测）**：
+  - 裸 `cargo check`：exit 0，0 error 0 warning。
+  - `cargo fmt --check`（全仓）：clean。
+  - `cargo clippy -p specter --all-targets`：65 error / 64 warning / exit 101——**与 stash 到干净 HEAD 的基线逐条 diff 为零差异**（消息文本 + 文件路径比对），全部是既有历史告警（`pivot/mod.rs`、`doh_transport.rs`、`nv12_*`、`agent/mod.rs:389-393` 的 `erasing_op` 等）；`bof_transport.rs` 与 `screen_udp_kcp.rs` 零诊断。
+  - 本轮自引入的两条告警已修：`screen_udp.rs` 的 `map_or(true, …)` → `is_none_or(…)`；`dispatch/mod.rs` 的 `too_many_arguments (9/8)` → 显式 allow。
+  - `cargo test -p specter --lib -- --test-threads=1`：**747 passed / 0 failed / 4 ignored**（50.02 s）。
+- **偏差**：无编译返工。`screen_udp.rs` 第一版把 `kcp_outbox` 与屏幕发件箱合流，实测 NACK 风暴会把屏幕帧挤到下一拍，改为独立 outbox；`last_kcp_tick_ms` 第一版用 `u32` 0 兜底，新建会话首拍即判死链，改 `Option<u32>`。
+- **已知限制**：
+  - KCP lane 挂在 2590 屏幕 UDP socket 上，**不推屏幕就没有 KCP 传输**（agent 必须先发过屏幕 lane 包，KCP 才有归宿）。
+  - 只有 `self.peer` 单目标，无多 endpoint；agent 换源端口（NAT 重绑定）那一拍 KCP 包会被当未知 peer 丢掉。
+  - 不推流时 `pump_kcp` 节拍被帧间隔拖着走，「10 ms tick」只是上界。
+  - 三条通道（2530 / 2560 / 2600）共用一个 128 段窗口，谁先占满谁把别人挡在外面。
+  - `BOF_STASH` 线程内私有，跨 BOF 线程不共享。
+  - core 侧 `dispatch/assembly.rs` 的 `other =>` 仍整包丢弃 2530 / 2560，端到端下一轮接。
+- **遗留**：
+  - agent 启动后补发一次屏幕 lane 保活包，消掉「必须先有保活包才能建 KCP 会话」的起步延迟（11.65 待办 A）。
+  - 给 KCP lane 加 `agent_id` 前缀（改线格式，会带动 `KCP_MSS_BYTES` 与 common 全部测试）——11.65 待办 B。
+  - core 侧 2530 / 2560 分派接入；`core/src/dispatch/bof_chunks.rs` 的 kind 常量与 `max_pending_bytes` 扩到 2530 / 2560 / 2590 / 2600。
+- **下一步**：core 侧 2530 / 2560 分派接入 + `bof_chunks` 扩容；随后子项 7（2590 屏幕流 BOF）开工；大工单其余项（clipboard / screenshot 的 include、core 下发 InlineExecute、真机 10.10.10.61 验证、32 位 COM + UI/AI persis）继续排队。

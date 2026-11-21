@@ -12,6 +12,9 @@ use crate::coffeeldr::BofOutputQueue;
 use crate::config::SpecterConfig;
 use crate::dotnet;
 use crate::job::JobStore;
+use std::sync::{Arc, Mutex};
+
+use red_cell_common::transport::kcp::KcpSession;
 
 #[cfg(windows)]
 use crate::job::JOB_TYPE_THREAD;
@@ -40,11 +43,12 @@ pub(super) fn handle_inline_execute(
     mem_files: &mut MemFileStore,
     job_store: &mut JobStore,
     bof_output_queue: &BofOutputQueue,
+    transport: Option<Arc<Mutex<KcpSession>>>,
 ) -> DispatchResult {
-    // job_store, bof_output_queue, and request_id are only consumed on Windows
-    // inside the #[cfg(windows)] block for threaded execution.
+    // job_store, bof_output_queue, request_id 只在 Windows 的线程分支里用；
+    // transport 在非 Windows 也没有屏幕通道，一并标记为已使用。
     #[cfg(not(windows))]
-    let _ = (job_store, bof_output_queue, request_id);
+    let _ = (job_store, bof_output_queue, request_id, transport);
 
     let mut offset = 0;
 
@@ -164,6 +168,7 @@ pub(super) fn handle_inline_execute(
             request_id,
             bof_ctx.clone(),
             stop_flag.clone(),
+            transport.clone(),
         ) {
             Some(handle) => {
                 let job_id = job_store.add(JOB_TYPE_THREAD, handle, request_id);
@@ -183,7 +188,10 @@ pub(super) fn handle_inline_execute(
     }
 
     // Execute the BOF synchronously (non-Windows, or when threaded spawn failed).
+    // 同步分支同样要装 KCP 会话：BOF 里可能直接调 SlTransportSend/Recv。
+    crate::bof_transport::install(transport);
     let result = coffeeldr::coffee_execute(&function_name, &bof_data, &arg_data, threaded);
+    crate::bof_transport::clear();
     coffeeldr::clear_bof_context();
 
     // Clean up memfiles

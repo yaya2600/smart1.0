@@ -8,9 +8,10 @@
 //! On non-Windows targets the loader returns an error immediately — BOF
 //! execution is only meaningful on a Windows host.
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
+use red_cell_common::transport::kcp::KcpSession;
 use tracing::warn;
 
 #[cfg(windows)]
@@ -896,6 +897,11 @@ struct BofThreadArgs {
     spawn_ctx: BofContext,
     /// 停止标志：与 JobStore 共享同一个 Arc，BOF 调 SlJobStopRequested 轮询。
     stop_flag: Arc<AtomicBool>,
+    /// 当前会话的 KCP 传输通道（复用 2590 屏幕 UDP socket）。
+    ///
+    /// `None` 表示屏幕 UDP 通道未建立，BOF 里的 `SlTransportSend/Recv`
+    /// 会直接返回 `-1`，而不是假装发送成功。
+    transport: Option<Arc<Mutex<KcpSession>>>,
 }
 
 /// Thread entry point for threaded BOF execution.
@@ -916,7 +922,10 @@ unsafe extern "system" fn bof_thread_entry(param: *mut std::ffi::c_void) -> u32 
     // 分片落点借用线程参数里的队列；线程参数在本函数返回前一直存活。
     let chunk_sink = BofChunkSink { queue: &args.output_queue, request_id: args.request_id };
     set_bof_chunk_sink(&chunk_sink);
+    // BOF 线程私有地持有 KCP 会话，供 SlTransportSend/Recv 使用。
+    crate::bof_transport::install(args.transport.clone());
     let result = coffee_execute(&args.function_name, &args.object_data, &args.arg_data, false);
+    crate::bof_transport::clear();
     clear_bof_chunk_sink();
     clear_bof_stop_flag();
     clear_bof_context();
@@ -963,6 +972,7 @@ pub fn coffee_execute_threaded(
     request_id: u32,
     spawn_ctx: BofContext,
     stop_flag: Arc<AtomicBool>,
+    transport: Option<Arc<Mutex<KcpSession>>>,
 ) -> Option<*mut core::ffi::c_void> {
     let args = Box::new(BofThreadArgs {
         function_name,
@@ -972,6 +982,7 @@ pub fn coffee_execute_threaded(
         request_id,
         spawn_ctx,
         stop_flag,
+        transport,
     });
     let param = Box::into_raw(args).cast::<std::ffi::c_void>();
 
@@ -1010,6 +1021,7 @@ pub fn coffee_execute_threaded(
     _request_id: u32,
     _spawn_ctx: BofContext,
     _stop_flag: Arc<AtomicBool>,
+    _transport: Option<Arc<Mutex<KcpSession>>>,
 ) -> Option<*mut core::ffi::c_void> {
     warn!("Threaded BOF execution is only supported on Windows");
     None

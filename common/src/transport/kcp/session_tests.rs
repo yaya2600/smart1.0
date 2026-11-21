@@ -7,7 +7,9 @@ use super::{KCP_MSS_BYTES, KCP_MTU_BYTES, derive_conv};
 
 /// 把一段测试数据填成可区分的内容，便于逐字节对拍。
 fn sample_bytes(len: usize) -> Vec<u8> {
-    (0..len).map(|index| u8::try_from(index % 251).expect("模 251 的余数必然落在 u8 范围")).collect()
+    (0..len)
+        .map(|index| u8::try_from(index % 251).expect("模 251 的余数必然落在 u8 范围"))
+        .collect()
 }
 
 /// 解析一个出站数据报：校验通道标识后返回段头与载荷。

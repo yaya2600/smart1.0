@@ -18,9 +18,11 @@
 
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::{Arc, Mutex};
 
 use red_cell_common::screen::channel::{ChannelAction, ChannelStats, ScreenChannel};
 use red_cell_common::screen::transport::{SCREEN_UDP_RECV_BUFFER_LEN, ScreenClock, poll_cycle};
+use red_cell_common::transport::kcp::{KCP_TICK_INTERVAL_MS, KcpSession};
 use tracing::{debug, info, warn};
 
 use crate::config::SpecterConfig;
@@ -64,6 +66,18 @@ pub(super) struct ScreenUdpTransport {
     keyframe_pending: bool,
     /// 发送失败累计次数（发送队列满、内核 `WouldBlock` 都算），仅供排障。
     send_failures: u64,
+    /// 与屏幕 lane 共用同一个 socket 的 KCP 会话；`None` 表示从未建立或已判定死链。
+    ///
+    /// 包成 `Arc<Mutex<_>>` 是因为 BOF 线程也要直接收发这条流（`SlTransportSend`
+    /// / `SlTransportRecv`），而屏幕循环还要同时 tick 同一个会话。
+    kcp: Option<Arc<Mutex<KcpSession>>>,
+    /// KCP 待发数据报；与屏幕 lane 的发件箱分开，避免一次 NACK 风暴把屏幕帧挤掉。
+    kcp_outbox: Vec<Vec<u8>>,
+    /// 上一次 KCP tick 的毫秒时刻；`None` 表示这一轮还没跑过第一拍。
+    ///
+    /// 必须是 `Option`：若用 0 兜底，`is_dead_link` 会在首拍就把一个刚建好的
+    /// 会话判死（它的存活判断基于「距离上次活动多少毫秒」）。
+    last_kcp_tick_ms: Option<u32>,
 }
 
 impl std::fmt::Debug for ScreenUdpTransport {
@@ -75,6 +89,7 @@ impl std::fmt::Debug for ScreenUdpTransport {
             .field("peer", &self.peer)
             .field("keyframe_pending", &self.keyframe_pending)
             .field("send_failures", &self.send_failures)
+            .field("kcp_active", &self.kcp.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -170,7 +185,20 @@ impl ScreenUdpTransport {
         };
 
         info!(peer = %peer, %host, port, "屏幕 UDP 传输已就绪");
-        Some(Self { socket, peer, channel, clock, keyframe_pending: false, send_failures: 0 })
+        // KCP 的连接号由会话密钥派生：两侧拿同一把 key 就得到同一个 conv，
+        // 不额外协商，也不会因为 agent 重启而串会话。
+        let kcp = Some(Arc::new(Mutex::new(KcpSession::from_session_id(session_key))));
+        Some(Self {
+            socket,
+            peer,
+            channel,
+            clock,
+            keyframe_pending: false,
+            send_failures: 0,
+            kcp,
+            kcp_outbox: Vec::new(),
+            last_kcp_tick_ms: None,
+        })
     }
 
     /// 推进一拍：收包 → 跑状态机 → 发包 → 处理事件。
@@ -190,6 +218,9 @@ impl ScreenUdpTransport {
             }
         }
         self.handle_actions(cycle.actions);
+        // 屏幕 lane 收尾后顺手推一拍 KCP：两条 lane 共用一个 socket，
+        // 但状态机、发件箱、超时判定完全独立。
+        self.pump_kcp();
     }
 
     /// 把一帧裸载荷交给通道分片发送，返回是否成功入队。
@@ -252,6 +283,23 @@ impl ScreenUdpTransport {
         loop {
             match self.socket.recv_from(&mut buffer) {
                 Ok((length, _source)) => {
+                    // KCP lane 必须先分流：同一个 socket 上的 KCP 包交给
+                    // `ScreenChannel` 会被判坏包，把拒绝计数刷成噪音。
+                    if let Some(datagram) = super::screen_udp_kcp::try_take_kcp(&buffer[..length]) {
+                        if let Some(slot) = self.kcp.as_ref() {
+                            match slot.lock() {
+                                Ok(mut session) => {
+                                    // ACK / 窗口通告都要立刻回，不能等下一拍 tick。
+                                    let replies = session
+                                        .on_datagram(datagram, super::screen_udp_kcp::elapsed_ms());
+                                    self.kcp_outbox.extend(replies);
+                                }
+                                Err(_) => warn!("KCP 会话锁中毒，丢弃本个数据报"),
+                            }
+                        }
+                        self.flush_kcp_outbox();
+                        continue;
+                    }
                     let actions = self.channel.on_datagram(&buffer[..length], now_us);
                     self.handle_actions(actions);
                 }
@@ -295,6 +343,70 @@ impl ScreenUdpTransport {
                     // 这里只记录，不停流。
                     warn!(frame_seq, missing, "屏幕 UDP 帧在重组窗口内未还原");
                 }
+            }
+        }
+    }
+
+    /// 取 KCP 会话句柄，供 BOF 线程直接收发。
+    ///
+    /// 锁中毒（持锁线程 panic）时返回 `None`，让 BOF 侧拿到 `-1` 而不是把
+    /// panic 顺着 FFI 边界扔进宿主进程。
+    pub(super) fn kcp_session(&self) -> Option<Arc<Mutex<KcpSession>>> {
+        self.kcp.as_ref().filter(|slot| slot.lock().is_ok()).map(Arc::clone)
+    }
+
+    /// 推进 KCP lane 一拍。
+    ///
+    /// 节拍独立于屏幕帧：只要两次 tick 之间不短于 [`KCP_TICK_INTERVAL_MS`]
+    /// 即可。推流停摆时 `pump` 会被帧间隔拖着变慢，KCP 的重传计时因此偏大，
+    /// 这是已知代价，换来的是一条 lane 完全不依赖另一条的存活。
+    fn pump_kcp(&mut self) {
+        let now = super::screen_udp_kcp::elapsed_ms();
+        let due =
+            self.last_kcp_tick_ms.is_none_or(|last| now.wrapping_sub(last) >= KCP_TICK_INTERVAL_MS);
+        if !due {
+            return;
+        }
+        self.last_kcp_tick_ms = Some(now);
+
+        let mut dead_conv = None;
+        if let Some(slot) = self.kcp.as_ref() {
+            match slot.lock() {
+                Ok(mut session) => {
+                    let datagrams = session.tick(now);
+                    self.kcp_outbox.extend(datagrams);
+                    if session.is_dead_link(now) {
+                        dead_conv = Some(session.conv());
+                    }
+                }
+                Err(_) => warn!("KCP 会话锁中毒，跳过本拍推进"),
+            }
+        }
+
+        if let Some(conv) = dead_conv {
+            // 死链只关 KCP lane：屏幕 lane 有自己的保活与关键帧恢复，
+            // 绝不能因为文件传输卡住就连带重置（那会复用 AES-CTR nonce）。
+            warn!(conv, "KCP 链路判定已死，关闭 KCP lane（屏幕 lane 不受影响）");
+            self.kcp = None;
+            self.kcp_outbox.clear();
+        }
+
+        self.flush_kcp_outbox();
+    }
+
+    /// 把 KCP 发件箱排空到 peer。
+    ///
+    /// 先 `mem::take` 再发送：`note_send_failure` 要 `&mut self`，持有
+    /// `Vec::drain` 的借用会和它冲突。
+    fn flush_kcp_outbox(&mut self) {
+        if self.kcp_outbox.is_empty() {
+            return;
+        }
+        let peer = self.peer;
+        let outbox = std::mem::take(&mut self.kcp_outbox);
+        for datagram in outbox {
+            if let Err(error) = self.socket.send_to(&datagram, peer) {
+                self.note_send_failure(&error, datagram.len());
             }
         }
     }

@@ -32,6 +32,7 @@ mod legacy_loop;
 mod pivot_bridge;
 mod screen_bridge;
 mod screen_udp;
+pub(crate) mod screen_udp_kcp;
 mod session_recovery;
 mod working_hours;
 

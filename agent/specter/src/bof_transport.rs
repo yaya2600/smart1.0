@@ -1,0 +1,389 @@
+//! BOF 可用的 KCP 可靠流桥接（`SlTransportSend` / `SlTransportRecv` 导出）。
+//!
+//! 用途：BOF 拿不到 Rust 的 socket 类型，但文件传输（2530 / 2560）需要一条
+//! 「有序、可靠、可重传」的通道。这里把屏幕 UDP socket 上那条 KCP lane 的会话
+//! 句柄直接借给 BOF 线程，按通道号复用同一条连接：
+//!
+//! ```text
+//! 消息载荷 = [chan_id 小端 u32][BOF 自己的字节]
+//! ```
+//!
+//! 为什么复用 2590 屏幕 UDP socket 而不是另开一条：agent 对外只开两条链路口，
+//! 另开一条就要再做一次寻址、鉴权、NAT 穿透；屏幕 socket 已经和 teamserver
+//! 建立了同一个 peer，KCP 段头里的 conv 又由会话密钥派生，天然只认同一次握手
+//! 的对端。代价是「不推屏幕就没有这条通道」，记录在 PLAN 的已知限制里。
+//!
+//! 返回约定（与 C 侧 `bofs/file_transfer` 对齐）：
+//! - `SlTransportSend`：`>0` 被接受的字节数、`0` 窗口不足请稍后重试、
+//!   `-1` 没有会话（未推流 / 链路已判死）、`-2` 参数或长度非法。
+//! - `SlTransportRecv`：`>0` 读到的字节数、`0` 超时无数据、
+//!   `-1` 没有会话、`-2` 参数非法。
+//!
+//! 整条消息要么整段入队、要么返回 `0`：KCP 的 `push_payload` 窗口不足时会
+//! 接受「装得下的前几段」，若调用方照这个语义重试，一条消息会被拆到两次发送
+//! 里，接收侧按 `frg` 重组时直接对不上。所以这里先用 `available_window()`
+//! 判整条消息的段数，装不下就整条拒收。
+
+#![allow(unsafe_code)] // 本模块只是把 KCP 会话包成 C ABI，安全性由 BOF 调用方保证
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use red_cell_common::transport::kcp::{KCP_MSS_BYTES, KCP_SND_WND, KcpSession};
+use tracing::warn;
+
+/// 通道头长度：通道号小端 `u32`。
+///
+/// 与 teamserver 侧 `2530 / 2560` 的分派键对齐，改动等于改协议。
+const TRANSPORT_HEADER_LEN: usize = 4;
+
+/// 单条消息允许的最大 KCP 段数。
+///
+/// 取发送窗口 [`KCP_SND_WND`]：比它大的消息永远凑不齐窗口，`send` 会一直
+/// 返回 `0`，调用方死等。段头 `frg` 是 `u8`（最多 256 段）也在这里一并兜住。
+const MAX_MESSAGE_SEGMENTS: usize = KCP_SND_WND as usize;
+
+/// 收端无数据时的轮询间隔。
+///
+/// 与 KCP tick 同一量级（10 ms）：BOF 线程阻塞在 `SlTransportRecv` 里时，
+/// 屏幕循环仍在别的线程推进 KCP，10 ms 轮询足够及时，也不会把 CPU 打满。
+const TRANSPORT_RECV_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// 参数或长度非法。
+const TRANSPORT_ERR_ARGUMENT: i32 = -2;
+/// 当前线程没有可用的 KCP 会话（未推流、链路已判死、锁中毒）。
+const TRANSPORT_ERR_SESSION: i32 = -1;
+/// 暂无数据 / 窗口不足，稍后重试。
+const TRANSPORT_NO_DATA: i32 = 0;
+
+thread_local! {
+    /// 当前 BOF 线程借用的 KCP 会话。
+    ///
+    /// 线程局部而不是全局：BOF 结束（线程退出）句柄自动失效，不会把一条已经
+    /// 停掉的会话留给下一个 BOF。`install` / `clear` 由 `coffeeldr` 与
+    /// `dispatch::assembly` 在 BOF 执行前后成对调用。
+    static BOF_TRANSPORT: RefCell<Option<Arc<Mutex<KcpSession>>>> = const { RefCell::new(None) };
+
+    /// 非本通道（或一次装不下）的消息暂存区，按通道号分队列。
+    ///
+    /// KCP 的 `recv` 只保证「取出一条完整消息」，不区分通道；一个 BOF 线程可能
+    /// 同时读两条通道，取到别的通道的消息不能丢，只能先存着等对应通道来取。
+    static BOF_STASH: RefCell<HashMap<u32, VecDeque<Vec<u8>>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// 把 KCP 会话挂到当前线程（`None` 表示不提供传输，等价于 [`clear`]）。
+pub(crate) fn install(session: Option<Arc<Mutex<KcpSession>>>) {
+    BOF_TRANSPORT.with(|cell| {
+        *cell.borrow_mut() = session;
+    });
+    // 新会话的通道号可能和上一条相同，残留消息会串到新 BOF 里。
+    BOF_STASH.with(|cell| cell.borrow_mut().clear());
+}
+
+/// 摘掉当前线程的 KCP 会话并清空暂存；BOF 结束时必须调用。
+pub(crate) fn clear() {
+    install(None);
+}
+
+/// 取当前线程借用的会话句柄。
+fn current_session() -> Option<Arc<Mutex<KcpSession>>> {
+    BOF_TRANSPORT.with(|cell| cell.borrow().as_ref().map(Arc::clone))
+}
+
+/// `int32_t SlTransportSend(uint32_t chan_id, const void *buf, uint32_t len)`
+///
+/// 把一条消息整条塞进 KCP 发送队列。返回被接受的字节数（= `len`），
+/// 窗口不足返回 `0`（整条未入队，调用方稍后整条重试）。
+pub(crate) unsafe extern "C" fn sl_transport_send(chan_id: u32, buf: *const u8, len: usize) -> i32 {
+    if buf.is_null() || len == 0 {
+        return TRANSPORT_ERR_ARGUMENT;
+    }
+    let Some(total) = TRANSPORT_HEADER_LEN.checked_add(len) else {
+        return TRANSPORT_ERR_ARGUMENT;
+    };
+    let segments = total.div_ceil(KCP_MSS_BYTES);
+    if segments > MAX_MESSAGE_SEGMENTS {
+        warn!(
+            chan_id,
+            len,
+            segments,
+            max_segments = MAX_MESSAGE_SEGMENTS,
+            "SlTransportSend: 消息超出单条上限，需要调用方先切片"
+        );
+        return TRANSPORT_ERR_ARGUMENT;
+    }
+
+    let Some(session) = current_session() else {
+        return TRANSPORT_ERR_SESSION;
+    };
+    let mut session = match session.lock() {
+        Ok(session) => session,
+        Err(_) => {
+            warn!(chan_id, "SlTransportSend: KCP 会话锁中毒");
+            return TRANSPORT_ERR_SESSION;
+        }
+    };
+    // 整条装不下就整条拒收：KCP 只会接受「装得下的前几段」，
+    // 让调用方按部分成功重试会把一条消息撕成两次发送。
+    if session.available_window() < segments {
+        return TRANSPORT_NO_DATA;
+    }
+
+    let mut message = Vec::with_capacity(total);
+    message.extend_from_slice(&chan_id.to_le_bytes());
+    // SAFETY: 调用方（BOF）保证 `buf` 在本次调用期间指向至少 `len` 个可读字节。
+    let payload = unsafe { std::slice::from_raw_parts(buf, len) };
+    message.extend_from_slice(payload);
+
+    let accepted = session.send(&message, crate::agent::screen_udp_kcp::elapsed_ms());
+    if accepted != message.len() {
+        // 窗口判定与 `send` 之间没有别人能插入（同一把锁），走到这里说明
+        // 发送队列内部还有更严格的限制；按失败返回，让 BOF 重试而不是发半条。
+        warn!(
+            chan_id,
+            len,
+            accepted,
+            expected = message.len(),
+            "SlTransportSend: KCP 只接受了部分字节，丢弃本次发送"
+        );
+        return TRANSPORT_ERR_SESSION;
+    }
+    i32::try_from(len).unwrap_or(i32::MAX)
+}
+
+/// `int32_t SlTransportRecv(uint32_t chan_id, void *buf, uint32_t max, uint32_t timeout_ms)`
+///
+/// 读一条发往 `chan_id` 的完整消息。`timeout_ms = 0` 只试一次。
+/// 消息比 `max` 长时整条丢弃（不留半条，避免下一次读把两条接在一起）。
+pub(crate) unsafe extern "C" fn sl_transport_recv(
+    chan_id: u32,
+    buf: *mut u8,
+    max: usize,
+    timeout_ms: u32,
+) -> i32 {
+    if buf.is_null() || max == 0 {
+        return TRANSPORT_ERR_ARGUMENT;
+    }
+    let Some(session) = current_session() else {
+        return TRANSPORT_ERR_SESSION;
+    };
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+
+    loop {
+        // 先看暂存：上一个通道号取消息时可能顺手把本通道的消息带出来了。
+        if let Some(message) = take_stashed(chan_id) {
+            if message.len() <= max {
+                // SAFETY: 调用方保证 `buf` 指向至少 `max` 个可写字节，
+                // 且 `message.len() <= max`。
+                unsafe { std::ptr::copy_nonoverlapping(message.as_ptr(), buf, message.len()) };
+                return i32::try_from(message.len()).unwrap_or(i32::MAX);
+            }
+            warn!(chan_id, len = message.len(), max, "SlTransportRecv: 缓冲太小，丢弃队头消息");
+            continue;
+        }
+
+        let message = match session.lock() {
+            Ok(mut session) => session.recv(),
+            Err(_) => {
+                warn!(chan_id, "SlTransportRecv: KCP 会话锁中毒");
+                return TRANSPORT_ERR_SESSION;
+            }
+        };
+        match message {
+            Some(message) => {
+                if message.len() < TRANSPORT_HEADER_LEN {
+                    // 少于 4 字节连通道号都没有，只能丢。合法发送侧不会产生。
+                    warn!(chan_id, len = message.len(), "SlTransportRecv: 消息短于通道头，丢弃");
+                    continue;
+                }
+                let (target_bytes, payload) = message.split_at(TRANSPORT_HEADER_LEN);
+                let target = u32::from_le_bytes([
+                    target_bytes[0],
+                    target_bytes[1],
+                    target_bytes[2],
+                    target_bytes[3],
+                ]);
+                if target == chan_id && payload.len() <= max {
+                    // SAFETY: 同上，`payload.len() <= max`。
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(payload.as_ptr(), buf, payload.len());
+                    }
+                    return i32::try_from(payload.len()).unwrap_or(i32::MAX);
+                }
+                // 别的通道，或本通道但缓冲不够：先存着，本通道下一轮处理。
+                stash(target, payload.to_vec());
+            }
+            None => {
+                if timeout_ms == 0 || Instant::now() >= deadline {
+                    return TRANSPORT_NO_DATA;
+                }
+                std::thread::sleep(TRANSPORT_RECV_POLL_INTERVAL);
+            }
+        }
+    }
+}
+
+/// 从暂存区取本通道队头消息。
+fn take_stashed(chan_id: u32) -> Option<Vec<u8>> {
+    BOF_STASH.with(|cell| {
+        let mut stash = cell.borrow_mut();
+        let queue = stash.get_mut(&chan_id)?;
+        let message = queue.pop_front();
+        if queue.is_empty() {
+            stash.remove(&chan_id);
+        }
+        message
+    })
+}
+
+/// 把一条不匹配的消息压进对应通道的暂存队列。
+fn stash(chan_id: u32, payload: Vec<u8>) {
+    BOF_STASH.with(|cell| {
+        cell.borrow_mut().entry(chan_id).or_default().push_back(payload);
+    });
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// 测试用连接号；收发两侧一致即可。
+    const CONV: u32 = 0x0102_0304;
+    /// 测试用通道号。
+    const CHAN: u32 = 7;
+
+    /// 每个用例开始前把线程局部状态清干净。
+    fn reset() {
+        clear();
+        BOF_STASH.with(|cell| cell.borrow_mut().clear());
+    }
+
+    /// 装一个空会话，返回句柄供用例检查内部状态。
+    fn install_session() -> Arc<Mutex<KcpSession>> {
+        let session = Arc::new(Mutex::new(KcpSession::new(CONV)));
+        install(Some(Arc::clone(&session)));
+        session
+    }
+
+    #[test]
+    fn send_without_session_reports_error() {
+        reset();
+        let payload = [0u8; 8];
+        let rc = unsafe { sl_transport_send(CHAN, payload.as_ptr(), payload.len()) };
+        assert_eq!(rc, TRANSPORT_ERR_SESSION);
+    }
+
+    #[test]
+    fn send_rejects_null_buffer_and_empty_payload() {
+        reset();
+        let _session = install_session();
+        assert_eq!(unsafe { sl_transport_send(CHAN, std::ptr::null(), 8) }, TRANSPORT_ERR_ARGUMENT);
+        let payload = [0u8; 1];
+        assert_eq!(unsafe { sl_transport_send(CHAN, payload.as_ptr(), 0) }, TRANSPORT_ERR_ARGUMENT);
+    }
+
+    #[test]
+    fn send_rejects_message_over_one_window() {
+        reset();
+        let _session = install_session();
+        // 129 段：比发送窗口多一段，永远等不到足够窗口，必须直接拒。
+        let len = MAX_MESSAGE_SEGMENTS * KCP_MSS_BYTES - TRANSPORT_HEADER_LEN + 1;
+        let payload = vec![0u8; len];
+        let rc = unsafe { sl_transport_send(CHAN, payload.as_ptr(), payload.len()) };
+        assert_eq!(rc, TRANSPORT_ERR_ARGUMENT);
+    }
+
+    #[test]
+    fn send_accepts_message_that_exactly_fills_window() {
+        reset();
+        let session = install_session();
+        // 恰好 128 段（含 4 字节通道头），应整条被接受。
+        let len = MAX_MESSAGE_SEGMENTS * KCP_MSS_BYTES - TRANSPORT_HEADER_LEN;
+        let payload = vec![0u8; len];
+        let rc = unsafe { sl_transport_send(CHAN, payload.as_ptr(), payload.len()) };
+        assert_eq!(rc, i32::try_from(len).unwrap());
+        assert_eq!(session.lock().unwrap().available_window(), 0);
+    }
+
+    #[test]
+    fn send_returns_retry_when_window_is_exhausted_without_tearing() {
+        reset();
+        let session = install_session();
+        let full = vec![0u8; MAX_MESSAGE_SEGMENTS * KCP_MSS_BYTES - TRANSPORT_HEADER_LEN];
+        let rc = unsafe { sl_transport_send(CHAN, full.as_ptr(), full.len()) };
+        assert_eq!(rc, i32::try_from(full.len()).unwrap());
+
+        // 窗口已满：整条拒收，窗口不能被再占掉哪怕一段。
+        let extra = [0u8; 8];
+        let rc = unsafe { sl_transport_send(CHAN, extra.as_ptr(), extra.len()) };
+        assert_eq!(rc, TRANSPORT_NO_DATA);
+        assert_eq!(session.lock().unwrap().available_window(), 0);
+    }
+
+    #[test]
+    fn recv_routes_stashed_messages_by_channel() {
+        reset();
+        let _session = install_session();
+        stash(5, vec![1, 2, 3]);
+        stash(6, vec![9, 8, 7, 6]);
+
+        let mut buf = [0u8; 8];
+        let rc = unsafe { sl_transport_recv(5, buf.as_mut_ptr(), buf.len(), 0) };
+        assert_eq!(rc, 3);
+        assert_eq!(&buf[..3], &[1, 2, 3]);
+
+        let rc = unsafe { sl_transport_recv(6, buf.as_mut_ptr(), buf.len(), 0) };
+        assert_eq!(rc, 4);
+        assert_eq!(&buf[..4], &[9, 8, 7, 6]);
+    }
+
+    #[test]
+    fn recv_drops_message_larger_than_buffer() {
+        reset();
+        let _session = install_session();
+        stash(CHAN, vec![1, 2, 3, 4, 5]);
+
+        let mut buf = [0u8; 2];
+        let rc = unsafe { sl_transport_recv(CHAN, buf.as_mut_ptr(), buf.len(), 0) };
+        assert_eq!(rc, TRANSPORT_NO_DATA);
+        // 队头已整条丢弃，不会在下次读里出现半条。
+        assert!(take_stashed(CHAN).is_none());
+    }
+
+    #[test]
+    fn recv_without_session_reports_error() {
+        reset();
+        let mut buf = [0u8; 4];
+        let rc = unsafe { sl_transport_recv(CHAN, buf.as_mut_ptr(), buf.len(), 0) };
+        assert_eq!(rc, TRANSPORT_ERR_SESSION);
+    }
+
+    #[test]
+    fn recv_rejects_null_buffer_and_zero_capacity() {
+        reset();
+        let _session = install_session();
+        assert_eq!(
+            unsafe { sl_transport_recv(CHAN, std::ptr::null_mut(), 4, 0) },
+            TRANSPORT_ERR_ARGUMENT
+        );
+        let mut buf = [0u8; 4];
+        assert_eq!(
+            unsafe { sl_transport_recv(CHAN, buf.as_mut_ptr(), 0, 0) },
+            TRANSPORT_ERR_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn clear_drops_session_and_stash() {
+        reset();
+        let _session = install_session();
+        stash(CHAN, vec![1]);
+        clear();
+        assert!(current_session().is_none());
+        assert!(take_stashed(CHAN).is_none());
+    }
+}
