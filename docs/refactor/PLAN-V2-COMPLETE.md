@@ -1698,3 +1698,17 @@ test result: ok · 29.87s
 - **质量门**：`cargo check -p red-cell-common --all-features` 与 `--no-default-features` 均 0 error（后者证明 agent 侧不依赖服务端特性）；`cargo fmt --check` clean；`cargo clippy -p red-cell-common --all-targets` 只剩仓库原有告警（`config/tests/profile.rs:6` 未用导入等），`transport::kcp` 0 告警；`cargo test -p red-cell-common --lib -- --test-threads=1 transport` **9 passed / 0 failed**（整个 lib 83 passed）。
 - **偏差**：`kcp/mod.rs` / `segment.rs` / `tests.rs` 先用 `copy con` 落盘成 GBK+CRLF，已跑 `conv.py` + `fix.py`，五个改动文件核验 `crlf 0 / bom False`。
 - **下一步**：子项 6 第二步 = ARQ 引擎（`snd_queue` / `snd_buf` / `rcv_buf`、`send` / `recv` / `update(now_ms)` / `input` / `flush`，RTO srtt/rttvar 与快速重传），必须再拆 2–3 轮，单轮 ≤300 非空行；之后才是每 tick 发送上限、`screen_udp.rs` mux 接线（先跑现有屏幕测试基线）、conv 接入、`SlTransportSend` / `SlTransportRecv` 桥接。
+
+### 11.60 第七十五轮 · KCP ARQ 发送队列 + RTO 估计（2026-11-21）
+
+- **工单（用户原话）**：「继续做不要停」——延续 11.58 / 11.59 的子项 6。本轮做 ARQ 引擎第一刀：只落「切段入队 + RTO 估计」，不碰 ACK、不碰重传扫描、不碰接收方向。
+- **新增 `common/src/transport/kcp/arq.rs`（非空 132 行）**：
+  - 常量：`KCP_RTO_MIN_MS = 30`、`KCP_RTO_DEF_MS = 200`、`KCP_RTO_MAX_MS = 60_000`、`KCP_FAST_RESEND_SKIP = KCP_DEFAULT_RESEND`（=2）、`KCP_DEAD_LINK_MULT = 20`，每项中文注释写单位与取值来源。
+  - `KcpSendState { Queued, Sent, Acked, Lost }` 每值注释；`KcpSendEntry` 九字段（`sn` / `frg` / `ts` / `rto` / `xmit` / `fast_ack` / `payload` / `state` / `resend_ts`）逐条 pub 注释。
+  - `KcpRto { srtt, rttvar, rto }` + `new()`（无样本时 `rto = KCP_RTO_DEF_MS`）+ `update(rtt_ms)`：首样本 `srtt = rtt` / `rttvar = rtt / 2`，之后 `rttvar += (rtt - rttvar) / 4`、`srtt += (rtt - srtt) / 8`，差值走 i64 防无符号回绕，最终 `rto = srtt + 4 * rttvar` 夹到 `[30, 60000]`；`dead_link_ms() = rto * 20`。
+  - `KcpSender { conv, next_sn, snd_una, snd_nxt, window, buf, rto }` + `new(conv)`（窗口取 `KCP_SND_WND`）+ `in_flight()` + `available_window()` + `push_payload(bytes, now_ms)`：按 `KCP_MSS_BYTES` 切片、`frg` 从总片数减一递减到 0、入队即分配 `sn`、状态 `Queued`、窗口不足时只收整段并返回实际接受字节数（半段不缓存）。
+- **新增 `common/src/transport/kcp/arq_tests.rs`（非空 110 行）**：12 条单测——默认 RTO、首样本基线、大样本更新（rttvar 125 / srtt 137 / rto 637）、下限夹取、上限夹取、快速重传阈值与 `KCP_DEFAULT_RESEND` 同源、死链倍数、按 MSS 切三段且 `frg = [2,1,0]` 与尾段字节原样、窗口不足只收两段、空 payload 无副作用、`available_window` 随在途段收缩、`conv` 保留且计数从 0 起。
+- **注册**：`kcp/mod.rs` 加 `pub mod arq;`、`pub use arq::{ KCP_DEAD_LINK_MULT, KCP_FAST_RESEND_SKIP, KCP_RTO_DEF_MS, KCP_RTO_MAX_MS, KCP_RTO_MIN_MS, KcpRto, KcpSendEntry, KcpSendState, KcpSender };`、`#[cfg(test)] mod arq_tests;`。
+- **质量门**：`cargo check -p red-cell-common --all-features` 与 `--no-default-features` 均 0 error；`cargo fmt --check` clean；`cargo clippy -p red-cell-common --all-targets` 仅剩仓库原有告警（`crypto/agent_transport/tests.rs:887` 未用 `HTTP_PROFILE`），`transport::kcp::arq` 0 告警；`cargo test -p red-cell-common --lib -- --test-threads=1 arq` **12 passed**，`transport` 过滤 **95 passed / 0 failed**。
+- **偏差**：`pub use` 顺序由 `cargo fmt` 重排（arq 排在 segment 之前），无功能影响。
+- **下一步**：子项 6 第二刀 = ACK 处理 + 快速重传 + 超时扫描 + `update(now_ms)` 产出待发段；第三刀 = 接收队列 / `recv()` / 窗口通告 / `KCP_MAX_SEGMENTS_PER_TICK`；之后才是 `screen_udp.rs` mux 接线（先跑屏幕测试基线）与 `SlTransportSend` / `SlTransportRecv` 桥接。

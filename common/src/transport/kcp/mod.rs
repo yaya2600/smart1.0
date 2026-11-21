@@ -8,10 +8,17 @@
 //! 丢包时会持续重传，因此调用方必须每 tick 设发送上限，否则会把同一
 //! socket 上的屏幕流挤掉。
 
+pub mod arq;
 pub mod segment;
 
+pub use arq::{
+    KCP_DEAD_LINK_MULT, KCP_FAST_RESEND_SKIP, KCP_RTO_DEF_MS, KCP_RTO_MAX_MS, KCP_RTO_MIN_MS,
+    KcpRto, KcpSendEntry, KcpSendState, KcpSender,
+};
 pub use segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment, KcpSegmentError};
 
+#[cfg(test)]
+mod arq_tests;
 #[cfg(test)]
 mod tests;
 
