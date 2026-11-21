@@ -34,6 +34,10 @@ pub const BOF_SYMBOL_NOT_FOUND: u32 = 2;
 pub const BOF_RAN_OK: u32 = 3;
 /// The COFF loader could not start the BOF at all.
 pub const BOF_COULD_NOT_RUN: u32 = 4;
+/// 本项目扩展：`SlEmitChunk` 发出的分片结果（0x53，ASCII 'S'）。
+///
+/// Havoc 上游只用 0x00 / 0x0d / 1..=4，取一个不冲突的值。
+pub const BOF_CALLBACK_CHUNK: u32 = 0x53;
 
 /// Result of a BOF execution attempt.
 #[derive(Debug)]
@@ -154,4 +158,36 @@ pub fn bof_stop_requested() -> bool {
     // SAFETY: 指针由 set_bof_stop_flag 安装，调用方保证其在清除前有效；
     // 对 AtomicBool 的并发读取本身是安全的。
     unsafe { (*ptr).load(Ordering::SeqCst) }
+}
+
+// ─── BOF 分片输出落点（线程局部） ─────────────────────────────────────────
+
+/// `SlEmitChunk` 往哪里写：指向本次 BOF 线程共享的输出队列和任务号。
+///
+/// 用裸指针而不是 `Arc`，是为了和停止标志保持同一套部署方式：线程参数
+/// （`BofThreadArgs`）持有队列的 `Arc`，生命周期覆盖整段 BOF 执行，
+/// 这里只借用地址，不做引用计数。
+pub struct BofChunkSink {
+    /// 本次 BOF 的输出队列地址；由线程参数里的 `Arc` 保活。
+    pub queue: *const BofOutputQueue,
+    /// 本次 BOF 的任务号，分片回调必须带上才能和任务对上。
+    pub request_id: u32,
+}
+
+// 指向当前线程分片落点的指针；同步执行的 BOF 不安装，`SlEmitChunk` 返回 -1。
+std::thread_local! {
+    pub(crate) static BOF_CHUNK_SINK_TLS: std::cell::Cell<*const BofChunkSink> =
+        const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// 为当前线程安装分片落点。
+///
+/// 调用方必须保证 `sink` 及其内部的队列在清除前一直有效。
+pub fn set_bof_chunk_sink(sink: &BofChunkSink) {
+    BOF_CHUNK_SINK_TLS.with(|cell| cell.set(sink as *const BofChunkSink));
+}
+
+/// 清除当前线程的分片落点。
+pub fn clear_bof_chunk_sink() {
+    BOF_CHUNK_SINK_TLS.with(|cell| cell.set(std::ptr::null()));
 }

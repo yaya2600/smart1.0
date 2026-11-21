@@ -1,8 +1,8 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus, assembly, network, output,
-    process, token, transfer,
+    AgentRegistry, BofChunkTracker, CommandDispatcher, DownloadTracker, EventBus, assembly,
+    network, output, process, token, transfer,
 };
 use crate::Database;
 
@@ -127,6 +127,10 @@ impl CommandDispatcher {
         database: Database,
         downloads: DownloadTracker,
     ) {
+        // 分片重组表必须在同一条命令的所有回调之间共享；
+        // 每片新建一张表会导致永远凑不齐。
+        let bof_chunk_tracker = BofChunkTracker::new();
+
         let command_output_registry = registry.clone();
         let command_output_events = events.clone();
         let command_output_database = database.clone();
@@ -197,15 +201,17 @@ impl CommandDispatcher {
         let inline_execute_events = events.clone();
         let inline_execute_database = database.clone();
         let inline_execute_registry = registry.clone();
+        let inline_execute_chunks = bof_chunk_tracker.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandInlineExecute),
             move |agent_id, request_id, payload| {
                 let events = inline_execute_events.clone();
                 let database = inline_execute_database.clone();
                 let registry = inline_execute_registry.clone();
+                let chunks = inline_execute_chunks.clone();
                 Box::pin(async move {
-                    assembly::handle_inline_execute_callback(
-                        &registry, &database, &events, agent_id, request_id, &payload,
+                    assembly::handle_inline_execute_callback_with_chunks(
+                        &registry, &database, &events, &chunks, agent_id, request_id, &payload,
                     )
                     .await
                 })

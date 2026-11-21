@@ -20,10 +20,11 @@ use crate::bof_context::BOF_OUTPUT_TLS;
 
 // Re-export all public types so existing callers need no changes.
 pub use crate::bof_context::{
-    BOF_CALLBACK_ERROR, BOF_CALLBACK_OUTPUT, BOF_COULD_NOT_RUN, BOF_EXCEPTION, BOF_RAN_OK,
-    BOF_SYMBOL_NOT_FOUND, BofCallback, BofContext, BofOutputQueue, BofResult, DataParser,
-    bof_stop_requested, clear_bof_context, clear_bof_stop_flag, new_bof_output_queue,
-    set_bof_context, set_bof_stop_flag,
+    BOF_CALLBACK_CHUNK, BOF_CALLBACK_ERROR, BOF_CALLBACK_OUTPUT, BOF_COULD_NOT_RUN, BOF_EXCEPTION,
+    BOF_RAN_OK, BOF_SYMBOL_NOT_FOUND, BofCallback, BofChunkSink, BofContext, BofOutputQueue,
+    BofResult, DataParser, bof_stop_requested, clear_bof_chunk_sink, clear_bof_context,
+    clear_bof_stop_flag, new_bof_output_queue, set_bof_chunk_sink, set_bof_context,
+    set_bof_stop_flag,
 };
 
 // ─── VEH for BOF crash diagnostics (Windows) ──────────────────────────────
@@ -503,8 +504,11 @@ pub fn coffee_execute(
                     missing_symbols.push(format!("{dll_name}!{func_name}"));
                 }
             } else {
-                // Try resolving from ntdll or kernel32
-                for dll in &["ntdll.dll\0", "kernel32.dll\0"] {
+                // 依次在 ntdll / kernel32 / user32 里按名字查。
+                // user32 必须带上：剪贴板（OpenClipboard / GetClipboardData）、窗口、输入类 BOF
+                // 都直接 __declspec(dllimport) 了 user32 的导出，漏掉它会让这些 BOF 在
+                // 解析导入阶段就以 missing_symbols 失败。
+                for dll in &["ntdll.dll\0", "kernel32.dll\0", "user32.dll\0"] {
                     let module = unsafe {
                         windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(dll.as_ptr())
                     };
@@ -890,7 +894,11 @@ unsafe extern "system" fn bof_thread_entry(param: *mut std::ffi::c_void) -> u32 
     // (BeaconGetSpawnTo, BeaconSpawnTemporaryProcess) see the configured paths.
     set_bof_context(&args.spawn_ctx);
     set_bof_stop_flag(&args.stop_flag);
+    // 分片落点借用线程参数里的队列；线程参数在本函数返回前一直存活。
+    let chunk_sink = BofChunkSink { queue: &args.output_queue, request_id: args.request_id };
+    set_bof_chunk_sink(&chunk_sink);
     let result = coffee_execute(&args.function_name, &args.object_data, &args.arg_data, false);
+    clear_bof_chunk_sink();
     clear_bof_stop_flag();
     clear_bof_context();
 

@@ -4,9 +4,10 @@ use tracing::warn;
 use crate::{AgentRegistry, Database, EventBus};
 
 use super::{
-    CallbackParser, CommandDispatchError, DOTNET_INFO_ENTRYPOINT_EXECUTED, DOTNET_INFO_FAILED,
-    DOTNET_INFO_FINISHED, DOTNET_INFO_NET_VERSION, DOTNET_INFO_PATCHED,
-    broadcast_and_persist_agent_response, loot_context,
+    BofChunkTracker, CallbackParser, CommandDispatchError, DOTNET_INFO_ENTRYPOINT_EXECUTED,
+    DOTNET_INFO_FAILED, DOTNET_INFO_FINISHED, DOTNET_INFO_NET_VERSION, DOTNET_INFO_PATCHED,
+    SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD, broadcast_and_persist_agent_response, loot_context,
+    parse_chunk,
 };
 
 // Re-import agent_response_event for the other handler functions that still use it.
@@ -26,6 +27,47 @@ pub(super) const BOF_RAN_OK: u32 = 3;
 /// Havoc `COMMAND_INLINEEXECUTE_COULD_NO_RUN` — the loader could not start the BOF at all.
 pub(super) const BOF_COULD_NOT_RUN: u32 = 4;
 
+/// 处理一条 `SlEmitChunk` 分片回调。
+///
+/// 没凑齐就静默返回；凑齐后按 `kind` 分派到对应命令的落库路径。
+async fn handle_chunk_callback(
+    registry: &AgentRegistry,
+    database: &Database,
+    events: &EventBus,
+    chunks: &BofChunkTracker,
+    agent_id: u32,
+    request_id: u32,
+    payload: &[u8],
+) -> Result<Option<Vec<u8>>, CommandDispatchError> {
+    let command_id = u32::from(DemonCommand::CommandInlineExecute);
+    let frame = parse_chunk(payload, command_id)?;
+    let kind = frame.kind;
+    // 没凑齐就先返回；后续分片会继续塞进同一张共享表。
+    let Some(bytes) = chunks.push(agent_id, request_id, frame) else {
+        return Ok(None);
+    };
+
+    match kind {
+        SL_CHUNK_KIND_CLIPBOARD => {
+            let response =
+                red_cell_common::clipboard::decode_response(&bytes).map_err(|error| {
+                    CommandDispatchError::InvalidCallbackPayload {
+                        command_id,
+                        message: format!("剪贴板分片重组后解码失败：{error}"),
+                    }
+                })?;
+            super::clipboard::persist_clipboard_response(
+                registry, database, events, agent_id, request_id, response,
+            )
+            .await?;
+        }
+        other => {
+            // 未知种类说明 agent 与本端版本不一致；整包丢弃，不让它污染别的命令。
+            warn!(agent_id, request_id, kind = other, "未知 BOF 分片种类，整包丢弃");
+        }
+    }
+    Ok(None)
+}
 /// Handle a `COMMAND_INLINEEXECUTE` (BOF/CoffeeLdr) callback from a Demon agent.
 ///
 /// Parses the Havoc BOF callback sub-type and emits an operator event describing
@@ -39,6 +81,12 @@ pub(super) const BOF_COULD_NOT_RUN: u32 = 4;
 /// | `2`    | A required symbol (DLL export) was not found |
 /// | `3`    | BOF ran to completion (`COMMAND_INLINEEXECUTE_RAN_OK`) |
 /// | `4`    | BOF could not be started (`COMMAND_INLINEEXECUTE_COULD_NO_RUN`) |
+/// 兼容旧调用点的入口：内部自建重组表。
+///
+/// 生产路径（dispatcher 注册闭包）必须走带共享 [`BofChunkTracker`] 的版本，
+/// 否则每个回调都会新建一张空表，分片永远凑不齐。
+// 只有单元测试还在用这个签名（测试里都是单片回调，不需要跨回调共享表）。
+#[allow(dead_code)]
 pub(super) async fn handle_inline_execute_callback(
     registry: &AgentRegistry,
     database: &Database,
@@ -47,8 +95,34 @@ pub(super) async fn handle_inline_execute_callback(
     request_id: u32,
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
+    let chunks = BofChunkTracker::new();
+    handle_inline_execute_callback_with_chunks(
+        registry, database, events, &chunks, agent_id, request_id, payload,
+    )
+    .await
+}
+
+/// 带共享分片表的 BOF 回调入口。
+pub(super) async fn handle_inline_execute_callback_with_chunks(
+    registry: &AgentRegistry,
+    database: &Database,
+    events: &EventBus,
+    chunks: &BofChunkTracker,
+    agent_id: u32,
+    request_id: u32,
+    payload: &[u8],
+) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     let mut parser = CallbackParser::new(payload, u32::from(DemonCommand::CommandInlineExecute));
     let callback_type = parser.read_u32("bof callback type")?;
+
+    // 分片回调是本项目扩展，不是 Havoc 上游子类型；先分流，
+    // 否则会落进下面的 match 被当成未知类型静默丢弃。
+    if callback_type == SL_CALLBACK_CHUNK {
+        return handle_chunk_callback(
+            registry, database, events, chunks, agent_id, request_id, payload,
+        )
+        .await;
+    }
 
     let (kind, message, output_text) = match callback_type {
         BOF_CALLBACK_OUTPUT => {
@@ -75,7 +149,14 @@ pub(super) async fn handle_inline_execute_callback(
             let symbol = parser.read_string("bof missing symbol")?;
             ("Error", format!("Symbol not found: {symbol}"), None)
         }
-        BOF_RAN_OK => ("Good", "BOF execution completed".to_owned(), None),
+        BOF_RAN_OK => {
+            // BOF 已结束，未凑齐的分片不会再有后续；主动清掉，别占着内存等超时。
+            let dropped = chunks.discard_request(agent_id, request_id);
+            if dropped > 0 {
+                warn!(agent_id, request_id, dropped, "BOF 已结束，丢弃未凑齐的分片");
+            }
+            ("Good", "BOF execution completed".to_owned(), None)
+        }
         BOF_COULD_NOT_RUN => ("Error", "Failed to execute object file".to_owned(), None),
         unknown => {
             warn!(

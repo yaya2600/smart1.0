@@ -1566,14 +1566,14 @@ test result: ok · 29.87s
   - SOCKS 2520 / socket 2540：参照 `123ojp/CobaltStrike-Socks5-BOF` 的分工——SOCKS5 握手解析放服务端 `Core`，agent 侧 BOF 只做 `connect` + 字节搬运，C 代码量最小。
 - **迁移顺序（每个子项单独一轮，≤300 行）**：
   1. 桥接导出 + job 取消标志（地基，所有后续依赖）— **已完成**
-  2. 2610 剪贴板（最小，参照 `jakobfriedl/clipboard-monitor-bof`，先验证异步链）
+  2. 2610 剪贴板（最小，参照 `jakobfriedl/clipboard-monitor-bof`，先验证异步链）— **已完成**
   3. 2510 截图（参照 `CodeXTF2/ScreenshotBOF`，一次性形态最成熟）
   4. 2600 输入（参照 `jakobfriedl/keelog-bof` 的事件循环骨架）
   5. 2520 / 2540 SOCKS / 转发（依赖 `SlTcp*`，参照 `123ojp/CobaltStrike-Socks5-BOF`）
   6. 2530 / 2560 文件传输（分块状态放服务端，BOF 只做无状态读写）
   7. 2590 屏幕流（最后做，风险最高：视频管线进 COFF 后崩溃面扩大）
 - **已知风险**：
-  - 每个 BOF 需独立 C 工程与构建脚本。当前仓库只有 `agent/specter/csrc/bof_printf.c`，没有 BOF 构建目录，需新增 `agent/specter/bofs/<name>/` + `build-bof.ps1`。
+  - 每个 BOF 需独立 C 工程与构建脚本。`agent/specter/bofs/` + `build-bof.ps1` 已于子项 1 落地，子项 2 起每支 BOF 一个子目录（如 `bofs/clipboard/`）。
   - BOF 崩溃只带走 BOF 线程，不带走 agent；但必须靠 `SlJobStopRequested` 保证可退出。
   - 2590 若真搬 BOF，FEC / 节奏控制仍留在 agent，BOF 只产原始帧。
 - **子项 1 完成记录（2026-11-21）**：
@@ -1584,4 +1584,16 @@ test result: ok · 29.87s
   - `agent/specter/src/dispatch/assembly.rs`：`:157` 建 `Arc<AtomicBool>` → 传给线程 → `job_store.set_stop_flag`。
   - 新增 `agent/specter/bofs/README.md`、`agent/specter/bofs/build-bof.ps1`（BOF 构建骨架，后续每支 BOF 一个子目录）。
   - **验证**：`cargo fmt --check` clean；裸 `cargo check` 通过；`cargo clippy -p specter` exit 0（27 条历史 warning，非本轮文件）；`cargo test -p specter --lib -- --test-threads=1` **721 passed / 0 failed / 3 ignored**（基线 713，+8 条新测试）。
-- **下一步**：子项 2 = 2610 剪贴板 BOF（参照 `jakobfriedl/clipboard-monitor-bof`），同时补 `SlEmitChunk` 分片导出。
+- **子项 2 完成记录（2026-11-21）**：
+- 协议：新增 BOF 回调子类型 `0x53`（ASCII 'S'）做分片回传。线格式固定小端：`[callback_type u32][kind u32][seq u32][total u32][len u32][bytes]`；`kind` 直接用命令号（2610 剪贴板，2510 / 2600 后续照此追加）。
+  - `core/src/dispatch/bof_chunks.rs`（新文件）：`parse_chunk` 显式小端解析并校验 total≠0 / total≤4096 / seq<total / len 等于剩余字节；`BofChunkTracker` 按 `(agent_id, request_id, kind)` 乱序重组，重复 seq 保留首份，总数变化清空旧片并以本片重开，单请求累计超过 4 MiB 整请求丢弃，30 秒未凑齐超时清理；锁被 poison 时 `into_inner` 继续用数据，不丢分片。8 条单测覆盖乱序 / 重复 / 超时 / 超限 / 总数变化 / discard / 小端解析 / 截断拒绝。
+  - `core/src/dispatch/assembly.rs`：新 `handle_inline_execute_callback_with_chunks` 读到 `callback_type == 0x53` 就先走分片路径，凑齐后按 kind 交给 2610 的 `decode_response` + `persist_clipboard_response` 落库；未知 kind 打 warn 丢弃；`BOF_RAN_OK` 到达时 `discard_request` 清残留。旧 6 参函数保留为兼容包装，11 个旧测试调用点不必改。
+  - `core/src/dispatch/dispatcher_registration_commands.rs`：`register_output_handlers` 顶部建一张 `BofChunkTracker`，inline execute 闭包 clone 共享。
+  - `agent/specter/src/beacon_api.rs`：新增导出 `SlEmitChunk(kind, seq, total, buf, len)`，构造全小端头并把片推入当前 BOF 的回调队列；无回传上下文 / 空指针 / len 超 u32 返回 -1。
+  - `agent/specter/src/bof_context.rs` / `coffeeldr.rs`：新增 `BOF_CALLBACK_CHUNK`、`BofChunkSink` 与线程局部 sink；`bof_thread_entry` 执行前装、执行后卸。传输侧零改动——`legacy_loop.rs` 的 `drain_bof_output` 会给任意 `BofCallback` 加 4 字节 LE `callback_type` 前缀，`0x53` 自动透传。
+  - `agent/specter/src/coffeeldr.rs`：`__imp_` 通用符号解析的 DLL 列表加 `user32.dll`。剪贴板（`OpenClipboard` / `GetClipboardData`）与后续窗口 / 输入类 BOF 都直接导入 user32，漏掉会让它们在解析阶段就以 `missing_symbols` 失败。
+  - `agent/specter/bofs/clipboard/clipboard.c`（新文件，291 非空行）：入口 `go(char*, int)`；入参 `[op u8][len u32 BE][utf8]`、出参 `[status u8][len u32 BE][utf8]`，与 `common/src/clipboard/codec.rs` 完全一致，core 不需要 BOF 专用编解码。`CF_UNICODETEXT` 读写，打开剪贴板 20×10 ms 重试且每轮查 `SlJobStopRequested`；响应按 32 KiB 切片走 `SlEmitChunk(2610, …)`。刻意不用 CRT（无 malloc/memcpy/wcslen），内存一律 `GlobalAlloc`，拷贝手写循环。
+  - `agent/specter/bofs/README.md`：补 `SlEmitChunk` 声明样例、2610 入参 / 出参布局、`.o` 构建命令。
+  - **`clipboard.o` 未在本机产出**：本机没有 mingw-w64 / gcc / clang（`Get-Command` 全空）。需在装了 mingw-w64 的 Windows 构建机（如 10.10.10.61）跑 `pwsh -File agent\specter\bofs\build-bof.ps1`，再把 `.o` 作为脚本上传。没有伪造产物。
+  - **验证**：`cargo fmt --check` clean；裸 `cargo check` 通过；`cargo clippy -p specter -p smartlink-core` 对新增 / 改动文件 0 warning；`cargo test -p specter --lib -- --test-threads=1` **721 passed / 0 failed / 3 ignored**；`cargo test -p smartlink-core --lib dispatch -- --test-threads=1` **863 passed / 0 failed**。
+- **下一步**：子项 3 = 2510 截图 BOF（参照 `CodeXTF2/ScreenshotBOF`），复用本轮已落地的 `SlEmitChunk` + `BofChunkTracker`，只需在 core 侧给 `SL_CHUNK_KIND_SCREENSHOT = 2510` 加一条路由。

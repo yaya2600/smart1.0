@@ -6,7 +6,9 @@
 //!
 //! Extracted from `coffeeldr.rs`.
 
-use crate::bof_context::{BOF_CONTEXT_TLS, BOF_OUTPUT_TLS, DataParser};
+use crate::bof_context::{
+    BOF_CALLBACK_CHUNK, BOF_CHUNK_SINK_TLS, BOF_CONTEXT_TLS, BOF_OUTPUT_TLS, DataParser,
+};
 
 // ── Beacon data-parsing API ────────────────────────────────────────────────
 
@@ -578,6 +580,66 @@ pub(crate) unsafe extern "C" fn sl_job_stop_requested() -> i32 {
     if crate::bof_context::bof_stop_requested() { 1 } else { 0 }
 }
 
+/// `int32_t SlEmitChunk(uint32_t kind, uint32_t seq, uint32_t total, const void *buf, uintptr_t len)`
+///
+/// 本项目自己的桥接导出：把一段大结果切成若干片，每片包成一条
+/// `BOF_CALLBACK_CHUNK` 回调推给输出队列，由 core 侧按 `seq` 重组。
+///
+/// 线格式（全小端）：`[kind][seq][total][len][bytes]`；外层
+/// `callback_type=0x53` 由传输层统一加前缀。
+///
+/// 返回 0 表示已入队，-1 表示没有分片落点（同步 BOF）、空指针或长度
+/// 超出 `u32`。
+#[allow(dead_code, unsafe_code)]
+pub(crate) unsafe extern "C" fn sl_emit_chunk(
+    kind: u32,
+    seq: u32,
+    total: u32,
+    buf: *const u8,
+    len: usize,
+) -> i32 {
+    if len > u32::MAX as usize {
+        return -1;
+    }
+    if buf.is_null() && len > 0 {
+        return -1;
+    }
+
+    let sink_ptr = BOF_CHUNK_SINK_TLS.with(|cell| cell.get());
+    if sink_ptr.is_null() {
+        // 同步 BOF 没有共享队列，分片无处可去；按约定返回失败，不 panic。
+        return -1;
+    }
+
+    let mut payload = Vec::with_capacity(16 + len);
+    payload.extend_from_slice(&kind.to_le_bytes());
+    payload.extend_from_slice(&seq.to_le_bytes());
+    payload.extend_from_slice(&total.to_le_bytes());
+    payload.extend_from_slice(&(len as u32).to_le_bytes());
+    if len > 0 {
+        // SAFETY: 调用方（BOF）保证 buf 指向至少 len 字节可读内存；
+        // 上面已挡掉空指针。
+        let bytes = unsafe { std::slice::from_raw_parts(buf, len) };
+        payload.extend_from_slice(bytes);
+    }
+
+    // SAFETY: sink 由 set_bof_chunk_sink 安装，调用方保证其及内部队列在
+    // 清除前有效（线程参数持有 Arc）。
+    let sink = unsafe { &*sink_ptr };
+    // SAFETY: queue 指向线程参数里的 Arc，同样在本线程执行期间有效。
+    let queue = unsafe { &*sink.queue };
+    match queue.lock() {
+        Ok(mut callbacks) => {
+            callbacks.push(crate::bof_context::BofCallback {
+                callback_type: BOF_CALLBACK_CHUNK,
+                payload,
+                request_id: sink.request_id,
+            });
+            0
+        }
+        Err(_) => -1,
+    }
+}
 /// Resolve a `__imp_Beacon*` or `__imp_toWideChar` symbol name to the
 /// corresponding Beacon API function pointer, or `None` if the name is not
 /// a known Beacon API.
@@ -607,6 +669,7 @@ pub(crate) fn resolve_beacon_api(sym_name: &str) -> Option<u64> {
         "BeaconRevertToken" => beacon_revert_token as *const () as u64,
         // 本项目桥接导出：名字不以 Beacon 开头，走同一张函数指针表分发
         "SlJobStopRequested" => sl_job_stop_requested as *const () as u64,
+        "SlEmitChunk" => sl_emit_chunk as *const () as u64,
         // Utility APIs
         "toWideChar" => to_wide_char as *const () as u64,
         _ => {

@@ -67,7 +67,9 @@ pub(super) async fn handle_clipboard_callback(
 }
 
 /// 把一条已解码的剪切板响应落库并广播。
-async fn persist_clipboard_response(
+///
+/// BOF 分片重组完成后也要走同一条落库路径，因此对 dispatch 内可见。
+pub(super) async fn persist_clipboard_response(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,

@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod assembly;
+mod bof_chunks;
 mod checkin;
 mod clipboard;
 mod context;
@@ -40,6 +41,10 @@ mod transfer;
 pub mod util;
 
 pub use error::CommandDispatchError;
+
+// 分片重组的类型与常量被 assembly 与 dispatcher 注册闭包共用，这里统一转发。
+// 用私有 use：子模块经 `super::` 仍能访问，且不会把可见性抬到 crate 级。
+use bof_chunks::{BofChunkTracker, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD, parse_chunk};
 
 // `DownloadTracker` is also used from `listeners/`, so it needs crate-level visibility.
 pub use download::DownloadTracker;
