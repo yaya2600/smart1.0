@@ -1,9 +1,10 @@
 //! `CommandUninstall`（3010）处理器：清理持久化 → 删除自身 → 退出。
 //!
-//! 为什么需要一条独立的卸载命令：Specter 的持久化有三个互不重叠的落地点
-//! （注册表 Run 键、启动目录脚本、PowerShell profile 标记块），操作员清理时
-//! 必须一次全覆盖，漏掉任何一条都会在下次登录时复活。本模块按「全部尝试、
-//! 逐项报告」执行：单项失败不阻断后续，最终汇总成一段中文输出回给操作员。
+//! 为什么需要一条独立的卸载命令：Specter 的持久化有七个互不重叠的落地点
+//! （注册表 Run 键、启动目录脚本、PowerShell profile 标记块、两个计划任务、
+//! Windows 服务、COM 劫持），操作员清理时必须一次全覆盖，漏掉任何一条都会在
+//! 下次登录或下次触发 COM 对象时复活。本模块按「全部尝试、逐项报告」执行：
+//! 单项失败不阻断后续，最终汇总成一段中文输出回给操作员。
 //!
 //! 载荷格式（全部小端，共 8 字节，可截断）：
 //! `[flags: u32][delay_seconds: u32]`
@@ -24,12 +25,12 @@ use red_cell_common::demon::PhantomPersistOp;
 use tracing::{info, warn};
 
 use super::persist::{
-    SpecterPersistMethod, persist_powershell_profile, persist_registry_run_key,
-    persist_startup_folder,
+    ScheduledTaskScope, SpecterPersistMethod, persist_com_hijack, persist_powershell_profile,
+    persist_registry_run_key, persist_scheduled_task, persist_service, persist_startup_folder,
 };
 use super::{DispatchResult, parse_u32_le};
 
-/// 位 0：清理三种持久化落地点。
+/// 位 0：清理七种持久化落地点。
 pub(super) const FLAG_REMOVE_PERSISTENCE: u32 = 1 << 0;
 
 /// 位 1：删除当前正在运行的 exe。
@@ -149,13 +150,17 @@ pub(super) fn handle_uninstall(payload: &[u8]) -> DispatchResult {
     }
 }
 
-/// 依次移除三种持久化，单项失败只记录、不中断后续。
+/// 依次移除七种持久化，单项失败只记录、不中断后续。
 fn remove_all_persistence(lines: &mut Vec<String>, failures: &mut Vec<String>) {
     // 用固定顺序遍历，保证输出在不同运行之间可比较。
     let mechanisms = [
         SpecterPersistMethod::RegistryRunKey,
         SpecterPersistMethod::StartupFolder,
         SpecterPersistMethod::PowerShellProfile,
+        SpecterPersistMethod::ScheduledTaskUser,
+        SpecterPersistMethod::ScheduledTaskSystem,
+        SpecterPersistMethod::Service,
+        SpecterPersistMethod::ComHijack,
     ];
 
     for method in mechanisms {
@@ -170,6 +175,18 @@ fn remove_all_persistence(lines: &mut Vec<String>, failures: &mut Vec<String>) {
             SpecterPersistMethod::PowerShellProfile => {
                 persist_powershell_profile(PhantomPersistOp::Remove, "")
             }
+            // 两个计划任务分别对应当前用户和 SYSTEM，删除时按各自的账户域执行，
+            // 否则普通权限删除 SYSTEM 任务会因权限不足直接失败。
+            SpecterPersistMethod::ScheduledTaskUser => persist_scheduled_task(
+                PhantomPersistOp::Remove,
+                "",
+                ScheduledTaskScope::CurrentUser,
+            ),
+            SpecterPersistMethod::ScheduledTaskSystem => {
+                persist_scheduled_task(PhantomPersistOp::Remove, "", ScheduledTaskScope::System)
+            }
+            SpecterPersistMethod::Service => persist_service(PhantomPersistOp::Remove, ""),
+            SpecterPersistMethod::ComHijack => persist_com_hijack(PhantomPersistOp::Remove, ""),
         };
 
         match result {
@@ -192,6 +209,10 @@ fn persist_method_label(method: SpecterPersistMethod) -> &'static str {
         SpecterPersistMethod::RegistryRunKey => "注册表 Run 键",
         SpecterPersistMethod::StartupFolder => "启动目录脚本",
         SpecterPersistMethod::PowerShellProfile => "PowerShell profile",
+        SpecterPersistMethod::ScheduledTaskUser => "计划任务（当前用户登录）",
+        SpecterPersistMethod::ScheduledTaskSystem => "计划任务（SYSTEM 开机）",
+        SpecterPersistMethod::Service => "Windows 服务",
+        SpecterPersistMethod::ComHijack => "COM 劫持",
     }
 }
 

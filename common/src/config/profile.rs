@@ -1,8 +1,6 @@
-//! Root YAOTL [`Profile`] document and [`Profile::validate`].
+//! 内置配置结构 [`Profile`] 与 [`Profile::validate`]。
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::io::Read;
 use std::net::IpAddr;
 use std::path::Path;
 
@@ -14,7 +12,7 @@ use super::demon::DemonConfig;
 use super::listeners::ListenersConfig;
 use super::teamserver::TeamserverConfig;
 
-/// A full Havoc/Red Cell YAOTL profile.
+/// 完整运行配置。字段名沿用旧 YAOTL profile 的拼写，兼容历史数据库与前端。
 // 不再派生 Eq：`AiConfig` 含 f64 单价字段，f64 不实现 Eq，只保留 PartialEq 供等值比较。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Profile {
@@ -32,26 +30,39 @@ pub struct Profile {
     pub ai: Option<AiConfig>,
 }
 
+impl Default for Profile {
+    /// 内置默认配置。
+    ///
+    /// v2 不再读取 `.yaotl` 文件，运行时以数据库表 `ts_settings` / `ts_listeners`
+    /// 为准。这里只给出一份能通过 `validate()` 的基线，供测试和首次启动使用。
+    fn default() -> Self {
+        Self {
+            teamserver: TeamserverConfig::default(),
+            listeners: ListenersConfig::default(),
+            demon: DemonConfig::default(),
+            ai: None,
+        }
+    }
+}
+
+/// 仅测试可用的 HCL 构造入口。
+///
+/// 生产构建不会启用 `test-utils` 特性，因此 `hcl` 不会被编进 `SmartLink.exe`；
+/// 保留它是为了让历史测试夹具继续可用。
+#[cfg(any(test, feature = "test-utils"))]
 impl Profile {
-    /// Parse a profile from HCL/YAOTL text.
-    pub fn parse(input: &str) -> Result<Self, ProfileError> {
-        hcl::from_str(input).map_err(ProfileError::from)
+    /// 从 HCL/YAOTL 文本构造配置（测试夹具用）。
+    pub fn parse(input: &str) -> Result<Self, hcl::Error> {
+        hcl::from_str(input)
     }
 
-    /// Parse a profile from any readable input stream.
-    pub fn from_reader(reader: impl Read) -> Result<Self, ProfileError> {
-        hcl::from_reader(reader).map_err(ProfileError::from)
+    /// 从任意可读流构造配置（测试夹具用）。
+    pub fn from_reader(reader: impl std::io::Read) -> Result<Self, hcl::Error> {
+        hcl::from_reader(reader)
     }
+}
 
-    /// Parse a profile from a filesystem path.
-    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ProfileError> {
-        let path = path.as_ref();
-        let input = fs::read_to_string(path)
-            .map_err(|source| ProfileError::Read { path: path.display().to_string(), source })?;
-
-        Self::parse(&input)
-    }
-
+impl Profile {
     /// Validate the parsed profile for required fields and structural consistency.
     pub fn validate(&self) -> Result<(), ProfileValidationError> {
         let mut errors = Vec::new();
@@ -439,22 +450,6 @@ pub(crate) fn is_valid_fqdn(s: &str) -> bool {
         }
     }
     true
-}
-
-/// Errors returned while parsing a YAOTL profile.
-#[derive(Debug, Error)]
-pub enum ProfileError {
-    /// The underlying HCL parser or deserializer rejected the input.
-    #[error("failed to parse YAOTL profile: {0}")]
-    Parse(#[from] hcl::Error),
-    /// The profile file could not be read from disk.
-    #[error("failed to read YAOTL profile from {path}: {source}")]
-    Read {
-        /// Filesystem path that could not be read.
-        path: String,
-        /// Underlying I/O error.
-        source: std::io::Error,
-    },
 }
 
 /// Validation failures reported for a parsed profile.

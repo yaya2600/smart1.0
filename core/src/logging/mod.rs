@@ -5,7 +5,7 @@ mod init;
 #[allow(unused_imports)]
 pub use config::{LoggingGuard, LoggingInitError};
 pub use file_writer::default_log_directory;
-pub use init::init_tracing;
+pub use init::{init_tracing, init_tracing_with_filter_override};
 
 #[cfg(test)]
 mod tests {
@@ -13,7 +13,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use red_cell_common::config::{LogFormat, Profile, escape_hcl_string};
+    use red_cell_common::config::{LogFileConfig, LogFormat, LogRotation, LoggingConfig, Profile};
     use tempfile::TempDir;
 
     use super::config::resolve_logging_config_with_override;
@@ -24,10 +24,27 @@ mod tests {
     const SUBPROCESS_FILTER_ENV: &str = "RED_CELL_LOGGING_TEST_FILTER";
     const SUBPROCESS_DEBUG_ENV: &str = "RED_CELL_LOGGING_TEST_DEBUG";
 
-    fn parse_profile(input: &str) -> Profile {
-        match Profile::parse(input) {
-            Ok(profile) => profile,
-            Err(error) => panic!("profile should parse: {error}"),
+    /// 构造只关心日志子系统的 profile。
+    ///
+    /// v2 生产路径不再解析 `.yaotl`，测试也直接构造结构体，避免为了测日志
+    /// 去维护一份 HCL 文本。
+    fn profile_with_logging(
+        level: Option<&str>,
+        format: Option<LogFormat>,
+        file: Option<LogFileConfig>,
+    ) -> Profile {
+        let mut profile = Profile::default();
+        profile.teamserver.logging =
+            Some(LoggingConfig { level: level.map(str::to_owned), format, file });
+        profile
+    }
+
+    /// 构造滚动文件配置；rotation 由调用方决定，测哪种就传哪种。
+    fn log_file(directory: &str, prefix: &str, rotation: LogRotation) -> LogFileConfig {
+        LogFileConfig {
+            directory: directory.to_owned(),
+            prefix: prefix.to_owned(),
+            rotation: Some(rotation),
         }
     }
 
@@ -65,32 +82,11 @@ mod tests {
                     Ok(path) => path,
                     Err(error) => panic!("log directory should be set: {error}"),
                 };
-                let profile = parse_profile(&format!(
-                    r#"
-                    Teamserver {{
-                      Host = "127.0.0.1"
-                      Port = 40056
-                      Logging {{
-                        Level = "info"
-                        Format = "Json"
-                        File {{
-                          Directory = "{}"
-                          Prefix = "teamserver.log"
-                          Rotation = "Never"
-                        }}
-                      }}
-                    }}
-
-                    Operators {{
-                      user "neo" {{
-                        Password = "password1234"
-                      }}
-                    }}
-
-                    Demon {{}}
-                    "#,
-                    escape_hcl_string(&log_dir),
-                ));
+                let profile = profile_with_logging(
+                    Some("info"),
+                    Some(LogFormat::Json),
+                    Some(log_file(&log_dir, "teamserver.log", LogRotation::Never)),
+                );
 
                 if let Err(error) = init_tracing(Some(&profile), false) {
                     panic!("file logging init should succeed: {error}");
@@ -101,32 +97,11 @@ mod tests {
                     Ok(path) => path,
                     Err(error) => panic!("log directory should be set: {error}"),
                 };
-                let profile = parse_profile(&format!(
-                    r#"
-                    Teamserver {{
-                      Host = "127.0.0.1"
-                      Port = 40056
-                      Logging {{
-                        Level = "info"
-                        Format = "Json"
-                        File {{
-                          Directory = "{}"
-                          Prefix = "teamserver.log"
-                          Rotation = "Never"
-                        }}
-                      }}
-                    }}
-
-                    Operators {{
-                      user "neo" {{
-                        Password = "password1234"
-                      }}
-                    }}
-
-                    Demon {{}}
-                    "#,
-                    escape_hcl_string(&log_dir),
-                ));
+                let profile = profile_with_logging(
+                    Some("info"),
+                    Some(LogFormat::Json),
+                    Some(log_file(&log_dir, "teamserver.log", LogRotation::Never)),
+                );
 
                 let guard = match init_tracing(Some(&profile), false) {
                     Ok(guard) => guard,
@@ -140,32 +115,11 @@ mod tests {
                     Ok(path) => path,
                     Err(error) => panic!("log directory should be set: {error}"),
                 };
-                let profile = parse_profile(&format!(
-                    r#"
-                    Teamserver {{
-                      Host = "127.0.0.1"
-                      Port = 40056
-                      Logging {{
-                        Level = "info"
-                        Format = "Pretty"
-                        File {{
-                          Directory = "{}"
-                          Prefix = "teamserver.log"
-                          Rotation = "Never"
-                        }}
-                      }}
-                    }}
-
-                    Operators {{
-                      user "neo" {{
-                        Password = "password1234"
-                      }}
-                    }}
-
-                    Demon {{}}
-                    "#,
-                    escape_hcl_string(&log_dir),
-                ));
+                let profile = profile_with_logging(
+                    Some("info"),
+                    Some(LogFormat::Pretty),
+                    Some(log_file(&log_dir, "teamserver.log", LogRotation::Never)),
+                );
 
                 let guard = match init_tracing(Some(&profile), false) {
                     Ok(guard) => guard,
@@ -179,25 +133,7 @@ mod tests {
                     Ok(filter) => filter,
                     Err(error) => panic!("filter should be set: {error}"),
                 };
-                let profile = parse_profile(&format!(
-                    r#"
-                    Teamserver {{
-                      Host = "127.0.0.1"
-                      Port = 40056
-                      Logging {{
-                        Level = "{filter}"
-                      }}
-                    }}
-
-                    Operators {{
-                      user "neo" {{
-                        Password = "password1234"
-                      }}
-                    }}
-
-                    Demon {{}}
-                    "#
-                ));
+                let profile = profile_with_logging(Some(&filter), None, None);
 
                 match init_tracing(Some(&profile), false) {
                     Err(LoggingInitError::InvalidFilter { directive, .. }) => {
@@ -212,32 +148,11 @@ mod tests {
                     Ok(path) => path,
                     Err(error) => panic!("log directory should be set: {error}"),
                 };
-                let profile = parse_profile(&format!(
-                    r#"
-                    Teamserver {{
-                      Host = "127.0.0.1"
-                      Port = 40056
-                      Logging {{
-                        Level = "info"
-                        Format = "Json"
-                        File {{
-                          Directory = "{}"
-                          Prefix = "teamserver.log"
-                          Rotation = "Never"
-                        }}
-                      }}
-                    }}
-
-                    Operators {{
-                      user "neo" {{
-                        Password = "password1234"
-                      }}
-                    }}
-
-                    Demon {{}}
-                    "#,
-                    escape_hcl_string(&log_dir),
-                ));
+                let profile = profile_with_logging(
+                    Some("info"),
+                    Some(LogFormat::Json),
+                    Some(log_file(&log_dir, "teamserver.log", LogRotation::Never)),
+                );
 
                 match init_tracing(Some(&profile), false) {
                     Err(LoggingInitError::CreateLogDirectory { path, .. }) => {
@@ -298,32 +213,11 @@ mod tests {
 
     #[test]
     fn profile_logging_is_used_when_env_override_is_absent() {
-        let profile = Profile::parse(
-            r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-              Logging {
-                Level = "red_cell=trace"
-                Format = "Json"
-                File {
-                  Directory = "logs"
-                  Prefix = "teamserver.log"
-                  Rotation = "Hourly"
-                }
-              }
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-        )
-        .expect("profile should parse");
+        let profile = profile_with_logging(
+            Some("red_cell=trace"),
+            Some(LogFormat::Json),
+            Some(log_file("logs", "teamserver.log", LogRotation::Hourly)),
+        );
 
         let resolved = resolve_logging_config_with_override(Some(&profile), false, None);
 
@@ -336,26 +230,7 @@ mod tests {
 
     #[test]
     fn rust_log_env_overrides_profile_level() {
-        let profile = Profile::parse(
-            r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-              Logging {
-                Level = "info"
-              }
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-        )
-        .expect("profile should parse");
+        let profile = profile_with_logging(Some("info"), None, None);
 
         let resolved = resolve_logging_config_with_override(
             Some(&profile),
@@ -368,25 +243,7 @@ mod tests {
 
     #[test]
     fn whitespace_only_override_falls_back_to_profile_level() {
-        let profile = parse_profile(
-            r#"
-            Teamserver {
-              Host = "127.0.0.1"
-              Port = 40056
-              Logging {
-                Level = "info"
-              }
-            }
-
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-        );
+        let profile = profile_with_logging(Some("info"), None, None);
 
         let resolved =
             resolve_logging_config_with_override(Some(&profile), false, Some("  ".to_owned()));

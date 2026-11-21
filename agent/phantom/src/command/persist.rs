@@ -151,7 +151,18 @@ fn persist_systemd_user(op: PhantomPersistOp, command: &str) -> Result<String, S
             run_systemctl(&["--user", "enable", &format!("{PERSIST_UNIT_NAME}.service")])?;
             run_systemctl(&["--user", "start", &format!("{PERSIST_UNIT_NAME}.service")])?;
 
-            Ok(format!("systemd user unit installed at {}", unit_path.display()))
+            // 用户级 systemd 服务默认随登录会话存活：用户一登出（SSH 断开、
+            // 锁屏注销）systemd 就会把它停掉。开 linger 让它脱离会话继续跑；
+            // 这一步通常需要 polkit 授权，失败也保留 unit 文件——至少下次登录
+            // 会被拉起，只是无法在无人登录时自启，调用方需要知道这一差别。
+            let linger = match enable_linger() {
+                Ok(()) => "linger enabled (unit survives logout)".to_string(),
+                Err(message) => {
+                    format!("linger NOT enabled ({message}) - unit stops when user logs out")
+                }
+            };
+
+            Ok(format!("systemd user unit installed at {}; {linger}", unit_path.display()))
         }
         PhantomPersistOp::Remove => {
             if !unit_path.exists() {
@@ -169,6 +180,30 @@ fn persist_systemd_user(op: PhantomPersistOp, command: &str) -> Result<String, S
 
             Ok(format!("systemd user unit removed from {}", unit_path.display()))
         }
+    }
+}
+
+/// 为当前用户开启 systemd linger，让用户级服务在登出后继续运行。
+///
+/// 不开 linger 时，`~/.config/systemd/user/` 下的服务只随登录会话存活：
+/// SSH 断开或注销后 systemd 会停掉该用户全部用户级服务，持久化条目虽然还在，
+/// 但进程不会自动复活——这正是「装了持久化、重启后却没影子」的常见根因。
+/// `loginctl enable-linger` 可能需要 polkit 授权，因此调用方按 best-effort 处理：
+/// 失败不删除已写好的 unit 文件，只把失败原因带回给调用方。
+fn enable_linger() -> Result<(), String> {
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .map_err(|_| "USER/LOGNAME not set - cannot pick linger target".to_owned())?;
+
+    let status = Command::new("loginctl")
+        .args(["enable-linger", &user])
+        .status()
+        .map_err(|e| format!("loginctl enable-linger spawn failed: {e}"))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("loginctl enable-linger exited with {status}"))
     }
 }
 

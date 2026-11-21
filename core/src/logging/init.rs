@@ -37,8 +37,25 @@ pub fn init_tracing(
     profile: Option<&Profile>,
     debug_logging: bool,
 ) -> Result<LoggingGuard, LoggingInitError> {
-    let ResolvedLoggingConfig { filter_directive, format, file } =
-        resolve_logging_config(profile, debug_logging);
+    init_tracing_with_filter_override(profile, debug_logging, None)
+}
+
+/// 同 [`init_tracing`]，但可由调用方强制指定过滤指令。
+///
+/// `filter_override = Some("info")` 时完全忽略外部 `RUST_LOG` 与 profile 里的级别：
+/// 桌面端从快捷方式/终端启动会继承 `RUST_LOG=warn` 一类的值，默认 INFO 被整体压掉后
+/// 现场日志几乎为空，看起来像没启动。生产入口固定传内置级别（调试 `debug`、发布 `info`），
+/// 其它嵌入方仍走 [`init_tracing`] 保留环境变量优先级。
+pub fn init_tracing_with_filter_override(
+    profile: Option<&Profile>,
+    debug_logging: bool,
+    filter_override: Option<&str>,
+) -> Result<LoggingGuard, LoggingInitError> {
+    let mut resolved = resolve_logging_config(profile, debug_logging);
+    if let Some(directive) = filter_override {
+        resolved.filter_directive = directive.to_owned();
+    }
+    let ResolvedLoggingConfig { filter_directive, format, file } = resolved;
     // 过滤指令非法时立刻失败，避免带着默认级别静默运行。
     let filter = EnvFilter::try_new(filter_directive.clone()).map_err(|error| {
         LoggingInitError::InvalidFilter {

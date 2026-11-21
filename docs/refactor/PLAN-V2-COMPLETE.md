@@ -1506,3 +1506,24 @@ test result: ok · 29.87s
 - **界面与前后端字段（删）**：`PayloadBuildDialog.tsx` 的 AMSI 下拉与 Specter 提示、`payloadTypes.ts` 的 `amsi_etw`、`payloadActions.ts` 的组装与 camelCase 折返、Tauri `payloads.rs` 形参 / 参数组装 / 测试断言、`payloadActions.test.ts` 与 `payloadFormat.test.ts` 相关用例、`app/src/core/dispatch/payload.rs` 的取值 / 校验 / 写 config 三段。系统信息页的 profile 只读摘要保留（不是构建选项）。
 - **验证**：`cargo fmt --check`、裸 `cargo check`、`cargo test -p smartlink-core --lib -- --test-threads=1`、`cargo test -p specter --lib -- --test-threads=1`、`cd master; node node_modules\typescript\bin\tsc --noEmit`、前端 `node --experimental-strip-types --test src/lib/payloadActions.test.ts src/lib/payloadFormat.test.ts`。
 - **下一步**：真机 10.10.10.61 构建 Specter，确认载荷环境里 `SPECTER_AMSI_ETW=hwbp`，跑一次 execute-assembly 看 `dotnet: AMSI/ETW 硬件断点已安装`；再人为让 hwbp 装不上，确认日志出现「降级内存补丁」且程序集仍执行。
+
+### 11.53 第六十八轮 · Specter 持久化 3 → 7：计划任务 / 服务 / COM 劫持（2026-11-21）
+
+- **工单（用户原话）**：「计划任务、服务、COM 劫持也要做」。
+- **结果**：`agent/specter` 的 `CommandPersist` 从三种扩到七种，全部走同一个 `PhantomPersistOp::{Install, Remove}` 入口，`CommandUninstall` 一次清七项、逐项报告：
+  1. 注册表 Run 键（原有）
+  2. 启动目录脚本（原有）
+  3. PowerShell profile 标记块（原有）
+  4. 计划任务·当前用户登录（`schtasks /sc onlogon`，不需要管理员）
+  5. 计划任务·SYSTEM 开机（`schtasks /sc onstart /ru SYSTEM /rl HIGHEST`，需要管理员令牌）
+  6. Windows 服务（SCM，`OpenSCManagerW` 失败时原样回传错误码并提示需要管理员）
+  7. COM 劫持（HKCU `Software\Classes\CLSID\{42aedc87-...}` → 系统自带 `scrobj.dll` + `ScriptletURL` 指向 `%LOCALAPPDATA%\RedCellC2\RedCellC2.sct`，只影响当前用户，不用编译 DLL）
+- **为什么 COM 用 `.sct` 而不是自写 DLL**：`scrobj.dll` 是 Windows 自带 scriptlet 宿主，`.sct` 里几行 JScript 就能 `WScript.Shell.Run` 拉起命令；少一个要签名、要落地、要维护 32/64 位的二进制。
+- **这轮修掉的坑**：
+  - 两个计划任务原来都叫 `RedCellC2`，在任务计划程序同一根目录会互相覆盖，「七种」实际只剩六种。SYSTEM 任务改名 `RedCellC2System`，任务名收敛到 `scheduled_task_name(scope)`，安装 / 删除 / 回传文案共用。
+  - 服务替身里 `{{SPECTER_SERVICE_NAME}}` 双大括号被原样落盘（永远不替换），改成真插值。
+  - 计划任务 / 服务两个替身删除时不看文件是否存在、永远报 removed；改成先判存在，空库重复卸载如实报 `not found`，和真实 `schtasks` / SCM 行为一致。
+  - 卸载测试从「三种」改成「七种」，并断言 `schtasks.stub` / `service.stub` / `com_hijack.stub` / `com/RedCellC2.sct` 全部消失；空库幂等测试的 `not found` 计数从 3 改 7。
+- **迁移提示**：旧版在靶机上装过 SYSTEM 计划任务的，任务名还是 `RedCellC2`；新版卸载只认 `RedCellC2System`，那台机器需要手工执行一次 `schtasks /delete /tn RedCellC2 /f`。
+- **质量门**：`cargo fmt --check` 无输出；`cargo check` 0 错；`cargo check -p master -p smartlink-app -p smartlink-core -p smartlink-edge` 通过；`cargo test -p specter --lib -- --test-threads=1` **711 passed / 0 failed / 3 ignored**；`cargo clippy -p specter` 仅既有告警（无 error）。
+- **下一步**：真机（管理员）在 10.10.10.61 依次装七种 → 重启 / 重新登录确认拉起 → 跑一次 `uninstall` 看七项都报 removed → 再跑一次应七项全报 not found；同时核对任务计划程序里 `RedCellC2` 与 `RedCellC2System` 两条并存。

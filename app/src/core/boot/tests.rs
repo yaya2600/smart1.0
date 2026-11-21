@@ -48,17 +48,17 @@ fn master_key_path_appends_key_suffix() {
     assert_eq!(key_path, PathBuf::from("/tmp/red-cell.sqlite.key"));
 }
 
-/// 未显式指定数据库路径时，把 profile 扩展名换成 sqlite。
+/// 未显式指定数据库路径时，落在数据目录下的固定文件名。
 #[test]
-fn resolve_database_path_replaces_extension() {
-    let path = resolve_database_path(Path::new("/tmp/havoc.yaotl"), None);
-    assert_eq!(path, PathBuf::from("/tmp/havoc.sqlite"));
+fn resolve_database_path_uses_default_file_name() {
+    let path = resolve_database_path(Path::new("/tmp/data"), None);
+    assert_eq!(path, PathBuf::from("/tmp/data/smartlink.sqlite"));
 }
 
 /// 显式指定的数据库路径优先于推导值。
 #[test]
 fn resolve_database_path_prefers_configured_value() {
     let configured = PathBuf::from("/data/custom.db");
-    let path = resolve_database_path(Path::new("/tmp/havoc.yaotl"), Some(&configured));
+    let path = resolve_database_path(Path::new("/tmp/data"), Some(&configured));
     assert_eq!(path, configured);
 }

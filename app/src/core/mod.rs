@@ -58,12 +58,14 @@ pub struct Core {
     pub shutdown: ShutdownController,
     /// 进程启动时刻，用于 `status` 返回运行时长。
     pub started_at: std::time::Instant,
-    /// 启动时使用的 profile 路径（原样字符串，供 `profile` 命令回显）。
-    pub profile_path: String,
+    /// 数据目录（原样字符串，供 `paths` 命令回显）。
+    ///
+    /// 数据库、日志、抓取文件都落在这里；运行期只读，用于系统信息页展示。
+    pub data_dir: String,
     /// 启动时解析出的 SQLite 文件路径（原样字符串，供 `paths` 命令回显）。
     ///
-    /// 与 `profile_path` 同源：默认由 profile 路径换扩展名得到，也可由
-    /// `BootOptions.database_path` 覆盖。运行期只读，用于系统信息页展示。
+    /// 默认落在数据目录下的固定文件名，也可由 `BootOptions.database_path` 覆盖。
+    /// 运行期只读，用于系统信息页展示。
     pub database_path: String,
     /// 关机时等待回调排空的最长时间。
     pub drain_timeout: Duration,
@@ -107,11 +109,11 @@ impl Core {
 #[cfg(test)]
 const TEST_DRAIN_TIMEOUT_SECS: u64 = 30;
 
-/// 单测装配使用的 profile 路径回显值。
+/// 单测装配使用的数据目录回显值。
 ///
-/// `profile` 命令会把它原样返回，测试按这个固定字符串断言。
+/// `paths` 命令会把它原样返回，测试按这个固定字符串断言。
 #[cfg(test)]
-const TEST_PROFILE_PATH: &str = "profiles/test.yaotl";
+const TEST_DATA_DIR: &str = "data";
 
 /// 单测装配使用的数据库路径回显值。
 ///
@@ -130,19 +132,10 @@ impl Core {
     /// listener 只构造不启动，屏幕 UDP、心跳监控、备份调度、日志刷盘线程
     /// 一律不拉起。这样测试可以在毫秒级拿到一个可调用的 `Core`。
     pub(crate) async fn new_for_test() -> Self {
-        // 最小 profile：分发层只读 Teamserver 主机/端口与 Demon 展示字段，
-        // 其余块留空，靠 `Profile` 的默认值补齐。
-        let profile = Profile::parse(
-            r#"
-Teamserver {
-    Host = "127.0.0.1"
-    Port = 50000
-}
-Demon {}
-"#,
-        )
-        .expect("测试 profile 必须能被 HCL 解析");
-        profile.validate().expect("测试 profile 必须通过语义校验");
+        // 内置配置已带完整默认值；测试只改绑定地址，让状态断言稳定。
+        let mut profile = Profile::default();
+        profile.teamserver.host = "127.0.0.1".to_owned();
+        profile.validate().expect("测试配置必须通过语义校验");
 
         // 单连接内存库：`:memory:` 的每个连接都是独立库，必须保持单连接。
         let db = Database::connect_in_memory().await.expect("内存数据库必须能打开");
@@ -173,7 +166,7 @@ Demon {}
             drain_timeout: Duration::from_secs(TEST_DRAIN_TIMEOUT_SECS),
             uploads: UploadSessionStore::new(),
             started_at: std::time::Instant::now(),
-            profile_path: TEST_PROFILE_PATH.to_owned(),
+            data_dir: TEST_DATA_DIR.to_owned(),
             database_path: TEST_DATABASE_PATH.to_owned(),
             // 两个监控器都只持有一个永不完成的占位任务，Drop 时自动 abort。
             _liveness: AgentLivenessMonitor::idle_for_test(),

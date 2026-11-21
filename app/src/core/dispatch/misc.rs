@@ -1,4 +1,4 @@
-//! 进程级杂项命令：运行状态、profile 回显、路径快照、服务端日志尾巴。
+//! 进程级杂项命令：运行状态、路径快照、服务端日志尾巴。
 //!
 //! 旧架构里这三条分别是 `GET /api/v1/health`、`GET /api/v1/profile`、
 //! `GET /api/v1/debug/server-logs`。它们只读进程自身状态，不碰 agent 回连
@@ -35,7 +35,6 @@ pub(super) async fn handle(
 ) -> Option<Result<Value, ToolError>> {
     match command {
         "status" => Some(status(core).await),
-        "profile" => Some(profile(core)),
         "paths" => Some(paths(core)),
         "debug.server_logs" => Some(server_logs(core, params)),
         _ => None,
@@ -94,93 +93,6 @@ async fn status(core: &Core) -> Result<Value, ToolError> {
     }))
 }
 
-/// 回显生效中的 profile（密钥类字段本来就不在这几个结构里）。
-///
-/// 返回体字段与旧 `GET /api/v1/profile` 一一对应，前端无需区分新旧后端。
-fn profile(core: &Core) -> Result<Value, ToolError> {
-    let profile = &core.cfg;
-
-    let http: Vec<Value> = profile
-        .listeners
-        .http
-        .iter()
-        .map(|listener| {
-            json!({
-                "name": &listener.name,
-                // protocol 是 secure 的派生展示值，两个字段都保留以兼容旧前端。
-                "protocol": if listener.secure { "https" } else { "http" },
-                "host_bind": &listener.host_bind,
-                "port_bind": listener.port_bind,
-                "port_conn": listener.port_conn,
-                "hosts": &listener.hosts,
-                "secure": listener.secure,
-            })
-        })
-        .collect();
-
-    Ok(json!({
-        "path": &core.profile_path,
-        "host": &profile.teamserver.host,
-        "port": profile.teamserver.port,
-        "listeners": { "http": http },
-        "demon": {
-            "sleep": profile.demon.sleep,
-            "jitter": profile.demon.jitter,
-            "indirect_syscall": profile.demon.indirect_syscall,
-            "stack_duplication": profile.demon.stack_duplication,
-            "sleep_technique": &profile.demon.sleep_technique,
-            // AMSI/ETW 默认档位：原样回显 profile 里写的字符串。
-            // 没写就是 null，界面据此显示「未配置（等于关闭绕过）」；这里故意
-            // 不做归一化，是为了让拼写错误在界面上看得见，而不是被悄悄当成 none。
-            "amsi_etw": &profile.demon.amsi_etw_patching,
-            // 注入默认落点：`execute-assembly` 等需要 fork-and-run 时拉起的进程。
-            "injection": {
-                "spawn64": profile.demon.injection.as_ref().and_then(|cfg| cfg.spawn64.as_deref()),
-                "spawn32": profile.demon.injection.as_ref().and_then(|cfg| cfg.spawn32.as_deref()),
-            },
-        },
-        // AI 供应商摘要：只报「连哪儿、能用哪些模型」，密钥与密钥文件内容一概不回显。
-        "ai": ai_summary(profile.ai.as_ref()),
-    }))
-}
-
-/// 把 profile 的 `Ai` 段压成界面可用的摘要。
-///
-/// 只回显供应商 ID / 显示名 / 协议 / 根地址 / 模型清单，**不读也不回传**
-/// `ApiKeyEnv` 指向的值与 `ApiKeyFile` 的内容：系统信息页是只读快照，
-/// 不该成为一条读取密钥的旁路。
-fn ai_summary(ai: Option<&red_cell_common::config::AiConfig>) -> Value {
-    // 未配置 `Ai` 段：明确告诉前端「没有内置 AI」，不丢一个空对象让界面自己猜。
-    let Some(ai) = ai else {
-        return json!({ "configured": false });
-    };
-    let providers: Vec<Value> = ai
-        .providers
-        .iter()
-        .map(|provider| {
-            json!({
-                "id": &provider.id,
-                // `Label` 留空时回落成 `Id`，与界面其它地方的显示规则保持一致。
-                "label": if provider.label.trim().is_empty() {
-                    &provider.id
-                } else {
-                    &provider.label
-                },
-                "kind": &provider.kind,
-                "base_url": &provider.base_url,
-                "models": &provider.models,
-                "default_model": &provider.default_model,
-            })
-        })
-        .collect();
-    json!({
-        "configured": true,
-        "required": ai.required,
-        "default_provider": &ai.default_provider,
-        "providers": providers,
-    })
-}
-
 /// 进程路径与存储快照，供系统信息页只读展示。
 ///
 /// 字段全部来自启动期装配与进程自身目录推导；任何一项取不到都回落成 null，
@@ -195,7 +107,7 @@ fn paths(core: &Core) -> Result<Value, ToolError> {
     let logs_dir = smartlink_core::logging::default_log_directory();
 
     Ok(json!({
-        "profile_path": &core.profile_path,
+        "data_dir": &core.data_dir,
         "database_path": &core.database_path,
         "database_size_bytes": database_size_bytes,
         "loot_dir": loot_dir.display().to_string(),

@@ -1,4 +1,4 @@
-//! 单进程启动装配：把 profile 装配成唯一的「Core」。
+//! 单进程启动装配：把内置配置装配成唯一的「Core」。
 //!
 //! 这里是原 teamserver 「main.rs」装配序列的单进程版本：保留数据库、agent 注册表、
 //! listener、payload 构建、AI 运行时、屏幕 UDP 中继与日志守卫；去掉 axum / TLS 服务端 /
@@ -6,12 +6,12 @@
 //! 「Core::boot」，并在退出时调用「Core::shutdown」。
 //!
 //! 本模块只保留公开类型与装配编排，具体步骤按职责拆到同级子模块：
-//! - `config`：profile 读取/校验与日志初始化；
+//! - `config`：内置配置校验与日志初始化；
 //! - `paths`：数据库路径推导与主密钥文件；
 //! - `database`：SQLite 连接、健康监控与备份调度；
 //! - `runtime`：agent 注册表、listener 管理器与 payload 构建服务；
 //! - `screen`：屏幕流 UDP 中继的启动与退避重启；
-//! - `listeners`：把 profile 中新建的 listener 拉起来。
+//! - `listeners`：把数据库里尚未启动的 listener 拉起来。
 
 mod config;
 mod database;
@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use red_cell_common::config::{AiConfig, Profile, ProfileError, ProfileValidationError};
+use red_cell_common::config::{AiConfig, Profile, ProfileValidationError};
 use red_cell_common::tls::install_default_crypto_provider;
 use smartlink_core::agent_liveness::spawn_agent_liveness_monitor;
 use smartlink_core::ai::run::AiRuntime;
@@ -44,18 +44,21 @@ use tracing::info;
 
 use super::Core;
 
-/// 未显式指定时使用的 profile 路径（相对进程工作目录）。
-pub const DEFAULT_PROFILE_PATH: &str = "profiles/havoc.yaotl";
+/// 未显式指定时使用的数据目录（相对进程工作目录）。
+const DEFAULT_DATA_DIR: &str = "data";
 
 /// 未配置时等待回调排空的默认时长（秒）。
 const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 30;
 
-/// 启动参数：只保留单进程运行真正需要的四项。
+/// 启动参数：只保留单进程运行真正需要的项。
 #[derive(Debug, Clone)]
 pub struct BootOptions {
-    /// YAOTL profile 路径；必填。
-    pub profile_path: PathBuf,
-    /// 显式指定的 SQLite 路径；为空时按 profile 路径换扩展名推导。
+    /// 数据目录：数据库、日志、抓取文件都落在它下面。
+    ///
+    /// 用相对路径（默认 `data`），双击 exe 与命令行启动都相对进程工作目录解析，
+    /// 保证同一份安装只有一处数据。
+    pub data_dir: PathBuf,
+    /// 显式指定的 SQLite 路径；为空时落在数据目录下的固定文件名。
     pub database_path: Option<PathBuf>,
     /// 是否开启 debug 级别日志（跳过 JSON，输出可读格式）。
     pub debug: bool,
@@ -68,20 +71,12 @@ pub struct BootOptions {
 impl Default for BootOptions {
     fn default() -> Self {
         Self {
-            profile_path: PathBuf::from(DEFAULT_PROFILE_PATH),
+            data_dir: PathBuf::from(DEFAULT_DATA_DIR),
             database_path: None,
             debug: false,
             screen_udp_bind: None,
             screen_udp_advertise_host: None,
         }
-    }
-}
-
-impl BootOptions {
-    /// 以指定 profile 路径构造默认选项。
-    #[must_use]
-    pub fn new(profile_path: impl Into<PathBuf>) -> Self {
-        Self { profile_path: profile_path.into(), ..Self::default() }
     }
 }
 
@@ -91,9 +86,6 @@ impl BootOptions {
 /// 而不是只给一句「启动失败」。
 #[derive(Debug, thiserror::Error)]
 pub enum BootError {
-    /// profile 文件读取或 HCL 解析失败。
-    #[error("读取 profile 失败: {0}")]
-    Profile(#[from] ProfileError),
     /// profile 语义校验失败（端口冲突、字段缺失、互斥项同时设置等）。
     #[error("profile 校验失败: {0}")]
     ProfileInvalid(#[from] ProfileValidationError),
@@ -106,6 +98,14 @@ pub enum BootError {
         /// 涉及的密钥来源路径（旧版 `.key` 文件或数据库文件）。
         path: String,
         /// 具体原因（权限不对、长度不对、RNG 不可用等）。
+        message: String,
+    },
+    /// 数据目录创建失败（没有写权限、同名文件挡路等）。
+    #[error("创建数据目录失败（{path}）: {message}")]
+    DataDir {
+        /// 目标目录。
+        path: String,
+        /// 具体原因。
         message: String,
     },
     /// 启动前环境自检失败（磁盘空间、目录权限、残留锁文件等）。
@@ -133,15 +133,21 @@ pub enum BootError {
 /// 必须在 Tokio 运行时内调用：数据库、listener、AI 与屏幕 UDP 中继都会
 /// 在当前 runtime 上 spawn 后台任务。
 pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
-    // 第一步：profile → 日志。日志必须先起来，后面每一步的告警才留得下现场。
+    // 第一步：内置配置 → 日志。日志必须先起来，后面每一步的告警才留得下现场。
     let loaded = config::load(&options)?;
-    let profile_path = loaded.profile_path;
     let mut profile = loaded.profile;
     let logging = loaded.logging;
 
+    // 数据目录不存在就先建出来：数据库、日志、抓取文件都依赖它。
+    std::fs::create_dir_all(&options.data_dir).map_err(|error| BootError::DataDir {
+        path: options.data_dir.display().to_string(),
+        message: error.to_string(),
+    })?;
+
     // 第二步：推导数据库路径、解析（或初始化）主密钥、跑自检并打开 SQLite。
     // 主密钥按用户要求明文存在数据库内，旧版 `<db>.key` 会在这一步迁移退役。
-    let database_path = paths::resolve_database_path(&profile_path, options.database_path.as_ref());
+    let database_path =
+        paths::resolve_database_path(&options.data_dir, options.database_path.as_ref());
     let database = database::open(&profile, &database_path).await?;
 
     // 界面里保存的 AI 供应商覆盖 profile 的同名字段：只动 providers 与
@@ -173,10 +179,9 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
 
     let shutdown = listeners.shutdown_controller();
 
-    // 第五步：listener 按 profile 同步、恢复并启动新条目。
-    listeners.sync_profile(&profile).await?;
+    // 第五步：恢复上次运行中的 listener，再把库里尚未启动的条目录起来。
     listeners.restore_running().await?;
-    listeners::start_new_profile_listeners(&listeners, &profile).await?;
+    listeners::start_created_listeners(&listeners).await?;
 
     install_default_crypto_provider();
 
@@ -184,10 +189,10 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
     let liveness =
         spawn_agent_liveness_monitor(agents.clone(), sockets.clone(), bus.clone(), &profile);
 
-    // AI 供应商的 ApiKeyFile 允许写相对路径；这里把 profile 所在目录一并传下去，
+    // AI 供应商的 ApiKeyFile 允许写相对路径；这里把数据目录一并传下去，
     // 否则双击 exe（cwd = exe 目录）时相对路径会解析到错误位置。
     let ai =
-        AiRuntime::from_profile_with_base_dir(&profile, profile_path.parent(), Some(&ai_secrets))
+        AiRuntime::from_profile_with_base_dir(&profile, Some(&options.data_dir), Some(&ai_secrets))
             .map_err(BootError::Ai)?
             .with_database(&database);
 
@@ -208,7 +213,7 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
     );
 
     info!(
-        profile = %profile_path.display(),
+        data_dir = %options.data_dir.display(),
         database = %database_path.display(),
         drain_timeout_secs = drain_timeout.as_secs(),
         "SmartLink 单进程核心已启动（无 HTTP 控制面，无 operator 登录）"
@@ -228,7 +233,7 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
         drain_timeout,
         uploads,
         started_at: std::time::Instant::now(),
-        profile_path: profile_path.display().to_string(),
+        data_dir: options.data_dir.display().to_string(),
         database_path: database_path.display().to_string(),
         _liveness: liveness,
         _db_health: db_health,

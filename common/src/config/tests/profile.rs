@@ -1,5 +1,4 @@
-//! Tests for Profile::parse, Profile::from_reader, Profile::from_file,
-//! and the ProfileError / ProfileValidationError display implementations.
+//! 配置结构的解析（测试夹具）与 `Profile::validate` 行为测试。
 
 use super::super::profile::is_valid_fqdn;
 use super::super::*;
@@ -47,43 +46,6 @@ fn parses_from_reader() {
 }
 
 #[test]
-fn from_reader_rejects_malformed_hcl() {
-    let result = Profile::from_reader("{{invalid hcl".as_bytes());
-    assert!(result.is_err(), "malformed HCL must return an error");
-    assert!(
-        matches!(result.expect_err("expected Err"), ProfileError::Parse(_)),
-        "error must be the Parse variant"
-    );
-}
-
-#[test]
-fn loads_profile_from_file() {
-    let temp_dir = tempfile::TempDir::new().expect("temporary directory should be created");
-    let profile_path = temp_dir.path().join("profile.yaotl");
-
-    std::fs::write(&profile_path, HAVOC_PROFILE).expect("profile fixture should be written");
-
-    let profile = Profile::from_file(&profile_path).expect("profile should load from disk");
-
-    assert_eq!(profile.teamserver.host, "0.0.0.0");
-    assert_eq!(profile.teamserver.port, 40056);
-}
-
-#[test]
-fn loads_all_embedded_profile_fixtures_from_disk() {
-    let temp_dir = tempfile::TempDir::new().expect("temporary directory should be created");
-    let fixtures = [("havoc.yaotl", HAVOC_PROFILE), ("http.yaotl", HTTP_PROFILE)];
-
-    for (name, fixture) in fixtures {
-        let path = temp_dir.path().join(name);
-        std::fs::write(&path, fixture).expect("profile fixture should be written");
-
-        let profile = Profile::from_file(&path).expect("profile fixture should load");
-        assert!(profile.validate().is_ok(), "fixture {name} should validate");
-    }
-}
-
-#[test]
 fn validates_sample_profile() {
     let profile = Profile::parse(HAVOC_PROFILE).expect("sample profile should parse");
 
@@ -124,74 +86,12 @@ fn rejects_invalid_profile_configuration() {
 }
 
 #[test]
-fn parse_rejects_malformed_hcl() {
-    let result = Profile::parse("{completely invalid hcl]");
-    assert!(result.is_err(), "malformed HCL must return an error");
-    assert!(
-        matches!(result.expect_err("expected Err"), ProfileError::Parse(_)),
-        "error must be the Parse variant"
-    );
-}
-
-#[test]
-fn from_file_returns_error_for_nonexistent_path() {
-    let temp_dir = tempfile::TempDir::new().expect("temporary directory should be created");
-    let missing_path = temp_dir.path().join("does_not_exist.yaotl");
-
-    let result = Profile::from_file(&missing_path);
-    assert!(result.is_err(), "missing file must return an error");
-
-    match result.expect_err("expected Err") {
-        ProfileError::Read { path, .. } => {
-            assert_eq!(
-                path,
-                missing_path.display().to_string(),
-                "error must carry the path that failed to open"
-            );
-        }
-        other => panic!("expected ProfileError::Read, got {other:?}"),
-    }
-}
-
-#[test]
-fn parse_rejects_hcl_missing_teamserver_block() {
-    // Valid HCL syntax but missing the required `Teamserver` block.
-    let result = Profile::parse(
-        r#"
-            Operators {
-              user "neo" {
-                Password = "password1234"
-              }
-            }
-
-            Demon {}
-            "#,
-    );
-    assert!(result.is_err(), "HCL missing Teamserver block must return an error");
-    assert!(
-        matches!(result.expect_err("expected Err"), ProfileError::Parse(_)),
-        "error must be the Parse variant"
-    );
-}
-
-#[test]
-fn profile_error_parse_display_format() {
-    // Trigger a parse error by passing garbage HCL.
-    let err = Profile::parse("{{{{not valid hcl@@@@").expect_err("expected Err");
-    let msg = err.to_string();
-    assert!(msg.starts_with("failed to parse YAOTL profile:"), "unexpected Display output: {msg}");
-}
-
-#[test]
-fn profile_error_read_display_contains_path() {
-    let missing = "/tmp/red_cell_c2_nonexistent_profile_12345.hcl";
-    let err = Profile::from_file(missing).expect_err("expected Err");
-    let msg = err.to_string();
-    assert!(
-        msg.starts_with("failed to read YAOTL profile from"),
-        "unexpected Display prefix: {msg}"
-    );
-    assert!(msg.contains(missing), "Display output must contain the path; got: {msg}");
+fn default_profile_passes_validation() {
+    let profile = Profile::default();
+    assert!(profile.validate().is_ok(), "内置默认配置必须能通过校验");
+    assert_eq!(profile.teamserver.host, "0.0.0.0");
+    assert_eq!(profile.demon.sleep, Some(2));
+    assert!(profile.demon.heap_enc);
 }
 
 #[test]

@@ -293,23 +293,7 @@ mod tests {
         assert!(value["screen_udp_host"].is_string(), "screen_udp_host 必须是字符串");
     }
 
-    /// `profile` 原样回显装配时使用的最小 profile，不泄露未配置的可选项。
-    #[tokio::test]
-    async fn session_profile_echoes_minimal_fixture() {
-        let core = Core::new_for_test().await;
-        let value = session(&core, "profile", &json!({})).await.expect("profile 必须成功");
-
-        assert_eq!(value["path"], "profiles/test.yaotl");
-        assert_eq!(value["host"], "127.0.0.1");
-        assert_eq!(value["port"], 50_000);
-        assert_eq!(value["listeners"]["http"], json!([]));
-        // Demon 块留空，字段仍必须存在（值为 null 也算存在），前端按 key 读取。
-        for key in ["sleep", "jitter", "indirect_syscall", "stack_duplication", "sleep_technique"] {
-            assert!(value["demon"].get(key).is_some(), "demon 缺少字段 {key}");
-        }
-    }
-
-    /// `paths` 回显装配期的 profile / 数据库路径，并给出同卷抓取目录。
+    /// `paths` 回显装配期使用的数据目录 / 数据库路径，并给出同卷抓取目录。
     ///
     /// 测试装配用的是内存库，磁盘上没有对应文件，所以字节数必须是 `null`
     /// 而不是 0：前端据此显示占位符，避免把「未知」当成「空库」。
@@ -318,7 +302,7 @@ mod tests {
         let core = Core::new_for_test().await;
         let value = session(&core, "paths", &json!({})).await.expect("paths 必须成功");
 
-        assert_eq!(value["profile_path"], "profiles/test.yaotl");
+        assert_eq!(value["data_dir"], "data");
         assert_eq!(value["database_path"], "data/test.sqlite");
         assert_eq!(value["database_size_bytes"], Value::Null, "测试库不落盘，字节数必须是 null");
         // 抓取目录与数据库同卷，测试装配下仍指向 `.../loot`。

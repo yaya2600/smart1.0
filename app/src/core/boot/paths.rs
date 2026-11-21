@@ -14,8 +14,10 @@ use tracing::{info, warn};
 
 use super::BootError;
 
-/// 由 profile 推导 SQLite 路径时使用的扩展名。
-const DEFAULT_DATABASE_EXTENSION: &str = "sqlite";
+/// 未显式指定数据库路径时使用的固定文件名。
+///
+/// 固定名字而不是跟着 profile 改名：用户换机器、换启动目录都能找到同一个库。
+const DEFAULT_DATABASE_FILE: &str = "smartlink.sqlite";
 
 /// 旧版主密钥文件的文件名后缀：与数据库同目录、同名前缀。
 const MASTER_KEY_FILE_SUFFIX: &str = ".key";
@@ -29,13 +31,9 @@ const MASTER_KEY_FILE_LEN: usize = 32;
 #[cfg(unix)]
 const MASTER_KEY_FILE_MODE: u32 = 0o600;
 
-/// 解析数据库文件路径：显式配置优先，否则把 profile 路径的扩展名换成 sqlite。
-pub(super) fn resolve_database_path(profile: &Path, configured: Option<&PathBuf>) -> PathBuf {
-    configured.cloned().unwrap_or_else(|| {
-        let mut path = profile.to_path_buf();
-        path.set_extension(DEFAULT_DATABASE_EXTENSION);
-        path
-    })
+/// 解析数据库文件路径：显式配置优先，否则落在数据目录下的固定文件名。
+pub(super) fn resolve_database_path(data_dir: &Path, configured: Option<&PathBuf>) -> PathBuf {
+    configured.cloned().unwrap_or_else(|| data_dir.join(DEFAULT_DATABASE_FILE))
 }
 
 /// 由数据库路径推导旧版主密钥文件路径：同目录、同文件名前缀、追加 .key。

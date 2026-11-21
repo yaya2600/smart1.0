@@ -43,8 +43,8 @@ x509-parser = { version = "0.18", optional = true }
 default = ["server"]
 # teamserver / master 需要的完整能力集合。
 server = ["config", "tls", "domain", "operator", "corpus", "payload-manifest"]
-# 解析 .yaotl / HCL 配置。
-config = ["dep:hcl", "schema"]
+# 配置结构（Schema 派生）。v2 不再解析 .yaotl，HCL 仅测试夹具使用。
+config = ["schema"]
 # 证书生成与 TLS 配置；tls 模块引用 config::HttpListenerCertConfig，故依赖 config。
 tls = ["dep:rcgen", "dep:rustls-pemfile", "dep:tokio-rustls", "dep:x509-parser", "dep:time", "config"]
 # 领域模型（listener / agent 记录）。
@@ -57,12 +57,16 @@ corpus = ["dep:serde_json", "schema"]
 payload-manifest = ["dep:serde_json"]
 # utoipa OpenAPI schema 派生。
 schema = ["dep:utoipa"]
+# 仅测试：保留 HCL 解析以便复用历史夹具，生产构建不编译 hcl。
+
 ## Expose test-only helpers such as `build_registration_packet_from_parts`.
 ## Enable this only in dev-dependencies or test builds — never in production.
-test-utils = []
+test-utils = ["dep:hcl"]
 
 [dev-dependencies]
 hex = "0.4"
+# 测试夹具仍从 HCL 文本构造 Profile；生产构建不编译它（见上面的 optional 依赖）。
+hcl = { package = "hcl-rs", version = "0.19.4" }
 # 仅在 ECDH 黄金向量测试里手算 RFC 5869，验证 hkdf 封装未走样。
 hmac = "0.12"
 hex-literal = "1.0"

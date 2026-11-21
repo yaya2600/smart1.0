@@ -197,6 +197,35 @@ pub struct DemonConfig {
     pub stomp_dll: Option<String>,
 }
 
+impl Default for DemonConfig {
+    /// 内置默认值，与旧 YAOTL 缺省行为保持一致。
+    ///
+    /// 注意 `heap_enc` 在 serde 层是 `default = true`，手写 Default 必须显式给 `true`，
+    /// 否则默认配置与反序列化缺省值会不一致。
+    fn default() -> Self {
+        Self {
+            sleep: Some(2),
+            jitter: Some(15),
+            indirect_syscall: false,
+            stack_duplication: false,
+            sleep_technique: None,
+            proxy_loading: None,
+            amsi_etw_patching: Some("hwbp".to_owned()),
+            injection: None,
+            dotnet_name_pipe: None,
+            binary: None,
+            init_secret: None,
+            init_secrets: Vec::new(),
+            trust_x_forwarded_for: false,
+            trusted_proxy_peers: Vec::new(),
+            heap_enc: true,
+            allow_legacy_ctr: true,
+            job_execution: JobExecutionMode::Thread,
+            stomp_dll: None,
+        }
+    }
+}
+
 impl fmt::Debug for DemonConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DemonConfig")

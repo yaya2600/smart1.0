@@ -5,11 +5,13 @@
 
 use std::collections::HashMap;
 
-use red_cell_common::demon::{DemonCommand, DemonPackage};
+use red_cell_common::demon::{DemonCommand, DemonPackage, PhantomPersistOp};
 
 use super::super::persist::{
-    SPECTER_PERSIST_MARKER, SPECTER_RUN_VALUE_NAME, SPECTER_STARTUP_FILE_NAME, TestPersistGuard,
-    persist_powershell_profile, persist_registry_run_key, persist_startup_folder,
+    SPECTER_COM_SCRIPTLET_FILE_NAME, SPECTER_PERSIST_MARKER, SPECTER_RUN_VALUE_NAME,
+    SPECTER_STARTUP_FILE_NAME, ScheduledTaskScope, TestPersistGuard, persist_com_hijack,
+    persist_powershell_profile, persist_registry_run_key, persist_scheduled_task, persist_service,
+    persist_startup_folder,
 };
 use super::super::uninstall::{
     DEFAULT_DELETE_DELAY_SECONDS, DEFAULT_UNINSTALL_FLAGS, FLAG_DELETE_SELF, FLAG_EXIT_AFTER,
@@ -104,23 +106,25 @@ fn self_delete_command_waits_and_quotes_exe_path() {
 // ── 完整卸载流程 ─────────────────────────────────────────────────────────
 
 #[test]
-fn uninstall_removes_all_three_mechanisms_and_exits_after_response() {
+fn uninstall_removes_all_mechanisms_and_exits_after_response() {
     let persist_dir = make_test_persist_dir("specter_uninstall_all");
     let _guard = TestPersistGuard::install(&persist_dir);
 
-    // 先安装三种持久化，确认卸载能把三条都清掉。
-    persist_registry_run_key(
-        red_cell_common::demon::PhantomPersistOp::Install,
-        "cmd.exe /c whoami",
+    // 先装齐七种持久化，确认卸载能把七条都清掉。
+    let install = PhantomPersistOp::Install;
+    persist_registry_run_key(install, "cmd.exe /c whoami").expect("install registry persistence");
+    persist_startup_folder(install, "cmd.exe /c whoami").expect("install startup persistence");
+    persist_powershell_profile(install, "cmd.exe /c whoami").expect("install profile persistence");
+    persist_scheduled_task(
+        install,
+        "C:\\Users\\Public\\RedCellC2.exe",
+        ScheduledTaskScope::CurrentUser,
     )
-    .expect("install registry persistence");
-    persist_startup_folder(red_cell_common::demon::PhantomPersistOp::Install, "cmd.exe /c whoami")
-        .expect("install startup persistence");
-    persist_powershell_profile(
-        red_cell_common::demon::PhantomPersistOp::Install,
-        "cmd.exe /c whoami",
-    )
-    .expect("install profile persistence");
+    .expect("install current-user scheduled task");
+    persist_scheduled_task(install, "C:\\Windows\\Temp\\RedCellC2.exe", ScheduledTaskScope::System)
+        .expect("install SYSTEM scheduled task");
+    persist_service(install, "C:\\Users\\Public\\RedCellC2.exe").expect("install service");
+    persist_com_hijack(install, "cmd.exe /c whoami").expect("install COM hijack");
 
     let result = dispatch_uninstall(uninstall_payload(
         FLAG_REMOVE_PERSISTENCE | FLAG_DELETE_SELF | FLAG_EXIT_AFTER,
@@ -134,6 +138,10 @@ fn uninstall_removes_all_three_mechanisms_and_exits_after_response() {
     assert!(text.contains("注册表 Run 键"), "text: {text}");
     assert!(text.contains("启动目录脚本"), "text: {text}");
     assert!(text.contains("PowerShell profile"), "text: {text}");
+    assert!(text.contains("计划任务（当前用户登录）"), "text: {text}");
+    assert!(text.contains("计划任务（SYSTEM 开机）"), "text: {text}");
+    assert!(text.contains("Windows 服务"), "text: {text}");
+    assert!(text.contains("COM 劫持"), "text: {text}");
     assert!(text.contains("自删除：已安排 3 秒后删除"), "text: {text}");
 
     assert!(
@@ -150,6 +158,15 @@ fn uninstall_removes_all_three_mechanisms_and_exits_after_response() {
     .expect("read profile");
     assert!(!profile.contains(SPECTER_PERSIST_MARKER), "profile marker should be removed");
 
+    // 新加的四种：任务、服务、COM 的落地点也必须清空。
+    assert!(!persist_dir.join("schtasks.stub").exists(), "scheduled task stub should be removed");
+    assert!(!persist_dir.join("service.stub").exists(), "service stub should be removed");
+    assert!(!persist_dir.join("com_hijack.stub").exists(), "COM hijack stub should be removed");
+    assert!(
+        !persist_dir.join("com").join(SPECTER_COM_SCRIPTLET_FILE_NAME).exists(),
+        "COM scriptlet should be removed"
+    );
+
     let _ = std::fs::remove_dir_all(&persist_dir);
 }
 
@@ -164,8 +181,8 @@ fn uninstall_is_idempotent_when_no_persistence_exists() {
     let text = decode_command_output_text(&response.payload);
     assert_eq!(
         text.matches("persistence not found").count(),
-        3,
-        "all three mechanisms should report not found: {text}"
+        7,
+        "all seven mechanisms should report not found: {text}"
     );
 
     let _ = std::fs::remove_dir_all(&persist_dir);

@@ -1,6 +1,6 @@
 //! 主进程运行时：装配单进程 `Core`、创建 Tauri 窗口并进入事件循环。
 //!
-//! v2 只有一份状态：`smartlink_app::Core`。启动时先按 profile 完成全部业务装配
+//! v2 只有一份状态：`smartlink_app::Core`。启动时按内置配置完成全部业务装配
 //! （数据库、agent 注册表、listener、AI、屏幕 UDP 中继与日志），再把 `Arc<Core>`
 //! 交给 Tauri 管理；命令层只读这份状态，不再存在 teamserver 进程或 REST 代理。
 //!
@@ -18,7 +18,7 @@ mod fs_util;
 mod local_fs;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use smartlink_app::{BootOptions, Core};
@@ -44,18 +44,6 @@ const WEBVIEW2_DEFAULT_ARGS: &str =
 
 /// 主窗口标签：前端 `getCurrentWindow()` 与窗口三键命令都按这个标签找窗口。
 const MAIN_WINDOW_LABEL: &str = "main";
-
-/// 环境变量名：命令行未给 `--profile` 时从这里读取 profile 路径。
-const ENV_PROFILE: &str = "SMARTLINK_PROFILE";
-
-/// 命令行参数：`--profile <路径>`。
-const ARG_PROFILE: &str = "--profile";
-
-/// 命令行缩写：`-p <路径>`。
-const ARG_PROFILE_SHORT: &str = "-p";
-
-/// 命令行等号写法：`--profile=<路径>` 的前缀。
-const ARG_PROFILE_PREFIX: &str = "--profile=";
 
 /// 启动失败诊断文件名：写在 exe 同级目录，供 release 双击（无控制台）时排查。
 const STARTUP_ERROR_LOG_NAME: &str = "SmartLink-startup-error.log";
@@ -185,114 +173,6 @@ fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// 从命令行参数与候选环境变量解析 profile 路径。
-///
-/// 优先级与产品约定一致：`--profile` / `-p` 参数 > `SMARTLINK_PROFILE`
-/// 环境变量 > 内置默认路径。空字符串（含纯空白）视为未设置，继续往下找，
-/// 避免 shell 里误传空值把启动直接打断。
-fn resolve_profile_path_from<I, S>(args: I, env_profile: Option<&str>) -> PathBuf
-where
-    I: IntoIterator<Item = S>,
-    S: Into<String>,
-{
-    let mut args = args.into_iter().map(Into::into);
-    while let Some(arg) = args.next() {
-        // 支持「--profile 路径」与「--profile=路径」两种写法，短参数同理。
-        if arg == ARG_PROFILE || arg == ARG_PROFILE_SHORT {
-            if let Some(value) = args.next() {
-                let trimmed = value.trim();
-                if !trimmed.is_empty() {
-                    return PathBuf::from(trimmed);
-                }
-            }
-        } else if let Some(value) = arg.strip_prefix(ARG_PROFILE_PREFIX) {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed);
-            }
-        }
-    }
-
-    if let Some(value) = env_profile {
-        let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-
-    // 默认值与 `BootOptions::default()` 共用同一个常量来源，防止两处漂移。
-    BootOptions::default().profile_path
-}
-
-/// 从可执行文件所在目录开始逐级向上查找默认 profile。
-///
-/// 双击 `target\debug\SmartLink.exe` 时，工作目录是 `target\debug`，仓库根目录的
-/// `profiles/` 不在当前工作目录下。这里从 exe 所在目录向上走，直到磁盘根目录，
-/// 找到第一个存在的 `<目录>/<相对路径>` 就返回。
-fn find_profile_upwards(start_dir: &Path, relative: &Path) -> Option<PathBuf> {
-    let mut current = Some(start_dir);
-    while let Some(dir) = current {
-        let candidate = dir.join(relative);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        // 到磁盘根目录后 parent() 返回 None，循环自然结束。
-        current = dir.parent();
-    }
-    None
-}
-
-/// 解析默认 profile：当前工作目录优先，找不到再从 exe 目录向上兜底。
-///
-/// 显式传入的 `--profile` 或环境变量不会走到这里，因此优先级保持不变。
-fn locate_default_profile(
-    default_path: &Path,
-    current_dir: &Path,
-    exe_dir: Option<&Path>,
-) -> PathBuf {
-    // 当前工作目录能命中时保持旧行为：从仓库根目录启动仍然读仓库根的 profiles。
-    let from_current_dir = current_dir.join(default_path);
-    if from_current_dir.is_file() {
-        return from_current_dir;
-    }
-
-    // 双击 exe 时 cwd 通常是 exe 目录；从 exe 目录向上找仓库根的 profiles。
-    if let Some(exe_dir) = exe_dir
-        && let Some(found) = find_profile_upwards(exe_dir, default_path)
-    {
-        return found;
-    }
-
-    // 都没找到时保留原始默认值，让 Core::boot 报出原来的路径与错误。
-    default_path.to_path_buf()
-}
-
-/// 用调用方提供的目录与实际 exe 目录解析 profile 路径，便于单测不碰真实进程环境。
-fn resolve_profile_path_with(
-    args: impl IntoIterator<Item = String>,
-    env_profile: Option<&str>,
-    current_dir: &Path,
-    exe_dir: Option<&Path>,
-) -> PathBuf {
-    let resolved = resolve_profile_path_from(args, env_profile);
-    let default_path = BootOptions::default().profile_path;
-    if resolved != default_path {
-        return resolved;
-    }
-    locate_default_profile(&default_path, current_dir, exe_dir)
-}
-
-/// 读取真实进程环境并解析 profile 路径。
-fn resolve_profile_path() -> PathBuf {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let env_profile = std::env::var(ENV_PROFILE).ok();
-    let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    // current_exe 在正常安装/构建环境下必定成功；失败时不兜底，保留原默认路径。
-    let exe_dir =
-        std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf));
-    resolve_profile_path_with(args, env_profile.as_deref(), &current_dir, exe_dir.as_deref())
-}
-
 /// 记录启动失败：终端 stderr + exe 同级诊断文件。
 ///
 /// release 版 `windows_subsystem = "windows"` 没有控制台，双击失败时用户只看得到
@@ -342,6 +222,9 @@ fn build_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Res
 /// 启动 Tauri 运行时并进入事件循环，由 main.rs 调用。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 日志级别由 boot 阶段固定注入（调试 debug / 发布 info），不依赖外部 RUST_LOG。
+    // 这里不改进程环境变量：edition 2024 下 env 写入是 unsafe，本 crate 禁止 unsafe。
+
     // 单例保护：两个实例会同时打开同一个 SQLite 与同一批 listener，
     // 后启动的实例会抢端口并覆盖运行期状态，必须只留一个。
     // 任何「启动不了」的分支都要给用户可见提示，不能静默 return。
@@ -372,7 +255,7 @@ pub fn run() {
     // Core::boot 必须在 Tokio 运行时内调用：数据库、listener、AI 与屏幕
     // UDP 中继都会在当前 runtime 上 spawn 后台任务。日志也在 boot 内部初始化，
     // 这里不能再调用一次，否则全局 subscriber 重复注册会直接启动失败。
-    let options = BootOptions { profile_path: resolve_profile_path(), ..BootOptions::default() };
+    let options = BootOptions::default();
     let core = match tauri::async_runtime::block_on(Core::boot(options)) {
         Ok(core) => Arc::new(core),
         Err(error) => {
@@ -428,12 +311,11 @@ pub fn run() {
             commands::knowledge::knowledge_distill,
             commands::knowledge::knowledge_save,
             commands::knowledge::knowledge_delete,
-            // 3d-3e-2：运行状态与 profile 改走 CoreDispatch 直调（原 /api/v1/health、/api/v1/profile）。
+            // 3d-3e-2：运行状态与路径改走 CoreDispatch 直调（原 /api/v1/health）。
             commands::server::server_health,
-            commands::server::server_profile,
             commands::server::server_paths,
-            // 系统信息页：用系统文件管理器打开 profile 所在目录。
-            commands::server::server_reveal_profile,
+            // 系统信息页：用系统文件管理器打开数据目录。
+            commands::server::server_reveal_data,
             // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
             commands::screen::screen_frame,
             commands::screen::screen_keyframe,
@@ -494,107 +376,4 @@ pub fn run() {
             tauri::async_runtime::block_on(shutdown_core.shutdown());
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 命令行参数优先级高于环境变量。
-    #[test]
-    fn profile_arg_wins_over_env() {
-        let path = resolve_profile_path_from(
-            ["--profile", "profiles/arg.yaotl"],
-            Some("profiles/env.yaotl"),
-        );
-        assert_eq!(path, PathBuf::from("profiles/arg.yaotl"));
-    }
-
-    /// 支持 `--profile=路径` 的等号写法。
-    #[test]
-    fn profile_equals_form_is_parsed() {
-        let path = resolve_profile_path_from(["--profile=profiles/eq.yaotl"], None);
-        assert_eq!(path, PathBuf::from("profiles/eq.yaotl"));
-    }
-
-    /// 没有参数时回落到环境变量。
-    #[test]
-    fn env_used_when_arg_absent() {
-        let path = resolve_profile_path_from(Vec::<String>::new(), Some("profiles/env.yaotl"));
-        assert_eq!(path, PathBuf::from("profiles/env.yaotl"));
-    }
-
-    /// 参数与环境变量都为空或空白时使用内置默认路径。
-    #[test]
-    fn default_used_when_nothing_provided() {
-        let path = resolve_profile_path_from(["--profile", "   "], Some(""));
-        assert_eq!(path, BootOptions::default().profile_path);
-    }
-
-    /// 每个用例独立临时目录，避免残留目录让下一次断言误命中。
-    fn test_dir(name: &str) -> PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        std::env::temp_dir().join(format!("smartlink-{name}-{}-{unique}", std::process::id()))
-    }
-
-    /// 默认 profile 在当前工作目录缺失时，能从 exe 目录向上找到仓库根的 profiles。
-    #[test]
-    fn default_profile_falls_back_to_exe_ancestor() {
-        let base = test_dir("fallback");
-        let exe_dir = base.join("target").join("debug");
-        let profile = base.join("profiles").join("havoc.yaotl");
-        std::fs::create_dir_all(&exe_dir).expect("创建测试 exe 目录失败");
-        std::fs::create_dir_all(profile.parent().expect("profile 必须有父目录"))
-            .expect("创建测试 profiles 目录失败");
-        std::fs::write(&profile, b"").expect("写入测试 profile 失败");
-
-        let default_path = PathBuf::from("profiles/havoc.yaotl");
-        let found = locate_default_profile(&default_path, &exe_dir, Some(&exe_dir));
-        assert_eq!(found, profile);
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// 当前工作目录有 profiles 时仍然优先，避免改变从仓库根启动的旧行为。
-    #[test]
-    fn current_dir_profile_wins_over_exe_ancestor() {
-        let base = test_dir("cwd-first");
-        let cwd = base.join("work");
-        let cwd_profile = cwd.join("profiles").join("havoc.yaotl");
-        let exe_dir = base.join("target").join("debug");
-        let exe_profile = base.join("profiles").join("havoc.yaotl");
-        std::fs::create_dir_all(cwd_profile.parent().expect("cwd profile 必须有父目录"))
-            .expect("创建 cwd profiles 目录失败");
-        std::fs::create_dir_all(&exe_dir).expect("创建测试 exe 目录失败");
-        std::fs::create_dir_all(exe_profile.parent().expect("exe profile 必须有父目录"))
-            .expect("创建 exe profiles 目录失败");
-        std::fs::write(&cwd_profile, b"").expect("写入 cwd profile 失败");
-        std::fs::write(&exe_profile, b"").expect("写入 exe profile 失败");
-
-        let found = locate_default_profile(Path::new("profiles/havoc.yaotl"), &cwd, Some(&exe_dir));
-        assert_eq!(found, cwd_profile);
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// 显式 --profile 不参与兜底，路径原样保留。
-    #[test]
-    fn explicit_profile_is_not_rewritten() {
-        let base = test_dir("explicit");
-        let exe_dir = base.join("target").join("debug");
-        std::fs::create_dir_all(&exe_dir).expect("创建测试 exe 目录失败");
-
-        let resolved = resolve_profile_path_with(
-            ["--profile".to_string(), "custom/my.yaotl".to_string()],
-            None,
-            &exe_dir,
-            Some(&exe_dir),
-        );
-        assert_eq!(resolved, PathBuf::from("custom/my.yaotl"));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
 }

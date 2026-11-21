@@ -75,6 +75,33 @@ pub struct TeamserverConfig {
     pub replay_lockout_duration_secs: Option<u64>,
 }
 
+impl Default for TeamserverConfig {
+    /// 内置默认值：仅绑定地址与端口有值，其余全部留给数据库覆盖。
+    ///
+    /// `host` / `port` 不参与监听器创建（监听器由 `ts_listeners` 决定），
+    /// 只用于 `validate()` 与旧配置兼容。
+    fn default() -> Self {
+        Self {
+            host: "0.0.0.0".to_owned(),
+            port: 50000,
+            max_download_bytes: None,
+            max_concurrent_downloads_per_agent: None,
+            max_aggregate_download_bytes: None,
+            max_pivot_chain_depth: None,
+            max_registered_agents: None,
+            drain_timeout_secs: None,
+            agent_timeout_secs: None,
+            logging: None,
+            build: None,
+            cert: None,
+            database: None,
+            observability: None,
+            replay_lockout_threshold: None,
+            replay_lockout_duration_secs: None,
+        }
+    }
+}
+
 /// Database resilience and automated backup configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DatabaseConfig {
