@@ -15,7 +15,9 @@ mod arq_flush;
 mod arq_recv;
 // 窗口通告与窗口探测单独成文件：两个窗口方向相反，混在一处最容易写反。
 mod arq_window;
+// 会话装配层：把发送侧与接收侧拼成能直接读写 UDP 数据报的门面。
 pub mod segment;
+mod session;
 
 pub use arq::{
     KCP_DEAD_LINK_MULT, KCP_FAST_RESEND_SKIP, KCP_RTO_DEF_MS, KCP_RTO_MAX_MS, KCP_RTO_MIN_MS,
@@ -25,6 +27,7 @@ pub use arq_flush::{KCP_MAX_SEGMENTS_PER_TICK, KCP_RTO_BACKOFF_MULT, KcpOutbound
 pub use arq_recv::{KcpRecvBuffer, KcpRecvEntry, KcpRecvOutcome};
 pub use arq_window::KCP_WND_PROBE_INTERVAL_MS;
 pub use segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment, KcpSegmentError};
+pub use session::KcpSession;
 
 #[cfg(test)]
 mod arq_flush_tests;
@@ -34,6 +37,8 @@ mod arq_recv_tests;
 mod arq_tests;
 #[cfg(test)]
 mod arq_window_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod tests;
 

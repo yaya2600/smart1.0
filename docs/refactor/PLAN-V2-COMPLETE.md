@@ -1765,3 +1765,22 @@ test result: ok · 29.87s
 - **偏差**：本轮提交把上一轮（11.62）的 `arq_recv.rs` / `arq_recv_tests.rs` 一起带入，因为 11.62 只写了 PLAN 没提交；commit message 同时覆盖接收侧与窗口通告两刀。
 - **遗留**：`WindowSize` 段只按「段头带 `wnd`」处理，还没有专门的 `WindowSize` 发送时机（对端要等下一个 Push / Ack 才能拿到新窗口，探测包只解决对端窗口为 0 的情况）；窗口探测不重传、不校验回执，丢一个探测就再等 200 ms；`KcpSender` 与 `KcpRecvBuffer` 仍是两套独立状态，调用方要自己把段分发到两侧（`on_datagram` 语义缺失）；接收缓存只有段数上限（128 段 ≈ 146 KiB），没有消息级字节上限。
 - **下一步**：第五刀 = 会话装配层 `KcpSession`（`send(bytes, now)` / `on_datagram(&[u8], now) -> Vec<Vec<u8>>` / `recv() -> Option<Vec<u8>>` / `tick(now)`，每 tick 从接收缓冲同步 `recv_wnd()`、从到达段同步 `peer_wnd`、用 `build_ack` 出 ACK）；之后才是 `screen_udp.rs` mux 接线（首字节 `0x01` 走 18 字节屏幕头/FEC、`0x02` 剥首字节交 KCP，先跑现有屏幕测试基线）、`conv` 由 `derive_conv(session_id)` 接入、Specter `beacon_api.rs` 的 `SlTransportSend` / `SlTransportRecv` 桥接。
+### 11.64 第七十九轮 · KCP 会话装配层 KcpSession（2026-11-21）
+
+- **工单（用户原话）**：「继续做不要停」——延续子项 6，本轮做第五刀：把已落地的发送侧（`KcpSender`）与接收侧（`KcpRecvBuffer`）拼成一个直接吃 UDP 数据报的会话门面，补上 11.63 遗留的「`on_datagram` 语义缺失」。仍不碰 `screen_udp.rs` 存量收发、不碰 Specter。
+- **新增 `common/src/transport/kcp/session.rs`（非空 162 行）**：
+  - 数据报格约定写进文件头：`TRANSPORT_LANE_KCP` 一字节 + 段头 + 载荷，总长不超 `KCP_MTU_BYTES`；输入输出都是可直接交给 socket 的字节，调用方不必再拼通道标识。
+  - `KcpSession { pub sender, pub receiver }`（两 pub 字段各带中文注释）；`new(conv)` / `from_session_id(&[u8])`（conv 走 `derive_conv`，与握手侧同值）/ `conv()`。
+  - `send(bytes, now) -> usize`：转 `KcpSender::push_payload`，返回实际接受字节数；小于入参表示窗口满，剩余字节由调用方保留重试——不在会话层再缓存一份。
+  - `tick(now) -> Vec<Vec<u8>>`：先 `set_local_rcv_wnd(receiver.recv_wnd())` 同步本端窗口，再 `sender.update(now)` 出段（快速重传 → 超时 → 首次 → 窗口探测），逐段编码成完整数据报。
+  - `recv() -> Option<Vec<u8>>`：取走消息后立刻回写一次本端窗口，避免对端按旧窗口限流。
+  - `on_datagram(&[u8], now) -> Vec<Vec<u8>>`：先校验首字节通道标识（不符静默丢弃），再按 `KCP_SEGMENT_HEADER_LEN` 循环拆一个数据报里的多个段；连接号不符的段跳过；解码失败即停（后续字节无从对齐，整包丢弃）。命令分发：`Push` → `observe_peer_segment` + `receiver.input`，`InOrder`/`OutOfOrder`/`Duplicate` 置 `need_ack`（重复段也回 ACK，因为对端 ACK 可能在回程丢了），`OutOfWindow`/`Ignored` 不回；`Ack` → `input_ack_wnd(sn, wnd, now)`；`WindowAsk` → `observe_peer_segment` + 置 `need_window_size`；`WindowSize` → `observe_peer_segment`。
+  - 回包上限：一个数据报最多一条 ACK（`build_ack(sender.snd_una, now)`）和一条 `WindowSize`（`wnd = receiver.recv_wnd()`、`ts = now`、`sn = una = 0`），避免对端批量发送时回程被打爆——累计确认取最后一条即可。
+  - `is_dead_link(now)` / `available_window()` 直通发送侧。
+  - 私有 `encode_outbound` / `encode_segment`：按 `TRANSPORT_LANE_TAG_LEN + KCP_SEGMENT_HEADER_LEN + payload` 预留容量，首字节写通道标识。
+- **新增 `common/src/transport/kcp/session_tests.rs`（非空 190 行），12 条单测**：切段与 `frg` 递减且每包 ≤ MTU、窗口满只收 128 段、双端往返消息重组 + 三条 ACK 把 `snd_una` 推到 3、错误通道标识丢弃、错误连接号丢弃、畸形包（只有标识 / 半段头 / 未知命令 / 声明长度超实际）不 panic、单 Push 的 ACK 字段（`sn=0 wnd=127`）、批量 Push 只回最后一条累计 ACK（`sn=2 wnd=125`）、`WindowAsk` 回 `WindowSize`（`wnd=125 ts=2`）、`tick` 把本端窗口从 128 同步到 123、`recv` 后窗口归还 128 并同步、conv 与会话标识派生出的一致值。
+- **改动 `common/src/transport/kcp/mod.rs`（非空 89 行）**：加 `mod session;`（带中文注释）与 `pub use session::KcpSession;`，并注册 `#[cfg(test)] mod session_tests;`。
+- **质量门**：`cargo check -p red-cell-common --all-features` 与 `--no-default-features` 均 0 error；`cargo fmt -p red-cell-common` + `--check` clean；`cargo clippy -p red-cell-common --all-targets` 0 error（本轮把测试助手里 `u8::try_from(..).unwrap()` 改成 `.expect("模 251 的余数必然落在 u8 范围")`，消掉唯一一条新错误；仅剩仓库原有 5 处历史告警：`config/tests/profile.rs:6`、`crypto/agent_transport/tests.rs:887`、`screen/transport.rs:143`、`payload_manifest.rs:232`、`tests/lint_inheritance.rs:56`）；`cargo test -p red-cell-common --lib -- --test-threads=1 session` **40 passed / 0 failed**（本轮 12 条全绿），`transport` 过滤 **144 passed / 0 failed**（11.63 基线 132 + 12），`arq` 过滤 **49 passed / 0 failed**（基线不变）。全部改动文件核验 `crlf 0 / bom False`。
+- **偏差**：`kcp` 子模块里引用父级 `transport` 常量必须写 `super::super::{TRANSPORT_LANE_KCP, TRANSPORT_LANE_TAG_LEN}`（`super::` 只能到 `kcp`），首版写成 `super::TRANSPORT_LANE_*` 编译失败，已在 `session.rs` 与 `session_tests.rs` 两处改正。
+- **遗留**：`on_datagram` 仍是「一个数据报一个连接」的实现——mux 层还没调用它，`screen_udp.rs` 收到 `0x02` 后仍当非法包丢弃；会话层没有重排后的「消息边界超时」（对端发一半就消失时，半个消息会一直占着乱序缓存直到被窗口挤掉）；`send` 不按消息切分，调用方传进来的字节流会按 MSS 直接切段，消息语义靠 `frg` 收尾位，调用方要保证一次 `send` 只放一条完整消息；会话层不校验「收到 WindowSize 后立即重发」，要等下一个 tick。
+- **下一步**：`core/src/screen_udp.rs`（非空行待测）mux 接线——首字节 `0x01` 走原 18 字节屏幕头 / FEC，`0x02` 剥首字节交 `KcpSession::on_datagram`，出站按同一首字节分流；`conv` 由 `derive_conv(session_id)` 接入并与握手侧对齐；**先跑现有屏幕单测拿基线再改**。之后接 Specter `agent/specter/src/beacon_api.rs` 的 `SlTransportSend` / `SlTransportRecv` 桥接，才算子项 6 端到端闭环。子项 7（2590 屏幕流 BOF）仍未开工。
