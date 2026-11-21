@@ -1545,3 +1545,34 @@ test result: ok · 29.87s
 - **已知旁支（未做）**：只注册 HKCU，32 位 `Wow6432Node` 未覆盖；`master/src/lib/persistenceAgent.ts` 的 `canManageBootPersistence` 对 Specter 仍返回 false，暂无可视界面入口；AI 侧 `persist` 工具未接；真机 10.10.10.61 未验证。
 - **下一步**：接界面/AI 工具入口 → 真机装一次 COM 劫持，确认 Explorer 拉起载荷且被劫持组件功能正常 → 补 32 位注册分支。
 
+
+### 11.55 第七十轮 · 持续流命令 BOF 化 + 数据面传输选型（2026-11-21）
+
+- **工单（用户原话）**：「都搬，文件、屏幕和控制走UDP 通道可以吗？」
+- **范围界定（必须先说清）**：BOF 是 Windows COFF 目标文件，只有 Specter（Windows，Rust 加载器 `agent/specter/src/coffeeldr.rs`）能加载。Phantom 是 Linux ELF，**没有 COFF 加载器，搬不了**。因此「都搬」= Windows 侧全搬；Linux 侧保留 Rust 实现。将来若 Linux 也要可插拔，只能另做 `.so`（dlopen）插件模型，那不是 BOF。
+- **前置能力（已具备，无需新建）**：`dispatch/assembly.rs:157` 线程化 BOF、`bof_context.rs:15` 输出队列、`CommandJob = 21` 任务管理。
+- **必须新增的桥接导出（`agent/specter/src/beacon_api.rs`）**——BOF 摸不到 agent 的 socket，所有传输动作必须经导出函数转发：
+  - `SlTransportSend(chan_id: u32, buf: *const u8, len: u32) -> i32`
+  - `SlTransportRecv(chan_id: u32, buf: *mut u8, max: u32, timeout_ms: u32) -> i32`
+  - `SlTcpOpen(host: *const u8, port: u16) -> i64` / `SlTcpSend` / `SlTcpRecv` / `SlTcpClose`（SOCKS、文件走 TCP 时用）
+  - `SlJobStopRequested(job_id: u32) -> i32`（线程 BOF 的退出轮询，替代无限循环）
+  - `SlEmitChunk(kind: u32, seq: u32, buf: *const u8, len: u32)`（大块输出分片，避免堵住主循环）
+- **数据面选型（本轮结论）**：
+  - 屏幕 2590：**继续走现有 UDP 2601**（FEC + NACK 已就绪），不换。
+  - 控制 2600：走 UDP，但必须加**可靠有序小层**（seq + ack + 小窗口重传）。鼠标移动可「最新覆盖」，按键按下 / 抬起 / 鼠标按键必须不丢、不乱序。
+  - 文件 2530 / 2560：**不塞现有视频 lane**。两条路：① 走 TCP（最省事，RustDesk 就这么做）；② 若要「一个 UDP 口全包」，上 QUIC（`quinn`），文件走可靠 stream，屏幕走 QUIC datagram + 现有 FEC，控制走可靠 stream。手写 UDP 重传等于重造 QUIC，不做。
+  - SOCKS 2520 / socket 2540：参照 `123ojp/CobaltStrike-Socks5-BOF` 的分工——SOCKS5 握手解析放服务端 `Core`，agent 侧 BOF 只做 `connect` + 字节搬运，C 代码量最小。
+- **迁移顺序（每个子项单独一轮，≤300 行）**：
+  1. 桥接导出 + job 取消标志（地基，所有后续依赖）
+  2. 2610 剪贴板（最小，参照 `jakobfriedl/clipboard-monitor-bof`，先验证异步链）
+  3. 2510 截图（参照 `CodeXTF2/ScreenshotBOF`，一次性形态最成熟）
+  4. 2600 输入（参照 `jakobfriedl/keelog-bof` 的事件循环骨架）
+  5. 2520 / 2540 SOCKS / 转发（依赖 `SlTcp*`，参照 `123ojp/CobaltStrike-Socks5-BOF`）
+  6. 2530 / 2560 文件传输（分块状态放服务端，BOF 只做无状态读写）
+  7. 2590 屏幕流（最后做，风险最高：视频管线进 COFF 后崩溃面扩大）
+- **已知风险**：
+  - 每个 BOF 需独立 C 工程与构建脚本。当前仓库只有 `agent/specter/csrc/bof_printf.c`，没有 BOF 构建目录，需新增 `agent/specter/bofs/<name>/` + `build-bof.ps1`。
+  - BOF 崩溃只带走 BOF 线程，不带走 agent；但必须靠 `SlJobStopRequested` 保证可退出。
+  - 2590 若真搬 BOF，FEC / 节奏控制仍留在 agent，BOF 只产原始帧。
+- **本轮产出**：仅落地本计划条目，不动代码。
+- **下一步**：先做子项 1（桥接导出 + job 取消），再按顺序推进。
