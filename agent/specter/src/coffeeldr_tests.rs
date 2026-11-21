@@ -886,3 +886,31 @@ fn beacon_use_token_non_windows_returns_false() {
 fn beacon_revert_token_non_windows_is_noop() {
     unsafe { beacon_revert_token() };
 }
+
+/// 真实产物回归：MSVC 编出来的 rportfwd.o 里带 `__ImageBase` 外部符号，还有
+/// 一批 ADDR32NB（image-relative）重定位（.pdata/.xdata unwind 表）。加载器
+/// 只要这两处有一样算错，要么在解析阶段报 BOF_SYMBOL_NOT_FOUND，要么执行时
+/// 因 unwind 表位移错误直接崩。
+///
+/// 这里传空参数调用 rportfwd：它会以「参数不足」走 BeaconOutput 报错返回，
+/// 只要回调里没有 BOF_SYMBOL_NOT_FOUND / BOF_COULD_NOT_RUN，就说明导入解析
+/// 和重定位都已经走通。
+#[cfg(windows)]
+#[test]
+fn rportfwd_object_resolves_imports_and_runs() {
+    let obj = include_bytes!("../bofs/rportfwd/rportfwd.o");
+    let result = coffee_execute("go", obj, &[], false);
+
+    let missing: Vec<String> = result
+        .callbacks
+        .iter()
+        .filter(|c| c.callback_type == BOF_SYMBOL_NOT_FOUND)
+        .map(|c| String::from_utf8_lossy(&c.payload).to_string())
+        .collect();
+    assert!(missing.is_empty(), "unresolved imports: {missing:?}");
+    assert!(
+        !result.callbacks.iter().any(|c| c.callback_type == BOF_COULD_NOT_RUN),
+        "loader refused to run the object: {:?}",
+        result.callbacks.iter().map(|c| c.callback_type).collect::<Vec<_>>()
+    );
+}

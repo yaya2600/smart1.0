@@ -1568,9 +1568,9 @@ test result: ok · 29.87s
   1. 桥接导出 + job 取消标志（地基，所有后续依赖）— **已完成**
   2. 2610 剪贴板（最小，参照 `jakobfriedl/clipboard-monitor-bof`，先验证异步链）— **已完成**
   3. 2510 截图（参照 `CodeXTF2/ScreenshotBOF`，一次性形态最成熟）— **已完成**
-  4. 2600 输入（参照 `jakobfriedl/keelog-bof` 的事件循环骨架）
-  5. 2520 / 2540 SOCKS / 转发（依赖 `SlTcp*`，参照 `123ojp/CobaltStrike-Socks5-BOF`）
-  6. 2530 / 2560 文件传输（分块状态放服务端，BOF 只做无状态读写）
+   4. 2600 输入（参照 `jakobfriedl/keelog-bof` 的事件循环骨架）— **已完成**
+   5. 2520 / 2540 SOCKS / 转发（依赖 `SlTcp*`，参照 `123ojp/CobaltStrike-Socks5-BOF`）— **已完成（2520 保留原生，见下）**
+   6. 2530 / 2560 文件传输（分块状态放服务端，BOF 只做无状态读写）
   7. 2590 屏幕流（最后做，风险最高：视频管线进 COFF 后崩溃面扩大）
 - **已知风险**：
   - 每个 BOF 需独立 C 工程与构建脚本。`agent/specter/bofs/` + `build-bof.ps1` 已于子项 1 落地，子项 2 起每支 BOF 一个子目录（如 `bofs/clipboard/`）。
@@ -1611,4 +1611,17 @@ test result: ok · 29.87s
   - `agent/specter/bofs/README.md`：补 2600 章节（协议表、成功静默理由、编译命令、产物大小）。
   - **遗留未接线**：`clipboard.o`（2610）与 `screenshot.o`（2510）已编译入库，但 `dispatch/clipboard.rs` / `dispatch/screenshot.rs` 仍走原生实现，`include_bytes!` 尚未接；等子项 5–7 做完后统一改道，避免同一轮里两个通道同时换实现、真机出问题分不清是谁。
   - **验证**：`cargo fmt -p specter` 无输出；`cargo check -p specter` 通过；`cargo clippy -p specter --all-targets` 仅仓库既有 27 条 warning，本轮文件零命中；`cargo test -p specter --lib -- --test-threads=1` **722 passed / 0 failed / 4 ignored**。真机 10.10.10.61 未验。
-- **下一步**：子项 5 = 2520 / 2540 SOCKS5 + 端口转发 BOF。分工：SOCKS5 握手（版本协商 / 认证 / CONNECT 解析 / 应答构造）全放 core，agent 侧 BOF 只做 `connect` + 双向字节搬运，参照 `123ojp/CobaltStrike-Socks5-BOF`。需要新增桥接导出 `SlTcpOpen` / `SlTcpSend` / `SlTcpRecv` / `SlTcpClose`（Winsock 阻塞 socket，`WSAStartup` 只需一次），core 侧把 2520 的 relay 循环改成「拆 SOCKS5 → 下发 connect → 收字节转发」的状态机；2540 端口转发复用同一套 `SlTcp*`，只是不做握手。
+- **子项 5 完成记录（2026-11-21）**：
+  - **架构澄清（和原计划不同，先说清）**：2520 SOCKS5 **没有**做成 BOF。core 的 SOCKS 是操作端用 `CommandSocket` 子命令（`SocksProxyAdd` / `Connect` / `Write` / `Read` / `Close`）驱动的长连接状态机，后续子命令根本到不了 BOF——BOF 只能「一次把活干完」。而 `core/src/dispatch/bof_chunks.rs` 只登记了 2610 / 2510 两个分片种类，2520 的数据若走 BOF 分片会被静默丢弃。结论：**2520 继续由 agent 原生 socket 模块承担；2540 端口转发交 BOF**。这也符合原分工里「core 做 SOCKS 握手、agent 只搬字节」的本意，只是搬运方从 BOF 换成了 agent 自己的 socket 循环。
+  - `agent/specter/src/bof_net.rs`（新文件，475 非空行）：向 BOF 暴露 8 个桥接函数 `SlTcpListen` / `SlTcpPort` / `SlTcpAccept` / `SlTcpOpen` / `SlTcpSend` / `SlTcpRecv` / `SlTcpShutdown` / `SlTcpClose`。句柄表是**线程局部**的（`thread_local!` + `RefCell`），因为 BOF 跑在自己的线程里，句柄不需要跨线程共享；返回约定统一：`-1` = 错误 / 无效句柄，`-2` = 超时（便于 C 侧区分「没数据」和「出错了」）。`WSAStartup` 用 `Once` 只做一次。4 条单测全绿：`listen_accept_send_recv_roundtrip` / `open_connects_and_reports_bad_handle` / `recv_timeout_returns_minus_two` / `shutdown_write_propagates_eof`。
+  - `agent/specter/src/beacon_api.rs`（`:671-682`）：`__imp_` 通用解析之前先命中这 8 个名字，直接给函数地址，不让它们掉进 DLL 查找分支。`agent/specter/src/lib.rs` 加 `pub mod bof_net`。
+  - `agent/specter/bofs/rportfwd/rportfwd.c`（新文件，260 非空行）：入口 `go(char*, int)`，入参大端字段顺序 `[bind_len u8][bind_ip][bind_port u16][target_len u8][target][target_port u16][connect_timeout_ms u32 可选]`；尾部有多余字节直接整条报错，不按错位字段去连目标。监听端点用 `SlTcpListen`，每来一个连接 `SlTcpOpen` 连目标，然后两个方向各 64 KiB 缓冲区轮流搬字节（`SlTcpRecv` 20 ms 超时，空闲一轮约 40 ms）；连接串行处理（处理完一个再 accept 下一个），不占线程池。每轮 accept / recv 都查 `SlJobStopRequested()`，操作员点停止后最多约 250 ms 退出。全程无 CRT：缓冲区全 `static`，拷贝手写循环，输出走 `BeaconOutput` 普通文本（成功不发回执，避免刷满控制通道）。
+  - **`coffeeldr.rs` 两个 P0 缺陷（MSVC 产物才暴露，本轮修掉）**：
+    1. `__ImageBase` 现在解析成「已分配节里最低的基址」（`:382-395` 算 `image_base`，`:466-471` 在符号循环最前面直接返回它）。原来它会掉进 DLL 查找分支，`missing_symbols`。
+    2. `IMAGE_REL_AMD64_ADDR32NB` 改成 **image-relative**：`target_addr.wrapping_sub(image_base) as i32`（`:661-666`）。原来直接写 `target_addr as i32`，只要模块基址不高位为零就会算错——这是 MSVC 2022+ 默认链接行为下必踩的坑。
+  - `agent/specter/src/coffeeldr_tests.rs`（末尾新增，现 782 非空行）：`rportfwd_object_resolves_imports_and_runs` —— 直接 `include_bytes!` 加载真实 `rportfwd.o` 执行一次 `go`，断言结果里没有 `BOF_SYMBOL_NOT_FOUND`、没有 `BOF_COULD_NOT_RUN`。这条测试把「COFF 能进、符号能解、入口能跑」变成回归门槛，以后改加载器不会再静默退化。
+  - **`rportfwd.o` 已在本机构建（2026-11-21，无 mingw-w64，走 `build-bof.ps1` 的 MSVC 回退）**：12,656 字节。`dumpbin` 核对：`machine (x64) = 0x8664`；重定位 `REL32(4)` / `REL32_1..5` / `ADDR32NB(3)`，都在加载器支持列表内；外部符号 11 条 = 8×`__imp_SlTcp*` + `__imp_SlJobStopRequested` + `__imp_BeaconOutput` + 2×`__ImageBase`；多出 `.chks64` 节（普通 size>0 节，照常分配即可）；`.drectve` 里的 `/DEFAULTLIB:uuid.lib` 加载器直接忽略。
+  - `agent/specter/bofs/README.md`（136 → 199 非空行）：补 2520 / 2540 分工表、`rportfwd` 入参出参协议、10 个 `SlTcp*` 签名与返回约定、编译命令，以及 MSVC 2022+ 的两个坑（`__ImageBase` / `ADDR32NB`）。
+  - **验证**：`cargo check -p specter` 通过；`cargo test -p specter --lib -- --test-threads=1` **727 passed / 0 failed / 4 ignored**（含 `rportfwd_object_resolves_imports_and_runs`）。
+  - **遗留未接线**：`clipboard.o`（2610）与 `screenshot.o`（2510）的 `include_bytes!` 仍未接；core 里目前还没有主动下发 `CommandInlineExecute` 的调用点，所以 `rportfwd.o` 还没有一键入口；真机 10.10.10.61 未验。这三项等子项 6 / 7 数据面就位后统一收口，避免同一轮换两条通道、真机出问题分不清是谁。
+- **下一步**：子项 6 = 2530 / 2560 文件传输走真 KCP。要点已定：同一 UDP socket 首字节 `0x01` = 屏幕帧（原 FEC）/ `0x02` = KCP；`conv` 由 session id 派生防串流；tick 10 ms，`nodelay=1, interval=10, resend=2, nc=1`，`sndwnd` / `rcvwnd` = 128，并给每 tick 发送上限（KCP 自己不管带宽，丢包多会疯狂重传）；新增 `SlTransportSend` / `SlTransportRecv` 两个桥接导出，BOF 只做无状态读写，分块状态放服务端。Cargo 目前没有 kcp 依赖，按计划手写 ARQ（约 2k 行），不引 quinn。

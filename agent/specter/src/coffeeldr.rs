@@ -379,6 +379,14 @@ pub fn coffee_execute(
         section_bases.push(base);
     }
 
+    // COFF 没有 PE 头里的 ImageBase 字段：整个 BOF 的「映像」就是这里分配的一组节。
+    // 取所有非空节基址的最小值当 __ImageBase —— ADDR32NB（image-relative）重定位与
+    // .pdata/.xdata 的 unwind 描述表都以它为原点。
+    // 注：各节是分别 VirtualAlloc 的，彼此距离依赖系统分配的就近性；这与下面
+    // REL32 位移天然要求的「±2GB 内」是同一个前提，Havoc CoffeeLdr 同此做法。
+    let image_base: u64 =
+        section_bases.iter().filter(|b| !b.is_null()).map(|&b| b as u64).min().unwrap_or(0);
+
     // ── Build symbol table ──────────────────────────────────────────────
 
     let mut symbol_values: Vec<u64> = Vec::with_capacity(num_symbols);
@@ -451,6 +459,14 @@ pub fn coffee_execute(
     let mut missing_symbols: Vec<String> = Vec::new();
 
     for (&sym_idx_key, sym_name) in &external_symbols {
+        // MSVC 2022+ 会把 __ImageBase 写成外部符号：.pdata/.xdata 的 unwind
+        // 描述表、以及访问全局变量时用的 image-relative 寻址都会引用它。
+        // 它不是导入函数，不该进函数指针槽，直接解析成上面算出的映像起点。
+        if sym_name == "__ImageBase" {
+            resolved_imports.insert(sym_idx_key, image_base);
+            continue;
+        }
+
         // `__imp_Sl*` 是本项目自己的桥接导出（如 SlJobStopRequested），
         // 名字不以 Beacon 开头，必须走同一张函数指针表，否则会掉进下面的
         // 通用 DLL 导入分支，最终被记为 missing symbol。
@@ -639,8 +655,9 @@ pub fn coffee_execute(
                     );
                 },
                 IMAGE_REL_AMD64_ADDR32NB => {
-                    // Image-relative 32-bit address (no base)
-                    let delta = target_addr as i32;
+                    // image-relative：写的是相对 __ImageBase 的 32 位 RVA，不是绝对 VA。
+                    // 直接截断绝对地址会得到一个完全不沾边的位移，.pdata 一用就崩。
+                    let delta = target_addr.wrapping_sub(image_base) as i32;
                     unsafe {
                         std::ptr::copy_nonoverlapping(delta.to_le_bytes().as_ptr(), patch_addr, 4);
                     }

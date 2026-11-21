@@ -189,3 +189,87 @@ pwsh -File agent\specter\bofs\build-bof.ps1
 - 外部符号全是 `__imp_*`：`SendInput`（user32）、`MultiByteToWideChar` /
   `GlobalAlloc` / `GlobalFree`（kernel32）、`BeaconOutput` / `SlJobStopRequested`
   （本项目桥接）。
+
+## 2520 / 2540 端口转发 BOF（`rportfwd`）
+
+源码 `rportfwd/rportfwd.c`，入口 `void go(char *args, int len)`。
+
+先说清楚分工，别把两件事混在一起：
+
+| 命令 | 谁做 | 为什么 |
+|---|---|---|
+| 2520 SOCKS5 | **agent 原生 socket**（`dispatch/network` 的状态机） | 一条 SOCKS 连接是「握手 → 多次读写 → 关闭」的长会话，core 会持续下发子命令。BOF 是「进去一次、跑完返回」，收不到后续子命令，做不了。 |
+| 2540 端口转发（含反向） | **本 BOF** | 一次性：监听 → 接受 → 双向搬运 → 断开，全程自己闭环，不需要操作员再干预。 |
+
+`core/src/dispatch/bof_chunks.rs` 目前只登记 2610 / 2510 两种分片 kind，
+2520 的分片会被归到 `other` 并静默丢弃——这也是 2520 不做 BOF 的直接原因。
+
+入参（大端，字段顺序固定）：
+
+```
+[bind_len u8][bind_ip utf8]     bind_len=0 → 绑 127.0.0.1
+[bind_port u16]                0 → 系统分配，实际端口会打印出来
+[target_len u8][target utf8]
+[target_port u16]
+[connect_timeout_ms u32]       可选；缺省或 0 用 5000 ms
+```
+
+尾部多出字节一律判参数错误、整条不执行：宁可报错，也不要按错位的字段
+去连一个莫名其妙的目标。
+
+出参全是 `BeaconOutput` 普通文本（开始监听、每条连接、错误、退出），
+不做分片——转发数据本身不产生回执，避免把控制通道刷满。
+
+生命周期：串行处理连接（处理完一个再 accept 下一个），不需要多线程，
+也不会占满 agent 线程池。要并发就起多个 BOF 监听不同端口。每轮
+accept / recv 都查 `SlJobStopRequested()`，点停止后最多约 250 ms 退出。
+对端 EOF 时用 `SlTcpShutdown(other, 2)` 把 FIN 传给另一侧，而不是直接
+`close` 把反方向也掐断。
+
+用到的桥接（都在 `src/bof_net.rs`，线程局部句柄表，BOF 线程退出自动回收）：
+
+```c
+__declspec(dllimport) void    BeaconOutput(int32_t type, const char *data, int32_t len);
+__declspec(dllimport) int32_t SlJobStopRequested(void);
+__declspec(dllimport) int64_t SlTcpListen(const char *bind_ip, uint16_t port);
+__declspec(dllimport) uint16_t SlTcpPort(int64_t sock);
+__declspec(dllimport) int64_t SlTcpAccept(int64_t listener, uint32_t timeout_ms);
+__declspec(dllimport) int64_t SlTcpOpen(const char *host, uint16_t port, uint32_t timeout_ms);
+__declspec(dllimport) int32_t SlTcpSend(int64_t sock, const void *buf, uint32_t len);
+__declspec(dllimport) int32_t SlTcpRecv(int64_t sock, void *buf, uint32_t max_len, uint32_t timeout_ms);
+__declspec(dllimport) int32_t SlTcpShutdown(int64_t sock, int32_t how);
+__declspec(dllimport) int32_t SlTcpClose(int64_t sock);
+```
+
+返回约定：`SlTcpRecv` 返回 `>0` 字节数 / `0` 对端关闭 / `-1` 错误 / `-2` 超时；
+`SlTcpAccept` 的 `-2` 是超时（回去查停止标志）。句柄只在创建它的那个
+BOF 线程有效，跨线程传句柄会拿到 -1，这是设计如此。
+
+编译：
+
+```powershell
+pwsh -File agent\specter\bofs\build-bof.ps1
+```
+
+产物 `rportfwd/rportfwd.o`（12656 字节）已随仓库提交。
+
+本机构建实测（VS 18 / MSVC 14.51）：
+
+- `machine (x64) = 0x8664`；
+- 重定位：`REL32(4)` / `REL32_1..5` / `ADDR32NB(3)`，全在加载器支持列表内；
+- 外部符号 11 条：8 个 `__imp_SlTcp*` + `__imp_SlJobStopRequested` + `__imp_BeaconOutput`，
+  另有 2 条 `__ImageBase`（不是 `__imp_` 前缀，见下节）。
+
+## MSVC 2022+ 产物的两个坑（加载器已处理）
+
+1. **`__ImageBase` 外部符号**：MSVC 会把 `__ImageBase` 写成未定义符号，供
+   `.pdata/.xdata` 的 unwind 描述表和 image-relative 寻址使用。它不是导入函数，
+   不能进函数指针槽；`coffeeldr` 直接把它解析成「本次分配的所有节基址的最小值」。
+2. **`ADDR32NB` 是 image-relative**：x64 上 `IMAGE_REL_AMD64_ADDR32NB(3)` 写的是
+   `目标地址 - __ImageBase` 的 32 位 RVA，不是绝对 VA。按绝对 VA 截断会得到一个
+   完全不沾边的位移，`.pdata` 一用就崩。`rportfwd.o` 里这类重定位有 30 多条，
+   `coffeeldr_tests::rportfwd_object_resolves_imports_and_runs` 就是这条路径的回归测试。
+
+另外 MSVC 2022+ 会生成 `.chks64` 节（校验和），以及 `.drectve` 里的
+`/DEFAULTLIB:uuid.lib`。前者是普通可分配节，照常映射；后者加载器不读，
+不会去链 `uuid.lib`。

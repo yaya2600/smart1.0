@@ -670,6 +670,16 @@ pub(crate) fn resolve_beacon_api(sym_name: &str) -> Option<u64> {
         // 本项目桥接导出：名字不以 Beacon 开头，走同一张函数指针表分发
         "SlJobStopRequested" => sl_job_stop_requested as *const () as u64,
         "SlEmitChunk" => sl_emit_chunk as *const () as u64,
+        // 子项 5 新增：BOF 的 TCP 桥接（监听 / 接受 / 连接 / 收发 / 关闭）。
+        // 句柄是当前 BOF 线程私有的整数，socket 由 agent 侧统一管理。
+        "SlTcpListen" => crate::bof_net::sl_tcp_listen as *const () as u64,
+        "SlTcpPort" => crate::bof_net::sl_tcp_port as *const () as u64,
+        "SlTcpAccept" => crate::bof_net::sl_tcp_accept as *const () as u64,
+        "SlTcpOpen" => crate::bof_net::sl_tcp_open as *const () as u64,
+        "SlTcpSend" => crate::bof_net::sl_tcp_send as *const () as u64,
+        "SlTcpRecv" => crate::bof_net::sl_tcp_recv as *const () as u64,
+        "SlTcpShutdown" => crate::bof_net::sl_tcp_shutdown as *const () as u64,
+        "SlTcpClose" => crate::bof_net::sl_tcp_close as *const () as u64,
         // Utility APIs
         "toWideChar" => to_wide_char as *const () as u64,
         _ => {
