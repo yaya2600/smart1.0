@@ -17,6 +17,8 @@
 *.ico binary
 *.zip binary
 *.gz binary
+*.o binary
+*.obj binary
 
 # 以下两个第三方头文件历史上以 CRLF 入库，且 demon 目录为冻结副本，
 # 保持原样不做行尾规范化，避免产生 4.5 万行级伪差异。

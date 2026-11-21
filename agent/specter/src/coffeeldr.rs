@@ -504,11 +504,13 @@ pub fn coffee_execute(
                     missing_symbols.push(format!("{dll_name}!{func_name}"));
                 }
             } else {
-                // 依次在 ntdll / kernel32 / user32 里按名字查。
+                // 依次在 ntdll / kernel32 / gdi32 / user32 里按名字查。
                 // user32 必须带上：剪贴板（OpenClipboard / GetClipboardData）、窗口、输入类 BOF
                 // 都直接 __declspec(dllimport) 了 user32 的导出，漏掉它会让这些 BOF 在
                 // 解析导入阶段就以 missing_symbols 失败。
-                for dll in &["ntdll.dll\0", "kernel32.dll\0", "user32.dll\0"] {
+                // gdi32 必须带上：截图 BOF 用 GetDC / CreateDIBSection / BitBlt / SelectObject，
+                // 这些导出只在 gdi32，漏掉它截图 BOF 一样在解析阶段就 missing_symbols。
+                for dll in &["ntdll.dll\0", "kernel32.dll\0", "gdi32.dll\0", "user32.dll\0"] {
                     let module = unsafe {
                         windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(dll.as_ptr())
                     };

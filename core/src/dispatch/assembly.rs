@@ -6,8 +6,8 @@ use crate::{AgentRegistry, Database, EventBus};
 use super::{
     BofChunkTracker, CallbackParser, CommandDispatchError, DOTNET_INFO_ENTRYPOINT_EXECUTED,
     DOTNET_INFO_FAILED, DOTNET_INFO_FINISHED, DOTNET_INFO_NET_VERSION, DOTNET_INFO_PATCHED,
-    SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD, broadcast_and_persist_agent_response, loot_context,
-    parse_chunk,
+    PAYLOAD_ENDIAN, PayloadEndian, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD,
+    SL_CHUNK_KIND_SCREENSHOT, broadcast_and_persist_agent_response, loot_context, parse_chunk,
 };
 
 // Re-import agent_response_event for the other handler functions that still use it.
@@ -60,6 +60,18 @@ async fn handle_chunk_callback(
                 registry, database, events, agent_id, request_id, response,
             )
             .await?;
+        }
+        SL_CHUNK_KIND_SCREENSHOT => {
+            // BOF 产物固定小端（与 Specter 原生 2510 响应同格式）。Archon 的回调
+            // 作用域是 Be，这里显式切回 Le 再交给原生解码器，避免字段被读反。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::screenshot::handle_screenshot_callback(
+                        registry, database, events, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
         }
         other => {
             // 未知种类说明 agent 与本端版本不一致；整包丢弃，不让它污染别的命令。

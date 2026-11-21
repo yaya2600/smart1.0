@@ -25,14 +25,35 @@ pub(super) const SL_CALLBACK_CHUNK: u32 = 0x53;
 /// 分片种类：2610 剪贴板。与命令号保持一致，2510 / 2600 以后照此追加。
 pub(super) const SL_CHUNK_KIND_CLIPBOARD: u32 = 2610;
 
+/// 分片种类：2510 截图。BOF 产物与 Specter 原生 2510 响应同格式
+/// （`[success u32 LE][len u32 LE][BMP]`），重组后直接复用原生解码器。
+pub(super) const SL_CHUNK_KIND_SCREENSHOT: u32 = 2510;
+
 /// 分片最长等待时间：超过即认为该请求已失败或 agent 掉线。
 const BOF_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 单个 `(agent, request, kind)` 允许累计的最大字节数。
+///
+/// 剪贴板这类文本结果 4 MiB 已经远超协议自身上限（256 KiB），留足余量即可。
 const MAX_PENDING_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+/// 截图单独放宽到 64 MiB：一张 4K 虚拟屏的 24 位 BMP 约 25 MiB，
+/// 双 4K 屏约 50 MiB。超过这个尺寸请改走屏幕流（2590），不要用一次性截图。
+const MAX_PENDING_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
 
 /// 单个请求允许的最大分片数：`total` 由 agent 给出，不能直接拿来分配。
 const MAX_CHUNKS_PER_REQUEST: u32 = 4096;
+
+/// 按分片种类取累计字节上限。
+///
+/// 截图是整张位图，不能套用文本类的 4 MiB 上限，否则 1080p 以上的屏幕
+/// 会稳定超限、永远凑不齐；其余种类维持原限制，防止 agent 撑爆内存。
+fn max_pending_bytes(kind: u32) -> usize {
+    match kind {
+        SL_CHUNK_KIND_SCREENSHOT => MAX_PENDING_SCREENSHOT_BYTES,
+        _ => MAX_PENDING_CHUNK_BYTES,
+    }
+}
 
 /// 分片固定头长度：kind / seq / total / len 各 4 字节。
 const CHUNK_HEADER_LEN: usize = 16;
@@ -229,7 +250,8 @@ impl BofChunkTracker {
             if pending.parts.contains_key(&frame.seq) {
                 // 重传的分片保留首份，避免重复拼接。
                 warn!(agent_id, request_id, seq = frame.seq, "BOF 分片重复，保留首份");
-            } else if pending.bytes.saturating_add(frame.data.len()) > MAX_PENDING_CHUNK_BYTES {
+            } else if pending.bytes.saturating_add(frame.data.len()) > max_pending_bytes(frame.kind)
+            {
                 warn!(
                     agent_id,
                     request_id,
@@ -340,6 +362,20 @@ mod tests {
         assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 1, 3, b"x")).is_none());
         // 旧的已清空，最后一片单独到达也凑不齐。
         assert!(tracker.push(1, 2, frame(SL_CHUNK_KIND_CLIPBOARD, 2, 3, b"y")).is_none());
+    }
+
+    #[test]
+    fn screenshot_kind_uses_larger_byte_budget() {
+        let tracker = BofChunkTracker::new();
+        // 5 MiB：已超过文本类 4 MiB 上限，但远小于截图 64 MiB 上限；
+        // 一张 1080p 24 位 BMP 约 6 MiB，必须能过。
+        let big = vec![0xA5u8; MAX_PENDING_CHUNK_BYTES + 1024 * 1024];
+
+        let assembled = tracker.push(1, 2, frame(SL_CHUNK_KIND_SCREENSHOT, 0, 1, &big));
+        assert_eq!(assembled.as_deref(), Some(&big[..]));
+
+        // 同一份字节按剪贴板种类送：超过 4 MiB，整个请求被丢，返回 None。
+        assert!(tracker.push(3, 4, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, &big)).is_none());
     }
 
     #[test]

@@ -1567,7 +1567,7 @@ test result: ok · 29.87s
 - **迁移顺序（每个子项单独一轮，≤300 行）**：
   1. 桥接导出 + job 取消标志（地基，所有后续依赖）— **已完成**
   2. 2610 剪贴板（最小，参照 `jakobfriedl/clipboard-monitor-bof`，先验证异步链）— **已完成**
-  3. 2510 截图（参照 `CodeXTF2/ScreenshotBOF`，一次性形态最成熟）
+  3. 2510 截图（参照 `CodeXTF2/ScreenshotBOF`，一次性形态最成熟）— **已完成**
   4. 2600 输入（参照 `jakobfriedl/keelog-bof` 的事件循环骨架）
   5. 2520 / 2540 SOCKS / 转发（依赖 `SlTcp*`，参照 `123ojp/CobaltStrike-Socks5-BOF`）
   6. 2530 / 2560 文件传输（分块状态放服务端，BOF 只做无状态读写）
@@ -1585,7 +1585,7 @@ test result: ok · 29.87s
   - 新增 `agent/specter/bofs/README.md`、`agent/specter/bofs/build-bof.ps1`（BOF 构建骨架，后续每支 BOF 一个子目录）。
   - **验证**：`cargo fmt --check` clean；裸 `cargo check` 通过；`cargo clippy -p specter` exit 0（27 条历史 warning，非本轮文件）；`cargo test -p specter --lib -- --test-threads=1` **721 passed / 0 failed / 3 ignored**（基线 713，+8 条新测试）。
 - **子项 2 完成记录（2026-11-21）**：
-- 协议：新增 BOF 回调子类型 `0x53`（ASCII 'S'）做分片回传。线格式固定小端：`[callback_type u32][kind u32][seq u32][total u32][len u32][bytes]`；`kind` 直接用命令号（2610 剪贴板，2510 / 2600 后续照此追加）。
+  - 协议：新增 BOF 回调子类型 `0x53`（ASCII 'S'）做分片回传。线格式固定小端：`[callback_type u32][kind u32][seq u32][total u32][len u32][bytes]`；`kind` 直接用命令号（2610 剪贴板，2510 / 2600 后续照此追加）。
   - `core/src/dispatch/bof_chunks.rs`（新文件）：`parse_chunk` 显式小端解析并校验 total≠0 / total≤4096 / seq<total / len 等于剩余字节；`BofChunkTracker` 按 `(agent_id, request_id, kind)` 乱序重组，重复 seq 保留首份，总数变化清空旧片并以本片重开，单请求累计超过 4 MiB 整请求丢弃，30 秒未凑齐超时清理；锁被 poison 时 `into_inner` 继续用数据，不丢分片。8 条单测覆盖乱序 / 重复 / 超时 / 超限 / 总数变化 / discard / 小端解析 / 截断拒绝。
   - `core/src/dispatch/assembly.rs`：新 `handle_inline_execute_callback_with_chunks` 读到 `callback_type == 0x53` 就先走分片路径，凑齐后按 kind 交给 2610 的 `decode_response` + `persist_clipboard_response` 落库；未知 kind 打 warn 丢弃；`BOF_RAN_OK` 到达时 `discard_request` 清残留。旧 6 参函数保留为兼容包装，11 个旧测试调用点不必改。
   - `core/src/dispatch/dispatcher_registration_commands.rs`：`register_output_handlers` 顶部建一张 `BofChunkTracker`，inline execute 闭包 clone 共享。
@@ -1595,4 +1595,12 @@ test result: ok · 29.87s
   - `agent/specter/bofs/clipboard/clipboard.c`（新文件，291 非空行）：入口 `go(char*, int)`；入参 `[op u8][len u32 BE][utf8]`、出参 `[status u8][len u32 BE][utf8]`，与 `common/src/clipboard/codec.rs` 完全一致，core 不需要 BOF 专用编解码。`CF_UNICODETEXT` 读写，打开剪贴板 20×10 ms 重试且每轮查 `SlJobStopRequested`；响应按 32 KiB 切片走 `SlEmitChunk(2610, …)`。刻意不用 CRT（无 malloc/memcpy/wcslen），内存一律 `GlobalAlloc`，拷贝手写循环。
   - `agent/specter/bofs/README.md`：补 `SlEmitChunk` 声明样例、2610 入参 / 出参布局、`.o` 构建命令。
   - **`clipboard.o` 已在本机构建（2026-11-21）**：本机确实没有 mingw-w64，但有 Visual Studio 18（MSVC 14.51）。`build-bof.ps1` 改成三级工具链选择：`x86_64-w64-mingw32-gcc` → `vswhere` 定位的 `vcvars64.bat` + `cl.exe` → 报错退出；`-Msvc` 可强制走 MSVC。产物 `clipboard.o`（16,097 字节）已提交，COFF 头 `machine (x64)=0x8664`，重定位只有 `ADDR32NB(3)` / `REL32(4)`（都在 `coffeeldr.rs:613-660` 支持列表内），外部符号全为 `__imp_*`（`Sl*` 走专用桥接，其余走 kernel32/user32 通用解析）。  - **验证**：`cargo fmt --check` clean；裸 `cargo check` 通过；`cargo clippy -p specter -p smartlink-core` 对新增 / 改动文件 0 warning；`cargo test -p specter --lib -- --test-threads=1` **721 passed / 0 failed / 3 ignored**；`cargo test -p smartlink-core --lib dispatch -- --test-threads=1` **863 passed / 0 failed**。
-- **下一步**：子项 3 = 2510 截图 BOF（参照 `CodeXTF2/ScreenshotBOF`），复用本轮已落地的 `SlEmitChunk` + `BofChunkTracker`，只需在 core 侧给 `SL_CHUNK_KIND_SCREENSHOT = 2510` 加一条路由。
+- **子项 3 完成记录（2026-11-21）**：
+  - `agent/specter/bofs/screenshot/screenshot.c`（新文件，251 非空行）：入口 `go(char*, int)`，入参忽略（截图无参数）。用虚拟屏口径（`SM_XVIRTUALSCREEN` / `SM_YVIRTUALSCREEN` / `SM_CXVIRTUALSCREEN` / `SM_CYVIRTUALSCREEN`，与 Specter 原生 `capture_screenshot` 一致），`GetDC(NULL)` + `CreateCompatibleDC` + `CreateDIBSection`(24 位 BI_RGB) + `BitBlt(SRCCOPY)` 抓屏，手工拼 14 字节 BITMAPFILEHEADER + 40 字节 BITMAPINFOHEADER，产出完整 BMP。响应格式与原生 2510 完全一致（成功 `[1][len][BMP]` / 失败 `[0][reason_len][reason][code]`，全小端），按 32 KiB 切片走 `SlEmitChunk(2510, …)`，每片前查 `SlJobStopRequested()`。刻意不用 CRT：内存 `GlobalAlloc/GlobalFree`，整块拷贝 `__movsb`，结构体逐字段赋值（避免 /O2 把零初始化换成 memset 引入 msfcr 依赖）。
+  - `core/src/dispatch/bof_chunks.rs`：新增 `SL_CHUNK_KIND_SCREENSHOT = 2510` 与 `max_pending_bytes(kind)`；截图单请求上限放到 64 MiB（双 4K 24 位 BMP ≈ 50 MiB），其余种类维持 4 MiB。新增单测 `screenshot_kind_uses_larger_byte_budget`：5 MiB 按截图种类能凑齐、按剪贴板种类被整请求丢弃。
+  - `core/src/dispatch/assembly.rs`：chunk match 加 2510 分支，用 `PAYLOAD_ENDIAN.scope(PayloadEndian::Le, …)` 显式切小端后交原生 `handle_screenshot_callback`（Archon 回调作用域是 Be，不切会读反字段）。core 解码器、落库、广播、前端一行未改。
+  - `agent/specter/src/coffeeldr.rs`：`__imp_` 通用符号解析的 DLL 列表加 `gdi32.dll`（截图 BOF 的 `GetDC/CreateDIBSection/BitBlt/SelectObject/DeleteObject/CreateCompatibleDC/DeleteDC` 都只在这）。漏掉会在解析阶段就以 `missing_symbols` 失败。
+  - `.gitattributes`：加 `*.o binary` / `*.obj binary`，避免 COFF 被当文本做行尾规范化。
+  - **`screenshot.o` 已在本机构建（2026-11-21）**：`pwsh -File agent\specter\bofs\build-bof.ps1` 走 MSVC 回退（本机无 mingw-w64），产物 11 792 字节。`dumpbin` 核对：`machine (x64)=0x8664`，35 节；`go` 为 SECT8 外部符号；`UNDEF` 14 条全为 `__imp_*`（无裸 CRT 符号）；重定位只有 `ADDR32NB(3)` / `REL32(4)`，均在 `coffeeldr.rs:613-660` 支持列表内。
+  - **验证**：`cargo fmt --check` clean；裸 `cargo check` 通过；`cargo clippy -p specter -p smartlink-core` exit 0；`cargo test -p specter --lib -- --test-threads=1` **721 passed / 0 failed / 3 ignored**；`cargo test -p smartlink-core --lib dispatch:: -- --test-threads=1` **850 passed / 0 failed**（含新增截图上限测试）。真机 10.10.10.61 未验。
+- **下一步**：子项 4 = 2600 输入 BOF（参照 `jakobfriedl/keelog-bof` 事件循环骨架）：按键 DOWN/UP 不丢不乱序，鼠标移动允许「最新覆盖」；用 `SendInput`（user32，已在解析列表）；沿用 `SlJobStopRequested` + `SlEmitChunk(2600, …)` 回执。
