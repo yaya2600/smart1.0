@@ -1880,3 +1880,20 @@ test result: ok · 29.87s
   - 分片是降级通道：正常 2530 / 2560 走 KCP（`SlTransportSend/Recv`）；分片只在 KCP 不可用时使用，两条路径的落库结果一致。
   - `handle_inline_execute_callback`（6 参）每次新建空表，只能用于单片测试；生产必须走带共享 `BofChunkTracker` / `DownloadTracker` 的注册闭包。
 - **下一步**：子项 7（2590 屏幕流 BOF）开工；随后 clipboard / screenshot 的 `include`、core 下发 `InlineExecute`、真机 10.10.10.61 验证、32 位 COM + UI/AI persis 继续排队。
+
+### 11.68 第八十三轮 · 子项 7：2590 屏幕流 BOF 分片接入帧槽（2026-11-22）
+
+- **工单（用户原话）**：「继续做不要停」「做完了吗？」——子项 7：把 `SL_CHUNK_KIND_SCREEN_STREAM`（2590）的分片降级路径从「只告警」接通到 `FrameSink`，让拿不到 UDP 2601 的 agent 也能推帧。
+- **方案**：
+  - 重组后的字节就是一条完整的 2590 回调体，直接交给 `dispatch::screen_stream::handle_screen_stream_callback`；不复制帧头解析逻辑。
+  - 必须用 `FrameSink::global()`：原生 2590 handler 在 `dispatcher_registration_io.rs` 注册时取的就是全局槽；用独立实例会导致 UI 拉不到降级路径进来的帧。该用法与 `agent_tasks/agents.rs` 的 `reset` 一致。
+  - 不广播、不写库：屏幕帧继续只走「最新一帧」快照语义，避免 80 KiB/帧把 EventBus 与 SQLite 拖垮。
+- **改动清单**：
+  - `core/src/dispatch/assembly.rs`：`SL_CHUNK_KIND_SCREEN_STREAM` 分支由 `warn!` 改为调用 `handle_screen_stream_callback(FrameSink::global(), ...)`。
+  - `core/src/dispatch/bof_chunks.rs`：2590 常量注释同步为「主通道 UDP 2601、分片为降级」。
+  - `core/src/dispatch/tests/chunk_dispatch.rs`：原「静默拒绝」用例改写为 `screen_stream_chunks_reassemble_into_frame_sink`——构造一帧 `ScreenFrame`（keyframe，seq 7），编码后按奇数字节切成两片送入分派，断言全局帧槽 `latest` 的 `frame_seq` / `payload` 与原帧一致，且无事件、无落库。用例专用 `SCREEN_AGENT_ID = 0x0000_2590`，与全局槽其他使用者隔离。
+- **质量门（本轮实测）**：
+  - `cargo fmt --check`：clean；裸 `cargo check`：exit 0（core/edge/app/master，5.17 s）；`cargo clippy -p smartlink-core --all-targets`：无 error，告警均为既有历史项。
+  - `chunk_dispatch` 4 条全绿（0.27 s）；`screen_stream::` 3 条全绿；`tests::assembly::` 27 条全绿；均 `--test-threads=1`。
+- **已知限制**：分片仍是降级通道；正常屏幕流走 UDP 2601（FEC + NACK），本改动不改变主通道。全局槽是进程级单例，跨用例必须用不同 agent id。
+- **下一步**：clipboard / screenshot 的 `include`、core 下发 `InlineExecute`、真机 10.10.10.61 验证、32 位 COM + UI/AI persis 继续排队。

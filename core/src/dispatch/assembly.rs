@@ -109,13 +109,17 @@ async fn handle_chunk_callback(
                 .await?;
         }
         SL_CHUNK_KIND_SCREEN_STREAM => {
-            // 屏幕流的唯一通道是 UDP 2601（FEC + NACK）。BOF 分片形态属于子项 7，
-            // 尚未接入 FrameSink；这里给出操作员可见的准确原因，不做静默丢弃。
-            warn!(
+            // 2590 的正常通道是 UDP 2601（FEC + NACK）。agent 拿不到 UDP 时才走
+            // BOF 分片降级，重组后的字节与原生 2590 回调体完全一致，交给同一个
+            // handler 解析。这里必须用全局槽：原生 2590 handler 注册时取的就是
+            // `FrameSink::global()`，用独立实例会让 UI 拉不到降级路径进来的帧。
+            super::screen_stream::handle_screen_stream_callback(
+                crate::frame_sink::FrameSink::global(),
                 agent_id,
                 request_id,
-                "2590 屏幕流分片不受支持：屏幕流请走 UDP 2601；BOF 屏幕流（子项 7）未开工"
-            );
+                &bytes,
+            )
+            .await?;
         }
         other => {
             // 未登记的种类说明 agent 与本端版本不一致；整包丢弃，不让它污染别的命令。

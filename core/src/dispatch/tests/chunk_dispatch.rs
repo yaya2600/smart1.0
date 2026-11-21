@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use red_cell_common::demon::DemonTransferCommand;
+use red_cell_common::demon::{DemonTransferCommand, ScreenFrame, ScreenFrameFlags};
 use red_cell_common::operator::OperatorMessage;
 
 use super::super::assembly::handle_inline_execute_callback_with_chunks;
@@ -24,6 +24,9 @@ const AGENT_ID: u32 = 0x0000_2530;
 
 /// 测试用请求标识。
 const REQUEST_ID: u32 = 77;
+
+/// 2590 用例专用 agent：全局帧槽按 agent 隔离，必须与其他用例错开。
+const SCREEN_AGENT_ID: u32 = 0x0000_2590;
 
 /// 「没有广播」的观察窗口：40 ms 足够 handler 全部同步逻辑跑完。
 const NO_EVENT_WINDOW: Duration = Duration::from_millis(40);
@@ -181,31 +184,62 @@ async fn memfile_chunk_broadcasts_registration_result() {
     assert!(text.contains("registered successfully"), "Message 应说明注册成功；实际：{text}");
 }
 
-/// 2590：子项 7 未开工，只告警，不广播、不落库。
+/// 2590：两片重组出完整屏幕帧，进入全局帧槽，不广播、不落库。
 #[tokio::test]
-async fn screen_stream_chunk_is_rejected_without_side_effects() {
+async fn screen_stream_chunks_reassemble_into_frame_sink() {
     let events = EventBus::new(8);
     let mut receiver = events.subscribe();
     let (database, registry) = test_db_registry().await;
-    seed_agent(&registry, AGENT_ID).await;
+    seed_agent(&registry, SCREEN_AGENT_ID).await;
     let downloads = DownloadTracker::new(1024 * 1024);
     let chunks = BofChunkTracker::new();
 
-    let result = handle_inline_execute_callback_with_chunks(
+    let frame = ScreenFrame {
+        frame_seq: 7,
+        capture_ts_us: 1_000_000,
+        flags: ScreenFrameFlags::keyframe(),
+        fragment_index: 0,
+        fragment_total: 1,
+        payload: b"\x00\x00\x00\x01\x65fake-h264-slice".to_vec(),
+    };
+    let body = frame.encode().expect("测试帧应可编码");
+    // 故意切在奇数字节，验证跨分片按字节拼接，不依赖 u32 对齐。
+    let split_at = body.len() / 2 + 1;
+    let (head, tail) = body.split_at(split_at);
+
+    let first = handle_inline_execute_callback_with_chunks(
         &registry,
         &database,
         &events,
         &downloads,
         &chunks,
-        AGENT_ID,
+        SCREEN_AGENT_ID,
         REQUEST_ID,
-        &chunk_payload(SL_CHUNK_KIND_SCREEN_STREAM, 0, 1, &[1, 2, 3]),
+        &chunk_payload(SL_CHUNK_KIND_SCREEN_STREAM, 0, 2, head),
     )
     .await;
-    assert!(matches!(result, Ok(None)), "2590 应安静返回: {result:?}");
-    assert_no_event(&mut receiver).await;
+    assert!(matches!(first, Ok(None)), "第一片不应产生回执: {first:?}");
 
-    let rows = database.agent_responses().list_for_agent(AGENT_ID).await.expect("读取落库回执");
+    let second = handle_inline_execute_callback_with_chunks(
+        &registry,
+        &database,
+        &events,
+        &downloads,
+        &chunks,
+        SCREEN_AGENT_ID,
+        REQUEST_ID,
+        &chunk_payload(SL_CHUNK_KIND_SCREEN_STREAM, 1, 2, tail),
+    )
+    .await;
+    assert!(matches!(second, Ok(None)), "凑齐后也应安静返回: {second:?}");
+
+    let latest = crate::FrameSink::global().latest(SCREEN_AGENT_ID).expect("凑齐后应写入全局帧槽");
+    assert_eq!(latest.frame_seq, frame.frame_seq);
+    assert_eq!(latest.payload, frame.payload);
+
+    assert_no_event(&mut receiver).await;
+    let rows =
+        database.agent_responses().list_for_agent(SCREEN_AGENT_ID).await.expect("读取落库回执");
     assert!(rows.is_empty(), "2590 不应写 agent_responses");
 }
 

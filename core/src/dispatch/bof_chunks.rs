@@ -43,8 +43,9 @@ pub(super) const SL_CHUNK_KIND_MEMFILE: u32 = 2560;
 
 /// 分片种类：2590 屏幕流。
 ///
-/// 屏幕流的唯一通道是独立 UDP 端口 2601（`core/src/screen_udp.rs`，FEC + NACK）。
-/// BOF 屏幕流属子项 7，尚未接入 `FrameSink`；收到该种类只打准确告警。
+/// 屏幕流的主通道是独立 UDP 端口 2601（`core/src/screen_udp.rs`，FEC + NACK）；
+/// agent 拿不到 UDP 时才用 BOF 分片降级，重组后交给 `handle_screen_stream_callback`
+/// 送进同一个全局 `FrameSink`。
 pub(super) const SL_CHUNK_KIND_SCREEN_STREAM: u32 = 2590;
 
 /// 分片种类：2600 模拟输入。
