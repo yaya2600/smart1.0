@@ -71,7 +71,6 @@ test("buildPayloadBody 只在显式提供时发送可选字段", () => {
     agent: "demon",
   });
   assert.equal("sleep" in minimal, false);
-  assert.equal("amsi_etw" in minimal, false);
 
   const full = buildPayloadBody({
     listener: "default",
@@ -79,7 +78,6 @@ test("buildPayloadBody 只在显式提供时发送可选字段", () => {
     format: "exe",
     agent: "specter",
     sleep: 5,
-    amsi_etw: "patch",
   });
   assert.deepEqual(full, {
     listener: "default",
@@ -87,16 +85,5 @@ test("buildPayloadBody 只在显式提供时发送可选字段", () => {
     format: "exe",
     agent: "specter",
     sleep: 5,
-    amsi_etw: "patch",
   });
-
-  // Specter 的 hwbp 已落地，前端不能再过滤掉该选项。
-  const hwbp = buildPayloadBody({
-    listener: "default",
-    arch: "x64",
-    format: "exe",
-    agent: "specter",
-    amsi_etw: "hwbp",
-  });
-  assert.equal(hwbp.amsi_etw, "hwbp");
 });

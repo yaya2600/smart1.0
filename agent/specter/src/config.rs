@@ -401,13 +401,17 @@ fn parse_compile_env_i32() -> Option<i32> {
 
 /// 把编译期烘焙的 `SPECTER_AMSI_ETW` 转成绕过模式。
 ///
-/// 取值非法时退回 `none`，而不是让 agent 启动失败：载荷构建阶段已经做过
+/// 缺省是 `hwbp`：Specter 载荷由构建器固定烘焙 `hwbp`，运行期装不上会自动
+/// 降级到内存补丁（见 `dotnet::assembly::install_bypass`），所以这里不再
+/// 需要“默认什么都不做”的保守取值。
+/// 取值非法时同样退回 `hwbp`，而不是让 agent 启动失败：载荷构建阶段已经做过
 /// 校验，运行期再因为一个环境变量拒绝上线得不偿失。
 fn parse_compile_env_amsi_etw() -> AmsiEtwMode {
     match option_env!("SPECTER_AMSI_ETW") {
         Some("patch") | Some("Memory") => AmsiEtwMode::Patch,
+        Some("none") => AmsiEtwMode::None,
         Some("hwbp") | Some("Hardware breakpoints") => AmsiEtwMode::Hwbp,
-        _ => AmsiEtwMode::None,
+        _ => AmsiEtwMode::Hwbp,
     }
 }
 
@@ -714,9 +718,9 @@ mod tests {
     // ── AMSI / ETW 绕过模式 ─────────────────────────────────────────────
 
     #[test]
-    fn amsi_etw_defaults_to_none() {
-        // 默认不碰宿主进程，只有操作员显式选择时才打补丁。
-        assert_eq!(SpecterConfig::default().amsi_etw_mode, AmsiEtwMode::None);
+    fn amsi_etw_defaults_to_hwbp() {
+        // Specter 载荷固定烘焙 hwbp，运行期装不上再降级到内存补丁。
+        assert_eq!(SpecterConfig::default().amsi_etw_mode, AmsiEtwMode::Hwbp);
     }
 
     #[test]

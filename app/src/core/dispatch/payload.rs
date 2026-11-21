@@ -208,8 +208,7 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let format = param_str(params, "format")?;
     let agent = param_opt_str(params, "agent").unwrap_or(DEFAULT_AGENT_TYPE);
     let sleep = params.get("sleep").and_then(Value::as_u64);
-    let amsi_etw = param_opt_str(params, "amsi_etw");
-    // 校验顺序与旧实现一致：格式 → agent → 组合 → 架构 → AMSI/ETW。
+    // 校验顺序与旧实现一致：格式 → agent → 组合 → 架构。
     let havoc_format = cli_format_to_havoc(format).map_err(ToolError::invalid)?;
     let agent_type = normalize_agent_type(agent).map_err(ToolError::invalid)?;
     // Phantom / Specter 是 Rust agent，构建流水线只产出 exe。
@@ -221,12 +220,6 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
     if !matches!(arch, "x64" | "x86") {
         return Err(ToolError::invalid(format!(
             "unsupported architecture '{arch}': expected x64 or x86"
-        )));
-    }
-    // AMSI/ETW 只接受三种注入方式，其余按参数错误拒绝。
-    if let Some(mode) = amsi_etw.filter(|m| !matches!(*m, "hwbp" | "patch" | "none")) {
-        return Err(ToolError::invalid(format!(
-            "invalid amsi_etw value '{mode}': expected hwbp, patch, or none"
         )));
     }
     // listener 必须真实存在；数据库异常与「不存在」分开报，便于定位。
@@ -261,13 +254,10 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let ecdh = ecdh_pub_key_for_archon_build(agent_type, &summary.config, listener, &core.db)
         .await
         .map_err(|m| ToolError::api("ECDH_KEYPAIR_LOAD_FAILED", m))?;
-    // 只把请求里显式给出的 sleep / amsi 写进 config，其余交给 profile 默认值。
+    // 只把请求里显式给出的 sleep 写进 config，其余交给 profile 默认值。
     let mut config_map = Map::new();
     if let Some(secs) = sleep {
         config_map.insert("Sleep".to_owned(), json!(secs));
-    }
-    if let Some(mode) = amsi_etw {
-        config_map.insert("Amsi/Etw Patch".to_owned(), json!(mode));
     }
     let request = red_cell_common::operator::BuildPayloadRequestInfo {
         agent_type: agent_type.to_owned(),
@@ -285,6 +275,7 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
         ecdh,
         job_id.clone(),
     ));
+    // Specter 的 AMSI/ETW 方式已在构建期固定为 hwbp，这里不再接收界面参数。
     info!(job_id = %job_id, %listener, agent_type, "已提交 payload 构建任务");
     Ok(json!({ "job_id": job_id }))
 }

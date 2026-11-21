@@ -4,7 +4,7 @@
 // Tauri 包装直调 Rust 侧 `Arc<Core>`。本模块只负责参数组装、超时与错误文案，
 // 不持有 React 状态，也不在这里做业务判定（core 侧是唯一权威）。
 //
-// 参数命名：Tauri 前端形参一律 camelCase（例如 `amsiEtw`），Rust 命令层负责折回 dispatch 认识的 snake_case。
+// 参数命名：Tauri 前端形参一律 camelCase，Rust 命令层负责折回 dispatch 认识的 snake_case。
 import {
   payloadBuild,
   payloadCapabilities,
@@ -79,8 +79,7 @@ export async function listPayloads(gateway: PayloadGateway = defaultGateway): Pr
 /**
  * 组装构建请求体（dispatch 层形态）。
  *
- * 可选字段为空时不发送，交给 core 用 profile 默认值；
- * 这里刻意保留 snake_case 的 `amsi_etw`，`payloadFormat.test.ts` 已锁定该输出。
+ * 可选字段为空时不发送，交给 core 用 profile 默认值。
  */
 export function buildPayloadBody(input: PayloadBuildInput): Record<string, unknown> {
   const body: Record<string, unknown> = {
@@ -90,7 +89,6 @@ export function buildPayloadBody(input: PayloadBuildInput): Record<string, unkno
     agent: input.agent,
   };
   if (input.sleep !== undefined) body.sleep = input.sleep;
-  if (input.amsi_etw !== undefined) body.amsi_etw = input.amsi_etw;
   return body;
 }
 
@@ -108,11 +106,6 @@ export async function submitPayloadBuild(
   gateway: PayloadGateway = defaultGateway,
 ): Promise<string> {
   const body = buildPayloadBody(input);
-  // dispatch 只认 snake_case 的 `amsi_etw`；Tauri 形参必须是 camelCase。
-  if (body.amsi_etw !== undefined) {
-    body.amsiEtw = body.amsi_etw;
-    delete body.amsi_etw;
-  }
   const response = (await withTimeout(gateway.build(body), ACTION_TIMEOUT_MS)) as { job_id?: unknown } | null;
   if (!response || typeof response.job_id !== "string" || response.job_id.length === 0) {
     throw new Error("构建接口未返回 job_id");

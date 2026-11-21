@@ -3159,10 +3159,14 @@ svg {
 .field-row.payload-choice-row {
   grid-template-columns: 1fr 1fr;
 }
-/* 等分两列：同一排两个字段各占一半（如「休眠秒数 / AMSI-ETW」）。
+/* 等分两列：同一排两个字段各占一半（如「监听器 / 端口」）。
    默认 .field-row 是 1fr + 118px，为窄控件（端口、域、语言）预留；需要等分时加 is-even。 */
 .field-row.is-even {
   grid-template-columns: 1fr 1fr;
+}
+/* 单列字段行：外层仍保留 field-row 的上边距与间距，只占满一行。 */
+.field-row.is-single {
+  grid-template-columns: 1fr;
 }
 /* 三等分字段行：token 预算与价格这类短数字输入并排，窄屏自动退回单列。 */
 .field-row.is-three {

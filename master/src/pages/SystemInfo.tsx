@@ -218,6 +218,7 @@ export function SystemInfo() {
           </dl>
           <p className="system-note">
             AMSI / ETW 不是二选一：一个档位同时管这两处绕过，区别只在「改动时机、影响范围、是否留痕」。
+            Specter 载荷固定走硬件断点（hwbp），装不上自动降级为内存补丁，不受这里影响。
           </p>
           {spawnNote !== null ? <p className="system-note">{spawnNote}</p> : null}
         </section>

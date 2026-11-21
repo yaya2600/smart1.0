@@ -2,14 +2,15 @@
 //!
 //! 前端契约来自 `master/src/lib/commands.ts`：
 //! - `payload_build` 透传构建参数（`listener` / `arch` / `format` / `agent` /
-//!   `sleep` / `amsiEtw`）；
+//!   `sleep`）；
 //! - `payload_list` 无参数；
 //! - `payload_job` 按 `jobId` 查询构建任务状态；
 //! - `payload_capabilities` 无参数，返回本机可构建的平台。
 //!
-//! `smartlink-app` 的 `payload.build` 只认 snake_case 键（`amsi_etw`），
-//! 所以本层负责把 Tauri 的 camelCase 形参重新组装成 dispatch 参数；
-//! 校验顺序、构建流水线与落库全部留在 app / core。
+//! `smartlink-app` 的 `payload.build` 只认 snake_case 键，所以本层负责把
+//! Tauri 的 camelCase 形参重新组装成 dispatch 参数；校验顺序、构建流水线
+//! 与落库全部留在 app / core。Specter 的 AMSI/ETW 方式已在构建期固定，
+//! 这里不再透传该参数。
 
 use std::sync::Arc;
 
@@ -41,9 +42,8 @@ pub async fn payload_build(
     format: String,
     agent: Option<String>,
     sleep: Option<u64>,
-    amsi_etw: Option<String>,
 ) -> Result<Value, String> {
-    let params = build_params(listener, arch, format, agent, sleep, amsi_etw);
+    let params = build_params(listener, arch, format, agent, sleep);
     let dispatch = dispatcher(state.inner());
     dispatch
         .dispatch(session_command(SESSION_PAYLOAD_BUILD, params))
@@ -89,7 +89,7 @@ pub async fn payload_capabilities(state: State<'_, Arc<Core>>) -> Result<Value, 
 
 /// 把命令形参折成 dispatch 层要求的 snake_case 参数对象。
 ///
-/// 必填项原样放入；可选 `agent` / `sleep` / `amsi_etw` 只有 `Some` 时才写，
+/// 必填项原样放入；可选 `agent` / `sleep` 只有 `Some` 时才写，
 /// 保证「未指定」与「显式 null」在 core 侧得到同一套默认值。
 fn build_params(
     listener: String,
@@ -97,7 +97,6 @@ fn build_params(
     format: String,
     agent: Option<String>,
     sleep: Option<u64>,
-    amsi_etw: Option<String>,
 ) -> Map<String, Value> {
     let mut params = Map::new();
     params.insert("listener".to_owned(), Value::String(listener));
@@ -108,9 +107,6 @@ fn build_params(
     }
     if let Some(sleep) = sleep {
         params.insert("sleep".to_owned(), Value::from(sleep));
-    }
-    if let Some(amsi_etw) = amsi_etw {
-        params.insert("amsi_etw".to_owned(), Value::String(amsi_etw));
     }
     params
 }
@@ -132,14 +128,13 @@ mod tests {
     #[test]
     fn required_fields_are_always_present() {
         let params =
-            build_params("edge".to_owned(), "x64".to_owned(), "exe".to_owned(), None, None, None);
+            build_params("edge".to_owned(), "x64".to_owned(), "exe".to_owned(), None, None);
         assert_eq!(params.get("listener").and_then(Value::as_str), Some("edge"));
         assert_eq!(params.get("arch").and_then(Value::as_str), Some("x64"));
         assert_eq!(params.get("format").and_then(Value::as_str), Some("exe"));
         // 可选参数缺省时不落键，让 core 使用 profile 默认值。
         assert!(!params.contains_key("agent"));
         assert!(!params.contains_key("sleep"));
-        assert!(!params.contains_key("amsi_etw"));
     }
 
     #[test]
@@ -150,13 +145,9 @@ mod tests {
             "exe".to_owned(),
             Some("Phantom".to_owned()),
             Some(30),
-            Some("patch".to_owned()),
         );
         assert_eq!(params.get("agent").and_then(Value::as_str), Some("Phantom"));
         assert_eq!(params.get("sleep").and_then(Value::as_u64), Some(30));
-        // dispatch 层读的是 `amsi_etw`，这里必须完成 camelCase → snake_case 归一。
-        assert_eq!(params.get("amsi_etw").and_then(Value::as_str), Some("patch"));
-        assert!(!params.contains_key("amsiEtw"));
     }
 
     /// 任务号必填，且只能用 dispatch 认识的 `job_id` 键名。

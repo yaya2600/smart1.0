@@ -129,10 +129,13 @@ pub(super) fn rust_agent_env_vars(
 
     // AMSI/ETW 绕过只对 Windows agent（Specter）有意义。Phantom 跑在 Linux 上，
     // 没有 AMSI/ETW 可绕过，因此不注入，避免生成一条永远不会被读取的配置。
-    if env_prefix == "SPECTER"
-        && let Some(mode) = demon.amsi_etw_patching.as_deref()
-    {
-        env_vars.push((format!("{env_prefix}_AMSI_ETW"), amsi_etw_mode_value(mode).to_owned()));
+    // Specter 固定 `hwbp`：界面已去掉模式选择，profile / 请求里的值一律不认；
+    // 运行期硬件断点装不上会自动降级到内存补丁。
+    if env_prefix == "SPECTER" {
+        env_vars.push((
+            format!("{env_prefix}_AMSI_ETW"),
+            super::super::demon_config::SPECTER_AMSI_ETW_MODE.to_owned(),
+        ));
     }
 
     let ListenerConfig::Http(http) = listener;
@@ -148,19 +151,6 @@ pub(super) fn rust_agent_env_vars(
     }
 
     Ok(env_vars)
-}
-
-/// 把配置层的 AMSI/ETW 取值归一化成 agent 认识的 `patch` / `hwbp` / `none`。
-///
-/// 兼容 Havoc 旧值：`Memory` 是旧 GUI 的“内存补丁”，`Hardware breakpoints`
-/// 是旧 GUI 的“硬件断点”，与 ARC-01 的规范取值等价。未知值按 `none`
-/// 处理，和 `config_values::amsi_patch_value` 的默认行为保持一致。
-fn amsi_etw_mode_value(value: &str) -> &'static str {
-    match value {
-        "patch" | "Memory" => "patch",
-        "hwbp" | "Hardware breakpoints" => "hwbp",
-        _ => "none",
-    }
 }
 
 #[cfg(test)]
@@ -627,20 +617,20 @@ mod tests {
     // ── AMSI / ETW 绕过模式 ─────────────────────────────────────────────
 
     #[test]
-    fn rust_agent_env_vars_bakes_amsi_etw_for_specter() -> Result<(), Box<dyn std::error::Error>> {
+    fn rust_agent_env_vars_forces_hwbp_for_specter() -> Result<(), Box<dyn std::error::Error>> {
+        // profile / 请求里的 patch 不再生效，Specter 恒烘焙 hwbp。
         let listener = http_listener(None);
         let mut demon = default_demon_config();
         demon.amsi_etw_patching = Some("patch".to_owned());
 
         let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
 
-        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("patch".to_owned()));
+        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("hwbp".to_owned()));
         Ok(())
     }
 
     #[test]
     fn rust_agent_env_vars_bakes_hwbp_for_specter() -> Result<(), Box<dyn std::error::Error>> {
-        // Specter 已移植硬件断点引擎，hwbp 必须原样烘焙进载荷环境变量。
         let listener = http_listener(None);
         let mut demon = default_demon_config();
         demon.amsi_etw_patching = Some("hwbp".to_owned());
@@ -665,26 +655,14 @@ mod tests {
     }
 
     #[test]
-    fn rust_agent_env_vars_normalizes_legacy_amsi_etw_values()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let listener = http_listener(None);
-        let mut demon = default_demon_config();
-        demon.amsi_etw_patching = Some("Memory".to_owned());
-
-        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
-
-        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("patch".to_owned()));
-        Ok(())
-    }
-
-    #[test]
-    fn rust_agent_env_vars_omits_amsi_etw_when_unset() -> Result<(), Box<dyn std::error::Error>> {
+    fn rust_agent_env_vars_defaults_to_hwbp_for_specter() -> Result<(), Box<dyn std::error::Error>>
+    {
         let listener = http_listener(None);
         let demon = default_demon_config();
 
         let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
 
-        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), None);
+        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("hwbp".to_owned()));
         Ok(())
     }
 }

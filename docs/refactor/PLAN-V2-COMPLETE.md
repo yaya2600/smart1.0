@@ -1486,3 +1486,23 @@ test result: ok · 29.87s
 - **没做通用 HCL 编辑器**：profile 是纯文本（HCL/YAOTL），记事本就能改，改完重启生效。界面上做任意节点增删等于把校验责任搬进前端；长期做法是「文本可改 + 界面只读摘要 + 一键开目录」。
 - **质量门**：裸 `cargo check` 0 错；`cargo fmt --check` 无输出；`cargo clippy` 仅 specter 既有告警；`node node_modules\typescript\bin\tsc --noEmit`（cwd=master）通过；`node --experimental-strip-types --test src/lib/systemInfoApi.test.ts` **11 passed**；`cargo test -p smartlink-app --lib -- --test-threads=1` **101 passed**。
 - **下一步**：无阻塞。真机看效果时打开「系统信息」页，确认摘要与 `profiles\havoc.yaotl` 一致；要改档位直接编辑文本后重启 SmartLink。
+
+### 11.52 第六十七轮 · Specter AMSI/ETW 固定 hwbp → patch 降级，界面删选项（2026-11-21）
+
+- **工单（用户原话）**：「AMSI / ETW 写死优先 `hwbp`，装不上用 `patch`。界面上也不用做选择了。」
+- **目标**：三层同时对齐，不再给用户留一个「看起来配了绕过、实际可能没生效」的下拉。
+  1. 构建期固定：Specter 载荷永远烘焙 `SPECTER_AMSI_ETW=hwbp`，不吃 profile、不吃前端、不吃请求参数。
+  2. 运行期降级：`execute-assembly` 先装硬件断点；装不上自动改内存补丁；两者都失败才让本次调用失败。
+  3. 界面收敛：构建弹窗删掉 AMSI / ETW 下拉，前后端字段一并清干净。
+- **Specter 运行期（`agent/specter/src/dotnet/assembly.rs` / `bypass.rs` / `hwbp.rs`）**：
+  - `install_hwbp` 换成 `install_bypass`，返回守卫枚举 `AmsiEtwGuard::{Hwbp, Patch}`；`hwbp` 失败打 `warn` 后调 `BypassEngine::apply()`，成功条数 > 0 即继续执行；两段都失败才 `fail_result`。
+  - 恢复点按守卫变体分派：hwbp 恢复调试寄存器，patch 写回原始字节；失败只记 `error`，不吞掉本次输出。
+  - `BypassEngine::apply` 改为「尽力打」：AMSI 与 ETW 各自独立尝试，单个目标失败只 `warn` 继续另一个，0 个目标成功才返回新错误 `NoTargetsPatched`。旧实现 AMSI 一失败就返回，ETW 根本没机会打。
+  - `hwbp.rs` 模块文档同步：装不上不再终止，而是交由 `dotnet::assembly` 降级到内存补丁。
+- **构建期固定（`core/src/payload_builder/`）**：
+  - `demon_config.rs` 新增常量 `SPECTER_AMSI_ETW_MODE = "hwbp"`；`merged_request_config` 对 `specter` 无条件覆盖 `Amsi/Etw Patch`，请求或 profile 写 `patch` / `none` 都无效。
+  - `rust_agent/env.rs` 对 `SPECTER` 直接推 `SPECTER_AMSI_ETW=hwbp`，不再读 `demon.amsi_etw_patching`；无调用点的 `amsi_etw_mode_value` 删除。
+  - `agent/specter/src/config.rs` 编译期缺省从 `None` 改 `Hwbp`；`SPECTER_AMSI_ETW` 环境变量与 `--amsi-etw` 参数保留为调试逃生口。
+- **界面与前后端字段（删）**：`PayloadBuildDialog.tsx` 的 AMSI 下拉与 Specter 提示、`payloadTypes.ts` 的 `amsi_etw`、`payloadActions.ts` 的组装与 camelCase 折返、Tauri `payloads.rs` 形参 / 参数组装 / 测试断言、`payloadActions.test.ts` 与 `payloadFormat.test.ts` 相关用例、`app/src/core/dispatch/payload.rs` 的取值 / 校验 / 写 config 三段。系统信息页的 profile 只读摘要保留（不是构建选项）。
+- **验证**：`cargo fmt --check`、裸 `cargo check`、`cargo test -p smartlink-core --lib -- --test-threads=1`、`cargo test -p specter --lib -- --test-threads=1`、`cd master; node node_modules\typescript\bin\tsc --noEmit`、前端 `node --experimental-strip-types --test src/lib/payloadActions.test.ts src/lib/payloadFormat.test.ts`。
+- **下一步**：真机 10.10.10.61 构建 Specter，确认载荷环境里 `SPECTER_AMSI_ETW=hwbp`，跑一次 execute-assembly 看 `dotnet: AMSI/ETW 硬件断点已安装`；再人为让 hwbp 装不上，确认日志出现「降级内存补丁」且程序集仍执行。

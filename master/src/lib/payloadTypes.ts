@@ -78,7 +78,5 @@ export interface PayloadBuildInput {
   agent: PayloadAgent;
   /** 可选的休眠秒数 */
   sleep?: number;
-  /** 可选的 AMSI/ETW 绕过模式 */
-  amsi_etw?: "hwbp" | "patch" | "none";
 }
 

@@ -25,8 +25,9 @@
 //! 修改 `Rip` / `Rsp` 并返回 `EXCEPTION_CONTINUE_EXECUTION`，不需要在
 //! 异常上下文里再次调用 `NtSetContextThread`。语义相同，异常路径更短。
 //!
-//! 失败策略也与 Archon 对齐：`hwbp` 模式下断点装不上就终止本次
-//! execute-assembly（见 `dotnet::assembly::install_hwbp`），不降级继续执行。
+//! 失败策略与 Archon 不同：`hwbp` 模式下断点装不上不再终止本次
+//! execute-assembly，而是交由 `dotnet::assembly::install_bypass` 降级到
+//! [`crate::bypass`] 的内存补丁；两条路都失败才放弃执行。
 //!
 //! 非 Windows 构建（Linux CI 交叉编译）下全部是 no-op，返回 0 个目标。
 

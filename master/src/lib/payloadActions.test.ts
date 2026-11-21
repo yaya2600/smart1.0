@@ -1,8 +1,7 @@
 // 载荷命令封装的单元测试：锁定 Tauri 形参命名与返回结构校验。
 //
 // 重点在两类无法靠类型检查发现的坑：
-// 1. `amsi_etw` 是 dispatch 的 snake_case 键，Tauri 形参必须是 `amsiEtw`，
-//    名字写错时 Rust 侧只会当成字段缺失，构建静默回落到默认绕过模式；
+// 1. 可选项没填时不能写出对应键，否则 Rust 侧会把占位值当成真实参数；
 // 2. 命令返回的是 `{ job_id }` 这类信封：前端若把整个对象当字符串用，
 //    界面会显示 "[object Object]"。
 //
@@ -43,34 +42,11 @@ function makeFakeGateway(): FakeGateway {
   };
 }
 
-test("submitPayloadBuild 把 amsi_etw 折成 Tauri 形参 amsiEtw", async () => {
-  const fake = makeFakeGateway();
-  const jobId = await submitPayloadBuild(
-    {
-      listener: "default",
-      arch: "x64",
-      format: "elf",
-      agent: "phantom",
-      sleep: 5,
-      amsi_etw: "patch",
-    },
-    fake.gateway,
-  );
-  assert.equal(jobId, "job-1");
-  const sent = fake.buildCalls[0];
-  assert.equal(sent.amsiEtw, "patch");
-  assert.equal("amsi_etw" in sent, false);
-  assert.equal(sent.sleep, 5);
-  assert.equal(sent.listener, "default");
-});
-
 test("submitPayloadBuild 未填可选字段时不发送该键", async () => {
   const fake = makeFakeGateway();
   await submitPayloadBuild({ listener: "default", arch: "x86", format: "exe", agent: "demon" }, fake.gateway);
   const sent = fake.buildCalls[0];
   assert.equal("sleep" in sent, false);
-  assert.equal("amsiEtw" in sent, false);
-  assert.equal("amsi_etw" in sent, false);
 });
 
 test("submitPayloadBuild 对缺失 job_id 的返回抛错", async () => {

@@ -22,6 +22,13 @@ use super::config_values::{
 /// exclusively; extend this list only after verifying Demon-side support.
 const DEMON_SUPPORTED_HTTP_METHODS: &[&str] = &["POST"];
 
+/// Specter 载荷固定烘焙的 AMSI / ETW 绕过模式。
+///
+/// 界面已去掉模式选择：构建期永远写 `hwbp`（硬件断点，不修改任何代码页）；
+/// 运行期断点装不上时，Specter 的 `execute-assembly` 会自动降级到内存补丁。
+/// 改这里等于改所有新构建 Specter 载荷的绕过策略。
+pub(crate) const SPECTER_AMSI_ETW_MODE: &str = "hwbp";
+
 /// Merge the operator-supplied build-request JSON with profile-level defaults.
 ///
 /// The operator JSON takes precedence: any key already present is kept as-is.
@@ -47,15 +54,20 @@ pub(crate) fn merged_request_config(
     insert_default_bool(&mut config, "Stack Duplication", defaults.stack_duplication);
     insert_default_string(&mut config, "Sleep Technique", defaults.sleep_technique.clone());
     insert_default_string(&mut config, "Proxy Loading", defaults.proxy_loading.clone());
-    // ARC-01: Archon defaults to process-wide memory patching when the profile
-    // does not specify AmsiEtw.  Demon has no persistent patch and keeps the
-    // previous default of none (0).
-    let amsi_default = if agent_name == "archon" {
-        defaults.amsi_etw_patching.clone().or_else(|| Some("patch".to_owned()))
+    // ARC-01: Archon 缺省进程内存补丁；Demon 保持不下补丁（0）。
+    // Specter 不再读 profile / 请求里的值：界面已去掉选项，构建期固定 hwbp，
+    // 运行期装不上由 execute-assembly 自动降级内存补丁。这里必须用 insert
+    // 顶掉 profile 值，不能走 insert_default_string。
+    if agent_name == "specter" {
+        config.insert("Amsi/Etw Patch".to_owned(), Value::String(SPECTER_AMSI_ETW_MODE.to_owned()));
     } else {
-        defaults.amsi_etw_patching.clone()
-    };
-    insert_default_string(&mut config, "Amsi/Etw Patch", amsi_default);
+        let amsi_default = if agent_name == "archon" {
+            defaults.amsi_etw_patching.clone().or_else(|| Some("patch".to_owned()))
+        } else {
+            defaults.amsi_etw_patching.clone()
+        };
+        insert_default_string(&mut config, "Amsi/Etw Patch", amsi_default);
+    }
     // ARC-04: HeapEnc defaults to true; propagate the profile value so that
     // an explicit `HeapEnc = false` reaches pack_config.
     if !config.contains_key("HeapEnc") {
@@ -117,8 +129,8 @@ pub(crate) fn demon_config_for_rust_agent_build(
     demon.sleep = Some(sleep);
     demon.jitter = Some(jitter as u8);
 
-    // AMSI/ETW 绕过模式：Specter（Windows Rust agent）也遵循操作员选择。
-    // `merged` 已由 `merged_request_config` 填入 profile 默认值。
+    // AMSI/ETW 绕过模式：Specter 的 merged 里已被固定成 `hwbp`，这里只是把它
+    // 带进 DemonConfig 供载荷清单展示；Phantom 没有 AMSI/ETW，值不会被使用。
     if let Some(mode) = optional_string(merged, "Amsi/Etw Patch") {
         demon.amsi_etw_patching = Some(mode.to_owned());
     }
@@ -128,10 +140,9 @@ pub(crate) fn demon_config_for_rust_agent_build(
 
 /// 校验 Rust agent 能不能实现所选的 AMSI/ETW 绕过模式。
 ///
-/// Specter 已经移植 Archon 的硬件断点引擎（`hwbp`，Dr0 / Dr1 + VEH）：构建期
-/// 把模式烘焙成 `SPECTER_AMSI_ETW`，运行时在每次 `execute-assembly` 的工作线程
-/// 上安装断点。`patch`、`hwbp`、`none` 三种取值都能落地；Phantom 是 Linux
-/// agent，没有 AMSI/ETW，直接放行。
+/// Specter 构建期已固定 `hwbp`（见 [`SPECTER_AMSI_ETW_MODE`]），运行期装不上
+/// 会自动降级到内存补丁，因此再也不存在“选了一个实现不了的模式”的情况；
+/// Phantom 是 Linux agent，没有 AMSI/ETW，直接放行。
 ///
 /// 这个函数保留为构建入口的守卫：将来某个 Rust agent 缺失某种模式时在这里
 /// 显式报错，而不是编出一个“看起来配了绕过”的载荷。
@@ -363,8 +374,10 @@ mod tests {
     }
 
     #[test]
-    fn rust_agent_build_carries_amsi_etw_from_request() -> Result<(), Box<dyn std::error::Error>> {
-        let defaults = default_demon_config();
+    fn rust_agent_build_forces_hwbp_for_specter() -> Result<(), Box<dyn std::error::Error>> {
+        // 请求里即使写了 patch / none，Specter 也必须被顶成 hwbp。
+        let mut defaults = default_demon_config();
+        defaults.amsi_etw_patching = Some("none".to_owned());
         let merged = merged_request_config(
             r#"{"Sleep":10,"Jitter":5,"Amsi/Etw Patch":"patch"}"#,
             "specter",
@@ -373,19 +386,20 @@ mod tests {
 
         let demon = demon_config_for_rust_agent_build(&merged, &defaults)?;
 
-        assert_eq!(demon.amsi_etw_patching.as_deref(), Some("patch"));
+        assert_eq!(demon.amsi_etw_patching.as_deref(), Some("hwbp"));
         Ok(())
     }
 
     #[test]
-    fn rust_agent_build_falls_back_to_profile_amsi_etw() -> Result<(), Box<dyn std::error::Error>> {
+    fn rust_agent_build_ignores_profile_amsi_etw_for_specter()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut defaults = default_demon_config();
         defaults.amsi_etw_patching = Some("none".to_owned());
         let merged = merged_request_config(r#"{"Sleep":10}"#, "specter", &defaults)?;
 
         let demon = demon_config_for_rust_agent_build(&merged, &defaults)?;
 
-        assert_eq!(demon.amsi_etw_patching.as_deref(), Some("none"));
+        assert_eq!(demon.amsi_etw_patching.as_deref(), Some("hwbp"));
         Ok(())
     }
 

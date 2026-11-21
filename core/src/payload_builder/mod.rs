@@ -576,8 +576,8 @@ impl PayloadBuilderService {
                 let merged =
                     merged_request_config(&request.config, "specter", &self.inner.default_demon)?;
                 let demon = demon_config_for_rust_agent_build(&merged, &self.inner.default_demon)?;
-                // Specter 支持 patch / hwbp / none 三种模式；守卫函数保证不会
-                // 编出一个“看起来配了绕过、实际没生效”的载荷。
+                // Specter 构建期固定 hwbp，运行期硬件断点装不上会自动降级补丁；
+                // 这里保留守卫调用，防止将来某个 Rust agent 缺模式时悄悄编出假载荷。
                 validate_rust_agent_amsi_etw("specter", &demon)?;
                 return self
                     .build_rust_agent(

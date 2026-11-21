@@ -30,17 +30,6 @@ const ARCH_OPTIONS: PayloadArch[] = ["x64", "x86"];
  */
 const FORMAT_OPTIONS: PayloadFormat[] = ["exe", "dll", "bin", "staged", "raw"];
 
-/** AMSI/ETW 下拉项；空值表示沿用 profile 默认。 */
-const AMSI_OPTIONS: { value: "" | "hwbp" | "patch" | "none"; label: string }[] = [
-  { value: "", label: "跟随 profile 默认" },
-  { value: "hwbp", label: "硬件断点（hwbp）" },
-  { value: "patch", label: "内存补丁（patch）" },
-  { value: "none", label: "关闭绕过（none）" },
-];
-
-/** Radix Select 不允许用空字符串做选项值，这里用哨兵映射“跟随 profile”。 */
-const AMSI_FOLLOW_PROFILE = "__follow_profile__";
-
 /** 休眠秒数下限；0 会让 agent 不进入休眠，容易暴露。 */
 const SLEEP_MIN = 1;
 
@@ -85,8 +74,6 @@ export function PayloadBuildDialog({
   const [format, setFormat] = useState<PayloadFormat>("exe");
   // 休眠秒数（字符串，空表示跟随 profile）
   const [sleep, setSleep] = useState("");
-  // AMSI/ETW 模式
-  const [amsi, setAmsi] = useState<"" | "hwbp" | "patch" | "none">("");
   // 监听器字段错误
   const [listenerError, setListenerError] = useState<string | null>(null);
   // 休眠字段错误
@@ -146,7 +133,6 @@ export function PayloadBuildDialog({
       arch,
       format,
       sleep: sleepValue,
-      amsi_etw: amsi === "" ? undefined : amsi,
     });
   };
 
@@ -292,7 +278,7 @@ export function PayloadBuildDialog({
             </div>
           </div>
 
-          <div className="field-row is-even">
+          <div className="field-row is-single">
             <div className="field">
               <label htmlFor="payloadSleep">休眠秒数</label>
               <Input
@@ -309,32 +295,6 @@ export function PayloadBuildDialog({
                 }}
               />
               <p className={sleepError ? "field-error is-visible" : "field-error"}>{sleepError ?? ""}</p>
-            </div>
-            <div className="field">
-              <label htmlFor="payloadAmsi">AMSI / ETW</label>
-              <Select
-                value={amsi || AMSI_FOLLOW_PROFILE}
-                onValueChange={(value) =>
-                  setAmsi(value === AMSI_FOLLOW_PROFILE ? "" : (value as typeof amsi))
-                }
-              >
-                <SelectTrigger id="payloadAmsi" aria-label="选择 AMSI / ETW 绕过方式">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {AMSI_OPTIONS.map((option) => (
-                    <SelectItem key={option.value || "default"} value={option.value || AMSI_FOLLOW_PROFILE}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {agent === "specter" ? (
-                <p className="form-hint">
-                  Specter 的硬件断点是线程级的：每次 execute-assembly 在当前工作线程安装 Dr0 /
-                  Dr1，执行结束即恢复；安装失败只记录警告，程序集继续执行。
-                </p>
-              ) : null}
             </div>
           </div>
 
