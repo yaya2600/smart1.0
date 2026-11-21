@@ -6,8 +6,10 @@ use crate::{AgentRegistry, Database, EventBus};
 use super::{
     BofChunkTracker, CallbackParser, CommandDispatchError, DOTNET_INFO_ENTRYPOINT_EXECUTED,
     DOTNET_INFO_FAILED, DOTNET_INFO_FINISHED, DOTNET_INFO_NET_VERSION, DOTNET_INFO_PATCHED,
-    PAYLOAD_ENDIAN, PayloadEndian, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD,
-    SL_CHUNK_KIND_SCREENSHOT, broadcast_and_persist_agent_response, loot_context, parse_chunk,
+    DownloadTracker, PAYLOAD_ENDIAN, PayloadEndian, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD,
+    SL_CHUNK_KIND_INPUT, SL_CHUNK_KIND_MEMFILE, SL_CHUNK_KIND_SCREEN_STREAM,
+    SL_CHUNK_KIND_SCREENSHOT, SL_CHUNK_KIND_TRANSFER, broadcast_and_persist_agent_response,
+    loot_context, parse_chunk,
 };
 
 // Re-import agent_response_event for the other handler functions that still use it.
@@ -34,6 +36,7 @@ async fn handle_chunk_callback(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,
+    downloads: &DownloadTracker,
     chunks: &BofChunkTracker,
     agent_id: u32,
     request_id: u32,
@@ -73,11 +76,49 @@ async fn handle_chunk_callback(
                 )
                 .await?;
         }
+        // 2530 / 2560 的正常通道是 KCP；能落到这里说明 agent 走了 BOF 分片降级路径。
+        // 重组后的字节就是一条完整的原生回调体，直接交给对应 handler 解析落库，
+        // 不另造格式——这样降级路径与原生命令的落库结果保持一致。
+        SL_CHUNK_KIND_TRANSFER => {
+            // 分片只有 Rust agent 会发（小端）；显式切回 Le，避免被外层 Be 作用域读反。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::transfer::handle_transfer_callback(
+                        events, downloads, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_MEMFILE => {
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::transfer::handle_mem_file_callback(events, agent_id, request_id, &bytes),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_INPUT => {
+            // 2600 成功回执为空、失败带原因文本；与原生路径同口径走 handler，
+            // 不静默丢弃，否则等待回执的一方会一直等到超时。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::screen_input::handle_screen_input_callback(agent_id, request_id, &bytes),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_SCREEN_STREAM => {
+            // 屏幕流的唯一通道是 UDP 2601（FEC + NACK）。BOF 分片形态属于子项 7，
+            // 尚未接入 FrameSink；这里给出操作员可见的准确原因，不做静默丢弃。
+            warn!(
+                agent_id,
+                request_id,
+                "2590 屏幕流分片不受支持：屏幕流请走 UDP 2601；BOF 屏幕流（子项 7）未开工"
+            );
+        }
         other => {
-            // 2530 / 2560 / 2590 / 2600 已在 `bof_chunks` 登记，但本端还没有对应
-            // handler：文件传输走 KCP、屏幕流走 UDP 2601、输入走 BeaconOutput，
-            // 都不经过分片通道，这里继续按未知种类丢弃。
-            // 未知种类说明 agent 与本端版本不一致；整包丢弃，不让它污染别的命令。
+            // 未登记的种类说明 agent 与本端版本不一致；整包丢弃，不让它污染别的命令。
             warn!(agent_id, request_id, kind = other, "未知 BOF 分片种类，整包丢弃");
         }
     }
@@ -111,8 +152,11 @@ pub(super) async fn handle_inline_execute_callback(
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     let chunks = BofChunkTracker::new();
+    // 测试入口没有下载表可用，临时建一张仅本回调内有效的表；
+    // 生产路径由 dispatcher 注册闭包注入共享实例（见 `register_output_handlers`）。
+    let downloads = DownloadTracker::from_max_download_bytes(crate::DEFAULT_MAX_DOWNLOAD_BYTES);
     handle_inline_execute_callback_with_chunks(
-        registry, database, events, &chunks, agent_id, request_id, payload,
+        registry, database, events, &downloads, &chunks, agent_id, request_id, payload,
     )
     .await
 }
@@ -122,22 +166,26 @@ pub(super) async fn handle_inline_execute_callback_with_chunks(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,
+    downloads: &DownloadTracker,
     chunks: &BofChunkTracker,
     agent_id: u32,
     request_id: u32,
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
-    let mut parser = CallbackParser::new(payload, u32::from(DemonCommand::CommandInlineExecute));
-    let callback_type = parser.read_u32("bof callback type")?;
-
-    // 分片回调是本项目扩展，不是 Havoc 上游子类型；先分流，
-    // 否则会落进下面的 match 被当成未知类型静默丢弃。
-    if callback_type == SL_CALLBACK_CHUNK {
+    // 分片回调是本项目扩展，线格式固定小端。这里按原始字节嗅探，不经过
+    // `PAYLOAD_ENDIAN`：Archon 的回调作用域是 Be，若交给解析器先读，
+    // `53 00 00 00` 会被读成 `0x53000000`，整包落进未知类型分支静默丢弃。
+    if payload.len() >= 4
+        && u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) == SL_CALLBACK_CHUNK
+    {
         return handle_chunk_callback(
-            registry, database, events, chunks, agent_id, request_id, payload,
+            registry, database, events, downloads, chunks, agent_id, request_id, payload,
         )
         .await;
     }
+
+    let mut parser = CallbackParser::new(payload, u32::from(DemonCommand::CommandInlineExecute));
+    let callback_type = parser.read_u32("bof callback type")?;
 
     let (kind, message, output_text) = match callback_type {
         BOF_CALLBACK_OUTPUT => {

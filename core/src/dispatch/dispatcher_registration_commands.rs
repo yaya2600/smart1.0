@@ -202,6 +202,9 @@ impl CommandDispatcher {
         let inline_execute_database = database.clone();
         let inline_execute_registry = registry.clone();
         let inline_execute_chunks = bof_chunk_tracker.clone();
+        // 2530 / 2560 的分片重组结果要交给 transfer 的原生 handler，
+        // 而它需要下载表；这里注入与 BeaconOutput 同一个共享实例。
+        let inline_execute_downloads = downloads.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandInlineExecute),
             move |agent_id, request_id, payload| {
@@ -209,9 +212,11 @@ impl CommandDispatcher {
                 let database = inline_execute_database.clone();
                 let registry = inline_execute_registry.clone();
                 let chunks = inline_execute_chunks.clone();
+                let downloads = inline_execute_downloads.clone();
                 Box::pin(async move {
                     assembly::handle_inline_execute_callback_with_chunks(
-                        &registry, &database, &events, &chunks, agent_id, request_id, &payload,
+                        &registry, &database, &events, &downloads, &chunks, agent_id, request_id,
+                        &payload,
                     )
                     .await
                 })

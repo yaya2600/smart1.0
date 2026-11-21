@@ -2,6 +2,7 @@
 
 mod assembly;
 mod checkin;
+mod chunk_dispatch;
 mod clipboard;
 mod common;
 mod config;

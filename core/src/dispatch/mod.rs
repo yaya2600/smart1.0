@@ -44,8 +44,7 @@ pub use error::CommandDispatchError;
 
 // 分片重组的类型与常量被 assembly 与 dispatcher 注册闭包共用，这里统一转发。
 // 用私有 use：子模块经 `super::` 仍能访问，且不会把可见性抬到 crate 级。
-// 2530 / 2560 / 2590 / 2600 先登记后接线：常量先进转发列表，等 handler 落地可直接用，
-// 省得那时再改一次这里。当前没有引用点，显式放宽 unused 告警。
+// 这些名字只在子模块里经 `super::` 取值，mod.rs 自身不直接引用，故放宽 unused 告警。
 #[allow(unused_imports)]
 use bof_chunks::{
     BofChunkTracker, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD, SL_CHUNK_KIND_INPUT,

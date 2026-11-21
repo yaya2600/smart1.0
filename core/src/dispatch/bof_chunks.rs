@@ -31,25 +31,26 @@ pub(super) const SL_CHUNK_KIND_SCREENSHOT: u32 = 2510;
 
 /// 分片种类：2530 文件传输。
 ///
-/// 与命令号对齐，为「文件传输走真 KCP」预留：真实数据由 `SlTransportSend/Recv`
-/// 承载，不走 BOF 分片；登记后接收端不会把它当未知种类静默丢弃。
+/// 与命令号对齐。真实数据由 `SlTransportSend/Recv`（KCP）承载；只有 KCP 不可用
+/// 时 agent 才走 BOF 分片降级，重组后的字节按原生 `CommandTransfer` 回调体解析。
 pub(super) const SL_CHUNK_KIND_TRANSFER: u32 = 2530;
 
 /// 分片种类：2560 memfile（内存文件）。
 ///
-/// 与 2530 同理：大块数据最终走 KCP，这里只登记种类，避免与 2610 剪贴板串流。
+/// 与 2530 同理：大块数据最终走 KCP，分片只作降级；重组后交给原生
+/// `handle_mem_file_callback`，与命令行回执同一条落库路径。
 pub(super) const SL_CHUNK_KIND_MEMFILE: u32 = 2560;
 
 /// 分片种类：2590 屏幕流。
 ///
-/// 屏幕流实际走独立 UDP 端口 2601（`core/src/screen_udp.rs`，FEC + NACK），
-/// 不产生 BOF 分片；登记只防未来误用把整帧塞进回调通道。
+/// 屏幕流的唯一通道是独立 UDP 端口 2601（`core/src/screen_udp.rs`，FEC + NACK）。
+/// BOF 屏幕流属子项 7，尚未接入 `FrameSink`；收到该种类只打准确告警。
 pub(super) const SL_CHUNK_KIND_SCREEN_STREAM: u32 = 2590;
 
 /// 分片种类：2600 模拟输入。
 ///
-/// 输入成功静默、失败单条 `BeaconOutput`，协议上不走 `SlEmitChunk`；
-/// 登记只为让「未知种类」告警保持唯一口径。
+/// 输入成功静默、失败单条原因文本。分片形态属降级路径，重组后交给
+/// `handle_screen_input_callback`，与原生 2600 回执同口径。
 pub(super) const SL_CHUNK_KIND_INPUT: u32 = 2600;
 
 /// 分片最长等待时间：超过即认为该请求已失败或 agent 掉线。

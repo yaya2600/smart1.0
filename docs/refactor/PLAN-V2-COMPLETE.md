@@ -1853,3 +1853,30 @@ test result: ok · 29.87s
   - 给 KCP lane 加 `agent_id` 前缀（改线格式，会带动 `KCP_MSS_BYTES` 与 common 全部测试）——11.65 待办 B。
   - core 侧 2530 / 2560 分派接入；`core/src/dispatch/bof_chunks.rs` 的 kind 常量与 `max_pending_bytes` 扩到 2530 / 2560 / 2590 / 2600。
 - **下一步**：core 侧 2530 / 2560 分派接入 + `bof_chunks` 扩容；随后子项 7（2590 屏幕流 BOF）开工；大工单其余项（clipboard / screenshot 的 include、core 下发 InlineExecute、真机 10.10.10.61 验证、32 位 COM + UI/AI persis）继续排队。
+
+### 11.67 第八十二轮 · core 侧 2530 / 2560 分片分派接入（2026-11-22）
+
+- **工单（用户原话）**：「继续做不要停」「做完了吗？」——子项 6 第四刀：把 core 的 BOF 分片降级路径接到 2530 文件传输 / 2560 memfile / 2600 模拟输入的**原生 handler**，让重组后的字节按原生命令格式解析落库；2590 屏幕流只给准确告警，留给子项 7。
+- **方案（已定，后续不许改）**：
+  - 线格式固定小端 `[callback_type=0x53 u32][kind u32][seq u32][total u32][len u32][data]`，`parse_chunk` 硬读小端；分片只由 Rust agent（Specter / Phantom）发出，正常通道仍是 KCP，分片只是降级。
+  - 重组字节 = 原生回调体，不另造格式：`SL_CHUNK_KIND_TRANSFER → transfer::handle_transfer_callback`、`MEMFILE → handle_mem_file_callback`、`INPUT → screen_input::handle_screen_input_callback`，三条路径内层显式 `PAYLOAD_ENDIAN.scope(Le)`。
+  - **入口按原始字节嗅探 `0x53`，不经过 `PAYLOAD_ENDIAN`**：Archon 的回调作用域是 Be，若先交给 `CallbackParser`，`53 00 00 00` 会被读成 `0x53000000`，整包落进未知类型分支静默丢弃。嗅探只认 `payload[0..4]` 小端等于 `SL_CALLBACK_CHUNK`，对 Demon 的 BE 回调无假阳性。
+  - `SL_CHUNK_KIND_SCREEN_STREAM` 只 `warn!`（屏幕流唯一通道是 UDP 2601，BOF 形态属于子项 7，未接 `FrameSink`），不广播、不落库。
+  - `BOF_RAN_OK` 分支顺手 `chunks.discard_request`，避免 BOF 结束后未凑齐的分片占到 30 s 超时。
+- **改动清单**：
+  - `core/src/dispatch/assembly.rs`：`handle_chunk_callback` 增 `downloads` 参数；新增 2530 / 2560 / 2590 / 2600 四条分支；入口改为原始字节嗅探；兼容入口 `handle_inline_execute_callback`（6 参，仅测试）自建 `DownloadTracker` + `BofChunkTracker`。
+  - `core/src/dispatch/dispatcher_registration_commands.rs`：把 dispatcher 共享的 `DownloadTracker` 注入 `CommandInlineExecute` 注册闭包，与 `BeaconOutput` 同一实例。
+  - `core/src/dispatch/bof_chunks.rs` / `mod.rs`：只改注释与转发说明；四种类常量、`max_pending_bytes`、`BOF_CHUNK_TIMEOUT=30s`、`MAX_CHUNKS_PER_REQUEST=4096` 此前已完成，本轮核实无需改动，**11.66 遗留条目作废**。
+  - `core/src/dispatch/tests/chunk_dispatch.rs`（新增）：4 条用例覆盖 2530 两片重组、2560 单片、2590 静默拒绝、2600 空回执静默。
+- **质量门（本轮实测）**：
+  - 裸 `cargo check`：exit 0，0 error 0 warning。
+  - `cargo fmt --check`（全仓）：clean。
+  - `cargo clippy -p smartlink-core --all-targets`：exit 0；13 条均为既有历史告警，本轮改动文件 0 条。
+  - 新用例 4 条全绿（0.30 s）：`input_chunk_ack_is_silent`、`memfile_chunk_broadcasts_registration_result`、`screen_stream_chunk_is_rejected_without_side_effects`、`transfer_chunks_reassemble_into_native_list_callback`。
+  - 相邻回归全部 0 failed：`bof_chunks::` 14、`transfer::tests::` 70、`dispatcher_runtime::` 2、`tests::assembly::` 27、`tests::clipboard::` 5、`tests::output::` 85、`screen_input::` 2、`screenshot::` 10；均以 240 s 硬超时包装运行，无挂起。
+- **偏差**：首版 2530 用例整体跑在 `PAYLOAD_ENDIAN=Be` 下（模拟 Archon 回调），两次调用都在入口被当成 `0x53000000` 静默丢弃，`receiver.recv()` 永久挂起。根因不是分片逻辑，而是入口依赖解析器端序；修法是在入口加原始小端嗅探，保留 Be 外层作用域作为真端序回归，**没有把测试改成 Le 掩盖问题**。另：`chunk_payload` 首版复用 `tests/common.rs::add_bytes`，该函数会多写一个 u32 长度前缀，改为 `extend_from_slice` 后 `parse_chunk` 长度校验通过。
+- **已知限制**：
+  - 2590 屏幕流 BOF 仅占位 `warn!`，未接 `FrameSink`，子项 7 未开工。
+  - 分片是降级通道：正常 2530 / 2560 走 KCP（`SlTransportSend/Recv`）；分片只在 KCP 不可用时使用，两条路径的落库结果一致。
+  - `handle_inline_execute_callback`（6 参）每次新建空表，只能用于单片测试；生产必须走带共享 `BofChunkTracker` / `DownloadTracker` 的注册闭包。
+- **下一步**：子项 7（2590 屏幕流 BOF）开工；随后 clipboard / screenshot 的 `include`、core 下发 `InlineExecute`、真机 10.10.10.61 验证、32 位 COM + UI/AI persis 继续排队。
