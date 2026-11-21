@@ -1625,3 +1625,20 @@ test result: ok · 29.87s
   - **验证**：`cargo check -p specter` 通过；`cargo test -p specter --lib -- --test-threads=1` **727 passed / 0 failed / 4 ignored**（含 `rportfwd_object_resolves_imports_and_runs`）。
   - **遗留未接线**：`clipboard.o`（2610）与 `screenshot.o`（2510）的 `include_bytes!` 仍未接；core 里目前还没有主动下发 `CommandInlineExecute` 的调用点，所以 `rportfwd.o` 还没有一键入口；真机 10.10.10.61 未验。这三项等子项 6 / 7 数据面就位后统一收口，避免同一轮换两条通道、真机出问题分不清是谁。
 - **下一步**：子项 6 = 2530 / 2560 文件传输走真 KCP。要点已定：同一 UDP socket 首字节 `0x01` = 屏幕帧（原 FEC）/ `0x02` = KCP；`conv` 由 session id 派生防串流；tick 10 ms，`nodelay=1, interval=10, resend=2, nc=1`，`sndwnd` / `rcvwnd` = 128，并给每 tick 发送上限（KCP 自己不管带宽，丢包多会疯狂重传）；新增 `SlTransportSend` / `SlTransportRecv` 两个桥接导出，BOF 只做无状态读写，分块状态放服务端。Cargo 目前没有 kcp 依赖，按计划手写 ARQ（约 2k 行），不引 quinn。
+
+### 11.56 第七十一轮 · 2510 / 2610 接 BOF（同步分片 + 原生回落）（2026-11-21）
+
+- **工单（用户原话）**：「接 clipboard/screenshot 的 include、core 下发 InlineExecute、扩 bof_chunks、真机验证、32 位 COM + UI/AI persis。」本轮只做第一件：把已构建的 `clipboard.o` / `screenshot.o` 接进 Specter；core 下发点、分片 kind 扩展、真机验证留后续轮次。
+- **公共封装** `agent/specter/src/dispatch/chunk_bof.rs`（新文件，115 非空行）：
+  - `ChunkedBofOutcome::{Unavailable, Chunks, Failed}`；`run_once(object, args, request_id)` 同步 `coffee_execute("go", …)`，不甩给主循环下一 tick。
+  - 执行前 `set_bof_chunk_sink`、执行后立刻 `clear_bof_chunk_sink`；队列用本次请求私有的 `new_bof_output_queue()`，失败时可以干净回落。
+  - 分片按 `seq`（`payload[4..8]` 小端）排序；每条补 `[callback_type u32 LE]` 前缀，对上 core `parse_chunk` 的正文布局。
+  - `BOF_COULD_NOT_RUN | BOF_SYMBOL_NOT_FOUND → Unavailable`、`BOF_EXCEPTION → Failed(code/addr)`；非 Windows 一律 `Unavailable`。
+- **2510 截图**：`screenshot.rs` 加 `include_bytes!("../../bofs/screenshot/screenshot.o")`；`handle_screenshot(request_id)` 先跑 BOF，分片逐条包成 `CommandInlineExecute` 走 `MultiRespond`；加载器不可用 / 异常 / 零分片回落原生 GDI。原生回包抽成 `native_screenshot_result()`，测试直接校验 `[success u32 LE][len u32 LE][BMP]`，不再受 BOF 可用性影响。
+- **2610 剪贴板**：`clipboard.rs` 加 `include_bytes!("../../bofs/clipboard/clipboard.o")`；`handle_clipboard(payload, request_id)` 先 `decode_request` 拦截坏请求（仍走 `BeaconOutput`），再把原始请求字节当 BOF 入参（BOF 线上格式与 2610 完全一致），分片同走 `MultiRespond`；不可用时回落 Win32 原生实现。BOF 出参是大端，core 的 `SL_CHUNK_KIND_CLIPBOARD` 分支直接 `decode_response`，不需要像 2510 那样切 `Le` 作用域。
+- **调度**：`dispatch/mod.rs` 加 `mod chunk_bof;`，调用点改为 `screenshot::handle_screenshot(package.request_id)` 与 `clipboard::handle_clipboard(&package.payload, package.request_id)`。
+- **测试**：`screenshot.rs` / `clipboard.rs` 各加一条 x64 COFF 头断言（machine `0x8664`、节数 > 0）；`dispatch/tests/screenshot.rs` 的原生回包用例改调 `native_screenshot_result()`，两条 dispatch 路由用例改为接受 `Respond(2510)` 或 `MultiRespond(全部 InlineExecute)` 两种合法出口。
+- **验证**：`cargo fmt -p specter` clean；`cargo clippy -p specter` 无新增 warning（27 条历史 warning 不变）；`cargo check -p specter` 通过；`cargo test -p specter --lib -- --test-threads=1` **729 passed / 0 failed / 4 ignored**。
+- **偏差**：`clipboard.rs` 落在 325 非空行（原 305），超出 300 行口径；本轮只加约 20 行且同属一个逻辑模块，未拆文件。
+- **遗留**：core 仍无主动下发 `CommandInlineExecute` 的调用点；`bof_chunks.rs` 仍只登记 2610 / 2510（2530 / 2560 / 2590 / 2600 待扩）；真机 10.10.10.61 未验；子项 6 KCP 与子项 7 2590 未开工。
+- **下一步**：core 下发点 —— `command_enc::build_jobs` 加 `CommandInlineExecute` 分支（memfile 前置 + `[func 名][bof_file_id][params_file_id][flags]` 小端），`execute_agent_task` 入队时 `BofChunkTracker::discard_request` 复位；随后按 2530 / 2560 / 2590 / 2600 扩分片 kind。KCP 仍按 11.55 的规格拆子项推进。

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use red_cell_common::demon::{DemonCommand, DemonPackage};
 
-use super::super::screenshot::handle_screenshot;
+use super::super::screenshot::native_screenshot_result;
 use super::super::{DispatchResult, MemFileStore, dispatch};
 use crate::config::SpecterConfig;
 use crate::download::DownloadTracker;
@@ -13,7 +13,7 @@ use crate::token::TokenVault;
 
 #[test]
 fn screenshot_returns_respond_with_correct_command_id() {
-    let result = handle_screenshot();
+    let result = native_screenshot_result();
     let DispatchResult::Respond(resp) = result else {
         panic!("expected Respond");
     };
@@ -22,7 +22,7 @@ fn screenshot_returns_respond_with_correct_command_id() {
 
 #[test]
 fn screenshot_response_starts_with_success_flag() {
-    let result = handle_screenshot();
+    let result = native_screenshot_result();
     let DispatchResult::Respond(resp) = result else {
         panic!("expected Respond");
     };
@@ -81,10 +81,7 @@ fn screenshot_dispatch_routes_correctly() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandScreenshot));
+    assert_screenshot_routed(result);
 }
 
 #[test]
@@ -101,5 +98,22 @@ fn dispatch_routes_command_screenshot() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    assert_screenshot_routed(result);
+}
+
+/// 2510 的两条合法出口：BOF 分片（`CommandInlineExecute`）或原生回包
+/// （`CommandScreenshot`）。BOF 可用性取决于运行环境，这里只校验出口形状。
+fn assert_screenshot_routed(result: DispatchResult) {
+    match result {
+        DispatchResult::Respond(resp) => {
+            assert_eq!(resp.command_id, u32::from(DemonCommand::CommandScreenshot));
+        }
+        DispatchResult::MultiRespond(responses) => {
+            assert!(!responses.is_empty(), "BOF 分片回包不能为空");
+            for resp in responses {
+                assert_eq!(resp.command_id, u32::from(DemonCommand::CommandInlineExecute));
+            }
+        }
+        other => panic!("expected Respond or MultiRespond, got {other:?}"),
+    }
 }

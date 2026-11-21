@@ -21,13 +21,25 @@ use red_cell_common::demon::DemonCommand;
 use tracing::{debug, warn};
 
 use super::DispatchResult;
+use super::chunk_bof::{ChunkedBofOutcome, run_once};
 use super::{Response, error_output_response};
+
+/// 2610 剪贴板 BOF 的 COFF 目标文件，编译自 `bofs/clipboard/clipboard.c`。
+///
+/// 只在 Windows 上参与编译：非 Windows 构建没有 BOF 加载器。
+#[cfg(windows)]
+const CLIPBOARD_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/clipboard/clipboard.o");
 
 /// 处理一条 `CommandClipboard`（2610）任务。
 ///
 /// 解码失败说明服务端和 agent 的协议版本不一致，走 `BeaconOutput` 错误包；
 /// 平台调用失败则按协议回 `status=Failed`，文本字段携带中文原因。
-pub(super) fn handle_clipboard(payload: &[u8]) -> DispatchResult {
+///
+/// 优先走 BOF（`bofs/clipboard/clipboard.c`）：Win32 剪切板调用和响应编码放进
+/// 可替换的 `.o`，结果经 `SlEmitChunk` 以 2610 为分片种类回传，core 侧重组后
+/// 直接进 2610 的解码器。请求解码失败仍在 BOF 之前拦截；加载器不可用、BOF
+/// 异常或零分片时回落下面的原生实现，行为不变。
+pub(super) fn handle_clipboard(payload: &[u8], request_id: u32) -> DispatchResult {
     let request = match clipboard::decode_request(payload) {
         Ok(request) => request,
         Err(error) => {
@@ -41,6 +53,16 @@ pub(super) fn handle_clipboard(payload: &[u8]) -> DispatchResult {
         text_bytes = request.text.len(),
         "CommandClipboard: 收到剪切板请求"
     );
+
+    // 请求已解码通过，可以安全地把原始字节交给 BOF：BOF 的入参格式就是
+    // 2610 请求本身，core 不用再编一套 BOF 专用参数。
+    #[cfg(windows)]
+    if let Some(result) = run_clipboard_bof(payload, request_id) {
+        return result;
+    }
+
+    #[cfg(not(windows))]
+    let _ = request_id;
 
     let response = imp::apply(&request);
 
@@ -61,6 +83,38 @@ pub(super) fn handle_clipboard(payload: &[u8]) -> DispatchResult {
     );
 
     DispatchResult::Respond(Response::new(DemonCommand::CommandClipboard, encoded))
+}
+
+// ─── BOF 执行 ────────────────────────────────────────────────────────────────
+
+/// 用 BOF 跑一次剪切板操作。
+///
+/// 返回 `None` 表示 BOF 路径不可用（加载器缺失、符号没解析、异常、零分片），
+/// 调用方应回落原生实现；`Some` 是已经编好分片回包的结果。
+#[cfg(windows)]
+fn run_clipboard_bof(payload: &[u8], request_id: u32) -> Option<DispatchResult> {
+    match run_once(CLIPBOARD_BOF_OBJECT, payload, request_id) {
+        ChunkedBofOutcome::Unavailable => {
+            debug!("CommandClipboard: BOF 加载器不可用，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Failed(message) => {
+            warn!(%message, "CommandClipboard: BOF 执行异常，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Chunks(chunks) if chunks.is_empty() => {
+            // BOF 正常路径一定会发至少 1 片（空响应也会补片），零分片说明
+            // 执行被提前打断，补一次原生实现比让操作员干等更可靠。
+            warn!("CommandClipboard: BOF 未产出任何分片，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Chunks(chunks) => Some(DispatchResult::MultiRespond(
+            chunks
+                .into_iter()
+                .map(|chunk| Response::new(DemonCommand::CommandInlineExecute, chunk))
+                .collect(),
+        )),
+    }
 }
 
 // ─── Windows 实现 ────────────────────────────────────────────────────────────
@@ -295,11 +349,31 @@ mod tests {
     /// 坏请求必须走 `BeaconOutput` 错误包，而不是 2610 回包。
     #[test]
     fn malformed_request_returns_beacon_error() {
-        match handle_clipboard(&[0x00, 0x00]) {
+        match handle_clipboard(&[0x00, 0x00], 1) {
             DispatchResult::Respond(response) => {
                 assert_eq!(response.command_id, u32::from(DemonCommand::BeaconOutput));
             }
             other => panic!("期望 BeaconOutput 回包，实际 {other:?}"),
         }
+    }
+}
+
+// ─── BOF 结构测试 ─────────────────────────────────────────────────────────────
+
+#[cfg(all(test, windows))]
+mod bof_tests {
+    use super::CLIPBOARD_BOF_OBJECT;
+
+    /// COFF 头：机种必须是 x86-64（0x8664），节数不能为 0。
+    ///
+    /// 防的是误提交 ELF / PE 可执行文件或空文件；重新生成请用
+    /// `bofs/build-bof.ps1`。
+    #[test]
+    fn clipboard_bof_is_x64_coff() {
+        assert!(CLIPBOARD_BOF_OBJECT.len() > 20, "BOF 目标文件过短");
+        let machine = u16::from_le_bytes([CLIPBOARD_BOF_OBJECT[0], CLIPBOARD_BOF_OBJECT[1]]);
+        let sections = u16::from_le_bytes([CLIPBOARD_BOF_OBJECT[2], CLIPBOARD_BOF_OBJECT[3]]);
+        assert_eq!(machine, 0x8664, "BOF 必须是 x86-64 COFF");
+        assert!(sections > 0, "BOF 至少要有一个节");
     }
 }
