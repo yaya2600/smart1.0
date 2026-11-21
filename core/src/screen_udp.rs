@@ -28,12 +28,14 @@ use red_cell_common::screen::transport::{
     SCREEN_TRANSPORT_MAX_WAIT_US, SCREEN_UDP_RECV_BUFFER_LEN, ScreenClock, next_wait_us, poll_cycle,
 };
 use red_cell_common::screen::udp_header::ScreenUdpHeader;
+use red_cell_common::transport::kcp::KcpSession;
 use tokio::net::UdpSocket;
 use tracing::{debug, info, warn};
 
 use crate::agents::AgentRegistry;
 use crate::database::Database;
 use crate::frame_sink::FrameSink;
+use crate::screen_udp_kcp_lane::{KCP_LANE_TICK_US, now_ms, try_take_kcp};
 use crate::shutdown::ShutdownController;
 
 /// 屏幕流 UDP 监听端口默认值。
@@ -216,6 +218,16 @@ struct AgentUdpEntry {
     idr_attempts: u32,
     /// 下一次允许发 IDR 请求的时刻，单位微秒；`0` 表示没有退避。
     idr_backoff_until_us: u64,
+    /// 该 agent 的 KCP 可靠流会话；收到第一个 KCP 段后按需创建。
+    ///
+    /// `None` 表示这条 agent 目前只跑屏幕 lane。KCP 段头里没有 `agent_id`，
+    /// 只能按 `peer` 反查到这里，所以会话总是挂在屏幕 lane 注册过的条目上。
+    kcp: Option<KcpSession>,
+    /// KCP 的待发数据报（ACK / 窗口通告 / 重传段）。
+    ///
+    /// 入站处理函数拿不到 socket，只能先把回包攒起来；主循环每拍统一抽干
+    /// 这里再发出去，避免为了一条 lane 改掉 `handle_datagram` 的签名。
+    kcp_outbox: Vec<Vec<u8>>,
 }
 
 /// 屏幕流 UDP 服务。
@@ -336,6 +348,26 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                 let _idr_queued = consume_operator_idr_request(entry, hub, now_us);
                 let outgoing = entry.channel.poll_outgoing();
                 send_datagrams(&socket, entry.peer, agent_id, outgoing).await;
+
+                // KCP lane：先抽干入站处理攒下的回包（ACK / 窗口通告），再
+                // 推进一个 tick 产出重传与新段，两批合起来一次发出去。
+                if entry.kcp.is_some() {
+                    let kcp_now = now_ms(now_us);
+                    let mut kcp_outgoing = std::mem::take(&mut entry.kcp_outbox);
+                    let mut dead_link = false;
+                    if let Some(session) = entry.kcp.as_mut() {
+                        kcp_outgoing.extend(session.tick(kcp_now));
+                        dead_link = session.is_dead_link(kcp_now);
+                    }
+                    send_datagrams(&socket, entry.peer, agent_id, kcp_outgoing).await;
+                    if dead_link {
+                        // 队头段超时到上限仍未确认：对端换了地址或已不收这条
+                        // 流。丢掉会话，等下一个 KCP 段重新建立。
+                        warn!(%agent_id, "kcp lane link dead; session dropped");
+                        entry.kcp = None;
+                        entry.kcp_outbox.clear();
+                    }
+                }
             }
 
             let wait_us = entries
@@ -343,6 +375,13 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                 .map(|entry| next_wait_us(&entry.channel, now_us))
                 .min()
                 .unwrap_or(SCREEN_TRANSPORT_MAX_WAIT_US);
+            // 只要还有 KCP 会话，睡眠上限就压到 KCP tick：屏幕 lane 空闲时
+            // 一次睡满 1 秒，重传会拖到下一秒才被推出去。
+            let wait_us = if entries.values().any(|entry| entry.kcp.is_some()) {
+                wait_us.min(KCP_LANE_TICK_US)
+            } else {
+                wait_us
+            };
 
             tokio::select! {
                 // 停机分支放最前：`biased` 保证它每轮都被优先检查。
@@ -423,6 +462,14 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
     peer: SocketAddr,
     now_us: u64,
 ) {
+    // KCP lane 排在屏幕头解析之前：它有自己的 24 字节段头，套屏幕头解析必然
+    // 失败。判别式同时要求「首字节是 KCP 标识」和「剩余字节能解出一个合法
+    // 段」，所以屏幕 IdrRequest（同样以 0x02 开头）不会被吞。
+    if let Some(packet) = try_take_kcp(datagram) {
+        handle_kcp_datagram(entries, keys, packet, peer, now_us).await;
+        return;
+    }
+
     // 包头是明文（`agent_id` / 分片信息必须在解密前就能读到），
     // 解析失败说明包本身不合法，直接丢。
     let (header, _payload) = match ScreenUdpHeader::parse(datagram) {
@@ -467,6 +514,8 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
             last_seen_us: now_us,
             idr_attempts: 0,
             idr_backoff_until_us: 0,
+            kcp: None,
+            kcp_outbox: Vec::new(),
         },
         Err(error) => {
             warn!(%agent_id, %peer, %error, "screen udp channel creation failed");
@@ -483,6 +532,51 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
         handle_action(&mut entry, action, hub, now_us);
     }
     entries.insert(agent_id, entry);
+}
+
+/// 处理一个 KCP lane 数据报。
+///
+/// KCP 段头只有 `conv`（由会话密钥派生），没有 `agent_id`，所以先线性扫描
+/// 表、按源地址反查出 agent（上限 256 条，成本可以忽略）。会话按需创建，
+/// 收到的段直接喂给状态机，回包暂存在 `kcp_outbox` 里等主循环发出去。
+async fn handle_kcp_datagram<S: ScreenSessionKeySource>(
+    entries: &mut HashMap<u32, AgentUdpEntry>,
+    keys: &S,
+    packet: &[u8],
+    peer: SocketAddr,
+    now_us: u64,
+) {
+    let target = entries.iter().find(|(_, entry)| entry.peer == peer).map(|(id, _)| *id);
+    let Some(agent_id) = target else {
+        // 屏幕 lane 还没见过这个地址。KCP 里没有 agent_id，无法冷启动建会话，
+        // 只能丢弃，等 agent 的屏幕保活包先把条目注册进表。
+        debug!(%peer, "kcp lane datagram from unknown peer; waiting for screen-lane announce");
+        return;
+    };
+
+    if entries.get(&agent_id).is_some_and(|entry| entry.kcp.is_none()) {
+        let Some(key) = keys.session_key(agent_id).await else {
+            debug!(%agent_id, %peer, "kcp lane session key unavailable; datagram dropped");
+            return;
+        };
+        let session = KcpSession::from_session_id(&key);
+        info!(%agent_id, %peer, conv = session.conv(), "kcp lane session established");
+        if let Some(entry) = entries.get_mut(&agent_id) {
+            entry.kcp = Some(session);
+        }
+    }
+
+    if let Some(entry) = entries.get_mut(&agent_id) {
+        // NAT 重绑定后源地址会变：以最新地址为准，回包也发回这里。
+        entry.peer = peer;
+        // KCP 包同样算该 agent 活着：否则纯文件传输期间屏幕通道 60 秒没包就
+        // 会被当作空闲会话回收，下一次传输又要重新等保活把条目注册回来。
+        entry.last_seen_us = now_us;
+        if let Some(session) = entry.kcp.as_mut() {
+            let replies = session.on_datagram(packet, now_ms(now_us));
+            entry.kcp_outbox.extend(replies);
+        }
+    }
 }
 
 /// 处理通道状态机产出的单个事件。
@@ -622,6 +716,8 @@ mod tests {
         SCREEN_FRAME_DECODE_DEADLINE_US, SCREEN_FRAME_DROP_TIMEOUT_US,
     };
     use red_cell_common::screen::udp_header::ScreenUdpDatagramType;
+    use red_cell_common::transport::TRANSPORT_LANE_KCP;
+    use red_cell_common::transport::kcp::{KCP_RCV_WND, KcpCommand, KcpSegment, derive_conv};
 
     /// 测试 agent 编号，取一个不会和「表满」测试里的 1..=256 撞上的值。
     const AGENT_ID: u32 = 0x0042_7A11;
@@ -678,6 +774,8 @@ mod tests {
             last_seen_us: now_us,
             idr_attempts: 0,
             idr_backoff_until_us: 0,
+            kcp: None,
+            kcp_outbox: Vec::new(),
         }
     }
 
@@ -973,5 +1071,150 @@ mod tests {
         assert_eq!(datagram_type(&outgoing[0]), ScreenUdpDatagramType::IdrRequest);
         assert_eq!(entry.idr_attempts, 0, "操作员请求后应重置自动追问计数");
         assert_eq!(entry.idr_backoff_until_us, 0, "操作员请求后应解除自动退避");
+    }
+
+    /// 组一个带通道标识的 KCP 数据报。
+    ///
+    /// conv 必须与 `KcpSession::from_session_id(&TEST_KEY)` 派生出的值一致，
+    /// 否则会话把它当别的连接静默丢掉，测试会误判成「没接线」。
+    fn kcp_datagram(cmd: KcpCommand, sn: u32, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![TRANSPORT_LANE_KCP];
+        let segment = KcpSegment {
+            conv: derive_conv(&TEST_KEY),
+            cmd,
+            frg: 0,
+            wnd: KCP_RCV_WND,
+            ts: 0,
+            sn,
+            una: 0,
+        };
+        segment.encode(payload, &mut bytes).unwrap();
+        bytes
+    }
+
+    /// 屏幕 lane 注册过的 peer 发来 KCP 段：按 peer 建会话、回 ACK，并续命。
+    #[tokio::test]
+    async fn kcp_push_establishes_lane_session_and_queues_ack() {
+        let hub = FrameSink::new();
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let mut entries = HashMap::new();
+
+        // KCP 段头里没有 agent_id，必须先由屏幕 lane 把这个 peer 注册进表。
+        let screen = p_frame_datagrams(AGENT_ID, &test_payload(256), T0_US);
+        handle_datagram(&mut entries, &keys, &hub, &screen[0], peer(), T0_US).await;
+        assert!(entries.contains_key(&AGENT_ID));
+
+        let later = T0_US + 5_000;
+        let datagram = kcp_datagram(KcpCommand::Push, 0, b"file-chunk");
+        handle_datagram(&mut entries, &keys, &hub, &datagram, peer(), later).await;
+
+        let entry = entries.get_mut(&AGENT_ID).unwrap();
+        let session = entry.kcp.as_ref().expect("KCP 段到达后应建立 lane 会话");
+        assert_eq!(session.conv(), derive_conv(&TEST_KEY), "会话必须按屏幕密钥派生 conv");
+        assert_eq!(entry.last_seen_us, later, "KCP 包也要给屏幕通道续命");
+        assert!(!entry.kcp_outbox.is_empty(), "Push 段必须回 ACK");
+        for reply in &entry.kcp_outbox {
+            assert_eq!(
+                reply.first().copied(),
+                Some(TRANSPORT_LANE_KCP),
+                "回包也必须带 KCP 通道标识"
+            );
+        }
+    }
+
+    /// 未知 peer 的 KCP 段反查不到 agent，直接丢弃、不建表项。
+    #[tokio::test]
+    async fn kcp_from_unknown_peer_is_dropped() {
+        let hub = FrameSink::new();
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let mut entries = HashMap::new();
+        let datagram = kcp_datagram(KcpCommand::Push, 0, b"orphan");
+        handle_datagram(&mut entries, &keys, &hub, &datagram, peer(), T0_US).await;
+        assert!(entries.is_empty(), "未知 peer 的 KCP 段不得凭空建表项");
+    }
+
+    /// 屏幕 IdrRequest 同样以 0x02 开头，必须留在屏幕 lane，不能建 KCP 会话。
+    #[tokio::test]
+    async fn screen_idr_request_is_not_swallowed_by_kcp_lane() {
+        let hub = FrameSink::new();
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let mut entries = HashMap::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+        handle_action(
+            &mut entry,
+            ChannelAction::FrameDropped { frame_seq: 1, missing: 1 },
+            &hub,
+            T0_US,
+        );
+        let outgoing = entry.channel.poll_outgoing();
+        assert_eq!(outgoing.len(), 1, "丢帧后应产生一条 IDR 请求");
+        let idr = outgoing.into_iter().next().unwrap();
+        assert_eq!(datagram_type(&idr), ScreenUdpDatagramType::IdrRequest);
+        entries.insert(AGENT_ID, entry);
+
+        handle_datagram(&mut entries, &keys, &hub, &idr, peer(), T0_US).await;
+
+        let entry = entries.get(&AGENT_ID).unwrap();
+        assert!(entry.kcp.is_none(), "屏幕 IdrRequest 不得建立 KCP 会话");
+        assert!(entry.kcp_outbox.is_empty(), "屏幕控制包不应产生 KCP 回包");
+    }
+
+    /// 取不到会话密钥时不建 KCP 会话，也不给通道续命。
+    #[tokio::test]
+    async fn kcp_without_session_key_does_not_create_session() {
+        let keys = FixedKeys(HashMap::new());
+        let hub = FrameSink::new();
+        let mut entries = HashMap::new();
+        entries.insert(AGENT_ID, new_entry(AGENT_ID, T0_US));
+
+        let datagram = kcp_datagram(KcpCommand::Push, 0, b"no-key");
+        handle_datagram(&mut entries, &keys, &hub, &datagram, peer(), T0_US + 1_000).await;
+
+        let entry = entries.get(&AGENT_ID).unwrap();
+        assert!(entry.kcp.is_none(), "取不到会话密钥时不得建 KCP 会话");
+        assert_eq!(entry.last_seen_us, T0_US, "被丢弃的包不应给通道续命");
+    }
+
+    /// conv 不匹配的段不会让会话回 ACK。
+    #[tokio::test]
+    async fn kcp_conv_mismatch_does_not_ack() {
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let hub = FrameSink::new();
+        let mut entries = HashMap::new();
+        entries.insert(AGENT_ID, new_entry(AGENT_ID, T0_US));
+
+        let conv = derive_conv(&TEST_KEY).wrapping_add(1);
+        assert_ne!(conv, derive_conv(&TEST_KEY));
+        let mut datagram = vec![TRANSPORT_LANE_KCP];
+        let segment = KcpSegment {
+            conv,
+            cmd: KcpCommand::Push,
+            frg: 0,
+            wnd: KCP_RCV_WND,
+            ts: 0,
+            sn: 0,
+            una: 0,
+        };
+        segment.encode(b"wrong-conv", &mut datagram).unwrap();
+
+        handle_datagram(&mut entries, &keys, &hub, &datagram, peer(), T0_US).await;
+
+        let entry = entries.get(&AGENT_ID).unwrap();
+        assert!(entry.kcp.is_some(), "段头合法时会先建会话，conv 由会话自己比对");
+        assert!(entry.kcp_outbox.is_empty(), "conv 不匹配的段不得回 ACK");
+    }
+
+    /// 空闲回收时 KCP 会话跟着条目一起释放。
+    #[test]
+    fn kcp_session_is_released_with_idle_entry() {
+        let hub = FrameSink::new();
+        let mut entries = HashMap::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+        entry.kcp = Some(KcpSession::from_session_id(&TEST_KEY));
+        entries.insert(AGENT_ID, entry);
+
+        prune_idle_entries(&mut entries, &hub, T0_US + SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US);
+
+        assert!(entries.is_empty(), "超时条目连同 KCP 会话一起释放");
     }
 }

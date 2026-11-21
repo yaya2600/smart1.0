@@ -25,6 +25,7 @@ pub mod payload_builder;
 pub mod platform;
 pub mod preflight;
 pub mod screen_udp;
+mod screen_udp_kcp_lane;
 pub mod shutdown;
 pub mod sockets;
 pub mod upload_session;

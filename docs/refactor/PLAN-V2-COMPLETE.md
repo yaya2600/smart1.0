@@ -1784,3 +1784,29 @@ test result: ok · 29.87s
 - **偏差**：`kcp` 子模块里引用父级 `transport` 常量必须写 `super::super::{TRANSPORT_LANE_KCP, TRANSPORT_LANE_TAG_LEN}`（`super::` 只能到 `kcp`），首版写成 `super::TRANSPORT_LANE_*` 编译失败，已在 `session.rs` 与 `session_tests.rs` 两处改正。
 - **遗留**：`on_datagram` 仍是「一个数据报一个连接」的实现——mux 层还没调用它，`screen_udp.rs` 收到 `0x02` 后仍当非法包丢弃；会话层没有重排后的「消息边界超时」（对端发一半就消失时，半个消息会一直占着乱序缓存直到被窗口挤掉）；`send` 不按消息切分，调用方传进来的字节流会按 MSS 直接切段，消息语义靠 `frg` 收尾位，调用方要保证一次 `send` 只放一条完整消息；会话层不校验「收到 WindowSize 后立即重发」，要等下一个 tick。
 - **下一步**：`core/src/screen_udp.rs`（非空行待测）mux 接线——首字节 `0x01` 走原 18 字节屏幕头 / FEC，`0x02` 剥首字节交 `KcpSession::on_datagram`，出站按同一首字节分流；`conv` 由 `derive_conv(session_id)` 接入并与握手侧对齐；**先跑现有屏幕单测拿基线再改**。之后接 Specter `agent/specter/src/beacon_api.rs` 的 `SlTransportSend` / `SlTransportRecv` 桥接，才算子项 6 端到端闭环。子项 7（2590 屏幕流 BOF）仍未开工。
+
+### 11.65 第八十轮 · 屏幕 UDP mux 接入 KCP lane（2026-11-21）
+
+- **工单（用户原话）**：「继续做不要停」——延续子项 6，本轮做第六刀：把 11.64 落地的 `KcpSession` 接进 `core/src/screen_udp.rs`，让 2601 端口同时承载屏幕流（首字节 `0x01`）与 KCP 可靠流（首字节 `0x02`），补掉 11.64 遗留的「mux 层还没调用 `on_datagram`」。仍不碰 Specter 侧收发。
+- **新增 `core/src/screen_udp_kcp_lane.rs`（非空 116 行），7 条单测**：
+  - `TRANSPORT_LANE_KCP` 判别只认「首字节命中 **且** 剩余字节 `KcpSegment::decode` 成功」：屏幕 `IdrRequest` 首字节同为 `0x02`，18 字节头剥掉标识只剩 17 < `KCP_SEGMENT_HEADER_LEN`(24)，凑够长度时命令字落在屏幕头 `reserved` 低字节（发送端恒 0）→ 不在 81..=84，两条判据互相兜底。
+  - `try_take_kcp(&[u8]) -> Option<&[u8]>` 返回剥掉标识后的段字节；`now_ms(us) -> u32` 微秒转毫秒（饱和截断，KcpSession 只吃毫秒）；`KCP_LANE_TICK_US = KCP_TICK_INTERVAL_MS * 1000` 供主循环压 `wait_us`。
+  - 单测覆盖：合法 Push 命中、屏幕 P 帧不误判、IdrRequest 不误判、短包（只够头）拒绝、声明长度超实际拒绝、未知命令拒绝、微秒转毫秒的截断与饱和。
+- **改动 `core/src/screen_udp.rs`（872 → 1091 非空行，纯新增 219 行、0 删除）**：
+  - `AgentUdpEntry` 加 `kcp: Option<KcpSession>` 与 `kcp_outbox: Vec<Vec<u8>>`（后者是 `handle_datagram` 没有 socket 时的回包暂存，主循环每拍 `mem::take` 后随屏幕包一起 `send_datagrams`）。
+  - `run()` 每拍新增 KCP 推进块：先取走 outbox，每 10 ms 调一次 `session.tick(kcp_now)` 出重传/窗口段，`is_dead_link` 命中则 `warn!` + 释放会话，整批走同一条 `send_datagrams`。
+  - `wait_us` 加钳位：表里只要有 KCP 会话就把等待压到 `KCP_LANE_TICK_US`（10 ms），避免 128 窗口下的超时重传被屏幕流的几十毫秒等待拖慢。
+  - `handle_datagram` 最前面插 KCP 分支（早于 `ScreenUdpHeader::parse`），命中即转 `handle_kcp_datagram` 后 `return`，屏幕解析路径零改动。
+  - 新增 `async fn handle_kcp_datagram`：KCP 段头没有 `agent_id`，只能按 `entry.peer == peer` 线性反查（表上限 256）；未知 peer 记 `debug` 丢弃，等屏幕保活包先把 peer 注册进表；首次建会话用 `keys.session_key()` + `KcpSession::from_session_id` 派生 `conv`，`info!` 记录 agent_id 与 conv 便于复盘；无论建会话与否都刷新 `peer` / `last_seen_us`，否则纯文件传输 60 s 会被 `prune_idle_entries` 回收；回包 append 进 `kcp_outbox`。
+- **改动 `core/src/lib.rs`**：加 `mod screen_udp_kcp_lane;`（紧跟 `pub mod screen_udp;`）。
+- **质量门**：`cargo check -p smartlink-core` 0 error 0 warning；`cargo fmt -p smartlink-core` + `--check` clean；`cargo clippy -p smartlink-core --all-targets` 对本轮两文件 **0 条诊断**（全仓剩 15 条均为历史告警：`tests/wire_replay.rs:163`、`tests/fixture_builder_validation.rs:412`、`agents/tests/*`、`ai/run.rs:3473`、`database/{crypto,health}.rs`、`logging/mod.rs:111/129/428`、`payload_builder/*`，非本轮引入）；`cargo test -p smartlink-core --lib -- --test-threads=1 screen` **50 passed / 0 failed**（基线 37 + 本轮 6 条 mux 单测 + `screen_udp_kcp_lane` 7 条）。两个改动文件核验 `crlf 0 / bom False`。
+- **偏差**：无编译返工；首版 `run()` 里先 `mem::take(&mut entry.kcp_outbox)` 再 `entry.kcp.as_mut()`，借用不冲突直接过。原计划的 6 条 mux 单测全部生效：Push 建会话 + 回 ACK、未知 peer 丢弃、IdrRequest 不被吞、无 session_key 不建会话、conv 不符不 ACK、会话随空闲 entry 一起释放。
+- **已知限制（重要）**：
+  - KCP 段头没有 `agent_id`，路由只能靠 `entry.peer` 精确匹配；agent 换源端口（NAT 重绑定）那一拍会被当未知 peer 丢掉，直到下一个屏幕保活包把新 peer 注册进表。
+  - 因此**必须先有一个屏幕 lane 包**把 peer 写进表，KCP 才能建会话；屏幕保活 10 s 一次，最坏情况下文件传输要等一个保活周期才起步。
+- **遗留**：
+  - 待办 A：agent 启动后立即补发一次屏幕 lane 包（不用等第一个保活周期），消除上面的起步延迟。
+  - 待办 B（改线格式，本轮不做）：给 KCP lane 加 `agent_id` 前缀，同步调整 `KCP_MSS_BYTES` 与 `common/src/transport/kcp` 全部测试。
+  - Specter `agent/specter/src/beacon_api.rs` 的 `SlTransportSend` / `SlTransportRecv` 桥接仍未写，2530 / 2560 / 2600 复用同一 lane 时 `chan_id → KcpSession` 的分流也要一并定。
+  - `core/src/dispatch/bof_chunks.rs` 的 kind 常量与 `max_pending_bytes` 尚未扩到 2530 / 2560 / 2590 / 2600。
+- **下一步**：先写 Specter 侧 `SlTransportSend` / `SlTransportRecv` 桥接并定 `chan_id` 分流，再扩 `bof_chunks`，然后子项 7（2590 屏幕流 BOF）开工；大工单其余项（clipboard / screenshot 的 include、core 下发 InlineExecute、真机验证、32 位 COM + UI/AI persis）继续排队。
