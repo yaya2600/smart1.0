@@ -1642,3 +1642,29 @@ test result: ok · 29.87s
 - **偏差**：`clipboard.rs` 落在 325 非空行（原 305），超出 300 行口径；本轮只加约 20 行且同属一个逻辑模块，未拆文件。
 - **遗留**：core 仍无主动下发 `CommandInlineExecute` 的调用点；`bof_chunks.rs` 仍只登记 2610 / 2510（2530 / 2560 / 2590 / 2600 待扩）；真机 10.10.10.61 未验；子项 6 KCP 与子项 7 2590 未开工。
 - **下一步**：core 下发点 —— `command_enc::build_jobs` 加 `CommandInlineExecute` 分支（memfile 前置 + `[func 名][bof_file_id][params_file_id][flags]` 小端），`execute_agent_task` 入队时 `BofChunkTracker::discard_request` 复位；随后按 2530 / 2560 / 2590 / 2600 扩分片 kind。KCP 仍按 11.55 的规格拆子项推进。
+
+### 11.57 第七十二轮 · core 下发 CommandInlineExecute（BOF 一键入口）（2026-11-21）
+
+- **工单（用户原话）**：「接 clipboard/screenshot 的 include、core 下发 InlineExecute、扩 bof_chunks、真机验证、32 位 COM + UI/AI persis。」本轮只做第二件：`command_enc::build_jobs` 收到 20 号（`CommandInlineExecute`）时，先展开 MemFile 分块再追加执行 job。`include` 已在 11.56 完成；`bof_chunks` 扩 kind、真机验证、32 位 COM、UI/AI persist 留后续轮次。
+- **线格式（权威实现）**：`agent/specter/src/dispatch/assembly.rs:25` `handle_inline_execute`、Demon `src/core/Command.c:1150` `CommandInlineExecute`。小端：`[函数名 u32 长度 + UTF-8 字节][bof_file_id u32][params_file_id u32][flags u32]`；`params_file_id` 查不到条目时 agent 按空参数执行，所以无参数也必须给一个 id。
+- **字段契约**（全部放 `AgentTaskInfo.extra`，字段名大小写敏感）：
+
+| 字段 | 必填 | 类型 | 规则 |
+|---|---|---|---|
+| `BofFileBase64` | 是 | base64（STANDARD，容忍无填充） | 解码非空，≤ 8 MiB；超限直接拒绝 |
+| `BofFunctionName` | 否 | string | 默认 `go`；trim 后非空；≤ 128 字节 |
+| `BofParamsBase64` | 否 | base64（同上） | 缺省或空串等同「无参数」；≤ 8 MiB |
+| `BofFlags` | 否 | 数字字符串或 JSON number | 只允许 `0`（同步）/`1`（独立线程）/`2`（跟随 agent 配置）；缺省 `2`；**非法值报错，不静默降级** |
+
+- **8 MiB 上限的来由**：Specter `MAX_MEM_FILE_SIZE = 16 GiB`，但超过 `MEMFILE_DISK_STAGING_THRESHOLD = 8 MiB` 会落临时文件，而 `into_data()` 要求整块在内存；超限只会拿到空数据，等于静默执行空 BOF。core 在入口拦下，把错误留在操作台。
+- **新文件**：
+  - `core/src/agent_tasks/bof.rs`（217 非空行）：`build_bof_jobs(info, request_id, created_at, operator) -> Result<Vec<Job>, AgentCommandError>`；`push_memfile_chunks` 复用 `upload::build_memfile_chunk_job` 按 `UPLOAD_MEMFILE_CHUNK_BYTES` 分块，`total_size` 始终是整块长度；`required_bytes` / `optional_bytes` / `decode_base64` / `function_name` / `parse_flags` / `invalid` 各自单一职责。
+  - `core/src/agent_tasks/bof/bof_tests.rs`（134 非空行）：8 条测试覆盖分块数 + `total_size`、params 排在执行 job 之前、空 params + 自定义函数名 + 字符串 flags、JSON number flags、`build_jobs` 路由、非法集合（空 BOF / 坏 base64 / flags=3 / flags="sync" / 空白函数名）、缺 `BofFileBase64` → `MissingField`、超 8 MiB → `InvalidBofRequest`。
+- **接入点**：`core/src/agent_tasks/command_enc/mod.rs` `build_jobs` 里，`build_upload_jobs` 早退之后、`task_payload` 之前插入 3 行早退分支。20 号不能走 `task_payload`，因为必须先发 MemFile 再发执行 job；`task_payload` 只产单条 payload。
+- **错误变体**：`agent_tasks::AgentCommandError` 新增 `InvalidBofRequest { message: String }`（`#[error("invalid BOF request: {message}")]`），与 `InvalidClipboardRequest` / `InvalidInputBatch` 同一批文案风格，错误文本原样回显到 UI 与 AI 工具层。
+- **导出**：`agent_tasks/mod.rs` 加 `mod bof;` + `pub use bof::build_bof_jobs;`，供 AI 工具层与后续 dispatch 复位逻辑复用。
+- **日志**：成功路径 `debug!(bof_bytes, params_bytes, function, flags, jobs, "dispatching 20 InlineExecute")`，开 INFO 能从「收到 20 号任务」追到「发了几个 MemFile + 一条执行 job」。
+- **验证**：`cargo fmt -p smartlink-core -- --check` clean；`cargo clippy -p smartlink-core --all-targets` 对本轮文件 0 warning（历史 warning 集中在 `payload_builder` / `agents` 测试）；裸 `cargo check` 通过；`cargo test -p smartlink-core --lib -- --test-threads=1 bof` **26 passed / 0 failed**。
+- **偏差**：`command_enc/mod.rs` 由 519 → 523 非空行（已超 300 口径，属历史欠账，本轮只加 4 行，未拆文件）；`bof.rs` 初稿含一处常量名笔误（`BOF_FUNCTION_NAME_ALIAS`）与一条随机 id 断言，已修掉。
+- **遗留**：入队复位 `BofChunkTracker` 未做——它是 `core/src/dispatch/dispatcher_registration_commands.rs:132` 的闭包局部变量，`execute_agent_task` 拿不到，需先给分片表一个共享句柄；`bof_chunks.rs` 仍只登记 2610 / 2510，2530 / 2560 / 2590 / 2600 待扩；真机 10.10.10.61 未验。
+- **下一步**：① 扩 `core/src/dispatch/bof_chunks.rs` 的 kind 常量与 `max_pending_bytes` 分支（2530 / 2560 / 2590 / 2600）；② 子项 6 = 2530 / 2560 走真 KCP（规格见 11.55：单 socket 首字节 `0x01` 屏幕帧 / `0x02` KCP、`conv` 由 session id 派生、tick 10 ms、窗口 128、每 tick 发送上限、`SlTransportSend` / `SlTransportRecv` 桥接，Cargo 无 kcp 依赖，手写 ARQ，不引 quinn）；③ 子项 7 = 2590 屏幕流 BOF。

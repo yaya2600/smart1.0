@@ -8,10 +8,12 @@
 //! 一字节一致，任何改动都属于协议破坏。
 
 mod agents;
+mod bof;
 pub mod command_enc;
 pub mod upload;
 
 pub use agents::{execute_agent_task, handle_agent_remove};
+pub use bof::build_bof_jobs;
 pub use command_enc::{
     build_jobs, filesystem_subcommand, flat_info_string, flat_info_string_from_extra,
     is_exit_command, is_teamserver_note_command, note_from_task, parse_agent_id, required_string,
@@ -95,6 +97,9 @@ pub enum AgentCommandError {
     /// 2610 剪切板请求不符合协议（未知 op、Get 携带文本、长度越界等）。
     #[error("invalid clipboard request: {message}")]
     InvalidClipboardRequest { message: String },
+    /// 20 号（InlineExecute）BOF 请求不符合约定（缺 BOF、超限、非法 flags 等）。
+    #[error("invalid BOF request: {message}")]
+    InvalidBofRequest { message: String },
     /// 不支持的进程架构。
     #[error("unsupported process architecture `{arch}`")]
     UnsupportedArchitecture { arch: String },

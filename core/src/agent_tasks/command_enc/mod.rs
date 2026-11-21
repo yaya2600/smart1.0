@@ -95,6 +95,11 @@ pub fn build_jobs(
         return build_upload_jobs(info, request_id, &created_at, operator);
     }
 
+    // 20 号 InlineExecute 必须先发 memfile 再发执行 job，只能在这里提前返回。
+    if command == u32::from(DemonCommand::CommandInlineExecute) {
+        return super::bof::build_bof_jobs(info, request_id, &created_at, operator);
+    }
+
     let payload = task_payload(info, command)?;
     Ok(vec![Job {
         command,
