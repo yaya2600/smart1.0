@@ -24,17 +24,37 @@ BOF 的本质是一块 **x86-64 COFF 目标文件**：智能体把 `.o` 的字�
 pwsh -File agent\specter\bofs\build-bof.ps1
 ```
 
-脚本会：
+脚本按顺序选工具链：
 
-1. 找 `x86_64-w64-mingw32-gcc`（mingw-w64 工具链）；
-2. 扫 `bofs/*/*.c`，每个编成同目录下的 `.o`；
-3. 任何一条编译失败都以非零退出码退出，并打印原始错误。
+1. `x86_64-w64-mingw32-gcc`（mingw-w64，在 PATH 里就用它）；
+2. 本机已安装的 Visual Studio：用 `vswhere.exe` 找到安装路径，
+   走 `VC\Auxiliary\Build\vcvars64.bat` + `cl.exe`；
+3. 都没有才报错退出（退出码 1）。
+
+**没有 mingw-w64 也能编。** `cl /c` 产出的同样是 x86-64 COFF 目标文件，
+正是 BOF 加载器要的格式。想强制走 MSVC 就加 `-Msvc`：
+
+```powershell
+pwsh -File agent\specter\bofs\build-bof.ps1 -Msvc
+```
 
 手动单编：
 
 ```bash
+# mingw-w64
 x86_64-w64-mingw32-gcc -c -O2 -o bofs\clipboard\clipboard.o bofs\clipboard\clipboard.c
+
+# MSVC（先 call vcvars64.bat）
+cl /nologo /c /utf-8 /O2 /GS- /Zl /favor:AMD64 /Fo:bofs\clipboard\clipboard.o bofs\clipboard\clipboard.c
 ```
+
+MSVC 那几个开关不能省：
+
+- `/utf-8`：源码是 UTF-8。不加会按系统代码页（中文 Windows 是 936/GBK）读，
+  中文字符串会把结尾引号吞掉，报 `C2001: 字符串字面量中的换行符`。
+- `/GS-`：BOF 没有 CRT 初始化，留着栈保护会引 `__security_cookie` 外部符号，
+  加载器解析不到。
+- `/Zl`：不往 `.drectve` 写默认库名。
 
 **不要加 `-shared`**：那会产出 DLL；BOF 要的是可重定位的 `.o`（COFF object）。
 
@@ -54,6 +74,8 @@ x86_64-w64-mingw32-gcc -c -O2 -o bofs\clipboard\clipboard.o bofs\clipboard\clipb
   `BeaconPrintf` / `BeaconIsAdmin` / `BeaconUseToken` / `BeaconRevertToken` …
 - 本项目桥接：`SlJobStopRequested()` —— 长循环 BOF 每轮调用，返回 1 表示
   操作员要求停止，应立即保存现场后返回。
+- 本项目桥接：`SlEmitChunk(kind, seq, total, buf, len)` —— 大块结果分片回传，
+  见下一节。
 
 链接器把 C 里的 `BeaconOutput(...)` 变成 `__imp_BeaconOutput` 重定位，
 加载器按 `__imp_` 前缀查本项目的函数指针表。
@@ -111,5 +133,12 @@ core 侧的 `BofChunkTracker` 按 `(agent, request, kind)` 重组，
 pwsh -File agent\specter\bofs\build-bof.ps1
 ```
 
-产物是 `clipboard/clipboard.o`。本机没有 mingw-w64 时脚本会以退出码 1 报错，
-需要在装了 mingw-w64 的 Windows 构建机上跑一次，再把 `.o` 拷回来。
+产物是 `clipboard/clipboard.o`，已随仓库提交（16 KB）。改了 `.c` 就重跑一次脚本；
+不要手改 `.o`。
+
+本机构建实测（VS 18 / MSVC 14.51）：
+
+- COFF 头 `machine (x64) = 0x8664`；
+- 重定位只出现 `ADDR32NB(3)` 与 `REL32(4)`，都在加载器支持列表内；
+- 外部符号全是 `__imp_*`，其中 `__imp_SlEmitChunk` / `__imp_SlJobStopRequested`
+  走专用桥接分支，其余走 `kernel32.dll` / `user32.dll` 的通用解析。
