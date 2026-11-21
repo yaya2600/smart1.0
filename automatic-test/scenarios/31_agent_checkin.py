@@ -21,6 +21,11 @@ ts_agents 落库才说明 DEMON_INIT 真的被解析并建档。
 为什么临时 profile 要注入 LegacyMode：Specter 走 Demon 兼容路径，信封头
 是 size|magic|agent_id；不打开 LegacyMode 时 master 按 Archon 的
 size|agent_id|magic 解析，会把 magic 当成 agent_id，checkin 必然 404。
+注意 v2 已不消费 profile 的 Listeners 段，LegacyMode 的真实生效点是下面
+seed 进数据库那一行的 legacy_mode 字段；profile 注入只为兼容 v1 路径。
+
+启动同样分两段：先 bootstrap 建库（零 listener 只告警），再 seed 一条
+created listener，正式启动才会打开 19200 并接受回连。
 """
 
 from __future__ import annotations
@@ -45,13 +50,16 @@ from lib.agent_checkin import (
 from lib.app_boot import (
     SINGLE_INSTANCE_PORT,
     count_established,
+    database_path_for,
     find_new_log_files,
     inject_listener_legacy_mode,
     inject_logging_block,
     parse_profile_listener_port,
     port_in_use,
+    seed_listener_row,
     start_app,
     stop_process,
+    wait_for_database,
     wait_for_log_line,
     wait_for_port_or_exit,
 )
@@ -81,14 +89,22 @@ _MIN_AGENT_ROW_TIMEOUT_SECS = 5.0
 _TEMP_PROFILE_NAME = "profile.yaotl"
 _LOG_DIR_NAME = "logs"
 _LOG_PREFIX = "master-checkin"
+#: bootstrap 段（只为建库）的日志前缀，与正式段区分，避免筛错文件。
+_BOOTSTRAP_LOG_PREFIX = "checkin-bootstrap"
+
+#: 启动完成行（``app/src/core/boot/mod.rs``）；bootstrap 段只等这一行。
+_BOOT_READY_LINE = "SmartLink 单进程核心已启动"
 
 #: listener 就绪日志行（``edge/src/listeners/manager/lifecycle.rs``）。
 _LISTENER_READY_LINE = "listener started"
 
-#: 两侧 stdout 与数据库文件名；数据库路径由 profile 扩展名推导。
+#: 两侧 stdout 文件名；数据库路径统一由 database_path_for(run_dir) 推导。
 _APP_STDOUT_NAME = "app-stdout.log"
 _AGENT_STDOUT_NAME = "specter-stdout.log"
-_DB_NAME = "profile.sqlite"
+_BOOTSTRAP_STDOUT_NAME = "bootstrap-stdout.log"
+
+#: seed 进数据库的 listener 名；名字只用于日志与状态表，唯一即可。
+_SEEDED_LISTENER_NAME = "default"
 
 #: Specter 进程映像名与 taskkill 超时（秒）。
 _SPECTER_IMAGE = "specter.exe"
@@ -165,7 +181,7 @@ def _describe_failure(
 
 
 def run(ctx) -> None:
-    """拉起单 exe 与 Specter，验证 listener 上出现 ESTABLISHED 连接。"""
+    """两段式拉起单 exe 与 Specter，验证 listener 上出现 ESTABLISHED 连接。"""
     if sys.platform != "win32":
         raise ScenarioSkipped("Specter 是 Windows 可执行文件，非 Windows 主机跳过回连场景")
     if ctx.app is None:
@@ -192,30 +208,71 @@ def run(ctx) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     temp_profile = run_dir / _TEMP_PROFILE_NAME
     # 先注入日志块，再打开 Demon 头兼容；两步都只改临时副本，不动仓库 profile。
+    # v2 不读这两段，真实生效点分别是 SMARTLINK_LOG_* 环境变量与 DB seed。
     injected_text = inject_logging_block(source_text, str(log_dir), _LOG_PREFIX)
     injected_text = inject_listener_legacy_mode(injected_text)
     temp_profile.write_text(injected_text, encoding="utf-8", newline="\n")
 
     boot_timeout = max(float(ctx.timeouts.listener_startup), _MIN_BOOT_TIMEOUT_SECS)
-    since = time.time()
+    database_timeout = boot_timeout + _LOG_GRACE_SECS
     app_stdout = run_dir / _APP_STDOUT_NAME
     agent_stdout = run_dir / _AGENT_STDOUT_NAME
+    bootstrap_stdout = run_dir / _BOOTSTRAP_STDOUT_NAME
     # 场景拉起的是本机 exe；配置里的 [app] / [teamserver] host 可能指向远端，
     # 这里强制回环口径，保证监控线程按 PID 直接采本机进程。
     settings = replace(load_app_monitor_settings(ctx.env), host="127.0.0.1")
     app_proc = None
     agent_proc = None
     monitor = None
+    since = time.time()
     try:
         _kill_stale_specter()
+        # ---- 第一段：bootstrap，只为让迁移把数据库建出来 ----
+        # 库里没有 listener，preflight 只告警；不等 19200，等启动完成行与库就绪。
+        bootstrap_since = time.time()
+        with bootstrap_stdout.open("w", encoding="utf-8", newline="\n") as stdout_file:
+            app_proc = start_app(
+                ctx.app.exe_path,
+                temp_profile,
+                cwd=run_dir,
+                stdout=stdout_file,
+                extra_env={
+                    "SMARTLINK_LOG_DIR": str(log_dir),
+                    "SMARTLINK_LOG_PREFIX": _BOOTSTRAP_LOG_PREFIX,
+                },
+            )
+            wait_for_log_line(
+                log_dir,
+                _BOOTSTRAP_LOG_PREFIX,
+                _BOOT_READY_LINE,
+                since=bootstrap_since,
+                timeout=database_timeout,
+            )
+            wait_for_database(run_dir, timeout=database_timeout)
+        stop_process(app_proc, ports=(listener_port, SINGLE_INSTANCE_PORT))
+        app_proc = None
+
+        # ---- 第二段：seed created listener，正式启动并接 Specter ----
+        seed_listener_row(
+            database_path_for(run_dir),
+            name=_SEEDED_LISTENER_NAME,
+            bind_port=listener_port,
+            callback_host="127.0.0.1",
+        )
+
+        since = time.time()
         with app_stdout.open("w", encoding="utf-8", newline="\n") as stdout_file:
             app_proc = start_app(
                 ctx.app.exe_path,
                 temp_profile,
                 cwd=run_dir,
                 stdout=stdout_file,
+                extra_env={
+                    "SMARTLINK_LOG_DIR": str(log_dir),
+                    "SMARTLINK_LOG_PREFIX": _LOG_PREFIX,
+                },
             )
-            # 采样线程随 exe 一起开跑，覆盖冷启动峰值。
+            # 采样线程只挂正式段 pid：bootstrap 的冷启动峰值不代表回连负载。
             monitor = AppResourceMonitor(settings, pid=app_proc.pid)
             monitor.configure()
             monitor.start()
@@ -266,7 +323,7 @@ def run(ctx) -> None:
             return count_agents_in_sqlite(db_path)
 
         agent_rows = wait_for_agent_row(
-            run_dir / _DB_NAME,
+            database_path_for(run_dir),
             timeout=max(deadline - time.monotonic(), _MIN_AGENT_ROW_TIMEOUT_SECS),
             counter=_count_rows,
         )

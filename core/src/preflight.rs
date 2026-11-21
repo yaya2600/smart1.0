@@ -6,9 +6,9 @@
 use std::path::Path;
 
 use thiserror::Error;
-use tracing::info;
+use tracing::{info, warn};
 
-use red_cell_common::config::Profile;
+use red_cell_common::ListenerConfig;
 
 use crate::DbMasterKey;
 use crate::database::crypto::DbCryptoError;
@@ -27,10 +27,6 @@ pub enum PreflightError {
     /// 加解密往返后的明文与原文不一致。
     #[error("preflight: 主密钥往返校验明文不一致，密钥文件已损坏")]
     MasterKeyMismatch,
-
-    /// 配置里没有任何 HTTP listener，agent 无处回连。
-    #[error("preflight: 未定义任何 listener，至少需要一个 Http listener 接收 agent 回连")]
-    NoListeners,
 
     /// HTTPS listener 声明的证书文件不存在。
     #[error("preflight: listener '{listener}' 的 TLS 证书文件不存在: {path}")]
@@ -52,14 +48,17 @@ pub enum PreflightError {
 }
 
 /// 依次执行全部前置检查，全部通过后打印启动横幅。
+///
+/// listener 配置来自数据库（v2 不再读 profile）：首次启动库为空时只告警，
+/// 由用户在界面创建 listener；agent 回连前不会监听任何端口。
 pub fn run(
-    profile: &Profile,
+    listeners: &[ListenerConfig],
     master_key: &DbMasterKey,
     database_path: &Path,
 ) -> Result<(), PreflightError> {
     verify_master_key(master_key)?;
-    let listener_count = verify_listeners(profile)?;
-    verify_listener_tls_certs(profile)?;
+    let listener_count = verify_listeners(listeners);
+    verify_listener_tls_certs(listeners)?;
     log_startup_banner(listener_count, database_path);
     Ok(())
 }
@@ -78,40 +77,43 @@ fn verify_master_key(master_key: &DbMasterKey) -> Result<(), PreflightError> {
     Ok(())
 }
 
-/// 确认配置里至少有一个 HTTP listener。
-fn verify_listeners(profile: &Profile) -> Result<usize, PreflightError> {
-    let count = profile.listeners.http.len();
+/// 统计已持久化的 HTTP listener；零条只告警，不阻断启动。
+fn verify_listeners(listeners: &[ListenerConfig]) -> usize {
+    let count = listeners.len();
     if count == 0 {
-        return Err(PreflightError::NoListeners);
+        // v2 首次启动库里必然没有 listener，此时中止会让用户无法进入界面创建。
+        warn!("数据库中没有 listener 配置，启动后请在界面创建；创建前不会监听任何端口");
+    } else {
+        info!(count, "listener 配置校验通过");
     }
-    info!(count, "listener 配置校验通过");
-    Ok(count)
+    count
 }
 
 /// 逐个确认 HTTPS listener 的证书与私钥文件存在。
-fn verify_listener_tls_certs(profile: &Profile) -> Result<(), PreflightError> {
-    for listener in &profile.listeners.http {
+fn verify_listener_tls_certs(listeners: &[ListenerConfig]) -> Result<(), PreflightError> {
+    for listener in listeners {
+        let ListenerConfig::Http(config) = listener;
         // 明文 HTTP listener 不需要证书，直接跳过。
-        if !listener.secure {
+        if !config.secure {
             continue;
         }
-        let Some(cert_config) = listener.cert.as_ref() else {
+        let Some(cert_config) = config.cert.as_ref() else {
             continue;
         };
 
         if !Path::new(&cert_config.cert).is_file() {
             return Err(PreflightError::TlsCertNotFound {
-                listener: listener.name.clone(),
+                listener: config.name.clone(),
                 path: cert_config.cert.clone(),
             });
         }
         if !Path::new(&cert_config.key).is_file() {
             return Err(PreflightError::TlsKeyNotFound {
-                listener: listener.name.clone(),
+                listener: config.name.clone(),
                 path: cert_config.key.clone(),
             });
         }
-        info!(listener = %listener.name, cert = %cert_config.cert, "listener TLS 证书校验通过");
+        info!(listener = %config.name, cert = %cert_config.cert, "listener TLS 证书校验通过");
     }
     Ok(())
 }
@@ -130,34 +132,24 @@ fn log_startup_banner(listener_count: usize, database_path: &Path) {
 mod tests {
     use super::*;
 
-    /// 构造一份最小可解析配置；`http_listener` 为真时追加一个明文 HTTP listener。
-    fn profile_with_listener(http_listener: bool) -> Profile {
-        let listener_block = if http_listener {
-            r#"
-Listeners {
-  Http {
-    Name = "test"
-    Hosts = ["127.0.0.1"]
-    HostBind = "0.0.0.0"
-    HostRotation = "round-robin"
-    PortBind = 8443
-  }
-}
-"#
-        } else {
-            ""
-        };
-        let text = format!(
-            r#"
-Teamserver {{
-  Host = "0.0.0.0"
-  Port = 40056
-}}
-Demon {{}}
-{listener_block}
-"#
-        );
-        Profile::parse(&text).expect("最小配置应能解析")
+    /// 明文 HTTP listener 的最小 JSON；字段名与 serde 的 snake_case 映射一致。
+    const PLAIN_HTTP_JSON: &str = r#"{
+        "protocol": "http",
+        "config": {
+            "name": "test",
+            "hosts": ["127.0.0.1"],
+            "host_bind": "0.0.0.0",
+            "host_rotation": "round-robin",
+            "port_bind": 8443
+        }
+    }"#;
+
+    fn parse_listener(text: &str) -> ListenerConfig {
+        serde_json::from_str(text).expect("listener JSON 应能解析")
+    }
+
+    fn plain_listener() -> ListenerConfig {
+        parse_listener(PLAIN_HTTP_JSON)
     }
 
     #[test]
@@ -167,22 +159,47 @@ Demon {{}}
     }
 
     #[test]
-    fn no_listener_is_rejected() {
-        let profile = profile_with_listener(false);
-        let err = verify_listeners(&profile).unwrap_err();
-        assert!(matches!(err, PreflightError::NoListeners));
+    fn empty_listener_list_only_warns() {
+        assert_eq!(verify_listeners(&[]), 0, "零 listener 应返回 0 而不是报错");
     }
 
     #[test]
-    fn http_listener_is_accepted() {
-        let profile = profile_with_listener(true);
-        assert_eq!(verify_listeners(&profile).expect("应通过"), 1);
+    fn http_listener_is_counted() {
+        assert_eq!(verify_listeners(&[plain_listener()]), 1);
+    }
+
+    #[test]
+    fn missing_tls_cert_is_rejected() {
+        let missing = std::env::temp_dir().join("definitely-missing-preflight-cert.pem");
+        let listener: ListenerConfig = serde_json::from_value(serde_json::json!({
+            "protocol": "http",
+            "config": {
+                "name": "secure-test",
+                "hosts": ["127.0.0.1"],
+                "host_bind": "0.0.0.0",
+                "host_rotation": "round-robin",
+                "port_bind": 8443,
+                "secure": true,
+                "cert": {
+                    "cert": missing.to_string_lossy(),
+                    "key": missing.to_string_lossy()
+                }
+            }
+        }))
+        .expect("secure listener JSON 应能解析");
+
+        let err = verify_listener_tls_certs(&[listener]).unwrap_err();
+        match err {
+            PreflightError::TlsCertNotFound { listener, .. } => {
+                assert_eq!(listener, "secure-test");
+            }
+            other => panic!("期望 TlsCertNotFound，实际为 {other}"),
+        }
     }
 
     #[test]
     fn run_passes_with_valid_config() {
         let key = DbMasterKey::random().expect("rng");
-        let profile = profile_with_listener(true);
-        run(&profile, &key, Path::new("/tmp/test.sqlite")).expect("前置检查应通过");
+        run(&[plain_listener()], &key, Path::new("test.sqlite")).expect("前置检查应通过");
     }
 }

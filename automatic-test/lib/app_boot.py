@@ -19,6 +19,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -497,6 +498,112 @@ def is_release_build(exe_path) -> bool:
     return Path(exe_path).parent.name.lower() == "release"
 
 
+#: v2 单 exe 默认数据库落点（DEFAULT_DATA_DIR + DEFAULT_DATABASE_FILE），
+#: 相对进程工作目录；场景一律把 cwd 设成 run_dir，所以就是 run_dir/data/smartlink.sqlite。
+DATABASE_RELATIVE_PATH = Path("data") / "smartlink.sqlite"
+
+#: schema 就绪探针：ts_listeners 由迁移建表，表在就说明可以 seed 了。
+_LISTENER_TABLE_PROBE_SQL = (
+    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ts_listeners'"
+)
+
+
+def database_path_for(run_dir) -> Path:
+    """run_dir 下 v2 单 exe 的默认数据库路径（DEFAULT_DATA_DIR + DEFAULT_DATABASE_FILE）。"""
+    return Path(run_dir) / DATABASE_RELATIVE_PATH
+
+
+def listener_table_ready(db_path) -> bool:
+    """只读探一次 ts_listeners 是否存在。
+
+    库正在被应用写时也能查（WAL 多读一写）；打不开或还没建表都返回 False，
+    交给调用方继续轮询。用 mode=ro 打开，避免探针顺手建出空库或写脏数据。
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        return False
+    try:
+        # Windows 上 sqlite 的 URI 用反斜杠不稳，统一成正斜杠形式（D:/a/b.sqlite）。
+        uri_path = path.as_posix()
+        with sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True) as connection:
+            row = connection.execute(_LISTENER_TABLE_PROBE_SQL).fetchone()
+    except sqlite3.Error:
+        return False
+    return bool(row and row[0])
+
+
+def wait_for_database(
+    run_dir,
+    *,
+    timeout: float,
+    interval: float = _PORT_POLL_INTERVAL_SECS,
+) -> Path:
+    """轮询默认数据库，直到文件存在且 ts_listeners 已建好，返回库路径。
+
+    只等“文件存在”不够：sqlite 在迁移前就把文件落盘了，紧接着 seed 会撞
+    “no such table”。这里额外做一次只读 schema 探针，迁移没跑完就继续等；
+    超时抛 TimeoutError，并在消息里带上两个判定项，方便区分“库没建”和
+    “迁移没跑完”。
+    """
+    db_path = database_path_for(run_dir)
+    deadline = time.monotonic() + timeout
+    while True:
+        if listener_table_ready(db_path):
+            return db_path
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"{timeout:.1f}s 内数据库未就绪: {db_path}"
+                f"（文件存在={db_path.is_file()}，ts_listeners 可查={listener_table_ready(db_path)}）"
+            )
+        time.sleep(interval)
+
+
+def seed_listener_row(
+    db_path,
+    *,
+    name: str,
+    bind_port: int,
+    callback_host: str,
+    legacy_mode: bool = True,
+    suppress_opsec_warnings: bool = True,
+    uris=(),
+    headers=(),
+    port_conn: int | None = None,
+) -> None:
+    """预写一条 status='created' 的 HTTP listener，供启动时自动拉起。
+
+    config 列存的是整个 tagged enum（core/src/database/listeners.rs:82），
+    必须写 {"protocol":"http","config":{...}}；只写内层字段会反序列化失败。
+    空 uris = 全放行（edge/src/listeners/http/handler.rs:152），空 headers =
+    不要求额外请求头。status 写 'created' 才会被 start_created_listeners 捡走。
+    """
+    inner = {
+        "name": name,
+        "hosts": [callback_host],
+        "host_bind": "0.0.0.0",
+        "host_rotation": "round-robin",
+        "port_bind": int(bind_port),
+        "port_conn": int(port_conn if port_conn is not None else bind_port),
+        "uris": list(uris),
+        "headers": list(headers),
+        "secure": False,
+        "behind_redirector": False,
+        "legacy_mode": bool(legacy_mode),
+        "suppress_opsec_warnings": bool(suppress_opsec_warnings),
+    }
+    config_json = json.dumps({"protocol": "http", "config": inner}, ensure_ascii=False)
+    connection = sqlite3.connect(str(db_path))
+    try:
+        connection.execute(
+            "INSERT OR REPLACE INTO ts_listeners (name, protocol, config, status, last_error) "
+            "VALUES (?, 'http', ?, 'created', NULL)",
+            (name, config_json),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def start_app(
     exe_path,
     profile_path,
@@ -509,7 +616,9 @@ def start_app(
 
     环境变量里必须删掉 RUST_LOG 与 SMARTLINK_PROFILE：前者会盖过 profile 的
     Logging.Level，后者会让 --profile 以外的路径生效，两者都会让“临时
-    profile”的假设失效。Windows 上追加 CREATE_NO_WINDOW，避免每次测试弹黑框。
+    profile”的假设失效。SMARTLINK_LOG_DIR / SMARTLINK_LOG_PREFIX 同理：
+    宿主机若设过，日志会写到场景找不到的地方，必须由 extra_env 显式指定。
+    Windows 上追加 CREATE_NO_WINDOW，避免每次测试弹黑框。
 
     ``stdout`` 传文件对象时 stderr 一并重定向到同一个文件，方便失败时看崩溃
     输出；不传则两者都丢弃，避免管道写满把子进程卡死。
@@ -519,6 +628,8 @@ def start_app(
     env = dict(os.environ)
     env.pop("RUST_LOG", None)
     env.pop("SMARTLINK_PROFILE", None)
+    env.pop("SMARTLINK_LOG_DIR", None)
+    env.pop("SMARTLINK_LOG_PREFIX", None)
     if extra_env:
         env.update({key: str(value) for key, value in extra_env.items()})
 

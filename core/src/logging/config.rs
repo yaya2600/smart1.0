@@ -7,6 +7,11 @@ use tracing_subscriber::EnvFilter;
 
 use super::file_writer::{LOG_DIR_NAME, default_log_directory, default_log_prefix};
 
+/// 覆盖日志目录的环境变量名；场景与现场部署用它把日志钉到指定目录。
+const ENV_LOG_DIR: &str = "SMARTLINK_LOG_DIR";
+/// 覆盖日志文件名前缀的环境变量名；和目录配合可精确筛选某一次启动的日志。
+const ENV_LOG_PREFIX: &str = "SMARTLINK_LOG_PREFIX";
+
 /// 日志初始化后必须持有的守卫对象。
 ///
 /// 文件日志现在是同步写入（每条记录直接写文件），没有后台刷盘线程，
@@ -47,6 +52,36 @@ pub(super) struct ResolvedFileLoggingConfig {
     pub(super) directory: PathBuf,
     /// 日志文件名前缀，最终文件名形如 `<prefix>.NN.log`。
     pub(super) prefix: String,
+}
+
+/// 来自环境变量的文件日志覆盖项。
+///
+/// v2 启动时不再读 profile，日志目录与前缀只能靠环境变量注入；
+/// `Some` 表示该项被显式设置，空白串按未设置处理。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct FileLoggingOverride {
+    /// 覆盖的日志目录；`None` 表示沿用 profile 或默认目录。
+    pub(super) directory: Option<PathBuf>,
+    /// 覆盖的日志文件名前缀；`None` 表示沿用 profile 或默认前缀。
+    pub(super) prefix: Option<String>,
+}
+
+impl FileLoggingOverride {
+    /// 从进程环境读取覆盖项。
+    fn from_env() -> Self {
+        Self::from_values(env::var(ENV_LOG_DIR).ok(), env::var(ENV_LOG_PREFIX).ok())
+    }
+
+    /// 纯函数版本，便于单测注入；不走真实环境变量。
+    pub(super) fn from_values(directory: Option<String>, prefix: Option<String>) -> Self {
+        Self {
+            directory: directory
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
+            prefix: prefix.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()),
+        }
+    }
 }
 
 /// 日志初始化过程中可能出现的错误。
@@ -92,7 +127,12 @@ pub(super) fn resolve_logging_config(
     // 空字符串等同于未设置，避免 CI 里的空变量把默认级别顶掉。
     let rust_log_override =
         env::var(EnvFilter::DEFAULT_ENV).ok().filter(|value| !value.trim().is_empty());
-    resolve_logging_config_with_override(profile, debug_logging, rust_log_override)
+    resolve_logging_config_with_override(
+        profile,
+        debug_logging,
+        rust_log_override,
+        FileLoggingOverride::from_env(),
+    )
 }
 
 /// 解析日志配置的纯函数版本，便于单元测试注入 `RUST_LOG` 覆盖值。
@@ -100,6 +140,7 @@ pub(super) fn resolve_logging_config_with_override(
     profile: Option<&Profile>,
     debug_logging: bool,
     rust_log_override: Option<String>,
+    file_override: FileLoggingOverride,
 ) -> ResolvedLoggingConfig {
     let profile_logging = profile.and_then(|profile| profile.teamserver.logging.as_ref());
     let filter_directive = rust_log_override
@@ -122,6 +163,12 @@ pub(super) fn resolve_logging_config_with_override(
             directory: default_log_directory().unwrap_or_else(|_| PathBuf::from(LOG_DIR_NAME)),
             prefix: default_log_prefix(),
         },
+    };
+
+    // 环境变量按字段独立覆盖：只设目录时前缀仍沿用 profile 或默认值。
+    let file = ResolvedFileLoggingConfig {
+        directory: file_override.directory.unwrap_or(file.directory),
+        prefix: file_override.prefix.unwrap_or(file.prefix),
     };
 
     ResolvedLoggingConfig { filter_directive, format, file: Some(file) }

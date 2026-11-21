@@ -24,8 +24,8 @@ use super::BootError;
 ///
 /// 顺序说明：主密钥现在存在数据库自己的 `ts_settings` 表里，必须先开一次库
 /// 才知道真实密钥，因此密钥往返自检只能放在开库之后；listener / TLS 校验
-/// 同样在拿到连接后执行，失败仍会让启动中止。
-pub(super) async fn open(profile: &Profile, database_path: &Path) -> Result<Database, BootError> {
+/// 也从库里读配置，同样在拿到连接后执行。
+pub(super) async fn open(_profile: &Profile, database_path: &Path) -> Result<Database, BootError> {
     // 旧版本可能留有 `<db>.key`；先读出来，交给核心层决定用库里的还是迁移它。
     let legacy_key = super::paths::load_master_key_file(database_path)?;
     let (database, origin) = Database::connect_with_persisted_master_key(database_path, legacy_key)
@@ -47,7 +47,11 @@ pub(super) async fn open(profile: &Profile, database_path: &Path) -> Result<Data
     // 旧文件退役：内容一致删除，不一致改名留档（由 paths 负责告警）。
     super::paths::retire_legacy_key_file(database_path, database.master_key())?;
 
-    preflight::run(profile, database.master_key(), database_path)?;
+    // preflight 读数据库里的 listener：v2 不再解析 profile，运行配置的唯一来源是库。
+    let persisted_listeners = database.listeners().list().await.map_err(BootError::Database)?;
+    let listener_configs: Vec<_> =
+        persisted_listeners.into_iter().map(|listener| listener.config).collect();
+    preflight::run(&listener_configs, database.master_key(), database_path)?;
 
     // 记录与文件对账：进程上次可能被强杀，删记录和删文件之间只完成了一半。
     // 放在业务启动前跑，此时本库还没人写产物，扫描结果不会和构建并发打架。

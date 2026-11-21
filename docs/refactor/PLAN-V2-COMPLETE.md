@@ -1897,3 +1897,50 @@ test result: ok · 29.87s
   - `chunk_dispatch` 4 条全绿（0.27 s）；`screen_stream::` 3 条全绿；`tests::assembly::` 27 条全绿；均 `--test-threads=1`。
 - **已知限制**：分片仍是降级通道；正常屏幕流走 UDP 2601（FEC + NACK），本改动不改变主通道。全局槽是进程级单例，跨用例必须用不同 agent id。
 - **下一步**：clipboard / screenshot 的 `include`、core 下发 `InlineExecute`、真机 10.10.10.61 验证、32 位 COM + UI/AI persis 继续排队。
+
+### 11.69 第八十四轮 · 场景 30/31 两段式 bootstrap+seed 真机验证（2026-11-22）
+
+- **工单（用户原话）**：「继续验证」。接 11.68，把场景 30（单 exe 冷启动）与场景 31（Specter 回连 checkin）从静态/单测推进到本机真机全链路双绿，并收口启动链路的两处 v2 适配。
+- **本轮要解决的问题**：
+  - v2 启动不再读 profile，但 `preflight` 仍按 profile 要求「至少一个 HTTP listener」。首次启动数据库必然为空，于是进程在用户还没进 UI 创建 listener 前就退出，场景 30/31 的 harness 也无法进入正式段。
+  - harness 直接启动 exe 并等 listener，数据库迁移与 `ts_listeners` 建表尚未完成时无法安全 seed；等固定端口则会把「库没建好」误判成「启动失败」。
+  - 日志目录/前缀仍从 profile 取，场景无法把 bootstrap 段与正式段的日志分开，排障时两段互相覆盖。
+- **改动清单（7 个文件，+458 / -85）**：
+  - `app/src/core/boot/database.rs`：`open(_profile, database_path)` 不再用 profile 做 listener 校验；开库并完成主密钥自检后，先 `database.listeners().list().await`，再把 `ListenerConfig` 列表交给 `preflight::run`。运行配置的唯一来源改为数据库。
+  - `core/src/preflight.rs`：`run` 参数由 `&Profile` 改为 `&[ListenerConfig]`；`verify_listeners` 改返回 `usize`，零条只 `warn!`「数据库中没有 listener 配置，启动后请在界面创建；创建前不会监听任何端口」，不再中止；TLS 证书检查改为 `match ListenerConfig::Http(config)`；删除 `PreflightError::NoListeners`；单测改为 JSON listener，并补 `missing_tls_cert_is_rejected`。
+  - `core/src/logging/config.rs`：新增 `FileLoggingOverride`（`from_env` / `from_values`）与 `resolve_logging_config_with_override(..., file_override)`；新增环境变量 `SMARTLINK_LOG_DIR` / `SMARTLINK_LOG_PREFIX`，空白串按未设置处理；目录与前缀按字段独立覆盖，只设目录时保留 profile/默认前缀。
+  - `core/src/logging/mod.rs`：补 3 条单测：目录+前缀同时覆盖、只覆盖目录保留前缀、空白覆盖值被忽略；既有 6 个测试调用点补 `FileLoggingOverride::default()`。
+  - `automatic-test/lib/app_boot.py`：新增 `DATABASE_RELATIVE_PATH = data/smartlink.sqlite`、`database_path_for`、`listener_table_ready`、`wait_for_database`、`seed_listener_row`。就绪探针用 `sqlite3` URI `mode=ro` 且路径 `as_posix()`，先探 `sqlite_master` 里 `ts_listeners` 是否存在，避免迁移未完成就 seed；超时报「文件存在 / 表可查」两态。seed 写 tagged JSON `{"protocol":"http","config":{...}}`，`status='created'`、`legacy_mode=true`、`suppress_opsec_warnings=true`、`port_conn=port_bind`、`uris=[]`、`headers=[]`。`start_app` 先清 `RUST_LOG` / `SMARTLINK_PROFILE` / `SMARTLINK_LOG_*`，再注入场景给的 `extra_env`，防止宿主环境影响临时 profile 假设。
+  - `automatic-test/scenarios/30_single_exe_boot.py` / `31_agent_checkin.py`：改两段式。第一段 bootstrap 起 exe，等 `SmartLink 单进程核心已启动` 与数据库表就绪，随后停进程；第二段 seed `created` listener，正式启动，再跑原断言（单 exe 窗口/URL、Specter 回连、ESTABLISHED、SQLite agent 行）。资源采样只挂正式段 PID；日志前缀分别用 `smoke-bootstrap` / `checkin-bootstrap` 与 `master-smoke` / `master-checkin`。
+- **已定决策（不再讨论）**：
+  - 禁止 `sync_profile(&Profile::default())`；preflight 只读库，零 listener 只 warn。
+  - seed 行固定 `status='created'`、`legacy_mode=true`、`suppress_opsec_warnings=true`、tagged JSON、空 `uris` / `headers`；启动自动拉起 listener 只认 `status==Created`（`app/src/core/boot/listeners.rs:20`）。
+  - 库落点固定 `run_dir/data/smartlink.sqlite`（`DEFAULT_DATA_DIR` + `DEFAULT_DATABASE_FILE`）。
+  - `--profile` 仍被 master 接受（`master` 走 `BootOptions::default()`，`app/src/core/boot/config.rs:26` 用 `Profile::default()`），但 Logging / Listeners 段不再消费。
+- **真机环境与结果**：
+  - 靶机 `10.10.10.7` / `10.10.10.61` 已不可达；`10.10.10.9` 本机 SSH 正常，因此本轮只做本机回环 checkin。harness 每次仍会对 `10.10.10.7` 做 3 次 SSH 超时（约 60 s），属既有探测逻辑，不影响场景结果。
+  - 场景 30 + 31：**2 passed / 0 failed**，run `automatic-test/test-results/2026-11-21/run_234209_94ce0da8`，`finished_at=2026-11-22T07:42:29+0800`。
+  - `logs/smoke-bootstrap.01.log`：`WARN 数据库中没有 listener 配置…` → `INFO SmartLink 单进程核心已启动`，证明零 listener 是预期首启状态，不阻断启动。
+  - `logs/master-smoke.01.log`：`listener started listener=default protocol=http` → `核心已启动`。
+  - `logs/master-checkin.01.log`：`listener started` → `核心已启动` → `agent requested protocol extensions via init extension flags, agent_id=0x182AD111, ext_flags=3, monotonic_ctr=true, seq_protected=true`。
+  - SQLite 直查 `run_234209_94ce0da8/data/smartlink.sqlite`：`ts_listeners = [('default','http','running')]`；`ts_agents` 一行，`agent_id=405459217`（0x182AD111）、`hostname=DESKTOP-L27QVES`、`username=Administrator`、`process_name=specter.exe`、`listener_name='default'`、`seq_protected=1`、`legacy_ctr=0`、`replay_attempt_count=0`。`ts_agents` 的账号列名是 `username`，不是 `user`。
+- **质量门（本轮实测）**：
+  - `cargo fmt --check`：exit 0。
+  - 裸 `cargo clippy`：exit 0；仅 specter 既有 27 条 warning（`collapsible_if` / `chunks_exact` / `manual_is_multiple_of` 等），本轮改动文件零命中。
+  - 裸 `cargo check`（禁 `--workspace`）：exit 0，13.85 s，core / edge / app / master 全绿。
+  - `cargo test -p smartlink-core --lib -- --test-threads=1`：**2162 passed / 0 failed / 0 ignored**，56.42 s。
+  - 场景 30 + 31：**2 passed / 0 failed**。
+- **踩坑**：
+  - release 构建必须 `cargo build --release -p master --features custom-protocol`；裸 `cargo build --release` 会让 Tauri 走 devUrl（`http://localhost:1420`），场景 30 的 `assert_custom_protocol_url` 直接失败。
+  - 旧 harness 的 `profile.sqlite` 命名作废，数据库统一按 `data/smartlink.sqlite` 推导；不要再手写库文件名。
+  - seed 若只写内层 listener 字段会反序列化失败，必须写 tagged enum；`status` 必须是 `created` 才会被启动阶段拉起。
+  - 首次启动数据库空是合法状态，不要用「进程没监听端口」判定启动失败；先看 `数据库中没有 listener 配置` 告警与核心启动行。
+- **已知限制 / 偏差**：
+  - `--profile` 仍被接受但 Logging / Listeners 不再消费，属于 v2 单进程模型的过渡接口；其他 profile 段是否继续保留，后续按 PLAN 清理。
+  - 场景只覆盖本机回环；跨机回连与真实 Windows 靶机要等 `10.10.10.61` 恢复。
+  - bootstrap 段只用于建库/迁移，不纳入资源采样；冷启动峰值仍由正式段覆盖。
+- **下一步**：
+  - clipboard / screenshot 的 `include` 接入、core 主动下发 `InlineExecute`、扩 `bof_chunks`、真实靶机 `10.10.10.61` 验证、32 位 COM + UI/AI persis。
+  - 子项 6：2530 / 2560 文件传输真 KCP 数据面（mux 首字节、conv 派生、10 ms tick、窗口 128、每 tick 发送上限、`SlTransportSend/Recv` 已定设计，待落代码）。
+  - 子项 7：2590 屏幕流 BOF 真机验证（分片降级已接 `FrameSink`，主通道 UDP 2601 仍需现场回归）。
+- **复跑确认（2026-11-22 07:52，收尾前）**：`cargo fmt --check` / 裸 `cargo check` / 裸 `cargo clippy`（仅 specter 既有 27 条 warning，本轮改动零命中）/ `cargo test -p smartlink-core --lib -- --test-threads=1`（**2162 passed / 0 failed**）全部 exit 0；场景 30 + 31 复跑 **2 passed / 0 failed**，run `automatic-test/test-results/2026-11-21/run_235158_beb242e5`（Scenario 30 `WebView2 页面: http://tauri.localhost/`，0.9 s；Scenario 31 `listener 19200 上 ESTABLISHED=1，ts_agents 行数=1`，3.1 s）。临时日志跑完删除。

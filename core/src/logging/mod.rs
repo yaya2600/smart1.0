@@ -16,7 +16,7 @@ mod tests {
     use red_cell_common::config::{LogFileConfig, LogFormat, LogRotation, LoggingConfig, Profile};
     use tempfile::TempDir;
 
-    use super::config::resolve_logging_config_with_override;
+    use super::config::{FileLoggingOverride, resolve_logging_config_with_override};
     use super::{LoggingInitError, init_tracing};
 
     const SUBPROCESS_TEST_ENV: &str = "RED_CELL_LOGGING_TEST_CASE";
@@ -191,7 +191,8 @@ mod tests {
 
     #[test]
     fn debug_mode_defaults_to_pretty_debug_logging() {
-        let resolved = resolve_logging_config_with_override(None, true, None);
+        let resolved =
+            resolve_logging_config_with_override(None, true, None, FileLoggingOverride::default());
 
         assert_eq!(resolved.filter_directive, "debug");
         assert_eq!(resolved.format, LogFormat::Pretty);
@@ -202,7 +203,8 @@ mod tests {
 
     #[test]
     fn non_debug_defaults_to_json_info_logging() {
-        let resolved = resolve_logging_config_with_override(None, false, None);
+        let resolved =
+            resolve_logging_config_with_override(None, false, None, FileLoggingOverride::default());
 
         assert_eq!(resolved.filter_directive, "info");
         assert_eq!(resolved.format, LogFormat::Json);
@@ -219,7 +221,12 @@ mod tests {
             Some(log_file("logs", "teamserver.log", LogRotation::Hourly)),
         );
 
-        let resolved = resolve_logging_config_with_override(Some(&profile), false, None);
+        let resolved = resolve_logging_config_with_override(
+            Some(&profile),
+            false,
+            None,
+            FileLoggingOverride::default(),
+        );
 
         assert_eq!(resolved.filter_directive, "red_cell=trace");
         assert_eq!(resolved.format, LogFormat::Json);
@@ -236,6 +243,7 @@ mod tests {
             Some(&profile),
             false,
             Some("warn,red_cell=debug".to_owned()),
+            FileLoggingOverride::default(),
         );
 
         assert_eq!(resolved.filter_directive, "warn,red_cell=debug");
@@ -245,8 +253,12 @@ mod tests {
     fn whitespace_only_override_falls_back_to_profile_level() {
         let profile = profile_with_logging(Some("info"), None, None);
 
-        let resolved =
-            resolve_logging_config_with_override(Some(&profile), false, Some("  ".to_owned()));
+        let resolved = resolve_logging_config_with_override(
+            Some(&profile),
+            false,
+            Some("  ".to_owned()),
+            FileLoggingOverride::default(),
+        );
 
         assert_eq!(resolved.filter_directive, "info");
         assert_eq!(resolved.format, LogFormat::Json);
@@ -254,13 +266,75 @@ mod tests {
 
     #[test]
     fn no_profile_with_rust_log_override_uses_override_and_json_format() {
-        let resolved = resolve_logging_config_with_override(None, false, Some("trace".to_owned()));
+        let resolved = resolve_logging_config_with_override(
+            None,
+            false,
+            Some("trace".to_owned()),
+            FileLoggingOverride::default(),
+        );
 
         assert_eq!(resolved.filter_directive, "trace");
         assert_eq!(resolved.format, LogFormat::Json);
         let file = resolved.file.expect("默认必须解析出文件日志配置");
         assert!(file.directory.ends_with("logs"), "默认目录应落在 logs/ 下");
         assert!(!file.prefix.is_empty(), "默认文件名前缀不能为空");
+    }
+
+    #[test]
+    fn file_logging_override_replaces_directory_and_prefix() {
+        let profile = profile_with_logging(
+            None,
+            None,
+            Some(log_file("logs", "teamserver.log", LogRotation::Hourly)),
+        );
+
+        let resolved = resolve_logging_config_with_override(
+            Some(&profile),
+            false,
+            None,
+            FileLoggingOverride::from_values(
+                Some("override-logs".to_owned()),
+                Some("smoke".to_owned()),
+            ),
+        );
+
+        let file = resolved.file.expect("默认必须解析出文件日志配置");
+        assert_eq!(file.directory, PathBuf::from("override-logs"));
+        assert_eq!(file.prefix, "smoke");
+    }
+
+    #[test]
+    fn file_logging_override_only_directory_keeps_profile_prefix() {
+        let profile = profile_with_logging(
+            None,
+            None,
+            Some(log_file("logs", "teamserver.log", LogRotation::Hourly)),
+        );
+
+        let resolved = resolve_logging_config_with_override(
+            Some(&profile),
+            false,
+            None,
+            FileLoggingOverride::from_values(Some("override-logs".to_owned()), None),
+        );
+
+        let file = resolved.file.expect("默认必须解析出文件日志配置");
+        assert_eq!(file.directory, PathBuf::from("override-logs"));
+        assert_eq!(file.prefix, "teamserver.log");
+    }
+
+    #[test]
+    fn blank_file_logging_override_is_ignored() {
+        let resolved = resolve_logging_config_with_override(
+            None,
+            false,
+            None,
+            FileLoggingOverride::from_values(Some("   ".to_owned()), Some("\t".to_owned())),
+        );
+
+        let file = resolved.file.expect("默认必须解析出文件日志配置");
+        assert!(file.directory.ends_with("logs"), "空白目录应落回默认 logs/");
+        assert!(!file.prefix.is_empty(), "空白前缀应落回默认文件名前缀");
     }
 
     #[test]
