@@ -6,6 +6,8 @@
 bofs/
   clipboard/
     clipboard.c
+  input/
+    input.c
   screenshot/
     screenshot.c
 ```
@@ -142,3 +144,48 @@ pwsh -File agent\specter\bofs\build-bof.ps1
 - 重定位只出现 `ADDR32NB(3)` 与 `REL32(4)`，都在加载器支持列表内；
 - 外部符号全是 `__imp_*`，其中 `__imp_SlEmitChunk` / `__imp_SlJobStopRequested`
   走专用桥接分支，其余走 `kernel32.dll` / `user32.dll` 的通用解析。
+
+## 2600 输入 BOF
+
+源码 `input/input.c`，入口 `void go(char *args, int len)`。
+
+入参就是 2600 原生请求字节（**大端**），与 `common/src/input/codec.rs` 的
+`decode()` 一一对应：
+
+```
+[seq u32][count u8][事件...]
+1 绝对移动 [x u16][y u16]          2 相对移动 [dx i16][dy i16]
+3 鼠标按键 [btn u8(1..5)][down u8]  4 滚轮     [delta i16]
+5 键盘     [vk u16][down u8]        6 文本     [len u16][utf8 文本]
+```
+
+**成功时一个字都不输出。** 输入事件最高约 62.5 批/秒，每批都回执会把控制
+通道刷满。只有参数不合法、或 `SendInput` 实际注入条数与预期不符时，才用
+`BeaconOutput(0, …)` 写一条错误文本，由 Specter 转成 `BeaconOutput/ErrorMessage`
+显示给操作员。
+
+为什么不走 `SlEmitChunk`：输入没有「结果」可回传，硬塞一条空回执只是浪费
+带宽。想确认是否生效，看屏幕就行。
+
+事件边解析边注入：一条文本事件最多 65535 字节，展开成 UTF-16 是十几万条
+`INPUT`，不可能整批放进固定数组。BOF 按 64 条一片边填边发，切分边界和顺序
+与 Rust 原生实现完全一致；每片 `SendInput` 前查一次 `SlJobStopRequested()`，
+操作员点停止就静默放弃（停止不是错误）。
+
+加载器不可用（`BOF_COULD_NOT_RUN` / 符号缺失 / 运行异常）时，Specter 会自动
+回落原生 `SendInput` 实现，行为与旧版本完全一致。
+
+编译：
+
+```powershell
+pwsh -File agent\specter\bofs\build-bof.ps1
+```
+
+产物是 `input/input.o`（约 18 KB），已随仓库提交。改了 `.c` 就重跑脚本。
+
+本机构建实测（VS 18 / MSVC 14.51）：
+
+- COFF 头 `machine (x64) = 0x8664`，4 个节；
+- 外部符号全是 `__imp_*`：`SendInput`（user32）、`MultiByteToWideChar` /
+  `GlobalAlloc` / `GlobalFree`（kernel32）、`BeaconOutput` / `SlJobStopRequested`
+  （本项目桥接）。

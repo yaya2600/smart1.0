@@ -22,11 +22,17 @@ const SEND_INPUT_CHUNK_EVENTS: usize = 64;
 
 // ─── COMMAND_INPUT (2600) ────────────────────────────────────────────────────
 
+/// 2600 输入 BOF 的 COFF 目标文件，编译自 `bofs/input/input.c`。
+///
+/// 只在 Windows 上参与编译：非 Windows 构建没有 BOF 加载器，这份数据也没用。
+#[cfg(windows)]
+const INPUT_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/input/input.o");
+
 /// 处理一条 `CommandInput` 任务：解码批次并注入到当前桌面。
 ///
-/// 批内事件按出现顺序注入；同一个 `Text` 事件会展开成「先全部按下、再全部
-/// 抬起」的 Unicode 按键序列，避免逐字符 down/up 把代理对（emoji、罕见汉字）
-/// 拆坏。
+/// 优先走 BOF（`bofs/input/input.c`）：把「协议字节 → SendInput 事件」的
+/// 展开逻辑放进可替换的 `.o`，改注入策略不用重编 agent。加载器不可用
+/// （COULD_NOT_RUN / 符号缺失 / 异常）时回落下面的原生实现，行为不变。
 pub(super) fn handle_input(payload: &[u8]) -> DispatchResult {
     let batch = match red_cell_common::input::decode(payload) {
         Ok(batch) => batch,
@@ -38,6 +44,17 @@ pub(super) fn handle_input(payload: &[u8]) -> DispatchResult {
 
     debug!(seq = batch.seq, events = batch.events.len(), "CommandInput: 收到输入批次");
 
+    #[cfg(windows)]
+    if let Some(bof_result) = run_input_bof(payload) {
+        return match bof_result {
+            Ok(()) => DispatchResult::Ignore,
+            Err(message) => {
+                warn!(seq = batch.seq, %message, "CommandInput: BOF 注入失败");
+                error_output_response(&message)
+            }
+        };
+    }
+
     match imp::apply(&batch) {
         Ok(()) => DispatchResult::Ignore,
         Err(message) => {
@@ -47,6 +64,68 @@ pub(super) fn handle_input(payload: &[u8]) -> DispatchResult {
     }
 }
 
+/// 用 BOF 执行一次输入注入。
+///
+/// 返回 `None` 表示 BOF 路径不可用（加载器缺失、符号没解析、运行时异常），
+/// 调用方应回落原生实现；`Some(Ok)` 是成功且静默；`Some(Err)` 是 BOF 自己
+/// 报出的参数错误或 SendInput 注入条数不符。
+#[cfg(windows)]
+fn run_input_bof(payload: &[u8]) -> Option<Result<(), String>> {
+    use crate::coffeeldr::{
+        BOF_CALLBACK_OUTPUT, BOF_COULD_NOT_RUN, BOF_EXCEPTION, BOF_RAN_OK, BOF_SYMBOL_NOT_FOUND,
+        coffee_execute,
+    };
+
+    let result = coffee_execute("go", INPUT_BOF_OBJECT, payload, false);
+    let mut ran_ok = false;
+    let mut message: Option<String> = None;
+
+    for callback in &result.callbacks {
+        match callback.callback_type {
+            // 约定：成功时 BOF 一个字都不输出；出现 OUTPUT 就是错误文本。
+            // payload 前 4 字节是小端长度，后面是 UTF-8 正文。
+            BOF_CALLBACK_OUTPUT => {
+                if callback.payload.len() >= 4 {
+                    let len = u32::from_le_bytes([
+                        callback.payload[0],
+                        callback.payload[1],
+                        callback.payload[2],
+                        callback.payload[3],
+                    ]) as usize;
+                    let body = &callback.payload[4..];
+                    let take = len.min(body.len());
+                    if message.is_none() {
+                        message = Some(String::from_utf8_lossy(&body[..take]).into_owned());
+                    }
+                }
+            }
+            BOF_RAN_OK => ran_ok = true,
+            BOF_COULD_NOT_RUN => {
+                debug!("CommandInput: BOF 加载器不可用，回落原生 SendInput");
+                return None;
+            }
+            BOF_SYMBOL_NOT_FOUND => {
+                warn!("CommandInput: BOF 符号解析失败，回落原生 SendInput");
+                return None;
+            }
+            BOF_EXCEPTION => {
+                warn!("CommandInput: BOF 执行异常，回落原生 SendInput");
+                return None;
+            }
+            other => debug!(callback_type = other, "CommandInput: 忽略未知 BOF 回调"),
+        }
+    }
+
+    if let Some(text) = message {
+        return Some(Err(text));
+    }
+    if ran_ok {
+        return Some(Ok(()));
+    }
+    // 既没有完成标记也没有错误文本：加载器行为异常，回落原生实现兜底。
+    debug!("CommandInput: BOF 未返回完成标记，回落原生 SendInput");
+    None
+}
 // ─── Windows 实现 ────────────────────────────────────────────────────────────
 
 #[cfg(windows)]
@@ -265,5 +344,43 @@ mod imp {
     /// 非 Windows 平台没有 `SendInput`：如实回报不支持，不做静默丢弃。
     pub(super) fn apply(_batch: &InputBatch) -> Result<(), String> {
         Err("CommandInput: 当前平台不支持输入注入".to_string())
+    }
+}
+
+// ─── BOF 结构测试 ────────────────────────────────────────────────────────────
+
+#[cfg(all(test, windows))]
+mod bof_tests {
+    use super::{INPUT_BOF_OBJECT, run_input_bof};
+
+    /// COFF 头：机种必须是 x86-64（0x8664），节数不能为 0。
+    ///
+    /// 编译脚本回退到 MSVC 时仍然产出 COFF；这条测试防的是误提交
+    /// ELF / PE 可执行文件或空文件。
+    #[test]
+    fn input_bof_is_x64_coff() {
+        assert!(INPUT_BOF_OBJECT.len() > 20, "BOF 目标文件过短");
+        let machine = u16::from_le_bytes([INPUT_BOF_OBJECT[0], INPUT_BOF_OBJECT[1]]);
+        let sections = u16::from_le_bytes([INPUT_BOF_OBJECT[2], INPUT_BOF_OBJECT[3]]);
+        assert_eq!(machine, 0x8664, "BOF 必须是 x86-64 COFF，请用 build-bof.ps1 重新生成");
+        assert!(sections > 0, "BOF 至少要有一个节");
+    }
+
+    /// 单次 BOF 装载 + 参数校验的耗时基准（默认忽略，需要手动开启）。
+    ///
+    /// 用 count = 0 的非法批次，参数校验阶段就返回，不会真的调用 SendInput。
+    #[test]
+    #[ignore = "性能基准，手动运行：cargo test -p specter --lib input_bof_load_bench -- --ignored --test-threads=1"]
+    fn input_bof_load_bench() {
+        use std::time::Instant;
+
+        let payload = [0u8, 0, 0, 0, 0];
+        let start = Instant::now();
+        for _ in 0..500 {
+            let _ = run_input_bof(&payload);
+        }
+        let per_call = start.elapsed() / 500;
+        println!("input BOF 单次装载约 {per_call:?}");
+        assert!(per_call.as_millis() < 50, "单次装载超过 50ms，应该给加载器加镜像缓存");
     }
 }
