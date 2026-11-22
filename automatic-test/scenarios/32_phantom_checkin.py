@@ -34,12 +34,15 @@ from lib.agent_checkin import (
 )
 from lib.app_boot import (
     SINGLE_INSTANCE_PORT,
+    bootstrap_database,
     count_established,
+    database_path_for,
     find_new_log_files,
     inject_listener_legacy_mode,
     inject_logging_block,
     parse_profile_listener_port,
     port_in_use,
+    seed_listener_row,
     start_app,
     stop_process,
     wait_for_log_line,
@@ -52,6 +55,7 @@ from lib.app_resource_monitor import (
     load_app_monitor_settings,
 )
 from lib.deploy import DeployError, kill_linux_process_by_pid, preflight_ssh, run_remote
+from lib.phantom_remote import build_phantom_start_command
 from lib.wait import ScenarioFailed
 
 DESCRIPTION = "Phantom（Linux 靶机）回连与 checkin"
@@ -86,7 +90,10 @@ _TEMP_PROFILE_NAME = "profile.yaotl"
 _LOG_DIR_NAME = "logs"
 _LOG_PREFIX = "master-phantom"
 _APP_STDOUT_NAME = "app-stdout.log"
-_DB_NAME = "profile.sqlite"
+_BOOTSTRAP_STDOUT_NAME = "app-bootstrap.log"
+_BOOTSTRAP_LOG_PREFIX = "master-bootstrap"
+#: 预写 listener 名称与场景 30 保持一致，共用 run 目录时覆盖同一行。
+_SEEDED_LISTENER_NAME = "default"
 
 #: listener 就绪日志行（edge/src/listeners/manager/lifecycle.rs）。
 _LISTENER_READY_LINE = "listener started"
@@ -231,6 +238,27 @@ def run(ctx) -> None:
     boot_timeout = max(float(ctx.timeouts.listener_startup), _MIN_BOOT_TIMEOUT_SECS)
     since = time.time()
     app_stdout = run_dir / _APP_STDOUT_NAME
+    # v2 只从数据库 ts_listeners 捡 status='created' 行，不读 profile 的
+    # Listeners 段；新 run 目录必须先 bootstrap 建表再 seed，否则端口永远不开。
+    bootstrap_stdout = run_dir / _BOOTSTRAP_STDOUT_NAME
+    with bootstrap_stdout.open("w", encoding="utf-8", newline="\n") as bootstrap_file:
+        bootstrap_database(
+            ctx.app.exe_path,
+            temp_profile,
+            run_dir,
+            timeout=boot_timeout + _LOG_GRACE_SECS,
+            stdout=bootstrap_file,
+            extra_env={
+                "SMARTLINK_LOG_DIR": str(log_dir),
+                "SMARTLINK_LOG_PREFIX": _BOOTSTRAP_LOG_PREFIX,
+            },
+        )
+    seed_listener_row(
+        database_path_for(run_dir),
+        name=_SEEDED_LISTENER_NAME,
+        bind_port=listener_port,
+        callback_host=local_ip,
+    )
     callback_url = build_callback_url(local_ip, listener_port)
     # 本机 exe + 回环监控口径；配置里的远端 host 不参与本场景采样。
     settings = replace(load_app_monitor_settings(ctx.env), host="127.0.0.1")
@@ -241,7 +269,14 @@ def run(ctx) -> None:
         _kill_stale_remote_phantom(target)
         with app_stdout.open("w", encoding="utf-8", newline="\n") as stdout_file:
             app_proc = start_app(
-                ctx.app.exe_path, temp_profile, cwd=run_dir, stdout=stdout_file
+                ctx.app.exe_path,
+                temp_profile,
+                cwd=run_dir,
+                stdout=stdout_file,
+                extra_env={
+                    "SMARTLINK_LOG_DIR": str(log_dir),
+                    "SMARTLINK_LOG_PREFIX": _LOG_PREFIX,
+                },
             )
             # 采样线程随 exe 一起开跑，覆盖冷启动峰值。
             monitor = AppResourceMonitor(settings, pid=app_proc.pid)
@@ -268,17 +303,15 @@ def run(ctx) -> None:
                 f"靶机连不到 {local_ip}:{listener_port}，请检查本机防火墙与网段"
             )
 
-        # 整组重定向 + exec：后台子 shell 不能持有 SSH 通道的 stdout/stderr，
-        # 否则 sshd 要等 Phantom 退出才关信道，run_remote 会误报超时。
-        # setsid 让 Phantom 自建会话并脱离 sshd 的会话/进程组：SSH 断开或 agent
-        # 退出时的 SIGHUP 不再顺带打死它拉起的子 shell（P16）。非交互 shell 的
-        # 后台子 shell 不是进程组组长，setsid 不会二次 fork，$! 仍等于 Phantom PID。
-        # exec 让子 shell 直接被 Phantom 顶替，$! 就是这个 Phantom 的 PID。
-        start_command = (
-            f"( mkdir -p {_REMOTE_DIR} && cd {_REMOTE_DIR} && "
-            f"exec setsid env RUST_LOG=info nohup {_PHANTOM_BIN} --callback-url {callback_url} "
-            f"--sleep-delay-ms {_SLEEP_DELAY_MS} --sleep-jitter {_SLEEP_JITTER} ) "
-            f"> {_REMOTE_LOG} 2>&1 < /dev/null & echo {_PID_MARKER}$!"
+        # 启动命令统一由 lib.phantom_remote 拼：mkdir 必须早于重定向打开，
+        # 否则目录不存在时后台子 shell 立刻死、$! 变成死 PID（详见该函数注释）。
+        start_command = build_phantom_start_command(
+            callback_url,
+            binary=_PHANTOM_BIN,
+            remote_dir=_REMOTE_DIR,
+            remote_log=_REMOTE_LOG,
+            sleep_delay_ms=_SLEEP_DELAY_MS,
+            sleep_jitter=_SLEEP_JITTER,
         )
         start_output = run_remote(target, start_command, timeout=_REMOTE_CMD_TIMEOUT_SECS)
         pid_match = re.search(rf"{_PID_MARKER}(\d+)", start_output)
@@ -315,7 +348,7 @@ def run(ctx) -> None:
             return count_agents_in_sqlite(db_path)
 
         agent_rows = wait_for_agent_row(
-            run_dir / _DB_NAME,
+            database_path_for(run_dir),
             timeout=max(deadline - time.monotonic(), _MIN_AGENT_ROW_TIMEOUT_SECS),
             counter=_count_rows,
         )

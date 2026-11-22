@@ -2050,3 +2050,19 @@ test result: ok · 29.87s
 - **偏差**：`core/src/logging/mod.rs` 的子进程测试由「不可写目录必须报错」改为「不可写目录必须降级成功」，与 P2-4 语义同步；`core/src/logging/init.rs` 中降级提示刻意用 `eprintln!`，因为此刻 tracing 订阅器尚未安装。
 - **已知限制**：降级后的日志目录不会回写 profile，重启后仍先尝试原目录；同一进程只记录第一次成功的目录（`OnceLock`），重复初始化不会改口径；master 无 lib 单测，靠 `cargo check` 覆盖。
 - **下一步**：真机验证「只读安装目录 + 缺证书 + 坏 listener」三种组合的启动表现；确认日志页在降级后能直接跟随到 `%LOCALAPPDATA%\SmartLink\logs`。
+### 11.74 第八十九轮 · 全量重编译 + 真机回归（2026-11-22）
+
+- **工单（用户原话）**：「全部 重新编译，帮我真机测试一下。Linux：10.10.10.61 windows：10.10.10.63」。
+- **动因**：上一轮（11.73）改完启动容错后只跑了单测，未重新出包、未在真机上跑 E2E；同时 Linux 轨 33/34 在上一轮暴露「独立 run_dir 没有 listener seed，19200 永不开」的 harness 缺口。
+- **产物（全部重新编译）**：`target/release/SmartLink.exe` 26,393,088 B；`target/x86_64-pc-windows-msvc/release/specter.exe` 5,313,536 B；`target/x86_64-unknown-linux-gnu/release/phantom` 4,616,072 B（zigbuild，与靶机一致）；demon-x64/x86、archon-x64/x86 四件；`master/dist` 重出（`index-5yKCqFIa.js`）。
+- **harness 修复**：
+  - `automatic-test/lib/app_boot.py` 新增 `bootstrap_database()`：抽自场景 30 的两段式（建库 → 释放单实例锁），返回 db 路径。
+  - 32 / 33 / 34 统一「bootstrap 建库 → `seed_listener_row` 写 `status='created'` 行 → 正式 `start_app`」，不再依赖共享 run_dir；三处 `_DB_NAME = "profile.sqlite"` 删除，改用 `database_path_for(run_dir)`。
+  - 34 重启段补传 `SMARTLINK_LOG_DIR` / `SMARTLINK_LOG_PREFIX`（上一轮 34 失败根因：重启后日志落到 `%LOCALAPPDATA%`，场景在 run_dir/logs 扫不到 `listener started`）。
+  - `lib/phantom_remote.py` 新增 `build_phantom_start_command`（先 mkdir 再重定向），新增 `automatic-test/tests/test_phantom_remote.py`。
+  - `agent/archon/include/core/Spoof.h`：ARC-02 常量移出 `_WIN64` 分支，x86 目标可编译。
+- **真机结果（Linux 10.10.10.61）**：30 PASSED、32 PASSED（3.4 s）、33 PASSED（6.1 s；建连中位 6 ms → 206 ms，ESTABLISHED=1，ts_agents=1，tc 收尾恢复 `fq_codel`）、34 PASSED（9.5 s；停机 4.7 s 判失效，重启后重注册成功，agent 0xAFC38D8D）。
+- **真机结果（Windows 本机 127.0.0.1，targets.toml `[windows]`）**：30 PASSED（0.9 s，WebView2 页面 `http://tauri.localhost/`）、31 PASSED（3.2 s；19200 ESTABLISHED=1，ts_agents=1）。跑完已恢复防火墙（`netsh advfirewall set allprofiles state on`）。
+- **质量门（本轮实测）**：`cargo fmt --check` exit 0；裸 `cargo clippy` exit 0（specter 27 条既有 warning）；裸 `cargo check` exit 0；`cargo test -p smartlink-core --lib -- --test-threads=1` **2170 passed / 0 failed**（56.78 s）；harness 单测 490 passed。
+- **阻塞（需用户操作）**：Windows 靶机 `10.10.10.63` 目前 22 端口关闭（445/5985/3389/135/139 开），无可用凭证；需二选一：① 对方开 OpenSSH Server 并把 `red_cell_test.pub` 写入 `C:\ProgramData\ssh\administrators_authorized_keys`；② 提供 Administrator 口令并在本机 `cmdkey` 保存（不入库）。拿到后把 `config/targets.toml [windows].host` 改为 `10.10.10.63` 再跑 30/31。
+- **下一步**：解阻后对 `10.10.10.63` 复跑 30/31；继续 11.71 遗留的 agent 侧 2530/2560 改走 `SlTransportSend` 与启动补发屏幕保活包。

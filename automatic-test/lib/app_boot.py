@@ -841,3 +841,54 @@ def stop_process(
                 )
             time.sleep(_PORT_POLL_INTERVAL_SECS)
     return returncode
+
+
+def bootstrap_database(
+    exe_path,
+    profile_path,
+    run_dir,
+    *,
+    timeout: float,
+    stdout=None,
+    extra_env: dict[str, str] | None = None,
+) -> Path:
+    """确保 run_dir 的默认数据库已建表，返回库路径。
+
+    v2 启动时只从数据库 ts_listeners 里捡 status='created' 的行
+    （app/src/core/boot/listeners.rs start_created_listeners），完全不读 profile
+    的 Listeners 段。新 run 目录第一次启动时表还不存在，直接 seed 会撞
+    "no such table"，所以这里先起一轮只等迁移落库的 bootstrap，再由调用方
+    seed 后正式启动。
+
+    表已存在时直接返回，不再多起一轮进程。bootstrap 进程没有业务 listener
+    可回收，只用单实例锁端口做释放探针。
+    """
+    db_path = database_path_for(run_dir)
+    if listener_table_ready(db_path):
+        return db_path
+
+    proc = start_app(
+        exe_path,
+        profile_path,
+        cwd=run_dir,
+        stdout=stdout,
+        extra_env=extra_env,
+    )
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            returncode = proc.poll()
+            if returncode is not None:
+                raise ScenarioFailed(
+                    f"bootstrap 启动后提前退出，退出码 {returncode}"
+                )
+            if listener_table_ready(db_path):
+                return db_path
+            time.sleep(_PORT_POLL_INTERVAL_SECS)
+        raise TimeoutError(
+            f"{timeout:.1f}s 内数据库未就绪: {db_path}"
+            f"（文件存在={db_path.is_file()}，"
+            f"ts_listeners 可查={listener_table_ready(db_path)}）"
+        )
+    finally:
+        stop_process(proc, ports=(SINGLE_INSTANCE_PORT,))

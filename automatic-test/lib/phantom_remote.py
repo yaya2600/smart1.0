@@ -22,6 +22,39 @@ PID_MARKER = "RCTEST_PHANTOM_PID:"
 STALE_PATTERN = "target/release/[p]hantom"
 # 远端通用命令超时（秒）。
 REMOTE_CMD_TIMEOUT_SECS = 15
+
+# 启动命令默认的睡眠参数；场景可覆盖，但默认值保证三处一致。
+DEFAULT_SLEEP_DELAY_MS = 1000
+DEFAULT_SLEEP_JITTER = 0
+
+
+def build_phantom_start_command(
+    callback_url: str,
+    *,
+    binary: str = PHANTOM_BIN,
+    remote_dir: str = REMOTE_DIR,
+    remote_log: str = REMOTE_LOG,
+    sleep_delay_ms: int = DEFAULT_SLEEP_DELAY_MS,
+    sleep_jitter: int = DEFAULT_SLEEP_JITTER,
+) -> str:
+    """拼「靶机后台拉起 Phantom 并回显 PID」的一条远端命令。
+
+    为什么 mkdir 必须留在同步段：`( mkdir -p DIR && ... ) > DIR/out.log`
+    的重定向由外壳在进入子 shell 之前打开；DIR 不存在时重定向直接失败，
+    后台子 shell 立刻退出，回显的 `$!` 就成了死 PID，场景会误报
+    「Phantom 提前退出」。改成 `mkdir -p ...;` 先建目录，再让
+    `cd ... && { ...; }` 整组挂重定向与 `&`，语义才稳。
+
+    setsid 让 Phantom 自建会话，SSH 断开时不再被 SIGHUP 带走；`{ exec ...; }`
+    让后台子 shell 被 Phantom 顶替，所以 `$!` 就是 Phantom 的 PID。
+    """
+    return (
+        f"mkdir -p {remote_dir}; "
+        f"cd {remote_dir} && {{ exec setsid env RUST_LOG=info nohup {binary} "
+        f"--callback-url {callback_url} "
+        f"--sleep-delay-ms {int(sleep_delay_ms)} --sleep-jitter {int(sleep_jitter)} ; }} "
+        f"> {remote_log} 2>&1 < /dev/null & echo {PID_MARKER}$!"
+    )
 # 失败诊断时抓取的 stdout 尾部行数：够看握手 / 报错，又不刷屏。
 _TAIL_LINES = 80
 

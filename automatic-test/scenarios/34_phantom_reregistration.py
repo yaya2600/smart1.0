@@ -37,12 +37,15 @@ from lib.agent_checkin import (
 )
 from lib.app_boot import (
     SINGLE_INSTANCE_PORT,
+    bootstrap_database,
     count_established,
+    database_path_for,
     find_new_log_files,
     inject_listener_legacy_mode,
     inject_logging_block,
     parse_profile_listener_port,
     port_in_use,
+    seed_listener_row,
     start_app,
     stop_process,
     wait_for_log_line,
@@ -86,7 +89,10 @@ _TEMP_PROFILE_NAME = "profile.yaotl"
 _LOG_DIR_NAME = "logs"
 _LOG_PREFIX = "master-rereg"
 _APP_STDOUT_NAME = "app-stdout.log"
-_DB_NAME = "profile.sqlite"
+_BOOTSTRAP_STDOUT_NAME = "app-bootstrap.log"
+_BOOTSTRAP_LOG_PREFIX = "master-bootstrap"
+#: 预写 listener 名称与场景 30 保持一致，共用 run 目录时覆盖同一行。
+_SEEDED_LISTENER_NAME = "default"
 
 #: listener 就绪日志行（edge/src/listeners/manager/lifecycle.rs）。
 _LISTENER_READY_LINE = "listener started"
@@ -140,15 +146,43 @@ def run(ctx) -> None:
 
     boot_timeout = max(float(ctx.timeouts.listener_startup), _MIN_BOOT_TIMEOUT_SECS)
     callback_url = build_callback_url(local_ip, listener_port)
-    db_path = run_dir / _DB_NAME
+    db_path = database_path_for(run_dir)
     app_stdout = run_dir / _APP_STDOUT_NAME
+    # v2 只从数据库 ts_listeners 捡 status='created' 行，不读 profile 的
+    # Listeners 段；新 run 目录必须先 bootstrap 建表再 seed，否则端口永远不开。
+    bootstrap_stdout = run_dir / _BOOTSTRAP_STDOUT_NAME
+    with bootstrap_stdout.open("w", encoding="utf-8", newline="\n") as bootstrap_file:
+        bootstrap_database(
+            ctx.app.exe_path,
+            temp_profile,
+            run_dir,
+            timeout=boot_timeout + _LOG_GRACE_SECS,
+            stdout=bootstrap_file,
+            extra_env={
+                "SMARTLINK_LOG_DIR": str(log_dir),
+                "SMARTLINK_LOG_PREFIX": _BOOTSTRAP_LOG_PREFIX,
+            },
+        )
+    seed_listener_row(
+        database_path_for(run_dir),
+        name=_SEEDED_LISTENER_NAME,
+        bind_port=listener_port,
+        callback_host=local_ip,
+    )
     app_proc = None
     remote_pid: int | None = None
     try:
         kill_stale_phantom(target)
         with app_stdout.open("w", encoding="utf-8", newline="\n") as stdout_file:
             app_proc = start_app(
-                ctx.app.exe_path, temp_profile, cwd=run_dir, stdout=stdout_file
+                ctx.app.exe_path,
+                temp_profile,
+                cwd=run_dir,
+                stdout=stdout_file,
+                extra_env={
+                    "SMARTLINK_LOG_DIR": str(log_dir),
+                    "SMARTLINK_LOG_PREFIX": _LOG_PREFIX,
+                },
             )
             wait_for_port_or_exit(
                 app_proc, "127.0.0.1", listener_port, timeout=boot_timeout
@@ -201,8 +235,18 @@ def run(ctx) -> None:
         restart_since = time.time()
         restart_utc = datetime.now(timezone.utc)
         with app_stdout.open("a", encoding="utf-8", newline="\n") as stdout_file:
+            # 重启段必须沿用同一套日志环境：缺 SMARTLINK_LOG_DIR/PREFIX 时进程会
+            # 回落到 %LOCALAPPDATA% 默认日志，下面的 listener started 断言就永远
+            # 扫不到本次 run 的 logs/。
             app_proc = start_app(
-                ctx.app.exe_path, temp_profile, cwd=run_dir, stdout=stdout_file
+                ctx.app.exe_path,
+                temp_profile,
+                cwd=run_dir,
+                stdout=stdout_file,
+                extra_env={
+                    "SMARTLINK_LOG_DIR": str(log_dir),
+                    "SMARTLINK_LOG_PREFIX": _LOG_PREFIX,
+                },
             )
             wait_for_port_or_exit(
                 app_proc, "127.0.0.1", listener_port, timeout=boot_timeout

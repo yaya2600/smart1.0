@@ -21,6 +21,7 @@ from .phantom_remote import (
     REMOTE_CMD_TIMEOUT_SECS,
     REMOTE_DIR,
     REMOTE_LOG,
+    build_phantom_start_command,
     remote_alive,
 )
 from .wait import ScenarioFailed
@@ -61,11 +62,13 @@ def start_remote_phantom(target, callback_url: str) -> int:
     整组重定向 + setsid：后台进程不能持有 SSH 通道的标准输出，否则 sshd
     要等 Phantom 退出才关闭信道，run_remote 会误报超时。
     """
-    start_command = (
-        f"( mkdir -p {REMOTE_DIR} && cd {REMOTE_DIR} && "
-        f"exec setsid env RUST_LOG=info nohup {PHANTOM_BIN} --callback-url {callback_url} "
-        f"--sleep-delay-ms {SLEEP_DELAY_MS} --sleep-jitter {SLEEP_JITTER} ) "
-        f">{REMOTE_LOG} 2>&1 </dev/null & echo {PID_MARKER}$!"
+    start_command = build_phantom_start_command(
+        callback_url,
+        binary=PHANTOM_BIN,
+        remote_dir=REMOTE_DIR,
+        remote_log=REMOTE_LOG,
+        sleep_delay_ms=SLEEP_DELAY_MS,
+        sleep_jitter=SLEEP_JITTER,
     )
     output = run_remote(target, start_command, timeout=REMOTE_CMD_TIMEOUT_SECS)
     match = re.search(rf"{re.escape(PID_MARKER)}(\d+)", output)
