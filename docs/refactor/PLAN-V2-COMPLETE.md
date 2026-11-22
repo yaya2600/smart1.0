@@ -1944,3 +1944,53 @@ test result: ok · 29.87s
   - 子项 6：2530 / 2560 文件传输真 KCP 数据面（mux 首字节、conv 派生、10 ms tick、窗口 128、每 tick 发送上限、`SlTransportSend/Recv` 已定设计，待落代码）。
   - 子项 7：2590 屏幕流 BOF 真机验证（分片降级已接 `FrameSink`，主通道 UDP 2601 仍需现场回归）。
 - **复跑确认（2026-11-22 07:52，收尾前）**：`cargo fmt --check` / 裸 `cargo check` / 裸 `cargo clippy`（仅 specter 既有 27 条 warning，本轮改动零命中）/ `cargo test -p smartlink-core --lib -- --test-threads=1`（**2162 passed / 0 failed**）全部 exit 0；场景 30 + 31 复跑 **2 passed / 0 failed**，run `automatic-test/test-results/2026-11-21/run_235158_beb242e5`（Scenario 30 `WebView2 页面: http://tauri.localhost/`，0.9 s；Scenario 31 `listener 19200 上 ESTABLISHED=1，ts_agents 行数=1`，3.1 s）。临时日志跑完删除。
+### 11.70 第八十五轮 · KCP 完整消息派发接入 2530 / 2560 / 2600 原生 handler（2026-11-22）
+
+- **工单（用户原话）**：「接 clipboard/screenshot 的 include、core 下发 InlineExecute、扩 bof_chunks、真机验证、32 位 COM + UI/AI persis。」+「子项 6：2530 / 2560 文件传输走真 KCP —— 只定了设计…一行代码没写」+「继续做不要停」「继续验证」。本轮落子项 6 的第二段：KCP lane 收到**已按 `frg` 重组的完整消息**后，不再只做长度截断/丢弃，而是拆出通道号直接交给 2530 / 2560 / 2600 的原生回调 handler，复用分片路径同一套业务逻辑。
+- **方案（已定，不再讨论）**：
+  - KCP 消息载荷格式：`[channel u32 小端][原生回调体]`。通道号只放行 2530（transfer）/ 2560（memfile）/ 2600（screen input）。2530 / 2560 的“文件传输”因此从 UDP mux 直达真实 handler，不再依赖 `0x53` 分片降级。
+  - **不重解析、不另造格式**：`[channel]` 之后的字节就是分片路径重组出来的原生回调体，直接喂 `handle_transfer_callback` / `handle_mem_file_callback` / `handle_screen_input_callback`，保证两条通道行为完全一致。
+  - 三条 handler 都显式包 `PAYLOAD_ENDIAN.scope(PayloadEndian::Le, future)`：KCP 由 Rust agent（Specter / Phantom）发出，固定小端；若不显式压作用域，Archon 的 Be 作用域会把字段读反。
+  - 数据面依赖注入：`ScreenUdpServer` 新增可选 `KcpDataPlane { events, downloads }`。`downloads` 与 HTTP listener 共用同一份 `DownloadTracker`，否则 KCP 来的 2530 list 回调看不到 listener 侧登记的文件。
+  - 没有数据面（`None`）时 **warn 丢弃**，不 panic、不静默；未知通道同样 warn 丢弃。
+- **改动清单（8 改 + 2 新增）**：
+  - `core/src/screen_udp_kcp_dispatch.rs`（新增，131 非空行）：`KCP_CHANNEL_HEADER_LEN = 4`、`KCP_CHAN_TRANSFER = 2530`、`KCP_CHAN_MEMFILE = 2560`、`KCP_CHAN_SCREEN_INPUT = 2600`；`KcpChannelMessageError::{TooShort, UnknownChannel}`；`split_kcp_channel_message`；`dispatch_kcp_message(data_plane, agent_id, message)`。
+  - `core/src/screen_udp.rs`：新增 `pub struct KcpDataPlane`（`events: EventBus` / `downloads: DownloadTracker`，均 `Clone`）；`ScreenUdpServer` 增 `data_plane: Option<KcpDataPlane>`；新增 `bind_with_data_plane(...)`；`bind()` 填 `None`；`run` / `handle_datagram` / `handle_kcp_datagram` 逐层透传；KCP 分支收包后 `while let Some(message) = session.recv()` 逐条派发。11 个测试调用点补 `None`。
+  - `core/src/lib.rs`：注册 `mod screen_udp_kcp_dispatch;`；导出 `KcpDataPlane`。
+  - `core/src/dispatch/mod.rs`：`pub(crate) use` 转发 `handle_transfer_callback` / `handle_mem_file_callback` / `handle_screen_input_callback`。
+  - `core/src/dispatch/transfer/mod.rs`：`handle_transfer_callback` 由 `pub(super)` 提为 `pub(crate)`；`handle_mem_file_callback` 同上，`handle_package_dropped_callback` 保持 `pub(super)`。
+  - `edge/src/listeners/manager/mod.rs`：新增 `pub fn downloads(&self) -> DownloadTracker`，把 listener 的下载表借给屏幕 UDP 数据面。
+  - `app/src/core/boot/screen.rs`：`spawn_screen_udp` 增第 6 参 `data_plane: KcpDataPlane`，改用 `bind_with_data_plane`。
+  - `app/src/core/boot/mod.rs`：装配时传 `KcpDataPlane { events: bus.clone(), downloads: listeners.downloads() }`。
+  - `core/src/dispatch/tests/kcp_lane_dispatch.rs`（新增，163 非空行）+ `core/src/dispatch/tests/mod.rs`：6 条用例。
+- **新用例（6 条，全绿）**：
+  - `split_kcp_channel_message_rejects_short_and_unknown`：2530 放行；3 字节报 `TooShort { actual: 3 }`；9999 报 `UnknownChannel`。
+  - `unknown_channel_is_dropped_without_event`：未知通道 40 ms 窗口内零事件。
+  - `transfer_list_over_kcp_reaches_native_handler`：`DownloadTracker::start` 登记 `file_id=0xABCDEF01` / `progress=500` / `expected_size=1000`，输出含 `secrets.txt` 与 `50.00%`，`extra["RequestID"] == "0"`。
+  - `memfile_over_kcp_broadcasts_registration_result`：`extra["Type"] == "Good"`，`Message` 含 `registered successfully`。
+  - `screen_input_ack_over_kcp_is_silent`：2600 空载荷不产生事件。
+  - `dispatch_without_data_plane_is_dropped`：`None` 不 panic。
+- **质量门（本轮实测）**：
+  - 裸 `cargo check`：exit 0，core / edge / app / master 全 Finished。
+  - `cargo fmt --check`：exit 0（收尾复跑仍 clean）。
+  - `cargo clippy -p smartlink-core -p smartlink-edge -p smartlink-app --all-targets`：本轮新增代码 0 warning。
+  - `cargo test -p smartlink-core --lib -- --test-threads=1`：**2168 passed / 0 failed**（基线 2162，本轮 +6），56 s 级。
+  - `cargo test -p red-cell-common --lib -- --test-threads=1 transport`：**144 passed / 0 failed**（11.66 记录的 109 是旧口径）。
+  - `cargo test -p specter --lib -- --test-threads=1`：**747 passed / 0 failed / 4 ignored**，49.66 s。
+- **偏差**：
+  - `request_id` 固定 `0`：KCP 通道头只有通道号，没有请求号；handler 需要 `u32`，只能填 0。回调 `extra["RequestID"]` 因此恒为 `"0"`，记入已知限制。
+  - 无数据面时丢弃而非默认构造：默认构造会让 KCP 的下载进度写进一个没人读的空表，比丢弃更难排查。
+  - 可见性改动：`handle_transfer_callback` / `handle_mem_file_callback` 从 `pub(super)` 提到 `pub(crate)`，`dispatch/mod.rs` 新增三条 `pub(crate) use`；这是跨兄弟模块复用的最小暴露面。
+  - `KcpDataPlane` 是新增公开类型，`spawn_screen_udp` 签名变更；调用点只有 `app/src/core/boot/mod.rs` 一处。
+- **已知限制**：
+  - 不推屏幕就没有 KCP lane（core 需要先看到屏幕 lane 的 `entry.peer` 才能反查 agent）。
+  - NAT 重绑定那一拍按未知 peer 丢弃；单会话只有单一 `self.peer`，不支持多 endpoint。
+  - 不推流时 `pump_kcp` 节拍被帧间隔拖着走，10 ms tick 只是上界。
+  - 2530 / 2560 / 2600 共用 128 段窗口，谁先占满谁饿死别人。
+  - KCP 通道无 `request_id` 字段，派发固定 0。
+  - `BOF_STASH` 仍线程私有，跨 BOF 线程不共享。
+  - 给 KCP lane 加 `agent_id` 前缀会改线格式，牵动 `KCP_MSS_BYTES` 与 common 全部测试，暂缓。
+- **下一步**：
+  - 第二刀：agent 侧 2530 / 2560 发送改走 `SlTransportSend`（`agent/specter/src/bof_transport.rs`），分片保留为超时 fallback。
+  - 第三刀：agent 启动立即补发一次屏幕 lane 保活包，消除起步延迟。
+  - 之后：clipboard / screenshot 的 `include`、core 主动 `InlineExecute`、真机 `10.10.10.61` 跨机验证、32 位 COM + UI/AI persis、子项 7 UDP 2601 现场回归。

@@ -25,6 +25,7 @@ pub mod payload_builder;
 pub mod platform;
 pub mod preflight;
 pub mod screen_udp;
+mod screen_udp_kcp_dispatch;
 mod screen_udp_kcp_lane;
 pub mod shutdown;
 pub mod sockets;
@@ -59,7 +60,7 @@ pub use logging::{LoggingGuard, LoggingInitError, init_tracing};
 pub use payload_builder::{PayloadBuildError, PayloadBuilderService};
 pub use preflight::{PreflightError, run as run_preflight};
 pub use screen_udp::{
-    DEFAULT_SCREEN_UDP_PORT, RegistryScreenKeys, SCREEN_UDP_MAX_TRACKED_AGENTS,
+    DEFAULT_SCREEN_UDP_PORT, KcpDataPlane, RegistryScreenKeys, SCREEN_UDP_MAX_TRACKED_AGENTS,
     ScreenSessionKeySource, ScreenUdpEndpoint, ScreenUdpServer, init_screen_udp_advertisement,
     screen_udp_endpoint, set_screen_udp_advertised_port,
 };

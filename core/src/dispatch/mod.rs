@@ -55,6 +55,13 @@ use bof_chunks::{
 // `DownloadTracker` is also used from `listeners/`, so it needs crate-level visibility.
 pub use download::DownloadTracker;
 
+// 屏幕 UDP 的 KCP 数据面要从 crate 根拿到 2530 / 2560 / 2600 的原生 handler，
+// 这三个函数原本只在本模块子树内可见，这里按 crate 级转发，避免在
+// `screen_udp_kcp_dispatch` 里重抄一遍解析逻辑。
+pub(crate) use screen_input::handle_screen_input_callback;
+pub(crate) use transfer::handle_mem_file_callback;
+pub(crate) use transfer::handle_transfer_callback;
+
 pub use context::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
 
 // Flatten the context types and constants into this module's namespace so submodules

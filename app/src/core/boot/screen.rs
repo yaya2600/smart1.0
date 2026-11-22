@@ -9,8 +9,8 @@ use std::time::Duration;
 use smartlink_core::agents::AgentRegistry;
 use smartlink_core::database::Database;
 use smartlink_core::screen_udp::{
-    DEFAULT_SCREEN_UDP_PORT, RegistryScreenKeys, ScreenUdpServer, init_screen_udp_advertisement,
-    set_screen_udp_advertised_port,
+    DEFAULT_SCREEN_UDP_PORT, KcpDataPlane, RegistryScreenKeys, ScreenUdpServer,
+    init_screen_udp_advertisement, set_screen_udp_advertised_port,
 };
 use smartlink_core::shutdown::ShutdownController;
 use tracing::warn;
@@ -104,6 +104,7 @@ pub(super) fn spawn_screen_udp(
     shutdown: &ShutdownController,
     bind: Option<&str>,
     advertise_host: Option<&str>,
+    data_plane: KcpDataPlane,
 ) {
     let screen_keys = RegistryScreenKeys::new(database.clone(), agents.clone());
     let screen_shutdown = shutdown.clone();
@@ -115,8 +116,13 @@ pub(super) fn spawn_screen_udp(
         let mut restart_backoff = SCREEN_UDP_RESTART_BACKOFF_MIN;
         while !screen_shutdown.is_shutting_down() {
             let session_started = std::time::Instant::now();
-            match ScreenUdpServer::bind(screen_addr, screen_keys.clone(), screen_shutdown.clone())
-                .await
+            match ScreenUdpServer::bind_with_data_plane(
+                screen_addr,
+                screen_keys.clone(),
+                screen_shutdown.clone(),
+                data_plane.clone(),
+            )
+            .await
             {
                 Ok(server) => {
                     match server.local_addr() {

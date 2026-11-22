@@ -328,6 +328,15 @@ impl ListenerManager {
         self.shutdown.clone()
     }
 
+    /// 屏幕 UDP 的 KCP 数据面与 listener 共用同一份下载表。
+    ///
+    /// 2530 的 `List` 回调只会带回 `file_id`，必须落到 operator 下发时登记的
+    /// 那条活动下载上才能算出进度与落盘路径；两份表一旦分叉，回执会永远
+    /// 找不到对应下载而只留下孤立的字节数。
+    pub fn downloads(&self) -> DownloadTracker {
+        self.downloads.clone()
+    }
+
     /// Enter shutdown mode, wait for tracked callbacks to drain, then stop active listeners.
     pub async fn shutdown(&self, timeout: Duration) -> bool {
         self.shutdown.initiate();

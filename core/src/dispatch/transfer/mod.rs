@@ -25,12 +25,13 @@ pub(super) use beacon_output::handle_beacon_output as handle_beacon_output_callb
 // The `CommandMemFile` and `CommandPackageDropped` callback handlers live in
 // their own submodule; re-export them so the outer dispatch module call sites
 // are unaffected by the extraction.
-pub(super) use mem_file::{handle_mem_file_callback, handle_package_dropped_callback};
+pub(crate) use mem_file::handle_mem_file_callback;
+pub(super) use mem_file::handle_package_dropped_callback;
 
 #[cfg(test)]
 mod tests;
 
-pub(super) async fn handle_transfer_callback(
+pub(crate) async fn handle_transfer_callback(
     events: &EventBus,
     downloads: &DownloadTracker,
     agent_id: u32,

@@ -198,12 +198,18 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
 
     // 屏幕流 UDP：agent 推流与 NACK/IDR 反馈走独立 socket，
     // 与 HTTP listener 分离，避免大帧抢占控制消息的带宽预算。
+    // KCP 数据面复用 listener 的下载表与事件总线：2530 / 2560 / 2600 的 KCP
+    // 完整消息必须落到与 TCP 回调完全相同的落库与广播路径。
     screen::spawn_screen_udp(
         &database,
         &agents,
         &shutdown,
         options.screen_udp_bind.as_deref(),
         options.screen_udp_advertise_host.as_deref(),
+        smartlink_core::screen_udp::KcpDataPlane {
+            events: bus.clone(),
+            downloads: listeners.downloads(),
+        },
     );
 
     // 第七步：上传会话表与关机排空预算。

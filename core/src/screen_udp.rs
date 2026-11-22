@@ -34,6 +34,8 @@ use tracing::{debug, info, warn};
 
 use crate::agents::AgentRegistry;
 use crate::database::Database;
+use crate::dispatch::DownloadTracker;
+use crate::events::EventBus;
 use crate::frame_sink::FrameSink;
 use crate::screen_udp_kcp_lane::{KCP_LANE_TICK_US, now_ms, try_take_kcp};
 use crate::shutdown::ShutdownController;
@@ -230,6 +232,19 @@ struct AgentUdpEntry {
     kcp_outbox: Vec<Vec<u8>>,
 }
 
+/// KCP 数据面上下文：与 dispatcher 共用同一份事件总线与下载表。
+///
+/// 2530 / 2560 / 2600 的原生 handler 需要 `EventBus` 广播回执、需要
+/// `DownloadTracker` 把 `List` 回执对上 operator 下发时登记的那条下载。屏幕
+/// UDP 线程与 listener 线程同进程，直接持有克隆即可，不经过任何 RPC。
+#[derive(Clone, Debug)]
+pub struct KcpDataPlane {
+    /// 进程内事件总线，与 listener 共用。
+    pub events: EventBus,
+    /// 活动下载表，按 `agent_id + file_id` 匹配 operator 下发时登记的那条。
+    pub downloads: DownloadTracker,
+}
+
 /// 屏幕流 UDP 服务。
 pub struct ScreenUdpServer<S> {
     /// 所有 agent 共用的监听 socket。
@@ -240,6 +255,8 @@ pub struct ScreenUdpServer<S> {
     shutdown: ShutdownController,
     /// 测试可注入时钟；`None` 表示使用生产默认的 [`ScreenClock`]。
     clock: Option<Box<dyn ScreenUdpClock>>,
+    /// KCP 通道消息的数据面；`None` 表示只跑屏幕 lane（单测默认）。
+    data_plane: Option<KcpDataPlane>,
 }
 
 /// 判断一次 `recv_from` 失败是否属于可恢复的瞬时网络错误。
@@ -277,7 +294,22 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
     /// 需要的话可以在 `bind` 之后读 `local_addr` 处理端口 0 的测试场景。
     pub async fn bind(addr: SocketAddr, keys: S, shutdown: ShutdownController) -> io::Result<Self> {
         let socket = UdpSocket::bind(addr).await?;
-        Ok(Self { socket, keys, shutdown, clock: None })
+        Ok(Self { socket, keys, shutdown, clock: None, data_plane: None })
+    }
+
+    /// 绑定 UDP 地址并挂上 KCP 数据面；生产启动走这里。
+    ///
+    /// 数据面只在收到 KCP 完整消息时才被读取，绑定阶段不触碰事件总线，
+    /// 因此与 [`Self::bind`] 一样可以安全重试。
+    pub async fn bind_with_data_plane(
+        addr: SocketAddr,
+        keys: S,
+        shutdown: ShutdownController,
+        data_plane: KcpDataPlane,
+    ) -> io::Result<Self> {
+        let mut server = Self::bind(addr, keys, shutdown).await?;
+        server.data_plane = Some(data_plane);
+        Ok(server)
     }
 
     /// 绑定 UDP 地址并注入测试时钟；生产代码请使用 [`Self::bind`]。
@@ -307,7 +339,7 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
 
     /// 进入事件循环，直到停机通知到达或 socket 出现不可恢复错误。
     pub async fn run(self) -> io::Result<()> {
-        let Self { socket, keys, shutdown, clock } = self;
+        let Self { socket, keys, shutdown, clock, data_plane } = self;
         // 生产路径没有注入时钟，这里回落到基于 `Instant` 的默认实现。
         let clock: Box<dyn ScreenUdpClock> = clock.unwrap_or_else(|| Box::new(ScreenClock::new()));
         let hub = FrameSink::global();
@@ -395,8 +427,16 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                         Ok((len, peer)) => {
                             // 收包后重新取时刻：`now_us` 上面那份可能已经过期。
                             let now_us = clock.now_us();
-                            handle_datagram(&mut entries, &keys, hub, &buffer[..len], peer, now_us)
-                                .await;
+                            handle_datagram(
+                                &mut entries,
+                                &keys,
+                                hub,
+                                data_plane.as_ref(),
+                                &buffer[..len],
+                                peer,
+                                now_us,
+                            )
+                            .await;
                         }
                         // 信号打断不是错误，回到循环顶部继续。
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -458,6 +498,7 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
     entries: &mut HashMap<u32, AgentUdpEntry>,
     keys: &S,
     hub: &FrameSink,
+    data_plane: Option<&KcpDataPlane>,
     datagram: &[u8],
     peer: SocketAddr,
     now_us: u64,
@@ -466,7 +507,7 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
     // 失败。判别式同时要求「首字节是 KCP 标识」和「剩余字节能解出一个合法
     // 段」，所以屏幕 IdrRequest（同样以 0x02 开头）不会被吞。
     if let Some(packet) = try_take_kcp(datagram) {
-        handle_kcp_datagram(entries, keys, packet, peer, now_us).await;
+        handle_kcp_datagram(entries, keys, data_plane, packet, peer, now_us).await;
         return;
     }
 
@@ -542,6 +583,7 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
 async fn handle_kcp_datagram<S: ScreenSessionKeySource>(
     entries: &mut HashMap<u32, AgentUdpEntry>,
     keys: &S,
+    data_plane: Option<&KcpDataPlane>,
     packet: &[u8],
     peer: SocketAddr,
     now_us: u64,
@@ -572,9 +614,19 @@ async fn handle_kcp_datagram<S: ScreenSessionKeySource>(
         // KCP 包同样算该 agent 活着：否则纯文件传输期间屏幕通道 60 秒没包就
         // 会被当作空闲会话回收，下一次传输又要重新等保活把条目注册回来。
         entry.last_seen_us = now_us;
+        // 先喂段、再抽干完整消息：`recv` 只能 `&mut session`，抽完立即
+        // 归还借用，之后逐条 await 派发才不会把可变借用带进 await。
+        let mut messages: Vec<Vec<u8>> = Vec::new();
         if let Some(session) = entry.kcp.as_mut() {
             let replies = session.on_datagram(packet, now_ms(now_us));
             entry.kcp_outbox.extend(replies);
+            while let Some(message) = session.recv() {
+                messages.push(message);
+            }
+        }
+        for message in messages {
+            crate::screen_udp_kcp_dispatch::dispatch_kcp_message(data_plane, agent_id, &message)
+                .await;
         }
     }
 }
@@ -810,7 +862,7 @@ mod tests {
         let mut entries = HashMap::new();
 
         for datagram in &datagrams {
-            handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
+            handle_datagram(&mut entries, &keys, &hub, None, datagram, peer(), T0_US).await;
         }
 
         assert_eq!(entries.len(), 1, "首次收到该 agent 的数据报后应建立通道");
@@ -836,7 +888,7 @@ mod tests {
         let mut entries = HashMap::new();
 
         for datagram in &datagrams {
-            handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
+            handle_datagram(&mut entries, &keys, &hub, None, datagram, peer(), T0_US).await;
         }
 
         let received = hub.latest(AGENT_ID).expect("IDR 帧应写入快照槽");
@@ -859,7 +911,7 @@ mod tests {
         let keys = keys_for(newcomer, &TEST_KEY);
         let hub = FrameSink::new();
 
-        handle_datagram(&mut entries, &keys, &hub, &datagrams[0], peer(), T0_US).await;
+        handle_datagram(&mut entries, &keys, &hub, None, &datagrams[0], peer(), T0_US).await;
 
         assert_eq!(entries.len(), SCREEN_UDP_MAX_TRACKED_AGENTS, "表满时不能扩容");
         assert!(!entries.contains_key(&newcomer), "表满时新 agent 必须被拒");
@@ -873,7 +925,7 @@ mod tests {
         let datagrams = p_frame_datagrams(AGENT_ID, &test_payload(64), T0_US);
 
         for datagram in &datagrams {
-            handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
+            handle_datagram(&mut entries, &keys, &hub, None, datagram, peer(), T0_US).await;
         }
 
         assert!(entries.is_empty(), "没有密钥时不应建立通道");
@@ -955,7 +1007,7 @@ mod tests {
         let keys = keys_for(AGENT_ID, &TEST_KEY);
         let mut entries = HashMap::new();
         for datagram in &datagrams {
-            handle_datagram(&mut entries, &keys, &hub, datagram, peer(), T0_US).await;
+            handle_datagram(&mut entries, &keys, &hub, None, datagram, peer(), T0_US).await;
         }
 
         let entry = entries.get_mut(&AGENT_ID).unwrap();
@@ -1101,12 +1153,12 @@ mod tests {
 
         // KCP 段头里没有 agent_id，必须先由屏幕 lane 把这个 peer 注册进表。
         let screen = p_frame_datagrams(AGENT_ID, &test_payload(256), T0_US);
-        handle_datagram(&mut entries, &keys, &hub, &screen[0], peer(), T0_US).await;
+        handle_datagram(&mut entries, &keys, &hub, None, &screen[0], peer(), T0_US).await;
         assert!(entries.contains_key(&AGENT_ID));
 
         let later = T0_US + 5_000;
         let datagram = kcp_datagram(KcpCommand::Push, 0, b"file-chunk");
-        handle_datagram(&mut entries, &keys, &hub, &datagram, peer(), later).await;
+        handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), later).await;
 
         let entry = entries.get_mut(&AGENT_ID).unwrap();
         let session = entry.kcp.as_ref().expect("KCP 段到达后应建立 lane 会话");
@@ -1129,7 +1181,7 @@ mod tests {
         let keys = keys_for(AGENT_ID, &TEST_KEY);
         let mut entries = HashMap::new();
         let datagram = kcp_datagram(KcpCommand::Push, 0, b"orphan");
-        handle_datagram(&mut entries, &keys, &hub, &datagram, peer(), T0_US).await;
+        handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US).await;
         assert!(entries.is_empty(), "未知 peer 的 KCP 段不得凭空建表项");
     }
 
@@ -1152,7 +1204,7 @@ mod tests {
         assert_eq!(datagram_type(&idr), ScreenUdpDatagramType::IdrRequest);
         entries.insert(AGENT_ID, entry);
 
-        handle_datagram(&mut entries, &keys, &hub, &idr, peer(), T0_US).await;
+        handle_datagram(&mut entries, &keys, &hub, None, &idr, peer(), T0_US).await;
 
         let entry = entries.get(&AGENT_ID).unwrap();
         assert!(entry.kcp.is_none(), "屏幕 IdrRequest 不得建立 KCP 会话");
@@ -1168,7 +1220,7 @@ mod tests {
         entries.insert(AGENT_ID, new_entry(AGENT_ID, T0_US));
 
         let datagram = kcp_datagram(KcpCommand::Push, 0, b"no-key");
-        handle_datagram(&mut entries, &keys, &hub, &datagram, peer(), T0_US + 1_000).await;
+        handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US + 1_000).await;
 
         let entry = entries.get(&AGENT_ID).unwrap();
         assert!(entry.kcp.is_none(), "取不到会话密钥时不得建 KCP 会话");
@@ -1197,7 +1249,7 @@ mod tests {
         };
         segment.encode(b"wrong-conv", &mut datagram).unwrap();
 
-        handle_datagram(&mut entries, &keys, &hub, &datagram, peer(), T0_US).await;
+        handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US).await;
 
         let entry = entries.get(&AGENT_ID).unwrap();
         assert!(entry.kcp.is_some(), "段头合法时会先建会话，conv 由会话自己比对");

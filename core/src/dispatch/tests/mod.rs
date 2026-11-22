@@ -8,6 +8,7 @@ mod common;
 mod config;
 mod core;
 mod filesystem;
+mod kcp_lane_dispatch;
 mod kerberos;
 mod kerberos_persist;
 mod network_token_kerberos;
