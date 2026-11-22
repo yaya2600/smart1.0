@@ -2030,3 +2030,23 @@ test result: ok · 29.87s
 - **偏差**：无实现改动；本轮仅为上一轮遗留 WIP 补格式门与验证证据。
 - **已知限制**：同 11.70 / 11.71（KCP lane 前置依赖屏幕推流、request_id 固定 0、BOF_STASH 线程私有等）。
 - **下一步**：同 11.71——第二刀 agent 侧 2530/2560 改走 `SlTransportSend`；第三刀启动补发屏幕保活包；之后 clipboard / screenshot 的 `include`、core 主动 `InlineExecute`、真机 `10.10.10.61` 跨机验证、32 位 COM + UI/AI persis、子项 7 UDP 2601 现场回归。
+
+### 11.73 第八十八轮 · 启动流程容错降级（P1-1/P1-2/P1-3/P2-4）（2026-11-22）
+
+- **工单（用户原话）**：「按 **P1-1 → P1-2 → P1-3 → P2-4** 的顺序动手改？改完跑 `cargo fmt --check` / `clippy` / 裸 `cargo check` / 对应单测，然后提交并推送」。
+- **动因**：启动链路上有四处「配置不可用就直接退出」，与屏幕 UDP、payload 工具链已有的「降级 + 告警 + 界面可修」策略不一致：证书缺一个文件整机起不来、一个 listener 失败拖死整批、boot 失败 release 版无任何可见提示、exe 同级目录只读时日志初始化直接失败。
+- **本轮动作**（4 项，7 个文件 + 计划文档）：
+  - **P1-1 证书缺失降级**：`core/src/preflight.rs:76` `verify_listener_tls_certs` 返回 `()`，缺证书/私钥改 `warn!` + `continue`，只有主密钥不可用仍是致命错误；删除 `PreflightError::TlsCertNotFound` / `TlsKeyNotFound` 两个变体。
+  - **P1-2 listener 起不来降级**：`edge/src/listeners/manager/mod.rs:557` `restore_running` 去掉 `first_error` 收集，单项失败（非 `ListenerAlreadyRunning`）打 `warn!` 后继续，恒 `Ok(())`；`app/src/core/boot/listeners.rs:16` `start_created_listeners` 同样改为告警继续。
+  - **P1-3 boot 失败可见提示**：`master/src-tauri/src/lib.rs:181` `report_startup_error` 返回 `Option<PathBuf>`，按 exe 同级 → `%LOCALAPPDATA%\SmartLink` → 临时目录逐级尝试；boot 失败分支先取路径再 `show_startup_notice` 弹窗并提示诊断文件位置。
+  - **P2-4 日志目录降级**：`core/src/logging/init.rs:23` 新增 `active_log_directory()`（`OnceLock` 记录本进程实际目录），`:31` `candidate_log_directories` 按请求目录 → 平台用户目录 → 临时目录排序去重，`:78` `open_file_writer` 逐个尝试并在降级时 `eprintln!`（tracing 未初始化）；`app/src/core/dispatch/misc.rs:100` `paths()` 与 `master/src-tauri/src/commands/logs.rs:37` `log_directory()` 改为读 `active_log_directory()`，日志页与系统信息不再指向空目录。
+- **质量门（本轮实测）**：
+  - `cargo fmt --check`：exit 0。
+  - 裸 `cargo clippy`：exit 0；修复本轮引入的 `collapsible_if`（`master/src-tauri/src/lib.rs`），零新增警告（`specter` 27 条为既有项）。
+  - 裸 `cargo check`：exit 0（core / edge / app / master 全 Finished）。
+  - `cargo test -p smartlink-core --lib -- --test-threads=1`：**2170 passed / 0 failed**。
+  - `cargo test -p smartlink-edge --lib -- --test-threads=1`：**167 passed / 0 failed**。
+  - `cargo test -p smartlink-app --lib -- --test-threads=1`：**100 passed / 0 failed**。
+- **偏差**：`core/src/logging/mod.rs` 的子进程测试由「不可写目录必须报错」改为「不可写目录必须降级成功」，与 P2-4 语义同步；`core/src/logging/init.rs` 中降级提示刻意用 `eprintln!`，因为此刻 tracing 订阅器尚未安装。
+- **已知限制**：降级后的日志目录不会回写 profile，重启后仍先尝试原目录；同一进程只记录第一次成功的目录（`OnceLock`），重复初始化不会改口径；master 无 lib 单测，靠 `cargo check` 覆盖。
+- **下一步**：真机验证「只读安装目录 + 缺证书 + 坏 listener」三种组合的启动表现；确认日志页在降级后能直接跟随到 `%LOCALAPPDATA%\SmartLink\logs`。

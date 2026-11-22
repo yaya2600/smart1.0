@@ -550,33 +550,30 @@ impl ListenerManager {
 
     /// Start listeners that were last persisted in the running state.
     ///
-    /// Every persisted `Running` listener is attempted, even if earlier ones
-    /// fail to start.  `start()` already transitions a failed listener to
-    /// `Error` in the database with a descriptive `last_error` message, so
-    /// continuing the loop ensures no listener is left stranded in a stale
-    /// `Running` state without a live runtime behind it.  If any listener
-    /// failed to start, the first error is returned after the full pass.
+    /// 单个 listener 启动失败只告警，不阻断整体启动：`start()` 已把失败条目落库为
+    /// `Error` 并写入 `last_error`，界面就是修正配置的地方。任一失败都继续处理后续
+    /// 条目，避免一个坏配置把其他 listener 一起拖死。
     #[instrument(skip(self))]
     pub async fn restore_running(&self) -> Result<(), ListenerManagerError> {
         let listeners = self.repository().list().await?;
 
-        let mut first_error: Option<ListenerManagerError> = None;
         for listener in listeners {
             if listener.state.status == ListenerStatus::Running
                 && let Err(error) = self.start(&listener.name).await
             {
                 // 已经在运行属于幂等达成，不是失败：启动同步阶段可能已被前面的步骤拉起
-                // （例如 sync_profile 的重复-更新路径重启了该 listener），这里不能再当错误冒泡。
+                // （例如 sync_profile 的重复-更新路径重启了该 listener），这里不能再当错误上报。
                 if !matches!(error, ListenerManagerError::ListenerAlreadyRunning { .. }) {
-                    first_error.get_or_insert(error);
+                    warn!(
+                        listener = %listener.name,
+                        error = %error,
+                        "listener 恢复启动失败，状态已落库为 Error；请在界面修正"
+                    );
                 }
             }
         }
 
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     async fn delete_removed_profile_listener_locked(

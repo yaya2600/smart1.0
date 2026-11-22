@@ -1,3 +1,6 @@
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
 use red_cell_common::config::{LogFormat, Profile};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -8,20 +11,103 @@ use super::config::{
     LoggingGuard, LoggingInitError, ResolvedFileLoggingConfig, ResolvedLoggingConfig,
     resolve_logging_config,
 };
-use super::file_writer::{MAX_FILE_BYTES, SizeRollingWriter};
+use super::file_writer::{LOG_DIR_NAME, MAX_FILE_BYTES, SizeRollingWriter};
 
-/// 按解析结果打开文件日志写入器。
+/// 本次进程实际生效的文件日志目录；未启用文件日志时为 None。
 ///
-/// 目录与文件分两步报错：目录建不出来时错误信息直接指向目录（部署侧多半是权限问题），
-/// 目录可用但文件打不开时指向具体目录，由日志系统继续报底层 IO 原因。
+/// 日志初始化可能因权限问题降级到别的目录，命令层要读同一份结果，
+/// 否则「系统信息」与「日志页」会指向一个不存在的空目录。
+static ACTIVE_LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// 返回本进程实际落盘的日志目录，供系统信息页与日志页对齐显示。
+pub fn active_log_directory() -> Option<PathBuf> {
+    ACTIVE_LOG_DIR.get().cloned()
+}
+
+/// 候选日志目录：请求目录 → 平台用户目录 → 系统临时目录。
+///
+/// 出库版常被放到只读目录（如 `Program Files`），exe 同级 `logs/` 建不出来；
+/// 启动直接失败会让用户彻底没有日志可查，因此按固定顺序找一个可写位置。
+fn candidate_log_directories(requested: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![requested.to_path_buf()];
+
+    #[cfg(windows)]
+    {
+        // Windows 约定：本地应用数据放在 %LOCALAPPDATA%，普通用户可写。
+        if let Some(local) =
+            std::env::var("LOCALAPPDATA").ok().filter(|value| !value.trim().is_empty())
+        {
+            candidates.push(PathBuf::from(local).join("SmartLink").join(LOG_DIR_NAME));
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        // XDG 规范：状态类文件放 $XDG_STATE_HOME，缺省 ~/.local/state。
+        let state_base = std::env::var("XDG_STATE_HOME")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|home| PathBuf::from(home).join(".local").join("state"))
+            });
+        if let Some(base) = state_base {
+            candidates.push(base.join("smartlink").join(LOG_DIR_NAME));
+        }
+    }
+
+    candidates.push(std::env::temp_dir().join("smartlink-logs"));
+
+    // 请求目录可能与平台目录重合，去重避免重复尝试同一路径。
+    let mut unique: Vec<PathBuf> = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if !unique.contains(&candidate) {
+            unique.push(candidate);
+        }
+    }
+    unique
+}
+
+/// 按候选顺序打开文件写入器；第一个可用目录生效，全部失败才报错。
+///
+/// 成功目录与请求目录不同时用 `eprintln!` 记录降级——此刻 `tracing` 尚未初始化，
+/// 用 `warn!` 只会把消息丢掉。
 fn open_file_writer(
     file: &ResolvedFileLoggingConfig,
 ) -> Result<SizeRollingWriter, LoggingInitError> {
-    std::fs::create_dir_all(&file.directory).map_err(|source| {
-        LoggingInitError::CreateLogDirectory { path: file.directory.clone(), source }
-    })?;
-    SizeRollingWriter::new(&file.directory, &file.prefix, MAX_FILE_BYTES)
-        .map_err(|source| LoggingInitError::OpenLogFile { path: file.directory.clone(), source })
+    let candidates = candidate_log_directories(&file.directory);
+    let mut first_error: Option<std::io::Error> = None;
+
+    for candidate in candidates {
+        match SizeRollingWriter::new(&candidate, &file.prefix, MAX_FILE_BYTES) {
+            Ok(writer) => {
+                if candidate != file.directory {
+                    eprintln!(
+                        "SmartLink 日志目录不可写，已降级到 {}（原请求 {}）",
+                        candidate.display(),
+                        file.directory.display()
+                    );
+                }
+                // 记录实际目录供系统信息页与日志页读取；重复初始化时保留第一次结果。
+                let _ = ACTIVE_LOG_DIR.set(candidate);
+                return Ok(writer);
+            }
+            Err(source) => {
+                if first_error.is_none() {
+                    first_error = Some(source);
+                }
+            }
+        }
+    }
+
+    Err(LoggingInitError::CreateLogDirectory {
+        path: file.directory.clone(),
+        // 候选表至少包含请求目录；仍为空时给一个可读的兜底错误，避免 panic。
+        source: first_error.unwrap_or_else(|| std::io::Error::other("日志目录候选为空")),
+    })
 }
 
 /// 初始化全局 `tracing` 订阅器。
@@ -32,7 +118,8 @@ fn open_file_writer(
 /// - 带 `file` 时在上述控制台输出之外，再追加一路写文件的 subscriber layer。
 ///
 /// 文件日志默认开启（见 [`super::config::resolve_logging_config`]），
-/// 单文件 50 MB、`01..=20` 循环覆盖，路径固定在 exe 同级 `logs/`。
+/// 单文件 50 MB、`01..=20` 循环覆盖；默认目录是 exe 同级 `logs/`，
+/// 不可写时自动降级到用户目录或系统临时目录，不阻断启动。
 pub fn init_tracing(
     profile: Option<&Profile>,
     debug_logging: bool,

@@ -18,7 +18,7 @@ mod fs_util;
 mod local_fs;
 
 use std::io::Write;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use smartlink_app::{BootOptions, Core};
@@ -173,26 +173,43 @@ fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// 记录启动失败：终端 stderr + exe 同级诊断文件。
+/// 记录启动失败：终端 stderr + 诊断文件；返回实际写入的路径。
 ///
-/// release 版 `windows_subsystem = "windows"` 没有控制台，双击失败时用户只看得到
-/// 窗口闪一下。把错误追加到 exe 同级的固定文件，至少留下可排查的文字证据。
-fn report_startup_error(message: &str) {
+/// release 版没有控制台，双击失败时用户只看得到窗口闪一下。按
+/// exe 同级 → `%LOCALAPPDATA%\SmartLink` → 系统临时目录依次尝试，
+/// 第一个可写的目录留下文字证据；全失败返回 None，由调用方提示。
+fn report_startup_error(message: &str) -> Option<PathBuf> {
     eprintln!("{message}");
 
-    let log_dir = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .unwrap_or_else(std::env::temp_dir);
-    let log_path = log_dir.join(STARTUP_ERROR_LOG_NAME);
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
 
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
-        let _ = writeln!(file, "[unix={timestamp}] {message}");
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.to_path_buf());
     }
+    if let Some(local) = std::env::var("LOCALAPPDATA").ok().filter(|value| !value.trim().is_empty())
+    {
+        candidates.push(PathBuf::from(local).join("SmartLink"));
+    }
+    candidates.push(std::env::temp_dir());
+
+    for dir in candidates {
+        if std::fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        let log_path = dir.join(STARTUP_ERROR_LOG_NAME);
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)
+        {
+            let _ = writeln!(file, "[unix={timestamp}] {message}");
+            return Some(log_path);
+        }
+    }
+    None
 }
 
 /// 创建主窗口。
@@ -239,7 +256,7 @@ pub fn run() {
             return;
         }
         SingleInstance::PortBusy => {
-            report_startup_error(&format!(
+            let _ = report_startup_error(&format!(
                 "本地单例端口 {SINGLE_INSTANCE_PORT} 被其他程序占用，无法区分是否已有实例"
             ));
             show_startup_notice(
@@ -259,8 +276,18 @@ pub fn run() {
     let core = match tauri::async_runtime::block_on(Core::boot(options)) {
         Ok(core) => Arc::new(core),
         Err(error) => {
-            // 日志可能尚未就绪（例如日志目录不可写），只能用 stderr 兜底。
-            report_startup_error(&format!("SmartLink 启动失败：{error}"));
+            // 日志可能尚未就绪（例如日志目录不可写），只能把诊断写进文件并弹窗，
+            // 否则 release 双击启动失败时用户看不到任何原因。
+            let message = format!("SmartLink 启动失败：{error}");
+            let path = report_startup_error(&message);
+            let where_hint = path
+                .as_ref()
+                .map(|path| format!("诊断信息已写入：{}", path.display()))
+                .unwrap_or_else(|| "诊断信息写入失败，请检查安装目录权限。".to_string());
+            show_startup_notice(
+                "SmartLink 启动失败",
+                &format!("{error}\n\n{where_hint}\n请修正配置后重试。"),
+            );
             std::process::exit(1);
         }
     };
@@ -364,7 +391,7 @@ pub fn run() {
         Ok(app) => app,
         Err(error) => {
             // 应用没起来就先把已经启动的 listener 与数据库收干净。
-            report_startup_error(&format!("Tauri 应用初始化失败：{error}"));
+            let _ = report_startup_error(&format!("Tauri 应用初始化失败：{error}"));
             tauri::async_runtime::block_on(shutdown_core.shutdown());
             std::process::exit(1);
         }

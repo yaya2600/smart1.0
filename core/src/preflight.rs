@@ -1,7 +1,8 @@
 //! 启动前置检查（preflight）。
 //!
-//! 在 master 拉起 listener、绑定端口之前跑一遍，任何一项失败都直接返回错误，
-//! 由上层写日志并退出，避免进程带着坏配置继续跑。
+//! 只把「主密钥不可用」当成致命错误：密钥坏了数据库打不开，进程就该退出。
+//! listener 的 TLS 证书缺失只在日志里告警——HTTPS listener 会在启动该条时
+//! 失败并落库为 Error，用户在界面修正路径即可，不该拖垮整个进程。
 
 use std::path::Path;
 
@@ -27,24 +28,6 @@ pub enum PreflightError {
     /// 加解密往返后的明文与原文不一致。
     #[error("preflight: 主密钥往返校验明文不一致，密钥文件已损坏")]
     MasterKeyMismatch,
-
-    /// HTTPS listener 声明的证书文件不存在。
-    #[error("preflight: listener '{listener}' 的 TLS 证书文件不存在: {path}")]
-    TlsCertNotFound {
-        /// 出问题的 listener 名称。
-        listener: String,
-        /// 缺失的证书路径。
-        path: String,
-    },
-
-    /// HTTPS listener 声明的私钥文件不存在。
-    #[error("preflight: listener '{listener}' 的 TLS 私钥文件不存在: {path}")]
-    TlsKeyNotFound {
-        /// 出问题的 listener 名称。
-        listener: String,
-        /// 缺失的私钥路径。
-        path: String,
-    },
 }
 
 /// 依次执行全部前置检查，全部通过后打印启动横幅。
@@ -58,7 +41,7 @@ pub fn run(
 ) -> Result<(), PreflightError> {
     verify_master_key(master_key)?;
     let listener_count = verify_listeners(listeners);
-    verify_listener_tls_certs(listeners)?;
+    verify_listener_tls_certs(listeners);
     log_startup_banner(listener_count, database_path);
     Ok(())
 }
@@ -89,8 +72,8 @@ fn verify_listeners(listeners: &[ListenerConfig]) -> usize {
     count
 }
 
-/// 逐个确认 HTTPS listener 的证书与私钥文件存在。
-fn verify_listener_tls_certs(listeners: &[ListenerConfig]) -> Result<(), PreflightError> {
+/// 逐个检查 HTTPS listener 的证书与私钥文件；缺失只告警，不阻断启动。
+fn verify_listener_tls_certs(listeners: &[ListenerConfig]) {
     for listener in listeners {
         let ListenerConfig::Http(config) = listener;
         // 明文 HTTP listener 不需要证书，直接跳过。
@@ -102,20 +85,23 @@ fn verify_listener_tls_certs(listeners: &[ListenerConfig]) -> Result<(), Preflig
         };
 
         if !Path::new(&cert_config.cert).is_file() {
-            return Err(PreflightError::TlsCertNotFound {
-                listener: config.name.clone(),
-                path: cert_config.cert.clone(),
-            });
+            warn!(
+                listener = %config.name,
+                path = %cert_config.cert,
+                "HTTPS listener 的 TLS 证书文件缺失，该 listener 启动时会失败；请在界面修正或删除"
+            );
+            continue;
         }
         if !Path::new(&cert_config.key).is_file() {
-            return Err(PreflightError::TlsKeyNotFound {
-                listener: config.name.clone(),
-                path: cert_config.key.clone(),
-            });
+            warn!(
+                listener = %config.name,
+                path = %cert_config.key,
+                "HTTPS listener 的 TLS 私钥文件缺失，该 listener 启动时会失败；请在界面修正或删除"
+            );
+            continue;
         }
         info!(listener = %config.name, cert = %cert_config.cert, "listener TLS 证书校验通过");
     }
-    Ok(())
 }
 
 /// 打印一次性启动横幅，方便事后从日志复盘本次运行配置。
@@ -169,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_tls_cert_is_rejected() {
+    fn missing_tls_cert_only_warns() {
         let missing = std::env::temp_dir().join("definitely-missing-preflight-cert.pem");
         let listener: ListenerConfig = serde_json::from_value(serde_json::json!({
             "protocol": "http",
@@ -188,13 +174,7 @@ mod tests {
         }))
         .expect("secure listener JSON 应能解析");
 
-        let err = verify_listener_tls_certs(&[listener]).unwrap_err();
-        match err {
-            PreflightError::TlsCertNotFound { listener, .. } => {
-                assert_eq!(listener, "secure-test");
-            }
-            other => panic!("期望 TlsCertNotFound，实际为 {other}"),
-        }
+        verify_listener_tls_certs(&[listener]);
     }
 
     #[test]

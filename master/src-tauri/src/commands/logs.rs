@@ -1,18 +1,15 @@
-//! 运行日志页命令：只读本进程 exe 同级的 `logs/` 目录。
+//! 运行日志页命令：只读当前进程实际在写的日志目录。
 //!
-//! 为什么不复用 core 的日志模块：`core::logging` 只公开
-//! `init_tracing / LoggingGuard / LoggingInitError`，没有「取当前日志目录」
-//! 的公开接口。这里按 `current_exe().parent()/logs` 自行推导，口径与
-//! `core/src/logging/file_writer.rs::default_log_directory()` 一致。
-//!
-//! 已知取舍：如果 profile 显式配置了 `Logging.File.Directory`，日志会落在
-//! 那个自定义目录，本页看不到。当前 `profiles/*.yaotl` 都没有 `Logging`
-//! 段，实际运行目录就是 exe 同级 `logs/`；等真的需要自定义目录时，再让
-//! core 暴露一个只读 getter，而不是在命令层猜第二套规则。
+//! 目录来源以 core 为准：`logging::active_log_directory()` 返回初始化时
+//! 真正打开成功的目录（含 exe 同级不可写时降级到 `%LOCALAPPDATA%` 或
+//! 临时目录的情况）；初始化尚未执行或失败时回退到
+//! `default_log_directory()`（exe 同级 `logs/`），保证页面仍能给出路径。
+//! 命令层不再自行猜第二套规则，避免「日志写在 A、页面读 B」。
 //!
 //! 读取模型：前端拿 `offset`（已读到的字节偏移）轮询 `logs_tail`，
 //! 只传增量，不整文件重读；文件被 20 份环形覆盖截断时 `offset > size`，
 //! 返回 `reset = true` 让前端清屏后从文件头重新跟随。
+//!
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -36,21 +33,24 @@ const MAX_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 /// 单次读取下限；0 字节读取没有意义，统一抬到 1。
 const MIN_TAIL_BYTES: u64 = 1;
 
-/// 推导日志目录：优先 exe 所在目录，其次当前工作目录，最后退相对路径。
+/// 推导日志目录：以 core 的实际写入目录为准，取不到才按老规则兜底。
 ///
-/// 三级兜底是为了 `current_exe()` 在某些受限环境下失败的场景，
-/// 保证命令永远返回一个可读路径，而不是直接报错。
+/// 顺序：`active_log_directory()`（初始化时打开成功的目录，可能已降级）
+/// → `default_log_directory()`（exe 同级 `logs/`）→ 命令层三级兜底。
+/// 最后一层只为 `current_exe()` 在受限环境失败时仍能返回路径，不让页面报错。
 fn log_directory() -> PathBuf {
-    match std::env::current_exe() {
-        Ok(exe) => match exe.parent() {
-            Some(dir) => dir.join(LOG_DIR_NAME),
-            None => PathBuf::from(LOG_DIR_NAME),
-        },
-        Err(_) => match std::env::current_dir() {
-            Ok(dir) => dir.join(LOG_DIR_NAME),
-            Err(_) => PathBuf::from(LOG_DIR_NAME),
-        },
-    }
+    smartlink_core::logging::active_log_directory()
+        .or_else(|| smartlink_core::logging::default_log_directory().ok())
+        .unwrap_or_else(|| match std::env::current_exe() {
+            Ok(exe) => match exe.parent() {
+                Some(dir) => dir.join(LOG_DIR_NAME),
+                None => PathBuf::from(LOG_DIR_NAME),
+            },
+            Err(_) => match std::env::current_dir() {
+                Ok(dir) => dir.join(LOG_DIR_NAME),
+                Err(_) => PathBuf::from(LOG_DIR_NAME),
+            },
+        })
 }
 
 /// 校验前端传来的文件名：必须是纯文件名且以 `.log` 结尾。

@@ -103,15 +103,16 @@ fn paths(core: &Core) -> Result<Value, ToolError> {
     let database_size_bytes = database_file_size(&core.database_path);
     // 抓取结果目录与数据库同卷，供排障时直接定位产物。
     let loot_dir = core.db.loot_dir();
-    // 日志目录与 `init_tracing` 共用同一处推导：exe 同级 `logs/`。
-    let logs_dir = smartlink_core::logging::default_log_directory();
+    // 日志目录与 `init_tracing` 共用同一处推导；降级后取实际生效目录。
+    let logs_dir = smartlink_core::logging::active_log_directory()
+        .or_else(|| smartlink_core::logging::default_log_directory().ok());
 
     Ok(json!({
         "data_dir": &core.data_dir,
         "database_path": &core.database_path,
         "database_size_bytes": database_size_bytes,
         "loot_dir": loot_dir.display().to_string(),
-        "logs_dir": logs_dir.ok().map(|dir| dir.display().to_string()),
+        "logs_dir": logs_dir.map(|dir| dir.display().to_string()),
     }))
 }
 

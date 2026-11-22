@@ -5,7 +5,7 @@ mod init;
 #[allow(unused_imports)]
 pub use config::{LoggingGuard, LoggingInitError};
 pub use file_writer::default_log_directory;
-pub use init::{init_tracing, init_tracing_with_filter_override};
+pub use init::{active_log_directory, init_tracing, init_tracing_with_filter_override};
 
 #[cfg(test)]
 mod tests {
@@ -143,7 +143,7 @@ mod tests {
                     Ok(_) => panic!("invalid filter should not initialize tracing"),
                 }
             }
-            "create_log_dir_error" => {
+            "unwritable_log_dir_falls_back" => {
                 let log_dir = match env::var(SUBPROCESS_LOG_DIR_ENV) {
                     Ok(path) => path,
                     Err(error) => panic!("log directory should be set: {error}"),
@@ -154,12 +154,9 @@ mod tests {
                     Some(log_file(&log_dir, "teamserver.log", LogRotation::Never)),
                 );
 
-                match init_tracing(Some(&profile), false) {
-                    Err(LoggingInitError::CreateLogDirectory { path, .. }) => {
-                        assert_eq!(path, PathBuf::from(&log_dir));
-                    }
-                    Err(error) => panic!("expected CreateLogDirectory error, got {error}"),
-                    Ok(_) => panic!("init_tracing should fail for uncreatable directory"),
+                // 请求目录不可写时降级到用户目录或临时目录，启动不能因此失败。
+                if let Err(error) = init_tracing(Some(&profile), false) {
+                    panic!("unwritable dir should fall back, got {error}");
                 }
             }
             "default_config_once" => {
@@ -379,19 +376,19 @@ mod tests {
     }
 
     #[test]
-    fn init_tracing_returns_create_log_directory_error_for_uncreatable_path() {
+    fn unwritable_log_dir_falls_back_without_failing_boot() {
         let temp_dir = match TempDir::new() {
             Ok(dir) => dir,
             Err(error) => panic!("tempdir should be created: {error}"),
         };
-        // Create a regular file; using it as a directory makes create_dir_all fail.
+        // 用普通文件占住目录名，`create_dir_all` 必然失败；初始化应降级而不是报错退出。
         let blocker = temp_dir.path().join("not_a_dir");
         std::fs::write(&blocker, b"").expect("blocker file should be created");
         let impossible_dir = blocker.join("logs");
         let impossible_dir_str = impossible_dir.to_string_lossy().into_owned();
 
         let output = run_init_tracing_subprocess(
-            "create_log_dir_error",
+            "unwritable_log_dir_falls_back",
             &[(SUBPROCESS_LOG_DIR_ENV, impossible_dir_str.as_str())],
         );
 
