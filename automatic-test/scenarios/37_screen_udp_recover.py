@@ -26,15 +26,14 @@ from pathlib import Path
 
 from lib import ScenarioSkipped
 from lib.agent_checkin import (build_callback_url, build_specter_command,
-    count_agents_in_sqlite, resolve_specter_exe, tail_text,
-    wait_for_agent_row, wait_for_established)
+    resolve_specter_exe, tail_text, wait_for_agent_row, wait_for_established)
 from lib.app_boot import (SINGLE_INSTANCE_PORT, count_established,
     database_path_for, find_new_log_files, inject_logging_block,
     parse_profile_listener_port, port_in_use, seed_listener_row, start_app,
     stop_process, wait_for_database, wait_for_log_line, wait_for_port_or_exit,
     webview_debug_env)
-from lib.kcp_download import (invoke_cdp_helper, read_latest_agent_id,
-    read_public_key_from_db, read_public_key_from_logs)
+from lib.kcp_download import (invoke_cdp_helper, new_agent_id_for_host,
+    read_agent_ids_for_host, read_public_key_from_db, read_public_key_from_logs)
 from lib.screen_udp_probe import (RELAY_PORT, StatsProbe, UdpRelay,
     screen_payload)
 from lib.wait import ScenarioFailed
@@ -54,6 +53,8 @@ _RECOVER_STATS_TIMEOUT_SECS = 20.0
 _MIN_BASELINE_FPS, _RECOVERY_RATIO, _MAX_MALFORMED_DELTA = 5.0, 0.8, 5
 #: 让暂停前在途包落地的等待，单位秒。
 _PAUSE_SETTLE_SECS = 0.3
+#: 本机 Specter 的回连源地址（外部地址列落 127.0.0.1）。
+_LOCAL_HOST = "127.0.0.1"
 #: WebView2 调试端口，必须与 extra_env 一致。
 _CDP_PORT = 9333
 
@@ -176,7 +177,7 @@ def run(ctx) -> None:
         # ---- 第二段：seed 非 legacy listener，正式启动并打开 CDP ----
         seed_listener_row(
             db_path, name=_SEEDED_LISTENER_NAME, bind_port=listener_port,
-            callback_host="127.0.0.1", legacy_mode=False,
+            callback_host=_LOCAL_HOST, legacy_mode=False,
         )
         since = time.time()
         with app_stdout.open("w", encoding="utf-8", newline="\n") as out:
@@ -201,8 +202,10 @@ def run(ctx) -> None:
         if not public_key:
             raise ScenarioFailed("日志与 ts_listener_keypairs 都没有取到 listener 公钥")
 
+        # 拉起前快照：本机回环地址上的历史 agent 全部排除，避免派错。
+        known_agent_ids = set(read_agent_ids_for_host(db_path, _LOCAL_HOST))
         command = build_specter_command(
-            specter_exe, build_callback_url("127.0.0.1", listener_port),
+            specter_exe, build_callback_url(_LOCAL_HOST, listener_port),
             listener_pub_key=public_key,
         )
         with agent_stdout.open("w", encoding="utf-8", newline="\n") as agent_out:
@@ -224,14 +227,16 @@ def run(ctx) -> None:
             listener_port, timeout=checkin_budget,
             counter=lambda port: (_guard(), count_established(port))[1],
         )
+        # 数据库跨场景复用：只认本场景在本机回环地址上新增的那一行。
         agent_rows = wait_for_agent_row(
             db_path,
             timeout=max(deadline - time.monotonic(), _MIN_AGENT_ROW_TIMEOUT_SECS),
-            counter=lambda path: (_guard(), count_agents_in_sqlite(path))[1],
+            counter=lambda path: (
+                _guard(),
+                len(set(read_agent_ids_for_host(path, _LOCAL_HOST)) - known_agent_ids),
+            )[1],
         )
-        agent_id = read_latest_agent_id(db_path)
-        if agent_id is None:
-            raise ScenarioFailed("ts_agents 已落库，但读不到最新 agent_id")
+        agent_id = new_agent_id_for_host(db_path, _LOCAL_HOST, known_agent_ids)
         # Rust 只按十六进制解析 agent_id；必须是 8 位大写 hex
         # （common/src/domain/agents.rs:224）。
         demon_id = f"{agent_id:08X}"

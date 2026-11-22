@@ -2179,4 +2179,12 @@ test result: ok · 29.87s
   - `target\release\SmartLink.exe` 26,402,816 B，SHA-256 `68C2AECE0D952619EBF90AE88F61F6052C3FDD31039B2E849761B3ECADDF6C3A`
   - `target\x86_64-pc-windows-msvc\release\specter.exe` 5,343,744 B，SHA-256 `DA6D0665319E5E67A05790A4983F76157F7EAB757D559F989938332F740C1E12`
 - **质量门（本轮实测）**：`cargo fmt --all --check` exit 0；`cargo clippy` exit 0（specter 既有 27 条 warning，无新增）；裸 `cargo check` exit 0；`smartlink-core` **2171 passed / 0 failed**；`red-cell-common` **683 passed / 0 failed**；`python automatic-test/test.py --unit` **500 passed**（35.36 s）。
-- **下一步**：G1–G5 全绿，发 v2.0。此后只跑回归，不再跑「继续测试」。
+- **2026-11-22 现场复验（`run_130339_966565bd`，35/36/37 串行）**：三场景全绿。
+  - 35：`agent_id=165E8BA3`，KCP 2515 派发 5 条 / 524,368 字节，源 SHA-256 同上，落盘 `data\loot\165E8BA3-730B28F0-source_512k.bin`，6.6 s。
+  - 36：靶机 pid=7352，`agent_id=BC5D1D1D`，5 条 / 524,368 字节，同哈希，落盘 `data\loot\BC5D1D1D-3E4B972F-source_512k.bin`，41.4 s。
+  - 36 去重后再跑一次（`run_130903_24f90e5d`）：`agent_id=8B1980C7`，5 条 / 524,368 字节，同哈希，41.0 s。
+  - 37：`agent_id=83BEA4D9`，首条 stored=76；基线 fps=14.73 stored=224；暂停 10 s 零转发；恢复 fps=14.71 stored=391；`malformed_delta=0`；40.5 s。
+- **复验前的失败根因（测试侧，已修）**：同一 run 的 SQLite 跨场景复用，35/37 用「最大 agent_id」取到上一场景残留的本机回环 agent `0xFDB52AF9`；2590 派给了它（`logs\master-download.01.log:16`、`logs\master-screen.01.log:16`），而 Specter 对 `CommandNoJob` 就是忽略（`agent/specter/src/dispatch/mod.rs:462`），真 agent 从未收到屏幕任务，`screen udp channel established` 自然不出现。
+- **修复**：`automatic-test/lib/kcp_download.py` 新增 `new_agent_id_for_host(db, host, known)`——先按 `external_ip` 过滤，只接受本场景新增且唯一的一行，0 行或 2 行直接 `ScenarioFailed`；35/37 拉起 agent 前先快照 `127.0.0.1` 已有 ID。单测新增 0/1/2 新增三态用例，`python -m unittest tests.test_kcp_download -v` → 9 passed。
+- **靶机还原**：`10.10.10.63` 防火墙 Domain/Private/Public 已恢复 True，WER `Disabled=0`、`WerSvc=Manual`（`C:\ProgramData\rctest-restore.log` 记到 `DONE`），临时计划任务与脚本已清。本机 `127.0.0.1` 仍处于 preflight 关防火墙状态（测试机，不影响发布）。
+- **下一步**：G1–G5 全绿、v2.0 tag 已打；本轮为回归复验，不再新增测试项。

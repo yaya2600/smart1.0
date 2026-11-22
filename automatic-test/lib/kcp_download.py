@@ -193,6 +193,53 @@ def read_latest_agent_id(db_path) -> int | None:
         return None
 
 
+def read_agent_ids_for_host(db_path, host: str) -> list[int]:
+    """按回连地址列出某主机的全部 ``agent_id``（升序去重）；读不到返回空表。
+
+    为什么需要它：一个 run 的数据库跨场景复用，本机回环 agent 的 ``agent_id``
+    数值可能大于靶机 agent。按“最大 agent_id”取会把下载派给上一个场景的残留
+    agent（2026-11-22 场景 36 实测 0x7AF530AD 抢占、真靶机 0x50D9E659 收不到
+    FsDownload）。调用方再用“拉起前快照 + 新增行”确认本场景这次回连。
+    """
+    connection = _connect_readonly(db_path)
+    if connection is None:
+        return []
+    try:
+        rows = connection.execute(
+            "SELECT DISTINCT agent_id FROM ts_agents "
+            "WHERE external_ip = ? OR internal_ip = ? ORDER BY agent_id",
+            (host, host),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        connection.close()
+    ids: list[int] = []
+    for row in rows:
+        try:
+            ids.append(int(row[0]))
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+def new_agent_id_for_host(db_path, host: str, known: set[int]) -> int:
+    """取本场景在 ``host`` 上新增的唯一 ``agent_id``；不唯一直接判失败。
+
+    为什么不能退回"最大 agent_id"：同一 run 的数据库跨场景复用，本机回环
+    agent 的数值可能更大，会把任务派给上一个场景的残留 agent，真 agent 收不到
+    命令（2026-11-22 场景 35/37 实测 0xFDB52AF9 抢占）。
+    """
+    current = set(read_agent_ids_for_host(db_path, host))
+    new_ids = current - known
+    if len(new_ids) != 1:
+        raise ScenarioFailed(
+            f"主机 {host} 本场景新增 agent 行数={len(new_ids)}，期望 1；"
+            f"拉起前={sorted(known)}，当前={sorted(current)}"
+        )
+    return next(iter(new_ids))
+
+
 def count_kcp_2515(lines) -> tuple[int, int]:
     """统计 2515 通道的派发条数与载荷字节数。
 
