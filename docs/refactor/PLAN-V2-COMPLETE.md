@@ -2054,13 +2054,14 @@ test result: ok · 29.87s
 
 - **工单（用户原话）**：「全部 重新编译，帮我真机测试一下。Linux：10.10.10.61 windows：10.10.10.63」。
 - **动因**：上一轮（11.73）改完启动容错后只跑了单测，未重新出包、未在真机上跑 E2E；同时 Linux 轨 33/34 在上一轮暴露「独立 run_dir 没有 listener seed，19200 永不开」的 harness 缺口。
-- **产物（全部重新编译）**：`target/release/SmartLink.exe` 26,393,088 B；`target/x86_64-pc-windows-msvc/release/specter.exe` 5,313,536 B；`target/x86_64-unknown-linux-gnu/release/phantom` 4,616,072 B（zigbuild，与靶机一致）；demon-x64/x86、archon-x64/x86 四件；`master/dist` 重出（`index-5yKCqFIa.js`）。
+- **产物（全部重新编译）**：`target/release/SmartLink.exe` **26,168,320 B**（2026-11-22 11:56:17）；`target/x86_64-pc-windows-msvc/release/specter.exe` **5,173,248 B**（11:57:21）；`target/x86_64-unknown-linux-gnu/release/phantom` 4,616,072 B（zigbuild，与靶机一致；本轮 phantom 源无改动，未重编）；`master/dist` 重出（`index-5yKCqFIa.js`）。注：demon-x64/x86、archon-x64/x86 四件在仓库树内不存在（C 侧由 teamserver 构建链按需产出），本段早期“四件”表述作废。
 - **harness 修复**：
   - `automatic-test/lib/app_boot.py` 新增 `bootstrap_database()`：抽自场景 30 的两段式（建库 → 释放单实例锁），返回 db 路径。
   - 32 / 33 / 34 统一「bootstrap 建库 → `seed_listener_row` 写 `status='created'` 行 → 正式 `start_app`」，不再依赖共享 run_dir；三处 `_DB_NAME = "profile.sqlite"` 删除，改用 `database_path_for(run_dir)`。
   - 34 重启段补传 `SMARTLINK_LOG_DIR` / `SMARTLINK_LOG_PREFIX`（上一轮 34 失败根因：重启后日志落到 `%LOCALAPPDATA%`，场景在 run_dir/logs 扫不到 `listener started`）。
   - `lib/phantom_remote.py` 新增 `build_phantom_start_command`（先 mkdir 再重定向），新增 `automatic-test/tests/test_phantom_remote.py`。
   - `agent/archon/include/core/Spoof.h`：ARC-02 常量移出 `_WIN64` 分支，x86 目标可编译。
+- **ARC-02 编译证据**：本机无 make/ninja，CMake 无法生成工程；改用 mingw-w64 gcc 单文件验证 `include/core/Spoof.h` 改动：x64 `x86_64-w64-mingw32-gcc 16.2.0`、x86 `i686-w64-mingw32-gcc 16.2.0`，宏取 `CMakeLists.txt` 全集（`-std=gnu11 -DDEBUG -DARCHON_MAGIC_VALUE -DDEMON_EXPORT_NAME -DCONFIG_BYTES={} -DCONFIG_SIZE=1024 -DCONFIG_KEY_BYTES={} -DCONFIG_KEY_SIZE=16 -DSERVICE_NAME="DemonService" -DTRANSPORT_HTTP/SMB/DOH -DAES256`，并保留 `-Wno-error=incompatible-pointer-types` 等宽松开关），`src/core/Spoof.c` 两架构均 exit 0，产出 3,708 B / 2,410 B 目标文件；`ARC-02` 修复合入后 x86 目标不再被 `_WIN64` 分支裁掉常量。踩坑记录：msys64 gcc 必须先把 `C:\msys64\mingw64\bin` / `mingw32\bin` 加进 PATH，否则 cc1 缺 DLL 会静默 exit 1、零诊断。
 - **真机结果（Linux 10.10.10.61）**：30 PASSED、32 PASSED（3.4 s）、33 PASSED（6.1 s；建连中位 6 ms → 206 ms，ESTABLISHED=1，ts_agents=1，tc 收尾恢复 `fq_codel`）、34 PASSED（9.5 s；停机 4.7 s 判失效，重启后重注册成功，agent 0xAFC38D8D）。
 - **真机结果（Windows 本机 127.0.0.1，targets.toml `[windows]`）**：30 PASSED（0.9 s，WebView2 页面 `http://tauri.localhost/`）、31 PASSED（3.2 s；19200 ESTABLISHED=1，ts_agents=1）。跑完已恢复防火墙（`netsh advfirewall set allprofiles state on`）。
 - **质量门（本轮实测）**：`cargo fmt --check` exit 0；裸 `cargo clippy` exit 0（specter 27 条既有 warning）；裸 `cargo check` exit 0；`cargo test -p smartlink-core --lib -- --test-threads=1` **2170 passed / 0 failed**（56.78 s）；harness 单测 490 passed。
