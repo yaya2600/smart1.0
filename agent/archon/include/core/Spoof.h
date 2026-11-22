@@ -5,6 +5,20 @@
 
 // NOTE: this code is taken from AceLdr by kyleavery. So huge credit goes to him. https://github.com/kyleavery/AceLdr
 
+/// ARC-02 shared constants: used by both the x64 and x86 implementations.
+/// Hash constants for export resolution
+#define H_FUNC_BASETHREADINITTHUNK  0xe2491896
+#define H_FUNC_RTLUSERTHREADSTART   0x0353797c
+
+/// Well-known return-address offsets inside the target functions.
+/// BaseThreadInitThunk+0xe is the typical post-call return site.
+/// RtlUserThreadStart+0x21 is the typical return site in the outermost frame.
+#define SYNTH_OFFSET_BTIT  0xe
+#define SYNTH_OFFSET_RUTS  0x21
+
+/// Shadow stack size: 4 KB is ample for the synthetic frames + shadow space.
+#define SYNTH_SHADOW_SIZE  0x1000
+
 #if _WIN64
 
 typedef struct
@@ -51,18 +65,6 @@ PVOID SpoofRetAddr(
  * see a normal thread call chain instead of a suspicious implant return path.
  */
 
-/// Hash constants for export resolution
-#define H_FUNC_BASETHREADINITTHUNK  0xe2491896
-#define H_FUNC_RTLUSERTHREADSTART   0x0353797c
-
-/// Well-known return-address offsets inside the target functions.
-/// BaseThreadInitThunk+0xe is the typical post-call return site.
-/// RtlUserThreadStart+0x21 is the typical return site in the outermost frame.
-#define SYNTH_OFFSET_BTIT  0xe
-#define SYNTH_OFFSET_RUTS  0x21
-
-/// Shadow stack size: 4 KB is ample for the synthetic frames + shadow space.
-#define SYNTH_SHADOW_SIZE  0x1000
 
 /// Context saved/restored around the shadow-stack pivot.
 typedef struct _SYNTH_STACK_CTX {
