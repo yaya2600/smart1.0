@@ -2158,8 +2158,8 @@ test result: ok · 29.87s
 | G1 | 单 exe 启动，WebView2 加载内嵌页面 | 场景 30 PASSED | 保持 |
 | G2 | Windows agent 回连并入库 | 场景 31 PASSED | 保持 |
 | G3 | Linux agent（Phantom）回连并入库 | 场景 32 PASSED | 保持 |
-| G4 | 文件下载走 KCP 2515，落盘哈希一致，历史终态 `success` | 场景 35 本机 PASSED（`run_100336_93ddf42e`） | 在 `10.10.10.61` 跨机跑一次同场景，抓包确认无 HTTP 回落 |
-| G5 | 屏幕流 UDP 2601 出帧，断链后自动恢复 | 单测覆盖，现场未跑 | 目标机看一次画面 + 拔网 10 s 恢复 |
+| G4 | 文件下载走 KCP 2515，落盘哈希一致，历史终态 `success` | **PASSED**：场景 36 跨机 PASSED（`run_115158_c9c21074`，`10.10.10.63` / windows2） | 已关闭 |
+| G5 | 屏幕流 UDP 2601 出帧，断链后自动恢复 | **PASSED**：场景 37 PASSED（同 run，fps≈9.4，暂停 10 s 零转发后恢复） | 已关闭 |
 
 - **降级到 v2.1**（从「下一步」移出，不再占用发布判断）：
   1. `clipboard` / `screenshot` 的 `include` 参数。
@@ -2172,4 +2172,11 @@ test result: ok · 29.87s
   - 不再以「下一步」驱动。每轮只对照本表打勾；表外工作一律进 v2.1 清单。
   - 只有「阻断 G1–G5」的缺陷可以插队。
   - G1–G5 全绿 + `SmartLink.exe` 与 agent 产物哈希写进本节 = 发 v2.0；此后只跑回归，不再跑「继续测试」。
-- **下一步**：只跑 G4 跨机与 G5 现场两条；其余不阻塞发版。
+- **G4 实测（场景 36，`run_115158_c9c21074`，2026-11-22 19:53:53）**：靶机 pid=7324；本机 `10.10.10.9:19200` `ESTABLISHED=1`，`ts_agents=1`，`agent_id=23A697F1`；KCP 2515 派发 5 条 / 524,368 字节；源文件 SHA-256 `61d1d9c5745bdaa4fab39240651bc242a5186b115393fd475082fcf6e84f400ab` 与落盘 `data\loot\23A697F1-F1298E23-source_512k.bin` 一致；`ts_transfers` 终态 `success`。
+- **G4 首跑失败根因（已修）**：旧场景 36 把本机绝对路径直接交给靶机 agent，远端 `os error 3（系统找不到指定的路径）`，2515 上零数据报。改为 SCP 上传 + 传远端路径（`remote_source = <target.work_dir>\source_512k.bin`），并把靶机日志尾部并入失败信息（`_remote_log_tail()`）。证据：`automatic-test/scenarios/36_download_kcp_remote.py`。
+- **G5 实测（场景 37，同 run）**：`ESTABLISHED=1`，`ts_agents=2`，`agent_id=D290F4D7`；首条 stored=51，基线 fps=9.48 stored=147；暂停 10 s 零转发；恢复 fps=9.42 stored=252；`malformed_delta=0`。旁证 `logs/master-screen.01.log`（51→147→157（暂停期 fps 0.87）→252，`malformed:0`）与 `specter-stdout.log`（`encode_fps≈9.7 hardware=true encoder=AMDh264Encoder`）。
+- **发布产物哈希（本轮实测）**：
+  - `target\release\SmartLink.exe` 26,402,816 B，SHA-256 `68C2AECE0D952619EBF90AE88F61F6052C3FDD31039B2E849761B3ECADDF6C3A`
+  - `target\x86_64-pc-windows-msvc\release\specter.exe` 5,343,744 B，SHA-256 `DA6D0665319E5E67A05790A4983F76157F7EAB757D559F989938332F740C1E12`
+- **质量门（本轮实测）**：`cargo fmt --all --check` exit 0；`cargo clippy` exit 0（specter 既有 27 条 warning，无新增）；裸 `cargo check` exit 0；`smartlink-core` **2171 passed / 0 failed**；`red-cell-common` **683 passed / 0 failed**；`python automatic-test/test.py --unit` **500 passed**（35.36 s）。
+- **下一步**：G1–G5 全绿，发 v2.0。此后只跑回归，不再跑「继续测试」。

@@ -11,9 +11,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+import os
 import shlex
 import subprocess
+import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
@@ -28,6 +31,11 @@ _SSH_RETRY_BACKOFF_SEC = 2
 _SSH_CONNECT_SECS = 10
 _SCP_TRANSFER_SECS = 60
 _DEFAULT_REMOTE_CMD_SECS = 30
+
+# OpenSSH 把远端命令原样交给 cmd.exe，其命令行上限是 8191 字符；超了只会回
+# 「命令行太长」，PowerShell 根本来不及启动。留约 1.2 KB 余量给 ssh 目标串、
+# 编码前缀与引号。
+_WINDOWS_REMOTE_CMD_LIMIT = 7000
 
 # WFP filter-pool headroom threshold.  The count is the total number of <item> tags
 # in `netsh wfp show state` output, including nested items inside provider contexts,
@@ -366,6 +374,40 @@ def _powershell_encoded_command(script: str) -> str:
     """
 
     return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def _stage_powershell_script(target: TargetConfig, script: str, tag: str) -> str:
+    """把 PowerShell 脚本传到靶机，返回远端脚本路径。
+
+    ``-EncodedCommand`` 的体积是脚本 UTF-16LE 字节数的 8/3 倍；计划任务启动
+    脚本本身就有 3 KB 左右，加上 Specter 回调参数后必然越过 cmd.exe 的
+    8191 字符上限。落盘后改用 ``-File``，远端命令行只剩一个路径。
+
+    Args:
+        target: Windows 靶机；脚本写进 ``target.work_dir``。
+        script: 完整 PowerShell 脚本文本。
+        tag:    文件名标记，形如 ``rctest-<tag>-<随机>.ps1``。
+
+    Returns:
+        远端脚本全路径（Windows 反斜杠形式）。
+    """
+    name = f"rctest-{tag}-{uuid.uuid4().hex[:8]}.ps1"
+    remote_path = str(PureWindowsPath(target.work_dir) / name)
+    fd, local_path = tempfile.mkstemp(prefix="rctest-", suffix=".ps1")
+    os.close(fd)
+    try:
+        # 必须带 BOM：Windows PowerShell 5.1 对无 BOM 的 .ps1 按 ANSI 解码，
+        # 脚本里出现非 ASCII 路径时会乱码并解析失败。
+        Path(local_path).write_text(script, encoding="utf-8-sig", newline="\n")
+        try:
+            upload(target, local_path, remote_path)
+        except DeployError:
+            # 新靶机上 work_dir 可能还不存在；建一次再传。
+            ensure_work_dir(target)
+            upload(target, local_path, remote_path)
+    finally:
+        Path(local_path).unlink(missing_ok=True)
+    return remote_path
 
 
 def _windows_wmi_create_script(command_line: str) -> str:
@@ -864,6 +906,19 @@ def execute_background(
         script = _windows_schtask_script(command, arguments)
         enc = _powershell_encoded_command(script)
         bg_cmd = f"powershell -NoProfile -EncodedCommand {enc}"
+        if len(bg_cmd) > _WINDOWS_REMOTE_CMD_LIMIT:
+            # base64 后的启动脚本越过 cmd.exe 命令行上限（实测 Specter 场景
+            # 8332 字符 > 8191），远端直接报「命令行太长」。改为先落盘再 -File。
+            staged = _stage_powershell_script(target, script, "bg")
+            bg_cmd = (
+                "powershell -NoProfile -ExecutionPolicy Bypass "
+                f'-File "{staged}"'
+            )
+            logger.info(
+                "Windows 启动脚本过长（%d 字符），已落盘改为 -File: %s",
+                len(enc),
+                staged,
+            )
     else:
         quoted = _quote_posix(command)
         if env_vars:
@@ -1817,7 +1872,7 @@ def cleanup_windows_harness_work_dir(
         "$maxRetries = 10\n"
         "for ($retry = 0; $retry -lt $maxRetries; $retry++) {\n"
         "  $locked.Clear()\n"
-        "  foreach ($pat in @('agent-*.exe','stress-agent-*.exe','uploaded-*.dat')) {\n"
+        "  foreach ($pat in @('agent-*.exe','stress-agent-*.exe','uploaded-*.dat','rctest-*.ps1')) {\n"
         "    Get-ChildItem -LiteralPath $wd -Filter $pat -ErrorAction SilentlyContinue "
         "| ForEach-Object {\n"
         "      $f = $_\n"

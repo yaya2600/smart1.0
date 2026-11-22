@@ -19,6 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib.deploy import (
+    _stage_powershell_script,
     DeployError,
     NP_POOL_BYTES_THRESHOLD,
     TargetConfig,
@@ -166,10 +167,13 @@ class TestTargetConfigValidation(unittest.TestCase):
             work_dir="D:\\Workdir\\rc-test",
             platform="windows",
         )
-        with patch("subprocess.run", return_value=ok_result) as m:
+        with patch("subprocess.run", return_value=ok_result) as m, patch(
+            "lib.deploy._stage_powershell_script",
+            return_value="D:\\Workdir\\rc-test\\rctest-bg-deadbeef.ps1",
+        ):
             execute_background(t, "D:\\Workdir\\rc-test\\agent.exe")
         remote_cmd = m.call_args[0][0][-1]
-        self.assertIn("-EncodedCommand", remote_cmd)
+        self.assertIn("-File", remote_cmd)
 
     def test_defender_add_exclusion_non_c_drive(self) -> None:
         """defender_add_exclusion must work for D:\\ paths when platform='windows'."""
@@ -653,15 +657,24 @@ class TestDeployErrorPaths(unittest.TestCase):
         self.assertNotIn("8443", remote_cmd)
 
     def test_execute_background_windows_uses_schtask(self) -> None:
-        """Windows deploy must use Task Scheduler (S4U) to run as user, not SYSTEM."""
+        """Windows deploy must use Task Scheduler (S4U) to run as user, not SYSTEM.
+
+        启动脚本约 3 KB，base64 后越过 cmd.exe 8191 字符上限，远端必须改走
+        「落盘 + -File」；脚本文本从 _stage_powershell_script 的入参取。
+        """
         ok = self._completed(0)
         t = _make_target(work_dir="C:\\Temp\\rc-test", platform="windows", key=self.key_path)
-        with patch("subprocess.run", return_value=ok) as m:
+        staged_path = "C:\\Temp\\rc-test\\rctest-bg-deadbeef.ps1"
+        with patch("subprocess.run", return_value=ok) as m, patch(
+            "lib.deploy._stage_powershell_script", return_value=staged_path
+        ) as stage:
             execute_background(t, "C:\\Temp\\rc-test\\agent.exe")
         self.assertEqual(m.call_count, 1)
         remote_cmd = m.call_args[0][0][-1]
-        self.assertIn("-EncodedCommand", remote_cmd)
-        script = _decoded_windows_launch_script(remote_cmd)
+        self.assertIn("-File", remote_cmd)
+        self.assertIn(staged_path, remote_cmd)
+        self.assertNotIn("-EncodedCommand", remote_cmd)
+        script = stage.call_args[0][1]
         self.assertIn("Register-ScheduledTask", script)
         self.assertIn("Start-ScheduledTask", script)
         self.assertIn("New-ScheduledTaskPrincipal", script)
@@ -674,10 +687,12 @@ class TestDeployErrorPaths(unittest.TestCase):
         """Paths with spaces must be single-quoted for PowerShell New-ScheduledTaskAction."""
         ok = self._completed(0)
         t = _make_target(work_dir="C:\\Program Files\\rc", platform="windows", key=self.key_path)
-        with patch("subprocess.run", return_value=ok) as m:
+        with patch("subprocess.run", return_value=ok), patch(
+            "lib.deploy._stage_powershell_script",
+            return_value="C:\\Program Files\\rc\\rctest-bg-deadbeef.ps1",
+        ) as stage:
             execute_background(t, "C:\\Program Files\\rc\\agent.exe")
-        remote_cmd = m.call_args[0][0][-1]
-        script = _decoded_windows_launch_script(remote_cmd)
+        script = stage.call_args[0][1]
         self.assertIn("Register-ScheduledTask", script)
         self.assertIn("'C:\\Program Files\\rc\\agent.exe'", script)
         self.assertIn("-Execute $ep", script)
@@ -686,11 +701,30 @@ class TestDeployErrorPaths(unittest.TestCase):
         """Single quotes in the path must be doubled for PS single-quote string."""
         ok = self._completed(0)
         t = _make_target(work_dir="C:\\Temp", platform="windows", key=self.key_path)
-        with patch("subprocess.run", return_value=ok) as m:
+        with patch("subprocess.run", return_value=ok), patch(
+            "lib.deploy._stage_powershell_script",
+            return_value="C:\\Temp\\rctest-bg-deadbeef.ps1",
+        ) as stage:
             execute_background(t, "C:\\it's here\\agent.exe")
-        remote_cmd = m.call_args[0][0][-1]
-        script = _decoded_windows_launch_script(remote_cmd)
+        script = stage.call_args[0][1]
         self.assertIn("it''s here", script)
+
+    def test_stage_powershell_script_uploads_utf8_bom(self) -> None:
+        """落盘的 .ps1 必须带 UTF-8 BOM；无 BOM 时 PS 5.1 会按 ANSI 解码中文路径。"""
+        captured: dict[str, object] = {}
+
+        def fake_upload(target: TargetConfig, local_path: str, remote_path: str) -> None:
+            captured["head"] = Path(local_path).read_bytes()[:3]
+            captured["remote"] = remote_path
+
+        t = _make_target(work_dir="C:\\Temp\\rc-test", platform="windows", key=self.key_path)
+        with patch("lib.deploy.upload", side_effect=fake_upload):
+            staged = _stage_powershell_script(t, "Write-Output '中文'", "bg")
+        self.assertEqual(captured["head"], b"\xef\xbb\xbf")
+        remote = str(captured["remote"])
+        self.assertIn("rctest-bg-", remote)
+        self.assertTrue(remote.endswith(".ps1"))
+        self.assertEqual(staged, remote)
 
     def test_wmi_script_current_directory_not_empty(self) -> None:
         """CurrentDirectory must be the exe's parent dir, not an empty string.
@@ -822,12 +856,18 @@ class TestExecuteBackgroundLinuxEnvVars(unittest.TestCase):
         """On Windows, env_vars must be silently ignored — schtask path is taken."""
         ok = self._completed(0)
         t = _make_target(platform="windows", key=self.key_path)
-        with patch("subprocess.run", return_value=ok) as m:
+        with patch("subprocess.run", return_value=ok) as m, patch(
+            "lib.deploy._stage_powershell_script",
+            return_value="C:\\Temp\\rctest-bg-deadbeef.ps1",
+        ):
             execute_background(
                 t, "C:\\Temp\\agent.exe", env_vars={"DISPLAY": ":99"}
             )
         remote_cmd = m.call_args[0][0][-1]
-        self.assertIn("-EncodedCommand", remote_cmd)
+        self.assertTrue(
+            "-File" in remote_cmd or "-EncodedCommand" in remote_cmd,
+            f"Expected a Windows launch command, got: {remote_cmd!r}",
+        )
         # DISPLAY must not appear anywhere in the Windows command
         self.assertNotIn("DISPLAY", remote_cmd)
 
@@ -1090,9 +1130,12 @@ class TestExecuteBackgroundWindowsArguments(unittest.TestCase):
         """Plain exe path (no args) must not produce -Argument in the script."""
         ok = self._completed(0)
         t = _make_target(work_dir="C:\\Temp\\rc-test", platform="windows", key=self.key_path)
-        with patch("subprocess.run", return_value=ok) as m:
+        with patch("subprocess.run", return_value=ok), patch(
+            "lib.deploy._stage_powershell_script",
+            return_value="C:\\Temp\\rc-test\\rctest-bg-deadbeef.ps1",
+        ) as stage:
             execute_background(t, "C:\\Temp\\rc-test\\agent.exe")
-        script = _decoded_windows_launch_script(m.call_args[0][0][-1])
+        script = stage.call_args[0][1]
         self.assertNotIn("-Argument", script)
         self.assertIn("C:\\Temp\\rc-test\\agent.exe", script)
 
@@ -1100,9 +1143,12 @@ class TestExecuteBackgroundWindowsArguments(unittest.TestCase):
         """Passing arguments= must produce -Argument in the scheduled task action."""
         ok = self._completed(0)
         t = _make_target(work_dir="C:\\Temp\\rc-test", platform="windows", key=self.key_path)
-        with patch("subprocess.run", return_value=ok) as m:
+        with patch("subprocess.run", return_value=ok), patch(
+            "lib.deploy._stage_powershell_script",
+            return_value="C:\\Temp\\rc-test\\rctest-bg-deadbeef.ps1",
+        ) as stage:
             execute_background(t, "C:\\Temp\\rc-test\\agent.exe", "--sleep 5 --port 8443")
-        script = _decoded_windows_launch_script(m.call_args[0][0][-1])
+        script = stage.call_args[0][1]
         self.assertIn("-Execute $ep", script)
         self.assertIn("-Argument", script)
         self.assertIn("--sleep 5 --port 8443", script)
@@ -1111,9 +1157,12 @@ class TestExecuteBackgroundWindowsArguments(unittest.TestCase):
         """Exe path with spaces plus arguments — both must appear correctly."""
         ok = self._completed(0)
         t = _make_target(work_dir="C:\\Program Files\\rc", platform="windows", key=self.key_path)
-        with patch("subprocess.run", return_value=ok) as m:
+        with patch("subprocess.run", return_value=ok), patch(
+            "lib.deploy._stage_powershell_script",
+            return_value="C:\\Program Files\\rc\\rctest-bg-deadbeef.ps1",
+        ) as stage:
             execute_background(t, "C:\\Program Files\\rc\\agent.exe", "--flag")
-        script = _decoded_windows_launch_script(m.call_args[0][0][-1])
+        script = stage.call_args[0][1]
         self.assertIn("-Execute $ep", script)
         self.assertIn("-Argument", script)
         self.assertIn("--flag", script)

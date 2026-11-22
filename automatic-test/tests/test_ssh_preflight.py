@@ -84,10 +84,10 @@ class TestSshDeployScenarioIds(unittest.TestCase):
     def test_defaults_to_real_scenarios_dir(self):
         """传入真实 scenarios 目录时不得抛异常；已登记的 SSH 场景必须全部命中。"""
         result = _ssh_deploy_scenario_ids(Path(__file__).parent.parent / "scenarios")
-        # 当前真实目录里通过 SSH 操作靶机的只有 32 / 33 / 34（Linux Phantom
-        # 回连与重注册）；新增 SSH 场景时这里必须同步，强迫改动者确认
-        # preflight 口径。34 由“Phantom 重启后自动重注册”引入。
-        self.assertEqual(result, frozenset({"32", "33", "34"}))
+        # 当前真实目录里通过 SSH 操作靶机的场景：32 / 33 / 34（Linux Phantom
+        # 回连与重注册）与 36（Windows Specter 跨机下载）；新增 SSH 场景时
+        # 这里必须同步，强迫改动者确认 preflight 口径。
+        self.assertEqual(result, frozenset({"32", "33", "34", "36"}))
 
 
 class TestCheckSshTargets(unittest.TestCase):
