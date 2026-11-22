@@ -1,6 +1,6 @@
 //! BOF 可用的 KCP 可靠流桥接（`SlTransportSend` / `SlTransportRecv` 导出）。
 //!
-//! 用途：BOF 拿不到 Rust 的 socket 类型，但文件传输（2530 / 2560）需要一条
+//! 用途：BOF 拿不到 Rust 的 socket 类型，但文件传输（2515 / 2530 / 2560 / 2600）需要一条
 //! 「有序、可靠、可重传」的通道。这里把屏幕 UDP socket 上那条 KCP lane 的会话
 //! 句柄直接借给 BOF 线程，按通道号复用同一条连接：
 //!
@@ -8,10 +8,12 @@
 //! 消息载荷 = [chan_id 小端 u32][BOF 自己的字节]
 //! ```
 //!
-//! 为什么复用 2590 屏幕 UDP socket 而不是另开一条：agent 对外只开两条链路口，
+//! 为什么复用 2601 屏幕 UDP socket 而不是另开一条：agent 对外只开两条链路口，
 //! 另开一条就要再做一次寻址、鉴权、NAT 穿透；屏幕 socket 已经和 teamserver
 //! 建立了同一个 peer，KCP 段头里的 conv 又由会话密钥派生，天然只认同一次握手
-//! 的对端。代价是「不推屏幕就没有这条通道」，记录在 PLAN 的已知限制里。
+//! 的对端。屏幕 UDP 固定 2601（`core/src/screen_udp.rs`），2590 是承载启动载荷的
+//! 命令通道，与这条 KCP lane 无关。代价是「不推屏幕就没有这条通道」，记录在
+//! PLAN 的已知限制里。
 //!
 //! 返回约定（与 C 侧 `bofs/file_transfer` 对齐）：
 //! - `SlTransportSend`：`>0` 被接受的字节数、`0` 窗口不足请稍后重试、
@@ -36,7 +38,8 @@ use tracing::warn;
 
 /// 通道头长度：通道号小端 `u32`。
 ///
-/// 与 teamserver 侧 `2530 / 2560` 的分派键对齐，改动等于改协议。
+/// 与 teamserver 侧 `2515 / 2530 / 2560 / 2600` 的分派键对齐
+/// （见 `core/src/screen_udp_kcp_dispatch.rs`），改动等于改协议。
 const TRANSPORT_HEADER_LEN: usize = 4;
 
 /// 单条消息允许的最大 KCP 段数。
@@ -93,6 +96,85 @@ fn current_session() -> Option<Arc<Mutex<KcpSession>>> {
     BOF_TRANSPORT.with(|cell| cell.borrow().as_ref().map(Arc::clone))
 }
 
+/// 一次「整条入队」尝试的结果。
+///
+/// 拆成枚举而不是直接回 `i32`，是因为调用方要区分两种失败：下载回调遇到
+/// [`SendOutcome::NoSession`] 必须回落 HTTP，遇到 [`SendOutcome::WindowFull`]
+/// 则应留在本地队列稍后整条重试；混成一个返回码会丢语义。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SendOutcome {
+    /// 整条消息已进 KCP 发送队列，携带被接受的载荷字节数（不含 4 字节通道头）。
+    Accepted(usize),
+    /// 发送窗口装不下整条消息，一个字节都没入队；调用方稍后整条重试。
+    WindowFull,
+    /// 没有可用会话（未推流 / 链路已判死 / 锁中毒）。
+    NoSession,
+    /// 参数或长度非法（空载荷、超出单条消息段数上限）。
+    Invalid,
+}
+
+/// 在指定会话上把 `[chan LE][payload]` 整条入队。
+///
+/// FFI 与 Rust 侧下载回调共用这一份逻辑，避免两处各写一遍「锁 + 判窗 + 拼头」
+/// 后语义漂移。调用方负责在拿到 [`SendOutcome::Accepted`] 后推进 `tick`，
+/// 本函数不碰 socket。
+pub(crate) fn send_on_session(
+    session: &Arc<Mutex<KcpSession>>,
+    chan: u32,
+    payload: &[u8],
+) -> SendOutcome {
+    if payload.is_empty() {
+        return SendOutcome::Invalid;
+    }
+    let Some(total) = TRANSPORT_HEADER_LEN.checked_add(payload.len()) else {
+        return SendOutcome::Invalid;
+    };
+    let segments = total.div_ceil(KCP_MSS_BYTES);
+    if segments > MAX_MESSAGE_SEGMENTS {
+        warn!(
+            chan,
+            len = payload.len(),
+            segments,
+            max_segments = MAX_MESSAGE_SEGMENTS,
+            "KCP 消息超出单条上限，需要调用方先切片"
+        );
+        return SendOutcome::Invalid;
+    }
+
+    let mut session = match session.lock() {
+        Ok(session) => session,
+        Err(_) => {
+            warn!(chan, "KCP 会话锁中毒");
+            return SendOutcome::NoSession;
+        }
+    };
+    // 整条装不下就整条拒收：KCP 只会接受「装得下的前几段」，
+    // 让调用方按部分成功重试会把一条消息撕成两次发送。
+    if session.available_window() < segments {
+        return SendOutcome::WindowFull;
+    }
+
+    let mut message = Vec::with_capacity(total);
+    message.extend_from_slice(&chan.to_le_bytes());
+    message.extend_from_slice(payload);
+
+    let accepted = session.send(&message, crate::agent::screen_udp_kcp::elapsed_ms());
+    if accepted != message.len() {
+        // 窗口判定与 `send` 之间没有别人能插入（同一把锁），走到这里说明
+        // 发送队列内部还有更严格的限制。按「没有会话」上报，调用方重试或
+        // 回落，避免把半条消息留在 KCP 队列里。
+        warn!(
+            chan,
+            len = payload.len(),
+            accepted,
+            expected = message.len(),
+            "KCP 只接受了部分字节，丢弃本次发送"
+        );
+        return SendOutcome::NoSession;
+    }
+    SendOutcome::Accepted(payload.len())
+}
+
 /// `int32_t SlTransportSend(uint32_t chan_id, const void *buf, uint32_t len)`
 ///
 /// 把一条消息整条塞进 KCP 发送队列。返回被接受的字节数（= `len`），
@@ -101,57 +183,17 @@ pub(crate) unsafe extern "C" fn sl_transport_send(chan_id: u32, buf: *const u8, 
     if buf.is_null() || len == 0 {
         return TRANSPORT_ERR_ARGUMENT;
     }
-    let Some(total) = TRANSPORT_HEADER_LEN.checked_add(len) else {
-        return TRANSPORT_ERR_ARGUMENT;
-    };
-    let segments = total.div_ceil(KCP_MSS_BYTES);
-    if segments > MAX_MESSAGE_SEGMENTS {
-        warn!(
-            chan_id,
-            len,
-            segments,
-            max_segments = MAX_MESSAGE_SEGMENTS,
-            "SlTransportSend: 消息超出单条上限，需要调用方先切片"
-        );
-        return TRANSPORT_ERR_ARGUMENT;
-    }
-
     let Some(session) = current_session() else {
         return TRANSPORT_ERR_SESSION;
     };
-    let mut session = match session.lock() {
-        Ok(session) => session,
-        Err(_) => {
-            warn!(chan_id, "SlTransportSend: KCP 会话锁中毒");
-            return TRANSPORT_ERR_SESSION;
-        }
-    };
-    // 整条装不下就整条拒收：KCP 只会接受「装得下的前几段」，
-    // 让调用方按部分成功重试会把一条消息撕成两次发送。
-    if session.available_window() < segments {
-        return TRANSPORT_NO_DATA;
-    }
-
-    let mut message = Vec::with_capacity(total);
-    message.extend_from_slice(&chan_id.to_le_bytes());
     // SAFETY: 调用方（BOF）保证 `buf` 在本次调用期间指向至少 `len` 个可读字节。
     let payload = unsafe { std::slice::from_raw_parts(buf, len) };
-    message.extend_from_slice(payload);
-
-    let accepted = session.send(&message, crate::agent::screen_udp_kcp::elapsed_ms());
-    if accepted != message.len() {
-        // 窗口判定与 `send` 之间没有别人能插入（同一把锁），走到这里说明
-        // 发送队列内部还有更严格的限制；按失败返回，让 BOF 重试而不是发半条。
-        warn!(
-            chan_id,
-            len,
-            accepted,
-            expected = message.len(),
-            "SlTransportSend: KCP 只接受了部分字节，丢弃本次发送"
-        );
-        return TRANSPORT_ERR_SESSION;
+    match send_on_session(&session, chan_id, payload) {
+        SendOutcome::Accepted(bytes) => i32::try_from(bytes).unwrap_or(i32::MAX),
+        SendOutcome::WindowFull => TRANSPORT_NO_DATA,
+        SendOutcome::NoSession => TRANSPORT_ERR_SESSION,
+        SendOutcome::Invalid => TRANSPORT_ERR_ARGUMENT,
     }
-    i32::try_from(len).unwrap_or(i32::MAX)
 }
 
 /// `int32_t SlTransportRecv(uint32_t chan_id, void *buf, uint32_t max, uint32_t timeout_ms)`
@@ -322,6 +364,45 @@ mod tests {
         let rc = unsafe { sl_transport_send(CHAN, extra.as_ptr(), extra.len()) };
         assert_eq!(rc, TRANSPORT_NO_DATA);
         assert_eq!(session.lock().unwrap().available_window(), 0);
+    }
+
+    #[test]
+    fn send_on_session_rejects_empty_payload() {
+        reset();
+        let session = install_session();
+        assert_eq!(send_on_session(&session, CHAN, &[]), SendOutcome::Invalid);
+    }
+
+    #[test]
+    fn send_on_session_rejects_message_over_one_window() {
+        reset();
+        let session = install_session();
+        let len = MAX_MESSAGE_SEGMENTS * KCP_MSS_BYTES - TRANSPORT_HEADER_LEN + 1;
+        let payload = vec![0u8; len];
+        assert_eq!(send_on_session(&session, CHAN, &payload), SendOutcome::Invalid);
+    }
+
+    #[test]
+    fn send_on_session_reports_window_full_without_tearing() {
+        reset();
+        let session = install_session();
+        let full = vec![0u8; MAX_MESSAGE_SEGMENTS * KCP_MSS_BYTES - TRANSPORT_HEADER_LEN];
+        assert_eq!(send_on_session(&session, CHAN, &full), SendOutcome::Accepted(full.len()));
+        assert_eq!(session.lock().unwrap().available_window(), 0);
+
+        // 窗口已满：整条拒收，窗口不能再被占掉一段。
+        let extra = [0u8; 8];
+        assert_eq!(send_on_session(&session, CHAN, &extra), SendOutcome::WindowFull);
+        assert_eq!(session.lock().unwrap().available_window(), 0);
+    }
+
+    #[test]
+    fn send_on_session_accepts_message_that_exactly_fills_window() {
+        reset();
+        let session = install_session();
+        let len = MAX_MESSAGE_SEGMENTS * KCP_MSS_BYTES - TRANSPORT_HEADER_LEN;
+        let payload = vec![0u8; len];
+        assert_eq!(send_on_session(&session, CHAN, &payload), SendOutcome::Accepted(len));
     }
 
     #[test]

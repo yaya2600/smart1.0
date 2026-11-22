@@ -2090,3 +2090,22 @@ test result: ok · 29.87s
 - **质量门**：`cargo fmt --check` exit 0；裸 `cargo clippy` exit 0（specter 27 条既有 warning）；裸 `cargo check` exit 0；`cargo test -p smartlink-core --lib -- --test-threads=1` **2170 passed / 0 failed**（57.03 s）。
 - **凭证**：10.10.10.63 的口令只在本机 `PSCredential` 内存中使用，未写入仓库、日志或脚本。
 - **下一步**：继续 11.71 遗留的 agent 侧 2530/2560 改走 `SlTransportSend` 与启动补发屏幕保活包；`automatic-test/config/targets.toml [windows].host` 已还原 `127.0.0.1`。
+### 11.76 第九十一轮 · agent 下载回调改走 KCP 2515 + 启动补发屏幕保活（2026-11-22）
+
+- **工单（用户原话）**：「看看这个项目未完成的项目，继续完成」。
+- **承接**：§11.71 / 11.72 / 11.75 三处「下一步」指向同一件事——把 agent 侧文件下载回调从 HTTP 改走 KCP lane，并在屏幕 UDP 通道建好后立刻补发一次保活。本段拆成 5 个子项，按 Large Task Policy 一轮只搬一个模块。
+- **协议事实（本轮核实）**：通道号以 `core/src/screen_udp_kcp_dispatch.rs` 为准——`KCP_CHAN_FS_DOWNLOAD=2515`（:28）、`KCP_CHAN_TRANSFER=2530`（:31）、`KCP_CHAN_MEMFILE=2560`（:34）、`KCP_CHAN_SCREEN_INPUT=2600`（:37）。所以「下载回调走 KCP」实际通道是 **2515**，不是 2530/2560；2530/2560 是 BOF 文件传输自己的通道。屏幕 UDP 是 **2601**（`core/src/screen_udp.rs:42`），2590 是承载启动载荷的命令通道。
+- **子项**：
+  1. `agent/specter/src/bof_transport.rs`（350 非空行）：抽 `SendOutcome { Accepted, WindowFull, NoSession, Invalid }` + `send_on_session()`，`sl_transport_send` 只留 FFI 校验与返回值映射；修文件头通道号/端口注释；补 4 条单测。
+  2. 新增 `agent/specter/src/agent/kcp_channels.rs`（常量 2515/2530/2560/2600）与 `agent/specter/src/agent/kcp_push.rs`（待发 FIFO，含 CLOSE；`Accepted` 才出队，`WindowFull` 停手，`NoSession` 回落），`agent/mod.rs` 注册。
+  3. `agent/specter/src/download.rs`（317 非空行）按单条 KCP 消息上限切 WRITE 子包；`ecdh_loop.rs` / `legacy_loop.rs` 下载段改「先 KCP，`NoSession` 回落 HTTP」；`screen_udp.rs` 加 `send_kcp_channel`。
+  4. `common/src/screen/channel.rs`（1395 非空行）加 `send_keepalive_now` + 单测；`screen_udp.rs::try_open` 末尾「构造 → 保活 → 冲刷 → 返回」。
+  5. 质量门（fmt / 裸 check / 裸 clippy / core 单测 / specter 单测）与收尾提交。
+- **已知偏差（最终段复核）**：下载回调走 2515 而非 2530/2560；512 KB 需按上限重切多个 WRITE 子包；新增 `send_keepalive_now` 公开入口；待发队列 FIFO 含 CLOSE；KCP 判死后清队是已知限制。
+- **子项 1 完成（本轮）**：
+  - `agent/specter/src/bof_transport.rs`：新增 `SendOutcome { Accepted(usize), WindowFull, NoSession, Invalid }` 与 `send_on_session(&Arc<Mutex<KcpSession>>, chan, payload)`；`sl_transport_send` 只保留 FFI 参数校验与会话获取，返回值映射 `Accepted→len / WindowFull→0 / NoSession→-1 / Invalid→-2`，C ABI 语义不变。
+  - 文件头注释修正：通道范围 `2515 / 2530 / 2560 / 2600`；屏幕 UDP 由误写的 2590 改为 **2601**，并注明 2590 是承载启动载荷的命令通道。
+  - 新增 4 条单测：`send_on_session_rejects_empty_payload`、`send_on_session_rejects_message_over_one_window`、`send_on_session_reports_window_full_without_tearing`、`send_on_session_accepts_message_that_exactly_fills_window`，锁住「整条入队 / 窗口不足不半发」语义。
+  - 文件非空行 350 → 430（单模块改动约 100 行，符合 Large Task Policy）。
+- **质量门（本轮实测）**：`cargo fmt --check` exit 0；裸 `cargo clippy` exit 0（specter 仍 27 条既有 warning，无新增）；裸 `cargo check` exit 0；`cargo test -p specter --lib -- --test-threads=1` **751 passed / 0 failed / 4 ignored**（50.12 s，较基线 747 多 4 条新单测）；`cargo test -p smartlink-core --lib -- --test-threads=1` **2170 passed / 0 failed**（56.74 s）。
+- **下一步（子项 2 起）**：新增 `agent/specter/src/agent/kcp_channels.rs` / `kcp_push.rs` 并在 `agent/mod.rs` 注册；随后 `download.rs` 按单条上限切 WRITE 子包 + `ecdh_loop.rs` / `legacy_loop.rs` 的 2515 发送与 HTTP 回落；最后 `common/src/screen/channel.rs::send_keepalive_now` 与 `screen_udp.rs::try_open` 建链补发。
