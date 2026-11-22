@@ -4,7 +4,7 @@ use red_cell_common::crypto::{
     AgentCryptoMaterial, derive_session_keys, derive_session_keys_for_version,
     generate_agent_crypto_material,
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use std::collections::HashMap;
 
@@ -28,6 +28,8 @@ use crate::token::TokenVault;
 use crate::transport::FallbackTransport;
 
 mod ecdh_loop;
+pub(crate) mod kcp_channels;
+pub(crate) mod kcp_push;
 mod legacy_loop;
 mod pivot_bridge;
 mod screen_bridge;
@@ -58,6 +60,11 @@ pub struct SpecterAgent {
     pub(super) token_vault: TokenVault,
     /// Active file downloads being streamed back to the teamserver.
     pub(super) downloads: DownloadTracker,
+    /// KCP 回调待发队列。
+    ///
+    /// 下载包优先走 KCP 2515；发送窗口不足时整条暂存在这里，等下一拍重试。
+    /// 用独立队列而不是直接丢包，是因为下载数据必须按 WRITE / CLOSE 顺序到达。
+    pub(super) kcp_push: kcp_push::KcpPushQueue,
     /// In-memory file staging area for `CommandMemFile` chunks.
     pub(super) mem_files: MemFileStore,
     /// Socket state for SOCKS5 proxy and reverse port forwarding.
@@ -135,6 +142,7 @@ impl SpecterAgent {
             callback_seq: 1,
             token_vault: TokenVault::new(),
             downloads: DownloadTracker::new(),
+            kcp_push: kcp_push::KcpPushQueue::new(),
             mem_files: HashMap::new(),
             socket_state: SocketState::new(),
             pivot_state: PivotState::new(),
@@ -237,6 +245,56 @@ impl SpecterAgent {
         );
 
         Ok(())
+    }
+
+    /// 尝试用 KCP 把待发队列排空；返回停止原因。
+    ///
+    /// 下载回调每轮先调用一次：上一拍因窗口不足留下的包必须比新生成的数据
+    /// 更早发出，否则 core 会先收到 CLOSE 再收到 WRITE，文件直接残缺。
+    ///
+    /// 返回 [`DrainStop::NoSession`] 时，调用方必须把队列里剩下的条目按序
+    /// 改走加密 HTTP 回落——此时新数据已经发不了 KCP，旧条目若还留在队列里
+    /// 等重连，就会排到新数据后面落地，同样让 core 收到错位的文件内容。
+    ///
+    /// screen_udp 只在 Windows 构建存在；非 Windows 上队列永远为空，
+    /// 直接返回 [`DrainStop::Drained`]，调用方无需区分平台。
+    pub(super) fn flush_kcp_push(&mut self) -> kcp_push::DrainStop {
+        // 排空前后的积压条数只为排障：能看出「为什么这一轮还在堵」。
+        let queued_before = self.kcp_push.len();
+        #[cfg(windows)]
+        {
+            // `screen_udp` 与 `kcp_push` 是 self 的两个不相交字段：同一作用域里
+            // 分别可变借用即可，不必把队列 take 出来再放回。
+            let stop = match self.screen_udp.as_mut() {
+                Some(udp) => {
+                    self.kcp_push.drain(|channel, payload| udp.send_kcp_channel(channel, payload))
+                }
+                None => {
+                    if self.kcp_push.is_empty() {
+                        kcp_push::DrainStop::Drained
+                    } else {
+                        kcp_push::DrainStop::NoSession
+                    }
+                }
+            };
+            if stop != kcp_push::DrainStop::Drained || queued_before > 0 {
+                debug!(
+                    queued_before,
+                    queued_after = self.kcp_push.len(),
+                    ?stop,
+                    "KCP 待发回调排空结果"
+                );
+            }
+            stop
+        }
+        #[cfg(not(windows))]
+        {
+            // 非 Windows 没有屏幕 UDP，正常不会有包入队；非空只可能是接线错了。
+            if queued_before > 0 {
+                debug!(queued = queued_before, "非 Windows 构建出现 KCP 待发回调，队列不会排空");
+            }
+            kcp_push::DrainStop::Drained
+        }
     }
 
     /// Return the agent ID.

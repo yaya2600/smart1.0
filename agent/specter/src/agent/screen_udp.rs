@@ -25,6 +25,7 @@ use red_cell_common::screen::transport::{SCREEN_UDP_RECV_BUFFER_LEN, ScreenClock
 use red_cell_common::transport::kcp::{KCP_TICK_INTERVAL_MS, KcpSession};
 use tracing::{debug, info, warn};
 
+use crate::bof_transport::SendOutcome;
 use crate::config::SpecterConfig;
 
 /// 屏幕 UDP 监听端口缺省值，与 teamserver 的 `DEFAULT_SCREEN_UDP_PORT` 对齐。
@@ -188,7 +189,7 @@ impl ScreenUdpTransport {
         // KCP 的连接号由会话密钥派生：两侧拿同一把 key 就得到同一个 conv，
         // 不额外协商，也不会因为 agent 重启而串会话。
         let kcp = Some(Arc::new(Mutex::new(KcpSession::from_session_id(session_key))));
-        Some(Self {
+        let mut transport = Self {
             socket,
             peer,
             channel,
@@ -198,7 +199,16 @@ impl ScreenUdpTransport {
             kcp,
             kcp_outbox: Vec::new(),
             last_kcp_tick_ms: None,
-        })
+        };
+
+        // 建链即发一次保活：屏幕帧可能几秒后才到（等关键帧、用户静止），
+        // 对端若在这段时间里按「无流量」判链路，回包会打到已失效的状态上。
+        // 主动打一拍能让双方的心跳计时从同一刻起步。
+        if let Err(error) = transport.channel.send_keepalive_now(transport.clock.now_us()) {
+            warn!(%error, "屏幕 UDP 建链保活入队失败");
+        }
+        transport.flush_screen_outbox();
+        Some(transport)
     }
 
     /// 推进一拍：收包 → 跑状态机 → 发包 → 处理事件。
@@ -246,13 +256,21 @@ impl ScreenUdpTransport {
         }
 
         // 立刻冲刷：UDP 没有连接建立成本，压到下一拍只会平白多一拍延迟。
+        self.flush_screen_outbox();
+        true
+    }
+
+    /// 把屏幕通道发件箱排空到 peer。
+    ///
+    /// 建链保活、每帧数据、NACK / 关键帧请求都往同一个发件箱里排队，
+    /// 统一从这里发出，避免三处各写一份发送循环。
+    fn flush_screen_outbox(&mut self) {
         let peer = self.peer;
         for datagram in self.channel.poll_outgoing() {
             if let Err(error) = self.socket.send_to(&datagram, peer) {
                 self.note_send_failure(&error, datagram.len());
             }
         }
-        true
     }
 
     /// 取走「对端请求关键帧」标志；返回 `true` 表示下一拍要强制 IDR。
@@ -353,6 +371,35 @@ impl ScreenUdpTransport {
     /// panic 顺着 FFI 边界扔进宿主进程。
     pub(super) fn kcp_session(&self) -> Option<Arc<Mutex<KcpSession>>> {
         self.kcp.as_ref().filter(|slot| slot.lock().is_ok()).map(Arc::clone)
+    }
+
+    /// 通过共享 KCP lane 发送一条带通道号的回调消息。
+    ///
+    /// 成功入队后立刻推进一拍 KCP 并冲刷发件箱：下载回调和 BOF 回执都走
+    /// 这里，等下一帧才发会平白多一帧延迟。窗口不足时**不**推进也不发，
+    /// 由调用方把整条消息放进 [`crate::agent::kcp_push::KcpPushQueue`] 重试；
+    /// 半条消息入队会让接收侧 `frg` 重组直接失败。
+    pub(in crate::agent) fn send_kcp_channel(
+        &mut self,
+        channel: u32,
+        payload: &[u8],
+    ) -> SendOutcome {
+        let Some(slot) = self.kcp.as_ref().cloned() else {
+            return SendOutcome::NoSession;
+        };
+        let outcome = crate::bof_transport::send_on_session(&slot, channel, payload);
+        if matches!(&outcome, SendOutcome::Accepted(_)) {
+            let now = super::screen_udp_kcp::elapsed_ms();
+            match slot.lock() {
+                Ok(mut session) => {
+                    let datagrams = session.tick(now);
+                    self.kcp_outbox.extend(datagrams);
+                }
+                Err(_) => warn!("KCP 会话锁中毒，跳过本次立即冲刷"),
+            }
+            self.flush_kcp_outbox();
+        }
+        outcome
     }
 
     /// 推进 KCP lane 一拍。

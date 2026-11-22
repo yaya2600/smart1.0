@@ -4,6 +4,8 @@ use tracing::{info, warn};
 
 use super::SpecterAgent;
 use super::screen_bridge::ScreenTransport;
+#[cfg(windows)]
+use crate::bof_transport::SendOutcome;
 use crate::dispatch::{self, DispatchResult};
 use crate::ecdh::{
     EcdhSession, decode_listener_pub_key, perform_registration, send_session_packet,
@@ -169,11 +171,62 @@ impl SpecterAgent {
                 }
             }
 
+            // 上一拍因窗口不足积压的回调必须先于新生成的数据发出，
+            // 否则 core 会先看到 CLOSE 再看到 WRITE，文件直接残缺。
+            // KCP 会话已经消失时，剩余回调按序改走 HTTP：新数据此时也只能
+            // 走 HTTP，旧条目若继续等重连就会排到新数据后面，文件内容错位。
+            let stop = self.flush_kcp_push();
+            if matches!(&stop, super::kcp_push::DrainStop::NoSession) {
+                while let Some((_channel, command_id, request_id, payload)) =
+                    self.kcp_push.pop_front()
+                {
+                    if let Err(e) =
+                        self.ecdh_send_raw_callback(command_id, request_id, &payload).await
+                    {
+                        warn!(error = %e, "ecdh: failed to send queued download chunk");
+                    }
+                }
+            }
+
             let fs_cmd_id = u32::from(DemonCommand::CommandFs);
             let download_packets = self.downloads.push_chunks(fs_cmd_id);
             for pkt in download_packets {
-                if let Err(e) =
-                    self.ecdh_send_raw_callback(pkt.command_id, pkt.request_id, &pkt.payload).await
+                let crate::download::DownloadPacket { command_id, request_id, payload } = pkt;
+                // 下载数据优先走屏幕 UDP 上的 KCP 会话（通道 2515）。
+                // 只有会话不可用 / 窗口满 / 包非法时才回落加密 HTTP 回调。
+                #[cfg(windows)]
+                {
+                    let outcome = self.screen_udp.as_mut().map(|udp| {
+                        udp.send_kcp_channel(super::kcp_channels::KCP_CHAN_FS_DOWNLOAD, &payload)
+                    });
+                    match outcome {
+                        Some(SendOutcome::Accepted(_)) => continue,
+                        Some(SendOutcome::WindowFull) => {
+                            // 窗口满不能半条发送：整条暂存，下一拍按序重试。
+                            // 只有队列也满时才回落 HTTP，这一包不能丢。
+                            match self.kcp_push.push(
+                                super::kcp_channels::KCP_CHAN_FS_DOWNLOAD,
+                                command_id,
+                                request_id,
+                                payload,
+                            ) {
+                                Ok(()) => {}
+                                Err(returned) => {
+                                    if let Err(e) = self
+                                        .ecdh_send_raw_callback(command_id, request_id, &returned)
+                                        .await
+                                    {
+                                        warn!(error = %e, "ecdh: failed to send download chunk");
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        // NoSession / Invalid / 无 screen_udp：走加密 HTTP 回落。
+                        _ => {}
+                    }
+                }
+                if let Err(e) = self.ecdh_send_raw_callback(command_id, request_id, &payload).await
                 {
                     warn!(error = %e, "ecdh: failed to send download chunk");
                 }

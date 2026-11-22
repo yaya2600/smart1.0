@@ -856,6 +856,29 @@ impl ScreenChannel {
         self.key.seal(&header, &[]).map_err(ChannelError::Crypto)
     }
 
+    /// 立刻补发一个保活包（建链时用，不等 10 s 定时器）。
+    ///
+    /// 发端刚打开 UDP 时，对端还没有任何「本端在线」的证据：首帧采集往往要
+    /// 几十到几百毫秒，期间对端可能已经把这条链路判成静默。建链成功后立刻
+    /// 补一个保活包，把「对端第一次看到本端」的延迟从首帧压到 0。
+    ///
+    /// 语义与 `poll` 里的定时保活完全一致：**不推进** `next_send_seq`，也
+    /// 不计入 `stats.datagrams_sent`——保活不是画面数据，两个统计口径不能
+    /// 因为入口不同就分叉。
+    ///
+    /// 发件箱已满时返回 `OutboxFull`：调用方只记日志，不要重试；下一拍
+    /// `poll` 会照常补心跳。
+    pub fn send_keepalive_now(&mut self, now_us: u64) -> Result<(), ChannelError> {
+        if self.outbox.len() >= SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS {
+            return Err(ChannelError::OutboxFull { queued: self.outbox.len(), incoming: 1 });
+        }
+        let datagram = self.build_keepalive()?;
+        self.outbox.push_back(datagram);
+        // 刷心跳起点：否则紧接着的一次 poll 会立刻再补一个，白占一次带宽。
+        self.keepalive.on_send(now_us);
+        Ok(())
+    }
+
     /// 本会话连续成功发出的 IDR 请求次数（`reset` 清零）。
     ///
     /// 上层据此做降级：2 次降码率、3 次降分辨率（文档 §4.4）。
@@ -1227,6 +1250,42 @@ mod tests {
         let actions = refreshed.poll(T0 + SCREEN_KEEPALIVE_INTERVAL_US);
         assert!(actions.is_empty());
         assert!(refreshed.poll_outgoing().is_empty());
+    }
+    #[test]
+    fn send_keepalive_now_enqueues_keepalive_without_consuming_frame_seq() {
+        let mut channel = make_channel();
+
+        channel.send_keepalive_now(T0).unwrap();
+        assert_eq!(channel.outbox_len(), 1);
+        // 保活不是画面数据：发送统计保持不变。
+        assert_eq!(channel.stats().datagrams_sent, 0);
+
+        let outgoing = channel.poll_outgoing();
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(peek_header(&outgoing[0]).datagram_type, ScreenUdpDatagramType::KeepAlive);
+        assert_eq!(channel.outbox_len(), 0);
+
+        // 心跳起点被刷新：不到下一个 10 s 周期不会再补一个。
+        assert!(channel.poll(T0 + SCREEN_KEEPALIVE_INTERVAL_US - 1).is_empty());
+        assert!(channel.poll_outgoing().is_empty());
+
+        // 连调两次累计两个，不互相覆盖。
+        channel.send_keepalive_now(T0 + SCREEN_KEEPALIVE_INTERVAL_US).unwrap();
+        channel.send_keepalive_now(T0 + SCREEN_KEEPALIVE_INTERVAL_US).unwrap();
+        assert_eq!(channel.poll_outgoing().len(), 2);
+
+        // 保活不推进画面序号：紧接着的首帧仍是 0。
+        let mut peer = ScreenChannel::new(AGENT_ID, &session_key(), T0).unwrap();
+        channel.send_frame(&frame_of(32, 0x5A), false, T0 + SCREEN_KEEPALIVE_INTERVAL_US).unwrap();
+        let mut delivered = None;
+        for datagram in &channel.poll_outgoing() {
+            for action in peer.on_datagram(datagram, T0 + SCREEN_KEEPALIVE_INTERVAL_US) {
+                if let ChannelAction::Frame { frame_seq, .. } = action {
+                    delivered = Some(frame_seq);
+                }
+            }
+        }
+        assert_eq!(delivered, Some(0));
     }
 
     #[test]

@@ -7,6 +7,7 @@
 use std::fs::File;
 use std::io::Read;
 
+use red_cell_common::transport::kcp::{KCP_MSS_BYTES, KCP_SND_WND};
 use tracing::{info, warn};
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -22,6 +23,22 @@ pub const DOWNLOAD_MODE_CLOSE: u32 = 2;
 /// Download close reason constants.
 pub const DOWNLOAD_REASON_FINISHED: u32 = 0;
 pub const DOWNLOAD_REASON_REMOVED: u32 = 1;
+
+/// WRITE / CLOSE 包共用的固定头长度：`[2 u32 subcmd][mode u32][file_id u32][len u32]`。
+///
+/// 每 512 KB 片再按 KCP 发送窗口切开时，每个子包都要重带这份头，否则 core
+/// 无法独立解析后续子包。
+const DOWNLOAD_WRITE_HEADER_LEN: usize = 16;
+
+/// 单条 WRITE 子包可携带的最大文件数据量。
+///
+/// 上限来自 KCP 发送窗口：一条消息加 4 字节通道头后必须不超过
+/// `KCP_SND_WND` 个 `KCP_MSS_BYTES` 段，否则 `bof_transport::send_on_session`
+/// 会整条拒收。减去通道头和 WRITE 头就是可用数据量。
+///
+/// 当前值：`128 * 1175 - 4 - 16 = 150380` 字节，512 KB 正好切成 4 条。
+const MAX_KCP_WRITE_DATA: usize =
+    KCP_SND_WND as usize * KCP_MSS_BYTES - 4 - DOWNLOAD_WRITE_HEADER_LEN;
 
 /// State of a tracked download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,25 +173,22 @@ impl DownloadTracker {
                 entry.remaining = entry.remaining.saturating_sub(bytes_read as u64);
                 entry.read_size += bytes_read as u64;
 
-                // 构造 WRITE 包：字段一律小端，供 teamserver 的 `CallbackParser` 解析。
-                let mut payload = Vec::with_capacity(16 + bytes_read);
-                payload.extend_from_slice(&2u32.to_le_bytes()); // FS subcmd: Download
-                payload.extend_from_slice(&DOWNLOAD_MODE_WRITE.to_le_bytes());
-                payload.extend_from_slice(&entry.file_id.to_le_bytes());
-                // 长度前缀同为小端：[u32 LE length][data]
-                payload.extend_from_slice(&(bytes_read as u32).to_le_bytes());
-                payload.extend_from_slice(&self.chunk_buf[..bytes_read]);
-
-                packets.push(DownloadPacket {
-                    command_id: fs_command_id,
-                    request_id: entry.request_id,
-                    payload,
-                });
+                // 一条 HTTP 回调包的大小对 KCP 来说可能超过一个发送窗口：
+                // 这里先按 KCP 上限切成多条 WRITE，每条都带完整 16 字节头，
+                // 让 core 能独立解析。走 HTTP 时同样成立——core 侧按同一套
+                // 头格式逐条解析，不依赖一次回调只装一条 WRITE。
+                push_write_packets(
+                    &mut packets,
+                    fs_command_id,
+                    entry.request_id,
+                    entry.file_id,
+                    &self.chunk_buf[..bytes_read],
+                );
             }
 
             // If file exhausted, send CLOSE and mark for removal.
             if bytes_read == 0 || entry.remaining == 0 {
-                let mut close_payload = Vec::with_capacity(20);
+                let mut close_payload = Vec::with_capacity(DOWNLOAD_WRITE_HEADER_LEN + 4);
                 close_payload.extend_from_slice(&2u32.to_le_bytes()); // FS subcmd: Download
                 close_payload.extend_from_slice(&DOWNLOAD_MODE_CLOSE.to_le_bytes());
                 close_payload.extend_from_slice(&entry.file_id.to_le_bytes());
@@ -214,6 +228,29 @@ impl DownloadTracker {
     /// Number of active downloads.
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+}
+
+/// 把一段文件数据按 [`MAX_KCP_WRITE_DATA`] 切成若干 WRITE 包。
+///
+/// 每个子包都以完整 16 字节头开头（subcmd / mode / file_id / 本子包长度），
+/// 这样 core 可以逐条独立解析，不需要跨包拼接长度。
+fn push_write_packets(
+    packets: &mut Vec<DownloadPacket>,
+    fs_command_id: u32,
+    request_id: u32,
+    file_id: u32,
+    data: &[u8],
+) {
+    for chunk in data.chunks(MAX_KCP_WRITE_DATA) {
+        let mut payload = Vec::with_capacity(DOWNLOAD_WRITE_HEADER_LEN + chunk.len());
+        payload.extend_from_slice(&2u32.to_le_bytes()); // FS subcmd: Download
+        payload.extend_from_slice(&DOWNLOAD_MODE_WRITE.to_le_bytes());
+        payload.extend_from_slice(&file_id.to_le_bytes());
+        // 长度前缀同为小端：[u32 LE length][data]
+        payload.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        payload.extend_from_slice(chunk);
+        packets.push(DownloadPacket { command_id: fs_command_id, request_id, payload });
     }
 }
 
@@ -291,6 +328,48 @@ mod tests {
         // Entry should have been purged.
         assert!(tracker.is_empty());
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn push_chunks_splits_large_file_into_kcp_sized_writes() {
+        // 512 KB 是 HTTP 一轮的读取上限；切成 KCP 子包后应得到 4 条 WRITE
+        // （150380 × 3 + 73148）加 1 条 CLOSE。
+        let content: Vec<u8> = (0..DOWNLOAD_CHUNK_SIZE).map(|i| (i % 251) as u8).collect();
+        let mut tracker = DownloadTracker::new();
+        let (file, path) = temp_file_with_content(&content);
+        let file_id = tracker.add(file, 77, content.len() as u64);
+
+        let fs_cmd_id = 15;
+        let packets = tracker.push_chunks(fs_cmd_id);
+        assert_eq!(packets.len(), 5, "512 KB 应切成 4 条 WRITE + 1 条 CLOSE");
+
+        let mut reassembled = Vec::with_capacity(content.len());
+        for packet in &packets[..4] {
+            let payload = &packet.payload;
+            assert!(payload.len() >= DOWNLOAD_WRITE_HEADER_LEN);
+            let mode = u32::from_le_bytes(payload[4..8].try_into().expect("mode"));
+            assert_eq!(mode, DOWNLOAD_MODE_WRITE);
+            let fid = u32::from_le_bytes(payload[8..12].try_into().expect("fid"));
+            assert_eq!(fid, file_id, "每个子包都要重带同一个 file_id");
+            let len = u32::from_le_bytes(payload[12..16].try_into().expect("len")) as usize;
+            assert_eq!(
+                len,
+                payload.len() - DOWNLOAD_WRITE_HEADER_LEN,
+                "长度前缀必须等于实际数据长"
+            );
+            assert!(len <= MAX_KCP_WRITE_DATA, "子包数据不得超过 KCP 窗口上限");
+            reassembled.extend_from_slice(&payload[DOWNLOAD_WRITE_HEADER_LEN..]);
+        }
+        assert_eq!(packets[3].payload.len() - DOWNLOAD_WRITE_HEADER_LEN, 73148);
+        assert_eq!(reassembled, content, "切包后必须能无损拼回原文件");
+
+        // 最后一条是 CLOSE，reason 为 FINISHED。
+        let close_payload = &packets[4].payload;
+        let close_mode = u32::from_le_bytes(close_payload[4..8].try_into().expect("mode"));
+        assert_eq!(close_mode, DOWNLOAD_MODE_CLOSE);
+
+        assert!(tracker.is_empty());
         let _ = std::fs::remove_file(path);
     }
 
