@@ -20,13 +20,13 @@ use crate::screen_udp::KcpDataPlane;
 const KCP_CHANNEL_HEADER_LEN: usize = 4;
 
 /// 通道号：2530 文件传输原生回调体。
-const KCP_CHAN_TRANSFER: u32 = 2530;
+pub(crate) const KCP_CHAN_TRANSFER: u32 = 2530;
 
 /// 通道号：2560 内存文件原生回调体。
-const KCP_CHAN_MEMFILE: u32 = 2560;
+pub(crate) const KCP_CHAN_MEMFILE: u32 = 2560;
 
 /// 通道号：2600 输入回执。
-const KCP_CHAN_SCREEN_INPUT: u32 = 2600;
+pub(crate) const KCP_CHAN_SCREEN_INPUT: u32 = 2600;
 
 /// KCP 通道消息的拆头错误。
 #[derive(Debug, Error)]

@@ -1269,4 +1269,65 @@ mod tests {
 
         assert!(entries.is_empty(), "超时条目连同 KCP 会话一起释放");
     }
+
+    /// KCP 完整消息走真实数据报入口：拆头 → 原生 handler → 事件总线，并回 ACK。
+    ///
+    /// `dispatch_kcp_message` 的用例直接调派发函数，绕过了会话与 mux；这条
+    /// 用例从客户端 `KcpSession` 发一条 2560 消息，经 `handle_datagram` 收包、
+    /// 重组、派发，覆盖「线缆到业务」的整条链路。
+    #[tokio::test]
+    async fn kcp_full_message_reaches_data_plane_handler() {
+        use red_cell_common::operator::OperatorMessage;
+
+        let hub = FrameSink::new();
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let mut entries = HashMap::new();
+
+        // KCP 段头没有 agent_id，先由屏幕 lane 把 peer 注册进表。
+        let screen = p_frame_datagrams(AGENT_ID, &test_payload(256), T0_US);
+        handle_datagram(&mut entries, &keys, &hub, None, &screen[0], peer(), T0_US).await;
+
+        let events = EventBus::new(8);
+        let mut receiver = events.subscribe();
+        let plane =
+            KcpDataPlane { events: events.clone(), downloads: DownloadTracker::new(1024 * 1024) };
+
+        // 2560 通道 + 原生 memfile 回执体（mem_file_id / success），全部小端。
+        let mut message = Vec::new();
+        message.extend_from_slice(&crate::screen_udp_kcp_dispatch::KCP_CHAN_MEMFILE.to_le_bytes());
+        message.extend_from_slice(&0x1234_u32.to_le_bytes());
+        message.extend_from_slice(&1_u32.to_le_bytes());
+
+        let mut client = KcpSession::from_session_id(&TEST_KEY);
+        assert_eq!(client.send(&message, 0), message.len(), "单条小消息应整段入队");
+        let datagrams = client.tick(0);
+        assert!(!datagrams.is_empty(), "首次 tick 必须把入队消息发出去");
+
+        for datagram in &datagrams {
+            handle_datagram(
+                &mut entries,
+                &keys,
+                &hub,
+                Some(&plane),
+                datagram,
+                peer(),
+                T0_US + 1_000,
+            )
+            .await;
+        }
+
+        let event = receiver.recv().await.expect("2560 消息应经事件总线广播");
+        let OperatorMessage::AgentResponse(response) = event else {
+            panic!("应为 AgentResponse，实际 {event:?}");
+        };
+        assert_eq!(
+            response.info.extra.get("Type"),
+            Some(&serde_json::Value::String("Good".to_owned())),
+            "注册成功应为 Good"
+        );
+        assert!(
+            !entries.get(&AGENT_ID).unwrap().kcp_outbox.is_empty(),
+            "收到 Push 段后必须排队 ACK"
+        );
+    }
 }

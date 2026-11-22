@@ -1994,3 +1994,22 @@ test result: ok · 29.87s
   - 第二刀：agent 侧 2530 / 2560 发送改走 `SlTransportSend`（`agent/specter/src/bof_transport.rs`），分片保留为超时 fallback。
   - 第三刀：agent 启动立即补发一次屏幕 lane 保活包，消除起步延迟。
   - 之后：clipboard / screenshot 的 `include`、core 主动 `InlineExecute`、真机 `10.10.10.61` 跨机验证、32 位 COM + UI/AI persis、子项 7 UDP 2601 现场回归。
+### 11.71 第八十六轮 · 真实 UDP 数据报入口的 KCP 端到端用例（2026-11-22）
+
+- **工单（用户原话）**：「继续验证」。
+- **动因**：11.70 的 6 条用例都直调 `dispatch_kcp_message`，绕过了 UDP 会话重组、peer 反查、ACK 回写。缺一条从线缆开始的端到端证据，无法证明「Specter 发一帧 2560 消息 → core 重组 → 派发 → handler 回执」整链成立。
+- **改动清单（2 改）**：
+  - `core/src/screen_udp.rs`：新增 `tests::kcp_full_message_reaches_data_plane_handler`（+61 行）。先用一帧 P 帧把 peer 注册进 `entries`（KCP 段头不带 `agent_id`，只能靠屏幕 lane 反查），再用 `KcpSession::from_session_id(&TEST_KEY)` 在客户端侧拼 `[0x0A00 u32 小端][0x1234 u32][1 u32]`（2560 通道 / request 0x1234 / 回执 1），`send` 后 `tick(0)` 取出数据报，逐条喂 `handle_datagram(..., Some(&plane), ...)`，断言：`EventBus` 收到 `AgentResponse`、`extra["Type"] == "Good"`、`entry.kcp_outbox` 非空（Push 段必须回 ACK）。
+  - `core/src/screen_udp_kcp_dispatch.rs`：`KCP_CHAN_TRANSFER` / `KCP_CHAN_MEMFILE` / `KCP_CHAN_SCREEN_INPUT` 由 `const` 提为 `pub(crate) const`（6 行），仅供同 crate 测试拼消息；不扩公开 API。
+- **质量门（本轮实测）**：
+  - `cargo fmt --check`：exit 0（FMT_CLEAN）。
+  - `cargo clippy -p smartlink-core --all-targets`：13 条既有 warning（`payload_builder/tests/config/mod.rs` 的 `chunks_exact_to_as_chunks` 等），本轮两个文件**零命中**。
+  - `cargo test -p smartlink-core --lib -- --test-threads=1`：**2169 passed / 0 failed**（11.70 基线 2168，本轮 +1），57.37 s。
+- **偏差**：
+  - 端到端用例需要拼客户端消息，因此把三个通道常量放宽到 `pub(crate)`；比在测试里硬编码 `2560` 更好，避免值与实现漂移。
+  - 用例依赖「先推一帧 P 帧」完成 peer 注册，这是当前 KCP lane 的真实前置条件，未改成测试后门。
+- **已知限制**：同 11.70，不重复。
+- **下一步**：
+  - 第二刀：agent 侧 2530 / 2560 发送改走 `SlTransportSend`（`agent/specter/src/bof_transport.rs`），分片保留为超时 fallback。
+  - 第三刀：agent 启动立即补发一次屏幕 lane 保活包，消除起步延迟。
+  - 之后：clipboard / screenshot 的 `include`、core 主动 `InlineExecute`、真机 `10.10.10.61` 跨机验证、32 位 COM + UI/AI persis、子项 7 UDP 2601 现场回归。
