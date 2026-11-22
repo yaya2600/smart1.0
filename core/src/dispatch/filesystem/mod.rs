@@ -62,7 +62,7 @@ pub(super) async fn emit_fs_response(
     .await
 }
 
-pub(super) async fn handle_filesystem_callback(
+pub(crate) async fn handle_filesystem_callback(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,

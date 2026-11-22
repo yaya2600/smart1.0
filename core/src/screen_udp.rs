@@ -232,17 +232,37 @@ struct AgentUdpEntry {
     kcp_outbox: Vec<Vec<u8>>,
 }
 
-/// KCP 数据面上下文：与 dispatcher 共用同一份事件总线与下载表。
+/// KCP 数据面上下文：与 dispatcher 共用同一份事件总线、下载表与落库入口。
 ///
-/// 2530 / 2560 / 2600 的原生 handler 需要 `EventBus` 广播回执、需要
-/// `DownloadTracker` 把 `List` 回执对上 operator 下发时登记的那条下载。屏幕
-/// UDP 线程与 listener 线程同进程，直接持有克隆即可，不经过任何 RPC。
-#[derive(Clone, Debug)]
+/// 2515（文件下载分段）/ 2530（文件传输）/ 2560（内存文件）/ 2600（输入回执）
+/// 的原生 handler 需要 `EventBus` 广播回执、需要 `DownloadTracker` 把 `List`
+/// 回执对上 operator 下发时登记的那条下载，还需要 `AgentRegistry` 与
+/// `Database` 把下载结果补齐会话上下文后落库。屏幕 UDP 线程与 listener 线程
+/// 同进程，直接持有克隆即可，不经过任何 RPC。
+#[derive(Clone)]
 pub struct KcpDataPlane {
     /// 进程内事件总线，与 listener 共用。
     pub events: EventBus,
     /// 活动下载表，按 `agent_id + file_id` 匹配 operator 下发时登记的那条。
     pub downloads: DownloadTracker,
+    /// agent 注册表：下载回调按 agent 补齐会话上下文（主机名、内网地址等）。
+    pub registry: AgentRegistry,
+    /// 主数据库：下载分片落库、传输历史行与终态更新都走这里。
+    pub database: Database,
+}
+
+impl std::fmt::Debug for KcpDataPlane {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `AgentRegistry` 没有实现 `Debug`（内部是数据库仓库加多张锁表），
+        // 这里打占位符，避免为了日志输出给注册表硬加派生。
+        formatter
+            .debug_struct("KcpDataPlane")
+            .field("events", &self.events)
+            .field("downloads", &self.downloads)
+            .field("registry", &"<registry>")
+            .field("database", &self.database)
+            .finish()
+    }
 }
 
 /// 屏幕流 UDP 服务。
@@ -1289,8 +1309,16 @@ mod tests {
 
         let events = EventBus::new(8);
         let mut receiver = events.subscribe();
-        let plane =
-            KcpDataPlane { events: events.clone(), downloads: DownloadTracker::new(1024 * 1024) };
+        // 2530 下载回调要落库，这里用内存库把下载表与 agent 注册表一起装好；
+        // 本用例只走 2560，注册表保持空即可。
+        let database = Database::connect_in_memory().await.expect("内存库应可连接");
+        let registry = AgentRegistry::new(database.clone());
+        let plane = KcpDataPlane {
+            events: events.clone(),
+            downloads: DownloadTracker::new(1024 * 1024),
+            registry,
+            database,
+        };
 
         // 2560 通道 + 原生 memfile 回执体（mem_file_id / success），全部小端。
         let mut message = Vec::new();

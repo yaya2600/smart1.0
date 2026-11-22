@@ -1,7 +1,8 @@
 //! KCP lane 上的完整消息派发。
 //!
-//! 2530（文件传输）/ 2560（内存文件）/ 2600（输入回执）在 KCP 上走「通道头 +
-//! 原生回调体」：通道头是一个 u32 小端通道号，后面跟的字节与 TCP 回调路径里
+//! 2515（文件下载分段）/ 2530（文件传输）/ 2560（内存文件）/ 2600（输入回执）
+//! 在 KCP 上走「通道头 + 原生回调体」：通道头是一个 u32 小端通道号，后面跟的
+//! 字节与 TCP 回调路径里
 //! 的 `payload` 完全一致。本模块只做拆头与转交，不重新解释业务字段——所有
 //! 解析都复用原生 handler，保证两条路径的落库与广播结果一致。
 //!
@@ -11,13 +12,20 @@
 use thiserror::Error;
 
 use crate::dispatch::{
-    PAYLOAD_ENDIAN, PayloadEndian, handle_mem_file_callback, handle_screen_input_callback,
-    handle_transfer_callback,
+    PAYLOAD_ENDIAN, PayloadEndian, handle_filesystem_callback, handle_mem_file_callback,
+    handle_screen_input_callback, handle_transfer_callback,
 };
 use crate::screen_udp::KcpDataPlane;
 
 /// 通道头长度：一个 u32 小端通道号。
 const KCP_CHANNEL_HEADER_LEN: usize = 4;
+
+/// 通道号：2515 文件下载分段原生回调体（CommandFs/Download 的 open/write/close）。
+///
+/// 2530 的 List 回执不带文件内容，真正传文件的是 FS 下载状态机；两者分开
+/// 编号，避免同一通道里混两种首字段语义（2530 首字段是 transfer 子命令，
+/// 2515 首字段是 filesystem 子命令）。
+pub(crate) const KCP_CHAN_FS_DOWNLOAD: u32 = 2515;
 
 /// 通道号：2530 文件传输原生回调体。
 pub(crate) const KCP_CHAN_TRANSFER: u32 = 2530;
@@ -57,7 +65,7 @@ pub(crate) fn split_kcp_channel_message(
     };
     let channel = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
     match channel {
-        KCP_CHAN_TRANSFER | KCP_CHAN_MEMFILE | KCP_CHAN_SCREEN_INPUT => {
+        KCP_CHAN_FS_DOWNLOAD | KCP_CHAN_TRANSFER | KCP_CHAN_MEMFILE | KCP_CHAN_SCREEN_INPUT => {
             Ok((channel, &message[KCP_CHANNEL_HEADER_LEN..]))
         }
         _ => Err(KcpChannelMessageError::UnknownChannel { channel }),
@@ -94,6 +102,22 @@ pub(crate) async fn dispatch_kcp_message(
     // Archon 的 Be 作用域读反。
     let request_id = 0_u32;
     let result = match channel {
+        KCP_CHAN_FS_DOWNLOAD => {
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    handle_filesystem_callback(
+                        &plane.registry,
+                        &plane.database,
+                        &plane.events,
+                        &plane.downloads,
+                        agent_id,
+                        request_id,
+                        payload,
+                    ),
+                )
+                .await
+        }
         KCP_CHAN_TRANSFER => {
             PAYLOAD_ENDIAN
                 .scope(

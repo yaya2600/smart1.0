@@ -2013,3 +2013,20 @@ test result: ok · 29.87s
   - 第二刀：agent 侧 2530 / 2560 发送改走 `SlTransportSend`（`agent/specter/src/bof_transport.rs`），分片保留为超时 fallback。
   - 第三刀：agent 启动立即补发一次屏幕 lane 保活包，消除起步延迟。
   - 之后：clipboard / screenshot 的 `include`、core 主动 `InlineExecute`、真机 `10.10.10.61` 跨机验证、32 位 COM + UI/AI persis、子项 7 UDP 2601 现场回归。
+
+### 11.72 第八十七轮 · 2515 KCP 文件下载通道 WIP 收尾（2026-11-22）
+
+- **工单（用户原话）**：「看看这个项目还插什么？可以运行吗？继续完成」/「继续完成，我等着测试」。
+- **动因**：上一轮留下的 6 个文件改动尚未提交——把 2515（FS 文件下载分段）接入 KCP 数据面，复用原生 filesystem handler。代码已写完但未过格式门、未跑测试，处于半落地状态。
+- **本轮动作**：
+  - `cargo fmt`：修正 `kcp_lane_dispatch.rs` / `screen_udp_kcp_dispatch.rs` 的格式（import 顺序、结构体单行化、match 分支折叠、文件末尾补换行）。
+  - 未改动任何实现逻辑——只做格式化与验证，补齐全链路证据。
+- **质量门（本轮实测）**：
+  - `cargo fmt --check`：exit 0（收尾前为 1，已修）。
+  - 裸 `cargo check`：exit 0（core / edge / app / master 全 Finished，4.28 s）。
+  - `cargo test -p smartlink-core --lib -- --test-threads=1 kcp`：21 passed / 0 failed（含 `fs_download_over_kcp_runs_open_write_close`）。
+  - `cargo test -p smartlink-core --lib -- --test-threads=1`：**2170 passed / 0 failed**（11.71 基线 2169，本轮 +1）。
+  - `cargo clippy -p smartlink-core -p smartlink-edge -p smartlink-app --all-targets`：exit 0，14 条既有 warning（payload_builder 历史项），本轮零新增。
+- **偏差**：无实现改动；本轮仅为上一轮遗留 WIP 补格式门与验证证据。
+- **已知限制**：同 11.70 / 11.71（KCP lane 前置依赖屏幕推流、request_id 固定 0、BOF_STASH 线程私有等）。
+- **下一步**：同 11.71——第二刀 agent 侧 2530/2560 改走 `SlTransportSend`；第三刀启动补发屏幕保活包；之后 clipboard / screenshot 的 `include`、core 主动 `InlineExecute`、真机 `10.10.10.61` 跨机验证、32 位 COM + UI/AI persis、子项 7 UDP 2601 现场回归。
