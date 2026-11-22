@@ -16,8 +16,8 @@ use super::super::{TRANSPORT_LANE_KCP, TRANSPORT_LANE_TAG_LEN};
 use super::arq::KcpSender;
 use super::arq_flush::KcpOutbound;
 use super::arq_recv::{KcpRecvBuffer, KcpRecvOutcome};
-use super::derive_conv;
 use super::segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment};
+use super::{KCP_RCV_WND, derive_conv};
 
 /// 一条 KCP 连接的收发状态。
 pub struct KcpSession {
@@ -25,12 +25,22 @@ pub struct KcpSession {
     pub sender: KcpSender,
     /// 接收侧：连续序号、乱序缓存、窗口通告。
     pub receiver: KcpRecvBuffer,
+    /// 最近一次真正写进段头或窗口通告发出去的本端接收窗口，单位段。
+    ///
+    /// 只用来判断「窗口变了、但这一拍没有 Push 出网」时要不要补一条
+    /// [`KcpCommand::WindowSize`]；它不是本端当前真实容量（真实值看
+    /// [`KcpRecvBuffer::recv_wnd`]）。
+    pub advertised_rcv_wnd: u16,
 }
 
 impl KcpSession {
     /// 按连接号新建会话，收发两侧都必须用同一个 conv。
     pub fn new(conv: u32) -> Self {
-        Self { sender: KcpSender::new(conv), receiver: KcpRecvBuffer::new(conv) }
+        Self {
+            sender: KcpSender::new(conv),
+            receiver: KcpRecvBuffer::new(conv),
+            advertised_rcv_wnd: KCP_RCV_WND,
+        }
     }
 
     /// 按会话标识新建：conv 走 [`derive_conv`]，与握手侧派生出同一个值。
@@ -45,9 +55,10 @@ impl KcpSession {
 
     /// 把用户字节切段入队，返回本次被接受的字节数。
     ///
-    /// 返回值小于 `bytes.len()` 说明窗口满了：调用方保留剩余字节，等下一个
-    /// tick 的 ACK 把窗口放开再重试。这里不缓存未被接受的部分，避免同一份
-    /// 数据在调用方与发送队列里各存一份。
+    /// 整条要么全部入队（返回 `bytes.len()`），要么整条拒收（返回 0）：窗口
+    /// 装不下完整一条时不做半条入队。半条消息会让接收侧的重组一直等缺失的
+    /// 后半段，表现成「对端永远收不到完整消息」。调用方在返回 0 时保留整条
+    /// 原样，等窗口放开后重试。
     pub fn send(&mut self, bytes: &[u8], now_ms: u32) -> usize {
         self.sender.push_payload(bytes, now_ms)
     }
@@ -57,16 +68,47 @@ impl KcpSession {
     /// 先把接收缓存的剩余容量同步给发送侧，保证本拍出去的每个段头通告的都是
     /// 真实窗口；随后由 [`KcpSender::update`] 按「快速重传 → 超时重传 → 首次
     /// 发送 → 窗口探测」出段，最后逐段编码。
+    ///
+    /// 如果本拍没有任何 Push 出网、而本端窗口相对上次通告已经变化（典型场景
+    /// 是应用层刚 `recv` 取走一条消息），额外补一条 [`KcpCommand::WindowSize`]。
+    /// 少了这一条，对端会一直按旧窗口限流；窗口从 0 涨回来时更会把链路卡到
+    /// 超时，下载永远走不完。
     pub fn tick(&mut self, now_ms: u32) -> Vec<Vec<u8>> {
-        self.sender.set_local_rcv_wnd(self.receiver.recv_wnd());
+        let current = self.receiver.recv_wnd();
+        self.sender.set_local_rcv_wnd(current);
         let outbound = self.sender.update(now_ms);
-        outbound.iter().filter_map(encode_outbound).collect()
+        let carries_push = outbound.iter().any(|item| item.segment.cmd == KcpCommand::Push);
+        let mut datagrams: Vec<Vec<u8>> = Vec::new();
+        let mut announced = carries_push;
+        if current != self.advertised_rcv_wnd && !carries_push {
+            let size = KcpSegment {
+                conv: self.sender.conv,
+                cmd: KcpCommand::WindowSize,
+                frg: 0,
+                wnd: current,
+                ts: now_ms,
+                // 两个序号字段对窗口通告无意义，固定 0；对端只读 `cmd` 与 `wnd`。
+                sn: 0,
+                una: 0,
+            };
+            if let Some(bytes) = encode_segment(&size, &[]) {
+                datagrams.push(bytes);
+                announced = true;
+            }
+        }
+        if announced {
+            // Push 段头或刚补的窗口通告都把 `current` 带出去了，记账同步。
+            self.advertised_rcv_wnd = current;
+        }
+        datagrams.extend(outbound.iter().filter_map(encode_outbound));
+        datagrams
     }
 
     /// 取出一条完整消息；还没有完整消息时返回 `None`。
     ///
-    /// 取走之后立刻同步一次本端窗口：缓存腾出的位置要尽快通告给对端，
-    /// 否则对端会一直按取走之前的旧窗口限流。
+    /// 取走之后立刻同步一次本端窗口；真正把新窗口发出去的是下一次
+    /// [`KcpSession::tick`]（这一拍没有 Push 时补一条窗口通告），否则对端
+    /// 会一直按取走之前的旧窗口限流。
     pub fn recv(&mut self) -> Option<Vec<u8>> {
         let message = self.receiver.recv()?;
         self.sender.set_local_rcv_wnd(self.receiver.recv_wnd());
@@ -132,21 +174,25 @@ impl KcpSession {
         if need_ack {
             let ack = self.receiver.build_ack(self.sender.snd_una, now_ms);
             if let Some(bytes) = encode_segment(&ack, &[]) {
+                // ACK 段头带着本次通告的窗口，记账后 tick 不必再补一条。
+                self.advertised_rcv_wnd = ack.wnd;
                 replies.push(bytes);
             }
         }
         if need_window_size {
+            let wnd = self.receiver.recv_wnd();
             let size = KcpSegment {
                 conv: self.sender.conv,
                 cmd: KcpCommand::WindowSize,
                 frg: 0,
-                wnd: self.receiver.recv_wnd(),
+                wnd,
                 ts: now_ms,
                 // 两个序号字段对窗口通告无意义，固定 0；对端只读 `cmd` 与 `wnd`。
                 sn: 0,
                 una: 0,
             };
             if let Some(bytes) = encode_segment(&size, &[]) {
+                self.advertised_rcv_wnd = wnd;
                 replies.push(bytes);
             }
         }

@@ -111,6 +111,8 @@ class TestInjectLogging(unittest.TestCase):
         text = inject_logging_block(SAMPLE_PROFILE, r"D:\run\logs", "master-smoke")
         self.assertIn('Directory = "D:/run/logs"', text)
         self.assertIn('Prefix = "master-smoke"', text)
+        # 不传 log_format 时保持人读格式，避免旧场景日志突然变成 JSON。
+        self.assertIn('Format = "Pretty"', text)
         # Logging 必须落在 Teamserver 块内部，否则 Rust 侧读不到。
         self.assertLess(text.index("Logging {"), text.index('Host = "127.0.0.1"'))
         directory, prefix, rotation = parse_profile_logging(text)
@@ -132,6 +134,14 @@ class TestInjectLogging(unittest.TestCase):
     def test_quotes_and_backslashes_are_escaped(self) -> None:
         text = inject_logging_block(SAMPLE_PROFILE, r"C:\a b", 'pre"fix')
         self.assertIn(r'Prefix = "pre\"fix"', text)
+
+    def test_format_can_be_json(self) -> None:
+        """结构化断言（如 fields.public_key）需要每行一条 JSON。"""
+        text = inject_logging_block(
+            SAMPLE_PROFILE, "C:/tmp/logs", "kcp", log_format="Json"
+        )
+        self.assertIn('Format = "Json"', text)
+        self.assertNotIn('Format = "Pretty"', text)
 
 
 class TestLogFiles(unittest.TestCase):

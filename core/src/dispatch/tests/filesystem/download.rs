@@ -236,6 +236,7 @@ async fn download_tracker_accumulates_multi_chunk_data_until_finish()
             0x41,
             DownloadState {
                 request_id: 0x71,
+                task_id: String::new(),
                 remote_path: "C:\\Temp\\multi.bin".to_owned(),
                 expected_size: 32,
                 received_bytes: 0,
@@ -277,6 +278,7 @@ async fn download_tracker_keeps_partial_downloads_active_until_finish() {
             0x44,
             DownloadState {
                 request_id: 0x73,
+                task_id: String::new(),
                 remote_path: "C:\\Temp\\pending.bin".to_owned(),
                 expected_size: 32,
                 received_bytes: 0,
@@ -316,6 +318,7 @@ async fn download_tracker_drain_agent_discards_all_partial_downloads_for_agent()
                 file_id,
                 DownloadState {
                     request_id: file_id,
+                    task_id: String::new(),
                     remote_path: format!("C:\\Temp\\{file_id:08x}.bin"),
                     expected_size: 32,
                     received_bytes: 0,
@@ -365,6 +368,7 @@ async fn download_tracker_drops_downloads_that_exceed_the_size_cap() {
             0x43,
             DownloadState {
                 request_id: 0x72,
+                task_id: String::new(),
                 remote_path: "C:\\Temp\\oversized.bin".to_owned(),
                 expected_size: 16,
                 received_bytes: 0,
@@ -405,6 +409,7 @@ async fn download_tracker_limits_total_buffered_bytes_across_partial_downloads()
                 file_id,
                 DownloadState {
                     request_id: 0x80 + file_id,
+                    task_id: String::new(),
                     remote_path: format!("C:\\Temp\\{file_id:08x}.bin"),
                     expected_size: 16,
                     received_bytes: 0,
@@ -461,6 +466,7 @@ async fn download_tracker_keeps_idle_partial_downloads_until_finish()
                 file_id,
                 DownloadState {
                     request_id: 0x90 + file_id,
+                    task_id: String::new(),
                     remote_path: format!("C:\\Temp\\idle-{file_id:08x}.bin"),
                     expected_size: 32,
                     received_bytes: 0,
@@ -520,6 +526,7 @@ async fn download_tracker_rejects_start_when_per_agent_cap_is_reached() {
 
     let make_state = |file_id: u32| DownloadState {
         request_id: file_id,
+        task_id: String::new(),
         remote_path: format!("C:\\Temp\\file_{file_id:08x}.bin"),
         expected_size: 64,
         received_bytes: 0,
@@ -559,6 +566,7 @@ async fn download_tracker_per_agent_cap_does_not_affect_other_agents() {
 
     let make_state = |file_id: u32| DownloadState {
         request_id: file_id,
+        task_id: String::new(),
         remote_path: format!("C:\\Temp\\file_{file_id:08x}.bin"),
         expected_size: 64,
         received_bytes: 0,
@@ -594,6 +602,7 @@ async fn download_tracker_restart_same_file_id_does_not_count_as_new_slot() {
 
     let make_state = |file_id: u32| DownloadState {
         request_id: file_id,
+        task_id: String::new(),
         remote_path: format!("C:\\Temp\\file_{file_id:08x}.bin"),
         expected_size: 64,
         received_bytes: 0,

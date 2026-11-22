@@ -2126,3 +2126,24 @@ test result: ok · 29.87s
 - **已知限制（修正后）**：`screen_udp.rs::pump_kcp` 判死链清 `kcp_outbox` 仍会丢屏幕数据报（同上）；回调侧「超窗口包静默丢弃」与「`NoSession` 时 WRITE/CLOSE 乱序」两个缺陷已在本轮闭环，不再列为限制。
 
 - **下一步**：真机 `10.10.10.61` 跨机验证下载走 2515（抓包确认无 HTTP 回落）；`clipboard` / `screenshot` 的 `include`、core 主动 `InlineExecute`、32 位 COM + UI/AI persist、子项 7 的 UDP 2601 现场回归仍未跑。
+
+### 11.77 第九十二轮 · 场景 35 KCP 2515 下载全绿 + 下载历史终态对齐（2026-11-22）
+
+- **工单（用户原话）**：「继续测试」。
+- **承接**：§11.76「下一步」原定真机 `10.10.10.61` 跨机验证；本轮先把同一件事在本机 harness 场景 35（`automatic-test/scenarios/35_download_kcp.py`）跑成可重复基线，再谈跨机。
+- **场景 35 结果**：run `run_100336_93ddf42e`，6.3 s，1 passed / 0 failed。listener 19200 ESTABLISHED=1、`ts_agents`=1（agent `B567E06B`，conv `4198096822`）；2515 派发 5 条 / 524,368 字节（150,396×3 + 73,164 + 16；OPEN 走普通 HTTP 不在其中）；源文件 SHA-256 `61d1d9c5745bdaa4fab39240651bc242a5186b15393fd475082fcf6e84f400ab` 与落盘 `data/loot/B567E06B-07362D1A-source_512k.bin` 一致。
+- **首跑暴露缺陷（历史行永远 running）**：
+  - 现象：文件实际下载成功、字节数正确，但 `ts_transfers` 行的 `status` 停在 `running`、`finished_at` 为空。
+  - 根因：Specter 的 OPEN 走普通 HTTP 并带真实 `request_id`，chunk/close 走 KCP 2515；`core/src/screen_udp_kcp_dispatch.rs:103` 固定 `request_id = 0`。`enrich_loot_context_with_request_id` 在 request_id=0 且无 context 时合成 `"00000000"`，`update_status_by_task` 命中 0 行，唯一分支 `if let Err` 把它吞掉——终态更新静默失败。
+- **修法（四条，全部落盘）**：
+  1. `core/src/dispatch/download.rs`：`DownloadState` 新增 `pub task_id: String`；新增 `pub(super) async fn state_of(agent_id, file_id) -> Option<DownloadState>`，OPEN 时写入任务号。
+  2. `core/src/dispatch/filesystem/download.rs`：chunk 在 `append` **之前**取 `state_of` 快照；close 后 `context_with_snapshot_task_id(&context, &state.task_id)` 用 OPEN 快照对齐；`insert_transfer_start` 新增 `request_id` 参数，遇 `request_id == 0 && context.task_id == SYNTHETIC_ZERO_TASK_ID` 直接返回，不再写假任务号。
+  3. `core/src/dispatch/response.rs`：新增 `SYNTHETIC_ZERO_TASK_ID`（:69）、`pick_transfer_task_id(snapshot, derived)`（:76）、`context_with_snapshot_task_id(context, snapshot)`（:89）；`core/src/dispatch/mod.rs` 导出三个名字。
+  4. `core/src/dispatch/transfer/beacon_output.rs` 同构改完（FileOpen/FileWrite/FileClose）；`fail_transfer_terminal` / `update_transfer_terminal` 由 `if let Err` 改 `match`，`Ok(0)` 打 warn「open and close used different task ids」。
+- **测试**：
+  - 6 个测试文件共 21 处 `DownloadState { … }` 补 `task_id`（`filesystem/tests/download.rs` 9、`tests/filesystem/download.rs` 9、`chunk_dispatch.rs` 1、`kcp_lane_dispatch.rs` 1、`transfer/tests/control.rs` 1、`transfer/tests/list.rs` 1）；`cargo fmt` 按结构体定义把字段排成 `request_id` 在前、`task_id` 在后。
+  - 新增 `core/src/dispatch/filesystem/tests/download.rs::download_history_aligns_http_open_with_kcp_close`：OPEN 用真实 `request_id = 0xFE071D10`，chunk/close 全用 0；断言 `ts_transfers` 恰好 1 行、`status == "success"`、`task_id == "FE071D10"`、`transferred_bytes` 正确、`finished_at` 非空。
+- **质量门（实测）**：`cargo fmt --all` exit 0；裸 `cargo check` exit 0；裸 `cargo clippy` exit 0（specter 27 条既有 warning，无新增）；`cargo test -p smartlink-core --lib -- --test-threads=1` **2171 passed / 0 failed**（56.63 s）；`cargo test -p red-cell-common --lib -- --test-threads=1` **683 passed / 0 failed**（0.59 s）；`cargo build --release` → `target/release/SmartLink.exe` 26,402,816 B @ 18:02:48；`pwsh -File agent\specter\build-msvc-static.ps1` → `target/x86_64-pc-windows-msvc/release/specter.exe` 5,343,744 B @ 18:03:16。
+- **历史 run 链（同一场景 35）**：`091100`（首跑：下载成功但历史停 running）→ `091815`（补 OPEN 快照，仍 running）→ `092103`（close 用快照 context，task_id 仍对不上）→ `093914`（0 行更新加 warn，定位到 `00000000`）→ 本轮 `100336` 绿。
+- **已知偏差（有意保留）**：`core/src/screen_udp_kcp_dispatch.rs:103` 仍固定 `request_id = 0`。要改需扩 KCP 通道头并同步 agent 侧编码，超出本轮范围；现靠 OPEN 快照 `task_id` 对齐，语义等价。后续若要在同一 agent 上并发多个下载并区分历史行，才必须把 request_id 带回。
+- **下一步**：`clipboard` / `screenshot` 的 `include`、core 主动 `InlineExecute`、32 位 COM + UI/AI persist、UDP 2601 现场回归仍未跑；场景 35 可择机在 `10.10.10.61` 跨机复跑（抓包确认无 HTTP 回落）。

@@ -17,9 +17,10 @@ use crate::{AgentRegistry, Database, EventBus, LootRecord};
 use super::super::transfer::byte_count;
 use super::super::{
     AgentResponseEntry, CallbackParser, CommandDispatchError, DownloadState, DownloadTracker,
-    LootContext, agent_response_event_with_extra_and_context, enrich_loot_context_with_request_id,
-    insert_loot_record, loot_context, loot_new_event, metadata_with_context, non_empty_option,
-    persist_agent_response_record,
+    LootContext, SYNTHETIC_ZERO_TASK_ID, agent_response_event_with_extra_and_context,
+    context_with_snapshot_task_id, enrich_loot_context_with_request_id, insert_loot_record,
+    loot_context, loot_new_event, metadata_with_context, non_empty_option,
+    persist_agent_response_record, pick_transfer_task_id,
 };
 use super::emit_fs_response;
 
@@ -49,6 +50,7 @@ pub(super) async fn handle_download(
                     file_id,
                     DownloadState {
                         request_id,
+                        task_id: context.task_id.clone(),
                         remote_path: remote_path.clone(),
                         expected_size,
                         received_bytes: 0,
@@ -64,6 +66,7 @@ pub(super) async fn handle_download(
                     insert_transfer_start(
                         database,
                         agent_id,
+                        request_id,
                         &remote_path,
                         expected_size,
                         &started_at,
@@ -115,6 +118,13 @@ pub(super) async fn handle_download(
         }
         1 => {
             let chunk = parser.read_bytes("filesystem download chunk")?;
+            // chunk 失败时 tracker 会先把会话摘掉，必须在 append 之前取快照，
+            // 否则拿不到 open 时写入的 task_id。
+            let snapshot_task_id = downloads
+                .state_of(agent_id, file_id)
+                .await
+                .map(|state| state.task_id)
+                .unwrap_or_default();
             match downloads.append(agent_id, file_id, &chunk).await {
                 Ok(state) => {
                     events.broadcast(download_progress_event(
@@ -157,7 +167,8 @@ pub(super) async fn handle_download(
                         "download rejected: download size limit exceeded"
                     );
                     // 会话已被 tracker 移除，之后不会再有 close 回调，必须在这里收尾。
-                    fail_transfer_terminal(database, &context.task_id, &msg).await;
+                    let task_id = pick_transfer_task_id(&snapshot_task_id, &context.task_id);
+                    fail_transfer_terminal(database, task_id, &msg).await;
                     emit_fs_response(
                         registry,
                         database,
@@ -172,7 +183,8 @@ pub(super) async fn handle_download(
                     .await?;
                 }
                 Err(error) => {
-                    fail_transfer_terminal(database, &context.task_id, &error.to_string()).await;
+                    let task_id = pick_transfer_task_id(&snapshot_task_id, &context.task_id);
+                    fail_transfer_terminal(database, task_id, &error.to_string()).await;
                     return Err(error);
                 }
             }
@@ -180,6 +192,9 @@ pub(super) async fn handle_download(
         2 => {
             let reason = parser.read_u32("filesystem download close reason")?;
             if let Some(state) = downloads.finish(agent_id, file_id).await {
+                // close 可能来自 KCP 2515（request_id 恒为 0）：一律改用 open 时
+                // 快照的 task_id，终态行才能和起始行对上。
+                let context = context_with_snapshot_task_id(&context, &state.task_id);
                 if reason == 0 {
                     let record =
                         match persist_download(database, agent_id, file_id, &state, &context).await
@@ -285,12 +300,18 @@ pub(super) async fn handle_download(
 pub async fn insert_transfer_start(
     database: &Database,
     agent_id: u32,
+    request_id: u32,
     remote_path: &str,
     expected_size: u64,
     created_at: &str,
     context: &LootContext,
 ) {
     if context.task_id.is_empty() {
+        return;
+    }
+    // KCP 2515 的派发层固定 request_id = 0；这种情况下合成的兜底 task id 不代
+    // 表任何真实任务，建行只会留下一行永远无人收尾的记录。
+    if request_id == 0 && context.task_id == SYNTHETIC_ZERO_TASK_ID {
         return;
     }
     match database.transfers().get_by_task_id(&context.task_id).await {
@@ -330,7 +351,7 @@ pub async fn fail_transfer_terminal(database: &Database, task_id: &str, error: &
         return;
     }
     let finished_at = OffsetDateTime::now_utc().format(&Rfc3339).ok();
-    if let Err(update_error) = database
+    match database
         .transfers()
         .update_status_by_task(
             task_id,
@@ -341,7 +362,13 @@ pub async fn fail_transfer_terminal(database: &Database, task_id: &str, error: &
         )
         .await
     {
-        warn!(task_id, %update_error, "failed to mark transfer history as failed");
+        Ok(0) => {
+            warn!(task_id, "transfer history row not found; open and close used different task ids")
+        }
+        Ok(_) => {}
+        Err(update_error) => {
+            warn!(task_id, %update_error, "failed to mark transfer history as failed");
+        }
     }
 }
 
@@ -360,12 +387,18 @@ async fn update_transfer_terminal(
     }
     let bytes = i64::try_from(transferred_bytes).unwrap_or(i64::MAX);
     let finished_at = OffsetDateTime::now_utc().format(&Rfc3339).ok();
-    if let Err(update_error) = database
+    match database
         .transfers()
         .update_status_by_task(task_id, status, error, Some(bytes), finished_at.as_deref())
         .await
     {
-        warn!(task_id, %update_error, "failed to update transfer history");
+        Ok(0) => {
+            warn!(task_id, "transfer history row not found; open and close used different task ids")
+        }
+        Ok(_) => {}
+        Err(update_error) => {
+            warn!(task_id, %update_error, "failed to update transfer history");
+        }
     }
 }
 

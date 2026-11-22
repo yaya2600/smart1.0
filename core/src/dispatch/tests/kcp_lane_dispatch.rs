@@ -107,6 +107,7 @@ async fn transfer_list_over_kcp_reaches_native_handler() {
             file_id,
             DownloadState {
                 request_id: 77,
+                task_id: String::new(),
                 remote_path: r"C:\loot\secrets.txt".to_owned(),
                 expected_size: 1000,
                 received_bytes: 0,

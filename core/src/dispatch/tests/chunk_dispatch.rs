@@ -69,6 +69,7 @@ async fn transfer_chunks_reassemble_into_native_list_callback() {
             file_id,
             DownloadState {
                 request_id: REQUEST_ID,
+                task_id: String::new(),
                 remote_path: r"C:\loot\secrets.txt".to_owned(),
                 expected_size: 1000,
                 received_bytes: 0,

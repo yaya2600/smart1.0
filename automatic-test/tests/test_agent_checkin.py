@@ -105,6 +105,30 @@ class CommandTests(unittest.TestCase):
             ],
         )
 
+    def test_listener_pub_key_is_prepended(self):
+        """传公钥时插在回调地址之后、睡眠参数之前；不传时列表一字不变。"""
+        exe = Path("specter.exe")
+        self.assertEqual(
+            build_specter_command(
+                exe,
+                "http://127.0.0.1:19200",
+                listener_pub_key="BASE64KEY==",
+                sleep_delay_ms=250,
+                sleep_jitter=5,
+            ),
+            [
+                "specter.exe",
+                "--callback-url",
+                "http://127.0.0.1:19200",
+                "--listener-pub-key",
+                "BASE64KEY==",
+                "--sleep-delay-ms",
+                "250",
+                "--sleep-jitter",
+                "5",
+            ],
+        )
+
 
 class SqliteCountTests(unittest.TestCase):
     """辅助计数：能读就返回行数，读不到一律 None。"""

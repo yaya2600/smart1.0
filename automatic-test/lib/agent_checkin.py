@@ -74,23 +74,36 @@ def build_specter_command(
     exe,
     callback_url: str,
     *,
+    listener_pub_key: str | None = None,
     sleep_delay_ms: int = DEFAULT_SLEEP_DELAY_MS,
     sleep_jitter: int = DEFAULT_SLEEP_JITTER,
 ) -> list[str]:
     """拼 Specter 启动参数。
 
-    只放回连必需的四个开关：回调地址与睡眠参数。其余（init secret、公钥、
-    DoH 等）走默认值，保证这条场景验证的是最小回连路径。
+    默认只放回连必需的四个开关：回调地址与睡眠参数。其余（init secret、
+    DoH 等）走默认值，保证调用方拿到的是最小回连路径。
+
+    传 ``listener_pub_key`` 时在回调地址之后插入 ECDH 公钥开关：非 legacy
+    listener 会在注册阶段下发自己的公钥，agent 必须带同一把公钥才能建立
+    ECDH 会话；没有会话就不会打开 UDP 屏幕通道。公钥放在睡眠参数之前，
+    保证“连接目标在前、调优参数在后”的阅读顺序。
     """
-    return [
+    command = [
         str(exe),
         "--callback-url",
         callback_url,
-        "--sleep-delay-ms",
-        str(int(sleep_delay_ms)),
-        "--sleep-jitter",
-        str(int(sleep_jitter)),
     ]
+    if listener_pub_key is not None:
+        command.extend(["--listener-pub-key", listener_pub_key])
+    command.extend(
+        [
+            "--sleep-delay-ms",
+            str(int(sleep_delay_ms)),
+            "--sleep-jitter",
+            str(int(sleep_jitter)),
+        ]
+    )
+    return command
 
 
 def count_agents_in_sqlite(db_path) -> int | None:

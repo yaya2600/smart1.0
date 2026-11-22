@@ -56,11 +56,16 @@ pub struct EcdhSession {
 }
 
 /// Decode a base64-encoded listener public key (standard or URL-safe, with or without padding).
+///
+/// 监听端日志与 `ts_listener_keypairs.public_key` 都写标准 base64（尾部可能带 `=`），
+/// 而这里用到的解码引擎是 NO_PAD 变体；先统一裁掉尾部填充再解，
+/// 否则带填充的合法公钥会在 agent 侧报 "Invalid padding"。
 pub fn decode_listener_pub_key(encoded: &str) -> Result<[u8; 32], EcdhError> {
     use base64::Engine as _;
+    let unpadded = encoded.trim().trim_end_matches('=');
     let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
-        .decode(encoded.trim())
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded.trim()))
+        .decode(unpadded)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(unpadded))
         .map_err(|e| EcdhError::Base64(e.to_string()))?;
     bytes.try_into().map_err(|_| EcdhError::InvalidKeyLength)
 }
@@ -125,5 +130,44 @@ impl ConnectionId {
 impl AsRef<[u8]> for ConnectionId {
     fn as_ref(&self) -> &[u8] {
         &self.0
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+
+    /// 取一把随机 X25519 公钥当样本，避免硬编码魔数。
+    fn sample_key() -> [u8; 32] {
+        ListenerKeypair::generate().expect("keypair").public_bytes
+    }
+
+    #[test]
+    fn decode_accepts_padded_standard_base64() {
+        // 监听端日志就是 STANDARD（带 `=`）输出，场景 35 首轮因此失败。
+        let key = sample_key();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(key);
+        assert!(encoded.ends_with('='));
+        assert_eq!(decode_listener_pub_key(&encoded).expect("decode"), key);
+    }
+
+    #[test]
+    fn decode_accepts_padded_url_safe_base64() {
+        let key = sample_key();
+        let encoded = base64::engine::general_purpose::URL_SAFE.encode(key);
+        assert_eq!(decode_listener_pub_key(&encoded).expect("decode"), key);
+    }
+
+    #[test]
+    fn decode_accepts_unpadded_base64() {
+        let key = sample_key();
+        let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(key);
+        assert_eq!(decode_listener_pub_key(&encoded).expect("decode"), key);
+    }
+
+    #[test]
+    fn decode_rejects_wrong_length() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"too-short");
+        assert!(matches!(decode_listener_pub_key(&encoded), Err(EcdhError::InvalidKeyLength)));
     }
 }

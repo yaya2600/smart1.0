@@ -10,6 +10,7 @@ use tokio::time::{Duration, timeout};
 use crate::AgentRegistry;
 use crate::Database;
 use crate::EventBus;
+use crate::agents::Job;
 use crate::dispatch::{DownloadState, DownloadTracker, LootContext};
 
 use super::super::CommandDispatchError;
@@ -163,6 +164,7 @@ fn parse_file_close_empty_slice_returns_error() {
 fn sample_download_state() -> DownloadState {
     DownloadState {
         request_id: 1,
+        task_id: String::new(),
         remote_path: "C:\\loot\\flag.txt".to_owned(),
         expected_size: 1024,
         received_bytes: 0,
@@ -746,6 +748,7 @@ async fn download_completion_is_persisted_for_rest_polling() {
 fn download_complete_event_encodes_data_and_path() {
     let state = DownloadState {
         request_id: 0x10,
+        task_id: String::new(),
         remote_path: "C:\\loot\\secrets.zip".to_owned(),
         expected_size: 4,
         received_bytes: 4,
@@ -794,6 +797,7 @@ fn download_complete_event_encodes_data_and_path() {
 fn download_complete_event_empty_data() {
     let state = DownloadState {
         request_id: 0x01,
+        task_id: String::new(),
         remote_path: "C:\\empty.bin".to_owned(),
         expected_size: 0,
         received_bytes: 0,
@@ -831,6 +835,7 @@ async fn persist_download_extracts_filename_from_windows_path() {
     registry.insert(stub_agent(0xAA)).await.expect("insert agent");
     let state = DownloadState {
         request_id: 0x10,
+        task_id: String::new(),
         remote_path: "C:\\Users\\admin\\Desktop\\flag.txt".to_owned(),
         expected_size: 5,
         received_bytes: 5,
@@ -858,6 +863,7 @@ async fn persist_download_extracts_filename_from_unix_path() {
     registry.insert(stub_agent(0xBB)).await.expect("insert agent");
     let state = DownloadState {
         request_id: 0x20,
+        task_id: String::new(),
         remote_path: "/home/user/docs/report.pdf".to_owned(),
         expected_size: 3,
         received_bytes: 3,
@@ -879,6 +885,7 @@ async fn persist_download_bare_filename_no_separators() {
     registry.insert(stub_agent(0xCC)).await.expect("insert agent");
     let state = DownloadState {
         request_id: 0x30,
+        task_id: String::new(),
         remote_path: "standalone.exe".to_owned(),
         expected_size: 2,
         received_bytes: 2,
@@ -900,6 +907,7 @@ async fn persist_download_metadata_includes_file_id_and_timestamps() {
     registry.insert(stub_agent(0xDD)).await.expect("insert agent");
     let state = DownloadState {
         request_id: 0xFF,
+        task_id: String::new(),
         remote_path: "C:\\meta.bin".to_owned(),
         expected_size: 999,
         received_bytes: 10,
@@ -930,6 +938,7 @@ async fn take_over_spool_file_moves_content_into_loot_dir() {
     let spool = write_spool(b"loot-bytes").await;
     let state = DownloadState {
         request_id: 0x11,
+        task_id: String::new(),
         remote_path: "C:\\Users\\neo\\secret.txt".to_owned(),
         expected_size: 10,
         received_bytes: 10,
@@ -959,6 +968,7 @@ async fn take_over_spool_file_appends_sequence_on_name_collision() {
     let spool_second = write_spool(b"abc").await;
     let make_state = |request_id: u32, spool_path: std::path::PathBuf| DownloadState {
         request_id,
+        task_id: String::new(),
         remote_path: "C:\\dup.bin".to_owned(),
         expected_size: 3,
         received_bytes: 3,
@@ -1148,4 +1158,88 @@ async fn download_history_deduplicates_replayed_open() {
         .expect("list transfers");
     assert_eq!(rows.len(), 1, "同 task id 重放 open 不应插入第二条历史");
     assert_eq!(rows[0].remote_path, "C:\\Temp\\first.bin");
+}
+
+/// HTTP open + KCP 2515 chunk/close：两条路径的 request_id 不同，终态必须对齐
+/// open 写入的那一行。
+///
+/// 现场表现：open 走普通 HTTP（request_id 为真实任务号），chunk/close 走 KCP
+/// 2515（派发层固定 request_id = 0）。修复前 close 拿 0 重算 context，得到合成
+/// 的 "00000000"，更新 0 行，历史永远停在 running。
+#[tokio::test]
+async fn download_history_aligns_http_open_with_kcp_close() {
+    let (registry, db, events, downloads) = dir_test_deps().await;
+    let agent_id = 0xFB03;
+    let file_id = 0x53;
+    let open_request_id = 0xFE07_1D10;
+    let task_id = "FE071D10";
+    let remote_path = "C:\\Users\\admin\\kcp.bin";
+    let chunk = b"kcp-download-payload";
+
+    registry.insert(stub_agent(agent_id)).await.expect("insert agent");
+    registry
+        .enqueue_job(
+            agent_id,
+            Job {
+                command: u32::from(DemonCommand::CommandFs),
+                request_id: open_request_id,
+                payload: Vec::new(),
+                command_line: "download".to_owned(),
+                task_id: task_id.to_owned(),
+                created_at: "2026-11-22T00:00:00Z".to_owned(),
+                operator: "operator".to_owned(),
+            },
+        )
+        .await
+        .expect("enqueue job");
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        open_request_id,
+        &build_download_open_payload(file_id, chunk.len() as u64, remote_path),
+    )
+    .await
+    .expect("open should succeed");
+
+    // KCP 2515 派发层固定 request_id = 0。
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        0,
+        &build_download_write_payload(file_id, chunk),
+    )
+    .await
+    .expect("chunk should succeed");
+
+    handle_filesystem_callback(
+        &registry,
+        &db,
+        &events,
+        &downloads,
+        agent_id,
+        0,
+        &build_download_close_payload(file_id, 0),
+    )
+    .await
+    .expect("close should succeed");
+
+    let rows = db
+        .transfers()
+        .list(&crate::database::TransferFilter { agent_id: Some(agent_id), ..Default::default() })
+        .await
+        .expect("list transfers");
+    assert_eq!(rows.len(), 1, "下载路径必须恰好写入一条传输历史");
+    let row = &rows[0];
+    assert_eq!(row.direction, "download");
+    assert_eq!(row.status, "success");
+    assert_eq!(row.task_id.as_deref(), Some(task_id), "终态必须落在 open 快照的 task id 上");
+    assert_eq!(row.transferred_bytes, chunk.len() as i64);
+    assert!(row.finished_at.is_some(), "成功终态必须写 finished_at");
 }

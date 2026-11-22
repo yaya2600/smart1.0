@@ -45,6 +45,7 @@ async fn seed_download(downloads: &DownloadTracker, agent_id: u32, file_id: u32)
             file_id,
             DownloadState {
                 request_id: 1,
+                task_id: String::new(),
                 remote_path: r"C:\test\file.bin".to_owned(),
                 expected_size: 4096,
                 received_bytes: 0,

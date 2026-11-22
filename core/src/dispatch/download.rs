@@ -57,6 +57,12 @@ struct TrackedDownload {
 pub struct DownloadState {
     /// 触发本次下载的请求 id。
     pub request_id: u32,
+    /// open 回调时快照的任务标识。
+    ///
+    /// close / cancel / fail 对齐传输历史行时用它，不再按当时的 request_id 重算：
+    /// HTTP（open）与 KCP 2515（chunk/close）两条回落路径的 request_id 不同，
+    /// 按回调里的 request_id 重算会得到合成值，起始行因此永远停在 running。
+    pub task_id: String,
     /// 目标机上的原始路径。
     pub remote_path: String,
     /// agent 在 open 包里声明的文件大小；可能为 0（未知）。
@@ -340,6 +346,15 @@ impl DownloadTracker {
             .collect::<Vec<_>>();
         downloads.sort_by_key(|(file_id, _)| *file_id);
         downloads
+    }
+
+    /// 读取当前会话快照；条目不存在时返回 None。
+    ///
+    /// chunk 失败路径会先把会话从 tracker 摘掉，调用方必须在 ppend 之前取，
+    /// 否则拿不到 open 时快照的 task_id。
+    pub(super) async fn state_of(&self, agent_id: u32, file_id: u32) -> Option<DownloadState> {
+        let tracker = self.inner.read().await;
+        tracker.downloads.get(&(agent_id, file_id)).map(|download| download.state.clone())
     }
 
     fn remove_locked(

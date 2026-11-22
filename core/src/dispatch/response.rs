@@ -61,6 +61,35 @@ pub fn enrich_loot_context_with_request_id(context: &LootContext, request_id: u3
     out
 }
 
+/// request_id 为 0 且没有任务上下文时，enrich_loot_context_with_request_id
+/// 合成的兜底 task id（{:08X} 的结果）。
+///
+/// KCP 2515 通道头里没有 request_id，派发层固定填 0；open 又在普通 HTTP
+/// 通道上，因此 chunk/close 回调不能拿这个合成值去对齐传输历史行。
+pub const SYNTHETIC_ZERO_TASK_ID: &str = "00000000";
+
+/// 选取传输历史行应使用的 task id：open 时的快照优先，快照为空才退回按当前
+/// request_id 重算的值。
+///
+/// HTTP（open）与 KCP 2515（chunk/close）两条回落路径的 request_id 不同，
+/// 不优先用快照会让起始行和终态行落在两个不同的 task id 上。
+pub fn pick_transfer_task_id<'a>(snapshot_task_id: &'a str, derived_task_id: &'a str) -> &'a str {
+    if snapshot_task_id.is_empty() { derived_task_id } else { snapshot_task_id }
+}
+
+/// 用 open 时快照的 task id 覆盖回调时重算的 context。
+///
+/// 供 close / cancel / fail 分支使用：这些回调可能来自 KCP 2515（request_id
+/// 恒为 0），按当前 request_id 重算会得到 "00000000"，覆盖后终态行才能和
+/// open 写入的起始行对上。
+pub fn context_with_snapshot_task_id(context: &LootContext, snapshot_task_id: &str) -> LootContext {
+    let mut out = context.clone();
+    if !snapshot_task_id.is_empty() {
+        out.task_id = snapshot_task_id.to_owned();
+    }
+    out
+}
+
 pub async fn loot_context(registry: &AgentRegistry, agent_id: u32, request_id: u32) -> LootContext {
     registry
         .request_context(agent_id, request_id)

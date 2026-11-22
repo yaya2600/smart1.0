@@ -89,18 +89,31 @@ fn push_payload_splits_on_mss_boundary() {
 }
 
 #[test]
-fn push_payload_respects_window() {
+fn push_payload_rejects_whole_message_when_window_is_short() {
     let mut sender = KcpSender::new(7);
     sender.window = 2;
     let bytes = vec![0xAAu8; KCP_MSS_BYTES * 3];
 
     let accepted = sender.push_payload(&bytes, 0);
 
-    assert_eq!(accepted, KCP_MSS_BYTES * 2, "只收得下两整段");
+    assert_eq!(accepted, 0, "装不下整条时必须整条拒收，绝不半条入队");
+    assert!(sender.buf.is_empty(), "拒收后发送队列必须保持空");
+    assert_eq!(sender.next_sn, 0, "拒收不分配序号");
+    assert_eq!(sender.available_window(), 2, "拒收不占用窗口");
+    assert_eq!(sender.push_payload(&bytes, 0), 0, "窗口仍不够，继续整条拒收");
+}
+
+#[test]
+fn push_payload_accepts_message_that_exactly_fills_window() {
+    let mut sender = KcpSender::new(7);
+    sender.window = 2;
+    let bytes = vec![0x55u8; KCP_MSS_BYTES * 2];
+
+    let accepted = sender.push_payload(&bytes, 0);
+
+    assert_eq!(accepted, KCP_MSS_BYTES * 2, "恰好填满窗口时必须整条接收");
     assert_eq!(sender.buf.len(), 2);
-    assert_eq!(sender.in_flight(), 2);
-    assert_eq!(sender.available_window(), 0, "窗口已满");
-    assert_eq!(sender.push_payload(&bytes, 0), 0, "窗口满时不再接收");
+    assert_eq!(sender.available_window(), 0);
 }
 
 #[test]

@@ -52,14 +52,24 @@ fn send_splits_into_mss_chunks_and_tags_each_datagram() {
 }
 
 #[test]
-fn send_reports_only_accepted_bytes_when_window_is_full() {
+fn send_rejects_whole_message_when_window_cannot_hold_it() {
     let mut session = KcpSession::new(1);
     let oversized = vec![0u8; KCP_MSS_BYTES * 130];
 
     let accepted = session.send(&oversized, 0);
-    assert_eq!(accepted, KCP_MSS_BYTES * 128, "窗口 128 段只收 128 段");
-    assert_eq!(session.send(&oversized, 0), 0, "窗口满后不再接受新数据");
+    assert_eq!(accepted, 0, "窗口 128 段装不下 130 段，整条拒收");
+    assert_eq!(session.available_window(), 128, "拒收后窗口必须保持完整");
+    assert_eq!(session.sender.next_sn, 0, "拒收不分配序号");
+}
+
+#[test]
+fn send_accepts_message_that_exactly_fills_window() {
+    let mut session = KcpSession::new(1);
+    let exact = vec![0u8; KCP_MSS_BYTES * 128];
+
+    assert_eq!(session.send(&exact, 0), exact.len(), "恰好填满窗口时必须整条接收");
     assert_eq!(session.available_window(), 0);
+    assert_eq!(session.send(&[0u8; KCP_MSS_BYTES], 0), 0, "窗口已满，后续整条拒收");
 }
 
 #[test]
@@ -212,6 +222,72 @@ fn recv_refreshes_window_after_message_is_taken() {
     assert_eq!(receiver.recv(), Some(data));
     assert_eq!(receiver.receiver.recv_wnd(), 128, "取走消息后容量应归还");
     assert_eq!(receiver.sender.local_rcv_wnd, 128, "取走消息后应立刻同步给发送侧");
+}
+
+#[test]
+fn full_receive_buffer_advertises_zero_window() {
+    let mut sender = KcpSession::new(23);
+    let mut receiver = KcpSession::new(23);
+    sender.send(&vec![0u8; KCP_MSS_BYTES * 128], 0);
+
+    // 单拍上限 64 段，两次 tick 才能把 128 段全部送出。
+    let datagrams: Vec<Vec<u8>> = sender.tick(0).into_iter().chain(sender.tick(1)).collect();
+    assert_eq!(datagrams.len(), 128);
+    let mut last_ack = None;
+    for datagram in datagrams {
+        for reply in receiver.on_datagram(&datagram, 2) {
+            last_ack = Some(parse_datagram(&reply).0);
+        }
+    }
+
+    let ack = last_ack.expect("至少应回一条 ACK");
+    assert_eq!(ack.sn, 127, "累计确认推到最后一个连续段");
+    assert_eq!(ack.wnd, 0, "收满 128 段后必须通告零窗口");
+    assert_eq!(receiver.advertised_rcv_wnd, 0, "零窗口通告要记账");
+}
+
+#[test]
+fn tick_announces_restored_window_after_message_is_taken() {
+    let mut sender = KcpSession::new(29);
+    let mut receiver = KcpSession::new(29);
+    let data = vec![0u8; KCP_MSS_BYTES * 128];
+    sender.send(&data, 0);
+
+    for datagram in sender.tick(0).into_iter().chain(sender.tick(1)) {
+        receiver.on_datagram(&datagram, 2);
+    }
+    assert_eq!(receiver.advertised_rcv_wnd, 0);
+
+    assert_eq!(receiver.recv(), Some(data));
+    let out = receiver.tick(3);
+    assert_eq!(out.len(), 1, "没有 Push 出网时必须补一条窗口通告");
+    let (size, payload) = parse_datagram(&out[0]);
+    assert_eq!(size.cmd, KcpCommand::WindowSize);
+    assert_eq!(size.wnd, 128, "取走消息后窗口恢复满值");
+    assert!(payload.is_empty());
+    assert_eq!(receiver.advertised_rcv_wnd, 128, "补发的通告同样要记账");
+}
+
+#[test]
+fn peer_learns_restored_window_from_tick_announcement() {
+    let mut sender = KcpSession::new(31);
+    let mut receiver = KcpSession::new(31);
+    let data = vec![0u8; KCP_MSS_BYTES * 128];
+    sender.send(&data, 0);
+
+    let mut acks = Vec::new();
+    for datagram in sender.tick(0).into_iter().chain(sender.tick(1)) {
+        acks.extend(receiver.on_datagram(&datagram, 2));
+    }
+    for ack in acks {
+        sender.on_datagram(&ack, 3);
+    }
+    assert_eq!(sender.available_window(), 0, "零窗口 ACK 必须关掉发送闸门");
+
+    assert_eq!(receiver.recv(), Some(data));
+    let announcement = receiver.tick(4).remove(0);
+    sender.on_datagram(&announcement, 5);
+    assert_eq!(sender.available_window(), 128, "窗口通告必须重新打开闸门");
 }
 
 #[test]

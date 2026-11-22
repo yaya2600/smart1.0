@@ -183,22 +183,21 @@ impl KcpSender {
 
     /// 把用户字节按 [`KCP_MSS_BYTES`] 切片入队，返回实际接受的字节数。
     ///
-    /// 窗口不足时只接受装得下的整段，剩余字节由调用方下一 tick 重试；这里
-    /// 不缓存半段，避免同一份数据在内存里存两份。序号在入队时分配，状态为
-    /// [`KcpSendState::Queued`]，真正发出由后续 flush 负责。
+    /// 整条要么全部入队、要么整条拒收：窗口装不下完整一条时直接返回 0，绝不
+    /// 只收前几段。半条入队会让接收侧的重组永远等不到后半段，表现为消息一直
+    /// 交不上去。序号在入队时分配，状态为 [`KcpSendState::Queued`]，真正发出
+    /// 由后续 flush 负责。
     pub fn push_payload(&mut self, bytes: &[u8], now_ms: u32) -> usize {
         if bytes.is_empty() {
             return 0;
         }
-        let free = self.available_window();
-        if free == 0 {
+        let total = bytes.len().div_ceil(KCP_MSS_BYTES);
+        if total > self.available_window() {
             return 0;
         }
-        let total = bytes.len().div_ceil(KCP_MSS_BYTES);
-        let accepted = total.min(free);
         let mut accepted_bytes = 0usize;
 
-        for index in 0..accepted {
+        for index in 0..total {
             let start = index * KCP_MSS_BYTES;
             let end = (start + KCP_MSS_BYTES).min(bytes.len());
             let frg = u8::try_from(total - 1 - index).unwrap_or(u8::MAX);

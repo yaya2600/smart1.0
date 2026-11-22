@@ -28,6 +28,7 @@ async fn transfer_callback_list_shows_active_download() -> Result<(), Box<dyn st
             file_id,
             DownloadState {
                 request_id,
+                task_id: String::new(),
                 remote_path: r"C:\loot\secrets.txt".to_owned(),
                 expected_size: 1000,
                 received_bytes: 0,

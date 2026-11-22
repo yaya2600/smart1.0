@@ -287,7 +287,12 @@ def _hcl_string(value: str) -> str:
 
 
 def inject_logging_block(
-    text: str, directory: str, prefix: str, *, level: str = "info"
+    text: str,
+    directory: str,
+    prefix: str,
+    *,
+    level: str = "info",
+    log_format: str = "Pretty",
 ) -> str:
     """在 ``Teamserver {`` 开头插入 Logging 块，返回新文本。
 
@@ -297,6 +302,10 @@ def inject_logging_block(
 
     Directory 统一转成正斜杠：profile 会被 Rust 的路径解析器读取，反斜杠在
     字符串里需要转义，写正斜杠可以少一层转义错误。
+
+    ``log_format`` 默认 ``Pretty`` 保持人读习惯；需要结构化断言（例如从
+    ``fields.public_key`` 取 ECDH 公钥）时传 ``Json``，日志每行就是一个
+    JSON 对象。
     """
     teamserver_body = _block_body(text, "Teamserver")
     if teamserver_body is None:
@@ -318,7 +327,7 @@ def inject_logging_block(
         "\n"
         "    Logging {\n"
         f"        Level = {_hcl_string(level)}\n"
-        '        Format = "Pretty"\n'
+        f'        Format = "{log_format}"\n'
         "        File {\n"
         f"            Directory = {_hcl_string(directory_posix)}\n"
         f"            Prefix = {_hcl_string(prefix)}\n"
