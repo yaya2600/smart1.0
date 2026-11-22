@@ -209,7 +209,7 @@ AI token → AiRuntime 内部 broadcast
 |---|---|
 | 汇聚点 | `core.screen: FrameSink`，只保留每路最新关键帧 + 单调序号 |
 | 传输 | `core/src/screen_udp.rs`（`ScreenUdpServer`）：FEC 数据 lane + NACK reliable lane |
-| FEC | **K=8, M=1..4** 自适应（按丢包率抬 M），编解码路径唯一 |
+| FEC | **P 帧 RS(11,2)/(11,3)、I 帧 RS(104,21)/(104,31)**，按丢包率切激进档；超 1200 B/片时按 `FecProfile::fit` 动态扩片；编解码路径唯一 |
 | 加密 | 屏幕 UDP 用 AES-256-CTR，**不加 AEAD**（帧自带序号与长度校验） |
 | 保活 | 10 s keepalive 帧 |
 | 取帧 | 前端按需 `invoke("screen_frame", { seq })` 或 Tauri channel 推送；**不走 screen_ws** |

@@ -2187,4 +2187,5 @@ test result: ok · 29.87s
 - **复验前的失败根因（测试侧，已修）**：同一 run 的 SQLite 跨场景复用，35/37 用「最大 agent_id」取到上一场景残留的本机回环 agent `0xFDB52AF9`；2590 派给了它（`logs\master-download.01.log:16`、`logs\master-screen.01.log:16`），而 Specter 对 `CommandNoJob` 就是忽略（`agent/specter/src/dispatch/mod.rs:462`），真 agent 从未收到屏幕任务，`screen udp channel established` 自然不出现。
 - **修复**：`automatic-test/lib/kcp_download.py` 新增 `new_agent_id_for_host(db, host, known)`——先按 `external_ip` 过滤，只接受本场景新增且唯一的一行，0 行或 2 行直接 `ScenarioFailed`；35/37 拉起 agent 前先快照 `127.0.0.1` 已有 ID。单测新增 0/1/2 新增三态用例，`python -m unittest tests.test_kcp_download -v` → 9 passed。
 - **靶机还原**：`10.10.10.63` 防火墙 Domain/Private/Public 已恢复 True，WER `Disabled=0`、`WerSvc=Manual`（`C:\ProgramData\rctest-restore.log` 记到 `DONE`），临时计划任务与脚本已清。本机 `127.0.0.1` 仍处于 preflight 关防火墙状态（测试机，不影响发布）。
+- **文档纠偏（零产物影响）**：`README.md:60` 与 `docs/refactor/ARCH-V2-RUSTDESK.md:212` 仍写早期 `K=8, M=1..4`，与实现 `common/src/screen/fec.rs:78-95`（P 帧 RS(11,2)/(11,3)、I 帧 RS(104,21)/(104,31)）及 `docs/SCREEN-STREAM-PROTOCOL.md:529-532` 不一致；已按实现改写，并补上 `FecProfile::fit` 动态扩片说明。只改文档，不重编产物、不动 v2.0 tag。
 - **下一步**：G1–G5 全绿、v2.0 tag 已打；本轮为回归复验，不再新增测试项。

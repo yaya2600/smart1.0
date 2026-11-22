@@ -57,7 +57,7 @@ v2 的三条不变量（违反任一条即回退到计划文档重新决策）�
 保留的 C2 特征：Demon 协议（`0xDEADBEEF` / AES-256-CTR / ECDH / 单调 CTR）、HTTP listener、
 `PayloadBuilder`（`mingw-w64` + `nasm`）、socket pivot、job 队列、多 agent 生命周期。
 
-屏幕通道：UDP 独立 lane，`UdpChannelMux` + FEC（K=8，M=1..4 自适应）+ NACK 可靠 lane +
+屏幕通道：UDP 独立 lane，`UdpChannelMux` + FEC（P 帧 RS(11,2)/RS(11,3)，I 帧 RS(104,21)/RS(104,31)，按丢包率自适应）+ NACK 可靠 lane +
 10 秒 keepalive；加密 AES-256-CTR，不做 AEAD。协议细节见
 [docs/SCREEN-STREAM-PROTOCOL.md](docs/SCREEN-STREAM-PROTOCOL.md)。
 
