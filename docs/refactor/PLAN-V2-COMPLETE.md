@@ -2067,3 +2067,26 @@ test result: ok · 29.87s
 - **质量门（本轮实测）**：`cargo fmt --check` exit 0；裸 `cargo clippy` exit 0（specter 27 条既有 warning）；裸 `cargo check` exit 0；`cargo test -p smartlink-core --lib -- --test-threads=1` **2170 passed / 0 failed**（56.78 s）；harness 单测 490 passed。
 - **阻塞（需用户操作）**：Windows 靶机 `10.10.10.63` 目前 22 端口关闭（445/5985/3389/135/139 开），无可用凭证；需二选一：① 对方开 OpenSSH Server 并把 `red_cell_test.pub` 写入 `C:\ProgramData\ssh\administrators_authorized_keys`；② 提供 Administrator 口令并在本机 `cmdkey` 保存（不入库）。拿到后把 `config/targets.toml [windows].host` 改为 `10.10.10.63` 再跑 30/31。
 - **下一步**：解阻后对 `10.10.10.63` 复跑 30/31；继续 11.71 遗留的 agent 侧 2530/2560 改走 `SlTransportSend` 与启动补发屏幕保活包。
+
+### 11.75 第九十轮 · custom-protocol 默认化 + 10.10.10.63/61 真机 5/5（2026-11-22）
+
+- **失败原文（场景 30 首跑）**：`产物以 devUrl 加载页面（http://localhost:1420/）：release 构建缺少 custom-protocol feature`。
+- **根因**：`master/src-tauri/Cargo.toml` 的 `custom-protocol` 只在显式 `--features` 时启用；裸 `cargo build --release` 产出的 exe 仍按 devUrl 取页面，`master/dist` 虽存在也不会被嵌入。
+- **修复**：`[features]` 增加 `default = ["custom-protocol"]`（`custom-protocol = ["tauri/custom-protocol"]` 保留）。需要 vite 热更新时用 `tauri dev --no-default-features`。
+- **验证（裸命令，无额外 feature）**：`cargo build --release` 2 m 07 s → `target/release/SmartLink.exe` 26,392,064 B @ 2026-11-22 12:28:44，SHA256 `AE24845DB68E5E571855648BDDB6EB97FD58A3CE0E6311302B5678686F54C2BB`。
+- **更正 §11.74**：那里记录的 26,168,320 B 是缺 `custom-protocol` 的无效包，不能分发；以本轮 26,392,064 B 为准。
+- **agent 重编**：
+  - Specter（本机 `build-msvc-static.ps1`）：`target/x86_64-pc-windows-msvc/release/specter.exe` 5,313,536 B @ 12:32:03（harness 候选列表优先取该路径；`target/release/specter.exe` 6,258,688 B 是旧产物）。
+  - Phantom（10.10.10.61 本机构建）：先 `git bundle` 同步到 `c29f0b4`；靶机 WIP 已存 `/root/phantom-wip-2026-11-22.patch`（304 行）+ `git stash push -m wip-before-sync-20261122`；`cargo build --release -p phantom` 22.9 s → `/root/smartlink-src/target/release/phantom` 4,578,872 B @ 12:32。
+- **真机 5 场景（`python test.py --scenario 30 31 32 33 34 --target both --skip-unit`）**：5 passed / 0 failed，run_dir `automatic-test/test-results/2026-11-22/run_043320_1318932f`。
+  - 30 PASSED 1.1 s：WebView2 页面 `http://tauri.localhost/`（custom-protocol 生效）。
+  - 31 PASSED 3.2 s：19200 ESTABLISHED=1，ts_agents=1。
+  - 32 PASSED 3.6 s：回调 `http://10.10.10.9:19200`，ESTABLISHED=1，ts_agents=2，phantom PID 11107 已清理。
+  - 33 PASSED 6.1 s：ens33 netem 200 ms + 3% 丢包，建连中位 6→206 ms，tc 恢复 `fq_codel`。
+  - 34 PASSED 36.1 s：agent `0x8854B61F`，停机 33.7 s 判失效，重启后重注册成功，`last_call_in=2026-11-22T04:35:46.3351489Z`。
+- **靶机副作用恢复**：
+  - 10.10.10.63：harness WFP preflight 会持久关防火墙与 WER，跑完已恢复——3 个 profile `Enabled=True`；入站规则 `OpenSSH-Server-In-TCP-Admin`（TCP 22 Allow）新建并启用，`OpenSSH Server` 组启用；WER `Disabled=0`、`DontShowUI=0`，WerSvc Manual 且 Running，sshd Running。踩坑：用 SSH 串联 `netsh` 恢复时防火墙中途开启会掐断会话，改用 WinRM（`Invoke-Command -ComputerName 10.10.10.63 -Authentication Negotiate`）完成；复核 `ssh ... "hostname & whoami"` → `WIN2025` / `win2025\administrator`。
+  - 10.10.10.61：无残留 phantom 进程；`tc qdisc show dev ens33` 为 `fq_codel`。
+- **质量门**：`cargo fmt --check` exit 0；裸 `cargo clippy` exit 0（specter 27 条既有 warning）；裸 `cargo check` exit 0；`cargo test -p smartlink-core --lib -- --test-threads=1` **2170 passed / 0 failed**（57.03 s）。
+- **凭证**：10.10.10.63 的口令只在本机 `PSCredential` 内存中使用，未写入仓库、日志或脚本。
+- **下一步**：继续 11.71 遗留的 agent 侧 2530/2560 改走 `SlTransportSend` 与启动补发屏幕保活包；`automatic-test/config/targets.toml [windows].host` 已还原 `127.0.0.1`。
