@@ -95,13 +95,185 @@ static void fail_send_input(UINT injected, size_t expected)
     g_failed = 1;
 }
 
+/* 绝对坐标上限：SendInput 的 MOUSEEVENTF_ABSOLUTE 把坐标归一化到
+ * 0..65535，Windows 侧再按虚拟屏宽度换算回像素。 */
+#define ABS_COORD_MAX 65535
+
+/* 把 0..65535 的归一化坐标换算成屏幕像素。
+ * span 是虚拟屏在该轴上的像素数；减 1 是因为最大值对应最后一个像素。 */
+static int absolute_to_screen(int value, int origin, int span)
+{
+    if (span <= 1) { return origin; }
+    int64_t scaled = (int64_t)value * (int64_t)(span - 1);
+    return origin + (int)((scaled + ABS_COORD_MAX / 2) / ABS_COORD_MAX);
+}
+
+/* 找到屏幕坐标 (x,y) 下最内层的可见子窗口，并顺带返回客户区坐标。
+ *
+ * 为什么要下钻：WindowFromPoint 常常只返回顶层容器（浏览器、Electron 应用
+ * 都是一个大窗口套一层渲染子窗），把鼠标消息投给容器，页面收不到点击。
+ * 最多下钻 3 层：深到第 4 层的窗口树在真实桌面里几乎不存在，限制层数也
+ * 顺便防住环形父子关系造成的死循环。 */
+static HWND window_at_point(int x, int y, POINT *client)
+{
+    POINT probe;
+    probe.x = x; probe.y = y;
+    HWND hwnd = WindowFromPoint(probe);
+    if (hwnd == NULL) { return NULL; }
+
+    for (int depth = 0; depth < 3; depth++) {
+        POINT local;
+        local.x = x; local.y = y;
+        if (ScreenToClient(hwnd, &local) == 0) { break; }
+        HWND child = ChildWindowFromPointEx(hwnd, local,
+            CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
+        if (child == NULL || child == hwnd) { break; }
+        hwnd = child;
+    }
+
+    if (client != NULL) {
+        client->x = x; client->y = y;
+        ScreenToClient(hwnd, client);
+    }
+    return hwnd;
+}
+
+/* 把一片 INPUT 事件改投窗口消息，返回成功投递的条数。
+ *
+ * 只在 SendInput 一条都没注入成功时调用（锁屏 / 会话断开 / 前台进程完整性
+ * 更高）。此时注入不会重复，因为系统一条都没收到。
+ *
+ * 为什么键盘投给前台窗口：BOF 拿不到「操作员当时在哪个窗口打字」的信息，
+ * 前台窗口是唯一的合理近似；GetForegroundWindow 在锁屏时返回 NULL，那就
+ * 只能放弃并报错。鼠标则按坐标自己找窗口，不依赖前台。 */
+static int post_message_replay(void)
+{
+    POINT start;
+    if (GetCursorPos(&start) == 0) { start.x = 0; start.y = 0; }
+    int cursor_x = start.x;
+    int cursor_y = start.y;
+
+    int origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int span_x = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int span_y = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    int posted = 0;
+
+    for (size_t i = 0; i < g_count; i++) {
+        const INPUT *entry = &g_inputs[i];
+
+        if (entry->type == INPUT_MOUSE) {
+            DWORD flags = entry->mi.dwFlags;
+
+            if ((flags & MOUSEEVENTF_MOVE) != 0u) {
+                if ((flags & MOUSEEVENTF_ABSOLUTE) != 0u) {
+                    cursor_x = absolute_to_screen(entry->mi.dx, origin_x, span_x);
+                    cursor_y = absolute_to_screen(entry->mi.dy, origin_y, span_y);
+                } else {
+                    cursor_x += entry->mi.dx;
+                    cursor_y += entry->mi.dy;
+                }
+                /* 不投 WM_MOUSEMOVE：锁屏兜底的目的是让点击落到位，
+                 * 逐条移动消息只会给目标窗口增加无意义负载。 */
+                continue;
+            }
+
+            if ((flags & MOUSEEVENTF_WHEEL) != 0u) {
+                HWND hwnd = window_at_point(cursor_x, cursor_y, NULL);
+                if (hwnd == NULL) { continue; }
+                /* WM_MOUSEWHEEL 的 wParam 高字是带符号的滚动量，
+                 * lParam 用屏幕坐标（不是客户区），与 SendInput 语义对齐。 */
+                WPARAM wp = MAKEWPARAM(0, (WORD)(short)(int32_t)entry->mi.mouseData);
+                LPARAM lp = MAKELPARAM((short)cursor_x, (short)cursor_y);
+                if (PostMessageW(hwnd, WM_MOUSEWHEEL, wp, lp) != 0) { posted++; }
+                continue;
+            }
+
+            UINT message = 0;
+            WPARAM button_word = 0;
+            if ((flags & MOUSEEVENTF_LEFTDOWN) != 0u) { message = WM_LBUTTONDOWN; }
+            else if ((flags & MOUSEEVENTF_LEFTUP) != 0u) { message = WM_LBUTTONUP; }
+            else if ((flags & MOUSEEVENTF_RIGHTDOWN) != 0u) { message = WM_RBUTTONDOWN; }
+            else if ((flags & MOUSEEVENTF_RIGHTUP) != 0u) { message = WM_RBUTTONUP; }
+            else if ((flags & MOUSEEVENTF_MIDDLEDOWN) != 0u) { message = WM_MBUTTONDOWN; }
+            else if ((flags & MOUSEEVENTF_MIDDLEUP) != 0u) { message = WM_MBUTTONUP; }
+            else if ((flags & MOUSEEVENTF_XDOWN) != 0u) {
+                message = WM_XBUTTONDOWN;
+                button_word = MAKEWPARAM(0, (WORD)entry->mi.mouseData);
+            } else if ((flags & MOUSEEVENTF_XUP) != 0u) {
+                message = WM_XBUTTONUP;
+                button_word = MAKEWPARAM(0, (WORD)entry->mi.mouseData);
+            }
+            if (message == 0) { continue; }
+
+            POINT client;
+            HWND hwnd = window_at_point(cursor_x, cursor_y, &client);
+            if (hwnd == NULL) { continue; }
+            LPARAM lp = MAKELPARAM((short)client.x, (short)client.y);
+            if (PostMessageW(hwnd, message, button_word, lp) != 0) { posted++; }
+            continue;
+        }
+
+        if (entry->type == INPUT_KEYBOARD) {
+            HWND hwnd = GetForegroundWindow();
+            if (hwnd == NULL) { continue; }
+
+            if ((entry->ki.dwFlags & KEYEVENTF_UNICODE) != 0u) {
+                /* Unicode 直接投 WM_CHAR，绕开键盘布局；代理对按单个
+                 * UTF-16 码元投递，与 SendInput 的行为一致。 */
+                if (PostMessageW(hwnd, WM_CHAR, (WPARAM)(WORD)entry->ki.wScan, 1) != 0) {
+                    posted++;
+                }
+                continue;
+            }
+
+            UINT scan = MapVirtualKeyA((UINT)entry->ki.wVk, 0u);
+            LPARAM lp = 1;
+            lp |= (LPARAM)(scan & 0xFFu) << 16;
+            if ((entry->ki.dwFlags & KEYEVENTF_EXTENDEDKEY) != 0u) {
+                lp |= (LPARAM)1 << 24;
+            }
+            UINT message = WM_KEYDOWN;
+            if ((entry->ki.dwFlags & KEYEVENTF_KEYUP) != 0u) {
+                message = WM_KEYUP;
+                lp |= (LPARAM)1 << 30;
+                lp |= (LPARAM)1 << 31;
+            }
+            if (PostMessageW(hwnd, message, (WPARAM)entry->ki.wVk, lp) != 0) { posted++; }
+        }
+    }
+    return posted;
+}
+
+/* SendInput 与窗口消息都没投进去时才报的错：说明操作员看到的「没反应」
+ * 不是输入事件展开错了，而是整条注入通道被系统挡住。 */
+static void fail_inject_blocked(void)
+{
+    if (g_failed) { return; }
+    put(0, "CommandInput: SendInput 与 PostMessage 都无法注入（桌面被锁或 UIPI 拦截）");
+    g_failed = 1;
+}
+
 /* 片间查停止标志：操作员主动停止是正常流程，静默放弃，不报错。 */
 static void flush_inputs(void)
 {
     if (g_failed || g_stopped || g_count == 0) { return; }
     if (SlJobStopRequested() != 0) { g_stopped = 1; g_count = 0; return; }
+
     UINT injected = SendInput((UINT)g_count, g_inputs, (int)sizeof(INPUT));
-    if ((size_t)injected != g_count) { fail_send_input(injected, g_count); g_count = 0; return; }
+    if ((size_t)injected == g_count) { g_count = 0; return; }
+
+    if (injected == 0u) {
+        /* 一条都没进去才改投窗口消息。部分成功（0 < injected < count）
+         * 绝不兜底：那会把已经注入的前 injected 条重复执行一遍。 */
+        int posted = post_message_replay();
+        if (posted > 0) { g_count = 0; return; }
+        fail_inject_blocked();
+        g_count = 0;
+        return;
+    }
+
+    fail_send_input(injected, g_count);
     g_count = 0;
 }
 

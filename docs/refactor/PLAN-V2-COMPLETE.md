@@ -2189,3 +2189,19 @@ test result: ok · 29.87s
 - **靶机还原**：`10.10.10.63` 防火墙 Domain/Private/Public 已恢复 True，WER `Disabled=0`、`WerSvc=Manual`（`C:\ProgramData\rctest-restore.log` 记到 `DONE`），临时计划任务与脚本已清。本机 `127.0.0.1` 仍处于 preflight 关防火墙状态（测试机，不影响发布）。
 - **文档纠偏（零产物影响）**：`README.md:60` 与 `docs/refactor/ARCH-V2-RUSTDESK.md:212` 仍写早期 `K=8, M=1..4`，与实现 `common/src/screen/fec.rs:78-95`（P 帧 RS(11,2)/(11,3)、I 帧 RS(104,21)/(104,31)）及 `docs/SCREEN-STREAM-PROTOCOL.md:529-532` 不一致；已按实现改写，并补上 `FecProfile::fit` 动态扩片说明。只改文档，不重编产物、不动 v2.0 tag。
 - **下一步**：G1–G5 全绿、v2.0 tag 已打；本轮为回归复验，不再新增测试项。
+### 11.79 第九十四轮 · 抄 notRDP：屏幕 / 输入 BOF 化收口（2026-11-23）
+
+- **工单（用户原话）**：「抄 notRDP（<https://github.com/dagowda/notRDP>） ，能进 BOF 的都进」。
+- **边界先定**：推流链路（DXGI 采帧 → MF NV12 编码 → FEC → UDP 2601）是长驻管线，不进 BOF；「跑一次拿一份结果」的 2510 截图 / 2600 输入 / 2610 剪贴板已经全在 BOF 里跑（`agent/specter/src/dispatch/{screenshot,input,clipboard}.rs` 的 `include_bytes!` + 原生回落）。分工表见新增文档 `docs/refactor/SCREEN-BOF-NOTRDP.md` §1。
+- **P0（前序，已提交 `d68d101`）**：`agent/specter/bofs/input/input.c` 六个事件分支重排为与 `common/src/input/codec.rs:89-104` 逐值一致（1 绝对移动 / 2 鼠标键 / 3 滚轮 / 4 键盘 / 5 文本 / 6 相对移动），并同步头注释。
+- **本轮抄两件（都已落盘）**：
+  1. **黑屏合成兜底**（`agent/specter/bofs/screenshot/screenshot.c:70-83,180-274,363-365`）：`PW_RENDERFULLCONTENT_FLAG 0x2u`、`SCREEN_BLACK_SAMPLE_GRID 16`（256 点抽样，非黑立即返回）、`COMPOSITE_MAX_WINDOWS 256`（静态 `HWND` 表，.bss 零初始化）、`screen_is_black()`、`collect_visible_window()`（`IsWindowVisible` + 矩形为正）、`composite_visible_windows()`（`PatBlt(BLACKNESS)` → `EnumWindows` → **倒序** `PrintWindow(0x2)` + `BitBlt`，负/越界裁剪）。调用点在 BitBlt 成功后、`GlobalAlloc(bmp_size)` 之前；正常桌面字节级不变。
+     - 与 notRDP 的差异：notRDP 用「传入隐藏桌面名 + `OpenDesktopW`」触发合成（`screenshot.c:185`），我们没有桌面名参数，改成「抽样判黑 → 才合成」，不引入隐藏桌面。
+  2. **注入兜底**（`agent/specter/bofs/input/input.c:100-147,149-248,250-256,258-278`）：`absolute_to_screen()`（0..65535 → 像素）、`window_at_point()`（`WindowFromPoint` → `ScreenToClient` → `ChildWindowFromPointEx` 下钻 ≤3 层）、`post_message_replay()`（移动只更新内部光标坐标；滚轮 `WM_MOUSEWHEEL` wParam `MAKEWPARAM(0,(short)delta)`、lParam 屏幕坐标；按键按 flag 映射 `WM_LBUTTON*`/R/M/X，lParam 客户区；键盘投 `GetForegroundWindow()`，Unicode 走 `WM_CHAR`，普通键 `MapVirtualKeyA` 拼 lParam）、`fail_inject_blocked()`。
+     - `flush_inputs()` 判定：`injected == count` 清空返回；**`injected == 0` 才**走 `post_message_replay()`，`posted > 0` 视为成功；`0 < injected < count` 绝不兜底（会重复注入），仍走原 `fail_send_input()`。
+- **不抄清单（理由齐备）**：GDI+ JPEG（需 `gdiplus.dll`，不在加载器四支白名单）、base64（我们走 `SlEmitChunk` 二进制度）、隐藏桌面 `CreateDesktopW` / `OpenDesktopW` / DAACL（需 `advapi32`，且是操作手法不是采集技术）、`SwitchDesktop` 两次切桌面（会把操作员真实桌面切走）、杀 explorer / Edge / Chrome（破坏性不可逆）、`SetThreadDesktop`/`AttachThreadInput`/`SetFocus`（抢焦点副作用大）。详见 `docs/refactor/SCREEN-BOF-NOTRDP.md` §3。
+- **格式契约未变**：2510 出参仍是 `[success u32][len u32][BMP]`（失败 `[0][reason_len][reason][err]`），BMP 24bpp、高度为正、32 KiB 分片、每片查 `SlJobStopRequested()`；2600 入参仍是 `[seq u32][count u8][事件...]` 大端六标签，成功零输出，兜底不追加任何尾部字节。core 侧解码器一行未改。
+- **白名单实核**：`agent/specter/src/coffeeldr.rs:524-530` 只解析 `ntdll/kernel32/gdi32/user32`；两个 `.o` 的 `__imp_` 符号逐条 `dumpbin /symbols` 核对全部在内（新增 `PrintWindow`/`EnumWindows`/`WindowFromPoint`/`ChildWindowFromPointEx`/`PostMessageW`/`PatBlt` 等）。
+- **质量门（本轮实测）**：`pwsh -File agent\specter\bofs\build-bof.ps1` → 4 个 BOF 全绿（`clipboard.o` 16,097 B / `input.o` 23,421 B / `rportfwd.o` 12,656 B / `screenshot.o` 14,411 B）；`cargo test -p specter --lib -- --test-threads=1` **757 passed / 0 failed / 4 ignored**（50.23 s）。
+- **未做的验证（明确记录）**：锁屏真机手测（`agent exec screenshot` 期望出最后一次可见画面；`agent exec input` 期望报「SendInput 与 PostMessage 都无法注入」）需要现场锁屏环境，本轮未跑。
+- **下一步**：无新增开工项。若后续要提准确率，只动 `screen_is_black()` 的采样密度与 `window_at_point()` 的下钻层数，不改格式。

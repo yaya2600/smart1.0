@@ -64,6 +64,24 @@ __declspec(dllimport) int32_t SlJobStopRequested(void);
  * 这个上限只是防越界，不参与业务判断。 */
 #define SCREENSHOT_REASON_MAX 256u
 
+/* PrintWindow 的第二参数标志：要求窗口把 DWM 合成后的完整内容画到位图上，
+ * 取值 0x2（PW_RENDERFULLCONTENT，Win8.1 起可用）。不带这个标志时窗口常只
+ * 返回一块空白，锁屏兜底就失去意义。 */
+#define PW_RENDERFULLCONTENT_FLAG 0x2u
+
+/* 黑屏抽样的网格边长：16x16 = 256 个采样点，足够区分「真空屏」和
+ * 「深色壁纸」。采样是纯内存读，256 次读的开销在微秒级。 */
+#define SCREEN_BLACK_SAMPLE_GRID 16
+
+/* 逐窗合成时最多收集多少个可见顶层窗口。超过上限的部分丢弃而不是扩容：
+ * BOF 没有堆管理器，静态数组最省事，256 个窗口已经覆盖任何真实桌面。 */
+#define COMPOSITE_MAX_WINDOWS 256
+
+/* 逐窗合成用的临时表：.bss 由加载器每次执行前零初始化，
+ * 所以只需要重置 g_window_count，不必手动清数组。 */
+static HWND g_windows[COMPOSITE_MAX_WINDOWS];
+static int g_window_count;
+
 static void write_u16_le(unsigned char *p, uint32_t value)
 {
     p[0] = (unsigned char)(value & 0xFFu);
@@ -150,6 +168,109 @@ static void emit_bmp(const unsigned char *bmp, size_t bmp_len)
     GlobalFree(buf);
 }
 
+/* 判断抓到的整屏是否全黑。
+ *
+ * 为什么需要它：会话被锁、远程桌面断开、或显示器休眠时，桌面合成器停止
+ * 出帧，BitBlt 只能拿到一块全 0 的位图。此时逐窗调用 PrintWindow 仍能把
+ * 各窗口自己的客户区内容画出来，拼接起来就是「最后一次可见画面」。
+ *
+ * 只抽样不逐像素：全屏逐像素比较在 4K 上要读 25 MB，抽样 256 点足够可靠
+ * ——只要有一个点非黑就按正常桌面走原路径。
+ * bits 是 24bpp 自下而上的 DIB 像素区，行首在底部，所以 y 要翻过来算。 */
+static int screen_is_black(const unsigned char *bits, uint32_t row_stride, int width, int height)
+{
+    if (bits == NULL) { return 0; }
+    for (int gy = 0; gy < SCREEN_BLACK_SAMPLE_GRID; gy++) {
+        int y = (height - 1) * gy / (SCREEN_BLACK_SAMPLE_GRID - 1);
+        const unsigned char *row = bits + (size_t)(height - 1 - y) * (size_t)row_stride;
+        for (int gx = 0; gx < SCREEN_BLACK_SAMPLE_GRID; gx++) {
+            int x = (width - 1) * gx / (SCREEN_BLACK_SAMPLE_GRID - 1);
+            const unsigned char *px = row + (size_t)x * 3u;
+            if (px[0] != 0u || px[1] != 0u || px[2] != 0u) { return 0; }
+        }
+    }
+    return 1;
+}
+
+/* EnumWindows 回调：只收「可见且尺寸为正」的顶层窗口。
+ * 返回 FALSE 会中止枚举，所以收集满上限时必须返回 FALSE 停手；返回 TRUE
+ * 表示继续看下一个窗口。 */
+static BOOL CALLBACK collect_visible_window(HWND hwnd, LPARAM lparam)
+{
+    (void)lparam;
+    if (g_window_count >= (int)COMPOSITE_MAX_WINDOWS) { return FALSE; }
+    if (IsWindowVisible(hwnd) == 0) { return TRUE; }
+    RECT rect;
+    if (GetWindowRect(hwnd, &rect) == 0) { return TRUE; }
+    if (rect.right <= rect.left || rect.bottom <= rect.top) { return TRUE; }
+    g_windows[g_window_count] = hwnd;
+    g_window_count++;
+    return TRUE;
+}
+
+/* 全黑帧兜底：清黑画布后按 Z 序倒着逐窗 PrintWindow，再贴回各自屏幕位置。
+ *
+ * 为什么倒序：EnumWindows 按从上到下的 Z 序返回，先画最底层、最后画最顶层，
+ * 上层窗口自然覆盖下层，得到正确的层叠关系。
+ *
+ * 坐标换算：窗口矩形是屏幕坐标，画布是虚拟屏坐标（原点可能是负的），
+ * 所以目标位置要减去虚拟屏原点；负坐标或越界部分裁剪掉，只贴可见区域。
+ *
+ * 返回值是成功贴上的窗口数；0 表示没有可画内容，调用方保持原（黑）帧即可。 */
+static int composite_visible_windows(HDC target, int width, int height, int origin_x, int origin_y)
+{
+    g_window_count = 0;
+    PatBlt(target, 0, 0, width, height, BLACKNESS);
+    EnumWindows(collect_visible_window, 0);
+
+    int painted = 0;
+    for (int i = g_window_count - 1; i >= 0; i--) {
+        HWND hwnd = g_windows[i];
+        RECT rect;
+        if (GetWindowRect(hwnd, &rect) == 0) { continue; }
+        int window_width = rect.right - rect.left;
+        int window_height = rect.bottom - rect.top;
+        if (window_width <= 0 || window_height <= 0) { continue; }
+
+        HDC window_dc = CreateCompatibleDC(target);
+        if (window_dc == NULL) { continue; }
+        HBITMAP window_bitmap = CreateCompatibleBitmap(target, window_width, window_height);
+        if (window_bitmap == NULL) { DeleteDC(window_dc); continue; }
+        HGDIOBJ old_obj = SelectObject(window_dc, window_bitmap);
+        if (old_obj == NULL || old_obj == (HGDIOBJ)(INT_PTR)-1) {
+            DeleteObject(window_bitmap);
+            DeleteDC(window_dc);
+            continue;
+        }
+
+        /* PrintWindow 失败（受保护进程、跨会话窗口）时这块保持黑，
+         * 不影响其它窗口，也不整帧报错。 */
+        if (PrintWindow(hwnd, window_dc, PW_RENDERFULLCONTENT_FLAG) != 0) {
+            int dest_x = rect.left - origin_x;
+            int dest_y = rect.top - origin_y;
+            int src_x = 0;
+            int src_y = 0;
+            int copy_width = window_width;
+            int copy_height = window_height;
+            if (dest_x < 0) { src_x = -dest_x; copy_width -= src_x; dest_x = 0; }
+            if (dest_y < 0) { src_y = -dest_y; copy_height -= src_y; dest_y = 0; }
+            if (dest_x + copy_width > width) { copy_width = width - dest_x; }
+            if (dest_y + copy_height > height) { copy_height = height - dest_y; }
+            if (copy_width > 0 && copy_height > 0) {
+                if (BitBlt(target, dest_x, dest_y, copy_width, copy_height,
+                           window_dc, src_x, src_y, SRCCOPY) != 0) {
+                    painted++;
+                }
+            }
+        }
+
+        SelectObject(window_dc, old_obj);
+        DeleteObject(window_bitmap);
+        DeleteDC(window_dc);
+    }
+    return painted;
+}
+
 /* 抓整块虚拟屏幕并回传 BMP。几何口径与 Specter 原生 capture_screenshot 一致：
  * 用虚拟屏（全部显示器合并）而不是主显示器，否则多屏机器只能拍到一角。 */
 static void capture_and_emit(void)
@@ -234,6 +355,13 @@ static void capture_and_emit(void)
         ReleaseDC(NULL, screen_dc);
         emit_failure("BitBlt 拷贝屏幕失败", blt_err);
         return;
+    }
+
+    /* 锁屏 / 会话断开时桌面合成器停止出帧，BitBlt 只能拿到全黑。
+     * 先抽样判断，只有确实全黑才走逐窗 PrintWindow 合成；正常桌面
+     * 一个字节都不变，代价只是 256 次内存读取。 */
+    if (screen_is_black((const unsigned char *)bits, row_stride, width, height)) {
+        composite_visible_windows(mem_dc, width, height, origin_x, origin_y);
     }
 
     unsigned char *bmp = (unsigned char *)GlobalAlloc(GMEM_FIXED, bmp_size);
