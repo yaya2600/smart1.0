@@ -281,6 +281,7 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | M0 | `risk.rs` 拆分 + 删闸门 B 后端（§6.1/§6.2/§6.4） | §6.6 前 3 条 gate 通过 |
 | M1 | 删闸门 B 前端（§6.3）+ UI 去 profile（`PLAN-REMOTE-SSH-RDP.md` §10.1） | `npm run build` + 手工点一遍八个页面无残留 |
 | M1.5 | `RemoteLimb` trait + `AgentIntent`/`Settlement` + `LimbId` + 注册表 | 单测：intent 只结算一次、stale fence 拒绝、上限 4 拒绝 |
+| M1.6 | UI 形态：AI 右侧面板 + 底部活动条 + 远程 tabs（§12） | 面板可拖宽/收起、上下文 chips 生效、全屏模式复用同一组件 |
 | M2 | SSH 全量（supervisor / attach-or-create / ModeTracker / exec 第二 channel / job 三件） | 断网 30s 重连回原 tmux；exit code 与本地跑一致 |
 | M3 | 感知阶梯 + `redact.rs` | 超预算返回 `BudgetRefused`；12 种凭据形态遮盖单测 |
 | M4 | RDP（IronRDP）接入 + 键鼠编码器共用 | 人工画布与 `remote_input` 交叉验证：AI 点的位置人手能复现 |
@@ -309,3 +310,115 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 - UI 去 profile 的逐文件清单：同文 §10.1（M1 同批执行）。
 - fileterm 可抄点：`FILETERM-ANALYSIS.md`。
 - 屏幕 BOF 与 RDP 的分工：`SCREEN-BOF-NOTRDP.md`。
+
+---
+
+## 12. UI 形态（AI 面板 / 远程页 / 活动条）
+
+**结论：AI 不做独立页面，做「右侧可停靠面板 + 可全屏」，同一套组件两态复用。** 理由：远程管理里 80% 的问题是「看着这一屏问」，切页面等于把上下文丢了；又要保留长会话/批处理的大屏形态，所以是面板 + 全屏，而不是二选一。
+
+### 12.1 右侧 AI 面板（主形态）
+
+| 项 | 规格 |
+|---|---|
+| 宽度 | 360–720 px 可拖，双击分隔条复位 420 px |
+| 收起 | 收到 48 px 图标轨，右侧留一个 `Sparkles` 图标 + 未读点 |
+| 记忆 | `localStorage["ui.aiPanel"] = {width, collapsed}` |
+| 唤起 | `Ctrl+J` 切换；侧栏顶部图标同效 |
+| 适用范围 | 任意路由都渲染（终端 / 桌面 / 文件 / loot 页都可边看边问） |
+| 挂载位置 | `App.tsx` 的 `.shell` 内、路由 outlet 右侧的兄弟节点，不参与路由 |
+| 数据通道 | 只用 Tauri command + `app.emit`；面板不做任何 fetch / WS（沿用 §UI 规范） |
+
+面板内的对话区直接复用 `master/src/pages/ai/chat/` 现有组件（`TurnCard` / `Composer` / `Banners`），`pages/ai/chat/index.tsx` 改成接收 `attachedContext` prop 的容器，外层两态共用。
+
+### 12.2 全屏模式
+
+- 入口：面板标题栏「展开」按钮；`Ctrl+Shift+J` 也可。
+- 全屏渲染同一组件，只换布局容器（`<div className="ai-full">` 充满 `.shell`），对话历史不重载。
+- `ai/overview`、`ai/distill` 作为全屏态里的子页签（`概览 | 蒸馏`），不再占主导航。
+
+### 12.3 底部活动条（抄 `AgentWall` 的形，不抄 lease 的义）
+
+位置：Statusbar（30 px）之上，常态 1 行 28 px，可点箭头展开成卡片行（最高 160 px）。
+
+| 列 | 内容 |
+|---|---|
+| 协议 | `SSH` / `RDP` / `VNC` / `SMB` 徽章 |
+| 别名 | 主机的 `ssh_config` alias 或用户备注名 |
+| 工具 | `remote_exec` / `remote_input` / `file_*` / `screen_*` |
+| 耗时 | 起始时间 → 终态时间（mm:ss） |
+| 终态 | 运行中 / Ok / Failed(code) |
+
+- 数据只来自 §2.2 的 `Settlement` 事件，前端只读。
+- **不可点击接管、不弹确认、无 Capability 文案**——DeskVNC `AgentWall.tsx:305-319` 那两段（take control / Capability）不抄，理由见 §10。
+- 卡片固定宽高（抄 `AgentWall.tsx:249-254` 的结论）：宽度随内容变会导致每帧重排，高度随内容变会挤掉 pane。
+
+### 12.4 上下文 chips（AI 能力的放大器）
+
+输入框上方一行 chip，点 × 摘掉：
+
+| chip 来源 | 内容 | 注入给模型的字段 |
+|---|---|---|
+| 当前路由 | `远程 / ssh prod-db` | `tab_id, kind, alias` |
+| 终端选区 | 选中文本（≤ 2 KB，超长截断并标注） | `selection` |
+| 文件页 | 当前路径 + 选中项 | `path, entries[]` |
+| loot 页 | 选中条目 id + 类型 | `loot_id, kind` |
+| 桌面画布 | 最近一帧的分辨率 + 焦点窗口名（若可得） | `frame_w, frame_h, focus` |
+
+拼装成 `AiTurnContext`（Rust 结构体），随每次 `ai_send` 传入；后端只把它拼进系统提示，不做权限判定。用户点 × 就真的不传，不做"隐藏但仍生效"。
+
+### 12.5 远程页（新页面，形抄 DeskVNC）
+
+`TabStrip + SplitView + Pane`，一 tab 一主机，pane 内三段视图切换：
+
+| 组件 | 抄自 | 保留什么 |
+|---|---|---|
+| `TabStrip` | DeskVNC `components/TabStrip.tsx` | 中键关、拖拽排序、溢出滚动、未读点 |
+| `SplitView` | `components/SplitView.tsx` | 横/纵分屏、拖拽比例、双击复位 |
+| `Pane` / `PaneHeader` | `components/Pane*.tsx` | 标题 + 右上角视图切换 + 关闭 |
+| `HostTile` / `QuickConnect` | `components/HostTile.tsx`、`QuickConnect.tsx` | 网格卡片、最近连接、快速输入 `user@host:port` |
+| `SessionToolbar` | `components/SessionToolbar.tsx` | **只取** 协议徽章、别名、延迟、重连状态、断开五项 |
+
+工具栏里 DeskVNC 的接管按钮、能力开关、租约倒计时一律不带过来。
+
+视图切换三件：`终端`（xterm）/ `桌面`（画布，M4 起接入 IronRDP，M5 接 VNC）/ `文件`（SFTP 或 agent `fs_*`）。键鼠注入不分人机：同一套编码器，UI 上只在画布角标一个输入来源指示（`人` / `AI`），不做锁。
+
+### 12.6 导航收敛：10 项 → 7 项
+
+| 现侧栏（`Sidebar.tsx:32-41`） | 去向 |
+|---|---|
+| 会话总览 | 留 |
+| 监听管理 | 留 |
+| 载荷生成 | 留 |
+| **AI 对话** | 删；改为右侧面板 + `Ctrl+J` |
+| 知识库 | 留（全屏态里也保留入口） |
+| 脚本仓库 | 并入远程页侧栏 |
+| 运行日志 | 并入 Statusbar 弹层 |
+| 抓取结果 | 留 |
+| AI 设置 | 并入面板齿轮 |
+| 系统信息 | 留 |
+
+新侧栏：`会话总览 | 远程 | 监听管理 | 载荷生成 | 知识库 | 抓取结果 | 系统信息`。
+这项与 §10.1「UI 去 profile」同批做（M1 / M1.6），一次改完侧栏，避免两次动 `Sidebar.tsx`。
+
+### 12.7 M1.6 逐文件改动
+
+| 文件 | 改动 |
+|---|---|
+| `master/src/App.tsx` | `.shell` 加右侧 `AiPanel` 兄弟节点与分隔条；注册 `Ctrl+J` / `Ctrl+Shift+J`；`ROUTE_BY_KEY` 去掉 `aiChat`（保留 `/ai` 仅作全屏态入口，不进侧栏） |
+| `master/src/components/Sidebar.tsx` | 删 `AI 对话` 项；10 项收敛为 7 项（含日志/脚本/AI 设置的入口搬迁） |
+| 新增 `master/src/components/AiPanel/index.tsx` | 双态容器：docked / fullscreen，读写 `ui.aiPanel` |
+| 新增 `.../AiPanel/Dock.tsx` | 宽度拖拽、收起轨、分隔条 |
+| 新增 `.../AiPanel/ContextChips.tsx` | §12.4 五种 chip |
+| 新增 `.../AiPanel/ActivityStrip.tsx` | §12.3 活动条，订阅 `app.emit("ai://settlement")` |
+| `master/src/pages/ai/chat/index.tsx` | 改接收 `attachedContext`，去掉页面级 header/footer（由面板壳提供） |
+| `master/src/pages/ai/overview/`、`ai/distill/` | 移入全屏态的二级页签 |
+| `master/src/pages/ai/confirm/` | **整目录删除**（§6.3 同批） |
+| `master/src/pages/remote/` | 新建空壳：`index.tsx` + `TabStrip` + `SplitView` + `Pane` + `EmptyState`；协议内容 M4/M5 再填 |
+| `master/src/lib/panel.ts` | 新增 `loadAiPanelState / saveAiPanelState`（localStorage 封装，带默认值） |
+
+约束复述：只用 `components/ui/` 原语；Toast 三色不变；页面数据只走 Tauri command 与 `app.emit`。
+
+### 12.8 工时
+
+M1.6 约 **+2 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页空壳 + TabStrip/SplitView 移植 0.5）。远程页真正可用的时间仍由 M2（SSH）与 M4（RDP）决定，UI 不构成关键路径。
