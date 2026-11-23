@@ -7,7 +7,7 @@ use super::{
     BofChunkTracker, CallbackParser, CommandDispatchError, DOTNET_INFO_ENTRYPOINT_EXECUTED,
     DOTNET_INFO_FAILED, DOTNET_INFO_FINISHED, DOTNET_INFO_NET_VERSION, DOTNET_INFO_PATCHED,
     DownloadTracker, PAYLOAD_ENDIAN, PayloadEndian, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD,
-    SL_CHUNK_KIND_INPUT, SL_CHUNK_KIND_MEMFILE, SL_CHUNK_KIND_SCREEN_STREAM,
+    SL_CHUNK_KIND_HARVEST, SL_CHUNK_KIND_INPUT, SL_CHUNK_KIND_MEMFILE, SL_CHUNK_KIND_SCREEN_STREAM,
     SL_CHUNK_KIND_SCREENSHOT, SL_CHUNK_KIND_TRANSFER, broadcast_and_persist_agent_response,
     loot_context, parse_chunk,
 };
@@ -120,6 +120,18 @@ async fn handle_chunk_callback(
                 &bytes,
             )
             .await?;
+        }
+        SL_CHUNK_KIND_HARVEST => {
+            // 2580 凭据采集：BOF 产物与 Specter 原生 2580 回执同格式（小端）。
+            // Archon 的回调作用域是 Be，这里显式切回 Le 再交给原生解码器。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::harvest::handle_harvest_callback(
+                        registry, database, events, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
         }
         other => {
             // 未登记的种类说明 agent 与本端版本不一致；整包丢弃，不让它污染别的命令。

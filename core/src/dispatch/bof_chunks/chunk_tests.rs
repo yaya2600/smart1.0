@@ -150,8 +150,21 @@ fn input_kind_assembles_single_chunk() {
 }
 
 #[test]
+fn harvest_kind_uses_harvest_byte_budget() {
+    // 5 MiB：已超过文本类 4 MiB 上限，但远小于凭据采集 32 MiB 上限；
+    // Cookie 库加多个 SSH 私钥拼接后很容易超过 4 MiB，必须能过。
+    let tracker = BofChunkTracker::new();
+    let big = vec![0x3Cu8; MAX_PENDING_CHUNK_BYTES + 1024 * 1024];
+
+    let assembled = tracker.push(1, 2, frame(SL_CHUNK_KIND_HARVEST, 0, 1, &big));
+    assert_eq!(assembled.as_deref(), Some(&big[..]));
+
+    // 同一份字节按剪贴板种类送：超过 4 MiB，整个请求被丢，返回 None。
+    assert!(tracker.push(3, 4, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, &big)).is_none());
+}
+#[test]
 fn registered_kinds_are_distinct() {
-    // 防复制粘贴写重：六个已登记种类必须两两不等。
+    // 防复制粘贴写重：七个已登记种类必须两两不等。
     let kinds = [
         SL_CHUNK_KIND_SCREENSHOT,
         SL_CHUNK_KIND_TRANSFER,
@@ -159,6 +172,7 @@ fn registered_kinds_are_distinct() {
         SL_CHUNK_KIND_SCREEN_STREAM,
         SL_CHUNK_KIND_INPUT,
         SL_CHUNK_KIND_CLIPBOARD,
+        SL_CHUNK_KIND_HARVEST,
     ];
     for i in 0..kinds.len() {
         for j in (i + 1)..kinds.len() {

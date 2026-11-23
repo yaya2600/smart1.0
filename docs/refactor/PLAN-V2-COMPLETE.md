@@ -2204,4 +2204,22 @@ test result: ok · 29.87s
 - **白名单实核**：`agent/specter/src/coffeeldr.rs:524-530` 只解析 `ntdll/kernel32/gdi32/user32`；两个 `.o` 的 `__imp_` 符号逐条 `dumpbin /symbols` 核对全部在内（新增 `PrintWindow`/`EnumWindows`/`WindowFromPoint`/`ChildWindowFromPointEx`/`PostMessageW`/`PatBlt` 等）。
 - **质量门（本轮实测）**：`pwsh -File agent\specter\bofs\build-bof.ps1` → 4 个 BOF 全绿（`clipboard.o` 16,097 B / `input.o` 23,421 B / `rportfwd.o` 12,656 B / `screenshot.o` 14,411 B）；`cargo test -p specter --lib -- --test-threads=1` **757 passed / 0 failed / 4 ignored**（50.23 s）。
 - **未做的验证（明确记录）**：锁屏真机手测（`agent exec screenshot` 期望出最后一次可见画面；`agent exec input` 期望报「SendInput 与 PostMessage 都无法注入」）需要现场锁屏环境，本轮未跑。
-- **下一步**：无新增开工项。若后续要提准确率，只动 `screen_is_black()` 的采样密度与 `window_at_point()` 的下钻层数，不改格式。
+- **下一步**：无新增开工项。若后续要提准确率，只动 `screen_is_black()` 的采样密度与 `window_at_point()` 的下钻层数，不改格式。### 11.80 第九十五轮 · Harvest 进 BOF（2026-11-23）
+
+- **工单（用户原话四条排序）**：① Harvest（145 行、纯文件读，先立模板）② ProcList + Proc 其余（一套 ToolHelp 吃五个子命令）③ Fs 八个小命令（分片上传下载留着）④ Inject 三件（最后做）。本轮只做第 ① 项，不顺手开 ②–④。
+- **边界**：2580 无入参，请求正文忽略；出参沿用原生编码 `[count u32 LE][kind][path][data]...`，只把「枚举 + 读文件」搬进 BOF，core 解码器一行未改。分片复用 2580 自身作种类值，走既有 `SL_CALLBACK_CHUNK`（0x53）桥。
+- **产物**：
+  - `agent/specter/bofs/harvest/harvest.c`（389 非空行 / 419 总行；无 CRT，仅 `<windows.h>` + `<stdint.h>`）与编译产物 `harvest.o`（25,456 B）。采集口径与原生逐条对齐：`.ssh` 下满足私钥特征的文件（`openssh-key-v1` 裸私钥，或 PEM 头且不含 `PUBLIC KEY`）→ `kind=ssh_key`；Chrome / Edge / Chromium / Brave 的 `Network\Cookies` 与 `Cookies`、Firefox 各 profile 的 `cookies.sqlite` → `kind=cookie_db`；`.aws\credentials`、`.docker\config.json`、`.kube\config` → `kind=credentials`。顺序 SSH → cookie → 云凭据，与原生 `collect_credentials()` 一致。
+  - 上限：单文件 8 MiB（`HARVEST_PER_FILE_MAX`，原生不设限，放宽以免丢大 Cookie 库）、结果总量 32 MiB（`HARVEST_MAX_BYTES`，越界后本地截断不再追加）、路径缓冲 1024 字符、32 KiB 分片（`HARVEST_CHUNK_BYTES`）；空结果必发 1 片，每片前查 `SlJobStopRequested()`。
+  - `agent/specter/src/dispatch/harvest.rs`：`include_bytes!` + `chunk_bof::run_once`；`Unavailable` / `Failed` / 零分片三种情况回落原生 `collect_credentials()`，原生实现与其 3 条测试未动。新增 `harvest_bof_is_x64_coff`（len>20、machine=0x8664、sections>0）。
+  - `agent/specter/src/dispatch/mod.rs`：`CommandHarvest` 路由改传 `&package.payload` / `package.request_id`。
+  - `core/src/dispatch/bof_chunks.rs`：新增 `SL_CHUNK_KIND_HARVEST = 2580`、`MAX_PENDING_HARVEST_BYTES = 32 MiB`，`max_pending_bytes()` 为它单开分支（沿用文本档 4 MiB 会截断正常结果）。
+  - `core/src/dispatch/assembly.rs`：2580 分片分支显式 `PayloadEndian::Le` 后交 `handle_harvest_callback`（Archon 回调作用域是 Be，必须切回，否则 count/长度全错）。
+  - `core/src/dispatch/mod.rs`：再导出清单补 `SL_CHUNK_KIND_HARVEST`（漏加即 E0432，本轮已修）。
+  - `core/src/dispatch/bof_chunks/chunk_tests.rs`：新增 `harvest_kind_uses_harvest_byte_budget`（4 MiB + 1 MiB 按 2580 能凑齐，同字节按 2610 被丢），`registered_kinds_are_distinct` 纳入第 7 个种类。
+  - `docs/refactor/BOF-HARVEST.md`（79 非空行）：命令语义、线格式、分片与上限、采集清单、内存策略（不用 `GlobalReAlloc`）、回落语义表、白名单、已知失败模式、质量门。
+- **白名单实核**：`harvest.o` 全部 `__imp_` 为 `CloseHandle, CreateFileW, FindClose, FindFirstFileW, FindNextFileW, GetEnvironmentVariableW, GetFileSizeEx, GlobalAlloc, GlobalFree, ReadFile, WideCharToMultiByte` + 桥接 `SlEmitChunk, SlJobStopRequested`，均在 `ntdll/kernel32/gdi32/user32` 四支内（`agent/specter/src/coffeeldr.rs`）。
+- **质量门（本轮实测）**：`cargo fmt --check` 通过；裸 `cargo check` 通过（6.10 s）；`cargo clippy` 退出码 0（无 harvest / bof_chunks 相关告警）；`cargo test -p specter --lib -- --test-threads=1` **758 passed / 0 failed / 4 ignored**（50.18 s；§11.79 基线 757，+1）；`cargo test -p smartlink-core --lib -- --test-threads=1` **2172 passed / 0 failed**（58.04 s；§11.72 基线 2170，+2）。
+- **偏差**：`harvest.c` 389 非空行超出 Large Task Policy 约 300 行口径。理由：动态缓冲、UTF-16→UTF-8 路径转换、采集三段同在一个 `go()` 内，拆文件会破坏「一个 BOF 一个目录一个 `.o`」的构建约定（`bofs/build-bof.ps1` 按目录递归发现），且该文件不参与 Rust workspace 构建，只增加一次性人工审阅成本。
+- **未做的验证**：真机跑 `agent exec harvest` 与原生回执逐字节对拍（需 Windows 靶机与真实凭据文件）；未跑 `automatic-test/` 的 harvest 场景。
+- **下一步**：按用户排序进第 ② 项 ProcList + Proc 其余（一套 ToolHelp32 覆盖进程列表/模块/句柄等五个子命令），本轮不动。

@@ -6,7 +6,7 @@
 //!
 //! * 乱序到达按 `seq` 排好；
 //! * 30 秒没凑齐就丢弃，避免表无限增长；
-//! * 单请求累计超过 4 MiB 直接判失败，防恶意 agent 撑爆内存。
+//! * 单请求累计超过该种类的字节上限（默认 4 MiB，截图/屏幕流 64 MiB、凭据采集 32 MiB）直接判失败，防恶意 agent 撑爆内存。
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -54,6 +54,13 @@ pub(super) const SL_CHUNK_KIND_SCREEN_STREAM: u32 = 2590;
 /// `handle_screen_input_callback`，与原生 2600 回执同口径。
 pub(super) const SL_CHUNK_KIND_INPUT: u32 = 2600;
 
+/// 分片种类：2580 凭据采集（Harvest）。
+///
+/// Specter 的 `bofs/harvest/harvest.c` 把枚举与读文件搬进 BOF，结果按
+/// `[count u32 LE][kind][path][data]...` 编码后切 32 KiB 分片回传；重组后的
+/// 字节与原生 2580 回执完全一致，直接交给 `handle_harvest_callback` 落库。
+pub(super) const SL_CHUNK_KIND_HARVEST: u32 = 2580;
+
 /// 分片最长等待时间：超过即认为该请求已失败或 agent 掉线。
 const BOF_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -65,6 +72,12 @@ const MAX_PENDING_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// 截图单独放宽到 64 MiB：一张 4K 虚拟屏的 24 位 BMP 约 25 MiB，
 /// 双 4K 屏约 50 MiB。超过这个尺寸请改走屏幕流（2590），不要用一次性截图。
 const MAX_PENDING_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
+
+/// 凭据采集种类的累计上限。
+///
+/// 与 agent 侧 `HARVEST_MAX_BYTES` 对齐：BOF 最多攒 32 MiB 结果，超出部分
+/// 自己就停止写入。core 端再留同样上限，防止恶意 agent 突破约定撑爆内存。
+const MAX_PENDING_HARVEST_BYTES: usize = 32 * 1024 * 1024;
 
 /// 屏幕流种类的累计上限（仅登记用）。
 ///
@@ -87,6 +100,9 @@ fn max_pending_bytes(kind: u32) -> usize {
         // 文件传输 / memfile 的真实通道是 KCP；若出现分片形态，单次回调
         // 也不该超过 memfile 的 4 MiB 分块，沿用文本档位即可。
         SL_CHUNK_KIND_TRANSFER | SL_CHUNK_KIND_MEMFILE => MAX_PENDING_CHUNK_BYTES,
+        // 凭据采集整包（多个密钥/数据库文件拼接）放到 32 MiB，与 agent 侧
+        // 的采集上限一致；文本档位的 4 MiB 会直接截断正常结果。
+        SL_CHUNK_KIND_HARVEST => MAX_PENDING_HARVEST_BYTES,
         // 剪贴板、输入以及任何未登记种类维持文本档位。
         SL_CHUNK_KIND_CLIPBOARD | SL_CHUNK_KIND_INPUT => MAX_PENDING_CHUNK_BYTES,
         _ => MAX_PENDING_CHUNK_BYTES,

@@ -497,7 +497,9 @@ pub fn dispatch_with_transport(
             assembly::handle_assembly_inline_execute(&package.payload, config, mem_files)
         }
         DemonCommand::CommandAssemblyListVersions => assembly::handle_assembly_list_versions(),
-        DemonCommand::CommandHarvest => harvest::handle_harvest(),
+        DemonCommand::CommandHarvest => {
+            harvest::handle_harvest(&package.payload, package.request_id)
+        }
         DemonCommand::CommandScreenshot => screenshot::handle_screenshot(package.request_id),
         DemonCommand::CommandInput => input::handle_input(&package.payload),
         DemonCommand::CommandClipboard => {
