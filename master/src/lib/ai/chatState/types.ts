@@ -4,7 +4,7 @@ import type { ChatRunState } from "../../aiRunTypes.ts";
 
 /** 一轮对话在前端的完整状态：用户指令 + run 快照。 */
 export interface ChatTurn {
-  /** 前端本地 id；发送、确认、删除都用它定位这一轮。 */
+  /** 前端本地 id；发送、删除都用它定位这一轮。 */
   id: string;
   /** 服务端 run id；启动失败或尚未返回时为 null。 */
   runId: string | null;

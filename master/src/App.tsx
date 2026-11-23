@@ -216,7 +216,7 @@ function AppShell() {
               <Route path="/loot" element={<Loot />} />
               {/* AI 设置：界面里直接配置供应商与 API 密钥（明文存本机 SQLite） */}
               <Route path="/settings" element={<Settings />} />
-              {/* 系统信息：版本、profile / 数据库 / 日志路径与数据库占用 */}
+              {/* 系统信息：版本、数据库 / 日志路径与数据库占用 */}
               <Route path="/system" element={<SystemInfo />} />
             </Routes>
           </div>

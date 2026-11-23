@@ -3,7 +3,7 @@
 //! 表结构与迁移 `20261028110000_ai_runs.sql` 一一对应：
 //! - `ts_ai_runs`：一次 run 的一行摘要，重启后按状态决定恢复方式；
 //! - `ts_ai_run_events`：事件环，按 `(run_id, seq)` 去重，供 SSE 补拉；
-//! - `ts_ai_pending`：待确认批次，重启后仍能展示给操作员复核；
+//! - `ts_ai_pending`：历史表（确认闸门已移除），建表语句保留但不再读写；
 //! - `ts_ai_tool_calls`：工具调用幂等表，先占位后回填，崩溃恢复据此判定
 //!   “可能已执行”的写操作。
 //!
@@ -56,37 +56,10 @@ pub struct RunEventRecord {
     pub body_json: String,
 }
 
-/// 待确认批次的持久化形态。
-#[derive(Debug, Clone)]
-pub struct PendingRecord {
-    /// 一次性批量确认令牌。
-    pub token: String,
-    /// 批次内调用列表的 JSON 编码（工具名、参数、摘要）。
-    pub calls_json: String,
-    /// 风险等级编码。
-    pub risk: String,
-    /// 过期时间（Unix 秒）。
-    pub expires_at_secs: u64,
-}
-
-/// 待审批批次连同所属 run 的摘要，供 `ai approvals` 列表直接渲染。
-#[derive(Debug, Clone)]
-pub struct PendingListRecord {
-    /// 所属 run。
-    pub run_id: String,
-    /// 发起操作员。
-    pub operator: String,
-    /// 原始指令，帮助操作员判断这批动作属于哪次任务。
-    pub instruction: String,
-    /// run 创建时间（Unix 毫秒），仅用于排序。
-    pub created_at_ms: u64,
-    /// 待审批批次本体。
-    pub pending: PendingRecord,
-}
 /// 工具调用在幂等表里的状态。
 ///
 /// 状态只由服务端写入；`unknown` 专指“进程在占位与回填之间退出”，
-/// 这类调用可能已经产生副作用，恢复时必须人工复核，不能自动重放。
+/// 这类调用可能已经产生副作用，恢复时一律跳过，不能自动重放。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolCallStatus {
     /// 已占位，尚未开始执行。
@@ -97,9 +70,9 @@ pub enum ToolCallStatus {
     Completed,
     /// 工具返回失败；允许同参数重试。
     Failed,
-    /// 进程崩溃或语义冲突导致结果未知；必须人工确认。
+    /// 进程崩溃或语义冲突导致结果未知；恢复时跳过该调用，不自动重放。
     Unknown,
-    /// 操作员已放弃该调用；不再执行。
+    /// 已放弃的调用；记录保留但不再执行。
     Abandoned,
 }
 
@@ -157,15 +130,15 @@ pub struct ToolCallRecord {
     pub finished_at_ms: Option<u64>,
 }
 
-/// 占位结果：调用方据此决定执行、复用还是要求人工确认。
+/// 占位结果：调用方据此决定执行、复用还是跳过。
 #[derive(Debug, Clone)]
 pub enum ToolCallClaim {
     /// 首次执行或失败后重试，可以正常调用工具。
     Fresh,
     /// 之前已成功执行；直接复用缓存结果，不重跑。
     Completed(ToolCallRecord),
-    /// 状态未知、被放弃或参数与记录冲突；必须人工确认。
-    NeedsManualConfirmation(ToolCallRecord),
+    /// 状态未知、被放弃或参数与记录冲突；调用方跳过，不自动重放。
+    Unresolved(ToolCallRecord),
 }
 
 /// run 持久化入口；内部只持有连接池，可安全跨任务克隆。
@@ -244,48 +217,6 @@ impl RunStore {
         .map(|_| ())
     }
 
-    /// 写入或覆盖待确认批次。
-    ///
-    /// # Errors
-    ///
-    /// 数据库不可用时返回 SQLx 错误。
-    pub async fn save_pending(
-        &self,
-        run_id: &str,
-        pending: &PendingRecord,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO ts_ai_pending (run_id, token, calls_json, risk, expires_at_secs)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(run_id) DO UPDATE SET
-                 token = excluded.token,
-                 calls_json = excluded.calls_json,
-                 risk = excluded.risk,
-                 expires_at_secs = excluded.expires_at_secs",
-        )
-        .bind(run_id)
-        .bind(&pending.token)
-        .bind(&pending.calls_json)
-        .bind(&pending.risk)
-        .bind(i64::try_from(pending.expires_at_secs).unwrap_or(i64::MAX))
-        .execute(&self.pool)
-        .await
-        .map(|_| ())
-    }
-
-    /// 清除待确认批次（已决定、已过期或 run 结束）。
-    ///
-    /// # Errors
-    ///
-    /// 数据库不可用时返回 SQLx 错误。
-    pub async fn clear_pending(&self, run_id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM ts_ai_pending WHERE run_id = ?")
-            .bind(run_id)
-            .execute(&self.pool)
-            .await
-            .map(|_| ())
-    }
-
     /// 读取一行 run 摘要；不存在返回 `None`。
     ///
     /// 状态字段无法解析时按 `Suspended` 处理并写 warn：宁可让操作员手动接管，
@@ -360,79 +291,13 @@ impl RunStore {
         Ok(events)
     }
 
-    /// 读取待确认批次；不存在返回 `None`。
-    ///
-    /// # Errors
-    ///
-    /// 数据库不可用时返回 SQLx 错误。
-    pub async fn load_pending(&self, run_id: &str) -> Result<Option<PendingRecord>, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT token, calls_json, risk, expires_at_secs FROM ts_ai_pending WHERE run_id = ?",
-        )
-        .bind(run_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(Some(PendingRecord {
-            token: row.try_get("token")?,
-            calls_json: row.try_get("calls_json")?,
-            risk: row.try_get("risk")?,
-            expires_at_secs: row.try_get::<i64, _>("expires_at_secs")?.max(0) as u64,
-        }))
-    }
-
-    /// 列出某操作员当前仍在等待审批的批次，按 run 创建时间倒序。
-    ///
-    /// 只认 `ts_ai_runs.status = 'awaiting_approval'` 且未过期的行：
-    /// 进程重启后 `suspend_interrupted` 不改 `ts_ai_pending`，靠状态过滤排除孤儿。
-    ///
-    /// # Errors
-    ///
-    /// 数据库不可用时返回 SQLx 错误。
-    pub async fn list_pending(
-        &self,
-        operator: &str,
-        now_secs: u64,
-    ) -> Result<Vec<PendingListRecord>, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT p.run_id, p.token, p.calls_json, p.risk, p.expires_at_secs,
-                    r.operator, r.instruction, r.created_at_ms
-             FROM ts_ai_pending p
-             JOIN ts_ai_runs r ON r.run_id = p.run_id
-             WHERE r.operator = ? AND r.status = 'awaiting_approval' AND p.expires_at_secs > ?
-             ORDER BY r.created_at_ms DESC",
-        )
-        .bind(operator)
-        .bind(i64::try_from(now_secs).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut records = Vec::with_capacity(rows.len());
-        for row in rows {
-            records.push(PendingListRecord {
-                run_id: row.try_get("run_id")?,
-                operator: row.try_get("operator")?,
-                instruction: row.try_get("instruction")?,
-                created_at_ms: row.try_get::<i64, _>("created_at_ms")?.max(0) as u64,
-                pending: PendingRecord {
-                    token: row.try_get("token")?,
-                    calls_json: row.try_get("calls_json")?,
-                    risk: row.try_get("risk")?,
-                    expires_at_secs: row.try_get::<i64, _>("expires_at_secs")?.max(0) as u64,
-                },
-            });
-        }
-        Ok(records)
-    }
     /// 占位一次工具调用，并返回后续处理方式。
     ///
     /// 语义：
     /// - 首次出现（或上次 `failed`）→ `Fresh`；
     /// - 上次 `completed` 且参数哈希一致 → `Completed`，直接复用结果；
     /// - `pending` / `running` / `unknown` / `abandoned` 或参数哈希冲突
-    ///   → `NeedsManualConfirmation`，绝不自动重放写操作。
+    ///   → `Unresolved`，调用方跳过，绝不自动重放写操作。
     ///
     /// # Errors
     ///
@@ -443,7 +308,7 @@ impl RunStore {
     ) -> Result<ToolCallClaim, sqlx::Error> {
         // 先占位：INSERT OR IGNORE 让并发同 ID 调用只有一个赢家。
         // 真正插入成功的调用就是首次执行，直接放行；没插入成功说明已有记录，
-        // 再按既有状态决定复用还是转人工。
+        // 再按既有状态决定复用还是跳过。
         let inserted = sqlx::query(
             "INSERT OR IGNORE INTO ts_ai_tool_calls (
                  run_id, call_id, operator, tool, args_hash, status, started_at_ms
@@ -474,12 +339,12 @@ impl RunStore {
                 Ok(ToolCallClaim::Completed(existing))
             }
             ToolCallStatus::Completed | ToolCallStatus::Unknown | ToolCallStatus::Abandoned => {
-                Ok(ToolCallClaim::NeedsManualConfirmation(existing))
+                Ok(ToolCallClaim::Unresolved(existing))
             }
             // 既有记录仍处于进行中：说明上一次执行没有回填结果，
             // 无论参数是否一致都不能自动重放。
             ToolCallStatus::Pending | ToolCallStatus::Running => {
-                Ok(ToolCallClaim::NeedsManualConfirmation(existing))
+                Ok(ToolCallClaim::Unresolved(existing))
             }
             ToolCallStatus::Failed if existing.args_hash == record.args_hash => {
                 // 明确失败且参数一致：允许重试，把状态改回 running。
@@ -496,7 +361,7 @@ impl RunStore {
                 .await?;
                 Ok(ToolCallClaim::Fresh)
             }
-            ToolCallStatus::Failed => Ok(ToolCallClaim::NeedsManualConfirmation(existing)),
+            ToolCallStatus::Failed => Ok(ToolCallClaim::Unresolved(existing)),
         }
     }
 
@@ -581,7 +446,7 @@ impl RunStore {
                 operator: row.get("operator"),
                 tool: row.get("tool"),
                 args_hash: row.get("args_hash"),
-                // 未知编码按 unknown 处理：宁可人工确认，也不自动重放。
+                // 未知编码按 unknown 处理：宁可跳过，也不自动重放。
                 status: ToolCallStatus::parse(&raw_status).unwrap_or(ToolCallStatus::Unknown),
                 result_json: row.get("result_json"),
                 error_json: row.get("error_json"),
@@ -593,7 +458,7 @@ impl RunStore {
         }))
     }
 
-    /// 列出某次 run 中需要人工处理的调用（unknown / pending / running / abandoned）。
+    /// 列出某次 run 中未落定结果的调用（pending / running / unknown / abandoned）。
     ///
     /// # Errors
     ///
@@ -676,7 +541,7 @@ impl RunStore {
     pub async fn load_active_runs(&self) -> Result<Vec<RunRecord>, sqlx::Error> {
         let rows = sqlx::query(
             "SELECT run_id FROM ts_ai_runs
-             WHERE status IN ('queued', 'running', 'awaiting_approval', 'suspended', 'waiting_confirm')
+             WHERE status IN ('queued', 'running', 'suspended')
              ORDER BY updated_at_ms ASC",
         )
         .fetch_all(&self.pool)
@@ -708,7 +573,7 @@ impl RunStore {
         let result = sqlx::query(
             "UPDATE ts_ai_runs
              SET status = 'suspended', updated_at_ms = ?, heartbeat_at_ms = ?
-             WHERE status IN ('queued', 'running', 'awaiting_approval', 'waiting_confirm')",
+             WHERE status IN ('queued', 'running')",
         )
         .bind(i64::try_from(now_ms).unwrap_or(i64::MAX))
         .bind(i64::try_from(now_ms).unwrap_or(i64::MAX))
@@ -782,93 +647,6 @@ mod tests {
         assert_eq!(after[0].seq, 2);
     }
 
-    /// 待确认批次可以写入、读回并清除。
-    #[tokio::test]
-    async fn pending_roundtrip_and_clear() {
-        let database = Database::connect_in_memory().await.expect("内存库应可初始化");
-        let store = RunStore::new(database.pool().clone());
-
-        let pending = PendingRecord {
-            token: "token".to_owned(),
-            calls_json: "[]".to_owned(),
-            risk: "high".to_owned(),
-            expires_at_secs: 42,
-        };
-        store.save_pending("run-1", &pending).await.expect("写入应成功");
-        let loaded = store.load_pending("run-1").await.expect("读取应成功").expect("应存在");
-        assert_eq!(loaded.token, "token");
-        assert_eq!(loaded.expires_at_secs, 42);
-
-        store.clear_pending("run-1").await.expect("清除应成功");
-        assert!(store.load_pending("run-1").await.expect("读取应成功").is_none());
-    }
-
-    /// 待审批列表：过期、非待审批、他人 run 都不能出现。
-    #[tokio::test]
-    async fn list_pending_filters_operator_status_and_expiry() {
-        let database = Database::connect_in_memory().await.expect("内存库应可初始化");
-        let store = RunStore::new(database.pool().clone());
-
-        let mut fresh = record("fresh", RunStatus::AwaitingApproval);
-        fresh.created_at_ms = 3_000;
-        let mut stale = record("stale", RunStatus::AwaitingApproval);
-        stale.created_at_ms = 2_000;
-        let mut running = record("running", RunStatus::Running);
-        running.created_at_ms = 1_000;
-        let mut other = record("other", RunStatus::AwaitingApproval);
-        other.operator = "someone-else".to_owned();
-        for row in [&fresh, &stale, &running, &other] {
-            store.save_run(row).await.expect("写入应成功");
-        }
-
-        for (run_id, token, expires) in [
-            ("fresh", "t-fresh", 100_u64),
-            ("stale", "t-stale", 10),
-            ("running", "t-running", 100),
-            ("other", "t-other", 100),
-        ] {
-            let pending = PendingRecord {
-                token: token.to_owned(),
-                calls_json: "[]".to_owned(),
-                risk: "high".to_owned(),
-                expires_at_secs: expires,
-            };
-            store.save_pending(run_id, &pending).await.expect("写入应成功");
-        }
-
-        let rows = store.list_pending("tester", 50).await.expect("查询应成功");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].run_id, "fresh");
-        assert_eq!(rows[0].pending.token, "t-fresh");
-    }
-
-    /// 多条待审批时按 run 创建时间倒序，新任务排在前面。
-    #[tokio::test]
-    async fn list_pending_orders_by_created_at_desc() {
-        let database = Database::connect_in_memory().await.expect("内存库应可初始化");
-        let store = RunStore::new(database.pool().clone());
-
-        let mut older = record("older", RunStatus::AwaitingApproval);
-        older.created_at_ms = 1_000;
-        let mut newer = record("newer", RunStatus::AwaitingApproval);
-        newer.created_at_ms = 5_000;
-        store.save_run(&older).await.expect("写入应成功");
-        store.save_run(&newer).await.expect("写入应成功");
-        for (run_id, token) in [("older", "t-old"), ("newer", "t-new")] {
-            let pending = PendingRecord {
-                token: token.to_owned(),
-                calls_json: "[]".to_owned(),
-                risk: "high".to_owned(),
-                expires_at_secs: 100,
-            };
-            store.save_pending(run_id, &pending).await.expect("写入应成功");
-        }
-
-        let rows = store.list_pending("tester", 50).await.expect("查询应成功");
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].run_id, "newer");
-        assert_eq!(rows[1].run_id, "older");
-    }
     /// 构造一条工具调用记录，默认 pending。
     fn tool_call(call_id: &str, args_hash: &str) -> ToolCallRecord {
         ToolCallRecord {
@@ -885,7 +663,7 @@ mod tests {
         }
     }
 
-    /// 幂等语义：首次放行、成功后复用、参数冲突转人工。
+    /// 幂等语义：首次放行、成功后复用、参数冲突标记为未解决。
     #[tokio::test]
     async fn tool_call_claim_reuses_completed_and_flags_conflict() {
         let database = Database::connect_in_memory().await.expect("内存库应可初始化");
@@ -897,10 +675,10 @@ mod tests {
             ToolCallClaim::Fresh
         ));
 
-        // 尚未回填就再次占位：结果未知，必须人工确认。
+        // 尚未回填就再次占位：结果未知，标记为未解决。
         assert!(matches!(
             store.claim_tool_call(&call).await.expect("占位应成功"),
-            ToolCallClaim::NeedsManualConfirmation(_)
+            ToolCallClaim::Unresolved(_)
         ));
 
         store
@@ -921,7 +699,7 @@ mod tests {
         let conflict = tool_call("call-1", "hash-b");
         assert!(matches!(
             store.claim_tool_call(&conflict).await.expect("占位应成功"),
-            ToolCallClaim::NeedsManualConfirmation(_)
+            ToolCallClaim::Unresolved(_)
         ));
     }
 
@@ -983,7 +761,7 @@ mod tests {
         let store = RunStore::new(database.pool().clone());
 
         store.save_run(&record("running", RunStatus::Running)).await.expect("写入应成功");
-        store.save_run(&record("awaiting", RunStatus::AwaitingApproval)).await.expect("写入应成功");
+        store.save_run(&record("awaiting", RunStatus::Queued)).await.expect("写入应成功");
         store.save_run(&record("done", RunStatus::Completed)).await.expect("写入应成功");
 
         let changed = store.suspend_interrupted(2_000).await.expect("扫描应成功");

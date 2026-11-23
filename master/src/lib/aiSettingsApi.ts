@@ -199,7 +199,7 @@ export function parseAiSettings(input: unknown): AiSettingsSnapshot {
   };
 }
 
-/** 读取当前设置；首次打开时后端会回落到 profile 里的生效配置。 */
+/** 读取当前设置；首次打开时后端会回落到供应商设置里的生效配置。 */
 export async function aiSettingsGet(): Promise<AiSettingsSnapshot> {
   const raw = await tauriInvoke<unknown>("ai_settings_get");
   return parseAiSettings(raw);

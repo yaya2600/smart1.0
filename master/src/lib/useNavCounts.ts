@@ -1,16 +1,16 @@
 // 侧栏导航徽章的计数数据源。
 //
-// v2 是单进程单用户：前端没有 REST、没有 HTTP，载荷与 AI 待审批两个计数
-// 全部经 Tauri `invoke` 直调 Rust 侧 `Arc<Core>`（见 `commands.ts`）。
+// v2 是单进程单用户：前端没有 REST、没有 HTTP，载荷计数
+// 经 Tauri `invoke` 直调 Rust 侧 `Arc<Core>`（见 `commands.ts`）。
 //
 // 设计要点：
-// - 载荷、AI 待审批两个计数来自进程内 core；
+// - 载荷计数来自进程内 core；
 // - 脚本仓库只存在本机 localStorage，读本机即可，并跟随脚本变更事件刷新；
-// - 每 15 秒轮询一次：两个命令合计 8 次/分钟，开销只在本进程内；
+// - 每 15 秒轮询一次：单命令 4 次/分钟，开销只在本进程内；
 // - 页面隐藏时暂停轮询，回到前台立即补一次；
 // - 任一命令失败都保留上一次成功值，不把 0 当成真实结果。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { aiPending, payloadList, withTimeout } from "./commands.ts";
+import { payloadList, withTimeout } from "./commands.ts";
 import { buildNavCounts, type NavCounts } from "./navCounts.ts";
 import { SCRIPT_CHANGED_EVENT, loadScripts } from "./scriptLibrary.ts";
 import type { ServerStatus } from "./useServerStatus.ts";
@@ -26,7 +26,6 @@ function initialCounts(): NavCounts {
   return buildNavCounts({
     payloads: null,
     scripts: loadScripts().length,
-    aiPending: null,
   });
 }
 
@@ -43,15 +42,15 @@ export function useNavCounts(status: ServerStatus): NavCounts {
   // 防止轮询与手动补拉叠在一起发出重复命令
   const inFlightRef = useRef(false);
 
-  /** 拉取两个计数，任一失败只影响自身字段。 */
+  /** 拉取载荷计数；失败时保留旧值。 */
   const fetchOnce = useCallback(async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     try {
-      const [payloadResult, pendingResult] = await Promise.allSettled([
+      const results = await Promise.allSettled([
         withTimeout(payloadList(), REQUEST_TIMEOUT_MS),
-        withTimeout(aiPending(), REQUEST_TIMEOUT_MS),
       ]);
+      const payloadResult = results[0];
       if (!mountedRef.current) return;
       setCounts((previous) => {
         // `payload_list` 返回裸数组；异常返回视为本次失败，保留旧值
@@ -59,16 +58,9 @@ export function useNavCounts(status: ServerStatus): NavCounts {
           payloadResult.status === "fulfilled" && Array.isArray(payloadResult.value)
             ? payloadResult.value.length
             : previous.payload;
-        // `ai_pending` 返回 { runs: [...] }；结构异常视为本次失败，保留旧值
-        const pending = pendingResult.status === "fulfilled" ? pendingResult.value : null;
-        const aiPendingCount =
-          pending !== null && Array.isArray((pending as { runs?: unknown }).runs)
-            ? (pending as { runs: unknown[] }).runs.length
-            : previous.aiPending;
         return {
           ...previous,
           payload: payloads,
-          aiPending: aiPendingCount,
         };
       });
     } finally {

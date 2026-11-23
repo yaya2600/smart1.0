@@ -79,7 +79,7 @@ export async function listPayloads(gateway: PayloadGateway = defaultGateway): Pr
 /**
  * 组装构建请求体（dispatch 层形态）。
  *
- * 可选字段为空时不发送，交给 core 用 profile 默认值。
+ * 可选字段为空时不发送，交给 core 用内置默认值。
  */
 export function buildPayloadBody(input: PayloadBuildInput): Record<string, unknown> {
   const body: Record<string, unknown> = {

@@ -21,10 +21,8 @@ pub enum StopReason {
     LoopDetected,
     /// provider 调用失败（网络、鉴权、上游 5xx）。
     ProviderError,
-    /// 操作员取消或进程中断。
+    /// 操作员取消、进程中断或历史确认拒绝。
     Cancelled,
-    /// 危险动作未获确认或确认超时。
-    ConfirmDenied,
     /// 上下文 token、运行 token 或费用上限任一被触发。
     ///
     /// 与 `MaxTokens` 的区别：`MaxTokens` 是历史编码，只为已落库的旧 run 保留解析能力；
@@ -49,7 +47,6 @@ impl StopReason {
             Self::LoopDetected => "loop_detected",
             Self::ProviderError => "provider_error",
             Self::Cancelled => "cancelled",
-            Self::ConfirmDenied => "confirm_denied",
             Self::BudgetExhausted => "budget_exhausted",
             Self::ToolTimeout => "tool_timeout",
         }
@@ -66,7 +63,8 @@ impl StopReason {
             "loop_detected" => Some(Self::LoopDetected),
             "provider_error" => Some(Self::ProviderError),
             "cancelled" => Some(Self::Cancelled),
-            "confirm_denied" => Some(Self::ConfirmDenied),
+            // 历史兼容：确认闸门已移除，旧记录的拒绝原因按取消读。
+            "confirm_denied" => Some(Self::Cancelled),
             "budget_exhausted" => Some(Self::BudgetExhausted),
             "tool_timeout" => Some(Self::ToolTimeout),
             _ => None,
@@ -104,7 +102,6 @@ mod tests {
             StopReason::LoopDetected,
             StopReason::ProviderError,
             StopReason::Cancelled,
-            StopReason::ConfirmDenied,
             StopReason::BudgetExhausted,
             StopReason::ToolTimeout,
         ];

@@ -125,8 +125,8 @@ export function TlsCertDialog({ listener, submitting, onClose, onSubmit }: TlsCe
           ) : null}
 
           <p className="form-note">
-            证书和私钥只保存在本次请求的内存里，提交成功后即从界面丢弃；应用进程 不会把它们写进
-            profile。请确保私钥与证书匹配，否则服务端会返回证书错误。
+            证书和私钥只保存在本次请求的内存里，提交成功后即从界面丢弃；应用进程不会把它们写进磁盘。
+            请确保私钥与证书匹配，否则服务端会返回证书错误。
           </p>
 
           <DialogFooter>

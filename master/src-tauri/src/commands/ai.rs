@@ -1,6 +1,6 @@
-//! AI 命令层（P3 · 3b-5 / 3d-3b）：`ai_run` / `ai_cancel` / `ai_pending` 直调进程内 `AiRuntime`。
+//! AI 命令层（P3 · 3b-5 / 3d-3b）：`ai_run` / `ai_cancel` 直调进程内 `AiRuntime`。
 //!
-//! 前端契约（唯一来源 `master/src/lib/ai/runApi.ts`）把 8 个动作压在一个命令里：
+//! 前端契约（唯一来源 `master/src/lib/ai/runApi.ts`）把 6 个动作压在一个命令里：
 //! 没有 `action` 字段时表示「启动对话」，其余动作由顶层 `action` 分派。
 //! 启动入参沿用旧 POST body 的键名（`instruction` / `session_id` / `provider` /
 //! `model`，缺省显式送 `null`），动作入参则是 `runId` / `callId` 这样的 camelCase，
@@ -29,8 +29,8 @@ use tauri::State;
 
 use super::dispatcher;
 use params::{
-    optional_text, parse_resolution, parse_scope, pick_str, pick_u64, request_json,
-    required_run_id, snapshot_value, tool_call_views,
+    optional_text, parse_resolution, pick_str, pick_u64, request_json, required_run_id,
+    snapshot_value, tool_call_views,
 };
 // 知识库命令也要用同一套错误映射；params 仍是私有模块，只向上暴露这一个函数。
 pub(crate) use params::ai_command_error;
@@ -39,17 +39,13 @@ use token_bridge::spawn_token_bridge;
 /// 单机单用户模式下所有 run 的唯一操作员标识。
 ///
 /// v2 没有登录与 RBAC，`AiRuntime` 仍要求 operator 做归属校验；
-/// 固定成常量后，确认、取消、恢复三条路径天然属于同一个人。
+/// 固定成常量后，取消、恢复两条路径天然属于同一个人。
 pub(crate) const SINGLE_OPERATOR: &str = "local";
 
 /// 动作名：读取 AI 可用性与供应商目录。
 const ACTION_STATUS: &str = "status";
 /// 动作名：按 runId 取快照，可按 after 增量取事件。
 const ACTION_GET: &str = "get";
-/// 动作名：批准一批危险动作。
-const ACTION_CONFIRM: &str = "confirm";
-/// 动作名：拒绝待审批批次。
-const ACTION_DENY: &str = "deny";
 /// 动作名：把挂起的 run 恢复成新 run。
 const ACTION_RESUME: &str = "resume";
 /// 动作名：列出需要人工处置的工具调用。
@@ -74,7 +70,7 @@ pub async fn ai_run(
     }
 }
 
-/// 取消一次 run；与「拒绝确认」语义不同，这里连模型调用一起停掉。
+/// 取消一次 run；这里连模型调用一起停掉。
 #[tauri::command]
 pub async fn ai_cancel(state: State<'_, Arc<Core>>, run_id: String) -> Result<Value, String> {
     let run_id = run_id.trim().to_owned();
@@ -83,16 +79,6 @@ pub async fn ai_cancel(state: State<'_, Arc<Core>>, run_id: String) -> Result<Va
     }
     let snapshot = state.ai.cancel(&run_id, SINGLE_OPERATOR).await.map_err(ai_command_error)?;
     snapshot_value(snapshot)
-}
-
-/// 列出需要人工确认的挂起 run（导航栏红点用）。
-///
-/// 只返回摘要：runId、标题、待审批动作数与创建时间，完整快照仍走 `ai_run` 的
-/// `get` 动作。单机单用户下 operator 固定为 [`SINGLE_OPERATOR`]。
-#[tauri::command]
-pub async fn ai_pending(state: State<'_, Arc<Core>>) -> Result<Value, String> {
-    let runs = state.ai.pending_for(SINGLE_OPERATOR).await.map_err(ai_command_error)?;
-    Ok(json!({ "runs": runs }))
 }
 
 /// 启动一次 run，并在拿到 runId 后挂上 token 桥。
@@ -139,23 +125,6 @@ async fn dispatch_action(
         let after = pick_u64(body, &["after"]);
         let snapshot =
             state.ai.snapshot(&run_id, SINGLE_OPERATOR, after).await.map_err(ai_command_error)?;
-        return snapshot_value(snapshot);
-    }
-    if action == ACTION_CONFIRM {
-        let run_id = required_run_id(body)?;
-        let token =
-            pick_str(body, &["token"]).ok_or_else(|| "INVALID_ARGS: 缺少 token".to_owned())?;
-        let approve_for_run = parse_scope(pick_str(body, &["scope"]).as_deref())?;
-        let snapshot = state
-            .ai
-            .confirm(&run_id, SINGLE_OPERATOR, &token, approve_for_run)
-            .await
-            .map_err(ai_command_error)?;
-        return snapshot_value(snapshot);
-    }
-    if action == ACTION_DENY {
-        let run_id = required_run_id(body)?;
-        let snapshot = state.ai.deny(&run_id, SINGLE_OPERATOR).await.map_err(ai_command_error)?;
         return snapshot_value(snapshot);
     }
     if action == ACTION_RESUME {

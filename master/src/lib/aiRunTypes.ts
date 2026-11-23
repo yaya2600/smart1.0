@@ -6,18 +6,16 @@
 /**
  * run 状态；与 `RunStatus` 的 snake_case 序列化一致。
  *
- * `waiting_confirm` / `done` 是升级前的旧编码，保留它们是为了让本地缓存的
- * 历史快照仍能读回；新服务端分别输出 `awaiting_approval` / `completed`。
+ * `done` 是升级前的旧编码，保留它是为了让本地缓存的历史快照仍能读回；
+ * 新服务端输出 `completed`。
  */
 export type RunStatus =
   | "queued"
   | "running"
-  | "awaiting_approval"
   | "suspended"
   | "completed"
   | "failed"
   | "cancelled"
-  | "waiting_confirm"
   | "done";
 
 /**
@@ -31,40 +29,7 @@ export type StopReason =
   | "max_wallclock"
   | "loop_detected"
   | "provider_error"
-  | "cancelled"
-  | "confirm_denied";
-
-/** 待确认批次里的单项；与 `PendingItemView` 一致。 */
-export interface PendingItemView {
-  /** 工具名，例如 agent_kill。 */
-  tool: string;
-  /** 中文摘要，直接展示给操作员。 */
-  summary: string;
-  /** 操作目标：agent ID、监听器名、文件路径或接口命令名；老服务端可能缺省。 */
-  target?: string;
-  /** 脱敏并截断后的原始参数，供操作员核对完整命令；老服务端可能缺省。 */
-  args?: unknown;
-}
-
-/** 危险动作待确认视图；与 `PendingView` 一致。 */
-export interface PendingView {
-  /** 工具名；批次内工具不一致时为 batch。 */
-  tool: string;
-  /** 中文摘要，直接展示给操作员。 */
-  summary: string;
-  /** 风险等级：本机 Core 当前返回 `critical`。 */
-  risk: string;
-  /** 一次性确认令牌。 */
-  token: string;
-  /** 过期时间（Unix 秒）。 */
-  expires_at_secs: number;
-  /** 本批次的操作条数。 */
-  count: number;
-  /** 本批次逐条明细。 */
-  items: PendingItemView[];
-  /** 发起该 run 的操作员（申请人）；老服务端可能缺省。 */
-  operator?: string;
-}
+  | "cancelled";
 
 /**
  * 需要人工处置的工具调用；崩溃恢复后由 `ai_run` 的 tool_calls 动作返回。
@@ -96,20 +61,6 @@ export type RunEvent =
       name: string;
       ok: boolean;
       content: unknown;
-    }
-  | {
-      seq: number;
-      type: "confirm_request";
-      token: string;
-      summary: string;
-      risk: string;
-      expires_in_secs: number;
-      /** 本批次的操作条数。 */
-      count: number;
-      /** 本批次逐条明细。 */
-      items: PendingItemView[];
-      /** 发起该 run 的操作员（申请人）。 */
-      operator?: string;
     }
   | {
       seq: number;
@@ -148,7 +99,7 @@ export interface RunSnapshot {
   session_id?: string;
   /** 原始指令。 */
   instruction: string;
-  /** 实际使用的供应商 ID（profile 里的 `Providers[].Id`）。 */
+  /** 实际使用的供应商 ID（设置里的供应商 Id）。 */
   provider: string;
   /** 实际使用的模型名。 */
   model: string;
@@ -164,8 +115,6 @@ export interface RunSnapshot {
   error: string | null;
   /** 停止原因；运行中为 null，老服务端可能缺省。 */
   stop_reason?: StopReason | null;
-  /** 待确认动作。 */
-  pending: PendingView | null;
   /**
    * 当前事件环中仍可回放的最小序号；0 表示从未淘汰过事件。
    * 客户端游标小于它时，下一次连接会收到 `resync` 快照。
@@ -197,7 +146,7 @@ export interface AiStatus {
   available: boolean;
   /** 未指定供应商时使用的 ID；未配置时为 null。 */
   default_provider: string | null;
-  /** profile 里的供应商目录。 */
+  /** 设置里的供应商目录。 */
   providers: AiProvider[];
   /** 是否已绑定知识库：为 false 时蒸馏与检索都不可用。 */
   knowledge: boolean;
@@ -231,8 +180,6 @@ export interface ChatRunState {
   error: string | null;
   /** 停止原因；运行中为 null，老服务端可能缺省。 */
   stop_reason?: StopReason | null;
-  /** 待确认动作。 */
-  pending: PendingView | null;
   /** 工具调用轨迹，按出现顺序。 */
   tools: ToolTrace[];
   /** 已应用的最大事件序号。 */

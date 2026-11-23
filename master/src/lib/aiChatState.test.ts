@@ -1,4 +1,4 @@
-// AI 对话持久化测试：验证多会话切换、切页/重启恢复与确认令牌隔离。
+// AI 对话持久化测试：验证多会话切换、切页/重启恢复与旧缓存状态降级。
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -23,7 +23,6 @@ function makeTurn(index: number, overrides: Partial<ChatTurn> = {}): ChatTurn {
       text: `结果 ${index}`,
       output: `结果 ${index}`,
       error: null,
-      pending: null,
       tools: [],
       lastSeq: index,
       resyncNotice: null,
@@ -49,22 +48,13 @@ function makeConversation(index: number, overrides: Partial<AiConversation> = {}
   };
 }
 
-test("序列化保留会话、草稿、历史、供应商与模型，但确认令牌绝不落盘", () => {
+test("序列化保留会话、草稿、历史、供应商与模型", () => {
   const turn = makeTurn(1, {
     state: {
-      status: "waiting_confirm",
-      text: "准备删除",
+      status: "running",
+      text: "准备执行",
       output: "",
       error: null,
-      pending: {
-        tool: "agent_exec",
-        summary: "删除临时目录",
-        risk: "critical",
-        token: "secret-token-should-not-persist",
-        expires_at_secs: 1_700_000_100,
-        count: 1,
-        items: [{ tool: "agent_exec", summary: "删除临时目录" }],
-      },
       tools: [{ call_id: "call-1", name: "agent_exec", input: { command: "rm -rf /tmp/x" }, ok: null }],
       lastSeq: 7,
       resyncNotice: null,
@@ -79,7 +69,6 @@ test("序列化保留会话、草稿、历史、供应商与模型，但确认�
   });
 
   const raw = serializeAiChat(conversation.id, [conversation]);
-  assert.equal(raw.includes("secret-token-should-not-persist"), false);
 
   const restored = parseAiChat(raw);
   if (restored === null) throw new Error("恢复结果不应为空");
@@ -93,10 +82,27 @@ test("序列化保留会话、草稿、历史、供应商与模型，但确认�
   assert.equal(saved.provider, "claude");
   assert.equal(saved.model, "claude-sonnet-4-5");
   assert.equal(saved.turns.length, 1);
-  assert.equal(saved.turns[0].state.status, "waiting_confirm");
-  assert.equal(saved.turns[0].state.pending, null);
+  assert.equal(saved.turns[0].state.status, "running");
   assert.equal(saved.turns[0].state.lastSeq, 7);
   assert.equal(saved.turns[0].state.tools[0].call_id, "call-1");
+});
+
+test("旧缓存里的确认状态降级为失败，历史不丢", () => {
+  const turn = makeTurn(1);
+  const raw = JSON.stringify({
+    version: AI_CHAT_STORAGE_VERSION,
+    activeId: "conversation-1",
+    conversations: [
+      {
+        ...makeConversation(1),
+        turns: [{ ...turn, state: { ...turn.state, status: "waiting_confirm" } }],
+      },
+    ],
+  });
+
+  const restored = parseAiChat(raw);
+  if (restored === null) throw new Error("旧缓存应能恢复");
+  assert.equal(restored.conversations[0].turns[0].state.status, "failed");
 });
 
 test("上次关闭时还没拿到 run id 的执行中轮次恢复为失败", () => {
@@ -109,7 +115,6 @@ test("上次关闭时还没拿到 run id 的执行中轮次恢复为失败", () 
           text: "",
           output: "",
           error: null,
-          pending: null,
           tools: [],
           lastSeq: 0,
           resyncNotice: null,

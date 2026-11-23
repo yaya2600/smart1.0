@@ -91,7 +91,7 @@ export function AiDistillDialog({ sessionId, provider, model, onClose }: AiDisti
 
         {/* 保存失败原因独立于加载失败展示：候选还在，操作员可以直接重试保存。 */}
         {state.saveError !== null ? (
-          <p className="approval-error" role="alert">
+          <p className="inline-error-note" role="alert">
             {state.saveError}
           </p>
         ) : null}

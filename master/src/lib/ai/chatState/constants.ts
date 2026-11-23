@@ -27,14 +27,23 @@ export const STALE_START_MESSAGE = "上次关闭程序时这条指令还没有�
 export const RUN_STATUSES: readonly RunStatus[] = [
   "queued",
   "running",
-  "awaiting_approval",
-  "waiting_confirm",
   "suspended",
   "completed",
   "done",
   "failed",
   "cancelled",
 ];
+
+/**
+ * 旧版缓存里的状态编码 → 当前可接受状态。
+ *
+ * `awaiting_approval` / `waiting_confirm` 曾用于人工确认流程，该流程已删除；
+ * 读到旧数据时降级为 `failed`，既不整份丢弃历史，也不会让界面停在无人处理的中间态。
+ */
+export const LEGACY_RUN_STATUS_MAP: Readonly<Record<string, RunStatus>> = {
+  awaiting_approval: "failed",
+  waiting_confirm: "failed",
+};
 
 /** 已有终态的状态集合；用于判断占位轮次是否需要改成失败。 */
 export const TERMINAL_STATUSES: readonly RunStatus[] = ["completed", "done", "failed", "cancelled"];

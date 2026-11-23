@@ -36,12 +36,10 @@ export function formatConversationTime(ms: number): string {
  * 组件只认这五个词，不再把状态值拼进 CSS 类名：
  * 旧实现拼出的 `.is-running` 在样式表里根本不存在，导致「执行中」没有颜色。
  */
-export type ConversationBadgeTone = "warn" | "info" | "ok" | "bad" | "idle";
+export type ConversationBadgeTone = "info" | "ok" | "bad" | "idle";
 
 /** 语义色档 → Tailwind 类；颜色全部来自 index.css 的语义 token。 */
 export const CONVERSATION_BADGE_CLASS: Record<ConversationBadgeTone, string> = {
-  // 需要人工介入：待确认、缺密钥等
-  warn: "bg-warning-soft text-warning",
   // 进行中：排队、执行、启动
   info: "bg-accent-soft text-primary",
   // 正常结束
@@ -59,9 +57,6 @@ function statusTone(status: RunStatus): ConversationBadgeTone {
     case "queued":
     case "running":
       return "info";
-    case "awaiting_approval":
-    case "waiting_confirm":
-      return "warn";
     case "completed":
     case "done":
       return "ok";
@@ -75,15 +70,12 @@ function statusTone(status: RunStatus): ConversationBadgeTone {
   }
 }
 
-/** 侧栏状态胶囊：优先显示需要操作的待确认，其次是执行中。 */
-// 徽标只能显示一个状态，这里按「待确认 > 执行中 > 启动中 > 服务端状态」排序，
-// 保证需要人工介入的会话不会被其他状态盖住。
+/** 侧栏状态胶囊：优先显示执行中，其次是启动中。 */
+// 徽标只能显示一个状态，这里按「执行中 > 启动中 > 服务端状态」排序。
 export function conversationBadge(conversation: AiConversationSummary): {
   label: string;
   tone: ConversationBadgeTone;
 } | null {
-  // 待确认优先级最高：它需要人工介入，不能被执行中状态掩盖。
-  if (conversation.waitingConfirm) return { label: "待确认", tone: "warn" };
   // 运行中与启动中都算「正在动」，共用进行中的蓝色。
   if (conversation.running) return { label: "执行中", tone: "info" };
   if (conversation.sending) return { label: "启动中", tone: "info" };

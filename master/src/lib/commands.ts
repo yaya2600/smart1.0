@@ -93,8 +93,6 @@ export const CMD = {
   payloadDelete: "payload_delete",
   /** 下载产物：Rust 内部落盘，返回绝对路径。 */
   payloadDownload: "payload_download",
-  /** 列出等待人工确认的 AI run（导航栏红点）。 */
-  aiPending: "ai_pending",
   /** 知识库分页列表（关键词过滤 + 条数上限）。 */
   knowledgeList: "knowledge_list",
   /** 蒸馏一个会话，返回待确认的候选条目（不写库）。 */
@@ -125,8 +123,6 @@ export const CMD = {
   logsList: "logs_list",
   /** 从字节偏移增量读取一个日志文件（参数 fileName / offset / maxBytes）。 */
   logsTail: "logs_tail",
-  /** 生效中的 profile 只读快照（原 /api/v1/profile）。 */
-  serverProfile: "server_profile",
 } as const;
 
 /** 命令名联合类型，便于在包装函数上做编译期校验。 */
@@ -336,11 +332,6 @@ export function payloadDownload<T = string>(id: string, name?: string): Promise<
   return call<T>(CMD.payloadDownload, name === undefined ? { id } : { id, name });
 }
 
-/** 列出等待人工确认的 AI run。 */
-export function aiPending<T = unknown>(): Promise<T> {
-  return call<T>(CMD.aiPending);
-}
-
 /** 知识库分页列表；query 为空串时由 Rust 侧丢弃，按更新时间倒序。 */
 export function knowledgeList<T = unknown>(query?: string, limit?: number): Promise<T> {
   const params: Record<string, unknown> = {};
@@ -374,11 +365,6 @@ export function knowledgeDelete<T = boolean>(id: number): Promise<T> {
 /** 进程运行状态快照（原 /api/v1/health）。无参数。 */
 export function serverHealth<T = unknown>(): Promise<T> {
   return call<T>(CMD.serverHealth);
-}
-
-/** 生效中的 profile 只读快照（原 /api/v1/profile）。无参数。 */
-export function serverProfile<T = unknown>(): Promise<T> {
-  return call<T>(CMD.serverProfile);
 }
 
 /** 列出某个 agent 的 SOCKS5 监听器；未知 agent 返回空数组。 */

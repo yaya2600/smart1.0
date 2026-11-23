@@ -64,8 +64,8 @@ export function readCalls(): { cmd: string; args: any }[] {
 
 /** 按顺序把事件归并到空状态，得到用于断言的运行态。 */
 // 事件归并是纯函数，直接以空状态为起点，避免夹具自己维护状态机。
-export function withEvents(events: RunEvent[], nowMs = NOW): ChatRunState {
-  return applyRunEvents(EMPTY_RUN_STATE, events, nowMs);
+export function withEvents(events: RunEvent[]): ChatRunState {
+  return applyRunEvents(EMPTY_RUN_STATE, events);
 }
 
 /** 构造 text_delta 事件，减少用例里的样板。 */
@@ -75,7 +75,7 @@ export function delta(seq: number, text: string): RunEvent {
 }
 
 /** 构造最小快照，只覆盖被测字段；未指定字段取一份稳定的默认值。 */
-// 默认值覆盖一个「正在执行、无待确认」的典型快照；
+// 默认值覆盖一个「正在执行」的典型快照；
 // 用例只传要断言的字段，其余保持稳定。
 export function snapshot(overrides: Partial<RunSnapshot>): RunSnapshot {
   return {
@@ -90,7 +90,6 @@ export function snapshot(overrides: Partial<RunSnapshot>): RunSnapshot {
     updated_at_ms: NOW + 1_000,
     output: "",
     error: null,
-    pending: null,
     events: [],
     ...overrides,
   };

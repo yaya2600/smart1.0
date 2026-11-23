@@ -1,4 +1,4 @@
-//! 会话动作：发送、停止、恢复、确认与关闭提示。
+//! 会话动作：发送、停止与恢复。
 //!
 //! 统一顺序：先在本地插入占位轮次并提交界面，再调用 Tauri command，
 //! 最后用命令返回的快照校正本地状态。命令失败只把错误写进当前轮次，
@@ -12,7 +12,6 @@
 
 import { titleFromInstruction } from "../chatState/index.ts";
 import type { ChatTurn } from "../chatState/types.ts";
-import type { RunSnapshot } from "../../aiRunTypes.ts";
 import { applySnapshot } from "../runEvents.ts";
 import { normalizeServerSessionId, resolveModel, resolveProvider } from "../runNormalize.ts";
 import { cancelAiRun, resumeAiRun, startAiRun } from "../runApi.ts";
@@ -22,10 +21,8 @@ import {
   activeConversation,
   activeTurnOf,
   commit,
-  dismissedTokens,
   findConversation,
   getAiInfo,
-  getConversations,
   resumingIds,
   sendingIds,
   stoppingIds,
@@ -238,39 +235,3 @@ export function clearResyncNotice(conversationId: string, turnId: string): void 
   }));
 }
 
-/**
- * 确认成功后用服务端快照接管；后续进展由事件推送继续推进。
- *
- * 先按 run_id 找到轮次，再清掉该会话的「已关闭」令牌：确认动作完成后
- * 弹窗必须重新可见，否则新的待确认请求会被旧的关闭标记挡住。
- */
-// 确认的返回值是 run 快照，按 run_id 回填轮次即可，不需要会话 id。
-export function confirmAiRunSnapshot(snapshot: RunSnapshot): void {
-  for (const conversation of getConversations()) {
-    const current = conversation.turns.find((turn) => turn.runId === snapshot.run_id);
-    if (current === undefined) continue;
-    // 确认完成后旧的「关闭弹窗」令牌失效，否则弹窗会被错误隐藏。
-    dismissedTokens.delete(conversation.id);
-    updateTurn(
-      conversation.id,
-      current.id,
-      (turn) => ({ ...turn, state: applySnapshot(turn.state, snapshot), transportError: null }),
-      snapshot.updated_at_ms,
-    );
-    // run_id 全局唯一，命中一条即可结束。
-    return;
-  }
-}
-
-/**
- * 关闭或重新打开当前会话的待确认弹窗；令牌只留内存，不进入 localStorage。
- * 传 null 表示重新打开（清掉关闭标记），传 token 表示关闭这一条。
- */
-// 关闭标记按会话保存：一个会话的关闭不影响另一个会话的弹窗。
-// 标记只留内存，刷新页面即恢复，属于纯界面偏好。
-export function dismissAiPending(token: string | null): void {
-  const conversation = activeConversation();
-  if (conversation === null) return;
-  dismissedTokens.set(conversation.id, token);
-  commit();
-}

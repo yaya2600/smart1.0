@@ -35,7 +35,7 @@ let revalidateGuard = false;
  * 判断一条轮次是否需要向后端核对。
  *
  * 两种来源：
- * - 有 runId 且状态仍算活跃（排队/执行/待确认）—— 必须问后端要真实状态；
+ * - 有 runId 且状态仍算活跃（排队/执行）—— 必须问后端要真实状态；
  * - 没有 runId 且状态非终态 —— 启动命令中断留下的占位轮次，无从恢复，直接标失败。
  * 已挂起与已终态的轮次不查：后端不会自己从挂起变成别的状态。
  */
@@ -95,7 +95,7 @@ export async function revalidateRestoredTurns(): Promise<void> {
           turn.id,
           (current) => ({
             ...current,
-            // 快照比本地权威：状态、待确认批次、最终文本都以服务端为准。
+            // 快照比本地权威：状态、最终文本都以服务端为准。
             state: applySnapshot(current.state, snapshot),
             transportError: null,
           }),

@@ -15,11 +15,9 @@ export { getAiChatSnapshot, subscribeAiChat } from "./state.ts";
 // 生命周期：首次挂载读状态并建立事件桥。
 export { ensureAiChatStarted, refreshAiStatus } from "./lifecycle.ts";
 
-// 会话动作：发送、停止、恢复、确认。
+// 会话动作：发送、停止、恢复。
 export {
   clearResyncNotice,
-  confirmAiRunSnapshot,
-  dismissAiPending,
   resumeSuspendedAiRun,
   sendAiInstruction,
   stopActiveAiRun,

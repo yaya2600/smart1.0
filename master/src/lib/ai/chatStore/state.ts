@@ -18,8 +18,6 @@ export const sendingIds = new Set<string>();
 export const stoppingIds = new Set<string>();
 /** 正在请求恢复挂起 run 的会话 id。 */
 export const resumingIds = new Set<string>();
-/** 每个会话被用户关掉的确认令牌；只存内存。 */
-export const dismissedTokens = new Map<string, string | null>();
 
 /** 所有已挂载组件的订阅者；与任何组件生命周期无关。 */
 // 订阅者集合只增删函数引用，不参与快照构建；
@@ -138,7 +136,7 @@ export function activeConversation(): AiConversation | null {
  * 找到会话里仍占用运行时的轮次；每个会话最多一个。
  *
  * 口径用 `isLiveStatus` 而不是「非终态」：挂起（suspended）的旧轮次后端已经不在跑，
- * 不能因为它把发送按钮和删除入口永久锁死；等待确认仍然算活跃，必须先处置。
+ * 不能因为它把发送按钮和删除入口永久锁死。
  */
 export function activeTurnOf(conversation: AiConversation): ChatTurn | null {
   return conversation.turns.find((turn) => turn.runId !== null && isLiveStatus(turn.state.status)) ?? null;
@@ -167,7 +165,6 @@ function buildSnapshot(): AiChatSnapshot {
         updatedAtMs: conversation.updatedAtMs,
         status: runningTurn?.state.status ?? lastTurn?.state.status ?? null,
         running: runningTurn !== null,
-        waitingConfirm: conversation.turns.some((turn) => turn.state.pending !== null),
         sending: sendingIds.has(conversation.id),
       } satisfies AiConversationSummary;
     });
@@ -187,7 +184,6 @@ function buildSnapshot(): AiChatSnapshot {
     aiInfo,
     statusError,
     statusLoading,
-    dismissedToken: active !== null ? (dismissedTokens.get(active.id) ?? null) : null,
   };
 }
 

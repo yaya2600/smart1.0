@@ -89,11 +89,11 @@ test("会话上线摘要包含主机名、内网地址与用户名", () => {
 });
 
 test("服务端运行事件归入 other，摘要取 Text / Message 字段", () => {
-  const log = must(envelope(0x10, 0x1, { Text: "profile loaded" }));
+  const log = must(envelope(0x10, 0x1, { Text: "settings loaded" }));
   assert.equal(log.family, "other");
   assert.equal(log.kind, "Event0x10");
   assert.equal(log.level, "info");
-  assert.match(log.summary, /profile loaded/);
+  assert.match(log.summary, /settings loaded/);
 
   const degraded = must(envelope(0x10, 0x3, { Message: "连续 3 次失败", ConsecutiveFailures: 3 }));
   assert.equal(degraded.family, "other");

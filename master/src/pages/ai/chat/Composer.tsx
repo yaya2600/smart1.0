@@ -29,7 +29,7 @@ export interface ChatComposerProps {
   running: boolean;
   /** 当前是否允许发送；供应商、模型和输入都满足条件。 */
   canSend: boolean;
-  /** 供应商目录；空数组表示 profile 还没配。 */
+  /** 供应商目录；空数组表示 AI 设置还没配。 */
   providers: AiProvider[];
   /** 当前生效的供应商；null 表示无可用项。 */
   provider: AiProvider | null;

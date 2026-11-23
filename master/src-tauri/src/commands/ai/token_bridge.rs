@@ -3,7 +3,7 @@
 //! 两条通道分工：
 //! - `ai:token`：只发文本增量，流式渲染走这条轻量通道；
 //! - `agent:event`：转发每一条完整 run 事件（status / text_delta / tool_call /
-//!   tool_result / confirm_request / done / error），前端 `bridge.ts` 的
+//!   tool_result / done / error），前端 `bridge.ts` 的
 //!   `handleAgentPayload` 按 `RunEvent` 同形消费。
 //!
 //! 终态必须转发。后端结束一个 run 时会依次发出 `Status{completed}`、

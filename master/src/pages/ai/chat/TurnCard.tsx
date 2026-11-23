@@ -30,16 +30,13 @@ export interface TurnCardProps {
 }
 
 /** run 状态 → 状态胶囊的配色。 */
-// 绿色=正常结束，红色=失败，黄色=待确认，蓝色=进行中，灰色=挂起/取消。
+// 绿色=正常结束，红色=失败，蓝色=进行中，灰色=挂起/取消。
 // 联合类型已穷举；default 只给未来新增状态留安全兜底。
 function statusPillClass(status: RunStatus): string {
   switch (status) {
     case "queued":
     case "running":
       return "bg-accent-soft text-primary";
-    case "awaiting_approval":
-    case "waiting_confirm":
-      return "bg-warning-soft text-warning";
     case "completed":
     case "done":
       return "bg-success-soft text-success";

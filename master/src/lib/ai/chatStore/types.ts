@@ -19,8 +19,6 @@ export interface AiConversationSummary {
   status: RunStatus | null;
   /** 是否有 run 正在执行。 */
   running: boolean;
-  /** 是否有危险动作等待确认。 */
-  waitingConfirm: boolean;
   /** 启动请求是否仍在路上；此时还没有 run id。 */
   sending: boolean;
 }
@@ -55,8 +53,6 @@ export interface AiChatSnapshot {
   statusError: string | null;
   /** 是否正在读取 AI 状态。 */
   statusLoading: boolean;
-  /** 当前会话里被用户临时关闭的确认令牌；只存内存，刷新后重新弹出。 */
-  dismissedToken: string | null;
 }
 
 /** 订阅回调；返回值用于取消订阅。 */

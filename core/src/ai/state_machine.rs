@@ -6,11 +6,11 @@
 //! 状态图（终态不可再跃迁）：
 //!
 //! ```text
-//! queued ──► running ──► awaiting_approval ──► running
-//!              │  ▲                                │
-//!              │  └────────────────────────────────┘
-//!              ├──► suspended ──► running
-//!              └──► completed / failed / cancelled
+//! queued ──► running ──► completed
+//!   │           ├──► failed
+//!   │           ├──► cancelled
+//!   │           └──► suspended ──► running / failed / cancelled
+//!   └──► cancelled
 //! ```
 //!
 //! `suspended` 用于“进程重启时发现 run 未结束”：它保留继续执行的可能，
@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 
 /// run 状态。
 ///
-/// 序列化值为 snake_case；旧值 `waiting_confirm` 与 `done` 通过
-/// `#[serde(alias)]` 保持可反序列化，升级前的数据库和前端缓存不会读失败。
+/// 序列化值为 snake_case；旧值 `done` 与已废弃的 `awaiting_approval` /
+/// `waiting_confirm` 通过 `#[serde(alias)]` 保持可反序列化，升级前的数据库和
+/// 前端缓存不会读失败。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
@@ -31,17 +32,15 @@ pub enum RunStatus {
     Queued,
     /// 正在调用模型或执行工具。
     Running,
-    /// 命中危险动作，等待人工确认。
-    #[serde(alias = "waiting_confirm")]
-    AwaitingApproval,
     /// 进程重启或主动挂起；可以恢复到 running，但不会自动重放写操作。
     Suspended,
     /// 正常结束。
     #[serde(alias = "done")]
     Completed,
-    /// 失败结束。
+    /// 失败结束；历史确认态（旧库里的 `awaiting_approval` 等）也按失败读取。
+    #[serde(alias = "awaiting_approval", alias = "waiting_approval", alias = "waiting_confirm")]
     Failed,
-    /// 用户取消或确认超时。
+    /// 用户取消（含历史上确认拒绝 / 确认超时的旧记录）。
     Cancelled,
 }
 
@@ -52,7 +51,6 @@ impl RunStatus {
         match self {
             Self::Queued => "queued",
             Self::Running => "running",
-            Self::AwaitingApproval => "awaiting_approval",
             Self::Suspended => "suspended",
             Self::Completed => "completed",
             Self::Failed => "failed",
@@ -78,9 +76,8 @@ impl RunStatus {
         match raw {
             "queued" => Some(Self::Queued),
             "running" => Some(Self::Running),
-            "awaiting_approval" | "waiting_approval" | "waiting_confirm" => {
-                Some(Self::AwaitingApproval)
-            }
+            // 历史兼容：确认闸门已移除，旧库里的确认态一律按失败读取。
+            "awaiting_approval" | "waiting_approval" | "waiting_confirm" => Some(Self::Failed),
             "suspended" => Some(Self::Suspended),
             "completed" | "done" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
@@ -119,21 +116,17 @@ impl std::error::Error for TransitionError {}
 ///
 /// 目标状态不在当前状态的出边集合里时返回 [`TransitionError`]。
 pub fn transition(from: RunStatus, to: RunStatus) -> Result<RunStatus, TransitionError> {
-    use RunStatus::{AwaitingApproval, Cancelled, Completed, Failed, Queued, Running, Suspended};
+    use RunStatus::{Cancelled, Completed, Failed, Queued, Running, Suspended};
 
     // 合法边逐条列出，任何新增状态都必须在这里显式补边，避免“看见能跳就跳”。
     let allowed = matches!(
         (from, to),
         (Queued, Running)
             | (Queued, Cancelled)
-            | (Running, AwaitingApproval)
             | (Running, Suspended)
             | (Running, Completed)
             | (Running, Failed)
             | (Running, Cancelled)
-            | (AwaitingApproval, Running)
-            | (AwaitingApproval, Failed)
-            | (AwaitingApproval, Cancelled)
             | (Suspended, Running)
             | (Suspended, Failed)
             | (Suspended, Cancelled)
@@ -146,13 +139,12 @@ pub fn transition(from: RunStatus, to: RunStatus) -> Result<RunStatus, Transitio
 mod tests {
     use super::*;
 
-    /// 七态全量遍历，逐个断言合法边集合；新增状态会立刻在这里暴露缺口。
+    /// 六态全量遍历，逐个断言合法边集合；新增状态会立刻在这里暴露缺口。
     #[test]
     fn transition_table_is_explicit() {
         let all = [
             RunStatus::Queued,
             RunStatus::Running,
-            RunStatus::AwaitingApproval,
             RunStatus::Suspended,
             RunStatus::Completed,
             RunStatus::Failed,
@@ -160,17 +152,13 @@ mod tests {
         ];
 
         // 合法边用编号写死，测试与实现分开描述，避免复制粘贴同一张表。
-        let allowed: [(RunStatus, RunStatus); 13] = [
+        let allowed: [(RunStatus, RunStatus); 9] = [
             (RunStatus::Queued, RunStatus::Running),
             (RunStatus::Queued, RunStatus::Cancelled),
-            (RunStatus::Running, RunStatus::AwaitingApproval),
             (RunStatus::Running, RunStatus::Suspended),
             (RunStatus::Running, RunStatus::Completed),
             (RunStatus::Running, RunStatus::Failed),
             (RunStatus::Running, RunStatus::Cancelled),
-            (RunStatus::AwaitingApproval, RunStatus::Running),
-            (RunStatus::AwaitingApproval, RunStatus::Failed),
-            (RunStatus::AwaitingApproval, RunStatus::Cancelled),
             (RunStatus::Suspended, RunStatus::Running),
             (RunStatus::Suspended, RunStatus::Failed),
             (RunStatus::Suspended, RunStatus::Cancelled),
@@ -193,7 +181,7 @@ mod tests {
             }
         }
         assert_eq!(legal_count, allowed.len(), "合法边数量必须与表一致");
-        assert_eq!(all.len() * all.len(), 49, "必须是完整 7x7 遍历");
+        assert_eq!(all.len() * all.len(), 36, "必须是完整 6x6 遍历");
     }
 
     /// 终态没有出边，任何方向都应被拒绝。
@@ -202,7 +190,6 @@ mod tests {
         let all = [
             RunStatus::Queued,
             RunStatus::Running,
-            RunStatus::AwaitingApproval,
             RunStatus::Suspended,
             RunStatus::Completed,
             RunStatus::Failed,
@@ -220,7 +207,8 @@ mod tests {
         }
     }
 
-    /// 旧编码（done / waiting_confirm）必须还能反序列化，避免旧库与旧前端读失败。
+    /// 旧编码（done / waiting_confirm / awaiting_approval）必须还能反序列化；
+    /// 已废弃的确认态统一落 `Failed`，避免旧库与旧前端读失败。
     #[test]
     fn legacy_codes_still_deserialize() {
         assert_eq!(
@@ -230,10 +218,15 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<RunStatus>("\"waiting_confirm\"")
                 .expect("waiting_confirm 应可读"),
-            RunStatus::AwaitingApproval
+            RunStatus::Failed
+        );
+        assert_eq!(
+            serde_json::from_str::<RunStatus>("\"awaiting_approval\"")
+                .expect("awaiting_approval 应可读"),
+            RunStatus::Failed
         );
         assert_eq!(serde_json::to_string(&RunStatus::Completed).expect("应可写"), "\"completed\"");
-        assert_eq!(RunStatus::parse("waiting_approval"), Some(RunStatus::AwaitingApproval));
+        assert_eq!(RunStatus::parse("waiting_approval"), Some(RunStatus::Failed));
         assert_eq!(RunStatus::parse("bogus"), None);
     }
 }

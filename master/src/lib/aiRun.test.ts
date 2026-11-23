@@ -8,15 +8,13 @@
 //
 // 测试分三层：
 // - 归并层：事件到 ChatRunState 的纯函数归并；
-// - 解析与文案：供应商、模型、状态、风险的中文兜底；
+// - 解析与文案：供应商、模型与状态的中文兜底；
 // - 命令层与推送桥：invoke 入参、run_id 定位、终态保护。
 //
 // 旧 REST 到新 command 的对照（入参形状即契约）：
 // - 启动 run：旧 POST body 原样成为 ai_run 入参，不带 action；
 // - 取快照：ai_run action=get，after 缺省为 null；
 // - 取消：专用命令 ai_cancel，入参 { runId }；
-// - 确认：ai_run action=confirm，scope 默认 once；
-// - 拒绝：ai_run action=deny；
 // - 恢复：ai_run action=resume；
 // - 工具清单：ai_run action=tool_calls；
 // - 工具处置：ai_run action=tool_call_resolve；
@@ -41,7 +39,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  NOW,
   delta,
   makeConversation,
   makeProvider,
@@ -54,9 +51,6 @@ import {
 import {
   applySnapshot,
   cancelAiRun,
-  confirmAiRun,
-  denyAiRun,
-  formatCountdown,
   getAiRun,
   getAiStatus,
   isRunGoneError,
@@ -67,7 +61,6 @@ import {
   resolveModel,
   resolveProvider,
   resumeAiRun,
-  riskLabel,
   startAiRun,
   statusLabel,
   summarizeToolInput,
@@ -87,40 +80,11 @@ test("事件按 seq 去重并丢弃乱序重复帧", () => {
 });
 
 // done 携带最终全文，是覆盖流式半截文本的唯一权威来源。
-// 同时 pending 必须清空，终态不能残留可点击的确认按钮。
 test("done 用最终文本覆盖流式增量", () => {
   const state = withEvents([delta(1, "半截"), { seq: 2, type: "done", status: "done", output: "完整结果" }]);
   assert.equal(state.status, "done");
   assert.equal(state.text, "完整结果");
   assert.equal(state.output, "完整结果");
-  assert.equal(state.pending, null);
-});
-
-// 服务端给相对秒数，前端换算成绝对秒，倒计时才能跨轮次与刷新计算。
-// 换算公式为 NOW / 1000 + expires_in_secs，单位统一为秒。
-test("confirm_request 生成待确认项并把相对秒数换算为绝对时间", () => {
-  const state = withEvents([
-    {
-      seq: 1,
-      type: "confirm_request",
-      token: "tok_abc",
-      summary: "删除临时目录",
-      risk: "critical",
-      expires_in_secs: 60,
-      count: 1,
-      items: [{ tool: "agent_exec", summary: "删除临时目录" }],
-    },
-  ]);
-  assert.equal(state.status, "waiting_confirm");
-  assert.deepEqual(state.pending, {
-    tool: "agent_exec",
-    summary: "删除临时目录",
-    risk: "critical",
-    token: "tok_abc",
-    expires_at_secs: NOW / 1_000 + 60,
-    count: 1,
-    items: [{ tool: "agent_exec", summary: "删除临时目录" }],
-  });
 });
 
 // 调用与结果按 call_id 配对，不是按到达顺序配对。
@@ -149,67 +113,31 @@ test("工具结果未返回时 ok 保持 null", () => {
   assert.equal(state.tools[0]?.ok, null);
 });
 
-// 失败终态必须同时清空待确认项，否则弹窗会挂在已死的 run 上。
-test("error 事件进入失败终态并清空待确认项", () => {
-  const state = withEvents([
-    {
-      seq: 1,
-      type: "confirm_request",
-      token: "tok",
-      summary: "危险动作",
-      risk: "critical",
-      expires_in_secs: 60,
-      count: 1,
-      items: [{ tool: "agent_exec", summary: "危险动作" }],
-    },
-    { seq: 2, type: "error", code: "RUN_FAILED", message: "模型不可用" },
-  ]);
+// 失败终态必须留下可读原因，界面据此展示错误横幅。
+test("error 事件进入失败终态", () => {
+  const state = withEvents([{ seq: 1, type: "error", code: "RUN_FAILED", message: "模型不可用" }]);
   assert.equal(state.status, "failed");
   assert.equal(state.error, "模型不可用");
-  assert.equal(state.pending, null);
   assert.equal(isTerminal(state.status), true);
 });
 
-// 快照先回放增量事件，再用服务端 pending 校正 token；两步都不能省。
-// 服务端 pending 比事件流更权威，token 以快照字段为准。
-test("快照先应用增量事件，再用服务端 pending 校正工具名", () => {
+// 快照先回放增量事件，再用快照标量字段覆盖；两步都不能省。
+test("快照先应用增量事件，再用快照状态覆盖", () => {
   const initial = withEvents([delta(1, "已读取")]);
   const next = applySnapshot(
     initial,
     snapshot({
-      status: "waiting_confirm",
-      pending: {
-        tool: "agent_exec",
-        summary: "删除文件",
-        risk: "critical",
-        token: "tok_snapshot",
-        expires_at_secs: NOW / 1_000 + 100,
-        count: 1,
-        items: [{ tool: "agent_exec", summary: "删除文件" }],
-      },
-      events: [delta(2, "，等待确认")],
+      status: "failed",
+      error: "模型不可用",
+      events: [delta(2, "，已中断")],
     }),
   );
-  assert.equal(next.text, "已读取，等待确认");
-  assert.equal(next.pending?.tool, "agent_exec");
-  assert.equal(next.pending?.token, "tok_snapshot");
+  assert.equal(next.text, "已读取，已中断");
+  assert.equal(next.status, "failed");
+  assert.equal(next.error, "模型不可用");
 });
 
 // ---- 解析与文案：纯映射，缺项必须给出可读兜底 ----
-
-// 倒计时只认有限数值；过期、NaN、Infinity 一律显示已过期。
-test("倒计时覆盖正常、过期与非法值", () => {
-  const cases: [number, number, string][] = [
-    [100, 40, "剩余 60 秒"],
-    [100, 99.9, "剩余 1 秒"],
-    [100, 100, "已过期"],
-    [100, 101, "已过期"],
-    [Number.NaN, 1, "已过期"],
-    [100, Number.POSITIVE_INFINITY, "已过期"],
-  ];
-  for (const [expiresAtSecs, nowSecs, expected] of cases)
-    assert.equal(formatCountdown(expiresAtSecs, nowSecs), expected);
-});
 
 // 摘要优先显示命令原文并 trim；超过 80 字用省略号收尾，避免撑破卡片。
 test("工具参数摘要优先显示命令并截断到 80 字", () => {
@@ -233,24 +161,16 @@ test("工具结果支持文本数组与普通对象", () => {
   assert.equal(toolResultText({ ok: true }), '{\n  "ok": true\n}');
 });
 
-// 状态与风险文案直接面向界面，缺映射就会露出英文枚举名。
+// 状态文案直接面向界面，缺映射就会露出英文枚举名。
 // 表格驱动便于一次补齐新增状态，避免漏项。
-test("状态与风险文案覆盖本机 Core 的实际取值", () => {
+test("状态文案覆盖本机 Core 的实际取值", () => {
   const statuses: [RunStatus, string][] = [
     ["running", "执行中"],
-    ["waiting_confirm", "待确认"],
     ["done", "已完成"],
     ["failed", "失败"],
     ["cancelled", "已取消"],
   ];
   for (const [input, expected] of statuses) assert.equal(statusLabel(input), expected);
-  const risks: [string, string][] = [
-    ["critical", "危险"],
-    ["read", "只读"],
-    ["confirm", "需确认"],
-    ["", "未知"],
-  ];
-  for (const [input, expected] of risks) assert.equal(riskLabel(input), expected);
 });
 
 // 新版终态是 completed，旧服务端的 done 仍会出现在历史记录里，两者都要收敛。
@@ -262,8 +182,6 @@ test("isTerminal 覆盖 completed 与旧版 done", () => {
     cancelled: true,
     queued: false,
     running: false,
-    awaiting_approval: false,
-    waiting_confirm: false,
     suspended: false,
   };
   for (const [input, expected] of Object.entries(table))
@@ -275,8 +193,6 @@ test("statusLabel 覆盖全部服务端状态码", () => {
   const table: Record<string, string> = {
     queued: "排队中",
     running: "执行中",
-    awaiting_approval: "待确认",
-    waiting_confirm: "待确认",
     suspended: "已挂起",
     completed: "已完成",
     done: "已完成",
@@ -321,33 +237,6 @@ test("服务端 404 视为 run 已消失，断网与 5xx 仍继续重试", () =>
   assert.equal(isRunGoneError(serverError), false);
 });
 
-// 确认弹窗要展示申请人、目标与已脱敏参数；这些字段必须原样透传。
-test("confirm_request 透传申请人、目标与脱敏参数", () => {
-  const state = withEvents([
-    {
-      seq: 1,
-      type: "confirm_request",
-      token: "tok",
-      summary: "批量注销",
-      risk: "critical",
-      expires_in_secs: 60,
-      count: 1,
-      operator: "alice",
-      items: [
-        {
-          tool: "agent_kill",
-          summary: "注销 agent",
-          target: "agent 3381883385",
-          args: { agent: "3381883385", mode: "deregister" },
-        },
-      ],
-    },
-  ]);
-  assert.equal(state.pending?.operator, "alice");
-  assert.equal(state.pending?.items[0]?.target, "agent 3381883385");
-  assert.deepEqual(state.pending?.items[0]?.args, { agent: "3381883385", mode: "deregister" });
-});
-
 // 旧服务端可能缺 session_id：空白串与非字符串都要收敛成 null。
 test("normalizeServerSessionId 兼容旧版服务端缺失 session_id", () => {
   assert.equal(normalizeServerSessionId(" session-1 "), "session-1");
@@ -390,31 +279,15 @@ test("取消走 ai_cancel，取快照的 after 缺省为 null", async () => {
   ]);
 });
 
-// scope 默认 once，只批准当前批次；显式 run 表示本 run 内不再询问。
-test("确认默认 scope=once，可显式改为 run", async () => {
+// 恢复、工具清单与处置都复用 ai_run，用顶层 action 分流。
+test("恢复、工具调用与处置都经 ai_run 的 action 分支", async () => {
   mockInvoke({});
-  await confirmAiRun("run_1", "tok");
-  await confirmAiRun("run_1", "tok", "run");
-  assert.deepEqual(
-    readCalls().map((item) => item.args),
-    [
-      { action: "confirm", runId: "run_1", token: "tok", scope: "once" },
-      { action: "confirm", runId: "run_1", token: "tok", scope: "run" },
-    ],
-  );
-});
-
-// 拒绝、恢复、工具清单与处置都复用 ai_run，用顶层 action 分流。
-test("拒绝、恢复、工具调用与处置都经 ai_run 的 action 分支", async () => {
-  mockInvoke({});
-  await denyAiRun("run_1");
   await resumeAiRun("run_1");
   assert.deepEqual(await listAiToolCalls("run_1"), []);
   assert.deepEqual(await resolveAiToolCall("run_1", "call_1", "abandon"), []);
   assert.deepEqual(
     readCalls().map((item) => item.args),
     [
-      { action: "deny", runId: "run_1" },
       { action: "resume", runId: "run_1" },
       { action: "tool_calls", runId: "run_1" },
       { action: "tool_call_resolve", runId: "run_1", callId: "call_1", resolution: "abandon" },

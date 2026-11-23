@@ -3,7 +3,7 @@
 // 数据只走两个 Tauri 命令（lib/aiSettingsApi.ts 负责回执容错与类型）：
 // - `ai_settings_get` 读当前配置与密钥末四位；
 // - `ai_settings_set` 整表覆盖保存。
-// 页面里没有 fetch / XHR / WebSocket，也不读写 profile 文件。
+// 页面里没有 fetch / XHR / WebSocket，也不读写启动配置文件。
 //
 // 安全口径（必须让用户看见）：密钥按用户明确要求**明文**写进本地 SQLite；
 // 拿到那个 .sqlite 文件就能读走完整 key。界面只显示末四位，完整 key 永不回传。

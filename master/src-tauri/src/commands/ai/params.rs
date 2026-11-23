@@ -9,11 +9,6 @@ use serde_json::Value;
 use smartlink_core::ai::run::{AiRunError, RunSnapshot};
 use smartlink_core::ai::run_store::ToolCallRecord;
 
-/// 确认范围：只批当前这一批。
-const SCOPE_ONCE: &str = "once";
-/// 确认范围：本 run 内同类动作不再询问。
-const SCOPE_RUN: &str = "run";
-
 /// 处置方式：允许重试该次工具调用。
 const RESOLUTION_RETRY: &str = "retry";
 /// 处置方式：放弃该次工具调用。
@@ -57,18 +52,6 @@ pub(super) fn required_run_id(body: &Value) -> Result<String, String> {
     pick_str(body, &["runId", "run_id"]).ok_or_else(|| "INVALID_ARGS: 缺少 runId".to_owned())
 }
 
-/// 把 `scope` 折成 `approve_for_run`；缺省按 `once` 处理，不扩大授权范围。
-pub(super) fn parse_scope(scope: Option<&str>) -> Result<bool, String> {
-    let text = scope.map_or("", str::trim);
-    if text.is_empty() || text == SCOPE_ONCE {
-        return Ok(false);
-    }
-    if text == SCOPE_RUN {
-        return Ok(true);
-    }
-    Err(format!("INVALID_ARGS: 未知 scope：{text}"))
-}
-
 /// 把 `resolution` 折成 `retry` 布尔；缺省按 `abandon` 处理（保守，不自动重放）。
 pub(super) fn parse_resolution(resolution: Option<&str>) -> Result<bool, String> {
     let text = resolution.map_or("", str::trim);
@@ -93,14 +76,13 @@ pub(crate) fn ai_command_error(error: AiRunError) -> String {
             format!("AI_UNKNOWN_MODEL: 供应商 `{provider}` 不支持模型 `{model}`")
         }
         AiRunError::NotFound => "RUN_NOT_FOUND: run 不存在".to_owned(),
-        AiRunError::Forbidden => "RUN_FORBIDDEN: 只有发起该 run 的操作员可以确认或取消".to_owned(),
+        AiRunError::Forbidden => "RUN_FORBIDDEN: 只有发起该 run 的操作员可以取消".to_owned(),
         AiRunError::InvalidState(reason) => {
             format!("INVALID_RUN_STATE: 当前状态不允许该操作：{reason}")
         }
         AiRunError::InvalidTransition { from, to } => {
             format!("INVALID_RUN_TRANSITION: 非法状态跃迁：{from} -> {to}")
         }
-        AiRunError::InvalidToken => "INVALID_CONFIRM_TOKEN: 确认令牌无效或已过期".to_owned(),
         AiRunError::InvalidSessionId(reason) => {
             format!("INVALID_SESSION_ID: 会话 ID 不合法：{reason}")
         }
@@ -171,15 +153,6 @@ mod tests {
         assert_eq!(optional_text(&body, "provider"), None);
         assert_eq!(optional_text(&body, "model"), None);
         assert_eq!(optional_text(&json!({ "model": " gpt " }), "model"), Some("gpt".to_owned()));
-    }
-
-    /// scope 缺省按 once 处理；未知取值必须拒绝而不是放宽授权。
-    #[test]
-    fn scope_defaults_to_once() {
-        assert_eq!(parse_scope(None), Ok(false));
-        assert_eq!(parse_scope(Some(" once ")), Ok(false));
-        assert_eq!(parse_scope(Some("run")), Ok(true));
-        assert!(parse_scope(Some("all")).is_err());
     }
 
     /// resolution 缺省按放弃处理；只有显式 retry 才允许重放。

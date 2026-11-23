@@ -72,7 +72,7 @@ export function PayloadBuildDialog({
   const [arch, setArch] = useState<PayloadArch>("x64");
   // 输出格式
   const [format, setFormat] = useState<PayloadFormat>("exe");
-  // 休眠秒数（字符串，空表示跟随 profile）
+  // 休眠秒数（字符串，空表示跟随内置默认值）
   const [sleep, setSleep] = useState("");
   // 监听器字段错误
   const [listenerError, setListenerError] = useState<string | null>(null);
@@ -285,7 +285,7 @@ export function PayloadBuildDialog({
                 id="payloadSleep"
                 className={sleepError ? "is-invalid" : ""}
                 value={sleep}
-                placeholder="跟随 profile"
+                placeholder="跟随内置默认值"
                 inputMode="numeric"
                 autoComplete="off"
                 aria-invalid={sleepError ? "true" : undefined}

@@ -3,7 +3,7 @@
 //! 契约：
 //! - 启动对话 → 命令 `ai_run`，入参沿用旧 POST body 的键名与 null 语义；
 //! - 取消对话 → 命令 `ai_cancel`，入参 `{ runId }`；
-//! - 其余动作（状态、取快照、确认、拒绝、恢复、工具调用）→ 命令 `ai_run`，
+//! - 其余动作（状态、取快照、恢复、工具调用）→ 命令 `ai_run`，
 //!   用顶层 `action` 字段区分。
 //!
 //! 说明：动作名与参数形状是前端按 v2 单进程架构约定出来的假设，Rust 侧命令
@@ -21,10 +21,6 @@ const AI_ACTION = {
   status: "status",
   /** 按 runId 取快照，可按 after 增量取事件。 */
   get: "get",
-  /** 批准一批危险动作。 */
-  confirm: "confirm",
-  /** 拒绝一批危险动作，run 以确认被拒收尾。 */
-  deny: "deny",
   /** 从挂起的 run 恢复成新 run。 */
   resume: "resume",
   /** 列出需要人工处置的工具调用。 */
@@ -145,30 +141,6 @@ export async function getAiRun(runId: string, after?: number): Promise<RunSnapsh
     runId,
     after: after && after > 0 ? after : null,
   });
-}
-
-/**
- * 确认一次危险动作。
- *
- * `scope = "run"` 表示本批次里的动作种类在本次 run 内不再询问；
- * 默认 `once` 只批准当前这一批。
- */
-export async function confirmAiRun(
-  runId: string,
-  token: string,
-  scope: "once" | "run" = "once",
-): Promise<RunSnapshot> {
-  return aiRun<RunSnapshot>({ action: AI_ACTION.confirm, runId, token, scope });
-}
-
-/**
- * 拒绝一次 run 的待审批批次。
- *
- * 服务端会把整批动作标记为未执行，run 以确认被拒收尾；与 cancel 的区别
- * 只体现在语义上，界面把两个按钮拆开是为了让操作员表达明确意图。
- */
-export async function denyAiRun(runId: string): Promise<RunSnapshot> {
-  return aiRun<RunSnapshot>({ action: AI_ACTION.deny, runId });
 }
 
 /** 取消一次 run；走专用命令 `ai_cancel`。 */

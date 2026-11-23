@@ -12,7 +12,6 @@ import {
   activeConversation,
   commit,
   conversationBusy,
-  dismissedTokens,
   findConversation,
   getActiveId,
   getAiInfo,
@@ -98,13 +97,12 @@ export function switchAiConversation(conversationId: string): void {
 // 返回 false 只表示「没有删除」，调用方据此提示，不会出现半删除状态。
 export function deleteAiConversation(conversationId: string): boolean {
   const target = findConversation(conversationId);
-  // 忙碌判定包含发送、执行、待确认与停止中四种状态。
+  // 忙碌判定包含发送、执行与停止中三种状态。
   if (target === null || conversationBusy(target)) return false;
 
-  // 先摘除目标会话，再清理它专属的「已忽略令牌」与「恢复中」标记，
-  // 避免这些按 id 索引的集合泄漏。
+  // 先摘除目标会话，再清理它专属的「恢复中」标记，
+  // 避免按 id 索引的集合泄漏。
   setConversations(getConversations().filter((conversation) => conversation.id !== conversationId));
-  dismissedTokens.delete(conversationId);
   resumingIds.delete(conversationId);
   if (getConversations().length === 0) {
     // 全部删空时补一个新会话，界面永远有一个可输入目标。

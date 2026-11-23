@@ -1,8 +1,5 @@
 //! localStorage 快照的解析与容错：坏字段只丢一项，不整份放弃。
 //!
-//! 安全约束：确认令牌（pending.token）只允许停在内存里，解析时强制清空
-//! pending；恢复后由 store 重新向 Rust 侧取快照，令牌不会落盘。
-//!
 //! 解析分四层：标量读取 → 工具轨迹 → 单轮状态 → 会话/整份快照。每层只
 //! 对自己负责的字段做校验，上层遇到 null 就跳过该项，保证一条坏数据不会
 //! 连带丢掉整份历史。
@@ -13,6 +10,7 @@ import {
   AI_CHAT_CONVERSATION_LIMIT,
   AI_CHAT_STORAGE_VERSION,
   AI_CHAT_TURN_LIMIT,
+  LEGACY_RUN_STATUS_MAP,
   RUN_STATUSES,
   STALE_START_MESSAGE,
   TERMINAL_STATUSES,
@@ -53,9 +51,16 @@ function readTimestamp(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
 }
 
-/** 判断未知值是否是合法 run 状态；枚举外的值一律拒绝。 */
-function isRunStatus(value: unknown): value is RunStatus {
-  return typeof value === "string" && RUN_STATUSES.includes(value as RunStatus);
+/**
+ * 把未知值归一成 run 状态；旧编码降级为失败，其余未知值拒绝。
+ *
+ * 旧缓存里的 `awaiting_approval` / `waiting_confirm` 已不再有对应流程，
+ * 直接映射为 `failed`，避免整份历史因一个字段被丢弃。
+ */
+function normalizeRunStatus(value: unknown): RunStatus | null {
+  if (typeof value !== "string") return null;
+  if (RUN_STATUSES.includes(value as RunStatus)) return value as RunStatus;
+  return LEGACY_RUN_STATUS_MAP[value] ?? null;
 }
 
 /** 判断状态是否已经结束；复用于占位轮次的失败改写。 */
@@ -84,14 +89,12 @@ function parseTool(value: unknown): ToolTrace | null {
 
 /**
  * 解析一轮 run 状态；状态字段缺失或非法时整轮丢弃。
- *
- * 这里刻意不恢复 pending：确认令牌是一次性的，重放旧令牌只会得到 404。
- * 等待中的轮次由 store 启动后重新拉快照，状态自然会校正。
  */
 function parseRunState(value: unknown): ChatRunState | null {
   if (typeof value !== "object" || value === null) return null;
   const source = value as Record<string, unknown>;
-  if (!isRunStatus(source.status)) return null;
+  const status = normalizeRunStatus(source.status);
+  if (status === null) return null;
 
   // 工具数组逐项解析，坏项跳过；顺序保持原始事件顺序。
   const tools: ToolTrace[] = [];
@@ -103,13 +106,11 @@ function parseRunState(value: unknown): ChatRunState | null {
   }
 
   return {
-    status: source.status,
+    status,
     // 文本字段损坏时退回空串，界面仍能显示状态与工具卡片。
     text: readString(source.text) ?? "",
     output: readString(source.output) ?? "",
     error: readNullableString(source.error),
-    // 令牌绝不从 localStorage 恢复；等待中的 run 交给 store 重新取快照。
-    pending: null,
     tools,
     // 事件游标必须是非负整数；损坏时归零，后续事件会自然重放。
     lastSeq:
@@ -143,7 +144,6 @@ function parseTurn(value: unknown): ChatTurn | null {
   if (runId === null && !isTerminalStatus(state.status)) {
     state.status = "failed";
     state.error = state.error ?? STALE_START_MESSAGE;
-    state.pending = null;
   }
 
   return {
@@ -238,7 +238,7 @@ function migrateVersionOne(source: Record<string, unknown>): PersistedAiChat | n
  * 解析 localStorage 中的对话快照。
  *
  * 容错策略：整体 JSON 或版本不合法时返回 null；单个会话/轮次字段不合法时
- * 只丢这一项。返回值已经裁剪到数量上限，并且绝不会包含确认令牌。
+ * 只丢这一项。返回值已经裁剪到数量上限。
  * v1 数据会原地迁移为一个标题取自历史指令的会话。
  *
  * 会话按 id 去重，防止同一份数据被并发写入两次后出现重复条目；排序按

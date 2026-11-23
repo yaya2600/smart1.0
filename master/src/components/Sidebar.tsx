@@ -49,7 +49,7 @@ const PRIMARY_NAV: NavEntry[] = [
  *
  * @param key 导航键
  * @param status 本机 Core 健康快照
- * @param counts 载荷 / AI 待审批 / 脚本的合并计数
+ * @param counts 载荷 / 脚本的合并计数
  */
 function navBadge(key: string, status: ServerStatus, counts: NavCounts): string | undefined {
   if (status.connected !== true) return undefined;
@@ -67,14 +67,9 @@ function navBadge(key: string, status: ServerStatus, counts: NavCounts): string 
       // 载荷生成徽章 = 已构建产物数（GET /api/v1/payloads 数组长度）
       value = counts.payload;
       break;
-
     case "scripts":
       // 脚本仓库徽章 = 本机 localStorage 中的脚本条数
       value = counts.scripts;
-      break;
-    case "aiChat":
-      // AI 对话徽章 = 待审批 run 数；0 条不挂徽章，避免常驻噪音
-      value = counts.aiPending !== null && counts.aiPending > 0 ? counts.aiPending : null;
       break;
     default:
       value = null;
@@ -91,7 +86,7 @@ function navBadge(key: string, status: ServerStatus, counts: NavCounts): string 
  * @param mobileOpen 窄屏浮层是否打开（820px 以下断点）
  * @param onCloseMobile 关闭窄屏浮层
  * @param status 本机 Core 实时状态（仅用于导航徽章）
- * @param navCounts 载荷 / AI 待审批 / 脚本的合并计数（来自进程内命令与本机脚本库）
+ * @param navCounts 载荷 / 脚本的合并计数（来自进程内命令与本机脚本库）
  */
 export function Sidebar({
   activeKey,

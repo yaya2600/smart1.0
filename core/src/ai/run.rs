@@ -1,14 +1,15 @@
-//! AI run 状态机：内存态任务、事件流、取消与危险动作确认。
+//! AI run 状态机：内存态任务、事件流与取消。
 //!
-//! 一次 run 对应“一句自然语言 + 一个操作员”。绑定数据库后，run 摘要、事件环
-//! 与待确认批次都写入 SQLite（见 [`super::run_store`]）；进程重启时未结束的
-//! run 统一标成 `suspended`，由操作员决定是否继续。会话历史按 `session_id`
-//! 落盘，重启后仍能恢复模型上下文。工具执行直接走核心分发器（`CoreDispatch`），不再经过任何内部 HTTP。
+//! 一次 run 对应“一句自然语言 + 一个操作员”。绑定数据库后，run 摘要与事件环
+//! 都写入 SQLite（见 [`super::run_store`]）；进程重启时未结束的 run 统一标成
+//! `suspended`，由操作员决定是否继续。会话历史按 `session_id` 落盘，重启后仍能
+//! 恢复模型上下文。高风险动作不设闸门：评估风险后直接执行并回报真实结果。
+//! 工具执行直接走核心分发器（`CoreDispatch`），不再经过任何内部 HTTP。
 //!
 //! 事件流用 `tokio::sync::broadcast`，master 通过 SSE 订阅；同时保留
 //! 最近 [`MAX_RUN_EVENTS`] 条事件，供轮询式客户端补拉。
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -23,7 +24,6 @@ use tracing::{info, warn};
 use crate::TeamserverError;
 use crate::ai::agent_loop::{LoopConfig, LoopOutcome, run_loop};
 use crate::ai::chat_store::{ChatSessionStore, MAX_SESSION_MESSAGES};
-use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};
 use crate::ai::context_bridge;
 use crate::ai::knowledge::{
     self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
@@ -32,9 +32,8 @@ use crate::ai::memory::{
     MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory,
 };
 use crate::ai::provider::{ProviderCapabilities, ProviderClient, ProviderConfig, ProviderKind};
-use crate::ai::run_store::{
-    PendingRecord, RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus,
-};
+use crate::ai::risk;
+use crate::ai::run_store::{RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus};
 use crate::ai::skill::{self, MAX_INJECTED_SKILLS, SkillListing, SkillRegistry};
 pub use crate::ai::state_machine::RunStatus;
 use crate::ai::state_machine::transition;
@@ -163,23 +162,6 @@ pub enum RunEventBody {
         /// 工具结果的 content 数组（文本块与图片块混排）。
         content: Value,
     },
-    /// 危险动作待确认。
-    ConfirmRequest {
-        /// 一次性确认令牌。
-        token: String,
-        /// 中文摘要。
-        summary: String,
-        /// 风险等级。
-        risk: String,
-        /// 令牌剩余有效秒数。
-        expires_in_secs: u64,
-        /// 本批次的操作条数。
-        count: usize,
-        /// 本批次逐条明细。
-        items: Vec<PendingItemView>,
-        /// 发起该 run 的操作员（申请人）。
-        operator: String,
-    },
     /// 正常结束。
     Done {
         /// 终态。
@@ -207,84 +189,6 @@ pub enum RunEventBody {
     },
 }
 
-/// 待确认批次里的一项调用。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PendingCall {
-    /// 工具名。
-    tool: String,
-    /// 原始参数，用于重算签名与记录自动批准。
-    args: Value,
-    /// 给人看的中文摘要。
-    summary: String,
-}
-
-/// 待确认批次。
-///
-/// 一次模型回复可能同时产生多个危险动作（例如批量注销 12 个 agent）。
-/// 这里把它们合并成一个确认单元，操作员只点一次；令牌覆盖整个批次，
-/// 任意增删、重排或改参数都会让令牌失效。
-#[derive(Debug, Clone)]
-struct PendingConfirm {
-    /// 已签发的批量令牌。
-    token: String,
-    /// 本批次包含的全部调用。
-    calls: Vec<PendingCall>,
-    /// 风险等级。
-    risk: String,
-    /// 过期 Unix 秒。
-    expires_at_secs: u64,
-    /// 人工决定；`None` 表示还没点。
-    decision: Option<bool>,
-}
-
-/// 状态快照里的待确认批次中的单项。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingItemView {
-    /// 工具名。
-    pub tool: String,
-    /// 中文摘要。
-    pub summary: String,
-    /// 操作目标：agent ID、监听器名、文件路径或接口命令名。
-    pub target: String,
-    /// 脱敏并截断后的原始参数，供操作员核对完整命令。
-    pub args: serde_json::Value,
-}
-
-/// 状态快照里的待确认摘要。
-#[derive(Debug, Clone, Serialize)]
-pub struct PendingView {
-    /// 工具名；批次内工具不一致时为 `batch`。
-    pub tool: String,
-    /// 中文摘要；批次时为整体描述。
-    pub summary: String,
-    /// 风险等级。
-    pub risk: String,
-    /// 令牌。
-    pub token: String,
-    /// 过期 Unix 秒。
-    pub expires_at_secs: u64,
-    /// 本批次的操作条数。
-    pub count: usize,
-    /// 本批次逐条明细，供确认弹窗列出。
-    pub items: Vec<PendingItemView>,
-    /// 发起该 run 的操作员（申请人）。
-    pub operator: String,
-}
-
-/// `GET /ai/pending` 返回的单条待审批记录。
-#[derive(Debug, Clone, Serialize)]
-pub struct PendingRunView {
-    /// 所属 run。
-    pub run_id: String,
-    /// 发起操作员。
-    pub operator: String,
-    /// 原始指令。
-    pub instruction: String,
-    /// 创建时间（Unix 毫秒）。
-    pub created_at_ms: u64,
-    /// 待确认批次视图。
-    pub pending: PendingView,
-}
 /// 一次 run 的预算与用量摘要。
 ///
 /// 历史 run 从数据库重建时没有 token 明细（表里不存 usage），这里回落到全 0；
@@ -334,8 +238,6 @@ pub struct RunState {
     pub stop_reason: Option<StopReason>,
     /// 预算与用量摘要。
     pub usage: UsageSummary,
-    /// 待确认动作。
-    pending: Option<PendingConfirm>,
     /// 最近事件。
     pub events: Vec<RunEvent>,
     /// 当前事件环中仍可回放的最小序号；0 表示从未淘汰过事件。
@@ -376,8 +278,6 @@ pub struct RunSnapshot {
     pub stop_reason: Option<StopReason>,
     /// 预算与用量摘要。
     pub usage: UsageSummary,
-    /// 待确认动作。
-    pub pending: Option<PendingView>,
     /// 当前事件环中仍可回放的最小序号；0 表示从未淘汰过事件。
     pub events_min_seq: u64,
     /// 最近事件（可按 `after` 过滤）。
@@ -405,7 +305,7 @@ pub enum AiRunError {
     #[error("run 不存在")]
     NotFound,
     /// 操作员与 run 发起人不一致。
-    #[error("只有发起该 run 的操作员可以确认或取消")]
+    #[error("只有发起该 run 的操作员可以取消")]
     Forbidden,
     /// 当前状态不允许该操作。
     #[error("当前状态不允许该操作：{0}")]
@@ -418,9 +318,6 @@ pub enum AiRunError {
         /// 被拒绝的目标状态。
         to: RunStatus,
     },
-    /// 令牌无效或过期。
-    #[error("确认令牌无效或已过期")]
-    InvalidToken,
     /// 会话 ID 含不允许的字符或长度越界。
     #[error("会话 ID 不合法：{0}")]
     InvalidSessionId(String),
@@ -443,7 +340,7 @@ pub enum AiRunError {
     },
 }
 
-/// 工具调用占位结果，决定循环是执行、复用还是要求人工确认。
+/// 工具调用占位结果，决定循环是执行、复用还是跳过本次调用。
 #[derive(Debug, Clone)]
 pub enum ToolClaim {
     /// 首次执行或明确失败后重试。
@@ -455,8 +352,8 @@ pub enum ToolClaim {
         /// 缓存的模型可见文本，保留当时的结果外置句柄。
         model_text: String,
     },
-    /// 状态未知、被放弃或参数冲突；必须操作员人工处置。
-    NeedsManualConfirmation {
+    /// 状态未知、被放弃或参数冲突；跳过本次调用，避免重复副作用。
+    Unresolved {
         /// 调用 ID。
         call_id: String,
         /// 工具名。
@@ -474,19 +371,14 @@ pub struct RunHandle {
     events: broadcast::Sender<RunEvent>,
     /// 是否已请求取消。
     cancelled: AtomicBool,
-    /// 本次 run 内已批准、不再重复询问的动作种类。
-    ///
-    /// 键来自 `confirm::assess(...).key`（例如 `agent_kill:deregister`），
-    /// 只作用于当前 run，进程重启或换 run 都不复用。
-    auto_approved: RwLock<HashSet<String>>,
-    /// 唤醒确认等待与取消等待。
+    /// 唤醒取消等待。
     notify: Notify,
     /// run 持久化入口；未绑定数据库时为 None，只保留内存行为。
     store: Option<RunStore>,
 }
 
 impl RunHandle {
-    /// 仅测试使用：构造一个不落库、无待确认的句柄。
+    /// 仅测试使用：构造一个不落库的句柄。
     ///
     /// 生产路径一律走 [`AiRuntime::start`]；这里只让循环层单测能拿到
     /// 与真实运行一致的事件/取消语义。
@@ -508,14 +400,12 @@ impl RunHandle {
                 error: None,
                 stop_reason: None,
                 usage: UsageSummary::default(),
-                pending: None,
                 events: Vec::new(),
                 events_min_seq: 0,
                 next_seq: 0,
             }),
             events,
             cancelled: AtomicBool::new(false),
-            auto_approved: RwLock::new(HashSet::new()),
             notify: Notify::new(),
             store: None,
         }
@@ -705,157 +595,6 @@ impl RunHandle {
         .await;
     }
 
-    /// 挂起并等待人工确认；返回 true 表示允许执行。
-    ///
-    /// `calls` 为 `(工具名, 原始参数, 中文摘要)`。一次模型回复里的多个危险
-    /// 动作会合并成一个批次一起确认，避免批量任务弹出十几次确认框。
-    pub async fn wait_confirmation(
-        &self,
-        token: String,
-        calls: Vec<(String, Value, String)>,
-        risk: String,
-        expires_at_secs: u64,
-    ) -> bool {
-        let count = calls.len();
-        let items: Vec<PendingItemView> = calls
-            .iter()
-            .map(|(tool, args, summary)| PendingItemView {
-                tool: tool.clone(),
-                summary: summary.clone(),
-                target: describe_target(tool, args),
-                args: redact_args(args),
-            })
-            .collect();
-        let pending_calls: Vec<PendingCall> = calls
-            .into_iter()
-            .map(|(tool, args, summary)| PendingCall { tool, args, summary })
-            .collect();
-        let summary = batch_summary(&pending_calls);
-        let (operator, run_id, record, pending_record) = {
-            let mut state = self.state.lock().await;
-            state.status = match transition(state.status, RunStatus::AwaitingApproval) {
-                Ok(next) => next,
-                Err(error) => {
-                    warn!(run_id = %state.run_id, %error, "进入待确认的跃迁被拒绝");
-                    RunStatus::AwaitingApproval
-                }
-            };
-            state.updated_at_ms = time::now_ms();
-            state.pending = Some(PendingConfirm {
-                token: token.clone(),
-                calls: pending_calls.clone(),
-                risk: risk.clone(),
-                expires_at_secs,
-                decision: None,
-            });
-            let pending_record = PendingRecord {
-                token: token.clone(),
-                // 序列化失败只在内存不可写时发生；退化成空批次，至少保留 run 状态。
-                calls_json: serde_json::to_string(&pending_calls)
-                    .unwrap_or_else(|_| "[]".to_owned()),
-                risk: risk.clone(),
-                expires_at_secs,
-            };
-            (state.operator.clone(), state.run_id.clone(), self.to_record(&state), pending_record)
-        };
-        if let Some(store) = self.store.as_ref() {
-            if let Err(error) = store.save_run(&record).await {
-                warn!(%run_id, %error, "待确认 run 落库失败");
-            }
-            if let Err(error) = store.save_pending(&run_id, &pending_record).await {
-                warn!(%run_id, %error, "待确认批次落库失败");
-            }
-        }
-        self.emit(RunEventBody::Status { status: RunStatus::AwaitingApproval }).await;
-        self.emit(RunEventBody::ConfirmRequest {
-            token,
-            summary,
-            risk,
-            expires_in_secs: expires_at_secs.saturating_sub(time::now_secs()),
-            count,
-            items,
-            operator,
-        })
-        .await;
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(CONFIRM_WAIT_SECS);
-        let approved = loop {
-            {
-                let mut state = self.state.lock().await;
-                if let Some(pending) = state.pending.as_mut()
-                    && let Some(decision) = pending.decision.take()
-                {
-                    state.pending = None;
-                    break decision;
-                }
-            }
-            if self.is_cancelled() {
-                break false;
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                break false;
-            }
-            tokio::select! {
-                _ = self.notify.notified() => {}
-                _ = tokio::time::sleep_until(deadline) => {}
-            }
-        };
-
-        let target = if approved { RunStatus::Running } else { RunStatus::Cancelled };
-        let record = {
-            let mut state = self.state.lock().await;
-            state.pending = None;
-            state.status = match transition(state.status, target) {
-                Ok(next) => next,
-                Err(error) => {
-                    warn!(run_id = %state.run_id, %error, "确认结果的跃迁被拒绝");
-                    target
-                }
-            };
-            state.updated_at_ms = time::now_ms();
-            self.to_record(&state)
-        };
-        self.save_record(record).await;
-        if let Some(store) = self.store.as_ref()
-            && let Err(error) = store.clear_pending(&run_id).await
-        {
-            warn!(%run_id, %error, "清除待确认批次失败");
-        }
-        self.emit(RunEventBody::Status { status: target }).await;
-        approved
-    }
-
-    /// 某个调用是否已经在本次 run 内被同类批准。
-    ///
-    /// 未命中风险表的调用不走审批，自然也不需要自动批准。
-    pub async fn is_auto_approved(&self, tool: &str, args: &Value) -> bool {
-        let Some(risk) = confirm::assess(tool, args) else {
-            return false;
-        };
-        self.auto_approved.read().await.contains(&risk.key)
-    }
-
-    /// 把本批次涉及的动作种类记入本 run 的免确认集合。
-    async fn approve_for_run(&self, calls: &[PendingCall]) {
-        let mut approved = self.auto_approved.write().await;
-        for call in calls {
-            if let Some(risk) = confirm::assess(&call.tool, &call.args) {
-                approved.insert(risk.key);
-            }
-        }
-    }
-
-    /// 消费待确认决定（由确认接口调用）。
-    async fn decide(&self, approved: bool) {
-        let mut state = self.state.lock().await;
-        if let Some(pending) = state.pending.as_mut() {
-            pending.decision = Some(approved);
-        }
-        drop(state);
-        self.notify.notify_waiters();
-    }
-
     /// 追加并广播一条事件。
     ///
     /// 事件同时写入 `ts_ai_run_events`，让 SSE 在 `Lagged` 或重连后按序号补拉。
@@ -929,7 +668,7 @@ impl RunHandle {
             call_id: call.id.clone(),
             operator: operator.to_owned(),
             tool: call.name.clone(),
-            args_hash: confirm::params_hash(&call.input),
+            args_hash: risk::params_hash(&call.input),
             status: ToolCallStatus::Pending,
             result_json: None,
             error_json: None,
@@ -945,8 +684,8 @@ impl RunHandle {
             }
             Ok(ToolCallClaim::Completed(record)) => {
                 let Some(payload) = record.result_json.as_deref() else {
-                    warn!(%run_id, call_id = %call.id, "已完成调用缺少结果，转人工确认");
-                    return ToolClaim::NeedsManualConfirmation {
+                    warn!(%run_id, call_id = %call.id, "已完成调用缺少结果，跳过本次调用");
+                    return ToolClaim::Unresolved {
                         call_id: call.id.clone(),
                         tool: call.name.clone(),
                         status: record.status,
@@ -963,8 +702,8 @@ impl RunHandle {
                         ToolClaim::Reuse { content, model_text }
                     }
                     Err(error) => {
-                        warn!(%error, %run_id, call_id = %call.id, "缓存结果无法解析，转人工确认");
-                        ToolClaim::NeedsManualConfirmation {
+                        warn!(%error, %run_id, call_id = %call.id, "缓存结果无法解析，跳过本次调用");
+                        ToolClaim::Unresolved {
                             call_id: call.id.clone(),
                             tool: call.name.clone(),
                             status: record.status,
@@ -972,14 +711,14 @@ impl RunHandle {
                     }
                 }
             }
-            Ok(ToolCallClaim::NeedsManualConfirmation(record)) => {
+            Ok(ToolCallClaim::Unresolved(record)) => {
                 warn!(
                     %run_id,
                     call_id = %call.id,
                     status = record.status.as_str(),
-                    "工具调用状态未知或参数冲突，必须人工确认"
+                    "工具调用状态未知或参数冲突，跳过本次调用"
                 );
-                ToolClaim::NeedsManualConfirmation {
+                ToolClaim::Unresolved {
                     call_id: call.id.clone(),
                     tool: call.name.clone(),
                     status: record.status,
@@ -1017,14 +756,11 @@ impl RunHandle {
 
     /// 没有后台循环代为收尾时，直接把 run 落到终态。
     ///
-    /// 活着的 `AwaitingApproval` 由 `wait_confirmation` + `run_loop` 自己清批次、
-    /// 写 `stop_reason`；数据库重建的句柄和 `Suspended` 句柄没有后台任务，
-    /// 必须在这里补齐，否则重启后看到的终态 run 仍挂着过期批次、停止原因为空。
+    /// 数据库重建的句柄和 `Suspended` 句柄没有后台任务，必须在这里补齐
+    /// `stop_reason`，否则重启后看到的终态 run 停止原因为空。
     async fn finish_without_loop(&self, status: RunStatus, stop_reason: StopReason) {
         let (record, applied) = {
             let mut state = self.state.lock().await;
-            // 批次一定要清：留着会让 `list_pending` 继续把这条终态 run 当成待审批。
-            state.pending = None;
             state.stop_reason = Some(stop_reason);
             state.status = match transition(state.status, status) {
                 Ok(next) => next,
@@ -1036,23 +772,12 @@ impl RunHandle {
             state.updated_at_ms = time::now_ms();
             (self.to_record(&state), state.status)
         };
-        let run_id = record.run_id.clone();
         self.save_record(record).await;
-        if let Some(store) = self.store.as_ref()
-            && let Err(error) = store.clear_pending(&run_id).await
-        {
-            warn!(%run_id, %error, "清除待确认批次失败");
-        }
         self.emit(RunEventBody::Status { status: applied }).await;
     }
 
     /// 用数据库记录重建只读句柄；用于进程重启后查看历史 run。
-    fn from_record(
-        record: RunRecord,
-        events: Vec<RunEvent>,
-        pending: Option<PendingConfirm>,
-        store: Option<RunStore>,
-    ) -> Self {
+    fn from_record(record: RunRecord, events: Vec<RunEvent>, store: Option<RunStore>) -> Self {
         let next_seq = events.last().map_or(0, |event| event.seq.saturating_add(1));
         let (sender, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
@@ -1070,7 +795,6 @@ impl RunHandle {
                 error: record.error,
                 stop_reason: record.stop_reason.as_deref().and_then(StopReason::parse),
                 usage: UsageSummary::default(),
-                pending,
                 events,
                 // 数据库里保存了全部事件，重建句柄后不存在内存淘汰水位。
                 events_min_seq: 0,
@@ -1078,7 +802,6 @@ impl RunHandle {
             }),
             events: sender,
             cancelled: AtomicBool::new(false),
-            auto_approved: RwLock::new(HashSet::new()),
             notify: Notify::new(),
             store,
         }
@@ -1321,8 +1044,6 @@ pub struct AiRuntime {
     config: Option<AiConfig>,
     /// 整体不可用原因，供接口返回明确错误。
     disabled_reason: Option<String>,
-    /// 确认令牌密钥。
-    confirm_secret: [u8; 32],
     /// 活跃与历史 run。
     runs: RwLock<HashMap<String, Arc<RunHandle>>>,
     /// 按 session_id 保存的对话历史（进程内缓存）。
@@ -1338,7 +1059,7 @@ pub struct AiRuntime {
     kb_store: Option<Arc<RwLock<Option<crate::ai::kb::store::KnowledgeStore>>>>,
     /// 长期记忆库；未绑定数据库时为 None，`memory_*` 工具报不可用。
     memory_store: Option<MemoryStore>,
-    /// run 状态、事件与待确认批次的落库入口；未绑定数据库时为 None。
+    /// run 状态与事件的落库入口；未绑定数据库时为 None。
     run_store: Option<RunStore>,
     /// 领域手册注册表；启动时扫描一次，运行期只读。
     skill_registry: SkillRegistry,
@@ -1363,7 +1084,6 @@ impl AiRuntime {
             default_provider: None,
             config: None,
             disabled_reason: Some("profile 未配置 Ai 块".to_owned()),
-            confirm_secret: [0_u8; 32],
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
@@ -1594,8 +1314,6 @@ impl AiRuntime {
             }
         };
 
-        let mut secret = [0_u8; 32];
-        getrandom::fill(&mut secret)?;
         let disabled_reason = (!any_available).then(|| {
             providers
                 .iter()
@@ -1609,7 +1327,6 @@ impl AiRuntime {
             default_provider,
             config: Some(config),
             disabled_reason,
-            confirm_secret: secret,
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
@@ -2084,14 +1801,12 @@ impl AiRuntime {
                     effective_input_tokens,
                     ..Default::default()
                 },
-                pending: None,
                 events: Vec::new(),
                 events_min_seq: 0,
                 next_seq: 0,
             }),
             events,
             cancelled: AtomicBool::new(false),
-            auto_approved: RwLock::new(HashSet::new()),
             notify: Notify::new(),
             store: self.run_store.clone(),
         });
@@ -2131,7 +1846,6 @@ impl AiRuntime {
         let kb_store = self.kb_store.clone();
         let memory_store = self.memory_store.clone();
         let skill_registry = self.skill_registry.clone();
-        let secret = self.confirm_secret;
         let session_for_task = session_id.clone();
         tokio::spawn(async move {
             drive(
@@ -2145,7 +1859,6 @@ impl AiRuntime {
                 cost_limit_usd,
                 pricing,
                 deep_read_only,
-                secret,
                 handle,
                 core,
                 instruction,
@@ -2211,99 +1924,6 @@ impl AiRuntime {
         handle.backfill_after(operator, after).await
     }
 
-    /// 列出当前操作员仍在等待审批的全部批次。
-    ///
-    /// 只读数据库、不碰内存句柄：`ai approvals` 不该为了列个表就把历史 run
-    /// 全部重建成 `RunHandle`。
-    ///
-    /// # Errors
-    ///
-    /// 未绑定数据库时返回空列表；数据库不可用时返回 `Internal`。
-    pub async fn pending_for(&self, operator: &str) -> Result<Vec<PendingRunView>, AiRunError> {
-        let Some(store) = self.run_store.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let rows = store
-            .list_pending(operator, time::now_secs())
-            .await
-            .map_err(|error| AiRunError::Internal(error.to_string()))?;
-
-        let mut views = Vec::with_capacity(rows.len());
-        for row in rows {
-            let calls: Vec<PendingCall> = match serde_json::from_str(&row.pending.calls_json) {
-                Ok(calls) => calls,
-                Err(error) => {
-                    warn!(run_id = %row.run_id, %error, "待审批批次 JSON 损坏，列表跳过");
-                    continue;
-                }
-            };
-            if calls.is_empty() {
-                continue;
-            }
-            // 复用同一套视图构造：临时 PendingConfirm 只用来算 tool/summary/items。
-            let pending = PendingConfirm {
-                token: row.pending.token,
-                calls,
-                risk: row.pending.risk,
-                expires_at_secs: row.pending.expires_at_secs,
-                decision: None,
-            };
-            views.push(PendingRunView {
-                pending: pending_view(&row.operator, &pending),
-                run_id: row.run_id,
-                operator: row.operator,
-                instruction: row.instruction,
-                created_at_ms: row.created_at_ms,
-            });
-        }
-        Ok(views)
-    }
-    /// 确认危险动作。
-    ///
-    /// # Errors
-    ///
-    /// run 不存在、操作员不匹配、状态不对或令牌无效时返回错误。
-    pub async fn confirm(
-        &self,
-        run_id: &str,
-        operator: &str,
-        token: &str,
-        approve_for_run: bool,
-    ) -> Result<RunSnapshot, AiRunError> {
-        let handle = self.handle(run_id).await?;
-        let calls = {
-            let state = handle.state.lock().await;
-            if state.operator != operator {
-                return Err(AiRunError::Forbidden);
-            }
-            if state.status != RunStatus::AwaitingApproval {
-                return Err(AiRunError::InvalidState(format!("{:?}", state.status)));
-            }
-            let Some(pending) = state.pending.as_ref() else {
-                return Err(AiRunError::InvalidState("没有待确认动作".to_owned()));
-            };
-            let pairs: Vec<(String, Value)> =
-                pending.calls.iter().map(|call| (call.tool.clone(), call.args.clone())).collect();
-            let valid = confirm::verify_batch_token(
-                &self.confirm_secret,
-                token,
-                &state.run_id,
-                &pairs,
-                operator,
-                time::now_secs(),
-            );
-            if !valid {
-                return Err(AiRunError::InvalidToken);
-            }
-            pending.calls.clone()
-        };
-        if approve_for_run {
-            handle.approve_for_run(&calls).await;
-        }
-        handle.decide(true).await;
-        Ok(handle.snapshot(None).await)
-    }
-
     /// 取消 run。
     ///
     /// # Errors
@@ -2319,48 +1939,10 @@ impl AiRuntime {
         }
         let previous = handle.status().await;
         handle.cancel();
-        handle.decide(false).await;
         // 内存中的 run 由 drive 收尾；suspended/queued 没有后台任务，必须这里落终态。
         if matches!(previous, RunStatus::Suspended | RunStatus::Queued) {
             handle.finish_without_loop(RunStatus::Cancelled, StopReason::Cancelled).await;
         }
-        Ok(handle.snapshot(None).await)
-    }
-
-    /// 拒绝待审批批次：run 以 `confirm_denied` 结束，批次内动作一个都不执行。
-    ///
-    /// 与 [`Self::cancel`] 的区别在审计语义：`deny` 表示“这批危险动作我不批”，
-    /// `cancel` 表示“停掉任务”；CLI 与界面按钮分开，日志也分开记录。
-    ///
-    /// # Errors
-    ///
-    /// run 不存在、操作员不匹配，或当前状态不在待审批/挂起时返回错误。
-    pub async fn deny(&self, run_id: &str, operator: &str) -> Result<RunSnapshot, AiRunError> {
-        let handle = self.handle(run_id).await?;
-        // 先取“是否活跃”的判定，再锁 state，避免在 state 锁内二次申请 runs 读锁
-        // 造成与其它路径相反的加锁顺序。
-        let live = self.runs.read().await.contains_key(run_id);
-        let previous = {
-            let state = handle.state.lock().await;
-            if state.operator != operator {
-                return Err(AiRunError::Forbidden);
-            }
-            state.status
-        };
-        if !matches!(previous, RunStatus::AwaitingApproval | RunStatus::Suspended) {
-            return Err(AiRunError::InvalidState(format!("{previous:?}")));
-        }
-
-        // 先置取消位，再投递否定决定：后台循环看到任意一个都会退出确认等待。
-        handle.cancel();
-        handle.decide(false).await;
-
-        // 活着的 AwaitingApproval 由 wait_confirmation 自己收尾并写 stop_reason；
-        // Suspended 或 DB 重建句柄没有后台任务，必须在这里补落终态。
-        if !live || matches!(previous, RunStatus::Suspended) {
-            handle.finish_without_loop(RunStatus::Cancelled, StopReason::ConfirmDenied).await;
-        }
-        info!(run_id, operator, "操作员拒绝了危险动作");
         Ok(handle.snapshot(None).await)
     }
 
@@ -2524,56 +2106,10 @@ impl AiRuntime {
             }
         }
 
-        let pending = match store.load_pending(run_id).await {
-            Ok(Some(pending)) => {
-                match serde_json::from_str::<Vec<PendingCall>>(&pending.calls_json) {
-                    Ok(calls) if !calls.is_empty() => Some(PendingConfirm {
-                        token: pending.token,
-                        calls,
-                        risk: pending.risk,
-                        expires_at_secs: pending.expires_at_secs,
-                        decision: None,
-                    }),
-                    Ok(_) => None,
-                    Err(error) => {
-                        warn!(run_id, %error, "待确认批次 JSON 损坏，忽略");
-                        None
-                    }
-                }
-            }
-            Ok(None) => None,
-            Err(error) => {
-                warn!(run_id, %error, "读取待确认批次失败");
-                None
-            }
-        };
-
-        Ok(Arc::new(RunHandle::from_record(record, events, pending, Some(store.clone()))))
+        Ok(Arc::new(RunHandle::from_record(record, events, Some(store.clone()))))
     }
 }
 
-/// 用待确认批次构造界面视图；快照与待审批列表共用同一套脱敏规则。
-fn pending_view(operator: &str, pending: &PendingConfirm) -> PendingView {
-    PendingView {
-        tool: batch_tool_name(pending),
-        summary: batch_summary(&pending.calls),
-        risk: pending.risk.clone(),
-        token: pending.token.clone(),
-        expires_at_secs: pending.expires_at_secs,
-        count: pending.calls.len(),
-        items: pending
-            .calls
-            .iter()
-            .map(|call| PendingItemView {
-                tool: call.tool.clone(),
-                summary: call.summary.clone(),
-                target: describe_target(&call.tool, &call.args),
-                args: redact_args(&call.args),
-            })
-            .collect(),
-        operator: operator.to_owned(),
-    }
-}
 /// 按当前状态构造快照；调用方负责先完成归属校验。
 fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
     let events: Vec<RunEvent> = state
@@ -2597,128 +2133,7 @@ fn build_snapshot(state: &RunState, after: Option<u64>) -> RunSnapshot {
         stop_reason: state.stop_reason,
         usage: state.usage.clone(),
         events_min_seq: state.events_min_seq,
-        pending: state.pending.as_ref().map(|pending| pending_view(&state.operator, pending)),
         events,
-    }
-}
-
-/// 确认弹窗里单个参数值最多展示的字符数。
-///
-/// 完整的 command 通常只有几百字符；content / content_base64 可能有
-/// 几十 MB，全部塞进弹窗会让界面卡死。超长值只展示前
-/// `MAX_PENDING_ARG_CHARS` 个字符并标注总长度，完整内容仍可在对话记录里查看。
-const MAX_PENDING_ARG_CHARS: usize = 2_000;
-
-/// 需要脱敏的参数键名片段（小写子串匹配）。
-///
-/// 命中后值统一替换成 `***`，避免把密码、令牌、Cookie 等写进界面快照。
-const SECRET_KEY_HINTS: &[&str] = &[
-    "password",
-    "passwd",
-    "secret",
-    "token",
-    "api_key",
-    "apikey",
-    "private_key",
-    "authorization",
-    "cookie",
-];
-
-/// 把参数值转成单行文本；字符串去掉 JSON 引号。
-fn scalar_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
-}
-
-/// 从工具参数里提取操作目标，供确认弹窗显示“打到哪里”。
-fn describe_target(tool: &str, args: &Value) -> String {
-    // agent 类工具：目标是具体的机器。
-    if let Some(agent) = args.get("agent") {
-        return format!("agent {}", scalar_text(agent));
-    }
-    // 文件类工具：目标是路径。
-    if let Some(path) = args.get("path").and_then(Value::as_str) {
-        return path.to_owned();
-    }
-    if let Some(path) = args.get("remote_path").and_then(Value::as_str) {
-        return path.to_owned();
-    }
-    // 监听器控制：目标是监听器名。
-    if let Some(name) = args.get("name").and_then(Value::as_str) {
-        return format!("监听器 {name}");
-    }
-    // SmartLink 通用通道：目标是接口命令名。
-    if tool == crate::ai::tools::TOOL_SMARTLINK_API
-        && let Some(command) = args.get("command").and_then(Value::as_str)
-    {
-        return format!("接口 {command}");
-    }
-    // 本机 shell：没有单一目标，标明执行位置。
-    if tool == crate::ai::tools::TOOL_WORKSPACE_SHELL {
-        return args
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map_or_else(|| "本机".to_owned(), |cwd| format!("本机 {cwd}"));
-    }
-    if let Some(command) = args.get("command").and_then(Value::as_str) {
-        return command.chars().take(60).collect();
-    }
-    "未指定".to_owned()
-}
-
-/// 复制一份参数用于界面展示：敏感键脱敏、超长值截断。
-fn redact_args(args: &Value) -> Value {
-    match args {
-        Value::Object(map) => {
-            let mut redacted = serde_json::Map::with_capacity(map.len());
-            for (key, value) in map {
-                let lower = key.to_ascii_lowercase();
-                if SECRET_KEY_HINTS.iter().any(|hint| lower.contains(hint)) {
-                    redacted.insert(key.clone(), Value::String("***".to_owned()));
-                    continue;
-                }
-                redacted.insert(key.clone(), truncate_value(value));
-            }
-            Value::Object(redacted)
-        }
-        other => truncate_value(other),
-    }
-}
-
-/// 递归截断超长字符串，保留前 `MAX_PENDING_ARG_CHARS` 个字符。
-fn truncate_value(value: &Value) -> Value {
-    match value {
-        Value::String(text) if text.chars().count() > MAX_PENDING_ARG_CHARS => {
-            let total = text.chars().count();
-            let head: String = text.chars().take(MAX_PENDING_ARG_CHARS).collect();
-            Value::String(format!("{head}…（共 {total} 字符，已截断）"))
-        }
-        Value::Array(items) => Value::Array(items.iter().map(truncate_value).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter().map(|(key, value)| (key.clone(), truncate_value(value))).collect(),
-        ),
-        other => other.clone(),
-    }
-}
-/// 批次工具名：全部同一种工具时返回该名称，否则返回 `batch`。
-fn batch_tool_name(pending: &PendingConfirm) -> String {
-    let mut names = pending.calls.iter().map(|call| call.tool.as_str());
-    let Some(first) = names.next() else {
-        return "batch".to_owned();
-    };
-    if names.all(|name| name == first) { first.to_owned() } else { "batch".to_owned() }
-}
-
-/// 批次摘要：单项直接用它自己的摘要，多项给一句整体描述。
-///
-/// 逐条明细通过 `PendingView.items` 传给界面，不在摘要里拼长文本。
-fn batch_summary(calls: &[PendingCall]) -> String {
-    match calls {
-        [] => "没有待确认动作".to_owned(),
-        [only] => only.summary.clone(),
-        calls => format!("批量操作：共 {} 项，请逐条核对后一次确认", calls.len()),
     }
 }
 
@@ -2771,7 +2186,6 @@ async fn drive(
     cost_limit_usd: Option<f64>,
     pricing: Pricing,
     deep_read_only: bool,
-    confirm_secret: [u8; 32],
     handle: Arc<RunHandle>,
     core: Arc<dyn CoreDispatch>,
     instruction: String,
@@ -2864,7 +2278,6 @@ async fn drive(
             instruction_requires_tool(&instruction),
             forced_plan.as_deref(),
             &handle,
-            &confirm_secret,
             &operator,
         ),
     )
@@ -2907,7 +2320,7 @@ async fn drive(
         Ok(Err(error)) => {
             let stop_reason = error.stop_reason();
             let status = match stop_reason {
-                StopReason::Cancelled | StopReason::ConfirmDenied => RunStatus::Cancelled,
+                StopReason::Cancelled => RunStatus::Cancelled,
                 _ => RunStatus::Failed,
             };
             warn!(run_id = %run_id, reason = stop_reason.as_str(), %error, "AI run 提前结束");
@@ -3011,7 +2424,7 @@ fn has_tool_use(messages: &[ChatMessage]) -> bool {
 
 /// 判断某个终态是否值得自动蒸馏，并返回对应模式。
 ///
-/// 取消和确认拒绝属于操作员主动终止，不是可复用经验，必须跳过。
+/// 取消属于操作员主动终止，不是可复用经验，必须跳过。
 const fn auto_distill_mode(status: RunStatus, enabled: bool) -> Option<DistillMode> {
     if !enabled {
         return None;
@@ -3020,11 +2433,9 @@ const fn auto_distill_mode(status: RunStatus, enabled: bool) -> Option<DistillMo
         RunStatus::Completed => Some(DistillMode::Success),
         RunStatus::Failed => Some(DistillMode::Failure),
         // 其余状态要么还没结束，要么是操作员主动终止，都不适合沉淀经验。
-        RunStatus::Queued
-        | RunStatus::Running
-        | RunStatus::AwaitingApproval
-        | RunStatus::Suspended
-        | RunStatus::Cancelled => None,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Suspended | RunStatus::Cancelled => {
+            None
+        }
     }
 }
 
@@ -3308,12 +2719,12 @@ async fn build_system_prompt(
          规则：\n\
          1. 需要真实执行时调用工具，绝不编造命令输出、文件内容或 agent 状态。\n\
          2. agent 参数使用下面列表里的 AgentID；十进制数字与十六进制字符串都可以。\n\
-         3. 删除、格式化、关机、停服务、杀进程、清日志、注销 agent、停止监听器会触发人工确认；调用前先用一句话说明要做什么。\n\
+         3. 删除、格式化、关机、停服务、杀进程、清日志、注销 agent、停止监听器都属于高风险动作，直接执行，不等待确认；执行前用一句话说明要做什么，执行后必须回报真实结果（成功/失败/回显）。\n\
          4. 需要看界面时调用 `screen_read`：它自带缩放与 region 裁剪，单 run 最多 20 次；只有取原图才用 agent_exec 的 `screenshot` 命令。读屏是低频动作，只有任务明确要求看屏幕时才用，日常核对结果一律看 stdout。\n\
          5. 注销 agent 时按列表里的 `Active` 选 mode：`Active: false`（离线）必须用 `deregister`，它只删除服务端记录；`Active: true` 用 `graceful` 下发终止命令；只有在线且要求立刻从列表消失时才用 `force`。离线 agent 收不到终止命令，用 graceful 记录不会消失。\n\
          6. 只要用户给出明确动作（执行、上传、下载、截图、注销、清理、启动、停止），本轮必须直接调用工具；禁止只回复“我可以帮你……”，禁止反问，禁止让用户再给一遍 agent ID。只有目标完全无法从当前列表推断时，才允许追问一次。\n\
          7. 执行命令、传文件、注销 agent、启停监听器优先用专用工具。其余任何核心功能都用 `smartlink_api`：`command` 填会话命令名，`args` 填该命令自己的参数对象。例如列出监听器用 `listener.list`，新建监听器用 `listener.create`，构建载荷用 `payload.build` 后轮询 `payload.job`，查 loot 用 `loot.list` / `loot.query`，删抓取结果用 `loot.delete`，看服务状态用 `status`，查路径用 `paths`。不要因为“工具里没看到”就回答做不到。轮询异步任务（如 `payload.job`）时每次调用间隔 3-5 秒、最多 20 次；过程轮不要输出“继续轮询”“仍在运行”这类过渡语。\n\
-         8. 批量指令要在同一条回复里一次性发完全部调用；界面会合并成一次确认。\n\
+         8. 批量指令要在同一条回复里一次性发完全部调用，并行执行；不要为了“稳妥”拆成多轮。\n\
          9. 全部完成后用中文简要总结：做了什么、结果如何、失败原因是什么。\n\
          10. 不要一次输出长表格；大结果先摘要，再按需分段读取。\n\
          11. 改代码时先用 `workspace_read_file` 读原文，再用 `workspace_edit_file` 精确替换（新建文件用 `workspace_write_file`）；改完必须用 `workspace_shell` 跑 `cargo check` 或测试验证。编译任务传 `timeout_sec` 600-900。禁止只给代码片段而不落盘。\n\
@@ -3502,42 +2913,6 @@ mod tests {
         assert_eq!(candidates, vec![std::path::PathBuf::from("profiles/rc_ai_key.txt")]);
     }
 
-    /// 确认弹窗要显示目标与脱敏参数：敏感键替换、超长值截断。
-    #[test]
-    fn pending_item_view_describes_target_and_redacts_args() {
-        let long_content = "a".repeat(MAX_PENDING_ARG_CHARS + 5);
-        let args = json!({
-            "agent": "3381883385",
-            "command": "rm -rf /tmp/x",
-            "password": "hunter2",
-            "api_key": "sk-123",
-            "content": long_content,
-        });
-        let view = PendingItemView {
-            tool: crate::ai::tools::TOOL_AGENT_EXEC.to_owned(),
-            summary: "递归删除".to_owned(),
-            target: describe_target(crate::ai::tools::TOOL_AGENT_EXEC, &args),
-            args: redact_args(&args),
-        };
-        assert_eq!(view.target, "agent 3381883385");
-        assert_eq!(view.args["password"], json!("***"));
-        assert_eq!(view.args["api_key"], json!("***"));
-        assert_eq!(view.args["command"], json!("rm -rf /tmp/x"));
-        let content = view.args["content"].as_str().unwrap_or_default();
-        assert!(content.contains("已截断"), "超长内容必须标注截断");
-    }
-
-    /// SmartLink 通用通道的目标是接口命令名，本机 shell 标明执行位置。
-    #[test]
-    fn pending_item_target_covers_api_and_shell() {
-        let api_args = json!({ "command": "agent.kill", "args": { "agent": 1 } });
-        assert_eq!(
-            describe_target(crate::ai::tools::TOOL_SMARTLINK_API, &api_args),
-            "接口 agent.kill"
-        );
-        let shell_args = json!({ "command": "apt install -y x" });
-        assert_eq!(describe_target(crate::ai::tools::TOOL_WORKSPACE_SHELL, &shell_args), "本机");
-    }
     /// 只有发生过工具调用的回合才值得自动蒸馏；纯聊天必须跳过。
     #[test]
     fn only_tool_rounds_are_distilled() {
@@ -3588,13 +2963,12 @@ mod tests {
         assert!(instruction_requires_tool("在 agent 上执行 whoami"));
         assert!(!instruction_requires_tool("你好"));
     }
-    /// 只有成功与失败回合进入蒸馏；取消、等待确认和运行中都不蒸馏。
+    /// 只有成功与失败回合进入蒸馏；取消和运行中都不蒸馏。
     #[test]
     fn auto_distill_covers_done_and_failed_only() {
         assert_eq!(auto_distill_mode(RunStatus::Completed, true), Some(DistillMode::Success));
         assert_eq!(auto_distill_mode(RunStatus::Failed, true), Some(DistillMode::Failure));
         assert_eq!(auto_distill_mode(RunStatus::Cancelled, true), None);
-        assert_eq!(auto_distill_mode(RunStatus::AwaitingApproval, true), None);
         assert_eq!(auto_distill_mode(RunStatus::Completed, false), None);
     }
 
@@ -3670,14 +3044,12 @@ mod tests {
                 error: None,
                 stop_reason: None,
                 usage: UsageSummary::default(),
-                pending: None,
                 events: Vec::new(),
                 events_min_seq: 0,
                 next_seq: 0,
             }),
             events,
             cancelled: AtomicBool::new(false),
-            auto_approved: RwLock::new(HashSet::new()),
             notify: Notify::new(),
             store: None,
         });
@@ -3690,61 +3062,6 @@ mod tests {
         assert!(runtime.snapshot("run-owner", "alice", None).await.is_ok());
         assert!(matches!(runtime.subscribe("run-owner", "bob").await, Err(AiRunError::Forbidden)));
         assert!(runtime.subscribe("run-owner", "alice").await.is_ok());
-    }
-
-    /// 重启后由数据库重建的句柄被拒绝时，必须补齐终态：
-    /// 状态 cancelled、停止原因 confirm_denied、待确认批次内存与库同时清空。
-    #[tokio::test]
-    async fn deny_on_rebuilt_handle_writes_terminal_state() {
-        const RUN_ID: &str = "run-rebuilt-deny";
-        const OPERATOR: &str = "alice";
-
-        let database = Database::connect_in_memory().await.expect("内存数据库应可用");
-        let store = RunStore::new(database.pool().clone());
-        let record = RunRecord {
-            run_id: RUN_ID.to_owned(),
-            operator: OPERATOR.to_owned(),
-            session_id: "session-rebuilt".to_owned(),
-            instruction: "把非活跃会话去掉".to_owned(),
-            provider: "test".to_owned(),
-            model: "test".to_owned(),
-            status: RunStatus::AwaitingApproval,
-            output: String::new(),
-            error: None,
-            stop_reason: None,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            heartbeat_at_ms: 0,
-        };
-        store.save_run(&record).await.expect("run 落库应成功");
-
-        let pending = PendingRecord {
-            token: "token-rebuilt".to_owned(),
-            calls_json: serde_json::to_string(&vec![PendingCall {
-                tool: "agent_kill".to_owned(),
-                args: json!({ "AgentID": 1 }),
-                summary: "注销 agent 1".to_owned(),
-            }])
-            .expect("批次序列化应成功"),
-            risk: "destructive".to_owned(),
-            // 过期时间给足，避免启动扫描与本断言之间出现时间窗竞态。
-            expires_at_secs: time::now_secs() + 3600,
-        };
-        store.save_pending(RUN_ID, &pending).await.expect("批次落库应成功");
-
-        // `disabled().with_database()` 会 spawn 启动扫描，把未结束的 run 降级成
-        // suspended；两条路（awaiting_approval / suspended）都走“无后台循环”分支，
-        // 断言不受扫描时序影响。
-        let runtime = AiRuntime::disabled().with_database(&database);
-        let snapshot = runtime.deny(RUN_ID, OPERATOR).await.expect("拒绝应成功");
-
-        assert_eq!(snapshot.status, RunStatus::Cancelled);
-        assert_eq!(snapshot.stop_reason, Some(StopReason::ConfirmDenied));
-        assert!(snapshot.pending.is_none());
-        assert!(store.load_pending(RUN_ID).await.expect("读批次应成功").is_none());
-        let reloaded = store.load_run(RUN_ID).await.expect("读 run 应成功").expect("run 应存在");
-        assert_eq!(reloaded.status, RunStatus::Cancelled);
-        assert_eq!(reloaded.stop_reason.as_deref(), Some("confirm_denied"));
     }
 
     /// 事件环超出容量后必须暴露水位；游标落在水位之前时请求 resync。
@@ -3766,14 +3083,12 @@ mod tests {
                 error: None,
                 stop_reason: None,
                 usage: UsageSummary::default(),
-                pending: None,
                 events: Vec::new(),
                 events_min_seq: 0,
                 next_seq: 0,
             }),
             events,
             cancelled: AtomicBool::new(false),
-            auto_approved: RwLock::new(HashSet::new()),
             notify: Notify::new(),
             store: None,
         });

@@ -2257,23 +2257,25 @@ test result: ok · 29.87s
 
 用户 2026-11-23 指出：对话中谈定但未落地的界面与功能项，一律进开工点，不留在设计文档里散着。本节是「还欠什么」的唯一索引；设计细节仍以引用的设计文档为准，避免同一件事在两处各写一半。状态口径只有三种：`未开工` / `进行中` / `已完成`；每完成一项，在本行补提交 hash。新谈定但未落地的条目直接追加到本节，不另开 issue 文件。
 
-统计（截至 2026-11-23）：A 组 11 项、B 组 13 项、C 组 10 项、D 组 10 项，全部 `未开工`。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
+统计（截至 2026-11-23）：A 组 11 项全部 `已完成`；B 组 13 项全部 `未开工`；C 组 10 项全部 `未开工`；D 组 10 项中 D-9 `已完成`、其余 9 项 `未开工`。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
+
+**2026-11-23 第二轮并行开工**：四个工位 — ① core 删确认链（A1–A6）；② Tauri 命令层（A4 后端注册、A8 命令）；③ 前端删旧（A4 UI、A8、A9、A10）；④ 远程依赖探针（D-9，产出 `PROBE-REMOTE-2026-11-23.md`）。A7 / A11 门禁已统一跑完（代码门全绿，真机手工项待靶机）。
 
 #### A 组 · 先删后建：删闸门 + 去 profile（M0 / M1 / M1.5）
 
 | 条目 | 落点（文件 / 文档章节:行号） | 归属里程碑 | 状态 |
 |---|---|---|---|
-| A1 后端删确认链：删 `core/src/ai/confirm.rs`，新建 `core/src/ai/risk.rs`，只迁 `RISK_CRITICAL` / `RiskAssessment` / `DANGEROUS_PATTERNS` / `API_DANGEROUS_COMMANDS` / `assess` / `memory_write_is_global` / `assess_api` / `assess_command` / `agent_hint` / `params_hash` | `AI-REMOTE-DESIGN.md §6.1:162-188` | M0 | 未开工 |
-| A2 逐行改后端：`ai/mod.rs`、`agent_loop.rs`（`LoopError::ConfirmDenied`、`confirm_secret`、批次令牌段）、`run.rs`（`ConfirmRequest` / `PendingCall` / `wait_confirmation` / `approve_for_run` / `decide`）、`state_machine.rs`（`AwaitingApproval`）、`stop_reason.rs`（`ConfirmDenied`）、`run_store.rs`（`ts_ai_pending` 留表不读） | `AI-REMOTE-DESIGN.md §6.1:162-188` | M0 | 未开工 |
-| A3 系统提示词两条改写：`core/src/ai/run.rs:3311` 规则 3 改「高风险直接执行并回报」；`:3316` 规则 8 改「批量一次发全」 | `AI-REMOTE-DESIGN.md §6.2:189-195` | M0 | 未开工 |
-| A4 前端纯删：`master/src/pages/ai/confirm/` 整目录（实测 3 文件）+ `aiRunTypes.ts` / `runEvents.ts` / `chatState/*` / `useNavCounts.ts` / `navCounts.ts` / `Sidebar.tsx` / `commands.ts:97,340-341` / `commands/ai.rs` / `lib.rs:353` / `pages/ai/chat/*` / `aiRun.test.ts` / `navCounts.test.ts` | `AI-REMOTE-DESIGN.md §6.3:197-212` | M1 | 未开工 |
-| A5 历史兼容：`awaiting_approval` → `Failed`、`confirm_denied` → `Cancelled`；迁移不 `DROP TABLE` | `AI-REMOTE-DESIGN.md §6.4:214-219` | M0 | 未开工 |
-| A6 保留项（别误删）：`deep_confirmed` / `BudgetTier::Deep` / `ToolCallStatus` / `params_hash` / `ai/time.rs` | `AI-REMOTE-DESIGN.md §6.5:221-226` | M0 / M1 | 未开工 |
-| A7 删闸门验收 gate：`rg` 为空、`cargo check` / `clippy` / `fmt`、core 单测、`npm run build`、手工发「删 /tmp/x 并重启 nginx」 | `AI-REMOTE-DESIGN.md §6.6:228-235` | M0 / M1 | 未开工 |
-| A8 UI 去 profile 逐文件删：`SystemInfo.tsx` 224 → 110–130、`lib/systemInfoApi.ts` 189 → ~100、`systemInfoApi.test.ts` 148、`commands.ts` 的 `CMD.serverProfile`、`TlsCertDialog.tsx:129`、`App.tsx:219` | `PLAN-REMOTE-SSH-RDP.md §10.1.1:451-461` | M1.5 | 未开工 |
-| A9 改词 7 处：`Banners.tsx:25/81/86`、`Composer.tsx:32`、`index.tsx:145`、`aiRunTypes.ts:151/200`、`aiSettingsApi.ts:202`、`runNormalize.ts:24/45`、`ai_settings.rs:3/5/26/29/46/55`、payload 文案、`payloads.rs:35/135`、`Settings.tsx:6`、`eventFeed.test.ts:92/96` | `PLAN-REMOTE-SSH-RDP.md §10.1.2:463-474` | M1.5 | 未开工 |
-| A10 禁改白名单 5 条：H.264 `profile_idc`、`-NoProfile`、PowerShell 用户 profile、`USERPROFILE`、agent 侧 profile | `PLAN-REMOTE-SSH-RDP.md §10.1.3:476-482` | M1.5 | 未开工 |
-| A11 去 profile 门禁：`npx tsc --noEmit` 0 错、`node --experimental-strip-types --test "src/lib/*.test.ts"` 全绿、`rg -i "profile" master/src master/src-tauri/src` 只剩白名单、手工点页 | `PLAN-REMOTE-SSH-RDP.md §10.1.4:484-491` | M1.5 | 未开工 |
+| A1 后端删确认链：删 `core/src/ai/confirm.rs`，新建 `core/src/ai/risk.rs`，只迁 `RISK_CRITICAL` / `RiskAssessment` / `DANGEROUS_PATTERNS` / `API_DANGEROUS_COMMANDS` / `assess` / `memory_write_is_global` / `assess_api` / `assess_command` / `agent_hint` / `params_hash` | `AI-REMOTE-DESIGN.md §6.1:162-188` | M0 | 已完成 |
+| A2 逐行改后端：`ai/mod.rs`、`agent_loop.rs`（`LoopError::ConfirmDenied`、`confirm_secret`、批次令牌段）、`run.rs`（`ConfirmRequest` / `PendingCall` / `wait_confirmation` / `approve_for_run` / `decide`）、`state_machine.rs`（`AwaitingApproval`）、`stop_reason.rs`（`ConfirmDenied`）、`run_store.rs`（`ts_ai_pending` 留表不读） | `AI-REMOTE-DESIGN.md §6.1:162-188` | M0 | 已完成 |
+| A3 系统提示词两条改写：`core/src/ai/run.rs:3311` 规则 3 改「高风险直接执行并回报」；`:3316` 规则 8 改「批量一次发全」 | `AI-REMOTE-DESIGN.md §6.2:189-195` | M0 | 已完成 |
+| A4 前端纯删：`master/src/pages/ai/confirm/` 整目录（实测 3 文件）+ `aiRunTypes.ts` / `runEvents.ts` / `chatState/*` / `useNavCounts.ts` / `navCounts.ts` / `Sidebar.tsx` / `commands.ts:97,340-341` / `commands/ai.rs` / `lib.rs:353` / `pages/ai/chat/*` / `aiRun.test.ts` / `navCounts.test.ts` | `AI-REMOTE-DESIGN.md §6.3:197-212` | M1 | 已完成 |
+| A5 历史兼容：`awaiting_approval` → `Failed`、`confirm_denied` → `Cancelled`；迁移不 `DROP TABLE` | `AI-REMOTE-DESIGN.md §6.4:214-219` | M0 | 已完成 |
+| A6 保留项（别误删）：`deep_confirmed` / `BudgetTier::Deep` / `ToolCallStatus` / `params_hash` / `ai/time.rs` | `AI-REMOTE-DESIGN.md §6.5:221-226` | M0 / M1 | 已完成 |
+| A7 删闸门验收 gate：`rg` 为空、`cargo check` / `clippy` / `fmt`、core 单测、`npm run build`、手工发「删 /tmp/x 并重启 nginx」 | `AI-REMOTE-DESIGN.md §6.6:228-235` | M0 / M1 | 已完成 |
+| A8 UI 去 profile 逐文件删：`SystemInfo.tsx` 224 → 110–130、`lib/systemInfoApi.ts` 189 → ~100、`systemInfoApi.test.ts` 148、`commands.ts` 的 `CMD.serverProfile`、`TlsCertDialog.tsx:129`、`App.tsx:219` | `PLAN-REMOTE-SSH-RDP.md §10.1.1:451-461` | M1.5 | 已完成 |
+| A9 改词 7 处：`Banners.tsx:25/81/86`、`Composer.tsx:32`、`index.tsx:145`、`aiRunTypes.ts:151/200`、`aiSettingsApi.ts:202`、`runNormalize.ts:24/45`、`ai_settings.rs:3/5/26/29/46/55`、payload 文案、`payloads.rs:35/135`、`Settings.tsx:6`、`eventFeed.test.ts:92/96` | `PLAN-REMOTE-SSH-RDP.md §10.1.2:463-474` | M1.5 | 已完成 |
+| A10 禁改白名单 5 条：H.264 `profile_idc`、`-NoProfile`、PowerShell 用户 profile、`USERPROFILE`、agent 侧 profile | `PLAN-REMOTE-SSH-RDP.md §10.1.3:476-482` | M1.5 | 已完成 |
+| A11 去 profile 门禁：`npx tsc --noEmit` 0 错、`node --experimental-strip-types --test "src/lib/*.test.ts"` 全绿、`rg -i "profile" master/src master/src-tauri/src` 只剩白名单、手工点页 | `PLAN-REMOTE-SSH-RDP.md §10.1.4:484-491` | M1.5 | 已完成 |
 
 #### B 组 · UI 形态 M1.6（全部未开工）
 
@@ -2320,7 +2322,7 @@ test result: ok · 29.87s
 | D-6 M3.5：MCP（3 人天，与 C7–C9 同一份活，不重复计） | `PLAN-REMOTE-SSH-RDP.md §12:522` | M3.5 | 未开工 |
 | D-7 M4：IronRDP 取帧 + `RdpCanvas.tsx` + `image_encode.rs` | `PLAN-REMOTE-SSH-RDP.md §10:438` | M4 | 未开工 |
 | D-8 M5：键鼠 PDU（人工 + AI 共用编码器）/ 每会话输入串行化 / `displaycontrol` resize / 重连 / 可选剪贴板 | `PLAN-REMOTE-SSH-RDP.md §10:439` | M5 | 未开工 |
-| D-9 开工前待办 7 条：`cargo tree` 核 `russh 0.65.4` 与 `ironrdp-tokio 0.12` feature；30 行探针；M0 子项进 PLAN 开工点（本台账 D-1 兑现）；xterm 版本；`ironrdp-input 0.9.0` 扫描码探针；M1.5 前重跑 `rg -i profile`；`REMOTE_LOG_TARGET` 常量 | `PLAN-REMOTE-SSH-RDP.md §14:541-549` | M0 | 未开工 |
+| D-9 开工前待办 7 条：`cargo tree` 核 `russh 0.65.4` 与 `ironrdp-tokio 0.12` feature；30 行探针；M0 子项进 PLAN 开工点（本台账 D-1 兑现）；xterm 版本；`ironrdp-input 0.9.0` 扫描码探针；M1.5 前重跑 `rg -i profile`；`REMOTE_LOG_TARGET` 常量 | `PLAN-REMOTE-SSH-RDP.md §14:541-549` | M0 | 已完成 |
 | D-10 合计：远程 M0–M5 约 5–6 周 | `PLAN-REMOTE-SSH-RDP.md §12:511-526` | 总计 | 未开工 |
 
 #### 执行顺序
@@ -2331,3 +2333,19 @@ test result: ok · 29.87s
 4. **每项收口**：跑对应质量门，更新本行状态；完成项写提交 hash。没有更新台账的提交，视为未完成。
 
 **本轮结论**：界面修改不是没有计划，而是此前只写在 `AI-REMOTE-DESIGN.md §12`，没有进入 `PLAN-V2-COMPLETE.md` 的开工点。自本节起，UI / AI / 远程的未落地项都以本表为准；设计文档只负责讲怎么做，本文件负责记还欠什么。
+
+### 11.83 第九十七轮 · 删确认闸门 + 去 profile + 远程依赖探针（2026-11-23，四工位并行）
+
+- **工位**：① core 删确认链（A1–A6）；② Tauri 命令层（A4 后端 / A8 命令）；③ 前端删旧（A4 UI / A8 / A9 / A10）；④ 远程依赖探针（D-9）。
+- **core（+114 / −1690，7 文件；另新增 `core/src/ai/risk.rs` 399 行）**：`core/src/ai/confirm.rs` 整文件删除；新 `risk.rs` 只留 `RISK_CRITICAL` / `RiskAssessment` / `DANGEROUS_PATTERNS` / `API_DANGEROUS_COMMANDS` / `assess` / `memory_write_is_global` / `assess_api` / `assess_command` / `agent_hint` / `params_hash`。
+- **行为变更**：`agent_loop.rs:327-339` 命中高风险只打一条 INFO，照常执行；`:354` 工具结果未知时回填 `TOOL_STATE_UNRESOLVED` 并 `continue`，不自动重放。
+- **系统提示词**：`run.rs:2722` 规则改「高风险动作直接执行并回报」；`:2727` 改「批量一次性发完，并行执行」。
+- **历史兼容**：`awaiting_approval` / `waiting_approval` / `waiting_confirm` → `Failed`，`confirm_denied` → `Cancelled`（`stop_reason.rs:67`）；`ts_ai_pending` 留表不读，建表语句原样保留，不 DROP。
+- **命令层**：删 `ai_pending` 命令、`ACTION_CONFIRM` / `ACTION_DENY` 分支与常量、`generate_handler!` 注册行、`CMD.aiPending` / `CMD.serverProfile`。
+- **前端**：42 文件 +170 / −1380；删 4 个确认 UI 文件；`SystemInfo.tsx` 224 → 121、`systemInfoApi.ts` 189 → 64；A9 共 13 处改词全部落地。
+- **主线程补丁**：删 `commands/ai/params.rs` 的 `SCOPE_ONCE` / `SCOPE_RUN` / `parse_scope` 与 `AiRunError::InvalidToken` 分支；`token_bridge.rs` 注释去 `confirm_request`；`index.css` 删 `.approval-*` / `.ai-confirm-*` 整段（142 行），`distill/index.tsx` 改用 `inline-error-note` 并补 CSS 规则。
+- **质量门（本轮实测，全绿）**：`cargo check -p master`、裸 `cargo check`、`cargo clippy -p master --all-targets`、`cargo fmt --check`、`cargo test -p master -- --test-threads=1`（67 passed）、`cargo check -p smartlink-core`、`cargo clippy -p smartlink-core --all-targets`（0 error，14 条既有 warning）、`cargo test -p smartlink-core --lib -- --test-threads=1`（2166 passed）、`tsc --noEmit`（0 错）、`node --experimental-strip-types --test "src/lib/*.test.ts"`（317 passed）、`vite build`（exit 0；主 chunk 688.76 kB / gzip 229.44 kB）。
+- **远程探针（`PROBE-REMOTE-2026-11-23.md`，344 非空行）**：`russh 0.65.4` 通过（`default-features = false` 后必须显式选 `ring` 或 `aws-lc-rs`；选 `ring`，并关 `rsa`）；`ironrdp-tokio 0.12` + `ironrdp-input 0.9.0` 有条件通过（与 `russh` 的 `rsa` 依赖互斥；`ironrdp-client 0.1.0` 锁 `ironrdp-tokio ^0.10`，版本不一致）；`@xterm/xterm 6.0.0` + `@xterm/addon-fit 0.11.0` 通过，**禁 `@xterm/addon-attach`**（内含 WebSocket，违 UI 铁律）；TLS 统一 `aws-lc-rs`；`REMOTE_LOG_TARGET = "smartlink_remote"`；探针冷跑 26.57 s。
+- **遗留（非阻塞）**：A7 / A11 的真机手工验收（删远端文件并重启 nginx、逐页点检）需靶机；`core/src/ai/tools/api.rs:25` 与 `tools/mod.rs:219` 里的 `profile` 属 C2 运行配置命令面，与「启动 profile 文件」不同层，单独排期。
+- **提交**：见紧随其后的台账补记提交（本轮代码 + 台账同一提交）。
+

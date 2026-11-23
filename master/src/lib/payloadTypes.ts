@@ -66,7 +66,7 @@ export interface ApiPayloadCapabilities {
   platform: string;
 }
 
-/** 提交构建时的请求体；可选字段缺省表示沿用 profile 默认值。 */
+/** 提交构建时的请求体；可选字段缺省表示沿用内置默认值。 */
 export interface PayloadBuildInput {
   /** 嵌入载荷的监听器名 */
   listener: string;

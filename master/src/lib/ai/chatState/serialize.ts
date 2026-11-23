@@ -1,27 +1,11 @@
-//! 对话快照的序列化：裁剪数量、重写标题、清空待确认令牌。
+//! 对话快照的序列化：裁剪数量、重写标题。
 //!
 //! 落盘只保留「下次打开还能继续」所需的最小集合：会话 id、标题、轮次、
 //! 指令、run id、状态与文本。发送中/停止中等本机按钮状态不持久化。
 
 import { AI_CHAT_CONVERSATION_LIMIT, AI_CHAT_STORAGE_VERSION, AI_CHAT_TURN_LIMIT } from "./constants.ts";
 import { normalizeTitle, titleFromTurns } from "./title.ts";
-import type { AiConversation, ChatTurn, PersistedAiChat } from "./types.ts";
-
-/**
- * 复制一轮状态并清空待确认令牌。
- *
- * 待确认 token 是一次性凭证，重启后必然失效；写进 localStorage 既没用
- * 又扩大泄露面，所以任何落盘路径都先过这一层。
- */
-function sanitizeTurn(turn: ChatTurn): ChatTurn {
-  return {
-    ...turn,
-    state: {
-      ...turn.state,
-      pending: null,
-    },
-  };
-}
+import type { AiConversation, PersistedAiChat } from "./types.ts";
 
 /**
  * 序列化对话快照。
@@ -39,9 +23,9 @@ export function serializeAiChat(activeId: string, conversations: AiConversation[
     ...conversation,
     // 标题可能被用户清空：重新从指令推导，列表里不留空标题。
     title: normalizeTitle(conversation.title) || titleFromTurns(conversation.turns, "新会话"),
-    turns: conversation.turns
-      .slice(Math.max(0, conversation.turns.length - AI_CHAT_TURN_LIMIT))
-      .map(sanitizeTurn),
+    turns: conversation.turns.slice(
+      Math.max(0, conversation.turns.length - AI_CHAT_TURN_LIMIT),
+    ),
   }));
   // 选中的会话可能刚好被裁剪掉，此时回落到最后一条，保证 activeId 一定存在。
   const effectiveActive = sanitized.some((conversation) => conversation.id === activeId)

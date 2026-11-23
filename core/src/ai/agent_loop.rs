@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use crate::ai::confirm::{self, CONFIRM_TOKEN_TTL_SECS};
 use crate::ai::memory::MemoryStore;
 use crate::ai::provider::{ProviderClient, ProviderError};
+use crate::ai::risk;
 use crate::ai::run::{RunHandle, ToolClaim};
 use crate::ai::stop_reason::StopReason;
 use crate::ai::tools::runtime::CoreDispatch;
@@ -121,9 +121,6 @@ pub enum LoopError {
     /// 用户取消。
     #[error("任务已取消")]
     Cancelled,
-    /// 危险动作未获确认或确认超时。
-    #[error("危险动作未确认：{0}")]
-    ConfirmDenied(String),
     /// 循环护栏触发（迭代上限 / 重复调用 / 中断）。
     #[error("循环护栏：{0}")]
     Guard(#[from] LoopViolation),
@@ -168,7 +165,6 @@ impl LoopError {
     pub fn stop_reason(&self) -> StopReason {
         match self {
             Self::Cancelled => StopReason::Cancelled,
-            Self::ConfirmDenied(_) => StopReason::ConfirmDenied,
             Self::Guard(LoopViolation::MaxIterations { .. }) => StopReason::MaxTurns,
             Self::Guard(LoopViolation::RepeatedCall { .. }) => StopReason::LoopDetected,
             Self::Guard(LoopViolation::NoProgress { .. }) => StopReason::LoopDetected,
@@ -225,7 +221,6 @@ pub async fn run_loop(
     force_tool_use: bool,
     forced_plan: Option<&[ToolCall]>,
     handle: &RunHandle,
-    confirm_secret: &[u8; 32],
     operator: &str,
 ) -> Result<LoopOutcome, LoopError> {
     let definitions = tools::definitions();
@@ -329,39 +324,17 @@ pub async fn run_loop(
             handle.emit_tool_call(&call.id, &call.name, &call.input).await;
         }
 
-        // 收集本批次危险动作；当前 run 内已批准过的同类动作直接放行。
-        let mut risky: Vec<(String, Value, String)> = Vec::new();
+        // 危险动作不再拦截：命中风险只记一条 INFO，随后照常执行并回报结果。
+        // 单进程单用户部署只有内置工具，风险一律由本地风险表判定。
         for call in &turn.tool_calls {
-            // 单进程单用户部署只有内置工具：风险一律由本地风险表判定。
-            let Some(risk) = confirm::assess(&call.name, &call.input) else {
-                continue;
-            };
-            if handle.is_auto_approved(&call.name, &call.input).await {
-                continue;
-            }
-            risky.push((call.name.clone(), call.input.clone(), risk.summary));
-        }
-
-        // 同一次模型回复里的危险动作合并成一个批次，只弹一次确认。
-        if !risky.is_empty() {
-            let exp_secs = crate::ai::time::now_secs().saturating_add(CONFIRM_TOKEN_TTL_SECS);
-            let scope: Vec<(String, Value)> =
-                risky.iter().map(|(tool, args, _)| (tool.clone(), args.clone())).collect();
-            let token = confirm::issue_batch_token(
-                confirm_secret,
-                &config.run_id,
-                &scope,
-                operator,
-                exp_secs,
-            )
-            .map_err(LoopError::ConfirmDenied)?;
-            let count = risky.len();
-            let approved = handle
-                .wait_confirmation(token, risky, confirm::RISK_CRITICAL.to_owned(), exp_secs)
-                .await;
-            if !approved {
-                warn!(count, "危险动作未确认，终止 run");
-                return Err(LoopError::ConfirmDenied(format!("{count} 项危险动作")));
+            if let Some(risk) = risk::assess(&call.name, &call.input) {
+                info!(
+                    risk = risk.risk,
+                    tool = %call.name,
+                    run_id = %config.run_id,
+                    summary = %risk.summary,
+                    "高风险工具调用直接执行"
+                );
             }
         }
 
@@ -376,8 +349,8 @@ pub async fn run_loop(
             }
             // 重复调用检测必须在执行前：同一调用连发三次就停，别让工具白跑。
             guard.record_call(&call.name, &call.input.to_string())?;
-            // 幂等占位：已完成的调用复用结果；状态未知的调用必须人工确认，
-            // 服务端绝不自动重放可能已经产生副作用的写操作。
+            // 幂等占位：已完成的调用复用结果；状态未知的调用不自动重放——
+            // 上一次执行可能已经产生副作用，重复执行会二次删除或二次下发。
             match handle.claim_tool_call(operator, call).await {
                 ToolClaim::Reuse { content, model_text } => {
                     info!(tool = %call.name, call_id = %call.id, "复用已完成的工具调用结果");
@@ -386,17 +359,23 @@ pub async fn run_loop(
                     messages.push(ChatMessage::tool_result(&call.id, model_text, false));
                     continue;
                 }
-                ToolClaim::NeedsManualConfirmation { call_id, tool, status } => {
+                ToolClaim::Unresolved { call_id, tool, status } => {
                     warn!(
                         %call_id,
                         %tool,
                         status = status.as_str(),
-                        "工具调用需要人工确认，终止本轮"
+                        "上次执行未回填结果，跳过本次调用"
                     );
-                    return Err(LoopError::ConfirmDenied(format!(
-                        "工具调用 {call_id}（{tool}）状态为 {}，需要操作员人工确认",
-                        status.as_str()
-                    )));
+                    // 不自动重放：换来一次错误回填，比重复执行写操作安全。
+                    let payload = json!({
+                        "code": "TOOL_STATE_UNRESOLVED",
+                        "message": "上次执行未回填结果，已跳过，避免重复副作用；请换调用 ID 或显式重试",
+                    });
+                    round_evidence.push_str(&payload.to_string());
+                    handle.finish_tool_call(&call.id, false, &payload).await;
+                    handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
+                    messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
+                    continue;
                 }
                 ToolClaim::Fresh => {}
             }
@@ -771,7 +750,6 @@ mod tests {
             false,
             None,
             &handle,
-            &[0_u8; 32],
             "test-key",
         )
         .await
@@ -819,7 +797,6 @@ mod tests {
             false,
             None,
             &handle,
-            &[0_u8; 32],
             "test-key",
         )
         .await
