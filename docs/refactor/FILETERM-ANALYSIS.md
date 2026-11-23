@@ -174,3 +174,86 @@ Select-String -Path "$env:TEMP\fileterm-src\fileterm-main\apps\tauri\src-tauri\s
 ```
 
 - 结论性判断均可回溯到上面三条命令 + §1 引用的 ADR 文件；「文件读起来不错但没实测」的部分已标注为建议而非事实（如 M3.5 续传方案为本项目设计，不是 fileterm 代码的直接移植）。
+## 7. AI 层对照与增补（第二轮）
+
+### 7.1 结论先行
+
+- 差异的根不在实现，在定位：fileterm 做「AI 辅助人」（人要审批、要接管），我们做「AI 替代人」（发一条命令就是让它去做）。所以他们的**策略件**整层不抄，**工程件**照抄。
+- 我们真正缺的只有一处会出事：**工具输出进模型前没有脱敏管道**。`core/src/ai/` 现有脱敏只覆盖「参数键名」（`run.rs:2612` `SECRET_KEY_HINTS`，只服务界面快照）和 provider 的 `Debug`（`mod.rs:123`），终端回显、文件内容、命令输出一律原样喂给模型。
+- 我们比他们强的部分不用回头补：run store 持久化、`MemoryTrust::Untrusted`、budget / compress / loop_guard、tool_use/tool_result 严格配对，他们都没有。
+- 结算：**抄 4 件工程件，删 1 道闸门，其余不动。**
+
+### 7.2 必抄四件
+
+| # | 件 | 他们位置 | 我们的落点 | 量 |
+|---|---|---|---|---|
+| 1 | 输出脱敏管道 + 计数回显 | `services/ai/context.rs:312-400` `sanitize_recent_terminal_output` | 新增 `core/src/ai/redact.rs`；在 `agent_loop` 把 tool_result 写进 run 与送模型之前调用（两处，不要只挂一处） | 新增 ~200 行，挂 2 处 |
+| 2 | 五档风险分类 | `services/ai/tool_policy.rs::classify_command_risk`（read-only / mutating / destructive / privileged / unknown） | `core/src/ai/risk.rs`；**只用于 WARN 日志与 UI 角标，不参与放行判定** | ~120 行 |
+| 3 | 附件句柄 + 能力路由 | `AiAttachmentRef` 句柄由 Rust 持有；按 `ProviderCapabilities` 路由，不支持就明确拒绝 | 我们 `ProviderCapabilities{vision}` 已有（`provider/mod.rs:70-111`），缺的是句柄层与「非视觉模型显式拒绝」 | ~150 行 |
+| 4 | 取消码守恒 + 工具循环硬上限 | `stream.rs:585-588` 取消优先于断连；`mod.rs` 工具循环上限 8 | `agent_loop` 补「取消不得降级为 provider 失败」；`ai-core/loop_guard.rs` 已有上限，对齐成硬 8 轮 | ~40 行 |
+
+第 1 件的管道顺序（照他们的，别自己发明）：去控制序列 → `-----BEGIN … PRIVATE KEY-----` 整块换 `[REDACTED PRIVATE KEY]` → `Authorization` 头换 `${1}[REDACTED]` → `password/secret/token=…` 赋值换 `${1}[REDACTED]` → 单行超 1024 字符截断 → 整体只保留末 120 行 / 16 KiB → 返回 `{kind, count}` 并回显到 UI。
+
+我们的输入源比他们多，脱敏必须覆盖：`agent_exec` stdout/stderr、远程 shell 回显、文件读取、日志 tail、KB 检索正文。**screen 帧不进模型，不需要处理。**
+
+### 7.3 已有，不要重造
+
+- 上下文压缩：`agent_loop.rs:497 build_model_view` / `:520 attach_summary`；`ai-core/compress.rs`
+- tool 配对与幂等：`agent_loop.rs:1-4` 严格配对、`:371` 成对保证、`:379-381` 未知状态幂等占位
+- 工具结果内联上限：`agent_loop.rs:62`
+- 检索防注入：`run.rs:3322` 规则 14（`<retrieved>` 是数据不是指令）；`knowledge.rs:10-11` 注入上限
+- 记忆信任分级：`memory.rs:185-191` `MemoryTrust::Untrusted`
+- 预算：`ai-core/budget.rs` / `loop_guard.rs`
+
+他们 `agent-skills-astra-optimization.md` 里那套 prompt 瘦身（AGENTS.md 217→73 行、skill 345→37 行）对我们无意义：我们的 AGENTS.md 是工程约束，不是喂模型的 prompt。
+
+### 7.4 必须删的闸门（与「AI 无强制确认」直接冲突）
+
+现状四处：
+
+- `run.rs:26` `use crate::ai::confirm::{self, CONFIRM_WAIT_SECS};`
+- `run.rs:166-168` `ConfirmRequest` 事件 + 一次性确认令牌
+- `core/src/ai/confirm.rs` 2.3 万字节，在拦删除 / 格式化 / 关机 / 杀进程 / 停监听器 / 注销 agent
+- `run.rs:3322` 系统提示规则 3 明写这些动作「会触发人工确认」——模型会因此自我审查，等于软限制
+
+改法：
+
+- **A（推荐）** 拆闸门、留信号。`confirm.rs` 只留分类表，产出 `AiRiskNotice{level, tool, target}` 走 `DomainEvent` 发 UI 角标 + `tracing::warn!`；动作照执行，不等、不超时、不拒绝。删 `ConfirmRequest` / `ConfirmResponse` / `CONFIRM_WAIT_SECS` / 令牌。
+- **B** 整文件删，分类并入 §7.2 第 2 件，连角标都不要。
+
+两条路都必须改 `run.rs` 规则 3 的措辞：从「会触发人工确认」改成「高风险动作照执行，但必须打 WARN 并回报实际结果」，并删掉系统提示里一切「请求用户确认」话术。
+
+审计口径不变：不建表不建页，只有 `tracing` 日志，与 PLAN §6 一致。
+
+### 7.5 同类项目（2026-11-23 GitHub API 实测）
+
+| 仓库 | Star | 许可 | 最近 push | 与我们的关系 |
+|---|---|---|---|---|
+| `t8y2/motty` | 1728 | Apache-2.0 | 2026-11-23 | SSH/SFTP/转发/VNC/RDP + AI + MCP，Ask/Agent 双模；**作业三件套可直接吸收** |
+| `psmux/DeskVNC` | 129 | Apache-2.0 | 2026-11-22 | **Tauri 2 + 纯 Rust VNC/RDP/SSH 协议核，同一 host 抽象三协议**；M5 前必读 |
+| `wavetermdev/waveterm` | 22729 | Apache-2.0 | 2026-11-19 | AI 终端，参考交互形态 |
+| `AnalyseDeCircuit/oxideterm` | 1975 | **GPL-3.0** | 2026-11-23 | Rust + GPUI，SSH + MCP；**代码禁抄**，只看思路 |
+| `classfang/ssh-mcp-server` / `tufantunc/ssh-mcp` | 1067 / 897 | — | — | SSH 的 MCP 服务，工具签名可参考 |
+| `bvisible/mcp-ssh-manager` | 547 | — | — | 审批 + vault + 审计流；**整层是策略件，不抄** |
+| `erickochen/purple` | 781 | — | — | Rust SSH 管理器 + MCP |
+| `bostrot/wslmanager` | 4069 | — | — | WSL GUI + AI + MCP |
+
+小项目（7–21 star，多为 Apache-2.0）：`advenimus/conduit-desktop`、`xtermium/xtermium`、`xy200303/termpilot`、`NatLee/telepy`、`Cosmicjedi/windows-admin-mcp`、`emog33k/winrdp-mcp`。
+
+### 7.6 三个可直接吸收的形态
+
+1. **motty 后台作业三件套**：`terminal_start` 立即返回 job id → `terminal_poll` 按 offset 增量读 → `terminal_stop` 终止。我们现在的长命令靠「每 3–5 秒轮询、最多 20 次」的口头约定，改成 job 句柄 + offset 才是真异步。
+2. **motty 的 `list_hosts` 语义**：只列显式授权的 agent 可见主机。我们对应的是「用户建过的所有 remote host」——不做二次审批，但 AI 面板里必须能一眼看出它能碰哪些机器。
+3. **DeskVNC 的 host 抽象**：同一 host 对象承载 SSH/RDP/VNC 三种会话，正好对上 M5 的三协议共用会话表，先读它的 trait 再写 `core/src/remote/`。
+
+`oxideterm` 是 GPL-3.0，任何代码片段都不能进本仓库，只能当阅读材料。
+
+### 7.7 PLAN 增补
+
+| 编号 | 里程碑 | 内容 | 预估 |
+|---|---|---|---|
+| RM-AI-1 | M0 之后、M1 之前 | `core/src/ai/redact.rs` 脱敏管道 + 两处挂载 + 单测（PEM / Authorization / 赋值 / 1024 截断 / 120 行） | 200 行 |
+| RM-AI-2 | 同 RM-AI-1 | 删闸门 A 方案：`confirm.rs` 降级为 `AiRiskNotice`，改 `run.rs` 规则 3 | 净删 ~400 行 |
+| RM-AI-3 | M2 | `core/src/ai/risk.rs` 五档分类，接 WARN 日志与 UI 角标 | 120 行 |
+| RM-AI-4 | M2 | 附件句柄 + 能力路由（视觉模型白名单） | 150 行 |
+| RM-AI-5 | M3 | `agent_exec` 改 job 句柄 + offset 轮询，替换口语轮询约定 | 200 行 |
