@@ -5,10 +5,10 @@
  * 放进可替换的 .o，改注入策略不用重编 agent。
  * 入口 void go(char *args, int len)，args 为 2600 原生请求（大端）：
  *   [seq u32][count u8][事件...]
- * 事件标签（同 common/src/input/codec.rs 的 decode）：
- *   1 绝对移动 [x u16][y u16]   2 相对移动 [dx i16][dy i16]
- *   3 鼠标键 [btn u8(1..5)][down u8(0/1)]   4 滚轮 [delta i16]
- *   5 键盘 [vk u16][down u8(0/1)]           6 文本 [len u16][utf8]
+ * 事件标签（必须与 common/src/input/codec.rs 的 decode 逐值一致）：
+ *   1 绝对移动 [x u16][y u16]   2 鼠标键 [btn u8(1..5)][down u8(0/1)]
+ *   3 滚轮 [delta i16]          4 键盘 [vk u16][down u8(0/1)]
+ *   5 文本 [len u16][utf8]      6 相对移动 [dx i16][dy i16]
  *
  * 成功时一个字都不输出（62.5 批/秒全回执会刷满控制通道），只有参数不合法
  * 或 SendInput 注入条数不符时才 BeaconOutput 一条错误文本。
@@ -178,13 +178,7 @@ static void parse_and_inject(const unsigned char *data, size_t len)
             pos += 4u;
             push_mouse((int32_t)x, (int32_t)y, 0,
                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
-        } else if (tag == 2u) {                                 /* 相对移动 */
-            if (!need_bytes(remaining, 4u)) { return; }
-            int16_t dx = (int16_t)read_be_u16(data + pos);
-            int16_t dy = (int16_t)read_be_u16(data + pos + 2u);
-            pos += 4u;
-            push_mouse((int32_t)dx, (int32_t)dy, 0, MOUSEEVENTF_MOVE);
-        } else if (tag == 3u) {                                 /* 鼠标按键 */
+        } else if (tag == 2u) {                                 /* 鼠标按键 */
             if (!need_bytes(remaining, 2u)) { return; }
             unsigned char button = data[pos];
             unsigned char down = data[pos + 1u];
@@ -193,13 +187,13 @@ static void parse_and_inject(const unsigned char *data, size_t len)
             if (down > 1u) { fail("CommandInput: 鼠标键按下标志不是 0 或 1"); return; }
             push_mouse(0, 0, g_button_data[button - 1u],
                        down == 1u ? g_button_down[button - 1u] : g_button_up[button - 1u]);
-        } else if (tag == 4u) {                                 /* 滚轮 */
+        } else if (tag == 3u) {                                 /* 滚轮 */
             if (!need_bytes(remaining, 2u)) { return; }
             int16_t delta = (int16_t)read_be_u16(data + pos);
             pos += 2u;
             /* mouseData 是 DWORD，负数按二进制补码写入，系统内部按 int32 解释。 */
             push_mouse(0, 0, (uint32_t)(int32_t)delta, MOUSEEVENTF_WHEEL);
-        } else if (tag == 5u) {                                 /* 键盘 */
+        } else if (tag == 4u) {                                 /* 键盘 */
             if (!need_bytes(remaining, 3u)) { return; }
             uint16_t vk = read_be_u16(data + pos);
             unsigned char down = data[pos + 2u];
@@ -207,13 +201,19 @@ static void parse_and_inject(const unsigned char *data, size_t len)
             if (vk == 0u) { fail("CommandInput: 键盘事件的虚拟键码为 0"); return; }
             if (down > 1u) { fail("CommandInput: 键盘按下标志不是 0 或 1"); return; }
             push_key(vk, 0, down == 1u ? 0u : KEYEVENTF_KEYUP);
-        } else if (tag == 6u) {                                 /* 文本 */
+        } else if (tag == 5u) {                                 /* 文本 */
             if (!need_bytes(remaining, 2u)) { return; }
             uint16_t text_len = read_be_u16(data + pos);
             pos += 2u;
             if (len - pos < (size_t)text_len) { fail("CommandInput: 文本事件正文被截断"); return; }
             push_text((const char *)(data + pos), (size_t)text_len);
             pos += (size_t)text_len;
+        } else if (tag == 6u) {                                 /* 相对移动 */
+            if (!need_bytes(remaining, 4u)) { return; }
+            int16_t dx = (int16_t)read_be_u16(data + pos);
+            int16_t dy = (int16_t)read_be_u16(data + pos + 2u);
+            pos += 4u;
+            push_mouse((int32_t)dx, (int32_t)dy, 0, MOUSEEVENTF_MOVE);
         } else {
             fail("CommandInput: 未知事件标签");
             return;
