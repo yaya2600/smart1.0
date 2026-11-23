@@ -32,12 +32,12 @@ const PRIMARY_NAV: NavEntry[] = [
   { key: "overview", label: "会话总览", icon: IconGrid },
   { key: "listener", label: "监听管理", icon: IconRadar },
   { key: "payload", label: "载荷生成", icon: IconDownload },
-  { key: "aiChat", label: "AI 对话", icon: IconTerminal },
-  { key: "knowledge", label: "知识库", icon: IconInbox },
+  { key: "aiChat", label: "智能助手", icon: IconTerminal },
+  { key: "knowledge", label: "长期记忆", icon: IconInbox },
   { key: "scripts", label: "脚本仓库", icon: IconCode },
   { key: "logs", label: "运行日志", icon: IconList },
   { key: "loot", label: "抓取结果", icon: IconKey },
-  { key: "settings", label: "AI 设置", icon: IconShield },
+  { key: "settings", label: "模型设置", icon: IconShield },
   { key: "system", label: "系统信息", icon: IconInfo },
 ];
 

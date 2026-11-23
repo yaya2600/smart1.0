@@ -160,11 +160,11 @@ export function Knowledge() {
   };
 
   return (
-    <section className="panel knowledge-page" aria-label="AI 知识库">
+    <section className="panel knowledge-page" aria-label="长期记忆">
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
-            <IconInbox className="i-14" /> 知识库
+            <IconInbox className="i-14" /> 长期记忆
           </span>
           <span className="knowledge-subtitle">人工确认、成功做法与失败教训的长期经验</span>
         </div>

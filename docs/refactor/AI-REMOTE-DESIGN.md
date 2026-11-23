@@ -383,7 +383,7 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 
 视图切换三件：`终端`（xterm）/ `桌面`（画布，M4 起接入 IronRDP，M5 接 VNC）/ `文件`（SFTP 或 agent `fs_*`）。键鼠注入不分人机：同一套编码器，UI 上只在画布角标一个输入来源指示（`人` / `AI`），不做锁。
 
-### 12.6 导航收敛：10 项 → 7 项
+### 12.6 导航收敛：10 项 → 6 项
 
 | 现侧栏（`Sidebar.tsx:32-41`） | 去向 |
 |---|---|
@@ -391,14 +391,26 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | 监听管理 | 留 |
 | 载荷生成 | 留 |
 | **AI 对话** | 删；改为右侧面板 + `Ctrl+J` |
-| 知识库 | 留（全屏态里也保留入口） |
+| 知识库 | 并入 AI 面板全屏态「长期记忆」子页（§12.9） |
 | 脚本仓库 | 并入远程页侧栏 |
 | 运行日志 | 并入 Statusbar 弹层 |
 | 抓取结果 | 留 |
-| AI 设置 | 并入面板齿轮 |
+| AI 设置 | 并入面板齿轮（四字名：模型设置） |
 | 系统信息 | 留 |
 
-新侧栏：`会话总览 | 远程 | 监听管理 | 载荷生成 | 知识库 | 抓取结果 | 系统信息`。
+新侧栏（全部四字）：`会话总览 | 远程控制 | 监听管理 | 载荷生成 | 抓取结果 | 系统信息`。
+
+命名规则：主导航与二级入口统一 4 个汉字；AI 相关项不挂 `AI` 前缀（中英混排长度不齐）：
+
+| 位置 | 名字 |
+|---|---|
+| 右侧面板 | 智能助手 |
+| 面板齿轮 | 模型设置 |
+| 状态栏弹层 | 运行日志 |
+| 远程页侧栏 | 脚本仓库 |
+| 面板二级页 | 长期记忆 |
+
+已同步改 `master/src/components/Sidebar.tsx` 的 `label` 与 `master/src/pages/Knowledge.tsx` 页头；其余项在 M1.6 搬迁时按此表落名。
 这项与 §10.1「UI 去 profile」同批做（M1 / M1.6），一次改完侧栏，避免两次动 `Sidebar.tsx`。
 
 ### 12.7 M1.6 逐文件改动
@@ -406,13 +418,14 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | 文件 | 改动 |
 |---|---|
 | `master/src/App.tsx` | `.shell` 加右侧 `AiPanel` 兄弟节点与分隔条；注册 `Ctrl+J` / `Ctrl+Shift+J`；`ROUTE_BY_KEY` 去掉 `aiChat`（保留 `/ai` 仅作全屏态入口，不进侧栏） |
-| `master/src/components/Sidebar.tsx` | 删 `AI 对话` 项；10 项收敛为 7 项（含日志/脚本/AI 设置的入口搬迁） |
+| `master/src/components/Sidebar.tsx` | 删 `AI 对话` 项；10 项收敛为 6 项，文案按 §12.6 四字表 |
 | 新增 `master/src/components/AiPanel/index.tsx` | 双态容器：docked / fullscreen，读写 `ui.aiPanel` |
 | 新增 `.../AiPanel/Dock.tsx` | 宽度拖拽、收起轨、分隔条 |
 | 新增 `.../AiPanel/ContextChips.tsx` | §12.4 五种 chip |
 | 新增 `.../AiPanel/ActivityStrip.tsx` | §12.3 活动条，订阅 `app.emit("ai://settlement")` |
 | `master/src/pages/ai/chat/index.tsx` | 改接收 `attachedContext`，去掉页面级 header/footer（由面板壳提供） |
 | `master/src/pages/ai/overview/`、`ai/distill/` | 移入全屏态的二级页签 |
+| `master/src/pages/Knowledge.tsx` | 移为 `pages/ai/memory/`，全屏态「长期记忆」子页（§12.9） |
 | `master/src/pages/ai/confirm/` | **整目录删除**（§6.3 同批） |
 | `master/src/pages/remote/` | 新建空壳：`index.tsx` + `TabStrip` + `SplitView` + `Pane` + `EmptyState`；协议内容 M4/M5 再填 |
 | `master/src/lib/panel.ts` | 新增 `loadAiPanelState / saveAiPanelState`（localStorage 封装，带默认值） |
@@ -422,3 +435,25 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 ### 12.8 工时
 
 M1.6 约 **+2 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页空壳 + TabStrip/SplitView 移植 0.5）。远程页真正可用的时间仍由 M2（SSH）与 M4（RDP）决定，UI 不构成关键路径。
+### 12.9 知识库（长期记忆）怎么处理
+
+**结论：内核保留，独立导航页取消，收进 AI 面板全屏态的「长期记忆」子页；入库默认自动，管理只留搜索 / 删除 / 手补三件。**
+
+必要性——它已经接线，不是死代码：
+
+- 每轮对话按指令检索注入，最多 5 条、单条约 600 字：`core/src/ai/run.rs:2816`、`core/src/ai/knowledge.rs:48/54`。
+- 回合结束自动蒸馏：成功记做法、失败记教训，只在 `Completed` / `Failed` 触发：`core/src/ai/run.rs:2943`、`:3015`。
+- 检索零命中返回空表，绝不回退「最近知识」，避免把上下文带偏：`core/src/ai/knowledge.rs:416`。
+- 上限 500 条，按 `hit_count` / `updated_at` 淘汰：`knowledge.rs:26/357`。
+
+为什么保留：这是跨会话记忆的唯一载体。删了以后每次远程运维都从零开始，同一个坑反复踩；`skills/` 是人写的流程手册，补不了「上次这台机器怎么坏的」。
+
+| 项 | 现状 | 改成 |
+|---|---|---|
+| 入口 | 侧栏独立页 | 面板全屏态二级页，四字名「长期记忆」 |
+| 蒸馏 | 弹窗勾选候选再入库 | 直接入库，`confidence` 标低；面板里可删 |
+| 管理 | 列表 + 搜索 + 删除 + 手补 | 就这三件，不做标签管理/富文本编辑器 |
+| 存储 | 主库 `ts_ai_knowledge` 全表内存打分 | 保留；真超过 500 条再上 FTS5，现在不引向量库 |
+| 分工 | 与 skills 边界模糊 | `skills/` = 流程（人写、随仓库发）；knowledge = 经验（AI 写、随库走） |
+
+已有 `ai/kb` 混合索引 + 主库回落（`agent_loop.rs:81-87`）保持不动，不再加第三个库。不做：向量库、嵌入模型、embedding 服务。
