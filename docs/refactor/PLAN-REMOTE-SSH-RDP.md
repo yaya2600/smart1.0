@@ -1,6 +1,6 @@
-# PLAN-REMOTE-SSH-RDP · 远程 SSH / RDP 接入方案（v0.2 方案稿）
+# PLAN-REMOTE-SSH-RDP · 远程 SSH / RDP 接入方案（v0.3 方案稿）
 
-> 状态：**方案已定，待 M0**。本轮按用户要求取消远程工具的强制确认与人工接管锁：AI 直接执行，只保留审计留痕。M0 子项将追加进 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
+> 状态：**方案已定，待 M0**。v0.3 起停用 profile 命名与启动配置依赖：远程目标配置统一落 SQLite 的 `remote_targets` 表，只走「UI → Tauri command → SQLite」一条路。同时保留 v0.2 结论：远程工具取消强制确认与人工接管锁，AI 直接执行，只留审计。M0 子项将追加进 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
 > 参考实现：ashell（`rust-kotlin/ashell`，257★，GPL-3.0-or-later）、IronRDP（`Devolutions/IronRDP`，3,325★，MIT OR Apache-2.0）。
 > 日期：2026-11-23。版本核实时间同一天，数据来源 crates.io API 与 docs.rs。
 
@@ -69,6 +69,7 @@
 8. **单会话搬代码 ≤ 约 300 非空行**，按里程碑切片。
 9. **禁止新增 `.github/workflows/`**。
 10. **键鼠可开且 AI 直达**：AI 的键鼠批次直接执行；每批写 `remote_audit` 审计行，审计是事后记录，不是执行前置条件。人工与 AI 共用一个编码器，不设 `human_owned` 锁。
+11. **目标配置只落 SQLite**：远程目标配置只存 `remote_targets` 表，随应用数据库走；不读写 `profiles/`、`.yaotl`，不引入 `profile_id`。配置来源只有「UI → Tauri command → SQLite」这一条路，不依赖任何启动配置文件。
 
 ---
 
@@ -142,7 +143,7 @@ M5 可选：`ironrdp-cliprdr = "0.9.0"`（剪贴板）。
 core/src/remote/
 ├── mod.rs              # 对外门面：RemoteManager、RemoteError、公开类型
 ├── registry.rs         # 会话注册表：session_id → 状态快照（UI 与 AI 共用）
-├── profiles.rs         # 远程配置 CRUD（ssh/rdp 统一模型）
+├── targets.rs          # 远程目标配置 CRUD（ssh/rdp 统一模型）
 ├── vault.rs            # 凭据加密：DbMasterKey 派生列密钥 + AES-256-GCM
 ├── audit.rs            # remote_audit 写入（连接、命令、上传下载、断开）
 ├── frames.rs           # RemoteFrameSink：session_id → 最新 JPEG 帧
@@ -165,6 +166,7 @@ core/src/remote/
 | `remote/mod.rs` | L3 | 持有注册表与各会话句柄；`Core` 增加一个字段 `remote: RemoteManager` |
 | `remote/registry.rs` | L3 | 纯内存 `DashMap`/`RwLock<HashMap>`；不做 IO |
 | `remote/vault.rs` | L3 | 调 `DbMasterKey::encrypt/decrypt`，不自己实现密码学 |
+| `remote/targets.rs` | L3 | 远程目标配置 CRUD，只读写 SQLite，不碰连接 |
 | `remote/frames.rs` | L3 | 只存 `Arc<Vec<u8>>` + 元数据；编码在 pump 里做 |
 | `remote/ssh/*` | L3 | 唯一允许 dial 的位置，与 `core/src/sockets/relay.rs` 同级 |
 | `remote/rdp/*` | L3 | 同上 |
@@ -179,7 +181,7 @@ core/src/remote/
 
 - `session_id: u64`，进程内单调递增，重启即失效（会话本来就活不过重启）。
 - 两种 `kind`：`ssh` / `rdp`；共用一张表，UI 一个列表能看全。
-- 每个会话带 `profile_id`、`state`（`connecting/ready/closed/failed`）、`created_at`、`last_error`。
+- 每个会话带 `target_id`、`state`（`connecting/ready/closed/failed`）、`created_at`、`last_error`。
 - **AI 只拿 `session_id`**，任何工具参数里都不出现主机、用户名、密码、私钥。
 
 ### 6.2 RDP 数据流（IronRDP 0.13 的 `ActiveStage`）
@@ -224,8 +226,8 @@ Idle → Connecting（TCP + 版本交换）
 ```
 
 - 心跳：30 秒一次 keepalive；连续 2 次失败置 `failed` 并写审计。
-- 主机密钥：profile 带 `auto_accept_host_key`（默认 `true`）。首次连接自动信任并写入 seen_hosts，同时落一条 `action='host_key_accept'` 审计（`actor` 可为 `ai`），AI 不会被卡住；同一主机后续密钥变更则直接失败并写审计，需人工改 profile 或拒绝处理。关闭该开关后，首次连接才返回 `HostKeyUnknown { fingerprint }` 交人工确认。落库仍在 SQLite，不使用 `~/.ssh`，避免污染用户环境。
-- 私钥：只从 profile 引用读取，解密后在内存里 `Zeroizing`；不落日志、不进事件、不返回前端。
+- 主机密钥：连接配置里带 `auto_accept_host_key`（默认 `true`）。首次连接自动信任并写入 seen_hosts，同时落一条 `action='host_key_accept'` 审计（`actor` 可为 `ai`），AI 不会被卡住；同一主机后续密钥变更则直接失败并写审计，需人工改连接配置或拒绝处理。关闭该开关后，首次连接才返回 `HostKeyUnknown { fingerprint }` 交人工确认。落库仍在 SQLite，不使用 `~/.ssh`，避免污染用户环境。
+- 私钥：只从连接配置引用读取，解密后在内存里 `Zeroizing`；不落日志、不进事件、不返回前端。
 
 ### 6.5 SSH 终端输出通道
 
@@ -284,7 +286,7 @@ Idle → Connecting（TCP + 版本交换）
 
 ```sql
 -- 远程连接配置（SSH / RDP 统一模型）。
-CREATE TABLE remote_profiles (
+CREATE TABLE remote_targets (
     id            TEXT PRIMARY KEY,          -- UUID v4
     kind          TEXT NOT NULL CHECK (kind IN ('ssh', 'rdp')),
     name          TEXT NOT NULL,             -- 展示名
@@ -314,7 +316,7 @@ CREATE TABLE remote_credentials (
 CREATE TABLE remote_audit (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER,                      -- 进程内会话号，重启后仅作关联线索
-    profile_id TEXT,
+    target_id TEXT,
     action     TEXT NOT NULL,                -- connect / exec / upload / download / disconnect / host_key_accept / rdp_input / ssh_write
     detail     TEXT,                         -- 命令摘要、路径、失败原因；禁止写密钥
     ok         INTEGER NOT NULL,             -- 1 成功 / 0 失败
@@ -323,7 +325,7 @@ CREATE TABLE remote_audit (
 );
 
 CREATE INDEX idx_remote_audit_at ON remote_audit(at);
-CREATE INDEX idx_remote_audit_profile ON remote_audit(profile_id);
+CREATE INDEX idx_remote_audit_target ON remote_audit(target_id);
 ```
 
 会话本身不落库：进程重启即失效，落库只会产生脏状态。
@@ -375,7 +377,7 @@ CREATE INDEX idx_remote_audit_profile ON remote_audit(profile_id);
 master/src/pages/remote/
 ├── index.tsx           # 远程页：左侧会话/配置列表，右侧工作区
 ├── SessionList.tsx     # 进行中会话（按 kind 分组）
-├── ProfileForm.tsx     # 新建/编辑 SSH、RDP 配置（含 auto_accept_host_key 开关）
+├── TargetForm.tsx      # 新建/编辑 SSH、RDP 目标配置（含 auto_accept_host_key 开关）
 ├── SshTerminal.tsx     # xterm.js 终端
 ├── RdpCanvas.tsx       # <canvas> 绘制 JPEG 帧
 └── useRemoteFrames.ts  # 拉帧节拍器（requestAnimationFrame + 上限 15 fps）
@@ -398,8 +400,8 @@ master/src/pages/remote/
 
 | 命令 | 作用 | 备注 |
 |---|---|---|
-| `remote_profiles_list` | 列配置 | 不含凭据 |
-| `remote_profile_save` / `remote_profile_delete` | 配置 CRUD | 保存时凭据单独走 vault |
+| `remote_targets_list` | 列配置 | 不含凭据 |
+| `remote_target_save` / `remote_target_delete` | 配置 CRUD | 保存时凭据单独走 vault |
 | `remote_open` | 建会话（ssh/rdp） | 返回 `session_id` |
 | `remote_close` | 主动断开 | 幂等 |
 | `remote_status` | 取状态快照 | UI 轮询 1 s |
@@ -419,8 +421,8 @@ master/src/pages/remote/
 
 | 阶段 | 内容 | 交付物 | 验收 | 回滚 |
 |---|---|---|---|---|
-| **M0** 骨架与依赖（约 150 行） | 依赖入 `core/Cargo.toml`；`core/src/remote/` 空模块；迁移脚本；`Core` 挂 `remote` 字段；`lib.rs` 注册模块 | 编译通过、迁移可跑 | `cargo check`；`cargo test -p smartlink-core --lib -- --test-threads=1`；启动后 `remote_profiles` 表存在 | 删模块 + 回滚迁移（新增 down 脚本） |
-| **M1** 配置与凭据（约 250 行） | `profiles.rs`、`vault.rs`；Tauri 三命令；前端 `ProfileForm` | 能存/读 SSH、RDP 配置，密码加密落库 | 单测：加解密往返；重启后配置仍在；日志无明文 | 删表 + 删模块 |
+| **M0** 骨架与依赖（约 150 行） | 依赖入 `core/Cargo.toml`；`core/src/remote/` 空模块；迁移脚本；`Core` 挂 `remote` 字段；`lib.rs` 注册模块 | 编译通过、迁移可跑 | `cargo check`；`cargo test -p smartlink-core --lib -- --test-threads=1`；启动后 `remote_targets` 表存在 | 删模块 + 回滚迁移（新增 down 脚本） |
+| **M1** 配置与凭据（约 250 行） | `targets.rs`、`vault.rs`；Tauri 三命令；前端 `TargetForm` | 能存/读 SSH、RDP 配置，密码加密落库 | 单测：加解密往返；重启后配置仍在；日志无明文 | 删表 + 删模块 |
 | **M2** SSH exec + AI（约 300 行） | `ssh/session.rs` 的 dial/auth/exec；`known_hosts.rs`；审计；AI 三工具（list/status/ssh_exec），`assess` 不新增分支 | AI 能对已存配置跑 `uname -a` 并拿到输出 | 对真实 Linux 主机连通；危险命令也直接执行并落审计 | 关闭 AI 工具常量 |
 | **M3** SSH shell + 终端 + SFTP（约 300 行） | PTY 通道、环形缓冲、增量拉取；`SshTerminal.tsx`；`sftp.rs` + 上传下载命令 | 终端可交互；`ls`/`vim`/`htop` 正常；SFTP 能传文件 | 手工测试 30 分钟无断流；resize 生效；中文不乱码 | 隐藏远程页入口 |
 | **M4** RDP 取帧 + AI 看图（约 300 行） | `rdp/connect.rs`、`pump.rs`、`frames.rs`；`image_encode.rs` 抽取；`RdpCanvas.tsx`；`remote_rdp_view` | 能看到 Windows 桌面；AI 能读一帧并描述 | 1080p 下 15 fps、单帧 < 500 KB；断线有明确状态 | 下线 RDP kind，保留 SSH |
