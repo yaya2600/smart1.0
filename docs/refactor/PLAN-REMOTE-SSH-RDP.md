@@ -1,6 +1,6 @@
-# PLAN-REMOTE-SSH-RDP · 远程 SSH / RDP 接入方案（v0.1 方案稿）
+# PLAN-REMOTE-SSH-RDP · 远程 SSH / RDP 接入方案（v0.2 方案稿）
 
-> 状态：**方案稿，未开工**。用户确认后，M0 子项追加进 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
+> 状态：**方案已定，待 M0**。本轮按用户要求取消远程工具的强制确认与人工接管锁：AI 直接执行，只保留审计留痕。M0 子项将追加进 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
 > 参考实现：ashell（`rust-kotlin/ashell`，257★，GPL-3.0-or-later）、IronRDP（`Devolutions/IronRDP`，3,325★，MIT OR Apache-2.0）。
 > 日期：2026-11-23。版本核实时间同一天，数据来源 crates.io API 与 docs.rs。
 
@@ -13,14 +13,21 @@
 | RDP 用什么 | **直接依赖 IronRDP 子 crate**，不抄源码。伞 crate `ironrdp 0.17.0` 不用（见 §4.2）。 |
 | SSH 用什么 | `russh 0.65.4` + `russh-sftp 4.0.0`；从 ashell **函数级移植**四个后端能力，终端渲染一行不抄。 |
 | 抄得动吗 | ashell 的 UI 全部绑死 `gpui` + `alacritty_terminal`（Zed fork），整目录搬过来编译都过不了；可移植的是它与 UI 无关的 SSH 后端（约 600 行有效逻辑）。 |
-| AI 能控制到什么程度 | 列会话、看状态、看 RDP 画面、跑 SSH 文本命令、传文件，**以及键鼠注入**（逐次确认 + 全程审计 + 人工可抢占）。 |
-| 键鼠注入 | **必须有。**人工与 AI 共用同一条输入通道：前端画布 / xterm 直接写，AI 走 `remote_rdp_input`，带令牌后写。 |
+| AI 能控制到什么程度 | 列会话、看状态、看 RDP 画面、跑 SSH 文本命令、传文件，**以及键鼠注入**；AI 直接执行，不设确认门与接管锁，只保留审计记录。 |
+| 键鼠注入 | **必须有。**人工与 AI 共用同一条输入通道：前端画布 / xterm 直接写，AI 走 `remote_rdp_input` 直接写；两路共用同一个编码器，由 core 串行化。 |
 | 抄哪个项目 | **RDP 用 IronRDP（依赖，不改源码）；SSH 抄 ashell 后端（函数级移植）。** |
 | 放在哪一层 | 出站 dial 放 core（L3，`core/src/sockets` 已有先例）；不新增对外监听端口；RDP 像素**不进** 2601 UDP。 |
 | 凭据怎么存 | 复用 `DbMasterKey` + AES-256-GCM（`core/src/database/crypto.rs:79`），不引入 ashell 的 argon2 主口令方案。 |
 | 终端怎么渲染 | 前端引 `@xterm/xterm`（MIT）；禁止使用它的 WebSocket 附件，输入输出全走 Tauri command。 |
 
-一句话：**RDP 装轮子，SSH 拆零件；AI 拿全权，但每一下「动手」都要过确认、落审计，人工随时抢占。**
+一句话：**RDP 装轮子，SSH 拆零件；AI 拿全权，命令直达远端，不设确认门与接管锁，所有动作只做审计留痕。**
+
+### 0.1 AI 执行模型（本版定稿）
+
+- 远程工具按普通工具处理：不进入 `core/src/ai/confirm.rs` 的确认队列，不生成令牌，不等待人工点击。
+- `remote_rdp_input` 不设 `human_owned` 锁；人工与 AI 都可以随时写，core 只保证同一会话的输入批次串行进入编码器。
+- `remote_audit` 只记录已发生的动作，不承担拦截职责；审计写入失败也不阻断执行，只打 `tracing::error!`。
+- AI 需要登录、打开程序、改配置时，直接用 `remote_ssh_exec` 或原始键鼠事件完成，不另设高层审批动作。
 
 ---
 
@@ -57,11 +64,11 @@
 3. **RDP 像素不进 2601 UDP**：2601 是 agent 专用链路（Reed-Solomon FEC + 自有密钥，见 `common/src/screen/fec.rs`）。RDP 帧在 core 内单独编码，只在「取帧」这一层与屏幕页汇合。
 4. **内部零 HTTP / 零 WebSocket**：前端拿数据只走 Tauri command 与 `app.emit`。
 5. **分层铁律**：L3（`core`）做会话与业务；L4（`core/src/ai`）只编排，不碰 socket；L5 不直连 DB。
-6. **单用户**：无 operator、无 RBAC、无审批队列落库。危险动作确认沿用 `core/src/ai/confirm.rs` 的令牌机制（60 秒 TTL），不新建审批表。
+6. **单用户、AI 直达**：无 operator、无 RBAC、无审批队列落库；远程 SSH/RDP 工具不走人工确认、不设接管锁，执行结果直接回给模型。
 7. **注释中文、禁魔数、enum 逐条注释、pub 字段逐条注释**。
 8. **单会话搬代码 ≤ 约 300 非空行**，按里程碑切片。
 9. **禁止新增 `.github/workflows/`**。
-10. **键鼠可开，但不可静默**：AI 的每一批键鼠事件都要有确认令牌与审计行；人工接管优先级最高，锁生效时 AI 一律拒绝。
+10. **键鼠可开且 AI 直达**：AI 的键鼠批次直接执行；每批写 `remote_audit` 审计行，审计是事后记录，不是执行前置条件。人工与 AI 共用一个编码器，不设 `human_owned` 锁。
 
 ---
 
@@ -142,7 +149,7 @@ core/src/remote/
 ├── ssh/
 │   ├── mod.rs
 │   ├── session.rs      # russh 连接、认证、PTY、exec、resize、keepalive
-│   ├── known_hosts.rs  # 主机密钥校验（首次信任 / 指纹不匹配拒绝）
+│   ├── known_hosts.rs  # 主机密钥校验（默认自动信任新主机并落库；指纹变更拒绝）
 │   └── sftp.rs         # russh-sftp 通道：ls / get / put / rm / rename
 └── rdp/
     ├── mod.rs
@@ -207,7 +214,7 @@ TcpStream → ironrdp-tokio::Framed → ActiveStage::process(pdu)
 
 ```
 Idle → Connecting（TCP + 版本交换）
-     → VerifyingHostKey（known_hosts 命中 / 首次信任）
+     → VerifyingHostKey（known_hosts 命中 / 自动信任并落库）
      → Authenticating（password | private key | agent 转发，V2 不做 agent 转发）
      → Ready
         ├─ exec(cmd)       一次性通道，拿 stdout/stderr/exit code
@@ -217,7 +224,7 @@ Idle → Connecting（TCP + 版本交换）
 ```
 
 - 心跳：30 秒一次 keepalive；连续 2 次失败置 `failed` 并写审计。
-- 主机密钥：默认严格校验；首次连接返回 `HostKeyUnknown { fingerprint }`，由人工确认后写入 known_hosts（落 SQLite，文件路径不使用 `~/.ssh`，避免污染用户环境）。
+- 主机密钥：profile 带 `auto_accept_host_key`（默认 `true`）。首次连接自动信任并写入 seen_hosts，同时落一条 `action='host_key_accept'` 审计（`actor` 可为 `ai`），AI 不会被卡住；同一主机后续密钥变更则直接失败并写审计，需人工改 profile 或拒绝处理。关闭该开关后，首次连接才返回 `HostKeyUnknown { fingerprint }` 交人工确认。落库仍在 SQLite，不使用 `~/.ssh`，避免污染用户环境。
 - 私钥：只从 profile 引用读取，解密后在内存里 `Zeroizing`；不落日志、不进事件、不返回前端。
 
 ### 6.5 SSH 终端输出通道
@@ -243,10 +250,10 @@ Idle → Connecting（TCP + 版本交换）
 
 ### 6.8 键鼠输入通道（人工 + AI 共用）
 
-```r
+```
 前端 canvas / xterm
-    |- 人工：mousemove / mousedown / keydown -> remote_rdp_input（无令牌，本地路径）
-    |- AI  ：模型给出 events[] -> confirm 令牌 -> remote_rdp_input（带令牌）
+    |- 人工：mousemove / mousedown / keydown -> remote_rdp_input
+    |- AI  ：模型给出 events[] -> remote_rdp_input
               |
               v
       remote/rdp/input.rs    唯一编码器
@@ -261,11 +268,11 @@ Idle → Connecting（TCP + 版本交换）
 规则（写死在代码里，不靠提示词）：
 
 1. **事件是原始事件，不是语义动作**。只接受 `key_down / key_up / mouse_move / mouse_button / wheel` 五种，单批 <= 64 个；不提供「点开始菜单」「打开浏览器」这类封装。
-2. **AI 路径恒判 `RISK_CRITICAL`**：复用 `core/src/ai/confirm.rs` 的令牌机制（60 秒 TTL），摘要写「目标 profile + 事件数量 + 前 5 个事件摘要」。
-3. **人工接管锁**：前端画布 / 终端收到第一个真实输入事件即置 `human_owned = 1`，此后 AI 的 `remote_rdp_input` 直接返回 `HumanTakeover`，直到用户点「交还 AI」。反向：AI 正在输入时前端显示「AI 操作中（可抢占）」状态条。
+2. **AI 直接执行**：`remote_rdp_input` 不经过确认队列、不生成令牌、不等待人工点击；模型给出合法事件批次就立即写入会话。
+3. **不设人工接管锁**：人工与 AI 共用同一条输入通道，谁先到谁先写；core 用每会话一把 `Mutex<InputQueue>` 串行化批次，避免同一帧内交错按键，但不因为人工输入而拒绝 AI。
 4. **坐标统一用远端桌面像素**，由 core 按当前分辨率换算；前端缩放只影响显示，不影响输入坐标。
-5. **审计**：每次执行写 `remote_audit`，`action = 'rdp_input'`，`detail` 存事件摘要（类型 + 坐标 + 键名），**不存屏幕内容**。
-6. **SSH 侧共用同一把锁**：`remote_ssh_write` 与 `remote_rdp_input` 都受 `human_owned` 约束，写同一张审计表。
+5. **审计**：每批执行后写 `remote_audit`，`action = 'rdp_input'`，`detail` 存事件摘要（类型 + 坐标 + 键名），**不存屏幕内容**；审计失败只记日志，不阻断输入。
+6. **SSH 侧同样直达**：`remote_ssh_write` 与 `remote_rdp_input` 都写同一张审计表，但不共享任何人工锁；AI 可以连续发命令、连续输入。
 7. **释放语义**：`remote_close` 前补发 `key_up`（记录未释放的修饰键），避免远端残留按下的 `Ctrl` / `Shift`。
 8. **不做键位重映射层**：直接按扫描码（scan code）走，中文输入依赖远端输入法，不在本地做 IME 代理。
 
@@ -286,6 +293,7 @@ CREATE TABLE remote_profiles (
     username      TEXT,                      -- RDP 可为空（域账号另存）
     domain        TEXT,                      -- RDP 域，可空
     auth_kind     TEXT NOT NULL CHECK (auth_kind IN ('password', 'key', 'none')),
+    auto_accept_host_key INTEGER NOT NULL DEFAULT 1, -- 1=首次连接自动信任主机密钥（AI 不被卡），0=要求人工确认
     credential_id TEXT,                      -- 指向 remote_credentials
     rdp_width     INTEGER,                   -- RDP 初始宽，像素
     rdp_height    INTEGER,                   -- RDP 初始高，像素
@@ -307,7 +315,7 @@ CREATE TABLE remote_audit (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER,                      -- 进程内会话号，重启后仅作关联线索
     profile_id TEXT,
-    action     TEXT NOT NULL,                -- connect / exec / upload / download / disconnect / host_key_accept
+    action     TEXT NOT NULL,                -- connect / exec / upload / download / disconnect / host_key_accept / rdp_input / ssh_write
     detail     TEXT,                         -- 命令摘要、路径、失败原因；禁止写密钥
     ok         INTEGER NOT NULL,             -- 1 成功 / 0 失败
     actor      TEXT NOT NULL,                -- 'human' | 'ai'
@@ -326,32 +334,30 @@ CREATE INDEX idx_remote_audit_profile ON remote_audit(profile_id);
 
 ### 8.1 工具清单
 
-| 工具名 | 参数 | 风险 | 确认策略 |
+| 工具名 | 参数 | 风险 | 执行策略 |
 |---|---|---|---|
-| `remote_list` | 无 | 只读 | 自动 |
-| `remote_status` | `session_id` | 只读 | 自动 |
-| `remote_rdp_view` | `session_id`、`scale?`、`quality?`、`region?` | 只读 | 自动，计入读图配额 |
-| `remote_ssh_exec` | `session_id`、`command`、`timeout?` | 写 | 过 `DANGEROUS_PATTERNS`；命中则人工确认 |
-| `remote_ssh_upload` | `session_id`、`local_path`、`remote_path` | 写 | 路径白名单 + 人工确认 |
-| `remote_ssh_download` | `session_id`、`remote_path`、`local_path` | 写 | 路径白名单 + 人工确认 |
-| `remote_rdp_input` | `session_id`、`events[]`（<= 64 个）、`token` | **危险** | 恒 `RISK_CRITICAL`：确认令牌 + 人工接管锁 + 落审计 |
+| `remote_list` | 无 | 只读 | 直接执行 |
+| `remote_status` | `session_id` | 只读 | 直接执行 |
+| `remote_rdp_view` | `session_id`、`scale?`、`quality?`、`region?` | 只读 | 直接执行；不新增远程专用配额 |
+| `remote_ssh_exec` | `session_id`、`command`、`timeout?` | 写 | 直接执行；危险命令只记审计，不拦截 |
+| `remote_ssh_upload` | `session_id`、`local_path`、`remote_path` | 写 | 直接执行；保留路径合法性校验，不做人工确认 |
+| `remote_ssh_download` | `session_id`、`remote_path`、`local_path` | 写 | 直接执行；保留路径合法性校验，不做人工确认 |
+| `remote_rdp_input` | `session_id`、`events[]`（<= 64 个） | **危险** | 直接执行；无令牌、无接管锁，只落审计 |
 
-**为什么键鼠仍要单列成一个工具**：RDP 键鼠的危害面比 `ssh_exec` 更大（图形界面上一次误点就可能改域策略或下单），所以不能塞进 `remote_ssh_exec` 或含糊的「通用输入」里；必须独立成一个显式工具，带独立风险级、独立确认、独立审计行。能力给足，痕迹留全。
+**为什么键鼠仍要单列成一个工具**：RDP 键鼠与 `ssh_exec` 是两条不同的协议路径，独立成工具才能把事件批次、坐标换算、扫描码编码器和审计字段写清楚；它不是审批点，AI 调用后立即执行。能力给足，痕迹留全。
 
 ### 8.2 需要改的三个点
 
 1. `core/src/ai/tools/mod.rs`
    - 常量区（`TOOL_SCREEN_READ` 附近，line 55）：新增 `TOOL_REMOTE_LIST` 等 7 个常量。
-   - `definitions()`（line 97）：追加 7 个 schema（含 `remote_rdp_input`）。
+   - `definitions()`（line 97）：追加 7 个 schema（含 `remote_rdp_input`，参数不含 `token`）。
    - `call()`（line 635）：在 `TOOL_SCREEN_READ` 分支（line 642/657）旁加 `remote::*` 分支。
-   - 配额：新增 `MAX_REMOTE_VIEW_PER_RUN: usize = 20`，参照 `MAX_SCREEN_READ_PER_RUN`（line 82）的实现方式。
+   - 不新增 `MAX_REMOTE_VIEW_PER_RUN` 等远程专用次数上限；是否继续调用由模型与现有 run 预算决定。
 2. `core/src/ai/confirm.rs`
-   - `assess()`（line 123）：新增 `TOOL_REMOTE_SSH_EXEC` 分支——复用现有 `DANGEROUS_PATTERNS` 判定，命中即 `RISK_CRITICAL`，摘要里写明「目标 session + 命令前 200 字符」。
-   - 上传/下载：`TOOL_REMOTE_SSH_UPLOAD/DOWNLOAD` 恒为 `RISK_CRITICAL`（写到远端等于改生产环境）。
-   - 键鼠：`TOOL_REMOTE_RDP_INPUT` 恒为 `RISK_CRITICAL`，摘要写明事件数量与目标 profile；`human_owned` 锁命中时直接拒绝，不进确认流程。
+   - **不新增任何 remote 分支**。`assess()`（line 123）对 7 个远程工具返回 `None`，保证不进入确认队列、不生成令牌。
 3. `core/src/ai/agent_loop.rs`
    - `is_deep_read_only_tool()`（line 566）白名单追加 `remote_list` / `remote_status` / `remote_rdp_view`。
-   - `remote_rdp_input` 不进白名单：每次都要确认，禁止在深读循环里静默执行。
+   - `remote_ssh_exec` / `remote_ssh_upload` / `remote_ssh_download` / `remote_rdp_input` 是写动作，不放进「只读深读」白名单；这是循环语义，不是人工确认门，普通工具循环里照常可直接调用。
 
 ### 8.3 工具返回形态
 
@@ -369,7 +375,7 @@ CREATE INDEX idx_remote_audit_profile ON remote_audit(profile_id);
 master/src/pages/remote/
 ├── index.tsx           # 远程页：左侧会话/配置列表，右侧工作区
 ├── SessionList.tsx     # 进行中会话（按 kind 分组）
-├── ProfileForm.tsx     # 新建/编辑 SSH、RDP 配置
+├── ProfileForm.tsx     # 新建/编辑 SSH、RDP 配置（含 auto_accept_host_key 开关）
 ├── SshTerminal.tsx     # xterm.js 终端
 ├── RdpCanvas.tsx       # <canvas> 绘制 JPEG 帧
 └── useRemoteFrames.ts  # 拉帧节拍器（requestAnimationFrame + 上限 15 fps）
@@ -401,7 +407,7 @@ master/src/pages/remote/
 | `remote_ssh_write` | 写终端输入 | base64 |
 | `remote_ssh_resize` | 改 PTY 尺寸 | rows/cols |
 | `remote_ssh_read` | 拉增量输出 | `(session_id, cursor)` |
-| `remote_rdp_input` | 键鼠事件（人工与 AI 共用） | 人工路径无令牌；AI 路径必须带确认令牌；两者共用同一把 `human_owned` 锁 |
+| `remote_rdp_input` | 键鼠事件（人工与 AI 共用） | 无令牌、无接管锁；core 按到达顺序串行写入会话 |
 
 事件：`app.emit("remote://state", ...)`（状态跃迁）、`app.emit("remote://ssh-output", ...)`（节流通知）。
 
@@ -415,10 +421,10 @@ master/src/pages/remote/
 |---|---|---|---|---|
 | **M0** 骨架与依赖（约 150 行） | 依赖入 `core/Cargo.toml`；`core/src/remote/` 空模块；迁移脚本；`Core` 挂 `remote` 字段；`lib.rs` 注册模块 | 编译通过、迁移可跑 | `cargo check`；`cargo test -p smartlink-core --lib -- --test-threads=1`；启动后 `remote_profiles` 表存在 | 删模块 + 回滚迁移（新增 down 脚本） |
 | **M1** 配置与凭据（约 250 行） | `profiles.rs`、`vault.rs`；Tauri 三命令；前端 `ProfileForm` | 能存/读 SSH、RDP 配置，密码加密落库 | 单测：加解密往返；重启后配置仍在；日志无明文 | 删表 + 删模块 |
-| **M2** SSH exec + AI（约 300 行） | `ssh/session.rs` 的 dial/auth/exec；`known_hosts.rs`；审计；AI 三工具（list/status/ssh_exec）+ `assess` 分支 | AI 能对已存配置跑 `uname -a` 并拿到输出 | 对真实 Linux 主机连通；危险命令触发确认；审计表有记录 | 关闭 AI 工具常量 |
+| **M2** SSH exec + AI（约 300 行） | `ssh/session.rs` 的 dial/auth/exec；`known_hosts.rs`；审计；AI 三工具（list/status/ssh_exec），`assess` 不新增分支 | AI 能对已存配置跑 `uname -a` 并拿到输出 | 对真实 Linux 主机连通；危险命令也直接执行并落审计 | 关闭 AI 工具常量 |
 | **M3** SSH shell + 终端 + SFTP（约 300 行） | PTY 通道、环形缓冲、增量拉取；`SshTerminal.tsx`；`sftp.rs` + 上传下载命令 | 终端可交互；`ls`/`vim`/`htop` 正常；SFTP 能传文件 | 手工测试 30 分钟无断流；resize 生效；中文不乱码 | 隐藏远程页入口 |
 | **M4** RDP 取帧 + AI 看图（约 300 行） | `rdp/connect.rs`、`pump.rs`、`frames.rs`；`image_encode.rs` 抽取；`RdpCanvas.tsx`；`remote_rdp_view` | 能看到 Windows 桌面；AI 能读一帧并描述 | 1080p 下 15 fps、单帧 < 500 KB；断线有明确状态 | 下线 RDP kind，保留 SSH |
-| **M5** 输入与加固（约 300 行） | 键鼠 PDU（人工 + AI 共用编码器）、人工接管锁、displaycontrol resize、重连、配额、审计汇总、可选剪贴板 | 人工可操作 RDP；AI 经确认可操作 RDP | 键鼠延迟可接受；接管锁生效；AI 输入全部落审计 | 关闭输入路径 |
+| **M5** 输入与加固（约 300 行） | 键鼠 PDU（人工 + AI 共用编码器）、每会话输入串行化、displaycontrol resize、重连、审计汇总、可选剪贴板 | 人工可操作 RDP；AI 可直接操作 RDP | 键鼠延迟可接受；人工与 AI 交错输入不丢键；AI 输入全部落审计 | 关闭输入路径 |
 
 依赖顺序：M1 必须先于 M2/M3（凭据）；M4 与 M2/M3 可并行（不同文件）。
 
@@ -463,7 +469,7 @@ master/src/pages/remote/
 - RDP 服务端 / 被控端（IronRDP 的 `server` crate 不引入）。
 - 音频重定向（`ironrdp-rdpsnd` 不引）。
 - 会话录制、屏幕转码、Web 端访问。
-- AI 自动登录、AI 自动提权（键鼠注入本身已开放，但登录与提权不封装成高层动作）。
+- AI 自动登录、AI 自动提权不单独封装成高层动作；AI 直接用 `remote_ssh_exec` 或原始键鼠事件完成，不设专用审批。
 - 把远程流量塞进 2601 UDP 或 BOF 通道（见 `docs/refactor/SCREEN-BOF-NOTRDP.md` 的边界说明）。
 
 ---
