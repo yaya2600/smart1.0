@@ -1,6 +1,6 @@
-# PLAN-REMOTE-SSH-RDP · 远程 SSH / RDP 接入方案（v0.4 方案稿）
+# PLAN-REMOTE-SSH-RDP · 远程 SSH / RDP 接入方案（v0.5 方案稿）
 
-> 状态：**方案已定，待 M0**。v0.4 起把 UI 里最后一层 profile 残留（系统信息页 / AI 文案 / payload 默认值措辞）列入 M1.5 清理，见 §10.1；远程目标配置统一落 SQLite 的 `remote_targets` 表，只走「UI → Tauri command → SQLite」一条路。同时保留 v0.2 结论：远程工具取消强制确认与人工接管锁，AI 直接执行，只留审计。M0 子项将追加进 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
+> 状态：**方案已定，待 M0**。v0.5 起审计精简为现有 `tracing` 日志：不建 `remote_audit` 表、不写 `audit.rs`，与 v2 已执行的 D29/D32 一致，见 §7.1；v0.4 起把 UI 里最后一层 profile 残留（系统信息页 / AI 文案 / payload 默认值措辞）列入 M1.5 清理，见 §10.1。远程目标配置统一落 SQLite 的 `remote_targets` 表，只走「UI → Tauri command → SQLite」一条路。同时保留 v0.2 结论：远程工具取消强制确认与人工接管锁，AI 直接执行，只留日志留痕。M0 子项将追加进 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
 > 参考实现：ashell（`rust-kotlin/ashell`，257★，GPL-3.0-or-later）、IronRDP（`Devolutions/IronRDP`，3,325★，MIT OR Apache-2.0）。
 > 日期：2026-11-23。版本核实时间同一天，数据来源 crates.io API 与 docs.rs。
 
@@ -13,20 +13,20 @@
 | RDP 用什么 | **直接依赖 IronRDP 子 crate**，不抄源码。伞 crate `ironrdp 0.17.0` 不用（见 §4.2）。 |
 | SSH 用什么 | `russh 0.65.4` + `russh-sftp 4.0.0`；从 ashell **函数级移植**四个后端能力，终端渲染一行不抄。 |
 | 抄得动吗 | ashell 的 UI 全部绑死 `gpui` + `alacritty_terminal`（Zed fork），整目录搬过来编译都过不了；可移植的是它与 UI 无关的 SSH 后端（约 600 行有效逻辑）。 |
-| AI 能控制到什么程度 | 列会话、看状态、看 RDP 画面、跑 SSH 文本命令、传文件，**以及键鼠注入**；AI 直接执行，不设确认门与接管锁，只保留审计记录。 |
+| AI 能控制到什么程度 | 列会话、看状态、看 RDP 画面、跑 SSH 文本命令、传文件，**以及键鼠注入**；AI 直接执行，不设确认门与接管锁，只留日志留痕（不建审计表）。 |
 | 键鼠注入 | **必须有。**人工与 AI 共用同一条输入通道：前端画布 / xterm 直接写，AI 走 `remote_rdp_input` 直接写；两路共用同一个编码器，由 core 串行化。 |
 | 抄哪个项目 | **RDP 用 IronRDP（依赖，不改源码）；SSH 抄 ashell 后端（函数级移植）。** |
 | 放在哪一层 | 出站 dial 放 core（L3，`core/src/sockets` 已有先例）；不新增对外监听端口；RDP 像素**不进** 2601 UDP。 |
 | 凭据怎么存 | 复用 `DbMasterKey` + AES-256-GCM（`core/src/database/crypto.rs:79`），不引入 ashell 的 argon2 主口令方案。 |
 | 终端怎么渲染 | 前端引 `@xterm/xterm`（MIT）；禁止使用它的 WebSocket 附件，输入输出全走 Tauri command。 |
 
-一句话：**RDP 装轮子，SSH 拆零件；AI 拿全权，命令直达远端，不设确认门与接管锁，所有动作只做审计留痕。**
+一句话：**RDP 装轮子，SSH 拆零件；AI 拿全权，命令直达远端，不设确认门与接管锁，所有动作只走现有日志留痕。**
 
 ### 0.1 AI 执行模型（本版定稿）
 
 - 远程工具按普通工具处理：不进入 `core/src/ai/confirm.rs` 的确认队列，不生成令牌，不等待人工点击。
 - `remote_rdp_input` 不设 `human_owned` 锁；人工与 AI 都可以随时写，core 只保证同一会话的输入批次串行进入编码器。
-- `remote_audit` 只记录已发生的动作，不承担拦截职责；审计写入失败也不阻断执行，只打 `tracing::error!`。
+- 审计就是日志，不建表：连接 / 断开 / 失败 / 主机密钥 / exec / 上传 / 下载各打一条 `tracing::info!`（固定 `target: "smartlink_remote"`），落现有 `logs/` 滚动日志，用日志页看。键鼠批次只在纯 `mouse_move` 时降为 `debug!`，其余一行 `info!`。AI 每次工具调用另有 `ts_ai_tool_calls`（`run_id` / `call_id` / `tool` / `status`）兜底，不另建第二套记录。详见 §7.1。
 - AI 需要登录、打开程序、改配置时，直接用 `remote_ssh_exec` 或原始键鼠事件完成，不另设高层审批动作。
 
 ---
@@ -68,7 +68,7 @@
 7. **注释中文、禁魔数、enum 逐条注释、pub 字段逐条注释**。
 8. **单会话搬代码 ≤ 约 300 非空行**，按里程碑切片。
 9. **禁止新增 `.github/workflows/`**。
-10. **键鼠可开且 AI 直达**：AI 的键鼠批次直接执行；每批写 `remote_audit` 审计行，审计是事后记录，不是执行前置条件。人工与 AI 共用一个编码器，不设 `human_owned` 锁。
+10. **键鼠可开且 AI 直达**：AI 的键鼠批次直接执行，不设 `human_owned` 锁；人工与 AI 共用一个编码器。留痕只走现有 `tracing` 日志（§7.1），不新增审计表、不加拦截。
 11. **目标配置只落 SQLite**：远程目标配置只存 `remote_targets` 表，随应用数据库走；不读写 `profiles/`、`.yaotl`，不引入 `profile_id`。配置来源只有「UI → Tauri command → SQLite」这一条路，不依赖任何启动配置文件。
 
 ---
@@ -145,7 +145,6 @@ core/src/remote/
 ├── registry.rs         # 会话注册表：session_id → 状态快照（UI 与 AI 共用）
 ├── targets.rs          # 远程目标配置 CRUD（ssh/rdp 统一模型）
 ├── vault.rs            # 凭据加密：DbMasterKey 派生列密钥 + AES-256-GCM
-├── audit.rs            # remote_audit 写入（连接、命令、上传下载、断开）
 ├── frames.rs           # RemoteFrameSink：session_id → 最新 JPEG 帧
 ├── ssh/
 │   ├── mod.rs
@@ -171,7 +170,7 @@ core/src/remote/
 | `remote/ssh/*` | L3 | 唯一允许 dial 的位置，与 `core/src/sockets/relay.rs` 同级 |
 | `remote/rdp/*` | L3 | 同上 |
 
-**不做的事**：不新建 crate；不改 `edge`；不动 `agent/*`；不碰 2601 相关文件。
+**不做的事**：不新建 crate；不改 `edge`；不动 `agent/*`；不碰 2601 相关文件；不建 `remote_audit` 表与 `audit.rs`（审计=日志，见 §7.1）。
 
 ---
 
@@ -200,7 +199,7 @@ TcpStream → ironrdp-tokio::Framed → ActiveStage::process(pdu)
     │                        → 缩放（默认 0.45）→ JPEG（默认质量 75）
     │                        → RemoteFrameSink::publish(session_id, jpeg)
     ├─ PointerBitmap      → 缓存指针位图（前端叠加）
-    └─ Terminate          → 置 state=closed，写审计
+    └─ Terminate          → 置 state=closed，打一条 INFO 日志
 ```
 
 编码参数直接沿用读屏工具已验证的常量（`core/src/ai/tools/screen/encode.rs:15-27`：`DEFAULT_SCALE=0.45`、`DEFAULT_JPEG_QUALITY=75`、`MAX_OUTPUT_EDGE=4096`）。M4 第一步把该文件里与 AI 无关的「缩放尺寸计算 + JPEG 编码」提到 `core/src/image_encode.rs`（`pub(crate)`），读屏和 RDP 共用，**禁止复制两份常量**。
@@ -225,8 +224,8 @@ Idle → Connecting（TCP + 版本交换）
      → Closed（客户端主动 / 服务端断开 / 心跳超时）
 ```
 
-- 心跳：30 秒一次 keepalive；连续 2 次失败置 `failed` 并写审计。
-- 主机密钥：连接配置里带 `auto_accept_host_key`（默认 `true`）。首次连接自动信任并写入 seen_hosts，同时落一条 `action='host_key_accept'` 审计（`actor` 可为 `ai`），AI 不会被卡住；同一主机后续密钥变更则直接失败并写审计，需人工改连接配置或拒绝处理。关闭该开关后，首次连接才返回 `HostKeyUnknown { fingerprint }` 交人工确认。落库仍在 SQLite，不使用 `~/.ssh`，避免污染用户环境。
+- 心跳：30 秒一次 keepalive；连续 2 次失败置 `failed` 并打一条 WARN 日志。
+- 主机密钥：连接配置里带 `auto_accept_host_key`（默认 `true`）。首次连接自动信任并写入 seen_hosts，同时打一条 `info!`（`action=host_key_accept`），AI 不会被卡住；同一主机后续密钥变更则直接失败并打一条 WARN 日志，需人工改连接配置或拒绝处理。关闭该开关后，首次连接才返回 `HostKeyUnknown { fingerprint }` 交人工确认。落库仍在 SQLite，不使用 `~/.ssh`，避免污染用户环境。
 - 私钥：只从连接配置引用读取，解密后在内存里 `Zeroizing`；不落日志、不进事件、不返回前端。
 
 ### 6.5 SSH 终端输出通道
@@ -273,8 +272,8 @@ Idle → Connecting（TCP + 版本交换）
 2. **AI 直接执行**：`remote_rdp_input` 不经过确认队列、不生成令牌、不等待人工点击；模型给出合法事件批次就立即写入会话。
 3. **不设人工接管锁**：人工与 AI 共用同一条输入通道，谁先到谁先写；core 用每会话一把 `Mutex<InputQueue>` 串行化批次，避免同一帧内交错按键，但不因为人工输入而拒绝 AI。
 4. **坐标统一用远端桌面像素**，由 core 按当前分辨率换算；前端缩放只影响显示，不影响输入坐标。
-5. **审计**：每批执行后写 `remote_audit`，`action = 'rdp_input'`，`detail` 存事件摘要（类型 + 坐标 + 键名），**不存屏幕内容**；审计失败只记日志，不阻断输入。
-6. **SSH 侧同样直达**：`remote_ssh_write` 与 `remote_rdp_input` 都写同一张审计表，但不共享任何人工锁；AI 可以连续发命令、连续输入。
+5. **留痕**：在 `remote/rdp/input.rs` 的提交点打一条 `tracing`：`action=rdp_input`，字段 `session_id` / `actor` / `events`（条数）/ `kinds`（类型统计）；纯 `mouse_move` 批次降为 `debug!`，避免拖动鼠标刷爆日志。**不记坐标明细、不记屏幕内容**，也不阻断输入。
+6. **SSH 侧同样直达**：`remote_ssh_write` 与 `remote_rdp_input` 都只打日志；两者不共享任何人工锁，AI 可以连续发命令、连续输入。
 7. **释放语义**：`remote_close` 前补发 `key_up`（记录未释放的修饰键），避免远端残留按下的 `Ctrl` / `Shift`。
 8. **不做键位重映射层**：直接按扫描码（scan code）走，中文输入依赖远端输入法，不在本地做 IME 代理。
 
@@ -312,23 +311,33 @@ CREATE TABLE remote_credentials (
     created_at   TEXT NOT NULL
 );
 
--- 远程操作审计。旧 audit_log 已被 20261113100000 删除，这里是独立新表。
-CREATE TABLE remote_audit (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER,                      -- 进程内会话号，重启后仅作关联线索
-    target_id TEXT,
-    action     TEXT NOT NULL,                -- connect / exec / upload / download / disconnect / host_key_accept / rdp_input / ssh_write
-    detail     TEXT,                         -- 命令摘要、路径、失败原因；禁止写密钥
-    ok         INTEGER NOT NULL,             -- 1 成功 / 0 失败
-    actor      TEXT NOT NULL,                -- 'human' | 'ai'
-    at         TEXT NOT NULL
-);
-
-CREATE INDEX idx_remote_audit_at ON remote_audit(at);
-CREATE INDEX idx_remote_audit_target ON remote_audit(target_id);
+-- 本迁移不建审计表：v2 已按 D29/D32 删除审计层，远程动作只走 tracing 日志（见 §7.1）。
 ```
 
 会话本身不落库：进程重启即失效，落库只会产生脏状态。
+
+### 7.1 审计 = 现有日志（不建表、不建页面）
+
+v2 已按 D29 / D32 / D34 删除审计层：`ts_audit_log` 由 `20261113100000_drop_audit_log.sql` 删除，`master` 无 Audit 页，`teamserver/src/audit/` 与 `webhook/` 已出库（见 `PLAN-V2-COMPLETE.md` 的「审计砍除复核」）。远程模块按同一口径：**不引入新的审计表与审计页**，留痕复用现有 `tracing` → `logs/` 滚动文件 → 日志页（`master/src/pages/logs/`）这一条既有链路。
+
+落点：
+
+| 动作 | 级别 | 字段 |
+|---|---|---|
+| 建连成功 / 断开 / 失败 | INFO / WARN | `target_id`、`kind`、`session_id`、耗时、失败原因 |
+| `host_key_accept` / 指纹变更 | INFO / WARN | `host`、`fingerprint`、`actor` |
+| `ssh_exec` | INFO | `session_id`、`actor`、命令首行（截断 200 字符）、退出码、耗时 |
+| 上传 / 下载 | INFO | `session_id`、`actor`、远端路径、字节数、耗时 |
+| `ssh_write`（PTY 写入） | DEBUG | `session_id`、`actor`、字节数（不记内容） |
+| `rdp_input` 批次 | INFO / DEBUG | `session_id`、`actor`、事件条数、类型统计；纯 `mouse_move` 降 DEBUG |
+
+规则：
+
+1. 统一 `tracing` facade，`target: "smartlink_remote"`，便于 `RUST_LOG=smartlink_remote=debug` 单开。
+2. 不写密钥、不写私钥、不写屏幕内容、不写坐标明细。
+3. 日志写失败不阻断业务（`tracing` 不向调用方返回错误）。
+4. AI 侧另有 `ts_ai_tool_calls`（`run_id` / `call_id` / `tool` / `args_hash` / `status`，见 `core/migrations/20261028120000_ai_tool_calls.sql`）记录每次工具调用，已够用于「谁在什么时候调了什么」；远程模块不重复记账。
+5. 需要结构化查询时用现有日志文件，不新开 DB 表；将来真需要再单独立项，不在本方案预设。
 
 ---
 
@@ -341,12 +350,12 @@ CREATE INDEX idx_remote_audit_target ON remote_audit(target_id);
 | `remote_list` | 无 | 只读 | 直接执行 |
 | `remote_status` | `session_id` | 只读 | 直接执行 |
 | `remote_rdp_view` | `session_id`、`scale?`、`quality?`、`region?` | 只读 | 直接执行；不新增远程专用配额 |
-| `remote_ssh_exec` | `session_id`、`command`、`timeout?` | 写 | 直接执行；危险命令只记审计，不拦截 |
+| `remote_ssh_exec` | `session_id`、`command`、`timeout?` | 写 | 直接执行；危险命令照常执行并打 INFO 日志，不拦截 |
 | `remote_ssh_upload` | `session_id`、`local_path`、`remote_path` | 写 | 直接执行；保留路径合法性校验，不做人工确认 |
 | `remote_ssh_download` | `session_id`、`remote_path`、`local_path` | 写 | 直接执行；保留路径合法性校验，不做人工确认 |
-| `remote_rdp_input` | `session_id`、`events[]`（<= 64 个） | **危险** | 直接执行；无令牌、无接管锁，只落审计 |
+| `remote_rdp_input` | `session_id`、`events[]`（<= 64 个） | **危险** | 直接执行；无令牌、无接管锁，只打日志 |
 
-**为什么键鼠仍要单列成一个工具**：RDP 键鼠与 `ssh_exec` 是两条不同的协议路径，独立成工具才能把事件批次、坐标换算、扫描码编码器和审计字段写清楚；它不是审批点，AI 调用后立即执行。能力给足，痕迹留全。
+**为什么键鼠仍要单列成一个工具**：RDP 键鼠与 `ssh_exec` 是两条不同的协议路径，独立成工具才能把事件批次、坐标换算、扫描码编码器和日志字段写清楚；它不是审批点，AI 调用后立即执行。能力给足，痕迹留全。
 
 ### 8.2 需要改的三个点
 
@@ -424,10 +433,10 @@ master/src/pages/remote/
 | **M0** 骨架与依赖（约 150 行） | 依赖入 `core/Cargo.toml`；`core/src/remote/` 空模块；迁移脚本；`Core` 挂 `remote` 字段；`lib.rs` 注册模块 | 编译通过、迁移可跑 | `cargo check`；`cargo test -p smartlink-core --lib -- --test-threads=1`；启动后 `remote_targets` 表存在 | 删模块 + 回滚迁移（新增 down 脚本） |
 | **M1** 配置与凭据（约 250 行） | `targets.rs`、`vault.rs`；Tauri 三命令；前端 `TargetForm` | 能存/读 SSH、RDP 配置，密码加密落库 | 单测：加解密往返；重启后配置仍在；日志无明文 | 删表 + 删模块 |
 | **M1.5** UI 去 profile（负数行，纯删） | 见 §10.1：SystemInfo 页砍 Profile 摘要与「打开 profile 目录」、systemInfoApi 砍 profile 系列、commands.ts 砍死引用、AI / payload 文案改词 | 系统信息页只剩路径与存储；`rg -i profile master/src` 只剩白名单 | `npx tsc --noEmit`；前端单测全绿；手工点页面 | `git revert` 单提交 |
-| **M2** SSH exec + AI（约 300 行） | `ssh/session.rs` 的 dial/auth/exec；`known_hosts.rs`；审计；AI 三工具（list/status/ssh_exec），`assess` 不新增分支 | AI 能对已存配置跑 `uname -a` 并拿到输出 | 对真实 Linux 主机连通；危险命令也直接执行并落审计 | 关闭 AI 工具常量 |
+| **M2** SSH exec + AI（约 300 行） | `ssh/session.rs` 的 dial/auth/exec；`known_hosts.rs`；留痕日志；AI 三工具（list/status/ssh_exec），`assess` 不新增分支 | AI 能对已存配置跑 `uname -a` 并拿到输出 | 对真实 Linux 主机连通；危险命令也直接执行并落 INFO 日志 | 关闭 AI 工具常量 |
 | **M3** SSH shell + 终端 + SFTP（约 300 行） | PTY 通道、环形缓冲、增量拉取；`SshTerminal.tsx`；`sftp.rs` + 上传下载命令 | 终端可交互；`ls`/`vim`/`htop` 正常；SFTP 能传文件 | 手工测试 30 分钟无断流；resize 生效；中文不乱码 | 隐藏远程页入口 |
 | **M4** RDP 取帧 + AI 看图（约 300 行） | `rdp/connect.rs`、`pump.rs`、`frames.rs`；`image_encode.rs` 抽取；`RdpCanvas.tsx`；`remote_rdp_view` | 能看到 Windows 桌面；AI 能读一帧并描述 | 1080p 下 15 fps、单帧 < 500 KB；断线有明确状态 | 下线 RDP kind，保留 SSH |
-| **M5** 输入与加固（约 300 行） | 键鼠 PDU（人工 + AI 共用编码器）、每会话输入串行化、displaycontrol resize、重连、审计汇总、可选剪贴板 | 人工可操作 RDP；AI 可直接操作 RDP | 键鼠延迟可接受；人工与 AI 交错输入不丢键；AI 输入全部落审计 | 关闭输入路径 |
+| **M5** 输入与加固（约 300 行） | 键鼠 PDU（人工 + AI 共用编码器）、每会话输入串行化、displaycontrol resize、重连、可选剪贴板 | 人工可操作 RDP；AI 可直接操作 RDP | 键鼠延迟可接受；人工与 AI 交错输入不丢键；AI 输入可在日志与 `ts_ai_tool_calls` 追溯 | 关闭输入路径 |
 
 依赖顺序：M1 必须先于 M2/M3（凭据）；M4 与 M2/M3 可并行（不同文件）。
 
@@ -536,3 +545,4 @@ master/src/pages/remote/
 4. 确认 xterm.js 版本（`@xterm/xterm` 最新 5.x）与打包体积，记录进 `master/package.json`。
 5. `ironrdp-input 0.9.0` 探针：确认 `Database` 的扫描码表覆盖 `A-Z / 0-9 / F1-F12 / 方向键 / 修饰键`，以及 fastpath 提交路径。
 6. UI 去 profile 清单已固定在 §10.1；执行 M1.5 前重跑一次 `rg -i profile master/src master/src-tauri/src`，以当时结果为准，白名单之外的全删或改词。
+7. §7.1 已定审计=日志；M0 建模块时把 `target: "smartlink_remote"` 收成一个 `const REMOTE_LOG_TARGET: &str = "smartlink_remote";`，禁止各文件散写字符串。
