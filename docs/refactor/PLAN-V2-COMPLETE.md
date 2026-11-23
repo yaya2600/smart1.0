@@ -462,6 +462,7 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
 4. 每个会话 ≤300 行搬迁；超过先拆 issue，不做大文件一次性重写。
 5. 第一批提交建议：`refactor(core): add Core skeleton` → `refactor(core): move database` → `refactor(core): move logging`。
 6. 每完成一步跑裸 `cargo check` + 对应 `--lib` 单测，绿了再继续。
+7. 未开工项统一见 §11.82；新谈定但未落地的条目一律追加到该节，不另开文件。
 
 > 本文件与 `ARCH-V2-RUSTDESK.md` 同为开工依据：本文件管「删什么、什么时候删」，ARCH 管「装成什么样」。
 
@@ -2251,3 +2252,82 @@ test result: ok · 29.87s
 - **偏差（明确不进 BOF）**：Fs 的 Download(2) / Upload(3)（分片上传下载已有独立会话机制）、Proc 的 Create(4)（要新进程上下文）、2520 SOCKS、包投递类命令，仍在原生。
 - **未做的验证**：真机 `agent exec fs / proc / inject` 与原生回执逐字节对拍，需要 Windows 靶机现场；本轮只做单测 + 分片装配测试。
 - **下一步**：无新增开工项。观察真机首批 BOF 结果；若出现 `Failed` 回落，按 `logs/` 里 `bof load failed` 的符号名补 `DIRECT_BARE_SYMBOLS` 或近地址池。
+
+### 11.82 未开工台账（2026-11-23）
+
+用户 2026-11-23 指出：对话中谈定但未落地的界面与功能项，一律进开工点，不留在设计文档里散着。本节是「还欠什么」的唯一索引；设计细节仍以引用的设计文档为准，避免同一件事在两处各写一半。状态口径只有三种：`未开工` / `进行中` / `已完成`；每完成一项，在本行补提交 hash。新谈定但未落地的条目直接追加到本节，不另开 issue 文件。
+
+统计（截至 2026-11-23）：A 组 11 项、B 组 13 项、C 组 10 项、D 组 10 项，全部 `未开工`。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
+
+#### A 组 · 先删后建：删闸门 + 去 profile（M0 / M1 / M1.5）
+
+| 条目 | 落点（文件 / 文档章节:行号） | 归属里程碑 | 状态 |
+|---|---|---|---|
+| A1 后端删确认链：删 `core/src/ai/confirm.rs`，新建 `core/src/ai/risk.rs`，只迁 `RISK_CRITICAL` / `RiskAssessment` / `DANGEROUS_PATTERNS` / `API_DANGEROUS_COMMANDS` / `assess` / `memory_write_is_global` / `assess_api` / `assess_command` / `agent_hint` / `params_hash` | `AI-REMOTE-DESIGN.md §6.1:162-188` | M0 | 未开工 |
+| A2 逐行改后端：`ai/mod.rs`、`agent_loop.rs`（`LoopError::ConfirmDenied`、`confirm_secret`、批次令牌段）、`run.rs`（`ConfirmRequest` / `PendingCall` / `wait_confirmation` / `approve_for_run` / `decide`）、`state_machine.rs`（`AwaitingApproval`）、`stop_reason.rs`（`ConfirmDenied`）、`run_store.rs`（`ts_ai_pending` 留表不读） | `AI-REMOTE-DESIGN.md §6.1:162-188` | M0 | 未开工 |
+| A3 系统提示词两条改写：`core/src/ai/run.rs:3311` 规则 3 改「高风险直接执行并回报」；`:3316` 规则 8 改「批量一次发全」 | `AI-REMOTE-DESIGN.md §6.2:189-195` | M0 | 未开工 |
+| A4 前端纯删：`master/src/pages/ai/confirm/` 整目录（实测 3 文件）+ `aiRunTypes.ts` / `runEvents.ts` / `chatState/*` / `useNavCounts.ts` / `navCounts.ts` / `Sidebar.tsx` / `commands.ts:97,340-341` / `commands/ai.rs` / `lib.rs:353` / `pages/ai/chat/*` / `aiRun.test.ts` / `navCounts.test.ts` | `AI-REMOTE-DESIGN.md §6.3:197-212` | M1 | 未开工 |
+| A5 历史兼容：`awaiting_approval` → `Failed`、`confirm_denied` → `Cancelled`；迁移不 `DROP TABLE` | `AI-REMOTE-DESIGN.md §6.4:214-219` | M0 | 未开工 |
+| A6 保留项（别误删）：`deep_confirmed` / `BudgetTier::Deep` / `ToolCallStatus` / `params_hash` / `ai/time.rs` | `AI-REMOTE-DESIGN.md §6.5:221-226` | M0 / M1 | 未开工 |
+| A7 删闸门验收 gate：`rg` 为空、`cargo check` / `clippy` / `fmt`、core 单测、`npm run build`、手工发「删 /tmp/x 并重启 nginx」 | `AI-REMOTE-DESIGN.md §6.6:228-235` | M0 / M1 | 未开工 |
+| A8 UI 去 profile 逐文件删：`SystemInfo.tsx` 224 → 110–130、`lib/systemInfoApi.ts` 189 → ~100、`systemInfoApi.test.ts` 148、`commands.ts` 的 `CMD.serverProfile`、`TlsCertDialog.tsx:129`、`App.tsx:219` | `PLAN-REMOTE-SSH-RDP.md §10.1.1:451-461` | M1.5 | 未开工 |
+| A9 改词 7 处：`Banners.tsx:25/81/86`、`Composer.tsx:32`、`index.tsx:145`、`aiRunTypes.ts:151/200`、`aiSettingsApi.ts:202`、`runNormalize.ts:24/45`、`ai_settings.rs:3/5/26/29/46/55`、payload 文案、`payloads.rs:35/135`、`Settings.tsx:6`、`eventFeed.test.ts:92/96` | `PLAN-REMOTE-SSH-RDP.md §10.1.2:463-474` | M1.5 | 未开工 |
+| A10 禁改白名单 5 条：H.264 `profile_idc`、`-NoProfile`、PowerShell 用户 profile、`USERPROFILE`、agent 侧 profile | `PLAN-REMOTE-SSH-RDP.md §10.1.3:476-482` | M1.5 | 未开工 |
+| A11 去 profile 门禁：`npx tsc --noEmit` 0 错、`node --experimental-strip-types --test "src/lib/*.test.ts"` 全绿、`rg -i "profile" master/src master/src-tauri/src` 只剩白名单、手工点页 | `PLAN-REMOTE-SSH-RDP.md §10.1.4:484-491` | M1.5 | 未开工 |
+
+#### B 组 · UI 形态 M1.6（全部未开工）
+
+| 条目 | 落点（文件 / 文档章节:行号） | 归属里程碑 | 状态 |
+|---|---|---|---|
+| B1 `App.tsx`：`.shell` 内路由 outlet 右侧加 `AiPanel` + 分隔条；`Ctrl+J` 切换、`Ctrl+Shift+J` 全屏；`ROUTE_BY_KEY` 去 `aiChat` | `AI-REMOTE-DESIGN.md §12.1:321-331`、`§12.7:423` | M1.6 | 未开工 |
+| B2 `Sidebar.tsx` 10 项 → 6 项：`会话总览 / 远程控制 / 监听管理 / 载荷生成 / 抓取结果 / 系统设置` | `AI-REMOTE-DESIGN.md §12.6:387-402` | M1.6 | 未开工 |
+| B3 新增 `components/AiPanel/{index,Dock,ContextChips,ActivityStrip}.tsx`：360–720 px 可拖、收起 48 px、双击复位 420、`localStorage["ui.aiPanel"]`、chips 五源、活动条 28→160 px | `AI-REMOTE-DESIGN.md §12.1-§12.4`、`:425-428` | M1.6 | 未开工 |
+| B4 `pages/ai/chat/index.tsx` 改接 `attachedContext`，去页级 header/footer；`ai/overview`、`ai/distill` 移入全屏二级页签 | `AI-REMOTE-DESIGN.md §12.2`、`:429-430` | M1.6 | 未开工 |
+| B5 `Knowledge.tsx` 277 行 → `pages/ai/memory/`「长期记忆」子页：搜索 / scope 筛选 / 删除 / 手补 / 含已删除 | `AI-REMOTE-DESIGN.md §12.7:431`、`§12.9:483` | M1.6 | 未开工 |
+| B6 `Settings.tsx` 228 行 → `pages/settings/index.tsx`「模型服务」页签；`pages/settings/` 现有 `draft.ts` + `ProviderEditor.tsx`，只缺 index 与其余四页签 | `AI-REMOTE-DESIGN.md §12.7:432`、`§12.11:487-527` | M1.6 | 未开工 |
+| B7 `SystemInfo.tsx` 224 行 → `pages/settings/AboutTab.tsx`「关于诊断」：只留版本 / 路径 / 占用 / 打开数据目录，无 profile | `AI-REMOTE-DESIGN.md §12.7:433` | M1.6 | 未开工 |
+| B8 新增 `pages/settings/{SkillsTab,McpTab,InterfaceTab}.tsx`：技能工具 / MCP 服务 / 界面设置 | `AI-REMOTE-DESIGN.md §12.7:434-436`、`§12.11:504-510` | M1.6 | 未开工 |
+| B9 新增 `master/src-tauri/src/commands/skills.rs`：技能四命令 + MCP 四命令，全部在 `lib.rs:300` `generate_handler!` 注册 | `AI-REMOTE-DESIGN.md §12.7:437`、`PLAN-AI-EXTENSIONS.md §3.6:218-228` | M1.6 / M3.5 | 未开工 |
+| B10 `lib/commands.ts` 联合类型 + 新建 `lib/skillsApi.ts` / `lib/mcpApi.ts`；`lib/panel.ts` 加 `loadAiPanelState / saveAiPanelState` | `AI-REMOTE-DESIGN.md §12.7:438,441` | M1.6 | 未开工 |
+| B11 新建 `pages/remote/` 空壳：`index.tsx` + `TabStrip` + `SplitView` + `Pane` + `EmptyState` | `AI-REMOTE-DESIGN.md §12.7:440` | M1.6 | 未开工 |
+| B12 命名表七条：面板=智能助手、齿轮=模型设置、状态栏=运行日志、远程侧栏=脚本仓库、二级页=长期记忆、侧栏末项=系统设置、五页签=模型服务/技能工具/MCP 服务/界面设置/关于诊断 | `AI-REMOTE-DESIGN.md §12.6:404-414` | M1.6 | 未开工 |
+| B13 界面设置边界：不承诺主题切换；明确不提供插件 / 远程目标 / 日志级别 / 审计开关 | `AI-REMOTE-DESIGN.md §12.11:514-523` | M1.6 | 未开工 |
+
+#### C 组 · AI 层（M3 / M3.5）
+
+| 条目 | 落点（文件 / 文档章节:行号） | 归属里程碑 | 状态 |
+|---|---|---|---|
+| C1 `SkillRegistry` → `Arc<tokio::sync::RwLock<_>>`，写完重扫替换 | `PLAN-AI-EXTENSIONS.md §2.2:65-88` | M3 | 未开工 |
+| C2 `skill_list` / `skill_read` / `skill_write`：`validate_name` 锁一层目录、先写 `.SKILL.md.tmp`、`load_skill_file` 真解析后才落盘、覆盖前存 `skills/.history/<name>/<unix_ms>.md` 留 20 版 FIFO、无确认弹窗只打 INFO | `PLAN-AI-EXTENSIONS.md §2.3-§2.4:89-118`；`AI-REMOTE-DESIGN.md §12.11:512` | M3 | 未开工 |
+| C3 `skill_delete`：软删进 `.history`，不物理清 | `PLAN-AI-EXTENSIONS.md §2.4` | M3 | 未开工 |
+| C4 记忆合一：`ts_ai_knowledge` 一次性迁 `ts_ai_memory` 的 `global` 后留表不读；自动蒸馏改写 `ts_ai_memory`；新增 `memory_forget`（按 id 或 scope+title 精确软删）；`knowledge_search` 保留为 `memory_search` 别名 | `AI-REMOTE-DESIGN.md §12.9:448-487` | M3 | 未开工 |
+| C5 `redact.rs` 两处挂载、12 种凭据形态遮盖 | `AI-REMOTE-DESIGN.md §7:238-252` | M3 | 未开工 |
+| C6 感知阶梯（默认最高档）+ 无模型在环 `fastlane-plan` | `AI-REMOTE-DESIGN.md §4-§5` | M3 / M6 | 未开工 |
+| C7 MCP 客户端：`core/src/ai/mcp/{mod,config,transport,client}.rs`；工具名 `mcp__<server>__<tool>`；单 server 崩溃不影响主循环 | `PLAN-AI-EXTENSIONS.md §3:130-243` | M3.5 | 未开工 |
+| C8 MCP 配置进 `ts_settings`：`ai.mcp_servers_json` / `ai.mcp.secret.*`，不进 profile | `PLAN-AI-EXTENSIONS.md §3.2:152-181` | M3.5 | 未开工 |
+| C9 四个管理工具 `mcp_list_servers` / `mcp_add_server` / `mcp_remove_server` / `mcp_refresh` | `PLAN-AI-EXTENSIONS.md §3.4`、`§3.6:218-228` | M3.5 | 未开工 |
+| C10 工时：技能 +2 人天、MCP +3 人天；M1.6 由 2.5 改 3 人天，总盘 5–6 周 | `PLAN-AI-EXTENSIONS.md §7:277-288` | M3 / M3.5 | 未开工 |
+
+#### D 组 · 远程 SSH / RDP（M0–M5）
+
+| 条目 | 落点（文件 / 文档章节:行号） | 归属里程碑 | 状态 |
+|---|---|---|---|
+| D-1 M0：依赖入 `core/Cargo.toml`、`core/src/remote/` 空模块、迁移脚本、`Core` 挂 `remote` | `PLAN-REMOTE-SSH-RDP.md §10:433` | M0 | 未开工 |
+| D-2 M1：`targets.rs` / `vault.rs` + 三条 Tauri 命令 + `TargetForm` | `PLAN-REMOTE-SSH-RDP.md §10:434` | M1 | 未开工 |
+| D-3 M1.5 UI 去 profile：与 A8–A11 同一份活，并入 A 组执行，不单独排期 | `PLAN-REMOTE-SSH-RDP.md §10:435` | M1.5 | 未开工 |
+| D-4 M2：SSH exec + `known_hosts.rs` + AI 三工具（list/status/ssh_exec） | `PLAN-REMOTE-SSH-RDP.md §10:436` | M2 | 未开工 |
+| D-5 M3：SSH shell/PTY/SFTP + `xterm.js` | `PLAN-REMOTE-SSH-RDP.md §10:437` | M3 | 未开工 |
+| D-6 M3.5：MCP（3 人天，与 C7–C9 同一份活，不重复计） | `PLAN-REMOTE-SSH-RDP.md §12:522` | M3.5 | 未开工 |
+| D-7 M4：IronRDP 取帧 + `RdpCanvas.tsx` + `image_encode.rs` | `PLAN-REMOTE-SSH-RDP.md §10:438` | M4 | 未开工 |
+| D-8 M5：键鼠 PDU（人工 + AI 共用编码器）/ 每会话输入串行化 / `displaycontrol` resize / 重连 / 可选剪贴板 | `PLAN-REMOTE-SSH-RDP.md §10:439` | M5 | 未开工 |
+| D-9 开工前待办 7 条：`cargo tree` 核 `russh 0.65.4` 与 `ironrdp-tokio 0.12` feature；30 行探针；M0 子项进 PLAN 开工点（本台账 D-1 兑现）；xterm 版本；`ironrdp-input 0.9.0` 扫描码探针；M1.5 前重跑 `rg -i profile`；`REMOTE_LOG_TARGET` 常量 | `PLAN-REMOTE-SSH-RDP.md §14:541-549` | M0 | 未开工 |
+| D-10 合计：远程 M0–M5 约 5–6 周 | `PLAN-REMOTE-SSH-RDP.md §12:511-526` | 总计 | 未开工 |
+
+#### 执行顺序
+
+1. **先 A 组**：M0 后端删确认链 → M1 前端删确认 UI → M1.5 UI 去 profile。A 组不产生新功能，先把旧闸门和旧配置语义清干净。
+2. **再 B 组 M1.6**：AI 右侧面板 + 侧栏六项 + 远程页空壳 + 系统设置五页签。`系统信息 → 系统设置` 必须与五页签同批落名，不能先改名留下空壳。
+3. **C 组与 D 组并行**：C1–C5、C7–C9 和 D-4–D-6 可按文件边界并行；D-7–D-8（RDP 取帧与输入）必须等 M0 依赖探针通过。
+4. **每项收口**：跑对应质量门，更新本行状态；完成项写提交 hash。没有更新台账的提交，视为未完成。
+
+**本轮结论**：界面修改不是没有计划，而是此前只写在 `AI-REMOTE-DESIGN.md §12`，没有进入 `PLAN-V2-COMPLETE.md` 的开工点。自本节起，UI / AI / 远程的未落地项都以本表为准；设计文档只负责讲怎么做，本文件负责记还欠什么。
