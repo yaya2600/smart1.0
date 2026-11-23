@@ -227,11 +227,11 @@ AI token → AiRuntime 内部 broadcast
 | tool 发 HTTP 到 `localhost:50000/api/v1/...` | tool 直接调 `Arc<Core>` 方法，零序列化 |
 | run 状态轮询 `/ai/run/:id` | `AiRuntime` 内部 broadcast `RunEvent`，前端订阅即推 |
 | provider key 走 REST 配置 | 启动时从 profile 读，落 `core.ai.provider` |
-| MCP 客户端走 `mcp_stdio.rs` 子进程 | **删**（单用户不需要外部 MCP 桥） |
+| MCP 客户端走 `mcp_stdio.rs` 子进程 | **恢复**（外部 MCP 客户端，见 `PLAN-AI-EXTENSIONS.md` §3；服务端 `mcp/` 仍删） |
 | KB import 走 `/api/v1/ai/kb/import` | Tauri command `ai_kb_import(path)` 直接调 `core.kb` |
 | skill 目录被当插件 | `skills/` **保留**，由 `core/src/ai/skill.rs` 直接读盘 |
 
-AI 保留并加强：多 provider 池、工具直调、流式 token、会话记忆、KB 检索、危险动作确认流。
+AI 保留并加强：多 provider 池、工具直调、流式 token、会话记忆、KB 检索；无确认弹窗 / 接管锁 / 租约（`PLAN-AI-EXTENSIONS.md` §11）。
 
 ---
 
@@ -276,7 +276,7 @@ AI 保留并加强：多 provider 池、工具直调、流式 token、会话记�
 | `agent_liveness/` | 1,075 | `core/src/agents/liveness.rs` |
 | `rbac/` | 1,078 | **删** |
 | `logging/` | 1,084 | `core/src/logging.rs`（去 otel） |
-| `mcp/` | 886 | **删** |
+| `mcp/`（服务端） | 886 | **删** |
 | `app/` | 726 | `core/src/app.rs` |
 | `events.rs` | — | `core/src/events/mod.rs` |
 | `screen_stream.rs` | — | `core/src/screen/stream.rs` |
@@ -286,7 +286,7 @@ AI 保留并加强：多 provider 池、工具直调、流式 token、会话记�
 | `preflight.rs` | 282 | `core/src/preflight.rs`（≤200） |
 | `shutdown.rs` | 348 | `core/src/shutdown.rs` |
 | `session_ws.rs` | — | **删** |
-| `metrics.rs` / `rate_limiter.rs` / `mcp_stdio.rs` / `corpus_capture.rs` | — | **删** |
+| `metrics.rs` / `rate_limiter.rs` / `corpus_capture.rs` | — | **删**（外部 MCP 客户端以 `ai/tools/mcp_client.rs` 恢复，见 `PLAN-AI-EXTENSIONS.md` §3） |
 
 ---
 

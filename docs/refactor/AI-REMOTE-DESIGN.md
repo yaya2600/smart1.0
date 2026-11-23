@@ -281,9 +281,10 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | M0 | `risk.rs` 拆分 + 删闸门 B 后端（§6.1/§6.2/§6.4） | §6.6 前 3 条 gate 通过 |
 | M1 | 删闸门 B 前端（§6.3）+ UI 去 profile（`PLAN-REMOTE-SSH-RDP.md` §10.1） | `npm run build` + 手工点一遍八个页面无残留 |
 | M1.5 | `RemoteLimb` trait + `AgentIntent`/`Settlement` + `LimbId` + 注册表 | 单测：intent 只结算一次、stale fence 拒绝、上限 4 拒绝 |
-| M1.6 | UI 形态：AI 右侧面板 + 底部活动条 + 远程 tabs + 系统设置（§12） | 面板可拖宽/收起、上下文 chips 生效、全屏模式复用同一组件；系统设置四个页签可用 |
+| M1.6 | UI 形态：AI 右侧面板 + 底部活动条 + 远程 tabs + 系统设置（§12） | 面板可拖宽/收起、上下文 chips 生效、全屏模式复用同一组件；系统设置五个页签可用；技能可增删改，保存即生效 |
 | M2 | SSH 全量（supervisor / attach-or-create / ModeTracker / exec 第二 channel / job 三件） | 断网 30s 重连回原 tmux；exit code 与本地跑一致 |
-| M3 | 感知阶梯 + `redact.rs` + 记忆合并（`ts_ai_knowledge` → `ts_ai_memory`）、`memory_forget` / `skill_read` | 超预算返回 `BudgetRefused`；12 种凭据形态遮盖单测；旧知识迁入 `global` 且 `knowledge_search` 别名可查 |
+| M3 | 感知阶梯 + `redact.rs` + 记忆合并（`ts_ai_knowledge` → `ts_ai_memory`）、`memory_forget` / `skill_list` / `skill_read` / `skill_write` / `skill_delete` + `SkillStore` 热重载 | 超预算返回 `BudgetRefused`；12 种凭据形态遮盖单测；旧知识迁入 `global` 且 `knowledge_search` 别名可查；保存技能后下一轮提示词立即变 |
+| M3.5 | MCP 客户端（`core/src/ai/mcp/`）+ `mcp_list_servers` / `mcp_add_server` / `mcp_remove_server` / `mcp_refresh` + 工具注册与分发 | 加一个 stdio server 后工具出现在 `definitions()`；杀掉子进程只影响自身 |
 | M4 | RDP（IronRDP）接入 + 键鼠编码器共用 | 人工画布与 `remote_input` 交叉验证：AI 点的位置人手能复现 |
 | M5 | VNC（DeskVNC `vnc-core` 形状）+ 多机并行 | 四机并行 `remote_exec` 互不串包 |
 | M6 | `fastlane-plan` 执行器 | 10 步固定流程零模型回调跑通 |
@@ -410,7 +411,7 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | 远程页侧栏 | 脚本仓库 |
 | 面板二级页 | 长期记忆 |
 | 侧栏末项 | 系统设置 |
-| 设置页签 | 模型服务 / 技能工具 / 界面设置 / 关于诊断 |
+| 设置页签 | 模型服务 / 技能工具 / MCP 服务 / 界面设置 / 关于诊断 |
 
 已同步改 `master/src/components/Sidebar.tsx` 的 AI 相关三项与 `master/src/pages/Knowledge.tsx` 页头；`系统信息 → 系统设置` 不在现在改——当前页里没有设置项，先改名会出现「设置页没有设置」的错位，等 M1.6 内容搬进去同批落名。
 这项与 §10.1「UI 去 profile」同批做（M1 / M1.6），一次改完侧栏，避免两次动 `Sidebar.tsx`。
@@ -430,10 +431,11 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | `master/src/pages/Knowledge.tsx` | 移为 `pages/ai/memory/`，全屏态「长期记忆」子页（§12.9） |
 | `master/src/pages/Settings.tsx` | 移为 `pages/settings/index.tsx` 的「模型服务」页签；表单与后端命令不变 |
 | `master/src/pages/SystemInfo.tsx` | 并入 `pages/settings/AboutTab.tsx`「关于诊断」页签；只留 §10.1 删剩的版本 / 路径 / 占用 |
-| 新增 `master/src/pages/settings/SkillsTab.tsx` | 「技能工具」页签：技能清单只读、非法条目原因、根目录与「打开目录」 |
+| 新增 `master/src/pages/settings/SkillsTab.tsx` | 「技能工具」页签：列表 + Markdown 编辑器 + 新建 / 删除 / 重命名 / 保存；非法条目原因；根目录与「打开目录」 |
+| 新增 `master/src/pages/settings/McpTab.tsx` | 「MCP 服务」页签：服务列表（名称 / 传输 / 状态 / 工具数）、新增（stdio/http）、启停、刷新工具、删除（§3.7） |
 | 新增 `master/src/pages/settings/InterfaceTab.tsx` | 「界面设置」页签：AI 面板默认宽度重置、屏幕流端口与日志级别只读回显（§12.11） |
-| 新增 `master/src-tauri/src/commands/skills.rs` | `ai_skills_list`：直调 `RunService::skills_listing()`，不新增存储 |
-| `master/src/lib/commands.ts` | `CommandName` 联合加 `ai_skills_list`；数据层新建 `lib/skillsApi.ts`（与 `aiSettingsApi.ts` 同形） |
+| 新增 `master/src-tauri/src/commands/skills.rs` | `ai_skills_list / ai_skills_read / ai_skills_write / ai_skills_delete` 四命令；写路径落 `SkillStore`（§2.3），不改数据库 |
+| `master/src/lib/commands.ts` | `CommandName` 联合加四个技能命令与四个 MCP 命令；数据层新建 `lib/skillsApi.ts` / `lib/mcpApi.ts`（与 `aiSettingsApi.ts` 同形） |
 | `master/src/pages/ai/confirm/` | **整目录删除**（§6.3 同批） |
 | `master/src/pages/remote/` | 新建空壳：`index.tsx` + `TabStrip` + `SplitView` + `Pane` + `EmptyState`；协议内容 M4/M5 再填 |
 | `master/src/lib/panel.ts` | 新增 `loadAiPanelState / saveAiPanelState`（localStorage 封装，带默认值） |
@@ -442,7 +444,7 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 
 ### 12.8 工时
 
-M1.6 约 **+2.5 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页空壳 + TabStrip/SplitView 移植 0.5、系统设置四页签 0.5）。远程页真正可用的时间仍由 M2（SSH）与 M4（RDP）决定，UI 不构成关键路径。
+M1.6 约 **+3 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页空壳 + TabStrip/SplitView 移植 0.5、系统设置五页签 1：技能编辑器 0.5 + MCP 表单 0.5）。远程页真正可用的时间仍由 M2（SSH）与 M4（RDP）决定，UI 不构成关键路径。
 ### 12.9 长期记忆：两套合成一套，管理放进对话
 
 现在仓里有**两套记忆**，这才是「页面去掉后怎么管」的真正问题：
@@ -475,14 +477,14 @@ M1.6 约 **+2.5 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页
 | 对象 | 聊天里能做 | 不能做 | 为什么 |
 |---|---|---|---|
 | 长期记忆 | 记一条、忘一条、问「之前记过什么」 | 批量清空 | 记忆是 AI 自己的运行产物，边干边记才对得上；批量清空属于「重置」，放面板按钮 |
-| `skills/` | 读全文（新增只读工具 `skill_read`，按名字取 `SKILL.md`）；写草案到 `skills/_drafts/`（复用 `workspace_write_file`） | 直接改正式技能文件 | 技能是行为基线，模型自改写会让下一次跑偏，且必须过 Git review |
-| MCP | — | 全部 | v2 已删 `mcp/`（AGENTS.md 删除项）；单机单用户下通用 MCP 等于一个无审计的任意执行入口。要外部能力就写成 Rust 工具（现有 14 个工具的做法），不恢复通用 client |
+| `skills/` | 列出、读全文、写（新建 / 覆盖）、删 | 写到 `skills/` 之外；单文件超 32 KiB；嵌套子目录 | 名字由 `validate_name` 锁成一层目录；上限沿用现有常量；不设 Git 闸门，靠 `.history` 20 版兜底 |
+| MCP | 增删 server、启停、刷新工具、直接调用外部工具 | 把我们自己暴露成 MCP 服务端 | 只做客户端；服务端（`teamserver/src/mcp/`）仍删。详见 `PLAN-AI-EXTENSIONS.md` §3 |
 
 「长期记忆」子页只保留四件：搜索框、scope 筛选（全部 / 主机 / 全局 / 本次）、删除、新增一条。搜索框旁一个「含已删除」开关，勾上可 `恢复`——不做独立回收站页面。
 
-工时：合并存储 + 迁移 + `memory_forget` + `skill_read` 约 **+3 人天**，并入 M3（感知阶梯同批，都是 AI 层收口）。前端「长期记忆」页改造算在 M1.6。
+工时：合并存储 + 迁移 + `memory_forget` + 技能读写四工具 + `SkillStore` 热重载约 **+5 人天**，并入 M3（感知阶梯同批，都是 AI 层收口）；MCP 客户端另算 M3.5（3 人天）。前端「长期记忆」页改造算在 M1.6。
 
-### 12.11 系统设置：四个页签，不再有「系统信息」
+### 12.11 系统设置：五个页签，不再有「系统信息」
 
 判断：六个导航项里「系统信息」是最弱的一项——只读展示版本、进程路径、数据库与日志占用，不看它程序照样跑。真正的缺口是**设置没有入口**：LLM 供应商塞在侧栏单独的「模型设置」页；技能从头到尾没有界面，只有启动时注入 prompt；屏幕流端口、日志级别只能改代码或环境变量。所以不是「保留展示」，是**把这个位置让给设置**，纯展示降级成最后一个页签。
 
@@ -497,16 +499,17 @@ M1.6 约 **+2.5 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页
 | `core/src/ai/tools/mod.rs` | 工具固定 14 个（`TOOL_AGENT_EXEC` … `TOOL_KNOWLEDGE_SEARCH`），没有插件装载入口 |
 | `core/src/database/settings.rs:17/20/23` | AI 配置三个键：`ai.providers_json`、`ai.default_provider`、`ai.secret.<provider_id>`；密钥明文入库（186 行注释写明） |
 
-四个页签：
+五个页签：
 
 | 页签 | 装什么 | 数据来源 |
 |---|---|---|
 | 模型服务 | 现有 `Settings.tsx` 原样搬入：供应商增删改、默认供应商、API 密钥（界面只显末四位，页上保留「明文入库、拿到 .sqlite 即可读走」的提示），保存后重启生效 | `ai_settings_get` / `ai_settings_set`（不变） |
-| 技能工具 | 只读清单：name / version / applies_to / risk / sha256 前 8 位 / path；非法条目单独列路径与中文原因；页头显示实际根目录 + 「打开技能目录」；底部一行「技能在启动时装载，改完需重启生效」 | 新增 `ai_skills_list` → `RunService::skills_listing()`；不新增存储 |
+| 技能工具 | 列表 + Markdown 编辑器 + 新建 / 删除 / 重命名 / 保存：name / version / risk / sha256 前 8 位；非法条目单独列路径与中文原因；页头显示实际根目录 + 「打开技能目录」；底部一行「保存即生效；旧版留在 `.history`，最多 20 版」 | 四个 Tauri 命令 `ai_skills_list/read/write/delete` → `SkillStore`；不新增表 |
+| MCP 服务 | 服务列表（名称 / 传输 / 状态 / 工具数）；新增 stdio 或 http；启用开关、刷新工具、删除、展开看工具名；页头提示「配置明文存本地 SQLite，拿到 .sqlite 即可读走」 | `ai.mcp_servers_json` / `ai.mcp.secret.*`；`ai_mcp_*` 四命令 |
 | 界面设置 | AI 面板默认宽度（写入 `ui.aiPanel`，拖动即存，重置按钮回默认）；屏幕流 UDP 端口只读展示当前生效值（默认 2601，`core/src/screen_udp.rs:46`，启动时 `init_screen_udp_advertisement` 写入，改后需重启）；日志级别只读展示 `RUST_LOG` 生效值（`core/src/logging/config.rs:122`） | localStorage `panel.ts`；`server_health`；日志配置只读回显 |
 | 关于诊断 | 版本、Core 连接状态、数据库 / 日志路径与占用、「打开数据目录」；**无 profile** | 现有 `server_paths` / `server_health`（§10.1 删剩部分） |
 
-**技能为什么只读**：技能是行为基线，人改走仓库 Git review，AI 改只允许写 `skills/_drafts/`（§12.10）。UI 里做编辑器等于给一个绕过 review 的后门；`SkillRegistry` 本身也是启动时扫一次、运行期只读（`core/src/ai/skill.rs:172` `load_default` / 187 `load`）。所以不放「重新扫描」按钮——点了也不会热重载，只会制造「已生效」的错觉，把「重启生效」写成一行提示即可。
+**技能可写，怎么写才安全**：名字由 `validate_name`（`core/src/ai/skill.rs:509`）锁成一层目录、小写字母数字连字符；正文先写 `.SKILL.md.tmp`，用 `load_skill_file` 真解析过才落盘；覆盖前复制到 `skills/.history/<name>/<unix_ms>.md`，每技能留 20 版 FIFO。`SkillRegistry` 改 `Arc<RwLock<_>>`，写完重扫一次替换，下一轮提示词立即生效（§2.2/§2.3）。没有确认弹窗，只打 INFO 日志；写坏了从 `.history` 取回。
 
 **界面设置为什么不承诺主题切换**：当前只有一套语义 token（`master/src/index.css` 的 `@theme inline`），没有亮色主题、没有主题 store；加浅色主题是另一笔活（配色、对比度、截屏窗口配色都要过一遍），不塞进 M1.6。
 
@@ -514,12 +517,11 @@ M1.6 约 **+2.5 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页
 
 | 项 | 不提供的原因 |
 |---|---|
-| MCP | v2 已删 `mcp/`；单机单用户下通用 MCP 就是一个无审计的任意执行入口 |
 | 插件 | `plugins/`（PyO3）已删，不再引 Python 运行时；需要能力就写成 Rust 工具（现 14 个） |
 | 远程目标 | 属于业务数据不是全局配置，M2 建 `remote_targets` 表后进「远程控制」页维护 |
 | 日志级别 | 只认 `RUST_LOG` 环境变量（`core/src/logging/config.rs:122`），改了要重启；页上只读回显 |
 | 审计开关 | 审计 = `tracing` 日志，没有第二套落盘，也没有可关的开关 |
 
-工时：页签壳 + 技能页 + 关于诊断搬迁约 **+0.5 人天**，并入 M1.6；唯一新增后端是 `ai_skills_list`（约 30 行，`master/src-tauri/src/commands/skills.rs`，并在 `lib.rs` 的 `generate_handler!` 注册）。
+工时：页签壳 + 技能编辑器 + MCP 表单 + 关于诊断搬迁约 **+1 人天**，并入 M1.6（M1.6 合计 +3）；新增后端是一个 `SkillStore`（约 220 行）+ 四个技能命令 + 一个 `McpHub`（约 600 行）+ 四个 MCP 命令，全部在 `lib.rs:300` 的 `generate_handler!` 注册。
 
-顺序：M1.5 先删 profile（`SystemInfo.tsx` 缩到约 110–130 行），M1.6 再把 `Settings.tsx` + `SystemInfo.tsx` 合成 `pages/settings/` 四页签；两个文件各只动一次，侧栏「系统信息 → 系统设置」与页签同批落名（§12.6）。
+顺序：M1.5 先删 profile（`SystemInfo.tsx` 缩到约 110–130 行），M1.6 再把 `Settings.tsx` + `SystemInfo.tsx` 合成 `pages/settings/` 五页签；两个文件各只动一次，侧栏「系统信息 → 系统设置」与页签同批落名（§12.6）。
