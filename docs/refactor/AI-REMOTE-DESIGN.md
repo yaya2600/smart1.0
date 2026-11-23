@@ -283,7 +283,7 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | M1.5 | `RemoteLimb` trait + `AgentIntent`/`Settlement` + `LimbId` + 注册表 | 单测：intent 只结算一次、stale fence 拒绝、上限 4 拒绝 |
 | M1.6 | UI 形态：AI 右侧面板 + 底部活动条 + 远程 tabs（§12） | 面板可拖宽/收起、上下文 chips 生效、全屏模式复用同一组件 |
 | M2 | SSH 全量（supervisor / attach-or-create / ModeTracker / exec 第二 channel / job 三件） | 断网 30s 重连回原 tmux；exit code 与本地跑一致 |
-| M3 | 感知阶梯 + `redact.rs` | 超预算返回 `BudgetRefused`；12 种凭据形态遮盖单测 |
+| M3 | 感知阶梯 + `redact.rs` + 记忆合并（`ts_ai_knowledge` → `ts_ai_memory`）、`memory_forget` / `skill_read` | 超预算返回 `BudgetRefused`；12 种凭据形态遮盖单测；旧知识迁入 `global` 且 `knowledge_search` 别名可查 |
 | M4 | RDP（IronRDP）接入 + 键鼠编码器共用 | 人工画布与 `remote_input` 交叉验证：AI 点的位置人手能复现 |
 | M5 | VNC（DeskVNC `vnc-core` 形状）+ 多机并行 | 四机并行 `remote_exec` 互不串包 |
 | M6 | `fastlane-plan` 执行器 | 10 步固定流程零模型回调跑通 |
@@ -435,25 +435,41 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 ### 12.8 工时
 
 M1.6 约 **+2 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页空壳 + TabStrip/SplitView 移植 0.5）。远程页真正可用的时间仍由 M2（SSH）与 M4（RDP）决定，UI 不构成关键路径。
-### 12.9 知识库（长期记忆）怎么处理
+### 12.9 长期记忆：两套合成一套，管理放进对话
 
-**结论：内核保留，独立导航页取消，收进 AI 面板全屏态的「长期记忆」子页；入库默认自动，管理只留搜索 / 删除 / 手补三件。**
+现在仓里有**两套记忆**，这才是「页面去掉后怎么管」的真正问题：
 
-必要性——它已经接线，不是死代码：
+| 存储 | 写入方 | 读入口 | 作用域 |
+|---|---|---|---|
+| `ts_ai_memory`（`core/src/ai/memory.rs`） | 模型经 `memory_write` | `memory_search` | `run` / `agent` / `engagement` / `global`，带 supersede 历史链、trust、软删 |
+| `ts_ai_knowledge`（`core/src/ai/knowledge.rs`） | 回合结束自动蒸馏 | 每轮按指令注入 5 条 + `knowledge_search` | 平铺，无主机维度 |
 
-- 每轮对话按指令检索注入，最多 5 条、单条约 600 字：`core/src/ai/run.rs:2816`、`core/src/ai/knowledge.rs:48/54`。
-- 回合结束自动蒸馏：成功记做法、失败记教训，只在 `Completed` / `Failed` 触发：`core/src/ai/run.rs:2943`、`:3015`。
-- 检索零命中返回空表，绝不回退「最近知识」，避免把上下文带偏：`core/src/ai/knowledge.rs:416`。
-- 上限 500 条，按 `hit_count` / `updated_at` 淘汰：`knowledge.rs:26/357`。
-
-为什么保留：这是跨会话记忆的唯一载体。删了以后每次远程运维都从零开始，同一个坑反复踩；`skills/` 是人写的流程手册，补不了「上次这台机器怎么坏的」。
+**结论：合并到 `ts_ai_memory`，`ts_ai_knowledge` 退役。** 理由：`ts_ai_memory` 已经有 scope、trust、`deleted_at`、`superseded_by`，能力是知识库的超集；两套并存只会出现「同一条经验记两遍、删一处另一处还在」。
 
 | 项 | 现状 | 改成 |
 |---|---|---|
-| 入口 | 侧栏独立页 | 面板全屏态二级页，四字名「长期记忆」 |
-| 蒸馏 | 弹窗勾选候选再入库 | 直接入库，`confidence` 标低；面板里可删 |
-| 管理 | 列表 + 搜索 + 删除 + 手补 | 就这三件，不做标签管理/富文本编辑器 |
-| 存储 | 主库 `ts_ai_knowledge` 全表内存打分 | 保留；真超过 500 条再上 FTS5，现在不引向量库 |
-| 分工 | 与 skills 边界模糊 | `skills/` = 流程（人写、随仓库发）；knowledge = 经验（AI 写、随库走） |
+| 存储 | 两表两套打分 | 一表 `ts_ai_memory`；`ts_ai_knowledge` 一次性迁入 `global` 后留表不读（同 §10 的 `ts_ai_pending` 处理） |
+| 自动蒸馏 | 写 `ts_ai_knowledge` | 写 `ts_ai_memory`：有 `agent_id` 落 `agent` 作用域，否则落 `engagement`；成功=procedure/fact，失败=lesson，`trust=untrusted` |
+| 工具 | `memory_search` / `memory_write` / `knowledge_search` | 前两个保留；新增 `memory_forget`；`knowledge_search` 保留为别名转 `memory_search`（旧提示词不断） |
+| 界面 | 独立知识库页 | 面板全屏态「长期记忆」子页：列表 + 搜索 + scope 筛选 + 删除 + 手补 |
 
-已有 `ai/kb` 混合索引 + 主库回落（`agent_loop.rs:81-87`）保持不动，不再加第三个库。不做：向量库、嵌入模型、embedding 服务。
+`memory_forget` 签名（与 `memory_write` 同风格）：
+
+```json
+{ "scope": "agent", "scope_key": "<agent_id>", "id": 123 }
+{ "scope": "global", "title": "堡垒机跳板顺序" }
+```
+
+按 `id` 或 `scope + title` 精确删，**不做模糊批量删**；删除是软删（`deleted_at`），返回受影响条数。无确认弹窗（§6 方案 B），但每次删除打 INFO 日志：`scope / id / title / 内容前 80 字`。
+
+### 12.10 在对话里管理 skills / MCP
+
+| 对象 | 聊天里能做 | 不能做 | 为什么 |
+|---|---|---|---|
+| 长期记忆 | 记一条、忘一条、问「之前记过什么」 | 批量清空 | 记忆是 AI 自己的运行产物，边干边记才对得上；批量清空属于「重置」，放面板按钮 |
+| `skills/` | 读全文（新增只读工具 `skill_read`，按名字取 `SKILL.md`）；写草案到 `skills/_drafts/`（复用 `workspace_write_file`） | 直接改正式技能文件 | 技能是行为基线，模型自改写会让下一次跑偏，且必须过 Git review |
+| MCP | — | 全部 | v2 已删 `mcp/`（AGENTS.md 删除项）；单机单用户下通用 MCP 等于一个无审计的任意执行入口。要外部能力就写成 Rust 工具（现有 14 个工具的做法），不恢复通用 client |
+
+「长期记忆」子页只保留四件：搜索框、scope 筛选（全部 / 主机 / 全局 / 本次）、删除、新增一条。搜索框旁一个「含已删除」开关，勾上可 `恢复`——不做独立回收站页面。
+
+工时：合并存储 + 迁移 + `memory_forget` + `skill_read` 约 **+3 人天**，并入 M3（感知阶梯同批，都是 AI 层收口）。前端「长期记忆」页改造算在 M1.6。
