@@ -1,6 +1,6 @@
-# PLAN-REMOTE-SSH-RDP · 远程 SSH / RDP 接入方案（v0.3 方案稿）
+# PLAN-REMOTE-SSH-RDP · 远程 SSH / RDP 接入方案（v0.4 方案稿）
 
-> 状态：**方案已定，待 M0**。v0.3 起停用 profile 命名与启动配置依赖：远程目标配置统一落 SQLite 的 `remote_targets` 表，只走「UI → Tauri command → SQLite」一条路。同时保留 v0.2 结论：远程工具取消强制确认与人工接管锁，AI 直接执行，只留审计。M0 子项将追加进 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
+> 状态：**方案已定，待 M0**。v0.4 起把 UI 里最后一层 profile 残留（系统信息页 / AI 文案 / payload 默认值措辞）列入 M1.5 清理，见 §10.1；远程目标配置统一落 SQLite 的 `remote_targets` 表，只走「UI → Tauri command → SQLite」一条路。同时保留 v0.2 结论：远程工具取消强制确认与人工接管锁，AI 直接执行，只留审计。M0 子项将追加进 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
 > 参考实现：ashell（`rust-kotlin/ashell`，257★，GPL-3.0-or-later）、IronRDP（`Devolutions/IronRDP`，3,325★，MIT OR Apache-2.0）。
 > 日期：2026-11-23。版本核实时间同一天，数据来源 crates.io API 与 docs.rs。
 
@@ -423,12 +423,63 @@ master/src/pages/remote/
 |---|---|---|---|---|
 | **M0** 骨架与依赖（约 150 行） | 依赖入 `core/Cargo.toml`；`core/src/remote/` 空模块；迁移脚本；`Core` 挂 `remote` 字段；`lib.rs` 注册模块 | 编译通过、迁移可跑 | `cargo check`；`cargo test -p smartlink-core --lib -- --test-threads=1`；启动后 `remote_targets` 表存在 | 删模块 + 回滚迁移（新增 down 脚本） |
 | **M1** 配置与凭据（约 250 行） | `targets.rs`、`vault.rs`；Tauri 三命令；前端 `TargetForm` | 能存/读 SSH、RDP 配置，密码加密落库 | 单测：加解密往返；重启后配置仍在；日志无明文 | 删表 + 删模块 |
+| **M1.5** UI 去 profile（负数行，纯删） | 见 §10.1：SystemInfo 页砍 Profile 摘要与「打开 profile 目录」、systemInfoApi 砍 profile 系列、commands.ts 砍死引用、AI / payload 文案改词 | 系统信息页只剩路径与存储；`rg -i profile master/src` 只剩白名单 | `npx tsc --noEmit`；前端单测全绿；手工点页面 | `git revert` 单提交 |
 | **M2** SSH exec + AI（约 300 行） | `ssh/session.rs` 的 dial/auth/exec；`known_hosts.rs`；审计；AI 三工具（list/status/ssh_exec），`assess` 不新增分支 | AI 能对已存配置跑 `uname -a` 并拿到输出 | 对真实 Linux 主机连通；危险命令也直接执行并落审计 | 关闭 AI 工具常量 |
 | **M3** SSH shell + 终端 + SFTP（约 300 行） | PTY 通道、环形缓冲、增量拉取；`SshTerminal.tsx`；`sftp.rs` + 上传下载命令 | 终端可交互；`ls`/`vim`/`htop` 正常；SFTP 能传文件 | 手工测试 30 分钟无断流；resize 生效；中文不乱码 | 隐藏远程页入口 |
 | **M4** RDP 取帧 + AI 看图（约 300 行） | `rdp/connect.rs`、`pump.rs`、`frames.rs`；`image_encode.rs` 抽取；`RdpCanvas.tsx`；`remote_rdp_view` | 能看到 Windows 桌面；AI 能读一帧并描述 | 1080p 下 15 fps、单帧 < 500 KB；断线有明确状态 | 下线 RDP kind，保留 SSH |
 | **M5** 输入与加固（约 300 行） | 键鼠 PDU（人工 + AI 共用编码器）、每会话输入串行化、displaycontrol resize、重连、审计汇总、可选剪贴板 | 人工可操作 RDP；AI 可直接操作 RDP | 键鼠延迟可接受；人工与 AI 交错输入不丢键；AI 输入全部落审计 | 关闭输入路径 |
 
 依赖顺序：M1 必须先于 M2/M3（凭据）；M4 与 M2/M3 可并行（不同文件）。
+
+---
+
+### 10.1 UI 去 profile 清理（M1.5，与 M1 同批交付）
+
+**背景（已核实）**：`app/src/core/boot/config.rs:3` 已写明「v2 不再读取 `.yaotl`」，启动期只取 `Profile::default()` 做内存默认值，运行配置以 SQLite 的 `ts_settings` / `ts_listeners` 为准。也就是说 profile 作为「启动配置文件」在后端已经不存在，UI 是最后一块残留；本项是纯减法，不新增任何存储、命令或配置格式，也不改 agent 协议。
+
+**目标**：`master/src` 不再出现任何「启动配置文件」语义。系统信息页只保留：版本、数据目录、数据库路径与占用、日志目录、抓取目录。
+
+#### 10.1.1 删除（真 profile，配置文件语义）
+
+| 文件 | 删除内容 |
+|---|---|
+| `master/src/pages/SystemInfo.tsx`（224 非空行） | 顶部 profile 说明注释（1–12）；`EMPTY_PROFILE_SUMMARY` / `profileSummary` / `revealProfile` / `ProfileSummary` 导入（19–24）；`amsiText()`（32–60）；`profile` state（85）；`profileSummary()` 拉取与 `setProfile`（100–110）；`revealProfile()` 与「打开 profile 目录」按钮（131–160）；路径区的 `Profile` 行（187）；「Profile 是纯文本文件（.yaotl）」说明（191–194）；整个「Profile 摘要」区块（197–217）；页脚「路径与 profile 摘要均来自启动期装配」（237）。保留页壳与其余只读项，改完约 110–130 非空行。 |
+| `master/src/lib/systemInfoApi.ts`（189 非空行） | `ProfileSummary` / `AiProviderSummary` 类型、`EMPTY_PROFILE_SUMMARY`、`parseAiProvider`、`parseProfileSummary`、`profileSummary()`、`revealProfile()`；`SystemInfo.profilePath` 字段与 `profile_path` 解析。改完只留 `SystemInfo` 与 `systemInfo()`，约 100 非空行。 |
+| `master/src/lib/systemInfoApi.test.ts`（148 非空行） | `EMPTY_PROFILE_SUMMARY` / `parseProfileSummary` 导入；`profile_path` 样例与 `profilePath` 断言（11–41、51–70）；`sampleProfile()` 与 4 条 `parseProfileSummary` 用例（81–161）。保留 `parseSystemInfo` 的 5 条用例。 |
+| `master/src/lib/commands.ts` | `CMD.serverProfile: "server_profile"`（128–129）与 `serverProfile()` 包装（379–381）。后端 `master/src-tauri/src/commands/server.rs` 当前只有 `server_health` / `server_paths` / `server_reveal_data`，这两条是死引用。 |
+| `master/src-tauri/src/commands/server.rs` | 文件头注释若仍提 `profile` 一并改词（当前已无 profile 命令，只在注释层面）。 |
+| `master/src/components/TlsCertDialog.tsx:129` | 文案「不会把它们写进 profile」→「不会把它们写进磁盘」。 |
+| `master/src/App.tsx:219` | 路由注释「版本、profile / 数据库 / 日志路径」→「版本、数据库 / 日志路径」。 |
+
+#### 10.1.2 改词（同名不同义，只换说法）
+
+| 位置 | 原文 | 改成 |
+|---|---|---|
+| `master/src/pages/ai/chat/Banners.tsx:25/81/86` | 「profile 里没有任何可用供应商」「运行时的 profile 里没有……Providers」 | 「AI 设置里没有任何可用供应商」；指引改为「在设置页配好供应商与 API 密钥」 |
+| `master/src/pages/ai/chat/Composer.tsx:32`、`index.tsx:145` | 「profile 还没配 / profile 调整后」 | 「AI 设置还没配 / 设置调整后」 |
+| `master/src/lib/aiRunTypes.ts:151/200`、`aiSettingsApi.ts:202`、`ai/runNormalize.ts:24/45` | 「profile 里的供应商 / profile 调整」 | 「供应商设置 / 设置调整」 |
+| `master/src-tauri/src/commands/ai_settings.rs:3/5/26/29/46/55` | 注释「覆盖 profile 里的 Ai.Providers」「回落到 profile 的生效配置」 | 「覆盖启动默认值」「回落到启动默认值」；只改注释，不改行为 |
+| `master/src/lib/payloadActions.ts:82`、`payloadTypes.ts:69`、`components/PayloadBuildDialog.tsx:75/288` | 「沿用 / 跟随 profile 默认值」 | 「沿用 / 跟随内置默认值」 |
+| `master/src-tauri/src/commands/payloads.rs:35/135` | 注释「sleep 走 profile 配置 / core 使用 profile 默认值」 | 「走内置默认值 / core 使用内置默认值」；只改注释 |
+| `master/src/pages/Settings.tsx:6` | 「不读写 profile 文件」 | 直接删掉半句，或改「不读写启动配置文件」 |
+| `master/src/lib/eventFeed.test.ts:92/96` | 假日志 `"profile loaded"` | 改 `"settings loaded"`（只是测试字符串） |
+
+#### 10.1.3 禁止改动（同名不同义，动了就是 bug）
+
+- `master/src/lib/screenDecoder.ts`、`screenDecoder.test.ts`、`master/src/types/webcodecs.d.ts`：H.264 的 `profile_idc` / High Profile / Main Profile，编码参数。
+- `master/src/lib/scriptLibrary.ts:51`、`scriptLibrary.test.ts:69`：`powershell -NoProfile`，命令行开关。
+- `master/src/components/SessionDrawer.tsx:365`、`UninstallSessionDialog.tsx:4/30`：PowerShell profile = Windows 用户配置文件，卸载清理项。
+- `master/src-tauri/src/local_fs.rs` 的 `USERPROFILE`：系统环境变量。
+- `agent/specter/src/dispatch/persist.rs`、`agent/phantom/src/command/harvest.rs`：agent 侧 PowerShell profile / 浏览器 profile，属被控端行为，不属 UI。
+
+#### 10.1.4 门禁与回滚
+
+- `master` 下 `npx tsc --noEmit` 0 错误。
+- `node --experimental-strip-types --test "src/lib/*.test.ts"` 全绿（`systemInfoApi.test.ts` 删掉 profile 用例后仍全绿）。
+- `rg -i "profile" master/src master/src-tauri/src` 只剩 §10.1.3 白名单（外加 `local_fs.rs` 的 `USERPROFILE`）。
+- 手工：系统信息页看不到 Profile 行与摘要块、点不到「打开 profile 目录」；AI 页无供应商时提示指向设置页；payload 构建弹窗占位符为「跟随内置默认值」。
+- 行数口径：`SystemInfo.tsx` 单会话改完 ≤300 非空行（当前 224，纯删）。
+- 回滚：纯前端 + 注释改动，`git revert` 单个提交即可；不涉及迁移、不改后端命令、无数据风险。
 
 ---
 
@@ -456,6 +507,7 @@ master/src/pages/remote/
 |---|---|
 | M0 | 0.5–1 天 |
 | M1 | 2 天 |
+| M1.5 | 0.5 天 |
 | M2 | 4–5 天 |
 | M3 | 5–6 天 |
 | M4 | 6–8 天 |
@@ -483,3 +535,4 @@ master/src/pages/remote/
 3. 把本文件的 M0 子项追加到 `docs/refactor/PLAN-V2-COMPLETE.md` 的开工点。
 4. 确认 xterm.js 版本（`@xterm/xterm` 最新 5.x）与打包体积，记录进 `master/package.json`。
 5. `ironrdp-input 0.9.0` 探针：确认 `Database` 的扫描码表覆盖 `A-Z / 0-9 / F1-F12 / 方向键 / 修饰键`，以及 fastpath 提交路径。
+6. UI 去 profile 清单已固定在 §10.1；执行 M1.5 前重跑一次 `rg -i profile master/src master/src-tauri/src`，以当时结果为准，白名单之外的全删或改词。
