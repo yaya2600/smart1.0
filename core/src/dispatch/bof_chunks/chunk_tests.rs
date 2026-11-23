@@ -163,8 +163,43 @@ fn harvest_kind_uses_harvest_byte_budget() {
     assert!(tracker.push(3, 4, frame(SL_CHUNK_KIND_CLIPBOARD, 0, 2, &big)).is_none());
 }
 #[test]
+fn proc_kind_uses_proc_byte_budget() {
+    // 5 MiB：超过文本类 4 MiB 上限，但远小于进程枚举 32 MiB 上限。
+    // 万级进程的列表连同用户名很容易超过 4 MiB，必须能过。
+    let tracker = BofChunkTracker::new();
+    let big = vec![0x11u8; MAX_PENDING_CHUNK_BYTES + 1024 * 1024];
+
+    let assembled = tracker.push(1, 2, frame(SL_CHUNK_KIND_PROC, 0, 1, &big));
+    assert_eq!(assembled.as_deref(), Some(&big[..]));
+
+    // 4112 子命令共用同一档位。
+    let assembled = tracker.push(3, 4, frame(SL_CHUNK_KIND_PROC_COMMAND, 0, 1, &big));
+    assert_eq!(assembled.as_deref(), Some(&big[..]));
+
+    // 15 文件系统同档：目录列表与 32 MiB 的 Cat 截断上限对齐。
+    let assembled = tracker.push(5, 6, frame(SL_CHUNK_KIND_FS, 0, 1, &big));
+    assert_eq!(assembled.as_deref(), Some(&big[..]));
+}
+
+#[test]
+fn inject_kinds_use_default_budget() {
+    // 22 / 24 / 26 的产物只有一个状态码，文本档位足够；这里只验证登记正确、
+    // 能正常拼装，不期待它接受超大负载。
+    let tracker = BofChunkTracker::new();
+    for kind in [SL_CHUNK_KIND_INJECT_DLL, SL_CHUNK_KIND_INJECT_SHELLCODE, SL_CHUNK_KIND_SPAWN_DLL]
+    {
+        let assembled = tracker.push(1, 2, frame(kind, 0, 1, b"\x00\x00\x00\x00"));
+        assert_eq!(assembled.as_deref(), Some(&b"\x00\x00\x00\x00"[..]));
+
+        let huge = vec![0u8; MAX_PENDING_CHUNK_BYTES];
+        assert!(tracker.push(3, 4, frame(kind, 0, 2, &huge)).is_none());
+        assert!(tracker.push(3, 4, frame(kind, 1, 2, b"x")).is_none());
+    }
+}
+
+#[test]
 fn registered_kinds_are_distinct() {
-    // 防复制粘贴写重：七个已登记种类必须两两不等。
+    // 防复制粘贴写重：十三个已登记种类必须两两不等。
     let kinds = [
         SL_CHUNK_KIND_SCREENSHOT,
         SL_CHUNK_KIND_TRANSFER,
@@ -173,6 +208,12 @@ fn registered_kinds_are_distinct() {
         SL_CHUNK_KIND_INPUT,
         SL_CHUNK_KIND_CLIPBOARD,
         SL_CHUNK_KIND_HARVEST,
+        SL_CHUNK_KIND_PROC,
+        SL_CHUNK_KIND_PROC_COMMAND,
+        SL_CHUNK_KIND_FS,
+        SL_CHUNK_KIND_INJECT_DLL,
+        SL_CHUNK_KIND_INJECT_SHELLCODE,
+        SL_CHUNK_KIND_SPAWN_DLL,
     ];
     for i in 0..kinds.len() {
         for j in (i + 1)..kinds.len() {

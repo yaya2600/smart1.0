@@ -12,8 +12,39 @@ pub(crate) const MAX_MEM_FILE_SIZE: u64 = super::MAX_MEM_FILE_SIZE;
 /// Cat 读取上限（32 MiB），超过即截断。
 const CAT_SIZE_LIMIT: u64 = 32 * 1024 * 1024;
 
+/// `bofs/fs/fs.c` 编译出的 COFF 目标文件，仅 Windows 参与编译。
+#[cfg(windows)]
+const FS_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/fs/fs.o");
+
+/// 用 BOF 跑一次 Fs 短回执子命令；`None` 表示应当回落原生实现。
+///
+/// 入参与原生 `handle_fs` 完全一致（首个 u32 就是子命令号），不需要额外
+/// 前置选择字段。Download / Upload 依赖 Rust 侧的内存状态，调用方已排除。
+#[cfg(windows)]
+fn run_fs_bof(payload: &[u8], request_id: u32) -> Option<DispatchResult> {
+    use super::chunk_bof::{ChunkedBofOutcome, run_once};
+
+    match run_once(FS_BOF_OBJECT, payload, request_id) {
+        ChunkedBofOutcome::Unavailable => {
+            debug!("CommandFs: BOF 加载器不可用，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Failed(message) => {
+            warn!(%message, "CommandFs: BOF 执行异常，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Chunks(chunks) if chunks.is_empty() => {
+            warn!("CommandFs: BOF 未产出任何分片，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Chunks(chunks) => Some(DispatchResult::MultiRespond(
+            chunks.into_iter().map(|chunk| Response::new(DemonCommand::CommandFs, chunk)).collect(),
+        )),
+    }
+}
+
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::download::{DOWNLOAD_MODE_OPEN, DownloadTracker};
 
@@ -51,6 +82,16 @@ pub(super) fn handle_fs(
     };
 
     info!(subcommand = ?subcmd, "CommandFs dispatch");
+
+    // Download / Upload 依赖 DownloadTracker / MemFileStore 的内存状态，
+    // 必须留在 Rust 侧；其余八条短回执优先走 BOF，加载器不可用或零分片
+    // 时自动回落下面的原生实现。
+    if !matches!(subcmd, DemonFilesystemCommand::Download | DemonFilesystemCommand::Upload) {
+        #[cfg(windows)]
+        if let Some(result) = run_fs_bof(payload, request_id) {
+            return result;
+        }
+    }
 
     match subcmd {
         DemonFilesystemCommand::GetPwd => handle_fs_pwd(subcmd_raw),
@@ -822,4 +863,22 @@ pub(super) fn handle_package_dropped(
     // RequestCompleted, because multiple dropped-package callbacks can arrive
     // for a single request.
     DispatchResult::Ignore
+}
+
+#[cfg(all(test, windows))]
+mod fs_bof_tests {
+    use super::FS_BOF_OBJECT;
+
+    /// COFF 头：机种必须是 x86-64（0x8664），节数不能为 0。
+    ///
+    /// 防的是误提交 ELF / PE 可执行文件或空文件；重新生成请用
+    /// `bofs/build-bof.ps1`。
+    #[test]
+    fn fs_bof_is_x64_coff() {
+        assert!(FS_BOF_OBJECT.len() > 20, "BOF 目标文件过短");
+        let machine = u16::from_le_bytes([FS_BOF_OBJECT[0], FS_BOF_OBJECT[1]]);
+        let sections = u16::from_le_bytes([FS_BOF_OBJECT[2], FS_BOF_OBJECT[3]]);
+        assert_eq!(machine, 0x8664, "BOF 必须是 x86-64 COFF");
+        assert!(sections > 0, "BOF 至少要有一个节");
+    }
 }

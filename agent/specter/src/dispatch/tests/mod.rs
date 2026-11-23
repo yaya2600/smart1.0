@@ -102,6 +102,68 @@ pub(super) fn decode_error_text(payload: &[u8]) -> String {
 ///
 /// 失败分支若返回 `DispatchResult::Ignore`，操作员只能等到任务超时；
 /// 因此所有可解析失败的分支都应回 `BeaconOutput` + `ErrorMessage`。
+/// 把 BOF 分片回包拍平成一条 `Response`，供老测试继续按原生回执断言。
+///
+/// 分片线格式见 `core/src/dispatch/bof_chunks.rs::parse_chunk`：
+/// `[callback_type u32 LE = 0x53][kind u32][seq u32][total u32][len u32][data]`，
+/// 帧头固定 20 字节。BOF 回包的 `kind` 必须等于外层命令号（core 侧按命令选
+/// 解析器，挂错号会静默丢弃），这里顺手断言，省掉每条用例重复写。
+///
+/// 单分片与多分片都接：按 `seq` 顺序剥帧头拼接正文，语义等同 core 侧重组。
+pub(super) fn flatten_chunks(result: DispatchResult) -> Response {
+    /// core 侧分片回调的识别字（小端 u32）。
+    const SL_CALLBACK_CHUNK: u32 = 0x53;
+    /// 分片帧头字节数：callback_type / kind / seq / total / len 各 u32。
+    const CHUNK_HEADER_BYTES: usize = 20;
+
+    match result {
+        DispatchResult::Respond(resp) => resp,
+        DispatchResult::MultiRespond(chunks) if !chunks.is_empty() => {
+            let command_id = chunks[0].command_id;
+            let request_id = chunks[0].request_id;
+            let mut payload = Vec::new();
+            let mut expect_seq = 0u32;
+            let mut declared_total = 0u32;
+            for chunk in chunks {
+                assert_eq!(
+                    chunk.command_id, command_id,
+                    "同一次 BOF 调用的分片必须挂在同一命令号下"
+                );
+                assert!(
+                    chunk.payload.len() >= CHUNK_HEADER_BYTES,
+                    "分片短于 {CHUNK_HEADER_BYTES} 字节，缺帧头"
+                );
+                let callback_type =
+                    u32::from_le_bytes(chunk.payload[0..4].try_into().expect("callback type u32"));
+                assert_eq!(callback_type, SL_CALLBACK_CHUNK, "分片必须以 0x53 回调类型开头");
+                let kind =
+                    u32::from_le_bytes(chunk.payload[4..8].try_into().expect("chunk kind u32"));
+                assert_eq!(kind, command_id, "分片 kind 必须等于外层命令号");
+                let seq =
+                    u32::from_le_bytes(chunk.payload[8..12].try_into().expect("chunk seq u32"));
+                assert_eq!(seq, expect_seq, "分片 seq 必须从 0 起连续递增");
+                expect_seq += 1;
+                let total =
+                    u32::from_le_bytes(chunk.payload[12..16].try_into().expect("chunk total u32"));
+                assert!(total >= 1, "分片 total 至少为 1");
+                if declared_total == 0 {
+                    declared_total = total;
+                }
+                assert_eq!(total, declared_total, "同批分片的 total 必须一致");
+                let len =
+                    u32::from_le_bytes(chunk.payload[16..20].try_into().expect("chunk len u32"))
+                        as usize;
+                let end = CHUNK_HEADER_BYTES + len;
+                assert!(end <= chunk.payload.len(), "分片声明长度超过实际载荷");
+                payload.extend_from_slice(&chunk.payload[CHUNK_HEADER_BYTES..end]);
+            }
+            assert_eq!(expect_seq, declared_total, "分片数量必须等于声明的 total");
+            Response { command_id, request_id, payload }
+        }
+        other => panic!("expected a single flattened response, got {other:?}"),
+    }
+}
+
 pub(super) fn assert_error_response(result: DispatchResult, needle: &str) {
     let DispatchResult::Respond(resp) = result else {
         panic!("expected error response, got {result:?}");

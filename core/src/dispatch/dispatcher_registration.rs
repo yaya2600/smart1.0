@@ -1,8 +1,8 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BuiltinHandlerDependencies, CommandDispatcher, EventBus, SocketRelayManager,
-    checkin, output, process,
+    AgentRegistry, BofChunkTracker, BuiltinHandlerDependencies, CommandDispatcher, DownloadTracker,
+    EventBus, SocketRelayManager, assembly, checkin, output, process,
 };
 use crate::Database;
 
@@ -35,10 +35,16 @@ impl CommandDispatcher {
             registry.clone(),
             events.clone(),
             database.clone(),
+            downloads.clone(),
             sockets.clone(),
             include_get_job,
         );
-        self.register_process_handlers(registry.clone(), events.clone(), database.clone());
+        self.register_process_handlers(
+            registry.clone(),
+            events.clone(),
+            database.clone(),
+            downloads.clone(),
+        );
         self.register_output_handlers(
             registry.clone(),
             events.clone(),
@@ -65,6 +71,7 @@ impl CommandDispatcher {
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
+        downloads: DownloadTracker,
         sockets: SocketRelayManager,
         include_get_job: bool,
     ) {
@@ -100,13 +107,24 @@ impl CommandDispatcher {
         let proc_list_registry = registry.clone();
         let proc_list_events = events.clone();
         let proc_list_database = database.clone();
+        let proc_list_downloads = downloads.clone();
+        let proc_list_chunks = BofChunkTracker::new();
         self.register_handler(
             u32::from(DemonCommand::CommandProcList),
             move |agent_id, request_id, payload| {
                 let registry = proc_list_registry.clone();
                 let events = proc_list_events.clone();
                 let database = proc_list_database.clone();
+                let downloads = proc_list_downloads.clone();
+                let chunks = proc_list_chunks.clone();
                 Box::pin(async move {
+                    if assembly::is_chunk_frame(&payload) {
+                        return assembly::handle_chunk_callback(
+                            &registry, &database, &events, &downloads, &chunks, agent_id,
+                            request_id, &payload,
+                        )
+                        .await;
+                    }
                     process::handle_process_list_callback(
                         &registry, &database, &events, agent_id, request_id, &payload,
                     )

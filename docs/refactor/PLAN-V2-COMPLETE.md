@@ -2223,3 +2223,31 @@ test result: ok · 29.87s
 - **偏差**：`harvest.c` 389 非空行超出 Large Task Policy 约 300 行口径。理由：动态缓冲、UTF-16→UTF-8 路径转换、采集三段同在一个 `go()` 内，拆文件会破坏「一个 BOF 一个目录一个 `.o`」的构建约定（`bofs/build-bof.ps1` 按目录递归发现），且该文件不参与 Rust workspace 构建，只增加一次性人工审阅成本。
 - **未做的验证**：真机跑 `agent exec harvest` 与原生回执逐字节对拍（需 Windows 靶机与真实凭据文件）；未跑 `automatic-test/` 的 harvest 场景。
 - **下一步**：按用户排序进第 ② 项 ProcList + Proc 其余（一套 ToolHelp32 覆盖进程列表/模块/句柄等五个子命令），本轮不动。
+
+### 11.81 第九十六轮 · Fs / Proc / Inject 进 BOF（2026-11-23）
+
+- **工单（用户原话四条排序）**：① Harvest（已做完，§11.80）② ProcList + Proc 其余 ③ Fs 八个小命令 ④ Inject 三件（22 / 24 / 26）。本轮一次做完 ②③④，中间不再请示。
+- **接管边界**（与原生语义逐条对齐，出参格式不变）：
+  - Fs（kind=15）：接管 Pwd(9) / Cd(4) / Dir(1) / Cat(10) / Remove(5) / Mkdir(6) / Copy(7) / Move(8)。Download(2) / Upload(3) 走既有分片上传下载，不进 BOF。
+  - Proc（selector 12 = ProcList；4112 = Proc 子命令）：接管 Modules(2) / Grep(3) / Memory(6) / Kill(7)。Create(4) 需拉新进程上下文，仍走原生。
+  - Inject（selector 22 / 24 / 26）：一份 `inject.o` 三个入口，出参恒 `[status u32]` 单分片，状态码 0/1/2/3 与 `DemonInjectError` 对齐。
+- **根因（本轮最大坑）**：MSVC 把 `__chkstk` / `memcpy` 编成**裸外部符号**，且 `TlHelp32.h` 的 API 没带 `WINBASEAPI` 声明；加载器把这些符号重定位到 ntdll 高地址（`0x7FFE…`），与 BOF 自身节区相距 >2 GB，`call rel32` 被截断成野跳转。fs BOF 实测炸在 `0x2380_093A6280`（不是目标函数地址）。
+- **修复（`agent/specter/src/coffeeldr.rs`）**：
+  - COFF 符号表项实际 18 字节（`SYMBOL_SIZE = 18`，原按 20 读，越读越偏）。
+  - 近地址页分配（`REL32_SAFE_REACH = 0x7000_0000`，`NEAR_ALLOC_GRANULARITY = 64 KiB`，±1.75 GB 双向 1 MB 步长扫，页内 16 字节切槽）。
+  - 跳板：`jmp [rip+0]` + 紧随 8 字节指针槽；`__imp_*` 直接落指针槽。
+  - `DIRECT_BARE_SYMBOLS` 14 项白名单：这 14 个裸符号不走跳板，直接取运行期地址。
+  - VEH 故障上限 64 次，超限即放弃本次 BOF，避免死循环。
+- **产物**：
+  - `agent/specter/bofs/fs/fs.c`（26,390 B）+ `fs.o`（35,750 B）：32 KiB/片、32 MiB 总量、`FS_CAT_READ_LIMIT = FS_EMIT_LIMIT - 72 KiB`（给 72 KiB 路径/头留余量）、路径 8192 字符、过滤串 1024 字符、`FS_FILETIME_EPOCH_100NS = 116444736000000000`。
+  - `agent/specter/bofs/proc/proc.c`（15,080 B）+ `proc.o`（25,351 B）：32 KiB/片、32 MiB 总量、Grep 512 字符、模块名 1024 字符；Kill 出参顺序 `[subcmd][success][pid]`。
+  - `agent/specter/bofs/inject/inject.c`（12,990 B）+ `inject.o`（13,772 B）。
+  - Rust 接线：`dispatch/{filesystem,process,inject}.rs` 各有 `run_*_bof`；`Unavailable` → debug 回落、`Failed` → warn 回落、零分片 → warn 回落，三种情况都返回 `None` 继续走原生，行为对操作员不可见。
+  - core：`bof_chunks.rs` 新增 6 个 kind 常量（PROC=12 / PROC_COMMAND=4112 / FS=15 / INJECT_DLL=22 / SHELLCODE=24 / SPAWN_DLL=26）；`MAX_PENDING_PROC_BYTES = 32 MiB` 覆盖 PROC|PROC_COMMAND|FS，注入走 4 MiB 默认档（出参只有 4 字节）；`assembly.rs` 六个分支显式 `PAYLOAD_ENDIAN.scope(PayloadEndian::Le, …)`（Archon 回调用 Be，必须切回）；`dispatcher_registration*.rs` 六处闭包第一步 `is_chunk_frame()` 分流，避免把分片帧当业务命令解析。
+  - 测试：`tests/mod.rs::flatten_chunks` 剥 20 字节帧头后逐片断言 `0x53` / kind / seq / total；新增 `proc_kind_uses_proc_byte_budget`、`inject_kinds_use_default_budget`，`registered_kinds_are_distinct` 扩到 13 种。
+  - 文档：新建 `docs/refactor/BOF-PROC.md`（9 节：三组命令表 / 共同约定 / fs 语义 / proc 五子命令 / inject 三 selector 与状态码 / 分片预算 / 回落语义 / 导入白名单 / 已知失败模式）。`bofs/README.md` 补三节。
+- **回流修正**：`clipboard.o` / `harvest.o` / `input.o` / `rportfwd.o` / `screenshot.o` 全部用新加载器重编（COFF 18 字节修正后旧符号表解析会偏），无源码改动。
+- **质量门（本轮实测）**：`cargo fmt --check` 通过；裸 `cargo check` 通过（2.92 s）；`cargo clippy` 退出码 0（28 条告警全是既有；本轮引入的 `coffeeldr.rs:535` `collapsible_if` 已用 let-chain 修掉）；`cargo test -p specter --lib -- --test-threads=1` **761 passed / 0 failed / 4 ignored**（48.76 s；§11.80 基线 758，+3）；`cargo test -p smartlink-core --lib -- --test-threads=1` **2174 passed / 0 failed**（§11.72 基线 2172，+2）。
+- **偏差（明确不进 BOF）**：Fs 的 Download(2) / Upload(3)（分片上传下载已有独立会话机制）、Proc 的 Create(4)（要新进程上下文）、2520 SOCKS、包投递类命令，仍在原生。
+- **未做的验证**：真机 `agent exec fs / proc / inject` 与原生回执逐字节对拍，需要 Windows 靶机现场；本轮只做单测 + 分片装配测试。
+- **下一步**：无新增开工项。观察真机首批 BOF 结果；若出现 `Failed` 回落，按 `logs/` 里 `bof load failed` 的符号名补 `DIRECT_BARE_SYMBOLS` 或近地址池。

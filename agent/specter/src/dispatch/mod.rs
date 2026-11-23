@@ -465,16 +465,24 @@ pub fn dispatch_with_transport(
             filesystem::handle_fs(&package.payload, package.request_id, downloads, mem_files)
         }
         DemonCommand::CommandTransfer => transfer::handle_transfer(&package.payload, downloads),
-        DemonCommand::CommandProc => process::handle_proc(&package.payload),
-        DemonCommand::CommandProcList => process::handle_proc_list(&package.payload),
+        DemonCommand::CommandProc => process::handle_proc(&package.payload, package.request_id),
+        DemonCommand::CommandProcList => {
+            process::handle_proc_list(&package.payload, package.request_id)
+        }
         DemonCommand::CommandNet => network::handle_net(&package.payload),
         DemonCommand::CommandToken => token::handle_token(&package.payload, token_vault),
         DemonCommand::CommandMemFile => {
             filesystem::handle_memfile(&package.payload, package.request_id, mem_files)
         }
-        DemonCommand::CommandInjectShellcode => inject::handle_inject_shellcode(&package.payload),
-        DemonCommand::CommandInjectDll => inject::handle_inject_dll(&package.payload),
-        DemonCommand::CommandSpawnDll => inject::handle_spawn_dll(&package.payload),
+        DemonCommand::CommandInjectShellcode => {
+            inject::handle_inject_shellcode(&package.payload, package.request_id)
+        }
+        DemonCommand::CommandInjectDll => {
+            inject::handle_inject_dll(&package.payload, package.request_id)
+        }
+        DemonCommand::CommandSpawnDll => {
+            inject::handle_spawn_dll(&package.payload, package.request_id)
+        }
         DemonCommand::CommandProcPpidSpoof => {
             inject::handle_proc_ppid_spoof(&package.payload, config)
         }

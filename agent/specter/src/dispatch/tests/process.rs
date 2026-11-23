@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::assert_error_response;
+use super::flatten_chunks;
 
 use red_cell_common::demon::{DemonCommand, DemonNetCommand, DemonPackage, DemonProcessCommand};
 
@@ -30,9 +31,7 @@ fn handle_proc_list_uses_correct_command_id() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandProcList));
 }
 
@@ -42,7 +41,7 @@ fn handle_proc_list_echoes_process_ui_flag() {
     // process_ui = 1 (from process manager)
     let payload = 1u32.to_le_bytes().to_vec();
     let package = DemonPackage::new(DemonCommand::CommandProcList, 2, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -51,9 +50,7 @@ fn handle_proc_list_echoes_process_ui_flag() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     let echoed_ui = u32::from_le_bytes(resp.payload[0..4].try_into().expect("le u32"));
     assert_eq!(echoed_ui, 1, "process_ui must be echoed verbatim");
 }
@@ -63,7 +60,7 @@ fn handle_proc_list_contains_at_least_one_process() {
     let mut config = SpecterConfig::default();
     let payload = 0u32.to_le_bytes().to_vec();
     let package = DemonPackage::new(DemonCommand::CommandProcList, 3, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -72,9 +69,7 @@ fn handle_proc_list_contains_at_least_one_process() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     // Payload must be > 4 bytes (the process_ui field) if any processes were enumerated.
     assert!(resp.payload.len() > 4, "process list must contain at least one entry");
 }
@@ -85,7 +80,7 @@ fn handle_proc_list_includes_self_pid() {
     let mut config = SpecterConfig::default();
     let payload = 0u32.to_le_bytes().to_vec();
     let package = DemonPackage::new(DemonCommand::CommandProcList, 4, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -94,9 +89,7 @@ fn handle_proc_list_includes_self_pid() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     // Parse the response (LE): skip process_ui (4 bytes), then iterate entries.
     let p = &resp.payload;
     let mut pos = 4usize; // skip process_ui
@@ -135,7 +128,7 @@ fn handle_proc_modules_returns_correct_command_id() {
     let mut payload = 2u32.to_le_bytes().to_vec(); // subcmd = Modules
     payload.extend_from_slice(&0u32.to_le_bytes()); // pid = 0
     let package = DemonPackage::new(DemonCommand::CommandProc, 10, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -144,9 +137,7 @@ fn handle_proc_modules_returns_correct_command_id() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandProc));
     // First 4 bytes must be subcmd=2 (LE)
     let subcmd = u32::from_le_bytes(resp.payload[0..4].try_into().expect("subcmd"));
@@ -159,7 +150,7 @@ fn handle_proc_modules_echoes_pid() {
     let mut payload = 2u32.to_le_bytes().to_vec();
     payload.extend_from_slice(&42u32.to_le_bytes()); // arbitrary pid
     let package = DemonPackage::new(DemonCommand::CommandProc, 11, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -168,9 +159,7 @@ fn handle_proc_modules_echoes_pid() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     let echoed_pid = u32::from_le_bytes(resp.payload[4..8].try_into().expect("pid"));
     assert_eq!(echoed_pid, 42);
 }
@@ -183,7 +172,7 @@ fn handle_proc_grep_correct_command_id_and_subcmd() {
     let mut payload = 3u32.to_le_bytes().to_vec(); // subcmd = Grep
     payload.extend_from_slice(&le_utf16le_payload("nonexistent_xzy_proc_name_123"));
     let package = DemonPackage::new(DemonCommand::CommandProc, 20, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -192,9 +181,7 @@ fn handle_proc_grep_correct_command_id_and_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandProc));
     let subcmd = u32::from_le_bytes(resp.payload[0..4].try_into().expect("subcmd"));
     assert_eq!(subcmd, 3, "subcmd must be echoed as 3 (Grep)");
@@ -206,7 +193,7 @@ fn handle_proc_grep_empty_result_when_no_match() {
     let mut payload = 3u32.to_le_bytes().to_vec();
     payload.extend_from_slice(&le_utf16le_payload("zzz_no_such_process_zzz_99999"));
     let package = DemonPackage::new(DemonCommand::CommandProc, 21, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -215,9 +202,7 @@ fn handle_proc_grep_empty_result_when_no_match() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     // Only the subcmd field (4 bytes); no process entries.
     assert_eq!(resp.payload.len(), 4, "no match → payload must be exactly subcmd u32");
 }
@@ -257,7 +242,7 @@ fn handle_proc_memory_correct_command_id_and_subcmd() {
     payload.extend_from_slice(&0u32.to_le_bytes()); // pid = 0
     payload.extend_from_slice(&0u32.to_le_bytes()); // filter = all
     let package = DemonPackage::new(DemonCommand::CommandProc, 30, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -266,9 +251,7 @@ fn handle_proc_memory_correct_command_id_and_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandProc));
     let subcmd = u32::from_le_bytes(resp.payload[0..4].try_into().expect("subcmd"));
     assert_eq!(subcmd, 6, "subcmd must be echoed as 6 (Memory)");
@@ -281,7 +264,7 @@ fn handle_proc_memory_echoes_pid_and_filter() {
     payload.extend_from_slice(&1234u32.to_le_bytes()); // pid
     payload.extend_from_slice(&0x04u32.to_le_bytes()); // PAGE_READWRITE filter
     let package = DemonPackage::new(DemonCommand::CommandProc, 31, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -290,9 +273,7 @@ fn handle_proc_memory_echoes_pid_and_filter() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     let echoed_pid = u32::from_le_bytes(resp.payload[4..8].try_into().expect("pid"));
     let echoed_filter = u32::from_le_bytes(resp.payload[8..12].try_into().expect("filter"));
     assert_eq!(echoed_pid, 1234);
@@ -307,7 +288,7 @@ fn handle_proc_memory_self_returns_regions() {
     payload.extend_from_slice(&own_pid.to_le_bytes()); // self
     payload.extend_from_slice(&0u32.to_le_bytes()); // all regions
     let package = DemonPackage::new(DemonCommand::CommandProc, 32, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -316,9 +297,7 @@ fn handle_proc_memory_self_returns_regions() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     // Header is 12 bytes (subcmd + pid + filter); must have at least one region (20 bytes).
     assert!(
         resp.payload.len() >= 12 + 20,
@@ -353,7 +332,7 @@ fn handle_proc_kill_nonexistent_pid_returns_failure() {
     let mut payload = 7u32.to_le_bytes().to_vec(); // subcmd = Kill
     payload.extend_from_slice(&9_999_999u32.to_le_bytes()); // bogus pid
     let package = DemonPackage::new(DemonCommand::CommandProc, 40, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -362,9 +341,7 @@ fn handle_proc_kill_nonexistent_pid_returns_failure() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     let subcmd = u32::from_le_bytes(resp.payload[0..4].try_into().expect("subcmd"));
     let success = u32::from_le_bytes(resp.payload[4..8].try_into().expect("success"));
     let echoed_pid = u32::from_le_bytes(resp.payload[8..12].try_into().expect("pid"));
@@ -398,7 +375,7 @@ fn handle_proc_kill_payload_is_twelve_bytes() {
     let mut payload = 7u32.to_le_bytes().to_vec();
     payload.extend_from_slice(&1u32.to_le_bytes()); // pid=1 (init, will likely fail)
     let package = DemonPackage::new(DemonCommand::CommandProc, 42, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -407,9 +384,7 @@ fn handle_proc_kill_payload_is_twelve_bytes() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.payload.len(), 12, "kill response must be exactly 12 bytes");
 }
 
@@ -476,7 +451,7 @@ fn handle_net_empty_payload_returns_error() {
 fn handle_net_domain_returns_correct_command_and_subcmd() {
     let mut config = SpecterConfig::default();
     let package = net_package(DemonNetCommand::Domain, &[]);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -485,9 +460,7 @@ fn handle_net_domain_returns_correct_command_and_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandNet));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::Domain));
     // Payload must have at least subcmd(4) + len(4) (the domain string, possibly empty).
@@ -498,7 +471,7 @@ fn handle_net_domain_returns_correct_command_and_subcmd() {
 fn handle_net_domain_response_string_is_le_length_prefixed() {
     let mut config = SpecterConfig::default();
     let package = net_package(DemonNetCommand::Domain, &[]);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -507,9 +480,7 @@ fn handle_net_domain_response_string_is_le_length_prefixed() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     // After subcmd (4 bytes), read the LE length-prefixed domain string.
     let str_len = u32::from_le_bytes(resp.payload[4..8].try_into().expect("len")) as usize;
     assert_eq!(resp.payload.len(), 8 + str_len, "payload size must match header");
@@ -520,7 +491,7 @@ fn handle_net_logons_echoes_server_and_subcmd() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("SERVER01");
     let package = net_package(DemonNetCommand::Logons, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -529,9 +500,7 @@ fn handle_net_logons_echoes_server_and_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandNet));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::Logons));
     // After subcmd (4 bytes), the server name should be present as UTF-16LE.
@@ -564,7 +533,7 @@ fn handle_net_sessions_echoes_server_and_subcmd() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("DC01");
     let package = net_package(DemonNetCommand::Sessions, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -573,9 +542,7 @@ fn handle_net_sessions_echoes_server_and_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandNet));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::Sessions));
 }
@@ -602,7 +569,7 @@ fn handle_net_computer_echoes_domain_and_correct_subcmd() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("CORP.LOCAL");
     let package = net_package(DemonNetCommand::Computer, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -611,9 +578,7 @@ fn handle_net_computer_echoes_domain_and_correct_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandNet));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::Computer));
     // Domain name must be echoed as len-prefixed UTF-16LE after subcmd.
@@ -647,7 +612,7 @@ fn handle_net_dclist_echoes_domain_and_correct_subcmd() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("CORP.LOCAL");
     let package = net_package(DemonNetCommand::DcList, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -656,9 +621,7 @@ fn handle_net_dclist_echoes_domain_and_correct_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandNet));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::DcList));
     // Domain name must be echoed as len-prefixed UTF-16LE after subcmd.
@@ -692,7 +655,7 @@ fn handle_net_share_echoes_server_and_subcmd() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("FILESERV");
     let package = net_package(DemonNetCommand::Share, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -701,9 +664,7 @@ fn handle_net_share_echoes_server_and_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandNet));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::Share));
 }
@@ -730,7 +691,7 @@ fn handle_net_localgroup_echoes_server_and_subcmd() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("WORKSTATION");
     let package = net_package(DemonNetCommand::LocalGroup, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -739,9 +700,7 @@ fn handle_net_localgroup_echoes_server_and_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::LocalGroup));
     // Server name echoed.
     let server_len = u32::from_le_bytes(resp.payload[4..8].try_into().expect("len")) as usize;
@@ -755,7 +714,7 @@ fn handle_net_localgroup_has_groups_from_etc_group() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("localhost");
     let package = net_package(DemonNetCommand::LocalGroup, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -764,9 +723,7 @@ fn handle_net_localgroup_has_groups_from_etc_group() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     // On any Linux system /etc/group has at least "root".
     // Response = subcmd(4) + server(4+N) + [group_name(4+N) + description(4+N)]...
     // So payload must be longer than just subcmd + server.
@@ -784,7 +741,7 @@ fn handle_net_group_echoes_subcmd_8() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("DC01");
     let package = net_package(DemonNetCommand::Group, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -793,9 +750,7 @@ fn handle_net_group_echoes_subcmd_8() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::Group));
 }
 
@@ -804,7 +759,7 @@ fn handle_net_users_echoes_server_and_subcmd() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("HOST01");
     let package = net_package(DemonNetCommand::Users, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -813,9 +768,7 @@ fn handle_net_users_echoes_server_and_subcmd() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandNet));
     assert_eq!(resp_subcmd_le(&resp.payload), u32::from(DemonNetCommand::Users));
 }
@@ -826,7 +779,7 @@ fn handle_net_users_includes_root_as_admin() {
     let mut config = SpecterConfig::default();
     let rest = le_utf16le_net("localhost");
     let package = net_package(DemonNetCommand::Users, &rest);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -835,9 +788,7 @@ fn handle_net_users_includes_root_as_admin() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
     // Parse response to find "root" with is_admin=true.
     let p = &resp.payload;
     let mut pos = 4; // skip subcmd
@@ -896,7 +847,7 @@ fn dispatch_routes_command_proc_list() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
 }
 
 #[test]
@@ -914,7 +865,7 @@ fn dispatch_routes_command_net_domain() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
 }
 // ── handle_proc edge cases ───────────────────────────────────────────────
 
@@ -1055,9 +1006,7 @@ fn handle_proc_grep_matches_self_pid() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond for proc grep");
-    };
+    let resp = flatten_chunks(result);
     // Parse response: subcmd(4) + repeated entries.
     // Each entry contains a PID field. Verify our PID is in there.
     assert!(resp.payload.len() > 4, "proc grep with empty needle should return entries");
@@ -1080,7 +1029,7 @@ fn handle_proc_list_empty_payload_uses_default_flag() {
         &crate::coffeeldr::new_bof_output_queue(),
     );
     // ProcList should still respond even with empty payload (uses default process_ui = 0).
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
 }
 
 // ── handle_net edge cases ────────────────────────────────────────────────

@@ -1,9 +1,10 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DemonInitSecretConfig,
-    DownloadTracker, EventBus, SocketRelayManager, clipboard, filesystem, harvest, kerberos, pivot,
-    screen_input, screen_stream, screenshot, socket, transfer,
+    AgentRegistry, BofChunkTracker, BuiltinDispatchContext, CommandDispatcher,
+    DemonInitSecretConfig, DownloadTracker, EventBus, SocketRelayManager, assembly, clipboard,
+    filesystem, harvest, kerberos, pivot, screen_input, screen_stream, screenshot, socket,
+    transfer,
 };
 use crate::Database;
 
@@ -27,6 +28,7 @@ impl CommandDispatcher {
         let fs_events = events.clone();
         let fs_database = database.clone();
         let fs_downloads = downloads.clone();
+        let fs_chunks = BofChunkTracker::new();
         self.register_handler(
             u32::from(DemonCommand::CommandFs),
             move |agent_id, request_id, payload| {
@@ -34,7 +36,15 @@ impl CommandDispatcher {
                 let database = fs_database.clone();
                 let events = fs_events.clone();
                 let downloads = fs_downloads.clone();
+                let chunks = fs_chunks.clone();
                 Box::pin(async move {
+                    if assembly::is_chunk_frame(&payload) {
+                        return assembly::handle_chunk_callback(
+                            &registry, &database, &events, &downloads, &chunks, agent_id,
+                            request_id, &payload,
+                        )
+                        .await;
+                    }
                     filesystem::handle_filesystem_callback(
                         &registry, &database, &events, &downloads, agent_id, request_id, &payload,
                     )

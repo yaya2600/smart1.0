@@ -4,12 +4,14 @@
 
 ```
 bofs/
-  clipboard/
-    clipboard.c
-  input/
-    input.c
-  screenshot/
-    screenshot.c
+  clipboard/   clipboard.c   2610 剪贴板
+  fs/          fs.c          15 文件系统（Pwd/Cd/Dir/Cat/Remove/Mkdir/Copy/Move）
+  harvest/     harvest.c     2580 凭据采集
+  inject/      inject.c      22/24/26 注入三件
+  input/       input.c       2600 键鼠注入
+  proc/        proc.c        12/4112 进程列表与子命令
+  rportfwd/    rportfwd.c    2540 端口转发
+  screenshot/  screenshot.c  2510 截图
 ```
 
 ## 为什么是 .c 而不是 .rs
@@ -260,6 +262,74 @@ pwsh -File agent\specter\bofs\build-bof.ps1
 - 外部符号 11 条：8 个 `__imp_SlTcp*` + `__imp_SlJobStopRequested` + `__imp_BeaconOutput`，
   另有 2 条 `__ImageBase`（不是 `__imp_` 前缀，见下节）。
 
+## 15 文件系统 BOF（`fs`）
+
+源码 `fs/fs.c`，入口 `void go(char *args, int len)`。
+
+入参小端 `[subcmd u32][子命令参数…]`，与原生 `handle_fs` 完全一致。接管的子命令：
+
+| subcmd | 名称 | 备注 |
+|---|---|---|
+| 9 | Pwd | |
+| 4 | Cd | |
+| 1 | Dir | |
+| 10 | Cat | 单文件读取上限 = 32 MiB 总预算 − 8 KiB 头部 − 72 KiB 路径余量 |
+| 5 | Remove | |
+| 6 | Mkdir | |
+| 7 | Copy | |
+| 8 | Move | |
+
+`Download(2)` / `Upload(3)` **不进来**：它们依赖 `DownloadTracker` / `MemFileStore`
+的内存状态，由 Rust 侧短路走原生。
+
+出参与原生回执逐字节同格式，分片种类固定 **15**（`SL_CHUNK_KIND_FS`），
+单片 32 KiB，总量上限 32 MiB（`FS_MAX_BYTES`），路径缓冲 8192 个 UTF-16 字符
+（`FS_MAX_PATH_CHARS`，一次开三只合计约 48 KiB，避免顶爆工作线程栈）。
+
+任何一步失败（入参解析失败 / `GlobalAlloc` 失败 / 结果超限）都**不发片**：
+Rust 看到零分片回落原生实现，由原生产出原有错误文本。BOF 里不另造错误格式，
+避免两套回执不一致。
+
+## 12 / 4112 进程 BOF（`proc`）
+
+源码 `proc/proc.c`。入参小端：
+
+```
+selector = 12   ：[process_ui u32]
+selector = 4112 ：[subcmd u32][子命令参数…]
+```
+
+接管的子命令：`Modules(2)` / `Grep(3)` / `Memory(6)` / `Kill(7)`。
+`Create(4)` **不接管**：要同时回 stdout 与 stderr 两段，由 Rust 侧短路走原生。
+
+出参与原生回执逐字节同格式，分片种类就取 selector 本身（**12 / 4112**），
+core 不必为 BOF 另建种类号。上限同 fs：32 KiB/片、32 MiB 总量。
+
+所有进程/模块枚举都走 ToolHelp32（`CreateToolhelp32Snapshot` /
+`Process32FirstW` / `Module32FirstW` 等）。这些在 `TlHelp32.h` 里是
+**裸外部符号**而不是 `__imp_` 导入槽，解析路径见文末第 3 条坑。
+
+## 22 / 24 / 26 注入 BOF（`inject`）
+
+源码 `inject/inject.c`，同一份 `.o` 接三个命令号。入参小端：
+
+```
+selector 24（shellcode）：[way u32][method u32][x64 u32][shellcode bytes][args bytes]
+                          way == 1（Inject）时末尾再跟 [pid u32]
+selector 22（DLL）      ：[technique u32][pid u32][loader bytes][dll bytes][params bytes]
+selector 26（spawn dll） ：[loader bytes][dll bytes][args bytes]
+```
+
+字节串统一 `[len u32][bytes]`，与 `dispatch/wire.rs::parse_bytes_le` 同格式。
+
+出参恒为 `[status u32]`，**固定 1 片**，分片种类 = selector（22 / 24 / 26）。
+状态码沿用 `DemonInjectError`：`0` Success / `1` Failed / `2` InvalidParam /
+`3` ProcessArchMismatch。
+
+算法与 `dispatch/inject.rs` 的 Windows 原生实现逐条对齐；唯一差别是错误只回状态码，
+不再打 `tracing` 日志——BOF 里没有 tracing，日志留在 Rust 侧按返回值补。
+失败分支不释放已分配的远程内存，与原生保持一致。
+
 ## MSVC 2022+ 产物的两个坑（加载器已处理）
 
 1. **`__ImageBase` 外部符号**：MSVC 会把 `__ImageBase` 写成未定义符号，供
@@ -269,6 +339,17 @@ pwsh -File agent\specter\bofs\build-bof.ps1
    `目标地址 - __ImageBase` 的 32 位 RVA，不是绝对 VA。按绝对 VA 截断会得到一个
    完全不沾边的位移，`.pdata` 一用就崩。`rportfwd.o` 里这类重定位有 30 多条，
    `coffeeldr_tests::rportfwd_object_resolves_imports_and_runs` 就是这条路径的回归测试。
+
+3. **ToolHelp32 一族是裸外部符号**：`TlHelp32.h` 的函数声明没有 `WINBASEAPI`，
+   `cl /c` 编出来是裸外部符号（调用点直接 `call rel32`），不是 `__imp_` 导入槽。
+   加载器按裸名从 `kernel32.dll` 解析，并写成紧贴 BOF 的跳板
+   （`jmp qword ptr [rip+0]`）。白名单在
+   `coffeeldr.rs::resolve_direct_runtime_symbol` 的 `DIRECT_BARE_SYMBOLS`
+   （14 项，含 `__chkstk` / `memcpy` / `Process32FirstW` 等）。漏掉一项，
+   整个 proc BOF 会在解析阶段 missing symbol，命令静默回落原生。
+4. **COFF 符号表项是 18 字节，不是 20**：`IMAGE_SYMBOL` 为 8 字节短名 + 4 字节值 +
+   2 字节节号 + 2 字节类型 + 1 字节存储类 + 1 字节辅助计数。按 20 字节步长遍历会
+   一路错位，把符号名读成垃圾。`coffeeldr.rs` 的 `SYMBOL_SIZE = 18`。
 
 另外 MSVC 2022+ 会生成 `.chks64` 节（校验和），以及 `.drectve` 里的
 `/DEFAULTLIB:uuid.lib`。前者是普通可分配节，照常映射；后者加载器不读，

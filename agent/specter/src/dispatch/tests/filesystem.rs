@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::assert_error_response;
+use super::flatten_chunks;
 
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand, DemonPackage};
 
@@ -34,9 +35,7 @@ fn handle_fs_pwd_returns_non_empty_path() {
         &crate::coffeeldr::new_bof_output_queue(),
     );
 
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandFs));
 
     // First 4 bytes LE = subcommand (9)
@@ -70,9 +69,7 @@ fn handle_fs_cd_changes_directory_and_echoes_path() {
         &crate::coffeeldr::new_bof_output_queue(),
     );
 
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandFs));
     let subcmd = u32::from_le_bytes(resp.payload[0..4].try_into().expect("subcmd"));
     assert_eq!(subcmd, 4);
@@ -98,9 +95,7 @@ fn handle_fs_cd_missing_path_returns_error_response() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected error response, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
     assert!(text.contains("Cd: failed to parse path"), "unexpected text: {text}");
@@ -127,7 +122,7 @@ fn handle_fs_dir_returns_non_empty_listing() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
 }
 
 #[test]
@@ -143,7 +138,7 @@ fn handle_fs_dir_list_only_omits_size_and_timestamps() {
     let payload =
         dir_request_payload(&tmp.display().to_string(), false, false, false, true, "", "", "");
     let package = DemonPackage::new(DemonCommand::CommandFs, 11, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -152,9 +147,7 @@ fn handle_fs_dir_list_only_omits_size_and_timestamps() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
 
     // Parse the response header.
     let p = &resp.payload;
@@ -204,7 +197,7 @@ fn handle_fs_dir_timestamps_are_not_placeholder_epoch() {
     let payload =
         dir_request_payload(&tmp.display().to_string(), false, false, false, false, "", "", "");
     let package = DemonPackage::new(DemonCommand::CommandFs, 12, payload);
-    let DispatchResult::Respond(resp) = dispatch(
+    let resp = flatten_chunks(dispatch(
         &package,
         &mut config,
         &mut TokenVault::new(),
@@ -213,9 +206,7 @@ fn handle_fs_dir_timestamps_are_not_placeholder_epoch() {
         &mut JobStore::new(),
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
-    ) else {
-        panic!("expected Respond");
-    };
+    ));
 
     // Parse to the first entry and check the year field.
     let p = &resp.payload;
@@ -522,7 +513,7 @@ fn dispatch_routes_command_fs_pwd() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
 }
 // ── handle_fs_cd edge cases ──────────────────────────────────────────────
 
@@ -542,9 +533,7 @@ fn handle_fs_cd_nonexistent_directory_returns_error_response() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected error response, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
     assert!(text.contains("Cd failed for"), "unexpected text: {text}");
@@ -568,9 +557,7 @@ fn handle_fs_dir_nonexistent_path_returns_error_response() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected error response, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
     assert!(text.contains("Dir failed for"), "unexpected text: {text}");
@@ -607,9 +594,7 @@ fn handle_fs_dir_files_only_excludes_directories() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond for dir listing");
-    };
+    let resp = flatten_chunks(result);
     // Verify the response payload doesn't contain "subdir".
     // The response uses UTF-16LE encoding, so search for "subdir" encoded.
     let subdir_utf16: Vec<u8> = "subdir".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
@@ -655,9 +640,7 @@ fn handle_fs_dir_dirs_only_excludes_files() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond for dir listing");
-    };
+    let resp = flatten_chunks(result);
     let file_utf16: Vec<u8> = "file.txt".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
     assert!(
         !resp.payload.windows(file_utf16.len()).any(|w| w == file_utf16.as_slice()),
@@ -701,9 +684,7 @@ fn handle_fs_dir_name_filter_starts_with() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond for dir listing");
-    };
+    let resp = flatten_chunks(result);
     let alpha_utf16: Vec<u8> = "alpha.txt".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
     assert!(
         resp.payload.windows(alpha_utf16.len()).any(|w| w == alpha_utf16.as_slice()),
@@ -732,9 +713,7 @@ fn handle_fs_unknown_subcommand_returns_error_response() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected error response, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
     assert!(text.contains("unknown subcommand"), "unexpected text: {text}");
@@ -754,9 +733,7 @@ fn handle_fs_empty_payload_returns_error_response() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected error response, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
     assert!(text.contains("failed to parse subcommand"), "unexpected text: {text}");
@@ -784,9 +761,7 @@ fn handle_fs_cat_reads_file_contents() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandFs));
     let subcmd = u32::from_le_bytes(resp.payload[0..4].try_into().expect("subcmd"));
     assert_eq!(subcmd, u32::from(DemonFilesystemCommand::Cat));
@@ -814,9 +789,7 @@ fn handle_fs_cat_missing_file_returns_error_response() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected error response, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
     assert!(text.contains("Cat failed for"), "unexpected text: {text}");
@@ -845,7 +818,7 @@ fn handle_fs_remove_deletes_file() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)), "Remove must respond");
+    let _ = flatten_chunks(result);
     assert!(!file.exists(), "file must be deleted");
 }
 
@@ -870,7 +843,7 @@ fn handle_fs_remove_deletes_empty_directory() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)), "Remove dir must respond");
+    let _ = flatten_chunks(result);
     assert!(!dir.exists(), "directory must be deleted");
 }
 
@@ -896,7 +869,7 @@ fn handle_fs_mkdir_creates_directory() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)), "Mkdir must respond");
+    let _ = flatten_chunks(result);
     assert!(dir.exists() && dir.is_dir(), "directory must exist after Mkdir");
     let _ = std::fs::remove_dir(dir);
 }
@@ -925,7 +898,7 @@ fn handle_fs_copy_copies_file() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)), "Copy must respond");
+    let _ = flatten_chunks(result);
     assert!(from.exists(), "source must still exist after Copy");
     assert!(to.exists(), "destination must exist after Copy");
     assert_eq!(std::fs::read(&to).expect("read dst"), b"copy content");
@@ -957,7 +930,7 @@ fn handle_fs_move_renames_file() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)), "Move must respond");
+    let _ = flatten_chunks(result);
     assert!(!from.exists(), "source must not exist after Move");
     assert!(to.exists(), "destination must exist after Move");
     assert_eq!(std::fs::read(&to).expect("read dst"), b"move content");

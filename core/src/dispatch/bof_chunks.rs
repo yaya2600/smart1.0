@@ -61,6 +61,38 @@ pub(super) const SL_CHUNK_KIND_INPUT: u32 = 2600;
 /// 字节与原生 2580 回执完全一致，直接交给 `handle_harvest_callback` 落库。
 pub(super) const SL_CHUNK_KIND_HARVEST: u32 = 2580;
 
+/// 分片种类：12 进程列表（`CommandProcList`）。
+///
+/// 与命令号对齐。Specter 的 `bofs/proc/proc.c` 一次枚举全部进程，结果按
+/// 原生 12 号回执格式编码后切 32 KiB 分片；重组后交给
+/// `handle_process_list_callback` 落库，形态与原生完全一致。
+pub(super) const SL_CHUNK_KIND_PROC: u32 = 12;
+
+/// 分片种类：4112 进程子命令（`CommandProc` = 0x1010）。
+///
+/// Modules / Grep / Memory / Kill 四条子命令共用这个种类；`Create` 仍走原生命令
+/// （要回两段输出，BOF 不适合）。重组后的字节直接交给
+/// `handle_process_command_callback`，由它按首字段 `subcmd` 再分流。
+pub(super) const SL_CHUNK_KIND_PROC_COMMAND: u32 = 4112;
+
+/// 分片种类：15 文件系统（`CommandFs`）。
+///
+/// 与命令号对齐。`bofs/fs/fs.c` 承载 Pwd/Cd/Dir/Cat/Remove/Mkdir/Copy/Move
+/// 八条只读或短回执子命令；Download/Upload 依赖 agent 侧传输会话，仍走原生。
+pub(super) const SL_CHUNK_KIND_FS: u32 = 15;
+
+/// 分片种类：22 DLL 注入（`CommandInjectDll`）。
+///
+/// 与命令号对齐。BOF 产物只有一个 `[status u32]`，尺寸极小；登记成独立种类
+/// 是为了让 `handle_chunk_callback` 能复用原生状态解码器。
+pub(super) const SL_CHUNK_KIND_INJECT_DLL: u32 = 22;
+
+/// 分片种类：24 Shellcode 注入（`CommandInjectShellcode`）。产物同 22，只有状态码。
+pub(super) const SL_CHUNK_KIND_INJECT_SHELLCODE: u32 = 24;
+
+/// 分片种类：26 SpawnDll（`CommandSpawnDll`）。产物同 22，只有状态码。
+pub(super) const SL_CHUNK_KIND_SPAWN_DLL: u32 = 26;
+
 /// 分片最长等待时间：超过即认为该请求已失败或 agent 掉线。
 const BOF_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -78,6 +110,12 @@ const MAX_PENDING_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
 /// 与 agent 侧 `HARVEST_MAX_BYTES` 对齐：BOF 最多攒 32 MiB 结果，超出部分
 /// 自己就停止写入。core 端再留同样上限，防止恶意 agent 突破约定撑爆内存。
 const MAX_PENDING_HARVEST_BYTES: usize = 32 * 1024 * 1024;
+
+/// 进程列表 / 进程子命令 / 文件系统的累计上限。
+///
+/// 与 agent 侧 `PROC_MAX_BYTES`、`FS_MAX_BYTES` 对齐：两者都按 32 MiB 封顶，
+/// core 端再留同样上限，防止恶意 agent 突破约定撑爆内存。
+const MAX_PENDING_PROC_BYTES: usize = 32 * 1024 * 1024;
 
 /// 屏幕流种类的累计上限（仅登记用）。
 ///
@@ -103,6 +141,14 @@ fn max_pending_bytes(kind: u32) -> usize {
         // 凭据采集整包（多个密钥/数据库文件拼接）放到 32 MiB，与 agent 侧
         // 的采集上限一致；文本档位的 4 MiB 会直接截断正常结果。
         SL_CHUNK_KIND_HARVEST => MAX_PENDING_HARVEST_BYTES,
+        // 进程枚举与文件系统都可能一次回传几十万个条目，统一放宽到 32 MiB；
+        // 注入三件只有状态码，维持文本档位即可。
+        SL_CHUNK_KIND_PROC | SL_CHUNK_KIND_PROC_COMMAND | SL_CHUNK_KIND_FS => {
+            MAX_PENDING_PROC_BYTES
+        }
+        SL_CHUNK_KIND_INJECT_DLL | SL_CHUNK_KIND_INJECT_SHELLCODE | SL_CHUNK_KIND_SPAWN_DLL => {
+            MAX_PENDING_CHUNK_BYTES
+        }
         // 剪贴板、输入以及任何未登记种类维持文本档位。
         SL_CHUNK_KIND_CLIPBOARD | SL_CHUNK_KIND_INPUT => MAX_PENDING_CHUNK_BYTES,
         _ => MAX_PENDING_CHUNK_BYTES,

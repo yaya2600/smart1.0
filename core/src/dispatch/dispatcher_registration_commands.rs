@@ -14,17 +14,33 @@ impl CommandDispatcher {
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
+        downloads: DownloadTracker,
     ) {
+        // 进程与注入三件都可能以 BOF 分片形态回传；同一张表在本组内共享即可
+        // （键是 agent + request + kind，不同命令不会互相覆盖）。
+        let process_chunk_tracker = BofChunkTracker::new();
+
         let proc_registry = registry.clone();
         let proc_events = events.clone();
         let proc_database = database.clone();
+        let proc_downloads = downloads.clone();
+        let proc_chunks = process_chunk_tracker.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandProc),
             move |agent_id, request_id, payload| {
                 let registry = proc_registry.clone();
                 let events = proc_events.clone();
                 let database = proc_database.clone();
+                let downloads = proc_downloads.clone();
+                let chunks = proc_chunks.clone();
                 Box::pin(async move {
+                    if assembly::is_chunk_frame(&payload) {
+                        return assembly::handle_chunk_callback(
+                            &registry, &database, &events, &downloads, &chunks, agent_id,
+                            request_id, &payload,
+                        )
+                        .await;
+                    }
                     process::handle_process_command_callback(
                         &registry, &database, &events, agent_id, request_id, &payload,
                     )
@@ -66,13 +82,24 @@ impl CommandDispatcher {
         let inject_registry = registry.clone();
         let inject_events = events.clone();
         let inject_database = database.clone();
+        let inject_downloads = downloads.clone();
+        let inject_chunks = process_chunk_tracker.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandInjectShellcode),
             move |agent_id, request_id, payload| {
                 let registry = inject_registry.clone();
                 let events = inject_events.clone();
                 let database = inject_database.clone();
+                let downloads = inject_downloads.clone();
+                let chunks = inject_chunks.clone();
                 Box::pin(async move {
+                    if assembly::is_chunk_frame(&payload) {
+                        return assembly::handle_chunk_callback(
+                            &registry, &database, &events, &downloads, &chunks, agent_id,
+                            request_id, &payload,
+                        )
+                        .await;
+                    }
                     process::handle_inject_shellcode_callback(
                         &registry, &database, &events, agent_id, request_id, &payload,
                     )
@@ -84,13 +111,24 @@ impl CommandDispatcher {
         let inject_dll_registry = registry.clone();
         let inject_dll_events = events.clone();
         let inject_dll_database = database.clone();
+        let inject_dll_downloads = downloads.clone();
+        let inject_dll_chunks = process_chunk_tracker.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandInjectDll),
             move |agent_id, request_id, payload| {
                 let registry = inject_dll_registry.clone();
                 let events = inject_dll_events.clone();
                 let database = inject_dll_database.clone();
+                let downloads = inject_dll_downloads.clone();
+                let chunks = inject_dll_chunks.clone();
                 Box::pin(async move {
+                    if assembly::is_chunk_frame(&payload) {
+                        return assembly::handle_chunk_callback(
+                            &registry, &database, &events, &downloads, &chunks, agent_id,
+                            request_id, &payload,
+                        )
+                        .await;
+                    }
                     process::handle_inject_dll_callback(
                         &registry, &database, &events, agent_id, request_id, &payload,
                     )
@@ -102,13 +140,24 @@ impl CommandDispatcher {
         let spawn_dll_registry = registry.clone();
         let spawn_dll_events = events.clone();
         let spawn_dll_database = database.clone();
+        let spawn_dll_downloads = downloads.clone();
+        let spawn_dll_chunks = process_chunk_tracker.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandSpawnDll),
             move |agent_id, request_id, payload| {
                 let registry = spawn_dll_registry.clone();
                 let events = spawn_dll_events.clone();
                 let database = spawn_dll_database.clone();
+                let downloads = spawn_dll_downloads.clone();
+                let chunks = spawn_dll_chunks.clone();
                 Box::pin(async move {
+                    if assembly::is_chunk_frame(&payload) {
+                        return assembly::handle_chunk_callback(
+                            &registry, &database, &events, &downloads, &chunks, agent_id,
+                            request_id, &payload,
+                        )
+                        .await;
+                    }
                     process::handle_spawn_dll_callback(
                         &registry, &database, &events, agent_id, request_id, &payload,
                     )

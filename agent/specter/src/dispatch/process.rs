@@ -6,19 +6,78 @@ use std::process::{Command as SysCommand, Stdio};
 use std::os::windows::process::CommandExt;
 
 use red_cell_common::demon::{DemonCommand, DemonProcessCommand};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
+use super::chunk_bof::{ChunkedBofOutcome, run_once};
 use super::{
     DispatchResult, Response, decode_utf16le_null, error_output_response, parse_bytes_le,
     parse_u32_le, write_bytes_le, write_ptr_le, write_u32_le, write_utf16le,
 };
+
+/// `CommandProcList` 的任务号（12）。BOF 用它区分 List 与 Command 两种入参。
+#[cfg(windows)]
+const PROC_SELECTOR_LIST: u32 = 12;
+
+/// `CommandProc` 的任务号（4112 = 0x1010）。BOF 第一字段就是它。
+#[cfg(windows)]
+const PROC_SELECTOR_COMMAND: u32 = 4112;
+
+/// `bofs/proc/proc.c` 编译出的 COFF 目标文件，仅 Windows 参与编译。
+#[cfg(windows)]
+const PROC_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/proc/proc.o");
+
+/// 把 BOF selector 映射回 Demon 命令号。
+///
+/// `CommandProcList` 与 `CommandProc` 在 core 侧走不同的分片解析入口，
+/// BOF 回包必须原路挂回，不能统一塞 InlineExecute。
+#[cfg(windows)]
+fn proc_bof_command(selector: u32) -> DemonCommand {
+    if selector == PROC_SELECTOR_LIST {
+        DemonCommand::CommandProcList
+    } else {
+        DemonCommand::CommandProc
+    }
+}
+
+/// 用 BOF 跑一次 Proc 子命令；`None` 表示应当回落原生实现。
+///
+/// `selector` 追加在原 payload 前面：BOF 的 `go` 约定第一个 u32 区分
+/// ProcList（12）与 CommandProc（4112），其后原样是命令正文。
+#[cfg(windows)]
+fn run_proc_bof(selector: u32, payload: &[u8], request_id: u32) -> Option<DispatchResult> {
+    let mut args = Vec::with_capacity(4 + payload.len());
+    args.extend_from_slice(&selector.to_le_bytes());
+    args.extend_from_slice(payload);
+
+    // 分片回包必须挂回原始命令号：core 侧按外层命令选解析器，
+    // 挂错号会让分片落进别的回调（静默超时）。两份 tests 也按它断言。
+    let command = proc_bof_command(selector);
+
+    match run_once(PROC_BOF_OBJECT, &args, request_id) {
+        ChunkedBofOutcome::Unavailable => {
+            debug!("CommandProc: BOF 加载器不可用，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Failed(message) => {
+            warn!(%message, "CommandProc: BOF 执行异常，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Chunks(chunks) if chunks.is_empty() => {
+            warn!("CommandProc: BOF 未产出任何分片，回落原生实现");
+            None
+        }
+        ChunkedBofOutcome::Chunks(chunks) => Some(DispatchResult::MultiRespond(
+            chunks.into_iter().map(|chunk| Response::new(command, chunk)).collect(),
+        )),
+    }
+}
 
 // ─── COMMAND_PROC (0x1010) ────────────────────────────────────────────────────
 
 /// Dispatch a `CommandProc` task to the appropriate process sub-handler.
 ///
 /// Incoming payload (LE): `[subcommand: u32][subcommand-specific args…]`
-pub(super) fn handle_proc(payload: &[u8]) -> DispatchResult {
+pub(super) fn handle_proc(payload: &[u8], request_id: u32) -> DispatchResult {
     let mut offset = 0;
     let subcmd_raw = match parse_u32_le(payload, &mut offset) {
         Ok(v) => v,
@@ -37,6 +96,18 @@ pub(super) fn handle_proc(payload: &[u8]) -> DispatchResult {
     };
 
     info!(subcommand = ?subcmd, "CommandProc dispatch");
+
+    #[cfg(not(windows))]
+    let _ = request_id;
+
+    // Create 要回两段（进程元信息 + stdout/stderr），保留原生实现；
+    // 其余子命令搬进 BOF，加载器不可用或零分片时自动回落。
+    if !matches!(subcmd, DemonProcessCommand::Create) {
+        #[cfg(windows)]
+        if let Some(result) = run_proc_bof(PROC_SELECTOR_COMMAND, payload, request_id) {
+            return result;
+        }
+    }
 
     match subcmd {
         DemonProcessCommand::Create => handle_proc_create(subcmd_raw, &payload[offset..]),
@@ -659,7 +730,15 @@ fn kill_process(pid: u32) -> bool {
 /// Outgoing payload (LE):
 /// `[process_ui: u32]` then per process:
 /// `[name: utf16le][pid: u32][is_wow64: u32][ppid: u32][session: u32][threads: u32][user: utf16le]`
-pub(super) fn handle_proc_list(payload: &[u8]) -> DispatchResult {
+pub(super) fn handle_proc_list(payload: &[u8], request_id: u32) -> DispatchResult {
+    #[cfg(not(windows))]
+    let _ = request_id;
+
+    #[cfg(windows)]
+    if let Some(result) = run_proc_bof(PROC_SELECTOR_LIST, payload, request_id) {
+        return result;
+    }
+
     let mut offset = 0;
     let process_ui = parse_u32_le(payload, &mut offset).unwrap_or(0);
     let processes = enum_processes();
@@ -788,4 +867,24 @@ fn handle_proc_kill(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     write_u32_le(&mut payload, u32::from(success));
     write_u32_le(&mut payload, pid);
     DispatchResult::Respond(Response::new(DemonCommand::CommandProc, payload))
+}
+
+// ─── BOF 结构测试 ─────────────────────────────────────────────────────────────
+
+#[cfg(all(test, windows))]
+mod proc_bof_tests {
+    use super::PROC_BOF_OBJECT;
+
+    /// COFF 头：机种必须是 x86-64（0x8664），节数不能为 0。
+    ///
+    /// 防的是误提交 ELF / PE 可执行文件或空文件；重新生成请用
+    /// `bofs/build-bof.ps1`。
+    #[test]
+    fn proc_bof_is_x64_coff() {
+        assert!(PROC_BOF_OBJECT.len() > 20, "BOF 目标文件过短");
+        let machine = u16::from_le_bytes([PROC_BOF_OBJECT[0], PROC_BOF_OBJECT[1]]);
+        let sections = u16::from_le_bytes([PROC_BOF_OBJECT[2], PROC_BOF_OBJECT[3]]);
+        assert_eq!(machine, 0x8664, "BOF 必须是 x86-64 COFF");
+        assert!(sections > 0, "BOF 至少要有一个节");
+    }
 }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::assert_error_response;
+use super::flatten_chunks;
 
 use red_cell_common::demon::{DemonCommand, DemonInjectError, DemonInjectWay, DemonPackage};
 
@@ -101,9 +102,7 @@ fn handle_proc_ppid_spoof_updates_config() {
 
     assert_eq!(config.ppid_spoof, Some(1234));
 
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandProcPpidSpoof));
 
     // Response payload: LE u32 PPID.
@@ -137,7 +136,7 @@ fn dispatch_routes_proc_ppid_spoof() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
     assert_eq!(config.ppid_spoof, Some(5678));
 }
 
@@ -148,11 +147,9 @@ fn handle_inject_shellcode_inject_returns_response() {
     let shellcode = &[0x90, 0x90, 0xCC];
     let args = &[0x41, 0x42];
     let payload = inject_shellcode_inject_payload(0, 1, shellcode, args, 4444);
-    let result = handle_inject_shellcode(&payload);
+    let result = handle_inject_shellcode(&payload, 1);
 
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandInjectShellcode));
     assert_eq!(resp.payload.len(), 4);
 
@@ -167,21 +164,17 @@ fn handle_inject_shellcode_inject_returns_response() {
 fn handle_inject_shellcode_spawn_returns_response() {
     let shellcode = &[0xCC];
     let payload = inject_shellcode_spawn_payload(0, 1, shellcode, &[]);
-    let result = handle_inject_shellcode(&payload);
+    let result = handle_inject_shellcode(&payload, 1);
 
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandInjectShellcode));
     assert_eq!(resp.payload.len(), 4);
 }
 
 #[test]
 fn handle_inject_shellcode_empty_payload_returns_invalid_param() {
-    let result = handle_inject_shellcode(&[]);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let result = handle_inject_shellcode(&[], 1);
+    let resp = flatten_chunks(result);
     let status = u32::from_le_bytes(resp.payload[..4].try_into().unwrap());
     assert_eq!(status, u32::from(DemonInjectError::InvalidParam));
 }
@@ -203,7 +196,7 @@ fn dispatch_routes_inject_shellcode() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
 }
 
 // ── CommandInjectDll ─────────────────────────────────────────────────────
@@ -214,11 +207,9 @@ fn handle_inject_dll_returns_response() {
     let dll = &[0x4D, 0x5A, 0x90, 0x00];
     let params = b"test-param";
     let payload = inject_dll_payload(0, 1234, loader, dll, params);
-    let result = handle_inject_dll(&payload);
+    let result = handle_inject_dll(&payload, 1);
 
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandInjectDll));
     assert_eq!(resp.payload.len(), 4);
 
@@ -230,10 +221,8 @@ fn handle_inject_dll_returns_response() {
 
 #[test]
 fn handle_inject_dll_empty_payload_returns_invalid_param() {
-    let result = handle_inject_dll(&[]);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let result = handle_inject_dll(&[], 1);
+    let resp = flatten_chunks(result);
     let status = u32::from_le_bytes(resp.payload[..4].try_into().unwrap());
     assert_eq!(status, u32::from(DemonInjectError::InvalidParam));
 }
@@ -255,7 +244,7 @@ fn dispatch_routes_inject_dll() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
 }
 
 // ── CommandSpawnDll ──────────────────────────────────────────────────────
@@ -266,11 +255,9 @@ fn handle_spawn_dll_returns_response() {
     let dll = &[0x4D, 0x5A];
     let args = b"spawn-args";
     let payload = spawn_dll_payload(loader, dll, args);
-    let result = handle_spawn_dll(&payload);
+    let result = handle_spawn_dll(&payload, 1);
 
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandSpawnDll));
     assert_eq!(resp.payload.len(), 4);
 
@@ -282,10 +269,8 @@ fn handle_spawn_dll_returns_response() {
 
 #[test]
 fn handle_spawn_dll_empty_payload_returns_invalid_param() {
-    let result = handle_spawn_dll(&[]);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
+    let result = handle_spawn_dll(&[], 1);
+    let resp = flatten_chunks(result);
     let status = u32::from_le_bytes(resp.payload[..4].try_into().unwrap());
     assert_eq!(status, u32::from(DemonInjectError::InvalidParam));
 }
@@ -307,7 +292,7 @@ fn dispatch_routes_spawn_dll() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert!(matches!(result, DispatchResult::Respond(_)));
+    let _ = flatten_chunks(result);
 }
 
 // ── inject_status_response helper ────────────────────────────────────────
@@ -316,18 +301,14 @@ fn dispatch_routes_spawn_dll() {
 fn inject_status_response_encodes_le() {
     let result =
         inject_status_response(DemonCommand::CommandInjectShellcode, DemonInjectError::Success);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.payload, 0u32.to_le_bytes());
 }
 
 #[test]
 fn inject_status_response_failed() {
     let result = inject_status_response(DemonCommand::CommandInjectDll, DemonInjectError::Failed);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.payload, 1u32.to_le_bytes());
 }
 
@@ -337,8 +318,6 @@ fn inject_status_response_arch_mismatch() {
         DemonCommand::CommandSpawnDll,
         DemonInjectError::ProcessArchMismatch,
     );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
+    let resp = flatten_chunks(result);
     assert_eq!(resp.payload, 3u32.to_le_bytes());
 }

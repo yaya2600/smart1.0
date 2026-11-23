@@ -51,6 +51,16 @@ mod crash_veh {
     // For access violations: ExceptionInformation[0] = op, [1] = faulting VA
     pub(crate) static EXCEPTION_OP: AtomicU64 = AtomicU64::new(u64::MAX);
     pub(crate) static EXCEPTION_FAULT_VA: AtomicU64 = AtomicU64::new(0);
+    /// 同一次 BOF 执行里已经「吞掉」的访问违例次数。
+    ///
+    /// 加载器靠「把 RIP +1 再继续执行」避免死循环，但这招只对读/写空指针
+    /// 有效：一旦执行流跳进不可执行页（典型是重定位把未解析的外部符号补成 0），
+    /// 每 +1 字节都会再触发一次同类异常，形成每 CPU 周期一次的无限刷屏。
+    /// 超过上限就放行异常，让线程按正常未处理异常终止——测试里立刻看到失败，
+    /// 而不是整个进程卡死。
+    pub(crate) static FAULT_COUNT: AtomicU64 = AtomicU64::new(0);
+    /// 单次 BOF 执行最多吞掉的访问违例次数（首次真实崩溃 + 少量连锁）。
+    const MAX_HANDLED_FAULTS: u64 = 64;
 
     /// Clear globals before each BOF execution.
     pub(crate) fn reset() {
@@ -58,6 +68,7 @@ mod crash_veh {
         EXCEPTION_ADDR.store(0, Ordering::SeqCst);
         EXCEPTION_OP.store(u64::MAX, Ordering::SeqCst);
         EXCEPTION_FAULT_VA.store(0, Ordering::SeqCst);
+        FAULT_COUNT.store(0, Ordering::SeqCst);
     }
 
     /// True if the VEH recorded an exception during the last execution.
@@ -98,6 +109,14 @@ mod crash_veh {
             detail = format!(" type={} target=0x{:016X}", op_s, fa);
         }
 
+        let fault_no = FAULT_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+        if fault_no > MAX_HANDLED_FAULTS {
+            // 已经在坏地址上连锁炸穿上限：不再吞异常，交回系统按正常崩溃处理。
+            if fault_no == MAX_HANDLED_FAULTS + 1 {
+                eprintln!("BOF_CRASH_VEH: 连续 {} 次访问违例，放弃吞异常", MAX_HANDLED_FAULTS);
+            }
+            return 0; // EXCEPTION_CONTINUE_SEARCH
+        }
         eprintln!("BOF_CRASH_VEH: code=0x{:08X} fault_addr=0x{:016X}{}", code_u, addr, detail);
 
         // Only handle ACCESS_VIOLATION (0xC0000005). For all other exceptions,
@@ -448,16 +467,177 @@ pub fn coffee_execute(
     let bof_arg_data: *const u8 = arg_data.as_ptr();
     let bof_arg_len: u32 = arg_data.len() as u32;
 
-    // FunMap: IAT-like table of function pointers.  For every `__imp_*`
-    // symbol the COFF object contains an indirect call (`call [rip+disp32]`)
-    // that loads the function address from a pointer-sized slot.  We
-    // allocate those slots here and resolve the symbol to the slot address
-    // (not the function address itself).  This matches the Havoc CoffeeLdr
-    // FunMap approach.
-    let mut fun_map: Vec<u64> = Vec::with_capacity(external_symbols.len());
+    // ── 近地址 arena：跳出 rel32 可达范围的两类重定位目标 ──────────────
+    //
+    // 有两类目标必须落在「调用点 ±2GB」内，否则 32 位位移被截断成垃圾页：
+    //   1. `call rel32` 直呼的运行时辅助函数（`__chkstk` / `memcpy`）——用跳板；
+    //   2. `call [rip+disp32]` 读的函数指针槽（`__imp_*`）——槽本身。
+    // ntdll 地址在 0x7FFE…，系统堆地址也不受控，所以两者都在 BOF 节附近自己分配。
+    // 这正是本文件 fs BOF 曾炸在 `0x2380_093A6280` 的根因：`__chkstk` 被直接
+    // 重定位到 ntdll，call rel32 截断后跳进非映像页。
+    const NEAR_PAGE_SIZE: usize = 4096;
+    /// 保守可达半径 1.75GB：给节间散布与 REL32 addend 留余量。
+    const REL32_SAFE_REACH: u64 = 0x7000_0000;
+    /// Windows 虚拟内存分配粒度 64KB（hint 必须按它对齐）。
+    const NEAR_ALLOC_GRANULARITY: u64 = 0x1_0000;
+    /// 单条跳板长度：`jmp qword ptr [rip+0]`(6B) + 目标地址(8B)。
+    const THUNK_SIZE: usize = 14;
+
+    // 所有非空节基址；新页必须同时对每一个都够得着。
+    let anchor_bases: Vec<u64> =
+        section_bases.iter().filter(|b| !b.is_null()).map(|&b| b as u64).collect();
+    let mut near_pages: Vec<*mut u8> = Vec::new();
+    let mut near_cursor: Option<(*mut u8, usize)> = None;
+
+    /// 在 BOF 节附近申请一页 RWX：hint 从映像往外按 1MB 步长双向扫。
+    ///
+    /// 返回 null 表示 ±1.75GB 内找不到可分配页，调用方按 missing symbol 处理。
+    fn alloc_near_page(image_base: u64, anchors: &[u64], pages: &mut Vec<*mut u8>) -> *mut u8 {
+        const MAX_HINTS: u64 = 512;
+        const SCAN_STEP: u64 = 0x10_0000; // 每轮向外扩 1MB
+        let reachable = |addr: u64| anchors.iter().all(|&a| addr.abs_diff(a) < REL32_SAFE_REACH);
+        for step in 1..=MAX_HINTS {
+            for direction in [1i64, -1] {
+                let offset = (step * SCAN_STEP) as i64 * direction;
+                let hint = image_base.wrapping_add_signed(offset) & !(NEAR_ALLOC_GRANULARITY - 1);
+                if hint == 0 || !reachable(hint) {
+                    continue;
+                }
+                // SAFETY: 只申请内存，地址最终由系统决定；hint 仅表达偏好。
+                let page = unsafe {
+                    windows_sys::Win32::System::Memory::VirtualAlloc(
+                        hint as usize as *const core::ffi::c_void,
+                        NEAR_PAGE_SIZE,
+                        windows_sys::Win32::System::Memory::MEM_COMMIT
+                            | windows_sys::Win32::System::Memory::MEM_RESERVE,
+                        windows_sys::Win32::System::Memory::PAGE_EXECUTE_READWRITE,
+                    )
+                } as *mut u8;
+                if !page.is_null() {
+                    pages.push(page);
+                    return page;
+                }
+            }
+        }
+        std::ptr::null_mut()
+    }
+
+    /// 从近地址页切一块 16 字节对齐的空间；当前页满了自动续页。
+    fn near_alloc(
+        image_base: u64,
+        anchors: &[u64],
+        pages: &mut Vec<*mut u8>,
+        cursor: &mut Option<(*mut u8, usize)>,
+        size: usize,
+    ) -> Option<u64> {
+        const SLOT_ALIGN: usize = 16;
+        let need = (size + SLOT_ALIGN - 1) & !(SLOT_ALIGN - 1);
+        if let Some((page, used)) = *cursor
+            && used + need <= NEAR_PAGE_SIZE
+        {
+            *cursor = Some((page, used + need));
+            return Some(page as u64 + used as u64);
+        }
+        let page = alloc_near_page(image_base, anchors, pages);
+        if page.is_null() {
+            return None;
+        }
+        *cursor = Some((page, need));
+        Some(page as u64)
+    }
+
+    /// 写一条跳板：`jmp qword ptr [rip+0]` + 8 字节目标地址。
+    ///
+    /// 只改 RIP，不碰通用寄存器和栈；`call` 的返回地址仍留在调用方栈上，
+    /// 因此对 `__chkstk`（RAX 传帧大小）与 `memcpy`（RAX 返回目标）都等价直呼。
+    fn write_thunk(addr: u64, target: u64) {
+        const JMP_QWORD_PTR_RIP: [u8; 6] = [0xFF, 0x25, 0x00, 0x00, 0x00, 0x00];
+        // SAFETY: addr 来自 near_alloc，按 16 字节切槽，14 字节必在页内。
+        unsafe {
+            let dst = addr as usize as *mut u8;
+            std::ptr::copy_nonoverlapping(JMP_QWORD_PTR_RIP.as_ptr(), dst, 6);
+            std::ptr::copy_nonoverlapping(target.to_le_bytes().as_ptr(), dst.add(6), 8);
+        }
+    }
+
+    /// 在近地址页写一个指针槽（`call [rip+disp32]` 的落点），返回槽地址。
+    fn put_slot(
+        image_base: u64,
+        anchors: &[u64],
+        pages: &mut Vec<*mut u8>,
+        cursor: &mut Option<(*mut u8, usize)>,
+        value: u64,
+    ) -> Option<u64> {
+        let addr = near_alloc(image_base, anchors, pages, cursor, 8)?;
+        // SAFETY: addr 是刚切出的 8 字节槽，未与其他分配重叠。
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                value.to_le_bytes().as_ptr(),
+                addr as usize as *mut u8,
+                8,
+            );
+        }
+        Some(addr)
+    }
 
     let mut resolved_imports: HashMap<usize, u64> = HashMap::new();
     let mut missing_symbols: Vec<String> = Vec::new();
+
+    /// 解析「直接调用」形态的外部符号。
+    ///
+    /// COFF 里带 `__imp_` 前缀的符号由代码用 `call [rip+disp32]` 读函数指针槽，
+    /// 要重定位到槽地址；而不带前缀的外部符号（`__chkstk`、`memcpy` 一类）是
+    /// 编译器直接 `call rel32`，必须重定位到函数真实地址。MSVC 不开 CRT 时这两类
+    /// 会混在同一个目标文件里，漏掉后者就会把 call 补成 0 地址（本项目的 fs BOF
+    /// 就是这么崩的）。ntdll 已导出这几个运行时辅助实现，直接取来用。
+    fn resolve_direct_runtime_symbol(name: &str) -> Option<u64> {
+        // 白名单只放行语义明确的「裸函数符号」：未知的裸外部数据符号
+        // （例如 /GS 的 __security_cookie）必须走 missing symbol，不能猜。
+        //
+        // ToolHelp 一族必须在这里：`TlHelp32.h` 的声明没有 `WINBASEAPI`，
+        // 编译出来是裸外部符号而不是 `__imp_` 导入槽，漏掉会让 proc BOF 在
+        // 导入解析阶段直接 missing symbol，整条命令静默回落原生实现。
+        const DIRECT_BARE_SYMBOLS: [&str; 14] = [
+            // 编译器运行时辅助（MSVC 不开 CRT 时直接 call rel32）。
+            "__chkstk",
+            "_chkstk",
+            "memcpy",
+            "memset",
+            "memmove",
+            "strlen",
+            // TlHelp32.h 的进程/模块/线程/堆快照函数（kernel32 导出）。
+            "CreateToolhelp32Snapshot",
+            "Process32FirstW",
+            "Process32NextW",
+            "Module32FirstW",
+            "Module32NextW",
+            "Thread32First",
+            "Thread32Next",
+            "Heap32ListFirst",
+        ];
+        if !DIRECT_BARE_SYMBOLS.contains(&name) {
+            return None;
+        }
+        for dll in ["ntdll.dll\0", "kernel32.dll\0"] {
+            let module = unsafe {
+                windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(dll.as_ptr())
+            };
+            if module.is_null() {
+                continue;
+            }
+            let func_cstr = format!("{name}\0");
+            let proc = unsafe {
+                windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                    module,
+                    func_cstr.as_ptr(),
+                )
+            };
+            if let Some(addr) = proc {
+                return Some(addr as usize as u64);
+            }
+        }
+        None
+    }
 
     for (&sym_idx_key, sym_name) in &external_symbols {
         // MSVC 2022+ 会把 __ImageBase 写成外部符号：.pdata/.xdata 的 unwind
@@ -477,17 +657,27 @@ pub fn coffee_execute(
         {
             // Beacon API — resolve to a real implementation.
             if let Some(func_addr) = resolve_beacon_api(sym_name) {
-                let slot_index = fun_map.len();
-                fun_map.push(func_addr);
-                let slot_addr = unsafe { fun_map.as_ptr().add(slot_index) } as u64;
-                resolved_imports.insert(sym_idx_key, slot_addr);
+                match put_slot(
+                    image_base,
+                    &anchor_bases,
+                    &mut near_pages,
+                    &mut near_cursor,
+                    func_addr,
+                ) {
+                    Some(slot_addr) => {
+                        resolved_imports.insert(sym_idx_key, slot_addr);
+                    }
+                    None => missing_symbols.push(sym_name.clone()),
+                }
             } else {
                 // Unknown Beacon API — warn but don't fail the whole BOF.
                 warn!(symbol = %sym_name, "BOF: unimplemented Beacon API, resolving as no-op");
-                let slot_index = fun_map.len();
-                fun_map.push(0);
-                let slot_addr = unsafe { fun_map.as_ptr().add(slot_index) } as u64;
-                resolved_imports.insert(sym_idx_key, slot_addr);
+                match put_slot(image_base, &anchor_bases, &mut near_pages, &mut near_cursor, 0) {
+                    Some(slot_addr) => {
+                        resolved_imports.insert(sym_idx_key, slot_addr);
+                    }
+                    None => missing_symbols.push(sym_name.clone()),
+                }
             }
         } else if let Some(import_name) = sym_name.strip_prefix("__imp_") {
             // strip __imp_
@@ -513,10 +703,18 @@ pub fn coffee_execute(
                     )
                 };
                 if let Some(addr) = proc {
-                    let slot_index = fun_map.len();
-                    fun_map.push(addr as usize as u64);
-                    let slot_addr = unsafe { fun_map.as_ptr().add(slot_index) } as u64;
-                    resolved_imports.insert(sym_idx_key, slot_addr);
+                    match put_slot(
+                        image_base,
+                        &anchor_bases,
+                        &mut near_pages,
+                        &mut near_cursor,
+                        addr as usize as u64,
+                    ) {
+                        Some(slot_addr) => {
+                            resolved_imports.insert(sym_idx_key, slot_addr);
+                        }
+                        None => missing_symbols.push(format!("{dll_name}!{func_name}")),
+                    }
                 } else {
                     missing_symbols.push(format!("{dll_name}!{func_name}"));
                 }
@@ -542,17 +740,44 @@ pub fn coffee_execute(
                         )
                     };
                     if let Some(addr) = proc {
-                        let slot_index = fun_map.len();
-                        fun_map.push(addr as usize as u64);
-                        let slot_addr = unsafe { fun_map.as_ptr().add(slot_index) } as u64;
-                        resolved_imports.insert(sym_idx_key, slot_addr);
-                        break;
+                        match put_slot(
+                            image_base,
+                            &anchor_bases,
+                            &mut near_pages,
+                            &mut near_cursor,
+                            addr as usize as u64,
+                        ) {
+                            Some(slot_addr) => {
+                                resolved_imports.insert(sym_idx_key, slot_addr);
+                                break;
+                            }
+                            None => missing_symbols.push(sym_name.clone()),
+                        }
                     }
                 }
                 if !resolved_imports.contains_key(&sym_idx_key) {
                     missing_symbols.push(sym_name.clone());
                 }
             }
+        } else if let Some(addr) = resolve_direct_runtime_symbol(sym_name) {
+            // 直接调用形态（`call rel32`）：不能把 ntdll 的高地址写进位移，
+            // 改指向紧贴 BOF 的跳板；跳板只是 `jmp [rip]`，调用语义不变。
+            match near_alloc(
+                image_base,
+                &anchor_bases,
+                &mut near_pages,
+                &mut near_cursor,
+                THUNK_SIZE,
+            ) {
+                Some(thunk) => {
+                    write_thunk(thunk, addr);
+                    resolved_imports.insert(sym_idx_key, thunk);
+                }
+                None => missing_symbols.push(sym_name.clone()),
+            }
+        } else {
+            // 未知的裸外部符号：记进缺失清单，由下面的统一失败路径处理。
+            missing_symbols.push(sym_name.clone());
         }
     }
 
@@ -593,6 +818,15 @@ pub fn coffee_execute(
                 }
             }
         }
+        for &page in &near_pages {
+            unsafe {
+                windows_sys::Win32::System::Memory::VirtualFree(
+                    page.cast(),
+                    0,
+                    windows_sys::Win32::System::Memory::MEM_RELEASE,
+                );
+            }
+        }
 
         return BofResult { callbacks };
     }
@@ -621,6 +855,15 @@ pub fn coffee_execute(
             let sym_index = reloc.symbol_table_index as usize;
             let target_addr = if let Some(&imp_addr) = resolved_imports.get(&sym_index) {
                 imp_addr
+            } else if external_symbols.contains_key(&sym_index) {
+                // 外部符号没解析出地址时 symbol_values 里是 0。把 0 补进
+                // `call rel32` 会让执行流跳到「rip 高位 + 0」的垃圾页，比直接
+                // 失败危险得多：这里跳过，让 BOF 走 missing symbol 失败路径。
+                warn!(
+                    symbol_index = sym_index,
+                    "BOF: relocation references unresolved external symbol, skipped"
+                );
+                continue;
             } else if sym_index < symbol_values.len() {
                 symbol_values[sym_index]
             } else {
@@ -714,6 +957,19 @@ pub fn coffee_execute(
             );
         }
     }
+    // 跳板页收尾：装配期用 RWX 方便连续追加，执行前统一降成 RX（W^X）。
+    for &page in &near_pages {
+        let mut old_prot: u32 = 0;
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualProtect(
+                page.cast(),
+                NEAR_PAGE_SIZE,
+                windows_sys::Win32::System::Memory::PAGE_EXECUTE_READ,
+                &mut old_prot,
+            );
+        }
+    }
+
     tracing::info!(
         entry_found = entry_point.is_some(),
         "BOF: memory protections set, ready to execute"
@@ -853,12 +1109,19 @@ pub fn coffee_execute(
         }
     }
 
+    // 跳板与指针槽只在 BOF 执行期间有用，执行结束后随即释放。
+    for &page in &near_pages {
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualFree(
+                page.cast(),
+                0,
+                windows_sys::Win32::System::Memory::MEM_RELEASE,
+            );
+        }
+    }
+
     // Clear TLS pointer — the bof_output Vec is about to go out of scope.
     BOF_OUTPUT_TLS.with(|cell| cell.set(std::ptr::null_mut()));
-
-    // Keep fun_map alive until after cleanup (its slots were referenced
-    // during BOF execution via the FunMap pointers).
-    drop(fun_map);
 
     BofResult { callbacks }
 }

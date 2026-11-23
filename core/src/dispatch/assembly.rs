@@ -7,8 +7,10 @@ use super::{
     BofChunkTracker, CallbackParser, CommandDispatchError, DOTNET_INFO_ENTRYPOINT_EXECUTED,
     DOTNET_INFO_FAILED, DOTNET_INFO_FINISHED, DOTNET_INFO_NET_VERSION, DOTNET_INFO_PATCHED,
     DownloadTracker, PAYLOAD_ENDIAN, PayloadEndian, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD,
-    SL_CHUNK_KIND_HARVEST, SL_CHUNK_KIND_INPUT, SL_CHUNK_KIND_MEMFILE, SL_CHUNK_KIND_SCREEN_STREAM,
-    SL_CHUNK_KIND_SCREENSHOT, SL_CHUNK_KIND_TRANSFER, broadcast_and_persist_agent_response,
+    SL_CHUNK_KIND_FS, SL_CHUNK_KIND_HARVEST, SL_CHUNK_KIND_INJECT_DLL,
+    SL_CHUNK_KIND_INJECT_SHELLCODE, SL_CHUNK_KIND_INPUT, SL_CHUNK_KIND_MEMFILE, SL_CHUNK_KIND_PROC,
+    SL_CHUNK_KIND_PROC_COMMAND, SL_CHUNK_KIND_SCREEN_STREAM, SL_CHUNK_KIND_SCREENSHOT,
+    SL_CHUNK_KIND_SPAWN_DLL, SL_CHUNK_KIND_TRANSFER, broadcast_and_persist_agent_response,
     loot_context, parse_chunk,
 };
 
@@ -29,10 +31,19 @@ pub(super) const BOF_RAN_OK: u32 = 3;
 /// Havoc `COMMAND_INLINEEXECUTE_COULD_NO_RUN` — the loader could not start the BOF at all.
 pub(super) const BOF_COULD_NOT_RUN: u32 = 4;
 
+/// 判断一条回调是否是本项目的 BOF 分片帧（前 4 字节小端 0x53）。
+///
+/// 仅供 dispatcher 注册闭包在进入原生解析器前分流；分片帧的 kind 决定最终
+/// 落库路径，与回调挂在哪条命令号上无关，所以每个相关命令都要先嗅一次。
+pub(super) fn is_chunk_frame(payload: &[u8]) -> bool {
+    payload.len() >= 4
+        && u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) == SL_CALLBACK_CHUNK
+}
+
 /// 处理一条 `SlEmitChunk` 分片回调。
 ///
 /// 没凑齐就静默返回；凑齐后按 `kind` 分派到对应命令的落库路径。
-async fn handle_chunk_callback(
+pub(super) async fn handle_chunk_callback(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,
@@ -128,6 +139,75 @@ async fn handle_chunk_callback(
                 .scope(
                     PayloadEndian::Le,
                     super::harvest::handle_harvest_callback(
+                        registry, database, events, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_PROC => {
+            // 12 进程列表：BOF 产物与 Specter 原生 12 号回执同格式（小端）。
+            // Archon 的回调作用域是 Be，这里显式切回 Le 再交给原生解码器。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::process::handle_process_list_callback(
+                        registry, database, events, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_PROC_COMMAND => {
+            // 4112 进程子命令：Modules / Grep / Memory / Kill 四合一。
+            // 首字段 subcmd 由原生解码器分流，与直接回 0x1010 同一条落库路径。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::process::handle_process_command_callback(
+                        registry, database, events, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_FS => {
+            // 15 文件系统：八条短回执子命令。Download / Upload 仍在 agent 侧走原生，
+            // 不会落到这里；重组后的字节与原生 15 号回执完全一致。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::handle_filesystem_callback(
+                        registry, database, events, downloads, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_INJECT_DLL => {
+            // 22 DLL 注入：BOF 产物只有 `[status u32]`，复用原生状态解码器。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::process::handle_inject_dll_callback(
+                        registry, database, events, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_INJECT_SHELLCODE => {
+            // 24 Shellcode 注入：产物同 22。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::process::handle_inject_shellcode_callback(
+                        registry, database, events, agent_id, request_id, &bytes,
+                    ),
+                )
+                .await?;
+        }
+        SL_CHUNK_KIND_SPAWN_DLL => {
+            // 26 SpawnDll：产物同 22。
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    super::process::handle_spawn_dll_callback(
                         registry, database, events, agent_id, request_id, &bytes,
                     ),
                 )

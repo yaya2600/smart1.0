@@ -47,9 +47,11 @@ pub use error::CommandDispatchError;
 // 这些名字只在子模块里经 `super::` 取值，mod.rs 自身不直接引用，故放宽 unused 告警。
 #[allow(unused_imports)]
 use bof_chunks::{
-    BofChunkTracker, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD, SL_CHUNK_KIND_HARVEST,
-    SL_CHUNK_KIND_INPUT, SL_CHUNK_KIND_MEMFILE, SL_CHUNK_KIND_SCREEN_STREAM,
-    SL_CHUNK_KIND_SCREENSHOT, SL_CHUNK_KIND_TRANSFER, parse_chunk,
+    BofChunkTracker, SL_CALLBACK_CHUNK, SL_CHUNK_KIND_CLIPBOARD, SL_CHUNK_KIND_FS,
+    SL_CHUNK_KIND_HARVEST, SL_CHUNK_KIND_INJECT_DLL, SL_CHUNK_KIND_INJECT_SHELLCODE,
+    SL_CHUNK_KIND_INPUT, SL_CHUNK_KIND_MEMFILE, SL_CHUNK_KIND_PROC, SL_CHUNK_KIND_PROC_COMMAND,
+    SL_CHUNK_KIND_SCREEN_STREAM, SL_CHUNK_KIND_SCREENSHOT, SL_CHUNK_KIND_SPAWN_DLL,
+    SL_CHUNK_KIND_TRANSFER, parse_chunk,
 };
 
 // `DownloadTracker` is also used from `listeners/`, so it needs crate-level visibility.
