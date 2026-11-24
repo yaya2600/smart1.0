@@ -46,6 +46,32 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json", "registry"] }
 # 知识库文档 ID 与测试临时目录名（v4 随机 UUID）。
 uuid = { version = "1.18", features = ["v4"] }
+# 远程会话底座（工位 D-1 / M0）。feature 锁死理由：
+# - russh 必须关 default：默认开 aws-lc-rs + rsa，而 rsa 会拉 pkcs1 0.8.0-rc.4，
+#   与工作区已锁的 picky 7.0.0-rc.26 冲突无解；这里只要 ring（TLS/AES 后端）与 flate2（SSH 压缩）。
+# - ironrdp-tls 选 rustls-ring：只启用 rustls 的 ring 后端，不额外拉 aws-lc 的构建依赖；
+#   rustls 的进程级 provider 由 red_cell_common::tls::install_default_crypto_provider() 统一安装（aws_lc_rs），
+#   本 crate 不再直接依赖 rustls。
+# - 不引 ironrdp-client：它锁 ^0.10 旧版，会把整条依赖图拽回旧版本。
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
+# SFTP v3 客户端（目录列表 / 分块读写 / mkdir / remove / rename）：运行期只要 AsyncRead+AsyncWrite，不与 russh 版本绑定。
+russh-sftp = "4.0.0"
+ironrdp-tokio = "0.12"
+ironrdp-input = "0.9.0"
+# ironrdp-input 0.9 的公开 API 以 ironrdp-pdu 的 FastPathInputEvent 为返回类型，却不 re-export 它；
+# 上层要命名该类型就必须直接依赖同一版本（Cargo.lock 已锁 0.11.0，不会多拉一份）。
+ironrdp-pdu = "0.11"
+ironrdp-tls = { version = "0.3.0", features = ["rustls-ring"] }
+# ironrdp-tls 只选 provider，不负责安装；RDP 建 TLS 前由 common::tls 统一装 aws_lc_rs provider。
+ironrdp-connector = "0.12"
+ironrdp-session = "0.13"
+# Display Control 动态虚拟通道：服务端据此接受 MonitorLayout 重配，ActiveStage::encode_resize 才不会恒返 None。
+# 版本随 ironrdp-session 0.13 的 DVC 协议代次锁定为 0.10，不改上游依赖图其余部分。
+ironrdp-dvc = "0.10"
+ironrdp-displaycontrol = "0.10"
+ironrdp-graphics = "0.11"
+# ironrdp_tls::upgrade 的返回值里带 x509_cert::Certificate，抽 TLS 服务端公钥喂 connect_finalize 时必须能直接命名该类型。
+x509-cert = "0.3"
 
 [dev-dependencies]
 # 集成测试要构造确定性的 ECDH 注册包（固定临时私钥），该构造器由 test-utils 特性提供。

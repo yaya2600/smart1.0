@@ -4,6 +4,8 @@
 //! `tool_use` 都必须在同一条用户消息里回填一个 `tool_result`，即使工具
 //! 执行失败也要回填错误文本，否则下一轮请求会被上游拒绝。
 
+use std::sync::Arc;
+
 use ai_core::budget::{
     BudgetTier, DEFAULT_RESERVE_OUTPUT_TOKENS, NEAR_LIMIT_PERCENT, Pricing,
     STANDARD_CONTEXT_LIMIT_TOKENS, effective_input_budget,
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use crate::ai::McpHub;
 use crate::ai::memory::MemoryStore;
 use crate::ai::provider::{ProviderClient, ProviderError};
 use crate::ai::risk;
@@ -28,6 +31,9 @@ use crate::ai::types::{
     ToolImage, ToolOutcome, content_to_json,
 };
 use crate::ai::{context_bridge, results};
+
+/// AI 运行期日志目标；统一用 `smartlink_ai` 便于按模块过滤。
+const AI_LOG_TARGET: &str = "smartlink_ai";
 
 /// 模型循环的可调参数。
 ///
@@ -113,6 +119,23 @@ impl Default for LoopConfig {
             session_knowledge: None,
         }
     }
+}
+
+/// 组装一次模型循环使用的工具上下文。
+///
+/// 单独抽出来是为了让单测能注入一个已知的 `McpHub`，验证 `mcp__` 工具
+/// 分发拿得到中枢；生产路径由调用方传入进程内共享实例。
+fn build_tool_context<'a>(
+    operator: &'a str,
+    config: &'a LoopConfig,
+    mcp: Option<Arc<McpHub>>,
+) -> ToolContext<'a> {
+    ToolContext::new(operator, config.result_page_bytes)
+        .with_vision(config.vision)
+        .with_memory(config.memory.as_ref(), &config.run_id)
+        .with_knowledge(config.knowledge.as_ref())
+        .with_session_knowledge(config.session_knowledge.as_ref())
+        .with_mcp(mcp)
 }
 
 /// 循环终止原因。
@@ -224,12 +247,33 @@ pub async fn run_loop(
     operator: &str,
 ) -> Result<LoopOutcome, LoopError> {
     let definitions = tools::definitions();
+    // 外部 MCP 工具挂在进程内共享中枢上：单用户单进程只初始化一份，
+    // 这里取到的 Arc 与 tools::definitions() 合并工具清单时用的是同一份。
+    // 未初始化时传 None，mcp__ 调用会明确报不可用。
+    let mcp_hub = McpHub::current();
+    if let Some(hub) = mcp_hub.as_ref() {
+        // 只记服务器数量，不记 env / token；读取失败时按 0 记录并保留原因。
+        let server_count = match hub.list_servers().await {
+            Ok(views) => views.len(),
+            Err(err) => {
+                warn!(target: AI_LOG_TARGET, error = %err, "读取 MCP 服务器列表失败，按 0 记录");
+                0
+            }
+        };
+        info!(
+            target: AI_LOG_TARGET,
+            servers = server_count,
+            "MCP 中枢已挂载到 AI 工具上下文"
+        );
+    } else {
+        info!(
+            target: AI_LOG_TARGET,
+            servers = 0,
+            "MCP 中枢未初始化，AI 工具上下文未挂载 MCP"
+        );
+    }
     // 工具权限跟随发起者：模型只能使用发起者角色本身具备的能力。
-    let tool_context = ToolContext::new(operator, config.result_page_bytes)
-        .with_vision(config.vision)
-        .with_memory(config.memory.as_ref(), &config.run_id)
-        .with_knowledge(config.knowledge.as_ref())
-        .with_session_knowledge(config.session_knowledge.as_ref());
+    let tool_context = build_tool_context(operator, config, mcp_hub);
     let mut visible_text = String::new();
     // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。
     let mut last_round_text = String::new();
@@ -813,6 +857,37 @@ mod tests {
                 .any(|block| matches!(block, MessageBlock::ToolResult { is_error: true, .. }))
         });
         assert!(filled, "超时的工具调用没有回填 tool_result");
+    }
+
+    /// `mcp__<server>__<tool>` 能否分发取决于 `ToolContext.mcp`；构造器必须带上中枢。
+    ///
+    /// 这里用内存库直接构造 `McpHub`，不连真实 server：既验证挂载字段为
+    /// `Some`，也走一遍分发入口，确认不再提前报「本次 run 没有接入 MCP」。
+    const MCP_TEST_TOOL: &str = "mcp__missing__ping";
+    #[tokio::test]
+    async fn build_tool_context_mounts_mcp_hub_for_dispatch() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("内存库应能打开");
+        sqlx::query(include_str!("../../migrations/20261119000000_ts_settings.sql"))
+            .execute(&pool)
+            .await
+            .expect("ts_settings 应能建表");
+        let config = LoopConfig::default();
+        let context = build_tool_context("tester", &config, Some(Arc::new(McpHub::new(pool))));
+        assert!(context.mcp.is_some(), "工具上下文必须挂上 MCP 中枢");
+
+        let error = tools::call(&EchoCore, &context, MCP_TEST_TOOL, &json!({}))
+            .await
+            .expect_err("不存在的 server 应报 MCP_UNAVAILABLE");
+        assert_eq!(error.code, "MCP_UNAVAILABLE");
+        assert!(
+            !error.message.contains("本次 run 没有接入 MCP 客户端"),
+            "分发层不应把已挂载的中枢当成未接入：{}",
+            error.message
+        );
     }
 
     /// 累计用量越过上限时必须立刻停止。

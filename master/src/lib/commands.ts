@@ -101,6 +101,30 @@ export const CMD = {
   knowledgeSave: "knowledge_save",
   /** 删除一条知识，返回是否真的删掉。 */
   knowledgeDelete: "knowledge_delete",
+  /** 列出一个作用域下的当前有效记忆（参数 scope / scopeKey / limit）。 */
+  memoryList: "memory_list",
+  /** 列出某标题的历史版本链（参数 scope / scopeKey / title / limit）。 */
+  memoryHistory: "memory_history",
+  /** 写入一条记忆（参数 scope / scopeKey / agentId / entry / source / trust）。 */
+  memoryWrite: "memory_write",
+  /** 软删一条记忆（参数 scope / scopeKey / id）。 */
+  memoryDelete: "memory_delete",
+  /** 技能列表（名称 / 描述 / 风险 / 体积）。 */
+  skillList: "skill_list",
+  /** 读一个技能的 SKILL.md 全文。 */
+  skillRead: "skill_read",
+  /** 写一个技能（覆盖前自动留历史版本）。 */
+  skillWrite: "skill_write",
+  /** 软删一个技能（移入 .history，不物理清除）。 */
+  skillDelete: "skill_delete",
+  /** MCP 服务器列表与连接状态。 */
+  mcpListServers: "mcp_list_servers",
+  /** 新增或更新一个 MCP 服务器。 */
+  mcpAddServer: "mcp_add_server",
+  /** 移除一个 MCP 服务器。 */
+  mcpRemoveServer: "mcp_remove_server",
+  /** 重连并刷新 MCP 工具清单。 */
+  mcpRefresh: "mcp_refresh",
   /** 进程运行状态快照（原 /api/v1/health）。 */
   serverHealth: "server_health",
   /** 列出某个 agent 的 SOCKS5 监听器（参数 agentId）。 */
@@ -123,6 +147,46 @@ export const CMD = {
   logsList: "logs_list",
   /** 从字节偏移增量读取一个日志文件（参数 fileName / offset / maxBytes）。 */
   logsTail: "logs_tail",
+  /** 远程目标列表（SSH / RDP，最近使用优先）。 */
+  remoteListTargets: "remote_list_targets",
+  /** 新建远程目标；可选同时保存口令。 */
+  remoteCreateTarget: "remote_create_target",
+  /** 覆盖远程目标的可编辑字段。 */
+  remoteUpdateTarget: "remote_update_target",
+  /** 删除远程目标并连带删除其口令。 */
+  remoteDeleteTarget: "remote_delete_target",
+  /** 保存 / 替换某个目标的口令。 */
+  remoteSaveCredential: "remote_save_credential",
+  /** 查询某个目标是否已存有口令。 */
+  remoteHasCredential: "remote_has_credential",
+  /** 按已存目标建一条会话（SSH / RDP），返回 sessionId。 */
+  remoteOpen: "remote_open",
+  /** 主动断开一条会话，幂等。 */
+  remoteClose: "remote_close",
+  /** 取全部会话状态快照（UI 每秒轮询）。 */
+  remoteStatus: "remote_status",
+  /** 取该会话最新一帧 JPEG；空数组表示暂无帧。 */
+  remoteFrame: "remote_frame",
+  /** 写 SSH 终端输入（base64）。 */
+  remoteSshWrite: "remote_ssh_write",
+  /** 改 SSH PTY 尺寸。 */
+  remoteSshResize: "remote_ssh_resize",
+  /** 按游标拉 SSH 增量输出（base64）。 */
+  remoteSshRead: "remote_ssh_read",
+  /** RDP 键鼠事件（人工与 AI 共用同一条通道）。 */
+  remoteRdpInput: "remote_rdp_input",
+  /** SFTP：列目录（参数 sessionId / path）。 */
+  remoteSftpList: "remote_sftp_list",
+  /** SFTP：按偏移读一段（参数 sessionId / path / offset / len），返回 base64。 */
+  remoteSftpRead: "remote_sftp_read",
+  /** SFTP：按偏移写一段（参数 sessionId / path / offset / dataBase64 / truncate）。 */
+  remoteSftpWrite: "remote_sftp_write",
+  /** SFTP：新建目录。 */
+  remoteSftpMkdir: "remote_sftp_mkdir",
+  /** SFTP：删除文件或目录（参数 sessionId / path / isDir）。 */
+  remoteSftpRemove: "remote_sftp_remove",
+  /** SFTP：重命名 / 移动（参数 sessionId / from / to）。 */
+  remoteSftpRename: "remote_sftp_rename",
 } as const;
 
 /** 命令名联合类型，便于在包装函数上做编译期校验。 */

@@ -1,18 +1,26 @@
-// 系统信息页：只读展示版本、进程路径与存储占用。
+// 关于诊断页签：只读展示版本、进程路径与存储占用，并提供“打开数据目录”。
 //
-// 数据只走 Tauri 命令 `server_paths`（类型与容错在 lib/systemInfoApi.ts），
-// 页面里没有 fetch / XHR / WebSocket。版本号取 `APP_DISPLAY_VERSION`，
-// 与状态栏保持同一来源。
+// 数据只走两条已有的 Tauri 命令：
+// - `server_paths`（类型与容错在 lib/systemInfoApi.ts）取路径与数据库占用；
+// - `server_reveal_data` 让系统文件管理器打开数据目录。
+// 版本号取 `APP_DISPLAY_VERSION`，与状态栏保持同一来源。
+//
+// 已删掉旧 SystemInfo 页里的 profile 相关项：v2 单用户单进程，没有 operator
+// 与团队配置，profile 只作为启动参数存在，不属于“关于诊断”。
 //
 // 接口取不到的项一律显示占位符：数据库文件尚未落盘时字节数是 null，
 // 不能显示成「0 B」，否则排障时会把「未知」当成「空库」。
 import { useCallback, useEffect, useState } from "react";
-import { Button } from "../components/ui/button";
-import { IconInfo } from "../components/icons";
-import { useToast } from "../components/ui/toast";
-import { EMPTY_SYSTEM_INFO, systemInfo, type SystemInfo as SystemInfoSnapshot } from "../lib/systemInfoApi";
-import { formatBytes } from "../lib/payloadFormat";
-import { APP_DISPLAY_VERSION } from "../lib/version";
+import { Button } from "../../components/ui/button";
+import { useToast } from "../../components/ui/toast";
+import { tauriInvoke } from "../../lib/apiClient";
+import {
+  EMPTY_SYSTEM_INFO,
+  systemInfo,
+  type SystemInfo as SystemInfoSnapshot,
+} from "../../lib/systemInfoApi";
+import { formatBytes } from "../../lib/payloadFormat";
+import { APP_DISPLAY_VERSION } from "../../lib/version";
 
 /** 空值占位符：未知字段不渲染空白单元格。 */
 const EMPTY_TEXT = "—";
@@ -32,16 +40,18 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function SystemInfo() {
+/** 关于诊断页签。 */
+export function AboutTab() {
   // 最近一次成功的快照；首屏用全空占位，避免渲染读到 undefined
   const [info, setInfo] = useState<SystemInfoSnapshot>(EMPTY_SYSTEM_INFO);
   // 请求进行中：禁用刷新按钮，避免连点并发
   const [loading, setLoading] = useState(false);
+  // 打开目录进行中：避免重复触发系统文件管理器
+  const [revealing, setRevealing] = useState(false);
   // 读取失败文案；null 表示最近一次请求成功
   const [error, setError] = useState<string | null>(null);
   // 手动刷新计数：挂载后由 effect 自动加载，点刷新时自增强制重发
   const [reload, setReload] = useState(0);
-  // 全局 Toast：只有失败档（红）；成功刷新由按钮文案反馈，不额外弹绿
   const toast = useToast();
 
   // 取数：挂载与刷新计数变化时重发；失败只更新错误条，不清空旧快照
@@ -73,16 +83,27 @@ export function SystemInfo() {
     setReload((previous) => previous + 1);
   }, []);
 
+  /** 打开数据目录：交给系统文件管理器，成功只给一条绿色进展提示。 */
+  const handleReveal = useCallback(async () => {
+    setRevealing(true);
+    try {
+      await tauriInvoke<void>("server_reveal_data");
+      toast("已打开数据目录", "info");
+    } catch (cause: unknown) {
+      toast(`打开数据目录失败：${errorText(cause)}`, "error");
+    } finally {
+      setRevealing(false);
+    }
+  }, [toast]);
+
   return (
-    <section className="panel" aria-label="系统信息">
-      {/* 面板头：标题 + 刷新 */}
-      <div className="panel-head">
-        <div className="panel-title-group">
-          <span className="panel-title">
-            <IconInfo className="i-16" /> 系统信息
-          </span>
-        </div>
+    <>
+      <div className="settings-pane-head">
+        <h2 className="settings-pane-title">关于诊断</h2>
         <div className="panel-actions">
+          <Button variant="soft" type="button" onClick={() => void handleReveal()} disabled={revealing}>
+            {revealing ? "打开中…" : "打开数据目录"}
+          </Button>
           <Button variant="soft" type="button" onClick={handleRefresh} disabled={loading}>
             {loading ? "读取中…" : "刷新"}
           </Button>
@@ -91,12 +112,12 @@ export function SystemInfo() {
 
       {/* 读取失败：错误条常驻到下一次成功为止 */}
       {error !== null ? (
-        <div className="events-alert" role="alert">
-          <span>{error}</span>
+        <div className="settings-error" role="alert">
+          {error}
         </div>
       ) : null}
 
-      <div className="system-body">
+      <div className="settings-pane-body">
         {/* 版本：与状态栏同源 */}
         <section className="system-group" aria-label="版本">
           <h3 className="system-heading">版本</h3>
@@ -121,13 +142,15 @@ export function SystemInfo() {
           <dl className="info-grid">
             <InfoRow label="数据库大小" value={formatBytes(info.databaseSizeBytes)} />
           </dl>
-          <p className="system-note">大小取自文件系统元数据；显示 {EMPTY_TEXT} 表示文件尚未落盘或不可读。</p>
+          <p className="system-note">
+            大小取自文件系统元数据；显示 {EMPTY_TEXT} 表示文件尚未落盘或不可读。
+          </p>
         </section>
       </div>
 
       <footer className="panel-foot">
         <span>只读快照 · 路径与存储占用均来自启动期装配</span>
       </footer>
-    </section>
+    </>
   );
 }

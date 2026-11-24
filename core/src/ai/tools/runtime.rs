@@ -121,6 +121,29 @@ pub enum CoreCommand {
         /// 命令参数对象；无参命令为空对象。
         params: Value,
     },
+    /// 列出本地 skills。
+    SkillList,
+    /// 读取一个 skill 的 SKILL.md 全文。
+    ///
+    /// 只读注册表已加载通过的条目，名字走核心侧校验，不接受路径拼接。
+    SkillRead {
+        /// 技能目录名，同时也是 SKILL.md 所在目录名。
+        name: String,
+    },
+    /// 新建或整文件覆盖一个 skill。
+    ///
+    /// 体积闸、front matter 解析、历史版本备份都在核心注册表内完成。
+    SkillWrite {
+        /// 技能目录名。
+        name: String,
+        /// 整份 SKILL.md 原文（含 front matter）。
+        content: String,
+    },
+    /// 删除一个 skill：核心侧先归档成历史版本，再移走 SKILL.md。
+    SkillDelete {
+        /// 技能目录名。
+        name: String,
+    },
 }
 
 /// 监听器动作。

@@ -29,6 +29,8 @@ pub const DEFAULT_SEARCH_LIMIT: u64 = 20;
 const CODE_UNAVAILABLE: &str = "MEMORY_UNAVAILABLE";
 /// 错误码：存储层拒绝写入或查询失败（含敏感内容拦截）。
 const CODE_REJECTED: &str = "MEMORY_REJECTED";
+/// 错误码：要遗忘的条目不存在（`id` 写错、标题对不上，或早已被删）。
+const CODE_NOT_FOUND: &str = "MEMORY_NOT_FOUND";
 
 /// 执行一次检索。
 ///
@@ -125,6 +127,90 @@ pub async fn run_write(context: &ToolContext<'_>, args: &Value) -> Result<ToolOu
     })))
 }
 
+/// 执行一次遗忘。
+///
+/// 定位方式二选一：`id` 精确命中，或 `title` 配合作用域按归一化标题命中。
+/// 删除一律走软删（写 `deleted_at` 墓碑，30 天内可恢复），所以这里不设确认参数：
+/// 操作员发命令就是要它生效，多一道闸门只会让模型空转。
+pub async fn run_forget(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, ToolError> {
+    let reader = Args::new(args);
+    let scope = read_scope(&reader)?;
+    // 与写入口同一顺序：先判记忆库可用，再判参数，报错才贴近真实原因。
+    let store = require_store(context)?;
+    let scope_key = resolve_scope_key(&reader, context, scope)?;
+    let id = reader.optional_u64("id", 1, i64::MAX as u64)?;
+    let title = reader.optional_str("title")?;
+
+    // 删除前抓到的那条记忆，只用于回执与审计预览；抓不到不影响删除
+    // （条目可能已归档，归档行 delete 仍会命中）。
+    let snapshot;
+    // id 优先于 title：两者同时给出时按 id 精确删除，避免标题歧义删错条目。
+    let (matched_by, forgotten_id, forgotten_title) = if let Some(raw_id) = id {
+        let id = i64::try_from(raw_id).map_err(|_| ToolError::invalid("`id` 超出可存储范围"))?;
+        // 先读一遍拿标题：delete 只回布尔值，回执里没有标题就说不清删了什么。
+        let found = store
+            .list(scope, &scope_key, MAX_MEMORY_LIST_LIMIT)
+            .await
+            .map_err(|error| ToolError::new(CODE_REJECTED, error))?
+            .into_iter()
+            .find(|entry| entry.id == id);
+        let title = found.as_ref().map(|entry| entry.title.clone());
+        let deleted = store
+            .delete(scope, &scope_key, id)
+            .await
+            .map_err(|error| ToolError::new(CODE_REJECTED, error))?;
+        if !deleted {
+            return Err(ToolError::new(CODE_NOT_FOUND, format!("没有 id={id} 的记忆")));
+        }
+        snapshot = found;
+        ("id", id, title)
+    } else if let Some(title) = title {
+        let Some(entry) = store
+            .forget_by_title(scope, &scope_key, title)
+            .await
+            .map_err(|error| ToolError::new(CODE_REJECTED, error))?
+        else {
+            return Err(ToolError::new(
+                CODE_NOT_FOUND,
+                format!("作用域里没有标题为 {title:?} 的记忆"),
+            ));
+        };
+        let id = entry.id;
+        let title = entry.title.clone();
+        snapshot = Some(entry);
+        ("title", id, Some(title))
+    } else {
+        return Err(ToolError::invalid("必须提供 `id`，或提供 `title` 配合作用域定位"));
+    };
+
+    // 审计记定位信息 + 正文前若干字：能复盘删了什么，又不把整段敏感正文抄进日志。
+    const PREVIEW_CHARS: usize = 80;
+    let preview = snapshot
+        .as_ref()
+        .map(|entry| entry.content.chars().take(PREVIEW_CHARS).collect::<String>())
+        .unwrap_or_default();
+    tracing::info!(
+        operator = context.operator,
+        run_id = context.run_id,
+        scope = scope.as_str(),
+        scope_key = %scope_key,
+        matched_by,
+        id = forgotten_id,
+        title = forgotten_title.as_deref().unwrap_or_default(),
+        preview = %preview,
+        "记忆已遗忘"
+    );
+
+    Ok(ToolOutcome::text(json!({
+        "forgotten": true,
+        "matched_by": matched_by,
+        "scope": scope.as_str(),
+        "scope_key": scope_key,
+        "id": forgotten_id,
+        "title": forgotten_title,
+        "soft_delete": true,
+    })))
+}
 /// 取出绑定的记忆库；未绑定说明当前 run 没有数据库。
 fn require_store<'a>(context: &ToolContext<'a>) -> Result<&'a MemoryStore, ToolError> {
     context.memory.ok_or_else(|| ToolError::new(CODE_UNAVAILABLE, "记忆库未绑定数据库"))
@@ -152,6 +238,50 @@ mod tests {
         assert_eq!(run_search(&context, &search).await.expect_err("未绑定").code, CODE_UNAVAILABLE);
         let write = json!({ "title": "t", "content": "c" });
         assert_eq!(run_write(&context, &write).await.expect_err("未绑定").code, CODE_UNAVAILABLE);
+    }
+
+    /// 未绑定记忆库时遗忘也必须给出明确错误码。
+    #[tokio::test]
+    async fn unbound_forget_reports_unavailable() {
+        let context = ToolContext::new("test-key", 1024);
+        let args = json!({ "id": 1 });
+        assert_eq!(run_forget(&context, &args).await.expect_err("未绑定").code, CODE_UNAVAILABLE);
+    }
+
+    /// 按 id 与按标题两条遗忘路径都要生效；重复遗忘同一 id 报「不存在」。
+    #[tokio::test]
+    async fn forget_soft_deletes_by_id_and_title() {
+        let database = crate::database::Database::connect_in_memory().await.expect("内存数据库");
+        let store = MemoryStore::new(database.pool().clone());
+        let context = ToolContext::new("tester", 1024).with_memory(Some(&store), "run-1");
+
+        let written = run_write(
+            &context,
+            &json!({ "title": "端口结论", "content": "目标主机开放 8080 端口" }),
+        )
+        .await
+        .expect("写入应成功");
+        let id = written.structured["entry"]["id"].as_i64().expect("写入回执应带 id");
+        let before = run_search(&context, &json!({ "query": "端口" })).await.expect("检索");
+        assert_eq!(before.structured["count"], 1, "遗忘前应能检索到");
+
+        let forgotten = run_forget(&context, &json!({ "id": id })).await.expect("按 id 遗忘");
+        assert_eq!(forgotten.structured["matched_by"], "id");
+        let after = run_search(&context, &json!({ "query": "端口" })).await.expect("检索");
+        assert_eq!(after.structured["count"], 0, "遗忘后检索必须为空");
+        assert_eq!(
+            run_forget(&context, &json!({ "id": id })).await.expect_err("重复遗忘").code,
+            CODE_NOT_FOUND
+        );
+
+        run_write(&context, &json!({ "title": "备用入口", "content": "备用入口监听 2222" }))
+            .await
+            .expect("再写一条");
+        let by_title =
+            run_forget(&context, &json!({ "title": "备用入口" })).await.expect("按标题遗忘");
+        assert_eq!(by_title.structured["matched_by"], "title");
+        let gone = run_search(&context, &json!({ "query": "备用入口" })).await.expect("检索");
+        assert_eq!(gone.structured["count"], 0, "标题路径遗忘后检索必须为空");
     }
 
     /// 检索条数越界必须报参数错误，而不是静默截断。

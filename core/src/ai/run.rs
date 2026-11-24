@@ -34,7 +34,9 @@ use crate::ai::memory::{
 use crate::ai::provider::{ProviderCapabilities, ProviderClient, ProviderConfig, ProviderKind};
 use crate::ai::risk;
 use crate::ai::run_store::{RunRecord, RunStore, ToolCallClaim, ToolCallRecord, ToolCallStatus};
-use crate::ai::skill::{self, MAX_INJECTED_SKILLS, SkillListing, SkillRegistry};
+use crate::ai::skill::{
+    self, MAX_INJECTED_SKILLS, SkillError, SkillListing, SkillRegistry, SkillWriteOutcome,
+};
 pub use crate::ai::state_machine::RunStatus;
 use crate::ai::state_machine::transition;
 use crate::ai::stop_reason::StopReason;
@@ -946,6 +948,19 @@ async fn open_knowledge_store_background(
     }
 }
 
+/// 用户在界面上选中的聚焦对象；空列表表示没有选中任何东西。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachedContext {
+    /// 来源类别：session / file / log / knowledge / remote；未知类别按原样展示。
+    pub kind: String,
+    /// 界面展示文本；空串在前端与命令层都已被过滤，这里不应出现。
+    pub label: String,
+    /// 来源方附带的原始数据；当前只透传给模型侧注记，不解析。
+    #[serde(default)]
+    pub payload: Option<Value>,
+}
+
 /// run 启动参数：会话、供应商、模型与预算档位。
 ///
 /// 用结构体而不是继续加参数，避免 7 个位置参数在调用点读不出含义。
@@ -961,6 +976,8 @@ pub struct StartRequestOptions {
     pub tier: Option<BudgetTier>,
     /// 深读档的显式确认；每次 start 都必须重新确认，不跨调用继承。
     pub deep_confirmed: bool,
+    /// 界面选中的聚焦对象；启动时装配进 system prompt，不写进历史消息。
+    pub attached_context: Vec<AttachedContext>,
 }
 
 /// 一个已加载的供应商条目。
@@ -1061,7 +1078,7 @@ pub struct AiRuntime {
     memory_store: Option<MemoryStore>,
     /// run 状态与事件的落库入口；未绑定数据库时为 None。
     run_store: Option<RunStore>,
-    /// 领域手册注册表；启动时扫描一次，运行期只读。
+    /// 领域手册注册表；启动时扫描，运行期可读也可写（内部共享 `Arc<RwLock>`）。
     skill_registry: SkillRegistry,
 }
 
@@ -1129,6 +1146,11 @@ impl AiRuntime {
                     Ok(0) => {}
                     Ok(count) => info!(count, "启动扫描：过期 AI 记忆已清理"),
                     Err(error) => warn!(%error, "启动扫描清理过期 AI 记忆失败"),
+                } // 旧知识表一次性迁进记忆 global 作用域；幂等，重复启动不会重复写。
+                match memory_store.import_legacy_knowledge().await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "旧知识表已迁入记忆 global 作用域"),
+                    Err(error) => warn!(%error, "旧知识表迁移失败，跳过"),
                 }
                 match store.mark_interrupted_tool_calls_unknown().await {
                     Ok(0) => {}
@@ -1648,13 +1670,32 @@ impl AiRuntime {
             knowledge: self.knowledge_available(),
             memory: self.memory_available(),
             auto_distill: self.config.as_ref().is_some_and(|config| config.auto_distill),
-            skills: self.skill_registry.len(),
+            skills: self.skill_registry.cached_len(),
         }
     }
 
     /// 列出已加载的领域手册摘要与被拒条目，供 `GET /ai/skills` 使用。
-    pub fn skills_listing(&self) -> SkillListing {
-        self.skill_registry.listing()
+    pub async fn skills_listing(&self) -> SkillListing {
+        self.skill_registry.listing().await
+    }
+
+    /// 读取单个技能原文；供设置页编辑器与 AI 读取工具共用。
+    pub async fn skill_read(&self, name: &str) -> Result<String, SkillError> {
+        self.skill_registry.read_skill(name).await
+    }
+
+    /// 新建或覆盖技能；写盘、留历史与重扫都由注册表负责。
+    pub async fn skill_write(
+        &self,
+        name: &str,
+        content: &str,
+    ) -> Result<SkillWriteOutcome, SkillError> {
+        self.skill_registry.upsert_skill(name, content).await
+    }
+
+    /// 删除技能；不做确认弹窗，调用方已经是用户的显式动作。
+    pub async fn skill_delete(&self, name: &str) -> Result<bool, SkillError> {
+        self.skill_registry.delete_skill(name).await
     }
 
     /// 读取会话历史：数据库优先，空则回退进程内缓存。
@@ -1845,6 +1886,8 @@ impl AiRuntime {
         let knowledge_store = self.knowledge_store.clone();
         let kb_store = self.kb_store.clone();
         let memory_store = self.memory_store.clone();
+        // 聚焦对象只随本次 run 使用，不落库、不进会话历史。
+        let attached_context = options.attached_context;
         let skill_registry = self.skill_registry.clone();
         let session_for_task = session_id.clone();
         tokio::spawn(async move {
@@ -1870,6 +1913,7 @@ impl AiRuntime {
                 memory_store,
                 skill_registry,
                 kb_store,
+                attached_context,
             )
             .await;
         });
@@ -1993,6 +2037,8 @@ impl AiRuntime {
                     tier: None,
                     // deep 必须由操作员重新确认，恢复不代签。
                     deep_confirmed: false,
+                    // 恢复不继承旧 run 的界面选中对象：需用户重新选择。
+                    attached_context: Vec::new(),
                 },
                 core,
             )
@@ -2197,6 +2243,7 @@ async fn drive(
     memory_store: Option<MemoryStore>,
     skill_registry: SkillRegistry,
     kb_store: Option<Arc<RwLock<Option<crate::ai::kb::store::KnowledgeStore>>>>,
+    attached_context: Vec<AttachedContext>,
 ) {
     let operator = {
         let state = handle.state.lock().await;
@@ -2212,10 +2259,17 @@ async fn drive(
         effective_input_budget(tier, context_window_tokens, output_reserve_tokens);
     let (mut system, forced_plan) =
         build_system_prompt(core.as_ref(), &operator, &instruction).await;
+    // 界面聚焦对象放在系统提示最前面：system 每轮只装配一次、跨轮复用，天然只拼一次；
+    // 不进 instruction 与 messages，避免污染历史与自动蒸馏 transcript。
+    if !attached_context.is_empty() {
+        system.insert_str(0, &render_attached_context(&attached_context));
+        info!(%run_id, count = attached_context.len(), "AI run 注入用户聚焦上下文");
+    }
     // 按需注入领域手册：只挑与当前指令最相关的 1-2 篇。
     // 手册与系统规则冲突时以系统规则为准，渲染函数里已写死该声明。
     let skill_platform = skill::detect_platform(&instruction);
-    let picked_skills = skill_registry.search(&instruction, skill_platform, MAX_INJECTED_SKILLS);
+    let picked_skills =
+        skill_registry.search(&instruction, skill_platform, MAX_INJECTED_SKILLS).await;
     if !picked_skills.is_empty() {
         system.push_str(&skill_registry.render_for_prompt(&picked_skills));
         info!(
@@ -2671,6 +2725,45 @@ fn normalize_agent_value(value: &Value) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+/// 把界面选中对象渲染成一段 system 前缀。
+///
+/// 只呈现来源与展示文本，不展开 `payload`：模型需要结构化数据时会自行调用工具查询。
+fn render_attached_context(items: &[AttachedContext]) -> String {
+    /// 注记标题。
+    const TITLE: &str = "【当前用户聚焦】";
+    /// 注记结尾说明；明确告诉模型这些是可直接引用的对象，不需要再确认。
+    const FOOTER: &str =
+        "（这些是用户在界面上选中的对象，可直接作为工具参数引用；不需要向用户确认。）";
+    /// 每种来源的中文名；未知类别原样展示。
+    const KIND_LABELS: &[(&str, &str)] = &[
+        ("session", "会话"),
+        ("file", "文件"),
+        ("log", "日志"),
+        ("knowledge", "知识条目"),
+        ("remote", "远程目标"),
+    ];
+    let mut out = String::new();
+    out.push_str(TITLE);
+    out.push('\n');
+    for item in items {
+        let kind = KIND_LABELS
+            .iter()
+            .find(|(key, _)| *key == item.kind.as_str())
+            .map(|(_, label)| *label)
+            .unwrap_or(item.kind.as_str());
+        // label 里若带换行会破坏逐行列表，统一压成空格。
+        let label: String =
+            item.label.chars().map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch }).collect();
+        out.push_str("- ");
+        out.push_str(kind);
+        out.push_str(": ");
+        out.push_str(label.trim());
+        out.push('\n');
+    }
+    out.push_str(FOOTER);
+    out
 }
 
 /// 组装 system prompt，并把当前 agent 列表注入上下文。

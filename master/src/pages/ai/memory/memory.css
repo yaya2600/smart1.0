@@ -1,0 +1,153 @@
+/* 长期记忆页：只补 index.css 里没有的类。
+   卡片、筛选项、空态等基础外观复用 .knowledge-*；这里只加作用域工具条、
+   记忆标记、补录表单三组布局。颜色全部取语义 token，不新增字面色。 */
+
+/* 工具条：左侧筛选 + 右侧按钮组；外层 .knowledge-toolbar 已给留白与分隔线。 */
+.memory-toolbar {
+  align-items: center;
+}
+.memory-toolbar-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.memory-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 作用域胶囊：外观与 .knowledge-filter 一致，单独命名便于本页覆盖按钮原语。 */
+.memory-filter {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+.memory-filter:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.memory-filter.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+
+/* 作用域目标 ID 输入框：固定宽度，窄屏回满行。 */
+.memory-scope-key {
+  width: 200px;
+}
+
+/* 「含已删除」：复选框与文字同排；不依赖 settings.css 也能正确排版。 */
+.memory-deleted-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-2);
+  cursor: default;
+}
+
+/* 记忆卡片：布局沿用 .knowledge-card，只补一个独立类名便于后续覆盖。 */
+.memory-card {
+  box-shadow: var(--shadow-1);
+}
+
+/* 状态标记：已删除 / 已被取代 / 已归档，与类型胶囊区分。 */
+.memory-flag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.memory-flag.is-deleted {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.memory-flag.is-superseded {
+  background: var(--surface-3);
+  color: var(--text-3);
+}
+.memory-flag.is-archived {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+/* 手工补录表单：标题条下方展开，视觉上与工具条分开。 */
+.memory-form {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.memory-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px;
+  gap: 10px;
+  align-items: center;
+}
+/* 第二行是「证据来源 + 操作区」，右侧列按内容自适应。 */
+.memory-form-grid:last-child {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.memory-form-content {
+  min-height: 88px;
+  font-size: 12px;
+  resize: vertical;
+}
+.memory-kind-select {
+  width: 100%;
+}
+.memory-form-foot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* 类型胶囊补两种颜色：偏好沿用品牌蓝，结论沿用成功绿；
+   与 fact / procedure 同色可接受，类型文字本身已能区分。 */
+.knowledge-kind[data-kind="preference"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.knowledge-kind[data-kind="outcome"] {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+@media (max-width: 900px) {
+  /* 窄屏：表单与工具条全部回单列，避免输入框被挤到不可用宽度。 */
+  .memory-form-grid,
+  .memory-form-grid:last-child {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .memory-form-foot {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .memory-scope-key {
+    width: 100%;
+  }
+}

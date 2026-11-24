@@ -1203,6 +1203,48 @@ svg {
   align-items: center;
   gap: 5px;
 }
+/* 左半边：连接态 / 在线数 / 监听器 / 屏幕端口。
+ * min-width:0 + overflow:hidden 让窄窗时先截断左侧，不挤压右侧入口与版本号。 */
+.statusbar-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* 单项：文字与数字同一行居中，数字统一用 .mono 等宽，指标变化时不抖动 */
+.statusbar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+/* 相邻项用左侧细分隔线，比逐项描边轻，且只用既有 --line */
+.statusbar-left > .statusbar-item + .statusbar-item {
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+}
+/* 连接正常时用品牌蓝点一下，其余状态沿用状态栏灰，不引入第四种语义色 */
+.statusbar-item.is-online {
+  color: var(--accent);
+}
+/* 「运行日志」入口：文本样式按钮，保留键盘焦点与可点击语义 */
+.statusbar-link {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  line-height: 1;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.statusbar-link:hover,
+.statusbar-link:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+}
 
 /* ── overlays：抽屉 / 对话框 ─────────────────────────────────── */
 .overlay {

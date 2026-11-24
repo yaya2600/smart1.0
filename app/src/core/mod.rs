@@ -6,6 +6,7 @@
 
 mod boot;
 mod dispatch;
+pub mod sftp;
 
 pub use boot::{BootError, BootOptions};
 
@@ -71,6 +72,30 @@ pub struct Core {
     pub drain_timeout: Duration,
     /// 流式上传会话表：分块接收、入队与取消都在进程内完成。
     pub uploads: UploadSessionStore,
+    /// 远程会话管理器（SSH/RDP），M0 为空壳。
+    ///
+    /// 不持有连接也不起任务；M1 起才挂真实会话表，对外类型已按最终形态定好。
+    pub remote: smartlink_core::remote::RemoteManager,
+    /// 远程目标簿（SSH/RDP 的配置数据，落 SQLite）。
+    pub remote_targets: smartlink_core::remote::RemoteTargets,
+    /// 远程凭据保险箱（密码 / 私钥的加密存储）。
+    pub remote_vault: smartlink_core::remote::RemoteVault,
+    /// SSH 交互式 PTY 会话表（持久终端后端）。
+    ///
+    /// 与一次性远程 exec 分开：这条链把连接、会话与远端 shell 都留在内存，
+    /// 前端按绝对字节游标拉增量；会话 id 复用远程会话表的 id。
+    pub remote_pty: smartlink_core::remote::ssh_pty::SshPtyManager,
+    /// RDP 连接表：一条连接 + 一个帧泵 + 最新帧缓存，随会话关闭显式移除。
+    ///
+    /// 与 SSH PTY 分开：RDP 是像素流，需要自己的取帧任务与去重游标，
+    /// 不会进 PTY 的字节缓冲。
+    pub remote_rdp: smartlink_core::remote::RdpRegistry,
+
+    /// SFTP 会话表：按远程会话 id 各挂一条独立 SSH 连接。
+    ///
+    /// 与 PTY 分开：SFTP 只承载目录浏览与分块文件读写，不共享终端通道；
+    /// 会话 id 复用 `remote` 的分配结果，关闭时由命令层一并回收。
+    pub remote_sftp: sftp::SftpManager,
     /// agent 心跳存活监控。Drop 时自动 abort 后台任务，必须由 Core 持有。
     pub(crate) _liveness: AgentLivenessMonitor,
     /// 数据库健康监控（熔断与降级写入）。Drop 时自动停止。
@@ -152,6 +177,10 @@ impl Core {
             ListenerManager::new(db.clone(), agents.clone(), bus.clone(), sockets.clone());
         let shutdown = listeners.shutdown_controller();
 
+        // 两个远程仓储都只克隆连接池句柄；密钥在第一次读写凭据时才惰性解析。
+        let remote_targets = smartlink_core::remote::RemoteTargets::new(db.pool().clone());
+        let remote_vault = smartlink_core::remote::RemoteVault::new(db.pool().clone());
+
         Self {
             cfg: Arc::new(profile),
             db,
@@ -165,6 +194,12 @@ impl Core {
             shutdown,
             drain_timeout: Duration::from_secs(TEST_DRAIN_TIMEOUT_SECS),
             uploads: UploadSessionStore::new(),
+            remote: smartlink_core::remote::RemoteManager::new(),
+            remote_targets,
+            remote_vault,
+            remote_pty: smartlink_core::remote::ssh_pty::SshPtyManager::new(),
+            remote_rdp: smartlink_core::remote::RdpRegistry::new(),
+            remote_sftp: sftp::SftpManager::new(),
             started_at: std::time::Instant::now(),
             data_dir: TEST_DATA_DIR.to_owned(),
             database_path: TEST_DATABASE_PATH.to_owned(),

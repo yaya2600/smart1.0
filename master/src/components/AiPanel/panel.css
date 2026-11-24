@@ -1,0 +1,387 @@
+/* 右侧 AI 面板的局部样式。
+ * 颜色、圆角、阴影一律引用 index.css 的语义 token，这里只补面板自身布局；
+ * 新增色值会绕开全局主题，禁止。
+ */
+
+.ai-panel {
+  position: relative;
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+}
+
+/* 拖拽条压在左边缘外侧，不占面板宽度；命中区比视觉线宽，方便抓取。 */
+.ai-panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  z-index: 3;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.ai-panel-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.ai-panel-resizer:hover::after,
+.ai-panel-resizer:active::after {
+  background: var(--accent-line);
+}
+
+/* 全屏态覆盖标题栏与状态栏之间的整个区域；两处高度与 index.css 保持一致。 */
+.ai-panel-fullscreen {
+  position: fixed;
+  top: 52px;
+  bottom: 30px;
+  left: 0;
+  right: 0;
+  z-index: 65;
+  background: var(--canvas);
+  border-left: 0;
+  box-shadow: var(--shadow-pop);
+}
+
+/* 收起态：只留 48px 竖条，图标 + 竖排标题，点击展开。 */
+.ai-panel-collapsed {
+  width: 48px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  overflow: hidden;
+}
+.ai-collapsed-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+.ai-collapsed-btn:hover {
+  color: var(--accent-strong);
+}
+.ai-collapsed-text {
+  writing-mode: vertical-rl;
+  letter-spacing: 0.18em;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-3);
+}
+
+/* 顶栏：标题 + 动作区；双击标题复位宽度。 */
+.ai-panel-dock {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.ai-panel-dock-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--navy);
+  user-select: none;
+}
+.ai-panel-dock-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* 全屏态页签：对话 / 概览 / 蒸馏 / 长期记忆。 */
+.ai-panel-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.ai-panel-tab {
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ai-panel-tab:hover {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+.ai-panel-tab.is-active {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--accent);
+  box-shadow: var(--shadow-1);
+}
+
+.ai-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 页签内容统一内边距与滚动；概览 / 蒸馏 / 记忆三页共用。 */
+.ai-tab-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+/* 活动条：28px 只看最近一条，160px 看三四条；高度由面板状态驱动。 */
+.ai-panel-activity {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  transition: height 0.15s ease;
+}
+.ai-activity-head {
+  flex: none;
+  height: 28px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.ai-activity-head:hover {
+  background: var(--surface-3);
+}
+.ai-activity-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 10px 6px;
+}
+.ai-activity-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 22px;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.ai-activity-name {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text);
+}
+.ai-activity-meta {
+  margin-left: auto;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.ai-activity-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.ai-activity-dot[data-state="running"] {
+  background: var(--accent);
+}
+.ai-activity-dot[data-state="ok"] {
+  background: var(--green);
+}
+.ai-activity-dot[data-state="failed"] {
+  background: var(--red);
+}
+
+/* 上下文来源条：五类来源，可折叠。 */
+.ai-context-chips {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.ai-context-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--text-3);
+}
+.ai-context-head-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ai-context-head-btn:hover {
+  color: var(--text-2);
+}
+.ai-context-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ai-context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.ai-context-chip-label {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ai-context-chip-x {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.65;
+}
+.ai-context-chip-x:hover {
+  opacity: 1;
+}
+.ai-context-empty {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+.ai-context-hint {
+  margin: 0;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+/* 嵌入态对话的紧凑工具条；标题由面板 Dock 承担，这里只放会话级动作。 */
+.ai-chat-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* 会话带上的上下文摘要：只展示，不进入运行入参。 */
+.ai-attached-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  font-size: 10.5px;
+}
+.ai-attached-title {
+  font-weight: 650;
+  color: var(--accent);
+}
+.ai-attached-chip {
+  padding: 1px 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+}
+.ai-attached-note {
+  color: var(--text-3);
+}
+
+/* 概览 / 蒸馏页的键值表与说明块。 */
+.ai-kv {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+}
+.ai-kv dt {
+  color: var(--text-3);
+  font-size: 11px;
+}
+.ai-kv dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.ai-note {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.6;
+}

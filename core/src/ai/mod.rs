@@ -9,8 +9,12 @@ pub mod chat_store;
 pub mod context_bridge;
 pub mod kb;
 pub mod knowledge;
+pub mod mcp;
 pub mod memory;
+/// 感知阶梯：把一帧画面按五档压缩成模型可读产物（纯逻辑，不碰网络/DB/Tauri）。
+pub mod perception;
 pub mod provider;
+pub mod redact;
 pub mod results;
 pub mod risk;
 pub mod run;
@@ -29,6 +33,7 @@ pub use knowledge::{
     DistillResult, KnowledgeEntry, KnowledgeKind, KnowledgeStore, MAX_INJECTED_KNOWLEDGE,
     NewKnowledge,
 };
+pub use mcp::{McpHub, McpServerConfig, McpServerStatus, McpServerView};
 pub use memory::{
     MemoryEntry, MemoryKind, MemoryScope, MemorySource, MemoryStore, MemoryTrust,
     MemoryWriteOutcome, MergeHint, NewMemory,
@@ -37,8 +42,8 @@ pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use risk::{RiskAssessment, assess};
 pub use run_store::{RunEventRecord, RunRecord, RunStore};
 pub use skill::{
-    InvalidSkill, MAX_INJECTED_SKILLS, SkillListing, SkillMeta, SkillRegistry, SkillRisk,
-    SkillSummary,
+    InvalidSkill, MAX_INJECTED_SKILLS, SkillError, SkillListing, SkillMeta, SkillRegistry,
+    SkillRisk, SkillSummary, SkillWriteOutcome,
 };
 pub use state_machine::{RunStatus, TransitionError, transition};
 pub use stop_reason::StopReason;

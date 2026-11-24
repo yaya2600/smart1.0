@@ -15,6 +15,7 @@ import {
   setConversationProvider,
   stopActiveAiRun,
 } from "../../../lib/aiChatStore";
+import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
 import type { AiProvider } from "../../../lib/aiRunTypes";
 
 /** 输入区入参。 */
@@ -37,6 +38,8 @@ export interface ChatComposerProps {
   model: string | null;
   /** 状态读取是否在途；读取期间禁用两个 pill，避免选到过期列表。 */
   statusLoading: boolean;
+  /** 当前选中的上下文；随下一条指令发送，空数组或空 label 不会发出。 */
+  attachedContext?: AttachedContextItem[];
 }
 
 /** pill 触发按钮的公共外观：圆角胶囊、单行、比正文更小的字号。 */
@@ -55,7 +58,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void sendAiInstruction();
+      void sendAiInstruction(props.attachedContext);
     }
   };
 
@@ -66,7 +69,7 @@ export function ChatComposer(props: ChatComposerProps) {
       className="flex flex-col gap-2 border-t border-line px-4 py-3"
       onSubmit={(event) => {
         event.preventDefault();
-        void sendAiInstruction();
+        void sendAiInstruction(props.attachedContext);
       }}
     >
       {/* 受控 textarea：值来自仓库草稿，每次输入都写回仓库并持久化，

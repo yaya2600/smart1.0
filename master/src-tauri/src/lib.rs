@@ -338,6 +338,21 @@ pub fn run() {
             commands::knowledge::knowledge_distill,
             commands::knowledge::knowledge_save,
             commands::knowledge::knowledge_delete,
+            // B9 / C1–C3：技能读写四命令（设置页「技能工具」）。
+            commands::skills::skill_list,
+            commands::skills::skill_read,
+            commands::skills::skill_write,
+            commands::skills::skill_delete,
+            // B9 / C7–C9：MCP 客户端四命令（设置页「MCP 服务」）。
+            commands::mcp::mcp_list_servers,
+            commands::mcp::mcp_add_server,
+            commands::mcp::mcp_remove_server,
+            commands::mcp::mcp_refresh,
+            // B10 / C4：长期记忆四命令（AI 面板「长期记忆」页签）。
+            commands::memory::memory_list,
+            commands::memory::memory_history,
+            commands::memory::memory_write,
+            commands::memory::memory_delete,
             // 3d-3e-2：运行状态与路径改走 CoreDispatch 直调（原 /api/v1/health）。
             commands::server::server_health,
             commands::server::server_paths,
@@ -364,11 +379,38 @@ pub fn run() {
             // 3b-7：运行日志页只读 exe 同级 logs/，按字节偏移增量读取。
             commands::logs::logs_list,
             commands::logs::logs_tail,
+            // 远程目标簿与凭据保险箱（M1）：目标 CRUD + 口令存取。
+            commands::remote::remote_list_targets,
+            commands::remote::remote_create_target,
+            commands::remote::remote_update_target,
+            commands::remote::remote_delete_target,
+            commands::remote::remote_save_credential,
+            commands::remote::remote_has_credential,
+            // 远程会话（M2）：命令执行与连通性探针。
+            commands::remote_session::remote_ssh_exec,
+            commands::remote_session::remote_test_connection,
+            commands::remote_session::remote_status,
+            // 远程会话（M2 后半）：PTY 终端 / RDP 画面与键鼠。
+            commands::remote_session::remote_open,
+            commands::remote_session::remote_close,
+            commands::remote_session::remote_ssh_read,
+            commands::remote_session::remote_ssh_write,
+            commands::remote_session::remote_ssh_resize,
+            commands::remote_session::remote_frame,
+            commands::remote_session::remote_rdp_input,
+            commands::remote_session::remote_rdp_resize,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,
             local_fs::local_read_chunk,
             local_fs::local_write_base64,
+            // SFTP 文件面板：目录浏览与 256 KiB 分块读写，协议实现在 core。
+            commands::remote_sftp::remote_sftp_list,
+            commands::remote_sftp::remote_sftp_read,
+            commands::remote_sftp::remote_sftp_write,
+            commands::remote_sftp::remote_sftp_mkdir,
+            commands::remote_sftp::remote_sftp_remove,
+            commands::remote_sftp::remote_sftp_rename,
         ])
         .setup(move |app| {
             use tauri::Manager;

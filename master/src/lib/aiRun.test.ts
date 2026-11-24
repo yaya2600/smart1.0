@@ -265,6 +265,42 @@ test("startAiRun 透传会话、供应商与模型", async () => {
   ]);
 });
 
+// 有非空上下文时展开 attached_context，键名沿用旧 POST body 的 snake_case；
+// 空 label 是清除信号，必须在发请求前滤掉，不能占位成一条空上下文。
+test("startAiRun 把非空上下文展开到 attached_context", async () => {
+  mockInvoke({});
+  await startAiRun("看这个文件", "s-1", "p", "m", [
+    { kind: "file", label: "notes.md", payload: { path: "/tmp/notes.md" } },
+    { kind: "log", label: "   " },
+  ]);
+  assert.deepEqual(readCalls(), [
+    {
+      cmd: "ai_run",
+      args: {
+        instruction: "看这个文件",
+        session_id: "s-1",
+        provider: "p",
+        model: "m",
+        attached_context: [{ kind: "file", label: "notes.md", payload: { path: "/tmp/notes.md" } }],
+      },
+    },
+  ]);
+});
+
+// 未传、空数组、全空 label 三种情况都视为没有上下文：
+// 请求体必须与旧形状逐字节一致，多一个空键就会打破「旧调用点不变」的契约。
+test("空上下文不产生 attached_context 键", async () => {
+  mockInvoke({});
+  await startAiRun("列出 agent");
+  await startAiRun("列出 agent", "s-1", "p", "m", []);
+  await startAiRun("列出 agent", "s-1", "p", "m", [{ kind: "file", label: "  " }]);
+  const calls = readCalls();
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(Object.prototype.hasOwnProperty.call(call.args, "attached_context"), false);
+  }
+});
+
 // 取消走专用命令；取快照走 ai_run，after 缺省与显式值都要落到入参。
 // 两条命令的参数命名不同：ai_cancel 用 runId，启动用 session_id。
 test("取消走 ai_cancel，取快照的 after 缺省为 null", async () => {

@@ -1,4 +1,4 @@
-// 应用外壳：标题栏 + 侧边导航 + 路由主区 + 全局状态栏 + 详情抽屉。
+// 应用外壳：标题栏 + 侧边导航 + 路由主区 + 右侧 AI 面板 + 全局状态栏 + 详情抽屉。
 // 逐段对照 pic/index.html 原型 div#app（原型 body 第 20-333 行）复刻四层结构：
 //   .app(height:100vh 纵向 flex) = .titlebar(52px) + .shell(flex:1) + .statusbar(30px)
 // 路由用 HashRouter：Tauri 生产环境以 file:// 加载，History 路由不可用。
@@ -8,41 +8,39 @@ import { HashRouter, Route, Routes, useLocation, useNavigate } from "react-route
 import { Titlebar } from "./components/Titlebar";
 import { SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
+import AiPanel from "./components/AiPanel";
 import { Overview } from "./pages/Overview";
 import { Terminal } from "./pages/Terminal";
 import { Files } from "./pages/Files";
 import { Screen } from "./pages/Screen";
 import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
-import { AiChat } from "./pages/AiChat";
-import { Knowledge } from "./pages/Knowledge";
 import { Scripts } from "./pages/Scripts";
 import { Logs } from "./pages/Logs";
 import { Loot } from "./pages/Loot";
-import { SystemInfo } from "./pages/SystemInfo";
-import { Settings } from "./pages/Settings";
+import RemotePage from "./pages/remote";
+import SettingsPage from "./pages/settings";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
-import { useServerStatus } from "./lib/useServerStatus";
-import { useNavCounts } from "./lib/useNavCounts";
+import { useServerStatus, type ServerStatus } from "./lib/useServerStatus";
 import { APP_DISPLAY_VERSION } from "./lib/version";
 import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 侧边导航路由键 → HashRouter 路径 的映射（10 个主导航）。 */
+/** 路由键 → HashRouter 路径 的映射（6 个主导航 + 2 个深链路由）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
+  remote: "/remote",
   listener: "/listeners",
   payload: "/payloads",
-  aiChat: "/ai-chat",
-  knowledge: "/knowledge",
-  scripts: "/scripts",
-  logs: "/logs",
   loot: "/loot",
   settings: "/settings",
-  system: "/system",
+  // 运行日志（Statusbar 弹层）与脚本仓库（远程页侧栏）不再占主导航，
+  // 仍保留深链路由，供这两处跳转。
+  logs: "/logs",
+  scripts: "/scripts",
 };
 
 /** HashRouter 路径 → 导航键 的反查表，用于侧栏高亮回填。 */
@@ -64,14 +62,75 @@ function loadCollapsed(): boolean {
 }
 
 /**
- * 全局状态栏：只显示版本号。
- * 单进程单二进制没有对外连接概念，界面不再展示「已连接 / 延迟」。
- * 位于 .app 最外层底部，高度 30px（原型 CSS .statusbar）。
+ * 全局状态栏：左侧是本机 Core 的实时运行信息，右侧是「运行日志」入口与版本号。
+ * 数据全部取 useServerStatus 的健康快照，不额外发请求；位于 .app 最外层底部，高 30px。
+ *
+ * 为什么计数要区分「未知」：快照初始值就是 0，断线后还会保留上一轮数字。
+ * 直接把 0 画出来等于把「没拿到」讲成「零个」，所以未连上时统一显示破折号。
  */
-function StatusBar() {
+function StatusBar({ status, onOpenLogs }: { status: ServerStatus; onOpenLogs: () => void }) {
+  // 只有健康检查成功时计数才可信（见上方注释）
+  const countsKnown = status.connected === true;
+  // 计数文案：未知显示 —；已知时 0 也是真实值，照实显示
+  const agentCountText = countsKnown ? String(status.agentsActive) : "—";
+  const listenerCountText = countsKnown
+    ? `${status.listenersRunning}/${status.listenersTotal}`
+    : "—";
+
+  // 连接态：三种取值必须可区分，避免把「探测中」误读成「未连接」
+  let connectionText: string;
+  let connectionTitle: string;
+  if (status.connected === true) {
+    connectionText = "Core 已连接";
+    connectionTitle = "本机 Core 健康检查正常，每 8 秒自动刷新";
+  } else if (status.connected === false) {
+    connectionText = "Core 未连接";
+    connectionTitle = status.error
+      ? `本机 Core 健康检查失败：${status.error}`
+      : "本机 Core 健康检查失败";
+  } else {
+    connectionText = "Core 探测中";
+    connectionTitle = "本机 Core 尚未返回首次健康检查结果";
+  }
+
   return (
     <footer className="statusbar">
+      <div className="statusbar-left">
+        <span
+          className={status.connected === true ? "statusbar-item is-online" : "statusbar-item"}
+          title={connectionTitle}
+        >
+          {connectionText}
+        </span>
+        <span className="statusbar-item" title="在线 agent 数（最近心跳未超时）">
+          在线 <span className="mono">{agentCountText}</span>
+        </span>
+        <span className="statusbar-item" title="运行中的监听器数 / 监听器总数">
+          监听 <span className="mono">{listenerCountText}</span>
+        </span>
+        {/* 端口为 null 表示核心未通告屏幕通道：整项不渲染，绝不写 0 */}
+        {status.screenUdpPort !== null ? (
+          <span
+            className="statusbar-item"
+            title={
+              status.screenUdpHost
+                ? `屏幕流 UDP 通道 ${status.screenUdpHost}:${status.screenUdpPort}`
+                : `屏幕流 UDP 通道端口 ${status.screenUdpPort}`
+            }
+          >
+            屏幕 <span className="mono">{status.screenUdpPort}</span>
+          </span>
+        ) : null}
+      </div>
       <div className="status-right">
+        <button
+          type="button"
+          className="statusbar-link"
+          aria-label="打开运行日志"
+          onClick={onOpenLogs}
+        >
+          运行日志
+        </button>
         <span className="mono">{APP_DISPLAY_VERSION}</span>
       </div>
     </footer>
@@ -101,7 +160,7 @@ function AppShell() {
   const [filesAgentId, setFilesAgentId] = useState<string>("");
   // 屏幕监控页的目标 agent id：从抽屉「屏幕监控」带入；空串表示未指定
   const [screenAgentId, setScreenAgentId] = useState<string>("");
-  // 核心服务实时状态：健康检查 + 监听器 + 操作员，8 秒一轮
+  // 核心服务实时状态：健康检查 + 监听器，8 秒一轮
   const status = useServerStatus();
   // 屏幕流 UDP 端点：从健康检查的 screen_udp_port / screen_udp_host 归一化。
   // 必须 useMemo：Screen 的启动 effect 以该对象为依赖，每次渲染新建对象会重复下发 2590。
@@ -109,8 +168,6 @@ function AppShell() {
     () => normalizeScreenUdpEndpoint(status.screenUdpPort, status.screenUdpHost),
     [status.screenUdpPort, status.screenUdpHost],
   );
-  // 侧栏徽章：载荷与 AI 待审批来自进程内命令，脚本来自本机
-  const navCounts = useNavCounts(status);
 
   // 收起态持久化（与原型 setItem 时机一致：切换时立即写）
   useEffect(() => {
@@ -120,6 +177,44 @@ function AppShell() {
       // 存储不可用时静默降级，不影响界面
     }
   }, [collapsed]);
+
+  // 全局快捷键：Ctrl+J 切换右侧 AI 面板，Ctrl+Shift+J 进入全屏态。
+  // 输入框 / 文本域 / 可编辑区域里的同组合键原样放行，避免抢输入法或编辑器快捷键。
+  // 面板与外壳解耦，只通过 window 自定义事件通信（面板侧监听同名事件）。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // 只处理带 Ctrl（macOS 用 Cmd）的组合
+      if (!event.ctrlKey && !event.metaKey) return;
+      if (event.key.toLowerCase() !== "j") return;
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName.toLowerCase();
+        if (tag === "input" || tag === "textarea" || target.isContentEditable) return;
+      }
+      // 先判 Shift：Ctrl+Shift+J 是全屏，不能落进切换分支
+      if (event.shiftKey) {
+        window.dispatchEvent(new CustomEvent("smartlink:ai-panel:fullscreen"));
+      } else {
+        window.dispatchEvent(new CustomEvent("smartlink:ai-panel:toggle"));
+      }
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // AiPanel 的齿轮按钮通过 window 事件请求打开设置页（detail.tab 指定页签）。
+  // 设置页自己会监听同一事件切页签，但它只有在 /settings 挂载后才收得到；
+  // 外壳只负责「不在设置页时导航过去」，已在设置页时直接放行，避免重新挂载打断页内状态。
+  // 依赖路径：路由一变就要用新路径重新判断，否则闭包里的路径会一直停在首次渲染时。
+  useEffect(() => {
+    const onOpenSettings = () => {
+      if (location.pathname === "/settings") return;
+      navigate("/settings");
+    };
+    window.addEventListener("smartlink:settings:open", onOpenSettings);
+    return () => window.removeEventListener("smartlink:settings:open", onOpenSettings);
+  }, [location.pathname, navigate]);
 
   // 窄屏浮层打开时按 Esc 关闭：键盘用户可以退出抽屉，不必非要点遮罩
   useEffect(() => {
@@ -170,8 +265,8 @@ function AppShell() {
     [navigate],
   );
 
-  // 当前高亮导航键：路由反查，未命中回落 overview
-  const activeKey = KEY_BY_ROUTE[location.pathname] ?? "overview";
+  // 当前高亮导航键：路由反查；未命中（终端 / 文件 / 屏幕 / 深链页）则不高亮任何项
+  const activeKey = KEY_BY_ROUTE[location.pathname] ?? "";
 
   return (
     <div className={collapsed ? "app is-collapsed" : "app"} id="app">
@@ -187,13 +282,14 @@ function AppShell() {
           mobileOpen={mobileOpen}
           onCloseMobile={() => setMobileOpen(false)}
           status={status}
-          navCounts={navCounts}
         />
         <main className="main">
           <div className="content">
             <Routes>
               <Route path="/" element={<Overview onOpenDrawer={setDrawerRow} />} />
-              {/* 交互终端：从会话抽屉进入，侧栏无对应项（原型导航固定 9 项） */}
+              {/* 远程控制：顶部协议标签 + 左右分栏（M1.6 空壳，内容 M2/M4/M5 再填） */}
+              <Route path="/remote" element={<RemotePage />} />
+              {/* 交互终端：从会话抽屉进入，侧栏无对应项 */}
               <Route path="/terminal" element={<Terminal initialAgentId={terminalAgentId} />} />
               {/* 文件传输：本地 / 远端双栏 + 传输历史，从会话抽屉进入 */}
               <Route path="/files" element={<Files initialAgentId={filesAgentId} />} />
@@ -205,24 +301,21 @@ function AppShell() {
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               <Route path="/payloads" element={<Payloads />} />
-              {/* AI 对话：自然语言驱动 SmartLink 内置 AI，危险动作在此确认 */}
-              <Route path="/ai-chat" element={<AiChat />} />
-              {/* 知识库：会话蒸馏候选经人工确认后入库的长期经验 */}
-              <Route path="/knowledge" element={<Knowledge />} />
+              {/* 脚本仓库：不再占主导航，保留深链供远程页侧栏跳转 */}
               <Route path="/scripts" element={<Scripts />} />
-              {/* 运行日志：薄壳页，日志文件与事件流两个页签 */}
+              {/* 运行日志：不再占主导航，保留深链供状态栏弹层跳转 */}
               <Route path="/logs" element={<Logs />} />
               {/* 抓取结果：浏览 agent 上传的文件 / 凭据，支持预览与另存 */}
               <Route path="/loot" element={<Loot />} />
-              {/* AI 设置：界面里直接配置供应商与 API 密钥（明文存本机 SQLite） */}
-              <Route path="/settings" element={<Settings />} />
-              {/* 系统信息：版本、数据库 / 日志路径与数据库占用 */}
-              <Route path="/system" element={<SystemInfo />} />
+              {/* 系统设置：模型服务 / 技能工具 / MCP / 界面 / 关于诊断五个页签 */}
+              <Route path="/settings" element={<SettingsPage />} />
             </Routes>
           </div>
         </main>
+        {/* 右侧 AI 面板：与路由 outlet 平级、不参与路由；宽度 / 收起态 / 全屏由面板自管 */}
+        <AiPanel />
       </div>
-      <StatusBar />
+      <StatusBar status={status} onOpenLogs={() => handleNavigate("logs")} />
       {/* 详情抽屉挂在 .app 内、状态栏之后 */}
       <SessionDrawer
         row={drawerRow}

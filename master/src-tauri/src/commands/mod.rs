@@ -18,10 +18,16 @@ pub mod listeners;
 pub mod logs;
 pub mod loot;
 pub mod loot_ops;
+pub mod mcp;
+pub mod memory;
 pub mod payload_files;
 pub mod payloads;
+pub mod remote;
+pub mod remote_session;
+pub mod remote_sftp;
 pub mod screen;
 pub mod server;
+pub mod skills;
 pub mod sockets;
 
 use std::sync::Arc;

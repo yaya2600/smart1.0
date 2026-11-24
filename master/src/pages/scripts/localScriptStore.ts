@@ -5,7 +5,7 @@
 // 为什么用快照而不是原地覆盖：底层写文件接口对同名文件会改名，原地覆盖无法保证
 // 下次列目录时还能找到「同一个」文件；快照天然按时间排序，旧文件残留也不会影响结果。
 //
-// localStorage 仍保留一份镜像：useNavCounts 与页面徽章依赖 loadScripts() 同步取值，
+// localStorage 仍保留一份镜像：页面徽章依赖 loadScripts() 同步取值，
 // 且镜像让页面在文件层暂时不可用时仍能展示上次成功的数据。
 
 import { localFsList, localFsRead, localFsStat, localFsWrite } from "../../lib/commands";

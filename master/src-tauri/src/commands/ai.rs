@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use smartlink_app::Core;
-use smartlink_core::ai::run::StartRequestOptions;
+use smartlink_core::ai::run::{AttachedContext, StartRequestOptions};
 use tauri::State;
 
 use super::dispatcher;
@@ -89,13 +89,32 @@ async fn start_run(
 ) -> Result<Value, String> {
     let instruction = pick_str(body, &["instruction"])
         .ok_or_else(|| "INVALID_ARGS: 缺少 instruction".to_owned())?;
-    // 前端只暴露会话、供应商与模型三项；预算档位与深读确认留待后续拍接。
+    // 界面聚焦对象：两个键名都收，前端启动入参沿用旧 POST body 的 snake_case，
+    // 动作入参是 camelCase，这里两种拼法都认。
+    let attached_context: Vec<AttachedContext> = ["attached_context", "attachedContext"]
+        .iter()
+        .find_map(|key| body.get(key))
+        .and_then(|value| match serde_json::from_value::<Vec<AttachedContext>>(value.clone()) {
+            Ok(items) => Some(items),
+            Err(error) => {
+                // 解析失败按没有上下文处理：这是可选装饰，不能让对话本身挂掉。
+                tracing::warn!(%error, "attached_context 解析失败，按空处理");
+                None
+            }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        // 空 label 已在前端被当作清除信号，这里再兜一层，保证不会拼出空条目。
+        .filter(|item| !item.label.trim().is_empty())
+        .collect();
+    // 前端只暴露会话、供应商、模型与聚焦上下文四项；预算档位与深读确认留待后续拍接。
     let options = StartRequestOptions {
         session_id: optional_text(body, "session_id"),
         provider: optional_text(body, "provider"),
         model: optional_text(body, "model"),
         tier: None,
         deep_confirmed: false,
+        attached_context,
     };
     // spawn 内不能持 `State`，先把句柄克隆出来。
     let core: Arc<Core> = Arc::clone(state.inner());

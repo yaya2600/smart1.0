@@ -1,10 +1,12 @@
-//! 读屏帧编码：解码 → 裁剪 → 缩放 → JPEG。
+//! 公共图像编解码原语：解码 → 裁剪 → 缩放 → JPEG / PNG。
 //!
-//! 从原 teamserver `ai/tools/screen.rs` 拆出的纯计算层：输入一张
-//! PNG/BMP 字节，输出可发给模型的 JPEG 与尺寸元数据，不碰网络、
-//! 数据库与文件系统。拆开的目的是让这一层能用内存样本直接跑单测，
-//! 不需要真实 agent、loot 库或会话通道。
+//! 从 `ai/tools/screen/encode.rs` 上移而来。上移的理由只有一个：读屏
+//! （AI 的 `screen_read`）与后续 RDP 取帧要走同一条像素路径，逻辑留在
+//! 单独模块里才不会一边改了缩放系数、另一边忘了跟，导致同一张屏幕在
+//! 两个功能里尺寸和质量对不上。本模块只做纯计算，不碰网络、数据库与
+//! 文件系统，因此可以直接用内存样本来跑单测。
 
+use image::ImageEncoder;
 use image::{DynamicImage, ExtendedColorType, ImageFormat as ContainerFormat, RgbImage};
 
 use crate::image_format::ImageFormat;
@@ -12,61 +14,70 @@ use crate::image_format::ImageFormat;
 use crate::ai::types::ToolError;
 
 /// 默认缩放系数：0.45，来自 V1 计划 §6.4 的 token 预算。
-pub(crate) const DEFAULT_SCALE: f64 = 0.45;
+///
+/// 读屏把整屏缩到四成半，单帧才压得到几十 KB / 一千多 token 的量级；
+/// RDP 取帧若要求原尺寸，调用方显式传 1.0，不要改这个默认值。
+pub const DEFAULT_SCALE: f64 = 0.45;
 /// 缩放系数下限：再小就看不清界面文字了。
-pub(crate) const MIN_SCALE: f64 = 0.1;
+pub const MIN_SCALE: f64 = 0.1;
 /// 缩放系数上限：1.0 表示保持原尺寸。
-pub(crate) const MAX_SCALE: f64 = 1.0;
+pub const MAX_SCALE: f64 = 1.0;
 /// 默认 JPEG 质量：75。
-pub(crate) const DEFAULT_JPEG_QUALITY: u8 = 75;
+pub const DEFAULT_JPEG_QUALITY: u8 = 75;
 /// JPEG 质量下限：低于 30 中文界面开始糊。
-pub(crate) const MIN_JPEG_QUALITY: u8 = 30;
+pub const MIN_JPEG_QUALITY: u8 = 30;
 /// JPEG 质量上限：高于 95 体积涨得快但清晰度提升有限。
-pub(crate) const MAX_JPEG_QUALITY: u8 = 95;
+pub const MAX_JPEG_QUALITY: u8 = 95;
 /// 输出单边上限：缩放后超过这个尺寸直接拒绝，避免 4K 图撑爆上下文。
-pub(crate) const MAX_OUTPUT_EDGE: u32 = 4096;
+///
+/// 单位是像素。上限卡在缩放之后而不是解码之后：解码侧的真实屏幕尺寸
+/// 由 agent 决定，卡不住；能卡住的是我们要送进模型或编码器的那一版。
+pub const MAX_OUTPUT_EDGE: u32 = 4096;
 
 /// 裁剪区域，坐标以原图像素为准，左上角为原点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Region {
+pub struct Region {
     /// 左上角横坐标。
-    pub(crate) x: u32,
+    pub x: u32,
     /// 左上角纵坐标。
-    pub(crate) y: u32,
+    pub y: u32,
     /// 区域宽度，至少 1 像素。
-    pub(crate) width: u32,
+    pub width: u32,
     /// 区域高度，至少 1 像素。
-    pub(crate) height: u32,
+    pub height: u32,
 }
 
-/// 一次读屏的编码参数。
+/// 一次编码的像素参数。
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct EncodeOptions {
+pub struct EncodeOptions {
     /// 缩放系数，1.0 表示不缩放。
-    pub(crate) scale: f64,
-    /// JPEG 质量。
-    pub(crate) quality: u8,
+    pub scale: f64,
+    /// JPEG 质量；仅 JPEG 输出使用，PNG 是无损编码不受影响。
+    pub quality: u8,
     /// 裁剪区域；`None` 表示整屏。
-    pub(crate) region: Option<Region>,
+    pub region: Option<Region>,
 }
 
 /// 编码后的单帧。
 #[derive(Debug)]
-pub(crate) struct PreparedFrame {
+pub struct PreparedFrame {
     /// JPEG 字节。
-    pub(crate) bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     /// 输出宽度（缩放后）。
-    pub(crate) width: u32,
+    pub width: u32,
     /// 输出高度（缩放后）。
-    pub(crate) height: u32,
+    pub height: u32,
     /// 原图宽度；裁剪与缩放前，便于操作员核对坐标空间。
-    pub(crate) source_width: u32,
+    pub source_width: u32,
     /// 原图高度；裁剪与缩放前。
-    pub(crate) source_height: u32,
+    pub source_height: u32,
 }
 
 /// 解码 → 裁剪 → 缩放 → JPEG 编码。
-pub(crate) fn prepare(
+///
+/// 顺序不能换：裁剪坐标以原图像素为准，缩放过的图再去裁剪就对不上
+/// agent 上报的屏幕坐标了。
+pub fn prepare(
     bytes: &[u8],
     format: ImageFormat,
     options: EncodeOptions,
@@ -104,6 +115,9 @@ pub(crate) fn prepare(
 }
 
 /// 按魔数选择解码器；只接受项目 Agent 实际会产出的 PNG / BMP。
+///
+/// 不按扩展名猜格式：截图字节来自 agent 回调，没有可信的扩展名，
+/// 调用方给的 `format` 已经是按魔数判过的结果。
 fn decode(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, ToolError> {
     let container = match format {
         ImageFormat::Png => ContainerFormat::Png,
@@ -160,13 +174,27 @@ fn scaled_edge(edge: u32, scale: f64) -> Result<u32, ToolError> {
 
 /// 把 RGB 像素编码成 JPEG。
 ///
+/// 单帧体积优先：模型看界面只需要认得出文字和控件，不需要无损。
 /// 质量由调用方给定；这里不做范围校验，参数入口已经卡过一遍。
-fn encode_jpeg(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, ToolError> {
+pub fn encode_jpeg(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, ToolError> {
     let mut bytes = Vec::new();
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality);
     encoder.encode(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8).map_err(
         |error| ToolError::api("IMAGE_ENCODE_FAILED", format!("JPEG 编码失败：{error}")),
     )?;
+    Ok(bytes)
+}
+
+/// 把 RGB 像素编码成 PNG。
+///
+/// RDP 取帧和「要看得清」的截图走这里：PNG 无损，界面文字不会因为
+/// 量化出现毛边。代价是体积比 JPEG 大，所以默认路径仍是 JPEG，
+/// 只有调用方明确要无损时才用。
+pub fn encode_png(rgb: &RgbImage) -> Result<Vec<u8>, ToolError> {
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+        .map_err(|error| ToolError::api("IMAGE_ENCODE_FAILED", format!("PNG 编码失败：{error}")))?;
     Ok(bytes)
 }
 
@@ -233,5 +261,17 @@ mod tests {
     fn decode_rejects_unknown_container() {
         let error = decode(b"not an image", ImageFormat::Unknown).expect_err("应失败");
         assert_eq!(error.code, "UNSUPPORTED_IMAGE");
+    }
+
+    /// PNG 输出必须是合法 PNG：签名对、尺寸对，能被重新解码回来。
+    #[test]
+    fn encode_png_writes_decodable_png() {
+        let rgb = RgbImage::from_pixel(8, 6, image::Rgb([1, 2, 3]));
+        let bytes = encode_png(&rgb).expect("PNG 编码应成功");
+        const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        assert!(bytes.starts_with(&PNG_MAGIC), "PNG 必须以标准 8 字节签名开头");
+        let decoded = image::load_from_memory_with_format(&bytes, ContainerFormat::Png)
+            .expect("刚编码的 PNG 应能解码");
+        assert_eq!((decoded.width(), decoded.height()), (8, 6));
     }
 }

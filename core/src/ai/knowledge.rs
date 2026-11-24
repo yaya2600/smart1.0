@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::{SqlitePool, sqlite::SqliteRow};
 
+use super::memory::{self, MemoryScope, MemorySource, MemoryTrust};
+
 /// 单条标题最大字符数；足够表达一句结论，又不至于把列表撑乱。
 pub const MAX_KNOWLEDGE_TITLE_CHARS: usize = 120;
 /// 单条正文最大字符数；约 8 KiB 中文，超过部分直接截断。
@@ -24,6 +26,10 @@ pub const MAX_KNOWLEDGE_CONTENT_CHARS: usize = 4000;
 pub const MAX_KNOWLEDGE_TAGS_CHARS: usize = 200;
 /// 全库最多保留的条目数；超出后淘汰最久未更新的。
 pub const MAX_KNOWLEDGE_ENTRIES: i64 = 500;
+/// 蒸馏条目的证据说明：列表里一眼区分「模型蒸馏」和「人工/历史导入」。
+const DISTILL_PROVENANCE: &str = "ai distill";
+/// 无会话时蒸馏落到交战级的默认作用域键，与工具层同名常量同值。
+const DEFAULT_SCOPE_KEY: &str = "default";
 /// 一次蒸馏最多返回的候选条数，防止一次把整个会话压成几十条噪音。
 pub const MAX_DISTILLED_ENTRIES: usize = 10;
 /// 自动蒸馏每轮最多入库的条数；宁可少记，也不要把噪音灌进知识库。
@@ -257,6 +263,12 @@ impl KnowledgeStore {
     ) -> Result<Vec<KnowledgeEntry>, String> {
         let now = i64::try_from(super::time::now_ms()).unwrap_or(i64::MAX);
         let source_session = session_id.unwrap_or_default();
+        // 蒸馏产物统一落记忆表：有会话就挂到该 agent 名下，没有就归到交战级。
+        // 用 session_id 当 agent 键，是因为 run.rs 的蒸馏入口只拿得到会话 ID。
+        let (scope, scope_key) = Self::distill_scope(session_id);
+        let agent_key = if scope == MemoryScope::Agent { scope_key } else { "" };
+        // 过期策略与工具写入保持同一套：agent 30 天，其它作用域不过期。
+        let expires_at = memory::scope_expiry(scope, now);
         let mut written = Vec::new();
         let mut transaction = self.pool.begin().await.map_err(|error| error.to_string())?;
         // 同一批里重复的内容只写一次；集合只活在本次事务内。
@@ -276,11 +288,17 @@ impl KnowledgeStore {
                 if batch_hashes.contains(&hash) {
                     continue;
                 }
+                // 记忆表没有 content_hash 列，去重退化为「同作用域正文精确相等」。
+                // 蒸馏正文通常是整段文本，精确比较已经能挡住重复入库。
                 let duplicate: Option<i64> = sqlx::query(
-                    "SELECT id FROM ts_ai_knowledge \
-                     WHERE content_hash = ? AND content_hash <> '' LIMIT 1",
+                    "SELECT id FROM ts_ai_memory \
+                     WHERE scope = ? AND scope_key = ? AND content = ? \
+                       AND deleted_at = 0 AND superseded_by IS NULL AND archived_at = 0 \
+                     LIMIT 1",
                 )
-                .bind(&hash)
+                .bind(scope.as_str())
+                .bind(scope_key)
+                .bind(&normalized.content)
                 .fetch_optional(&mut *transaction)
                 .await
                 .map_err(|error| error.to_string())?
@@ -293,28 +311,29 @@ impl KnowledgeStore {
                 batch_hashes.insert(hash.clone());
             }
 
-            let existing: Option<i64> =
-                sqlx::query("SELECT id FROM ts_ai_knowledge WHERE title = ? LIMIT 1")
-                    .bind(&normalized.title)
-                    .fetch_optional(&mut *transaction)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .map(|row| row.try_get::<i64, _>("id"))
-                    .transpose()
-                    .map_err(|error| error.to_string())?;
+            let kind = distill_memory_kind(&normalized.kind);
+            let existing: Option<i64> = sqlx::query(
+                "SELECT id FROM ts_ai_memory \
+                 WHERE scope = ? AND scope_key = ? AND title = ? \
+                   AND deleted_at = 0 AND superseded_by IS NULL AND archived_at = 0 \
+                 LIMIT 1",
+            )
+            .bind(scope.as_str())
+            .bind(scope_key)
+            .bind(&normalized.title)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|error| error.to_string())?
+            .map(|row| row.try_get::<i64, _>("id"))
+            .transpose()
+            .map_err(|error| error.to_string())?;
 
             let id = if let Some(id) = existing {
                 sqlx::query(
-                    "UPDATE ts_ai_knowledge SET session_id = ?, kind = ?, content = ?, tags = ?, \
-                     origin = ?, operator = ?, content_hash = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE ts_ai_memory SET content = ?, kind = ?, updated_at = ? WHERE id = ?",
                 )
-                .bind(source_session)
-                .bind(KnowledgeKind::parse(&normalized.kind).as_str())
                 .bind(&normalized.content)
-                .bind(&normalized.tags)
-                .bind(origin.as_str())
-                .bind(operator)
-                .bind(&hash)
+                .bind(kind)
                 .bind(now)
                 .bind(id)
                 .execute(&mut *transaction)
@@ -323,48 +342,56 @@ impl KnowledgeStore {
                 id
             } else {
                 let result = sqlx::query(
-                    "INSERT INTO ts_ai_knowledge \
-                     (session_id, kind, title, content, tags, origin, operator, content_hash, \
-                      created_at, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO ts_ai_memory \
+                     (scope, scope_key, agent_id, title, content, source, trust, \
+                      created_at, updated_at, expires_at, kind, confidence, \
+                      provenance, source_run_id) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
                 )
-                .bind(source_session)
-                .bind(KnowledgeKind::parse(&normalized.kind).as_str())
+                .bind(scope.as_str())
+                .bind(scope_key)
+                .bind(agent_key)
                 .bind(&normalized.title)
                 .bind(&normalized.content)
-                .bind(&normalized.tags)
-                .bind(origin.as_str())
-                .bind(operator)
-                .bind(&hash)
+                .bind(MemorySource::Distill.as_str())
+                .bind(MemoryTrust::Untrusted.as_str())
                 .bind(now)
                 .bind(now)
+                .bind(expires_at)
+                .bind(kind)
+                .bind(memory::DEFAULT_MEMORY_CONFIDENCE)
+                .bind(DISTILL_PROVENANCE)
                 .execute(&mut *transaction)
                 .await
                 .map_err(|error| error.to_string())?;
                 result.last_insert_rowid()
             };
 
-            let row = sqlx::query("SELECT * FROM ts_ai_knowledge WHERE id = ?")
+            let row = sqlx::query("SELECT * FROM ts_ai_memory WHERE id = ?")
                 .bind(id)
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(|error| error.to_string())?;
-            written.push(entry_from_row(&row).map_err(|error| error.to_string())?);
+            written.push(entry_from_memory_row(&row, source_session, origin, operator)?);
         }
 
-        // 全库上限：按更新时间保留最近 N 条，旧的直接淘汰。
-        sqlx::query(
-            "DELETE FROM ts_ai_knowledge WHERE id NOT IN ( \
-                 SELECT id FROM ts_ai_knowledge ORDER BY updated_at DESC, id DESC LIMIT ? \
-             )",
-        )
-        .bind(MAX_KNOWLEDGE_ENTRIES)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| error.to_string())?;
-
         transaction.commit().await.map_err(|error| error.to_string())?;
+        // 容量收敛放到事务外：归档只影响可见性，失败也不该回滚刚写成的知识。
+        let memory_store = memory::MemoryStore::new(self.pool.clone());
+        if let Err(error) = memory_store.enforce_capacity(scope, scope_key).await {
+            tracing::warn!(%error, scope = scope.as_str(), scope_key, "知识写入后容量收敛失败");
+        }
         Ok(written)
+    }
+
+    /// 蒸馏条目在记忆表里的作用域：有会话挂 agent，没有归到交战级长期记忆。
+    ///
+    /// 返回值里的 `&str` 直接借用入参，避免每轮蒸馏都分配一次作用域键。
+    fn distill_scope(session_id: Option<&str>) -> (MemoryScope, &str) {
+        match session_id.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(session) => (MemoryScope::Agent, session),
+            None => (MemoryScope::Engagement, DEFAULT_SCOPE_KEY),
+        }
     }
 
     /// 读取知识列表；`query` 为空时按更新时间倒序，否则按相关度排序。
@@ -438,9 +465,9 @@ impl KnowledgeStore {
         // 命中统计失败不能影响注入：知识检索是辅助信息，计数只是观测数据。
         let now = i64::try_from(super::time::now_ms()).unwrap_or(i64::MAX);
         for entry in &mut selected {
+            // 命中时间写记忆表：知识表已降级为只读遗留表，运行期只读记忆。
             match sqlx::query(
-                "UPDATE ts_ai_knowledge SET hit_count = hit_count + 1, last_hit_at = ? \
-                 WHERE id = ?",
+                "UPDATE ts_ai_memory SET last_hit_at = ? WHERE id = ? AND deleted_at = 0",
             )
             .bind(now)
             .bind(entry.id)
@@ -460,58 +487,127 @@ impl KnowledgeStore {
         Ok(selected)
     }
 
-    /// 删除一条知识；返回是否真的删掉了。
+    /// 遗忘一条知识；返回是否真的删掉了。
+    ///
+    /// 记忆表统一软删：写 `deleted_at` 墓碑，30 天内可恢复，也不再出现在
+    /// 列表/检索里。重复删除同一条返回 false。
     ///
     /// # Errors
     ///
     /// SQLite 写入失败时返回中文原因。
     pub async fn delete(&self, id: i64) -> Result<bool, String> {
-        let result = sqlx::query("DELETE FROM ts_ai_knowledge WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map_err(|error| error.to_string())?;
+        let now = i64::try_from(super::time::now_ms()).unwrap_or(i64::MAX);
+        let result =
+            sqlx::query("UPDATE ts_ai_memory SET deleted_at = ? WHERE id = ? AND deleted_at = 0")
+                .bind(now)
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?;
         Ok(result.rows_affected() > 0)
     }
 
-    /// 读取全库（上限 500 条），供内存检索与列表共用。
+    /// 读取全库活条目，供内存检索与列表共用。
+    ///
+    /// 运行期只读记忆表：`ts_ai_knowledge` 仅由迁移函数一次性搬走，之后
+    /// 不再被查询，避免两套表答案不一致。
     async fn load_all(&self) -> Result<Vec<KnowledgeEntry>, String> {
-        let rows =
-            sqlx::query("SELECT * FROM ts_ai_knowledge ORDER BY updated_at DESC, id DESC LIMIT ?")
-                .bind(MAX_KNOWLEDGE_ENTRIES)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|error| error.to_string())?;
+        let rows = sqlx::query(
+            "SELECT * FROM ts_ai_memory \
+             WHERE deleted_at = 0 AND superseded_by IS NULL AND archived_at = 0 \
+             ORDER BY updated_at DESC, id DESC LIMIT ?",
+        )
+        .bind(MAX_KNOWLEDGE_ENTRIES)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
         rows.iter()
-            .map(entry_from_row)
+            .map(entry_from_memory_list_row)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())
     }
 }
 
-/// 把数据库行转换成条目。
-fn entry_from_row(row: &SqliteRow) -> Result<KnowledgeEntry, sqlx::Error> {
-    let mut entry = KnowledgeEntry {
+/// 把记忆表行转换成知识条目，供列表/检索/注入使用。
+///
+/// 记忆表没有知识库专有列，这里做一次口径映射：`agent_id` 当会话 ID，
+/// `source=distill` 视为自动条目（其余按人工），置信度从 0-1 折算成 0-95。
+fn entry_from_memory_list_row(row: &SqliteRow) -> Result<KnowledgeEntry, sqlx::Error> {
+    let source: String = row.try_get("source")?;
+    let origin = if source == MemorySource::Distill.as_str() {
+        KnowledgeOrigin::Auto.as_str()
+    } else {
+        KnowledgeOrigin::Manual.as_str()
+    };
+    let raw_confidence: f64 = row.try_get("confidence")?;
+    Ok(KnowledgeEntry {
         id: row.try_get("id")?,
-        session_id: row.try_get("session_id")?,
+        session_id: row.try_get("agent_id")?,
         kind: row.try_get("kind")?,
         title: row.try_get("title")?,
         content: row.try_get("content")?,
-        tags: row.try_get("tags")?,
+        tags: String::new(),
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
-        origin: row.try_get("origin")?,
-        operator: row.try_get("operator")?,
-        hit_count: row.try_get("hit_count")?,
+        origin: origin.to_owned(),
+        operator: String::new(),
+        hit_count: 0,
         last_hit_at: row.try_get("last_hit_at")?,
-        confidence: 0,
-    };
-    entry.confidence = confidence_for(&entry.origin, entry.hit_count);
-    Ok(entry)
+        confidence: confidence_percent(raw_confidence),
+    })
 }
 
-/// 可信度启发式：来源给基础分，引用次数给少量加分，上限 95。
+/// 记忆侧 0-1 置信度折算成知识库展示用的 0-95 分。
+fn confidence_percent(raw: f64) -> i64 {
+    let clamped = raw.clamp(0.0, 1.0);
+    let scaled = clamped * CONFIDENCE_MAX as f64;
+    let rounded = scaled.round();
+    if rounded.is_finite() { rounded as i64 } else { 0 }
+}
+
+/// 知识类型到记忆类型的映射：只有 procedure / fact 语义一一对应。
 ///
+/// `environment` 这类知识在记忆侧没有对应语义，按事实落库，避免为了迁就
+/// 旧枚举往记忆表里塞一个没人认识的 kind。
+fn distill_memory_kind(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "procedure" => "procedure",
+        "lesson" => "lesson",
+        "fact" => "fact",
+        _ => "fact",
+    }
+}
+
+/// 把记忆表行回填成调用方要的 [`KnowledgeEntry`]。
+///
+/// 记忆表没有 tags / hit_count / origin 这些知识库专有列：标签留空、命中数
+/// 归零，来源与操作员用调用入参补齐，可信度按来源重算——保证 run.rs 拿到的
+/// 结构体字段完整，不用改任何调用签名。
+fn entry_from_memory_row(
+    row: &SqliteRow,
+    session_id: &str,
+    origin: KnowledgeOrigin,
+    operator: &str,
+) -> Result<KnowledgeEntry, String> {
+    let origin_str = origin.as_str();
+    Ok(KnowledgeEntry {
+        id: row.try_get("id").map_err(|error| error.to_string())?,
+        session_id: session_id.to_owned(),
+        kind: row.try_get("kind").map_err(|error| error.to_string())?,
+        title: row.try_get("title").map_err(|error| error.to_string())?,
+        content: row.try_get("content").map_err(|error| error.to_string())?,
+        tags: String::new(),
+        created_at: row.try_get("created_at").map_err(|error| error.to_string())?,
+        updated_at: row.try_get("updated_at").map_err(|error| error.to_string())?,
+        origin: origin_str.to_owned(),
+        operator: operator.to_owned(),
+        hit_count: 0,
+        last_hit_at: row.try_get("last_hit_at").map_err(|error| error.to_string())?,
+        confidence: confidence_for(origin_str, 0),
+    })
+}
+
+/// 可信度启发式：来源给基础分，引用次数给少量加分，上限 95。///
 /// 这不是模型自评，也不代表内容一定正确；界面必须按“参考指标”展示。
 fn confidence_for(origin: &str, hit_count: i64) -> i64 {
     let base = if origin == KnowledgeOrigin::Auto.as_str() {
@@ -888,11 +984,12 @@ mod tests {
             .expect("首次写入应成功");
         assert_eq!(first.len(), 1);
 
+        // 去重口径是「同一作用域内正文完全相同」；跨作用域本来就该各自留一份。
         let second = store
-            .insert_auto(Some("session-b"), &[candidate("另一条同内容标题", content, "")], "alice")
+            .insert_auto(Some("session-a"), &[candidate("另一条同内容标题", content, "")], "alice")
             .await
             .expect("重复写入应成功");
-        assert!(second.is_empty(), "相同正文必须被内容哈希去重");
+        assert!(second.is_empty(), "同作用域同正文必须被去重");
 
         let listed = store.list(None, 10).await.expect("列表应成功");
         assert_eq!(listed.len(), 1);
@@ -918,8 +1015,86 @@ mod tests {
     fn parse_rejects_non_json() {
         assert!(parse_candidates("我觉得没啥可记的").is_err());
     }
+
+    /// 蒸馏产物必须落进记忆表：有会话挂 agent、没有归交战级，类型按 kind 映射。
     #[tokio::test]
-    async fn search_increments_hit_count_and_confidence() {
+    async fn distill_lands_in_memory() {
+        let store = store().await;
+        // 三组正文互不相同：同作用域正文重复会被去重，测试就看不到第二、三组。
+        let agent_fact = "目标主机 10.10.10.7 运行 Ubuntu 22.04，SSH 端口已改为 55555。";
+        let written = store
+            .insert_auto(Some("s1"), &[candidate("目标主机系统版本", agent_fact, "")], "alice")
+            .await
+            .expect("有会话的蒸馏应成功");
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].kind, "fact");
+
+        let row = sqlx::query(
+            "SELECT scope, scope_key, agent_id, source, trust, kind \
+             FROM ts_ai_memory WHERE id = ?",
+        )
+        .bind(written[0].id)
+        .fetch_one(&store.pool)
+        .await
+        .expect("回查记忆行应成功");
+        let scope: String = row.try_get("scope").expect("scope 列");
+        let scope_key: String = row.try_get("scope_key").expect("scope_key 列");
+        let agent_id: String = row.try_get("agent_id").expect("agent_id 列");
+        let source: String = row.try_get("source").expect("source 列");
+        let trust: String = row.try_get("trust").expect("trust 列");
+        let kind: String = row.try_get("kind").expect("kind 列");
+        assert_eq!(
+            (scope.as_str(), scope_key.as_str()),
+            ("agent", "s1"),
+            "有会话必须挂 agent 作用域"
+        );
+        assert_eq!(agent_id, "s1", "会话 ID 同时作为 agent 归属键");
+        assert_eq!((source.as_str(), trust.as_str()), ("distill", "untrusted"));
+        assert_eq!(kind, "fact");
+
+        // 无会话的蒸馏归交战级：单机形态下没有项目概念，固定 default 桶。
+        let engagement_fact = "交战级结论：内网边界防火墙禁止 445 出站，横向需走 22。";
+        let engagement = store
+            .insert_auto(None, &[candidate("内网出站限制", engagement_fact, "")], "alice")
+            .await
+            .expect("无会话的蒸馏应成功");
+        assert_eq!(engagement.len(), 1);
+        let engagement_row =
+            sqlx::query("SELECT scope, scope_key, agent_id FROM ts_ai_memory WHERE id = ?")
+                .bind(engagement[0].id)
+                .fetch_one(&store.pool)
+                .await
+                .expect("回查交战级记忆行应成功");
+        let scope: String = engagement_row.try_get("scope").expect("scope 列");
+        let scope_key: String = engagement_row.try_get("scope_key").expect("scope_key 列");
+        let agent_id: String = engagement_row.try_get("agent_id").expect("agent_id 列");
+        assert_eq!((scope.as_str(), scope_key.as_str()), ("engagement", "default"));
+        assert!(agent_id.is_empty(), "交战级条目不带 agent 归属");
+
+        // 失败教训必须落 lesson，不能和普通事实混在一起。
+        let lesson_text =
+            "踩坑记录：用 ssh -L 转发时若本地端口被占用，连接会静默失败而无任何提示。";
+        let lesson = store
+            .insert_auto(
+                Some("s1"),
+                &[NewKnowledge {
+                    kind: "lesson".to_owned(),
+                    ..candidate("SSH 本地转发端口占用", lesson_text, "")
+                }],
+                "alice",
+            )
+            .await
+            .expect("教训蒸馏应成功");
+        assert_eq!(lesson.len(), 1);
+        let lesson_kind: String = sqlx::query_scalar("SELECT kind FROM ts_ai_memory WHERE id = ?")
+            .bind(lesson[0].id)
+            .fetch_one(&store.pool)
+            .await
+            .expect("回查教训类型应成功");
+        assert_eq!(lesson_kind, "lesson");
+    }
+    #[tokio::test]
+    async fn search_records_last_hit_time() {
         let store = store().await;
         store
             .insert_manual(
@@ -932,15 +1107,11 @@ mod tests {
 
         let first = store.search("端口转发", 5).await.expect("首次检索应成功");
         assert_eq!(first.len(), 1);
-        assert_eq!(first[0].hit_count, 1, "首次注入应记一次引用");
-        assert_eq!(first[0].confidence, 64, "人工条目基础 60 + 一次引用 4");
+        assert_eq!(first[0].hit_count, 1, "本次注入应记一次引用");
         assert!(first[0].last_hit_at > 0);
 
-        let second = store.search("端口转发", 5).await.expect("二次检索应成功");
-        assert_eq!(second[0].hit_count, 2);
-        assert_eq!(second[0].confidence, 68);
-
+        // 记忆表没有 hit_count 列，命中只记最近时间；列表里应能看到该时间。
         let listed = store.list(None, 10).await.expect("列表应成功");
-        assert_eq!(listed[0].hit_count, 2, "引用次数必须落库");
+        assert!(listed[0].last_hit_at > 0, "命中时间必须落库");
     }
 }

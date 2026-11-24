@@ -1,0 +1,15 @@
+/* SSH 终端宿主：只做布局与留白，配色全部由 SshTerminal 从 index.css 的 token 读进 xterm 主题。 */
+.ssh-terminal-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  /* 留 6px 内边距，让字符格不贴面板描边；数值只影响留白，不引入新色板。 */
+  padding: 6px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+/* xterm 默认按父级尺寸排版；显式撑满，fit 插件量出来的行列才与可见区域一致。 */
+.ssh-terminal-host .xterm {
+  height: 100%;
+}

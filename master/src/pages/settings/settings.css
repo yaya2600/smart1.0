@@ -1,0 +1,269 @@
+/* 设置页：五个页签共用一个面板。
+   只补 index.css 没有的布局，颜色全部取语义 token，不新增字面色。 */
+
+/* 面板外层：标题栏固定，页签主体自己滚动。 */
+.settings-page {
+  min-height: 0;
+}
+.settings-head {
+  align-items: flex-start;
+}
+/* 页签条：按钮组横向排列，窄屏自动换行。 */
+.settings-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.settings-tab {
+  gap: 6px;
+}
+.settings-tab.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+/* 页签主体：撑满剩余高度，内部不再产生第二层纵向滚动条。 */
+.settings-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 每个页签统一的头 / 主体。 */
+.settings-pane-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.settings-pane-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.settings-pane-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+/* 页签头里的小输入框：给“新建技能名”这类单行输入留固定宽度。 */
+.settings-inline-input {
+  width: 220px;
+}
+
+/* 技能页：左列表 + 右编辑器。 */
+.skills-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.skills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.skills-item {
+  /* 列表项本身是 Button（ghost），这里把按钮的固定高度与居中排版还原成多行文本块。 */
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
+  height: auto;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  text-align: left;
+  white-space: normal;
+  font-weight: 400;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.skills-item:hover {
+  background: var(--surface-2);
+}
+.skills-item.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.skills-item-name {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.skills-item-meta {
+  font-size: 10px;
+  color: var(--text-3);
+}
+.skills-item-time {
+  font-size: 9.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.skills-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.skills-editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.skills-editor-title {
+  min-width: 0;
+}
+.skills-editor-title .form-hint {
+  overflow-wrap: anywhere;
+}
+/* SKILL.md 全文编辑：等宽、给足行高，长文档在页签内滚动。 */
+.skills-textarea {
+  min-height: 420px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+/* MCP 页：新增表单与服务器列表。 */
+.mcp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mcp-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.mcp-textarea {
+  min-height: 96px;
+  font-family: var(--mono);
+  font-size: 11px;
+  resize: vertical;
+}
+.mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mcp-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+.mcp-row-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mcp-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mcp-name {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.mcp-row-detail {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.mcp-row-error {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.mcp-toolcount {
+  font-size: 10px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 状态 / 传输徽标：与技能页签同一套小胶囊。 */
+.settings-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.settings-badge[data-status="connected"] {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.settings-badge[data-status="error"] {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.settings-badge[data-status="unknown"] {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.settings-badge[data-status="disabled"] {
+  background: var(--surface-3);
+  color: var(--text-3);
+}
+
+/* 界面设置：复选框与说明同列。 */
+.settings-check-line {
+  gap: 4px;
+}
+.settings-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  /* 窄屏：技能列表回到上方，编辑器占满整行。 */
+  .skills-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mcp-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

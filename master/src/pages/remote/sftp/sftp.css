@@ -1,0 +1,82 @@
+/* SFTP 面板样式：工具栏 / 面包屑 / 列表 / 进度条。
+   颜色只取 index.css 的语义 token，不写死色值；由 SftpPane 引入一次。 */
+
+.sftp-root {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+/* 工具栏：按钮多，窄屏换行而不是把按钮挤出容器 */
+.sftp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+/* 上传按钮本轮禁用：包一层，让 title 在禁用态也能悬停提示 */
+.sftp-upload-wrap { display: inline-flex; }
+
+/* 面包屑：路径可能很长，横向滚动，不换行撑高工具栏 */
+.sftp-crumbs {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.sftp-crumb { display: inline-flex; align-items: center; }
+.sftp-crumb-sep { width: 12px; height: 12px; color: var(--text-3); flex: 0 0 auto; }
+/* link 变体自带下划线，面包屑只要颜色与紧凑内边距 */
+.sftp-crumb-btn {
+  height: 24px;
+  padding: 0 4px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.sftp-crumb-btn:hover { text-decoration: underline; }
+
+/* 列表区：唯一滚动容器；数据量按目录级，表头不做 sticky */
+.sftp-body { flex: 1 1 0; min-height: 0; overflow: auto; }
+.sftp-row { cursor: pointer; user-select: none; }
+.sftp-name { display: inline-flex; align-items: center; gap: 6px; }
+.sftp-icon { width: 14px; height: 14px; color: var(--text-3); flex: 0 0 auto; }
+.sftp-num { text-align: right; font-variant-numeric: tabular-nums; }
+.sftp-empty { margin: 0; padding: 24px 12px; text-align: center; color: var(--text-3); font-size: 12px; }
+
+/* 弹窗内联错误：与 Toast 的 error 同色系，只占一行位置 */
+.sftp-error { margin: 0; color: var(--red-strong); font-size: 12px; }
+
+/* 进度条：固定在面板底部，传输时可见 */
+.sftp-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.sftp-progress-text { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sftp-progress-track {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.sftp-progress-fill { height: 100%; background: var(--accent); transition: width .15s linear; }
+@media (prefers-reduced-motion: reduce) { .sftp-progress-fill { transition: none; } }
+
+/* 编辑弹窗：等宽字体 + 固定高度，避免长文件把弹窗撑出屏幕 */
+.sftp-editor { min-height: 320px; font-family: var(--mono); resize: vertical; }
+.sftp-editor-meta { margin: 0; color: var(--text-3); font-size: 11.5px; }

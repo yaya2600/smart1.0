@@ -41,7 +41,7 @@ pub const MEMORY_EXPORT_VERSION: i64 = 2;
 /// 记忆类型的缺省值：没有明确类型时按事实记录。
 const DEFAULT_MEMORY_KIND: &str = "fact";
 /// 记忆置信度的缺省值：未标置信度时按中等可信处理，避免新条目压过人工确认的旧条目。
-const DEFAULT_MEMORY_CONFIDENCE: f64 = 0.5;
+pub const DEFAULT_MEMORY_CONFIDENCE: f64 = 0.5;
 /// 置信度下界：0 表示完全不可信但保留记录，用于审计与后续复核。
 const MIN_MEMORY_CONFIDENCE: f64 = 0.0;
 /// 置信度上界：1 表示操作员已确认的事实。
@@ -123,6 +123,11 @@ pub enum MemoryKind {
     Procedure,
     /// 一次行动的结论，例如「2510 截图在该主机失败」。
     Outcome,
+    /// 一次失败留下的教训，例如「该主机 SSH 只认 ed25519，密码登录会被拒」。
+    ///
+    /// 与 `Outcome` 分开存，是因为检索注入提示时要优先把教训推给模型：
+    /// 结论只是事实，教训直接影响下一步怎么走。
+    Lesson,
 }
 
 impl MemoryKind {
@@ -132,6 +137,7 @@ impl MemoryKind {
             "preference" => Self::Preference,
             "procedure" => Self::Procedure,
             "outcome" => Self::Outcome,
+            "lesson" => Self::Lesson,
             _ => Self::Fact,
         }
     }
@@ -143,6 +149,7 @@ impl MemoryKind {
             Self::Preference => "preference",
             Self::Procedure => "procedure",
             Self::Outcome => "outcome",
+            Self::Lesson => "lesson",
         }
     }
 }
@@ -158,6 +165,8 @@ pub enum MemorySource {
     User,
     /// 技能加载或内置操作手册沉淀的流程性记忆。
     Skill,
+    /// 蒸馏回写：一条完整回合结束后，由后台蒸馏把结论沉淀成记忆。
+    Distill,
 }
 
 impl MemorySource {
@@ -166,6 +175,7 @@ impl MemorySource {
         match raw.trim().to_ascii_lowercase().as_str() {
             "user" => Self::User,
             "skill" => Self::Skill,
+            "distill" => Self::Distill,
             _ => Self::Tool,
         }
     }
@@ -176,6 +186,7 @@ impl MemorySource {
             Self::Tool => "tool",
             Self::User => "user",
             Self::Skill => "skill",
+            Self::Distill => "distill",
         }
     }
 }
@@ -890,6 +901,155 @@ impl MemoryStore {
         row.as_ref().map(entry_from_row).transpose().map_err(|error| error.to_string())
     }
 
+    /// 把旧知识表 `ts_ai_knowledge` 一次性迁进记忆的 `global` 作用域。
+    ///
+    /// 迁移口径：同一作用域内「标题 + 正文」完全相同视为同一条。记忆表没有
+    /// `content_hash` 列，正文精确相等是哈希的严格超集——哈希相同正文必相同，
+    /// 反过来不会误合并，所以不需要再补列。
+    ///
+    /// 旧表只读：迁移完成后运行期不再读 `ts_ai_knowledge`，但原表保留不删，
+    /// 出问题可以回查。函数幂等，重复调用只会返回 0。直接走 INSERT 而不是
+    /// [`Self::write`]，是因为历史知识不该被敏感词扫描拦下（迁进来的东西
+    /// 已经是操作员当初确认过的），也不该触发 supersede 分叉打乱历史链。
+    ///
+    /// # Errors
+    ///
+    /// SQLite 读写失败时返回错误；旧表不存在按 0 条处理（全新库没有历史数据）。
+    pub async fn import_legacy_knowledge(&self) -> Result<usize, sqlx::Error> {
+        /// 旧表缺失时的报错片段；据此把「没有历史数据」和真故障区分开。
+        const NO_SUCH_TABLE: &str = "no such table";
+        /// 迁移落点固定为 global 的默认键，与工具层 `GLOBAL_SCOPE_KEY` 同值。
+        const LEGACY_SCOPE_KEY: &str = "default";
+        /// 迁移条目的证据说明，便于在列表里一眼认出是历史导入而非新蒸馏。
+        const LEGACY_PROVENANCE: &str = "legacy knowledge import";
+
+        let mut tx = self.pool.begin().await?;
+        let rows = match sqlx::query(
+            "SELECT kind, title, content, created_at, updated_at \
+             FROM ts_ai_knowledge ORDER BY id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        {
+            Ok(rows) => rows,
+            // 旧库没跑过知识表迁移时这里必然报缺表，等价于没有可迁数据。
+            Err(error) if error.to_string().contains(NO_SUCH_TABLE) => return Ok(0),
+            Err(error) => return Err(error),
+        };
+
+        let now = now_ms();
+        let mut imported = 0usize;
+        // 旧表自身也可能有同标题同正文的重复行（历史手工导入留下的），
+        // 批内先去重，避免一次迁移写进两条。
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for row in rows {
+            let raw_title: String = row.try_get("title")?;
+            let raw_content: String = row.try_get("content")?;
+            let title = truncate_chars(raw_title.trim(), MAX_MEMORY_TITLE_CHARS);
+            if title.is_empty() {
+                continue;
+            }
+            let content = truncate_chars(raw_content.trim(), MAX_MEMORY_CONTENT_CHARS);
+            if !seen.insert((title.clone(), content.clone())) {
+                continue;
+            }
+            let exists: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM ts_ai_memory \
+                 WHERE scope = ? AND scope_key = ? AND title = ? AND content = ? LIMIT 1",
+            )
+            .bind(MemoryScope::Global.as_str())
+            .bind(LEGACY_SCOPE_KEY)
+            .bind(&title)
+            .bind(&content)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if exists.is_some() {
+                continue;
+            }
+            // 知识表的 environment 等其它类型在记忆侧没有对应语义，统一按
+            // 事实落库；procedure / fact 语义一一对应，照搬。
+            let raw_kind: String = row.try_get("kind")?;
+            let kind = match raw_kind.trim().to_ascii_lowercase().as_str() {
+                "procedure" => "procedure",
+                "fact" => DEFAULT_MEMORY_KIND,
+                _ => DEFAULT_MEMORY_KIND,
+            };
+            let created_at: i64 = row.try_get("created_at")?;
+            let updated_at: i64 = row.try_get("updated_at")?;
+            let created_at = if created_at > 0 { created_at } else { now };
+            let updated_at = if updated_at > 0 { updated_at } else { created_at };
+            sqlx::query(
+                "INSERT INTO ts_ai_memory \
+                     (scope, scope_key, agent_id, title, content, source, trust, \
+                      created_at, updated_at, expires_at, kind, confidence, \
+                      provenance, source_run_id) \
+                 VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, '')",
+            )
+            .bind(MemoryScope::Global.as_str())
+            .bind(LEGACY_SCOPE_KEY)
+            .bind(&title)
+            .bind(&content)
+            .bind(MemorySource::Distill.as_str())
+            .bind(MemoryTrust::Untrusted.as_str())
+            .bind(created_at)
+            .bind(updated_at)
+            .bind(kind)
+            .bind(DEFAULT_MEMORY_CONFIDENCE)
+            .bind(LEGACY_PROVENANCE)
+            .execute(&mut *tx)
+            .await?;
+            imported += 1;
+        }
+        tx.commit().await?;
+        if imported > 0 {
+            tracing::info!(imported, "旧知识表已迁入记忆 global 作用域");
+        }
+        Ok(imported)
+    }
+
+    /// 按「作用域 + 标题」软删除一条记忆，返回被遗忘的条目。
+    ///
+    /// 标题匹配复用写入去重那套 [`normalize_title_key`]，保证「写入时算同一条」
+    /// 和「遗忘时算同一条」是同一规则：大小写、空白、句尾标点都不影响。
+    ///
+    /// # Errors
+    ///
+    /// 标题为空或 SQLite 读写失败时返回中文原因。
+    pub async fn forget_by_title(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+        title: &str,
+    ) -> Result<Option<MemoryEntry>, String> {
+        let target = normalize_title_key(title);
+        if target.is_empty() {
+            return Err("记忆标题不能为空".to_owned());
+        }
+        let entries = self.list_upto(scope, scope_key, MAX_MEMORY_ENTRIES_PER_PROJECT).await?;
+        let Some(entry) =
+            entries.into_iter().find(|entry| normalize_title_key(&entry.title) == target)
+        else {
+            return Ok(None);
+        };
+        if self.delete(scope, scope_key, entry.id).await? { Ok(Some(entry)) } else { Ok(None) }
+    }
+
+    /// 供外部写入路径（知识蒸馏）在事务提交后收敛一次容量。
+    ///
+    /// 外部路径没有「本轮刚写入的 keep_id」可豁免，统一传 0；归档规则与
+    /// 工具写入完全一致，避免两套容量策略互相打架。
+    ///
+    /// # Errors
+    ///
+    /// SQLite 写入失败时返回中文原因。
+    pub async fn enforce_capacity(
+        &self,
+        scope: MemoryScope,
+        scope_key: &str,
+    ) -> Result<(), String> {
+        self.enforce_scope_cap(scope, scope_key, 0).await
+    }
+
     /// 单个作用域超出容量上限时，把最该淘汰的活条目打上归档时间。
     ///
     /// 实现方式：按「保留优先级」倒序排列（`last_hit_at` 越新越靠前、同新比
@@ -976,6 +1136,11 @@ fn expiry_for(scope: MemoryScope, now: i64) -> i64 {
         // global 是跨项目通用知识，只在人工确认后清理，同样不设过期。
         MemoryScope::Global => 0,
     }
+}
+
+/// 供知识蒸馏等外部写入路径复用同一套过期策略；0 表示永不过期。
+pub fn scope_expiry(scope: MemoryScope, now: i64) -> i64 {
+    expiry_for(scope, now)
 }
 
 /// 归一化记忆类型：空串或未知值一律按 `fact` 处理。
@@ -1178,11 +1343,11 @@ pub fn validate_export(value: &Value) -> Result<(), String> {
             return Err(format!("entries[{index}].scope 取值非法：{scope}"));
         }
         let kind = entry["kind"].as_str().unwrap_or_default();
-        if !matches!(kind, "fact" | "preference" | "procedure" | "outcome") {
+        if !matches!(kind, "fact" | "preference" | "procedure" | "outcome" | "lesson") {
             return Err(format!("entries[{index}].kind 取值非法：{kind}"));
         }
         let source = entry["source"].as_str().unwrap_or_default();
-        if !matches!(source, "tool" | "user" | "skill") {
+        if !matches!(source, "tool" | "user" | "skill" | "distill") {
             return Err(format!("entries[{index}].source 取值非法：{source}"));
         }
         let trust = entry["trust"].as_str().unwrap_or_default();
@@ -1316,6 +1481,87 @@ mod tests {
         assert_eq!(engagement_hits.len(), 1);
     }
 
+    /// 旧知识表迁移必须幂等：同样两条数据跑两次，第二次不能再写。
+    #[tokio::test]
+    async fn import_legacy_knowledge_is_idempotent() {
+        let store = store().await;
+        // 旧表有 title 唯一索引，两条的标题必须不同，否则造数就撞约束。
+        for (kind, title, content) in [
+            ("procedure", "重启服务", "systemctl restart nginx 后监听恢复"),
+            ("environment", "目标主机", "10.10.10.7 运行 Ubuntu 22.04"),
+        ] {
+            sqlx::query(
+                "INSERT INTO ts_ai_knowledge \
+                 (session_id, kind, title, content, created_at, updated_at) \
+                 VALUES ('legacy', ?, ?, ?, 1, 2)",
+            )
+            .bind(kind)
+            .bind(title)
+            .bind(content)
+            .execute(&store.pool)
+            .await
+            .expect("旧知识表造数应成功");
+        }
+
+        assert_eq!(store.import_legacy_knowledge().await.expect("首次迁移"), 2);
+        assert_eq!(store.import_legacy_knowledge().await.expect("重复迁移"), 0);
+
+        let rows = sqlx::query(
+            "SELECT title, kind, source, trust FROM ts_ai_memory \
+             WHERE scope = 'global' AND scope_key = 'default' AND deleted_at = 0",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .expect("回查迁移结果应成功");
+        assert_eq!(rows.len(), 2, "重复迁移不能产生重复行");
+        for row in rows {
+            let title: String = row.try_get("title").expect("标题列");
+            let kind: String = row.try_get("kind").expect("类型列");
+            let source: String = row.try_get("source").expect("来源列");
+            let trust: String = row.try_get("trust").expect("信任列");
+            assert_eq!(source, "distill", "迁移来源必须标成蒸馏");
+            assert_eq!(trust, "untrusted", "历史内容一律按不可信落库");
+            // procedure 语义一一对应照搬，其余类型（这里是 environment）统一归 fact。
+            let expected_kind = if title == "重启服务" { "procedure" } else { "fact" };
+            assert_eq!(kind, expected_kind, "类型映射必须符合约定");
+        }
+    }
+
+    /// 按标题遗忘要真的把条目从检索结果里拿掉，重复遗忘返回「没有」。
+    #[tokio::test]
+    async fn forget_by_title_soft_deletes() {
+        let store = store().await;
+        store
+            .write(
+                MemoryScope::Agent,
+                "agent-f",
+                "agent-f",
+                &entry("旧标题", "旧标题下的正文结论"),
+                MemorySource::Tool,
+                MemoryTrust::Untrusted,
+            )
+            .await
+            .expect("写入应成功");
+
+        let forgotten = store
+            .forget_by_title(MemoryScope::Agent, "agent-f", "旧标题")
+            .await
+            .expect("遗忘不应报错")
+            .expect("应命中一条记忆");
+        assert_eq!(forgotten.title, "旧标题");
+        assert!(
+            store.search(MemoryScope::Agent, "agent-f", "旧标题", 10).await.unwrap().is_empty(),
+            "软删后检索必须看不到"
+        );
+        assert!(
+            store
+                .forget_by_title(MemoryScope::Agent, "agent-f", "旧标题")
+                .await
+                .expect("重复遗忘不应报错")
+                .is_none(),
+            "已删除的标题再忘一次应返回 None"
+        );
+    }
     #[tokio::test]
     async fn delete_removes_from_search() {
         let store = store().await;

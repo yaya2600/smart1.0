@@ -15,6 +15,8 @@ mod loot;
 mod loot_ops;
 mod misc;
 mod payload;
+mod remote;
+mod skills;
 mod transfer;
 mod uploads;
 
@@ -128,6 +130,10 @@ impl CoreDispatch for Core {
                 CoreCommand::ListenerControl { name, action } => {
                     listeners::control(self, &name, action).await
                 }
+                cmd @ (CoreCommand::SkillList
+                | CoreCommand::SkillRead { .. }
+                | CoreCommand::SkillWrite { .. }
+                | CoreCommand::SkillDelete { .. }) => skills::dispatch(self, cmd).await,
                 CoreCommand::SessionCommand { command, params } => {
                     session(self, &command, &params).await
                 }
@@ -170,7 +176,7 @@ impl CoreDispatch for Core {
 /// 尚未迁入的命令统一返回 `NOT_IMPLEMENTED`，禁止使用 `todo!()` 让进程 panic。
 async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, ToolError> {
     // 按业务域串行匹配：命中即返回；全部未命中说明该命令还没迁进来。
-    // 顺序固定为 agent → job → 杂项 → loot → listener → 传输 → payload → 上传：
+    // 顺序固定为 agent → job → 杂项 → loot → listener → 传输 → payload → 上传 → 远程：
     // 前面的域命令名更常用，先命中能少走几次字符串比较。
     if let Some(result) = agents::handle(core, command, params).await {
         return result;
@@ -197,6 +203,9 @@ async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, To
         return result;
     }
     if let Some(result) = uploads::handle(core, command, params).await {
+        return result;
+    }
+    if let Some(result) = remote::handle(core, command, params).await {
         return result;
     }
     Err(ToolError::api("NOT_IMPLEMENTED", format!("会话命令 `{command}` 尚未迁入单进程分发层")))

@@ -1,0 +1,92 @@
+/**
+ * 右侧 AI 面板的持久化状态。
+ *
+ * 面板宽度、展开态、全屏态、活动条高度都落在 localStorage 的 `ui.aiPanel` 里；
+ * 前端任何组件要读面板状态都走本模块，避免各页面自己拼 key。
+ */
+
+/** localStorage 键名；改这里会丢掉用户已保存的面板布局。 */
+export const AI_PANEL_STORAGE_KEY = "ui.aiPanel";
+
+/** 默认宽度 420 px：能放下对话气泡与工具卡片，又不会挤掉主工作区。 */
+export const AI_PANEL_DEFAULT_WIDTH = 420;
+/** 最窄 360 px：再窄工具卡片的参数表就要横向滚动。 */
+export const AI_PANEL_MIN_WIDTH = 360;
+/** 最宽 720 px：再宽就接近全屏，用户应改用全屏态而不是继续拖。 */
+export const AI_PANEL_MAX_WIDTH = 720;
+/** 收起后只剩 48 px 竖条。 */
+export const AI_PANEL_COLLAPSED_WIDTH = 48;
+/** 活动条收起高度 28 px，只显示一行状态。 */
+export const AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED = 28;
+/** 活动条展开高度 160 px，能看到三四条工具调用。 */
+export const AI_PANEL_ACTIVITY_HEIGHT_EXPANDED = 160;
+
+/** 面板状态；所有字段都可持久化。 */
+export interface AiPanelState {
+  /** 是否展开（false 时只留竖条）。 */
+  open: boolean;
+  /** 是否全屏（盖住主工作区）。 */
+  fullscreen: boolean;
+  /** 展开宽度，单位 px，落在 [MIN, MAX]。 */
+  width: number;
+  /** 活动条高度，单位 px，只取收起 / 展开两档。 */
+  activityHeight: number;
+}
+
+/** 首次启动的默认状态：展开、非全屏、420 px、活动条收起。 */
+export const AI_PANEL_DEFAULT_STATE: AiPanelState = {
+  open: true,
+  fullscreen: false,
+  width: AI_PANEL_DEFAULT_WIDTH,
+  activityHeight: AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
+};
+
+/** 把宽度夹进合法区间；非有限值回落默认宽度。 */
+function clampWidth(width: number): number {
+  if (!Number.isFinite(width)) return AI_PANEL_DEFAULT_WIDTH;
+  return Math.min(AI_PANEL_MAX_WIDTH, Math.max(AI_PANEL_MIN_WIDTH, Math.round(width)));
+}
+
+/** 只接受两档活动条高度，其余一律按收起处理。 */
+function normalizeActivityHeight(height: number): number {
+  return height === AI_PANEL_ACTIVITY_HEIGHT_EXPANDED
+    ? AI_PANEL_ACTIVITY_HEIGHT_EXPANDED
+    : AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED;
+}
+
+/** 读面板状态；localStorage 缺失或内容损坏时回落默认值。 */
+export function loadAiPanelState(): AiPanelState {
+  try {
+    const raw = window.localStorage.getItem(AI_PANEL_STORAGE_KEY);
+    if (!raw) return { ...AI_PANEL_DEFAULT_STATE };
+    const parsed = JSON.parse(raw) as Partial<AiPanelState>;
+    return {
+      open: parsed.open !== false,
+      fullscreen: parsed.fullscreen === true,
+      width: clampWidth(typeof parsed.width === "number" ? parsed.width : AI_PANEL_DEFAULT_WIDTH),
+      activityHeight: normalizeActivityHeight(
+        typeof parsed.activityHeight === "number"
+          ? parsed.activityHeight
+          : AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
+      ),
+    };
+  } catch {
+    return { ...AI_PANEL_DEFAULT_STATE };
+  }
+}
+
+/** 合并写入面板状态并返回最新值；写盘失败不影响内存中的返回值。 */
+export function saveAiPanelState(patch: Partial<AiPanelState>): AiPanelState {
+  const next: AiPanelState = {
+    ...loadAiPanelState(),
+    ...patch,
+  };
+  next.width = clampWidth(next.width);
+  next.activityHeight = normalizeActivityHeight(next.activityHeight);
+  try {
+    window.localStorage.setItem(AI_PANEL_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // localStorage 被禁用时按会话内状态继续，不阻断界面。
+  }
+  return next;
+}

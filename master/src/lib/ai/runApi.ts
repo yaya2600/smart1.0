@@ -14,6 +14,7 @@
 import { aiCancel, aiRun } from "../commands.ts";
 
 import type { AiStatus, AiToolCall, RunSnapshot } from "../aiRunTypes.ts";
+import type { AttachedContextItem } from "../../components/AiPanel/ContextChips.tsx";
 
 /** `ai_run` 的顶层动作名；与 Rust 侧 `ai_run` 的分支一一对应。 */
 const AI_ACTION = {
@@ -123,7 +124,12 @@ export async function startAiRun(
   sessionId?: string,
   provider?: string,
   model?: string,
+  attachedContext?: AttachedContextItem[],
 ): Promise<RunSnapshot> {
+  // 空 label 是界面上的「清除该来源」信号，不是可发送的上下文；
+  // 过滤后若一项不剩就完全不带 attached_context 键，保证旧调用点的
+  // 请求体逐字节不变（契约测试用 deepEqual 比对整个 body）。
+  const context = (attachedContext ?? []).filter((item) => item.label.trim() !== "");
   // 启动动作不额外加 action 字段：入参严格等于旧 POST body，Rust 侧靠
   // instruction 是否存在来识别。
   return aiRun<RunSnapshot>({
@@ -131,6 +137,7 @@ export async function startAiRun(
     session_id: sessionId ?? null,
     provider: provider ?? null,
     model: model ?? null,
+    ...(context.length > 0 ? { attached_context: context } : {}),
   });
 }
 

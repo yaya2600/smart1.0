@@ -59,6 +59,35 @@ export function FileBrowser({ initialAgentId }: FileBrowserProps) {
   const uploadEntries = localPane.files.filter((entry) => localPane.selected.has(entry.path));
   const downloadEntries = remotePane.files.filter((entry) => remotePane.selected.has(entry.name));
 
+
+  // 文件页 → AI 上下文：把「当前唯一选中的文件」上报给右侧面板。
+  // 两侧都是多选，只有恰好选中一个文件时才算明确的当前文件；
+  // 远端优先（远程目标上的文件更可能是分析对象），远端没有再看本地。
+  const selectedRemoteFiles = remotePane.files.filter((entry) => remotePane.selected.has(entry.name));
+  const selectedLocalFiles = localPane.files.filter((entry) => localPane.selected.has(entry.path));
+  const contextFile =
+    selectedRemoteFiles.length === 1
+      ? {
+          label: selectedRemoteFiles[0].name,
+          path: remoteDir
+            ? `${remoteDir.replace(/[\\/]+$/, "")}/${selectedRemoteFiles[0].name}`
+            : selectedRemoteFiles[0].name,
+        }
+      : selectedLocalFiles.length === 1
+        ? { label: selectedLocalFiles[0].name, path: selectedLocalFiles[0].path }
+        : null;
+
+  useEffect(() => {
+    if (!contextFile) return;
+    // detail 形状以 AiPanel/ContextChips 的接收端为准：{ kind, label, payload? }；
+    // 只有 kind 取 "file" 才会落到「选中文件」那一格。
+    window.dispatchEvent(
+      new CustomEvent("smartlink:ai-context", {
+        detail: { kind: "file", label: contextFile.label, payload: { path: contextFile.path } },
+      }),
+    );
+  }, [contextFile?.label, contextFile?.path]);
+
   const transfer = useFileTransfer({
     agentId,
     localDir,

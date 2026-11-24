@@ -1,0 +1,506 @@
+//! 远程目标（SSH / RDP）会话命令：Tauri 命令层与 AI 工具层都只组包，统一走
+//! `CoreCommand::SessionCommand` 落到本文件，规则只有一份。
+//! 覆盖：list_targets / ssh_exec / session_list / target_upsert / target_delete /
+//! ssh_open|read|write|resize|close / session_close。
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use smartlink_core::ai::types::ToolError;
+use smartlink_core::remote::ssh::{SshAuth, SshClient};
+use smartlink_core::remote::targets::{parse_protocol, protocol_as_str};
+use smartlink_core::remote::{
+    REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, RemoteTargetDraft, SessionState,
+};
+
+use super::Core;
+
+/// 数据库读写失败的统一错误码；前端与 AI 都按这个码判断「重试无意义」。
+const DB_ERROR_CODE: &str = "DB_ERROR";
+/// SSH 执行超时（秒）：下限 1，上限 300（更长的活应改用持久 PTY），缺省 60。
+const MIN_TIMEOUT_SECS: u64 = 1;
+const MAX_TIMEOUT_SECS: u64 = 300;
+const DEFAULT_TIMEOUT_SECS: u64 = 60;
+/// 目标 id 与会话号都从 1 开始；0 保留为「未分配」哨兵，避免误命中空行。
+const MIN_TARGET_ID: i64 = 1;
+const MIN_SESSION_ID: u64 = 1;
+/// TCP 端口合法区间：0 无意义，65536 越界；内联连接缺省走 SSH 惯例 22。
+const MIN_PORT: u16 = 1;
+const MAX_PORT: u16 = 65535;
+const DEFAULT_SSH_PORT: u16 = 22;
+/// PTY 尺寸上下限与默认值，与 AI 工具层 `remote` 工具的校验口径一致。
+/// 上限 1000 是终端模拟器的实用上限，再大只会让远端渲染错位。
+const MIN_PTY_COLS: u16 = 1;
+const MAX_PTY_COLS: u16 = 1000;
+const DEFAULT_PTY_COLS: u16 = 120;
+const MIN_PTY_ROWS: u16 = 1;
+const MAX_PTY_ROWS: u16 = 1000;
+const DEFAULT_PTY_ROWS: u16 = 32;
+/// 单次读取预算：至少 1 字节，最多 1 MiB；核心层单次最多回 64 KiB。
+const MIN_READ_BYTES: usize = 1;
+const MAX_READ_BYTES: usize = 1024 * 1024;
+
+/// `remote.*` 会话命令的统一入口；`None` 表示命令名不归这里，交回上层继续匹配。
+/// `Some(Err(..))` 表示命令命中但执行失败（参数错误也算失败）。
+pub(super) async fn handle(
+    core: &Core,
+    command: &str,
+    params: &Value,
+) -> Option<Result<Value, ToolError>> {
+    let out = match command {
+        "remote.list_targets" => list_targets(core).await,
+        "remote.ssh_exec" => ssh_exec(core, params).await,
+        "remote.target_upsert" => target_upsert(core, params).await,
+        "remote.target_delete" => target_delete(core, params).await,
+        "remote.ssh_open" => ssh_open(core, params).await,
+        "remote.ssh_read" => ssh_read(core, params).await,
+        "remote.ssh_write" => ssh_write(core, params).await,
+        "remote.ssh_resize" => ssh_resize(core, params).await,
+        "remote.ssh_close" => ssh_close(core, params).await,
+        "remote.session_close" => session_close(core, params).await,
+        // 会话快照只读内存表，不碰数据库也不碰 socket，无需等待。
+        "remote.session_list" => session_list(core),
+        // 不认识的命令交回上层，继续匹配其它业务模块。
+        _ => return None,
+    };
+    Some(out)
+}
+
+/// 取必填字符串参数；缺失与类型错误都归为参数错误，不 panic。
+fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid(format!("缺少字符串参数 `{key}`")))
+}
+
+/// 取可选字符串参数；`null` 与缺失等价，非字符串直接报参数错误。
+fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.as_str())),
+        Some(_) => Err(ToolError::invalid(format!("参数 `{key}` 必须是字符串"))),
+    }
+}
+
+/// 取可选无符号整数参数；`null` 与缺失等价，其余非整数一律报参数错误。
+fn opt_u64(params: &Value, key: &str) -> Result<Option<u64>, ToolError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| ToolError::invalid(format!("参数 `{key}` 必须是非负整数"))),
+    }
+}
+
+/// 取可选 i64 参数并夹下限；负数 id 这类输入在入口就挡掉。
+fn opt_i64(params: &Value, key: &str, min: i64) -> Result<Option<i64>, ToolError> {
+    let Some(value) = params.get(key).filter(|value| !value.is_null()) else { return Ok(None) };
+    let number =
+        value.as_i64().ok_or_else(|| ToolError::invalid(format!("参数 `{key}` 必须是整数")))?;
+    if number < min {
+        return Err(ToolError::invalid(format!("参数 `{key}` 必须 ≥ {min}")));
+    }
+    Ok(Some(number))
+}
+
+/// 取必填无符号整数参数并校验下限（会话号、游标等）。
+fn req_u64(params: &Value, key: &str, min: u64) -> Result<u64, ToolError> {
+    let number = opt_u64(params, key)?
+        .ok_or_else(|| ToolError::invalid(format!("缺少非负整数参数 `{key}`")))?;
+    if number < min {
+        return Err(ToolError::invalid(format!("参数 `{key}` 必须 ≥ {min}")));
+    }
+    Ok(number)
+}
+
+/// 取可选 u16 参数，同时校验闭区间（端口、PTY 行列都走这里）。
+fn opt_u16(params: &Value, key: &str, min: u16, max: u16) -> Result<Option<u16>, ToolError> {
+    let Some(number) = opt_u64(params, key)? else { return Ok(None) };
+    if !(u64::from(min)..=u64::from(max)).contains(&number) {
+        return Err(ToolError::invalid(format!("参数 `{key}` 必须在 {min}..={max} 之间")));
+    }
+    let value = u16::try_from(number)
+        .map_err(|_| ToolError::invalid(format!("参数 `{key}` 超出 16 位整数范围")))?;
+    Ok(Some(value))
+}
+
+/// 取必填 u16 参数。
+fn req_u16(params: &Value, key: &str, min: u16, max: u16) -> Result<u16, ToolError> {
+    opt_u16(params, key, min, max)?
+        .ok_or_else(|| ToolError::invalid(format!("缺少整数参数 `{key}`")))
+}
+
+/// 取必填 usize 参数并校验闭区间（读取预算）。
+fn req_usize(params: &Value, key: &str, min: usize, max: usize) -> Result<usize, ToolError> {
+    let number = usize::try_from(req_u64(params, key, 0)?)
+        .map_err(|_| ToolError::invalid(format!("参数 `{key}` 超出平台可表示范围")))?;
+    if !(min..=max).contains(&number) {
+        return Err(ToolError::invalid(format!("参数 `{key}` 必须在 {min}..={max} 之间")));
+    }
+    Ok(number)
+}
+
+/// 仓储错误统一包成 `DB_ERROR`，文案保留动作，便于日志定位是哪一步失败。
+fn db_error(action: &str, error: impl std::fmt::Display) -> ToolError {
+    ToolError::api(DB_ERROR_CODE, format!("{action}失败：{error}"))
+}
+
+/// 把明文口令写进保险箱并返回引用；没给 `password` 时直接用调用方的 `credentialRef`，口令不写日志。
+async fn resolve_credential_ref(core: &Core, params: &Value) -> Result<Option<String>, ToolError> {
+    if let Some(secret) = opt_str(params, "password")? {
+        let reference =
+            core.remote_vault.put(secret).await.map_err(|error| db_error("保存远程凭据", error))?;
+        return Ok(Some(reference));
+    }
+    Ok(opt_str(params, "credentialRef")?.map(str::to_owned))
+}
+
+/// 新增或更新一个远程目标，回包必带 `id`（新建用 `create` 的返回值）。
+async fn target_upsert(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    tracing::info!(target: REMOTE_LOG_TARGET, command = "remote.target_upsert", "处理远程目标保存命令");
+    let existing_id = opt_i64(params, "id", MIN_TARGET_ID)?;
+    let protocol = parse_protocol(req_str(params, "protocol")?)
+        .map_err(|error| ToolError::invalid(format!("参数 `protocol` 非法：{error}")))?;
+    let host = req_str(params, "host")?.to_owned();
+    let port = req_u16(params, "port", MIN_PORT, MAX_PORT)?;
+    let username = req_str(params, "username")?.to_owned();
+    // 标题留空时回落到 `username@host`，列表里至少不是一片空白。
+    let title = match opt_str(params, "title")?.map(str::trim) {
+        Some(raw) if !raw.is_empty() => raw.to_owned(),
+        _ => format!("{username}@{host}"),
+    };
+    // 先判存在：`RemoteTargets::update` 对缺行只回 Internal，NOT_FOUND 语义在这里补。
+    let existing = match existing_id {
+        Some(id) => {
+            let row = core.remote_targets.get(id).await.map_err(|e| db_error("读取远程目标", e))?;
+            Some(row.ok_or_else(|| ToolError::not_found(format!("远程目标 {id} 不存在")))?)
+        }
+        None => None,
+    };
+    let reference = resolve_credential_ref(core, params).await?;
+    let has_credential = reference.is_some()
+        || existing.as_ref().is_some_and(|target| target.credential_ref.is_some());
+    let draft = RemoteTargetDraft {
+        protocol,
+        host: host.clone(),
+        port,
+        username: username.clone(),
+        title: title.clone(),
+    };
+    let saved_id = match existing {
+        Some(target) => {
+            core.remote_targets
+                .update(target.id, &draft)
+                .await
+                .map_err(|e| db_error("更新远程目标", e))?;
+            // `update` 不动 credential_ref，口令更新必须单独写一次。
+            if let Some(reference) = reference.as_deref() {
+                core.remote_targets
+                    .set_credential_ref(target.id, Some(reference))
+                    .await
+                    .map_err(|e| db_error("更新远程凭据引用", e))?;
+            }
+            target.id
+        }
+        None => core
+            .remote_targets
+            .create(&draft, reference.as_deref())
+            .await
+            .map_err(|e| db_error("新建远程目标", e))?,
+    };
+    tracing::info!(target: REMOTE_LOG_TARGET, target_id = saved_id, protocol = protocol_as_str(protocol), "远程目标已保存");
+    Ok(json!({
+        "id": saved_id, "protocol": protocol_as_str(protocol), "host": host,
+        "port": port, "username": username, "title": title, "hasCredential": has_credential,
+    }))
+}
+
+/// 删除远程目标；缺行先判成 NOT_FOUND，删除本身按幂等处理。
+async fn target_delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    // `targetId` 以无符号取参，下限与目标 id 同源（1）。
+    let target_id = req_u64(params, "targetId", MIN_TARGET_ID as u64)?;
+    tracing::info!(target: REMOTE_LOG_TARGET, target_id, "处理远程目标删除命令");
+    let target_id = i64::try_from(target_id)
+        .map_err(|_| ToolError::invalid("参数 `targetId` 超出 64 位有符号整数范围"))?;
+    core.remote_targets
+        .get(target_id)
+        .await
+        .map_err(|e| db_error("读取远程目标", e))?
+        .ok_or_else(|| ToolError::not_found(format!("远程目标 {target_id} 不存在")))?;
+    core.remote_targets.delete(target_id).await.map_err(|e| db_error("删除远程目标", e))?;
+    Ok(json!({ "deleted": true }))
+}
+
+/// 打开一条交互式 SSH PTY 会话，回包必带数字 `sessionId`。
+async fn ssh_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    tracing::info!(target: REMOTE_LOG_TARGET, command = "remote.ssh_open", "处理 SSH 会话打开命令");
+    let target_id = opt_i64(params, "targetId", MIN_TARGET_ID)?;
+    let cols = opt_u16(params, "cols", MIN_PTY_COLS, MAX_PTY_COLS)?.unwrap_or(DEFAULT_PTY_COLS);
+    let rows = opt_u16(params, "rows", MIN_PTY_ROWS, MAX_PTY_ROWS)?.unwrap_or(DEFAULT_PTY_ROWS);
+    let mut password = opt_str(params, "password")?.map(str::to_owned);
+    let mut credential_ref = opt_str(params, "credentialRef")?.map(str::to_owned);
+
+    // 有 targetId 时以目标簿为准，内联字段只作兜底；命中目标顺手刷新「最近使用」。
+    let (host, port, username, title) = match target_id {
+        Some(id) => {
+            let target = core
+                .remote_targets
+                .get(id)
+                .await
+                .map_err(|e| db_error("读取远程目标", e))?
+                .ok_or_else(|| ToolError::not_found(format!("远程目标 {id} 不存在")))?;
+            if !matches!(target.protocol, RemoteProtocol::Ssh) {
+                return Err(ToolError::invalid("该目标不是 SSH 协议"));
+            }
+            credential_ref = credential_ref.or_else(|| target.credential_ref.clone());
+            // 刷新失败不该挡住建连。
+            if let Err(error) = core.remote_targets.touch(id).await {
+                tracing::warn!(target: REMOTE_LOG_TARGET, %error, "刷新远程目标最近使用时间失败");
+            }
+            let title = if target.title.trim().is_empty() {
+                format!("{}@{}", target.username, target.host)
+            } else {
+                target.title
+            };
+            (target.host, target.port, target.username, title)
+        }
+        None => {
+            let host = opt_str(params, "host")?
+                .map(str::to_owned)
+                .ok_or_else(|| ToolError::invalid("缺少 `targetId`，也没有内联的 `host`"))?;
+            let username = opt_str(params, "username")?
+                .map(str::to_owned)
+                .ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
+            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?.unwrap_or(DEFAULT_SSH_PORT);
+            let title = format!("{username}@{host}");
+            (host, port, username, title)
+        }
+    };
+
+    // 口令优先级：内联 `password` > 内联 `credentialRef` > 目标自带的引用。
+    let password = match password.take() {
+        Some(secret) => secret,
+        None => {
+            let reference = credential_ref.ok_or_else(|| {
+                ToolError::invalid("缺少口令：请提供 `password` 或 `credentialRef`")
+            })?;
+            core.remote_vault
+                .get(&reference)
+                .await
+                .map_err(|e| db_error("读取远程凭据", e))?
+                .ok_or_else(|| ToolError::not_found("凭据保险箱里找不到该目标的口令"))?
+                .to_string()
+        }
+    };
+
+    let session = core.remote.allocate(RemoteProtocol::Ssh, host.clone(), port, title);
+    let session_id = session.get();
+    if let Err(error) = core
+        .remote_pty
+        .open(session_id, &host, port, &username, &password, u32::from(cols), u32::from(rows))
+        .await
+    {
+        // 建连失败必须把状态推到 Failed，否则前端会一直停在「连接中」。
+        core.remote.set_state(session, SessionState::Failed);
+        return Err(ToolError::api(error.code(), format!("SSH PTY 建连失败：{error}")));
+    }
+    core.remote.set_state(session, SessionState::Ready);
+    tracing::info!(target: REMOTE_LOG_TARGET, session_id, host = %host, port, "SSH 会话已就绪");
+    // SFTP 与 PTY 各走一条独立 SSH 连接（PTY 的 handle 不对外暴露，无法复用）；
+    // 登记参数后立即建连，失败只降级文件面板，不把已经就绪的终端打回 Failed。
+    core.remote_sftp.register_connection(
+        session,
+        host.clone(),
+        port,
+        username.clone(),
+        SshAuth::Password(zeroize::Zeroizing::new(password)),
+    );
+    if let Err(error) = core.remote_sftp.open(session).await {
+        tracing::warn!(target: REMOTE_LOG_TARGET, session_id, %error, "SFTP 建连失败，仅影响文件面板");
+    }
+    Ok(json!({ "sessionId": session_id, "host": host, "port": port, "username": username }))
+}
+
+/// 按绝对游标读取 PTY 增量；截断时游标只推进到实际返回的字节末尾。
+async fn ssh_read(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
+    let cursor = req_u64(params, "cursor", 0)?;
+    let max_bytes = req_usize(params, "maxBytes", MIN_READ_BYTES, MAX_READ_BYTES)?;
+    let (bytes, end_cursor) = core
+        .remote_pty
+        .read(session_id, cursor)
+        .await
+        .map_err(|e| ToolError::api(e.code(), format!("读取 SSH PTY 失败：{e}")))?;
+    let take = bytes.len().min(max_bytes);
+    // `end_cursor` 是核心层窗口末端；本次只交回 `take` 字节，未交出的尾巴必须退回去，否则下次读会跳过。
+    let next_cursor = end_cursor.saturating_sub((bytes.len() - take) as u64);
+    let truncated = take < bytes.len();
+    tracing::info!(target: REMOTE_LOG_TARGET, session_id, bytes = take, truncated, "读取 SSH PTY 增量");
+    Ok(json!({
+        "text": String::from_utf8_lossy(&bytes[..take]), "cursor": next_cursor, "truncated": truncated,
+    }))
+}
+
+/// 写入原始字节；换行由工具层决定，这里不再补。
+async fn ssh_write(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
+    let data = req_str(params, "data")?;
+    tracing::info!(target: REMOTE_LOG_TARGET, session_id, bytes = data.len(), "写入 SSH PTY");
+    core.remote_pty
+        .write(session_id, data.as_bytes())
+        .await
+        .map_err(|e| ToolError::api(e.code(), format!("写入 SSH PTY 失败：{e}")))?;
+    Ok(json!({ "bytes": data.len() }))
+}
+
+/// 调整 PTY 尺寸；核心层签名是 `(rows, cols)`，与前端字段顺序相反，必须交换。
+async fn ssh_resize(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
+    let cols = req_u16(params, "cols", MIN_PTY_COLS, MAX_PTY_COLS)?;
+    let rows = req_u16(params, "rows", MIN_PTY_ROWS, MAX_PTY_ROWS)?;
+    tracing::info!(target: REMOTE_LOG_TARGET, session_id, cols, rows, "调整 SSH PTY 尺寸");
+    core.remote_pty
+        .resize(session_id, u32::from(rows), u32::from(cols))
+        .await
+        .map_err(|e| ToolError::api(e.code(), format!("调整 SSH PTY 尺寸失败：{e}")))?;
+    Ok(json!({ "cols": cols, "rows": rows }))
+}
+
+/// 关闭 SSH PTY；重复关闭按成功处理，会话表状态同步推到 Closed。
+async fn ssh_close(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
+    tracing::info!(target: REMOTE_LOG_TARGET, session_id, "关闭 SSH PTY 会话");
+    if let Err(error) = core.remote_pty.close(session_id).await {
+        // 已断开 / 不存在都按已关闭处理，不把幂等操作报成失败。
+        tracing::warn!(target: REMOTE_LOG_TARGET, session_id, %error, "关闭 SSH PTY 收到错误，按已关闭处理");
+    }
+    core.remote.set_state(RemoteSessionId(session_id), SessionState::Closed);
+    Ok(json!({ "closed": true }))
+}
+
+/// 按会话协议关闭底层连接，再从内存会话表移除记录。
+async fn session_close(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
+    tracing::info!(target: REMOTE_LOG_TARGET, session_id, "处理远程会话关闭命令");
+    let id = RemoteSessionId(session_id);
+    let info = core
+        .remote
+        .get(id)
+        .ok_or_else(|| ToolError::not_found(format!("远程会话 {session_id} 不存在")))?;
+    match info.protocol {
+        RemoteProtocol::Ssh => {
+            if let Err(error) = core.remote_pty.close(session_id).await {
+                tracing::warn!(target: REMOTE_LOG_TARGET, session_id, %error, "关闭 SSH PTY 失败");
+            }
+            // SFTP 是独立连接，必须单独收尾；close 对未打开会话幂等。
+            if let Err(error) = core.remote_sftp.close(id).await {
+                tracing::warn!(target: REMOTE_LOG_TARGET, session_id, %error, "关闭 SFTP 会话失败");
+            }
+        }
+        RemoteProtocol::Rdp => {
+            if let Err(error) = core.remote_rdp.close(session_id).await {
+                tracing::warn!(target: REMOTE_LOG_TARGET, session_id, %error, "关闭 RDP 会话失败");
+            }
+        }
+    }
+    core.remote.remove(id);
+    Ok(json!({ "closed": true, "protocol": info.protocol.as_str() }))
+}
+
+/// 列出全部已保存的远程目标，并标注口令是否还在保险箱里；`credential_ref` 只是引用，
+/// 口令可能已被单独删除，探测失败按「没有口令」算，让模型能区分「有引用但跑不起来」和「根本没有口令」。
+async fn list_targets(core: &Core) -> Result<Value, ToolError> {
+    let targets = core.remote_targets.list().await.map_err(|e| db_error("读取远程目标列表", e))?;
+    let mut items = Vec::with_capacity(targets.len());
+    for target in targets {
+        let has_credential = match target.credential_ref.as_deref() {
+            None => false,
+            Some(reference) => core.remote_vault.exists(reference).await.unwrap_or_else(|error| {
+                tracing::warn!(target: REMOTE_LOG_TARGET, %error, "检查远程凭据存在性失败");
+                false
+            }),
+        };
+        items.push(json!({
+            "id": target.id, "protocol": target.protocol.as_str(), "host": target.host,
+            "port": target.port, "username": target.username, "title": target.title,
+            "lastUsedAtMs": target.last_used_at_ms, "hasCredential": has_credential,
+        }));
+    }
+    Ok(json!({ "targets": items }))
+}
+
+/// 在指定 SSH 目标上执行一条命令并等它跑完。
+/// 口令从保险箱取出后直接移入 `SshAuth`（`Zeroizing<String>`），中途不复制、不写日志。
+async fn ssh_exec(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let target_id = opt_i64(params, "targetId", MIN_TARGET_ID)?
+        .ok_or_else(|| ToolError::invalid("缺少正整数参数 `targetId`"))?;
+    let command = req_str(params, "command")?;
+    if command.trim().is_empty() {
+        return Err(ToolError::invalid("`command` 不能为空"));
+    }
+    // 工具层已做过 1..300 校验；这里再夹一次是防御 GUI 直调时漏校验。
+    let secs = params
+        .get("timeoutSecs")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+        .clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
+
+    let target = core
+        .remote_targets
+        .get(target_id)
+        .await
+        .map_err(|e| db_error("读取远程目标", e))?
+        .ok_or_else(|| ToolError::not_found(format!("远程目标 {target_id} 不存在")))?;
+    if !matches!(target.protocol, RemoteProtocol::Ssh) {
+        return Err(ToolError::invalid("该目标不是 SSH 协议"));
+    }
+    let reference =
+        target.credential_ref.clone().ok_or_else(|| ToolError::invalid("该目标尚未保存口令"))?;
+    let secret = core
+        .remote_vault
+        .get(&reference)
+        .await
+        .map_err(|e| db_error("读取远程凭据", e))?
+        .ok_or_else(|| ToolError::not_found("凭据保险箱里找不到该目标的口令"))?;
+
+    let auth = SshAuth::Password(secret);
+    let output = SshClient::exec(
+        &target.host,
+        target.port,
+        &target.username,
+        &auth,
+        command,
+        Duration::from_secs(secs),
+    )
+    .await
+    .map_err(|error| ToolError::api(error.code(), format!("SSH 执行失败：{error}")))?;
+
+    // 成功执行才刷新「最近使用」；失败不写，免得失败目标被顶到列表前面。
+    if let Err(error) = core.remote_targets.touch(target.id).await {
+        tracing::warn!(target: REMOTE_LOG_TARGET, %error, "刷新远程目标最近使用时间失败");
+    }
+
+    Ok(json!({
+        "exitStatus": output.exit_status, "stdout": output.stdout,
+        "stderr": output.stderr, "durationMs": output.duration_ms,
+    }))
+}
+
+/// 列出进程内全部远程会话快照，按会话号升序（`RemoteManager::list` 已排序）。
+fn session_list(core: &Core) -> Result<Value, ToolError> {
+    let sessions: Vec<Value> = core
+        .remote
+        .list()
+        .into_iter()
+        .map(|info| {
+            json!({
+                "sessionId": info.id.get(), "protocol": info.protocol.as_str(), "host": info.host,
+                "port": info.port, "title": info.title, "state": info.state.as_str(),
+                "startedAtMs": info.started_at_ms,
+            })
+        })
+        .collect();
+    Ok(json!({ "sessions": sessions }))
+}

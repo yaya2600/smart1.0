@@ -10,6 +10,7 @@
 //! - activeTurnOf 保证一个会话最多只有一个在途 run；
 //! - 所有异步回调在落地前重新按 id 查找轮次，避免中途被删除后写回幽灵数据。
 
+import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
 import { titleFromInstruction } from "../chatState/index.ts";
 import type { ChatTurn } from "../chatState/types.ts";
 import { applySnapshot } from "../runEvents.ts";
@@ -50,7 +51,7 @@ export function adoptServerSessionId(conversationId: string, serverSessionId: un
  * 用户可以直接重发而不必重新输入。
  */
 // 这是把本地占位轮次写进仓库的唯一入口，后续变更全部来自命令返回与事件。
-export async function sendAiInstruction(): Promise<void> {
+export async function sendAiInstruction(attachedContext?: AttachedContextItem[]): Promise<void> {
   const conversation = activeConversation();
   if (conversation === null) return;
 
@@ -95,8 +96,9 @@ export async function sendAiInstruction(): Promise<void> {
   }));
 
   try {
-    // 四个参数与旧 POST body 一一对应，命令层不再重新组织字段。
-    const snapshot = await startAiRun(instruction, sessionId, provider.id, model);
+    // 前四个参数与旧 POST body 一一对应，命令层不再重新组织字段；
+    // 上下文为空时 runApi 不会展开 attached_context 键，旧调用点行为不变。
+    const snapshot = await startAiRun(instruction, sessionId, provider.id, model, attachedContext);
     // 服务端可能生成或规范化 session_id；后续轮次必须沿用同一个 ID。
     adoptServerSessionId(conversationId, snapshot.session_id);
     const initialState = applySnapshot(emptyState(), snapshot);

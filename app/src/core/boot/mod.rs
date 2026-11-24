@@ -196,6 +196,18 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
             .map_err(BootError::Ai)?
             .with_database(&database);
 
+    // MCP 客户端在启动时绑定进程内共享中枢并后台刷新已配置的服务器：
+    // 否则用户没打开设置页时 `McpHub::current()` 是 None，AI 看不到任何 mcp__ 工具。
+    let mcp_hub = smartlink_core::ai::McpHub::global(database.pool().clone());
+    {
+        let hub = mcp_hub.clone();
+        tokio::spawn(async move {
+            match hub.refresh(None).await {
+                Ok(views) => tracing::info!(servers = views.len(), "MCP 客户端启动刷新完成"),
+                Err(err) => tracing::warn!(error = %err, "MCP 客户端启动刷新失败"),
+            }
+        });
+    }
     // 屏幕流 UDP：agent 推流与 NACK/IDR 反馈走独立 socket，
     // 与 HTTP listener 分离，避免大帧抢占控制消息的带宽预算。
     // KCP 数据面复用 listener 的下载表、事件总线、agent 注册表与数据库：
@@ -228,6 +240,10 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
         "SmartLink 单进程核心已启动（无 HTTP 控制面，无 operator 登录）"
     );
 
+    // 远程目标簿与凭据保险箱共用同一个连接池；密钥在首次读写凭据时惰性解析。
+    let remote_targets = smartlink_core::remote::RemoteTargets::new(database.pool().clone());
+    let remote_vault = smartlink_core::remote::RemoteVault::new(database.pool().clone());
+
     Ok(Core {
         cfg: Arc::new(profile),
         db: database,
@@ -241,6 +257,12 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
         shutdown,
         drain_timeout,
         uploads,
+        remote: smartlink_core::remote::RemoteManager::new(),
+        remote_targets,
+        remote_vault,
+        remote_pty: smartlink_core::remote::ssh_pty::SshPtyManager::new(),
+        remote_rdp: smartlink_core::remote::RdpRegistry::new(),
+        remote_sftp: smartlink_core::remote::sftp::SftpManager::new(),
         started_at: std::time::Instant::now(),
         data_dir: options.data_dir.display().to_string(),
         database_path: database_path.display().to_string(),
