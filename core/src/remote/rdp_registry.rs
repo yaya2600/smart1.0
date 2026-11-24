@@ -21,7 +21,7 @@ use tracing::{error, info, warn};
 use crate::remote::REMOTE_LOG_TARGET;
 use crate::remote::input::RdpInputEvent;
 use crate::remote::rdp::error::{RDP_CLOSED, RDP_IO_ERROR, RDP_PROTOCOL_ERROR, RdpError};
-use crate::remote::rdp::{RdpConnectOptions, RdpConnection, RdpFrame};
+use crate::remote::rdp::{RdpConnectOptions, RdpConnection, RdpFrame, RdpPointer};
 
 /// 命令层按全路径 `remote::rdp_registry::encode_frame_jpeg` 引用；
 /// 实现搬到 `rdp::frame_jpeg` 后保持这条路径不变。
@@ -45,6 +45,13 @@ pub const FRAME_PUMP_MAX_ERRORS: u32 = 150;
 /// 帧泵可能正卡在一次 [`FRAME_WAIT_TIMEOUT`] 的等帧里；500 ms 足够它走完当前
 /// 窗口并看到 `alive = false`。超时说明任务卡在别处，直接 abort。
 const PUMP_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// 帧泵内顺带取光标状态的等待上限。
+///
+/// 指针事件只在服务器光标形状/可见性变化时出现，属于低频附加信息；
+/// 1 ms 只是给通道一次「有没有货」的检查机会，没有就继续原有节奏，
+/// 不额外拖慢等帧循环。
+const POINTER_POLL_TIMEOUT: Duration = Duration::from_millis(1);
 
 /// 判定「画面变了」的变化像素占比阈值：千分之一。
 ///
@@ -76,6 +83,9 @@ struct RdpSlot {
     /// 画面判定的基准帧：`probe(reset = true)` 时写入；随槽关闭一起丢弃。
     /// 与 `latest` 分开存，判定不能消费帧，否则前端轮询会丢画面。
     probe_baseline: Mutex<Option<RdpFrame>>,
+    /// 最新一次远端光标状态；由帧泵写入，命令层 `take` 一次即清空。
+    /// 不放进 `latest`：帧有严格序号去重语义，光标是「覆盖式」的瞬时状态。
+    pointer: Mutex<Option<RdpPointer>>,
 }
 
 /// 一次画面判定的结果。
@@ -123,6 +133,7 @@ impl RdpRegistry {
             alive: AtomicBool::new(true),
             pump: Mutex::new(None),
             probe_baseline: Mutex::new(None),
+            pointer: Mutex::new(None),
         });
 
         // 先把帧泵句柄装进槽，再把槽插入表：反过来的话 `close` 可能抢在
@@ -167,6 +178,16 @@ impl RdpRegistry {
         }
         slot.last_delivered.store(frame.sequence, Ordering::SeqCst);
         Some(frame.clone())
+    }
+
+    /// 取走最新一次光标状态；没有新状态返回 `None`。
+    ///
+    /// 消费式语义与 [`RdpRegistry::frame`] 一致：前端每轮只该看到一次新光标，
+    /// 重复返回同一个光标没有意义。这里不校验 `alive`——会话刚断开时把
+    /// 最后一个光标交出去，比让前端停在旧形状上更自然。
+    pub fn pointer(&self, id: u64) -> Option<RdpPointer> {
+        let slot = self.slot(id)?;
+        slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()).take()
     }
 
     /// 只读最新帧，不改 `last_delivered`：给画面判定和只读观察用。
@@ -404,6 +425,11 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
                 );
             }
         }
+        // 指针状态每轮顺带取一次：1 ms 内没有新事件就保持旧值。
+        // 不参与 `consecutive` 计数，光标静止是常态，不该被当成链路无响应。
+        if let Ok(Some(pointer)) = connection.next_pointer(POINTER_POLL_TIMEOUT).await {
+            *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(pointer);
+        }
         if consecutive >= FRAME_PUMP_MAX_ERRORS {
             slot.alive.store(false, Ordering::SeqCst);
             error!(
@@ -429,6 +455,7 @@ impl RdpSlot {
             alive: AtomicBool::new(true),
             pump: Mutex::new(None),
             probe_baseline: Mutex::new(None),
+            pointer: Mutex::new(None),
         }
     }
 }
@@ -512,6 +539,21 @@ mod tests {
         assert!(changed.changed, "整帧变色应判为变化");
         assert_eq!(changed.changed_ratio, 1.0);
         assert_eq!(changed.sequence, 2);
+    }
+
+    #[test]
+    fn pointer_taken_once() {
+        let registry = RdpRegistry::new();
+        let slot = Arc::new(RdpSlot::for_test());
+        *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(RdpPointer::position(320, 240));
+        registry.insert_for_test(21, slot);
+
+        let pointer = registry.pointer(21).expect("应取到光标状态");
+        assert_eq!(pointer.x, 320);
+        assert_eq!(pointer.y, 240);
+        assert!(registry.pointer(21).is_none(), "同一状态不应重复返回");
+        assert!(registry.pointer(404).is_none(), "未知会话返回 None");
     }
 
     #[test]

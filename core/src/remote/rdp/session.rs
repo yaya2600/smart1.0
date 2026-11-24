@@ -11,23 +11,28 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tracing::{debug, info, trace, warn};
 
 use ironrdp_connector::ServerName;
+use ironrdp_connector::connection_activation::{
+    ConnectionActivationFactory, ConnectionActivationState,
+};
+use ironrdp_core::WriteBuf;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_session::image::DecodedImage;
-use ironrdp_session::{ActiveStageBuilder, ActiveStageOutput};
-use ironrdp_tokio::{FramedWrite, split_tokio_framed};
+use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp_tokio::{FramedWrite, single_sequence_step_read, split_tokio_framed};
 
 use super::RdpConnectOptions;
 use super::config::build_config;
 use super::error::{RDP_CONNECT_FAILED, RDP_NEGOTIATION_FAILED, RDP_TLS_FAILED, RdpError};
 use super::frame::{RdpFrame, next_sequence};
+use super::pointer::RdpPointer;
 use crate::remote::REMOTE_LOG_TARGET;
 
 /// 本地 socket 是否启用 Nagle 关闭：RDP 是交互流量，小包延迟优先。
@@ -45,6 +50,12 @@ impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin> AsyncReadWrite for T {}
 
 /// 协商完成后留在手上的帧流。
 pub(crate) type SessionFramed = ironrdp_tokio::TokioFramed<Box<dyn AsyncReadWrite>>;
+
+/// 拆帧后的读半部：保留 `read_pdu` 与 `last_read_at`。
+type SessionReader = ironrdp_tokio::TokioFramed<ReadHalf<Box<dyn AsyncReadWrite>>>;
+
+/// 拆帧后的写半部：只剩 `write_all`，且明确不可取消。
+type SessionWriter = ironrdp_tokio::TokioFramed<WriteHalf<Box<dyn AsyncReadWrite>>>;
 
 /// CredSSP 的 KDC 代理回调。
 ///
@@ -93,6 +104,12 @@ pub(crate) struct SessionRuntime {
     pub(crate) cmd_rx: tokio::sync::mpsc::Receiver<SessionCommand>,
     /// 帧发送端；满了就丢帧，不阻塞协议处理。
     pub(crate) frame_tx: tokio::sync::mpsc::Sender<RdpFrame>,
+    /// 与 `RdpConnection` 共享的远端桌面宽度：重建激活后尺寸可能变化，输入坐标换算要跟上。
+    pub(crate) width: Arc<AtomicU16>,
+    /// 与 `RdpConnection` 共享的远端桌面高度，理由同 `width`。
+    pub(crate) height: Arc<AtomicU16>,
+    /// 指针状态发送端；只保留最新态，满了就丢。
+    pub(crate) pointer_tx: tokio::sync::mpsc::Sender<RdpPointer>,
     /// 目标主机名，只用于日志。
     pub(crate) host: String,
 }
@@ -161,12 +178,14 @@ pub(crate) async fn handshake(
     Ok((connection, upgraded_framed))
 }
 
-/// 会话循环的退出意图：协议分派只关心「继续」还是「停下」。
+/// 会话循环的下一步意图：继续等、停下，或先重建激活再继续。
 enum LoopControl {
     /// 继续等命令/协议数据。
     Continue,
     /// 会话已终止（对端关闭、协议要求断开、帧通道消失）。
     Stop,
+    /// 服务端要求 Deactivation-Reactivation：回到循环顶部重跑激活序列。
+    Reactivate,
 }
 
 /// 会话主循环：单写者 + 单读者，命令与协议数据在 `select!` 里二选一。
@@ -177,10 +196,16 @@ pub(crate) async fn run(runtime: SessionRuntime) {
         input_fastpath,
         sequence,
         alive,
+        width,
+        height,
         mut cmd_rx,
         frame_tx,
+        pointer_tx,
         host,
     } = runtime;
+
+    // 重建激活需要重新跑一遍能力交换；工厂在握手阶段已捕获通道 id 与连接配置，克隆一份留在循环里。
+    let activation_factory = connection.activation_factory.clone();
 
     let (mut reader, mut writer) = split_tokio_framed(framed);
 
@@ -203,6 +228,8 @@ pub(crate) async fn run(runtime: SessionRuntime) {
 
     let mut outbox: VecDeque<Vec<u8>> = VecDeque::new();
     let mut closing = false;
+    // 延迟到循环顶部再重建：select! 分支里不能直接 await 整段激活序列，否则会拖住关闭判定。
+    let mut pending_reactivate = false;
 
     loop {
         // 线程不能被 abort：外部 `request_close` / `Drop` 只置死标记，
@@ -213,7 +240,17 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                 Ok(outputs) => {
                     // 关闭 PDU 先排进 outbox，由下面的刷写统一下发；
                     // 这里即使返回 Stop 也不提前 break，保证 close PDU 写得出去。
-                    dispatch_outputs(outputs, &image, &sequence, &frame_tx, &mut outbox, &host);
+                    if let LoopControl::Reactivate = dispatch_outputs(
+                        outputs,
+                        &image,
+                        &sequence,
+                        &frame_tx,
+                        &mut outbox,
+                        &host,
+                        &pointer_tx,
+                    ) {
+                        pending_reactivate = true;
+                    }
                 }
                 Err(error) => debug!(
                     target: REMOTE_LOG_TARGET,
@@ -246,6 +283,26 @@ pub(crate) async fn run(runtime: SessionRuntime) {
             break;
         }
 
+        // 服务端要求重建激活时先把整个序列跑完，再继续读数据；
+        // 序列会更换 share_id 与桌面尺寸，图像缓冲必须一起换掉。
+        if pending_reactivate {
+            pending_reactivate = false;
+            match reactivate_stage(
+                &mut reader,
+                &mut writer,
+                &activation_factory,
+                &mut stage,
+                &width,
+                &height,
+                &host,
+            )
+            .await
+            {
+                Ok(new_image) => image = new_image,
+                Err(()) => break,
+            }
+        }
+
         tokio::select! {
             command = cmd_rx.recv() => {
                 match command {
@@ -263,18 +320,18 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         }
                         match stage.process_fastpath_input(&mut image, &events) {
                             Ok(outputs) => {
-                                if matches!(
-                                    dispatch_outputs(
-                                        outputs,
-                                        &image,
-                                        &sequence,
-                                        &frame_tx,
-                                        &mut outbox,
-                                        &host,
-                                    ),
-                                    LoopControl::Stop
+                                match dispatch_outputs(
+                                    outputs,
+                                    &image,
+                                    &sequence,
+                                    &frame_tx,
+                                    &mut outbox,
+                                    &host,
+                                    &pointer_tx,
                                 ) {
-                                    break;
+                                    LoopControl::Stop => break,
+                                    LoopControl::Reactivate => pending_reactivate = true,
+                                    LoopControl::Continue => {}
                                 }
                             }
                             Err(error) => {
@@ -309,18 +366,18 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                     Some(SessionCommand::Close) => {
                         match stage.graceful_shutdown() {
                             Ok(outputs) => {
-                                if matches!(
-                                    dispatch_outputs(
-                                        outputs,
-                                        &image,
-                                        &sequence,
-                                        &frame_tx,
-                                        &mut outbox,
-                                        &host,
-                                    ),
-                                    LoopControl::Stop
+                                match dispatch_outputs(
+                                    outputs,
+                                    &image,
+                                    &sequence,
+                                    &frame_tx,
+                                    &mut outbox,
+                                    &host,
+                                    &pointer_tx,
                                 ) {
-                                    break;
+                                    LoopControl::Stop => break,
+                                    LoopControl::Reactivate => pending_reactivate = true,
+                                    LoopControl::Continue => {}
                                 }
                             }
                             Err(error) => warn!(
@@ -346,18 +403,18 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         let received_at = reader.last_read_at();
                         match stage.process(&mut image, action, &payload, received_at) {
                             Ok(outputs) => {
-                                if matches!(
-                                    dispatch_outputs(
-                                        outputs,
-                                        &image,
-                                        &sequence,
-                                        &frame_tx,
-                                        &mut outbox,
-                                        &host,
-                                    ),
-                                    LoopControl::Stop
+                                match dispatch_outputs(
+                                    outputs,
+                                    &image,
+                                    &sequence,
+                                    &frame_tx,
+                                    &mut outbox,
+                                    &host,
+                                    &pointer_tx,
                                 ) {
-                                    break;
+                                    LoopControl::Stop => break,
+                                    LoopControl::Reactivate => pending_reactivate = true,
+                                    LoopControl::Continue => {}
                                 }
                             }
                             Err(error) => {
@@ -397,6 +454,111 @@ pub(crate) async fn run(runtime: SessionRuntime) {
     info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 会话任务退出");
 }
 
+/// 跑完一次 Deactivation-Reactivation 序列，返回按新桌面尺寸重建的图像缓冲。
+///
+/// 用 `&mut ()` 风格的错误：调用点只有两种选择——换掉图像继续跑，或者整体结束；
+/// 具体原因都在这里打过日志，不需要再往上传错误码。
+async fn reactivate_stage(
+    reader: &mut SessionReader,
+    writer: &mut SessionWriter,
+    factory: &ConnectionActivationFactory,
+    stage: &mut ActiveStage,
+    width: &AtomicU16,
+    height: &AtomicU16,
+    host: &str,
+) -> Result<DecodedImage, ()> {
+    let mut sequence = factory.create();
+    let mut buf = WriteBuf::new();
+
+    loop {
+        match sequence.connection_activation_state() {
+            ConnectionActivationState::Finalized {
+                desktop_size,
+                share_id,
+                enable_server_pointer,
+                pointer_software_rendering,
+                ..
+            } => {
+                // 先读分块大小再重建：`reactivate` 要 `&mut stage`，顺序写死避免借用冲突。
+                let chunk = stage.static_channel_chunk_size();
+                if !stage.reactivate(
+                    factory.io_channel_id(),
+                    factory.user_channel_id(),
+                    share_id,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    chunk,
+                ) {
+                    warn!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        chunk,
+                        "RDP 重建激活失败：服务端给出的静态通道分块大小非法"
+                    );
+                    return Err(());
+                }
+                width.store(desktop_size.width, Ordering::SeqCst);
+                height.store(desktop_size.height, Ordering::SeqCst);
+                info!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    width = desktop_size.width,
+                    height = desktop_size.height,
+                    share_id,
+                    "RDP 激活序列已重建"
+                );
+                return Ok(DecodedImage::new(
+                    PixelFormat::RgbA32,
+                    desktop_size.width,
+                    desktop_size.height,
+                ));
+            }
+            ConnectionActivationState::Redirected { .. } => {
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    "RDP 重建激活期间收到重定向，本机不跟随，会话终止"
+                );
+                return Err(());
+            }
+            ConnectionActivationState::Consumed => {
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    "RDP 重建激活序列提前进入 Consumed，会话终止"
+                );
+                return Err(());
+            }
+            _ => {}
+        }
+
+        let written = match single_sequence_step_read(reader, &mut sequence, &mut buf).await {
+            Ok(written) => written,
+            Err(error) => {
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    %error,
+                    "RDP 重建激活读取失败，会话终止"
+                );
+                return Err(());
+            }
+        };
+        // 只有这一拍产出了待发字节才写：连接阶段大部分步骤是纯读，空写会把空包送上线。
+        if written.size().is_some()
+            && let Err(error) = FramedWrite::write_all(writer, buf.filled()).await
+        {
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                %error,
+                "RDP 重建激活写入失败，会话终止"
+            );
+            return Err(());
+        }
+    }
+}
+
 /// 把 `ActiveStage` 产出的输出分派到「回写帧」或「取帧通道」。
 ///
 /// 19 个变体全部显式列出：上游没有 `#[non_exhaustive]`，漏一个编译就会报，
@@ -408,6 +570,7 @@ fn dispatch_outputs(
     frame_tx: &tokio::sync::mpsc::Sender<RdpFrame>,
     outbox: &mut VecDeque<Vec<u8>>,
     host: &str,
+    pointer_tx: &tokio::sync::mpsc::Sender<RdpPointer>,
 ) -> LoopControl {
     use tokio::sync::mpsc::error::TrySendError;
 
@@ -495,13 +658,13 @@ fn dispatch_outputs(
                 );
             }
             ActiveStageOutput::DeactivateAll => {
-                // 会话被要求重新激活；真正跑 Deactivation-Reactivation 需要重建
-                // 激活序列，本机暂不做（D-9），先继续读，画面可能短暂停更。
-                warn!(
+                // 服务端要求整段重建激活；真正跑序列在循环顶部，避免在分派里 await。
+                info!(
                     target: REMOTE_LOG_TARGET,
                     host = %host,
-                    "RDP 收到 Deactivate All，暂不重建激活序列（D-9）"
+                    "RDP 收到 Deactivate All，准备重建激活序列"
                 );
+                return LoopControl::Reactivate;
             }
             ActiveStageOutput::MultitransportRequest(request) => {
                 debug!(
@@ -551,11 +714,21 @@ fn dispatch_outputs(
                     "RDP 服务端显示器布局"
                 );
             }
-            // 指针交给前端本地渲染（D-9），会话层不需要留状态。
-            ActiveStageOutput::PointerDefault
-            | ActiveStageOutput::PointerHidden
-            | ActiveStageOutput::PointerPosition { .. }
-            | ActiveStageOutput::PointerBitmap(_) => {}
+            // 指针只要最新态：拖拽时会连续产生位置包，通道满了丢旧的即可；
+            // 接收端消失说明前端已不再轮询，忽略即可，不终止会话。
+            ActiveStageOutput::PointerDefault => {
+                let _ = pointer_tx.try_send(RdpPointer::default_cursor());
+            }
+            ActiveStageOutput::PointerHidden => {
+                let _ = pointer_tx.try_send(RdpPointer::hidden());
+            }
+            ActiveStageOutput::PointerPosition { x, y } => {
+                let _ = pointer_tx.try_send(RdpPointer::position(x, y));
+            }
+            ActiveStageOutput::PointerBitmap(_) => {
+                // `Arc<DecodedPointer>` 没有序列化实现，跨 Tauri IPC 传不了；
+                // 位图光标留给后续单独一轮做前端自绘。
+            }
         }
     }
 

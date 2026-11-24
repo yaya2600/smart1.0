@@ -50,6 +50,22 @@ pub async fn execute_agent_task(
         if jobs.iter().any(|job| job.command == u32::from(DemonCommand::CommandScreenStream)) {
             crate::frame_sink::FrameSink::global().reset(agent_id);
         }
+        // 同一 request_id 的任务被重新下发时（agent 重连后重发、AI 重试），
+        // 上一轮没凑齐的分片会和本轮新分片混在同一张表里；入队即按
+        // (agent, request) 复位，让每次执行都从空表开始。非分片命令入队时
+        // 表里本来就没有条目，这条复位是空操作。
+        for job in &jobs {
+            let dropped = crate::dispatch::global_bof_chunk_tracker()
+                .discard_request(agent_id, job.request_id);
+            if dropped > 0 {
+                tracing::info!(
+                    agent_id,
+                    request_id = job.request_id,
+                    dropped,
+                    "入队前清理上一轮 BOF 残留分片"
+                );
+            }
+        }
         let queued_jobs = jobs.len();
         for job in jobs {
             registry.enqueue_job(agent_id, job).await?;

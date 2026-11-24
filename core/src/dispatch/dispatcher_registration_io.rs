@@ -1,10 +1,9 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BofChunkTracker, BuiltinDispatchContext, CommandDispatcher,
-    DemonInitSecretConfig, DownloadTracker, EventBus, SocketRelayManager, assembly, clipboard,
-    filesystem, harvest, kerberos, pivot, screen_input, screen_stream, screenshot, socket,
-    transfer,
+    AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DemonInitSecretConfig,
+    DownloadTracker, EventBus, SocketRelayManager, assembly, clipboard, filesystem, harvest,
+    kerberos, pivot, screen_input, screen_stream, screenshot, socket, transfer,
 };
 use crate::Database;
 
@@ -28,7 +27,7 @@ impl CommandDispatcher {
         let fs_events = events.clone();
         let fs_database = database.clone();
         let fs_downloads = downloads.clone();
-        let fs_chunks = BofChunkTracker::new();
+        let fs_chunks = super::global_bof_chunk_tracker();
         self.register_handler(
             u32::from(DemonCommand::CommandFs),
             move |agent_id, request_id, payload| {

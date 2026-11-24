@@ -57,6 +57,10 @@ use bof_chunks::{
 // `DownloadTracker` is also used from `listeners/`, so it needs crate-level visibility.
 pub use download::DownloadTracker;
 
+// 分片重组表是进程内单例：dispatcher 注册闭包与 agent_tasks 的入队复位
+// 必须命中同一张表（见 bof_chunks::global_bof_chunk_tracker）。
+pub(crate) use bof_chunks::global_bof_chunk_tracker;
+
 // 屏幕 UDP 的 KCP 数据面要从 crate 根拿到 2515 / 2530 / 2560 / 2600 的原生
 // handler，这四个函数原本只在本模块子树内可见，这里按 crate 级转发，避免在
 // `screen_udp_kcp_dispatch` 里重抄一遍解析逻辑。

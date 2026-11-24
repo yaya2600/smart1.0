@@ -399,6 +399,7 @@ pub fn run() {
             commands::remote_session::remote_frame,
             commands::remote_session::remote_rdp_input,
             commands::remote_session::remote_rdp_resize,
+            commands::remote_session::remote_rdp_pointer,
             local_fs::local_list,
             local_fs::local_read_base64,
             local_fs::local_file_stat,

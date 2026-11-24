@@ -1,8 +1,8 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BofChunkTracker, CommandDispatcher, DownloadTracker, EventBus, assembly,
-    network, output, process, token, transfer,
+    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus, assembly, network, output,
+    process, token, transfer,
 };
 use crate::Database;
 
@@ -18,7 +18,7 @@ impl CommandDispatcher {
     ) {
         // 进程与注入三件都可能以 BOF 分片形态回传；同一张表在本组内共享即可
         // （键是 agent + request + kind，不同命令不会互相覆盖）。
-        let process_chunk_tracker = BofChunkTracker::new();
+        let process_chunk_tracker = super::global_bof_chunk_tracker();
 
         let proc_registry = registry.clone();
         let proc_events = events.clone();
@@ -178,7 +178,7 @@ impl CommandDispatcher {
     ) {
         // 分片重组表必须在同一条命令的所有回调之间共享；
         // 每片新建一张表会导致永远凑不齐。
-        let bof_chunk_tracker = BofChunkTracker::new();
+        let bof_chunk_tracker = super::global_bof_chunk_tracker();
 
         let command_output_registry = registry.clone();
         let command_output_events = events.clone();

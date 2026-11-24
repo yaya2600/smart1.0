@@ -22,7 +22,6 @@ use super::{Args, coerce_agent_id};
 pub const ALLOWED_COMMANDS: &[&str] = &[
     // 服务状态与配置
     "status",
-    "profile",
     "debug.server_logs",
     "paths",
     // agent 生命周期与命令

@@ -28,6 +28,7 @@ use ironrdp_pdu::rdp::capability_sets::InputFlags;
 use super::RdpConnectOptions;
 use super::error::{RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RdpError};
 use super::frame::{RdpFrame, clamp_desktop_size};
+use super::pointer::RdpPointer;
 use super::session::{self, FRAME_CHANNEL_CAPACITY, SessionCommand, SessionRuntime};
 use crate::remote::REMOTE_LOG_TARGET;
 use crate::remote::input::{RdpInputEncoder, RdpInputEvent};
@@ -37,6 +38,12 @@ use crate::remote::input::{RdpInputEncoder, RdpInputEvent};
 /// 输入事件是高频小包，一次拖动可能连发几十条；64 条足够吸收一个渲染帧内的
 /// 突发，再大只是把「输入延迟」换成「内存占用」。
 const SESSION_COMMAND_CAPACITY: usize = 64;
+
+/// 指针状态通道容量（条）。
+///
+/// 远端只会关心「最新光标状态」，旧状态没有重放价值；8 条足以吸收拖拽时
+/// 位置更新与形状切换的突发，满了直接丢弃旧值由 `try_send` 保证不阻塞读循环。
+const POINTER_CHANNEL_CAPACITY: usize = 8;
 
 /// 主动关闭时等待会话线程优雅退出的上限。
 ///
@@ -64,9 +71,12 @@ pub struct RdpConnection {
     /// 用 std 锁：编码是纯 CPU 操作，锁内不 await，短临界区比异步锁更省。
     encoder: Mutex<RdpInputEncoder>,
     /// 当前远端桌面宽度（已夹取、偶数对齐），供输入坐标换算读取。
-    width: AtomicU16,
+    ///
+    /// 与会话任务共享：重建激活（Deactivation-Reactivation）后服务端可能换尺寸，
+    /// 由 `session::reactivate_stage` 直接写入，输入坐标换算立刻跟上。
+    width: Arc<AtomicU16>,
     /// 当前远端桌面高度（已夹取、偶数对齐），供输入坐标换算读取。
-    height: AtomicU16,
+    height: Arc<AtomicU16>,
     /// 与会话任务共享的帧序号；`0` 表示还没出过帧。
     sequence: Arc<AtomicU64>,
     /// 与会话任务共享的存活标记；对端关闭、协议终止或主动 `close` 都会置 `false`。
@@ -80,6 +90,10 @@ pub struct RdpConnection {
     /// 用异步锁：`recv()` 要 `&mut Receiver`，而 `next_frame(&self)` 需要等待，
     /// 不能让两个调用方同时从同一个接收端取帧。
     frame_rx: AsyncMutex<mpsc::Receiver<RdpFrame>>,
+    /// 会话任务产出的远端光标状态；与帧通道同样用异步锁串行化消费。
+    ///
+    /// 指针是可选增强：命令层按需取一次，取不到就保持当前浏览器光标。
+    pointer_rx: AsyncMutex<mpsc::Receiver<RdpPointer>>,
     /// 会话线程句柄；`close` 时取走并等待退出，`request_close` / `Drop` 只 detach。
     ///
     /// 用 `std::thread::JoinHandle` 而不是 tokio 任务句柄：`session::run` 在
@@ -144,6 +158,10 @@ impl RdpConnection {
         let (frame_tx, frame_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
         let sequence = Arc::new(AtomicU64::new(0));
         let alive = Arc::new(AtomicBool::new(true));
+        // 宽高与指针状态都要和会话任务共享：重建激活后会话会改写尺寸、推送新光标。
+        let width = Arc::new(AtomicU16::new(desktop.width));
+        let height = Arc::new(AtomicU16::new(desktop.height));
+        let (pointer_tx, pointer_rx) = mpsc::channel(POINTER_CHANNEL_CAPACITY);
 
         // ironrdp 的读取链在 `Send` 证明上有 HRTB 死角，换成独立 OS 线程跑会话：
         // 新线程的 thread-local 是全新 NotEntered，`Handle::block_on` 不会 panic，
@@ -151,6 +169,9 @@ impl RdpConnection {
         let session_runtime = tokio::runtime::Handle::current();
         let session_sequence = Arc::clone(&sequence);
         let session_alive = Arc::clone(&alive);
+        let session_width = Arc::clone(&width);
+        let session_height = Arc::clone(&height);
+        let session_pointer_tx = pointer_tx;
         let session_host = host.clone();
         let handle = std::thread::Builder::new()
             .name(SESSION_THREAD_NAME.to_owned())
@@ -161,6 +182,9 @@ impl RdpConnection {
                     input_fastpath,
                     sequence: session_sequence,
                     alive: session_alive,
+                    width: session_width,
+                    height: session_height,
+                    pointer_tx: session_pointer_tx,
                     cmd_rx,
                     frame_tx,
                     host: session_host,
@@ -175,13 +199,14 @@ impl RdpConnection {
             host,
             port: options.port,
             encoder: Mutex::new(encoder),
-            width: AtomicU16::new(desktop.width),
-            height: AtomicU16::new(desktop.height),
+            width,
+            height,
             sequence,
             alive,
             input_fastpath,
             cmd_tx,
             frame_rx: AsyncMutex::new(frame_rx),
+            pointer_rx: AsyncMutex::new(pointer_rx),
             session: Mutex::new(Some(handle)),
         })
     }
@@ -200,6 +225,25 @@ impl RdpConnection {
             Ok(None) => {
                 // 发送端消失 = 会话任务已退出；这里必须同时把存活标记落下来，
                 // 否则轮询方会一直往一个已经没人读的通道上等。
+                self.alive.store(false, Ordering::SeqCst);
+                Err(RdpError::new(RDP_CLOSED, "连接已关闭"))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// 取一次远端光标状态；返回 `None` 表示这段时间没有新指针事件。
+    ///
+    /// 与 `next_frame` 同一套存活判定：发送端消失说明会话任务已退出，
+    /// 这里同时把存活标记落下来，避免上层继续轮询一条死连接。
+    pub async fn next_pointer(&self, timeout: Duration) -> Result<Option<RdpPointer>, RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
+        }
+        let mut receiver = self.pointer_rx.lock().await;
+        match tokio::time::timeout(timeout, receiver.recv()).await {
+            Ok(Some(pointer)) => Ok(Some(pointer)),
+            Ok(None) => {
                 self.alive.store(false, Ordering::SeqCst);
                 Err(RdpError::new(RDP_CLOSED, "连接已关闭"))
             }
@@ -369,18 +413,22 @@ impl RdpConnection {
         // 发送端立即丢弃：`next_frame` 的 `recv()` 返回 `None`，覆盖断连判定。
         let (frame_tx, frame_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
         drop(frame_tx);
+        // 指针发送端同样立即丢弃：覆盖「会话已退出」时 `next_pointer` 的判定。
+        let (pointer_tx, pointer_rx) = mpsc::channel(POINTER_CHANNEL_CAPACITY);
+        drop(pointer_tx);
 
         Self {
             host: "127.0.0.1".to_owned(),
             port: 3389,
             encoder: Mutex::new(encoder),
-            width: AtomicU16::new(width),
-            height: AtomicU16::new(height),
+            width: Arc::new(AtomicU16::new(width)),
+            height: Arc::new(AtomicU16::new(height)),
             sequence: Arc::new(AtomicU64::new(0)),
             alive: Arc::new(AtomicBool::new(alive)),
             input_fastpath: true,
             cmd_tx,
             frame_rx: AsyncMutex::new(frame_rx),
+            pointer_rx: AsyncMutex::new(pointer_rx),
             session: Mutex::new(None),
         }
     }
@@ -417,6 +465,17 @@ mod tests {
             .next_frame(Duration::from_millis(1))
             .await
             .expect_err("帧通道发送端已消失应报 RDP_CLOSED");
+        assert_eq!(error.code(), RDP_CLOSED);
+        assert!(!connection.is_alive());
+    }
+
+    #[tokio::test]
+    async fn next_pointer_without_stream_reports_closed() {
+        let connection = RdpConnection::placeholder(true);
+        let error = connection
+            .next_pointer(Duration::from_millis(1))
+            .await
+            .expect_err("指针通道发送端已消失应报 RDP_CLOSED");
         assert_eq!(error.code(), RDP_CLOSED);
         assert!(!connection.is_alive());
     }

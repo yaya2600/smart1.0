@@ -97,6 +97,9 @@ export const remoteApi = {
   /** 批量提交键鼠事件；core 按到达顺序串行写入会话，人工与 AI 共用。 */
   rdpInput: (sessionId: number, events: RdpInputEvent[]): Promise<void> =>
     call<void>(CMD.remoteRdpInput, { sessionId, events }),
+  /** 取一次远端光标状态；null 表示这段时间没有新事件（消费式读取）。 */
+  rdpPointer: (sessionId: number): Promise<PointerView | null> =>
+    call<PointerView | null>(CMD.remoteRdpPointer, { sessionId }),
 };
 /** 会话状态机的四个取值；与 Rust 侧 `SessionState` 序列化名一致。 */
 export type RemoteSessionState = "connecting" | "ready" | "closed" | "failed";
@@ -117,6 +120,20 @@ export interface RemoteSessionInfo {
   state: RemoteSessionState;
   /** 建会话时刻（Unix 毫秒）。 */
   startedAtMs: number;
+}
+
+/**
+ * 远端光标状态；与 Rust 侧 `PointerView` 一一对应。
+ *
+ * 位图暂未传输，`position` 只用于将来在画布上自绘光标，当前仅切换系统光标可见性。
+ */
+export interface PointerView {
+  /** 形态：默认系统光标 / 隐藏 / 服务端指定坐标。 */
+  kind: "default" | "hidden" | "position";
+  /** 指针水平坐标（远端像素）；仅 position 有意义。 */
+  x: number;
+  /** 指针垂直坐标（远端像素）；仅 position 有意义。 */
+  y: number;
 }
 
 /** 一次 SSH 增量读取的结果。 */

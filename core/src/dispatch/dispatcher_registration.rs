@@ -1,8 +1,8 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BofChunkTracker, BuiltinHandlerDependencies, CommandDispatcher, DownloadTracker,
-    EventBus, SocketRelayManager, assembly, checkin, output, process,
+    AgentRegistry, BuiltinHandlerDependencies, CommandDispatcher, DownloadTracker, EventBus,
+    SocketRelayManager, assembly, checkin, output, process,
 };
 use crate::Database;
 
@@ -108,7 +108,7 @@ impl CommandDispatcher {
         let proc_list_events = events.clone();
         let proc_list_database = database.clone();
         let proc_list_downloads = downloads.clone();
-        let proc_list_chunks = BofChunkTracker::new();
+        let proc_list_chunks = super::global_bof_chunk_tracker();
         self.register_handler(
             u32::from(DemonCommand::CommandProcList),
             move |agent_id, request_id, payload| {

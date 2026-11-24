@@ -102,6 +102,8 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     inputWarnedRef.current = false;
     lastMoveAtRef.current = 0;
     lastReportedSizeRef.current = null;
+    // 换会话就把系统光标恢复默认：旧会话可能停在「隐藏」，带过去会让新画面找不到光标。
+    if (canvasRef.current !== null) canvasRef.current.style.cursor = "default";
     setHasFrame(false);
     if (flushRafRef.current !== null) {
       window.cancelAnimationFrame(flushRafRef.current);
@@ -270,6 +272,13 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       inFlight = true;
       try {
         const buffer = await remoteApi.frame(sessionId);
+        // 光标状态每轮顺手取一次：后端消费式读取，没有新事件时返回 null，代价只有一次 IPC。
+        // `position` 暂不绘制（指针位图未传输），只切换系统光标可见性。
+        const pointer = await remoteApi.rdpPointer(sessionId).catch(() => null);
+        if (stopped) return;
+        if (pointer !== null && canvasRef.current !== null) {
+          canvasRef.current.style.cursor = pointer.kind === "hidden" ? "none" : "default";
+        }
         if (stopped) return;
         // 空 buffer 表示后端暂时没有新帧，不是错误。
         if (buffer.byteLength === 0) return;

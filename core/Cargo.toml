@@ -70,6 +70,10 @@ ironrdp-session = "0.13"
 ironrdp-dvc = "0.10"
 ironrdp-displaycontrol = "0.10"
 ironrdp-graphics = "0.11"
+# 重建激活（Deactivation-Reactivation）要把服务端下发的 PDU 缓冲起来再整块写出，
+# 那个缓冲类型 WriteBuf 属于 ironrdp-core；ironrdp-pdu 0.11 对它的 re-export 已标 deprecated，
+# 所以直接依赖同一 0.3 系（Cargo.lock 已锁 0.3.1，不新增版本）。
+ironrdp-core = "0.3"
 # ironrdp_tls::upgrade 的返回值里带 x509_cert::Certificate，抽 TLS 服务端公钥喂 connect_finalize 时必须能直接命名该类型。
 x509-cert = "0.3"
 

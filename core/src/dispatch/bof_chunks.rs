@@ -9,7 +9,7 @@
 //! * 单请求累计超过该种类的字节上限（默认 4 MiB，截图/屏幕流 64 MiB、凭据采集 32 MiB）直接判失败，防恶意 agent 撑爆内存。
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tracing::warn;
@@ -279,9 +279,21 @@ impl TrackerState {
     }
 }
 
+/// 进程内唯一的 BOF 分片重组表。
+///
+/// 注册闭包在 `dispatch` 子树里各自新建一张表后，`execute_agent_task` 拿不到；
+/// 而入队复位必须命中回调侧正在用的那张表。单进程单用户模式下全局共用一份即可，
+/// 重组键是 `(agent_id, request_id, kind)`，不会跨 agent 串片。
+static GLOBAL_BOF_CHUNK_TRACKER: OnceLock<BofChunkTracker> = OnceLock::new();
+
+/// 取进程内共享的分片重组表。
+pub(crate) fn global_bof_chunk_tracker() -> &'static BofChunkTracker {
+    GLOBAL_BOF_CHUNK_TRACKER.get_or_init(BofChunkTracker::new)
+}
+
 /// 跨回调保存的分片重组表。克隆共享同一张表。
 #[derive(Clone, Default)]
-pub(super) struct BofChunkTracker {
+pub(crate) struct BofChunkTracker {
     inner: Arc<Mutex<TrackerState>>,
 }
 
@@ -393,7 +405,7 @@ impl BofChunkTracker {
     ///
     /// `BOF_RAN_OK` 到达时调用：正常结束不该还有半截分片，有就说明 agent
     /// 中途失败，残留必须清掉。
-    pub(super) fn discard_request(&self, agent_id: u32, request_id: u32) -> usize {
+    pub(crate) fn discard_request(&self, agent_id: u32, request_id: u32) -> usize {
         let mut state = match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),

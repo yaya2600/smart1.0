@@ -175,6 +175,8 @@ export const CMD = {
   remoteSshRead: "remote_ssh_read",
   /** RDP 键鼠事件（人工与 AI 共用同一条通道）。 */
   remoteRdpInput: "remote_rdp_input",
+  /** 取一次远端光标状态；null 表示这一轮没有新状态。 */
+  remoteRdpPointer: "remote_rdp_pointer",
   /** SFTP：列目录（参数 sessionId / path）。 */
   remoteSftpList: "remote_sftp_list",
   /** SFTP：按偏移读一段（参数 sessionId / path / offset / len），返回 base64。 */

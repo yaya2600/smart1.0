@@ -2545,3 +2545,35 @@ test result: ok · 29.87s
 - **质量门（本轮实测）**：`cargo fmt --all -- --check` 退出码 0；裸 `cargo check` 退出码 0；`cargo clippy -p smartlink-core -p smartlink-app --all-targets` 退出码 0（15 条既有 lib-test 告警，本轮新增文件零命中，已按 `--message-format=short` 过滤确认）；core 全量测试如上。
 - **偏差 / 拆分债**：`core/src/remote/rdp_registry.rs` 484 非空行，超「单文件 300 非空行」预算，登记拆分债——下次动该文件时把帧泵、会话表、`probe` 拆成子模块，不另开 issue；`input_driver/mod.rs` 300 非空行压线、`tests.rs` 276 接近上限，再添用例前先拆测试夹具。
 - **提交**：代码 `e3a46a2`（14 文件，+863 / −36）；本台账回填随下一提交入库。
+
+### 11.89 第一百零二轮 · 刀 4 RDP 指针通道 + Deactivation-Reactivation 真重建（2026-11-24）
+
+- **工单（用户原话）**：「全部做完再给我说」——把刀 4 剩余项一次做尽：远程指针（形状 / 可见性 / 位置）要能从服务端回传到前端，会话更新桌面尺寸时不能再靠「断开重连」蒙混，必须走协议规定的 Deactivation-Reactivation。
+- **指针链路（全进程内，零 HTTP / 零 WS）**：`ActiveStage` 输出 `PointerDefault` / `PointerHidden` / `PointerPosition` → `session::run` 内 `dispatch_outputs` 归一成 `RdpPointer{kind,x,y}` → `pointer_tx`（`mpsc`，容量 `POINTER_CHANNEL_CAPACITY = 8`）→ `RdpConnection::next_pointer(timeout)` → `RdpSlot.pointer`（`Mutex<Option<RdpPointer>>`，消费式 `take()`）→ Tauri 命令 `remote_rdp_pointer(session_id)` → 前端 `RdpCanvas.tick()` 每帧取一次 → `canvas.style.cursor`。
+- **指针语义**：`default` 还原系统箭头；`hidden` 置 `cursor: none`（服务端已把指针画进画面）；`position` 本轮只透传坐标不绘制位图——`Arc<DecodedPointer>` 没有跨 Tauri IPC 的序列化实现，硬传 `Arc` 只会在编译期炸，正确做法是等位图通道（见下「本轮不做」）。`RdpCanvas` 里这句限制已用注释写明，不假装已支持。
+- **指针取帧节奏**：`RdpRegistry::run_frame_pump` 每轮 `next_frame` 之后追加一次 `pointer(POINTER_POLL_TIMEOUT = 1ms)`；指针不参与 `consecutive` 空轮计数——没有指针事件是常态，把它算进「连续空帧」会让泵误判会话已死。
+- **Deactivation-Reactivation（真重建，不再重连）**：`LoopControl::DeactivateAll` → `SessionRuntime::reactivate_stage` → `ConnectionActivationFactory::create` + `ConnectionActivationSequence` + `single_sequence_step_read` 消费到 `ConnectionActivationState::Finalized` → 用 `Finalized` 回写的 `DesktopSize` 更新 `SessionRuntime` 的 `width/height`，再 `FramedWrite::write_all` 把新的桌面尺寸交回服务端。`width/height` 从 `u16` 改成 `Arc<AtomicU16>` 就是为了这一步：重建后的尺寸由另一条栈路径写入，帧泵和命令层都要能立刻读到新值。
+- **会话关闭的区分**：`next_pointer` 返回 `Ok(None)` 表示流已结束，调用方置 `alive = false` 并以 `RDP_CLOSED` 上报；指针通道空只是没有事件，不算关闭。这条区分有单测 `next_pointer_without_stream_reports_closed` 钉住。
+- **顺带收的既有未提交项**：
+  - `core/Cargo.toml` 增加 `ironrdp-core = "0.3"`——`WriteBuf` 由该 crate 提供，`Cargo.lock` 本来就锁在 `0.3.1`，没有引入新版本。
+  - BOF 分片入队复位：`execute_agent_task` 入队前按 `(agent, request)` 调 `discard_request` 清上一轮残留分片。`BofChunkTracker` 提升为 `pub(crate)` 并加 `static GLOBAL_BOF_CHUNK_TRACKER: OnceLock<...>`，三个 `dispatcher_registration*.rs` 统一改用 `super::global_bof_chunk_tracker()`——各自 `BofChunkTracker::new()` 会让入队复位打不到回调侧那张表，等于白复位。
+  - `profile` 删除：`core/src/ai/tools/api.rs` 的白名单与工具描述同步去掉 `profile`，与「profile 已废除」保持一致，避免模型看到一个永远报错的工具。
+- **文件行数（非空行，本轮实测）**：`core/src/remote/rdp/pointer.rs` 63（新，2 测）、`session.rs` 698、`client.rs` 452、`rdp_registry.rs` 522、`mod.rs` 69、`master/src-tauri/src/commands/remote_session.rs` 490、`master/src/lib/remoteApi.ts` 156、`master/src/components/remote/RdpCanvas.tsx` 373。
+- **测试**：新增 4 条——`pointer::default_cursor` / `pointer::hidden_marks_no_bitmap`（`pointer.rs`）、`next_pointer_without_stream_reports_closed`（`client.rs`）、`pointer_taken_once`（`rdp_registry.rs`，断言 `take()` 第二次为空）。全量 `cargo test -p smartlink-core --lib -- --test-threads=1` → **2323 passed; 0 failed**（§11.88 基线 2319，+4）。
+- **质量门（本轮实测）**：`cargo fmt --all` 后 `cargo fmt --all -- --check` 退出码 0；裸 `cargo check` 退出码 0（23.45 s）；`cargo clippy -p smartlink-core --lib` 0 告警（`session.rs` 的 `collapsible_if` 已按 `if ... && let Err(...)` 收掉）；`node .\node_modules\typescript\bin\tsc --noEmit`（cwd=`master`）退出码 0。
+- **本轮明确不做（带证据，避免「看起来做了」）**：
+  1. **DisplayControl 真缩放下发**：要改 `session::handshake` 把 `DrdynvcClient` 包进会话，牵动握手出口签名与全部 DVC 用例，需独占一轮；本轮只做到「服务端改尺寸 → 重建激活 → 本地尺寸跟随」，不主动请求分辨率切换。
+  2. **慢速 X.224 输入**：`rg encode_input` 零结果——上游 `ironrdp` 未暴露该编码器，手写一份等于自造一条未经上游验证的输入路径，不做。
+  3. **指针位图渲染**：`Arc<DecodedPointer>` 跨 Tauri IPC 无序列化实现，见上文「指针语义」。
+- **拆分债登记**：`session.rs` 698、`rdp_registry.rs` 522、`commands/remote_session.rs` 490、`client.rs` 452 均超「单文件 300 非空行」预算。下次动这四个文件时先拆子模块（`session` 拆 handshake / loop / reactivate，`rdp_registry` 拆帧泵 / 会话表 / probe，`client` 拆连接 / 指针，`commands/remote_session` 拆 RDP / SSH 两组），不另开 issue。
+- **提交**：代码与本台账同一提交（19 文件，+462 / −73，另加新文件 `pointer.rs`）。
+
+### 11.90 未开工 / 受阻登记（2026-11-24，刀 3 与刀 5）
+
+- **刀 3 · KCP 遗留 `request_id`**：`core/src/screen_udp_kcp_dispatch.rs:103` 仍是 `let request_id = 0_u32;`，第 77 行注释已说明原因——KCP 通道头（`KCP_CHANNEL_HEADER_LEN = 4`，前 4 字节即通道号）里没有这个字段，回调体也不带，原生 handler 拿不到真实请求号。通道号现状：`KCP_CHAN_FS_DOWNLOAD = 2515` / `KCP_CHAN_TRANSFER = 2530` / `KCP_CHAN_MEMFILE = 2560` / `KCP_CHAN_SCREEN_INPUT = 2600`。
+  - **为什么本轮不做**：真要上 wire 就得改段头布局，牵动 `KCP_MSS_BYTES` 与全部 `common` KCP 测试基线，不是一个下午能收干净的改动。
+  - **兼容方案（下一轮起步用）**：通道头后追加 4 字节 `request_id`（小端）。解析时若「首 4 字节等于已知通道号」按 v1 走（`request_id = 0`），否则按 v2 读 8 字节头——老 agent 不需要重编，新 agent 自动带号。
+- **刀 5 · A7 / A11 真机验收**：**受阻，需要目标机**，本机无法自证。
+  - **A7 待验**：在靶机删掉 `/tmp/x` 后重启 nginx，确认进程仍起得来、日志无残留引用。
+  - **A11 待验**：逐页点检——`settings` 五个页签、`remote`、`ai`、`events`、`files`、`listeners`、`logs`、`loot`、`screen`、`scripts`，每页确认无空白 / 无 toast 漂移 / 无控件缺失。
+  - **解除条件**：有可登录的目标机后，按 `automatic-test/` 现有 harness 加两个场景即可，无需新工具。

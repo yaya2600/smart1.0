@@ -6,7 +6,8 @@
 //! - [`client`]：对外无状态句柄（命令通道 + 帧通道 + 原子量）；
 //! - `session`：独占 socket 的会话任务，驱动 ironrdp `ActiveStage` 收帧、写输入；
 //! - `config`：ironrdp 协商配置（42 字段）的组装，只给 [`session`] 用，不对外暴露。
-//! - [`frame_jpeg`]：RGBA 快照转 JPEG，供命令层按需编码回前端。
+//! - [`frame_jpeg`]：RGBA 快照转 JPEG，供命令层按需编码回前端；
+//! - [`pointer`]：远端指针状态（默认 / 隐藏 / 坐标），供前端决定系统光标可见性。
 //!
 //! 当前状态：TCP 建连、RDP 协商、TLS 与 CredSSP、收帧、输入、缩放、断开
 //! 全部接在 ironrdp `ActiveStage` 上；句柄与 socket 读写分离，可跨任务共享。
@@ -20,6 +21,8 @@ pub mod error;
 pub mod frame;
 /// RGBA 快照转 JPEG 的纯 CPU 编码路径；命令层直接调用。
 pub mod frame_jpeg;
+/// 远端指针状态快照；会话层提炼，命令层原样转给前端。
+pub mod pointer;
 /// 独占 socket 的会话任务；只给 [`client`] 用，不对外暴露。
 mod session;
 
@@ -29,6 +32,7 @@ pub use error::{
     RDP_PROTOCOL_ERROR, RDP_TLS_FAILED, RdpError,
 };
 pub use frame::RdpFrame;
+pub use pointer::{RdpPointer, RdpPointerKind};
 
 use std::fmt;
 
