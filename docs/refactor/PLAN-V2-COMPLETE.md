@@ -2390,4 +2390,4 @@ test result: ok · 29.87s
   1. D-7 / D-8：RDP 只有 TCP 建连与输入编码，X.224/MCS/TLS 协商、像素解码、FastPath 写流、`displaycontrol` resize 全未实现（`core/src/remote/rdp/client.rs` 内注释自述）。依赖已就位：`ironrdp-connector 0.12` / `ironrdp-session 0.13` / `ironrdp-tls 0.3.0`（TLS provider 用 `common::tls` 的 aws-lc-rs）。
   2. C6：`perception.rs` 算法层与 12 条单测已在，但 `core/src/ai/tools/screen/mod.rs` 的 rung 0–4 阶梯还没接；接完才算 C6 完成。
   3. A7 / A11 的真机手工项仍缺靶机（删远端文件并重启 nginx、逐页点检）。
-- **提交**：见本轮 commit（台账与代码同一提交）。
+- **提交**：`48c5bd0`（121 文件 / +23877 −1619，台账与代码同一提交；推送经 `127.0.0.1:7890` 代理完成，`origin/main` 已同步）。
