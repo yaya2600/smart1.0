@@ -2304,11 +2304,12 @@ test result: ok · 29.87s
 | C3 `skill_delete`：软删进 `.history`，不物理清 | `PLAN-AI-EXTENSIONS.md §2.4` | M3 | 已完成 |
 | C4 记忆合一：`ts_ai_knowledge` 一次性迁 `ts_ai_memory` 的 `global` 后留表不读；自动蒸馏改写 `ts_ai_memory`；新增 `memory_forget`（按 id 或 scope+title 精确软删）；`knowledge_search` 保留为 `memory_search` 别名 | `AI-REMOTE-DESIGN.md §12.9:448-487` | M3 | 已完成 |
 | C5 `redact.rs` 两处挂载、15 种凭据形态遮盖（`redact.rs:20` 实测 15 条） | `AI-REMOTE-DESIGN.md §7:238-252` | M3 | 已完成 |
-| C6 感知阶梯（默认最高档）+ 无模型在环 `fastlane-plan` | `AI-REMOTE-DESIGN.md §4-§5`（阶梯全通：`core/src/ai/perception.rs` 696 非空行 / 13 测；`core/src/ai/tools/screen/mod.rs` 275 非空行已按 rung 0..4 调 `perception::perceive`，见 48c5bd0；剩 `fastlane-plan` 执行器（M6）未开工，工具形态与用例待定） | M3 / M6 | 进行中 |
+| C6 感知阶梯（默认最高档）+ 无模型在环 `fastlane-plan` | `AI-REMOTE-DESIGN.md §4-§5`、`§9`（阶梯全通：`core/src/ai/perception.rs` 696 非空行 / 13 测；`screen/mod.rs` 275 非空行已按 rung 0..4 调 `perception::perceive`，见 48c5bd0。`fastlane-plan` 已落：`core/src/ai/tools/screen/plan.rs` 208 非空行（格式解析 / 32 步上限 / 未知字段即拒）、`plan_run.rs` 280 非空行（`PlanDriver` + `execute` 失败即停 + 零模型回调）、工具面第 35 个 `screen_plan`；8 条测试覆盖用户确认的 5 类用例） | M3 / M6 | 已完成 |
 | C7 MCP 客户端：`core/src/ai/mcp/{mod,config,transport,client}.rs`；工具名 `mcp__<server>__<tool>`；单 server 崩溃不影响主循环 | `PLAN-AI-EXTENSIONS.md §3:130-243` | M3.5 | 已完成 |
 | C8 MCP 配置进 `ts_settings`：`ai.mcp_servers_json` / `ai.mcp.secret.*`，不进 profile | `PLAN-AI-EXTENSIONS.md §3.2:152-181` | M3.5 | 已完成 |
 | C9 四个管理工具 `mcp_list_servers` / `mcp_add_server` / `mcp_remove_server` / `mcp_refresh` | `PLAN-AI-EXTENSIONS.md §3.4`、`§3.6:218-228` | M3.5 | 已完成 |
 | C10 工时：技能 +2 人天、MCP +3 人天；M1.6 由 2.5 改 3 人天，总盘 5–6 周 | `PLAN-AI-EXTENSIONS.md §7:277-288` | M3 / M3.5 | 未开工 |
+| C11 `fastlane-plan` 真实驱动：把远程键鼠（RDP `rdp_registry::input` / AgentExec 键鼠命令）接到 `PlanDriver`，并按 `expect` 采样 rung 4 截图判定；未接前非空计划固定报 `REMOTE_INPUT_UNAVAILABLE`，一步不发 | `AI-REMOTE-DESIGN.md §5:147-156`、`§9` | M6 | 未开工 |
 
 #### D 组 · 远程 SSH / RDP（M0–M5）
 
@@ -2496,3 +2497,22 @@ test result: ok · 29.87s
 - **提交**：代码 `ab063ce`（5 文件：`rdp/client.rs`、`rdp/mod.rs`、`rdp/frame_jpeg.rs`、`rdp/session.rs`、`rdp_registry.rs`）；本台账回填随下一提交入库。
 - **D-9 遗留（本轮不做）**：DisplayControl 真实缩放下发、Deactivation-Reactivation 重建激活序列、
   指针位图渲染到前端、慢速（X.224）输入通道。
+### 11.86 第九十九轮 · M6 `fastlane-plan` 用例确认与执行器落地（2026-11-24）
+
+- **工单（用户原话）**：「确认 M6 `fastlane-plan` 用例设计，说人话」。
+- **人话五条（用户已认）**：
+  1. 三步固定流程，每步都等到该等的东西 → 一次跑完，中间不回头问模型。
+  2. 第二步等不到（比如窗口没出来）→ 就停在这一步，回报「做完 1 步、第 2 步失败、原因」。
+  3. 计划是空的 → 直接算完成，什么也不做。
+  4. 超时填 0 或填过界、动作名拼错 → 门口就退回，一个动作都不发。
+  5. 十步固定流程（开始菜单 → cmd → 回车 → 输入 → 回车…）在假驱动上一次跑完：驱动被调用次数 == 步数，模型被回调次数 == 0。
+- **行为约定**：失败即停，不重试、不回退；有分支的流程（「如果弹窗就点否」）不进 plan，走正常工具循环。
+- **产物**：
+  - `core/src/ai/tools/screen/plan.rs` 208 非空行：`StepAction`（click/type/key/wait）、`Step`、`Plan`、`parse_plan`；`MAX_PLAN_STEPS=32`、`DEFAULT_STEP_TIMEOUT_SECS=30`；未知字段、缺 `action`、`timeout=0` 或越界、非 Wait 步 `target` 为空，全部在解析期拒。
+  - `core/src/ai/tools/screen/plan_run.rs` 280 非空行：`PlanDriver` trait（装箱 `DispatchFuture`，dyn 兼容）、`StepOutcome`、`PlanReport{Settled,Failed}`、`execute`；`UnavailableDriver` 作为键鼠通道未接通时的占位驱动。
+  - `core/src/ai/tools/screen/mod.rs` 299 非空行：新增 `run_plan`，把解析结果交给 `execute` 统一出口；空计划回 `settled`，非空计划由占位驱动在第一步报 `REMOTE_INPUT_UNAVAILABLE`，保证「不假装能键鼠注入」。
+  - `core/src/ai/tools/mod.rs` 1652 非空行：工具面 34 → 35，新增 `TOOL_SCREEN_PLAN = "screen_plan"`、`definitions()` schema（`steps` 数组 ≤32，`additionalProperties:false`）、`call()` 分支。
+- **测试**：`ai::tools::screen` 14 条全过，其中新增 8 条（plan 3 + plan_run 5），覆盖上述 5 类用例 + 驱动报错立即停止（断言错误码 `REMOTE_GONE`）。
+- **质量门（本轮实测）**：`cargo fmt --all --check` 通过；`cargo clippy -p smartlink-core` 0 告警；裸 `cargo check` 通过；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2295 passed; 0 failed**。
+- **下一刀（C11）**：把真实键鼠接到 `PlanDriver`（优先 `core/src/remote/rdp_registry.rs:147` 的 `input`；Windows 本机 / agent 侧走 `CoreCommand` 键鼠命令），并把 `expect` 判定接 rung 4 截图采样。键盘注入必须落地，不接受只做鼠标。
+- **提交**：代码 `90cbb64`（4 文件：`plan.rs` 208 非空行、`plan_run.rs` 280 非空行、`screen/mod.rs` 299 非空行、`ai/tools/mod.rs` 1652 非空行）；本台账回填随下一提交入库。
