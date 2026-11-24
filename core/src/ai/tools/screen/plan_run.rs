@@ -1,8 +1,9 @@
 //! `screen_plan` 的本地执行器：按步驱动，全流程不回调模型。
 //!
 //! 为什么与解析分开：这里要 await 传输层，`plan.rs` 只做纯函数，
-//! 两边各自守行数、各自测试。任一步 `expect` 不满足立即停止，
-//! 不重试、不回退，把已完成步数与失败原因原样交回模型。
+//! 两边各自守行数、各自测试。任一步驱动报错立即停止；本轮 `expect`
+//! 只作步间等待上限，不做画面判定。不重试、不回退，把已完成步数与
+//! 失败原因原样交回模型。
 
 use tracing::debug;
 
@@ -27,7 +28,8 @@ impl StepOutcome {
     #[cfg(test)]
     pub(super) const SATISFIED: Self = Self { satisfied: true, detail: None };
 
-    /// 失败并带上原因。
+    /// 失败并带上原因；生产驱动不发失败步，只有测试构造。
+    #[cfg(test)]
     pub(super) fn unmet(detail: impl Into<String>) -> Self {
         Self { satisfied: false, detail: Some(detail.into()) }
     }
@@ -60,7 +62,7 @@ pub(super) enum PlanReport {
         failed_step: usize,
         /// 失败原因。
         reason: String,
-        /// 驱动返回的稳定错误码；只是 xpect 不满足时为空。
+        /// 驱动返回的稳定错误码；只是 expect 不满足时为空。
         code: Option<String>,
     },
 }
@@ -114,26 +116,6 @@ pub(super) async fn execute<D: PlanDriver + ?Sized>(driver: &D, plan: &Plan) -> 
         }
     }
     PlanReport::Settled { completed }
-}
-
-/// 键鼠通道未接通时的占位驱动：第一步就报同一个稳定错误码。
-///
-/// 为什么留着它而不是在 `run_plan` 里直接 return：
-/// 执行器与驱动接口在这一刀就固定下来，第二刀只需换掉这个类型，
-/// 计划解析、失败即停、步数汇报这几条行为已经在同一条路径上跑过。
-pub(super) struct UnavailableDriver;
-
-impl PlanDriver for UnavailableDriver {
-    fn perform<'a>(
-        &'a self,
-        _step: &'a Step,
-    ) -> DispatchFuture<'a, Result<StepOutcome, ToolError>> {
-        Box::pin(async {
-            Ok(StepOutcome::unmet(
-                "远端键鼠通道尚未接通：计划已通过格式校验，动作一步未发；请改用 agent_exec 取 stdout",
-            ))
-        })
-    }
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ const PLAN_HELP: &str = "计划格式：{\"steps\":[{\"action\":\"click|type|key
 /// 一个步骤要做的动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StepAction {
-    /// 点击目标控件或坐标。
+    /// 点击远端桌面坐标（本轮只支持 `x,y` 像素，传控件名会明确报错）。
     Click,
     /// 在当前焦点处输入文本。
     Type,

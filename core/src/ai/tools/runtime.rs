@@ -20,6 +20,7 @@ use std::pin::Pin;
 use serde_json::Value;
 
 use super::super::types::ToolError;
+use crate::remote::input::RdpInputEvent;
 
 /// 核心命令的异步返回盒子。
 ///
@@ -143,6 +144,15 @@ pub enum CoreCommand {
     SkillDelete {
         /// 技能目录名。
         name: String,
+    },
+    /// 向已打开的 RDP 会话投递一批键鼠事件（`screen_plan` 的唯一出口）。
+    ///
+    /// 事件顺序即执行顺序；会话不存在或不是 RDP 时由 app 层拒绝。
+    RdpInput {
+        /// 目标远程会话号。
+        session_id: u64,
+        /// 按键 / 点击 / 文本事件，按顺序投递。
+        events: Vec<RdpInputEvent>,
     },
 }
 

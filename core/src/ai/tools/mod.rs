@@ -469,11 +469,16 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_SCREEN_PLAN.to_owned(),
-            description: "执行一段固定步骤：按顺序点击 / 输入 / 按键 / 等待，每步可带 expect 观察条件。任一步不满足就立刻停下，回报已完成步数和失败原因，不重试、不回退。只适合没有分支的线性流程；有「如果弹窗就点否」这类判断请走正常工具循环。键鼠通道不可用时会明确报错，不会假装执行。".to_owned(),
+            description: "执行一段固定步骤：通过已打开的 RDP 会话按顺序点击 / 输入 / 按键 / 等待，每步可带 expect 观察条件。任一步不满足就立刻停下，回报已完成步数和失败原因，不重试、不回退。只适合没有分支的线性流程；有「如果弹窗就点否」这类判断请走正常工具循环。鼠标点击用 x,y 像素坐标；本工具不做画面判定，expect 只作步间等待上限。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "已打开的 RDP 远程会话号，来自 session_list"
+                    },
                     "steps": {
                         "type": "array",
                         "maxItems": 32,
@@ -489,7 +494,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                                 },
                                 "target": {
                                     "type": "string",
-                                    "description": "click 填控件名或 `x,y` 坐标；type 填要输入的文本；key 填键名或组合键，例如 Enter、ctrl+esc；wait 可留空"
+                                    "description": "click 填 x,y 像素坐标（本轮不支持控件名）；type 填要输入的文本；key 填键名或组合键，例如 Enter、ctrl+esc；wait 可留空"
                                 },
                                 "expect": {
                                     "type": "string",
@@ -507,7 +512,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                         }
                     }
                 },
-                "required": ["steps"]
+                "required": ["sessionId", "steps"]
             }),
         },
         ToolDefinition {
@@ -1206,7 +1211,7 @@ pub async fn call(
         TOOL_WORKSPACE_EDIT => workspace::run_edit(args).await,
         TOOL_RESULT_READ => super::results::run_read(args, context.result_page_bytes),
         TOOL_SCREEN_READ => screen::run(core, args, context.vision).await,
-        TOOL_SCREEN_PLAN => screen::run_plan(args).await,
+        TOOL_SCREEN_PLAN => screen::run_plan(core, args).await,
         TOOL_MEMORY_SEARCH => memory::run_search(context, args).await,
         TOOL_MEMORY_WRITE => memory::run_write(context, args).await,
         TOOL_MEMORY_FORGET => memory::run_forget(context, args).await,

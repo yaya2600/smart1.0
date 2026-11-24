@@ -1,12 +1,13 @@
 //! 远程目标（SSH / RDP）会话命令：Tauri 命令层与 AI 工具层都只组包，统一走
 //! `CoreCommand::SessionCommand` 落到本文件，规则只有一份。
-//! 覆盖：list_targets / ssh_exec / session_list / target_upsert / target_delete /
+//! 覆盖：list_targets / ssh_exec / session_list / rdp_input / target_upsert / target_delete /
 //! ssh_open|read|write|resize|close / session_close。
 
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use smartlink_core::ai::types::ToolError;
+use smartlink_core::remote::input::RdpInputEvent;
 use smartlink_core::remote::ssh::{SshAuth, SshClient};
 use smartlink_core::remote::targets::{parse_protocol, protocol_as_str};
 use smartlink_core::remote::{
@@ -503,4 +504,28 @@ fn session_list(core: &Core) -> Result<Value, ToolError> {
         })
         .collect();
     Ok(json!({ "sessions": sessions }))
+}
+
+/// 向已打开的 RDP 会话批量投递键鼠事件（AI 工具层 `screen_plan` 的唯一出口）。
+///
+/// 只服务图形桌面：SSH 会话直接拒绝，避免 AI 把像素坐标打到终端上。
+pub(super) async fn rdp_input(
+    core: &Core,
+    session_id: u64,
+    events: Vec<RdpInputEvent>,
+) -> Result<Value, ToolError> {
+    let info = core
+        .remote
+        .get(RemoteSessionId(session_id))
+        .ok_or_else(|| ToolError::not_found(format!("远程会话 {session_id} 不存在")))?;
+    if !matches!(info.protocol, RemoteProtocol::Rdp) {
+        return Err(ToolError::invalid("该会话不是 RDP，输入通道只服务图形桌面"));
+    }
+    let sent = events.len();
+    core.remote_rdp
+        .input(session_id, events)
+        .await
+        .map_err(|error| ToolError::api(error.code(), format!("投递 RDP 键鼠事件失败：{error}")))?;
+    tracing::info!(target: REMOTE_LOG_TARGET, session_id, sent, "已投递 RDP 键鼠事件");
+    Ok(json!({ "sessionId": session_id, "sent": sent }))
 }

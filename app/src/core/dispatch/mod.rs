@@ -134,6 +134,9 @@ impl CoreDispatch for Core {
                 | CoreCommand::SkillRead { .. }
                 | CoreCommand::SkillWrite { .. }
                 | CoreCommand::SkillDelete { .. }) => skills::dispatch(self, cmd).await,
+                CoreCommand::RdpInput { session_id, events } => {
+                    remote::rdp_input(self, session_id, events).await
+                }
                 CoreCommand::SessionCommand { command, params } => {
                     session(self, &command, &params).await
                 }

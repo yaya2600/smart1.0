@@ -4,8 +4,7 @@
 //! [`crate::ai::perception`]，不再维护第二套像素路径。模型用 `rung`
 //! 自己选档：0/1 只回 JSON，2 缩到长边 1024，3 按 region 裁剪，
 //! 4（默认）按脏矩形并集裁剪。本工具没有帧间差分源，rung 4 的脏矩形
-//! 恒为空，按既定行为退回整帧。单 run 硬上限
-//! [`super::MAX_SCREEN_READ_PER_RUN`] 次。
+//! 恒为空，按既定行为退回整帧。单 run 硬上限 [`super::MAX_SCREEN_READ_PER_RUN`] 次。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,6 +20,7 @@ use super::workspace;
 use super::{Args, DEFAULT_TASK_TIMEOUT_SECS, MAX_TASK_TIMEOUT_SECS};
 
 mod decode;
+mod input_driver;
 mod plan;
 mod plan_run;
 
@@ -120,25 +120,22 @@ pub async fn run(
     Ok(ToolOutcome::with_image(payload, output.mime.to_owned(), &output.bytes))
 }
 
-/// 执行一次 `screen_plan`：先整体校验，再按步驱动。
-///
-/// 键鼠通道还没接进工具层，这里先把计划格式锁死：非空计划明确报
-/// `REMOTE_INPUT_UNAVAILABLE`，一步动作都不会发出；空计划直接算完成。
-/// 等传输层接通后只需把这个分支换成真实驱动。
-pub async fn run_plan(args: &Value) -> Result<ToolOutcome, ToolError> {
+/// 执行一次 `screen_plan`：按 `sessionId` 走真实 RDP 键鼠通道；任一步失败即停。
+pub async fn run_plan(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutcome, ToolError> {
+    let session_id = Args::new(args)
+        .optional_u64("sessionId", 1, u64::MAX)?
+        .ok_or_else(|| ToolError::invalid("缺少正整数参数 `sessionId`"))?;
     let plan = plan::parse_plan(args)?;
     let total = plan.steps.len();
-    let report = plan_run::execute(&plan_run::UnavailableDriver, &plan).await;
+    let driver = input_driver::RemoteInputDriver::new(core, session_id);
+    let report = plan_run::execute(&driver, &plan).await;
     match &report {
         plan_run::PlanReport::Settled { completed } => Ok(ToolOutcome::text(json!({
-            "status": "settled",
-            "summary": report.summary(),
-            "completed": completed,
-            "steps": total,
+            "status": "settled", "summary": report.summary(), "completed": completed, "steps": total,
         }))),
         plan_run::PlanReport::Failed { code, failed_step, .. } => Err(ToolError::api(
-            code.clone().unwrap_or_else(|| "REMOTE_INPUT_UNAVAILABLE".to_owned()),
-            format!("第 {failed_step} 步未执行：{}", report.summary()),
+            code.clone().unwrap_or_else(|| "REMOTE_INPUT_FAILED".to_owned()),
+            format!("第 {failed_step} 步失败：{}", report.summary()),
         )),
     }
 }
