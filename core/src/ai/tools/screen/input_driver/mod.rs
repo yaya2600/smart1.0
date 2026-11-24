@@ -3,10 +3,11 @@
 //!
 //! 为什么单独成文件：`plan_run.rs` 只定义执行器与驱动接口，这里只做
 //! 「计划步骤 → 远端 wire 事件」的翻译与校验；两边各自守行数、各自测试。
-//! 本轮不做画面判定：`expect` 只当步间等待上限（固定 settle），帧比对
-//! 留给下一刀接入 `perception`，因此这里不会假装「看」到了什么。
+//! `expect` 有值时做画面判定：先把当前帧记为基准，再发输入事件，然后轮询
+//! [`CoreCommand::RdpProbe`] 直到整帧或指定区域出现变化；没有 `expect`
+//! 时保持旧行为（发完事件按 settle 等待，零画面探测），不会假装「看」到了什么。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::debug;
 
@@ -14,16 +15,24 @@ use crate::ai::types::ToolError;
 use crate::remote::input::{RdpInputEvent, RdpMouseButton};
 
 use super::super::runtime::{CoreCommand, CoreDispatch, DispatchFuture};
+use super::expect;
 use super::plan::{Step, StepAction};
 use super::plan_run::{PlanDriver, StepOutcome};
+
+mod probe;
 
 /// 日志目标与其他 AI 运行期模块一致，便于按 `smartlink_ai` 过滤。
 const LOG_TARGET: &str = "smartlink_ai";
 /// 一步发出后固定等待的毫秒数。
 ///
 /// 250 ms 是「给远端一点时间把结果画出来」的折中值：太短会让下一步点到旧画面，
-/// 太长会让一段 20 步的流程多等好几秒。真正的条件判定在下一刀用帧比对实现。
+/// 太长会让一段 20 步的流程多等好几秒。有 `expect` 时这只是轮询前的缓冲，
+/// 真正的判定由 [`probe`] 按帧号轮询完成。
 const STEP_SETTLE_MS: u64 = 250;
+/// 画面判定的轮询间隔毫秒数。
+///
+/// 200 ms 与 RDP 帧到达节奏同量级：再密只是空转查重，再疏会让一步多等半秒以上。
+const PROBE_POLL_MS: u64 = 200;
 /// 组合键分隔符：`ctrl+shift+esc` 按它拆开。
 const KEY_SEPARATOR: char = '+';
 /// 坐标分隔符：`click` 的目标写成 `x,y`。
@@ -48,18 +57,21 @@ pub(super) struct RemoteInputDriver<'a> {
     session_id: u64,
     /// 每步发出后等待的毫秒数；测试里置 0，避免真的睡。
     settle_ms: u64,
+    /// 画面判定的轮询间隔毫秒数；测试里置 0，轮询改走最小让步。
+    probe_poll_ms: u64,
 }
 
 impl<'a> RemoteInputDriver<'a> {
     /// 生产入口：固定使用 [`STEP_SETTLE_MS`]。
     pub(super) fn new(core: &'a dyn CoreDispatch, session_id: u64) -> Self {
-        Self { core, session_id, settle_ms: STEP_SETTLE_MS }
+        Self { core, session_id, settle_ms: STEP_SETTLE_MS, probe_poll_ms: PROBE_POLL_MS }
     }
 
-    /// 测试用构造：把 settle 置 0，用例不必等真实时间。
+    /// 测试用构造：把 settle 与轮询间隔都置 0，用例不必等真实时间。
     #[cfg(test)]
     fn without_settle(mut self) -> Self {
         self.settle_ms = 0;
+        self.probe_poll_ms = 0;
         self
     }
 }
@@ -67,26 +79,87 @@ impl<'a> RemoteInputDriver<'a> {
 impl PlanDriver for RemoteInputDriver<'_> {
     fn perform<'a>(&'a self, step: &'a Step) -> DispatchFuture<'a, Result<StepOutcome, ToolError>> {
         Box::pin(async move {
+            // expect 先解析：不支持的写法必须在发任何命令之前失败，否则会先把
+            // 键鼠事件打到远端，再回头说「我不知道怎么判定」。
+            let expect = match step.expect.as_deref() {
+                Some(raw) => Some(expect::parse(raw)?),
+                None => None,
+            };
             let events = build_events(step)?;
-            // wait 步不产生事件，只按 settle 给远端一点时间；不向核心发空命令。
-            if !events.is_empty() {
-                let sent = events.len();
-                self.core
-                    .dispatch(CoreCommand::RdpInput { session_id: self.session_id, events })
+            let Some(expect) = expect else {
+                // 没有 expect：保持旧行为，零画面探测。
+                self.send_events(step, &events).await?;
+                self.settle().await;
+                return Ok(StepOutcome { satisfied: true, detail: None });
+            };
+
+            // 超时预算覆盖本步的「等基准 + 发动作 + 等变化」全过程。
+            let deadline = Instant::now() + Duration::from_secs(step.timeout_secs);
+            let rect = expect.rect();
+            let baseline_ready = probe::wait_baseline(
+                self.core,
+                self.session_id,
+                rect,
+                deadline,
+                self.probe_poll_ms,
+            )
+            .await?;
+            if !baseline_ready {
+                return Ok(StepOutcome {
+                    satisfied: false,
+                    detail: Some(format!("{} 秒内没有收到可作基准的画面", step.timeout_secs)),
+                });
+            }
+
+            self.send_events(step, &events).await?;
+            self.settle().await;
+
+            let changed =
+                probe::wait_change(self.core, self.session_id, rect, deadline, self.probe_poll_ms)
                     .await?;
-                debug!(
-                    target: LOG_TARGET,
-                    session_id = self.session_id,
-                    action = step.action.as_str(),
-                    sent,
-                    "计划步骤已提交键鼠事件"
-                );
+            if changed {
+                return Ok(StepOutcome { satisfied: true, detail: None });
             }
-            if self.settle_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(self.settle_ms)).await;
-            }
-            Ok(StepOutcome { satisfied: true, detail: None })
+            Ok(StepOutcome {
+                satisfied: false,
+                detail: Some(format!(
+                    "画面在 {} 秒内没有达到 expect 描述的变化（{}）",
+                    step.timeout_secs,
+                    expect.describe()
+                )),
+            })
         })
+    }
+}
+
+impl RemoteInputDriver<'_> {
+    /// 发一批输入事件；空批次（wait 步）不向核心发空命令。
+    async fn send_events(&self, step: &Step, events: &[RdpInputEvent]) -> Result<(), ToolError> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let sent = events.len();
+        self.core
+            .dispatch(CoreCommand::RdpInput {
+                session_id: self.session_id,
+                events: events.to_vec(),
+            })
+            .await?;
+        debug!(
+            target: LOG_TARGET,
+            session_id = self.session_id,
+            action = step.action.as_str(),
+            sent,
+            "计划步骤已提交键鼠事件"
+        );
+        Ok(())
+    }
+
+    /// 动作发出后的固定缓冲；有 expect 时立刻进入轮询也算一种缓冲。
+    async fn settle(&self) {
+        if self.settle_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(self.settle_ms)).await;
+        }
     }
 }
 

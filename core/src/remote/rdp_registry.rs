@@ -20,7 +20,7 @@ use tracing::{error, info, warn};
 
 use crate::remote::REMOTE_LOG_TARGET;
 use crate::remote::input::RdpInputEvent;
-use crate::remote::rdp::error::{RDP_CLOSED, RDP_IO_ERROR, RdpError};
+use crate::remote::rdp::error::{RDP_CLOSED, RDP_IO_ERROR, RDP_PROTOCOL_ERROR, RdpError};
 use crate::remote::rdp::{RdpConnectOptions, RdpConnection, RdpFrame};
 
 /// 命令层按全路径 `remote::rdp_registry::encode_frame_jpeg` 引用；
@@ -46,6 +46,18 @@ pub const FRAME_PUMP_MAX_ERRORS: u32 = 150;
 /// 窗口并看到 `alive = false`。超时说明任务卡在别处，直接 abort。
 const PUMP_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// 判定「画面变了」的变化像素占比阈值：千分之一。
+///
+/// 再低会把抗锯齿、光标闪烁这类单像素抖动当成真变化；再高会漏掉小按钮的
+/// 状态切换。占比大于零即至少有一个像素变化，所以这里只比对比例。
+const CHANGED_RATIO_THRESHOLD: f32 = 0.001;
+
+/// 「会话还没收到第一帧」的稳定错误码。
+///
+/// 画面判定是轮询式的：刚发出动作时基准帧可能还没到，这是瞬态而不是失败，
+/// 调用方看到这个码应当继续等，而不是把步骤判死。
+pub const RDP_FRAME_PENDING: &str = "RDP_FRAME_PENDING";
+
 /// 一条 RDP 会话在连接表里的全部状态。
 ///
 /// `conn` 用 `Option` 是因为关闭时要把 `Arc` 取出来尝试独占（`Arc::try_unwrap`），
@@ -61,6 +73,22 @@ struct RdpSlot {
     alive: AtomicBool,
     /// 帧泵任务句柄；关闭与替换会话时用它 abort，避免孤儿任务继续读 socket。
     pump: Mutex<Option<JoinHandle<()>>>,
+    /// 画面判定的基准帧：`probe(reset = true)` 时写入；随槽关闭一起丢弃。
+    /// 与 `latest` 分开存，判定不能消费帧，否则前端轮询会丢画面。
+    probe_baseline: Mutex<Option<RdpFrame>>,
+}
+
+/// 一次画面判定的结果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeOutcome {
+    /// 本次比较所用基准帧的序号。
+    pub baseline_sequence: u64,
+    /// 当前最新帧的序号；与基准相同表示这一轮还没收到新帧。
+    pub sequence: u64,
+    /// 矩形内变化像素的占比，`0.0..=1.0`。
+    pub changed_ratio: f32,
+    /// 是否达到「画面已变化」的判定阈值。
+    pub changed: bool,
 }
 
 /// 进程内 RDP 连接表。
@@ -94,6 +122,7 @@ impl RdpRegistry {
             last_delivered: AtomicU64::new(0),
             alive: AtomicBool::new(true),
             pump: Mutex::new(None),
+            probe_baseline: Mutex::new(None),
         });
 
         // 先把帧泵句柄装进槽，再把槽插入表：反过来的话 `close` 可能抢在
@@ -138,6 +167,71 @@ impl RdpRegistry {
         }
         slot.last_delivered.store(frame.sequence, Ordering::SeqCst);
         Some(frame.clone())
+    }
+
+    /// 只读最新帧，不改 `last_delivered`：给画面判定和只读观察用。
+    ///
+    /// 与 [`RdpRegistry::frame`] 的区别是「不消费」：连续调用拿到同一序号，
+    /// 之后 `frame` 仍能把这一帧交给前端。
+    pub fn peek_frame(&self, id: u64) -> Option<RdpFrame> {
+        let slot = self.slot(id)?;
+        let latest = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
+        latest.clone()
+    }
+
+    /// 画面变化判定：把当前帧与基准帧比对，返回矩形内的变化像素占比。
+    ///
+    /// - `reset = true`：把当前帧记为基准，本次返回 `changed = false`；
+    /// - `reset = false`：与已有基准比较；还没有基准时按「记基准」处理（同样 `changed = false`）；
+    /// - 会话存在但还没收到第一帧：返回 [`RDP_FRAME_PENDING`]，调用方应当轮询重试；
+    /// - 会话不存在：返回 `RDP_CLOSED`。
+    ///
+    /// 两帧尺寸不同直接判「变了」：远端改了分辨率，屏幕内容必然整体重排。
+    pub fn probe(
+        &self,
+        id: u64,
+        reset: bool,
+        rect: Option<(u16, u16, u16, u16)>,
+    ) -> Result<ProbeOutcome, RdpError> {
+        let slot =
+            self.slot(id).ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话不存在或已关闭"))?;
+        // 两把 std 锁都只在同线程顺序获取，锁内不做 await，不会与帧泵交叉死锁。
+        let latest_guard = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(latest) = latest_guard.as_ref() else {
+            return Err(RdpError::new(RDP_FRAME_PENDING, "RDP 会话还没有收到第一帧"));
+        };
+        let mut baseline_guard =
+            slot.probe_baseline.lock().unwrap_or_else(|poison| poison.into_inner());
+        if reset || baseline_guard.is_none() {
+            // 记基准：本次不判变化，下一步再比。
+            *baseline_guard = Some(latest.clone());
+            return Ok(ProbeOutcome {
+                baseline_sequence: latest.sequence,
+                sequence: latest.sequence,
+                changed_ratio: 0.0,
+                changed: false,
+            });
+        }
+        let baseline = baseline_guard.as_ref().expect("上面已保证基准帧存在");
+        let baseline_sequence = baseline.sequence;
+        let (changed_ratio, changed) =
+            if baseline.width != latest.width || baseline.height != latest.height {
+                // 远端换分辨率：整屏重排，逐像素比较没有意义，直接算可见变化。
+                (1.0_f32, true)
+            } else {
+                match crate::remote::rdp::diff::changed_ratio(baseline, latest, rect) {
+                    Ok(ratio) => (ratio, ratio >= CHANGED_RATIO_THRESHOLD),
+                    Err(error) => {
+                        // 帧缓冲区损坏时不能当成「没变化」，否则 AI 会一直空等；
+                        // 也不能当成「变了」，否则会把坏帧判成功。直接报协议错误。
+                        return Err(RdpError::new(
+                            RDP_PROTOCOL_ERROR,
+                            format!("画面判定失败：{error}"),
+                        ));
+                    }
+                }
+            };
+        Ok(ProbeOutcome { baseline_sequence, sequence: latest.sequence, changed_ratio, changed })
     }
 
     /// 提交一批键鼠事件；会话不存在或已关闭返回 `RDP_CLOSED`。
@@ -334,6 +428,7 @@ impl RdpSlot {
             last_delivered: AtomicU64::new(0),
             alive: AtomicBool::new(true),
             pump: Mutex::new(None),
+            probe_baseline: Mutex::new(None),
         }
     }
 }
@@ -375,5 +470,62 @@ mod tests {
         assert!(registry.close(42).await.is_ok());
         assert!(!registry.is_alive(42));
         assert!(registry.frame(42).is_none());
+    }
+
+    /// 造一帧纯色 4x4 画面，长度严格正确。
+    fn solid_frame(value: u8, sequence: u64) -> RdpFrame {
+        RdpFrame::new(4, 4, vec![value; 16 * BYTES_PER_PIXEL], sequence).expect("长度正确")
+    }
+
+    #[test]
+    fn peek_frame_does_not_consume() {
+        let registry = RdpRegistry::new();
+        let slot = Arc::new(RdpSlot::for_test());
+        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(solid_frame(1, 1));
+        registry.insert_for_test(9, slot);
+
+        assert_eq!(registry.peek_frame(9).expect("应读到帧").sequence, 1);
+        assert_eq!(registry.peek_frame(9).expect("应读到帧").sequence, 1, "peek 不消费");
+        assert_eq!(registry.frame(9).expect("前端仍应能取走").sequence, 1);
+        assert!(registry.frame(9).is_none(), "取走后同一序号不再返回");
+        assert!(registry.peek_frame(404).is_none(), "未知会话 peek 返回 None");
+    }
+
+    #[test]
+    fn probe_reset_then_compare() {
+        let registry = RdpRegistry::new();
+        let slot = Arc::new(RdpSlot::for_test());
+        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(solid_frame(0, 1));
+        registry.insert_for_test(11, Arc::clone(&slot));
+
+        let first = registry.probe(11, true, None).expect("有帧即可判定");
+        assert!(!first.changed);
+        assert_eq!(first.baseline_sequence, 1);
+
+        let same = registry.probe(11, false, None).expect("基准已存在");
+        assert!(!same.changed, "同一帧不应判为变化");
+        assert_eq!(same.changed_ratio, 0.0);
+
+        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(solid_frame(255, 2));
+        let changed = registry.probe(11, false, None).expect("基准已存在");
+        assert!(changed.changed, "整帧变色应判为变化");
+        assert_eq!(changed.changed_ratio, 1.0);
+        assert_eq!(changed.sequence, 2);
+    }
+
+    #[test]
+    fn probe_without_first_frame_is_pending() {
+        let registry = RdpRegistry::new();
+        registry.insert_for_test(12, Arc::new(RdpSlot::for_test()));
+        let error = registry.probe(12, false, None).expect_err("无帧应报等待");
+        assert_eq!(error.code(), RDP_FRAME_PENDING);
+    }
+
+    #[test]
+    fn probe_unknown_session_is_closed() {
+        let registry = RdpRegistry::new();
+        let error = registry.probe(13, true, None).expect_err("会话不存在");
+        assert_eq!(error.code(), RDP_CLOSED);
     }
 }

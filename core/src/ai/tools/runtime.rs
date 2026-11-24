@@ -154,6 +154,17 @@ pub enum CoreCommand {
         /// 按键 / 点击 / 文本事件，按顺序投递。
         events: Vec<RdpInputEvent>,
     },
+    /// 读取 RDP 画面变化判定（`screen_plan` 里 `expect` 的判定出口）。
+    ///
+    /// 只读：不改前端取帧游标，也不消费最新帧，可以安全地与画面轮询并行调用。
+    RdpProbe {
+        /// 目标远程会话号。
+        session_id: u64,
+        /// true 表示把当前帧记为基准；false 表示与已有基准比对。
+        reset: bool,
+        /// 只比对的矩形 `(x, y, width, height)`，单位像素；`None` 表示整帧。
+        rect: Option<(u16, u16, u16, u16)>,
+    },
 }
 
 /// 监听器动作。

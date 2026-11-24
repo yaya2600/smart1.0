@@ -20,6 +20,7 @@ use super::workspace;
 use super::{Args, DEFAULT_TASK_TIMEOUT_SECS, MAX_TASK_TIMEOUT_SECS};
 
 mod decode;
+mod expect;
 mod input_driver;
 mod plan;
 mod plan_run;

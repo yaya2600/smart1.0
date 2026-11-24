@@ -14,6 +14,8 @@
 pub mod client;
 /// ironrdp 协商配置的组装细节；只给会话任务用，不对外暴露。
 mod config;
+/// 画面差异计算（给 AI 判定「变了没有」用）：纯像素比对，不依赖 AI 层。
+pub mod diff;
 pub mod error;
 pub mod frame;
 /// RGBA 快照转 JPEG 的纯 CPU 编码路径；命令层直接调用。

@@ -21,7 +21,7 @@ pub mod vault;
 
 // 对外只暴露一份公共类型：上层写 `remote::RemoteManager` 即可，
 // 不必记住这些类型住在 `session` 子模块里；子模块拆分只是源码组织手段。
-pub use rdp_registry::RdpRegistry;
+pub use rdp_registry::{RDP_FRAME_PENDING, RdpRegistry};
 pub use session::{
     RemoteManager, RemoteProtocol, RemoteSessionId, RemoteSessionInfo, SessionState,
 };

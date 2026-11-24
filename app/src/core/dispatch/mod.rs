@@ -15,6 +15,7 @@ mod loot;
 mod loot_ops;
 mod misc;
 mod payload;
+mod rdp_probe;
 mod remote;
 mod skills;
 mod transfer;
@@ -136,6 +137,9 @@ impl CoreDispatch for Core {
                 | CoreCommand::SkillDelete { .. }) => skills::dispatch(self, cmd).await,
                 CoreCommand::RdpInput { session_id, events } => {
                     remote::rdp_input(self, session_id, events).await
+                }
+                CoreCommand::RdpProbe { session_id, reset, rect } => {
+                    rdp_probe::rdp_probe(self, session_id, reset, rect)
                 }
                 CoreCommand::SessionCommand { command, params } => {
                     session(self, &command, &params).await

@@ -469,7 +469,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_SCREEN_PLAN.to_owned(),
-            description: "执行一段固定步骤：通过已打开的 RDP 会话按顺序点击 / 输入 / 按键 / 等待，每步可带 expect 观察条件。任一步不满足就立刻停下，回报已完成步数和失败原因，不重试、不回退。只适合没有分支的线性流程；有「如果弹窗就点否」这类判断请走正常工具循环。鼠标点击用 x,y 像素坐标；本工具不做画面判定，expect 只作步间等待上限。".to_owned(),
+            description: "执行一段固定步骤：通过已打开的 RDP 会话按顺序点击 / 输入 / 按键 / 等待，每步可带 expect 观察条件。任一步不满足就立刻停下，回报已完成步数和失败原因，不重试、不回退。只适合没有分支的线性流程；有「如果弹窗就点否」这类判断请走正常工具循环。鼠标点击用 x,y 像素坐标；expect 支持 changed（整帧变化）或 diff:x,y,width,height（区域变化）：先记基准帧，发完动作后按帧号轮询，超时仍未变化就当步失败；其它写法在发任何事件之前报错。不填 expect 时只按固定缓冲等待，不探测画面。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -498,7 +498,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                                 },
                                 "expect": {
                                     "type": "string",
-                                    "description": "本步完成后要观察到的现象；不填表示动作发出即算成功"
+                                    "description": "本步完成后要观察到的现象。只认 changed（整帧变化）或 diff:x,y,width,height（区域变化，像素）；其它文案会被拒绝且一步都不执行。不填表示动作发出即算成功"
                                 },
                                 "timeout": {
                                     "type": "integer",
