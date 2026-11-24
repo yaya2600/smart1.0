@@ -2304,7 +2304,7 @@ test result: ok · 29.87s
 | C3 `skill_delete`：软删进 `.history`，不物理清 | `PLAN-AI-EXTENSIONS.md §2.4` | M3 | 已完成 |
 | C4 记忆合一：`ts_ai_knowledge` 一次性迁 `ts_ai_memory` 的 `global` 后留表不读；自动蒸馏改写 `ts_ai_memory`；新增 `memory_forget`（按 id 或 scope+title 精确软删）；`knowledge_search` 保留为 `memory_search` 别名 | `AI-REMOTE-DESIGN.md §12.9:448-487` | M3 | 已完成 |
 | C5 `redact.rs` 两处挂载、15 种凭据形态遮盖（`redact.rs:20` 实测 15 条） | `AI-REMOTE-DESIGN.md §7:238-252` | M3 | 已完成 |
-| C6 感知阶梯（默认最高档）+ 无模型在环 `fastlane-plan` | `AI-REMOTE-DESIGN.md §4-§5`（算法层 `core/src/ai/perception.rs` 668 非空行 / 12 测已落；`tools/screen` 工具层尚未接阶梯） | M3 / M6 | 进行中 |
+| C6 感知阶梯（默认最高档）+ 无模型在环 `fastlane-plan` | `AI-REMOTE-DESIGN.md §4-§5`（阶梯全通：`core/src/ai/perception.rs` 696 非空行 / 13 测；`core/src/ai/tools/screen/mod.rs` 275 非空行已按 rung 0..4 调 `perception::perceive`，见 48c5bd0；剩 `fastlane-plan` 执行器（M6）未开工，工具形态与用例待定） | M3 / M6 | 进行中 |
 | C7 MCP 客户端：`core/src/ai/mcp/{mod,config,transport,client}.rs`；工具名 `mcp__<server>__<tool>`；单 server 崩溃不影响主循环 | `PLAN-AI-EXTENSIONS.md §3:130-243` | M3.5 | 已完成 |
 | C8 MCP 配置进 `ts_settings`：`ai.mcp_servers_json` / `ai.mcp.secret.*`，不进 profile | `PLAN-AI-EXTENSIONS.md §3.2:152-181` | M3.5 | 已完成 |
 | C9 四个管理工具 `mcp_list_servers` / `mcp_add_server` / `mcp_remove_server` / `mcp_refresh` | `PLAN-AI-EXTENSIONS.md §3.4`、`§3.6:218-228` | M3.5 | 已完成 |
