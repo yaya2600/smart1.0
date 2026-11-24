@@ -1,84 +1,96 @@
 //! `RdpConnection`：RDP 会话的建连、收帧、输入、缩放与断开。
 //!
-//! 建连已接 ironrdp 0.12 真协商：X.224 → 安全协议 → TLS → CredSSP（NLA）→ 能力交换 → 定稿。
-//! 收帧与输入写入仍等 `ActiveStage` 接入（D-8），对外语义在这之前保持不变：
+//! 建连、收帧、输入、缩放、断开均已接 ironrdp `ActiveStage`：握手在
+//! [`connect`] 里一次跑完，之后把 socket 交给 [`super::session::run`] 独占，
+//! 对外只留通道和原子量。对外语义保持不变：
 //! - [`RdpConnection::connect`]：完整跑完协商，失败带稳定错误码返回；
 //! - [`RdpConnection::next_frame`]：按 `timeout` 等待，返回 `None` 表示这段时间没有新帧；
-//! - [`RdpConnection::send_input`]：已接 `RdpInputEncoder`，事件先真实编码再等待写入；
+//! - [`RdpConnection::send_input`]：编码后投递给会话任务，由单写者顺序写出；
 //! - [`RdpConnection::resize`]、[`RdpConnection::close`]、[`RdpConnection::is_alive`]。
 //!
 //! 单用户本机工具：不校验证书链、不做 known_hosts，目标由调用方直接给。
 //! 证书校验走 `ironrdp_tls::upgrade` 的默认策略（接受任意证书），与本机自签 RDP 服务一致。
+//!
+//! 为什么全部方法都用 `&self`：会话任务才是 socket 的唯一读写方，命令层只是
+//! 投递意图；用内部可变性把「共享句柄」和「串行访问」分开，注册表里的
+//! `Arc<RdpConnection>` 才能在帧泵与命令层之间直接 clone。std 锁内一律不 await。
 
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tracing::{info, warn};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::mpsc;
+use tracing::{debug, info, warn};
 
-use ironrdp_connector::ServerName;
+use ironrdp_pdu::rdp::capability_sets::InputFlags;
 
 use super::RdpConnectOptions;
-use super::config::build_config;
-use super::error::{
-    RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RDP_NEGOTIATION_FAILED, RDP_TLS_FAILED,
-    RdpError,
-};
+use super::error::{RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RdpError};
 use super::frame::{RdpFrame, clamp_desktop_size};
+use super::session::{self, FRAME_CHANNEL_CAPACITY, SessionCommand, SessionRuntime};
 use crate::remote::REMOTE_LOG_TARGET;
 use crate::remote::input::{RdpInputEncoder, RdpInputEvent};
 
-/// 本地 socket 是否启用 Nagle 关闭：RDP 是交互流量，小包延迟优先。
-const TCP_NO_DELAY: bool = true;
-
-/// TLS 升级后的流类型要跨 `TcpStream` 与 `TlsStream<TcpStream>` 两种具体类型，用 trait object 擦除。
-trait AsyncReadWrite: AsyncRead + AsyncWrite + Send + Sync + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin> AsyncReadWrite for T {}
-
-/// 协商完成后留在手上的帧流。
+/// 命令通道容量（条）。
 ///
-/// 底层是 TLS 流；缓冲区里可能残留协商阶段多读的字节，D-8 收帧必须接着用这份 leftover。
-type SessionFramed = ironrdp_tokio::TokioFramed<Box<dyn AsyncReadWrite>>;
+/// 输入事件是高频小包，一次拖动可能连发几十条；64 条足够吸收一个渲染帧内的
+/// 突发，再大只是把「输入延迟」换成「内存占用」。
+const SESSION_COMMAND_CAPACITY: usize = 64;
 
-/// CredSSP 的 KDC 代理回调。
+/// 主动关闭时等待会话线程优雅退出的上限。
 ///
-/// 这个回调只在服务端要求 Kerberos 代理取票时触发；本机只做账号密码 NLA，
-/// 走到这里说明该服务器不接受密码认证，直接报错比静默卡住更容易定位。
-struct RdpNetworkClient;
+/// 线程要先写出关闭 PDU 再退出；500 ms 足够一次本地环回往返。
+/// 超时只记日志不阻塞销毁：线程不能 abort，会在下一次读事件或关闭命令处理后自行结束。
+const CLOSE_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
-impl ironrdp_tokio::NetworkClient for RdpNetworkClient {
-    async fn send(
-        &mut self,
-        _request: &ironrdp_connector::sspi::generator::NetworkRequest,
-    ) -> ironrdp_connector::ConnectorResult<Vec<u8>> {
-        Err(ironrdp_connector::general_err!("网络回调仅 Kerberos KDC 代理使用，本机不支持"))
-    }
-}
+/// 会话线程名。
+///
+/// 进程里可能同时开几条 RDP 会话；线程名固定，抓 dump / 看线程栈时能一眼认出，
+/// 具体是哪条会话靠日志里的 host 区分。
+const SESSION_THREAD_NAME: &str = "smartlink-rdp-session";
 
 /// 一条 RDP 连接。
 ///
-/// 内部串行：所有方法都要 `&mut self`，调用方不能并发调用导致输入乱序。
+/// 句柄本身无状态机的可变引用要求：socket 归会话任务所有，这里只保留
+/// 命令发送端、帧接收端与几个原子量，因此可以放进 `Arc` 共享。
 pub struct RdpConnection {
-    /// 目标主机名 / IP，只用于日志与协商。
+    /// 目标主机名 / IP，只用于日志。
     host: String,
     /// 目标端口，只用于日志。
     port: u16,
-    /// 协商完成后的帧流；`close` 时取走。
-    stream: Option<SessionFramed>,
     /// 键鼠编码器；按键状态与鼠标位置都保存在这里。
-    encoder: RdpInputEncoder,
-    /// 当前远端桌面宽度（已夹取、偶数对齐）。
-    width: u16,
-    /// 当前远端桌面高度（已夹取、偶数对齐）。
-    height: u16,
-    /// 最近一次产出的帧序号；`0` 表示还没出过帧。
-    sequence: u64,
-    /// 连接是否仍可用；对端关闭、协议终止或主动 `close` 都会置 `false`。
-    alive: bool,
+    ///
+    /// 用 std 锁：编码是纯 CPU 操作，锁内不 await，短临界区比异步锁更省。
+    encoder: Mutex<RdpInputEncoder>,
+    /// 当前远端桌面宽度（已夹取、偶数对齐），供输入坐标换算读取。
+    width: AtomicU16,
+    /// 当前远端桌面高度（已夹取、偶数对齐），供输入坐标换算读取。
+    height: AtomicU16,
+    /// 与会话任务共享的帧序号；`0` 表示还没出过帧。
+    sequence: Arc<AtomicU64>,
+    /// 与会话任务共享的存活标记；对端关闭、协议终止或主动 `close` 都会置 `false`。
+    alive: Arc<AtomicBool>,
+    /// 服务端是否通告了 FastPath 输入能力；没有就只能丢弃输入（慢速通道留 D-9）。
+    input_fastpath: bool,
+    /// 发给会话任务的命令队列。
+    cmd_tx: mpsc::Sender<SessionCommand>,
+    /// 会话任务产出的最新帧；容量很小，积压说明前端没在取帧。
+    ///
+    /// 用异步锁：`recv()` 要 `&mut Receiver`，而 `next_frame(&self)` 需要等待，
+    /// 不能让两个调用方同时从同一个接收端取帧。
+    frame_rx: AsyncMutex<mpsc::Receiver<RdpFrame>>,
+    /// 会话线程句柄；`close` 时取走并等待退出，`request_close` / `Drop` 只 detach。
+    ///
+    /// 用 `std::thread::JoinHandle` 而不是 tokio 任务句柄：`session::run` 在
+    /// `tokio::spawn` 下无法证明 `Send`（ironrdp 读取链的 HRTB 死角）；独立 OS 线程
+    /// 里 `Handle::block_on` 不要求 future `Send`，socket 仍注册在主多线程运行时上，
+    /// IO / 定时器照常被驱动（与 `connect_on_blocking_pool` 同一原理）。
+    session: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl RdpConnection {
-    /// 建连 + 协商。失败返回 [`RdpError`]。
+    /// 建连 + 协商，并把 socket 交给会话任务。
     pub async fn connect(options: RdpConnectOptions) -> Result<Self, RdpError> {
         // rustls 的进程级 provider 只装一次，重复调用幂等；RDP TLS 握手前必须已装好。
         red_cell_common::tls::install_default_crypto_provider();
@@ -97,136 +109,162 @@ impl RdpConnection {
             "RDP 开始建连"
         );
 
-        let stream = TcpStream::connect((host.as_str(), options.port))
-            .await
-            .map_err(|error| RdpError::new(RDP_CONNECT_FAILED, format!("TCP 连接失败: {error}")))?;
-        stream.set_nodelay(TCP_NO_DELAY).map_err(|error| {
-            RdpError::new(RDP_CONNECT_FAILED, format!("设置 TCP_NODELAY 失败: {error}"))
-        })?;
-        let client_addr = stream.local_addr().map_err(|error| {
-            RdpError::new(RDP_CONNECT_FAILED, format!("读取本端地址失败: {error}"))
-        })?;
+        let (connection, framed) = session::handshake(&options, &host, width, height).await?;
 
+        let input_flags = connection.input_flags;
+        let input_fastpath = input_flags.contains(InputFlags::FASTPATH_INPUT)
+            || input_flags.contains(InputFlags::FASTPATH_INPUT_2);
+        if !input_fastpath {
+            // 只在建连时提示一次：每个输入都提示会把日志刷满，而且这是服务端能力问题。
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                "RDP 服务端未通告 FastPath 输入能力，键鼠输入将不可用（慢速通道留 D-9）"
+            );
+        }
+
+        // 会话中途不重建图像缓冲，所以宽高以协商值为准，而不是调用方的期望值。
+        let desktop = connection.desktop_size;
         let mut encoder = RdpInputEncoder::new();
-        encoder.set_viewport(width, height);
-
-        // ① X.224 / 安全协议协商：`connect_begin` 跑到需要 TLS 升级的那一步为止。
-        let mut framed = ironrdp_tokio::TokioFramed::new(stream);
-        let mut connector = ironrdp_connector::ClientConnector::new(
-            build_config(&options, width, height),
-            client_addr,
-        );
-        let should_upgrade =
-            ironrdp_tokio::connect_begin(&mut framed, &mut connector).await.map_err(|error| {
-                RdpError::new(RDP_NEGOTIATION_FAILED, format!("RDP 协商起步失败: {error}"))
-            })?;
-
-        // ② TLS 升级。协商阶段多读的字节要原样带回去，不能丢，所以用 `into_inner()`。
-        let (initial_stream, leftover) = framed.into_inner();
-        let (tls_stream, tls_cert) = ironrdp_tls::upgrade(initial_stream, host.as_str())
-            .await
-            .map_err(|error| RdpError::new(RDP_TLS_FAILED, format!("TLS 升级失败: {error}")))?;
-        let upgraded = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
-
-        // ③ CredSSP 用服务端 TLS 证书里的公钥做通道绑定；给错公钥 NLA 会直接失败。
-        let server_public_key = ironrdp_tls::extract_tls_server_public_key(&tls_cert)
-            .ok_or_else(|| RdpError::new(RDP_TLS_FAILED, "TLS 证书缺少服务端公钥"))?
-            .to_vec();
-        let erased: Box<dyn AsyncReadWrite> = Box::new(tls_stream);
-        let mut upgraded_framed = ironrdp_tokio::TokioFramed::new_with_leftover(erased, leftover);
-        let outcome = ironrdp_tokio::connect_finalize(
-            upgraded,
-            connector,
-            &mut upgraded_framed,
-            &mut RdpNetworkClient,
-            ServerName::new(host.clone()),
-            server_public_key,
-            None,
-        )
-        .await
-        .map_err(|error| {
-            RdpError::new(RDP_NEGOTIATION_FAILED, format!("RDP 协商定稿失败: {error}"))
-        })?;
-
-        let result = outcome.into_connected().map_err(|error| {
-            RdpError::new(
-                RDP_NEGOTIATION_FAILED,
-                format!("连接定稿失败（服务端要求重定向，本机不跟随）: {error}"),
-            )
-        })?;
+        encoder.set_viewport(desktop.width, desktop.height);
 
         info!(
             target: REMOTE_LOG_TARGET,
             host = %host,
             port = options.port,
-            share_id = result.share_id,
-            io_channel_id = result.io_channel_id,
-            width = result.desktop_size.width,
-            height = result.desktop_size.height,
-            "RDP 协商完成，等待首帧"
+            share_id = connection.share_id,
+            io_channel_id = connection.io_channel_id,
+            width = desktop.width,
+            height = desktop.height,
+            input_fastpath,
+            "RDP 协商完成，会话任务启动"
         );
+
+        let (cmd_tx, cmd_rx) = mpsc::channel(SESSION_COMMAND_CAPACITY);
+        let (frame_tx, frame_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
+        let sequence = Arc::new(AtomicU64::new(0));
+        let alive = Arc::new(AtomicBool::new(true));
+
+        // ironrdp 的读取链在 `Send` 证明上有 HRTB 死角，换成独立 OS 线程跑会话：
+        // 新线程的 thread-local 是全新 NotEntered，`Handle::block_on` 不会 panic，
+        // 且不要求 future `Send`；socket 仍注册在主多线程运行时上，IO / 定时器照常被驱动。
+        let session_runtime = tokio::runtime::Handle::current();
+        let session_sequence = Arc::clone(&sequence);
+        let session_alive = Arc::clone(&alive);
+        let session_host = host.clone();
+        let handle = std::thread::Builder::new()
+            .name(SESSION_THREAD_NAME.to_owned())
+            .spawn(move || {
+                session_runtime.block_on(session::run(SessionRuntime {
+                    connection,
+                    framed,
+                    input_fastpath,
+                    sequence: session_sequence,
+                    alive: session_alive,
+                    cmd_rx,
+                    frame_tx,
+                    host: session_host,
+                }));
+            })
+            .map_err(|error| {
+                // 线程建不起来时 socket 已随 `framed` / `connection` 一起丢弃，连接自然断开。
+                RdpError::new(RDP_CONNECT_FAILED, format!("创建 RDP 会话线程失败: {error}"))
+            })?;
 
         Ok(Self {
             host,
             port: options.port,
-            stream: Some(upgraded_framed),
-            encoder,
-            width,
-            height,
-            sequence: 0,
-            alive: true,
+            encoder: Mutex::new(encoder),
+            width: AtomicU16::new(desktop.width),
+            height: AtomicU16::new(desktop.height),
+            sequence,
+            alive,
+            input_fastpath,
+            cmd_tx,
+            frame_rx: AsyncMutex::new(frame_rx),
+            session: Mutex::new(Some(handle)),
         })
     }
 
-    /// 驱动协议直到有新帧或超时；返回 `None` 表示这段时间没有新帧（不是错误）。
-    pub async fn next_frame(&mut self, timeout: Duration) -> Result<Option<RdpFrame>, RdpError> {
-        if !self.alive {
+    /// 等一帧新画面；返回 `None` 表示这段时间没有新帧（不是错误）。
+    ///
+    /// 通道容量是 2，会话任务满了会丢帧（保留最新），所以这里拿到的一定是
+    /// 最近的画面，而不是排队的旧画面。
+    pub async fn next_frame(&self, timeout: Duration) -> Result<Option<RdpFrame>, RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
         }
-        // 协商已连通但 ActiveStage 还没接（D-8）：这段时间不会有新帧，按超时返回 `None`。
-        // 这里不做 `try_read` 探测——那会吞掉协议字节，流是否活着交给 D-8 的读取路径判断。
-        if self.stream.is_none() {
-            self.alive = false;
-            return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
+        let mut receiver = self.frame_rx.lock().await;
+        match tokio::time::timeout(timeout, receiver.recv()).await {
+            Ok(Some(frame)) => Ok(Some(frame)),
+            Ok(None) => {
+                // 发送端消失 = 会话任务已退出；这里必须同时把存活标记落下来，
+                // 否则轮询方会一直往一个已经没人读的通道上等。
+                self.alive.store(false, Ordering::SeqCst);
+                Err(RdpError::new(RDP_CLOSED, "连接已关闭"))
+            }
+            Err(_) => Ok(None),
         }
-        tokio::time::sleep(timeout).await;
-        Ok(None)
     }
 
-    /// 提交键鼠事件；内部串行，禁止并发调用乱序。事件类型复用 [`RdpInputEvent`]。
-    pub async fn send_input(&mut self, events: &[RdpInputEvent]) -> Result<(), RdpError> {
-        if !self.alive {
+    /// 提交键鼠事件；编码在本方法内完成，写出由会话任务串行执行。
+    pub async fn send_input(&self, events: &[RdpInputEvent]) -> Result<(), RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
         }
+        if !self.input_fastpath {
+            // 与建连时的告警区分开：这里按批记 debug，便于排查「输入没反应」。
+            debug!(
+                target: REMOTE_LOG_TARGET,
+                host = %self.host,
+                count = events.len(),
+                "服务端未通告 FastPath 输入能力，输入已丢弃"
+            );
+            return Ok(());
+        }
 
-        self.encoder.set_viewport(self.width, self.height);
-        let encoded = self
-            .encoder
-            .encode_events(events)
-            .map_err(|message| RdpError::new(RDP_INPUT_FAILED, message))?;
+        let width = self.width.load(Ordering::SeqCst);
+        let height = self.height.load(Ordering::SeqCst);
+        let encoded = {
+            let mut encoder = self.encoder.lock().unwrap_or_else(|poison| poison.into_inner());
+            encoder.set_viewport(width, height);
+            encoder
+                .encode_events(events)
+                .map_err(|message| RdpError::new(RDP_INPUT_FAILED, message))?
+        };
         if encoded.is_empty() {
             // 坐标没变、重复按下同一键，ironrdp 状态机会去重，这是正常结果。
             return Ok(());
         }
-        // 编码已完成，把 FastPath 输入写入帧流要等 ActiveStage 接入（D-8）。
+
         info!(
             target: REMOTE_LOG_TARGET,
             host = %self.host,
             count = encoded.len(),
-            "RDP 输入已编码，等待写入"
+            "RDP 输入已提交"
         );
+        self.cmd_tx
+            .send(SessionCommand::Input(encoded))
+            .await
+            .map_err(|_| RdpError::new(RDP_CLOSED, "会话任务已退出"))?;
         Ok(())
     }
 
     /// 请求远端桌面改成指定尺寸。
-    pub async fn resize(&mut self, width: u16, height: u16) -> Result<(), RdpError> {
-        if !self.alive {
+    ///
+    /// 本地视口立即更新（输入坐标立刻按新尺寸换算）；真正下发缩放要服务端协商
+    /// DisplayControl，未协商时只影响本地换算（D-9）。
+    pub async fn resize(&self, width: u16, height: u16) -> Result<(), RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
         }
         let (width, height) = clamp_desktop_size(width, height);
-        self.width = width;
-        self.height = height;
-        self.encoder.set_viewport(width, height);
+        self.width.store(width, Ordering::SeqCst);
+        self.height.store(height, Ordering::SeqCst);
+        {
+            let mut encoder = self.encoder.lock().unwrap_or_else(|poison| poison.into_inner());
+            encoder.set_viewport(width, height);
+        }
         info!(
             target: REMOTE_LOG_TARGET,
             host = %self.host,
@@ -234,37 +272,86 @@ impl RdpConnection {
             height,
             "RDP 桌面尺寸已更新"
         );
+        self.cmd_tx
+            .send(SessionCommand::Resize { width, height })
+            .await
+            .map_err(|_| RdpError::new(RDP_CLOSED, "会话任务已退出"))?;
         Ok(())
     }
 
-    /// 主动断开：关闭底层流并把连接标记为不可用。
-    pub async fn close(mut self) -> Result<(), RdpError> {
-        self.alive = false;
-        if let Some(framed) = self.stream.take() {
-            // 缓冲区里可能还有服务端字节，不能断言为空，所以用 `into_inner()`，
-            // 绝不能用带 `debug_assert_eq!(leftover.len(), 0)` 的 `into_inner_no_leftover()`。
-            let (mut inner, _leftover) = framed.into_inner();
-            if let Err(error) = inner.shutdown().await {
-                // 对端已经消失时 shutdown 也会报错，这里只留痕不改变结果。
-                warn!(
-                    target: REMOTE_LOG_TARGET,
-                    host = %self.host,
-                    "RDP 关闭时 shutdown 失败: {error}"
-                );
-            }
+    /// 主动断开：通知会话任务写关闭 PDU，等它退出后返回。
+    ///
+    /// 消费 `self`：关闭之后句柄不该再被使用，交给类型系统保证。
+    pub async fn close(self) -> Result<(), RdpError> {
+        self.alive.store(false, Ordering::SeqCst);
+        if self.cmd_tx.send(SessionCommand::Close).await.is_err() {
+            // 会话任务已经自己退出了，关闭意图送不到也无妨。
+            debug!(
+                target: REMOTE_LOG_TARGET,
+                host = %self.host,
+                "RDP 会话任务已退出，关闭命令未投递"
+            );
         }
+        self.stop_session(CLOSE_JOIN_TIMEOUT).await;
         info!(target: REMOTE_LOG_TARGET, host = %self.host, port = self.port, "RDP 连接已关闭");
         Ok(())
     }
 
     /// 连接是否仍可用。
     pub fn is_alive(&self) -> bool {
-        self.alive
+        self.alive.load(Ordering::SeqCst)
     }
 
     /// 最近一次产出的帧序号；`0` 表示还没出过帧。
     pub fn last_sequence(&self) -> u64 {
-        self.sequence
+        self.sequence.load(Ordering::SeqCst)
+    }
+
+    /// 不等待地请求关闭：投递关闭命令后 detach 会话线程。
+    ///
+    /// 给注册表的 `close` 用：`Arc` 还有别的持有者时没法调消费型的
+    /// [`RdpConnection::close`]，但也不能把会话线程留在后台继续读 socket。
+    /// 线程不能 abort，这里只置死标记 + detach，由线程自己在下一次循环看到标记后退出。
+    pub(crate) fn request_close(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = self.cmd_tx.try_send(SessionCommand::Close);
+        // 取走句柄后直接丢弃即 detach；不能在这里 join，会占住调用方的异步工作线程。
+        drop(self.session.lock().unwrap_or_else(|poison| poison.into_inner()).take());
+    }
+
+    /// 取走会话线程句柄，给它 `grace` 时间自然退出。
+    ///
+    /// 线程不能 abort，只能等 `session::run` 自己看到存活标记为 false 后退出；
+    /// `join` 是阻塞调用，必须放进阻塞线程池，不能占住异步工作线程。
+    /// 句柄在锁内 `take` 后立刻放锁，等待阶段不持有任何锁。
+    async fn stop_session(&self, grace: Duration) {
+        let handle = self.session.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+        let Some(handle) = handle else {
+            return;
+        };
+        let joined = tokio::task::spawn_blocking(move || {
+            // 线程内部的 panic 已由它自己的栈回溯体现，这里不再重复上报。
+            let _ = handle.join();
+        });
+        if tokio::time::timeout(grace, joined).await.is_err() {
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %self.host,
+                "RDP 会话线程未在期限内退出，已放弃等待（线程会在下一次读事件后自行结束）"
+            );
+        }
+    }
+}
+
+impl Drop for RdpConnection {
+    /// 句柄被丢弃时兜底请求关闭：注册表 `retire_slot` 已先停掉帧泵，
+    /// 但如果调用方直接丢掉 `RdpConnection`，这里必须让会话线程自己退出。
+    ///
+    /// 线程不可 abort，只能置死 + detach；`Drop` 里不能阻塞，否则会卡住异步运行时。
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = self.cmd_tx.try_send(SessionCommand::Close);
+        drop(self.session.lock().unwrap_or_else(|poison| poison.into_inner()).take());
     }
 }
 
@@ -275,15 +362,26 @@ impl RdpConnection {
         let (width, height) = clamp_desktop_size(1920, 1080);
         let mut encoder = RdpInputEncoder::new();
         encoder.set_viewport(width, height);
+
+        // 接收端立即丢弃：`send_input` 会走投递失败分支，正好覆盖「会话已退出」。
+        let (cmd_tx, cmd_rx) = mpsc::channel(SESSION_COMMAND_CAPACITY);
+        drop(cmd_rx);
+        // 发送端立即丢弃：`next_frame` 的 `recv()` 返回 `None`，覆盖断连判定。
+        let (frame_tx, frame_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
+        drop(frame_tx);
+
         Self {
             host: "127.0.0.1".to_owned(),
             port: 3389,
-            stream: None,
-            encoder,
-            width,
-            height,
-            sequence: 0,
-            alive,
+            encoder: Mutex::new(encoder),
+            width: AtomicU16::new(width),
+            height: AtomicU16::new(height),
+            sequence: Arc::new(AtomicU64::new(0)),
+            alive: Arc::new(AtomicBool::new(alive)),
+            input_fastpath: true,
+            cmd_tx,
+            frame_rx: AsyncMutex::new(frame_rx),
+            session: Mutex::new(None),
         }
     }
 }
@@ -301,30 +399,31 @@ mod tests {
 
     #[test]
     fn input_encoder_maps_known_key_and_rejects_unknown() {
-        let mut connection = RdpConnection::placeholder(true);
+        let connection = RdpConnection::placeholder(true);
+        // 锁内编码：与 `send_input` 走同一条路径，验证编码器本身而不是绕开它。
+        let mut encoder = connection.encoder.lock().unwrap_or_else(|poison| poison.into_inner());
         let pressed = [RdpInputEvent::Key { code: "KeyA".to_owned(), pressed: true }];
-        let encoded =
-            connection.encoder.encode_events(&pressed).expect("KeyA 属于白名单，应编码成功");
+        let encoded = encoder.encode_events(&pressed).expect("KeyA 属于白名单，应编码成功");
         assert!(!encoded.is_empty());
 
         let unknown = [RdpInputEvent::Key { code: "KeyÅ".to_owned(), pressed: true }];
-        assert!(connection.encoder.encode_events(&unknown).is_err());
+        assert!(encoder.encode_events(&unknown).is_err());
     }
 
     #[tokio::test]
     async fn next_frame_without_stream_reports_closed() {
-        let mut connection = RdpConnection::placeholder(true);
+        let connection = RdpConnection::placeholder(true);
         let error = connection
             .next_frame(Duration::from_millis(1))
             .await
-            .expect_err("没有底层流应报 RDP_CLOSED");
+            .expect_err("帧通道发送端已消失应报 RDP_CLOSED");
         assert_eq!(error.code(), RDP_CLOSED);
         assert!(!connection.is_alive());
     }
 
     #[tokio::test]
     async fn send_input_after_close_is_rejected() {
-        let mut connection = RdpConnection::placeholder(false);
+        let connection = RdpConnection::placeholder(false);
         let error = connection
             .send_input(&[RdpInputEvent::MouseMove { x: 1, y: 2 }])
             .await

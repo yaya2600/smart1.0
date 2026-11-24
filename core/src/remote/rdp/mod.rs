@@ -3,17 +3,23 @@
 //! 目录只按职责拆分，命令层看到的仍是 `remote::rdp::RdpConnection` 这一套类型：
 //! - [`error`]：稳定错误码 + 中文原因，风格与 `remote::ssh::SshError` 保持一致；
 //! - [`frame`]：桌面尺寸夹取与 RGBA 帧快照；
-//! - [`client`]：建连、收帧、输入、缩放与断开的状态机；
-//! - `config`：ironrdp 协商配置（42 字段）的组装，只给 [`client`] 用，不对外暴露。
+//! - [`client`]：对外无状态句柄（命令通道 + 帧通道 + 原子量）；
+//! - `session`：独占 socket 的会话任务，驱动 ironrdp `ActiveStage` 收帧、写输入；
+//! - `config`：ironrdp 协商配置（42 字段）的组装，只给 [`session`] 用，不对外暴露。
+//! - [`frame_jpeg`]：RGBA 快照转 JPEG，供命令层按需编码回前端。
 //!
-//! 当前状态：TCP 建连、RDP 协商、TLS 与 CredSSP 已真实执行；
-//! 收帧与输入写入等 `ActiveStage` 接入（PLAN D-8）。
+//! 当前状态：TCP 建连、RDP 协商、TLS 与 CredSSP、收帧、输入、缩放、断开
+//! 全部接在 ironrdp `ActiveStage` 上；句柄与 socket 读写分离，可跨任务共享。
 
 pub mod client;
-/// ironrdp 协商配置的组装细节；只给 [`client`] 用，不对外暴露。
+/// ironrdp 协商配置的组装细节；只给会话任务用，不对外暴露。
 mod config;
 pub mod error;
 pub mod frame;
+/// RGBA 快照转 JPEG 的纯 CPU 编码路径；命令层直接调用。
+pub mod frame_jpeg;
+/// 独占 socket 的会话任务；只给 [`client`] 用，不对外暴露。
+mod session;
 
 pub use client::RdpConnection;
 pub use error::{

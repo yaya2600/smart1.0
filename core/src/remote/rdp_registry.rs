@@ -1,4 +1,4 @@
-//! RDP 连接表：进程内保存 `RdpConnection`，并由每个会话自己的帧泵把最新画面留在内存。
+//! RDP 连接表：进程内保存 `Arc<RdpConnection>`，并由每个会话自己的帧泵把最新画面留在内存。
 //!
 //! 为什么单独成表：命令层是无状态的参数装配层，不持有长连接；RDP 需要
 //! 「一条连接 + 一个持续收帧的任务 + 一份最新帧缓存」，这三样必须活到会话关闭。
@@ -6,23 +6,26 @@
 //!
 //! 前端每次轮询只拿「比上次新的帧」，靠 [`RdpSlot::last_delivered`] 去重；
 //! 否则同一帧会被反复编成 JPEG 回传，白白吃掉 CPU 与 IPC 带宽。
+//!
+//! 连接句柄本身可以 `Arc` 共享：socket 由会话任务独占，句柄只投递意图。
+//! 这里用 std 锁保存 `Arc`，锁内只做 clone，绝不在锁内 await。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use image::RgbImage;
-use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
-use crate::image_encode;
 use crate::remote::REMOTE_LOG_TARGET;
 use crate::remote::input::RdpInputEvent;
 use crate::remote::rdp::error::{RDP_CLOSED, RDP_IO_ERROR, RdpError};
-use crate::remote::rdp::frame::BYTES_PER_PIXEL;
 use crate::remote::rdp::{RdpConnectOptions, RdpConnection, RdpFrame};
+
+/// 命令层按全路径 `remote::rdp_registry::encode_frame_jpeg` 引用；
+/// 实现搬到 `rdp::frame_jpeg` 后保持这条路径不变。
+pub use crate::remote::rdp::frame_jpeg::encode_frame_jpeg;
 
 /// 单次等帧的超时：既决定空闲时的 CPU 占用，也决定首帧最多晚多久被取到。
 ///
@@ -37,22 +40,19 @@ pub const FRAME_WAIT_TIMEOUT: Duration = Duration::from_millis(200);
 /// 让前端一直轮询一张旧图，不如标记失效让用户重连。
 pub const FRAME_PUMP_MAX_ERRORS: u32 = 150;
 
-/// RGB 三通道数：JPEG 编码器只吃 R、G、B，alpha 在这里被丢弃。
-const RGB_CHANNEL_COUNT: usize = 3;
-/// RGBA 缓冲里红通道的下标。
-const RED_INDEX: usize = 0;
-/// RGBA 缓冲里绿通道的下标。
-const GREEN_INDEX: usize = 1;
-/// RGBA 缓冲里蓝通道的下标。
-const BLUE_INDEX: usize = 2;
+/// 关闭时等待帧泵任务退出的上限。
+///
+/// 帧泵可能正卡在一次 [`FRAME_WAIT_TIMEOUT`] 的等帧里；500 ms 足够它走完当前
+/// 窗口并看到 `alive = false`。超时说明任务卡在别处，直接 abort。
+const PUMP_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// 一条 RDP 会话在连接表里的全部状态。
 ///
-/// `conn` 用 `Option` 是因为 [`RdpConnection::close`] 是消费型方法：关闭时必须
-/// 先把连接取出来才能调用，之后再放回去也没有意义。
+/// `conn` 用 `Option` 是因为关闭时要把 `Arc` 取出来尝试独占（`Arc::try_unwrap`），
+/// 之后不会再放回去。
 struct RdpSlot {
-    /// 连接本体。异步锁保证「帧泵读帧」与「命令层发输入」不会并发操作同一个 socket。
-    conn: AsyncMutex<Option<RdpConnection>>,
+    /// 连接句柄。std 锁只保护「取/换这个 `Arc`」，真正的读写发生在会话任务里。
+    conn: Mutex<Option<Arc<RdpConnection>>>,
     /// 帧泵写入的最新一帧；命令层只读这里，不去碰连接。
     latest: Mutex<Option<RdpFrame>>,
     /// 最近一次被前端取走的帧序号；与 `latest.sequence` 相同表示没有新帧。
@@ -89,7 +89,7 @@ impl RdpRegistry {
     pub async fn open(&self, id: u64, options: RdpConnectOptions) -> Result<(), RdpError> {
         let connection = connect_on_blocking_pool(options).await?;
         let slot = Arc::new(RdpSlot {
-            conn: AsyncMutex::new(Some(connection)),
+            conn: Mutex::new(Some(Arc::new(connection))),
             latest: Mutex::new(None),
             last_delivered: AtomicU64::new(0),
             alive: AtomicBool::new(true),
@@ -141,22 +141,17 @@ impl RdpRegistry {
     }
 
     /// 提交一批键鼠事件；会话不存在或已关闭返回 `RDP_CLOSED`。
+    ///
+    /// 先在短锁里 clone 出 `Arc` 再放锁：`send_input` 内部会 await 命令通道，
+    /// 持着 std 锁等异步会把帧泵一起堵死。
     pub async fn input(&self, id: u64, events: Vec<RdpInputEvent>) -> Result<(), RdpError> {
-        let slot =
-            self.slot(id).ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话不存在或已关闭"))?;
-        let mut guard = slot.conn.lock().await;
-        let connection =
-            guard.as_mut().ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话已关闭"))?;
+        let connection = self.connection(id)?;
         connection.send_input(&events).await
     }
 
     /// 请求远端桌面改成指定尺寸；尺寸夹取由 `RdpConnection` 内部统一处理。
     pub async fn resize(&self, id: u64, width: u16, height: u16) -> Result<(), RdpError> {
-        let slot =
-            self.slot(id).ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话不存在或已关闭"))?;
-        let mut guard = slot.conn.lock().await;
-        let connection =
-            guard.as_mut().ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话已关闭"))?;
+        let connection = self.connection(id)?;
         connection.resize(width, height).await
     }
 
@@ -172,11 +167,34 @@ impl RdpRegistry {
         let Some(slot) = removed else {
             return Ok(());
         };
-        retire_slot(&slot);
-        let connection = slot.conn.lock().await.take();
-        match connection {
-            Some(connection) => connection.close().await,
-            None => Ok(()),
+
+        // 先把存活标记落下再等帧泵：帧泵每轮开头都会检查它，最多晚一个等帧窗口退出。
+        slot.alive.store(false, Ordering::SeqCst);
+        let pump = slot.pump.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+        // 用 let 链合并两层判断：pump 为空（帧泵早已退出）与超时都只是「不需要再等」。
+        if let Some(mut handle) = pump
+            && tokio::time::timeout(PUMP_JOIN_TIMEOUT, &mut handle).await.is_err()
+        {
+            handle.abort();
+        }
+
+        let connection = slot.conn.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+        let Some(connection) = connection else {
+            return Ok(());
+        };
+        // 帧泵已退出，正常路径下引用计数应回到 1；并发输入临时 clone 过的话
+        // 只能退化为异步关闭——不能为了等引用归零把命令线程挂住。
+        match Arc::try_unwrap(connection) {
+            Ok(connection) => connection.close().await,
+            Err(shared) => {
+                shared.request_close();
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    session_id = id,
+                    "RDP 连接仍被其他任务持有，已请求异步关闭"
+                );
+                Ok(())
+            }
         }
     }
 
@@ -189,6 +207,14 @@ impl RdpRegistry {
     fn slot(&self, id: u64) -> Option<Arc<RdpSlot>> {
         let slots = self.slots.read().unwrap_or_else(|poison| poison.into_inner());
         slots.get(&id).cloned()
+    }
+
+    /// 短锁取连接句柄；会话不存在或已关闭返回 `RDP_CLOSED`。
+    fn connection(&self, id: u64) -> Result<Arc<RdpConnection>, RdpError> {
+        let slot =
+            self.slot(id).ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话不存在或已关闭"))?;
+        let guard = slot.conn.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.as_ref().map(Arc::clone).ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话已关闭"))
     }
 }
 
@@ -239,34 +265,41 @@ fn retire_slot(slot: &RdpSlot) {
     }
 }
 
-/// 帧泵主循环：反复等帧，有帧就写 `latest`，连续失败到阈值就停。
+/// 帧泵主循环：反复等帧，有帧就写 `latest`，连续失败到阈值或连接关闭就停。
 ///
 /// `Ok(None)` 只代表「这个超时窗口内没有新帧」，不写 `latest`，也不清空上一帧：
 /// 桌面静止时前端应当继续显示最后一张图，而不是黑屏。
 async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
-    let mut consecutive = 0u32;
+    let mut consecutive: u32 = 0;
     loop {
+        // 先看存活标记：`close` 置 `false` 后最多再等一个窗口就退出。
         if !slot.alive.load(Ordering::SeqCst) {
             break;
         }
-        let result = {
-            let mut guard = slot.conn.lock().await;
-            match guard.as_mut() {
-                Some(connection) => connection.next_frame(FRAME_WAIT_TIMEOUT).await,
-                // 连接已被 `close` 取走：泵没有继续存在的意义。
+        // 锁只保护取 `Arc`；等帧期间不持锁，命令层的输入才不会被帧泵堵住。
+        let connection = {
+            let guard = slot.conn.lock().unwrap_or_else(|poison| poison.into_inner());
+            match guard.as_ref() {
+                Some(connection) => Arc::clone(connection),
                 None => break,
             }
         };
-        match result {
+        match connection.next_frame(FRAME_WAIT_TIMEOUT).await {
             Ok(Some(frame)) => {
                 consecutive = 0;
-                let mut latest = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
-                *latest = Some(frame);
+                *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(frame);
             }
             Ok(None) => {
                 consecutive = consecutive.saturating_add(1);
             }
             Err(error) => {
+                if error.code() == RDP_CLOSED {
+                    // 会话任务已退出（通道发送端消失或主动关闭）：立刻收工，
+                    // 不必再空等 150 个窗口。
+                    slot.alive.store(false, Ordering::SeqCst);
+                    info!(target: REMOTE_LOG_TARGET, session_id = id, "RDP 连接已断开，帧泵停止");
+                    break;
+                }
                 consecutive = consecutive.saturating_add(1);
                 warn!(
                     target: REMOTE_LOG_TARGET,
@@ -291,46 +324,12 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
     info!(target: REMOTE_LOG_TARGET, session_id = id, "RDP 帧泵已退出");
 }
 
-/// 把一帧 RGBA 快照编成 JPEG 字节。
-///
-/// 放在 core 而不是命令层：master 不依赖 `image` crate，而 RDP 取帧与读屏
-/// 必须共用同一条 `image_encode` 路径，否则两处的缩放/质量参数会各改各的、
-/// 最终同一块桌面在两个功能里画出来不一样。
-///
-/// 返回的 `String` 已带稳定错误码前缀（`INVALID_FRAME` / `IMAGE_ENCODE_FAILED`），
-/// 命令层可以直接透传给前端。
-pub fn encode_frame_jpeg(frame: &RdpFrame, quality: u8) -> Result<Vec<u8>, String> {
-    let pixel_count = usize::from(frame.width) * usize::from(frame.height);
-    let expected = pixel_count * BYTES_PER_PIXEL;
-    if frame.rgba.len() != expected {
-        return Err(format!(
-            "INVALID_FRAME: RGBA 缓冲长度 {} 与 {}x{} 不符（应为 {}）",
-            frame.rgba.len(),
-            frame.width,
-            frame.height,
-            expected
-        ));
-    }
-
-    let mut rgb = Vec::with_capacity(pixel_count * RGB_CHANNEL_COUNT);
-    // 长度已经严格校验过，切出来的尾部一定为空，直接丢弃。
-    let (pixels, _trailing) = frame.rgba.as_chunks::<BYTES_PER_PIXEL>();
-    for pixel in pixels {
-        rgb.push(pixel[RED_INDEX]);
-        rgb.push(pixel[GREEN_INDEX]);
-        rgb.push(pixel[BLUE_INDEX]);
-    }
-    let image = RgbImage::from_raw(u32::from(frame.width), u32::from(frame.height), rgb)
-        .ok_or_else(|| "INVALID_FRAME: RGB 缓冲尺寸与桌面尺寸不匹配".to_owned())?;
-    image_encode::encode_jpeg(&image, quality).map_err(|error| error.to_string())
-}
-
 #[cfg(test)]
 impl RdpSlot {
     /// 造一个不连网的槽：只用于验证去重与生命周期，不参与真实传输。
     fn for_test() -> Self {
         Self {
-            conn: AsyncMutex::new(None),
+            conn: Mutex::new(None),
             latest: Mutex::new(None),
             last_delivered: AtomicU64::new(0),
             alive: AtomicBool::new(true),
@@ -351,22 +350,7 @@ impl RdpRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image_encode::DEFAULT_JPEG_QUALITY;
-
-    #[test]
-    fn encode_frame_jpeg_produces_jpeg_magic() {
-        let frame = RdpFrame::new(2, 2, vec![200u8; 2 * 2 * BYTES_PER_PIXEL], 1)
-            .expect("长度正确应组帧成功");
-        let bytes = encode_frame_jpeg(&frame, DEFAULT_JPEG_QUALITY).expect("应编码成功");
-        assert_eq!(&bytes[..2], &[0xFF, 0xD8], "JPEG 必须以 FFD8 开头");
-    }
-
-    #[test]
-    fn encode_frame_jpeg_rejects_short_buffer() {
-        let frame = RdpFrame { width: 2, height: 2, rgba: vec![0u8; 3], sequence: 1 };
-        let error = encode_frame_jpeg(&frame, DEFAULT_JPEG_QUALITY).expect_err("长度不符应报错");
-        assert!(error.starts_with("INVALID_FRAME:"), "错误应带稳定码前缀：{error}");
-    }
+    use crate::remote::rdp::frame::BYTES_PER_PIXEL;
 
     #[test]
     fn frame_returns_each_sequence_once() {
