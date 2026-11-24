@@ -3,11 +3,15 @@
 //! 目录只按职责拆分，命令层看到的仍是 `remote::rdp::RdpConnection` 这一套类型：
 //! - [`error`]：稳定错误码 + 中文原因，风格与 `remote::ssh::SshError` 保持一致；
 //! - [`frame`]：桌面尺寸夹取与 RGBA 帧快照；
-//! - [`client`]：建连、收帧、输入、缩放与断开的状态机。
+//! - [`client`]：建连、收帧、输入、缩放与断开的状态机；
+//! - `config`：ironrdp 协商配置（42 字段）的组装，只给 [`client`] 用，不对外暴露。
 //!
-//! 当前提交是骨架：TCP 建连与输入编码已经真实执行，RDP 协商与像素解码在下一版接入。
+//! 当前状态：TCP 建连、RDP 协商、TLS 与 CredSSP 已真实执行；
+//! 收帧与输入写入等 `ActiveStage` 接入（PLAN D-8）。
 
 pub mod client;
+/// ironrdp 协商配置的组装细节；只给 [`client`] 用，不对外暴露。
+mod config;
 pub mod error;
 pub mod frame;
 

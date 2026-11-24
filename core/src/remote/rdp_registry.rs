@@ -20,7 +20,7 @@ use tracing::{error, info, warn};
 use crate::image_encode;
 use crate::remote::REMOTE_LOG_TARGET;
 use crate::remote::input::RdpInputEvent;
-use crate::remote::rdp::error::{RDP_CLOSED, RdpError};
+use crate::remote::rdp::error::{RDP_CLOSED, RDP_IO_ERROR, RdpError};
 use crate::remote::rdp::frame::BYTES_PER_PIXEL;
 use crate::remote::rdp::{RdpConnectOptions, RdpConnection, RdpFrame};
 
@@ -83,10 +83,11 @@ impl RdpRegistry {
 
     /// 建连并登记会话，同时启动该会话的帧泵。
     ///
-    /// 必须在 Tokio 运行时内调用（帧泵用 `tokio::spawn`）。建连失败时不写表，
-    /// 调用方拿到的错误与 `RdpConnection::connect` 完全一致，便于命令层透传错误码。
+    /// 必须在多线程 Tokio 运行时内调用：帧泵用 `tokio::spawn`，建连走阻塞线程池
+    /// （原因见 [`connect_on_blocking_pool`]）。建连失败时不写表，调用方拿到的错误与
+    /// [`RdpConnection::connect`] 完全一致，便于命令层透传错误码。
     pub async fn open(&self, id: u64, options: RdpConnectOptions) -> Result<(), RdpError> {
-        let connection = RdpConnection::connect(options).await?;
+        let connection = connect_on_blocking_pool(options).await?;
         let slot = Arc::new(RdpSlot {
             conn: AsyncMutex::new(Some(connection)),
             latest: Mutex::new(None),
@@ -191,6 +192,26 @@ impl RdpRegistry {
     }
 }
 
+/// 在阻塞线程池里驱动一次 RDP 建连，拿到可用的 [RdpConnection]。
+///
+/// 为什么不直接 `.await`：ironrdp-async 0.12 的 CredSSP 握手用 `#[instrument]`
+/// 包了一个捕获 `&dyn PduHint` 的异步闭包，编译期会把整条建连 future 判成
+/// 「`Send` 不是对所有生命周期都成立」。这条 future 一旦进入
+/// `#[tauri::command] remote_open`（Tauri 要求命令 future 是 `Send`），整个
+/// master 就编不过。
+///
+/// `Handle::block_on` 不要求 future 是 `Send`，而 `spawn_blocking` 只要求闭包
+/// 本身 `Send`（参数全是所有权字符串，天然满足）。socket 仍然注册在本进程的
+/// 主多线程运行时上，所以后续收帧、输入照常在主运行时里跑。
+///
+/// 前提：主运行时必须是多线程（Tauri `async_runtime` 即如此）。若将来在
+/// `current_thread` 运行时里调用，`block_on` 无法驱动 IO/定时器，会挂住。
+async fn connect_on_blocking_pool(options: RdpConnectOptions) -> Result<RdpConnection, RdpError> {
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || handle.block_on(RdpConnection::connect(options)))
+        .await
+        .map_err(|error| RdpError::new(RDP_IO_ERROR, format!("RDP 建连任务异常退出：{error}")))?
+}
 impl Default for RdpRegistry {
     /// 与 [`RdpRegistry::new`] 等价，方便在结构体里用 `Default` 初始化。
     fn default() -> Self {

@@ -2320,7 +2320,7 @@ test result: ok · 29.87s
 | D-4 M2：SSH exec + AI 工具面（`remote_list` / `remote_ssh_exec` / `remote_session_list`；实测已扩到 11 个远程工具，清单见 `core/src/ai/tools/remote.rs` 的 `definitions_cover_remote_tools`，全文件 1098 非空行）；`known_hosts.rs` 不做——本机单用户工具，不校验主机指纹，握手指纹只进 INFO 留痕 | `PLAN-REMOTE-SSH-RDP.md §10:436` | M2 | 已完成 |
 | D-5 M3：SSH shell/PTY/SFTP + `xterm.js`（全通：`core/src/remote/ssh_pty.rs` 303 非空行、`core/src/remote/sftp.rs` 449 非空行、`components/remote/SshTerminal.tsx`；SFTP 六命令 `remote_sftp_*` 已在 `master/src-tauri/src/lib.rs:408-413` 注册，`app/src/core/dispatch/remote.rs:311-321` 随 `ssh_open` 建连、`:397-399` 随 `session_close` 关闭） | `PLAN-REMOTE-SSH-RDP.md §10:437` | M3 | 已完成 |
 | D-6 M3.5：MCP（3 人天，与 C7–C9 同一份活，不重复计） | `PLAN-REMOTE-SSH-RDP.md §12:522` | M3.5 | 已完成 |
-| D-7 M4：IronRDP 取帧 + `RdpCanvas.tsx` + `image_encode.rs`（`RdpCanvas.tsx` + `core/src/image_encode.rs` 已落；IronRDP 真取帧未通） | `PLAN-REMOTE-SSH-RDP.md §10:438` | M4 | 进行中 |
+| D-7 M4：IronRDP 建连 + 取帧 + `RdpCanvas.tsx` + `image_encode.rs`（建连链路已接 ironrdp 0.12 真协商：`connect_begin` → TLS `upgrade` → CredSSP 公钥绑定 → `connect_finalize`，见 `core/src/remote/rdp/client.rs` 300 非空行 + `core/src/remote/rdp/config.rs` 82 非空行；`RdpCanvas.tsx` + `core/src/image_encode.rs` 已落；真取帧待 D-8 的 `ActiveStage`） | `PLAN-REMOTE-SSH-RDP.md §10:438` | M4 | 进行中 |
 | D-8 M5：键鼠 PDU（人工 + AI 共用编码器）/ 每会话输入串行化 / `displaycontrol` resize / 重连 / 可选剪贴板（`core/src/remote/input.rs` 编码器已落；真 PDU 发送链路未通） | `PLAN-REMOTE-SSH-RDP.md §10:439` | M5 | 进行中 |
 | D-9 开工前待办 7 条：`cargo tree` 核 `russh 0.65.4` 与 `ironrdp-tokio 0.12` feature；30 行探针；M0 子项进 PLAN 开工点（本台账 D-1 兑现）；xterm 版本；`ironrdp-input 0.9.0` 扫描码探针；M1.5 前重跑 `rg -i profile`；`REMOTE_LOG_TARGET` 常量 | `PLAN-REMOTE-SSH-RDP.md §14:541-549` | M0 | 已完成 |
 | D-10 合计：远程 M0–M5 约 5–6 周（工时估算项，不是交付项；按已完成部分重估） | `PLAN-REMOTE-SSH-RDP.md §12:511-526` | 总计 | 未开工 |
@@ -2391,3 +2391,39 @@ test result: ok · 29.87s
   2. C6：`perception.rs` 算法层与 12 条单测已在，但 `core/src/ai/tools/screen/mod.rs` 的 rung 0–4 阶梯还没接；接完才算 C6 完成。
   3. A7 / A11 的真机手工项仍缺靶机（删远端文件并重启 nginx、逐页点检）。
 - **提交**：`48c5bd0`（121 文件 / +23877 −1619，台账与代码同一提交；推送经 `127.0.0.1:7890` 代理完成，`origin/main` 已同步）。
+
+### 2026-11-24 · D-7 建连接入 ironrdp 真协商（本轮增量）
+
+- **做了什么**：`core/src/remote/rdp/client.rs` 从「只开 TCP + 输入编码」升级为完整协商链路，
+  顺序为 `install_default_crypto_provider` → `TcpStream::connect` + `set_nodelay` → `TokioFramed::new`
+  → `connect_begin`（`client.rs:120`，跑到需要安全升级为止）→ `framed.into_inner()` 保住 leftover
+  → `ironrdp_tls::upgrade`（`:126`）→ `mark_as_upgraded` → `extract_tls_server_public_key`（`:132`，CredSSP 通道绑定必需）
+  → `TokioFramed::new_with_leftover` → `connect_finalize`（`:137`）→ `into_connected()`。
+- **拆文件**：`Config` 有 42 字段且无 `Default`，逐项填写搬到新文件 `core/src/remote/rdp/config.rs`（82 非空行，
+  `build_config` 在 `:33`，常量在 `:16` 起），`client.rs` 降到 300 非空行，两个文件都在 300 行硬约束内。
+- **Kerberos**：`RdpNetworkClient` 实现 `ironrdp_tokio::NetworkClient`，`send` 直接返回 `general_err!`
+  「网络回调仅 Kerberos KDC 代理使用，本机不支持」——服务端只接受智能卡/Kerberos 时立即失败，不静默卡住。
+- **`next_frame`**：不再做 `try_read` 探测（会吞协议字节）；协商已通但 `ActiveStage` 未接，按 `timeout` 睡满返回 `Ok(None)`。
+  这条仅在本轮成立，D-8 接 `stage.process` 时必须改写。
+- **`close`**：用 `framed.into_inner()` 取走流再 `shutdown`，绝不用 `into_inner_no_leftover()`
+  （内含 `debug_assert_eq!(leftover.len(), 0)`，被动断线时会 panic）。
+- **质量门（本轮实测）**：全仓 `cargo check` EXIT 0（含 `master`）；`cargo fmt --all -- --check` OK；
+  `cargo clippy -p smartlink-core` EXIT 0、0 告警；`cargo test -p smartlink-core --lib -- --test-threads=1`
+  → **2287 passed / 0 failed / 0 ignored（65.09 s）**，与基线一致，无回归（master 侧 Send 修法见下条）。
+- **已知风险（编译期发现不了，需真机验证）**：`red_cell_common` 装的是 aws-lc-rs provider，
+  而 `ironrdp-tls 0.3` 启用的是 `rustls-ring`。若真实 RDP 握手报 provider 缺失，
+  改用 `upgrade_with_certificate_validation` 显式传 provider，或在 `common` 侧补 ring 支持。
+- **未通（D-8 开工点）**：`ActiveStageBuilder` + `Stage::process` + `ActiveStageOutput` 收帧；
+  FastPath 输入写流（`send_input` 目前只到编码 + INFO 日志，`client.rs` 内已标注）；`displaycontrol` resize 目前只改本地 viewport。
+- **master 侧 Send 阻塞与修法（本轮新增）**：不带 `-p` 的全仓 `cargo check` 先在 `#[tauri::command] remote_open`
+  （`master/src-tauri/src/commands/remote_session.rs:231`）报 `implementation of Send is not general enough`，
+  报点却落在 `core/src/remote/ssh_pty.rs:136`，看起来像 SSH 的问题。根因是 `ironrdp-async 0.12` 的 CredSSP
+  握手用 `#[instrument]` 包了捕获 `&dyn PduHint` 的异步闭包：`RdpConnection::connect` 的 future 被判成
+  「`Send` 不是对所有生命周期都成立」，一进要求 `Send` 的 Tauri 命令，就把同一 future 里的 SSH 分支一起顶成编译错。
+- **修法**：`core/src/remote/rdp_registry.rs:209` 新增 `connect_on_blocking_pool`，用
+  `Handle::current().block_on(RdpConnection::connect(options))` 在 `spawn_blocking` 里驱动建连。
+  `block_on` 不要求 future 是 `Send`，`spawn_blocking` 只要求闭包 `Send`（`RdpConnectOptions` 全是所有权字段）；
+  socket 仍注册在主多线程运行时上，帧泵与输入写入不受影响。返回语义不变：`remote_open` 仍同步拿到
+  `Err(RdpError)` 并把会话置 `Failed`，前端契约 `Promise<number>` 不动。前提已写进函数注释：主运行时必须多线程
+  （Tauri `async_runtime` 即如此），`current_thread` 下 `block_on` 驱动不了 IO 会挂住。
+- **行数**：`rdp_registry.rs` 341 → 362 非空行（既有文件微改，未重写；超 300 上限的记录在此，不藏）。
