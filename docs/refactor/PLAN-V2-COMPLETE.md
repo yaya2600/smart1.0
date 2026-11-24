@@ -2427,3 +2427,4 @@ test result: ok · 29.87s
   `Err(RdpError)` 并把会话置 `Failed`，前端契约 `Promise<number>` 不动。前提已写进函数注释：主运行时必须多线程
   （Tauri `async_runtime` 即如此），`current_thread` 下 `block_on` 驱动不了 IO 会挂住。
 - **行数**：`rdp_registry.rs` 341 → 362 非空行（既有文件微改，未重写；超 300 上限的记录在此，不藏）。
+- **提交**：`f79438d`（5 文件 / +272 −58，代码与台账同一提交；推送经 `127.0.0.1:7890` 代理）。
