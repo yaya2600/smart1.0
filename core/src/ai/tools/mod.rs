@@ -4,8 +4,8 @@
 //! 不再有 RBAC、角色门禁和凭据借用——工具执行层直接持有 `Arc<Core>`，
 //! 由各工具子模块按需调用核心命令。
 //!
-//! 工具面固定 34 个：4 个 agent / listener 动作、1 个通用核心命令通道、
-//! 4 个本机工作区工具、1 个结果回读、1 个读屏、3 个长期记忆、
+//! 工具面固定 35 个：4 个 agent / listener 动作、1 个通用核心命令通道、
+//! 4 个本机工作区工具、1 个结果回读、1 个读屏、1 个固定流程执行、3 个长期记忆、
 //! 1 个知识库检索别名、11 个远程目标 / 会话动作、4 个 MCP 服务器管理、
 //! 4 个 skill 管理（列 / 读 / 写 / 删）。
 
@@ -62,6 +62,8 @@ pub const TOOL_WORKSPACE_EDIT: &str = "workspace_edit_file";
 pub const TOOL_RESULT_READ: &str = "result_read";
 /// 工具名：低频单帧读屏（五档感知阶梯，模型自选 rung）。
 pub const TOOL_SCREEN_READ: &str = "screen_read";
+/// 工具名：按固定步骤执行点击 / 输入 / 按键 / 等待，失败即停。
+pub const TOOL_SCREEN_PLAN: &str = "screen_plan";
 /// 工具名：检索长期记忆。
 pub const TOOL_MEMORY_SEARCH: &str = "memory_search";
 /// 工具名：写入长期记忆（同作用域同标题视为更新）。
@@ -463,6 +465,49 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     }
                 },
                 "required": ["agent"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_SCREEN_PLAN.to_owned(),
+            description: "执行一段固定步骤：按顺序点击 / 输入 / 按键 / 等待，每步可带 expect 观察条件。任一步不满足就立刻停下，回报已完成步数和失败原因，不重试、不回退。只适合没有分支的线性流程；有「如果弹窗就点否」这类判断请走正常工具循环。键鼠通道不可用时会明确报错，不会假装执行。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "description": "按顺序执行的步骤，最多 32 步；再多请拆成多次调用",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["click", "type", "key", "wait"],
+                                    "description": "动作：click 点击；type 在当前焦点输入文本；key 按一次键或组合键；wait 只等 expect 成立，不做动作"
+                                },
+                                "target": {
+                                    "type": "string",
+                                    "description": "click 填控件名或 `x,y` 坐标；type 填要输入的文本；key 填键名或组合键，例如 Enter、ctrl+esc；wait 可留空"
+                                },
+                                "expect": {
+                                    "type": "string",
+                                    "description": "本步完成后要观察到的现象；不填表示动作发出即算成功"
+                                },
+                                "timeout": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": MAX_TASK_TIMEOUT_SECS,
+                                    "default": 30,
+                                    "description": "本步等待 expect 的上限秒数，默认 30"
+                                }
+                            },
+                            "required": ["action"]
+                        }
+                    }
+                },
+                "required": ["steps"]
             }),
         },
         ToolDefinition {
@@ -1161,6 +1206,7 @@ pub async fn call(
         TOOL_WORKSPACE_EDIT => workspace::run_edit(args).await,
         TOOL_RESULT_READ => super::results::run_read(args, context.result_page_bytes),
         TOOL_SCREEN_READ => screen::run(core, args, context.vision).await,
+        TOOL_SCREEN_PLAN => screen::run_plan(args).await,
         TOOL_MEMORY_SEARCH => memory::run_search(context, args).await,
         TOOL_MEMORY_WRITE => memory::run_write(context, args).await,
         TOOL_MEMORY_FORGET => memory::run_forget(context, args).await,
