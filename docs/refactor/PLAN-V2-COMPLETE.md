@@ -2257,7 +2257,7 @@ test result: ok · 29.87s
 
 用户 2026-11-23 指出：对话中谈定但未落地的界面与功能项，一律进开工点，不留在设计文档里散着。本节是「还欠什么」的唯一索引；设计细节仍以引用的设计文档为准，避免同一件事在两处各写一半。状态口径只有三种：`未开工` / `进行中` / `已完成`；每完成一项，在本行补提交 hash。新谈定但未落地的条目直接追加到本节，不另开 issue 文件。
 
-统计（截至 2026-11-24）：A 组 11 项全部 `已完成`；B 组 13 项全部 `已完成`；C 组 10 项中 8 项 `已完成`、1 项 `进行中`（C6）、1 项 `未开工`（C10 工时条目）；D 组 10 项中 9 项 `已完成`、1 项 `未开工`（D-10 工时条目）。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
+统计（截至 2026-11-24）：A 组 11 项全部 `已完成`；B 组 13 项全部 `已完成`；C 组 12 项中 10 项 `已完成`、2 项 `未开工`（C10 工时条目、C12 画面判定）；D 组 10 项中 9 项 `已完成`、1 项 `未开工`（D-10 工时条目）。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
 
 **2026-11-23 第二轮并行开工**：四个工位 — ① core 删确认链（A1–A6）；② Tauri 命令层（A4 后端注册、A8 命令）；③ 前端删旧（A4 UI、A8、A9、A10）；④ 远程依赖探针（D-9，产出 `PROBE-REMOTE-2026-11-23.md`）。A7 / A11 门禁已统一跑完（代码门全绿，真机手工项待靶机）。
 
@@ -2309,7 +2309,8 @@ test result: ok · 29.87s
 | C8 MCP 配置进 `ts_settings`：`ai.mcp_servers_json` / `ai.mcp.secret.*`，不进 profile | `PLAN-AI-EXTENSIONS.md §3.2:152-181` | M3.5 | 已完成 |
 | C9 四个管理工具 `mcp_list_servers` / `mcp_add_server` / `mcp_remove_server` / `mcp_refresh` | `PLAN-AI-EXTENSIONS.md §3.4`、`§3.6:218-228` | M3.5 | 已完成 |
 | C10 工时：技能 +2 人天、MCP +3 人天；M1.6 由 2.5 改 3 人天，总盘 5–6 周 | `PLAN-AI-EXTENSIONS.md §7:277-288` | M3 / M3.5 | 未开工 |
-| C11 `fastlane-plan` 真实驱动：把远程键鼠（RDP `rdp_registry::input` / AgentExec 键鼠命令）接到 `PlanDriver`，并按 `expect` 采样 rung 4 截图判定；未接前非空计划固定报 `REMOTE_INPUT_UNAVAILABLE`，一步不发 | `AI-REMOTE-DESIGN.md §5:147-156`、`§9` | M6 | 未开工 |
+| C11 `fastlane-plan` 真实驱动（C11a 键鼠）：`screen_plan` 必填 `sessionId`，经 `CoreCommand::RdpInput { session_id, events }` 走 app 层 `rdp_input` → `core.remote_rdp.input()`，把 click / type / key 事件按步序投递到真实 RDP 会话；SSH 会话直接拒（不把像素坐标打给终端）；`expect` 本轮只作 250 ms settle，不做画面判定（拆 C12）；`click` 支持按下+抬起，`key` 支持 chord 与 DOM code（含 `ctrl+esc`） | `AI-REMOTE-DESIGN.md §5:147-156`、`§9`；`core/src/ai/tools/screen/input_driver/mod.rs` 233 非空行 + `tests.rs` 155 非空行（7 测） | M6 | 已完成 |
+| C12 `fastlane-plan` 画面判定：`CoreCommand::RdpFrame` + `perception` 比对，`expect` 由「固定 settle」升级为真实判定（等窗口出现 / 等颜色变化），失败即停语义不变 | `AI-REMOTE-DESIGN.md §9`；C6 `perception.rs` 已具备 rung 0..4 | M6 | 未开工 |
 
 #### D 组 · 远程 SSH / RDP（M0–M5）
 
@@ -2514,5 +2515,19 @@ test result: ok · 29.87s
   - `core/src/ai/tools/mod.rs` 1652 非空行：工具面 34 → 35，新增 `TOOL_SCREEN_PLAN = "screen_plan"`、`definitions()` schema（`steps` 数组 ≤32，`additionalProperties:false`）、`call()` 分支。
 - **测试**：`ai::tools::screen` 14 条全过，其中新增 8 条（plan 3 + plan_run 5），覆盖上述 5 类用例 + 驱动报错立即停止（断言错误码 `REMOTE_GONE`）。
 - **质量门（本轮实测）**：`cargo fmt --all --check` 通过；`cargo clippy -p smartlink-core` 0 告警；裸 `cargo check` 通过；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2295 passed; 0 failed**。
-- **下一刀（C11）**：把真实键鼠接到 `PlanDriver`（优先 `core/src/remote/rdp_registry.rs:147` 的 `input`；Windows 本机 / agent 侧走 `CoreCommand` 键鼠命令），并把 `expect` 判定接 rung 4 截图采样。键盘注入必须落地，不接受只做鼠标。
+- **下一刀（C11）**：把真实键鼠接到 `PlanDriver`（优先 `core/src/remote/rdp_registry.rs:147` 的 `input`；Windows 本机 / agent 侧走 `CoreCommand` 键鼠命令），并把 `expect` 判定接 rung 4 截图采样。键盘注入必须落地，不接受只做鼠标。（C11a 键鼠已落地，见 §11.87；`expect` 画面判定拆 C12。）
 - **提交**：代码 `90cbb64`（4 文件：`plan.rs` 208 非空行、`plan_run.rs` 280 非空行、`screen/mod.rs` 299 非空行、`ai/tools/mod.rs` 1652 非空行）；本台账回填随下一提交入库。
+
+### 11.87 第一百轮 · C11a 真实 RDP 键鼠驱动接线（2026-11-24）
+
+- **工单（用户原话）**：「继续做下一刀 C11 接真实键鼠驱动（RDP input + 键盘注入）」。
+- **链路（全进程内，零 HTTP / 零 WS）**：AI 工具 `screen_plan`（必填 `sessionId`）→ `input_driver::RemoteInputDriver`（实现 `PlanDriver`）→ `CoreCommand::RdpInput { session_id, events }` → `app/src/core/dispatch/remote.rs::rdp_input`（校验会话存在且 `protocol == Rdp`）→ `core.remote_rdp.input(session_id, events)` → IronRDP FastPath 输入通道。
+- **键盘注入（必须项，已落地）**：`type` 发单条 `RdpInputEvent::Text`；`key` 按 `+` 拆 chord，按书写顺序按下、逆序弹起；支持 DOM `KeyboardEvent.code`（`ControlLeft` / `KeyA` / `ArrowUp` …）与 `named_key`（enter / tab / esc / backspace / 方向键 / f1–f12 …），大小写与 `ctrl+esc` 均有断言。不是「只做鼠标」。
+- **鼠标**：`click` 只接受 `x,y` 像素（`u16`），发 `MouseButton` 按下 + 抬起；传控件名 / 花括号 → `INVALID_ARGUMENT`，一个事件都不投递。
+- **`wait` / `expect` 边界**：`wait` 不发命令，只按 `STEP_SETTLE_MS = 250` 让出时间；`expect` 本轮仅作步间 settle，不做画面比对（真实判定拆 C12，避免把「等 250 ms」说成「已验证」）。
+- **失败即停**：任一步驱动报错即 `PlanReport::Failed`，工具层转 `ToolError::api(error.code(), …)`，摘要里带 `failed_step`；空计划直接 `settled`，不发任何事件。
+- **文件行数（非空行）**：`screen/mod.rs` 296、`plan_run.rs` 264、`plan.rs` 208、`input_driver/mod.rs` 233、`input_driver/tests.rs` 155、`ai/tools/runtime.rs` 373、`ai/tools/mod.rs` 1657、`app/src/core/dispatch/mod.rs` 375、`app/src/core/dispatch/remote.rs` 497。
+- **测试**：新增 7 条（type / key / ctrl+esc / 大小写 / click 像素 / 控件名失败不投递 / wait 不投递），`RecordingCore` 以 `Mutex<Vec<CoreCommand>>` 断言实际投递序列；全量 `cargo test -p smartlink-core --lib -- --test-threads=1` → **2302 passed; 0 failed**（基线 2295 + 7）。
+- **质量门（本轮实测）**：`cargo fmt --all` 通过；裸 `cargo check` 通过；`cargo clippy -p smartlink-core -p smartlink-app` 0 告警。
+- **偏差说明**：`expect` 未做真实画面判定，按「先通键鼠、再补感知」拆成 C11a / C12；旧文案 `键鼠通道` / `REMOTE_INPUT_UNAVAILABLE` / `UnavailableDriver` 已全清（`UnavailableDriver` 删除，空计划直接 `settled`）。
+- **提交**：代码 `518b6dd`（9 文件，+494 / −45）；本台账回填随下一提交入库。
