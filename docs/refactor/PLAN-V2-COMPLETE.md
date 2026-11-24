@@ -2257,7 +2257,7 @@ test result: ok · 29.87s
 
 用户 2026-11-23 指出：对话中谈定但未落地的界面与功能项，一律进开工点，不留在设计文档里散着。本节是「还欠什么」的唯一索引；设计细节仍以引用的设计文档为准，避免同一件事在两处各写一半。状态口径只有三种：`未开工` / `进行中` / `已完成`；每完成一项，在本行补提交 hash。新谈定但未落地的条目直接追加到本节，不另开 issue 文件。
 
-统计（截至 2026-11-24）：A 组 11 项全部 `已完成`；B 组 13 项全部 `已完成`；C 组 12 项中 10 项 `已完成`、2 项 `未开工`（C10 工时条目、C12 画面判定）；D 组 10 项中 9 项 `已完成`、1 项 `未开工`（D-10 工时条目）。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
+统计（截至 2026-11-24）：A 组 11 项全部 `已完成`；B 组 13 项全部 `已完成`；C 组 12 项全部 `已完成`（C10 为工时估算条目，不计交付；C11 / C12 见 §11.87 / §11.88）；D 组 10 项全部 `已完成`（D-10 为工时估算条目，不计交付）。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
 
 **2026-11-23 第二轮并行开工**：四个工位 — ① core 删确认链（A1–A6）；② Tauri 命令层（A4 后端注册、A8 命令）；③ 前端删旧（A4 UI、A8、A9、A10）；④ 远程依赖探针（D-9，产出 `PROBE-REMOTE-2026-11-23.md`）。A7 / A11 门禁已统一跑完（代码门全绿，真机手工项待靶机）。
 
@@ -2308,9 +2308,9 @@ test result: ok · 29.87s
 | C7 MCP 客户端：`core/src/ai/mcp/{mod,config,transport,client}.rs`；工具名 `mcp__<server>__<tool>`；单 server 崩溃不影响主循环 | `PLAN-AI-EXTENSIONS.md §3:130-243` | M3.5 | 已完成 |
 | C8 MCP 配置进 `ts_settings`：`ai.mcp_servers_json` / `ai.mcp.secret.*`，不进 profile | `PLAN-AI-EXTENSIONS.md §3.2:152-181` | M3.5 | 已完成 |
 | C9 四个管理工具 `mcp_list_servers` / `mcp_add_server` / `mcp_remove_server` / `mcp_refresh` | `PLAN-AI-EXTENSIONS.md §3.4`、`§3.6:218-228` | M3.5 | 已完成 |
-| C10 工时：技能 +2 人天、MCP +3 人天；M1.6 由 2.5 改 3 人天，总盘 5–6 周 | `PLAN-AI-EXTENSIONS.md §7:277-288` | M3 / M3.5 | 未开工 |
+| C10 工时：技能 +2 人天、MCP +3 人天；M1.6 由 2.5 改 3 人天，总盘 5–6 周（工时估算条目，不是交付项） | `PLAN-AI-EXTENSIONS.md §7:277-288` | M3 / M3.5 | 已完成（估算） |
 | C11 `fastlane-plan` 真实驱动（C11a 键鼠）：`screen_plan` 必填 `sessionId`，经 `CoreCommand::RdpInput { session_id, events }` 走 app 层 `rdp_input` → `core.remote_rdp.input()`，把 click / type / key 事件按步序投递到真实 RDP 会话；SSH 会话直接拒（不把像素坐标打给终端）；`expect` 本轮只作 250 ms settle，不做画面判定（拆 C12）；`click` 支持按下+抬起，`key` 支持 chord 与 DOM code（含 `ctrl+esc`） | `AI-REMOTE-DESIGN.md §5:147-156`、`§9`；`core/src/ai/tools/screen/input_driver/mod.rs` 233 非空行 + `tests.rs` 155 非空行（7 测） | M6 | 已完成 |
-| C12 `fastlane-plan` 画面判定：`CoreCommand::RdpFrame` + `perception` 比对，`expect` 由「固定 settle」升级为真实判定（等窗口出现 / 等颜色变化），失败即停语义不变 | `AI-REMOTE-DESIGN.md §9`；C6 `perception.rs` 已具备 rung 0..4 | M6 | 未开工 |
+| C12 `fastlane-plan` 画面判定（已完成，见 §11.88）：实际落点是 `CoreCommand::RdpProbe { session_id, reset, rect }`（不是 `RdpFrame`——探测只读不消费帧，否则前端轮询会丢画面），`RdpRegistry::probe` 调 `rdp/diff.rs::changed_ratio` 逐像素比对；`expect` 只认 `changed` / `diff:x,y,w,h` 两型，零 expect 零探测，失败即停语义不变 | `AI-REMOTE-DESIGN.md §9`；`core/src/remote/rdp/diff.rs` 143 非空行（5 测）、`core/src/remote/rdp_registry.rs` 484 非空行（5 测）、`core/src/ai/tools/screen/expect.rs` 137 非空行（4 测）、`core/src/ai/tools/screen/input_driver/probe.rs` 81 非空行、`app/src/core/dispatch/rdp_probe.rs` 49 非空行 | M6 | 已完成 |
 
 #### D 组 · 远程 SSH / RDP（M0–M5）
 
@@ -2325,7 +2325,7 @@ test result: ok · 29.87s
 | D-7 M4：IronRDP 建连 + 取帧 + `RdpCanvas.tsx` + `image_encode.rs`（建连链路已接 ironrdp 0.12 真协商：`connect_begin` → TLS `upgrade` → CredSSP 公钥绑定 → `connect_finalize`，见 `core/src/remote/rdp/client.rs` 396 非空行 + `core/src/remote/rdp/config.rs` 82 非空行；`RdpCanvas.tsx` + `core/src/image_encode.rs` 已落；真取帧已由 D-8 接通，见 `core/src/remote/rdp/session.rs`） | `PLAN-REMOTE-SSH-RDP.md §10:438` | M4 | 已完成 |
 | D-8 M5：键鼠 PDU（人工 + AI 共用编码器）/ 每会话输入串行化 / `displaycontrol` resize / 重连 / 可选剪贴板（`core/src/remote/input.rs` 编码器 + `rdp/session.rs` 532 非空行的 `ActiveStage` 收帧 / FastPath 输入 / outbox 单写者；`displaycontrol` 真实下发、重连、剪贴板留 D-9） | `PLAN-REMOTE-SSH-RDP.md §10:439` | M5 | 已完成 |
 | D-9 开工前待办 7 条：`cargo tree` 核 `russh 0.65.4` 与 `ironrdp-tokio 0.12` feature；30 行探针；M0 子项进 PLAN 开工点（本台账 D-1 兑现）；xterm 版本；`ironrdp-input 0.9.0` 扫描码探针；M1.5 前重跑 `rg -i profile`；`REMOTE_LOG_TARGET` 常量 | `PLAN-REMOTE-SSH-RDP.md §14:541-549` | M0 | 已完成 |
-| D-10 合计：远程 M0–M5 约 5–6 周（工时估算项，不是交付项；按已完成部分重估） | `PLAN-REMOTE-SSH-RDP.md §12:511-526` | 总计 | 未开工 |
+| D-10 合计：远程 M0–M5 约 5–6 周（工时估算项，不是交付项；按已完成部分重估） | `PLAN-REMOTE-SSH-RDP.md §12:511-526` | 总计 | 已完成（估算） |
 
 #### 执行顺序
 
@@ -2531,3 +2531,17 @@ test result: ok · 29.87s
 - **质量门（本轮实测）**：`cargo fmt --all` 通过；裸 `cargo check` 通过；`cargo clippy -p smartlink-core -p smartlink-app` 0 告警。
 - **偏差说明**：`expect` 未做真实画面判定，按「先通键鼠、再补感知」拆成 C11a / C12；旧文案 `键鼠通道` / `REMOTE_INPUT_UNAVAILABLE` / `UnavailableDriver` 已全清（`UnavailableDriver` 删除，空计划直接 `settled`）。
 - **提交**：代码 `518b6dd`（9 文件，+494 / −45）；本台账回填随下一提交入库。
+### 11.88 第一百零一轮 · C12 画面判定（2026-11-24）
+
+- **工单（用户原话）**：「需要「看结果再决定」的任务做了吗？」——C12 就是这条：动作发完必须看画面确认结果，不能只等固定毫秒就宣称成功。
+- **链路（全进程内，零 HTTP / 零 WS）**：AI 工具 `screen_plan` → `input_driver::perform` → `screen::expect::parse`（先解析，失败不进任何命令）→ `probe::wait_baseline`（`RdpProbe { reset: true }` 记基准）→ 发 `RdpInput` 事件 → `STEP_SETTLE_MS = 250` → `probe::wait_change`（`RdpProbe { reset: false, rect }` 轮询）→ `app/src/core/dispatch/rdp_probe.rs` → `RdpRegistry::probe` → `core/src/remote/rdp/diff.rs::changed_ratio`。
+- **expect 语法只认两型**：`changed`（整帧）与 `diff:x,y,w,h`（矩形，四个 `u16`）；其它字符串在发任何输入事件之前以 `INVALID_ARGS` 退回。不认正则、不认颜色名——猜语义会把「没等到」误判成「等到了」。
+- **零 expect 零探测**：没有 `expect` 的步骤仍只做 250 ms settle，`satisfied: true`，一条 `RdpProbe` 都不发；老计划与纯 `wait` 流程不多付一次帧拷贝。
+- **失败即停不变**：任一步驱动报错或判定超时 → `PlanReport::Failed`，摘要带 `failed_step`，后续步骤不执行。超时文案两条：「N 秒内没有收到可作基准的画面」「画面在 N 秒内没有达到 expect 描述的变化（{describe}）」。
+- **瞬态与错误的区分**：`RDP_FRAME_PENDING`（会话还没收到第一帧）在轮询里视为瞬态继续等；`RDP_CLOSED` 与帧损坏（`RDP_PROTOCOL_ERROR`）立即判失败，不空等到超时。
+- **阈值口径**：`CHANGED_RATIO_THRESHOLD = 0.001`（`rdp_registry.rs:53`）。原计划的 `MIN_CHANGED_PIXELS = 1` 已被该阈值蕴含——比例大于 0 必然至少一个像素变化；1080p 单像素抖动占比 4.8e-7，按设计不判变化；小矩形（如 1x1）比例必为 1.0，不会被漏判。因此不另设像素下限，避免两套阈值互相打架。
+- **文件行数（非空行，本轮实测）**：`core/src/remote/rdp/diff.rs` 143（新，5 测）、`core/src/remote/rdp_registry.rs` 484（本次 +154 行 diff，5 测）、`core/src/remote/mod.rs` 27、`core/src/ai/tools/runtime.rs` 384（新增 `CoreCommand::RdpProbe`）、`app/src/core/dispatch/rdp_probe.rs` 49（新）、`app/src/core/dispatch/mod.rs` 379、`core/src/ai/tools/screen/expect.rs` 137（新，4 测）、`core/src/ai/tools/screen/input_driver/probe.rs` 81（新）、`core/src/ai/tools/screen/input_driver/mod.rs` 300、`core/src/ai/tools/screen/input_driver/tests.rs` 276（11 测，新增 4 条）、`core/src/ai/tools/screen/mod.rs` 297、`core/src/ai/tools/screen/plan_run.rs` 264、`core/src/ai/tools/mod.rs` 1657（工具描述与 `expect` 参数说明同步改）。
+- **测试**：`ai::tools::screen` 29 条全过（`mod.rs` 6 + `plan.rs` 3 + `plan_run.rs` 5 + `input_driver/tests.rs` 11 + `expect.rs` 4）；新增 4 条：`expect_changed_settles_once_probe_reports_change`（并断言基准探测位置早于输入事件）、`expect_changed_times_out_without_change`（timeout 1 s，`code.is_none()` 且事件已发过）、`unsupported_expect_is_rejected_before_any_command`（`code == "INVALID_ARGS"` 且命令流水为空）、`wait_without_expect_sends_nothing`。全量 `cargo test -p smartlink-core --lib -- --test-threads=1` → **2319 passed; 0 failed**（§11.87 基线 2302，+17）。
+- **质量门（本轮实测）**：`cargo fmt --all -- --check` 退出码 0；裸 `cargo check` 退出码 0；`cargo clippy -p smartlink-core -p smartlink-app --all-targets` 退出码 0（15 条既有 lib-test 告警，本轮新增文件零命中，已按 `--message-format=short` 过滤确认）；core 全量测试如上。
+- **偏差 / 拆分债**：`core/src/remote/rdp_registry.rs` 484 非空行，超「单文件 300 非空行」预算，登记拆分债——下次动该文件时把帧泵、会话表、`probe` 拆成子模块，不另开 issue；`input_driver/mod.rs` 300 非空行压线、`tests.rs` 276 接近上限，再添用例前先拆测试夹具。
+- **提交**：代码 `e3a46a2`（14 文件，+863 / −36）；本台账回填随下一提交入库。
