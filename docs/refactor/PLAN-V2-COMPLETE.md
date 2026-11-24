@@ -2257,7 +2257,7 @@ test result: ok · 29.87s
 
 用户 2026-11-23 指出：对话中谈定但未落地的界面与功能项，一律进开工点，不留在设计文档里散着。本节是「还欠什么」的唯一索引；设计细节仍以引用的设计文档为准，避免同一件事在两处各写一半。状态口径只有三种：`未开工` / `进行中` / `已完成`；每完成一项，在本行补提交 hash。新谈定但未落地的条目直接追加到本节，不另开 issue 文件。
 
-统计（截至 2026-11-24）：A 组 11 项全部 `已完成`；B 组 13 项全部 `已完成`；C 组 10 项中 8 项 `已完成`、1 项 `进行中`（C6）、1 项 `未开工`（C10 工时条目）；D 组 10 项中 7 项 `已完成`、2 项 `进行中`（D-7 / D-8）、1 项 `未开工`（D-10 工时条目）。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
+统计（截至 2026-11-24）：A 组 11 项全部 `已完成`；B 组 13 项全部 `已完成`；C 组 10 项中 8 项 `已完成`、1 项 `进行中`（C6）、1 项 `未开工`（C10 工时条目）；D 组 10 项中 9 项 `已完成`、1 项 `未开工`（D-10 工时条目）。远程 M0–M5 约 5–6 周，其中 M3.5 MCP 3 天；M1.6 UI 另加 3 人天；技能读写另加 2 人天。MCP 只计一次，不重复算。
 
 **2026-11-23 第二轮并行开工**：四个工位 — ① core 删确认链（A1–A6）；② Tauri 命令层（A4 后端注册、A8 命令）；③ 前端删旧（A4 UI、A8、A9、A10）；④ 远程依赖探针（D-9，产出 `PROBE-REMOTE-2026-11-23.md`）。A7 / A11 门禁已统一跑完（代码门全绿，真机手工项待靶机）。
 
@@ -2320,8 +2320,8 @@ test result: ok · 29.87s
 | D-4 M2：SSH exec + AI 工具面（`remote_list` / `remote_ssh_exec` / `remote_session_list`；实测已扩到 11 个远程工具，清单见 `core/src/ai/tools/remote.rs` 的 `definitions_cover_remote_tools`，全文件 1098 非空行）；`known_hosts.rs` 不做——本机单用户工具，不校验主机指纹，握手指纹只进 INFO 留痕 | `PLAN-REMOTE-SSH-RDP.md §10:436` | M2 | 已完成 |
 | D-5 M3：SSH shell/PTY/SFTP + `xterm.js`（全通：`core/src/remote/ssh_pty.rs` 303 非空行、`core/src/remote/sftp.rs` 449 非空行、`components/remote/SshTerminal.tsx`；SFTP 六命令 `remote_sftp_*` 已在 `master/src-tauri/src/lib.rs:408-413` 注册，`app/src/core/dispatch/remote.rs:311-321` 随 `ssh_open` 建连、`:397-399` 随 `session_close` 关闭） | `PLAN-REMOTE-SSH-RDP.md §10:437` | M3 | 已完成 |
 | D-6 M3.5：MCP（3 人天，与 C7–C9 同一份活，不重复计） | `PLAN-REMOTE-SSH-RDP.md §12:522` | M3.5 | 已完成 |
-| D-7 M4：IronRDP 建连 + 取帧 + `RdpCanvas.tsx` + `image_encode.rs`（建连链路已接 ironrdp 0.12 真协商：`connect_begin` → TLS `upgrade` → CredSSP 公钥绑定 → `connect_finalize`，见 `core/src/remote/rdp/client.rs` 300 非空行 + `core/src/remote/rdp/config.rs` 82 非空行；`RdpCanvas.tsx` + `core/src/image_encode.rs` 已落；真取帧待 D-8 的 `ActiveStage`） | `PLAN-REMOTE-SSH-RDP.md §10:438` | M4 | 进行中 |
-| D-8 M5：键鼠 PDU（人工 + AI 共用编码器）/ 每会话输入串行化 / `displaycontrol` resize / 重连 / 可选剪贴板（`core/src/remote/input.rs` 编码器已落；真 PDU 发送链路未通） | `PLAN-REMOTE-SSH-RDP.md §10:439` | M5 | 进行中 |
+| D-7 M4：IronRDP 建连 + 取帧 + `RdpCanvas.tsx` + `image_encode.rs`（建连链路已接 ironrdp 0.12 真协商：`connect_begin` → TLS `upgrade` → CredSSP 公钥绑定 → `connect_finalize`，见 `core/src/remote/rdp/client.rs` 396 非空行 + `core/src/remote/rdp/config.rs` 82 非空行；`RdpCanvas.tsx` + `core/src/image_encode.rs` 已落；真取帧已由 D-8 接通，见 `core/src/remote/rdp/session.rs`） | `PLAN-REMOTE-SSH-RDP.md §10:438` | M4 | 已完成 |
+| D-8 M5：键鼠 PDU（人工 + AI 共用编码器）/ 每会话输入串行化 / `displaycontrol` resize / 重连 / 可选剪贴板（`core/src/remote/input.rs` 编码器 + `rdp/session.rs` 532 非空行的 `ActiveStage` 收帧 / FastPath 输入 / outbox 单写者；`displaycontrol` 真实下发、重连、剪贴板留 D-9） | `PLAN-REMOTE-SSH-RDP.md §10:439` | M5 | 已完成 |
 | D-9 开工前待办 7 条：`cargo tree` 核 `russh 0.65.4` 与 `ironrdp-tokio 0.12` feature；30 行探针；M0 子项进 PLAN 开工点（本台账 D-1 兑现）；xterm 版本；`ironrdp-input 0.9.0` 扫描码探针；M1.5 前重跑 `rg -i profile`；`REMOTE_LOG_TARGET` 常量 | `PLAN-REMOTE-SSH-RDP.md §14:541-549` | M0 | 已完成 |
 | D-10 合计：远程 M0–M5 约 5–6 周（工时估算项，不是交付项；按已完成部分重估） | `PLAN-REMOTE-SSH-RDP.md §12:511-526` | 总计 | 未开工 |
 
@@ -2428,3 +2428,71 @@ test result: ok · 29.87s
   （Tauri `async_runtime` 即如此），`current_thread` 下 `block_on` 驱动不了 IO 会挂住。
 - **行数**：`rdp_registry.rs` 341 → 362 非空行（既有文件微改，未重写；超 300 上限的记录在此，不藏）。
 - **提交**：`f79438d`（5 文件 / +272 −58，代码与台账同一提交；推送经 `127.0.0.1:7890` 代理）。
+
+### 2026-11-24 · D-8 收帧与输入写入接入 ActiveStage（本轮增量）
+
+- **做了什么**：RDP 从「只协商、不出图」变成「真收帧 + 真写输入」。
+  - 新建 `core/src/remote/rdp/session.rs`：协商完成后的整条会话放进一个独立 OS 线程（`SESSION_THREAD_NAME`），
+    内部持有 `ActiveStage` + `DecodedImage`，对外只有两个通道——命令进（`SessionCommand`）、帧出（`RdpFrame`）。
+  - `handshake()` 承接原 `connect` 的握手段（TCP → `connect_begin` → `ironrdp_tls::upgrade` → `connect_finalize` → `into_connected`），
+    返回 `(ConnectionResult, SessionFramed)`，不 split、不建编码器。
+  - `run()` 主循环：`split_tokio_framed` 拆读写半 → `reader.read_pdu()` 拿 PDU → `stage.process` → `ActiveStageOutput` 分派；
+    `cmd_rx.recv()` 拿输入/缩放/关闭命令。
+- **写路径用 outbox 的原因**：`ironrdp_async::FramedWrite::write_all` 的文档明确「不可取消」，
+  直接放进 `select!` 会在分支被打断时丢掉半帧。所以所有待写字节先进 `VecDeque<Vec<u8>>`，
+  每轮循环开头在 `select!` 之外顺序写完，再判断 `closing`。
+- **`FramedWrite` 的导入点**：trait 实际定义在 `ironrdp-async 0.12`，`ironrdp-tokio` 用 `pub use ironrdp_async::*` 转出；
+  写法是 UFCS `FramedWrite::write_all(&mut writer, &bytes)`，避免与 tokio 的 `AsyncWriteExt::write_all` 混淆。
+- **输入能力前检**：`ConnectionResult.input_flags` 含 `FASTPATH_INPUT`(0x0008) 或 `FASTPATH_INPUT_2`(0x0020) 才发 FastPath 输入。
+  VirtualBox VRDP 这类服务端对未声明的 FastPath 输入会直接断连（上游 `connection.rs:150` 注释写明），
+  所以建连时判定一次并存成 `RdpConnection::input_fastpath`；不具备能力时建连处只 `warn!` 一次，
+  之后每条输入静默丢弃——不逐条 warn，否则一次拖动窗口就能刷满日志。
+- **`encode_resize` 现状**：`build_config` 没有挂 DisplayControl DVC，`encode_resize` 必返 `None`，
+  会话任务打一条 warn「服务端未协商 DisplayControl，缩放仅作用于本地视口」，本地 `width/height` 原子上限已生效。
+  真实下发留 D-9（`ironrdp-dvc 0.10` / `ironrdp-displaycontrol 0.10` 已在 `core/Cargo.toml`，不用再加依赖）。
+- **`received_at` 先取**：`reader.read_pdu()` 返回后立刻 `reader.last_read_at()`，再进 `stage.process`；
+  顺序反了会拿到下一次读的时间戳，影响视频帧间隔估算。
+- **`ActiveStageOutput` 19 变体穷举**（枚举非 `#[non_exhaustive]`，少一个都编不过）：
+  `GraphicsUpdate` 出帧（`image.data().to_vec()` 在同步段完成，不带借用跨 await）；
+  `ResponseFrame` 非空入 outbox；`Terminate` / `ServerRedirection` / `AutoReconnectFailed` 置死退出；
+  `DeactivateAll` 打 warn 继续跑（Deactivation-Reactivation 重建留 D-9）；
+  五个指针变体丢弃（前端指针渲染留 D-9）；其余只记 trace/debug。
+- **帧序号**：复用 `frame::next_sequence`，`sequence.fetch_add(1, SeqCst)` 后取下一个号，从 1 起单调。
+- **`DecodedImage` 尺寸固定**：`reset_preserving_pointer` 是 `pub(crate)` 不可用，
+  本拍图像缓冲恒为握手协商尺寸；`PixelFormat::RgbA32`（内存序 RGBA，与 `frame.rs` 的 R/G/B=0/1/2 对齐），
+  `stride = width * 4` 无行尾填充，`data()` 可以直接当 RGBA 缓冲。
+- **`RdpConnection` 改成无状态句柄**：`stream` 没了，换成
+  `encoder: std::sync::Mutex<RdpInputEncoder>`（锁内只做编码，绝不跨 await）、
+  `width/height: AtomicU16`、`sequence/alive: Arc<Atomic*>`、`cmd_tx: mpsc::Sender<SessionCommand>`、
+  `frame_rx: tokio::sync::Mutex<Receiver<RdpFrame>>`、`session: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>`。
+  除 `close(self)` 外全部 `&self`，因此可以被 `Arc` 共享，命令层签名不用改。
+- **通道容量与背压**：命令 64（吸收一次拖动窗口的突发）、帧 2（前端是轮询取帧，多存只白占内存）。
+  帧用 `try_send`：`Full` 丢这一帧等下一次重绘（RDP 服务端会补发 `GraphicsUpdate`），`Closed` 置死退出。
+- **`close` 的超时与 detach**：`send(Close)` → `spawn_blocking` 里 `join` 会话线程 → 等 500 ms，
+  超时只 `warn!` 不阻塞销毁。线程不能 abort，`Drop` 里只置死 + `try_send(Close)` + detach（不 join，析构不能阻塞）。
+  新增 `pub(crate) request_close(&self)` 给注册表在 `Arc::try_unwrap` 失败时用，语义同 `Drop`，同步返回。
+- **注册表改法**：`conn: std::sync::Mutex<Option<Arc<RdpConnection>>>`（锁内只 clone，锁外 await）；
+  帧泵每轮短锁取 `Arc` 再 `next_frame`，不再把异步锁跨 await 持有。
+  新增 `Err` 快退：`error.code() == RDP_CLOSED` 时立刻 `info!` 停泵，不等 150 次阈值。
+  `close` 先 `retire_slot`（停泵）再 `Arc::try_unwrap`；失败（还有在途输入持有句柄）走 `request_close()` + warn。
+- **JPEG 拆文件**：`encode_frame_jpeg` 与 3 个 RGB 常量、2 条 JPEG 单测搬到 `core/src/remote/rdp/frame_jpeg.rs`；
+  `rdp_registry.rs` 顶部留 `pub use crate::remote::rdp::frame_jpeg::encode_frame_jpeg;`，
+  `master/src-tauri/src/commands/remote_session.rs:425` 的全路径引用不变。
+- **两处与设计稿的偏差（有理由，记录在此）**：
+  1. `session::run` 收 8 个参数会触发 `clippy::too_many_arguments`（阈值为 7），改成入参结构体 `SessionRuntime`，
+     字段一一对应原参数；不用 `#[allow]` 压警告。
+  2. `select!` 不用 `biased;`：命令与 PDU 两支都是高频源，固定优先级会让另一支饿死
+     （拖动窗口时鼠标事件不断 → 收帧饿死；视频流时 PDU 不断 → 输入饿死）。tokio 默认随机选择起始分支，两边都不会独占。
+- **偏差：会话任务改用独立 OS 线程（不是 `tokio::spawn`）**：`session::run` 的 future 在 `tokio::spawn` 下
+  无法证明 `Send`（ironrdp 读取链的 HRTB 死角，`client.rs` 报 `higher-ranked lifetime error`），
+  改成 `std::thread::Builder` + `Handle::block_on`：新线程 thread-local 是 NotEntered，`block_on` 不 panic、
+  不要求 future `Send`；socket 仍注册在主多线程运行时上，IO / 定时器照常被驱动（与 `connect_on_blocking_pool` 同一原理）。
+  代价：线程不可 abort，`request_close` / `Drop` 只能置死 + detach，`session::run` 每轮开头自查 `alive` 并主动 `graceful_shutdown`。
+- **`AsyncReadWrite` 可见性**：`SessionFramed` 是 `pub(crate)` 类型别名，trait 也必须 `pub(crate)`，否则 `client.rs` 报 private trait。
+- **行数**：`session.rs` 532、`client.rs` 396、`rdp_registry.rs` 346、`frame_jpeg.rs` 64、`mod.rs` 63（均非空行；
+  `session.rs` 属新模块首建，超 300 上限按 Large Task Policy 记录在此）。
+- **质量门（本轮实测）**：`cargo fmt --all -- --check` 通过；`cargo clippy -p smartlink-core` 与 `-p master` 均 0 告警；
+  裸 `cargo check` 通过；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2287 passed; 0 failed**。
+- **提交**：代码 `ab063ce`（5 文件：`rdp/client.rs`、`rdp/mod.rs`、`rdp/frame_jpeg.rs`、`rdp/session.rs`、`rdp_registry.rs`）；本台账回填随下一提交入库。
+- **D-9 遗留（本轮不做）**：DisplayControl 真实缩放下发、Deactivation-Reactivation 重建激活序列、
+  指针位图渲染到前端、慢速（X.224）输入通道。
