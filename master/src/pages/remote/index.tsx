@@ -211,13 +211,13 @@ export default function RemotePage() {
                 }
                 description={
                   api.targets.length === 0
-                    ? "新建一个 SSH 或 RDP 目标，地址与凭据会保存在本机。"
-                    : "切换到另一个协议，或新建一个连接。"
+                    ? "新建一个 SSH 或 RDP 会话，地址与凭据会保存在本机。"
+                    : "切换到另一个协议，或新建一个会话。"
                 }
                 action={
                   <Button type="button" variant="primary" onClick={openCreate}>
                     <Plus className="size-4" />
-                    新建目标
+                    会话
                   </Button>
                 }
               />

@@ -2850,6 +2850,7 @@ test result: ok · 29.87s
 - `onCreateRemote` 签名改 `(protocol?: RemoteProtocol) => void`；`index.tsx` 的 `requestCreateRemote` 默认 `"ssh"`——面板只在 SSH / RDP 页签挂载，从会话页签点「＋会话」必须先落到一个远程页签，落 SSH 后可在弹窗里切 RDP。
 - 命名统一：远程页签右上按钮与远程页深链页的建单按钮文案「新建连接」一并改「会话」，全站只有「＋会话」一个叫法；相关注释（`index.tsx` / `RemoteTargetsPanel.tsx` / `TargetForm.tsx` / `EmptyState.tsx`）同步口径。
 - 弹窗与提示文案同步：`TargetForm` 标题「新建远程连接 / 编辑远程目标」→「新建会话 / 编辑会话」，提交按钮「创建连接」→「创建会话」；两处 Toast「已新建远程连接」→「已新建会话」。保存后仍写 `remote_targets_*`，只是叫法统一。
+- 空态入口同步：SSH / RDP 空态主按钮「＋ 新建目标」→「＋ 会话」，说明文案「新建一个连接」→「新建一个会话」；两处（`RemoteTargetsPanel` 与远程页深链页）一致。删除确认弹窗仍叫「删除远程目标」——那是删保存的配置，不叫「删会话」，避免与运行中的会话混淆。
 - 搜索框：`.search-box` 180px → 200px，合并后腾出的按钮位还给搜索框；注释由「两个新建」改「新建会话」。1120px 媒体查询 `min-width: 150px` 与窄屏铺满规则不变。
 - §11.99 里「工具区一行要塞 +SSH +RDP」与「远程页签新建连接」的描述自本轮起作废，其余（搜索框收窄、去聚焦描边、消费式建单请求）仍有效。
 - 质量门：`prettier --write` 七文件通过；`tsc --noEmit` 退出 0；`sessionFilter.test.ts` 7 pass / 0 fail；`cargo fmt --check` 与裸 `cargo check` 通过。纯前端改动，无 Rust 变更。
