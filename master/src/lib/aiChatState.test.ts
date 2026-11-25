@@ -10,6 +10,7 @@ import {
   titleFromInstruction,
 } from "./aiChatState.ts";
 import type { AiConversation, ChatTurn } from "./aiChatState.ts";
+import type { ChatRunState } from "./aiRunTypes.ts";
 
 /** 构造一轮最小对话；索引只用于区分 id 和时间。 */
 function makeTurn(index: number, overrides: Partial<ChatTurn> = {}): ChatTurn {
@@ -217,4 +218,42 @@ test("单条轮次字段损坏时只丢弃该条", () => {
     restored.conversations[0].turns.map((turn) => turn.id),
     ["turn-1"],
   );
+});
+
+test("usage 坏字段只丢单项，可用字段保留", () => {
+  const base = makeTurn(1);
+  const raw = JSON.stringify({
+    version: AI_CHAT_STORAGE_VERSION,
+    activeId: "conversation-1",
+    conversations: [
+      {
+        ...makeConversation(1),
+        turns: [
+          makeTurn(1, {
+            state: {
+              ...base.state,
+              // 故意写入类型不对的字段，模拟手改 JSON；解析层负责逐项丢弃。
+              usage: {
+                tier: "standard",
+                effective_input_tokens: 128_000,
+                // 负数、字符串与小数都不是合法计数：前两个丢弃，小数向下取整保留。
+                input_tokens: -5,
+                output_tokens: 12.9,
+                cached_input_tokens: "坏",
+                estimated_cost_usd: -1,
+              } as unknown as ChatRunState["usage"],
+            },
+          }),
+        ],
+      },
+    ],
+  });
+
+  const restored = parseAiChat(raw);
+  if (restored === null) throw new Error("恢复结果不应为空");
+  assert.deepEqual(restored.conversations[0].turns[0].state.usage, {
+    tier: "standard",
+    effective_input_tokens: 128_000,
+    output_tokens: 12,
+  });
 });

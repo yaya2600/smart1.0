@@ -15,7 +15,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AiDistillDialog } from "../../../components/AiDistillDialog";
-import { IconInfo, IconMenu, IconTerminal } from "../../../components/icons";
+import { IconMenu } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import {
   ensureAiChatStarted,
@@ -31,26 +31,13 @@ import {
 } from "../../../components/AiPanel/ContextChips.tsx";
 import { ChatBanners } from "./Banners.tsx";
 import { ChatComposer } from "./Composer.tsx";
+import { EmptyChat } from "./EmptyChat.tsx";
 import { ConversationSidebar } from "./ConversationSidebar.tsx";
 import { ChatHeaderBar } from "./HeaderBar.tsx";
 import { TurnCard } from "./TurnCard.tsx";
 
 /** 消息流距底部小于该值时视为「贴底」，单位像素。 */
 const STICK_TO_BOTTOM_PX = 80;
-
-/** 空态卡片上的两条说明。 */
-const EMPTY_HINTS = [
-  {
-    icon: IconTerminal,
-    title: "在本机进程内运行",
-    body: "AI 与 C2 业务同进程，不需要额外服务，也没有外部端口。",
-  },
-  {
-    icon: IconInfo,
-    title: "查资产、发指令、收结果",
-    body: "自然语言描述目标，运行时会调用工具并把过程展示在这条会话里。",
-  },
-] as const;
 
 /** 对话主体入参。 */
 export interface ChatBodyProps {
@@ -133,6 +120,10 @@ export function ChatBody(props: ChatBodyProps) {
     () => turns.find((turn) => turn.runId !== null && isLiveStatus(turn.state.status)) ?? null,
     [turns],
   );
+
+  // 用量条取「最后一条轮次」的摘要：正在跑的轮次还没有 usage，
+  // 此时继续显示上一轮结果，比整条消失更稳定。
+  const latestUsage = turns.length > 0 ? turns[turns.length - 1]?.state.usage : undefined;
 
   const providers = aiInfo?.providers ?? [];
   const provider = resolveProvider(aiInfo, selectedProviderId);
@@ -237,31 +228,7 @@ export function ChatBody(props: ChatBodyProps) {
             }}
           >
             {turns.length === 0 ? (
-              <div className="mx-auto flex max-w-[520px] flex-col gap-4 py-10">
-                <div className="text-center">
-                  <div className="text-[13px] font-semibold text-text">用自然语言指挥运行时</div>
-                  <div className="mt-1 text-[11.5px] text-text-3">
-                    每个会话有独立的上下文与模型，执行中的任务不会因为切换会话而中断。
-                  </div>
-                </div>
-                <div className="grid gap-2">
-                  {EMPTY_HINTS.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <div
-                        key={item.title}
-                        className="flex items-start gap-3 rounded-md border border-line bg-surface-2 px-3 py-2.5"
-                      >
-                        <Icon className="i-14 mt-0.5 shrink-0 text-primary" />
-                        <div className="min-w-0">
-                          <div className="text-[11.5px] font-semibold text-text-2">{item.title}</div>
-                          <div className="mt-0.5 text-[11px] leading-relaxed text-text-3">{item.body}</div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <EmptyChat />
             ) : (
               turns.map((turn) => (
                 <TurnCard key={turn.id} turn={turn} activeId={activeId} resuming={resuming} />
@@ -279,7 +246,6 @@ export function ChatBody(props: ChatBodyProps) {
                     {AI_CONTEXT_KIND_LABELS[item.kind]}：{item.label}
                   </span>
                 ))}
-
               </div>
             </div>
           ) : null}
@@ -295,17 +261,14 @@ export function ChatBody(props: ChatBodyProps) {
             model={model}
             statusLoading={statusLoading}
             attachedContext={attachedContext}
+            usage={latestUsage}
           />
         </div>
       </div>
 
       {sidebarOpen ? (
         <div
-          className={
-            embedded
-              ? "absolute inset-0 z-40"
-              : "fixed inset-0 z-40 lg:hidden"
-          }
+          className={embedded ? "absolute inset-0 z-40" : "fixed inset-0 z-40 lg:hidden"}
           role="dialog"
           aria-modal="true"
           aria-label="会话列表"

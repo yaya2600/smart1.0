@@ -144,6 +144,9 @@ export function applyRunEvents(state: ChatRunState, events: RunEvent[]): ChatRun
         // 最终文本以 done 为准：流式增量可能因截断少几个字。
         next.text = event.output || next.text;
         next.stop_reason = event.stop_reason ?? null;
+        // 用量只在 done 真正携带时写入：老服务端没有该字段，不能无条件覆盖成 undefined
+        // 而抹掉同一条轮次里可能已由快照恢复的旧值。
+        if (event.usage) next.usage = event.usage;
         // 结束后把思考流截到上限：历史只读，避免 localStorage 被长思考撑爆。
         if (next.reasoning.length > REASONING_MAX_CHARS) {
           next.reasoning = `${next.reasoning.slice(0, REASONING_MAX_CHARS)}…`;

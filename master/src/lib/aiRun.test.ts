@@ -86,6 +86,40 @@ test("done 用最终文本覆盖流式增量", () => {
   assert.equal(state.text, "完整结果");
   assert.equal(state.output, "完整结果");
 });
+// 用量摘要随 done 一起到达；界面据此画上下文占用条。
+test("done 携带 usage 时写入 ChatRunState.usage", () => {
+  const state = withEvents([
+    {
+      seq: 1,
+      type: "done",
+      status: "completed",
+      output: "答案",
+      usage: {
+        tier: "standard",
+        effective_input_tokens: 128_000,
+        input_tokens: 1_200,
+        output_tokens: 300,
+        cached_input_tokens: 100,
+        estimated_cost_usd: 0.0042,
+      },
+    },
+  ]);
+  assert.deepEqual(state.usage, {
+    tier: "standard",
+    effective_input_tokens: 128_000,
+    input_tokens: 1_200,
+    output_tokens: 300,
+    cached_input_tokens: 100,
+    estimated_cost_usd: 0.0042,
+  });
+});
+
+// 老服务端不发 usage：状态里保持 undefined，界面整块不渲染，而不是显示 0%。
+test("done 不带 usage 时保持 undefined", () => {
+  const state = withEvents([{ seq: 1, type: "done", status: "completed", output: "答案" }]);
+  assert.equal(state.usage, undefined);
+});
+
 // 思考流单独累积：只供折叠区展示，绝不并入正文或最终文本。
 test("reasoning_delta 单独累积且不污染正文", () => {
   const state = withEvents([

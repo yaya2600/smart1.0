@@ -16,7 +16,8 @@ import {
   stopActiveAiRun,
 } from "../../../lib/aiChatStore";
 import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
-import type { AiProvider } from "../../../lib/aiRunTypes";
+import type { AiProvider, UsageSummary } from "../../../lib/aiRunTypes";
+import { ContextMeter } from "./ContextMeter.tsx";
 
 /** 输入区入参。 */
 export interface ChatComposerProps {
@@ -40,6 +41,8 @@ export interface ChatComposerProps {
   statusLoading: boolean;
   /** 当前选中的上下文；随下一条指令发送，空数组或空 label 不会发出。 */
   attachedContext?: AttachedContextItem[];
+  /** 最近一轮的预算与用量；缺失时输入区上方不显示占用条。 */
+  usage?: UsageSummary;
 }
 
 /** pill 触发按钮的公共外观：圆角胶囊、单行、比正文更小的字号。 */
@@ -72,6 +75,9 @@ export function ChatComposer(props: ChatComposerProps) {
         void sendAiInstruction(props.attachedContext);
       }}
     >
+      {/* 用量条紧贴输入框上方：发送前能看到当前会话已吃掉多少上下文预算。 */}
+      <ContextMeter usage={props.usage} />
+
       {/* 受控 textarea：值来自仓库草稿，每次输入都写回仓库并持久化，
           因此切页、切会话都不会丢草稿。
           高度可手动拖拽，边界限制在 76–200px，避免占满整屏。 */}

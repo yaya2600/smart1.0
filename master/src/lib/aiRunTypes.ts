@@ -198,6 +198,12 @@ export interface ChatRunState {
   error: string | null;
   /** 停止原因；运行中为 null，老服务端可能缺省。 */
   stop_reason?: StopReason | null;
+  /**
+   * 预算与用量摘要；只有 done 事件带着它到达时才写入。
+   *
+   * 老服务端不发 usage、历史轮次也可能缺这一项，界面按「没有就整块不显示」处理。
+   */
+  usage?: UsageSummary;
   /** 工具调用轨迹，按出现顺序。 */
   tools: ToolTrace[];
   /** 已应用的最大事件序号。 */

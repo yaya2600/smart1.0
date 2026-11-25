@@ -2697,4 +2697,12 @@ test result: ok · 29.87s
   - 实测非空行：`TurnCard.tsx` 273 → 246、`runEvents.ts` 225 → 238、`aiRunTypes.ts` 185 → 203、`MarkdownView.tsx` 178、`ReasoningBlock.tsx` 89、`clipboard.ts` 32；全部 < 300，未新增拆分债（`run.rs` 3091 仍是既有拆分债）。
   - 质量门实测：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts` → **39 pass / 0 fail**（新增「reasoning_delta 单独累积且不污染正文」「done 到达时把超长思考截断到上限」两条）；`pnpm exec prettier --write` 已跑；`cargo fmt --all -- --check` 退出 0；`cargo clippy -p smartlink-core --lib` 清零；裸 `cargo check` 退出 0；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2345 passed / 0 failed**（基线不变；后端未加新单测，只按 `Accumulator::apply` 三参签名修了 `provider/tests.rs`）。
   - 偏差：`npx` 本机不可用，统一改 `pnpm exec`；clippy `too_many_arguments` 选「加 `allow` + 中文注释」而非打包结构体（改动面小）；`done` 暂不写 `ChatRunState.usage`，留给第 3 项一次性做（`UsageSummary` 字段已备好）。
-- **下一轮开工点**：第 3 项 Token 条（只前端）——`ChatRunState` 加 `usage` → `runEvents` 的 `done` 分支写 `next.usage` → `parse.ts` 逐字段读 → 新建 `ContextMeter.tsx` 挂 `Composer.tsx` 上方。
+- **第 3 项（Token / 上下文占用条，已完成 2026-11-25）**：
+  - `aiRunTypes.ts` 的 `done` 事件补 `usage`，`ChatRunState` 加 `usage?: UsageSummary`（只有 `done` 带的时候才写，历史会话可以没有）。
+  - `runEvents.ts` 的 `done` 分支条件写入 `next.usage = event.usage`（不无条件覆盖）。
+  - `chatState/parse.ts` 新增 `readCount()` / `parseUsage()`，逐字段容错；坏字段只丢单项，其余保留（单测覆盖）。
+  - 新建 `ContextMeter.tsx`（79 非空行）：细进度条 + hover 明细（档位 / 输入 / 缓存命中 / 输出 / 预算 / 估算成本）；占用 = `input + cached`，预算 = `effective_input_tokens`；≥80% 变黄（`bg-warning`）、≥100% 变红（`bg-danger`）；费用 ≤ 0 不渲染 `$0.00`，< $1 显示 4 位小数；`usage` 缺失或四项全空时整块不渲染（旧服务端无数据不占位）。
+  - 挂载：`Composer.tsx` 输入框上方渲染 `<ContextMeter>`；`ChatBody.tsx` 取最后一条轮次的 `state.usage` 传下去。
+  - 顺手还债：`ChatBody.tsx` 的空会话引导抽成 `EmptyChat.tsx`，310 → 278 非空行。
+  - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts` → **42 pass / 0 fail**（基线 39，新增「done 携带 usage 时写入」「done 不带 usage 保持 undefined」「usage 坏字段只丢单项」三条）；9 个改动文件 `prettier --check` 全绿。
+- **下一轮开工点**：第 4 项消息动作行 → 第 5 项消息队列 → 第 6 项滚动锚定 → 第 7 项工具轨迹分组 → 第 8 项配置空态引导 → 第 9 项清理。

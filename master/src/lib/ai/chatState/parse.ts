@@ -4,7 +4,7 @@
 //! 对自己负责的字段做校验，上层遇到 null 就跳过该项，保证一条坏数据不会
 //! 连带丢掉整份历史。
 
-import type { ChatRunState, RunStatus, ToolTrace } from "../../aiRunTypes.ts";
+import type { ChatRunState, RunStatus, ToolTrace, UsageSummary } from "../../aiRunTypes.ts";
 
 import {
   AI_CHAT_CONVERSATION_LIMIT,
@@ -63,6 +63,47 @@ function normalizeRunStatus(value: unknown): RunStatus | null {
   return LEGACY_RUN_STATUS_MAP[value] ?? null;
 }
 
+/**
+ * 读取 token 计数；只接受有限非负数并向下取整。
+ * 负数与 NaN 一律按「没有这个字段」处理，避免进度条算出负宽度。
+ */
+function readCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+}
+
+/**
+ * 解析用量摘要；坏单项只丢自己，整份都没有可用字段时返回 undefined。
+ *
+ * 老服务端不发 usage，历史快照也可能缺这一项；界面按「不显示用量条」处理。
+ * 这里不做单位换算，token 与美元原样交给展示层。
+ */
+function parseUsage(value: unknown): UsageSummary | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const source = value as Record<string, unknown>;
+  const usage: UsageSummary = {};
+
+  // 档位是给人看的标签（standard / extended / deep），空串按缺失处理。
+  if (typeof source.tier === "string" && source.tier.trim()) usage.tier = source.tier.trim();
+  const effective = readCount(source.effective_input_tokens);
+  if (effective !== undefined) usage.effective_input_tokens = effective;
+  const input = readCount(source.input_tokens);
+  if (input !== undefined) usage.input_tokens = input;
+  const output = readCount(source.output_tokens);
+  if (output !== undefined) usage.output_tokens = output;
+  const cached = readCount(source.cached_input_tokens);
+  if (cached !== undefined) usage.cached_input_tokens = cached;
+  // 费用允许为 0（未配置单价），但拒绝负数与 NaN。
+  if (
+    typeof source.estimated_cost_usd === "number" &&
+    Number.isFinite(source.estimated_cost_usd) &&
+    source.estimated_cost_usd >= 0
+  ) {
+    usage.estimated_cost_usd = source.estimated_cost_usd;
+  }
+
+  return Object.keys(usage).length > 0 ? usage : undefined;
+}
+
 /** 判断状态是否已经结束；复用于占位轮次的失败改写。 */
 function isTerminalStatus(status: RunStatus): boolean {
   return TERMINAL_STATUSES.includes(status);
@@ -105,7 +146,9 @@ function parseRunState(value: unknown): ChatRunState | null {
     }
   }
 
-  return {
+  const usage = parseUsage(source.usage);
+
+  const state: ChatRunState = {
     status,
     // 文本字段损坏时退回空串，界面仍能显示状态与工具卡片。
     text: readString(source.text) ?? "",
@@ -122,6 +165,9 @@ function parseRunState(value: unknown): ChatRunState | null {
     // 重同步提示允许随本地缓存恢复；缺失时按「没有发生」处理。
     resyncNotice: readNullableString(source.resyncNotice),
   };
+  // 只有真的解析出字段才挂上 usage，避免 JSON 里多出一个 undefined 键。
+  if (usage !== undefined) state.usage = usage;
+  return state;
 }
 
 /**
