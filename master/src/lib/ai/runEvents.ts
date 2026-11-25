@@ -19,6 +19,9 @@ import type { ChatRunState, RunEvent, RunSnapshot, RunStatus } from "../aiRunTyp
 /** 工具摘要的最大字符数；超出后截断并加省略号，保证一行能放下。 */
 const SUMMARY_MAX_CHARS = 80;
 
+/** 思考流的本地保留上限（字符）；只截历史展示，不影响后端记录。 */
+const REASONING_MAX_CHARS = 8000;
+
 /** 事件窗口过期后的固定提示；保留在状态里让操作员知道中间可能缺事件。 */
 export const RESYNC_NOTICE = "事件窗口已过期，已改用服务端快照同步；中间可能有事件未显示。";
 
@@ -28,6 +31,8 @@ export const EMPTY_RUN_STATE: ChatRunState = {
   status: "running",
   // 流式文本与最终文本初始都为空。
   text: "",
+  // 模型思考流初始为空；只在界面上展示，不并入正文。
+  reasoning: "",
   output: "",
   error: null,
   tools: [],
@@ -94,6 +99,7 @@ export function statusLabel(status: RunStatus): string {
  * 各事件分支的副作用：
  * - status：只改状态，不清空已有文本。
  * - text_delta：追加流式文本。
+ * - reasoning_delta：追加思考流，只展示、不进正文。
  * - tool_call / tool_result：维护工具轨迹，未配对的结果先占位。
  * - done：写入最终文本与停止原因。
  * - error：进入失败终态，保留可读错误信息。
@@ -117,6 +123,9 @@ export function applyRunEvents(state: ChatRunState, events: RunEvent[]): ChatRun
       case "text_delta":
         next.text += event.text;
         break;
+      case "reasoning_delta":
+        next.reasoning += event.text;
+        break;
       case "tool_call":
         // 结果尚未返回，ok 先置 null，由后续 tool_result 回填。
         next.tools = [
@@ -135,6 +144,10 @@ export function applyRunEvents(state: ChatRunState, events: RunEvent[]): ChatRun
         // 最终文本以 done 为准：流式增量可能因截断少几个字。
         next.text = event.output || next.text;
         next.stop_reason = event.stop_reason ?? null;
+        // 结束后把思考流截到上限：历史只读，避免 localStorage 被长思考撑爆。
+        if (next.reasoning.length > REASONING_MAX_CHARS) {
+          next.reasoning = `${next.reasoning.slice(0, REASONING_MAX_CHARS)}…`;
+        }
         break;
       case "error":
         next.status = "failed";
@@ -175,6 +188,7 @@ export function applySnapshot(state: ChatRunState, snapshot: RunSnapshot): ChatR
     // 空 output 表示服务端没有产出最终文本，此时保留流式文本。
     output: snapshot.output || withEvents.output,
     error: snapshot.error,
+    // 快照不带思考流，沿用事件层已累积的内容，不做覆盖。
     // 快照里的最终文本同样覆盖流式文本，保持两端一致。
     text: snapshot.output ? snapshot.output : withEvents.text,
   };

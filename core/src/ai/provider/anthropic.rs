@@ -19,6 +19,8 @@ const MESSAGES_PATH: &str = "/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// 发起一轮请求并聚合结果。
+/// 回调参数由上游统一传入；打包成结构体只会把参数搬运一遍，这里直接放行。
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn complete(
     http: &reqwest::Client,
     config: &ProviderConfig,
@@ -28,6 +30,7 @@ pub(super) async fn complete(
     tools: &[ToolDefinition],
     force_tool_use: bool,
     on_text: &mut (dyn FnMut(&str) + Send),
+    on_reasoning: &mut (dyn FnMut(&str) + Send),
 ) -> Result<AssistantTurn, ProviderError> {
     let url = endpoint(&config.base_url);
     let mut forced = force_tool_use;
@@ -78,11 +81,11 @@ pub(super) async fn complete(
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         for payload in decoder.push(&chunk) {
-            accumulator.apply(&payload, on_text)?;
+            accumulator.apply(&payload, on_text, on_reasoning)?;
         }
     }
     for payload in decoder.finish() {
-        accumulator.apply(&payload, on_text)?;
+        accumulator.apply(&payload, on_text, on_reasoning)?;
     }
     accumulator.finish()
 }
@@ -223,6 +226,7 @@ impl Accumulator {
         &mut self,
         payload: &str,
         on_text: &mut (dyn FnMut(&str) + Send),
+        on_reasoning: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(), ProviderError> {
         let value: Value = serde_json::from_str(payload)
             .map_err(|error| ProviderError::Stream(format!("JSON 无效：{error}")))?;
@@ -290,6 +294,15 @@ impl Accumulator {
                     "input_json_delta" => {
                         if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
                             self.calls.entry(index).or_default().arguments.push_str(partial);
+                        }
+                    }
+                    // 思考块增量：只在开启 extended thinking 时出现。
+                    // 我们不改请求体去主动开启，只做「上游给了就展示」。
+                    "thinking_delta" => {
+                        if let Some(text) = delta.get("thinking").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            on_reasoning(text);
                         }
                     }
                     _ => {}

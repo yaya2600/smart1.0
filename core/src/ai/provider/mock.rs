@@ -21,6 +21,8 @@ const STREAM_CHUNK_CHARS: usize = 8;
 pub struct MockTurn {
     /// 正文文本，可为空（纯工具调用轮）。
     pub text: String,
+    /// 推理文本，可为空；用于验证「思考流」与正文流两条通道各自独立。
+    pub reasoning: String,
     /// 本轮请求的工具调用。
     pub tool_calls: Vec<ToolCall>,
     /// 本轮令牌用量。
@@ -34,6 +36,7 @@ impl MockTurn {
     pub fn text(text: impl Into<String>, input_tokens: u32, output_tokens: u32) -> Self {
         Self {
             text: text.into(),
+            reasoning: String::new(),
             tool_calls: Vec::new(),
             usage: TokenUsage { input_tokens, output_tokens, cached_input_tokens: 0 },
             stop_reason: Some("stop".to_owned()),
@@ -50,6 +53,7 @@ impl MockTurn {
     ) -> Self {
         Self {
             text: String::new(),
+            reasoning: String::new(),
             tool_calls: vec![ToolCall { id: id.into(), name: name.into(), input }],
             usage: TokenUsage { input_tokens, output_tokens, cached_input_tokens: 0 },
             stop_reason: Some("tool_calls".to_owned()),
@@ -65,10 +69,17 @@ impl MockTurn {
     ) -> Self {
         Self {
             text: text.into(),
+            reasoning: String::new(),
             tool_calls,
             usage: TokenUsage { input_tokens, output_tokens, cached_input_tokens: 0 },
             stop_reason: Some("tool_calls".to_owned()),
         }
+    }
+
+    /// 给本轮补一段推理文本，链式写法便于测试里就地编排。
+    pub fn with_reasoning(mut self, reasoning: impl Into<String>) -> Self {
+        self.reasoning = reasoning.into();
+        self
     }
 }
 
@@ -91,6 +102,7 @@ impl MockScript {
     pub(crate) fn next(
         &self,
         on_text: &mut (dyn FnMut(&str) + Send),
+        on_reasoning: &mut (dyn FnMut(&str) + Send),
     ) -> Result<AssistantTurn, ProviderError> {
         let turn = self
             .turns
@@ -100,6 +112,12 @@ impl MockScript {
         let Some(turn) = turn else {
             return Err(ProviderError::Empty);
         };
+        // 真实 provider 里推理先于正文到达，这里保持同样顺序。
+        if !turn.reasoning.is_empty() {
+            for chunk in chunks(&turn.reasoning, STREAM_CHUNK_CHARS) {
+                on_reasoning(chunk);
+            }
+        }
         if !turn.text.is_empty() {
             for chunk in chunks(&turn.text, STREAM_CHUNK_CHARS) {
                 on_text(chunk);
@@ -146,10 +164,10 @@ mod tests {
     fn script_replays_text_in_chunks() {
         let script = MockScript::new(vec![MockTurn::text("你好，世界！", 10, 4)]);
         let mut seen = String::new();
-        let turn = script.next(&mut |text| seen.push_str(text)).expect("第一轮应存在");
+        let turn = script.next(&mut |text| seen.push_str(text), &mut |_| {}).expect("第一轮应存在");
         assert_eq!(seen, turn.text);
         assert_eq!(turn.usage.input_tokens, 10);
-        assert!(script.next(&mut |_| {}).is_err(), "脚本用尽必须报错");
+        assert!(script.next(&mut |_| {}, &mut |_| {}).is_err(), "脚本用尽必须报错");
     }
 
     /// 工具参数原样回放，不被序列化再反序列化改写。
@@ -162,7 +180,7 @@ mod tests {
             12,
             6,
         )]);
-        let turn = script.next(&mut |_| {}).expect("轮次应存在");
+        let turn = script.next(&mut |_| {}, &mut |_| {}).expect("轮次应存在");
         assert_eq!(turn.tool_calls.len(), 1);
         assert_eq!(turn.tool_calls[0].input["command"], json!("whoami"));
     }

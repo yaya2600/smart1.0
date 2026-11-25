@@ -298,11 +298,12 @@ impl ProviderClient {
         tools: &[ToolDefinition],
         force_tool_use: bool,
         on_text: &mut (dyn FnMut(&str) + Send),
+        on_reasoning: &mut (dyn FnMut(&str) + Send),
     ) -> Result<AssistantTurn, ProviderError> {
         // mock 不走网络，也不参与重试；文本仍按增量回调，保证与真实
         // provider 的流式路径行为一致。
         if let Some(script) = &self.mock {
-            return script.next(on_text);
+            return script.next(on_text, on_reasoning);
         }
 
         let mut attempt: u32 = 0;
@@ -313,6 +314,11 @@ impl ProviderClient {
                 let mut forward = |text: &str| {
                     emitted = true;
                     on_text(text);
+                };
+                // 推理增量不算「已输出正文」：只有正文发出去后才禁止重试，
+                // 否则思考流派发中途断线会把已展示的推理重复一遍。
+                let mut forward_reasoning = |text: &str| {
+                    on_reasoning(text);
                 };
                 match self.config.kind {
                     ProviderKind::OpenAi => {
@@ -325,6 +331,7 @@ impl ProviderClient {
                             tools,
                             force_tool_use,
                             &mut forward,
+                            &mut forward_reasoning,
                         )
                         .await
                     }
@@ -338,6 +345,7 @@ impl ProviderClient {
                             tools,
                             force_tool_use,
                             &mut forward,
+                            &mut forward_reasoning,
                         )
                         .await
                     }

@@ -109,6 +109,8 @@ function parseRunState(value: unknown): ChatRunState | null {
     status,
     // 文本字段损坏时退回空串，界面仍能显示状态与工具卡片。
     text: readString(source.text) ?? "",
+    // 思考流只用于展示；本地缓存缺失时按空处理，不影响正文。
+    reasoning: readString(source.reasoning) ?? "",
     output: readString(source.output) ?? "",
     error: readNullableString(source.error),
     tools,

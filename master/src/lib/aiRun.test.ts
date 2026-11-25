@@ -86,6 +86,27 @@ test("done 用最终文本覆盖流式增量", () => {
   assert.equal(state.text, "完整结果");
   assert.equal(state.output, "完整结果");
 });
+// 思考流单独累积：只供折叠区展示，绝不并入正文或最终文本。
+test("reasoning_delta 单独累积且不污染正文", () => {
+  const state = withEvents([
+    { seq: 1, type: "reasoning_delta", text: "先看" },
+    { seq: 2, type: "reasoning_delta", text: "端口" },
+    delta(3, "答案"),
+    { seq: 4, type: "done", status: "completed", output: "答案" },
+  ]);
+  assert.equal(state.reasoning, "先看端口");
+  assert.equal(state.text, "答案");
+});
+
+// 历史只读：超长思考在结束时截断，避免 localStorage 被撑爆。
+test("done 到达时把超长思考截断到上限", () => {
+  const state = withEvents([
+    { seq: 1, type: "reasoning_delta", text: "x".repeat(9000) },
+    { seq: 2, type: "done", status: "completed", output: "答案" },
+  ]);
+  assert.equal(state.reasoning.length, 8001);
+  assert.ok(state.reasoning.endsWith("…"));
+});
 
 // 调用与结果按 call_id 配对，不是按到达顺序配对。
 test("tool_call 与 tool_result 按 call_id 配对", () => {

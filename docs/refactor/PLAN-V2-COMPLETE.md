@@ -2667,3 +2667,34 @@ test result: ok · 29.87s
 - **行数（非空行实测）**：`core/src/remote/rdp/session.rs` 903（§11.93 为 741，本轮 +162：排队结构 / 重发逻辑 / 节拍分支 / 生效清理；**该文件拆分债升级为最高优先级**，下次动它先按「握手 / 会话循环 / 缩放与激活」拆三块）、`core/src/remote/rdp/client.rs` 453、`core/examples/rdp_resize_probe.rs` 139。
 - **清理**：靶机临时账号 `rdpcheck` 已 `net user rdpcheck /delete`。
 - **提交**：本轮代码、探针与台账同一提交（hash 见 `git log -1`）。
+
+### 11.95 第一百零七轮 · AI 面板继续优化：抄 Vercel / Cline / OpenHands / Lobe（2026-11-25）
+
+- **工单（用户原话）**：「AI界面还要继续优化，多看看其他项目怎么做的？」——先把外部调研结论与代码事实落成台账，再按块实现；对话里没做完的也全部写在这里。
+- **调研样本（源码已拉到 `target\gh\src\`，gitignore 不入库）**：Vercel `ai-chatbot`、Cline、OpenHands、Lobe Chat。取的是「结构」不是「皮肤」。
+- **代码事实核对（本轮实测，三条关键差异）**：
+  1. `master/src/pages/ai/chat/TurnCard.tsx:273` 正文是裸 `<p className="whitespace-pre-wrap">`，**没有 Markdown**；`master/package.json` 也没有任何 Markdown 依赖（node_modules 仅 21 包）。
+  2. `core/src/ai/run.rs:136` 的 `RunEventBody` 只有 Status / TextDelta / ToolCall / ToolResult / Done / Error / Resumed，**没有 Reasoning 事件**；`provider/openai.rs:266` 只读 `delta.content`，`provider/anthropic.rs:282` 只读 `text_delta`，两家的思考流都被丢掉。→ 前端折叠区必须后端先行。
+  3. `Done` 里**已有** `usage`（`UsageSummary`，run.rs:193），但前端 `lib/aiRunTypes.ts` 的 `done` 事件没声明 `usage`，`ChatRunState` 也没有字段接它 → Token 条只需补类型 + 展示，不动后端。
+- **逐条（优先级 / 文件 / 新建 / 预估非空行 / 300 行判定 / 跨层）**：
+  1. **P0 Markdown 正文**：新建 `pages/ai/chat/MarkdownView.tsx`（约 140 行）；`TurnCard.tsx` 把 `<p>` 换成它（273 → 约 250）。代码块单独给「复制」按钮，行内代码与表格按 GFM。判定：两个文件各自 < 300，不动拆分债。跨层：无。
+  2. **P0 推理折叠区（跨层）**：后端 `run.rs` 加 `RunEventBody::ReasoningDelta{text}`（136 行变体表 + `emit_reasoning` 旁路）；`provider/openai.rs` 读 `delta.reasoning_content`（DeepSeek/vLLM 口径）；`provider/anthropic.rs` 读 `thinking_delta`；`agent_loop.rs:600` 的 `complete_turn_streaming` 由单通道改成「文本 / 推理」双通道转发。前端 `aiRunTypes.ts` 加变体、`runEvents.ts` 累积 `ChatRunState.reasoning`、新建 `ReasoningBlock.tsx`（约 110 行：流式自动展开、`done` 后 1 s 自动收且只收一次、标题显示「思考 N 秒」、`max-h-[200px]` 内滚）。判定：`run.rs` 已是 3067 行拆分债，本轮只做定点增补（+变体 + 一个 emit 函数，净增 < 60 行），不扩债面。跨层：core → 事件 → 前端，一次到底。
+  3. **P0 Token / 上下文占用条**：`aiRunTypes.ts` 的 `done` 补 `usage`，`ChatRunState` 加 `usage`；新建 `pages/ai/chat/ContextMeter.tsx`（约 100 行，Cline 式：细进度条 + hover 明细「输入 / 输出 / 缓存 / 估算成本」，未知账单不渲染 $0）。挂到 `Composer.tsx` 上方。判定：Composer 153 → 约 175。跨层：只前端。
+  4. **P1 消息动作行**：新建 `MessageActions.tsx`（约 90 行）：复制 / 编辑重发 / 重新生成 / 引用进上下文；hover 显形 + 键盘可达（focus-within）。`TurnCard.tsx` 收口现有 Copy。判定：TurnCard 保持在 300 内。
+  5. **P1 消息队列**：`lib/ai/chatState/types.ts` 的 `AiConversation` 加 `queue: string[]`；`constants.ts` 的 `AI_CHAT_STORAGE_VERSION` 升 3 并在 `persist.ts` 做旧档迁移（缺字段补 `[]`）；`chatStore/actions.ts:55` 的 `activeTurnOf(...)!==null` 早退改成「运行中入队」；run 结束自动发下一条；新建 `QueueTray.tsx`（约 110 行，Lobe 式：可删、可调序、可立即发）。判定：`actions.ts` 225 → 约 265，仍 < 300。跨层：只前端。
+  6. **P1 滚动锚定**：新建 `pages/ai/chat/useStickToBottom.ts`（约 120 行，OpenHands 式：`BOTTOM_THRESHOLD_PX` + `ScrollCorrectionBuffer` 重渲染后再写 `scrollTop` 防 clamp + `ResizeObserver` 实高测量）；`ChatBody.tsx`（310 行拆分债）把内联贴底逻辑换出去，顺带降到 300 以下。判定：正好还一笔拆分债。
+  7. **P2 事件分组 / 步骤披露**：连续 `tool_call` 合并成「步骤 N」可折叠块（OpenHands 的 `group-events` / `step-disclosure`），`TurnCard.tsx` 里的 `<details>` 平铺换成分组渲染。判定：新文件 `ToolSteps.tsx`（约 120 行），TurnCard 只留引用。
+  8. **P2 配置空态引导**：AI 面板的红条换成三步引导卡（选供应商 → 填 Key → 连通测试）+「去设置」跳 `/settings`。文件：`components/AiPanel/index.tsx`（212 → 约 230）。跨层：无。
+  9. **P2 顺带清理（前几轮遗留，一并记账）**：profile 机制已废，UI 残留删除；`知识库` 不单独开页、改在对话里管理；`系统信息` 改名 `系统设置`，LLM / skill / MCP / 插件配置归它。导航名统一四字。文件：`App.tsx`、`pages/settings/*`、`components/*`。判定：动之前先量行数，超 300 先拆。
+- **参考要点（抄什么）**：Vercel —— 思考流式自动展开、结束 1 s 自动收、Shimmer、`message-actions` 只复制 text parts；Cline —— tokens in/out/cache/cost 四段式、上下文进度条 + hover 明细 + `formatTokenNumber`；OpenHands —— 对话即事件流、`collapsible-thinking`、`step-disclosure`、滚动锚定缓冲；Lobe —— `QueueTray` 消息队列托盘、刷新恢复队列、`disableQueue/disableSend` 两开关。
+- **本轮执行顺序**：1 → 2（后端先行）→ 3；每块单独验证、单独提交。4–9 留下一轮，条目已在此固化。
+- **质量门（每块跑）**：`cd master; npx tsc --noEmit`；后端改动跑裸 `cargo check` + `cargo test -p smartlink-core --lib -- --test-threads=1`（基线 **2345 passed**）；收尾 `cargo fmt --all -- --check` + `cargo clippy -p smartlink-core --lib`。
+- **行数（开工前实测非空行）**：`pages/ai/chat/TurnCard.tsx` 273、`ChatBody.tsx` 310、`Composer.tsx` 153、`lib/aiRunTypes.ts` 185、`lib/ai/runEvents.ts` 225、`lib/ai/chatStore/actions.ts` 225、`pages/ai/memory/index.tsx` 577（拆分债，动它之前先拆）、`core/src/ai/run.rs` 3067（拆分债）、`core/src/ai/agent_loop.rs` 950。
+- **提交**：本轮代码与台账同一提交（hash 见 `git log -1`）。
+- **本轮进展（第 1、2 项已完成，2026-11-25）**：
+  - 第 1 项 Markdown 正文：新增依赖 `react-markdown@10.1.0` + `remark-gfm@4.0.1`（`master/package.json` / `pnpm-lock.yaml`）；新建 `pages/ai/chat/MarkdownView.tsx`（178 非空行，代码块带复制按钮，剪贴板走 `clipboard.ts` 32 行，`navigator.clipboard` 不可用时降级 `document.execCommand`）；`TurnCard.tsx` 正文由裸 `<p>` 换成 `<MarkdownView>`。
+  - 第 2 项推理折叠区（跨层）：后端 `run.rs` 新增 `RunEventBody::ReasoningDelta`（3067 → 3091 非空行，净增约 +24）；`provider/openai.rs` 读 `delta.reasoning_content`（DeepSeek / vLLM 口径）、`provider/anthropic.rs` 读 `thinking_delta`，两处 `complete` 加 `#[allow(clippy::too_many_arguments)]`（回调参数由上游统一传入，不打包结构体）；`provider/mock.rs` 增加推理回放；`agent_loop.rs` 的流式调用改为 `on_text` / `on_reasoning` 双回调；前端 `aiRunTypes.ts` 加 `reasoning_delta` 事件 + `UsageSummary`（仅为第 3 项备位，本轮 `done` 未写 `usage`）、`runEvents.ts` 累积 `ChatRunState.reasoning` 并在 `done` 截断到 `REASONING_MAX_CHARS = 8000`、`chatState/parse.ts` 恢复 `reasoning`；新建 `ReasoningBlock.tsx`（89 非空行：流式默认展开、`done` 后 1 s 自动收且只收一次、标题「思考 N 秒」、`max-h` 200 px 内滚、右侧显示字数）；挂载在 `TurnCard.tsx` 工具轨迹之后、正文之前。
+  - 实测非空行：`TurnCard.tsx` 273 → 246、`runEvents.ts` 225 → 238、`aiRunTypes.ts` 185 → 203、`MarkdownView.tsx` 178、`ReasoningBlock.tsx` 89、`clipboard.ts` 32；全部 < 300，未新增拆分债（`run.rs` 3091 仍是既有拆分债）。
+  - 质量门实测：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts` → **39 pass / 0 fail**（新增「reasoning_delta 单独累积且不污染正文」「done 到达时把超长思考截断到上限」两条）；`pnpm exec prettier --write` 已跑；`cargo fmt --all -- --check` 退出 0；`cargo clippy -p smartlink-core --lib` 清零；裸 `cargo check` 退出 0；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2345 passed / 0 failed**（基线不变；后端未加新单测，只按 `Accumulator::apply` 三参签名修了 `provider/tests.rs`）。
+  - 偏差：`npx` 本机不可用，统一改 `pnpm exec`；clippy `too_many_arguments` 选「加 `allow` + 中文注释」而非打包结构体（改动面小）；`done` 暂不写 `ChatRunState.usage`，留给第 3 项一次性做（`UsageSummary` 字段已备好）。
+- **下一轮开工点**：第 3 项 Token 条（只前端）——`ChatRunState` 加 `usage` → `runEvents` 的 `done` 分支写 `next.usage` → `parse.ts` 逐字段读 → 新建 `ContextMeter.tsx` 挂 `Composer.tsx` 上方。

@@ -16,6 +16,9 @@ import { clearResyncNotice, resumeSuspendedAiRun } from "../../../lib/aiChatStor
 import type { ChatTurn } from "../../../lib/aiChatState";
 import type { RunStatus } from "../../../lib/aiRunTypes";
 import { statusLabel, summarizeToolInput, toolResultText } from "../../../lib/aiRun";
+import { writeClipboardText } from "./clipboard";
+import { MarkdownView } from "./MarkdownView";
+import { ReasoningBlock } from "./ReasoningBlock";
 import { formatTime } from "./format.ts";
 
 /** 单轮入参。 */
@@ -62,39 +65,6 @@ const TOOL_STATE = {
 // 键盘聚焦与窄屏（< lg）强制显示，保证触屏用户不靠 hover 也能点到。
 const COPY_BUTTON_CLASS =
   "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 max-lg:opacity-100";
-
-/** 把文本写入系统剪贴板；返回是否成功，由调用方决定提示文案。 */
-// 优先用异步 Clipboard API（Tauri 的 tauri.localhost 属于安全上下文）；
-// WebView2 旧版本或权限被拒时退回 textarea + execCommand，避免按钮变成死路。
-async function writeClipboardText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // 继续走下面的兜底路径，不在这里提示，避免同一次点击弹两条错误。
-  }
-
-  const helper = document.createElement("textarea");
-  helper.value = text;
-  helper.setAttribute("readonly", "");
-  // 固定在视口外并隐藏，避免页面因插入临时节点产生滚动或闪烁。
-  helper.style.position = "fixed";
-  helper.style.top = "0";
-  helper.style.left = "-9999px";
-  document.body.appendChild(helper);
-  helper.select();
-  let copied = false;
-  try {
-    copied = document.execCommand("copy");
-  } catch {
-    copied = false;
-  } finally {
-    document.body.removeChild(helper);
-  }
-  return copied;
-}
 
 /** 单条消息的复制按钮：复制失败时给红色 Toast，不静默吞错。 */
 function CopyButton(props: { text: string; label: string }) {
@@ -215,12 +185,14 @@ export function TurnCard(props: TurnCardProps) {
             </div>
           ) : null}
 
+          {/* 思考流放在工具轨迹之后、正文之前：先看模型怎么想，再看答案。 */}
+          <ReasoningBlock text={turn.state.reasoning} streaming={turn.state.status === "running"} />
+
           {/* 有正文就渲染正文；没有正文且仍在执行才显示「处理中」，
               已结束但无正文的空轮次不占位。 */}
           {turn.state.text ? (
-            <p className="mt-2 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-text">
-              {turn.state.text}
-            </p>
+            // 正文按 Markdown 渲染；流式期间允许半截围栏，组件内部会临时补闭合。
+            <MarkdownView text={turn.state.text} streaming={turn.state.status === "running"} />
           ) : turn.state.status === "running" ? (
             // 占位文案只在执行中出现，收到第一个 token 后立刻被正文取代。
             <p className="mt-2 animate-pulse text-[12px] text-text-3">AI 正在处理…</p>

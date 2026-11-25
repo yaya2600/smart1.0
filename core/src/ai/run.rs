@@ -144,6 +144,13 @@ pub enum RunEventBody {
         /// 增量文本。
         text: String,
     },
+    /// 模型推理增量（部分供应商把「思考过程」放在独立字段里流式下发）。
+    ///
+    /// 与 `TextDelta` 分开走：推理只用于界面展示，不进正文、不落进最终 output。
+    ReasoningDelta {
+        /// 增量推理文本。
+        text: String,
+    },
     /// 模型请求调用工具。
     ToolCall {
         /// 调用 ID。
@@ -574,6 +581,16 @@ impl RunHandle {
             return;
         }
         self.emit(RunEventBody::TextDelta { text: text.to_owned() }).await;
+    }
+
+    /// 推送一条推理增量。
+    ///
+    /// 逻辑与 `emit_text` 完全一致，只是事件类型不同，前端据此渲染折叠区。
+    pub async fn emit_reasoning(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.emit(RunEventBody::ReasoningDelta { text: text.to_owned() }).await;
     }
 
     /// 推送工具调用。
@@ -1525,7 +1542,15 @@ impl AiRuntime {
         ))];
         let mut ignore = |_delta: &str| {};
         let turn = client
-            .complete_turn(&model_name, DISTILL_SYSTEM_PROMPT, &messages, &[], false, &mut ignore)
+            .complete_turn(
+                &model_name,
+                DISTILL_SYSTEM_PROMPT,
+                &messages,
+                &[],
+                false,
+                &mut ignore,
+                &mut |_: &str| {},
+            )
             .await
             .map_err(|error| AiRunError::Internal(format!("蒸馏调用失败：{error}")))?;
         let entries = knowledge::parse_candidates(&turn.text).map_err(|error| {
@@ -2529,7 +2554,7 @@ async fn distill_round_in_background(
         vec![ChatMessage::user_text(format!("以下是需要蒸馏的会话记录：\n\n{transcript}"))];
     let mut ignore = |_delta: &str| {};
     let turn = match provider
-        .complete_turn(&model, mode.prompt(), &messages, &[], false, &mut ignore)
+        .complete_turn(&model, mode.prompt(), &messages, &[], false, &mut ignore, &mut |_: &str| {})
         .await
     {
         Ok(turn) => turn,

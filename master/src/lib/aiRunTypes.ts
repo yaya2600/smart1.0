@@ -9,14 +9,7 @@
  * `done` 是升级前的旧编码，保留它是为了让本地缓存的历史快照仍能读回；
  * 新服务端输出 `completed`。
  */
-export type RunStatus =
-  | "queued"
-  | "running"
-  | "suspended"
-  | "completed"
-  | "failed"
-  | "cancelled"
-  | "done";
+export type RunStatus = "queued" | "running" | "suspended" | "completed" | "failed" | "cancelled" | "done";
 
 /**
  * run 的停止原因；老服务端不返回该字段。
@@ -49,10 +42,31 @@ export interface AiToolCall {
   finished_at_ms: number | null;
 }
 
+/**
+ * 一次 run 的预算与用量摘要；`done` 事件与快照都会带。
+ *
+ * 字段全部可选：老服务端不返回该结构时界面不显示用量条。
+ */
+export interface UsageSummary {
+  /** 实际生效的预算档位（standard / extended / deep）。 */
+  tier?: string;
+  /** 本次 run 的有效输入预算（token）。 */
+  effective_input_tokens?: number;
+  /** 未被缓存命中的输入 token。 */
+  input_tokens?: number;
+  /** 模型生成的输出 token。 */
+  output_tokens?: number;
+  /** 命中缓存的输入 token。 */
+  cached_input_tokens?: number;
+  /** 按供应商单价估算的费用（美元）；未配置单价时为 0。 */
+  estimated_cost_usd?: number;
+}
 /** 一条 run 事件；`type` 是 serde 的 tag 字段。 */
 export type RunEvent =
   | { seq: number; type: "status"; status: RunStatus }
   | { seq: number; type: "text_delta"; text: string }
+  /** 模型思考流；只给界面展示，不并入正文与最终文本。 */
+  | { seq: number; type: "reasoning_delta"; text: string }
   | { seq: number; type: "tool_call"; call_id: string; name: string; input: unknown }
   | {
       seq: number;
@@ -69,6 +83,8 @@ export type RunEvent =
       output: string;
       /** 停止原因；老服务端可能缺省。 */
       stop_reason?: StopReason | null;
+      /** 预算与用量摘要；老服务端可能缺省。 */
+      usage?: UsageSummary;
     }
   | { seq: number; type: "error"; code: string; message: string }
   /** 操作员从历史 run 恢复；新 run 继承旧会话与指令。老服务端不会发。 */
@@ -174,6 +190,8 @@ export interface ChatRunState {
   status: RunStatus;
   /** 已流式累积的文本。 */
   text: string;
+  /** 模型思考流；只展示，`done` 到达后由事件层截断到上限，避免本地缓存膨胀。 */
+  reasoning: string;
   /** done 事件的最终文本；空串表示尚未结束。 */
   output: string;
   /** 失败原因。 */

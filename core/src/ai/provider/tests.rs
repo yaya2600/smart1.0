@@ -139,16 +139,22 @@ async fn openai_streaming_and_full_body_agree() {
     let streamed = {
         let client = ProviderClient::new(openai_config(format!("{base}/stream"))).expect("客户端");
         client
-            .complete_turn("test-model", "system", &messages, &[], false, &mut |text| {
-                streamed_text.push_str(text)
-            })
+            .complete_turn(
+                "test-model",
+                "system",
+                &messages,
+                &[],
+                false,
+                &mut |text| streamed_text.push_str(text),
+                &mut |_| {},
+            )
             .await
             .expect("流式请求应成功")
     };
     let full = {
         let client = ProviderClient::new(openai_config(format!("{base}/full"))).expect("客户端");
         client
-            .complete_turn("test-model", "system", &messages, &[], false, &mut |_| {})
+            .complete_turn("test-model", "system", &messages, &[], false, &mut |_| {}, &mut |_| {})
             .await
             .expect("整包请求应成功")
     };
@@ -206,16 +212,22 @@ async fn anthropic_streaming_and_full_body_agree() {
         let client =
             ProviderClient::new(anthropic_config(format!("{base}/stream"))).expect("客户端");
         client
-            .complete_turn("test-model", "system", &messages, &[], false, &mut |text| {
-                streamed_text.push_str(text)
-            })
+            .complete_turn(
+                "test-model",
+                "system",
+                &messages,
+                &[],
+                false,
+                &mut |text| streamed_text.push_str(text),
+                &mut |_| {},
+            )
             .await
             .expect("流式请求应成功")
     };
     let full = {
         let client = ProviderClient::new(anthropic_config(format!("{base}/full"))).expect("客户端");
         client
-            .complete_turn("test-model", "system", &messages, &[], false, &mut |_| {})
+            .complete_turn("test-model", "system", &messages, &[], false, &mut |_| {}, &mut |_| {})
             .await
             .expect("整包请求应成功")
     };
@@ -238,7 +250,15 @@ async fn mock_provider_replays_script_with_streaming() {
 
     let mut first_text = String::new();
     let first = client
-        .complete_turn("mock", "system", &[], &[], true, &mut |text| first_text.push_str(text))
+        .complete_turn(
+            "mock",
+            "system",
+            &[],
+            &[],
+            true,
+            &mut |text| first_text.push_str(text),
+            &mut |_| {},
+        )
         .await
         .expect("第一轮应成功");
     assert!(first_text.is_empty(), "纯工具轮没有正文");
@@ -247,7 +267,15 @@ async fn mock_provider_replays_script_with_streaming() {
 
     let mut second_text = String::new();
     let second = client
-        .complete_turn("mock", "system", &[], &[], false, &mut |text| second_text.push_str(text))
+        .complete_turn(
+            "mock",
+            "system",
+            &[],
+            &[],
+            false,
+            &mut |text| second_text.push_str(text),
+            &mut |_| {},
+        )
         .await
         .expect("第二轮应成功");
     assert_eq!(second_text, "完成");
@@ -255,7 +283,10 @@ async fn mock_provider_replays_script_with_streaming() {
     assert_eq!(second.usage.input_tokens, 5);
 
     assert!(
-        client.complete_turn("mock", "system", &[], &[], false, &mut |_| {}).await.is_err(),
+        client
+            .complete_turn("mock", "system", &[], &[], false, &mut |_| {}, &mut |_| {})
+            .await
+            .is_err(),
         "脚本用尽必须失败而不是返回空回复"
     );
 }
@@ -302,11 +333,12 @@ fn config_error_does_not_leak_api_key() {
 fn openai_accumulator_merges_interleaved_tool_deltas() {
     let mut acc = super::openai::Accumulator::default();
     let mut sink = |_: &str| {};
+    let mut think = |_: &str| {};
     for payload in [
         r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"x","arguments":"{\"p\":1}"}}]},"index":0}]}"#,
         r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"y","arguments":"{}"}}]},"index":0}]}"#,
     ] {
-        acc.apply(payload, &mut sink).expect("帧应可解析");
+        acc.apply(payload, &mut sink, &mut think).expect("帧应可解析");
     }
     let turn = acc.finish().expect("应聚合成功");
     assert_eq!(turn.tool_calls.len(), 2);

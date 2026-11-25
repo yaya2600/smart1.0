@@ -596,6 +596,22 @@ fn is_deep_read_only_tool(name: &str) -> bool {
     )
 }
 
+/// 流式增量：正文与推理分开走，前端据此把「思考过程」折叠展示。
+enum StreamChunk {
+    /// 正文增量，进最终回复。
+    Text(String),
+    /// 推理增量，只展示，不进正文。
+    Reasoning(String),
+}
+
+/// 把一条增量按类型推给事件流。
+async fn emit_chunk(handle: &RunHandle, chunk: StreamChunk) {
+    match chunk {
+        StreamChunk::Text(text) => handle.emit_text(&text).await,
+        StreamChunk::Reasoning(text) => handle.emit_reasoning(&text).await,
+    }
+}
+
 /// 调用 provider，并把文本增量实时推给 run 事件流。
 async fn complete_turn_streaming(
     provider: &ProviderClient,
@@ -606,11 +622,14 @@ async fn complete_turn_streaming(
     force_tool_use: bool,
     handle: &RunHandle,
 ) -> Result<AssistantTurn, LoopError> {
-    let (sender, mut receiver) = mpsc::unbounded_channel::<String>();
+    let (sender, mut receiver) = mpsc::unbounded_channel::<StreamChunk>();
     let result = {
         let mut forward = |text: &str| {
             // 接收端只用于实时转发；发送失败说明 run 已被丢弃，忽略即可。
-            let _ = sender.send(text.to_owned());
+            let _ = sender.send(StreamChunk::Text(text.to_owned()));
+        };
+        let mut forward_reasoning = |text: &str| {
+            let _ = sender.send(StreamChunk::Reasoning(text.to_owned()));
         };
         let future = provider.complete_turn(
             model,
@@ -619,6 +638,7 @@ async fn complete_turn_streaming(
             definitions,
             force_tool_use,
             &mut forward,
+            &mut forward_reasoning,
         );
         tokio::pin!(future);
 
@@ -626,7 +646,7 @@ async fn complete_turn_streaming(
             tokio::select! {
                 result = &mut future => break result,
                 Some(chunk) = receiver.recv() => {
-                    handle.emit_text(&chunk).await;
+                    emit_chunk(handle, chunk).await;
                 }
                 _ = handle.cancelled() => {
                     return Err(LoopError::Cancelled);
@@ -637,7 +657,7 @@ async fn complete_turn_streaming(
 
     // provider 返回后可能还有未消费的增量，补发给事件流。
     while let Ok(chunk) = receiver.try_recv() {
-        handle.emit_text(&chunk).await;
+        emit_chunk(handle, chunk).await;
     }
     result.map_err(LoopError::Provider)
 }

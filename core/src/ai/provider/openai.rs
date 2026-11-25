@@ -17,6 +17,8 @@ use crate::ai::types::{
 const CHAT_PATH: &str = "/chat/completions";
 
 /// 发起一轮请求并聚合结果。
+/// 回调参数由上游统一传入；打包成结构体只会把参数搬运一遍，这里直接放行。
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn complete(
     http: &reqwest::Client,
     config: &ProviderConfig,
@@ -26,6 +28,7 @@ pub(super) async fn complete(
     tools: &[ToolDefinition],
     force_tool_use: bool,
     on_text: &mut (dyn FnMut(&str) + Send),
+    on_reasoning: &mut (dyn FnMut(&str) + Send),
 ) -> Result<AssistantTurn, ProviderError> {
     let url = endpoint(&config.base_url);
     // 首轮遇到明确动作指令时强制模型调用工具；部分网关不认 required，
@@ -70,11 +73,11 @@ pub(super) async fn complete(
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         for payload in decoder.push(&chunk) {
-            accumulator.apply(&payload, on_text)?;
+            accumulator.apply(&payload, on_text, on_reasoning)?;
         }
     }
     for payload in decoder.finish() {
-        accumulator.apply(&payload, on_text)?;
+        accumulator.apply(&payload, on_text, on_reasoning)?;
     }
     accumulator.finish()
 }
@@ -238,6 +241,7 @@ impl Accumulator {
         &mut self,
         payload: &str,
         on_text: &mut (dyn FnMut(&str) + Send),
+        on_reasoning: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(), ProviderError> {
         let value: Value = serde_json::from_str(payload)
             .map_err(|error| ProviderError::Stream(format!("JSON 无效：{error}")))?;
@@ -268,6 +272,29 @@ impl Accumulator {
         {
             self.text.push_str(content);
             on_text(content);
+        }
+
+        // 推理增量：各家网关字段不统一，三种常见形态都兼容。
+        // 只回调给界面展示，绝不并入 self.text —— 思考过程不是正文。
+        if let Some(reasoning) = delta.get("reasoning_content").and_then(Value::as_str)
+            && !reasoning.is_empty()
+        {
+            on_reasoning(reasoning);
+        }
+        if let Some(reasoning) = delta.get("reasoning").and_then(Value::as_str)
+            && !reasoning.is_empty()
+        {
+            on_reasoning(reasoning);
+        }
+        // OpenRouter 形状：reasoning_details 是对象数组，文本在 text 字段。
+        if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
+            for detail in details {
+                if let Some(text) = detail.get("text").and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    on_reasoning(text);
+                }
+            }
         }
 
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {

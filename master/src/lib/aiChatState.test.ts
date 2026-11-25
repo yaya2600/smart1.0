@@ -21,6 +21,8 @@ function makeTurn(index: number, overrides: Partial<ChatTurn> = {}): ChatTurn {
     state: {
       status: "done",
       text: `结果 ${index}`,
+      // 思考流只在界面展示；测试数据默认不带。
+      reasoning: "",
       output: `结果 ${index}`,
       error: null,
       tools: [],
@@ -53,6 +55,7 @@ test("序列化保留会话、草稿、历史、供应商与模型", () => {
     state: {
       status: "running",
       text: "准备执行",
+      reasoning: "",
       output: "",
       error: null,
       tools: [{ call_id: "call-1", name: "agent_exec", input: { command: "rm -rf /tmp/x" }, ok: null }],
@@ -113,6 +116,7 @@ test("上次关闭时还没拿到 run id 的执行中轮次恢复为失败", () 
         state: {
           status: "running",
           text: "",
+          reasoning: "",
           output: "",
           error: null,
           tools: [],
