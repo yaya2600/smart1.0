@@ -97,7 +97,10 @@ impl KcpPushQueue {
 
     /// 按 FIFO 顺序尝试用 KCP 排空队列；返回停止原因。
     ///
-    /// 三种结果的处理：
+    /// 闭包拿到 `(通道号, request_id, 回调体)`：request_id 以前在出队时被丢掉，
+    /// 导致 core 只能收到 request 0（PLAN 11.91#1），现在原样带进 v2 通道头。
+    ///
+    /// 四种结果的处理：
     /// - `Accepted`：出队，继续下一条；
     /// - `WindowFull`：链路暂时发不了，原地保留队头并停手，下一轮整条重试
     ///   （顺序不能乱）；
@@ -107,7 +110,7 @@ impl KcpPushQueue {
     ///   不能让一个坏包堵死后面所有下载。
     pub(crate) fn drain<F>(&mut self, mut send: F) -> DrainStop
     where
-        F: FnMut(u32, &[u8]) -> SendOutcome,
+        F: FnMut(u32, u32, &[u8]) -> SendOutcome,
     {
         loop {
             // 先把队头字段拷出来，避免 `front()` 的不可变借用活到 `pop_front()`。
@@ -115,8 +118,9 @@ impl KcpPushQueue {
                 return DrainStop::Drained;
             };
             let channel = front.0;
+            let request_id = front.2;
             let bytes = front.3.len();
-            match send(channel, &front.3) {
+            match send(channel, request_id, &front.3) {
                 SendOutcome::Accepted(_) => {
                     self.queue.pop_front();
                 }
@@ -151,7 +155,7 @@ mod tests {
         queue.push(2515, CMD, REQ, payload(2)).expect("push close");
 
         let mut seen = Vec::new();
-        let stop = queue.drain(|channel, bytes| {
+        let stop = queue.drain(|channel, _request_id, bytes| {
             seen.push((channel, bytes[0]));
             SendOutcome::Accepted(bytes.len())
         });
@@ -167,7 +171,7 @@ mod tests {
         queue.push(2515, CMD, REQ, payload(7)).expect("push");
 
         let mut attempts = 0;
-        let stop = queue.drain(|_, _| {
+        let stop = queue.drain(|_, _, _| {
             attempts += 1;
             SendOutcome::WindowFull
         });
@@ -178,7 +182,7 @@ mod tests {
 
         // 下一轮窗口恢复后应原样发出同一条。
         let mut sent = Vec::new();
-        let stop = queue.drain(|channel, bytes| {
+        let stop = queue.drain(|channel, _request_id, bytes| {
             sent.push((channel, bytes[0]));
             SendOutcome::Accepted(bytes.len())
         });
@@ -193,7 +197,7 @@ mod tests {
         queue.push(2515, CMD, REQ, payload(3)).expect("push");
         queue.push(2515, CMD, REQ, payload(4)).expect("push");
 
-        let stop = queue.drain(|_, _| SendOutcome::NoSession);
+        let stop = queue.drain(|_, _, _| SendOutcome::NoSession);
 
         assert_eq!(stop, DrainStop::NoSession);
         assert_eq!(queue.len(), 2, "无会话时条目必须留给调用方走 HTTP 回落");
@@ -213,7 +217,7 @@ mod tests {
         queue.push(2515, CMD, REQ, payload(5)).expect("push good");
 
         let mut calls = 0;
-        let stop = queue.drain(|_, bytes| {
+        let stop = queue.drain(|_, _, bytes| {
             calls += 1;
             if bytes[0] == 4 { SendOutcome::Invalid } else { SendOutcome::Accepted(bytes.len()) }
         });
@@ -234,5 +238,20 @@ mod tests {
         let rejected = queue.push(2515, CMD, REQ, payload(9)).expect_err("队列满必须拒收");
         assert_eq!(rejected[0], 9, "拒收时原数据必须还回调用方");
         assert_eq!(queue.len(), KCP_PUSH_MAX_QUEUED_PACKETS);
+    }
+
+    #[test]
+    fn drain_forwards_request_id_from_queue_entry() {
+        let mut queue = KcpPushQueue::new();
+        queue.push(2515, CMD, 99, payload(1)).expect("push");
+
+        let mut seen = Vec::new();
+        let stop = queue.drain(|channel, request_id, bytes| {
+            seen.push((channel, request_id, bytes.len()));
+            SendOutcome::Accepted(bytes.len())
+        });
+
+        assert_eq!(stop, DrainStop::Drained);
+        assert_eq!(seen, vec![(2515, 99, 16)], "request_id 必须原样交给发送闭包");
     }
 }

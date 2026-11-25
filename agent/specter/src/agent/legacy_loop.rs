@@ -323,7 +323,11 @@ impl SpecterAgent {
                 #[cfg(windows)]
                 {
                     let outcome = self.screen_udp.as_mut().map(|udp| {
-                        udp.send_kcp_channel(super::kcp_channels::KCP_CHAN_FS_DOWNLOAD, &payload)
+                        udp.send_kcp_channel(
+                            super::kcp_channels::KCP_CHAN_FS_DOWNLOAD,
+                            request_id,
+                            &payload,
+                        )
                     });
                     match outcome {
                         Some(SendOutcome::Accepted(_)) => continue,

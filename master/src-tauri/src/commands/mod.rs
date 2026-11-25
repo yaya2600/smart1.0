@@ -23,6 +23,7 @@ pub mod memory;
 pub mod payload_files;
 pub mod payloads;
 pub mod remote;
+pub mod remote_pointer;
 pub mod remote_session;
 pub mod remote_sftp;
 pub mod screen;

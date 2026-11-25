@@ -16,7 +16,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use smartlink_app::Core;
 use smartlink_core::remote::input::RdpInputEvent;
-use smartlink_core::remote::rdp::RdpPointerKind;
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, SessionState};
 use tauri::State;
 use tokio::net::TcpStream;
@@ -392,50 +391,4 @@ pub async fn remote_rdp_resize(
     }
 
     state.remote_rdp.resize(session_id, width, height).await.map_err(|error| error.to_string())
-}
-
-/// 前端看到的一次远端光标状态。
-///
-/// 指针位图是 ironrdp 内部类型且不可序列化，这里只传前端真正要用的三态：
-/// 恢复系统光标、隐藏光标、服务端指定坐标。坐标单位为远端像素。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PointerView {
-    /// 光标形态：`default` / `hidden` / `position`。
-    pub kind: String,
-    /// 指针水平坐标（远端像素）；仅 `position` 有意义。
-    pub x: u16,
-    /// 指针垂直坐标（远端像素）；仅 `position` 有意义。
-    pub y: u16,
-}
-
-/// 取一次远端光标状态。
-///
-/// 消费式读取：每次调用把最新状态取走并清空，`None` 表示这段轮询窗口内
-/// 没有新事件。前端按帧轮询，本命令必须便宜——不建连、不锁会话，只读
-/// 连接表里的一格状态。
-#[tauri::command]
-pub async fn remote_rdp_pointer(
-    state: State<'_, Arc<Core>>,
-    session_id: u64,
-) -> Result<Option<PointerView>, String> {
-    let info = state
-        .remote
-        .get(RemoteSessionId(session_id))
-        .ok_or_else(|| format!("NOT_FOUND: 远程会话 {session_id} 不存在"))?;
-    if !matches!(info.protocol, RemoteProtocol::Rdp) {
-        return Err(invalid_args("该会话不是 RDP，光标状态只服务图形桌面"));
-    }
-
-    let Some(pointer) = state.remote_rdp.pointer(session_id) else {
-        return Ok(None);
-    };
-    // 形态到 wire 字符串的映射集中在这里，前端只认这三个值。
-    let kind = match pointer.kind {
-        RdpPointerKind::Default => "default",
-        RdpPointerKind::Hidden => "hidden",
-        RdpPointerKind::Position => "position",
-    }
-    .to_owned();
-    Ok(Some(PointerView { kind, x: pointer.x, y: pointer.y }))
 }

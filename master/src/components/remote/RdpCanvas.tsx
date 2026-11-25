@@ -1,5 +1,5 @@
 // RDP 画面与键鼠输入：66ms 拉一帧 JPEG，输入事件攒到下一帧批量提交。
-// 页面铁律：只经 remoteApi 的 Tauri command 与后端通信，不出现 fetch / XHR / WebSocket。
+// 远端位图光标自绘成 CSS cursor；页面铁律：只经 remoteApi 的 Tauri command 与后端通信，不出现 fetch / XHR / WebSocket。
 import {
   useCallback,
   useEffect,
@@ -11,7 +11,7 @@ import {
 } from "react";
 // 尺寸上报走原生 Tauri invoke：命令名与参数形状和 Rust 侧 remote_rdp_resize 一一对应。
 import { invoke } from "@tauri-apps/api/core";
-import { remoteApi, type RdpInputEvent } from "../../lib/remoteApi";
+import { remoteApi, type PointerView, type RdpInputEvent } from "../../lib/remoteApi";
 
 /** 画面轮询间隔（毫秒）：66ms ≈ 15fps，兼顾流畅度与 IPC 压力；后端没有新帧时返回空 buffer。 */
 const FRAME_POLL_INTERVAL_MS = 66;
@@ -19,6 +19,63 @@ const FRAME_POLL_INTERVAL_MS = 66;
 const MOUSE_MOVE_THROTTLE_MS = 33;
 /** 取不到 devicePixelRatio 时的兜底值：1 表示一个 CSS 像素对应一个画布像素。 */
 const FALLBACK_DEVICE_PIXEL_RATIO = 1;
+/** 默认系统光标；所有无法自绘的情况都回落到它。 */
+const CURSOR_DEFAULT = "default";
+/** 远端要求隐藏光标时的 CSS 值。 */
+const CURSOR_HIDDEN = "none";
+/** RGBA 每像素字节数；位图长度校验用。 */
+const RGBA_BYTES_PER_PIXEL = 4;
+/** FNV-1a 32 位偏移基数；与后端 64 位指纹同源，只用于前端缓存分桶。 */
+const FNV_OFFSET_BASIS_32 = 0x811c9dc5;
+/** FNV-1a 32 位质数；乘法用 Math.imul 保持 32 位回绕。 */
+const FNV_PRIME_32 = 0x01000193;
+
+/**
+ * 位图光标的缓存键：尺寸、热点和像素内容共同决定一张光标。
+ * 用 FNV-1a 扫一遍 base64，避免把整段大字符串留作键。
+ */
+function cursorCacheKey(pointer: PointerView): string {
+  const base64 = pointer.rgbaBase64 ?? "";
+  let hash = FNV_OFFSET_BASIS_32;
+  for (let index = 0; index < base64.length; index += 1) {
+    hash ^= base64.charCodeAt(index);
+    hash = Math.imul(hash, FNV_PRIME_32) >>> 0;
+  }
+  return `${pointer.width ?? 0}x${pointer.height ?? 0}@${pointer.hotspotX ?? 0},${pointer.hotspotY ?? 0}#${base64.length}#${hash}`;
+}
+
+/**
+ * 把远端位图光标转成 CSS `cursor` 值（PNG data URL + 热点）。
+ *
+ * 返回 `null` 表示数据不完整或浏览器解码失败，调用方回落默认光标。
+ * 热点超出位图时浏览器会忽略整条规则，所以这里不额外钳位，交给 CSS 校验。
+ */
+function buildCursorCss(pointer: PointerView): string | null {
+  const width = pointer.width ?? 0;
+  const height = pointer.height ?? 0;
+  if (width <= 0 || height <= 0 || pointer.rgbaBase64 === null) return null;
+  let binary: string;
+  try {
+    binary = atob(pointer.rgbaBase64);
+  } catch {
+    return null;
+  }
+  if (binary.length !== width * height * RGBA_BYTES_PER_PIXEL) return null;
+  const pixels = new Uint8ClampedArray(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    pixels[index] = binary.charCodeAt(index);
+  }
+  const offscreen = document.createElement("canvas");
+  offscreen.width = width;
+  offscreen.height = height;
+  const context = offscreen.getContext("2d");
+  if (context === null) return null;
+  context.putImageData(new ImageData(pixels, width, height), 0, 0);
+  const url = offscreen.toDataURL("image/png");
+  const hotspotX = pointer.hotspotX ?? 0;
+  const hotspotY = pointer.hotspotY ?? 0;
+  return `url(${url}) ${hotspotX} ${hotspotY}, ${CURSOR_DEFAULT}`;
+}
 
 /** 容器尺寸稳定后到上报远端的静默窗口（毫秒）：拖窗时 ResizeObserver 连续回调，等手停下再发一次。 */
 const RESIZE_DEBOUNCE_MS = 300;
@@ -79,6 +136,10 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   const aliveRef = useRef(true);
   /** 最近一次成功上报的远端桌面尺寸；null 表示当前会话还没报过。 */
   const lastReportedSizeRef = useRef<ReportedSize | null>(null);
+  /** 上一张位图光标的缓存键（热点 + base64），用于避免每帧重建 PNG。 */
+  const cursorKeyRef = useRef<string | null>(null);
+  /** 缓存键对应的 CSS cursor 值；null 表示上次构建失败。 */
+  const cursorCssRef = useRef<string | null>(null);
   const [hasFrame, setHasFrame] = useState(false);
 
   // 组件卸载后不再排帧，避免把定时器与队列留到 React 树之外。
@@ -102,8 +163,10 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     inputWarnedRef.current = false;
     lastMoveAtRef.current = 0;
     lastReportedSizeRef.current = null;
-    // 换会话就把系统光标恢复默认：旧会话可能停在「隐藏」，带过去会让新画面找不到光标。
-    if (canvasRef.current !== null) canvasRef.current.style.cursor = "default";
+    // 换会话就把系统光标恢复默认并丢掉位图缓存：旧会话可能停在「隐藏」或旧位图，带过去会错位。
+    cursorKeyRef.current = null;
+    cursorCssRef.current = null;
+    if (canvasRef.current !== null) canvasRef.current.style.cursor = CURSOR_DEFAULT;
     setHasFrame(false);
     if (flushRafRef.current !== null) {
       window.cancelAnimationFrame(flushRafRef.current);
@@ -116,6 +179,35 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     if (!active) return;
     hostRef.current?.focus({ preventScroll: true });
   }, [active, sessionId]);
+
+  /**
+   * 把后端光标状态落到画布 CSS。
+   *
+   * - `hidden`：隐藏本地系统光标，远端自己画。
+   * - `bitmap`：用「尺寸 + 热点 + RGBA 指纹」做键缓存，命中复用，未命中才解码 PNG。
+   * - `default`：恢复系统光标并清空缓存。
+   * - `position`：只代表远端指针坐标，不改本地光标。
+   */
+  const applyPointerCursor = useCallback((canvas: HTMLCanvasElement, pointer: PointerView) => {
+    if (pointer.kind === "hidden") {
+      canvas.style.cursor = CURSOR_HIDDEN;
+      return;
+    }
+    if (pointer.kind === "bitmap") {
+      const key = cursorCacheKey(pointer);
+      if (cursorKeyRef.current !== key) {
+        cursorKeyRef.current = key;
+        cursorCssRef.current = buildCursorCss(pointer);
+      }
+      canvas.style.cursor = cursorCssRef.current ?? CURSOR_DEFAULT;
+      return;
+    }
+    if (pointer.kind === "default") {
+      cursorKeyRef.current = null;
+      cursorCssRef.current = null;
+      canvas.style.cursor = CURSOR_DEFAULT;
+    }
+  }, []);
 
   /**
    * 按「等比缩放撑满容器」排布画布：取帧宽高与容器宽高的最小缩放比，
@@ -273,11 +365,11 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       try {
         const buffer = await remoteApi.frame(sessionId);
         // 光标状态每轮顺手取一次：后端消费式读取，没有新事件时返回 null，代价只有一次 IPC。
-        // `position` 暂不绘制（指针位图未传输），只切换系统光标可见性。
+        // 同一张位图服务端会重复下发，命中缓存时直接复用 CSS，不重建 PNG。
         const pointer = await remoteApi.rdpPointer(sessionId).catch(() => null);
         if (stopped) return;
         if (pointer !== null && canvasRef.current !== null) {
-          canvasRef.current.style.cursor = pointer.kind === "hidden" ? "none" : "default";
+          applyPointerCursor(canvasRef.current, pointer);
         }
         if (stopped) return;
         // 空 buffer 表示后端暂时没有新帧，不是错误。

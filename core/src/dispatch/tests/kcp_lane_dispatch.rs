@@ -13,14 +13,14 @@ use super::super::{DownloadState, DownloadTracker};
 use super::common::{add_u32, sample_agent_info, test_iv, test_key};
 use crate::screen_udp::KcpDataPlane;
 use crate::screen_udp_kcp_dispatch::{
-    KcpChannelMessageError, dispatch_kcp_message, split_kcp_channel_message,
+    KCP_CHANNEL_V2_FLAG, KcpChannelMessageError, dispatch_kcp_message, split_kcp_channel_message,
 };
 use crate::{AgentRegistry, Database, EventBus};
 
 /// 测试用 agent 标识。
 const AGENT_ID: u32 = 0x0000_2530;
 
-/// 链路层固定填的 request_id：KCP 通道头没有这个字段。
+/// v1 通道头没有 request_id 字段，拆头时一律补 0。
 const KCP_REQUEST_ID: u32 = 0;
 
 /// 「没有广播」的观察窗口：40 ms 足够 handler 全部同步逻辑跑完。
@@ -40,10 +40,19 @@ async fn test_plane(events: EventBus) -> KcpDataPlane {
     KcpDataPlane { events, downloads: DownloadTracker::new(1024 * 1024), registry, database }
 }
 
-/// 拼一条 KCP 通道消息：u32 小端通道号 + 原生回调体。
+/// 拼一条 v1 KCP 通道消息：u32 小端通道号 + 原生回调体。
 fn channel_message(channel: u32, body: &[u8]) -> Vec<u8> {
     let mut message = Vec::new();
     add_u32(&mut message, channel);
+    message.extend_from_slice(body);
+    message
+}
+
+/// 拼一条 v2 KCP 通道消息：`[chan|FLAG][request_id][body]`，各字段小端。
+fn channel_message_v2(channel: u32, request_id: u32, body: &[u8]) -> Vec<u8> {
+    let mut message = Vec::new();
+    add_u32(&mut message, channel | KCP_CHANNEL_V2_FLAG);
+    add_u32(&mut message, request_id);
     message.extend_from_slice(body);
     message
 }
@@ -52,9 +61,10 @@ fn channel_message(channel: u32, body: &[u8]) -> Vec<u8> {
 #[test]
 fn split_kcp_channel_message_rejects_short_and_unknown() {
     let message = channel_message(2530, b"body");
-    let (channel, payload) =
+    let (channel, request_id, payload) =
         split_kcp_channel_message(&message).expect("2530 是已登记通道，应拆头成功");
     assert_eq!(channel, 2530);
+    assert_eq!(request_id, KCP_REQUEST_ID, "v1 头拆出的 request_id 应补 0");
     assert_eq!(payload, b"body");
 
     let short = [0x01_u8, 0x02, 0x03];
@@ -74,6 +84,14 @@ fn split_kcp_channel_message_rejects_short_and_unknown() {
         ),
         "未登记通道应报 UnknownChannel"
     );
+
+    // v2 头：通道号去掉标志位，request_id 原样返回。
+    let v2 = channel_message_v2(2530, 0x2A, b"v2body");
+    let (channel, request_id, payload) =
+        split_kcp_channel_message(&v2).expect("2530 的 v2 头应拆开");
+    assert_eq!(channel, 2530, "v2 标志位必须被剥掉");
+    assert_eq!(request_id, 0x2A);
+    assert_eq!(payload, b"v2body");
 }
 
 /// 未知通道即使有数据面也不得广播任何事件。
@@ -147,6 +165,54 @@ async fn transfer_list_over_kcp_reaches_native_handler() {
         message.info.output.contains("50.00%"),
         "List 输出应显示 50.00%%；实际：{}",
         message.info.output
+    );
+}
+
+/// v2 头：request_id 从通道头带进原生回调，回执里不再是固定 0。
+#[tokio::test]
+async fn transfer_list_over_kcp_v2_carries_request_id() {
+    let events = EventBus::new(8);
+    let mut receiver = events.subscribe();
+    let plane = test_plane(events.clone()).await;
+    let file_id: u32 = 0xABCD_EF02;
+    let request_id: u32 = 0x2A;
+
+    plane
+        .downloads
+        .start(
+            AGENT_ID,
+            file_id,
+            DownloadState {
+                request_id,
+                task_id: String::new(),
+                remote_path: r"C:\loot\v2.txt".to_owned(),
+                expected_size: 1000,
+                received_bytes: 0,
+                spool_path: std::path::PathBuf::new(),
+                started_at: "2026-11-22T00:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .expect("登记活动下载应成功");
+
+    let mut body = Vec::new();
+    add_u32(&mut body, u32::from(DemonTransferCommand::List));
+    add_u32(&mut body, file_id);
+    add_u32(&mut body, 500);
+    add_u32(&mut body, 1);
+
+    dispatch_kcp_message(Some(&plane), AGENT_ID, &channel_message_v2(2530, request_id, &body))
+        .await;
+
+    let event = receiver.recv().await.expect("List 回执应通过事件总线广播");
+    let OperatorMessage::AgentResponse(message) = event else {
+        panic!("应为 AgentResponse，实际 {event:?}");
+    };
+    let expected = format!("{request_id:X}");
+    assert_eq!(
+        message.info.extra.get("RequestID").and_then(|value| value.as_str()),
+        Some(expected.as_str()),
+        "v2 头里的 request_id 应原样进回执"
     );
 }
 

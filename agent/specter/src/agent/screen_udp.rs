@@ -373,7 +373,7 @@ impl ScreenUdpTransport {
         self.kcp.as_ref().filter(|slot| slot.lock().is_ok()).map(Arc::clone)
     }
 
-    /// 通过共享 KCP lane 发送一条带通道号的回调消息。
+    /// 通过共享 KCP lane 发送一条带通道号和 request_id 的回调消息。
     ///
     /// 成功入队后立刻推进一拍 KCP 并冲刷发件箱：下载回调和 BOF 回执都走
     /// 这里，等下一帧才发会平白多一帧延迟。窗口不足时**不**推进也不发，
@@ -382,12 +382,20 @@ impl ScreenUdpTransport {
     pub(in crate::agent) fn send_kcp_channel(
         &mut self,
         channel: u32,
+        request_id: u32,
         payload: &[u8],
     ) -> SendOutcome {
         let Some(slot) = self.kcp.as_ref().cloned() else {
             return SendOutcome::NoSession;
         };
-        let outcome = crate::bof_transport::send_on_session(&slot, channel, payload);
+        // Rust 侧回调都带 request_id，统一发 v2 头；BOF 的 FFI 没有这个字段，
+        // 仍走 v1，由 `send_on_session` 兜住。
+        let outcome = crate::bof_transport::send_on_session_with_request_id(
+            &slot,
+            channel,
+            Some(request_id),
+            payload,
+        );
         if matches!(&outcome, SendOutcome::Accepted(_)) {
             let now = super::screen_udp_kcp::elapsed_ms();
             match slot.lock() {

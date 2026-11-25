@@ -28,3 +28,10 @@ pub(crate) const KCP_CHAN_MEMFILE: u32 = 2560;
 /// 目前 Specter 未接入，保留原因同 [`KCP_CHAN_TRANSFER`]。
 #[allow(dead_code)]
 pub(crate) const KCP_CHAN_SCREEN_INPUT: u32 = 2600;
+
+/// 通道头 v2 标志（core 侧 `KCP_CHANNEL_V2_FLAG`）。
+///
+/// 通道号最高位置 1，表示后面紧跟 4 字节小端 request_id。通道号实际只有
+/// 2515 / 2530 / 2560 / 2600，最高位永远是 0，所以不会和真实通道号冲突。
+/// 改这里等于改线格式。
+pub(crate) const KCP_CHANNEL_V2_FLAG: u32 = 0x8000_0000;

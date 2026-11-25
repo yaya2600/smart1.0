@@ -42,6 +42,11 @@ use tracing::warn;
 /// （见 `core/src/screen_udp_kcp_dispatch.rs`），改动等于改协议。
 const TRANSPORT_HEADER_LEN: usize = 4;
 
+/// v2 通道头里 request_id 的长度（u32 小端）。
+///
+/// 只有 Rust 侧下载回调这样发；BOF 的 SlTransportSend 仍然用 v1 头。
+const TRANSPORT_REQUEST_ID_LEN: usize = 4;
+
 /// 单条消息允许的最大 KCP 段数。
 ///
 /// 取发送窗口 [`KCP_SND_WND`]：比它大的消息永远凑不齐窗口，`send` 会一直
@@ -113,23 +118,57 @@ pub(crate) enum SendOutcome {
     Invalid,
 }
 
-/// 在指定会话上把 `[chan LE][payload]` 整条入队。
+/// 拼一条完整的 KCP 消息：通道头 + 载荷。
 ///
-/// FFI 与 Rust 侧下载回调共用这一份逻辑，避免两处各写一遍「锁 + 判窗 + 拼头」
-/// 后语义漂移。调用方负责在拿到 [`SendOutcome::Accepted`] 后推进 `tick`，
-/// 本函数不碰 socket。
+/// `request_id` 为 `None` 时发 v1 头 `[chan]`，`Some` 时发 v2 头
+/// `[chan|FLAG][request_id]`。单独抽出来是为了让单测能直接断言字节布局，
+/// 不必去翻 KCP 内部队列。
+fn build_channel_message(chan: u32, request_id: Option<u32>, payload: &[u8]) -> Vec<u8> {
+    let header_len = match request_id {
+        None => TRANSPORT_HEADER_LEN,
+        Some(_) => TRANSPORT_HEADER_LEN + TRANSPORT_REQUEST_ID_LEN,
+    };
+    let mut message = Vec::with_capacity(header_len + payload.len());
+    // v2 标志只能置在通道号最高位，core 拆头时会原样剥掉。
+    let channel_word = match request_id {
+        None => chan,
+        Some(_) => chan | crate::agent::kcp_channels::KCP_CHANNEL_V2_FLAG,
+    };
+    message.extend_from_slice(&channel_word.to_le_bytes());
+    if let Some(request_id) = request_id {
+        message.extend_from_slice(&request_id.to_le_bytes());
+    }
+    message.extend_from_slice(payload);
+    message
+}
+
+/// 在指定会话上把一条 v1 消息（无 request_id）整条入队。
+///
+/// BOF 的 `SlTransportSend` 只有通道号和载荷，没有 request_id，走这条。
 pub(crate) fn send_on_session(
     session: &Arc<Mutex<KcpSession>>,
     chan: u32,
     payload: &[u8],
 ) -> SendOutcome {
+    send_on_session_with_request_id(session, chan, None, payload)
+}
+
+/// 在指定会话上把一条消息整条入队，可携带 request_id（v2 头）。
+///
+/// FFI 与 Rust 侧下载回调共用这一份逻辑，避免两处各写一遍「锁 + 判窗 + 拼头」
+/// 后语义漂移。调用方负责在拿到 [`SendOutcome::Accepted`] 后推进 `tick`，
+/// 本函数不碰 socket。
+pub(crate) fn send_on_session_with_request_id(
+    session: &Arc<Mutex<KcpSession>>,
+    chan: u32,
+    request_id: Option<u32>,
+    payload: &[u8],
+) -> SendOutcome {
     if payload.is_empty() {
         return SendOutcome::Invalid;
     }
-    let Some(total) = TRANSPORT_HEADER_LEN.checked_add(payload.len()) else {
-        return SendOutcome::Invalid;
-    };
-    let segments = total.div_ceil(KCP_MSS_BYTES);
+    let message = build_channel_message(chan, request_id, payload);
+    let segments = message.len().div_ceil(KCP_MSS_BYTES);
     if segments > MAX_MESSAGE_SEGMENTS {
         warn!(
             chan,
@@ -153,10 +192,6 @@ pub(crate) fn send_on_session(
     if session.available_window() < segments {
         return SendOutcome::WindowFull;
     }
-
-    let mut message = Vec::with_capacity(total);
-    message.extend_from_slice(&chan.to_le_bytes());
-    message.extend_from_slice(payload);
 
     let accepted = session.send(&message, crate::agent::screen_udp_kcp::elapsed_ms());
     if accepted != message.len() {
@@ -466,5 +501,61 @@ mod tests {
         clear();
         assert!(current_session().is_none());
         assert!(take_stashed(CHAN).is_none());
+    }
+
+    #[test]
+    fn build_channel_message_emits_v1_header_without_request_id() {
+        let message = build_channel_message(CHAN, None, &[1, 2]);
+        assert_eq!(message.len(), TRANSPORT_HEADER_LEN + 2);
+        assert_eq!(&message[..TRANSPORT_HEADER_LEN], &CHAN.to_le_bytes());
+        assert_eq!(&message[TRANSPORT_HEADER_LEN..], &[1, 2]);
+    }
+
+    #[test]
+    fn build_channel_message_emits_v2_header_with_request_id() {
+        let message = build_channel_message(CHAN, Some(77), &[1, 2]);
+        let expected_channel = CHAN | crate::agent::kcp_channels::KCP_CHANNEL_V2_FLAG;
+        assert_eq!(message.len(), TRANSPORT_HEADER_LEN + TRANSPORT_REQUEST_ID_LEN + 2);
+        // 通道号最高位必须置上 v2 标志，否则 core 会按 v1 解析载荷。
+        assert_eq!(&message[..TRANSPORT_HEADER_LEN], &expected_channel.to_le_bytes());
+        assert_eq!(
+            &message[TRANSPORT_HEADER_LEN..TRANSPORT_HEADER_LEN + TRANSPORT_REQUEST_ID_LEN],
+            &77u32.to_le_bytes()
+        );
+        assert_eq!(&message[TRANSPORT_HEADER_LEN + TRANSPORT_REQUEST_ID_LEN..], &[1, 2]);
+    }
+
+    #[test]
+    fn send_on_session_with_request_id_accounts_for_v2_header() {
+        reset();
+        let session = install_session();
+        // v2 头比 v1 多 4 字节，单条消息的最大载荷相应少 4 字节：
+        // 恰好铺满发送窗口时仍应被整条接受。
+        let max_payload =
+            MAX_MESSAGE_SEGMENTS * KCP_MSS_BYTES - TRANSPORT_HEADER_LEN - TRANSPORT_REQUEST_ID_LEN;
+        let full = vec![0u8; max_payload];
+        assert_eq!(
+            send_on_session_with_request_id(&session, CHAN, Some(1), &full),
+            SendOutcome::Accepted(max_payload)
+        );
+        assert_eq!(session.lock().unwrap().available_window(), 0);
+
+        // 窗口已满：整条拒收，窗口不能再被占掉一段。
+        let extra = [0u8; 1];
+        assert_eq!(
+            send_on_session_with_request_id(&session, CHAN, Some(2), &extra),
+            SendOutcome::WindowFull
+        );
+        assert_eq!(session.lock().unwrap().available_window(), 0);
+    }
+
+    #[test]
+    fn send_on_session_with_request_id_rejects_empty_payload() {
+        reset();
+        let session = install_session();
+        assert_eq!(
+            send_on_session_with_request_id(&session, CHAN, Some(1), &[]),
+            SendOutcome::Invalid
+        );
     }
 }

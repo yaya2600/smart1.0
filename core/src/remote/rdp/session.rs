@@ -32,7 +32,7 @@ use super::RdpConnectOptions;
 use super::config::build_config;
 use super::error::{RDP_CONNECT_FAILED, RDP_NEGOTIATION_FAILED, RDP_TLS_FAILED, RdpError};
 use super::frame::{RdpFrame, next_sequence};
-use super::pointer::RdpPointer;
+use super::pointer::{RdpCursorBitmap, RdpPointer};
 use crate::remote::REMOTE_LOG_TARGET;
 
 /// 本地 socket 是否启用 Nagle 关闭：RDP 是交互流量，小包延迟优先。
@@ -230,6 +230,8 @@ pub(crate) async fn run(runtime: SessionRuntime) {
     let mut closing = false;
     // 延迟到循环顶部再重建：select! 分支里不能直接 await 整段激活序列，否则会拖住关闭判定。
     let mut pending_reactivate = false;
+    // 上一张光标位图的指纹：服务端会重复下发同一张位图，前端只需要收到变化。
+    let mut last_pointer_fingerprint: Option<u64> = None;
 
     loop {
         // 线程不能被 abort：外部 `request_close` / `Drop` 只置死标记，
@@ -248,6 +250,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         &mut outbox,
                         &host,
                         &pointer_tx,
+                        &mut last_pointer_fingerprint,
                     ) {
                         pending_reactivate = true;
                     }
@@ -328,6 +331,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                     &mut outbox,
                                     &host,
                                     &pointer_tx,
+                                    &mut last_pointer_fingerprint,
                                 ) {
                                     LoopControl::Stop => break,
                                     LoopControl::Reactivate => pending_reactivate = true,
@@ -374,6 +378,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                     &mut outbox,
                                     &host,
                                     &pointer_tx,
+                                    &mut last_pointer_fingerprint,
                                 ) {
                                     LoopControl::Stop => break,
                                     LoopControl::Reactivate => pending_reactivate = true,
@@ -411,6 +416,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                     &mut outbox,
                                     &host,
                                     &pointer_tx,
+                                    &mut last_pointer_fingerprint,
                                 ) {
                                     LoopControl::Stop => break,
                                     LoopControl::Reactivate => pending_reactivate = true,
@@ -571,6 +577,7 @@ fn dispatch_outputs(
     outbox: &mut VecDeque<Vec<u8>>,
     host: &str,
     pointer_tx: &tokio::sync::mpsc::Sender<RdpPointer>,
+    pointer_fingerprint: &mut Option<u64>,
 ) -> LoopControl {
     use tokio::sync::mpsc::error::TrySendError;
 
@@ -717,17 +724,42 @@ fn dispatch_outputs(
             // 指针只要最新态：拖拽时会连续产生位置包，通道满了丢旧的即可；
             // 接收端消失说明前端已不再轮询，忽略即可，不终止会话。
             ActiveStageOutput::PointerDefault => {
+                // 服务端接管绘制后，之前的位图缓存作废；下次再下发同一位图要重新送。
+                *pointer_fingerprint = None;
                 let _ = pointer_tx.try_send(RdpPointer::default_cursor());
             }
             ActiveStageOutput::PointerHidden => {
+                *pointer_fingerprint = None;
                 let _ = pointer_tx.try_send(RdpPointer::hidden());
             }
             ActiveStageOutput::PointerPosition { x, y } => {
                 let _ = pointer_tx.try_send(RdpPointer::position(x, y));
             }
-            ActiveStageOutput::PointerBitmap(_) => {
-                // `Arc<DecodedPointer>` 没有序列化实现，跨 Tauri IPC 传不了；
-                // 位图光标留给后续单独一轮做前端自绘。
+            ActiveStageOutput::PointerBitmap(bitmap) => {
+                // ironrdp 只在形状变化时发这个事件；仍按指纹去重，避免服务端重发同一张。
+                let Some(cursor) = RdpCursorBitmap::new(
+                    bitmap.width,
+                    bitmap.height,
+                    bitmap.hotspot_x,
+                    bitmap.hotspot_y,
+                    bitmap.bitmap_data.clone(),
+                ) else {
+                    warn!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        width = bitmap.width,
+                        height = bitmap.height,
+                        len = bitmap.bitmap_data.len(),
+                        "远端光标位图长度不符，已丢弃"
+                    );
+                    continue;
+                };
+                let fingerprint = cursor.fingerprint();
+                if *pointer_fingerprint == Some(fingerprint) {
+                    continue;
+                }
+                *pointer_fingerprint = Some(fingerprint);
+                let _ = pointer_tx.try_send(RdpPointer::bitmap(Arc::new(cursor)));
             }
         }
     }

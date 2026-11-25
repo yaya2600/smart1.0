@@ -266,9 +266,9 @@ impl SpecterAgent {
             // `screen_udp` 与 `kcp_push` 是 self 的两个不相交字段：同一作用域里
             // 分别可变借用即可，不必把队列 take 出来再放回。
             let stop = match self.screen_udp.as_mut() {
-                Some(udp) => {
-                    self.kcp_push.drain(|channel, payload| udp.send_kcp_channel(channel, payload))
-                }
+                Some(udp) => self.kcp_push.drain(|channel, request_id, payload| {
+                    udp.send_kcp_channel(channel, request_id, payload)
+                }),
                 None => {
                     if self.kcp_push.is_empty() {
                         kcp_push::DrainStop::Drained

@@ -2606,3 +2606,23 @@ test result: ok · 29.87s
   5. 剪贴板 / RAIL / 音频 / 驱动器重定向 —— 不在本轮工单。
 - **拆分债（非空行实测）**：`core/src/ai/tools/mod.rs` 1770、`core/src/ai/tools/remote.rs` 1104、`core/src/remote/input.rs` 978、`core/src/remote/rdp/session.rs` 698、`core/src/remote/rdp_registry.rs` 522、`core/src/remote/rdp/client.rs` 452、`core/src/remote/sftp.rs` 449、`core/src/ai/tools/remote_rdp.rs` 405、`master/src-tauri/src/commands/remote_session.rs` 403、`core/src/remote/ssh.rs` 339、`core/src/remote/ssh_pty.rs` 303、`app/src/core/dispatch/remote_rdp.rs` 182。下次动这些文件先拆子模块，不另开 issue。
 - **提交**：本轮代码与台账同一提交（20 个改动文件 + 2 个新文件，hash 见 `git log -1`）。
+
+### 11.92 第一百零四轮 · §11.91 五项收口：指针位图 + KCP request_id（2026-11-25）
+
+- **工单（用户原话）**：「剩下的也做了」。承接 §11.91 的 5 项未做，本轮把能落代码的两项做完，其余三项写清受阻原因，不再挂账。
+- **1. 指针位图渲染（完成）**：
+  - `core/src/remote/rdp/pointer.rs` 全量重写（旧版备份已删）：新增 `RdpCursorBitmap { width, height, hotspot_x, hotspot_y, rgba }`，构造时校验 `w*h*4`；`fingerprint()` 用 FNV-1a 64（`FNV_OFFSET_BASIS = 0xcbf2_9ce4_8422_2325`、`FNV_PRIME = 0x0000_0100_0000_01b3`）算位图指纹，供会话层去重。`RdpPointerKind` 增加 `Bitmap`，`RdpPointer` 去掉 `Copy`、改为携带 `cursor: Option<Arc<RdpCursorBitmap>>`（`default_cursor` / `hidden` / `position` / `bitmap` 四个构造器），+3 单测。
+  - `core/src/remote/rdp/session.rs`：`dispatch_outputs` 增加 `last_pointer_fingerprint` 参数，`PointerBitmap` 解码失败只 warn 不中断；同一帧位图重复下发时按指纹跳过。
+  - 新命令 `master/src-tauri/src/commands/remote_pointer.rs::remote_rdp_pointer`（`PointerView` 用 camelCase，位图走 `rgba_base64`）；`remote_session.rs` 里的旧指针段删除，`commands/mod.rs` 与 `lib.rs` 改指新命令。
+  - 前端 `master/src/components/remote/RdpCanvas.tsx`：位图光标离屏 canvas 转 `toDataURL()` 写成 CSS `cursor`，用 FNV-1a 32 做缓存键；`master/src/lib/remoteApi.ts` 的 `PointerView` 扩到 4 种 kind。`tsc --noEmit` 退出码 0。
+- **2. KCP 通道 v2 携带 request_id（完成）**：
+  - 新 wire：v1 仍是 `[chan LE u32][payload]`（request_id 恒 0）；v2 为 `[chan|0x8000_0000 LE u32][request_id LE u32][payload]`。通道号只有 2515 / 2530 / 2560 / 2600，最高位恒 0，不会与标志位冲突；老 core 遇到 v2 通道号会落 `UnknownChannel` 只告警丢弃，不回错、不影响 v1。
+  - `core/src/screen_udp_kcp_dispatch.rs`：`split_kcp_channel_message` 返回 `(channel, request_id, &[u8])`；新增 `RequestIdTooShort`；`dispatch_kcp_message` 用解析出的 request_id 替换原硬编码 0，日志一并带上。+6 单测（v1 拆头、v2 拆头、v2 缺/半 request_id、两版未知通道、短包）。
+  - Specter 侧：`bof_transport.rs` 新增 `build_channel_message` 与 `send_on_session_with_request_id`，`send_on_session` 保留原签名走 v1；BOF 的 `SlTransportSend` 没有 request_id 字段，仍走 v1。`agent/kcp_push.rs` 的 `drain` 闭包改为 `FnMut(u32, u32, &[u8])`，队列里的 request_id 原样带进 v2 头；`screen_udp.rs::send_kcp_channel` 收 request_id；`ecdh_loop.rs` / `legacy_loop.rs` 的文件下载回执改传真实 request_id。+4 单测（v1/v2 字节布局、v2 头计入段数上限、空载荷）。
+  - 端到端：`core/src/dispatch/tests/kcp_lane_dispatch.rs` 新增 v2 派发用例，断言 2530 的 List 回执里 `RequestID` 等于头里带的 `0x2A`，不再固定 0。
+- **3. DisplayControl 真缩放下发（代码已就绪，待真机）**：`core/src/remote/rdp/session.rs:347` 的 `SessionCommand::Resize` 已调 `stage.encode_resize(...)` 真下发；服务端没协商 DisplayControl 时退回「只改本地视口」并 warn。剩下只需一台协商了 DisplayControl 的 Windows 靶机点一次拖窗，确认远端分辨率变化。
+- **4. A7 / A11 真机验收（受阻）**：需要可登录的 RDP 靶机与凭据，VM 内无法自证。
+- **5. 剪贴板 / RAIL / 音频 / 驱动器重定向（不在工单）**：继续不做。
+- **质量门（本轮实测）**：`cargo fmt --all` 与 `--check` 退出码 0；裸 `cargo check` 退出码 0（含 specter / edge / app / master）；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2342 passed; 0 failed**（§11.91 基线 2332：+3 指针单测 +6 拆头单测 +1 v2 派发用例）；`cargo test -p specter --lib -- --test-threads=1` → **766 passed; 0 failed; 4 ignored**（`bof_transport` 18 条，含新增 4 条）；`tsc --noEmit` 退出码 0。
+- **行数（非空行实测）**：`core/src/screen_udp_kcp_dispatch.rs` 273、`core/src/remote/rdp/pointer.rs` 161、`agent/specter/src/bof_transport.rs` 508、`core/src/dispatch/tests/kcp_lane_dispatch.rs` 303（测试文件）。`bof_transport.rs` 本轮只做定点增补（+38 行），但整文件已超 300，记入拆分债：下次动它先按「FFI 桥 / 会话发送 / 收端暂存」拆三个子模块。
+- **提交**：本轮代码与台账同一提交（hash 见 `git log -1`）。
