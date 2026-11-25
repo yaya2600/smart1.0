@@ -82,7 +82,7 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
           onClick={props.onRefresh}
           disabled={props.statusLoading}
         >
-          {props.statusLoading ? "读取中…" : "刷新状态"}
+          {props.statusLoading ? "读取中…" : "同步"}
         </Button>
         <Button
           variant="soft"
@@ -92,7 +92,7 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
           disabled={distillDisabled}
           title={distillTitle}
         >
-          蒸馏本会话
+          提炼要点
         </Button>
         <Button variant="primary" size="sm" type="button" onClick={props.onNewConversation}>
           新会话

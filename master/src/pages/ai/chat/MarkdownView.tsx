@@ -10,8 +10,10 @@
 import { isValidElement, memo, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, CornerDownLeft } from "lucide-react";
+import { appendAiChatInput } from "../../../lib/aiChatStore";
 import { writeClipboardText } from "./clipboard";
+import { focusAiComposer } from "./composerFocus";
 
 /** 常见语言的显示名；未收录的按原样显示，不做猜测。 */
 const LANGUAGE_LABEL: Record<string, string> = {
@@ -50,7 +52,7 @@ function hasOpenFence(text: string): boolean {
   return fences !== null && fences.length % 2 === 1;
 }
 
-/** 代码块的顶部工具条：语言名 + 复制按钮。 */
+/** 代码块的顶部工具条：语言名 + 插入 / 复制按钮。 */
 function CodeBlockHeader(props: { language: string; code: string }) {
   const [copied, setCopied] = useState(false);
   // 组件卸载后不再写状态，避免流式重渲染期间出现无主 setState。
@@ -60,6 +62,12 @@ function CodeBlockHeader(props: { language: string; code: string }) {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     };
   }, []);
+
+  // 把整段代码追加到输入框：用户常要把示例改成自己的参数再执行。
+  const handleInsert = () => {
+    appendAiChatInput(props.code);
+    focusAiComposer();
+  };
 
   const handleCopy = async () => {
     const ok = await writeClipboardText(props.code);
@@ -86,6 +94,16 @@ function CodeBlockHeader(props: { language: string; code: string }) {
           <Copy className="size-3" aria-hidden="true" />
         )}
         {copied ? "已复制" : "复制"}
+      </button>
+      <button
+        type="button"
+        onClick={handleInsert}
+        title="插入到输入框"
+        className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label="插入到输入框"
+      >
+        <CornerDownLeft className="size-3" aria-hidden="true" />
+        插入
       </button>
     </div>
   );

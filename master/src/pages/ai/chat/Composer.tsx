@@ -1,25 +1,26 @@
-//! 底部输入区：草稿、Enter 发送、停止按钮，以及 Codex 式的供应商/模型 pill。
+//! 底部输入区：草稿、Enter 发送、斜杠命令与停止按钮。
 //!
 //! 草稿写入模块仓库，切页或重启后仍在；发送与停止都委托给仓库动作。
 //! 组件不碰 invoke，也不自己判断「能不能发」——权限口径只保留在父级一处。
-//! 供应商与模型选择从顶栏搬到这里：紧贴输入框，发送前一眼能看到当前组合。
+//! 供应商与模型 pill 在 ComposerToolbar 里，这里只管草稿与命令面板。
 
-import type { KeyboardEvent } from "react";
-import { Button } from "../../../components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../components/ui/select";
+import { useState, type KeyboardEvent } from "react";
 import { Textarea } from "../../../components/ui/textarea";
 import { useToast } from "../../../components/ui/toast";
 import {
+  regenerateAiTurn,
   sendAiInstruction,
   setAiChatInput,
-  setConversationModel,
-  setConversationProvider,
+  startNewAiConversation,
   stopActiveAiRun,
 } from "../../../lib/aiChatStore";
 import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
 import type { AiProvider, UsageSummary } from "../../../lib/aiRunTypes";
 import { AI_COMPOSER_INPUT_ID } from "./composerFocus.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
+import { ComposerToolbar } from "./ComposerToolbar.tsx";
+import { commandQuery, matchCommands, type ChatCommand } from "./composerCommands.ts";
+import { openModelSettings } from "./SetupGuide.tsx";
 
 /** 输入区入参。 */
 export interface ChatComposerProps {
@@ -45,13 +46,9 @@ export interface ChatComposerProps {
   attachedContext?: AttachedContextItem[];
   /** 最近一轮的预算与用量；缺失时输入区上方不显示占用条。 */
   usage?: UsageSummary;
+  /** 最后一条轮次 id；`/retry` 用它重新执行原指令。 */
+  lastTurnId?: string | null;
 }
-
-/** pill 触发按钮的公共外观：圆角胶囊、单行、比正文更小的字号。 */
-// 用 tailwind-merge 覆盖 SelectTrigger 默认的 h-9 / w-full / 直角，
-// 视觉上像 Codex 输入框底部的模型标签，而不是表单下拉框。
-const PILL_TRIGGER_CLASS =
-  "h-6 w-auto max-w-[170px] gap-1 rounded-full border-line bg-surface px-2.5 text-[11px] shadow-none";
 
 /** 输入区本体。 */
 // `canSend` 由父级根据供应商、模型、输入与运行状态算好，
@@ -62,14 +59,78 @@ export function ChatComposer(props: ChatComposerProps) {
   // 避免按了回车却看不到任何反应。
   const toast = useToast();
 
+  // 斜杠命令面板的选中项与「用户刚按 Esc 关掉的那次查询」。
+  // 记查询词而不是布尔值：草稿一变就要重新展开，不能一直藏着。
+  const [commandIndex, setCommandIndex] = useState(0);
+  const [dismissedQuery, setDismissedQuery] = useState<string | null>(null);
+
+  const query = commandQuery(input);
+  const commands = query !== null && query !== dismissedQuery ? matchCommands(query) : [];
+  const activeIndex = commands.length === 0 ? 0 : Math.min(commandIndex, commands.length - 1);
+
   /** 统一提交入口：真正发出与入队都由仓库判定，界面只负责提示排队结果。 */
   const submit = async () => {
     const result = await sendAiInstruction(props.attachedContext);
     if (result === "queued") toast("当前任务执行中，已加入队列", "info");
   };
 
-  // Enter 发送、Shift+Enter 换行；是否真正发出由仓库再判定一次。
+  /** 执行一条斜杠命令；命令本身不进入草稿，所以先清空输入。 */
+  const executeCommand = (command: ChatCommand) => {
+    setAiChatInput("");
+    setDismissedQuery(null);
+    setCommandIndex(0);
+    switch (command.id) {
+      case "new":
+        startNewAiConversation();
+        break;
+      case "retry":
+        // 没有历史时不留一个点了没反应的菜单项，直接给黄色提示。
+        if (props.lastTurnId) void regenerateAiTurn(props.lastTurnId);
+        else toast("还没有可重试的指令", "warn");
+        break;
+      case "settings":
+        openModelSettings();
+        break;
+      case "stop":
+        void stopActiveAiRun();
+        break;
+      case "clear":
+        // 输入已在函数开头清空。
+        break;
+    }
+  };
+
+  /** Tab 把命令补成完整关键词，留给用户补参数或直接回车。 */
+  const completeCommand = (command: ChatCommand) => {
+    setAiChatInput(`/${command.keyword}`);
+    setCommandIndex(0);
+  };
+
+  // Enter 发送、Shift+Enter 换行；面板打开时方向键 / Tab / Esc 先归面板。
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (commands.length > 0) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        setCommandIndex((activeIndex + delta + commands.length) % commands.length);
+        return;
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        completeCommand(commands[activeIndex]);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDismissedQuery(query);
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        executeCommand(commands[activeIndex]);
+        return;
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void submit();
@@ -89,93 +150,73 @@ export function ChatComposer(props: ChatComposerProps) {
       {/* 用量条紧贴输入框上方：发送前能看到当前会话已吃掉多少上下文预算。 */}
       <ContextMeter usage={props.usage} />
 
-      {/* 受控 textarea：值来自仓库草稿，每次输入都写回仓库并持久化，
-          因此切页、切会话都不会丢草稿。
-          高度可手动拖拽，边界限制在 76–200px，避免占满整屏。 */}
-      <Textarea
-        id={AI_COMPOSER_INPUT_ID}
-        className="max-h-[200px] min-h-[76px] resize-y text-[12.5px]"
-        value={input}
-        onChange={(event) => setAiChatInput(event.target.value)}
-        onKeyDown={handleKeyDown}
-        // 运行中仍允许输入：用户可以先写下一条，等当前 run 结束再发送。
-        placeholder={
-          running
-            ? "当前指令执行中，可先输入下一条，等结束后发送"
-            : "用自然语言下达指令，例如：列出所有在线 agent，汇总系统版本"
-        }
-        rows={3}
-        aria-label="AI 指令输入框"
-      />
-
-      {/* 底栏：左模型选择与快捷键提示、右动作按钮；只有 run 进行中才出现停止按钮。 */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {/* 供应商 pill：不可用项仍列出但禁用，避免用户以为它消失了。 */}
-          <Select
-            value={provider?.id ?? undefined}
-            onValueChange={setConversationProvider}
-            disabled={providers.length === 0 || statusLoading}
+      {/* 相对定位外壳：命令面板要贴在输入框正上方浮出，不挤压正文高度。 */}
+      <div className="relative">
+        {commands.length > 0 ? (
+          <div
+            className="absolute bottom-full left-0 z-20 mb-1 w-full max-w-[340px] overflow-hidden rounded-md border border-line bg-surface shadow-pop"
+            role="listbox"
+            aria-label="斜杠命令"
           >
-            <SelectTrigger className={PILL_TRIGGER_CLASS} aria-label="选择 LLM 供应商">
-              <SelectValue placeholder={providers.length === 0 ? "未配置供应商" : "选择供应商"} />
-            </SelectTrigger>
-            <SelectContent>
-              {providers.map((item) => (
-                <SelectItem
-                  key={item.id}
-                  value={item.id}
-                  disabled={!item.available && item.id !== provider?.id}
-                >
-                  {item.label || item.id}
-                  {item.available ? "" : "（缺少密钥）"}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            {commands.map((command, index) => (
+              <button
+                key={command.id}
+                type="button"
+                role="option"
+                aria-selected={index === activeIndex}
+                // mousedown 先 preventDefault，点击面板时输入框不会丢焦点。
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setCommandIndex(index)}
+                onClick={() => executeCommand(command)}
+                className={`flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left transition-colors ${
+                  index === activeIndex ? "bg-accent-soft" : "hover:bg-surface-2"
+                }`}
+              >
+                <span className="shrink-0 font-mono text-[11px] text-primary">/{command.keyword}</span>
+                <span className="min-w-0 flex-1 truncate text-[11.5px] text-text-2">{command.label}</span>
+                <span className="hidden max-w-[150px] shrink-0 truncate text-[10px] text-text-3 sm:block">
+                  {command.hint}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
 
-          {/* 模型 pill：只列当前供应商声明的名字；供应商不可用时整体禁用。 */}
-          <Select
-            value={model ?? undefined}
-            onValueChange={setConversationModel}
-            disabled={provider === null || !provider.available || provider.models.length === 0}
-          >
-            <SelectTrigger className={PILL_TRIGGER_CLASS} aria-label="选择模型">
-              <SelectValue placeholder="无可用模型" />
-            </SelectTrigger>
-            <SelectContent>
-              {provider?.models.map((name) => (
-                <SelectItem key={name} value={name}>
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          {/* 快捷键提示在窄屏隐藏，把宽度留给两个 pill。 */}
-          <span className="hidden text-[10.5px] text-text-3 sm:inline">Enter 发送 · Shift+Enter 换行</span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {running ? (
-            <Button
-              variant="soft"
-              size="sm"
-              type="button"
-              onClick={() => void stopActiveAiRun()}
-              disabled={stopping}
-            >
-              {/* 停止请求在途时保持禁用并换文案，给出明确反馈。 */}
-              {stopping ? "停止中…" : "停止"}
-            </Button>
-          ) : null}
-          {/* 发送按钮跟随 canSend 禁用；发送在途显示「发送中…」，
-              防止重复提交产生两条并行指令。 */}
-          <Button variant="primary" size="sm" type="submit" disabled={!canSend}>
-            {sending ? "发送中…" : running ? "排队发送" : "发送"}
-          </Button>
-        </div>
+        {/* 受控 textarea：值来自仓库草稿，每次输入都写回仓库并持久化，
+            因此切页、切会话都不会丢草稿。
+            高度可手动拖拽，边界限制在 76–200px，避免占满整屏。 */}
+        <Textarea
+          id={AI_COMPOSER_INPUT_ID}
+          className="max-h-[200px] min-h-[76px] resize-y text-[12.5px]"
+          value={input}
+          onChange={(event) => {
+            // 草稿一变就重新允许命令面板，Esc 的关闭只对当次查询有效。
+            setDismissedQuery(null);
+            setCommandIndex(0);
+            setAiChatInput(event.target.value);
+          }}
+          onKeyDown={handleKeyDown}
+          // 运行中仍允许输入：用户可以先写下一条，等当前 run 结束再发送。
+          placeholder={
+            running
+              ? "当前指令执行中，可先输入下一条，等结束后发送"
+              : "用自然语言下达指令，输入 / 查看快捷命令"
+          }
+          rows={3}
+          aria-label="AI 指令输入框"
+        />
       </div>
+
+      <ComposerToolbar
+        providers={providers}
+        provider={provider}
+        model={model}
+        statusLoading={statusLoading}
+        running={running}
+        stopping={stopping}
+        sending={sending}
+        canSend={canSend}
+      />
     </form>
   );
 }

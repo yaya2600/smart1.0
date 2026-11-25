@@ -2739,4 +2739,18 @@ test result: ok · 29.87s
   - `TurnCard.tsx` 删掉整段工具列表 JSX 与本地 `TOOL_STATE`，换成 `<ToolTrail tools={turn.state.tools} />`；`IconChevronDown` / `summarizeToolInput` / `toolResultText` 三个 import 同步清掉。222 → 176 非空行。
   - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts src/lib/aiScroll.test.ts` → **50 pass / 0 fail**；`prettier --write` 已跑；`cargo fmt --all -- --check` 退出 0（本轮未动 Rust）。
   - 实测非空行：`TurnCard.tsx` 176、`ChatBody.tsx` 277、`ToolTrail.tsx` 117、`useStickToBottom.ts` 68、`scrollMetrics.ts` 30、`aiScroll.test.ts` 31；全部 < 300。
-- **下一轮开工点**：第 8 项配置空态引导 → 第 9 项清理。
+- **第 8 项（配置空态三步引导，已完成 2026-11-25，commit `18c1578`）**：
+  - 抄 Vercel / Cline 的空态思路：没配好模型时不给一条红条干瞪眼，直接给「选供应商 → 填 Key → 连通测试」三步可点的卡；每一步能一键跳到对应设置项。
+  - 新建 `pages/ai/chat/SetupGuide.tsx`（约 120 非空行）：三步卡 + `openModelSettings()` 导出，派发 `smartlink:settings:open {tab:"model"}`；`Banners.tsx` 里原来的红条改成「缺密钥」提示 + 去设置按钮，落点 `pages/ai/chat/Banners.tsx`（偏差：原计划写 `components/AiPanel/index.tsx`，实际面板已拆到 `pages/ai/chat/`，功能等价）。
+- **第 9 项（输入区与侧栏体验，已完成 2026-11-25）**：
+  - 斜杠命令（抄 LobeChat `chatinput` 的 `/` 面板）：新建 `pages/ai/chat/composerCommands.ts`（74 非空行，`ChatCommand` + `CHAT_COMMANDS` + `commandQuery` + `matchCommands`，命令 `new|retry|settings|stop|clear`，查询上限 16 字符、单行、无空格，前缀优先于包含）；`Composer.tsx` 接面板：↑↓ 选中、Tab 补全、Enter 执行、Esc 关闭且记录 `dismissedQuery`，草稿一变自动重开；执行分支直接复用仓库动作，不新增后端接口。
+  - 输入区拆分：新建 `ComposerToolbar.tsx`（105 非空行），供应商 / 模型 pill、快捷键提示、停止 / 发送按钮从 `Composer.tsx` 搬出；`Composer.tsx` 降到 209 非空行。
+  - 空态起步指令（抄 Cline 的 starter prompts）：`EmptyChat.tsx`（78 非空行）四条可点示例，点击只写草稿并聚焦（`focusAiComposer()`），不直接发送，避免误触烧 token。
+  - 代码块「插入」：`MarkdownView.tsx`（195 非空行）工具条加「插入」按钮，把整段代码 `appendAiChatInput` 进输入框并聚焦，方便改参数再执行；剪贴板复制逻辑不变。
+  - 侧栏搜索 + 日期分组（抄 Lobe / ChatGPT 侧栏）：新建 `pages/ai/chat/sidebarGroups.ts`（54 非空行，`filterConversations` 大小写不敏感、`groupConversations` 今天 / 昨天 / 更早，空组不返回、0 与非法时间落更早）；`ConversationSidebar.tsx` 292 非空行，头部加搜索框、空结果显示「没有匹配的会话」、列表按组渲染；重命名 / 删除弹窗逻辑未动。
+  - 文案去开发者味：`ChatBody` / `HeaderBar` 的「刷新」→「同步」、「蒸馏」→「提炼要点」，按钮 title 与注释同步清掉旧词。
+  - 新增单测两份：`src/lib/aiSidebar.test.ts`（4 条：搜索大小写 / 分组顺序 / 空组 / 非法时间）、`src/lib/aiCommands.test.ts`（5 条：非命令态 / 单个斜杠 / 大小写去空白 / 前缀优先 / 空查询全量）。
+  - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts src/lib/aiScroll.test.ts src/lib/aiSidebar.test.ts src/lib/aiCommands.test.ts` → **59 pass / 0 fail**；`prettier --write` 已跑；本轮未动 Rust，`cargo fmt --all -- --check` 仍退出 0。
+  - 实测非空行：`Composer.tsx` 209、`ComposerToolbar.tsx` 105、`EmptyChat.tsx` 78、`MarkdownView.tsx` 195、`sidebarGroups.ts` 54、`ConversationSidebar.tsx` 292；全部 < 300。
+- **下一轮开工点**：第 10 项 AI 面板继续对标（对话内联工具卡片 / 参数表单 / 思考与步骤的视觉分层）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
+- **候选参考（继续挖）**：LobeChat 命令面板带参数与 `mention` 附件；Cline 任务头上下文窗口 + 「New Task」拆会话；Vercel AI SDK reasoning 折叠与 `message-actions`；OpenHands 事件流时间轴与滚动缓冲；Continue / Cursor 的「apply to editor」式动作替换。

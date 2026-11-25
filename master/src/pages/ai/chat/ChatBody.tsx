@@ -160,7 +160,7 @@ export function ChatBody(props: ChatBodyProps) {
             {title}
           </span>
           <Button variant="soft" size="sm" type="button" onClick={handleRefresh} disabled={statusLoading}>
-            {statusLoading ? "读取中…" : "刷新"}
+            {statusLoading ? "读取中…" : "同步"}
           </Button>
           <Button
             variant="soft"
@@ -170,7 +170,7 @@ export function ChatBody(props: ChatBodyProps) {
             disabled={distillDisabled}
             title={!aiInfo?.knowledge ? "未绑定知识库" : activeTurn !== null ? "当前指令执行中" : undefined}
           >
-            蒸馏
+            提炼
           </Button>
           <Button variant="primary" size="sm" type="button" onClick={handleNewConversation}>
             新会话
@@ -211,7 +211,7 @@ export function ChatBody(props: ChatBodyProps) {
               ref={containerRef}
               onScroll={handleScroll}
             >
-              <div className="space-y-4" ref={contentRef}>
+              <div className="space-y-3" ref={contentRef}>
                 {turns.length === 0 ? (
                   <EmptyChat />
                 ) : (
@@ -263,6 +263,7 @@ export function ChatBody(props: ChatBodyProps) {
             statusLoading={statusLoading}
             attachedContext={attachedContext}
             usage={latestUsage}
+            lastTurnId={turns.length > 0 ? turns[turns.length - 1].id : null}
           />
         </div>
       </div>
