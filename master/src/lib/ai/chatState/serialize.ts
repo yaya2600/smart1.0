@@ -3,7 +3,12 @@
 //! 落盘只保留「下次打开还能继续」所需的最小集合：会话 id、标题、轮次、
 //! 指令、run id、状态与文本。发送中/停止中等本机按钮状态不持久化。
 
-import { AI_CHAT_CONVERSATION_LIMIT, AI_CHAT_STORAGE_VERSION, AI_CHAT_TURN_LIMIT } from "./constants.ts";
+import {
+  AI_CHAT_CONVERSATION_LIMIT,
+  AI_CHAT_QUEUE_LIMIT,
+  AI_CHAT_STORAGE_VERSION,
+  AI_CHAT_TURN_LIMIT,
+} from "./constants.ts";
 import { normalizeTitle, titleFromTurns } from "./title.ts";
 import type { AiConversation, PersistedAiChat } from "./types.ts";
 
@@ -23,9 +28,9 @@ export function serializeAiChat(activeId: string, conversations: AiConversation[
     ...conversation,
     // 标题可能被用户清空：重新从指令推导，列表里不留空标题。
     title: normalizeTitle(conversation.title) || titleFromTurns(conversation.turns, "新会话"),
-    turns: conversation.turns.slice(
-      Math.max(0, conversation.turns.length - AI_CHAT_TURN_LIMIT),
-    ),
+    turns: conversation.turns.slice(Math.max(0, conversation.turns.length - AI_CHAT_TURN_LIMIT)),
+    // 队列同样裁剪：只保留最新的 N 条，避免 localStorage 被无限追加撑爆。
+    queue: conversation.queue.slice(Math.max(0, conversation.queue.length - AI_CHAT_QUEUE_LIMIT)),
   }));
   // 选中的会话可能刚好被裁剪掉，此时回落到最后一条，保证 activeId 一定存在。
   const effectiveActive = sanitized.some((conversation) => conversation.id === activeId)

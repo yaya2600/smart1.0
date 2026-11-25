@@ -33,6 +33,8 @@ export function createConversation(provider: string | null, model: string | null
     title: NEW_CONVERSATION_TITLE,
     input: "",
     turns: [],
+    // 新会话从空队列开始，用户发送时才会追加。
+    queue: [],
     provider,
     model,
     createdAtMs: now,

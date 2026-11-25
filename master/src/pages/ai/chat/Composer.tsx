@@ -8,6 +8,7 @@ import type { KeyboardEvent } from "react";
 import { Button } from "../../../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../components/ui/select";
 import { Textarea } from "../../../components/ui/textarea";
+import { useToast } from "../../../components/ui/toast";
 import {
   sendAiInstruction,
   setAiChatInput,
@@ -57,12 +58,21 @@ const PILL_TRIGGER_CLASS =
 // 这里只负责渲染与转发事件，按钮禁用逻辑因此只有一处。
 export function ChatComposer(props: ChatComposerProps) {
   const { input, sending, stopping, running, canSend, providers, provider, model, statusLoading } = props;
+  // 运行中发送不再被禁用，而是进队列；这里用轻提示告诉用户「已排队」，
+  // 避免按了回车却看不到任何反应。
+  const toast = useToast();
+
+  /** 统一提交入口：真正发出与入队都由仓库判定，界面只负责提示排队结果。 */
+  const submit = async () => {
+    const result = await sendAiInstruction(props.attachedContext);
+    if (result === "queued") toast("当前任务执行中，已加入队列", "info");
+  };
 
   // Enter 发送、Shift+Enter 换行；是否真正发出由仓库再判定一次。
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void sendAiInstruction(props.attachedContext);
+      void submit();
     }
   };
 
@@ -73,7 +83,7 @@ export function ChatComposer(props: ChatComposerProps) {
       className="flex flex-col gap-2 border-t border-line px-4 py-3"
       onSubmit={(event) => {
         event.preventDefault();
-        void sendAiInstruction(props.attachedContext);
+        void submit();
       }}
     >
       {/* 用量条紧贴输入框上方：发送前能看到当前会话已吃掉多少上下文预算。 */}
@@ -162,7 +172,7 @@ export function ChatComposer(props: ChatComposerProps) {
           {/* 发送按钮跟随 canSend 禁用；发送在途显示「发送中…」，
               防止重复提交产生两条并行指令。 */}
           <Button variant="primary" size="sm" type="submit" disabled={!canSend}>
-            {sending ? "发送中…" : "发送"}
+            {sending ? "发送中…" : running ? "排队发送" : "发送"}
           </Button>
         </div>
       </div>

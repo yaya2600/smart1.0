@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   AI_CHAT_CONVERSATION_LIMIT,
+  AI_CHAT_QUEUE_LIMIT,
   AI_CHAT_STORAGE_VERSION,
   AI_CHAT_TURN_LIMIT,
   parseAiChat,
@@ -42,6 +43,7 @@ function makeConversation(index: number, overrides: Partial<AiConversation> = {}
     sessionId: `session-${index}`,
     title: `会话 ${index}`,
     input: `草稿 ${index}`,
+    queue: [],
     turns: [makeTurn(index)],
     provider: "deepseek",
     model: "deepseek-chat",
@@ -256,4 +258,59 @@ test("usage 坏字段只丢单项，可用字段保留", () => {
     effective_input_tokens: 128_000,
     output_tokens: 12,
   });
+});
+
+test("v2 档缺少 queue 时补空数组，历史轮次不丢", () => {
+  // v2 快照没有 queue 字段：升级到 v3 后必须给出空数组而不是整份丢弃。
+  const raw = JSON.stringify({
+    version: 2,
+    activeId: "conversation-1",
+    conversations: [
+      {
+        id: "conversation-1",
+        sessionId: "session-1",
+        title: "会话 1",
+        input: "草稿 1",
+        turns: [makeTurn(1)],
+        provider: "deepseek",
+        model: "deepseek-chat",
+        createdAtMs: 1_700_000_001_000,
+        updatedAtMs: 1_700_000_001_500,
+      },
+    ],
+  });
+
+  const restored = parseAiChat(raw);
+  if (restored === null) throw new Error("v2 快照应能恢复");
+  assert.equal(restored.version, AI_CHAT_STORAGE_VERSION);
+  assert.deepEqual(restored.conversations[0].queue, []);
+  assert.equal(restored.conversations[0].turns.length, 1);
+});
+
+test("队列里的非法项只丢该条，合法项按顺序保留", () => {
+  const raw = JSON.stringify({
+    version: AI_CHAT_STORAGE_VERSION,
+    activeId: "conversation-1",
+    conversations: [
+      {
+        ...makeConversation(1),
+        queue: ["第一条", 42, "   ", "", "第二条"],
+      },
+    ],
+  });
+
+  const restored = parseAiChat(raw);
+  if (restored === null) throw new Error("恢复结果不应为空");
+  assert.deepEqual(restored.conversations[0].queue, ["第一条", "第二条"]);
+});
+
+test("队列超过上限时只保留最新几条", () => {
+  const queue = Array.from({ length: AI_CHAT_QUEUE_LIMIT + 4 }, (_, index) => `排队 ${index}`);
+  const conversation = makeConversation(1, { queue });
+  const restored = parseAiChat(serializeAiChat(conversation.id, [conversation]));
+  if (restored === null) throw new Error("恢复结果不应为空");
+  const savedQueue = restored.conversations[0].queue;
+  assert.equal(savedQueue.length, AI_CHAT_QUEUE_LIMIT);
+  assert.equal(savedQueue[0], `排队 ${4}`);
+  assert.equal(savedQueue[savedQueue.length - 1], `排队 ${AI_CHAT_QUEUE_LIMIT + 3}`);
 });

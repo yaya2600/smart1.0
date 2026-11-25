@@ -31,6 +31,7 @@ import {
 } from "../../../components/AiPanel/ContextChips.tsx";
 import { ChatBanners } from "./Banners.tsx";
 import { ChatComposer } from "./Composer.tsx";
+import { QueueTray } from "./QueueTray.tsx";
 import { EmptyChat } from "./EmptyChat.tsx";
 import { ConversationSidebar } from "./ConversationSidebar.tsx";
 import { ChatHeaderBar } from "./HeaderBar.tsx";
@@ -62,6 +63,7 @@ export function ChatBody(props: ChatBodyProps) {
     title,
     turns,
     input,
+    queue,
     sending,
     stopping,
     resuming,
@@ -140,7 +142,6 @@ export function ChatBody(props: ChatBodyProps) {
   const canSend =
     input.trim().length > 0 &&
     !sending &&
-    activeTurn === null &&
     aiInfo !== null &&
     aiInfo.available &&
     provider !== null &&
@@ -249,6 +250,8 @@ export function ChatBody(props: ChatBodyProps) {
               </div>
             </div>
           ) : null}
+
+          <QueueTray queue={queue} />
 
           <ChatComposer
             input={input}

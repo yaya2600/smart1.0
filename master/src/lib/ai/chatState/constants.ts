@@ -8,14 +8,20 @@ import type { RunStatus } from "../../aiRunTypes.ts";
 /** localStorage 键名：与其他本机数据保持 `smartlink.*` 前缀。 */
 export const AI_CHAT_STORAGE_KEY = "smartlink.ai-chat.state";
 
-/** 持久化格式版本；v2 起支持多个独立会话。 */
-export const AI_CHAT_STORAGE_VERSION = 2;
+/** 持久化格式版本；v2 起支持多个独立会话，v3 增加排队指令。 */
+export const AI_CHAT_STORAGE_VERSION = 3;
+
+/** 仍可读取的旧版本；v2 只缺 `queue` 字段，补空数组即可。 */
+export const AI_CHAT_LEGACY_STORAGE_VERSIONS: readonly number[] = [2];
 
 /** 最多保留的会话数；超出后丢弃最旧的，防止 localStorage 无限增长。 */
 export const AI_CHAT_CONVERSATION_LIMIT = 20;
 
 /** 每个会话最多保留的对话轮数；超出后丢弃最旧的。 */
 export const AI_CHAT_TURN_LIMIT = 40;
+
+/** 每个会话最多保留的排队指令数；超出后丢弃最早的，防止队列无限增长。 */
+export const AI_CHAT_QUEUE_LIMIT = 10;
 
 /** 自动生成会话标题时保留的字符数；只影响列表宽度，不截断消息正文。 */
 export const AI_CHAT_TITLE_LIMIT = 18;

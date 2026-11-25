@@ -134,6 +134,7 @@ export function makeConversation(runId: string | null, status: RunStatus = "runn
     sessionId: "s-1",
     title: "t",
     input: "",
+    queue: [],
     turns: [
       {
         id: "turn_1",

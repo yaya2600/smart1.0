@@ -176,6 +176,8 @@ function buildSnapshot(): AiChatSnapshot {
     title: active?.title ?? "新会话",
     turns: active?.turns ?? [],
     input: active?.input ?? "",
+    // 队列跟随当前会话；切换会话时托盘立即换成新会话的排队指令。
+    queue: active?.queue ?? [],
     sending: active !== null && sendingIds.has(active.id),
     stopping: active !== null && stoppingIds.has(active.id),
     resuming: active !== null && resumingIds.has(active.id),

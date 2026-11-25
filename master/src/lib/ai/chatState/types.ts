@@ -30,6 +30,12 @@ export interface AiConversation {
   input: string;
   /** 按时间顺序保存的对话轮次。 */
   turns: ChatTurn[];
+  /**
+   * 运行中提交、等待自动发送的指令；先进先出。
+   * 只保存文本，不保存附件：附件上下文属于「当下这一次发送」，
+   * 跨轮次保留容易在用户不知情时重复带上。
+   */
+  queue: string[];
   /** 本会话选择的供应商 ID；null 表示使用服务端默认值。 */
   provider: string | null;
   /** 本会话选择的模型；null 表示使用该供应商的默认模型。 */
@@ -40,7 +46,7 @@ export interface AiConversation {
   updatedAtMs: number;
 }
 
-/** localStorage 中保存的完整对话快照（v2：会话列表 + 当前会话）。 */
+/** localStorage 中保存的完整对话快照（会话列表 + 当前会话 + 排队指令）。 */
 export interface PersistedAiChat {
   /** 结构版本，当前固定为 AI_CHAT_STORAGE_VERSION。 */
   version: number;

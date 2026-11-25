@@ -2714,4 +2714,14 @@ test result: ok · 29.87s
   - `TurnCard.tsx` 删掉本地 `CopyButton` / `COPY_BUTTON_CLASS` / `lucide Copy` / `writeClipboardText` 引用，用户气泡与助手状态头统一换 `MessageActions`。
   - 实测非空行：`TurnCard.tsx` 246 → 222、`actions.ts` 259、`MessageActions.tsx` 125、`Composer.tsx` 160、`composerFocus.ts` 17；全部 < 300。
   - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts` → **42 pass / 0 fail**（基线不变，本轮为 UI 接线）；7 个改动文件 `prettier --write` 已跑。
-- **下一轮开工点**：第 5 项消息队列 → 第 6 项滚动锚定 → 第 7 项工具轨迹分组 → 第 8 项配置空态引导 → 第 9 项清理。
+- **第 5 项（消息队列，已完成 2026-11-25）**：
+  - 持久化升到 v3：`AI_CHAT_STORAGE_VERSION = 3`，`AI_CHAT_LEGACY_STORAGE_VERSIONS = [2]`，`AI_CHAT_QUEUE_LIMIT = 10`；`AiConversation.queue: string[]`，序列化与解析都按上限裁「最新 N 条」，v2 档缺 `queue` 补空数组、历史不丢。
+  - 解析层拆出 `chatState/parseScalars.ts`（41 非空行：`readString / readNullableString / readSelection / readTimestamp / readCount`），`parse.ts` 300 → 294，给后续字段留了余量。
+  - 新建 `chatStore/queue.ts`（64 非空行）：`enqueuePrompt / removeQueued / moveQueued / takeNextQueued / clearQueue`；队列挂在会话上并即时落盘，切页、切会话、重启都能恢复；队列只存文本，续发时按会话当时的供应商 / 模型解析。
+  - `actions.ts`（299 非空行）：`startTurn` 返回 `"started" | "queued" | "blocked"` 三态，忙时入队、启动被拦截时保留草稿；新增 `runNextQueued()`，忙则跳过、启动失败把文本放回队首并裁上限，不静默丢指令；`regenerateAiTurn` 忙时直接返回 false（重新生成语义是对某条回答重跑，不排队）。
+  - `bridge.ts`（134 非空行）按状态跃迁续发：只在「非终态 → 终态」那一刻调用 `runNextQueued`，避免 `Status{completed}` 后的 `Done` 二次触发；`stopActiveAiRun` 不续发。
+  - 新建 `pages/ai/chat/QueueTray.tsx`（112 非空行）：空队列整块不渲染；标题「排队 N 条」+ 清空；每条可上移 / 下移 / 置顶 / 删除，首尾按钮按位置禁用，置顶给绿色 info Toast。
+  - `ChatBody.tsx`（276 非空行）挂载 `QueueTray`，并从 `canSend` 去掉 `activeTurn === null`：运行中也能提交（进入队列）；`Composer.tsx`（169 非空行）按钮文案改「发送 / 排队发送」、`sending` 时「发送中…」，`queued` 结果给 info Toast。
+  - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts` → **45 pass / 0 fail**（新增「v2 档缺 queue 补空数组且轮次不丢」「队列非法项只丢该条」「队列超上限保留最新 N 条」三条，`makeConversation` 补 `queue: []`，`testFixtures.ts` 同步补字段）；`pnpm exec prettier --write` 已跑；`cargo fmt --all -- --check` 退出 0。
+  - 偏差：`actions.ts` 已到 299 非空行，后续动作继续加之前先拆文件；`parse.ts` 由 300 降到 294 只是把标量读取搬走，未改变解析语义。
+- **下一轮开工点**：第 6 项滚动锚定 → 第 7 项工具轨迹分组 → 第 8 项配置空态引导 → 第 9 项清理。

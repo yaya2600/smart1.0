@@ -37,6 +37,8 @@ export interface AiChatSnapshot {
   turns: ChatTurn[];
   /** 当前会话的输入框草稿。 */
   input: string;
+  /** 当前会话排队等待发送的指令；先进先出，第一条先执行。 */
+  queue: string[];
   /** 当前会话的启动请求进行中。 */
   sending: boolean;
   /** 当前会话的停止请求进行中。 */

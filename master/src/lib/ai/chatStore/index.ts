@@ -20,9 +20,13 @@ export {
   clearResyncNotice,
   regenerateAiTurn,
   resumeSuspendedAiRun,
+  runNextQueued,
   sendAiInstruction,
   stopActiveAiRun,
 } from "./actions.ts";
+
+// 排队指令：入队由发送路径内部完成，这里只导出界面操作与清空。
+export { clearQueue, moveQueued, removeQueued } from "./queue.ts";
 
 // 列表动作：草稿、供应商/模型、新建、切换、删除、重命名。
 export {

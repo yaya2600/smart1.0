@@ -1,6 +1,6 @@
 //! localStorage 快照的解析与容错：坏字段只丢一项，不整份放弃。
 //!
-//! 解析分四层：标量读取 → 工具轨迹 → 单轮状态 → 会话/整份快照。每层只
+//! 解析分四层：标量读取 → 工具轨迹 → 单轮状态 → 会话/整份快照。v2 档按 v3 结构读，缺 queue 补空数组。每层只
 //! 对自己负责的字段做校验，上层遇到 null 就跳过该项，保证一条坏数据不会
 //! 连带丢掉整份历史。
 
@@ -8,6 +8,8 @@ import type { ChatRunState, RunStatus, ToolTrace, UsageSummary } from "../../aiR
 
 import {
   AI_CHAT_CONVERSATION_LIMIT,
+  AI_CHAT_LEGACY_STORAGE_VERSIONS,
+  AI_CHAT_QUEUE_LIMIT,
   AI_CHAT_STORAGE_VERSION,
   AI_CHAT_TURN_LIMIT,
   LEGACY_RUN_STATUS_MAP,
@@ -15,41 +17,9 @@ import {
   STALE_START_MESSAGE,
   TERMINAL_STATUSES,
 } from "./constants.ts";
+import { readCount, readNullableString, readSelection, readString, readTimestamp } from "./parseScalars.ts";
 import { normalizeTitle, titleFromTurns } from "./title.ts";
 import type { AiConversation, ChatTurn, PersistedAiChat } from "./types.ts";
-
-/** 读取字符串字段；类型不符时返回 null。 */
-function readString(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
-}
-
-/**
- * 读取可空字符串字段；缺失或类型不符统一返回 null。
- * 与 readString 分开是为了让「真的没有值」和「值类型不对」走同一条路径。
- */
-function readNullableString(value: unknown): string | null {
-  return value === null || value === undefined ? null : readString(value);
-}
-
-/**
- * 读取非空可选字符串；空串按未选择处理。
- * provider / model 用这个读取器：旧数据可能存了空白字符串，不能让界面
- * 把它当成有效的供应商 id。
- */
-function readSelection(value: unknown): string | null {
-  const text = readNullableString(value);
-  if (text === null) return null;
-  const trimmed = text.trim();
-  return trimmed ? trimmed : null;
-}
-
-/**
- * 读取时间戳；非法值回落到 fallback。
- * 只接受有限非负数并向下取整，防止手改 JSON 写入 NaN / Infinity 后排序错乱。
- */
-function readTimestamp(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
-}
 
 /**
  * 把未知值归一成 run 状态；旧编码降级为失败，其余未知值拒绝。
@@ -61,14 +31,6 @@ function normalizeRunStatus(value: unknown): RunStatus | null {
   if (typeof value !== "string") return null;
   if (RUN_STATUSES.includes(value as RunStatus)) return value as RunStatus;
   return LEGACY_RUN_STATUS_MAP[value] ?? null;
-}
-
-/**
- * 读取 token 计数；只接受有限非负数并向下取整。
- * 负数与 NaN 一律按「没有这个字段」处理，避免进度条算出负宽度。
- */
-function readCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
 }
 
 /**
@@ -211,6 +173,20 @@ function parseTurn(value: unknown): ChatTurn | null {
  * 标题为空时从历史指令重新推导；时间戳缺失时依次回落到首轮、末轮时间，
  * 保证会话列表的排序始终有依据。
  */
+/** 解析排队指令：只收非空字符串，超限保留最新 AI_CHAT_QUEUE_LIMIT 条。 */
+function parseQueue(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const kept = value
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim());
+  return kept.slice(Math.max(0, kept.length - AI_CHAT_QUEUE_LIMIT));
+}
+
+/**
+ * 解析一个独立会话：历史、草稿、模型选择与排队指令。
+ *
+ * `queue` 是 v3 新增字段；v2 档没有这一项，按空数组处理，历史照常恢复。
+ */
 function parseConversation(value: unknown): AiConversation | null {
   if (typeof value !== "object" || value === null) return null;
   const source = value as Record<string, unknown>;
@@ -239,6 +215,8 @@ function parseConversation(value: unknown): AiConversation | null {
     title: normalizeTitle(readString(source.title) ?? "") || titleFromTurns(keptTurns, "新会话"),
     input: readString(source.input) ?? "",
     turns: keptTurns,
+    // 排队指令只存文本；坏项在解析层就丢掉，界面拿到的一定是可用字符串。
+    queue: parseQueue(source.queue),
     provider: readSelection(source.provider),
     model: readSelection(source.model),
     createdAtMs,
@@ -269,6 +247,8 @@ function migrateVersionOne(source: Record<string, unknown>): PersistedAiChat | n
     title: titleFromTurns(keptTurns, "历史会话"),
     input: readString(source.input) ?? "",
     turns: keptTurns,
+    // v1 没有排队概念，迁移后从空队列开始。
+    queue: [],
     // 旧版没有会话级模型选择，交给新界面按当前状态解析默认值。
     provider: null,
     model: null,
@@ -306,8 +286,14 @@ export function parseAiChat(raw: string | null): PersistedAiChat | null {
 
   const source = parsed as Record<string, unknown>;
   if (source.version === 1) return migrateVersionOne(source);
+  // v2 档按 v3 结构读：只缺 queue，parseConversation 会补空数组，历史不丢。
   // 未来版本不猜测字段含义，直接当作没有缓存处理。
-  if (source.version !== AI_CHAT_STORAGE_VERSION) return null;
+  if (
+    source.version !== AI_CHAT_STORAGE_VERSION &&
+    !AI_CHAT_LEGACY_STORAGE_VERSIONS.includes(Number(source.version))
+  ) {
+    return null;
+  }
 
   const conversations: AiConversation[] = [];
   const seen = new Set<string>();

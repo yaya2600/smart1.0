@@ -11,6 +11,7 @@
 //! - 所有异步回调在落地前重新按 id 查找轮次，避免中途被删除后写回幽灵数据。
 
 import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
+import { AI_CHAT_QUEUE_LIMIT } from "../chatState/constants.ts";
 import { titleFromInstruction } from "../chatState/index.ts";
 import type { AiConversation, ChatTurn } from "../chatState/types.ts";
 import { applySnapshot } from "../runEvents.ts";
@@ -18,6 +19,7 @@ import { normalizeServerSessionId, resolveModel, resolveProvider } from "../runN
 import { cancelAiRun, resumeAiRun, startAiRun } from "../runApi.ts";
 import { describeError, emptyState, isDefaultTitle, newLocalId } from "./model.ts";
 import { updateConversation, updateTurn } from "./mutate.ts";
+import { enqueuePrompt, takeNextQueued } from "./queue.ts";
 import {
   activeConversation,
   activeTurnOf,
@@ -56,15 +58,24 @@ async function startTurn(
   instruction: string,
   attachedContext: AttachedContextItem[] | undefined,
   clearDraft: boolean,
-): Promise<boolean> {
-  // 同一会话同时只允许一条在途指令。
-  if (sendingIds.has(conversation.id)) return false;
-  if (activeTurnOf(conversation) !== null) return false;
+): Promise<"started" | "queued" | "blocked"> {
+  // 同一会话同时只允许一条在途指令；启动请求在途时连入队都不做，
+  // 避免同一次点击被记录两次。
+  if (sendingIds.has(conversation.id)) return "blocked";
+  // 已有 run 在跑：新指令入队，等终态事件自动续发，不打断当前任务。
+  if (activeTurnOf(conversation) !== null) {
+    if (!enqueuePrompt(conversation.id, instruction)) return "blocked";
+    // 普通发送入队后清空草稿；重新生成不能动用户正在写的下一条。
+    if (clearDraft) {
+      updateConversation(conversation.id, (current) => ({ ...current, input: "" }));
+    }
+    return "queued";
+  }
 
   // 供应商与模型必须可用；不可用时保留草稿，让用户先切换。
   const provider = resolveProvider(getAiInfo(), conversation.provider);
   const model = resolveModel(provider, conversation.model);
-  if (provider === null || model === null || !provider.available) return false;
+  if (provider === null || model === null || !provider.available) return "blocked";
 
   const conversationId = conversation.id;
   const sessionId = conversation.sessionId;
@@ -115,7 +126,7 @@ async function startTurn(
       }),
       snapshot.updated_at_ms,
     );
-    return true;
+    return "started";
   } catch (caught) {
     // 启动失败把轮次收敛为 failed，保留指令文本供用户重发。
     const message = describeError(caught);
@@ -124,7 +135,7 @@ async function startTurn(
       state: { ...turn.state, status: "failed", error: message },
       transportError: message,
     }));
-    return false;
+    return "blocked";
   } finally {
     // 无论成功失败都要释放发送锁，否则会话会永久卡在「发送中」。
     sendingIds.delete(conversationId);
@@ -140,15 +151,17 @@ async function startTurn(
  * 用户可以直接重发而不必重新输入。
  */
 // 这是把本地占位轮次写进仓库的唯一入口，后续变更全部来自命令返回与事件。
-export async function sendAiInstruction(attachedContext?: AttachedContextItem[]): Promise<void> {
+export async function sendAiInstruction(
+  attachedContext?: AttachedContextItem[],
+): Promise<"started" | "queued" | "blocked"> {
   const conversation = activeConversation();
-  if (conversation === null) return;
+  if (conversation === null) return "blocked";
 
   // 空输入直接忽略；其余护栏由 startTurn 统一判定。
   const instruction = conversation.input.trim();
-  if (!instruction) return;
+  if (!instruction) return "blocked";
 
-  await startTurn(conversation, instruction, attachedContext, true);
+  return startTurn(conversation, instruction, attachedContext, true);
 }
 
 /**
@@ -157,13 +170,15 @@ export async function sendAiInstruction(attachedContext?: AttachedContextItem[])
  * 不清空草稿：用户可能已经在写另一条指令。旧轮次保留历史，
  * 新轮次追加在后面，界面能看到两版回答的差异。
  */
-// 运行中的会话会被 startTurn 的护栏拦住，返回 false 交给界面提示。
+// 运行中直接拒绝而不是入队：重新生成是对某条回答的操作，排队后语义会漂移成
+// 「稍后重发一条旧指令」，不如让界面提示稍后再试。
 export async function regenerateAiTurn(turnId: string): Promise<boolean> {
   const conversation = activeConversation();
   if (conversation === null) return false;
+  if (activeTurnOf(conversation) !== null) return false;
   const turn = conversation.turns.find((item) => item.id === turnId);
   if (turn === undefined || !turn.instruction.trim()) return false;
-  return startTurn(conversation, turn.instruction, undefined, false);
+  return (await startTurn(conversation, turn.instruction, undefined, false)) === "started";
 }
 
 /**
@@ -257,6 +272,9 @@ export async function resumeSuspendedAiRun(): Promise<void> {
   } finally {
     resumingIds.delete(conversationId);
     commit();
+    // 恢复成功时新 run 已在活跃态，runNextQueued 会自行跳过；
+    // 恢复失败且没有其它 run 时则继续消化队列，避免排队指令卡死。
+    void runNextQueued(conversationId);
   }
 }
 
@@ -272,4 +290,28 @@ export function clearResyncNotice(conversationId: string, turnId: string): void 
     ...turn,
     state: { ...turn.state, resyncNotice: null },
   }));
+}
+/**
+ * 从指定会话的队列取出队首并启动；没有排队或暂时不能启动时返回 false。
+ *
+ * 由终态事件与挂起恢复的收尾调用：只有确认当前没有 run 在跑才取队首，
+ * 否则队列会在「取出 → 发现忙 → 放回」之间空转并打乱用户排好的顺序。
+ * 启动被拦截（供应商不可用等）时把文本放回队首，不静默吞掉用户指令。
+ */
+export async function runNextQueued(conversationId: string): Promise<boolean> {
+  const conversation = findConversation(conversationId);
+  if (conversation === null) return false;
+  if (sendingIds.has(conversationId) || activeTurnOf(conversation) !== null) return false;
+
+  const text = takeNextQueued(conversationId);
+  if (text === null) return false;
+  const result = await startTurn(conversation, text, undefined, false);
+  if (result !== "blocked") return result === "started";
+
+  // 放回队首并保持上限：失败不丢指令，用户能看到它还在排队。
+  updateConversation(conversationId, (current) => ({
+    ...current,
+    queue: [text, ...current.queue].slice(0, AI_CHAT_QUEUE_LIMIT),
+  }));
+  return false;
 }

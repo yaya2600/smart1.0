@@ -9,6 +9,7 @@
 import type { RunEvent } from "../../aiRunTypes.ts";
 import type { ChatTurn } from "../chatState/types.ts";
 import { applyRunEvents, isTerminal } from "../runEvents.ts";
+import { runNextQueued } from "./actions.ts";
 import { updateTurn } from "./mutate.ts";
 import { findConversation, getConversations, getStarted } from "./state.ts";
 
@@ -82,6 +83,9 @@ export function dispatchRunEvent(runId: string, event: RunEvent): void {
   // 终态后只放行携带最终结果的收尾事件；其它增量一律按迟到帧丢弃。
   if (isTerminal(current.state.status) && event.type !== "done" && event.type !== "error") return;
 
+  // 终态跃迁只发生一次：`Status{completed}` 之后的 `Done` 仍在终态上收尾，
+  // 若按「当前是终态」判断会把同一条排队指令续发两遍。
+  const wasTerminal = isTerminal(current.state.status);
   const nextState = applyRunEvents(current.state, [event]);
   updateTurn(
     place.conversationId,
@@ -90,6 +94,10 @@ export function dispatchRunEvent(runId: string, event: RunEvent): void {
     undefined,
     isTerminal(nextState.status),
   );
+  if (!wasTerminal && isTerminal(nextState.status)) {
+    // 续发失败（供应商掉了等）时指令留在队列里，用户可修复后手动处理。
+    void runNextQueued(place.conversationId);
+  }
 }
 
 /** 处理 `ai:token` 载荷：`{ run_id, seq, text }` → `text_delta` 事件。 */
