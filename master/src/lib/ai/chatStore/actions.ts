@@ -12,7 +12,7 @@
 
 import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
 import { titleFromInstruction } from "../chatState/index.ts";
-import type { ChatTurn } from "../chatState/types.ts";
+import type { AiConversation, ChatTurn } from "../chatState/types.ts";
 import { applySnapshot } from "../runEvents.ts";
 import { normalizeServerSessionId, resolveModel, resolveProvider } from "../runNormalize.ts";
 import { cancelAiRun, resumeAiRun, startAiRun } from "../runApi.ts";
@@ -44,26 +44,27 @@ export function adoptServerSessionId(conversationId: string, serverSessionId: un
 }
 
 /**
- * 发送一条指令：先插入占位气泡，再换成服务端快照。
+ * 启动一轮 run 的共用实现：先插占位、再发命令、最后按快照收敛。
  *
- * 占位轮次必须同步插入，否则命令在途的几百毫秒里界面没有任何反馈。
- * 命令返回后按 run_id 与快照状态替换占位内容；失败时保留指令文本，
- * 用户可以直接重发而不必重新输入。
+ * 发送与「重新生成」只有两点不同：指令来源，以及是否清空草稿。
+ * 把共用逻辑收在这里，避免两套占位/失败处理漂移。
+ *
+ * @returns 是否真的发出（护栏拦截时返回 false）
  */
-// 这是把本地占位轮次写进仓库的唯一入口，后续变更全部来自命令返回与事件。
-export async function sendAiInstruction(attachedContext?: AttachedContextItem[]): Promise<void> {
-  const conversation = activeConversation();
-  if (conversation === null) return;
-
-  // 空输入、重复提交、已有在途轮次都直接忽略，避免并发覆盖同一会话。
-  const instruction = conversation.input.trim();
-  if (!instruction || sendingIds.has(conversation.id)) return;
-  if (activeTurnOf(conversation) !== null) return;
+async function startTurn(
+  conversation: AiConversation,
+  instruction: string,
+  attachedContext: AttachedContextItem[] | undefined,
+  clearDraft: boolean,
+): Promise<boolean> {
+  // 同一会话同时只允许一条在途指令。
+  if (sendingIds.has(conversation.id)) return false;
+  if (activeTurnOf(conversation) !== null) return false;
 
   // 供应商与模型必须可用；不可用时保留草稿，让用户先切换。
   const provider = resolveProvider(getAiInfo(), conversation.provider);
   const model = resolveModel(provider, conversation.model);
-  if (provider === null || model === null || !provider.available) return;
+  if (provider === null || model === null || !provider.available) return false;
 
   const conversationId = conversation.id;
   const sessionId = conversation.sessionId;
@@ -87,8 +88,8 @@ export async function sendAiInstruction(attachedContext?: AttachedContextItem[])
       current.turns.length === 0 || isDefaultTitle(current.title)
         ? titleFromInstruction(instruction)
         : current.title,
-    // 发送即清空草稿，避免重复提交同一条指令。
-    input: "",
+    // 普通发送要清空草稿；重新生成不能动用户正在写的下一条。
+    input: clearDraft ? "" : current.input,
     provider: provider.id,
     model,
     turns: [...current.turns, placeholder],
@@ -114,6 +115,7 @@ export async function sendAiInstruction(attachedContext?: AttachedContextItem[])
       }),
       snapshot.updated_at_ms,
     );
+    return true;
   } catch (caught) {
     // 启动失败把轮次收敛为 failed，保留指令文本供用户重发。
     const message = describeError(caught);
@@ -122,11 +124,46 @@ export async function sendAiInstruction(attachedContext?: AttachedContextItem[])
       state: { ...turn.state, status: "failed", error: message },
       transportError: message,
     }));
+    return false;
   } finally {
     // 无论成功失败都要释放发送锁，否则会话会永久卡在「发送中」。
     sendingIds.delete(conversationId);
     commit();
   }
+}
+
+/**
+ * 发送一条指令：先插入占位气泡，再换成服务端快照。
+ *
+ * 占位轮次必须同步插入，否则命令在途的几百毫秒里界面没有任何反馈。
+ * 命令返回后按 run_id 与快照状态替换占位内容；失败时保留指令文本，
+ * 用户可以直接重发而不必重新输入。
+ */
+// 这是把本地占位轮次写进仓库的唯一入口，后续变更全部来自命令返回与事件。
+export async function sendAiInstruction(attachedContext?: AttachedContextItem[]): Promise<void> {
+  const conversation = activeConversation();
+  if (conversation === null) return;
+
+  // 空输入直接忽略；其余护栏由 startTurn 统一判定。
+  const instruction = conversation.input.trim();
+  if (!instruction) return;
+
+  await startTurn(conversation, instruction, attachedContext, true);
+}
+
+/**
+ * 用某一轮的原始指令再跑一次，用于「重新生成」。
+ *
+ * 不清空草稿：用户可能已经在写另一条指令。旧轮次保留历史，
+ * 新轮次追加在后面，界面能看到两版回答的差异。
+ */
+// 运行中的会话会被 startTurn 的护栏拦住，返回 false 交给界面提示。
+export async function regenerateAiTurn(turnId: string): Promise<boolean> {
+  const conversation = activeConversation();
+  if (conversation === null) return false;
+  const turn = conversation.turns.find((item) => item.id === turnId);
+  if (turn === undefined || !turn.instruction.trim()) return false;
+  return startTurn(conversation, turn.instruction, undefined, false);
 }
 
 /**
@@ -236,4 +273,3 @@ export function clearResyncNotice(conversationId: string, turnId: string): void 
     state: { ...turn.state, resyncNotice: null },
   }));
 }
-

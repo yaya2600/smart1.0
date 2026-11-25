@@ -8,16 +8,14 @@
 
 // 组件只依赖仓库动作、纯函数格式化工具与 Toast，
 // 本地状态仅用于弹窗式反馈，不参与业务状态。
-import { Copy } from "lucide-react";
 import { IconChevronDown, IconWarning } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
-import { useToast } from "../../../components/ui/toast";
 import { clearResyncNotice, resumeSuspendedAiRun } from "../../../lib/aiChatStore";
 import type { ChatTurn } from "../../../lib/aiChatState";
 import type { RunStatus } from "../../../lib/aiRunTypes";
 import { statusLabel, summarizeToolInput, toolResultText } from "../../../lib/aiRun";
-import { writeClipboardText } from "./clipboard";
 import { MarkdownView } from "./MarkdownView";
+import { MessageActions } from "./MessageActions";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { formatTime } from "./format.ts";
 
@@ -60,42 +58,6 @@ const TOOL_STATE = {
   error: { dot: "bg-danger", tag: "bg-danger-soft text-danger-strong", label: "失败" },
 } as const;
 
-/** 复制按钮的显隐规则。 */
-// 桌面端悬停整条消息才显形，避免每轮都多两个按钮；
-// 键盘聚焦与窄屏（< lg）强制显示，保证触屏用户不靠 hover 也能点到。
-const COPY_BUTTON_CLASS =
-  "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 max-lg:opacity-100";
-
-/** 单条消息的复制按钮：复制失败时给红色 Toast，不静默吞错。 */
-function CopyButton(props: { text: string; label: string }) {
-  const toast = useToast();
-
-  // 只复制用户能读到的正文：工具调用摘要有独立的折叠区，
-  // 拼进剪贴板会污染「复制这段回答」的预期。
-  const handleCopy = async () => {
-    const copied = await writeClipboardText(props.text);
-    if (copied) {
-      toast("已复制", "success");
-    } else {
-      toast("复制失败：剪贴板不可用", "error");
-    }
-  };
-
-  return (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      type="button"
-      className={`${COPY_BUTTON_CLASS} shrink-0`}
-      onClick={() => void handleCopy()}
-      title={props.label}
-      aria-label={props.label}
-    >
-      <Copy className="size-3.5" aria-hidden="true" />
-    </Button>
-  );
-}
-
 /** 单轮本体。 */
 // 入参用整对象接收而不是解构签名，便于后续加字段时调用方无需全改。
 export function TurnCard(props: TurnCardProps) {
@@ -116,8 +78,14 @@ export function TurnCard(props: TurnCardProps) {
         <div className="max-w-[min(720px,88%)] whitespace-pre-wrap break-words rounded-md rounded-br-sm border border-accent-line bg-accent-soft px-3 py-2 text-[12px] leading-relaxed text-navy">
           {turn.instruction}
         </div>
-        {/* 用户消息常量存在，复制入口始终可用。 */}
-        <CopyButton text={turn.instruction} label="复制这条指令" />
+        {/* 动作行常驻用户侧：复制与编辑重发是改指令的主要入口。 */}
+        <MessageActions
+          role="user"
+          turnId={turn.id}
+          instruction={turn.instruction}
+          text={turn.instruction}
+          busy={turn.state.status === "running"}
+        />
       </div>
 
       <div className="flex">
@@ -132,12 +100,16 @@ export function TurnCard(props: TurnCardProps) {
             </span>
             {/* 时间取轮次开始时刻而非当前时刻，流式输出期间保持不变。 */}
             <span className="text-[10px] text-text-3">{formatTime(turn.startedAtMs)}</span>
-            {/* 复制按钮靠右，与状态头同一行，不额外占一行高度。 */}
-            {assistantText.trim().length > 0 ? (
-              <div className="ml-auto flex items-center">
-                <CopyButton text={assistantText} label="复制这条回答" />
-              </div>
-            ) : null}
+            {/* 动作行靠右，与状态头同一行，不额外占一行高度。 */}
+            <div className="ml-auto flex items-center">
+              <MessageActions
+                role="assistant"
+                turnId={turn.id}
+                instruction={turn.instruction}
+                text={assistantText}
+                busy={turn.state.status === "running"}
+              />
+            </div>
           </div>
 
           {/* 工具轨迹按调用顺序展示；ok 为 null 表示仍在执行。

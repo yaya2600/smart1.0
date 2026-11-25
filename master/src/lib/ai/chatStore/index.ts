@@ -18,6 +18,7 @@ export { ensureAiChatStarted, refreshAiStatus } from "./lifecycle.ts";
 // 会话动作：发送、停止、恢复。
 export {
   clearResyncNotice,
+  regenerateAiTurn,
   resumeSuspendedAiRun,
   sendAiInstruction,
   stopActiveAiRun,
@@ -25,6 +26,7 @@ export {
 
 // 列表动作：草稿、供应商/模型、新建、切换、删除、重命名。
 export {
+  appendAiChatInput,
   deleteAiConversation,
   renameAiConversation,
   setAiChatInput,

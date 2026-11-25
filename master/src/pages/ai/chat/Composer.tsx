@@ -17,6 +17,7 @@ import {
 } from "../../../lib/aiChatStore";
 import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
 import type { AiProvider, UsageSummary } from "../../../lib/aiRunTypes";
+import { AI_COMPOSER_INPUT_ID } from "./composerFocus.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
 
 /** 输入区入参。 */
@@ -82,6 +83,7 @@ export function ChatComposer(props: ChatComposerProps) {
           因此切页、切会话都不会丢草稿。
           高度可手动拖拽，边界限制在 76–200px，避免占满整屏。 */}
       <Textarea
+        id={AI_COMPOSER_INPUT_ID}
         className="max-h-[200px] min-h-[76px] resize-y text-[12.5px]"
         value={input}
         onChange={(event) => setAiChatInput(event.target.value)}

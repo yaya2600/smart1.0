@@ -31,6 +31,17 @@ export function setAiChatInput(value: string): void {
   updateConversation(conversation.id, (current) => ({ ...current, input: value }));
 }
 
+/**
+ * 把一段文本追加到当前草稿末尾，用于「引用」这类不覆盖用户输入的动作。
+ *
+ * 空草稿直接放片段；已有草稿用空行隔开，避免两段话黏成一句。
+ */
+export function appendAiChatInput(fragment: string): void {
+  const conversation = activeConversation();
+  if (conversation === null) return;
+  const current = conversation.input.trimEnd();
+  setAiChatInput(current.length === 0 ? fragment : `${current}\n\n${fragment}`);
+}
 /** 更新当前会话使用的供应商；模型自动回落到该供应商的默认值。 */
 // 供应商变更后模型必须重新解析：旧模型名很可能不在新供应商的列表里，
 // 这里统一回落到默认模型，避免发出一个后端不认识的组合。

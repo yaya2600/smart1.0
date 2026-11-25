@@ -2705,4 +2705,13 @@ test result: ok · 29.87s
   - 挂载：`Composer.tsx` 输入框上方渲染 `<ContextMeter>`；`ChatBody.tsx` 取最后一条轮次的 `state.usage` 传下去。
   - 顺手还债：`ChatBody.tsx` 的空会话引导抽成 `EmptyChat.tsx`，310 → 278 非空行。
   - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts` → **42 pass / 0 fail**（基线 39，新增「done 携带 usage 时写入」「done 不带 usage 保持 undefined」「usage 坏字段只丢单项」三条）；9 个改动文件 `prettier --check` 全绿。
-- **下一轮开工点**：第 4 项消息动作行 → 第 5 项消息队列 → 第 6 项滚动锚定 → 第 7 项工具轨迹分组 → 第 8 项配置空态引导 → 第 9 项清理。
+- **第 4 项（消息动作行，已完成 2026-11-25）**：
+  - 新建 `pages/ai/chat/MessageActions.tsx`（125 非空行）：用户侧「复制 / 编辑重发」，助手侧「复制 / 重新生成 / 引用到输入框」。桌面悬停整条消息显形（`group-hover`）、键盘 `focus-within` 可达、窄屏 `<lg` 常显。复制失败给红色 Toast，不静默吞错。
+  - 引用不新增隐藏上下文：把正文转成 Markdown 引用块（`> ` 前缀，上限 `QUOTE_MAX_CHARS = 1200`）**追加**到草稿，用户看得见、删得掉。
+  - 新建 `pages/ai/chat/composerFocus.ts`（17 非空行）：`AI_COMPOSER_INPUT_ID` + `focusAiComposer()`，编辑 / 引用后把光标送回输入框末尾；`Composer.tsx` 给 `<Textarea>` 挂同一个 id。
+  - `chatStore/actions.ts` 抽出私有 `startTurn(conversation, instruction, attachedContext, clearDraft)`：发送与重新生成共用占位、护栏、失败收敛；`sendAiInstruction` 只做非空校验后转调。新增导出 `regenerateAiTurn(turnId)`：用该轮原指令再跑一次，**不清草稿**，旧回答留历史。
+  - `chatStore/conversations.ts` 新增 `appendAiChatInput(fragment)`：空草稿直接放，否则空行隔开追加；`chatStore/index.ts` 一并导出。
+  - `TurnCard.tsx` 删掉本地 `CopyButton` / `COPY_BUTTON_CLASS` / `lucide Copy` / `writeClipboardText` 引用，用户气泡与助手状态头统一换 `MessageActions`。
+  - 实测非空行：`TurnCard.tsx` 246 → 222、`actions.ts` 259、`MessageActions.tsx` 125、`Composer.tsx` 160、`composerFocus.ts` 17；全部 < 300。
+  - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts` → **42 pass / 0 fail**（基线不变，本轮为 UI 接线）；7 个改动文件 `prettier --write` 已跑。
+- **下一轮开工点**：第 5 项消息队列 → 第 6 项滚动锚定 → 第 7 项工具轨迹分组 → 第 8 项配置空态引导 → 第 9 项清理。
