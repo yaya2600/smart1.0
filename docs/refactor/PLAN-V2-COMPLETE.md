@@ -2765,5 +2765,10 @@ test result: ok · 29.87s
   - 折叠用原生 `<details>`（仓库无 Tooltip / Popover）：摘要一行「本会话 · 输入 x · 输出 y · 缓存 z · $cost」，展开显示逐轮「时间 / 输入 / 缓存 / 输出 / 费用」表；全空不渲染。
   - 挂载在 `ChatBody.tsx` 的 `ChatBanners` 与消息滚动区之间，常驻不随列表滚动。
   - 质量门：`tsc --noEmit` 退出 0；6 份测试 **63 pass / 0 fail**；`prettier` 已跑。
-- **下一轮开工点**：第 10 项-B 长回答折叠 + 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
+- **第 10 项-B（长回答折叠，已完成 2026-11-25）**：
+  - 新建 `pages/ai/chat/collapse.ts`：`COLLAPSED_MAX_HEIGHT=520`、`COLLAPSE_SLACK=48`，`shouldCollapse()` 做纯数值判定。
+  - `MarkdownView.tsx`：流式期间不折叠；结束后用 `scrollHeight` 实测量高度，超过阈值才折叠；底部 64px 渐隐（`from-surface-2`）+「展开全文 / 收起」按钮；换一条回答自动回到折叠态。
+  - 单测：新增 `src/lib/aiCollapse.test.ts`（3 条：阈值边界、合法超限、非法高度），测试基线 **66 pass**。
+  - 质量门：`tsc --noEmit` 退出 0；`prettier` 已跑。
+- **下一轮开工点**：AI 面板参考竞品继续优化（Cline / LobeChat / Vercel / OpenHands 已拉源码到 `target/gh/src`）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
 - **候选参考（继续挖）**：LobeChat 命令面板带参数与 `mention` 附件；Cline 任务头上下文窗口 + 「New Task」拆会话；Vercel AI SDK reasoning 折叠与 `message-actions`；OpenHands 事件流时间轴与滚动缓冲；Continue / Cursor 的「apply to editor」式动作替换。

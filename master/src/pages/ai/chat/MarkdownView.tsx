@@ -7,12 +7,23 @@
 //! 流式期间如果代码围栏还没闭合，会临时补一个结束围栏，
 //! 否则整段回答会在流式过程中被吃成一个巨大的代码块，读完再跳回正文。
 
-import { isValidElement, memo, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import {
+  isValidElement,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy, CornerDownLeft } from "lucide-react";
 import { appendAiChatInput } from "../../../lib/aiChatStore";
 import { writeClipboardText } from "./clipboard";
+import { Button } from "../../../components/ui/button";
+import { COLLAPSED_MAX_HEIGHT, shouldCollapse } from "./collapse";
 import { focusAiComposer } from "./composerFocus";
 
 /** 常见语言的显示名；未收录的按原样显示，不做猜测。 */
@@ -197,11 +208,62 @@ const COMPONENTS: Components = {
 export const MarkdownView = memo(function MarkdownView(props: { text: string; streaming?: boolean }) {
   // 流式收尾前围栏可能半截，临时补齐，避免整段被渲染成代码块。
   const source = props.streaming && hasOpenFence(props.text) ? `${props.text}\n\`\`\`` : props.text;
+
+  // 超长回答默认折叠：整段塞进面板会把输入框顶出视野。
+  // 用实际渲染高度判定而不是数字符数，窄面板与宽面板的判断才一致。
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  // 换了一条回答就回到折叠态，避免上一轮的展开状态串到这轮。
+  useEffect(() => {
+    setExpanded(false);
+  }, [props.text]);
+
+  // 流式期间不折叠；等最终文本落定后再量一次内容高度。
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body || props.streaming === true) {
+      setOverflowing(false);
+      return;
+    }
+    // scrollHeight 不受 maxHeight 裁切影响，折叠时也能量到完整内容。
+    setOverflowing(shouldCollapse(body.scrollHeight));
+  }, [props.text, props.streaming]);
+
+  const collapsed = overflowing && !expanded && props.streaming !== true;
+
   return (
     <div className="mt-2 break-words text-[12.5px] leading-relaxed text-text">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
-        {source}
-      </ReactMarkdown>
+      <div className="relative">
+        <div
+          ref={bodyRef}
+          className={collapsed ? "overflow-hidden" : undefined}
+          style={collapsed ? { maxHeight: COLLAPSED_MAX_HEIGHT } : undefined}
+        >
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
+            {source}
+          </ReactMarkdown>
+        </div>
+        {/* 底部渐隐提示下面还有内容；底色取气泡的 surface-2，不改动正文本身。 */}
+        {collapsed ? (
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-linear-to-t from-surface-2 to-transparent"
+            aria-hidden="true"
+          />
+        ) : null}
+      </div>
+      {overflowing && props.streaming !== true ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          type="button"
+          className="mt-1 h-6 px-1 text-[11px] text-text-3"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? "收起" : "展开全文"}
+        </Button>
+      ) : null}
     </div>
   );
 });
