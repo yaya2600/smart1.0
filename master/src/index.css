@@ -672,21 +672,18 @@ svg {
   display: flex;
   align-items: center;
   gap: 7px;
-  width: 246px;
+  /* 会话总览工具区一行要塞「仅在线 + 搜索 + 两个新建」，246px 会把新建按钮挤到第二行 */
+  width: 180px;
   height: 32px;
   padding: 0 9px;
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
-  transition:
-    border-color 0.15s,
-    background 0.15s,
-    box-shadow 0.15s;
+  transition: background 0.15s;
 }
+/* 聚焦只提亮底色：再画描边和光晕会让工具栏在点击瞬间跳一下 */
 .search-box:focus-within {
   background: var(--surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(31, 111, 217, 0.1);
 }
 .search-box .od-icon {
   color: var(--text-3);
@@ -700,21 +697,16 @@ svg {
   font-size: 11.5px;
   color: var(--text);
 }
+/* Input 原语自带键盘聚焦描边；外层容器已经有边框，内层再画一层会叠成双线 */
+.search-box input:focus,
+.search-box input:focus-visible {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  outline: 0;
+}
 .search-box input::placeholder {
   color: #6b7a90;
-}
-.search-box kbd {
-  flex: none;
-  font-family: var(--mono);
-  font-size: 9px;
-  color: #7b8a9e;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 4px;
-}
-.search-box:focus-within kbd {
-  opacity: 0;
 }
 
 /* ── 会话表格 ───────────────────────────────────────────────── */
@@ -1642,7 +1634,7 @@ svg {
   }
   .search-box {
     flex: 1;
-    min-width: 190px;
+    min-width: 150px;
   }
   .session-table .col-os {
     display: none;
@@ -1893,9 +1885,7 @@ svg {
   .statusbar {
     padding: 0 10px;
   }
-  .search-box kbd {
-    display: none;
-  }
+
   /* 窄屏下表格统一收窄内边距，避免文件表四列被挤到换行 */
   .files-table th,
   .files-table td,

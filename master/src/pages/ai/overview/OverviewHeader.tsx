@@ -1,4 +1,4 @@
-// 首页面板头：会话页签 + 仅在线开关 + 搜索框；远程页签换成刷新 / 新建按钮。
+// 首页面板头：会话页签 + 仅在线开关 + 搜索框 + 新建远程入口；远程页签换成刷新 / 新建。
 // 只负责渲染与回调，筛选状态由页面持有。
 // 只引类型：本组件不持有 state，setFilter 的写入函数由页面传入。
 // Dispatch<SetStateAction<T>> 与 useState 的 setter 完全同签名，页面可直接透传。
@@ -6,6 +6,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
+import type { RemoteProtocol } from "../../../lib/remoteApi";
 import type { FilterState, OverviewTab } from "../../../lib/sessionFilter";
 import { IconSearch } from "../../../components/icons";
 
@@ -21,8 +22,8 @@ export interface OverviewHeaderProps {
   onlineCount: number;
   /** 切换页签 */
   switchTab: (tab: OverviewTab) => void;
-  /** 打开新建远程连接表单（仅在 SSH / RDP 页签可用） */
-  onCreateRemote: () => void;
+  /** 按指定协议新建远程目标；页面负责切到对应页签并弹表单 */
+  onCreateRemote: (protocol: RemoteProtocol) => void;
   /** 重新读取远程目标列表（仅在 SSH / RDP 页签可用） */
   onRefreshRemote: () => void;
 }
@@ -71,7 +72,7 @@ export function OverviewHeader({
         </div>
       </div>
 
-      {/* 工具区：会话页签是「仅在线 + 搜索」，远程页签是「刷新 + 新建连接」 */}
+      {/* 工具区：会话页签是「仅在线 + 搜索 + 新建 SSH / RDP」，远程页签是「刷新 + 新建连接」 */}
       <div className="tools">
         {isRemoteTab ? (
           <>
@@ -80,7 +81,12 @@ export function OverviewHeader({
               <RefreshCw className="size-4" />
               刷新
             </Button>
-            <Button type="button" size="sm" variant="primary" onClick={onCreateRemote}>
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={() => onCreateRemote(filter.tab as RemoteProtocol)}
+            >
               <Plus className="size-4" />
               新建连接
             </Button>
@@ -119,6 +125,28 @@ export function OverviewHeader({
                 onChange={(event) => setFilter((prev) => ({ ...prev, q: event.target.value }))}
               />
             </div>
+            {/* 新建入口放在搜索后面：待在会话页签也能直接建目标，
+                点击会切到对应协议页签并弹表单，保存后就地看到新目标。 */}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              aria-label="新建 SSH 目标"
+              onClick={() => onCreateRemote("ssh")}
+            >
+              <Plus className="size-4" />
+              SSH
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              aria-label="新建 RDP 目标"
+              onClick={() => onCreateRemote("rdp")}
+            >
+              <Plus className="size-4" />
+              RDP
+            </Button>
           </>
         )}
       </div>

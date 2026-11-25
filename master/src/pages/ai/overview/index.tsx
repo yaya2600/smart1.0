@@ -50,8 +50,16 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   // 远程目标：会话页签也要拿，因为 SSH / RDP 页签的计数就来自这份列表。
   // 一个 hook 实例服务两个页签，切换页签不重复读库。
   const remote = useRemoteTargets();
-  // 「新建连接」用递增信号通知面板开表单：面板自己持表单状态，父页不必知道字段。
-  const [createSeq, setCreateSeq] = useState(0);
+  // 「新建连接」请求：值 = 待建协议，面板打开表单后立刻回调清空。
+  // 不用递增信号，是因为从会话页签点 +SSH 时面板是刚挂载的，
+  // 递增信号会在挂载那一刻被记成「已读」，这次请求就丢了。
+  const [createRequest, setCreateRequest] = useState<RemoteProtocol | null>(null);
+
+  /** 按协议新建远程目标：先切到对应页签，表单随面板挂载后自动弹出。 */
+  const requestCreateRemote = (protocol: RemoteProtocol) => {
+    setFilter((prev) => ({ ...prev, tab: protocol }));
+    setCreateRequest(protocol);
+  };
 
   // 页签计数：跟随「仅在线」开关裁剪，保证计数与表格行数口径一致
   // 计数与表格共用 onlineScope 裁剪，避免出现「Tab 显示 3 条、表里 0 条」的错位。
@@ -171,7 +179,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
         tabs={tabs}
         onlineCount={onlineCount}
         switchTab={switchTab}
-        onCreateRemote={() => setCreateSeq((seq) => seq + 1)}
+        onCreateRemote={requestCreateRemote}
         onRefreshRemote={() =>
           void remote.reload().catch((cause) => showToast(`刷新失败：${remoteErrorText(cause)}`, "error"))
         }
@@ -183,7 +191,8 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
           key={filter.tab}
           api={remote}
           protocol={filter.tab as RemoteProtocol}
-          createSignal={createSeq}
+          createRequest={createRequest}
+          onCreateConsumed={() => setCreateRequest(null)}
         />
       ) : (
         <>

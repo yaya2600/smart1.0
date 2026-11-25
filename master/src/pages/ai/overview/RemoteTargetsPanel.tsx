@@ -42,12 +42,19 @@ export interface RemoteTargetsPanelProps {
   api: RemoteTargetsApi;
   /** 当前页签对应的协议；只展示该协议的目标 */
   protocol: RemoteProtocol;
-  /** 顶部「新建连接」按钮的递增信号：值变化时打开新建表单 */
-  createSignal: number;
+  /** 顶部「新建连接 / +SSH / +RDP」的建单请求：非空即打开新建表单 */
+  createRequest: RemoteProtocol | null;
+  /** 建单请求已消费：清掉父组件的请求值，避免重新挂载时再弹一次 */
+  onCreateConsumed: () => void;
 }
 
 /** SSH / RDP 页签面板。 */
-export function RemoteTargetsPanel({ api, protocol, createSignal }: RemoteTargetsPanelProps) {
+export function RemoteTargetsPanel({
+  api,
+  protocol,
+  createRequest,
+  onCreateConsumed,
+}: RemoteTargetsPanelProps) {
   const navigate = useNavigate();
   const toast = useToast();
   /** 当前选中的目标 id；只影响「连接」按钮是否可用 */
@@ -60,14 +67,14 @@ export function RemoteTargetsPanel({ api, protocol, createSignal }: RemoteTarget
   /** 连接锁：setState 是异步的，仅靠 disabled 拦不住第二次点击，用同步 ref 做真锁 */
   const connectingRef = useRef(false);
 
-  // 顶部「新建连接」通过 createSignal 自增通知本面板；记住上一次的值，
-  // 只有真正变化才打开表单，避免挂载那一刻就弹窗。
-  const seenSignal = useRef(createSignal);
+  // 顶部的建单请求由父组件持有：非空就开表单，然后立刻回调清空。
+  // 消费式请求可以覆盖「从会话页签点 +SSH → 面板刚挂载」这种情况，
+  // 换成递增信号会被挂载那一刻的初始值吃掉。
   useEffect(() => {
-    if (createSignal === seenSignal.current) return;
-    seenSignal.current = createSignal;
+    if (createRequest === null) return;
     setForm({ mode: "create" });
-  }, [createSignal]);
+    onCreateConsumed();
+  }, [createRequest, onCreateConsumed]);
 
   const targets = api.targets.filter((target) => target.protocol === protocol);
   const selected = targets.find((target) => target.id === selectedId) ?? null;

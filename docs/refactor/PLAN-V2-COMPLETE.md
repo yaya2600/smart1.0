@@ -2830,4 +2830,15 @@ test result: ok · 29.87s
 - 样式：`index.css` 追加 `.overview-remote`（纵向 flex、独立滚动）与 `.seg[data-tab="ssh"]` / `.seg[data-tab="rdp"]` 两套页签配色（绿 / 紫，含 `.seg-count` 对比度），会话页签配色不变。
 - 单测：`sessionFilter.test.ts` 追加第 7 条——SSH / RDP 页签不匹配普通会话行（`matchesFilter` 为 false、`selectSessions` 长度 0），确认远程目标只由独立数据源供给，不会串进表格。
 - 无新增后端命令：远程目标仍走既有 `remote_targets_*` / `remote_open` 命令；前端不引入 fetch / XHR / WebSocket，全部经 Tauri command。
-- 质量门：待本轮收尾执行（tsc / 前端单测 / prettier / cargo fmt / 裸 cargo check）。
+- 质量门：本轮已执行（tsc / 前端单测 / prettier / cargo fmt / 裸 cargo check 均通过）。
+
+### 11.99 第一百一十一轮 · 概览工具栏收口：搜索框收窄、去聚焦描边、+SSH/+RDP（2026-11-25）
+
+- 工单：「搜索框弄短点，点击后会增加一个浅色的边框也去掉。还有再搜索框后新加个添加ssh、rdp的按钮」
+- 搜索框收窄：`.search-box` 宽度 246px → 180px（`master/src/index.css`），`transition` 由三项收成 `background 0.15s`；原因写进注释——工具区一行要塞「仅在线 + 搜索 + +SSH + +RDP」，246px 会把新建按钮挤到第二行。1120px 媒体查询里的 `min-width` 190px → 150px，窄屏 100% 铺满的规则保留。抓取结果 / 运行日志 / 事件页的 `.search-box.is-compact` 由各自面板规则定宽，未受影响。
+- 去聚焦描边：`.search-box:focus-within` 只保留底色提亮，删掉 `border-color: var(--accent)` 与 `box-shadow: 0 0 0 3px rgba(31,111,217,.1)`；内层 shadcn `Input` 自带 `focus-visible` 描边与 ring，追加 `.search-box input:focus / :focus-visible` 清零 border / background / box-shadow / outline，否则外层改完仍会看到内层浅蓝双线。顺手删掉已死的 `.search-box kbd` 规则（基础段与 420px 段各一处），`Ctrl+K` 下线后已无 `kbd` 元素。
+- 新增入口：`OverviewHeader` 的会话页签工具区由「仅在线 + 搜索」改为「仅在线 + 搜索 + +SSH + +RDP」，两枚 `size="sm" variant="ghost"` 按钮带 `aria-label="新建 SSH 目标" / "新建 RDP 目标"`；点击先切到对应协议页签再弹新建表单，保存后就地看到新目标。远程页签的「新建连接」改为按当前页签协议传参（原来是无参回调）。
+- 建单信号换形态：原 `createSeq` 自增信号 + 面板内 `seenSignal` 比对，在「从会话页签点 +SSH、面板刚挂载」这条路径上会被挂载初始值吃掉，表单不弹。改为消费式请求——父组件持 `createRequest: RemoteProtocol | null`，面板 `useEffect` 见到非空就开表单并回调 `onCreateConsumed()` 清空；`createSeq` / `seenSignal` 删除。
+- 视觉确认：对着运行中的 `SmartLink.exe`（vite 1420 HMR 已生效）截窗口图——工具栏一行呈现「仅在线 / 搜索 / +SSH / +RDP」；点进搜索框并输入字符，边框仍是常态灰色，没有浅蓝描边与光晕，只有底色提亮。
+- 质量门：`tsc --noEmit` 退出 0；`sessionFilter.test.ts` 7 pass / 0 fail；`prettier --check` 四文件全通过；`cargo fmt --check` 与裸 `cargo check` 通过。纯前端改动，无 Rust 变更。
+- 下一轮开工点：远程页深链回归后的终端 / 画面全屏布局细节；AI 面板继续按竞品收口；系统设置集中 LLM / 技能 / MCP 配置。
