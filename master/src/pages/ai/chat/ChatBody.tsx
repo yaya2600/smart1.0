@@ -13,9 +13,9 @@
 //! 2. 只用事件推送，不轮询、不 fetch / XHR / WebSocket；
 //! 3. attachedContext 随启动请求发送到后端 ai_run；组件不自行拼请求字段。
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AiDistillDialog } from "../../../components/AiDistillDialog";
-import { IconMenu } from "../../../components/icons";
+import { IconChevronDown, IconMenu } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import {
   ensureAiChatStarted,
@@ -36,9 +36,7 @@ import { EmptyChat } from "./EmptyChat.tsx";
 import { ConversationSidebar } from "./ConversationSidebar.tsx";
 import { ChatHeaderBar } from "./HeaderBar.tsx";
 import { TurnCard } from "./TurnCard.tsx";
-
-/** 消息流距底部小于该值时视为「贴底」，单位像素。 */
-const STICK_TO_BOTTOM_PX = 80;
+import { useStickToBottom } from "./useStickToBottom.ts";
 
 /** 对话主体入参。 */
 export interface ChatBodyProps {
@@ -77,20 +75,14 @@ export function ChatBody(props: ChatBodyProps) {
   const [distillOpen, setDistillOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const streamRef = useRef<HTMLDivElement>(null);
-  const stickRef = useRef(true);
+  // 滚动锚定：贴底跟随、上翻不打扰、切换会话回底。
+  const { containerRef, contentRef, handleScroll, scrollToBottom, showJumpToBottom } =
+    useStickToBottom(activeId);
 
   // 首次挂载初始化事件桥；幂等，重复调用安全。
   useEffect(() => {
     ensureAiChatStarted();
   }, []);
-
-  // 切换会话回到最新消息。
-  useEffect(() => {
-    stickRef.current = true;
-    const element = streamRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [activeId]);
 
   // 选中会话后收起抽屉。
   useEffect(() => {
@@ -130,12 +122,6 @@ export function ChatBody(props: ChatBodyProps) {
   const providers = aiInfo?.providers ?? [];
   const provider = resolveProvider(aiInfo, selectedProviderId);
   const model = resolveModel(provider, selectedModel);
-
-  // 新内容到达时贴底；用户主动上翻后不再打扰。
-  useEffect(() => {
-    const element = streamRef.current;
-    if (element && stickRef.current) element.scrollTop = element.scrollHeight;
-  }, [turns]);
 
   const aiUnavailable = aiInfo !== null && !aiInfo.available;
   const providerUnavailable = aiInfo !== null && provider !== null && !provider.available;
@@ -219,22 +205,34 @@ export function ChatBody(props: ChatBodyProps) {
             onRefresh={handleRefresh}
           />
 
-          <div
-            className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4"
-            ref={streamRef}
-            onScroll={(event) => {
-              const element = event.currentTarget;
-              stickRef.current =
-                element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX;
-            }}
-          >
-            {turns.length === 0 ? (
-              <EmptyChat />
-            ) : (
-              turns.map((turn) => (
-                <TurnCard key={turn.id} turn={turn} activeId={activeId} resuming={resuming} />
-              ))
-            )}
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+              ref={containerRef}
+              onScroll={handleScroll}
+            >
+              <div className="space-y-4" ref={contentRef}>
+                {turns.length === 0 ? (
+                  <EmptyChat />
+                ) : (
+                  turns.map((turn) => (
+                    <TurnCard key={turn.id} turn={turn} activeId={activeId} resuming={resuming} />
+                  ))
+                )}
+              </div>
+            </div>
+            {showJumpToBottom ? (
+              <Button
+                variant="soft"
+                size="sm"
+                type="button"
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-pop"
+                onClick={scrollToBottom}
+              >
+                <IconChevronDown className="i-14" />
+                回到底部
+              </Button>
+            ) : null}
           </div>
 
           {/* 面板选中的上下文：随下一条指令一并发送。 */}

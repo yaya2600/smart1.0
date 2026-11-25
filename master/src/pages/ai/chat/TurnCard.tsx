@@ -8,15 +8,16 @@
 
 // 组件只依赖仓库动作、纯函数格式化工具与 Toast，
 // 本地状态仅用于弹窗式反馈，不参与业务状态。
-import { IconChevronDown, IconWarning } from "../../../components/icons";
+import { IconWarning } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import { clearResyncNotice, resumeSuspendedAiRun } from "../../../lib/aiChatStore";
 import type { ChatTurn } from "../../../lib/aiChatState";
 import type { RunStatus } from "../../../lib/aiRunTypes";
-import { statusLabel, summarizeToolInput, toolResultText } from "../../../lib/aiRun";
+import { statusLabel } from "../../../lib/aiRun";
 import { MarkdownView } from "./MarkdownView";
 import { MessageActions } from "./MessageActions";
 import { ReasoningBlock } from "./ReasoningBlock";
+import { ToolTrail } from "./ToolTrail";
 import { formatTime } from "./format.ts";
 
 /** 单轮入参。 */
@@ -50,13 +51,6 @@ function statusPillClass(status: RunStatus): string {
       return "bg-surface-3 text-text-3";
   }
 }
-
-/** 工具调用三态的圆点与标签配色。 */
-const TOOL_STATE = {
-  running: { dot: "bg-primary animate-pulse", tag: "bg-surface-3 text-text-3", label: "执行中" },
-  ok: { dot: "bg-success", tag: "bg-success-soft text-success", label: "成功" },
-  error: { dot: "bg-danger", tag: "bg-danger-soft text-danger-strong", label: "失败" },
-} as const;
 
 /** 单轮本体。 */
 // 入参用整对象接收而不是解构签名，便于后续加字段时调用方无需全改。
@@ -112,50 +106,9 @@ export function TurnCard(props: TurnCardProps) {
             </div>
           </div>
 
-          {/* 工具轨迹按调用顺序展示；ok 为 null 表示仍在执行。
-              没有工具调用时整块不渲染，普通问答不会出现空容器；
-              使用 details 而非受控展开，避免每个工具都要单独存状态。 */}
-          {turn.state.tools.length > 0 ? (
-            <div className="mt-2 space-y-1.5">
-              {turn.state.tools.map((tool) => {
-                // 三态归一：null=执行中，true=成功，false=失败。
-                const state =
-                  tool.ok === null ? TOOL_STATE.running : tool.ok ? TOOL_STATE.ok : TOOL_STATE.error;
-                return (
-                  // call_id 由服务端生成，同时充当列表 key 与结果回填的关联键。
-                  <details
-                    className="group rounded-sm border border-line bg-surface px-2.5 py-1.5"
-                    key={tool.call_id}
-                  >
-                    {/* 折叠态只显示名称、参数摘要与结果状态，展开才渲染完整输出。 */}
-                    <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
-                      {/* 左侧圆点是快速扫读的状态信号，颜色与右侧标签一致。 */}
-                      <span className={`size-1.5 shrink-0 rounded-full ${state.dot}`} />
-                      {/* 名称缺失时给中文占位，避免出现空白标签。 */}
-                      <span className="shrink-0 font-mono text-[11px] font-semibold text-primary">
-                        {tool.name || "工具"}
-                      </span>
-                      {/* 参数摘要单行省略，完整内容展开后在下面看。 */}
-                      <span className="min-w-0 flex-1 truncate text-[10.5px] text-text-3">
-                        {summarizeToolInput(tool.name, tool.input)}
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-semibold leading-none ${state.tag}`}
-                      >
-                        {state.label}
-                      </span>
-                      {/* 展开态箭头旋转，提示当前是开还是合。 */}
-                      <IconChevronDown className="i-12 shrink-0 text-text-3 transition-transform group-open:rotate-180" />
-                    </summary>
-                    {/* 输出优先取结果正文，尚未回填时退回参数，保证展开后不会是空块。 */}
-                    <pre className="mt-2 max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-sm bg-surface-2 p-2 font-mono text-[10.5px] leading-relaxed text-text-2">
-                      {toolResultText(tool.content ?? tool.input)}
-                    </pre>
-                  </details>
-                );
-              })}
-            </div>
-          ) : null}
+          {/* 工具轨迹收进一个折叠块：长任务动辄十几步，平铺会把正文挤到屏幕外。
+              步数、失败数与进度都在折叠标题上，要看细节再展开。 */}
+          {turn.state.tools.length > 0 ? <ToolTrail tools={turn.state.tools} /> : null}
 
           {/* 思考流放在工具轨迹之后、正文之前：先看模型怎么想，再看答案。 */}
           <ReasoningBlock text={turn.state.reasoning} streaming={turn.state.status === "running"} />

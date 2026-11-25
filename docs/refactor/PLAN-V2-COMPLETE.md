@@ -2724,4 +2724,19 @@ test result: ok · 29.87s
   - `ChatBody.tsx`（276 非空行）挂载 `QueueTray`，并从 `canSend` 去掉 `activeTurn === null`：运行中也能提交（进入队列）；`Composer.tsx`（169 非空行）按钮文案改「发送 / 排队发送」、`sending` 时「发送中…」，`queued` 结果给 info Toast。
   - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts` → **45 pass / 0 fail**（新增「v2 档缺 queue 补空数组且轮次不丢」「队列非法项只丢该条」「队列超上限保留最新 N 条」三条，`makeConversation` 补 `queue: []`，`testFixtures.ts` 同步补字段）；`pnpm exec prettier --write` 已跑；`cargo fmt --all -- --check` 退出 0。
   - 偏差：`actions.ts` 已到 299 非空行，后续动作继续加之前先拆文件；`parse.ts` 由 300 降到 294 只是把标量读取搬走，未改变解析语义。
-- **下一轮开工点**：第 6 项滚动锚定 → 第 7 项工具轨迹分组 → 第 8 项配置空态引导 → 第 9 项清理。
+- **第 6 项（滚动锚定 + 回到底部，已完成 2026-11-25）**：
+  - 抄 OpenHands `oh-scroll` 两处：阈值常量 `BOTTOM_THRESHOLD_PX = 80`（不是 0，避免 1 像素抖动就判离底）、内容层 `ResizeObserver` 触发贴底（不用「渲染后读 scrollHeight」，会被滚动条 clamp 干扰）。
+  - 新建 `pages/ai/chat/scrollMetrics.ts`（30 非空行）：`distanceToBottom` 负值钳 0、`isPinnedToBottom` 不足一屏也判贴底。
+  - 新建 `pages/ai/chat/useStickToBottom.ts`（68 非空行）：返回 `{ containerRef, contentRef, handleScroll, scrollToBottom, showJumpToBottom }`；`pinnedRef` 用 ref 不触发重渲染；切会话（`activeId`）时 `useLayoutEffect` 回底。
+  - `ChatBody.tsx` 拆成 `relative flex` 外壳 + 内层滚动容器，删掉旧的 `STICK_TO_BOTTOM_PX` / `streamRef` / `stickRef` 与两个 effect；离底且可滚动时底部居中悬浮「回到底部」（`Button variant="soft" size="sm"`）。
+  - 新建 `lib/aiScroll.test.ts`（31 非空行，5 条用例）：距底 0 / 阈值边界 79 与 80 / 不足一屏 / 中段上翻 / 超极限不出负值。
+  - 坑：React 18 的 `useRef<HTMLDivElement>(null)` 类型是 `RefObject<HTMLDivElement | null>` 语义等价但**不能写** `useRef<HTMLDivElement | null>(null)` 传给 `ref`，否则 tsc TS2322；已按 `useRef<HTMLDivElement>(null)` 写。
+- **第 7 项（工具轨迹分组，已完成 2026-11-25）**：
+  - 抄 OpenHands `group-events` 一条：连续工具调用先折叠成一行总览，要看细节再展开；长任务十几步平铺会把正文挤出屏幕。
+  - 新建 `pages/ai/chat/ToolTrail.tsx`（117 非空行）：外层 `<details>` 标题「执行过程 · N 步」/「执行过程 · 第 N 步进行中」；状态点（蓝闪=执行中 / 红=有失败 / 绿=全成功）；右侧失败数红胶囊；内部每条带序号徽章、工具名、参数摘要、三态标签、可展开 `<pre>` 输出。
+  - 开合规则：有执行中的自动展开；全部结束 `AUTO_COLLAPSE_DELAY_MS = 1000` 后自动收起（与 `ReasoningBlock` 同节奏）；`manualRef` 记下用户手动开合后不再自动干预。
+  - 外层受控 `open={open}` 自翻转：`onClick` 里 `preventDefault()`，并且**只有** `summary.parentElement === event.currentTarget` 才处理，否则点内层步骤的 summary 会把整块收起（已加判据）。内层箭头用 Tailwind 4 命名 group `group-open/item:rotate-180`。
+  - `TurnCard.tsx` 删掉整段工具列表 JSX 与本地 `TOOL_STATE`，换成 `<ToolTrail tools={turn.state.tools} />`；`IconChevronDown` / `summarizeToolInput` / `toolResultText` 三个 import 同步清掉。222 → 176 非空行。
+  - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts src/lib/aiScroll.test.ts` → **50 pass / 0 fail**；`prettier --write` 已跑；`cargo fmt --all -- --check` 退出 0（本轮未动 Rust）。
+  - 实测非空行：`TurnCard.tsx` 176、`ChatBody.tsx` 277、`ToolTrail.tsx` 117、`useStickToBottom.ts` 68、`scrollMetrics.ts` 30、`aiScroll.test.ts` 31；全部 < 300。
+- **下一轮开工点**：第 8 项配置空态引导 → 第 9 项清理。
