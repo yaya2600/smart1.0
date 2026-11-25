@@ -2778,5 +2778,13 @@ test result: ok · 29.87s
   - `ReasoningBlock.tsx` 新增 `turnId` 入参；流式期间内部滚动容器钉底（见 Vercel `reasoning.tsx`），结束后不再强制滚动，允许回看。
   - 新建 `pages/ai/chat/reasoningExpansion.ts`：按轮次 id 记展开态（模块级 Map，上限 500 条 FIFO 淘汰，不落 localStorage）。用户手动展开的历史轮次不会被「结束自动收起」误关（`hasStreamed` 守卫），修复持久化展开态与自动收起互相打架的问题。
   - 单测：新增 `src/lib/aiReasoningExpansion.test.ts`（3 条：缺省 / 覆盖 / 容量淘汰），测试基线 **73 pass**。
-- **下一轮开工点**：AI 面板参考竞品继续优化（Cline / LobeChat / Vercel / OpenHands 已拉源码到 `target/gh/src`）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
+- **第 10 项-E（长期记忆页拆分，已完成 2026-11-25）**：
+  - 原 `pages/ai/memory/index.tsx` 577 非空行，超出 300 上限；按「取数 / 表单 / 卡片 / 页面」四刀拆开，class 名与交互不变。
+  - `memory/memoryData.ts`（110）：纯逻辑，防抖常量、作用域目标 `buildTargets`、按 id 去重 `dedupe`、标签与时间格式化；只 `import type` 记忆类型，node 测试不拖 invoke 桥。
+  - `memory/useMemoryList.ts`（93）：作用域并发取数、含已删除时按标题分批查历史、请求序号去竞态、首载与刷新分开。
+  - `memory/MemoryFilters.tsx`（189）：筛选按钮组、目标 ID、含已删除、计数 / 刷新 / 补录开关，以及自持状态的手工补录表单；页面只收一次 `MemoryDraft`。
+  - `memory/MemoryCard.tsx`（69）：单条卡片，状态旗标与元信息，删除由页面回调。
+  - `memory/index.tsx` 降到 242：状态、防抖、一次性的「未填目标 ID」黄色提示、关键词本地过滤、软删与写入编排。
+  - 单测：新增 `src/lib/aiMemoryData.test.ts`（6 条：全部作用域两种分支 / 单作用域固定键与空键 / 去重保留较新 / 标签兜底 / 时间占位），测试基线 **79 pass**。
+  - 质量门：`tsc --noEmit` 退出 0；`prettier --write` 已跑；六个文件非空行 242 / 189 / 69 / 110 / 93 / 79，全部 < 300。- **下一轮开工点**：AI 面板参考竞品继续优化（Cline / LobeChat / Vercel / OpenHands 已拉源码到 `target/gh/src`）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
 - **候选参考（继续挖）**：LobeChat 命令面板带参数与 `mention` 附件；Cline 任务头上下文窗口 + 「New Task」拆会话；Vercel AI SDK reasoning 折叠与 `message-actions`；OpenHands 事件流时间轴与滚动缓冲；Continue / Cursor 的「apply to editor」式动作替换。
