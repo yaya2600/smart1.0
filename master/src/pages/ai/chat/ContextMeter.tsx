@@ -5,12 +5,7 @@
 //! 不留一条 0% 的空条占位。
 
 import type { UsageSummary } from "../../../lib/aiRunTypes";
-
-/** 占用超过该比例时转警示色；与供应商常见的「80% 该压缩上下文」经验一致。 */
-const WARN_RATIO = 0.8;
-
-/** 占用达到该比例时转危险色；预算已满，下一条指令大概率被截断。 */
-const FULL_RATIO = 1;
+import { CONTEXT_FULL_RATIO, CONTEXT_WARN_RATIO, contextUsageRatio } from "./composerNotices.ts";
 
 /** 把 token 数压成一行能放下的写法：千位以上用 k，保留一位小数。 */
 export function compactTokens(value: number): string {
@@ -48,12 +43,14 @@ export function ContextMeter(props: ContextMeterProps) {
   if (used === 0 && total === 0 && output === 0 && cost <= 0) return null;
 
   // 分母缺失时只显示绝对数，不画进度条，避免出现 0/0 的假百分比。
-  const ratio = total > 0 ? used / total : 0;
+  // 比例口径与输入框提示条共用 contextUsageRatio，两处不会漂移。
+  const ratio = contextUsageRatio(usage) ?? 0;
   const percent = Math.round(ratio * 100);
   // 超预算时条画满，但百分比照实显示，让人知道超了多少。
-  const fillRatio = Math.min(Math.max(ratio, 0), FULL_RATIO);
+  const fillRatio = Math.min(Math.max(ratio, 0), CONTEXT_FULL_RATIO);
 
-  const fillClass = ratio >= FULL_RATIO ? "bg-danger" : ratio >= WARN_RATIO ? "bg-warning" : "bg-primary";
+  const fillClass =
+    ratio >= CONTEXT_FULL_RATIO ? "bg-danger" : ratio >= CONTEXT_WARN_RATIO ? "bg-warning" : "bg-primary";
 
   // 悬浮明细：把所有拿到手的数字列全，界面主行只留最关键的占用比例。
   const detailParts = [

@@ -6,13 +6,8 @@
 
 import type { ChatTurn } from "../../../lib/aiChatState";
 import { compactTokens, formatCost } from "./ContextMeter";
+import { CONTEXT_FULL_RATIO, CONTEXT_WARN_RATIO, contextUsageRatio } from "./composerNotices.ts";
 import { formatTime } from "./format.ts";
-
-/** 与输入框上的上下文条同一口径：占用超过 80% 转警示色。 */
-const WARN_RATIO = 0.8;
-
-/** 占用达到 100% 转危险色，提示下一轮输入大概率被截断。 */
-const FULL_RATIO = 1;
 
 /** 会话汇总结果；全为 0 时表示这段对话没有任何可用用量。 */
 interface SessionTotals {
@@ -70,10 +65,13 @@ export function UsageHeader(props: { turns: ChatTurn[] }) {
   // 已用上下文与 ContextMeter 同口径：未缓存输入 + 缓存命中；输出不占下一轮预算。
   const budgetUsed = (budgetUsage?.input_tokens ?? 0) + (budgetUsage?.cached_input_tokens ?? 0);
   const budget = budgetUsage?.effective_input_tokens ?? 0;
-  const ratio = budget > 0 ? budgetUsed / budget : 0;
+  // 与输入框上下文条同一口径：复用共享比例函数，两处不会各算一套。
+  const ratio = contextUsageRatio(budgetUsage) ?? 0;
   // 超预算时条画满，百分比照实显示。
-  const fillRatio = Math.min(Math.max(ratio, 0), FULL_RATIO);
-  const fillClass = ratio >= FULL_RATIO ? "bg-danger" : ratio >= WARN_RATIO ? "bg-warning" : "bg-primary";
+  const fillRatio = Math.min(Math.max(ratio, 0), CONTEXT_FULL_RATIO);
+  // 三档颜色与输入框提示条一致：黄=接近上限，红=已超预算。
+  const fillClass =
+    ratio >= CONTEXT_FULL_RATIO ? "bg-danger" : ratio >= CONTEXT_WARN_RATIO ? "bg-warning" : "bg-primary";
 
   const detailTurns = props.turns.filter(hasUsage);
 

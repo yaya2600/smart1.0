@@ -18,6 +18,8 @@ import type { AttachedContextItem } from "../../../components/AiPanel/ContextChi
 import type { AiProvider, UsageSummary } from "../../../lib/aiRunTypes";
 import { AI_COMPOSER_INPUT_ID } from "./composerFocus.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
+import { ComposerNotices } from "./ComposerNotices.tsx";
+import { buildComposerNotices } from "./composerNotices.ts";
 import { ComposerToolbar } from "./ComposerToolbar.tsx";
 import { commandQuery, matchCommands, type ChatCommand } from "./composerCommands.ts";
 import { useComposerAutoSize } from "./useComposerAutoSize.ts";
@@ -151,6 +153,13 @@ export function ChatComposer(props: ChatComposerProps) {
         void submit();
       }}
     >
+      {/* 系统提示条放在占用条之上：上下文将满时先给一句人话和去向，
+          而不是让用户自己去读进度条颜色。没有用量或未达阈值时整块不渲染。 */}
+      <ComposerNotices
+        notices={buildComposerNotices(props.usage)}
+        onNewConversation={startNewAiConversation}
+      />
+
       {/* 用量条紧贴输入框上方：发送前能看到当前会话已吃掉多少上下文预算。 */}
       <ContextMeter usage={props.usage} />
 

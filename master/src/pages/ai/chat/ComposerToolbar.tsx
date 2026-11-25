@@ -83,9 +83,10 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
           </SelectContent>
         </Select>
 
-        {/* 快捷键提示在窄屏隐藏，把宽度留给两个 pill；斜杠命令同样收在这里。 */}
+        {/* 快捷键提示在窄屏隐藏，把宽度留给两个 pill；斜杠命令同样收在这里。
+            执行中时提示改为「加入队列」，与发送按钮的「排队发送」保持同一口径。 */}
         <span className="hidden text-[10.5px] text-text-3 sm:inline">
-          Enter 发送 · Shift+Enter 换行 · / 命令
+          {running ? "Enter 加入队列 · 任务结束后自动发送" : "Enter 发送 · Shift+Enter 换行 · / 命令"}
         </span>
       </div>
 

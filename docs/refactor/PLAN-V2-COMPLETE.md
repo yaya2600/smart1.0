@@ -2794,3 +2794,16 @@ test result: ok · 29.87s
   - 质量门：`tsc --noEmit` 退出 0；`prettier --write` 已跑；`cargo fmt --check` 通过。
 - **下一轮开工点**：AI 面板参考竞品继续优化（Cline / LobeChat / Vercel / OpenHands 已拉源码到 `target/gh/src`）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
 - **候选参考（继续挖）**：LobeChat 命令面板带参数与 `mention` 附件；Cline 任务头上下文窗口 + 「New Task」拆会话；Vercel AI SDK reasoning 折叠与 `message-actions`；OpenHands 事件流时间轴与滚动缓冲；Continue / Cursor 的「apply to editor」式动作替换。
+### 11.96 第一百零八轮 · AI 输入区系统提示条与上下文比例收口（2026-11-25）
+
+- 调研（`target/gh/src` 本地克隆，gitignore 不入库）：LobeChat `ChatInput` 的 `notices` 插槽——阻塞性提示与 QueueTray / TodoProgress 共用同一列纵向排布，源码注释写明「直接放到输入框上方会被托盘盖住」；Cline `ContextWindow`——用量接近上限才出声，hover 展开四段明细，另有「Compact」按钮。
+- 取舍：QueueTray 已常驻展示排队数，不再做重复计数条；手动压缩需后端 `ai_compact` 命令（目前 `core/src/ai/context_bridge.rs` 只暴露 `build_view`，无 Tauri 命令），本轮不做，登记到候选；`@` 提及因输入区没有选择器，不做。
+- 新建 `pages/ai/chat/composerNotices.ts`（61 非空行）：`CONTEXT_WARN_RATIO=0.8` / `CONTEXT_FULL_RATIO=1`；`contextUsageRatio()` 口径为（未缓存输入 + 缓存命中）/ 有效输入预算，无预算返回 null、负值夹 0；`buildComposerNotices()` 三档——<80% 空数组、80–99% 黄条、≥100% 红条，百分比照实显示（112% 就写 112%），动作只有「新会话」。
+- 新建 `pages/ai/chat/ComposerNotices.tsx`（41 非空行）：空数组整块不渲染；每条 `role="status"`（持续状态提示，不是突发错误，屏幕阅读器不必打断）；warn 用 `border-warning/30 bg-warning-soft text-warning`，danger 用 `border-danger-line bg-danger-soft text-danger-strong`；动作按钮用 `Button variant="soft" size="sm"`。
+- `ContextMeter.tsx`（74 非空行）：删掉私有 `WARN_RATIO` / `FULL_RATIO`，比例改调 `contextUsageRatio()`，阈值改用共享常量——进度条变黄而提示条不出声的两处漂移被消除。
+- `Composer.tsx`（222 非空行，仍 <300）：在 `<ContextMeter>` 之前插入 `<ComposerNotices notices={buildComposerNotices(props.usage)} onNewConversation={startNewAiConversation} />`。
+- `ComposerToolbar.tsx`（106 非空行）：执行中快捷键提示改为「Enter 加入队列 · 任务结束后自动发送」，与发送按钮「排队发送」同一口径。
+- 单测：新增 `src/lib/aiComposerNotices.test.ts`（63 非空行 / 8 条：无用量无预算 / 阈值以下 / 恰好 80% / ≥100% 且 112% 照实 / 缓存计入口径 / 负值夹 0 / 两档都带动作 / WARN<FULL）。
+- `UsageHeader.tsx`（134 非空行）：会话级用量头原本自己写了一套 `WARN_RATIO` / `FULL_RATIO`，与输入框条存在口径漂移风险；改为复用 `contextUsageRatio()` 与共享常量，输入条 / 提示条 / 会话头三处统一。
+- 质量门：`tsc --noEmit` 退出 0；12 份前端测试 **97 pass / 0 fail**；`prettier --check` 全通过；`cargo fmt --all --check` 与裸 `cargo check` 均通过。
+- 下一轮开工点 / 候选参考沿用 §11.95，补充：Cline `CompactTaskButton`（需先加 `ai_compact` 命令，复用 `context_bridge::build_view`）、OpenHands 思考与工具合成单时间轴（需给事件加顺序号）、Continue / Cursor 的「apply to editor」、Vercel `message-actions`；「供应商不可用」暂不进 `ComposerNotices`——`ChatBanners` 已有红条，避免重复。
