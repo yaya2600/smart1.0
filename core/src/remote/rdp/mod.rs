@@ -17,6 +17,8 @@ pub mod client;
 mod config;
 /// 画面差异计算（给 AI 判定「变了没有」用）：纯像素比对，不依赖 AI 层。
 pub mod diff;
+/// DisplayControl 动态通道的注册；只给握手用，不对外暴露。
+mod dvc;
 pub mod error;
 pub mod frame;
 /// RGBA 快照转 JPEG 的纯 CPU 编码路径；命令层直接调用。

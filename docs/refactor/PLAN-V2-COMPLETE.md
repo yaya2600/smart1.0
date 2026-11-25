@@ -2620,9 +2620,26 @@ test result: ok · 29.87s
   - `core/src/screen_udp_kcp_dispatch.rs`：`split_kcp_channel_message` 返回 `(channel, request_id, &[u8])`；新增 `RequestIdTooShort`；`dispatch_kcp_message` 用解析出的 request_id 替换原硬编码 0，日志一并带上。+6 单测（v1 拆头、v2 拆头、v2 缺/半 request_id、两版未知通道、短包）。
   - Specter 侧：`bof_transport.rs` 新增 `build_channel_message` 与 `send_on_session_with_request_id`，`send_on_session` 保留原签名走 v1；BOF 的 `SlTransportSend` 没有 request_id 字段，仍走 v1。`agent/kcp_push.rs` 的 `drain` 闭包改为 `FnMut(u32, u32, &[u8])`，队列里的 request_id 原样带进 v2 头；`screen_udp.rs::send_kcp_channel` 收 request_id；`ecdh_loop.rs` / `legacy_loop.rs` 的文件下载回执改传真实 request_id。+4 单测（v1/v2 字节布局、v2 头计入段数上限、空载荷）。
   - 端到端：`core/src/dispatch/tests/kcp_lane_dispatch.rs` 新增 v2 派发用例，断言 2530 的 List 回执里 `RequestID` 等于头里带的 `0x2A`，不再固定 0。
-- **3. DisplayControl 真缩放下发（代码已就绪，待真机）**：`core/src/remote/rdp/session.rs:347` 的 `SessionCommand::Resize` 已调 `stage.encode_resize(...)` 真下发；服务端没协商 DisplayControl 时退回「只改本地视口」并 warn。剩下只需一台协商了 DisplayControl 的 Windows 靶机点一次拖窗，确认远端分辨率变化。
+- **3. DisplayControl 真缩放下发（代码已就绪，待真机；§11.93 更正：当时其实没注册 DRDYNVC，`encode_resize` 恒返 `None`）**：`core/src/remote/rdp/session.rs:347` 的 `SessionCommand::Resize` 已调 `stage.encode_resize(...)` 真下发；服务端没协商 DisplayControl 时退回「只改本地视口」并 warn。剩下只需一台协商了 DisplayControl 的 Windows 靶机点一次拖窗，确认远端分辨率变化。
 - **4. A7 / A11 真机验收（受阻）**：需要可登录的 RDP 靶机与凭据，VM 内无法自证。
 - **5. 剪贴板 / RAIL / 音频 / 驱动器重定向（不在工单）**：继续不做。
 - **质量门（本轮实测）**：`cargo fmt --all` 与 `--check` 退出码 0；裸 `cargo check` 退出码 0（含 specter / edge / app / master）；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2342 passed; 0 failed**（§11.91 基线 2332：+3 指针单测 +6 拆头单测 +1 v2 派发用例）；`cargo test -p specter --lib -- --test-threads=1` → **766 passed; 0 failed; 4 ignored**（`bof_transport` 18 条，含新增 4 条）；`tsc --noEmit` 退出码 0。
 - **行数（非空行实测）**：`core/src/screen_udp_kcp_dispatch.rs` 273、`core/src/remote/rdp/pointer.rs` 161、`agent/specter/src/bof_transport.rs` 508、`core/src/dispatch/tests/kcp_lane_dispatch.rs` 303（测试文件）。`bof_transport.rs` 本轮只做定点增补（+38 行），但整文件已超 300，记入拆分债：下次动它先按「FFI 桥 / 会话发送 / 收端暂存」拆三个子模块。
+- **提交**：本轮代码与台账同一提交（hash 见 `git log -1`）。
+
+### 11.93 第一百零五轮 · §11.92 更正：DisplayControl 真正接线（2026-11-25）
+
+- **工单（用户原话）**：「剩下的也做了」。本轮的实质是把 §11.92 第 3 条里那句「代码已就绪」改正——**那句话是错的**。
+- **错在哪**：`core/src/remote/rdp/config.rs::build_config` 只生成了 42 个字段的协商配置，**没有**注册 DRDYNVC 静态通道，也没有注册 `DisplayControlClient` 动态通道。`ActiveStage::encode_resize` 在没挂 DRDYNVC 时必返 `None`，所以 §11.92 的 `SessionCommand::Resize` 分支虽然调了 `encode_resize`，实际每次都会落到「仅改本地视口」的 warn 分支。用户拖窗只让本地换算变了，远端桌面尺寸纹丝不动。
+- **本轮改动**：
+  - 新文件 `core/src/remote/rdp/dvc.rs`（76 非空行）：`build_drdynvc()` 返回 `DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(callback))`；回调只记 `max_num_monitors` / `max_monitor_area`，返回空 `Vec`——尺寸由 UI 拖动触发统一走 `SessionCommand::Resize`，不在能力回调里抢。+3 单测（DRDYNVC 上确实挂着 DisplayControl、能力到达前 `ready() == false`、非法能力 PDU 解码后 `ready() == true`）。
+  - `core/src/remote/rdp/mod.rs`：登记 `mod dvc;`（`pub(super)`，只给握手用）。
+  - `core/src/remote/rdp/session.rs::handshake`：`ClientConnector::new(...)` 后面接 `.with_static_channel(build_drdynvc())`，注释写清「DRDYNVC 必须握手前挂成静态通道，DisplayControl 作为它的动态通道注册，否则 `encode_resize` 永远拿不到客户端」。
+  - `session.rs` 的 `SessionCommand::Resize` 分支补三档区分：`None` → warn 里带 `display_control_ready`（`None` = 没挂，`Some(false)` = 挂了但服务端还没发能力）；`Some(Ok(bytes))` 非空 → info 后进 `outbox`，由主循环 `FramedWrite::write_all` 下发；`Some(Err)` → warn。空的 `Ok` 直接吞掉，不发空帧。
+  - `core/src/remote/rdp/client.rs::resize` 文档同步：由「未协商时只影响本地换算」改成「经 DisplayControl 下发，通道没就绪时只改本地视口，日志里带 `display_control_ready` 便于区分」。
+- **因果链（现在的真实路径）**：UI 拖动 → `remote_rdp_resize` → `RdpClient::resize`（写宽高原子量 + 设视口编码器）→ `SessionCommand::Resize` → `stage.encode_resize`（DRDYNVC 已挂，返回要发的 DisplayControl PDU）→ `outbox` 写出 → 服务端回 Deactivation-Reactivation → 主循环 `pending_reactivate` 分支用新 `width`/`height` 原子量重建图像缓冲，帧尺寸随之变化。
+- **降级行为**：老服务端或策略组禁掉 DisplayControl 时，`encode_resize` 仍返 `None`，会话不中断，只 warn 一次并把本地视口改掉——不会出现「拖窗把会话拖死」。
+- **质量门（本轮实测）**：`cargo fmt --all` / `--check` 退出码 0；裸 `cargo check` 退出码 0；`cargo clippy -p smartlink-core --lib` 无告警；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2345 passed; 0 failed**（§11.92 基线 2342 + 本轮 dvc 3 条）。
+- **仍受阻（不变）**：真机验收需要一台协商 DisplayControl 的 Windows 靶机，点一次拖窗确认远端分辨率跟着变；VM 内无法自证。A7 / A11 仍等靶机凭据。
+- **行数（非空行实测）**：`core/src/remote/rdp/dvc.rs` 76、`core/src/remote/rdp/session.rs` 741、`core/src/remote/rdp/client.rs` 452。`session.rs` 与 `client.rs` 早已在拆分债清单里；本轮只做定点增补（session +2 行 import/注释、分支净增约 +20 行），不扩大债面。
 - **提交**：本轮代码与台账同一提交（hash 见 `git log -1`）。

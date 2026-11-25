@@ -30,6 +30,7 @@ use ironrdp_tokio::{FramedWrite, single_sequence_step_read, split_tokio_framed};
 
 use super::RdpConnectOptions;
 use super::config::build_config;
+use super::dvc::build_drdynvc;
 use super::error::{RDP_CONNECT_FAILED, RDP_NEGOTIATION_FAILED, RDP_TLS_FAILED, RdpError};
 use super::frame::{RdpFrame, next_sequence};
 use super::pointer::{RdpCursorBitmap, RdpPointer};
@@ -136,8 +137,11 @@ pub(crate) async fn handshake(
 
     // ① X.224 / 安全协议协商：`connect_begin` 跑到需要 TLS 升级的那一步为止。
     let mut framed = ironrdp_tokio::TokioFramed::new(stream);
+    // DRDYNVC 必须在握手前挂成静态通道；DisplayControl 作为它的动态通道注册，
+    // 否则 `ActiveStage::encode_resize` 永远拿不到客户端，缩放请求不会下发。
     let mut connector =
-        ironrdp_connector::ClientConnector::new(build_config(options, width, height), client_addr);
+        ironrdp_connector::ClientConnector::new(build_config(options, width, height), client_addr)
+            .with_static_channel(build_drdynvc());
     let should_upgrade =
         ironrdp_tokio::connect_begin(&mut framed, &mut connector).await.map_err(|error| {
             RdpError::new(RDP_NEGOTIATION_FAILED, format!("RDP 协商起步失败: {error}"))
@@ -209,8 +213,9 @@ pub(crate) async fn run(runtime: SessionRuntime) {
 
     let (mut reader, mut writer) = split_tokio_framed(framed);
 
-    // 图像缓冲尺寸固定为握手协商值：ironrdp 的 `reset_preserving_pointer` 不对外，
-    // 会话中途改尺寸只能改本地视口，真正缩放要走 DisplayControl（D-9）。
+    // 图像缓冲以握手协商尺寸开局。缩放请求经 DisplayControl 下发后，服务端会走
+    // Deactivation-Reactivation；`reactivate_stage` 用新的 desktop_size 重建缓冲并回写
+    // 共享的宽高原子量，因此这里不需要（也无法）在会话中途原地改尺寸。
     let desktop = connection.desktop_size;
     let mut image = DecodedImage::new(PixelFormat::RgbA32, desktop.width, desktop.height);
 
@@ -349,16 +354,33 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         }
                     }
                     Some(SessionCommand::Resize { width, height }) => {
+                        // 尺寸已由 `frame::clamp_desktop_size` 夹到 200..=8192 且偶数，
+                        // 满足 MS-RDPEDISP 2.2.2.2.1 对单显示器布局的边界要求。
                         match stage.encode_resize(u32::from(width), u32::from(height), None, None) {
-                            None => warn!(
-                                target: REMOTE_LOG_TARGET,
-                                host = %host,
-                                width,
-                                height,
-                                "服务端未协商 DisplayControl，仅改本地视口（D-9 下发）"
-                            ),
+                            None => {
+                                // 区分「没挂通道」与「通道在等能力」：两者都只能先改本地视口。
+                                let ready = stage.display_control_ready();
+                                warn!(
+                                    target: REMOTE_LOG_TARGET,
+                                    host = %host,
+                                    width,
+                                    height,
+                                    ?ready,
+                                    "远端缩放暂不可用（DisplayControl 未就绪），仅改本地视口"
+                                );
+                            }
                             Some(Ok(bytes)) if bytes.is_empty() => {}
-                            Some(Ok(bytes)) => outbox.push_back(bytes),
+                            Some(Ok(bytes)) => {
+                                info!(
+                                    target: REMOTE_LOG_TARGET,
+                                    host = %host,
+                                    width,
+                                    height,
+                                    bytes = bytes.len(),
+                                    "RDP 缩放请求已下发，等待服务端重建激活"
+                                );
+                                outbox.push_back(bytes);
+                            }
                             Some(Err(error)) => warn!(
                                 target: REMOTE_LOG_TARGET,
                                 host = %host,

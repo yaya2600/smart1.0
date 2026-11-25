@@ -296,8 +296,9 @@ impl RdpConnection {
 
     /// 请求远端桌面改成指定尺寸。
     ///
-    /// 本地视口立即更新（输入坐标立刻按新尺寸换算）；真正下发缩放要服务端协商
-    /// DisplayControl，未协商时只影响本地换算（D-9）。
+    /// 本地视口立即更新（输入坐标立刻按新尺寸换算）；随后把 `SessionCommand::Resize`
+    /// 交给会话任务，由它经 DisplayControl 动态通道下发缩放。通道没就绪时只会
+    /// 改本地视口，远端尺寸保持不变（日志里带 `display_control_ready` 便于区分）。
     pub async fn resize(&self, width: u16, height: u16) -> Result<(), RdpError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
