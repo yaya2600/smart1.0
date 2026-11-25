@@ -77,8 +77,8 @@ export function ChatBody(props: ChatBodyProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // 滚动锚定：贴底跟随、上翻不打扰、切换会话回底。
-  const { containerRef, contentRef, handleScroll, scrollToBottom, showJumpToBottom } =
-    useStickToBottom(activeId);
+  const { containerRef, contentRef, handleScroll, scrollToBottom, showJumpToBottom, unseenCount } =
+    useStickToBottom(activeId, turns.length);
 
   // 首次挂载初始化事件桥；幂等，重复调用安全。
   useEffect(() => {
@@ -233,7 +233,7 @@ export function ChatBody(props: ChatBodyProps) {
                 onClick={scrollToBottom}
               >
                 <IconChevronDown className="i-14" />
-                回到底部
+                {unseenCount > 0 ? `${unseenCount} 条新内容` : "回到底部"}
               </Button>
             ) : null}
           </div>

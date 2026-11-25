@@ -32,3 +32,14 @@ export function distanceToBottom(metrics: ScrollMetrics): number {
 export function isPinnedToBottom(metrics: ScrollMetrics): boolean {
   return distanceToBottom(metrics) < BOTTOM_THRESHOLD_PX;
 }
+
+/**
+ * 上翻期间累计的新轮次数。
+ *
+ * 记下上翻那一刻的轮次总数，用当前总数相减；`null` 表示当前贴底，不计新内容。
+ * 抽成纯函数是为了让「滚上去后收到三条回复，按钮显示 3」这条口径可测。
+ */
+export function countUnseenTurns(currentTurnCount: number, turnCountAtUnpin: number | null): number {
+  if (turnCountAtUnpin === null) return 0;
+  return Math.max(0, currentTurnCount - turnCountAtUnpin);
+}

@@ -6,7 +6,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BOTTOM_THRESHOLD_PX, distanceToBottom, isPinnedToBottom } from "../pages/ai/chat/scrollMetrics.ts";
+import {
+  BOTTOM_THRESHOLD_PX,
+  countUnseenTurns,
+  distanceToBottom,
+  isPinnedToBottom,
+} from "../pages/ai/chat/scrollMetrics.ts";
 
 test("距底部为 0 时贴底", () => {
   assert.equal(isPinnedToBottom({ scrollTop: 900, scrollHeight: 1500, clientHeight: 600 }), true);
@@ -34,4 +39,16 @@ test("上翻到历史中部不再贴底，滚回底部恢复", () => {
 
 test("滚动位置超出极限时不返回负距离", () => {
   assert.equal(distanceToBottom({ scrollTop: 5000, scrollHeight: 1500, clientHeight: 600 }), 0);
+});
+
+test("贴底时不累计未读", () => {
+  assert.equal(countUnseenTurns(7, null), 0);
+});
+
+test("上翻后每到达一轮加一", () => {
+  assert.equal(countUnseenTurns(10, 7), 3);
+});
+
+test("轮次回退时不返回负数", () => {
+  assert.equal(countUnseenTurns(4, 7), 0);
 });

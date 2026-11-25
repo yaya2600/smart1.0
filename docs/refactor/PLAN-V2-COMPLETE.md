@@ -2786,5 +2786,11 @@ test result: ok · 29.87s
   - `memory/MemoryCard.tsx`（69）：单条卡片，状态旗标与元信息，删除由页面回调。
   - `memory/index.tsx` 降到 242：状态、防抖、一次性的「未填目标 ID」黄色提示、关键词本地过滤、软删与写入编排。
   - 单测：新增 `src/lib/aiMemoryData.test.ts`（6 条：全部作用域两种分支 / 单作用域固定键与空键 / 去重保留较新 / 标签兜底 / 时间占位），测试基线 **79 pass**。
-  - 质量门：`tsc --noEmit` 退出 0；`prettier --write` 已跑；六个文件非空行 242 / 189 / 69 / 110 / 93 / 79，全部 < 300。- **下一轮开工点**：AI 面板参考竞品继续优化（Cline / LobeChat / Vercel / OpenHands 已拉源码到 `target/gh/src`）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
+  - 质量门：`tsc --noEmit` 退出 0；`prettier --write` 已跑；六个文件非空行 242 / 189 / 69 / 110 / 93 / 79，全部 < 300。- **第 10 项-F（输入框自动增高 + 未读轮次计数，已完成 2026-11-25）**：
+  - 输入区从「固定 76–200px 可拖拽」改成「一行起步、随内容长高、到 200px 转内部滚动」：新建 `chat/composerSize.ts`（28 非空行，纯函数：44 最小 / 200 最大 / 边框 2px / 夹紧与滚动判定）与 `chat/useComposerAutoSize.ts`（47 非空行，`height:auto` → 读 `scrollHeight` → 写夹紧高度；`ResizeObserver` 只按宽度重算，避免自激循环）。
+  - `components/ui/textarea.tsx` 改 `forwardRef`：React 18 不会把 ref 透传给函数组件，自动增高必须拿到真实元素；全局调用方无需改动。
+  - 「回到底部」按钮升级为未读计数：`scrollMetrics.ts` 加纯函数 `countUnseenTurns`（上翻那刻记轮次基线，`null` 表示贴底不计）；`useStickToBottom.ts` 新签名 `(resetKey, turnCount)` 并暴露 `unseenCount`，切会话 / 滚回底部清零。按钮文案为 `3 条新内容`。
+  - 单测：新增 `src/lib/aiComposerSize.test.ts`（7 条：最小 / 中间 / 最大 / 非法值 / 非法边框 / 滚动边界 / NaN），`aiScroll.test.ts` 追加 3 条未读用例，测试基线 **89 pass**。
+  - 质量门：`tsc --noEmit` 退出 0；`prettier --write` 已跑；`cargo fmt --check` 通过。
+- **下一轮开工点**：AI 面板参考竞品继续优化（Cline / LobeChat / Vercel / OpenHands 已拉源码到 `target/gh/src`）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
 - **候选参考（继续挖）**：LobeChat 命令面板带参数与 `mention` 附件；Cline 任务头上下文窗口 + 「New Task」拆会话；Vercel AI SDK reasoning 折叠与 `message-actions`；OpenHands 事件流时间轴与滚动缓冲；Continue / Cursor 的「apply to editor」式动作替换。

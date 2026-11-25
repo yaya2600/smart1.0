@@ -20,6 +20,7 @@ import { AI_COMPOSER_INPUT_ID } from "./composerFocus.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
 import { ComposerToolbar } from "./ComposerToolbar.tsx";
 import { commandQuery, matchCommands, type ChatCommand } from "./composerCommands.ts";
+import { useComposerAutoSize } from "./useComposerAutoSize.ts";
 import { openModelSettings } from "./SetupGuide.tsx";
 
 /** 输入区入参。 */
@@ -63,6 +64,9 @@ export function ChatComposer(props: ChatComposerProps) {
   // 记查询词而不是布尔值：草稿一变就要重新展开，不能一直藏着。
   const [commandIndex, setCommandIndex] = useState(0);
   const [dismissedQuery, setDismissedQuery] = useState<string | null>(null);
+
+  // 输入框随内容长高；高度上限与最小行高都在 composerSize.ts 里定义。
+  const { ref: composerRef } = useComposerAutoSize(input);
 
   const query = commandQuery(input);
   const commands = query !== null && query !== dismissedQuery ? matchCommands(query) : [];
@@ -184,10 +188,13 @@ export function ChatComposer(props: ChatComposerProps) {
 
         {/* 受控 textarea：值来自仓库草稿，每次输入都写回仓库并持久化，
             因此切页、切会话都不会丢草稿。
-            高度可手动拖拽，边界限制在 76–200px，避免占满整屏。 */}
+            高度由 useComposerAutoSize 写入：一行起步、随内容长高，
+            到 200px 上限转为内部滚动。 */}
         <Textarea
           id={AI_COMPOSER_INPUT_ID}
-          className="max-h-[200px] min-h-[76px] resize-y text-[12.5px]"
+          ref={composerRef}
+          // 高度由钩子命令式写入：一行起步，超过上限转为内部滚动，不手动拖拽。
+          className="min-h-0 resize-none text-[12.5px]"
           value={input}
           onChange={(event) => {
             // 草稿一变就重新允许命令面板，Esc 的关闭只对当次查询有效。
@@ -202,7 +209,6 @@ export function ChatComposer(props: ChatComposerProps) {
               ? "当前指令执行中，可先输入下一条，等结束后发送"
               : "用自然语言下达指令，输入 / 查看快捷命令"
           }
-          rows={3}
           aria-label="AI 指令输入框"
         />
       </div>
