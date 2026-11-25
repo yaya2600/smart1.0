@@ -597,3 +597,52 @@
     animation: none;
   }
 }
+
+/* ============================================================
+   会话全屏：把远程页抬成覆盖内容区的整窗层。
+   上下留出 52px 标题栏与 30px 状态栏：窗口是无边框自绘的，标题栏同时是
+   拖拽区与最小化 / 最大化 / 关闭三键，整窗盖住就变成移不动也关不掉。
+   层级 z-index 75：高于窄屏抽屉态侧栏（70），低于对话框遮罩（80）与 Toast（140）。
+   ============================================================ */
+.remote-page.is-fullscreen {
+  position: fixed;
+  top: 52px;
+  bottom: 30px;
+  left: 0;
+  right: 0;
+  z-index: 75;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--surface);
+}
+/* 只留「退出全屏」：协议标签、新建入口与左侧目标栏在全屏下都没有可用目标 */
+.remote-page.is-fullscreen .panel-head .remote-tabstrip,
+.remote-page.is-fullscreen .remote-create-btn,
+.remote-page.is-fullscreen .remote-split > .remote-pane:first-child {
+  display: none;
+}
+/* 会话栏头只剩「已打开会话」标题与详情/会话切换；全屏没有左栏，详情是死路，整行省掉 */
+.remote-page.is-fullscreen .remote-pane-head {
+  display: none;
+}
+.remote-page.is-fullscreen .panel-head {
+  padding: 8px 14px;
+}
+.remote-page.is-fullscreen .remote-split {
+  grid-template-columns: minmax(0, 1fr);
+  /* 覆盖窄屏媒体查询里的上下两行布局，全屏只有一行 */
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.remote-page.is-fullscreen .remote-pane {
+  border: 0;
+  border-radius: 0;
+  background: var(--surface);
+}
+/* 内容体在全屏里正好铺满，不保留详情视图那种可滚动行为 */
+.remote-page.is-fullscreen .remote-pane-body {
+  overflow: hidden;
+}

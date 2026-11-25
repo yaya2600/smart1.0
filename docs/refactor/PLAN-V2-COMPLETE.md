@@ -2868,3 +2868,16 @@ test result: ok · 29.87s
 - 视觉确认：截运行中的 `SmartLink.exe`（PID 13448）——「全部会话 0 / Windows 0 / Linux 0 / SSH 0 / RDP 0」+「仅在线 0」+ 搜索框 +「＋ 会话」同一行不折行不溢出，搜索框吃满中间余量；SSH 页签「刷新 + ＋ 会话」同行正常；切换页签后旧日志 chip 不再出现（重启后彻底干净）。
 - 质量门：`prettier --check` 五文件通过；`tsc --noEmit` 退出 0；`sessionFilter.test.ts` 7 pass / 0 fail；`cargo fmt --check` 与裸 `cargo check` 通过。纯前端改动，无 Rust 变更。
 - 下一轮开工点：远程页深链终端 / 画面全屏布局细节；AI 面板按竞品继续收口；系统设置集中 LLM / 技能 / MCP 配置。
+### 11.102 第一百一十四轮 · 远程页会话全屏布局（深链直落 + 快捷键）（2026-11-25）
+
+- 工单：「做远程页深链终端/画面全屏布局，或系统设置集中 LLM·技能·MCP 配置」。系统设置五页签（model / skills / mcp / interface / about）已在前面轮次接真实命令（`ai_settings_*` / `skill_*` / `mcp_*`），本轮不重做；执行前半句。
+- 深链直落：`master/src/pages/remote/index.tsx:58` 新增 `fullscreen` 初值 `restoredView?.sessionId != null`——从会话总览 SSH / RDP 页签点「连接」带 sessionId 跳进来即全屏，省一次点击；`index.tsx:79-81` 的 effect 在 `fullscreen` 为真时强制 `setView("session")`，否则会停在左栏已隐藏、只剩空壳的详情视图。
+- 手动开关：`master/src/pages/remote/index.tsx:210-225` 面板头新增「全屏 / 退出全屏」按钮（`variant="soft"`、`aria-pressed`、`title` 带快捷键），图标 `Maximize2` / `Minimize2`；「＋ 会话」加 `remote-create-btn` 类，供全屏时整颗隐藏。
+- 快捷键：`master/src/pages/remote/index.tsx:83-104`，Ctrl+Shift+F（与 AI 面板的 Ctrl+Shift+J 同族，`App.tsx:168-195`）。**捕获阶段**监听（`addEventListener("keydown", handler, true)`）：xterm 的隐藏 textarea 与 `RdpCanvas.handleKeyDown` 都会在冒泡阶段吞键并转发远端，只有先拿到才能可靠切换。表单输入框里的同组合键放行，但 `target.closest(".xterm") !== null` 时不放行（终端焦点下也能退出全屏）。**不用 Esc / F11**：Esc 要发给远端程序，F11 是远端桌面的全屏切换，两个都不能抢。命中后 `preventDefault + stopPropagation`，避免同一次按键继续下发。
+- 布局：`master/src/pages/remote/remote.css:601-648` 新增 `.remote-page.is-fullscreen`——`position: fixed; top: 52px; bottom: 30px; left: 0; right: 0`。窗口是 `decorations(false)`（`master/src-tauri/src/lib.rs:229`），标题栏同时是 `data-tauri-drag-region` 拖拽区与最小化 / 最大化 / 关闭三键，`inset: 0` 会把它一并盖住，变成窗口移不动也关不掉；52 / 30 与 AI 面板全屏（`master/src/components/AiPanel/panel.css:44-53`）同一套高度口径。`z-index: 75`：高于窄屏抽屉态侧栏（`index.css:1780` 的 70），低于对话框遮罩（`index.css` 的 80）与 Toast（140）。
+- 全屏内隐藏项：`remote.css:620-622` 隐藏协议页签、新建按钮与左栏（`.remote-split > .remote-pane:first-child`）；`remote.css:626` 隐藏 `.remote-pane-head`（全屏没有左栏，「详情」是死路，只剩标题与切换，整行省给画面）；`remote.css:629` 收面板头内边距。`.panel-head .remote-tabstrip` 特意收紧到面板头作用域——`master/src/components/remote/SessionPane.tsx:167` 的 SSH「终端 / SFTP」子页签也用 `remote-tabstrip` 类，不收紧会把它一起隐掉。
+- 全屏内容：`remote.css:632` 把 `remote-split` 收成单列单行、gap / padding 归零、内容体禁滚动，终端与 RDP 画面正好铺满。
+- 取舍记录：全屏覆盖整个内容区（含左侧导航与 AI 面板），退出用 Ctrl+Shift+F 或右上「退出全屏」。AI 面板感知的全屏（全屏时保留 AI 侧栏，用 CSS 变量让位）列为候选，不在本轮做——它要跨组件引状态（`AiPanel` 宽度是内联 style，未暴露为变量），超出单模块改动；用户若要把 AI 面板一直留在画面旁边，下一轮再开口径。
+- 已知缺口：`/remote` 没有侧栏入口（§11.98 已并入会话总览），只能由 SSH / RDP 页签「连接」深链进入；要不要加导航入口待用户定。
+- 质量门：`prettier --check src/pages/remote/index.tsx src/pages/remote/remote.css` 通过；`tsc --noEmit` 退出 0；`cargo fmt --check` 通过；裸 `cargo check` 通过（纯前端改动，无 Rust 变更）。视觉验收：headless Chrome + CDP 直开 `/remote` 被本机命令策略拦截，改由用户在运行环境点「全屏」或按 Ctrl+Shift+F 确认。
+- 下一轮开工点：AI 面板按竞品继续收口；验证从 AI 面板齿轮直达系统设置（LLM / 技能 / MCP 已集中）；远程页是否补侧栏入口待定。

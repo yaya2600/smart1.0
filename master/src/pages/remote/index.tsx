@@ -2,7 +2,7 @@
 // 数据只来自 useRemoteTargets 与 remoteApi（内部都是 Tauri 命令），页面不出现 fetch / XHR / WebSocket。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Maximize2, Minimize2, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import {
   Dialog,
@@ -51,6 +51,11 @@ export default function RemotePage() {
   const [preferredSessionId, setPreferredSessionId] = useState<number | null>(
     restoredView?.sessionId ?? null,
   );
+  /**
+   * 会话全屏：从会话总览带 sessionId 深链进来时直接铺满整窗，省掉再点一次「全屏」。
+   * 这里只改布局，不销毁任何会话实例；退出全屏后终端缓冲与画面都保持原样。
+   */
+  const [fullscreen, setFullscreen] = useState(restoredView?.sessionId != null);
   /** 正在发起连接的目标 id；非空时按钮禁用，避免连点建出多个重复会话。 */
   const [connectingId, setConnectingId] = useState<number | null>(null);
   /** 连接锁：setState 是异步的，连点时仅靠 disabled 拦不住第二次点击，用同步 ref 做真锁。 */
@@ -69,6 +74,34 @@ export default function RemotePage() {
   useEffect(() => {
     writeRemoteView({ tab: activeTab, selectedId, sessionId: null });
   }, [activeTab, selectedId]);
+
+  // 进入全屏必定看会话：左栏在全屏下隐藏，停在详情视图只剩一块没有目标的空面板。
+  useEffect(() => {
+    if (fullscreen) setView("session");
+  }, [fullscreen]);
+
+  // 全屏快捷键：Ctrl+Shift+F（与 AI 面板的 Ctrl+Shift+J 同族）。
+  // 必须在捕获阶段监听：xterm 的隐藏 textarea 与 RdpCanvas 都会在冒泡阶段吞掉按键并转发远端，
+  // 只有先拿到 keydown 才能可靠切换全屏。Esc / F11 不能用——那两个要留给远端桌面。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      if (!event.shiftKey) return;
+      if (event.key.toLowerCase() !== "f") return;
+      const target = event.target as HTMLElement | null;
+      if (target !== null) {
+        const tag = target.tagName.toLowerCase();
+        const editable = tag === "input" || tag === "textarea" || target.isContentEditable;
+        // 表单输入框里的同组合键放行；终端键盘区是 xterm 的隐藏 textarea，必须能退出全屏。
+        if (editable && target.closest(".xterm") === null) return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setFullscreen((current) => !current);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   const visibleTargets = api.targets.filter((target) => target.protocol === activeTab);
   const selected = api.targets.find((target) => target.id === selectedId) ?? null;
@@ -164,7 +197,10 @@ export default function RemotePage() {
   const openEdit = (target: RemoteTarget) => setForm({ mode: "edit", target });
 
   return (
-    <section className="panel remote-page" aria-label="远程控制">
+    <section
+      className={fullscreen ? "panel remote-page is-fullscreen" : "panel remote-page"}
+      aria-label="远程控制"
+    >
       {/* 面板头：标题 + 协议标签；新建按钮固定在右上 */}
       <div className="panel-head">
         <div className="panel-title-group">
@@ -172,7 +208,17 @@ export default function RemotePage() {
           <TabStrip active={activeTab} onChange={handleTabChange} />
         </div>
         <div className="panel-actions">
-          <Button type="button" variant="primary" onClick={openCreate}>
+          <Button
+            type="button"
+            variant="soft"
+            aria-pressed={fullscreen}
+            title={fullscreen ? "退出全屏（Ctrl+Shift+F）" : "全屏（Ctrl+Shift+F）"}
+            onClick={() => setFullscreen((current) => !current)}
+          >
+            {fullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+            {fullscreen ? "退出全屏" : "全屏"}
+          </Button>
+          <Button type="button" variant="primary" className="remote-create-btn" onClick={openCreate}>
             <Plus className="size-4" />
             会话
           </Button>
