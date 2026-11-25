@@ -125,7 +125,7 @@ export default function RemotePage() {
       setActiveTab(draft.protocol);
       setSelectedId(id);
       if (editingId === null) {
-        toast("已新建远程连接", "success");
+        toast("已新建会话", "success");
       } else if (secret === null) {
         toast("已保存修改", "success");
       } else {
@@ -174,7 +174,7 @@ export default function RemotePage() {
         <div className="panel-actions">
           <Button type="button" variant="primary" onClick={openCreate}>
             <Plus className="size-4" />
-            新建连接
+            会话
           </Button>
         </div>
       </div>

@@ -42,7 +42,7 @@ export interface RemoteTargetsPanelProps {
   api: RemoteTargetsApi;
   /** 当前页签对应的协议；只展示该协议的目标 */
   protocol: RemoteProtocol;
-  /** 顶部「新建连接 / +SSH / +RDP」的建单请求：非空即打开新建表单 */
+  /** 顶部「新建会话 / ＋会话」的建单请求：非空即打开新建表单 */
   createRequest: RemoteProtocol | null;
   /** 建单请求已消费：清掉父组件的请求值，避免重新挂载时再弹一次 */
   onCreateConsumed: () => void;
@@ -68,7 +68,7 @@ export function RemoteTargetsPanel({
   const connectingRef = useRef(false);
 
   // 顶部的建单请求由父组件持有：非空就开表单，然后立刻回调清空。
-  // 消费式请求可以覆盖「从会话页签点 +SSH → 面板刚挂载」这种情况，
+  // 消费式请求可以覆盖「从会话页签点「＋会话」→ 面板刚挂载」这种情况，
   // 换成递增信号会被挂载那一刻的初始值吃掉。
   useEffect(() => {
     if (createRequest === null) return;
@@ -109,7 +109,7 @@ export function RemoteTargetsPanel({
       if (editingId !== null) await api.updateTarget(id, draft);
       setSelectedId(id);
       if (editingId === null) {
-        toast("已新建远程连接", "success");
+        toast("已新建会话", "success");
       } else if (secret === null) {
         toast("已保存修改", "success");
       } else {

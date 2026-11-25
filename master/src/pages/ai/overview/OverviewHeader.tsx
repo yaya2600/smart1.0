@@ -22,8 +22,8 @@ export interface OverviewHeaderProps {
   onlineCount: number;
   /** 切换页签 */
   switchTab: (tab: OverviewTab) => void;
-  /** 按指定协议新建远程目标；页面负责切到对应页签并弹表单 */
-  onCreateRemote: (protocol: RemoteProtocol) => void;
+  /** 新建会话：传协议则切到该页签；不传则由表单自己选（默认落在 SSH） */
+  onCreateRemote: (protocol?: RemoteProtocol) => void;
   /** 重新读取远程目标列表（仅在 SSH / RDP 页签可用） */
   onRefreshRemote: () => void;
 }
@@ -72,7 +72,7 @@ export function OverviewHeader({
         </div>
       </div>
 
-      {/* 工具区：会话页签是「仅在线 + 搜索 + 新建 SSH / RDP」，远程页签是「刷新 + 新建连接」 */}
+      {/* 工具区：会话页签是「仅在线 + 搜索 + 新建会话」，远程页签是「刷新 + 新建会话」 */}
       <div className="tools">
         {isRemoteTab ? (
           <>
@@ -88,7 +88,7 @@ export function OverviewHeader({
               onClick={() => onCreateRemote(filter.tab as RemoteProtocol)}
             >
               <Plus className="size-4" />
-              新建连接
+              会话
             </Button>
           </>
         ) : (
@@ -125,27 +125,17 @@ export function OverviewHeader({
                 onChange={(event) => setFilter((prev) => ({ ...prev, q: event.target.value }))}
               />
             </div>
-            {/* 新建入口放在搜索后面：待在会话页签也能直接建目标，
-                点击会切到对应协议页签并弹表单，保存后就地看到新目标。 */}
+            {/* SSH / RDP 合并成一个「＋会话」入口：协议在弹窗里选，
+                避免工具栏并排两个按钮；会话页签下也能直接建目标。 */}
             <Button
               type="button"
               size="sm"
               variant="ghost"
-              aria-label="新建 SSH 目标"
-              onClick={() => onCreateRemote("ssh")}
+              aria-label="新建会话"
+              onClick={() => onCreateRemote()}
             >
               <Plus className="size-4" />
-              SSH
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              aria-label="新建 RDP 目标"
-              onClick={() => onCreateRemote("rdp")}
-            >
-              <Plus className="size-4" />
-              RDP
+              会话
             </Button>
           </>
         )}

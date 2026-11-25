@@ -8,7 +8,7 @@ import { IconMonitor } from "../../components/icons";
  * @param title 主文案（必填）
  * @param description 补充说明（可选）
  * @param icon 自定义图标（可选，默认显示器）
- * @param action 主操作（可选，例如「新建连接」）
+ * @param action 主操作（可选，例如「＋会话」）
  */
 export function EmptyState({
   title,

@@ -2842,3 +2842,15 @@ test result: ok · 29.87s
 - 视觉确认：对着运行中的 `SmartLink.exe`（vite 1420 HMR 已生效）截窗口图——工具栏一行呈现「仅在线 / 搜索 / +SSH / +RDP」；点进搜索框并输入字符，边框仍是常态灰色，没有浅蓝描边与光晕，只有底色提亮。
 - 质量门：`tsc --noEmit` 退出 0；`sessionFilter.test.ts` 7 pass / 0 fail；`prettier --check` 四文件全通过；`cargo fmt --check` 与裸 `cargo check` 通过。纯前端改动，无 Rust 变更。
 - 下一轮开工点：远程页深链回归后的终端 / 画面全屏布局细节；AI 面板继续按竞品收口；系统设置集中 LLM / 技能 / MCP 配置。
+### 11.100 第一百一十二轮 · 新建 SSH / RDP 入口合并为「＋会话」（2026-11-25）
+
+- 工单：「新建 SSH、RDP 优化成一个按钮，叫 +会话」。
+- 概览工具栏：`OverviewHeader` 会话页签工具区由「仅在线 + 搜索 + ＋SSH ＋RDP」收成「仅在线 + 搜索 + ＋会话」，一枚 `size="sm" variant="ghost"` 按钮，`aria-label="新建会话"`，点击调 `onCreateRemote()` 不带协议。原因：两个并列按钮让工具栏在一行里挤，且 SSH / RDP 只是同一个表单的两种协议，不该各占一个入口。
+- 协议由弹窗选：`TargetForm` 已有 `remote-seg` 协议分段按钮（SSH / RDP）与 `DEFAULT_PORT`，切协议时端口仍是旧默认值会自动跟随，因此无需新增下拉菜单或第二层弹层；`components/ui/` 也没有 dropdown-menu 原语，不引入新依赖。
+- `onCreateRemote` 签名改 `(protocol?: RemoteProtocol) => void`；`index.tsx` 的 `requestCreateRemote` 默认 `"ssh"`——面板只在 SSH / RDP 页签挂载，从会话页签点「＋会话」必须先落到一个远程页签，落 SSH 后可在弹窗里切 RDP。
+- 命名统一：远程页签右上按钮与远程页深链页的建单按钮文案「新建连接」一并改「会话」，全站只有「＋会话」一个叫法；相关注释（`index.tsx` / `RemoteTargetsPanel.tsx` / `TargetForm.tsx` / `EmptyState.tsx`）同步口径。
+- 弹窗与提示文案同步：`TargetForm` 标题「新建远程连接 / 编辑远程目标」→「新建会话 / 编辑会话」，提交按钮「创建连接」→「创建会话」；两处 Toast「已新建远程连接」→「已新建会话」。保存后仍写 `remote_targets_*`，只是叫法统一。
+- 搜索框：`.search-box` 180px → 200px，合并后腾出的按钮位还给搜索框；注释由「两个新建」改「新建会话」。1120px 媒体查询 `min-width: 150px` 与窄屏铺满规则不变。
+- §11.99 里「工具区一行要塞 +SSH +RDP」与「远程页签新建连接」的描述自本轮起作废，其余（搜索框收窄、去聚焦描边、消费式建单请求）仍有效。
+- 质量门：`prettier --write` 七文件通过；`tsc --noEmit` 退出 0；`sessionFilter.test.ts` 7 pass / 0 fail；`cargo fmt --check` 与裸 `cargo check` 通过。纯前端改动，无 Rust 变更。
+- 下一轮开工点：远程页深链终端 / 画面全屏布局细节；AI 面板按竞品继续收口；系统设置集中 LLM / 技能 / MCP 配置。

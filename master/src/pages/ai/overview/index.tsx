@@ -50,13 +50,15 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
   // 远程目标：会话页签也要拿，因为 SSH / RDP 页签的计数就来自这份列表。
   // 一个 hook 实例服务两个页签，切换页签不重复读库。
   const remote = useRemoteTargets();
-  // 「新建连接」请求：值 = 待建协议，面板打开表单后立刻回调清空。
-  // 不用递增信号，是因为从会话页签点 +SSH 时面板是刚挂载的，
+  // 「新建会话」请求：值 = 待建协议，面板打开表单后立刻回调清空。
+  // 不用递增信号，是因为从会话页签点「＋会话」时面板是刚挂载的，
   // 递增信号会在挂载那一刻被记成「已读」，这次请求就丢了。
   const [createRequest, setCreateRequest] = useState<RemoteProtocol | null>(null);
 
-  /** 按协议新建远程目标：先切到对应页签，表单随面板挂载后自动弹出。 */
-  const requestCreateRemote = (protocol: RemoteProtocol) => {
+  /** 新建会话：不指定协议时默认落 SSH 页签。
+   *  面板只在 SSH / RDP 页签挂载，从会话页签点「＋会话」必须先落到一个远程页签，
+   *  弹窗里的协议分段按钮可随时切到 RDP。 */
+  const requestCreateRemote = (protocol: RemoteProtocol = "ssh") => {
     setFilter((prev) => ({ ...prev, tab: protocol }));
     setCreateRequest(protocol);
   };
@@ -172,7 +174,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
 
   return (
     <section className="sessions" id="sessionsPanel" aria-label="会话与远程目标">
-      {/* 头部持有五个页签与工具区：会话页签给「仅在线 + 搜索」，远程页签给「刷新 + 新建连接」 */}
+      {/* 头部持有五个页签与工具区：会话页签给「仅在线 + 搜索 + 新建会话」，远程页签给「刷新 + 新建会话」 */}
       <OverviewHeader
         filter={filter}
         setFilter={setFilter}

@@ -30,7 +30,7 @@ export interface TargetFormSubmit {
 export interface TargetFormProps {
   /** null 表示新建；传目标表示编辑。 */
   target: RemoteTarget | null;
-  /** 新建时的默认协议：从 SSH / RDP 页签点「新建连接」时带进来；编辑时以目标自身协议为准。 */
+  /** 新建时的默认协议：从 SSH / RDP 页签点「＋会话」时带进来；编辑时以目标自身协议为准。 */
   defaultProtocol?: RemoteProtocol;
   /** 关闭弹窗。 */
   onClose: () => void;
@@ -115,7 +115,7 @@ export function TargetForm({ target, defaultProtocol, onClose, onSubmit }: Targe
     >
       <DialogContent className="remote-form-dialog" showCloseButton={!submitting} aria-busy={submitting}>
         <DialogHeader>
-          <DialogTitle>{editing ? "编辑远程目标" : "新建远程连接"}</DialogTitle>
+          <DialogTitle>{editing ? "编辑会话" : "新建会话"}</DialogTitle>
           <DialogDescription>
             {editing ? "修改地址或备注；密码留空则保持原凭据。" : "保存后可在左侧列表选择并查看详情。"}
           </DialogDescription>
@@ -229,7 +229,7 @@ export function TargetForm({ target, defaultProtocol, onClose, onSubmit }: Targe
               取消
             </Button>
             <Button type="submit" variant="primary" disabled={submitting}>
-              {submitting ? "保存中…" : editing ? "保存修改" : "创建连接"}
+              {submitting ? "保存中…" : editing ? "保存修改" : "创建会话"}
             </Button>
           </DialogFooter>
         </form>
