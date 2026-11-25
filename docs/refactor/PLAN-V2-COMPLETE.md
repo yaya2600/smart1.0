@@ -2292,7 +2292,7 @@ test result: ok · 29.87s
 | B9 新增 `master/src-tauri/src/commands/skills.rs`：技能四命令 + MCP 四命令，全部在 `lib.rs:342-350` `generate_handler!` 注册 | `AI-REMOTE-DESIGN.md §12.7:437`、`PLAN-AI-EXTENSIONS.md §3.6:218-228` | M1.6 / M3.5 | 已完成 |
 | B10 `lib/commands.ts` 联合类型 + 新建 `lib/skillsApi.ts` / `lib/mcpApi.ts`；`lib/panel.ts` 加 `loadAiPanelState / saveAiPanelState` | `AI-REMOTE-DESIGN.md §12.7:438,441` | M1.6 | 已完成 |
 | B11 新建 `pages/remote/` 空壳：`index.tsx` + `TabStrip` + `SplitView` + `Pane` + `EmptyState` | `AI-REMOTE-DESIGN.md §12.7:440` | M1.6 | 已完成 |
-| B12 命名表七条：面板=智能助手、齿轮=模型设置、状态栏=运行日志、远程侧栏=脚本仓库、二级页=长期记忆、侧栏末项=系统设置、五页签=模型服务/技能工具/MCP 服务/界面设置/关于诊断（侧栏六项已改名 `Sidebar.tsx:28-33`；`远程侧栏=脚本仓库` 已落；`状态栏=运行日志` 已落 `App.tsx:132`） | `AI-REMOTE-DESIGN.md §12.6:404-414` | M1.6 | 已完成 |
+| B12 命名表七条：面板=智能助手、齿轮=模型设置、状态栏=运行日志、远程侧栏=脚本仓库、二级页=长期记忆、侧栏末项=系统设置、五页签=模型服务/技能工具/MCP 服务/界面设置/关于诊断（侧栏六项已改名 `Sidebar.tsx:28-33`；`远程侧栏=脚本仓库` 已下线（页面删除，脚本交给 AI）；`状态栏=运行日志` 已落 `App.tsx:132`） | `AI-REMOTE-DESIGN.md §12.6:404-414` | M1.6 | 已完成 |
 | B13 界面设置边界：不承诺主题切换；明确不提供插件 / 远程目标 / 日志级别 / 审计开关 | `AI-REMOTE-DESIGN.md §12.11:514-523` | M1.6 | 已完成 |
 
 #### C 组 · AI 层（M3 / M3.5）
@@ -2807,3 +2807,13 @@ test result: ok · 29.87s
 - `UsageHeader.tsx`（134 非空行）：会话级用量头原本自己写了一套 `WARN_RATIO` / `FULL_RATIO`，与输入框条存在口径漂移风险；改为复用 `contextUsageRatio()` 与共享常量，输入条 / 提示条 / 会话头三处统一。
 - 质量门：`tsc --noEmit` 退出 0；12 份前端测试 **97 pass / 0 fail**；`prettier --check` 全通过；`cargo fmt --all --check` 与裸 `cargo check` 均通过。
 - 下一轮开工点 / 候选参考沿用 §11.95，补充：Cline `CompactTaskButton`（需先加 `ai_compact` 命令，复用 `context_bridge::build_view`）、OpenHands 思考与工具合成单时间轴（需给事件加顺序号）、Continue / Cursor 的「apply to editor」、Vercel `message-actions`；「供应商不可用」暂不进 `ComposerNotices`——`ChatBanners` 已有红条，避免重复。
+### 11.97 第一百零九轮 · 运行日志回归一级菜单，脚本仓库整页下线（2026-11-25）
+
+- 工单：「运行日志 还是放到一级菜单里面去。脚本仓库 界面也不要了，AI要有建立执行删除脚本能力，AI自动处理就行。」
+- 侧栏恢复七项：`Sidebar.tsx` 在「抓取结果」与「系统设置」之间插回「运行日志」（`IconList`）；`App.tsx` 路由表补回 `logs: "/logs"`，状态栏同名快捷入口保留，两处入口不冲突。
+- 脚本仓库整页下线：删除 `pages/Scripts.tsx`、`pages/scripts/` 整个目录（11 个文件：编辑器 / 列表 / 执行面板 / 删除弹窗 / 本地存储 / 编解码 / 草稿 / 输出格式化 / 三个 hook）与 `lib/scriptLibrary.ts` 及其单测；`/scripts` 路由、远程页左栏「工具」分组、`remote.css` 的 `.remote-tools*`、`index.css` 的 `.scripts-*`（含 1180 / 980 / 760 三段响应式）一并清除。
+- 脚本能力交给 AI：`core/src/ai/run.rs` 系统提示新增第 15 条——新建 / 修改用 `workspace_write_file` / `workspace_edit_file` 落到 `scripts/`，执行用 `workspace_shell`（本机）或 `agent_exec`（指定 agent），删除用 `workspace_shell` 执行 `rm` / `del`；不让用户去页面点按钮，也不只贴脚本内容而不落盘。不加确认弹窗 / 接管锁 / 租约。
+- 顺手修复 Select 受控值：`logs/LogPanel.tsx`、`screen/ScreenHeader.tsx` 由 `value={x || undefined}` 改为 `value={x}`，避免受控 / 非受控来回切换告警（第三处 `ScriptRunPanel.tsx` 已随页面删除）。
+- 冒烟与文档：`automatic-test/ui-smoke/ui-smoke-cdp.mjs` 导航表由 9 项改 7 项；`AI-REMOTE-DESIGN.md` §12.6 改「10 项 → 7 项」，脚本仓库去向=删、运行日志去向=回一级菜单；`PLAN-AI-EXTENSIONS.md` 命名表与侧栏行同步。
+- 质量门：`pnpm exec tsc --noEmit` 0 错；前端两份单测 18 pass；`prettier --write` 已跑；`cargo fmt --all -- --check` 通过；`cargo check -p smartlink-core` 通过；CDP 强刷 console 0 条，截图确认侧栏七项且远程页左栏无工具分组。
+- 下一轮开工点：AI 面板继续按竞品优化；profile UI 残留清理；系统设置集中 LLM / 技能 / MCP 配置。

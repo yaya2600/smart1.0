@@ -236,91 +236,6 @@
   background: var(--red);
 }
 
-/* 上下文来源条：五类来源，可折叠。 */
-.ai-context-chips {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
-}
-.ai-context-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 10.5px;
-  font-weight: 650;
-  color: var(--text-3);
-}
-.ai-context-head-btn {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-3);
-  font-size: 10.5px;
-  cursor: pointer;
-}
-.ai-context-head-btn:hover {
-  color: var(--text-2);
-}
-.ai-context-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.ai-context-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--accent-line);
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  white-space: nowrap;
-}
-.ai-context-chip-label {
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ai-context-chip-x {
-  display: inline-flex;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  opacity: 0.65;
-}
-.ai-context-chip-x:hover {
-  opacity: 1;
-}
-.ai-context-empty {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 999px;
-  color: var(--text-3);
-  font-size: 10.5px;
-}
-.ai-context-hint {
-  margin: 0;
-  font-size: 10px;
-  color: var(--text-3);
-}
-
 /* 嵌入态对话的紧凑工具条；标题由面板 Dock 承担，这里只放会话级动作。 */
 .ai-chat-toolbar {
   flex: none;
@@ -349,11 +264,26 @@
   color: var(--accent);
 }
 .ai-attached-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 1px 7px;
   border: 1px solid var(--accent-line);
   border-radius: 999px;
   background: var(--surface);
   color: var(--text-2);
+}
+.ai-attached-x {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.6;
+}
+.ai-attached-x:hover {
+  opacity: 1;
 }
 .ai-attached-note {
   color: var(--text-3);

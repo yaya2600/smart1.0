@@ -1,4 +1,4 @@
-//! 右侧 AI 面板外壳：宽度拖拽、收起竖条、全屏页签、上下文来源与工具活动条。
+//! 右侧 AI 面板外壳：宽度拖拽、收起竖条、全屏页签、上下文采集与工具活动条。
 //!
 //! 状态全部走 `lib/panel.ts`：默认 420 px、范围 360–720、收起 48 px、
 //! 活动条 28 / 160 两档。组件不直接读写 localStorage，也不发任何网络请求。
@@ -12,10 +12,10 @@
 //! B13 边界：面板不提供主题切换、插件、远程目标、日志级别与审计开关；
 //! 这些能力属于系统设置页，不在 AI 面板内重复实现。
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./panel.css";
 import { IconBrandMark } from "../icons.tsx";
-import { ensureAiChatStarted, getAiChatSnapshot, subscribeAiChat } from "../../lib/aiChatStore";
+import { ensureAiChatStarted } from "../../lib/aiChatStore";
 import {
   AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
   AI_PANEL_ACTIVITY_HEIGHT_EXPANDED,
@@ -24,12 +24,7 @@ import {
   saveAiPanelState,
 } from "../../lib/panel";
 import { ActivityStrip } from "./ActivityStrip.tsx";
-import {
-  ContextChips,
-  isAiContextKind,
-  type AiContextKind,
-  type AttachedContextItem,
-} from "./ContextChips.tsx";
+import { isAiContextKind, type AiContextKind, type AttachedContextItem } from "./context.ts";
 import { Dock, type PanelTab } from "./Dock.tsx";
 import AiChatEmbedded from "../../pages/ai/chat/index.tsx";
 import { AiOverviewPanel } from "../../pages/ai/overview/AiOverviewPanel.tsx";
@@ -54,10 +49,6 @@ export default function AiPanel() {
   const [state, setState] = useState(loadAiPanelState);
   const [activeTab, setActiveTab] = useState<PanelTab>("chat");
   const [contextItems, setContextItems] = useState<AttachedContextItem[]>([]);
-
-  // 对话仓库快照：这里只取会话标题给上下文条使用。
-  const snapshot = useSyncExternalStore(subscribeAiChat, getAiChatSnapshot, getAiChatSnapshot);
-  const sessionTitle = snapshot.title || "新会话";
 
   // 拖拽锚点；null 表示当前没有在拖。
   const resizeAnchor = useRef<ResizeAnchor | null>(null);
@@ -141,11 +132,6 @@ export default function AiPanel() {
     );
   };
 
-  /** 移除一个上下文来源；会话来源不会出现在列表里，因此无需特判。 */
-  const removeContext = (kind: AiContextKind) => {
-    setContextItems((prev) => prev.filter((item) => item.kind !== kind));
-  };
-
   // 收起态：只保留 48 px 竖条，点击整条展开。
   if (!state.open) {
     return (
@@ -223,10 +209,7 @@ export default function AiPanel() {
         onTabChange={setActiveTab}
       />
 
-      <div className="ai-panel-body">
-        <ContextChips sessionLabel={sessionTitle} items={contextItems} onRemove={removeContext} />
-        {tabContent}
-      </div>
+      <div className="ai-panel-body">{tabContent}</div>
 
       <ActivityStrip height={state.activityHeight} onToggle={toggleActivity} />
     </aside>

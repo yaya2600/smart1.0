@@ -15,7 +15,6 @@ import { Files } from "./pages/Files";
 import { Screen } from "./pages/Screen";
 import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
-import { Scripts } from "./pages/Scripts";
 import { Logs } from "./pages/Logs";
 import { Loot } from "./pages/Loot";
 import RemotePage from "./pages/remote";
@@ -29,7 +28,7 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 路由键 → HashRouter 路径 的映射（6 个主导航 + 2 个深链路由）。 */
+/** 路由键 → HashRouter 路径 的映射（主导航 7 项；终端 / 文件 / 屏幕等 agent 深链不入表）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
   remote: "/remote",
@@ -37,10 +36,8 @@ const ROUTE_BY_KEY: Record<string, string> = {
   payload: "/payloads",
   loot: "/loot",
   settings: "/settings",
-  // 运行日志（Statusbar 弹层）与脚本仓库（远程页侧栏）不再占主导航，
-  // 仍保留深链路由，供这两处跳转。
+  // 运行日志回归一级菜单；状态栏保留同名快捷入口。
   logs: "/logs",
-  scripts: "/scripts",
 };
 
 /** HashRouter 路径 → 导航键 的反查表，用于侧栏高亮回填。 */
@@ -73,9 +70,7 @@ function StatusBar({ status, onOpenLogs }: { status: ServerStatus; onOpenLogs: (
   const countsKnown = status.connected === true;
   // 计数文案：未知显示 —；已知时 0 也是真实值，照实显示
   const agentCountText = countsKnown ? String(status.agentsActive) : "—";
-  const listenerCountText = countsKnown
-    ? `${status.listenersRunning}/${status.listenersTotal}`
-    : "—";
+  const listenerCountText = countsKnown ? `${status.listenersRunning}/${status.listenersTotal}` : "—";
 
   // 连接态：三种取值必须可区分，避免把「探测中」误读成「未连接」
   let connectionText: string;
@@ -85,9 +80,7 @@ function StatusBar({ status, onOpenLogs }: { status: ServerStatus; onOpenLogs: (
     connectionTitle = "本机 Core 健康检查正常，每 8 秒自动刷新";
   } else if (status.connected === false) {
     connectionText = "Core 未连接";
-    connectionTitle = status.error
-      ? `本机 Core 健康检查失败：${status.error}`
-      : "本机 Core 健康检查失败";
+    connectionTitle = status.error ? `本机 Core 健康检查失败：${status.error}` : "本机 Core 健康检查失败";
   } else {
     connectionText = "Core 探测中";
     connectionTitle = "本机 Core 尚未返回首次健康检查结果";
@@ -123,12 +116,7 @@ function StatusBar({ status, onOpenLogs }: { status: ServerStatus; onOpenLogs: (
         ) : null}
       </div>
       <div className="status-right">
-        <button
-          type="button"
-          className="statusbar-link"
-          aria-label="打开运行日志"
-          onClick={onOpenLogs}
-        >
+        <button type="button" className="statusbar-link" aria-label="打开运行日志" onClick={onOpenLogs}>
           运行日志
         </button>
         <span className="mono">{APP_DISPLAY_VERSION}</span>
@@ -265,7 +253,7 @@ function AppShell() {
     [navigate],
   );
 
-  // 当前高亮导航键：路由反查；未命中（终端 / 文件 / 屏幕 / 深链页）则不高亮任何项
+  // 当前高亮导航键：路由反查；未命中（终端 / 文件 / 屏幕）则不高亮任何项
   const activeKey = KEY_BY_ROUTE[location.pathname] ?? "";
 
   return (
@@ -301,9 +289,7 @@ function AppShell() {
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               <Route path="/payloads" element={<Payloads />} />
-              {/* 脚本仓库：不再占主导航，保留深链供远程页侧栏跳转 */}
-              <Route path="/scripts" element={<Scripts />} />
-              {/* 运行日志：不再占主导航，保留深链供状态栏弹层跳转 */}
+              {/* 运行日志：一级菜单页；状态栏快捷入口也指向这里 */}
               <Route path="/logs" element={<Logs />} />
               {/* 抓取结果：浏览 agent 上传的文件 / 凭据，支持预览与另存 */}
               <Route path="/loot" element={<Loot />} />

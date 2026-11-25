@@ -1,11 +1,17 @@
 // shadcn/ui Input：36px 高、浅底、聚焦品牌蓝描边，与旧 .field input 观感一致。
+// 用 forwardRef 而不是普通函数：首页搜索框要把引用交给页面的 Ctrl+K 聚焦逻辑
+// （React 18 不会把 ref 透传给函数组件，直接写 ref 会丢引用并打印 ref 警告）。
 import * as React from "react";
 import { cn } from "../../lib/utils";
 
 /** 单行输入框；错误态由 aria-invalid 驱动（避免各页面自定义 is-invalid 类）。 */
-export function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+export const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(function Input(
+  { className, type, ...props },
+  ref,
+) {
   return (
     <input
+      ref={ref}
       type={type}
       data-slot="input"
       className={cn(
@@ -20,4 +26,4 @@ export function Input({ className, type, ...props }: React.ComponentProps<"input
       {...props}
     />
   );
-}
+});

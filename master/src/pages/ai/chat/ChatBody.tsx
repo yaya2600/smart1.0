@@ -15,7 +15,7 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AiDistillDialog } from "../../../components/AiDistillDialog";
-import { IconChevronDown, IconMenu } from "../../../components/icons";
+import { IconChevronDown, IconClose, IconMenu } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import {
   ensureAiChatStarted,
@@ -25,11 +25,7 @@ import {
   subscribeAiChat,
 } from "../../../lib/aiChatStore";
 import { isLiveStatus, resolveModel, resolveProvider } from "../../../lib/aiRun";
-import {
-  AI_CONTEXT_KIND_LABELS,
-  type AttachedContextItem,
-} from "../../../components/AiPanel/ContextChips.tsx";
-import { ChatBanners } from "./Banners.tsx";
+import { AI_CONTEXT_KIND_LABELS, type AttachedContextItem } from "../../../components/AiPanel/context.ts";
 import { ChatComposer } from "./Composer.tsx";
 import { QueueTray } from "./QueueTray.tsx";
 import { EmptyChat } from "./EmptyChat.tsx";
@@ -198,14 +194,6 @@ export function ChatBody(props: ChatBodyProps) {
         ) : null}
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <ChatBanners
-            aiUnavailable={aiUnavailable}
-            providerUnavailable={providerUnavailable}
-            statusError={statusError}
-            statusLoading={statusLoading}
-            onRefresh={handleRefresh}
-          />
-
           <UsageHeader turns={turns} />
 
           <div className="relative flex min-h-0 flex-1 flex-col">
@@ -246,6 +234,20 @@ export function ChatBody(props: ChatBodyProps) {
                 {attachedContext.map((item) => (
                   <span className="ai-attached-chip" key={item.kind}>
                     {AI_CONTEXT_KIND_LABELS[item.kind]}：{item.label}
+                    {/* 面板顶部那条常驻来源条已去掉，清除入口收在这里：
+                        与来源页共用同一个 window 事件，label 为空串即移除。 */}
+                    <button
+                      type="button"
+                      className="ai-attached-x"
+                      aria-label={`移除${AI_CONTEXT_KIND_LABELS[item.kind]}`}
+                      onClick={() =>
+                        window.dispatchEvent(
+                          new CustomEvent("smartlink:ai-context", { detail: { kind: item.kind, label: "" } }),
+                        )
+                      }
+                    >
+                      <IconClose className="i-12" />
+                    </button>
                   </span>
                 ))}
               </div>
@@ -267,6 +269,7 @@ export function ChatBody(props: ChatBodyProps) {
             attachedContext={attachedContext}
             usage={latestUsage}
             lastTurnId={turns.length > 0 ? turns[turns.length - 1].id : null}
+            aiStatus={{ aiUnavailable, providerUnavailable, statusError }}
           />
         </div>
       </div>

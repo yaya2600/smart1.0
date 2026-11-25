@@ -216,7 +216,7 @@ export function IconFile(props: IconProps) {
   );
 }
 
-/** 脚本仓库（尖括号）。 */
+/** 代码（尖括号）。 */
 export function IconCode(props: IconProps) {
   return (
     <LineIcon {...props}>

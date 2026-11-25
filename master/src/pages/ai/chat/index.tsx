@@ -6,7 +6,7 @@
 //! 两者共用 ChatBody，仓库能力（会话列表、草稿、模型、流式 token、工具卡片）
 //! 完全一致，不存在两套状态。
 
-import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
+import type { AttachedContextItem } from "../../../components/AiPanel/context.ts";
 import { ChatBody } from "./ChatBody.tsx";
 
 /** 整页对话面板（保留原命名导出，兼容 pages/AiChat.tsx）。 */

@@ -2,9 +2,7 @@
 // 数据只来自 useRemoteTargets 与 remoteApi（内部都是 Tauri 命令），页面不出现 fetch / XHR / WebSocket。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { Pencil, Play, Plus, Trash2 } from "lucide-react";
-import { IconFolder, IconList } from "../../components/icons";
 import { Button } from "../../components/ui/button";
 import {
   Dialog,
@@ -33,7 +31,7 @@ type FormState = { mode: "create" } | { mode: "edit"; target: RemoteTarget };
 type DetailView = "detail" | "session";
 
 /**
- * 远程页「现场记忆」：点侧栏工具跳到脚本仓库 / 运行日志时本页会被卸载，
+ * 远程页「现场记忆」：切到运行日志等一级页时本页会被卸载，
  * 返回时必须还原页签与选中目标，否则用户每次都得重新找一遍。
  * 用 sessionStorage（随窗口关闭清空），不用 localStorage，避免跨次启动记住一个已被删除的 id。
  */
@@ -65,7 +63,7 @@ function protocolLabel(protocol: RemoteTarget["protocol"]): string {
 /** 远程控制页入口。 */
 export default function RemotePage() {
   // 先还原一次「上次停在哪个页签、选中哪个目标」，再交给 useState 接管；
-  // 从脚本仓库 / 运行日志返回时页面是重挂载的，这一步保证选中态不丢。
+  // 从运行日志等页面返回时页面是重挂载的，这一步保证选中态不丢。
   const [restoredView] = useState(readStoredView);
   const [activeTab, setActiveTab] = useState<RemoteTabKey>(restoredView?.tab ?? "ssh");
   const [selectedId, setSelectedId] = useState<number | null>(restoredView?.selectedId ?? null);
@@ -82,8 +80,6 @@ export default function RemotePage() {
   const toast = useToast();
   const api = useRemoteTargets();
 
-  const navigate = useNavigate();
-
   /** 会话区消费掉待选 id 后回写；保持引用稳定，避免 SessionPane 的 effect 因父页重渲染反复触发。 */
   const handlePreferredConsumed = useCallback(() => setPreferredSessionId(null), []);
 
@@ -98,7 +94,6 @@ export default function RemotePage() {
 
   const visibleTargets = api.targets.filter((target) => target.protocol === activeTab);
   const selected = api.targets.find((target) => target.id === selectedId) ?? null;
-
 
   // 远程页 → AI 上下文：左侧选中的目标变化时上报显示名，供右侧面板标注来源。
   // 依赖显示名而不是对象引用，避免列表刷新后同一目标重复上报。
@@ -211,8 +206,13 @@ export default function RemotePage() {
           <Pane
             title="目标"
             actions={
-              <Button type="button" size="sm" variant="ghost" disabled={api.loading}
-                onClick={() => void api.reload().catch(() => undefined)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={api.loading}
+                onClick={() => void api.reload().catch(() => undefined)}
+              >
                 {api.loading ? "刷新中…" : "刷新"}
               </Button>
             }
@@ -226,8 +226,16 @@ export default function RemotePage() {
               <p className="remote-hint">正在读取远程目标…</p>
             ) : visibleTargets.length === 0 ? (
               <EmptyState
-                title={api.targets.length === 0 ? "还没有保存的远程目标" : `当前 ${activeTab.toUpperCase()} 页签没有目标`}
-                description={api.targets.length === 0 ? "新建一个 SSH 或 RDP 目标，地址与凭据会保存在本机。" : "切换到另一个协议，或新建一个连接。"}
+                title={
+                  api.targets.length === 0
+                    ? "还没有保存的远程目标"
+                    : `当前 ${activeTab.toUpperCase()} 页签没有目标`
+                }
+                description={
+                  api.targets.length === 0
+                    ? "新建一个 SSH 或 RDP 目标，地址与凭据会保存在本机。"
+                    : "切换到另一个协议，或新建一个连接。"
+                }
                 action={
                   <Button type="button" variant="primary" onClick={openCreate}>
                     <Plus className="size-4" />
@@ -244,31 +252,6 @@ export default function RemotePage() {
                 onDelete={setDeleteTarget}
               />
             )}
-            {/* 工具分组：脚本仓库与运行日志已从主导航移到远程页侧栏，入口贴目标列表下方； */}
-            {/* 目标列表短时由 margin-top:auto 压到栏底，长时跟随列表滚动，不遮挡内容。 */}
-            <nav className="remote-tools" aria-label="工具">
-              <h4 className="remote-tools-title">工具</h4>
-              <Button
-                type="button"
-                variant="ghost"
-                className="remote-tool-btn"
-                aria-label="打开脚本仓库"
-                onClick={() => navigate("/scripts")}
-              >
-                <IconFolder className="size-4" />
-                脚本仓库
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                className="remote-tool-btn"
-                aria-label="打开运行日志"
-                onClick={() => navigate("/logs")}
-              >
-                <IconList className="size-4" />
-                运行日志
-              </Button>
-            </nav>
           </Pane>
         }
         right={
@@ -276,10 +259,20 @@ export default function RemotePage() {
             title={view === "session" ? "已打开会话" : "详情"}
             actions={
               <div className="remote-view-switch">
-                <Button type="button" size="sm" variant={view === "detail" ? "soft" : "ghost"} onClick={() => setView("detail")}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={view === "detail" ? "soft" : "ghost"}
+                  onClick={() => setView("detail")}
+                >
                   详情
                 </Button>
-                <Button type="button" size="sm" variant={view === "session" ? "soft" : "ghost"} onClick={() => setView("session")}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={view === "session" ? "soft" : "ghost"}
+                  onClick={() => setView("session")}
+                >
                   会话
                 </Button>
               </div>
@@ -292,20 +285,31 @@ export default function RemotePage() {
                 connecting={connectingId !== null}
               />
             ) : selected === null ? (
-              <EmptyState title="从左侧选择一个目标" description="选中后在这里查看地址、凭据状态，并编辑或删除目标。" />
+              <EmptyState
+                title="从左侧选择一个目标"
+                description="选中后在这里查看地址、凭据状态，并编辑或删除目标。"
+              />
             ) : (
               <div className="remote-detail">
                 <div className="remote-detail-head">
                   <div className="remote-detail-title-block">
                     <h4 className="remote-detail-title">{targetDisplayTitle(selected)}</h4>
                     <div className="remote-detail-sub">
-                      <span className={`remote-proto-badge is-${selected.protocol}`}>{protocolLabel(selected.protocol)}</span>
-                      <span className="mono">{selected.host}:{selected.port}</span>
+                      <span className={`remote-proto-badge is-${selected.protocol}`}>
+                        {protocolLabel(selected.protocol)}
+                      </span>
+                      <span className="mono">
+                        {selected.host}:{selected.port}
+                      </span>
                     </div>
                   </div>
                   <div className="remote-detail-actions">
-                    <Button type="button" variant="primary" disabled={connectingId !== null}
-                      onClick={() => void handleConnect(selected)}>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      disabled={connectingId !== null}
+                      onClick={() => void handleConnect(selected)}
+                    >
                       <Play className="size-4" />
                       {connectingId === selected.id ? "连接中…" : "连接"}
                     </Button>
@@ -313,25 +317,48 @@ export default function RemotePage() {
                       <Pencil className="size-4" />
                       编辑
                     </Button>
-                    <Button type="button" size="icon" variant="danger-soft" title="删除目标"
-                      aria-label={`删除 ${targetDisplayTitle(selected)}`} onClick={() => setDeleteTarget(selected)}>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="danger-soft"
+                      title="删除目标"
+                      aria-label={`删除 ${targetDisplayTitle(selected)}`}
+                      onClick={() => setDeleteTarget(selected)}
+                    >
                       <Trash2 className="size-4" />
                     </Button>
                   </div>
                 </div>
 
                 <dl className="remote-facts">
-                  <div><dt>主机</dt><dd className="mono">{selected.host}</dd></div>
-                  <div><dt>端口</dt><dd className="mono">{selected.port}</dd></div>
-                  <div><dt>用户名</dt><dd className="mono">{selected.username !== "" ? selected.username : "—"}</dd></div>
+                  <div>
+                    <dt>主机</dt>
+                    <dd className="mono">{selected.host}</dd>
+                  </div>
+                  <div>
+                    <dt>端口</dt>
+                    <dd className="mono">{selected.port}</dd>
+                  </div>
+                  <div>
+                    <dt>用户名</dt>
+                    <dd className="mono">{selected.username !== "" ? selected.username : "—"}</dd>
+                  </div>
                   <div>
                     <dt>凭据</dt>
                     <dd className="remote-cred">
-                      <span className={selected.credentialRef !== null ? "remote-cred-dot is-ready" : "remote-cred-dot"} aria-hidden="true" />
+                      <span
+                        className={
+                          selected.credentialRef !== null ? "remote-cred-dot is-ready" : "remote-cred-dot"
+                        }
+                        aria-hidden="true"
+                      />
                       {selected.credentialRef !== null ? "已存凭据" : "未存凭据"}
                     </dd>
                   </div>
-                  <div><dt>最近使用</dt><dd>{formatLastUsedLabel(selected.lastUsedAtMs) ?? "从未使用"}</dd></div>
+                  <div>
+                    <dt>最近使用</dt>
+                    <dd>{formatLastUsedLabel(selected.lastUsedAtMs) ?? "从未使用"}</dd>
+                  </div>
                 </dl>
               </div>
             )}
@@ -351,7 +378,12 @@ export default function RemotePage() {
 
       {/* 删除二次确认：不使用 window.confirm */}
       {deleteTarget !== null ? (
-        <Dialog open onOpenChange={(next) => { if (!next && !deleting) setDeleteTarget(null); }}>
+        <Dialog
+          open
+          onOpenChange={(next) => {
+            if (!next && !deleting) setDeleteTarget(null);
+          }}
+        >
           <DialogContent className="remote-delete-dialog" showCloseButton={!deleting} aria-busy={deleting}>
             <DialogHeader>
               <DialogTitle>删除远程目标</DialogTitle>
@@ -359,13 +391,20 @@ export default function RemotePage() {
             </DialogHeader>
             <div className="remote-delete-target">
               <span className="remote-delete-name">{targetDisplayTitle(deleteTarget)}</span>
-              <span className="mono">{deleteTarget.host}:{deleteTarget.port}</span>
+              <span className="mono">
+                {deleteTarget.host}:{deleteTarget.port}
+              </span>
             </div>
             <DialogFooter>
               <Button type="button" variant="ghost" disabled={deleting} onClick={() => setDeleteTarget(null)}>
                 取消
               </Button>
-              <Button type="button" variant="danger" disabled={deleting} onClick={() => void handleConfirmDelete()}>
+              <Button
+                type="button"
+                variant="danger"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+              >
                 {deleting ? "删除中…" : "确认删除"}
               </Button>
             </DialogFooter>

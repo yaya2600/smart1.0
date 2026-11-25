@@ -78,9 +78,8 @@ export function LogPanel() {
     fileNameRef.current = fileName;
   }, [fileName]);
 
-
   // 日志页 → AI 上下文：选中的日志文件变化时上报文件名，供右侧面板标注来源。
-  // 形状照 ContextChips 接收端：{ kind: "log", label }。
+  // 形状照 AiPanel/context.ts 接收端：{ kind: "log", label }。
   useEffect(() => {
     if (!fileName) return;
     window.dispatchEvent(
@@ -240,9 +239,7 @@ export function LogPanel() {
       {/* 面板头：标题 + 级别页签 + 文件选择 + 搜索 + 暂停 / 清屏 */}
       <div className="panel-head">
         <div className="panel-title-group">
-          <span className="panel-title">
-            日志文件
-          </span>
+          <span className="panel-title">日志文件</span>
           <div className="segmented" role="tablist" aria-label="按日志级别筛选">
             {LEVEL_TABS.map((tab) => (
               <button
@@ -259,7 +256,7 @@ export function LogPanel() {
           </div>
         </div>
         <div className="panel-actions">
-          <Select value={fileName || undefined} onValueChange={setFileName}>
+          <Select value={fileName} onValueChange={setFileName}>
             <SelectTrigger className="h-8 w-[210px] text-[11.5px]" aria-label="选择日志文件">
               <SelectValue placeholder="暂无日志文件" />
             </SelectTrigger>

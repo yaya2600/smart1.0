@@ -69,6 +69,53 @@ test("两种语气都给出「新会话」这一条实际动作", () => {
   assert.equal(buildComposerNotices(usage(1200, 1000))[0].action, "newConversation");
 });
 
+test("配置问题走同一条提示通道：没供应商给出去设置入口", () => {
+  const notices = buildComposerNotices(undefined, {
+    aiUnavailable: true,
+    providerUnavailable: false,
+    statusError: null,
+  });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].key, "ai-unavailable");
+  assert.equal(notices[0].tone, "warn");
+  assert.equal(notices[0].action, "openModelSettings");
+});
+
+test("缺密钥是黄色提醒，读取失败是红色并带重试", () => {
+  const missing = buildComposerNotices(undefined, {
+    aiUnavailable: false,
+    providerUnavailable: true,
+    statusError: null,
+  });
+  assert.equal(missing[0].tone, "warn");
+  assert.equal(missing[0].action, "openModelSettings");
+
+  const failed = buildComposerNotices(undefined, {
+    aiUnavailable: false,
+    providerUnavailable: false,
+    statusError: "连接超时",
+  });
+  assert.equal(failed[0].tone, "danger");
+  assert.equal(failed[0].action, "retryStatus");
+  assert.match(failed[0].text, /连接超时/);
+});
+
+test("状态正常时保持安静，配置提示排在上下文提示之前", () => {
+  assert.deepEqual(
+    buildComposerNotices(undefined, { aiUnavailable: false, providerUnavailable: false, statusError: null }),
+    [],
+  );
+
+  const both = buildComposerNotices(usage(900, 1000), {
+    aiUnavailable: true,
+    providerUnavailable: false,
+    statusError: null,
+  });
+  assert.equal(both.length, 2);
+  assert.equal(both[0].key, "ai-unavailable");
+  assert.equal(both[1].key, "context-warn");
+});
+
 test("常量关系固定：警戒线低于预算线", () => {
   assert.ok(CONTEXT_WARN_RATIO < CONTEXT_FULL_RATIO);
 });

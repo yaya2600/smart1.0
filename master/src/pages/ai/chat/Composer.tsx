@@ -9,21 +9,22 @@ import { Textarea } from "../../../components/ui/textarea";
 import { useToast } from "../../../components/ui/toast";
 import {
   regenerateAiTurn,
+  refreshAiStatus,
   sendAiInstruction,
   setAiChatInput,
   startNewAiConversation,
   stopActiveAiRun,
 } from "../../../lib/aiChatStore";
-import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
+import type { AttachedContextItem } from "../../../components/AiPanel/context.ts";
 import type { AiProvider, UsageSummary } from "../../../lib/aiRunTypes";
 import { AI_COMPOSER_INPUT_ID } from "./composerFocus.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
 import { ComposerNotices } from "./ComposerNotices.tsx";
-import { buildComposerNotices } from "./composerNotices.ts";
+import { buildComposerNotices, type AiStatusInput } from "./composerNotices.ts";
 import { ComposerToolbar } from "./ComposerToolbar.tsx";
 import { commandQuery, matchCommands, type ChatCommand } from "./composerCommands.ts";
 import { useComposerAutoSize } from "./useComposerAutoSize.ts";
-import { openModelSettings } from "./SetupGuide.tsx";
+import { openModelSettings } from "./openModelSettings.ts";
 
 /** 输入区入参。 */
 export interface ChatComposerProps {
@@ -51,6 +52,8 @@ export interface ChatComposerProps {
   usage?: UsageSummary;
   /** 最后一条轮次 id；`/retry` 用它重新执行原指令。 */
   lastTurnId?: string | null;
+  /** 对话页算好的 AI 状态；配置问题在输入框上方提示，不再另设引导卡。 */
+  aiStatus?: AiStatusInput;
 }
 
 /** 输入区本体。 */
@@ -156,8 +159,11 @@ export function ChatComposer(props: ChatComposerProps) {
       {/* 系统提示条放在占用条之上：上下文将满时先给一句人话和去向，
           而不是让用户自己去读进度条颜色。没有用量或未达阈值时整块不渲染。 */}
       <ComposerNotices
-        notices={buildComposerNotices(props.usage)}
+        notices={buildComposerNotices(props.usage, props.aiStatus)}
         onNewConversation={startNewAiConversation}
+        onOpenSettings={openModelSettings}
+        onRetry={() => void refreshAiStatus()}
+        statusLoading={statusLoading}
       />
 
       {/* 用量条紧贴输入框上方：发送前能看到当前会话已吃掉多少上下文预算。 */}
@@ -213,11 +219,7 @@ export function ChatComposer(props: ChatComposerProps) {
           }}
           onKeyDown={handleKeyDown}
           // 运行中仍允许输入：用户可以先写下一条，等当前 run 结束再发送。
-          placeholder={
-            running
-              ? "当前指令执行中，可先输入下一条，等结束后发送"
-              : "用自然语言下达指令，输入 / 查看快捷命令"
-          }
+          placeholder={running ? "当前指令执行中，可先输入下一条，等结束后发送" : "用自然语言下达指令"}
           aria-label="AI 指令输入框"
         />
       </div>

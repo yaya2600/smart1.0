@@ -10,7 +10,7 @@
 //! - activeTurnOf 保证一个会话最多只有一个在途 run；
 //! - 所有异步回调在落地前重新按 id 查找轮次，避免中途被删除后写回幽灵数据。
 
-import type { AttachedContextItem } from "../../../components/AiPanel/ContextChips.tsx";
+import type { AttachedContextItem } from "../../../components/AiPanel/context.ts";
 import { AI_CHAT_QUEUE_LIMIT } from "../chatState/constants.ts";
 import { titleFromInstruction } from "../chatState/index.ts";
 import type { AiConversation, ChatTurn } from "../chatState/types.ts";

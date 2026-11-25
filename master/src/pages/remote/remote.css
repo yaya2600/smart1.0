@@ -1,11 +1,20 @@
 /* 远程控制页样式：协议标签、目标卡片、右侧详情、表单与删除确认。
    颜色只取 index.css 的语义 token，不在本文件写死色值。 */
 
-.remote-page { flex: 1 1 auto; min-height: 0; }
+.remote-page {
+  flex: 1 1 auto;
+  min-height: 0;
+}
 
 /* 顶部协议标签 */
-.remote-tabstrip { display: inline-flex; align-items: center; gap: 4px; }
-.remote-tabstrip .remote-tab { min-width: 56px; }
+.remote-tabstrip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.remote-tabstrip .remote-tab {
+  min-width: 56px;
+}
 .remote-tabstrip .remote-tab.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-line);
@@ -41,9 +50,24 @@
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
 }
-.remote-pane-title { margin: 0; font-size: 12px; font-weight: 650; color: var(--navy); }
-.remote-pane-actions { display: inline-flex; align-items: center; gap: 6px; }
-.remote-pane-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.remote-pane-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--navy);
+}
+.remote-pane-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.remote-pane-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
 
 /* 空态 */
 .remote-empty {
@@ -56,24 +80,59 @@
   padding: 24px;
   text-align: center;
 }
-.remote-empty-icon { display: inline-flex; color: var(--text-3); }
-.remote-empty-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-2); }
-.remote-empty-desc { margin: 0; max-width: 28em; font-size: 12px; line-height: 1.6; color: var(--text-3); }
-.remote-empty-action { margin-top: 6px; }
+.remote-empty-icon {
+  display: inline-flex;
+  color: var(--text-3);
+}
+.remote-empty-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.remote-empty-desc {
+  margin: 0;
+  max-width: 28em;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.remote-empty-action {
+  margin-top: 6px;
+}
 
 /* 目标列表与卡片 */
-.remote-target-list { margin: 0; padding: 8px; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.remote-target-list {
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .remote-target {
   position: relative;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
-.remote-target:hover { border-color: var(--line-strong); background: var(--surface-2); }
-.remote-target.is-selected { border-color: var(--accent-line); background: var(--accent-soft); }
-.remote-target.is-selected:hover { background: var(--accent-soft); }
-.remote-target.is-selected .remote-target-title { color: var(--accent-strong); }
+.remote-target:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+.remote-target.is-selected {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.remote-target.is-selected:hover {
+  background: var(--accent-soft);
+}
+.remote-target.is-selected .remote-target-title {
+  color: var(--accent-strong);
+}
 
 /* 卡片主体是 Button：覆盖全局按钮的居中 / 单行 / 固定高度，改成纵向卡片 */
 .remote-target .remote-target-main {
@@ -94,10 +153,21 @@
   color: var(--text);
   box-shadow: none;
 }
-.remote-target .remote-target-main:hover { background: transparent; }
-.remote-target .remote-target-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.remote-target .remote-target-main:hover {
+  background: transparent;
+}
+.remote-target .remote-target-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 
-.remote-target-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.remote-target-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
 .remote-target-title {
   min-width: 0;
   overflow: hidden;
@@ -107,12 +177,32 @@
   font-weight: 650;
   color: var(--text);
 }
-.remote-target-address { font-size: 11.5px; color: var(--text-2); }
-.remote-target-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--text-3); }
-.remote-target-last { color: var(--text-3); font-size: 11px; }
+.remote-target-address {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.remote-target-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.remote-target-last {
+  color: var(--text-3);
+  font-size: 11px;
+}
 
 /* 卡片右上操作区：绝对定位，避免与主按钮形成嵌套按钮 */
-.remote-target-actions { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 4px; }
+.remote-target-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 
 /* 协议徽章 */
 .remote-proto-badge {
@@ -127,23 +217,85 @@
   font-weight: 650;
   letter-spacing: 0.02em;
 }
-.remote-proto-badge.is-ssh { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent-line); }
-.remote-proto-badge.is-rdp { color: var(--amber); background: var(--amber-soft); border-color: var(--amber-soft); }
+.remote-proto-badge.is-ssh {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.remote-proto-badge.is-rdp {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: var(--amber-soft);
+}
 
 /* 凭据状态：绿点=已存，灰点=未存 */
-.remote-cred { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-2); }
-.remote-cred-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
-.remote-cred-dot.is-ready { background: var(--green); box-shadow: 0 0 0 2px var(--green-soft); }
+.remote-cred {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.remote-cred-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+.remote-cred-dot.is-ready {
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--green-soft);
+}
 
-.remote-hint { margin: 0; padding: 12px; font-size: 12px; color: var(--text-3); }
+.remote-hint {
+  margin: 0;
+  padding: 12px;
+  font-size: 12px;
+  color: var(--text-3);
+}
 
 /* 右侧详情 */
-.remote-detail { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
-.remote-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.remote-detail-title-block { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.remote-detail-title { margin: 0; font-size: 16px; font-weight: 650; color: var(--navy); overflow-wrap: anywhere; }
-.remote-detail-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--text-2); }
-.remote-detail-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.remote-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+}
+.remote-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.remote-detail-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.remote-detail-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--navy);
+  overflow-wrap: anywhere;
+}
+.remote-detail-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.remote-detail-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 
 .remote-facts {
   margin: 0;
@@ -155,8 +307,17 @@
   border: 1px solid var(--line);
   border-radius: var(--r-md);
 }
-.remote-facts dt { margin: 0 0 3px; font-size: 11px; color: var(--text-3); }
-.remote-facts dd { margin: 0; font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
+.remote-facts dt {
+  margin: 0 0 3px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.remote-facts dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
 .remote-detail-note {
   margin: 0;
   padding: 10px 12px;
@@ -168,13 +329,34 @@
 }
 
 /* 新建 / 编辑表单 */
-.remote-form-dialog { width: calc(100% - 32px); max-width: 460px; }
-.remote-form { display: flex; flex-direction: column; gap: 12px; }
-.remote-field { display: flex; flex-direction: column; gap: 6px; flex: 1 1 0; min-width: 0; }
+.remote-form-dialog {
+  width: calc(100% - 32px);
+  max-width: 460px;
+}
+.remote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.remote-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+}
 .remote-field > label,
 .remote-field-label,
-.remote-password-head label { font-size: 12px; font-weight: 600; color: var(--text-2); }
-.remote-field-row { display: flex; align-items: flex-start; gap: 10px; }
+.remote-password-head label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.remote-field-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
 .remote-seg {
   display: inline-flex;
   align-items: center;
@@ -185,16 +367,35 @@
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
 }
-.remote-seg .remote-seg-btn { min-width: 64px; border-color: transparent; background: transparent; color: var(--text-2); }
+.remote-seg .remote-seg-btn {
+  min-width: 64px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+}
 .remote-seg .remote-seg-btn.is-active {
   background: var(--surface);
   border-color: var(--accent-line);
   color: var(--accent-strong);
   box-shadow: var(--shadow-1);
 }
-.remote-password-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.remote-password-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
-.remote-password-toggle label { font-weight: 500; cursor: pointer; }
+.remote-password-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.remote-password-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.remote-password-toggle label {
+  font-weight: 500;
+  cursor: pointer;
+}
 .remote-form-error {
   margin: 0;
   padding: 8px 10px;
@@ -206,7 +407,10 @@
 }
 
 /* 删除二次确认 */
-.remote-delete-dialog { width: calc(100% - 32px); max-width: 420px; }
+.remote-delete-dialog {
+  width: calc(100% - 32px);
+  max-width: 420px;
+}
 .remote-delete-target {
   display: flex;
   flex-direction: column;
@@ -218,7 +422,12 @@
   font-size: 12px;
   color: var(--text-2);
 }
-.remote-delete-name { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.remote-delete-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
 
 /* 窄屏：分栏改为上下堆叠，列表在上、详情在下 */
 @media (max-width: 900px) {
@@ -230,7 +439,11 @@
 }
 
 /* 详情 / 会话 视图切换 */
-.remote-view-switch { display: inline-flex; align-items: center; gap: 4px; }
+.remote-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 
 /* 已打开会话：标签条 + 画面舞台 */
 .remote-session-tabs {
@@ -250,10 +463,17 @@
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
 }
-.remote-session-tab:hover { border-color: var(--line-strong); }
-.remote-session-tab.is-selected { border-color: var(--accent-line); background: var(--accent-soft); }
+.remote-session-tab:hover {
+  border-color: var(--line-strong);
+}
+.remote-session-tab.is-selected {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
 
 /* 标签主体是 Button：覆盖全局按钮的居中与固定高度，改成横向信息条 */
 .remote-session-tab .remote-session-main {
@@ -270,7 +490,9 @@
   font-weight: 400;
   box-shadow: none;
 }
-.remote-session-tab .remote-session-main:hover { background: transparent; }
+.remote-session-tab .remote-session-main:hover {
+  background: transparent;
+}
 .remote-session-name {
   max-width: 180px;
   overflow: hidden;
@@ -278,11 +500,26 @@
   white-space: nowrap;
   font-size: 12px;
 }
-.remote-session-state { flex: none; font-size: 11px; color: var(--text-3); }
-.remote-session-state.is-connecting { color: var(--amber); }
-.remote-session-state.is-ready { color: var(--green); }
-.remote-session-state.is-failed { color: var(--red); }
-.remote-session-close { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); }
+.remote-session-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.remote-session-state.is-connecting {
+  color: var(--amber);
+}
+.remote-session-state.is-ready {
+  color: var(--green);
+}
+.remote-session-state.is-failed {
+  color: var(--red);
+}
+.remote-session-close {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+}
 
 /* 画面舞台：flex-basis 取 0，xterm / canvas 只按容器高度布局，不会被内容撑大 */
 .remote-session-stage {
@@ -306,9 +543,15 @@
   outline: none;
   background: var(--surface);
 }
-.rdp-canvas-host:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.rdp-canvas-host:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
 /* 宽高由 RdpCanvas 按帧比例写成内联像素值，这里只保证不被 flex 拉伸 */
-.rdp-canvas { flex: 0 0 auto; display: block; cursor: default; }
+.rdp-canvas {
+  flex: 0 0 auto;
+  display: block;
+  cursor: default;
+}
 .rdp-placeholder {
   position: absolute;
   inset: 0;
@@ -318,60 +561,6 @@
   font-size: 12px;
   color: var(--text-3);
   pointer-events: none;
-}
-
-/* 工具分组：脚本仓库与运行日志从主导航收回左栏底部。
-   margin-top:auto 让目标列表较短时这一组贴住栏底；列表变长时它自然跟在后面随内容滚动。 */
-.remote-tools {
-  flex: none;
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px;
-  border-top: 1px solid var(--line);
-}
-.remote-tools-title {
-  margin: 0;
-  padding: 0 4px;
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  color: var(--text-3);
-}
-
-/* 入口是 ghost Button：覆盖全局的居中 / 固定高度，改成左对齐的通栏行 */
-.remote-tools .remote-tool-btn {
-  width: 100%;
-  height: auto;
-  justify-content: flex-start;
-  gap: 8px;
-  padding: 7px 8px;
-  background: transparent;
-  border-color: transparent;
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  font-weight: 500;
-  text-align: left;
-}
-.remote-tools .remote-tool-btn:hover {
-  background: var(--surface-2);
-  border-color: var(--line);
-  color: var(--text);
-}
-.remote-tools .remote-tool-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-/* 窄屏（<900px）：左栏被压成一行 44vh，内容区自己滚动；
-   工具组改为贴底 sticky，滚到哪儿都看得到入口，又不额外占布局高度。 */
-@media (max-width: 900px) {
-  .remote-tools {
-    position: sticky;
-    bottom: 0;
-    background: var(--surface-2);
-  }
 }
 
 /* 连接中占位骨架：remote_open 还没返回、会话快照为空时撑住右栏，避免整块空白。
@@ -390,12 +579,21 @@
   background: var(--surface-2);
   animation: remote-session-skeleton-pulse 1.2s ease-in-out infinite;
 }
-.remote-session-skeleton-bar.is-short { width: 60%; }
+.remote-session-skeleton-bar.is-short {
+  width: 60%;
+}
 @keyframes remote-session-skeleton-pulse {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 /* 用户要求减少动效时保持静态灰条，仍然有「正在加载」的视觉占位。 */
 @media (prefers-reduced-motion: reduce) {
-  .remote-session-skeleton-bar { animation: none; }
+  .remote-session-skeleton-bar {
+    animation: none;
+  }
 }

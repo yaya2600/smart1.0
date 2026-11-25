@@ -14,7 +14,7 @@
 import { aiCancel, aiRun } from "../commands.ts";
 
 import type { AiStatus, AiToolCall, RunSnapshot } from "../aiRunTypes.ts";
-import type { AttachedContextItem } from "../../components/AiPanel/ContextChips.tsx";
+import type { AttachedContextItem } from "../../components/AiPanel/context.ts";
 
 /** `ai_run` 的顶层动作名；与 Rust 侧 `ai_run` 的分支一一对应。 */
 const AI_ACTION = {
