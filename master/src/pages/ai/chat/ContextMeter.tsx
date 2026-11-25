@@ -13,7 +13,7 @@ const WARN_RATIO = 0.8;
 const FULL_RATIO = 1;
 
 /** 把 token 数压成一行能放下的写法：千位以上用 k，保留一位小数。 */
-function compactTokens(value: number): string {
+export function compactTokens(value: number): string {
   if (value < 1000) return String(value);
   const scaled = value / 1000;
   // 整千不显示 .0，避免 "128.0k" 这种多余精度。
@@ -21,7 +21,7 @@ function compactTokens(value: number): string {
 }
 
 /** 费用格式化：小额保留四位，避免 "$0.00" 看不出花了钱。 */
-function formatCost(value: number): string {
+export function formatCost(value: number): string {
   return `$${value < 1 ? value.toFixed(4) : value.toFixed(2)}`;
 }
 

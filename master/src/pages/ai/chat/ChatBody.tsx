@@ -36,6 +36,7 @@ import { EmptyChat } from "./EmptyChat.tsx";
 import { ConversationSidebar } from "./ConversationSidebar.tsx";
 import { ChatHeaderBar } from "./HeaderBar.tsx";
 import { TurnCard } from "./TurnCard.tsx";
+import { UsageHeader } from "./UsageHeader.tsx";
 import { useStickToBottom } from "./useStickToBottom.ts";
 
 /** 对话主体入参。 */
@@ -204,6 +205,8 @@ export function ChatBody(props: ChatBodyProps) {
             statusLoading={statusLoading}
             onRefresh={handleRefresh}
           />
+
+          <UsageHeader turns={turns} />
 
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div

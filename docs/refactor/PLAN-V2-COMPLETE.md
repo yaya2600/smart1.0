@@ -2759,5 +2759,11 @@ test result: ok · 29.87s
   - 拆分：`parseQueue` 移出 `parse.ts` 到 `chatState/parseQueue.ts`，`parse.ts` 295 非空行，给后续字段留余量。
   - 单测：新增 `src/lib/aiChatDuration.test.ts`（4 条：往返保存 / null 保留 / 负数降级 / 旧缓存缺字段）；`aiChatState.test.ts` 工厂补 `endedAtMs`。
   - 质量门：`tsc --noEmit` 退出 0；6 份测试 **63 pass / 0 fail**；`prettier` 已跑。
-- **下一轮开工点**：第 10 项-A2 会话级用量头（UsageHeader）+ 第 10 项-B 长回答折叠 + 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
+- **第 10 项-A2（会话级用量头，已完成 2026-11-25）**：
+  - `ContextMeter.tsx` 把 `compactTokens` / `formatCost` 改为导出，供用量头复用，避免两处格式化口径分叉。
+  - 新建 `pages/ai/chat/UsageHeader.tsx`（134 非空行）：汇总全会话输入 / 输出 / 缓存 / 费用；预算取最后一条带 `effective_input_tokens` 的轮次，占用口径与输入框上下文条一致（输入 + 缓存）；80% 黄、100% 红。
+  - 折叠用原生 `<details>`（仓库无 Tooltip / Popover）：摘要一行「本会话 · 输入 x · 输出 y · 缓存 z · $cost」，展开显示逐轮「时间 / 输入 / 缓存 / 输出 / 费用」表；全空不渲染。
+  - 挂载在 `ChatBody.tsx` 的 `ChatBanners` 与消息滚动区之间，常驻不随列表滚动。
+  - 质量门：`tsc --noEmit` 退出 0；6 份测试 **63 pass / 0 fail**；`prettier` 已跑。
+- **下一轮开工点**：第 10 项-B 长回答折叠 + 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
 - **候选参考（继续挖）**：LobeChat 命令面板带参数与 `mention` 附件；Cline 任务头上下文窗口 + 「New Task」拆会话；Vercel AI SDK reasoning 折叠与 `message-actions`；OpenHands 事件流时间轴与滚动缓冲；Continue / Cursor 的「apply to editor」式动作替换。
