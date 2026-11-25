@@ -118,7 +118,8 @@ export function OverviewHeader({
               <Input
                 type="search"
                 // 占位文案说明可搜索的三个维度，与 sessionFilter 的匹配字段一致
-                placeholder="搜索主机、用户或 IP"
+                placeholder="搜索"
+                title="搜索主机、用户或 IP"
                 aria-label="搜索会话"
                 autoComplete="off"
                 value={filter.q}

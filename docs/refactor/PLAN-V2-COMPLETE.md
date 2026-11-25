@@ -2855,3 +2855,16 @@ test result: ok · 29.87s
 - §11.99 里「工具区一行要塞 +SSH +RDP」与「远程页签新建连接」的描述自本轮起作废，其余（搜索框收窄、去聚焦描边、消费式建单请求）仍有效。
 - 质量门：`prettier --write` 七文件通过；`tsc --noEmit` 退出 0；`sessionFilter.test.ts` 7 pass / 0 fail；`cargo fmt --check` 与裸 `cargo check` 通过。纯前端改动，无 Rust 变更。
 - 下一轮开工点：远程页深链终端 / 画面全屏布局细节；AI 面板按竞品继续收口；系统设置集中 LLM / 技能 / MCP 配置。
+### 11.101 第一百一十三轮 · 日志上下文 chip 下线 + 会话总览工具栏压成一行（2026-11-25）
+
+- 工单：「**全部会话0 Windows0 Linux0 SSH0 RDP0** / **仅在线0** / **会话** 这些按钮要压缩长度，只用一行」；同一轮附带确认「上下文：选中日志 SmartLink-…log」这条没有价值、不该出现在界面上。
+- 日志 chip 下线（上报端）：`master/src/pages/logs/LogPanel.tsx` 删除一段 `useEffect`——`fileName` 一变就无条件 dispatch `{kind:"log"}`，且从不发空串，导致 chip 一旦挂上就永不消失；日志页不再向 AI 面板上报任何上下文。
+- 日志 chip 下线（接收端兜底）：`master/src/components/AiPanel/index.tsx` 在类型守卫之后加一行 `if (record.kind === "log") return;`，把仍在跑旧前端 / 其它来源送来的 `log` 事件一并挡掉；`context.ts` 头注释补一段说明「`log` 枚举只为兼容既有事件形状」。
+- 保留不动的部分：`AI_CONTEXT_KINDS` 里的 `log`、`ChatBody.tsx` 的 chip 渲染、后端 `core/src/ai/run.rs` 的上下文注入逻辑——不改事件协议，避免牵连 Rust 侧；`session` / `knowledge` 两类全仓目前无人 dispatch，仍是死枚举，本轮不清。
+- 判定依据：日志 chip 只有一个文件名，既没有路径也没有内容；`core/src/ai/tools/mod.rs` 工具表里没有读日志文件的工具（`workspace_read_file` 只能读工作区，运行日志落在 exe 同级 `logs/`）。用户没主动选就自动挂上，属于纯噪音。
+- 工具栏单行：`master/src/index.css` 新增一组只命中 `.sessions`（概览页根节点，`pages/ai/overview/index.tsx:176`）的规则——`.panel-head` / `.panel-title-group` / `.tools` 统一 `flex-wrap: nowrap`，`.tools` 改 `flex: 1 1 auto`，`.search-box` 改 `flex: 1 1 120px; width:auto; min-width:84px`，即「只有搜索框吸收剩余宽度，其余元素不收缩」；`.segmented` / `.seg` / `.online-switch` 各收 1–3px 内边距，给一行留余量。
+- 响应式：`@media(max-width:760px)` 里 `.panel-head/.tools/.search-box{width:100%}` 仍在，但 `.sessions .*` 特异性（0,2,0）高于它们（0,1,0），中等宽度不会再被强制折行；640px 以下 `.segmented{flex:1}`、420px 以下 `.seg-count{display:none}` 保留，窄屏自然降级。
+- 占位文案：`master/src/pages/ai/overview/OverviewHeader.tsx` 搜索框 `placeholder` 由「搜索主机、用户或 IP」缩为「搜索」，原长文案移到 `title` 属性，保留可发现性。
+- 视觉确认：截运行中的 `SmartLink.exe`（PID 13448）——「全部会话 0 / Windows 0 / Linux 0 / SSH 0 / RDP 0」+「仅在线 0」+ 搜索框 +「＋ 会话」同一行不折行不溢出，搜索框吃满中间余量；SSH 页签「刷新 + ＋ 会话」同行正常；切换页签后旧日志 chip 不再出现（重启后彻底干净）。
+- 质量门：`prettier --check` 五文件通过；`tsc --noEmit` 退出 0；`sessionFilter.test.ts` 7 pass / 0 fail；`cargo fmt --check` 与裸 `cargo check` 通过。纯前端改动，无 Rust 变更。
+- 下一轮开工点：远程页深链终端 / 画面全屏布局细节；AI 面板按竞品继续收口；系统设置集中 LLM / 技能 / MCP 配置。

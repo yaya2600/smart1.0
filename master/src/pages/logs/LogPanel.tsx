@@ -78,15 +78,6 @@ export function LogPanel() {
     fileNameRef.current = fileName;
   }, [fileName]);
 
-  // 日志页 → AI 上下文：选中的日志文件变化时上报文件名，供右侧面板标注来源。
-  // 形状照 AiPanel/context.ts 接收端：{ kind: "log", label }。
-  useEffect(() => {
-    if (!fileName) return;
-    window.dispatchEvent(
-      new CustomEvent("smartlink:ai-context", { detail: { kind: "log", label: fileName } }),
-    );
-  }, [fileName]);
-
   // 切换文件（或首次选中）时清空缓冲，从文件头重新跟随。
   useEffect(() => {
     offsetRef.current = 0;

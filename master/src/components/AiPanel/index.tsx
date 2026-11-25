@@ -74,6 +74,9 @@ export default function AiPanel() {
       const record = detail as Record<string, unknown>;
       // 只接受约定的五类来源与字符串标签，其他 detail 一律忽略。
       if (!isAiContextKind(record.kind) || typeof record.label !== "string") return;
+      // 日志文件名不再作为上下文：它没有路径也没有内容，AI 侧也没有直接读日志文件的工具，
+      // 挂在输入框上方只会让用户误以为模型已经读过该日志；日志页同时已停止上报。
+      if (record.kind === "log") return;
       const kind = record.kind as AiContextKind;
       const label = record.label.trim();
       setContextItems((prev) => {

@@ -709,6 +709,43 @@ svg {
   color: #6b7a90;
 }
 
+/* 会话总览页头固定单行：页签 + 仅在线 + 搜索 + 新建会话。
+   中间栏宽度会被右侧 AI 面板压窄，这里禁止折行，只让搜索框吸收剩余宽度；
+   其余元素保持不收缩，避免页签文字被挤成两行。 */
+.sessions .panel-head {
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+.sessions .panel-title-group {
+  flex-wrap: nowrap;
+  gap: 10px;
+  min-width: 0;
+}
+.sessions .tools {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  width: auto;
+  min-width: 0;
+}
+/* 页签与「仅在线」各收一点内边距，为同一行里的搜索框腾出余量 */
+.sessions .segmented {
+  gap: 1px;
+  padding: 2px;
+}
+.sessions .seg {
+  padding: 0 7px;
+  gap: 4px;
+}
+.sessions .online-switch {
+  padding: 0 8px;
+  gap: 6px;
+}
+.sessions .search-box {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 84px;
+}
+
 /* ── 会话表格 ───────────────────────────────────────────────── */
 .table-wrap {
   flex: 1;
