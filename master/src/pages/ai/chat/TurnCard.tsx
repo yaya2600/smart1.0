@@ -15,6 +15,14 @@ import type { ChatTurn } from "../../../lib/aiChatState";
 import type { RunStatus } from "../../../lib/aiRunTypes";
 import { isTerminal, statusLabel } from "../../../lib/aiRun";
 import { MarkdownView } from "./MarkdownView";
+import { formatCost } from "./ContextMeter";
+import {
+  shouldShowStopReason,
+  stopReasonClass,
+  stopReasonLabel,
+  stopReasonTone,
+  turnCostUsd,
+} from "./stopReason";
 import { MessageActions } from "./MessageActions";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolTrail } from "./ToolTrail";
@@ -59,6 +67,10 @@ export function TurnCard(props: TurnCardProps) {
   // activeId 用于定位仓库里的会话，resuming 决定按钮是否禁用。
   const { turn, activeId, resuming } = props;
 
+  // 停止原因与费用都是纯函数推导出来的展示值，组件不参与判断。
+  const showStopReason = isTerminal(turn.state.status) && shouldShowStopReason(turn.state.stop_reason);
+  const costUsd = turnCostUsd(turn.state);
+
   // 助手正文是复制按钮的唯一内容来源；空正文不渲染按钮，
   // 避免「复制了一个空字符串」这种没有反馈价值的操作。
   const assistantText = turn.state.text;
@@ -100,6 +112,21 @@ export function TurnCard(props: TurnCardProps) {
                 用时 {formatDuration(turn.endedAtMs - turn.startedAtMs) || "未知"}
               </span>
             ) : null}
+            {/* 非正常结束才补一枚原因胶囊：轮次上限、循环、供应商错误都要能一眼看到。 */}
+            {showStopReason ? (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${stopReasonClass(stopReasonTone(turn.state.stop_reason))}`}
+                title="本轮结束原因"
+              >
+                {stopReasonLabel(turn.state.stop_reason)}
+              </span>
+            ) : null}
+            {/* 费用角标：只有终态且确实花了钱才显示；$0 通常是没有配置单价。 */}
+            {costUsd !== null ? (
+              <span className="text-[10px] tabular-nums text-text-3" title="本轮估算成本">
+                {formatCost(costUsd)}
+              </span>
+            ) : null}
             {/* 动作行靠右，与状态头同一行，不额外占一行高度。 */}
             <div className="ml-auto flex items-center">
               <MessageActions
@@ -117,7 +144,11 @@ export function TurnCard(props: TurnCardProps) {
           {turn.state.tools.length > 0 ? <ToolTrail tools={turn.state.tools} /> : null}
 
           {/* 思考流放在工具轨迹之后、正文之前：先看模型怎么想，再看答案。 */}
-          <ReasoningBlock text={turn.state.reasoning} streaming={turn.state.status === "running"} />
+          <ReasoningBlock
+            turnId={turn.id}
+            text={turn.state.reasoning}
+            streaming={turn.state.status === "running"}
+          />
 
           {/* 有正文就渲染正文；没有正文且仍在执行才显示「处理中」，
               已结束但无正文的空轮次不占位。 */}

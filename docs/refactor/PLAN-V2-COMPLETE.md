@@ -2770,5 +2770,13 @@ test result: ok · 29.87s
   - `MarkdownView.tsx`：流式期间不折叠；结束后用 `scrollHeight` 实测量高度，超过阈值才折叠；底部 64px 渐隐（`from-surface-2`）+「展开全文 / 收起」按钮；换一条回答自动回到折叠态。
   - 单测：新增 `src/lib/aiCollapse.test.ts`（3 条：阈值边界、合法超限、非法高度），测试基线 **66 pass**。
   - 质量门：`tsc --noEmit` 退出 0；`prettier` 已跑。
+- **第 10 项-C（停止原因胶囊 + 单轮费用角标，已完成 2026-11-25）**：
+  - 新建 `pages/ai/chat/stopReason.ts`：`stopReasonLabel` / `shouldShowStopReason` / `stopReasonTone` / `stopReasonClass` / `turnCostUsd`。口径对齐 Cline `isTaskCostAvailable`：只有终态且 `estimated_cost_usd > 0` 才显示费用，绝不渲染 `$0.0000`。
+  - `TurnCard.tsx` 状态行：非正常结束（轮次上限 / token 上限 / 超时 / 循环 / 供应商错误 / 取消）补一枚原因胶囊，warn 黄 / error 红 / 取消灰；正常完成与老服务端缺省不占位。费用用 `formatCost` 复用 `ContextMeter` 口径，放在动作行左侧。
+  - 单测：新增 `src/lib/aiStopReason.test.ts`（4 条：标签映射 / 显隐 / 色调 / 费用可信度）。
+- **第 10 项-D（思考区滚底与展开记忆，已完成 2026-11-25）**：
+  - `ReasoningBlock.tsx` 新增 `turnId` 入参；流式期间内部滚动容器钉底（见 Vercel `reasoning.tsx`），结束后不再强制滚动，允许回看。
+  - 新建 `pages/ai/chat/reasoningExpansion.ts`：按轮次 id 记展开态（模块级 Map，上限 500 条 FIFO 淘汰，不落 localStorage）。用户手动展开的历史轮次不会被「结束自动收起」误关（`hasStreamed` 守卫），修复持久化展开态与自动收起互相打架的问题。
+  - 单测：新增 `src/lib/aiReasoningExpansion.test.ts`（3 条：缺省 / 覆盖 / 容量淘汰），测试基线 **73 pass**。
 - **下一轮开工点**：AI 面板参考竞品继续优化（Cline / LobeChat / Vercel / OpenHands 已拉源码到 `target/gh/src`）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
 - **候选参考（继续挖）**：LobeChat 命令面板带参数与 `mention` 附件；Cline 任务头上下文窗口 + 「New Task」拆会话；Vercel AI SDK reasoning 折叠与 `message-actions`；OpenHands 事件流时间轴与滚动缓冲；Continue / Cursor 的「apply to editor」式动作替换。
