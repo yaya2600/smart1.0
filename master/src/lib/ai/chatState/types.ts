@@ -12,6 +12,11 @@ export interface ChatTurn {
   instruction: string;
   /** 本地开始时间（Unix 毫秒），只用于界面显示。 */
   startedAtMs: number;
+  /**
+   * 本地结束时间（Unix 毫秒），只用于界面显示「用时 N 秒」。
+   * 不参与状态机判定：执行中与旧缓存都是 null，界面据此决定是否显示耗时。
+   */
+  endedAtMs: number | null;
   /** 事件累积出的可渲染状态。 */
   state: ChatRunState;
   /** 请求失败原因，与 run 自身的 error 分开。 */

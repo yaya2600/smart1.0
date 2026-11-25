@@ -38,6 +38,15 @@ export function readTimestamp(value: unknown, fallback: number): number {
 }
 
 /**
+ * 读取可空时间戳；缺失或非法一律返回 null。
+ *
+ * 不能用 0 兜底：0 会被 Date 解释成 1970 年，界面显示「已用 56 年」。
+ * 执行中的轮次与旧缓存本来就没有结束时间，null 才是正确语义。
+ */
+export function readNullableTimestamp(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
+/**
  * 读取 token 计数；只接受有限非负数并向下取整。
  * 负数与 NaN 一律按「没有这个字段」处理，避免进度条算出负宽度。
  */

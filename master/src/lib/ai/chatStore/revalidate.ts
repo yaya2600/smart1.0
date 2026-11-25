@@ -54,6 +54,8 @@ function failTurn(conversationId: string, turn: ChatTurn, message: string): void
     ...current,
     state: { ...current.state, status: "failed", error: message },
     transportError: message,
+    // 核对失败在本地收尾，同样要有结束时刻供界面显示耗时。
+    endedAtMs: current.endedAtMs ?? Date.now(),
   }));
 }
 

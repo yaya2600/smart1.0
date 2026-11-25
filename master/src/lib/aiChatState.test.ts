@@ -20,6 +20,7 @@ function makeTurn(index: number, overrides: Partial<ChatTurn> = {}): ChatTurn {
     runId: `run-${index}`,
     instruction: `指令 ${index}`,
     startedAtMs: 1_700_000_000_000 + index,
+    endedAtMs: null,
     state: {
       status: "done",
       text: `结果 ${index}`,

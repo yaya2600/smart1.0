@@ -9,7 +9,6 @@ import type { ChatRunState, RunStatus, ToolTrace, UsageSummary } from "../../aiR
 import {
   AI_CHAT_CONVERSATION_LIMIT,
   AI_CHAT_LEGACY_STORAGE_VERSIONS,
-  AI_CHAT_QUEUE_LIMIT,
   AI_CHAT_STORAGE_VERSION,
   AI_CHAT_TURN_LIMIT,
   LEGACY_RUN_STATUS_MAP,
@@ -17,7 +16,15 @@ import {
   STALE_START_MESSAGE,
   TERMINAL_STATUSES,
 } from "./constants.ts";
-import { readCount, readNullableString, readSelection, readString, readTimestamp } from "./parseScalars.ts";
+import {
+  readCount,
+  readNullableString,
+  readNullableTimestamp,
+  readSelection,
+  readString,
+  readTimestamp,
+} from "./parseScalars.ts";
+import { parseQueue } from "./parseQueue.ts";
 import { normalizeTitle, titleFromTurns } from "./title.ts";
 import type { AiConversation, ChatTurn, PersistedAiChat } from "./types.ts";
 
@@ -162,6 +169,8 @@ function parseTurn(value: unknown): ChatTurn | null {
     instruction,
     // 缺失的起始时间按 0 处理；排序时自然排在最旧。
     startedAtMs: readTimestamp(source.startedAtMs, 0),
+    // 旧缓存没有结束时间；解析失败也保持 null，界面不显示耗时。
+    endedAtMs: readNullableTimestamp(source.endedAtMs),
     state,
     transportError: readNullableString(source.transportError),
   };
@@ -173,14 +182,6 @@ function parseTurn(value: unknown): ChatTurn | null {
  * 标题为空时从历史指令重新推导；时间戳缺失时依次回落到首轮、末轮时间，
  * 保证会话列表的排序始终有依据。
  */
-/** 解析排队指令：只收非空字符串，超限保留最新 AI_CHAT_QUEUE_LIMIT 条。 */
-function parseQueue(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const kept = value
-    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-    .map((item) => item.trim());
-  return kept.slice(Math.max(0, kept.length - AI_CHAT_QUEUE_LIMIT));
-}
 
 /**
  * 解析一个独立会话：历史、草稿、模型选择与排队指令。

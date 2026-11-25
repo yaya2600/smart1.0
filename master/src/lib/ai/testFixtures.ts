@@ -141,6 +141,7 @@ export function makeConversation(runId: string | null, status: RunStatus = "runn
         runId,
         instruction: "列出 agent",
         startedAtMs: NOW,
+        endedAtMs: null,
         state: { ...EMPTY_RUN_STATE, status },
         transportError: null,
       },

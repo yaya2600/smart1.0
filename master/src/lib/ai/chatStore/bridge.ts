@@ -90,7 +90,13 @@ export function dispatchRunEvent(runId: string, event: RunEvent): void {
   updateTurn(
     place.conversationId,
     place.turnId,
-    (turn) => ({ ...turn, state: nextState, transportError: null }),
+    (turn) => ({
+      ...turn,
+      state: nextState,
+      transportError: null,
+      // 只在第一次进入终态时落时间；后续 done 收尾不覆盖，保持首帧耗时。
+      endedAtMs: isTerminal(nextState.status) ? (turn.endedAtMs ?? Date.now()) : turn.endedAtMs,
+    }),
     undefined,
     isTerminal(nextState.status),
   );

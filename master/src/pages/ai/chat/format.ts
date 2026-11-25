@@ -15,6 +15,21 @@ export function formatTime(ms: number): string {
   return Number.isNaN(date.getTime()) ? "--:--:--" : date.toLocaleTimeString("zh-CN", { hour12: false });
 }
 
+/**
+ * 单轮耗时：只在轮次结束后显示。
+ *
+ * 秒级就够，避免毫秒数字跳动干扰阅读；一分钟以上补「分」，让长任务一眼
+ * 看出量级。非法时长（负数 / NaN）返回空串，调用方据此不渲染。
+ */
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return "不到 1 秒";
+  const totalSeconds = Math.floor(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds} 秒`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes} 分 ${String(seconds).padStart(2, "0")} 秒`;
+}
 /** 会话列表的短时间：同一天只显示时分，跨天补上日期。 */
 // 会话列表只需要「大致什么时候」，固定月-日 时:分即可；
 // 时间戳为 0 或非法时统一显示「刚刚」，避免出现 1970 年。

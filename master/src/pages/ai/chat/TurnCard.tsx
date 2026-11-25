@@ -13,12 +13,12 @@ import { Button } from "../../../components/ui/button";
 import { clearResyncNotice, resumeSuspendedAiRun } from "../../../lib/aiChatStore";
 import type { ChatTurn } from "../../../lib/aiChatState";
 import type { RunStatus } from "../../../lib/aiRunTypes";
-import { statusLabel } from "../../../lib/aiRun";
+import { isTerminal, statusLabel } from "../../../lib/aiRun";
 import { MarkdownView } from "./MarkdownView";
 import { MessageActions } from "./MessageActions";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolTrail } from "./ToolTrail";
-import { formatTime } from "./format.ts";
+import { formatDuration, formatTime } from "./format.ts";
 
 /** 单轮入参。 */
 // 属性全部必填：调用方已经拿到完整快照，不需要可选兜底。
@@ -94,6 +94,12 @@ export function TurnCard(props: TurnCardProps) {
             </span>
             {/* 时间取轮次开始时刻而非当前时刻，流式输出期间保持不变。 */}
             <span className="text-[10px] text-text-3">{formatTime(turn.startedAtMs)}</span>
+            {/* 用时只在终态显示：执行中没有结束时刻，写「已用」反而一直在跳。 */}
+            {isTerminal(turn.state.status) && turn.endedAtMs !== null ? (
+              <span className="text-[10px] text-text-3">
+                用时 {formatDuration(turn.endedAtMs - turn.startedAtMs) || "未知"}
+              </span>
+            ) : null}
             {/* 动作行靠右，与状态头同一行，不额外占一行高度。 */}
             <div className="ml-auto flex items-center">
               <MessageActions

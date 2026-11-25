@@ -88,6 +88,7 @@ async function startTurn(
     runId: null,
     instruction,
     startedAtMs: now,
+    endedAtMs: null,
     state: emptyState(),
     transportError: null,
   };
@@ -134,6 +135,8 @@ async function startTurn(
       ...turn,
       state: { ...turn.state, status: "failed", error: message },
       transportError: message,
+      // 请求根本没发出去，本地记下结束时刻，界面仍能显示耗时。
+      endedAtMs: turn.endedAtMs ?? Date.now(),
     }));
     return "blocked";
   } finally {

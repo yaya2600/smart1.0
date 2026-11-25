@@ -2752,5 +2752,12 @@ test result: ok · 29.87s
   - 新增单测两份：`src/lib/aiSidebar.test.ts`（4 条：搜索大小写 / 分组顺序 / 空组 / 非法时间）、`src/lib/aiCommands.test.ts`（5 条：非命令态 / 单个斜杠 / 大小写去空白 / 前缀优先 / 空查询全量）。
   - 质量门：`pnpm exec tsc --noEmit` 退出 0；`node --experimental-strip-types --test src/lib/aiRun.test.ts src/lib/aiChatState.test.ts src/lib/aiScroll.test.ts src/lib/aiSidebar.test.ts src/lib/aiCommands.test.ts` → **59 pass / 0 fail**；`prettier --write` 已跑；本轮未动 Rust，`cargo fmt --all -- --check` 仍退出 0。
   - 实测非空行：`Composer.tsx` 209、`ComposerToolbar.tsx` 105、`EmptyChat.tsx` 78、`MarkdownView.tsx` 195、`sidebarGroups.ts` 54、`ConversationSidebar.tsx` 292；全部 < 300。
-- **下一轮开工点**：第 10 项 AI 面板继续对标（对话内联工具卡片 / 参数表单 / 思考与步骤的视觉分层）+ 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
+- **第 10 项-A1（单轮耗时，已完成 2026-11-25）**：
+  - 数据层：`ChatTurn` 新增 `endedAtMs`（`chatState/types.ts`），执行中与旧缓存为 `null`；`parseScalars.ts` 新增 `readNullableTimestamp`（不用 0 兜底，避免界面显示 1970）。
+  - 写入点：`chatStore/actions.ts` 占位轮次写 `null`、启动失败写 `Date.now()`；`bridge.ts` 只在首次进入终态时落时间；`revalidate.ts` 的 `failTurn` 同步补时间。
+  - 展示：`format.ts` 新增 `formatDuration`（秒级，超 60 秒显示「1 分 05 秒」），`TurnCard.tsx` 状态头在终态追加「用时 …」，执行中不显示，避免数字跳动。
+  - 拆分：`parseQueue` 移出 `parse.ts` 到 `chatState/parseQueue.ts`，`parse.ts` 295 非空行，给后续字段留余量。
+  - 单测：新增 `src/lib/aiChatDuration.test.ts`（4 条：往返保存 / null 保留 / 负数降级 / 旧缓存缺字段）；`aiChatState.test.ts` 工厂补 `endedAtMs`。
+  - 质量门：`tsc --noEmit` 退出 0；6 份测试 **63 pass / 0 fail**；`prettier` 已跑。
+- **下一轮开工点**：第 10 项-A2 会话级用量头（UsageHeader）+ 第 10 项-B 长回答折叠 + 第 9 项顺带清理（profile UI 残留、知识库并入对话、系统设置集中、skill 读写前端接线、外部 MCP 管理）。
 - **候选参考（继续挖）**：LobeChat 命令面板带参数与 `mention` 附件；Cline 任务头上下文窗口 + 「New Task」拆会话；Vercel AI SDK reasoning 折叠与 `message-actions`；OpenHands 事件流时间轴与滚动缓冲；Continue / Cursor 的「apply to editor」式动作替换。
