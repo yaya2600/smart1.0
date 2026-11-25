@@ -1,8 +1,8 @@
-//! 远程会话命令（M2）：SSH 一次性 exec、连通性探测、持久 PTY 终端与 RDP 画面入口。
+//! 远程会话命令：SSH 一次性 exec、连通性探测、持久 PTY 终端与 RDP 图形桌面。
 //!
-//! 这两个命令都不进会话表：exec 是「建连 → 跑一条命令 → 断开」的无状态动作，
-//! 探测只做 TCP 握手。真正的持久终端（PTY）与 RDP 画面在各自的会话命令里，
-//! 由 `ssh_pty` / `rdp` 后端维护。
+//! exec 是「建连 → 跑一条命令 → 断开」的无状态动作，探测只做 TCP 握手；
+//! 持久终端（PTY）由 `ssh_pty` 维护，RDP 的画面与输入由 `rdp` 维护。
+//! 键鼠注入走 `RdpInputEvent`，与 AI 侧 `remote_rdp_input` 共用同一段业务。
 //!
 //! `remote_ssh_exec` 只负责把前端参数装进会话命令信封；口令读取、协议校验、
 //! 建连与「刷新最近使用」全部下沉到派发层 `remote.ssh_exec`，与 AI 工具共用
@@ -15,11 +15,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use smartlink_app::Core;
-use smartlink_core::database::TeamserverError;
 use smartlink_core::remote::input::RdpInputEvent;
-use smartlink_core::remote::rdp::RdpConnectOptions;
 use smartlink_core::remote::rdp::RdpPointerKind;
-use smartlink_core::remote::ssh::SshAuth;
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, SessionState};
 use tauri::State;
 use tokio::net::TcpStream;
@@ -185,33 +182,14 @@ pub fn remote_status(state: State<'_, Arc<Core>>) -> Vec<RemoteSessionView> {
 // 且空数组代表「暂无帧」而不是错误。命令层不复制业务规则，只做参数装配、
 // 状态机落点与错误码整形。
 
-/// SSH PTY 建会话时的默认列数：前端还没发 `sshResize` 前的兜底值，
-/// 120×32 是 1080p 下最常用的终端尺寸。
-const DEFAULT_PTY_COLS: u32 = 120;
-/// 默认行数；与 [`DEFAULT_PTY_COLS`] 配对使用。
-const DEFAULT_PTY_ROWS: u32 = 32;
-
-/// RDP 建连时的初始桌面宽度（像素）。
-///
-/// 只是建连那一刻的会话尺寸：前端拿到首帧后按窗口大小发缩放请求，
-/// 真实尺寸以 resize 为准；这里取 720p 作为通用起点，避免首帧解码开销过大。
-const DEFAULT_RDP_WIDTH: u16 = 1280;
-/// RDP 建连时的初始桌面高度（像素）；与 [`DEFAULT_RDP_WIDTH`] 配对使用。
-const DEFAULT_RDP_HEIGHT: u16 = 720;
-
-/// 数据库错误统一前缀，与 `commands::remote` 保持同一口径。
-fn db_error(error: TeamserverError) -> String {
-    format!("DATABASE: 读写远程配置失败：{error}")
-}
+/// 派发层里打开 SSH PTY 会话的命令名；默认行列数与 SFTP 登记都在那边。
+const COMMAND_SSH_OPEN: &str = "remote.ssh_open";
+/// 派发层里打开 RDP 图形桌面的命令名；默认尺寸与口令取值都在那边。
+const COMMAND_RDP_OPEN: &str = "remote.rdp_open";
 
 /// 参数校验失败统一前缀。
 fn invalid_args(reason: &str) -> String {
     format!("INVALID_ARGS: {reason}")
-}
-
-/// 目标不存在统一前缀：前端可以据此把目标列表刷新一次。
-fn not_found(id: i64) -> String {
-    format!("NOT_FOUND: 远程目标 {id} 不存在")
 }
 
 /// `remote_ssh_read` 的返回体；字段名与前端 `SshReadChunk` 一一对应。
@@ -226,104 +204,35 @@ pub struct SshChunkView {
 
 /// 按已存目标建会话；成功只回 sessionId 数字（前端契约 `open: Promise<number>`）。
 ///
-/// 口令从保险箱取出后立刻进 `SshPtyManager::open`，全程不复制成普通 `String`、
-/// 不写日志；会话先登记再建连，失败时标 `Failed` 让 UI 轮询能看到明确状态，
-/// 而不是无限「连接中」。
+/// 只做「查协议 → 选命令 → 转派发层」三步：目标读取、口令取值、建连、SFTP 登记
+/// 与 `touch` 都在 `app/src/core/dispatch/remote{,_rdp}.rs`，与 AI 工具共用一份实现。
 #[tauri::command]
 pub async fn remote_open(state: State<'_, Arc<Core>>, target_id: i64) -> Result<u64, String> {
     let target = state
         .remote_targets
         .get(target_id)
         .await
-        .map_err(db_error)?
-        .ok_or_else(|| not_found(target_id))?;
+        .map_err(|error| format!("DATABASE: 读取远程目标失败：{error}"))?
+        .ok_or_else(|| format!("NOT_FOUND: 远程目标 {target_id} 不存在"))?;
 
-    let reference =
-        target.credential_ref.clone().ok_or_else(|| invalid_args("该目标尚未保存口令"))?;
-    let password = state
-        .remote_vault
-        .get(&reference)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(|| invalid_args("该目标的口令已丢失，请重新保存"))?;
-
-    // 标题为空时回落到 `user@host`，与目标簿列表的展示口径一致。
-    let title = if target.title.trim().is_empty() {
-        format!("{}@{}", target.username, target.host)
-    } else {
-        target.title.clone()
+    // 命令名按协议二选一；协议校验在派发层会再核一次，这里只负责选对入口。
+    let command = match target.protocol {
+        RemoteProtocol::Ssh => COMMAND_SSH_OPEN,
+        RemoteProtocol::Rdp => COMMAND_RDP_OPEN,
     };
+    let mut params = serde_json::Map::new();
+    params.insert(PARAM_TARGET_ID.to_owned(), serde_json::json!(target_id));
 
-    let session_id =
-        state.remote.allocate(target.protocol, target.host.clone(), target.port, title);
+    let out = crate::commands::dispatcher(&state)
+        .dispatch(crate::commands::session_command(command, params))
+        .await
+        .map_err(crate::commands::to_command_error)?;
 
-    match target.protocol {
-        RemoteProtocol::Ssh => {
-            // 参数顺序是 cols 在前、rows 在后，别按 resize 的 rows/cols 顺序写。
-            let opened = state
-                .remote_pty
-                .open(
-                    session_id.get(),
-                    &target.host,
-                    target.port,
-                    &target.username,
-                    password.as_str(),
-                    DEFAULT_PTY_COLS,
-                    DEFAULT_PTY_ROWS,
-                )
-                .await;
-            if let Err(error) = opened {
-                state.remote.set_state(session_id, SessionState::Failed);
-                // SshError 的 Display 已经是 `SSH_XXX: 中文原因`，直接透传。
-                return Err(error.to_string());
-            }
-            state.remote.set_state(session_id, SessionState::Ready);
-            // SFTP 与 PTY 各走一条独立 SSH 连接；凭据从保险箱取出后直接移进 SshAuth，
-            // 不再复制明文。建连失败只降级文件面板，不影响已就绪的终端。
-            state.remote_sftp.register_connection(
-                session_id,
-                target.host.clone(),
-                target.port,
-                target.username.clone(),
-                SshAuth::Password(password),
-            );
-            if let Err(error) = state.remote_sftp.open(session_id).await {
-                warn!(target: REMOTE_LOG_TARGET, %error, "SFTP 建连失败，仅影响文件面板");
-            }
-            if let Err(error) = state.remote_targets.touch(target_id).await {
-                warn!(target: REMOTE_LOG_TARGET, %error, "刷新远程目标最近使用时间失败");
-            }
-            Ok(session_id.get())
-        }
-        RemoteProtocol::Rdp => {
-            // 口令只在这一次建连请求里出现，不写日志也不回传前端；连接表
-            // 负责建连与后续帧泵，命令层不持有长连接。
-            let options = RdpConnectOptions {
-                host: target.host.clone(),
-                port: target.port,
-                username: target.username.clone(),
-                // RdpConnectOptions 需要独占 String；从 Zeroizing 显式复制一份，
-                // 原本的保险箱缓冲在函数结束时照常清零。
-                password: password.to_string(),
-                // 本机账号不填域；域账号等前端带 domain 字段后再放开。
-                domain: None,
-                width: DEFAULT_RDP_WIDTH,
-                height: DEFAULT_RDP_HEIGHT,
-            };
-            if let Err(error) = state.remote_rdp.open(session_id.get(), options).await {
-                // 先留一条 Failed 记录再报错：`remote_status` 能看到这次尝试，
-                // 前端不必靠 toast 猜「到底有没有建过会话」。
-                state.remote.set_state(session_id, SessionState::Failed);
-                // RdpError 的 Display 已经是 `RDP_XXX: 中文原因`，直接透传。
-                return Err(error.to_string());
-            }
-            state.remote.set_state(session_id, SessionState::Ready);
-            if let Err(error) = state.remote_targets.touch(target_id).await {
-                warn!(target: REMOTE_LOG_TARGET, %error, "刷新远程目标最近使用时间失败");
-            }
-            Ok(session_id.get())
-        }
-    }
+    // 派发层两种协议都回 `{ sessionId, host, port, username }`；
+    // 前端契约只要数字，这里取不到就是回包漂移，必须报错而不是回 0。
+    out.get("sessionId")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| format!("SERIALIZE_FAILED: 派发层回包缺少数字 sessionId：{out}"))
 }
 
 /// 主动断开会话；会话已经不在表里时幂等返回 `Ok(())`。

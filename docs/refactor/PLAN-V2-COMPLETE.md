@@ -2577,3 +2577,32 @@ test result: ok · 29.87s
   - **A7 待验**：在靶机删掉 `/tmp/x` 后重启 nginx，确认进程仍起得来、日志无残留引用。
   - **A11 待验**：逐页点检——`settings` 五个页签、`remote`、`ai`、`events`、`files`、`listeners`、`logs`、`loot`、`screen`、`scripts`，每页确认无空白 / 无 toast 漂移 / 无控件缺失。
   - **解除条件**：有可登录的目标机后，按 `automatic-test/` 现有 harness 加两个场景即可，无需新工具。
+
+
+### 11.91 第一百零三轮 · RDP 工具面补齐 + remote_open 去重 + 深读档改费用保护（2026-11-25）
+
+- **工单（用户原话）**：「还有什么没有做，仔细检测，一次做完」。刀 4 只把 RDP 指针通道打通到 Tauri 命令，AI 侧仍然看不见 RDP：11 个远程工具里没有任何一个能开 RDP、取帧或投键鼠；同时前端 `remote_open` 自带一套 RDP 分支，与 AI 派发层形成两份实现。本轮把这两件事一次收口，并把「深读必须先声明」从审批语义改成费用保护语义。
+- **派发层（新文件）**：`app/src/core/dispatch/remote_rdp.rs`，182 非空行，登记三条命令 `remote.rdp_open` / `remote.rdp_frame` / `remote.rdp_input`。单独成文件是因为 `remote.rs` 已到行数上限（1104 非空行）；参数助手 `req_str` / `opt_str` / `opt_u64` / `opt_i64` / `req_u64` / `opt_u16` / `req_u16` / `req_usize` / `db_error` 从 `remote.rs` 提升为 `pub(super)`，SSH 与 RDP 共用同一套校验与错误码，不复制一份。
+  - `rdp_open`：`targetId` 或内联 `host` 二选一，都给或都不给都报 `INVALID_ARGS`；`port` 缺省 `DEFAULT_RDP_PORT = 3389`（范围 `1..=65535`）；`width` / `height` 缺省 1280×720，单边 `1..=4096`；AD 账号可传 `domain`；口令优先级 内联 `password` > `credentialRef` > 目标自带，解析复用 `resolve_credential_ref`。成功路径 `core.remote.allocate(RemoteProtocol::Rdp, …)` 后置 `Ready`，任一步失败置 `Failed` 再回错误。
+  - `rdp_frame`：`sessionId` + `quality`（`30..=95`），返回 `mime` / `width` / `height` / `sequence` / `sizeBytes`；首帧未到时透传 `RDP_FRAME_PENDING`。
+  - `rdp_input`：`events` 必须是非空数组，逐条按顺序下发；入口先整体校验再发第一条，避免半截点击落到远端。
+- **工具层（新文件）**：`core/src/ai/tools/remote_rdp.rs`，405 非空行，8 条单测。工具总数 **35 → 38**，远程动作 **11 → 14**：
+  - `remote_rdp_open`：`required` 为空，运行期按「targetId」或「host + username」两种形态校验；`port` / `domain` / `width` / `height` 与派发层同口径。
+  - `remote_rdp_frame`：peek 语义（不推进 GUI 取帧游标），有视觉时内联 JPEG，无视觉只回 JSON 元数据；与 `screen_read` 共用每 run 视觉预算 `MAX_SCREEN_READ_PER_RUN = 20`（`core/src/ai/tools/mod.rs:154`），计数判断在 `mod.rs:1308` 的 `matches!(name, TOOL_SCREEN_READ | TOOL_REMOTE_RDP_FRAME)`。
+  - `remote_rdp_input`：五种事件形状 `mouseMove` / `mouseButton` / `wheel` / `key`（DOM `KeyboardEvent.code`）/ `text`；坐标是桌面像素，不是 DOM 像素。`remote_rdp_resize` 只留在 GUI 命令面，不进 AI 工具表。
+  - 单测：`open_target_id_dispatches_target_source`、`open_inline_marks_adhoc`、`open_without_target_or_host_reports_usage`、`frame_returns_image_when_vision_enabled`、`frame_without_vision_returns_json_only`、`frame_propagates_pending_code`、`input_rejects_empty_events`、`input_dispatches_events_in_order`。
+- **AI 闭环**：`remote_rdp_open` 拿 `sessionId` → `remote_rdp_frame` 看当前画面 → `remote_rdp_input` 投键鼠，或交给 `screen_plan` 做带判定的多步操作 → 再取一帧，用 `sequence` 复核是否推进。`RDP_FRAME_PENDING` 是唯一可重试的瞬态码；`RDP_CLOSED` 与 `RDP_PROTOCOL_ERROR` 立即失败，不空等。键鼠共享会被用户手动打断，这是设计内行为，不当作错误。
+- **`remote_open` 去重**：`master/src-tauri/src/commands/remote_session.rs::remote_open` 不再自己写 RDP 分支，改为按 `RemoteProtocol` 选 `COMMAND_SSH_OPEN` / `COMMAND_RDP_OPEN` 走派发层；前端 `open: Promise<number>` 签名与返回零变化。该文件 490 → 403 非空行。
+- **深读档改为费用保护（不是审批）**：`core/src/ai/run.rs:988 fn deep_needs_confirmation(explicit, resolved)`，`:1765` 只在「本次启动显式点名 Deep」时要求 `deep_confirmed`；自动解析到 Deep 不再拦。`DeepNotConfirmed` 文案改为费用保护提示，不再写成确认/审批。新增单测 `deep_confirmation_only_required_for_explicit_request`（`run.rs:3255`）：`Some(Deep)+Deep → true`、`Some(Extended)+Extended → false`、`None+Deep → false`。`core/src/ai/agent_loop.rs:426` 的深读只读白名单保留——它约束的是档位能碰什么，不是审批门槛，注释同步写明。
+- **文案清理**：`agent_exec` / `agent_kill` / `workspace_shell` / `memory_write` / scope 枚举统一去「确认」「审批」口径，改成「用户自己的机器，AI 有完全操作权」；`remote_session_close` 描述删除已不存在的 `RDP_UNAVAILABLE`。
+- **技能文档**：`skills/smartlink-remote-ops/SKILL.md` 142 非空行，同步到 14 工具：`tools:` 列表补三条 RDP 工具，新增「链路四：RDP 桌面」8 步闭环与五种事件形状，原「RDP 的边界」重写为「RDP 与 SSH 的边界」（RDP 只做画面操作，命令走 `agent_exec`；`screen_read` 不是 RDP 画面；RDP 无 read/write/resize）。`SkillRisk` 仍只用 `read` / `confirm` / `danger` 三值，未新增取值。
+- **扫描结论（本轮实测）**：全仓 `TODO` / `FIXME` / `todo!()` / `unimplemented!()`（排除 `target/` 与 `agent/` 源码树）零真实未实现点；`profile` 在 `master/src`、`core/src/ai`、`app/src` 的命中全部是 HCL 启动配置或无关同名概念，没有残留的 AI profile 工具或界面。
+- **质量门（本轮实测）**：`cargo fmt --all` → `cargo fmt --all -- --check` 退出码 0；裸 `cargo check` 退出码 0；`cargo clippy -p smartlink-core --lib` / `-p smartlink-app --lib` / `-p master --lib` 全部 0 告警；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2332 passed; 0 failed**（§11.90 基线 2323，+8 RDP 工具单测 +1 深读单测）；`cargo test -p smartlink-core --lib skill::` → 13 passed；`cargo test -p ai-core --lib` → 54 passed。包名是 `ai-core`（不是 `smartlink-ai-core`）。
+- **本轮明确不做（带证据）**：
+  1. KCP `request_id` 固定 0 —— `core/src/screen_udp_kcp_dispatch.rs:103`，通道头没有该字段，改 wire 要牵动全部 KCP 基线，见 §11.90。
+  2. DisplayControl 真缩放下发 —— 要改 `session::handshake` 把 `DrdynvcClient` 包进会话，牵动握手签名与全部 DVC 用例。
+  3. 指针位图渲染 —— `Arc<DecodedPointer>` 无跨 Tauri IPC 的序列化实现。
+  4. A7 / A11 真机验收 —— 需要可登录靶机。
+  5. 剪贴板 / RAIL / 音频 / 驱动器重定向 —— 不在本轮工单。
+- **拆分债（非空行实测）**：`core/src/ai/tools/mod.rs` 1770、`core/src/ai/tools/remote.rs` 1104、`core/src/remote/input.rs` 978、`core/src/remote/rdp/session.rs` 698、`core/src/remote/rdp_registry.rs` 522、`core/src/remote/rdp/client.rs` 452、`core/src/remote/sftp.rs` 449、`core/src/ai/tools/remote_rdp.rs` 405、`master/src-tauri/src/commands/remote_session.rs` 403、`core/src/remote/ssh.rs` 339、`core/src/remote/ssh_pty.rs` 303、`app/src/core/dispatch/remote_rdp.rs` 182。下次动这些文件先拆子模块，不另开 issue。
+- **提交**：本轮代码与台账同一提交（20 个改动文件 + 2 个新文件，hash 见 `git log -1`）。

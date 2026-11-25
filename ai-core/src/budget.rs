@@ -27,7 +27,7 @@ pub const NEAR_LIMIT_PERCENT: u64 = 80;
 pub const STANDARD_CONTEXT_LIMIT_TOKENS: usize = 128_000;
 /// 扩展档输入上限：400k token，大结果汇总与跨目标对比时使用。
 pub const EXTENDED_CONTEXT_LIMIT_TOKENS: usize = 400_000;
-/// 深读档输入上限：1M token，仅在人工确认且通过费用预检后启用。
+/// 深读档输入上限：1M token；只在本次 start 显式声明启用深读档且通过费用预检时使用（费用保护，不是审批）。
 pub const DEEP_CONTEXT_LIMIT_TOKENS: usize = 1_000_000;
 /// 预算安全余量：为 token 估算误差与协议头预留的固定缓冲。
 pub const CONTEXT_SAFETY_MARGIN_TOKENS: usize = 4_000;
@@ -156,7 +156,7 @@ pub enum BudgetTier {
     Standard,
     /// 扩展档：400k 输入上限，大结果汇总或跨目标对比时使用。
     Extended,
-    /// 深读档：1M 输入上限，只在人工确认并做过费用预检后使用。
+    /// 深读档：1M 输入上限；由本次 start 显式声明启用并做费用预检（费用保护，不是审批）。
     Deep,
 }
 

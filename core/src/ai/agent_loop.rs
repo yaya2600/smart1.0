@@ -423,12 +423,12 @@ pub async fn run_loop(
                 }
                 ToolClaim::Fresh => {}
             }
-            // 深读档只读闸门放在工具层之前：拒绝原因要落库并回填给模型，
+            // 深读档只读是档位语义（费用档，不是用户审批）：拒绝原因要落库并回填给模型，
             // 下一轮它就能据此改用只读工具，而不是整段 run 直接崩掉。
             if config.deep_read_only && !is_deep_read_only_tool(&call.name) {
                 let payload = json!({
                     "code": "DEEP_READ_ONLY",
-                    "message": "deep 深读档只允许只读工具：workspace_read_file / result_read / screen_read / memory_search",
+                    "message": "deep 深读档按档位语义只允许只读工具：workspace_read_file / result_read / screen_read / memory_search",
                 });
                 warn!(tool = %call.name, "深读档拒绝非只读工具");
                 round_evidence.push_str(&payload.to_string());

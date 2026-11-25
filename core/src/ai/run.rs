@@ -329,8 +329,8 @@ pub enum AiRunError {
     /// 预算档位字符串无法识别。
     #[error("未知预算档位：{0}")]
     InvalidTier(String),
-    /// 深读档未显式确认。
-    #[error("深读档需要显式确认：请带上 deep_confirmed=true")]
+    /// 本次 start 点名深读档却没带费用声明。
+    #[error("深读档需要本次 start 显式声明：请带上 deep_confirmed=true（费用保护，非审批）")]
     DeepNotConfirmed,
     /// 启动前估算已超出有效输入预算。
     #[error("上下文超出预算（估算 {estimated} token，可用 {budget}）")]
@@ -974,10 +974,19 @@ pub struct StartRequestOptions {
     pub model: Option<String>,
     /// 显式指定预算档位；`None` 时用 profile 的 ContextTier。
     pub tier: Option<BudgetTier>,
-    /// 深读档的显式确认；每次 start 都必须重新确认，不跨调用继承。
+    /// 本次 start 点名深读档时的费用声明；不跨调用继承，profile 里的档位不需要它。
     pub deep_confirmed: bool,
     /// 界面选中的聚焦对象；启动时装配进 system prompt，不写进历史消息。
     pub attached_context: Vec<AttachedContext>,
+}
+
+/// 深读档的费用声明是否只对「本次 start 点名 Deep」生效。
+///
+/// `explicit` 是调用方在本次请求里写下的档位，`resolved` 是叠加 profile 之后的档位。
+/// 只有前者为 `Some(Deep)` 时才需要 `deep_confirmed`：profile 里的档位是用户长期配置，
+/// 再要求一次确认等于把 AI 锁死，与「无确认闸门」冲突。
+fn deep_needs_confirmation(explicit: Option<BudgetTier>, resolved: BudgetTier) -> bool {
+    explicit == Some(BudgetTier::Deep) && resolved == BudgetTier::Deep
 }
 
 /// 一个已加载的供应商条目。
@@ -1751,8 +1760,9 @@ impl AiRuntime {
                 BudgetTier::Standard
             }),
         };
-        // deep 是每次 start 都要重新确认的动作：不按 run 计数，也不跨调用记忆。
-        if tier == BudgetTier::Deep && !options.deep_confirmed {
+        // 深读档只是费用保护：只有本次 start 点名 Deep 才要求同一声明；
+        // profile 的 ContextTier 是用户自己写下的长期选择，不能反过来把 AI 锁死。
+        if deep_needs_confirmation(options.tier, tier) && !options.deep_confirmed {
             return Err(AiRunError::DeepNotConfirmed);
         }
 
@@ -3237,5 +3247,14 @@ mod tests {
         assert!(
             AiRunError::BudgetPreExceeded { estimated: 10, budget: 8 }.to_string().contains("8")
         );
+    }
+
+    /// 深读档的费用声明只对「本次 start 点名 Deep」生效；
+    /// profile 写死的深读档不能再被当成未确认而拒绝，否则 AI 会被配置锁死。
+    #[test]
+    fn deep_confirmation_only_required_for_explicit_request() {
+        assert!(deep_needs_confirmation(Some(BudgetTier::Deep), BudgetTier::Deep));
+        assert!(!deep_needs_confirmation(Some(BudgetTier::Extended), BudgetTier::Extended));
+        assert!(!deep_needs_confirmation(None, BudgetTier::Deep));
     }
 }

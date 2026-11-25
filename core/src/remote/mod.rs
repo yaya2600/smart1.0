@@ -1,7 +1,7 @@
 //! 远程会话（SSH / RDP）底座。
 //!
-//! M0 只立骨架：不接网络、不碰 Tauri、不碰数据库。真正的传输实现分别落在
-//! [`ssh`]（russh）与 [`rdp`]（ironrdp），由上层按里程碑逐步补齐。
+//! 传输实现分住两处：[`ssh`] / [`ssh_pty`] 走 russh，[`rdp`] 走 ironrdp；
+//! 本模块只放公共类型、日志 target 与子模块出口，不碰 Tauri、不碰数据库。
 
 /// 远程会话统一 tracing target。
 ///

@@ -72,9 +72,10 @@ pub struct Core {
     pub drain_timeout: Duration,
     /// 流式上传会话表：分块接收、入队与取消都在进程内完成。
     pub uploads: UploadSessionStore,
-    /// 远程会话管理器（SSH/RDP），M0 为空壳。
+    /// 远程会话元数据表（SSH/RDP 的 id、主机、状态）。
     ///
-    /// 不持有连接也不起任务；M1 起才挂真实会话表，对外类型已按最终形态定好。
+    /// 只登记公共元数据：真正的 PTY 字节流在 `remote_pty`，图形帧与输入在
+    /// `remote_rdp`，三者按同一个会话 id 对齐。
     pub remote: smartlink_core::remote::RemoteManager,
     /// 远程目标簿（SSH/RDP 的配置数据，落 SQLite）。
     pub remote_targets: smartlink_core::remote::RemoteTargets,

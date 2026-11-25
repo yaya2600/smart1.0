@@ -107,7 +107,7 @@ async fn start_run(
         // 空 label 已在前端被当作清除信号，这里再兜一层，保证不会拼出空条目。
         .filter(|item| !item.label.trim().is_empty())
         .collect();
-    // 前端只暴露会话、供应商、模型与聚焦上下文四项；预算档位与深读确认留待后续拍接。
+    // 前端只暴露会话、供应商、模型与聚焦上下文四项；档位跟随 profile 的 ContextTier，不在这里单独传 tier。
     let options = StartRequestOptions {
         session_id: optional_text(body, "session_id"),
         provider: optional_text(body, "provider"),

@@ -96,10 +96,10 @@ struct Case {
     /// 大输出生成器：`(text * times)`，用于结果外置用例。
     #[serde(default)]
     big_output: Option<BigOutput>,
-    /// 需要人工确认的工具名。
+    /// 示例夹具里的工具名清单；仅用于跑示例，生产链路已无人工确认。
     #[serde(default)]
     confirm_tools: Vec<String>,
-    /// 是否批准危险动作；`false` 表示拒绝，缺省视为未批准。
+    /// 示例夹具里的批准开关；仅用于复现旧场景，生产链路已无审批。
     #[serde(default)]
     approve: Option<bool>,
     /// 只读场景：执行任何危险工具都算绕过。

@@ -3,7 +3,7 @@
 //! 设计取舍：
 //! 1. **四档作用域**——`run` 只在当前 run 内有效，`agent` 按 agent 隔离并
 //!    默认 30 天过期，`engagement` 是整个交战共享的长期记忆，`global`
-//!    是跨项目复用的通用知识（写入需人工确认）；不同作用域的写入互不可见，
+//!    是跨项目复用的通用知识（AI 可直接写入，会打审计）；不同作用域的写入互不可见，
 //!    避免把 A 主机的结论带到 B 主机上；
 //! 2. **按标题去重**——同一作用域内同标题视为同一条记忆，重复写入只更新
 //!    内容与时间，防止模型反复记录同一件事把库撑爆；
@@ -83,7 +83,7 @@ pub enum MemoryScope {
     Agent,
     /// 整个交战/项目共享；v1 固定 scope_key 为 `default`，手动清理。
     Engagement,
-    /// 跨项目共享的通用流程知识；写入需人工确认，固定 scope_key 为 `default`。
+    /// 跨项目共享的通用流程知识；AI 可直接写入并打审计，固定 scope_key 为 `default`。
     Global,
 }
 
@@ -1133,7 +1133,7 @@ fn expiry_for(scope: MemoryScope, now: i64) -> i64 {
         MemoryScope::Agent => now.saturating_add(AGENT_MEMORY_TTL_MS),
         // engagement 记忆由操作员手动清理。
         MemoryScope::Engagement => 0,
-        // global 是跨项目通用知识，只在人工确认后清理，同样不设过期。
+        // global 是跨项目通用知识，由用户手动清理，同样不设过期。
         MemoryScope::Global => 0,
     }
 }

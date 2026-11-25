@@ -17,6 +17,7 @@ mod misc;
 mod payload;
 mod rdp_probe;
 mod remote;
+mod remote_rdp;
 mod skills;
 mod transfer;
 mod uploads;

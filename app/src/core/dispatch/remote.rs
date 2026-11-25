@@ -1,7 +1,7 @@
 //! 远程目标（SSH / RDP）会话命令：Tauri 命令层与 AI 工具层都只组包，统一走
 //! `CoreCommand::SessionCommand` 落到本文件，规则只有一份。
-//! 覆盖：list_targets / ssh_exec / session_list / rdp_input / target_upsert / target_delete /
-//! ssh_open|read|write|resize|close / session_close。
+//! 覆盖：list_targets / ssh_exec / session_list / rdp_open|frame|input / target_upsert /
+//! target_delete / ssh_open|read|write|resize|close / session_close。
 
 use std::time::Duration;
 
@@ -61,6 +61,10 @@ pub(super) async fn handle(
         "remote.session_close" => session_close(core, params).await,
         // 会话快照只读内存表，不碰数据库也不碰 socket，无需等待。
         "remote.session_list" => session_list(core),
+        // RDP 三个命令另起文件：本文件已到行数上限，只保留 SSH 与会话表逻辑。
+        "remote.rdp_open" => super::remote_rdp::rdp_open(core, params).await,
+        "remote.rdp_frame" => super::remote_rdp::rdp_frame(core, params).await,
+        "remote.rdp_input" => super::remote_rdp::rdp_input(core, params).await,
         // 不认识的命令交回上层，继续匹配其它业务模块。
         _ => return None,
     };
@@ -68,7 +72,7 @@ pub(super) async fn handle(
 }
 
 /// 取必填字符串参数；缺失与类型错误都归为参数错误，不 panic。
-fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+pub(super) fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     params
         .get(key)
         .and_then(Value::as_str)
@@ -76,7 +80,7 @@ fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
 }
 
 /// 取可选字符串参数；`null` 与缺失等价，非字符串直接报参数错误。
-fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
+pub(super) fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
     match params.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.as_str())),
@@ -85,7 +89,7 @@ fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, ToolErro
 }
 
 /// 取可选无符号整数参数；`null` 与缺失等价，其余非整数一律报参数错误。
-fn opt_u64(params: &Value, key: &str) -> Result<Option<u64>, ToolError> {
+pub(super) fn opt_u64(params: &Value, key: &str) -> Result<Option<u64>, ToolError> {
     match params.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value
@@ -96,7 +100,7 @@ fn opt_u64(params: &Value, key: &str) -> Result<Option<u64>, ToolError> {
 }
 
 /// 取可选 i64 参数并夹下限；负数 id 这类输入在入口就挡掉。
-fn opt_i64(params: &Value, key: &str, min: i64) -> Result<Option<i64>, ToolError> {
+pub(super) fn opt_i64(params: &Value, key: &str, min: i64) -> Result<Option<i64>, ToolError> {
     let Some(value) = params.get(key).filter(|value| !value.is_null()) else { return Ok(None) };
     let number =
         value.as_i64().ok_or_else(|| ToolError::invalid(format!("参数 `{key}` 必须是整数")))?;
@@ -107,7 +111,7 @@ fn opt_i64(params: &Value, key: &str, min: i64) -> Result<Option<i64>, ToolError
 }
 
 /// 取必填无符号整数参数并校验下限（会话号、游标等）。
-fn req_u64(params: &Value, key: &str, min: u64) -> Result<u64, ToolError> {
+pub(super) fn req_u64(params: &Value, key: &str, min: u64) -> Result<u64, ToolError> {
     let number = opt_u64(params, key)?
         .ok_or_else(|| ToolError::invalid(format!("缺少非负整数参数 `{key}`")))?;
     if number < min {
@@ -117,7 +121,12 @@ fn req_u64(params: &Value, key: &str, min: u64) -> Result<u64, ToolError> {
 }
 
 /// 取可选 u16 参数，同时校验闭区间（端口、PTY 行列都走这里）。
-fn opt_u16(params: &Value, key: &str, min: u16, max: u16) -> Result<Option<u16>, ToolError> {
+pub(super) fn opt_u16(
+    params: &Value,
+    key: &str,
+    min: u16,
+    max: u16,
+) -> Result<Option<u16>, ToolError> {
     let Some(number) = opt_u64(params, key)? else { return Ok(None) };
     if !(u64::from(min)..=u64::from(max)).contains(&number) {
         return Err(ToolError::invalid(format!("参数 `{key}` 必须在 {min}..={max} 之间")));
@@ -128,13 +137,18 @@ fn opt_u16(params: &Value, key: &str, min: u16, max: u16) -> Result<Option<u16>,
 }
 
 /// 取必填 u16 参数。
-fn req_u16(params: &Value, key: &str, min: u16, max: u16) -> Result<u16, ToolError> {
+pub(super) fn req_u16(params: &Value, key: &str, min: u16, max: u16) -> Result<u16, ToolError> {
     opt_u16(params, key, min, max)?
         .ok_or_else(|| ToolError::invalid(format!("缺少整数参数 `{key}`")))
 }
 
 /// 取必填 usize 参数并校验闭区间（读取预算）。
-fn req_usize(params: &Value, key: &str, min: usize, max: usize) -> Result<usize, ToolError> {
+pub(super) fn req_usize(
+    params: &Value,
+    key: &str,
+    min: usize,
+    max: usize,
+) -> Result<usize, ToolError> {
     let number = usize::try_from(req_u64(params, key, 0)?)
         .map_err(|_| ToolError::invalid(format!("参数 `{key}` 超出平台可表示范围")))?;
     if !(min..=max).contains(&number) {
@@ -144,12 +158,15 @@ fn req_usize(params: &Value, key: &str, min: usize, max: usize) -> Result<usize,
 }
 
 /// 仓储错误统一包成 `DB_ERROR`，文案保留动作，便于日志定位是哪一步失败。
-fn db_error(action: &str, error: impl std::fmt::Display) -> ToolError {
+pub(super) fn db_error(action: &str, error: impl std::fmt::Display) -> ToolError {
     ToolError::api(DB_ERROR_CODE, format!("{action}失败：{error}"))
 }
 
 /// 把明文口令写进保险箱并返回引用；没给 `password` 时直接用调用方的 `credentialRef`，口令不写日志。
-async fn resolve_credential_ref(core: &Core, params: &Value) -> Result<Option<String>, ToolError> {
+pub(super) async fn resolve_credential_ref(
+    core: &Core,
+    params: &Value,
+) -> Result<Option<String>, ToolError> {
     if let Some(secret) = opt_str(params, "password")? {
         let reference =
             core.remote_vault.put(secret).await.map_err(|error| db_error("保存远程凭据", error))?;

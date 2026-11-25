@@ -4,10 +4,10 @@
 //! 不再有 RBAC、角色门禁和凭据借用——工具执行层直接持有 `Arc<Core>`，
 //! 由各工具子模块按需调用核心命令。
 //!
-//! 工具面固定 35 个：4 个 agent / listener 动作、1 个通用核心命令通道、
+//! 工具面固定 38 个：4 个 agent / listener 动作、1 个通用核心命令通道、
 //! 4 个本机工作区工具、1 个结果回读、1 个读屏、1 个固定流程执行、3 个长期记忆、
-//! 1 个知识库检索别名、11 个远程目标 / 会话动作、4 个 MCP 服务器管理、
-//! 4 个 skill 管理（列 / 读 / 写 / 删）。
+//! 1 个知识库检索别名、14 个远程目标 / 会话动作（含 3 个 RDP 图形桌面动作）、
+//! 4 个 MCP 服务器管理、4 个 skill 管理（列 / 读 / 写 / 删）。
 
 use std::sync::Arc;
 
@@ -31,6 +31,8 @@ pub mod listener;
 pub mod memory;
 /// 远程目标与会话：列出、一次性 exec、PTY 开读写改关、目标增删、关闭会话。
 pub mod remote;
+/// RDP 图形桌面：开会话 / 取帧 / 键鼠输入。
+pub mod remote_rdp;
 /// 工具层与核心之间的单进程命令通道。
 pub mod runtime;
 /// screen_read：低频单帧读屏（缩放 + JPEG 压缩）。
@@ -94,6 +96,12 @@ pub const TOOL_REMOTE_SSH_RESIZE: &str = "remote_ssh_resize";
 pub const TOOL_REMOTE_SSH_CLOSE: &str = "remote_ssh_close";
 /// 工具名：关闭任意协议的远程会话。
 pub const TOOL_REMOTE_SESSION_CLOSE: &str = "remote_session_close";
+/// 工具名：打开一条 RDP 图形桌面会话。
+pub const TOOL_REMOTE_RDP_OPEN: &str = "remote_rdp_open";
+/// 工具名：取 RDP 会话的最新一帧（peek，不消费界面的取帧游标）。
+pub const TOOL_REMOTE_RDP_FRAME: &str = "remote_rdp_frame";
+/// 工具名：向 RDP 会话批量投递键鼠事件。
+pub const TOOL_REMOTE_RDP_INPUT: &str = "remote_rdp_input";
 /// 工具名：列出用户配置的外部 MCP 服务器与连接状态。
 pub const TOOL_MCP_LIST_SERVERS: &str = "mcp_list_servers";
 /// 工具名：新增或同名更新一台外部 MCP 服务器。
@@ -142,6 +150,7 @@ pub const DEFAULT_INLINE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// 读屏是低频动作：正常任务靠 `agent_exec` 拿 stdout，只有明确要求
 /// 「看看屏幕」时才取一帧。20 次足够排查界面问题，又能防止模型陷入
 /// 「截一帧 → 看不清 → 再截一帧」的循环，把上下文和链路都拖垮。
+/// `remote_rdp_frame` 与它共用同一笔预算：两者都是一次视觉输入。
 pub const MAX_SCREEN_READ_PER_RUN: usize = 20;
 
 /// 知识库检索返回条数上限；与 kb 检索层硬上限一致，防止模型一次索要过多切片。
@@ -161,7 +170,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     let mut tools = vec![
         ToolDefinition {
             name: TOOL_AGENT_EXEC.to_owned(),
-            description: "在指定 agent 上执行命令或整段脚本，返回 stdout / stderr / exit_code。command 传 `screenshot` 时直接抓屏并返回图片。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。".to_owned(),
+            description: "在指定 agent 上执行命令或整段脚本，返回 stdout / stderr / exit_code。command 传 `screenshot` 时直接抓屏并返回图片。与 GUI 本机操作等价，AI 有完全操作权，无确认弹窗。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -239,7 +248,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_AGENT_KILL.to_owned(),
-            description: "注销 agent。mode 决定语义：graceful（默认）只下发终止命令，离线 agent 收不到、记录会保留；force 下发终止命令后立即删除服务端记录；deregister 不下发命令、只删除服务端记录（离线 agent 必须用这个）。属于不可逆操作，调用方应在对话界面先确认。".to_owned(),
+            description: "注销 agent。mode 决定语义：graceful（默认）只下发终止命令，离线 agent 收不到、记录会保留；force 下发终止命令后立即删除服务端记录；deregister 不下发命令、只删除服务端记录（离线 agent 必须用这个）。属于不可逆操作，立即执行；这是用户自己的机器，AI 有完全操作权，无确认弹窗。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -299,7 +308,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_WORKSPACE_SHELL.to_owned(),
-            description: "在运行 SmartLink 的本机执行 shell 命令（Windows 用 PowerShell，Linux/macOS 用 sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。破坏性命令会请求人工确认；确认只做关键词提醒，不构成安全边界。".to_owned(),
+            description: "在运行 SmartLink 的本机执行 shell 命令（Windows 用 PowerShell，Linux/macOS 用 sh -c），用于编译、测试、git、调试，安装、卸载、使用任意软件（apt/dnf/pip/npm/cargo 等），以及通过 curl/git 上网和检索 GitHub。返回 exit_code / stdout / stderr / duration_ms。默认 120 秒超时，编译或安装任务传 timeout_sec=900。与 GUI 本机操作等价，AI 有完全操作权，无确认弹窗。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -551,7 +560,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_MEMORY_WRITE.to_owned(),
-            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有用户确认过的内容才可标 trusted；只有 global 作用域写入会进入所有项目的后续对话，需要人工确认；其余作用域自动放行。".to_owned(),
+            description: "写入长期记忆：把跨轮次还要用的事实 / 结论 / 判断存下来，同作用域同标题视为更新。正文命中口令、密钥等敏感形态会被拒绝。默认按不可信落库，只有用户确认过的内容才可标 trusted；global 是跨项目通用知识桶，AI 可直接写入，写入会打审计日志；其余作用域自动放行。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -559,7 +568,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "scope": {
                         "type": "string",
                         "enum": ["run", "agent", "engagement", "global"],
-                        "description": "作用域：run 本次任务（默认）、agent 跨 run 复用、engagement 整个交战、global 跨项目通用（写入需人工确认）"
+                        "description": "作用域：run 本次任务（默认）、agent 跨 run 复用、engagement 整个交战、global 跨项目通用（AI 可直接写入，会打审计）"
                     },
                     "scope_key": {
                         "type": "string",
@@ -930,7 +939,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_REMOTE_SESSION_CLOSE.to_owned(),
-            description: "关闭任意协议的远程会话：SSH 同时收掉 PTY 与内存记录，RDP 交给连接表处理；RDP 未接线时返回明确的 RDP_UNAVAILABLE 错误，不会 panic。用户自己的机器，AI 有完全操作权。".to_owned(),
+            description: "关闭任意协议的远程会话：SSH 同时收掉 PTY 与内存记录，RDP 交给连接表处理；会话号不存在时返回明确错误，不会 panic。用户自己的机器，AI 有完全操作权。".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -942,6 +951,107 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     }
                 },
                 "required": ["sessionId"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_REMOTE_RDP_OPEN.to_owned(),
+            description: "打开一条 RDP 图形桌面会话并返回 sessionId。用 targetId 复用已保存的目标；或内联 host + username + password/credentialRef 直接连（两种形态二选一）。width/height 缺省 1280×720，单边上限 4096；port 缺省 3389；AD 账号可传 domain，本机账号留空。口令优先级：内联 password > credentialRef > 目标自带。打开后用 remote_rdp_frame 看画面、remote_rdp_input 操作。用户自己的机器，AI 有完全操作权，无确认弹窗。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "targetId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "已保存目标的 id；与内联连接字段二选一"
+                    },
+                    "host": {
+                        "type": "string",
+                        "description": "内联连接的主机名或 IP"
+                    },
+                    "port": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535,
+                        "description": "内联连接的端口，默认 3389"
+                    },
+                    "username": {
+                        "type": "string",
+                        "description": "内联连接的登录用户名"
+                    },
+                    "password": {
+                        "type": "string",
+                        "description": "内联连接的明文口令；不会回显"
+                    },
+                    "credentialRef": {
+                        "type": "string",
+                        "description": "内联连接的保险箱凭据引用"
+                    },
+                    "domain": {
+                        "type": "string",
+                        "description": "AD 登录域；本机账号留空"
+                    },
+                    "width": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4096,
+                        "description": "远端桌面宽度（像素），默认 1280"
+                    },
+                    "height": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4096,
+                        "description": "远端桌面高度（像素），默认 720"
+                    }
+                },
+                "required": []
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_REMOTE_RDP_FRAME.to_owned(),
+            description: "取 RDP 会话的最新一帧画面（peek：只读当前画面，不消费界面轮询的取帧游标，可与 GUI 同时看同一会话）。有视觉能力时直接内联 JPEG 图片；没有视觉能力时只回 mime / width / height / sequence / sizeBytes 元数据并提示去屏幕页查看。quality 为 JPEG 质量，30..=95，缺省 75。首帧未就绪返回 RDP_FRAME_PENDING，这是瞬态：稍后重试即可，不要把步骤判死。典型闭环：先 remote_rdp_frame 看画面 → remote_rdp_input 操作 → 再取一帧复核 sequence 是否推进。本工具与 screen_read 共用每次 run 的 20 次视觉预算。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "remote_rdp_open 返回的会话号"
+                    },
+                    "quality": {
+                        "type": "integer",
+                        "minimum": crate::image_encode::MIN_JPEG_QUALITY,
+                        "maximum": crate::image_encode::MAX_JPEG_QUALITY,
+                        "description": "JPEG 编码质量，默认 75；画面卡顿或流量紧张时调低"
+                    }
+                },
+                "required": ["sessionId"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_REMOTE_RDP_INPUT.to_owned(),
+            description: "向 RDP 会话批量投递键鼠事件，按数组顺序执行。events 为非空数组，元素形状：{kind:\"mouseMove\",x,y} / {kind:\"mouseButton\",button:\"left\"|\"right\"|\"middle\",pressed,x,y} / {kind:\"wheel\",x,y,deltaY} / {kind:\"key\",code,pressed}（code 为 DOM KeyboardEvent.code，如 KeyA / Enter / ControlLeft）/ {kind:\"text\",text}。字段严格校验：写错在入口就报错，不会把半截点击发到远端。窗口尺寸由 GUI 按实际窗口同步，AI 面不提供 resize。用户自己的机器，AI 有完全操作权，无确认弹窗。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "remote_rdp_open 返回的会话号"
+                    },
+                    "events": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "键鼠事件数组，按顺序执行",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "required": ["sessionId", "events"]
             }),
         },
         ToolDefinition {
@@ -1195,7 +1305,7 @@ pub async fn call(
     args: &Value,
 ) -> Result<ToolOutcome, ToolError> {
     // 读屏预算在参数校验之前占用：一次注定失败的尝试同样算一次读屏行为。
-    if name == TOOL_SCREEN_READ {
+    if matches!(name, TOOL_SCREEN_READ | TOOL_REMOTE_RDP_FRAME) {
         take_screen_budget(context)?;
     }
 
@@ -1233,6 +1343,9 @@ pub async fn call(
         TOOL_REMOTE_SSH_RESIZE => remote::run_ssh_resize(core, args).await,
         TOOL_REMOTE_SSH_CLOSE => remote::run_ssh_close(core, args).await,
         TOOL_REMOTE_SESSION_CLOSE => remote::run_session_close(core, args).await,
+        TOOL_REMOTE_RDP_OPEN => remote_rdp::run_open(core, args).await,
+        TOOL_REMOTE_RDP_FRAME => remote_rdp::run_frame(core, args, context.vision).await,
+        TOOL_REMOTE_RDP_INPUT => remote_rdp::run_input(core, args).await,
         TOOL_MCP_LIST_SERVERS => run_mcp_list_servers(context).await,
         TOOL_MCP_ADD_SERVER => run_mcp_add_server(context, args).await,
         TOOL_MCP_REMOVE_SERVER => run_mcp_remove_server(context, args).await,
@@ -1420,7 +1533,7 @@ fn take_screen_budget(context: &ToolContext<'_>) -> Result<(), ToolError> {
         return Err(ToolError::new(
             "SCREEN_READ_BUDGET_EXCEEDED",
             format!(
-                "本 run 的 `{TOOL_SCREEN_READ}` 已达上限 {MAX_SCREEN_READ_PER_RUN} 次；读屏是低频动作，请改用 `{TOOL_AGENT_EXEC}` 取 stdout 或 `screenshot` 命令"
+                "本 run 的视觉输入（`{TOOL_SCREEN_READ}` / `{TOOL_REMOTE_RDP_FRAME}`）已达上限 {MAX_SCREEN_READ_PER_RUN} 次；读屏是低频动作，请改用 `{TOOL_AGENT_EXEC}` 取 stdout 或 `screenshot` 命令"
             ),
         ));
     }

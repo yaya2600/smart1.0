@@ -1,10 +1,13 @@
-//! 用户自己的远程目标（SSH / RDP）：11 个工具，两档粒度。
+//! 用户自己的远程目标（SSH / RDP）：14 个工具，两档粒度。
 //!
 //! - 一次性执行：`remote_list` / `remote_ssh_exec` / `remote_session_list`；
-//! - 会话级操作：目标增删（`remote_target_upsert` / `remote_target_delete`）、
-//!   SSH PTY 开读写改关（`remote_ssh_open` / `remote_ssh_read` /
+//! - SSH 会话级操作：目标增删（`remote_target_upsert` / `remote_target_delete`）、
+//!   PTY 开读写改关（`remote_ssh_open` / `remote_ssh_read` /
 //!   `remote_ssh_write` / `remote_ssh_resize` / `remote_ssh_close`）、
 //!   任意会话关闭（`remote_session_close`）。
+//! - RDP 图形桌面：开会话 / 取帧 / 键鼠输入
+//!   （`remote_rdp_open` / `remote_rdp_frame` / `remote_rdp_input`），
+//!   实现留在 `tools/remote_rdp.rs`，本文件不重复定义。
 //!
 //! 工具层只做「参数归一化 + 结果裁剪」，真正的业务在 app 派发层
 //! （`dispatch/remote.rs`）。这样 GUI 命令与 AI 工具走同一段代码：目标是
@@ -22,7 +25,7 @@ use super::Args;
 use super::runtime::{CoreCommand, CoreDispatch};
 
 /// 参数名：远程目标主键。
-const ARG_TARGET_ID: &str = "targetId";
+pub(super) const ARG_TARGET_ID: &str = "targetId";
 /// 参数名：要在远端执行的命令原文。
 const ARG_COMMAND: &str = "command";
 /// 参数名：本次 SSH 执行的超时秒数。
@@ -76,23 +79,23 @@ const CODE_NOT_FOUND: &str = "NOT_FOUND";
 // ---------------------------------------------------------------------------
 
 /// 参数名：远程目标主键；新增时省略，更新时必填。
-const ARG_ID: &str = "id";
+pub(super) const ARG_ID: &str = "id";
 /// 参数名：协议，取值 `ssh` 或 `rdp`。
 const ARG_PROTOCOL: &str = "protocol";
 /// 参数名：目标主机（域名或 IP 原文）。
-const ARG_HOST: &str = "host";
+pub(super) const ARG_HOST: &str = "host";
 /// 参数名：目标端口。
-const ARG_PORT: &str = "port";
+pub(super) const ARG_PORT: &str = "port";
 /// 参数名：登录用户名。
-const ARG_USERNAME: &str = "username";
+pub(super) const ARG_USERNAME: &str = "username";
 /// 参数名：目标显示标题；省略时由派发层回落到 `username@host`。
 const ARG_TITLE: &str = "title";
 /// 参数名：明文口令；只向下传给派发层，工具层不落日志、不回显。
-const ARG_PASSWORD: &str = "password";
+pub(super) const ARG_PASSWORD: &str = "password";
 /// 参数名：凭据保险箱里的引用；与 `password` 二选一，同时给出时口令优先。
-const ARG_CREDENTIAL_REF: &str = "credentialRef";
+pub(super) const ARG_CREDENTIAL_REF: &str = "credentialRef";
 /// 参数名：远程会话号。
-const ARG_SESSION_ID: &str = "sessionId";
+pub(super) const ARG_SESSION_ID: &str = "sessionId";
 /// 参数名：写入 PTY 的原始数据。
 const ARG_DATA: &str = "data";
 /// 参数名：写入后是否补一个换行符。
@@ -133,7 +136,7 @@ const COMMAND_SESSION_CLOSE: &str = "remote.session_close";
 /// 返回字段名：会话所属协议（`ssh` / `rdp`）。
 const FIELD_PROTOCOL: &str = "protocol";
 /// 返回字段名：远程会话号。
-const FIELD_SESSION_ID: &str = "sessionId";
+pub(super) const FIELD_SESSION_ID: &str = "sessionId";
 /// 返回字段名：读取到的增量文本。
 const FIELD_TEXT: &str = "text";
 /// 返回字段名：下一次读取应使用的绝对字节游标。
@@ -156,18 +159,18 @@ const FIELD_CLOSED: &str = "closed";
 /// 返回字段名：结果来源标记。
 const FIELD_SOURCE: &str = "source";
 /// 来源标记取值：按已保存目标（targetId）执行。
-const SOURCE_TARGET: &str = "target";
+pub(super) const SOURCE_TARGET: &str = "target";
 /// 来源标记取值：内联连接，或没有 targetId 的会话级操作。
-const SOURCE_ADHOC: &str = "adhoc";
+pub(super) const SOURCE_ADHOC: &str = "adhoc";
 
 /// 协议默认端口：SSH，与 IANA 分配一致。
 const DEFAULT_SSH_PORT: u64 = 22;
 /// 协议默认端口：RDP，与 IANA 分配一致。
 const DEFAULT_RDP_PORT: u64 = 3389;
 /// 端口下界：0 不是可连接端口。
-const MIN_PORT: u64 = 1;
+pub(super) const MIN_PORT: u64 = 1;
 /// 端口上界：TCP 端口是 16 位无符号数。
-const MAX_PORT: u64 = 65535;
+pub(super) const MAX_PORT: u64 = 65535;
 /// PTY 列数下界：0 列会被多数 sshd 拒绝（与 `ssh_pty.rs` 一致）。
 const MIN_PTY_COLS: u64 = 1;
 /// PTY 列数上界：正常终端不会超过四位数（与 `ssh_pty.rs` 一致）。
@@ -280,7 +283,7 @@ pub async fn run_ssh_exec(
 }
 
 /// 读取可选字符串但不 trim：口令首尾空格可能是语义的一部分。
-fn optional_raw_string(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
+pub(super) fn optional_raw_string(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.clone())),
@@ -292,7 +295,7 @@ fn optional_raw_string(args: &Value, key: &str) -> Result<Option<String>, ToolEr
 ///
 /// 两个名字指向同一字段：只给一个就用它；同时给出且值不同时拒绝，
 /// 而不是悄悄挑一个执行——那会让模型以为改的是另一个目标。
-fn optional_target_id(args: &Value) -> Result<Option<u64>, ToolError> {
+pub(super) fn optional_target_id(args: &Value) -> Result<Option<u64>, ToolError> {
     let reader = Args::new(args);
     let by_target_id = reader.optional_u64(ARG_TARGET_ID, MIN_TARGET_ID, MAX_TARGET_ID)?;
     let by_alias = reader.optional_u64(ARG_ID, MIN_TARGET_ID, MAX_TARGET_ID)?;
@@ -306,14 +309,14 @@ fn optional_target_id(args: &Value) -> Result<Option<u64>, ToolError> {
 }
 
 /// 读取必填的目标主键；0 与负数一律拒绝。
-fn required_target_id(args: &Value) -> Result<u64, ToolError> {
+pub(super) fn required_target_id(args: &Value) -> Result<u64, ToolError> {
     optional_target_id(args)?.ok_or_else(|| {
         ToolError::invalid(format!("缺少必填参数 `{ARG_TARGET_ID}`（兼容别名 `{ARG_ID}`）"))
     })
 }
 
 /// 读取必填的会话号。
-fn required_session_id(args: &Value) -> Result<u64, ToolError> {
+pub(super) fn required_session_id(args: &Value) -> Result<u64, ToolError> {
     Args::new(args)
         .optional_u64(ARG_SESSION_ID, MIN_SESSION_ID, MAX_SESSION_ID)?
         .ok_or_else(|| ToolError::invalid(format!("缺少必填参数 `{ARG_SESSION_ID}`")))
@@ -322,7 +325,7 @@ fn required_session_id(args: &Value) -> Result<u64, ToolError> {
 /// 把派发层返回的对象补上 `source`（`target` / `adhoc`），并覆盖指定字段。
 ///
 /// 非对象返回值（例如纯字符串）包进 `result`，保证来源标记永远在顶层，模型与审计侧不必为不同工具写不同解析分支。
-fn with_source(data: Value, source: &str, fields: &[(&str, Value)]) -> Value {
+pub(super) fn with_source(data: Value, source: &str, fields: &[(&str, Value)]) -> Value {
     let mut map = match data {
         Value::Object(map) => map,
         other => {
@@ -802,7 +805,7 @@ mod tests {
         }
     }
 
-    /// 11 个远程工具名都必须出现在 `definitions()` 里，否则模型根本看不到。
+    /// 14 个远程工具名都必须出现在 `definitions()` 里，否则模型根本看不到。
     #[test]
     fn definitions_cover_remote_tools() {
         let names: Vec<String> =
@@ -819,6 +822,9 @@ mod tests {
             super::super::TOOL_REMOTE_SSH_RESIZE,
             super::super::TOOL_REMOTE_SSH_CLOSE,
             super::super::TOOL_REMOTE_SESSION_CLOSE,
+            super::super::TOOL_REMOTE_RDP_OPEN,
+            super::super::TOOL_REMOTE_RDP_FRAME,
+            super::super::TOOL_REMOTE_RDP_INPUT,
         ] {
             assert!(names.iter().any(|name| name == expected), "缺少工具定义 {expected}");
         }

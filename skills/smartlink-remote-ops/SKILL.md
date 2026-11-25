@@ -1,27 +1,29 @@
 ---
 name: smartlink-remote-ops
-description: 远程运维手册：SSH 目标登记、一次性执行、交互式 PTY 读写与 RDP 观察边界
+description: 远程运维手册：SSH 目标登记、一次性执行、交互式 PTY 读写，RDP 桌面开会话、取帧与键鼠输入
 version: 1.0.0
 applies_to: [all]
-tools: [remote_list, remote_ssh_exec, remote_session_list, remote_target_upsert, remote_target_delete, remote_ssh_open, remote_ssh_read, remote_ssh_write, remote_ssh_resize, remote_ssh_close, remote_session_close]
+tools: [remote_list, remote_ssh_exec, remote_session_list, remote_target_upsert, remote_target_delete, remote_ssh_open, remote_ssh_read, remote_ssh_write, remote_ssh_resize, remote_ssh_close, remote_session_close, remote_rdp_open, remote_rdp_frame, remote_rdp_input]
 risk: confirm
 max_context_tokens: 900
 ---
 
 # 远程运维手册
 
-「远程控制」页能做的事，AI 用同一批工具也能做：登记目标、跑命令、开交互终端、按游标读输出、收尾。没有确认闸门，也没有接管锁，用户发命令就是让它执行。
+「远程控制」页能做的事，AI 用同一批工具也能做：登记目标、跑命令、开交互终端、按游标读输出、开 RDP 桌面、取帧、投键鼠、收尾。没有确认闸门，也没有接管锁，用户发命令就是让它执行。
 
 ## 唯一硬约束
 
 - 口令、私钥只经工具入参，不写进对话、日志或本手册。
 - 破坏性命令照常执行；结果里标注「来源：AI / 时间 / 目标」。
 
-## 十一个工具
+## 十四个工具
 
-`remote_list`、`remote_ssh_exec`、`remote_session_list`、`remote_target_upsert`、`remote_target_delete`、`remote_ssh_open`、`remote_ssh_read`、`remote_ssh_write`、`remote_ssh_resize`、`remote_ssh_close`、`remote_session_close`。
+`remote_list`、`remote_ssh_exec`、`remote_session_list`、`remote_target_upsert`、`remote_target_delete`、`remote_ssh_open`、`remote_ssh_read`、`remote_ssh_write`、`remote_ssh_resize`、`remote_ssh_close`、`remote_session_close`、`remote_rdp_open`、`remote_rdp_frame`、`remote_rdp_input`。
 
-主链路：upsert 拿 id，ssh_open 拿 sessionId，ssh_read 拉输出，ssh_write 发命令，ssh_resize 改窗口，ssh_close 关掉。
+SSH 主链路：upsert 拿 id，ssh_open 拿 sessionId，ssh_read 拉输出，ssh_write 发命令，ssh_resize 改窗口，ssh_close 关掉。
+
+RDP 主链路：upsert 拿 id（protocol 填 rdp）或直接内联，rdp_open 拿 sessionId，rdp_frame 看画面，rdp_input 投键鼠，再取一帧复核，最后 session_close 收掉。
 
 ## 什么时候用
 
@@ -46,6 +48,9 @@ max_context_tokens: 900
 | remote_ssh_resize | 调整 PTY 行列 | sessionId、cols、rows（1..1000） | 无 | cols / rows / source |
 | remote_ssh_close | 关闭 SSH PTY | sessionId | 无 | closed:true / source；重复关闭按成功 |
 | remote_session_close | 按协议关闭会话 | sessionId | 无 | closed:true / protocol / source；不在内存表返回 NOT_FOUND |
+| remote_rdp_open | 打开 RDP 桌面会话 | schema 的 required 为空、运行期按下面两种形态校验 | port（3389）、domain（AD 域）、width（默认 1280）、height（默认 720，单边 1..4096）、password、credentialRef | sessionId / host / port / username / source |
+| remote_rdp_frame | 取最新一帧画面（peek） | sessionId | quality（30..95，默认 75） | 有视觉：内联 JPEG + mime/width/height/sequence/sizeBytes；无视觉：只回元数据。首帧未到返回 RDP_FRAME_PENDING |
+| remote_rdp_input | 批量投递键鼠事件 | sessionId、events（非空数组） | 无 | sessionId / sent / source；事件字段写错在入口即报错 |
 
 ## 链路一：先登记再连接
 
@@ -76,6 +81,31 @@ max_context_tokens: 900
 4. 删除目标只删目标表那一行，不删保险箱里的口令条目，也不杀已经打开的会话。
 5. 收尾顺序建议先会话后目标：先关连接，再删登记，避免留下指向空目标的会话。
 6. 如果是临时直连、没有登记过目标，只需要 remote_ssh_close，不存在删除动作。
+
+## 链路四：RDP 桌面
+
+1. 登记目标：remote_target_upsert，protocol 填 rdp，host 与 username 必填，port 缺省 3389，口令用 password 或 credentialRef。返回 id 就是目标号。
+2. 开会话：remote_rdp_open，targetId 填上一步的 id；也可以内联 host + username + password/credentialRef 直连。width / height 缺省 1280×720，单边上限 4096；AD 账号填 domain，本机账号留空。
+3. 判据：返回里有 sessionId 才算开起来。之后 frame 与 input 都用这个 sessionId。
+4. 看画面：remote_rdp_frame，sessionId 固定。有视觉能力时直接拿到内联 JPEG 与 mime / width / height / sequence / sizeBytes；没有视觉能力时只有元数据，靠 sequence 是否推进判断画面有没有变化。
+5. 首帧未到会返回 RDP_FRAME_PENDING，这是瞬态，隔一会儿重试；RDP_CLOSED、RDP_PROTOCOL_ERROR 是终态，立即停止并报告，不要反复重试。
+6. 操作：remote_rdp_input，events 必须是非空数组，按数组顺序执行。
+7. 复核：再取一帧，比对 sequence 是否推进；没推进先确认事件坐标是否落在画面内，再决定下一步。
+8. 收尾：remote_session_close，sessionId 填 RDP 会话号。RDP 没有单独的 close 工具。
+
+### events 五种形状
+
+- 移动：`{"kind":"mouseMove","x":100,"y":200}`
+- 按键：`{"kind":"mouseButton","button":"left"|"right"|"middle","pressed":true|false,"x":100,"y":200}`
+- 滚轮：`{"kind":"wheel","x":100,"y":200,"deltaY":-120}`
+- 键盘：`{"kind":"key","code":"KeyA","pressed":true}`，code 是 DOM KeyboardEvent.code（KeyA / Enter / ControlLeft / ShiftLeft 等）
+- 文本：`{"kind":"text","text":"hello"}`，适合往输入框整段写字
+
+坐标是 RDP 桌面像素，不是 DOM 像素；画面缩放时按 width / height 元数据换算。窗口尺寸由「远程控制」页按实际窗口同步，AI 面没有 resize 工具，不要编造。
+
+### 视觉预算
+
+remote_rdp_frame 与 screen_read 共用每次 run 的 20 次视觉预算。连续狂取帧会先把额度烧光；能靠 sequence 判断就不要整帧重看。
 
 ## 一次性执行还是交互终端
 
@@ -117,27 +147,25 @@ SSH 错误码：
 
 RDP 错误码：
 
-- RDP_CONNECT_FAILED、RDP_TLS_FAILED、RDP_NEGOTIATION_FAILED、RDP_IO_ERROR、RDP_PROTOCOL_ERROR、RDP_CLOSED、RDP_INPUT_FAILED。
-- 这些码只会在远端连接表被调用时出现，SSH 工具不会返回。
+- RDP_CONNECT_FAILED、RDP_TLS_FAILED、RDP_NEGOTIATION_FAILED、RDP_IO_ERROR、RDP_PROTOCOL_ERROR、RDP_CLOSED、RDP_INPUT_FAILED、RDP_FRAME_PENDING、RDP_FRAME_INVALID。
+- 这些码只会在远端连接表被调用时出现，SSH 工具不会返回；其中 RDP_FRAME_PENDING 是唯一的瞬态码，其余按终态处理。
 
-处置顺序：先分清网络、认证、协议三类；网络查连通，认证换凭据，协议留回显。NOT_IMPLEMENTED 不会出现在这十一个工具里。
+处置顺序：先分清网络、认证、协议三类；网络查连通，认证换凭据，协议留回显。NOT_IMPLEMENTED 不会出现在这十四个工具里。
 
-## RDP 的边界
+## RDP 与 SSH 的边界
 
-- AI 工具面只覆盖 SSH 会话：open、read、write、resize、close 全是 SSH。
-- RDP 能做的只有三件：remote_target_upsert 登记（protocol 填 rdp）、remote_session_list 看状态、remote_session_close 关会话。
-- 没有 remote_rdp_open、remote_rdp_read 之类的工具，不要编造。
-- 要在 RDP 目标机上执行命令，走 agent_exec；那是 agent 侧的执行面，不是 RDP 画面。
+- 协议字段只在登记时决定用途：已登记为 rdp 的目标不能 remote_ssh_open，已登记为 ssh 的目标不能 remote_rdp_open。
+- RDP 是画面操作：只能看画面、投键鼠、发文本；要在目标机上执行命令，走 agent_exec，那是 agent 侧的执行面。
 - screen_read 读的是 agent 的屏幕，不是 RDP 画面。
-- 真要操作 RDP 桌面，让用户去「远程控制」页人工操作。
-- 协议字段只在登记时决定用途；已登记为 rdp 的目标不能直接 remote_ssh_open。
+- RDP 没有 read / write / resize 工具：输出只能看画面，键盘输入用 remote_rdp_input 的 key / text 事件，窗口尺寸由「远程控制」页同步。
+- 同一条 RDP 会话可以 AI 与 GUI 同时看：frame 是 peek，不吃掉界面轮询的游标；但键鼠是共享的，AI 投事件时用户正在手动操作就会互相打断。
 
 ## 会话状态
 
-- connecting：已分配会话号，底层连接还在建立。
-- ready：SSH PTY 已可用，可以读写。
-- closed：已经关闭，记录可能还短暂留在表里。
-- failed：建连失败，通常伴随具体 SSH_* 错误码。
+- connecting：已分配会话号，握手还没完成（SSH 认证中 / RDP 协商中）。
+- ready：握手完成——SSH 可开 PTY 并读写，RDP 可开始取帧。
+- closed：正常关闭，记录可能还短暂留在表里。
+- failed：连接或运行期出错终止，通常伴随具体 SSH_* / RDP_* 错误码。
 - remote_session_list 只读快照，不会替你清理 closed 或 failed 记录。
 
 ## 安全与合规
@@ -152,9 +180,8 @@ RDP 错误码：
 
 - remote_target_delete 与 remote_session_close 重复调用都返回 NOT_FOUND，「幂等」只适用于 remote_ssh_close。
 - remote_target_delete 的工具描述写「删除目标及其凭据引用」，实现只删目标表行，保险箱条目留存。
-- remote_session_close 的描述里提到 RDP_UNAVAILABLE，代码里没有这个常量，RDP 未接线时走 RDP_* 错误码。
 - remote_ssh_open 的 schema required 为空，运行期却要求 targetId 或内联 host + username + 口令。
 - 参数名不对称：upsert 用 id，delete 与 exec 用 targetId，open 两种都认。
-- remote_list、remote_session_list、remote_ssh_exec 不返回 source；其余八个返回 source 为 remote。
+- 所有工具结果都带 source，取值 target（用已保存目标）或 adhoc（内联凭据 / 会话号直连），不是协议名。
 - bytes 语义不同：read 是截断前原始字节，write 是含补换行的发送字节。
 - 删除目标不杀会话，目标簿与会话表相互独立。
