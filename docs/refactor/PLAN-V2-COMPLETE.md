@@ -2817,3 +2817,17 @@ test result: ok · 29.87s
 - 冒烟与文档：`automatic-test/ui-smoke/ui-smoke-cdp.mjs` 导航表由 9 项改 7 项；`AI-REMOTE-DESIGN.md` §12.6 改「10 项 → 7 项」，脚本仓库去向=删、运行日志去向=回一级菜单；`PLAN-AI-EXTENSIONS.md` 命名表与侧栏行同步。
 - 质量门：`pnpm exec tsc --noEmit` 0 错；前端两份单测 18 pass；`prettier --write` 已跑；`cargo fmt --all -- --check` 通过；`cargo check -p smartlink-core` 通过；CDP 强刷 console 0 条，截图确认侧栏七项且远程页左栏无工具分组。
 - 下一轮开工点：AI 面板继续按竞品优化；profile UI 残留清理；系统设置集中 LLM / 技能 / MCP 配置。
+
+### 11.98 第一百一十轮 · 远程控制并入会话总览（2026-11-25）
+
+- 工单：「SSH、RDP 我想和会话总览合并到一个界面可行吗？监听器全部、权限全部、Ctrl K 按钮都不要了。全部会话0、Windows0、Linux0 后面加上相应的 SSH、RDP 筛选？可行吗？」
+- 合并形态：会话总览页签由 3 个扩成 5 个——`全部会话 / Windows / Linux / SSH / RDP`，每个都带计数。前三个渲染原会话表格与批量条；后两个渲染远程目标面板（新建 / 编辑 / 删除 / 刷新 / 连接）。计数口径：会话三项跟「仅在线」开关裁剪（`onlineScope`），远程两项按目标协议计数，不受在线开关影响。
+- 连接动线：SSH / RDP 页签里点「连接」→ `remoteApi.open` → 把 `{tab, selectedId, sessionId}` 写进 `smartlink.remote.view` → `navigate("/remote")`，远程页挂载即落在终端视图。终端与画面需要独立全屏布局，不在总览表格区里塞一套 xterm。
+- 删旧控件：会话总览头部的「监听器（全部）」「权限（全部）」两个下拉（`FilterMenu`）与 `Ctrl+K` 快捷键整组下线；`index.css` 删除 `.menu-wrap` 至 `.menu-item.is-checked .check` 与 420px 媒体查询里的对应规则；顶部重复的全局计数条收进五个页签本身，不再单列一行。
+- 侧栏：`Sidebar.tsx` 由 7 项收为 6 项（`会话总览 / 监听管理 / 载荷生成 / 抓取结果 / 运行日志 / 系统设置`），删「远程控制」项与 `IconMonitor`；`App.tsx` 的 `ROUTE_BY_KEY` 同步删键，`/remote` 路由与页面保留为深链入口。冒烟脚本 `ui-smoke-cdp.mjs` 导航表由 7 项改 6 项。
+- 新增文件：`master/src/pages/ai/overview/RemoteTargetsPanel.tsx`（226 非空行，远程目标列表 + 表单 + 删除确认 + 连接，复用 `useRemoteTargets` / `TargetForm` / `TargetList` / `Pane` / `EmptyState`）；`master/src/pages/remote/remoteView.ts`（39 非空行，读写 `smartlink.remote.view`，坏数据静默回落默认值）。远程页 `index.tsx` 改用同一份现场读写，删掉原来的私有 `REMOTE_VIEW_KEY` 与 `readStoredView()`。
+- 协议预填：`TargetForm` 新增可选 `defaultProtocol`，SSH / RDP 页签新建时按当前页签预填协议与默认端口；从远程页打开时仍按目标原值。
+- 样式：`index.css` 追加 `.overview-remote`（纵向 flex、独立滚动）与 `.seg[data-tab="ssh"]` / `.seg[data-tab="rdp"]` 两套页签配色（绿 / 紫，含 `.seg-count` 对比度），会话页签配色不变。
+- 单测：`sessionFilter.test.ts` 追加第 7 条——SSH / RDP 页签不匹配普通会话行（`matchesFilter` 为 false、`selectSessions` 长度 0），确认远程目标只由独立数据源供给，不会串进表格。
+- 无新增后端命令：远程目标仍走既有 `remote_targets_*` / `remote_open` 命令；前端不引入 fetch / XHR / WebSocket，全部经 Tauri command。
+- 质量门：待本轮收尾执行（tsc / 前端单测 / prettier / cargo fmt / 裸 cargo check）。

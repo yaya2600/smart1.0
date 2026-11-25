@@ -384,7 +384,7 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 
 视图切换三件：`终端`（xterm）/ `桌面`（画布，M4 起接入 IronRDP，M5 接 VNC）/ `文件`（SFTP 或 agent `fs_*`）。键鼠注入不分人机：同一套编码器，UI 上只在画布角标一个输入来源指示（`人` / `AI`），不做锁。
 
-### 12.6 导航收敛：10 项 → 7 项
+### 12.6 导航收敛：10 项 → 6 项
 
 | 现侧栏（`Sidebar.tsx:32-41`） | 去向 |
 |---|---|
@@ -399,7 +399,7 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | AI 设置 | 并入「系统设置 → 模型服务」；面板齿轮直达该分组（§12.11） |
 | 系统信息 | 并入「系统设置 → 关于诊断」；侧栏项改名「系统设置」（§12.11） |
 
-新侧栏（全部四字）：`会话总览 | 远程控制 | 监听管理 | 载荷生成 | 抓取结果 | 运行日志 | 系统设置`。
+新侧栏（全部四字，6 项）：`会话总览 | 监听管理 | 载荷生成 | 抓取结果 | 运行日志 | 系统设置`。SSH / RDP 不设一级项，并入会话总览的五个页签（`全部会话 / Windows / Linux / SSH / RDP`）；`/remote` 保留为终端与画面的深链入口。
 
 命名规则：主导航与二级入口统一 4 个汉字；AI 相关项不挂 `AI` 前缀（中英混排长度不齐）：
 
@@ -420,7 +420,7 @@ pub enum Settlement { Ok(SettlementBody), Failed { code: &'static str, detail: S
 | 文件 | 改动 |
 |---|---|
 | `master/src/App.tsx` | `.shell` 加右侧 `AiPanel` 兄弟节点与分隔条；注册 `Ctrl+J` / `Ctrl+Shift+J`；`ROUTE_BY_KEY` 去掉 `aiChat`（保留 `/ai` 仅作全屏态入口，不进侧栏） |
-| `master/src/components/Sidebar.tsx` | 删 `AI 对话` 项；10 项收敛为 6 项，文案按 §12.6 四字表 |
+| `master/src/components/Sidebar.tsx` | 删 `AI 对话` 项；10 项收敛为 6 项（远程控制不设一级项，并入会话总览），文案按 §12.6 四字表 |
 | 新增 `master/src/components/AiPanel/index.tsx` | 双态容器：docked / fullscreen，读写 `ui.aiPanel` |
 | 新增 `.../AiPanel/Dock.tsx` | 宽度拖拽、收起轨、分隔条 |
 | 新增 `.../AiPanel/ContextChips.tsx` | §12.4 五种 chip |
@@ -517,10 +517,14 @@ M1.6 约 **+3 人天**（面板壳 0.5、chips 0.5、活动条 0.5、远程页�
 | 项 | 不提供的原因 |
 |---|---|
 | 插件 | `plugins/`（PyO3）已删，不再引 Python 运行时；需要能力就写成 Rust 工具（现 14 个） |
-| 远程目标 | 属于业务数据不是全局配置，M2 建 `remote_targets` 表后进「远程控制」页维护 |
+| 远程目标 | 属于业务数据不是全局配置；M2 建 `remote_targets` 表后在会话总览的 SSH / RDP 页签维护，连接跳 `/remote` |
 | 日志级别 | 只认 `RUST_LOG` 环境变量（`core/src/logging/config.rs:122`），改了要重启；页上只读回显 |
 | 审计开关 | 审计 = `tracing` 日志，没有第二套落盘，也没有可关的开关 |
 
 工时：页签壳 + 技能编辑器 + MCP 表单 + 关于诊断搬迁约 **+1 人天**，并入 M1.6（M1.6 合计 +3）；新增后端是一个 `SkillStore`（约 220 行）+ 四个技能命令 + 一个 `McpHub`（约 600 行）+ 四个 MCP 命令，全部在 `lib.rs:300` 的 `generate_handler!` 注册。
 
-顺序：M1.5 先删 profile（`SystemInfo.tsx` 缩到约 110–130 行），M1.6 再把 `Settings.tsx` + `SystemInfo.tsx` 合成 `pages/settings/` 五页签；两个文件各只动一次，侧栏「系统信息 → 系统设置」与页签同批落名（§12.6）。
+顺序：M1.5 先删 profile（`SystemInfo.tsx` 缩到约 110–130 行），M1.6 再把 `Settings.tsx` + `SystemInfo.tsx` 合成 `pages/settings/` 五页签；两个文件各只动一次，侧栏「系统信息 → 系统设置」与页签同批落名（§12.6）。远程目标不另设页面，统一在会话总览的 SSH / RDP 页签增删改与连接。
+
+### 12.12 变更记录
+
+- 2026-11-25：远程控制并入会话总览。侧栏收为 6 项；会话总览页签扩为 `全部会话 / Windows / Linux / SSH / RDP` 并带计数；删除「监听器（全部）/ 权限（全部）」两个下拉与 `Ctrl+K`；SSH / RDP 页签内可新建 / 编辑 / 删除 / 刷新 / 连接，点「连接」写 `remoteView` 后跳 `/remote` 的终端视图。`/remote` 降为深链，不再占侧栏。

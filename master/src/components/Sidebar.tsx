@@ -1,18 +1,9 @@
-// 侧边导航：7 个主导航 + 底部收起导航。
+// 侧边导航：6 个主导航 + 底部收起导航。
 // 主导航按 AI-REMOTE-DESIGN §12.6 收敛：AI 对话改为右侧面板，知识库并入长期记忆，
 // 脚本仓库整页下线（脚本交给 AI 直接建 / 跑 / 删），系统信息并入「系统设置」。
 // 运行日志回到一级菜单。顺序与文案固定。
 // 徽章数字取 useServerStatus 的真实探测结果，不再沿用原型里的演示计数。
-import {
-  IconChevrons,
-  IconDownload,
-  IconGrid,
-  IconKey,
-  IconList,
-  IconMonitor,
-  IconRadar,
-  IconSliders,
-} from "./icons";
+import { IconChevrons, IconDownload, IconGrid, IconKey, IconList, IconRadar, IconSliders } from "./icons";
 import type { ServerStatus } from "../lib/useServerStatus";
 
 /** 路由项：icon 为 React 组件，label 为界面文案。 */
@@ -25,10 +16,9 @@ interface NavEntry {
   icon: typeof IconGrid;
 }
 
-/** 7 个主导航项：顺序即界面按钮顺序；徽章值在组件内按实时状态计算。 */
+/** 6 个主导航项：顺序即界面按钮顺序；徽章值在组件内按实时状态计算。 */
 const PRIMARY_NAV: NavEntry[] = [
   { key: "overview", label: "会话总览", icon: IconGrid },
-  { key: "remote", label: "远程控制", icon: IconMonitor },
   { key: "listener", label: "监听管理", icon: IconRadar },
   { key: "payload", label: "载荷生成", icon: IconDownload },
   { key: "loot", label: "抓取结果", icon: IconKey },

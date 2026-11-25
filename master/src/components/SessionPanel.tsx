@@ -1,95 +1,11 @@
-// 会话总览页的通用子组件：筛选下拉菜单（FilterMenu）+ 单行会话（SessionRow）。
-// 从 Overview.tsx 拆出，避免单文件超过 300 行（AGENTS.md 大型任务策略）。
-//
-// 命名对应原型 pic/index.html：
-//   FilterMenu ↔ .menu-wrap / .filter-btn / .menu（原型 body 120-160 行）
-//   SessionRow ↔ tbody 里的 .session-row 行（原型 body 168-300 行）
-import { useEffect, useRef, useState } from "react";
+// 会话总览页的通用子组件：单行会话（SessionRow）。
+// 会话筛选已收敛为「页签 + 搜索 + 仅在线」，监听器 / 权限两个下拉（FilterMenu）连同样式一并下线。
+// 命名对应原型 pic/index.html：SessionRow ↔ tbody 里的 .session-row 行（原型 body 168-300 行）。
 import type { SessionRecord } from "../lib/sessionTypes";
 import { heartbeatGrade, permPillClass } from "../lib/sessionFilter";
-import { IconCheck, IconChevronDown } from "./icons";
 import { TableRow, TableCell } from "./ui/table";
 import { Checkbox } from "./ui/checkbox";
 
-/**
- * 筛选下拉菜单：点击组件外部即收起的通用下拉。
- * @param title 菜单上方小标题（原型 menu-label）
- * @param options 可选项值列表
- * @param labels 值 → 界面文案映射
- * @param value 当前选中值
- * @param onChange 选中回调
- */
-export function FilterMenu({
-  title,
-  options,
-  labels,
-  value,
-  onChange,
-}: {
-  title: string;
-  options: string[];
-  labels: Record<string, string>;
-  value: string;
-  onChange: (next: string) => void;
-}) {
-  // 菜单展开态
-  const [open, setOpen] = useState(false);
-  // 外层容器引用：判断点击是否落在组件内
-  const wrap = useRef<HTMLDivElement>(null);
-
-  // 展开时监听 document 点击，点在组件外则收起
-  useEffect(() => {
-    if (!open) return;
-    const onDocClick = (event: MouseEvent) => {
-      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("click", onDocClick);
-    return () => document.removeEventListener("click", onDocClick);
-  }, [open]);
-
-  return (
-    <div className={open ? "menu-wrap is-open" : "menu-wrap"} ref={wrap}>
-      <button
-        className={value === "all" ? "filter-btn" : "filter-btn is-active"}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <span className="filter-key">{title}</span>
-        <span className="filter-value">{labels[value]}</span>
-        <IconChevronDown className="i-12 chev" />
-      </button>
-      <div className="menu" role="menu" aria-label={`按${title}筛选`}>
-        <div className="menu-label">{title}</div>
-        {options.map((opt) => {
-          const checked = opt === value;
-          return (
-            <button
-              key={opt}
-              className={checked ? "menu-item is-checked" : "menu-item"}
-              role="menuitemradio"
-              aria-checked={checked}
-              onClick={() => {
-                onChange(opt);
-                setOpen(false);
-              }}
-            >
-              <IconCheck className="i-14 check" />
-              {labels[opt]}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-/**
- * 单条会话行：9 列单元格 + data-* 属性（供 CSS 按 agent/os/status 着色）。
- * @param row 会话记录
- * @param selected 是否当前选中（高亮行）
- * @param onOpen 点击/回车回调，打开详情抽屉
- */
 /** Windows 未加域机器的默认工作组名：全大写但不是域名，不能判成域账户。 */
 const WORKGROUP_NAME = "WORKGROUP";
 
@@ -108,6 +24,13 @@ function accountKind(domain: string): string {
   if (trimmed.includes(".")) return "域账户";
   return trimmed === trimmed.toUpperCase() ? "域账户" : "本地账户";
 }
+
+/**
+ * 单条会话行：9 列单元格 + data-* 属性（供 CSS 按 agent/os/status 着色）。
+ * @param row 会话记录
+ * @param selected 是否当前选中（高亮行）
+ * @param onOpen 点击/回车回调，打开详情抽屉
+ */
 export function SessionRow({
   row,
   selected,

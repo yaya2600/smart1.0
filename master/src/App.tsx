@@ -28,10 +28,9 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
 
-/** 路由键 → HashRouter 路径 的映射（主导航 7 项；终端 / 文件 / 屏幕等 agent 深链不入表）。 */
+/** 路由键 → HashRouter 路径 的映射（主导航 6 项；终端 / 文件 / 屏幕等 agent 深链不入表）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
-  remote: "/remote",
   listener: "/listeners",
   payload: "/payloads",
   loot: "/loot",
@@ -275,7 +274,7 @@ function AppShell() {
           <div className="content">
             <Routes>
               <Route path="/" element={<Overview onOpenDrawer={setDrawerRow} />} />
-              {/* 远程控制：顶部协议标签 + 左右分栏（M1.6 空壳，内容 M2/M4/M5 再填） */}
+              {/* 远程控制深链：从会话总览 SSH / RDP 页签进入，侧栏无对应项 */}
               <Route path="/remote" element={<RemotePage />} />
               {/* 交互终端：从会话抽屉进入，侧栏无对应项 */}
               <Route path="/terminal" element={<Terminal initialAgentId={terminalAgentId} />} />

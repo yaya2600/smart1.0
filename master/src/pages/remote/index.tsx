@@ -22,6 +22,7 @@ import { TabStrip, type RemoteTabKey } from "./TabStrip";
 import { TargetForm, type TargetFormSubmit } from "./TargetForm";
 import { formatLastUsedLabel, TargetList, targetDisplayTitle } from "./TargetList";
 import { remoteErrorText, useRemoteTargets } from "./useRemoteTargets";
+import { readRemoteView, writeRemoteView } from "./remoteView";
 import "./remote.css";
 
 /** 弹窗状态：新建与编辑互斥，关闭时为 null。 */
@@ -30,30 +31,8 @@ type FormState = { mode: "create" } | { mode: "edit"; target: RemoteTarget };
 /** 右侧主视图：目标详情 或 已打开会话。 */
 type DetailView = "detail" | "session";
 
-/**
- * 远程页「现场记忆」：切到运行日志等一级页时本页会被卸载，
- * 返回时必须还原页签与选中目标，否则用户每次都得重新找一遍。
- * 用 sessionStorage（随窗口关闭清空），不用 localStorage，避免跨次启动记住一个已被删除的 id。
- */
-const REMOTE_VIEW_KEY = "smartlink.remote.view";
-
 /** 后端 RDP 错误码统一前缀（如 RDP_CONNECT_FAILED）；命中时按「告警」而不是「故障」上色。 */
 const RDP_ERROR_PREFIX = "RDP_";
-
-/** 从 sessionStorage 还原页签与选中目标；存储不可用或内容损坏时返回 null，按默认值打开。 */
-function readStoredView(): { tab: RemoteTabKey; selectedId: number | null } | null {
-  try {
-    const raw = sessionStorage.getItem(REMOTE_VIEW_KEY);
-    if (raw === null) return null;
-    const parsed = JSON.parse(raw) as { tab?: unknown; selectedId?: unknown };
-    const tab: RemoteTabKey = parsed.tab === "rdp" ? "rdp" : "ssh";
-    const selectedId = typeof parsed.selectedId === "number" ? parsed.selectedId : null;
-    return { tab, selectedId };
-  } catch {
-    // 隐私模式禁用存储、或旧格式解析失败：退回默认值即可，不阻断页面
-    return null;
-  }
-}
 
 /** 协议徽章文案。 */
 function protocolLabel(protocol: RemoteTarget["protocol"]): string {
@@ -62,14 +41,16 @@ function protocolLabel(protocol: RemoteTarget["protocol"]): string {
 
 /** 远程控制页入口。 */
 export default function RemotePage() {
-  // 先还原一次「上次停在哪个页签、选中哪个目标」，再交给 useState 接管；
-  // 从运行日志等页面返回时页面是重挂载的，这一步保证选中态不丢。
-  const [restoredView] = useState(readStoredView);
+  // 先还原一次现场（页签 / 选中目标 / 待打开会话），再交给 useState 接管；
+  // 从会话总览 SSH / RDP 页签点「连接」跳进来时，要直接落在终端画面上。
+  const [restoredView] = useState(readRemoteView);
   const [activeTab, setActiveTab] = useState<RemoteTabKey>(restoredView?.tab ?? "ssh");
   const [selectedId, setSelectedId] = useState<number | null>(restoredView?.selectedId ?? null);
-  const [view, setView] = useState<DetailView>("detail");
+  const [view, setView] = useState<DetailView>(restoredView?.sessionId != null ? "session" : "detail");
   /** 新建会话后交给会话区的待选 id；由 SessionPane 消费。 */
-  const [preferredSessionId, setPreferredSessionId] = useState<number | null>(null);
+  const [preferredSessionId, setPreferredSessionId] = useState<number | null>(
+    restoredView?.sessionId ?? null,
+  );
   /** 正在发起连接的目标 id；非空时按钮禁用，避免连点建出多个重复会话。 */
   const [connectingId, setConnectingId] = useState<number | null>(null);
   /** 连接锁：setState 是异步的，连点时仅靠 disabled 拦不住第二次点击，用同步 ref 做真锁。 */
@@ -83,13 +64,10 @@ export default function RemotePage() {
   /** 会话区消费掉待选 id 后回写；保持引用稳定，避免 SessionPane 的 effect 因父页重渲染反复触发。 */
   const handlePreferredConsumed = useCallback(() => setPreferredSessionId(null), []);
 
-  // 页签 / 选中目标一变就记录；返回本页时由 readStoredView 还原。
+  // 页签 / 选中目标一变就记录；返回本页时由 readRemoteView 还原。
+  // 会话 id 不在这里写：它是一次性的跳转意图，由会话区消费后即失效。
   useEffect(() => {
-    try {
-      sessionStorage.setItem(REMOTE_VIEW_KEY, JSON.stringify({ tab: activeTab, selectedId }));
-    } catch {
-      // 存储不可用时不记忆现场，页面功能不受影响
-    }
+    writeRemoteView({ tab: activeTab, selectedId, sessionId: null });
   }, [activeTab, selectedId]);
 
   const visibleTargets = api.targets.filter((target) => target.protocol === activeTab);

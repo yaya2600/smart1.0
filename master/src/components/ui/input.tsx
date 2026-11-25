@@ -1,5 +1,5 @@
 // shadcn/ui Input：36px 高、浅底、聚焦品牌蓝描边，与旧 .field input 观感一致。
-// 用 forwardRef 而不是普通函数：首页搜索框要把引用交给页面的 Ctrl+K 聚焦逻辑
+// 用 forwardRef 而不是普通函数：首页搜索框要把引用交给页面的自动聚焦逻辑
 // （React 18 不会把 ref 透传给函数组件，直接写 ref 会丢引用并打印 ref 警告）。
 import * as React from "react";
 import { cn } from "../../lib/utils";

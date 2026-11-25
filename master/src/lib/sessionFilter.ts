@@ -8,6 +8,13 @@ import type { SessionRecord } from "./sessionTypes";
 /** 系统筛选页签：all=全部、windows=Windows、linux=Linux（原型 segmented 三个 tab）。 */
 export type OsTab = "all" | "windows" | "linux";
 
+/**
+ * 会话总览页签：前三个是会话系统页签，ssh/rdp 是远程目标页签。
+ * 远程目标不是会话行，所以这两个页签在会话筛选里恒不命中，
+ * 由页面层改用远程目标列表渲染。
+ */
+export type OverviewTab = OsTab | "ssh" | "rdp";
+
 /** 可排序字段：原型表头 th-sort 上 data-sort 出现的 5 个键。 */
 export type SortKey = "id" | "host" | "ip" | "sleep" | "heartbeat";
 
@@ -16,12 +23,8 @@ export type SortDir = 1 | -1;
 
 /** 筛选条件集合：一个对象的全部可见性输入。 */
 export interface FilterState {
-  /** 系统页签 */
-  tab: OsTab;
-  /** 监听器筛选值，"all" 表示不限 */
-  listener: string;
-  /** 权限筛选值，"all" 表示不限 */
-  perm: string;
+  /** 当前页签：系统页签或远程目标页签 */
+  tab: OverviewTab;
   /** 在线筛选开关：true 时只保留心跳正常（Active）的会话 */
   onlineOnly: boolean;
   /** 搜索关键词（已 trim + toLowerCase） */
@@ -35,8 +38,6 @@ export interface FilterState {
 /** 初始筛选态：全部页签 + 心跳升序；「仅在线」默认打开，避免历史会话堆满首页。 */
 export const INITIAL_FILTER: FilterState = {
   tab: "all",
-  listener: "all",
-  perm: "all",
   onlineOnly: true,
   q: "",
   sortKey: "heartbeat",
@@ -76,13 +77,13 @@ export function onlineScope(rows: SessionRecord[], onlineOnly: boolean): Session
 
 /**
  * 单条会话是否命中筛选条件。
- * 判定顺序：在线开关 → 页签 → 监听器 → 权限 → 搜索关键词。
+ * 判定顺序：在线开关 → 页签 → 搜索关键词。
  */
 export function matchesFilter(row: SessionRecord, state: FilterState): boolean {
   if (state.onlineOnly && row.status !== "active") return false;
+  // ssh/rdp 页签展示远程目标而不是会话，任何会话都不属于这两个页签
+  if (state.tab === "ssh" || state.tab === "rdp") return false;
   if (!matchTab(row, state.tab)) return false;
-  if (state.listener !== "all" && row.listener !== state.listener) return false;
-  if (state.perm !== "all" && row.perm !== state.perm) return false;
   if (state.q) {
     // 原型搜索 8 个字段拼接后做子串匹配（不含 os/perm/sleep 等可排序列）
     const haystack = [row.id, row.host, row.domain, row.user, row.ip, row.process, row.agent, row.listener]

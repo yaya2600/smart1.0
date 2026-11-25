@@ -30,6 +30,8 @@ export interface TargetFormSubmit {
 export interface TargetFormProps {
   /** null 表示新建；传目标表示编辑。 */
   target: RemoteTarget | null;
+  /** 新建时的默认协议：从 SSH / RDP 页签点「新建连接」时带进来；编辑时以目标自身协议为准。 */
+  defaultProtocol?: RemoteProtocol;
   /** 关闭弹窗。 */
   onClose: () => void;
   /** 保存：新建走 create，编辑走 update，secret 非空时再 saveCredential。 */
@@ -37,13 +39,15 @@ export interface TargetFormProps {
 }
 
 /** 远程目标表单弹窗。 */
-export function TargetForm({ target, onClose, onSubmit }: TargetFormProps) {
+export function TargetForm({ target, defaultProtocol, onClose, onSubmit }: TargetFormProps) {
   const editing = target !== null;
   const idPrefix = useId();
   const [title, setTitle] = useState(target?.title ?? "");
-  const [protocol, setProtocol] = useState<RemoteProtocol>(target?.protocol ?? "ssh");
+  const [protocol, setProtocol] = useState<RemoteProtocol>(target?.protocol ?? defaultProtocol ?? "ssh");
   const [host, setHost] = useState(target?.host ?? "");
-  const [portText, setPortText] = useState(String(target?.port ?? DEFAULT_PORT[target?.protocol ?? "ssh"]));
+  const [portText, setPortText] = useState(
+    String(target?.port ?? DEFAULT_PORT[target?.protocol ?? defaultProtocol ?? "ssh"]),
+  );
   const [username, setUsername] = useState(target?.username ?? "");
   // 编辑态恒为空：不把旧密码回显到界面
   const [password, setPassword] = useState("");

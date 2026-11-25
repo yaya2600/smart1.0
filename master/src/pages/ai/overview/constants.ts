@@ -1,12 +1,18 @@
-// 首页概览的静态配置：页签、表头、筛选项。
+// 首页概览的静态配置：页签与表头。
 // 全部提成常量，避免 index.tsx 里散落字符串字面量，也方便其他页面复用文案。
-import type { OsTab, SortKey } from "../../../lib/sessionFilter";
+import type { OverviewTab, SortKey } from "../../../lib/sessionFilter";
 
-/** 系统页签定义：顺序即原型 segmented 中按钮顺序。 */
-export const OS_TABS: { key: OsTab; label: string }[] = [
+/**
+ * 概览页签定义：前三个是会话系统页签，后两个是远程目标页签。
+ * 远程页签不参与会话筛选，页面层改用远程目标列表渲染（见 RemoteTargetsPanel）。
+ * 计数不写在这里：会话计数来自 tabCounts，远程计数来自目标列表，渲染时再拼。
+ */
+export const OVERVIEW_TABS: { key: OverviewTab; label: string }[] = [
   { key: "all", label: "全部会话" },
   { key: "windows", label: "Windows" },
   { key: "linux", label: "Linux" },
+  { key: "ssh", label: "SSH" },
+  { key: "rdp", label: "RDP" },
 ];
 
 /**
@@ -29,24 +35,3 @@ export const HEADER_COLUMNS: HeaderColumn[] = [
   { kind: "sort", key: "sleep", label: "睡眠 / 抖动", cssClass: "col-sleep" },
   { kind: "sort", key: "heartbeat", label: "最后心跳", cssClass: "col-heartbeat" },
 ];
-
-/** 监听器筛选项的固定首项：all 表示不限。 */
-// 监听器列表来自运行期，首项必须先占位，下拉框才能在数据到达前正常渲染。
-export const LISTENER_OPTIONS_BASE = ["all"];
-
-/** 监听器筛选项的界面文案：all 显示「全部」，其余显示监听器名。 */
-export const LISTENER_LABELS: Record<string, string> = {
-  all: "全部",
-};
-
-/** 权限筛选项的界面文案。 */
-export const PERM_LABELS: Record<string, string> = {
-  all: "全部",
-  SYSTEM: "SYSTEM",
-  管理员: "管理员",
-  标准用户: "标准用户",
-};
-
-/** 权限筛选项：原型固定 4 项。 */
-// 顺序与原型一致，`all` 永远排第一；新增权限级别时同步补 PERM_LABELS。
-export const PERM_OPTIONS = ["all", "SYSTEM", "管理员", "标准用户"];

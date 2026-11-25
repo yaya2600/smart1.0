@@ -58,10 +58,9 @@ const snapshot = async label => {
 let pass = 0, fail = 0;
 const results = [];
 
-// 侧栏 7 项：优先点真实 <a href="#/...">，匹配不到再退回改 location.hash。
+// 侧栏 6 项：优先点真实 <a href="#/...">，匹配不到再退回改 location.hash。
 const NAV = [
   ["会话总览", "/"],
-  ["远程控制", "/remote"],
   ["监听管理", "/listeners"],
   ["载荷生成", "/payloads"],
   ["抓取结果", "/loot"],

@@ -95,3 +95,9 @@ test("在线开关与搜索条件叠加生效", () => {
   assert.equal(selectSessions(ROWS, state).length, 0);
   assert.equal(selectSessions(ROWS, { ...state, onlineOnly: false }).length, 1);
 });
+
+test("SSH / RDP 页签不命中任何会话", () => {
+  // 远程目标不是会话行：这两个页签由页面层换成远程目标列表渲染。
+  assert.equal(matchesFilter(ROWS[0], { ...INITIAL_FILTER, tab: "ssh" }), false);
+  assert.equal(selectSessions(ROWS, { ...INITIAL_FILTER, tab: "rdp" }).length, 0);
+});
