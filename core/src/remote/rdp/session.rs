@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
@@ -44,6 +45,45 @@ const TCP_NO_DELAY: bool = true;
 /// 前端是轮询取帧，积压多帧只会拖高延迟；容量 2 足够覆盖「取帧前又来一帧」，
 /// 再多就是浪费内存。
 pub(super) const FRAME_CHANNEL_CAPACITY: usize = 2;
+
+/// 缩放请求在服务端能力包到达后允许重发的最短间隔。
+///
+/// 真机上 DisplayControl 能力包会先到，但桌面还没完全接管；立刻下发 `MonitorLayout`
+/// 会被服务端静默丢弃（实测收不到 `Deactivate All`），隔约 2 秒再发即生效。
+/// 取 2 秒既越过这个空窗，又不会把重试拖得太久。
+const RESIZE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// 缩放请求最多下发次数：按 `RESIZE_RETRY_INTERVAL` 约覆盖 10 秒。
+/// 超过仍无响应就放弃并记 warn，避免服务端始终不理时请求永久挂着。
+const RESIZE_MAX_ATTEMPTS: u32 = 6;
+
+/// 等待重发缩放请求的轮询节拍。
+///
+/// 读事件不一定连续（静态桌面可能长时间没有帧更新），只靠收包触发重试会让
+/// 排队请求卡死；这个节拍保证即使没有协议数据也能按时醒来补发。
+const RESIZE_RETRY_TICK: Duration = Duration::from_millis(500);
+
+/// 排队等待重发的缩放请求。
+///
+/// 用户（或 AI）常在建连后立刻要求缩放，此时 DisplayControl 能力包可能还没到；
+/// 请求不能丢，也不能无限重发，所以带上「下次可发时间」和「已发次数」两个状态。
+struct PendingResize {
+    /// 目标桌面宽度（像素）。
+    width: u16,
+    /// 目标桌面高度（像素）。
+    height: u16,
+    /// 下一次允许重发的时间点；早于它只等待，不发包。
+    next_attempt: Instant,
+    /// 已下发次数，用于上限判定与日志。
+    attempts: u32,
+}
+
+impl PendingResize {
+    /// 新建一个立即允许首次下发的请求。
+    fn new(width: u16, height: u16) -> Self {
+        Self { width, height, next_attempt: Instant::now(), attempts: 0 }
+    }
+}
 
 /// TLS 升级后的流类型要跨 `TcpStream` 与 `TlsStream<TcpStream>` 两种具体类型，用 trait object 擦除。
 pub(crate) trait AsyncReadWrite: AsyncRead + AsyncWrite + Send + Sync + Unpin {}
@@ -237,6 +277,9 @@ pub(crate) async fn run(runtime: SessionRuntime) {
     let mut pending_reactivate = false;
     // 上一张光标位图的指纹：服务端会重复下发同一张位图，前端只需要收到变化。
     let mut last_pointer_fingerprint: Option<u64> = None;
+    // 最近一次用户请求的远端尺寸。DisplayControl 能力包要等登录桌面后才到（真机实测约 2 秒），
+    // 早到的缩放请求先记在这里，能力就绪后的下一次收包补发，不能直接丢掉。
+    let mut pending_resize: Option<PendingResize> = None;
 
     loop {
         // 线程不能被 abort：外部 `request_close` / `Drop` 只置死标记，
@@ -306,7 +349,24 @@ pub(crate) async fn run(runtime: SessionRuntime) {
             )
             .await
             {
-                Ok(new_image) => image = new_image,
+                Ok(new_image) => {
+                    image = new_image;
+                    // 服务端已按请求的尺寸重建激活：排队请求使命完成，
+                    // 留着只会继续重发，必须在这里清掉。
+                    if let Some(request) = pending_resize.as_ref()
+                        && request.width == width.load(Ordering::SeqCst)
+                        && request.height == height.load(Ordering::SeqCst)
+                    {
+                        info!(
+                            target: REMOTE_LOG_TARGET,
+                            host = %host,
+                            width = request.width,
+                            height = request.height,
+                            "RDP 缩放已生效，清空排队请求"
+                        );
+                        pending_resize = None;
+                    }
+                }
                 Err(()) => break,
             }
         }
@@ -356,37 +416,9 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                     Some(SessionCommand::Resize { width, height }) => {
                         // 尺寸已由 `frame::clamp_desktop_size` 夹到 200..=8192 且偶数，
                         // 满足 MS-RDPEDISP 2.2.2.2.1 对单显示器布局的边界要求。
-                        match stage.encode_resize(u32::from(width), u32::from(height), None, None) {
-                            None => {
-                                // 区分「没挂通道」与「通道在等能力」：两者都只能先改本地视口。
-                                let ready = stage.display_control_ready();
-                                warn!(
-                                    target: REMOTE_LOG_TARGET,
-                                    host = %host,
-                                    width,
-                                    height,
-                                    ?ready,
-                                    "远端缩放暂不可用（DisplayControl 未就绪），仅改本地视口"
-                                );
-                            }
-                            Some(Ok(bytes)) if bytes.is_empty() => {}
-                            Some(Ok(bytes)) => {
-                                info!(
-                                    target: REMOTE_LOG_TARGET,
-                                    host = %host,
-                                    width,
-                                    height,
-                                    bytes = bytes.len(),
-                                    "RDP 缩放请求已下发，等待服务端重建激活"
-                                );
-                                outbox.push_back(bytes);
-                            }
-                            Some(Err(error)) => warn!(
-                                target: REMOTE_LOG_TARGET,
-                                host = %host,
-                                %error,
-                                "RDP 编码缩放请求失败"
-                            ),
+                        pending_resize = Some(PendingResize::new(width, height));
+                        if flush_pending_resize(&mut stage, &mut pending_resize, &mut outbox, &host) {
+                            pending_resize = None;
                         }
                     }
                     Some(SessionCommand::Close) => {
@@ -444,6 +476,18 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                     LoopControl::Reactivate => pending_reactivate = true,
                                     LoopControl::Continue => {}
                                 }
+                                // DisplayControl 能力包就是普通 DVC 数据，经 `process` 进来；
+                                // 处理完这一包后立刻重试排队中的缩放请求。
+                                if pending_resize.is_some()
+                                    && flush_pending_resize(
+                                        &mut stage,
+                                        &mut pending_resize,
+                                        &mut outbox,
+                                        &host,
+                                    )
+                                {
+                                    pending_resize = None;
+                                }
                             }
                             Err(error) => {
                                 warn!(
@@ -475,11 +519,118 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                     }
                 }
             }
+            // 有缩放请求在等重发时，即使暂时没有协议数据也要按时醒来补发；
+            // 否则静态桌面（没有帧更新）会让排队请求一直卡着。
+            _ = tokio::time::sleep(RESIZE_RETRY_TICK), if pending_resize.is_some() => {
+                if flush_pending_resize(&mut stage, &mut pending_resize, &mut outbox, &host) {
+                    pending_resize = None;
+                }
+            }
         }
     }
 
     alive.store(false, Ordering::SeqCst);
     info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 会话任务退出");
+}
+
+/// 尝试把排队中的缩放请求编码进 `outbox`。
+///
+/// 返回 `true` 表示这条请求已有结论（重试耗尽，或通道根本不存在 / 参数非法），
+/// 调用方可以清空 `pending`；返回 `false` 表示请求还要留在队列里继续等。
+///
+/// 为什么要排队并重发：真机上 DisplayControl 能力包在登录桌面后才下发（实测约 2 秒），
+/// 而且能力包刚到时服务端还会短暂丢弃 `MonitorLayout`。早发一次 `None` 就放弃会让
+/// 「缩放」表现得像永久失效；能力包到达后按 `RESIZE_RETRY_INTERVAL` 重发，才能穿过
+/// 这个空窗，同时用 `RESIZE_MAX_ATTEMPTS` 兜底避免无限循环。
+fn flush_pending_resize(
+    stage: &mut ActiveStage,
+    pending: &mut Option<PendingResize>,
+    outbox: &mut VecDeque<Vec<u8>>,
+    host: &str,
+) -> bool {
+    let Some(request) = pending.as_mut() else {
+        return true;
+    };
+    match stage.display_control_ready() {
+        // 通道压根没挂：重试也不会变好，直接放弃并说明原因。
+        None => {
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                width = request.width,
+                height = request.height,
+                "RDP 未注册 DisplayControl 通道，本次缩放只能改本地视口"
+            );
+            return true;
+        }
+        // 通道在等能力包：保留请求，下一轮收包或节拍到期后再试。
+        Some(false) => {
+            debug!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                width = request.width,
+                height = request.height,
+                "RDP DisplayControl 能力包未到，缩放请求已排队"
+            );
+            return false;
+        }
+        Some(true) => {}
+    }
+    // 能力包到了也要给服务端留接管桌面的时间：未到重发点就继续等。
+    if Instant::now() < request.next_attempt {
+        return false;
+    }
+    match stage.encode_resize(u32::from(request.width), u32::from(request.height), None, None) {
+        Some(Ok(bytes)) if bytes.is_empty() => true,
+        Some(Ok(bytes)) => {
+            info!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                width = request.width,
+                height = request.height,
+                bytes = bytes.len(),
+                attempt = request.attempts + 1,
+                "RDP 缩放请求已下发，等待服务端重建激活"
+            );
+            outbox.push_back(bytes);
+            request.attempts += 1;
+            request.next_attempt = Instant::now() + RESIZE_RETRY_INTERVAL;
+            if request.attempts >= RESIZE_MAX_ATTEMPTS {
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    width = request.width,
+                    height = request.height,
+                    attempts = request.attempts,
+                    "RDP 缩放多次下发后仍未收到重建激活，放弃本次请求"
+                );
+                true
+            } else {
+                false
+            }
+        }
+        Some(Err(error)) => {
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                %error,
+                "RDP 编码缩放请求失败"
+            );
+            true
+        }
+        // ready()==true 时 `encode_resize` 理论上是 `Some`；真出现 `None`
+        // 说明通道状态自相矛盾，当作一次性失败，避免无限循环。
+        None => {
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                width = request.width,
+                height = request.height,
+                "RDP DisplayControl 已就绪但缩放编码返回空"
+            );
+            true
+        }
+    }
 }
 
 /// 跑完一次 Deactivation-Reactivation 序列，返回按新桌面尺寸重建的图像缓冲。

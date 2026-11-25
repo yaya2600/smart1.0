@@ -2643,3 +2643,27 @@ test result: ok · 29.87s
 - **仍受阻（不变）**：真机验收需要一台协商 DisplayControl 的 Windows 靶机，点一次拖窗确认远端分辨率跟着变；VM 内无法自证。A7 / A11 仍等靶机凭据。
 - **行数（非空行实测）**：`core/src/remote/rdp/dvc.rs` 76、`core/src/remote/rdp/session.rs` 741、`core/src/remote/rdp/client.rs` 452。`session.rs` 与 `client.rs` 早已在拆分债清单里；本轮只做定点增补（session +2 行 import/注释、分支净增约 +20 行），不扩大债面。
 - **提交**：本轮代码与台账同一提交（hash 见 `git log -1`）。
+
+### 11.94 第一百零六轮 · §11.93 真机更正：DisplayControl 能力包晚到，缩放改「排队 + 重发」（2026-11-25）
+
+- **工单（用户原话）**：「10.10.10.63 rdp」。在 WIN2025 靶机（`10.10.10.63:3389`，临时账号 `rdpcheck`，用后已删）上验收 §11.93 的远端缩放。
+- **§11.93 的结论在真机上不成立**：DRDYNVC 确实挂上了，但建连后立刻拖窗，日志只有 `RDP DisplayControl 能力包未到，缩放请求已排队`（`display_control_ready() == Some(false)`），远端帧恒为 `1280x720`，20 秒内没有 `Deactivate All`，缩放完全无效。
+- **根因（两层，实测）**：
+  1. **能力包晚到**：DisplayControl 的 caps 要等登录桌面后才下发，实测建连后约 0.5–2 秒（`logon_complete=true` 之后才出现「DisplayControl 能力已收到」）。早到的 `encode_resize` 只会得到 `None`。
+  2. **能力包刚到也不能立刻发**：caps 到达后毫秒级立刻下发 `MonitorLayout`（`bytes=80`），服务端**静默丢弃**，不回 `Deactivate All`；同一会话里把请求推迟约 2 秒重发即成功。说明服务端在 caps 之后还需要一小段桌面接管时间。
+- **修复（`core/src/remote/rdp/session.rs`）**：
+  - 排队对象由裸 `Option<(u16, u16)>` 升级为 `PendingResize { width, height, next_attempt, attempts }`：带「下次可发时间」与「已发次数」。
+  - `flush_pending_resize` 改为三态：通道没挂（`None`）→ warn 放弃；能力未到（`Some(false)`）→ 保留排队；能力已到但未到重发点 → 继续等；到点则编码下发并刷新 `next_attempt`。
+  - 常量：`RESIZE_RETRY_INTERVAL = 2s`（越过服务端静默丢弃的空窗）、`RESIZE_MAX_ATTEMPTS = 6`（约 10 秒兜底，防永久挂着）、`RESIZE_RETRY_TICK = 500ms`（静态桌面没有帧更新时也能按时醒来）。
+  - 触发点两处：每次 `stage.process` 成功后重试；`select!` 新增 500ms 节拍分支（仅 `pending_resize.is_some()` 时启用）。
+  - 收尾：`reactivate_stage` 返回成功后，若新桌面尺寸等于排队请求的尺寸，立即清空 `pending_resize`（日志「RDP 缩放已生效，清空排队请求」），避免请求已生效后还继续重发。
+  - `core/src/remote/rdp/client.rs::resize` 文档同步为「排队 + 按间隔补发，重建激活后才真正变化」。
+- **真机验收（无延迟，即用户/AI 建连后立刻缩放的真实路径）**：
+  - `1280x720 → 1600x900`：`attempt=1` 于 caps 到达瞬间下发（被丢弃）→ +2.06 s `attempt=2 bytes=80` → `收到 Deactivate All` → `激活序列已重建 width=1600 height=900` → 帧 `1600x900 seq=25` → PASS（退出码 0）。
+  - 反向 `1600x900 → 1280x720`：同样 `attempt=2` 生效 → 帧 `1280x720 seq=26` → PASS。
+- **诊断工具（新增，随本轮提交）**：`core/examples/rdp_resize_probe.rs`（139 非空行）。用法 `cargo run -p smartlink-core --example rdp_resize_probe -- <host> <user> <pass> [w1 h1 w2 h2]`；退出码 0 = 远端尺寸已变。`RDP_PROBE_DELAY_MS` 仅用于复现时序，正常验证保持 0。凭据走命令行参数，不写进仓库。
+- **降级行为（不变）**：服务端始终不发 caps 或禁掉 DisplayControl 时，最多重发 6 次后 warn 放弃，会话不断，本地视口照常可用。
+- **质量门（本轮实测）**：`cargo fmt --all -- --check` 退出码 0；裸 `cargo check` 退出码 0（core / edge / app / master）；`cargo clippy -p smartlink-core --lib` 无告警；`cargo test -p smartlink-core --lib -- --test-threads=1` → **2345 passed; 0 failed**（与 §11.93 基线一致，本轮无新增单测，真机探针替代）。
+- **行数（非空行实测）**：`core/src/remote/rdp/session.rs` 903（§11.93 为 741，本轮 +162：排队结构 / 重发逻辑 / 节拍分支 / 生效清理；**该文件拆分债升级为最高优先级**，下次动它先按「握手 / 会话循环 / 缩放与激活」拆三块）、`core/src/remote/rdp/client.rs` 453、`core/examples/rdp_resize_probe.rs` 139。
+- **清理**：靶机临时账号 `rdpcheck` 已 `net user rdpcheck /delete`。
+- **提交**：本轮代码、探针与台账同一提交（hash 见 `git log -1`）。
