@@ -61,8 +61,6 @@ pub struct LoopConfig {
     pub cost_limit_usd: Option<f64>,
     /// 每百万 token 单价（美元），用于费用闸门与最终成本统计。
     pub pricing: Pricing,
-    /// 深读档只读闸门：`true` 时只放行不产生副作用的读取类工具。
-    pub deep_read_only: bool,
     /// 压缩后保留的近期消息条数。
     pub keep_messages: usize,
     /// 工具结果内联上限（字节）。
@@ -106,7 +104,6 @@ impl Default for LoopConfig {
             cost_limit_usd: None,
             // 价格未知时显式填 0：宁可让费用闸门不生效，也不猜一个价格。
             pricing: Pricing::new(0.0, 0.0, 0.0),
-            deep_read_only: false,
             keep_messages: 4,
             inline_limit_bytes: 16 * 1024,
             result_page_bytes: 16 * 1024,
@@ -423,20 +420,6 @@ pub async fn run_loop(
                 }
                 ToolClaim::Fresh => {}
             }
-            // 深读档只读是档位语义（费用档，不是用户审批）：拒绝原因要落库并回填给模型，
-            // 下一轮它就能据此改用只读工具，而不是整段 run 直接崩掉。
-            if config.deep_read_only && !is_deep_read_only_tool(&call.name) {
-                let payload = json!({
-                    "code": "DEEP_READ_ONLY",
-                    "message": "deep 深读档按档位语义只允许只读工具：workspace_read_file / result_read / screen_read / memory_search",
-                });
-                warn!(tool = %call.name, "深读档拒绝非只读工具");
-                round_evidence.push_str(&payload.to_string());
-                handle.finish_tool_call(&call.id, false, &payload).await;
-                handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
-                messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
-                continue;
-            }
             match tools::call(core, &tool_context, &call.name, &call.input).await {
                 Ok(outcome) => {
                     let content = content_to_json(&outcome);
@@ -580,20 +563,6 @@ fn ensure_run_budget(
         }
     }
     Ok(())
-}
-
-/// 判断工具在 deep 深读档是否允许执行。
-///
-/// 白名单只放行不产生副作用的读取类工具；执行类与写类工具在深读档一律拒绝，
-/// 需要执行动作就让操作员换回标准档。
-fn is_deep_read_only_tool(name: &str) -> bool {
-    matches!(
-        name,
-        tools::TOOL_WORKSPACE_READ
-            | tools::TOOL_RESULT_READ
-            | tools::TOOL_SCREEN_READ
-            | tools::TOOL_MEMORY_SEARCH
-    )
 }
 
 /// 流式增量：正文与推理分开走，前端据此把「思考过程」折叠展示。
@@ -942,40 +911,13 @@ mod tests {
         assert_eq!(error.stop_reason(), StopReason::BudgetExhausted);
     }
 
-    /// 缺省循环配置落在标准档，费用闸门默认关闭，深读闸门默认关闭。
+    /// 缺省循环配置落在标准档，费用闸门默认关闭。
     #[test]
     fn loop_config_defaults_to_standard_tier() {
         let config = LoopConfig::default();
         assert_eq!(config.tier, BudgetTier::Standard);
         assert_eq!(config.context_window_tokens, STANDARD_CONTEXT_LIMIT_TOKENS);
         assert!(config.cost_limit_usd.is_none());
-        assert!(!config.deep_read_only);
-    }
-
-    /// 深读档白名单只认四个读取类工具，执行类与写类一律拒绝。
-    #[test]
-    fn deep_read_only_whitelist_is_read_only() {
-        for name in [
-            tools::TOOL_WORKSPACE_READ,
-            tools::TOOL_RESULT_READ,
-            tools::TOOL_SCREEN_READ,
-            tools::TOOL_MEMORY_SEARCH,
-        ] {
-            assert!(is_deep_read_only_tool(name), "{name} 应放行");
-        }
-        for name in [
-            tools::TOOL_AGENT_EXEC,
-            tools::TOOL_WORKSPACE_SHELL,
-            tools::TOOL_WORKSPACE_WRITE,
-            tools::TOOL_WORKSPACE_EDIT,
-            tools::TOOL_FILE_TRANSFER,
-            tools::TOOL_AGENT_KILL,
-            tools::TOOL_LISTENER_CONTROL,
-            tools::TOOL_SMARTLINK_API,
-            tools::TOOL_MEMORY_WRITE,
-        ] {
-            assert!(!is_deep_read_only_tool(name), "{name} 不应放行");
-        }
     }
 
     /// 小结果原样内联，不带句柄。

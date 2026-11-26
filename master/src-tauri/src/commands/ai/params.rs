@@ -88,9 +88,6 @@ pub(crate) fn ai_command_error(error: AiRunError) -> String {
         }
         AiRunError::Internal(reason) => format!("AI_INTERNAL: AI 内部错误：{reason}"),
         AiRunError::InvalidTier(tier) => format!("INVALID_TIER: 未知预算档位：{tier}"),
-        AiRunError::DeepNotConfirmed => {
-            "DEEP_NOT_CONFIRMED: 深读档需要本次 start 显式声明：请带上 deep_confirmed=true（费用保护，非审批）".to_owned()
-        }
         AiRunError::BudgetPreExceeded { estimated, budget } => {
             format!("BUDGET_EXCEEDED: 上下文超出预算（估算 {estimated} token，可用 {budget}）")
         }

@@ -216,31 +216,52 @@ impl RdpRegistry {
     ) -> Result<ProbeOutcome, RdpError> {
         let slot =
             self.slot(id).ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话不存在或已关闭"))?;
-        // 两把 std 锁都只在同线程顺序获取，锁内不做 await，不会与帧泵交叉死锁。
-        let latest_guard = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(latest) = latest_guard.as_ref() else {
-            return Err(RdpError::new(RDP_FRAME_PENDING, "RDP 会话还没有收到第一帧"));
+        // 两张帧都先在短锁里 clone 出来、立刻放锁：1080p 一帧约 8 MB，逐像素比较要
+        // 几十毫秒；若占着 latest 锁跑完比较，帧泵写新帧会被整段堵住，前端画面直接卡顿。
+        let latest = {
+            let latest_guard = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
+            match latest_guard.as_ref() {
+                Some(frame) => frame.clone(),
+                None => return Err(RdpError::new(RDP_FRAME_PENDING, "RDP 会话还没有收到第一帧")),
+            }
         };
-        let mut baseline_guard =
-            slot.probe_baseline.lock().unwrap_or_else(|poison| poison.into_inner());
-        if reset || baseline_guard.is_none() {
+        let sequence = latest.sequence;
+        if reset {
             // 记基准：本次不判变化，下一步再比。
-            *baseline_guard = Some(latest.clone());
+            let mut baseline_guard =
+                slot.probe_baseline.lock().unwrap_or_else(|poison| poison.into_inner());
+            *baseline_guard = Some(latest);
             return Ok(ProbeOutcome {
-                baseline_sequence: latest.sequence,
-                sequence: latest.sequence,
+                baseline_sequence: sequence,
+                sequence,
                 changed_ratio: 0.0,
                 changed: false,
             });
         }
-        let baseline = baseline_guard.as_ref().expect("上面已保证基准帧存在");
+        let baseline = {
+            let baseline_guard =
+                slot.probe_baseline.lock().unwrap_or_else(|poison| poison.into_inner());
+            baseline_guard.clone()
+        };
+        let Some(baseline) = baseline else {
+            // 还没有基准（首次判定或基准被关闭清空）：把当前帧记为基准，本次按「没变化」返回。
+            let mut baseline_guard =
+                slot.probe_baseline.lock().unwrap_or_else(|poison| poison.into_inner());
+            *baseline_guard = Some(latest);
+            return Ok(ProbeOutcome {
+                baseline_sequence: sequence,
+                sequence,
+                changed_ratio: 0.0,
+                changed: false,
+            });
+        };
         let baseline_sequence = baseline.sequence;
         let (changed_ratio, changed) =
             if baseline.width != latest.width || baseline.height != latest.height {
                 // 远端换分辨率：整屏重排，逐像素比较没有意义，直接算可见变化。
                 (1.0_f32, true)
             } else {
-                match crate::remote::rdp::diff::changed_ratio(baseline, latest, rect) {
+                match crate::remote::rdp::diff::changed_ratio(&baseline, &latest, rect) {
                     Ok(ratio) => (ratio, ratio >= CHANGED_RATIO_THRESHOLD),
                     Err(error) => {
                         // 帧缓冲区损坏时不能当成「没变化」，否则 AI 会一直空等；
@@ -252,7 +273,7 @@ impl RdpRegistry {
                     }
                 }
             };
-        Ok(ProbeOutcome { baseline_sequence, sequence: latest.sequence, changed_ratio, changed })
+        Ok(ProbeOutcome { baseline_sequence, sequence, changed_ratio, changed })
     }
 
     /// 提交一批键鼠事件；会话不存在或已关闭返回 `RDP_CLOSED`。

@@ -113,7 +113,6 @@ async fn start_run(
         provider: optional_text(body, "provider"),
         model: optional_text(body, "model"),
         tier: None,
-        deep_confirmed: false,
         attached_context,
     };
     // spawn 内不能持 `State`，先把句柄克隆出来。

@@ -336,9 +336,6 @@ pub enum AiRunError {
     /// 预算档位字符串无法识别。
     #[error("未知预算档位：{0}")]
     InvalidTier(String),
-    /// 本次 start 点名深读档却没带费用声明。
-    #[error("深读档需要本次 start 显式声明：请带上 deep_confirmed=true（费用保护，非审批）")]
-    DeepNotConfirmed,
     /// 启动前估算已超出有效输入预算。
     #[error("上下文超出预算（估算 {estimated} token，可用 {budget}）")]
     BudgetPreExceeded {
@@ -558,21 +555,27 @@ impl RunHandle {
 
     /// 是否已请求取消。
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Acquire)
     }
 
     /// 等待取消通知；已经取消时立即返回。
     pub async fn cancelled(&self) {
+        // 先建好等待 future 再复查标志，闭合「查完标志、还没开始等」的丢通知窗口；
+        // cancel() 里的 notify_one 会留下 permit，这个 future 首次 poll 时立即消费它。
+        let notified = self.notify.notified();
         if self.is_cancelled() {
             return;
         }
-        self.notify.notified().await;
+        notified.await;
     }
 
     /// 请求取消。
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancelled.store(true, Ordering::Release);
         self.notify.notify_waiters();
+        // notify_waiters 不给后来者留 permit：补一次 notify_one，让窗口期内晚到的等待者也能立刻醒。
+        // 本句柄是一次性 run，残留 permit 不会影响下一次取消。
+        self.notify.notify_one();
     }
 
     /// 推送一条文本增量。
@@ -991,19 +994,8 @@ pub struct StartRequestOptions {
     pub model: Option<String>,
     /// 显式指定预算档位；`None` 时用 profile 的 ContextTier。
     pub tier: Option<BudgetTier>,
-    /// 本次 start 点名深读档时的费用声明；不跨调用继承，profile 里的档位不需要它。
-    pub deep_confirmed: bool,
     /// 界面选中的聚焦对象；启动时装配进 system prompt，不写进历史消息。
     pub attached_context: Vec<AttachedContext>,
-}
-
-/// 深读档的费用声明是否只对「本次 start 点名 Deep」生效。
-///
-/// `explicit` 是调用方在本次请求里写下的档位，`resolved` 是叠加 profile 之后的档位。
-/// 只有前者为 `Some(Deep)` 时才需要 `deep_confirmed`：profile 里的档位是用户长期配置，
-/// 再要求一次确认等于把 AI 锁死，与「无确认闸门」冲突。
-fn deep_needs_confirmation(explicit: Option<BudgetTier>, resolved: BudgetTier) -> bool {
-    explicit == Some(BudgetTier::Deep) && resolved == BudgetTier::Deep
 }
 
 /// 一个已加载的供应商条目。
@@ -1785,11 +1777,6 @@ impl AiRuntime {
                 BudgetTier::Standard
             }),
         };
-        // 深读档只是费用保护：只有本次 start 点名 Deep 才要求同一声明；
-        // profile 的 ContextTier 是用户自己写下的长期选择，不能反过来把 AI 锁死。
-        if deep_needs_confirmation(options.tier, tier) && !options.deep_confirmed {
-            return Err(AiRunError::DeepNotConfirmed);
-        }
 
         // 供应商与模型：run 与蒸馏共用同一套解析规则。
         let (provider_client, provider_name, model_name) =
@@ -1854,8 +1841,6 @@ impl AiRuntime {
             )
         };
         let cost_limit_usd = config.max_run_cost_usd;
-        // deep 档只读：只有读取类工具能穿过 agent_loop 的白名单。
-        let deep_read_only = tier == BudgetTier::Deep;
 
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let handle = Arc::new(RunHandle {
@@ -1936,7 +1921,6 @@ impl AiRuntime {
                 output_reserve_tokens,
                 cost_limit_usd,
                 pricing,
-                deep_read_only,
                 handle,
                 core,
                 instruction,
@@ -2070,8 +2054,6 @@ impl AiRuntime {
                     model: Some(record.model.clone()),
                     // 恢复不继承旧 run 的档位：回落到 profile 的 ContextTier。
                     tier: None,
-                    // deep 必须由操作员重新确认，恢复不代签。
-                    deep_confirmed: false,
                     // 恢复不继承旧 run 的界面选中对象：需用户重新选择。
                     attached_context: Vec::new(),
                 },
@@ -2266,7 +2248,6 @@ async fn drive(
     output_reserve_tokens: usize,
     cost_limit_usd: Option<f64>,
     pricing: Pricing,
-    deep_read_only: bool,
     handle: Arc<RunHandle>,
     core: Arc<dyn CoreDispatch>,
     instruction: String,
@@ -2341,7 +2322,6 @@ async fn drive(
         output_reserve_tokens,
         cost_limit_usd,
         pricing,
-        deep_read_only,
         keep_messages: config.context_keep_messages,
         inline_limit_bytes: config.inline_limit_bytes,
         result_page_bytes: config.result_page_bytes,
@@ -2919,6 +2899,34 @@ mod tests {
     use super::*;
     use crate::database::Database;
 
+    /// 取消必须唤醒正在等待的调用方，且「先查标志、再挂起等待」的窗口不能丢通知。
+    #[tokio::test]
+    async fn cancel_wakes_waiter_without_losing_notification() {
+        let handle = Arc::new(RunHandle::for_test("run-cancel", "alice"));
+        let waiter = tokio::spawn({
+            let handle = Arc::clone(&handle);
+            async move { handle.cancelled().await }
+        });
+        // 让等待方先跑一步，落在「已建好 notified、还没真正挂起」的位置附近。
+        tokio::task::yield_now().await;
+        handle.cancel();
+        tokio::time::timeout(Duration::from_millis(200), waiter)
+            .await
+            .expect("取消后等待方应立即返回")
+            .expect("等待任务不应 panic");
+        assert!(handle.is_cancelled());
+    }
+
+    /// 已经取消之后再调用 cancelled() 也要立刻返回，不能永久挂起。
+    #[tokio::test]
+    async fn cancelled_returns_immediately_when_already_cancelled() {
+        let handle = RunHandle::for_test("run-cancel-late", "alice");
+        handle.cancel();
+        tokio::time::timeout(Duration::from_millis(200), handle.cancelled())
+            .await
+            .expect("已取消时不应等待超时");
+    }
+
     /// 凭证文件三种写法都要能解析，注释与空行不能当成 key。
     #[test]
     fn credential_file_accepts_bare_and_key_value_forms() {
@@ -3266,21 +3274,11 @@ mod tests {
     #[test]
     fn new_budget_errors_have_readable_messages() {
         assert!(AiRunError::InvalidTier("huge".to_owned()).to_string().contains("huge"));
-        assert!(AiRunError::DeepNotConfirmed.to_string().contains("deep_confirmed"));
         assert!(
             AiRunError::BudgetPreExceeded { estimated: 10, budget: 8 }.to_string().contains("10")
         );
         assert!(
             AiRunError::BudgetPreExceeded { estimated: 10, budget: 8 }.to_string().contains("8")
         );
-    }
-
-    /// 深读档的费用声明只对「本次 start 点名 Deep」生效；
-    /// profile 写死的深读档不能再被当成未确认而拒绝，否则 AI 会被配置锁死。
-    #[test]
-    fn deep_confirmation_only_required_for_explicit_request() {
-        assert!(deep_needs_confirmation(Some(BudgetTier::Deep), BudgetTier::Deep));
-        assert!(!deep_needs_confirmation(Some(BudgetTier::Extended), BudgetTier::Extended));
-        assert!(!deep_needs_confirmation(None, BudgetTier::Deep));
     }
 }

@@ -2893,3 +2893,11 @@ test result: ok · 29.87s
 - 审计维持项目现状：只走 `tracing`（`REMOTE_LOG_TARGET`），成功 info / 失败 warn，不引入新审计子系统、不引入确认弹窗 / 审批 / 接管锁。
 - 质量门（全部通过）：`cargo fmt --check` 退出 0；`cargo clippy` 退出 0（仅 specter 既有告警，无 core/app 报错）；裸 `cargo check` 退出 0；`cargo test -p smartlink-core --lib -- --test-threads=1` 2356 passed / 0 failed（含 definitions_include_sftp_tools）；`cargo test -p smartlink-app --lib -- --test-threads=1` 103 passed / 0 failed（含 session_remote_sftp_list_reaches_sftp_layer）。
 - 状态：已完成。偏差见上：六条 SFTP 命令由 `remote::handle()` 委派，不另起 `remote_sftp::handle()`；`to_tool_error` 返回 `ToolError::api`；`ssh_close` 幂等关 SFTP。修一处 E0782：`tracing::info!` 宏内写 `Value::as_u64` 会与 `tracing::field::Value` 撞名，改为宏外先取 `result_bytes` 再入宏。最终 commit hash 见交付说明，不在文档内预填。
+### 11.104 第一百一十六轮 · 全面逻辑审计（2026-11-26）
+
+- 工单：「全面做一次代码审计，主要看逻辑、流程问题」。范围：`core/src`、`common/src`、`app/src`、`edge/src`、`master/src-tauri/src`、`master/src`、`core/migrations`、`docs/refactor`；`agent/demon/` 按冻结策略不审，Archon / Phantom / Specter 只看接口面。
+- 结论：19 个确认缺陷（1 中高、8 中、10 低）+ 2 条已核符合设计。完整报告：`docs/refactor/AUDIT-V2-2026-11-26.md`。
+- 本批已修（6 条低风险批）：A1 取消丢通知（`run.rs` 先建 `notified` 再复查标志，`cancel()` 补 `notify_one()`，新增 2 条单测）；A2 deep 只读闸门全量删除（`rg` 核验 `deep_read_only|deep_confirmed|DeepNotConfirmed|deep_needs_confirmation|is_deep_read_only_tool|DEEP_READ_ONLY` 在 core / app / edge / master 零命中）；A9 SFTP `truncated` 差一（新增 `read_chunk_meta()` 回传 `total`，按 `consumed < total` 判定）；A11 RDP 探针锁外比较（短锁 clone → 放锁比较，无基准帧按记基准返回）；B3 RDP 命令通道 3 s 超时（复用 `RDP_INPUT_FAILED`，`close()` 改 `try_send`）；B4 丢帧注释对齐实现（容量 2，满丢新帧）。
+- 质量门：`cargo fmt --check` 通过；裸 `cargo check` 通过；裸 `cargo clippy` 零警告；`cargo test -p smartlink-core --lib -- --test-threads=1` 2356 passed / 0 failed；`cargo test -p smartlink-app --lib -- --test-threads=1` 103 passed / 0 failed。
+- 后续待办（按报告分批）：B2 SSH exec 输出上限；A6 cached_tokens 双算；A7 落盘裁剪切断 tool 配对；A10 事件表清理 + 回放 LIMIT（迁移批）；B5 屏幕 UDP 主循环 await 外移；C1 下载持锁跨 await；A3 AI 预算参数迁 `app_settings`（只写方案，不改配置体系）；A4 plan 覆盖模型 tool_calls；B1 PTY 死会话回收；A5 emit 每 token spawn 合批；A8 压缩后硬裁兜底；A12 死 RDP 槽位回收；B6 死 PTY 读取回错误；`peek_frame` 锁内 clone 整帧。
+- 状态：第一批已完成，其余按上列顺序继续。

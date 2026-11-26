@@ -51,6 +51,12 @@ const POINTER_CHANNEL_CAPACITY: usize = 8;
 /// 超时只记日志不阻塞销毁：线程不能 abort，会在下一次读事件或关闭命令处理后自行结束。
 const CLOSE_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// 命令通道投递超时。
+///
+/// 会话线程卡在一次长写（网络拥塞）时命令通道会积压；AI 工具调用不能因此无限挂起，
+/// 3 秒还没入队就按输入失败返回，让调用方重试或放弃，而不是把整轮对话吊死。
+const RDP_CMD_SEND_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// 会话线程名。
 ///
 /// 进程里可能同时开几条 RDP 会话；线程名固定，抓 dump / 看线程栈时能一眼认出，
@@ -213,8 +219,9 @@ impl RdpConnection {
 
     /// 等一帧新画面；返回 `None` 表示这段时间没有新帧（不是错误）。
     ///
-    /// 通道容量是 2，会话任务满了会丢帧（保留最新），所以这里拿到的一定是
-    /// 最近的画面，而不是排队的旧画面。
+    /// 通道容量是 2，会话任务满了丢的是新帧、队首旧帧保留（见
+    /// `session::dispatch_outputs` 的 `try_send` 分支），写端因此永不被阻塞。
+    /// 慢消费时这里可能拿到稍旧的一帧，下一帧再来就会覆盖它。
     pub async fn next_frame(&self, timeout: Duration) -> Result<Option<RdpFrame>, RdpError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
@@ -287,9 +294,10 @@ impl RdpConnection {
             count = encoded.len(),
             "RDP 输入已提交"
         );
-        self.cmd_tx
-            .send(SessionCommand::Input(encoded))
+        let command = SessionCommand::Input(encoded);
+        tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
             .await
+            .map_err(|_| RdpError::new(RDP_INPUT_FAILED, "RDP 输入通道拥塞（3 秒未入队）"))?
             .map_err(|_| RdpError::new(RDP_CLOSED, "会话任务已退出"))?;
         Ok(())
     }
@@ -317,9 +325,10 @@ impl RdpConnection {
             height,
             "RDP 桌面尺寸已更新"
         );
-        self.cmd_tx
-            .send(SessionCommand::Resize { width, height })
+        let command = SessionCommand::Resize { width, height };
+        tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
             .await
+            .map_err(|_| RdpError::new(RDP_INPUT_FAILED, "RDP 缩放命令通道拥塞（3 秒未入队）"))?
             .map_err(|_| RdpError::new(RDP_CLOSED, "会话任务已退出"))?;
         Ok(())
     }
@@ -329,12 +338,13 @@ impl RdpConnection {
     /// 消费 `self`：关闭之后句柄不该再被使用，交给类型系统保证。
     pub async fn close(self) -> Result<(), RdpError> {
         self.alive.store(false, Ordering::SeqCst);
-        if self.cmd_tx.send(SessionCommand::Close).await.is_err() {
-            // 会话任务已经自己退出了，关闭意图送不到也无妨。
+        // 用 try_send：关闭命令不能等通道腾位置，否则会话线程卡死时这里会把
+        // 关闭路径一起挂住。投不进去就靠下面的 join/abort 兜底。
+        if self.cmd_tx.try_send(SessionCommand::Close).is_err() {
             debug!(
                 target: REMOTE_LOG_TARGET,
                 host = %self.host,
-                "RDP 会话任务已退出，关闭命令未投递"
+                "RDP 关闭命令未投递（通道已满或会话已退出）"
             );
         }
         self.stop_session(CLOSE_JOIN_TIMEOUT).await;

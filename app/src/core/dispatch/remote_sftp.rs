@@ -64,7 +64,8 @@ pub(super) async fn sftp_list(core: &Core, params: &Value) -> Result<Value, Tool
 
 /// 从 `offset` 起读至多 `len` 字节；同时回 base64 原始字节与文本预览。
 ///
-/// `truncated` 取保守口径：正好读满 `len` 就认为文件可能还有后续，由模型决定要不要接着读。
+/// `truncated` 按文件总大小判定：`offset + 本次字节数 < totalBytes` 才为真。
+/// 只看「读满没读满」会把正好读到尾部的分片误报成还有剩余。
 pub(super) async fn sftp_read(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
     let path = req_str(params, "path")?;
@@ -74,19 +75,20 @@ pub(super) async fn sftp_read(core: &Core, params: &Value) -> Result<Value, Tool
         .map_err(|_| ToolError::invalid("参数 `len` 超出 32 位整数范围"))?;
     let len = clamp_read_len(len_u32);
     let id = RemoteSessionId(session_id);
-    let bytes = core
+    let (bytes, total) = core
         .remote_sftp
-        .read_chunk(id, path, offset, len)
+        .read_chunk_meta(id, path, offset, len)
         .await
         .map_err(|error| tool_error(session_id, "read", &error))?;
-    let read_len = usize::try_from(len).unwrap_or(usize::MAX);
+    let consumed = offset.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
     Ok(json!({
         "path": path,
         "offset": offset,
         "bytes": bytes.len(),
+        "totalBytes": total,
         "dataBase64": BASE64.encode(&bytes),
         "text": String::from_utf8_lossy(&bytes).into_owned(),
-        "truncated": bytes.len() >= read_len,
+        "truncated": consumed < total,
     }))
 }
 

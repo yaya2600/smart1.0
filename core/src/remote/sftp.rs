@@ -173,12 +173,26 @@ impl SftpManager {
         offset: u64,
         len: u32,
     ) -> Result<Vec<u8>, SftpError> {
+        Ok(self.read_chunk_meta(session, path, offset, len).await?.0)
+    }
+
+    /// 同 [`SftpManager::read_chunk`]，额外回传文件总大小（字节）。
+    ///
+    /// 为什么需要总大小：调用方要判断「还有没有后续」。只比较本次读到的长度
+    /// 无法区分「正好读到文件尾」和「读满上限还有剩余」，只能保守地猜一边。
+    pub async fn read_chunk_meta(
+        &self,
+        session: RemoteSessionId,
+        path: &str,
+        offset: u64,
+        len: u32,
+    ) -> Result<(Vec<u8>, u64), SftpError> {
         validate_path(path)?;
         check_read_len(len)?;
         let conn = self.conn(session)?;
         let total = with_lib(conn.session.metadata(path), "读取文件属性").await?.len();
         if offset >= total {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), total));
         }
         let want = usize::try_from((total - offset).min(u64::from(len))).unwrap_or(0);
         let mut file = with_lib(conn.session.open(path), "打开文件").await?;
@@ -194,7 +208,7 @@ impl SftpManager {
         }
         with_io(file.close(), "关闭文件").await?;
         buffer.truncate(filled);
-        Ok(buffer)
+        Ok((buffer, total))
     }
 
     /// 从 `offset` 起写入 `data`；`offset == 0 && truncate` 表示整文件覆盖。
