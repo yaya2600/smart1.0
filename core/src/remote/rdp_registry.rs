@@ -8,7 +8,8 @@
 //! 否则同一帧会被反复编成 JPEG 回传，白白吃掉 CPU 与 IPC 带宽。
 //!
 //! 连接句柄本身可以 `Arc` 共享：socket 由会话任务独占，句柄只投递意图。
-//! 这里用 std 锁保存 `Arc`，锁内只做 clone，绝不在锁内 await。
+//! 这里用 std 锁保存 `Arc`，锁内只复制引用（引用计数 +1），绝不复制帧缓冲、
+//! 绝不在锁内 await。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -73,7 +74,10 @@ struct RdpSlot {
     /// 连接句柄。std 锁只保护「取/换这个 `Arc`」，真正的读写发生在会话任务里。
     conn: Mutex<Option<Arc<RdpConnection>>>,
     /// 帧泵写入的最新一帧；命令层只读这里，不去碰连接。
-    latest: Mutex<Option<RdpFrame>>,
+    ///
+    /// 存 `Arc` 而不是裸帧：1080p 一帧约 8 MB，前端轮询、AI 取帧、画面判定读的
+    /// 都是同一份缓冲；锁内只复制引用计数，就不会因为取一次帧而整帧拷贝 8 MB。
+    latest: Mutex<Option<Arc<RdpFrame>>>,
     /// 最近一次被前端取走的帧序号；与 `latest.sequence` 相同表示没有新帧。
     last_delivered: AtomicU64,
     /// 连接是否仍可用；对端断开、连续取帧失败或主动关闭都会置 `false`。
@@ -87,7 +91,8 @@ struct RdpSlot {
     pump: Mutex<Option<JoinHandle<()>>>,
     /// 画面判定的基准帧：`probe(reset = true)` 时写入；随槽关闭一起丢弃。
     /// 与 `latest` 分开存，判定不能消费帧，否则前端轮询会丢画面。
-    probe_baseline: Mutex<Option<RdpFrame>>,
+    /// 与 `latest` 一样用 `Arc` 共享同一份帧缓冲：记基准只是再加一个引用。
+    probe_baseline: Mutex<Option<Arc<RdpFrame>>>,
     /// 最新一次远端光标状态；由帧泵写入，命令层 `take` 一次即清空。
     /// 不放进 `latest`：帧有严格序号去重语义，光标是「覆盖式」的瞬时状态。
     pointer: Mutex<Option<RdpPointer>>,
@@ -175,7 +180,10 @@ impl RdpRegistry {
     ///
     /// 去重在持锁期间完成：同一时刻多个轮询者只能有一个拿到该序号，
     /// 不会出现两个请求同时回同一帧的浪费。
-    pub fn frame(&self, id: u64) -> Option<RdpFrame> {
+    ///
+    /// 返回共享引用而不是整帧：编码方（Tauri 命令 / AI 工具）只读像素，
+    /// 复制 8 MB 的缓冲没有任何收益。
+    pub fn frame(&self, id: u64) -> Option<Arc<RdpFrame>> {
         let slot = self.slot(id)?;
         let latest = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
         let frame = latest.as_ref()?;
@@ -183,7 +191,7 @@ impl RdpRegistry {
             return None;
         }
         slot.last_delivered.store(frame.sequence, Ordering::SeqCst);
-        Some(frame.clone())
+        Some(Arc::clone(frame))
     }
 
     /// 取走最新一次光标状态；没有新状态返回 `None`。
@@ -200,7 +208,9 @@ impl RdpRegistry {
     ///
     /// 与 [`RdpRegistry::frame`] 的区别是「不消费」：连续调用拿到同一序号，
     /// 之后 `frame` 仍能把这一帧交给前端。
-    pub fn peek_frame(&self, id: u64) -> Option<RdpFrame> {
+    ///
+    /// 返回 `Arc` 共享帧：锁内只复制引用计数，不复制约 8 MB 的像素缓冲。
+    pub fn peek_frame(&self, id: u64) -> Option<Arc<RdpFrame>> {
         let slot = self.slot(id)?;
         let latest = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
         latest.clone()
@@ -222,12 +232,13 @@ impl RdpRegistry {
     ) -> Result<ProbeOutcome, RdpError> {
         let slot =
             self.slot(id).ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话不存在或已关闭"))?;
-        // 两张帧都先在短锁里 clone 出来、立刻放锁：1080p 一帧约 8 MB，逐像素比较要
+        // 两帧都只在短锁里取 `Arc` 引用、立刻放锁：1080p 一帧约 8 MB，逐像素比较要
         // 几十毫秒；若占着 latest 锁跑完比较，帧泵写新帧会被整段堵住，前端画面直接卡顿。
+        // 引用复制是纳秒级，整帧拷贝（8 MB memcpy）没有意义。
         let latest = {
             let latest_guard = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
             match latest_guard.as_ref() {
-                Some(frame) => frame.clone(),
+                Some(frame) => Arc::clone(frame),
                 None => return Err(RdpError::new(RDP_FRAME_PENDING, "RDP 会话还没有收到第一帧")),
             }
         };
@@ -481,7 +492,10 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
         match connection.next_frame(FRAME_WAIT_TIMEOUT).await {
             Ok(Some(frame)) => {
                 consecutive = 0;
-                *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(frame);
+                // 每帧一次 `Arc` 分配（只包住指针与序号，像素 `Vec` 直接移进堆），
+                // 换来之后所有读取方共享同一份缓冲。
+                *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
+                    Some(Arc::new(frame));
             }
             Ok(None) => {
                 consecutive = consecutive.saturating_add(1);
@@ -559,14 +573,14 @@ mod tests {
         let registry = RdpRegistry::new();
         let slot = Arc::new(RdpSlot::for_test());
         let first = RdpFrame::new(1, 1, vec![0u8; BYTES_PER_PIXEL], 1).expect("长度正确");
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(first);
+        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::new(first));
         registry.insert_for_test(7, Arc::clone(&slot));
 
         assert_eq!(registry.frame(7).expect("首帧应返回").sequence, 1);
         assert!(registry.frame(7).is_none(), "同一序号第二次取应为无新帧");
 
         let second = RdpFrame::new(1, 1, vec![9u8; BYTES_PER_PIXEL], 2).expect("长度正确");
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(second);
+        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::new(second));
         assert_eq!(registry.frame(7).expect("新序号应返回").sequence, 2);
     }
 
@@ -609,7 +623,8 @@ mod tests {
     fn peek_frame_does_not_consume() {
         let registry = RdpRegistry::new();
         let slot = Arc::new(RdpSlot::for_test());
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(solid_frame(1, 1));
+        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(Arc::new(solid_frame(1, 1)));
         registry.insert_for_test(9, slot);
 
         assert_eq!(registry.peek_frame(9).expect("应读到帧").sequence, 1);
@@ -619,11 +634,29 @@ mod tests {
         assert!(registry.peek_frame(404).is_none(), "未知会话 peek 返回 None");
     }
 
+    /// 共享语义：peek 与 frame 拿到的是同一份像素缓冲，不是两份 8 MB 拷贝。
+    ///
+    /// 这是本次 `Arc` 改造的核心保证：读取方只读不写，没必要各自持有一份数据。
+    #[test]
+    fn peek_and_frame_share_same_buffer() {
+        let registry = RdpRegistry::new();
+        let slot = Arc::new(RdpSlot::for_test());
+        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(Arc::new(solid_frame(7, 3)));
+        registry.insert_for_test(15, slot);
+
+        let peeked = registry.peek_frame(15).expect("peek 应读到帧");
+        let delivered = registry.frame(15).expect("frame 应交付同一帧");
+        assert!(Arc::ptr_eq(&peeked, &delivered), "两路读取应共享同一份像素缓冲");
+        assert_eq!(delivered.sequence, 3);
+    }
+
     #[test]
     fn probe_reset_then_compare() {
         let registry = RdpRegistry::new();
         let slot = Arc::new(RdpSlot::for_test());
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(solid_frame(0, 1));
+        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(Arc::new(solid_frame(0, 1)));
         registry.insert_for_test(11, Arc::clone(&slot));
 
         let first = registry.probe(11, true, None).expect("有帧即可判定");
@@ -635,7 +668,7 @@ mod tests {
         assert_eq!(same.changed_ratio, 0.0);
 
         *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
-            Some(solid_frame(255, 2));
+            Some(Arc::new(solid_frame(255, 2)));
         let changed = registry.probe(11, false, None).expect("基准已存在");
         assert!(changed.changed, "整帧变色应判为变化");
         assert_eq!(changed.changed_ratio, 1.0);

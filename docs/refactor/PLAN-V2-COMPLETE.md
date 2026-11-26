@@ -2899,7 +2899,7 @@ test result: ok · 29.87s
 - 结论：19 个确认缺陷（1 中高、8 中、10 低）+ 2 条已核符合设计。完整报告：`docs/refactor/AUDIT-V2-2026-11-26.md`。
 - 本批已修（6 条低风险批）：A1 取消丢通知（`run.rs` 先建 `notified` 再复查标志，`cancel()` 补 `notify_one()`，新增 2 条单测）；A2 deep 只读闸门全量删除（`rg` 核验 `deep_read_only|deep_confirmed|DeepNotConfirmed|deep_needs_confirmation|is_deep_read_only_tool|DEEP_READ_ONLY` 在 core / app / edge / master 零命中）；A9 SFTP `truncated` 差一（新增 `read_chunk_meta()` 回传 `total`，按 `consumed < total` 判定）；A11 RDP 探针锁外比较（短锁 clone → 放锁比较，无基准帧按记基准返回）；B3 RDP 命令通道 3 s 超时（复用 `RDP_INPUT_FAILED`，`close()` 改 `try_send`）；B4 丢帧注释对齐实现（容量 2，满丢新帧）。
 - 质量门：`cargo fmt --check` 通过；裸 `cargo check` 通过；裸 `cargo clippy` 零警告；`cargo test -p smartlink-core --lib -- --test-threads=1` 2356 passed / 0 failed；`cargo test -p smartlink-app --lib -- --test-threads=1` 103 passed / 0 failed。
-- 后续待办（按报告分批）：B2 SSH exec 输出上限；A6 cached_tokens 双算；A7 落盘裁剪切断 tool 配对；A10 事件表清理 + 回放 LIMIT（迁移批）；B5 屏幕 UDP 主循环 await 外移；C1 下载持锁跨 await；A3 AI 预算参数迁 `app_settings`（只写方案，不改配置体系）；A4 plan 覆盖模型 tool_calls；B1 PTY 死会话回收；A5 emit 每 token spawn 合批；A8 压缩后硬裁兜底；A12 死 RDP 槽位回收；B6 死 PTY 读取回错误；`peek_frame` 锁内 clone 整帧。
+- 后续待办（按报告分批）：B2 SSH exec 输出上限；A6 cached_tokens 双算；A7 落盘裁剪切断 tool 配对；A10 事件表清理 + 回放 LIMIT（迁移批）；B5 屏幕 UDP 主循环 await 外移；C1 下载持锁跨 await；A3 AI 预算参数迁 `app_settings`（只写方案，不改配置体系）；A4 plan 覆盖模型 tool_calls；B1 PTY 死会话回收；A5 emit 每 token spawn 合批；A8 压缩后硬裁兜底；A12 死 RDP 槽位回收；B6 死 PTY 读取回错误；`peek_frame` 锁内 clone 整帧（已修 §11.107）。
 - 状态：第一批已完成，其余按上列顺序继续。
 ### 11.105 第一百一十七轮 · 审计余量 13 条清零（2026-11-26）
 
@@ -2921,8 +2921,8 @@ test result: ok · 29.87s
 - 顺带修掉一个真 bug：`RunStore::load_events(run_id, None)` 原来把 `after` 归零，SQL `seq > 0` 让每个 run 的 `seq=0` 首条事件永远读不回来；改成 `None` 时下界 `-1` 并加注释。
 - A12 的快照口径：`app/src/core/mod.rs` 新增 `remote_session_snapshot()`，先 `reconcile` 再 `list`，并顺手 `sweep_dead(30 s)`；`master/src-tauri/src/commands/remote_session.rs` 与 `app/src/core/dispatch/remote.rs` 都改走该入口，前端不会再看到已死连接。
 - 测试增量：core lib 2356 → 2375（+19，逐项对应上列补测）；app lib 维持 103。`cargo fmt --check`、裸 `cargo check`、`cargo clippy`（core / app / edge / master 零告警，仅 specter 既有 27 条）、`cargo test -p smartlink-core --lib -- --test-threads=1`（2375 passed / 0 failed / 62.32 s）、`cargo test -p smartlink-app --lib -- --test-threads=1`（103 passed / 0 failed / 0.48 s）全部通过。
-- 已知遗留（不阻塞）：`core/src/remote/rdp_registry.rs:203` 的 `peek_frame` 仍在 `latest` 锁内 `clone()` 整帧（1080p 约 8 MB）。彻底消除要把握把里的 `Option<RdpFrame>` 换成 `Option<Arc<RdpFrame>>`，牵动帧泵写路径；本轮不做，留待画面性能专项。
-- 状态：13 条审计余量清零，A3 方案已入报告。下一步只剩 A3 落地（跨 core/app/master 三层，单独一轮）与 `peek_frame` 优化。
+- 已知遗留（不阻塞）：`core/src/remote/rdp_registry.rs:203` 的 `peek_frame` 仍在 `latest` 锁内 `clone()` 整帧（1080p 约 8 MB）。彻底消除要把握把里的 `Option<RdpFrame>` 换成 `Option<Arc<RdpFrame>>`，牵动帧泵写路径；本轮不做，留待画面性能专项（已修，见 §11.107）。
+- 状态：13 条审计余量清零，A3 落地（跨 core/app/master 三层，单独一轮）与 `peek_frame` 优化均已完成（见 §11.106 / §11.107）。
 ### 11.106 第一百一十八轮 · A3 AI 预算迁设置表（2026-11-26）
 
 - 工单：A3 落地。AI 四项预算（默认档位 / 上下文窗口上限 / 单轮 token / 单轮费用）不再从废除的 profile 读，统一存 DB `ts_settings`，系统设置页「模型服务」新增「AI 预算」区。
@@ -2936,3 +2936,11 @@ test result: ok · 29.87s
 - 文档：`docs/refactor/AUDIT-V2-2026-11-26.md` §8 标题改「已修（见 §11.106）」，表名修为 `ts_settings`，行号修为 `run.rs:1911 / 1937 / 1985` + `boot/mod.rs:286-298`，落地清单补上全部新建文件。
 - 质量门：`cargo fmt --check`、裸 `cargo check`、`cargo clippy`（仅 specter 既有 27 条告警，其余包零告警）通过；`cargo test -p smartlink-core --lib -- --test-threads=1` 2379 passed（基线 2375 +4）、`cargo test -p smartlink-app --lib` 103 passed、`cargo test -p master --lib` 75 passed；`master` 下 `tsc --noEmit` 退出 0。
 - 状态：A3 收口。profile 维持废除，运行期预算只认 `AiConfig`。`ModelTab.removeDraft / addDraft` 在 `setDrafts` 更新函数里调别的 setter 属既有 React 反模式，本轮不顺手改，留待设置页专项。
+### 11.107 第一百一十九轮 · peek_frame / probe 改 Arc 共享帧（2026-11-26）
+
+- 工单：「peek_frame 换 Arc 做画面性能专项」。承接 §11.105 的已知遗留：`RdpSlot.latest` / `probe_baseline` 存裸 `RdpFrame`，`peek_frame` 每次持锁 `clone()` 一整帧（1080p 约 8 MB），AI 取帧、前端轮询、画面判定三路各拷一份。
+- 改动：`core/src/remote/rdp_registry.rs` 单文件（47 insertions / 14 deletions）。`latest` / `probe_baseline` 改 `Mutex<Option<Arc<RdpFrame>>>`（:80 / :95）；`frame()` 与 `peek_frame()` 返回 `Option<Arc<RdpFrame>>`（:186 / :213），锁内只 `Arc::clone`（引用计数 +1，纳秒级）；`probe()` 短锁各取一个 `Arc` 后立刻放锁，比较仍走 `changed_ratio(&baseline, &latest, rect)`（:281）——`&Arc<RdpFrame>` 自动 Deref，逐像素逻辑未改；`reset` 分支记基准只是移动引用（:250 / :267）；帧泵写入 `Some(Arc::new(frame))`（:498），每帧一次分配只包住指针与序号，像素 `Vec` 直接移进堆。
+- 调用方零改动：`app/src/core/dispatch/remote_rdp.rs:158` 与 `master/src-tauri/src/commands/remote_session.rs:335` 的 `encode_frame_jpeg(&frame, quality)` 依赖 `&Arc<RdpFrame>` 自动 Deref；`core/examples/rdp_resize_probe.rs:133` 走 `RdpConnection::next_frame`，不经过连接表。
+- 测试：既有 5 处 `Some(frame)` 全部包 `Arc::new`；新增 `peek_and_frame_share_same_buffer`（`core/src/remote/rdp_registry.rs:641`），断言 `Arc::ptr_eq(&peeked, &delivered)`，把「共享而不复制」钉成回归用例。
+- 质量门：`cargo fmt --check`、裸 `cargo check`、`cargo clippy`（仅 specter 既有 27 条）通过；`cargo test -p smartlink-core --lib -- --test-threads=1` 2380 passed（基线 2379 +1）、`-p smartlink-app` 103 passed、`-p master` 75 passed。
+- 状态：§11.105 的 `peek_frame` 遗留清零。画面性能专项后续只剩「前端轮询节奏 / JPEG 编码复用」这类独立课题，本轮不涉。
