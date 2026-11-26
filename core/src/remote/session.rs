@@ -103,6 +103,12 @@ impl SessionState {
     }
 }
 
+/// 终态会话在内存表里的保留时长（毫秒）。
+///
+/// 前端按秒级轮询会话表：必须让最后一次轮询拿到「已关闭 / 失败」，之后就该消失。
+/// 保留 30 秒既够前端收尾，也避免进程长期运行时终态记录无限堆积。
+pub const TERMINAL_SESSION_RETENTION_MS: u64 = 30_000;
+
 /// 会话表里的一条元数据；状态单独用 `RwLock`，读多写少。
 #[derive(Debug)]
 struct SessionMeta {
@@ -110,6 +116,9 @@ struct SessionMeta {
     info: RemoteSessionInfo,
     /// 当前状态；后台任务结束或命令层主动关闭时改写。
     state: RwLock<SessionState>,
+    /// 进入终态的时刻（Unix 毫秒）；非终态为 `None`。
+    /// 与 `state` 分开存：状态跃迁要原子写两个值，读侧只关心「什么时候死的」。
+    finished_at_ms: RwLock<Option<u64>>,
 }
 
 /// 远程会话管理器（元数据层）。
@@ -151,7 +160,11 @@ impl RemoteManager {
             state: SessionState::Connecting,
             started_at_ms: now_unix_millis(),
         };
-        let meta = SessionMeta { info, state: RwLock::new(SessionState::Connecting) };
+        let meta = SessionMeta {
+            info,
+            state: RwLock::new(SessionState::Connecting),
+            finished_at_ms: RwLock::new(None),
+        };
         // 锁中毒只可能来自持有者 panic；这里没有跨 await 的临界区，直接恢复旧表即可。
         let mut table = self.sessions.write().unwrap_or_else(|poison| poison.into_inner());
         table.insert(id, meta);
@@ -159,14 +172,45 @@ impl RemoteManager {
     }
 
     /// 改写某条会话的状态；会话不存在返回 `false`。
+    ///
+    /// 进入终态时记下时刻供 [`Self::list`] 计算保留期；重复写同一个终态不会
+    /// 刷新时刻，否则前端每次轮询都会把这条记录往后续命，永远删不掉。
     pub fn set_state(&self, id: RemoteSessionId, state: SessionState) -> bool {
         let table = self.sessions.read().unwrap_or_else(|poison| poison.into_inner());
         let Some(meta) = table.get(&id.0) else {
             return false;
         };
         let mut current = meta.state.write().unwrap_or_else(|poison| poison.into_inner());
+        if *current == state {
+            return true;
+        }
         *current = state;
+        let mut finished = meta.finished_at_ms.write().unwrap_or_else(|poison| poison.into_inner());
+        *finished = if state.is_terminal() { Some(now_unix_millis()) } else { None };
         true
+    }
+
+    /// 把「状态还是就绪、传输其实已经没了」的僵尸会话校正为失败。
+    ///
+    /// 传输层（PTY / RDP）不反向持有会话表：对端断开后它只能把自己的句柄标死，
+    /// 没有渠道回写元数据。读侧在取快照前统一对账，避免前端一直显示「已连接」
+    /// 却收不到任何数据。`is_alive` 按（协议, 会话号）返回底层传输是否仍可用。
+    pub fn reconcile(&self, is_alive: impl Fn(RemoteProtocol, u64) -> bool) {
+        // 先只在读锁里收集待改 id，避免持表锁时回调传输层再取锁造成锁序反转。
+        let stale: Vec<RemoteSessionId> = {
+            let table = self.sessions.read().unwrap_or_else(|poison| poison.into_inner());
+            table
+                .iter()
+                .filter(|(raw_id, meta)| {
+                    let state = *meta.state.read().unwrap_or_else(|poison| poison.into_inner());
+                    state == SessionState::Ready && !is_alive(meta.info.protocol, **raw_id)
+                })
+                .map(|(raw_id, _)| RemoteSessionId(*raw_id))
+                .collect()
+        };
+        for id in stale {
+            self.set_state(id, SessionState::Failed);
+        }
     }
 
     /// 读某条会话的当前状态；不存在返回 `None`。
@@ -187,8 +231,17 @@ impl RemoteManager {
     }
 
     /// 列出当前所有会话快照，按 id 升序。
+    ///
+    /// 顺带清掉超过保留期的终态记录：读侧本来就要拿写锁做回收，不必另起清理任务。
+    /// 锁序与 [`Self::set_state`] 一致（先表锁、后状态锁），不会死锁。
     pub fn list(&self) -> Vec<RemoteSessionInfo> {
-        let table = self.sessions.read().unwrap_or_else(|poison| poison.into_inner());
+        let now = now_unix_millis();
+        let mut table = self.sessions.write().unwrap_or_else(|poison| poison.into_inner());
+        table.retain(|_, meta| {
+            let state = *meta.state.read().unwrap_or_else(|poison| poison.into_inner());
+            let finished = *meta.finished_at_ms.read().unwrap_or_else(|poison| poison.into_inner());
+            !terminal_retention_expired(state, finished, now)
+        });
         table
             .values()
             .map(|meta| {
@@ -211,6 +264,24 @@ impl RemoteManager {
     pub fn count(&self) -> usize {
         let table = self.sessions.read().unwrap_or_else(|poison| poison.into_inner());
         table.len()
+    }
+}
+
+/// 终态会话是否已经超过保留期，可以从事务表里删掉。
+///
+/// 没有终态时刻（正常流程不会出现，除非状态被手工改成终态之外的值）时不删，
+/// 交给下一次 [`RemoteManager::set_state`] 补记，宁可多留也不误删。
+fn terminal_retention_expired(
+    state: SessionState,
+    finished_at_ms: Option<u64>,
+    now_ms: u64,
+) -> bool {
+    if !state.is_terminal() {
+        return false;
+    }
+    match finished_at_ms {
+        Some(finished) => now_ms.saturating_sub(finished) >= TERMINAL_SESSION_RETENTION_MS,
+        None => false,
     }
 }
 
@@ -260,6 +331,73 @@ mod tests {
         assert!(!manager.remove(id));
         assert_eq!(manager.count(), 0);
         assert!(manager.get(id).is_none());
+    }
+
+    #[test]
+    fn terminal_retention_boundary_is_exclusive_at_30s() {
+        assert!(!terminal_retention_expired(SessionState::Ready, None, 1_000_000));
+        assert!(!terminal_retention_expired(SessionState::Closed, None, 1_000_000));
+        assert!(!terminal_retention_expired(
+            SessionState::Failed,
+            Some(1_000_000),
+            1_000_000 + TERMINAL_SESSION_RETENTION_MS - 1
+        ));
+        assert!(terminal_retention_expired(
+            SessionState::Failed,
+            Some(1_000_000),
+            1_000_000 + TERMINAL_SESSION_RETENTION_MS
+        ));
+    }
+
+    #[test]
+    fn reconcile_only_fails_ready_sessions_whose_transport_died() {
+        let manager = RemoteManager::new();
+        let dead = manager.allocate(RemoteProtocol::Ssh, "a".into(), 22, "a".into());
+        let live = manager.allocate(RemoteProtocol::Rdp, "b".into(), 3389, "b".into());
+        let connecting = manager.allocate(RemoteProtocol::Ssh, "c".into(), 22, "c".into());
+        manager.set_state(dead, SessionState::Ready);
+        manager.set_state(live, SessionState::Ready);
+
+        manager.reconcile(|protocol, id| {
+            // SSH 会话全死、RDP 会话全活；连接中的会话不该被对账逻辑碰到。
+            protocol == RemoteProtocol::Rdp || id != dead.get()
+        });
+
+        assert_eq!(manager.state(dead), Some(SessionState::Failed));
+        assert_eq!(manager.state(live), Some(SessionState::Ready));
+        assert_eq!(manager.state(connecting), Some(SessionState::Connecting));
+    }
+
+    #[test]
+    fn repeated_terminal_state_does_not_refresh_retention_clock() {
+        let manager = RemoteManager::new();
+        let id = manager.allocate(RemoteProtocol::Ssh, "h".into(), 22, "t".into());
+        manager.set_state(id, SessionState::Closed);
+        let first = {
+            let table = manager.sessions.read().expect("table");
+            *table.get(&id.0).expect("meta").finished_at_ms.read().expect("finished")
+        };
+        assert!(manager.set_state(id, SessionState::Closed));
+        let second = {
+            let table = manager.sessions.read().expect("table");
+            *table.get(&id.0).expect("meta").finished_at_ms.read().expect("finished")
+        };
+        assert_eq!(first, second, "重复写同一终态不应续命");
+    }
+
+    #[test]
+    fn list_drops_terminal_sessions_past_retention() {
+        let manager = RemoteManager::new();
+        let id = manager.allocate(RemoteProtocol::Ssh, "h".into(), 22, "t".into());
+        manager.set_state(id, SessionState::Closed);
+        {
+            let table = manager.sessions.read().expect("table");
+            let meta = table.get(&id.0).expect("meta");
+            *meta.finished_at_ms.write().expect("finished") =
+                Some(now_unix_millis().saturating_sub(TERMINAL_SESSION_RETENTION_MS + 1_000));
+        }
+        assert!(manager.list().is_empty(), "过期终态不应出现在快照里");
+        assert_eq!(manager.count(), 0, "list 顺带回收记录");
     }
 
     #[test]

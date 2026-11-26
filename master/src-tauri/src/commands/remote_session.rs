@@ -155,12 +155,13 @@ pub struct RemoteSessionView {
 
 /// 列出进程内全部远程会话快照，按会话号升序。
 ///
-/// 只读内存表，不碰数据库也不碰 socket：前端可以按需高频轮询刷新页签状态。
+/// 只读内存表与传输层存活标记，不碰数据库也不碰 socket：前端可以按需高频轮询。
+/// 与派发层 `remote.session_list` 共用 `Core::remote_session_snapshot`，
+/// 保证页签与 AI 工具看到同一份集合（僵尸会话标失败、过期终态被回收）。
 #[tauri::command]
 pub fn remote_status(state: State<'_, Arc<Core>>) -> Vec<RemoteSessionView> {
     state
-        .remote
-        .list()
+        .remote_session_snapshot()
         .into_iter()
         .map(|info| RemoteSessionView {
             session_id: info.id.get(),

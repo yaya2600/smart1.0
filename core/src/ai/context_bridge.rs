@@ -90,10 +90,7 @@ pub fn summary_budget_chars(context_tokens: usize) -> usize {
 #[must_use]
 pub fn build_view(messages: &[ChatMessage], keep: usize, summary_chars: usize) -> CompactedView {
     let keep = keep.max(1);
-    let mut boundary = messages.len().saturating_sub(keep);
-    while boundary > 0 && starts_with_tool_result(&messages[boundary]) {
-        boundary -= 1;
-    }
+    let boundary = back_off_to_tool_boundary(messages, messages.len().saturating_sub(keep));
     if boundary == 0 {
         return CompactedView { messages: messages.to_vec(), summary: None, dropped: 0 };
     }
@@ -105,6 +102,31 @@ pub fn build_view(messages: &[ChatMessage], keep: usize, summary_chars: usize) -
 /// 消息是否以工具结果开头；用于避免裁剪出孤立结果。
 fn starts_with_tool_result(message: &ChatMessage) -> bool {
     matches!(message.blocks.first(), Some(MessageBlock::ToolResult { .. }))
+}
+
+/// 把「保留区起点」向前回退到不会切出孤立工具结果的位置。
+///
+/// 上下文压缩与落盘裁剪必须用同一条规则：工具结果离开对应的工具调用
+/// 就是非法序列，上游会直接回 400。`boundary` 超出范围时按末尾处理。
+#[must_use]
+pub fn back_off_to_tool_boundary(messages: &[ChatMessage], boundary: usize) -> usize {
+    let mut boundary = boundary.min(messages.len().saturating_sub(1));
+    while boundary > 0 && starts_with_tool_result(&messages[boundary]) {
+        boundary -= 1;
+    }
+    boundary
+}
+
+/// 从头部丢弃消息时，跳过被单独留下的工具结果。
+///
+/// 与 [`back_off_to_tool_boundary`] 方向相反：一个从保留区起点往前退，
+/// 一个从删除点往后跳；两者都保证裁剪后首条不是 `ToolResult`。
+#[must_use]
+pub fn skip_orphan_tool_results(messages: &[ChatMessage], mut index: usize) -> usize {
+    while index < messages.len() && starts_with_tool_result(&messages[index]) {
+        index += 1;
+    }
+    index
 }
 
 /// 把被折叠的消息压成一段有预算的摘要。

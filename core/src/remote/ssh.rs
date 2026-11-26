@@ -26,6 +26,12 @@ pub const SSH_OUTPUT_INVALID: &str = "SSH_OUTPUT_INVALID"; // 对端返回无法
 const LOGGED_COMMAND_MAX_CHARS: usize = 512;
 /// 截断标记。
 const TRUNCATION_MARKER: &str = "…";
+/// 单路输出（stdout / stderr 各自独立计）保留上限：4 MiB。
+///
+/// 命令输出不设上限时，一条 `yes` 或 `cat 大文件` 会把内存和前端/ToolResult
+/// 一起打爆；4 MiB 已经远超模型单次结果预算，超出部分丢弃并在结果里标
+/// `truncated`，需要全量就让调用方改用分页/落盘方式。
+const MAX_EXEC_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// RFC 4254 §5.2：扩展数据 ext=1 是 stderr。
 const SSH_EXTENDED_DATA_STDERR: u32 = 1;
 /// 指纹前缀，与 ssh-key 的 Display 输出一致。
@@ -76,9 +82,12 @@ impl fmt::Debug for SshAuth {
 #[derive(Debug)]
 pub struct SshExecOutput {
     pub exit_status: Option<u32>, // 远端退出码；对端没发 ExitStatus 时为 None，与 Some(0) 严格区分
-    pub stdout: String,           // 标准输出，已按 UTF-8 有损解码
-    pub stderr: String,           // 标准错误，已按 UTF-8 有损解码
+    pub stdout: String,           // 标准输出，已按 UTF-8 有损解码；最多 MAX_EXEC_OUTPUT_BYTES 字节
+    pub stderr: String,           // 标准错误，已按 UTF-8 有损解码；最多 MAX_EXEC_OUTPUT_BYTES 字节
     pub duration_ms: u64,         // 从建连到收尾的墙钟耗时，单位毫秒
+    pub truncated: bool,          // 任一路输出超过保留上限、被丢弃了尾部
+    pub stdout_bytes: usize,      // 标准输出实际到达的总字节数（截断前）
+    pub stderr_bytes: usize,      // 标准错误实际到达的总字节数（截断前）
 }
 
 /// SSH 传输层错误：稳定错误码 + 中文原因。
@@ -188,16 +197,27 @@ impl SshClient {
             warn!(target: crate::remote::REMOTE_LOG_TARGET, error = %error, "SSH 主动断开失败，忽略");
         }
 
-        let (exit_status, stdout, stderr) = collected?;
+        let collected = collected?;
         let duration_ms = elapsed_millis(started.elapsed());
         info!(
             target: crate::remote::REMOTE_LOG_TARGET,
-            exit_status = %describe_exit_status(exit_status),
-            succeeded = exit_status_succeeded(exit_status),
-            stdout_bytes = stdout.len(), stderr_bytes = stderr.len(), duration_ms,
+            exit_status = %describe_exit_status(collected.exit_status),
+            succeeded = exit_status_succeeded(collected.exit_status),
+            stdout_bytes = collected.stdout_bytes,
+            stderr_bytes = collected.stderr_bytes,
+            truncated = collected.truncated,
+            duration_ms,
             "SSH exec 完成"
         );
-        Ok(SshExecOutput { exit_status, stdout, stderr, duration_ms })
+        Ok(SshExecOutput {
+            exit_status: collected.exit_status,
+            stdout: String::from_utf8_lossy(&collected.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&collected.stderr).into_owned(),
+            duration_ms,
+            truncated: collected.truncated,
+            stdout_bytes: collected.stdout_bytes,
+            stderr_bytes: collected.stderr_bytes,
+        })
     }
 
     /// 建连并完成认证；错误按阶段映射到稳定错误码。
@@ -255,11 +275,14 @@ impl SshClient {
         .map_err(|error| SshError::new(SSH_KEY_LOAD_FAILED, format!("私钥载入失败: {error}")))
     }
 
-    /// 开 exec 通道，把 stdout / stderr / 退出码收全。
+    /// 开 exec 通道，在保留上限内收 stdout / stderr / 退出码。
+    ///
+    /// 超过上限后不再追加，但继续等通道关闭，好拿到 ExitStatus；
+    /// 直接 break 会让退出码丢失，调用方分不清「跑完了」和「被砍了」。
     async fn collect_exec(
         session: &Handle<AcceptAnyServerKey>,
         command: &str,
-    ) -> Result<(Option<u32>, String, String), SshError> {
+    ) -> Result<CollectedExec, SshError> {
         let mut channel = session.channel_open_session().await.map_err(|error| {
             SshError::new(SSH_CHANNEL_FAILED, format!("打开 exec 通道失败: {error}"))
         })?;
@@ -269,12 +292,19 @@ impl SshClient {
 
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
+        let mut stdout_bytes = 0usize;
+        let mut stderr_bytes = 0usize;
+        let mut truncated = false;
         let mut exit_status = None;
         while let Some(message) = channel.wait().await {
             match message {
-                ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
+                ChannelMsg::Data { data } => {
+                    stdout_bytes = stdout_bytes.saturating_add(data.len());
+                    append_capped(&mut stdout, &data, &mut truncated);
+                }
                 ChannelMsg::ExtendedData { data, ext } if ext == SSH_EXTENDED_DATA_STDERR => {
-                    stderr.extend_from_slice(&data)
+                    stderr_bytes = stderr_bytes.saturating_add(data.len());
+                    append_capped(&mut stderr, &data, &mut truncated);
                 }
                 ChannelMsg::ExtendedData { ext, .. } => {
                     return Err(SshError::new(
@@ -288,11 +318,32 @@ impl SshClient {
                 _ => {}
             }
         }
-        Ok((
-            exit_status,
-            String::from_utf8_lossy(&stdout).into_owned(),
-            String::from_utf8_lossy(&stderr).into_owned(),
-        ))
+        Ok(CollectedExec { exit_status, stdout, stderr, truncated, stdout_bytes, stderr_bytes })
+    }
+}
+
+/// `collect_exec` 的原始产物：字节缓冲还没做 UTF-8 解码。
+struct CollectedExec {
+    exit_status: Option<u32>, // 远端退出码
+    stdout: Vec<u8>,          // 已按上限截断的 stdout 原始字节
+    stderr: Vec<u8>,          // 已按上限截断的 stderr 原始字节
+    truncated: bool,          // 是否发生过截断
+    stdout_bytes: usize,      // stdout 到达总字节数（截断前）
+    stderr_bytes: usize,      // stderr 到达总字节数（截断前）
+}
+
+/// 把一段输出追加进缓冲；累计到 `MAX_EXEC_OUTPUT_BYTES` 后只丢不写。
+fn append_capped(buffer: &mut Vec<u8>, data: &[u8], truncated: &mut bool) {
+    if buffer.len() >= MAX_EXEC_OUTPUT_BYTES {
+        *truncated = true;
+        return;
+    }
+    let remaining = MAX_EXEC_OUTPUT_BYTES - buffer.len();
+    if data.len() <= remaining {
+        buffer.extend_from_slice(data);
+    } else {
+        buffer.extend_from_slice(&data[..remaining]);
+        *truncated = true;
     }
 }
 
@@ -365,6 +416,23 @@ mod tests {
         assert!(exit_status_succeeded(Some(0)));
         assert_eq!(describe_exit_status(Some(0)), "0");
         assert!(!exit_status_succeeded(Some(1)));
+    }
+
+    /// 超限输出必须只丢尾部、不越界，并且给上层留一个 truncated 标记。
+    /// 这条测试守住「一条 yes 把内存打爆」的回归。
+    #[test]
+    fn append_capped_stops_at_limit_and_flags_truncation() {
+        let chunk = vec![b'a'; 1024 * 1024];
+        let mut buffer = Vec::new();
+        let mut truncated = false;
+        for _ in 0..(MAX_EXEC_OUTPUT_BYTES / chunk.len()) {
+            append_capped(&mut buffer, &chunk, &mut truncated);
+        }
+        assert_eq!(buffer.len(), MAX_EXEC_OUTPUT_BYTES);
+        assert!(!truncated);
+        append_capped(&mut buffer, b"x", &mut truncated);
+        assert_eq!(buffer.len(), MAX_EXEC_OUTPUT_BYTES);
+        assert!(truncated);
     }
 
     #[test]

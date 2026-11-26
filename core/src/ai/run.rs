@@ -18,7 +18,7 @@ use ai_core::budget::{BudgetTier, DEFAULT_RESERVE_OUTPUT_TOKENS, Pricing, effect
 use red_cell_common::config::{AiConfig, AiProviderConfig, Profile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Notify, RwLock, broadcast};
+use tokio::sync::{Mutex, Notify, RwLock, broadcast, mpsc, oneshot};
 use tracing::{info, warn};
 
 use crate::TeamserverError;
@@ -49,6 +49,15 @@ use crate::ai::types::{ChatMessage, ChatRole, MessageBlock, ToolCall};
 pub const MAX_RUN_EVENTS: usize = 500;
 /// 事件广播通道容量；慢客户端会收到 `Lagged`，可直接重连补拉。
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+/// 事件落库队列容量；写满说明数据库长期不可用或写入严重滞后。
+///
+/// 数据库只用于「SSE 断线补拉」，是增强项：队列满时丢新事件而不是阻塞
+/// 模型流式输出，日志会留下告警。
+const EVENT_PERSIST_QUEUE_CAPACITY: usize = 4_096;
+/// 单批落库的最大事件数；批量事务显著降低 SQLite 写入往返。
+const EVENT_PERSIST_BATCH_SIZE: usize = 64;
+/// 首批事件的最长等待时间；窗口内的连续增量合并进同一事务。
+const EVENT_PERSIST_FLUSH_INTERVAL: Duration = Duration::from_millis(40);
 /// 进程内最多保留的 run 数；超出时优先清理已结束的旧 run。
 const MAX_RETAINED_RUNS: usize = 200;
 /// 内存会话表最多保留的会话数。
@@ -381,6 +390,105 @@ pub struct RunHandle {
     notify: Notify,
     /// run 持久化入口；未绑定数据库时为 None，只保留内存行为。
     store: Option<RunStore>,
+    /// 事件落库发送端；为 None 时不落库（单测、无库场景）。
+    ///
+    /// 队列背后只有一个写任务，保证同一 run 的事件按序批量入库。
+    event_tx: Option<mpsc::Sender<EventPersistItem>>,
+}
+
+/// 事件落库队列里的一项。
+enum EventPersistItem {
+    /// 一条待落库事件：序号 + 序列化后的正文。
+    Event {
+        /// 事件序号，与内存环一致。
+        seq: u64,
+        /// 已序列化的 `RunEventBody` JSON。
+        body_json: String,
+    },
+    /// 冲刷请求：把已入队事件全部写库后回执，供收尾前等待。
+    Flush {
+        /// 冲刷完成回执。
+        ack: oneshot::Sender<()>,
+    },
+}
+
+/// 把一批事件写进数据库；失败只告警，内存态 run 继续。
+async fn flush_event_batch(store: &RunStore, run_id: &str, batch: &mut Vec<(u64, String)>) {
+    if batch.is_empty() {
+        return;
+    }
+    let created_at_ms = time::now_ms();
+    if let Err(error) = store.append_events(run_id, batch, created_at_ms).await {
+        warn!(%run_id, count = batch.len(), %error, "AI run 事件批量落库失败");
+    }
+    batch.clear();
+}
+
+/// 单写者事件落库任务：从队列取事件，按批或按时间窗合并写库。
+///
+/// 只允许一个任务写同一个 run 的事件表，避免多任务并发 INSERT 抢锁；
+/// 句柄释放后发送端关闭，任务写完剩余批次自然退出。
+async fn event_persister_loop(
+    store: RunStore,
+    run_id: String,
+    mut rx: mpsc::Receiver<EventPersistItem>,
+) {
+    let mut batch: Vec<(u64, String)> = Vec::with_capacity(EVENT_PERSIST_BATCH_SIZE);
+    let mut deadline: Option<tokio::time::Instant> = None;
+    loop {
+        // 没有待刷批次时直接阻塞等第一条；有批次时按时间窗等待下一条。
+        let item = if batch.is_empty() {
+            match rx.recv().await {
+                Some(item) => item,
+                None => break,
+            }
+        } else {
+            let at = deadline.expect("批次非空时必有刷新截止时间");
+            tokio::select! {
+                maybe = rx.recv() => match maybe {
+                    Some(item) => item,
+                    None => {
+                        flush_event_batch(&store, &run_id, &mut batch).await;
+                        break;
+                    }
+                },
+                _ = tokio::time::sleep_until(at) => {
+                    flush_event_batch(&store, &run_id, &mut batch).await;
+                    deadline = None;
+                    continue;
+                }
+            }
+        };
+        match item {
+            EventPersistItem::Event { seq, body_json } => {
+                if batch.is_empty() {
+                    deadline = Some(tokio::time::Instant::now() + EVENT_PERSIST_FLUSH_INTERVAL);
+                }
+                batch.push((seq, body_json));
+                if batch.len() >= EVENT_PERSIST_BATCH_SIZE {
+                    flush_event_batch(&store, &run_id, &mut batch).await;
+                    deadline = None;
+                }
+            }
+            EventPersistItem::Flush { ack } => {
+                flush_event_batch(&store, &run_id, &mut batch).await;
+                deadline = None;
+                let _ = ack.send(());
+            }
+        }
+    }
+    // 队列关闭时把最后一批写完；空批次是空操作。
+    flush_event_batch(&store, &run_id, &mut batch).await;
+}
+
+/// 为绑定数据库的 run 启动单写者落库任务，返回发送端。
+///
+/// 无 Tokio 运行时（纯同步测试/工具调用）时返回 `None`，事件只留内存。
+fn spawn_event_persister(store: RunStore, run_id: &str) -> Option<mpsc::Sender<EventPersistItem>> {
+    let runtime = tokio::runtime::Handle::try_current().ok()?;
+    let (tx, rx) = mpsc::channel(EVENT_PERSIST_QUEUE_CAPACITY);
+    runtime.spawn(event_persister_loop(store, run_id.to_owned(), rx));
+    Some(tx)
 }
 
 impl RunHandle {
@@ -414,6 +522,7 @@ impl RunHandle {
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
             store: None,
+            event_tx: None,
         }
     }
 
@@ -642,19 +751,35 @@ impl RunHandle {
         };
         // 没有订阅者时 send 会返回 Err，属于正常情况。
         let _ = self.events.send(event.clone());
-        if let Some(store) = self.store.clone() {
+        if let Some(tx) = self.event_tx.as_ref() {
             match serde_json::to_string(&event.body) {
                 Ok(body_json) => {
-                    tokio::spawn(async move {
-                        if let Err(error) = store.append_event(&run_id, event.seq, &body_json).await
-                        {
-                            warn!(%run_id, seq = event.seq, %error, "AI run 事件落库失败");
+                    match tx.try_send(EventPersistItem::Event { seq: event.seq, body_json }) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            warn!(%run_id, seq = event.seq, "AI run 事件落库队列已满，丢弃该事件");
                         }
-                    });
+                        // 写任务已退出（进程收尾或运行时关闭），内存态仍可继续。
+                        Err(mpsc::error::TrySendError::Closed(_)) => {}
+                    }
                 }
                 Err(error) => warn!(%run_id, %error, "AI run 事件序列化失败，跳过落库"),
             }
         }
+    }
+
+    /// 等待已入队事件全部落库；无落库发送端时直接返回。
+    ///
+    /// 收尾与强制结束前调用，确保客户端紧接着读数据库能拿到终态事件。
+    async fn flush_events(&self) {
+        let Some(tx) = self.event_tx.as_ref() else {
+            return;
+        };
+        let (ack, wait) = oneshot::channel();
+        if tx.send(EventPersistItem::Flush { ack }).await.is_err() {
+            return;
+        }
+        let _ = wait.await;
     }
 
     /// 把内存状态整理成一条可落库的记录。
@@ -796,12 +921,16 @@ impl RunHandle {
         };
         self.save_record(record).await;
         self.emit(RunEventBody::Status { status: applied }).await;
+        // 事件先落库再返回：重启后查看终态 run 时能补齐最后一条状态。
+        self.flush_events().await;
     }
 
     /// 用数据库记录重建只读句柄；用于进程重启后查看历史 run。
     fn from_record(record: RunRecord, events: Vec<RunEvent>, store: Option<RunStore>) -> Self {
         let next_seq = events.last().map_or(0, |event| event.seq.saturating_add(1));
         let (sender, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let event_tx =
+            store.as_ref().and_then(|store| spawn_event_persister(store.clone(), &record.run_id));
         Self {
             state: Mutex::new(RunState {
                 run_id: record.run_id,
@@ -826,6 +955,7 @@ impl RunHandle {
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
             store,
+            event_tx,
         }
     }
 }
@@ -1176,6 +1306,12 @@ impl AiRuntime {
                         info!(count, "启动扫描：未回填的 AI 工具调用已标记为 unknown");
                     }
                     Err(error) => warn!(%error, "启动扫描未回填工具调用失败"),
+                }
+                // 事件表按保留天数 + 单 run 上限裁剪；失败只影响表大小。
+                match store.prune_events(time::now_ms()).await {
+                    Ok(0) => {}
+                    Ok(count) => info!(count, "启动扫描：过期 AI run 事件已清理"),
+                    Err(error) => warn!(%error, "启动扫描清理 AI run 事件失败"),
                 }
             });
         }
@@ -1843,6 +1979,8 @@ impl AiRuntime {
         let cost_limit_usd = config.max_run_cost_usd;
 
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let event_tx =
+            self.run_store.as_ref().and_then(|store| spawn_event_persister(store.clone(), &run_id));
         let handle = Arc::new(RunHandle {
             state: Mutex::new(RunState {
                 run_id: run_id.clone(),
@@ -1870,6 +2008,7 @@ impl AiRuntime {
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
             store: self.run_store.clone(),
+            event_tx,
         });
 
         // 先落一行 run 摘要：即使进程在模型返回前崩溃，重启后也能看到这次请求。
@@ -2480,6 +2619,8 @@ async fn drive(
         handle.emit(RunEventBody::Error { code: error_code(status).to_owned(), message }).await;
     }
     handle.emit(RunEventBody::Done { status, output, stop_reason, usage }).await;
+    // Done 之后冲刷：客户端收到终态事件即可立刻从数据库补拉。
+    handle.flush_events().await;
 }
 
 /// 本轮是否发生过至少一次工具调用。
@@ -3189,6 +3330,7 @@ mod tests {
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
             store: None,
+            event_tx: None,
         });
         runtime.runs.write().await.insert("run-owner".to_owned(), handle);
 
@@ -3228,6 +3370,7 @@ mod tests {
             cancelled: AtomicBool::new(false),
             notify: Notify::new(),
             store: None,
+            event_tx: None,
         });
 
         for index in 0..(MAX_RUN_EVENTS + 5) {
@@ -3280,5 +3423,58 @@ mod tests {
         assert!(
             AiRunError::BudgetPreExceeded { estimated: 10, budget: 8 }.to_string().contains("8")
         );
+    }
+
+    /// 事件合批落库后序号与内存一致；收尾冲刷能立刻从数据库读回终态事件。
+    #[tokio::test]
+    async fn event_persister_batches_in_order_and_flushes_before_return() {
+        let database = Database::connect_in_memory().await.expect("内存库应可初始化");
+        let store = RunStore::new(database.pool().clone());
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let event_tx =
+            spawn_event_persister(store.clone(), "run-persist").expect("测试上下文应有运行时");
+        let handle = Arc::new(RunHandle {
+            state: Mutex::new(RunState {
+                run_id: "run-persist".to_owned(),
+                operator: "alice".to_owned(),
+                session_id: "session-persist".to_owned(),
+                instruction: "落库测试".to_owned(),
+                provider: "test".to_owned(),
+                model: "test".to_owned(),
+                status: RunStatus::Running,
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                output: String::new(),
+                error: None,
+                stop_reason: None,
+                usage: UsageSummary::default(),
+                events: Vec::new(),
+                events_min_seq: 0,
+                next_seq: 0,
+            }),
+            events,
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+            store: Some(store.clone()),
+            event_tx: Some(event_tx),
+        });
+
+        for index in 0..10_u64 {
+            handle.emit(RunEventBody::TextDelta { text: index.to_string() }).await;
+        }
+        handle.flush_events().await;
+
+        let rows = store.load_events("run-persist", None).await.expect("读取应成功");
+        let seqs: Vec<u64> = rows.iter().map(|row| row.seq).collect();
+        assert_eq!(seqs, (0..10_u64).collect::<Vec<_>>(), "合批落库不得丢事件或乱序");
+
+        // 收尾：先落状态行再冲刷，读库时应包含最后一条 status 事件。
+        handle.finish_without_loop(RunStatus::Cancelled, StopReason::Cancelled).await;
+        let rows = store.load_events("run-persist", None).await.expect("读取应成功");
+        assert_eq!(rows.len(), 11, "终态事件必须在返回前落库");
+        let last: RunEventBody =
+            serde_json::from_str(&rows.last().expect("至少一条事件").body_json)
+                .expect("事件正文应为合法 JSON");
+        assert!(matches!(last, RunEventBody::Status { .. }), "最后一条应为状态事件");
     }
 }

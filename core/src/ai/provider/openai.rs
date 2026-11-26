@@ -414,17 +414,24 @@ fn parse_full_response(body: &str) -> Result<AssistantTurn, ProviderError> {
 }
 
 /// 读取 OpenAI 风格的 usage。
+///
+/// OpenAI 的 `prompt_tokens` **包含**缓存命中的部分，而本地
+/// [`TokenUsage::input_tokens`] 的契约是「未被缓存命中的输入 token」。
+/// 直接照抄会让预算闸门把同一批 token 算两遍（输入 + 缓存），提前打满；
+/// 这里减掉缓存明细，与 Anthropic 口径对齐。减到负数时按 0 处理，
+/// 避免个别网关给出不自洽的数字。
 fn read_usage(value: &Value) -> TokenUsage {
+    let prompt_tokens = value.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+    // 缓存命中放在 prompt_tokens_details.cached_tokens；没有该字段的供应商按 0 处理。
+    let cached_input_tokens = value
+        .get("prompt_tokens_details")
+        .and_then(|details| details.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
     TokenUsage {
-        input_tokens: value.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0) as u32,
+        input_tokens: prompt_tokens.saturating_sub(cached_input_tokens),
         output_tokens: value.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0) as u32,
-        // OpenAI 兼容实现把缓存命中放在 prompt_tokens_details.cached_tokens；
-        // 没有该字段的供应商按 0 处理，不猜测。
-        cached_input_tokens: value
-            .get("prompt_tokens_details")
-            .and_then(|details| details.get("cached_tokens"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as u32,
+        cached_input_tokens,
     }
 }
 
@@ -468,6 +475,30 @@ mod tests {
         let url = parts[1]["image_url"]["url"].as_str().expect("url 必须是字符串");
         assert!(url.starts_with("data:image/jpeg;base64,"), "图片必须是 data URL：{url}");
         assert!(url.ends_with("AAAA"));
+    }
+
+    /// 缓存命中的 token 是 prompt_tokens 的子集，不能再加一遍。
+    ///
+    /// 直接累加会让「输入 + 缓存」双算，预算闸门提前触发；这里断言
+    /// `input_tokens` 只包含未命中缓存的 200。
+    #[test]
+    fn usage_subtracts_cached_tokens_from_prompt() {
+        let usage = read_usage(&json!({
+            "prompt_tokens": 1000,
+            "completion_tokens": 120,
+            "prompt_tokens_details": { "cached_tokens": 800 }
+        }));
+        assert_eq!(usage.input_tokens, 200);
+        assert_eq!(usage.cached_input_tokens, 800);
+        assert_eq!(usage.output_tokens, 120);
+    }
+
+    /// 无缓存明细时保持原值，兼容不返回缓存字段的网关。
+    #[test]
+    fn usage_without_cache_details_keeps_prompt() {
+        let usage = read_usage(&json!({ "prompt_tokens": 300, "completion_tokens": 12 }));
+        assert_eq!(usage.input_tokens, 300);
+        assert_eq!(usage.cached_input_tokens, 0);
     }
 
     /// 无图片时保持纯字符串，兼容不接受 content 数组的上游。

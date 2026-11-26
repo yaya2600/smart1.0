@@ -199,14 +199,26 @@ impl ChatSessionStore {
 }
 
 /// 按条数与字节数裁剪，返回可以安全落盘的副本。
+///
+/// 裁剪后首条不能是工具结果：`ToolResult` 离开对应的 assistant `ToolUse`
+/// 后，下一轮回放历史会被上游判定为非法消息序列。条数裁剪与字节裁剪
+/// 都必须经过 [`crate::ai::context_bridge`] 的同一条配对规则。
 fn trim_for_storage(messages: &[ChatMessage]) -> Result<Vec<ChatMessage>, String> {
-    let start = messages.len().saturating_sub(MAX_SESSION_MESSAGES);
+    let start = crate::ai::context_bridge::back_off_to_tool_boundary(
+        messages,
+        messages.len().saturating_sub(MAX_SESSION_MESSAGES),
+    );
     let mut kept = messages[start..].to_vec();
 
     let mut encoded = serde_json::to_string(&kept).map_err(|error| error.to_string())?;
     // 至少保留最新一条：单条消息本身超限时也没有更早的可丢项。
     while encoded.len() > MAX_SESSION_BYTES && kept.len() > 1 {
+        // 丢掉最旧一条；若因此把工具调用和结果拆开，连同孤立结果一起丢。
         kept.remove(0);
+        let skip = crate::ai::context_bridge::skip_orphan_tool_results(&kept, 0);
+        if skip > 0 && skip < kept.len() {
+            kept.drain(..skip);
+        }
         encoded = serde_json::to_string(&kept).map_err(|error| error.to_string())?;
     }
     Ok(kept)
@@ -215,8 +227,20 @@ fn trim_for_storage(messages: &[ChatMessage]) -> Result<Vec<ChatMessage>, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::types::{ChatMessage, MessageBlock};
+    use crate::ai::types::{ChatMessage, ChatRole, MessageBlock};
     use crate::database::Database;
+
+    /// 构造一条只带工具调用的 assistant 消息，用于验证裁剪配对。
+    fn assistant_tool_use(id: &str) -> ChatMessage {
+        ChatMessage {
+            role: ChatRole::Assistant,
+            blocks: vec![MessageBlock::ToolUse {
+                id: id.to_owned(),
+                name: "agent_list".to_owned(),
+                input: serde_json::json!({}),
+            }],
+        }
+    }
 
     async fn store() -> ChatSessionStore {
         let database = Database::connect_in_memory().await.expect("内存数据库应可用");
@@ -262,6 +286,49 @@ mod tests {
 
         assert_eq!(loaded.len(), MAX_SESSION_MESSAGES);
         assert!(matches!(loaded[0].blocks[0], MessageBlock::Text(ref text) if text == "第 5 条"));
+    }
+
+    /// 条数裁剪不能切出孤立工具结果。
+    ///
+    /// 构造长度为 `MAX_SESSION_MESSAGES + 2` 的历史，让裸切边界正好落在
+    /// tool_result 上；断言边界回退到成对的 assistant tool_use。
+    #[tokio::test]
+    async fn history_trim_never_starts_with_orphan_tool_result() {
+        let mut messages = vec![
+            ChatMessage::user_text("旧提问"),
+            assistant_tool_use("call-1"),
+            ChatMessage::tool_result("call-1", "结果", false),
+        ];
+        for index in 0..(MAX_SESSION_MESSAGES - 1) {
+            messages.push(ChatMessage::user_text(format!("后续 {index}")));
+        }
+        assert_eq!(messages.len(), MAX_SESSION_MESSAGES + 2);
+
+        let trimmed = trim_for_storage(&messages).expect("裁剪应成功");
+
+        assert!(
+            matches!(trimmed[0].blocks[0], MessageBlock::ToolUse { .. }),
+            "边界必须回退到工具调用，而不是留下孤立工具结果"
+        );
+    }
+
+    /// 字节裁剪丢掉工具调用后，必须连带丢掉它的结果。
+    #[tokio::test]
+    async fn byte_trim_drops_orphan_tool_result_together() {
+        let messages = vec![
+            assistant_tool_use("call-1"),
+            ChatMessage::tool_result("call-1", "结果", false),
+            ChatMessage::user_text("x".repeat(MAX_SESSION_BYTES)),
+            ChatMessage::user_text("最新"),
+        ];
+
+        let trimmed = trim_for_storage(&messages).expect("裁剪应成功");
+
+        assert!(!trimmed.is_empty(), "至少要保留最新一条");
+        assert!(
+            !matches!(trimmed[0].blocks[0], MessageBlock::ToolResult { .. }),
+            "工具调用被丢掉后，结果不能单独留下"
+        );
     }
 
     #[tokio::test]

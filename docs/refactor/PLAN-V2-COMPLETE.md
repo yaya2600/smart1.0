@@ -2901,3 +2901,25 @@ test result: ok · 29.87s
 - 质量门：`cargo fmt --check` 通过；裸 `cargo check` 通过；裸 `cargo clippy` 零警告；`cargo test -p smartlink-core --lib -- --test-threads=1` 2356 passed / 0 failed；`cargo test -p smartlink-app --lib -- --test-threads=1` 103 passed / 0 failed。
 - 后续待办（按报告分批）：B2 SSH exec 输出上限；A6 cached_tokens 双算；A7 落盘裁剪切断 tool 配对；A10 事件表清理 + 回放 LIMIT（迁移批）；B5 屏幕 UDP 主循环 await 外移；C1 下载持锁跨 await；A3 AI 预算参数迁 `app_settings`（只写方案，不改配置体系）；A4 plan 覆盖模型 tool_calls；B1 PTY 死会话回收；A5 emit 每 token spawn 合批；A8 压缩后硬裁兜底；A12 死 RDP 槽位回收；B6 死 PTY 读取回错误；`peek_frame` 锁内 clone 整帧。
 - 状态：第一批已完成，其余按上列顺序继续。
+### 11.105 第一百一十七轮 · 审计余量 13 条清零（2026-11-26）
+
+- 工单：「还没修、已写进报告的 13 条 一起修掉」。承接 §11.104 的第一批 6 条，本轮清掉报告里剩余 13 条（A3 只写方案，不动配置体系）。21 个文件改动，`1373 insertions(+) / 129 deletions(-)`。
+- 逐条落地：
+  - B2 SSH exec 输出上限：`core/src/remote/ssh.rs` 新增 `MAX_EXEC_OUTPUT_BYTES`（4 MiB），`append_capped` 到顶即停收并置 `truncated`；返回体补 `stdout_bytes` / `stderr_bytes`；`app/src/core/dispatch/remote.rs` 透传三个字段。
+  - A6 缓存 token 双算：`core/src/ai/provider/openai.rs` `read_usage` 改 `input_tokens = prompt_tokens.saturating_sub(cached)`，与 Anthropic 口径一致；补 2 条单测。
+  - A7 裁剪切断 tool 配对：`core/src/ai/context_bridge.rs` 新增 `back_off_to_tool_boundary` / `skip_orphan_tool_results`，`core/src/ai/chat_store.rs` 落盘裁剪复用同一规则；补 2 条单测。
+  - A10 事件表膨胀：`core/src/ai/run_store.rs` 加 `created_at_ms` 列、`prune_events`（7 天保留 + 每 run 2000 条 `ROW_NUMBER()` 截断）、`load_events` 加 `LIMIT`；`core/src/database/schema_repair.rs` 补列与 `idx_ts_ai_run_events_created` 索引；补 2 条单测。
+  - B5 屏幕 UDP 主循环内联 await：`core/src/screen_udp.rs` 把 KCP 派发外移到单写者 `dispatch_kcp_worker`（队列 1024，满丢新消息记 warn，停机先关入口再 5 s drain），主循环 `return` 改 `break`；补顺序保持测试。
+  - C1 下载落盘持锁跨 await：`core/src/dispatch/download.rs` 锁内只改元数据，锁外 `append_to_spool`；每会话一把写闸，`open` / `finish` / `drain_agent` 先等闸；会话被摘时补删 `.part`；补 4 条单测。
+  - A4 计划覆盖模型调用：`core/src/ai/agent_loop.rs` 首轮 plan 只在 `turn.tool_calls.is_empty()` 时兜底，模型真实调用保留。
+  - A8 压缩后无兜底：`core/src/ai/agent_loop.rs` `build_model_view` 返回 `hard_trimmed`，压缩后仍超限从最旧轮次硬裁并在回复注明「本轮上下文超出模型窗口，已裁剪最早的对话历史」。
+  - B1 SSH PTY 死会话驻留：`core/src/remote/session.rs` 会话表加 `finished_at_ms`，终态 30 s 宽限回收；`reconcile(is_alive)` 把「Ready 但传输已死」校正为 `Failed`；补 4 条单测。
+  - B6 死会话读取回空：`core/src/remote/ssh_pty.rs` 死会话且缓冲读空返回错误，不再回空 + 原游标；补用例。
+  - A12 死连接不回收（两层）：会话表侧走 B1 的终态回收；`core/src/remote/rdp_registry.rs` `RdpSlot` 加 `dead_at_ms`，新增 `mark_dead()`（只记首次失效时刻）与 `sweep_dead(retention)`（写锁内收集 → remove → retire）；`close` / `retire_slot` / 帧泵全部改走 `mark_dead`；补 1 条单测。
+  - A5 token 逐条 spawn：`core/src/ai/run.rs` `emit` 改 mpsc 单写者合批（队列 4096 / 批 64 条 / 40 ms），`RunHandle::flush_events()` 在 `drive()` 与 `finish_without_loop()` 收口；启动时 `prune_events`；补 1 条合批顺序测试。
+  - A3 AI 预算仍读 profile：只在 `docs/refactor/AUDIT-V2-2026-11-26.md` §8 写最终方案（迁 DB `app_settings`，键 `ai.budget.*`，`apply_saved_ai_settings` 回填，系统设置页加「AI 预算」一节），本轮不动代码。
+- 顺带修掉一个真 bug：`RunStore::load_events(run_id, None)` 原来把 `after` 归零，SQL `seq > 0` 让每个 run 的 `seq=0` 首条事件永远读不回来；改成 `None` 时下界 `-1` 并加注释。
+- A12 的快照口径：`app/src/core/mod.rs` 新增 `remote_session_snapshot()`，先 `reconcile` 再 `list`，并顺手 `sweep_dead(30 s)`；`master/src-tauri/src/commands/remote_session.rs` 与 `app/src/core/dispatch/remote.rs` 都改走该入口，前端不会再看到已死连接。
+- 测试增量：core lib 2356 → 2375（+19，逐项对应上列补测）；app lib 维持 103。`cargo fmt --check`、裸 `cargo check`、`cargo clippy`（core / app / edge / master 零告警，仅 specter 既有 27 条）、`cargo test -p smartlink-core --lib -- --test-threads=1`（2375 passed / 0 failed / 62.32 s）、`cargo test -p smartlink-app --lib -- --test-threads=1`（103 passed / 0 failed / 0.48 s）全部通过。
+- 已知遗留（不阻塞）：`core/src/remote/rdp_registry.rs:203` 的 `peek_frame` 仍在 `latest` 锁内 `clone()` 整帧（1080p 约 8 MB）。彻底消除要把握把里的 `Option<RdpFrame>` 换成 `Option<Arc<RdpFrame>>`，牵动帧泵写路径；本轮不做，留待画面性能专项。
+- 状态：13 条审计余量清零，A3 方案已入报告。下一步只剩 A3 落地（跨 core/app/master 三层，单独一轮）与 `peek_frame` 优化。

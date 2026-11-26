@@ -24,6 +24,7 @@ use smartlink_core::events::EventBus;
 use smartlink_core::frame_sink::FrameSink;
 use smartlink_core::logging::LoggingGuard;
 use smartlink_core::payload_builder::PayloadBuilderService;
+use smartlink_core::remote::{RemoteProtocol, RemoteSessionInfo, TERMINAL_SESSION_RETENTION_MS};
 use smartlink_core::shutdown::ShutdownController;
 use smartlink_core::sockets::SocketRelayManager;
 use smartlink_core::upload_session::UploadSessionStore;
@@ -114,6 +115,22 @@ impl Core {
     /// 屏幕 UDP 中继也会在当前 runtime 上 spawn。
     pub async fn boot(options: BootOptions) -> Result<Self, BootError> {
         boot::boot(options).await
+    }
+
+    /// 取远程会话快照：先对账僵尸会话，再由会话表按保留期过滤。
+    ///
+    /// Tauri `remote_status` 与派发层 `remote.session_list` 共用这一条路径，
+    /// 避免一边对账一边不对账，前端与 AI 看到两套不同的会话集合。
+    pub fn remote_session_snapshot(&self) -> Vec<RemoteSessionInfo> {
+        self.remote.reconcile(|protocol, session_id| match protocol {
+            RemoteProtocol::Ssh => self.remote_pty.is_alive(session_id),
+            RemoteProtocol::Rdp => self.remote_rdp.is_alive(session_id),
+        });
+        // 元数据表只负责把死会话标 Failed；传输层的 RDP 槽位（含 Arc<RdpConnection>
+        // 与最后一帧缓冲）得由注册表自己回收，否则进程长期运行会一直攒死槽位。
+        // 宽限期与会话表一致，保证前端至少看到一次「已断开」。
+        self.remote_rdp.sweep_dead(Duration::from_millis(TERMINAL_SESSION_RETENTION_MS));
+        self.remote.list()
     }
 
     /// 优雅关机：先停 listener 并等待回调排空，再关闭数据库连接池。

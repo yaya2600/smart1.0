@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use russh::client::{self, Config, Handle, Handler};
 use russh::keys::{HashAlg, PublicKeyOrCertificate};
@@ -29,6 +29,7 @@ const SSH_EXTENDED_DATA_STDERR: u32 = 1; // RFC 4254 §5.2：扩展数据 ext=1 
 const FINGERPRINT_MISSING: &str = "unknown"; // 握手没回填指纹时的占位：如实写「未知」，不编造值
 const DISCONNECT_DESCRIPTION: &str = "smartlink ssh pty closed"; // 主动断开时给对端的描述，协议要求非空
 const DISCONNECT_LANGUAGE_TAG: &str = "en"; // 断开消息的语言标签，协议要求非空
+const DEAD_SESSION_RETENTION: Duration = Duration::from_secs(60); // 死会话在表里的保留期：够前端把尾部输出拉完，再长就是白占内存
 
 /// russh 客户端处理器：接受任意主机公钥，只把真实握手得到的 SHA256 指纹回填到共享槽位。
 struct FingerprintHandler {
@@ -91,6 +92,7 @@ impl OutputBuffer {
 /// 一条活着的 PTY 会话：连接句柄 + 通道写半边 + 输出窗口 + 存活旗标。
 struct PtySession {
     alive: AtomicBool, // 读循环是否还在跑；远端 EOF / CLOSE 或通道出错都会翻成 false
+    dead_since: Mutex<Option<Instant>>, // 首次翻成断开的时刻；懒清理据此判断是否已过保留期
     output: Mutex<OutputBuffer>, // 终端输出窗口：读循环写，SshPtyManager::read 读
     write_half: ChannelWriteHalf<client::Msg>, // 通道写半边：写 stdin、改窗口、发 EOF/CLOSE 都走它
     handle: Handle<FingerprintHandler>, // 整条 SSH 连接：必须活到会话关闭，drop 即断 TCP
@@ -99,11 +101,26 @@ struct PtySession {
 impl PtySession {
     fn mark_dead(&self) {
         self.alive.store(false, Ordering::Relaxed); // 幂等：读循环与 close 都可能调
+        // 只记第一次断开时刻：重复调用（读循环 + close）不能把保留期往后推。
+        if let Ok(mut slot) = self.dead_since.lock() {
+            slot.get_or_insert_with(Instant::now);
+        }
     }
 
     fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
     }
+
+    /// 已断开多久；还活着时返回 None。锁只在拷贝时间点时持有。
+    fn dead_for(&self) -> Option<Duration> {
+        let since = self.dead_since.lock().ok().and_then(|slot| *slot)?;
+        Some(Instant::now().saturating_duration_since(since))
+    }
+}
+
+/// 死会话是否已过保留期；拆成纯函数便于单测。
+fn dead_session_expired(dead_for: Option<Duration>, retention: Duration) -> bool {
+    dead_for.is_some_and(|elapsed| elapsed >= retention)
 }
 
 /// 进程内 PTY 会话表。会话 id 由上层（远程会话表）分配，这里只负责登记与收尾。
@@ -185,15 +202,20 @@ impl SshPtyManager {
 
         let session = Arc::new(PtySession {
             alive: AtomicBool::new(true),
+            dead_since: Mutex::new(None),
             output: Mutex::new(OutputBuffer::new()),
             write_half,
             handle,
         });
+        // 建新会话时顺手清掉过期死会话，否则断开的会话会一直占着连接句柄和 1 MiB 缓冲。
+        let mut sessions = self.lock_sessions();
+        self.prune_dead_locked(&mut sessions);
         // 同一会话 id 被重复 open 时旧连接必须顶掉，否则表里会漏一条没人能关的连接。
-        if let Some(previous) = self.lock_sessions().insert(session_id, Arc::clone(&session)) {
+        if let Some(previous) = sessions.insert(session_id, Arc::clone(&session)) {
             previous.mark_dead();
             warn!(target: REMOTE_LOG_TARGET, session_id, "会话 id 重复 open，旧连接已被替换");
         }
+        drop(sessions);
         tokio::spawn(run_read_loop(Arc::downgrade(&session), read_half));
         Ok(())
     }
@@ -207,6 +229,14 @@ impl SshPtyManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .read_from(cursor);
+        // 已断开且这份游标之后确实没有剩余输出：报错比回空更能让调用方知道会话没了，
+        // 也不影响「先读完缓冲、再收到断开」的顺序。
+        if result.0.is_empty() && cursor >= result.1 && !session.is_alive() {
+            return Err(SshError::new(
+                SSH_CHANNEL_FAILED,
+                format!("SSH 会话 {session_id} 已断开，且没有更多输出"),
+            ));
+        }
         Ok(result)
     }
 
@@ -276,9 +306,24 @@ impl SshPtyManager {
 
     /// 取一条会话的 Arc；锁在本函数返回前就释放。
     fn get(&self, session_id: u64) -> Result<Arc<PtySession>, SshError> {
-        self.lock_sessions().get(&session_id).cloned().ok_or_else(|| {
+        let mut sessions = self.lock_sessions();
+        self.prune_dead_locked(&mut sessions);
+        sessions.get(&session_id).cloned().ok_or_else(|| {
             SshError::new(SSH_CHANNEL_FAILED, format!("SSH 会话 {session_id} 不存在"))
         })
+    }
+
+    /// 清掉已断且超过保留期的会话；调用方必须已持有 `sessions` 锁。
+    /// 返回清理条数，便于日志确认回收真的发生了。
+    fn prune_dead_locked(&self, sessions: &mut HashMap<u64, Arc<PtySession>>) -> usize {
+        let before = sessions.len();
+        sessions
+            .retain(|_, session| !dead_session_expired(session.dead_for(), DEAD_SESSION_RETENTION));
+        let pruned = before - sessions.len();
+        if pruned > 0 {
+            info!(target: REMOTE_LOG_TARGET, pruned, "已清理过期断开的 SSH PTY 会话");
+        }
+        pruned
     }
 
     /// 统一取锁入口：Mutex 中毒时继续用内部数据，不让一次 panic 永久废掉整张会话表。

@@ -30,6 +30,7 @@ use red_cell_common::screen::transport::{
 use red_cell_common::screen::udp_header::ScreenUdpHeader;
 use red_cell_common::transport::kcp::KcpSession;
 use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::agents::AgentRegistry;
@@ -367,6 +368,17 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
         // 收包缓冲复用一块定长数组：单个数据报上限 1218 字节，2048 足够。
         let mut buffer = [0u8; SCREEN_UDP_RECV_BUFFER_LEN];
 
+        // KCP 完整消息交给单写者 worker 串行派发；没有数据面（纯屏幕测试）
+        // 时不建队列，`handle_kcp_datagram` 按「队列不可用」记日志丢弃。
+        let (kcp_tx, kcp_worker) = match data_plane.as_ref() {
+            Some(plane) => {
+                let (sender, receiver) = mpsc::channel(KCP_DISPATCH_QUEUE_CAPACITY);
+                let worker = tokio::spawn(dispatch_kcp_worker(plane.clone(), receiver));
+                (Some(sender), Some(worker))
+            }
+            None => (None, None),
+        };
+
         match socket.local_addr() {
             Ok(local) => info!(%local, "screen udp server listening"),
             Err(error) => warn!(%error, "screen udp server bound but local_addr unavailable"),
@@ -376,7 +388,7 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
             // 停机优先：避免关闭过程里还去处理新包。
             if shutdown.is_shutting_down() {
                 info!("screen udp server stopping: shutdown already initiated");
-                return Ok(());
+                break;
             }
 
             let now_us = clock.now_us();
@@ -440,7 +452,7 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                 biased;
                 () = shutdown.notified() => {
                     info!("screen udp server reached shutdown; stopping");
-                    return Ok(());
+                    break;
                 }
                 received = socket.recv_from(&mut buffer) => {
                     match received {
@@ -451,7 +463,7 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                                 &mut entries,
                                 &keys,
                                 hub,
-                                data_plane.as_ref(),
+                                kcp_tx.as_ref(),
                                 &buffer[..len],
                                 peer,
                                 now_us,
@@ -471,6 +483,17 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                 () = tokio::time::sleep(Duration::from_micros(wait_us)) => {}
             }
         }
+
+        // 停机时先关队列入口，再给 worker 一点时间把残余消息派发完；
+        // 超时就放弃残留：进程正在收尾，回执靠 agent 重传。
+        drop(kcp_tx);
+        if let Some(mut worker) = kcp_worker
+            && tokio::time::timeout(KCP_DISPATCH_SHUTDOWN_DRAIN, &mut worker).await.is_err()
+        {
+            warn!("kcp dispatch worker did not drain before shutdown timeout; aborting");
+            worker.abort();
+        }
+        Ok(())
     }
 }
 
@@ -510,6 +533,31 @@ fn prune_idle_entries(entries: &mut HashMap<u32, AgentUdpEntry>, hub: &FrameSink
     }
 }
 
+/// 一条待派发的 KCP 完整消息：`agent_id` + 重组后的原始消息体。
+type KcpDispatchItem = (u32, Vec<u8>);
+
+/// KCP 派发队列容量。
+///
+/// 队列只吸收「一道数据报里重组出的多条消息」这种突发；1024 条远大于单包
+/// 可能携带的消息数。队列满时丢新消息：回执丢了下一次传输会重来，主循环
+/// 不能为了等一次落库停摆。
+const KCP_DISPATCH_QUEUE_CAPACITY: usize = 1024;
+
+/// 停机时等待派发队列排空的上限。
+const KCP_DISPATCH_SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
+
+/// 单写者消费 KCP 派发队列。
+///
+/// 必须只有一个消费者，且串行 `await` 每条派发：同一 agent 的下载 chunk 与
+/// close 回调在队列里保持到达顺序，换成 `tokio::spawn` 会打乱写入次序。
+async fn dispatch_kcp_worker(plane: KcpDataPlane, mut receiver: mpsc::Receiver<KcpDispatchItem>) {
+    while let Some((agent_id, message)) = receiver.recv().await {
+        crate::screen_udp_kcp_dispatch::dispatch_kcp_message(Some(&plane), agent_id, &message)
+            .await;
+    }
+    debug!("kcp dispatch worker stopped: queue closed");
+}
+
 /// 处理一个入站数据报：解析包头 → 找到/新建通道 → 派发事件。
 ///
 /// 检查顺序固定为「解析 → 已有通道 → 表满 → 取密钥」：表满时不去打数据库，
@@ -518,7 +566,7 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
     entries: &mut HashMap<u32, AgentUdpEntry>,
     keys: &S,
     hub: &FrameSink,
-    data_plane: Option<&KcpDataPlane>,
+    kcp_tx: Option<&mpsc::Sender<KcpDispatchItem>>,
     datagram: &[u8],
     peer: SocketAddr,
     now_us: u64,
@@ -527,7 +575,7 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
     // 失败。判别式同时要求「首字节是 KCP 标识」和「剩余字节能解出一个合法
     // 段」，所以屏幕 IdrRequest（同样以 0x02 开头）不会被吞。
     if let Some(packet) = try_take_kcp(datagram) {
-        handle_kcp_datagram(entries, keys, data_plane, packet, peer, now_us).await;
+        handle_kcp_datagram(entries, keys, kcp_tx, packet, peer, now_us).await;
         return;
     }
 
@@ -603,7 +651,7 @@ async fn handle_datagram<S: ScreenSessionKeySource>(
 async fn handle_kcp_datagram<S: ScreenSessionKeySource>(
     entries: &mut HashMap<u32, AgentUdpEntry>,
     keys: &S,
-    data_plane: Option<&KcpDataPlane>,
+    kcp_tx: Option<&mpsc::Sender<KcpDispatchItem>>,
     packet: &[u8],
     peer: SocketAddr,
     now_us: u64,
@@ -644,9 +692,22 @@ async fn handle_kcp_datagram<S: ScreenSessionKeySource>(
                 messages.push(message);
             }
         }
+        // 派发挪到单写者 worker：主循环只做重组与入队，慢盘 / 落库不再堵住
+        // 其它 agent 的画面。队列满丢新消息，日志里能看到。
+        let Some(sender) = kcp_tx else {
+            warn!(%agent_id, count = messages.len(), "kcp dispatch queue unavailable; messages dropped");
+            return;
+        };
         for message in messages {
-            crate::screen_udp_kcp_dispatch::dispatch_kcp_message(data_plane, agent_id, &message)
-                .await;
+            match sender.try_send((agent_id, message)) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full((agent_id, message))) => {
+                    warn!(%agent_id, bytes = message.len(), "kcp dispatch queue full; message dropped");
+                }
+                Err(mpsc::error::TrySendError::Closed((agent_id, message))) => {
+                    warn!(%agent_id, bytes = message.len(), "kcp dispatch queue closed; message dropped");
+                }
+            }
         }
     }
 }
@@ -1331,18 +1392,24 @@ mod tests {
         let datagrams = client.tick(0);
         assert!(!datagrams.is_empty(), "首次 tick 必须把入队消息发出去");
 
+        // 派发已从收包路径外移到单写者队列：这里按生产路径建队列 + worker，
+        // 让用例覆盖「收包 → 入队 → 串行派发 → 事件广播」整条链路。
+        let (dispatch_tx, dispatch_rx) = mpsc::channel(8);
+        let worker = tokio::spawn(dispatch_kcp_worker(plane.clone(), dispatch_rx));
         for datagram in &datagrams {
             handle_datagram(
                 &mut entries,
                 &keys,
                 &hub,
-                Some(&plane),
+                Some(&dispatch_tx),
                 datagram,
                 peer(),
                 T0_US + 1_000,
             )
             .await;
         }
+        drop(dispatch_tx);
+        worker.await.expect("派发 worker 应正常结束");
 
         let event = receiver.recv().await.expect("2560 消息应经事件总线广播");
         let OperatorMessage::AgentResponse(response) = event else {
@@ -1357,5 +1424,51 @@ mod tests {
             !entries.get(&AGENT_ID).unwrap().kcp_outbox.is_empty(),
             "收到 Push 段后必须排队 ACK"
         );
+    }
+
+    /// 同 agent 的多条 KCP 消息经单写者队列后必须保持入队顺序。
+    ///
+    /// 下载 chunk 与 close 回调按到达次序落盘，若派发改成并发 `spawn`，
+    /// 落库顺序会被打乱。这条用例直接向队列压三条 2560 消息，断言事件
+    /// 广播的次序与入队一致。
+    #[tokio::test]
+    async fn kcp_dispatch_queue_preserves_order() {
+        use red_cell_common::operator::OperatorMessage;
+
+        let events = EventBus::new(8);
+        let mut receiver = events.subscribe();
+        let database = Database::connect_in_memory().await.expect("内存库应可连接");
+        let registry = AgentRegistry::new(database.clone());
+        let plane = KcpDataPlane {
+            events: events.clone(),
+            downloads: DownloadTracker::new(1024 * 1024),
+            registry,
+            database,
+        };
+
+        let (sender, receiver_queue) = mpsc::channel(8);
+        let worker = tokio::spawn(dispatch_kcp_worker(plane, receiver_queue));
+        for mem_file_id in 1u32..=3 {
+            let mut message = Vec::new();
+            message
+                .extend_from_slice(&crate::screen_udp_kcp_dispatch::KCP_CHAN_MEMFILE.to_le_bytes());
+            message.extend_from_slice(&mem_file_id.to_le_bytes());
+            message.extend_from_slice(&1_u32.to_le_bytes());
+            sender.send((AGENT_ID, message)).await.expect("派发队列应可用");
+        }
+        drop(sender);
+        worker.await.expect("派发 worker 应正常结束");
+
+        for expected in 1u32..=3 {
+            let event = receiver.recv().await.expect("每条消息都应广播事件");
+            let OperatorMessage::AgentResponse(response) = event else {
+                panic!("应为 AgentResponse，实际 {event:?}");
+            };
+            let message = response.info.extra.get("Message").and_then(|value| value.as_str());
+            assert!(
+                message.is_some_and(|text| text.contains(&format!("Memory file {expected:x} "))),
+                "派发应保持入队顺序，第 {expected} 条实际: {message:?}"
+            );
+        }
     }
 }

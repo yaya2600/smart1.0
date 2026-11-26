@@ -527,17 +527,23 @@ async fn ssh_exec(core: &Core, params: &Value) -> Result<Value, ToolError> {
         tracing::warn!(target: REMOTE_LOG_TARGET, %error, "刷新远程目标最近使用时间失败");
     }
 
+    // stdoutBytes / stderrBytes 是截断前的真实到达字节数；truncated 表示传输层
+    // 已按 4 MiB 上限丢过尾部。工具层据此决定要不要提示调用方换分页方式。
     Ok(json!({
         "exitStatus": output.exit_status, "stdout": output.stdout,
         "stderr": output.stderr, "durationMs": output.duration_ms,
+        "truncated": output.truncated,
+        "stdoutBytes": output.stdout_bytes, "stderrBytes": output.stderr_bytes,
     }))
 }
 
 /// 列出进程内全部远程会话快照，按会话号升序（`RemoteManager::list` 已排序）。
+///
+/// 走 [`Core::remote_session_snapshot`]：先对账传输层已死的僵尸会话，
+/// 再按终态保留期过滤，AI 与前端看到同一份集合。
 fn session_list(core: &Core) -> Result<Value, ToolError> {
     let sessions: Vec<Value> = core
-        .remote
-        .list()
+        .remote_session_snapshot()
         .into_iter()
         .map(|info| {
             json!({

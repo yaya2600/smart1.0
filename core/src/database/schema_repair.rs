@@ -27,11 +27,17 @@ struct RequiredColumn {
 /// 载荷构建表：产物改为落盘后新增的两列。
 const PAYLOAD_BUILDS_TABLE: &str = "ts_payload_builds";
 
+/// AI run 事件表：保留策略需要按写入时间裁剪，时间列后补。
+const AI_RUN_EVENTS_TABLE: &str = "ts_ai_run_events";
+
 /// 产物在磁盘上的相对路径；`NULL` 表示该行没有可用产物。
 const ARTIFACT_PATH_COLUMN: &str = "artifact_path";
 
 /// 产物文件的 SHA-256 十六进制摘要，用于下载完整性校验。
 const ARTIFACT_SHA256_COLUMN: &str = "artifact_sha256";
+
+/// 事件写入时刻（Unix 毫秒）；老数据为 0，表示“时间未知”，不参与按天清理。
+const AI_RUN_EVENT_CREATED_AT_COLUMN: &str = "created_at_ms";
 
 /// 全部必须存在的列。
 ///
@@ -47,7 +53,30 @@ const REQUIRED_COLUMNS: &[RequiredColumn] = &[
         column: ARTIFACT_SHA256_COLUMN,
         definition: "TEXT",
     },
+    RequiredColumn {
+        table: AI_RUN_EVENTS_TABLE,
+        column: AI_RUN_EVENT_CREATED_AT_COLUMN,
+        definition: "INTEGER NOT NULL DEFAULT 0",
+    },
 ];
+
+/// 一条「必须存在」的索引：索引名 + 建索引语句。
+///
+/// 索引依赖的列可能同样由本函数补齐，所以不能写进迁移（迁移先跑，
+/// 列还不存在时建索引会直接报错）。`IF NOT EXISTS` 保证重复启动无副作用。
+struct RequiredIndex {
+    /// 索引名，仅用于日志。
+    name: &'static str,
+    /// 建索引语句，必须自带 `IF NOT EXISTS`。
+    sql: &'static str,
+}
+
+/// 全部必须存在的索引。
+const REQUIRED_INDEXES: &[RequiredIndex] = &[RequiredIndex {
+    name: "idx_ts_ai_run_events_created",
+    sql: "CREATE INDEX IF NOT EXISTS idx_ts_ai_run_events_created \
+          ON ts_ai_run_events (created_at_ms)",
+}];
 
 /// 逐列确认存在，缺什么补什么；已有列一律不动。
 ///
@@ -70,6 +99,10 @@ pub(crate) async fn run(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         sqlx::query(&sql).execute(pool).await?;
         info!(table = required.table, column = required.column, "补齐缺失列");
+    }
+    for required in REQUIRED_INDEXES {
+        sqlx::query(required.sql).execute(pool).await?;
+        debug!(index = required.name, "确认索引存在");
     }
     Ok(())
 }

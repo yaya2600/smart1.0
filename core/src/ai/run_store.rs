@@ -16,6 +16,18 @@ use tracing::warn;
 
 use super::state_machine::RunStatus;
 
+/// run 事件保留天数：超过这个天数的历史事件在启动清理时删除。
+///
+/// 事件只服务于「SSE 断线补拉」，不是审计日志；保留 7 天足够覆盖
+/// 一次长任务从发起到回看的窗口，也不会让表无限增长。
+pub const AI_RUN_EVENT_RETENTION_DAYS: u64 = 7;
+
+/// 单个 run 最多保留的事件条数。
+///
+/// 500 条内存环之外，数据库再放宽到 2000 条，覆盖一次大回合的完整流；
+/// 超出部分按序号从旧到新裁掉，避免单条失控的 run 把整张表撑大。
+pub const AI_RUN_EVENT_MAX_PER_RUN: usize = 2_000;
+
 /// 一次 run 的持久化摘要。
 #[derive(Debug, Clone)]
 pub struct RunRecord {
@@ -206,15 +218,93 @@ impl RunStore {
         seq: u64,
         body_json: &str,
     ) -> Result<(), sqlx::Error> {
+        // 单条写入也带时间戳：保留策略只看 created_at_ms，写 0 会被当成
+        // “时间未知”永远不清理，等于绕过保留天数。
+        let created_at_ms = i64::try_from(super::time::now_ms()).unwrap_or(i64::MAX);
         sqlx::query(
-            "INSERT OR IGNORE INTO ts_ai_run_events (run_id, seq, body_json) VALUES (?, ?, ?)",
+            "INSERT OR IGNORE INTO ts_ai_run_events (run_id, seq, body_json, created_at_ms)
+             VALUES (?, ?, ?, ?)",
         )
         .bind(run_id)
         .bind(i64::try_from(seq).unwrap_or(i64::MAX))
         .bind(body_json)
+        .bind(created_at_ms)
         .execute(&self.pool)
         .await
         .map(|_| ())
+    }
+
+    /// 批量追加事件：一个事务里写完整批，减少逐条 INSERT 的往返开销。
+    ///
+    /// `created_at_ms` 在写入时统一取当前时刻，供保留策略按时间裁剪。
+    /// 同一 `(run_id, seq)` 重复写入仍然忽略，重放幂等。
+    ///
+    /// # Errors
+    ///
+    /// 数据库不可用时返回 SQLx 错误；整批回滚，调用方记日志后继续。
+    pub async fn append_events(
+        &self,
+        run_id: &str,
+        events: &[(u64, String)],
+        created_at_ms: u64,
+    ) -> Result<(), sqlx::Error> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let created_at_ms = i64::try_from(created_at_ms).unwrap_or(i64::MAX);
+        let mut transaction = self.pool.begin().await?;
+        for (seq, body_json) in events {
+            sqlx::query(
+                "INSERT OR IGNORE INTO ts_ai_run_events
+                     (run_id, seq, body_json, created_at_ms) VALUES (?, ?, ?, ?)",
+            )
+            .bind(run_id)
+            .bind(i64::try_from(*seq).unwrap_or(i64::MAX))
+            .bind(body_json)
+            .bind(created_at_ms)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await
+    }
+
+    /// 按保留策略裁剪历史事件：先删过期天数，再按 run 裁掉超量尾部。
+    ///
+    /// 返回删除的行数，供启动日志确认清理规模。清理失败只影响表大小，
+    /// 不影响读写，调用方按告警处理即可。
+    ///
+    /// # Errors
+    ///
+    /// 数据库不可用时返回 SQLx 错误。
+    pub async fn prune_events(&self, now_ms: u64) -> Result<u64, sqlx::Error> {
+        let retention_ms = AI_RUN_EVENT_RETENTION_DAYS
+            .saturating_mul(24)
+            .saturating_mul(60)
+            .saturating_mul(60_000);
+        let cutoff = now_ms.saturating_sub(retention_ms);
+        let cutoff = i64::try_from(cutoff).unwrap_or(i64::MAX);
+        let expired = sqlx::query(
+            "DELETE FROM ts_ai_run_events WHERE created_at_ms > 0 AND created_at_ms < ?",
+        )
+        .bind(cutoff)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        // 每个 run 只留最近 AI_RUN_EVENT_MAX_PER_RUN 条；ROW_NUMBER 按 run 分区。
+        let overflow = sqlx::query(
+            "DELETE FROM ts_ai_run_events WHERE rowid IN (
+                 SELECT rowid FROM (
+                     SELECT rowid,
+                            ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY seq DESC) AS rn
+                     FROM ts_ai_run_events
+                 ) WHERE rn > ?
+             )",
+        )
+        .bind(i64::try_from(AI_RUN_EVENT_MAX_PER_RUN).unwrap_or(i64::MAX))
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(expired.saturating_add(overflow))
     }
 
     /// 读取一行 run 摘要；不存在返回 `None`。
@@ -271,13 +361,18 @@ impl RunStore {
         run_id: &str,
         after: Option<u64>,
     ) -> Result<Vec<RunEventRecord>, sqlx::Error> {
-        let after = after.map_or(0, |seq| i64::try_from(seq).unwrap_or(i64::MAX));
+        // 事件序号从 0 开始：`None` 必须用 -1 作为下界，否则首条事件
+        // （每个 run 的 seq=0）永远读不回来，重启补拉会缺开头。
+        let after = after.map_or(-1, |seq| i64::try_from(seq).unwrap_or(i64::MAX));
+        // 单次补拉上限与保留条数一致：正常客户端游标只会落后几百条，
+        // 极端游标（0 或伪造）也不会一次把整张表读进内存。
         let rows = sqlx::query(
             "SELECT seq, body_json FROM ts_ai_run_events
-             WHERE run_id = ? AND seq > ? ORDER BY seq ASC",
+             WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
         )
         .bind(run_id)
         .bind(after)
+        .bind(i64::try_from(AI_RUN_EVENT_MAX_PER_RUN).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
 
@@ -645,6 +740,53 @@ mod tests {
         let after = store.load_events("run-1", Some(1)).await.expect("读取应成功");
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].seq, 2);
+    }
+
+    /// 保留策略：过期行按时间删，单 run 超量按序号裁掉最旧的。
+    #[tokio::test]
+    async fn prune_events_enforces_age_and_per_run_cap() {
+        let database = Database::connect_in_memory().await.expect("内存库应可初始化");
+        let store = RunStore::new(database.pool().clone());
+        // 固定“现在”，与过期时间戳拉开 8 天，避免依赖真实时钟。
+        let now = 10_000_000_000_u64;
+        let eight_days_ms = 8 * 24 * 60 * 60 * 1_000_u64;
+
+        let flood: Vec<(u64, String)> =
+            (1..=AI_RUN_EVENT_MAX_PER_RUN as u64 + 5).map(|seq| (seq, "{}".to_owned())).collect();
+        store.append_events("flood", &flood, now).await.expect("批量写入应成功");
+        store
+            .append_events("stale", &[(1, "{}".to_owned())], now - eight_days_ms)
+            .await
+            .expect("批量写入应成功");
+
+        let removed = store.prune_events(now).await.expect("清理应成功");
+        // 5 条超量 + 1 条过期。
+        assert_eq!(removed, 6);
+
+        let kept = store.load_events("flood", None).await.expect("读取应成功");
+        assert_eq!(kept.len(), AI_RUN_EVENT_MAX_PER_RUN);
+        assert_eq!(kept.first().map(|event| event.seq), Some(6));
+        assert_eq!(kept.last().map(|event| event.seq), Some(AI_RUN_EVENT_MAX_PER_RUN as u64 + 5));
+        assert!(store.load_events("stale", None).await.expect("读取应成功").is_empty());
+    }
+
+    /// 老数据没有时间戳（0）：视为“时间未知”，不参与按天清理。
+    #[tokio::test]
+    async fn prune_events_keeps_legacy_rows_without_timestamp() {
+        let database = Database::connect_in_memory().await.expect("内存库应可初始化");
+        let store = RunStore::new(database.pool().clone());
+
+        // 直接走 SQL 模拟迁移前写入的行：created_at_ms 取默认值 0。
+        sqlx::query(
+            "INSERT INTO ts_ai_run_events (run_id, seq, body_json) VALUES ('legacy', 1, '{}')",
+        )
+        .execute(database.pool())
+        .await
+        .expect("写入应成功");
+
+        let removed = store.prune_events(10_000_000_000).await.expect("清理应成功");
+        assert_eq!(removed, 0);
+        assert_eq!(store.load_events("legacy", None).await.expect("读取应成功").len(), 1);
     }
 
     /// 构造一条工具调用记录，默认 pending。

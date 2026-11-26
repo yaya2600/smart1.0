@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::io::AsyncWriteExt;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use super::CommandDispatchError;
 
@@ -42,6 +42,9 @@ pub struct DownloadTracker {
 struct DownloadTrackerState {
     downloads: HashMap<(u32, u32), TrackedDownload>,
     total_buffered_bytes: usize,
+    /// 每个下载一把写闸，保证「改元数据 + 追加落盘」对同一文件串行执行；
+    /// finish / drain 也先拿这把闸，从而能等到在途写入落定后再摘会话。
+    write_gates: HashMap<(u32, u32), Arc<Mutex<()>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -171,13 +174,16 @@ impl DownloadTracker {
             }
         })?;
 
-        let mut tracker = self.inner.write().await;
-        // Replacing an existing entry for the same (agent, file) pair does not count against the
-        // cap — remove it first so the count below reflects truly new slots being consumed.
-        let replaced = self.remove_locked(&mut tracker, agent_id, file_id);
-        drop(tracker);
-        if let Some(replaced) = replaced {
-            let _ = tokio::fs::remove_file(replaced.spool_path).await;
+        // 替换同一 (agent, file) 的旧会话前先等它所有在途写入落定，
+        // 否则旧 append 可能在我们删掉 .part 之后才把数据写回来。
+        if let Some(gate) = self.gate_of(agent_id, file_id).await {
+            let _guard = gate.lock().await;
+            let mut tracker = self.inner.write().await;
+            let replaced = self.remove_locked(&mut tracker, agent_id, file_id);
+            drop(tracker);
+            if let Some(replaced) = replaced {
+                let _ = tokio::fs::remove_file(replaced.spool_path).await;
+            }
         }
         let mut tracker = self.inner.write().await;
         let active = tracker.downloads.keys().filter(|(aid, _)| *aid == agent_id).count();
@@ -189,6 +195,7 @@ impl DownloadTracker {
             });
         }
         tracker.downloads.insert((agent_id, file_id), TrackedDownload { state });
+        tracker.write_gates.insert((agent_id, file_id), Arc::new(Mutex::new(())));
         Ok(())
     }
 
@@ -198,6 +205,17 @@ impl DownloadTracker {
         file_id: u32,
         chunk: &[u8],
     ) -> Result<DownloadState, CommandDispatchError> {
+        let gate = self.gate_of(agent_id, file_id).await.ok_or_else(|| {
+            CommandDispatchError::InvalidCallbackPayload {
+                command_id: 0,
+                message: format!(
+                    "download 0x{file_id:08X} for agent 0x{agent_id:08X} was not opened"
+                ),
+            }
+        })?;
+        // 同一文件的所有 chunk 在这把闸上排队：改元数据和落盘对同一文件必须串行，
+        // 否则两次并发 append 可能以相反的次序写进文件。
+        let _guard = gate.lock().await;
         let mut tracker = self.inner.write().await;
         let Some(current_len) = tracker
             .downloads
@@ -271,63 +289,71 @@ impl DownloadTracker {
         let spool_path = download.state.spool_path.clone();
         download.state.received_bytes = next_len;
         let updated = download.state.clone();
-        let _ = download;
         tracker.total_buffered_bytes = next_total;
-        // 写盘放在更新元数据之后、释放锁之前：任何并发 append 都会被串行化，
-        // 保证写入顺序与 agent 发送顺序一致。
-        let mut file = match tokio::fs::OpenOptions::new().append(true).open(&spool_path).await {
-            Ok(file) => file,
-            Err(error) => {
-                let removed = self.remove_locked(&mut tracker, agent_id, file_id);
-                drop(tracker);
-                if let Some(removed) = removed {
-                    let _ = tokio::fs::remove_file(removed.spool_path).await;
-                }
-                return Err(CommandDispatchError::DownloadSpool {
-                    agent_id,
-                    file_id,
-                    message: format!("open spool file {}: {error}", spool_path.display()),
-                });
-            }
-        };
-        if let Err(error) = file.write_all(chunk).await {
+        // 限额检查与元数据更新到此结束，写盘挪到锁外：全局下载表的写锁只用来守
+        // 跨会话的合计额度，不能为了等一次磁盘落盘把其它 agent 的 chunk 全堵住。
+        // 同一文件的写入顺序由上面的 per-download 写闸保证。
+        drop(tracker);
+        if let Err(message) = append_to_spool(&spool_path, chunk).await {
+            let mut tracker = self.inner.write().await;
             let removed = self.remove_locked(&mut tracker, agent_id, file_id);
             drop(tracker);
             if let Some(removed) = removed {
                 let _ = tokio::fs::remove_file(removed.spool_path).await;
             }
-            return Err(CommandDispatchError::DownloadSpool {
-                agent_id,
-                file_id,
-                message: format!("write spool file {}: {error}", spool_path.display()),
+            return Err(CommandDispatchError::DownloadSpool { agent_id, file_id, message });
+        }
+        // 落盘期间会话可能已被 finish/drain 摘掉：Windows 上对方删不掉我们正打开的
+        // 文件，这里补删一次，避免留下没人认领的 .part。
+        let still_tracked = self.inner.read().await.downloads.contains_key(&(agent_id, file_id));
+        if !still_tracked {
+            let _ = tokio::fs::remove_file(&spool_path).await;
+            return Err(CommandDispatchError::InvalidCallbackPayload {
+                command_id: 0,
+                message: format!(
+                    "download 0x{file_id:08X} for agent 0x{agent_id:08X} 在 chunk 落盘期间已被结束"
+                ),
             });
         }
         Ok(updated)
     }
 
     pub(super) async fn finish(&self, agent_id: u32, file_id: u32) -> Option<DownloadState> {
+        // 先等在途 chunk 落盘结束再摘会话，保证交给 persist 的文件不会缺尾巴。
+        let gate = self.gate_of(agent_id, file_id).await?;
+        let _guard = gate.lock().await;
         let mut tracker = self.inner.write().await;
         self.remove_locked(&mut tracker, agent_id, file_id)
     }
 
     pub async fn drain_agent(&self, agent_id: u32) -> usize {
-        let mut tracker = self.inner.write().await;
-        let file_ids = tracker
-            .downloads
-            .keys()
-            .filter_map(|(download_agent_id, file_id)| {
-                (*download_agent_id == agent_id).then_some(*file_id)
-            })
-            .collect::<Vec<_>>();
+        let file_ids = {
+            let tracker = self.inner.read().await;
+            tracker
+                .downloads
+                .keys()
+                .filter_map(|(download_agent_id, file_id)| {
+                    (*download_agent_id == agent_id).then_some(*file_id)
+                })
+                .collect::<Vec<_>>()
+        };
 
         let mut removed_states = Vec::new();
         for file_id in file_ids {
+            // 逐个文件等写闸：agent 掉线时也要保证已到的 chunk 先落完再丢会话。
+            let gate = self.gate_of(agent_id, file_id).await;
+            let guard = match gate.as_ref() {
+                Some(gate) => Some(gate.lock().await),
+                None => None,
+            };
+            let mut tracker = self.inner.write().await;
             if let Some(state) = self.remove_locked(&mut tracker, agent_id, file_id) {
                 removed_states.push(state);
             }
+            drop(tracker);
+            drop(guard);
         }
         let removed = removed_states.len();
-        drop(tracker);
         for state in removed_states {
             let _ = tokio::fs::remove_file(state.spool_path).await;
         }
@@ -350,11 +376,16 @@ impl DownloadTracker {
 
     /// 读取当前会话快照；条目不存在时返回 None。
     ///
-    /// chunk 失败路径会先把会话从 tracker 摘掉，调用方必须在 ppend 之前取，
+    /// chunk 失败路径会先把会话从 tracker 摘掉，调用方必须在 append 之前取，
     /// 否则拿不到 open 时快照的 task_id。
     pub(super) async fn state_of(&self, agent_id: u32, file_id: u32) -> Option<DownloadState> {
         let tracker = self.inner.read().await;
         tracker.downloads.get(&(agent_id, file_id)).map(|download| download.state.clone())
+    }
+
+    /// 取出指定下载的写闸；调用方必须在释放全局表锁之后再 await 它。
+    async fn gate_of(&self, agent_id: u32, file_id: u32) -> Option<Arc<Mutex<()>>> {
+        self.inner.read().await.write_gates.get(&(agent_id, file_id)).cloned()
     }
 
     fn remove_locked(
@@ -364,6 +395,7 @@ impl DownloadTracker {
         file_id: u32,
     ) -> Option<DownloadState> {
         let removed = tracker.downloads.remove(&(agent_id, file_id))?;
+        tracker.write_gates.remove(&(agent_id, file_id));
         tracker.total_buffered_bytes = tracker
             .total_buffered_bytes
             .saturating_sub(usize::try_from(removed.state.received_bytes).unwrap_or(usize::MAX));
@@ -374,4 +406,21 @@ impl DownloadTracker {
     pub(super) async fn buffered_bytes(&self) -> usize {
         self.inner.read().await.total_buffered_bytes
     }
+
+    #[cfg(test)]
+    pub(super) async fn gate_count(&self) -> usize {
+        self.inner.read().await.write_gates.len()
+    }
+}
+
+/// 把一段下载数据追加到暂存文件；错误信息带上路径，方便排查磁盘/权限问题。
+async fn append_to_spool(spool_path: &std::path::Path, chunk: &[u8]) -> Result<(), String> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .append(true)
+        .open(spool_path)
+        .await
+        .map_err(|error| format!("open spool file {}: {error}", spool_path.display()))?;
+    file.write_all(chunk)
+        .await
+        .map_err(|error| format!("write spool file {}: {error}", spool_path.display()))
 }

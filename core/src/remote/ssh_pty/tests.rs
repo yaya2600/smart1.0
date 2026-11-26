@@ -47,3 +47,18 @@ fn clamp_dimension_clamps_edges() {
     assert_eq!(clamp_dimension(80), 80);
     assert_eq!(clamp_dimension(PTY_MAX_DIMENSION + 1), PTY_MAX_DIMENSION);
 }
+
+/// 死会话保留期判定：活着（None）永不过期；差一秒不算；正好到期即算。
+#[test]
+fn dead_session_expired_checks_retention_boundary() {
+    assert!(!dead_session_expired(None, DEAD_SESSION_RETENTION));
+    assert!(!dead_session_expired(
+        Some(DEAD_SESSION_RETENTION - Duration::from_secs(1)),
+        DEAD_SESSION_RETENTION
+    ));
+    assert!(dead_session_expired(Some(DEAD_SESSION_RETENTION), DEAD_SESSION_RETENTION));
+    assert!(dead_session_expired(
+        Some(DEAD_SESSION_RETENTION + Duration::from_secs(1)),
+        DEAD_SESSION_RETENTION
+    ));
+}

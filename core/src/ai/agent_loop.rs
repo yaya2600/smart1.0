@@ -274,6 +274,8 @@ pub async fn run_loop(
     let mut visible_text = String::new();
     // 最近一轮带工具调用的模型文本，仅用于最终回复为空时兜底。
     let mut last_round_text = String::new();
+    // 本轮是否发生过硬裁；结束时要在回复里注明，避免用户以为模型失忆。
+    let mut hard_trimmed = false;
     let mut usage = crate::ai::types::TokenUsage::default();
     let mut guard = LoopGuard::new(config.max_rounds, DEFAULT_MAX_REPEATED_CALLS);
 
@@ -285,7 +287,9 @@ pub async fn run_loop(
         }
 
         // 每轮重新估算上下文：历史会随工具结果增长，预算必须实时看。
-        let (model_messages, effective_system) = build_model_view(system, messages, config)?;
+        let (model_messages, effective_system, trimmed) =
+            build_model_view(system, messages, config)?;
+        hard_trimmed |= trimmed;
         // 本轮真正发给模型的上下文估算值；与 provider 返回的 usage 对照后
         // 写日志，作为 token 估算系数的校准样本（计划 §6.3）。
         let estimated_tokens = context_bridge::estimate_tokens(&effective_system, &model_messages);
@@ -301,19 +305,22 @@ pub async fn run_loop(
         )
         .await?;
 
-        // 明确批量指令的兜底：模型首轮没有调用工具，或漏掉了计划中的 agent 时，
-        // 改用服务端根据实时列表算出的执行计划。否则会出现“回复一段介绍、
-        // 界面显示已完成、实际一条记录都没删”的空转。
+        // 明确批量指令的兜底：计划只接管「模型一条工具都没调」的空转场景。
+        // 模型调了别的工具时保留它自己的决定——全量覆盖会把计划外的合法
+        // 调用一起吞掉，界面上看起来执行了，实际漏做了模型想做的事。
         if round == 1
             && let Some(plan) = forced_plan.filter(|plan| !plan.is_empty())
-            && !plan_satisfied(plan, &turn.tool_calls)
         {
-            warn!(
-                planned = plan.len(),
-                model_calls = turn.tool_calls.len(),
-                "模型未按计划调用工具，改用服务端执行计划"
-            );
-            turn.tool_calls = plan.to_vec();
+            if turn.tool_calls.is_empty() {
+                warn!(planned = plan.len(), "模型首轮未调用工具，改用服务端执行计划");
+                turn.tool_calls = plan.to_vec();
+            } else if !plan_satisfied(plan, &turn.tool_calls) {
+                warn!(
+                    planned = plan.len(),
+                    model_calls = turn.tool_calls.len(),
+                    "模型首轮调用未覆盖服务端计划，保留模型选择"
+                );
+            }
         }
 
         usage.input_tokens = usage.input_tokens.saturating_add(turn.usage.input_tokens);
@@ -343,6 +350,10 @@ pub async fn run_loop(
                 visible_text = last_round_text;
             } else {
                 visible_text.push_str(&turn.text);
+            }
+            if hard_trimmed {
+                // 正文后的固定提示：这是兜底路径，用户需要知道早期上下文被丢了。
+                visible_text.push_str("\n\n〔本轮上下文超出模型窗口，已裁剪最早的对话历史〕");
             }
             info!(round, text_chars = turn.text.chars().count(), "AI 循环完成");
             return Ok(LoopOutcome {
@@ -498,12 +509,15 @@ pub async fn run_loop(
     }
 }
 
-/// 构造本轮模型可见视图：接近上限时压缩，并重新估算。
+/// 构造本轮模型可见视图：接近上限时压缩，仍超限再硬裁。
+///
+/// 返回 `(消息, 系统提示, 是否硬裁)`；硬裁是最后兜底，调用方必须把
+/// 这件事写进回复，避免用户以为模型凭空丢了记忆。
 fn build_model_view(
     system: &str,
     messages: &[ChatMessage],
     config: &LoopConfig,
-) -> Result<(Vec<ChatMessage>, String), LoopError> {
+) -> Result<(Vec<ChatMessage>, String, bool), LoopError> {
     // 输入预算按三档口径合算：档位、真实窗口、输出预留与安全余量都要算进去。
     // 不能只减输出预留，否则会漏掉安全余量，压缩后的边界判断会偏乐观。
     let input_budget = effective_input_budget(
@@ -515,7 +529,7 @@ fn build_model_view(
     let estimated = context_bridge::estimate_tokens(system, messages);
 
     if estimated < near_limit {
-        return Ok((messages.to_vec(), system.to_owned()));
+        return Ok((messages.to_vec(), system.to_owned(), false));
     }
 
     let compacted = context_bridge::build_view(
@@ -531,13 +545,52 @@ fn build_model_view(
         dropped = compacted.dropped,
         "上下文接近上限，已压缩历史"
     );
-    if compacted_tokens >= input_budget {
+    if compacted_tokens < input_budget {
+        return Ok((compacted.messages, effective_system, false));
+    }
+
+    // 压缩后仍超限：从最旧的完整轮次硬裁（保持工具调用与结果配对）。
+    // 整轮失败太粗暴——用户宁可丢掉早期上下文，也不想看到 run 直接报错。
+    let (trimmed_messages, dropped_more) =
+        hard_trim_to_budget(&compacted.messages, &effective_system, input_budget);
+    let trimmed_tokens = context_bridge::estimate_tokens(&effective_system, &trimmed_messages);
+    if trimmed_tokens >= input_budget {
         return Err(LoopError::ContextBudgetExceeded {
-            estimated: compacted_tokens,
+            estimated: trimmed_tokens,
             budget: input_budget,
         });
     }
-    Ok((compacted.messages, effective_system))
+    warn!(
+        before = compacted_tokens,
+        after = trimmed_tokens,
+        dropped = compacted.dropped.saturating_add(dropped_more),
+        "压缩后仍超预算，已硬裁最早的对话"
+    );
+    Ok((trimmed_messages, effective_system, true))
+}
+
+/// 从最旧一条开始整条丢弃，直到估算进预算或只剩最后一条。
+///
+/// 每丢一条后跳过被拆散的孤立工具结果，保证留下的历史仍然是
+/// 「工具调用 + 结果」成对的合法序列；第二项返回额外丢掉的条数。
+fn hard_trim_to_budget(
+    messages: &[ChatMessage],
+    system: &str,
+    budget: usize,
+) -> (Vec<ChatMessage>, usize) {
+    let mut start = 0;
+    let mut tokens = context_bridge::estimate_tokens(system, messages);
+    while tokens >= budget && start + 1 < messages.len() {
+        start += 1;
+        start = context_bridge::skip_orphan_tool_results(messages, start);
+        if start >= messages.len() {
+            // 剩下的全是孤立工具结果；保留最后一条，总比发空历史强。
+            start = messages.len() - 1;
+            break;
+        }
+        tokens = context_bridge::estimate_tokens(system, &messages[start..]);
+    }
+    (messages[start..].to_vec(), start)
 }
 
 /// 检查累计用量是否越过 run 的双闸门（token 与费用）。

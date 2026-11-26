@@ -442,3 +442,139 @@ fn download_tracker_from_max_download_bytes_one() {
     assert_eq!(tracker.max_download_bytes, 1);
     assert_eq!(tracker.max_total_download_bytes, DOWNLOAD_TRACKER_AGGREGATE_CAP_MULTIPLIER,);
 }
+
+// -----------------------------------------------------------------
+// DownloadTracker::append 锁外落盘
+// -----------------------------------------------------------------
+
+/// 锁外落盘后，同一会话的多个 chunk 仍按到达顺序追加到暂存文件。
+#[tokio::test]
+async fn append_writes_chunks_to_spool_in_arrival_order() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tracker = DownloadTracker::new(1024);
+    let state = DownloadState {
+        request_id: 0x11,
+        task_id: "task-order".to_owned(),
+        remote_path: "C:\\Temp\\order.bin".to_owned(),
+        expected_size: 6,
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
+        started_at: "2026-11-26T00:00:00Z".to_owned(),
+    };
+    tracker.start(0xAAAA_BBBB, 0x77, state).await?;
+
+    let first = tracker.append(0xAAAA_BBBB, 0x77, b"abc").await?;
+    assert_eq!(first.received_bytes, 3);
+    assert_eq!(tracker.buffered_bytes().await, 3);
+
+    let second = tracker.append(0xAAAA_BBBB, 0x77, b"def").await?;
+    assert_eq!(second.received_bytes, 6);
+    let spool_path = second.spool_path.clone();
+    assert_eq!(tokio::fs::read(&spool_path).await?, b"abcdef");
+
+    let finished = tracker.finish(0xAAAA_BBBB, 0x77).await;
+    assert!(finished.is_some());
+    let _ = tokio::fs::remove_file(&spool_path).await;
+    assert_eq!(tracker.buffered_bytes().await, 0);
+    Ok(())
+}
+
+/// 暂存文件打不开（被外力删掉）时，本 chunk 报 DownloadSpool，并把会话连同额度一起摘掉。
+#[tokio::test]
+async fn append_spool_write_failure_drops_session() -> Result<(), Box<dyn std::error::Error>> {
+    let tracker = DownloadTracker::new(1024);
+    let state = DownloadState {
+        request_id: 0x12,
+        task_id: "task-fail".to_owned(),
+        remote_path: "C:\\Temp\\fail.bin".to_owned(),
+        expected_size: 0,
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
+        started_at: "2026-11-26T00:00:00Z".to_owned(),
+    };
+    tracker.start(0xAAAA_BCCC, 0x78, state).await?;
+    let spool_path =
+        tracker.state_of(0xAAAA_BCCC, 0x78).await.ok_or("missing tracked download")?.spool_path;
+    tokio::fs::remove_file(&spool_path).await?;
+
+    let error = tracker.append(0xAAAA_BCCC, 0x78, b"xyz").await;
+    assert!(
+        matches!(
+            error,
+            Err(CommandDispatchError::DownloadSpool { agent_id: 0xAAAA_BCCC, file_id: 0x78, .. })
+        ),
+        "expected DownloadSpool error, got {error:?}"
+    );
+    assert!(tracker.state_of(0xAAAA_BCCC, 0x78).await.is_none());
+    assert_eq!(tracker.buffered_bytes().await, 0);
+    Ok(())
+}
+
+/// 并发 append 同一文件时，每个 chunk 整块写入，字节计数与文件长度一致。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_appends_keep_chunks_intact() -> Result<(), Box<dyn std::error::Error>> {
+    let tracker = DownloadTracker::new(4096);
+    let state = DownloadState {
+        request_id: 0x21,
+        task_id: "task-concurrent".to_owned(),
+        remote_path: "C:\\Temp\\concurrent.bin".to_owned(),
+        expected_size: 64,
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
+        started_at: "2026-11-26T00:00:00Z".to_owned(),
+    };
+    tracker.start(0xAAAA_CCCC, 0x79, state).await?;
+    let spool_path =
+        tracker.state_of(0xAAAA_CCCC, 0x79).await.ok_or("missing tracked download")?.spool_path;
+
+    let mut handles = Vec::new();
+    for index in 0u8..16 {
+        let tracker = tracker.clone();
+        handles.push(tokio::spawn(async move {
+            let chunk = [index; 4];
+            tracker.append(0xAAAA_CCCC, 0x79, &chunk).await
+        }));
+    }
+    for handle in handles {
+        handle.await??;
+    }
+
+    let content = tokio::fs::read(&spool_path).await?;
+    assert_eq!(content.len(), 64);
+    // 每个 4 字节块必须完整来自同一次 append，不能被别的 chunk 切开。
+    for block in content.chunks_exact(4) {
+        assert!(block.iter().all(|byte| *byte == block[0]), "chunk 被撕裂: {block:?}");
+    }
+    let finished = tracker.finish(0xAAAA_CCCC, 0x79).await;
+    assert_eq!(finished.map(|state| state.received_bytes), Some(64));
+    let _ = tokio::fs::remove_file(&spool_path).await;
+    Ok(())
+}
+
+/// finish 摘掉会话后，迟到的 append 报 not opened，且不留下孤儿写闸。
+#[tokio::test]
+async fn append_after_finish_reports_not_opened() -> Result<(), Box<dyn std::error::Error>> {
+    let tracker = DownloadTracker::new(1024);
+    let state = DownloadState {
+        request_id: 0x22,
+        task_id: "task-late".to_owned(),
+        remote_path: "C:\\Temp\\late.bin".to_owned(),
+        expected_size: 0,
+        received_bytes: 0,
+        spool_path: std::path::PathBuf::new(),
+        started_at: "2026-11-26T00:00:00Z".to_owned(),
+    };
+    tracker.start(0xAAAA_DDDD, 0x7A, state).await?;
+    let spool_path =
+        tracker.state_of(0xAAAA_DDDD, 0x7A).await.ok_or("missing tracked download")?.spool_path;
+
+    let finished = tracker.finish(0xAAAA_DDDD, 0x7A).await;
+    assert!(finished.is_some());
+    assert_eq!(tracker.gate_count().await, 0);
+
+    let error = tracker.append(0xAAAA_DDDD, 0x7A, b"tail").await;
+    assert!(matches!(error, Err(CommandDispatchError::InvalidCallbackPayload { .. })));
+    assert_eq!(tracker.buffered_bytes().await, 0);
+    let _ = tokio::fs::remove_file(&spool_path).await;
+    Ok(())
+}

@@ -78,6 +78,11 @@ struct RdpSlot {
     last_delivered: AtomicU64,
     /// 连接是否仍可用；对端断开、连续取帧失败或主动关闭都会置 `false`。
     alive: AtomicBool,
+    /// 首次进入失效状态的 Unix 毫秒；`0` 表示从未失效。
+    ///
+    /// 只记第一次：帧泵连续报错会把 `alive` 反复置 `false`，若每次都刷新时间，
+    /// 过期回收永远等不到。由 [`RdpRegistry::sweep_dead`] 据此判断宽限期。
+    dead_at_ms: AtomicU64,
     /// 帧泵任务句柄；关闭与替换会话时用它 abort，避免孤儿任务继续读 socket。
     pump: Mutex<Option<JoinHandle<()>>>,
     /// 画面判定的基准帧：`probe(reset = true)` 时写入；随槽关闭一起丢弃。
@@ -131,6 +136,7 @@ impl RdpRegistry {
             latest: Mutex::new(None),
             last_delivered: AtomicU64::new(0),
             alive: AtomicBool::new(true),
+            dead_at_ms: AtomicU64::new(0),
             pump: Mutex::new(None),
             probe_baseline: Mutex::new(None),
             pointer: Mutex::new(None),
@@ -305,7 +311,7 @@ impl RdpRegistry {
         };
 
         // 先把存活标记落下再等帧泵：帧泵每轮开头都会检查它，最多晚一个等帧窗口退出。
-        slot.alive.store(false, Ordering::SeqCst);
+        mark_dead(&slot);
         let pump = slot.pump.lock().unwrap_or_else(|poison| poison.into_inner()).take();
         // 用 let 链合并两层判断：pump 为空（帧泵早已退出）与超时都只是「不需要再等」。
         if let Some(mut handle) = pump
@@ -332,6 +338,41 @@ impl RdpRegistry {
                 Ok(())
             }
         }
+    }
+
+    /// 回收失效超过 `retention` 的槽位，返回本次回收数量。
+    ///
+    /// 传输层断线后没人会替注册表删槽：帧泵只把自己标死，元数据表对账也只能
+    /// 把会话标 `Failed`。这里由读侧顺手清扫，避免进程长期运行时死槽位
+    /// 连同 `Arc<RdpConnection>`、1 帧 RGBA 缓冲一直占着内存。
+    /// 宽限期与终态会话一致，确保前端至少能看到一次「已断开」。
+    pub fn sweep_dead(&self, retention: Duration) -> usize {
+        let now = now_unix_millis();
+        let retention_ms = retention.as_millis() as u64;
+        let expired: Vec<(u64, Arc<RdpSlot>)> = {
+            let mut slots = self.slots.write().unwrap_or_else(|poison| poison.into_inner());
+            let ids: Vec<u64> = slots
+                .iter()
+                .filter(|(_, slot)| {
+                    if slot.alive.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    let dead_at = slot.dead_at_ms.load(Ordering::SeqCst);
+                    // 没有时间戳说明是构造时就被标死的测试槽，按已过期处理。
+                    dead_at == 0 || now.saturating_sub(dead_at) >= retention_ms
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter().filter_map(|id| slots.remove(&id).map(|slot| (id, slot))).collect()
+        };
+
+        let swept = expired.len();
+        for (id, slot) in expired {
+            // 帧泵理应已自行退出；这里再兜一刀，防止异常路径留下孤儿任务。
+            retire_slot(&slot);
+            info!(target: REMOTE_LOG_TARGET, session_id = id, "回收失效 RDP 会话槽位");
+        }
+        swept
     }
 
     /// 会话是否仍可用；不存在或已失效都返回 `false`。
@@ -392,9 +433,26 @@ impl Drop for RdpRegistry {
     }
 }
 
+/// 标记槽位失效并记下首次失效时刻；重复调用不刷新时间。
+///
+/// 用 `compare_exchange` 而不是先读后写：帧泵与 `close` 可能同时置死，
+/// 必须保证只有第一个到达者写入时间戳。
+fn mark_dead(slot: &RdpSlot) {
+    slot.alive.store(false, Ordering::SeqCst);
+    let now = now_unix_millis();
+    let _ = slot.dead_at_ms.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// 当前 Unix 毫秒时间戳；系统时钟早于 1970 时退化为 0，不 panic。
+fn now_unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
 /// 停掉一个槽位的帧泵并标记失效；不关闭连接（连接随 `RdpConnection` 的 Drop 释放）。
 fn retire_slot(slot: &RdpSlot) {
-    slot.alive.store(false, Ordering::SeqCst);
+    mark_dead(slot);
     let handle = slot.pump.lock().unwrap_or_else(|poison| poison.into_inner()).take();
     if let Some(handle) = handle {
         handle.abort();
@@ -432,7 +490,7 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
                 if error.code() == RDP_CLOSED {
                     // 会话任务已退出（通道发送端消失或主动关闭）：立刻收工，
                     // 不必再空等 150 个窗口。
-                    slot.alive.store(false, Ordering::SeqCst);
+                    mark_dead(&slot);
                     info!(target: REMOTE_LOG_TARGET, session_id = id, "RDP 连接已断开，帧泵停止");
                     break;
                 }
@@ -452,7 +510,7 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
             *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(pointer);
         }
         if consecutive >= FRAME_PUMP_MAX_ERRORS {
-            slot.alive.store(false, Ordering::SeqCst);
+            mark_dead(&slot);
             error!(
                 target: REMOTE_LOG_TARGET,
                 session_id = id,
@@ -474,6 +532,7 @@ impl RdpSlot {
             latest: Mutex::new(None),
             last_delivered: AtomicU64::new(0),
             alive: AtomicBool::new(true),
+            dead_at_ms: AtomicU64::new(0),
             pump: Mutex::new(None),
             probe_baseline: Mutex::new(None),
             pointer: Mutex::new(None),
@@ -509,6 +568,27 @@ mod tests {
         let second = RdpFrame::new(1, 1, vec![9u8; BYTES_PER_PIXEL], 2).expect("长度正确");
         *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(second);
         assert_eq!(registry.frame(7).expect("新序号应返回").sequence, 2);
+    }
+
+    #[test]
+    fn sweep_dead_removes_only_expired_slots() {
+        let registry = RdpRegistry::new();
+        let dead = Arc::new(RdpSlot::for_test());
+        let alive = Arc::new(RdpSlot::for_test());
+        registry.insert_for_test(1, Arc::clone(&dead));
+        registry.insert_for_test(2, Arc::clone(&alive));
+
+        mark_dead(&dead);
+        // 刚死的槽位还在宽限期内，不能被回收，前端要能看到「已断开」。
+        assert_eq!(registry.sweep_dead(Duration::from_secs(30)), 0);
+        assert!(!registry.is_alive(1));
+
+        // 手工把失效时间往前拨，模拟超过宽限期。
+        dead.dead_at_ms.store(now_unix_millis().saturating_sub(31_000), Ordering::SeqCst);
+        assert_eq!(registry.sweep_dead(Duration::from_secs(30)), 1);
+        assert!(registry.frame(1).is_none(), "被回收的槽位不应还能取帧");
+        assert!(registry.is_alive(2), "存活槽位不受影响");
+        assert_eq!(registry.sweep_dead(Duration::from_secs(30)), 0, "重复清扫无副作用");
     }
 
     #[tokio::test]

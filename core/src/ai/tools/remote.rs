@@ -258,8 +258,17 @@ pub async fn run_ssh_exec(
 
     let stdout_raw = data.get(FIELD_STDOUT).and_then(Value::as_str).unwrap_or_default();
     let stderr_raw = data.get(FIELD_STDERR).and_then(Value::as_str).unwrap_or_default();
-    let stdout_bytes = stdout_raw.len();
-    let stderr_bytes = stderr_raw.len();
+    // 传输层会先按 4 MiB 单路上限截断；它报的字节数才是真实到达量，
+    // 拿字符串长度当总数会少报，模型就无法判断是否该换分页/落盘方式。
+    let stdout_bytes = data
+        .get(FIELD_STDOUT_BYTES)
+        .and_then(Value::as_u64)
+        .map_or(stdout_raw.len(), |value| usize::try_from(value).unwrap_or(usize::MAX));
+    let stderr_bytes = data
+        .get(FIELD_STDERR_BYTES)
+        .and_then(Value::as_u64)
+        .map_or(stderr_raw.len(), |value| usize::try_from(value).unwrap_or(usize::MAX));
+    let transport_truncated = data.get(FIELD_TRUNCATED).and_then(Value::as_bool).unwrap_or(false);
     let (stdout, stdout_cut) = super::workspace::truncate_bytes(stdout_raw, result_page_bytes);
     let (stderr, stderr_cut) = super::workspace::truncate_bytes(stderr_raw, result_page_bytes);
 
@@ -274,7 +283,10 @@ pub async fn run_ssh_exec(
         FIELD_DURATION_MS.to_owned(),
         data.get(FIELD_DURATION_MS).cloned().unwrap_or(Value::Null),
     );
-    out.insert(FIELD_TRUNCATED.to_owned(), Value::Bool(stdout_cut || stderr_cut));
+    out.insert(
+        FIELD_TRUNCATED.to_owned(),
+        Value::Bool(transport_truncated || stdout_cut || stderr_cut),
+    );
     out.insert(FIELD_STDOUT_BYTES.to_owned(), json!(stdout_bytes));
     out.insert(FIELD_STDERR_BYTES.to_owned(), json!(stderr_bytes));
 

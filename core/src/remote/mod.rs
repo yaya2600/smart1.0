@@ -24,6 +24,7 @@ pub mod vault;
 pub use rdp_registry::{RDP_FRAME_PENDING, RdpRegistry};
 pub use session::{
     RemoteManager, RemoteProtocol, RemoteSessionId, RemoteSessionInfo, SessionState,
+    TERMINAL_SESSION_RETENTION_MS,
 };
 pub use sftp::{SftpEntry, SftpManager};
 pub use targets::{RemoteTarget, RemoteTargetDraft, RemoteTargets};
