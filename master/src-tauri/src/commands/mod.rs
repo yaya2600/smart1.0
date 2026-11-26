@@ -11,6 +11,8 @@
 
 pub mod agents;
 pub mod ai;
+pub mod ai_budget;
+pub mod ai_providers;
 pub mod ai_settings;
 pub mod files;
 pub mod knowledge;

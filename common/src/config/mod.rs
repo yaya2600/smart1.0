@@ -8,6 +8,7 @@ mod escape;
 mod serde_helpers;
 
 mod ai;
+mod ai_budget;
 mod demon;
 mod listeners;
 mod profile;
@@ -17,6 +18,7 @@ mod teamserver;
 mod tests;
 
 pub use ai::{AiConfig, AiProviderConfig};
+pub use ai_budget::AiBudgetConfig;
 pub use demon::{
     BinaryConfig, DemonConfig, HeaderConfig, JobExecutionMode, ProcessInjectionConfig,
     VersionedInitSecret,

@@ -1241,6 +1241,9 @@ impl std::fmt::Debug for AiRuntime {
     }
 }
 
+/// 未配置模型服务时的统一提示；界面「系统设置 · 模型服务」就是唯一入口。
+const DISABLED_REASON_NOT_CONFIGURED: &str = "系统设置 · 模型服务未配置";
+
 impl AiRuntime {
     /// 构造禁用状态的运行时；测试与未配置 AI 的部署都走这里。
     pub fn disabled() -> Self {
@@ -1248,7 +1251,7 @@ impl AiRuntime {
             providers: Vec::new(),
             default_provider: None,
             config: None,
-            disabled_reason: Some("profile 未配置 Ai 块".to_owned()),
+            disabled_reason: Some(DISABLED_REASON_NOT_CONFIGURED.to_owned()),
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
@@ -1523,7 +1526,7 @@ impl AiRuntime {
         model: Option<String>,
     ) -> Result<(Arc<ProviderClient>, String, String), AiRunError> {
         if self.config.is_none() {
-            return Err(AiRunError::Disabled("profile 未配置 Ai 块".to_owned()));
+            return Err(AiRunError::Disabled(DISABLED_REASON_NOT_CONFIGURED.to_owned()));
         }
         if self.providers.is_empty() {
             return Err(AiRunError::Disabled(
@@ -1885,7 +1888,7 @@ impl AiRuntime {
     ///
     /// # Errors
     ///
-    /// AI 未启用、指令为空或内部状态异常时返回错误。
+    /// AI 未启用（系统设置里没有模型服务）、指令为空或内部状态异常时返回错误。
     pub async fn start(
         &self,
         instruction: String,
@@ -1894,7 +1897,7 @@ impl AiRuntime {
         core: Arc<dyn CoreDispatch>,
     ) -> Result<RunSnapshot, AiRunError> {
         let Some(config) = self.config.clone() else {
-            return Err(AiRunError::Disabled("profile 未配置 Ai 块".to_owned()));
+            return Err(AiRunError::Disabled(DISABLED_REASON_NOT_CONFIGURED.to_owned()));
         };
         if instruction.trim().is_empty() {
             return Err(AiRunError::Internal("instruction 不能为空".to_owned()));
@@ -1905,7 +1908,8 @@ impl AiRuntime {
             ));
         }
 
-        // 预算档位：显式请求优先，其次 profile 的 ContextTier；无法识别的档位回落到标准档。
+        // 预算档位：显式请求优先，其次系统设置里保存的 ContextTier（启动时已写回
+        // cfg）；无法识别的档位回落到标准档。
         let tier = match options.tier {
             Some(tier) => tier,
             None => BudgetTier::parse(&config.context_tier).unwrap_or_else(|| {
@@ -1923,7 +1927,9 @@ impl AiRuntime {
             .iter()
             .find(|entry| entry.id == provider_name)
             .ok_or_else(|| AiRunError::UnknownProvider(provider_name.clone()))?;
-        // 真实窗口 = min(协议能力, profile 覆盖值, profile 全局上限)，任何一层都不能被放大。
+        // 真实窗口 = min(协议能力, 供应商覆盖值, 系统设置里的全局上限)，任何一层都不能被放大。
+        // 这里的 `config.max_context_tokens` 与下面的 `config.max_run_cost_usd` 都来自
+        // 设置表 `ai.budget.*`，启动时已由 boot 写回 cfg。
         let capability_window =
             usize::try_from(entry.capabilities.max_context_tokens).unwrap_or(usize::MAX);
         let context_window_tokens = capability_window

@@ -26,6 +26,9 @@ import {
   type AiSettingsSnapshot,
   type SecretStatus,
 } from "../../lib/aiSettingsApi";
+import { BudgetSection } from "./BudgetSection";
+import { budgetPayload, emptyBudgetDraft, toBudgetDraft, validateBudget } from "./budgetDraft";
+import type { BudgetDraft } from "./budgetDraft";
 import { newProviderDraft, toDrafts, toPayload, uniqueIds, validateDrafts } from "./draft";
 import type { ProviderDraft } from "./draft";
 import { ProviderEditor } from "./ProviderEditor";
@@ -45,6 +48,8 @@ export function ModelTab() {
   const [secretStatus, setSecretStatus] = useState<Record<string, SecretStatus>>({});
   // 本次删除掉的旧供应商 ID；保存时一并清理密钥
   const [removedIds, setRemovedIds] = useState<string[]>([]);
+  // 预算四项草稿：档位 + 三个数字输入，空串表示未填 / 不限
+  const [budget, setBudget] = useState<BudgetDraft>(emptyBudgetDraft);
   // 读取进行中：禁用刷新，避免连点
   const [loading, setLoading] = useState(false);
   // 保存进行中：禁用保存按钮
@@ -61,6 +66,7 @@ export function ModelTab() {
     setDefaultProvider(snapshot.defaultProvider);
     setSecretStatus(snapshot.secretStatus);
     setRemovedIds([]);
+    setBudget(toBudgetDraft(snapshot.budget));
     setError(null);
   }, []);
 
@@ -90,6 +96,11 @@ export function ModelTab() {
   /** 刷新：丢弃未保存的改动，重新拉取库里的配置。 */
   const handleRefresh = useCallback(() => {
     setReload((previous) => previous + 1);
+  }, []);
+
+  /** 预算单字段改动：浅合并进草稿。 */
+  const patchBudget = useCallback((patch: Partial<BudgetDraft>) => {
+    setBudget((previous) => ({ ...previous, ...patch }));
   }, []);
 
   /** 单字段改动：按下标浅合并。 */
@@ -125,7 +136,7 @@ export function ModelTab() {
 
   /** 保存：先本地校验，再整表提交；成功后重新读库并清空密钥输入框。 */
   const handleSave = useCallback(async () => {
-    const errors = validateDrafts(drafts);
+    const errors = [...validateDrafts(drafts), ...validateBudget(budget)];
     if (errors.length > 0) {
       const message = errors.join("；");
       setError(`无法保存：${message}`);
@@ -134,7 +145,9 @@ export function ModelTab() {
     }
     setSaving(true);
     try {
-      const result = await aiSettingsSet(toPayload(drafts, defaultProvider, removedIds));
+      const result = await aiSettingsSet(
+        toPayload(drafts, defaultProvider, removedIds, budgetPayload(budget)),
+      );
       const fresh = await aiSettingsGet();
       applySnapshot(fresh);
       toast(
@@ -150,7 +163,7 @@ export function ModelTab() {
     } finally {
       setSaving(false);
     }
-  }, [drafts, defaultProvider, removedIds, applySnapshot, toast]);
+  }, [drafts, defaultProvider, removedIds, budget, applySnapshot, toast]);
 
   // 默认供应商候选：只认非空 ID，显示名优先
   const defaultOptions = drafts
@@ -219,6 +232,8 @@ export function ModelTab() {
             <p className="form-hint">新会话默认用它；删除后自动回落到列表第一项。</p>
           </div>
         </section>
+
+        <BudgetSection draft={budget} onChange={patchBudget} />
 
         {drafts.map((draft, index) => (
           <ProviderEditor

@@ -9,6 +9,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tracing::instrument;
 
 pub mod agents;
+pub mod ai_budget_settings;
 pub mod artifacts;
 pub mod backup;
 pub mod crypto;

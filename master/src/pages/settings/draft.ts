@@ -8,6 +8,7 @@
 // 已存在的密钥永远不回到界面，只显示后端的末四位。
 
 import type {
+  AiBudgetSettings,
   AiProviderKind,
   AiProviderSaveInput,
   AiProviderSettings,
@@ -167,13 +168,15 @@ function parsePositiveInt(text: string, fallback: number): number | undefined {
 /**
  * 草稿 → 保存入参。
  *
- * 调用前必须已经跑过 [`validateDrafts`]；本函数不重复报错，非法数字会退化成
- * `null`（后端视为未配置），避免因为一条坏输入整页保存失败。
+ * 调用前必须已经跑过 [`validateDrafts`]（预算另有 [`validateBudget`]）；本函数
+ * 不重复报错，非法数字会退化成 `null`（后端视为未配置），避免因为一条坏输入
+ * 整页保存失败。预算四项整块透传，由调用方用 `budgetPayload` 折成数字。
  */
 export function toPayload(
   drafts: ProviderDraft[],
   defaultProvider: string,
   removedIds: string[],
+  budget: AiBudgetSettings,
 ): AiSettingsSavePayload {
   const providers: AiProviderSaveInput[] = drafts.map((draft) => {
     const models = splitList(draft.modelsText);
@@ -206,6 +209,7 @@ export function toPayload(
     providers,
     defaultProvider: effectiveDefault,
     removedIds: uniqueIds(removedIds),
+    budget,
   };
 }
 

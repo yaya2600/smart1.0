@@ -211,7 +211,7 @@ fn default_auto_distill() -> bool {
 }
 
 /// 默认上下文预算档位：标准档，避免深读档被无意开启。
-fn default_context_tier() -> String {
+pub(crate) fn default_context_tier() -> String {
     "standard".to_owned()
 }
 
@@ -219,12 +219,12 @@ fn default_context_tier() -> String {
 ///
 /// 这里不再是“实际可用窗口”：标准档 128k、扩展档 400k 由档位常量单独压住，
 /// deep 档才需要这个 1M 上限，否则默认 100k 会把深读档直接卡死。
-fn default_max_context_tokens() -> usize {
+pub(crate) fn default_max_context_tokens() -> usize {
     1_000_000
 }
 
 /// 默认单 run token 上限：200k，约等于两倍上下文，允许压缩后继续推进。
-fn default_max_run_tokens() -> usize {
+pub(crate) fn default_max_run_tokens() -> usize {
     200_000
 }
 
@@ -256,9 +256,9 @@ fn default_remote_index_max_entries() -> usize {
 impl AiConfig {
     /// 用界面保存的供应商列表拼出一份完整配置。
     ///
-    /// 界面只维护“供应商 + 默认供应商”这两件事，其余调优字段（上下文档位、
-    /// 单轮轮次、费用闸门等）全部落回默认值；profile 里已经有 `Ai` 块时，
-    /// 调用方应只覆盖 `providers` 与 `default_provider`，不要走这里整块重建。
+    /// 界面只维护“供应商 + 默认供应商”这两件事，其余调优字段全部落回默认值。
+    /// 预算四项（档位 / 上下文窗口 / 单轮 token / 单轮费用）已迁到 DB 设置表
+    /// `ts_settings`，由 `AiBudgetConfig` 在启动时覆盖，这里只是造底。
     #[must_use]
     pub fn from_providers(providers: Vec<AiProviderConfig>, default_provider_id: String) -> Self {
         Self {

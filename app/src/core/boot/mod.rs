@@ -150,9 +150,10 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
         paths::resolve_database_path(&options.data_dir, options.database_path.as_ref());
     let database = database::open(&profile, &database_path).await?;
 
-    // 界面里保存的 AI 供应商覆盖 profile 的同名字段：只动 providers 与
-    // default_provider，其余调优参数继续吃 profile。密钥同时取出，稍后交给
-    // AI 运行时按“供应商 ID → 明文”使用。
+    // 设置表里的 AI 供应商与预算覆盖 profile 的同名字段：供应商只动
+    // providers / default_provider，预算四项（档位、上下文窗口、单轮 token、
+    // 单轮费用）各写各的，两者互不依赖。密钥同时取出，稍后交给 AI 运行时
+    // 按“供应商 ID → 明文”使用。
     let ai_secrets = apply_saved_ai_settings(&database, &mut profile).await?;
 
     // 第三步：加载 agent 注册表，建立进程内事件总线。
@@ -273,11 +274,13 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
     })
 }
 
-/// 把设置表里保存的 AI 供应商合并进内存 profile，并返回“供应商 ID → 明文密钥”。
+/// 把设置表里保存的 AI 供应商与预算合并进内存 profile，并返回“供应商 ID → 明文密钥”。
 ///
 /// 合并规则：
-/// - 只有 `ai.providers_json` 存在时才覆盖，避免老用户的 profile 配置被空表清掉；
-/// - 仅覆盖 `providers` 与 `default_provider`，上下文档位等调优字段保留 profile 原值；
+/// - 预算四项（`ai.budget.*`）与供应商彼此独立：只改过预算、从没存过供应商的用户
+///   也必须生效，所以预算先写回，再处理供应商；
+/// - 供应商只有 `ai.providers_json` 存在时才覆盖，避免老用户的 profile 配置被空表清掉；
+/// - 供应商覆盖只动 `providers` 与 `default_provider`，其余调优字段保留 profile 原值；
 /// - profile 完全没有 `Ai` 块时，用 `AiConfig::from_providers` 给一份默认配置；
 /// - 密钥按明文从 `ai.secret.*` 收集，返回值只交给 AI 运行时，不写日志。
 async fn apply_saved_ai_settings(
@@ -285,8 +288,16 @@ async fn apply_saved_ai_settings(
     profile: &mut Profile,
 ) -> Result<HashMap<String, String>, BootError> {
     let settings = database.settings();
+
+    // 预算先落：即便下面因为没有供应商而提前返回，用户改过的档位与上限也已经生效。
+    if let Some(budget) = settings.load_ai_budget().await.map_err(BootError::Database)? {
+        let ai =
+            profile.ai.get_or_insert_with(|| AiConfig::from_providers(Vec::new(), String::new()));
+        budget.apply_to(ai);
+    }
+
     let Some(providers) = settings.load_ai_providers().await.map_err(BootError::Database)? else {
-        // 界面从未保存过：完全沿用 profile，连密钥也不覆盖。
+        // 界面从未保存过供应商：供应商沿用 profile，连密钥也不覆盖。
         return Ok(HashMap::new());
     };
     let default_provider =

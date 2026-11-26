@@ -13,6 +13,29 @@ import { tauriInvoke } from "./apiClient.ts";
 /** 供应商协议类型；与后端 `KINDS` 常量一一对应。 */
 export type AiProviderKind = "openai" | "anthropic";
 
+/** 上下文预算档位；与后端 `BUDGET_TIERS` 及 `ai-core` 的 `BudgetTier` 一致。 */
+export type AiBudgetTier = "standard" | "extended" | "deep";
+
+/** AI 预算四项；字段与后端 `budget_to_json` 一致。 */
+export interface AiBudgetSettings {
+  /** 默认档位：决定单次请求可用的上下文窗口（128k / 400k / 1M） */
+  contextTier: AiBudgetTier;
+  /** 上下文窗口硬上限（token）；实际还会被档位与模型窗口取最小值 */
+  maxContextTokens: number;
+  /** 单次 run 累计 token 上限；超限立即停止 */
+  maxRunTokens: number;
+  /** 单次 run 费用上限（美元）；null=不限 */
+  maxRunCostUsd: number | null;
+}
+
+/** 预算兜底值；与后端 `AiBudgetConfig::default()` 保持一致。 */
+export const DEFAULT_AI_BUDGET: AiBudgetSettings = {
+  contextTier: "standard",
+  maxContextTokens: 1_000_000,
+  maxRunTokens: 200_000,
+  maxRunCostUsd: null,
+};
+
 /** 一条供应商的非秘密配置；字段与后端 `provider_to_json` 一致。 */
 export interface AiProviderSettings {
   /** 供应商唯一标识，落库后作为密钥条目的后缀 */
@@ -61,6 +84,8 @@ export interface AiSettingsSnapshot {
   defaultProvider: string;
   /** 以供应商 ID 为键的密钥状态表 */
   secretStatus: Record<string, SecretStatus>;
+  /** AI 预算四项 */
+  budget: AiBudgetSettings;
 }
 
 /** 首屏占位：没有任何配置时渲染成空列表，而不是 undefined 崩溃。 */
@@ -68,6 +93,7 @@ export const EMPTY_AI_SETTINGS: AiSettingsSnapshot = {
   providers: [],
   defaultProvider: "",
   secretStatus: {},
+  budget: { ...DEFAULT_AI_BUDGET },
 };
 
 /** 保存时提交的单条供应商：非秘密配置 + 本次输入的新密钥。 */
@@ -84,6 +110,8 @@ export interface AiSettingsSavePayload {
   defaultProvider: string;
   /** 需要一并清理密钥的旧供应商 ID */
   removedIds: string[];
+  /** AI 预算四项；整块提交，缺项由后端沿用当前值 */
+  budget: AiBudgetSettings;
 }
 
 /** `ai_settings_set` 的回执。 */
@@ -172,6 +200,24 @@ function parseSecretStatus(input: unknown): Record<string, SecretStatus> {
   return out;
 }
 
+/** 档位：只认三个合法值，其余回落 standard。 */
+function budgetTier(value: unknown): AiBudgetTier {
+  return value === "extended" || value === "deep" ? value : "standard";
+}
+
+/** 解析预算四项；类型不符时逐项回落默认值。 */
+export function parseBudget(input: unknown): AiBudgetSettings {
+  const record = input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  const cost = nullableNumber(record.maxRunCostUsd);
+  return {
+    contextTier: budgetTier(record.contextTier),
+    maxContextTokens: positiveInt(record.maxContextTokens, DEFAULT_AI_BUDGET.maxContextTokens),
+    maxRunTokens: positiveInt(record.maxRunTokens, DEFAULT_AI_BUDGET.maxRunTokens),
+    // 负数在界面上没有意义，读回时直接当“不限”，避免展示一个永远触发的闸门。
+    maxRunCostUsd: cost !== null && cost >= 0 ? cost : null,
+  };
+}
+
 /**
  * 解析 `ai_settings_get` 回执。
  *
@@ -180,7 +226,7 @@ function parseSecretStatus(input: unknown): Record<string, SecretStatus> {
  */
 export function parseAiSettings(input: unknown): AiSettingsSnapshot {
   if (input === null || typeof input !== "object") {
-    return { ...EMPTY_AI_SETTINGS, providers: [], secretStatus: {} };
+    return { ...EMPTY_AI_SETTINGS, providers: [], secretStatus: {}, budget: { ...DEFAULT_AI_BUDGET } };
   }
   const record = input as Record<string, unknown>;
   const providers = Array.isArray(record.providers)
@@ -196,6 +242,7 @@ export function parseAiSettings(input: unknown): AiSettingsSnapshot {
     providers,
     defaultProvider,
     secretStatus: parseSecretStatus(record.secretStatus),
+    budget: parseBudget(record.budget),
   };
 }
 
