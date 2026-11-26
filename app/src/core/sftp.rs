@@ -24,7 +24,12 @@ pub fn clamp_read_len(len: u32) -> u32 {
 /// 映射表就放在装配层，协议实现保持纯粹。输出形状与仓库既有
 /// `INVALID_ARGS: ...` / `DB_ERROR: ...` 一致。
 pub fn to_command_error(error: &SftpError) -> String {
-    let code = match error {
+    format!("{}: {error}", error_code(error))
+}
+
+/// `SftpError` 的稳定错误码：错误码映射只有这一份，命令层与 AI 派发层共用。
+fn error_code(error: &SftpError) -> &'static str {
+    match error {
         SftpError::Connect(_) => "SFTP_CONNECT_FAILED",
         SftpError::Io(_) => "SFTP_IO_FAILED",
         SftpError::Protocol(_) => "SFTP_PROTOCOL_ERROR",
@@ -33,6 +38,12 @@ pub fn to_command_error(error: &SftpError) -> String {
         SftpError::Unsupported(_) => "SFTP_UNSUPPORTED",
         SftpError::NotOpen(_) => "SFTP_NOT_OPEN",
         SftpError::BadPath(_) => "SFTP_BAD_PATH",
-    };
-    format!("{code}: {error}")
+    }
+}
+
+/// `SftpError` → `ToolError::api`，供 AI 工具派发层直接向上透传；不再拼 `CODE: msg` 字符串。
+///
+/// 与 `to_command_error` 共用 `error_code`，避免前端与 AI 两条通路出现两套错误码口径。
+pub fn to_tool_error(error: &SftpError) -> smartlink_core::ai::types::ToolError {
+    smartlink_core::ai::types::ToolError::api(error_code(error), error.to_string())
 }

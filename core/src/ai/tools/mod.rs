@@ -4,9 +4,10 @@
 //! 不再有 RBAC、角色门禁和凭据借用——工具执行层直接持有 `Arc<Core>`，
 //! 由各工具子模块按需调用核心命令。
 //!
-//! 工具面固定 38 个：4 个 agent / listener 动作、1 个通用核心命令通道、
+//! 工具面固定 44 个：4 个 agent / listener 动作、1 个通用核心命令通道、
 //! 4 个本机工作区工具、1 个结果回读、1 个读屏、1 个固定流程执行、3 个长期记忆、
 //! 1 个知识库检索别名、14 个远程目标 / 会话动作（含 3 个 RDP 图形桌面动作）、
+//! 6 个 SFTP 文件动作（列 / 读 / 写 / 建目录 / 删 / 重命名）、
 //! 4 个 MCP 服务器管理、4 个 skill 管理（列 / 读 / 写 / 删）。
 
 use std::sync::Arc;
@@ -33,6 +34,8 @@ pub mod memory;
 pub mod remote;
 /// RDP 图形桌面：开会话 / 取帧 / 键鼠输入。
 pub mod remote_rdp;
+/// SFTP 文件：列目录 / 读 / 写 / 建目录 / 删 / 重命名（复用已有 SftpManager）。
+pub mod remote_sftp;
 /// 工具层与核心之间的单进程命令通道。
 pub mod runtime;
 /// screen_read：低频单帧读屏（缩放 + JPEG 压缩）。
@@ -102,6 +105,18 @@ pub const TOOL_REMOTE_RDP_OPEN: &str = "remote_rdp_open";
 pub const TOOL_REMOTE_RDP_FRAME: &str = "remote_rdp_frame";
 /// 工具名：向 RDP 会话批量投递键鼠事件。
 pub const TOOL_REMOTE_RDP_INPUT: &str = "remote_rdp_input";
+/// 工具名：列出远端目录。
+pub const TOOL_REMOTE_SFTP_LIST: &str = "remote_sftp_list";
+/// 工具名：按偏移读一段远端文件。
+pub const TOOL_REMOTE_SFTP_READ: &str = "remote_sftp_read";
+/// 工具名：按偏移写一段远端文件。
+pub const TOOL_REMOTE_SFTP_WRITE: &str = "remote_sftp_write";
+/// 工具名：新建远端目录。
+pub const TOOL_REMOTE_SFTP_MKDIR: &str = "remote_sftp_mkdir";
+/// 工具名：删除远端文件或目录。
+pub const TOOL_REMOTE_SFTP_REMOVE: &str = "remote_sftp_remove";
+/// 工具名：重命名 / 移动远端对象。
+pub const TOOL_REMOTE_SFTP_RENAME: &str = "remote_sftp_rename";
 /// 工具名：列出用户配置的外部 MCP 服务器与连接状态。
 pub const TOOL_MCP_LIST_SERVERS: &str = "mcp_list_servers";
 /// 工具名：新增或同名更新一台外部 MCP 服务器。
@@ -1169,6 +1184,162 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["name"]
             }),
         },
+        ToolDefinition {
+            name: TOOL_REMOTE_SFTP_LIST.to_owned(),
+            description: "列出远端目录条目。SFTP 随 remote_ssh_open 一并打开，没打开会返回 SFTP_NOT_OPEN。用户自己的机器，AI 有完全操作权，无确认弹窗。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "remote_ssh_open 返回的会话号"
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "远端绝对路径"
+                    }
+                },
+                "required": ["sessionId", "path"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_REMOTE_SFTP_READ.to_owned(),
+            description: "从 offset 起读一段远端文件，返回 base64 原始字节、文本预览、实际字节数与是否还有后续。文本预览按结果分页预算裁剪；dataBase64 保留本次完整字节，便于原样搬运或回写。文件较大时按 offset 分段读。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "remote_ssh_open 返回的会话号"
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "远端绝对路径"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "起始字节偏移，默认 0"
+                    },
+                    "len": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": crate::remote::sftp::SFTP_CHUNK_MAX_BYTES,
+                        "description": "本次读取字节上限，默认且最大 256 KiB"
+                    }
+                },
+                "required": ["sessionId", "path"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_REMOTE_SFTP_WRITE.to_owned(),
+            description: "从 offset 起写一段远端文件。text（明文便捷入参）与 dataBase64（二进制安全）二选一，不能同时给；单块上限 256 KiB，超限按 offset 分块写，不静默截断。offset=0 且 truncate=true 覆盖整文件。用户自己的机器，AI 有完全操作权，无确认弹窗。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "remote_ssh_open 返回的会话号"
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "远端绝对路径"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "起始字节偏移，默认 0"
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "写入内容的明文；与 dataBase64 二选一"
+                    },
+                    "dataBase64": {
+                        "type": "string",
+                        "description": "写入内容的 base64；与 text 二选一"
+                    },
+                    "truncate": {
+                        "type": "boolean",
+                        "description": "offset=0 时是否覆盖整文件，默认 false"
+                    }
+                },
+                "required": ["sessionId", "path"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_REMOTE_SFTP_MKDIR.to_owned(),
+            description: "在远端新建目录（path 为远端绝对路径）。用户自己的机器，AI 有完全操作权，无确认弹窗。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "remote_ssh_open 返回的会话号"
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "要新建的远端绝对路径"
+                    }
+                },
+                "required": ["sessionId", "path"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_REMOTE_SFTP_REMOVE.to_owned(),
+            description: "删除远端文件或目录。isDir 必填且必须与远端对象类型一致（删目录 true，删文件 false），不让模型靠猜。用户自己的机器，AI 有完全操作权，无确认弹窗。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "remote_ssh_open 返回的会话号"
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "要删除的远端绝对路径"
+                    },
+                    "isDir": {
+                        "type": "boolean",
+                        "description": "true=删除目录，false=删除文件"
+                    }
+                },
+                "required": ["sessionId", "path", "isDir"]
+            }),
+        },
+        ToolDefinition {
+            name: TOOL_REMOTE_SFTP_RENAME.to_owned(),
+            description: "重命名 / 移动远端对象，from 与 to 都是远端绝对路径；是否允许覆盖由服务端语义决定。用户自己的机器，AI 有完全操作权，无确认弹窗。".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sessionId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "remote_ssh_open 返回的会话号"
+                    },
+                    "from": {
+                        "type": "string",
+                        "description": "源绝对路径"
+                    },
+                    "to": {
+                        "type": "string",
+                        "description": "目标绝对路径"
+                    }
+                },
+                "required": ["sessionId", "from", "to"]
+            }),
+        },
     ];
     // MCP 工具追加在内置工具之后：内置名优先，同名时以内置定义为准，
     // 免得用户给 MCP 服务器起名撞上内置工具就把核心能力顶掉。
@@ -1346,6 +1517,12 @@ pub async fn call(
         TOOL_REMOTE_RDP_OPEN => remote_rdp::run_open(core, args).await,
         TOOL_REMOTE_RDP_FRAME => remote_rdp::run_frame(core, args, context.vision).await,
         TOOL_REMOTE_RDP_INPUT => remote_rdp::run_input(core, args).await,
+        TOOL_REMOTE_SFTP_LIST => remote_sftp::run_list(core, args, context.result_page_bytes).await,
+        TOOL_REMOTE_SFTP_READ => remote_sftp::run_read(core, args, context.result_page_bytes).await,
+        TOOL_REMOTE_SFTP_WRITE => remote_sftp::run_write(core, args).await,
+        TOOL_REMOTE_SFTP_MKDIR => remote_sftp::run_mkdir(core, args).await,
+        TOOL_REMOTE_SFTP_REMOVE => remote_sftp::run_remove(core, args).await,
+        TOOL_REMOTE_SFTP_RENAME => remote_sftp::run_rename(core, args).await,
         TOOL_MCP_LIST_SERVERS => run_mcp_list_servers(context).await,
         TOOL_MCP_ADD_SERVER => run_mcp_add_server(context, args).await,
         TOOL_MCP_REMOVE_SERVER => run_mcp_remove_server(context, args).await,
@@ -1774,6 +1951,26 @@ mod tests {
         let names: std::collections::HashSet<String> =
             tools.iter().map(|tool| tool.name.clone()).collect();
         for name in [TOOL_SKILL_LIST, TOOL_SKILL_READ, TOOL_SKILL_WRITE, TOOL_SKILL_DELETE] {
+            assert!(names.contains(name), "工具面缺少 `{name}`");
+            let tool = tools.iter().find(|tool| tool.name == name).expect("刚断言过存在");
+            assert!(!tool.description.is_empty(), "`{name}` 的 description 不能为空");
+        }
+    }
+
+    /// 六个 SFTP 文件工具必须出现在工具面里，且描述非空。
+    #[test]
+    fn definitions_include_sftp_tools() {
+        let tools = definitions();
+        let names: std::collections::HashSet<String> =
+            tools.iter().map(|tool| tool.name.clone()).collect();
+        for name in [
+            TOOL_REMOTE_SFTP_LIST,
+            TOOL_REMOTE_SFTP_READ,
+            TOOL_REMOTE_SFTP_WRITE,
+            TOOL_REMOTE_SFTP_MKDIR,
+            TOOL_REMOTE_SFTP_REMOVE,
+            TOOL_REMOTE_SFTP_RENAME,
+        ] {
             assert!(names.contains(name), "工具面缺少 `{name}`");
             let tool = tools.iter().find(|tool| tool.name == name).expect("刚断言过存在");
             assert!(!tool.description.is_empty(), "`{name}` 的 description 不能为空");

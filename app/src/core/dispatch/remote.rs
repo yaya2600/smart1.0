@@ -1,7 +1,8 @@
 //! 远程目标（SSH / RDP）会话命令：Tauri 命令层与 AI 工具层都只组包，统一走
 //! `CoreCommand::SessionCommand` 落到本文件，规则只有一份。
 //! 覆盖：list_targets / ssh_exec / session_list / rdp_open|frame|input / target_upsert /
-//! target_delete / ssh_open|read|write|resize|close / session_close。
+//! target_delete / ssh_open|read|write|resize|close / session_close /
+//! sftp_list|read|write|mkdir|remove|rename（委托 `remote_sftp.rs`）。
 
 use std::time::Duration;
 
@@ -65,6 +66,13 @@ pub(super) async fn handle(
         "remote.rdp_open" => super::remote_rdp::rdp_open(core, params).await,
         "remote.rdp_frame" => super::remote_rdp::rdp_frame(core, params).await,
         "remote.rdp_input" => super::remote_rdp::rdp_input(core, params).await,
+        // SFTP 六个命令另起文件：与 RDP 同理，本文件已到行数上限，只保留委派入口。
+        "remote.sftp_list" => super::remote_sftp::sftp_list(core, params).await,
+        "remote.sftp_read" => super::remote_sftp::sftp_read(core, params).await,
+        "remote.sftp_write" => super::remote_sftp::sftp_write(core, params).await,
+        "remote.sftp_mkdir" => super::remote_sftp::sftp_mkdir(core, params).await,
+        "remote.sftp_remove" => super::remote_sftp::sftp_remove(core, params).await,
+        "remote.sftp_rename" => super::remote_sftp::sftp_rename(core, params).await,
         // 不认识的命令交回上层，继续匹配其它业务模块。
         _ => return None,
     };
@@ -97,6 +105,20 @@ pub(super) fn opt_u64(params: &Value, key: &str) -> Result<Option<u64>, ToolErro
             .map(Some)
             .ok_or_else(|| ToolError::invalid(format!("参数 `{key}` 必须是非负整数"))),
     }
+}
+
+/// 取可选布尔参数；`null` 与缺失等价，非布尔值直接报参数错误。
+pub(super) fn opt_bool(params: &Value, key: &str) -> Result<Option<bool>, ToolError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(ToolError::invalid(format!("参数 `{key}` 必须是布尔值"))),
+    }
+}
+
+/// 取必填布尔参数。
+pub(super) fn req_bool(params: &Value, key: &str) -> Result<bool, ToolError> {
+    opt_bool(params, key)?.ok_or_else(|| ToolError::invalid(format!("缺少布尔参数 `{key}`")))
 }
 
 /// 取可选 i64 参数并夹下限；负数 id 这类输入在入口就挡掉。
@@ -394,7 +416,12 @@ async fn ssh_close(core: &Core, params: &Value) -> Result<Value, ToolError> {
         // 已断开 / 不存在都按已关闭处理，不把幂等操作报成失败。
         tracing::warn!(target: REMOTE_LOG_TARGET, session_id, %error, "关闭 SSH PTY 收到错误，按已关闭处理");
     }
-    core.remote.set_state(RemoteSessionId(session_id), SessionState::Closed);
+    let id = RemoteSessionId(session_id);
+    // SFTP 是独立 SSH 连接，PTY 关掉后必须单独收尾；close 对未打开会话幂等。
+    if let Err(error) = core.remote_sftp.close(id).await {
+        tracing::warn!(target: REMOTE_LOG_TARGET, session_id, %error, "关闭 SFTP 会话失败");
+    }
+    core.remote.set_state(id, SessionState::Closed);
     Ok(json!({ "closed": true }))
 }
 

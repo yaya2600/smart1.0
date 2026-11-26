@@ -18,6 +18,7 @@ mod payload;
 mod rdp_probe;
 mod remote;
 mod remote_rdp;
+mod remote_sftp;
 mod skills;
 mod transfer;
 mod uploads;
@@ -425,5 +426,16 @@ mod tests {
 
         assert_eq!(error.code, "INVALID_ARGS");
         assert!(error.message.contains("remote_path"), "错误说明必须点名字段：{}", error.message);
+    }
+
+    /// SFTP 命令必须真的落到 `SftpManager`：没建连时返回业务错误码，
+    /// 而不是 `NOT_IMPLEMENTED`（证明六条分支已挂进派发链）。
+    #[tokio::test]
+    async fn session_remote_sftp_list_reaches_sftp_layer() {
+        let core = Core::new_for_test().await;
+        let error = session(&core, "remote.sftp_list", &json!({ "sessionId": 1, "path": "/tmp" }))
+            .await
+            .expect_err("未打开 SFTP 时必须进入业务层报错");
+        assert_eq!(error.code, "SFTP_NOT_OPEN");
     }
 }

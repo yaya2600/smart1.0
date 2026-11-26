@@ -2880,4 +2880,16 @@ test result: ok · 29.87s
 - 取舍记录：全屏覆盖整个内容区（含左侧导航与 AI 面板），退出用 Ctrl+Shift+F 或右上「退出全屏」。AI 面板感知的全屏（全屏时保留 AI 侧栏，用 CSS 变量让位）列为候选，不在本轮做——它要跨组件引状态（`AiPanel` 宽度是内联 style，未暴露为变量），超出单模块改动；用户若要把 AI 面板一直留在画面旁边，下一轮再开口径。
 - 已知缺口：`/remote` 没有侧栏入口（§11.98 已并入会话总览），只能由 SSH / RDP 页签「连接」深链进入；要不要加导航入口待用户定。
 - 质量门：`prettier --check src/pages/remote/index.tsx src/pages/remote/remote.css` 通过；`tsc --noEmit` 退出 0；`cargo fmt --check` 通过；裸 `cargo check` 通过（纯前端改动，无 Rust 变更）。视觉验收：headless Chrome + CDP 直开 `/remote` 被本机命令策略拦截，改由用户在运行环境点「全屏」或按 Ctrl+Shift+F 确认。
-- 下一轮开工点：AI 面板按竞品继续收口；验证从 AI 面板齿轮直达系统设置（LLM / 技能 / MCP 已集中）；远程页是否补侧栏入口待定。
+- 下一轮开工点：AI 面板按竞品继续收口；验证从 AI 面板齿轮直达系统设置（LLM / 技能 / MCP 已集中）；远程页是否补侧栏入口待定。（SFTP 接入 AI 工具已在 §11.103 完成，不再列入待办。）
+### 11.103 第一百一十五轮 · 把已有 SFTP 接成 AI 工具（2026-11-26）
+
+- 工单：「把已有 SFTP 接成 AI 工具」。协议层 `core/src/remote/sftp.rs` 与前端六个 Tauri 命令 `master/src-tauri/src/commands/remote_sftp.rs` 已经能用，本轮只补一条 AI 通路，不改协议、不改 UI、不改命令层。
+- 六个新工具：`remote_sftp_list` / `remote_sftp_read` / `remote_sftp_write` / `remote_sftp_mkdir` / `remote_sftp_remove` / `remote_sftp_rename`，工具面 38 → 44。工具层只依赖 `&dyn CoreDispatch`，全部走 `CoreCommand::SessionCommand` 落到 app 派发层，GUI 与 AI 共用同一段业务。
+- 不新增 `CoreCommand` 枚举变体、不新增依赖（`base64` 已有）、不新增独立 SFTP open/close 工具：`remote.ssh_open` 已顺带登记并打开 SFTP，`remote_session_close` 已完整收尾；SFTP 没打开时后续调用自然返回 `SFTP_NOT_OPEN`，本轮不加重开通道。
+- 新增 `core/src/ai/tools/remote_sftp.rs`（六工具参数归一化 + 结果裁剪 + 单测）；`mod.rs` 加六个常量 / 六个 `ToolDefinition` / 六条 `call()` 分支 / 工具面存在性测试。
+- 新增 `app/src/core/dispatch/remote_sftp.rs` 处理 `remote.sftp_list|read|write|mkdir|remove|rename`。偏差：不另设 `remote_sftp::handle()` 挂到 `session()`，而是 `remote::handle()` 增六条委派分支（与 RDP 委派同构）；`dispatch/mod.rs` 只加 `mod remote_sftp;` 声明与一条贯通测试。`app/src/core/sftp.rs` 抽出稳定错误码映射，新增 `to_tool_error` 返回 `ToolError::api`（不是拼字符串命令错误），`to_command_error` 直接复用 `error_code`。
+- `write`：`text` 便捷入参在工具层转 `dataBase64`；`text` 与 `dataBase64` 同时给出报错；工具层校验 base64 合法性与 ≤256 KiB，派发层再权威解码一次，不静默截断。`read` 文本预览按 `result_page_bytes` 截断。
+- `ssh_close` 补一段幂等关闭 SFTP（warn-only），与 `session_close` 口径一致（后者原有，不重复添加）；`remote.rs` 另补 `opt_bool` / `req_bool` 两个参数助手并更新头注释。`remote_sftp.rs` 的 `modifiedUnixMs` 钳成非负 `u64`，与 Tauri 命令层契约一致。
+- 审计维持项目现状：只走 `tracing`（`REMOTE_LOG_TARGET`），成功 info / 失败 warn，不引入新审计子系统、不引入确认弹窗 / 审批 / 接管锁。
+- 质量门（全部通过）：`cargo fmt --check` 退出 0；`cargo clippy` 退出 0（仅 specter 既有告警，无 core/app 报错）；裸 `cargo check` 退出 0；`cargo test -p smartlink-core --lib -- --test-threads=1` 2356 passed / 0 failed（含 definitions_include_sftp_tools）；`cargo test -p smartlink-app --lib -- --test-threads=1` 103 passed / 0 failed（含 session_remote_sftp_list_reaches_sftp_layer）。
+- 状态：已完成。偏差见上：六条 SFTP 命令由 `remote::handle()` 委派，不另起 `remote_sftp::handle()`；`to_tool_error` 返回 `ToolError::api`；`ssh_close` 幂等关 SFTP。修一处 E0782：`tracing::info!` 宏内写 `Value::as_u64` 会与 `tracing::field::Value` 撞名，改为宏外先取 `result_bytes` 再入宏。最终 commit hash 见交付说明，不在文档内预填。
