@@ -2943,4 +2943,19 @@ test result: ok · 29.87s
 - 调用方零改动：`app/src/core/dispatch/remote_rdp.rs:158` 与 `master/src-tauri/src/commands/remote_session.rs:335` 的 `encode_frame_jpeg(&frame, quality)` 依赖 `&Arc<RdpFrame>` 自动 Deref；`core/examples/rdp_resize_probe.rs:133` 走 `RdpConnection::next_frame`，不经过连接表。
 - 测试：既有 5 处 `Some(frame)` 全部包 `Arc::new`；新增 `peek_and_frame_share_same_buffer`（`core/src/remote/rdp_registry.rs:641`），断言 `Arc::ptr_eq(&peeked, &delivered)`，把「共享而不复制」钉成回归用例。
 - 质量门：`cargo fmt --check`、裸 `cargo check`、`cargo clippy`（仅 specter 既有 27 条）通过；`cargo test -p smartlink-core --lib -- --test-threads=1` 2380 passed（基线 2379 +1）、`-p smartlink-app` 103 passed、`-p master` 75 passed。
-- 状态：§11.105 的 `peek_frame` 遗留清零。画面性能专项后续只剩「前端轮询节奏 / JPEG 编码复用」这类独立课题，本轮不涉。
+- 状态：§11.105 的 `peek_frame` 遗留清零。画面性能专项后续只剩「前端轮询节奏 / JPEG 编码复用」，JPEG 编码复用已修（见 §11.108），前端轮询节奏仍为独立课题。
+
+### 11.108 第一百二十轮 · JPEG 编码复用（2026-11-27）
+
+- 工单：「JPEG 编码器复用」。承接 §11.107 末句：RDP 画面按 66 ms 轮询，每帧先在 `frame_jpeg` 里逐像素把 RGBA 摊成 RGB（1080p 约 6 MB 分配 + 200 万次 push），再交给 `JpegEncoder::encode`，输出 `Vec` 又从 0 扩到数百 KB。目标是消掉这两笔每帧成本，且输出必须与旧路径逐字节一致。
+- 关键发现（`image` 0.25.9 源码）：`src/codecs/jpeg/encoder.rs:533` 的 `encode_image<I: GenericImageView>` 接受 `Rgba8`（:615 分支进 `encode_rgb`，`:884` 的 `rgb_to_ycbcr` 用 `pixel.to_rgb().0` 直接丢 alpha）；`src/images/buffer.rs:680` 的 `ImageBuffer::from_raw` 只要求 `Container: Deref<Target = [u8]>`，因此 `ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(w, h, &frame.rgba)` 可以直接借帧缓冲零拷贝组图。`encode`(Rgb8) 本身也是内部包成 `ImageBuffer` 再走 `encode_image`，所以两条路径输出逐字节相同。`JpegEncoder` 按值持有 writer（:372），无法跨帧换目标缓冲，但它每次新建的 `components` / `tables` 只有 3+2 个元素，池化无意义——真正值得复用的只有输出 `Vec`。
+- 改动（4 个 Rust 文件）：
+  - `core/src/image_encode.rs` 新增 `encode_jpeg_rgba_into(rgba, width, height, quality, out)`：先按 `width*height*4` 校验长度（不符报 `INVALID_ARGS` 且不动 `out`），再零拷贝组 `ImageBuffer<Rgba<u8>, &[u8]>`，`out.clear()` 后 `JpegEncoder::new_with_quality(&mut *out, quality).encode_image(&view)`；新增 `RGBA_CHANNEL_COUNT = 4` 常量。原 `encode_jpeg` / `encode_png` / `prepare` 不动。
+  - `core/src/remote/rdp/frame_jpeg.rs` 新增 `encode_frame_jpeg_into(frame, quality, out)`，保留 `INVALID_FRAME:` 前缀与长度校验，改调上面的函数；原 `encode_frame_jpeg` 变成 `Vec::new()` + into 的薄包装，签名、既有 2 条单测、`rdp_registry` re-export 与两处调用全部不变。删掉不再使用的 `RGB_CHANNEL_COUNT` / `RED_INDEX` / `GREEN_INDEX` / `BLUE_INDEX` 与 `image::RgbImage` 依赖。
+  - `app/src/core/dispatch/remote_rdp.rs`（AI 工具取帧）：`thread_local! { static JPEG_OUT: RefCell<Vec<u8>> }`，在 `spawn_blocking` 的同一工作线程里完成「编码 → base64」，缓冲留在槽位里等下一帧；日志仍记原始 JPEG 字节数（`bytes = jpeg_bytes`），不再算 base64 长度。
+  - `master/src-tauri/src/commands/remote_session.rs`（GUI 取帧）：改走 `encode_frame_jpeg_into`，但输出缓冲每次新建——`tauri::ipc::Response::new` 必须拿走 `Vec` 所有权，跨帧复用做不到；本路径省掉的是 6 MB RGB 暂存，输出分配保持原样，注释已写明原因。
+  - `core/src/remote/rdp_registry.rs` 追加 `pub use encode_frame_jpeg_into`，命令层路径口径不变。
+- 测试增量（core lib 2380 → 2385，+5）：`encode_jpeg_rgba_into_clears_output`（复用槽位连编两次字节一致）、`encode_jpeg_rgba_into_matches_rgb_path`（与 `encode_jpeg(RgbImage)` 逐字节相等）、`encode_jpeg_rgba_into_rejects_wrong_length`（报错且不动缓冲）、`encode_frame_jpeg_into_reuses_buffer`（复用缓冲结果 == 旧路径）、`encode_frame_jpeg_into_keeps_buffer_on_invalid_frame`（校验先于 clear）。既有 `frame_jpeg` 2 条与 `image_encode` 全部用例保持绿。
+- 收益口径：1080p 每帧省一次 ≈5.93 MB 的 RGB 分配与 200 万次 push（4K 为 23.7 MB）；按 15 帧/秒计是每秒近百 MB 级的内存搬运，编码输出与之前逐字节相同，前端画面不变。
+- 质量门：`cargo fmt --check`、裸 `cargo check`、`cargo clippy`（仅 specter 既有 27 条告警，其余包零告警）通过；`cargo test -p smartlink-core --lib -- --test-threads=1` 2385 passed、`-p smartlink-app --lib -- --test-threads=1` 103 passed、`-p master --lib` 75 passed。
+- 状态：画面性能专项的「JPEG 编码复用」收口；仅剩「前端轮询节奏」独立课题（改 `RdpCanvas.tsx` 的 66 ms 间隔，需先定静止画面与动效的节流策略），本轮不涉。

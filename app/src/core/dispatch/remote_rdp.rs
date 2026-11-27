@@ -4,6 +4,8 @@
 //! SSH 的打开与读写仍留在 `remote.rs`，这里只服务图形桌面。三条命令同时
 //! 给 AI 工具层与 Tauri 命令层使用，规则只有一份。
 
+use std::cell::RefCell;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
@@ -12,7 +14,7 @@ use smartlink_core::ai::types::ToolError;
 use smartlink_core::image_encode::{DEFAULT_JPEG_QUALITY, MAX_JPEG_QUALITY, MIN_JPEG_QUALITY};
 use smartlink_core::remote::input::RdpInputEvent;
 use smartlink_core::remote::rdp::RdpConnectOptions;
-use smartlink_core::remote::rdp_registry::{RDP_FRAME_PENDING, encode_frame_jpeg};
+use smartlink_core::remote::rdp_registry::{RDP_FRAME_PENDING, encode_frame_jpeg_into};
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, SessionState};
 
 use super::Core;
@@ -33,6 +35,15 @@ const DEFAULT_HEIGHT: u16 = 720;
 /// 目标 id 与会话号都从 1 开始；0 保留为「未分配」哨兵，避免误命中空行。
 const MIN_TARGET_ID: i64 = 1;
 const MIN_SESSION_ID: u64 = 1;
+
+thread_local! {
+    /// 阻塞线程池里每个工作线程复用的 JPEG 输出缓冲。
+    ///
+    /// `spawn_blocking` 的工作线程长期存活，槽位里最多留一帧 JPEG（1080p 约
+    /// 0.2–0.6 MB），远小于原先每帧 6 MB 的 RGB 暂存；换来的是不再每帧重新
+    /// 扩容。这里不预分配容量，首帧自然长到位后一直复用。
+    static JPEG_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 /// 打开一条 RDP 会话，回包必带数字 `sessionId`。
 ///
@@ -155,22 +166,28 @@ pub(super) async fn rdp_frame(core: &Core, params: &Value) -> Result<Value, Tool
     let height = frame.height;
     let sequence = frame.sequence;
     // JPEG 编码是纯 CPU 活，放阻塞线程池，避免 720p 一帧把 IPC 运行时卡住。
-    let bytes = tokio::task::spawn_blocking(move || encode_frame_jpeg(&frame, quality))
-        .await
-        .map_err(|error| {
-            ToolError::api("RDP_ENCODE_FAILED", format!("帧编码任务异常退出：{error}"))
-        })?
-        .map_err(|error| ToolError::api("RDP_ENCODE_FAILED", format!("帧编码失败：{error}")))?;
+    // 编码与 base64 都在同一个工作线程里完成，输出缓冲按线程复用，不每帧重新分配。
+    let (base64, jpeg_bytes) = tokio::task::spawn_blocking(move || {
+        JPEG_OUT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            encode_frame_jpeg_into(&frame, quality, &mut slot)?;
+            let jpeg_bytes = slot.len();
+            Ok::<(String, usize), String>((BASE64.encode(&*slot), jpeg_bytes))
+        })
+    })
+    .await
+    .map_err(|error| ToolError::api("RDP_ENCODE_FAILED", format!("帧编码任务异常退出：{error}")))?
+    .map_err(|error| ToolError::api("RDP_ENCODE_FAILED", format!("帧编码失败：{error}")))?;
     tracing::debug!(
         target: REMOTE_LOG_TARGET,
         session_id,
         sequence,
-        bytes = bytes.len(),
+        bytes = jpeg_bytes,
         "RDP 取帧"
     );
     Ok(json!({
         "mime": "image/jpeg",
-        "base64": BASE64.encode(&bytes),
+        "base64": base64,
         "width": width,
         "height": height,
         "sequence": sequence,

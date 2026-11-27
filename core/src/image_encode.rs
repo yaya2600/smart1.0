@@ -34,6 +34,9 @@ pub const MAX_JPEG_QUALITY: u8 = 95;
 /// 由 agent 决定，卡不住；能卡住的是我们要送进模型或编码器的那一版。
 pub const MAX_OUTPUT_EDGE: u32 = 4096;
 
+/// RGBA 每像素字节数：红、绿、蓝、alpha 各占 1 字节。
+const RGBA_CHANNEL_COUNT: usize = 4;
+
 /// 裁剪区域，坐标以原图像素为准，左上角为原点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
@@ -185,6 +188,41 @@ pub fn encode_jpeg(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, ToolError> {
     Ok(bytes)
 }
 
+/// 把 RGBA 像素编码成 JPEG，输出写进调用方给的缓冲。
+///
+/// JPEG 没有 alpha 通道：`image` 的编码器收到 `Rgba8` 输入时会逐像素
+/// `to_rgb()` 丢掉 alpha，所以输出与「先转成 RGB 再按 Rgb8 编码」逐字节一致。
+/// 差别只在内存：不再为每帧分配并填充一整块 RGB 暂存（1080p 约 6 MB，
+/// 按 15 帧/秒轮询就是每秒近百 MB 的分配与搬运）。
+///
+/// `out` 先 `clear()` 再写：保留容量供下一帧复用，避免每帧从 0 扩容到
+/// 数百 KB 的反复 realloc；帧长度不对时直接报错，不动 `out` 原有内容。
+/// 质量参数由入口校验，这里不再夹取。
+pub fn encode_jpeg_rgba_into(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+    out: &mut Vec<u8>,
+) -> Result<(), ToolError> {
+    // 宽高在 RDP 入口受过单边上限约束（≤ 4096），乘积不会溢出 usize。
+    let expected = width as usize * height as usize * RGBA_CHANNEL_COUNT;
+    if rgba.len() != expected {
+        return Err(ToolError::invalid(format!(
+            "RGBA 缓冲长度 {} 与 {width}x{height} 不符（应为 {expected}）",
+            rgba.len()
+        )));
+    }
+    // 长度已严格校验，`from_raw` 不会返回 None；仍按错误处理而不是 unwrap。
+    let view = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, rgba)
+        .ok_or_else(|| ToolError::api("INVALID_FRAME", "RGBA 缓冲尺寸与桌面尺寸不匹配"))?;
+    out.clear();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut *out, quality);
+    encoder
+        .encode_image(&view)
+        .map_err(|error| ToolError::api("IMAGE_ENCODE_FAILED", format!("JPEG 编码失败：{error}")))
+}
+
 /// 把 RGB 像素编码成 PNG。
 ///
 /// RDP 取帧和「要看得清」的截图走这里：PNG 无损，界面文字不会因为
@@ -273,5 +311,51 @@ mod tests {
         let decoded = image::load_from_memory_with_format(&bytes, ContainerFormat::Png)
             .expect("刚编码的 PNG 应能解码");
         assert_eq!((decoded.width(), decoded.height()), (8, 6));
+    }
+
+    /// 复用的输出缓冲必须每次先清空：同一张图连编两次，字节完全一致。
+    #[test]
+    fn encode_jpeg_rgba_into_clears_output() {
+        let (width, height) = (4u32, 3u32);
+        let rgba: Vec<u8> = (0..width as usize * height as usize * RGBA_CHANNEL_COUNT)
+            .map(|index| (index * 7 % 251) as u8)
+            .collect();
+        let mut out = Vec::new();
+        encode_jpeg_rgba_into(&rgba, width, height, DEFAULT_JPEG_QUALITY, &mut out)
+            .expect("应编码成功");
+        let first = out.clone();
+        encode_jpeg_rgba_into(&rgba, width, height, DEFAULT_JPEG_QUALITY, &mut out)
+            .expect("应编码成功");
+        assert_eq!(out, first, "复用缓冲不得残留上一帧字节");
+    }
+
+    /// 直接吃 RGBA 与「先转 RGB 再编码」必须逐字节一致（alpha 被丢弃）。
+    #[test]
+    fn encode_jpeg_rgba_into_matches_rgb_path() {
+        let (width, height) = (5u32, 4u32);
+        let rgba: Vec<u8> = (0..width as usize * height as usize * RGBA_CHANNEL_COUNT)
+            .map(|index| (index * 13 % 251) as u8)
+            .collect();
+        let mut direct = Vec::new();
+        encode_jpeg_rgba_into(&rgba, width, height, DEFAULT_JPEG_QUALITY, &mut direct)
+            .expect("应编码成功");
+
+        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+        for pixel in rgba.chunks_exact(RGBA_CHANNEL_COUNT) {
+            rgb.extend_from_slice(&pixel[..3]);
+        }
+        let image = RgbImage::from_raw(width, height, rgb).expect("长度正确应组图成功");
+        let legacy = encode_jpeg(&image, DEFAULT_JPEG_QUALITY).expect("应编码成功");
+        assert_eq!(direct, legacy, "RGBA 直编必须与先转 RGB 逐字节一致");
+    }
+
+    /// 长度不符要拒绝，且不能动调用方缓冲里已有的内容。
+    #[test]
+    fn encode_jpeg_rgba_into_rejects_wrong_length() {
+        let mut out = b"keep".to_vec();
+        let error = encode_jpeg_rgba_into(&[0u8; 7], 2, 2, DEFAULT_JPEG_QUALITY, &mut out)
+            .expect_err("长度不符应报错");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(out, b"keep", "校验失败不得清空或改写输出缓冲");
     }
 }

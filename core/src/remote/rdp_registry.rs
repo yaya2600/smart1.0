@@ -27,6 +27,8 @@ use crate::remote::rdp::{RdpConnectOptions, RdpConnection, RdpFrame, RdpPointer}
 /// 命令层按全路径 `remote::rdp_registry::encode_frame_jpeg` 引用；
 /// 实现搬到 `rdp::frame_jpeg` 后保持这条路径不变。
 pub use crate::remote::rdp::frame_jpeg::encode_frame_jpeg;
+/// 复用输出缓冲的版本：高频取帧路径用它，省掉每帧一次输出缓冲扩容。
+pub use crate::remote::rdp::frame_jpeg::encode_frame_jpeg_into;
 
 /// 单次等帧的超时：既决定空闲时的 CPU 占用，也决定首帧最多晚多久被取到。
 ///

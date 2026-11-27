@@ -331,11 +331,16 @@ pub async fn remote_frame(
 
     // JPEG 编码是纯 CPU 活，放阻塞线程池，避免一帧 720p 的编码卡住 IPC 运行时。
     // 编码入口留在 core：master 不依赖 image crate，两处读屏共用同一条编码路径。
+    // 这里每次都新建输出缓冲：`Response` 要向 IPC 交出所有权，不像 AI 取帧
+    // 那样能跨帧复用；省掉的是每帧 6 MB 的 RGB 暂存，输出分配保持原样。
     let bytes = tauri::async_runtime::spawn_blocking(move || {
-        smartlink_core::remote::rdp_registry::encode_frame_jpeg(
+        let mut bytes = Vec::new();
+        smartlink_core::remote::rdp_registry::encode_frame_jpeg_into(
             &frame,
             smartlink_core::image_encode::DEFAULT_JPEG_QUALITY,
-        )
+            &mut bytes,
+        )?;
+        Ok::<Vec<u8>, String>(bytes)
     })
     .await
     .map_err(|error| format!("RDP_ENCODE_FAILED: 帧编码任务异常退出：{error}"))?
