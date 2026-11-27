@@ -1,17 +1,6 @@
 /* 远程控制页样式：协议标签、目标卡片、右侧详情、表单与删除确认。
    颜色只取 index.css 的语义 token，不在本文件写死色值。 */
 
-.remote-page {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-/* 顶部协议标签 */
-.remote-tabstrip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
 .remote-tabstrip .remote-tab {
   min-width: 56px;
 }
@@ -19,16 +8,6 @@
   background: var(--accent-soft);
   border-color: var(--accent-line);
   color: var(--accent-strong);
-}
-
-/* 左右分栏：左窄（目标）右宽（详情） */
-.remote-split {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
-  gap: 12px;
-  padding: 12px 16px 16px;
 }
 
 /* 单栏：标题栏 + 内容体 */
@@ -429,22 +408,6 @@
   overflow-wrap: anywhere;
 }
 
-/* 窄屏：分栏改为上下堆叠，列表在上、详情在下 */
-@media (max-width: 900px) {
-  .remote-split {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(200px, 44vh) minmax(260px, 1fr);
-    overflow: auto;
-  }
-}
-
-/* 详情 / 会话 视图切换 */
-.remote-view-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 /* 已打开会话：标签条 + 画面舞台 */
 .remote-session-tabs {
   flex: none;
@@ -598,51 +561,3 @@
   }
 }
 
-/* ============================================================
-   会话全屏：把远程页抬成覆盖内容区的整窗层。
-   上下留出 52px 标题栏与 30px 状态栏：窗口是无边框自绘的，标题栏同时是
-   拖拽区与最小化 / 最大化 / 关闭三键，整窗盖住就变成移不动也关不掉。
-   层级 z-index 75：高于窄屏抽屉态侧栏（70），低于对话框遮罩（80）与 Toast（140）。
-   ============================================================ */
-.remote-page.is-fullscreen {
-  position: fixed;
-  top: 52px;
-  bottom: 30px;
-  left: 0;
-  right: 0;
-  z-index: 75;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  background: var(--surface);
-}
-/* 只留「退出全屏」：协议标签、新建入口与左侧目标栏在全屏下都没有可用目标 */
-.remote-page.is-fullscreen .panel-head .remote-tabstrip,
-.remote-page.is-fullscreen .remote-create-btn,
-.remote-page.is-fullscreen .remote-split > .remote-pane:first-child {
-  display: none;
-}
-/* 会话栏头只剩「已打开会话」标题与详情/会话切换；全屏没有左栏，详情是死路，整行省掉 */
-.remote-page.is-fullscreen .remote-pane-head {
-  display: none;
-}
-.remote-page.is-fullscreen .panel-head {
-  padding: 8px 14px;
-}
-.remote-page.is-fullscreen .remote-split {
-  grid-template-columns: minmax(0, 1fr);
-  /* 覆盖窄屏媒体查询里的上下两行布局，全屏只有一行 */
-  grid-template-rows: minmax(0, 1fr);
-  gap: 0;
-  padding: 0;
-  overflow: hidden;
-}
-.remote-page.is-fullscreen .remote-pane {
-  border: 0;
-  border-radius: 0;
-  background: var(--surface);
-}
-/* 内容体在全屏里正好铺满，不保留详情视图那种可滚动行为 */
-.remote-page.is-fullscreen .remote-pane-body {
-  overflow: hidden;
-}

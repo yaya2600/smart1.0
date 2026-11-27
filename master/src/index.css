@@ -672,18 +672,14 @@ svg {
   display: flex;
   align-items: center;
   gap: 7px;
-  /* 会话总览工具区一行要塞「仅在线 + 搜索 + 新建会话」，多出的按钮位还给搜索框 */
-  width: 200px;
+  /* 工具区固定「仅在线 + 搜索 + + 会话」三件：搜索框定宽 168px，不参与伸缩 */
+  width: 168px;
   height: 32px;
   padding: 0 9px;
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
   transition: background 0.15s;
-}
-/* 聚焦只提亮底色：再画描边和光晕会让工具栏在点击瞬间跳一下 */
-.search-box:focus-within {
-  background: var(--surface);
 }
 .search-box .od-icon {
   color: var(--text-3);
@@ -709,8 +705,8 @@ svg {
   color: #6b7a90;
 }
 
-/* 会话总览页头固定单行：页签 + 仅在线 + 搜索 + 新建会话。
-   中间栏宽度会被右侧 AI 面板压窄，这里禁止折行，只让搜索框吸收剩余宽度；
+/* 会话总览页头固定单行：页签 + 仅在线 + 搜索 + + 会话。
+   中间栏宽度会被右侧 AI 面板压窄，这里禁止折行；搜索框定宽并允许工具区整体右对齐，
    其余元素保持不收缩，避免页签文字被挤成两行。 */
 .sessions .panel-head {
   flex-wrap: nowrap;
@@ -723,6 +719,8 @@ svg {
 }
 .sessions .tools {
   flex: 1 1 auto;
+  /* 工具区右对齐：页签占左侧，仅在线 / 搜索 / + 会话贴右缘，一行不折行 */
+  justify-content: flex-end;
   flex-wrap: nowrap;
   width: auto;
   min-width: 0;
@@ -741,9 +739,9 @@ svg {
   gap: 6px;
 }
 .sessions .search-box {
-  flex: 1 1 120px;
-  width: auto;
-  min-width: 84px;
+  flex: 0 0 168px;
+  width: 168px;
+  min-width: 168px;
 }
 
 /* ── 会话表格 ───────────────────────────────────────────────── */
@@ -5561,21 +5559,6 @@ svg {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-/* ── 会话总览内嵌远程目标面板 ───────────────────────────────── */
-/* 远程页签内容铺满表格区：面板自身滚动，避免把 panel-head 顶出视口 */
-.overview-remote {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  padding: 12px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-/* Pane 在总览里要撑开剩余高度，否则目标卡片一多就只滚动内层小框 */
-.overview-remote .remote-pane {
-  flex: 1 1 auto;
-}
 /* SSH / RDP 页签配色：与会话页签同规则，计数跟着页签色 */
 .seg[data-tab="ssh"] {
   color: #2c7a5a;
@@ -5588,4 +5571,112 @@ svg {
 }
 .seg[data-tab="rdp"] .seg-count {
   color: #8b4a9c;
+}
+/* ── 统一列表：会话与 SSH / RDP 同表，右侧会话坞就地开终端 / 桌面 ── */
+.overview-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.overview-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 打开会话坞：主列表收窄，终端 / 画面占 44% 宽，键鼠操作时列表仍可见 */
+.overview-split.is-dock {
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 44%);
+}
+.overview-dock {
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+.overview-dock-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--navy);
+}
+.overview-dock-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+/* SessionPane 自带左右分栏；在坞里撑满整块而不是按内容高度收缩 */
+.overview-dock-body > * {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* 全屏：抬成覆盖内容区的整窗层，上下让出 52px 标题栏与 30px 状态栏 */
+.overview-split.is-full {
+  position: fixed;
+  top: 52px;
+  bottom: 30px;
+  left: 0;
+  right: 0;
+  z-index: 75;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  background: var(--surface);
+}
+.overview-split.is-full .overview-main {
+  display: none;
+}
+.overview-split.is-full .overview-dock {
+  border-left: 0;
+}
+.overview-split.is-full .overview-dock-head {
+  padding-right: 14px;
+}
+/* 窄屏 / 分栏太挤：改为上下堆叠，列表在上、会话坞在下 */
+@media (max-width: 1100px) {
+  .overview-split.is-dock {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(220px, 46vh) minmax(260px, 1fr);
+  }
+  .overview-split.is-dock .overview-dock {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .overview-split.is-full {
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+/* 远程目标行：没有勾选位，用等宽占位保持与 Agent 行同列对齐 */
+.col-id-check-placeholder {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+.session-row.is-remote .col-id .cell-secondary {
+  color: var(--text-3);
+}
+.remote-row-tail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.remote-row-last-used {
+  min-width: 0;
+}
+.remote-row-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }

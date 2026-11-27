@@ -106,7 +106,7 @@ export function SessionPane({
     return (
       <EmptyState
         title="还没有打开的会话"
-        description="在目标详情里点击「连接」，会话会出现在这里。"
+        description="在列表里点「连接」，会话会出现在这里。"
       />
     );
   }

@@ -1,12 +1,14 @@
-// 首页会话表格：表头（含全选）、数据行、空态三块。
-// 表格与空态互斥显示，由父组件传入的 isEmpty 切换 table-wrap 的 is-empty 类。
+// 首页统一会话表格：表头（含全选）、Agent 行、SSH / RDP 目标行、空态四块。
+// 一张表同时渲染两类行：Agent 会话按页分页，远程目标固定排在会话之后、不参与分页。
 // 表格只负责把筛选结果排成 DOM，不读全局状态也不发请求。
 import type { SessionRecord } from "../../../lib/sessionTypes";
+import type { RemoteTarget } from "../../../lib/remoteApi";
 import type { FilterState, SortKey } from "../../../lib/sessionFilter";
 import type { BatchSelection } from "../../../lib/useBatchSelection";
 import { IconSortArrow } from "../../../components/icons";
 import { SessionRow } from "../../../components/SessionPanel";
 import { HEADER_COLUMNS } from "./constants";
+import { RemoteTargetRow } from "./RemoteTargetRow";
 import { ariaSort } from "./helpers";
 import { EmptyStateBlock, type EmptyStateView } from "./EmptyState";
 import { Table, TableHeader, TableBody, TableRow, TableHead } from "../../../components/ui/table";
@@ -25,17 +27,27 @@ export interface OverviewTableProps {
   someVisibleSelected: boolean;
   /** 批量选择状态与操作 */
   selection: BatchSelection;
-  /** 当前页的数据行 */
+  /** 当前页的 Agent 行 */
   paged: SessionRecord[];
+  /** 命中筛选的远程目标（不参与分页，固定排在 Agent 行之后） */
+  targets: RemoteTarget[];
   /** 详情抽屉当前打开的会话 id */
   selectedId: string | null;
   /** 打开某行详情 */
   openRow: (row: SessionRecord) => void;
+  /** 就地连接某个远程目标 */
+  onConnectRemote: (target: RemoteTarget) => void;
+  /** 打开目标编辑弹窗 */
+  onEditRemote: (target: RemoteTarget) => void;
+  /** 打开目标删除确认 */
+  onDeleteRemote: (target: RemoteTarget) => void;
+  /** 正在发起连接的目标 id */
+  connectingId: number | null;
   /** 会话加载错误原文（空态 title 提示用） */
   error: string | null;
   /** 空态内容 */
   emptyState: EmptyStateView;
-  /** 是否显示空态（与表格互斥） */
+  /** 是否显示空态（整张表没有任何行时） */
   isEmpty: boolean;
 }
 
@@ -52,14 +64,18 @@ export function OverviewTable({
   someVisibleSelected,
   selection,
   paged,
+  targets,
   selectedId,
   openRow,
+  onConnectRemote,
+  onEditRemote,
+  onDeleteRemote,
+  connectingId,
   error,
   emptyState,
   isEmpty,
 }: OverviewTableProps) {
   // 空态判定由父级完成：本组件不读加载状态，也不自己判断数据是否为空。
-  // 因此同一个表格既能用于首页，也能用于任何传入筛选结果的位置。
   // 空态与表格共用外层容器，切换时滚动位置与边框样式保持一致。
   // 表格外层容器固定为 table-wrap，is-empty 只是样式开关，不改变 DOM 结构。
   // 这样空态与有数据时滚动条宽度一致，避免切换时表头轻微抖动。
@@ -72,11 +88,8 @@ export function OverviewTable({
         <TableHeader>
           <TableRow>
             {/* 列 key 取列定义里的唯一标识，顺序调整时不会复用错 DOM 节点。 */}
-            {/* 每一列都从同一份列定义生成，列宽与排序键不会各写一遍。 */}
             {HEADER_COLUMNS.map((col) => {
               // 静态列不绑排序事件，避免出现点击无反应的箭头。
-              // 静态列只渲染标题，不参与排序
-              // 静态列通常用于操作位或序号位，不产生 aria-sort 属性。
               if (col.kind === "static") {
                 return (
                   <TableHead key={col.cssClass} className={col.cssClass}>
@@ -121,10 +134,8 @@ export function OverviewTable({
           </TableRow>
         </TableHeader>
         {/* 行组件负责勾选与打开详情，表格本身不直接绑定业务动作。 */}
-        {/* 表体只渲染当前页数据，分页与筛选都在上层完成。 */}
         <TableBody>
           {/* 行 key 使用会话 id；分页切换时 React 能复用相同行的 DOM。 */}
-          {/* 选中态由 selectedId 与选择集合共同决定，行组件不自行读取状态。 */}
           {paged.map((row) => (
             <SessionRow
               key={row.id}
@@ -135,12 +146,22 @@ export function OverviewTable({
               onSelect={selection.toggleRow}
             />
           ))}
+          {/* 远程目标排在会话之后：没有在线 / 睡眠概念，单击行就地开终端 / 桌面。 */}
+          {targets.map((target) => (
+            <RemoteTargetRow
+              key={`remote-${target.id}`}
+              target={target}
+              connectingId={connectingId}
+              onConnect={onConnectRemote}
+              onEdit={onEditRemote}
+              onDelete={onDeleteRemote}
+            />
+          ))}
         </TableBody>
       </Table>
 
       {/* 空态块内部按四种状态各自渲染标题与说明，不在这里拼文案。 */}
       {/* 空态：加载中 / 连接失败 / 暂无会话 / 筛选无结果 */}
-      {/* 空态块与表格互斥；外层 is-empty 只影响边框和最小高度。 */}
       <EmptyStateBlock state={emptyState} error={error} />
       {/* 表格容器保持固定 id，页面滚动定位与样式选择器都依赖它。 */}
     </div>

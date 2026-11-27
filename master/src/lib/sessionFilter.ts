@@ -84,12 +84,14 @@ export function matchesFilter(row: SessionRecord, state: FilterState): boolean {
   // ssh/rdp 页签展示远程目标而不是会话，任何会话都不属于这两个页签
   if (state.tab === "ssh" || state.tab === "rdp") return false;
   if (!matchTab(row, state.tab)) return false;
-  if (state.q) {
+  // 输入框回显保留用户原样大小写，比较时统一归一，避免大写关键词搜不到
+  const q = state.q.trim().toLowerCase();
+  if (q) {
     // 原型搜索 8 个字段拼接后做子串匹配（不含 os/perm/sleep 等可排序列）
     const haystack = [row.id, row.host, row.domain, row.user, row.ip, row.process, row.agent, row.listener]
       .join(" ")
       .toLowerCase();
-    if (!haystack.includes(state.q)) return false;
+    if (!haystack.includes(q)) return false;
   }
   return true;
 }

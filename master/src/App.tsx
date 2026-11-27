@@ -4,7 +4,7 @@
 // 路由用 HashRouter：Tauri 生产环境以 file:// 加载，History 路由不可用。
 // 注意：状态栏与抽屉都在 .app 内部、位于 .shell 之后（原型顺序）。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { HashRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Titlebar } from "./components/Titlebar";
 import { SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
@@ -17,7 +17,6 @@ import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
 import { Logs } from "./pages/Logs";
 import { Loot } from "./pages/Loot";
-import RemotePage from "./pages/remote";
 import SettingsPage from "./pages/settings";
 import { SessionDrawer } from "./components/SessionDrawer";
 import type { SessionRecord } from "./lib/sessionTypes";
@@ -274,8 +273,8 @@ function AppShell() {
           <div className="content">
             <Routes>
               <Route path="/" element={<Overview onOpenDrawer={setDrawerRow} />} />
-              {/* 远程控制深链：从会话总览 SSH / RDP 页签进入，侧栏无对应项 */}
-              <Route path="/remote" element={<RemotePage />} />
+              {/* 旧远程深链：SSH/RDP 已并入会话总览，旧链接重定向回统一列表 */}
+              <Route path="/remote" element={<Navigate to="/" replace />} />
               {/* 交互终端：从会话抽屉进入，侧栏无对应项 */}
               <Route path="/terminal" element={<Terminal initialAgentId={terminalAgentId} />} />
               {/* 文件传输：本地 / 远端双栏 + 传输历史，从会话抽屉进入 */}

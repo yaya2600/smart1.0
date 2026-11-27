@@ -4,7 +4,7 @@ import type { OverviewTab, SortKey } from "../../../lib/sessionFilter";
 
 /**
  * 概览页签定义：前三个是会话系统页签，后两个是远程目标页签。
- * 远程页签不参与会话筛选，页面层改用远程目标列表渲染（见 RemoteTargetsPanel）。
+ * 远程页签不参与会话筛选，页面层改用远程目标行渲染（见 RemoteTargetRow）。
  * 计数不写在这里：会话计数来自 tabCounts，远程计数来自目标列表，渲染时再拼。
  */
 export const OVERVIEW_TABS: { key: OverviewTab; label: string }[] = [

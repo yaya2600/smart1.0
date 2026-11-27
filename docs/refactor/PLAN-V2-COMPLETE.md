@@ -2975,3 +2975,17 @@ test result: ok · 29.87s
 - 测试：`node --experimental-strip-types --test "src/lib/*.test.ts"` 373 → 378 全绿；`node node_modules/typescript/bin/tsc --noEmit` 0 错误。
 - 收益口径：静止时取帧 IPC 从 15 次/秒降到 2 次/秒；有变化时从 15fps 提到 30fps；窗口隐藏时零轮询。
 - 状态：画面性能专项闭环（`peek_frame` 去复制 / JPEG 编码复用 / 前端轮询节奏三项均已落地）。
+
+### 11.110 第一百二十二轮 · 会话与 SSH/RDP 合并单一列表（2026-11-27）
+
+- 工单：SSH、RDP 与 Agent 会话共用一张列表，命令、桌面统一在同一界面，不再分两套页面。
+- 关键发现：原 `/remote` 页自带 `Pane / SplitView / TabStrip / remoteView` 一整套视图层，与首页会话表各维护一份筛选、排序、分页与搜索；用户需要同屏交替看列表与终端/桌面，跳路由会打断键鼠操作，且两套口径迟早漂移。
+- 改动：
+  - 新增 `master/src/lib/overviewRows.ts` 的 `buildOverviewRows(sessions, targets, filter)`，作为唯一过滤/排序出口：全部页签会话在前、远程目标按 `lastUsedAtMs` 倒序（null 沉底、同值按 id 倒序）；SSH / RDP 页签只出对应协议目标；Windows / Linux 页签目标恒为空。
+  - `pages/ai/overview/index.tsx` 合成一张表：页签为「全部会话 / Windows / Linux / SSH / RDP」，`all = 会话数 + 目标数`；分页只作用于 Agent 会话，目标不分页；点目标行不跳路由，直接调 `handleConnect` 把新会话挂到右侧 `overview-dock`，窄屏由 CSS 落到列表下方；`Ctrl+Shift+F` 切换会话坞全屏（焦点在输入框内时忽略，避免抢中文输入）；坞未打开时 `display:none` 而不是卸载，终端不因收起而断连。
+  - `OverviewHeader.tsx` 工具区固定「仅在线 → 搜索 → + 会话」：搜索框 168px 定宽、去掉聚焦描边，页签与开关压缩内边距，整行不折行；`.sessions .tools` 右对齐。
+  - 新增 `OverviewDock.tsx` / `RemoteTargetRow.tsx` / `OverviewRemoteDialogs.tsx` / `useRemoteTargetActions.ts`：目标行 9 列与 `HEADER_COLUMNS` 对齐，行点击 / Enter / Space 连接，Play / 编辑 / 删除均 `stopPropagation`；连接、保存、删除收口到 hook，Toast 沿用三色规约。
+  - 下线 `pages/remote/{Pane,SplitView,TabStrip,index}.tsx`、`remoteView.ts`、`RemoteTargetsPanel.tsx`；`App.tsx` 的 `/remote` 改为 `<Navigate to="/" replace />`，旧书签不失效。`remote.css` 只保留 `SessionPane` 仍在用的 `.remote-tabstrip` 规则，新增 `.overview-*` / `.remote-row-*` 布局（宽屏左右分栏，≤1100px 上下堆叠）。
+  - 搜索口径统一为 `trim + toLowerCase`：`sessionFilter.matchesFilter` 与 `overviewRows.targetMatchesFilter` 同规则，输入框回显保持原样。
+- 测试：新增 `master/src/lib/overviewRows.test.ts` 5 条用例（全部页签顺序、SSH 页签只出 SSH、Windows 页签目标为空、标题/主机/用户名检索大小写不敏感、目标排序规则）；前端 lib 用例 378 → 383 全绿，`tsc --noEmit` 零错误。
+- 状态：合并视图收口；`/remote` 仅保留重定向，页面级旧实现不再存在。
