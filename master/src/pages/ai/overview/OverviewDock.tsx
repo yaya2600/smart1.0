@@ -15,6 +15,8 @@ export interface OverviewDockProps {
   fullscreen: boolean;
   /** 切换全屏 */
   onToggleFullscreen: () => void;
+  /** 远程目标右键「文件管理」时直接落到 SFTP，其余情况默认终端 */
+  initialTab?: "terminal" | "sftp";
 }
 
 /** 渲染会话坞。 */
@@ -24,6 +26,7 @@ export function OverviewDock({
   connecting,
   fullscreen,
   onToggleFullscreen,
+  initialTab,
 }: OverviewDockProps) {
   return (
     <>
@@ -45,6 +48,7 @@ export function OverviewDock({
           preferredSessionId={sessionId}
           onPreferredConsumed={onConsumed}
           connecting={connecting}
+          initialTab={initialTab}
         />
       </div>
     </>

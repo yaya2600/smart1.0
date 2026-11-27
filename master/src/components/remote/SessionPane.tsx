@@ -19,15 +19,18 @@ const STATUS_POLL_INTERVAL_MS = 1000;
  * @param preferredSessionId 页面刚建立会话时传入的 id；变化后立刻选中，切回会话视图也能接上
  * @param onPreferredConsumed 消费掉待选 id，父页置空后不再反复尝试选中一个已被关掉的会话
  * @param connecting 页面正在 remote_open；快照还没回来时先显示骨架，而不是「还没有会话」空态
+ * @param initialTab SSH 会话初始落点：右键「文件管理」时直接开 SFTP，其余默认终端
  */
 export function SessionPane({
   preferredSessionId,
   onPreferredConsumed,
   connecting = false,
+  initialTab = "terminal",
 }: {
   preferredSessionId: number | null;
   onPreferredConsumed: () => void;
   connecting?: boolean;
+  initialTab?: "terminal" | "sftp";
 }) {
   const [sessions, setSessions] = useState<RemoteSessionInfo[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -142,7 +145,14 @@ export function SessionPane({
               }}
             >
               {session.protocol === "ssh" ? (
-                <SshSessionView sessionId={session.sessionId} active={isActive} />
+                <SshSessionView
+                  sessionId={session.sessionId}
+                  active={isActive}
+                  initialTab={initialTab}
+                  // key 带 sessionId 保证每个会话独立，带 initialTab 让父级换落点时重置子视图；
+                  // initialTab 不变时 key 稳定，终端缓冲与 SFTP 目录状态照旧保留。
+                  key={`${session.sessionId}-${initialTab}`}
+                />
               ) : (
                 <RdpCanvas sessionId={session.sessionId} active={isActive} />
               )}
@@ -158,8 +168,17 @@ export function SessionPane({
  * SSH 会话双视图：终端 / SFTP。
  * 两个面板常驻挂载，只用 display 切显隐，终端缓冲与 SFTP 目录状态都不会丢。
  */
-function SshSessionView({ sessionId, active }: { sessionId: number; active: boolean }) {
-  const [sub, setSub] = useState<"terminal" | "sftp">("terminal");
+function SshSessionView({
+  sessionId,
+  active,
+  initialTab,
+}: {
+  sessionId: number;
+  active: boolean;
+  /** 首帧落在哪个子视图；之后用户点标签切换由 setSub 接管 */
+  initialTab: "terminal" | "sftp";
+}) {
+  const [sub, setSub] = useState<"terminal" | "sftp">(initialTab);
   const terminalActive = active && sub === "terminal";
   const sftpActive = active && sub === "sftp";
   return (

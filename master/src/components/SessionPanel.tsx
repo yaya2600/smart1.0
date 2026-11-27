@@ -1,6 +1,7 @@
 // 会话总览页的通用子组件：单行会话（SessionRow）。
 // 会话筛选已收敛为「页签 + 搜索 + 仅在线」，监听器 / 权限两个下拉（FilterMenu）连同样式一并下线。
 // 命名对应原型 pic/index.html：SessionRow ↔ tbody 里的 .session-row 行（原型 body 168-300 行）。
+import type { MouseEvent as ReactMouseEvent } from "react";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { heartbeatGrade, permPillClass } from "../lib/sessionFilter";
 import { TableRow, TableCell } from "./ui/table";
@@ -33,6 +34,7 @@ function accountKind(domain: string): string {
  * @param picked 是否被批量选中
  * @param onOpen 双击 / 回车回调，打开会话
  * @param onPick 单击回调，改变批量选区
+ * @param onContextMenu 右键回调：把「行 + 原始事件」交给父级，由父级负责 preventDefault 与弹菜单
  */
 export function SessionRow({
   row,
@@ -40,6 +42,7 @@ export function SessionRow({
   picked,
   onOpen,
   onPick,
+  onContextMenu,
 }: {
   row: SessionRecord;
   /** 是否为详情抽屉当前打开的会话（行高亮） */
@@ -50,6 +53,8 @@ export function SessionRow({
   onOpen: (row: SessionRecord) => void;
   /** 单击：改变批量选区（ctrl / shift 由调用方从原始事件读出） */
   onPick: (key: string, ctrl: boolean, shift: boolean) => void;
+  /** 右键：把行与事件交给父级；不传则不接管浏览器默认菜单 */
+  onContextMenu?: (row: SessionRecord, event: ReactMouseEvent) => void;
 }) {
   // selected=抽屉当前行，picked=批量选中行；两种高亮可以叠加
   const classes = ["session-row"];
@@ -69,6 +74,8 @@ export function SessionRow({
         // 单击只挪选区：多选后要批量操作，不能顺手把会话打开
         onPick(row.id, event.ctrlKey || event.metaKey, event.shiftKey);
       }}
+      // 右键只上抛事件：preventDefault 与菜单定位归父级，行组件保持无状态
+      onContextMenu={onContextMenu ? (event) => onContextMenu(row, event) : undefined}
       onDoubleClick={() => onOpen(row)}
       onKeyDown={(event) => {
         // 键盘保持原型语义：Enter / Space 打开会话

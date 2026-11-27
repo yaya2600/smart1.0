@@ -1,6 +1,7 @@
 // 统一列表里的远程目标行：8 列与会话表头严格对齐，交互与会话行完全一致。
 // 单击只改选区（Ctrl 切换 / Shift 连选），双击或回车才连接，避免多选时误连。
 // 目标没有进程 / 权限 / 睡眠这类 agent 字段，对应格留「—」；权限列改显示凭据状态。
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { TableCell, TableRow } from "../../../components/ui/table";
 import type { RemoteTarget } from "../../../lib/remoteApi";
 import { formatLastUsedLabel, targetDisplayTitle } from "../../remote/TargetList";
@@ -21,6 +22,8 @@ export interface RemoteTargetRowProps {
   onConnect: (target: RemoteTarget) => void;
   /** 单击：改变批量选区（ctrl / shift 由调用方从原始事件读出） */
   onPick: (key: string, ctrl: boolean, shift: boolean) => void;
+  /** 右键：把目标与事件交给父级；不传则不接管浏览器默认菜单 */
+  onContextMenu?: (target: RemoteTarget, event: ReactMouseEvent) => void;
 }
 
 /** 渲染一条远程目标行（会话表格里的第二种行）。 */
@@ -30,6 +33,7 @@ export function RemoteTargetRow({
   connectingId,
   onConnect,
   onPick,
+  onContextMenu,
 }: RemoteTargetRowProps) {
   const lastUsed = formatLastUsedLabel(target.lastUsedAtMs);
   const busy = connectingId === target.id;
@@ -47,6 +51,8 @@ export function RemoteTargetRow({
       onClick={(event) => {
         onPick(pickKey, event.ctrlKey || event.metaKey, event.shiftKey);
       }}
+      // 与会话行同一契约：右键只上抛，菜单由父级统一渲染
+      onContextMenu={onContextMenu ? (event) => onContextMenu(target, event) : undefined}
       onDoubleClick={() => onConnect(target)}
       onKeyDown={(event) => {
         // 与 Agent 行一致：Enter / Space 触发主操作（连接）

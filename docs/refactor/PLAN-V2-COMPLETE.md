@@ -3061,3 +3061,11 @@ test result: ok · 29.87s
   - `useBatchSelection` / `transferSelection` 规则已满足，无需重写；`visibleKeys` 拼入 `remote-<id>`，让远程行参与同一套区间选，批量条仍只统计 Agent 会话。
   - 远程行同样渲染 `is-picked` 选中态（浅蓝底 + 左侧细条）并带 `aria-selected`，多选时不会「选了没反应」；远程编辑 / 删除在当前版本没有入口，等第 ⑥ 刀右键菜单接回。
   - 验收：`tsc --noEmit`、`vite build`、前端 lib 用例全绿；1366 宽八列无横向滚动；窄屏断点同步改名 `col-procperm`。
+- 第 127 轮落地（2026-11-27）：第 ⑥ 刀「右键菜单 + 活动窗口」接线完成，不新建工作台。
+  - 新增文件：`overview/useDockController.ts`（会话坞开合 / 全屏 / 落点页签 / 最近连接目标 + `Ctrl+Shift+F`）、`overview/useRowActions.ts`（菜单状态与动作分发 + 结束 / 卸载确认状态机）、`overview/OverviewActivity.tsx`（活动窗口，高度 160–420 可拖、可折叠、localStorage 记忆）、`overview/ActivityPanel.tsx`（纯展示）、`overview/RowContextMenu.tsx`（portal + 视口翻转 + Esc / 外点关闭）、`overview/OverviewDialogs.tsx`（批量结束 / 批量卸载 / 远程表单与删除）、`overview/useOverviewData.ts`、`lib/rowMenuItems.ts` + `lib/rowMenuItems.test.ts`。
+  - 右键菜单口径：Agent → 终端管理 / 桌面管理 / 文件管理 / 进程管理，分隔后 结束会话 / 卸载 Agent；SSH → 连接 / 编辑 / 删除 + 终端管理 / 文件管理（文件管理直落 SFTP 页签）；RDP → 连接 / 编辑 / 删除 + 桌面管理。不支持项灰显并写原因（SSH 无桌面、SSH / RDP 无进程、RDP 无文件）。
+  - 活动窗口：挂在 `.overview-main` 底部、表格与页脚之后；左键选中行显示主机详情；远程行给编辑 / 删除，Agent 行给结束 / 卸载；所有打开动作仍走原页面路由或会话坞。
+  - 偏差（相对七刀原方案）：②~⑤ 的 `SessionShell` / `sessionTabs` / `master/src/components/workbench/` 未实现，本轮沿用现有 `OverviewDock` + `SessionPane`（新增 `initialTab`）承载终端 / SFTP；因此 Agent 的终端 / 桌面 / 文件仍是跳原页面，只有 RDP 桌面由 `SessionPane` 按协议渲染 `RdpCanvas`。
+  - 偏差：RDP 文件管理保持灰显（未接驱动器重定向）；活动窗口的「已连接」判定为最近一次连接的目标 id，不是实时会话状态。
+  - `overview/index.tsx` 316 → 271 非空行（会话坞状态整体搬进 `useDockController`）；`App.tsx` 的 `/` 路由补传 `onOpenTerminal` / `onOpenFiles` / `onOpenScreen`。
+  - 验收：`tsc --noEmit`、`vite build`、前端 lib 用例 388 项全绿、`cargo check` 通过。

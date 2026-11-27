@@ -1,6 +1,7 @@
 // 首页统一会话表格：表头、Agent 行、SSH / RDP 目标行、空态四块。
 // 一张表同时渲染两类行：Agent 会话按页分页，远程目标固定排在会话之后、不参与分页。
 // 表格只负责把筛选结果排成 DOM，不读全局状态也不发请求。
+import type { MouseEvent as ReactMouseEvent } from "react";
 import type { SessionRecord } from "../../../lib/sessionTypes";
 import type { RemoteTarget } from "../../../lib/remoteApi";
 import type { FilterState, SortKey } from "../../../lib/sessionFilter";
@@ -40,6 +41,10 @@ export interface OverviewTableProps {
   emptyState: EmptyStateView;
   /** 是否显示空态（整张表没有任何行时） */
   isEmpty: boolean;
+  /** Agent 行右键：把行与事件上抛给页面弹菜单（可选，不传则行不拦截默认菜单） */
+  onContextRow?: (row: SessionRecord, event: ReactMouseEvent) => void;
+  /** 远程行右键：契约同上，交由页面按 ssh / rdp 区分菜单项 */
+  onContextRemote?: (target: RemoteTarget, event: ReactMouseEvent) => void;
 }
 
 // 排序箭头尺寸与原型保持一致，集中成一个常量便于主题调整。
@@ -61,6 +66,8 @@ export function OverviewTable({
   error,
   emptyState,
   isEmpty,
+  onContextRow,
+  onContextRemote,
 }: OverviewTableProps) {
   // 空态判定由父级完成：本组件不读加载状态，也不自己判断数据是否为空。
   // 空态与表格共用外层容器，切换时滚动位置与边框样式保持一致。
@@ -121,6 +128,7 @@ export function OverviewTable({
               picked={selection.selected.has(row.id)}
               onOpen={openRow}
               onPick={selection.toggleRow}
+              onContextMenu={onContextRow}
             />
           ))}
           {/* 远程目标排在会话之后：没有进程 / 睡眠概念，参与同一套多选，双击才连接。 */}
@@ -132,6 +140,7 @@ export function OverviewTable({
               connectingId={connectingId}
               onConnect={onConnectRemote}
               onPick={selection.toggleRow}
+              onContextMenu={onContextRemote}
             />
           ))}
         </TableBody>
