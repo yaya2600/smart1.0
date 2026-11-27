@@ -1,4 +1,4 @@
-// 首页统一会话表格：表头（含全选）、Agent 行、SSH / RDP 目标行、空态四块。
+// 首页统一会话表格：表头、Agent 行、SSH / RDP 目标行、空态四块。
 // 一张表同时渲染两类行：Agent 会话按页分页，远程目标固定排在会话之后、不参与分页。
 // 表格只负责把筛选结果排成 DOM，不读全局状态也不发请求。
 import type { SessionRecord } from "../../../lib/sessionTypes";
@@ -12,7 +12,6 @@ import { RemoteTargetRow } from "./RemoteTargetRow";
 import { ariaSort } from "./helpers";
 import { EmptyStateBlock, type EmptyStateView } from "./EmptyState";
 import { Table, TableHeader, TableBody, TableRow, TableHead } from "../../../components/ui/table";
-import { Checkbox } from "../../../components/ui/checkbox";
 
 // 入参把排序、选择、分页和空态全部显式传入，便于独立测试。
 /** 表格组件入参。 */
@@ -21,10 +20,6 @@ export interface OverviewTableProps {
   filter: FilterState;
   /** 点击可排序列表头 */
   toggleSort: (key: SortKey) => void;
-  /** 当前页是否已全部勾选 */
-  allVisibleSelected: boolean;
-  /** 当前页是否只勾选了一部分（表头画半选态） */
-  someVisibleSelected: boolean;
   /** 批量选择状态与操作 */
   selection: BatchSelection;
   /** 当前页的 Agent 行 */
@@ -33,14 +28,10 @@ export interface OverviewTableProps {
   targets: RemoteTarget[];
   /** 详情抽屉当前打开的会话 id */
   selectedId: string | null;
-  /** 打开某行详情 */
+  /** 双击 / 回车打开某行详情 */
   openRow: (row: SessionRecord) => void;
-  /** 就地连接某个远程目标 */
+  /** 双击 / 回车就地连接某个远程目标 */
   onConnectRemote: (target: RemoteTarget) => void;
-  /** 打开目标编辑弹窗 */
-  onEditRemote: (target: RemoteTarget) => void;
-  /** 打开目标删除确认 */
-  onDeleteRemote: (target: RemoteTarget) => void;
   /** 正在发起连接的目标 id */
   connectingId: number | null;
   /** 会话加载错误原文（空态 title 提示用） */
@@ -60,16 +51,12 @@ const SORT_ICON_CLASS = "i-12 sort-ico";
 export function OverviewTable({
   filter,
   toggleSort,
-  allVisibleSelected,
-  someVisibleSelected,
   selection,
   paged,
   targets,
   selectedId,
   openRow,
   onConnectRemote,
-  onEditRemote,
-  onDeleteRemote,
   connectingId,
   error,
   emptyState,
@@ -80,7 +67,18 @@ export function OverviewTable({
   // 表格外层容器固定为 table-wrap，is-empty 只是样式开关，不改变 DOM 结构。
   // 这样空态与有数据时滚动条宽度一致，避免切换时表头轻微抖动。
   return (
-    <div className={isEmpty ? "table-wrap is-empty" : "table-wrap"} id="tableWrap">
+    <div
+      className={isEmpty ? "table-wrap is-empty" : "table-wrap"}
+      id="tableWrap"
+      onKeyDown={(event) => {
+        // 行首不再有复选框，全选靠 Windows 习惯的 Ctrl+A；
+        // keydown 从某一行冒泡到这里，因此不用单独给容器加焦点。
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+          event.preventDefault();
+          selection.toggleAll();
+        }
+      }}
+    >
       <Table className="session-table" id="sessionTable">
         {/* 列定义与排序键同源：新增列只改 constants.ts 一处。 */}
         {/* 静态列与可排序列在同一个循环里分支，列顺序完全由常量数组决定。 */}
@@ -97,43 +95,22 @@ export function OverviewTable({
                   </TableHead>
                 );
               }
-              // 排序按钮抽成局部变量，第一列可以复用它而不重复写标记。
-              const sortButton = (
-                <button
-                  className={filter.sortKey === col.key ? "th-sort is-sorted" : "th-sort"}
-                  onClick={() => toggleSort(col.key)}
-                >
-                  {col.label}
-                  <IconSortArrow className={SORT_ICON_CLASS} />
-                </button>
-              );
-              // 第一列需要同时容纳全选框与排序按钮，单独包一层 flex。
-              // 第一列内嵌全选框：不新增表格列，避免固定列宽整体重算
-              if (col.key === "id") {
-                return (
-                  <TableHead key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
-                    <div className="th-id-wrap">
-                      {/* 全选框只影响当前页，跨页选择由 selection 集合维护。 */}
-                      <Checkbox
-                        checked={allVisibleSelected ? true : someVisibleSelected ? "indeterminate" : false}
-                        aria-label="全选当前列表"
-                        onCheckedChange={() => selection.toggleAll()}
-                      />
-                      {sortButton}
-                    </div>
-                  </TableHead>
-                );
-              }
-              // 其余可排序列只渲染按钮，列宽由 cssClass 控制。
+              // 可排序列统一一个按钮；会话列也不再包全选框，表格与远程行同构。
               return (
                 <TableHead key={col.key} className={col.cssClass} aria-sort={ariaSort(col.key, filter)}>
-                  {sortButton}
+                  <button
+                    className={filter.sortKey === col.key ? "th-sort is-sorted" : "th-sort"}
+                    onClick={() => toggleSort(col.key)}
+                  >
+                    {col.label}
+                    <IconSortArrow className={SORT_ICON_CLASS} />
+                  </button>
                 </TableHead>
               );
             })}
           </TableRow>
         </TableHeader>
-        {/* 行组件负责勾选与打开详情，表格本身不直接绑定业务动作。 */}
+        {/* 行组件负责选区与打开动作，表格本身不直接绑定业务动作。 */}
         <TableBody>
           {/* 行 key 使用会话 id；分页切换时 React 能复用相同行的 DOM。 */}
           {paged.map((row) => (
@@ -141,20 +118,20 @@ export function OverviewTable({
               key={row.id}
               row={row}
               selected={row.id === selectedId}
-              checked={selection.selected.has(row.id)}
+              picked={selection.selected.has(row.id)}
               onOpen={openRow}
-              onSelect={selection.toggleRow}
+              onPick={selection.toggleRow}
             />
           ))}
-          {/* 远程目标排在会话之后：没有在线 / 睡眠概念，单击行就地开终端 / 桌面。 */}
+          {/* 远程目标排在会话之后：没有进程 / 睡眠概念，参与同一套多选，双击才连接。 */}
           {targets.map((target) => (
             <RemoteTargetRow
               key={`remote-${target.id}`}
               target={target}
+              picked={selection.selected.has(`remote-${target.id}`)}
               connectingId={connectingId}
               onConnect={onConnectRemote}
-              onEdit={onEditRemote}
-              onDelete={onDeleteRemote}
+              onPick={selection.toggleRow}
             />
           ))}
         </TableBody>

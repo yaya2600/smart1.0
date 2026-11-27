@@ -23,15 +23,18 @@ export type HeaderColumn =
   | { kind: "sort"; key: SortKey; label: string; cssClass: string }
   | { kind: "static"; label: string; cssClass: string };
 
-/** 表头九列；kind=sort 渲染排序按钮，kind=static 只渲染标题。 */
+/**
+ * 表头八列；kind=sort 渲染排序按钮，kind=static 只渲染标题。
+ * 「进程 / PID」与「权限」合成一列：这两项永远一起看（提权判断靠进程名 + 权限级别），
+ * 拆两列会让窄屏先丢信息；合并后单行 22% 宽，Agent 与远程目标同构。
+ */
 export const HEADER_COLUMNS: HeaderColumn[] = [
   { kind: "sort", key: "id", label: "会话", cssClass: "col-id" },
   { kind: "sort", key: "host", label: "主机", cssClass: "col-host" },
   { kind: "static", label: "用户", cssClass: "col-user" },
   { kind: "sort", key: "ip", label: "IP 地址", cssClass: "col-ip" },
-  { kind: "static", label: "进程 / PID", cssClass: "col-process" },
+  { kind: "static", label: "进程 · 权限", cssClass: "col-procperm" },
   { kind: "static", label: "操作系统", cssClass: "col-os" },
-  { kind: "static", label: "权限", cssClass: "col-perm" },
   { kind: "sort", key: "sleep", label: "睡眠 / 抖动", cssClass: "col-sleep" },
   { kind: "sort", key: "heartbeat", label: "最后心跳", cssClass: "col-heartbeat" },
 ];

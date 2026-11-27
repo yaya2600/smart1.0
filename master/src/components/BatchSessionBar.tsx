@@ -23,7 +23,7 @@ export function BatchSessionBar({ count, running, onClear, onOpen, onOpenUninsta
     <div className="batch-bar" role="region" aria-label="批量操作">
       <div className="batch-info">
         <span className="batch-count">已选 {count} 项</span>
-        <span className="batch-hint">Ctrl 单击多选，Shift 单击连选；也可勾选行首复选框</span>
+        <span className="batch-hint">Ctrl 单击多选，Shift 单击连选，Ctrl+A 全选当前列表</span>
       </div>
       <div className="batch-actions">
         <Button variant="ghost" type="button" onClick={onClear} disabled={running}>

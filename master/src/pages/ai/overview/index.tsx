@@ -111,13 +111,13 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
     resetPage();
   }, [filter, resetPage]);
 
-  // 批量选择：可见键取「当前页」，全选与 Shift 区间都只作用于这一页
-  const visibleKeys = useMemo(() => paged.map((row) => row.id), [paged]);
+  // 批量选择：Agent 页行 + 远程目标行共用一套选区，Shift 区间可以跨两类行连续。
+  // 远程目标键加 remote- 前缀，避免与数字会话 id 撞车（与 RemoteTargetRow 保持一致）。
+  const visibleKeys = useMemo(
+    () => [...paged.map((row) => row.id), ...rowSet.targets.map((target) => `remote-${target.id}`)],
+    [paged, rowSet.targets],
+  );
   const selection = useBatchSelection(visibleKeys);
-
-  // 表头全选态：当前页全部勾选才算全选，部分勾选显示为 indeterminate
-  const allVisibleSelected = paged.length > 0 && paged.every((row) => selection.selected.has(row.id));
-  const someVisibleSelected = !allVisibleSelected && paged.some((row) => selection.selected.has(row.id));
 
   // 选中的真实会话；筛选变化后 hook 会自动剔除不可见项
   const pickedRows = useMemo(
@@ -242,8 +242,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
           <OverviewTable
             filter={filter}
             toggleSort={toggleSort}
-            allVisibleSelected={allVisibleSelected}
-            someVisibleSelected={someVisibleSelected}
+
             selection={selection}
             paged={paged}
             targets={rowSet.targets}
@@ -255,8 +254,7 @@ export function Overview({ onOpenDrawer }: { onOpenDrawer: (row: SessionRecord) 
                 setDockOpen(true);
               })
             }
-            onEditRemote={(target) => remoteActions.setForm({ mode: "edit", target })}
-            onDeleteRemote={remoteActions.setDeleteTarget}
+
             connectingId={remoteActions.connectingId}
             error={error}
             emptyState={emptyState}

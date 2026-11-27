@@ -787,14 +787,11 @@ svg {
 .session-table th.col-ip {
   width: 11.5%;
 }
-.session-table th.col-process {
-  width: 14%;
+.session-table th.col-procperm {
+  width: 22%;
 }
 .session-table th.col-os {
   width: 13.5%;
-}
-.session-table th.col-perm {
-  width: 8%;
 }
 .session-table th.col-sleep {
   width: 8%;
@@ -1646,14 +1643,11 @@ svg {
   .session-table th.col-ip {
     width: 12.5%;
   }
-  .session-table th.col-process {
-    width: 16%;
+  .session-table th.col-procperm {
+    width: 24.5%;
   }
   .session-table th.col-os {
     width: 14%;
-  }
-  .session-table th.col-perm {
-    width: 8.5%;
   }
   .session-table th.col-heartbeat {
     width: 9.5%;
@@ -1686,11 +1680,8 @@ svg {
   .session-table th.col-ip {
     width: 14%;
   }
-  .session-table th.col-process {
-    width: 18%;
-  }
-  .session-table th.col-perm {
-    width: 10%;
+  .session-table th.col-procperm {
+    width: 28%;
   }
   .session-table th.col-heartbeat {
     width: 14.5%;
@@ -1749,11 +1740,8 @@ svg {
   .session-table th.col-ip {
     width: 17%;
   }
-  .session-table th.col-process {
-    width: 21%;
-  }
-  .session-table th.col-perm {
-    width: 11%;
+  .session-table th.col-procperm {
+    width: 32%;
   }
   .session-table th.col-heartbeat {
     width: 15%;
@@ -1882,7 +1870,7 @@ svg {
   .session-row .col-host {
     grid-column: 1 / -1;
   }
-  .session-row .col-process {
+  .session-row .col-procperm {
     grid-column: 1 / -1;
   }
   .cell-primary {
@@ -4135,30 +4123,11 @@ svg {
 
 /* ============================================================
  * 会话批量选择（2026-10-24）
- * 结构：表头全选框 + 行首复选框 + 选中工具条 + 批量确认弹窗。
+ * 结构：行点击多选（Ctrl 切换 / Shift 连选）+ 选中工具条 + 批量确认弹窗。
  * 只复用现有 token，不新增颜色字面量，保证与首页其他控件同风格。
  * ============================================================ */
 
-/* 表头第一列：复选框与排序按钮同排，高度沿用表头 44px */
-.th-id-wrap {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  height: 100%;
-  min-width: 0;
-}
-.th-id-wrap .th-sort {
-  flex: 1;
-  min-width: 0;
-}
-
-/* 会话列：复选框固定宽度，正文占满剩余空间并允许省略号 */
-.col-id-wrap {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-}
+/* 会话列：不再有复选框，正文直接占满单元格并允许省略号 */
 .col-id-body {
   flex: 1;
   min-width: 0;
@@ -4167,6 +4136,17 @@ svg {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 进程 · 权限合并列：进程名一行，PID 与权限胶囊用 · 分隔排第二行 */
+.procperm-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.procperm-sep {
+  color: var(--text-3);
 }
 
 /* 批量选中态：浅蓝底 + 左侧品牌色细条，与抽屉单行高亮（is-selected）区分 */
@@ -5655,28 +5635,7 @@ svg {
     grid-template-rows: minmax(0, 1fr);
   }
 }
-/* 远程目标行：没有勾选位，用等宽占位保持与 Agent 行同列对齐 */
-.col-id-check-placeholder {
-  flex: none;
-  width: 15px;
-  height: 15px;
-}
+/* 远程目标行：与 Agent 行共用列宽与多选，不再有行内按钮 */
 .session-row.is-remote .col-id .cell-secondary {
   color: var(--text-3);
-}
-.remote-row-tail {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-.remote-row-last-used {
-  min-width: 0;
-}
-.remote-row-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
 }

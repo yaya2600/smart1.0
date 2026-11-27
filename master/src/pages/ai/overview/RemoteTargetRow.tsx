@@ -1,7 +1,6 @@
-// 统一列表里的远程目标行：9 列与会话表头严格对齐，单击行直接就地连接。
-// 目标没有进程 / 睡眠 / 心跳这类 agent 字段，对应格留「—」，避免表格出现空洞。
-import { Pencil, Play, Trash2 } from "lucide-react";
-import { Button } from "../../../components/ui/button";
+// 统一列表里的远程目标行：8 列与会话表头严格对齐，交互与会话行完全一致。
+// 单击只改选区（Ctrl 切换 / Shift 连选），双击或回车才连接，避免多选时误连。
+// 目标没有进程 / 权限 / 睡眠这类 agent 字段，对应格留「—」；权限列改显示凭据状态。
 import { TableCell, TableRow } from "../../../components/ui/table";
 import type { RemoteTarget } from "../../../lib/remoteApi";
 import { formatLastUsedLabel, targetDisplayTitle } from "../../remote/TargetList";
@@ -14,32 +13,41 @@ function protocolLabel(protocol: RemoteTarget["protocol"]): string {
 export interface RemoteTargetRowProps {
   /** 当前行对应的远程目标 */
   target: RemoteTarget;
-  /** 正在发起连接的目标 id；命中时禁用连接按钮，避免连点建出重复会话 */
+  /** 是否被批量选中（与会话行共用同一种浅蓝底高亮） */
+  picked: boolean;
+  /** 正在发起连接的目标 id；命中时行标记 aria-busy，防连点建出重复会话 */
   connectingId: number | null;
-  /** 单击行或连接按钮：就地打开终端 / 桌面 */
+  /** 双击 / 回车：就地打开终端 / 桌面 */
   onConnect: (target: RemoteTarget) => void;
-  /** 打开编辑弹窗 */
-  onEdit: (target: RemoteTarget) => void;
-  /** 打开删除确认 */
-  onDelete: (target: RemoteTarget) => void;
+  /** 单击：改变批量选区（ctrl / shift 由调用方从原始事件读出） */
+  onPick: (key: string, ctrl: boolean, shift: boolean) => void;
 }
 
 /** 渲染一条远程目标行（会话表格里的第二种行）。 */
 export function RemoteTargetRow({
   target,
+  picked,
   connectingId,
   onConnect,
-  onEdit,
-  onDelete,
+  onPick,
 }: RemoteTargetRowProps) {
   const lastUsed = formatLastUsedLabel(target.lastUsedAtMs);
   const busy = connectingId === target.id;
+  // 远程行与 Agent 行共用一套选区，键加 remote- 前缀避免与数字会话 id 撞车。
+  const pickKey = `remote-${target.id}`;
+  // 与会话行同一套选中样式，避免多选时远程行没有视觉反馈。
+  const classes = picked ? "session-row is-remote is-picked" : "session-row is-remote";
   return (
     <TableRow
-      className="session-row is-remote"
+      className={classes}
       tabIndex={0}
+      aria-selected={picked}
       aria-label={`${protocolLabel(target.protocol)} 目标 ${targetDisplayTitle(target)}，${target.host}:${target.port}`}
-      onClick={() => onConnect(target)}
+      aria-busy={busy}
+      onClick={(event) => {
+        onPick(pickKey, event.ctrlKey || event.metaKey, event.shiftKey);
+      }}
+      onDoubleClick={() => onConnect(target)}
       onKeyDown={(event) => {
         // 与 Agent 行一致：Enter / Space 触发主操作（连接）
         if (event.key === "Enter" || event.key === " ") {
@@ -49,17 +57,13 @@ export function RemoteTargetRow({
       }}
     >
       <TableCell className="col-id" data-label="会话">
-        <div className="col-id-wrap">
-          {/* 目标没有批量选择语义，勾选位留空，保持列宽与 Agent 行一致 */}
-          <span className="col-id-check-placeholder" aria-hidden="true" />
-          <div className="col-id-body">
-            <div className="cell-primary session-id">
-              <span className={`remote-proto-badge is-${target.protocol}`}>
-                {protocolLabel(target.protocol)}
-              </span>
-            </div>
-            <div className="cell-secondary">远程目标</div>
+        <div className="col-id-body">
+          <div className="cell-primary session-id">
+            <span className={`remote-proto-badge is-${target.protocol}`}>
+              {protocolLabel(target.protocol)}
+            </span>
           </div>
+          <div className="cell-secondary">远程目标</div>
         </div>
       </TableCell>
       <TableCell className="col-host" data-label="主机">
@@ -76,77 +80,29 @@ export function RemoteTargetRow({
         <div className="cell-primary mono">{target.host}</div>
         <div className="cell-secondary mono">端口 {target.port}</div>
       </TableCell>
-      <TableCell className="col-process" data-label="进程 / PID">
+      <TableCell className="col-procperm" data-label="进程 · 权限">
         <div className="cell-primary">—</div>
-        <div className="cell-secondary">远程目标</div>
+        <div className="cell-secondary">
+          <span className="remote-cred">
+            <span
+              className={target.credentialRef === null ? "remote-cred-dot" : "remote-cred-dot is-ready"}
+              aria-hidden="true"
+            />
+            <span>{target.credentialRef === null ? "未存凭据" : "已存凭据"}</span>
+          </span>
+        </div>
       </TableCell>
       <TableCell className="col-os" data-label="操作系统">
         <div className="cell-primary">{protocolLabel(target.protocol)}</div>
         <div className="cell-secondary">远程会话</div>
-      </TableCell>
-      <TableCell className="col-perm" data-label="权限">
-        <div className="remote-cred">
-          <span
-            className={target.credentialRef === null ? "remote-cred-dot" : "remote-cred-dot is-ready"}
-            aria-hidden="true"
-          />
-          <span>{target.credentialRef === null ? "未存凭据" : "已存凭据"}</span>
-        </div>
       </TableCell>
       <TableCell className="col-sleep" data-label="睡眠 / 抖动">
         <div className="cell-primary">—</div>
         <div className="cell-secondary">—</div>
       </TableCell>
       <TableCell className="col-heartbeat" data-label="最后心跳">
-        <div className="remote-row-tail">
-          <div className="remote-row-last-used">
-            <div className="cell-primary">{lastUsed === null ? "—" : "最近使用"}</div>
-            <div className="cell-secondary mono">{lastUsed ?? "从未使用"}</div>
-          </div>
-          {/* 行内操作与单击行同一语义但各自独立：全部 stopPropagation，避免点编辑却先连上 */}
-          <div className="remote-row-actions">
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              aria-label={`连接 ${targetDisplayTitle(target)}`}
-              title="连接"
-              disabled={busy}
-              onClick={(event) => {
-                event.stopPropagation();
-                onConnect(target);
-              }}
-            >
-              <Play className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              aria-label={`编辑 ${targetDisplayTitle(target)}`}
-              title="编辑"
-              onClick={(event) => {
-                event.stopPropagation();
-                onEdit(target);
-              }}
-            >
-              <Pencil className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="danger-soft"
-              aria-label={`删除 ${targetDisplayTitle(target)}`}
-              title="删除"
-              onClick={(event) => {
-                event.stopPropagation();
-                onDelete(target);
-              }}
-            >
-              <Trash2 className="size-4" />
-            </Button>
-          </div>
-        </div>
+        <div className="cell-primary">{lastUsed === null ? "—" : "最近使用"}</div>
+        <div className="cell-secondary mono">{lastUsed ?? "从未使用"}</div>
       </TableCell>
     </TableRow>
   );
