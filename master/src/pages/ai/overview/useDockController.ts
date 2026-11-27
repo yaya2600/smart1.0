@@ -1,7 +1,8 @@
-// 会话坞状态机：打开 / 全屏 / 落点页签 / 最近连接目标全部收在这里，
-// 让首页只保留列表编排；Ctrl+Shift+F 也在这里注册。
+// 会话坞状态机：打开 / 全屏 / 落点页签 / 最近连接目标 / 工作台里的 Agent 标签，
+// 全部收在这里，让首页只保留列表编排；Ctrl+Shift+F 也在这里注册。
 import { useCallback, useEffect, useState } from "react";
 import type { RemoteTarget } from "../../../lib/remoteApi";
+import type { AgentTab, SubTabId } from "../../../lib/workbenchTabs";
 
 /** 会话坞的初始落点：终端或 SFTP。 */
 export type DockTab = "terminal" | "sftp";
@@ -22,10 +23,18 @@ export function useDockController({ connect }: Options) {
   const [tab, setTab] = useState<DockTab>("terminal");
   // 最近一次连上的目标 id：活动窗口用它区分「已连接 / 未连接」
   const [connectedTargetId, setConnectedTargetId] = useState<number | null>(null);
+  // 工作台里的 Agent 一级标签：右键「终端 / 桌面 / 文件 / 进程管理」都往这里加
+  const [agentTabs, setAgentTabs] = useState<AgentTab[]>([]);
+  // 当前选中的 Agent 标签 id；与 sessionId 二选一，非空表示工作台正显示 Agent
+  const [agentTab, setAgentTab] = useState<string | null>(null);
+  // 当前 Agent 的二级标签落点：右键「桌面管理」打开时直接落到 screen
+  const [agentSub, setAgentSub] = useState<SubTabId>("terminal");
 
   /** 连接远程目标：先定落点页签，再发起 remote_open，成功后把会话挂进坞。 */
   const openTarget = useCallback(
     (target: RemoteTarget, nextTab: DockTab) => {
+      // 远端会话接管工作台：先摘掉 Agent 选中态，避免两个一级标签同时高亮
+      setAgentTab(null);
       setTab(nextTab);
       void connect(target, (nextSessionId) => {
         setSessionId(nextSessionId);
@@ -37,10 +46,58 @@ export function useDockController({ connect }: Options) {
   );
 
   /** 只开终端落点：表格行点击与右键「连接」共用。 */
-  const connectTerminal = useCallback(
-    (target: RemoteTarget) => openTarget(target, "terminal"),
-    [openTarget],
+  const connectTerminal = useCallback((target: RemoteTarget) => openTarget(target, "terminal"), [openTarget]);
+
+  /** 打开某个 Agent 的管理视图：已有标签只更新主机名，不重复追加。 */
+  const openAgent = useCallback((id: string, host: string, sub: SubTabId) => {
+    setAgentTabs((prev) =>
+      prev.some((item) => item.id === id)
+        ? prev.map((item) => (item.id === id ? { ...item, host } : item))
+        : [...prev, { id, host }],
+    );
+    setAgentTab(id);
+    setAgentSub(sub);
+    // 清掉会话选中态：工作台同一时刻只显示一个一级标签
+    setSessionId(null);
+    setOpen(true);
+    // 进程管理没有独立的落点页签，落终端即可；文件管理走 SFTP 语义
+    setTab(sub === "files" ? "sftp" : "terminal");
+  }, []);
+
+  /** 关闭 Agent 标签：只收起视图，绝不向 Agent 下发停机命令。 */
+  const closeAgent = useCallback(
+    (id: string) => {
+      const remaining = agentTabs.filter((item) => item.id !== id);
+      setAgentTabs(remaining);
+      if (agentTab !== id) return;
+      // 回落顺序：还有会话就回会话，否则回最后一条 Agent，都没有就关坞
+      if (sessionId !== null) {
+        setAgentTab(null);
+        return;
+      }
+      if (remaining.length > 0) {
+        setAgentTab(remaining[remaining.length - 1].id);
+        return;
+      }
+      setAgentTab(null);
+      setOpen(false);
+    },
+    [agentTab, agentTabs, sessionId],
   );
+
+  /** 点 Agent 标签：切到它并清掉会话选中态。 */
+  const selectAgentTab = useCallback((id: string) => {
+    setAgentTab(id);
+    setSessionId(null);
+    setOpen(true);
+  }, []);
+
+  /** 关整个会话坞：清空选中态，下次打开不会又落回上次的标签。 */
+  const closeDock = useCallback(() => {
+    setOpen(false);
+    setAgentTab(null);
+    setSessionId(null);
+  }, []);
 
   /** 会话坞消费掉待选 id 后置空，避免重新挂载时反复选中已关闭的会话。 */
   const consumePreferred = useCallback(() => setSessionId(null), []);
@@ -86,5 +143,13 @@ export function useDockController({ connect }: Options) {
     consumePreferred,
     toggleFull,
     splitClass,
+    agentTabs,
+    agentTab,
+    agentSub,
+    selectAgentSub: setAgentSub,
+    openAgent,
+    closeAgent,
+    selectAgentTab,
+    closeDock,
   };
 }

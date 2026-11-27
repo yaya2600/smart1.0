@@ -5957,3 +5957,78 @@ svg {
     padding-left: 8px;
   }
 }
+
+/* 工作台内容舞台：会话层与 Agent 层叠放，同一时刻只有一层可见 */
+.workbench-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.workbench-session-layer {
+  flex: 1 1 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+.agent-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+.agent-pane-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* 内嵌面板去外壳：工作台已经提供边框与标题，内层不再画第二层卡片 */
+.workbench-body .term-panel,
+.workbench-body .screen-panel,
+.workbench-body .files-panel,
+.workbench-body .process-panel {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.workbench-body .panel-head {
+  flex: none;
+}
+/* 进程面板：此前全仓没有这组定义，内嵌与弹窗两种外壳共用 */
+.process-panel {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.process-panel .process-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.process-panel .task-table-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+.process-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-top: 1px solid var(--line);
+}
+.process-count {
+  color: var(--text-3);
+  font-size: 11.5px;
+  white-space: nowrap;
+}

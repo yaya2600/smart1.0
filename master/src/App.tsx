@@ -272,7 +272,10 @@ function AppShell() {
         <main className="main">
           <div className="content">
             <Routes>
-              <Route path="/" element={<Overview onOpenDrawer={setDrawerRow} onOpenTerminal={openTerminal} onOpenFiles={openFiles} onOpenScreen={openScreen} />} />
+              <Route
+                path="/"
+                element={<Overview onOpenDrawer={setDrawerRow} screenUdpEndpoint={screenUdpEndpoint} />}
+              />
               {/* 旧远程深链：SSH/RDP 已并入会话总览，旧链接重定向回统一列表 */}
               <Route path="/remote" element={<Navigate to="/" replace />} />
               {/* 交互终端：从会话抽屉进入，侧栏无对应项 */}

@@ -20,17 +20,21 @@ import { useRemotePane } from "./useRemotePane.ts";
 
 /** 主视图入参。 */
 export interface FileBrowserProps {
+  /** 是否内嵌在工作台：隐藏「返回会话」与目标下拉。 */
+  embedded?: boolean;
+  /** 固定目标：内嵌工作台时由一级标签决定，不再自动挑人。 */
+  fixedAgentId?: string;
   /** 从会话抽屉带入的目标 agent；为空时自动选第一个会话。 */
   initialAgentId?: string;
 }
 
 /** 文件浏览主视图。 */
-export function FileBrowser({ initialAgentId }: FileBrowserProps) {
+export function FileBrowser({ embedded = false, fixedAgentId, initialAgentId }: FileBrowserProps) {
   const navigate = useNavigate();
   const { sessions, error: sessionsError } = useSessions();
 
   // ── 目标 agent 选择：与交互终端同一套自动补齐规则 ──────────────
-  const [agentId, setAgentId] = useState(initialAgentId ?? "");
+  const [agentId, setAgentId] = useState(fixedAgentId ?? initialAgentId ?? "");
   const [agentTouched, setAgentTouched] = useState(false);
   const options = useMemo(
     () => sessions.map((row) => ({ id: row.id, label: row.host, os: row.os })),
@@ -40,6 +44,8 @@ export function FileBrowser({ initialAgentId }: FileBrowserProps) {
 
   // 用户手动选过会话后不再自动纠正，避免下拉框被同步事件弹回去。
   useEffect(() => {
+    // 固定目标由工作台一级标签决定，页面不得再改选
+    if (fixedAgentId) return;
     if (agentTouched) return;
     if (initialAgentId) {
       if (agentId !== initialAgentId) setAgentId(initialAgentId);
@@ -48,7 +54,7 @@ export function FileBrowser({ initialAgentId }: FileBrowserProps) {
     if (options.length === 0) return;
     if (agentId && options.some((option) => option.id === agentId)) return;
     setAgentId(options[0].id);
-  }, [agentId, agentTouched, initialAgentId, options]);
+  }, [agentId, agentTouched, fixedAgentId, initialAgentId, options]);
 
   const localPane = useLocalPane();
   const remotePane = useRemotePane({ agentId, remoteOs });
@@ -99,48 +105,55 @@ export function FileBrowser({ initialAgentId }: FileBrowserProps) {
   });
 
   return (
-    <section className="panel files-panel" aria-label="文件传输">
+    <section
+      className={embedded ? "panel files-panel is-embedded" : "panel files-panel"}
+      aria-label="文件传输"
+    >
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
             <IconFolder className="i-14" /> 文件传输
           </span>
-          <label className="term-agent-picker">
-            <span className="term-agent-label">目标</span>
-            <Select
-              value={agentId || undefined}
-              onValueChange={(value) => {
-                setAgentTouched(true);
-                setAgentId(value);
-              }}
-              disabled={options.length === 0 || transfer.busy !== null}
-            >
-              <SelectTrigger
-                className="h-6 max-w-[240px] border-0 bg-transparent px-1 text-[11.5px]"
-                aria-label="选择目标会话"
+          {fixedAgentId ? null : (
+            <label className="term-agent-picker">
+              <span className="term-agent-label">目标</span>
+              <Select
+                value={agentId || undefined}
+                onValueChange={(value) => {
+                  setAgentTouched(true);
+                  setAgentId(value);
+                }}
+                disabled={options.length === 0 || transfer.busy !== null}
               >
-                <SelectValue placeholder="无可用会话" />
-              </SelectTrigger>
-              <SelectContent>
-                {options.map((option) => (
-                  <SelectItem key={option.id} value={option.id}>
-                    {option.label} ({option.id})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </label>
+                <SelectTrigger
+                  className="h-6 max-w-[240px] border-0 bg-transparent px-1 text-[11.5px]"
+                  aria-label="选择目标会话"
+                >
+                  <SelectValue placeholder="无可用会话" />
+                </SelectTrigger>
+                <SelectContent>
+                  {options.map((option) => (
+                    <SelectItem key={option.id} value={option.id}>
+                      {option.label} ({option.id})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
+          )}
           {sessionsError ? (
             <span className="term-badge is-warn" title={sessionsError}>
               会话同步失败
             </span>
           ) : null}
         </div>
-        <div className="panel-actions">
-          <Button variant="soft" type="button" onClick={() => navigate("/")}>
-            ← 返回会话
-          </Button>
-        </div>
+        {embedded ? null : (
+          <div className="panel-actions">
+            <Button variant="soft" type="button" onClick={() => navigate("/")}>
+              ← 返回会话
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="files-split">

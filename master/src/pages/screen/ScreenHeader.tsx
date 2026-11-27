@@ -72,6 +72,10 @@ export interface ScreenHeaderProps {
   onKeyframe: () => void;
   /** 重建屏幕流。 */
   onRestart: () => void;
+  /** 是否内嵌在工作台：隐藏「返回会话」按钮。 */
+  embedded?: boolean;
+  /** 目标是否由工作台一级标签固定：true 时隐藏目标下拉。 */
+  fixed?: boolean;
 }
 
 /**
@@ -104,6 +108,8 @@ export function ScreenHeader({
   onOpenClipboard,
   onKeyframe,
   onRestart,
+  embedded = false,
+  fixed = false,
 }: ScreenHeaderProps) {
   return (
     <div className="panel-head">
@@ -111,27 +117,29 @@ export function ScreenHeader({
         <span className="panel-title">
           <IconMonitor className="i-14" /> 屏幕监控 / 截图
         </span>
-        <label className="term-agent-picker">
-          <span className="term-agent-label">目标</span>
-          <Select value={agentId} onValueChange={onSelectAgent} disabled={options.length === 0}>
-            <SelectTrigger
-              className="h-6 max-w-[260px] border-0 bg-transparent px-1 text-[11.5px]"
-              aria-label="选择目标会话"
-            >
-              <SelectValue placeholder={options.length === 0 ? "无可用会话" : "请选择目标"} />
-            </SelectTrigger>
-            <SelectContent>
-              {options.map((option) => (
-                <SelectItem key={option.id} value={option.id}>
-                  {option.label} ({option.id}){option.active ? "" : " · 离线"}
-                  {option.streamable ? "" : " · 仅单张截图"}
-                  {option.controllable ? " · 可控制" : ""}
-                  {option.clipboard ? " · 可剪切板" : ""}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </label>
+        {fixed ? null : (
+          <label className="term-agent-picker">
+            <span className="term-agent-label">目标</span>
+            <Select value={agentId} onValueChange={onSelectAgent} disabled={options.length === 0}>
+              <SelectTrigger
+                className="h-6 max-w-[260px] border-0 bg-transparent px-1 text-[11.5px]"
+                aria-label="选择目标会话"
+              >
+                <SelectValue placeholder={options.length === 0 ? "无可用会话" : "请选择目标"} />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((option) => (
+                  <SelectItem key={option.id} value={option.id}>
+                    {option.label} ({option.id}){option.active ? "" : " · 离线"}
+                    {option.streamable ? "" : " · 仅单张截图"}
+                    {option.controllable ? " · 可控制" : ""}
+                    {option.clipboard ? " · 可剪切板" : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </label>
+        )}
         <span className={`screen-status ${tone.tone}`}>{tone.text}</span>
         {controlling ? (
           <span className="term-badge is-warn" title="按 ESC 可随时释放键鼠">
@@ -145,9 +153,11 @@ export function ScreenHeader({
         ) : null}
       </div>
       <div className="panel-actions">
-        <Button variant="ghost" type="button" onClick={onBack}>
-          ← 返回会话
-        </Button>
+        {embedded ? null : (
+          <Button variant="ghost" type="button" onClick={onBack}>
+            ← 返回会话
+          </Button>
+        )}
         <Button
           variant="ghost"
           type="button"

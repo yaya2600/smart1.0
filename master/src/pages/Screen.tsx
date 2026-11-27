@@ -23,7 +23,6 @@ import {
   supportsScreenStream,
 } from "../lib/screenCapability";
 import { useToast } from "../components/ui/toast";
-import type { ScreenStreamStatus } from "../lib/useScreenStream";
 import { useScreenInput } from "../lib/useScreenInput";
 import { useScreenSnapshot } from "../lib/useScreenSnapshot";
 import { ScreenHeader } from "./screen/ScreenHeader";
@@ -31,15 +30,7 @@ import { ScreenClipboardPanel } from "./screen/ScreenClipboardPanel";
 import { useClipboardPanel } from "./screen/useClipboardPanel";
 import { ScreenStage } from "./screen/ScreenStage";
 import { ScreenFooter } from "./screen/ScreenFooter";
-
-/** 状态 → 角标文案与语义色。 */
-const STATUS_LABEL: Record<ScreenStreamStatus, { text: string; tone: string }> = {
-  idle: { text: "未选择会话", tone: "is-idle" },
-  connecting: { text: "连接中…", tone: "is-pending" },
-  streaming: { text: "实时", tone: "is-live" },
-  error: { text: "异常", tone: "is-warn" },
-  closed: { text: "已断开", tone: "is-idle" },
-};
+import { STATUS_LABEL } from "./screen/screenStatus";
 
 /**
  * 屏幕监控页。
@@ -48,16 +39,25 @@ const STATUS_LABEL: Record<ScreenStreamStatus, { text: string; tone: string }> =
  * @param screenUdpEndpoint 健康检查通告的屏幕流 UDP 端点（screen_udp_port / screen_udp_host）；缺失时 agent 回落旧行为
  */
 export function Screen({
+  embedded = false,
+  fixedAgentId,
   initialAgentId,
   screenUdpEndpoint,
+  active = true,
 }: {
+  /** 是否内嵌在工作台：隐藏「返回会话」与目标下拉 */
+  embedded?: boolean;
+  /** 固定目标：内嵌工作台时由一级标签决定，不再自动挑人 */
+  fixedAgentId?: string;
   initialAgentId?: string;
   screenUdpEndpoint?: ScreenUdpEndpoint;
+  /** 工作台内是否当前可见：隐藏时停流并退出键鼠接管，避免后台空烧 GPU */
+  active?: boolean;
 }) {
   const navigate = useNavigate();
   const { sessions, error: sessionsError } = useSessions();
   // 目标 agent：优先用外部带入值；用户手动改过之后以本地选择为准
-  const [agentId, setAgentId] = useState<string>(initialAgentId ?? "");
+  const [agentId, setAgentId] = useState<string>(fixedAgentId ?? initialAgentId ?? "");
   const [agentTouched, setAgentTouched] = useState(false);
   // 2600 控制态：开启后画布鼠标与整页键盘都转发给目标机。
   const [controlling, setControlling] = useState(false);
@@ -126,8 +126,9 @@ export function Screen({
   // 剪切板与键鼠注入同门槛：家族支持 + 目标在线；不需要目标能出实时画面。
   const targetCanClipboard = Boolean(selectedOption && selectedOption.active && selectedOption.clipboard);
 
+  // 不可见时传空串：useScreenStream 只在 agentId 非空时拉帧，隐藏标签不会继续吃 GPU。
   const { status, error, codec, decodeAcceleration, stats, restart, requestKeyframe } = useScreenStream(
-    streamAgentId,
+    active ? streamAgentId : "",
     onFrame,
   );
 
@@ -157,7 +158,8 @@ export function Screen({
   // 这里不等首帧到达——推流请求与拉帧定时器各自独立；
   // 拉帧端错过前几帧也没关系，编码器每 5 秒会补一个关键帧。
   useEffect(() => {
-    if (!agentId) return;
+    // 工作台里被切走的标签不推流：回到该标签时再重新下发 2590。
+    if (!active || !agentId) return;
     // 目标未同步、离线或不支持推流：不发 2590，也不注册 stop 清理。
     if (!targetKnown || targetOffline || targetUnsupported) return;
     let cancelled = false;
@@ -178,9 +180,11 @@ export function Screen({
       // 真正卸载时定时器仍会触发，不会漏停。
       screenStreamStopGuard.schedule(agentId);
     };
-  }, [agentId, targetKnown, targetOffline, targetUnsupported, screenUdpEndpoint, toast]);
+  }, [agentId, active, targetKnown, targetOffline, targetUnsupported, screenUdpEndpoint, toast]);
 
   useEffect(() => {
+    // 固定目标由工作台一级标签决定，页面不得再改选
+    if (fixedAgentId) return;
     // 规则细节见 screenTarget.ts；抽成纯函数便于单测覆盖轮询时序。
     const next = pickScreenTarget(options, {
       currentId: agentId,
@@ -188,7 +192,7 @@ export function Screen({
       touched: agentTouched,
     });
     if (next !== null) setAgentId(next);
-  }, [agentId, agentTouched, initialAgentId, options]);
+  }, [agentId, agentTouched, fixedAgentId, initialAgentId, options]);
 
   // 切换目标或目标转离线时清空画布：旧帧不能留着冒充实时画面。
   useEffect(() => {
@@ -204,11 +208,11 @@ export function Screen({
     setControlling(false);
   }, [agentId, resetSnapshot]);
 
-  // 目标掉线或家族不支持输入时自动收手：否则 window 上的键盘监听还在，
+  // 目标掉线、家族不支持输入或工作台切到别的标签时自动收手：否则 window 上的键盘监听还在，
   // 用户会在本地页面里「打字到空气」，且无法用 ESC 之外的方式退出。
   useEffect(() => {
-    if (controlling && !targetCanControl) setControlling(false);
-  }, [controlling, targetCanControl]);
+    if (controlling && (!targetCanControl || !active)) setControlling(false);
+  }, [controlling, targetCanControl, active]);
 
   // 控制态才接管事件；agentId 始终传入，关闭控制时 hook 的 cleanup 才能
   // 把还按着的键在真实目标上抬起，而不是对着空字符串清账。
@@ -251,8 +255,13 @@ export function Screen({
   }, [controlling, targetCanControl, resetSnapshot, toast]);
 
   return (
-    <section className="panel screen-panel" aria-label="屏幕监控">
+    <section
+      className={embedded ? "panel screen-panel is-embedded" : "panel screen-panel"}
+      aria-label="屏幕监控"
+    >
       <ScreenHeader
+        embedded={embedded}
+        fixed={Boolean(fixedAgentId)}
         agentId={agentId}
         options={options}
         tone={tone}

@@ -3079,3 +3079,17 @@ test result: ok · 29.87s
   - 偏差 C：RDP 文件管理继续灰显（未接驱动器重定向）。
   - 行数：`Workbench` 125 非空行、`SessionToolbar` 91、`SessionShell` 78、`SessionStatusBar` 32、`SessionPane` 113、`workbenchTabs` 81，均 ≤300。
   - 验收：`tsc --noEmit` 0 错；`node --experimental-strip-types --test "src/lib/*.test.ts"` 396 通过 / 0 失败；`vite build` 成功（仅既有 chunk 体积与 clipboardCodec 动态导入警告）；裸 `cargo check` 通过。
+
+- 第 129/130/131/132/133 轮落地（2026-11-28）：Agent 四项管理并入统一工作台，右键不再跳页、进程不再弹窗。
+  - 新增：`components/workbench/AgentPane.tsx`（一个 Agent 一级标签对应四个二级视图，懒挂载 + `display` 切换）、`pages/process/ProcessPanel.tsx`（从 `ProcessListDialog` 抽出的表体，内嵌 / 弹窗两种外壳共用）、`pages/screen/screenStatus.ts`（状态文案常量）、`pages/terminal/{TerminalHeader,TerminalFooter,terminalText}.tsx`（终端工具条 / 输入行 / 文本解析从 `Terminal.tsx` 拆出）。
+  - `lib/workbenchTabs.ts`：`WorkbenchProtocol = RemoteProtocol | "agent"`，新增 `AgentTab`；`subTabsFor("agent")` 返回终端管理 / 桌面管理 / 文件管理 / 进程管理四页；`clampSubTab` 对 `agent` 走同一套夹取。
+  - `components/workbench/Workbench.tsx`：一级标签条同时承载会话与 Agent，键前缀区分 `s-<sessionId>` / `a-<agentId>`；关 Agent 标签只摘视图（`onCloseAgentTab`），绝不下发停机；内容区改为 `.workbench-stage`，会话层与各 Agent 层用 `display` 互斥，全部标签关掉后 `onCloseDock` 收起会话坞。
+  - `pages/ai/overview/useDockController.ts`：新增 `agentTabs / agentTab / agentSub / openAgent / closeAgent / selectAgentTab / selectAgentSub / closeDock`；同一 Agent 重复打开只更新 host 并选中，不重复建标签。
+  - 右键四项统一入口：`useRowActions` 的 `onOpenTerminal / onOpenFiles / onOpenScreen` 合并为 `onOpenAgent(row, sub)`，终端 / 桌面 / 文件 / 进程全部落 `dock.openAgent`，工作台内切二级标签完成；`RowActions` 的 `processRow / setProcessRow` 状态删除。
+  - 进程弹窗退役：`ProcessListDialog` 改为 `ProcessPanel` 薄壳，仅会话详情抽屉继续使用；`overview/index.tsx` 删除弹窗渲染分支与 `ProcessListDialog` 引用，`OverviewProps` 的 `onOpenTerminal / onOpenFiles / onOpenScreen` 收敛为 `screenUdpEndpoint`；`App.tsx` 的 `/` 路由同步改传。
+  - 后台节流：`Terminal` / `Screen` / `SessionPane` 新增 `active` 参数。Agent 标签接管时会话层传 `active={false}`，会话轮询与屏幕接管停止；Agent 内未选中的二级页同样传 `false`，隐藏页不推流、不轮询、不抢 `Ctrl+L`。
+  - CSS：`index.css` 末尾新增 `.workbench-stage` / `.workbench-session-layer` / `.agent-pane` / `.agent-pane-stage` 四层 flex，工作台内嵌面板去边框与阴影，另补此前全仓缺失的 `.process-panel` / `.process-body` / `.process-foot` / `.process-count`。
+  - 偏差：RDP 仍无文件二级标签（未接驱动器重定向，`RDP_NO_FILE_REASON` 早已存在）；SSH 保持终端 / 文件两页；Agent 进程页与桌面页共用 `active` 规则，切走即停。
+  - 行数（非空）：`Workbench` 222、`AgentPane` 70、`ProcessPanel` 164、`useDockController` 140、`useRowActions` 215、`overview/index` 268、`Terminal` 206、`Screen` 297、`FileBrowser` 163、`TerminalHeader` 118、`TerminalFooter` 57、`terminalText` 102、`workbenchTabs` 88、`ProcessListDialog` 60，全部 ≤300。
+  - 验收：`tsc --noEmit` 0 错；`node --experimental-strip-types --test "src/lib/*.test.ts"` 396 通过 / 0 失败；`vite build` 成功；裸 `cargo check` 通过。手工回归项见下条。
+  - 手工回归清单：Agent 四页切换不丢状态、终端缓冲保持、画面出帧、鼠标偏移与修饰键正常、`Ctrl+Shift+F` 全屏、切标签不重连；关 Agent 标签不发停机；隐藏页不推流 / 不轮询（`Ctrl+L` 不互相清屏、隐藏桌面自动退出键鼠接管）；SSH 两标签、RDP 画面占满；右键四项（终端 / 桌面 / 文件 / 进程管理）都落同一工作台、进程不再弹窗；会话表右键「结束 / 卸载 / 编辑 / 删除」仍正常。

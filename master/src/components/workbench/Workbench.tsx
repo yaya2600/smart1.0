@@ -1,4 +1,5 @@
-// 统一工作台：把已打开的 SSH / RDP 会话收进一级标签条，二级标签按协议切换视图。
+// 统一工作台：把已打开的 SSH / RDP 会话与 Agent 管理视图收进同一级标签条，
+// 二级标签按协议切换视图（Agent 四页 / SSH 两页 / RDP 画面占满）。
 // 会话轮询在 useRemoteSessions，选中态与二级标签只在这里维护；SessionPane 保持无状态渲染，
 // 这样标签条、状态条、内容舞台三层可以各自独立替换，不把轮询逻辑再散回组件里。
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -6,7 +7,9 @@ import { SessionPane } from "../remote/SessionPane";
 import { useRemoteSessions } from "../remote/useRemoteSessions";
 import { useToast } from "../ui/toast";
 import { remoteErrorText } from "../../pages/remote/useRemoteTargets";
-import { clampSubTab, sessionLabel, subTabsFor, type SubTabId } from "../../lib/workbenchTabs";
+import { clampSubTab, sessionLabel, subTabsFor, type AgentTab, type SubTabId } from "../../lib/workbenchTabs";
+import type { ScreenUdpEndpoint } from "../../lib/screenStreamCommand";
+import { AgentPane } from "./AgentPane";
 import { SessionShell } from "./SessionShell";
 import type { WorkbenchTab } from "./SessionToolbar";
 import type { WorkbenchStatus } from "./SessionStatusBar";
@@ -24,16 +27,38 @@ export interface WorkbenchProps {
   onToggleFullscreen: () => void;
   /** 远程目标右键「文件管理」时直接落到 SFTP，其余情况默认终端 */
   initialTab?: "terminal" | "sftp";
+  /** 已打开的 Agent 一级标签 */
+  agentTabs: AgentTab[];
+  /** 当前选中的 Agent 标签 id；null 表示工作台在看会话 */
+  agentTab: string | null;
+  /** Agent 当前二级标签 */
+  agentSub: SubTabId;
+  /** 点 Agent 一级标签 */
+  onSelectAgentTab: (id: string) => void;
+  /** 关 Agent 一级标签（只收视图，不下发停机） */
+  onCloseAgentTab: (id: string) => void;
+  /** 切 Agent 二级标签 */
+  onAgentSubTabChange: (id: SubTabId) => void;
+  /** 屏幕流 UDP 端点，透传给 Agent 的桌面视图 */
+  screenUdpEndpoint?: ScreenUdpEndpoint;
+  /** 所有标签都关掉时收起会话坞 */
+  onCloseDock: () => void;
 }
 
-/** 一级标签键前缀：会话统一用 `s-<sessionId>`，解析时按固定长度截断。 */
+/** 一级标签键前缀：会话 `s-<sessionId>`，Agent `a-<agentId>`。 */
 const SESSION_KEY_PREFIX = "s-";
+const AGENT_KEY_PREFIX = "a-";
 
-/** 把标签键还原成会话 id；键不属于本工作台时返回 null。 */
+/** 把标签键还原成会话 id；键不属于会话时返回 null。 */
 function sessionIdFromKey(key: string): number | null {
   if (!key.startsWith(SESSION_KEY_PREFIX)) return null;
   const parsed = Number.parseInt(key.slice(SESSION_KEY_PREFIX.length), 10);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** 把标签键还原成 Agent id；键不属于 Agent 时返回 null。 */
+function agentIdFromKey(key: string): string | null {
+  return key.startsWith(AGENT_KEY_PREFIX) ? key.slice(AGENT_KEY_PREFIX.length) : null;
 }
 
 /** 渲染统一工作台。 */
@@ -44,6 +69,14 @@ export function Workbench({
   fullscreen,
   onToggleFullscreen,
   initialTab,
+  agentTabs,
+  agentTab,
+  agentSub,
+  onSelectAgentTab,
+  onCloseAgentTab,
+  onAgentSubTabChange,
+  screenUdpEndpoint,
+  onCloseDock,
 }: WorkbenchProps) {
   const { sessions, synced, close } = useRemoteSessions();
   const showToast = useToast();
@@ -74,33 +107,77 @@ export function Workbench({
   }, [sessions, selectedId]);
 
   const selected = sessions.find((s) => s.sessionId === selectedId) ?? sessions[0] ?? null;
-  const protocol = selected?.protocol ?? null;
-  const subTab = protocol === null ? null : clampSubTab(protocol, subChoice);
+  const activeAgent = agentTab === null ? null : (agentTabs.find((item) => item.id === agentTab) ?? null);
+  // Agent 选中态优先于会话：同一时刻只有一个一级标签可见
+  const protocol = agentTab !== null ? "agent" : (selected?.protocol ?? null);
+  const subTab =
+    protocol === null
+      ? null
+      : protocol === "agent"
+        ? clampSubTab("agent", agentSub)
+        : clampSubTab(protocol, subChoice);
 
   const tabs = useMemo<WorkbenchTab[]>(
-    () =>
-      sessions.map((s) => ({
+    () => [
+      ...agentTabs.map((item) => ({
+        key: `${AGENT_KEY_PREFIX}${item.id}`,
+        label: item.host,
+        protocol: "agent" as const,
+        state: "ready" as const,
+        closable: true,
+      })),
+      ...sessions.map((s) => ({
         key: `${SESSION_KEY_PREFIX}${s.sessionId}`,
         label: sessionLabel(s),
         protocol: s.protocol,
         state: s.state,
         closable: true,
       })),
-    [sessions],
+    ],
+    [agentTabs, sessions],
   );
 
-  // 状态条只放当前会话事实与固定快捷键提示；地址用 host:port，和列表口径一致。
+  // 所有标签都关掉且不在连接中：收起会话坞，不留一块空舞台
+  useEffect(() => {
+    if (!connecting && synced && tabs.length === 0) onCloseDock();
+  }, [connecting, synced, tabs.length, onCloseDock]);
+
+  // 状态条只放当前选中事实与固定快捷键提示；地址用 host，和列表口径一致。
   const status = useMemo<WorkbenchStatus>(
-    () => ({
-      protocol,
-      address: selected === null ? "" : `${selected.host}:${selected.port}`,
-      state: selected?.state ?? null,
-      hint: "Ctrl+Shift+F 全屏 · 右键列表可连接 / 编辑 / 删除",
-    }),
-    [protocol, selected],
+    () =>
+      activeAgent !== null
+        ? {
+            protocol: "agent",
+            address: activeAgent.host,
+            state: "ready",
+            hint: "关闭标签只收起视图，不会结束 Agent",
+          }
+        : {
+            protocol,
+            address: selected === null ? "" : `${selected.host}:${selected.port}`,
+            state: selected?.state ?? null,
+            hint: "Ctrl+Shift+F 全屏 · 右键列表可连接 / 编辑 / 删除",
+          },
+    [activeAgent, protocol, selected],
   );
+
+  const handleSelect = (key: string) => {
+    const agentId = agentIdFromKey(key);
+    if (agentId !== null) {
+      onSelectAgentTab(agentId);
+      return;
+    }
+    const target = sessionIdFromKey(key);
+    if (target !== null) setSelectedId(target);
+  };
 
   const handleClose = (key: string) => {
+    const agentId = agentIdFromKey(key);
+    if (agentId !== null) {
+      // 关 Agent 标签只摘视图，绝不向 Agent 下发停机命令
+      onCloseAgentTab(agentId);
+      return;
+    }
     const target = sessionIdFromKey(key);
     if (target === null) return;
     void close(target).catch((cause: unknown) => {
@@ -111,26 +188,49 @@ export function Workbench({
   return (
     <SessionShell
       tabs={tabs}
-      selectedKey={selected === null ? "" : `${SESSION_KEY_PREFIX}${selected.sessionId}`}
-      onSelectTab={(key) => {
-        const target = sessionIdFromKey(key);
-        if (target !== null) setSelectedId(target);
-      }}
+      selectedKey={
+        agentTab !== null
+          ? `${AGENT_KEY_PREFIX}${agentTab}`
+          : selected === null
+            ? ""
+            : `${SESSION_KEY_PREFIX}${selected.sessionId}`
+      }
+      onSelectTab={handleSelect}
       onCloseTab={handleClose}
       fullscreen={fullscreen}
       onToggleFullscreen={onToggleFullscreen}
       subTabs={protocol === null ? [] : subTabsFor(protocol)}
       subTab={subTab}
-      onSubTabChange={setSubChoice}
+      onSubTabChange={(id) => {
+        if (agentTab !== null) {
+          onAgentSubTabChange(id);
+          return;
+        }
+        setSubChoice(id);
+      }}
       status={status}
     >
-      <SessionPane
-        sessions={sessions}
-        selectedId={selected?.sessionId ?? null}
-        subTab={subTab}
-        synced={synced}
-        connecting={connecting}
-      />
+      <div className="workbench-stage">
+        <div className="workbench-session-layer" style={{ display: agentTab === null ? "flex" : "none" }}>
+          <SessionPane
+            sessions={sessions}
+            selectedId={selected?.sessionId ?? null}
+            subTab={subTab}
+            synced={synced}
+            connecting={connecting}
+            active={agentTab === null}
+          />
+        </div>
+        {agentTabs.map((item) => (
+          <AgentPane
+            key={item.id}
+            agent={item}
+            subTab={agentTab === item.id ? subTab : null}
+            screenUdpEndpoint={screenUdpEndpoint}
+            active={agentTab === item.id}
+          />
+        ))}
+      </div>
     </SessionShell>
   );
 }

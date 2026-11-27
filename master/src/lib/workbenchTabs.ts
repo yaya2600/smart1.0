@@ -1,9 +1,17 @@
-// 工作台标签模型：一级标签 = 「会话列表」+ 每个已打开会话；二级标签由协议决定。
+// 工作台标签模型：一级标签 = 「会话列表」+ 每个已打开会话 / Agent；二级标签由协议决定。
 // 纯函数放在 lib，是为了让 node --test 直接覆盖协议差异，组件层不再重复判断。
 import type { RemoteProtocol, RemoteSessionInfo, RemoteSessionState } from "./remoteApi";
 
-/** 工作台能承载的会话类型；agent 目前仍跳原页面，标签模型先留好槽位。 */
+/** 工作台能承载的会话类型；agent 已并入工作台，与 SSH / RDP 共用一级标签条。 */
 export type WorkbenchProtocol = RemoteProtocol | "agent";
+
+/** 工作台一级标签里的 Agent：只需要 id 和主机名，不复制会话记录。 */
+export interface AgentTab {
+  /** Agent 8 位短 id，与 SessionRecord.id 同源 */
+  id: string;
+  /** 主机名，标签只显示主机名，与远程目标口径一致 */
+  host: string;
+}
 
 /** 二级标签 id：跨协议统一取值，换协议时只取交集。 */
 export type SubTabId = "terminal" | "screen" | "files" | "process";

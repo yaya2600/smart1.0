@@ -14,10 +14,10 @@ import { useToast } from "../../../components/ui/toast";
 import { BatchSessionBar } from "../../../components/BatchSessionBar";
 import { KillSessionDialog } from "../../../components/KillSessionDialog";
 import { UninstallSessionDialog } from "../../../components/UninstallSessionDialog";
-import { ProcessListDialog } from "../../../components/ProcessListDialog";
 import { canUninstallSession } from "../../../lib/uninstallAgent";
 import type { BatchDeleteMode } from "../../../lib/batchAgentActions";
 import type { RemoteProtocol } from "../../../lib/remoteApi";
+import type { ScreenUdpEndpoint } from "../../../lib/screenStreamCommand";
 import { useRemoteTargets } from "../../remote/useRemoteTargets";
 import { useDockController } from "./useDockController";
 import { useOverviewData } from "./useOverviewData";
@@ -37,16 +37,12 @@ import "../../remote/remote.css";
 export interface OverviewProps {
   /** 行点击后打开详情抽屉（由 App 持有抽屉状态） */
   onOpenDrawer: (row: SessionRecord) => void;
-  /** 右键「终端管理」：跳交互终端页 */
-  onOpenTerminal: (row: SessionRecord) => void;
-  /** 右键「文件管理」：跳文件传输页 */
-  onOpenFiles: (row: SessionRecord) => void;
-  /** 右键「桌面管理」：跳屏幕监控页 */
-  onOpenScreen: (row: SessionRecord) => void;
+  /** 屏幕流 UDP 地址：内嵌桌面页需要它才知道往哪里订阅画面 */
+  screenUdpEndpoint?: ScreenUdpEndpoint;
 }
 
 /** 会话总览页。 */
-export function Overview({ onOpenDrawer, onOpenTerminal, onOpenFiles, onOpenScreen }: OverviewProps) {
+export function Overview({ onOpenDrawer, screenUdpEndpoint }: OverviewProps) {
   // 筛选与排序合并成一个对象，改动时整体替换以触发派生值重算。
   const [filter, setFilter] = useState<FilterState>(INITIAL_FILTER);
   // 当前选中会话 ID（行高亮，仅 Agent 行有详情抽屉）
@@ -121,9 +117,12 @@ export function Overview({ onOpenDrawer, onOpenTerminal, onOpenFiles, onOpenScre
   });
 
   /** 新建会话：默认 SSH，弹窗里的协议分段可切到 RDP。 */
-  const openCreate = useCallback((protocol: RemoteProtocol = "ssh") => {
-    remoteActions.setForm({ mode: "create", protocol });
-  }, [remoteActions]);
+  const openCreate = useCallback(
+    (protocol: RemoteProtocol = "ssh") => {
+      remoteActions.setForm({ mode: "create", protocol });
+    },
+    [remoteActions],
+  );
 
   // 右键菜单 + 结束 / 卸载弹窗：菜单项到具体动作的分发全在 useRowActions。
   const rowActions = useRowActions({
@@ -131,9 +130,7 @@ export function Overview({ onOpenDrawer, onOpenTerminal, onOpenFiles, onOpenScre
     showToast,
     refresh,
     handlers: {
-      onOpenTerminal,
-      onOpenFiles,
-      onOpenScreen,
+      onOpenAgent: (row, sub) => dock.openAgent(row.id, row.host, sub),
       onConnect: dock.openTarget,
       onEdit: (target) => remoteActions.setForm({ mode: "edit", target }),
       onDelete: (target) => remoteActions.setDeleteTarget(target),
@@ -242,6 +239,14 @@ export function Overview({ onOpenDrawer, onOpenTerminal, onOpenFiles, onOpenScre
             fullscreen={dock.full}
             onToggleFullscreen={dock.toggleFull}
             initialTab={dock.tab}
+            agentTabs={dock.agentTabs}
+            agentTab={dock.agentTab}
+            agentSub={dock.agentSub}
+            onSelectAgentTab={dock.selectAgentTab}
+            onCloseAgentTab={dock.closeAgent}
+            onAgentSubTabChange={dock.selectAgentSub}
+            screenUdpEndpoint={screenUdpEndpoint}
+            onCloseDock={dock.closeDock}
           />
         </div>
       </div>
@@ -275,15 +280,6 @@ export function Overview({ onOpenDrawer, onOpenTerminal, onOpenFiles, onOpenScre
         />
       ) : null}
 
-      {/* 进程管理：仅在线 Agent 可打开 */}
-      {rowActions.processRow ? (
-        <ProcessListDialog
-          agentId={rowActions.processRow.id}
-          host={rowActions.processRow.host}
-          onClose={() => rowActions.setProcessRow(null)}
-        />
-      ) : null}
-
       {/* 批量结束 / 批量卸载 / 远程目标表单与删除 */}
       <OverviewDialogs
         batch={batch}
@@ -298,4 +294,3 @@ export function Overview({ onOpenDrawer, onOpenTerminal, onOpenFiles, onOpenScre
     </section>
   );
 }
-

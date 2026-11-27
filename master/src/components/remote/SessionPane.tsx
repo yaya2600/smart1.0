@@ -19,10 +19,19 @@ export interface SessionPaneProps {
   synced: boolean;
   /** 是否正在 remote_open；为真时先显示骨架而不是空态 */
   connecting: boolean;
+  /** 会话舞台是否可见：Agent 标签接管时传 false，隐藏的终端与画面停止后台轮询 */
+  active?: boolean;
 }
 
 /** 会话内容舞台。 */
-export function SessionPane({ sessions, selectedId, subTab, synced, connecting }: SessionPaneProps) {
+export function SessionPane({
+  sessions,
+  selectedId,
+  subTab,
+  synced,
+  connecting,
+  active = true,
+}: SessionPaneProps) {
   if (sessions.length === 0) {
     // 连接进行中且快照还没回来：给骨架占位，避免右栏空白让用户以为点了没反应。
     if (connecting || !synced) {
@@ -45,7 +54,7 @@ export function SessionPane({ sessions, selectedId, subTab, synced, connecting }
   return (
     <div className="remote-session-stage">
       {sessions.map((session) => {
-        const isActive = session.sessionId === selected?.sessionId;
+        const isActive = active && session.sessionId === selected?.sessionId;
         return (
           <div
             key={session.sessionId}

@@ -13,6 +13,7 @@ import {
 import { rowMenuItems, type RowMenuActionId, type RowMenuItem } from "../../../lib/rowMenuItems";
 import type { BatchSelection } from "../../../lib/useBatchSelection";
 import type { ShowToast } from "./useRemoteTargetActions";
+import type { SubTabId } from "../../../lib/workbenchTabs";
 
 /** 右键菜单的上下文：坐标 + 命中的那一行（Agent 或远程目标二选一）。 */
 export interface RowMenuState {
@@ -29,12 +30,8 @@ export interface RowMenuState {
 
 /** 菜单项被选中后页面要执行的动作；连接类动作带落点页签。 */
 export interface RowActionHandlers {
-  /** Agent 终端管理（跳原页面） */
-  onOpenTerminal: (row: SessionRecord) => void;
-  /** Agent 文件管理（跳原页面） */
-  onOpenFiles: (row: SessionRecord) => void;
-  /** Agent 桌面管理（跳原页面） */
-  onOpenScreen: (row: SessionRecord) => void;
+  /** Agent 四项管理动作统一落到会话坞工作台：sub 决定二级标签 */
+  onOpenAgent: (row: SessionRecord, sub: SubTabId) => void;
   /** 远程目标连接：tab 决定落到终端还是 SFTP */
   onConnect: (target: RemoteTarget, tab: "terminal" | "sftp") => void;
   /** 远程目标编辑 */
@@ -66,9 +63,6 @@ export interface RowActions {
   close: () => void;
   /** 选中某项 */
   select: (id: RowMenuActionId) => void;
-  /** 进程管理弹窗当前行 */
-  processRow: SessionRecord | null;
-  setProcessRow: (row: SessionRecord | null) => void;
   /** 结束会话确认弹窗 */
   killTarget: SessionRecord | null;
   setKillTarget: (row: SessionRecord | null) => void;
@@ -84,14 +78,8 @@ export interface RowActions {
   confirmUninstall: (mode: UninstallMode) => Promise<void>;
 }
 
-export function useRowActions({
-  selection,
-  showToast,
-  refresh,
-  handlers,
-}: UseRowActionsArgs): RowActions {
+export function useRowActions({ selection, showToast, refresh, handlers }: UseRowActionsArgs): RowActions {
   const [menu, setMenu] = useState<RowMenuState | null>(null);
-  const [processRow, setProcessRow] = useState<SessionRecord | null>(null);
   const [killTarget, setKillTarget] = useState<SessionRecord | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<SessionRecord | null>(null);
   const [killing, setKilling] = useState(false);
@@ -100,11 +88,7 @@ export function useRowActions({
   const close = useCallback(() => setMenu(null), []);
 
   // 右键先补选：把整行选成唯一选中项，活动窗口立刻跟着切到这台主机。
-  const openMenu = (
-    state: Omit<RowMenuState, "x" | "y">,
-    key: string,
-    event: ReactMouseEvent,
-  ) => {
+  const openMenu = (state: Omit<RowMenuState, "x" | "y">, key: string, event: ReactMouseEvent) => {
     event.preventDefault();
     selection.clear();
     selection.toggleRow(key, false, false);
@@ -140,16 +124,16 @@ export function useRowActions({
       const row = current.row;
       switch (id) {
         case "terminal":
-          handlers.onOpenTerminal(row);
+          handlers.onOpenAgent(row, "terminal");
           return;
         case "screen":
-          handlers.onOpenScreen(row);
+          handlers.onOpenAgent(row, "screen");
           return;
         case "files":
-          handlers.onOpenFiles(row);
+          handlers.onOpenAgent(row, "files");
           return;
         case "process":
-          setProcessRow(row);
+          handlers.onOpenAgent(row, "process");
           return;
         case "kill":
           setKillTarget(row);
@@ -233,8 +217,6 @@ export function useRowActions({
     openRemote,
     close,
     select,
-    processRow,
-    setProcessRow,
     killTarget,
     setKillTarget,
     uninstallTarget,
