@@ -2958,4 +2958,20 @@ test result: ok · 29.87s
 - 测试增量（core lib 2380 → 2385，+5）：`encode_jpeg_rgba_into_clears_output`（复用槽位连编两次字节一致）、`encode_jpeg_rgba_into_matches_rgb_path`（与 `encode_jpeg(RgbImage)` 逐字节相等）、`encode_jpeg_rgba_into_rejects_wrong_length`（报错且不动缓冲）、`encode_frame_jpeg_into_reuses_buffer`（复用缓冲结果 == 旧路径）、`encode_frame_jpeg_into_keeps_buffer_on_invalid_frame`（校验先于 clear）。既有 `frame_jpeg` 2 条与 `image_encode` 全部用例保持绿。
 - 收益口径：1080p 每帧省一次 ≈5.93 MB 的 RGB 分配与 200 万次 push（4K 为 23.7 MB）；按 15 帧/秒计是每秒近百 MB 级的内存搬运，编码输出与之前逐字节相同，前端画面不变。
 - 质量门：`cargo fmt --check`、裸 `cargo check`、`cargo clippy`（仅 specter 既有 27 条告警，其余包零告警）通过；`cargo test -p smartlink-core --lib -- --test-threads=1` 2385 passed、`-p smartlink-app --lib -- --test-threads=1` 103 passed、`-p master --lib` 75 passed。
-- 状态：画面性能专项的「JPEG 编码复用」收口；仅剩「前端轮询节奏」独立课题（改 `RdpCanvas.tsx` 的 66 ms 间隔，需先定静止画面与动效的节流策略），本轮不涉。
+- 状态：画面性能专项的「JPEG 编码复用」收口；「前端轮询节奏」已修（见 §11.109）。
+
+### 11.109 第一百二十一轮 · 前端轮询节奏自适应（2026-11-27）
+
+- 工单：「前端轮询节奏」。承接 §11.108 末句：`master/src/components/remote/RdpCanvas.tsx:17` 固定 66 ms 拉一次帧，静止时照拉，动起来又只有 15fps。
+- 口径（三档）：
+  - 变化中 33 ms ≈ 30fps：上一轮拿到新帧就回快档，跟手。
+  - 静止 66 → 132 → 264 → 500 ms 二倍退避：空 buffer 表示远端没动，没必要每秒 15 次取帧 IPC；封顶 500 ms 保证「远端刚动一下」最多晚半秒被发现。
+  - 页面隐藏立即停表：`visibilitychange` 转 hidden 时清定时器；恢复可见不等退避，立刻补一帧（后台期间攒的旧画面直接丢）。
+- 改动（3 个前端文件）：
+  - 新增 `master/src/lib/framePollSchedule.ts`：4 个常量 + 纯函数 `nextFramePollDelay(previousMs, hasNewFrame)`；下限钳 33 ms（传 0 不会算出忙等），上限 500 ms。
+  - 新增 `master/src/lib/framePollSchedule.test.ts`：5 条用例钉住快档回正、二倍退避、封顶、快档后单个空帧只退到 66、0 / 负数不产生忙等。
+  - `master/src/components/remote/RdpCanvas.tsx`：删掉 `FRAME_POLL_INTERVAL_MS`；`setInterval` 换成单次 `setTimeout` 自排队（等待从上一轮完成开始算，慢 IPC 不积压请求）；`finally` 里按 `hasNewFrame` 推进下一档；`paused` 由 `document.visibilityState` 驱动，隐藏停表、可见 `scheduleNext(FRAME_POLL_RESUME_MS)`。
+- 不改的东西：`active`（标签切走停轮询）原逻辑不动；每轮仍是 `frame` + `rdpPointer` 两个 IPC；后端 `rdp_registry.frame()` 按序号去重不动；输入攒批 33 ms 不动。
+- 测试：`node --experimental-strip-types --test "src/lib/*.test.ts"` 373 → 378 全绿；`node node_modules/typescript/bin/tsc --noEmit` 0 错误。
+- 收益口径：静止时取帧 IPC 从 15 次/秒降到 2 次/秒；有变化时从 15fps 提到 30fps；窗口隐藏时零轮询。
+- 状态：画面性能专项闭环（`peek_frame` 去复制 / JPEG 编码复用 / 前端轮询节奏三项均已落地）。

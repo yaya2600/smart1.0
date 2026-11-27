@@ -1,4 +1,4 @@
-// RDP 画面与键鼠输入：66ms 拉一帧 JPEG，输入事件攒到下一帧批量提交。
+// RDP 画面与键鼠输入：远端在动时 33ms 拉一帧 JPEG，静止时退避到 500ms；输入事件攒到下一帧批量提交。
 // 远端位图光标自绘成 CSS cursor；页面铁律：只经 remoteApi 的 Tauri command 与后端通信，不出现 fetch / XHR / WebSocket。
 import {
   useCallback,
@@ -12,9 +12,12 @@ import {
 // 尺寸上报走原生 Tauri invoke：命令名与参数形状和 Rust 侧 remote_rdp_resize 一一对应。
 import { invoke } from "@tauri-apps/api/core";
 import { remoteApi, type PointerView, type RdpInputEvent } from "../../lib/remoteApi";
+import {
+  FRAME_POLL_IDLE_START_MS,
+  FRAME_POLL_RESUME_MS,
+  nextFramePollDelay,
+} from "../../lib/framePollSchedule";
 
-/** 画面轮询间隔（毫秒）：66ms ≈ 15fps，兼顾流畅度与 IPC 压力；后端没有新帧时返回空 buffer。 */
-const FRAME_POLL_INTERVAL_MS = 66;
 /** 鼠标移动节流（毫秒）：33ms 内只发一次，避免每个像素都触发一次 IPC。 */
 const MOUSE_MOVE_THROTTLE_MS = 33;
 /** 取不到 devicePixelRatio 时的兜底值：1 表示一个 CSS 像素对应一个画布像素。 */
@@ -358,10 +361,34 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     let stopped = false;
     let inFlight = false;
     let warned = false;
+    /** 下一轮等待时长（毫秒）：由上一轮有没有拿到新帧决定。 */
+    let nextDelayMs = FRAME_POLL_IDLE_START_MS;
+    /** 页面在后台时为 true：定时器完全停摆，回到前台立刻补一帧。 */
+    let paused = document.visibilityState === "hidden";
+    let timer: number | null = null;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    /**
+     * 单次定时器自排队，替换原来的 setInterval。
+     * 等待从「上一轮完成」开始算，慢 IPC 时不会积压请求，节奏也能按帧动态调整。
+     */
+    const scheduleNext = (delayMs: number) => {
+      if (stopped || paused) return;
+      clearTimer();
+      timer = window.setTimeout(() => void tick(), delayMs);
+    };
 
     const tick = async () => {
       if (stopped || inFlight) return;
       inFlight = true;
+      // 本轮是否拿到新画面；空 buffer 表示远端静止，用来决定下一轮的等待时长。
+      let hasNewFrame = false;
       try {
         const buffer = await remoteApi.frame(sessionId);
         // 光标状态每轮顺手取一次：后端消费式读取，没有新事件时返回 null，代价只有一次 IPC。
@@ -374,6 +401,7 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
         if (stopped) return;
         // 空 buffer 表示后端暂时没有新帧，不是错误。
         if (buffer.byteLength === 0) return;
+        hasNewFrame = true;
 
         const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/jpeg" }));
         if (stopped) {
@@ -415,15 +443,31 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
         }
       } finally {
         inFlight = false;
+        nextDelayMs = nextFramePollDelay(nextDelayMs, hasNewFrame);
+        scheduleNext(nextDelayMs);
       }
     };
 
-    const timer = window.setInterval(() => void tick(), FRAME_POLL_INTERVAL_MS);
-    void tick();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        paused = true;
+        clearTimer();
+        return;
+      }
+      if (stopped || !paused) return;
+      paused = false;
+      // 后台期间画面已经过期，恢复时不等退避，马上补一帧。
+      scheduleNext(FRAME_POLL_RESUME_MS);
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    // 首帧立即拉，不等定时器。
+    scheduleNext(0);
 
     return () => {
       stopped = true;
-      window.clearInterval(timer);
+      clearTimer();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [sessionId, active, layoutCanvas]);
 
