@@ -5576,28 +5576,180 @@ svg {
   border-left: 1px solid var(--line);
   background: var(--surface);
 }
-.overview-dock-head {
+/* ── 统一工作台外壳：一级标签 36px + 二级标签 32px + 内容 + 状态条 24px ── */
+.workbench {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+.workbench-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 36px;
+  padding: 0 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.workbench-tab {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+/* 标签主体是 Button：覆盖全局按钮的高度 / 圆角 / 居中，改成横向信息条 */
+.workbench-tab .workbench-tab-main {
+  height: 100%;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 26px 0 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 400;
+  box-shadow: none;
+  white-space: nowrap;
+}
+.workbench-tab .workbench-tab-main:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.workbench-tab.is-selected .workbench-tab-main {
+  color: var(--text);
+  border-bottom-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.workbench-tab-name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.workbench-tab-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.workbench-tab-state.is-connecting {
+  color: var(--amber);
+}
+.workbench-tab-state.is-ready {
+  color: var(--green);
+}
+.workbench-tab-state.is-failed {
+  color: var(--red);
+}
+.workbench-tab-close {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
+}
+.workbench-tabs-tail {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 40px;
-  padding: 0 8px 0 14px;
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--navy);
+  margin-left: auto;
+  padding-left: 6px;
 }
-.overview-dock-body {
-  flex: 1 1 auto;
+/* 协议徽章沿用远程页的同一套配色，避免两处看起来像两种产品 */
+.workbench-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.workbench-badge.is-ssh {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.workbench-badge.is-rdp {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: var(--amber-soft);
+}
+.workbench-badge.is-agent {
+  color: var(--green);
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+.workbench-subtabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+.workbench-subtab {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.workbench-subtab.is-active {
+  font-weight: 600;
+}
+.workbench-body {
+  flex: 1 1 0;
   min-height: 0;
   display: flex;
 }
-/* SessionPane 自带左右分栏；在坞里撑满整块而不是按内容高度收缩 */
-.overview-dock-body > * {
-  flex: 1 1 auto;
+.workbench-body > * {
+  flex: 1 1 0;
   min-width: 0;
+}
+.workbench-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 10px;
+  border-top: 1px solid var(--line);
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.workbench-status-address {
+  font-family: var(--mono);
+  color: var(--text-2);
+}
+.workbench-status-state.is-connecting {
+  color: var(--amber);
+}
+.workbench-status-state.is-ready {
+  color: var(--green);
+}
+.workbench-status-state.is-failed {
+  color: var(--red);
+}
+.workbench-status-hint {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* 全屏：抬成覆盖内容区的整窗层，上下让出 52px 标题栏与 30px 状态栏 */
 .overview-split.is-full {
@@ -5618,9 +5770,7 @@ svg {
 .overview-split.is-full .overview-dock {
   border-left: 0;
 }
-.overview-split.is-full .overview-dock-head {
-  padding-right: 14px;
-}
+
 /* 窄屏 / 分栏太挤：改为上下堆叠，列表在上、会话坞在下 */
 @media (max-width: 1100px) {
   .overview-split.is-dock {

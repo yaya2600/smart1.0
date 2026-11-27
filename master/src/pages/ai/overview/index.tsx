@@ -24,7 +24,7 @@ import { useOverviewData } from "./useOverviewData";
 import { OverviewHeader } from "./OverviewHeader";
 import { OverviewTable } from "./OverviewTable";
 import { OverviewFooter } from "./OverviewFooter";
-import { OverviewDock } from "./OverviewDock";
+import { Workbench } from "../../../components/workbench/Workbench";
 import { OverviewActivity } from "./OverviewActivity";
 import { OverviewDialogs } from "./OverviewDialogs";
 import { RowContextMenu } from "./RowContextMenu";
@@ -235,7 +235,7 @@ export function Overview({ onOpenDrawer, onOpenTerminal, onOpenFiles, onOpenScre
 
         {/* 会话坞：首次连接前不占位；display 切换而不是卸载，避免终端重连丢上下文 */}
         <div className="overview-dock" style={{ display: dock.open ? "flex" : "none" }}>
-          <OverviewDock
+          <Workbench
             sessionId={dock.sessionId}
             onConsumed={dock.consumePreferred}
             connecting={remoteActions.connectingId !== null}
@@ -298,3 +298,4 @@ export function Overview({ onOpenDrawer, onOpenTerminal, onOpenFiles, onOpenScre
     </section>
   );
 }
+

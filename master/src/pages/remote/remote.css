@@ -408,82 +408,7 @@
   overflow-wrap: anywhere;
 }
 
-/* 已打开会话：标签条 + 画面舞台 */
-.remote-session-tabs {
-  flex: none;
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-  padding: 8px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--line);
-}
-.remote-session-tab {
-  position: relative;
-  flex: none;
-  display: flex;
-  align-items: stretch;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
-}
-.remote-session-tab:hover {
-  border-color: var(--line-strong);
-}
-.remote-session-tab.is-selected {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-
-/* 标签主体是 Button：覆盖全局按钮的居中与固定高度，改成横向信息条 */
-.remote-session-tab .remote-session-main {
-  height: auto;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 30px 6px 8px;
-  background: transparent;
-  border: 0;
-  border-radius: inherit;
-  color: var(--text);
-  font-weight: 400;
-  box-shadow: none;
-}
-.remote-session-tab .remote-session-main:hover {
-  background: transparent;
-}
-.remote-session-name {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-.remote-session-state {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-3);
-}
-.remote-session-state.is-connecting {
-  color: var(--amber);
-}
-.remote-session-state.is-ready {
-  color: var(--green);
-}
-.remote-session-state.is-failed {
-  color: var(--red);
-}
-.remote-session-close {
-  position: absolute;
-  top: 50%;
-  right: 4px;
-  transform: translateY(-50%);
-}
-
+/* 已打开会话：画面舞台（标签条已上移到统一工作台 SessionShell） */
 /* 画面舞台：flex-basis 取 0，xterm / canvas 只按容器高度布局，不会被内容撑大 */
 .remote-session-stage {
   flex: 1 1 0;
@@ -560,4 +485,5 @@
     animation: none;
   }
 }
+
 

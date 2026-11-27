@@ -3069,3 +3069,13 @@ test result: ok · 29.87s
   - 偏差：RDP 文件管理保持灰显（未接驱动器重定向）；活动窗口的「已连接」判定为最近一次连接的目标 id，不是实时会话状态。
   - `overview/index.tsx` 316 → 271 非空行（会话坞状态整体搬进 `useDockController`）；`App.tsx` 的 `/` 路由补传 `onOpenTerminal` / `onOpenFiles` / `onOpenScreen`。
   - 验收：`tsc --noEmit`、`vite build`、前端 lib 用例 388 项全绿、`cargo check` 通过。
+
+- 第 128 轮落地（2026-11-27）：第 ⑦ 刀「统一工作台」完成，`OverviewDock` 退役。
+  - 新增：`lib/workbenchTabs.ts`（`subTabsFor` / `clampSubTab` / `protocolLabel` / `SESSION_STATE_TEXT` / `sessionLabel`，纯函数）+ 8 条单测；`components/workbench/` 四件套——`SessionShell`（一级 36px + 二级 32px + 内容区 + 状态条 24px）、`SessionToolbar`（协议徽章 + 标题 + 连接态 + 关闭 + 全屏）、`SessionStatusBar`（协议 / 地址 / 状态 / 快捷键提示）、`Workbench`（`useRemoteSessions` 轮询 + 选中态 + 待选 id 消费 + `clampSubTab` + 关标签 Toast）。
+  - `SessionPane` 改为无状态舞台（`sessions / selectedId / subTab / synced / connecting`）；所有会话与二级视图仍常驻挂载、只切 `display`，xterm 缓冲与 SFTP 目录切走不丢。
+  - 退役：`overview/OverviewDock.tsx`、`components/remote/SessionTabs.tsx` 删除（`sessionDisplayTitle` 由 `sessionLabel` 取代）；`index.css` 删除 `.overview-dock-head/-body` 等，新增 `.workbench*`（含二级标签 `.workbench-subtab`）；`remote.css` 删除 `.remote-session-tab*`，保留 `.remote-session-stage` 与骨架 / 空态。
+  - 偏差 A：一级标签不设「会话列表」项——会话坞与表格同屏，列表本身就是回头路；与七刀原方案「首标签回表格」不同，`WorkbenchTab.protocol/state` 因此收紧为非空。
+  - 偏差 B：Agent 的终端 / 桌面 / 文件 / 进程仍跳原页面（未抽成可嵌入组件，另立一刀）；`subTabsFor("agent")` 已留四标签槽位，二级条按协议自动出现。
+  - 偏差 C：RDP 文件管理继续灰显（未接驱动器重定向）。
+  - 行数：`Workbench` 125 非空行、`SessionToolbar` 91、`SessionShell` 78、`SessionStatusBar` 32、`SessionPane` 113、`workbenchTabs` 81，均 ≤300。
+  - 验收：`tsc --noEmit` 0 错；`node --experimental-strip-types --test "src/lib/*.test.ts"` 396 通过 / 0 失败；`vite build` 成功（仅既有 chunk 体积与 clipboardCodec 动态导入警告）；裸 `cargo check` 通过。
