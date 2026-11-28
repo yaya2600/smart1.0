@@ -15,10 +15,7 @@ import { useRef, useState, useSyncExternalStore } from "react";
 import { IconChevronDown, IconRadar } from "../icons.tsx";
 import { getAiChatSnapshot, subscribeAiChat } from "../../lib/aiChatStore";
 import { isLiveStatus, summarizeToolInput } from "../../lib/aiRun";
-import {
-  AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
-  AI_PANEL_ACTIVITY_HEIGHT_EXPANDED,
-} from "../../lib/panel";
+import { AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED, AI_PANEL_ACTIVITY_HEIGHT_EXPANDED } from "../../lib/panel";
 import type { ChatTurn } from "../../lib/ai/chatState/types.ts";
 import type { ToolTrace } from "../../lib/aiRunTypes";
 
@@ -67,15 +64,39 @@ function rowsOfTurn(turn: ChatTurn): ActivityRow[] {
   const live = isLiveStatus(turn.state.status);
   return turn.state.tools.map((tool: ToolTrace) => {
     if (tool.ok === true) {
-      return { callId: tool.call_id, name: tool.name, summary: summarizeToolInput(tool.name, tool.input), state: "ok", label: "成功" };
+      return {
+        callId: tool.call_id,
+        name: tool.name,
+        summary: summarizeToolInput(tool.name, tool.input),
+        state: "ok",
+        label: "成功",
+      };
     }
     if (tool.ok === false) {
-      return { callId: tool.call_id, name: tool.name, summary: summarizeToolInput(tool.name, tool.input), state: "failed", label: "失败" };
+      return {
+        callId: tool.call_id,
+        name: tool.name,
+        summary: summarizeToolInput(tool.name, tool.input),
+        state: "failed",
+        label: "失败",
+      };
     }
     if (live) {
-      return { callId: tool.call_id, name: tool.name, summary: summarizeToolInput(tool.name, tool.input), state: "running", label: "执行中" };
+      return {
+        callId: tool.call_id,
+        name: tool.name,
+        summary: summarizeToolInput(tool.name, tool.input),
+        state: "running",
+        label: "执行中",
+      };
     }
-    return { callId: tool.call_id, name: tool.name, summary: summarizeToolInput(tool.name, tool.input), state: "failed", label: "无结果" };
+    return {
+      callId: tool.call_id,
+      name: tool.name,
+      summary: summarizeToolInput(tool.name, tool.input),
+      state: "failed",
+      label: "无结果",
+    };
   });
 }
 

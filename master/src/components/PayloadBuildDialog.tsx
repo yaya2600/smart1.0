@@ -209,7 +209,9 @@ export function PayloadBuildDialog({
                     aria-pressed={active}
                     disabled={disabled}
                     title={
-                      disabled ? "Phantom 交叉编译需要 zig 与 cargo-zigbuild；装好后重新打开本弹窗即可" : undefined
+                      disabled
+                        ? "Phantom 交叉编译需要 zig 与 cargo-zigbuild；装好后重新打开本弹窗即可"
+                        : undefined
                     }
                     onClick={() => setAgent(value)}
                   >

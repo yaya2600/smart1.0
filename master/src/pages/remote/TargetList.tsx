@@ -78,9 +78,7 @@ export function TargetList({ targets, selectedId, onSelect, onEdit, onDelete }: 
                     />
                     {hasCredential ? "已存凭据" : "未存凭据"}
                   </span>
-                  {lastUsed !== null ? (
-                    <span className="remote-target-last">最近使用 {lastUsed}</span>
-                  ) : null}
+                  {lastUsed !== null ? <span className="remote-target-last">最近使用 {lastUsed}</span> : null}
                 </span>
               </Button>
               <div className="remote-target-actions">

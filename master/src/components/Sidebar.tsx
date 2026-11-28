@@ -3,7 +3,16 @@
 // 脚本仓库整页下线（脚本交给 AI 直接建 / 跑 / 删），系统信息并入「系统设置」。
 // 运行日志回到一级菜单。顺序与文案固定。
 // 导航项不显示任何计数徽章：条数只在页面内看，侧栏保持干净的六个入口。
-import { IconChevrons, IconDownload, IconGrid, IconKey, IconList, IconRadar, IconSliders } from "./icons";
+import {
+  IconChevrons,
+  IconCode,
+  IconGrid,
+  IconKey,
+  IconList,
+  IconMonitor,
+  IconRadar,
+  IconSliders,
+} from "./icons";
 
 /** 路由项：icon 为 React 组件，label 为界面文案。 */
 interface NavEntry {
@@ -17,14 +26,13 @@ interface NavEntry {
 
 /** 6 个主导航项：顺序即界面按钮顺序；不放任何计数徽章。 */
 const PRIMARY_NAV: NavEntry[] = [
-  { key: "overview", label: "会话总览", icon: IconGrid },
+  { key: "overview", label: "会话总览", icon: IconMonitor },
   { key: "listener", label: "监听管理", icon: IconRadar },
-  { key: "payload", label: "载荷生成", icon: IconDownload },
+  { key: "payload", label: "载荷生成", icon: IconCode },
   { key: "loot", label: "抓取结果", icon: IconKey },
   { key: "logs", label: "运行日志", icon: IconList },
   { key: "settings", label: "系统设置", icon: IconSliders },
 ];
-
 
 /**
  * 侧边导航组件。

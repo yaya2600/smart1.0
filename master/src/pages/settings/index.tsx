@@ -5,13 +5,7 @@
 // 页面里没有 fetch / XHR / WebSocket，数据只走 Tauri command。
 import { useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";
-import {
-  IconCode,
-  IconGraph,
-  IconInfo,
-  IconShield,
-  IconSliders,
-} from "../../components/icons";
+import { IconCode, IconGraph, IconInfo, IconShield, IconSliders } from "../../components/icons";
 import { AboutTab } from "./AboutTab";
 import { InterfaceTab } from "./InterfaceTab";
 import { McpTab } from "./McpTab";

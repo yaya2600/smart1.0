@@ -7,13 +7,7 @@
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import type { SecretStatus } from "../../lib/aiSettingsApi";
 import { splitList, type ProviderDraft } from "./draft";
 
@@ -52,9 +46,7 @@ export function ProviderEditor({
     <section className="system-group" aria-label={`供应商 ${draft.id || "未命名"}`}>
       {/* 标题行：ID + 密钥状态 + 删除 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="system-heading">
-          {draft.isNew ? "新增供应商" : `供应商 · ${draft.id || "未命名"}`}
-        </h3>
+        <h3 className="system-heading">{draft.isNew ? "新增供应商" : `供应商 · ${draft.id || "未命名"}`}</h3>
         <div className="flex items-center gap-3">
           <span className="form-hint">
             {status?.hasKey === true

@@ -7,11 +7,7 @@
 // 单位口径：两个 token 字段是「token 个数」，费用是「美元」，与后端
 // `AiBudgetConfig` 完全一致，不做任何换算。
 
-import {
-  DEFAULT_AI_BUDGET,
-  type AiBudgetSettings,
-  type AiBudgetTier,
-} from "../../lib/aiSettingsApi.ts";
+import { DEFAULT_AI_BUDGET, type AiBudgetSettings, type AiBudgetTier } from "../../lib/aiSettingsApi.ts";
 
 /** 档位下拉项：三档固定，顺序即界面顺序；数字来自 `ai-core/src/budget.rs`。 */
 export const BUDGET_TIER_OPTIONS: ReadonlyArray<{
@@ -90,8 +86,7 @@ export function budgetPayload(draft: BudgetDraft): AiBudgetSettings {
       positiveInteger(draft.maxContextTokens, DEFAULT_AI_BUDGET.maxContextTokens) ??
       DEFAULT_AI_BUDGET.maxContextTokens,
     maxRunTokens:
-      positiveInteger(draft.maxRunTokens, DEFAULT_AI_BUDGET.maxRunTokens) ??
-      DEFAULT_AI_BUDGET.maxRunTokens,
+      positiveInteger(draft.maxRunTokens, DEFAULT_AI_BUDGET.maxRunTokens) ?? DEFAULT_AI_BUDGET.maxRunTokens,
     maxRunCostUsd: optionalCost(draft.maxRunCostUsd) ?? null,
   };
 }

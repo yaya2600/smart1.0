@@ -39,8 +39,7 @@ export const sftpApi = {
     offset: number,
     dataBase64: string,
     truncate: boolean,
-  ): Promise<void> =>
-    call<void>(CMD.remoteSftpWrite, { sessionId, path, offset, dataBase64, truncate }),
+  ): Promise<void> => call<void>(CMD.remoteSftpWrite, { sessionId, path, offset, dataBase64, truncate }),
 
   /** 新建目录。 */
   mkdir: (sessionId: number, path: string): Promise<void> =>

@@ -1090,9 +1090,9 @@ async fn open_knowledge_store_background(
 ) {
     match crate::ai::kb::store::KnowledgeStore::open_default().await {
         Ok(store) => {
-            let path = store.path().display().to_string();
+            // 打开动作本身已在 `KnowledgeStore::open` 里打过带路径的 INFO，
+            // 这里不再补一条，避免同一秒出现两行「知识库已打开」。
             *cell.write().await = Some(store);
-            info!(path, "新知识库已打开");
         }
         Err(error) => warn!(%error, "打开新知识库失败，knowledge_search 不可用"),
     }

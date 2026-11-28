@@ -6,7 +6,7 @@
 
 import type { RefObject } from "react";
 import { IconInbox } from "../../components/icons";
-import type { LogRow } from "../../lib/logsApi";
+import { parseLogLine, type LogRow } from "../../lib/logsApi";
 
 /** 组件的全部输入，均为 Logs 页的 state 或回调。 */
 export interface LogStreamProps {
@@ -48,12 +48,17 @@ export function LogStream({
         </div>
       ) : (
         <pre ref={streamRef} className="mono logs-stream" aria-label="日志内容" onScroll={onScroll}>
-          {rows.map((row, index) => (
-            <span key={index} className={`log-line is-${row.level.toLowerCase()}`}>
-              {row.line}
-              {"\n"}
-            </span>
-          ))}
+          {rows.map((row, index) => {
+            const parts = parseLogLine(row.line);
+            return (
+              <span key={index} className={`log-line is-${row.level.toLowerCase()}`}>
+                {parts.time ? <span className="log-ts">{parts.time}</span> : null}
+                <span className="log-level">{row.level}</span>
+                <span className="log-msg">{parts.message}</span>
+                {"\n"}
+              </span>
+            );
+          })}
         </pre>
       )}
       {!autoFollow ? (

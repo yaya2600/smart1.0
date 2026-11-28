@@ -285,12 +285,12 @@ export function Payloads() {
   const jobElapsedSeconds = job === null ? 0 : Math.max(0, Math.floor((clock - job.submittedAt) / 1_000));
 
   return (
-    <section className="panel payload-panel" aria-label="载荷管理">
+    <section className="panel payload-panel" aria-label="载荷生成">
       {/* 面板头：标题 + 格式页签 + 新建按钮 */}
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
-            <IconDownload className="i-14" /> 载荷管理
+            <IconDownload className="i-14" /> 载荷生成
           </span>
           <div className="segmented" role="tablist" aria-label="按输出格式筛选">
             {FORMAT_TABS.map((tab) => (
@@ -406,7 +406,15 @@ export function Payloads() {
               <IconInbox className="i-20" />
             )}
           </div>
-          <h3>{errorOnly ? "无法加载载荷" : loading ? "正在加载载荷…" : "没有匹配的载荷"}</h3>
+          <h3>
+            {errorOnly
+              ? "无法加载载荷"
+              : loading
+                ? "正在加载载荷…"
+                : filter === "all"
+                  ? "还没有载荷"
+                  : "没有匹配的载荷"}
+          </h3>
           <p>
             {errorOnly
               ? error
@@ -429,14 +437,17 @@ export function Payloads() {
       <footer className="panel-foot">
         <span>{loading ? "正在读取载荷…" : `显示 ${visible.length} 个载荷 · 共 ${payloads.length} 个`}</span>
         <div className="foot-meta">
-          <Pager
-            total={visible.length}
-            limit={pager.limit}
-            offset={pager.offset}
-            disabled={refreshing}
-            onOffsetChange={pager.setOffset}
-            onLimitChange={pager.setLimit}
-          />
+          {/* 0 行时不渲染分页器，避免「第 1 / 1 页 · 共 0 页」。 */}
+          {visible.length > 0 ? (
+            <Pager
+              total={visible.length}
+              limit={pager.limit}
+              offset={pager.offset}
+              disabled={refreshing}
+              onOffsetChange={pager.setOffset}
+              onLimitChange={pager.setLimit}
+            />
+          ) : null}
         </div>
       </footer>
 

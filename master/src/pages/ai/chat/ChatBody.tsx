@@ -15,7 +15,14 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AiDistillDialog } from "../../../components/AiDistillDialog";
-import { IconChevronDown, IconClose, IconMenu, IconPlus, IconRefresh, IconSparkle } from "../../../components/icons";
+import {
+  IconChevronDown,
+  IconClose,
+  IconMenu,
+  IconPlus,
+  IconRefresh,
+  IconSparkle,
+} from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import {
   ensureAiChatStarted,
@@ -139,7 +146,11 @@ export function ChatBody(props: ChatBodyProps) {
   const handleNewConversation = startNewAiConversation;
 
   return (
-    <div className={embedded ? "relative flex min-h-0 min-w-0 flex-1 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+    <div
+      className={
+        embedded ? "relative flex min-h-0 min-w-0 flex-1 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"
+      }
+    >
       {embedded ? (
         // 嵌入态工具条：标题由面板 Dock 承担，这里只放会话级动作。
         <div className="ai-chat-toolbar">
@@ -227,7 +238,7 @@ export function ChatBody(props: ChatBodyProps) {
               ref={containerRef}
               onScroll={handleScroll}
             >
-              <div className="space-y-3" ref={contentRef}>
+              <div className="mx-auto w-full max-w-[860px] space-y-3" ref={contentRef}>
                 {turns.length === 0 ? (
                   <EmptyChat />
                 ) : (
@@ -253,7 +264,7 @@ export function ChatBody(props: ChatBodyProps) {
 
           {/* 面板选中的上下文：随下一条指令一并发送。 */}
           {attachedContext.length > 0 ? (
-            <div className="px-3 pb-2">
+            <div className="mx-auto w-full max-w-[884px] px-3 pb-2">
               <div className="ai-attached-bar">
                 <span className="ai-attached-title">上下文</span>
                 {attachedContext.map((item) => (
@@ -307,7 +318,7 @@ export function ChatBody(props: ChatBodyProps) {
           aria-label="会话列表"
         >
           <div
-            className="absolute inset-0 bg-[rgba(13,27,47,.32)]"
+            className="absolute inset-0 bg-[var(--scrim-chat)]"
             onClick={() => setSidebarOpen(false)}
             aria-hidden="true"
           />

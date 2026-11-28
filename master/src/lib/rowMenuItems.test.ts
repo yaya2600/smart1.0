@@ -3,12 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  rowMenuItems,
-  type RowMenuAbility,
-  type RowMenuActionId,
-  type RowMenuItem,
-} from "./rowMenuItems.ts";
+import { rowMenuItems, type RowMenuAbility, type RowMenuActionId, type RowMenuItem } from "./rowMenuItems.ts";
 
 /** 会话在线且允许卸载：Agent 行的全开能力。 */
 const ONLINE: RowMenuAbility = { active: true, canUninstall: true };

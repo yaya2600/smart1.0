@@ -96,7 +96,7 @@ function CodeBlockHeader(props: { language: string; code: string }) {
       <button
         type="button"
         onClick={() => void handleCopy()}
-        className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex h-7 items-center gap-1 rounded-sm px-2 text-[11px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label={copied ? "已复制代码" : "复制代码"}
       >
         {copied ? (
@@ -110,7 +110,7 @@ function CodeBlockHeader(props: { language: string; code: string }) {
         type="button"
         onClick={handleInsert}
         title="插入到输入框"
-        className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex h-7 items-center gap-1 rounded-sm px-2 text-[11px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label="插入到输入框"
       >
         <CornerDownLeft className="size-3" aria-hidden="true" />
@@ -258,7 +258,7 @@ export const MarkdownView = memo(function MarkdownView(props: { text: string; st
           variant="ghost"
           size="sm"
           type="button"
-          className="mt-1 h-6 px-1 text-[11px] text-text-3"
+          className="mt-1 h-7 px-1.5 text-[11px] text-text-3"
           onClick={() => setExpanded((value) => !value)}
         >
           {expanded ? "收起" : "展开全文"}

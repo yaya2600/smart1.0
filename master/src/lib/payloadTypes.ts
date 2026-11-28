@@ -79,4 +79,3 @@ export interface PayloadBuildInput {
   /** 可选的休眠秒数 */
   sleep?: number;
 }
-

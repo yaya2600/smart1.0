@@ -5,13 +5,7 @@
 // 把草稿画出来并把改动回传。
 
 import { Input } from "../../components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { BUDGET_TIER_OPTIONS } from "./budgetDraft";
 import type { BudgetDraft } from "./budgetDraft";
 
@@ -53,9 +47,7 @@ export function BudgetSection({ draft, onChange }: BudgetSectionProps) {
             ))}
           </SelectContent>
         </Select>
-        <p className="form-hint">
-          {tierHint(draft.contextTier)}；实际还会被模型的上下文窗口取下限。
-        </p>
+        <p className="form-hint">{tierHint(draft.contextTier)}；实际还会被模型的上下文窗口取下限。</p>
       </div>
       <div className="field-row is-three">
         <label className="field">

@@ -149,91 +149,93 @@ export function ChatComposer(props: ChatComposerProps) {
   return (
     // 用 form 而不是 div：回车提交与 type=submit 直接复用原生行为。
     // 顶部分隔线只在输入区承担，主区不再重复画一条。
-    <form
-      className="flex flex-col gap-2 border-t border-line px-3 py-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-    >
-      {/* 系统提示条放在占用条之上：上下文将满时先给一句人话和去向，
+    <div className="border-t border-line">
+      <form
+        className="mx-auto flex w-full max-w-[884px] flex-col gap-2 px-3 py-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        {/* 系统提示条放在占用条之上：上下文将满时先给一句人话和去向，
           而不是让用户自己去读进度条颜色。没有用量或未达阈值时整块不渲染。 */}
-      <ComposerNotices
-        notices={buildComposerNotices(props.usage, props.aiStatus)}
-        onNewConversation={startNewAiConversation}
-        onOpenSettings={openModelSettings}
-        onRetry={() => void refreshAiStatus()}
-        statusLoading={statusLoading}
-      />
+        <ComposerNotices
+          notices={buildComposerNotices(props.usage, props.aiStatus)}
+          onNewConversation={startNewAiConversation}
+          onOpenSettings={openModelSettings}
+          onRetry={() => void refreshAiStatus()}
+          statusLoading={statusLoading}
+        />
 
-      {/* 用量条紧贴输入框上方：发送前能看到当前会话已吃掉多少上下文预算。 */}
-      <ContextMeter usage={props.usage} />
+        {/* 用量条紧贴输入框上方：发送前能看到当前会话已吃掉多少上下文预算。 */}
+        <ContextMeter usage={props.usage} />
 
-      {/* 相对定位外壳：命令面板要贴在输入框正上方浮出，不挤压正文高度。 */}
-      <div className="relative">
-        {commands.length > 0 ? (
-          <div
-            className="absolute bottom-full left-0 z-20 mb-1 w-full max-w-[340px] overflow-hidden rounded-md border border-line bg-surface shadow-pop"
-            role="listbox"
-            aria-label="斜杠命令"
-          >
-            {commands.map((command, index) => (
-              <button
-                key={command.id}
-                type="button"
-                role="option"
-                aria-selected={index === activeIndex}
-                // mousedown 先 preventDefault，点击面板时输入框不会丢焦点。
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseEnter={() => setCommandIndex(index)}
-                onClick={() => executeCommand(command)}
-                className={`flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left transition-colors ${
-                  index === activeIndex ? "bg-accent-soft" : "hover:bg-surface-2"
-                }`}
-              >
-                <span className="shrink-0 font-mono text-[11px] text-primary">/{command.keyword}</span>
-                <span className="min-w-0 flex-1 truncate text-[12px] text-text-2">{command.label}</span>
-                <span className="hidden max-w-[150px] shrink-0 truncate text-[11px] text-text-3 sm:block">
-                  {command.hint}
-                </span>
-              </button>
-            ))}
-          </div>
-        ) : null}
+        {/* 相对定位外壳：命令面板要贴在输入框正上方浮出，不挤压正文高度。 */}
+        <div className="relative">
+          {commands.length > 0 ? (
+            <div
+              className="absolute bottom-full left-0 z-20 mb-1 w-full max-w-[340px] overflow-hidden rounded-md border border-line bg-surface shadow-pop"
+              role="listbox"
+              aria-label="斜杠命令"
+            >
+              {commands.map((command, index) => (
+                <button
+                  key={command.id}
+                  type="button"
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  // mousedown 先 preventDefault，点击面板时输入框不会丢焦点。
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => setCommandIndex(index)}
+                  onClick={() => executeCommand(command)}
+                  className={`flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left transition-colors ${
+                    index === activeIndex ? "bg-accent-soft" : "hover:bg-surface-2"
+                  }`}
+                >
+                  <span className="shrink-0 font-mono text-[11px] text-primary">/{command.keyword}</span>
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-text-2">{command.label}</span>
+                  <span className="hidden max-w-[150px] shrink-0 truncate text-[11px] text-text-3 sm:block">
+                    {command.hint}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
 
-        {/* 受控 textarea：值来自仓库草稿，每次输入都写回仓库并持久化，
+          {/* 受控 textarea：值来自仓库草稿，每次输入都写回仓库并持久化，
             因此切页、切会话都不会丢草稿。
             高度由 useComposerAutoSize 写入：一行起步、随内容长高，
             到 200px 上限转为内部滚动。 */}
-        <Textarea
-          id={AI_COMPOSER_INPUT_ID}
-          ref={composerRef}
-          // 高度由钩子命令式写入：一行起步，超过上限转为内部滚动，不手动拖拽。
-          className="min-h-0 resize-none text-[12.5px]"
-          value={input}
-          onChange={(event) => {
-            // 草稿一变就重新允许命令面板，Esc 的关闭只对当次查询有效。
-            setDismissedQuery(null);
-            setCommandIndex(0);
-            setAiChatInput(event.target.value);
-          }}
-          onKeyDown={handleKeyDown}
-          // 运行中仍允许输入：用户可以先写下一条，等当前 run 结束再发送。
-          placeholder={running ? "当前指令执行中，可先输入下一条，等结束后发送" : "用自然语言下达指令"}
-          aria-label="AI 指令输入框"
-        />
-      </div>
+          <Textarea
+            id={AI_COMPOSER_INPUT_ID}
+            ref={composerRef}
+            // 高度由钩子命令式写入：一行起步，超过上限转为内部滚动，不手动拖拽。
+            className="min-h-0 resize-none text-[12.5px]"
+            value={input}
+            onChange={(event) => {
+              // 草稿一变就重新允许命令面板，Esc 的关闭只对当次查询有效。
+              setDismissedQuery(null);
+              setCommandIndex(0);
+              setAiChatInput(event.target.value);
+            }}
+            onKeyDown={handleKeyDown}
+            // 运行中仍允许输入：用户可以先写下一条，等当前 run 结束再发送。
+            placeholder={running ? "当前指令执行中，可先输入下一条，等结束后发送" : "用自然语言下达指令"}
+            aria-label="AI 指令输入框"
+          />
+        </div>
 
-      <ComposerToolbar
-        providers={providers}
-        provider={provider}
-        model={model}
-        statusLoading={statusLoading}
-        running={running}
-        stopping={stopping}
-        sending={sending}
-        canSend={canSend}
-      />
-    </form>
+        <ComposerToolbar
+          providers={providers}
+          provider={provider}
+          model={model}
+          statusLoading={statusLoading}
+          running={running}
+          stopping={stopping}
+          sending={sending}
+          canSend={canSend}
+        />
+      </form>
+    </div>
   );
 }

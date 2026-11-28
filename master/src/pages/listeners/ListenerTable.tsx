@@ -121,7 +121,15 @@ export function ListenerTable({
             <IconInbox className="i-20" />
           )}
         </div>
-        <h3>{errorOnly ? "无法加载监听器" : loading ? "正在加载监听器…" : "没有匹配的监听器"}</h3>
+        <h3>
+          {errorOnly
+            ? "无法加载监听器"
+            : loading
+              ? "正在加载监听器…"
+              : filter === "all"
+                ? "还没有监听器"
+                : "没有匹配的监听器"}
+        </h3>
         <p>{emptyText}</p>
         {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
         {errorOnly ? (

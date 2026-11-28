@@ -2,11 +2,7 @@
 // 所有请求最终都走 lib/remoteApi.ts 暴露的 remoteApi；本文件不出现 fetch / XHR / WebSocket。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  remoteApi,
-  type RemoteTarget,
-  type RemoteTargetDraft,
-} from "../../lib/remoteApi";
+import { remoteApi, type RemoteTarget, type RemoteTargetDraft } from "../../lib/remoteApi";
 
 /**
  * 把 Tauri invoke 的拒绝值转成可读文案。

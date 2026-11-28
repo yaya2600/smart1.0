@@ -76,11 +76,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
 /** 表标题：<caption> 语义，屏幕阅读器可读。 */
 function TableCaption({ className, ...props }: React.ComponentProps<"caption">) {
   return (
-    <caption
-      data-slot="table-caption"
-      className={cn("mt-2 text-[12px] text-text-3", className)}
-      {...props}
-    />
+    <caption data-slot="table-caption" className={cn("mt-2 text-[12px] text-text-3", className)} {...props} />
   );
 }
 

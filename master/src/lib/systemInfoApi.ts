@@ -45,6 +45,21 @@ function asText(value: unknown): string | null {
 }
 
 /**
+ * 去掉 Windows verbatim 前缀。
+ *
+ * 服务端路径由 `std::fs::canonicalize` 一类调用产出，Windows 上会带
+ * `\\?\` 长路径前缀（UNC 则是 `\\?\UNC\server\share`）。这是命令行层
+ * 的写法，直接摆到界面上既难读又像乱码；展示前统一还原成普通路径。
+ * 非 Windows 或本来就没有前缀的路径原样返回。
+ */
+export function stripVerbatimPrefix(value: string | null): string | null {
+  if (value === null) return null;
+  if (value.startsWith("\\\\?\\UNC\\")) return `\\\\${value.slice(8)}`;
+  if (value.startsWith("\\\\?\\")) return value.slice(4);
+  return value;
+}
+
+/**
  * 解析 `server_paths` 回执。
  *
  * 任何字段缺失、类型不符或取不到值都回落成 null：系统信息页宁可显示
@@ -57,10 +72,10 @@ export function parseSystemInfo(input: unknown): SystemInfo {
   }
   const record = input as Record<string, unknown>;
   return {
-    databasePath: asText(record.database_path),
+    databasePath: stripVerbatimPrefix(asText(record.database_path)),
     databaseSizeBytes: asByteCount(record.database_size_bytes),
-    lootDir: asText(record.loot_dir),
-    logsDir: asText(record.logs_dir),
+    lootDir: stripVerbatimPrefix(asText(record.loot_dir)),
+    logsDir: stripVerbatimPrefix(asText(record.logs_dir)),
   };
 }
 

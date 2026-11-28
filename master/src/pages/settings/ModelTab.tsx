@@ -11,13 +11,7 @@
 // 生效时机：AI 运行时在进程启动阶段装配，保存后需要重启 SmartLink 才生效。
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { IconWarning } from "../../components/icons";
 import { useToast } from "../../components/ui/toast";
 import {
@@ -247,9 +241,7 @@ export function ModelTab() {
         ))}
 
         {drafts.length === 0 && !loading ? (
-          <p className="form-note">
-            还没有供应商。点右上角「新增供应商」，填入接口地址、模型与密钥后保存。
-          </p>
+          <p className="form-note">还没有供应商。点右上角「新增供应商」，填入接口地址、模型与密钥后保存。</p>
         ) : null}
       </div>
 

@@ -14,9 +14,15 @@ export interface RowMenuAbility {
 
 export type RowMenuActionId =
   | "detail"
-  | "terminal" | "screen" | "files" | "process"
-  | "connect" | "edit" | "delete"
-  | "kill" | "uninstall";
+  | "terminal"
+  | "screen"
+  | "files"
+  | "process"
+  | "connect"
+  | "edit"
+  | "delete"
+  | "kill"
+  | "uninstall";
 
 export interface RowMenuItem {
   id: RowMenuActionId;
@@ -74,9 +80,7 @@ function agentMenu(ability: RowMenuAbility): RowMenuItem[] {
       id: "uninstall",
       label: "卸载 Agent",
       enabled: ability.canUninstall,
-      ...(ability.canUninstall
-        ? {}
-        : { reason: ability.uninstallReason ?? DEFAULT_UNINSTALL_REASON }),
+      ...(ability.canUninstall ? {} : { reason: ability.uninstallReason ?? DEFAULT_UNINSTALL_REASON }),
       separator: false,
     },
   ];

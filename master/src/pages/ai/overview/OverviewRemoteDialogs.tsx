@@ -15,9 +15,7 @@ import { targetDisplayTitle } from "../../remote/TargetList";
 
 /** 表单状态：新建带默认协议，编辑带原目标，关闭为 null。 */
 export type RemoteFormState =
-  | { mode: "create"; protocol: RemoteProtocol }
-  | { mode: "edit"; target: RemoteTarget }
-  | null;
+  { mode: "create"; protocol: RemoteProtocol } | { mode: "edit"; target: RemoteTarget } | null;
 
 export interface OverviewRemoteDialogsProps {
   /** 当前表单状态 */

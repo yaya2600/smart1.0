@@ -65,8 +65,7 @@ export const remoteApi = {
   saveCredential: (id: number, secret: string): Promise<void> =>
     call<void>(CMD.remoteSaveCredential, { id, secret }),
   /** 查询某个目标是否已存有可用口令。 */
-  hasCredential: (id: number): Promise<boolean> =>
-    call<boolean>(CMD.remoteHasCredential, { id }),
+  hasCredential: (id: number): Promise<boolean> => call<boolean>(CMD.remoteHasCredential, { id }),
 
   // ---- 会话生命周期（M2 起；SSH 与 RDP 共用） ----
 
@@ -92,8 +91,7 @@ export const remoteApi = {
   // ---- RDP 画面与输入（M4 / M5） ----
 
   /** 取该会话最新一帧 JPEG；空 ArrayBuffer 表示暂无帧（不是错误）。 */
-  frame: (sessionId: number): Promise<ArrayBuffer> =>
-    call<ArrayBuffer>(CMD.remoteFrame, { sessionId }),
+  frame: (sessionId: number): Promise<ArrayBuffer> => call<ArrayBuffer>(CMD.remoteFrame, { sessionId }),
   /** 批量提交键鼠事件；core 按到达顺序串行写入会话，人工与 AI 共用。 */
   rdpInput: (sessionId: number, events: RdpInputEvent[]): Promise<void> =>
     call<void>(CMD.remoteRdpInput, { sessionId, events }),

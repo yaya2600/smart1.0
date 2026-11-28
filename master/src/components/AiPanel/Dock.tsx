@@ -48,11 +48,7 @@ export function Dock(props: DockProps) {
   return (
     <>
       <div className="ai-panel-dock">
-        <div
-          className="ai-panel-dock-title"
-          onDoubleClick={props.onResetWidth}
-          title="双击复位为 240 px"
-        >
+        <div className="ai-panel-dock-title" onDoubleClick={props.onResetWidth} title="双击复位为 240 px">
           <IconBrandMark style={{ width: 14, height: 14, borderRadius: 4 }} />
           <span>智能助手</span>
         </div>

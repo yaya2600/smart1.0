@@ -23,15 +23,16 @@ export function DistillTab() {
   );
 
   // 只解释第一个不满足的条件；全部满足时返回 null。
-  const blockedReason = snapshot.aiInfo === null
-    ? "正在读取 AI 状态…"
-    : !snapshot.aiInfo.knowledge
-      ? "未绑定知识库，暂不能蒸馏"
-      : activeTurn !== null
-        ? "当前指令执行中，结束后再蒸馏"
-        : snapshot.turns.length === 0
-          ? "当前会话还没有消息"
-          : null;
+  const blockedReason =
+    snapshot.aiInfo === null
+      ? "正在读取 AI 状态…"
+      : !snapshot.aiInfo.knowledge
+        ? "未绑定知识库，暂不能蒸馏"
+        : activeTurn !== null
+          ? "当前指令执行中，结束后再蒸馏"
+          : snapshot.turns.length === 0
+            ? "当前会话还没有消息"
+            : null;
 
   return (
     <div className="ai-tab-pane">

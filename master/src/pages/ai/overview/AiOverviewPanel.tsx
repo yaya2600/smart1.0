@@ -26,13 +26,25 @@ export function AiOverviewPanel() {
     <div className="ai-tab-pane">
       <dl className="ai-kv">
         <dt>运行时</dt>
-        <dd>{info === null ? (snapshot.statusLoading ? "读取中…" : "尚未读取") : info.available ? "可用" : "不可用"}</dd>
+        <dd>
+          {info === null
+            ? snapshot.statusLoading
+              ? "读取中…"
+              : "尚未读取"
+            : info.available
+              ? "可用"
+              : "不可用"}
+        </dd>
 
         <dt>默认供应商</dt>
         <dd>{info?.default_provider ?? "未配置"}</dd>
 
         <dt>当前供应商</dt>
-        <dd>{provider ? `${provider.label || provider.id}${provider.available ? "" : "（缺少密钥）"}` : "未选择"}</dd>
+        <dd>
+          {provider
+            ? `${provider.label || provider.id}${provider.available ? "" : "（缺少密钥）"}`
+            : "未选择"}
+        </dd>
 
         <dt>当前模型</dt>
         <dd>{model ?? "供应商默认"}</dd>

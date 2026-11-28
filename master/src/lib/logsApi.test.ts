@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { filterLines, formatBytes, lineLevel, splitChunk, trimToLimit } from "./logsApi.ts";
+import { filterLines, formatBytes, lineLevel, parseLogLine, splitChunk, trimToLimit } from "./logsApi.ts";
 
 /** 一条 tracing JSON 日志行，字段顺序与真实输出一致。 */
 const JSON_INFO =
@@ -84,4 +84,38 @@ test("字节数格式化按 KiB / MiB 进位", () => {
   assert.equal(formatBytes(512), "512 B");
   assert.equal(formatBytes(2048), "2.0 KiB");
   assert.equal(formatBytes(3 * 1024 * 1024), "3.0 MiB");
+});
+
+test("JSON 行拆成时间 / 级别 / 正文三段", () => {
+  const parts = parseLogLine(JSON_INFO);
+  assert.equal(parts.structured, true);
+  assert.equal(parts.time, "11-16 12:00:00");
+  assert.equal(parts.level, "INFO");
+  assert.equal(parts.message, "listener started");
+});
+
+test("JSON 的附加字段按 key=value 附在正文后", () => {
+  const line =
+    '{"timestamp":"2026-11-16T12:00:00.000000Z","level":"ERROR","fields":{"message":"connect failed","attempt":3}}';
+  const parts = parseLogLine(line);
+  assert.equal(parts.level, "ERROR");
+  assert.equal(parts.message, "connect failed attempt=3");
+});
+
+test("普通文本行只切时间，正文原样保留", () => {
+  const parts = parseLogLine(PLAIN_WARN);
+  assert.equal(parts.structured, true);
+  assert.equal(parts.time, "11-16 12:00:00");
+  assert.equal(parts.message, "WARN smartlink_edge::http: retry in 2s");
+});
+
+test("无法分段的行整行原文返回", () => {
+  const parts = parseLogLine("plain message without timestamp");
+  assert.equal(parts.structured, false);
+  assert.equal(parts.time, "");
+  assert.equal(parts.message, "plain message without timestamp");
+  // 不完整的 JSON 不能抛错，退回原文。
+  const broken = parseLogLine('{"timestamp":"2026-11-16T12:00:00Z","level":"INFO"');
+  assert.equal(broken.structured, false);
+  assert.equal(broken.message, '{"timestamp":"2026-11-16T12:00:00Z","level":"INFO"');
 });

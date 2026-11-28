@@ -9,11 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  getPayloadCapabilities,
-  submitPayloadBuild,
-  type PayloadGateway,
-} from "./payloadActions.ts";
+import { getPayloadCapabilities, submitPayloadBuild, type PayloadGateway } from "./payloadActions.ts";
 
 /** 记录调用参数的假网关。 */
 interface FakeGateway {
@@ -58,7 +54,6 @@ test("submitPayloadBuild 对缺失 job_id 的返回抛错", async () => {
     /未返回 job_id/,
   );
 });
-
 
 test("getPayloadCapabilities 校验 phantom_buildable 为布尔值", async () => {
   const fake = makeFakeGateway();

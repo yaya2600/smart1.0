@@ -74,9 +74,7 @@ export function RemoteTargetRow({
       </TableCell>
       <TableCell className="col-host" data-label="主机">
         <div className="cell-primary">{targetDisplayTitle(target)}</div>
-        <div className="cell-secondary mono">
-          {target.host}:{target.port}
-        </div>
+        <div className="cell-secondary">{protocolLabel(target.protocol)} 直连</div>
       </TableCell>
       <TableCell className="col-user" data-label="用户">
         <div className="cell-primary">{target.username || "—"}</div>
@@ -99,16 +97,17 @@ export function RemoteTargetRow({
         </div>
       </TableCell>
       <TableCell className="col-os" data-label="操作系统">
-        <div className="cell-primary">{protocolLabel(target.protocol)}</div>
-        <div className="cell-secondary">远程会话</div>
+        <div className="cell-primary">—</div>
+        <div className="cell-secondary">未探测</div>
       </TableCell>
       <TableCell className="col-sleep" data-label="睡眠 / 抖动">
         <div className="cell-primary">—</div>
         <div className="cell-secondary">—</div>
       </TableCell>
+      {/* 该列只占 9% 宽，拼上日期会被 CSS 截成两行；这里只保留状态词，日期看详情。 */}
       <TableCell className="col-heartbeat" data-label="最后心跳">
-        <div className="cell-primary">{lastUsed === null ? "—" : "最近使用"}</div>
-        <div className="cell-secondary mono">{lastUsed ?? "从未使用"}</div>
+        <div className="cell-primary">{lastUsed === null ? "从未使用" : "最近使用"}</div>
+        <div className="cell-secondary">—</div>
       </TableCell>
     </TableRow>
   );

@@ -101,13 +101,7 @@ export function OverviewHeader({
           />
         </div>
         {/* SSH / RDP / Agent 会话共用列表，新建统一走一个入口，协议在弹窗里选 */}
-        <Button
-          type="button"
-          size="sm"
-          variant="primary"
-          aria-label="新建会话"
-          onClick={onCreateRemote}
-        >
+        <Button type="button" size="sm" variant="primary" aria-label="新建会话" onClick={onCreateRemote}>
           <Plus className="size-4" />
           会话
         </Button>

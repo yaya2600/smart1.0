@@ -21,10 +21,10 @@ export const buttonVariants = cva(
       variant: {
         /** 主操作：品牌蓝实底（旧 btn-primary） */
         default:
-          "bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(31,111,217,.24)] hover:bg-accent-strong hover:border-accent-strong",
+          "bg-primary text-primary-foreground shadow-[0_1px_2px_var(--accent-ring)] hover:bg-accent-strong hover:border-accent-strong disabled:border-line disabled:bg-surface-3 disabled:text-text-3 disabled:shadow-none",
         /** 与 default 同义，保留旧类名口径，避免迁移时逐处判断 */
         primary:
-          "bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(31,111,217,.24)] hover:bg-accent-strong hover:border-accent-strong",
+          "bg-primary text-primary-foreground shadow-[0_1px_2px_var(--accent-ring)] hover:bg-accent-strong hover:border-accent-strong disabled:border-line disabled:bg-surface-3 disabled:text-text-3 disabled:shadow-none",
         /** 次级操作：白底描边（旧 btn-soft） */
         soft: "border-input bg-surface text-text-2 shadow-[var(--shadow-1)] hover:bg-surface-2 hover:text-text",
         /** 轻量操作：透明底（旧 btn-ghost） */
@@ -34,7 +34,7 @@ export const buttonVariants = cva(
           "border-danger bg-danger text-white hover:border-[var(--red-strong)] hover:bg-[var(--red-strong)]",
         /** 破坏性弱化：白底红字（旧 btn-danger-soft） */
         "danger-soft":
-          "border-[rgba(220,38,38,.38)] bg-surface text-[var(--red-strong)] hover:border-[var(--red-strong)] hover:bg-[rgba(220,38,38,.07)]",
+          "border-[var(--danger-ring-3)] bg-surface text-[var(--red-strong)] hover:border-[var(--red-strong)] hover:bg-[var(--danger-tint)]",
         /** 纯文字链接型 */
         link: "border-0 bg-transparent text-primary underline-offset-4 hover:underline",
       },

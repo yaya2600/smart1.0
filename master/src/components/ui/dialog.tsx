@@ -20,7 +20,7 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-[rgba(13,27,47,.42)] backdrop-blur-[2px]",
+        "fixed inset-0 z-50 bg-[var(--scrim-dialog)] backdrop-blur-[2px]",
         "data-[state=open]:animate-in data-[state=open]:fade-in-0",
         className,
       )}
@@ -54,7 +54,7 @@ function DialogContent({
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close
-            className="absolute top-3.5 right-3.5 rounded-sm p-1 text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:ring-2 focus-visible:ring-ring"
+            className="absolute top-3.5 right-3.5 rounded-sm p-1 text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             aria-label="关闭"
           >
             <X className="size-4" />

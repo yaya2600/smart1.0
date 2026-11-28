@@ -34,9 +34,7 @@ export function targetMatchesFilter(target: RemoteTarget, state: FilterState): b
   const q = state.q.trim().toLowerCase();
   if (q) {
     // 与后端字段一一对应：备注、主机、用户名、协议名，用户记得哪个都能搜到
-    const haystack = [target.title, target.host, target.username, target.protocol]
-      .join(" ")
-      .toLowerCase();
+    const haystack = [target.title, target.host, target.username, target.protocol].join(" ").toLowerCase();
     if (!haystack.includes(q)) return false;
   }
   return true;

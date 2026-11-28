@@ -57,9 +57,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
 
   // pill 文案：宽度不够时由 CSS 截断，但至少能看清供应商名。
   const pillLabel =
-    provider === null
-      ? "未配置模型"
-      : `${provider.label || provider.id} · ${model ?? "未选模型"}`;
+    provider === null ? "未配置模型" : `${provider.label || provider.id} · ${model ?? "未选模型"}`;
 
   /** 选择模型项：先切供应商，再写模型（供应商切换会重置模型，顺序不能反）。 */
   const handlePick = (next: string) => {

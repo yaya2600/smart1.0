@@ -81,16 +81,10 @@ export function useOverviewData({
   }, [filter.onlineOnly, sessions, targets]);
 
   // 在线会话数：口径固定为 status === "active"，与批量文案保持一致。
-  const onlineCount = useMemo(
-    () => sessions.filter((row) => row.status === "active").length,
-    [sessions],
-  );
+  const onlineCount = useMemo(() => sessions.filter((row) => row.status === "active").length, [sessions]);
 
   // 统一列表：会话走筛选 / 排序，目标走协议 + 搜索，一次装配给表格与页脚共用。
-  const rowSet = useMemo(
-    () => buildOverviewRows(sessions, targets, filter),
-    [sessions, targets, filter],
-  );
+  const rowSet = useMemo(() => buildOverviewRows(sessions, targets, filter), [sessions, targets, filter]);
 
   // 加载中、筛完没有任何行都算空态；远程目标行同样计入行数。
   const isEmpty = loading || rowSet.rows.length === 0;

@@ -68,10 +68,7 @@ export interface OverviewActivityProps {
 }
 
 /** 选区里第一个远程目标；没有则返回 null。 */
-function firstSelectedTarget(
-  targets: RemoteTarget[],
-  selected: ReadonlySet<string>,
-): RemoteTarget | null {
+function firstSelectedTarget(targets: RemoteTarget[], selected: ReadonlySet<string>): RemoteTarget | null {
   return targets.find((target) => selected.has(`remote-${target.id}`)) ?? null;
 }
 

@@ -13,14 +13,7 @@ import {
   Upload,
 } from "lucide-react";
 import { Button } from "../../../components/ui/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "../../../components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../../components/ui/table";
 import { formatBytes } from "../../../lib/payloadFormat";
 import type { SftpController } from "./useSftp";
 import { SftpDialogs, type SftpDialogMode } from "./SftpDialogs";
@@ -65,7 +58,12 @@ export function SftpBrowser({ controller }: { controller: SftpController }) {
   return (
     <div className="sftp-root">
       <div className="sftp-toolbar">
-        <Button size="sm" variant="soft" onClick={() => void controller.refresh()} disabled={controller.loading}>
+        <Button
+          size="sm"
+          variant="soft"
+          onClick={() => void controller.refresh()}
+          disabled={controller.loading}
+        >
           <RefreshCw className="size-3.5" />
           刷新
         </Button>
@@ -95,12 +93,7 @@ export function SftpBrowser({ controller }: { controller: SftpController }) {
           <FileIcon className="size-3.5" />
           编辑
         </Button>
-        <Button
-          size="sm"
-          variant="danger-soft"
-          onClick={() => setDialog("delete")}
-          disabled={!selected}
-        >
+        <Button size="sm" variant="danger-soft" onClick={() => setDialog("delete")} disabled={!selected}>
           <Trash2 className="size-3.5" />
           删除
         </Button>
@@ -174,8 +167,8 @@ export function SftpBrowser({ controller }: { controller: SftpController }) {
       {controller.progress && (
         <div className="sftp-progress" role="status" aria-live="polite">
           <span className="sftp-progress-text">
-            已传 {formatBytes(controller.progress.done)} / 总{" "}
-            {formatBytes(controller.progress.total)}（{percent}%）
+            已传 {formatBytes(controller.progress.done)} / 总 {formatBytes(controller.progress.total)}（
+            {percent}%）
           </span>
           <div className="sftp-progress-track">
             <div className="sftp-progress-fill" style={{ width: `${percent}%` }} />

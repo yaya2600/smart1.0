@@ -126,7 +126,7 @@ export function FileBrowser({ embedded = false, fixedAgentId, initialAgentId }: 
                 disabled={options.length === 0 || transfer.busy !== null}
               >
                 <SelectTrigger
-                  className="h-6 max-w-[240px] border-0 bg-transparent px-1 text-[12px]"
+                  className="h-7 max-w-[240px] border-0 bg-transparent px-1 text-[12px]"
                   aria-label="选择目标会话"
                 >
                   <SelectValue placeholder="无可用会话" />

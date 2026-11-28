@@ -122,7 +122,7 @@ export function ScreenHeader({
             <span className="term-agent-label">目标</span>
             <Select value={agentId} onValueChange={onSelectAgent} disabled={options.length === 0}>
               <SelectTrigger
-                className="h-6 max-w-[260px] border-0 bg-transparent px-1 text-[12px]"
+                className="h-7 max-w-[260px] border-0 bg-transparent px-1 text-[12px]"
                 aria-label="选择目标会话"
               >
                 <SelectValue placeholder={options.length === 0 ? "无可用会话" : "请选择目标"} />
@@ -198,9 +198,9 @@ export function ScreenHeader({
             保存图片
           </Button>
         ) : null}
-        <button
+        <Button
           type="button"
-          className={`btn ${controlling ? "btn-danger-soft" : "btn-ghost"}`}
+          variant={controlling ? "danger-soft" : "ghost"}
           disabled={!targetCanControl}
           onClick={onToggleControl}
           title={
@@ -212,7 +212,7 @@ export function ScreenHeader({
           }
         >
           {controlling ? "停止控制" : "开启控制"}
-        </button>
+        </Button>
         <Button
           variant="ghost"
           type="button"

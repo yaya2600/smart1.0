@@ -9,10 +9,12 @@ export interface OverviewFooterProps {
   isEmpty: boolean;
   /** 空态摘要文案 */
   emptyFoot: string;
-  /** 当前筛选后的可见会话数 */
+  /** 当前可见行数（Agent 会话 + 远程目标），用于左侧汇总文案 */
   visibleCount: number;
-  /** 会话总数 */
+  /** 表格总行数（会话总数 + 远程目标总数），用于左侧汇总文案 */
   totalCount: number;
+  /** 参与分页的 Agent 会话数（远程目标固定排在末页之后，不参与分页） */
+  agentCount: number;
   /** 分页状态与操作 */
   pager: {
     /** 每页条数 */
@@ -35,11 +37,12 @@ export function OverviewFooter({
   emptyFoot,
   visibleCount,
   totalCount,
+  agentCount,
   pager,
   loading,
 }: OverviewFooterProps) {
   // 空态与有数据共用同一套页脚结构，只替换左侧汇总文案。
-  // 分页条始终渲染：页码位置固定后，加载完成时不会出现高度跳动。
+  // 分页条只在存在 Agent 会话时渲染：远程目标不分页，0 个 Agent 时整条隐藏。
   return (
     // 空态时汇总数换成空态摘要，避免显示「显示 0 个 · 共 0 个」这种废话。
     <footer className="panel-foot">
@@ -54,15 +57,21 @@ export function OverviewFooter({
           <i className="legend-dot is-sleep" aria-hidden="true" />
           休眠
         </span>
-        <span className="foot-sep" aria-hidden="true" />
-        <Pager
-          total={visibleCount}
-          limit={pager.limit}
-          offset={pager.offset}
-          disabled={loading}
-          onOffsetChange={pager.setOffset}
-          onLimitChange={pager.setLimit}
-        />
+        {/* 没有 Agent 会话时整条分页器连同分隔线一起隐藏：
+            远程目标不参与分页，再显示「第 1 / 1 页 · 共 0 条」只会和左侧汇总数打架。 */}
+        {agentCount > 0 ? (
+          <>
+            <span className="foot-sep" aria-hidden="true" />
+            <Pager
+              total={agentCount}
+              limit={pager.limit}
+              offset={pager.offset}
+              disabled={loading}
+              onOffsetChange={pager.setOffset}
+              onLimitChange={pager.setLimit}
+            />
+          </>
+        ) : null}
       </div>
     </footer>
   );

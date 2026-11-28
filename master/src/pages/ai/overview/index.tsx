@@ -59,7 +59,10 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
   const showToast = useToast();
 
   // 远程目标的连接 / 保存 / 删除统一收口到 hook（Toast 出口一并注入）
-  const remoteActions = useRemoteTargetActions(remote, showToast);
+  // 缺凭据时把目标回灌编辑弹窗：闭包延迟执行，避开 const 自引用
+  const remoteActions = useRemoteTargetActions(remote, showToast, (target) =>
+    remoteActions.setForm({ mode: "edit", target }),
+  );
 
   // 会话坞状态（打开 / 全屏 / 落点页签 / 已连接目标）统一收口到 hook。
   const dock = useDockController({ connect: remoteActions.handleConnect });
@@ -164,7 +167,6 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
     }));
   };
 
-
   const splitClass = dock.splitClass;
 
   return (
@@ -216,12 +218,13 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
             onContextRemote={rowActions.openRemote}
           />
 
-          {/* 面板脚承担分页：只统计 Agent 会话，目标行不参与分页 */}
+          {/* 面板脚承担分页：汇总数含远程目标行，分页仍只对 Agent 会话生效 */}
           <OverviewFooter
             isEmpty={isEmpty}
             emptyFoot={emptyState.foot}
-            visibleCount={rowSet.agents.length}
-            totalCount={sessions.length}
+            visibleCount={rowSet.agents.length + rowSet.targets.length}
+            totalCount={sessions.length + rowSet.targets.length}
+            agentCount={rowSet.agents.length}
             pager={pager}
             loading={loading}
           />

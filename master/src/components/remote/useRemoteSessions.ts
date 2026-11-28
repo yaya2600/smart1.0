@@ -34,8 +34,7 @@ export function useRemoteSessions(): RemoteSessionsApi {
     try {
       const snapshot = await remoteApi.status();
       const visible = snapshot.filter(
-        (session) =>
-          session.state !== "closed" && !dismissedRef.current.has(session.sessionId),
+        (session) => session.state !== "closed" && !dismissedRef.current.has(session.sessionId),
       );
       seenIdsRef.current = new Set(visible.map((session) => session.sessionId));
       setSessions(visible);

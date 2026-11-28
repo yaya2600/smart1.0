@@ -43,8 +43,7 @@ const STATUS_TABS: { key: StatusFilter; label: string }[] = [
 ];
 
 export function Listeners() {
-  const { listeners, loading, refreshing, error, refresh, upsertListener, removeListener } =
-    useListeners();
+  const { listeners, loading, refreshing, error, refresh, upsertListener, removeListener } = useListeners();
   // 全局 Toast：成功/进展/失败三色提示
   const toast = useToast();
   // 当前状态筛选
@@ -290,15 +289,20 @@ export function Listeners() {
             <i className="legend-dot is-sleep" aria-hidden="true" />
             未运行 {counts.inactive}
           </span>
-          <span className="foot-sep" aria-hidden="true" />
-          <Pager
-            total={visible.length}
-            limit={pager.limit}
-            offset={pager.offset}
-            disabled={refreshing}
-            onOffsetChange={pager.setOffset}
-            onLimitChange={pager.setLimit}
-          />
+          {/* 0 行时整条分页器连分隔线一起隐藏：显示「第 1 / 1 页 · 共 0 页」只会制造噪音。 */}
+          {visible.length > 0 ? (
+            <>
+              <span className="foot-sep" aria-hidden="true" />
+              <Pager
+                total={visible.length}
+                limit={pager.limit}
+                offset={pager.offset}
+                disabled={refreshing}
+                onOffsetChange={pager.setOffset}
+                onLimitChange={pager.setLimit}
+              />
+            </>
+          ) : null}
         </div>
       </footer>
 

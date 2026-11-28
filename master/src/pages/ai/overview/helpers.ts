@@ -2,10 +2,12 @@
 // 不依赖 React，便于单测，也避免这些细节挤在主组件里。
 import type { FilterState, SortKey } from "../../../lib/sessionFilter";
 
-/** 面板脚汇总文案：原型格式「显示 N 个会话 · 共 M 个」。 */
+/** 面板脚汇总文案：「显示 N 项 · 共 M 项」。 */
 // 数字直接拼中文，不做千分位：会话量级最多几千，分隔符反而干扰扫读。
+// 用「项」而不是「会话」：同一张表里还有 SSH / RDP 远程目标行，
+// 只写会话会在表里有目标行时给出「显示 0 个会话」的错数（P14 截图）。
 export function footText(visible: number, total: number): string {
-  return "显示 " + visible + " 个会话 · 共 " + total + " 个";
+  return "显示 " + visible + " 项 · 共 " + total + " 项";
 }
 
 /** 表头 aria-sort 取值：原型按当前排序状态回填。 */

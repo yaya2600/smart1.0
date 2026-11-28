@@ -1,6 +1,6 @@
 // 全局 Toast：右下角浮层，图标形状 + 左侧 3px 语气条随语气变化。
 // 三色规约（AGENTS.md）：info/success=绿（成功/进展）、warn=黄（注意不阻断）、error=红（失败），禁止第 4 色。
-// 深色底 #0f1c30 固定不变，只让图标与描边承担语气差异，避免弱提示和致命错误视觉同权。
+// 深色底 var(--toast-bg) 固定不变，只让图标与描边承担语气差异，避免弱提示和致命错误视觉同权。
 // 通过 ToastProvider + useToast() 在任意组件触发，2.8 秒自动消失。
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { IconCheck, IconClose, IconInfo, IconWarning } from "../icons";

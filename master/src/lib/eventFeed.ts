@@ -202,7 +202,6 @@ function listenerSummary(subEvent: number, info: Record<string, unknown>): strin
   }
 }
 
-
 /** 其它家族摘要：尽量取载荷里最像「一句话」的字段。 */
 function otherSummary(event: number, subEvent: number, info: Record<string, unknown>): string {
   const family = EVENT_LABEL[event] ?? `Event 0x${event.toString(16)}`;

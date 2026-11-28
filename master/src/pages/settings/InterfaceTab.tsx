@@ -7,13 +7,7 @@ import { useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { useToast } from "../../components/ui/toast";
 import {
   AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
@@ -103,7 +97,11 @@ export function InterfaceTab() {
               onChange={(event) => {
                 setWidthText(event.target.value);
                 const parsed = Number(event.target.value);
-                if (Number.isInteger(parsed) && parsed >= AI_PANEL_MIN_WIDTH && parsed <= AI_PANEL_MAX_WIDTH) {
+                if (
+                  Number.isInteger(parsed) &&
+                  parsed >= AI_PANEL_MIN_WIDTH &&
+                  parsed <= AI_PANEL_MAX_WIDTH
+                ) {
                   setPanel(saveAiPanelState({ width: parsed }));
                 }
               }}

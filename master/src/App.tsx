@@ -262,16 +262,16 @@ function AppShell() {
         <main className="main">
           <div className="content">
             <Routes>
-              <Route
-                path="/"
-                element={<Overview screenUdpEndpoint={screenUdpEndpoint} />}
-              />
+              <Route path="/" element={<Overview screenUdpEndpoint={screenUdpEndpoint} />} />
               {/* 旧远程深链：SSH/RDP 已并入会话总览，旧链接重定向回统一列表 */}
               <Route path="/remote" element={<Navigate to="/" replace />} />
               {/* 深链页保留：侧栏无入口，首页工作台承担日常操作 */}
               <Route path="/terminal" element={<Terminal initialAgentId="" />} />
               <Route path="/files" element={<Files initialAgentId="" />} />
-              <Route path="/screen" element={<Screen initialAgentId="" screenUdpEndpoint={screenUdpEndpoint} />} />
+              <Route
+                path="/screen"
+                element={<Screen initialAgentId="" screenUdpEndpoint={screenUdpEndpoint} />}
+              />
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               <Route path="/payloads" element={<Payloads />} />

@@ -65,12 +65,7 @@ export function RowContextMenu({ x, y, items, onSelect, onClose }: RowContextMen
   if (items.length === 0) return null;
 
   return createPortal(
-    <div
-      ref={menuRef}
-      className="row-menu"
-      role="menu"
-      style={{ left: position.left, top: position.top }}
-    >
+    <div ref={menuRef} className="row-menu" role="menu" style={{ left: position.left, top: position.top }}>
       {items.map((item) => (
         <Fragment key={item.id}>
           {item.separator ? <div className="row-menu-sep" role="separator" /> : null}

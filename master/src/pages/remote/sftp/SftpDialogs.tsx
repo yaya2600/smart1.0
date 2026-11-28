@@ -180,9 +180,7 @@ export function SftpDialogs({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>删除确认</DialogTitle>
-            <DialogDescription>
-              确认删除「{selected?.name ?? ""}」？删除后无法恢复。
-            </DialogDescription>
+            <DialogDescription>确认删除「{selected?.name ?? ""}」？删除后无法恢复。</DialogDescription>
           </DialogHeader>
           {error && <p className="sftp-error">{error}</p>}
           <DialogFooter>
@@ -223,10 +221,7 @@ export function SftpDialogs({
             <Button variant="ghost" onClick={onClose} disabled={busy}>
               取消
             </Button>
-            <Button
-              onClick={handleSave}
-              disabled={busy || !edit || edit.loading || edit.reason !== null}
-            >
+            <Button onClick={handleSave} disabled={busy || !edit || edit.loading || edit.reason !== null}>
               保存
             </Button>
           </DialogFooter>

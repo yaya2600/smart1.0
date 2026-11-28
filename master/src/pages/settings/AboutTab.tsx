@@ -142,9 +142,7 @@ export function AboutTab() {
           <dl className="info-grid">
             <InfoRow label="数据库大小" value={formatBytes(info.databaseSizeBytes)} />
           </dl>
-          <p className="system-note">
-            大小取自文件系统元数据；显示 {EMPTY_TEXT} 表示文件尚未落盘或不可读。
-          </p>
+          <p className="system-note">大小取自文件系统元数据；显示 {EMPTY_TEXT} 表示文件尚未落盘或不可读。</p>
         </section>
       </div>
 

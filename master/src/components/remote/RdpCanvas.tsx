@@ -90,13 +90,22 @@ const RDP_SIZE_ALIGN = 2;
 const MAX_RDP_DIMENSION = 4096;
 
 /** 已绘制帧的原生像素尺寸；坐标换算与等比缩放都要用它。 */
-interface FrameSize { width: number; height: number; }
+interface FrameSize {
+  width: number;
+  height: number;
+}
 
 /** 最近一次上报给后端的远端桌面尺寸；8px 阈值比较与去重都靠它。 */
-interface ReportedSize { width: number; height: number; }
+interface ReportedSize {
+  width: number;
+  height: number;
+}
 
 /** 换算后的远端桌面坐标。 */
-interface RemotePoint { x: number; y: number; }
+interface RemotePoint {
+  x: number;
+  y: number;
+}
 
 /**
  * 把 MouseEvent.button 的数字映射成协议里的键名。

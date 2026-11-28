@@ -5,8 +5,10 @@
 .settings-page {
   min-height: 0;
 }
+/* 页签条与左侧标题按同一条中线对齐：flex-start 会让五个页签贴顶，
+   和 24px 高的 panel-title 基线错开一截。 */
 .settings-head {
-  align-items: flex-start;
+  align-items: center;
 }
 /* 页签条：按钮组横向排列，窄屏自动换行。 */
 .settings-tabs {
@@ -39,10 +41,25 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
+  /* 技能页的「输入框 + 新建 + 刷新」必须同处一行：整条头不许换行，
+     宽度不够时由输入框收缩让位，按钮不折到第二行。 */
+  flex-wrap: nowrap;
   padding: 12px 18px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-2);
+}
+/* 页签头右侧操作组：与各页面板头统一的横向排布，禁止换行。 */
+.settings-pane-head .panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+/* 按钮不参与收缩，否则中文文案会被压断。 */
+.settings-pane-head .panel-actions .btn {
+  flex: none;
 }
 .settings-pane-title {
   margin: 0;
@@ -59,9 +76,12 @@
   flex-direction: column;
   gap: 18px;
 }
-/* 页签头里的小输入框：给“新建技能名”这类单行输入留固定宽度。 */
+/* 页签头里的小输入框：给“新建技能名”这类单行输入留宽度，
+   窄窗口可以收缩到 150px，避免把两个按钮挤到第二行。 */
 .settings-inline-input {
-  width: 220px;
+  width: clamp(150px, 20vw, 220px);
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 /* 技能页：左列表 + 右编辑器。 */
@@ -113,11 +133,11 @@
   white-space: nowrap;
 }
 .skills-item-meta {
-  font-size: 10px;
+  font-size: 11.5px;
   color: var(--text-3);
 }
 .skills-item-time {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -202,18 +222,18 @@
 }
 .mcp-row-detail {
   margin: 0;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--text-3);
   overflow-wrap: anywhere;
 }
 .mcp-row-error {
   margin: 0;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--red);
   overflow-wrap: anywhere;
 }
 .mcp-toolcount {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -222,12 +242,12 @@
 .settings-badge {
   display: inline-flex;
   align-items: center;
-  height: 18px;
+  height: 20px;
   padding: 0 7px;
   border-radius: 5px;
   background: var(--surface-3);
   color: var(--text-2);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -259,6 +279,14 @@
 }
 
 @media (max-width: 900px) {
+  /* 窄屏：页签头恢复换行，操作组独占下一行。 */
+  .settings-pane-head {
+    flex-wrap: wrap;
+  }
+  .settings-pane-head .panel-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
   /* 窄屏：技能列表回到上方，编辑器占满整行。 */
   .skills-layout {
     grid-template-columns: minmax(0, 1fr);

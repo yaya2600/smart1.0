@@ -20,9 +20,7 @@ const PRIMARY_POINTER_BUTTON = 0;
 
 /** 活动窗口展示的数据；null 表示没有命中任何行，显示占位文案。 */
 export type ActivityView =
-  | { kind: "agent"; row: SessionRecord }
-  | { kind: "remote"; target: RemoteTarget; connected: boolean }
-  | null;
+  { kind: "agent"; row: SessionRecord } | { kind: "remote"; target: RemoteTarget; connected: boolean } | null;
 
 export interface ActivityAction {
   id: string;
@@ -87,10 +85,7 @@ function remoteFields(target: RemoteTarget, connected: boolean): ActivityField[]
     { label: "状态", value: connected ? "已连接（会话已开）" : "未连接" },
     {
       label: "最近使用",
-      value:
-        target.lastUsedAtMs === null
-          ? "从未使用"
-          : new Date(target.lastUsedAtMs).toLocaleString(),
+      value: target.lastUsedAtMs === null ? "从未使用" : new Date(target.lastUsedAtMs).toLocaleString(),
     },
   ];
 }

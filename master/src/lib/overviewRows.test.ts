@@ -88,7 +88,10 @@ test("SSH 页签：会话恒空，只出 SSH 目标", () => {
     set.targets.map((t) => t.id),
     [1],
   );
-  assert.equal(set.rows.every((r) => r.kind === "remote"), true);
+  assert.equal(
+    set.rows.every((r) => r.kind === "remote"),
+    true,
+  );
 });
 
 test("Windows 页签：目标恒空，只出 Windows 会话", () => {

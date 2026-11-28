@@ -28,11 +28,11 @@ function initialSkillTemplate(name: string): string {
   return `---\nname: ${name}\ndescription: 待补充\n---\n\n# ${name}\n\n`;
 }
 
-/** 更新时间展示：精确到分钟；未知时显示占位符。 */
-function formatUpdated(iso: string | null): string {
-  if (iso === null) return "时间未知";
+/** 更新时间展示：精确到分钟；未知时返回 null，由调用方整行不渲染。 */
+function formatUpdated(iso: string | null): string | null {
+  if (iso === null) return null;
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "时间未知";
+  if (Number.isNaN(date.getTime())) return null;
   return date.toLocaleString("zh-CN", {
     year: "numeric",
     month: "2-digit",
@@ -41,6 +41,22 @@ function formatUpdated(iso: string | null): string {
     minute: "2-digit",
     hour12: false,
   });
+}
+
+/** 风险等级 → 中文标签。
+ *  Rust 侧 SkillRisk 序列化为 read / confirm / danger 三个小写值，
+ *  直接显示会在卡片上露出英文枚举；未知值原样返回，便于发现后端新增等级。 */
+function riskLabel(risk: string | null): string {
+  switch (risk) {
+    case "read":
+      return "只读";
+    case "confirm":
+      return "需确认";
+    case "danger":
+      return "高危";
+    default:
+      return risk ?? "—";
+  }
 }
 
 /** 错误对象 → 可读文案。 */
@@ -150,10 +166,7 @@ export function SkillsTab() {
     setDeleting(true);
     try {
       const removed = await skillDelete(selected);
-      toast(
-        removed ? `已软删技能 ${selected}` : "技能已经不存在，正在刷新列表",
-        removed ? "info" : "warn",
-      );
+      toast(removed ? `已软删技能 ${selected}` : "技能已经不存在，正在刷新列表", removed ? "info" : "warn");
       setSelected(null);
       setDetail(null);
       setContent("");
@@ -243,6 +256,7 @@ export function SkillsTab() {
           ) : null}
           {skills.map((item) => {
             const active = item.name === selected;
+            const updatedText = formatUpdated(item.updatedAt);
             return (
               <Button
                 key={item.name}
@@ -254,9 +268,9 @@ export function SkillsTab() {
               >
                 <span className="skills-item-name mono">{item.name}</span>
                 <span className="skills-item-meta">
-                  风险 {item.risk || "—"} · {formatBytes(item.sizeBytes)}
+                  风险 {riskLabel(item.risk)} · {formatBytes(item.sizeBytes)}
                 </span>
-                <span className="skills-item-time">{formatUpdated(item.updatedAt)}</span>
+                {updatedText !== null ? <span className="skills-item-time">{updatedText}</span> : null}
               </Button>
             );
           })}

@@ -273,14 +273,17 @@ export function Loot() {
           {list.query.trim() !== "" ? ` · 命中 ${list.viewRows.length} 条` : ""}
         </span>
         <div className="foot-meta">
-          <Pager
-            total={list.total}
-            limit={list.limit}
-            offset={list.offset}
-            disabled={list.loading}
-            onOffsetChange={list.setOffset}
-            onLimitChange={list.setLimit}
-          />
+          {/* 0 条时不渲染分页器，避免「第 1 / 1 页 · 共 0 页」。 */}
+          {list.total > 0 ? (
+            <Pager
+              total={list.total}
+              limit={list.limit}
+              offset={list.offset}
+              disabled={list.loading}
+              onOffsetChange={list.setOffset}
+              onLimitChange={list.setLimit}
+            />
+          ) : null}
         </div>
       </footer>
 

@@ -99,6 +99,97 @@
     "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --display:
     "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+
+  /* ===== 语义扩展色板（2026-11-28 全界面 token 化） =====
+     组件层不再写裸 hex：同一含义只在这里改一次。 */
+  --on-accent: #ffffff; /* 强调色/深色块上的文字 */
+  --surface-warm: #fffdfd; /* 面板顶部渐变高光 */
+  --titlebar-close: #d83b3b; /* 标题栏关闭键悬停底 */
+  --icon-quiet: #4a5768; /* 标题栏静默图标（与窗口三键同灰阶） */
+  --text-4: #8492a5; /* 更淡的标签文字（抽屉小标题、移动端行前缀） */
+  --separator-weak: #b3bfce; /* 极弱分隔符 */
+  --toolbar-bg: #fcfdff; /* 工具条底色 */
+  --table-th: #5e6f86; /* 表头文字 */
+  --row-line: #eef2f7; /* 表格行分隔线 */
+  --line-hover-strong: #c3d0e1; /* 次级按钮悬停描边 */
+  --hover-tint: #f7faff; /* 表格行悬停底 */
+  --slate-bg: #f1f5fa; /* 中性灰蓝底（徽章、状态块） */
+  --slate-text: #53647c; /* 中性灰蓝底上的文字 */
+  --slate-line: #e2e9f2; /* 中性灰蓝描边 */
+  --legend-offline-text: #6b7a90; /* 图例离线文字 */
+  --dot-offline: #94a3b8; /* 图例离线圆点 */
+  /* 状态色：每档只差一层面，语义不混用 */
+  --red-ink: #b12f2f; /* 错误文字/进度条（比 --red 略亮，配浅底） */
+  --red-soft-2: #fffafa; /* 失败行/无效表单底 */
+  --red-soft-3: #fff0f0; /* 错误徽章底 */
+  --red-soft-4: #fdf0f0; /* 错误空态图标底 */
+  --red-soft-5: #fff2f2; /* 错误弹层渐变顶 */
+  --red-line-2: #f6d7d7; /* 错误徽章描边 */
+  --red-line-3: #f0cfcf; /* 危险按钮描边 */
+  --red-line-4: #e9bcbc; /* 危险按钮悬停描边 */
+  --red-line-5: #f6dada; /* 错误弹层图标描边 */
+  --red-on-dark: #ffb4b4; /* 深底上的错误文字 */
+  --amber-bg-2: #fff8e8; /* 提示条底 */
+  --amber-bg-3: #fffdf6; /* 进行中行底 */
+  --amber-line-2: #f4e4c4; /* 提示条/警示徽章描边 */
+  --amber-line-3: #f2e0bb; /* 提示条分隔线 */
+  --amber-line-4: #f0e2b6; /* 终端告警徽章描边 */
+  --amber-text-2: #93600a; /* 警示徽章文字 */
+  --amber-text-3: #8a5c07; /* 提示条文字 */
+  --amber-text-4: #a96300; /* Linux/温心跳文字 */
+  --amber-text-5: #b45309; /* 陈旧心跳文字 */
+  --amber-text-6: #8a6d1a; /* 终端告警徽章文字 */
+  --amber-icon-2: #b07a10; /* 提示条图标 */
+  --amber-soft-2: #fff6e6; /* 警示徽章底 */
+  --amber-soft-3: #fdf6e3; /* 终端告警徽章底 */
+  --amber-toast: #f0c36a; /* 深底 Toast 的警告色 */
+  --green-line-2: #cfe9df; /* 成功徽章描边 */
+  --green-line-3: #bfe6d3; /* 在线状态描边 */
+  --green-soft-2: #eaf6f1; /* 成功徽章底 */
+  --green-bg-2: #f6fcf9; /* 成功行底 */
+  --green-toast: #6fd8a8; /* 深底 Toast 的成功色 */
+  --blue-text: #235f9f; /* Windows/协议蓝文字 */
+  --blue-soft: #eef5ff; /* 协议/选中行底 */
+  --blue-soft-2: #e3efff; /* 主行动悬停底 */
+  --blue-line: #d8e6f8; /* 协议徽章描边 */
+  --switch-on-soft: #f5f9ff; /* 开关开启态底 */
+  --pick-tint: #f2f7ff; /* 多选行底 */
+  --pick-tint-2: #ecf4ff; /* 多选行悬停底 */
+  --violet-soft: #f6efff; /* Specter 徽章底 */
+  --violet-line: #e6d9f7; /* Specter 徽章描边 */
+  --agent-demon: #3f6fa8;
+  --agent-archon: #9a6a12;
+  --agent-specter: #7a3fa8;
+  --proto-ssh: #2c7a5a; /* SSH 页签选中色 */
+  --proto-rdp: #8b4a9c; /* RDP 页签选中色 */
+  --toast-bg: #0f1c30; /* 深色 Toast 底 */
+  --toast-text: #f6faff; /* 深色 Toast 文字 */
+  --toast-error: #ff8f8f; /* 深色 Toast 的错误色 */
+  /* 阴影/描边用的透明层，避免组件里再写 rgba */
+  --accent-tint: rgba(31, 111, 217, 0.1);
+  --accent-tint-2: rgba(31, 111, 217, 0.14);
+  --accent-tint-3: rgba(31, 111, 217, 0.18);
+  --accent-ring: rgba(31, 111, 217, 0.24);
+  --accent-ring-2: rgba(31, 111, 217, 0.25);
+  --seg-shadow: rgba(20, 40, 75, 0.1);
+  --seg-ring: rgba(20, 40, 75, 0.03);
+  --scrim: rgba(15, 28, 48, 0.75); /* 弹层遮罩 */
+  --scrim-strong: rgba(15, 28, 48, 0.24);
+  --scrim-nav: rgba(12, 30, 60, 0.08);
+  --heartbeat-ring: rgba(19, 132, 92, 0.1);
+  --amber-ring: rgba(169, 99, 0, 0.1);
+  --danger-ring: rgba(179, 47, 47, 0.13);
+  --danger-ring-2: rgba(220, 38, 38, 0.35);
+  --danger-ring-3: rgba(220, 38, 38, 0.38);
+  --danger-tint: rgba(220, 38, 38, 0.07);
+  --focus-ring: rgba(15, 23, 42, 0.16);
+  --overlay-white: rgba(255, 255, 255, 0.7);
+  --drawer-scrim: rgba(15, 28, 48, 0.18); /* 抽屉遮罩（比弹层轻） */
+  --drawer-shadow: rgba(14, 32, 60, 0.16); /* 抽屉投影 */
+  --knob-shadow: rgba(20, 40, 75, 0.25); /* 开关滑块投影 */
+  --track-off: #cfd9e6; /* 开关关闭态轨道 */
+  --scrim-dialog: rgba(13, 27, 47, 0.42); /* 弹窗遮罩 */
+  --scrim-chat: rgba(13, 27, 47, 0.32); /* AI 会话内浮层遮罩 */
 }
 
 /* ============================================================
@@ -125,11 +216,11 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
+/* 只继承字体，不继承颜色：否则未分层的 color 会盖掉 Tailwind 变体上的 text-primary-foreground */
 button,
 input,
 select {
   font: inherit;
-  color: inherit;
 }
 button {
   cursor: pointer;
@@ -301,16 +392,28 @@ svg {
   color: var(--text);
 }
 .win-btn.close:hover {
-  background: #d83b3b;
-  color: #fff;
+  background: var(--titlebar-close);
+  color: var(--on-accent);
 }
-/* 标题栏智能助手开关：静默态与窗口三键同灰阶（#4a5768），开启态才用强调色 */
+/* 标题栏智能助手开关：静默态与窗口三键同灰阶（var(--icon-quiet)），开启态才用强调色 */
 .win-btn.ai-toggle {
-  color: #4a5768;
+  color: var(--icon-quiet);
 }
 /* 开启态只换字色，不铺底色：四键保持同一平面，避免标题栏出现一块蓝底 */
 .win-btn.ai-toggle.is-on {
   color: var(--accent);
+}
+/* AI 键悬停/按压同样不铺底色：只把图标从静默灰提到正文色，避免标题栏出现第四种体量 */
+.win-btn.ai-toggle:hover,
+.win-btn.ai-toggle:active {
+  background: transparent;
+  color: var(--text);
+}
+/* 开启态悬停只加深蓝，不回到灰，避免「开着却像关着」 */
+.win-btn.ai-toggle.is-on:hover,
+.win-btn.ai-toggle.is-on:active {
+  background: transparent;
+  color: var(--accent-strong);
 }
 .nav-toggle {
   display: none;
@@ -378,7 +481,7 @@ svg {
   gap: 4px;
   width: 100%;
   height: 36px;
-  padding: 0 4px;
+  padding: 0 6px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
@@ -478,8 +581,8 @@ svg {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
-  box-shadow: 0 1px 2px rgba(31, 111, 217, 0.24);
+  color: var(--on-accent);
+  box-shadow: 0 1px 2px var(--accent-ring);
 }
 .btn-primary:hover {
   background: var(--accent-strong);
@@ -507,7 +610,7 @@ svg {
 .btn-danger {
   background: var(--red);
   border-color: var(--red);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn-danger:hover {
   background: var(--red-strong);
@@ -515,11 +618,11 @@ svg {
 }
 .btn-danger-soft {
   background: var(--surface);
-  border-color: rgba(220, 38, 38, 0.38);
+  border-color: var(--danger-ring-3);
   color: var(--red-strong);
 }
 .btn-danger-soft:hover {
-  background: rgba(220, 38, 38, 0.07);
+  background: var(--danger-tint);
   border-color: var(--red-strong);
 }
 .btn:disabled {
@@ -654,8 +757,8 @@ svg {
   color: var(--navy);
   font-weight: 600;
   box-shadow:
-    0 1px 2px rgba(20, 40, 75, 0.1),
-    0 0 0 1px rgba(20, 40, 75, 0.03);
+    0 1px 2px var(--seg-shadow),
+    0 0 0 1px var(--seg-ring);
 }
 /* 页签数字：单独一层 inline-flex 居中，等宽数字防止翻页时宽度跳动 */
 .seg-count {
@@ -784,9 +887,21 @@ svg {
 .table-wrap {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  /* 只做纵向滚动：表格列宽全部是百分比，横向本就不该溢出。
+     之前 overflow:auto 会让表头/单元格里 nowrap 文本露出的那几像素
+     撑出一条横贯表格底部的假横向滚动轨（见 P13 截图 y≈810）。
+     滚动条槽位固定，切换空态/有数据时表头不抖动。 */
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
   position: relative;
   background: var(--surface);
+}
+.table-wrap [data-slot="table-container"] {
+  /* 表格外层不再自建横向滚动：.table-wrap 已是唯一滚动容器。
+     否则页面纵向滚动时，内层 overflow-x:auto 会在表格底部画出一条
+     宽度与表格相同、高度为零内容区的假横向滚动轨（见 P12 截图 y≈250）。 */
+  overflow-x: visible;
 }
 .session-table {
   width: 100%;
@@ -794,16 +909,22 @@ svg {
   border-spacing: 0;
   table-layout: fixed;
   font-size: 13px;
+  /* 数字列（端口/心跳/计数）等宽，轮询刷新时不抖动 */
+  font-variant-numeric: tabular-nums;
 }
 .session-table th {
   position: sticky;
   top: 0;
   z-index: 3;
   height: 40px;
-  padding: 0 14px;
+  /* 12px 比 14px 少 16px/行：给 7%～9% 的窄列留出表头文字宽度，
+     否则 nowrap 表头会溢出单元格，成为横向滚动条的来源之一。 */
+  padding: 0 12px;
   text-align: left;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
+  /* 滚动时用投影补一条实线：部分 Chromium 版本下 sticky 表头的 border 会随内容滚走 */
+  box-shadow: 0 1px 0 var(--line);
   font-size: 11px;
   font-weight: 650;
   letter-spacing: 0.05em;
@@ -817,22 +938,26 @@ svg {
   width: 14%;
 }
 .session-table th.col-user {
-  width: 11%;
+  /* 12%：11% 时 Administrator 被截成 Administra…（P15 截图），补 1% 后完整 */
+  width: 12%;
 }
 .session-table th.col-ip {
-  width: 11.5%;
+  /* 13% 才放得下 11 字符的点分 IP（10.10.10.63）与 4 位端口，
+     11.5% 时被 ellipsis 截成 10.10.10.…（P14 截图） */
+  width: 13%;
 }
 .session-table th.col-procperm {
-  width: 22%;
+  width: 18%;
 }
 .session-table th.col-os {
-  width: 13.5%;
+  /* 12%：远程行的操作系统格改显示「—/未探测」，不再需要 13% 容纳协议徽章 */
+  width: 12%;
 }
 .session-table th.col-sleep {
-  width: 8%;
+  width: 9.5%;
 }
 .session-table th.col-heartbeat {
-  width: 7.5%;
+  width: 9%;
 }
 
 .th-sort {
@@ -841,6 +966,9 @@ svg {
   gap: 4px;
   height: 100%;
   width: 100%;
+  min-width: 0;
+  /* 窄列里表头文字超出按钮时直接裁掉，不再撑破表格宽度 */
+  overflow: hidden;
   padding: 0;
   border: 0;
   background: transparent;
@@ -914,7 +1042,7 @@ svg {
 }
 .cell-secondary {
   margin-top: 1px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.2;
   color: var(--text-3);
   white-space: nowrap;
@@ -930,38 +1058,38 @@ svg {
   letter-spacing: 0.01em;
 }
 .session-row[data-agent="Demon"] .col-id .cell-secondary {
-  color: #3f6fa8;
+  color: var(--agent-demon);
 }
 .session-row[data-agent="Archon"] .col-id .cell-secondary {
-  color: #9a6a12;
+  color: var(--agent-archon);
 }
 .session-row[data-agent="Phantom"] .col-id .cell-secondary {
-  color: #0f7a55;
+  color: var(--green);
 }
 .session-row[data-agent="Specter"] .col-id .cell-secondary {
-  color: #7a3fa8;
+  color: var(--agent-specter);
 }
 .session-row[data-os^="Windows"] .col-os .cell-primary {
-  color: #235f9f;
+  color: var(--blue-text);
 }
 .session-row[data-os^="Ubuntu"] .col-os .cell-primary,
 .session-row[data-os^="Linux"] .col-os .cell-primary {
-  color: #a96300;
+  color: var(--amber-text-4);
 }
 .session-row[data-os^="macOS"] .col-os .cell-primary {
-  color: #0f7a55;
+  color: var(--green);
 }
 .col-heartbeat .heartbeat-ago {
   font-variant-numeric: tabular-nums;
 }
 .heartbeat-ago.is-fresh {
-  color: #0f7a55;
+  color: var(--green);
 }
 .heartbeat-ago.is-warm {
-  color: #a96300;
+  color: var(--amber-text-4);
 }
 .heartbeat-ago.is-stale {
-  color: #b45309;
+  color: var(--amber-text-5);
 }
 .status-dot {
   width: 8px;
@@ -969,11 +1097,11 @@ svg {
   border-radius: 50%;
   flex: none;
   background: var(--green);
-  box-shadow: 0 0 0 3px rgba(19, 132, 92, 0.1);
+  box-shadow: 0 0 0 3px var(--heartbeat-ring);
 }
 .status-dot.is-sleep {
   background: var(--amber);
-  box-shadow: 0 0 0 3px rgba(169, 99, 0, 0.1);
+  box-shadow: 0 0 0 3px var(--amber-ring);
 }
 .perm-pill {
   display: inline-flex;
@@ -987,19 +1115,19 @@ svg {
   white-space: nowrap;
 }
 .perm-pill.is-system {
-  background: #fff0f0;
-  color: #b12f2f;
-  border: 1px solid #f6d7d7;
+  background: var(--red-soft-3);
+  color: var(--red-ink);
+  border: 1px solid var(--red-line-2);
 }
 .perm-pill.is-admin {
-  background: #fff6e6;
-  color: #93600a;
-  border: 1px solid #f4e4c4;
+  background: var(--amber-soft-2);
+  color: var(--amber-text-2);
+  border: 1px solid var(--amber-line-2);
 }
 .perm-pill.is-user {
-  background: #f1f5fa;
-  color: #53647c;
-  border: 1px solid #e2e9f2;
+  background: var(--slate-bg);
+  color: var(--slate-text);
+  border: 1px solid var(--slate-line);
 }
 
 /* ── 空态 / 面板脚 ──────────────────────────────────────────── */
@@ -1010,8 +1138,9 @@ svg {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 26px;
+  gap: 6px;
+  /* 底部多留 6vh：视觉重心略高于几何中心，长表格切空态时不显得塌 */
+  padding: 26px 26px calc(26px + 6vh);
   text-align: center;
 }
 .table-wrap.is-empty .empty {
@@ -1021,35 +1150,41 @@ svg {
   display: none;
 }
 .empty-icon {
-  width: 48px;
-  height: 48px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   display: grid;
   place-items: center;
   background: var(--accent-soft);
   color: var(--accent);
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 .empty h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--text);
 }
 .empty p {
   margin: 0;
-  font-size: 12px;
+  max-width: 460px;
+  font-size: 12.5px;
+  line-height: 1.6;
   color: var(--text-3);
+}
+.empty > button,
+.empty .actions {
+  margin-top: 14px;
 }
 .empty .actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 12px;
 }
 /* 连接失败空态：图标与标题使用错误色，布局沿用原型空态 */
 .empty.is-error .empty-icon {
-  background: #fdf0f0;
+  background: var(--red-soft-4);
   color: var(--red-strong);
 }
 .empty.is-error h3 {
@@ -1085,11 +1220,11 @@ svg {
   gap: 5px;
 }
 .legend-item.is-active {
-  color: #0f7a55;
+  color: var(--green);
   font-weight: 600;
 }
 .legend-item.is-sleep {
-  color: #a96300;
+  color: var(--amber-text-4);
   font-weight: 600;
 }
 .legend-dot {
@@ -1144,7 +1279,8 @@ svg {
   background: var(--surface);
   border-top: 1px solid var(--line);
   font-size: 11px;
-  color: var(--text-3);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
   z-index: 20;
 }
 .status-right {
@@ -1220,7 +1356,7 @@ svg {
 .drawer-scrim {
   position: absolute;
   inset: 0;
-  background: rgba(15, 28, 48, 0.18);
+  background: var(--drawer-scrim);
 }
 .drawer {
   position: absolute;
@@ -1234,7 +1370,7 @@ svg {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  box-shadow: -16px 18px 48px rgba(14, 32, 60, 0.16);
+  box-shadow: -16px 18px 48px var(--drawer-shadow);
   transform: translateX(calc(100% + 24px));
   transition: transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
@@ -1271,11 +1407,11 @@ svg {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .drawer-sub-sep {
-  color: #b3bfce;
+  color: var(--separator-weak);
 }
 .status-pill {
   display: inline-flex;
@@ -1309,7 +1445,7 @@ svg {
   font-weight: 700;
   letter-spacing: 0.13em;
   text-transform: uppercase;
-  color: #8492a5;
+  color: var(--text-4);
 }
 .info-grid {
   margin: 0;
@@ -1321,7 +1457,7 @@ svg {
   min-width: 0;
 }
 .info-grid dt {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   margin-bottom: 2px;
 }
@@ -1333,7 +1469,7 @@ svg {
   overflow-wrap: anywhere;
 }
 .info-grid dd.mono {
-  font-size: 11px;
+  font-size: 12px;
 }
 .action-primary {
   width: 100%;
@@ -1345,7 +1481,7 @@ svg {
   border: 1px solid var(--accent);
   border-radius: var(--r-sm);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 12px;
   font-weight: 600;
   transition: background var(--dur-1) var(--ease);
@@ -1384,7 +1520,7 @@ svg {
 }
 .action-btn:hover {
   background: var(--surface-2);
-  border-color: #c3d0e1;
+  border-color: var(--line-hover-strong);
   color: var(--text);
 }
 
@@ -1400,9 +1536,9 @@ svg {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border: 1px solid #f0cfcf;
+  border: 1px solid var(--red-line-3);
   border-radius: var(--r-sm);
-  background: #fff;
+  background: var(--surface);
   color: var(--red);
   font-size: 12px;
   font-weight: 600;
@@ -1412,7 +1548,7 @@ svg {
 }
 .danger-btn:hover {
   background: var(--red-soft);
-  border-color: #e9bcbc;
+  border-color: var(--red-line-4);
 }
 /* 两个危险按钮上下排列时留出间距，避免误点相邻按钮 */
 .danger-btn + .danger-btn {
@@ -1424,12 +1560,12 @@ svg {
   opacity: 0.5;
 }
 .danger-btn:disabled:hover {
-  background: #fff;
-  border-color: #f0cfcf;
+  background: var(--surface);
+  border-color: var(--red-line-3);
 }
 .danger-note {
   margin: 7px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -1452,13 +1588,13 @@ svg {
 }
 .field label,
 .field-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-2);
 }
 .req {
   margin-left: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--text-3);
 }
@@ -1480,16 +1616,16 @@ svg {
 .field input:focus {
   background: var(--surface);
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(31, 111, 217, 0.1);
+  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 .field input.is-invalid {
   border-color: var(--red);
-  background: #fffafa;
+  background: var(--red-soft-2);
 }
 .field-error {
   display: none;
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--red);
   line-height: 1.35;
 }
@@ -1522,7 +1658,7 @@ svg {
   border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   background: var(--surface);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-2);
   transition:
@@ -1545,13 +1681,13 @@ svg {
   border-radius: 7px;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }
 .form-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--text-3);
 }
@@ -1586,7 +1722,7 @@ svg {
 }
 .kill-warning {
   margin: 11px 20px 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-3);
 }
@@ -1621,12 +1757,12 @@ svg {
   gap: 9px;
   max-width: min(390px, calc(100vw - 32px));
   padding: 10px 14px;
-  background: #0f1c30;
-  color: #f6faff;
+  background: var(--toast-bg);
+  color: var(--toast-text);
   border-radius: 10px;
   font-size: 12px;
   box-shadow:
-    inset 3px 0 0 var(--toast-tone, #6fd8a8),
+    inset 3px 0 0 var(--toast-tone, var(--green-toast)),
     var(--shadow-pop);
   opacity: 0;
   transform: translateY(8px);
@@ -1641,19 +1777,19 @@ svg {
 }
 /* 语气 → 颜色 token：图标与左侧描边共用 --toast-tone，避免两处各写一份色值 */
 .toast[data-tone="success"] {
-  --toast-tone: #6fd8a8;
+  --toast-tone: var(--green-toast);
 }
 .toast[data-tone="info"] {
-  --toast-tone: #6fd8a8;
+  --toast-tone: var(--green-toast);
 }
 .toast[data-tone="warn"] {
-  --toast-tone: #f0c36a;
+  --toast-tone: var(--amber-toast);
 }
 .toast[data-tone="error"] {
-  --toast-tone: #ff8f8f;
+  --toast-tone: var(--toast-error);
 }
 .toast-icon {
-  color: var(--toast-tone, #6fd8a8);
+  color: var(--toast-tone, var(--green-toast));
   flex: none;
 }
 
@@ -1662,7 +1798,7 @@ svg {
   position: fixed;
   inset: 52px 0 30px 0;
   z-index: 65;
-  background: rgba(15, 28, 48, 0.24);
+  background: var(--scrim-strong);
   display: none;
 }
 
@@ -1901,10 +2037,10 @@ svg {
     content: attr(data-label);
     display: block;
     margin-bottom: 2px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.08em;
-    color: #8492a5;
+    color: var(--text-4);
     text-transform: uppercase;
   }
   .session-row .col-id,
@@ -1991,7 +2127,7 @@ svg {
   }
   .seg {
     padding: 0 6px;
-    font-size: 11px;
+    font-size: 12px;
   }
   .seg-count {
     display: none;
@@ -2036,16 +2172,6 @@ svg {
     min-height: 380px;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-    scroll-behavior: auto !important;
-  }
-}
 
 /* ==== 交互终端（M3）====
    视觉基准与首页会话面板一致：同一张白色卡片、同一套描边/圆角/阴影；
@@ -2065,7 +2191,7 @@ svg {
 .term-panel .panel-actions .btn {
   height: 30px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* 目标 agent 选择器：浅底胶囊，和首页筛选控件同一视觉层级 */
@@ -2095,9 +2221,9 @@ svg {
   letter-spacing: 0.02em;
 }
 .term-badge.is-warn {
-  background: #fdf6e3;
-  color: #8a6d1a;
-  border: 1px solid #f0e2b6;
+  background: var(--amber-soft-3);
+  color: var(--amber-text-6);
+  border: 1px solid var(--amber-line-4);
 }
 
 /* 输出舞台：给居中错误浮层提供定位基准 */
@@ -2175,12 +2301,12 @@ svg {
   align-items: flex-start;
   gap: 12px;
   padding: 16px 14px 16px 16px;
-  background: linear-gradient(180deg, var(--surface) 0%, #fffdfd 100%);
+  background: linear-gradient(180deg, var(--surface) 0%, var(--surface-warm) 100%);
   border: 1px solid var(--red-line);
   border-radius: var(--r-lg);
   box-shadow:
-    0 24px 64px rgba(179, 47, 47, 0.13),
-    0 6px 18px rgba(12, 30, 60, 0.08);
+    0 24px 64px var(--danger-ring),
+    0 6px 18px var(--scrim-nav);
   animation: term-error-pop-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .term-error-icon {
@@ -2190,8 +2316,8 @@ svg {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: linear-gradient(180deg, #fff2f2 0%, var(--red-soft) 100%);
-  border: 1px solid #f6dada;
+  background: linear-gradient(180deg, var(--red-soft-5) 0%, var(--red-soft) 100%);
+  border: 1px solid var(--red-line-5);
   color: var(--red);
 }
 .term-error-copy {
@@ -2218,7 +2344,7 @@ svg {
   height: 19px;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -2242,8 +2368,8 @@ svg {
 }
 .term-error-close {
   flex: none;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
   margin: -2px -2px 0 0;
@@ -2267,13 +2393,6 @@ svg {
   to {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
-  }
-}
-
-/* 系统减少动态效果时直接显示，不做位移动画 */
-@media (prefers-reduced-motion: reduce) {
-  .term-error-pop {
-    animation: none;
   }
 }
 
@@ -2363,7 +2482,7 @@ svg {
   gap: 10px;
 }
 .listener-sync {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -2376,14 +2495,14 @@ svg {
   align-items: center;
   gap: 8px;
   padding: 8px 18px;
-  background: #fff8e8;
-  border-bottom: 1px solid #f2e0bb;
-  font-size: 11px;
-  color: #8a5c07;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
 }
 .listener-alert .od-icon {
   flex: none;
-  color: #b07a10;
+  color: var(--amber-icon-2);
 }
 /* 协议胶囊：仅 HTTP（蓝） */
 .listener-proto {
@@ -2393,12 +2512,12 @@ svg {
   padding: 0 7px;
   border-radius: 5px;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.04em;
-  background: #eef5ff;
-  color: #235f9f;
-  border: 1px solid #d8e6f8;
+  background: var(--blue-soft);
+  color: var(--blue-text);
+  border: 1px solid var(--blue-line);
   white-space: nowrap;
 }
 /* 状态胶囊：运行中绿、未启动灰、已停止黄、异常红；四色即 Toast 三色 + 中性灰 */
@@ -2412,28 +2531,28 @@ svg {
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
-  background: #f1f5fa;
-  color: #53647c;
-  border: 1px solid #e2e9f2;
+  background: var(--slate-bg);
+  color: var(--slate-text);
+  border: 1px solid var(--slate-line);
 }
 .listener-status.is-running {
-  background: #eaf6f1;
-  color: #0f7a55;
-  border-color: #cfe9df;
+  background: var(--green-soft-2);
+  color: var(--green);
+  border-color: var(--green-line-2);
 }
 .listener-status.is-stopped {
-  background: #fff6e6;
-  color: #93600a;
-  border-color: #f4e4c4;
+  background: var(--amber-soft-2);
+  color: var(--amber-text-2);
+  border-color: var(--amber-line-2);
 }
 .listener-status.is-error {
-  background: #fff0f0;
-  color: #b12f2f;
-  border-color: #f6d7d7;
+  background: var(--red-soft-3);
+  color: var(--red-ink);
+  border-color: var(--red-line-2);
 }
 /* 真实启动错误用红字，正常状态保持普通辅助文本 */
 .listener-error {
-  color: #b12f2f;
+  color: var(--red-ink);
 }
 /* 行内操作：启动/停止 + 删除，按钮高度控制在 26px 以塞进 44px 行高 */
 .row-actions {
@@ -2443,14 +2562,14 @@ svg {
   gap: 5px;
 }
 .row-action {
-  height: 26px;
+  height: 28px;
   min-width: 40px;
   padding: 0 7px;
   border: 1px solid var(--control-line);
   border-radius: 6px;
   background: var(--surface);
   color: var(--text-2);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   transition:
@@ -2469,15 +2588,15 @@ svg {
 }
 .row-action.is-primary:hover {
   border-color: var(--accent);
-  background: #e3efff;
+  background: var(--blue-soft-2);
 }
 .row-action.is-danger {
-  border-color: #f0cfcf;
+  border-color: var(--red-line-3);
   background: var(--surface);
   color: var(--red);
 }
 .row-action.is-danger:hover {
-  border-color: #e9bcbc;
+  border-color: var(--red-line-4);
   background: var(--red-soft);
 }
 .row-action:disabled {
@@ -2601,11 +2720,11 @@ svg {
 }
 /* 面板脚离线图例：与状态胶囊同色，避免把离线误读成“暂停”黄色 */
 .legend-item.is-offline {
-  color: #6b7a90;
+  color: var(--legend-offline-text);
   font-weight: 600;
 }
 .legend-dot.is-offline {
-  background: #94a3b8;
+  background: var(--dot-offline);
 }
 /* ── 通用分页条 ─────────────────────────────────────────────── */
 .pager {
@@ -2627,12 +2746,12 @@ svg {
   white-space: nowrap;
 }
 .pager-size select {
-  height: 24px;
+  height: 28px;
   padding: 0 4px;
   border: 1px solid var(--control-line);
   border-radius: 5px;
   background: var(--surface);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-2);
 }
 .pager-buttons {
@@ -2641,12 +2760,12 @@ svg {
   gap: 4px;
 }
 .pager-btn {
-  height: 24px;
+  height: 28px;
   padding: 0 8px;
   border: 1px solid var(--control-line);
   border-radius: 5px;
   background: var(--surface);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-2);
   transition:
     background var(--dur-1) var(--ease),
@@ -2655,7 +2774,7 @@ svg {
 }
 .pager-btn:hover:not(:disabled) {
   background: var(--surface-2);
-  border-color: #c3d0e1;
+  border-color: var(--line-hover-strong);
   color: var(--text);
 }
 .pager-btn:disabled {
@@ -2684,11 +2803,11 @@ svg {
 .field textarea:focus {
   background: var(--surface);
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(31, 111, 217, 0.1);
+  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 .field textarea.is-invalid {
   border-color: var(--red);
-  background: #fffafa;
+  background: var(--red-soft-2);
 }
 
 @media (max-width: 760px) {
@@ -2795,7 +2914,7 @@ svg {
 .task-table td {
   height: 44px;
   padding: 0 14px;
-  border-bottom: 1px solid #eef2f7;
+  border-bottom: 1px solid var(--row-line);
   color: var(--text-2);
   vertical-align: middle;
   white-space: nowrap;
@@ -2803,7 +2922,7 @@ svg {
   text-overflow: ellipsis;
 }
 .task-table tbody tr:hover {
-  background: #f7faff;
+  background: var(--hover-tint);
 }
 .task-table tbody tr:last-child td {
   border-bottom: 0;
@@ -2839,7 +2958,7 @@ svg {
 }
 .action-note {
   margin: 8px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -2860,12 +2979,12 @@ svg {
   gap: 3px;
 }
 .kill-mode strong {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--text);
 }
 .kill-mode span {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-3);
 }
@@ -2912,7 +3031,7 @@ svg {
   gap: 10px;
 }
 .payload-sync {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -2925,14 +3044,14 @@ svg {
   align-items: center;
   gap: 8px;
   padding: 8px 18px;
-  background: #fff8e8;
-  border-bottom: 1px solid #f2e0bb;
-  font-size: 11px;
-  color: #8a5c07;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
 }
 .payload-alert .od-icon {
   flex: none;
-  color: #b07a10;
+  color: var(--amber-icon-2);
 }
 /* Agent 胶囊：沿用首页会话行的四种 agent 配色 */
 .payload-agent {
@@ -2945,29 +3064,29 @@ svg {
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
-  background: #f1f5fa;
-  color: #53647c;
-  border: 1px solid #e2e9f2;
+  background: var(--slate-bg);
+  color: var(--slate-text);
+  border: 1px solid var(--slate-line);
 }
 .payload-agent.is-demon {
-  background: #eef5ff;
-  color: #235f9f;
-  border-color: #d8e6f8;
+  background: var(--blue-soft);
+  color: var(--blue-text);
+  border-color: var(--blue-line);
 }
 .payload-agent.is-archon {
-  background: #fff6e6;
-  color: #93600a;
-  border-color: #f4e4c4;
+  background: var(--amber-soft-2);
+  color: var(--amber-text-2);
+  border-color: var(--amber-line-2);
 }
 .payload-agent.is-phantom {
-  background: #eaf6f1;
-  color: #0f7a55;
-  border-color: #cfe9df;
+  background: var(--green-soft-2);
+  color: var(--green);
+  border-color: var(--green-line-2);
 }
 .payload-agent.is-specter {
-  background: #f6efff;
-  color: #7a3fa8;
-  border-color: #e6d9f7;
+  background: var(--violet-soft);
+  color: var(--agent-specter);
+  border-color: var(--violet-line);
 }
 /* 行内下载按钮带图标，需要 flex 才能让图标与文字垂直居中 */
 .payload-row .row-action {
@@ -2990,12 +3109,12 @@ svg {
   border: 1px solid var(--accent-line);
 }
 .payload-job.is-ok {
-  background: #eaf6f1;
-  border-color: #cfe9df;
+  background: var(--green-soft-2);
+  border-color: var(--green-line-2);
 }
 .payload-job.is-bad {
   background: var(--red-soft);
-  border-color: #f6d7d7;
+  border-color: var(--red-line-2);
 }
 .payload-job-main {
   display: flex;
@@ -3017,22 +3136,22 @@ svg {
   height: 19px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--overlay-white);
   color: var(--accent-strong);
-  border: 1px solid rgba(31, 111, 217, 0.18);
+  border: 1px solid var(--accent-tint-3);
 }
 .payload-job-status.is-ok {
-  color: #0f7a55;
-  border-color: #cfe9df;
+  color: var(--green);
+  border-color: var(--green-line-2);
 }
 .payload-job-status.is-bad {
-  color: #b12f2f;
-  border-color: #f6d7d7;
+  color: var(--red-ink);
+  border-color: var(--red-line-2);
 }
 .payload-job-meta {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
   word-break: break-word;
@@ -3051,7 +3170,7 @@ svg {
   margin-top: 5px;
   border-radius: 2px;
   overflow: hidden;
-  background: rgba(31, 111, 217, 0.14);
+  background: var(--accent-tint-2);
 }
 .payload-job-bar i {
   display: block;
@@ -3062,19 +3181,19 @@ svg {
   animation: payload-progress 1.4s ease-in-out infinite;
 }
 .payload-job-bar[data-tone="ok"] {
-  background: #cfe9df;
+  background: var(--green-line-2);
 }
 .payload-job-bar[data-tone="ok"] i {
   width: 100%;
-  background: #0f7a55;
+  background: var(--green);
   animation: none;
 }
 .payload-job-bar[data-tone="bad"] {
-  background: #f6d7d7;
+  background: var(--red-line-2);
 }
 .payload-job-bar[data-tone="bad"] i {
   width: 100%;
-  background: #b12f2f;
+  background: var(--red-ink);
   animation: none;
 }
 @keyframes payload-progress {
@@ -3105,11 +3224,11 @@ svg {
 .field select:focus {
   background: var(--surface);
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(31, 111, 217, 0.1);
+  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 .field select.is-invalid {
   border-color: var(--red);
-  background: #fffafa;
+  background: var(--red-soft-2);
 }
 .field select:disabled {
   color: var(--text-3);
@@ -3311,7 +3430,7 @@ svg {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -3328,7 +3447,7 @@ svg {
 .files-toolbar .btn {
   height: 30px;
   padding: 0 9px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .files-path-form {
   flex: 1 1 auto;
@@ -3354,7 +3473,7 @@ svg {
   background: var(--surface-2);
   border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text);
   outline: 0;
   transition:
@@ -3365,7 +3484,7 @@ svg {
 .files-path-input:focus {
   background: var(--surface);
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(31, 111, 217, 0.1);
+  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 .files-path-input:disabled {
   opacity: 0.7;
@@ -3408,7 +3527,7 @@ svg {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.07em;
-  color: #5e6f86;
+  color: var(--table-th);
   text-align: left;
   text-transform: uppercase;
   white-space: nowrap;
@@ -3416,7 +3535,7 @@ svg {
 .files-table td {
   height: 44px;
   padding: 0 14px;
-  border-bottom: 1px solid #eef2f7;
+  border-bottom: 1px solid var(--row-line);
   color: var(--text-2);
   vertical-align: middle;
   white-space: nowrap;
@@ -3440,10 +3559,10 @@ svg {
   transition: background var(--dur-1) var(--ease);
 }
 .files-row:hover {
-  background: #f7faff;
+  background: var(--hover-tint);
 }
 .files-row.is-selected {
-  background: #eef5ff;
+  background: var(--blue-soft);
   box-shadow: inset 2px 0 0 var(--accent);
 }
 .files-row.is-dir .files-name-text {
@@ -3494,7 +3613,7 @@ svg {
   padding: 8px 10px;
   background: var(--red-soft);
   border-bottom: 1px solid var(--red-line);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--red-strong);
 }
@@ -3510,9 +3629,9 @@ svg {
 }
 .files-alert .btn {
   flex: none;
-  height: 26px;
+  height: 28px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* 传输动作条：双栏与历史之间的独立操作层 */
@@ -3523,7 +3642,7 @@ svg {
   gap: 8px;
   flex-wrap: wrap;
   padding: 10px 16px;
-  background: #fcfdff;
+  background: var(--toolbar-bg);
   border-bottom: 1px solid var(--line);
 }
 .files-actions .btn {
@@ -3558,13 +3677,13 @@ svg {
 }
 .files-progress-text {
   flex: none;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-2);
   white-space: nowrap;
 }
 .files-action-note {
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -3601,15 +3720,15 @@ svg {
   display: inline-flex;
   align-items: center;
   line-height: 1;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
 .transfer-history-head .btn {
-  height: 26px;
+  height: 28px;
   margin-left: auto;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .transfer-table-wrap {
   flex: 1 1 auto;
@@ -3635,7 +3754,7 @@ svg {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.07em;
-  color: #5e6f86;
+  color: var(--table-th);
   text-align: left;
   text-transform: uppercase;
   white-space: nowrap;
@@ -3643,7 +3762,7 @@ svg {
 .transfer-table td {
   height: 44px;
   padding: 0 14px;
-  border-bottom: 1px solid #eef2f7;
+  border-bottom: 1px solid var(--row-line);
   color: var(--text-2);
   vertical-align: middle;
   white-space: nowrap;
@@ -3675,7 +3794,7 @@ svg {
   width: 21%;
 }
 .transfer-table tbody tr.is-failed {
-  background: #fffafa;
+  background: var(--red-soft-2);
 }
 .transfer-direction,
 .transfer-status {
@@ -3684,7 +3803,7 @@ svg {
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -3694,14 +3813,14 @@ svg {
   border: 1px solid var(--accent-line);
 }
 .transfer-direction.is-download {
-  color: #93600a;
+  color: var(--amber-text-2);
   background: var(--amber-soft);
-  border: 1px solid #f4e4c4;
+  border: 1px solid var(--amber-line-2);
 }
 .transfer-status.is-success {
-  color: #0f7a55;
+  color: var(--green);
   background: var(--green-soft);
-  border: 1px solid #cfe9df;
+  border: 1px solid var(--green-line-2);
 }
 .transfer-status.is-failed {
   color: var(--red-strong);
@@ -3712,7 +3831,7 @@ svg {
 .transfer-status.is-running {
   color: var(--amber);
   background: var(--amber-soft);
-  border: 1px solid #f4e4c4;
+  border: 1px solid var(--amber-line-2);
 }
 .transfer-status.is-pending {
   color: var(--text-3);
@@ -3726,10 +3845,10 @@ svg {
   border: 1px solid var(--line-strong);
 }
 .transfer-table tbody tr.is-success {
-  background: #f6fcf9;
+  background: var(--green-bg-2);
 }
 .transfer-table tbody tr.is-running {
-  background: #fffdf6;
+  background: var(--amber-bg-3);
 }
 .transfer-empty-row td {
   height: 108px;
@@ -3810,7 +3929,7 @@ svg {
 .screen-panel .panel-actions .btn {
   height: 30px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* 连接状态胶囊：绿=实时、黄=连接中、红=异常、灰=空闲/已断开 */
@@ -3820,7 +3939,7 @@ svg {
   height: 20px;
   padding: 0 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
   border: 1px solid var(--line);
@@ -3829,12 +3948,12 @@ svg {
 }
 .screen-status.is-live {
   background: var(--green-soft);
-  border-color: #bfe6d3;
+  border-color: var(--green-line-3);
   color: var(--green);
 }
 .screen-status.is-pending {
   background: var(--amber-soft);
-  border-color: #f4e4c4;
+  border-color: var(--amber-line-2);
   color: var(--amber);
 }
 .screen-status.is-warn {
@@ -3896,9 +4015,9 @@ svg {
   bottom: 10px;
   padding: 3px 8px;
   border-radius: 4px;
-  background: rgba(15, 28, 48, 0.75);
-  color: #fff;
-  font-size: 11px;
+  background: var(--scrim);
+  color: var(--on-accent);
+  font-size: 12px;
   letter-spacing: 0.02em;
 }
 /* 抓取失败提示：放在空态文案下方，不遮挡 canvas */
@@ -3908,9 +4027,9 @@ svg {
   top: calc(50% + 22px);
   transform: translateX(-50%);
   max-width: 80%;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
-  color: #ffb4b4;
+  color: var(--red-on-dark);
   text-align: center;
 }
 
@@ -3937,7 +4056,7 @@ svg {
   padding: 8px 16px;
   border-top: 1px solid var(--line);
   background: var(--surface);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .screen-foot .mono {
@@ -3966,7 +4085,7 @@ svg {
   color: var(--navy);
 }
 .screen-clipboard-count {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -3999,17 +4118,17 @@ svg {
 .screen-clipboard-actions .btn {
   height: 28px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .screen-clipboard-hint {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .screen-clipboard-error {
   margin-top: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--red-strong);
 }
 .screen-clipboard-result {
@@ -4020,19 +4139,19 @@ svg {
   background: var(--surface-2);
 }
 .screen-clipboard-result-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .screen-clipboard-result-message {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text);
 }
 .screen-clipboard-result-text {
   margin: 6px 0 0;
   max-height: 120px;
   overflow: auto;
-  font-size: 11px;
+  font-size: 12px;
   white-space: pre-wrap;
   color: var(--text);
 }
@@ -4062,7 +4181,7 @@ svg {
   border-radius: var(--r-sm);
   background: var(--red-soft);
   border: 1px solid var(--red-line);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--red-strong);
   overflow-wrap: anywhere;
@@ -4082,7 +4201,7 @@ svg {
 .listener-row-actions .row-action {
   min-width: 34px;
   padding: 0 5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* 响应式：监听器行内四按钮在窄屏允许换行 */
@@ -4103,7 +4222,7 @@ svg {
   background: var(--surface);
   border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-2);
   cursor: pointer;
   transition:
@@ -4112,12 +4231,12 @@ svg {
     color var(--dur-1) var(--ease);
 }
 .online-switch:hover {
-  border-color: #c3d0e1;
+  border-color: var(--line-hover-strong);
   background: var(--surface-2);
 }
 .online-switch.is-on {
   border-color: var(--accent-line);
-  background: #f5f9ff;
+  background: var(--switch-on-soft);
   color: var(--accent-strong);
 }
 .online-switch .online-track {
@@ -4126,7 +4245,7 @@ svg {
   width: 26px;
   height: 15px;
   border-radius: 999px;
-  background: #cfd9e6;
+  background: var(--track-off);
   transition: background 0.16s;
 }
 .online-switch .online-knob {
@@ -4136,8 +4255,8 @@ svg {
   width: 11px;
   height: 11px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(20, 40, 75, 0.25);
+  background: var(--surface);
+  box-shadow: 0 1px 2px var(--knob-shadow);
   transition: transform 0.16s;
 }
 .online-switch.is-on .online-track {
@@ -4152,7 +4271,7 @@ svg {
   align-items: center;
   line-height: 1;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
@@ -4190,10 +4309,10 @@ svg {
 
 /* 批量选中态：浅蓝底 + 左侧品牌色细条，与抽屉单行高亮（is-selected）区分 */
 .session-row.is-picked {
-  background: #f2f7ff;
+  background: var(--pick-tint);
 }
 .session-row.is-picked:hover {
-  background: #ecf4ff;
+  background: var(--pick-tint-2);
 }
 .session-row.is-picked .col-id {
   box-shadow: inset 2px 0 0 var(--accent);
@@ -4224,7 +4343,7 @@ svg {
   white-space: nowrap;
 }
 .batch-hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .batch-actions {
@@ -4283,7 +4402,7 @@ svg {
   color: var(--text);
 }
 .batch-mode-body span {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -4296,7 +4415,7 @@ svg {
   gap: 5px;
 }
 .batch-progress-text {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -4361,7 +4480,7 @@ svg {
   align-items: center;
   gap: 5px;
   margin: 0 0 7px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--text-2);
 }
@@ -4372,7 +4491,7 @@ svg {
   background: var(--surface);
   border: 1px solid var(--line);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text);
   white-space: pre-wrap;
@@ -4380,14 +4499,14 @@ svg {
 }
 .import-plan-path {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
   word-break: break-all;
 }
 .import-plan-warn {
   margin: 7px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-3);
 }
@@ -4399,7 +4518,7 @@ svg {
   border: 1px solid var(--red-line);
   border-radius: 8px;
   background: var(--red-soft);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--red-strong);
   overflow-wrap: anywhere;
@@ -4410,7 +4529,7 @@ svg {
   min-height: 0;
 }
 .knowledge-subtitle {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -4432,13 +4551,13 @@ svg {
   flex-wrap: wrap;
 }
 .knowledge-filter {
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   transition:
     background var(--dur-1) var(--ease),
@@ -4455,7 +4574,7 @@ svg {
   color: var(--accent-strong);
 }
 .knowledge-count {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -4473,7 +4592,7 @@ svg {
   border-radius: var(--r-sm);
   background: var(--red-soft);
   color: var(--red);
-  font-size: 11px;
+  font-size: 12px;
 }
 .knowledge-error .od-icon {
   flex: none;
@@ -4547,7 +4666,7 @@ svg {
   height: 18px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
   background: var(--green-soft);
@@ -4566,8 +4685,8 @@ svg {
 }
 .knowledge-delete {
   flex: none;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
   border: 0;
@@ -4600,7 +4719,7 @@ svg {
   gap: 12px;
   flex-wrap: wrap;
   margin-top: 8px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .knowledge-tags {
@@ -4665,7 +4784,7 @@ svg {
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--surface-2);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .distill-meta strong {
@@ -4750,7 +4869,7 @@ svg {
 }
 .distill-content {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--text-2);
   white-space: pre-wrap;
@@ -4760,7 +4879,7 @@ svg {
 }
 .distill-tags {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
   overflow-wrap: anywhere;
 }
@@ -4794,7 +4913,7 @@ svg {
   margin-bottom: 8px;
 }
 .relay-list-title {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-2);
 }
@@ -4816,8 +4935,8 @@ svg {
 }
 .relay-empty.is-error {
   color: var(--red);
-  border-color: rgba(220, 38, 38, 0.35);
-  background: #fffafa;
+  border-color: var(--danger-ring-2);
+  background: var(--red-soft-2);
 }
 /* 中继表比任务表更紧凑：40vh 压到 30vh，行高 44 → 36 */
 .relay-table-wrap {
@@ -4848,7 +4967,7 @@ svg {
 .relay-row-btn {
   height: 28px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: 12px;
 }
 /* 抽屉里第五个入口独占一行，2 列网格不会留空格 */
 .action-btn-wide {
@@ -4890,10 +5009,10 @@ svg {
   align-items: center;
   gap: 8px;
   padding: 8px 18px;
-  background: #fff8e8;
-  border-bottom: 1px solid #f2e0bb;
-  font-size: 11px;
-  color: #8a5c07;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
   overflow-wrap: anywhere;
 }
 /* 流视图容器：占满剩余高度并作为「跳到最新」的定位父级 */
@@ -4914,6 +5033,32 @@ svg {
   color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* 行内三段：时间弱化、级别等宽加粗、正文继承行色；不铺底色 */
+.log-ts {
+  color: var(--text-3);
+  margin-right: 8px;
+}
+.log-level {
+  display: inline-block;
+  min-width: 42px;
+  margin-right: 6px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+.log-line.is-info .log-level {
+  color: var(--text-2);
+}
+.log-line.is-warn .log-level {
+  color: var(--amber);
+}
+.log-line.is-error .log-level {
+  color: var(--red);
+}
+.log-line.is-debug .log-level,
+.log-line.is-trace .log-level,
+.log-line.is-other .log-level {
+  color: var(--text-3);
 }
 /* 逐行着色：级别只影响文字颜色，不做背景块，避免长日志闪烁 */
 .log-line.is-info {
@@ -4963,8 +5108,8 @@ svg {
   border: 1px solid var(--accent);
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
-  font-size: 11px;
+  color: var(--on-accent);
+  font-size: 12px;
   font-weight: 600;
   box-shadow: var(--shadow-2);
 }
@@ -5010,10 +5155,10 @@ svg {
   align-items: center;
   gap: 8px;
   padding: 8px 18px;
-  background: #fff8e8;
-  border-bottom: 1px solid #f2e0bb;
-  font-size: 11px;
-  color: #8a5c07;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
   overflow-wrap: anywhere;
 }
 /* 表格容器：作为「跳到最新」浮层的定位父级 */
@@ -5157,8 +5302,8 @@ svg {
   border: 1px solid var(--accent);
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
-  font-size: 11px;
+  color: var(--on-accent);
+  font-size: 12px;
   font-weight: 600;
   box-shadow: var(--shadow-2);
 }
@@ -5343,7 +5488,7 @@ svg {
 }
 /* 正文标记：有内联数据或已落盘正文时提示可预览，否则显示占位横线 */
 .loot-data-flag {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--green);
 }
@@ -5557,7 +5702,7 @@ svg {
   color: var(--text-3);
 }
 .system-group .info-grid {
-  grid-template-columns: 120px minmax(0, 1fr);
+  grid-template-columns: 76px minmax(0, 1fr);
   gap: 10px 16px;
 }
 .system-value {
@@ -5567,7 +5712,7 @@ svg {
 }
 .system-note {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--text-3);
 }
@@ -5581,16 +5726,16 @@ svg {
 /* SSH / RDP 页签配色：与会话页签同规则，计数跟着页签色 */
 /* 只有选中态才上协议色；未选中一律辅助灰，避免一行四种颜色同时亮 */
 .seg.is-active[data-tab="ssh"] {
-  color: #2c7a5a;
+  color: var(--proto-ssh);
 }
 .seg.is-active[data-tab="rdp"] {
-  color: #8b4a9c;
+  color: var(--proto-rdp);
 }
 .seg.is-active[data-tab="ssh"] .seg-count {
-  color: #2c7a5a;
+  color: var(--proto-ssh);
 }
 .seg.is-active[data-tab="rdp"] .seg-count {
-  color: #8b4a9c;
+  color: var(--proto-rdp);
 }
 /* ── 统一列表：会话与 SSH / RDP 同表，右侧会话坞就地开终端 / 桌面 ── */
 .overview-split {
@@ -5754,7 +5899,7 @@ svg {
   border-bottom: 1px solid var(--line);
 }
 .workbench-subtab {
-  height: 24px;
+  height: 28px;
   padding: 0 10px;
   border-radius: 6px;
   font-size: 12px;
@@ -5912,7 +6057,7 @@ svg {
   max-height: min(420px, calc(100% - 48px));
   border: 1px solid var(--line);
   border-radius: 10px;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+  box-shadow: 0 10px 30px var(--focus-ring);
 }
 /* 标题条固定 32px，右侧只有关闭键 */
 .activity-head {
@@ -5971,7 +6116,7 @@ svg {
 }
 .activity-item dt {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 /* 长路径（进程 / 安装目录）在值这一层截断，标签保持完整不换行 */

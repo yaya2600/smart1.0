@@ -39,8 +39,13 @@ export interface RemoteTargetActions {
  * 远程目标写操作集合。
  * @param api useRemoteTargets 的返回值（目标列表 + 写方法）
  * @param showToast 全局 Toast 出口
+ * @param onEdit 连接前发现缺凭据时，把目标交给编辑弹窗；不传则只提示
  */
-export function useRemoteTargetActions(api: RemoteTargetsApi, showToast: ShowToast): RemoteTargetActions {
+export function useRemoteTargetActions(
+  api: RemoteTargetsApi,
+  showToast: ShowToast,
+  onEdit?: (target: RemoteTarget) => void,
+): RemoteTargetActions {
   const [form, setForm] = useState<RemoteFormState>(null);
   const [deleteTarget, setDeleteTarget] = useState<RemoteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -51,6 +56,13 @@ export function useRemoteTargetActions(api: RemoteTargetsApi, showToast: ShowToa
   /** 就地连接：拿到会话 id 后交给调用方挂进会话坞，不跳路由。 */
   const handleConnect = async (target: RemoteTarget, onOpened: (sessionId: number) => void) => {
     if (connectingRef.current) return;
+    // 先校验再发请求：没有落库凭据时后端只会回 INVALID_ARGS，用户看不懂；
+    // 这里挡在入口，直接告诉他去编辑里补口令，并顺手打开编辑弹窗。
+    if (target.credentialRef === null) {
+      showToast("该会话还没有保存凭据，请先在编辑里填写口令", "warn");
+      onEdit?.(target);
+      return;
+    }
     connectingRef.current = true;
     setConnectingId(target.id);
     try {
