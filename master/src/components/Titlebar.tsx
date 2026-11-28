@@ -3,7 +3,7 @@
 //   顺序 nav-toggle → brand → titlebar-actions(win-controls)。
 // 窗口控制走 Tauri window API；整条标题栏加 data-tauri-drag-region 可拖拽移动窗口。
 import type { Window as TauriWindow } from "@tauri-apps/api/window";
-import { IconBrandMark, IconMenu, IconWinClose, IconWinMax, IconWinMin } from "./icons";
+import { IconBrandMark, IconMenu, IconSparkle, IconWinClose, IconWinMax, IconWinMin } from "./icons";
 
 /**
  * 当前窗口句柄：惰性获取，并在非 Tauri 环境下退化为 null。
@@ -97,7 +97,7 @@ export function Titlebar({
           title={aiOpen ? "收起智能助手" : "展开智能助手"}
           onClick={onToggleAi}
         >
-          <IconBrandMark className="i-14" />
+          <IconSparkle className="i-16" />
         </button>
         {/* Windows 三键：关闭键 hover 必需变红（原型 .win-btn.close:hover） */}
         <div className="win-controls">

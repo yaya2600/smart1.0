@@ -178,6 +178,9 @@ svg {
   .i-18 {
     --od-icon-size: 18px;
   }
+  .i-19 {
+    --od-icon-size: 19px;
+  }
   .i-20 {
     --od-icon-size: 20px;
   }
@@ -272,12 +275,14 @@ svg {
   display: flex;
   align-items: center;
   height: 100%;
-  gap: 12px;
+  /* 四键（AI + 最小化 + 最大化 + 关闭）紧排成一条 4x44 的控制带，键与键之间不留沟 */
+  gap: 0;
 }
 .win-controls {
   display: flex;
   align-self: stretch;
-  margin-left: 2px;
+  /* 与左侧 AI 键零间隙，四个控件共用一条水平节奏 */
+  margin-left: 0;
 }
 .win-btn {
   width: 44px;
@@ -359,7 +364,7 @@ svg {
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   margin-top: 6px;
 }
 
@@ -426,7 +431,7 @@ svg {
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 /* ── main content ─────────────────────────────────────────────── */
@@ -662,6 +667,25 @@ svg {
 }
 .seg.is-active .seg-count {
   color: var(--accent);
+}
+/* 相邻页签之间 1px 分隔线：把一排计数页签收成一个整体；
+   选中页签与其右侧邻居不画线，避免竖线压在白色药丸边上 */
+.seg {
+  position: relative;
+}
+.seg + .seg::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 50%;
+  width: 1px;
+  height: 12px;
+  transform: translateY(-50%);
+  background: var(--line);
+}
+.seg.is-active::before,
+.seg.is-active + .seg::before {
+  background: transparent;
 }
 
 .tools {
@@ -5552,16 +5576,17 @@ svg {
   }
 }
 /* SSH / RDP 页签配色：与会话页签同规则，计数跟着页签色 */
-.seg[data-tab="ssh"] {
+/* 只有选中态才上协议色；未选中一律辅助灰，避免一行四种颜色同时亮 */
+.seg.is-active[data-tab="ssh"] {
   color: #2c7a5a;
 }
-.seg[data-tab="rdp"] {
+.seg.is-active[data-tab="rdp"] {
   color: #8b4a9c;
 }
-.seg[data-tab="ssh"] .seg-count {
+.seg.is-active[data-tab="ssh"] .seg-count {
   color: #2c7a5a;
 }
-.seg[data-tab="rdp"] .seg-count {
+.seg.is-active[data-tab="rdp"] .seg-count {
   color: #8b4a9c;
 }
 /* ── 统一列表：会话与 SSH / RDP 同表，右侧会话坞就地开终端 / 桌面 ── */

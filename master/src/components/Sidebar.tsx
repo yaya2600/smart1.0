@@ -65,7 +65,7 @@ export function Sidebar({
           onCloseMobile();
         }}
       >
-        <Icon className="i-18 nav-icon" />
+        <Icon className="i-19 nav-icon" />
         <span className="nav-text">{entry.label}</span>
       </button>
     );
@@ -87,7 +87,7 @@ export function Sidebar({
           title={collapsed ? "展开导航" : "收起导航"}
           onClick={onToggleCollapse}
         >
-          <IconChevrons className="i-18 nav-icon" />
+          <IconChevrons className="i-19 nav-icon" />
           <span className="nav-text">{collapsed ? "展开导航" : "收起导航"}</span>
         </button>
       </div>
