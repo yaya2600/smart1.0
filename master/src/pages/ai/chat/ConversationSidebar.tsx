@@ -98,7 +98,7 @@ export function ConversationSidebar(props: ConversationSidebarProps) {
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-semibold tracking-wide text-text-2">会话</span>
           <span className="flex items-center gap-1">
-            <span className="rounded-full bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] text-text-3">
+            <span className="rounded-full bg-surface-3 px-1.5 py-0.5 font-mono text-[11px] text-text-3">
               {conversations.length}
             </span>
             {/* 抽屉形态才有关闭按钮；常驻侧栏没有「关掉」的概念。 */}
@@ -124,7 +124,7 @@ export function ConversationSidebar(props: ConversationSidebarProps) {
             onChange={(event) => setSearch(event.target.value)}
             placeholder="搜索会话"
             aria-label="搜索会话"
-            className="h-7 pl-7 text-[11.5px]"
+            className="h-7 pl-7 text-[12px]"
           />
         </div>
       </div>
@@ -136,7 +136,7 @@ export function ConversationSidebar(props: ConversationSidebarProps) {
         ) : null}
         {groups.map((group) => (
           <div key={group.label}>
-            <div className="px-1.5 pb-1 pt-1.5 text-[10px] font-semibold tracking-wide text-text-3">
+            <div className="px-1.5 pb-1 pt-1.5 text-[11px] font-semibold tracking-wide text-text-3">
               {group.label}
             </div>
             <div className="space-y-0.5">
@@ -175,12 +175,12 @@ export function ConversationSidebar(props: ConversationSidebarProps) {
                       >
                         {conversation.title}
                       </span>
-                      <span className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-text-3">
+                      <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-text-3">
                         {/* 时间取最近活动时刻，相对格式由 format 模块统一 */}
                         <span className="shrink-0">{formatConversationTime(conversation.updatedAtMs)}</span>
                         {badge ? (
                           <span
-                            className={`truncate rounded-full px-1.5 py-px text-[9.5px] font-semibold ${CONVERSATION_BADGE_CLASS[badge.tone]}`}
+                            className={`truncate rounded-full px-1.5 py-px text-[11px] font-semibold ${CONVERSATION_BADGE_CLASS[badge.tone]}`}
                           >
                             {badge.label}
                           </span>
@@ -235,7 +235,7 @@ export function ConversationSidebar(props: ConversationSidebarProps) {
       </div>
 
       {/* 底部一句话说明模型作用域，减少用户对「全局切换」的误解。 */}
-      <div className="border-t border-line px-3 py-2 text-[10.5px] text-text-3">模型选择只影响当前会话</div>
+      <div className="border-t border-line px-3 py-2 text-[11px] text-text-3">模型选择只影响当前会话</div>
 
       {/* ── 重命名弹窗 ─────────────────────────────────────────────── */}
       {/* 受控 open：Esc / 遮罩关闭时统一走 onOpenChange，顺手清空草稿。 */}

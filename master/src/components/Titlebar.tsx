@@ -72,7 +72,7 @@ export function Titlebar({
         <IconMenu className="i-18" />
       </button>
 
-      {/* 品牌区：白底蓝连接标记 + Smart C2 字标 */}
+      {/* 品牌区：深蓝链环标记 + SmartLink 字标 */}
       <div className="brand" data-tauri-drag-region>
         <IconBrandMark />
         <div className="brand-text" data-tauri-drag-region>
@@ -80,7 +80,7 @@ export function Titlebar({
             <span className="brand-name" data-tauri-drag-region>
               <span data-tauri-drag-region>Smart</span>
               <span className="brand-c2" data-tauri-drag-region>
-                C2
+                Link
               </span>
             </span>
           </div>

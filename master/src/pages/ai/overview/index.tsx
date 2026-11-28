@@ -73,6 +73,8 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
     loading,
     error,
     refresh,
+    // 空表时的「新建会话」与表头按钮同一个入口，默认落 SSH 表单
+    onCreateRemote: () => openCreate("ssh"),
   });
   const { tabs, onlineCount, rowSet, isEmpty, emptyState } = data;
 

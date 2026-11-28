@@ -81,7 +81,7 @@ export function ToolTrail(props: ToolTrailProps) {
         <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-text-2">{headline}</span>
         {/* 失败数单独标红，折叠状态下也能一眼看到有问题。 */}
         {failedCount > 0 ? (
-          <span className="shrink-0 rounded-full bg-danger-soft px-1.5 py-px text-[9.5px] font-semibold leading-none text-danger-strong">
+          <span className="shrink-0 rounded-full bg-danger-soft px-1.5 py-px text-[11px] font-semibold leading-none text-danger-strong">
             {failedCount} 失败
           </span>
         ) : null}
@@ -101,23 +101,23 @@ export function ToolTrail(props: ToolTrailProps) {
               <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
                 <span className={`size-1.5 shrink-0 rounded-full ${state.dot}`} />
                 {/* 序号让人对得上「第几步」，比纯工具名更好数。 */}
-                <span className="shrink-0 rounded-sm bg-surface-3 px-1 text-[9.5px] font-semibold leading-4 text-text-3">
+                <span className="shrink-0 rounded-sm bg-surface-3 px-1 text-[11px] font-semibold leading-4 text-text-3">
                   {index + 1}
                 </span>
                 <span className="shrink-0 font-mono text-[11px] font-semibold text-primary">
                   {tool.name || "工具"}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-[10.5px] text-text-3">
+                <span className="min-w-0 flex-1 truncate text-[11px] text-text-3">
                   {summarizeToolInput(tool.name, tool.input)}
                 </span>
                 <span
-                  className={`shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-semibold leading-none ${state.tag}`}
+                  className={`shrink-0 rounded-full px-1.5 py-px text-[11px] font-semibold leading-none ${state.tag}`}
                 >
                   {state.label}
                 </span>
                 <IconChevronDown className="i-12 shrink-0 text-text-3 transition-transform group-open/item:rotate-180" />
               </summary>
-              <pre className="mt-2 max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-sm bg-surface-3 p-2 font-mono text-[10.5px] leading-relaxed text-text-2">
+              <pre className="mt-2 max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-sm bg-surface-3 p-2 font-mono text-[11px] leading-relaxed text-text-2">
                 {toolResultText(tool.content ?? tool.input)}
               </pre>
             </details>

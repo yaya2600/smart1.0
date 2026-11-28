@@ -29,36 +29,27 @@ function LineIcon({ className, ...rest }: IconProps) {
 
 /* ── 品牌标记 ─────────────────────────────────────────────────── */
 
-/** 品牌渐变素材：参考稿 .svg-defs 中的两个 linearGradient。 */
+/** 品牌图形素材：深蓝底板 + 两枚互扣圆环，图形语义是「链路」。 */
 export function SvgBrandDefs() {
   return (
     <svg className="svg-defs" aria-hidden="true" focusable="false">
       <defs>
-        <linearGradient id="brandTile" x1="4" y1="2" x2="28" y2="30" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#ffffff" />
-          <stop offset="1" stopColor="#e9f0ff" />
+        {/* 底板：深海军蓝，自上而下压暗一档，避免 32px 大面积纯色发闷 */}
+        <linearGradient id="brandTile" x1="16" y1="0" x2="16" y2="32" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#17304f" />
+          <stop offset="1" stopColor="#0b1626" />
         </linearGradient>
-        <linearGradient id="brandInk" x1="8" y1="8" x2="25" y2="25" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#7289ff" />
-          <stop offset="1" stopColor="#3350d2" />
+        {/* 前环：浅蓝到亮蓝，压在深底上不发灰 */}
+        <linearGradient id="brandInk" x1="14" y1="14" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#a9c9ff" />
+          <stop offset="1" stopColor="#6f9dff" />
         </linearGradient>
         <symbol id="brandMark" viewBox="0 0 32 32">
-          <rect x=".5" y=".5" width="31" height="31" rx="9.5" fill="url(#brandTile)" stroke="#d2dff6" />
-          <path
-            d="M23.4 8.2H13.3C10.1 8.2 7.6 10.7 7.6 13.9v4.2c0 3.2 2.5 5.7 5.7 5.7h5.4c3.2 0 5.7-2.5 5.7-5.7v-4.7"
-            fill="none"
-            stroke="url(#brandInk)"
-            strokeWidth="2.6"
-            strokeLinecap="round"
-          />
-          <path
-            d="M16.4 17.2 25.2 9.6"
-            fill="none"
-            stroke="url(#brandInk)"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-          />
-          <circle cx="16.4" cy="17.2" r="1.7" fill="url(#brandInk)" />
+          <rect width="32" height="32" rx="8" fill="url(#brandTile)" />
+          {/* 后环纯白；先用底色描一道断开前环位置的白环，再画前环，做出互扣 */}
+          <circle cx="12.8" cy="12.8" r="5.2" fill="none" stroke="#ffffff" strokeWidth="2.5" />
+          <circle cx="19.2" cy="19.2" r="5.2" fill="none" stroke="#12213a" strokeWidth="5.1" />
+          <circle cx="19.2" cy="19.2" r="5.2" fill="none" stroke="url(#brandInk)" strokeWidth="2.5" />
         </symbol>
       </defs>
     </svg>
@@ -81,6 +72,35 @@ export function IconMenu(props: IconProps) {
   return (
     <LineIcon strokeWidth={1.8} {...props}>
       <path d="M4 7h16M4 12h16M4 17h16" />
+    </LineIcon>
+  );
+}
+
+/** 刷新：重新读取状态 / 重新同步用量。 */
+export function IconRefresh(props: IconProps) {
+  return (
+    <LineIcon strokeWidth={1.8} {...props}>
+      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+    </LineIcon>
+  );
+}
+
+/** 星芒：提炼对话要点（AI 面板紧凑工具条）。 */
+export function IconSparkle(props: IconProps) {
+  return (
+    <LineIcon strokeWidth={1.8} {...props}>
+      <path d="M12 3l-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3z" />
+      <path d="M19 3v3M17.5 4.5h3" />
+    </LineIcon>
+  );
+}
+
+/** 加号：新建会话 / 新建条目。 */
+export function IconPlus(props: IconProps) {
+  return (
+    <LineIcon strokeWidth={1.9} {...props}>
+      <path d="M12 5v14M5 12h14" />
     </LineIcon>
   );
 }

@@ -15,7 +15,7 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AiDistillDialog } from "../../../components/AiDistillDialog";
-import { IconChevronDown, IconClose, IconMenu } from "../../../components/icons";
+import { IconChevronDown, IconClose, IconMenu, IconPlus, IconRefresh, IconSparkle } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import {
   ensureAiChatStarted,
@@ -139,7 +139,7 @@ export function ChatBody(props: ChatBodyProps) {
   const handleNewConversation = startNewAiConversation;
 
   return (
-    <div className={embedded ? "relative flex min-h-0 flex-1 flex-col" : "flex min-h-0 flex-1 flex-col"}>
+    <div className={embedded ? "relative flex min-h-0 min-w-0 flex-1 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
       {embedded ? (
         // 嵌入态工具条：标题由面板 Dock 承担，这里只放会话级动作。
         <div className="ai-chat-toolbar">
@@ -156,21 +156,46 @@ export function ChatBody(props: ChatBodyProps) {
           <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-text-2" title={title}>
             {title}
           </span>
-          <Button variant="soft" size="sm" type="button" onClick={handleRefresh} disabled={statusLoading}>
-            {statusLoading ? "读取中…" : "同步"}
+          {/* 240px 下文字按钮会把标题挤没：同步 / 提炼 / 新会话一律收成图标按钮，标题独占剩余宽度。 */}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            type="button"
+            onClick={handleRefresh}
+            disabled={statusLoading}
+            aria-label="同步状态"
+            title={statusLoading ? "读取中…" : "同步状态"}
+          >
+            <IconRefresh className="i-14" />
           </Button>
           <Button
-            variant="soft"
-            size="sm"
+            variant="ghost"
+            size="icon-sm"
             type="button"
             onClick={handleDistill}
             disabled={distillDisabled}
-            title={!aiInfo?.knowledge ? "未绑定知识库" : activeTurn !== null ? "当前指令执行中" : undefined}
+            aria-label="提炼到知识库"
+            title={
+              !aiInfo?.knowledge
+                ? "未绑定知识库"
+                : activeTurn !== null
+                  ? "当前指令执行中"
+                  : turns.length === 0
+                    ? "会话还没有消息"
+                    : "提炼到知识库"
+            }
           >
-            提炼
+            <IconSparkle className="i-14" />
           </Button>
-          <Button variant="primary" size="sm" type="button" onClick={handleNewConversation}>
-            新会话
+          <Button
+            variant="primary"
+            size="icon-sm"
+            type="button"
+            onClick={handleNewConversation}
+            aria-label="新会话"
+            title="新会话"
+          >
+            <IconPlus className="i-14" />
           </Button>
         </div>
       ) : (
@@ -198,7 +223,7 @@ export function ChatBody(props: ChatBodyProps) {
 
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
-              className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+              className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
               ref={containerRef}
               onScroll={handleScroll}
             >
@@ -228,7 +253,7 @@ export function ChatBody(props: ChatBodyProps) {
 
           {/* 面板选中的上下文：随下一条指令一并发送。 */}
           {attachedContext.length > 0 ? (
-            <div className="px-4 pb-2">
+            <div className="px-3 pb-2">
               <div className="ai-attached-bar">
                 <span className="ai-attached-title">上下文</span>
                 {attachedContext.map((item) => (

@@ -63,7 +63,7 @@ export function ContextMeter(props: ContextMeterProps) {
   ].filter(Boolean);
 
   return (
-    <div className="flex items-center gap-2 px-0.5 text-[10.5px] text-text-3" title={detailParts.join(" · ")}>
+    <div className="flex items-center gap-2 px-0.5 text-[11px] text-text-3" title={detailParts.join(" · ")}>
       <span className="shrink-0">上下文</span>
       {total > 0 ? (
         <span className="h-1 w-16 shrink-0 overflow-hidden rounded-full bg-surface-3">

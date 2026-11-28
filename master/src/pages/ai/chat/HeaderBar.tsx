@@ -66,7 +66,7 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
         <span className="panel-title shrink-0">
           <IconTerminal className="i-14" /> AI 对话
         </span>
-        <span className="max-w-[220px] truncate text-[11.5px] font-semibold text-text-2" title={title}>
+        <span className="max-w-[220px] truncate text-[12px] font-semibold text-text-2" title={title}>
           {title}
         </span>
       </div>

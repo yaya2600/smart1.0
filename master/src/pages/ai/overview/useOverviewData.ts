@@ -30,6 +30,8 @@ export interface OverviewDataArgs {
   error: string | null;
   /** 空态里的「重试」按钮 */
   refresh: () => Promise<void>;
+  /** 空态里的「新建会话」按钮 */
+  onCreateRemote: () => void;
 }
 
 /** 表格页签的展示项：键、文案、计数。 */
@@ -61,6 +63,7 @@ export function useOverviewData({
   loading,
   error,
   refresh,
+  onCreateRemote,
 }: OverviewDataArgs): OverviewData {
   // 页签计数：会话三个取 tabCounts（跟随「仅在线」裁剪），SSH / RDP 取协议计数。
   // 目标没有在线概念，不受开关影响。
@@ -101,6 +104,7 @@ export function useOverviewData({
     onlineOnly: filter.onlineOnly,
     refresh,
     setFilter,
+    onCreateRemote,
   });
 
   return { onlineCount, tabs, rowSet, isEmpty, emptyState };

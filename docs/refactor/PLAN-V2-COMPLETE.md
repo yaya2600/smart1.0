@@ -3112,3 +3112,11 @@ test result: ok · 29.87s
   - 标题栏 `─ □ ✕` 左侧新增 AI 开合按钮（`.win-btn.ai-toggle`，展开时高亮 `is-on`），替代原 48px 竖条入口。
   - 左侧导航不再显示任何计数徽章：`Sidebar` 删除 `status` 入参与 `navBadge()`，`index.css` 删除全部 `.nav-badge` 规则；条数只在页面内展示。
   - 验证：`pnpm exec tsc --noEmit` 0 错；`node --experimental-strip-types --test "src/lib/rowMenuItems.test.ts"` 6/6 通过；`pnpm exec vite build` 成功。
+
+- 第 142 轮落地（2026-11-28）：UI 美化收尾 —— 更名 SmartLink + 双环 logo + AI 栏 240px 图标化 + 搜索框去描边。
+  - 搜索框去描边（用户明确否决聚焦描边）：删除 `master/src/index.css` 里 `.search-box:has(input:focus-visible)` 的 2px 外环与 `.search-box:focus-within` 的 `border-color: var(--line-strong)` 变色；点击或聚焦搜索框不再出现任何边框 / 外环 / 底色变化。聚焦反馈只保留放大镜图标颜色 `--text-3` → `--text`（`.search-box:focus-within .od-icon`），输入框本体 `border-color: transparent` 保持不变；键盘 Tab 的全局 `:focus-visible` 兜底不动。
+  - AI 栏 240px 适配（宽度常量仍是 240 / 200 / 720，未改）：`ai/chat/ChatBody.tsx` 工具条「同步 / 提炼 / 新会话」三个文字按钮改成图标按钮（`IconRefresh` / `IconSparkle` / `IconPlus`，带 `aria-label` 与 `title`，新会话用 `variant="primary"`），标题 `span` 保持 `flex-1 truncate` 独占剩余宽度；消息区与 `Composer.tsx` 内边距 `px-4` → `px-3`；`TurnCard.tsx` 用户 / 助手气泡改 `max-w-full min-w-0`；`EmptyChat.tsx` 起步指令网格去掉 `sm:grid-cols-2` 改固定单列；`AiPanel/panel.css` 工具条 `gap` 6 → 4px、`.ai-panel-body` 补 `min-width: 0`。Markdown 表格与代码块沿用内部横向滚动，不撑宽面板。
+  - 空态新增「新建会话」主按钮：`ai/overview/emptyStateContent.tsx` 无会话分支的 `action` 由 `null` 改为 `IconPlus + 新建会话` 主按钮，提示语改为「先新建 SSH / RDP 会话，或等待 agent 回连」；`useOverviewData.ts` 增加 `onCreateRemote` 透传；`ai/overview/index.tsx` 传入 `() => openCreate("ssh")`。
+  - 全局改名 Smart C2 → SmartLink：`master/index.html` 标题、`master/src/lib/version.ts` 版本串、`Titlebar.tsx` 字标（类名 `brand-c2` 保留，蓝色样式继续生效）、`master/src-tauri/src/lib.rs` 窗口标题、`master/src-tauri/tauri.conf.json` 的 `productName`。安装目录、开始菜单、安装包文件名随 `productName` 变化，旧版需卸载重装；identifier `com.smartlink.master` 未变，界面状态不丢。
+  - Logo 重做：32×32、圆角 8、深蓝垂直渐变底（`#17304f` → `#0b1626`），白 / 浅蓝两枚互扣圆环（后环白、前环 `#8fb8ff`，前环先用底色描粗环挖断后环形成互扣）。落点：`master/src/components/icons.tsx` 的 `#brandTile` / `#brandInk` / `<symbol id="brandMark">`、`master/index.html` favicon data-URL、`master/src-tauri/icons/` 五个 png / ico。旧图标备份留在 `master/src-tauri/icons/_backup_old/`，不入库（已加 `.gitignore`）。
+  - 交付：`pnpm tauri build` 成功，产物 `target/release/SmartLink.exe`、`target/release/bundle/msi/SmartLink_1.0.0_x64_en-US.msi`、`target/release/bundle/nsis/SmartLink_1.0.0_x64-setup.exe`。

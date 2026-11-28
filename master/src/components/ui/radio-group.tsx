@@ -17,7 +17,7 @@ function RadioGroupItem({ className, ...props }: React.ComponentProps<typeof Rad
     <RadioGroupPrimitive.Item
       data-slot="radio-group-item"
       className={cn(
-        "aspect-square size-4 shrink-0 rounded-full border border-line-strong bg-surface text-primary",
+        "aspect-square size-4 shrink-0 rounded-full border border-input bg-surface text-primary",
         "outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
         "data-[state=checked]:border-primary disabled:cursor-not-allowed disabled:opacity-50",
         className,

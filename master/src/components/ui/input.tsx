@@ -15,7 +15,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"in
       type={type}
       data-slot="input"
       className={cn(
-        "flex h-9 w-full min-w-0 rounded-sm border border-line-strong bg-surface-2 px-[10px] py-1 text-[12px] text-text",
+        "flex h-9 w-full min-w-0 rounded-sm border border-input bg-surface-2 px-[10px] py-1 text-[12px] text-text",
         "outline-none transition-colors placeholder:text-text-3",
         "focus-visible:border-primary focus-visible:bg-surface focus-visible:ring-[3px] focus-visible:ring-[rgba(31,111,217,.10)]",
         "disabled:cursor-not-allowed disabled:opacity-60",

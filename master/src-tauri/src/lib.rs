@@ -222,7 +222,7 @@ fn build_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Res
 
     let mut builder =
         WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-            .title("Smart C2 · 会话总览")
+            .title("SmartLink · 会话总览")
             .inner_size(1440.0, 900.0)
             .min_inner_size(1080.0, 700.0)
             .center()

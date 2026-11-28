@@ -90,13 +90,13 @@ function CodeBlockHeader(props: { language: string; code: string }) {
 
   return (
     <div className="flex items-center gap-2 border-b border-line bg-surface-3 px-2.5 py-1">
-      <span className="min-w-0 flex-1 truncate font-mono text-[10px] uppercase tracking-wide text-text-3">
+      <span className="min-w-0 flex-1 truncate font-mono text-[11px] uppercase tracking-wide text-text-3">
         {LANGUAGE_LABEL[props.language] ?? props.language ?? "代码"}
       </span>
       <button
         type="button"
         onClick={() => void handleCopy()}
-        className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label={copied ? "已复制代码" : "复制代码"}
       >
         {copied ? (
@@ -110,7 +110,7 @@ function CodeBlockHeader(props: { language: string; code: string }) {
         type="button"
         onClick={handleInsert}
         title="插入到输入框"
-        className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[10px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-text-3 transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label="插入到输入框"
       >
         <CornerDownLeft className="size-3" aria-hidden="true" />
@@ -125,7 +125,7 @@ function CodeBlock(props: { language: string; code: string }) {
   return (
     <div className="mt-2 overflow-hidden rounded-sm border border-line bg-surface-2">
       <CodeBlockHeader language={props.language} code={props.code} />
-      <pre className="max-h-[420px] overflow-auto p-2.5 font-mono text-[11.5px] leading-relaxed text-text-2">
+      <pre className="max-h-[420px] overflow-auto p-2.5 font-mono text-[12px] leading-relaxed text-text-2">
         <code>{props.code}</code>
       </pre>
     </div>
@@ -149,12 +149,12 @@ const COMPONENTS: Components = {
   pre: ({ children }) => {
     const fence = readCodeFence(children);
     if (fence === null) {
-      return <pre className="mt-2 overflow-auto font-mono text-[11.5px]">{children}</pre>;
+      return <pre className="mt-2 overflow-auto font-mono text-[12px]">{children}</pre>;
     }
     return <CodeBlock language={fence.language} code={fence.code} />;
   },
   code: ({ children }) => (
-    <code className="rounded bg-surface-3 px-[5px] py-px font-mono text-[11.5px] text-text">{children}</code>
+    <code className="rounded bg-surface-3 px-[5px] py-px font-mono text-[12px] text-text">{children}</code>
   ),
   p: ({ children }) => <p className="mt-2 whitespace-pre-wrap break-words first:mt-0">{children}</p>,
   a: ({ href, children }) => (
@@ -187,7 +187,7 @@ const COMPONENTS: Components = {
   // 表格外面套一层横向滚动，窄面板里不挤压正文列宽。
   table: ({ children }) => (
     <div className="mt-2 overflow-x-auto rounded-sm border border-line">
-      <table className="w-full border-collapse text-[11.5px]">{children}</table>
+      <table className="w-full border-collapse text-[12px]">{children}</table>
     </div>
   ),
   thead: ({ children }) => <thead className="bg-surface-3">{children}</thead>,

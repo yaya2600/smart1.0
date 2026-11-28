@@ -16,7 +16,7 @@
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-border: var(--line);
-  --color-input: var(--line-strong);
+  --color-input: var(--control-line);
   --color-text: var(--text);
   --color-text-2: var(--text-2);
   --color-text-3: var(--text-3);
@@ -50,35 +50,50 @@
  * ============================================================ */
 :root {
   color-scheme: light;
-  --canvas: #f3f6fb; /* 应用底色 */
+  --canvas: #edf2f9; /* 应用底色（比白色面板深一档，靠投影拉开层次） */
   --surface: #ffffff; /* 一级面板 */
   --surface-2: #f8fafd; /* 二级面板/悬停底 */
   --surface-3: #eef2f8; /* 三级面板/按压底 */
   --line: #e4eaf3; /* 常规分隔线 */
-  --line-strong: #d5dfec; /* 输入控件描边 */
+  --line-strong: #d5dfec; /* 装饰性描边：卡片、气泡、状态徽章、弹层外框 */
+  --control-line: #788cab; /* 表单控件描边（白底 3.43:1 / surface-2 底约 3.3:1，留出余量） */
   --text: #0f1c30; /* 主文本 */
   --text-2: #4c5c74; /* 次级文本 */
-  --text-3: #66758b; /* 辅助文本 */
+  --text-3: #5b6b80; /* 辅助文本（白底 5.44:1） */
+  --nav-icon: #64748b; /* 侧栏图标（白底 4.76:1，比正文再淡一档） */
+  --nav-icon-hover: #3c4d66; /* 侧栏图标悬停 */
   --accent: #1f6fd9; /* 品牌蓝 */
   --accent-strong: #185dbb; /* 品牌蓝-按压 */
   --accent-soft: #eaf2ff; /* 品牌蓝-浅底 */
   --accent-line: #cfe2fb; /* 品牌蓝-描边 */
   --navy: #0d1b2f; /* 大数字/标题 */
-  --green: #13845c; /* 成功/在线 */
+  --tint-win: #2c67a8; /* Windows 页签专色（仅选中态使用） */
+  --green: #0f7a55; /* 成功/在线（白底 4.77:1） */
   --green-soft: #e6f6ee;
-  --amber: #a96300; /* 注意/休眠 */
+  --amber: #8f5400; /* 注意/休眠（白底 5.56:1） */
   --amber-soft: #fff3dd;
-  --red: #c93a3a; /* 失败/离线 */
-  --red-strong: #b32f2f;
+  --red: #b52f2f; /* 失败/离线（白底 5.39:1） */
+  --red-strong: #a32a2a;
   --red-soft: #fdecec;
   --red-line: #f0caca; /* 错误提示描边 */
-  --shadow-1: 0 1px 2px rgba(15, 35, 70, 0.05);
+  --shadow-1: 0 1px 2px rgba(15, 35, 70, 0.06), 0 0 0 1px rgba(15, 35, 70, 0.02);
+  --shadow-brand: 0 2px 8px rgba(13, 27, 47, 0.18); /* 标题栏品牌方块投影 */
   --shadow-2: 0 12px 32px rgba(21, 45, 84, 0.09);
   --shadow-pop: 0 18px 48px rgba(12, 30, 60, 0.18);
   --r-sm: 8px;
   --r-md: 10px;
   --r-lg: 14px;
   --sidebar-w: 120px;
+  /* 字号刻度：正文 12~13，辅助 11，标题 15~20；禁止再出现 10px 以下的正文 */
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  /* 全站动效：统一时长与缓动，避免每个组件各写一套 0.12/0.15s */
+  --dur-1: 160ms;
+  --ease: cubic-bezier(0.2, 0.6, 0.2, 1);
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", monospace;
   --sans:
     "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
@@ -207,11 +222,11 @@ svg {
   flex: none;
 }
 .brand-mark {
-  width: 33px;
-  height: 33px;
+  width: 32px;
+  height: 32px;
   flex: none;
-  border-radius: 10px;
-  box-shadow: 0 3px 9px rgba(31, 79, 163, 0.16);
+  border-radius: 8px;
+  box-shadow: var(--shadow-brand);
 }
 .brand-text {
   display: flex;
@@ -271,13 +286,13 @@ svg {
   place-items: center;
   border: 0;
   background: transparent;
-  color: #4a5768;
+  color: var(--text-2);
   transition:
-    background 0.15s,
-    color 0.15s;
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .win-btn:hover {
-  background: #f1f4f9;
+  background: var(--surface-3);
   color: var(--text);
 }
 .win-btn.close:hover {
@@ -287,7 +302,7 @@ svg {
 /* 标题栏智能助手开关：开启时用强调色，与右侧窗口三键区分 */
 .win-btn.ai-toggle.is-on {
   color: var(--accent);
-  background: #eef3ff;
+  background: var(--accent-soft);
 }
 .nav-toggle {
   display: none;
@@ -337,8 +352,8 @@ svg {
   flex-direction: column;
   overflow-y: auto;
   transition:
-    width 0.2s ease,
-    padding 0.2s ease;
+    width var(--dur-1) var(--ease),
+    padding var(--dur-1) var(--ease);
 }
 
 .nav {
@@ -354,34 +369,34 @@ svg {
   align-items: center;
   gap: 4px;
   width: 100%;
-  height: 34px;
+  height: 36px;
   padding: 0 4px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
-  color: #41506a;
-  font-size: 12px;
+  color: var(--text-2);
+  font-size: 12.5px;
   font-weight: 500;
   text-align: left;
   text-decoration: none;
   transition:
-    background 0.14s,
-    color 0.14s;
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .nav-item .nav-icon {
-  color: #6d7d94;
-  transition: color 0.14s;
+  color: var(--nav-icon);
+  transition: color var(--dur-1) var(--ease);
 }
 .nav-item:hover {
-  background: #f4f7fc;
-  color: #17243a;
+  background: var(--surface-2);
+  color: var(--text);
 }
 .nav-item:hover .nav-icon {
-  color: #3c4d66;
+  color: var(--nav-icon-hover);
 }
 .nav-item.is-active {
   background: var(--accent-soft);
-  color: #1459b8;
+  color: var(--accent-strong);
   font-weight: 600;
 }
 .nav-item.is-active .nav-icon {
@@ -390,7 +405,7 @@ svg {
 .nav-item.is-active::before {
   content: "";
   position: absolute;
-  left: -6px;
+  left: 0;
   top: 9px;
   bottom: 9px;
   width: 3px;
@@ -444,10 +459,10 @@ svg {
   white-space: nowrap;
   text-decoration: none;
   transition:
-    background 0.15s,
-    border-color 0.15s,
-    color 0.15s,
-    box-shadow 0.15s;
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
 .btn .od-icon {
   flex: none;
@@ -464,7 +479,7 @@ svg {
 }
 .btn-soft {
   background: var(--surface);
-  border-color: var(--line-strong);
+  border-color: var(--control-line);
   color: var(--text-2);
   box-shadow: var(--shadow-1);
 }
@@ -522,8 +537,8 @@ svg {
   background: transparent;
   color: var(--text-3);
   transition:
-    background 0.14s,
-    color 0.14s;
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .icon-btn:hover {
   background: var(--surface-3);
@@ -589,41 +604,42 @@ svg {
   gap: 2px;
   padding: 3px;
   border-radius: 9px;
-  background: #f1f4f9;
+  background: var(--surface-3);
 }
 .seg {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 27px;
+  height: 28px;
   padding: 0 9px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   transition:
-    background 0.15s,
-    color 0.15s,
-    box-shadow 0.15s;
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
 .seg:hover {
   color: var(--text);
 }
-.seg[data-tab="windows"] {
-  color: #2c67a8;
+/* 专色只在选中态出现，未选中统一辅助色，避免一行四五个颜色 */
+.seg.is-active[data-tab="windows"] {
+  color: var(--tint-win);
 }
-.seg[data-tab="linux"] {
-  color: #a96300;
+.seg.is-active[data-tab="linux"] {
+  color: var(--amber);
 }
-.seg[data-tab="windows"] .seg-count {
-  color: #2c67a8;
+.seg.is-active[data-tab="windows"] .seg-count {
+  color: var(--tint-win);
 }
-.seg[data-tab="linux"] .seg-count {
-  color: #a96300;
+.seg.is-active[data-tab="linux"] .seg-count {
+  color: var(--amber);
 }
 .seg.is-active {
   background: var(--surface);
@@ -639,7 +655,7 @@ svg {
   align-items: center;
   justify-content: center;
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
@@ -660,17 +676,22 @@ svg {
   display: flex;
   align-items: center;
   gap: 7px;
-  /* 工具区固定「仅在线 + 搜索 + + 会话」三件：搜索框定宽 140px，不参与伸缩 */
-  width: 140px;
+  /* 工具区固定「仅在线 + 搜索 + + 会话」三件：搜索框定宽 150px，不参与伸缩 */
+  width: 150px;
   height: 32px;
   padding: 0 9px;
   background: var(--surface-2);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
-  transition: background 0.15s;
+  transition: background var(--dur-1) var(--ease);
 }
 .search-box .od-icon {
   color: var(--text-3);
+  transition: color var(--dur-1) var(--ease);
+}
+/* 聚焦反馈只把放大镜压深一档：不加边框、不加外环、不换底色 */
+.search-box:focus-within .od-icon {
+  color: var(--text);
 }
 .search-box input {
   flex: 1;
@@ -678,7 +699,7 @@ svg {
   border: 0;
   outline: 0;
   background: transparent;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text);
 }
 /* Input 原语自带键盘聚焦描边；外层容器已经有边框，内层再画一层会叠成双线 */
@@ -689,13 +710,8 @@ svg {
   box-shadow: none;
   outline: 0;
 }
-.search-box:focus-within {
-  /* 点击搜索框不再变换边框颜色，避免出现一圈浅色描边 */
-  border-color: var(--line-strong);
-  box-shadow: none;
-}
 .search-box input::placeholder {
-  color: #6b7a90;
+  color: var(--text-3);
 }
 
 /* 会话总览页头固定单行：页签 + 仅在线 + 搜索 + + 会话。
@@ -732,9 +748,9 @@ svg {
   gap: 6px;
 }
 .sessions .search-box {
-  flex: 0 0 168px;
-  width: 168px;
-  min-width: 168px;
+  flex: 0 0 150px;
+  width: 150px;
+  min-width: 150px;
 }
 
 /* ── 会话表格 ───────────────────────────────────────────────── */
@@ -756,16 +772,15 @@ svg {
   position: sticky;
   top: 0;
   z-index: 3;
-  height: 44px;
+  height: 40px;
   padding: 0 14px;
   text-align: left;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  color: #5e6f86;
-  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
   white-space: nowrap;
 }
 .session-table th.col-id {
@@ -806,7 +821,6 @@ svg {
   font-size: inherit;
   font-weight: inherit;
   letter-spacing: inherit;
-  text-transform: inherit;
   text-align: left;
 }
 .th-sort:hover {
@@ -816,8 +830,8 @@ svg {
   color: var(--accent);
   opacity: 0;
   transition:
-    transform 0.15s,
-    opacity 0.15s;
+    transform var(--dur-1) var(--ease),
+    opacity var(--dur-1) var(--ease);
 }
 .th-sort.is-sorted {
   color: var(--text-2);
@@ -831,13 +845,20 @@ svg {
 
 .session-row {
   cursor: pointer;
-  transition: background 0.12s;
+  transition: background var(--dur-1) var(--ease);
 }
 .session-row:hover {
-  background: #f7faff;
+  background: var(--surface-2);
 }
 .session-row.is-selected {
-  background: #eef5ff;
+  background: var(--accent-soft);
+}
+/* 选中行首 2px 强调条：不占布局宽度，不引入复选框 */
+.session-row td:first-child {
+  box-shadow: inset 2px 0 0 transparent;
+}
+.session-row.is-selected td:first-child {
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .session-row:focus-visible {
   outline: 2px solid var(--accent);
@@ -847,9 +868,9 @@ svg {
   display: none !important;
 }
 .session-row td {
-  height: 44px;
+  height: 40px;
   padding: 4px 14px;
-  border-bottom: 1px solid #eef2f7;
+  border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
 .session-row:last-child td {
@@ -866,7 +887,7 @@ svg {
 }
 .cell-secondary {
   margin-top: 1px;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.2;
   color: var(--text-3);
   white-space: nowrap;
@@ -933,7 +954,7 @@ svg {
   height: 21px;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -973,28 +994,31 @@ svg {
   display: none;
 }
 .empty-icon {
-  width: 54px;
-  height: 54px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: #f2f6fc;
-  color: #7488a3;
-  margin-bottom: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  margin-bottom: 6px;
 }
 .empty h3 {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text);
 }
 .empty p {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
 }
-.empty .btn {
-  margin-top: 11px;
+.empty .actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
 }
 /* 连接失败空态：图标与标题使用错误色，布局沿用原型空态 */
 .empty.is-error .empty-icon {
@@ -1019,8 +1043,8 @@ svg {
   gap: 12px;
   padding: 6px 16px;
   border-top: 1px solid var(--line);
-  background: #fcfdff;
-  font-size: 10.5px;
+  background: var(--surface);
+  font-size: var(--fs-2xs);
   color: var(--text-3);
 }
 .foot-meta {
@@ -1071,8 +1095,8 @@ svg {
   flex-wrap: wrap;
   padding: 6px 12px;
   border-top: 1px solid var(--line);
-  background: #fcfdff;
-  font-size: 10.5px;
+  background: var(--surface);
+  font-size: var(--fs-2xs);
   color: var(--text-3);
 }
 /* 卡片内只有分页条时靠右，和面板脚的视觉位置保持一致 */
@@ -1084,7 +1108,7 @@ svg {
 /* ── status bar ─────────────────────────────────────────────── */
 .statusbar {
   flex: none;
-  height: 30px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1092,7 +1116,7 @@ svg {
   padding: 0 13px;
   background: var(--surface);
   border-top: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
   z-index: 20;
 }
@@ -1159,8 +1183,8 @@ svg {
   visibility: hidden;
   opacity: 0;
   transition:
-    opacity 0.18s ease,
-    visibility 0.18s;
+    opacity var(--dur-1) var(--ease),
+    visibility var(--dur-1) var(--ease);
 }
 .overlay.is-open {
   visibility: visible;
@@ -1232,7 +1256,7 @@ svg {
   height: 19px;
   padding: 0 6px;
   border-radius: 5px;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
 }
 .status-pill.is-active {
@@ -1254,7 +1278,7 @@ svg {
 }
 .drawer-section h3 {
   margin: 0 0 10px;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.13em;
   text-transform: uppercase;
@@ -1270,13 +1294,13 @@ svg {
   min-width: 0;
 }
 .info-grid dt {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--text-3);
   margin-bottom: 2px;
 }
 .info-grid dd {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 550;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -1297,7 +1321,7 @@ svg {
   color: #fff;
   font-size: 12px;
   font-weight: 600;
-  transition: background 0.15s;
+  transition: background var(--dur-1) var(--ease);
 }
 .action-primary:hover {
   background: var(--accent-strong);
@@ -1305,7 +1329,7 @@ svg {
 .action-primary .shortcut {
   margin-left: 4px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   opacity: 0.72;
 }
 .action-grid {
@@ -1320,16 +1344,16 @@ svg {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   background: var(--surface);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 550;
   color: var(--text-2);
   transition:
-    background 0.15s,
-    border-color 0.15s,
-    color 0.15s;
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .action-btn:hover {
   background: var(--surface-2);
@@ -1353,11 +1377,11 @@ svg {
   border-radius: var(--r-sm);
   background: #fff;
   color: var(--red);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   transition:
-    background 0.15s,
-    border-color 0.15s;
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 .danger-btn:hover {
   background: var(--red-soft);
@@ -1378,7 +1402,7 @@ svg {
 }
 .danger-note {
   margin: 7px 0 0;
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -1407,7 +1431,7 @@ svg {
 }
 .req {
   margin-left: 5px;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 400;
   color: var(--text-3);
 }
@@ -1415,16 +1439,16 @@ svg {
   width: 100%;
   height: 36px;
   padding: 0 10px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   background: var(--surface-2);
   font-size: 12px;
   color: var(--text);
   outline: 0;
   transition:
-    border-color 0.15s,
-    background 0.15s,
-    box-shadow 0.15s;
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
 .field input:focus {
   background: var(--surface);
@@ -1438,7 +1462,7 @@ svg {
 .field-error {
   display: none;
   margin: 0;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--red);
   line-height: 1.35;
 }
@@ -1468,16 +1492,16 @@ svg {
 }
 .proto-btn {
   height: 34px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   background: var(--surface);
   font-size: 11px;
   font-weight: 600;
   color: var(--text-2);
   transition:
-    background 0.15s,
-    border-color 0.15s,
-    color 0.15s;
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .proto-btn:hover {
   background: var(--surface-2);
@@ -1494,13 +1518,13 @@ svg {
   border-radius: 7px;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
 }
 .form-hint {
   margin: 0;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.4;
   color: var(--text-3);
 }
@@ -1513,7 +1537,7 @@ svg {
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--surface-2);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-2);
 }
 .kill-target .mono {
@@ -1535,7 +1559,7 @@ svg {
 }
 .kill-warning {
   margin: 11px 20px 0;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.55;
   color: var(--text-3);
 }
@@ -1581,8 +1605,8 @@ svg {
   transform: translateY(8px);
   pointer-events: none;
   transition:
-    opacity 0.2s,
-    transform 0.2s;
+    opacity var(--dur-1) var(--ease),
+    transform var(--dur-1) var(--ease);
 }
 .toast.is-visible {
   opacity: 1;
@@ -1850,7 +1874,7 @@ svg {
     content: attr(data-label);
     display: block;
     margin-bottom: 2px;
-    font-size: 8.5px;
+    font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.08em;
     color: #8492a5;
@@ -1912,7 +1936,7 @@ svg {
   .files-table th,
   .transfer-table th,
   .task-table th {
-    font-size: 9.5px;
+    font-size: 11px;
   }
 }
 @media (max-width: 640px) {
@@ -1936,11 +1960,11 @@ svg {
 }
 @media (max-width: 420px) {
   .brand-name {
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .seg {
     padding: 0 6px;
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .seg-count {
     display: none;
@@ -2029,7 +2053,7 @@ svg {
   border-radius: 999px;
 }
 .term-agent-label {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.05em;
   color: var(--text-3);
@@ -2039,7 +2063,7 @@ svg {
 .term-badge {
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -2167,7 +2191,7 @@ svg {
   height: 19px;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -2184,7 +2208,7 @@ svg {
 }
 .term-error-copy p {
   margin: 5px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-2);
   overflow-wrap: anywhere;
@@ -2249,7 +2273,7 @@ svg {
   font-size: 12px;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
 }
 .term-input:focus-visible {
@@ -2312,7 +2336,7 @@ svg {
   gap: 10px;
 }
 .listener-sync {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -2342,7 +2366,7 @@ svg {
   padding: 0 7px;
   border-radius: 5px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.04em;
   background: #eef5ff;
@@ -2357,7 +2381,7 @@ svg {
   height: 20px;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -2395,17 +2419,17 @@ svg {
   height: 26px;
   min-width: 40px;
   padding: 0 7px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: 6px;
   background: var(--surface);
   color: var(--text-2);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   transition:
-    background 0.15s,
-    border-color 0.15s,
-    color 0.15s;
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .row-action:hover {
   background: var(--surface-2);
@@ -2566,7 +2590,7 @@ svg {
 .pager-info {
   white-space: nowrap;
   line-height: 1;
-  font-size: 10.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .pager-size {
@@ -2578,10 +2602,10 @@ svg {
 .pager-size select {
   height: 24px;
   padding: 0 4px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: 5px;
   background: var(--surface);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-2);
 }
 .pager-buttons {
@@ -2592,15 +2616,15 @@ svg {
 .pager-btn {
   height: 24px;
   padding: 0 8px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: 5px;
   background: var(--surface);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-2);
   transition:
-    background 0.14s,
-    border-color 0.14s,
-    color 0.14s;
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .pager-btn:hover:not(:disabled) {
   background: var(--surface-2);
@@ -2617,7 +2641,7 @@ svg {
   width: 100%;
   min-height: 78px;
   padding: 9px 10px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   background: var(--surface-2);
   font-size: 12px;
@@ -2626,9 +2650,9 @@ svg {
   outline: 0;
   resize: vertical;
   transition:
-    border-color 0.15s,
-    background 0.15s,
-    box-shadow 0.15s;
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
 .field textarea:focus {
   background: var(--surface);
@@ -2680,7 +2704,7 @@ svg {
 .task-state p {
   margin: 0;
   max-width: 520px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -2735,11 +2759,10 @@ svg {
   text-align: left;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  color: #5e6f86;
-  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
   white-space: nowrap;
 }
 .task-table td {
@@ -2789,7 +2812,7 @@ svg {
 }
 .action-note {
   margin: 8px 0 0;
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -2815,7 +2838,7 @@ svg {
   color: var(--text);
 }
 .kill-mode span {
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.55;
   color: var(--text-3);
 }
@@ -2862,7 +2885,7 @@ svg {
   gap: 10px;
 }
 .payload-sync {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -2891,7 +2914,7 @@ svg {
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -2957,7 +2980,7 @@ svg {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--navy);
 }
@@ -2967,7 +2990,7 @@ svg {
   height: 19px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   background: rgba(255, 255, 255, 0.7);
   color: var(--accent-strong);
@@ -2982,7 +3005,7 @@ svg {
   border-color: #f6d7d7;
 }
 .payload-job-meta {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
   word-break: break-word;
@@ -3041,16 +3064,16 @@ svg {
   width: 100%;
   height: 36px;
   padding: 0 8px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   background: var(--surface-2);
   font-size: 12px;
   color: var(--text);
   outline: 0;
   transition:
-    border-color 0.15s,
-    background 0.15s,
-    box-shadow 0.15s;
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
 .field select:focus {
   background: var(--surface);
@@ -3246,7 +3269,7 @@ svg {
   align-items: center;
   gap: 6px;
   flex: none;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
   color: var(--navy);
@@ -3261,7 +3284,7 @@ svg {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
 }
 
@@ -3302,15 +3325,15 @@ svg {
   height: 30px;
   padding: 0 9px;
   background: var(--surface-2);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   font-size: 11px;
   color: var(--text);
   outline: 0;
   transition:
-    border-color 0.15s,
-    background 0.15s,
-    box-shadow 0.15s;
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
 .files-path-input:focus {
   background: var(--surface);
@@ -3355,7 +3378,7 @@ svg {
   padding: 0 14px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.07em;
   color: #5e6f86;
@@ -3387,7 +3410,7 @@ svg {
 }
 .files-row {
   cursor: pointer;
-  transition: background 0.12s;
+  transition: background var(--dur-1) var(--ease);
 }
 .files-row:hover {
   background: #f7faff;
@@ -3431,7 +3454,7 @@ svg {
   gap: 10px;
   padding: 20px;
   text-align: center;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
 }
 
@@ -3444,7 +3467,7 @@ svg {
   padding: 8px 10px;
   background: var(--red-soft);
   border-bottom: 1px solid var(--red-line);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--red-strong);
 }
@@ -3462,7 +3485,7 @@ svg {
   flex: none;
   height: 26px;
   padding: 0 8px;
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 /* 传输动作条：双栏与历史之间的独立操作层 */
@@ -3501,20 +3524,20 @@ svg {
   height: 100%;
   border-radius: 3px;
   background: var(--accent);
-  transition: width 0.2s ease-out;
+  transition: width var(--dur-1) var(--ease)-out;
 }
 .files-progress-fill.is-failed {
   background: var(--red);
 }
 .files-progress-text {
   flex: none;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-2);
   white-space: nowrap;
 }
 .files-action-note {
   min-width: 0;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -3543,7 +3566,7 @@ svg {
 }
 .transfer-history-head h3 {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--navy);
 }
@@ -3551,7 +3574,7 @@ svg {
   display: inline-flex;
   align-items: center;
   line-height: 1;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -3559,7 +3582,7 @@ svg {
   height: 26px;
   margin-left: auto;
   padding: 0 8px;
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .transfer-table-wrap {
   flex: 1 1 auto;
@@ -3582,7 +3605,7 @@ svg {
   padding: 0 14px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.07em;
   color: #5e6f86;
@@ -3634,7 +3657,7 @@ svg {
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -3770,7 +3793,7 @@ svg {
   height: 20px;
   padding: 0 8px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
   border: 1px solid var(--line);
@@ -3848,7 +3871,7 @@ svg {
   border-radius: 4px;
   background: rgba(15, 28, 48, 0.75);
   color: #fff;
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.02em;
 }
 /* 抓取失败提示：放在空态文案下方，不遮挡 canvas */
@@ -3916,7 +3939,7 @@ svg {
   color: var(--navy);
 }
 .screen-clipboard-count {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -3954,7 +3977,7 @@ svg {
 .screen-clipboard-hint {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
 }
 .screen-clipboard-error {
@@ -3970,7 +3993,7 @@ svg {
   background: var(--surface-2);
 }
 .screen-clipboard-result-meta {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
 }
 .screen-clipboard-result-message {
@@ -4012,7 +4035,7 @@ svg {
   border-radius: var(--r-sm);
   background: var(--red-soft);
   border: 1px solid var(--red-line);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--red-strong);
   overflow-wrap: anywhere;
@@ -4032,7 +4055,7 @@ svg {
 .listener-row-actions .row-action {
   min-width: 34px;
   padding: 0 5px;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 /* 响应式：监听器行内四按钮在窄屏允许换行 */
@@ -4051,15 +4074,15 @@ svg {
   height: 32px;
   padding: 0 10px;
   background: var(--surface);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   font-size: 11px;
   color: var(--text-2);
   cursor: pointer;
   transition:
-    border-color 0.15s,
-    background 0.15s,
-    color 0.15s;
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .online-switch:hover {
   border-color: #c3d0e1;
@@ -4102,7 +4125,7 @@ svg {
   align-items: center;
   line-height: 1;
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
@@ -4168,13 +4191,13 @@ svg {
   flex-wrap: wrap;
 }
 .batch-count {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--accent-strong);
   white-space: nowrap;
 }
 .batch-hint {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
 }
 .batch-actions {
@@ -4202,8 +4225,8 @@ svg {
   background: var(--surface);
   cursor: pointer;
   transition:
-    border-color 0.15s,
-    background 0.15s;
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 .batch-mode:hover {
   background: var(--surface-2);
@@ -4228,12 +4251,12 @@ svg {
   min-width: 0;
 }
 .batch-mode-body strong {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--text);
 }
 .batch-mode-body span {
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -4246,7 +4269,7 @@ svg {
   gap: 5px;
 }
 .batch-progress-text {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -4262,7 +4285,7 @@ svg {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
-  transition: width 0.2s ease;
+  transition: width var(--dur-1) var(--ease);
 }
 
 @media (max-width: 760px) {
@@ -4311,7 +4334,7 @@ svg {
   align-items: center;
   gap: 5px;
   margin: 0 0 7px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 650;
   color: var(--text-2);
 }
@@ -4322,7 +4345,7 @@ svg {
   background: var(--surface);
   border: 1px solid var(--line);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text);
   white-space: pre-wrap;
@@ -4330,14 +4353,14 @@ svg {
 }
 .import-plan-path {
   margin: 6px 0 0;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-3);
   word-break: break-all;
 }
 .import-plan-warn {
   margin: 7px 0 0;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.55;
   color: var(--text-3);
 }
@@ -4349,7 +4372,7 @@ svg {
   border: 1px solid var(--red-line);
   border-radius: 8px;
   background: var(--red-soft);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--red-strong);
   overflow-wrap: anywhere;
@@ -4360,7 +4383,7 @@ svg {
   min-height: 0;
 }
 .knowledge-subtitle {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
 }
 
@@ -4391,9 +4414,9 @@ svg {
   font-size: 11px;
   font-weight: 600;
   transition:
-    background 0.15s,
-    color 0.15s,
-    border-color 0.15s;
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 .knowledge-filter:hover {
   background: var(--surface-3);
@@ -4405,7 +4428,7 @@ svg {
   color: var(--accent-strong);
 }
 .knowledge-count {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -4423,7 +4446,7 @@ svg {
   border-radius: var(--r-sm);
   background: var(--red-soft);
   color: var(--red);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .knowledge-error .od-icon {
   flex: none;
@@ -4447,8 +4470,8 @@ svg {
   background: var(--surface);
   box-shadow: var(--shadow-1);
   transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
+    border-color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
 .knowledge-card:hover {
   border-color: var(--line-strong);
@@ -4467,7 +4490,7 @@ svg {
   height: 20px;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
   background: var(--surface-3);
@@ -4497,7 +4520,7 @@ svg {
   height: 18px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
   background: var(--green-soft);
@@ -4525,8 +4548,8 @@ svg {
   background: transparent;
   color: var(--text-3);
   transition:
-    background 0.15s,
-    color 0.15s;
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .knowledge-delete:hover {
   background: var(--red-soft);
@@ -4538,7 +4561,7 @@ svg {
 }
 .knowledge-content {
   margin: 8px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--text-2);
   white-space: pre-wrap;
@@ -4550,7 +4573,7 @@ svg {
   gap: 12px;
   flex-wrap: wrap;
   margin-top: 8px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
 }
 .knowledge-tags {
@@ -4565,7 +4588,7 @@ svg {
   border-radius: 999px;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--text-3);
 }
 .knowledge-empty {
@@ -4588,7 +4611,7 @@ svg {
 .knowledge-empty p {
   margin: 0;
   max-width: 460px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
   overflow-wrap: anywhere;
 }
@@ -4615,7 +4638,7 @@ svg {
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--surface-2);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
 }
 .distill-meta strong {
@@ -4629,7 +4652,7 @@ svg {
   gap: 10px;
   padding: 34px 20px;
   text-align: center;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .distill-state p {
@@ -4675,8 +4698,8 @@ svg {
   background: var(--surface);
   cursor: pointer;
   transition:
-    background 0.15s,
-    border-color 0.15s;
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 .distill-item:hover {
   background: var(--surface-2);
@@ -4710,7 +4733,7 @@ svg {
 }
 .distill-tags {
   margin: 6px 0 0;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
   overflow-wrap: anywhere;
 }
@@ -4759,7 +4782,7 @@ svg {
   border: 1px dashed var(--line-strong);
   border-radius: var(--r-sm);
   background: var(--surface-2);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
   text-align: center;
   overflow-wrap: anywhere;
@@ -4899,7 +4922,7 @@ svg {
 }
 .logs-empty p {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-3);
 }
 /* 跳到最新：贴右下角的小号主按钮，只在上滚暂停跟随时出现 */
@@ -5002,7 +5025,7 @@ svg {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: background 0.12s;
+  transition: background var(--dur-1) var(--ease);
 }
 .events-row:hover td {
   background: var(--surface-2);
@@ -5028,7 +5051,7 @@ svg {
 }
 .events-row .col-time {
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .events-row .col-kind {
   color: var(--text);
@@ -5043,7 +5066,7 @@ svg {
   height: 18px;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -5062,7 +5085,7 @@ svg {
 /* 级别徽章：等宽小字，颜色与行级一致 */
 .events-level {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.03em;
   white-space: nowrap;
@@ -5090,7 +5113,7 @@ svg {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-2);
   white-space: pre-wrap;
@@ -5218,7 +5241,7 @@ svg {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: background 0.12s;
+  transition: background var(--dur-1) var(--ease);
 }
 .loot-row:hover td {
   background: var(--surface-2);
@@ -5244,7 +5267,7 @@ svg {
 }
 .loot-row .col-time {
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 /* 类型徽章：按 kindClass 白名单落在既有 token 上，未知类型统一走灰色 */
 .loot-kind {
@@ -5253,7 +5276,7 @@ svg {
   height: 19px;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -5293,7 +5316,7 @@ svg {
 }
 /* 正文标记：有内联数据或已落盘正文时提示可预览，否则显示占位横线 */
 .loot-data-flag {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--green);
 }
@@ -5330,7 +5353,7 @@ svg {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--text);
   white-space: pre-wrap;
@@ -5344,7 +5367,7 @@ svg {
 /* 预览提示：加载中 / 截断 / 空正文共用，失败时切红色 */
 .loot-preview-hint {
   margin: 8px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-3);
   overflow-wrap: anywhere;
@@ -5511,7 +5534,7 @@ svg {
   gap: 10px 16px;
 }
 .system-value {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -5673,7 +5696,7 @@ svg {
   padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 650;
   letter-spacing: 0.02em;
 }
@@ -6039,6 +6062,17 @@ svg {
 }
 .process-count {
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
+}
+
+/* 系统开启「减少动态效果」时，全站取消过渡与动画（无障碍基线） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }

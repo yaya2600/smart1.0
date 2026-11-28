@@ -26,7 +26,7 @@ export const buttonVariants = cva(
         primary:
           "bg-primary text-primary-foreground shadow-[0_1px_2px_rgba(31,111,217,.24)] hover:bg-accent-strong hover:border-accent-strong",
         /** 次级操作：白底描边（旧 btn-soft） */
-        soft: "border-line-strong bg-surface text-text-2 shadow-[var(--shadow-1)] hover:bg-surface-2 hover:text-text",
+        soft: "border-input bg-surface text-text-2 shadow-[var(--shadow-1)] hover:bg-surface-2 hover:text-text",
         /** 轻量操作：透明底（旧 btn-ghost） */
         ghost: "border-line bg-transparent text-text-2 hover:bg-surface-2 hover:text-text",
         /** 破坏性操作：红底白字（旧 btn-danger） */
@@ -42,7 +42,7 @@ export const buttonVariants = cva(
         /** 默认 34px 高，与旧 .btn 一致 */
         default: "h-[34px] px-[13px]",
         /** 紧凑 28px，用于表格行内与工具条 */
-        sm: "h-7 px-2 text-[11.5px]",
+        sm: "h-7 px-2 text-[12px]",
         /** 方形图标按钮 32px，与旧 .icon-btn 一致 */
         icon: "size-8 p-0",
         /** 更小的方形图标按钮 28px */

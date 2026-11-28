@@ -5,7 +5,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { Button } from "../../../components/ui/button";
 import type { FilterState } from "../../../lib/sessionFilter";
 import { INITIAL_FILTER } from "../../../lib/sessionFilter";
-import { IconInbox, IconWarning } from "../../../components/icons";
+import { IconInbox, IconPlus, IconWarning } from "../../../components/icons";
 import type { EmptyStateView } from "./EmptyState";
 import { summarizeError } from "./helpers";
 
@@ -30,6 +30,8 @@ export interface EmptyStateInput {
   refresh: () => Promise<void>;
   /** 写入筛选状态（用于「显示历史会话」和「清除筛选」） */
   setFilter: Dispatch<SetStateAction<FilterState>>;
+  /** 打开新建会话表单；空表时它是唯一能立刻见效的动作 */
+  onCreateRemote: () => void;
 }
 
 /**
@@ -39,7 +41,7 @@ export interface EmptyStateInput {
 // 判定顺序固定：加载中优先于错误，错误优先于无数据，最后才看筛选。
 export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
   // 解构一次，后续分支只读局部变量，避免反复访问 input。
-  const { loading, error, sessionCount, onlineCount, onlineOnly, refresh, setFilter } = input;
+  const { loading, error, sessionCount, onlineCount, onlineOnly, refresh, setFilter, onCreateRemote } = input;
 
   // 首轮加载没有旧数据可展示，空态先告诉用户正在读取。
   if (loading) {
@@ -76,9 +78,14 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       icon: <IconInbox className={EMPTY_ICON_CLASS} />,
       // 无会话态沿用普通收件箱图标，语气保持中性。
       title: "暂无会话",
-      detail: "等待 agent 回连；列表每 3 秒自动刷新。",
-      // 列表每 3 秒自动轮询，不再提供手动刷新入口
-      action: null,
+      detail: "可以先新建一个 SSH / RDP 会话，或等待 agent 回连（列表每 3 秒自动刷新）。",
+      // 空表时「新建会话」是唯一能立刻见效的动作，放主按钮；轮询仍在后台继续。
+      action: (
+        <Button variant="primary" onClick={onCreateRemote}>
+          <IconPlus className="i-14" />
+          新建会话
+        </Button>
+      ),
       foot: "暂无会话",
       isError: false,
     };

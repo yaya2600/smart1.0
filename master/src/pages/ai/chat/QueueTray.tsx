@@ -35,8 +35,8 @@ export function QueueTray(props: QueueTrayProps) {
     <div className="border-t border-line bg-surface-2/60 px-4 py-2">
       <div className="mb-1 flex items-center gap-2">
         <IconList className="i-13 shrink-0 text-text-3" />
-        <span className="text-[10.5px] font-semibold text-text-2">排队 {queue.length} 条</span>
-        <span className="hidden text-[10px] text-text-3 sm:inline">当前任务结束后按顺序自动发送</span>
+        <span className="text-[11px] font-semibold text-text-2">排队 {queue.length} 条</span>
+        <span className="hidden text-[11px] text-text-3 sm:inline">当前任务结束后按顺序自动发送</span>
         <Button
           variant="ghost"
           size="sm"
@@ -58,8 +58,8 @@ export function QueueTray(props: QueueTrayProps) {
             key={`${index}-${text.slice(0, 12)}`}
             className="flex items-center gap-1.5 rounded-sm bg-surface px-2 py-1"
           >
-            <span className="w-4 shrink-0 text-right text-[10px] tabular-nums text-text-3">{index + 1}</span>
-            <span className="min-w-0 flex-1 truncate text-[11.5px] text-text-2" title={text}>
+            <span className="w-4 shrink-0 text-right text-[11px] tabular-nums text-text-3">{index + 1}</span>
+            <span className="min-w-0 flex-1 truncate text-[12px] text-text-2" title={text}>
               {preview(text)}
             </span>
 

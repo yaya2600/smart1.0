@@ -129,3 +129,6 @@ profiles/*.sqlite.bak*
 
 # 本机 AI 网关密钥文件（profile 的 ApiKeyFile 回退读它），含凭据不入库
 profiles/rc_ai_key.txt
+
+# 旧版图标备份（重做双环 logo 前留档），不入库
+master/src-tauri/icons/_backup_old/

@@ -48,7 +48,7 @@ export function Pager({ total, limit, offset, disabled = false, onOffsetChange, 
       <div className="pager-size">
         <span>每页</span>
         <Select value={String(limit)} onValueChange={handleLimitChange} disabled={disabled}>
-          <SelectTrigger className="h-7 w-[64px] text-[11.5px]" aria-label="每页条数">
+          <SelectTrigger className="h-7 w-[64px] text-[12px]" aria-label="每页条数">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

@@ -248,7 +248,7 @@ export function LogPanel() {
         </div>
         <div className="panel-actions">
           <Select value={fileName} onValueChange={setFileName}>
-            <SelectTrigger className="h-8 w-[210px] text-[11.5px]" aria-label="选择日志文件">
+            <SelectTrigger className="h-8 w-[210px] text-[12px]" aria-label="选择日志文件">
               <SelectValue placeholder="暂无日志文件" />
             </SelectTrigger>
             <SelectContent>

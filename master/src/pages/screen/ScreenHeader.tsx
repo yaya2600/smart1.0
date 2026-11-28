@@ -122,7 +122,7 @@ export function ScreenHeader({
             <span className="term-agent-label">目标</span>
             <Select value={agentId} onValueChange={onSelectAgent} disabled={options.length === 0}>
               <SelectTrigger
-                className="h-6 max-w-[260px] border-0 bg-transparent px-1 text-[11.5px]"
+                className="h-6 max-w-[260px] border-0 bg-transparent px-1 text-[12px]"
                 aria-label="选择目标会话"
               >
                 <SelectValue placeholder={options.length === 0 ? "无可用会话" : "请选择目标"} />

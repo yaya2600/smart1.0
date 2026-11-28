@@ -81,7 +81,7 @@ export function TurnCard(props: TurnCardProps) {
       {/* 用户指令原样回显，不做 Markdown 渲染，避免指令里的标记被误解。 */}
       <div className="group flex items-start justify-end gap-1">
         {/* 指令在发送时已落盘，这里只读快照，恢复历史后内容不变。 */}
-        <div className="max-w-[min(720px,88%)] whitespace-pre-wrap break-words rounded-md rounded-br-sm border border-accent-line bg-accent-soft px-3 py-2 text-[12px] leading-relaxed text-navy">
+        <div className="max-w-full min-w-0 whitespace-pre-wrap break-words rounded-md rounded-br-sm border border-accent-line bg-accent-soft px-3 py-2 text-[12px] leading-relaxed text-navy">
           {turn.instruction}
         </div>
         {/* 动作行常驻用户侧：复制与编辑重发是改指令的主要入口。 */}
@@ -96,26 +96,26 @@ export function TurnCard(props: TurnCardProps) {
 
       <div className="flex">
         {/* 助手气泡内的顺序固定：状态头 → 工具轨迹 → 正文 → 错误 → 提示条。 */}
-        <div className="group max-w-[min(760px,94%)] rounded-md rounded-bl-sm border border-line bg-surface-2 px-3.5 py-3 shadow-[var(--shadow-1)]">
+        <div className="group min-w-0 max-w-full rounded-md rounded-bl-sm border border-line bg-surface-2 px-3.5 py-3 shadow-[var(--shadow-1)]">
           <div className="flex items-center gap-2">
             {/* 状态颜色由状态值映射，文案走 statusLabel 统一映射。 */}
             <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold leading-none ${statusPillClass(turn.state.status)}`}
+              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold leading-none ${statusPillClass(turn.state.status)}`}
             >
               {statusLabel(turn.state.status)}
             </span>
             {/* 时间取轮次开始时刻而非当前时刻，流式输出期间保持不变。 */}
-            <span className="text-[10px] text-text-3">{formatTime(turn.startedAtMs)}</span>
+            <span className="text-[11px] text-text-3">{formatTime(turn.startedAtMs)}</span>
             {/* 用时只在终态显示：执行中没有结束时刻，写「已用」反而一直在跳。 */}
             {isTerminal(turn.state.status) && turn.endedAtMs !== null ? (
-              <span className="text-[10px] text-text-3">
+              <span className="text-[11px] text-text-3">
                 用时 {formatDuration(turn.endedAtMs - turn.startedAtMs) || "未知"}
               </span>
             ) : null}
             {/* 非正常结束才补一枚原因胶囊：轮次上限、循环、供应商错误都要能一眼看到。 */}
             {showStopReason ? (
               <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${stopReasonClass(stopReasonTone(turn.state.stop_reason))}`}
+                className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ${stopReasonClass(stopReasonTone(turn.state.stop_reason))}`}
                 title="本轮结束原因"
               >
                 {stopReasonLabel(turn.state.stop_reason)}
@@ -123,7 +123,7 @@ export function TurnCard(props: TurnCardProps) {
             ) : null}
             {/* 费用角标：只有终态且确实花了钱才显示；$0 通常是没有配置单价。 */}
             {costUsd !== null ? (
-              <span className="text-[10px] tabular-nums text-text-3" title="本轮估算成本">
+              <span className="text-[11px] tabular-nums text-text-3" title="本轮估算成本">
                 {formatCost(costUsd)}
               </span>
             ) : null}
@@ -164,7 +164,7 @@ export function TurnCard(props: TurnCardProps) {
               与下面的传输错误分开，前者是任务失败，后者是请求没发出去。 */}
           {turn.state.error ? (
             <p
-              className="mt-2 rounded-sm border border-danger-line bg-danger-soft px-2.5 py-1.5 text-[11.5px] leading-relaxed text-danger-strong"
+              className="mt-2 rounded-sm border border-danger-line bg-danger-soft px-2.5 py-1.5 text-[12px] leading-relaxed text-danger-strong"
               role="alert"
             >
               {turn.state.error}

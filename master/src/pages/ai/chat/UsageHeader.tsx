@@ -76,7 +76,7 @@ export function UsageHeader(props: { turns: ChatTurn[] }) {
   const detailTurns = props.turns.filter(hasUsage);
 
   return (
-    <details className="mx-4 mt-2 rounded-md border border-line bg-surface-2 px-3 py-1.5 text-[10.5px] leading-relaxed text-text-3">
+    <details className="mx-4 mt-2 rounded-md border border-line bg-surface-2 px-3 py-1.5 text-[11px] leading-relaxed text-text-3">
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 [&::-webkit-details-marker]:hidden">
         <span className="shrink-0 font-semibold text-text-2">本会话</span>
         <span className="shrink-0 tabular-nums">输入 {compactTokens(totals.input)}</span>
@@ -104,7 +104,7 @@ export function UsageHeader(props: { turns: ChatTurn[] }) {
       </summary>
 
       <div className="mt-1.5 overflow-x-auto border-t border-line pt-1.5">
-        <table className="w-full border-collapse text-[10.5px]">
+        <table className="w-full border-collapse text-[11px]">
           <thead>
             <tr className="text-text-3">
               <th className="px-1 py-0.5 text-left font-medium">时间</th>

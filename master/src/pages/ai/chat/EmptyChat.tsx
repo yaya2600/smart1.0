@@ -42,13 +42,14 @@ export function EmptyChat() {
     <div className="mx-auto flex max-w-[560px] flex-col gap-4 py-10">
       <div className="text-center">
         <div className="text-[13px] font-semibold text-text">用自然语言指挥运行时</div>
-        <div className="mt-1 text-[11.5px] text-text-3">
+        <div className="mt-1 text-[12px] text-text-3">
           每个会话有独立的上下文与模型，执行中的任务不会因为切换会话而中断。
         </div>
       </div>
 
-      {/* 起步指令放在说明之前：新用户最先需要的是「点一下就能跑」。 */}
-      <div className="grid gap-1.5 sm:grid-cols-2">
+      {/* 起步指令放在说明之前：新用户最先需要的是「点一下就能跑」。
+          固定单列：面板只有 240px 时两列会把每条指令挤成三行。 */}
+      <div className="grid gap-1.5">
         {STARTER_PROMPTS.map((text) => (
           <Button
             key={text}
@@ -73,7 +74,7 @@ export function EmptyChat() {
             >
               <Icon className="i-14 mt-0.5 shrink-0 text-primary" />
               <div className="min-w-0">
-                <div className="text-[11.5px] font-semibold text-text-2">{item.title}</div>
+                <div className="text-[12px] font-semibold text-text-2">{item.title}</div>
                 <div className="mt-0.5 text-[11px] leading-relaxed text-text-3">{item.body}</div>
               </div>
             </div>

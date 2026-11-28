@@ -9,4 +9,4 @@
 export const APP_SEMVER = "1.0.0";
 
 /** 界面展示用的版本号（含产品名），用于状态栏与关于页。 */
-export const APP_DISPLAY_VERSION = `Smart C2 V${APP_SEMVER}`;
+export const APP_DISPLAY_VERSION = `SmartLink V${APP_SEMVER}`;

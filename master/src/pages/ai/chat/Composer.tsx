@@ -150,7 +150,7 @@ export function ChatComposer(props: ChatComposerProps) {
     // 用 form 而不是 div：回车提交与 type=submit 直接复用原生行为。
     // 顶部分隔线只在输入区承担，主区不再重复画一条。
     <form
-      className="flex flex-col gap-2 border-t border-line px-4 py-3"
+      className="flex flex-col gap-2 border-t border-line px-3 py-3"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -192,8 +192,8 @@ export function ChatComposer(props: ChatComposerProps) {
                 }`}
               >
                 <span className="shrink-0 font-mono text-[11px] text-primary">/{command.keyword}</span>
-                <span className="min-w-0 flex-1 truncate text-[11.5px] text-text-2">{command.label}</span>
-                <span className="hidden max-w-[150px] shrink-0 truncate text-[10px] text-text-3 sm:block">
+                <span className="min-w-0 flex-1 truncate text-[12px] text-text-2">{command.label}</span>
+                <span className="hidden max-w-[150px] shrink-0 truncate text-[11px] text-text-3 sm:block">
                   {command.hint}
                 </span>
               </button>
