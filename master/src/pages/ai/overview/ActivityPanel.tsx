@@ -1,9 +1,9 @@
-// 会话表格下方的「活动窗口 / 主机详情」面板。
-// 只渲染父级选中的一行（Agent 会话或远程目标），不读全局状态、不发请求；
+// 浮动活动窗口：右键菜单选「主机详情」后，贴在页脚上方展示该行主机信息。
+// 只渲染父级指定的一行（Agent 会话或远程目标），不读全局状态、不发请求；
 // 字段全部取自 sessionTypes.ts 与 remoteApi.ts 的既有契约，不新增也不臆造字段。
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "../../../components/ui/button";
+import { IconClose } from "../../../components/icons";
 import type { SessionRecord } from "../../../lib/sessionTypes";
 import type { RemoteTarget } from "../../../lib/remoteApi";
 
@@ -18,7 +18,7 @@ const EMPTY_VALUE = "—";
 /** 鼠标左键的 event.button 取值；其余按键不进入拖高流程。 */
 const PRIMARY_POINTER_BUTTON = 0;
 
-/** 活动窗口展示的数据；null 表示没有选中任何行，显示占位文案。 */
+/** 活动窗口展示的数据；null 表示没有命中任何行，显示占位文案。 */
 export type ActivityView =
   | { kind: "agent"; row: SessionRecord }
   | { kind: "remote"; target: RemoteTarget; connected: boolean }
@@ -38,10 +38,9 @@ export interface ActivityPanelProps {
   /** 右下角动作按钮，由页面按行类型决定 */
   actions: ActivityAction[];
   onAction: (id: string) => void;
-  /** 折叠时只留 32px 标题条 */
-  collapsed: boolean;
-  onToggleCollapsed: () => void;
-  /** 展开高度（像素），由父级持久化 */
+  /** 关闭浮动窗口：父级把可见性置 false，组件整体卸载 */
+  onClose: () => void;
+  /** 面板高度（像素），由父级持久化 */
   height: number;
   onHeightChange: (height: number) => void;
 }
@@ -104,13 +103,12 @@ interface DragOrigin {
   startHeight: number;
 }
 
-/** 渲染活动窗口面板：标题条、拖高条、字段网格与动作区。 */
+/** 渲染浮动活动窗口：拖高条、标题条、字段网格与动作区。 */
 export function ActivityPanel({
   view,
   actions,
   onAction,
-  collapsed,
-  onToggleCollapsed,
+  onClose,
   height,
   onHeightChange,
 }: ActivityPanelProps) {
@@ -118,7 +116,7 @@ export function ActivityPanel({
   const dragRef = useRef<DragOrigin | null>(null);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    // 只响应左键；右键留着给页面的管理菜单。
+    // 只响应左键；右键留给页面菜单。
     if (event.button !== PRIMARY_POINTER_BUTTON) {
       return;
     }
@@ -148,7 +146,7 @@ export function ActivityPanel({
     }
   };
 
-  // 标题条右侧的对象名；无选中时给出明确占位。
+  // 标题条右侧的对象名；未命中时给出明确占位。
   const subject = view === null ? "未选择主机" : view.kind === "agent" ? view.row.host : view.target.host;
 
   const fields: ActivityField[] =
@@ -159,13 +157,27 @@ export function ActivityPanel({
         : remoteFields(view.target, view.connected);
 
   return (
-    <section
-      className={collapsed ? "activity-panel is-collapsed" : "activity-panel"}
-      // 折叠时高度交给 CSS（32px 标题条），展开时才用父级持久化的像素值。
-      style={collapsed ? undefined : { height }}
-    >
+    <section className="activity-panel is-floating" style={{ height }}>
+      {/* 拖高条贴面板最上沿：向上拖变高，与浮动窗口从底部生长的方向一致。 */}
+      <div
+        className="activity-resize"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="拖动调整活动窗口高度"
+        style={{
+          height: RESIZE_HANDLE_HEIGHT,
+          cursor: "ns-resize",
+          touchAction: "none",
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onLostPointerCapture={handlePointerEnd}
+      />
+
       <div className="activity-head">
-        <span className="activity-title">活动窗口</span>
+        <span className="activity-title">主机详情</span>
         <span className="activity-subject" title={subject}>
           {subject}
         </span>
@@ -173,67 +185,45 @@ export function ActivityPanel({
           type="button"
           size="icon-sm"
           variant="ghost"
-          aria-label={collapsed ? "展开活动窗口" : "折叠活动窗口"}
-          title={collapsed ? "展开活动窗口" : "折叠活动窗口"}
-          onClick={onToggleCollapsed}
+          aria-label="关闭活动窗口"
+          title="关闭活动窗口"
+          onClick={onClose}
         >
-          {collapsed ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+          <IconClose className="size-4" />
         </Button>
       </div>
 
-      {collapsed ? null : (
-        <>
-          {/* 拖高条贴在标题条下沿；高度与光标形状写成常量，方便日后与 CSS 对齐。 */}
-          <div
-            className="activity-resize"
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="拖动调整活动窗口高度"
-            style={{
-              height: RESIZE_HANDLE_HEIGHT,
-              cursor: "ns-resize",
-              touchAction: "none",
-            }}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerEnd}
-            onPointerCancel={handlePointerEnd}
-            onLostPointerCapture={handlePointerEnd}
-          />
-
-          {view === null ? (
-            <div className="activity-empty">点击任意行查看主机详情；右键打开管理菜单</div>
-          ) : (
-            <dl className="activity-grid">
-              {fields.map((field) => (
-                <div className="activity-item" key={field.label}>
-                  <dt>{field.label}</dt>
-                  {/* 值不截断：长路径由 .activity-item dd 的省略样式处理。 */}
-                  <dd>{field.value}</dd>
-                </div>
-              ))}
-            </dl>
-          )}
-
-          <div className="activity-actions">
-            {actions.map((action) => (
-              <Button
-                key={action.id}
-                type="button"
-                size="sm"
-                // 本仓库 Button 没有 destructive / outline，用语义等价的 danger-soft / soft：
-                // danger-soft 为红字红描边，soft 为白底描边，观感与原契约一致。
-                variant={action.tone === "danger" ? "danger-soft" : "soft"}
-                disabled={action.disabled}
-                title={action.reason}
-                onClick={() => onAction(action.id)}
-              >
-                {action.label}
-              </Button>
-            ))}
-          </div>
-        </>
+      {view === null ? (
+        <div className="activity-empty">右键任意行 → 主机详情查看主机信息</div>
+      ) : (
+        <dl className="activity-grid">
+          {fields.map((field) => (
+            <div className="activity-item" key={field.label}>
+              <dt>{field.label}</dt>
+              {/* 值不截断：长路径由 .activity-item dd 的省略样式处理。 */}
+              <dd>{field.value}</dd>
+            </div>
+          ))}
+        </dl>
       )}
+
+      <div className="activity-actions">
+        {actions.map((action) => (
+          <Button
+            key={action.id}
+            type="button"
+            size="sm"
+            // 本仓库 Button 没有 destructive / outline，用语义等价的 danger-soft / soft：
+            // danger-soft 为红字红描边，soft 为白底描边，观感与原契约一致。
+            variant={action.tone === "danger" ? "danger-soft" : "soft"}
+            disabled={action.disabled}
+            title={action.reason}
+            onClick={() => onAction(action.id)}
+          >
+            {action.label}
+          </Button>
+        ))}
+      </div>
     </section>
   );
 }

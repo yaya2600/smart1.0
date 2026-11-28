@@ -53,36 +53,6 @@
   box-shadow: var(--shadow-pop);
 }
 
-/* 收起态：只留 48px 竖条，图标 + 竖排标题，点击展开。 */
-.ai-panel-collapsed {
-  width: 48px;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 0;
-  overflow: hidden;
-}
-.ai-collapsed-btn {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  cursor: pointer;
-}
-.ai-collapsed-btn:hover {
-  color: var(--accent-strong);
-}
-.ai-collapsed-text {
-  writing-mode: vertical-rl;
-  letter-spacing: 0.18em;
-  font-size: 11px;
-  font-weight: 650;
-  color: var(--text-3);
-}
 
 /* 顶栏：标题 + 动作区；双击标题复位宽度。 */
 .ai-panel-dock {

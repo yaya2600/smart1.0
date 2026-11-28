@@ -3103,3 +3103,12 @@ test result: ok · 29.87s
   - 偏差（相对第 120 轮设计稿）：`sessionTabs.ts` 实际落在 `lib/workbenchTabs.ts`（`subTabsFor / clampSubTab / sessionLabel`）；⑤ 文件两态未抽 `RemoteFilePane`，Agent 走 `FileBrowser embedded`、SSH 走 `SftpPane`，外观靠同一套列宽与工具条对齐。
   - 验收：`pnpm exec tsc --noEmit` 0 错；`node --experimental-strip-types --test "src/lib/*.test.ts"` 396 通过 / 0 失败；`pnpm exec vite build` 成功（仅既有 chunk 体积与动态导入警告）；release 构建通过：`pnpm tauri build --no-bundle` 连续两次成功（2m27s / 2m31s），产物 `D:\claude\smart1.0\target\release\SmartLink.exe`，启动 `--profile profiles/havoc.yaotl` 正常出窗。
   - 真机截图核对（2026-11-28，release 版）：左栏 120px 六项「会话总览 / 监听管理 / 载荷生成 / 抓取结果 / 运行日志 / 系统设置」全部完整无省略号；AI 栏展开 240px，底栏「未配置模型」下拉与「发送」按钮同一行，无上下文来源条、无首次配置块；会话表头「全部会话 / Windows / Linux / SSH / RDP」与「仅在线」同排一行。
+
+- 第 141 轮落地（2026-11-28）：浮动活动窗口 + 右键主机详情 + AI 开关入标题栏 + 左侧导航去徽章。
+  - 活动窗口：`ActivityPanel` 改为纯展示壳（`view / actions / onAction / onClose / height / onHeightChange`），根节点 `.activity-panel.is-floating`；`OverviewActivity` 外包 `.overview-activity-layer` 绝对定位贴 `.overview-main` 底部（`bottom:36px`，即页脚上方），关闭即卸载，不再保留 32px 折叠条、不挤压表格；拖高条移到标题之前，高度只落 localStorage（160–420）。
+  - 视图优先级：右键点名的远程目标（`detailTargetId`）压过 Agent 高亮行，其次才退回选区第一个远程目标；修掉远程目标「主机详情」永远被 Agent 行遮住的问题。
+  - 左键只选中并高亮行，不再打开活动窗口；「主机详情」并入行右键菜单（`rowMenuItems` 三类行首项），点击后打开浮动面板并定位该行。
+  - AI 面板改为受控开合：`App` 持有 `aiOpen`，`AiPanel` 接 `open / onCollapse`，`open === false` 时整组件卸载、不占宽；删除 `AI_PANEL_COLLAPSED_WIDTH`、48px 竖条渲染与 `panel.css` 收起态样式；`Ctrl+J` 直调外壳 `toggleAi`，`Ctrl+Shift+J` 展开并全屏。
+  - 标题栏 `─ □ ✕` 左侧新增 AI 开合按钮（`.win-btn.ai-toggle`，展开时高亮 `is-on`），替代原 48px 竖条入口。
+  - 左侧导航不再显示任何计数徽章：`Sidebar` 删除 `status` 入参与 `navBadge()`，`index.css` 删除全部 `.nav-badge` 规则；条数只在页面内展示。
+  - 验证：`pnpm exec tsc --noEmit` 0 错；`node --experimental-strip-types --test "src/lib/rowMenuItems.test.ts"` 6/6 通过；`pnpm exec vite build` 成功。

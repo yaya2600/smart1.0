@@ -21,6 +21,7 @@ import SettingsPage from "./pages/settings";
 import { useServerStatus, type ServerStatus } from "./lib/useServerStatus";
 import { APP_DISPLAY_VERSION } from "./lib/version";
 import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
+import { loadAiPanelState, saveAiPanelState } from "./lib/panel";
 
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
@@ -134,6 +135,8 @@ function AppShell() {
 
   // 侧栏收起状态：首次进入读 localStorage
   const [collapsed, setCollapsed] = useState(loadCollapsed);
+  // AI 面板开合：收起时整个面板不渲染、不占宽；状态与面板模块共用同一个 localStorage 键。
+  const [aiOpen, setAiOpen] = useState(() => loadAiPanelState().open);
   // 窄屏（≤820px）侧栏浮层是否打开
   const [mobileOpen, setMobileOpen] = useState(false);
   // 深链页（/terminal /files /screen）保留路由但不再从列表携带目标：
@@ -156,9 +159,16 @@ function AppShell() {
     }
   }, [collapsed]);
 
+  // 切换 AI 面板开合：开合状态由外壳持有，收起时面板直接卸载。
+  const toggleAi = useCallback(() => setAiOpen((prev) => !prev), []);
+
+  // 开合状态落盘；收起时顺带退出全屏，避免下次展开直接盖住工作区。
+  useEffect(() => {
+    saveAiPanelState(aiOpen ? { open: true } : { open: false, fullscreen: false });
+  }, [aiOpen]);
+
   // 全局快捷键：Ctrl+J 切换右侧 AI 面板，Ctrl+Shift+J 进入全屏态。
   // 输入框 / 文本域 / 可编辑区域里的同组合键原样放行，避免抢输入法或编辑器快捷键。
-  // 面板与外壳解耦，只通过 window 自定义事件通信（面板侧监听同名事件）。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // 只处理带 Ctrl（macOS 用 Cmd）的组合
@@ -171,15 +181,29 @@ function AppShell() {
       }
       // 先判 Shift：Ctrl+Shift+J 是全屏，不能落进切换分支
       if (event.shiftKey) {
-        window.dispatchEvent(new CustomEvent("smartlink:ai-panel:fullscreen"));
+        if (aiOpen) {
+          // 面板已挂载：交给面板自己切换，避免重复写盘后状态打架。
+          window.dispatchEvent(new CustomEvent("smartlink:ai-panel:fullscreen"));
+        } else {
+          // 面板已收起：先写全屏标记再展开，面板首次挂载即读到全屏态。
+          saveAiPanelState({ open: true, fullscreen: true });
+          setAiOpen(true);
+        }
       } else {
-        window.dispatchEvent(new CustomEvent("smartlink:ai-panel:toggle"));
+        toggleAi();
       }
       event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [aiOpen, toggleAi]);
+
+  // 其它入口（标题栏按钮以外）也可能发 toggle 事件，统一交给 toggleAi。
+  useEffect(() => {
+    const onToggle = () => toggleAi();
+    window.addEventListener("smartlink:ai-panel:toggle", onToggle);
+    return () => window.removeEventListener("smartlink:ai-panel:toggle", onToggle);
+  }, [toggleAi]);
 
   // AiPanel 的齿轮按钮通过 window 事件请求打开设置页（detail.tab 指定页签）。
   // 设置页自己会监听同一事件切页签，但它只有在 /settings 挂载后才收得到；
@@ -220,7 +244,12 @@ function AppShell() {
     <div className={collapsed ? "app is-collapsed" : "app"} id="app">
       {/* 内联 SVG 素材定义：品牌标记 symbol 必须挂载后才能被 <use> 引用 */}
       <SvgBrandDefs />
-      <Titlebar onToggleNav={() => setMobileOpen((prev) => !prev)} navOpen={mobileOpen} />
+      <Titlebar
+        onToggleNav={() => setMobileOpen((prev) => !prev)}
+        navOpen={mobileOpen}
+        aiOpen={aiOpen}
+        onToggleAi={toggleAi}
+      />
       <div className="shell">
         <Sidebar
           activeKey={activeKey}
@@ -229,7 +258,6 @@ function AppShell() {
           onToggleCollapse={() => setCollapsed((prev) => !prev)}
           mobileOpen={mobileOpen}
           onCloseMobile={() => setMobileOpen(false)}
-          status={status}
         />
         <main className="main">
           <div className="content">
@@ -256,8 +284,14 @@ function AppShell() {
             </Routes>
           </div>
         </main>
-        {/* 右侧 AI 面板：与路由 outlet 平级、不参与路由；宽度 / 收起态 / 全屏由面板自管 */}
-        <AiPanel />
+        {/* 右侧 AI 面板：与路由 outlet 平级、不参与路由；收起时外壳直接卸载，不占宽 */}
+        <AiPanel
+          open={aiOpen}
+          onCollapse={() => {
+            setAiOpen(false);
+            saveAiPanelState({ open: false, fullscreen: false });
+          }}
+        />
       </div>
       <StatusBar status={status} onOpenLogs={() => handleNavigate("logs")} />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}

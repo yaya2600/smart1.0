@@ -13,6 +13,7 @@ export interface RowMenuAbility {
 }
 
 export type RowMenuActionId =
+  | "detail"
   | "terminal" | "screen" | "files" | "process"
   | "connect" | "edit" | "delete"
   | "kill" | "uninstall";
@@ -52,6 +53,8 @@ const RDP_NO_PROCESS_REASON = "RDP 无进程列表";
 function agentMenu(ability: RowMenuAbility): RowMenuItem[] {
   const sleeping = !ability.active;
   return [
+    // 详情置顶：左键只做选中，主机信息统一从右键菜单打开浮动面板。
+    { id: "detail", label: "主机详情", enabled: true },
     { id: "terminal", label: "终端管理", enabled: true },
     { id: "screen", label: "桌面管理", enabled: true },
     {
@@ -82,6 +85,7 @@ function agentMenu(ability: RowMenuAbility): RowMenuItem[] {
 /** SSH 行菜单：无桌面、无进程列表，其余能力恒开。 */
 function sshMenu(): RowMenuItem[] {
   return [
+    { id: "detail", label: "主机详情", enabled: true },
     { id: "connect", label: "连接", enabled: true },
     { id: "edit", label: "编辑", enabled: true },
     { id: "delete", label: "删除", enabled: true },
@@ -95,6 +99,7 @@ function sshMenu(): RowMenuItem[] {
 /** RDP 行菜单：只有桌面通道可用，终端 / 文件 / 进程均按未接线禁用。 */
 function rdpMenu(): RowMenuItem[] {
   return [
+    { id: "detail", label: "主机详情", enabled: true },
     { id: "connect", label: "连接", enabled: true },
     { id: "edit", label: "编辑", enabled: true },
     { id: "delete", label: "删除", enabled: true },

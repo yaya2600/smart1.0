@@ -31,8 +31,20 @@ async function currentWindow(): Promise<TauriWindow | null> {
  * 窄屏汉堡按钮：仅在 820px 以下断点由 CSS 显示（.nav-toggle 默认 display:none）。
  * @param onToggleNav 打开/收起侧边导航（窄屏为浮层抽屉）
  * @param navOpen 侧栏浮层当前是否展开；用于 aria-expanded / aria-label，读屏不能一直报「未展开」
+ * @param aiOpen 右侧 AI 面板当前是否展开；决定按钮高亮与读屏文案
+ * @param onToggleAi 切换 AI 面板开合（收起后面板整块卸载，不留竖条）
  */
-export function Titlebar({ onToggleNav, navOpen }: { onToggleNav: () => void; navOpen: boolean }) {
+export function Titlebar({
+  onToggleNav,
+  navOpen,
+  aiOpen,
+  onToggleAi,
+}: {
+  onToggleNav: () => void;
+  navOpen: boolean;
+  aiOpen: boolean;
+  onToggleAi: () => void;
+}) {
   // 最小化：交给系统处理
   const minimize = async () => {
     void (await currentWindow())?.minimize();
@@ -76,6 +88,17 @@ export function Titlebar({ onToggleNav, navOpen }: { onToggleNav: () => void; na
       </div>
 
       <div className="titlebar-actions">
+        {/* AI 开合：放在三键左侧，展开高亮；收起后面板不渲染、不占宽 */}
+        <button
+          type="button"
+          className={aiOpen ? "win-btn ai-toggle is-on" : "win-btn ai-toggle"}
+          aria-label={aiOpen ? "收起智能助手" : "展开智能助手"}
+          aria-pressed={aiOpen}
+          title={aiOpen ? "收起智能助手" : "展开智能助手"}
+          onClick={onToggleAi}
+        >
+          <IconBrandMark className="i-14" />
+        </button>
         {/* Windows 三键：关闭键 hover 必需变红（原型 .win-btn.close:hover） */}
         <div className="win-controls">
           <button className="win-btn min" id="winMin" aria-label="最小化窗口" onClick={minimize}>

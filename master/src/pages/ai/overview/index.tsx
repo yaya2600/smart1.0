@@ -2,10 +2,11 @@
 // 页签只改筛选口径：全部会话 / Windows / Linux / SSH / RDP；工具区固定「仅在线 → 搜索 → + 会话」。
 // 点远程目标行不跳路由，直接把会话挂到右侧会话坞（窄屏自动落到列表下方），
 // 因为键鼠精度要求终端 / 画面与列表同屏可见，来回跳页会打断操作。
-// 右键菜单与活动窗口：右键出「终端 / 桌面 / 文件 / 进程 + 连接 / 编辑 / 删除」，左键选中在表下出主机详情。
+// 右键菜单出「终端 / 桌面 / 文件 / 进程 + 连接 / 编辑 / 删除」与「主机详情」；
+// 左键只做选中高亮，详情由右键菜单打开贴页脚的浮动窗口。
 // 数据：会话来自 useSessions，远程目标来自 useRemoteTargets；本文件只做状态编排。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { SessionRecord } from "../../../lib/sessionTypes";
+
 import { useSessions } from "../../../lib/useSessions";
 import { INITIAL_FILTER, type FilterState, type OverviewTab, type SortKey } from "../../../lib/sessionFilter";
 import { useBatchSelection } from "../../../lib/useBatchSelection";
@@ -43,8 +44,12 @@ export interface OverviewProps {
 export function Overview({ screenUdpEndpoint }: OverviewProps) {
   // 筛选与排序合并成一个对象，改动时整体替换以触发派生值重算。
   const [filter, setFilter] = useState<FilterState>(INITIAL_FILTER);
-  // 当前选中会话 ID（行高亮 + 表下活动窗口的展示对象）
+  // 当前选中会话 ID（行高亮）
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // 浮动活动窗口是否可见：默认关闭，只有右键「主机详情」才打开
+  const [activityVisible, setActivityVisible] = useState(false);
+  // 右键点中的远程目标 id；null 表示按当前 Agent 高亮行展示
+  const [detailTargetId, setDetailTargetId] = useState<number | null>(null);
   // 真实会话数据：sessions 是最近一次成功快照，error 非空时仍保留旧快照。
   const { sessions, error, loading, refresh } = useSessions();
   // 远程目标：与 Agent 会话共用一张表，切换页签不重复读库
@@ -132,6 +137,16 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
       onConnect: dock.openTarget,
       onEdit: (target) => remoteActions.setForm({ mode: "edit", target }),
       onDelete: (target) => remoteActions.setDeleteTarget(target),
+      // 右键「主机详情」：Agent 行先同步高亮再开面板；远程目标按 id 定位
+      onShowDetail: (row) => {
+        setSelectedId(row.id);
+        setDetailTargetId(null);
+        setActivityVisible(true);
+      },
+      onShowRemoteDetail: (target) => {
+        setDetailTargetId(target.id);
+        setActivityVisible(true);
+      },
     },
   });
 
@@ -147,10 +162,6 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
     }));
   };
 
-  // 选中某行：只改高亮，详情在表下活动窗口展示；不再打开浮层抽屉。
-  const openRow = (row: SessionRecord) => {
-    setSelectedId(row.id);
-  };
 
   const splitClass = dock.splitClass;
 
@@ -194,7 +205,6 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
             paged={paged}
             targets={rowSet.targets}
             selectedId={selectedId}
-            openRow={openRow}
             onConnectRemote={dock.connectTerminal}
             connectingId={remoteActions.connectingId}
             error={error}
@@ -216,6 +226,9 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
 
           {/* 活动窗口：左键选中行的主机详情 + 快捷动作，高度可拖、可折叠 */}
           <OverviewActivity
+            visible={activityVisible}
+            onClose={() => setActivityVisible(false)}
+            detailTargetId={detailTargetId}
             pickedRows={pickedRows}
             targets={rowSet.targets}
             selected={selection.selected}

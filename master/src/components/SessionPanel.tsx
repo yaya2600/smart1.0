@@ -27,12 +27,11 @@ function accountKind(domain: string): string {
 
 /**
  * 单条会话行：8 列单元格 + data-* 属性（供 CSS 按 agent/os/status 着色）。
- * 选择规则与 Windows 资源管理器一致：普通单击只选本行，Ctrl 切换，Shift 连选；
- * 双击或 Enter 才打开会话，避免多选时每次点击都触发一次连接动作。
+ * 选择规则与 Windows 资源管理器一致：普通单击只改变选区与高亮，Ctrl 切换，Shift 连选；
+ * 主机详情统一由右键菜单打开，左键不再弹面板，避免多选时每次点击都触发额外动作。
  * @param row 会话记录
- * @param selected 是否当前打开抽屉的会话（行高亮）
+ * @param selected 是否当前高亮的会话（行高亮）
  * @param picked 是否被批量选中
- * @param onOpen 双击 / 回车回调，打开会话
  * @param onPick 单击回调，改变批量选区
  * @param onContextMenu 右键回调：把「行 + 原始事件」交给父级，由父级负责 preventDefault 与弹菜单
  */
@@ -40,17 +39,14 @@ export function SessionRow({
   row,
   selected,
   picked,
-  onOpen,
   onPick,
   onContextMenu,
 }: {
   row: SessionRecord;
-  /** 是否为详情抽屉当前打开的会话（行高亮） */
+  /** 是否为当前高亮的会话（行高亮） */
   selected: boolean;
   /** 是否被批量选中（浅蓝底 + 左侧细条） */
   picked: boolean;
-  /** 双击 / 回车：打开会话 */
-  onOpen: (row: SessionRecord) => void;
   /** 单击：改变批量选区（ctrl / shift 由调用方从原始事件读出） */
   onPick: (key: string, ctrl: boolean, shift: boolean) => void;
   /** 右键：把行与事件交给父级；不传则不接管浏览器默认菜单 */
@@ -71,20 +67,12 @@ export function SessionRow({
       data-os={row.os}
       data-status={row.status}
       onClick={(event) => {
-        // 单击同时挪选区和高亮：表下活动窗口立刻展示这台主机的详情。
+        // 左键只改选区与高亮；主机详情统一走右键菜单，避免多选时反复弹面板。
         // Ctrl / Shift 仍走原多选语义，批量区间不受影响。
         onPick(row.id, event.ctrlKey || event.metaKey, event.shiftKey);
-        onOpen(row);
       }}
       // 右键只上抛事件：preventDefault 与菜单定位归父级，行组件保持无状态
       onContextMenu={onContextMenu ? (event) => onContextMenu(row, event) : undefined}
-      onKeyDown={(event) => {
-        // 键盘保持原型语义：Enter / Space 打开会话
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen(row);
-        }
-      }}
     >
       <TableCell className="col-id" data-label="会话">
         <div className="col-id-body">

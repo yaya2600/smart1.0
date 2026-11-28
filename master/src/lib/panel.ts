@@ -14,8 +14,7 @@ export const AI_PANEL_DEFAULT_WIDTH = 240;
 export const AI_PANEL_MIN_WIDTH = 200;
 /** 最宽 720 px：再宽就接近全屏，用户应改用全屏态而不是继续拖。 */
 export const AI_PANEL_MAX_WIDTH = 720;
-/** 收起后只剩 48 px 竖条。 */
-export const AI_PANEL_COLLAPSED_WIDTH = 48;
+
 /** 活动条收起高度 28 px，只显示一行状态。 */
 export const AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED = 28;
 /** 活动条展开高度 160 px，能看到三四条工具调用。 */
@@ -23,7 +22,7 @@ export const AI_PANEL_ACTIVITY_HEIGHT_EXPANDED = 160;
 
 /** 面板状态；所有字段都可持久化。 */
 export interface AiPanelState {
-  /** 是否展开（false 时只留竖条）。 */
+  /** 是否展开；false 时面板整块不渲染、不占宽度。 */
   open: boolean;
   /** 是否全屏（盖住主工作区）。 */
   fullscreen: boolean;

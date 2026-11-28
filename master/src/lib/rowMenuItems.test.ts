@@ -31,13 +31,13 @@ function assertSeparators(items: RowMenuItem[], expected: RowMenuActionId[]): vo
   assert.deepEqual(marked, expected);
 }
 
-test("agent 在线：6 项，文件 / 进程 / 卸载可用", () => {
+test("agent 在线：7 项，含主机详情，文件 / 进程 / 卸载可用", () => {
   const items = rowMenuItems("agent", ONLINE);
   assert.deepEqual(
     items.map((item) => item.id),
-    ["terminal", "screen", "files", "process", "kill", "uninstall"],
+    ["detail", "terminal", "screen", "files", "process", "kill", "uninstall"],
   );
-  assert.equal(items.length, 6);
+  assert.equal(items.length, 7);
 
   assert.equal(pick(items, "files").enabled, true);
   assert.equal(pick(items, "process").enabled, true);
@@ -54,7 +54,7 @@ test("agent 在线：6 项，文件 / 进程 / 卸载可用", () => {
 
 test("agent 离线：文件 / 进程 / 卸载禁用且原因正确", () => {
   const items = rowMenuItems("agent", OFFLINE);
-  assert.equal(items.length, 6);
+  assert.equal(items.length, 7);
 
   const files = pick(items, "files");
   assert.equal(files.enabled, false);
@@ -87,13 +87,13 @@ test("agent 不可卸载时优先使用调用方给出的原因", () => {
   assert.equal(uninstall.reason, "策略禁止卸载");
 });
 
-test("ssh：7 项，桌面 / 进程禁用且原因正确，终端 / 文件可用", () => {
+test("ssh：8 项，含主机详情，桌面 / 进程禁用且原因正确，终端 / 文件可用", () => {
   const items = rowMenuItems("ssh", { active: true, canUninstall: false });
   assert.deepEqual(
     items.map((item) => item.id),
-    ["connect", "edit", "delete", "terminal", "screen", "files", "process"],
+    ["detail", "connect", "edit", "delete", "terminal", "screen", "files", "process"],
   );
-  assert.equal(items.length, 7);
+  assert.equal(items.length, 8);
 
   assert.equal(pick(items, "terminal").enabled, true);
   assert.equal(pick(items, "files").enabled, true);
@@ -109,13 +109,13 @@ test("ssh：7 项，桌面 / 进程禁用且原因正确，终端 / 文件可用
   assertSeparators(items, ["terminal"]);
 });
 
-test("rdp：7 项，桌面可用，终端 / 文件 / 进程禁用且原因正确", () => {
+test("rdp：8 项，含主机详情，桌面可用，终端 / 文件 / 进程禁用且原因正确", () => {
   const items = rowMenuItems("rdp", { active: true, canUninstall: false });
   assert.deepEqual(
     items.map((item) => item.id),
-    ["connect", "edit", "delete", "screen", "terminal", "files", "process"],
+    ["detail", "connect", "edit", "delete", "screen", "terminal", "files", "process"],
   );
-  assert.equal(items.length, 7);
+  assert.equal(items.length, 8);
 
   assert.equal(pick(items, "screen").enabled, true);
 
@@ -132,4 +132,19 @@ test("rdp：7 项，桌面可用，终端 / 文件 / 进程禁用且原因正确
   assert.equal(process.reason, "RDP 无进程列表");
 
   assertSeparators(items, ["screen"]);
+});
+
+test("三种行类型的第一个菜单项都是可用的主机详情", () => {
+  // 左键只做选中，详情只能从右键菜单打开，所以三类行都必须有这一项。
+  const cases = [
+    rowMenuItems("agent", ONLINE),
+    rowMenuItems("ssh", { active: true, canUninstall: false }),
+    rowMenuItems("rdp", { active: true, canUninstall: false }),
+  ];
+  for (const items of cases) {
+    assert.equal(items[0].id, "detail");
+    assert.equal(items[0].label, "主机详情");
+    assert.equal(items[0].enabled, true);
+    assert.equal(items[0].separator, undefined);
+  }
 });

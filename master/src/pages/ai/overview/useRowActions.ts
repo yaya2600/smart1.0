@@ -30,6 +30,10 @@ export interface RowMenuState {
 
 /** 菜单项被选中后页面要执行的动作；连接类动作带落点页签。 */
 export interface RowActionHandlers {
+  /** 打开 Agent 行的浮动主机详情（左键只选中，详情只从这里来） */
+  onShowDetail: (row: SessionRecord) => void;
+  /** 打开远程目标行的浮动主机详情 */
+  onShowRemoteDetail: (target: RemoteTarget) => void;
   /** Agent 四项管理动作统一落到会话坞工作台：sub 决定二级标签 */
   onOpenAgent: (row: SessionRecord, sub: SubTabId) => void;
   /** 远程目标连接：tab 决定落到终端还是 SFTP */
@@ -123,6 +127,9 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
     if (current.row !== undefined) {
       const row = current.row;
       switch (id) {
+        case "detail":
+          handlers.onShowDetail(row);
+          return;
         case "terminal":
           handlers.onOpenAgent(row, "terminal");
           return;
@@ -148,6 +155,9 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
     const target = current.target;
     if (target === undefined) return;
     switch (id) {
+      case "detail":
+        handlers.onShowRemoteDetail(target);
+        return;
       case "connect":
       case "terminal":
         handlers.onConnect(target, "terminal");

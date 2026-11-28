@@ -284,6 +284,11 @@ svg {
   background: #d83b3b;
   color: #fff;
 }
+/* 标题栏智能助手开关：开启时用强调色，与右侧窗口三键区分 */
+.win-btn.ai-toggle.is-on {
+  color: var(--accent);
+  background: #eef3ff;
+}
 .nav-toggle {
   display: none;
   width: 34px;
@@ -399,30 +404,7 @@ svg {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.nav-badge {
-  position: absolute;
-  top: 50%;
-  right: 2px;
-  transform: translateY(-50%);
-  flex: none;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 2px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--mono);
-  font-size: 8.5px;
-  line-height: 1;
-  font-weight: 600;
-  color: #5d6e85;
-  background: var(--surface-3);
-}
-.nav-item.is-active .nav-badge {
-  background: #d9e8ff;
-  color: #1459b8;
-}
+
 .sidebar-bottom {
   margin-top: auto;
   padding-top: 8px;
@@ -1718,8 +1700,7 @@ svg {
     height: 34px;
     padding: 0;
   }
-  .nav-item .nav-text,
-  .nav-badge {
+  .nav-item .nav-text {
     display: none;
   }
   .nav-item.is-active::before {
@@ -1794,9 +1775,7 @@ svg {
   .nav-item .nav-text {
     display: block;
   }
-  .nav-badge {
-    display: inline-flex;
-  }
+
   .nav-item.is-active::before {
     left: -12px;
     top: 9px;
@@ -1982,8 +1961,7 @@ svg {
     height: 34px;
     padding: 0;
   }
-  .app.is-collapsed .nav-item .nav-text,
-  .app.is-collapsed .nav-badge {
+  .app.is-collapsed .nav-item .nav-text {
     display: none;
   }
   .app.is-collapsed .nav-item.is-active::before {
@@ -5572,6 +5550,7 @@ svg {
   grid-template-columns: minmax(0, 1fr);
 }
 .overview-main {
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -5861,21 +5840,30 @@ svg {
   background: var(--line);
 }
 
-/* ── 活动窗口：会话表格下方展示选中行详情；展开高度由父级内联 style 给出 ── */
+/* ── 浮动活动窗口：锚在页脚上方，关闭即整体消失，不挤压表格高度 ── */
+.overview-activity-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 36px;
+  z-index: 4;
+  padding: 0 12px;
+  pointer-events: none;
+}
 .activity-panel {
   display: flex;
   flex-direction: column;
-  flex: 0 0 auto;
-  min-height: 32px;
   overflow: hidden;
   background: var(--surface);
-  border-top: 1px solid var(--line);
 }
-/* 折叠态只留标题条；展开态不写 height，避免盖掉 JS 传来的持久化像素值 */
-.activity-panel.is-collapsed {
-  height: 32px;
+.activity-panel.is-floating {
+  pointer-events: auto;
+  max-height: min(420px, calc(100% - 48px));
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
 }
-/* 标题条固定 32px，与折叠高度一致，折叠 / 展开切换时表格不会被顶动 */
+/* 标题条固定 32px，右侧只有关闭键 */
 .activity-head {
   display: flex;
   align-items: center;
@@ -5966,7 +5954,7 @@ svg {
   .activity-grid {
     grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   }
-  .activity-panel:not(.is-collapsed) {
+  .activity-panel.is-floating {
     max-height: 280px;
   }
 }

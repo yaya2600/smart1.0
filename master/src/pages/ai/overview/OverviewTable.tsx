@@ -27,10 +27,8 @@ export interface OverviewTableProps {
   paged: SessionRecord[];
   /** 命中筛选的远程目标（不参与分页，固定排在 Agent 行之后） */
   targets: RemoteTarget[];
-  /** 详情抽屉当前打开的会话 id */
+  /** 当前高亮的会话 id */
   selectedId: string | null;
-  /** 双击 / 回车打开某行详情 */
-  openRow: (row: SessionRecord) => void;
   /** 双击 / 回车就地连接某个远程目标 */
   onConnectRemote: (target: RemoteTarget) => void;
   /** 正在发起连接的目标 id */
@@ -60,7 +58,6 @@ export function OverviewTable({
   paged,
   targets,
   selectedId,
-  openRow,
   onConnectRemote,
   connectingId,
   error,
@@ -126,7 +123,6 @@ export function OverviewTable({
               row={row}
               selected={row.id === selectedId}
               picked={selection.selected.has(row.id)}
-              onOpen={openRow}
               onPick={selection.toggleRow}
               onContextMenu={onContextRow}
             />

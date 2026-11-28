@@ -1,11 +1,10 @@
-//! 右侧 AI 面板外壳：宽度拖拽、收起竖条、全屏页签、上下文采集与工具活动条。
+//! 右侧 AI 面板外壳：宽度拖拽、全屏页签、上下文采集与工具活动条。
 //!
-//! 状态全部走 `lib/panel.ts`：默认 240 px、范围 200–720、收起 48 px、
-//! 活动条 28 / 160 两档。组件不直接读写 localStorage，也不发任何网络请求。
+//! 状态全部走 `lib/panel.ts`：默认 240 px、范围 200–720、活动条 28 / 160 两档。
+//! 组件不直接读写 localStorage，也不发任何网络请求。
 //!
-//! 对外只暴露默认导出、无 props；App 在 `.shell` 内渲染它。
-//! 快捷键与标题栏按钮通过 window 自定义事件接入：
-//! - `smartlink:ai-panel:toggle`：展开 / 收起；
+//! 开合由外壳控制：`open === false` 时 App 卸载本组件，不再渲染 48 px 竖条。
+//! 标题栏按钮与快捷键由外壳 `App` 直接调 `toggleAi`；面板只监听：
 //! - `smartlink:ai-panel:fullscreen`：进入 / 退出全屏（进入时同时展开）；
 //! - `smartlink:ai-context`：把其他页面的选中对象标进上下文条；label 为空串表示清除该来源。
 //!
@@ -14,7 +13,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import "./panel.css";
-import { IconBrandMark } from "../icons.tsx";
 import { ensureAiChatStarted } from "../../lib/aiChatStore";
 import {
   AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
@@ -43,8 +41,8 @@ interface ResizeAnchor {
   previousUserSelect: string;
 }
 
-/** 面板本体。 */
-export default function AiPanel() {
+/** 面板本体；开合受控于外壳，收起即由外壳卸载。 */
+export default function AiPanel({ open, onCollapse }: { open: boolean; onCollapse: () => void }) {
   // 初始值只从持久化状态读一次；之后任何变更都先落盘再更新内存。
   const [state, setState] = useState(loadAiPanelState);
   const [activeTab, setActiveTab] = useState<PanelTab>("chat");
@@ -56,13 +54,6 @@ export default function AiPanel() {
   // 首次挂载拉起对话仓库、接外部事件；卸载时全部注销。
   useEffect(() => {
     ensureAiChatStarted();
-
-    const handleToggle = () => {
-      setState((prev) => {
-        if (prev.open) return saveAiPanelState({ open: false, fullscreen: false });
-        return saveAiPanelState({ open: true });
-      });
-    };
 
     const handleFullscreen = () => {
       setState((prev) => saveAiPanelState({ fullscreen: !prev.fullscreen, open: true }));
@@ -88,11 +79,9 @@ export default function AiPanel() {
       });
     };
 
-    window.addEventListener("smartlink:ai-panel:toggle", handleToggle);
     window.addEventListener("smartlink:ai-panel:fullscreen", handleFullscreen);
     window.addEventListener("smartlink:ai-context", handleContext);
     return () => {
-      window.removeEventListener("smartlink:ai-panel:toggle", handleToggle);
       window.removeEventListener("smartlink:ai-panel:fullscreen", handleFullscreen);
       window.removeEventListener("smartlink:ai-context", handleContext);
     };
@@ -118,11 +107,6 @@ export default function AiPanel() {
     setState((prev) => saveAiPanelState({ fullscreen: !prev.fullscreen, open: true }));
   };
 
-  /** 收起为 48 px 竖条；同时退出全屏，避免下次展开直接盖住工作区。 */
-  const collapse = () => {
-    setState(saveAiPanelState({ open: false, fullscreen: false }));
-  };
-
   /** 活动条在 28 / 160 两档之间切换。 */
   const toggleActivity = () => {
     setState((prev) =>
@@ -135,23 +119,8 @@ export default function AiPanel() {
     );
   };
 
-  // 收起态：只保留 48 px 竖条，点击整条展开。
-  if (!state.open) {
-    return (
-      <aside className="ai-panel ai-panel-collapsed" aria-label="智能助手（已收起）">
-        <button
-          type="button"
-          className="ai-collapsed-btn"
-          aria-label="展开智能助手"
-          title="展开智能助手"
-          onClick={() => setState(saveAiPanelState({ open: true }))}
-        >
-          <IconBrandMark style={{ width: 14, height: 14, borderRadius: 4 }} />
-          <span className="ai-collapsed-text">智能助手</span>
-        </button>
-      </aside>
-    );
-  }
+  // 所有 hook 已经跑完，再按开合态整块卸载；关闭后不留任何宽度。
+  if (!open) return null;
 
   // 非全屏只显示对话；全屏按页签切换。
   const effectiveTab: PanelTab = state.fullscreen ? activeTab : "chat";
@@ -207,7 +176,7 @@ export default function AiPanel() {
         fullscreen={state.fullscreen}
         activeTab={activeTab}
         onFullscreen={toggleFullscreen}
-        onCollapse={collapse}
+        onCollapse={onCollapse}
         onResetWidth={resetWidth}
         onTabChange={setActiveTab}
       />
