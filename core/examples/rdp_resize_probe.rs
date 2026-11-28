@@ -130,7 +130,7 @@ async fn main() {
 async fn wait_frame(
     connection: &RdpConnection,
     budget: Duration,
-) -> Option<smartlink_core::remote::rdp::RdpFrame> {
+) -> Option<smartlink_core::remote::rdp::FrameUpdate> {
     let deadline = tokio::time::Instant::now() + budget;
     while tokio::time::Instant::now() < deadline {
         match connection.next_frame(POLL_INTERVAL).await {

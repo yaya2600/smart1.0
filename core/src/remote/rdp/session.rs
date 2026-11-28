@@ -18,22 +18,30 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tracing::{debug, info, trace, warn};
 
+use ironrdp_cliprdr::CliprdrClient;
+use ironrdp_cliprdr::backend::CliprdrBackend;
+use ironrdp_cliprdr::pdu::ClipboardFormatId;
 use ironrdp_connector::ServerName;
 use ironrdp_connector::connection_activation::{
     ConnectionActivationFactory, ConnectionActivationState,
 };
 use ironrdp_core::WriteBuf;
 use ironrdp_graphics::image_processing::PixelFormat;
+use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
+use ironrdp_rdpsnd::client::RdpsndDvc;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite, single_sequence_step_read, split_tokio_framed};
 
 use super::RdpConnectOptions;
+use super::clipboard::{ClipboardBackend, TEXT_FORMATS};
 use super::config::build_config;
 use super::dvc::build_drdynvc;
 use super::error::{RDP_CONNECT_FAILED, RDP_NEGOTIATION_FAILED, RDP_TLS_FAILED, RdpError};
-use super::frame::{RdpFrame, next_sequence};
+use super::frame::{
+    BYTES_PER_PIXEL, DirtyArea, FrameUpdate, RectFormat, RectPayload, next_sequence,
+};
 use super::pointer::{RdpCursorBitmap, RdpPointer};
 use crate::remote::REMOTE_LOG_TARGET;
 
@@ -122,6 +130,8 @@ pub(crate) enum SessionCommand {
     Input(Vec<FastPathInputEvent>),
     /// 请求远端桌面改成指定尺寸（像素，已夹取）。
     Resize { width: u16, height: u16 },
+    /// 本地剪贴板文本，交给 CLIPRDR 通告给远端。
+    ClipboardText(String),
     /// 发关闭 PDU 后退出会话循环。
     Close,
 }
@@ -144,7 +154,7 @@ pub(crate) struct SessionRuntime {
     /// 命令接收端。
     pub(crate) cmd_rx: tokio::sync::mpsc::Receiver<SessionCommand>,
     /// 帧发送端；满了就丢帧，不阻塞协议处理。
-    pub(crate) frame_tx: tokio::sync::mpsc::Sender<RdpFrame>,
+    pub(crate) frame_tx: tokio::sync::mpsc::Sender<FrameUpdate>,
     /// 与 `RdpConnection` 共享的远端桌面宽度：重建激活后尺寸可能变化，输入坐标换算要跟上。
     pub(crate) width: Arc<AtomicU16>,
     /// 与 `RdpConnection` 共享的远端桌面高度，理由同 `width`。
@@ -164,6 +174,8 @@ pub(crate) async fn handshake(
     host: &str,
     width: u16,
     height: u16,
+    clipboard: Box<dyn CliprdrBackend>,
+    audio: RdpsndDvc,
 ) -> Result<(ironrdp_connector::ConnectionResult, SessionFramed), RdpError> {
     let stream = TcpStream::connect((host, options.port))
         .await
@@ -177,11 +189,14 @@ pub(crate) async fn handshake(
 
     // ① X.224 / 安全协议协商：`connect_begin` 跑到需要 TLS 升级的那一步为止。
     let mut framed = ironrdp_tokio::TokioFramed::new(stream);
-    // DRDYNVC 必须在握手前挂成静态通道；DisplayControl 作为它的动态通道注册，
-    // 否则 `ActiveStage::encode_resize` 永远拿不到客户端，缩放请求不会下发。
+    // DRDYNVC 必须在握手前挂成静态通道；DisplayControl 与声音输出作为它的动态
+    // 通道注册，否则 `ActiveStage::encode_resize` 拿不到客户端、远端也不会开
+    // `AUDIO_PLAYBACK_DVC`。
     let mut connector =
         ironrdp_connector::ClientConnector::new(build_config(options, width, height), client_addr)
-            .with_static_channel(build_drdynvc());
+            .with_static_channel(build_drdynvc(audio))
+            // CLIPRDR 也是静态通道：不挂上，服务端不会协商剪贴板能力。
+            .with_static_channel(CliprdrClient::new(clipboard));
     let should_upgrade =
         ironrdp_tokio::connect_begin(&mut framed, &mut connector).await.map_err(|error| {
             RdpError::new(RDP_NEGOTIATION_FAILED, format!("RDP 协商起步失败: {error}"))
@@ -290,6 +305,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                 Ok(outputs) => {
                     // 关闭 PDU 先排进 outbox，由下面的刷写统一下发；
                     // 这里即使返回 Stop 也不提前 break，保证 close PDU 写得出去。
+                    let damage = stage.take_damage_regions();
                     if let LoopControl::Reactivate = dispatch_outputs(
                         outputs,
                         &image,
@@ -299,6 +315,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         &host,
                         &pointer_tx,
                         &mut last_pointer_fingerprint,
+                        &damage,
                     ) {
                         pending_reactivate = true;
                     }
@@ -312,6 +329,9 @@ pub(crate) async fn run(runtime: SessionRuntime) {
             }
             closing = true;
         }
+
+        // 剪贴板意图统一在这里落地：上一轮读包/输入/命令产生的标志，本轮开头转成 SVC 消息。
+        flush_cliprdr_actions(&mut stage, &mut outbox, &host);
 
         // 先清空待发队列：写操作不可取消，只能在这里顺序做完。
         let mut write_failed = false;
@@ -388,6 +408,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         }
                         match stage.process_fastpath_input(&mut image, &events) {
                             Ok(outputs) => {
+                                let damage = stage.take_damage_regions();
                                 match dispatch_outputs(
                                     outputs,
                                     &image,
@@ -397,6 +418,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                     &host,
                                     &pointer_tx,
                                     &mut last_pointer_fingerprint,
+                                    &damage,
                                 ) {
                                     LoopControl::Stop => break,
                                     LoopControl::Reactivate => pending_reactivate = true,
@@ -424,6 +446,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                     Some(SessionCommand::Close) => {
                         match stage.graceful_shutdown() {
                             Ok(outputs) => {
+                                let damage = stage.take_damage_regions();
                                 match dispatch_outputs(
                                     outputs,
                                     &image,
@@ -433,6 +456,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                     &host,
                                     &pointer_tx,
                                     &mut last_pointer_fingerprint,
+                                    &damage,
                                 ) {
                                     LoopControl::Stop => break,
                                     LoopControl::Reactivate => pending_reactivate = true,
@@ -448,6 +472,15 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         }
                         closing = true;
                     }
+                    Some(SessionCommand::ClipboardText(text)) => {
+                        // 只落字段，不发包：真正的 FormatList 由循环顶部的 flush 统一发，
+                        // 保证写路径只有 outbox 一处。
+                        if let Some(client) = stage.get_svc_processor_mut::<CliprdrClient>()
+                            && let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>()
+                        {
+                            backend.set_local_text(text);
+                        }
+                    }
                     None => {
                         // 命令发送端全部消失（连接句柄被丢弃），没有继续读的必要。
                         closing = true;
@@ -462,6 +495,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         let received_at = reader.last_read_at();
                         match stage.process(&mut image, action, &payload, received_at) {
                             Ok(outputs) => {
+                                let damage = stage.take_damage_regions();
                                 match dispatch_outputs(
                                     outputs,
                                     &image,
@@ -471,6 +505,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                     &host,
                                     &pointer_tx,
                                     &mut last_pointer_fingerprint,
+                                    &damage,
                                 ) {
                                     LoopControl::Stop => break,
                                     LoopControl::Reactivate => pending_reactivate = true,
@@ -542,6 +577,104 @@ pub(crate) async fn run(runtime: SessionRuntime) {
 /// 而且能力包刚到时服务端还会短暂丢弃 `MonitorLayout`。早发一次 `None` 就放弃会让
 /// 「缩放」表现得像永久失效；能力包到达后按 `RESIZE_RETRY_INTERVAL` 重发，才能穿过
 /// 这个空窗，同时用 `RESIZE_MAX_ATTEMPTS` 兜底避免无限循环。
+/// 把剪贴板后端累积的意图转成 SVC 消息塞进 `outbox`。
+///
+/// 为什么必须在会话循环里做：CLIPRDR 回调只拿得到 `&mut backend`，拿不到
+/// `&mut Cliprdr`，发包只能回到持有 `ActiveStage` 的这一侧。每轮循环顶部调用一次，
+/// 上一轮读包/输入产生的意图就在这一轮写出，延迟不超过一次循环。
+///
+/// 借用规则：`get_svc_processor_mut` 借 `&mut stage`，`process_svc_processor_messages`
+/// 借 `&self`，两者不能同时存活；所以先把消息全部生成到 `batches`，再统一编码。
+fn flush_cliprdr_actions(stage: &mut ActiveStage, outbox: &mut VecDeque<Vec<u8>>, host: &str) {
+    let mut batches = Vec::new();
+
+    let Some(client) = stage.get_svc_processor_mut::<CliprdrClient>() else {
+        return;
+    };
+
+    // ① 读一次状态。`pending_response` 必须取走：同一条应答只发一次。
+    let Some((want_format_list, need_announce, response, want_paste)) =
+        client.downcast_backend_mut::<ClipboardBackend>().map(|backend| {
+            (
+                backend.want_format_list,
+                backend.pending_text.is_some() && !backend.announced,
+                backend.pending_response.take(),
+                backend.want_paste,
+            )
+        })
+    else {
+        return;
+    };
+
+    let ready = client.is_ready();
+
+    // ② 通告本地格式表。`initiate_copy` 在 Initialization 态会顺带发
+    // Capabilities + TemporaryDirectory，这正是客户端进 Ready 的唯一路径。
+    if want_format_list || need_announce {
+        match client.initiate_copy(&TEXT_FORMATS) {
+            Ok(messages) => {
+                if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
+                    backend.want_format_list = false;
+                    if backend.pending_text.is_some() {
+                        backend.announced = true;
+                    }
+                }
+                batches.push(messages);
+            }
+            Err(error) => warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                %error,
+                "RDP 剪贴板格式表发送失败"
+            ),
+        }
+    }
+
+    // ③ 回应远端取数请求。未 Ready 时协议不允许发应答，只能丢弃并记日志。
+    if let Some(response) = response {
+        match client.submit_format_data(response) {
+            Ok(messages) => batches.push(messages),
+            Err(error) => warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                %error,
+                "RDP 剪贴板应答发送失败"
+            ),
+        }
+    }
+
+    // ④ 拉取远端文本。没 Ready 就保留 `want_paste`，下一轮再试。
+    if want_paste && ready {
+        match client.initiate_paste(ClipboardFormatId::CF_UNICODETEXT) {
+            Ok(messages) => {
+                if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
+                    backend.want_paste = false;
+                }
+                batches.push(messages);
+            }
+            Err(error) => warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                %error,
+                "RDP 剪贴板拉取远端文本失败"
+            ),
+        }
+    }
+
+    for batch in batches {
+        match stage.process_svc_processor_messages(batch) {
+            Ok(bytes) if !bytes.is_empty() => outbox.push_back(bytes),
+            Ok(_) => {}
+            Err(error) => warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                %error,
+                "RDP 剪贴板消息编码失败"
+            ),
+        }
+    }
+}
+
 fn flush_pending_resize(
     stage: &mut ActiveStage,
     pending: &mut Option<PendingResize>,
@@ -742,45 +875,124 @@ async fn reactivate_stage(
 ///
 /// 19 个变体全部显式列出：上游没有 `#[non_exhaustive]`，漏一个编译就会报，
 /// 升级 ironrdp 时也能立刻看到新增项。
+/// 把本轮脏区裁成矩形负载，并返回这些矩形的并集包围盒。
+///
+/// `DecodedImage` 的像素逐行紧密排列，`data_for_rect` 跨行不连续，所以只能逐行切片拼接。
+/// 脏区为空（或全部落在桌面外）时退化成整屏一条 RGBA：首帧、重连、整屏刷新都靠这条兜底。
+fn collect_damage_rects(
+    image: &DecodedImage,
+    damage: &[InclusiveRectangle],
+) -> (DirtyArea, Vec<RectPayload>) {
+    let width = image.width();
+    let height = image.height();
+    let stride = image.stride();
+    let data = image.data();
+
+    let mut min_x = u16::MAX;
+    let mut min_y = u16::MAX;
+    let mut max_x = 0u16;
+    let mut max_y = 0u16;
+    let mut rects: Vec<RectPayload> = Vec::new();
+
+    for region in damage {
+        // Rectangle::empty() 是 {0,0,0,0}，按闭区间会算成 1×1，所以先按边界关系过滤。
+        if region.right < region.left || region.bottom < region.top {
+            continue;
+        }
+        if region.left >= width || region.top >= height {
+            continue;
+        }
+        let right = region.right.min(width.saturating_sub(1));
+        let bottom = region.bottom.min(height.saturating_sub(1));
+        let w = right - region.left + 1;
+        let h = bottom - region.top + 1;
+        let row_bytes = usize::from(w) * BYTES_PER_PIXEL;
+        let mut payload = Vec::with_capacity(row_bytes * usize::from(h));
+        for row in 0..usize::from(h) {
+            let start = (usize::from(region.top) + row) * stride
+                + usize::from(region.left) * BYTES_PER_PIXEL;
+            payload.extend_from_slice(&data[start..start + row_bytes]);
+        }
+        min_x = min_x.min(region.left);
+        min_y = min_y.min(region.top);
+        max_x = max_x.max(right);
+        max_y = max_y.max(bottom);
+        rects.push(RectPayload {
+            x: region.left,
+            y: region.top,
+            w,
+            h,
+            format: RectFormat::Rgba,
+            payload,
+        });
+    }
+
+    if rects.is_empty() {
+        let mut payload = Vec::with_capacity(stride * usize::from(height));
+        payload.extend_from_slice(&data[..stride * usize::from(height)]);
+        return (
+            DirtyArea::full(width, height),
+            vec![RectPayload {
+                x: 0,
+                y: 0,
+                w: width,
+                h: height,
+                format: RectFormat::Rgba,
+                payload,
+            }],
+        );
+    }
+
+    (DirtyArea { x: min_x, y: min_y, w: max_x - min_x + 1, h: max_y - min_y + 1 }, rects)
+}
+#[allow(clippy::too_many_arguments)] // 帧泵需要就地更新多路状态；打包成结构体会把借用关系藏起来，反而更难读
 fn dispatch_outputs(
     outputs: Vec<ActiveStageOutput>,
     image: &DecodedImage,
     sequence: &AtomicU64,
-    frame_tx: &tokio::sync::mpsc::Sender<RdpFrame>,
+    frame_tx: &tokio::sync::mpsc::Sender<FrameUpdate>,
     outbox: &mut VecDeque<Vec<u8>>,
     host: &str,
     pointer_tx: &tokio::sync::mpsc::Sender<RdpPointer>,
     pointer_fingerprint: &mut Option<u64>,
+    damage: &[InclusiveRectangle],
 ) -> LoopControl {
     use tokio::sync::mpsc::error::TrySendError;
 
     for output in outputs {
         match output {
             ActiveStageOutput::GraphicsUpdate(_) => {
-                let frame_sequence = next_sequence(sequence.fetch_add(1, Ordering::SeqCst));
-                match RdpFrame::new(
-                    image.width(),
-                    image.height(),
-                    image.data().to_vec(),
-                    frame_sequence,
-                ) {
-                    Some(frame) => match frame_tx.try_send(frame) {
-                        Ok(()) => {}
-                        Err(TrySendError::Full(_)) => debug!(
-                            target: REMOTE_LOG_TARGET,
-                            host = %host,
-                            "RDP 帧通道已满，丢弃一帧等待下次更新"
-                        ),
-                        Err(TrySendError::Closed(_)) => return LoopControl::Stop,
-                    },
-                    None => warn!(
+                // 缓冲长度与尺寸对不上时宁可跳过：逐行拷按下标切片，长度不符会直接 panic。
+                let expected = image.stride() * usize::from(image.height());
+                if image.data().len() < expected {
+                    warn!(
                         target: REMOTE_LOG_TARGET,
                         host = %host,
                         width = image.width(),
                         height = image.height(),
                         bytes = image.data().len(),
+                        expected,
                         "RDP 图像缓冲长度与桌面尺寸不符，跳过该帧"
+                    );
+                    continue;
+                }
+                let frame_sequence = next_sequence(sequence.fetch_add(1, Ordering::SeqCst));
+                let (damage_area, rects) = collect_damage_rects(image, damage);
+                let update = FrameUpdate {
+                    width: image.width(),
+                    height: image.height(),
+                    sequence: frame_sequence,
+                    damage: damage_area,
+                    rects,
+                };
+                match frame_tx.try_send(update) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => debug!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        "RDP 帧通道已满，丢弃一次更新等待下次刷新"
                     ),
+                    Err(TrySendError::Closed(_)) => return LoopControl::Stop,
                 }
             }
             ActiveStageOutput::ResponseFrame(bytes) => {

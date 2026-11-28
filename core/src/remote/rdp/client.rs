@@ -24,10 +24,13 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
+use ironrdp_rdpsnd::client::RdpsndDvc;
 
 use super::RdpConnectOptions;
+use super::audio::AudioBackend;
+use super::clipboard::ClipboardBackend;
 use super::error::{RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RdpError};
-use super::frame::{RdpFrame, clamp_desktop_size};
+use super::frame::{FrameUpdate, clamp_desktop_size};
 use super::pointer::RdpPointer;
 use super::session::{self, FRAME_CHANNEL_CAPACITY, SessionCommand, SessionRuntime};
 use crate::remote::REMOTE_LOG_TARGET;
@@ -44,6 +47,18 @@ const SESSION_COMMAND_CAPACITY: usize = 64;
 /// 远端只会关心「最新光标状态」，旧状态没有重放价值；8 条足以吸收拖拽时
 /// 位置更新与形状切换的突发，满了直接丢弃旧值由 `try_send` 保证不阻塞读循环。
 const POINTER_CHANNEL_CAPACITY: usize = 8;
+
+/// 剪贴板回流通道容量（条）。
+///
+/// 剪贴板是低频事件，一次复制只产生一条；8 条足够吸收「连续复制几次」的突发。
+/// 满了丢新值：旧文本对用户已经没意义，且绝不能阻塞会话线程。
+const CLIPBOARD_CHANNEL_CAPACITY: usize = 8;
+
+/// 声音回流通道容量（块）。
+///
+/// 远端按约 10~30 ms 一块推 PCM，容量 32 约等于半秒到一秒的余量：前端偶发卡顿
+/// 时还能续上，再多只会把「延迟」堆成「回声」。满了丢当前块，绝不阻塞读循环。
+const AUDIO_CHANNEL_CAPACITY: usize = 32;
 
 /// 主动关闭时等待会话线程优雅退出的上限。
 ///
@@ -95,11 +110,19 @@ pub struct RdpConnection {
     ///
     /// 用异步锁：`recv()` 要 `&mut Receiver`，而 `next_frame(&self)` 需要等待，
     /// 不能让两个调用方同时从同一个接收端取帧。
-    frame_rx: AsyncMutex<mpsc::Receiver<RdpFrame>>,
+    frame_rx: AsyncMutex<mpsc::Receiver<FrameUpdate>>,
     /// 会话任务产出的远端光标状态；与帧通道同样用异步锁串行化消费。
     ///
     /// 指针是可选增强：命令层按需取一次，取不到就保持当前浏览器光标。
     pointer_rx: AsyncMutex<mpsc::Receiver<RdpPointer>>,
+    /// 远端剪贴板文本；CLIPRDR 收到远端 `FormatDataResponse` 后回流到这里。
+    ///
+    /// 与帧通道同样用异步锁串行化消费：`recv()` 需要 `&mut Receiver`。
+    clipboard_rx: AsyncMutex<mpsc::Receiver<String>>,
+    /// 远端声音 PCM 块；RDPSND 动态通道收到 `wave` 后回流到这里。
+    ///
+    /// 同样是异步锁 + 单消费者；前端按块取走交给 `AudioContext` 排队回放。
+    audio_rx: AsyncMutex<mpsc::Receiver<Vec<u8>>>,
     /// 会话线程句柄；`close` 时取走并等待退出，`request_close` / `Drop` 只 detach。
     ///
     /// 用 `std::thread::JoinHandle` 而不是 tokio 任务句柄：`session::run` 在
@@ -129,7 +152,15 @@ impl RdpConnection {
             "RDP 开始建连"
         );
 
-        let (connection, framed) = session::handshake(&options, &host, width, height).await?;
+        // 剪贴板后端要在握手前建好：CLIPRDR 是静态通道，能力协商时就已注册。
+        let (clipboard_tx, clipboard_rx) = mpsc::channel(CLIPBOARD_CHANNEL_CAPACITY);
+        let clipboard_backend = Box::new(ClipboardBackend::new(clipboard_tx));
+        // 声音客户端同样得在握手前准备好：`AUDIO_PLAYBACK_DVC` 是 DRDYNVC 的
+        // 动态通道，通道名在握手期就要向服务端申报。
+        let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+        let audio = RdpsndDvc::new(Box::new(AudioBackend::new(audio_tx)));
+        let (connection, framed) =
+            session::handshake(&options, &host, width, height, clipboard_backend, audio).await?;
 
         let input_flags = connection.input_flags;
         let input_fastpath = input_flags.contains(InputFlags::FASTPATH_INPUT)
@@ -213,6 +244,8 @@ impl RdpConnection {
             cmd_tx,
             frame_rx: AsyncMutex::new(frame_rx),
             pointer_rx: AsyncMutex::new(pointer_rx),
+            clipboard_rx: AsyncMutex::new(clipboard_rx),
+            audio_rx: AsyncMutex::new(audio_rx),
             session: Mutex::new(Some(handle)),
         })
     }
@@ -222,7 +255,7 @@ impl RdpConnection {
     /// 通道容量是 2，会话任务满了丢的是新帧、队首旧帧保留（见
     /// `session::dispatch_outputs` 的 `try_send` 分支），写端因此永不被阻塞。
     /// 慢消费时这里可能拿到稍旧的一帧，下一帧再来就会覆盖它。
-    pub async fn next_frame(&self, timeout: Duration) -> Result<Option<RdpFrame>, RdpError> {
+    pub async fn next_frame(&self, timeout: Duration) -> Result<Option<FrameUpdate>, RdpError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
         }
@@ -256,6 +289,65 @@ impl RdpConnection {
             }
             Err(_) => Ok(None),
         }
+    }
+
+    /// 取一次远端剪贴板文本；返回 `None` 表示这段时间远端没复制新内容。
+    ///
+    /// 与 `next_pointer` 同一套存活判定：发送端消失说明会话任务已退出。
+    pub async fn next_clipboard(&self, timeout: Duration) -> Result<Option<String>, RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
+        }
+        let mut receiver = self.clipboard_rx.lock().await;
+        match tokio::time::timeout(timeout, receiver.recv()).await {
+            Ok(Some(text)) => Ok(Some(text)),
+            Ok(None) => {
+                self.alive.store(false, Ordering::SeqCst);
+                Err(RdpError::new(RDP_CLOSED, "连接已关闭"))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// 取一块远端播放声音（16 bit / 48 kHz / 立体声 PCM）；返回 `None` 表示这段时间没有新数据。
+    ///
+    /// 与 `next_clipboard` 同一套存活判定：发送端消失说明会话任务已退出。
+    /// 这里只管取块，解码与排队回放都在前端 `AudioContext`，本层不碰声卡。
+    pub async fn next_audio(&self, timeout: Duration) -> Result<Option<Vec<u8>>, RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
+        }
+        let mut receiver = self.audio_rx.lock().await;
+        match tokio::time::timeout(timeout, receiver.recv()).await {
+            Ok(Some(block)) => Ok(Some(block)),
+            Ok(None) => {
+                self.alive.store(false, Ordering::SeqCst);
+                Err(RdpError::new(RDP_CLOSED, "连接已关闭"))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// 把本地剪贴板文本交给远端（复制方向）。
+    ///
+    /// 只投递意图：真正的 `FormatList` 由会话任务在安全点发出，避免与读循环抢 socket。
+    /// 文本超长时截断到协议上限 `CLIPRDR` 能承载的范围由后端自己判断，这里不校验。
+    pub async fn set_clipboard(&self, text: String) -> Result<(), RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
+        }
+        info!(
+            target: REMOTE_LOG_TARGET,
+            host = %self.host,
+            chars = text.chars().count(),
+            "RDP 本地剪贴板已提交"
+        );
+        let command = SessionCommand::ClipboardText(text);
+        tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
+            .await
+            .map_err(|_| RdpError::new(RDP_INPUT_FAILED, "RDP 剪贴板命令通道拥塞（3 秒未入队）"))?
+            .map_err(|_| RdpError::new(RDP_CLOSED, "会话任务已退出"))?;
+        Ok(())
     }
 
     /// 提交键鼠事件；编码在本方法内完成，写出由会话任务串行执行。
@@ -427,6 +519,12 @@ impl RdpConnection {
         // 指针发送端同样立即丢弃：覆盖「会话已退出」时 `next_pointer` 的判定。
         let (pointer_tx, pointer_rx) = mpsc::channel(POINTER_CHANNEL_CAPACITY);
         drop(pointer_tx);
+        // 剪贴板发送端同样立即丢弃：覆盖「会话已退出」时 `next_clipboard` 的判定。
+        let (clipboard_tx, clipboard_rx) = mpsc::channel(CLIPBOARD_CHANNEL_CAPACITY);
+        drop(clipboard_tx);
+        // 声音发送端同样立即丢弃：覆盖「会话已退出」时 `next_audio` 的判定。
+        let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+        drop(audio_tx);
 
         Self {
             host: "127.0.0.1".to_owned(),
@@ -440,6 +538,8 @@ impl RdpConnection {
             cmd_tx,
             frame_rx: AsyncMutex::new(frame_rx),
             pointer_rx: AsyncMutex::new(pointer_rx),
+            clipboard_rx: AsyncMutex::new(clipboard_rx),
+            audio_rx: AsyncMutex::new(audio_rx),
             session: Mutex::new(None),
         }
     }
@@ -489,6 +589,38 @@ mod tests {
             .expect_err("指针通道发送端已消失应报 RDP_CLOSED");
         assert_eq!(error.code(), RDP_CLOSED);
         assert!(!connection.is_alive());
+    }
+
+    #[tokio::test]
+    async fn next_clipboard_without_stream_reports_closed() {
+        let connection = RdpConnection::placeholder(true);
+        let error = connection
+            .next_clipboard(Duration::from_millis(1))
+            .await
+            .expect_err("剪贴板通道发送端已消失应报 RDP_CLOSED");
+        assert_eq!(error.code(), RDP_CLOSED);
+        assert!(!connection.is_alive());
+    }
+
+    #[tokio::test]
+    async fn next_audio_without_stream_reports_closed() {
+        let connection = RdpConnection::placeholder(true);
+        let error = connection
+            .next_audio(Duration::from_millis(1))
+            .await
+            .expect_err("声音通道发送端已消失应报 RDP_CLOSED");
+        assert_eq!(error.code(), RDP_CLOSED);
+        assert!(!connection.is_alive());
+    }
+
+    #[tokio::test]
+    async fn set_clipboard_after_close_is_rejected() {
+        let connection = RdpConnection::placeholder(false);
+        let error = connection
+            .set_clipboard("hello".to_owned())
+            .await
+            .expect_err("已关闭的连接不应接受剪贴板写入");
+        assert_eq!(error.code(), RDP_CLOSED);
     }
 
     #[tokio::test]

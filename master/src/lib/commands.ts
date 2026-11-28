@@ -177,6 +177,14 @@ export const CMD = {
   remoteRdpInput: "remote_rdp_input",
   /** 取一次远端光标状态；null 表示这一轮没有新状态。 */
   remoteRdpPointer: "remote_rdp_pointer",
+  /** 订阅 RDP 画面脏矩形推送（Tauri Channel 原始二进制流）。 */
+  remoteRdpAttach: "remote_rdp_attach",
+  /** 订阅远端剪贴板文本（Tauri Channel 字符串流）。 */
+  remoteRdpClipboardAttach: "remote_rdp_clipboard_attach",
+  /** 把本地剪贴板文本推给远端（cliprdr 单向写入）。 */
+  remoteRdpClipboardSet: "remote_rdp_clipboard_set",
+  /** 订阅 RDP 声音回流（Tauri Channel 原始 PCM 二进制流）。 */
+  remoteRdpAudioAttach: "remote_rdp_audio_attach",
   /** SFTP：列目录（参数 sessionId / path）。 */
   remoteSftpList: "remote_sftp_list",
   /** SFTP：按偏移读一段（参数 sessionId / path / offset / len），返回 base64。 */

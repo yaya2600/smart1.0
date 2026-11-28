@@ -2,8 +2,19 @@
 // 逐段对照 pic/index.html 原型 header.titlebar（原型 body 第 21-46 行）复刻：
 //   顺序 nav-toggle → brand → titlebar-actions(win-controls)。
 // 窗口控制走 Tauri window API；整条标题栏加 data-tauri-drag-region 可拖拽移动窗口。
+import { useSyncExternalStore } from "react";
 import type { Window as TauriWindow } from "@tauri-apps/api/window";
-import { IconBrandMark, IconMenu, IconSparkle, IconWinClose, IconWinMax, IconWinMin } from "./icons";
+import {
+  IconBrandMark,
+  IconMenu,
+  IconSparkle,
+  IconVolume,
+  IconVolumeMuted,
+  IconWinClose,
+  IconWinMax,
+  IconWinMin,
+} from "./icons";
+import { isAudioMuted, subscribeAudioMuted, toggleAudioMuted } from "./remote/rdp/audioMute";
 
 /**
  * 当前窗口句柄：惰性获取，并在非 Tauri 环境下退化为 null。
@@ -45,6 +56,8 @@ export function Titlebar({
   aiOpen: boolean;
   onToggleAi: () => void;
 }) {
+  // 远程声音静音是全局开关：远程页、标题栏共用一份状态，落盘后重启仍保留。
+  const audioMuted = useSyncExternalStore(subscribeAudioMuted, isAudioMuted);
   // 最小化：交给系统处理
   const minimize = async () => {
     void (await currentWindow())?.minimize();
@@ -88,6 +101,17 @@ export function Titlebar({
       </div>
 
       <div className="titlebar-actions">
+        {/* 远程声音静音：与 AI 键、窗口三键同宽同高，只换图标与字色，不铺底色 */}
+        <button
+          type="button"
+          className={audioMuted ? "win-btn audio-toggle is-muted" : "win-btn audio-toggle"}
+          aria-label={audioMuted ? "取消静音" : "静音远程声音"}
+          aria-pressed={audioMuted}
+          title={audioMuted ? "取消静音" : "静音远程声音"}
+          onClick={toggleAudioMuted}
+        >
+          {audioMuted ? <IconVolumeMuted className="i-18" /> : <IconVolume className="i-18" />}
+        </button>
         {/* AI 开合：放在三键左侧，展开高亮；收起后面板不渲染、不占宽 */}
         <button
           type="button"

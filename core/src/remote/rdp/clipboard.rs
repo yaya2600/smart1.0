@@ -1,0 +1,275 @@
+//! 文本剪贴板（CLIPRDR）宿主侧后端。
+//!
+//! 为什么单独成文件：CLIPRDR 的回调后端是围绕协议状态机的一组 trait，
+//! 和会话循环、帧分派是两套职责；塞进 `session.rs` 只会让那个文件更难读。
+//!
+//! 本版只做 `CF_UNICODETEXT` 双向：
+//! - 远端 → 本地：`on_remote_copy` 只记 `want_paste`，真正发 `initiate_paste`
+//!   由会话循环在安全点做；数据回来经 `on_format_data_response` 塞进通道。
+//! - 本地 → 远端：界面写入 `pending_text`，会话循环取走后发 `initiate_copy`
+//!   通告格式；远端来取时由 `on_format_data_request` 生成应答。
+//!
+//! 回调里拿不到 `&mut Cliprdr`，所有“要发包”的动作都只能先记在字段里，
+//! 等会话循环统一 flush —— 这是本模块所有 `pending_*` 字段存在的原因。
+//!
+//! 文件剪贴板（`FileGroupDescriptorW` / `FileContents*`）本版不做：四个回调空实现，
+//! 避免远端文件拖拽在半路把会话卡住。
+
+use std::fmt;
+
+use ironrdp_cliprdr::backend::CliprdrBackend;
+use ironrdp_cliprdr::pdu::{
+    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
+    FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
+    OwnedFormatDataResponse,
+};
+use ironrdp_core::impl_as_any;
+use tokio::sync::mpsc;
+use tracing::debug;
+
+use crate::remote::REMOTE_LOG_TARGET;
+
+/// 只通告 Unicode 文本一种格式。
+///
+/// 必须写成 `const` 数组：`ClipboardFormat::new` 是 `const fn`，而
+/// `ClipboardFormatId::new` 不是；用关联常量才能落进常量数组。
+pub(super) const TEXT_FORMATS: [ClipboardFormat; 1] =
+    [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
+
+/// 宿主侧剪贴板后端。
+pub(super) struct ClipboardBackend {
+    /// 远端文本回流通道。`try_send` 失败说明前端已不关心，直接丢，不能阻塞会话线程。
+    pub(super) remote_tx: mpsc::Sender<String>,
+    /// 本地待通告文本。界面写入后由会话循环取走并触发 `initiate_copy`。
+    pub(super) pending_text: Option<String>,
+    /// 已生成的应答 PDU。回调里只能写字段，发包交给会话循环。
+    pub(super) pending_response: Option<OwnedFormatDataResponse>,
+    /// 远端剪贴板出现了文本、需要主动去取。
+    pub(super) want_paste: bool,
+    /// 服务端要求本地发一份格式表。
+    ///
+    /// 为什么单开一个标志：`MonitorReady` 阶段必须由客户端主动发
+    /// `Capabilities + FormatList`，客户端状态机才会进 `Ready`；
+    /// 回调里拿不到 `&mut Cliprdr`，只能记下来交给会话循环 flush。
+    pub(super) want_format_list: bool,
+    /// 当前 `pending_text` 是否已经通告给远端。
+    ///
+    /// 为什么要这个标志：`pending_text` 不能被 `initiate_copy` 取走——远端来取数据时
+    /// 还要靠它生成应答。若只用 `pending_text.is_some()` 判断是否通告，会话循环每个
+    /// 安全点（输入、读包、定时器）都会重发一次 FormatList，对端会反复收到同一份文本。
+    /// 因此写入新文本时清位，成功发包后置位。
+    pub(super) announced: bool,
+    /// `CLIPRDR` 初始化时上报的临时目录。本版不做文件传输，但协议要求带这个 PDU。
+    tmp: String,
+}
+
+impl ClipboardBackend {
+    /// 建后端。`remote_tx` 是远端文本回前端的唯一出口。
+    pub(super) fn new(remote_tx: mpsc::Sender<String>) -> Self {
+        Self {
+            remote_tx,
+            pending_text: None,
+            pending_response: None,
+            want_paste: false,
+            want_format_list: false,
+            announced: false,
+            tmp: std::env::temp_dir().to_string_lossy().into_owned(),
+        }
+    }
+
+    /// 界面侧写入本地剪贴板文本。
+    ///
+    /// 只落字段、不发包：发包必须在会话线程的安全点做，否则会和
+    /// `ActiveStage` 的写路径抢同一个 socket。
+    pub(super) fn set_local_text(&mut self, text: String) {
+        self.pending_text = Some(text);
+        // 新内容必须重新通告一次，否则对端仍拿旧快照。
+        self.announced = false;
+    }
+}
+
+impl fmt::Debug for ClipboardBackend {
+    /// 手写 `Debug`：文本内容可能是密码或私钥，日志里只打长度。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClipboardBackend")
+            .field("pending_text_len", &self.pending_text.as_ref().map(String::len))
+            .field("has_response", &self.pending_response.is_some())
+            .field("want_paste", &self.want_paste)
+            .field("want_format_list", &self.want_format_list)
+            .field("announced", &self.announced)
+            .finish()
+    }
+}
+
+impl_as_any!(ClipboardBackend);
+
+impl CliprdrBackend for ClipboardBackend {
+    fn temporary_directory(&self) -> &str {
+        &self.tmp
+    }
+
+    fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+        // 本版不做文件剪贴板，也不做锁定协商，空能力位最稳。
+        ClipboardGeneralCapabilityFlags::empty()
+    }
+
+    fn on_ready(&mut self) {
+        debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板通道已就绪");
+    }
+
+    fn on_request_format_list(&mut self) {
+        // 初始化阶段服务端要一份本地格式表。这里不能发包（没有 `&mut Cliprdr`），
+        // 只能置标志，由会话循环 flush 时发 `initiate_copy`。
+        //
+        // 这一步是必须的：客户端只有发出 FormatList、并收到对端
+        // `FormatListResponse::Ok` 之后才进 Ready，否则后续
+        // `initiate_paste` / `submit_format_data` 全部报错。
+        self.want_format_list = true;
+        debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板请求本地格式表");
+    }
+
+    fn on_process_negotiated_capabilities(
+        &mut self,
+        capabilities: ClipboardGeneralCapabilityFlags,
+    ) {
+        debug!(
+            target: REMOTE_LOG_TARGET,
+            ?capabilities,
+            "RDP 剪贴板能力协商完成"
+        );
+    }
+
+    fn on_remote_copy(&mut self, available_formats: &[ClipboardFormat]) {
+        // 远端→本地唯一入口。只有远端剪贴板里真有文本才值得去拉，
+        // 否则每次复制图片都会白跑一轮请求。
+        let has_text =
+            available_formats.iter().any(|format| format.id == ClipboardFormatId::CF_UNICODETEXT);
+        if has_text {
+            self.want_paste = true;
+            debug!(target: REMOTE_LOG_TARGET, "RDP 远端剪贴板含文本，等待拉取");
+        }
+    }
+
+    fn on_format_data_request(&mut self, request: FormatDataRequest) {
+        let response = if request.format == ClipboardFormatId::CF_UNICODETEXT {
+            match self.pending_text.take() {
+                Some(text) => FormatDataResponse::new_unicode_string(&text),
+                // 远端要文本但本地已经没有内容：必须回错误，不能空包，
+                // 否则对端会一直等 dataLen。
+                None => FormatDataResponse::new_error(),
+            }
+        } else {
+            // 未通告的格式：本版只支持文本。
+            FormatDataResponse::new_error()
+        };
+        self.pending_response = Some(response);
+    }
+
+    fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        if response.is_error() {
+            debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板远端返回错误响应");
+            return;
+        }
+        match response.to_unicode_string() {
+            Ok(text) => {
+                // 解码结果可能带尾 NUL，裁剪后再交给前端。
+                let trimmed = text.trim_end_matches('\0');
+                if trimmed.is_empty() {
+                    debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板远端文本为空，忽略");
+                    return;
+                }
+                if self.remote_tx.try_send(trimmed.to_owned()).is_err() {
+                    debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板前端通道已关闭，丢弃远端文本");
+                }
+            }
+            Err(error) => debug!(
+                target: REMOTE_LOG_TARGET,
+                %error,
+                "RDP 剪贴板远端文本解码失败"
+            ),
+        }
+    }
+
+    fn on_file_contents_request(&mut self, _request: FileContentsRequest) {
+        // 文件剪贴板本版不做，收到请求只记日志；不回包，对端会按自身超时收尾。
+        debug!(target: REMOTE_LOG_TARGET, "RDP 文件剪贴板请求已忽略（本版不支持文件传输）");
+    }
+
+    fn on_file_contents_response(&mut self, _response: FileContentsResponse<'_>) {
+        debug!(target: REMOTE_LOG_TARGET, "RDP 文件剪贴板响应已忽略（本版不支持文件传输）");
+    }
+
+    fn on_lock(&mut self, _data_id: LockDataId) {
+        // 不做文件剪贴板就不需要锁定语义；空实现避免误改状态。
+    }
+
+    fn on_unlock(&mut self, _data_id: LockDataId) {
+        // 同上，锁定/解锁成对出现，都忽略。
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backend() -> (ClipboardBackend, mpsc::Receiver<String>) {
+        let (tx, rx) = mpsc::channel(4);
+        (ClipboardBackend::new(tx), rx)
+    }
+
+    #[test]
+    fn capabilities_stay_empty() {
+        let (backend, _rx) = backend();
+        assert!(backend.client_capabilities().is_empty());
+    }
+
+    #[test]
+    fn remote_copy_marks_paste_only_for_text() {
+        let (mut backend, _rx) = backend();
+        backend.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::new(8))]);
+        assert!(!backend.want_paste);
+
+        backend.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]);
+        assert!(backend.want_paste);
+    }
+
+    #[test]
+    fn request_format_list_marks_flag() {
+        let (mut backend, _rx) = backend();
+        assert!(!backend.want_format_list);
+        backend.on_request_format_list();
+        assert!(backend.want_format_list);
+    }
+
+    #[test]
+    fn format_data_request_without_text_returns_error() {
+        let (mut backend, _rx) = backend();
+        backend.on_format_data_request(FormatDataRequest {
+            format: ClipboardFormatId::CF_UNICODETEXT,
+        });
+        let response = backend.pending_response.take().expect("应生成应答");
+        assert!(response.is_error());
+    }
+
+    #[test]
+    fn format_data_request_consumes_pending_text() {
+        let (mut backend, _rx) = backend();
+        backend.set_local_text("hello".to_owned());
+        backend.on_format_data_request(FormatDataRequest {
+            format: ClipboardFormatId::CF_UNICODETEXT,
+        });
+        let response = backend.pending_response.take().expect("应生成应答");
+        assert!(!response.is_error());
+        assert_eq!(response.to_unicode_string().unwrap(), "hello");
+        // 文本被取走后不能残留，否则下一次请求会把旧内容再发一次。
+        assert!(backend.pending_text.is_none());
+    }
+
+    #[test]
+    fn format_data_response_pushes_text_into_channel() {
+        let (mut backend, mut rx) = backend();
+        backend.on_format_data_response(FormatDataResponse::new_unicode_string("hi"));
+        let text = rx.try_recv().expect("应收到文本");
+        assert_eq!(text, "hi");
+    }
+}

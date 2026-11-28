@@ -141,6 +141,27 @@ export function IconWinClose(props: IconProps) {
   );
 }
 
+/** 声音：开启态（喇叭 + 两道声波）。 */
+export function IconVolume(props: IconProps) {
+  return (
+    <LineIcon strokeWidth={1.7} {...props}>
+      <path d="M4 9.5h3.2L12 5.5v13L7.2 14.5H4z" />
+      <path d="M15.5 9.2a4 4 0 0 1 0 5.6" />
+      <path d="M18.2 6.8a7.4 7.4 0 0 1 0 10.4" />
+    </LineIcon>
+  );
+}
+
+/** 声音：静音态（喇叭 + 叉）。 */
+export function IconVolumeMuted(props: IconProps) {
+  return (
+    <LineIcon strokeWidth={1.7} {...props}>
+      <path d="M4 9.5h3.2L12 5.5v13L7.2 14.5H4z" />
+      <path d="M15.8 9.8l4.4 4.4M20.2 9.8l-4.4 4.4" />
+    </LineIcon>
+  );
+}
+
 /* ── 侧边导航 ─────────────────────────────────────────────────── */
 
 /** 会话总览（四宫格）。 */

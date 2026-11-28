@@ -349,6 +349,51 @@ pub async fn remote_frame(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// 画面推送通道的缓冲帧数。
+///
+/// 渲染追不上时由注册表丢弃旧帧（下次补整屏），绝不反向阻塞会话帧泵；
+/// 8 帧约等于 130 ms 的容错窗口，键盘输入与画面之间不会出现明显脱节。
+const FRAME_CHANNEL_CAPACITY: usize = 8;
+
+/// 订阅 RDP 脏矩形推送。
+///
+/// 前端拿到返回后即为「已挂上」，之后每帧经 `onFrame` 通道以原始二进制到达，
+/// 头布局见 `core/src/remote/rdp/frame.rs` 与前端 `frameProtocol.ts`。
+/// 该命令立刻返回，不持有会话：一次订阅对应一个画面窗口，窗口关闭时
+/// 前端丢弃通道即可，`send` 失败会让后端任务自然退出。
+#[tauri::command]
+pub async fn remote_rdp_attach(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    on_frame: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<(), String> {
+    let info = state
+        .remote
+        .get(RemoteSessionId(session_id))
+        .ok_or_else(|| format!("NOT_FOUND: 远程会话 {session_id} 不存在"))?;
+    if !matches!(info.protocol, RemoteProtocol::Rdp) {
+        return Err(invalid_args("该会话不是 RDP，画面通道只服务图形桌面"));
+    }
+
+    // 会话刚建立、帧泵还没起来时 slot 可能已在，但订阅失败说明会话正在退出，
+    // 直接报错让前端重试，避免静默挂一个永远收不到帧的通道。
+    let Some(mut receiver) = state.remote_rdp.subscribe(session_id, FRAME_CHANNEL_CAPACITY) else {
+        return Err(format!("NOT_FOUND: RDP 会话 {session_id} 的画面通道不可用"));
+    };
+
+    tauri::async_runtime::spawn(async move {
+        while let Some(update) = receiver.recv().await {
+            let mut wire = Vec::with_capacity(update.wire_len());
+            update.to_wire(&mut wire);
+            if on_frame.send(tauri::ipc::InvokeResponseBody::Raw(wire)).is_err() {
+                // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
 /// 批量提交 RDP 键鼠事件。
 ///
 /// 先按前端 wire 形状反序列化：事件结构不对立刻回 `INVALID_ARGS`，
@@ -397,4 +442,112 @@ pub async fn remote_rdp_resize(
     }
 
     state.remote_rdp.resize(session_id, width, height).await.map_err(|error| error.to_string())
+}
+
+/// 剪贴板回流通道的单次等待窗口（毫秒）。
+///
+/// 剪贴板是低频事件，1 秒轮一眼足够；窗口太长会让「前端关闭通道」这件事
+/// 迟迟才被发现，窗口太短则纯属空转。
+const CLIPBOARD_WAIT_MS: u64 = 1_000;
+
+/// 订阅 RDP 剪贴板回流（远端复制 → 本地）。
+///
+/// 命令立刻返回，之后每次远端复制文本经 `on_text` 推给前端；
+/// 前端关闭通道（`on_text.send` 失败）或会话退出时任务自然结束。
+/// 与 `remote_rdp_attach` 一样不持有会话：一次订阅对应一个桌面窗口。
+#[tauri::command]
+pub async fn remote_rdp_clipboard_attach(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    on_text: tauri::ipc::Channel<String>,
+) -> Result<(), String> {
+    let info = state
+        .remote
+        .get(RemoteSessionId(session_id))
+        .ok_or_else(|| format!("NOT_FOUND: 远程会话 {session_id} 不存在"))?;
+    if !matches!(info.protocol, RemoteProtocol::Rdp) {
+        return Err(invalid_args("该会话不是 RDP，剪贴板通道只服务图形桌面"));
+    }
+
+    // State 的生命周期只有本次调用，后台任务要自己持一份 Arc。
+    let core = Arc::clone(state.inner());
+    tauri::async_runtime::spawn(async move {
+        let wait = Duration::from_millis(CLIPBOARD_WAIT_MS);
+        loop {
+            match core.remote_rdp.next_clipboard(session_id, wait).await {
+                Ok(Some(text)) => {
+                    if on_text.send(text).is_err() {
+                        // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
+                        break;
+                    }
+                }
+                // 这段时间没有新内容：继续等，不是错误。
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(())
+}
+
+/// 把本地剪贴板文本交给远端（本地复制 → 远端）。
+#[tauri::command]
+pub async fn remote_rdp_clipboard_set(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    text: String,
+) -> Result<(), String> {
+    let info = state
+        .remote
+        .get(RemoteSessionId(session_id))
+        .ok_or_else(|| format!("NOT_FOUND: 远程会话 {session_id} 不存在"))?;
+    if !matches!(info.protocol, RemoteProtocol::Rdp) {
+        return Err(invalid_args("该会话不是 RDP，剪贴板通道只服务图形桌面"));
+    }
+    state.remote_rdp.clipboard(session_id, text).await.map_err(|error| error.to_string())
+}
+
+/// 声音回流通道的单次等待窗口（毫秒）。
+///
+/// 远端按约 10~30 ms 一块推 PCM，200 ms 窗口在停止播放时能很快发现通道关闭，
+/// 播放中又几乎不会空转；比帧通道短，因为它不承载交互，晚一点没有感知。
+const AUDIO_WAIT_MS: u64 = 200;
+
+/// 订阅 RDP 声音回流（远端播放 → 本地扬声器）。
+///
+/// 每块 16 bit / 48 kHz / 立体声 PCM 以原始二进制推给前端；解码、排队与
+/// 静音都在前端 `AudioContext`，后端不碰声卡。前端关闭通道或会话退出时任务自然结束。
+#[tauri::command]
+pub async fn remote_rdp_audio_attach(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    on_audio: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<(), String> {
+    let info = state
+        .remote
+        .get(RemoteSessionId(session_id))
+        .ok_or_else(|| format!("NOT_FOUND: 远程会话 {session_id} 不存在"))?;
+    if !matches!(info.protocol, RemoteProtocol::Rdp) {
+        return Err(invalid_args("该会话不是 RDP，声音通道只服务图形桌面"));
+    }
+
+    // State 的生命周期只有本次调用，后台任务要自己持一份 Arc。
+    let core = Arc::clone(state.inner());
+    tauri::async_runtime::spawn(async move {
+        let wait = Duration::from_millis(AUDIO_WAIT_MS);
+        loop {
+            match core.remote_rdp.next_audio(session_id, wait).await {
+                Ok(Some(block)) => {
+                    if on_audio.send(tauri::ipc::InvokeResponseBody::Raw(block)).is_err() {
+                        // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
+                        break;
+                    }
+                }
+                // 这段时间没有新数据：继续等，不是错误。
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(())
 }

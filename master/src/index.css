@@ -366,13 +366,13 @@ svg {
   display: flex;
   align-items: center;
   height: 100%;
-  /* 四键（AI + 最小化 + 最大化 + 关闭）紧排成一条 4x44 的控制带，键与键之间不留沟 */
+  /* 五键（静音 + AI + 最小化 + 最大化 + 关闭）紧排成一条 5x44 的控制带，键与键之间不留沟 */
   gap: 0;
 }
 .win-controls {
   display: flex;
   align-self: stretch;
-  /* 与左侧 AI 键零间隙，四个控件共用一条水平节奏 */
+  /* 与左侧静音键、AI 键零间隙，所有控件共用一条水平节奏 */
   margin-left: 0;
 }
 .win-btn {
@@ -399,7 +399,7 @@ svg {
 .win-btn.ai-toggle {
   color: var(--icon-quiet);
 }
-/* 开启态只换字色，不铺底色：四键保持同一平面，避免标题栏出现一块蓝底 */
+/* 开启态只换字色，不铺底色：各键保持同一平面，避免标题栏出现一块蓝底 */
 .win-btn.ai-toggle.is-on {
   color: var(--accent);
 }
@@ -414,6 +414,23 @@ svg {
 .win-btn.ai-toggle.is-on:active {
   background: transparent;
   color: var(--accent-strong);
+}/* 标题栏远程声音开关：静默态与窗口三键同灰阶，静音时只换字色，不铺底色 */
+.win-btn.audio-toggle {
+  color: var(--icon-quiet);
+}
+/* 静音是「注意」而非「开启」，用 --amber 标出，避免与 AI 键的蓝色开启态混淆 */
+.win-btn.audio-toggle.is-muted {
+  color: var(--amber);
+}
+.win-btn.audio-toggle:hover,
+.win-btn.audio-toggle:active {
+  background: transparent;
+  color: var(--text);
+}
+.win-btn.audio-toggle.is-muted:hover,
+.win-btn.audio-toggle.is-muted:active {
+  background: transparent;
+  color: var(--amber);
 }
 .nav-toggle {
   display: none;

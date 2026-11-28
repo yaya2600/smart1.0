@@ -12,7 +12,11 @@
 //! 当前状态：TCP 建连、RDP 协商、TLS 与 CredSSP、收帧、输入、缩放、断开
 //! 全部接在 ironrdp `ActiveStage` 上；句柄与 socket 读写分离，可跨任务共享。
 
+/// 声音输出（RDPSND）宿主侧桥接；只给会话任务与动态通道注册用。
+mod audio;
 pub mod client;
+/// 文本剪贴板（CLIPRDR）宿主侧桥接；只给会话任务用。
+mod clipboard;
 /// ironrdp 协商配置的组装细节；只给会话任务用，不对外暴露。
 mod config;
 /// 画面差异计算（给 AI 判定「变了没有」用）：纯像素比对，不依赖 AI 层。
@@ -33,7 +37,7 @@ pub use error::{
     RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RDP_IO_ERROR, RDP_NEGOTIATION_FAILED,
     RDP_PROTOCOL_ERROR, RDP_TLS_FAILED, RdpError,
 };
-pub use frame::RdpFrame;
+pub use frame::{DirtyArea, FrameUpdate, RdpFrame, RectFormat, RectPayload};
 pub use pointer::{RdpCursorBitmap, RdpPointer, RdpPointerKind};
 
 use std::fmt;

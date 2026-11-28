@@ -10,16 +10,20 @@
 
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
+use ironrdp_rdpsnd::client::RdpsndDvc;
 use tracing::info;
 
 use crate::remote::REMOTE_LOG_TARGET;
 
-/// 造一个已注册 DisplayControl 的 DRDYNVC 静态通道。
+/// 造一个已注册 DisplayControl 与声音输出的 DRDYNVC 静态通道。
+///
+/// 音频走 `AUDIO_PLAYBACK_DVC` 动态通道而不是静态 `RDPSND`：后者依赖我们没接的
+/// `rdpdr` 设备重定向；Windows 8+ 服务端会优先尝试动态通道，这样最省。
 ///
 /// 回调里只记录服务端能力、不主动改尺寸：缩放由用户在界面上拖动触发
 /// `SessionCommand::Resize` 统一下发，回调里再抢着设尺寸会和服务端布局打架。
-pub(super) fn build_drdynvc() -> DrdynvcClient {
-    DrdynvcClient::new().with_dynamic_channel(display_control_client())
+pub(super) fn build_drdynvc(audio: RdpsndDvc) -> DrdynvcClient {
+    DrdynvcClient::new().with_dynamic_channel(display_control_client()).with_dynamic_channel(audio)
 }
 
 /// 造 DisplayControl 客户端；单独成函数是为了单测能直接检查 `ready()` 状态。
@@ -52,13 +56,30 @@ mod tests {
     const TEST_MONITOR_FACTOR_A: u32 = 3840;
     /// 同上，纵向系数。
     const TEST_MONITOR_FACTOR_B: u32 = 2400;
+    /// 测试声音通道容量：只验证注册，不需要真实回放。
+    const TEST_AUDIO_CAPACITY: usize = 1;
+
+    /// 造一个可注册的声音客户端；接收端立即丢弃，测试里不看数据。
+    fn test_audio_client() -> RdpsndDvc {
+        let (tx, _rx) = tokio::sync::mpsc::channel(TEST_AUDIO_CAPACITY);
+        RdpsndDvc::new(Box::new(super::super::audio::AudioBackend::new(tx)))
+    }
 
     #[test]
     fn drdynvc_carries_display_control_client() {
-        let drdynvc = build_drdynvc();
+        let drdynvc = build_drdynvc(test_audio_client());
         assert!(
             drdynvc.has_registered_dvc::<DisplayControlClient>(),
             "DRDYNVC 必须已挂 DisplayControl，否则缩放请求不会下发"
+        );
+    }
+
+    #[test]
+    fn drdynvc_carries_audio_client() {
+        let drdynvc = build_drdynvc(test_audio_client());
+        assert!(
+            drdynvc.has_registered_dvc::<RdpsndDvc>(),
+            "DRDYNVC 必须已挂声音客户端，否则远端不会开 AUDIO_PLAYBACK_DVC"
         );
     }
 
