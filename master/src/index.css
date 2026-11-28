@@ -1641,10 +1641,11 @@ svg {
 /* 并排字段行：行内相邻的 `.field` 不叠加纵向间距，行距由容器自身的 gap 提供。
    根因：`.field + .field` 的 13px 只服务纵向堆叠，但并排容器里的两个 `.field` 仍是相邻兄弟，
    会被这条规则命中，把右侧的 label / 输入框 / 下拉框 / 按钮组整体下推 13px，两侧就对不齐了。
-   这里用属性选择器一次性覆盖所有以 -row 结尾的行容器（field-row、payload-choice-row 等），
+   这里用属性选择器一次性覆盖所有以 -row / -grid 结尾的并排容器（field-row、mcp-form-grid、memory-form-grid 等），
    以后新增弹窗不会再踩同一个坑。
    权重 (0,3,0) 高于 `.field + .field`，不受规则先后顺序影响。 */
-[class*="-row"] > .field + .field {
+[class*="-row"] > .field + .field,
+[class*="-grid"] > .field + .field {
   margin-top: 0;
 }
 
