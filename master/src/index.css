@@ -304,7 +304,10 @@ svg {
   background: #d83b3b;
   color: #fff;
 }
-/* 标题栏智能助手开关：开启时用强调色，与右侧窗口三键区分 */
+/* 标题栏智能助手开关：静默态与窗口三键同灰阶（#4a5768），开启态才用强调色 */
+.win-btn.ai-toggle {
+  color: #4a5768;
+}
 .win-btn.ai-toggle.is-on {
   color: var(--accent);
   background: var(--accent-soft);

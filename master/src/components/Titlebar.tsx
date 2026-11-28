@@ -97,7 +97,7 @@ export function Titlebar({
           title={aiOpen ? "收起智能助手" : "展开智能助手"}
           onClick={onToggleAi}
         >
-          <IconSparkle className="i-16" />
+          <IconSparkle className="i-18" />
         </button>
         {/* Windows 三键：关闭键 hover 必需变红（原型 .win-btn.close:hover） */}
         <div className="win-controls">
