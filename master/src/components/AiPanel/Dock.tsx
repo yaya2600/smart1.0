@@ -2,7 +2,7 @@
 //!
 //! B12 命名统一：面板标题「智能助手」、齿轮入口「模型设置」。
 //! 页签固定四项：对话 / 概览 / 蒸馏 / 长期记忆。
-//! 双击标题复位宽度，等价于回到默认 420 px。
+//! 双击标题复位宽度，等价于回到默认 240 px。
 
 import { IconBrandMark, IconSliders, IconWinMax, IconWinMin } from "../icons.tsx";
 import { Button } from "../ui/button";
@@ -51,7 +51,7 @@ export function Dock(props: DockProps) {
         <div
           className="ai-panel-dock-title"
           onDoubleClick={props.onResetWidth}
-          title="双击复位为 420 px"
+          title="双击复位为 240 px"
         >
           <IconBrandMark style={{ width: 14, height: 14, borderRadius: 4 }} />
           <span>智能助手</span>

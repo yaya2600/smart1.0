@@ -1,17 +1,17 @@
 /**
  * 右侧 AI 面板的持久化状态。
  *
- * 面板宽度、展开态、全屏态、活动条高度都落在 localStorage 的 `ui.aiPanel` 里；
+ * 面板宽度、展开态、全屏态、活动条高度都落在 localStorage 的 `ui.aiPanel.v2` 里；
  * 前端任何组件要读面板状态都走本模块，避免各页面自己拼 key。
  */
 
 /** localStorage 键名；改这里会丢掉用户已保存的面板布局。 */
-export const AI_PANEL_STORAGE_KEY = "ui.aiPanel";
+export const AI_PANEL_STORAGE_KEY = "ui.aiPanel.v2";
 
-/** 默认宽度 420 px：能放下对话气泡与工具卡片，又不会挤掉主工作区。 */
-export const AI_PANEL_DEFAULT_WIDTH = 420;
-/** 最窄 360 px：再窄工具卡片的参数表就要横向滚动。 */
-export const AI_PANEL_MIN_WIDTH = 360;
+/** 默认宽度 240 px：用户要求右侧只留窄栏，主工作区优先。 */
+export const AI_PANEL_DEFAULT_WIDTH = 240;
+/** 最窄 200 px：再窄工具卡片标题就换行，失去可读性。 */
+export const AI_PANEL_MIN_WIDTH = 200;
 /** 最宽 720 px：再宽就接近全屏，用户应改用全屏态而不是继续拖。 */
 export const AI_PANEL_MAX_WIDTH = 720;
 /** 收起后只剩 48 px 竖条。 */
@@ -33,7 +33,7 @@ export interface AiPanelState {
   activityHeight: number;
 }
 
-/** 首次启动的默认状态：展开、非全屏、420 px、活动条收起。 */
+/** 首次启动的默认状态：展开、非全屏、240 px、活动条收起。 */
 export const AI_PANEL_DEFAULT_STATE: AiPanelState = {
   open: true,
   fullscreen: false,

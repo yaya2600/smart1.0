@@ -35,17 +35,15 @@ import { useBatchRuns } from "./useBatchRuns";
 import "../../remote/remote.css";
 
 export interface OverviewProps {
-  /** 行点击后打开详情抽屉（由 App 持有抽屉状态） */
-  onOpenDrawer: (row: SessionRecord) => void;
   /** 屏幕流 UDP 地址：内嵌桌面页需要它才知道往哪里订阅画面 */
   screenUdpEndpoint?: ScreenUdpEndpoint;
 }
 
 /** 会话总览页。 */
-export function Overview({ onOpenDrawer, screenUdpEndpoint }: OverviewProps) {
+export function Overview({ screenUdpEndpoint }: OverviewProps) {
   // 筛选与排序合并成一个对象，改动时整体替换以触发派生值重算。
   const [filter, setFilter] = useState<FilterState>(INITIAL_FILTER);
-  // 当前选中会话 ID（行高亮，仅 Agent 行有详情抽屉）
+  // 当前选中会话 ID（行高亮 + 表下活动窗口的展示对象）
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // 真实会话数据：sessions 是最近一次成功快照，error 非空时仍保留旧快照。
   const { sessions, error, loading, refresh } = useSessions();
@@ -149,10 +147,9 @@ export function Overview({ onOpenDrawer, screenUdpEndpoint }: OverviewProps) {
     }));
   };
 
-  // 打开某行详情：行点击既高亮本行，也把整行数据交给上层打开抽屉。
+  // 选中某行：只改高亮，详情在表下活动窗口展示；不再打开浮层抽屉。
   const openRow = (row: SessionRecord) => {
     setSelectedId(row.id);
-    onOpenDrawer(row);
   };
 
   const splitClass = dock.splitClass;
@@ -222,6 +219,7 @@ export function Overview({ onOpenDrawer, screenUdpEndpoint }: OverviewProps) {
             pickedRows={pickedRows}
             targets={rowSet.targets}
             selected={selection.selected}
+            selectedId={selectedId}
             connectedTargetId={dock.connectedTargetId}
             onEditRemote={(target) => remoteActions.setForm({ mode: "edit", target })}
             onDeleteRemote={remoteActions.setDeleteTarget}

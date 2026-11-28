@@ -55,6 +55,8 @@ export interface OverviewActivityProps {
   targets: RemoteTarget[];
   /** 批量选区键集合，远程目标键为 remote-<id> */
   selected: ReadonlySet<string>;
+  /** 当前高亮的会话 id；优先展示这一行，其次退回选区第一行 */
+  selectedId: string | null;
   /** 最近一次成功连接的目标 id；用来说明远程目标是否已有会话 */
   connectedTargetId: number | null;
   /** 远程目标「编辑」 */
@@ -79,6 +81,7 @@ export function OverviewActivity({
   pickedRows,
   targets,
   selected,
+  selectedId,
   connectedTargetId,
   onEditRemote,
   onDeleteRemote,
@@ -96,8 +99,8 @@ export function OverviewActivity({
     writePref(COLLAPSED_STORAGE_KEY, collapsed ? "1" : "0");
   }, [collapsed]);
 
-  // 优先级：Agent 会话（表格顺序第一行）→ 选区中的远程目标；两者都没有就显示占位。
-  const agent = pickedRows[0] ?? null;
+  // 优先级：当前高亮行 → 选区中的远程目标 → 表格顺序第一行；都没有就显示占位。
+  const agent = pickedRows.find((row) => row.id === selectedId) ?? pickedRows[0] ?? null;
   const target = agent === null ? firstSelectedTarget(targets, selected) : null;
   const view: ActivityView =
     agent !== null

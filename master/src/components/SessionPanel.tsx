@@ -71,12 +71,13 @@ export function SessionRow({
       data-os={row.os}
       data-status={row.status}
       onClick={(event) => {
-        // 单击只挪选区：多选后要批量操作，不能顺手把会话打开
+        // 单击同时挪选区和高亮：表下活动窗口立刻展示这台主机的详情。
+        // Ctrl / Shift 仍走原多选语义，批量区间不受影响。
         onPick(row.id, event.ctrlKey || event.metaKey, event.shiftKey);
+        onOpen(row);
       }}
       // 右键只上抛事件：preventDefault 与菜单定位归父级，行组件保持无状态
       onContextMenu={onContextMenu ? (event) => onContextMenu(row, event) : undefined}
-      onDoubleClick={() => onOpen(row)}
       onKeyDown={(event) => {
         // 键盘保持原型语义：Enter / Space 打开会话
         if (event.key === "Enter" || event.key === " ") {

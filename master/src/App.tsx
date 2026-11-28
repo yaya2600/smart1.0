@@ -18,8 +18,6 @@ import { Payloads } from "./pages/Payloads";
 import { Logs } from "./pages/Logs";
 import { Loot } from "./pages/Loot";
 import SettingsPage from "./pages/settings";
-import { SessionDrawer } from "./components/SessionDrawer";
-import type { SessionRecord } from "./lib/sessionTypes";
 import { useServerStatus, type ServerStatus } from "./lib/useServerStatus";
 import { APP_DISPLAY_VERSION } from "./lib/version";
 import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
@@ -138,14 +136,8 @@ function AppShell() {
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   // 窄屏（≤820px）侧栏浮层是否打开
   const [mobileOpen, setMobileOpen] = useState(false);
-  // 详情抽屉中的会话；null 表示抽屉关闭
-  const [drawerRow, setDrawerRow] = useState<SessionRecord | null>(null);
-  // 交互终端的目标 agent id：从抽屉「打开控制台」带入；空串表示未指定
-  const [terminalAgentId, setTerminalAgentId] = useState<string>("");
-  // 文件传输页的目标 agent id：从抽屉「文件传输」带入；空串表示未指定
-  const [filesAgentId, setFilesAgentId] = useState<string>("");
-  // 屏幕监控页的目标 agent id：从抽屉「屏幕监控」带入；空串表示未指定
-  const [screenAgentId, setScreenAgentId] = useState<string>("");
+  // 深链页（/terminal /files /screen）保留路由但不再从列表携带目标：
+  // 选中主机后的详情与操作全部在首页活动窗口完成，不再开详情抽屉。
   // 核心服务实时状态：健康检查 + 监听器，8 秒一轮
   const status = useServerStatus();
   // 屏幕流 UDP 端点：从健康检查的 screen_udp_port / screen_udp_host 归一化。
@@ -212,36 +204,6 @@ function AppShell() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mobileOpen]);
 
-  // 关闭详情抽屉
-  const closeDrawer = useCallback(() => setDrawerRow(null), []);
-
-  // 从会话抽屉进入交互终端：带上 agent id 并跳转
-  const openTerminal = useCallback(
-    (row: SessionRecord) => {
-      setTerminalAgentId(row.id);
-      navigate("/terminal");
-    },
-    [navigate],
-  );
-
-  // 从会话抽屉进入文件传输：带上 agent id 并跳转
-  const openFiles = useCallback(
-    (row: SessionRecord) => {
-      setFilesAgentId(row.id);
-      navigate("/files");
-    },
-    [navigate],
-  );
-
-  // 从会话抽屉进入屏幕监控：带上 agent id 并跳转
-  const openScreen = useCallback(
-    (row: SessionRecord) => {
-      setScreenAgentId(row.id);
-      navigate("/screen");
-    },
-    [navigate],
-  );
-
   // 侧栏导航点击：跳转对应路由
   const handleNavigate = useCallback(
     (key: string) => {
@@ -274,19 +236,14 @@ function AppShell() {
             <Routes>
               <Route
                 path="/"
-                element={<Overview onOpenDrawer={setDrawerRow} screenUdpEndpoint={screenUdpEndpoint} />}
+                element={<Overview screenUdpEndpoint={screenUdpEndpoint} />}
               />
               {/* 旧远程深链：SSH/RDP 已并入会话总览，旧链接重定向回统一列表 */}
               <Route path="/remote" element={<Navigate to="/" replace />} />
-              {/* 交互终端：从会话抽屉进入，侧栏无对应项 */}
-              <Route path="/terminal" element={<Terminal initialAgentId={terminalAgentId} />} />
-              {/* 文件传输：本地 / 远端双栏 + 传输历史，从会话抽屉进入 */}
-              <Route path="/files" element={<Files initialAgentId={filesAgentId} />} />
-              {/* 屏幕监控：订阅 agent 的 H.264 实时桌面，从会话抽屉进入 */}
-              <Route
-                path="/screen"
-                element={<Screen initialAgentId={screenAgentId} screenUdpEndpoint={screenUdpEndpoint} />}
-              />
+              {/* 深链页保留：侧栏无入口，首页工作台承担日常操作 */}
+              <Route path="/terminal" element={<Terminal initialAgentId="" />} />
+              <Route path="/files" element={<Files initialAgentId="" />} />
+              <Route path="/screen" element={<Screen initialAgentId="" screenUdpEndpoint={screenUdpEndpoint} />} />
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               <Route path="/payloads" element={<Payloads />} />
@@ -303,14 +260,6 @@ function AppShell() {
         <AiPanel />
       </div>
       <StatusBar status={status} onOpenLogs={() => handleNavigate("logs")} />
-      {/* 详情抽屉挂在 .app 内、状态栏之后 */}
-      <SessionDrawer
-        row={drawerRow}
-        onClose={closeDrawer}
-        onOpenTerminal={openTerminal}
-        onOpenFiles={openFiles}
-        onOpenScreen={openScreen}
-      />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}
       {mobileOpen ? (
         <div className="nav-scrim" aria-hidden="true" onClick={() => setMobileOpen(false)} />

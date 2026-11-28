@@ -3093,3 +3093,13 @@ test result: ok · 29.87s
   - 行数（非空）：`Workbench` 222、`AgentPane` 70、`ProcessPanel` 164、`useDockController` 140、`useRowActions` 215、`overview/index` 268、`Terminal` 206、`Screen` 297、`FileBrowser` 163、`TerminalHeader` 118、`TerminalFooter` 57、`terminalText` 102、`workbenchTabs` 88、`ProcessListDialog` 60，全部 ≤300。
   - 验收：`tsc --noEmit` 0 错；`node --experimental-strip-types --test "src/lib/*.test.ts"` 396 通过 / 0 失败；`vite build` 成功；裸 `cargo check` 通过。手工回归项见下条。
   - 手工回归清单：Agent 四页切换不丢状态、终端缓冲保持、画面出帧、鼠标偏移与修饰键正常、`Ctrl+Shift+F` 全屏、切标签不重连；关 Agent 标签不发停机；隐藏页不推流 / 不轮询（`Ctrl+L` 不互相清屏、隐藏桌面自动退出键鼠接管）；SSH 两标签、RDP 画面占满；右键四项（终端 / 桌面 / 文件 / 进程管理）都落同一工作台、进程不再弹窗；会话表右键「结束 / 卸载 / 编辑 / 删除」仍正常。
+
+- 第 134 轮落地（2026-11-28）：布局实测收口（用户四条硬指令）。
+  - 左栏展开宽度锁 120px：`.nav-item` 字号 12px、行高 34px、内边距 0 5px、图标间距 6px；`.nav-badge` 缩到 14px 方框、8.5px 字号，保证「会话总览 / 监听管理 / 载荷生成 / 抓取结果 / 运行日志 / 系统设置」六字不折行；收起态仍 56px 只留图标。
+  - AI 栏默认 240px：`lib/panel.ts` 存储键升到 `ui.aiPanel.v2`，默认 240、下限 200；底栏两个下拉合并为单个胶囊「供应商 · 模型」，值编码 `providerId|modelName`，先写供应商再写模型，无模型时显示「无可用模型」并禁用。
+  - 会话表左键单击即选中并刷新下方活动窗口（`OverviewActivity` 新增 `selectedId`，优先展示选中行）；双击处理删除，避免与单击重复触发。
+  - 打开会话改为工作台整层覆盖表格：`.overview-split` 定位容器 + `.overview-dock` 绝对定位铺满 + `.overview-split.is-dock .overview-dock { display:flex }`；不再压窄主列表，`.is-full` 仍抬成整窗层。
+  - 退役：`master/src/components/SessionDrawer.tsx` 零引用，整文件删除；临时补丁脚本与 `ComposerToolbar.tsx.bak` 一并清理。
+  - 偏差（相对第 120 轮设计稿）：`sessionTabs.ts` 实际落在 `lib/workbenchTabs.ts`（`subTabsFor / clampSubTab / sessionLabel`）；⑤ 文件两态未抽 `RemoteFilePane`，Agent 走 `FileBrowser embedded`、SSH 走 `SftpPane`，外观靠同一套列宽与工具条对齐。
+  - 验收：`pnpm exec tsc --noEmit` 0 错；`node --experimental-strip-types --test "src/lib/*.test.ts"` 396 通过 / 0 失败；`pnpm exec vite build` 成功（仅既有 chunk 体积与动态导入警告）；release 构建通过：`pnpm tauri build --no-bundle` 连续两次成功（2m27s / 2m31s），产物 `D:\claude\smart1.0\target\release\SmartLink.exe`，启动 `--profile profiles/havoc.yaotl` 正常出窗。
+  - 真机截图核对（2026-11-28，release 版）：左栏 120px 六项「会话总览 / 监听管理 / 载荷生成 / 抓取结果 / 运行日志 / 系统设置」全部完整无省略号；AI 栏展开 240px，底栏「未配置模型」下拉与「发送」按钮同一行，无上下文来源条、无首次配置块；会话表头「全部会话 / Windows / Linux / SSH / RDP」与「仅在线」同排一行。

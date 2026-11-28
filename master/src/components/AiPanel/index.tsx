@@ -1,6 +1,6 @@
 //! 右侧 AI 面板外壳：宽度拖拽、收起竖条、全屏页签、上下文采集与工具活动条。
 //!
-//! 状态全部走 `lib/panel.ts`：默认 420 px、范围 360–720、收起 48 px、
+//! 状态全部走 `lib/panel.ts`：默认 240 px、范围 200–720、收起 48 px、
 //! 活动条 28 / 160 两档。组件不直接读写 localStorage，也不发任何网络请求。
 //!
 //! 对外只暴露默认导出、无 props；App 在 `.shell` 内渲染它。
@@ -108,7 +108,7 @@ export default function AiPanel() {
     resizeAnchor.current = null;
   };
 
-  /** 双击标题复位到默认 420 px。 */
+  /** 双击标题复位到默认 240 px。 */
   const resetWidth = () => {
     setState(saveAiPanelState({ width: AI_PANEL_DEFAULT_WIDTH }));
   };

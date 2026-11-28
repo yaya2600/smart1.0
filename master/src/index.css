@@ -78,7 +78,7 @@
   --r-sm: 8px;
   --r-md: 10px;
   --r-lg: 14px;
-  --sidebar-w: 244px;
+  --sidebar-w: 120px;
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", monospace;
   --sans:
     "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
@@ -326,7 +326,8 @@ svg {
   min-height: 0;
   background: var(--surface);
   border-right: 1px solid var(--line);
-  padding: 14px 12px 12px;
+  /* 用户要求展开态也压到 120px：6px 内边距刚好容下图标 + 徽章 */
+  padding: 10px 6px 8px;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
@@ -346,15 +347,15 @@ svg {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   width: 100%;
-  height: 38px;
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 4px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
   color: #41506a;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   text-align: left;
   text-decoration: none;
@@ -384,7 +385,7 @@ svg {
 .nav-item.is-active::before {
   content: "";
   position: absolute;
-  left: -12px;
+  left: -6px;
   top: 9px;
   bottom: 9px;
   width: 3px;
@@ -399,16 +400,21 @@ svg {
   text-overflow: ellipsis;
 }
 .nav-badge {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
   flex: none;
-  min-width: 19px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 5px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 2px;
+  border-radius: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 8.5px;
+  line-height: 1;
   font-weight: 600;
   color: #5d6e85;
   background: var(--surface-3);
@@ -419,7 +425,7 @@ svg {
 }
 .sidebar-bottom {
   margin-top: auto;
-  padding-top: 12px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -436,7 +442,7 @@ svg {
 .content {
   flex: 1;
   min-height: 0;
-  padding: 16px 18px 16px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
 }
@@ -572,9 +578,9 @@ svg {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 14px 18px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--line);
 }
 .panel-title {
@@ -672,8 +678,8 @@ svg {
   display: flex;
   align-items: center;
   gap: 7px;
-  /* 工具区固定「仅在线 + 搜索 + + 会话」三件：搜索框定宽 168px，不参与伸缩 */
-  width: 168px;
+  /* 工具区固定「仅在线 + 搜索 + + 会话」三件：搜索框定宽 140px，不参与伸缩 */
+  width: 140px;
   height: 32px;
   padding: 0 9px;
   background: var(--surface-2);
@@ -700,6 +706,11 @@ svg {
   background: transparent;
   box-shadow: none;
   outline: 0;
+}
+.search-box:focus-within {
+  /* 点击搜索框不再变换边框颜色，避免出现一圈浅色描边 */
+  border-color: var(--line-strong);
+  box-shadow: none;
 }
 .search-box input::placeholder {
   color: #6b7a90;
@@ -1689,13 +1700,13 @@ svg {
 }
 @media (max-width: 1100px) {
   :root {
-    --sidebar-w: 76px;
+    --sidebar-w: 56px;
   }
   .nav-collapse {
     display: none;
   }
   .sidebar {
-    padding: 14px 10px 12px;
+    padding: 8px 4px;
     align-items: stretch;
   }
   .nav {
@@ -1704,7 +1715,7 @@ svg {
   }
   .nav-item {
     justify-content: center;
-    height: 42px;
+    height: 34px;
     padding: 0;
   }
   .nav-item .nav-text,
@@ -1712,9 +1723,9 @@ svg {
     display: none;
   }
   .nav-item.is-active::before {
-    left: -10px;
-    top: 11px;
-    bottom: 11px;
+    left: -4px;
+    top: 9px;
+    bottom: 9px;
   }
   .sidebar-bottom {
     width: 100%;
@@ -1958,17 +1969,17 @@ svg {
 }
 @media (min-width: 1101px) {
   .app.is-collapsed {
-    --sidebar-w: 76px;
+    --sidebar-w: 56px;
   }
   .app.is-collapsed .sidebar {
-    padding: 14px 10px 12px;
+    padding: 8px 4px;
   }
   .app.is-collapsed .nav {
     margin-top: 2px;
   }
   .app.is-collapsed .nav-item {
     justify-content: center;
-    height: 42px;
+    height: 34px;
     padding: 0;
   }
   .app.is-collapsed .nav-item .nav-text,
@@ -1976,9 +1987,9 @@ svg {
     display: none;
   }
   .app.is-collapsed .nav-item.is-active::before {
-    left: -10px;
-    top: 11px;
-    bottom: 11px;
+    left: -4px;
+    top: 9px;
+    bottom: 9px;
   }
   .app.is-collapsed .sidebar-bottom {
     width: 100%;
@@ -5554,6 +5565,7 @@ svg {
 }
 /* ── 统一列表：会话与 SSH / RDP 同表，右侧会话坞就地开终端 / 桌面 ── */
 .overview-split {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
@@ -5565,16 +5577,25 @@ svg {
   display: flex;
   flex-direction: column;
 }
-/* 打开会话坞：主列表收窄，终端 / 画面占 44% 宽，键鼠操作时列表仍可见 */
+/* 打开会话坞：工作台整层覆盖表格，关闭即回到列表；
+   不再压窄主列表，避免表格列被挤成两行 */
 .overview-split.is-dock {
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 44%);
+  grid-template-columns: minmax(0, 1fr);
 }
 .overview-dock {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
   min-width: 0;
   min-height: 0;
+  display: none;
   flex-direction: column;
-  border-left: 1px solid var(--line);
+  border-left: 0;
   background: var(--surface);
+}
+/* 只有打开会话坞时才铺满覆盖层，否则 dock 不占位、不拦截点击 */
+.overview-split.is-dock .overview-dock {
+  display: flex;
 }
 /* ── 统一工作台外壳：一级标签 36px + 二级标签 32px + 内容 + 状态条 24px ── */
 .workbench {
@@ -5769,17 +5790,18 @@ svg {
 }
 .overview-split.is-full .overview-dock {
   border-left: 0;
+  display: flex;
 }
 
-/* 窄屏 / 分栏太挤：改为上下堆叠，列表在上、会话坞在下 */
+/* 窄屏同样覆盖：工作台铺满内容区，不做上下分栏 */
 @media (max-width: 1100px) {
   .overview-split.is-dock {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(220px, 46vh) minmax(260px, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
   .overview-split.is-dock .overview-dock {
     border-left: 0;
-    border-top: 1px solid var(--line);
+    border-top: 0;
   }
   .overview-split.is-full {
     grid-template-rows: minmax(0, 1fr);
