@@ -308,9 +308,9 @@ svg {
 .win-btn.ai-toggle {
   color: #4a5768;
 }
+/* 开启态只换字色，不铺底色：四键保持同一平面，避免标题栏出现一块蓝底 */
 .win-btn.ai-toggle.is-on {
   color: var(--accent);
-  background: var(--accent-soft);
 }
 .nav-toggle {
   display: none;
