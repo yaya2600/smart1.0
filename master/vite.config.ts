@@ -3,8 +3,27 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+/**
+ * 生成界面可读的构建时间戳（北京时间）。
+ * 目的：状态栏显示“这个 exe 是哪次构建的”，避免旧二进制冒充新界面。
+ */
+function buildStamp(): string {
+  return new Date().toLocaleString("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  define: {
+    // 构建期常量：每次 pnpm build / tauri build 都会刷新。
+    __BUILD_STAMP__: JSON.stringify(buildStamp()),
+  },
   // Tauri 约定：不清屏、固定端口、暴露 TAURI_ 前缀环境变量
   clearScreen: false,
   envPrefix: ["TAURI_"],
