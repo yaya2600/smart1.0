@@ -125,7 +125,7 @@
   background: var(--accent-soft);
 }
 .skills-item-name {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 650;
   color: var(--text);
   overflow: hidden;
@@ -133,11 +133,11 @@
   white-space: nowrap;
 }
 .skills-item-meta {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
 }
 .skills-item-time {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -164,7 +164,7 @@
 .skills-textarea {
   min-height: 420px;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 1.55;
   resize: vertical;
 }
@@ -183,7 +183,7 @@
 .mcp-textarea {
   min-height: 96px;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   resize: vertical;
 }
 .mcp-list {
@@ -222,18 +222,18 @@
 }
 .mcp-row-detail {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   overflow-wrap: anywhere;
 }
 .mcp-row-error {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--red);
   overflow-wrap: anywhere;
 }
 .mcp-toolcount {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -247,7 +247,7 @@
   border-radius: 5px;
   background: var(--surface-3);
   color: var(--text-2);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -295,3 +295,4 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+

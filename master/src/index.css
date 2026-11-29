@@ -783,7 +783,7 @@ svg {
   align-items: center;
   justify-content: center;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
@@ -942,7 +942,7 @@ svg {
   border-bottom: 1px solid var(--line);
   /* 滚动时用投影补一条实线：部分 Chromium 版本下 sticky 表头的 border 会随内容滚走 */
   box-shadow: 0 1px 0 var(--line);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 650;
   letter-spacing: 0.05em;
   color: var(--text-3);
@@ -1126,7 +1126,7 @@ svg {
   height: 21px;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -1154,10 +1154,10 @@ svg {
   min-height: 246px;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 6px;
-  /* 底部多留 6vh：视觉重心略高于几何中心，长表格切空态时不显得塌 */
-  padding: 26px 26px calc(26px + 6vh);
+  /* 垂直重心压到 12vh：空态是引导而不是占位，主标题落在视觉上三分之一处 */
+  padding: 12vh 26px 26px;
   text-align: center;
 }
 .table-wrap.is-empty .empty {
@@ -1167,8 +1167,8 @@ svg {
   display: none;
 }
 .empty-icon {
-  width: 56px;
-  height: 56px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -1178,7 +1178,7 @@ svg {
 }
 .empty h3 {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
   line-height: 1.35;
   color: var(--text);
@@ -1186,9 +1186,9 @@ svg {
 .empty p {
   margin: 0;
   max-width: 460px;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.6;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .empty > button,
 .empty .actions {
@@ -1295,7 +1295,7 @@ svg {
   padding: 0 13px;
   background: var(--surface);
   border-top: 1px solid var(--line);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
   z-index: 20;
@@ -1436,7 +1436,7 @@ svg {
   height: 19px;
   padding: 0 6px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
 }
 .status-pill.is-active {
@@ -1458,7 +1458,7 @@ svg {
 }
 .drawer-section h3 {
   margin: 0 0 10px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   letter-spacing: 0.13em;
   text-transform: uppercase;
@@ -1509,7 +1509,7 @@ svg {
 .action-primary .shortcut {
   margin-left: 4px;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   opacity: 0.72;
 }
 .action-grid {
@@ -2117,7 +2117,7 @@ svg {
   .files-table th,
   .transfer-table th,
   .task-table th {
-    font-size: 11px;
+    font-size: var(--fs-2xs);
   }
 }
 @media (max-width: 640px) {
@@ -2224,7 +2224,7 @@ svg {
   border-radius: 999px;
 }
 .term-agent-label {
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   letter-spacing: 0.05em;
   color: var(--text-3);
@@ -2234,7 +2234,7 @@ svg {
 .term-badge {
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -2545,7 +2545,7 @@ svg {
   height: 20px;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -2754,7 +2754,7 @@ svg {
 .pager-info {
   white-space: nowrap;
   line-height: 1;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-variant-numeric: tabular-nums;
 }
 .pager-size {
@@ -2923,7 +2923,7 @@ svg {
   text-align: left;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 650;
   letter-spacing: 0.05em;
   color: var(--text-3);
@@ -3078,7 +3078,7 @@ svg {
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -3542,7 +3542,7 @@ svg {
   padding: 0 14px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   letter-spacing: 0.07em;
   color: var(--table-th);
@@ -3769,7 +3769,7 @@ svg {
   padding: 0 14px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   letter-spacing: 0.07em;
   color: var(--table-th);
@@ -4654,7 +4654,7 @@ svg {
   height: 20px;
   padding: 0 8px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   white-space: nowrap;
   background: var(--surface-3);
@@ -4752,7 +4752,7 @@ svg {
   border-radius: 999px;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--text-3);
 }
 .knowledge-empty {
@@ -5256,7 +5256,7 @@ svg {
   height: 18px;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -5275,7 +5275,7 @@ svg {
 /* 级别徽章：等宽小字，颜色与行级一致 */
 .events-level {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   letter-spacing: 0.03em;
   white-space: nowrap;
@@ -5466,7 +5466,7 @@ svg {
   height: 19px;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -5714,7 +5714,7 @@ svg {
 }
 .system-heading {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   font-weight: 650;
   letter-spacing: 0.08em;
   color: var(--text-3);
@@ -5939,7 +5939,7 @@ svg {
   border-top: 1px solid var(--line);
   overflow: hidden;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--text-3);
 }
 .workbench-status-address {
@@ -6262,3 +6262,4 @@ svg {
     scroll-behavior: auto !important;
   }
 }
+

@@ -6,6 +6,7 @@
 // 选区口径：行首复选框负责批量选择，行本身负责打开详情抽屉，两者互不干扰；
 // Ctrl / Shift 多选规则由 useBatchSelection 提供，这里只把事件原样上交。
 import { IconDownload, IconInbox, IconTrash } from "../../components/icons";
+import { Button } from "../../components/ui/button";
 import { formatBytes } from "../../lib/payloadFormat";
 import { formatDateTime } from "../../lib/timeFormat";
 import { kindLabel, type LootItem } from "../../lib/lootApi";
@@ -33,6 +34,8 @@ export interface LootTableProps {
   onDelete: (item: LootItem) => void;
   /** 行内另存：落到系统下载目录 */
   onSave: (item: LootItem) => void;
+  /** 空态手动重新取数 */
+  onRefresh: () => void;
 }
 
 /** 抓取结果表格。 */
@@ -46,6 +49,7 @@ export function LootTable({
   onToggleAll,
   onDelete,
   onSave,
+  onRefresh,
 }: LootTableProps) {
   // 空态与表格互斥，沿用 .table-wrap.is-empty 的现有规则
   const isEmpty = rows.length === 0;
@@ -166,6 +170,13 @@ export function LootTable({
             ? "正在向 core 读取 loot 索引，稍候即可浏览。"
             : "Agent 回传的下载文件与凭据会按抓取时间列在这里。"}
         </p>
+        {loading ? null : (
+          <div className="actions">
+            <Button variant="soft" type="button" onClick={onRefresh}>
+              刷新列表
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );

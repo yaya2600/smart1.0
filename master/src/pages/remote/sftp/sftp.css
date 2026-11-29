@@ -104,7 +104,7 @@
   padding: 6px 8px;
   border-top: 1px solid var(--line);
   background: var(--surface-2);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 .sftp-progress-text {
@@ -138,5 +138,6 @@
 .sftp-editor-meta {
   margin: 0;
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
+

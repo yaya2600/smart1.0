@@ -84,9 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ④ Win+R → notepad → 回车。
     send_combo(&connection, "MetaLeft", "KeyR").await?;
     tokio::time::sleep(Duration::from_millis(800)).await;
-    connection
-        .send_input(&[RdpInputEvent::Text { text: "notepad".to_owned() }])
-        .await?;
+    connection.send_input(&[RdpInputEvent::Text { text: "notepad".to_owned() }]).await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
     send_key(&connection, "Enter").await?;
     tokio::time::sleep(NOTEPAD_READY_WAIT).await;
@@ -147,10 +145,7 @@ async fn send_combo(
 }
 
 /// 发一次单键按下/抬起。
-async fn send_key(
-    connection: &RdpConnection,
-    key: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn send_key(connection: &RdpConnection, key: &str) -> Result<(), Box<dyn std::error::Error>> {
     connection
         .send_input(&[
             RdpInputEvent::Key { code: key.to_owned(), pressed: true },
@@ -160,4 +155,3 @@ async fn send_key(
     tokio::time::sleep(KEY_STEP_WAIT).await;
     Ok(())
 }
-

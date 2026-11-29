@@ -97,7 +97,7 @@
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   cursor: pointer;
 }
@@ -130,7 +130,7 @@
   flex-direction: column;
   gap: 12px;
   padding: 10px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
 }
 
@@ -155,7 +155,7 @@
   border: 0;
   background: transparent;
   color: var(--text-2);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   text-align: left;
   cursor: pointer;
 }
@@ -176,12 +176,12 @@
   align-items: center;
   gap: 7px;
   height: 24px;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--text-2);
 }
 .ai-activity-name {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   color: var(--text);
 }
 .ai-activity-meta {
@@ -227,7 +227,7 @@
   border: 1px solid var(--accent-line);
   border-radius: var(--r-sm);
   background: var(--accent-soft);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 .ai-attached-title {
   font-weight: 650;
@@ -268,12 +268,12 @@
 }
 .ai-kv dt {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
 }
 .ai-kv dd {
   margin: 0;
   color: var(--text);
-  font-size: 11px;
+  font-size: var(--fs-2xs);
   overflow-wrap: anywhere;
 }
 .ai-note {
@@ -282,6 +282,7 @@
   border-radius: var(--r-sm);
   background: var(--surface-2);
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   line-height: 1.6;
 }
+

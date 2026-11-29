@@ -264,6 +264,7 @@ export function Loot() {
         onToggleAll={selection.toggleAll}
         onDelete={(item) => setDeleteTarget(item)}
         onSave={(item) => void handleSaveOne(item)}
+        onRefresh={handleRefresh}
       />
 
       {/* 面板脚：总数 / 本页条数 / 分页 */}

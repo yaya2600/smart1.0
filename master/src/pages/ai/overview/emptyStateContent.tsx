@@ -2,10 +2,11 @@
 // 返回纯数据（含 JSX 按钮），主组件只负责渲染，不再堆叠 if 分支。
 // 这里只生成纯数据与按钮节点，不引入任何状态或请求。
 import type { Dispatch, SetStateAction } from "react";
+import { Link } from "react-router-dom";
 import { Button } from "../../../components/ui/button";
 import type { FilterState } from "../../../lib/sessionFilter";
 import { INITIAL_FILTER } from "../../../lib/sessionFilter";
-import { IconInbox, IconPlus, IconWarning } from "../../../components/icons";
+import { IconInbox, IconPlus, IconSliders, IconWarning } from "../../../components/icons";
 import type { EmptyStateView } from "./EmptyState";
 import { summarizeError } from "./helpers";
 
@@ -50,7 +51,7 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       // 加载态不提供操作按钮，避免用户在数据未到时误触。
       title: "正在读取会话",
       detail: "正在读取真实会话数据，请稍候。",
-      action: null,
+      actions: [],
       foot: "加载中…",
       isError: false,
     };
@@ -63,11 +64,11 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       title: "无法加载会话",
       detail: "请稍后重试：" + summarizeError(error),
       // 重试只重新拉取列表，不改变当前筛选条件。
-      action: (
-        <Button variant="soft" onClick={() => void refresh()}>
+      actions: [
+        <Button key="retry" variant="soft" onClick={() => void refresh()}>
           重试
-        </Button>
-      ),
+        </Button>,
+      ],
       foot: "加载失败",
       isError: true,
     };
@@ -77,15 +78,21 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
     return {
       icon: <IconInbox className={EMPTY_ICON_CLASS} />,
       // 无会话态沿用普通收件箱图标，语气保持中性。
-      title: "暂无会话",
-      detail: "可以先新建一个 SSH / RDP 会话，或等待 agent 回连（列表每 3 秒自动刷新）。",
-      // 空表时「新建会话」是唯一能立刻见效的动作，放主按钮；轮询仍在后台继续。
-      action: (
-        <Button variant="primary" onClick={onCreateRemote}>
+      title: "还没有任何会话",
+      detail: "起一个监听器、生成载荷，等 agent 回连；也可以直接添加 SSH / RDP 会话。",
+      // 两个出口并列：直接加会话，或先去监听管理起监听器。
+      actions: [
+        <Button key="create" variant="primary" onClick={onCreateRemote}>
           <IconPlus className="i-14" />
           新建会话
-        </Button>
-      ),
+        </Button>,
+        <Button key="listeners" variant="soft" asChild>
+          <Link to="/listeners">
+            <IconSliders className="i-14" />
+            去监听管理
+          </Link>
+        </Button>,
+      ],
       foot: "暂无会话",
       isError: false,
     };
@@ -98,15 +105,11 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       title: "暂无在线会话",
       detail: "当前没有 agent 在线，历史会话 " + sessionCount + " 条已隐藏。",
       // 关闭仅在线开关即可恢复全部历史会话，不修改搜索关键词。
-      action: (
-        <Button
-          variant="soft"
-
-          onClick={() => setFilter((prev) => ({ ...prev, onlineOnly: false }))}
-        >
+      actions: [
+        <Button key="history" variant="soft" onClick={() => setFilter((prev) => ({ ...prev, onlineOnly: false }))}>
           显示历史会话
-        </Button>
-      ),
+        </Button>,
+      ],
       foot: "暂无在线会话",
       isError: false,
     };
@@ -119,11 +122,11 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
     title: "没有匹配的会话",
     detail: "调整筛选条件或搜索关键词后重试。",
     // 清除筛选回到初始值，包括搜索词、在线开关与分页偏移。
-    action: (
-      <Button variant="soft" onClick={() => setFilter(INITIAL_FILTER)}>
+    actions: [
+      <Button key="clear" variant="soft" onClick={() => setFilter(INITIAL_FILTER)}>
         清除筛选
-      </Button>
-    ),
+      </Button>,
+    ],
     // 页脚沿用简短摘要，避免在空态里重复整段说明。
     foot: "没有匹配的会话",
     isError: false,

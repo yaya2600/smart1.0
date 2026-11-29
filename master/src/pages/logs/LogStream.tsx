@@ -5,6 +5,7 @@
 // 滚动容器引用由页面持有，跟随到底与「跳到最新」都直接操作它。
 
 import type { RefObject } from "react";
+import { Button } from "../../components/ui/button";
 import { IconInbox } from "../../components/icons";
 import { parseLogLine, type LogRow } from "../../lib/logsApi";
 
@@ -22,6 +23,10 @@ export interface LogStreamProps {
   onScroll: () => void;
   /** 点击「跳到最新」：恢复跟随并滚到底 */
   onJumpLatest: () => void;
+  /** 没有日志文件时重新扫描 logs/ 目录 */
+  onReloadFiles: () => void;
+  /** 筛选为空时一次性清空搜索词与级别页签 */
+  onClearFilter: () => void;
 }
 
 export function LogStream({
@@ -31,6 +36,8 @@ export function LogStream({
   streamRef,
   onScroll,
   onJumpLatest,
+  onReloadFiles,
+  onClearFilter,
 }: LogStreamProps) {
   return (
     <div className="logs-body">
@@ -45,6 +52,17 @@ export function LogStream({
               ? "首次运行后日志会写到 exe 同级 logs/ 目录，落盘后自动出现在这里。"
               : "试试切换级别页签、清空搜索词，或等待新的日志输出。"}
           </p>
+          <div className="actions">
+            {fileCount === 0 ? (
+              <Button variant="soft" onClick={onReloadFiles}>
+                重新扫描
+              </Button>
+            ) : (
+              <Button variant="soft" onClick={onClearFilter}>
+                清除筛选
+              </Button>
+            )}
+          </div>
         </div>
       ) : (
         <pre ref={streamRef} className="mono logs-stream" aria-label="日志内容" onScroll={onScroll}>

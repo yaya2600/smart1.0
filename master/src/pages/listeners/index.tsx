@@ -274,6 +274,8 @@ export function Listeners() {
         onDelete={openDelete}
         onReloadTls={openReloadTls}
         onRetry={() => void refresh()}
+        onCreate={() => setCreateOpen(true)}
+        onClearFilter={() => setFilter("all")}
       />
 
       <footer className="panel-foot">

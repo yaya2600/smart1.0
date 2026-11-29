@@ -9,8 +9,8 @@ export interface EmptyStateView {
   title: string;
   /** 说明文案 */
   detail: string;
-  /** 可选操作按钮 */
-  action: ReactElement | null;
+  /** 可选操作按钮组；空态至少给一个可点动作，避免只有说明没有出口 */
+  actions: ReactElement[];
   /** 面板脚左侧摘要 */
   foot: string;
   /** 是否使用错误语义配色 */
@@ -32,7 +32,9 @@ export function EmptyStateBlock({ state, error }: EmptyStateBlockProps) {
       <div className="empty-icon">{state.icon}</div>
       <h3>{state.title}</h3>
       <p title={error ?? undefined}>{state.detail}</p>
-      {state.action}
+      {state.actions.length > 0 ? <div className="actions">{state.actions}</div> : null}
     </div>
   );
 }
+
+

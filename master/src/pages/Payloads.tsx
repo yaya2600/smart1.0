@@ -424,11 +424,32 @@ export function Payloads() {
                   ? "本机 Core 当前没有构建成功的载荷，点击「新建载荷」开始构建。"
                   : "切换筛选条件查看其他格式的载荷。"}
           </p>
-          {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
+          {/* 首次失败给重试；真正空表给新建；筛选为空给一键回全部。 */}
           {errorOnly ? (
             <Button variant="soft" type="button" onClick={() => void refresh()} disabled={refreshing}>
               重试
             </Button>
+          ) : null}
+          {!errorOnly && !loading ? (
+            <div className="actions">
+              {filter === "all" ? (
+                <Button
+                  variant="primary"
+                  type="button"
+                  onClick={() => {
+                    // 重查一次能力：用户可能刚装好 zig，不必重启程序
+                    refreshCapabilities();
+                    setBuildOpen(true);
+                  }}
+                >
+                  新建载荷
+                </Button>
+              ) : (
+                <Button variant="soft" type="button" onClick={() => setFilter("all")}>
+                  查看全部
+                </Button>
+              )}
+            </div>
           ) : null}
         </div>
       </div>

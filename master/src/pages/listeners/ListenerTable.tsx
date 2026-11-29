@@ -52,6 +52,10 @@ export interface ListenerTableProps {
   onReloadTls: (listener: ApiListenerSummary) => void;
   /** 首次加载失败后的重试 */
   onRetry: () => void;
+  /** 空态直接打开新建监听器弹窗 */
+  onCreate: () => void;
+  /** 筛选无结果时回到「全部」 */
+  onClearFilter: () => void;
 }
 
 export function ListenerTable({
@@ -69,6 +73,8 @@ export function ListenerTable({
   onDelete,
   onReloadTls,
   onRetry,
+  onCreate,
+  onClearFilter,
 }: ListenerTableProps) {
   // 空态判定：筛选后没有数据，或首屏仍在加载
   const isEmpty = totalVisible === 0;
@@ -131,10 +137,20 @@ export function ListenerTable({
                 : "没有匹配的监听器"}
         </h3>
         <p>{emptyText}</p>
-        {/* 只在首次加载失败时给重试入口；正常空态靠轮询自动恢复 */}
+        {/* 首次失败给重试；真正空表给新建；筛选为空给一键回全部。 */}
         {errorOnly ? (
           <Button variant="soft" type="button" onClick={onRetry} disabled={refreshing}>
             重试
+          </Button>
+        ) : null}
+        {!errorOnly && !loading && filter === "all" ? (
+          <Button variant="primary" type="button" onClick={onCreate}>
+            新建监听器
+          </Button>
+        ) : null}
+        {!errorOnly && !loading && filter !== "all" ? (
+          <Button variant="soft" type="button" onClick={onClearFilter}>
+            查看全部
           </Button>
         ) : null}
       </div>

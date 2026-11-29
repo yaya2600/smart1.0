@@ -42,6 +42,8 @@ export function LogPanel() {
   const [files, setFiles] = useState<LogFileEntry[]>([]);
   // 当前跟随的文件名；空串表示尚未选中
   const [fileName, setFileName] = useState("");
+  // 手动重扫计数：目录为空时点「重新扫描」用它触发一次文件列表加载
+  const [reloadKey, setReloadKey] = useState(0);
   // 已入缓冲的完整行
   const [lines, setLines] = useState<string[]>([]);
   // 当前文件字节大小（后端读取时刻）
@@ -112,7 +114,7 @@ export function LogPanel() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [reloadKey]);
 
   // 拉一轮增量；reset 时清屏重读，truncated 时最多再追 MAX_DRAIN_ROUNDS 轮。
   const readOnce = useCallback(async () => {
@@ -294,6 +296,11 @@ export function LogPanel() {
         streamRef={streamRef}
         onScroll={handleScroll}
         onJumpLatest={jumpToLatest}
+        onReloadFiles={() => setReloadKey((value) => value + 1)}
+        onClearFilter={() => {
+          setQuery("");
+          setLevel("ALL");
+        }}
       />
 
       {/* 面板脚：显示行数 / 缓冲占用 / 文件大小 / 最后刷新 */}
