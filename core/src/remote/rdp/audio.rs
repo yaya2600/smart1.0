@@ -10,11 +10,12 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ironrdp_rdpsnd::client::RdpsndClientHandler;
 use ironrdp_rdpsnd::pdu::{AudioFormat, PitchPdu, VolumePdu, WaveFormat};
 use tokio::sync::mpsc;
-use tracing::debug;
+use tracing::{debug, info};
 
 use crate::remote::REMOTE_LOG_TARGET;
 
@@ -42,12 +43,14 @@ pub(super) struct AudioBackend {
     tx: mpsc::Sender<Vec<u8>>,
     /// 通告给服务端的格式表；只有一项，握手后服务端按索引回传。
     formats: [AudioFormat; 1],
+    /// 首块音频是否已记过 INFO；用来把“声音通道打通”这条证据限流成一条。
+    logged_first_wave: AtomicBool,
 }
 
 impl AudioBackend {
     /// 建后端并固定唯一格式。
     pub(super) fn new(tx: mpsc::Sender<Vec<u8>>) -> Self {
-        Self { tx, formats: [pcm_format()] }
+        Self { tx, formats: [pcm_format()], logged_first_wave: AtomicBool::new(false) }
     }
 }
 
@@ -88,6 +91,15 @@ impl RdpsndClientHandler for AudioBackend {
         }
         if data.is_empty() {
             return;
+        }
+        // 只在首块打 INFO：证明服务端确实按 AUDIO_PLAYBACK 开始推流；
+        // 每块都打会把会话日志刷爆，后续排障看首块这一条即可。
+        if !self.logged_first_wave.swap(true, Ordering::Relaxed) {
+            info!(
+                target: REMOTE_LOG_TARGET,
+                bytes = data.len(),
+                "RDPSND 已收到首块音频数据，声音通道打通"
+            );
         }
         // 满通道说明前端消费跟不上：丢这一块只会在回放里留一个极短的空洞，
         // 而阻塞会话线程会让画面一起卡，两害相权取轻。

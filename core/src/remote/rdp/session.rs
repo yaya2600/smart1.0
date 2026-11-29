@@ -648,11 +648,22 @@ fn flush_cliprdr_actions(stage: &mut ActiveStage, outbox: &mut VecDeque<Vec<u8>>
     if want_format_list || need_announce {
         match client.initiate_copy(&TEXT_FORMATS) {
             Ok(messages) => {
+                let mut announced_chars = 0usize;
                 if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
                     backend.want_format_list = false;
-                    if backend.pending_text.is_some() {
+                    if let Some(text) = backend.pending_text.as_ref() {
                         backend.announced = true;
+                        announced_chars = text.chars().count();
                     }
+                }
+                // 本地→远端通告也留一条 INFO：剪贴板两个方向各一条，排障时一眼分得清。
+                if need_announce {
+                    info!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        chars = announced_chars,
+                        "RDP 剪贴板已向远端通告本地文本"
+                    );
                 }
                 batches.push(messages);
             }

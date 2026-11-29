@@ -4,7 +4,7 @@
 //! 混在一起会让 `client.rs` 的主线（TCP → 协商 → TLS → CredSSP）难以一眼读完。
 //!
 //! 取向：单用户本机工具，只开 TLS + CredSSP，关标准 RDP 安全（明文 RC4）；
-//! 不做远程程序（RAIL）、音频、剪贴板、驱动器重定向——桌面像素与键鼠是唯一需求。
+//! 音频播放与文本剪贴板由会话层按需挂载；不做远程程序（RAIL）、驱动器重定向、麦克风回传。
 
 use ironrdp_connector::{BitmapConfig, Config, Credentials, DesktopSize};
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
@@ -72,7 +72,8 @@ pub(super) fn build_config(options: &RdpConnectOptions, width: u16, height: u16)
         hardware_id: None,
         request_data: None,
         autologon: false,
-        enable_audio_playback: false,
+        // 声音回放：客户端必须声明 AUDIO_PLAYBACK，否则服务端会按 NO_AUDIO_PLAYBACK 直接不推声。
+        enable_audio_playback: true,
         enable_audio_capture: false,
         performance_flags: Default::default(),
         license_cache: None,

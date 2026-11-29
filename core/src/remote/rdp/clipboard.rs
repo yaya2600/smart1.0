@@ -25,7 +25,7 @@ use ironrdp_cliprdr::pdu::{
 };
 use ironrdp_core::impl_as_any;
 use tokio::sync::mpsc;
-use tracing::debug;
+use tracing::{debug, info};
 
 use crate::remote::REMOTE_LOG_TARGET;
 
@@ -178,8 +178,18 @@ impl CliprdrBackend for ClipboardBackend {
                     debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板远端文本为空，忽略");
                     return;
                 }
-                if self.remote_tx.try_send(trimmed.to_owned()).is_err() {
-                    debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板前端通道已关闭，丢弃远端文本");
+                match self.remote_tx.try_send(trimmed.to_owned()) {
+                    // 远端→本地成功推给前端时打 INFO：这是“剪贴板真跑通”的唯一证据，
+                    // 频率跟着用户复制动作走，不会刷屏。
+                    Ok(()) => info!(
+                        target: REMOTE_LOG_TARGET,
+                        chars = trimmed.chars().count(),
+                        "RDP 剪贴板已把远端文本推给前端"
+                    ),
+                    Err(_) => debug!(
+                        target: REMOTE_LOG_TARGET,
+                        "RDP 剪贴板前端通道已关闭，丢弃远端文本"
+                    ),
                 }
             }
             Err(error) => debug!(

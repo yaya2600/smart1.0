@@ -5849,12 +5849,15 @@ svg {
 }
 .workbench-tab-name {
   flex: none;
+  /* 和徽章同用 18px 行盒、同 12px 字号：字形中线严格重合。
+     不用 display:flex，否则 text-overflow 省略号对文本节点失效。 */
+  height: 18px;
+  line-height: 18px;
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-  line-height: 1;
 }
 .workbench-tab-close {
   position: absolute;
@@ -5878,8 +5881,8 @@ svg {
   padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 650;
+  font-size: 12px;
+  font-weight: 600;
   line-height: 1;
   letter-spacing: 0.02em;
 }
