@@ -8,6 +8,8 @@
 //!   由会话循环在安全点做；数据回来经 `on_format_data_response` 塞进通道。
 //! - 本地 → 远端：界面写入 `pending_text`，会话循环取走后发 `initiate_copy`
 //!   通告格式；远端来取时由 `on_format_data_request` 生成应答。
+//! - `pending_text` 保留到下次 `set_local_text` 覆盖；请求路径只读不取走，
+//!   远端重复拉取同一份文本时每次都能应答。
 //!
 //! 回调里拿不到 `&mut Cliprdr`，所有“要发包”的动作都只能先记在字段里，
 //! 等会话循环统一 flush —— 这是本模块所有 `pending_*` 字段存在的原因。
@@ -59,6 +61,11 @@ pub(super) struct ClipboardBackend {
     /// 安全点（输入、读包、定时器）都会重发一次 FormatList，对端会反复收到同一份文本。
     /// 因此写入新文本时清位，成功发包后置位。
     pub(super) announced: bool,
+    /// 是否已经打过剪贴板就绪的 INFO 日志（只打第一次）。
+    ///
+    /// 为什么单开一个标志：`on_ready` 回调和会话循环的定时 flush 都会看到 Ready，
+    /// 两边都打会重复刷屏，只留第一条作为取证锚点。
+    pub(super) ready_logged: bool,
     /// `CLIPRDR` 初始化时上报的临时目录。本版不做文件传输，但协议要求带这个 PDU。
     tmp: String,
 }
@@ -73,6 +80,7 @@ impl ClipboardBackend {
             want_paste: false,
             want_format_list: false,
             announced: false,
+            ready_logged: false,
             tmp: std::env::temp_dir().to_string_lossy().into_owned(),
         }
     }
@@ -114,7 +122,7 @@ impl CliprdrBackend for ClipboardBackend {
     }
 
     fn on_ready(&mut self) {
-        debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板通道已就绪");
+        info!(target: REMOTE_LOG_TARGET, "RDP 剪贴板通道已就绪");
     }
 
     fn on_request_format_list(&mut self) {
@@ -125,14 +133,14 @@ impl CliprdrBackend for ClipboardBackend {
         // `FormatListResponse::Ok` 之后才进 Ready，否则后续
         // `initiate_paste` / `submit_format_data` 全部报错。
         self.want_format_list = true;
-        debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板请求本地格式表");
+        info!(target: REMOTE_LOG_TARGET, "RDP 剪贴板请求本地格式表");
     }
 
     fn on_process_negotiated_capabilities(
         &mut self,
         capabilities: ClipboardGeneralCapabilityFlags,
     ) {
-        debug!(
+        info!(
             target: REMOTE_LOG_TARGET,
             ?capabilities,
             "RDP 剪贴板能力协商完成"
@@ -142,17 +150,44 @@ impl CliprdrBackend for ClipboardBackend {
     fn on_remote_copy(&mut self, available_formats: &[ClipboardFormat]) {
         // 远端→本地唯一入口。只有远端剪贴板里真有文本才值得去拉，
         // 否则每次复制图片都会白跑一轮请求。
+        // 远端每次复制都会走这里。无条件打一条 INFO：排查“远端复制了但本地没反应”时，
+        // 第一个要回答的问题就是服务端到底有没有发 FormatList；没有这行只能靠猜。
+        // 格式名可能为空（短格式名只有 id），所以用 Option 打印。
+        let format_summary: Vec<String> = available_formats
+            .iter()
+            .map(|format| match format.name.as_ref() {
+                Some(name) => format!("{}:{}", format.id.value(), name.value()),
+                None => format.id.value().to_string(),
+            })
+            .collect();
+        info!(
+            target: REMOTE_LOG_TARGET,
+            format_count = available_formats.len(),
+            formats = ?format_summary,
+            "RDP 收到远端剪贴板格式表"
+        );
         let has_text =
             available_formats.iter().any(|format| format.id == ClipboardFormatId::CF_UNICODETEXT);
         if has_text {
             self.want_paste = true;
-            debug!(target: REMOTE_LOG_TARGET, "RDP 远端剪贴板含文本，等待拉取");
+            info!(target: REMOTE_LOG_TARGET, "RDP 远端剪贴板含文本，等待拉取");
+        } else {
+            debug!(target: REMOTE_LOG_TARGET, "RDP 远端剪贴板不含 Unicode 文本，忽略");
         }
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
+        // 远端真的来取数据了，才谈得上“本地→远端可用”。这一条和
+        // `on_format_data_response` 那条把两个方向各钉一个证据点。
+        info!(
+            target: REMOTE_LOG_TARGET,
+            format_id = request.format.value(),
+            has_local_text = self.pending_text.is_some(),
+            "RDP 远端请求剪贴板数据"
+        );
+        // 只读不取：远端可能重复拉取（第二次粘贴 / 重发请求），同一份文本要能应答多次。
         let response = if request.format == ClipboardFormatId::CF_UNICODETEXT {
-            match self.pending_text.take() {
+            match self.pending_text.clone() {
                 Some(text) => FormatDataResponse::new_unicode_string(&text),
                 // 远端要文本但本地已经没有内容：必须回错误，不能空包，
                 // 否则对端会一直等 dataLen。
@@ -166,6 +201,11 @@ impl CliprdrBackend for ClipboardBackend {
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        info!(
+            target: REMOTE_LOG_TARGET,
+            is_error = response.is_error(),
+            "RDP 收到远端剪贴板数据响应"
+        );
         if response.is_error() {
             debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板远端返回错误响应");
             return;
@@ -262,17 +302,20 @@ mod tests {
     }
 
     #[test]
-    fn format_data_request_consumes_pending_text() {
+    fn format_data_request_keeps_text_for_repeat() {
         let (mut backend, _rx) = backend();
         backend.set_local_text("hello".to_owned());
-        backend.on_format_data_request(FormatDataRequest {
-            format: ClipboardFormatId::CF_UNICODETEXT,
-        });
-        let response = backend.pending_response.take().expect("应生成应答");
-        assert!(!response.is_error());
-        assert_eq!(response.to_unicode_string().unwrap(), "hello");
-        // 文本被取走后不能残留，否则下一次请求会把旧内容再发一次。
-        assert!(backend.pending_text.is_none());
+        // 远端可能对同一份文本连拉两次（第二次粘贴 / 重发请求），两次都必须应答成功。
+        for _ in 0..2 {
+            backend.on_format_data_request(FormatDataRequest {
+                format: ClipboardFormatId::CF_UNICODETEXT,
+            });
+            let response = backend.pending_response.take().expect("应生成应答");
+            assert!(!response.is_error());
+            assert_eq!(response.to_unicode_string().unwrap(), "hello");
+        }
+        // 请求路径只读不取，文本留到下次 set_local_text 覆盖。
+        assert_eq!(backend.pending_text.as_deref(), Some("hello"));
     }
 
     #[test]

@@ -30,7 +30,7 @@ use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_pdu::input::mouse::PointerFlags;
-use ironrdp_rdpsnd::client::RdpsndDvc;
+use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvc};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite, single_sequence_step_read, split_tokio_framed};
@@ -71,6 +71,13 @@ const RESIZE_MAX_ATTEMPTS: u32 = 6;
 /// 读事件不一定连续（静态桌面可能长时间没有帧更新），只靠收包触发重试会让
 /// 排队请求卡死；这个节拍保证即使没有协议数据也能按时醒来补发。
 const RESIZE_RETRY_TICK: Duration = Duration::from_millis(500);
+
+/// 剪贴板意图的兜底节拍。
+///
+/// 剪贴板协商、拉取和应答都不产生帧更新，桌面静止时 `select!` 会一直等读包。
+/// 没有这个定时分支，用户复制文本后要等下一次输入或画面变化才会真正发包。
+/// 1 秒足够让意图落地，又不会让空转唤醒太频繁。
+const CLIPRDR_RETRY_TICK: Duration = Duration::from_secs(1);
 
 /// 排队等待重发的缩放请求。
 ///
@@ -176,7 +183,8 @@ pub(crate) async fn handshake(
     width: u16,
     height: u16,
     clipboard: Box<dyn CliprdrBackend>,
-    audio: RdpsndDvc,
+    static_audio: Rdpsnd,
+    dvc_audio: RdpsndDvc,
 ) -> Result<(ironrdp_connector::ConnectionResult, SessionFramed), RdpError> {
     let stream = TcpStream::connect((host, options.port))
         .await
@@ -190,12 +198,14 @@ pub(crate) async fn handshake(
 
     // ① X.224 / 安全协议协商：`connect_begin` 跑到需要 TLS 升级的那一步为止。
     let mut framed = ironrdp_tokio::TokioFramed::new(stream);
-    // DRDYNVC 必须在握手前挂成静态通道；DisplayControl 与声音输出作为它的动态
+    // DRDYNVC 必须在握手前挂成静态通道；DisplayControl 与声音 DVC 作为它的动态
     // 通道注册，否则 `ActiveStage::encode_resize` 拿不到客户端、远端也不会开
     // `AUDIO_PLAYBACK_DVC`。
+    // 静态 RDPSND 另外单挂一条：没有多传输 UDP 隧道时，服务端只会往静态通道下发 wave。
     let mut connector =
         ironrdp_connector::ClientConnector::new(build_config(options, width, height), client_addr)
-            .with_static_channel(build_drdynvc(audio))
+            .with_static_channel(build_drdynvc(dvc_audio))
+            .with_static_channel(static_audio)
             // CLIPRDR 也是静态通道：不挂上，服务端不会协商剪贴板能力。
             .with_static_channel(CliprdrClient::new(clipboard));
     let should_upgrade =
@@ -234,6 +244,22 @@ pub(crate) async fn handshake(
             format!("连接定稿失败（服务端要求重定向，本机不跟随）: {error}"),
         )
     })?;
+
+    // 取证：把真正 join 成功的静态通道逐条打出来。服务端「协商成功但零包」时，
+    // 第一件事必须分清是通道没进协商，还是进来了但服务端不发；否则只能靠猜。
+    // 通道名没有 `Display` 实现，只能用 `?`（Debug）打印。
+    for (key, svc) in connection.static_channels.iter_by_key() {
+        let name = svc.channel_name();
+        let channel_id = connection.static_channels.get_channel_id_by_channel_name(&name);
+        info!(
+            target: REMOTE_LOG_TARGET,
+            host = %host,
+            key = ?key,
+            channel_name = ?name,
+            channel_id = ?channel_id,
+            "RDP 静态通道已加入协商"
+        );
+    }
 
     Ok((connection, upgraded_framed))
 }
@@ -591,6 +617,36 @@ pub(crate) async fn run(runtime: SessionRuntime) {
             }
             // 有缩放请求在等重发时，即使暂时没有协议数据也要按时醒来补发；
             // 否则静态桌面（没有帧更新）会让排队请求一直卡着。
+            // 剪贴板意图没有对应的网络读事件，必须靠定时分支落地；
+            // 否则静态桌面下会一直挂着，表现为「复制了但远端粘贴不出来」。
+            _ = tokio::time::sleep(CLIPRDR_RETRY_TICK), if !closing => {
+                // 上游参考客户端在 1 s 节拍里调 `drive_timeouts`，推进剪贴板内部超时状态机；
+                // 本版虽不做文件剪贴板，但缺席会让超时分支永不触发，真机上表现为
+                // “文本通道已就绪却始终没有后续动作”。返回的消息可能为空，空批次直接跳过。
+                let timed_out = stage
+                    .get_svc_processor_mut::<CliprdrClient>()
+                    .map(|client| client.drive_timeouts());
+                match timed_out {
+                    Some(Ok(batch)) => match stage.process_svc_processor_messages(batch) {
+                        Ok(bytes) if !bytes.is_empty() => outbox.push_back(bytes),
+                        Ok(_) => {}
+                        Err(error) => debug!(
+                            target: REMOTE_LOG_TARGET,
+                            host = %host,
+                            %error,
+                            "RDP 剪贴板超时消息编码失败"
+                        ),
+                    },
+                    Some(Err(error)) => debug!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        %error,
+                        "RDP 剪贴板超时驱动失败（不影响文本收发）"
+                    ),
+                    None => {}
+                }
+                flush_cliprdr_actions(&mut stage, &mut outbox, &host);
+            }
             _ = tokio::time::sleep(RESIZE_RETRY_TICK), if pending_resize.is_some() => {
                 if flush_pending_resize(&mut stage, &mut pending_resize, &mut outbox, &host) {
                     pending_resize = None;
@@ -603,15 +659,6 @@ pub(crate) async fn run(runtime: SessionRuntime) {
     info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 会话任务退出");
 }
 
-/// 尝试把排队中的缩放请求编码进 `outbox`。
-///
-/// 返回 `true` 表示这条请求已有结论（重试耗尽，或通道根本不存在 / 参数非法），
-/// 调用方可以清空 `pending`；返回 `false` 表示请求还要留在队列里继续等。
-///
-/// 为什么要排队并重发：真机上 DisplayControl 能力包在登录桌面后才下发（实测约 2 秒），
-/// 而且能力包刚到时服务端还会短暂丢弃 `MonitorLayout`。早发一次 `None` 就放弃会让
-/// 「缩放」表现得像永久失效；能力包到达后按 `RESIZE_RETRY_INTERVAL` 重发，才能穿过
-/// 这个空窗，同时用 `RESIZE_MAX_ATTEMPTS` 兜底避免无限循环。
 /// 把剪贴板后端累积的意图转成 SVC 消息塞进 `outbox`。
 ///
 /// 为什么必须在会话循环里做：CLIPRDR 回调只拿得到 `&mut backend`，拿不到
@@ -642,6 +689,14 @@ fn flush_cliprdr_actions(stage: &mut ActiveStage, outbox: &mut VecDeque<Vec<u8>>
     };
 
     let ready = client.is_ready();
+    // 进 Ready 是剪贴板能收发的前提；只在第一次打印，避免每次 flush 刷屏。
+    if ready
+        && let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>()
+        && !backend.ready_logged
+    {
+        backend.ready_logged = true;
+        info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 剪贴板通道已就绪（Ready）");
+    }
 
     // ② 通告本地格式表。`initiate_copy` 在 Initialization 态会顺带发
     // Capabilities + TemporaryDirectory，这正是客户端进 Ready 的唯一路径。
@@ -696,6 +751,7 @@ fn flush_cliprdr_actions(stage: &mut ActiveStage, outbox: &mut VecDeque<Vec<u8>>
                 if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
                     backend.want_paste = false;
                 }
+                info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 剪贴板已向远端请求文本");
                 batches.push(messages);
             }
             Err(error) => warn!(
@@ -721,6 +777,15 @@ fn flush_cliprdr_actions(stage: &mut ActiveStage, outbox: &mut VecDeque<Vec<u8>>
     }
 }
 
+/// 尝试把排队中的缩放请求编码进 `outbox`。
+///
+/// 返回 `true` 表示这条请求已有结论（重试耗尽，或通道根本不存在 / 参数非法），
+/// 调用方可以清空 `pending`；返回 `false` 表示请求还要留在队列里继续等。
+///
+/// 为什么要排队并重发：真机上 DisplayControl 能力包在登录桌面后才下发（实测约 2 秒），
+/// 而且能力包刚到时服务端还会短暂丢弃 `MonitorLayout`。早发一次 `None` 就放弃会让
+/// 「缩放」表现得像永久失效；能力包到达后按 `RESIZE_RETRY_INTERVAL` 重发，才能穿过
+/// 这个空窗，同时用 `RESIZE_MAX_ATTEMPTS` 兜底避免无限循环。
 fn flush_pending_resize(
     stage: &mut ActiveStage,
     pending: &mut Option<PendingResize>,

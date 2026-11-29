@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
-use ironrdp_rdpsnd::client::RdpsndDvc;
+use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvc};
 
 use super::RdpConnectOptions;
 use super::audio::AudioBackend;
@@ -162,12 +162,21 @@ impl RdpConnection {
         // 剪贴板后端要在握手前建好：CLIPRDR 是静态通道，能力协商时就已注册。
         let (clipboard_tx, clipboard_rx) = mpsc::channel(CLIPBOARD_CHANNEL_CAPACITY);
         let clipboard_backend = Box::new(ClipboardBackend::new(clipboard_tx));
-        // 声音客户端同样得在握手前准备好：`AUDIO_PLAYBACK_DVC` 是 DRDYNVC 的
-        // 动态通道，通道名在握手期就要向服务端申报。
+        // 声音两条通道并行挂：Windows 8+ 只有多传输 UDP 隧道才开 `AUDIO_PLAYBACK_DVC`，
+        // 没有隧道时服务端退回静态 `RDPSND`。只挂 DVC 会协商成功却一块 wave 都收不到。
         let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
-        let audio = RdpsndDvc::new(Box::new(AudioBackend::new(audio_tx)));
-        let (connection, framed) =
-            session::handshake(&options, &host, width, height, clipboard_backend, audio).await?;
+        let static_audio = Rdpsnd::new(Box::new(AudioBackend::new(audio_tx.clone(), "static")));
+        let dvc_audio = RdpsndDvc::new(Box::new(AudioBackend::new(audio_tx, "dvc")));
+        let (connection, framed) = session::handshake(
+            &options,
+            &host,
+            width,
+            height,
+            clipboard_backend,
+            static_audio,
+            dvc_audio,
+        )
+        .await?;
 
         let input_flags = connection.input_flags;
         let input_fastpath = input_flags.contains(InputFlags::FASTPATH_INPUT)

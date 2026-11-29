@@ -15,10 +15,12 @@ use tracing::info;
 
 use crate::remote::REMOTE_LOG_TARGET;
 
-/// 造一个已注册 DisplayControl 与声音输出的 DRDYNVC 静态通道。
+/// 造一个已注册 DisplayControl 与音频 DVC 的 DRDYNVC 静态通道。
 ///
-/// 音频走 `AUDIO_PLAYBACK_DVC` 动态通道而不是静态 `RDPSND`：后者依赖我们没接的
-/// `rdpdr` 设备重定向；Windows 8+ 服务端会优先尝试动态通道，这样最省。
+/// 这里只挂 `AUDIO_PLAYBACK_DVC`；静态 `RDPSND` 由 `session::handshake` 另挂一条。
+/// 原因：Windows 8+ 只有在多传输 UDP 隧道建立后才开音频 DVC，我们没有隧道，
+/// 服务端会退回静态通道。两条并行挂，哪条协商成功就走哪条，不会再出现
+/// 「DVC 协商成功但一块 wave 都收不到」的空转。
 ///
 /// 回调里只记录服务端能力、不主动改尺寸：缩放由用户在界面上拖动触发
 /// `SessionCommand::Resize` 统一下发，回调里再抢着设尺寸会和服务端布局打架。
@@ -62,7 +64,7 @@ mod tests {
     /// 造一个可注册的声音客户端；接收端立即丢弃，测试里不看数据。
     fn test_audio_client() -> RdpsndDvc {
         let (tx, _rx) = tokio::sync::mpsc::channel(TEST_AUDIO_CAPACITY);
-        RdpsndDvc::new(Box::new(super::super::audio::AudioBackend::new(tx)))
+        RdpsndDvc::new(Box::new(super::super::audio::AudioBackend::new(tx, "test")))
     }
 
     #[test]

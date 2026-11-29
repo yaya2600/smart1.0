@@ -28,7 +28,16 @@ pub(super) fn load(options: &BootOptions) -> Result<LoadedProfile, BootError> {
     // 不传 profile：v2 的日志级别与格式来自内置默认值，不再由配置文件覆盖。
     // 级别在这里显式钉死：外部环境若带 `RUST_LOG=warn`，默认 INFO 会被整体压掉，
     // 现场只剩几百字节日志，看起来像没启动。
-    let level = if options.debug { "debug" } else { "info" };
+    // 默认级别：`--debug` 时 debug，否则 info。
+    let default_level = if options.debug { "debug" } else { "info" };
+    // 取证开关：`SMARTLINK_LOG` 非空时整串当 tracing filter 用，可单独放大
+    // `ironrdp_rdpsnd` / `ironrdp_cliprdr` 这类上游依赖的日志，定位“通道协商成功
+    // 但服务端零包”一类问题。为空时行为与发布默认完全一致。
+    let filter = std::env::var("SMARTLINK_LOG")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let level = filter.as_deref().unwrap_or(default_level);
     let logging = init_tracing_with_filter_override(None, options.debug, Some(level))?;
 
     if profile.demon.allow_legacy_ctr {
