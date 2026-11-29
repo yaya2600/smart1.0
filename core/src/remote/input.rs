@@ -32,6 +32,10 @@ const SCANCODE_BREAK_FLAG: u8 = 0x80;
 /// 从 break code 还原 make code 的掩码。
 const SCANCODE_MAKE_MASK: u8 = 0x7F;
 
+/// ironrdp-input 的鼠标键位数量（Left / Middle / Right / X1 / X2）。
+/// 批内按下状态按 `MouseButton::as_idx()` 索引，长度必须覆盖全部枚举值。
+const MOUSE_BUTTON_SLOTS: usize = 5;
+
 /// 左 Shift 的 Set 1 扫描码；跳过未知键的告警要报告当前按住了哪些修饰键。
 const SCANCODE_SHIFT_LEFT: u8 = 0x2A;
 
@@ -249,32 +253,59 @@ impl RdpInputEncoder {
     ///
     /// 返回空表示该事件不改变远端状态（例如鼠标坐标没变、重复按下同一键），
     /// 这是 ironrdp 状态机的正常去重行为，不是错误。
+    /// 若该鼠标键仍处于按下状态，就先追加一条抬起。
+    ///
+    /// `ironrdp_input::Database::apply` 对「已经按下」的 `MouseButtonPressed` 会静默忽略
+    /// （`was_pressed == true` 时不产出任何 PDU）。只要有一次抬起没送达——切标签被门禁
+    /// 丢掉、指针移出画布取不到坐标、窗口失焦——远端就永久停在按下态，之后每一次点击
+    /// 都被去重成 0 条事件：画面还在动，左键右键却全无反应。
+    ///
+    /// 这里在每次按下前自愈：多出的那条抬起对远端只是一次无害的松手；
+    /// 正常点击（数据库里该键本来没按下）不会产生任何多余事件。
+    fn heal_stuck_press(&self, button: MouseButton, operations: &mut Vec<Operation>) {
+        if !self.database.is_mouse_button_pressed(button) {
+            return;
+        }
+        operations.push(Operation::MouseButtonReleased(button));
+        tracing::warn!(
+            target: REMOTE_LOG_TARGET,
+            ?button,
+            "检测到鼠标键残留按下，已自动补发抬起"
+        );
+    }
+
     pub fn encode(&mut self, event: RemoteInput) -> Vec<FastPathInputEvent> {
-        let operation = match event {
-            RemoteInput::MouseMove { x, y } => Operation::MouseMove(self.absolute_position(x, y)),
+        let mut operations = Vec::new();
+        match event {
+            RemoteInput::MouseMove { x, y } => {
+                operations.push(Operation::MouseMove(self.absolute_position(x, y)));
+            }
             RemoteInput::MouseButton { button, pressed } => {
                 if pressed {
-                    Operation::MouseButtonPressed(button)
+                    self.heal_stuck_press(button, &mut operations);
+                    operations.push(Operation::MouseButtonPressed(button));
                 } else {
-                    Operation::MouseButtonReleased(button)
+                    operations.push(Operation::MouseButtonReleased(button));
                 }
             }
-            RemoteInput::Wheel { delta } => Operation::WheelRotations(WheelRotations {
-                is_vertical: true,
-                rotation_units: delta,
-            }),
+            RemoteInput::Wheel { delta } => {
+                operations.push(Operation::WheelRotations(WheelRotations {
+                    is_vertical: true,
+                    rotation_units: delta,
+                }))
+            }
             RemoteInput::Key { scancode, extended, pressed } => {
                 let (make_code, pressed) = normalize_scancode(scancode, pressed);
                 let scancode = Scancode::from_u8(extended, make_code);
                 if pressed {
-                    Operation::KeyPressed(scancode)
+                    operations.push(Operation::KeyPressed(scancode));
                 } else {
-                    Operation::KeyReleased(scancode)
+                    operations.push(Operation::KeyReleased(scancode));
                 }
             }
-        };
+        }
 
-        self.database.apply([operation]).into_vec()
+        self.database.apply(operations).into_vec()
     }
 
     /// 编码一批前端事件；逐事件跳过不认识的键盘 code，不再整批拒绝。
@@ -301,6 +332,9 @@ impl RdpInputEncoder {
         let mut skipped_codes: Vec<&str> = Vec::new();
         // 修饰键状态 = 已落地状态 + 本批已处理事件；告警要能回答「按着谁在打这个键」。
         let mut modifiers = ModifierState::from_database(&self.database);
+        // 本批内各鼠标键的虚拟按下状态：`apply` 要等整批结束才执行，
+        // 中途只查 `Database` 会把同批里的「先抬起再按下」误判成仍然按下。
+        let mut batch_pressed: [Option<bool>; MOUSE_BUTTON_SLOTS] = [None; MOUSE_BUTTON_SLOTS];
 
         for event in events {
             match event {
@@ -311,6 +345,19 @@ impl RdpInputEncoder {
                 RdpInputEvent::MouseButton { button, pressed, x, y } => {
                     operations.push(Operation::MouseMove(self.absolute_position(*x, *y)));
                     let button = MouseButton::from(*button);
+                    let slot = button.as_idx();
+                    let effective = batch_pressed[slot]
+                        .unwrap_or_else(|| self.database.is_mouse_button_pressed(button));
+                    if *pressed && effective {
+                        // 上一次抬起丢了：先补一条抬起，否则这条按下会被去重吞掉。
+                        operations.push(Operation::MouseButtonReleased(button));
+                        tracing::warn!(
+                            target: REMOTE_LOG_TARGET,
+                            ?button,
+                            "检测到鼠标键残留按下，已自动补发抬起"
+                        );
+                    }
+                    batch_pressed[slot] = Some(*pressed);
                     operations.push(if *pressed {
                         Operation::MouseButtonPressed(button)
                     } else {
@@ -785,6 +832,70 @@ mod tests {
         let events = encoder.encode(RemoteInput::MouseMove { x: 700, y: 500 });
         let pdu = first_mouse(&events);
         assert_eq!((pdu.x_position, pdu.y_position), (700, 500));
+    }
+
+    /// 从事件流里挑出鼠标键事件（带左/右/中键位），返回 flags 序列。
+    fn button_flags(events: &[FastPathInputEvent]) -> Vec<PointerFlags> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                FastPathInputEvent::MouseEvent(pdu)
+                    if pdu.flags.intersects(
+                        PointerFlags::LEFT_BUTTON
+                            | PointerFlags::RIGHT_BUTTON
+                            | PointerFlags::MIDDLE_BUTTON_OR_WHEEL,
+                    ) =>
+                {
+                    Some(pdu.flags)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repeated_press_self_heals() {
+        let mut encoder = RdpInputEncoder::new();
+        encoder.set_viewport(1920, 1080);
+
+        let first =
+            encoder.encode(RemoteInput::MouseButton { button: MouseButton::Left, pressed: true });
+        let flags = button_flags(&first);
+        assert_eq!(flags.len(), 1, "首次按下只产生一条 DOWN");
+        assert!(flags[0].contains(PointerFlags::DOWN));
+
+        // 抬起丢失后再次按下：必须先补一条抬起，远端才不会永久卡在按下态。
+        let second =
+            encoder.encode(RemoteInput::MouseButton { button: MouseButton::Left, pressed: true });
+        let flags = button_flags(&second);
+        assert_eq!(flags.len(), 2, "检测到残留按下应补发 UP + DOWN");
+        assert!(!flags[0].contains(PointerFlags::DOWN), "第一条必须是抬起");
+        assert!(flags[1].contains(PointerFlags::DOWN), "第二条才是新的按下");
+        assert!(
+            encoder.database.is_mouse_button_pressed(MouseButton::Left),
+            "自愈后仍应处于按下态"
+        );
+    }
+
+    #[test]
+    fn wire_repeated_press_self_heals() {
+        let mut encoder = RdpInputEncoder::new();
+        encoder.set_viewport(1920, 1080);
+        let press = [RdpInputEvent::MouseButton {
+            button: RdpMouseButton::Left,
+            pressed: true,
+            x: 10,
+            y: 10,
+        }];
+
+        let first = encoder.encode_events(&press).expect("首次按下应被接受");
+        assert_eq!(button_flags(&first).len(), 1, "首次按下只产生一条 DOWN");
+
+        let second = encoder.encode_events(&press).expect("重复按下不应报错");
+        let flags = button_flags(&second);
+        assert_eq!(flags.len(), 2, "wire 路径同样要先补 UP 再发 DOWN");
+        assert!(!flags[0].contains(PointerFlags::DOWN));
+        assert!(flags[1].contains(PointerFlags::DOWN));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

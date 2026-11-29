@@ -397,14 +397,35 @@ impl RdpConnection {
         };
         if encoded.is_empty() {
             // 坐标没变、重复按下同一键，ironrdp 状态机会去重，这是正常结果；
-            // 但排查「点了没反应」时要知道这批事件根本没进通道。
-            debug!(
-                target: REMOTE_LOG_TARGET,
-                session_id = self.session_id,
-                host = %self.host,
-                events = events.len(),
-                "RDP 输入编码后为空（去重后无变化）"
-            );
+            // 但排查「点了没反应」时必须知道被丢掉的是不是按键事件：
+            // 纯移动降为 debug；含鼠标键则升为 warn，并把按下状态和坐标一起打出来。
+            let click = events.iter().find_map(|event| match event {
+                RdpInputEvent::MouseButton { pressed, x, y, .. } => Some((*pressed, *x, *y)),
+                _ => None,
+            });
+            match click {
+                Some((pressed, x, y)) => warn!(
+                    target: REMOTE_LOG_TARGET,
+                    session_id = self.session_id,
+                    host = %self.host,
+                    events = events.len(),
+                    has_click = true,
+                    pressed,
+                    x,
+                    y,
+                    has_move = events
+                        .iter()
+                        .any(|event| matches!(event, RdpInputEvent::MouseMove { .. })),
+                    "RDP 输入编码后为空（含鼠标键）：按键状态未变化，检查前端是否漏发抬起"
+                ),
+                None => debug!(
+                    target: REMOTE_LOG_TARGET,
+                    session_id = self.session_id,
+                    host = %self.host,
+                    events = events.len(),
+                    "RDP 输入编码后为空（去重后无变化）"
+                ),
+            }
             return Ok(());
         }
 

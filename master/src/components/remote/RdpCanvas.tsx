@@ -149,6 +149,17 @@ function mouseButtonName(button: number): MouseButton | null {
 }
 
 /**
+ * 远端桌面的几何中心。
+ *
+ * 补发抬起时可能连最后一次坐标都没有（按下后立刻切标签，pointermove 还没跑）。
+ * 这时用画面中心兜底：对远端只是一次多余的松手，却能把「永久按下」状态解开。
+ */
+function frameCenterPoint(frame: FrameSize | null): RemotePoint | null {
+  if (frame === null || frame.width <= 0 || frame.height <= 0) return null;
+  return { x: Math.floor((frame.width - 1) / 2), y: Math.floor((frame.height - 1) / 2) };
+}
+
+/**
  * 把像素尺寸按 RDP 桌面要求向下对齐到偶数：
  * 奇数宽高会被远端再次钳位，提前对齐可以让本地等比缩放与远端桌面完全一致。
  */
@@ -190,6 +201,10 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   const pressedButtonsRef = useRef<Set<MouseButton>>(new Set());
   /** 最近一次指针所在的远端坐标；补发抬起时没有新事件，只能沿用它。 */
   const lastPointRef = useRef<RemotePoint | null>(null);
+  /** 首帧未到时按下的键：先记本地坐标，拿到画面尺寸后再补发按下。 */
+  const pendingDownRef = useRef<{ button: MouseButton; clientX: number; clientY: number } | null>(
+    null,
+  );
   /** 最近一个统计窗口内到达的帧数，只喂给帧率徽标。 */
   const frameCountRef = useRef(0);
   const [hasFrame, setHasFrame] = useState(false);
@@ -218,19 +233,25 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
    * active 门，直接按会话 id 发，避免切标签后补发被丢弃。
    */
   const releaseAllButtons = useCallback(() => {
+    pendingDownRef.current = null;
     if (pressedButtonsRef.current.size === 0) return;
     const buttons = Array.from(pressedButtonsRef.current);
     pressedButtonsRef.current.clear();
-    const point = lastPointRef.current;
+    // 坐标依次回退：最后指针位置 → 画面中心。两者都没有说明远端桌面还没建立，
+    // 这时不存在已发出的按下，直接结束；不再因为拿不到坐标就把抬起吞掉。
+    const point = lastPointRef.current ?? frameCenterPoint(frameSizeRef.current);
     if (point === null) return;
-    const events: RdpInputEvent[] = buttons.map((button) => ({
+    // 队列里可能还压着同一批按下：必须先发旧事件，再补抬起，否则顺序颠倒会再次卡住。
+    const pending = queueRef.current;
+    queueRef.current = [];
+    const releases: RdpInputEvent[] = buttons.map((button) => ({
       kind: "mouseButton",
       button,
       pressed: false,
       x: point.x,
       y: point.y,
     }));
-    void remoteApi.rdpInput(sessionId, events).catch(() => {
+    void remoteApi.rdpInput(sessionId, [...pending, ...releases]).catch(() => {
       // 会话已结束时补发必然失败，不再刷控制台。
     });
   }, [sessionId]);
@@ -260,6 +281,9 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     inputWarnedRef.current = false;
     lastMoveAtRef.current = 0;
     lastReportedSizeRef.current = null;
+    pendingDownRef.current = null;
+    lastPointRef.current = null;
+    pressedButtonsRef.current.clear();
     // 换会话就把系统光标恢复默认并丢掉位图缓存：旧会话可能停在「隐藏」或旧位图，带过去会错位。
     cursorKeyRef.current = null;
     cursorCssRef.current = null;
@@ -415,6 +439,21 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     [active, scheduleFlush],
   );
 
+  /**
+   * 鼠标键 / 键盘抬起专用入队：不判 active。
+   *
+   * 切标签、失焦时普通输入会被门禁丢掉；只要丢一次抬起，ironrdp-input 就会把该键
+   * 永久记为按下，之后所有点击都被去重成 0 条。按下与抬起必须无条件送达。
+   */
+  const sendCritical = useCallback(
+    (events: RdpInputEvent[]) => {
+      if (events.length === 0) return;
+      queueRef.current.push(...events);
+      scheduleFlush();
+    },
+    [scheduleFlush],
+  );
+
   /** 远端侧执行一次粘贴：本地已把文本推到远端剪贴板，这里只补 Ctrl+V 的按下与抬起。 */
   const sendPasteKeys = useCallback(() => {
     send([
@@ -467,6 +506,25 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
         // 首帧与分辨率变化都要重排：画布 CSS 尺寸依赖远端桌面宽高比。
         frameSizeRef.current = { width: update.width, height: update.height };
         layoutCanvas();
+        // 首帧前按下的键一直没发出去（拿不到远端坐标），这里补发；
+        // 否则这次点击永远到不了远端，而前端却以为已经按下了。
+        const pending = pendingDownRef.current;
+        if (pending !== null) {
+          pendingDownRef.current = null;
+          const point = toRemotePoint(pending.clientX, pending.clientY);
+          if (point !== null) {
+            lastPointRef.current = point;
+            pressedButtonsRef.current.add(pending.button);
+            queueRef.current.push({
+              kind: "mouseButton",
+              button: pending.button,
+              pressed: true,
+              x: point.x,
+              y: point.y,
+            });
+            scheduleFlush();
+          }
+        }
       }
       sink.draw(update);
       frameCountRef.current += 1;
@@ -486,7 +544,7 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       sink.dispose();
       sinkRef.current = null;
     };
-  }, [sessionId, active, layoutCanvas]);
+  }, [sessionId, active, layoutCanvas, toRemotePoint, scheduleFlush]);
 
   // 声音通道：远端播放的 PCM 经 Tauri Channel 推上来，Web Audio 排队播放。
   // 与画面通道同生命周期；静音只改本地增益，不影响后端解码与调度时钟。
@@ -615,12 +673,15 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     } catch {
       // 指针已释放时个别浏览器会抛错，忽略即可，补松键逻辑仍然有效。
     }
-    pressedButtonsRef.current.add(button);
     const point = toRemotePoint(event.clientX, event.clientY);
-    // 首帧未到时拿不到远端坐标：只记录按下状态，抬起时统一补松，不发半条事件。
-    if (point === null) return;
+    // 首帧未到时拿不到远端坐标：先记下本地坐标，首帧到达后补发按下。
+    if (point === null) {
+      pendingDownRef.current = { button, clientX: event.clientX, clientY: event.clientY };
+      return;
+    }
     lastPointRef.current = point;
-    send([{ kind: "mouseButton", button, pressed: true, x: point.x, y: point.y }]);
+    pressedButtonsRef.current.add(button);
+    sendCritical([{ kind: "mouseButton", button, pressed: true, x: point.x, y: point.y }]);
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -631,10 +692,15 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     pressedButtonsRef.current.delete(button);
-    const point = toRemotePoint(event.clientX, event.clientY) ?? lastPointRef.current;
+    if (pendingDownRef.current?.button === button) pendingDownRef.current = null;
+    // 坐标依次回退：本次位置 → 最后位置 → 画面中心；绝不因取不到坐标丢掉抬起。
+    const point =
+      toRemotePoint(event.clientX, event.clientY) ??
+      lastPointRef.current ??
+      frameCenterPoint(frameSizeRef.current);
     if (point === null) return;
     lastPointRef.current = point;
-    send([{ kind: "mouseButton", button, pressed: false, x: point.x, y: point.y }]);
+    sendCritical([{ kind: "mouseButton", button, pressed: false, x: point.x, y: point.y }]);
   };
 
   const handlePointerCancel = () => {
@@ -668,7 +734,7 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     event.preventDefault();
     // keyup 上的修饰键标志反映松开后的状态，单独松开 Control 时会归零。
     modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
-    send([{ kind: "key", code: event.code, pressed: false }]);
+    sendCritical([{ kind: "key", code: event.code, pressed: false }]);
   };
 
   const handleCompositionEnd = (event: ReactCompositionEvent<HTMLDivElement>) => {

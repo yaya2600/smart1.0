@@ -439,25 +439,44 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                 // 去重发生在 ironrdp-input 内部，outputs=0 时从日志上完全看不出来。
                                 // 鼠标按键与 outputs=0 的异常统一走 INFO：真机默认 INFO 级别下，
                                 // 点一下就能在日志里确认「按键事件有没有被协议层吃掉」。
-                                let has_pointer_click = events.iter().any(|event| {
-                                    matches!(
-                                        event,
-                                        FastPathInputEvent::MouseEvent(pdu)
-                                            if pdu.flags.contains(PointerFlags::DOWN)
-                                                && pdu.flags.intersects(
-                                                    PointerFlags::LEFT_BUTTON
-                                                        | PointerFlags::RIGHT_BUTTON
-                                                        | PointerFlags::MIDDLE_BUTTON_OR_WHEEL
-                                                )
-                                    )
-                                });
-                                if outputs.is_empty() || has_pointer_click {
+                                let mut press = false;
+                                let mut release = false;
+                                let mut pointer_x = None;
+                                let mut pointer_y = None;
+                                let mut pointer_flags: Option<u16> = None;
+                                for event in &events {
+                                    let FastPathInputEvent::MouseEvent(pdu) = event else {
+                                        continue;
+                                    };
+                                    if !pdu.flags.intersects(
+                                        PointerFlags::LEFT_BUTTON
+                                            | PointerFlags::RIGHT_BUTTON
+                                            | PointerFlags::MIDDLE_BUTTON_OR_WHEEL,
+                                    ) {
+                                        continue;
+                                    }
+                                    if pdu.flags.contains(PointerFlags::DOWN) {
+                                        press = true;
+                                    } else {
+                                        release = true;
+                                    }
+                                    if pointer_flags.is_none() {
+                                        pointer_x = Some(pdu.x_position);
+                                        pointer_y = Some(pdu.y_position);
+                                        pointer_flags = Some(pdu.flags.bits());
+                                    }
+                                }
+                                if press || release || outputs.is_empty() {
                                     info!(
                                         target: REMOTE_LOG_TARGET,
                                         host = %host,
                                         events = events.len(),
                                         outputs = outputs.len(),
-                                        click = has_pointer_click,
+                                        press,
+                                        release,
+                                        x = pointer_x,
+                                        y = pointer_y,
+                                        flags = pointer_flags,
                                         "RDP FastPath 输入已应用"
                                     );
                                 } else {
