@@ -15,7 +15,9 @@ use smartlink_core::image_encode::{DEFAULT_JPEG_QUALITY, MAX_JPEG_QUALITY, MIN_J
 use smartlink_core::remote::input::RdpInputEvent;
 use smartlink_core::remote::rdp::RdpConnectOptions;
 use smartlink_core::remote::rdp_registry::{RDP_FRAME_PENDING, encode_frame_jpeg_into};
-use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, SessionState};
+use smartlink_core::remote::{
+    REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, RemoteSessionInfo, SessionState,
+};
 
 use super::Core;
 use super::remote::{db_error, opt_i64, opt_str, opt_u16, req_u64};
@@ -117,43 +119,72 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
         }
     };
 
-    // 同一目标已在连接或已就绪时直接复用：Windows 单会话版 RDP 会把同账号的
-    // 第二次连接当作「另一用户登入」，先连的那条会被服务端强行断开，前端表现
-    // 为画面还停在最后一帧、键鼠全部无响应。复用判断放在分配会话号之前，
-    // 命中就回原来的 id，既不新建传输，也不触发服务端互踢。
-    // 会话状态是懒对账的：帧泵标死后要等前端轮询 `remote_session_snapshot`
-    // 才会落到 `Failed`。复用判断不能只看状态字，否则会把一条已经死掉的会话
-    // 原样交回去——前端拿到旧 id 不再建连，画面就永远停在最后一帧。
-    // `Connecting` 时注册表槽位可能还没插入（open 先建连后插表），按存活处理；
-    // `Ready` 必须同时满足注册表 alive，才允许复用。
-    let existing = core.remote.list().into_iter().find(|info| {
-        info.protocol == RemoteProtocol::Rdp
-            && info.port == port
-            && info.host.eq_ignore_ascii_case(&host)
-            && match info.state {
-                SessionState::Connecting => true,
-                SessionState::Ready => core.remote_rdp.is_alive(info.id.get()),
-                SessionState::Closed | SessionState::Failed => false,
-            }
-    });
-    if let Some(info) = existing {
+    // 同一主机只留一条 RDP 会话：Windows 单会话版 RDP 会把同账号的第二次连接
+    // 当作「另一用户登入」，先连的那条会被服务端强行断开，前端表现为画面停在
+    // 最后一帧、键鼠全部无响应。所以打开前先把同主机会话收敛成一条：
+    //   · 活着且未死的 → 复用原会话号，不新建传输，也不触发互踢；
+    //   · 只剩死会话或上次没走完的 Connecting 残骸 → 先关再重建。
+    // 整段「查表 → 关旧 → 分配 → 建连 → 置状态」按 host:port 串行：并发两次打开
+    // 同一主机时后到的请求排队，拿到守卫时看到的必然是「可复用」或「已失败」，
+    // 不会两条连接同时打到同一台 Windows 上互相踢下线。
+    // 判活不能只看状态字：帧泵标死后要等前端轮询快照才落到 Failed，光看状态会把
+    // 一条已经死掉的会话原样交回去，前端拿到旧 id 不再建连，画面就永远停在最后一帧。
+    let lock_key = format!("{}:{}", host.trim().to_ascii_lowercase(), port);
+    let _open_guard = core.rdp_open_guard(&lock_key).await;
+
+    // 旧版本或异常退出可能在同一主机留下多条会话，这里一次收齐再统一处置。
+    let same_target: Vec<_> = core
+        .remote
+        .list()
+        .into_iter()
+        .filter(|info| {
+            info.protocol == RemoteProtocol::Rdp
+                && info.port == port
+                && info.host.trim().eq_ignore_ascii_case(host.trim())
+        })
+        .collect();
+    let (reusable, stale) = plan_reuse(same_target, |id| core.remote_rdp.is_alive(id));
+    for info in &stale {
+        let stale_id = info.id.get();
+        let stale_state = info.state.as_str();
+        // 先关传输再删元数据：顺序反过来，前端可能拿着已无登记的 id 去取帧。
+        if let Err(error) = core.remote_rdp.close(stale_id).await {
+            tracing::warn!(
+                target: REMOTE_LOG_TARGET,
+                session_id = stale_id,
+                state = stale_state,
+                %error,
+                "关闭同主机残留 RDP 会话失败"
+            );
+        }
+        core.remote.remove(info.id);
         tracing::info!(
             target: REMOTE_LOG_TARGET,
-            session_id = info.id.get(),
+            session_id = stale_id,
+            host = %host,
+            port,
+            state = stale_state,
+            "RDP 同主机单会话：关闭失效会话 session_id={stale_id} 后重建"
+        );
+    }
+    if let Some(info) = reusable {
+        let reused_id = info.id.get();
+        tracing::info!(
+            target: REMOTE_LOG_TARGET,
+            session_id = reused_id,
             host = %host,
             port,
             state = info.state.as_str(),
-            "RDP 目标已连接，复用现有会话"
+            "RDP 同主机单会话：复用 session_id={reused_id}"
         );
         return Ok(json!({
-            "sessionId": info.id.get(),
+            "sessionId": reused_id,
             "host": host,
             "port": port,
             "username": username,
             "reused": true
         }));
     }
-
     let session = core.remote.allocate(RemoteProtocol::Rdp, host.clone(), port, title);
     let session_id = session.get();
     let options = RdpConnectOptions {
@@ -175,6 +206,29 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
     Ok(json!({ "sessionId": session_id, "host": host, "port": port, "username": username }))
 }
 
+/// 同主机会话的处置结果：可复用的那一条，与需要先关掉的残留。
+type RdpReusePlan = (Option<RemoteSessionInfo>, Vec<RemoteSessionInfo>);
+
+/// 决定同主机已有 RDP 会话里哪条可以复用、哪些要先关掉。
+///
+/// 抽成纯函数是因为它承载「同主机只留一条会话」的核心判定，必须能脱开网络
+/// 单测三态与重复残留；`is_alive` 由调用方传注册表判活，测试里换成闭包。
+/// 规则：第一条「Ready 且注册表活着」的复用；其余一律进回收名单——包括
+/// Connecting（持锁期间不可能有并发建连，只能是残骸）、Failed、Closed 和
+/// 已死的 Ready。
+fn plan_reuse(sessions: Vec<RemoteSessionInfo>, is_alive: impl Fn(u64) -> bool) -> RdpReusePlan {
+    let mut reusable = None;
+    let mut stale = Vec::new();
+    for info in sessions {
+        let alive = matches!(info.state, SessionState::Ready) && is_alive(info.id.get());
+        if alive && reusable.is_none() {
+            reusable = Some(info);
+        } else {
+            stale.push(info);
+        }
+    }
+    (reusable, stale)
+}
 /// 取最新一帧并编成 JPEG base64。
 ///
 /// 用 `peek_frame` 而不是 `frame`：GUI 的取帧游标归前端轮询所有，AI 只看
@@ -245,4 +299,88 @@ pub(super) async fn rdp_input(core: &Core, params: &Value) -> Result<Value, Tool
         return Err(ToolError::invalid("`events` 不能为空数组"));
     }
     super::remote::rdp_input(core, session_id, events).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 造一条会话快照；测试只关心状态与判活，其余字段给固定值。
+    fn info(id: u64, state: SessionState) -> RemoteSessionInfo {
+        RemoteSessionInfo {
+            id: RemoteSessionId(id),
+            protocol: RemoteProtocol::Rdp,
+            host: "10.10.10.63".to_owned(),
+            port: 3389,
+            title: "u@10.10.10.63".to_owned(),
+            state,
+            started_at_ms: 0,
+        }
+    }
+
+    /// 第一条「Ready 且活着」的复用，其余 Ready 重复/Connecting/Failed/Closed 全回收。
+    #[test]
+    fn plan_reuse_prefers_live_ready_session() {
+        let sessions = vec![
+            info(1, SessionState::Connecting),
+            info(2, SessionState::Ready),
+            info(3, SessionState::Ready),
+            info(4, SessionState::Failed),
+            info(5, SessionState::Closed),
+        ];
+        // 只有 2 号在注册表里活着；3 号状态是 Ready 但传输已死。
+        let (reusable, stale) = plan_reuse(sessions, |id| id == 2);
+        assert_eq!(reusable.map(|session| session.id.get()), Some(2));
+        let stale_ids: Vec<u64> = stale.iter().map(|session| session.id.get()).collect();
+        assert_eq!(stale_ids, vec![1, 3, 4, 5], "除复用项外都要先关掉重建");
+    }
+
+    /// 一条活的都没有时不能假复用，必须全部回收后再建新连接。
+    #[test]
+    fn plan_reuse_rebuilds_when_nothing_is_alive() {
+        let sessions = vec![info(7, SessionState::Ready), info(8, SessionState::Connecting)];
+        let (reusable, stale) = plan_reuse(sessions, |_| false);
+        assert!(reusable.is_none());
+        assert_eq!(stale.len(), 2);
+    }
+
+    /// 空表代表首次连接，什么都不用关。
+    #[test]
+    fn plan_reuse_empty_means_fresh_connect() {
+        let (reusable, stale) = plan_reuse(Vec::new(), |_| true);
+        assert!(reusable.is_none());
+        assert!(stale.is_empty());
+    }
+
+    /// 守卫粒度是 host:port：同键串行，不同键互不阻塞。
+    #[tokio::test]
+    async fn rdp_open_guard_serializes_same_host_only() {
+        let core = std::sync::Arc::new(Core::new_for_test().await);
+        let guard = core.rdp_open_guard("10.10.10.63:3389").await;
+
+        let waiter = {
+            let core = std::sync::Arc::clone(&core);
+            tokio::spawn(async move {
+                let _guard = core.rdp_open_guard("10.10.10.63:3389").await;
+            })
+        };
+        // 后到的同键请求必须卡在守卫上。
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished(), "同键第二个请求不应越过守卫");
+
+        // 不同键立即可拿，证明锁的粒度不是全局。
+        let other = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            core.rdp_open_guard("10.10.10.64:3389"),
+        )
+        .await
+        .expect("不同主机的守卫不应被阻塞");
+
+        drop(guard);
+        drop(other);
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .expect("释放守卫后同键请求必须完成")
+            .expect("等待任务不应 panic");
+    }
 }

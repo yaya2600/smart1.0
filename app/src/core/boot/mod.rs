@@ -263,6 +263,7 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
         remote_vault,
         remote_pty: smartlink_core::remote::ssh_pty::SshPtyManager::new(),
         remote_rdp: smartlink_core::remote::RdpRegistry::new(),
+        rdp_open_locks: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         remote_sftp: smartlink_core::remote::sftp::SftpManager::new(),
         started_at: std::time::Instant::now(),
         data_dir: options.data_dir.display().to_string(),

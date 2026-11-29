@@ -10,6 +10,7 @@ pub mod sftp;
 
 pub use boot::{BootError, BootOptions};
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,7 +93,13 @@ pub struct Core {
     /// 与 SSH PTY 分开：RDP 是像素流，需要自己的取帧任务与去重游标，
     /// 不会进 PTY 的字节缓冲。
     pub remote_rdp: smartlink_core::remote::RdpRegistry,
-
+    /// RDP 同主机打开互斥表：键是归一化后的 小写主机名:端口。
+    ///
+    /// Windows 单会话版 RDP 不允许同一账号二次连接，否则服务端会把先连的那条
+    /// 当成「另一用户登入」强行踢掉。外层锁只在取/建内层锁时短暂持有；真正的
+    /// 临界区是内层 Arc<tokio::sync::Mutex<()>>，覆盖「查旧表 → 关失效 →
+    /// 分配 → 建连 → 置状态」整段，并发两次打开同一主机也会串行落定。
+    pub rdp_open_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// SFTP 会话表：按远程会话 id 各挂一条独立 SSH 连接。
     ///
     /// 与 PTY 分开：SFTP 只承载目录浏览与分块文件读写，不共享终端通道；
@@ -107,6 +114,11 @@ pub struct Core {
     /// 日志后台刷盘守卫。必须活到进程退出，否则尾部日志会丢失。
     pub(crate) _logging: LoggingGuard,
 }
+
+/// RDP 同主机打开锁表的软上限；超过后在取锁时清掉无人持有的空桶。
+///
+/// 单用户日常只会连少数几台主机，这个阈值只防止长跑进程按历史主机无限攒 Arc。
+const RDP_OPEN_LOCK_TABLE_SOFT_LIMIT: usize = 64;
 
 impl Core {
     /// 按给定选项完成全部装配。
@@ -131,6 +143,27 @@ impl Core {
         // 宽限期与会话表一致，保证前端至少看到一次「已断开」。
         self.remote_rdp.sweep_dead(Duration::from_millis(TERMINAL_SESSION_RETENTION_MS));
         self.remote.list()
+    }
+
+    /// 取某台 RDP 主机的打开互斥守卫，键为归一化后的 小写主机名:端口。
+    ///
+    /// 返回的内层锁守卫要一直持有到会话已分配、连接已建立、状态已落定；
+    /// 后到的同主机请求在守卫上排队，拿到时看到的必然是「可复用」或「已失败」，
+    /// 不会两条连接同时打到同一台 Windows 上互相踢下线。
+    pub async fn rdp_open_guard(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut table = self.rdp_open_locks.lock().await;
+            // 只有表持有引用的桶（strong_count == 1）说明当前没人持有也没人等待，
+            // 顺手回收；正在排队或已拿到守卫的桶计数大于 1，不会被误删。
+            if table.len() > RDP_OPEN_LOCK_TABLE_SOFT_LIMIT {
+                table.retain(|_, lock| Arc::strong_count(lock) > 1);
+            }
+            let lock = table
+                .entry(key.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())));
+            Arc::clone(lock)
+        };
+        lock.lock_owned().await
     }
 
     /// 优雅关机：先停 listener 并等待回调排空，再关闭数据库连接池。
@@ -217,6 +250,7 @@ impl Core {
             remote_vault,
             remote_pty: smartlink_core::remote::ssh_pty::SshPtyManager::new(),
             remote_rdp: smartlink_core::remote::RdpRegistry::new(),
+            rdp_open_locks: tokio::sync::Mutex::new(HashMap::new()),
             remote_sftp: sftp::SftpManager::new(),
             started_at: std::time::Instant::now(),
             data_dir: TEST_DATA_DIR.to_owned(),
