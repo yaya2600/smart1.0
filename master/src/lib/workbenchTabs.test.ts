@@ -60,7 +60,7 @@ test("协议角标固定三种写法", () => {
   assert.equal(protocolLabel("rdp"), "RDP");
 });
 
-test("sessionLabel：有标题用标题，没标题退回 host:port", () => {
-  assert.equal(sessionLabel(session({ title: "生产库" })), "生产库");
-  assert.equal(sessionLabel(session({ title: "   " })), "10.0.0.8:22");
+test("sessionLabel：标签只显示主机地址，不带端口与标题", () => {
+  assert.equal(sessionLabel(session({ title: "生产库" })), "10.0.0.8");
+  assert.equal(sessionLabel(session({ title: "   ", port: 3389 })), "10.0.0.8");
 });

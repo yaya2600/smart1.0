@@ -5818,7 +5818,9 @@ svg {
   align-items: stretch;
   min-width: 0;
 }
-/* 标签主体是 Button：覆盖全局按钮的高度 / 圆角 / 居中，改成横向信息条 */
+/* 标签主体是 Button：覆盖全局按钮的高度 / 圆角 / 居中，改成横向信息条。
+   选中下划线用 inset 阴影画在标签内部，不用 border——2px 边框会把文字整体顶高 1px，
+   和右侧徽章/关闭按钮对不齐。line-height 统一为 1，徽章与地址同一条水平中线。 */
 .workbench-tab .workbench-tab-main {
   height: 100%;
   min-width: 0;
@@ -5827,12 +5829,13 @@ svg {
   gap: 6px;
   padding: 0 26px 0 8px;
   border: 0;
-  border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--text-2);
+  font-size: 12px;
   font-weight: 400;
-  box-shadow: none;
+  line-height: 1;
+  box-shadow: inset 0 -2px 0 transparent;
   white-space: nowrap;
 }
 .workbench-tab .workbench-tab-main:hover {
@@ -5841,29 +5844,17 @@ svg {
 }
 .workbench-tab.is-selected .workbench-tab-main {
   color: var(--text);
-  border-bottom-color: var(--accent-line);
   background: var(--accent-soft);
+  box-shadow: inset 0 -2px 0 var(--accent-line);
 }
 .workbench-tab-name {
+  flex: none;
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-}
-.workbench-tab-state {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-3);
-}
-.workbench-tab-state.is-connecting {
-  color: var(--amber);
-}
-.workbench-tab-state.is-ready {
-  color: var(--green);
-}
-.workbench-tab-state.is-failed {
-  color: var(--red);
+  line-height: 1;
 }
 .workbench-tab-close {
   position: absolute;
@@ -5889,6 +5880,7 @@ svg {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 650;
+  line-height: 1;
   letter-spacing: 0.02em;
 }
 .workbench-badge.is-ssh {

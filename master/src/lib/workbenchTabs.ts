@@ -94,7 +94,7 @@ export const SESSION_STATE_TEXT: Record<RemoteSessionState, string> = {
   failed: "失败",
 };
 
-/** 一级标签显示名：优先用目标标题，没有标题时退回 host:port。 */
+/** 一级标签显示名：只显示主机地址（IP / 主机名）；端口与状态放悬停提示，避免标签条高度错位。 */
 export function sessionLabel(session: RemoteSessionInfo): string {
-  return session.title.trim() !== "" ? session.title : `${session.host}:${session.port}`;
+  return session.host;
 }

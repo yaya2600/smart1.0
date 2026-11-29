@@ -7,7 +7,7 @@ import { SessionPane } from "../remote/SessionPane";
 import { useRemoteSessions } from "../remote/useRemoteSessions";
 import { useToast } from "../ui/toast";
 import { remoteErrorText } from "../../pages/remote/useRemoteTargets";
-import { clampSubTab, sessionLabel, subTabsFor, type AgentTab, type SubTabId } from "../../lib/workbenchTabs";
+import { SESSION_STATE_TEXT, clampSubTab, sessionLabel, subTabsFor, type AgentTab, type SubTabId } from "../../lib/workbenchTabs";
 import type { ScreenUdpEndpoint } from "../../lib/screenStreamCommand";
 import { AgentPane } from "./AgentPane";
 import { SessionShell } from "./SessionShell";
@@ -122,6 +122,7 @@ export function Workbench({
       ...agentTabs.map((item) => ({
         key: `${AGENT_KEY_PREFIX}${item.id}`,
         label: item.host,
+        hint: item.host,
         protocol: "agent" as const,
         state: "ready" as const,
         closable: true,
@@ -129,6 +130,7 @@ export function Workbench({
       ...sessions.map((s) => ({
         key: `${SESSION_KEY_PREFIX}${s.sessionId}`,
         label: sessionLabel(s),
+        hint: `${s.host}:${s.port} · ${SESSION_STATE_TEXT[s.state]}`,
         protocol: s.protocol,
         state: s.state,
         closable: true,

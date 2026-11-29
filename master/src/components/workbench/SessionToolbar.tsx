@@ -3,14 +3,16 @@
 import { Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "../ui/button";
 import type { RemoteSessionState } from "../../lib/remoteApi";
-import { protocolLabel, SESSION_STATE_TEXT, type WorkbenchProtocol } from "../../lib/workbenchTabs";
+import { protocolLabel, type WorkbenchProtocol } from "../../lib/workbenchTabs";
 
 /** 一个一级标签。 */
 export interface WorkbenchTab {
   /** 稳定键：会话用 `s-<sessionId>`，供解析回会话 id */
   key: string;
-  /** 显示名 */
+  /** 显示名（只放主机地址，保证标签等宽等基线） */
   label: string;
+  /** 悬停提示：带端口与状态，标签条本身不显示这些字 */
+  hint: string;
   /** 协议角标 */
   protocol: WorkbenchProtocol;
   /** 会话状态 */
@@ -54,12 +56,11 @@ export function SessionToolbar({
               role="tab"
               aria-selected={selected}
               className="workbench-tab-main"
-              title={tab.label}
+              title={tab.hint}
               onClick={() => onSelect(tab.key)}
             >
               <span className={`workbench-badge is-${tab.protocol}`}>{protocolLabel(tab.protocol)}</span>
               <span className="workbench-tab-name">{tab.label}</span>
-              <span className={`workbench-tab-state is-${tab.state}`}>{SESSION_STATE_TEXT[tab.state]}</span>
             </Button>
             {tab.closable ? (
               <Button
