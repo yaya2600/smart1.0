@@ -26,9 +26,6 @@ pub use ironrdp_input::MouseButton;
 /// 前端一格的 `WheelEvent.deltaY` 通常是 ±100/±120，调用方按需折算后再进来。
 pub const WHEEL_DELTA: i16 = 120;
 
-/// 16 位绝对坐标上界（MS-RDPBCGR 2.2.8.1.5 Pointer Event PDU 的 xPos/yPos 字段宽度）。
-pub const ABSOLUTE_COORD_MAX: u32 = 65_535;
-
 /// Set 1 扫描码的抬起标志：break code 的最高位。
 const SCANCODE_BREAK_FLAG: u8 = 0x80;
 
@@ -73,8 +70,9 @@ pub enum InputSource {
 pub enum RemoteInput {
     /// 鼠标移动到远端桌面上的像素坐标。
     ///
-    /// 单位是「远端桌面像素」，不是 CSS 像素，也不是已经归一化的 0..=65535；
-    /// 编码器按 [`RdpInputEncoder::set_viewport`] 给出的宽高换算成 16 位绝对坐标。
+    /// 单位是「远端桌面像素」，不是 CSS 像素，也不是已经归一化的 0..=65535。
+    /// ironrdp 的 MousePdu 直接把像素写进 xPos/yPos（无 WMODE、无缩放），
+    /// 所以这里原样上传，只按 [`RdpInputEncoder::set_viewport`] 给的桌面尺寸夹取越界值。
     MouseMove { x: u16, y: u16 },
     /// 鼠标键按下 / 抬起。落点即当前鼠标位置，需要换位时先发 [`RemoteInput::MouseMove`]。
     MouseButton {
@@ -131,7 +129,7 @@ impl From<RdpMouseButton> for MouseButton {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RdpInputEvent {
-    /// 鼠标移动；x/y 是远端桌面像素坐标，越界按 0..=65535 夹取并告警一次。
+    /// 鼠标移动；x/y 是远端桌面像素坐标，越界按远端桌面尺寸夹取。
     MouseMove {
         /// 远端桌面像素横坐标。
         #[serde(deserialize_with = "deserialize_coord")]
@@ -212,7 +210,7 @@ fn clamp_coord(raw: f64) -> u16 {
 pub struct RdpInputEncoder {
     /// ironrdp 的按键 / 鼠标状态机；去重、自动重复与滚轮夹取都在里面。
     database: Database,
-    /// 远端桌面像素尺寸；None 表示调用方直接传 0..=65535 的归一化坐标。
+    /// 远端桌面像素尺寸；只用于把像素坐标夹进桌面范围，None 表示不做越界夹取。
     viewport: Option<(u16, u16)>,
     /// 「未设视口」告警只打一次，避免每个 mouseMove 都刷日志。
     warned_missing_viewport: bool,
@@ -239,11 +237,10 @@ impl RdpInputEncoder {
         Self::default()
     }
 
-    /// 设置远端桌面像素尺寸，供 `x * 65535 / (width - 1)` 换算。
+    /// 设置远端桌面像素尺寸，只用来把越界像素夹进桌面范围。
     ///
-    /// 出处：MS-RDPBCGR 2.2.8.1.5（Pointer Event PDU）里 xPos/yPos 是 16 位无符号
-    /// 绝对坐标；本实现把「桌面左上角到右下角」线性映射到 `0..=65535`。
-    /// 宽或高 <= 1 时该轴恒输出 0，避免除零。
+    /// 出处：ironrdp-pdu 的 MousePdu 把 xPos/yPos 原样写入 16 位字段，
+    /// 没有 WMODE 也没有归一化换算；坐标语义就是桌面像素，因此不乘 65535。
     pub fn set_viewport(&mut self, width: u16, height: u16) {
         self.viewport = Some((width, height));
     }
@@ -380,36 +377,25 @@ impl RdpInputEncoder {
         self.database.mouse_position()
     }
 
-    /// 像素 → 16 位绝对坐标；未设视口时视为调用方已给归一化值，直通并告警一次。
+    /// 像素坐标夹进远端桌面范围后直传；未设视口时不夹取，只告警一次。
     fn absolute_position(&mut self, x: u16, y: u16) -> MousePosition {
         match self.viewport {
-            Some((width, height)) => {
-                MousePosition { x: scale_axis(x, width), y: scale_axis(y, height) }
-            }
+            Some((width, height)) => MousePosition {
+                x: x.min(width.saturating_sub(1)),
+                y: y.min(height.saturating_sub(1)),
+            },
             None => {
                 if !self.warned_missing_viewport {
                     self.warned_missing_viewport = true;
                     tracing::warn!(
                         target: REMOTE_LOG_TARGET,
-                        "未设置 RDP 视口尺寸：鼠标坐标按 0..=65535 归一化值直通；请先调用 set_viewport(width, height)"
+                        "未设置 RDP 视口尺寸：鼠标像素直传，不做越界夹取；请先调用 set_viewport(width, height)"
                     );
                 }
                 MousePosition { x, y }
             }
         }
     }
-}
-
-/// 单轴换算：`pixel * 65535 / (extent - 1)`，结果夹到 16 位上限。
-fn scale_axis(pixel: u16, extent: u16) -> u16 {
-    // 1 像素宽的桌面没有可映射的区间，统一回到原点；同时也挡住 extent - 1 的下溢。
-    if extent <= 1 {
-        return 0;
-    }
-    // u16 最大 65535，乘 65535 仍在 u32 内，不会溢出。
-    let numerator = u32::from(pixel) * ABSOLUTE_COORD_MAX;
-    let scaled = numerator / u32::from(extent - 1);
-    u16::try_from(scaled.min(ABSOLUTE_COORD_MAX)).unwrap_or(u16::MAX)
 }
 
 /// break code（>= 0x80）归一化为 make code + 抬起，避免服务端把 0x9E 当成另一个键。
@@ -781,16 +767,16 @@ mod tests {
 
         let edge = encoder.encode(RemoteInput::MouseMove { x: 1919, y: 1079 });
         let pdu = first_mouse(&edge);
-        assert_eq!((pdu.x_position, pdu.y_position), (65535, 65535));
+        assert_eq!((pdu.x_position, pdu.y_position), (1919, 1079));
 
         let back = encoder.encode(RemoteInput::MouseMove { x: 0, y: 0 });
         let pdu = first_mouse(&back);
         assert_eq!((pdu.x_position, pdu.y_position), (0, 0));
 
-        // 越界像素夹到右边界，不 panic、不回绕。
+        // 越界像素夹到桌面右下角，不 panic、不回绕。
         let over = encoder.encode(RemoteInput::MouseMove { x: 5000, y: 5000 });
         let pdu = first_mouse(&over);
-        assert_eq!((pdu.x_position, pdu.y_position), (65535, 65535));
+        assert_eq!((pdu.x_position, pdu.y_position), (1919, 1079));
     }
 
     #[test]

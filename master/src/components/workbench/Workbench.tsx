@@ -137,9 +137,17 @@ export function Workbench({
     [agentTabs, sessions],
   );
 
-  // 所有标签都关掉且不在连接中：收起会话坞，不留一块空舞台
+  // 只有「曾经出现过标签」之后，空快照才允许收起会话坞。
+  // 首连时 remote_open 已经把 dock 打开，但会话列表是 1 秒轮询，此刻快照仍是空数组；
+  // 若直接按 tabs.length === 0 关闭，就会把刚打开的舞台立刻收走，表现为「第一次点不弹 tab」。
+  const hadTabRef = useRef(false);
   useEffect(() => {
-    if (!connecting && synced && tabs.length === 0) onCloseDock();
+    if (tabs.length > 0) hadTabRef.current = true;
+  }, [tabs.length]);
+
+  // 标签全部关掉且不在连接中：收起会话坞，不留一块空舞台
+  useEffect(() => {
+    if (hadTabRef.current && !connecting && synced && tabs.length === 0) onCloseDock();
   }, [connecting, synced, tabs.length, onCloseDock]);
 
   // 状态条只放当前选中事实与固定快捷键提示；地址用 host，和列表口径一致。

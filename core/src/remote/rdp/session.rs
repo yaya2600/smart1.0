@@ -29,6 +29,7 @@ use ironrdp_core::WriteBuf;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
+use ironrdp_pdu::input::mouse::PointerFlags;
 use ironrdp_rdpsnd::client::RdpsndDvc;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
@@ -409,15 +410,39 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         match stage.process_fastpath_input(&mut image, &events) {
                             Ok(outputs) => {
                                 // 输入链路排障只看两个数：提交了几条、协议层真正回了几条。
-                                // 之前只有「已提交」日志，去重发生在 ironrdp-input 内部，
-                                // outputs=0 时从日志上完全看不出来，只能靠猜。
-                                tracing::debug!(
-                                    target: REMOTE_LOG_TARGET,
-                                    host = %host,
-                                    events = events.len(),
-                                    outputs = outputs.len(),
-                                    "RDP FastPath 输入已应用"
-                                );
+                                // 去重发生在 ironrdp-input 内部，outputs=0 时从日志上完全看不出来。
+                                // 鼠标按键与 outputs=0 的异常统一走 INFO：真机默认 INFO 级别下，
+                                // 点一下就能在日志里确认「按键事件有没有被协议层吃掉」。
+                                let has_pointer_click = events.iter().any(|event| {
+                                    matches!(
+                                        event,
+                                        FastPathInputEvent::MouseEvent(pdu)
+                                            if pdu.flags.contains(PointerFlags::DOWN)
+                                                && pdu.flags.intersects(
+                                                    PointerFlags::LEFT_BUTTON
+                                                        | PointerFlags::RIGHT_BUTTON
+                                                        | PointerFlags::MIDDLE_BUTTON_OR_WHEEL
+                                                )
+                                    )
+                                });
+                                if outputs.is_empty() || has_pointer_click {
+                                    info!(
+                                        target: REMOTE_LOG_TARGET,
+                                        host = %host,
+                                        events = events.len(),
+                                        outputs = outputs.len(),
+                                        click = has_pointer_click,
+                                        "RDP FastPath 输入已应用"
+                                    );
+                                } else {
+                                    debug!(
+                                        target: REMOTE_LOG_TARGET,
+                                        host = %host,
+                                        events = events.len(),
+                                        outputs = outputs.len(),
+                                        "RDP FastPath 输入已应用"
+                                    );
+                                }
                                 let damage = stage.take_damage_regions();
                                 match dispatch_outputs(
                                     outputs,
