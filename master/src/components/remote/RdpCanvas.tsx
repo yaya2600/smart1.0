@@ -8,7 +8,7 @@ import {
   useState,
   type CompositionEvent as ReactCompositionEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 // 尺寸上报与画面订阅走原生 Tauri invoke：命令名与参数形状和 Rust 侧一一对应。
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -29,6 +29,11 @@ const MOUSE_MOVE_THROTTLE_MS = 33;
  * 跟画面同频只会让静止桌面也持续打 IPC。
  */
 const POINTER_POLL_MS = 150;
+/**
+ * 帧率徽标刷新间隔（毫秒）。
+ * 每满一秒统计一次到达的帧数，与界面其它秒级状态同节奏，不参与渲染决策。
+ */
+const FPS_WINDOW_MS = 1000;
 
 /** 默认系统光标；所有无法自绘的情况都回落到它。 */
 const CURSOR_DEFAULT = "default";
@@ -129,11 +134,14 @@ interface RemotePoint {
   y: number;
 }
 
+/** 协议支持的鼠标键；侧键不转发，避免后端收到未知取值。 */
+type MouseButton = "left" | "right" | "middle";
+
 /**
  * 把 MouseEvent.button 的数字映射成协议里的键名。
  * 0=左键、1=中键、2=右键，其余（侧键等）不转发，避免后端收到未知取值。
  */
-function mouseButtonName(button: number): "left" | "right" | "middle" | null {
+function mouseButtonName(button: number): MouseButton | null {
   if (button === 0) return "left";
   if (button === 1) return "middle";
   if (button === 2) return "right";
@@ -178,7 +186,15 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   const cursorKeyRef = useRef<string | null>(null);
   /** 缓存键对应的 CSS cursor 值；null 表示上次构建失败。 */
   const cursorCssRef = useRef<string | null>(null);
+  /** 仍处于按下状态、尚未补发抬起的鼠标键。 */
+  const pressedButtonsRef = useRef<Set<MouseButton>>(new Set());
+  /** 最近一次指针所在的远端坐标；补发抬起时没有新事件，只能沿用它。 */
+  const lastPointRef = useRef<RemotePoint | null>(null);
+  /** 最近一个统计窗口内到达的帧数，只喂给帧率徽标。 */
+  const frameCountRef = useRef(0);
   const [hasFrame, setHasFrame] = useState(false);
+  /** 每秒刷新一次的帧率；null 表示还没统计过。 */
+  const [fpsBadge, setFpsBadge] = useState<number | null>(null);
 
   // 组件卸载后不再排帧，避免把定时器与队列留到 React 树之外。
   useEffect(() => {
@@ -192,6 +208,48 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       }
     };
   }, []);
+
+  /**
+   * 把仍按着的鼠标键逐个补发抬起。
+   *
+   * ironrdp-input 按「当前按键状态」去重：丢一次抬起，该键就永久停在按下，
+   * 之后所有点击都会被当成重复事件吞掉，表现为「画面在动、鼠标点不动」。
+   * 所以卸载、切会话、失焦、指针取消都必须主动补齐；这里绕开 `send` 的
+   * active 门，直接按会话 id 发，避免切标签后补发被丢弃。
+   */
+  const releaseAllButtons = useCallback(() => {
+    if (pressedButtonsRef.current.size === 0) return;
+    const buttons = Array.from(pressedButtonsRef.current);
+    pressedButtonsRef.current.clear();
+    const point = lastPointRef.current;
+    if (point === null) return;
+    const events: RdpInputEvent[] = buttons.map((button) => ({
+      kind: "mouseButton",
+      button,
+      pressed: false,
+      x: point.x,
+      y: point.y,
+    }));
+    void remoteApi.rdpInput(sessionId, events).catch(() => {
+      // 会话已结束时补发必然失败，不再刷控制台。
+    });
+  }, [sessionId]);
+
+  // 卸载与切会话：cleanup 捕获的是旧 sessionId 的闭包，正好给旧会话补松键。
+  useEffect(() => () => releaseAllButtons(), [releaseAllButtons]);
+
+  // 标签被切走：帧与输入都停了，先补松键，回来才不会粘住。
+  useEffect(() => {
+    if (active) return;
+    releaseAllButtons();
+  }, [active, releaseAllButtons]);
+
+  // 窗口失焦：用户可能拖出窗口后松手，keyup/pointerup 收不到，只能主动补。
+  useEffect(() => {
+    const handleBlur = () => releaseAllButtons();
+    window.addEventListener("blur", handleBlur);
+    return () => window.removeEventListener("blur", handleBlur);
+  }, [releaseAllButtons]);
 
   // 切会话等于换了一张远端桌面：旧帧尺寸和旧输入都不能沿用。
   useEffect(() => {
@@ -411,6 +469,7 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
         layoutCanvas();
       }
       sink.draw(update);
+      frameCountRef.current += 1;
       setHasFrame(true);
     };
 
@@ -503,6 +562,21 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     };
   }, [sessionId, active, applyPointerCursor]);
   // 滚轮必须非 passive 监听才能 preventDefault，React 的 onWheel 在部分环境会报警。
+  // 帧率徽标：切走或没有画面时不显示，统计只在可见时累积。
+  useEffect(() => {
+    if (!active) {
+      frameCountRef.current = 0;
+      setFpsBadge(null);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const count = frameCountRef.current;
+      frameCountRef.current = 0;
+      setFpsBadge(count);
+    }, FPS_WINDOW_MS);
+    return () => window.clearInterval(timer);
+  }, [active, sessionId]);
+
   useEffect(() => {
     const host = hostRef.current;
     if (host === null) return;
@@ -511,6 +585,7 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       event.preventDefault();
       const point = toRemotePoint(event.clientX, event.clientY);
       if (point === null) return;
+      lastPointRef.current = point;
       send([{ kind: "wheel", x: point.x, y: point.y, deltaY: event.deltaY }]);
     };
 
@@ -518,22 +593,58 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     return () => host.removeEventListener("wheel", handleWheel);
   }, [send, toRemotePoint]);
 
-  const handleMouseMove = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    // 坐标先记：节流可能丢掉这一条，但补松键要用最新位置。
+    const point = toRemotePoint(event.clientX, event.clientY);
+    if (point === null) return;
+    lastPointRef.current = point;
     const now = performance.now();
     if (now - lastMoveAtRef.current < MOUSE_MOVE_THROTTLE_MS) return;
     lastMoveAtRef.current = now;
-    const point = toRemotePoint(event.clientX, event.clientY);
-    if (point === null) return;
     send([{ kind: "mouseMove", x: point.x, y: point.y }]);
   };
 
-  const handleMouseButton = (event: ReactMouseEvent<HTMLCanvasElement>, pressed: boolean) => {
+  const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     hostRef.current?.focus({ preventScroll: true });
     const button = mouseButtonName(event.button);
-    const point = toRemotePoint(event.clientX, event.clientY);
-    if (button === null || point === null) return;
+    if (button === null) return;
     event.preventDefault();
-    send([{ kind: "mouseButton", button, pressed, x: point.x, y: point.y }]);
+    // 捕获指针：拖出画布后 pointerup 仍会回到 canvas，不会把抬起丢在外面。
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // 指针已释放时个别浏览器会抛错，忽略即可，补松键逻辑仍然有效。
+    }
+    pressedButtonsRef.current.add(button);
+    const point = toRemotePoint(event.clientX, event.clientY);
+    // 首帧未到时拿不到远端坐标：只记录按下状态，抬起时统一补松，不发半条事件。
+    if (point === null) return;
+    lastPointRef.current = point;
+    send([{ kind: "mouseButton", button, pressed: true, x: point.x, y: point.y }]);
+  };
+
+  const handlePointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const button = mouseButtonName(event.button);
+    if (button === null) return;
+    event.preventDefault();
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    pressedButtonsRef.current.delete(button);
+    const point = toRemotePoint(event.clientX, event.clientY) ?? lastPointRef.current;
+    if (point === null) return;
+    lastPointRef.current = point;
+    send([{ kind: "mouseButton", button, pressed: false, x: point.x, y: point.y }]);
+  };
+
+  const handlePointerCancel = () => {
+    // 触摸被系统接管或指针丢失：远端不能留任何按下状态。
+    releaseAllButtons();
+  };
+
+  const handleLostPointerCapture = () => {
+    // 捕获被浏览器收回（切窗口、设备拔出）时同样补齐，否则键卡在按下。
+    releaseAllButtons();
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -581,11 +692,16 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       <canvas
         ref={canvasRef}
         className="rdp-canvas"
-        onMouseMove={handleMouseMove}
-        onMouseDown={(event) => handleMouseButton(event, true)}
-        onMouseUp={(event) => handleMouseButton(event, false)}
+        onPointerMove={handlePointerMove}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handleLostPointerCapture}
         onContextMenu={(event) => event.preventDefault()}
       />
+      {hasFrame && fpsBadge !== null ? (
+        <div className="rdp-fps-badge">{fpsBadge} FPS</div>
+      ) : null}
       {hasFrame ? null : <div className="rdp-placeholder">等待远端画面…</div>}
     </div>
   );

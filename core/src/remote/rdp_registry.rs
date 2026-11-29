@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
@@ -37,11 +37,15 @@ pub use crate::remote::rdp::frame_jpeg::encode_frame_jpeg_into;
 /// 出现肉眼可感的卡顿。
 pub const FRAME_WAIT_TIMEOUT: Duration = Duration::from_millis(200);
 
-/// 连续多少次「没取到帧」就判定链路僵死并停泵。
+/// 帧率统计窗口：每秒落一条日志，直接回答「帧率到底多少」。
+/// 只影响日志密度，不影响取帧节奏与画面。
+const FPS_REPORT_INTERVAL: Duration = Duration::from_secs(1);
+
+/// 连续多少次「取帧报错」才判定链路僵死并停泵。
 ///
-/// 150 次按 [`FRAME_WAIT_TIMEOUT`] 折算约 30 秒：正常桌面即使静止，RDP 服务端
-/// 也会周期性发来重绘/心跳；连续半分钟既没帧也没从错误里恢复，继续等下去只是
-/// 让前端一直轮询一张旧图，不如标记失效让用户重连。
+/// 150 次按 [`FRAME_WAIT_TIMEOUT`] 折算约 30 秒。只统计真实错误：RDP 服务端
+/// 在画面完全静止时本来就不推帧，`Ok(None)` 不算失败——旧实现把两者混在一起，
+/// 无人操作半分钟就会误杀一条健康会话，用户再点就没有任何响应。
 pub const FRAME_PUMP_MAX_ERRORS: u32 = 150;
 
 /// 关闭时等待帧泵任务退出的上限。
@@ -82,6 +86,12 @@ struct FrameSub {
 /// `conn` 用 `Option` 是因为关闭时要把 `Arc` 取出来尝试独占（`Arc::try_unwrap`），
 /// 之后不会再放回去。
 struct RdpSlot {
+    /// 目标主机（已去首尾空白），只用于同主机去重与日志。
+    ///
+    /// RDP 服务端对同一台机器按登录会话接管：两条连接同时连一台机器，后连的
+    /// 会把先连的挤下线，先连的那条既不推帧也不响应输入。`open` 靠这个字段
+    /// 找出同主机的旧槽位并关掉，避免前端停在一条「能看不能点」的死连接上。
+    host: String,
     /// 连接句柄。std 锁只保护「取/换这个 `Arc`」，真正的读写发生在会话任务里。
     conn: Mutex<Option<Arc<RdpConnection>>>,
     /// 帧泵写入的最新一帧；命令层只读这里，不去碰连接。
@@ -151,8 +161,11 @@ impl RdpRegistry {
     /// （原因见 [`connect_on_blocking_pool`]）。建连失败时不写表，调用方拿到的错误与
     /// [`RdpConnection::connect`] 完全一致，便于命令层透传错误码。
     pub async fn open(&self, id: u64, options: RdpConnectOptions) -> Result<(), RdpError> {
-        let connection = connect_on_blocking_pool(options).await?;
+        // 主机名要在移交 `options` 之前留一份：同主机去重要靠它。
+        let host = options.host.trim().to_owned();
+        let connection = connect_on_blocking_pool(id, options).await?;
         let slot = Arc::new(RdpSlot {
+            host,
             conn: Mutex::new(Some(Arc::new(connection))),
             latest: Mutex::new(None),
             last_delivered: AtomicU64::new(0),
@@ -189,7 +202,35 @@ impl RdpRegistry {
                 "RDP 会话 id 重复，已用新连接替换旧连接"
             );
         }
-        info!(target: REMOTE_LOG_TARGET, session_id = id, "RDP 会话已登记，帧泵启动");
+        // 同一主机只允许一条 RDP 会话：关掉同主机旧槽位，否则先连的那条会被
+        // 服务端挤下线，前端看到的是「画面还在、点哪儿都没反应」。清扫放在插表
+        // 之后、写锁之外：`close` 是异步的，绝不能在写锁里 await。
+        let duplicates: Vec<u64> = {
+            let slots = self.slots.read().unwrap_or_else(|poison| poison.into_inner());
+            slots
+                .iter()
+                .filter(|(other_id, other)| **other_id != id && other.host == slot.host)
+                .map(|(other_id, _)| *other_id)
+                .collect()
+        };
+        for old_id in duplicates {
+            match self.close(old_id).await {
+                Ok(()) => warn!(
+                    target: REMOTE_LOG_TARGET,
+                    session_id = old_id,
+                    replaced_by = id,
+                    host = %slot.host,
+                    "同主机旧 RDP 会话已被新连接替换"
+                ),
+                Err(error) => warn!(
+                    target: REMOTE_LOG_TARGET,
+                    session_id = old_id,
+                    %error,
+                    "同主机旧 RDP 会话关闭失败"
+                ),
+            }
+        }
+        info!(target: REMOTE_LOG_TARGET, session_id = id, host = %slot.host, "RDP 会话已登记，帧泵启动");
         Ok(())
     }
 
@@ -494,11 +535,16 @@ impl RdpRegistry {
 ///
 /// 前提：主运行时必须是多线程（Tauri `async_runtime` 即如此）。若将来在
 /// `current_thread` 运行时里调用，`block_on` 无法驱动 IO/定时器，会挂住。
-async fn connect_on_blocking_pool(options: RdpConnectOptions) -> Result<RdpConnection, RdpError> {
+async fn connect_on_blocking_pool(
+    session_id: u64,
+    options: RdpConnectOptions,
+) -> Result<RdpConnection, RdpError> {
     let handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || handle.block_on(RdpConnection::connect(options)))
-        .await
-        .map_err(|error| RdpError::new(RDP_IO_ERROR, format!("RDP 建连任务异常退出：{error}")))?
+    tokio::task::spawn_blocking(move || {
+        handle.block_on(RdpConnection::connect(session_id, options))
+    })
+    .await
+    .map_err(|error| RdpError::new(RDP_IO_ERROR, format!("RDP 建连任务异常退出：{error}")))?
 }
 impl Default for RdpRegistry {
     /// 与 [`RdpRegistry::new`] 等价，方便在结构体里用 `Default` 初始化。
@@ -622,7 +668,14 @@ fn publish_frame(slot: &RdpSlot, partial: &Arc<FrameUpdate>, full: &RdpFrame) {
 /// `Ok(None)` 只代表「这个超时窗口内没有新帧」，不写 `latest`，也不清空上一帧：
 /// 桌面静止时前端应当继续显示最后一张图，而不是黑屏。
 async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
-    let mut consecutive: u32 = 0;
+    // 只统计真实错误：`Ok(None)` 是「窗口内没新帧」，静止桌面本来就不推帧，
+    // 记进去会让健康会话在 30 秒后被误判掉线。
+    let mut consecutive_errors: u32 = 0;
+    // 最后一条错误码，阈值触发时一并打出，方便定位是哪类链路错误。
+    let mut last_error_code: Option<&'static str> = None;
+    // 每秒窗口内的出帧数，用于日志观测真实帧率（静止为 0 时不刷日志）。
+    let mut frames_in_window: u32 = 0;
+    let mut fps_window_start = Instant::now();
     // 整屏合成缓冲：脏矩形按坐标叠加到这里，AI 侧的 `latest` 仍能读到完整画面。
     let mut composite: Option<(u16, u16, Vec<u8>)> = None;
     loop {
@@ -640,7 +693,8 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
         };
         match connection.next_frame(FRAME_WAIT_TIMEOUT).await {
             Ok(Some(update)) => {
-                consecutive = 0;
+                consecutive_errors = 0;
+                frames_in_window = frames_in_window.saturating_add(1);
                 let FrameUpdate { width, height, sequence, damage, rects } = update;
                 let stride = usize::from(width) * BYTES_PER_PIXEL;
                 let resized = match &composite {
@@ -677,7 +731,7 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
                     Some(Arc::clone(&full));
             }
             Ok(None) => {
-                consecutive = consecutive.saturating_add(1);
+                // 超时窗口内无新帧：桌面静止的常态，不计入错误、不算断线。
             }
             Err(error) => {
                 if error.code() == RDP_CLOSED {
@@ -687,7 +741,8 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
                     info!(target: REMOTE_LOG_TARGET, session_id = id, "RDP 连接已断开，帧泵停止");
                     break;
                 }
-                consecutive = consecutive.saturating_add(1);
+                consecutive_errors = consecutive_errors.saturating_add(1);
+                last_error_code = Some(error.code());
                 warn!(
                     target: REMOTE_LOG_TARGET,
                     session_id = id,
@@ -698,17 +753,30 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
             }
         }
         // 指针状态每轮顺带取一次：1 ms 内没有新事件就保持旧值。
-        // 不参与 `consecutive` 计数，光标静止是常态，不该被当成链路无响应。
+        // 不参与 `consecutive_errors` 计数，光标静止是常态，不该被当成链路无响应。
         if let Ok(Some(pointer)) = connection.next_pointer(POINTER_POLL_TIMEOUT).await {
             *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(pointer);
         }
-        if consecutive >= FRAME_PUMP_MAX_ERRORS {
+        // 每秒汇总一次帧率：有出帧才打，静止不刷屏。
+        if frames_in_window > 0 && fps_window_start.elapsed() >= FPS_REPORT_INTERVAL {
+            info!(
+                target: REMOTE_LOG_TARGET,
+                session_id = id,
+                host = %slot.host,
+                fps = frames_in_window,
+                "RDP 帧率"
+            );
+            frames_in_window = 0;
+            fps_window_start = Instant::now();
+        }
+        if consecutive_errors >= FRAME_PUMP_MAX_ERRORS {
             mark_dead(&slot);
             error!(
                 target: REMOTE_LOG_TARGET,
                 session_id = id,
-                consecutive,
-                "RDP 帧泵连续无帧/出错达到上限，停止该会话"
+                consecutive_errors,
+                last_error_code = last_error_code.unwrap_or("-"),
+                "RDP 帧泵连续出错达到上限，停止该会话"
             );
             break;
         }
@@ -722,6 +790,7 @@ impl RdpSlot {
     /// 造一个不连网的槽：只用于验证去重与生命周期，不参与真实传输。
     fn for_test() -> Self {
         Self {
+            host: String::new(),
             conn: Mutex::new(None),
             latest: Mutex::new(None),
             last_delivered: AtomicU64::new(0),

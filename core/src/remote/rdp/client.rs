@@ -83,6 +83,11 @@ const SESSION_THREAD_NAME: &str = "smartlink-rdp-session";
 /// 句柄本身无状态机的可变引用要求：socket 归会话任务所有，这里只保留
 /// 命令发送端、帧接收端与几个原子量，因此可以放进 `Arc` 共享。
 pub struct RdpConnection {
+    /// 所属会话 id（`RemoteSessionId::get()`），只用于日志关联。
+    ///
+    /// 进程里可能同时开多条 RDP 会话，日志只带 host 无法区分「同一个 IP 的旧连接
+    /// 与新连接」；把会话 id 打进输入/缩放/断开日志，才能对上注册表与前端标签。
+    session_id: u64,
     /// 目标主机名 / IP，只用于日志。
     host: String,
     /// 目标端口，只用于日志。
@@ -134,7 +139,9 @@ pub struct RdpConnection {
 
 impl RdpConnection {
     /// 建连 + 协商，并把 socket 交给会话任务。
-    pub async fn connect(options: RdpConnectOptions) -> Result<Self, RdpError> {
+    ///
+    /// `session_id` 由注册表传入，只为日志能关联到具体会话，不参与建连逻辑。
+    pub async fn connect(session_id: u64, options: RdpConnectOptions) -> Result<Self, RdpError> {
         // rustls 的进程级 provider 只装一次，重复调用幂等；RDP TLS 握手前必须已装好。
         red_cell_common::tls::install_default_crypto_provider();
 
@@ -233,6 +240,7 @@ impl RdpConnection {
             })?;
 
         Ok(Self {
+            session_id,
             host,
             port: options.port,
             encoder: Mutex::new(encoder),
@@ -338,6 +346,7 @@ impl RdpConnection {
         }
         info!(
             target: REMOTE_LOG_TARGET,
+            session_id = self.session_id,
             host = %self.host,
             chars = text.chars().count(),
             "RDP 本地剪贴板已提交"
@@ -356,9 +365,11 @@ impl RdpConnection {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
         }
         if !self.input_fastpath {
-            // 与建连时的告警区分开：这里按批记 debug，便于排查「输入没反应」。
-            debug!(
+            // 用户点不动鼠标时，这一条必须是 WARN 级别、默认 INFO 就能看见；
+            // 建连时也打过一次同样的告警，这里按批再确认一次丢弃。
+            warn!(
                 target: REMOTE_LOG_TARGET,
+                session_id = self.session_id,
                 host = %self.host,
                 count = events.len(),
                 "服务端未通告 FastPath 输入能力，输入已丢弃"
@@ -376,21 +387,34 @@ impl RdpConnection {
                 .map_err(|message| RdpError::new(RDP_INPUT_FAILED, message))?
         };
         if encoded.is_empty() {
-            // 坐标没变、重复按下同一键，ironrdp 状态机会去重，这是正常结果。
+            // 坐标没变、重复按下同一键，ironrdp 状态机会去重，这是正常结果；
+            // 但排查「点了没反应」时要知道这批事件根本没进通道。
+            debug!(
+                target: REMOTE_LOG_TARGET,
+                session_id = self.session_id,
+                host = %self.host,
+                events = events.len(),
+                "RDP 输入编码后为空（去重后无变化）"
+            );
             return Ok(());
         }
 
-        info!(
-            target: REMOTE_LOG_TARGET,
-            host = %self.host,
-            count = encoded.len(),
-            "RDP 输入已提交"
-        );
+        let count = encoded.len();
         let command = SessionCommand::Input(encoded);
         tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
             .await
             .map_err(|_| RdpError::new(RDP_INPUT_FAILED, "RDP 输入通道拥塞（3 秒未入队）"))?
             .map_err(|_| RdpError::new(RDP_CLOSED, "会话任务已退出"))?;
+        // 打完这行日志就代表输入确实已进会话任务队列，而不是「准备发送」；
+        // 排查时这一条与帧泵日志对时，能判断输入到底卡在哪一层。
+        info!(
+            target: REMOTE_LOG_TARGET,
+            session_id = self.session_id,
+            host = %self.host,
+            events = events.len(),
+            count,
+            "RDP 输入已提交"
+        );
         Ok(())
     }
 
@@ -412,6 +436,7 @@ impl RdpConnection {
         }
         info!(
             target: REMOTE_LOG_TARGET,
+            session_id = self.session_id,
             host = %self.host,
             width,
             height,
@@ -527,6 +552,7 @@ impl RdpConnection {
         drop(audio_tx);
 
         Self {
+            session_id: 0,
             host: "127.0.0.1".to_owned(),
             port: 3389,
             encoder: Mutex::new(encoder),

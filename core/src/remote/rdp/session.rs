@@ -408,6 +408,16 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         }
                         match stage.process_fastpath_input(&mut image, &events) {
                             Ok(outputs) => {
+                                // 输入链路排障只看两个数：提交了几条、协议层真正回了几条。
+                                // 之前只有「已提交」日志，去重发生在 ironrdp-input 内部，
+                                // outputs=0 时从日志上完全看不出来，只能靠猜。
+                                tracing::debug!(
+                                    target: REMOTE_LOG_TARGET,
+                                    host = %host,
+                                    events = events.len(),
+                                    outputs = outputs.len(),
+                                    "RDP FastPath 输入已应用"
+                                );
                                 let damage = stage.take_damage_regions();
                                 match dispatch_outputs(
                                     outputs,

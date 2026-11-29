@@ -440,6 +440,21 @@
   display: block;
   cursor: default;
 }
+/* 帧率徽标：观测用，压在画面右下角，不接收指针事件，不引入新色板 */
+.rdp-fps-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 .rdp-placeholder {
   position: absolute;
   inset: 0;

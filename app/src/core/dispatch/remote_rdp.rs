@@ -117,6 +117,43 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
         }
     };
 
+    // 同一目标已在连接或已就绪时直接复用：Windows 单会话版 RDP 会把同账号的
+    // 第二次连接当作「另一用户登入」，先连的那条会被服务端强行断开，前端表现
+    // 为画面还停在最后一帧、键鼠全部无响应。复用判断放在分配会话号之前，
+    // 命中就回原来的 id，既不新建传输，也不触发服务端互踢。
+    // 会话状态是懒对账的：帧泵标死后要等前端轮询 `remote_session_snapshot`
+    // 才会落到 `Failed`。复用判断不能只看状态字，否则会把一条已经死掉的会话
+    // 原样交回去——前端拿到旧 id 不再建连，画面就永远停在最后一帧。
+    // `Connecting` 时注册表槽位可能还没插入（open 先建连后插表），按存活处理；
+    // `Ready` 必须同时满足注册表 alive，才允许复用。
+    let existing = core.remote.list().into_iter().find(|info| {
+        info.protocol == RemoteProtocol::Rdp
+            && info.port == port
+            && info.host.eq_ignore_ascii_case(&host)
+            && match info.state {
+                SessionState::Connecting => true,
+                SessionState::Ready => core.remote_rdp.is_alive(info.id.get()),
+                SessionState::Closed | SessionState::Failed => false,
+            }
+    });
+    if let Some(info) = existing {
+        tracing::info!(
+            target: REMOTE_LOG_TARGET,
+            session_id = info.id.get(),
+            host = %host,
+            port,
+            state = info.state.as_str(),
+            "RDP 目标已连接，复用现有会话"
+        );
+        return Ok(json!({
+            "sessionId": info.id.get(),
+            "host": host,
+            "port": port,
+            "username": username,
+            "reused": true
+        }));
+    }
+
     let session = core.remote.allocate(RemoteProtocol::Rdp, host.clone(), port, title);
     let session_id = session.get();
     let options = RdpConnectOptions {
