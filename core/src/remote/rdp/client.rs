@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
-use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvc};
+use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvcState};
 
 use super::RdpConnectOptions;
 use super::audio::AudioBackend;
@@ -166,7 +166,9 @@ impl RdpConnection {
         // 没有隧道时服务端退回静态 `RDPSND`。只挂 DVC 会协商成功却一块 wave 都收不到。
         let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
         let static_audio = Rdpsnd::new(Box::new(AudioBackend::new(audio_tx.clone(), "static")));
-        let dvc_audio = RdpsndDvc::new(Box::new(AudioBackend::new(audio_tx, "dvc")));
+        // DVC 走共享 state：`AUDIO_PLAYBACK_DVC` 协商格式，`AUDIO_PLAYBACK_LOSSY_DVC`
+        // 复用同一份格式表接收 AAC 码流；只挂前者会在 lossy 通道上静默丢音。
+        let dvc_audio = RdpsndDvcState::new(Box::new(AudioBackend::new(audio_tx, "dvc")));
         let (connection, framed) = session::handshake(
             &options,
             &host,
@@ -430,6 +432,36 @@ impl RdpConnection {
         }
 
         let count = encoded.len();
+        // 排障必需：把前端原始事件压成「类型:细节」串，一眼分清
+        // 「点击根本没进画布（连这批都没有）」和「点击进了但被协议层去重」。
+        // 例：`mouseButton(Left,down)@640,360;mouseButton(Left,up)@640,360`
+        let mut kinds = String::with_capacity(events.len() * 24);
+        for event in events {
+            if !kinds.is_empty() {
+                kinds.push(';');
+            }
+            match event {
+                RdpInputEvent::MouseMove { x, y } => {
+                    kinds.push_str(&format!("mouseMove@{x},{y}"));
+                }
+                RdpInputEvent::MouseButton { button, pressed, x, y } => {
+                    kinds.push_str(&format!(
+                        "mouseButton({button:?},{})@{x},{y}",
+                        if *pressed { "down" } else { "up" }
+                    ));
+                }
+                RdpInputEvent::Wheel { x, y, delta_y } => {
+                    kinds.push_str(&format!("wheel@{x},{y}({delta_y})"));
+                }
+                RdpInputEvent::Key { code, pressed } => {
+                    kinds
+                        .push_str(&format!("key({code},{})", if *pressed { "down" } else { "up" }));
+                }
+                RdpInputEvent::Text { text } => {
+                    kinds.push_str(&format!("text({text})"));
+                }
+            }
+        }
         let command = SessionCommand::Input(encoded);
         tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
             .await
@@ -443,6 +475,7 @@ impl RdpConnection {
             host = %self.host,
             events = events.len(),
             count,
+            kinds = %kinds,
             "RDP 输入已提交"
         );
         Ok(())

@@ -32,6 +32,7 @@ pub mod screen;
 pub mod server;
 pub mod skills;
 pub mod sockets;
+pub mod system_clipboard;
 
 use std::sync::Arc;
 

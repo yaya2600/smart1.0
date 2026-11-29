@@ -10,22 +10,40 @@
 
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
-use ironrdp_rdpsnd::client::RdpsndDvc;
+use ironrdp_rdpsnd::client::RdpsndDvcState;
 use tracing::info;
 
 use crate::remote::REMOTE_LOG_TARGET;
 
 /// 造一个已注册 DisplayControl 与音频 DVC 的 DRDYNVC 静态通道。
 ///
-/// 这里只挂 `AUDIO_PLAYBACK_DVC`；静态 `RDPSND` 由 `session::handshake` 另挂一条。
-/// 原因：Windows 8+ 只有在多传输 UDP 隧道建立后才开音频 DVC，我们没有隧道，
-/// 服务端会退回静态通道。两条并行挂，哪条协商成功就走哪条，不会再出现
-/// 「DVC 协商成功但一块 wave 都收不到」的空转。
+/// 这里挂 `AUDIO_PLAYBACK_DVC` 与 `AUDIO_PLAYBACK_LOSSY_DVC` 两条动态通道；
+/// 静态 `RDPSND` 由 `session::handshake` 另挂一条。原因：Windows 8+ 只有在多传输
+/// UDP 隧道建立后才开音频 DVC，我们没有隧道，服务端会退回静态通道。三条并行挂，
+/// 哪条协商成功就走哪条，不会再出现「DVC 协商成功但一块 wave 都收不到」的空转。
 ///
 /// 回调里只记录服务端能力、不主动改尺寸：缩放由用户在界面上拖动触发
 /// `SessionCommand::Resize` 统一下发，回调里再抢着设尺寸会和服务端布局打架。
-pub(super) fn build_drdynvc(audio: RdpsndDvc) -> DrdynvcClient {
-    DrdynvcClient::new().with_dynamic_channel(display_control_client()).with_dynamic_channel(audio)
+/// 两条音频 DVC 必须共享同一个 `RdpsndDvcState`：格式在 `AUDIO_PLAYBACK_DVC`
+/// 上协商，Windows 随后把 AAC 码流发到 `AUDIO_PLAYBACK_LOSSY_DVC`，后者按前者的
+/// 格式索引。旧实现只挂 `RdpsndDvc::new(...)`（等于 `state.channel()`，state 私有
+/// 且没有 lossy 通道），服务端开 lossy 通道时无人应答，声音就断在这里。
+pub(super) fn build_drdynvc(audio: RdpsndDvcState) -> DrdynvcClient {
+    // 为什么这里用工厂注册而不是 `with_dynamic_channel`：
+    // 后者内部注册的是 `OnceListener`，它的 `create()` 一进来就 `self.inner.take()`，
+    // 同一个通道名第二次收到 DYNVC_CREATE_REQ 时已经没有实例可取，直接回 `NO_LISTENER`。
+    // 真机表现：首次建连能收到通道创建，服务端重开音频 DVC（音频设备变化、会话恢复）
+    // 之后声音永久哑掉。工厂每次 Create 都新造一个实例，重开多少次都能应答。
+    DrdynvcClient::new()
+        .with_dynamic_channel_factory(ironrdp_rdpsnd::client::DVC_CHANNEL_NAME, {
+            let state = audio.clone();
+            move || state.channel()
+        })
+        .with_dynamic_channel_factory(ironrdp_rdpsnd::client::LOSSY_DVC_CHANNEL_NAME, {
+            let state = audio.clone();
+            move || state.lossy_channel()
+        })
+        .with_dynamic_channel_factory(ironrdp_displaycontrol::CHANNEL_NAME, display_control_client)
 }
 
 /// 造 DisplayControl 客户端；单独成函数是为了单测能直接检查 `ready()` 状态。
@@ -47,6 +65,7 @@ mod tests {
     use ironrdp_core::encode_vec;
     use ironrdp_displaycontrol::pdu::{DisplayControlCapabilities, DisplayControlPdu};
     use ironrdp_dvc::DvcProcessor;
+    use ironrdp_rdpsnd::client::RdpsndDvc;
 
     use super::*;
 
@@ -61,10 +80,10 @@ mod tests {
     /// 测试声音通道容量：只验证注册，不需要真实回放。
     const TEST_AUDIO_CAPACITY: usize = 1;
 
-    /// 造一个可注册的声音客户端；接收端立即丢弃，测试里不看数据。
-    fn test_audio_client() -> RdpsndDvc {
+    /// 造一个可注册的声音状态；接收端立即丢弃，测试里不看数据。
+    fn test_audio_client() -> RdpsndDvcState {
         let (tx, _rx) = tokio::sync::mpsc::channel(TEST_AUDIO_CAPACITY);
-        RdpsndDvc::new(Box::new(super::super::audio::AudioBackend::new(tx, "test")))
+        RdpsndDvcState::new(Box::new(super::super::audio::AudioBackend::new(tx, "test")))
     }
 
     #[test]

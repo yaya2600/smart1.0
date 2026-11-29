@@ -1,9 +1,10 @@
 //! RDP 会话任务：建连握手 + `ActiveStage` 驱动。
 //!
 //! 为什么把会话循环拆出来：ironrdp 的 `FramedWrite::write_all` 明确不可取消，
-//! 不能和 `read_pdu` 一起丢进 `select!`；所以这里只保留一个写者，所有要发的
-//! 帧先排进 `outbox`，在读事件之外顺序写出。`read_pdu` 本身可取消，允许和
-//! 命令通道一起等。
+//! 不能和 `read_pdu` 一起丢进 `select!`；所以写半部独占一个任务，所有要发的
+//! 帧先排进 `outbox`，由写任务按 FIFO 写出，主循环只做非阻塞投递。
+//! 这样即使对端停止读取导致发送缓冲满，读事件和命令通道也不会被拖住。
+//! `read_pdu` 本身可取消，允许和命令通道一起等。
 //!
 //! 握手阶段（TCP → X.224 → TLS → CredSSP → 能力交换）必须由同一条 future
 //! 跑完，`ConnectionResult` 里带着 `ActiveStage` 需要的全部协商结果；
@@ -30,7 +31,7 @@ use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_pdu::input::mouse::PointerFlags;
-use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvc};
+use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvcState};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite, single_sequence_step_read, split_tokio_framed};
@@ -51,9 +52,10 @@ const TCP_NO_DELAY: bool = true;
 
 /// 帧通道容量：只留最新几帧，满了就丢旧帧。
 ///
-/// 前端是轮询取帧，积压多帧只会拖高延迟；容量 2 足够覆盖「取帧前又来一帧」，
-/// 再多就是浪费内存。
-pub(super) const FRAME_CHANNEL_CAPACITY: usize = 2;
+/// 前端是轮询取帧，积压多帧只会拖高延迟；但容量必须大于「前端一次轮询的帧数」，
+/// 否则服务端连发两帧、前端晚一拍取帧时就会丢帧，表现为画面卡顿。
+/// 4 帧 × 约 1 MB 的压缩帧在内存上可接受，取 4 是延迟与丢帧的折中。
+pub(super) const FRAME_CHANNEL_CAPACITY: usize = 4;
 
 /// 缩放请求在服务端能力包到达后允许重发的最短间隔。
 ///
@@ -78,6 +80,23 @@ const RESIZE_RETRY_TICK: Duration = Duration::from_millis(500);
 /// 没有这个定时分支，用户复制文本后要等下一次输入或画面变化才会真正发包。
 /// 1 秒足够让意图落地，又不会让空转唤醒太频繁。
 const CLIPRDR_RETRY_TICK: Duration = Duration::from_secs(1);
+
+/// 单次 socket 写入的上限。
+///
+/// 真机排障结论：对端不读、发送缓冲满时 `write_all` 会永久 await，主循环因此
+/// 连 `cmd_rx` 都不再轮询（键鼠提交了但“已应用”不再出现）。写任务里加超时，
+/// 超时就判会话失效，让前端重连，绝不拖着整个会话假死。
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 写队列容量：写任务独立后，主循环只投递不等待。
+/// 64 个待发 PDU 足够覆盖输入突发；真排满说明对端长期不读，直接判会话失效。
+const WRITE_QUEUE_CAPACITY: usize = 64;
+
+/// 重建激活时单步读的上限：服务端不回 PDU 时不能无限等。
+const REACTIVATE_STEP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 会话退出前等待写队列排空的时间：保证关闭 PDU 有机会写出去。
+const WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 排队等待重发的缩放请求。
 ///
@@ -184,7 +203,7 @@ pub(crate) async fn handshake(
     height: u16,
     clipboard: Box<dyn CliprdrBackend>,
     static_audio: Rdpsnd,
-    dvc_audio: RdpsndDvc,
+    dvc_audio: RdpsndDvcState,
 ) -> Result<(ironrdp_connector::ConnectionResult, SessionFramed), RdpError> {
     let stream = TcpStream::connect((host, options.port))
         .await
@@ -293,11 +312,23 @@ pub(crate) async fn run(runtime: SessionRuntime) {
     // 重建激活需要重新跑一遍能力交换；工厂在握手阶段已捕获通道 id 与连接配置，克隆一份留在循环里。
     let activation_factory = connection.activation_factory.clone();
 
-    let (mut reader, mut writer) = split_tokio_framed(framed);
+    let (mut reader, writer) = split_tokio_framed(framed);
+
+    // 写半部交给独立任务：主循环只投递字节，绝不在 `write_all` 上 await。
+    // 这样即使对端长时间不读，读事件与 `cmd_rx` 仍能继续被轮询，键鼠不会假死。
+    let (writer_tx, writer_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(WRITE_QUEUE_CAPACITY);
+    let mut writer_task = tokio::spawn(write_task(writer, writer_rx, host.clone()));
 
     // 图像缓冲以握手协商尺寸开局。缩放请求经 DisplayControl 下发后，服务端会走
     // Deactivation-Reactivation；`reactivate_stage` 用新的 desktop_size 重建缓冲并回写
     // 共享的宽高原子量，因此这里不需要（也无法）在会话中途原地改尺寸。
+    // 取证：静态 RDPSND 通道号。服务端若一帧都不往这条通道下发，主循环日志
+    // 就能直接证明不是我方解码丢帧，避免继续在 wave() 里盲查。
+    let rdpsnd_channel_id = connection.static_channels.get_channel_id_by_type::<Rdpsnd>();
+    // 通用静态通道取证：除 IO 通道外的 X224 下行都记 channel_id，避免只盯 rdpsnd 时
+    // 因类型映射拿不到 id 而误判成“服务端什么都没发”。
+    let io_channel_id = connection.io_channel_id;
+
     let desktop = connection.desktop_size;
     let mut image = DecodedImage::new(PixelFormat::RgbA32, desktop.width, desktop.height);
 
@@ -360,18 +391,31 @@ pub(crate) async fn run(runtime: SessionRuntime) {
         // 剪贴板意图统一在这里落地：上一轮读包/输入/命令产生的标志，本轮开头转成 SVC 消息。
         flush_cliprdr_actions(&mut stage, &mut outbox, &host);
 
-        // 先清空待发队列：写操作不可取消，只能在这里顺序做完。
+        // 把待发队列投递给写任务：`try_send` 不等待。队列满说明对端长期不读，
+        // 继续堆积只会让内存和延迟一起失控，直接判会话失效交给前端重连。
         let mut write_failed = false;
         while let Some(bytes) = outbox.pop_front() {
-            if let Err(error) = FramedWrite::write_all(&mut writer, &bytes).await {
-                warn!(
-                    target: REMOTE_LOG_TARGET,
-                    host = %host,
-                    %error,
-                    "RDP 写入失败，会话终止"
-                );
-                write_failed = true;
-                break;
+            match writer_tx.try_send(bytes) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                    warn!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        capacity = WRITE_QUEUE_CAPACITY,
+                        "RDP 写队列已满，对端疑似停止读取，会话终止"
+                    );
+                    write_failed = true;
+                    break;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    warn!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        "RDP 写任务已退出，会话终止"
+                    );
+                    write_failed = true;
+                    break;
+                }
             }
         }
         if write_failed {
@@ -387,7 +431,7 @@ pub(crate) async fn run(runtime: SessionRuntime) {
             pending_reactivate = false;
             match reactivate_stage(
                 &mut reader,
-                &mut writer,
+                &writer_tx,
                 &activation_factory,
                 &mut stage,
                 &width,
@@ -419,7 +463,35 @@ pub(crate) async fn run(runtime: SessionRuntime) {
         }
 
         tokio::select! {
+            // 写任务挂了（超时/断连）也必须立刻退出：只靠读事件可能永远等不到。
+            _ = writer_tx.closed() => {
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    "RDP 写任务已退出，会话终止"
+                );
+                break;
+            }
             command = cmd_rx.recv() => {
+                // 排障：命令一到会话任务就留痕，用来区分「前端没发」与「会话任务没取」。
+                // 一条命令一行 INFO，量级等于用户动作，不会刷屏。
+                let command_label = match &command {
+                    Some(SessionCommand::Input(events)) => format!("input({})", events.len()),
+                    Some(SessionCommand::Resize { width, height }) => {
+                        format!("resize({width}x{height})")
+                    }
+                    Some(SessionCommand::ClipboardText(text)) => {
+                        format!("clipboardText({})", text.len())
+                    }
+                    Some(SessionCommand::Close) => "close".to_owned(),
+                    None => "channelClosed".to_owned(),
+                };
+                info!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    command = %command_label,
+                    "RDP 会话收到命令"
+                );
                 match command {
                     Some(SessionCommand::Input(events)) => {
                         if !input_fastpath {
@@ -435,10 +507,8 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                         }
                         match stage.process_fastpath_input(&mut image, &events) {
                             Ok(outputs) => {
-                                // 输入链路排障只看两个数：提交了几条、协议层真正回了几条。
-                                // 去重发生在 ironrdp-input 内部，outputs=0 时从日志上完全看不出来。
-                                // 鼠标按键与 outputs=0 的异常统一走 INFO：真机默认 INFO 级别下，
-                                // 点一下就能在日志里确认「按键事件有没有被协议层吃掉」。
+                                // 先把这批编码事件里的鼠标键位找出来：日志要能回答
+                                // 「到底有没有按键、按的是哪个键、落在哪」。
                                 let mut press = false;
                                 let mut release = false;
                                 let mut pointer_x = None;
@@ -466,28 +536,21 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                         pointer_flags = Some(pdu.flags.bits());
                                     }
                                 }
-                                if press || release || outputs.is_empty() {
-                                    info!(
-                                        target: REMOTE_LOG_TARGET,
-                                        host = %host,
-                                        events = events.len(),
-                                        outputs = outputs.len(),
-                                        press,
-                                        release,
-                                        x = pointer_x,
-                                        y = pointer_y,
-                                        flags = pointer_flags,
-                                        "RDP FastPath 输入已应用"
-                                    );
-                                } else {
-                                    debug!(
-                                        target: REMOTE_LOG_TARGET,
-                                        host = %host,
-                                        events = events.len(),
-                                        outputs = outputs.len(),
-                                        "RDP FastPath 输入已应用"
-                                    );
-                                }
+                                // 无条件 INFO：输入是用户动作量级的事件（点一下一批），
+                                // 排查「点了没反应」时必须能看到协议层是否真的吃下这批输入、
+                                // 有没有按键位、回了几个 PDU。
+                                info!(
+                                    target: REMOTE_LOG_TARGET,
+                                    host = %host,
+                                    events = events.len(),
+                                    outputs = outputs.len(),
+                                    press,
+                                    release,
+                                    x = pointer_x,
+                                    y = pointer_y,
+                                    flags = pointer_flags,
+                                    "RDP FastPath 输入已应用"
+                                );
                                 let damage = stage.take_damage_regions();
                                 match dispatch_outputs(
                                     outputs,
@@ -572,6 +635,31 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                     Ok((action, payload)) => {
                         // 先取到达时间再处理：`last_read_at` 描述的是这一次 socket 读，
                         // 处理完之后再取会混入后续读取的时间点。
+                        // 静态通道声音取证：只对 rdpsnd 通道打，图像流量不会淹没日志。
+                        // 服务端连 SNDC_FORMATS 都不发时这里一行都不会出现，可直接排除我方丢包。
+                        if action == ironrdp_pdu::Action::X224 {
+                            match ironrdp_pdu::mcs::decode_send_data_indication(&payload[..]) {
+                                Ok(ctx) if ctx.channel_id != io_channel_id => {
+                                    // 每次静态通道收包都打一条太吵（剪贴板/声音一条对话就有几十包），
+                                    // 降到 debug：排查时把日志级别调到 debug 才看完整流量。
+                                    debug!(
+                                        target: REMOTE_LOG_TARGET,
+                                        host = %host,
+                                        channel_id = ctx.channel_id,
+                                        rdpsnd = rdpsnd_channel_id == Some(ctx.channel_id),
+                                        bytes = ctx.user_data.len(),
+                                        "RDP 静态通道收到服务端下行数据"
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(error) => info!(
+                                    target: REMOTE_LOG_TARGET,
+                                    host = %host,
+                                    %error,
+                                    "RDP X224 帧解析失败"
+                                ),
+                            }
+                        }
                         let received_at = reader.last_read_at();
                         match stage.process(&mut image, action, &payload, received_at) {
                             Ok(outputs) => {
@@ -674,8 +762,87 @@ pub(crate) async fn run(runtime: SessionRuntime) {
         }
     }
 
+    // 先丢弃发送端，让写任务把最后一批（含关闭 PDU）写完再退出。
+    drop(writer_tx);
+    match tokio::time::timeout(WRITER_DRAIN_TIMEOUT, &mut writer_task).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => debug!(
+            target: REMOTE_LOG_TARGET,
+            host = %host,
+            %error,
+            "RDP 写任务异常结束"
+        ),
+        Err(_) => {
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                "RDP 写任务排空超时，强制中止"
+            );
+            writer_task.abort();
+        }
+    }
+
     alive.store(false, Ordering::SeqCst);
     info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 会话任务退出");
+}
+
+/// 独立写任务：独占写半部，按 FIFO 把字节写上线。
+///
+/// 为什么必须独立：`FramedWrite::write_all` 不可取消。把它留在主循环里，
+/// 一旦对端停止读取导致发送缓冲满，主循环就会卡在写调用里，
+/// 读事件和命令通道全部停摆（真机表现为键鼠提交了、“已应用”不再出现）。
+async fn write_task(
+    mut writer: SessionWriter,
+    mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    host: String,
+) {
+    let mut written_pdus: u64 = 0;
+    let mut written_bytes: u64 = 0;
+    while let Some(bytes) = rx.recv().await {
+        let size = bytes.len();
+        match tokio::time::timeout(WRITE_TIMEOUT, FramedWrite::write_all(&mut writer, &bytes)).await
+        {
+            Ok(Ok(())) => {
+                written_pdus += 1;
+                written_bytes += size as u64;
+                trace!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    size,
+                    written_pdus,
+                    written_bytes,
+                    "RDP 写出 PDU"
+                );
+            }
+            Ok(Err(error)) => {
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    size,
+                    %error,
+                    "RDP 写入失败，写任务退出"
+                );
+                return;
+            }
+            Err(_) => {
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    size,
+                    timeout_secs = WRITE_TIMEOUT.as_secs(),
+                    "RDP 写入超时（对端停止读取），写任务退出"
+                );
+                return;
+            }
+        }
+    }
+    debug!(
+        target: REMOTE_LOG_TARGET,
+        host = %host,
+        written_pdus,
+        written_bytes,
+        "RDP 写任务收到关闭信号，正常退出"
+    );
 }
 
 /// 把剪贴板后端累积的意图转成 SVC 消息塞进 `outbox`。
@@ -902,7 +1069,7 @@ fn flush_pending_resize(
 /// 具体原因都在这里打过日志，不需要再往上传错误码。
 async fn reactivate_stage(
     reader: &mut SessionReader,
-    writer: &mut SessionWriter,
+    writes: &tokio::sync::mpsc::Sender<Vec<u8>>,
     factory: &ConnectionActivationFactory,
     stage: &mut ActiveStage,
     width: &AtomicU16,
@@ -974,9 +1141,14 @@ async fn reactivate_stage(
             _ => {}
         }
 
-        let written = match single_sequence_step_read(reader, &mut sequence, &mut buf).await {
-            Ok(written) => written,
-            Err(error) => {
+        let written = match tokio::time::timeout(
+            REACTIVATE_STEP_TIMEOUT,
+            single_sequence_step_read(reader, &mut sequence, &mut buf),
+        )
+        .await
+        {
+            Ok(Ok(written)) => written,
+            Ok(Err(error)) => {
                 warn!(
                     target: REMOTE_LOG_TARGET,
                     host = %host,
@@ -985,18 +1157,39 @@ async fn reactivate_stage(
                 );
                 return Err(());
             }
+            Err(_) => {
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    timeout_secs = REACTIVATE_STEP_TIMEOUT.as_secs(),
+                    "RDP 重建激活等待服务端超时，会话终止"
+                );
+                return Err(());
+            }
         };
         // 只有这一拍产出了待发字节才写：连接阶段大部分步骤是纯读，空写会把空包送上线。
-        if written.size().is_some()
-            && let Err(error) = FramedWrite::write_all(writer, buf.filled()).await
-        {
-            warn!(
-                target: REMOTE_LOG_TARGET,
-                host = %host,
-                %error,
-                "RDP 重建激活写入失败，会话终止"
-            );
-            return Err(());
+        if written.size().is_some() {
+            let bytes = buf.filled().to_vec();
+            match tokio::time::timeout(WRITE_TIMEOUT, writes.send(bytes)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    warn!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        "RDP 重建激活写入失败：写任务已退出，会话终止"
+                    );
+                    return Err(());
+                }
+                Err(_) => {
+                    warn!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        timeout_secs = WRITE_TIMEOUT.as_secs(),
+                        "RDP 重建激活写入超时，会话终止"
+                    );
+                    return Err(());
+                }
+            }
         }
     }
 }
@@ -1075,6 +1268,7 @@ fn collect_damage_rects(
 
     (DirtyArea { x: min_x, y: min_y, w: max_x - min_x + 1, h: max_y - min_y + 1 }, rects)
 }
+
 #[allow(clippy::too_many_arguments)] // 帧泵需要就地更新多路状态；打包成结构体会把借用关系藏起来，反而更难读
 fn dispatch_outputs(
     outputs: Vec<ActiveStageOutput>,

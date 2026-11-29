@@ -47,6 +47,9 @@ tracing = "0.1"
 # 启动提示弹窗：release 是 Windows 子系统，没有控制台，eprintln 用户看不见。
 # rfd 在 Windows 上直接包 Win32 MessageBox，全 safe API，符合 workspace 的 unsafe 禁令。
 rfd = "0.15"
+# 系统剪贴板：RDP canvas 没有原生文本选区，远端文本必须真正写进操作系统剪贴板。
+# 关掉默认 image-data 特性，只保留纯文本，避免把 image crate 拖进单二进制。
+arboard = { version = "3", default-features = false }
 
 [features]
 # 生产构建默认启用：tauri 的 custom-protocol 是“把 dist 嵌入二进制并以自定义协议加载”的开关。

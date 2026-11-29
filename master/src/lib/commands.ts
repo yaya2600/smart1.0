@@ -185,6 +185,10 @@ export const CMD = {
   remoteRdpClipboardSet: "remote_rdp_clipboard_set",
   /** 订阅 RDP 声音回流（Tauri Channel 原始 PCM 二进制流）。 */
   remoteRdpAudioAttach: "remote_rdp_audio_attach",
+  /** 读系统剪贴板纯文本（本地 Ctrl+V 时先取系统文本再推给远端）。 */
+  systemClipboardReadText: "system_clipboard_read_text",
+  /** 写系统剪贴板纯文本（远端复制时把文本落到操作系统剪贴板）。 */
+  systemClipboardWriteText: "system_clipboard_write_text",
   /** SFTP：列目录（参数 sessionId / path）。 */
   remoteSftpList: "remote_sftp_list",
   /** SFTP：按偏移读一段（参数 sessionId / path / offset / len），返回 base64。 */

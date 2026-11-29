@@ -8,7 +8,9 @@
 
 use ironrdp_connector::{BitmapConfig, Config, Credentials, DesktopSize};
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
-use ironrdp_pdu::rdp::capability_sets::{BitmapCodecs, MajorPlatformType, RailSupportLevel};
+use ironrdp_pdu::rdp::capability_sets::{
+    MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
+};
 
 use super::RdpConnectOptions;
 
@@ -59,7 +61,12 @@ pub(super) fn build_config(options: &RdpConnectOptions, width: u16, height: u16)
         bitmap: Some(BitmapConfig {
             lossy_compression: false,
             color_depth: COLOR_DEPTH,
-            codecs: BitmapCodecs::default(),
+            // 空编解码表会让客户端只通告位图能力：服务端于是退回 32bpp 裸位图，
+            // 1050x676 一帧就是 2.8 MB，实测把帧率压到 1 fps。
+            // `client_codecs_capabilities(&[])` 默认开出 RemoteFX（CODEC_ID_REMOTEFX），
+            // 同时让 connector 补上 Surface Commands 与 FrameAcknowledge 能力，
+            // 服务端才会走「扩展位图 + RFX 压缩」的快路径；解码由 ironrdp-session 内置完成。
+            codecs: client_codecs_capabilities(&[]).unwrap_or_default(),
         }),
         dig_product_id: String::new(),
         client_dir: String::new(),

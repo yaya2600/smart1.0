@@ -6,8 +6,13 @@
 //! 协商成功却永远收不到 wave，听感上就是“声音不可用”。
 //!
 //! 这里只做一件事：把协商好的 PCM 数据块按到达顺序塞进通道，前端用
-//! `AudioContext` 排队回放。解码、抖动缓冲、静音都在前端，本层不碰音频设备，
-//! 因此不会因为声卡初始化失败拖住 RDP 会话线程。
+//! `AudioContext` 排队回放。解码、抖动缓冲、重采样、静音都在前端，本层不碰
+//! 音频设备，因此不会因为声卡初始化失败拖住 RDP 会话线程。
+//!
+//! 转发的是「服务端协商出来的任意 PCM16 组合」：44.1k、单声道照转，每块前面拼
+//! 8 字节裸头（采样率 / 声道数 / 位深，全部小端）。旧实现把非 48k 立体声整块
+//! 丢掉，正是「协商成功但没声音」的另一半原因。非 16 bit（AAC/OPUS/24bit）本层不转，
+//! 协商阶段直接跳过并打日志；Windows 的 RDPSND wave 表默认提供 PCM16。
 
 use std::borrow::Cow;
 use std::fmt;
@@ -51,8 +56,6 @@ pub(super) struct AudioBackend {
     negotiated: Mutex<Vec<AudioFormat>>,
     /// 首块音频是否已记过 INFO；把“声音通道打通”这条证据限流成一条。
     logged_first_wave: AtomicBool,
-    /// 是否已提示过“协商结果前端播不了”；避免每块 wave 都刷 warn。
-    logged_unsupported: AtomicBool,
 }
 
 impl AudioBackend {
@@ -65,7 +68,6 @@ impl AudioBackend {
             preferred: [pcm_format()],
             negotiated: Mutex::new(vec![pcm_format()]),
             logged_first_wave: AtomicBool::new(false),
-            logged_unsupported: AtomicBool::new(false),
         }
     }
 }
@@ -91,7 +93,10 @@ fn is_pcm16(format: &AudioFormat) -> bool {
     format.format == WaveFormat::PCM && format.bits_per_sample == AUDIO_BITS_PER_SAMPLE
 }
 
-/// 前端播放器固定 48 kHz / 立体声 / 16 bit；只有这个组合能原样回放。
+/// 前端首选的 48 kHz / 立体声 / 16 bit 组合。
+///
+/// 只用于 `pick_server_format` 的偏好排序，**不再作为丢块条件**：
+/// 服务端 offer 降级时同样转发，前端按块头里的真实参数重采样。
 fn is_playable_by_front_end(format: &AudioFormat) -> bool {
     is_pcm16(format)
         && format.n_samples_per_sec == AUDIO_SAMPLE_RATE_HZ
@@ -136,8 +141,27 @@ fn normalize_format(format: &AudioFormat) -> AudioFormat {
     }
 }
 
+/// 音频块裸头长度：采样率 4 字节 + 声道数 2 字节 + 位深 2 字节。
+pub(super) const WAVE_HEADER_LEN: usize = 8;
+
+/// 给 PCM 数据块拼 8 字节裸头，全部小端。
+///
+/// 前端只认识「头 + PCM」这一种块格式；用裸头而不是 WAV 头，是因为每条 UDP
+/// 消息都带 44 字节 RIFF 太浪费，而且前端也不需要长度字段（消息边界就是长度）。
+pub(super) fn encode_wave_block(format: &AudioFormat, pcm: &[u8]) -> Vec<u8> {
+    let mut block = Vec::with_capacity(WAVE_HEADER_LEN + pcm.len());
+    block.extend_from_slice(&format.n_samples_per_sec.to_le_bytes());
+    block.extend_from_slice(&format.n_channels.to_le_bytes());
+    block.extend_from_slice(&format.bits_per_sample.to_le_bytes());
+    block.extend_from_slice(pcm);
+    block
+}
+
 impl RdpsndClientHandler for AudioBackend {
     fn get_formats(&self) -> &[AudioFormat] {
+        // 服务端询问格式说明 RDPSND 协商真正走到这一步；没有这条日志就意味着
+        // 服务端连 WaveInfo 都没发，排障应往外层通道挂载查，而不是前端播放器。
+        info!(target: REMOTE_LOG_TARGET, lane = self.lane, "RDPSND 服务端询问客户端格式表");
         &self.preferred
     }
 
@@ -169,8 +193,8 @@ impl RdpsndClientHandler for AudioBackend {
                 "RDPSND 协商选中服务端格式"
             );
         } else {
-            // 前端 AudioContext 固定 48 kHz / 立体声，换别的速率会变调、换声道会串音；
-            // 宁可明确丢弃并留一条 warn，也不要把错误码流喂给扬声器。
+            // 不再丢块：按服务端真实参数转发，块头携带采样率/声道数，
+            // 前端用 AudioBuffer 按真实参数重建并交给 AudioContext 重采样。
             warn!(
                 target: REMOTE_LOG_TARGET,
                 lane = self.lane,
@@ -178,7 +202,7 @@ impl RdpsndClientHandler for AudioBackend {
                 channels = chosen.n_channels,
                 bits = chosen.bits_per_sample,
                 offered = server_formats.len(),
-                "RDPSND 服务端未提供 48kHz 立体声 PCM，已降级协商；非 48kHz 立体声的数据块将被丢弃"
+                "RDPSND 服务端未提供 48kHz 立体声 PCM，已降级协商；将按真实采样率/声道数转发，由前端重采样"
             );
         }
 
@@ -207,21 +231,6 @@ impl RdpsndClientHandler for AudioBackend {
             );
             return;
         }
-        // 前端播放器固定 48 kHz / 立体声；协商降级时明确丢块，避免变调或串声道。
-        if !is_playable_by_front_end(format) {
-            if !self.logged_unsupported.swap(true, Ordering::Relaxed) {
-                warn!(
-                    target: REMOTE_LOG_TARGET,
-                    lane = self.lane,
-                    ts,
-                    rate = format.n_samples_per_sec,
-                    channels = format.n_channels,
-                    bits = format.bits_per_sample,
-                    "RDPSND 码流格式与前端播放器不一致，后续音频块将丢弃"
-                );
-            }
-            return;
-        }
         // 只在首块打 INFO：证明服务端确实按 RDPSND 开始推流；
         // 每块都打会把会话日志刷爆，后续排障看首块这一条即可。
         if !self.logged_first_wave.swap(true, Ordering::Relaxed) {
@@ -235,9 +244,11 @@ impl RdpsndClientHandler for AudioBackend {
                 "RDPSND 已收到首块音频数据，声音通道打通"
             );
         }
+        // 全格式转发：块前拼 8 字节裸头，前端按真实参数重建 AudioBuffer 并重采样。
+        let block = encode_wave_block(format, data.as_ref());
         // 满通道说明前端消费跟不上：丢这一块只会在回放里留一个极短的空洞，
         // 而阻塞会话线程会让画面一起卡，两害相权取轻。
-        if self.tx.try_send(data.into_owned()).is_err() {
+        if self.tx.try_send(block).is_err() {
             debug!(target: REMOTE_LOG_TARGET, lane = self.lane, ts, "RDPSND 音频通道已满，丢弃当前数据块");
         }
     }
@@ -261,7 +272,6 @@ impl RdpsndClientHandler for AudioBackend {
     fn close(&mut self) {
         // 上游在重协商前会先调 close；首块记账必须复位，否则重建激活后没证据。
         self.logged_first_wave.store(false, Ordering::Relaxed);
-        self.logged_unsupported.store(false, Ordering::Relaxed);
         info!(target: REMOTE_LOG_TARGET, lane = self.lane, "RDPSND 通道关闭，前端播放器随会话一起释放");
     }
 }
@@ -292,6 +302,16 @@ mod tests {
     /// 服务端 offer 里最常见的一项：48 kHz / 立体声 / 16 bit。
     fn server_48k_stereo() -> AudioFormat {
         pcm_format()
+    }
+
+    /// 按 `encode_wave_block` 的约定拼出期望块，避免测试里散落魔数。
+    fn expected_block(format: &AudioFormat, pcm: &[u8]) -> Vec<u8> {
+        let mut block = Vec::with_capacity(WAVE_HEADER_LEN + pcm.len());
+        block.extend_from_slice(&format.n_samples_per_sec.to_le_bytes());
+        block.extend_from_slice(&format.n_channels.to_le_bytes());
+        block.extend_from_slice(&format.bits_per_sample.to_le_bytes());
+        block.extend_from_slice(pcm);
+        block
     }
 
     /// 44.1 kHz 版本，用来验证降级选择。
@@ -335,7 +355,11 @@ mod tests {
             chosen[0].matches_for_negotiation(&offer),
             "选中的格式必须能通过上游 retain_offered 过滤"
         );
-        assert!(!is_playable_by_front_end(&chosen[0]), "降级格式会被 wave 丢弃");
+        assert_eq!(
+            chosen[0].n_samples_per_sec, offer.n_samples_per_sec,
+            "降级只取消偏好，wave 仍按真实采样率转发"
+        );
+        assert!(!is_playable_by_front_end(&chosen[0]), "44.1k 不在首选组合里，但不再因此丢块");
     }
 
     #[test]
@@ -351,7 +375,24 @@ mod tests {
         let (mut backend, mut rx) = backend();
         let chosen = backend.choose_formats(&[server_48k_stereo()]);
         backend.wave(&chosen[0], 0, Cow::Borrowed(&[1, 2, 3, 4]));
-        assert_eq!(rx.try_recv().expect("通道应收到一块音频"), vec![1, 2, 3, 4]);
+        assert_eq!(
+            rx.try_recv().expect("通道应收到一块音频"),
+            expected_block(&chosen[0], &[1, 2, 3, 4]),
+            "块 = 8 字节头 + 原始 PCM"
+        );
+    }
+
+    #[test]
+    fn wave_forwards_degraded_format_with_real_header() {
+        let (mut backend, mut rx) = backend();
+        let chosen = backend.choose_formats(&[server_44k_stereo()]);
+        backend.wave(&chosen[0], 0, Cow::Borrowed(&[5, 6]));
+        let block = rx.try_recv().expect("降级格式也必须转发");
+        assert_eq!(
+            block,
+            expected_block(&chosen[0], &[5, 6]),
+            "头里必须是 44.1k 真实采样率，而不是被改写成 48k"
+        );
     }
 
     #[test]
@@ -370,7 +411,7 @@ mod tests {
         let chosen = backend.choose_formats(&[server_48k_stereo()]);
         backend.wave(&chosen[0], 0, Cow::Borrowed(&[1]));
         backend.wave(&chosen[0], 1, Cow::Borrowed(&[2]));
-        assert_eq!(rx.try_recv().expect("第一块应入队"), vec![1]);
+        assert_eq!(rx.try_recv().expect("第一块应入队"), expected_block(&chosen[0], &[1]));
         assert!(rx.try_recv().is_err(), "第二块应因通道满被丢弃，且不能阻塞调用方");
     }
 

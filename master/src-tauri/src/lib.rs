@@ -403,6 +403,8 @@ pub fn run() {
             commands::remote_session::remote_rdp_clipboard_attach,
             commands::remote_session::remote_rdp_clipboard_set,
             commands::remote_session::remote_rdp_audio_attach,
+            commands::system_clipboard::system_clipboard_read_text,
+            commands::system_clipboard::system_clipboard_write_text,
             commands::remote_pointer::remote_rdp_pointer,
             local_fs::local_list,
             local_fs::local_read_base64,

@@ -16,7 +16,7 @@ import { remoteApi, type PointerView, type RdpInputEvent } from "../../lib/remot
 import { CMD } from "../../lib/commands";
 import { parseFrameUpdate } from "./rdp/frameProtocol";
 import { createRdpFrameSink, type RdpFrameSink } from "./rdp/rdpRenderer";
-import { installClipboardBridge } from "./rdp/clipboard";
+import { installClipboardBridge, type ClipboardBridge } from "./rdp/clipboard";
 import { createRdpAudioPlayer } from "./rdp/rdpAudio";
 import { isAudioMuted, subscribeAudioMuted } from "./rdp/audioMute";
 
@@ -46,13 +46,73 @@ const FNV_OFFSET_BASIS_32 = 0x811c9dc5;
 /** FNV-1a 32 位质数；乘法用 Math.imul 保持 32 位回绕。 */
 const FNV_PRIME_32 = 0x01000193;
 
+/** 是否是粘贴要用到的物理修饰键（左/右 Ctrl、左/右 Cmd）。 */
+function isCtrlOrMetaCode(code: string): boolean {
+  return code === "ControlLeft" || code === "ControlRight" || code === "MetaLeft" || code === "MetaRight";
+}
+
 /**
- * 是否是剪贴板组合键（Ctrl/Cmd + C/X/V）。
- * 这类按键必须放行给浏览器，否则原生 copy / cut / paste 事件不会触发，剪贴板桥收不到内容。
+ * 是否是「本地剪贴板粘贴」组合键（Ctrl/Cmd + V，且不带 Alt/Shift）。
+ *
+ * 命中时前端自己读系统剪贴板并推给远端，再补发按键；C/X 不再拦截——
+ * 复制、剪切由远端应用执行，内容经 cliprdr 回流到本机系统剪贴板。
  */
-function isClipboardShortcut(event: { ctrlKey: boolean; metaKey: boolean; code: string }): boolean {
+function isLocalPasteShortcut(
+  event: {
+    ctrlKey: boolean;
+    metaKey: boolean;
+    altKey: boolean;
+    shiftKey: boolean;
+  },
+  code: string,
+): boolean {
   if (!event.ctrlKey && !event.metaKey) return false;
-  return event.code === "KeyC" || event.code === "KeyX" || event.code === "KeyV";
+  if (event.altKey || event.shiftKey) return false;
+  return code === "KeyV";
+}
+
+/**
+ * 取键盘事件的 DOM code；拿到空串时用 key + location 反推。
+ *
+ * 为什么要兜底：自动化夹具 / SendInput 注入的按键在 WebView2 里常拿到空
+ * `code`（真实键盘正常）。空 code 发到后端只能被丢弃，表现成 Win 键、
+ * 部分组合键「按了没反应」。这里按 `KeyboardEvent.location` 区分左右，
+ * 映射成后端 `dom_code_to_scancode` 认识的 code。
+ */
+function resolveDomKeyCode(event: {
+  code: string;
+  key: string;
+  location: number;
+}): string {
+  if (event.code !== "") return event.code;
+  const right = event.location === 2;
+  switch (event.key) {
+    case "Meta":
+    case "OS":
+    case "Win":
+      return right ? "MetaRight" : "MetaLeft";
+    case "Control":
+      return right ? "ControlRight" : "ControlLeft";
+    case "Shift":
+      return right ? "ShiftRight" : "ShiftLeft";
+    case "Alt":
+      return right ? "AltRight" : "AltLeft";
+    case " ":
+      return "Space";
+    case "Enter":
+      return "Enter";
+    case "Tab":
+      return "Tab";
+    case "Escape":
+      return "Escape";
+    case "Backspace":
+      return "Backspace";
+    default:
+      break;
+  }
+  if (/^[a-zA-Z]$/u.test(event.key)) return `Key${event.key.toUpperCase()}`;
+  if (/^[0-9]$/u.test(event.key)) return `Digit${event.key}`;
+  return "";
 }
 
 /**
@@ -207,6 +267,18 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   );
   /** 最近一个统计窗口内到达的帧数，只喂给帧率徽标。 */
   const frameCountRef = useRef(0);
+  /** 剪贴板桥句柄；按键处理里调 requestLocalPaste，不能等 effect 里再建。 */
+  const bridgeRef = useRef<ClipboardBridge | null>(null);
+  /** Ctrl+V 已拦截、等补发按键的状态；期间物理修饰键抬起要吞掉，不能抢在补发之前送到远端。 */
+  const pastePendingRef = useRef(false);
+  /** 本次粘贴对应的物理修饰键 code（ControlLeft / ControlRight / MetaLeft / MetaRight）。 */
+  const pasteModifierCodeRef = useRef("ControlLeft");
+  /** 宽限期内物理修饰键是否已经抬起；抬起后补发序列要自己补一记抬起，把远端状态同步回松开。 */
+  const pasteModifierReleasedRef = useRef(false);
+  /** V 的 keydown 被本地粘贴接管后，它的 keyup 必须无条件吞掉，否则远端会收到没有按下的抬起。 */
+  const pasteSuppressVUpRef = useRef(false);
+  /** 当前按住的 Ctrl / Meta 键 code；粘贴补发时据此判断物理按的是左还是右。 */
+  const heldModifiersRef = useRef<Set<string>>(new Set());
   const [hasFrame, setHasFrame] = useState(false);
   /** 每秒刷新一次的帧率；null 表示还没统计过。 */
   const [fpsBadge, setFpsBadge] = useState<number | null>(null);
@@ -267,7 +339,13 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
 
   // 窗口失焦：用户可能拖出窗口后松手，keyup/pointerup 收不到，只能主动补。
   useEffect(() => {
-    const handleBlur = () => releaseAllButtons();
+    const handleBlur = () => {
+      releaseAllButtons();
+      // 失焦后收不到物理 keyup：粘贴宽限期作废，避免下一次 V 的抬起被误吞。
+      pastePendingRef.current = false;
+      pasteSuppressVUpRef.current = false;
+      heldModifiersRef.current.clear();
+    };
     window.addEventListener("blur", handleBlur);
     return () => window.removeEventListener("blur", handleBlur);
   }, [releaseAllButtons]);
@@ -454,15 +532,35 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     [scheduleFlush],
   );
 
-  /** 远端侧执行一次粘贴：本地已把文本推到远端剪贴板，这里只补 Ctrl+V 的按下与抬起。 */
+  /**
+   * 远端侧执行一次粘贴：Ctrl 按下 → V 按下 → V 抬起 →（必要时）Ctrl 抬起。
+   *
+   * 为什么自己补 Ctrl：物理 Ctrl 的 keydown 早已发给远端，但用户经常在 200 ms 宽限内就松开，
+   * 那一记 keyup 如果先于补发送到，远端看到的是「Ctrl 已松 + 孤立 V」，粘贴不生效。
+   * 所以宽限期内的物理修饰键 keyup 会被吞掉，由这里统一补齐。
+   *
+   * 物理 Ctrl 还按着时只补按下、不补抬起，把抬起留给它自己的 keyup，避免远端提前松开仍在按的键；
+   * 物理键已经松开、或窗口已失焦（收不到 keyup）时，补一记抬起收尾。
+   * 全程走 sendCritical：切标签也不能把按键序列丢在半截。
+   */
   const sendPasteKeys = useCallback(() => {
-    send([
-      { kind: "key", code: "ControlLeft", pressed: true },
+    const physicalCode = pasteModifierCodeRef.current;
+    // macOS 的 Cmd 在远端 Windows 里不是粘贴键，统一换成左 Ctrl。
+    const modifierCode =
+      physicalCode === "MetaLeft" || physicalCode === "MetaRight" ? "ControlLeft" : physicalCode;
+    const modifierIsCtrl = modifierCode === "ControlLeft" || modifierCode === "ControlRight";
+    const releaseModifier =
+      !modifierIsCtrl || pasteModifierReleasedRef.current || !document.hasFocus();
+    const events: RdpInputEvent[] = [
+      { kind: "key", code: modifierCode, pressed: true },
       { kind: "key", code: "KeyV", pressed: true },
       { kind: "key", code: "KeyV", pressed: false },
-      { kind: "key", code: "ControlLeft", pressed: false },
-    ]);
-  }, [send]);
+    ];
+    if (releaseModifier) events.push({ kind: "key", code: modifierCode, pressed: false });
+    sendCritical(events);
+    pastePendingRef.current = false;
+    pasteModifierReleasedRef.current = false;
+  }, [sendCritical]);
 
   /**
    * CSS 像素 → 远端桌面像素。
@@ -574,14 +672,15 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   // 只在标签前台时接管，切走的标签不动系统剪贴板。
   useEffect(() => {
     if (!active) return;
-    const host = hostRef.current;
-    if (host === null) return;
 
-    const bridge = installClipboardBridge(host, {
+    const bridge = installClipboardBridge({
       pushText: (text) => invoke<void>(CMD.remoteRdpClipboardSet, { sessionId, text }),
       pasteKeys: sendPasteKeys,
       isActive: () => aliveRef.current,
+      readSystemText: () => invoke<string>(CMD.systemClipboardReadText),
+      writeSystemText: (text) => invoke<void>(CMD.systemClipboardWriteText, { text }),
     });
+    bridgeRef.current = bridge;
 
     const channel = new Channel<string>();
     channel.onmessage = (text) => bridge.acceptRemoteText(text);
@@ -592,7 +691,10 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       },
     );
 
-    return () => bridge.dispose();
+    return () => {
+      if (bridgeRef.current === bridge) bridgeRef.current = null;
+      bridge.dispose();
+    };
   }, [sessionId, active, sendPasteKeys]);
 
   // 光标状态单独低频轮询：与画面通道解耦，静止桌面也能更新光标形状。
@@ -714,27 +816,70 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    // 剪贴板组合键放行：让浏览器触发原生 copy / cut / paste，由剪贴板桥同步。
-    if (isClipboardShortcut(event)) {
+    // 注入式输入会让 Chromium 给出空 code：先归一化，空到推不出就吞掉不发给远端。
+    const code = resolveDomKeyCode(event);
+    if (code === "") {
+      event.preventDefault();
+      return;
+    }
+    // 粘贴组合键的 V 仍按住（含松 Ctrl 后的自动重复）：一律吞掉，别把重复 V 打到远端。
+    if (code === "KeyV" && pasteSuppressVUpRef.current) {
+      event.preventDefault();
+      return;
+    }
+    // Ctrl+V：本地系统剪贴板 → 远端剪贴板 → 补按键；V 本身不发给远端。
+    if (isLocalPasteShortcut(event, code)) {
+      event.preventDefault();
       modifierHeldRef.current = true;
+      pastePendingRef.current = true;
+      pasteModifierReleasedRef.current = false;
+      pasteSuppressVUpRef.current = true;
+      // 记下物理按的是左 Ctrl 还是右 Ctrl（Mac 上是 Cmd）；补发序列按同一个键收尾。
+      pasteModifierCodeRef.current = event.ctrlKey
+        ? heldModifiersRef.current.has("ControlRight")
+          ? "ControlRight"
+          : "ControlLeft"
+        : heldModifiersRef.current.has("MetaRight")
+          ? "MetaRight"
+          : "MetaLeft";
+      void bridgeRef.current?.requestLocalPaste();
       return;
     }
     // 抢占浏览器默认行为：Tab、方向键、Ctrl+R 等都要发到远端而不是操作本页。
     event.preventDefault();
+    if (isCtrlOrMetaCode(code)) heldModifiersRef.current.add(code);
     // 同步修饰键状态：Ctrl/Alt/Meta 组合是快捷键，输入法上屏时不能再补 text。
     modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
-    send([{ kind: "key", code: event.code, pressed: true }]);
+    send([{ kind: "key", code, pressed: true }]);
   };
 
   const handleKeyUp = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (isClipboardShortcut(event)) {
-      modifierHeldRef.current = false;
+    const code = resolveDomKeyCode(event);
+    if (code === "") {
+      event.preventDefault();
+      return;
+    }
+    // V 的 keydown 被本地粘贴接管：这次抬起无条件吞掉，不论此刻 Ctrl 是否还按着。
+    // 条件写成 isLocalPasteShortcut 会漏掉「先松 Ctrl 再松 V」——那时 ctrlKey 已经归零。
+    if (code === "KeyV" && pasteSuppressVUpRef.current) {
+      event.preventDefault();
+      pasteSuppressVUpRef.current = false;
+      modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
+      return;
+    }
+    // 宽限期内松开物理修饰键：不能先于补发的 Ctrl+V 送到远端，否则粘贴被拆成孤立 V。
+    if (pastePendingRef.current && code === pasteModifierCodeRef.current) {
+      event.preventDefault();
+      heldModifiersRef.current.delete(code);
+      pasteModifierReleasedRef.current = true;
+      modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
       return;
     }
     event.preventDefault();
+    if (isCtrlOrMetaCode(code)) heldModifiersRef.current.delete(code);
     // keyup 上的修饰键标志反映松开后的状态，单独松开 Control 时会归零。
     modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
-    sendCritical([{ kind: "key", code: event.code, pressed: false }]);
+    sendCritical([{ kind: "key", code, pressed: false }]);
   };
 
   const handleCompositionEnd = (event: ReactCompositionEvent<HTMLDivElement>) => {
