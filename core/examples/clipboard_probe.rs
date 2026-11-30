@@ -50,11 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(0);
     let marker = format!("SMARTLINK-CLIP-{stamp}");
 
-    // ① 本机系统剪贴板先写入标记：协议回调按需读取时会拿到同一份内容。
-    {
-        let mut clipboard = arboard::Clipboard::new()?;
-        clipboard.set_text(marker.clone())?;
-    }
+    // ① 标记文本将经 `set_clipboard` 显式推送给协议层，不再从 core 侧碰本机系统剪贴板。
     println!("probe: local clipboard={marker}");
 
     let options = RdpConnectOptions {

@@ -1,172 +1,149 @@
-# SmartLink v2 四线齐治详细实施方案（最终锁定版）
+# SmartLink v2 四线齐治与审计修复合流实施计划（v2.0 定稿版）
 
-## 已锁定的设计决策
-
-1. **产品范围**：C2 / SSH / RDP / AI **四线全留**，通过共用底座 + 单点打穿消除拼盘感。
-2. **视觉基调**：**保持现有浅色灰蓝**（`--canvas: #edf2f9` / `--surface: #ffffff` / `--accent: #1f6fd9`），不换深色主题；重点治理布局散乱、组件不统一、6,211 行 `index.css` 巨石与 222 处裸 `<button>`。
-3. **RDP 音频与剪贴板**：与画面/键鼠彻底解耦，**默认开启**，单通道失败静默降级并在状态条给出轻量提示，绝不阻塞或拖垮主画面与键鼠。
-4. **AI 面板宽度**：尊重既有 `panel.ts:11` 的 `240px` 窄栏优先设定，不强改默认宽；新增快捷档位切换（`240px` 窄栏 / `380px` 舒适 / 全屏），收起时改 CSS 隐藏不卸载组件。
-5. **推进顺序**：严格按 **WP-0 → WP-1 → WP-2 → WP-3 → WP-4 → WP-5** 串行打穿，每个子项严格控制在 **≤ 300 非空行**、配完整单测并过质量门后提交推送。
-6. **减法铁律（基本功能保留，最大限度清垃圾）**：
-   - **必须保留的基本功能**：① C2（Agent 管理 / 监听 / Payload 生成 / 交互终端 / 文件传输 / 进程 / 屏幕流 / 战利品 / 运行日志）；② SSH（交互终端 + SFTP 文件 + 目标管理）；③ RDP（画面 / 键鼠 / 缩放 / 光标 / 音频 / 剪贴板）；④ AI（对话 / 多 Provider / 工具调用 / Skills / MCP / 基础记忆 / 预算设置）。
-   - **能删尽删的垃圾分三级清理**（见下方 WP-0 详单）：L1 确认死文件与工作区垃圾直接删；L2 未被调用命令、废弃独立页双轨分支与过期历史文档一并清；L3 高体积重影/过设计模块（双套知识库、蒸馏审批页、旧风险分级）经你勾选后整块拔除。
+> 2026-11-30 合流更新：将原 **WP-0 ~ WP-5 四线齐治方案** 与 [AUDIT-V2-2026-11-29.md](file:///D:/claude/smart1.0/docs/refactor/AUDIT-V2-2026-11-29.md) 全部 **12 条 P0 / 24 条 P1 / 10 条 P2** 审计发现及 **3 处 WP-0 实证纠偏** 合并为一套唯一施工路线，不另起炉灶、不重复翻改同一批文件。
 
 ---
 
-## 阶段一：WP-0 清理止血与全仓垃圾大扫除（3 个子会话）
+## 0. 已锁定原则与排期总览
 
-### WP-0.1 L1 物理垃圾清场 + 文档精简与口径对齐
-- **删除物理垃圾**：
-  - 9 个 `.bak` 文件：`core/src/remote/rdp/{audio,client,dvc,session}.rs.bak`、`master/src/components/remote/{RdpCanvas.tsx.bak,rdp/clipboard.ts.bak,rdp/rdpAudio.ts.bak}`、`profiles/{autotest,havoc}.yaotl.bak`；
-  - 根目录 `.tmp/`（22+ 个一次性 `patch-*.mjs` / `cdp-*.mjs` / `shot-*.png` / 日志）；
-  - `backup/` 下旧 `.exe` 安装包与 `rdp-fix-20261129*` 临时备份；
-  - `target/` 根目录散落的临时调试脚本与截图（`clip1~4.png`、`cur1.png`、`kbd1~2.png`、`ps1.png`、`dbq.py`、`patch_drive.py`、`rdpdrive.ps1`、`clippy-plain.txt`、`test-core.log`）；
-  - `.gitignore` 补齐 `*.bak`、`.tmp/` 防止复发。
-- **清理过期历史文档（32 份瘦身到只留现行有效文档）**：
-  - 删除已过时/一次性的 v1 废案与阶段快照：`docs/PLAN-RUST-REWRITE.md`、`docs/PLAN-SMARTLINK-V1.md`、`docs/ROADMAP-v0.2.md`、`docs/AI-SIMPLE-PLAN.md`、`docs/AI-KNOWLEDGE-PLAN.md`、`docs/refactor/CHECKPOINT-24-EVIDENCE.md`、`docs/refactor/PROBE-REMOTE-2026-11-23.md`、`docs/refactor/RULES-AUDIT-2026-11-19.md`、`docs/refactor/FILETERM-ANALYSIS.md`、`docs/refactor/SCREEN-BOF-NOTRDP.md`；
-  - 对齐 [AGENTS.md](file:///D:/claude/smart1.0/AGENTS.md) 与当前真实路由（去掉已下线 `scripts` 页与已废除 `--profile` 描述）。
-- **验收标准**：`git status` 干净零 `.bak`；`cargo check` 与 `pnpm --dir master run build` 绿灯。
+### 硬性约束
+1. **产品范围**：C2 / SSH / RDP / AI 四线全留；浅色灰蓝视觉基调不变（`--canvas: #edf2f9` / `--surface: #ffffff` / `--accent: #1f6fd9`）。
+2. **先止血、再清场、后重构**：先把 12 条 P0 致命问题（密码明文落日志、远端拉本机剪贴板、切页签画面永久假死、工作台无法切回、AI 会话永久 400 等）在 **阶段 0** 清零，再推清垃圾与四线改造。
+3. **切片红线**：全计划共 **24 刀**，每刀严格控制 **≤ 300 非空行**、配对应单测、过完整质量门后 `git push`。
+4. **RDP 音视频与剪贴板**：默认开启、单路故障静默降级、绝不阻塞或拖垮主画面与键鼠。
+5. **AI 面板宽度**：保持 `240px` 默认窄栏，增加 `240px / 380px / 全屏` 切换，收起时 CSS 隐藏不卸载。
 
-### WP-0.2 L1/L2 死代码、僵尸命令、双轨路由清理与 `index.css` 瘦身冻结
-- **删除 0 引用死前端文件**（已逐文件全仓扫描确认）：
-  - `master/src/components/ProcessListDialog.tsx`
-  - `master/src/components/SocketRelayDialog.tsx`
-  - `master/src/lib/connectionInfo.ts`
-  - `master/src/pages/remote/TargetList.tsx`
-  - 注：`master/src/pages/events/{EventTable.tsx,eventView.ts}` 经复核仍被 `pages/logs/EventPanel.tsx` 引用，不误删，顺手并入 `pages/logs/` 消除孤立目录。
-- **清理 5 个前端零调用的僵尸 Tauri 命令**（核实测试依赖后移除）：
-  - `payload_import`、`payload_build_script`、`payload_save_build_script`（`master/src-tauri/src/commands/payload_files.rs`）
-  - `remote_ssh_exec`、`remote_test_connection`（`master/src-tauri/src/commands/remote_session.rs`；AI 侧 `remote.ssh_exec` 走派发层不受影响）
-- **收敛双轨死路由**：
-  - 去掉 [App.tsx](file:///D:/claude/smart1.0/master/src/App.tsx#L266-L275) 侧栏无入口的独立 `/terminal`、`/files`、`/screen`、`/remote` 路由及对应 `embedded?: boolean` 双模式兼容代码（统一只走工作台内嵌，砍掉冗余返回按钮与选人下拉）。
-- **归位与 `index.css` 冻结瘦身**：
-  - 将 `master/src/pages/ai/overview/` 迁回正位 `master/src/pages/overview/`；
-  - 在 [index.css](file:///D:/claude/smart1.0/master/src/index.css) 顶部立「只删不增」冻结规约，并同步删掉被废弃弹窗/旧独立页/旧改版残留的死样式块。
-- **验收标准**：`cargo check`、`pnpm --dir master run build` 与全量单测绿灯；`index.css` 与死文件净删减。
+### 总工期与里程碑预估
 
-### WP-0.3 L3 高体积冗余模块瘦身（需你勾选确认后执行）
-以下 3 块属于**“砍掉不影响四大基本功能，但能直接卸掉约 4,500+ 行重负”**的候选垃圾：
-1. **双套 AI 知识库合并/裁剪**：仓库同时存在老版 `core/src/ai/knowledge.rs`（901 行）与新版 `core/src/ai/kb/`（**3,143 行**），功能高度重叠 → 建议保留更轻的一套或按你是否需要本地文档 RAG 决定去留；
-2. **AI 蒸馏审批 UI & AI 统计页签**：`master/src/pages/ai/distill/`（510 行）+ `AiOverviewPanel`（仅全屏才看得见的管理面板）→ 如不需要手工审批“候选记忆”，直接砍掉前端页签与对应命令，保留简洁对话 + 基础记忆即可；
-3. **旧风险分级残留**：`core/src/ai/risk.rs`（318 行）——单机单用户 AI 已彻底取消审批弹窗与只读白名单，核对仅用于日志/旧分类的话直接拔除，减少 `core/src/ai/` 认知负担。
+| 阶段 | 包含刀数 | 核心目标与吸收的审计项 | AI 协同推进耗时（人机配对） | 传统单人全职口径 | 阶段交付里程碑 |
+|---|---:|---|---:|---:|---|
+| **阶段 0 · P0 紧急止血** | **4 刀** | 清零全部 12 条 P0（`R1–R5/W1–W6/C1–C2/R14`） | **2.5–3.5 小时**（约 0.5 天） | 1.5–2 天 | **M0**：安全隐患清零、切页签不假死不粘键、工作台可正常切换 |
+| **阶段 1 · WP-0 全仓清场** | **3 刀** | 清 ~56 MB 物理垃圾、6 个僵尸命令、死前端文件、拔除 `kb/` 4,329 行死代码 | **1.5–2.5 小时**（约 0.5 天） | 1–1.5 天 | **M1**：仓库彻底瘦身、`index.css` 冻结、零死路由/僵尸命令 |
+| **阶段 2 · WP-1 实时推送底座** | **4 刀** | 干掉 SSH/会话/C2终端/C2屏幕 4 处高频轮询 + `T1/W11/W13/W15/C3` | **3–4 小时**（约 0.5–1 天） | 2–2.5 天 | **M2**：全栈事件/推流驱动，低延迟零空转 |
+| **阶段 3 · WP-2 AI 焦点打通** | **3 刀** | 焦点 Store + AI 不卸载与切档 + 动态工具裁剪 + `W17/T3` | **2–3 小时**（约 0.5 天） | 1.5 天 | **M3**：AI 实时感知当前主机，工具噪音减半 |
+| **阶段 4 · WP-3 打穿 SSH** | **3 刀** | 终端搜索/缩放/重连 + 统一文件浏览器 SFTP + `W16/T2/P2-6` | **2.5–3.5 小时**（约 0.5–1 天） | 1.5–2 天 | **M4**：SSH 终端 + SFTP 达到日常主力可用度 |
+| **阶段 5 · WP-4 打穿 C2** | **3 刀** | C2 终端补全/历史搜 + 迁移统一文件浏览器 + `W18/C4/P2-2` | **2.5–3.5 小时**（约 0.5–1 天） | 1.5–2 天 | **M5**：C2 控制台与 SSH 视觉/交互完全统一 |
+| **阶段 6 · WP-5 拆瘦与锁死** | **4 刀** | 拆瘦 `RdpCanvas` / `session.rs` / `run.rs` + 收清剩余 P1（`R6–R13/W7–W14/C5–C7`）+ 六项真机回归 | **3.5–5 小时**（约 1 天） | 2.5–3 天 | **M6**：无上帝文件、RDP 六项真机门禁全绿、产 Release 包 |
+| **合计** | **24 刀** | **12 P0 + 24 P1 + 10 P2 + WP-0~WP-5 全闭环** | **约 17–25 小时（3–5 个工作日）** | **11–14 个工作日** | 完整交付 `SmartLink.exe` |
+
+> 说明：**AI 协同推进**按每刀 30–60 分钟（改码 + 写单测 + `cargo fmt/clippy/check/test` + `pnpm build` + 提交推送）估算；若穿插真机 RDP/SSH 实测排障，额外预留 0.5–1 天机动窗口。**第 1 天内即可完成 M0 + M1（全部 12 条 P0 止血 + 清理 4,300+ 行死代码）**，体验立刻上台阶。
 
 ---
 
-## 阶段二：WP-1 实时推送底座（4 个子会话，全面取代高频轮询）
+## 阶段 0：P0 紧急止血（4 刀 · 优先于一切重构）
 
-### WP-1.1 SSH PTY 原始字节推流（干掉 50ms 轮询 + Base64）
-- **后端 L3**：[core/src/remote/ssh_pty.rs](file:///D:/claude/smart1.0/core/src/remote/ssh_pty.rs#L93-L129)
-  - 常量：`const PTY_STREAM_BROADCAST_CAPACITY: usize = 256;`
-  - `PtySession` 新增字段 `output_tx: tokio::sync::broadcast::Sender<Vec<u8>>`；
-  - `run_read_loop` 收到 `ChannelMsg::Data` / `ExtendedData` 写入 `OutputBuffer` 后，调用 `let _ = session.output_tx.send(bytes.to_vec())`；
-  - 新增 `SshPtyManager::subscribe(&self, session_id: u64) -> Result<(Vec<u8>, broadcast::Receiver<Vec<u8>>), SshError>`：在持有 `output` 短锁内先建 `subscribe()` 再拷贝当前缓冲快照，保证不丢首屏字节也不与实时流错序；
-  - 保留原 `read(session_id, cursor)` 给 AI 工具 `remote_ssh_read`，零破坏。
-- **壳层 L5**：[master/src-tauri/src/commands/remote_session.rs](file:///D:/claude/smart1.0/master/src-tauri/src/commands/remote_session.rs)
-  - 新增 `#[tauri::command] pub async fn remote_ssh_attach(state, session_id: u64, on_data: Channel<InvokeResponseBody>) -> Result<(), String>`：先推初始快照，再循环 `rx.recv()` 发送 `InvokeResponseBody::Raw(chunk)`；发生 `Lagged` 时记 `warn!` 并继续接收；`on_data.send` 失败或通道关闭即退出任务并打 INFO 日志；
-  - 新增 `#[tauri::command] pub async fn remote_ssh_write_utf8(state, session_id: u64, data: String)`（省去前端手写 Base64 编码）。
-- **前端**：[SshTerminal.tsx](file:///D:/claude/smart1.0/master/src/components/remote/SshTerminal.tsx) + `master/src/lib/commands.ts`
-  - 删除 `POLL_INTERVAL_MS = 50` 定时器与 `base64FromUtf8` / `base64ToBytes`；
-  - 使用 `new Channel<ArrayBuffer>()` 挂载 `remote_ssh_attach`，收到即 `term.write(new Uint8Array(buf))`；输入直接发 `remote_ssh_write_utf8`。
-- **测试用例**：
-  1. `ssh_pty_subscribe_receives_snapshot_then_live_chunks_in_order`（单测）
-  2. `ssh_pty_subscribe_closes_cleanly_when_session_dies`（单测）
-  3. 实连 Linux SSH：打字无延迟、运行 `top` / `cat` 流畅、INFO 日志含附着/退出记录。
+### S0.1 · ✅ 已完成（2026-11-30）· RDP 后端安全与稳定性止血（吸收 `R1`, `R2`, `R3`, `R4`, `R14`, `P2-3`）
+- **改动文件**：`core/Cargo.toml`、`core/src/remote/rdp/{client.rs,clipboard.rs,session.rs}`、`core/examples/clipboard_probe.rs`、`master/src-tauri/src/commands/system_clipboard.rs`
+- **具体内容**：
+  1. `R1`：`client.rs` 新增 `InputSummary` 脱敏计数摘要，不再记录 `Text` 原文与明文按键序列，`INFO` 只记类别计数，纯 `MouseMove` 降 `debug!`；`session.rs` 对输入命令与纯移动恢复 `debug!` 门控；去除魔数 `24`。
+  2. `R2`：移出 `core/Cargo.toml` 的 `arboard` 依赖与 `clipboard.rs` 的系统剪贴板直读；`flush_cliprdr_actions` 在未显式推入文本时通告空格式表 `&[]` 完成 `Ready` 握手；同步更新 `clipboard_probe.rs` 消除 `arboard` 引用。
+  3. `R3`：`session.rs` 新增 `RDP_HANDSHAKE_TIMEOUT = 20s` 与 `run_with_handshake_timeout`，整段握手超期返回 `RDP_CONNECT_FAILED`。
+  4. `R4`：`session.rs` 新增 `validate_server_desktop_size`（`200..=8192`），在握手定稿与重建激活（`reactivate_stage`）两处拦截越界尺寸，防止 ~16 GiB OOM。
+  5. `R14`：`system_clipboard.rs` 增加 `MAX_CLIPBOARD_BYTES = 4 MiB` 读写上限，并改传 `text.as_str()` 消除重试循环克隆。
+  6. `P2-3`：移除 `session.rs` X224 双解码探针与正常断开误报。
+- **验收**：`cargo fmt --all -- --check`、`cargo check`、`cargo clippy -p smartlink-core --lib`、`cargo clippy -p master --lib --tests` 全部 0 错 0 告警；`smartlink-core` 2414 passed（+3）、`master` 76 passed（+1）。
 
-### WP-1.2 远程会话状态变更事件推送（干掉 1s 轮询与 `hadTabRef`）
-- **后端 L3**：[core/src/remote/session.rs](file:///D:/claude/smart1.0/core/src/remote/session.rs#L112-L200)
-  - `RemoteManager` 新增 `changed_tx: tokio::sync::watch::Sender<u64>`（每次 `open / set_ready / set_failed / close / reconcile` 递增版本号）；
-  - 新增 `pub fn subscribe_changes(&self) -> watch::Receiver<u64>`。
-- **壳层 L5**：[master/src-tauri/src/events.rs](file:///D:/claude/smart1.0/master/src-tauri/src/events.rs)
-  - 新增 `REMOTE_SESSIONS_EVENT = "remote:sessions"` 桥接任务：监听 `core.remote.subscribe_changes()`，变更即调用 `core.remote_session_snapshot()` 并 `app.emit(REMOTE_SESSIONS_EVENT, views)`。
-- **前端**：[useRemoteSessions.ts](file:///D:/claude/smart1.0/master/src/components/remote/useRemoteSessions.ts) + [Workbench.tsx](file:///D:/claude/smart1.0/master/src/components/workbench/Workbench.tsx#L142-L153)
-  - 挂载时拉一次 `remoteApi.status()`，随后订阅 `"remote:sessions"` 推送；删除 `STATUS_POLL_INTERVAL_MS = 1000` 轮询和 `hadTabRef` 竞态补丁。
-- **测试用例**：
-  1. `remote_manager_notifies_on_open_ready_failed_close`（Rust 单测）
-  2. `useRemoteSessions` 收到 `remote:sessions` 后立即过滤 `closed` 并同步列表（TS 单测）。
+### S0.2a · 工作台切页签、关闭与隐藏态止血（吸收 `W2`, `W3`, `W4`）
+- **改动文件**：`master/src/components/workbench/Workbench.tsx`、`master/src/pages/ai/overview/{useDockController.ts,index.tsx}`
+- **具体内容**：
+  1. `W2`：`WorkbenchProps` 加 `onSelectSessionTab`（调 `setAgentTab(null)`），点 `s-<sessionId>` 时立即清掉 Agent 选中态。
+  2. `W3`：`closeAgent` 移除误关会话坞的 `setOpen(false)`，统一由 `Workbench` 按真实 `tabs.length === 0` 收口；`overview/index.tsx` 向 `Workbench` 传 `active={dock.open}`，透传至 `SessionPane` / `AgentPane`。
+  3. `W4`：关闭会话坞时重置 `hadTabRef.current = false`，`Workbench.tsx:152` 补 `sessionId === null` 门禁，收到新 `sessionId` 立刻触发一次 `refresh()`。
+- **验收**：TS 单测覆盖 Agent ↔ SSH/RDP 互切、关最后 Agent 不关存活 RDP、关空后再开新远程会话不自动收起。
 
-### WP-1.3 C2 终端输出改为 `agent:event` 事件驱动（干掉 1500ms 轮询）
-- **现状复用**：[events.rs](file:///D:/claude/smart1.0/master/src-tauri/src/events.rs#L50-L75) 已实时推送 `agent:event`（含 `type: "AgentResponse"`, `demon_id`, `task_id`, `output`, `response_type`）。
-- **前端**：[useTerminal.ts](file:///D:/claude/smart1.0/master/src/lib/useTerminal.ts)
-  - 选中 Agent 时按 `cursor` 拉一次历史；
-  - 订阅 `agent:event`，命中当前 `demon_id` 时立即调用一次增量拉取（带 80ms 合并防抖，避免突发多条回执并发打 IPC）；
-  - 取消 1500ms 高频轮询，仅保留 15s 低频对账兜底（窗口不可见时暂停）。
-- **测试用例**：
-  1. `useTerminal` 收到匹配 `demon_id` 的 `agent:event` 立即刷新，不匹配则忽略（TS 单测）；
-  2. 切换 Agent 后旧 Agent 延迟到达的事件被丢弃（TS 单测）。
+### S0.2b · RDP 三通道防泄漏 + 音视频/矩形校验 + 粘键止血（吸收 `R5/W1`, `W5`, `W6`）
+- **改动文件**：`master/src/components/remote/RdpCanvas.tsx`、`master/src/components/remote/rdp/{rdpRenderer.ts,frameProtocol.ts,rdpAudio.ts,clipboard.ts}`、`core/src/remote/rdp/{audio.rs,client.rs}`、`core/src/remote/rdp_registry.rs`、`master/src-tauri/src/commands/remote_session.rs`
+- **具体内容**：
+  1. `R5/W1`：后端 `RdpSlot` 为帧/音频/剪贴板维护单活取消令牌（新 attach 停旧任务、close 立刻唤醒且不跨 `await` 持 `Arc<RdpConnection>`）；前端 3 个 `Channel` 绑定 `[sessionId]` 并补 `cancelled` 守卫与卸载清空；`GlFrameSink`/`FlatFrameSink` 加 `disposed` 守卫。
+  2. `W5`：前后端 `is_pcm16` / `readHeader` 校验采样率 `8000..=192000` 与声道 `1..=8`；`parseFrameUpdate` 拒绝零宽高或越界矩形；所有 `channel.onmessage` 与 `createBuffer` 加 `try/catch`。
+  3. `W6`：`ClipboardBridge` 补 `onPasteCancel`/`finally` 兜底；区分 `physicalIsCtrl` 与映射键码修 macOS `Cmd+V`；新增 `pressedKeysRef` 在 `blur`/`active=false`/切会话/卸载时统一释键（并补后端 `ReleaseAll`）。
+- **验收**：单测覆盖非法音频头/零矩形不抛错、切页签后帧序号正常递增不断流、失焦释键完整。
 
-### WP-1.4 C2 屏幕流改为 `Channel<InvokeResponseBody>` 推流（干掉 33ms 轮询）
-- **后端 L3**：[core/src/frame_sink.rs](file:///D:/claude/smart1.0/core/src/frame_sink.rs#L45-L86)
-  - `AgentChannel` 新增 `frame_tx: tokio::sync::watch::Sender<Option<Arc<ScreenFrame>>>`；
-  - `store()` 覆盖 `latest` 时同步 `let _ = self.frame_tx.send(Some(Arc::clone(&arc)))`；
-  - 新增 `FrameSink::subscribe(&self, agent_id: u32) -> watch::Receiver<Option<Arc<ScreenFrame>>>`（天然只留最新帧，消费慢自动跳旧帧不积压）。
-- **壳层 L5**：[master/src-tauri/src/commands/screen.rs](file:///D:/claude/smart1.0/master/src-tauri/src/commands/screen.rs)
-  - 新增 `#[tauri::command] pub async fn screen_stream_attach(state, agent_id: String, on_frame: Channel<InvokeResponseBody>) -> Result<(), String>`：有现成帧先发一帧，之后 `rx.changed().await` 直推 `InvokeResponseBody::Raw(encode_wire_frame(...))`；保留 `screen_frame` 兼容既有测试。
-- **前端**：[useScreenStream.ts](file:///D:/claude/smart1.0/master/src/lib/useScreenStream.ts)
-  - 删除 `POLL_INTERVAL_MS = 33` 拉取循环，改用 `Channel<ArrayBuffer>` 收到即解码，首帧超时缩短并实时统计 FPS。
-- **测试用例**：
-  1. `frame_sink_watch_delivers_latest_frame_without_backlog`（连写 10 帧，慢消费者只拿到最新帧，Rust 单测）；
-  2. `screen_stream_attach` 通道断开后任务及时退出，无泄漏。
+### S0.3 · AI 会话落盘损坏与无供应商启动崩溃止血（吸收 `C1`, `C2`）
+- **改动文件**：`core/src/ai/run.rs`、`core/src/ai/agent_loop.rs`
+- **具体内容**：
+  1. `C1`：`remember_session`（`run.rs:2779`）改用 `context_bridge::back_off_to_tool_boundary`；`drive()` 落盘前剥离末尾未配对的 `Assistant(ToolUse)` 及半截 `ToolResult`。
+  2. `C2`：`run.rs:1389` 仅当 `!config.base_url.trim().is_empty()` 才走旧版单供应商合成，否则返回禁用态 `AiRuntime`。
+- **验收**：新增 3 条单测（截断落在 `ToolResult`、取消时带未闭合 `ToolUse`、空供应商 + `RC_AI_API_KEY` 正常启动不崩）。
 
 ---
 
-## 阶段三：WP-2 工作台焦点打通 AI 副驾 + 动态工具裁剪（3 个子会话）
+## 阶段 1：WP-0 全仓清场与死代码减负（3 刀 · 已按 11-29 实证纠偏）
 
-### WP-2.1 统一工作台焦点 Store（让 AI 实时“看见”当前主机）
-- **新增文件**：`master/src/lib/workbenchFocusStore.ts`
-  - 维护 `ActiveFocus`（`none | agent | ssh | rdp`），提供 `setActiveFocus` / `getActiveFocus` / `useActiveFocus()`，并导出 `focusToAttachedContext(focus): AttachedContextItem | null`（映射到已有 `kind: "session" | "remote"` + 结构化 `payload`）。
-- **接线点**：
-  - [Workbench.tsx](file:///D:/claude/smart1.0/master/src/components/workbench/Workbench.tsx)：一级/二级标签切换、关闭工作台时同步写入 `workbenchFocusStore`；
-  - [AiPanel/index.tsx](file:///D:/claude/smart1.0/master/src/components/AiPanel/index.tsx)：订阅 `useActiveFocus()`，自动合并进 `attachedContext`（允许用户在单轮发送前点 `×` 临时解绑本次目标）；
-  - 保留 [FileBrowser.tsx](file:///D:/claude/smart1.0/master/src/pages/files/FileBrowser.tsx) 的文件上下文事件兼容。
-- **测试用例**：`workbenchFocusStore.test.ts`（Agent / SSH / RDP 切换、关标签清空、转 `AttachedContextItem` 格式断言）。
+### WP-0.1 · 物理垃圾清场 + 过期文档精简 + `AGENTS.md` 对齐
+- 清 `.tmp/`（32 文件）、`backup/`（~54.8 MB）、`profiles/{autotest,havoc}.yaotl.bak`、`master/src-tauri/icons/_backup_old/`、`target/` 顶层 13 个非 Cargo 杂文件；
+- 清理 10 份过期历史文档（`PLAN-RUST-REWRITE.md` 等）；处理 `3211f77` 带入的调试探针 `core/examples/{rdp_probe,clipboard_probe}.rs`；
+- `.gitignore` 补 `*.bak`、`.tmp/`；对齐 `AGENTS.md`（去 `scripts` 页与已废除 `--profile` 描述）。
 
-### WP-2.2 AI 面板不卸载 + 窄/宽双档 + 工具结果一键跳会话
-- **改动范围**：[master/src/lib/panel.ts](file:///D:/claude/smart1.0/master/src/lib/panel.ts)、[AiPanel/index.tsx](file:///D:/claude/smart1.0/master/src/components/AiPanel/index.tsx)、[App.tsx](file:///D:/claude/smart1.0/master/src/App.tsx#L287-L294)
-  - 保留 `AI_PANEL_DEFAULT_WIDTH = 240`，新增 `AI_PANEL_COMFORT_WIDTH = 380`，面板顶栏提供一键切换「240 / 380 / 全屏」；
-  - `open === false` 时由卸载改为 `display: none` 隐藏（不占宽，但保留焦点绑定、滚动位置与未发草稿）；
-  - `ToolTrail` 中检测到 `remote_ssh_*` / `remote_rdp_*` / `agent_exec` 返回或携带会话标识时，提供「切到会话」按钮，通过回调唤醒工作台对应标签。
-- **测试用例**：`panel.ts` 宽度档位切换与 clamp 单测。
+### WP-0.2 · 死代码、僵尸命令、双轨路由清理与 `index.css` 冻结（吸收 `P2-1`）
+- **按实证纠偏删前端死文件**：先将 `TargetList.tsx:9-26` 的 `targetDisplayTitle`/`formatLastUsedLabel` 迁至 `remoteApi.ts` 再删 `TargetList.tsx`；直删 `ProcessListDialog.tsx`、`connectionInfo.ts`、`pages/AiChat.tsx`；
+- **[待拍板 1]** 7 个无入口 Socket Relay 前端文件（`SocketRelayDialog.tsx` / `RportfwdPanel.tsx` / `SocksRelayPanel.tsx` / `RelayListShell.tsx` / `useRelayController.ts` / `socketRelayForm.ts` / `socketsApi.ts`）：确认不再做前端入口即整组清除；
+- **删 6 个僵尸 Tauri 命令**：`payload_import`、`payload_build_script`、`payload_save_build_script`、`remote_ssh_exec`、`remote_test_connection`（同时清除 L5 `TcpStream` 越层）、`remote_frame`（同步清 `CMD.remoteFrame` / `remoteApi.frame`）；
+- 收敛 `App.tsx` 独立 `/terminal|/files|/screen|/remote` 双轨路由及 `embedded` 冗余分支；`pages/ai/overview/` 迁回 `pages/overview/`；`pages/events/` 并入 `pages/logs/`；`index.css` 顶立「只删不增」规约并删死样式块。
 
-### WP-2.3 后端按焦点协议动态裁剪 AI 工具集
-- **改动范围**：[core/src/ai/tools/mod.rs](file:///D:/claude/smart1.0/core/src/ai/tools/mod.rs#L184)、[core/src/ai/run.rs](file:///D:/claude/smart1.0/core/src/ai/run.rs#L2405-L2480)
-  - 新增枚举 `pub enum ToolScope { All, Agent, Ssh, Rdp }`（每项中文注释）与纯函数 `pub fn infer_tool_scope(attached: &[AttachedContext], instruction: &str) -> ToolScope`：
-    - 当 `attached` 含 `session`（Agent）且指令未跨协议提及 `ssh`/`rdp`/`sftp`/`mcp` → `ToolScope::Agent`；
-    - 当 `attached` 含 `remote` 且 `payload.protocol == "ssh"` 且未跨协议提及 `rdp`/`agent`/`demon` → `ToolScope::Ssh`；
-    - 当 `attached` 含 `remote` 且 `payload.protocol == "rdp"` 且未跨协议提及 `ssh`/`sftp`/`agent` → `ToolScope::Rdp`；
-    - 其余情况（无焦点、跨协议指令、提到 MCP/Skill 管理）→ `ToolScope::All`（零死锁兜底）。
-  - 新增 `pub fn definitions_for_scope(scope: ToolScope) -> Vec<ToolDefinition>`：
-    - 常驻基础工具（10 个）：`memory_search/write/forget`、`knowledge_search`、`result_read`、`skill_list/read`、`remote_list`、`remote_session_list`、`workspace_read_file`；
-    - `Agent` 追加：`agent_exec`、`file_transfer`、`agent_kill`、`listener_control`、`screen_read`、`screen_plan`、`smartlink_api`；
-    - `Ssh` 追加：`remote_ssh_*`、`remote_sftp_*`、`remote_session_close`；
-    - `Rdp` 追加：`remote_rdp_*`、`screen_plan`、`remote_session_close`；
-    - `All` 返回全量。
-  - 在 `run.rs` 打一条 INFO 日志：`info!(%run_id, ?scope, tool_count = tools.len(), "AI run 按焦点裁剪工具集")`。
-- **测试用例**（5 组单测）：Agent 聚焦裁剪、SSH 聚焦裁剪、RDP 聚焦裁剪、无焦点回落全量、SSH 聚焦但指令说“顺便连下 RDP”自动回落全量。
+### WP-0.3 · 拔除运行期失活的 `core/src/ai/kb/` 整树（净卸 4,329 行）
+- **实证纠偏执行**：整删 `core/src/ai/kb/`（9 文件 3,893 行）+ `core/src/ai/tools/knowledge.rs`（436 行）+ `run.rs:1326-1335` 启动白开阻塞线程建 `knowledge.db` 与 `LoopConfig/ToolContext` 死字段；
+- **保留活跃主干**：`core/src/ai/knowledge.rs`（1,117 行）与 `core/src/ai/risk.rs`（399 行）不动；
+- **[待拍板 2]** `master/src/pages/ai/distill/`（630 行，候选记忆审批 UI）：按你确认决定保留或整套摘除。
 
 ---
 
-## 阶段四：WP-3 打穿 SSH（3 个子会话）
+## 阶段 2：WP-1 实时推送底座（4 刀 · 全面干掉高频轮询）
 
-1. **WP-3.1 终端顺手交互**：在 [SshTerminal.tsx](file:///D:/claude/smart1.0/master/src/components/remote/SshTerminal.tsx) 接入 `@xterm/addon-search` + `@xterm/addon-web-links`；支持选中复制/右键粘贴、`Ctrl+Shift+C/V`、`Ctrl+Shift+F` 搜索浮条、`Ctrl+=/−/0` 字号缩放；保留浅色灰蓝终端配色并增强 ANSI 对比度可读性。
-2. **WP-3.2 断线检测与一键重连**：SSH 推流通道结束时在终端顶栏浮出「连接已断开 · 重新连接」条（复用 `targetId` 建新会话并平滑接管标签，保留历史回滚）。
-3. **WP-3.3 统一文件浏览组件**：抽 `master/src/components/file-explorer/RemoteFileExplorer.tsx` + `FileTransportAdapter`，先接通 SFTP（拖拽上传、路径直达、shadcn `Button`/`Table`/`Dialog` 统一浅色灰蓝视觉）。
-
----
-
-## 阶段五：WP-4 打穿 C2 控制台（3 个子会话）
-
-1. **WP-4.1 C2 终端命令补全与快捷交互**：[Terminal.tsx](file:///D:/claude/smart1.0/master/src/pages/Terminal.tsx) 增加按 Agent 类型（Demon/Archon/Specter/Phantom）提示的内置命令补全弹层 + `Ctrl+R` 历史模糊搜 + 单条回显折叠/复制/「发给 AI 分析」。
-2. **WP-4.2 C2 文件管理迁移到统一文件浏览器**：复用 WP-3.3 的 `RemoteFileExplorer`，保留双栏与传输历史，清除页内裸 HTML 控件。
-3. **WP-4.3 C2 屏幕页视觉与状态条对齐**：接入 WP-1.4 推流，顶部/底部工具栏与 RDP 状态条统一字号、图标与浅色灰蓝控件规范。
+1. **WP-1.1 · SSH PTY 原始字节推流 + 建连超时**（吸收 `T1`, `W15`）
+   - `core/src/remote/ssh_pty.rs` 加 `broadcast` 推流与 `subscribe()` + 全链路 `tokio_timeout`；L5 新增 `remote_ssh_attach` / `remote_ssh_write_utf8`；前端 `SshTerminal.tsx` 删 50ms 轮询与 Base64，修隐藏挂载发假 `24×80` 与 resize 失败不重试。
+2. **WP-1.2 · 远程会话 `remote:sessions` 事件推送**（吸收 `W11`, `W13`, `P2-7(seenIdsRef)`）
+   - `RemoteManager` 加 `watch::Sender<u64>`；`events.rs` 推 `remote:sessions`；前端删 1s 轮询、`hadTabRef`、`seenIdsRef`，根除关闭竞态与开第 2 会话不切页签问题。
+3. **WP-1.3 · C2 终端改 `agent:event` 事件驱动**
+   - `useTerminal.ts` 订阅 `agent:event` + 80ms 防抖增量拉取，删 1500ms 高频轮询，只留 15s 低频对账（后台暂停）。
+4. **WP-1.4 · C2 屏幕流 `Channel` 推流 + KCP 队列背压**（吸收 `C3`, `P2-4`）
+   - `FrameSink` 加 `watch` 订阅，L5 新增 `screen_stream_attach`，前端删 33ms 轮询；`screen_udp.rs` 仅在 `sender.capacity() > 0` 时 `session.recv()` 施加 KCP 自然背压，并确保 `recv_from` 错误分支执行 KCP worker drain。
 
 ---
 
-## 阶段六：WP-5 RDP 模块解耦 + 上帝文件拆瘦 + 回归锁死（4 个子会话）
+## 阶段 3：WP-2 工作台焦点打通 AI 副驾 + 动态工具裁剪（3 刀）
 
-1. **WP-5.1 拆瘦 `RdpCanvas.tsx`（774 行 → ≤ 180 行）**：拆出 `useRdpVideoChannel`、`useRdpInput`、`useRdpResize`、`useRdpPointer`、`useRdpPeripherals` 5 个隔离 hook；音频与剪贴板**默认开启**，单个通道报错时仅置自身降级状态并在状态条显示提示，绝不影响画面与键鼠。
-2. **WP-5.2 拆分后端 `core/src/remote/rdp/session.rs`（1,084 行）**：拆成 `handshake.rs` / `loop_drive.rs` / `channels.rs`，纯结构拆分，不改线协议行为。
-3. **WP-5.3 拆分后端 `core/src/ai/run.rs`（2,813 行）**：拆成 `prompt_assembly.rs` / `event_sink.rs` / `run_handle.rs` / `run.rs`（≤ 600 行），既有 53 个 AI 测试模块全绿。
-4. **WP-5.4 RDP 六项回归门禁验收**：真机全量验证（首帧 <2s / 切焦不粘键 / 缩放无偏移 / 断线 3s 标失败可重连 / 音频剪贴板默认开且单路异常不拖垮主画面 / 同主机并发双击不互踢）。
+1. **WP-2.1 · 统一工作台焦点 Store + `AgentPane` 透传 `active`**（吸收 `W17`）
+   - 新增 `workbenchFocusStore.ts`，同步 Agent / SSH / RDP 当前焦点到 `AiPanel`；补 `FileBrowser`/`ProcessPanel` 的 `active` 门禁防止后台抢改 AI 上下文。
+2. **WP-2.2 · AI 面板隐藏不卸载 + 240/380/全屏切换 + 工具结果一键跳会话**
+   - 保持默认 `240px`，加 `380px` 舒适档与全屏切换；收起改 `display: none` 保留草稿与滚动；`ToolTrail` 命中会话标识提供「切到会话」按钮。
+3. **WP-2.3 · 后端按焦点动态裁剪 AI 工具集 + 预算设置先验后写**（吸收 `T3`）
+   - 新增 `ToolScope` 与 `infer_tool_scope` / `definitions_for_scope`；`ai_settings_set` 先校验 `parse_budget` 再落库，启动/读取遇坏值告警回落默认值不崩溃。
+
+---
+
+## 阶段 4：WP-3 打穿 SSH（3 刀）
+
+1. **WP-3.1 · SSH 终端顺手交互 + 全屏快捷键修复**（吸收 `W16`）
+   - 接入 `@xterm/addon-search` / `@xterm/addon-web-links`、选中复制/右键粘贴、`Ctrl+Shift+C/V/F`、`Ctrl+=/−/0` 缩放；修 `closeDock` 复位 `full=false`、`Ctrl+Shift+F` 不穿透 RDP 且放行 `.xterm-helper-textarea`。
+2. **WP-3.2 · SSH 断线检测与一键重连**
+   - 推流结束顶栏浮出「连接已断开 · 重新连接」，复用 `targetId` 平滑接管标签并保留历史回滚。
+3. **WP-3.3 · 统一文件浏览组件（先接 SFTP）+ SFTP 凭据与兼容修复**（吸收 `T2`, `P2-6`）
+   - 抽 `RemoteFileExplorer.tsx` + `FileTransportAdapter`；修 `sftp.rs` `close()` 同步清 `pending` 防密码泄漏、`open()` 失败可重试并防并发冲突、`file.sync_all()` 忽略 `OpUnsupported`。
+
+---
+
+## 阶段 5：WP-4 打穿 C2 控制台（3 刀）
+
+1. **WP-4.1 · C2 终端命令补全、历史模糊搜与快捷交互**
+   - 按 Agent 类型（Demon/Archon/Specter/Phantom）补全弹层 + `Ctrl+R` 历史搜 + 单条回显折叠/复制/「发给 AI 分析」。
+2. **WP-4.2 · C2 文件管理迁移统一组件 + 下载 `.part` 清理与 `local_fs` 异步化**（吸收 `C4`, `P2-2`, `W18`）
+   - 复用 `RemoteFileExplorer` 并清裸 HTML 控件；修 `DownloadTracker` 并发超限/取消/`Remove` 泄漏 `.part` 与 `start` TOCTOU 竞态；`local_fs.rs` 全部同步文件 IO 移入 `spawn_blocking`；修 `OverviewActivity` 挂载重写/空态误判/防双击锁。
+3. **WP-4.3 · C2 屏幕页视觉与状态条对齐**
+   - 接入 WP-1.4 推流，工具栏/状态条与 RDP 统一视觉控件规范。
+
+---
+
+## 阶段 6：WP-5 RDP 解耦 + 上帝文件拆瘦 + 回归锁死（4 刀）
+
+1. **WP-5.1 · 拆瘦 `RdpCanvas.tsx`（919 行 → ≤180 行）+ 前端 RDP P1 全清**（吸收 `W7`–`W10`, `W12`, `W14`, `P2-7`）
+   - 拆 `useRdpVideoChannel` / `useRdpInput` / `useRdpResize` / `useRdpPointer` / `useRdpPeripherals` 5 个隔离 hook；音视频与剪贴板默认开启且单路故障静默降级；修 `AudioContext` `suspended` 爆音与积压回音、`requestLocalPaste` 跨 `await` 检查、IME `Process` 键、`GlFrameSink` 构造失败清理、指针 `inFlight`、光标 LRU、DPR 监听、收口 `"remote_rdp_resize"` 到 `CMD`。
+2. **WP-5.2 · 拆分 `core/src/remote/rdp/session.rs`（1,477 行）+ RDP 后端 P1 全清**（吸收 `R6`–`R13`, `P2-7`）
+   - 拆 `handshake.rs` / `loop_drive.rs` / `channels.rs`；修丢脏矩形 `force_full_frame`、帧泵去每帧 8MB 克隆与 1ms 睡、`interval` 替 `sleep` 防饿死 `drive_timeouts`、`CLIPRDR` `ready` 门控与 `VecDeque`、`resize()` 不抢改本地视口、重复主机按 `port`+忽略大小写、`Wheel` 浮点、`apply_rect` 裁切步长、`WRITER_DRAIN_TIMEOUT <= 300ms`。
+3. **WP-5.3 · 拆分 `core/src/ai/run.rs`（3,486 行）+ AI 后端 P1 全清**（吸收 `C5`–`C7`, `P2-5`）
+   - 拆 `prompt_assembly.rs` / `event_sink.rs` / `run_handle.rs` / `run.rs`；修硬裁/字节裁残留 `ToolResult` 与 Anthropic 首条 Assistant 400、事件回放缺口与 `Done` 终态保护、`RunHandle::cancelled()` 多等待者唤醒、Token 校准与 Anthropic 流式缓存计数、`schema_repair` 索引表存在检查。
+4. **WP-5.4 · RDP 六项真机回归门禁验收 & Release 交付**
+   - 真机全量验收：① 首帧 <2s；② 切焦/切页签不粘键不假死；③ 缩放无坐标偏移；④ 断线 3s 标失败可重连；⑤ 音视频与剪贴板默认开且单路故障不拖垮主画面；⑥ 同主机并发双击不互踢、不同端口不误杀；产出 Release `SmartLink.exe`。
 
 ---
 

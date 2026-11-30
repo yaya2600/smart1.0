@@ -22,6 +22,24 @@ const CLIPBOARD_RETRY_ATTEMPTS: u32 = 3;
 /// 每次重试前的等待时间（毫秒）。
 const CLIPBOARD_RETRY_DELAY_MS: u64 = 30;
 
+/// 单次系统剪贴板文本读写的字节上限（4 MiB）。
+///
+/// 防止几十 MB 的剪贴板内容在进入前端 `MAX_CLIPBOARD_CHARS` 检查之前就经 Tauri IPC
+/// 整块序列化撑爆内存。
+const MAX_CLIPBOARD_BYTES: usize = 4 * 1024 * 1024;
+
+/// 校验剪贴板文本字节数不超过 [`MAX_CLIPBOARD_BYTES`]。
+fn validate_clipboard_size(text: &str) -> Result<(), String> {
+    if text.len() > MAX_CLIPBOARD_BYTES {
+        return Err(format!(
+            "CLIPBOARD_TOO_LARGE: 剪贴板文本 {} 字节超过上限 {} 字节",
+            text.len(),
+            MAX_CLIPBOARD_BYTES
+        ));
+    }
+    Ok(())
+}
+
 /// 读系统剪贴板纯文本。
 ///
 /// 剪贴板里没有文本（例如只有图片）时返回空串，不算错误：前端按「没有可粘贴
@@ -41,6 +59,7 @@ pub async fn system_clipboard_read_text() -> Result<String, String> {
 /// 写系统剪贴板纯文本。
 #[tauri::command]
 pub async fn system_clipboard_write_text(text: String) -> Result<(), String> {
+    validate_clipboard_size(&text)?;
     // 先记入口：前端到底有没有把远端文本交过来，只能靠这条日志区分。
     let chars = text.chars().count();
     info!(chars, "收到系统剪贴板写入请求");
@@ -60,7 +79,10 @@ fn read_text_blocking() -> Result<String, String> {
     for attempt in 0..CLIPBOARD_RETRY_ATTEMPTS {
         match arboard::Clipboard::new() {
             Ok(mut clipboard) => match clipboard.get_text() {
-                Ok(text) => return Ok(text),
+                Ok(text) => {
+                    validate_clipboard_size(&text)?;
+                    return Ok(text);
+                }
                 Err(arboard::Error::ContentNotAvailable) => return Ok(String::new()),
                 Err(error) => last_error = error.to_string(),
             },
@@ -78,7 +100,7 @@ fn write_text_blocking(text: String) -> Result<(), String> {
     let mut last_error = String::new();
     for attempt in 0..CLIPBOARD_RETRY_ATTEMPTS {
         match arboard::Clipboard::new() {
-            Ok(mut clipboard) => match clipboard.set_text(text.clone()) {
+            Ok(mut clipboard) => match clipboard.set_text(text.as_str()) {
                 Ok(()) => return Ok(()),
                 Err(error) => last_error = error.to_string(),
             },
@@ -89,4 +111,20 @@ fn write_text_blocking(text: String) -> Result<(), String> {
         }
     }
     Err(format!("CLIPBOARD_WRITE_FAILED: 写入系统剪贴板失败: {last_error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_clipboard_size_enforces_upper_bound() {
+        assert!(validate_clipboard_size("").is_ok());
+        assert!(validate_clipboard_size("hello").is_ok());
+        assert!(validate_clipboard_size(&"a".repeat(MAX_CLIPBOARD_BYTES)).is_ok());
+
+        let err = validate_clipboard_size(&"a".repeat(MAX_CLIPBOARD_BYTES + 1))
+            .expect_err("超过上限的剪贴板文本必须被拒收");
+        assert!(err.starts_with("CLIPBOARD_TOO_LARGE:"));
+    }
 }

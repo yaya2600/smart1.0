@@ -18,8 +18,6 @@
 //! 避免远端文件拖拽在半路把会话卡住。
 
 use std::fmt;
-use std::thread::sleep;
-use std::time::Duration;
 
 use ironrdp_cliprdr::backend::CliprdrBackend;
 use ironrdp_cliprdr::pdu::{
@@ -40,49 +38,15 @@ use crate::remote::REMOTE_LOG_TARGET;
 pub(super) const TEXT_FORMATS: [ClipboardFormat; 1] =
     [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
 
-/// 打开系统剪贴板的有限重试次数。
-///
-/// 与 Tauri 命令层（`master/src-tauri/src/commands/system_clipboard.rs`）同一策略：
-/// Windows 上别的进程（输入法、截图工具）会短暂独占剪贴板，`OpenClipboard`
-/// 返回 `ERROR_ACCESS_DENIED` 是常态，重试几次就能拿到。
-const CLIPBOARD_RETRY_ATTEMPTS: u32 = 3;
-
-/// 每次重试前的等待时间（毫秒）。
-const CLIPBOARD_RETRY_DELAY_MS: u64 = 30;
-
-/// 同步读取本机系统剪贴板的纯文本；没有文本或彻底读不到都返回 `None`。
-///
-/// 为什么允许在协议回调里同步阻塞：`on_format_data_request` 必须在本回调内生成
-/// 应答（异步转一圈回来时服务端早已超时），而最坏 3×30 ms 的等待只在用户按粘贴的
-/// 瞬间发生。`ContentNotAvailable`（剪贴板里只有图片）按“无文本”处理，不算错误。
-fn read_system_text_blocking() -> Option<String> {
-    let mut last_error: Option<String> = None;
-    for attempt in 0..CLIPBOARD_RETRY_ATTEMPTS {
-        match arboard::Clipboard::new() {
-            Ok(mut clipboard) => match clipboard.get_text() {
-                Ok(text) => return Some(text),
-                Err(arboard::Error::ContentNotAvailable) => return None,
-                Err(error) => last_error = Some(error.to_string()),
-            },
-            Err(error) => last_error = Some(error.to_string()),
-        }
-        if attempt + 1 < CLIPBOARD_RETRY_ATTEMPTS {
-            sleep(Duration::from_millis(CLIPBOARD_RETRY_DELAY_MS));
-        }
-    }
-    debug!(
-        target: REMOTE_LOG_TARGET,
-        error = ?last_error,
-        "RDP 读系统剪贴板失败"
-    );
-    None
-}
-
 /// 宿主侧剪贴板后端。
+///
+/// 安全与分层红线（L3 不碰桌面 GUI / 系统剪贴板）：本后端绝不主动读本机 OS 剪贴板，
+/// 只应答由 L5 前端在用户显式粘贴时推送进来的 `pending_text`，避免远端主机在连接后
+/// 静默发 `FormatDataRequest` 窃取操作员剪贴板，也不在会话线程里做阻塞 IPC。
 pub(super) struct ClipboardBackend {
     /// 远端文本回流通道。`try_send` 失败说明前端已不关心，直接丢，不能阻塞会话线程。
     pub(super) remote_tx: mpsc::Sender<String>,
-    /// 本地待通告文本。界面写入后由会话循环取走并触发 `initiate_copy`。
+    /// 本地待通告文本。界面在用户显式粘贴时写入，由会话循环触发 `initiate_copy`。
     pub(super) pending_text: Option<String>,
     /// 已生成的应答 PDU。回调里只能写字段，发包交给会话循环。
     pub(super) pending_response: Option<OwnedFormatDataResponse>,
@@ -106,11 +70,6 @@ pub(super) struct ClipboardBackend {
     /// 为什么单开一个标志：`on_ready` 回调和会话循环的定时 flush 都会看到 Ready，
     /// 两边都打会重复刷屏，只留第一条作为取证锚点。
     pub(super) ready_logged: bool,
-    /// 读取系统剪贴板的注入点。
-    ///
-    /// 生产环境固定指向 `read_system_text_blocking`；单测必须换成固定返回值，
-    /// 否则用例会读到开发机剪贴板里恰好存在的文本，结果不可复现。
-    system_text: fn() -> Option<String>,
     /// `CLIPRDR` 初始化时上报的临时目录。本版不做文件传输，但协议要求带这个 PDU。
     tmp: String,
 }
@@ -126,7 +85,6 @@ impl ClipboardBackend {
             want_format_list: false,
             announced: false,
             ready_logged: false,
-            system_text: read_system_text_blocking,
             tmp: std::env::temp_dir().to_string_lossy().into_owned(),
         }
     }
@@ -141,41 +99,20 @@ impl ClipboardBackend {
         self.announced = false;
     }
 
-    /// 为一次 `FormatData` 请求准备应答文本。
-    ///
-    /// 为什么优先读系统剪贴板而不是直接用 `pending_text`：界面只会在“本地按
-    /// Ctrl+V”时推一次文本，之后用户若在别的程序里复制了新内容，`pending_text`
-    /// 就是过期快照，远端再按 Ctrl+V 会粘到旧文本。系统剪贴板才是“此刻真正
-    /// 想粘贴的内容”；读不到（被占用 / 只有图片）时才退回缓存兜底。
-    fn resolve_local_text(&mut self) -> FormatDataResponse<'static> {
-        if let Some(raw) = (self.system_text)() {
-            let text = raw.trim_end_matches('\0').to_owned();
-            if !text.is_empty() {
-                info!(
-                    target: REMOTE_LOG_TARGET,
-                    bytes = text.len(),
-                    "RDP 剪贴板按需读取本地文本"
-                );
-                // 同步进缓存：紧随其后的重复拉取不必再开系统剪贴板。
-                // 格式表在 Ready 阶段已通告过，这里不再触发新的 announce。
-                self.pending_text = Some(text.clone());
-                self.announced = true;
-                return FormatDataResponse::new_unicode_string(&text);
-            }
-        }
-        match self.pending_text.clone() {
-            // 系统剪贴板无文本时用最近一次推送的内容兜底：那条确定是用户想发给远端的。
-            Some(text) => {
+    /// 为一次 `FormatData` 请求准备应答文本（只使用界面显式推入的 `pending_text`）。
+    fn build_local_text_response(&self) -> FormatDataResponse<'static> {
+        match self.pending_text.as_deref().map(|raw| raw.trim_end_matches('\0')) {
+            Some(text) if !text.is_empty() => {
                 debug!(
                     target: REMOTE_LOG_TARGET,
                     bytes = text.len(),
-                    "RDP 系统剪贴板无文本，改用最近推送缓存应答"
+                    "RDP 剪贴板使用已推送文本应答远端取数"
                 );
-                FormatDataResponse::new_unicode_string(&text)
+                FormatDataResponse::new_unicode_string(text)
             }
-            // 两个来源都为空：必须回错误，不能空包，否则对端会一直等 dataLen。
-            None => {
-                info!(target: REMOTE_LOG_TARGET, "RDP 剪贴板无文本可应答，回错误响应");
+            // 未推过文本或为空：必须回错误，不能空包，否则对端会一直等 dataLen。
+            _ => {
+                debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板无已推送文本可应答，回错误响应");
                 FormatDataResponse::new_error()
             }
         }
@@ -273,7 +210,7 @@ impl CliprdrBackend for ClipboardBackend {
         );
         // 只读不取：远端可能重复拉取（第二次粘贴 / 重发请求），同一份文本要能应答多次。
         let response = if request.format == ClipboardFormatId::CF_UNICODETEXT {
-            self.resolve_local_text()
+            self.build_local_text_response()
         } else {
             // 未通告的格式：本版只支持文本。
             FormatDataResponse::new_error()
@@ -345,10 +282,7 @@ mod tests {
 
     fn backend() -> (ClipboardBackend, mpsc::Receiver<String>) {
         let (tx, rx) = mpsc::channel(4);
-        let mut backend = ClipboardBackend::new(tx);
-        // 单测不碰真实系统剪贴板：统一注入“无文本”，让结果与开发机环境无关。
-        backend.system_text = || None;
-        (backend, rx)
+        (ClipboardBackend::new(tx), rx)
     }
 
     #[test]
@@ -403,18 +337,22 @@ mod tests {
     }
 
     #[test]
-    fn format_data_request_reads_system_clipboard_when_cache_empty() {
-        let (tx, _rx) = mpsc::channel(4);
-        let mut backend = ClipboardBackend::new(tx);
-        backend.system_text = || Some("from-system".to_owned());
+    fn format_data_request_ignores_trailing_nul_and_rejects_empty_text() {
+        let (mut backend, _rx) = backend();
+        backend.set_local_text("\0\0".to_owned());
+        backend.on_format_data_request(FormatDataRequest {
+            format: ClipboardFormatId::CF_UNICODETEXT,
+        });
+        let response = backend.pending_response.take().expect("应生成应答");
+        assert!(response.is_error(), "仅含 NUL 的文本必须按空文本回错");
+
+        backend.set_local_text("safe-paste\0".to_owned());
         backend.on_format_data_request(FormatDataRequest {
             format: ClipboardFormatId::CF_UNICODETEXT,
         });
         let response = backend.pending_response.take().expect("应生成应答");
         assert!(!response.is_error());
-        assert_eq!(response.to_unicode_string().unwrap(), "from-system");
-        // 按需读到的文本要进缓存：紧随其后的重复拉取不再开系统剪贴板。
-        assert_eq!(backend.pending_text.as_deref(), Some("from-system"));
+        assert_eq!(response.to_unicode_string().unwrap(), "safe-paste");
     }
 
     #[test]

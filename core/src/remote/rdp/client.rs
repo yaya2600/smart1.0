@@ -432,52 +432,37 @@ impl RdpConnection {
         }
 
         let count = encoded.len();
-        // 排障必需：把前端原始事件压成「类型:细节」串，一眼分清
-        // 「点击根本没进画布（连这批都没有）」和「点击进了但被协议层去重」。
-        // 例：`mouseButton(Left,down)@640,360;mouseButton(Left,up)@640,360`
-        let mut kinds = String::with_capacity(events.len() * 24);
-        for event in events {
-            if !kinds.is_empty() {
-                kinds.push(';');
-            }
-            match event {
-                RdpInputEvent::MouseMove { x, y } => {
-                    kinds.push_str(&format!("mouseMove@{x},{y}"));
-                }
-                RdpInputEvent::MouseButton { button, pressed, x, y } => {
-                    kinds.push_str(&format!(
-                        "mouseButton({button:?},{})@{x},{y}",
-                        if *pressed { "down" } else { "up" }
-                    ));
-                }
-                RdpInputEvent::Wheel { x, y, delta_y } => {
-                    kinds.push_str(&format!("wheel@{x},{y}({delta_y})"));
-                }
-                RdpInputEvent::Key { code, pressed } => {
-                    kinds
-                        .push_str(&format!("key({code},{})", if *pressed { "down" } else { "up" }));
-                }
-                RdpInputEvent::Text { text } => {
-                    kinds.push_str(&format!("text({text})"));
-                }
-            }
-        }
+        let summary = summarize_input_events(events);
         let command = SessionCommand::Input(encoded);
         tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
             .await
             .map_err(|_| RdpError::new(RDP_INPUT_FAILED, "RDP 输入通道拥塞（3 秒未入队）"))?
             .map_err(|_| RdpError::new(RDP_CLOSED, "会话任务已退出"))?;
-        // 打完这行日志就代表输入确实已进会话任务队列，而不是「准备发送」；
-        // 排查时这一条与帧泵日志对时，能判断输入到底卡在哪一层。
-        info!(
-            target: REMOTE_LOG_TARGET,
-            session_id = self.session_id,
-            host = %self.host,
-            events = events.len(),
-            count,
-            kinds = %kinds,
-            "RDP 输入已提交"
-        );
+        // 严禁把 Text 原文或按键键码写进日志（防明文密码落盘）；纯鼠标移动降到 debug 避免刷屏。
+        if summary.is_move_only() {
+            debug!(
+                target: REMOTE_LOG_TARGET,
+                session_id = self.session_id,
+                host = %self.host,
+                moves = summary.moves,
+                encoded = count,
+                "RDP 鼠标移动已提交"
+            );
+        } else {
+            info!(
+                target: REMOTE_LOG_TARGET,
+                session_id = self.session_id,
+                host = %self.host,
+                events = events.len(),
+                encoded = count,
+                moves = summary.moves,
+                buttons = summary.buttons,
+                wheels = summary.wheels,
+                keys = summary.keys,
+                text_chars = summary.text_chars,
+                "RDP 输入已提交"
+            );
+        }
         Ok(())
     }
 
@@ -634,6 +619,47 @@ impl RdpConnection {
     }
 }
 
+/// 一批前端输入事件的脱敏计数摘要，仅用于日志统计，绝不记录按键键码或文本原文。
+#[derive(Debug, Default, PartialEq, Eq)]
+struct InputSummary {
+    /// 鼠标移动事件条数。
+    moves: usize,
+    /// 鼠标按键事件条数。
+    buttons: usize,
+    /// 滚轮事件条数。
+    wheels: usize,
+    /// 键盘按键事件条数。
+    keys: usize,
+    /// 文本注入的 Unicode 字符总数（仅统计长度，不含内容）。
+    text_chars: usize,
+}
+
+impl InputSummary {
+    /// 本批是否全部由纯鼠标移动构成（用于降级到 `debug!` 避免刷屏）。
+    fn is_move_only(&self) -> bool {
+        self.moves > 0
+            && self.buttons == 0
+            && self.wheels == 0
+            && self.keys == 0
+            && self.text_chars == 0
+    }
+}
+
+/// 统计输入批次的各类事件数量，不拷贝也不格式化任何明文内容。
+fn summarize_input_events(events: &[RdpInputEvent]) -> InputSummary {
+    let mut summary = InputSummary::default();
+    for event in events {
+        match event {
+            RdpInputEvent::MouseMove { .. } => summary.moves += 1,
+            RdpInputEvent::MouseButton { .. } => summary.buttons += 1,
+            RdpInputEvent::Wheel { .. } => summary.wheels += 1,
+            RdpInputEvent::Key { .. } => summary.keys += 1,
+            RdpInputEvent::Text { text } => summary.text_chars += text.chars().count(),
+        }
+    }
+    summary
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,5 +746,25 @@ mod tests {
             .await
             .expect_err("已关闭的连接不应接受输入");
         assert_eq!(error.code(), RDP_CLOSED);
+    }
+
+    #[test]
+    fn summarize_input_events_counts_without_leaking_text() {
+        let move_only = summarize_input_events(&[
+            RdpInputEvent::MouseMove { x: 10, y: 20 },
+            RdpInputEvent::MouseMove { x: 30, y: 40 },
+        ]);
+        assert!(move_only.is_move_only());
+        assert_eq!(move_only.moves, 2);
+
+        let mixed = summarize_input_events(&[
+            RdpInputEvent::Key { code: "KeyA".to_owned(), pressed: true },
+            RdpInputEvent::Text { text: "s3cr3t!".to_owned() },
+        ]);
+        assert!(!mixed.is_move_only());
+        assert_eq!(mixed.keys, 1);
+        assert_eq!(mixed.text_chars, 7);
+        let debug_repr = format!("{mixed:?}");
+        assert!(!debug_repr.contains("s3cr3t!"), "输入摘要绝不能包含明文文本");
     }
 }

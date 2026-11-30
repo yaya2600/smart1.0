@@ -40,9 +40,12 @@ use super::RdpConnectOptions;
 use super::clipboard::{ClipboardBackend, TEXT_FORMATS};
 use super::config::build_config;
 use super::dvc::build_drdynvc;
-use super::error::{RDP_CONNECT_FAILED, RDP_NEGOTIATION_FAILED, RDP_TLS_FAILED, RdpError};
+use super::error::{
+    RDP_CONNECT_FAILED, RDP_NEGOTIATION_FAILED, RDP_PROTOCOL_ERROR, RDP_TLS_FAILED, RdpError,
+};
 use super::frame::{
-    BYTES_PER_PIXEL, DirtyArea, FrameUpdate, RectFormat, RectPayload, next_sequence,
+    BYTES_PER_PIXEL, DirtyArea, FrameUpdate, MAX_DESKTOP_EDGE, MIN_DESKTOP_EDGE, RectFormat,
+    RectPayload, next_sequence,
 };
 use super::pointer::{RdpCursorBitmap, RdpPointer};
 use crate::remote::REMOTE_LOG_TARGET;
@@ -192,11 +195,82 @@ pub(crate) struct SessionRuntime {
     pub(crate) host: String,
 }
 
+/// RDP 整段握手（TCP → X.224 → TLS → CredSSP → 能力交换）的总超时上限。
+///
+/// 不加超时时，丢包黑洞或假死端口会永久挂住 `spawn_blocking` 线程，
+/// 并把 `rdp_open_guard` 同主机互斥锁永久锁死直到进程重启。
+const RDP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// 校验远端服务端通告的桌面尺寸是否落在安全范围（`200..=8192`）。
+///
+/// 异常或恶意服务端可通告 `65535×65535`，若直接传给 `DecodedImage::new` 与
+/// `composite` 缓冲会立即触发约 16 GiB 分配导致整进程 OOM 崩溃。
+fn validate_server_desktop_size(width: u16, height: u16) -> Result<(), RdpError> {
+    if !(MIN_DESKTOP_EDGE..=MAX_DESKTOP_EDGE).contains(&width)
+        || !(MIN_DESKTOP_EDGE..=MAX_DESKTOP_EDGE).contains(&height)
+    {
+        return Err(RdpError::new(
+            RDP_PROTOCOL_ERROR,
+            format!(
+                "服务端返回的桌面尺寸 {width}x{height} 超出安全范围（{MIN_DESKTOP_EDGE}..={MAX_DESKTOP_EDGE}）"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 为握手 future 施加总超时；单独抽出以便单测用毫秒级超时验证。
+async fn run_with_handshake_timeout<F, T>(
+    timeout: Duration,
+    host: &str,
+    port: u16,
+    fut: F,
+) -> Result<T, RdpError>
+where
+    F: std::future::Future<Output = Result<T, RdpError>>,
+{
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(result) => result,
+        Err(_) => {
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                port,
+                timeout_secs = timeout.as_secs(),
+                "RDP 建连握手超时"
+            );
+            Err(RdpError::new(
+                RDP_CONNECT_FAILED,
+                format!("RDP 建连或握手超过 {} 秒超时", timeout.as_secs()),
+            ))
+        }
+    }
+}
+
 /// 握手：TCP → X.224 → TLS → CredSSP → 能力交换，返回协商结果与可用帧流。
 ///
 /// 不在这里建 `RdpInputEncoder`：编码器属于命令层状态（键位、鼠标位置），
 /// 会话任务只接收已编码事件，避免两边各存一份造成坐标漂移。
 pub(crate) async fn handshake(
+    options: &RdpConnectOptions,
+    host: &str,
+    width: u16,
+    height: u16,
+    clipboard: Box<dyn CliprdrBackend>,
+    static_audio: Rdpsnd,
+    dvc_audio: RdpsndDvcState,
+) -> Result<(ironrdp_connector::ConnectionResult, SessionFramed), RdpError> {
+    run_with_handshake_timeout(
+        RDP_HANDSHAKE_TIMEOUT,
+        host,
+        options.port,
+        handshake_inner(options, host, width, height, clipboard, static_audio, dvc_audio),
+    )
+    .await
+}
+
+/// 实际执行握手的内部函数，由 [`handshake`] 统一施加总超时。
+async fn handshake_inner(
     options: &RdpConnectOptions,
     host: &str,
     width: u16,
@@ -263,6 +337,7 @@ pub(crate) async fn handshake(
             format!("连接定稿失败（服务端要求重定向，本机不跟随）: {error}"),
         )
     })?;
+    validate_server_desktop_size(connection.desktop_size.width, connection.desktop_size.height)?;
 
     // 取证：把真正 join 成功的静态通道逐条打出来。服务端「协商成功但零包」时，
     // 第一件事必须分清是通道没进协商，还是进来了但服务端不发；否则只能靠猜。
@@ -322,13 +397,6 @@ pub(crate) async fn run(runtime: SessionRuntime) {
     // 图像缓冲以握手协商尺寸开局。缩放请求经 DisplayControl 下发后，服务端会走
     // Deactivation-Reactivation；`reactivate_stage` 用新的 desktop_size 重建缓冲并回写
     // 共享的宽高原子量，因此这里不需要（也无法）在会话中途原地改尺寸。
-    // 取证：静态 RDPSND 通道号。服务端若一帧都不往这条通道下发，主循环日志
-    // 就能直接证明不是我方解码丢帧，避免继续在 wave() 里盲查。
-    let rdpsnd_channel_id = connection.static_channels.get_channel_id_by_type::<Rdpsnd>();
-    // 通用静态通道取证：除 IO 通道外的 X224 下行都记 channel_id，避免只盯 rdpsnd 时
-    // 因类型映射拿不到 id 而误判成“服务端什么都没发”。
-    let io_channel_id = connection.io_channel_id;
-
     let desktop = connection.desktop_size;
     let mut image = DecodedImage::new(PixelFormat::RgbA32, desktop.width, desktop.height);
 
@@ -473,25 +541,40 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                 break;
             }
             command = cmd_rx.recv() => {
-                // 排障：命令一到会话任务就留痕，用来区分「前端没发」与「会话任务没取」。
-                // 一条命令一行 INFO，量级等于用户动作，不会刷屏。
-                let command_label = match &command {
-                    Some(SessionCommand::Input(events)) => format!("input({})", events.len()),
+                // 输入批次（尤其鼠标移动）频率高，降到 debug；生命周期类命令保留 INFO 留痕。
+                match &command {
+                    Some(SessionCommand::Input(events)) => {
+                        debug!(
+                            target: REMOTE_LOG_TARGET,
+                            host = %host,
+                            events = events.len(),
+                            "RDP 会话收到输入命令"
+                        );
+                    }
                     Some(SessionCommand::Resize { width, height }) => {
-                        format!("resize({width}x{height})")
+                        info!(
+                            target: REMOTE_LOG_TARGET,
+                            host = %host,
+                            width,
+                            height,
+                            "RDP 会话收到缩放命令"
+                        );
                     }
                     Some(SessionCommand::ClipboardText(text)) => {
-                        format!("clipboardText({})", text.len())
+                        info!(
+                            target: REMOTE_LOG_TARGET,
+                            host = %host,
+                            bytes = text.len(),
+                            "RDP 会话收到剪贴板推送命令"
+                        );
                     }
-                    Some(SessionCommand::Close) => "close".to_owned(),
-                    None => "channelClosed".to_owned(),
-                };
-                info!(
-                    target: REMOTE_LOG_TARGET,
-                    host = %host,
-                    command = %command_label,
-                    "RDP 会话收到命令"
-                );
+                    Some(SessionCommand::Close) => {
+                        info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 会话收到关闭命令");
+                    }
+                    None => {
+                        info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 会话命令通道已关闭");
+                    }
+                }
                 match command {
                     Some(SessionCommand::Input(events)) => {
                         if !input_fastpath {
@@ -536,21 +619,29 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                                         pointer_flags = Some(pdu.flags.bits());
                                     }
                                 }
-                                // 无条件 INFO：输入是用户动作量级的事件（点一下一批），
-                                // 排查「点了没反应」时必须能看到协议层是否真的吃下这批输入、
-                                // 有没有按键位、回了几个 PDU。
-                                info!(
-                                    target: REMOTE_LOG_TARGET,
-                                    host = %host,
-                                    events = events.len(),
-                                    outputs = outputs.len(),
-                                    press,
-                                    release,
-                                    x = pointer_x,
-                                    y = pointer_y,
-                                    flags = pointer_flags,
-                                    "RDP FastPath 输入已应用"
-                                );
+                                // 仅点击/松键或异常零输出打 INFO，纯鼠标移动留在 debug，避免每秒刷出上百行。
+                                if press || release || outputs.is_empty() {
+                                    info!(
+                                        target: REMOTE_LOG_TARGET,
+                                        host = %host,
+                                        events = events.len(),
+                                        outputs = outputs.len(),
+                                        press,
+                                        release,
+                                        x = pointer_x,
+                                        y = pointer_y,
+                                        flags = pointer_flags,
+                                        "RDP FastPath 输入已应用"
+                                    );
+                                } else {
+                                    debug!(
+                                        target: REMOTE_LOG_TARGET,
+                                        host = %host,
+                                        events = events.len(),
+                                        outputs = outputs.len(),
+                                        "RDP FastPath 输入已应用"
+                                    );
+                                }
                                 let damage = stage.take_damage_regions();
                                 match dispatch_outputs(
                                     outputs,
@@ -635,31 +726,6 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                     Ok((action, payload)) => {
                         // 先取到达时间再处理：`last_read_at` 描述的是这一次 socket 读，
                         // 处理完之后再取会混入后续读取的时间点。
-                        // 静态通道声音取证：只对 rdpsnd 通道打，图像流量不会淹没日志。
-                        // 服务端连 SNDC_FORMATS 都不发时这里一行都不会出现，可直接排除我方丢包。
-                        if action == ironrdp_pdu::Action::X224 {
-                            match ironrdp_pdu::mcs::decode_send_data_indication(&payload[..]) {
-                                Ok(ctx) if ctx.channel_id != io_channel_id => {
-                                    // 每次静态通道收包都打一条太吵（剪贴板/声音一条对话就有几十包），
-                                    // 降到 debug：排查时把日志级别调到 debug 才看完整流量。
-                                    debug!(
-                                        target: REMOTE_LOG_TARGET,
-                                        host = %host,
-                                        channel_id = ctx.channel_id,
-                                        rdpsnd = rdpsnd_channel_id == Some(ctx.channel_id),
-                                        bytes = ctx.user_data.len(),
-                                        "RDP 静态通道收到服务端下行数据"
-                                    );
-                                }
-                                Ok(_) => {}
-                                Err(error) => info!(
-                                    target: REMOTE_LOG_TARGET,
-                                    host = %host,
-                                    %error,
-                                    "RDP X224 帧解析失败"
-                                ),
-                            }
-                        }
                         let received_at = reader.last_read_at();
                         match stage.process(&mut image, action, &payload, received_at) {
                             Ok(outputs) => {
@@ -861,10 +927,11 @@ fn flush_cliprdr_actions(stage: &mut ActiveStage, outbox: &mut VecDeque<Vec<u8>>
     };
 
     // ① 读一次状态。`pending_response` 必须取走：同一条应答只发一次。
-    let Some((want_format_list, need_announce, response, want_paste)) =
+    let Some((want_format_list, has_pending_text, need_announce, response, want_paste)) =
         client.downcast_backend_mut::<ClipboardBackend>().map(|backend| {
             (
                 backend.want_format_list,
+                backend.pending_text.is_some(),
                 backend.pending_text.is_some() && !backend.announced,
                 backend.pending_response.take(),
                 backend.want_paste,
@@ -886,8 +953,11 @@ fn flush_cliprdr_actions(stage: &mut ActiveStage, outbox: &mut VecDeque<Vec<u8>>
 
     // ② 通告本地格式表。`initiate_copy` 在 Initialization 态会顺带发
     // Capabilities + TemporaryDirectory，这正是客户端进 Ready 的唯一路径。
+    // 尚未由用户显式推送本地文本时只发空格式表（`&[]`），既完成 Ready 握手，
+    // 又不向远端虚报 `CF_UNICODETEXT` 引诱远端发无意义的 `FormatDataRequest`。
     if want_format_list || need_announce {
-        match client.initiate_copy(&TEXT_FORMATS) {
+        let formats: &[_] = if has_pending_text { &TEXT_FORMATS } else { &[] };
+        match client.initiate_copy(formats) {
             Ok(messages) => {
                 let mut announced_chars = 0usize;
                 if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
@@ -1103,6 +1173,19 @@ async fn reactivate_stage(
                         host = %host,
                         chunk,
                         "RDP 重建激活失败：服务端给出的静态通道分块大小非法"
+                    );
+                    return Err(());
+                }
+                if let Err(error) =
+                    validate_server_desktop_size(desktop_size.width, desktop_size.height)
+                {
+                    warn!(
+                        target: REMOTE_LOG_TARGET,
+                        host = %host,
+                        width = desktop_size.width,
+                        height = desktop_size.height,
+                        %error,
+                        "RDP 重建激活失败：服务端返回的桌面尺寸非法，拒绝分配帧缓冲"
                     );
                     return Err(());
                 }
@@ -1474,4 +1557,39 @@ fn dispatch_outputs(
     }
 
     LoopControl::Continue
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_server_desktop_size_accepts_bounds_and_rejects_oom_dimensions() {
+        assert!(validate_server_desktop_size(MIN_DESKTOP_EDGE, MIN_DESKTOP_EDGE).is_ok());
+        assert!(validate_server_desktop_size(1920, 1080).is_ok());
+        assert!(validate_server_desktop_size(MAX_DESKTOP_EDGE, MAX_DESKTOP_EDGE).is_ok());
+
+        for (w, h) in [
+            (0, 720),
+            (1280, 0),
+            (MIN_DESKTOP_EDGE - 1, 720),
+            (1280, MIN_DESKTOP_EDGE - 1),
+            (MAX_DESKTOP_EDGE + 1, 720),
+            (1280, MAX_DESKTOP_EDGE + 1),
+            (u16::MAX, u16::MAX),
+        ] {
+            let err = validate_server_desktop_size(w, h)
+                .expect_err("超出安全范围的服务端桌面尺寸必须被拒绝");
+            assert_eq!(err.code(), RDP_PROTOCOL_ERROR);
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_timeout_returns_connect_failed() {
+        let pending = std::future::pending::<Result<(), RdpError>>();
+        let err = run_with_handshake_timeout(Duration::from_millis(20), "127.0.0.1", 3389, pending)
+            .await
+            .expect_err("挂起的握手必须在超时后返回错误");
+        assert_eq!(err.code(), RDP_CONNECT_FAILED);
+    }
 }

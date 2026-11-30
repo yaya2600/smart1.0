@@ -6240,7 +6240,6 @@ dependencies = [
  "aes-gcm 0.10.3",
  "ai-core",
  "anyhow",
- "arboard",
  "base64 0.22.1",
  "encoding_rs",
  "futures-util",
