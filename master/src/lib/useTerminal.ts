@@ -1,21 +1,29 @@
-//! 交互终端 hook：向 agent 下发命令并按游标增量拉取输出。
+//! 交互终端 hook：向 agent 下发命令，订阅 `agent:event`（80ms 防抖）增量拉取输出。
 //!
-//! 设计取舍：不用 WebSocket 而用「下发任务 + 游标轮询」。理由：
-//! - agent 响应已由 core 落 SQLite，`since` 游标能保证只取新增行，无重复；
-//! - 前端没有长连接也能拿到完整历史（游标归零全量重放），刷新页面不丢上下文；
-//! - v2 起 `agent_task` / `agent_output` 命令直调 `Arc<Core>`，进程内不需要 WS 通道。
+//! 设计取舍（WP-1.3）：
+//! - 正常回执走 Tauri `agent:event` 推送 + 80ms 防抖合并批量 `agent_output` 增量拉取；
+//! - 删掉旧 1500ms 高频轮询，只保留 15s 低频对账（页面切后台时暂停），既省 CPU 又防漏包；
+//! - 游标只增不减，`clear()` 仅清空本地视野不重置游标，避免清屏后重放历史刷屏。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchAgentOutput, taskAgent, type AgentTaskKind } from "./agentApi";
 import type { AgentOutputEntry } from "./agentTypes";
+import { onAgentEvent, type Unlisten } from "./events";
+import { matchesAgentOutputEvent } from "./terminalEventMatch";
 
-/** 输出轮询间隔，单位毫秒。取 1500：命令通常几秒内回，1.5 秒足够跟手。 */
-const POLL_INTERVAL_MS = 1500;
+/** 事件触发增量拉取的防抖窗口（毫秒）：把连续多条回执合并成一次 SQLite 读取。 */
+const EVENT_DEBOUNCE_MS = 80;
+
+/** 低频兜底对账间隔（毫秒）：仅用于事件极端丢失时兜底，切后台暂停。 */
+const RECONCILE_INTERVAL_MS = 15_000;
 
 /** 单次请求超时，单位毫秒。 */
-const REQUEST_TIMEOUT_MS = 10000;
+const REQUEST_TIMEOUT_MS = 10_000;
 
-/** 单次轮询最多合并的条目数，防止一次刷入过多导致界面卡顿。 */
+/** 单次拉取最多合并的条目数，防止一次刷入过多导致界面卡顿。 */
 const MAX_ENTRIES_PER_POLL = 200;
+
+/** 终端本地保留的最大条目数。 */
+const MAX_RETAINED_ENTRIES = 500;
 
 export interface UseTerminalResult {
   /** 已收到的输出条目，按到达顺序追加（最新在末尾）。 */
@@ -53,41 +61,43 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
 /**
  * 交互终端 hook。
  *
- * @param agentId 目标 agent id；为空字符串时 hook 处于空闲状态（不轮询）。
- * @param autoPoll 是否自动轮询，默认 true。文件浏览等场景可关掉。
+ * @param agentId 目标 agent id；为空字符串时 hook 处于空闲状态。
+ * @param active 是否处于可见活跃态，默认 true；隐藏时停掉事件拉取与低频对账，切回立即补拉。
  */
-export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult {
+export function useTerminal(agentId: string, active = true): UseTerminalResult {
   const [entries, setEntries] = useState<AgentOutputEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
-  // 游标用 ref 保存：轮询回调每轮都要读最新值，但不希望因此重建定时器。
+  // 游标用 ref 保存：回调每轮都要读最新值，但不希望因此重建订阅。
   const cursorRef = useRef<number | undefined>(undefined);
   const pollingRef = useRef(false);
+  // 拉取在途期间若又收到新事件，记下补拉标记，避免丢掉尾部回执。
+  const dirtyRef = useRef(false);
   const disposedRef = useRef(false);
-  // 当前生效的 agent：切换目标后，上一目标迟到的响应必须丢弃。
-  // 只用一个布尔量不够——新目标的 effect 会把它重置为 false，
-  // 旧请求的 catch 随后就能穿透守卫，把上一个 agent 的 404 显示给用户。
   const activeAgentRef = useRef(agentId);
 
   const appendEntries = useCallback((incoming: AgentOutputEntry[]) => {
     if (incoming.length === 0) return;
     setEntries((previous) => {
       const merged = previous.concat(incoming);
-      // 只保留尾部一段：终端不需要无限回放，避免长时间挂着内存膨胀。
-      return merged.length > 500 ? merged.slice(merged.length - 500) : merged;
+      return merged.length > MAX_RETAINED_ENTRIES
+        ? merged.slice(merged.length - MAX_RETAINED_ENTRIES)
+        : merged;
     });
   }, []);
 
   const pollOnce = useCallback(async () => {
-    // 防重入：慢网络下上一轮还没回来时，不要并发再发一轮。
-    if (pollingRef.current || disposedRef.current) return;
+    if (disposedRef.current) return;
+    if (pollingRef.current) {
+      dirtyRef.current = true;
+      return;
+    }
     pollingRef.current = true;
+    dirtyRef.current = false;
     try {
       const page = await withTimeout(fetchAgentOutput(agentId, cursorRef.current), REQUEST_TIMEOUT_MS);
-      // 组件已卸载，或目标已切走：这批数据属于旧 agent，直接丢弃。
       if (disposedRef.current || activeAgentRef.current !== agentId) return;
-      // 游标推进到本批最大行号；服务端保证严格大于才返回，因此不会重复。
       for (const entry of page.entries) {
         if (entry.id > (cursorRef.current ?? -1)) {
           cursorRef.current = entry.id;
@@ -97,10 +107,13 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
       setError(null);
     } catch (err) {
       if (disposedRef.current || activeAgentRef.current !== agentId) return;
-      // 轮询失败不中断定时器：agent 可能正掉线，下次轮询继续尝试。
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       pollingRef.current = false;
+      if (dirtyRef.current && !disposedRef.current && activeAgentRef.current === agentId) {
+        dirtyRef.current = false;
+        void pollOnce();
+      }
     }
   }, [agentId, appendEntries]);
 
@@ -112,7 +125,6 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
       setError(null);
       try {
         await withTimeout(taskAgent(agentId, trimmed, kind), REQUEST_TIMEOUT_MS);
-        // 立即拉一次，让回显尽快出现（不等待下一个轮询周期）。
         await pollOnce();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -123,17 +135,7 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
     [agentId, pollOnce],
   );
 
-  /**
-   * 清空本地输出视野。
-   *
-   * 刻意**不重置游标**：游标代表「已经展示过的最新一条」，清屏只是把视野倒回
-   * 空态。若在这里把 cursorRef 归零，下一轮轮询会把该 agent 的全部历史一次性
-   * 重放（实测单个 agent 可累积 20+ 条，长时间挂着会到几百条），表现为清屏后
-   * 瞬间刷屏，与「清屏」的直觉相反。
-   *
-   * 因此清屏后的恢复路径是「发一条新命令」，而不是自动重放。
-   * 该行为由 cdp-terminal-extra.mjs 的「清屏」用例固化。
-   */
+  /** 清空本地输出视野；刻意不重置游标，避免清屏后历史全量重放刷屏。 */
   const clear = useCallback(() => {
     setEntries([]);
     setError(null);
@@ -143,6 +145,7 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
   useEffect(() => {
     activeAgentRef.current = agentId;
     disposedRef.current = false;
+    dirtyRef.current = false;
     cursorRef.current = undefined;
     setEntries([]);
     setError(null);
@@ -151,39 +154,75 @@ export function useTerminal(agentId: string, autoPoll = true): UseTerminalResult
     };
   }, [agentId]);
 
-  // 自动轮询 + 页面可见性联动（与 useSessions 一致）。
+  // 事件驱动（agent:event + 80ms 防抖）+ 15s 低频对账（后台暂停）。
   useEffect(() => {
-    if (!agentId || !autoPoll) return;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    if (!agentId || !active) return;
+    let cancelled = false;
+    let unlisten: Unlisten | null = null;
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let reconcileTimer: ReturnType<typeof setInterval> | undefined;
 
-    const startPolling = () => {
-      if (timer !== undefined) return;
-      timer = setInterval(() => {
+    const scheduleFetch = () => {
+      if (cancelled || debounceTimer !== undefined) return;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = undefined;
+        if (!cancelled) void pollOnce();
+      }, EVENT_DEBOUNCE_MS);
+    };
+
+    const startReconcile = () => {
+      if (reconcileTimer !== undefined) return;
+      reconcileTimer = setInterval(() => {
         void pollOnce();
-      }, POLL_INTERVAL_MS);
+      }, RECONCILE_INTERVAL_MS);
     };
-    const stopPolling = () => {
-      if (timer === undefined) return;
-      clearInterval(timer);
-      timer = undefined;
+
+    const stopReconcile = () => {
+      if (reconcileTimer === undefined) return;
+      clearInterval(reconcileTimer);
+      reconcileTimer = undefined;
     };
+
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         void pollOnce();
-        startPolling();
+        startReconcile();
       } else {
-        stopPolling();
+        stopReconcile();
       }
     };
 
+    void onAgentEvent((payload) => {
+      if (cancelled) return;
+      if (matchesAgentOutputEvent(payload, agentId)) {
+        scheduleFetch();
+      }
+    })
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 预览环境下事件桥不可用，靠 15s 对账与 run 后直拉兜底。
+      });
+
     void pollOnce();
-    startPolling();
+    if (document.visibilityState === "visible") {
+      startReconcile();
+    }
     document.addEventListener("visibilitychange", onVisibilityChange);
+
     return () => {
-      stopPolling();
+      cancelled = true;
+      unlisten?.();
+      if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+      stopReconcile();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [agentId, autoPoll, pollOnce]);
+  }, [agentId, active, pollOnce]);
 
   return { entries, error, pending, clear, run };
 }

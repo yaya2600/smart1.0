@@ -101,8 +101,8 @@
 2. **WP-1.2 · ✅ 已完成（2026-11-30）· 远程会话 `remote:sessions` 事件推送**（吸收 `W11`, `W13`, `P2-7(seenIdsRef)`）
    - `RemoteManager` 已加 `watch::Sender<u64>` 变更版本号与 `subscribe_changes()`；`events.rs` 新增 `remote:sessions` 推送桥（状态跃迁即刻推送 + 有会话时每 5s 被动掉线/终态回收对账，无变化不发）；
    - 前端 `events.ts` / `useRemoteSessions.ts` / `Workbench.tsx` / `workbenchTabs.ts` 已删除 1s 轮询、`hadTabRef`、`seenIdsRef`，改用事件驱动 + 乐观关闭防闪回（`W13`）+ `pendingSelectId` 锁定新建会话选中态（`W11`）。
-3. **WP-1.3 · C2 终端改 `agent:event` 事件驱动**
-   - `useTerminal.ts` 订阅 `agent:event` + 80ms 防抖增量拉取，删 1500ms 高频轮询，只留 15s 低频对账（后台暂停）。
+3. **WP-1.3 · ✅ 已完成（2026-11-30）· C2 终端改 `agent:event` 事件驱动**
+   - `useTerminal.ts` 已订阅 `agent:event`（配合 `terminalEventMatch.ts` 按 `demon_id` 精确匹配 + 80ms 防抖 + 在途补拉标记），删除 1500ms 高频轮询，只留 15s 低频对账（后台自动暂停）。
 4. **WP-1.4 · C2 屏幕流 `Channel` 推流 + KCP 队列背压**（吸收 `C3`, `P2-4`）
    - `FrameSink` 加 `watch` 订阅，L5 新增 `screen_stream_attach`，前端删 33ms 轮询；`screen_udp.rs` 仅在 `sender.capacity() > 0` 时 `session.recv()` 施加 KCP 自然背压，并确保 `recv_from` 错误分支执行 KCP worker drain。
 
