@@ -141,8 +141,11 @@
 
 1. **WP-4.1 · ✅ 已完成（2026-11-30）· C2 终端命令补全、历史模糊搜与快捷交互**
    - 新增 `c2TerminalAssist.ts` + `.test.ts`，在 `Terminal.tsx` / `TerminalFooter.tsx` 落地按 Agent 家族（Windows/Linux）的 Tab 命令补全弹层、`Ctrl+R` 历史模糊搜索与按 Agent 本地持久化历史、单条长输出一键折叠/复制与「发给 AI」快捷动作。
-2. **WP-4.2 · C2 文件管理迁移统一组件 + 下载 `.part` 清理与 `local_fs` 异步化**（吸收 `C4`, `P2-2`, `W18`）
-   - 复用 `RemoteFileExplorer` 并清裸 HTML 控件；修 `DownloadTracker` 并发超限/取消/`Remove` 泄漏 `.part` 与 `start` TOCTOU 竞态；`local_fs.rs` 全部同步文件 IO 移入 `spawn_blocking`；修 `OverviewActivity` 挂载重写/空态误判/防双击锁。
+2. **WP-4.2 · ✅ 已完成（2026-11-30）· C2 文件管理迁移统一组件 + 下载 `.part` 清理与 `local_fs` 异步化**（吸收 `C4`, `P2-2`, `W18`）
+   - `RemotePane.tsx` 已迁移复用统一 `RemoteFileExplorer`（兼容 C2 路径跳转、多选下载与分页，共享面包屑/排序/过滤）；
+   - `DownloadTracker` / `filesystem/download.rs` / `transfer/control.rs` 已修并发超限/取消/`Remove` 清理 `.part`、`start` 循环排空防 TOCTOU 与 `append` 校验 `spool_path` 一致性（`C4`）；
+   - `master/src-tauri/src/local_fs.rs` 全部 5 个本地文件命令已迁入 `spawn_blocking`（`P2-2`）；
+   - `OverviewActivity` / `useDockController` / `overview/index.tsx` / `useOverviewData` / `emptyStateContent` / `useRowActions` 已修挂载重写 `localStorage`、筛选隐藏置顶目标、关坞清理 `connectedTargetId`、加载空态误判与双击锁（`W18`）。
 3. **WP-4.3 · C2 屏幕页视觉与状态条对齐**
    - 接入 WP-1.4 推流，工具栏/状态条与 RDP 统一视觉控件规范。
 

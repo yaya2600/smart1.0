@@ -101,12 +101,13 @@ export function useDockController({ connect }: Options) {
     setOpen(true);
   }, []);
 
-  /** 关整个会话坞：清空选中态并复位全屏（W16），下次打开不会落入全屏陷阱或旧标签。 */
+  /** 关整个会话坞：清空选中态、已连接标记与全屏（W16 / W18），下次打开不会落入全屏陷阱或旧状态。 */
   const closeDock = useCallback(() => {
     setOpen(false);
     setFull(false);
     setAgentTab(null);
     setSessionId(null);
+    setConnectedTargetId(null);
   }, []);
 
   /** 会话坞消费掉待选 id 后置空，避免重新挂载时反复选中已关闭的会话。 */

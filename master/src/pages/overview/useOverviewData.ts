@@ -86,14 +86,15 @@ export function useOverviewData({
   // 统一列表：会话走筛选 / 排序，目标走协议 + 搜索，一次装配给表格与页脚共用。
   const rowSet = useMemo(() => buildOverviewRows(sessions, targets, filter), [sessions, targets, filter]);
 
-  // 加载中、筛完没有任何行都算空态；远程目标行同样计入行数。
-  const isEmpty = loading || rowSet.rows.length === 0;
+  // W18：只有在真正没有可展示行时才进入空态，后台轮询刷新不覆盖已有行。
+  const isEmpty = rowSet.rows.length === 0;
 
   // 空态内容按优先级逐层判断，实现在 emptyStateContent.tsx。
   const emptyState = buildEmptyState({
     loading,
     error,
     sessionCount: sessions.length,
+    targetCount: targets.length,
     onlineCount,
     onlineOnly: filter.onlineOnly,
     refresh,

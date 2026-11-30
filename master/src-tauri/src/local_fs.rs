@@ -225,74 +225,93 @@ fn modified_millis(metadata: &std::fs::Metadata) -> Option<u64> {
     Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// 将阻塞的本地文件 I/O 与 Base64 编解码移入 Tokio blocking 线程池（P2-2），
+/// 防止大文件或慢盘卡住主异步运行时。
+async fn run_blocking_fs<T, F>(task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|error| format!("本地文件任务异常中止：{error}"))?
+}
+
 /// 列出本地目录内容。
 ///
 /// `path` 为空或 null 时从用户主目录开始，便于首次进入页面就有内容可看。
 #[tauri::command]
 pub async fn local_list(app: AppHandle, path: Option<String>) -> Result<LocalListing, String> {
-    let dir = resolve_dir(&app, path.as_deref().unwrap_or(""))?;
-    let read_dir = std::fs::read_dir(&dir)
-        .map_err(|error| format!("无法读取目录 {}：{error}", display_path(&dir)))?;
+    run_blocking_fs(move || {
+        let dir = resolve_dir(&app, path.as_deref().unwrap_or(""))?;
+        let read_dir = std::fs::read_dir(&dir)
+            .map_err(|error| format!("无法读取目录 {}：{error}", display_path(&dir)))?;
 
-    let mut entries = Vec::new();
-    for item in read_dir {
-        // 单个目录项读取失败（权限/竞态删除）不应让整页失败，跳过即可。
-        let Ok(item) = item else { continue };
-        let Ok(file_type) = item.file_type() else { continue };
-        let metadata = item.metadata().ok();
-        let name = item.file_name().to_string_lossy().to_string();
-        let is_dir = file_type.is_dir();
-        entries.push(LocalEntry {
-            name,
-            path: display_path(&item.path()),
-            is_dir,
-            size: if is_dir { 0 } else { metadata.as_ref().map_or(0, std::fs::Metadata::len) },
-            modified_ms: metadata.as_ref().and_then(modified_millis),
+        let mut entries = Vec::new();
+        for item in read_dir {
+            // 单个目录项读取失败（权限/竞态删除）不应让整页失败，跳过即可。
+            let Ok(item) = item else { continue };
+            let Ok(file_type) = item.file_type() else { continue };
+            let metadata = item.metadata().ok();
+            let name = item.file_name().to_string_lossy().to_string();
+            let is_dir = file_type.is_dir();
+            entries.push(LocalEntry {
+                name,
+                path: display_path(&item.path()),
+                is_dir,
+                size: if is_dir { 0 } else { metadata.as_ref().map_or(0, std::fs::Metadata::len) },
+                modified_ms: metadata.as_ref().and_then(modified_millis),
+            });
+        }
+
+        // 目录优先；同类按名称排序，保证每次刷新顺序稳定。
+        entries.sort_by(|left, right| {
+            right
+                .is_dir
+                .cmp(&left.is_dir)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
         });
-    }
 
-    // 目录优先；同类按名称排序，保证每次刷新顺序稳定。
-    entries.sort_by(|left, right| {
-        right
-            .is_dir
-            .cmp(&left.is_dir)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
-
-    // 上一级若已在允许范围之外就不提供：避免界面把用户引到一个必然报错的路径。
-    let parent = dir.parent().filter(|path| ensure_allowed(&app, path).is_ok()).map(display_path);
-    Ok(LocalListing { path: display_path(&dir), parent, entries })
+        // 上一级若已在允许范围之外就不提供：避免界面把用户引到一个必然报错的路径。
+        let parent =
+            dir.parent().filter(|path| ensure_allowed(&app, path).is_ok()).map(display_path);
+        Ok(LocalListing { path: display_path(&dir), parent, entries })
+    })
+    .await
 }
 
 /// 读取本地文件并编码为 base64，供 `POST /agents/{id}/upload` 使用。
 #[tauri::command]
 pub async fn local_read_base64(app: AppHandle, path: String) -> Result<LocalFilePayload, String> {
-    let candidate = std::fs::canonicalize(path.trim())
-        .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
-    ensure_allowed(&app, &candidate)?;
-    let metadata = std::fs::metadata(&candidate)
-        .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
-    if !metadata.is_file() {
-        return Err(format!("{} 不是普通文件", display_path(&candidate)));
-    }
-    if metadata.len() > MAX_UPLOAD_BYTES {
-        return Err(format!(
-            "文件大小 {} MiB 超过单次上传上限 {} MiB",
-            metadata.len().div_ceil(BYTES_PER_MIB),
-            MAX_UPLOAD_BYTES / BYTES_PER_MIB
-        ));
-    }
-    let bytes = std::fs::read(&candidate)
-        .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))?;
-    let name = candidate
-        .file_name()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "upload.bin".to_string());
-    Ok(LocalFilePayload {
-        name,
-        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-        content: BASE64.encode(bytes),
+    run_blocking_fs(move || {
+        let candidate = std::fs::canonicalize(path.trim())
+            .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
+        ensure_allowed(&app, &candidate)?;
+        let metadata = std::fs::metadata(&candidate)
+            .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
+        if !metadata.is_file() {
+            return Err(format!("{} 不是普通文件", display_path(&candidate)));
+        }
+        if metadata.len() > MAX_UPLOAD_BYTES {
+            return Err(format!(
+                "文件大小 {} MiB 超过单次上传上限 {} MiB",
+                metadata.len().div_ceil(BYTES_PER_MIB),
+                MAX_UPLOAD_BYTES / BYTES_PER_MIB
+            ));
+        }
+        let bytes = std::fs::read(&candidate)
+            .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))?;
+        let name = candidate
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "upload.bin".to_string());
+        Ok(LocalFilePayload {
+            name,
+            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            content: BASE64.encode(bytes),
+        })
     })
+    .await
 }
 
 /// 把 base64 内容写入本地目录，返回实际落盘的绝对路径。
@@ -305,15 +324,18 @@ pub async fn local_write_base64(
     filename: String,
     content: String,
 ) -> Result<String, String> {
-    let directory = resolve_dir(&app, &dir)?;
-    let bytes = BASE64
-        .decode(content.as_bytes())
-        .map_err(|error| format!("下载内容不是合法 base64：{error}"))?;
-    let safe_name = sanitize_download_name(&filename);
-    let target = dedupe_path(&directory, &safe_name)?;
-    std::fs::write(&target, &bytes)
-        .map_err(|error| format!("写入文件失败 {}：{error}", display_path(&target)))?;
-    Ok(display_path(&target))
+    run_blocking_fs(move || {
+        let directory = resolve_dir(&app, &dir)?;
+        let bytes = BASE64
+            .decode(content.as_bytes())
+            .map_err(|error| format!("下载内容不是合法 base64：{error}"))?;
+        let safe_name = sanitize_download_name(&filename);
+        let target = dedupe_path(&directory, &safe_name)?;
+        std::fs::write(&target, &bytes)
+            .map_err(|error| format!("写入文件失败 {}：{error}", display_path(&target)))?;
+        Ok(display_path(&target))
+    })
+    .await
 }
 
 /// 本地文件元信息，供流式上传开始前确认大小与文件名。
@@ -346,19 +368,22 @@ pub struct LocalFileChunk {
 /// 这里只读 metadata，不把文件内容载入内存。
 #[tauri::command]
 pub async fn local_file_stat(app: AppHandle, path: String) -> Result<LocalFileStat, String> {
-    let candidate = std::fs::canonicalize(path.trim())
-        .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
-    ensure_allowed(&app, &candidate)?;
-    let metadata = std::fs::metadata(&candidate)
-        .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
-    if !metadata.is_file() {
-        return Err(format!("{} 不是普通文件", display_path(&candidate)));
-    }
-    let name = candidate
-        .file_name()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "upload.bin".to_string());
-    Ok(LocalFileStat { name, path: display_path(&candidate), size: metadata.len() })
+    run_blocking_fs(move || {
+        let candidate = std::fs::canonicalize(path.trim())
+            .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
+        ensure_allowed(&app, &candidate)?;
+        let metadata = std::fs::metadata(&candidate)
+            .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
+        if !metadata.is_file() {
+            return Err(format!("{} 不是普通文件", display_path(&candidate)));
+        }
+        let name = candidate
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "upload.bin".to_string());
+        Ok(LocalFileStat { name, path: display_path(&candidate), size: metadata.len() })
+    })
+    .await
 }
 
 /// 按偏移读取本地文件的一块内容，供流式上传使用。
@@ -377,32 +402,35 @@ pub async fn local_read_chunk(
     if length == 0 || length > UPLOAD_CHUNK_BYTES {
         return Err(format!("分块长度必须在 1..={} 字节之间，实际 {length}", UPLOAD_CHUNK_BYTES));
     }
-    let candidate = std::fs::canonicalize(path.trim())
-        .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
-    ensure_allowed(&app, &candidate)?;
-    let metadata = std::fs::metadata(&candidate)
-        .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
-    if !metadata.is_file() {
-        return Err(format!("{} 不是普通文件", display_path(&candidate)));
-    }
-    let total = metadata.len();
-    if offset > total {
-        return Err(format!("分块偏移 {offset} 超过文件长度 {total}"));
-    }
-    let mut file = std::fs::File::open(&candidate)
-        .map_err(|error| format!("打开文件失败 {}：{error}", display_path(&candidate)))?;
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|error| format!("定位文件偏移失败 {}：{error}", display_path(&candidate)))?;
-    let remaining = total.saturating_sub(offset);
-    let want = remaining.min(length);
-    let mut buffer = Vec::with_capacity(usize::try_from(want).unwrap_or(0));
-    file.take(want)
-        .read_to_end(&mut buffer)
-        .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))?;
-    let read = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
-    Ok(LocalFileChunk {
-        offset,
-        data: BASE64.encode(buffer),
-        eof: offset.saturating_add(read) >= total,
+    run_blocking_fs(move || {
+        let candidate = std::fs::canonicalize(path.trim())
+            .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
+        ensure_allowed(&app, &candidate)?;
+        let metadata = std::fs::metadata(&candidate)
+            .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
+        if !metadata.is_file() {
+            return Err(format!("{} 不是普通文件", display_path(&candidate)));
+        }
+        let total = metadata.len();
+        if offset > total {
+            return Err(format!("分块偏移 {offset} 超过文件长度 {total}"));
+        }
+        let mut file = std::fs::File::open(&candidate)
+            .map_err(|error| format!("打开文件失败 {}：{error}", display_path(&candidate)))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| format!("定位文件偏移失败 {}：{error}", display_path(&candidate)))?;
+        let remaining = total.saturating_sub(offset);
+        let want = remaining.min(length);
+        let mut buffer = Vec::with_capacity(usize::try_from(want).unwrap_or(0));
+        file.take(want)
+            .read_to_end(&mut buffer)
+            .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))?;
+        let read = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
+        Ok(LocalFileChunk {
+            offset,
+            data: BASE64.encode(buffer),
+            eof: offset.saturating_add(read) >= total,
+        })
     })
+    .await
 }

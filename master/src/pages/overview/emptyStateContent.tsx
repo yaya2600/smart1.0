@@ -23,6 +23,8 @@ export interface EmptyStateInput {
   error: string | null;
   /** 会话总数（含离线） */
   sessionCount: number;
+  /** 远程目标总数（SSH / RDP）；与会话合并判定真正空表（W18） */
+  targetCount: number;
   /** 当前在线会话数 */
   onlineCount: number;
   /** 「仅在线」开关是否打开 */
@@ -42,7 +44,8 @@ export interface EmptyStateInput {
 // 判定顺序固定：加载中优先于错误，错误优先于无数据，最后才看筛选。
 export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
   // 解构一次，后续分支只读局部变量，避免反复访问 input。
-  const { loading, error, sessionCount, onlineCount, onlineOnly, refresh, setFilter, onCreateRemote } = input;
+  const { loading, error, sessionCount, targetCount, onlineCount, onlineOnly, refresh, setFilter, onCreateRemote } = input;
+  const totalHosts = sessionCount + targetCount;
 
   // 首轮加载没有旧数据可展示，空态先告诉用户正在读取。
   if (loading) {
@@ -56,8 +59,8 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       isError: false,
     };
   }
-  // 只有确实没有任何会话时才把错误当空态；有旧数据时页面仍展示旧表。
-  if (error && sessionCount === 0) {
+  // 只有确实没有任何主机数据时才把错误当空态；有旧数据时页面仍展示旧表。
+  if (error && totalHosts === 0) {
     return {
       icon: <IconWarning className={EMPTY_ICON_CLASS} />,
       // 错误态使用警示图标，并保留可执行的重试按钮。
@@ -73,8 +76,8 @@ export function buildEmptyState(input: EmptyStateInput): EmptyStateView {
       isError: true,
     };
   }
-  // 没有会话不是错误：等待 agent 回连即可，列表会自动轮询。
-  if (sessionCount === 0) {
+  // 没有 Agent 也没有远程目标才算空表（W18）；仅有远程目标时交由下方筛选空态提示重置筛选。
+  if (totalHosts === 0) {
     return {
       icon: <IconInbox className={EMPTY_ICON_CLASS} />,
       // 无会话态沿用普通收件箱图标，语气保持中性。

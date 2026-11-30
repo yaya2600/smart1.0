@@ -247,6 +247,8 @@ pub(super) async fn handle_download(
                         &context,
                     )?);
                 } else {
+                    // C4：agent 取消下载时立即删除磁盘上的 .part 暂存文件，避免空间泄漏。
+                    let _ = tokio::fs::remove_file(&state.spool_path).await;
                     // 取消同样要落终态，否则前端会把它当成进度事件一直等下去。
                     persist_download_outcome(
                         database,

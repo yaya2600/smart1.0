@@ -17,6 +17,8 @@ export interface RemoteFileEntry {
   isDir: boolean;
   /** 字节大小；目录为 0。 */
   size: number;
+  /** 后端已格式化好的大小文本（例如 C2 文件表格回显的字符串，优先于 `size` 展示）。 */
+  sizeText?: string;
   /** 修改时间（Unix 毫秒）；无时间戳时传 0 或 undefined。 */
   modifiedUnixMs?: number;
   /** 后端已格式化好的时间文本（C2 目录输出常为字符串，优先展示）。 */

@@ -1,6 +1,6 @@
 // 会话表格右键菜单 + 「结束会话 / 卸载」两个确认弹窗的状态机。
 // 页面只声明「某个菜单项被点了要做什么」，定位、补选行、分发、弹窗与请求状态都在这里。
-import { useCallback, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { SessionRecord } from "../../lib/sessionTypes";
 import type { RemoteTarget } from "../../lib/remoteApi";
 import { describeAgentTaskError, killAgent } from "../../lib/sessionActions";
@@ -179,10 +179,14 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
     }
   };
 
-  // 结束会话：优雅只下发退出命令，强制立即移除注册表；文案与详情抽屉一致。
+  const killingRef = useRef(false);
+  const uninstallingRef = useRef(false);
+
+  // 结束会话：优雅只下发退出命令，强制立即移除注册表；同步 ref 锁防双击重复下发（W18）。
   const confirmKill = async (force: boolean) => {
     const target = killTarget;
-    if (target === null) return;
+    if (target === null || killingRef.current) return;
+    killingRef.current = true;
     setKilling(true);
     try {
       await killAgent(target.id, force);
@@ -192,14 +196,16 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
     } catch (error) {
       showToast(`结束会话失败：${describeAgentTaskError(error)}`, "error");
     } finally {
+      killingRef.current = false;
       setKilling(false);
     }
   };
 
-  // 卸载：Demon 走「移除服务端记录」，其余家族按模式下发 3010；文案区分二者。
+  // 卸载：Demon 走「移除服务端记录」，其余家族按模式下发 3010；同步 ref 锁防双击（W18）。
   const confirmUninstall = async (mode: UninstallMode) => {
     const target = uninstallTarget;
-    if (target === null) return;
+    if (target === null || uninstallingRef.current) return;
+    uninstallingRef.current = true;
     setUninstalling(true);
     try {
       await uninstallSession(target, mode);
@@ -216,6 +222,7 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
     } catch (error) {
       showToast(`卸载失败：${describeAgentTaskError(error)}`, "error");
     } finally {
+      uninstallingRef.current = false;
       setUninstalling(false);
     }
   };

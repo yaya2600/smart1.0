@@ -156,8 +156,34 @@ impl DownloadTracker {
         file_id: u32,
         mut state: DownloadState,
     ) -> Result<(), CommandDispatchError> {
-        // 先创建暂存文件，再登记会话：创建失败时直接拒绝，避免出现
-        // 「会话存在但没有可写文件」的半初始化状态。
+        // C4：先循环排空同 (agent, file) 旧会话（防 TOCTOU 竞态），再预检并发上限，
+        // 避免超限时先在磁盘留下孤儿 `.part` 文件。
+        loop {
+            let existing_gate = self.gate_of(agent_id, file_id).await;
+            let Some(gate) = existing_gate else {
+                break;
+            };
+            let _guard = gate.lock().await;
+            let mut tracker = self.inner.write().await;
+            let replaced = self.remove_locked(&mut tracker, agent_id, file_id);
+            drop(tracker);
+            if let Some(replaced) = replaced {
+                let _ = tokio::fs::remove_file(replaced.spool_path).await;
+            }
+        }
+        {
+            let tracker = self.inner.read().await;
+            let active = tracker.downloads.keys().filter(|(aid, _)| *aid == agent_id).count();
+            if active >= self.max_concurrent_downloads_per_agent {
+                return Err(CommandDispatchError::DownloadConcurrentLimitExceeded {
+                    agent_id,
+                    file_id,
+                    max_concurrent: self.max_concurrent_downloads_per_agent,
+                });
+            }
+        }
+
+        // 创建暂存文件后再登记会话：落盘失败时直接拒绝，避免半初始化状态。
         tokio::fs::create_dir_all(&self.spool_dir).await.map_err(|error| {
             CommandDispatchError::DownloadSpool {
                 agent_id,
@@ -174,20 +200,17 @@ impl DownloadTracker {
             }
         })?;
 
-        // 替换同一 (agent, file) 的旧会话前先等它所有在途写入落定，
-        // 否则旧 append 可能在我们删掉 .part 之后才把数据写回来。
-        if let Some(gate) = self.gate_of(agent_id, file_id).await {
-            let _guard = gate.lock().await;
-            let mut tracker = self.inner.write().await;
-            let replaced = self.remove_locked(&mut tracker, agent_id, file_id);
-            drop(tracker);
-            if let Some(replaced) = replaced {
-                let _ = tokio::fs::remove_file(replaced.spool_path).await;
-            }
-        }
+        // 写锁内复查并发上限与同 key 竞态（C4）：若并发期间挤入新会话导致超限，立即删除刚建的 .part。
         let mut tracker = self.inner.write().await;
+        if let Some(replaced) = self.remove_locked(&mut tracker, agent_id, file_id)
+            && replaced.spool_path != state.spool_path
+        {
+            let _ = tokio::fs::remove_file(replaced.spool_path).await;
+        }
         let active = tracker.downloads.keys().filter(|(aid, _)| *aid == agent_id).count();
         if active >= self.max_concurrent_downloads_per_agent {
+            drop(tracker);
+            let _ = tokio::fs::remove_file(&state.spool_path).await;
             return Err(CommandDispatchError::DownloadConcurrentLimitExceeded {
                 agent_id,
                 file_id,
@@ -303,15 +326,21 @@ impl DownloadTracker {
             }
             return Err(CommandDispatchError::DownloadSpool { agent_id, file_id, message });
         }
-        // 落盘期间会话可能已被 finish/drain 摘掉：Windows 上对方删不掉我们正打开的
-        // 文件，这里补删一次，避免留下没人认领的 .part。
-        let still_tracked = self.inner.read().await.downloads.contains_key(&(agent_id, file_id));
-        if !still_tracked {
+        // 落盘期间会话可能已被 finish/drain/同 key 替换（C4）：校验仍存在且 spool_path 一致，
+        // 否则补删残留 .part 避免孤儿文件堆积。
+        let still_same_spool = self
+            .inner
+            .read()
+            .await
+            .downloads
+            .get(&(agent_id, file_id))
+            .is_some_and(|tracked| tracked.state.spool_path == spool_path);
+        if !still_same_spool {
             let _ = tokio::fs::remove_file(&spool_path).await;
             return Err(CommandDispatchError::InvalidCallbackPayload {
                 command_id: 0,
                 message: format!(
-                    "download 0x{file_id:08X} for agent 0x{agent_id:08X} 在 chunk 落盘期间已被结束"
+                    "download 0x{file_id:08X} for agent 0x{agent_id:08X} 在 chunk 落盘期间已被结束或替换"
                 ),
             });
         }
@@ -324,6 +353,17 @@ impl DownloadTracker {
         let _guard = gate.lock().await;
         let mut tracker = self.inner.write().await;
         self.remove_locked(&mut tracker, agent_id, file_id)
+    }
+
+    /// 取消并摘除一条下载会话，同时删除磁盘上的 `.part` 暂存文件（C4）。
+    pub(super) async fn cancel_and_remove(
+        &self,
+        agent_id: u32,
+        file_id: u32,
+    ) -> Option<DownloadState> {
+        let removed = self.finish(agent_id, file_id).await?;
+        let _ = tokio::fs::remove_file(&removed.spool_path).await;
+        Some(removed)
     }
 
     pub async fn drain_agent(&self, agent_id: u32) -> usize {
@@ -423,4 +463,49 @@ async fn append_to_spool(spool_path: &std::path::Path, chunk: &[u8]) -> Result<(
     file.write_all(chunk)
         .await
         .map_err(|error| format!("write spool file {}: {error}", spool_path.display()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn dummy_state(file_id: u32) -> DownloadState {
+        DownloadState {
+            request_id: file_id,
+            task_id: format!("task-{file_id}"),
+            remote_path: format!("/tmp/file-{file_id}.bin"),
+            expected_size: 16,
+            received_bytes: 0,
+            spool_path: PathBuf::new(),
+            started_at: "2026-11-30T00:00:00Z".to_owned(),
+        }
+    }
+
+    /// C4：并发上限拒绝新下载时，不得在磁盘上留下孤儿 `.part` 文件；
+    /// `cancel_and_remove` 也必须连带删除 `.part` 暂存文件。
+    #[tokio::test]
+    async fn c4_concurrent_limit_and_cancel_leave_no_orphan_part_files() {
+        let dir =
+            std::env::temp_dir().join(format!("smartlink-dl-c4-{}", uuid::Uuid::new_v4().simple()));
+        let mut tracker = DownloadTracker::with_limits(1024, 4096).with_max_concurrent_per_agent(1);
+        tracker.spool_dir = dir.clone();
+        let agent = 0x1122_3344;
+
+        tracker.start(agent, 1, dummy_state(1)).await.expect("第一条下载应成功");
+        let first_part = tracker.state_of(agent, 1).await.expect("应存在").spool_path;
+        assert!(first_part.exists(), "第一条下载应创建 .part 文件");
+
+        let err =
+            tracker.start(agent, 2, dummy_state(2)).await.expect_err("超过单 agent 上限应拒收");
+        assert!(matches!(err, CommandDispatchError::DownloadConcurrentLimitExceeded { .. }));
+        let count_after_reject =
+            std::fs::read_dir(&dir).expect("读取暂存目录").filter_map(Result::ok).count();
+        assert_eq!(count_after_reject, 1, "并发超限绝不能留下孤儿 .part 文件");
+
+        let removed = tracker.cancel_and_remove(agent, 1).await.expect("应移除第一条下载");
+        assert!(!removed.spool_path.exists(), "cancel_and_remove 必须删除 .part 暂存文件");
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
 }

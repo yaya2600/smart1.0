@@ -287,13 +287,13 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
             loading={loading}
           />
 
-          {/* 活动窗口：左键选中行的主机详情 + 快捷动作，高度可拖、可折叠 */}
+          {/* 活动窗口：左键选中行的主机详情 + 快捷动作，高度可拖、可折叠；传全量 targets 防筛选隐藏置顶目标（W18） */}
           <OverviewActivity
             visible={activityVisible}
             onClose={() => setActivityVisible(false)}
             detailTargetId={detailTargetId}
             pickedRows={pickedRows}
-            targets={rowSet.targets}
+            targets={remote.targets}
             selected={selection.selected}
             selectedId={selectedId}
             connectedTargetId={dock.connectedTargetId}

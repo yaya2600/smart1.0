@@ -51,7 +51,8 @@ pub(super) async fn handle_control(
         }
         DemonTransferCommand::Remove => {
             if found && exists {
-                if downloads.finish(agent_id, file_id).await.is_none() {
+                // C4：Remove 必须连带清理磁盘上的 .part 暂存文件，不能只摘内存表。
+                if downloads.cancel_and_remove(agent_id, file_id).await.is_none() {
                     warn!(
                         agent_id = format_args!("{agent_id:08X}"),
                         file_id = format_args!("{file_id:08X}"),

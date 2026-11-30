@@ -2,7 +2,7 @@
 //
 // 可见性不落盘：每次启动都从关闭态开始，避免用户还没操作就先弹出一块空面板；
 // 只有高度落 localStorage，重开应用保持上次拖出来的高度。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionRecord } from "../../lib/sessionTypes";
 import type { RemoteTarget } from "../../lib/remoteApi";
 import { canUninstallSession } from "../../lib/uninstallAgent";
@@ -87,9 +87,14 @@ export function OverviewActivity({
   onUninstall,
 }: OverviewActivityProps) {
   const [height, setHeight] = useState<number>(readHeight);
+  const mountedRef = useRef(false);
 
-  // 保存只在改动后触发，首次挂载不重写，避免把损坏的旧值「修」成默认值却看不出来。
+  // 保存只在用户拖动改动后触发，首次挂载绝不重写 localStorage（W18）。
   useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
     writePref(HEIGHT_STORAGE_KEY, String(height));
   }, [height]);
 

@@ -223,7 +223,11 @@ export function RemoteFileExplorer({
                   </span>
                 </TableCell>
                 <TableCell className="sftp-num">
-                  {entry.isDir ? EXPLORER_EMPTY_CELL : formatBytes(entry.size)}
+                  {entry.isDir
+                    ? EXPLORER_EMPTY_CELL
+                    : entry.sizeText
+                      ? entry.sizeText
+                      : formatBytes(entry.size)}
                 </TableCell>
                 <TableCell>{formatExplorerModified(entry.modifiedUnixMs, entry.modifiedText)}</TableCell>
                 <TableCell>{entry.isDir ? "目录" : "文件"}</TableCell>
