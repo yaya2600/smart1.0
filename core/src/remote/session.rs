@@ -12,6 +12,8 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio::sync::watch;
+
 /// 远程会话使用的协议。
 ///
 /// 两种协议的生命周期差异很大（SSH 是字节流 + PTY，RDP 是图形帧 + 输入事件），
@@ -124,25 +126,44 @@ struct SessionMeta {
 /// 远程会话管理器（元数据层）。
 ///
 /// 不持有 socket，也不 spawn 任务：传输句柄由 `ssh_pty` / `rdp` 各自登记，
-/// 本表只负责分配稳定 id、维护状态、给出全量快照。
-#[derive(Debug, Default)]
+/// 本表只负责分配稳定 id、维护状态、给出全量快照，并在每次真实变更时递增版本号通知事件桥。
+#[derive(Debug)]
 pub struct RemoteManager {
     /// 会话表；BTreeMap 让 `list` 天然按 id 升序，前端标签页顺序稳定。
     sessions: RwLock<BTreeMap<u64, SessionMeta>>,
     /// 下一个会话 id；从 1 开始，0 保留为“无会话”的哨兵值。
     next_id: AtomicU64,
+    /// 状态表变更版本号：allocate / set_state(真实变化) / remove / 回收终态时递增，供事件桥实时推 `remote:sessions`。
+    changes: watch::Sender<u64>,
+}
+
+impl Default for RemoteManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RemoteManager {
     /// 创建一个空的会话管理器。
     pub fn new() -> Self {
-        Self { sessions: RwLock::new(BTreeMap::new()), next_id: AtomicU64::new(1) }
+        let (changes, _) = watch::channel(0u64);
+        Self { sessions: RwLock::new(BTreeMap::new()), next_id: AtomicU64::new(1), changes }
+    }
+
+    /// 订阅会话表变更版本号；事件桥据此在每次变更后立刻推送快照，替代前端 1s 轮询。
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// 递增变更版本号（必须在释放 `sessions` 锁之后调用，避免唤醒方回读争锁）。
+    fn notify_change(&self) {
+        self.changes.send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
     /// 分配一个新会话并置为“连接中”，返回其 id。
     ///
     /// 调用方拿到 id 后立刻去建传输；失败时用 [`Self::set_state`] 标 `Failed`，
-    /// 让前端轮询能看到失败而不是无限“连接中”。
+    /// 让前端事件桥能看到失败而不是无限“连接中”。
     pub fn allocate(
         &self,
         protocol: RemoteProtocol,
@@ -166,27 +187,37 @@ impl RemoteManager {
             finished_at_ms: RwLock::new(None),
         };
         // 锁中毒只可能来自持有者 panic；这里没有跨 await 的临界区，直接恢复旧表即可。
-        let mut table = self.sessions.write().unwrap_or_else(|poison| poison.into_inner());
-        table.insert(id, meta);
+        {
+            let mut table = self.sessions.write().unwrap_or_else(|poison| poison.into_inner());
+            table.insert(id, meta);
+        }
+        self.notify_change();
         RemoteSessionId(id)
     }
 
     /// 改写某条会话的状态；会话不存在返回 `false`。
     ///
     /// 进入终态时记下时刻供 [`Self::list`] 计算保留期；重复写同一个终态不会
-    /// 刷新时刻，否则前端每次轮询都会把这条记录往后续命，永远删不掉。
+    /// 刷新时刻，也不会重复触发变更广播。
     pub fn set_state(&self, id: RemoteSessionId, state: SessionState) -> bool {
-        let table = self.sessions.read().unwrap_or_else(|poison| poison.into_inner());
-        let Some(meta) = table.get(&id.0) else {
-            return false;
+        let changed = {
+            let table = self.sessions.read().unwrap_or_else(|poison| poison.into_inner());
+            let Some(meta) = table.get(&id.0) else {
+                return false;
+            };
+            let mut current = meta.state.write().unwrap_or_else(|poison| poison.into_inner());
+            if *current == state {
+                return true;
+            }
+            *current = state;
+            let mut finished =
+                meta.finished_at_ms.write().unwrap_or_else(|poison| poison.into_inner());
+            *finished = if state.is_terminal() { Some(now_unix_millis()) } else { None };
+            true
         };
-        let mut current = meta.state.write().unwrap_or_else(|poison| poison.into_inner());
-        if *current == state {
-            return true;
+        if changed {
+            self.notify_change();
         }
-        *current = state;
-        let mut finished = meta.finished_at_ms.write().unwrap_or_else(|poison| poison.into_inner());
-        *finished = if state.is_terminal() { Some(now_unix_millis()) } else { None };
         true
     }
 
@@ -236,28 +267,44 @@ impl RemoteManager {
     /// 锁序与 [`Self::set_state`] 一致（先表锁、后状态锁），不会死锁。
     pub fn list(&self) -> Vec<RemoteSessionInfo> {
         let now = now_unix_millis();
-        let mut table = self.sessions.write().unwrap_or_else(|poison| poison.into_inner());
-        table.retain(|_, meta| {
-            let state = *meta.state.read().unwrap_or_else(|poison| poison.into_inner());
-            let finished = *meta.finished_at_ms.read().unwrap_or_else(|poison| poison.into_inner());
-            !terminal_retention_expired(state, finished, now)
-        });
-        table
-            .values()
-            .map(|meta| {
-                let mut info = meta.info.clone();
-                info.state = *meta.state.read().unwrap_or_else(|poison| poison.into_inner());
-                info
-            })
-            .collect()
+        let (list, pruned) = {
+            let mut table = self.sessions.write().unwrap_or_else(|poison| poison.into_inner());
+            let before = table.len();
+            table.retain(|_, meta| {
+                let state = *meta.state.read().unwrap_or_else(|poison| poison.into_inner());
+                let finished =
+                    *meta.finished_at_ms.read().unwrap_or_else(|poison| poison.into_inner());
+                !terminal_retention_expired(state, finished, now)
+            });
+            let pruned = table.len() < before;
+            let list = table
+                .values()
+                .map(|meta| {
+                    let mut info = meta.info.clone();
+                    info.state = *meta.state.read().unwrap_or_else(|poison| poison.into_inner());
+                    info
+                })
+                .collect();
+            (list, pruned)
+        };
+        if pruned {
+            self.notify_change();
+        }
+        list
     }
 
     /// 从会话表移除一条记录；返回是否真的删掉了。
     ///
     /// 只删元数据，传输句柄由对应后端自己回收（命令层会先调后端 `close`）。
     pub fn remove(&self, id: RemoteSessionId) -> bool {
-        let mut table = self.sessions.write().unwrap_or_else(|poison| poison.into_inner());
-        table.remove(&id.0).is_some()
+        let removed = {
+            let mut table = self.sessions.write().unwrap_or_else(|poison| poison.into_inner());
+            table.remove(&id.0).is_some()
+        };
+        if removed {
+            self.notify_change();
+        }
+        removed
     }
 
     /// 当前会话数量，供日志与测试使用。
@@ -408,5 +455,32 @@ mod tests {
         assert_eq!(SessionState::Ready.as_str(), "ready");
         assert_eq!(SessionState::Closed.as_str(), "closed");
         assert_eq!(SessionState::Failed.as_str(), "failed");
+    }
+
+    #[test]
+    fn change_revision_advances_only_on_real_mutations() {
+        let manager = RemoteManager::new();
+        let mut rx = manager.subscribe_changes();
+        assert_eq!(*rx.borrow(), 0);
+
+        let id = manager.allocate(RemoteProtocol::Ssh, "10.0.0.1".into(), 22, "a".into());
+        assert!(rx.has_changed().expect("watch open"));
+        assert_eq!(*rx.borrow_and_update(), 1);
+
+        // 写相同状态不触发无效通知
+        assert!(manager.set_state(id, SessionState::Connecting));
+        assert!(!rx.has_changed().expect("watch open"));
+
+        // 真实跃迁触发通知
+        assert!(manager.set_state(id, SessionState::Ready));
+        assert!(rx.has_changed().expect("watch open"));
+        assert_eq!(*rx.borrow_and_update(), 2);
+
+        // 删除触发通知，幂等再删不触发
+        assert!(manager.remove(id));
+        assert!(rx.has_changed().expect("watch open"));
+        assert_eq!(*rx.borrow_and_update(), 3);
+        assert!(!manager.remove(id));
+        assert!(!rx.has_changed().expect("watch open"));
     }
 }

@@ -16,6 +16,9 @@ export const AGENT_EVENT = "agent:event";
 /** AI 流式 token 的事件名。 */
 export const AI_TOKEN_EVENT = "ai:token";
 
+/** 远程会话列表快照的事件名（SSH / RDP 变更时后端实时推送，替代前端 1s 轮询）。 */
+export const REMOTE_SESSIONS_EVENT = "remote:sessions";
+
 /** Tauri listen 的签名别名：事件名 + 回调。 */
 type TauriListen = <T>(event: string, handler: (event: { payload: T }) => void) => Promise<Unlisten>;
 
@@ -58,4 +61,15 @@ export async function onAgentEvent<T = unknown>(handler: (payload: T) => void): 
 export async function onAiToken<T = unknown>(handler: (payload: T) => void): Promise<Unlisten> {
   const listen = await resolveListen();
   return listen<T>(AI_TOKEN_EVENT, (event) => handler(event.payload));
+}
+
+/**
+ * 订阅远程会话全量快照推送（`remote:sessions`）。
+ *
+ * @param handler 收到最新快照数组时回调
+ * @returns 取消订阅函数
+ */
+export async function onRemoteSessions<T = unknown>(handler: (payload: T) => void): Promise<Unlisten> {
+  const listen = await resolveListen();
+  return listen<T>(REMOTE_SESSIONS_EVENT, (event) => handler(event.payload));
 }

@@ -1,10 +1,9 @@
-// 已打开远程会话的快照轮询：从旧 SessionPane 抽出，供工作台与任何需要会话列表的视图共用。
-// 轮询放在 hook 里，组件挂载即开始、卸载即停表；页面只做组合，不自己起计时器。
+// 已打开远程会话的事件驱动状态源：监听后端 `remote:sessions` 推送 + 挂载首次拉取。
+// 无 1s 轮询定时器；关闭会话时先乐观隐藏防竞态（W13），失败则回滚并刷新。
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onRemoteSessions, type Unlisten } from "../../lib/events";
 import { remoteApi, type RemoteSessionInfo } from "../../lib/remoteApi";
-
-/** 会话快照轮询间隔（毫秒）：后端契约要求 UI 每秒一次，不再加密。 */
-const STATUS_POLL_INTERVAL_MS = 1000;
+import { filterVisibleRemoteSessions, pruneDismissedSessionIds } from "../../lib/workbenchTabs";
 
 /** 会话快照 hook 的返回值。 */
 export interface RemoteSessionsApi {
@@ -12,53 +11,93 @@ export interface RemoteSessionsApi {
   sessions: RemoteSessionInfo[];
   /** 第一份快照是否已回来；未回来前空列表只代表「还不知道」，不能当成「没有会话」。 */
   synced: boolean;
-  /** 关闭一个会话：成功后本地立即移除，失败抛出原始错误由调用方提示。 */
+  /** 关闭一个会话：先乐观移除防竞态，失败则回滚并抛出原始错误由调用方提示。 */
   close: (sessionId: number) => Promise<void>;
-  /** 主动拉一次最新会话快照（新建会话后不等 1 秒轮询，立刻把页签亮出来）。 */
+  /** 主动拉一次最新会话快照（供首屏或异常回滚时即时对账）。 */
   refresh: () => Promise<void>;
 }
 
 /**
- * 轮询已打开的远程会话。
+ * 订阅已打开的远程会话快照。
  *
- * closed 是后端的终态墓碑：remote_close 不删行，快照会一直返回它，必须在前端过滤；
- * 用户主动关闭的 id 也记下来过滤，防止后端重启后旧快照把标签带回来。
+ * closed 是后端的终态墓碑（保留 30s）；用户主动关闭时先乐观记入 `dismissedRef`
+ * 并从界面摘除，避免关闭 RPC 在途期间到来的旧快照把页签闪回来（W13）。
  */
 export function useRemoteSessions(): RemoteSessionsApi {
   const [sessions, setSessions] = useState<RemoteSessionInfo[]>([]);
   const [synced, setSynced] = useState(false);
-  /** 出现过的会话 id；只有「见过又消失」才判定为消失，避免刚建会话还没进快照就被误删。 */
-  const seenIdsRef = useRef<Set<number>>(new Set());
-  /** 用户主动关闭的会话：过滤掉后端可能残留的 closed 快照。 */
+  /** 用户主动关闭的会话：过滤掉在途旧快照与后端 30s 保留期内的 closed 墓碑。 */
   const dismissedRef = useRef<Set<number>>(new Set());
+  /** 卸载标记：防止组件卸载后迟到的异步响应继续 setState。 */
+  const mountedRef = useRef(true);
+  /** 防并发在途刷新：同一时刻只允许一个 remote_status 在飞。 */
+  const inFlightRef = useRef(false);
+
+  const applySnapshot = useCallback((snapshot: RemoteSessionInfo[]) => {
+    if (!mountedRef.current) return;
+    pruneDismissedSessionIds(dismissedRef.current, snapshot);
+    setSessions(filterVisibleRemoteSessions(snapshot, dismissedRef.current));
+    setSynced(true);
+  }, []);
 
   const refresh = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const snapshot = await remoteApi.status();
-      const visible = snapshot.filter(
-        (session) => session.state !== "closed" && !dismissedRef.current.has(session.sessionId),
-      );
-      seenIdsRef.current = new Set(visible.map((session) => session.sessionId));
-      setSessions(visible);
+      applySnapshot(snapshot);
     } catch {
-      // 轮询失败不提示：后端重启或会话全关都可能返回空快照，下一轮会自动恢复。
+      // 首次读取失败也不阻塞界面；后续 remote:sessions 推送到达后会自动补齐。
+      if (mountedRef.current) setSynced(true);
     } finally {
-      // 无论成功失败都算「问过一次」，避免骨架在持续失败时永远转圈。
-      setSynced(true);
+      inFlightRef.current = false;
     }
-  }, []);
+  }, [applySnapshot]);
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), STATUS_POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    mountedRef.current = true;
+    let cancelled = false;
+    let unlisten: Unlisten | null = null;
 
-  const close = useCallback(async (sessionId: number) => {
-    await remoteApi.close(sessionId);
-    dismissedRef.current.add(sessionId);
-    setSessions((current) => current.filter((session) => session.sessionId !== sessionId));
-  }, []);
+    void onRemoteSessions<RemoteSessionInfo[]>((snapshot) => {
+      if (cancelled || !Array.isArray(snapshot)) return;
+      applySnapshot(snapshot);
+    })
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 预览环境下事件桥不可用，保持静默降级。
+      });
+
+    void refresh();
+
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+      unlisten?.();
+    };
+  }, [applySnapshot, refresh]);
+
+  const close = useCallback(
+    async (sessionId: number) => {
+      // 先乐观记入已关闭并摘除页签，彻底消除关闭 RPC 与快照回流之间的闪回竞态（W13）。
+      dismissedRef.current.add(sessionId);
+      setSessions((current) => current.filter((session) => session.sessionId !== sessionId));
+      try {
+        await remoteApi.close(sessionId);
+      } catch (error: unknown) {
+        dismissedRef.current.delete(sessionId);
+        void refresh();
+        throw error;
+      }
+    },
+    [refresh],
+  );
 
   return { sessions, synced, close, refresh };
 }

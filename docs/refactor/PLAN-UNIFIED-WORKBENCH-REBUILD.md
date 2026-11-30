@@ -98,8 +98,9 @@
    - `core/src/remote/ssh_pty.rs` 已加 `broadcast` 实时推送、`watch` 代次取消、`subscribe()` 锁内零缺口历史重放与 `catch_up()` Lagged 回补，并为建连/认证/开通道/PTY/shell 补齐全链路 `tokio_timeout`（`T1`）；
    - L5 已新增 `remote_ssh_attach`（Tauri `Channel` 二进制流）与 `remote_ssh_write_utf8`（直传 UTF-8）；
    - 前端 `SshTerminal.tsx` 已删除 50ms 轮询与 Base64 编解码，引入 `sshTerminalSize.ts` 护栏根除隐藏挂载发送假 `24×80` 与 resize 失败不重试（`W15`）。
-2. **WP-1.2 · 远程会话 `remote:sessions` 事件推送**（吸收 `W11`, `W13`, `P2-7(seenIdsRef)`）
-   - `RemoteManager` 加 `watch::Sender<u64>`；`events.rs` 推 `remote:sessions`；前端删 1s 轮询、`hadTabRef`、`seenIdsRef`，根除关闭竞态与开第 2 会话不切页签问题。
+2. **WP-1.2 · ✅ 已完成（2026-11-30）· 远程会话 `remote:sessions` 事件推送**（吸收 `W11`, `W13`, `P2-7(seenIdsRef)`）
+   - `RemoteManager` 已加 `watch::Sender<u64>` 变更版本号与 `subscribe_changes()`；`events.rs` 新增 `remote:sessions` 推送桥（状态跃迁即刻推送 + 有会话时每 5s 被动掉线/终态回收对账，无变化不发）；
+   - 前端 `events.ts` / `useRemoteSessions.ts` / `Workbench.tsx` / `workbenchTabs.ts` 已删除 1s 轮询、`hadTabRef`、`seenIdsRef`，改用事件驱动 + 乐观关闭防闪回（`W13`）+ `pendingSelectId` 锁定新建会话选中态（`W11`）。
 3. **WP-1.3 · C2 终端改 `agent:event` 事件驱动**
    - `useTerminal.ts` 订阅 `agent:event` + 80ms 防抖增量拉取，删 1500ms 高频轮询，只留 15s 低频对账（后台暂停）。
 4. **WP-1.4 · C2 屏幕流 `Channel` 推流 + KCP 队列背压**（吸收 `C3`, `P2-4`）

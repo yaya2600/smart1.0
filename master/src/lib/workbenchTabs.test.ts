@@ -5,9 +5,12 @@ import assert from "node:assert/strict";
 
 import {
   clampSubTab,
+  filterVisibleRemoteSessions,
   parseWorkbenchTabKey,
   protocolLabel,
+  pruneDismissedSessionIds,
   resolveAgentTabAfterClose,
+  resolveSelectedSessionId,
   sessionLabel,
   shouldAutoCloseDock,
   subTabsFor,
@@ -95,10 +98,9 @@ test("resolveAgentTabAfterClose：关最后一个 Agent 只返 null，留给工�
   assert.equal(resolveAgentTabAfterClose([{ id: "a1", host: "WIN-1" }], "a1", "a1"), null);
 });
 
-test("shouldAutoCloseDock：仅在活跃、见过标签、非建连、无待选且零标签时收起", () => {
+test("shouldAutoCloseDock：仅在活跃、已同步、非建连、无待选且零标签时收起", () => {
   const base = {
     active: true,
-    hadTab: true,
     connecting: false,
     synced: true,
     tabCount: 0,
@@ -107,12 +109,53 @@ test("shouldAutoCloseDock：仅在活跃、见过标签、非建连、无待选�
   assert.equal(shouldAutoCloseDock(base), true);
   // 还有存活远程会话时绝不收起
   assert.equal(shouldAutoCloseDock({ ...base, tabCount: 1 }), false);
-  // 隐藏态重开时 hadTab 已复位为 false，绝不误关新会话
-  assert.equal(shouldAutoCloseDock({ ...base, hadTab: false }), false);
-  // 新建会话 id 尚未消费时不收起
+  // 首份快照尚未同步回来时不收起
+  assert.equal(shouldAutoCloseDock({ ...base, synced: false }), false);
+  // 新建会话 id 尚未落地时不收起
   assert.equal(shouldAutoCloseDock({ ...base, pendingSessionId: 7 }), false);
   // 隐藏态不重复触发
   assert.equal(shouldAutoCloseDock({ ...base, active: false }), false);
   // 连接中不收起
   assert.equal(shouldAutoCloseDock({ ...base, connecting: true }), false);
+});
+
+test("resolveSelectedSessionId（W11）：开第 2 个远程会话在快照落地前绝不回退到第 1 个页签", () => {
+  const s1 = session({ sessionId: 1, host: "10.0.0.1" });
+  const s2 = session({ sessionId: 2, host: "10.0.0.2" });
+
+  // 会话 2 已创建但快照只含 [1]：必须保住 selectedId=2 与 pendingSelectId=2
+  assert.deepEqual(
+    resolveSelectedSessionId({ sessions: [s1], selectedId: 2, pendingSelectId: 2 }),
+    { selectedId: 2, pendingSelectId: 2 },
+  );
+
+  // 快照到达 [1, 2]：锁定到 2 并清空 pendingSelectId
+  assert.deepEqual(
+    resolveSelectedSessionId({ sessions: [s1, s2], selectedId: 2, pendingSelectId: 2 }),
+    { selectedId: 2, pendingSelectId: null },
+  );
+
+  // 正常关闭当前选中会话 2 后无待选：平滑回落到 1
+  assert.deepEqual(
+    resolveSelectedSessionId({ sessions: [s1], selectedId: 2, pendingSelectId: null }),
+    { selectedId: 1, pendingSelectId: null },
+  );
+});
+
+test("filterVisibleRemoteSessions & pruneDismissedSessionIds（W13）：乐观关闭防闪回并自动回收集合", () => {
+  const s1 = session({ sessionId: 1, state: "ready" });
+  const s2 = session({ sessionId: 2, state: "ready" });
+  const s3Closed = session({ sessionId: 3, state: "closed" });
+  const dismissed = new Set<number>([2]);
+
+  // 关闭 RPC 在途期间收到仍含 s2=ready 的旧快照：被 dismissed 挡住不闪回
+  const visible = filterVisibleRemoteSessions([s1, s2, s3Closed], dismissed);
+  assert.deepEqual(
+    visible.map((item) => item.sessionId),
+    [1],
+  );
+
+  // 后端彻底回收 s2 后，dismissed 自动清掉 s2 防止内存累积
+  pruneDismissedSessionIds(dismissed, [s1]);
+  assert.equal(dismissed.has(2), false);
 });

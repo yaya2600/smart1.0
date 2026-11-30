@@ -12,15 +12,25 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use red_cell_common::operator::OperatorMessage;
 use serde_json::{Value, json};
 use smartlink_app::Core;
+use smartlink_core::remote::RemoteSessionInfo;
 use tauri::Emitter;
 use tracing::warn;
 
+use crate::commands::remote_session::RemoteSessionView;
+
 /// 前端会话事件名；必须与 `master/src/lib/events.ts` 的 `AGENT_EVENT` 一致。
 const AGENT_EVENT: &str = "agent:event";
+
+/// 远程会话快照事件名；必须与 `master/src/lib/events.ts` 的 `REMOTE_SESSIONS_EVENT` 一致。
+const REMOTE_SESSIONS_EVENT: &str = "remote:sessions";
+
+/// 后台被动掉线与终态回收的对账周期（秒）；仅在存在远程会话时才运行，空闲零开销。
+const REMOTE_RECONCILE_INTERVAL_SECS: u64 = 5;
 
 /// 平铺回执的 `type` 标签，供前端日志与排查区分事件种类。
 const AGENT_RESPONSE_TYPE: &str = "AgentResponse";
@@ -81,15 +91,33 @@ pub(crate) fn bus_event_payload(message: &OperatorMessage) -> Value {
     })
 }
 
-/// 启动事件桥后台任务：持续订阅 `core.bus` 并逐条 `emit` 到前端。
+/// 把核心快照转成前端 `RemoteSessionInfo` 同构视图列表。
+pub(crate) fn remote_session_views(sessions: &[RemoteSessionInfo]) -> Vec<RemoteSessionView> {
+    sessions
+        .iter()
+        .map(|info| RemoteSessionView {
+            session_id: info.id.get(),
+            protocol: info.protocol.as_str().to_owned(),
+            host: info.host.clone(),
+            port: info.port,
+            title: info.title.clone(),
+            state: info.state.as_str().to_owned(),
+            started_at_ms: info.started_at_ms,
+        })
+        .collect()
+}
+
+/// 启动事件桥后台任务：持续订阅 `core.bus`（`agent:event`）与 `core.remote`（`remote:sessions`）并逐条 `emit` 到前端。
 pub(crate) fn spawn_event_bridge<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: Arc<Core>) {
     let mut receiver = core.bus.subscribe();
+    let app_for_bus = app.clone();
+    let core_for_bus = Arc::clone(&core);
     tauri::async_runtime::spawn(async move {
         loop {
             match receiver.recv().await {
                 Some(message) => {
                     let payload = bus_event_payload(&message);
-                    if let Err(error) = app.emit(AGENT_EVENT, payload) {
+                    if let Err(error) = app_for_bus.emit(AGENT_EVENT, payload) {
                         // 窗口尚未创建或已销毁都会走到这里；桥本身继续工作，
                         // 下一个窗口起来后自然恢复接收。
                         warn!(error = %error, "发送 agent:event 失败");
@@ -101,8 +129,49 @@ pub(crate) fn spawn_event_bridge<R: tauri::Runtime>(app: tauri::AppHandle<R>, co
                     // 因此这里必然是订阅落后：重新订阅，避免一次突发把界面
                     // 更新永久打断。
                     warn!("操作员事件订阅落后，已重新订阅");
-                    receiver = core.bus.subscribe();
+                    receiver = core_for_bus.bus.subscribe();
                 }
+            }
+        }
+    });
+
+    spawn_remote_sessions_bridge(app, core);
+}
+
+/// 远程会话快照推送桥：状态表变更即刻推送，兼顾每 5 秒对账被动掉线与终态回收（无变化不发）。
+fn spawn_remote_sessions_bridge<R: tauri::Runtime>(app: tauri::AppHandle<R>, core: Arc<Core>) {
+    let mut changes = core.remote.subscribe_changes();
+    tauri::async_runtime::spawn(async move {
+        let mut reconcile_tick =
+            tokio::time::interval(Duration::from_secs(REMOTE_RECONCILE_INTERVAL_SECS));
+        // 首拍已在挂载时由前端主动拉取，这里跳过启动瞬间的空 tick。
+        reconcile_tick.tick().await;
+        let mut last_emitted: Option<Vec<RemoteSessionInfo>> = None;
+
+        loop {
+            tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                _ = reconcile_tick.tick() => {
+                    // 空闲无会话时不刷表、不发事件。
+                    if core.remote.count() == 0 && last_emitted.as_ref().is_none_or(Vec::is_empty) {
+                        continue;
+                    }
+                }
+            }
+
+            let snapshot = core.remote_session_snapshot();
+            // 仅当快照真实变化时才推送，避免对账空转或合并变更引起前端无效重渲染。
+            if last_emitted.as_ref() == Some(&snapshot) {
+                continue;
+            }
+            let views = remote_session_views(&snapshot);
+            last_emitted = Some(snapshot);
+            if let Err(error) = app.emit(REMOTE_SESSIONS_EVENT, &views) {
+                warn!(error = %error, "发送 remote:sessions 失败");
             }
         }
     });
@@ -198,5 +267,26 @@ mod tests {
         assert_eq!(payload["Head"]["Event"], json!(0x7));
         assert_eq!(payload["Body"]["SubEvent"], json!(0x5));
         assert_eq!(payload["Body"]["Info"]["Marked"], json!("Dead"));
+    }
+
+    /// `remote_session_views` 必须产出与前端 `RemoteSessionInfo` 严格一致的 camelCase 字段。
+    #[test]
+    fn remote_session_views_serialize_camel_case_contract() {
+        use smartlink_core::remote::{RemoteProtocol, RemoteSessionId, SessionState};
+
+        let views = remote_session_views(&[RemoteSessionInfo {
+            id: RemoteSessionId(7),
+            protocol: RemoteProtocol::Ssh,
+            host: "10.0.0.9".to_owned(),
+            port: 22,
+            title: "prod".to_owned(),
+            state: SessionState::Ready,
+            started_at_ms: 1_700_000_000_000,
+        }]);
+        let value = serde_json::to_value(&views).expect("serialize views");
+        assert_eq!(value[0]["sessionId"], json!(7));
+        assert_eq!(value[0]["protocol"], json!("ssh"));
+        assert_eq!(value[0]["state"], json!("ready"));
+        assert_eq!(value[0]["startedAtMs"], json!(1_700_000_000_000u64));
     }
 }

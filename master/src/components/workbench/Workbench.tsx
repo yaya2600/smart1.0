@@ -13,6 +13,7 @@ import {
   SESSION_STATE_TEXT,
   clampSubTab,
   parseWorkbenchTabKey,
+  resolveSelectedSessionId,
   sessionLabel,
   shouldAutoCloseDock,
   subTabsFor,
@@ -82,6 +83,8 @@ export function Workbench({
   const { sessions, synced, close, refresh } = useRemoteSessions();
   const showToast = useToast();
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  // 等待快照落地的新建会话 id（W11）：在 remote:sessions 推来之前保住选中态，不被回退到 sessions[0]。
+  const [pendingSelectId, setPendingSelectId] = useState<number | null>(null);
   // 用户最近选的二级标签：切到别的会话再切回来时按协议夹取，能恢复同协议下的原视图。
   const [subChoice, setSubChoice] = useState<SubTabId | null>(null);
   // 已消费的待选 id：initialTab 之后单独变化时不能再重置二级标签，只有新会话才落点。
@@ -95,24 +98,21 @@ export function Workbench({
     }
     if (consumedRef.current === sessionId) return;
     consumedRef.current = sessionId;
+    setPendingSelectId(sessionId);
     setSelectedId(sessionId);
     // 右键「文件管理」建 SSH 会话时直接落文件页；RDP 没有二级标签，clamp 会兜底成 null。
     setSubChoice(initialTab === "sftp" ? "files" : "terminal");
-    // 立刻拉一份最新快照，不等 1 秒轮询，避免重开会话时先看到空列表。
+    // 兜底拉一次快照，防极端情况下事件先于订阅到达。
     void refresh();
     onConsumed();
   }, [sessionId, initialTab, onConsumed, refresh]);
 
-  // 会话被关掉或首份快照回来时，选中态落到第一条；否则所有视图都 display:none 会空出一帧。
+  // 会话被关掉或新快照回来时收敛选中态；若 pendingSelectId 尚未落地则保住选中态（W11）。
   useEffect(() => {
-    if (sessions.length === 0) {
-      if (selectedId !== null) setSelectedId(null);
-      return;
-    }
-    if (selectedId === null || !sessions.some((s) => s.sessionId === selectedId)) {
-      setSelectedId(sessions[0].sessionId);
-    }
-  }, [sessions, selectedId]);
+    const resolved = resolveSelectedSessionId({ sessions, selectedId, pendingSelectId });
+    if (resolved.selectedId !== selectedId) setSelectedId(resolved.selectedId);
+    if (resolved.pendingSelectId !== pendingSelectId) setPendingSelectId(resolved.pendingSelectId);
+  }, [sessions, selectedId, pendingSelectId]);
 
   const selected = sessions.find((s) => s.sessionId === selectedId) ?? sessions[0] ?? null;
   const activeAgent = agentTab === null ? null : (agentTabs.find((item) => item.id === agentTab) ?? null);
@@ -147,32 +147,20 @@ export function Workbench({
     [agentTabs, sessions],
   );
 
-  // 只有「本次打开周期内曾经出现过标签」之后，空快照才允许收起会话坞；
-  // 会话坞隐藏（!active）时必须复位，否则全关后再开新远程会话会在首轮快照返回前被立刻关掉。
-  const hadTabRef = useRef(false);
-  useEffect(() => {
-    if (!active) {
-      hadTabRef.current = false;
-      return;
-    }
-    if (tabs.length > 0) hadTabRef.current = true;
-  }, [active, tabs.length]);
-
-  // 标签全部关掉且不在连接中：收起会话坞，不留一块空舞台
+  // 标签全部关掉且不在连接/待选中：收起会话坞，不留一块空舞台（无 hadTabRef 竞态）
   useEffect(() => {
     if (
       shouldAutoCloseDock({
         active,
-        hadTab: hadTabRef.current,
         connecting,
         synced,
         tabCount: tabs.length,
-        pendingSessionId: sessionId,
+        pendingSessionId: sessionId ?? pendingSelectId,
       })
     ) {
       onCloseDock();
     }
-  }, [active, connecting, synced, tabs.length, sessionId, onCloseDock]);
+  }, [active, connecting, synced, tabs.length, sessionId, pendingSelectId, onCloseDock]);
 
   // 状态条只放当前选中事实与固定快捷键提示；地址用 host，和列表口径一致。
   const status = useMemo<WorkbenchStatus>(
@@ -196,6 +184,8 @@ export function Workbench({
   const handleSelect = (key: string) => {
     const parsed = parseWorkbenchTabKey(key);
     if (parsed === null) return;
+    // 用户显式切换标签时放弃先前的待选目标，始终以用户最新点击为准。
+    setPendingSelectId(null);
     if (parsed.kind === "agent") {
       onSelectAgentTab(parsed.id);
       return;
@@ -213,6 +203,7 @@ export function Workbench({
       onCloseAgentTab(parsed.id);
       return;
     }
+    if (pendingSelectId === parsed.sessionId) setPendingSelectId(null);
     void close(parsed.sessionId).catch((cause: unknown) => {
       showToast(`关闭会话失败：${remoteErrorText(cause)}`, "error");
     });

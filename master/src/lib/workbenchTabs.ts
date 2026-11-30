@@ -142,26 +142,73 @@ export function resolveAgentTabAfterClose(
 export interface AutoCloseDockInput {
   /** 会话坞当前是否打开可见；隐藏态不应重复触发收起 */
   active: boolean;
-  /** 本次打开周期内是否曾经展示过至少一个标签 */
-  hadTab: boolean;
   /** 是否正在建立新连接 */
   connecting: boolean;
   /** 远程会话首份快照是否已同步回来 */
   synced: boolean;
   /** 当前一级标签总数（Agent + 远程会话） */
   tabCount: number;
-  /** 是否有尚未消费的新建远程会话 id */
+  /** 是否有尚未消费或仍在等待快照落地的新建远程会话 id */
   pendingSessionId: number | null;
 }
 
-/** 仅当本次打开周期见过标签、现在已无任何标签且不在建连/待选状态时自动收起会话坞。 */
+/** 仅当活跃、已同步、非建连、无待选会话且零标签时自动收起会话坞。 */
 export function shouldAutoCloseDock(input: AutoCloseDockInput): boolean {
   return (
     input.active &&
-    input.hadTab &&
     !input.connecting &&
     input.synced &&
     input.tabCount === 0 &&
     input.pendingSessionId === null
   );
+}
+
+/** 过滤远程会话快照：排除后端 `closed` 墓碑与前端已乐观关闭的会话（W13）。 */
+export function filterVisibleRemoteSessions(
+  snapshot: readonly RemoteSessionInfo[],
+  dismissed: ReadonlySet<number>,
+): RemoteSessionInfo[] {
+  return snapshot.filter(
+    (session) => session.state !== "closed" && !dismissed.has(session.sessionId),
+  );
+}
+
+/** 回收已被后端彻底移出快照的已关闭 id，防止 `dismissed` 集合无限增长。 */
+export function pruneDismissedSessionIds(
+  dismissed: Set<number>,
+  snapshot: readonly RemoteSessionInfo[],
+): void {
+  if (dismissed.size === 0) return;
+  const present = new Set(snapshot.map((session) => session.sessionId));
+  for (const id of dismissed) {
+    if (!present.has(id)) dismissed.delete(id);
+  }
+}
+
+/**
+ * 远程会话选中态收敛（W11）。
+ *
+ * 当刚建好的新会话 `pendingSelectId` 尚未出现在本轮快照中时，绝不把 `selectedId`
+ * 退回 `sessions[0]`，否则开第 2 个远程会话后会瞬间被拉回第 1 个页签；
+ * 待快照包含 `pendingSelectId` 后锁定该页签并清空待选态。
+ */
+export function resolveSelectedSessionId(input: {
+  sessions: readonly RemoteSessionInfo[];
+  selectedId: number | null;
+  pendingSelectId: number | null;
+}): { selectedId: number | null; pendingSelectId: number | null } {
+  const { sessions, selectedId, pendingSelectId } = input;
+  if (pendingSelectId !== null) {
+    if (sessions.some((session) => session.sessionId === pendingSelectId)) {
+      return { selectedId: pendingSelectId, pendingSelectId: null };
+    }
+    return { selectedId: pendingSelectId, pendingSelectId };
+  }
+  if (sessions.length === 0) {
+    return { selectedId: null, pendingSelectId: null };
+  }
+  if (selectedId !== null && sessions.some((session) => session.sessionId === selectedId)) {
+    return { selectedId, pendingSelectId: null };
+  }
+  return { selectedId: sessions[0].sessionId, pendingSelectId: null };
 }
