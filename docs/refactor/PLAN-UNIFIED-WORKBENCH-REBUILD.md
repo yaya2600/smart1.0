@@ -146,8 +146,8 @@
    - `DownloadTracker` / `filesystem/download.rs` / `transfer/control.rs` 已修并发超限/取消/`Remove` 清理 `.part`、`start` 循环排空防 TOCTOU 与 `append` 校验 `spool_path` 一致性（`C4`）；
    - `master/src-tauri/src/local_fs.rs` 全部 5 个本地文件命令已迁入 `spawn_blocking`（`P2-2`）；
    - `OverviewActivity` / `useDockController` / `overview/index.tsx` / `useOverviewData` / `emptyStateContent` / `useRowActions` 已修挂载重写 `localStorage`、筛选隐藏置顶目标、关坞清理 `connectedTargetId`、加载空态误判与双击锁（`W18`）。
-3. **WP-4.3 · C2 屏幕页视觉与状态条对齐**
-   - 接入 WP-1.4 推流，工具栏/状态条与 RDP 统一视觉控件规范。
+3. **WP-4.3 · ✅ 已完成（2026-11-30 · 达成里程碑 M5）· C2 屏幕页视觉与状态条对齐**
+   - `ScreenHeader.tsx`、`ScreenStage.tsx`、`ScreenFooter.tsx` 与 `Screen.tsx` 已统一至 shadcn/ui `Button` + Lucide 图标规格与等宽数字状态条，移除裸 HTML 错误重连按钮并同步推流注释。
 
 ---
 

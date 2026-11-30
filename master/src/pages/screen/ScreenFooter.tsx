@@ -26,7 +26,7 @@ export interface ScreenFooterProps {
  */
 export function ScreenFooter({ codec, decodeText, stats, firstFrameText }: ScreenFooterProps) {
   return (
-    <div className="screen-foot">
+    <div className="screen-foot tabular-nums">
       <span>
         编码 <span className="mono">{codec ?? "--"}</span>
         <span className="screen-foot-weak"> / 解码 {decodeText}</span>

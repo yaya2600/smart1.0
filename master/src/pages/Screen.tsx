@@ -3,7 +3,7 @@
 //! 结构与交互终端页共用同一套 panel 语言（panel-head + 舞台 + 底栏），
 //! 只有中间舞台从「滚动文本」换成「canvas 画面」。
 //!
-//! 数据链路：useScreenStream()（定时拉取 screen_frame 单帧）→ WebCodecs 解码
+//! 数据链路：useScreenStream()（经 Tauri Channel 实时推送屏幕帧）→ WebCodecs 解码
 //! → 把每一帧 drawImage 到 canvas 后立刻 close() 释放显存。
 //! 输入链路：useScreenInput() 把画布上的鼠标与整页键盘编码成 2600 批次下发。
 //! 截图链路：useScreenSnapshot() 下发 2510 并轮询 loot 取回单张原图。

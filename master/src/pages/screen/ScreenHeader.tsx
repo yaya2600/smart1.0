@@ -1,8 +1,17 @@
-//! 屏幕页头部：标题、状态角标与全部动作按钮。
+//! 屏幕页头部（WP-4.3 视觉对齐）：标题、状态角标与全部动作按钮，统一 shadcn/ui + Lucide 图标规格。
 //!
 //! 只做展示：所有可用性判断（在线、能推流、能注入、正在抓图）都由页面
 //! 算好后以布尔值传入，这里不重复推导，避免两处规则漂移。
 
+import {
+  Camera,
+  ClipboardCopy,
+  ClipboardPaste,
+  Download,
+  KeyRound,
+  MousePointer2,
+  RotateCw,
+} from "lucide-react";
 import type { ScreenStreamStatus } from "../../lib/useScreenStream";
 import { Button } from "../../components/ui/button";
 import { IconMonitor } from "../../components/icons";
@@ -83,7 +92,7 @@ export function ScreenHeader({
     <div className="panel-head">
       <div className="panel-title-group">
         <span className="panel-title">
-          <IconMonitor className="i-14" /> 屏幕监控 / 截图
+          <IconMonitor className="i-14" /> 桌面监控
         </span>
         <span className={`screen-status ${tone.tone}`}>{tone.text}</span>
         {controlling ? (
@@ -99,48 +108,9 @@ export function ScreenHeader({
       </div>
       <div className="panel-actions">
         <Button
-          variant="ghost"
+          size="sm"
+          variant={controlling ? "danger-soft" : "soft"}
           type="button"
-          disabled={!agentId || !targetKnown || targetOffline || capturing}
-          onClick={onCapture}
-          title="下发 2510 单张截图；需要目标有图形桌面（X11 / Wayland / Xvfb）"
-        >
-          {capturing ? "抓取中…" : "抓取截图"}
-        </Button>
-        <Button
-          variant="ghost"
-          type="button"
-          disabled={!canClipboard || clipboardBusy}
-          onClick={onReadClipboard}
-          title={
-            canClipboard
-              ? "下发 2610 Get，读取目标当前纯文本剪切板"
-              : "仅 Specter / Phantom 支持 2610，且目标必须在线"
-          }
-        >
-          {clipboardBusy ? "读取中…" : "读剪切板"}
-        </Button>
-        <Button
-          variant="ghost"
-          type="button"
-          disabled={!canClipboard || clipboardBusy}
-          onClick={onOpenClipboard}
-          title={
-            canClipboard
-              ? "下发 2610 Set；Linux 仅 X11 会话可写，且只保持 30 秒"
-              : "仅 Specter / Phantom 支持 2610，且目标必须在线"
-          }
-        >
-          写剪切板
-        </Button>
-        {hasSnapshot ? (
-          <Button variant="ghost" type="button" onClick={onSave} title="保存原图到系统下载目录">
-            保存图片
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          variant={controlling ? "danger-soft" : "ghost"}
           disabled={!targetCanControl}
           onClick={onToggleControl}
           title={
@@ -151,18 +121,76 @@ export function ScreenHeader({
               : "仅 Specter / Phantom 支持键鼠注入，且目标必须在线"
           }
         >
+          <MousePointer2 className="size-3.5" />
           {controlling ? "停止控制" : "开启控制"}
         </Button>
         <Button
+          size="sm"
+          variant="ghost"
+          type="button"
+          disabled={!agentId || !targetKnown || targetOffline || capturing}
+          onClick={onCapture}
+          title="下发 2510 单张截图；需要目标有图形桌面（X11 / Wayland / Xvfb）"
+        >
+          <Camera className="size-3.5" />
+          {capturing ? "抓取中…" : "截图"}
+        </Button>
+        {hasSnapshot ? (
+          <Button size="sm" variant="soft" type="button" onClick={onSave} title="保存原图到系统下载目录">
+            <Download className="size-3.5" />
+            保存图片
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant="ghost"
+          type="button"
+          disabled={!canClipboard || clipboardBusy}
+          onClick={onReadClipboard}
+          title={
+            canClipboard
+              ? "下发 2610 Get，读取目标当前纯文本剪切板"
+              : "仅 Specter / Phantom 支持 2610，且目标必须在线"
+          }
+        >
+          <ClipboardCopy className="size-3.5" />
+          {clipboardBusy ? "读取中…" : "读剪切板"}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          type="button"
+          disabled={!canClipboard || clipboardBusy}
+          onClick={onOpenClipboard}
+          title={
+            canClipboard
+              ? "下发 2610 Set；Linux 仅 X11 会话可写，且只保持 30 秒"
+              : "仅 Specter / Phantom 支持 2610，且目标必须在线"
+          }
+        >
+          <ClipboardPaste className="size-3.5" />
+          写剪切板
+        </Button>
+        <Button
+          size="sm"
           variant="ghost"
           type="button"
           disabled={targetBlocked || status !== "streaming"}
           onClick={onKeyframe}
           title="请求 agent 立即补一个关键帧（IDR）；命令只登记请求，由屏幕 UDP 循环下一拍发出"
         >
-          请求关键帧
+          <KeyRound className="size-3.5" />
+          关键帧
         </Button>
-        <Button variant="ghost" type="button" disabled={!agentId || targetBlocked} onClick={onRestart}>
+        <Button
+          size="sm"
+          variant="ghost"
+          type="button"
+          disabled={!agentId || targetBlocked}
+          onClick={onRestart}
+          title="重新挂接屏幕推送通道"
+        >
+          <RotateCw className="size-3.5" />
           重连
         </Button>
       </div>

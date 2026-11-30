@@ -6,9 +6,11 @@
 //! 进入截图态只做 `visibility: hidden`，不卸载。
 
 import type { RefObject } from "react";
+import { RotateCw } from "lucide-react";
+import { Button } from "../../components/ui/button";
 import type { ScreenStreamStatus } from "../../lib/useScreenStream";
 import type { SnapshotState } from "../../lib/screenSnapshot";
-import { IconClose, IconWarning } from "../../components/icons";
+import { IconWarning } from "../../components/icons";
 
 /** 舞台组件的全部入参；只做展示，不持有业务状态。 */
 export interface ScreenStageProps {
@@ -103,15 +105,18 @@ export function ScreenStage({
             <strong>屏幕流中断</strong>
             <p>{error}</p>
           </div>
-          <button
+          <Button
             type="button"
-            className="term-error-close"
-            aria-label="关闭错误提示"
+            variant="soft"
+            size="sm"
+            className="h-7 gap-1 px-2 text-xs"
+            aria-label="重新连接屏幕流"
             onClick={onRestart}
             title="重新连接"
           >
-            <IconClose className="i-12" />
-          </button>
+            <RotateCw className="size-3.5" />
+            重连
+          </Button>
         </div>
       ) : null}
     </div>
