@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use smartlink_app::Core;
 use smartlink_core::database::TeamserverError;
 use tauri::State;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::ai_budget::{budget_to_json, parse_budget};
 use super::ai_providers::{parse_providers, provider_to_json, string_list, text};
@@ -46,8 +46,8 @@ pub async fn ai_settings_get(state: State<'_, Arc<Core>>) -> Result<Value, Strin
             core.cfg.ai.as_ref().map(|ai| ai.default_provider.clone()).unwrap_or_default()
         });
 
-    // 预算四项：DB 有值优先；否则用启动时生效的配置做底；再否则用默认值。
-    let saved_budget = settings.load_ai_budget().await.map_err(db_error)?;
+    // 预算四项：DB 有值优先；读到坏值时告警回落默认，避免把设置页锁死无法修复（T3）。
+    let saved_budget = load_budget_resilient(&settings).await?;
     let budget = saved_budget
         .or_else(|| core.cfg.ai.as_ref().map(AiBudgetConfig::from_ai))
         .unwrap_or_default();
@@ -92,6 +92,18 @@ pub async fn ai_settings_set(state: State<'_, Arc<Core>>, payload: Value) -> Res
 
     let core = state.inner();
     let settings = core.db.settings();
+
+    // T3：任何写库/删密钥之前先校验预算参数，非法预算直接拒收，绝不留半套配置或误删旧密钥。
+    let parsed_budget = if let Some(raw) = root.get("budget") {
+        let fallback = load_budget_resilient(&settings)
+            .await?
+            .or_else(|| core.cfg.ai.as_ref().map(AiBudgetConfig::from_ai))
+            .unwrap_or_default();
+        Some(parse_budget(Some(raw), &fallback)?)
+    } else {
+        None
+    };
+
     let configs: Vec<AiProviderConfig> = submitted.iter().map(|item| item.config.clone()).collect();
 
     // 先写非秘密字段：即使随后写密钥失败，下次保存也会整体覆盖，不会留下半套配置。
@@ -123,16 +135,9 @@ pub async fn ai_settings_set(state: State<'_, Arc<Core>>, payload: Value) -> Res
         settings.delete_ai_secret(id).await.map_err(db_error)?;
     }
 
-    // 预算四项最后写：单项缺失沿用当前生效值，整个字段缺失则完全不动库。
-    let budget_saved = if let Some(raw) = root.get("budget") {
-        let fallback = settings
-            .load_ai_budget()
-            .await
-            .map_err(db_error)?
-            .or_else(|| core.cfg.ai.as_ref().map(AiBudgetConfig::from_ai))
-            .unwrap_or_default();
-        let budget = parse_budget(Some(raw), &fallback)?;
-        settings.save_ai_budget(&budget).await.map_err(db_error)?;
+    // 预算参数已在前置阶段校验通过，这里只做落库。
+    let budget_saved = if let Some(budget) = parsed_budget.as_ref() {
+        settings.save_ai_budget(budget).await.map_err(db_error)?;
         true
     } else {
         false
@@ -155,6 +160,28 @@ fn tail4(secret: &str) -> String {
     chars[start..].iter().collect()
 }
 
+/// 容错读取预算设置（T3）：持久化坏值只打 `warn!` 并返回 `None` 回落默认值，
+/// 保证设置页始终可打开并覆盖修复；真实 SQLite I/O 故障仍按错误透传。
+async fn load_budget_resilient(
+    settings: &smartlink_core::database::SettingsRepository,
+) -> Result<Option<AiBudgetConfig>, String> {
+    classify_budget_load(settings.load_ai_budget().await)
+}
+
+/// 将预算读取结果映射为容错返回值，便于单测直接验证 T3 降级语义。
+fn classify_budget_load(
+    result: Result<Option<AiBudgetConfig>, TeamserverError>,
+) -> Result<Option<AiBudgetConfig>, String> {
+    match result {
+        Ok(budget) => Ok(budget),
+        Err(TeamserverError::InvalidPersistedValue { field, message }) => {
+            warn!(%field, %message, "读取持久化 AI 预算遇到非法值，回落默认值以允许界面修复");
+            Ok(None)
+        }
+        Err(other) => Err(db_error(other)),
+    }
+}
+
 /// 数据库错误统一前缀，便于前端区分“参数错”与“存储失败”。
 fn db_error(error: TeamserverError) -> String {
     format!("DATABASE: 读写本地设置失败：{error}")
@@ -171,5 +198,30 @@ mod tests {
         assert_eq!(tail4("sk-1234567890"), "7890");
         assert_eq!(tail4("abc"), "abc");
         assert_eq!(tail4(""), "");
+    }
+
+    /// T3：持久化预算出现坏值时应降级返回 `Ok(None)` 而非把设置页锁死。
+    #[test]
+    fn classify_budget_load_recovers_from_invalid_persisted_value() {
+        let corrupt = Err(TeamserverError::InvalidPersistedValue {
+            field: "ai.budget.tier",
+            message: "unknown tier".to_owned(),
+        });
+        assert_eq!(classify_budget_load(corrupt), Ok(None));
+    }
+
+    /// T3：合法预算原样保留，非校验类数据库故障继续报错透传。
+    #[test]
+    fn classify_budget_load_preserves_valid_and_propagates_other_errors() {
+        let default_budget = AiBudgetConfig::default();
+        assert_eq!(
+            classify_budget_load(Ok(Some(default_budget.clone()))),
+            Ok(Some(default_budget))
+        );
+        let other = Err(TeamserverError::InvalidDatabasePath {
+            path: std::path::PathBuf::from("broken.sqlite"),
+        });
+        let err = classify_budget_load(other).expect_err("真实存储错误必须透传");
+        assert!(err.starts_with("DATABASE:"));
     }
 }

@@ -117,8 +117,9 @@
 2. **WP-2.2 · ✅ 已完成（2026-11-30）· AI 面板隐藏不卸载 + 240/380/全屏切换 + 工具结果一键跳会话**
    - 保持默认 `240px`，新增 `380px` 舒适档一键切换按钮（`panel.ts` `nextAiPanelWidth` + `Dock.tsx`）；收起改为 `display: none` 保留草稿、滚动位置与轨迹展开态；
    - `ToolTrail.tsx` 新增 `extractToolSessionTarget` 与「切到会话」按钮（经 `toolJumpTarget.ts` 跨路由跳回首页工作台并聚焦目标 Agent / SSH / RDP 会话）。
-3. **WP-2.3 · 后端按焦点动态裁剪 AI 工具集 + 预算设置先验后写**（吸收 `T3`）
-   - 新增 `ToolScope` 与 `infer_tool_scope` / `definitions_for_scope`；`ai_settings_set` 先校验 `parse_budget` 再落库，启动/读取遇坏值告警回落默认值不崩溃。
+3. **WP-2.3 · ✅ 已完成（2026-11-30 · 达成里程碑 M3）· 后端按焦点动态裁剪 AI 工具集 + 预算设置先验后写**（吸收 `T3`）
+   - `core/src/ai/tools/mod.rs` 已新增 `ToolScope`、`infer_tool_scope`、`definitions_for_scope`，并接入 `agent_loop.rs` 与 `run.rs`（单一协议焦点下裁掉无关协议工具、指令跨协议提及自动放宽 `Full`，执行层全量兜底）；
+   - `master/src-tauri/src/commands/ai_settings.rs` 已改为先校验 `parse_budget` 再落库/删密钥，且 `ai_settings_get` 与 `app/src/core/boot/mod.rs` 遇 `InvalidPersistedValue` 告警回落默认不锁死（`T3`）。
 
 ---
 

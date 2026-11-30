@@ -78,6 +78,8 @@ pub struct LoopConfig {
     ///
     /// 由 run 启动时从服务端状态克隆进来，按 Arc 语义共享连接池。
     pub memory: Option<MemoryStore>,
+    /// 本轮暴露给模型的工具裁剪域（WP-2.3）；默认全量。
+    pub tool_scope: tools::ToolScope,
 }
 
 impl Default for LoopConfig {
@@ -101,6 +103,7 @@ impl Default for LoopConfig {
             vision: false,
             run_id: String::new(),
             memory: None,
+            tool_scope: tools::ToolScope::Full,
         }
     }
 }
@@ -228,7 +231,14 @@ pub async fn run_loop(
     handle: &RunHandle,
     operator: &str,
 ) -> Result<LoopOutcome, LoopError> {
-    let definitions = tools::definitions();
+    let definitions = tools::definitions_for_scope(config.tool_scope);
+    info!(
+        target: AI_LOG_TARGET,
+        run_id = %config.run_id,
+        tool_scope = config.tool_scope.as_str(),
+        tool_count = definitions.len(),
+        "AI 模型循环已装载按域裁剪的工具清单"
+    );
     // 外部 MCP 工具挂在进程内共享中枢上：单用户单进程只初始化一份，
     // 这里取到的 Arc 与 tools::definitions() 合并工具清单时用的是同一份。
     // 未初始化时传 None，mcp__ 调用会明确报不可用。

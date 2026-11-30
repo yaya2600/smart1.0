@@ -291,10 +291,22 @@ async fn apply_saved_ai_settings(
     let settings = database.settings();
 
     // 预算先落：即便下面因为没有供应商而提前返回，用户改过的档位与上限也已经生效。
-    if let Some(budget) = settings.load_ai_budget().await.map_err(BootError::Database)? {
-        let ai =
-            profile.ai.get_or_insert_with(|| AiConfig::from_providers(Vec::new(), String::new()));
-        budget.apply_to(ai);
+    // T3：遇到非法持久化值只告警并回落默认，绝不让单个坏配置锁死进程启动。
+    match settings.load_ai_budget().await {
+        Ok(Some(budget)) => {
+            let ai = profile
+                .ai
+                .get_or_insert_with(|| AiConfig::from_providers(Vec::new(), String::new()));
+            budget.apply_to(ai);
+        }
+        Ok(None) => {}
+        Err(smartlink_core::database::TeamserverError::InvalidPersistedValue {
+            field,
+            message,
+        }) => {
+            tracing::warn!(%field, %message, "启动读取 AI 预算遇到非法持久化值，回落默认预算");
+        }
+        Err(error) => return Err(BootError::Database(error)),
     }
 
     let Some(providers) = settings.load_ai_providers().await.map_err(BootError::Database)? else {

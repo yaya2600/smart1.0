@@ -2412,6 +2412,7 @@ async fn drive(
     let round_start = messages.len();
     messages.push(ChatMessage::user_text(instruction.clone()));
 
+    let tool_scope = derive_tool_scope(&attached_context, &instruction);
     let loop_config = LoopConfig {
         max_rounds: config.max_tool_rounds,
         max_context_tokens: config.max_context_tokens,
@@ -2428,6 +2429,7 @@ async fn drive(
         vision: provider.capabilities().vision,
         run_id: run_id.clone(),
         memory: memory_store,
+        tool_scope,
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(
@@ -2905,6 +2907,28 @@ fn normalize_agent_value(value: &Value) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+/// 从界面附着上下文与用户指令推导本轮 AI 工具裁剪域（WP-2.3）。
+///
+/// 优先取 `payload.protocol`（由工作台焦点仓库结构化填入 `"agent"` / `"ssh"` / `"rdp"`）；
+/// 若缺失则按 `kind == "session"` 回落为 `"agent"`，其余无法判定时交由 [`tools::infer_tool_scope`]
+/// 自动回退为 [`tools::ToolScope::Full`]。
+fn derive_tool_scope(
+    attached_context: &[AttachedContext],
+    instruction: &str,
+) -> crate::ai::tools::ToolScope {
+    let protocols: Vec<&str> = attached_context
+        .iter()
+        .map(|item| {
+            item.payload
+                .as_ref()
+                .and_then(|v| v.get("protocol"))
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| if item.kind == "session" { "agent" } else { "" })
+        })
+        .collect();
+    crate::ai::tools::infer_tool_scope(&protocols, instruction)
 }
 
 /// 把界面选中对象渲染成一段 system 前缀。
