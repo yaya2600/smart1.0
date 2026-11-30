@@ -111,8 +111,9 @@
 
 ## 阶段 3：WP-2 工作台焦点打通 AI 副驾 + 动态工具裁剪（3 刀）
 
-1. **WP-2.1 · 统一工作台焦点 Store + `AgentPane` 透传 `active`**（吸收 `W17`）
-   - 新增 `workbenchFocusStore.ts`，同步 Agent / SSH / RDP 当前焦点到 `AiPanel`；补 `FileBrowser`/`ProcessPanel` 的 `active` 门禁防止后台抢改 AI 上下文。
+1. **WP-2.1 · ✅ 已完成（2026-11-30）· 统一工作台焦点 Store + `AgentPane` 透传 `active`**（吸收 `W17`）
+   - 新增 `workbenchFocusStore.ts`（含单测 `workbenchFocusStore.test.ts`），`Workbench.tsx` 实时同步当前 Agent / SSH / RDP 焦点至 `AiPanel` 上下文 chip（携带结构化 `protocol`/`agentId`/`sessionId`）；
+   - `AgentPane.tsx` 已向 `FileBrowser` 与 `ProcessPanel` 透传 `active`，`FileBrowser` 仅在 `active` 时上报选中文件，根除后台页签抢改 AI 上下文（`W17`）。
 2. **WP-2.2 · AI 面板隐藏不卸载 + 240/380/全屏切换 + 工具结果一键跳会话**
    - 保持默认 `240px`，加 `380px` 舒适档与全屏切换；收起改 `display: none` 保留草稿与滚动；`ToolTrail` 命中会话标识提供「切到会话」按钮。
 3. **WP-2.3 · 后端按焦点动态裁剪 AI 工具集 + 预算设置先验后写**（吸收 `T3`）

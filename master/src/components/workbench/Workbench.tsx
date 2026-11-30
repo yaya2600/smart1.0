@@ -21,6 +21,7 @@ import {
   type SubTabId,
 } from "../../lib/workbenchTabs";
 import type { ScreenUdpEndpoint } from "../../lib/screenStreamCommand";
+import { setWorkbenchFocus } from "../../lib/workbenchFocusStore";
 import { AgentPane } from "./AgentPane";
 import { SessionShell } from "./SessionShell";
 import type { WorkbenchTab } from "./SessionToolbar";
@@ -161,6 +162,45 @@ export function Workbench({
       onCloseDock();
     }
   }, [active, connecting, synced, tabs.length, sessionId, pendingSelectId, onCloseDock]);
+
+  // 同步当前工作台焦点到 workbenchFocusStore，供右侧 AI 副驾驶与动态工具裁剪消费（WP-2.1）。
+  useEffect(() => {
+    if (!active) {
+      setWorkbenchFocus({ kind: "none" });
+      return;
+    }
+    if (activeAgent !== null) {
+      setWorkbenchFocus({
+        kind: "agent",
+        agentId: activeAgent.id,
+        host: activeAgent.host,
+        subTab: clampSubTab("agent", agentSub) ?? "terminal",
+      });
+      return;
+    }
+    if (selected !== null) {
+      if (selected.protocol === "ssh") {
+        setWorkbenchFocus({
+          kind: "ssh",
+          sessionId: selected.sessionId,
+          host: selected.host,
+          port: selected.port,
+          subTab: clampSubTab("ssh", subChoice),
+        });
+      } else {
+        setWorkbenchFocus({
+          kind: "rdp",
+          sessionId: selected.sessionId,
+          host: selected.host,
+          port: selected.port,
+        });
+      }
+      return;
+    }
+    setWorkbenchFocus({ kind: "none" });
+  }, [active, activeAgent, agentSub, selected, subChoice]);
+
+  useEffect(() => () => setWorkbenchFocus({ kind: "none" }), []);
 
   // 状态条只放当前选中事实与固定快捷键提示；地址用 host，和列表口径一致。
   const status = useMemo<WorkbenchStatus>(

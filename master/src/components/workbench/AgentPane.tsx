@@ -59,9 +59,9 @@ export function AgentPane({ agent, subTab, screenUdpEndpoint, active }: AgentPan
             ) : sub === "screen" ? (
               <Screen agentId={agent.id} screenUdpEndpoint={screenUdpEndpoint} active={visible} />
             ) : sub === "files" ? (
-              <FileBrowser agentId={agent.id} />
+              <FileBrowser agentId={agent.id} active={visible} />
             ) : (
-              <ProcessPanel agentId={agent.id} host={agent.host} />
+              <ProcessPanel agentId={agent.id} host={agent.host} active={visible} />
             )}
           </div>
         );

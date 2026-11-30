@@ -30,10 +30,12 @@ export interface ProcessPanelProps {
   agentId: string;
   /** 主机名，用于标题副文案 */
   host: string;
+  /** 工作台内是否当前可见（W17） */
+  active?: boolean;
 }
 
 /** 进程面板。挂载即下发任务，卸载后不再写状态。 */
-export function ProcessPanel({ agentId, host }: ProcessPanelProps) {
+export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps) {
   // 当前解析出的进程行；null 表示尚未成功返回
   const [rows, setRows] = useState<ProcessRow[] | null>(null);
   // 请求错误文案；超时、HTTP 错误都统一翻译成中文
@@ -71,7 +73,7 @@ export function ProcessPanel({ agentId, host }: ProcessPanelProps) {
   const reload = () => setReloadToken((value) => value + 1);
 
   return (
-    <section className="process-panel is-embedded" aria-busy={loading}>
+    <section className="process-panel is-embedded" aria-busy={loading} data-active={active ? "1" : "0"}>
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">

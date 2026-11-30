@@ -19,10 +19,12 @@ import { useRemotePane } from "./useRemotePane.ts";
 export interface FileBrowserProps {
   /** 目标 agent id（由工作台一级标签固定）。 */
   agentId: string;
+  /** 工作台内是否当前可见；隐藏时不上报选中文件到 AI 上下文（W17）。 */
+  active?: boolean;
 }
 
 /** 文件浏览主视图。 */
-export function FileBrowser({ agentId }: FileBrowserProps) {
+export function FileBrowser({ agentId, active = true }: FileBrowserProps) {
   const { sessions, error: sessionsError } = useSessions();
   const remoteOs = useMemo(() => sessions.find((row) => row.id === agentId)?.os ?? "", [agentId, sessions]);
 
@@ -53,7 +55,8 @@ export function FileBrowser({ agentId }: FileBrowserProps) {
         : null;
 
   useEffect(() => {
-    if (!contextFile) return;
+    // 隐藏标签绝不抢改 AI 副驾驶的选中文件上下文（W17）。
+    if (!active || !contextFile) return;
     // detail 形状以 AiPanel/context.ts 的接收端为准：{ kind, label, payload? }；
     // 只有 kind 取 "file" 才会落到「选中文件」那一格。
     window.dispatchEvent(
@@ -61,7 +64,7 @@ export function FileBrowser({ agentId }: FileBrowserProps) {
         detail: { kind: "file", label: contextFile.label, payload: { path: contextFile.path } },
       }),
     );
-  }, [contextFile?.label, contextFile?.path]);
+  }, [active, contextFile?.label, contextFile?.path]);
 
   const transfer = useFileTransfer({
     agentId,

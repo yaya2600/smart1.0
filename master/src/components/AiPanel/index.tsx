@@ -11,7 +11,7 @@
 //! B13 边界：面板不提供主题切换、插件、远程目标、日志级别与审计开关；
 //! 这些能力属于系统设置页，不在 AI 面板内重复实现。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "./panel.css";
 import { ensureAiChatStarted } from "../../lib/aiChatStore";
 import {
@@ -21,6 +21,12 @@ import {
   loadAiPanelState,
   saveAiPanelState,
 } from "../../lib/panel";
+import {
+  focusToAttachedContext,
+  getWorkbenchFocus,
+  subscribeWorkbenchFocus,
+  workbenchFocusKey,
+} from "../../lib/workbenchFocusStore";
 import { ActivityStrip } from "./ActivityStrip.tsx";
 import { isAiContextKind, type AiContextKind, type AttachedContextItem } from "./context.ts";
 import { Dock, type PanelTab } from "./Dock.tsx";
@@ -46,6 +52,16 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
   const [state, setState] = useState(loadAiPanelState);
   const [activeTab, setActiveTab] = useState<PanelTab>("chat");
   const [contextItems, setContextItems] = useState<AttachedContextItem[]>([]);
+  // 订阅工作台当前焦点（WP-2.1）；用户手动叉掉当前焦点时按焦点键临时隐藏，切新焦点后自动恢复。
+  const workbenchFocus = useSyncExternalStore(
+    subscribeWorkbenchFocus,
+    getWorkbenchFocus,
+    getWorkbenchFocus,
+  );
+  const focusKey = workbenchFocusKey(workbenchFocus);
+  const [dismissedFocusKey, setDismissedFocusKey] = useState<string | null>(null);
+  const focusKeyRef = useRef(focusKey);
+  focusKeyRef.current = focusKey;
 
   // 拖拽锚点；null 表示当前没有在拖。
   const resizeAnchor = useRef<ResizeAnchor | null>(null);
@@ -69,6 +85,10 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
       if (record.kind === "log") return;
       const kind = record.kind as AiContextKind;
       const label = record.label.trim();
+      // 用户手动叉掉 session / remote chip 时，同步记住当前焦点键避免立刻又冒出来。
+      if (label.length === 0 && (kind === "session" || kind === "remote")) {
+        setDismissedFocusKey(focusKeyRef.current);
+      }
       setContextItems((prev) => {
         // label 为空串是来源页面发出的清除信号：用户取消了多选或列表清空，旧 chip 必须一并消失。
         if (label.length === 0) return prev.filter((existing) => existing.kind !== kind);
@@ -118,6 +138,13 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
     );
   };
 
+  // 把工作台实时焦点与手动选中文件合并；切到新焦点后自动取代旧 session/remote chip。
+  const mergedContextItems = useMemo(() => {
+    const focusChip = dismissedFocusKey === focusKey ? null : focusToAttachedContext(workbenchFocus);
+    const nonFocus = contextItems.filter((item) => item.kind !== "session" && item.kind !== "remote");
+    return focusChip ? [focusChip, ...nonFocus] : contextItems;
+  }, [contextItems, dismissedFocusKey, focusKey, workbenchFocus]);
+
   // 所有 hook 已经跑完，再按开合态整块卸载；关闭后不留任何宽度。
   if (!open) return null;
 
@@ -129,7 +156,7 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
   } else if (effectiveTab === "memory") {
     tabContent = <MemoryPage />;
   } else {
-    tabContent = <AiChatEmbedded attachedContext={contextItems} />;
+    tabContent = <AiChatEmbedded attachedContext={mergedContextItems} />;
   }
 
   return (
