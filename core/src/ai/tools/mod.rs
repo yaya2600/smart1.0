@@ -24,8 +24,6 @@ pub mod api;
 pub mod exec;
 /// `agent_kill`：注销 agent。
 pub mod kill;
-/// `knowledge_search`：本地知识库混合检索（关键词 + 符号 + 向量）。
-pub mod knowledge;
 /// `listener_control`：启动或停止监听器。
 pub mod listener;
 /// memory_search / memory_write / memory_forget：长期记忆读写与遗忘。
@@ -1376,16 +1374,6 @@ pub struct ToolContext<'a> {
     ///
     /// 用借用而不是克隆：工具层不拥有存储，只借用调用方持有的句柄。
     pub memory: Option<&'a super::memory::MemoryStore>,
-    /// 绑定给本 run 的知识库；`None` 表示没接上，工具报 `KNOWLEDGE_UNAVAILABLE`。
-    ///
-    /// 与记忆库一样用借用：知识库句柄由调用方持有，工具层只做只读检索。
-    pub knowledge: Option<&'a crate::ai::kb::store::KnowledgeStore>,
-    /// 会话知识库（主库 `ts_ai_knowledge`）只读视图；混合检索 0 命中时做兜底。
-    ///
-    /// 与 `knowledge` 的区别：`knowledge` 指向独立的 `knowledge.db`（代码/文档
-    /// 混合索引），这里指向主库里的「经验条目」。两者物理隔离，没有显式
-    /// 建索引时前者必然空表，后者才是界面上能看到的那批条目。
-    pub session_knowledge: Option<&'a crate::ai::knowledge::KnowledgeStore>,
     /// 调用方注入的 run_id，作为 `run` 作用域的默认键。
     ///
     /// 模型通常不关心 run_id，让它自己拼只会拼错；由调用方注入更可靠。
@@ -1406,8 +1394,6 @@ impl<'a> ToolContext<'a> {
             screen_reads: std::sync::atomic::AtomicUsize::new(0),
             vision: true,
             memory: None,
-            knowledge: None,
-            session_knowledge: None,
             run_id: "",
             mcp: None,
         }
@@ -1439,28 +1425,6 @@ impl<'a> ToolContext<'a> {
     /// 而不是静默返回空结果——省得模型以为「服务器确实没这个工具」。
     pub fn with_mcp(mut self, mcp: Option<Arc<McpHub>>) -> Self {
         self.mcp = mcp;
-        self
-    }
-
-    /// 绑定本次 run 使用的知识库，返回自身便于链式构造。
-    ///
-    /// 传 `None` 表示本次 run 没有知识库可用，检索工具会明确报错而不是返回空结果。
-    pub fn with_knowledge(
-        mut self,
-        knowledge: Option<&'a crate::ai::kb::store::KnowledgeStore>,
-    ) -> Self {
-        self.knowledge = knowledge;
-        self
-    }
-
-    /// 绑定主库会话知识库，供 `knowledge_search` 在混合索引未命中时兜底。
-    ///
-    /// 传 `None` 表示本次 run 没有主库句柄，兜底路径直接跳过。
-    pub fn with_session_knowledge(
-        mut self,
-        session_knowledge: Option<&'a crate::ai::knowledge::KnowledgeStore>,
-    ) -> Self {
-        self.session_knowledge = session_knowledge;
         self
     }
 }
@@ -1496,9 +1460,8 @@ pub async fn call(
         TOOL_MEMORY_SEARCH => memory::run_search(context, args).await,
         TOOL_MEMORY_WRITE => memory::run_write(context, args).await,
         TOOL_MEMORY_FORGET => memory::run_forget(context, args).await,
-        // tools/knowledge.rs 保留但不再分发：文件里仍是「独立知识库 + 会话知识库」
-        // 的完整实现与测试，留作回退参考。旧提示词仍在调 knowledge_search，
-        // 这里把参数键映射一遍后直接走记忆检索，保证老调用不炸。
+        // 兼容旧提示词里的 `knowledge_search` 调用：独立 `ai::kb` 已下线，
+        // 参数键映射后统一转发到 `memory_search`，避免老会话调用报错。
         TOOL_KNOWLEDGE_SEARCH => {
             let mapped = alias_knowledge_args(args);
             memory::run_search(context, &mapped).await

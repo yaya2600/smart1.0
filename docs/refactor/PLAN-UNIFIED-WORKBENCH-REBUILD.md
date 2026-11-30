@@ -85,10 +85,10 @@
 - 已将 `pages/ai/overview/` 19 个总览文件迁回 `pages/overview/`、`AiOverviewPanel.tsx` 归位至 `pages/ai/AiOverviewPanel.tsx`，将 `pages/events/{EventTable.tsx,eventView.ts}` 并入 `pages/logs/`；
 - 已在 `master/src/index.css` 顶部确立「只删不增」冻结规约，清除 `.term-agent-picker` 与 Socket Relay 死样式块（净减 96 行）。
 
-### WP-0.3 · 拔除运行期失活的 `core/src/ai/kb/` 整树与 `distill/`（净卸 ~4,960 行）
-- **实证纠偏执行**：整删 `core/src/ai/kb/`（9 文件 3,893 行）+ `core/src/ai/tools/knowledge.rs`（436 行）+ `run.rs:1326-1335` 启动白开阻塞线程建 `knowledge.db` 与 `LoopConfig/ToolContext` 死字段；
-- **保留活跃主干**：`core/src/ai/knowledge.rs`（1,117 行）与 `core/src/ai/risk.rs`（399 行）不动；
-- **已拍板摘除**：整套摘除 `master/src/pages/ai/distill/`（630 行）与前端入口组件引用。
+### WP-0.3 · ✅ 已完成（2026-11-30 · 达成里程碑 M1）· 拔除运行期失活的 `core/src/ai/kb/` 整树与 `distill/`（净卸 ~5,500 行）
+- **实证纠偏执行**：已整删 `core/src/ai/kb/`（9 文件）+ `core/src/ai/tools/knowledge.rs` + `run.rs` 启动阻塞建库线程与 `kb_store`/`knowledge`/`session_knowledge` 死字段；
+- **保留活跃主干**：`core/src/ai/knowledge.rs`（1,117 行）与 `core/src/ai/risk.rs`（399 行）原样保留，旧提示词调用 `knowledge_search` 仍经 `alias_knowledge_args` 转发至 `memory::run_search`；
+- **已整套摘除**：已删除 `master/src/pages/ai/distill/`（6 文件）、`master/src/lib/ai/distill/`（3 文件）、`components/AiDistillDialog.tsx` 兼容壳及 `Dock`/`AiPanel`/`ChatBody`/`HeaderBar`/`index.css` 中全部蒸馏 UI 入口与样式。
 
 ---
 

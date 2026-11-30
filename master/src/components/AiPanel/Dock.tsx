@@ -1,20 +1,19 @@
-//! 面板顶栏：标题、模型设置入口、全屏与收起；全屏时下方追加四页签。
+//! 面板顶栏：标题、模型设置入口、全屏与收起；全屏时下方追加三页签。
 //!
 //! B12 命名统一：面板标题「智能助手」、齿轮入口「模型设置」。
-//! 页签固定四项：对话 / 概览 / 蒸馏 / 长期记忆。
+//! 页签固定三项：对话 / 概览 / 长期记忆。
 //! 双击标题复位宽度，等价于回到默认 240 px。
 
 import { IconBrandMark, IconSliders, IconWinMax, IconWinMin } from "../icons.tsx";
 import { Button } from "../ui/button";
 
 /** 面板页签；顺序即渲染顺序。 */
-export type PanelTab = "chat" | "overview" | "distill" | "memory";
+export type PanelTab = "chat" | "overview" | "memory";
 
 /** 页签展示文案；放在一处避免 Dock 与调用方各写一份。 */
 export const PANEL_TABS: { id: PanelTab; label: string }[] = [
   { id: "chat", label: "对话" },
   { id: "overview", label: "概览" },
-  { id: "distill", label: "蒸馏" },
   { id: "memory", label: "长期记忆" },
 ];
 

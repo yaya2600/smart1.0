@@ -14,14 +14,12 @@
 //! 3. attachedContext 随启动请求发送到后端 ai_run；组件不自行拼请求字段。
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { AiDistillDialog } from "../../../components/AiDistillDialog";
 import {
   IconChevronDown,
   IconClose,
   IconMenu,
   IconPlus,
   IconRefresh,
-  IconSparkle,
 } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import {
@@ -61,7 +59,6 @@ export function ChatBody(props: ChatBodyProps) {
   const {
     conversations,
     activeId,
-    sessionId,
     title,
     turns,
     input,
@@ -76,7 +73,6 @@ export function ChatBody(props: ChatBodyProps) {
     statusLoading,
   } = snapshot;
 
-  const [distillOpen, setDistillOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // 滚动锚定：贴底跟随、上翻不打扰、切换会话回底。
@@ -138,11 +134,7 @@ export function ChatBody(props: ChatBodyProps) {
     provider.available &&
     model !== null;
 
-  // 蒸馏需要三件事同时成立：知识库已绑定、没有 run 在执行、会话里有消息。
-  const distillDisabled = !aiInfo?.knowledge || activeTurn !== null || turns.length === 0;
-
   const handleRefresh = () => void refreshAiStatus();
-  const handleDistill = () => setDistillOpen(true);
   const handleNewConversation = startNewAiConversation;
 
   return (
@@ -167,7 +159,7 @@ export function ChatBody(props: ChatBodyProps) {
           <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-text-2" title={title}>
             {title}
           </span>
-          {/* 240px 下文字按钮会把标题挤没：同步 / 提炼 / 新会话一律收成图标按钮，标题独占剩余宽度。 */}
+          {/* 240px 下文字按钮会把标题挤没：同步 / 新会话一律收成图标按钮，标题独占剩余宽度。 */}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -178,25 +170,6 @@ export function ChatBody(props: ChatBodyProps) {
             title={statusLoading ? "读取中…" : "同步状态"}
           >
             <IconRefresh className="i-14" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            type="button"
-            onClick={handleDistill}
-            disabled={distillDisabled}
-            aria-label="提炼到知识库"
-            title={
-              !aiInfo?.knowledge
-                ? "未绑定知识库"
-                : activeTurn !== null
-                  ? "当前指令执行中"
-                  : turns.length === 0
-                    ? "会话还没有消息"
-                    : "提炼到知识库"
-            }
-          >
-            <IconSparkle className="i-14" />
           </Button>
           <Button
             variant="primary"
@@ -213,13 +186,9 @@ export function ChatBody(props: ChatBodyProps) {
         <ChatHeaderBar
           title={title}
           statusLoading={statusLoading}
-          hasKnowledge={aiInfo?.knowledge === true}
-          hasTurns={turns.length > 0}
-          running={activeTurn !== null}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           onRefresh={handleRefresh}
-          onDistill={handleDistill}
           onNewConversation={handleNewConversation}
         />
       )}
@@ -330,15 +299,6 @@ export function ChatBody(props: ChatBodyProps) {
             onClose={() => setSidebarOpen(false)}
           />
         </div>
-      ) : null}
-
-      {distillOpen ? (
-        <AiDistillDialog
-          sessionId={sessionId}
-          provider={provider?.id ?? null}
-          model={model}
-          onClose={() => setDistillOpen(false)}
-        />
       ) : null}
     </div>
   );

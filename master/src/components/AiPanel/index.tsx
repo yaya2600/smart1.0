@@ -26,7 +26,6 @@ import { isAiContextKind, type AiContextKind, type AttachedContextItem } from ".
 import { Dock, type PanelTab } from "./Dock.tsx";
 import AiChatEmbedded from "../../pages/ai/chat/index.tsx";
 import { AiOverviewPanel } from "../../pages/ai/AiOverviewPanel.tsx";
-import { DistillTab } from "../../pages/ai/distill/DistillTab.tsx";
 import MemoryPage from "../../pages/ai/memory/index.tsx";
 
 /** 拖拽过程中的锚点；放 ref 里避免 pointermove 闭包读到旧宽度。 */
@@ -127,8 +126,6 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
   let tabContent;
   if (effectiveTab === "overview") {
     tabContent = <AiOverviewPanel />;
-  } else if (effectiveTab === "distill") {
-    tabContent = <DistillTab />;
   } else if (effectiveTab === "memory") {
     tabContent = <MemoryPage />;
   } else {

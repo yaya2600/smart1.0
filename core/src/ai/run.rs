@@ -1077,27 +1077,6 @@ fn expand_home(path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(path)
 }
 
-/// 后台打开新知识库并写入占位句柄。
-///
-/// 抽成具名 async 函数是为了让 `spawn` 拿到的 future 类型完全具体化：
-/// sqlx 的内部 future 参与高阶生命周期推断时，内联闭包形式会触发
-/// “Executor is not general enough” 的误报，具名函数可以规避。
-///
-/// 打开失败只告警，不影响 teamserver 启动；`knowledge_search` 工具会
-/// 在句柄为空时返回明确的不可用错误。
-async fn open_knowledge_store_background(
-    cell: Arc<RwLock<Option<crate::ai::kb::store::KnowledgeStore>>>,
-) {
-    match crate::ai::kb::store::KnowledgeStore::open_default().await {
-        Ok(store) => {
-            // 打开动作本身已在 `KnowledgeStore::open` 里打过带路径的 INFO，
-            // 这里不再补一条，避免同一秒出现两行「知识库已打开」。
-            *cell.write().await = Some(store);
-        }
-        Err(error) => warn!(%error, "打开新知识库失败，knowledge_search 不可用"),
-    }
-}
-
 /// 用户在界面上选中的聚焦对象；空列表表示没有选中任何东西。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1217,11 +1196,6 @@ pub struct AiRuntime {
     chat_store: Option<ChatSessionStore>,
     /// 长期知识库；未绑定数据库时为 None，蒸馏与检索都不可用。
     knowledge_store: Option<KnowledgeStore>,
-    /// 新知识库（`ai::kb`）句柄：绑定数据库时创建，后台任务异步打开成功后写回。
-    ///
-    /// 用 `Arc<RwLock<_>>` 是因为打开 SQLite 需要异步 IO，而 `with_database`
-    /// 是同步构建路径；后台任务成功前这里是 `None`，检索工具会明确报不可用。
-    kb_store: Option<Arc<RwLock<Option<crate::ai::kb::store::KnowledgeStore>>>>,
     /// 长期记忆库；未绑定数据库时为 None，`memory_*` 工具报不可用。
     memory_store: Option<MemoryStore>,
     /// run 状态与事件的落库入口；未绑定数据库时为 None。
@@ -1256,7 +1230,6 @@ impl AiRuntime {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
             knowledge_store: None,
-            kb_store: None,
             memory_store: None,
             run_store: None,
             skill_registry: SkillRegistry::empty(),
@@ -1274,9 +1247,6 @@ impl AiRuntime {
         let memory_store = MemoryStore::new(database.pool().clone());
         self.memory_store = Some(memory_store.clone());
         self.skill_registry = SkillRegistry::load_default();
-        // 新知识库（`ai::kb`）必须异步打开：这里先建占位句柄，交给下面的启动任务。
-        let kb_handle = Arc::new(RwLock::new(None));
-        self.kb_store = Some(Arc::clone(&kb_handle));
         let run_store = RunStore::new(database.pool().clone());
         // 启动扫描：进程重启前还在跑的 run 一律降级为 suspended。
         // 这里不重放任何工具调用，恢复动作留给 `.20` 的显式流程。
@@ -1315,21 +1285,6 @@ impl AiRuntime {
                     Ok(0) => {}
                     Ok(count) => info!(count, "启动扫描：过期 AI run 事件已清理"),
                     Err(error) => warn!(%error, "启动扫描清理 AI run 事件失败"),
-                }
-            });
-        }
-        // 新知识库单独起一个启动任务：与上面的 run 扫描解耦，打开失败只影响检索工具。
-        // 放到阻塞线程并自建单线程运行时执行：sqlx 的连接 future 参与
-        // 主运行时 `spawn` 的 Send + 高阶生命周期推断时会误报
-        // “implementation of Executor is not general enough”，阻塞线程里
-        // 用 `block_on` 没有 Send 约束，能稳定绕开。
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(move || {
-                match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                    Ok(runtime) => runtime.block_on(open_knowledge_store_background(kb_handle)),
-                    Err(error) => {
-                        warn!(%error, "创建知识库启动运行时失败，knowledge_search 不可用");
-                    }
                 }
             });
         }
@@ -1518,7 +1473,6 @@ impl AiRuntime {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
             knowledge_store: None,
-            kb_store: None,
             memory_store: None,
             run_store: None,
             skill_registry: SkillRegistry::load_default(),
@@ -2057,7 +2011,6 @@ impl AiRuntime {
         let sessions = Arc::clone(&self.sessions);
         let chat_store = self.chat_store.clone();
         let knowledge_store = self.knowledge_store.clone();
-        let kb_store = self.kb_store.clone();
         let memory_store = self.memory_store.clone();
         // 聚焦对象只随本次 run 使用，不落库、不进会话历史。
         let attached_context = options.attached_context;
@@ -2084,7 +2037,6 @@ impl AiRuntime {
                 knowledge_store,
                 memory_store,
                 skill_registry,
-                kb_store,
                 attached_context,
             )
             .await;
@@ -2411,7 +2363,6 @@ async fn drive(
     knowledge_store: Option<KnowledgeStore>,
     memory_store: Option<MemoryStore>,
     skill_registry: SkillRegistry,
-    kb_store: Option<Arc<RwLock<Option<crate::ai::kb::store::KnowledgeStore>>>>,
     attached_context: Vec<AttachedContext>,
 ) {
     let operator = {
@@ -2461,11 +2412,6 @@ async fn drive(
     let round_start = messages.len();
     messages.push(ChatMessage::user_text(instruction.clone()));
 
-    // 新知识库由后台任务异步打开；本轮读不到就当作不可用，run 照常继续。
-    let knowledge_base = match kb_store.as_ref() {
-        Some(cell) => cell.read().await.clone(),
-        None => None,
-    };
     let loop_config = LoopConfig {
         max_rounds: config.max_tool_rounds,
         max_context_tokens: config.max_context_tokens,
@@ -2482,10 +2428,6 @@ async fn drive(
         vision: provider.capabilities().vision,
         run_id: run_id.clone(),
         memory: memory_store,
-        // 新知识库句柄：`knowledge_search` 工具用它做混合检索。
-        knowledge: knowledge_base,
-        // 主库会话知识库：混合检索 0 命中时用于兜底。
-        session_knowledge: knowledge_store.clone(),
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
     let outcome = tokio::time::timeout(

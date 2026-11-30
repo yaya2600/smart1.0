@@ -78,17 +78,6 @@ pub struct LoopConfig {
     ///
     /// 由 run 启动时从服务端状态克隆进来，按 Arc 语义共享连接池。
     pub memory: Option<MemoryStore>,
-    /// 知识库；`None` 时 `knowledge_search` 报 `KNOWLEDGE_UNAVAILABLE`。
-    ///
-    /// 知识库是独立 SQLite 文件，打开失败不影响其他工具，因此这里用
-    /// `Option` 而不是让整个 run 失败。
-    pub knowledge: Option<crate::ai::kb::store::KnowledgeStore>,
-    /// 主库会话知识库；混合索引 0 命中时 `knowledge_search` 回落到它。
-    ///
-    /// 独立知识库 `knowledge.db` 需要显式建索引才会有内容，而界面里的
-    /// 「知识」页读写的是主库 `ts_ai_knowledge`；两者不打通就会出现
-    /// 「界面能搜到、模型搜不到」。这里把主库句柄一并交给工具层做兜底。
-    pub session_knowledge: Option<crate::ai::knowledge::KnowledgeStore>,
 }
 
 impl Default for LoopConfig {
@@ -112,8 +101,6 @@ impl Default for LoopConfig {
             vision: false,
             run_id: String::new(),
             memory: None,
-            knowledge: None,
-            session_knowledge: None,
         }
     }
 }
@@ -130,8 +117,6 @@ fn build_tool_context<'a>(
     ToolContext::new(operator, config.result_page_bytes)
         .with_vision(config.vision)
         .with_memory(config.memory.as_ref(), &config.run_id)
-        .with_knowledge(config.knowledge.as_ref())
-        .with_session_knowledge(config.session_knowledge.as_ref())
         .with_mcp(mcp)
 }
 
