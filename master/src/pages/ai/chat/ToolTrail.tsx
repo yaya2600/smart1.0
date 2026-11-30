@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconChevronDown } from "../../../components/icons";
 import { summarizeToolInput, toolResultText } from "../../../lib/aiRun";
 import type { ToolTrace } from "../../../lib/aiRunTypes";
+import { extractToolSessionTarget, requestWorkbenchJump } from "../../../lib/toolJumpTarget";
 
 /** 工具调用三态的圆点与标签配色。 */
 const TOOL_STATE = {
@@ -92,6 +93,7 @@ export function ToolTrail(props: ToolTrailProps) {
         {tools.map((tool, index) => {
           // 三态归一：null=执行中，true=成功，false=失败。
           const state = tool.ok === null ? TOOL_STATE.running : tool.ok ? TOOL_STATE.ok : TOOL_STATE.error;
+          const jumpTarget = extractToolSessionTarget(tool);
           return (
             // call_id 由服务端生成，同时充当列表 key 与结果回填的关联键。
             <details
@@ -110,6 +112,20 @@ export function ToolTrail(props: ToolTrailProps) {
                 <span className="min-w-0 flex-1 truncate text-[11px] text-text-3">
                   {summarizeToolInput(tool.name, tool.input)}
                 </span>
+                {jumpTarget ? (
+                  <button
+                    type="button"
+                    className="shrink-0 rounded-sm border border-accent-line bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-strong hover:bg-accent hover:text-white"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      requestWorkbenchJump(jumpTarget);
+                    }}
+                    title="打开工作台并切到该会话"
+                  >
+                    切到会话
+                  </button>
+                ) : null}
                 <span
                   className={`shrink-0 rounded-full px-1.5 py-px text-[11px] font-semibold leading-none ${state.tag}`}
                 >

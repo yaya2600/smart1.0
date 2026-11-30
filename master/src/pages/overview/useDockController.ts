@@ -93,6 +93,13 @@ export function useDockController({ connect }: Options) {
     setAgentTab(null);
   }, []);
 
+  /** 从 AI 工具轨迹一键跳到已打开的远程会话（WP-2.2）。 */
+  const focusRemoteSession = useCallback((nextSessionId: number) => {
+    setAgentTab(null);
+    setSessionId(nextSessionId);
+    setOpen(true);
+  }, []);
+
   /** 关整个会话坞：清空选中态，下次打开不会又落回上次的标签。 */
   const closeDock = useCallback(() => {
     setOpen(false);
@@ -152,6 +159,7 @@ export function useDockController({ connect }: Options) {
     closeAgent,
     selectAgentTab,
     selectSessionTab,
+    focusRemoteSession,
     closeDock,
   };
 }

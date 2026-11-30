@@ -19,6 +19,7 @@ import {
   AI_PANEL_ACTIVITY_HEIGHT_EXPANDED,
   AI_PANEL_DEFAULT_WIDTH,
   loadAiPanelState,
+  nextAiPanelWidth,
   saveAiPanelState,
 } from "../../lib/panel";
 import {
@@ -121,6 +122,11 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
     setState(saveAiPanelState({ width: AI_PANEL_DEFAULT_WIDTH }));
   };
 
+  /** 在 240 px 默认档与 380 px 舒适档之间一键切换（WP-2.2）。 */
+  const toggleWidthPreset = () => {
+    setState((prev) => saveAiPanelState({ width: nextAiPanelWidth(prev.width), fullscreen: false }));
+  };
+
   /** 全屏 / 退出全屏；进入时强制展开。 */
   const toggleFullscreen = () => {
     setState((prev) => saveAiPanelState({ fullscreen: !prev.fullscreen, open: true }));
@@ -145,9 +151,6 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
     return focusChip ? [focusChip, ...nonFocus] : contextItems;
   }, [contextItems, dismissedFocusKey, focusKey, workbenchFocus]);
 
-  // 所有 hook 已经跑完，再按开合态整块卸载；关闭后不留任何宽度。
-  if (!open) return null;
-
   // 非全屏只显示对话；全屏按页签切换。
   const effectiveTab: PanelTab = state.fullscreen ? activeTab : "chat";
   let tabContent;
@@ -159,10 +162,18 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
     tabContent = <AiChatEmbedded attachedContext={mergedContextItems} />;
   }
 
+  // 收起时用 display:none 隐藏而不卸载（WP-2.2）：保留草稿、滚动位置与已展开的工具轨迹。
+  const panelStyle = !open
+    ? { display: "none" as const }
+    : state.fullscreen
+      ? undefined
+      : { width: state.width };
+
   return (
     <aside
-      className={state.fullscreen ? "ai-panel ai-panel-fullscreen" : "ai-panel"}
-      style={state.fullscreen ? undefined : { width: state.width }}
+      className={state.fullscreen && open ? "ai-panel ai-panel-fullscreen" : "ai-panel"}
+      style={panelStyle}
+      aria-hidden={!open}
       aria-label="智能助手"
     >
       {/* 全屏态占满工作区，不再提供宽度拖拽。 */}
@@ -198,7 +209,9 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
 
       <Dock
         fullscreen={state.fullscreen}
+        width={state.width}
         activeTab={activeTab}
+        onToggleWidthPreset={toggleWidthPreset}
         onFullscreen={toggleFullscreen}
         onCollapse={onCollapse}
         onResetWidth={resetWidth}

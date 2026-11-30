@@ -19,6 +19,11 @@ import { canUninstallSession } from "../../lib/uninstallAgent";
 import type { BatchDeleteMode } from "../../lib/batchAgentActions";
 import type { RemoteProtocol } from "../../lib/remoteApi";
 import type { ScreenUdpEndpoint } from "../../lib/screenStreamCommand";
+import {
+  WORKBENCH_FOCUS_EVENT,
+  consumePendingWorkbenchJump,
+  type ToolJumpTarget,
+} from "../../lib/toolJumpTarget";
 import { useRemoteTargets } from "../remote/useRemoteTargets";
 import { useDockController } from "./useDockController";
 import { useOverviewData } from "./useOverviewData";
@@ -66,6 +71,33 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
 
   // 会话坞状态（打开 / 全屏 / 落点页签 / 已连接目标）统一收口到 hook。
   const dock = useDockController({ connect: remoteActions.handleConnect });
+
+  // 响应 AI ToolTrail「切到会话」跳转请求（支持跨路由暂存消费，WP-2.2）。
+  const applyWorkbenchJump = useCallback(
+    (target: ToolJumpTarget) => {
+      if (target.kind === "session") {
+        dock.focusRemoteSession(target.sessionId);
+        return;
+      }
+      const matched = sessions.find((row) => row.id.toLowerCase() === target.agentId.toLowerCase());
+      dock.openAgent(matched?.id ?? target.agentId, matched?.host ?? target.agentId, "terminal");
+    },
+    [dock, sessions],
+  );
+
+  useEffect(() => {
+    const pending = consumePendingWorkbenchJump();
+    if (pending !== null) applyWorkbenchJump(pending);
+    const onJump = (event: Event) => {
+      const detail = (event as CustomEvent<ToolJumpTarget>).detail;
+      if (!detail) return;
+      // 同步清掉暂存，避免同一跳转在重挂载时被消费两次。
+      consumePendingWorkbenchJump();
+      applyWorkbenchJump(detail);
+    };
+    window.addEventListener(WORKBENCH_FOCUS_EVENT, onJump);
+    return () => window.removeEventListener(WORKBENCH_FOCUS_EVENT, onJump);
+  }, [applyWorkbenchJump]);
 
   // 页签计数、统一行集、空态内容全部由派生层现算，本文件不再持有中间变量。
   const data = useOverviewData({

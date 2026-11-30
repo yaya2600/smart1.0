@@ -114,8 +114,9 @@
 1. **WP-2.1 · ✅ 已完成（2026-11-30）· 统一工作台焦点 Store + `AgentPane` 透传 `active`**（吸收 `W17`）
    - 新增 `workbenchFocusStore.ts`（含单测 `workbenchFocusStore.test.ts`），`Workbench.tsx` 实时同步当前 Agent / SSH / RDP 焦点至 `AiPanel` 上下文 chip（携带结构化 `protocol`/`agentId`/`sessionId`）；
    - `AgentPane.tsx` 已向 `FileBrowser` 与 `ProcessPanel` 透传 `active`，`FileBrowser` 仅在 `active` 时上报选中文件，根除后台页签抢改 AI 上下文（`W17`）。
-2. **WP-2.2 · AI 面板隐藏不卸载 + 240/380/全屏切换 + 工具结果一键跳会话**
-   - 保持默认 `240px`，加 `380px` 舒适档与全屏切换；收起改 `display: none` 保留草稿与滚动；`ToolTrail` 命中会话标识提供「切到会话」按钮。
+2. **WP-2.2 · ✅ 已完成（2026-11-30）· AI 面板隐藏不卸载 + 240/380/全屏切换 + 工具结果一键跳会话**
+   - 保持默认 `240px`，新增 `380px` 舒适档一键切换按钮（`panel.ts` `nextAiPanelWidth` + `Dock.tsx`）；收起改为 `display: none` 保留草稿、滚动位置与轨迹展开态；
+   - `ToolTrail.tsx` 新增 `extractToolSessionTarget` 与「切到会话」按钮（经 `toolJumpTarget.ts` 跨路由跳回首页工作台并聚焦目标 Agent / SSH / RDP 会话）。
 3. **WP-2.3 · 后端按焦点动态裁剪 AI 工具集 + 预算设置先验后写**（吸收 `T3`）
    - 新增 `ToolScope` 与 `infer_tool_scope` / `definitions_for_scope`；`ai_settings_set` 先校验 `parse_budget` 再落库，启动/读取遇坏值告警回落默认值不崩溃。
 

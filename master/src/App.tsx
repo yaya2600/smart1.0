@@ -19,6 +19,7 @@ import { useServerStatus, type ServerStatus } from "./lib/useServerStatus";
 import { APP_DISPLAY_VERSION } from "./lib/version";
 import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 import { loadAiPanelState, saveAiPanelState } from "./lib/panel";
+import { WORKBENCH_FOCUS_EVENT } from "./lib/toolJumpTarget";
 
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
 const SIDEBAR_KEY = "smartc2.sidebar";
@@ -211,6 +212,16 @@ function AppShell() {
     };
     window.addEventListener("smartlink:settings:open", onOpenSettings);
     return () => window.removeEventListener("smartlink:settings:open", onOpenSettings);
+  }, [location.pathname, navigate]);
+
+  // ToolTrail 点「切到会话」时，若当前不在首页则先导航回 `/`，由 Overview 消费暂存跳转（WP-2.2）。
+  useEffect(() => {
+    const onWorkbenchFocus = () => {
+      if (location.pathname === "/") return;
+      navigate("/");
+    };
+    window.addEventListener(WORKBENCH_FOCUS_EVENT, onWorkbenchFocus);
+    return () => window.removeEventListener(WORKBENCH_FOCUS_EVENT, onWorkbenchFocus);
   }, [location.pathname, navigate]);
 
   // 窄屏浮层打开时按 Esc 关闭：键盘用户可以退出抽屉，不必非要点遮罩

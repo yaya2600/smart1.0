@@ -10,10 +10,19 @@ export const AI_PANEL_STORAGE_KEY = "ui.aiPanel.v2";
 
 /** 默认宽度 240 px：用户要求右侧只留窄栏，主工作区优先。 */
 export const AI_PANEL_DEFAULT_WIDTH = 240;
+/** 舒适宽度档 380 px：多步工具轨迹与代码块阅读更从容（WP-2.2）。 */
+export const AI_PANEL_COMFORT_WIDTH = 380;
+/** 在 240 / 380 两档间切换的判定中点。 */
+const AI_PANEL_WIDTH_MIDPOINT = Math.round((AI_PANEL_DEFAULT_WIDTH + AI_PANEL_COMFORT_WIDTH) / 2);
 /** 最窄 200 px：再窄工具卡片标题就换行，失去可读性。 */
 export const AI_PANEL_MIN_WIDTH = 200;
 /** 最宽 720 px：再宽就接近全屏，用户应改用全屏态而不是继续拖。 */
 export const AI_PANEL_MAX_WIDTH = 720;
+
+/** 在默认 240 px 与舒适 380 px 两档间切换的目标宽度。 */
+export function nextAiPanelWidth(currentWidth: number): number {
+  return currentWidth < AI_PANEL_WIDTH_MIDPOINT ? AI_PANEL_COMFORT_WIDTH : AI_PANEL_DEFAULT_WIDTH;
+}
 
 /** 活动条收起高度 28 px，只显示一行状态。 */
 export const AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED = 28;
