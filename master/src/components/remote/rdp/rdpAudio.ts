@@ -158,6 +158,19 @@ export function createRdpAudioPlayer(): RdpAudioPlayer | null {
     }
     if (frameCount === 0) return;
 
+    // W10：AudioContext 处于 suspended 时不要往队列里堆叠 AudioBufferSourceNode，
+    // 否则用户首次点击唤醒瞬间会把积压音频一起爆音喷出；只尝试 resume 并丢弃当前块。
+    if (context.state !== "running") {
+      ensureRunning();
+      return;
+    }
+
+    const now = context.currentTime;
+    // W10：积压超过上限时丢弃新块而非把 nextPlayTime 倒回覆盖已排播区间（否则产生双声回音）。
+    if (nextPlayTime > now + MAX_QUEUE_SECONDS) {
+      return;
+    }
+
     let buffer: AudioBuffer;
     try {
       buffer = context.createBuffer(OUTPUT_CHANNELS, frameCount, rate);
@@ -184,9 +197,8 @@ export function createRdpAudioPlayer(): RdpAudioPlayer | null {
     source.connect(gain);
     source.onended = () => source.disconnect();
 
-    const now = context.currentTime;
-    // 首次、时钟漂到过去、或积压太深：都从当前时间重新起算。
-    if (nextPlayTime < now || nextPlayTime > now + MAX_QUEUE_SECONDS) {
+    // 首次或时钟欠载追赶到过去时，从当前时间留出小幅前导再排播。
+    if (nextPlayTime < now) {
       nextPlayTime = now + SCHEDULE_LEAD_SECONDS;
     }
     source.start(nextPlayTime);

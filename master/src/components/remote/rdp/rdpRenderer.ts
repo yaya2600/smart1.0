@@ -144,39 +144,47 @@ class GlFrameSink implements RdpFrameSink {
         this.lost = true;
       }
     };
+    // W12：先完成 GL 资源初始化再绑定上下文监听；失败时立即清理半成品对象，避免泄漏监听与 Program。
+    this.initResources();
     canvas.addEventListener("webglcontextlost", this.handleContextLost);
     canvas.addEventListener("webglcontextrestored", this.handleContextRestored);
-    this.initResources();
   }
 
   /** 建程序、顶点缓冲和采样器状态；构造与上下文恢复共用。 */
   private initResources(): void {
     const gl = this.gl;
     const program = linkProgram(gl);
-    gl.useProgram(program);
-    const buffer = gl.createBuffer();
-    if (buffer === null) throw new Error("创建顶点缓冲失败");
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, QUAD_VERTICES, gl.STATIC_DRAW);
+    let buffer: WebGLBuffer | null = null;
+    try {
+      gl.useProgram(program);
+      buffer = gl.createBuffer();
+      if (buffer === null) throw new Error("创建顶点缓冲失败");
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, QUAD_VERTICES, gl.STATIC_DRAW);
 
-    const positionLocation = gl.getAttribLocation(program, "a_pos");
-    const uvLocation = gl.getAttribLocation(program, "a_uv");
-    if (positionLocation < 0 || uvLocation < 0) throw new Error("顶点属性缺失");
-    gl.enableVertexAttribArray(positionLocation);
-    gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, VERTEX_STRIDE_BYTES, 0);
-    gl.enableVertexAttribArray(uvLocation);
-    gl.vertexAttribPointer(uvLocation, 2, gl.FLOAT, false, VERTEX_STRIDE_BYTES, UV_OFFSET_BYTES);
+      const positionLocation = gl.getAttribLocation(program, "a_pos");
+      const uvLocation = gl.getAttribLocation(program, "a_uv");
+      if (positionLocation < 0 || uvLocation < 0) throw new Error("顶点属性缺失");
+      gl.enableVertexAttribArray(positionLocation);
+      gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, VERTEX_STRIDE_BYTES, 0);
+      gl.enableVertexAttribArray(uvLocation);
+      gl.vertexAttribPointer(uvLocation, 2, gl.FLOAT, false, VERTEX_STRIDE_BYTES, UV_OFFSET_BYTES);
 
-    const sampler = gl.getUniformLocation(program, "u_tex");
-    gl.uniform1i(sampler, 0);
+      const sampler = gl.getUniformLocation(program, "u_tex");
+      gl.uniform1i(sampler, 0);
 
-    // 纹理按紧凑 RGBA 解释：不解包对齐假设、不翻转、不预乘。
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      // 纹理按紧凑 RGBA 解释：不解包对齐假设、不翻转、不预乘。
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
 
-    this.program = program;
-    this.buffer = buffer;
+      this.program = program;
+      this.buffer = buffer;
+    } catch (error) {
+      if (buffer !== null) gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+      throw error;
+    }
   }
 
   resize(cssWidth: number, cssHeight: number): void {

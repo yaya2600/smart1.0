@@ -159,6 +159,8 @@ export const CMD = {
   remoteSshResize: "remote_ssh_resize",
   /** RDP 键鼠事件（人工与 AI 共用同一条通道）。 */
   remoteRdpInput: "remote_rdp_input",
+  /** RDP 远端桌面分辨率调整（WP-5.1 收口到 CMD 表，消除硬编码字符串）。 */
+  remoteRdpResize: "remote_rdp_resize",
   /** 取一次远端光标状态；null 表示这一轮没有新状态。 */
   remoteRdpPointer: "remote_rdp_pointer",
   /** 订阅 RDP 画面脏矩形推送（Tauri Channel 原始二进制流）。 */

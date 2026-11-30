@@ -17,6 +17,10 @@ import {
   MIN_AUDIO_SAMPLE_RATE_HZ,
   parseWaveHeader,
 } from "../components/remote/rdp/rdpAudio.ts";
+import {
+  resolveDomKeyCode,
+  shouldPassThroughIme,
+} from "../components/remote/rdp/rdpKeyMap.ts";
 
 /** 构造一条带单个矩形的帧二进制消息，便于测试边界值。 */
 function buildFrameBuffer(opts: {
@@ -114,4 +118,20 @@ test("parseWaveHeader：合法采样率与声道数放行，越界值一律拒�
   assert.equal(parseWaveHeader(buildWaveHeader(MAX_AUDIO_SAMPLE_RATE_HZ + 1, 2, 16)), null);
   assert.equal(parseWaveHeader(buildWaveHeader(48_000, 0, 16)), null);
   assert.equal(parseWaveHeader(buildWaveHeader(48_000, MAX_AUDIO_CHANNELS + 1, 16)), null);
+});
+
+test("W8: resolveDomKeyCode 补全导航键与 F1-F12，shouldPassThroughIme 放行 IME 组合输入", () => {
+  assert.equal(resolveDomKeyCode({ code: "", key: "ArrowUp", location: 0 }), "ArrowUp");
+  assert.equal(resolveDomKeyCode({ code: "", key: "Delete", location: 0 }), "Delete");
+  assert.equal(resolveDomKeyCode({ code: "", key: "Home", location: 0 }), "Home");
+  assert.equal(resolveDomKeyCode({ code: "", key: "End", location: 0 }), "End");
+  assert.equal(resolveDomKeyCode({ code: "", key: "PageDown", location: 0 }), "PageDown");
+  assert.equal(resolveDomKeyCode({ code: "", key: "F5", location: 0 }), "F5");
+  assert.equal(resolveDomKeyCode({ code: "", key: "F12", location: 0 }), "F12");
+  assert.equal(resolveDomKeyCode({ code: "", key: "F13", location: 0 }), "");
+
+  assert.equal(shouldPassThroughIme({ isComposing: true, key: "a" }), true);
+  assert.equal(shouldPassThroughIme({ isComposing: false, key: "Process" }), true);
+  assert.equal(shouldPassThroughIme({ isComposing: false, key: "a", keyCode: 229 }), true);
+  assert.equal(shouldPassThroughIme({ isComposing: false, key: "a", keyCode: 65 }), false);
 });

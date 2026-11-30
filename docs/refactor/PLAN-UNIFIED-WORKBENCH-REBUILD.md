@@ -153,8 +153,9 @@
 
 ## 阶段 6：WP-5 RDP 解耦 + 上帝文件拆瘦 + 回归锁死（4 刀）
 
-1. **WP-5.1 · 拆瘦 `RdpCanvas.tsx`（919 行 → ≤180 行）+ 前端 RDP P1 全清**（吸收 `W7`–`W10`, `W12`, `W14`, `P2-7`）
-   - 拆 `useRdpVideoChannel` / `useRdpInput` / `useRdpResize` / `useRdpPointer` / `useRdpPeripherals` 5 个隔离 hook；音视频与剪贴板默认开启且单路故障静默降级；修 `AudioContext` `suspended` 爆音与积压回音、`requestLocalPaste` 跨 `await` 检查、IME `Process` 键、`GlFrameSink` 构造失败清理、指针 `inFlight`、光标 LRU、DPR 监听、收口 `"remote_rdp_resize"` 到 `CMD`。
+1. **WP-5.1 · ✅ 已完成（2026-11-30）· 拆瘦 `RdpCanvas.tsx`（1,015 行 → 94 行）+ 前端 RDP P1 全清**（吸收 `W7`–`W10`, `W12`, `W14`, `P2-7`）
+   - 拆分为 `rdpKeyMap.ts`、`useRdpStreams.ts`、`useRdpInput.ts`、`useRdpResize.ts`、`useRdpPointer.ts` 五个独立模块；音视频与剪贴板默认开启、单路故障静默降级；
+   - 已修 `AudioContext` `suspended` 丢块与积压丢新块防爆音回音（`W10`）、`GlFrameSink` 先建资源后绑监听与失败清理（`W12`）、IME `Process`/composing 放行与导航/功能键补全（`W8`）、光标轮询 `inFlight` + 32 槽 LRU、DPR 监听、resize 报错不串写新会话与 `CMD.remoteRdpResize` 收口（`W14`/`P2-7`）、卸载先补松键再撤 rAF。
 2. **WP-5.2 · 拆分 `core/src/remote/rdp/session.rs`（1,477 行）+ RDP 后端 P1 全清**（吸收 `R6`–`R13`, `P2-7`）
    - 拆 `handshake.rs` / `loop_drive.rs` / `channels.rs`；修丢脏矩形 `force_full_frame`、帧泵去每帧 8MB 克隆与 1ms 睡、`interval` 替 `sleep` 防饿死 `drive_timeouts`、`CLIPRDR` `ready` 门控与 `VecDeque`、`resize()` 不抢改本地视口、重复主机按 `port`+忽略大小写、`Wheel` 浮点、`apply_rect` 裁切步长、`WRITER_DRAIN_TIMEOUT <= 300ms`。
 3. **WP-5.3 · 拆分 `core/src/ai/run.rs`（3,486 行）+ AI 后端 P1 全清**（吸收 `C5`–`C7`, `P2-5`）
