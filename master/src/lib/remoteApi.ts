@@ -88,10 +88,8 @@ export const remoteApi = {
   sshResize: (sessionId: number, rows: number, cols: number): Promise<void> =>
     call<void>(CMD.remoteSshResize, { sessionId, rows, cols }),
 
-  // ---- RDP 画面与输入（M4 / M5） ----
+  // ---- RDP 输入与光标（M4 / M5；画面改走 Tauri Channel 推送） ----
 
-  /** 取该会话最新一帧 JPEG；空 ArrayBuffer 表示暂无帧（不是错误）。 */
-  frame: (sessionId: number): Promise<ArrayBuffer> => call<ArrayBuffer>(CMD.remoteFrame, { sessionId }),
   /** 批量提交键鼠事件；core 按到达顺序串行写入会话，人工与 AI 共用。 */
   rdpInput: (sessionId: number, events: RdpInputEvent[]): Promise<void> =>
     call<void>(CMD.remoteRdpInput, { sessionId, events }),
@@ -99,6 +97,26 @@ export const remoteApi = {
   rdpPointer: (sessionId: number): Promise<PointerView | null> =>
     call<PointerView | null>(CMD.remoteRdpPointer, { sessionId }),
 };
+
+/** 远程目标展示标题：优先用户备注，否则退回「用户@主机」或主机原文。 */
+export function targetDisplayTitle(target: RemoteTarget): string {
+  const title = target.title.trim();
+  if (title !== "") return title;
+  return target.username !== "" ? `${target.username}@${target.host}` : target.host;
+}
+
+/** 两位补零：日期展示固定宽度，避免列表里冒号上下跳动。 */
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** 把最近使用时间格式化成「mm-dd hh:mm」；null 表示从未使用。 */
+export function formatLastUsedLabel(ms: number | null): string | null {
+  if (ms === null) return null;
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return null;
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
 /** 会话状态机的四个取值；与 Rust 侧 `SessionState` 序列化名一致。 */
 export type RemoteSessionState = "connecting" | "ready" | "closed" | "failed";
 

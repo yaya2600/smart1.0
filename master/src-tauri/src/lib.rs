@@ -320,11 +320,8 @@ pub fn run() {
             // 3d-3b：载荷文件 / 构建任务 / 能力探测直调。
             commands::payloads::payload_job,
             commands::payloads::payload_capabilities,
-            commands::payload_files::payload_import,
             commands::payload_files::payload_delete,
             commands::payload_files::payload_download,
-            commands::payload_files::payload_build_script,
-            commands::payload_files::payload_save_build_script,
             // 3d-3d：截图 loot 改走会话命令直调（列表 / 取图 / 落盘）。
             commands::loot::loot_list,
             commands::loot::loot_get_base64,
@@ -386,17 +383,13 @@ pub fn run() {
             commands::remote::remote_delete_target,
             commands::remote::remote_save_credential,
             commands::remote::remote_has_credential,
-            // 远程会话（M2）：命令执行与连通性探针。
-            commands::remote_session::remote_ssh_exec,
-            commands::remote_session::remote_test_connection,
+            // 远程会话：生命周期、SSH PTY 终端与 RDP 画面/输入/剪贴板/声音。
             commands::remote_session::remote_status,
-            // 远程会话（M2 后半）：PTY 终端 / RDP 画面与键鼠。
             commands::remote_session::remote_open,
             commands::remote_session::remote_close,
             commands::remote_session::remote_ssh_read,
             commands::remote_session::remote_ssh_write,
             commands::remote_session::remote_ssh_resize,
-            commands::remote_session::remote_frame,
             commands::remote_session::remote_rdp_attach,
             commands::remote_session::remote_rdp_input,
             commands::remote_session::remote_rdp_resize,

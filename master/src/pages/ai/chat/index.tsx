@@ -9,7 +9,7 @@
 import type { AttachedContextItem } from "../../../components/AiPanel/context.ts";
 import { ChatBody } from "./ChatBody.tsx";
 
-/** 整页对话面板（保留原命名导出，兼容 pages/AiChat.tsx）。 */
+/** 整页对话面板（带常驻侧栏）。 */
 export function AiChat() {
   return (
     <section className="panel" aria-label="AI 对话">

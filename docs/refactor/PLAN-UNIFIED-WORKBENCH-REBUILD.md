@@ -75,10 +75,12 @@
 - 已 `git rm` 10 份过期历史文档与 `core/examples/{clipboard_probe,rdp_probe,rdp_resize_probe}.rs` 3 个手写探针；
 - `.gitignore` 补齐全局 `*.bak`（`.tmp/` 已存在）；对齐 `AGENTS.md`（修正当前 6 主导航页、去掉已删 `RULES-AUDIT-2026-11-19.md` 引用、去除 `--profile` 过时描述）。
 
-### WP-0.2 · 死代码、僵尸命令、双轨路由清理与 `index.css` 冻结（吸收 `P2-1`）
-- **按实证纠偏删前端死文件**：先将 `TargetList.tsx:9-26` 的 `targetDisplayTitle`/`formatLastUsedLabel` 迁至 `remoteApi.ts` 再删 `TargetList.tsx`；直删 `ProcessListDialog.tsx`、`connectionInfo.ts`、`pages/AiChat.tsx`；
-- **已拍板删除**：整组清除 7 个无入口 Socket Relay 前端文件（`SocketRelayDialog.tsx` / `RportfwdPanel.tsx` / `SocksRelayPanel.tsx` / `RelayListShell.tsx` / `useRelayController.ts` / `socketRelayForm.ts` / `socketsApi.ts` 及对应仅测死模块的测试）；
-- **删 6 个僵尸 Tauri 命令**：`payload_import`、`payload_build_script`、`payload_save_build_script`、`remote_ssh_exec`、`remote_test_connection`（同时清除 L5 `TcpStream` 越层）、`remote_frame`（同步清 `CMD.remoteFrame` / `remoteApi.frame`）；
+### WP-0.2a · ✅ 已完成（2026-11-30）· 前端死文件、7 个 Socket Relay 死模块与 6 个僵尸 Tauri 命令清除（吸收 `P2-1`）
+- 已把 `targetDisplayTitle`/`formatLastUsedLabel` 迁至 `master/src/lib/remoteApi.ts` 并更新 `OverviewRemoteDialogs.tsx`/`RemoteTargetRow.tsx`，随后整删 `TargetList.tsx`、`ProcessListDialog.tsx`、`connectionInfo.ts`、`pages/AiChat.tsx`；
+- 已整组删除 7 个无入口 Socket Relay 前端文件（`SocketRelayDialog.tsx`、`RportfwdPanel.tsx`、`SocksRelayPanel.tsx`、`RelayListShell.tsx`、`useRelayController.ts`、`socketRelayForm.ts`、`socketsApi.ts`）与对应单测 `socketsApi.test.ts`，同步清理 `commands.ts` 中 8 个已无前端调用方的 `socks*/rportfwd*` 封装；
+- 已删除 6 个僵尸 Tauri 命令（`payload_import`、`payload_build_script`、`payload_save_build_script`、`remote_ssh_exec`、`remote_test_connection` [同步消除 L5 `TcpStream` 越层]、`remote_frame`）并同步移除 `lib.rs` 注册与 `CMD.remoteFrame` / `remoteApi.frame`。
+
+### WP-0.2b · 双轨路由清理、目录归位与 `index.css` 冻结
 - 收敛 `App.tsx` 独立 `/terminal|/files|/screen|/remote` 双轨路由及 `embedded` 冗余分支；`pages/ai/overview/` 迁回 `pages/overview/`；`pages/events/` 并入 `pages/logs/`；`index.css` 顶立「只删不增」规约并删死样式块。
 
 ### WP-0.3 · 拔除运行期失活的 `core/src/ai/kb/` 整树与 `distill/`（净卸 ~4,960 行）

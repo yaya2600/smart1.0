@@ -1,137 +1,26 @@
-//! 远程会话命令：SSH 一次性 exec、连通性探测、持久 PTY 终端与 RDP 图形桌面。
+//! 远程会话命令：持久 SSH PTY 终端与 RDP 图形桌面（画面/剪贴板/声音 Channel 与键鼠注入）。
 //!
-//! exec 是「建连 → 跑一条命令 → 断开」的无状态动作，探测只做 TCP 握手；
 //! 持久终端（PTY）由 `ssh_pty` 维护，RDP 的画面与输入由 `rdp` 维护。
 //! 键鼠注入走 `RdpInputEvent`，与 AI 侧 `remote_rdp_input` 共用同一段业务。
-//!
-//! `remote_ssh_exec` 只负责把前端参数装进会话命令信封；口令读取、协议校验、
-//! 建连与「刷新最近使用」全部下沉到派发层 `remote.ssh_exec`，与 AI 工具共用
-//! 同一段业务代码，避免两份实现漂移。
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use smartlink_app::Core;
 use smartlink_core::remote::input::RdpInputEvent;
 use smartlink_core::remote::rdp_registry::RdpStreamKind;
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, SessionState};
 use tauri::State;
-use tokio::net::TcpStream;
 use tracing::warn;
-
-/// 连通性探测的 TCP 建连超时（秒）；只验端口可达，不握协议。
-const PROBE_TIMEOUT_SECS: u64 = 5;
-
-/// 派发层里 `remote.ssh_exec` 的命令名。
-const COMMAND_SSH_EXEC: &str = "remote.ssh_exec";
 
 /// RDP 桌面单边像素上限；超出按畸形值拒收，避免把异常尺寸送进协议层。
 const MAX_RDP_DIMENSION: u16 = 4096;
 
-/// 派发层 `remote.ssh_exec` 的参数键：目标主键。
+/// 派发层打开远程会话的参数键：目标主键。
 const PARAM_TARGET_ID: &str = "targetId";
-/// 派发层 `remote.ssh_exec` 的参数键：要执行的命令行原文。
-const PARAM_COMMAND: &str = "command";
-/// 派发层 `remote.ssh_exec` 的参数键：超时秒数（可选）。
-const PARAM_TIMEOUT_SECS: &str = "timeoutSecs";
-
-/// `remote_ssh_exec` 的返回体。
-///
-/// 需要 `Deserialize`：命令体已改为转调派发层，返回值是 `serde_json::Value`，
-/// 这里反序列化回强类型再交给前端，保留原有的字段契约。
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshExecView {
-    /// 远端退出码；`null` 表示对端没发 ExitStatus（与 0 严格区分）。
-    pub exit_status: Option<u32>,
-    /// 标准输出（UTF-8 有损解码）。
-    pub stdout: String,
-    /// 标准错误（UTF-8 有损解码）。
-    pub stderr: String,
-    /// 从建连到收尾的墙钟耗时（毫秒）。
-    pub duration_ms: u64,
-}
-
-/// `remote_test_connection` 的返回体。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConnectionProbeView {
-    /// TCP 是否在超时内建连成功。
-    pub reachable: bool,
-    /// 建连耗时（毫秒）；不可达时为 `null`。
-    pub latency_ms: Option<u64>,
-    /// 失败原因（中文）；可达时为 `null`。
-    pub error: Option<String>,
-}
-
-/// 在指定目标上执行一条命令并等它跑完。
-///
-/// 只做两件事：拦住空命令（省一次 IPC），把参数装成 camelCase 信封转给派发层。
-/// 剩下的目标读取、协议校验、口令取值、建连与 `touch` 都在
-/// `app/src/core/dispatch/remote.rs` 里，和 AI 工具走同一份实现。
-#[tauri::command]
-pub async fn remote_ssh_exec(
-    state: State<'_, Arc<Core>>,
-    target_id: i64,
-    command: String,
-    timeout_secs: Option<u64>,
-) -> Result<SshExecView, String> {
-    if command.trim().is_empty() {
-        return Err("INVALID_ARGS: 命令不能为空".to_owned());
-    }
-
-    // 参数键必须与 AI 工具下发的完全一致（camelCase），否则派发层会判缺参。
-    let mut params = serde_json::Map::new();
-    params.insert(PARAM_TARGET_ID.to_owned(), serde_json::json!(target_id));
-    params.insert(PARAM_COMMAND.to_owned(), serde_json::json!(command));
-    if let Some(secs) = timeout_secs {
-        params.insert(PARAM_TIMEOUT_SECS.to_owned(), serde_json::json!(secs));
-    }
-
-    let out = crate::commands::dispatcher(&state)
-        .dispatch(crate::commands::session_command(COMMAND_SSH_EXEC, params))
-        .await
-        .map_err(crate::commands::to_command_error)?;
-
-    serde_json::from_value::<SshExecView>(out)
-        .map_err(|error| format!("SERIALIZE_FAILED: 解析 SSH 执行结果失败：{error}"))
-}
-
-/// 目标端口是否可达；SSH 与 RDP 共用同一条 TCP 探测。
-#[tauri::command]
-pub async fn remote_test_connection(
-    state: State<'_, Arc<Core>>,
-    target_id: i64,
-) -> Result<ConnectionProbeView, String> {
-    let target = state
-        .remote_targets
-        .get(target_id)
-        .await
-        .map_err(|error| format!("DATABASE: 读取远程目标失败：{error}"))?
-        .ok_or_else(|| format!("NOT_FOUND: 远程目标 {target_id} 不存在"))?;
-    let started = Instant::now();
-    let connect = TcpStream::connect((target.host.as_str(), target.port));
-    match tokio::time::timeout(Duration::from_secs(PROBE_TIMEOUT_SECS), connect).await {
-        Ok(Ok(_stream)) => Ok(ConnectionProbeView {
-            reachable: true,
-            latency_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-            error: None,
-        }),
-        Ok(Err(error)) => Ok(ConnectionProbeView {
-            reachable: false,
-            latency_ms: None,
-            error: Some(format!("TCP 建连失败：{error}")),
-        }),
-        Err(_) => Ok(ConnectionProbeView {
-            reachable: false,
-            latency_ms: None,
-            error: Some(format!("TCP 建连超过 {PROBE_TIMEOUT_SECS} 秒")),
-        }),
-    }
-}
 
 /// 前端使用的会话快照；字段名与 `master/src/lib/remoteApi.ts` 的
 /// `RemoteSessionInfo` 一一对应，前端不解析 Rust 侧类型。
@@ -305,49 +194,6 @@ pub async fn remote_ssh_resize(
     cols: u32,
 ) -> Result<(), String> {
     state.remote_pty.resize(session_id, rows, cols).await.map_err(|error| error.to_string())
-}
-
-/// 取 RDP 会话最新一帧。
-///
-/// 前端契约是 `Promise<ArrayBuffer>`：空数组 = 暂无帧（画布跳过重绘），
-/// 非空必须是 JPEG（`RdpCanvas.tsx` 用 `new Blob(..., {type:"image/jpeg"})`）。
-/// 去重由连接表完成：同一序号只回一次，轮询频率高于出帧频率时也不会重复编码。
-#[tauri::command]
-pub async fn remote_frame(
-    state: State<'_, Arc<Core>>,
-    session_id: u64,
-) -> Result<tauri::ipc::Response, String> {
-    let info = state
-        .remote
-        .get(RemoteSessionId(session_id))
-        .ok_or_else(|| format!("NOT_FOUND: 远程会话 {session_id} 不存在"))?;
-    if !matches!(info.protocol, RemoteProtocol::Rdp) {
-        return Err(invalid_args("该会话不是 RDP，画面通道只服务图形桌面"));
-    }
-
-    // 没有新帧就回空数组：桌面静止不是错误，前端据此跳过重绘。
-    let Some(frame) = state.remote_rdp.frame(session_id) else {
-        return Ok(tauri::ipc::Response::new(Vec::new()));
-    };
-
-    // JPEG 编码是纯 CPU 活，放阻塞线程池，避免一帧 720p 的编码卡住 IPC 运行时。
-    // 编码入口留在 core：master 不依赖 image crate，两处读屏共用同一条编码路径。
-    // 这里每次都新建输出缓冲：`Response` 要向 IPC 交出所有权，不像 AI 取帧
-    // 那样能跨帧复用；省掉的是每帧 6 MB 的 RGB 暂存，输出分配保持原样。
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let mut bytes = Vec::new();
-        smartlink_core::remote::rdp_registry::encode_frame_jpeg_into(
-            &frame,
-            smartlink_core::image_encode::DEFAULT_JPEG_QUALITY,
-            &mut bytes,
-        )?;
-        Ok::<Vec<u8>, String>(bytes)
-    })
-    .await
-    .map_err(|error| format!("RDP_ENCODE_FAILED: 帧编码任务异常退出：{error}"))?
-    .map_err(|error| format!("RDP_ENCODE_FAILED: 帧编码失败：{error}"))?;
-
-    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// 画面推送通道的缓冲帧数。
