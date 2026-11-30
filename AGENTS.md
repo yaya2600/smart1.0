@@ -8,8 +8,7 @@ Rust 重写的 C2 平台。v2 把原 teamserver 与 master 合并为一个进程
 `SmartLink.exe` = Tauri 2 WebView（React/TS）+ `smartlink-core`（业务）+ `smartlink-edge`（传输），
 同进程、同 Tokio runtime、内部零 HTTP / 零 WebSocket。
 
-- **唯一开工依据**：`docs/refactor/PLAN-V2-COMPLETE.md`（v1.4，删什么 / 什么顺序 / 删多少）
-  与 `docs/refactor/ARCH-V2-RUSTDESK.md`（装成什么样 / 谁调谁）。
+- **唯一开工依据**：`docs/refactor/PLAN-UNIFIED-WORKBENCH-REBUILD.md`（当前四线齐治与审计修复合流计划）、`docs/refactor/PLAN-V2-COMPLETE.md`（v1.4 历史总账）与 `docs/refactor/ARCH-V2-RUSTDESK.md`（装成什么样 / 谁调谁）。
 - **用户模型**：单机单用户。无登录页、无 operator、无 RBAC、无团队审计、无限流。
 - **对外端口**：两条。① agent 回连口（HTTP，用户自备证书时 HTTPS）；② 屏幕流 UDP，默认 `2601`（`core/src/screen_udp.rs:42`）。DNS / SMB / external listener 已砍。
 - **AI**：全留并加强。provider 池、工具直调 `Arc<Core>`、流式 token、KB 检索；无确认弹窗 / 接管锁 / 租约（见 `PLAN-AI-EXTENSIONS.md` §11）。
@@ -38,7 +37,7 @@ Do not use GitHub Actions for this repository.
 | **Database** | SQLite via sqlx，WAL；运行期 `sqlx::query()` + 参数化 `.bind()`，动态过滤用 `QueryBuilder`；不用编译期 `sqlx::query!()` 宏 |
 | **Config format** | HCL/YAOTL（沿用 Havoc `.yaotl` profile） |
 | **Agent protocol** | Demon 二进制协议不变：`0xDEADBEEF` magic / AES-256-CTR / ECDH / 单调 CTR |
-| **Client UI** | Tauri 2 + React/TS，八个页面（`master/src/pages/`）：ai（AI 对话）/ events（事件）/ files（文件）/ listeners（监听器）/ logs（日志）/ loot（战利品）/ screen（屏幕）/ scripts（脚本） |
+| **Client UI** | Tauri 2 + React/TS，六个主导航页（会话总览含统一工作台承载 Agent/SSH/RDP、监听管理、载荷生成、抓取结果、运行日志、系统设置）+ 全局右侧 AI 副驾驶面板 |
 | **内部通道** | Tauri command 直调 `Arc<Core>`；事件走 `broadcast<DomainEvent>` → `app.emit` |
 | **屏幕通道** | 独立 UDP lane（默认端口 `2601`）：`UdpChannelMux` + Reed-Solomon FEC（P 帧 RS(11,2)，激进 RS(11,3)；I 帧 RS(104,21)，激进 RS(104,31)，见 `common/src/screen/fec.rs:79/84/89/94`）+ NACK 可靠 lane + 10 s keepalive；AES-256-CTR 不加 AEAD；`FrameSink` 供 Tauri 按需取帧 |
 | **加密/压缩** | Demon AES-256-CTR 冻结；Phantom/Specter AES-256-GCM + ECDH；TLS 用 rustls+ring，证书用户自备；不做 HTTP gzip、DB 加密、服务端截图转码 |
@@ -74,7 +73,7 @@ cargo test -p <crate> --lib -- --test-threads=1
 ## UI 规范（master：Tauri 2 + React + TS）
 
 1. Toast 三色规约：info=绿（成功/进展）、warn=黄（注意不阻断）、error=红（失败）；禁止第 4 色；tone 与组件状态色是两个独立 token，不混用。
-2. 统一 shadcn/ui：组件源码已落在 `master/src/components/ui/`（`components.json` + `master/.prettierrc.json` 一并入库），代码归仓库所有，可以随手改；页面只用这里的原语，禁止裸 HTML 控件直出样式，禁止再手写弹窗/表格。主题 token 仍在 `master/src/index.css` 集中定义。详见 `docs/refactor/RULES-AUDIT-2026-11-19.md` D1。
+2. 统一 shadcn/ui：组件源码已落在 `master/src/components/ui/`（`components.json` + `master/.prettierrc.json` 一并入库），代码归仓库所有，可以随手改；页面只用这里的原语，禁止裸 HTML 控件直出样式，禁止再手写弹窗/表格。主题 token 仍在 `master/src/index.css` 集中定义。
 3. 界面文案中文优先。
 4. 页面数据只来自 Tauri command 与 `app.emit` 事件，**禁止 fetch / XHR / WebSocket 客户端**。
 
@@ -104,9 +103,9 @@ cargo test -p <crate> --lib -- --test-threads=1
 | `agent/demon/` | **冻结**，见下 |
 | `automatic-test/` | E2E harness，参与测试不参与构建 |
 
-### Profiles
+### 配置与数据目录
 
-Profile 放 `./profiles/`（`.yaotl` + TLS 证书）。启动用 `--profile profiles/havoc.yaotl`。
+`SmartLink.exe` 单进程内置默认配置（`BootOptions::default()`），所有远程目标、AI 供应商/预算、监听器等配置统一落本地 SQLite，不再需要手工传 `--profile`；`./profiles/` 仅保留自动化测试与 TLS 证书样例。
 
 ### Agent Variants (`./agent/`)
 

@@ -70,21 +70,21 @@
 
 ## 阶段 1：WP-0 全仓清场与死代码减负（3 刀 · 已按 11-29 实证纠偏）
 
-### WP-0.1 · 物理垃圾清场 + 过期文档精简 + `AGENTS.md` 对齐
-- 清 `.tmp/`（32 文件）、`backup/`（~54.8 MB）、`profiles/{autotest,havoc}.yaotl.bak`、`master/src-tauri/icons/_backup_old/`、`target/` 顶层 13 个非 Cargo 杂文件；
-- 清理 10 份过期历史文档（`PLAN-RUST-REWRITE.md` 等）；处理 `3211f77` 带入的调试探针 `core/examples/{rdp_probe,clipboard_probe}.rs`；
-- `.gitignore` 补 `*.bak`、`.tmp/`；对齐 `AGENTS.md`（去 `scripts` 页与已废除 `--profile` 描述）。
+### WP-0.1 · ✅ 已完成（2026-11-30）· 物理垃圾清场 + 过期文档精简 + `AGENTS.md` 对齐
+- 已清理磁盘垃圾：`.tmp/`、`backup/`（~54.8 MB）、`profiles/{autotest,havoc}.yaotl.bak`、`master/src-tauri/icons/_backup_old/`、`target/` 顶层 25 个非 Cargo 杂文件；
+- 已 `git rm` 10 份过期历史文档与 `core/examples/{clipboard_probe,rdp_probe,rdp_resize_probe}.rs` 3 个手写探针；
+- `.gitignore` 补齐全局 `*.bak`（`.tmp/` 已存在）；对齐 `AGENTS.md`（修正当前 6 主导航页、去掉已删 `RULES-AUDIT-2026-11-19.md` 引用、去除 `--profile` 过时描述）。
 
 ### WP-0.2 · 死代码、僵尸命令、双轨路由清理与 `index.css` 冻结（吸收 `P2-1`）
 - **按实证纠偏删前端死文件**：先将 `TargetList.tsx:9-26` 的 `targetDisplayTitle`/`formatLastUsedLabel` 迁至 `remoteApi.ts` 再删 `TargetList.tsx`；直删 `ProcessListDialog.tsx`、`connectionInfo.ts`、`pages/AiChat.tsx`；
-- **[待拍板 1]** 7 个无入口 Socket Relay 前端文件（`SocketRelayDialog.tsx` / `RportfwdPanel.tsx` / `SocksRelayPanel.tsx` / `RelayListShell.tsx` / `useRelayController.ts` / `socketRelayForm.ts` / `socketsApi.ts`）：确认不再做前端入口即整组清除；
+- **已拍板删除**：整组清除 7 个无入口 Socket Relay 前端文件（`SocketRelayDialog.tsx` / `RportfwdPanel.tsx` / `SocksRelayPanel.tsx` / `RelayListShell.tsx` / `useRelayController.ts` / `socketRelayForm.ts` / `socketsApi.ts` 及对应仅测死模块的测试）；
 - **删 6 个僵尸 Tauri 命令**：`payload_import`、`payload_build_script`、`payload_save_build_script`、`remote_ssh_exec`、`remote_test_connection`（同时清除 L5 `TcpStream` 越层）、`remote_frame`（同步清 `CMD.remoteFrame` / `remoteApi.frame`）；
 - 收敛 `App.tsx` 独立 `/terminal|/files|/screen|/remote` 双轨路由及 `embedded` 冗余分支；`pages/ai/overview/` 迁回 `pages/overview/`；`pages/events/` 并入 `pages/logs/`；`index.css` 顶立「只删不增」规约并删死样式块。
 
-### WP-0.3 · 拔除运行期失活的 `core/src/ai/kb/` 整树（净卸 4,329 行）
+### WP-0.3 · 拔除运行期失活的 `core/src/ai/kb/` 整树与 `distill/`（净卸 ~4,960 行）
 - **实证纠偏执行**：整删 `core/src/ai/kb/`（9 文件 3,893 行）+ `core/src/ai/tools/knowledge.rs`（436 行）+ `run.rs:1326-1335` 启动白开阻塞线程建 `knowledge.db` 与 `LoopConfig/ToolContext` 死字段；
 - **保留活跃主干**：`core/src/ai/knowledge.rs`（1,117 行）与 `core/src/ai/risk.rs`（399 行）不动；
-- **[待拍板 2]** `master/src/pages/ai/distill/`（630 行，候选记忆审批 UI）：按你确认决定保留或整套摘除。
+- **已拍板摘除**：整套摘除 `master/src/pages/ai/distill/`（630 行）与前端入口组件引用。
 
 ---
 
