@@ -1,12 +1,23 @@
 //! 交互终端视图（工作台 Agent 二级页签）：向当前 agent 下发命令并展示输出流。
 //!
-//! 结构对齐首页 panel 语言：panel-head（标题 + 快捷命令 + 操作）+
-//! term-body（输出滚动区）+ term-foot（输入行 + 状态）。
-//! 数据流：useTerminal() 负责下发与游标轮询，本组件只做状态与装配。
+//! WP-4.1：按 Agent 家族提供命令自动补全弹层、Ctrl+R 历史模糊搜索与本地持久化历史、
+//! 单条长输出一键折叠、单条复制与「发给 AI 分析」。
+//! 数据流：useTerminal() 负责事件驱动增量拉取，本组件只做状态与装配。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Copy, Sparkles } from "lucide-react";
+import { Button } from "../components/ui/button";
 import { useSessions } from "../lib/useSessions";
 import { useTerminal } from "../lib/useTerminal";
 import { useToast } from "../components/ui/toast";
+import {
+  buildTerminalAiContextDetail,
+  collapseOutputPreview,
+  detectAgentPlatform,
+  fuzzySearchHistory,
+  pushTerminalHistory,
+  shouldCollapseOutput,
+  suggestC2Commands,
+} from "../lib/c2TerminalAssist";
 import { TerminalHeader } from "./terminal/TerminalHeader";
 import { TerminalFooter } from "./terminal/TerminalFooter";
 import {
@@ -21,33 +32,88 @@ import {
 export interface TerminalProps {
   /** 目标 agent id（由工作台一级标签固定） */
   agentId: string;
-  /** 工作台内是否当前可见：隐藏时停止轮询，避免后台空转 */
+  /** 工作台内是否当前可见：隐藏时停止对账与全局快捷键，避免后台空转 */
   active?: boolean;
+}
+
+/** 读取某个 Agent 的本地历史命令（损坏数据静默回落空数组）。 */
+function loadAgentHistory(agentId: string): string[] {
+  if (!agentId) return [];
+  try {
+    const raw = localStorage.getItem(`smartlink:c2-term-history:${agentId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string").slice(0, HISTORY_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+/** 持久化某个 Agent 的本地历史命令。 */
+function saveAgentHistory(agentId: string, history: readonly string[]): void {
+  if (!agentId) return;
+  try {
+    localStorage.setItem(`smartlink:c2-term-history:${agentId}`, JSON.stringify(history));
+  } catch {
+    // localStorage 受限时静默降级为仅内存历史。
+  }
 }
 
 /** 交互终端视图组件。 */
 export function Terminal({ agentId, active = true }: TerminalProps) {
   const toast = useToast();
-  const { error: sessionsError } = useSessions();
+  const { sessions, error: sessionsError } = useSessions();
   const [input, setInput] = useState("");
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<string[]>(() => loadAgentHistory(agentId));
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
-  // 只有选中真实 agent 后才允许下发；会话列表为空时按钮保持禁用。
-  const canTask = Boolean(agentId);
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
+  const [suggestionIndex, setSuggestionIndex] = useState(0);
+  const [historySearchOpen, setHistorySearchOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState("");
+  // 单条长输出展开集合（默认折叠超过阈值行数的输出，避免刷屏）。
+  const [expandedEntryIds, setExpandedEntryIds] = useState<Set<number>>(() => new Set());
 
-  // 不可见时关掉自动轮询：输出游标保留，切回来继续拉，不重放旧缓冲。
+  const canTask = Boolean(agentId);
+  const currentSession = useMemo(
+    () => sessions.find((row) => row.id === agentId) ?? null,
+    [agentId, sessions],
+  );
+  const platform = useMemo(
+    () => detectAgentPlatform(currentSession?.agent, currentSession?.os),
+    [currentSession?.agent, currentSession?.os],
+  );
+
+  useEffect(() => {
+    setHistory(loadAgentHistory(agentId));
+    setHistoryCursor(null);
+    setExpandedEntryIds(new Set());
+  }, [agentId]);
+
   const { entries, error, pending, clear, run } = useTerminal(agentId, active);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // 错误浮层是否被手动关闭；error 每次变化都重新展开，避免新错误被旧状态吞掉。
   const [errorDismissed, setErrorDismissed] = useState(false);
-  // 错误卡片只展示解析后的关键信息，原始 URL 与 JSON 不再直接铺在界面上。
   const errorView = useMemo(() => (error ? describeTerminalError(error) : null), [error]);
 
   useEffect(() => {
     setErrorDismissed(false);
   }, [error]);
+
+  const suggestions = useMemo(
+    () => (suggestionsDismissed ? [] : suggestC2Commands(input, platform, history)),
+    [history, input, platform, suggestionsDismissed],
+  );
+
+  useEffect(() => {
+    setSuggestionIndex(0);
+  }, [suggestions.length, input]);
+
+  const historyMatches = useMemo(
+    () => fuzzySearchHistory(history, historyQuery),
+    [history, historyQuery],
+  );
 
   // 新输出到达时保持贴底（仅当用户本来就停在底部，不打断向上翻看）。
   useEffect(() => {
@@ -59,13 +125,19 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
     }
   }, [entries]);
 
-  // Ctrl+L 清屏（常见终端习惯）；隐藏标签不响应，避免清掉后台会话的缓冲。
+  // Ctrl+L 清屏，Ctrl+R 打开历史模糊搜索；隐藏标签不响应。
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "l") {
         event.preventDefault();
         clear();
+      } else if (key === "r") {
+        event.preventDefault();
+        setHistorySearchOpen(true);
+        setHistoryQuery("");
       }
     };
     window.addEventListener("keydown", onKey);
@@ -76,14 +148,51 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
     const line = input.trim();
     if (!line) return;
     setInput("");
-    setHistory((prev) => [line, ...prev].slice(0, HISTORY_LIMIT));
+    setSuggestionsDismissed(false);
+    setHistory((prev) => {
+      const next = pushTerminalHistory(prev, line, HISTORY_LIMIT);
+      saveAgentHistory(agentId, next);
+      return next;
+    });
     setHistoryCursor(null);
     await run(line);
-  }, [input, run]);
+  }, [agentId, input, run]);
 
-  // 回车下发；上/下键翻历史。
+  const pickSuggestion = useCallback((command: string) => {
+    setInput(command);
+    setSuggestionsDismissed(true);
+    setHistoryCursor(null);
+    inputRef.current?.focus();
+  }, []);
+
+  const pickHistory = useCallback((command: string) => {
+    setInput(command);
+    setSuggestionsDismissed(true);
+    setHistorySearchOpen(false);
+    setHistoryCursor(null);
+    inputRef.current?.focus();
+  }, []);
+
+  const onInputChange = useCallback((value: string) => {
+    setInput(value);
+    setSuggestionsDismissed(false);
+    setHistoryCursor(null);
+  }, []);
+
+  // Tab / 回车 / 上下键：补全弹层打开时优先驱动补全，否则翻历史或提交。
   const onInputKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === "Escape" && suggestions.length > 0) {
+        event.preventDefault();
+        setSuggestionsDismissed(true);
+        return;
+      }
+      if (event.key === "Tab" && suggestions.length > 0) {
+        event.preventDefault();
+        const chosen = suggestions[suggestionIndex] ?? suggestions[0];
+        if (chosen) pickSuggestion(chosen.command);
+        return;
+      }
       if (event.key === "Enter") {
         event.preventDefault();
         void submit();
@@ -91,33 +200,68 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
+        if (suggestions.length > 0) {
+          setSuggestionIndex((prev) => (prev - 1 + suggestions.length) % suggestions.length);
+          return;
+        }
         if (history.length === 0) return;
         const next = historyCursor === null ? 0 : Math.min(historyCursor + 1, history.length - 1);
         setHistoryCursor(next);
+        setSuggestionsDismissed(true);
         setInput(history[next]);
         return;
       }
       if (event.key === "ArrowDown") {
         event.preventDefault();
+        if (suggestions.length > 0) {
+          setSuggestionIndex((prev) => (prev + 1) % suggestions.length);
+          return;
+        }
         if (historyCursor === null) return;
         const next = historyCursor - 1;
         setHistoryCursor(next);
+        setSuggestionsDismissed(true);
         setInput(next < 0 ? "" : history[next]);
       }
     },
-    [history, historyCursor, submit],
+    [history, historyCursor, pickSuggestion, submit, suggestionIndex, suggestions],
   );
 
-  const onCopy = useCallback(async () => {
+  const copyText = useCallback(
+    async (text: string, successLabel: string) => {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        toast(successLabel, "info");
+      } catch {
+        toast("复制失败：浏览器拒绝访问剪贴板", "error");
+      }
+    },
+    [toast],
+  );
+
+  const onCopyAll = useCallback(() => {
     const text = entries.map(renderEntry).filter(Boolean).join("\n");
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      toast("输出已复制", "success");
-    } catch {
-      toast("复制失败：浏览器拒绝访问剪贴板", "error");
-    }
-  }, [entries, toast]);
+    void copyText(text, "全部输出已复制");
+  }, [copyText, entries]);
+
+  const sendToAi = useCallback(
+    (text: string, commandLine?: string | null) => {
+      const detail = buildTerminalAiContextDetail(agentId, text, commandLine);
+      window.dispatchEvent(new CustomEvent("smartlink:ai-context", { detail }));
+      toast("已将终端输出附加到右侧 AI 上下文", "info");
+    },
+    [agentId, toast],
+  );
+
+  const toggleExpand = useCallback((id: number) => {
+    setExpandedEntryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   return (
     <section className="panel term-panel is-embedded" aria-label="交互终端">
@@ -126,7 +270,7 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
         canTask={canTask}
         pending={pending}
         onQuickCommand={(command) => void run(command)}
-        onCopy={() => void onCopy()}
+        onCopy={onCopyAll}
         onClear={clear}
       />
 
@@ -135,16 +279,71 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
           {entries.length === 0 ? (
             <div className="empty">
               <h3>暂无输出</h3>
-              <p>在下方输入命令，或点击上方快捷按钮</p>
+              <p>在下方输入命令（支持 Tab 补全与 Ctrl+R 搜索历史），或点击上方快捷按钮</p>
             </div>
           ) : (
             entries.map((entry) => {
               const text = renderEntry(entry);
               if (!text) return null;
+              const collapsible = shouldCollapseOutput(text);
+              const expanded = expandedEntryIds.has(entry.id);
+              const collapsed = collapsible && !expanded;
+              const { preview, hiddenLines } = collapsed
+                ? collapseOutputPreview(text)
+                : { preview: text, hiddenLines: 0 };
+
               return (
-                <div className={entryClass(entry)} key={entry.id}>
+                <div className={`${entryClass(entry)} group relative pr-24`} key={entry.id}>
                   <span className="term-time mono">{entry.received_at}</span>
-                  <span className="term-text">{text}</span>
+                  <div className="min-w-0 flex-1">
+                    <span className="term-text">{preview}</span>
+                    {collapsible && (
+                      <div className="mt-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-5 gap-1 px-1.5 text-[11px] text-[var(--accent)]"
+                          onClick={() => toggleExpand(entry.id)}
+                        >
+                          {collapsed ? (
+                            <>
+                              <ChevronRight className="size-3" />
+                              展开剩余 {hiddenLines} 行
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="size-3" />
+                              收起长输出
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="absolute right-2 top-0.5 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-1.5 text-[11px]"
+                      title="复制此条输出"
+                      onClick={() => void copyText(text, "已复制该条输出")}
+                    >
+                      <Copy className="size-3" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 gap-1 px-1.5 text-[11px]"
+                      title="附着到右侧 AI 副驾驶进行分析"
+                      onClick={() => sendToAi(text, entry.command_line)}
+                    >
+                      <Sparkles className="size-3" />
+                      AI
+                    </Button>
+                  </div>
                 </div>
               );
             })
@@ -161,7 +360,19 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
         inputRef={inputRef}
         hasTarget={canTask}
         pending={pending}
-        onChange={setInput}
+        suggestions={suggestions}
+        suggestionIndex={suggestionIndex}
+        onPickSuggestion={pickSuggestion}
+        historySearchOpen={historySearchOpen}
+        historyQuery={historyQuery}
+        historyMatches={historyMatches}
+        onHistoryQueryChange={setHistoryQuery}
+        onPickHistory={pickHistory}
+        onCloseHistorySearch={() => {
+          setHistorySearchOpen(false);
+          inputRef.current?.focus();
+        }}
+        onChange={onInputChange}
         onKeyDown={onInputKeyDown}
         onSubmit={() => void submit()}
       />

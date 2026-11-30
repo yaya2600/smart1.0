@@ -139,8 +139,8 @@
 
 ## 阶段 5：WP-4 打穿 C2 控制台（3 刀）
 
-1. **WP-4.1 · C2 终端命令补全、历史模糊搜与快捷交互**
-   - 按 Agent 类型（Demon/Archon/Specter/Phantom）补全弹层 + `Ctrl+R` 历史搜 + 单条回显折叠/复制/「发给 AI 分析」。
+1. **WP-4.1 · ✅ 已完成（2026-11-30）· C2 终端命令补全、历史模糊搜与快捷交互**
+   - 新增 `c2TerminalAssist.ts` + `.test.ts`，在 `Terminal.tsx` / `TerminalFooter.tsx` 落地按 Agent 家族（Windows/Linux）的 Tab 命令补全弹层、`Ctrl+R` 历史模糊搜索与按 Agent 本地持久化历史、单条长输出一键折叠/复制与「发给 AI」快捷动作。
 2. **WP-4.2 · C2 文件管理迁移统一组件 + 下载 `.part` 清理与 `local_fs` 异步化**（吸收 `C4`, `P2-2`, `W18`）
    - 复用 `RemoteFileExplorer` 并清裸 HTML 控件；修 `DownloadTracker` 并发超限/取消/`Remove` 泄漏 `.part` 与 `start` TOCTOU 竞态；`local_fs.rs` 全部同步文件 IO 移入 `spawn_blocking`；修 `OverviewActivity` 挂载重写/空态误判/防双击锁。
 3. **WP-4.3 · C2 屏幕页视觉与状态条对齐**
